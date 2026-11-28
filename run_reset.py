@@ -2171,7 +2171,10 @@ def power_mini():
 					harvest()
 				soil()
 				if plant(Entities.Sunflower):
-					sf[pos] = measure()
+					m = measure()
+					sf[pos] = m
+					if m >= 13 and len(sf) >= n * w - 14 and get_water() < 0.25 and num_items(Items.Water) >= 5:
+						use_item(Items.Water)
 			if k < n - 1:
 				move(North)
 		move(North)
