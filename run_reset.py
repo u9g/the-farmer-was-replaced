@@ -6905,10 +6905,10 @@ def opening():
 	# Plant before Expand 1 and Speed 1: a 1x1 grass cell gives 2 hay/s at any speed, and on
 	# the 1x3 strip the grass can then want one of the bushes as its companion (x5 hay)
 	# 1x1 grass regrows in exactly one harvest's time (0.5 s at speed 0): cut it blind
-	while num_items(Items.Hay) < 50:
+	for _ in range(50):
 		harvest()
 	unlock(Unlocks.Plant)
-	while num_items(Items.Hay) < 30:
+	for _ in range(30):
 		harvest()
 	unlock(Unlocks.Expand)
 	# 1x3: bushes at y 0 and 1; the drone sits on the grass at y 2 while they grow
@@ -6967,33 +6967,39 @@ def opening():
 					move(North)
 				break
 			if w == 3:
-				# bushes on two columns, the third stays grass: the bushes' companion when they
-				# want grass, and cut on every pass (n * n cells in n * n moves on the torus): the
-				# hay it banks brings Grass 2 forward by more than the wood it costs
-				while num_unlocked(u[0]) < u[1]:
-					for k in range(n * n):
-						e = get_entity_type()
-						if get_pos_x() == 2:
-							if can_harvest():
-								harvest()
-						elif e == Entities.Bush:
-							if can_harvest():
-								harvest()
-								if buy(u[0]):
-									break
+				u0 = u[0]
+				gw = get_cost(u0)[Items.Wood]
+				x = get_pos_x()
+				while num_items(Items.Wood) < gw:
+					if x == 2:
+						if can_harvest():
+							harvest()
+						move(North)
+						if can_harvest():
+							harvest()
+						move(North)
+						if can_harvest():
+							harvest()
+					else:
+						for _r in range(3):
+							e = get_entity_type()
+							if e == Entities.Bush:
+								if can_harvest():
+									harvest()
+									if num_items(Items.Wood) >= gw:
+										break
+									plant(Entities.Bush)
+							else:
+								if e != None:
+									harvest()
 								plant(Entities.Bush)
-						else:
-							if e != None:
-								harvest()
-								if buy(u[0]):
-									break
-							plant(Entities.Bush)
-						if k % n == n - 1:
-							move(East)
-							if buy(u[0]):
-								break
-						else:
-							move(North)
+							if _r < 2:
+								move(North)
+					if num_items(Items.Wood) >= gw:
+						break
+					move(East)
+					x = (x + 1) % 3
+				buy(u0)
 				break
 			for x in range(w):
 				for y in range(n):
