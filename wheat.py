@@ -10,14 +10,19 @@ def tend():
 
 
 def farm():
-	# Work one column bottom to top, then jump sideways past the other drones' columns.
+	# Move to the next assigned column by the shorter route around the field.
 	n = get_world_size()
+	stride = max_drones() % n
+	sideways = East
+	if stride > n // 2:
+		stride = n - stride
+		sideways = West
 	while num_items(Items.Hay) < TARGET:
 		for i in range(n):
 			tend()
 			move(North)
-		for i in range(max_drones()):
-			move(East)
+		for i in range(stride):
+			move(sideways)
 
 
 clear()
