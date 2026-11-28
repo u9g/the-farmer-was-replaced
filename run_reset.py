@@ -2177,15 +2177,27 @@ def power_mini():
 						use_item(Items.Water)
 			if k < n - 1:
 				move(North)
-		move(North)
 		move(East)
 	while len(sf) >= PM_MIN:
 		mp = None
 		m = 0
+		bd = 999
+		cx = get_pos_x()
+		cy = get_pos_y()
 		for q in sf:
-			if sf[q] > m:
-				m = sf[q]
-				mp = q
+			v = sf[q]
+			if v >= m:
+				dx = (q[0] - cx) % w
+				if dx > w - dx:
+					dx = w - dx
+				dy = (q[1] - cy) % n
+				if dy > n - dy:
+					dy = n - dy
+				dd = dx + dy
+				if v > m or dd < bd:
+					m = v
+					bd = dd
+					mp = q
 		go(mp[0], mp[1])
 		if not can_harvest() and num_items(Items.Water) >= 1:
 			use_item(Items.Water)
@@ -2305,7 +2317,8 @@ def step_dir(x0, y0, x1, y1):
 # loses about 1% a second), so it is spread thin over many cells rather than poured on a few.
 
 PK_WLO = 0.2
-PK_FA = 2
+PK_FA = 1
+PK_FT = 2.0
 PK_RES = 6000
 PK_ALL = True
 PK_PERS = True
@@ -2343,9 +2356,6 @@ def pk_job(i, d, a):
 	pdir = []
 	for t in range(L - 1):
 		pdir.append(step_dir(px[t], py[t], px[t + 1], py[t + 1]))
-	rdir = []
-	for t in range(L - 1, 0, -1):
-		rdir.append(step_dir(px[t], py[t], px[t - 1], py[t - 1]))
 	while True:
 		pk_pass(px, py, L, seed, i, n, a, pdir)
 		if a <= 1:
@@ -2357,24 +2367,16 @@ def pk_job(i, d, a):
 			while not (can_harvest() and measure() == measure(North)):
 				pass
 			harvest()
+			move(North)
 		else:
+			# pre-position at the start of the next pass during the idle harvest wait
+			go_n(px[0], py[0], n)
 			while get_entity_type() == Entities.Pumpkin:
 				pass
-		# the next round walks the path the other way, from where this drone is
-		rx = []
-		ry = []
-		for t in range(L):
-			rx.insert(0, px[t])
-			ry.insert(0, py[t])
-		px = rx
-		py = ry
-		tmp = pdir
-		pdir = rdir
-		rdir = tmp
-		go_n(px[0], py[0], n)
 
 
 def pk_pass(px, py, L, seed, i, n, a, pdir):
+	t0 = get_time()
 	todo = []
 	p0 = num_items(Items.Pumpkin)
 	for t in range(L):
@@ -2395,19 +2397,25 @@ def pk_pass(px, py, L, seed, i, n, a, pdir):
 			todo.append(t)
 		if t < L - 1:
 			move(pdir[t])
-	# revisit the cells not grown yet, nearest first along the path; replant the dead ones
+	# first revisit pass goes oldest-first (FIFO) so early dead pumpkins are replanted immediately
+	# instead of walking backward over just-planted cells; later passes pick the nearest end
 	at = L - 1
+	pn = 0
 	while len(todo) > 0:
 		nt = []
-		if at > todo[0]:
+		if pn > 0 and abs(at - todo[len(todo) - 1]) < abs(at - todo[0]):
 			r = []
 			for t in todo:
 				r.insert(0, t)
 			todo = r
 		alone = len(todo) == 1
-		fert = len(todo) <= PK_FA
+		# hold fertilizer for late stragglers so fast drones do not drain stock before sitting idle
+		fert = len(todo) <= PK_FA and get_time() - t0 >= PK_FT
 		for t in todo:
-			go_n(px[t], py[t], n)
+			if t == at + 1:
+				move(pdir[at])
+			else:
+				go_n(px[t], py[t], n)
 			at = t
 			while True:
 				e = get_entity_type()
@@ -2436,6 +2444,7 @@ def pk_pass(px, py, L, seed, i, n, a, pdir):
 						nt.append(t)
 						break
 		todo = nt
+		pn += 1
 	return 0
 
 
@@ -2870,6 +2879,7 @@ def bd_job(i, d, x):
 	f = b - pl[5][1][i]
 	go_n(path[a][0], path[a][1], get_world_size())
 	tl = get_time()
+	wmin = 1.0
 	wf = None
 	if wd:
 		# weird flags of this stretch's cactus, kept through the swaps (index - a)
@@ -2883,6 +2893,9 @@ def bd_job(i, d, x):
 			clear_cell()
 			soil()
 			plant(Entities.Cactus)
+			wc = get_water()
+			if wc < wmin:
+				wmin = wc
 			tl = get_time()
 		if k > a and k < f:
 			sp = SP[k]
@@ -2948,7 +2961,8 @@ def bd_job(i, d, x):
 		if k > f:
 			move(B[k])
 		k -= 1
-	t = tl + BD_GROW
+	# soil still carries water from the pumpkin rounds before this: scale the 1 s growth wait by it
+	t = tl + BD_GROW / (1.0 + 3.6 * wmin) + 0.04
 	while get_time() < t:
 		pass
 	return 0
