@@ -13494,6 +13494,29 @@ fn prof_report(script: &std::path::Path, outs: &[&ProfOut]) {
         scale(&mut v.1);
     }
     let zero = ([0.0; NPC], [0.0; NPC]);
+    let non_act = |c: &[f64; NPC]| c[PC_COMPUTE as usize] + c[PC_POLL as usize] + c[PC_WAIT as usize];
+    let mut fo: Vec<(&String, &[f64; NPC])> = fs.iter().map(|(k, (m, _))| (k, m)).filter(|(_, m)| non_act(m) >= 0.5).collect();
+    fo.sort_by(|a, b| non_act(b.1).partial_cmp(&non_act(a.1)).unwrap());
+    if !fo.is_empty() {
+        println!();
+        println!("Top main-drone overhead (polling + wait_for + compute) by function (self).");
+        println!("  {:<24} {:>8} {:>5}   {:>7} {:>7} {:>7}   {}", "function", "overhead", "", "poll", "wait", "comp", "of self");
+        for (k, m) in fo.iter().take(15) {
+            let ov = non_act(m);
+            let st = sum(m);
+            println!(
+                "  {:<24} {:>8} {:>5}   {:>7} {:>7} {:>7}   {} of {}",
+                k,
+                pdur(ov),
+                pct(ov, total),
+                pdur(m[PC_POLL as usize]),
+                pdur(m[PC_WAIT as usize]),
+                pdur(m[PC_COMPUTE as usize]),
+                pct(ov, st),
+                pdur(st),
+            );
+        }
+    }
     fi.sort_by(|a, b| sum(&b.1).partial_cmp(&sum(&a.1)).unwrap().then(sum(&b.2).partial_cmp(&sum(&a.2)).unwrap()));
     println!();
     println!("Functions on the main drone's path, by its time in them (callees included); self = time in the function's own code.");

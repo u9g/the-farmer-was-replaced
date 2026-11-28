@@ -14,16 +14,22 @@ cargo +nightly -Zscript <skill folder>/tfwr_sim.rs script.py [script2.py ...] --
 ```
 
 - Pass all scripts and `--seeds` in one command (parallel across cores, paired by seed) rather than looping in the shell. Always include the baseline in the same command.
-- First build after `tfwr_sim.rs` changes takes ~25s; subsequent runs reuse cargo's cache. Parallel agents running simultaneously should split cores with `--jobs` (and use separate `CARGO_TARGET_DIR` if rebuilding).
-- For leaderboard runs, pass the launcher script or `--leaderboard NAME` (`leaderboard_run()` is not run inside a script). Mining DLC and `simulate()` are not ported.
-- Screen fast with `--profile`, `--whatif`, `--until`, `--fork-at`, `--sweep`/`@NAME=val`, and `--crn`; always confirm final winners on full runs **without** `--crn`.
+- First build after `tfwr_sim.rs` changes takes ~25s; subsequent runs reuse cargo's cache.
+- For leaderboard runs, pass the launcher script or `--leaderboard NAME` (`leaderboard_run()` is not run inside a script). **With `--fork-at`, pass the entry script + `--leaderboard NAME`, not the launcher script.** Mining DLC and `simulate()` are not ported.
+
+## Fast Optimization Workflow
+
+1. **Profile first:** Run `--profile --whatif --seeds 8` and inspect **Top main-drone overhead** (`polling + wait_for + compute`) and `its wait_for time, by function` first — fix top bottlenecks before exploring lower-impact code.
+2. **Ceiling-check before big rewrites:** Never write a >30-line rewrite before a 5-line diagnostic or `--tweak` confirms the theoretical ceiling isn't floored by growth time, water, or downstream stock.
+3. **Screen fast, confirm once:** Batch variants in one `tfwr_sim` command (uses all cores; do not spawn subagents). Screen with 16–32 `--crn` seeds (`--fork-at` / `--until` for long runs), then confirm the combined finalist **once** on 128–256 fresh seeds **without** `--crn`.
 
 ## Gotchas
 
-- **Scratch files:** Never drop temporary `.py` files into the game save folder (the game deletes unknown `.py` files when it saves). Use a temp/scratch folder, or inline `@NAME=val` / `--sweep`.
-- **Never read `save.json` directly while the game is running:** Normal file reads (`open()`, `cat`, etc.) break the game's `File.Replace` save. Use `watch_save.py` (next to this file) or `tfwr_sim`, which open with `FILE_SHARE_DELETE`:
+- **Scratch files:** Never drop temporary `.py` files into the game save folder (the game deletes unknown `.py` files when it saves). Use `/tmp/...` or inline `@NAME=val` / `--sweep`.
+- **TFWR quirks:** No `round()` builtin; `tfwr_sim` prefixes `quick_print` lines with `[ 1234.567s] `.
+- **Never read `save.json` directly while the game is running:** Normal reads (`open()`, `cat`) break the game's `File.Replace` save. Use `watch_save.py` (next to this file) or `tfwr_sim`, which open with `FILE_SHARE_DELETE`:
   ```
   python <skill folder>/watch_save.py <save folder> 10 cactus pumpkin
   ```
-- **Real-time cap:** Runs abort at 10s wall time (120s for leaderboards). Write busy waits in skippable forms (`while get_time() < x: pass`, `while num_items(Items.X) > y: pass`, or pure farm-read loops like `while not can_harvest(): pass`) rather than spinning on non-skippable work.
+- **Real-time cap:** Runs abort at 10s wall time (120s for leaderboards). Write busy waits in skippable forms (`while get_time() < x: pass`, `while num_items(Items.X) > y: pass`, or pure farm-read loops like `while not can_harvest(): pass`).
 - **Exact mechanics & edits:** Check `tfwr_sim.rs` directly for exact tick/plant/unlock rules (actions = 200 ticks, sensors/ops = 1 tick, `400 * 1.5^speed` ticks/s, ×2 with power). If modifying `tfwr_sim.rs`, preserve `yp()` yield points and verify determinism by `cmp`ing full output of old vs new binaries on the same seeds.
