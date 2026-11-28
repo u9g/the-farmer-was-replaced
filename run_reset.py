@@ -49,19 +49,25 @@ def lvl_mult(u):
 
 
 def go_n(tx, ty, n):
-	# shortest torus walk on an n x n field (n >= 4, where width == n)
-	h = n // 2
 	dx = (tx - get_pos_x()) % n
-	if dx > 0:
-		if dx <= h:
+	if dx:
+		if dx == 1:
+			move(East)
+		elif dx == n - 1:
+			move(West)
+		elif dx + dx <= n:
 			for _ in range(dx):
 				move(East)
 		else:
 			for _ in range(n - dx):
 				move(West)
 	dy = (ty - get_pos_y()) % n
-	if dy > 0:
-		if dy <= h:
+	if dy:
+		if dy == 1:
+			move(North)
+		elif dy == n - 1:
+			move(South)
+		elif dy + dy <= n:
 			for _ in range(dy):
 				move(North)
 		else:
@@ -367,8 +373,9 @@ def tend_mixed(cdef):
 def tend_fm(pos, cdef):
 	# tend_mixed for mixed_job's own columns, with the round's yields and reroll count cached
 	e = get_entity_type()
+	w = pos in WANT
 	if e != None and e != Entities.Grass and not can_harvest():
-		if pos not in WANT or WANT[pos][0] == e:
+		if not w or WANT[pos][0] == e:
 			return
 	if e != None:
 		harvest()
@@ -376,10 +383,10 @@ def tend_fm(pos, cdef):
 		c = REQ.pop(pos)
 		if c in WANT and WANT[c][1] == pos:
 			WANT.pop(c)
-	c = cdef
-	w = pos in WANT
 	if w:
 		c = WANT[pos][0]
+	else:
+		c = cdef
 	if c == Entities.Grass:
 		if get_ground_type() == Grounds.Soil:
 			plant(Entities.Grass)
@@ -393,6 +400,14 @@ def tend_fm(pos, cdef):
 		if not w and get_water() < WM_LO and num_items(Items.Water) >= 1:
 			use_item(Items.Water)
 	if w:
+		if c == F_CE or c == F_CO:
+			comp = get_companion()
+			if comp != None:
+				cp = comp[1]
+				if cp[0] >= COLS[0] and cp[0] < COLS[1] and cp != pos and not (cp in WANT):
+					if comp[0] != Entities.Tree or F_CE != Entities.Tree or (cp[0] + cp[1]) % 2 == 0:
+						WANT[cp] = (comp[0], pos)
+						REQ[pos] = cp
 		return
 	k = RRK[0]
 	for r in range(k):
@@ -401,9 +416,10 @@ def tend_fm(pos, cdef):
 			return
 		cp = comp[1]
 		if cp[0] >= COLS[0] and cp[0] < COLS[1] and cp != pos:
-			WANT[cp] = (comp[0], pos)
-			REQ[pos] = cp
-			return
+			if comp[0] != Entities.Tree or F_CE != Entities.Tree or (cp[0] + cp[1]) % 2 == 0:
+				WANT[cp] = (comp[0], pos)
+				REQ[pos] = cp
+				return
 		if r == k - 1 or (c == Entities.Grass and get_ground_type() != Grounds.Soil):
 			return
 		harvest()
@@ -411,16 +427,186 @@ def tend_fm(pos, cdef):
 			if not plant(c):
 				return
 
+def tend_fm_blk(pos, cdef, x0, x1, y0, y1):
+	e = get_entity_type()
+	w = pos in WANT
+	if e != None and e != Entities.Grass and not can_harvest():
+		return
+	if e != None:
+		harvest()
+	if pos in REQ:
+		c = REQ.pop(pos)
+		if c in WANT and WANT[c][1] == pos:
+			WANT.pop(c)
+	if w:
+		c = WANT[pos][0]
+	else:
+		c = cdef
+	if c == Entities.Grass:
+		if get_ground_type() == Grounds.Soil:
+			plant(Entities.Grass)
+	else:
+		if c == Entities.Carrot:
+			if get_ground_type() != Grounds.Soil:
+				till()
+		if not plant(c):
+			return
+		PEND[IT[c]] += YLD[c]
+		if not w and get_water() < WM_LO and num_items(Items.Water) >= 1:
+			use_item(Items.Water)
+	if w:
+		if c == F_CE or c == F_CO:
+			comp = get_companion()
+			if comp != None:
+				cp = comp[1]
+				if cp[0] >= x0 and cp[0] < x1 and cp[1] >= y0 and cp[1] < y1 and cp != pos and not (cp in WANT):
+					if comp[0] != Entities.Tree or F_CE != Entities.Tree or (cp[0] + cp[1]) % 2 == 0:
+						WANT[cp] = (comp[0], pos)
+						REQ[pos] = cp
+		return
+	k = RRK[0]
+	for r in range(k):
+		comp = get_companion()
+		if comp == None:
+			return
+		cp = comp[1]
+		if cp[0] >= x0 and cp[0] < x1 and cp[1] >= y0 and cp[1] < y1 and cp != pos:
+			if comp[0] != Entities.Tree or F_CE != Entities.Tree or (cp[0] + cp[1]) % 2 == 0:
+				WANT[cp] = (comp[0], pos)
+				REQ[pos] = cp
+				return
+		if r == k - 1 or (c == Entities.Grass and get_ground_type() != Grounds.Soil):
+			return
+		harvest()
+		if c != Entities.Grass or get_ground_type() == Grounds.Soil:
+			if not plant(c):
+				return
+
+def mixed_blk(i, d, n, w, lp, goal):
+	gy = 1
+	while (gy + 1) * (gy + 1) <= d:
+		gy += 1
+	while d % gy != 0:
+		gy -= 1
+	gx = d // gy
+	bx = i % gx
+	by = i // gx
+	x0 = bx * w // gx
+	x1 = (bx + 1) * w // gx
+	y0 = by * n // gy
+	y1 = (by + 1) * n // gy
+	bw = x1 - x0
+	bh = y1 - y0
+	px = []
+	py = []
+	if bh % 2 == 0 and bw >= 2:
+		for y in range(y0, y1):
+			px.append(x0)
+			py.append(y)
+		for r in range(y1 - 1, y0 - 1, -1):
+			if (y1 - 1 - r) % 2 == 0:
+				for x in range(x0 + 1, x1):
+					px.append(x)
+					py.append(r)
+			else:
+				for x in range(x1 - 1, x0, -1):
+					px.append(x)
+					py.append(r)
+	else:
+		for x in range(x0, x1):
+			if (x - x0) % 2 == 0:
+				for y in range(y0, y1):
+					px.append(x)
+					py.append(y)
+			else:
+				for y in range(y1 - 1, y0 - 1, -1):
+					px.append(x)
+					py.append(y)
+	N = len(px)
+	pts = []
+	par = []
+	ds = []
+	for t in range(N):
+		pts.append((px[t], py[t]))
+		par.append((px[t] + py[t]) % 2)
+		u = (t + 1) % N
+		dx = px[u] - px[t]
+		dy = py[u] - py[t]
+		if dx == 1 and dy == 0:
+			ds.append(East)
+		elif dx == -1 and dy == 0:
+			ds.append(West)
+		elif dy == 1 and dx == 0:
+			ds.append(North)
+		elif dy == -1 and dx == 0:
+			ds.append(South)
+		else:
+			ds.append(None)
+	go_n(px[0], py[0], n)
+	j = 0
+	global F_CE
+	global F_CO
+	while True:
+		if lp and j > 0:
+			done = True
+			for it in goal:
+				if num_items(it) < goal[it]:
+					done = False
+			if done or num_items(Items.Power) < LP_PW:
+				return (0, True)
+		for it in PEND:
+			PEND[it] = 0
+		p3 = choose3()
+		ce = p3[0]
+		co = p3[1]
+		F_CE = ce
+		F_CO = co
+		cs = [ce, co]
+		for q in range(N):
+			tend_fm_blk(pts[q], cs[par[q]], x0, x1, y0, y1)
+			mv = ds[q]
+			if mv != None:
+				move(mv)
+			else:
+				u = (q + 1) % N
+				go_n(px[u], py[u], n)
+		j += 1
+		if not lp:
+			return (0, True)
+
 
 YLD = {}
 RRK = [1]
+
+F_CE = None
+F_CO = None
+P_PLAN = None
+
 
 
 def mixed_job(i, d, need, flags):
 	global NEED
 	global POLY
+	global F_CE
+	global F_CO
 	NEED = need
 	POLY = num_unlocked(Unlocks.Polyculture) > 0
+	n = get_world_size()
+	w = width()
+	if POLY and d >= 16 and not flags[0] and not flags[1]:
+		for k in PEND:
+			PEND[k] = 0
+		for ct in [Entities.Carrot, Entities.Tree, Entities.Bush, Entities.Grass]:
+			YLD[ct] = yield_of(ct)
+		RRK[0] = RR_N
+		if max_drones() <= RR_FEW_D:
+			RRK[0] = RR_FEW
+		need_vars()
+		lp = len(NEED) > 2
+		goal = NEED[0]
+		if lp:
+			goal = NEED[2]
+		return mixed_blk(i, d, n, w, lp, goal)
 	cols = my_cols(i, d)
 	COLS[0] = cols[0]
 	COLS[1] = cols[0] + len(cols)
@@ -464,7 +650,10 @@ def mixed_job(i, d, need, flags):
 		need_vars()
 		j = 0
 		if m > 1 and m < w and n % 2 == 0 and HAM:
-			return mixed_ham(cl, m, n, k, lp, goal, strip, weird, fm)
+			pi = -1
+			if lp and len(flags) > 3 and (fm or (not strip and not weird)):
+				pi = flags[3]
+			return mixed_ham(cl, m, n, k, lp, goal, strip, weird, fm, pi)
 		while True:
 			if lp and j > 0:
 				done = True
@@ -494,6 +683,8 @@ def mixed_job(i, d, need, flags):
 			else:
 				cs = [co, ce]
 			if fm:
+				F_CE = ce
+				F_CO = co
 				for y in range(n):
 					tend_fm((x, y), cs[y % 2])
 					move(North)
@@ -513,21 +704,435 @@ def mixed_job(i, d, need, flags):
 	YC[Entities.Tree] = 5 * lt * 2
 	YC[Entities.Bush] = lt * 2
 	YC[Entities.Carrot] = lc * 2
-	sun_on = SUN_STRIP and w >= 6 and num_unlocked(Unlocks.Sunflowers) > 0
 	plant_on = num_unlocked(Unlocks.Plant) > 0
 	need_vars()
-	# buying needs only the unlock's own cost (seeds for carrots not yet planted are not needed)
 	goal = NEED[0]
 	if len(NEED) > 2:
 		goal = NEED[2]
+	# Unpack goal dict once to avoid dict iteration on every column!
+	gi = []
+	gv = []
+	for it in goal:
+		gi.append(it)
+		gv.append(goal[it])
+	gn = len(gi)
+	g0 = gi[0]
+	v0 = gv[0]
+	g1 = None
+	v1 = 0
+	if gn == 2:
+		g1 = gi[1]
+		v1 = gv[1]
 	# carry on from the column after the one the last round ended on
+	x = get_pos_x()
+	y = get_pos_y()
+	if not small:
+		move(East)
+		x = (x + 1) % w
+	# Fast paths for n == 3, 4, 6 (99% of 1-drone time!)
+	if n == 3 and not small:
+		while True:
+			p = choose3()
+			ce = p[0]
+			co = p[1]
+			if ce == co and plant_on:
+				if ce == Entities.Grass:
+					co = Entities.Bush
+					if FL[2]:
+						ce = Entities.Tree
+						co = Entities.Grass
+				else:
+					co = Entities.Grass
+			# Call third(ce, co) ONCE per pass instead of 3x!
+			cl = [ce, co, third(ce, co)]
+			f0 = TF[cl[0]]
+			f1 = TF[cl[1]]
+			f2 = TF[cl[2]]
+			fs = [f0, f1, f2]
+			fa = fs[y]
+			fb = fs[(y + 1) % 3]
+			fc = fs[(y + 2) % 3]
+			fa()
+			move(North)
+			fb()
+			move(North)
+			fc()
+			if gn == 1:
+				if num_items(g0) >= v0:
+					return 0
+			elif gn == 2:
+				if num_items(g0) >= v0 and num_items(g1) >= v1:
+					return 0
+			else:
+				done = True
+				for q in range(gn):
+					if num_items(gi[q]) < gv[q]:
+						done = False
+				if done:
+					return 0
+			move(East)
+			fc()
+			move(North)
+			fa()
+			move(North)
+			fb()
+			if gn == 1:
+				if num_items(g0) >= v0:
+					return 0
+			elif gn == 2:
+				if num_items(g0) >= v0 and num_items(g1) >= v1:
+					return 0
+			else:
+				done = True
+				for q in range(gn):
+					if num_items(gi[q]) < gv[q]:
+						done = False
+				if done:
+					return 0
+			move(East)
+			fb()
+			move(North)
+			fc()
+			move(North)
+			fa()
+			if gn == 1:
+				if num_items(g0) >= v0:
+					return 0
+			elif gn == 2:
+				if num_items(g0) >= v0 and num_items(g1) >= v1:
+					return 0
+			else:
+				done = True
+				for q in range(gn):
+					if num_items(gi[q]) < gv[q]:
+						done = False
+				if done:
+					return 0
+			move(East)
+			PEND[Items.Hay] = 0
+			PEND[Items.Wood] = 0
+			PEND[Items.Carrot] = 0
+	if (n == 4 or n == 6) and w == n:
+		y0 = y % 2
+		pi1 = -1
+		if len(flags) > 3:
+			pi1 = flags[3]
+		e_grass = Entities.Grass
+		e_tree = Entities.Tree
+		e_bush = Entities.Bush
+		e_car = Entities.Carrot
+		g_soil = Grounds.Soil
+		i_wood = Items.Wood
+		i_car = Items.Carrot
+		i_hay = Items.Hay
+		i_wat = Items.Water
+		pend = PEND
+		wt_lo = WT_LO
+		yc_t = YC[e_tree]
+		yc_b = YC[e_bush]
+		yc_c = YC[e_car]
+		has_sun = num_unlocked(Unlocks.Sunflowers) > 0
+		while True:
+			p = choose3()
+			ce = p[0]
+			co = p[1]
+			if ce == co and plant_on:
+				if ce == e_grass and FL[2]:
+					ce = e_tree
+				elif ce == e_grass:
+					co = e_bush
+				else:
+					co = e_grass
+			fe = TF[ce]
+			fo = TF[co]
+			for i in range(n):
+				if i > 0:
+					done = False
+					if gn == 1:
+						done = num_items(g0) >= v0
+					elif gn == 2:
+						done = num_items(g0) >= v0 and num_items(g1) >= v1
+					else:
+						done = True
+						for q in range(gn):
+							if num_items(gi[q]) < gv[q]:
+								done = False
+					if done:
+						if pi1 < 0:
+							return 0
+						while pi1 < len(P_PLAN):
+							u0 = P_PLAN[pi1][0]
+							if num_unlocked(u0) >= P_PLAN[pi1][1]:
+								pi1 += 1
+								continue
+							if lacking(u0) == None:
+								buy(u0)
+								pi1 += 1
+								continue
+							break
+						if pi1 >= len(P_PLAN) or get_world_size() != n:
+							return 0
+						if num_unlocked(Unlocks.Sunflowers) > 0 and num_items(Items.Power) < PM_LO:
+							return 0
+						it0 = lacking(P_PLAN[pi1][0])
+						if it0 != i_hay and it0 != i_wood and it0 != i_car:
+							return 0
+						NEED = set_need(P_PLAN, pi1)
+						goal = NEED[2]
+						need_vars()
+						lt = lvl_mult(Unlocks.Trees)
+						lc = lvl_mult(Unlocks.Carrots)
+						yc_t = 5 * lt * 2
+						yc_b = lt * 2
+						yc_c = lc * 2
+						YC[e_tree] = yc_t
+						YC[e_bush] = yc_b
+						YC[e_car] = yc_c
+						gi = []
+						gv = []
+						for it in goal:
+							gi.append(it)
+							gv.append(goal[it])
+						gn = len(gi)
+						g0 = gi[0]
+						v0 = gv[0]
+						if gn == 2:
+							g1 = gi[1]
+							v1 = gv[1]
+						pend[i_hay] = 0
+						pend[i_wood] = 0
+						pend[i_car] = 0
+						p = choose3()
+						ce = p[0]
+						co = p[1]
+						if ce == co and plant_on:
+							if ce == e_grass and FL[2]:
+								ce = e_tree
+							elif ce == e_grass:
+								co = e_bush
+							else:
+								co = e_grass
+						fe = TF[ce]
+						fo = TF[co]
+					move(East)
+					x = (x + 1) % n
+					if i % 2 == 0 and not done:
+						p = choose3()
+						ce = p[0]
+						co = p[1]
+						if ce == co and plant_on:
+							if ce == e_grass and FL[2]:
+								ce = e_tree
+							elif ce == e_grass:
+								co = e_bush
+							else:
+								co = e_grass
+						fe = TF[ce]
+						fo = TF[co]
+				ev_first = (x + y0) % 2 == 0
+				if co == e_grass and (ce == e_tree or ce == e_car):
+					if ce == e_tree:
+						for _k in range(n // 2):
+							if ev_first:
+								e = get_entity_type()
+								if e != None:
+									if e == e_grass or can_harvest():
+										harvest()
+										if plant(e_tree):
+											pend[i_wood] += yc_t
+											if get_water() < wt_lo and num_items(i_wat) >= 1:
+												use_item(i_wat)
+								elif plant(e_tree):
+									pend[i_wood] += yc_t
+									if get_water() < wt_lo and num_items(i_wat) >= 1:
+										use_item(i_wat)
+								move(North)
+								e = get_entity_type()
+								if e == e_grass:
+									if can_harvest():
+										harvest()
+								elif e != None:
+									if can_harvest():
+										harvest()
+										if get_ground_type() == g_soil:
+											till()
+								elif get_ground_type() == g_soil:
+									till()
+							else:
+								e = get_entity_type()
+								if e == e_grass:
+									if can_harvest():
+										harvest()
+								elif e != None:
+									if can_harvest():
+										harvest()
+										if get_ground_type() == g_soil:
+											till()
+								elif get_ground_type() == g_soil:
+									till()
+								move(North)
+								e = get_entity_type()
+								if e != None:
+									if e == e_grass or can_harvest():
+										harvest()
+										if plant(e_tree):
+											pend[i_wood] += yc_t
+											if get_water() < wt_lo and num_items(i_wat) >= 1:
+												use_item(i_wat)
+								elif plant(e_tree):
+									pend[i_wood] += yc_t
+									if get_water() < wt_lo and num_items(i_wat) >= 1:
+										use_item(i_wat)
+							if _k < n // 2 - 1:
+								move(North)
+					else:
+						for _k in range(n // 2):
+							if ev_first:
+								e = get_entity_type()
+								if e != None:
+									if e == e_grass or can_harvest():
+										harvest()
+										if get_ground_type() != g_soil:
+											till()
+										if plant(e_car):
+											pend[i_car] += yc_c
+								else:
+									if get_ground_type() != g_soil:
+										till()
+									if plant(e_car):
+										pend[i_car] += yc_c
+								move(North)
+								e = get_entity_type()
+								if e == e_grass:
+									if can_harvest():
+										harvest()
+								elif e != None:
+									if can_harvest():
+										harvest()
+										if get_ground_type() == g_soil:
+											till()
+								elif get_ground_type() == g_soil:
+									till()
+							else:
+								e = get_entity_type()
+								if e == e_grass:
+									if can_harvest():
+										harvest()
+								elif e != None:
+									if can_harvest():
+										harvest()
+										if get_ground_type() == g_soil:
+											till()
+								elif get_ground_type() == g_soil:
+									till()
+								move(North)
+								e = get_entity_type()
+								if e != None:
+									if e == e_grass or can_harvest():
+										harvest()
+										if get_ground_type() != g_soil:
+											till()
+										if plant(e_car):
+											pend[i_car] += yc_c
+								else:
+									if get_ground_type() != g_soil:
+										till()
+									if plant(e_car):
+										pend[i_car] += yc_c
+							if _k < n // 2 - 1:
+								move(North)
+				else:
+					if ev_first:
+						fa = fe
+						fb = fo
+					else:
+						fa = fo
+						fb = fe
+					if n == 4:
+						fa()
+						move(North)
+						fb()
+						move(North)
+						fa()
+						move(North)
+						fb()
+					else:
+						fa()
+						move(North)
+						fb()
+						move(North)
+						fa()
+						move(North)
+						fb()
+						move(North)
+						fa()
+						move(North)
+						fb()
+				y0 = 1 - y0
+			done = False
+			if gn == 1:
+				done = num_items(g0) >= v0
+			elif gn == 2:
+				done = num_items(g0) >= v0 and num_items(g1) >= v1
+			else:
+				done = True
+				for q in range(gn):
+					if num_items(gi[q]) < gv[q]:
+						done = False
+			if done:
+				if pi1 < 0:
+					return 0
+				while pi1 < len(P_PLAN):
+					u0 = P_PLAN[pi1][0]
+					if num_unlocked(u0) >= P_PLAN[pi1][1]:
+						pi1 += 1
+						continue
+					if lacking(u0) == None:
+						buy(u0)
+						pi1 += 1
+						continue
+					break
+				if pi1 >= len(P_PLAN) or get_world_size() != n:
+					return 0
+				if num_unlocked(Unlocks.Sunflowers) > 0 and num_items(Items.Power) < PM_LO:
+					return 0
+				it0 = lacking(P_PLAN[pi1][0])
+				if it0 != i_hay and it0 != i_wood and it0 != i_car:
+					return 0
+				NEED = set_need(P_PLAN, pi1)
+				goal = NEED[2]
+				need_vars()
+				lt = lvl_mult(Unlocks.Trees)
+				lc = lvl_mult(Unlocks.Carrots)
+				yc_t = 5 * lt * 2
+				yc_b = lt * 2
+				yc_c = lc * 2
+				YC[e_tree] = yc_t
+				YC[e_bush] = yc_b
+				YC[e_car] = yc_c
+				gi = []
+				gv = []
+				for it in goal:
+					gi.append(it)
+					gv.append(goal[it])
+				gn = len(gi)
+				g0 = gi[0]
+				v0 = gv[0]
+				if gn == 2:
+					g1 = gi[1]
+					v1 = gv[1]
+			move(East)
+			x = (x + 1) % n
+			pend[i_hay] = 0
+			pend[i_wood] = 0
+			pend[i_car] = 0
+	# Fallback for small / other sizes
 	x0 = (get_pos_x() + 1) % w
 	while True:
 		p = None
 		for i in range(w):
 			x = (x0 + i) % w
 			if i > 0:
-				# checked every column, so the unlock is bought as soon as it is affordable
 				done = True
 				for it in goal:
 					if num_items(it) < goal[it]:
@@ -540,44 +1145,16 @@ def mixed_job(i, d, need, flags):
 					move(East)
 				else:
 					go_n(x, get_pos_y(), n)
-			if sun_on and x < SUN_COLS:
-				if len(SUN) >= SUN_COLS * n:
-					# the strip is full: only its highest flower is ever cut, so walk past the rest
-					while len(SUN) >= 10:
-						mp = None
-						m = 0
-						for q in SUN:
-							if SUN[q] > m:
-								m = SUN[q]
-								mp = q
-						if mp[0] != x:
-							break
-						go(x, mp[1])
-						if not can_harvest():
-							break
-						sun_cell()
-					continue
-				for k in range(n):
-					sun_cell()
-					if k < n - 1 or w == 1:
-						move(North)
-				continue
 			if p == None or (n != 3 and i % 2 == 0):
-				# a 3x3 farm keeps its crop types for the whole pass: rows of one type each
 				p = choose3()
 			ce = p[0]
 			co = p[1]
 			if ce == co and plant_on:
-				# a mix of crop types lets some plants find their companion (x5 even before polyculture)
 				if ce == Entities.Grass and FL[2] and n != 3:
-					# hay wanted: grass on the odd cells and trees (not bushes) on the even ones,
-					# 5x the wood a cut, and trees already standing when the weird round starts
 					ce = Entities.Tree
 				elif ce == Entities.Grass:
 					co = Entities.Bush
 					if FL[2]:
-						# trees rather than bushes beside the grass: cut less often, and standing ready
-						# for the weird substance round
 						ce = Entities.Tree
 						co = Entities.Grass
 				else:
@@ -590,28 +1167,6 @@ def mixed_job(i, d, need, flags):
 				for k in range(n):
 					tend_wait(cs[get_pos_y() % 2])
 					move(North)
-			elif n == 3:
-				# 3x3: a checkerboard does not fit the torus (column 2 meets column 0), so each row
-				# holds one of three types: a plant's companion cell then holds its own type 1 time
-				# in 5 instead of about 1 in 2, and 0.27 of the harvests get the x5 instead of 0.19
-				cl = [ce, co, third(ce, co)]
-				for k in range(2):
-					tend_fast(cl[get_pos_y()])
-					move(North)
-				tend_fast(cl[get_pos_y()])
-			elif n % 2 == 0:
-				# one function per crop type, called in pairs: fewer ops a cell than tend_fast
-				y0 = get_pos_y() % 2
-				fa = TF[cs[y0]]
-				fb = TF[cs[1 - y0]]
-				for k in range(n // 2 - 1):
-					fa()
-					move(North)
-					fb()
-					move(North)
-				fa()
-				move(North)
-				fb()
 			else:
 				for k in range(n - 1):
 					tend_fast(cs[get_pos_y() % 2])
@@ -627,7 +1182,7 @@ def mixed_job(i, d, need, flags):
 			PEND[k] = 0
 
 
-def mixed_ham(cl, m, n, k, lp, goal, strip, weird, fm):
+def mixed_ham(cl, m, n, k, lp, goal, strip, weird, fm, pi):
 	# my columns walked as one closed loop (up the first column, then a snake back down the
 	# others): every cell once a lap with no steps back west; segment k is cells k*n..k*n+n-1
 	c0 = cl[0]
@@ -661,24 +1216,63 @@ def mixed_ham(cl, m, n, k, lp, goal, strip, weird, fm):
 			ds.append(North)
 		else:
 			ds.append(South)
+	c0_col = COLS[0]
+	c1_col = COLS[1]
+	rrk = RRK[0]
+	if not fm:
+		for ct in [Entities.Carrot, Entities.Tree, Entities.Bush, Entities.Grass]:
+			YLD[ct] = yield_of(ct)
 	j = 0
 	t = k * n
 	go_n(px[t], py[t], n)
 	while True:
 		if lp and j > 0:
-			done = True
-			for it in goal:
-				if num_items(it) < goal[it]:
-					done = False
-			if done or (k == 0 and num_items(Items.Power) < LP_PW):
-				return (k, POLY)
+			if pi >= 0:
+				adv = False
+				while pi < len(P_PLAN):
+					u0 = P_PLAN[pi][0]
+					if num_unlocked(u0) >= P_PLAN[pi][1]:
+						pi += 1
+						adv = True
+						continue
+					if lacking(u0) == None:
+						buy(u0)
+						pi += 1
+						adv = True
+						continue
+					break
+				if adv:
+					if pi >= len(P_PLAN) or get_world_size() != n:
+						return (k, POLY)
+					it0 = lacking(P_PLAN[pi][0])
+					if it0 != Items.Hay and it0 != Items.Wood and it0 != Items.Carrot:
+						return (k, POLY)
+					global NEED
+					NEED = set_need(P_PLAN, pi)
+					goal = NEED[2]
+					need_vars()
+					for ct in [Entities.Carrot, Entities.Tree, Entities.Bush, Entities.Grass]:
+						YLD[ct] = yield_of(ct)
+					PEND[Items.Hay] = 0
+					PEND[Items.Wood] = 0
+					PEND[Items.Carrot] = 0
+				if k == 0 and num_items(Items.Power) < LP_PW:
+					return (k, POLY)
+			else:
+				done = True
+				for it in goal:
+					if num_items(it) < goal[it]:
+						done = False
+				if done or (k == 0 and num_items(Items.Power) < LP_PW):
+					return (k, POLY)
 			if k == 0:
-				for it in PEND:
-					PEND[it] = 0
+				PEND[Items.Hay] = 0
+				PEND[Items.Wood] = 0
+				PEND[Items.Carrot] = 0
 		p3 = choose3()
 		ce = p3[0]
 		co = p3[1]
-		if ce == co and not POLY and num_unlocked(Unlocks.Plant) > 0:
+		if ce == co and not POLY and FL[0]:
 			if ce == Entities.Grass and FL[2]:
 				ce = Entities.Tree
 			elif ce == Entities.Grass:
@@ -688,7 +1282,92 @@ def mixed_ham(cl, m, n, k, lp, goal, strip, weird, fm):
 		cs = [ce, co]
 		if fm:
 			for q in range(t, t + n):
-				tend_fm(pts[q], cs[par[q]])
+				pos = pts[q]
+				e = get_entity_type()
+				w_in = pos in WANT
+				if e != None and e != Entities.Grass and not can_harvest():
+					if not w_in or WANT[pos][0] == e:
+						move(ds[q])
+						continue
+				if e != None:
+					harvest()
+				if pos in REQ:
+					rc = REQ.pop(pos)
+					if rc in WANT and WANT[rc][1] == pos:
+						WANT.pop(rc)
+				if w_in:
+					c = WANT[pos][0]
+				else:
+					c = cs[par[q]]
+				planted = True
+				if c == Entities.Grass:
+					if get_ground_type() == Grounds.Soil:
+						plant(Entities.Grass)
+				else:
+					if c == Entities.Carrot and get_ground_type() != Grounds.Soil:
+						till()
+					if not plant(c):
+						planted = False
+					else:
+						PEND[IT[c]] += YLD[c]
+						if not w_in and get_water() < WM_LO and num_items(Items.Water) >= 1:
+							use_item(Items.Water)
+				if planted:
+					if w_in:
+						if c == ce or c == co or (c == Entities.Bush and ce == Entities.Tree):
+							comp = get_companion()
+							if comp != None:
+								cp = comp[1]
+								if cp[0] >= c0_col and cp[0] < c1_col and cp != pos and not (cp in WANT):
+									if comp[0] != Entities.Tree or ce != Entities.Tree or (cp[0] + cp[1]) % 2 == 0:
+										WANT[cp] = (comp[0], pos)
+										REQ[pos] = cp
+					else:
+						for r2 in range(rrk):
+							comp = get_companion()
+							if comp == None:
+								break
+							cp = comp[1]
+							if cp[0] >= c0_col and cp[0] < c1_col and cp != pos:
+								if comp[0] != Entities.Tree or ce != Entities.Tree or (cp[0] + cp[1]) % 2 == 0:
+									WANT[cp] = (comp[0], pos)
+									REQ[pos] = cp
+									break
+							if r2 == rrk - 1 or (c == Entities.Grass and get_ground_type() != Grounds.Soil):
+								break
+							harvest()
+							if c != Entities.Grass or get_ground_type() == Grounds.Soil:
+								if not plant(c):
+									break
+				move(ds[q])
+		elif not strip and not weird and not POLY:
+			for q in range(t, t + n):
+				c = cs[par[q]]
+				e = get_entity_type()
+				if e == Entities.Grass:
+					if c == Entities.Grass:
+						if can_harvest():
+							harvest()
+						if get_ground_type() == Grounds.Soil:
+							till()
+						move(ds[q])
+						continue
+					harvest()
+				elif e != None:
+					if not can_harvest():
+						move(ds[q])
+						continue
+					harvest()
+				if c == Entities.Grass:
+					if get_ground_type() == Grounds.Soil:
+						till()
+				else:
+					if c == Entities.Carrot and get_ground_type() != Grounds.Soil:
+						till()
+					if plant(c):
+						PEND[IT[c]] += YLD[c]
+						if (c == Entities.Tree or c == Entities.Carrot) and get_water() < WT_LO and num_items(Items.Water) >= 1:
+							use_item(Items.Water)
 				move(ds[q])
 		else:
 			for q in range(t, t + n):
@@ -759,22 +1438,40 @@ FL = []
 
 
 def choose3():
-	# (choose(True), choose(False)) on the needs and flags need_vars() set; sh() inlined for speed
 	be = Entities.Grass
 	bo = be
-	hv = num_items(Items.Hay) + PEND[Items.Hay]
+	sd = 0
+	chv = -1
+	if POLY and NV[6] > 0:
+		chv = num_items(Items.Carrot) + PEND[Items.Carrot]
+		if NV[6] > chv:
+			sd = (NV[6] - chv) // 8
+	hay = num_items(Items.Hay)
+	hv = hay + PEND[Items.Hay]
 	c0 = NV[0]
 	l0 = NV[1]
+	if sd > 0:
+		if hay < FL[5] * 40:
+			c0 += sd
+		else:
+			l0 += sd
 	bs = 0
 	if c0 > hv:
 		bs = 10 + (c0 - hv) / c0
 	if l0 > hv:
 		bs += (l0 - hv) / l0
 	so = bs
+	wood = 0
 	if FL[0]:
-		hv = num_items(Items.Wood) + PEND[Items.Wood]
+		wood = num_items(Items.Wood)
+		hv = wood + PEND[Items.Wood]
 		c0 = NV[2]
 		l0 = NV[3]
+		if sd > 0:
+			if wood < FL[4] * 40:
+				c0 += sd
+			else:
+				l0 += sd
 		s = 0
 		if c0 > hv:
 			s = 10 + (c0 - hv) / c0
@@ -782,13 +1479,11 @@ def choose3():
 			s += (l0 - hv) / l0
 		if FL[1]:
 			hv = num_items(Items.Weird_Substance) + PEND[Items.Weird_Substance]
-			c0 = NV[4]
-			l0 = NV[5]
 			s2 = 0
-			if c0 > hv:
-				s2 = 10 + (c0 - hv) / c0
-			if l0 > hv:
-				s2 += (l0 - hv) / l0
+			if NV[4] > hv:
+				s2 = 10 + (NV[4] - hv) / NV[4]
+			if NV[5] > hv:
+				s2 += (NV[5] - hv) / NV[5]
 			if s2 > s:
 				s = s2
 		if s > bs:
@@ -799,20 +1494,18 @@ def choose3():
 				so = s
 				be = Entities.Bush
 				bo = be
-	if FL[3]:
-		hv = num_items(Items.Carrot) + PEND[Items.Carrot]
-		c0 = NV[6]
-		l0 = NV[7]
+	if FL[3] and wood >= FL[4] and hay >= FL[5]:
+		if chv < 0:
+			chv = num_items(Items.Carrot) + PEND[Items.Carrot]
 		s = 0
-		if c0 > hv:
-			s = 10 + (c0 - hv) / c0
-		if l0 > hv:
-			s += (l0 - hv) / l0
-		if (s > bs or s > so) and num_items(Items.Wood) >= FL[4] and num_items(Items.Hay) >= FL[5]:
-			if s > bs:
-				be = Entities.Carrot
-			if s > so:
-				bo = Entities.Carrot
+		if NV[6] > chv:
+			s = 10 + (NV[6] - chv) / NV[6]
+		if NV[7] > chv:
+			s += (NV[7] - chv) / NV[7]
+		if s > bs:
+			be = Entities.Carrot
+		if s > so:
+			bo = Entities.Carrot
 	return (be, bo)
 
 
@@ -830,6 +1523,9 @@ def mz_serve3(goal, per, cost, g0, park):
 	own = MZ_OWN
 	known = MZ_DP
 	paths = MZ_PATH
+	dd = [n, 1, -n, -1]
+	dirs = DIRS
+	rdirs = RDIRS
 	home = MZ_PARK
 	race = MZ_RACE
 	rep = 0
@@ -979,7 +1675,7 @@ def mz_serve3(goal, per, cost, g0, park):
 		if go_for:
 			if cur == home and c in paths:
 				for k in paths[c]:
-					move(DIRS[k])
+					move(dirs[k])
 			elif MZ_VIA and cur in paths and c in paths:
 				# from where I stand: back to where my way from the park and its way to the
 				# spot part, then on (shorter than the map's tree once walls have come down)
@@ -992,9 +1688,9 @@ def mz_serve3(goal, per, cost, g0, park):
 				if not (MZ_SC and mz_walk(cur, c, len(p) + len(q) - 2 * j)):
 					# (while no wall has come down on my map, the ways are its tree: this is its path)
 					for i in range(len(p) - 1, j - 1, -1):
-						move(RDIRS[p[i]])
+						move(rdirs[p[i]])
 					for i in range(j, len(q)):
-						move(DIRS[q[i]])
+						move(dirs[q[i]])
 			else:
 				mz_walk(cur, c, 9999)
 			cur = c
@@ -1046,8 +1742,8 @@ def mz_serve3(goal, per, cost, g0, park):
 								# the maze is gone: off to my start for the next one, the short way
 								break
 						k = p[i]
-						move(RDIRS[k])
-						x = x - DX[k] - DY[k] * n
+						move(rdirs[k])
+						x = x - dd[k]
 						wk.append(x)
 						if mz_try(x):
 							got = True
@@ -1057,10 +1753,15 @@ def mz_serve3(goal, per, cost, g0, park):
 						adj = MZ_ADJ
 						q = []
 						for x2 in wk:
+							if not (x2 in paths):
+								continue
 							for k in adj[x2]:
-								y = x2 + DX[k] + DY[k] * n
+								y = x2 + dd[k]
 								if not (y in paths):
-									pass
+									if len(paths[x2]) < race:
+										paths[y] = paths[x2] + [k]
+										if y in adj:
+											q.append(y)
 								elif len(paths[x2]) + 1 < len(paths[y]):
 									paths[y] = paths[x2] + [k]
 									q.append(y)
@@ -1074,10 +1775,15 @@ def mz_serve3(goal, per, cost, g0, park):
 							px = paths[x2]
 							L = len(px) + 1
 							for k in adj[x2]:
-								y = x2 + DX[k] + DY[k] * n
-								if y in paths and L < len(paths[y]):
+								y = x2 + dd[k]
+								if y in paths:
+									if L < len(paths[y]):
+										paths[y] = px + [k]
+										q.append(y)
+								elif L <= race:
 									paths[y] = px + [k]
-									q.append(y)
+									if y in adj:
+										q.append(y)
 						MZ_PATH = paths
 						MZ_SC = True
 					cur = x
@@ -1178,11 +1884,11 @@ def tend_wait(c):
 	tend_plain(c)
 
 
-def mixed_round(need):
+def mixed_round(need, pi=-1):
 	strip = False
 	weird = Items.Weird_Substance in need[0] and num_unlocked(Unlocks.Fertilizer) > 0
 	global LPS
-	LPS = all_drones(mixed_job, need, (strip, weird, LPS))
+	LPS = all_drones(mixed_job, need, (strip, weird, LPS, pi))
 
 
 # ---- polyculture farm ----------------------------------------------------------------------------
@@ -2173,7 +2879,7 @@ def power_mini():
 				if plant(Entities.Sunflower):
 					m = measure()
 					sf[pos] = m
-					if m >= 13 and len(sf) >= n * w - 14 and get_water() < 0.25 and num_items(Items.Water) >= 5:
+					if m >= 12 and len(sf) >= n * w - 14 and get_water() < 0.25 and num_items(Items.Water) >= 5:
 						use_item(Items.Water)
 			if k < n - 1:
 				move(North)
@@ -2379,23 +3085,32 @@ def pk_pass(px, py, L, seed, i, n, a, pdir):
 	t0 = get_time()
 	todo = []
 	p0 = num_items(Items.Pumpkin)
+	e_pk = Entities.Pumpkin
+	e_dp = Entities.Dead_Pumpkin
+	g_soil = Grounds.Soil
+	i_car = Items.Carrot
+	i_wat = Items.Water
+	wlo = PK_WLO
+	Lm1 = L - 1
 	for t in range(L):
 		e = get_entity_type()
-		if e != Entities.Pumpkin:
-			if e == Entities.Dead_Pumpkin:
-				plant(Entities.Pumpkin)
+		if e != e_pk:
+			if e == e_dp:
+				plant(e_pk)
 			else:
 				if e != None:
 					harvest()
-				if num_items(Items.Carrot) < seed:
+				if num_items(i_car) < seed:
 					return 0
-				soil()
-				plant(Entities.Pumpkin)
-			pk_wet()
+				if get_ground_type() != g_soil:
+					till()
+				plant(e_pk)
+			if get_water() < wlo and num_items(i_wat) >= 1:
+				use_item(i_wat)
 			todo.append(t)
 		elif not can_harvest():
 			todo.append(t)
-		if t < L - 1:
+		if t < Lm1:
 			move(pdir[t])
 	# first revisit pass goes oldest-first (FIFO) so early dead pumpkins are replanted immediately
 	# instead of walking backward over just-planted cells; later passes pick the nearest end
@@ -2455,7 +3170,7 @@ def pumpkin_round(goal):
 		d = min(max_drones(), width() * get_world_size())
 	n = get_world_size()
 	r = 0
-	if PK_PERS and d >= PK_PERS_MIN and n >= 6:
+	if PK_PERS and ((d >= PK_PERS_MIN and n >= 6) or (d >= 2 and n >= 8)):
 		# several rounds with the same drones: drone 0 harvests once the field has merged and
 		# the others replant as soon as their cells are cut
 		per = n * n * 6 * lvl_mult(Unlocks.Pumpkins)
@@ -2748,18 +3463,34 @@ def cactus3_job(i, d, a):
 				lv = 15 - (p - 2 - 1)
 		go_n(px[0], py[0], n)
 		tl = get_time()
-		for k in range(L):
-			if is_cac[k]:
-				if get_entity_type() != Entities.Cactus:
-					clear_cell()
-					soil()
-					plant(Entities.Cactus)
+		e_cac = Entities.Cactus
+		e_sun = Entities.Sunflower
+		g_soil = Grounds.Soil
+		Lm1 = L - 1
+		if r > 0 and not wd:
+			for k in range(L):
+				if is_cac[k]:
+					plant(e_cac)
 					tl = get_time()
-			elif get_entity_type() != None:
-				if wd or not k in sfi or get_entity_type() != Entities.Sunflower:
-					harvest()
-			if k < L - 1:
-				move(fdir[k])
+				if k < Lm1:
+					move(fdir[k])
+		else:
+			for k in range(L):
+				if is_cac[k]:
+					e = get_entity_type()
+					if e != e_cac:
+						if e != None:
+							harvest()
+						if get_ground_type() != g_soil:
+							till()
+						plant(e_cac)
+						tl = get_time()
+				else:
+					e = get_entity_type()
+					if e != None and (wd or not k in sfi or e != e_sun):
+						harvest()
+				if k < Lm1:
+					move(fdir[k])
 		# back along the path: fix the middles
 		k = L - 1
 		while k >= 0:
@@ -2987,25 +3718,21 @@ def bd_cells_n():
 
 
 def cj_fix(k, ch, V, wl):
-	# make chain cell k (the drone stands on it) fit all its neighbours: swap with the largest
-	# lower or smallest upper neighbour out of order until none is; cells a swap changed go on wl
 	NB = ch[1][k]
 	while True:
 		h = measure()
 		while h == None:
 			h = measure()
 		V[k] = h
-		for e in NB:
-			z = measure(DIRS[e[0]])
-			while z == None:
-				z = measure(DIRS[e[0]])
-			V[e[1]] = z
 		ml = -1
 		mu = 10
 		el = None
 		eu = None
 		for e in NB:
-			z = V[e[1]]
+			z = measure(DIRS[e[0]])
+			while z == None:
+				z = measure(DIRS[e[0]])
+			V[e[1]] = z
 			if e[2]:
 				if z > ml:
 					ml = z
@@ -3070,7 +3797,6 @@ def cj_sort(ch):
 		wl[best] = False
 		go_n(R[best][0], R[best][1], get_world_size())
 		cj_fix(best, ch, V, wl)
-
 
 def cactus_round(weird, R):
 	global CJ_N
@@ -3338,7 +4064,7 @@ MZ_HEALN = 24
 MZ_PRX = 24
 # for these drone counts (bits: 2, 4, 8, 16) half the drones map the maze, then each hands half
 # of its cells (cut at one tree edge, so the halves are even) to a new drone
-MZ_HALF = 0
+MZ_HALF = 2
 
 
 def mz_starts(n, d):
@@ -3357,32 +4083,34 @@ def mz_starts(n, d):
 
 def mz_walk(a, b, lim):
 	# along the map's tree from cell a to cell b, if that is under lim steps (True if walked)
-	n = MZ_N
+	dd = DD
+	bk = BACK
+	dirs = DIRS
 	pd = MZ_PD
 	dp = MZ_DP
 	up = []
 	down = []
 	while dp[a] > dp[b]:
 		k = pd[a]
-		up.append(BACK[k])
-		a = a - DX[k] - DY[k] * n
+		up.append(bk[k])
+		a -= dd[k]
 	while dp[b] > dp[a]:
 		k = pd[b]
 		down.append(k)
-		b = b - DX[k] - DY[k] * n
+		b -= dd[k]
 	while a != b:
 		k = pd[a]
-		up.append(BACK[k])
-		a = a - DX[k] - DY[k] * n
+		up.append(bk[k])
+		a -= dd[k]
 		k = pd[b]
 		down.append(k)
-		b = b - DX[k] - DY[k] * n
+		b -= dd[k]
 	if len(up) + len(down) >= lim:
 		return False
 	for k in up:
-		move(DIRS[k])
+		move(dirs[k])
 	for i in range(len(down) - 1, -1, -1):
-		move(DIRS[down[i]])
+		move(dirs[down[i]])
 	return True
 
 
@@ -3425,7 +4153,7 @@ def mz_try(x):
 		for k in range(4):
 			qx = px + DX[k]
 			qy = py + DY[k]
-			if qx >= 0 and qy >= 0 and qx < n and qy < n and (qx + qy * n) in adj and not (k in adj[x]):
+			if qx >= 0 and qy >= 0 and qx < n and qy < n and not (k in adj[x]):
 				pr.append(k)
 	if len(pr) == 0:
 		MZ_PROBE[x] = pr
@@ -3434,9 +4162,14 @@ def mz_try(x):
 	got = False
 	for k in pr:
 		if can_move(DIRS[k]):
-			y = x + DX[k] + DY[k] * n
+			y = x + DD[k]
 			adj[x].append(k)
-			adj[y].append(BACK[k])
+			if y in adj:
+				adj[y].append(BACK[k])
+			else:
+				adj[y] = [BACK[k]]
+				MZ_DP[y] = MZ_DP[x] + 1
+				MZ_PD[y] = k
 			if y in MZ_PROBE:
 				py = MZ_PROBE[y]
 				b = BACK[k]
@@ -3676,6 +4409,9 @@ def mz_serve(goal, per, cost, g0, park):
 	own = MZ_OWN
 	known = MZ_DP
 	paths = MZ_PATH
+	dd = [n, 1, -n, -1]
+	dirs = DIRS
+	rdirs = RDIRS
 	home = MZ_PARK
 	race = MZ_RACE
 	rep = 0
@@ -3818,7 +4554,7 @@ def mz_serve(goal, per, cost, g0, park):
 		if go_for:
 			if cur == home and c in paths:
 				for k in paths[c]:
-					move(DIRS[k])
+					move(dirs[k])
 			elif MZ_VIA and cur in paths and c in paths:
 				# from where I stand: back to where my way from the park and its way to the
 				# spot part, then on (shorter than the map's tree once walls have come down)
@@ -3831,9 +4567,9 @@ def mz_serve(goal, per, cost, g0, park):
 				if not (MZ_SC and mz_walk(cur, c, len(p) + len(q) - 2 * j)):
 					# (while no wall has come down on my map, the ways are its tree: this is its path)
 					for i in range(len(p) - 1, j - 1, -1):
-						move(RDIRS[p[i]])
+						move(rdirs[p[i]])
 					for i in range(j, len(q)):
-						move(DIRS[q[i]])
+						move(dirs[q[i]])
 			else:
 				mz_walk(cur, c, 9999)
 			cur = c
@@ -3885,8 +4621,8 @@ def mz_serve(goal, per, cost, g0, park):
 								# the maze is gone: off to my start for the next one, the short way
 								break
 						k = p[i]
-						move(RDIRS[k])
-						x = x - DX[k] - DY[k] * n
+						move(rdirs[k])
+						x = x - dd[k]
 						wk.append(x)
 						if mz_try(x):
 							got = True
@@ -3896,10 +4632,15 @@ def mz_serve(goal, per, cost, g0, park):
 						adj = MZ_ADJ
 						q = []
 						for x2 in wk:
+							if not (x2 in paths):
+								continue
 							for k in adj[x2]:
-								y = x2 + DX[k] + DY[k] * n
+								y = x2 + dd[k]
 								if not (y in paths):
-									pass
+									if len(paths[x2]) < race:
+										paths[y] = paths[x2] + [k]
+										if y in adj:
+											q.append(y)
 								elif len(paths[x2]) + 1 < len(paths[y]):
 									paths[y] = paths[x2] + [k]
 									q.append(y)
@@ -3913,10 +4654,15 @@ def mz_serve(goal, per, cost, g0, park):
 							px = paths[x2]
 							L = len(px) + 1
 							for k in adj[x2]:
-								y = x2 + DX[k] + DY[k] * n
-								if y in paths and L < len(paths[y]):
+								y = x2 + dd[k]
+								if y in paths:
+									if L < len(paths[y]):
+										paths[y] = px + [k]
+										q.append(y)
+								elif L <= race:
 									paths[y] = px + [k]
-									q.append(y)
+									if y in adj:
+										q.append(y)
 						MZ_PATH = paths
 						MZ_SC = True
 					cur = x
@@ -4223,6 +4969,13 @@ def maze_round(s, goal):
 	MZ_MD = 0
 	if MZ_BUY > 0:
 		MZ_MD = max_drones()
+	if n == 8:
+		global mz_serve
+		global mz_explore
+		global MZ_LAZY
+		mz_serve = mz_serve3
+		mz_explore = mz_explore3
+		MZ_LAZY = False
 	clear()
 	act = 200 / (400 * 1.5 ** num_unlocked(Unlocks.Speed))
 	# farthest first, so the walks overlap the spawns
@@ -5740,7 +6493,6 @@ def play():
 			break
 		while L > 0:
 			if L < G2[ch]:
-				# no shortcut fits on any of the next L cells
 				for q in range(L):
 					move(NEXT[ch])
 					ch = ST0[ch]
@@ -5748,7 +6500,6 @@ def play():
 					hist[t] = ch
 				break
 			if SD2[ch] > L:
-				# SD2 is the shorter shortcut: none fits, the next cell on the cycle
 				move(NEXT[ch])
 				ch = ST0[ch]
 				L -= 1
@@ -5818,11 +6569,20 @@ def play():
 			i = RPOS[0][0][x * 4 + y % 4]
 		at = ch == ca
 		fr = False
+		so_run = []
+		for _q in range(N):
+			so_run.append(South)
+		rpos0 = RPOS[0]
+		rdir0 = RDIR[0]
+		tb0 = TB[0]
+		nbm1 = nb - 1
+		Nm1 = N - 1
+		ktm1 = DINO_KT - 1
 		while True:
 			if at:
-				if last or k + 1 >= DINO_KT:
+				if last or k >= ktm1:
 					if seg == nb:
-						if i < N - 1:
+						if i < Nm1:
 							move(South)
 						else:
 							move(East)
@@ -5830,7 +6590,7 @@ def play():
 						D = RDIR[sj[seg]][sm[seg]]
 						if i < len(D):
 							move(D[i])
-						elif seg + sj[seg] == nb - 1:
+						elif seg + sj[seg] == nbm1:
 							move(West)
 						else:
 							move(North)
@@ -5843,29 +6603,35 @@ def play():
 				ay = PY[ca]
 			if ax == 0:
 				sa = nb
-				ia = N - 1 - ay
+				ia = Nm1 - ay
 			else:
-				sa = sst[ay // 4]
-				ia = RPOS[sj[sa]][sm[sa]][ax * 4 * (sj[sa] + 1) + ay - 4 * sa]
-				if fr and sa == seg and ia > i and sj[seg] == 0:
-					# the apple is further on in this block, entered empty: the route of this
-					# branch of the tree that gets to it soonest
-					la = ax * 4 + ay - 4 * seg
-					m = CH[TB[DV[sm[seg]][i]][la]]
-					if RPOS[0][m][la] < ia:
-						sm[seg] = m
-						ia = RPOS[0][m][la]
+				ab = ay // 4
+				sa = sst[ab]
+				sjsa = sj[sa]
+				if sjsa == 0:
+					la = ax * 4 + ay - 4 * sa
+					ia = rpos0[sm[sa]][la]
+					if fr and sa == seg and ia > i:
+						m = CH[TB[DV[sm[seg]][i]][la]]
+						ia2 = rpos0[m][la]
+						if ia2 < ia:
+							sm[seg] = m
+							ia = ia2
+				else:
+					ia = RPOS[sjsa][sm[sa]][ax * 4 * (sjsa + 1) + ay - 4 * sa]
 			while seg != sa or i > ia:
 				if seg == nb:
-					for q in range(i, N - 1):
-						move(South)
+					for q in so_run[i:Nm1]:
+						move(q)
 					move(East)
 					t += N - i
 					seg = 0
 				else:
 					j = sj[seg]
-					D = RDIR[j][sm[seg]]
-					n = len(D)
+					if j == 0:
+						D = rdir0[sm[seg]]
+					else:
+						D = RDIR[j][sm[seg]]
 					if i == 0:
 						for q in D:
 							move(q)
@@ -5873,45 +6639,61 @@ def play():
 						for q in D[i:]:
 							move(q)
 					e = seg + j
-					if e == nb - 1:
+					if e == nbm1:
 						move(West)
 					else:
 						move(North)
-					t += n - i + 1
-					for b in range(seg, e + 1):
-						blast[b] = t - 1
+					t += len(D) - i + 1
+					if j == 0:
+						blast[seg] = t - 1
+					else:
+						for b in range(seg, e + 1):
+							blast[b] = t - 1
 					seg = e + 1
 				i = 0
 				fr = False
 				if seg < nb and ax > 0:
-					ab = ay // 4
 					jn = ab - seg
 					if jn >= 0:
-						e2 = sst[ab] + sj[sst[ab]]
+						e2 = sa + sj[sa]
 						low = t + 1 - k
 						free = True
-						for b in range(seg, e2 + 1):
-							if blast[b] >= low:
-								free = False
+						if seg == e2:
+							free = blast[seg] < low
+						else:
+							for b in range(seg, e2 + 1):
+								if blast[b] >= low:
+									free = False
+									break
 						if free:
 							ry = ay - 4 * ab
-							for b in range(seg, e2 + 1):
-								sst[b] = b
-								sj[b] = 0
-								sm[b] = 0
-							if SKIP and jn > 0 and ry <= 2 and ax < W:
-								sj[seg] = jn
-								sm[seg] = (ax - 1) // 2
-								for b in range(seg, ab + 1):
-									sst[b] = seg
-							elif jn == 0:
-								sm[seg] = CH[TB[0][ax * 4 + ry]]
+							if seg == e2:
+								sst[seg] = seg
+								sj[seg] = 0
+								sm[seg] = CH[tb0[ax * 4 + ry]]
+								sa = seg
+								ia = rpos0[sm[seg]][ax * 4 + ry]
+							else:
+								for b in range(seg, e2 + 1):
+									sst[b] = b
+									sj[b] = 0
+									sm[b] = 0
+								if SKIP and jn > 0 and ry <= 2 and ax < W:
+									sj[seg] = jn
+									sm[seg] = (ax - 1) // 2
+									for b in range(seg, ab + 1):
+										sst[b] = seg
+								elif jn == 0:
+									sm[seg] = CH[tb0[ax * 4 + ry]]
+								sa = sst[ab]
+								ia = RPOS[sj[sa]][sm[sa]][ax * 4 * (sj[sa] + 1) + ay - 4 * sa]
 							fr = True
-							sa = sst[ab]
-							ia = RPOS[sj[sa]][sm[sa]][ax * 4 * (sj[sa] + 1) + ay - 4 * sa]
 			if seg == nb:
-				for q in range(i, ia):
-					move(South)
+				for q in so_run[i:ia]:
+					move(q)
+			elif sj[seg] == 0:
+				for q in rdir0[sm[seg]][i:ia]:
+					move(q)
 			else:
 				for q in RDIR[sj[seg]][sm[seg]][i:ia]:
 					move(q)
@@ -5960,9 +6742,8 @@ def carrots_for(n):
 	while num_items(Items.Carrot) < n:
 		c = with_seeds({Items.Carrot: n * 2})
 		if num_unlocked(Unlocks.Polyculture) > 0 and max_drones() > width():
-			# more drones than columns: every drone tends a stretch of the field
 			d = min(max_drones(), width() * get_world_size())
-			spawn_node(0, d, d, (mixed_seg, (c, c, {Items.Carrot: n}), (False, False)))
+			spawn_node(0, d, d, (mixed_job, (c, c, {Items.Carrot: n}), (False, False)))
 		else:
 			mixed_round((c, c, {Items.Carrot: n}, 0))
 
@@ -6107,13 +6888,10 @@ def set_need(plan, i):
 
 
 def with_seeds(need):
-	# carrots are planted with wood and hay: one of each per carrot, divided by the companion bonus
+	if num_unlocked(Unlocks.Polyculture) > 0:
+		return need
 	if Items.Carrot in need:
-		seeds = need[Items.Carrot]
-		if num_unlocked(Unlocks.Polyculture) > 0:
-			seeds = seeds // 6
-		else:
-			seeds = seeds // (lvl_mult(Unlocks.Carrots) * 10)
+		seeds = need[Items.Carrot] // (lvl_mult(Unlocks.Carrots) * 10)
 		for it in [Items.Wood, Items.Hay]:
 			if it in need:
 				need[it] += seeds
@@ -6201,10 +6979,14 @@ def opening():
 						elif e == Entities.Bush:
 							if can_harvest():
 								harvest()
+								if buy(u[0]):
+									break
 								plant(Entities.Bush)
 						else:
 							if e != None:
 								harvest()
+								if buy(u[0]):
+									break
 							plant(Entities.Bush)
 						if k % n == n - 1:
 							move(East)
@@ -6281,6 +7063,8 @@ def weird_early(u, mf):
 
 
 def run_plan(plan):
+	global P_PLAN
+	P_PLAN = plan
 	for i in range(len(plan)):
 		u = plan[i][0]
 		while num_unlocked(u) < plan[i][1]:
@@ -6289,7 +7073,7 @@ def run_plan(plan):
 			item = lacking(u)
 			if item == Items.Hay or item == Items.Wood or item == Items.Carrot:
 				power_check()
-				mixed_round(set_need(plan, i))
+				mixed_round(set_need(plan, i), i)
 			elif item == Items.Weird_Substance and num_unlocked(Unlocks.Cactus) == 0:
 				power_check()
 				g = get_cost(u)[item]
@@ -6372,9 +7156,9 @@ PLAN = [
 	(Unlocks.Pumpkins, 2),
 	(Unlocks.Polyculture, 1),
 	(Unlocks.Grass, 5),
+	(Unlocks.Trees, 5),
 	(Unlocks.Watering, 5),
 	(Unlocks.Pumpkins, 3),
-	(Unlocks.Trees, 5),
 	(Unlocks.Carrots, 5),
 	(Unlocks.Watering, 6),
 	(Unlocks.Pumpkins, 4),

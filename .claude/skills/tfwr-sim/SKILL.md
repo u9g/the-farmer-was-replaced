@@ -5,7 +5,7 @@ description: Run and benchmark The Farmer Was Replaced scripts offline with a he
 
 # tfwr-sim
 
-`tfwr_sim.rs` (next to this file) is a single-file headless Rust port of the game (nightly Rust, no crates). Run `--help` for all CLI flags (`--seeds`, `--brief`, `--leaderboard`, `--profile`, `--whatif`, `--tweak`, `--until`, `--fork-at`, `--sweep`, `@NAME=val`, `--crn`).
+`tfwr_sim.rs` (next to this file) is a single-file headless Rust port of the game (nightly Rust, no crates). Run `--help` for all CLI flags (`--seeds`, `--brief`, `--leaderboard`, `--profile`, `--audit`, `--whatif`, `--tweak`, `--until`, `--fork-at`, `--sweep`, `@NAME=val`, `--crn`).
 
 ## Usage
 
@@ -19,8 +19,8 @@ cargo +nightly -Zscript <skill folder>/tfwr_sim.rs script.py [script2.py ...] --
 
 ## Fast Optimization Workflow
 
-1. **Profile first:** Run `--profile --whatif --seeds 8` and inspect **Top main-drone overhead** (`polling + wait_for + compute`) and `its wait_for time, by function` first — fix top bottlenecks before exploring lower-impact code.
-2. **Ceiling-check before big rewrites:** Never write a >30-line rewrite before a 5-line diagnostic or `--tweak` confirms the theoretical ceiling isn't floored by growth time, water, or downstream stock.
+1. **Profile & audit first:** Run `--profile --audit --whatif --seeds 8` and inspect **Top main-drone overhead** (`polling + wait_for + compute`), `its wait_for time, by function`, and the `--audit` domain tables (item leftovers, per-phase polyculture companion miss buckets `unQ/othD/ovrW/noV/ign`, adjacent trees, sunflower waste, move waste, maze serve excess `wrngT/detT/lagT`, dinosaur snake move ratio, pumpkins & cactus).
+2. **Ceiling-check before big rewrites:** Never write a >30-line rewrite before a 5-line diagnostic or `--tweak` (including `poly_comp=1`, `pre_comp=1`, `grow=`, `compute=`, `cost.*=`, `yield.*=`) confirms the theoretical ceiling isn't floored by growth time, water, or downstream stock.
 3. **Screen fast, confirm once:** Batch variants in one `tfwr_sim` command (uses all cores; do not spawn subagents). Screen with 16–32 `--crn` seeds (`--fork-at` / `--until` for long runs), then confirm the combined finalist **once** on 128–256 fresh seeds **without** `--crn`.
 
 ## Gotchas
