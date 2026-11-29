@@ -2002,21 +2002,13 @@ def mz_serve_1d(goal, per, cost, g0):
 	dirs = DIRS
 	bk = BACK
 	d2k = {North: 0, East: 1, South: 2, West: 3}
-	pd_d = MZ_PD
-	dp_d = MZ_DP
-	pd = []
-	dp = []
-	for x in range(nn):
-		pd.append(pd_d[x])
-		dp.append(dp_d[x])
+	pd = MZ_PD
+	dp = MZ_DP
 	adj = MZ_ADJ
 	prb = []
 	for x in range(nn):
 		px = x % n
 		py = x // n
-		if (px + py) % 2 == 1:
-			prb.append(None)
-			continue
 		ax = adj[x]
 		pr = []
 		if py < n - 1 and not (0 in ax):
@@ -2095,7 +2087,7 @@ def mz_serve_1d(goal, per, cost, g0):
 				while len(up) > 0 and len(down) > 0 and up[-1] == down[-1]:
 					up.pop()
 					down.pop()
-		if solves >= 4 and solves < 48 and (solves % 2 == 0):
+		if solves >= 6 and solves < 44 and (solves % 2 == 0):
 			for k in up:
 				move(rdirs[k])
 				cur -= dd[k]
@@ -2110,6 +2102,15 @@ def mz_serve_1d(goal, per, cost, g0):
 							adj[cur].append(k2)
 							adj[y].append(bk[k2])
 							new_u = cur
+							py_p = prb[y]
+							if py_p != None:
+								rd2 = rdirs[k2]
+								for j2 in range(len(py_p)):
+									if py_p[j2] == rd2:
+										py_p.pop(j2)
+										break
+								if len(py_p) == 0:
+									prb[y] = None
 					if got:
 						keep = []
 						ax = adj[cur]
@@ -2135,6 +2136,15 @@ def mz_serve_1d(goal, per, cost, g0):
 							adj[cur].append(k2)
 							adj[y].append(bk[k2])
 							new_u = cur
+							py_p = prb[y]
+							if py_p != None:
+								rd2 = rdirs[k2]
+								for j2 in range(len(py_p)):
+									if py_p[j2] == rd2:
+										py_p.pop(j2)
+										break
+								if len(py_p) == 0:
+									prb[y] = None
 					if got:
 						keep = []
 						ax = adj[cur]
@@ -2281,9 +2291,15 @@ def mz_serve3(goal, per, cost, g0, park):
 	if is_m2:
 		lm8 = []
 		lm8_pend = []
-		lm_cap = 6
+		lm_cap = 12
 		lm_rot = 0
 		lm_brk = 0
+		sc_re = 0
+		med_cnt = 0
+		med_st = 0
+		med_q = None
+		med_best_v = home
+		ap_p = {}
 	else:
 		if chk_md:
 			buy_md = MZ_BUY > 0 and MZ_ME == 0
@@ -2435,7 +2451,8 @@ def mz_serve3(goal, per, cost, g0, park):
 							if mz_try(c):
 								pend_wk.append(c)
 								lm_brk += 1
-								if len(lm8) < lm_cap or lm_brk >= 4:
+								sc_re += 1
+								if len(lm8) < lm_cap or lm_brk >= 1:
 									lm_brk = 0
 									lm8_pend.append(c)
 								MZ_SC = True
@@ -2447,7 +2464,8 @@ def mz_serve3(goal, per, cost, g0, park):
 										if mz_try(c):
 											pend_wk.append(c)
 											lm_brk += 1
-											if len(lm8) < lm_cap or lm_brk >= 4:
+											sc_re += 1
+											if len(lm8) < lm_cap or lm_brk >= 1:
 												lm_brk = 0
 												lm8_pend.append(c)
 											MZ_SC = True
@@ -2505,7 +2523,8 @@ def mz_serve3(goal, per, cost, g0, park):
 					if is_m2:
 						if got_x >= 0:
 							lm_brk += 1
-							if len(lm8) < lm_cap or lm_brk >= 4:
+							sc_re += 1
+							if len(lm8) < lm_cap or lm_brk >= 1:
 								lm_brk = 0
 								lm8_pend.append(got_x)
 					else:
@@ -2560,8 +2579,54 @@ def mz_serve3(goal, per, cost, g0, park):
 						MZ_SC = True
 				cur = x
 			else:
-				mz_walk(cur, home, 9999)
-				cur = home
+				pd_w = MZ_PD
+				dp_w = MZ_DP
+				a_w = cur
+				b_w = home
+				da_w = dp_w[a_w]
+				db_w = dp_w[b_w]
+				up_w = []
+				dn_w = []
+				while da_w > db_w:
+					k_w = pd_w[a_w]
+					up_w.append(k_w)
+					a_w -= dd[k_w]
+					da_w -= 1
+				while db_w > da_w:
+					k_w = pd_w[b_w]
+					dn_w.append(k_w)
+					b_w -= dd[k_w]
+					db_w -= 1
+				while a_w != b_w:
+					k_w = pd_w[a_w]
+					up_w.append(k_w)
+					a_w -= dd[k_w]
+					k_w = pd_w[b_w]
+					dn_w.append(k_w)
+					b_w -= dd[k_w]
+				abt_w = False
+				for k_w in up_w:
+					move(rdirs[k_w])
+					cur -= dd[k_w]
+					t_w = measure()
+					if t_w == None:
+						abt_w = True
+						break
+					if t_w != nt and t_w in own_t:
+						pref_t = t_w
+						abt_w = True
+						break
+				if not abt_w:
+					for i_w in range(len(dn_w) - 1, -1, -1):
+						k_w = dn_w[i_w]
+						move(dirs[k_w])
+						cur += dd[k_w]
+						t_w = measure()
+						if t_w == None:
+							break
+						if t_w != nt and t_w in own_t:
+							pref_t = t_w
+							break
 			continue
 		# NON-OWN TREASURE PATH
 		c = t[0] + t[1] * n
@@ -2709,7 +2774,7 @@ def mz_serve3(goal, per, cost, g0, park):
 										lm_rot = (lm_rot + 1) % lm_cap
 								else:
 									lm8_pend.append(src8)
-					else:
+					if (not is_m2) or len(lm8_pend) == 0:
 						if sp_chk:
 							if num_drones() >= 8:
 								sp_chk = False
@@ -2717,14 +2782,16 @@ def mz_serve3(goal, per, cost, g0, park):
 								MZ_CUR = cur
 								return 4
 						if cur == home:
-							if is_m4:
+							if True:
 								hp_cnt += 1
-								if hp_cnt >= 6:
+								if hp_cnt >= 2:
 									hp_cnt = 0
 									if not (home in prb):
 										if mz_try(home):
 											sc_re += 1
 											pend_wk.append(home)
+											if is_m2:
+												lm8_pend.append(home)
 											MZ_SC = True
 									else:
 										prh = prb[home]
@@ -2736,7 +2803,7 @@ def mz_serve3(goal, per, cost, g0, park):
 														pend_wk.append(home)
 														MZ_SC = True
 													break
-							if len(own) >= 4 and med_cnt < 6:
+							if len(own) >= 4 and med_cnt < 12:
 								if (med_st == 0 and sc_re >= 1 and g_now + 20 * per < goal) or med_st == 1:
 									_ad = MZ_ADJ
 									med_home_s = 0
@@ -2816,6 +2883,8 @@ def mz_serve3(goal, per, cost, g0, park):
 									if _intr:
 										continue
 									_min_g = len(own) // 5
+									if not is_m2:
+										_min_g = len(own) // 10
 									if _min_g < 1:
 										_min_g = 1
 									if med_best_v != home and med_best_v in paths and med_home_s - med_best_s >= _min_g:
@@ -3211,7 +3280,8 @@ def mz_serve3(goal, per, cost, g0, park):
 					if is_m2:
 						if got_x >= 0:
 							lm_brk += 1
-							if len(lm8) < lm_cap or lm_brk >= 4:
+							sc_re += 1
+							if len(lm8) < lm_cap or lm_brk >= 1:
 								lm_brk = 0
 								lm8_pend.append(got_x)
 					else:
@@ -5335,9 +5405,17 @@ def b3_fix_mid(f0, f1, f2, f3):
 	if f0 == 2:
 		h = measure()
 		w = measure(West)
+		while w == None:
+			w = measure(West)
 		s = measure(South)
+		while s == None:
+			s = measure(South)
 		e = measure(East)
+		while e == None:
+			e = measure(East)
 		nn = measure(North)
+		while nn == None:
+			nn = measure(North)
 		while True:
 			if w > s:
 				if w > h:
@@ -8449,8 +8527,6 @@ def mz_explore3(si):
 	c = get_pos_x() + get_pos_y() * n
 	root = c
 	if len(si) == 1:
-		pd = {c: -1}
-		dp = {c: 0}
 		stack = []
 		kids = []
 		ks = []
@@ -8462,21 +8538,35 @@ def mz_explore3(si):
 		if max_drones() == 1:
 			nn = n * n
 			adj = []
+			pd = []
+			dp = []
 			for i in range(nn):
 				adj.append([])
-			oth = ((1, 2, 3), (0, 2, 3), (0, 1, 3), (0, 1, 2))
+				pd.append(-1)
+				dp.append(-1)
+			dp[c] = 0
+			vis_n = 1
+			_t0 = measure()
+			_tc0 = -1
+			if _t0 != None:
+				_tc0 = _t0[0] + _t0[1] * n
 			nd = 0
-			while pending > 0 and len(dp) < nn:
+			while pending > 0 and vis_n < nn:
 				ks = kids[-1]
 				if len(ks) > 0:
 					k = ks.pop()
 					pending -= 1
 					nc = c + dd[k]
-					if nc in dp:
+					if dp[nc] >= 0:
 						continue
 					move(dirs[k])
-					if get_entity_type() == Entities.Treasure and num_items(Items.Gold) < MZ_GOAL:
+					if nc == _tc0 and num_items(Items.Gold) < MZ_GOAL:
 						use_item(Items.Weird_Substance, MZ_COST)
+						_t0 = measure()
+						if _t0 != None:
+							_tc0 = _t0[0] + _t0[1] * n
+						else:
+							_tc0 = -1
 					stack.append(k)
 					nd += 1
 					adj[c].append(k)
@@ -8485,14 +8575,15 @@ def mz_explore3(si):
 					c = nc
 					pd[c] = k
 					dp[c] = nd
+					vis_n += 1
 					ks = []
-					if b != 0 and can_move(North) and not ((c + n) in dp):
+					if b != 0 and can_move(North) and dp[c + n] < 0:
 						ks.append(0)
-					if b != 1 and can_move(East) and not ((c + 1) in dp):
+					if b != 1 and can_move(East) and dp[c + 1] < 0:
 						ks.append(1)
-					if b != 2 and can_move(South) and not ((c - n) in dp):
+					if b != 2 and can_move(South) and dp[c - n] < 0:
 						ks.append(2)
-					if b != 3 and can_move(West) and not ((c - 1) in dp):
+					if b != 3 and can_move(West) and dp[c - 1] < 0:
 						ks.append(3)
 					kids.append(ks)
 					pending += len(ks)
@@ -8509,6 +8600,8 @@ def mz_explore3(si):
 			MZ_ROOT = root
 			MZ_PARK = root
 			return
+		pd = {c: -1}
+		dp = {c: 0}
 		par = {c: c}
 		adj = {c: []}
 		order = [c]
