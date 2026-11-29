@@ -3953,12 +3953,10 @@ def power_round2(n):
 			if mz_asg[i] == 0:
 				mz_asg[i] = mz_asg[0]
 				mz_asg[0] = 0
-	fast_pr5 = num_unlocked(Unlocks.Mazes) >= 4
-	est = 0
-	if fast_pr5:
-		est = 0.04 + d * 0.024
-		if mz_asg != None:
-			est += 0.14
+	fast_pr5 = True
+	est = 0.03 + d * 0.022
+	if mz_asg != None:
+		est += 0.06
 	t_ref = get_time()
 	T = [0]
 	now = t_ref + est + 8 * act
@@ -4308,7 +4306,7 @@ def pk_job(i, d, a):
 		if i == 0:
 			# the field is one pumpkin once (0, n - 1) and (0, 0) (north of it, round the edge) match
 			go_n(0, n - 1, n)
-			if n >= 12 and d >= 16:
+			if (n >= 12 and d >= 16) or (n == 8 and d == 4):
 				tw = get_time() + 4.5
 				while not (can_harvest() and measure() == measure(North)):
 					if num_items(Items.Carrot) < seed and get_time() > tw:
@@ -4324,7 +4322,7 @@ def pk_job(i, d, a):
 			# pre-position at the start of the next pass during the idle harvest wait
 			if get_pos_x() != px[0] or get_pos_y() != py[0]:
 				go_n(px[0], py[0], n)
-			if n >= 12 and d >= 16:
+			if (n >= 12 and d >= 16) or (n == 8 and d == 4):
 				tw = get_time() + 4.5
 				while get_entity_type() == Entities.Pumpkin:
 					if num_items(Items.Carrot) < seed and get_time() > tw:
@@ -4483,6 +4481,8 @@ def pk_pass(px, py, L, seed, i, n, a, pdir, first, loop_mode):
 					if e == e_pk:
 						if can_harvest():
 							break
+						if not fert and alone and n == 8 and L <= 16 and get_time() - t0 >= PK_FT:
+							fert = True
 						if fert and num_items(i_frt) >= wg:
 							use_item(i_frt)
 							continue
@@ -4500,6 +4500,8 @@ def pk_pass(px, py, L, seed, i, n, a, pdir, first, loop_mode):
 							till()
 						plant(e_pk)
 						pk_wet2(i)
+						if not fert and alone and n == 8 and L <= 16 and get_time() - t0 >= PK_FT:
+							fert = True
 						if fert and num_items(i_frt) >= wg:
 							use_item(i_frt)
 							continue
@@ -4525,6 +4527,8 @@ def pumpkin_round(goal):
 		pc = PK_PERS_C
 		if n >= 16:
 			pc = 0.92
+		elif n == 8 and d == 4:
+			pc = 1.28
 		r = min((goal - num_items(Items.Pumpkin) + per - 1) // per, (num_items(Items.Carrot) + PK_STC) // (n * n * get_cost(Entities.Pumpkin)[Items.Carrot] * pc))
 	if r >= 2:
 		fan(pk_job, 0, d, d, r)
@@ -6078,7 +6082,7 @@ def cactus_round(weird, R):
 			wm0 = 2
 		for _ in range(R):
 			wmodes.append(wm0)
-		fan(b3_job12, 0, d, d, (pl12, tuple(wmodes), cl0))
+		fan(b3_job12, 0, d, d, (pl12, wmodes, cl0))
 		if get_entity_type() != Entities.Cactus:
 			go_n(0, 0, n)
 		harvest()
@@ -9878,7 +9882,10 @@ def farm(item, amount):
 			# the seeds of every round this purchase still needs in one go: carrot passes between
 			# pumpkin rounds start on a cleared field
 			k = (amount - num_items(Items.Pumpkin)) // (cells * min(get_world_size(), 6) * m) + 1
-			c = max(c, k * cells * m * 1.1)
+			fm_c = 1.1
+			if get_world_size() == 8 and drones() == 4:
+				fm_c = 1.30
+			c = max(c, k * cells * m * fm_c)
 		global PK_STC
 		if num_unlocked(Unlocks.Expand) == 6 and num_unlocked(Unlocks.Megafarm) >= 4 and num_items(Items.Carrot) < c:
 			carrots_for(c)
