@@ -9700,9 +9700,18 @@ impl Sim {
         if !self.items_remove(&cost) {
             return false;
         }
+        let t_now = dur_seconds(self.current_time);
         if let Some(a) = &mut self.audit {
             for (s, c) in a.unlock_spent.iter_mut().zip(cost.iter()) {
                 *s += *c;
+            }
+            if a.poly_time.is_none() {
+                for (s, c) in a.unlock_spent_pre.iter_mut().zip(cost.iter()) {
+                    *s += *c;
+                }
+            }
+            if so.name == "polyculture" && a.poly_time.is_none() {
+                a.poly_time = Some(t_now);
             }
         }
         let level = self.num_unlocked(so.name) + 1;
@@ -9841,6 +9850,11 @@ impl Sim {
         if let Some(au) = &mut self.audit {
             for (p, b) in au.produced.iter_mut().zip(items.iter()) {
                 *p += *b;
+            }
+            if au.poly_time.is_none() {
+                for (p, b) in au.produced_pre.iter_mut().zip(items.iter()) {
+                    *p += *b;
+                }
             }
         }
         if boost {
@@ -10256,7 +10270,11 @@ impl Sim {
             (b.x, b.y, b.class)
         };
         let mut num = 1.0;
-        num += self.cells[self.idx(x, y)].water_volume * 4.0;
+        if self.tweak.full_water {
+            num += 4.0;
+        } else {
+            num += self.cells[self.idx(x, y)].water_volume * 4.0;
+        }
         let base = 1.0 / num;
         if class == EC::Tree {
             let mut num2 = 1.0;
@@ -10331,8 +10349,10 @@ impl Sim {
             EC::Pumpkin => {
                 if self.plant_rng(4, x, y).next_double() <= 0.2 {
                     self.set_entity(x, y, "dead_pumpkin");
+                    let wx = self.wx;
                     if let Some(a) = &mut self.audit {
                         a.pumpkin_dead += 1;
+                        a.pumpkin_by_size.entry(wx).or_default().2 += 1;
                     }
                 } else {
                     self.add_pumpkin(e);
@@ -11438,13 +11458,14 @@ impl Sim {
                 Some(e) => e.borrow().so.overplant,
             };
             let mut target_pos = (0, 0);
+            let t_now = dur_seconds(self.current_time);
             if next_free && flag2 && self.try_choose_target(&dino.free_cells, &mut target_pos, Some(next)) {
                 self.items_remove(&cost);
                 if let Some(a) = &mut self.audit {
                     for (s, c) in a.seed_use_spent.iter_mut().zip(cost.iter()) {
                         *s += *c;
                     }
-                    a.dino_move_apple(true, new_pos, Some(next));
+                    a.dino_move_apple(t_now, true, new_pos, Some(next));
                 }
                 let apple = self.set_entity(next.0, next.1, "apple");
                 {
@@ -11456,7 +11477,7 @@ impl Sim {
                 dino.ops -= (dino.ops as f64 * 0.03).floor() as i32;
             } else {
                 if let Some(a) = &mut self.audit {
-                    a.dino_move_apple(true, new_pos, None);
+                    a.dino_move_apple(t_now, true, new_pos, None);
                 }
                 if !flag2 {
                     self.sh.warn("warning_missing_seed [Entities.Apple]".into());
@@ -11464,7 +11485,7 @@ impl Sim {
                 dino.target = None;
             }
         } else if let Some(a) = &mut self.audit {
-            a.dino_move_apple(false, new_pos, None);
+            a.dino_move_apple(dur_seconds(self.current_time), false, new_pos, None);
         }
         if flag || !dino.tail.is_empty() {
             let dinosaur = self.set_entity(old_pos.0, old_pos.1, "dinosaur");
@@ -12356,8 +12377,10 @@ impl Sim {
                 let (x, y) = self.dpos(drone_id);
                 let r = self.swap(x, y, dir);
                 if r {
+                    let wx = self.wx;
                     if let Some(a) = &mut self.audit {
                         a.cactus_swaps += 1;
+                        a.cactus_by_size.entry(wx).or_default().1 += 1;
                         a.mark_acted(drone_id);
                     }
                 } else {
@@ -12417,7 +12440,8 @@ impl Sim {
             }
             SE::UseItem(item, num3) => {
                 let id = item_id(item);
-                if self.items[id] < num3 as f64 {
+                let free_w = item == "water" && self.tweak.free_water;
+                if !free_w && self.items[id] < num3 as f64 {
                     self.sh.warn(format!("warning_no_item_to_use [Items.{}]", to_upper_snake(item)));
                     ret = Some(V::Bool(false));
                     ops = OPERATION_OPS;
@@ -12488,9 +12512,16 @@ impl Sim {
                     }
                     ret = Some(V::Bool(flag4));
                     if flag4 {
-                        self.items[id] -= num3 as f64;
+                        if !free_w {
+                            self.items[id] -= num3 as f64;
+                        }
                         if let Some(a) = &mut self.audit {
-                            a.seed_use_spent[id] += num3 as f64;
+                            if !free_w {
+                                a.seed_use_spent[id] += num3 as f64;
+                                if a.poly_time.is_none() {
+                                    a.seed_use_spent_pre[id] += num3 as f64;
+                                }
+                            }
                             a.mark_acted(drone_id);
                         }
                     }
@@ -12844,10 +12875,13 @@ struct Tweak {
     /// --tweak poly_comp=1 / pre_comp=1: ceiling check for companion hit rate
     poly_comp: bool,
     pre_comp: bool,
+    /// --tweak water=1 / free_water=1: ceiling checks for watering
+    full_water: bool,
+    free_water: bool,
 }
 impl Tweak {
     fn none() -> Tweak {
-        Tweak { speed: 1.0, compute: 1.0, ascale: 1.0, grow: 1.0, power: 1.0, yields: false, yield_mul: vec![1.0; ITEM_NAMES.len()], yield_carry: vec![0.0; ITEM_NAMES.len()], costs: false, cost_mul: vec![1.0; ITEM_NAMES.len()], until: None, crn: false, poly_comp: false, pre_comp: false }
+        Tweak { speed: 1.0, compute: 1.0, ascale: 1.0, grow: 1.0, power: 1.0, yields: false, yield_mul: vec![1.0; ITEM_NAMES.len()], yield_carry: vec![0.0; ITEM_NAMES.len()], costs: false, cost_mul: vec![1.0; ITEM_NAMES.len()], until: None, crn: false, poly_comp: false, pre_comp: false, full_water: false, free_water: false }
     }
     #[inline]
     fn action_scale(&self) -> f64 {
@@ -12872,6 +12906,8 @@ impl Tweak {
                 "power" => self.power *= f,
                 "poly_comp" => self.poly_comp = f > 0.0,
                 "pre_comp" => self.pre_comp = f > 0.0,
+                "water" => self.full_water = f > 0.0,
+                "free_water" => self.free_water = f > 0.0,
                 _ => match (k.split_once('.'), k.split_once('.').and_then(|(_, n)| ITEM_NAMES.iter().position(|x| *x == n))) {
                     (Some(("yield", _)), Some(id)) => {
                         self.yield_mul[id] *= f;
@@ -13699,6 +13735,7 @@ fn audit_crop_idx(name: &str) -> Option<usize> {
 struct CropAudit {
     harvest_ripe: u64,
     harvest_unripe: u64,
+    harvest_reroll: u64,
     comp_hits: u64,
     comp_misses: u64,
     comp_miss_empty: u64,
@@ -13724,6 +13761,7 @@ impl CropAudit {
     fn merge(&mut self, o: &CropAudit) {
         self.harvest_ripe += o.harvest_ripe;
         self.harvest_unripe += o.harvest_unripe;
+        self.harvest_reroll += o.harvest_reroll;
         self.comp_hits += o.comp_hits;
         self.comp_misses += o.comp_misses;
         self.comp_miss_empty += o.comp_miss_empty;
@@ -13837,6 +13875,25 @@ struct ActiveMaze {
 }
 
 #[derive(Clone, Default)]
+struct DinoBucket {
+    apples: u64,
+    moves: u64,
+    sum_manhattan: u64,
+    sum_actual: u64,
+    time: f64,
+}
+
+impl DinoBucket {
+    fn merge(&mut self, o: &DinoBucket) {
+        self.apples += o.apples;
+        self.moves += o.moves;
+        self.sum_manhattan += o.sum_manhattan;
+        self.sum_actual += o.sum_actual;
+        self.time += o.time;
+    }
+}
+
+#[derive(Clone, Default)]
 struct DinoAgg {
     snakes: u64,
     apples: u64,
@@ -13845,6 +13902,8 @@ struct DinoAgg {
     sum_manhattan: u64,
     sum_actual_moves: u64,
     bones: f64,
+    buckets: [DinoBucket; 4],
+    per_snake: Vec<DinoBucket>,
 }
 
 impl DinoAgg {
@@ -13856,11 +13915,21 @@ impl DinoAgg {
         self.sum_manhattan += o.sum_manhattan;
         self.sum_actual_moves += o.sum_actual_moves;
         self.bones += o.bones;
+        for i in 0..4 {
+            self.buckets[i].merge(&o.buckets[i]);
+        }
+        for (i, s) in o.per_snake.iter().enumerate() {
+            if self.per_snake.len() <= i {
+                self.per_snake.resize_with(i + 1, DinoBucket::default);
+            }
+            self.per_snake[i].merge(s);
+        }
     }
 }
 
 struct ActiveDino {
     start_t: f64,
+    last_apple_t: f64,
     head_at_spawn: (i32, i32),
     apple_pos: Option<(i32, i32)>,
     moves_since_spawn: u64,
@@ -13868,6 +13937,7 @@ struct ActiveDino {
     total_moves: u64,
     sum_manhattan: u64,
     sum_actual_moves: u64,
+    buckets: [DinoBucket; 4],
 }
 
 struct PendHarvest {
@@ -13875,6 +13945,7 @@ struct PendHarvest {
     poly: bool,
     phase: (i32, bool, i32, i32),
     is_grown: bool,
+    is_reroll: bool,
     has_comp: bool,
     comp_miss_empty: bool,
     comp_miss_diff_col: bool,
@@ -13918,16 +13989,26 @@ struct Audit {
     pumpkin_dead: u64,
     pumpkin_merges: u64,
     pumpkin_yield_cells: u64,
+    pumpkin_by_size: HashMap<i32, (u64, u64, u64)>,
     cactus_harvests: u64,
     cactus_swaps: u64,
+    cactus_by_size: HashMap<i32, (u64, u64)>,
+    poly_time: Option<f64>,
+    produced_pre: Items,
+    unlock_spent_pre: Items,
+    seed_use_spent_pre: Items,
     pend_harvest: Option<PendHarvest>,
 }
 
 struct AuditOut {
     elapsed: f64,
+    poly_time: Option<f64>,
     produced: Items,
     unlock_spent: Items,
     seed_use_spent: Items,
+    produced_pre: Items,
+    unlock_spent_pre: Items,
+    seed_use_spent_pre: Items,
     end_items: Items,
     crops: [[CropAudit; 7]; 2],
     phase_crops: Vec<((i32, bool, i32, i32), [CropAudit; 4])>,
@@ -13945,8 +14026,10 @@ struct AuditOut {
     pumpkin_dead: u64,
     pumpkin_merges: u64,
     pumpkin_yield_cells: u64,
+    pumpkin_by_size: Vec<(i32, (u64, u64, u64))>,
     cactus_harvests: u64,
     cactus_swaps: u64,
+    cactus_by_size: Vec<(i32, (u64, u64))>,
 }
 
 impl Audit {
@@ -13977,8 +14060,14 @@ impl Audit {
             pumpkin_dead: 0,
             pumpkin_merges: 0,
             pumpkin_yield_cells: 0,
+            pumpkin_by_size: HashMap::new(),
             cactus_harvests: 0,
             cactus_swaps: 0,
+            cactus_by_size: HashMap::new(),
+            poly_time: None,
+            produced_pre: empty_items(),
+            unlock_spent_pre: empty_items(),
+            seed_use_spent_pre: empty_items(),
             pend_harvest: None,
         }
     }
@@ -14012,6 +14101,7 @@ impl Audit {
     fn dino_start(&mut self, t: f64, head: (i32, i32), next_apple: (i32, i32)) {
         self.active_dino = Some(ActiveDino {
             start_t: t,
+            last_apple_t: t,
             head_at_spawn: head,
             apple_pos: Some(next_apple),
             moves_since_spawn: 0,
@@ -14019,17 +14109,25 @@ impl Audit {
             total_moves: 0,
             sum_manhattan: 0,
             sum_actual_moves: 0,
+            buckets: std::array::from_fn(|_| DinoBucket::default()),
         });
     }
-    fn dino_move_apple(&mut self, on_apple: bool, new_pos: (i32, i32), next_apple: Option<(i32, i32)>) {
+    fn dino_move_apple(&mut self, t: f64, on_apple: bool, new_pos: (i32, i32), next_apple: Option<(i32, i32)>) {
         if let Some(d) = &mut self.active_dino {
             d.total_moves += 1;
+            let bi = if d.apples < 40 { 0 } else if d.apples < 80 { 1 } else if d.apples < 160 { 2 } else { 3 };
+            d.buckets[bi].moves += 1;
             if on_apple {
+                d.buckets[bi].apples += 1;
+                d.buckets[bi].time += (t - d.last_apple_t).max(0.0);
+                d.last_apple_t = t;
                 if d.apples > 0 {
                     if let Some(ap) = d.apple_pos {
                         let md = ((ap.0 - d.head_at_spawn.0).abs() + (ap.1 - d.head_at_spawn.1).abs()) as u64;
                         d.sum_manhattan += md;
                         d.sum_actual_moves += d.moves_since_spawn;
+                        d.buckets[bi].sum_manhattan += md;
+                        d.buckets[bi].sum_actual += d.moves_since_spawn;
                     }
                 }
                 d.apples += 1;
@@ -14042,8 +14140,20 @@ impl Audit {
         }
     }
     fn dino_end(&mut self, t: f64, bones: f64) {
-        if let Some(d) = self.active_dino.take() {
+        if let Some(mut d) = self.active_dino.take() {
+            let bi = if d.apples < 40 { 0 } else if d.apples < 80 { 1 } else if d.apples < 160 { 2 } else { 3 };
+            d.buckets[bi].time += (t - d.last_apple_t).max(0.0);
             if d.apples > 0 {
+                let idx = self.dino.snakes as usize;
+                if self.dino.per_snake.len() <= idx {
+                    self.dino.per_snake.resize_with(idx + 1, DinoBucket::default);
+                }
+                let s = &mut self.dino.per_snake[idx];
+                s.apples += d.apples;
+                s.moves += d.total_moves;
+                s.sum_manhattan += d.sum_manhattan;
+                s.sum_actual += d.sum_actual_moves;
+                s.time += (t - d.start_t).max(0.0);
                 self.dino.snakes += 1;
             }
             self.dino.apples += d.apples;
@@ -14052,6 +14162,9 @@ impl Audit {
             self.dino.sum_manhattan += d.sum_manhattan;
             self.dino.sum_actual_moves += d.sum_actual_moves;
             self.dino.bones += bones;
+            for i in 0..4 {
+                self.dino.buckets[i].merge(&d.buckets[i]);
+            }
         }
     }
 }
@@ -14365,6 +14478,14 @@ impl Sim {
             for (s, c) in a.seed_use_spent.iter_mut().zip(cost.iter()) {
                 *s += *c;
             }
+            if a.poly_time.is_none() {
+                for (s, c) in a.seed_use_spent_pre.iter_mut().zip(cost.iter()) {
+                    *s += *c;
+                }
+            }
+            if name == "pumpkin" {
+                a.pumpkin_by_size.entry(phase.2).or_default().1 += 1;
+            }
             if let Some(ci) = audit_crop_idx(name) {
                 let rec = |ca: &mut CropAudit| {
                     ca.plants += 1;
@@ -14389,10 +14510,11 @@ impl Sim {
 
     fn audit_before_harvest(&mut self, di: usize, e: &E) {
         let phase = self.audit_phase();
-        let (name, class, x, y, is_grown, has_comp_flag, comp_pos, comp_queried, planted_by, comp_ever, comp_vis, petals) = {
+        let (name, class, x, y, is_grown, grown_pct, has_comp_flag, comp_pos, comp_queried, planted_by, comp_ever, comp_vis, petals) = {
             let b = e.borrow();
-            (b.so.name, b.class, b.x, b.y, b.is_grown, b.so.companion, b.companion_pos, b.comp_queried, b.planted_by, b.comp_ever_matched, b.comp_visited_by_owner, b.number)
+            (b.so.name, b.class, b.x, b.y, b.is_grown, b.grown_percent, b.so.companion, b.companion_pos, b.comp_queried, b.planted_by, b.comp_ever_matched, b.comp_visited_by_owner, b.number)
         };
+        let is_reroll = !is_grown && grown_pct < 0.05 && (self.current_time - e.borrow().grow_start) < dur_from_seconds(0.05);
         let has_comp = has_comp_flag && self.has_companion(e);
         let comp_miss_empty = has_comp_flag && !has_comp && self.entity_or_null(comp_pos.0, comp_pos.1).is_none();
         let comp_miss_diff_col = has_comp_flag && !has_comp && comp_pos.0 != x;
@@ -14434,6 +14556,7 @@ impl Sim {
             poly: phase.1,
             phase,
             is_grown,
+            is_reroll,
             has_comp,
             comp_miss_empty,
             comp_miss_diff_col,
