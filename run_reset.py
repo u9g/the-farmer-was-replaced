@@ -1876,12 +1876,53 @@ def mz_serve_1d(goal, per, cost, g0):
 
 def mz_try_cell(x, prb):
 	if x in prb:
-		prx = prb[x]
-		if prx:
-			for _k, _d, _rd, _y, _b in prx:
-				if can_move(_d):
-					return mz_try(x)
-		return False
+		pr = prb[x]
+		if not pr:
+			return False
+		got = False
+		keep = None
+		adj = MZ_ADJ
+		ax = adj[x]
+		for e in pr:
+			if can_move(e[0]):
+				if not got:
+					got = True
+					keep = []
+					for e0 in pr:
+						if e0 == e:
+							break
+						keep.append(e0)
+				k = e[1]
+				y = e[2]
+				b = BACK[k]
+				ax.append(k)
+				if y in adj:
+					adj[y].append(b)
+					if y in prb:
+						py = prb[y]
+						if py:
+							for j in range(len(py)):
+								if py[j][1] == b:
+									py.pop(j)
+									break
+							if not py:
+								prb[y] = None
+				else:
+					adj[y] = [b]
+					if not (y in MZ_DP):
+						MZ_DP[y] = MZ_DP[x] + 1
+						MZ_PD[y] = k
+					if x in MZ_PATH:
+						if len(MZ_PATH[x]) < MZ_RACE:
+							MZ_PATH[y] = MZ_PATH[x] + [k]
+			elif got:
+				keep.append(e)
+		if got:
+			if keep:
+				prb[x] = keep
+			else:
+				prb[x] = None
+		return got
 	return mz_try(x)
 
 
@@ -2101,8 +2142,8 @@ def mz_serve3(goal, per, cost, g0, park):
 					_kk = _ap[_z]
 					_st.append(_kk)
 					_z -= dd[_kk]
-				for _si in range(len(_st) - 1, -1, -1):
-					move(dirs[_st[_si]])
+				for _kk in _st[::-1]:
+					move(dirs[_kk])
 				cur = c
 			elif MZ_VIA and cur in paths and c in paths:
 				p = paths[cur]
@@ -2154,13 +2195,13 @@ def mz_serve3(goal, per, cost, g0, park):
 						b8 -= dd[k8]
 					for d_m in u8:
 						move(d_m)
-					for i8 in range(len(dw8) - 1, -1, -1):
-						move(dw8[i8])
+					for d_m in dw8[::-1]:
+						move(d_m)
 				elif not (MZ_SC and via_d > 4 and mz_walk(cur, c, via_d)):
-					for i in range(lp - 1, j - 1, -1):
-						move(rdirs[p[i]])
-					for i in range(j, lq):
-						move(dirs[q[i]])
+					for _k in p[j:][::-1]:
+						move(rdirs[_k])
+					for _k in q[j:]:
+						move(dirs[_k])
 				cur = c
 			else:
 				mz_walk(cur, c, 9999)
@@ -2651,12 +2692,12 @@ def mz_serve3(goal, per, cost, g0, park):
 							lp_q = None
 							if use_med:
 								sc_re += 1
-				for i in range(len(p) - 1, -1, -1):
-					move(rdirs[p[i]])
+				for _k in p[::-1]:
+					move(rdirs[_k])
 				if is_m4:
 					if _pre != None:
-						for i in range(len(_pre) - 1, -1, -1):
-							move(rdirs[_pre[i]])
+						for _k in _pre[::-1]:
+							move(rdirs[_k])
 					elif _used_w:
 						mz_walk(_bv, cur, 9999)
 		elif c in known:
@@ -2755,26 +2796,24 @@ def mz_serve3(goal, per, cost, g0, park):
 				if not (MZ_SC and via_d > 4 and mz_walk(cur, c, via_d)):
 					x = cur
 					step = 0
-					for i in range(lp - 1, j - 1, -1):
+					for k in p[j:][::-1]:
 						if step > 0:
 							t2 = measure()
 							if t2 != t:
 								aborted = True
 								abt_t = t2
 								break
-						k = p[i]
 						move(rdirs[k])
 						x -= dd[k]
 						step += 1
 					if not aborted:
-						for i in range(j, lq):
+						for k in q[j:]:
 							if step > 0:
 								t2 = measure()
 								if t2 != t:
 									aborted = True
 									abt_t = t2
 									break
-							k = q[i]
 							move(dirs[k])
 							x += dd[k]
 							step += 1
@@ -2793,14 +2832,13 @@ def mz_serve3(goal, per, cost, g0, park):
 					got = False
 					got = mz_try_cell(x, prb)
 					wk = [x]
-					for i in range(len(p) - 1, -1, -1):
+					for k in p[::-1]:
 						t2 = measure()
 						if t2 == None:
 							break
 						if t2 in own_t:
 							pref_t = t2
 							break
-						k = p[i]
 						move(rdirs[k])
 						x -= dd[k]
 						wk.append(x)
@@ -3822,9 +3860,12 @@ def sun_plant2(i, d, wet, b):
 		px_c = x
 		py_c = y
 		ci -= 1
-		if get_entity_type() != E_SUN:
-			clear_cell()
-			soil()
+		_e = get_entity_type()
+		if _e != E_SUN:
+			if _e:
+				harvest()
+			if get_ground_type() != G_SOIL:
+				till()
 			plant(E_SUN)
 		m = measure()
 		w_cur = get_water()
@@ -3889,6 +3930,7 @@ def sun_plant2(i, d, wet, b):
 	for _q in range(n):
 		dyt.append(min(_q, n - _q))
 	plan = []
+	cur_est = get_time() + 0.1
 	for v in range(15, 6, -1):
 		left = by[v]
 		route = []
@@ -3898,12 +3940,18 @@ def sun_plant2(i, d, wet, b):
 		while left:
 			bj = 0
 			bd = 999
+			bf = 999999999
 			for j in range(len(left)):
 				lx, ly, _lt = left[j]
 				dd = dxt[lx - cx] + dyt[ly - cy]
-				if dd < bd:
+				arr = cur_est + dd * act_pm
+				if _lt > arr:
+					arr = _lt
+				if arr < bf - 0.001 or (arr < bf + 0.001 and dd < bd):
+					bf = arr
 					bd = dd
 					bj = j
+			cur_est = bf + act_pm
 			lx, ly, lt = left.pop(bj)
 			if not route:
 				walk = bd
@@ -3930,6 +3978,7 @@ def sun_cut2(i, d, a):
 	P = a[4]
 	t0_b = a[5]
 	br_b = a[6]
+	pw_off = 0.0
 	for li in range(a[2]):
 		route = plan[li][0]
 		until = T[li]
@@ -3940,8 +3989,14 @@ def sun_cut2(i, d, a):
 			if first_r:
 				first_r = False
 				if li > 0:
-					while get_time() < until and num_items(I_PWR) + (get_time() - t0_b) * br_b < pw_t:
-						pass
+					_pt = pw_t - pw_off + t0_b * br_b
+					_tn = get_time()
+					while _tn < until and num_items(I_PWR) + _tn * br_b < _pt:
+						_tn = get_time()
+					if d >= 4 and _tn >= until:
+						_pe = num_items(I_PWR) + (_tn - t0_b) * br_b
+						if _pe < pw_t:
+							pw_off = pw_t - _pe
 				else:
 					while get_time() < until:
 						pass
@@ -4015,18 +4070,17 @@ def power_round2(n):
 	act = act * SUN_MARGIN
 	plans = []
 	ready = 0
+	cnt = [0, 0, 0, 0, 0, 0, 0, 0, 0]
+	tot = 0
 	for r in res:
-		plans.append(r[0])
+		_pl = r[0]
+		plans.append(_pl)
 		if r[1] > ready:
 			ready = r[1]
-	cnt = []
-	tot = 0
-	for li in range(9):
-		c = 0
-		for i in range(d):
-			c += len(plans[i][li][0])
-		cnt.append(c)
-		tot += c
+		for li in range(9):
+			_lc = len(_pl[li][0])
+			cnt[li] += _lc
+			tot += _lc
 	L = 9
 	if SUN_TARGET > 0:
 		gain = num_items(Items.Power) - d * 0.5 * (ready - get_time() + 3)
@@ -4083,6 +4137,8 @@ def power_round2(n):
 	est = 0.03 + d * 0.022
 	if mz_asg != None:
 		est += 0.06
+	if d >= 16 and SUN_TARGET > 0:
+		est = 0.3
 	t_ref = get_time()
 	T = [0]
 	d_pad = 4
@@ -8690,25 +8746,31 @@ def mz_walk(a, b, lim):
 	down = []
 	da = dp[a]
 	db = dp[b]
+	if abs(da - db) >= lim:
+		return False
+	st = 0
 	while da > db:
 		k = pd[a]
 		up.append(rdirs[k])
 		a -= dd[k]
 		da -= 1
+		st += 1
 	while db > da:
 		k = pd[b]
 		down.append(dirs[k])
 		b -= dd[k]
 		db -= 1
+		st += 1
 	while a != b:
+		st += 2
+		if st >= lim:
+			return False
 		k = pd[a]
 		up.append(rdirs[k])
 		a -= dd[k]
 		k = pd[b]
 		down.append(dirs[k])
 		b -= dd[k]
-	if len(up) + len(down) >= lim:
-		return False
 	for _d in up:
 		move(_d)
 	for _d in down[::-1]:
@@ -8720,38 +8782,35 @@ def mz_try(x):
 	prb_d = MZ_PROBE
 	adj = MZ_ADJ
 	ax = adj[x]
-	if x in prb_d:
-		pr = prb_d[x]
-		if not pr:
-			return False
-	else:
-		n = MZ_N
-		n1 = n - 1
-		px = x % n
-		py = x // n
-		pr = []
-		if py < n1:
-			if not (0 in ax):
-				pr.append((0, North, South, x + n, 2))
-		if px < n1:
-			if not (1 in ax):
-				pr.append((1, East, West, x + 1, 3))
-		if py > 0:
-			if not (2 in ax):
-				pr.append((2, South, North, x - n, 0))
-		if px > 0:
-			if not (3 in ax):
-				pr.append((3, West, East, x - 1, 1))
-		if not pr:
-			prb_d[x] = None
-			return False
-		prb_d[x] = pr
+	n = MZ_N
+	n1 = n - 1
+	px = x % n
+	py = x // n
+	pr = []
+	if py < n1:
+		if not (0 in ax):
+			pr.append((North, 0, x + n))
+	if px < n1:
+		if not (1 in ax):
+			pr.append((East, 1, x + 1))
+	if py > 0:
+		if not (2 in ax):
+			pr.append((South, 2, x - n))
+	if px > 0:
+		if not (3 in ax):
+			pr.append((West, 3, x - 1))
+	if not pr:
+		prb_d[x] = None
+		return False
+	prb_d[x] = pr
 	keep = []
 	got = False
 	for e in pr:
-		k, d, rd, y, b = e
-		if can_move(d):
+		if can_move(e[0]):
 			got = True
+			k = e[1]
+			y = e[2]
+			b = BACK[k]
 			ax.append(k)
 			if y in adj:
 				adj[y].append(b)
@@ -8759,7 +8818,7 @@ def mz_try(x):
 					py = prb_d[y]
 					if py:
 						for j in range(len(py)):
-							if py[j][1] == rd:
+							if py[j][1] == b:
 								py.pop(j)
 								break
 						if not py:
