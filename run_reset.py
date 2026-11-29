@@ -96,6 +96,155 @@ def go(tx, ty):
 			move(South)
 
 
+def opening():
+	# the first unlocks with tight loops: grass on 1x1, then a 1x3 strip, then bushes for wood
+	# Plant before Expand 1 and Speed 1: a 1x1 grass cell gives 2 hay/s at any speed, and on
+	# the 1x3 strip the grass can then want one of the bushes as its companion (x5 hay)
+	# 1x1 grass regrows in exactly one harvest's time (0.5 s at speed 0): cut it blind
+	while not can_harvest():
+		pass
+	for _ in range(50):
+		harvest()
+	unlock(Unlocks.Plant)
+	for _ in range(30):
+		harvest()
+	unlock(Unlocks.Expand)
+	# 1x3: bushes at y 0 and 1; the drone sits on the grass at y 2 while they grow
+	due = 0
+	while num_unlocked(Unlocks.Expand) < 2:
+		y = get_pos_y()
+		if y == OG1:
+			while get_time() < due:
+				if can_harvest():
+					harvest()
+					if num_unlocked(Unlocks.Speed) == 0 and num_items(Items.Hay) >= 20:
+						buy(Unlocks.Speed)
+			if can_harvest():
+				harvest()
+		else:
+			e = get_entity_type()
+			if e == Entities.Bush:
+				while not can_harvest():
+					pass
+				harvest()
+			elif e != None:
+				harvest()
+			plant(Entities.Bush)
+			if y == (OG1 + 1) % 3:
+				due = get_time() + 4.5
+			if num_unlocked(Unlocks.Speed) > 0:
+				buy(Unlocks.Expand)
+			elif num_items(Items.Hay) >= 20:
+				buy(Unlocks.Speed)
+		move(North)
+	for u in OPENING_WOOD:
+		while num_unlocked(u[0]) < u[1]:
+			n = get_world_size()
+			w = width()
+			if w == 1 and SW_ON:
+				# 1x3 strip: bushes on y 0 and 1 are cut the moment they ripen (the strip is
+				# growth-bound), and the drone sits on the grass at y 2 cutting hay in between
+				go(0, 0)
+				ta = get_time()
+				while num_unlocked(u[0]) < u[1]:
+					for y in range(2):
+						if get_entity_type() == Entities.Bush:
+							while not can_harvest():
+								pass
+						harvest()
+						plant(Entities.Bush)
+						if y == 0:
+							ta = get_time()
+						move(North)
+					if buy(u[0]):
+						break
+					ta = ta + SW_T
+					while get_time() < ta:
+						if can_harvest():
+							harvest()
+					move(North)
+				break
+			if w == 3:
+				u0 = u[0]
+				gw = get_cost(u0)[Items.Wood]
+				x = get_pos_x()
+				while num_items(Items.Wood) < gw:
+					if x == 2:
+						if can_harvest():
+							harvest()
+						move(North)
+						if can_harvest():
+							harvest()
+						move(North)
+						if can_harvest():
+							harvest()
+					else:
+						for _r in range(3):
+							e = get_entity_type()
+							if e == Entities.Bush:
+								if can_harvest():
+									harvest()
+									if num_items(Items.Wood) >= gw:
+										break
+									plant(Entities.Bush)
+							else:
+								if e != None:
+									harvest()
+								plant(Entities.Bush)
+							if _r < 2:
+								move(North)
+					if num_items(Items.Wood) >= gw:
+						break
+					move(East)
+					x = (x + 1) % 3
+				buy(u0)
+				break
+			for x in range(w):
+				for y in range(n):
+					e = get_entity_type()
+					if open_grass(x, y, w, n):
+						# kept as grass and cut on the way past: cheap hay for Grass 2 and the carrot seeds, and a
+						# companion for the bushes that want grass
+						if OG_H and e == Entities.Grass and can_harvest():
+							harvest()
+					elif e == Entities.Bush:
+						if can_harvest():
+							harvest()
+							plant(Entities.Bush)
+					else:
+						if e != None:
+							harvest()
+						plant(Entities.Bush)
+					if y < n - 1:
+						move(North)
+				move(North)
+				if w > 1:
+					move(East)
+				if buy(u[0]):
+					break
+
+
+def open_grass(x, y, w, n):
+	if w == 1:
+		return y == OG1
+	return (x + y) % OG_M == 0 and OG_M > 0
+
+
+OG1 = 2
+# strip: how long after planting the y 0 bush the drone leaves the grass (bushes ripen in 3.2-4.8 s)
+SW_ON = True
+SW_T = 3.6
+OG_H = True
+OG_M = 2
+# Speed 2 on the 1x3 strip, before Expand 2: the strip is growth-bound (two bushes), so the
+# speed costs it little, and the 3x3 farm runs at Speed 2 from its start (~6 s a run)
+OPENING_WOOD = [(Unlocks.Expand, 2), (Unlocks.Speed, 2), (Unlocks.Carrots, 1)]
+
+
+
+if num_unlocked(Unlocks.Carrots) == 0:
+	opening()
+
 WET_LO = 0.5
 WET_N = 3
 
@@ -427,61 +576,6 @@ def tend_fm(pos, cdef):
 			if not plant(c):
 				return
 
-def tend_fm_blk(pos, cdef, x0, x1, y0, y1):
-	e = get_entity_type()
-	w = pos in WANT
-	if e != None and e != Entities.Grass and not can_harvest():
-		return
-	if e != None:
-		harvest()
-	if pos in REQ:
-		c = REQ.pop(pos)
-		if c in WANT and WANT[c][1] == pos:
-			WANT.pop(c)
-	if w:
-		c = WANT[pos][0]
-	else:
-		c = cdef
-	if c == Entities.Grass:
-		if get_ground_type() == Grounds.Soil:
-			plant(Entities.Grass)
-	else:
-		if c == Entities.Carrot:
-			if get_ground_type() != Grounds.Soil:
-				till()
-		if not plant(c):
-			return
-		PEND[IT[c]] += YLD[c]
-		if not w and get_water() < WM_LO and num_items(Items.Water) >= 1:
-			use_item(Items.Water)
-	if w:
-		if c == F_CE or c == F_CO:
-			comp = get_companion()
-			if comp != None:
-				cp = comp[1]
-				if cp[0] >= x0 and cp[0] < x1 and cp[1] >= y0 and cp[1] < y1 and cp != pos and not (cp in WANT):
-					if comp[0] != Entities.Tree or F_CE != Entities.Tree or (cp[0] + cp[1]) % 2 == 0:
-						WANT[cp] = (comp[0], pos)
-						REQ[pos] = cp
-		return
-	k = RRK[0]
-	for r in range(k):
-		comp = get_companion()
-		if comp == None:
-			return
-		cp = comp[1]
-		if cp[0] >= x0 and cp[0] < x1 and cp[1] >= y0 and cp[1] < y1 and cp != pos:
-			if comp[0] != Entities.Tree or F_CE != Entities.Tree or (cp[0] + cp[1]) % 2 == 0:
-				WANT[cp] = (comp[0], pos)
-				REQ[pos] = cp
-				return
-		if r == k - 1 or (c == Entities.Grass and get_ground_type() != Grounds.Soil):
-			return
-		harvest()
-		if c != Entities.Grass or get_ground_type() == Grounds.Soil:
-			if not plant(c):
-				return
-
 def mixed_blk(i, d, n, w, lp, goal):
 	gy = 1
 	while (gy + 1) * (gy + 1) <= d:
@@ -523,53 +617,131 @@ def mixed_blk(i, d, n, w, lp, goal):
 					px.append(x)
 					py.append(y)
 	N = len(px)
-	pts = []
-	par = []
-	ds = []
+	steps = []
 	for t in range(N):
-		pts.append((px[t], py[t]))
-		par.append((px[t] + py[t]) % 2)
 		u = (t + 1) % N
 		dx = px[u] - px[t]
 		dy = py[u] - py[t]
+		mv = None
 		if dx == 1 and dy == 0:
-			ds.append(East)
+			mv = East
 		elif dx == -1 and dy == 0:
-			ds.append(West)
+			mv = West
 		elif dy == 1 and dx == 0:
-			ds.append(North)
+			mv = North
 		elif dy == -1 and dx == 0:
-			ds.append(South)
-		else:
-			ds.append(None)
+			mv = South
+		steps.append(((px[t], py[t]), (px[t] + py[t]) % 2, mv, px[u], py[u]))
+	gi = []
+	gv = []
+	for it in goal:
+		gi.append(it)
+		gv.append(goal[it])
+	gn = len(gi)
+	g0 = gi[0]
+	v0 = gv[0]
+	e_grass = Entities.Grass
+	e_car = Entities.Carrot
+	e_tree = Entities.Tree
+	g_soil = Grounds.Soil
+	i_wat = Items.Water
+	i_pw = Items.Power
+	rrk = RRK[0]
 	go_n(px[0], py[0], n)
 	j = 0
-	global F_CE
-	global F_CO
 	while True:
 		if lp and j > 0:
-			done = True
-			for it in goal:
-				if num_items(it) < goal[it]:
-					done = False
-			if done or num_items(Items.Power) < LP_PW:
-				return (0, True)
-		for it in PEND:
-			PEND[it] = 0
+			if gn == 1:
+				if num_items(g0) >= v0 or num_items(i_pw) < LP_PW:
+					return (0, True)
+			else:
+				done = True
+				for q in range(gn):
+					if num_items(gi[q]) < gv[q]:
+						done = False
+				if done or num_items(i_pw) < LP_PW:
+					return (0, True)
+		PEND[Items.Hay] = 0
+		PEND[Items.Wood] = 0
+		PEND[Items.Carrot] = 0
 		p3 = choose3()
 		ce = p3[0]
 		co = p3[1]
-		F_CE = ce
-		F_CO = co
 		cs = [ce, co]
-		for q in range(N):
-			tend_fm_blk(pts[q], cs[par[q]], x0, x1, y0, y1)
-			mv = ds[q]
+		for st in steps:
+			if lp and gn == 1 and num_items(g0) >= v0:
+				return (0, True)
+			pos = st[0]
+			e = get_entity_type()
+			if e != None and e != e_grass and not can_harvest():
+				mv = st[2]
+				if mv != None:
+					move(mv)
+				else:
+					go_n(st[3], st[4], n)
+				continue
+			if e != None:
+				harvest()
+				if lp and gn == 1 and num_items(g0) >= v0:
+					return (0, True)
+			if pos in REQ:
+				rc = REQ.pop(pos)
+				if rc in WANT and WANT[rc][1] == pos:
+					WANT.pop(rc)
+			w_in = pos in WANT
+			if w_in:
+				c = WANT[pos][0]
+			else:
+				c = cs[st[1]]
+			pl = True
+			if c == e_grass:
+				if get_ground_type() == g_soil:
+					plant(e_grass)
+			else:
+				if c == e_car and get_ground_type() != g_soil:
+					till()
+				if not plant(c):
+					pl = False
+				else:
+					PEND[IT[c]] += YLD[c]
+					if not w_in and get_water() < WM_LO and num_items(i_wat) >= 1:
+						use_item(i_wat)
+			if pl:
+				if w_in:
+					if c == ce or c == co:
+						comp = get_companion()
+						if comp != None:
+							cp = comp[1]
+							cx = cp[0]
+							cy = cp[1]
+							if cx >= x0 and cx < x1 and cy >= y0 and cy < y1 and cp != pos and not (cp in WANT):
+								if comp[0] != e_tree or ce != e_tree or (cx + cy) % 2 == 0:
+									WANT[cp] = (comp[0], pos)
+									REQ[pos] = cp
+				else:
+					for r2 in range(rrk):
+						comp = get_companion()
+						if comp == None:
+							break
+						cp = comp[1]
+						cx = cp[0]
+						cy = cp[1]
+						if cx >= x0 and cx < x1 and cy >= y0 and cy < y1 and cp != pos:
+							if comp[0] != e_tree or ce != e_tree or (cx + cy) % 2 == 0:
+								WANT[cp] = (comp[0], pos)
+								REQ[pos] = cp
+								break
+						if r2 == rrk - 1 or (c == e_grass and get_ground_type() != g_soil):
+							break
+						harvest()
+						if c != e_grass or get_ground_type() == g_soil:
+							if not plant(c):
+								break
+			mv = st[2]
 			if mv != None:
 				move(mv)
 			else:
-				u = (q + 1) % N
-				go_n(px[u], py[u], n)
+				go_n(st[3], st[4], n)
 		j += 1
 		if not lp:
 			return (0, True)
@@ -1183,8 +1355,6 @@ def mixed_job(i, d, need, flags):
 
 
 def mixed_ham(cl, m, n, k, lp, goal, strip, weird, fm, pi):
-	# my columns walked as one closed loop (up the first column, then a snake back down the
-	# others): every cell once a lap with no steps back west; segment k is cells k*n..k*n+n-1
 	c0 = cl[0]
 	px = []
 	py = []
@@ -1200,12 +1370,12 @@ def mixed_ham(cl, m, n, k, lp, goal, strip, weird, fm, pi):
 			for x in range(c0 + m - 1, c0, -1):
 				px.append(x)
 				py.append(r)
-	pts = []
-	par = []
-	ds = []
 	N = m * n
+	ds = []
+	idxs = []
+	par = []
 	for t in range(N):
-		pts.append((px[t], py[t]))
+		idxs.append(px[t] + py[t] * n)
 		par.append((px[t] + py[t]) % 2)
 		u = (t + 1) % N
 		if px[u] > px[t]:
@@ -1219,74 +1389,150 @@ def mixed_ham(cl, m, n, k, lp, goal, strip, weird, fm, pi):
 	c0_col = COLS[0]
 	c1_col = COLS[1]
 	rrk = RRK[0]
-	if not fm:
+	if fm:
+		nn = n * n
+		wt = []
+		wo = []
+		req = []
+		for _z in range(nn):
+			wt.append(None)
+			wo.append(-1)
+			req.append(-1)
+	else:
 		for ct in [Entities.Carrot, Entities.Tree, Entities.Bush, Entities.Grass]:
 			YLD[ct] = yield_of(ct)
+	u0 = None
+	gi = []
+	gv = []
+	gn = 0
+	g0 = None
+	v0 = 0
+	g1 = None
+	v1 = 0
+	pf_v = 0
+	if pi >= 0:
+		while pi < len(P_PLAN) and num_unlocked(P_PLAN[pi][0]) >= P_PLAN[pi][1]:
+			pi += 1
+		if pi < len(P_PLAN):
+			u0 = P_PLAN[pi][0]
+			uc = get_cost(u0)
+			for it in uc:
+				gi.append(it)
+				gv.append(uc[it])
+			gn = len(gi)
+			g0 = gi[0]
+			v0 = gv[0]
+			if gn == 2:
+				g1 = gi[1]
+				v1 = gv[1]
+	else:
+		for it in goal:
+			gi.append(it)
+			gv.append(goal[it])
+		gn = len(gi)
+		if gn >= 1:
+			g0 = gi[0]
+			v0 = gv[0]
+			if gn == 1 and g0 == Items.Carrot and lp:
+				pf_v = v0
+		if gn == 2:
+			g1 = gi[1]
+			v1 = gv[1]
 	j = 0
 	t = k * n
 	go_n(px[t], py[t], n)
 	while True:
 		if lp and j > 0:
 			if pi >= 0:
-				adv = False
-				while pi < len(P_PLAN):
-					u0 = P_PLAN[pi][0]
-					if num_unlocked(u0) >= P_PLAN[pi][1]:
-						pi += 1
-						adv = True
-						continue
-					if lacking(u0) == None:
-						buy(u0)
-						pi += 1
-						adv = True
-						continue
-					break
-				if adv:
-					if pi >= len(P_PLAN) or get_world_size() != n:
-						return (k, POLY)
-					it0 = lacking(P_PLAN[pi][0])
-					if it0 == Items.Pumpkin and (num_unlocked(Unlocks.Pumpkins) == 1 or num_unlocked(Unlocks.Pumpkins) == 4 or (num_unlocked(Unlocks.Pumpkins) == 5 and m == 3)):
-						u_pk = P_PLAN[pi][0]
-						pk_amt = get_cost(u_pk)[Items.Pumpkin]
-						if num_unlocked(Unlocks.Cactus) == 0 and num_unlocked(Unlocks.Pumpkins) >= 5:
-							pk_amt += 20000
-						pk_need = pk_amt - num_items(Items.Pumpkin)
-						per_pk = n * n * min(n, 6) * lvl_mult(Unlocks.Pumpkins)
-						r_pk = (pk_need + per_pk - 1) // per_pk
-						if r_pk >= 2:
-							pf_c = (r_pk * n * n * get_cost(Entities.Pumpkin)[Items.Carrot] * PK_PERS_C) // 1 + 16
-						else:
-							pf_c = n * n * 2 * lvl_mult(Unlocks.Pumpkins)
-						if num_items(Items.Carrot) < pf_c:
-							pi = -1
-							goal = {Items.Carrot: pf_c}
+				can_buy = False
+				if gn == 1:
+					can_buy = num_items(g0) >= v0
+				elif gn == 2:
+					can_buy = num_items(g0) >= v0 and num_items(g1) >= v1
+				else:
+					can_buy = lacking(u0) == None
+				if can_buy or num_unlocked(u0) >= P_PLAN[pi][1]:
+					adv = False
+					while pi < len(P_PLAN):
+						u0 = P_PLAN[pi][0]
+						if num_unlocked(u0) >= P_PLAN[pi][1]:
+							pi += 1
+							adv = True
+							continue
+						if lacking(u0) == None:
+							buy(u0)
+							pi += 1
+							adv = True
+							continue
+						break
+					if adv:
+						if pi >= len(P_PLAN) or get_world_size() != n:
+							return (k, POLY)
+						it0 = lacking(P_PLAN[pi][0])
+						if it0 == Items.Pumpkin and (num_unlocked(Unlocks.Pumpkins) == 1 or num_unlocked(Unlocks.Pumpkins) == 4 or (num_unlocked(Unlocks.Pumpkins) == 5 and m == 3)):
+							u_pk = P_PLAN[pi][0]
+							pk_amt = get_cost(u_pk)[Items.Pumpkin]
+							if num_unlocked(Unlocks.Cactus) == 0 and num_unlocked(Unlocks.Pumpkins) >= 5:
+								pk_amt += 20000
+							pk_need = pk_amt - num_items(Items.Pumpkin)
+							per_pk = n * n * min(n, 6) * lvl_mult(Unlocks.Pumpkins)
+							r_pk = (pk_need + per_pk - 1) // per_pk
+							if r_pk >= 2:
+								pf_c = (r_pk * n * n * get_cost(Entities.Pumpkin)[Items.Carrot] * PK_PERS_C) // 1 + 16
+							else:
+								pf_c = n * n * 2 * lvl_mult(Unlocks.Pumpkins)
+							if num_items(Items.Carrot) < pf_c:
+								pi = -1
+								goal = {Items.Carrot: pf_c}
+								gn = 1
+								g0 = Items.Carrot
+								v0 = pf_c
+								pf_v = pf_c
+								global NEED
+								NEED = ({Items.Carrot: pf_c * 2}, {Items.Carrot: pf_c * 2}, goal)
+								need_vars()
+								PEND[Items.Hay] = 0
+								PEND[Items.Wood] = 0
+								PEND[Items.Carrot] = 0
+							else:
+								return (k, POLY)
+						elif it0 != Items.Hay and it0 != Items.Wood and it0 != Items.Carrot:
+							return (k, POLY)
+						if pi >= 0:
 							global NEED
-							NEED = ({Items.Carrot: pf_c * 2}, {Items.Carrot: pf_c * 2}, goal)
+							NEED = set_need(P_PLAN, pi)
+							goal = NEED[2]
 							need_vars()
+							for ct in [Entities.Carrot, Entities.Tree, Entities.Bush, Entities.Grass]:
+								YLD[ct] = yield_of(ct)
 							PEND[Items.Hay] = 0
 							PEND[Items.Wood] = 0
 							PEND[Items.Carrot] = 0
-						else:
-							return (k, POLY)
-					elif it0 != Items.Hay and it0 != Items.Wood and it0 != Items.Carrot:
-						return (k, POLY)
-					if pi >= 0:
-						global NEED
-						NEED = set_need(P_PLAN, pi)
-						goal = NEED[2]
-						need_vars()
-						for ct in [Entities.Carrot, Entities.Tree, Entities.Bush, Entities.Grass]:
-							YLD[ct] = yield_of(ct)
-						PEND[Items.Hay] = 0
-						PEND[Items.Wood] = 0
-						PEND[Items.Carrot] = 0
+							u0 = P_PLAN[pi][0]
+							uc = get_cost(u0)
+							gi = []
+							gv = []
+							for it in uc:
+								gi.append(it)
+								gv.append(uc[it])
+							gn = len(gi)
+							g0 = gi[0]
+							v0 = gv[0]
+							if gn == 2:
+								g1 = gi[1]
+								v1 = gv[1]
 				if k == 0 and num_items(Items.Power) < LP_PW:
 					return (k, POLY)
 			else:
-				done = True
-				for it in goal:
-					if num_items(it) < goal[it]:
-						done = False
+				if gn == 1:
+					done = num_items(g0) >= v0
+				elif gn == 2:
+					done = num_items(g0) >= v0 and num_items(g1) >= v1
+				else:
+					done = True
+					for it in goal:
+						if num_items(it) < goal[it]:
+							done = False
 				if done or (k == 0 and num_items(Items.Power) < LP_PW):
 					return (k, POLY)
 			if k == 0:
@@ -1306,65 +1552,100 @@ def mixed_ham(cl, m, n, k, lp, goal, strip, weird, fm, pi):
 			else:
 				co = Entities.Grass
 		cs = [ce, co]
-		if fm:
+		if fm and rrk == 1:
 			for q in range(t, t + n):
-				pos = pts[q]
+				idx = idxs[q]
 				e = get_entity_type()
-				w_in = pos in WANT
-				if e != None and e != Entities.Grass and not can_harvest():
-					if not w_in or WANT[pos][0] == e:
-						move(ds[q])
-						continue
-				if e != None:
-					harvest()
-				if pos in REQ:
-					rc = REQ.pop(pos)
-					if rc in WANT and WANT[rc][1] == pos:
-						WANT.pop(rc)
-				if w_in:
-					c = WANT[pos][0]
+				wc = wt[idx]
+				if wc != None:
+					c = wc
 				else:
 					c = cs[par[q]]
-				planted = True
+				if e != None:
+					if e != Entities.Grass and not can_harvest():
+						if wc == None or wc == e:
+							move(ds[q])
+							continue
+					harvest()
+					if pf_v and num_items(Items.Carrot) >= pf_v:
+						return (k, POLY)
+				rc = req[idx]
+				if rc >= 0:
+					req[idx] = -1
+					if wo[rc] == idx:
+						wt[rc] = None
 				if c == Entities.Grass:
 					if get_ground_type() == Grounds.Soil:
 						plant(Entities.Grass)
-				else:
-					if c == Entities.Carrot and get_ground_type() != Grounds.Soil:
-						till()
-					if not plant(c):
-						planted = False
-					else:
-						PEND[IT[c]] += YLD[c]
-						if not w_in and get_water() < WM_LO and num_items(Items.Water) >= 1:
-							use_item(Items.Water)
-				if planted:
-					if w_in:
-						if c == ce or c == co or (c == Entities.Bush and ce == Entities.Tree):
+					if wc != None:
+						if c == ce or c == co:
 							comp = get_companion()
 							if comp != None:
 								cp = comp[1]
-								if cp[0] >= c0_col and cp[0] < c1_col and cp != pos and not (cp in WANT):
-									if comp[0] != Entities.Tree or ce != Entities.Tree or (cp[0] + cp[1]) % 2 == 0:
-										WANT[cp] = (comp[0], pos)
-										REQ[pos] = cp
+								cx = cp[0]
+								if cx >= c0_col and cx < c1_col:
+									cy = cp[1]
+									ci = cx + cy * n
+									if ci != idx and wt[ci] == None:
+										cc = comp[0]
+										if cc != Entities.Tree or ce != Entities.Tree or (cx + cy) % 2 == 0:
+											wt[ci] = cc
+											wo[ci] = idx
+											req[idx] = ci
 					else:
-						for r2 in range(rrk):
-							comp = get_companion()
-							if comp == None:
-								break
+						comp = get_companion()
+						if comp != None:
 							cp = comp[1]
-							if cp[0] >= c0_col and cp[0] < c1_col and cp != pos:
-								if comp[0] != Entities.Tree or ce != Entities.Tree or (cp[0] + cp[1]) % 2 == 0:
-									WANT[cp] = (comp[0], pos)
-									REQ[pos] = cp
-									break
-							if r2 == rrk - 1 or (c == Entities.Grass and get_ground_type() != Grounds.Soil):
-								break
-							harvest()
-							if c != Entities.Grass or get_ground_type() == Grounds.Soil:
-								if not plant(c):
-									break
+							cx = cp[0]
+							if cx >= c0_col and cx < c1_col:
+								cy = cp[1]
+								ci = cx + cy * n
+								if ci != idx:
+									cc = comp[0]
+									if cc != Entities.Tree or ce != Entities.Tree or (cx + cy) % 2 == 0:
+										wt[ci] = cc
+										wo[ci] = idx
+										req[idx] = ci
+				else:
+					if c == Entities.Carrot and get_ground_type() != Grounds.Soil:
+						till()
+					if plant(c):
+						PEND[IT[c]] += YLD[c]
+						if wc == None and get_water() < WM_LO and num_items(Items.Water) >= 1:
+							use_item(Items.Water)
+						if wc != None:
+							if c == ce or c == co or (c == Entities.Bush and ce == Entities.Tree):
+								comp = get_companion()
+								if comp != None:
+									cp = comp[1]
+									cx = cp[0]
+									if cx >= c0_col and cx < c1_col:
+										cy = cp[1]
+										ci = cx + cy * n
+										if ci != idx and wt[ci] == None:
+											cc = comp[0]
+											if cc != Entities.Tree or ce != Entities.Tree or (cx + cy) % 2 == 0:
+												wt[ci] = cc
+												wo[ci] = idx
+												req[idx] = ci
+						else:
+							comp = get_companion()
+							if comp != None:
+								cp = comp[1]
+								cx = cp[0]
+								if cx >= c0_col and cx < c1_col:
+									cy = cp[1]
+									ci = cx + cy * n
+									if ci != idx:
+										cc = comp[0]
+										if cc != Entities.Tree or ce != Entities.Tree or (cx + cy) % 2 == 0:
+											wt[ci] = cc
+											wo[ci] = idx
+											req[idx] = ci
+				move(ds[q])
+		elif fm:
+			for q in range(t, t + n):
+				tend_fm((px[q], py[q]), cs[par[q]])
 				move(ds[q])
 		elif not strip and not weird and not POLY:
 			for q in range(t, t + n):
@@ -1385,6 +1666,8 @@ def mixed_ham(cl, m, n, k, lp, goal, strip, weird, fm, pi):
 						move(ds[q])
 						continue
 					harvest()
+					if pf_v and num_items(Items.Carrot) >= pf_v:
+						return (k, POLY)
 				if c == Entities.Grass:
 					if get_ground_type() == Grounds.Soil:
 						till()
@@ -1394,8 +1677,8 @@ def mixed_ham(cl, m, n, k, lp, goal, strip, weird, fm, pi):
 					if plant(c):
 						PEND[IT[c]] += YLD[c]
 						if c == Entities.Tree or c == Entities.Carrot:
-							wt = get_water()
-							if (wt < WT_LO and num_items(Items.Water) >= 1) or (wt < 0.5 and num_items(Items.Water) >= 4):
+							wt2 = get_water()
+							if (wt2 < WT_LO and num_items(Items.Water) >= 1) or (wt2 < 0.5 and num_items(Items.Water) >= 4):
 								use_item(Items.Water)
 				move(ds[q])
 		else:
@@ -1407,7 +1690,6 @@ def mixed_ham(cl, m, n, k, lp, goal, strip, weird, fm, pi):
 		j += 1
 		if not lp and k == 0:
 			return (k, POLY)
-
 
 HAM = True
 
@@ -1422,33 +1704,61 @@ def sh(have, c, l):
 
 
 def third(ce, co):
-	# the most needed crop type that is neither ce nor co (co if nothing else is needed)
 	best = co
 	bs = 0
-	have = [ce, co]
-	if Entities.Grass not in have:
-		s = sh(num_items(Items.Hay) + PEND[Items.Hay], NV[0], NV[1])
+	if ce != Entities.Grass and co != Entities.Grass:
+		hv = num_items(Items.Hay) + PEND[Items.Hay]
+		s = 0
+		if NV0 > hv:
+			s = 10 + (NV0 - hv) / NV0
+		if NV1 > hv:
+			s += (NV1 - hv) / NV1
 		if s > bs:
 			bs = s
 			best = Entities.Grass
-	if FL[0] and not (Entities.Bush in have or Entities.Tree in have):
-		s = sh(num_items(Items.Wood) + PEND[Items.Wood], NV[2], NV[3])
+	if FL0 and ce != Entities.Bush and co != Entities.Bush and ce != Entities.Tree and co != Entities.Tree:
+		hv = num_items(Items.Wood) + PEND[Items.Wood]
+		s = 0
+		if NV2 > hv:
+			s = 10 + (NV2 - hv) / NV2
+		if NV3 > hv:
+			s += (NV3 - hv) / NV3
 		if s > bs:
 			bs = s
 			best = Entities.Bush
-			if FL[2] and ce != Entities.Tree:
+			if FL2:
 				best = Entities.Tree
-	if FL[3] and Entities.Carrot not in have:
-		s = sh(num_items(Items.Carrot) + PEND[Items.Carrot], NV[6], NV[7])
-		if s > bs and num_items(Items.Wood) >= FL[4] and num_items(Items.Hay) >= FL[5]:
+	if FL3 and ce != Entities.Carrot and co != Entities.Carrot:
+		hv = num_items(Items.Carrot) + PEND[Items.Carrot]
+		s = 0
+		if NV6 > hv:
+			s = 10 + (NV6 - hv) / NV6
+		if NV7 > hv:
+			s += (NV7 - hv) / NV7
+		if s > bs and num_items(Items.Wood) >= FL4 and num_items(Items.Hay) >= FL5:
 			best = Entities.Carrot
 	return best
 
 
 def need_vars():
-	# what choose3() reads instead of NEED and num_unlocked, set once per round
 	global NV
 	global FL
+	global NV0
+	global NV1
+	global NV2
+	global NV3
+	global NV4
+	global NV5
+	global NV6
+	global NV7
+	global FL0
+	global FL1
+	global FL2
+	global FL3
+	global FL4
+	global FL5
+	global FL4_40
+	global FL5_40
 	cur = NEED[0]
 	look = NEED[1]
 	NV = []
@@ -1458,8 +1768,24 @@ def need_vars():
 				NV.append(d[it])
 			else:
 				NV.append(0)
+	NV0 = NV[0]
+	NV1 = NV[1]
+	NV2 = NV[2]
+	NV3 = NV[3]
+	NV4 = NV[4]
+	NV5 = NV[5]
+	NV6 = NV[6]
+	NV7 = NV[7]
 	c = get_cost(Entities.Carrot)
-	FL = [num_unlocked(Unlocks.Plant) > 0, NV[4] > 0 or NV[5] > 0, num_unlocked(Unlocks.Trees) > 0, num_unlocked(Unlocks.Carrots) > 0, c[Items.Wood], c[Items.Hay]]
+	FL0 = num_unlocked(Unlocks.Plant) > 0
+	FL1 = NV4 > 0 or NV5 > 0
+	FL2 = num_unlocked(Unlocks.Trees) > 0
+	FL3 = num_unlocked(Unlocks.Carrots) > 0
+	FL4 = c[Items.Wood]
+	FL5 = c[Items.Hay]
+	FL4_40 = FL4 * 40
+	FL5_40 = FL5 * 40
+	FL = [FL0, FL1, FL2, FL3, FL4, FL5]
 
 
 NV = []
@@ -1469,74 +1795,117 @@ FL = []
 def choose3():
 	be = Entities.Grass
 	bo = be
+	if not POLY:
+		hay = num_items(Items.Hay)
+		bs = 0
+		if NV0 or NV1:
+			hv = hay + PEND[Items.Hay]
+			if NV0 > hv:
+				bs = 10 + (NV0 - hv) / NV0
+			if NV1 > hv:
+				bs += (NV1 - hv) / NV1
+		so = bs
+		wood = 0
+		if FL0:
+			wood = num_items(Items.Wood)
+			s = 0
+			if NV2 or NV3:
+				hv = wood + PEND[Items.Wood]
+				if NV2 > hv:
+					s = 10 + (NV2 - hv) / NV2
+				if NV3 > hv:
+					s += (NV3 - hv) / NV3
+			if FL1:
+				hv = num_items(Items.Weird_Substance) + PEND[Items.Weird_Substance]
+				s2 = 0
+				if NV4 > hv:
+					s2 = 10 + (NV4 - hv) / NV4
+				if NV5 > hv:
+					s2 += (NV5 - hv) / NV5
+				if s2 > s:
+					s = s2
+			if s > bs:
+				bs = s
+				if FL2:
+					be = Entities.Tree
+				else:
+					so = s
+					be = Entities.Bush
+					bo = be
+		if FL3 and wood >= FL4 and hay >= FL5 and (NV6 or NV7):
+			chv = num_items(Items.Carrot) + PEND[Items.Carrot]
+			s = 0
+			if NV6 > chv:
+				s = 10 + (NV6 - chv) / NV6
+			if NV7 > chv:
+				s += (NV7 - chv) / NV7
+			if s > bs:
+				be = Entities.Carrot
+			if s > so:
+				bo = Entities.Carrot
+		return (be, bo)
 	sd = 0
 	chv = -1
-	if POLY and NV[6] > 0:
+	if NV6 > 0:
 		chv = num_items(Items.Carrot) + PEND[Items.Carrot]
-		if NV[6] > chv:
-			sd = (NV[6] - chv) // 8
+		if NV6 > chv:
+			sd = (NV6 - chv) // 8
 	hay = num_items(Items.Hay)
-	hv = hay + PEND[Items.Hay]
-	c0 = NV[0]
-	l0 = NV[1]
-	if sd > 0:
-		if hay < FL[5] * 40:
-			c0 += sd
-		else:
-			l0 += sd
 	bs = 0
-	if c0 > hv:
-		bs = 10 + (c0 - hv) / c0
-	if l0 > hv:
-		bs += (l0 - hv) / l0
-	so = bs
-	wood = 0
-	if FL[0]:
-		wood = num_items(Items.Wood)
-		hv = wood + PEND[Items.Wood]
-		c0 = NV[2]
-		l0 = NV[3]
-		if sd > 0:
-			if wood < FL[4] * 40:
+	if NV0 or NV1 or sd:
+		hv = hay + PEND[Items.Hay]
+		c0 = NV0
+		l0 = NV1
+		if sd:
+			if hay < FL5_40:
 				c0 += sd
 			else:
 				l0 += sd
-		s = 0
+		if c0 > hv:
+			bs = 10 + (c0 - hv) / c0
+		if l0 > hv:
+			bs += (l0 - hv) / l0
+	so = bs
+	wood = num_items(Items.Wood)
+	s = 0
+	if NV2 or NV3 or sd:
+		hv = wood + PEND[Items.Wood]
+		c0 = NV2
+		l0 = NV3
+		if sd:
+			if wood < FL4_40:
+				c0 += sd
+			else:
+				l0 += sd
 		if c0 > hv:
 			s = 10 + (c0 - hv) / c0
 		if l0 > hv:
 			s += (l0 - hv) / l0
-		if FL[1]:
-			hv = num_items(Items.Weird_Substance) + PEND[Items.Weird_Substance]
-			s2 = 0
-			if NV[4] > hv:
-				s2 = 10 + (NV[4] - hv) / NV[4]
-			if NV[5] > hv:
-				s2 += (NV[5] - hv) / NV[5]
-			if s2 > s:
-				s = s2
-		if s > bs:
-			bs = s
-			if FL[2]:
-				be = Entities.Tree
-			else:
-				so = s
-				be = Entities.Bush
-				bo = be
-	if FL[3] and wood >= FL[4] and hay >= FL[5]:
+	if FL1:
+		hv = num_items(Items.Weird_Substance) + PEND[Items.Weird_Substance]
+		s2 = 0
+		if NV4 > hv:
+			s2 = 10 + (NV4 - hv) / NV4
+		if NV5 > hv:
+			s2 += (NV5 - hv) / NV5
+		if s2 > s:
+			s = s2
+	if s > bs:
+		bs = s
+		be = Entities.Tree
+	if wood >= FL4 and hay >= FL5 and (NV6 or NV7):
 		if chv < 0:
 			chv = num_items(Items.Carrot) + PEND[Items.Carrot]
 		s = 0
-		if NV[6] > chv:
-			s = 10 + (NV[6] - chv) / NV[6]
-		if NV[7] > chv:
-			s += (NV[7] - chv) / NV[7]
+		if NV6 > chv:
+			s = 10 + (NV6 - chv) / NV6
+		if NV7 > chv:
+			s += (NV7 - chv) / NV7
 		if s > bs:
 			be = Entities.Carrot
 		if s > so:
 			bo = Entities.Carrot
 	return (be, bo)
-
 
 YC = {Entities.Grass: 0}
 IT = {Entities.Carrot: Items.Carrot, Entities.Grass: Items.Hay, Entities.Bush: Items.Wood, Entities.Tree: Items.Wood}
@@ -3651,11 +4020,11 @@ def mz_split0(goal, per, cost, g0, park):
 
 
 def power_mini():
-	# one drone on a small farm: every cell a sunflower, then the highest cut while at least 10
-	# stand (8x power each); the rest are left for the next farm pass
 	n = get_world_size()
 	w = width()
 	sf = {}
+	miss = []
+	nw = n * w
 	for i in range(w):
 		for k in range(n):
 			e = get_entity_type()
@@ -3665,15 +4034,28 @@ def power_mini():
 			else:
 				if e != None:
 					harvest()
-				soil()
-				if plant(Entities.Sunflower):
-					m = measure()
-					sf[pos] = m
-					if m >= 12 and len(sf) >= n * w - 14 and get_water() < 0.25 and num_items(Items.Water) >= 5:
-						use_item(Items.Water)
+				if num_items(Items.Carrot) >= 1:
+					if get_ground_type() != Grounds.Soil:
+						till()
+					if plant(Entities.Sunflower):
+						m = measure()
+						sf[pos] = m
+						if m >= 12 and len(sf) >= nw - 14 and get_water() < 0.25 and num_items(Items.Water) >= 5:
+							use_item(Items.Water)
+				else:
+					miss.append(pos)
 			if k < n - 1:
 				move(North)
 		move(East)
+	if len(miss) > 0 and len(sf) < PM_MIN + 2:
+		for pos in miss:
+			if len(sf) >= PM_MIN + 2 or num_items(Items.Carrot) < 1:
+				break
+			go_n(pos[0], pos[1], n)
+			if get_ground_type() != Grounds.Soil:
+				till()
+			if plant(Entities.Sunflower):
+				sf[pos] = measure()
 	while len(sf) >= PM_MIN:
 		mp = None
 		m = 0
@@ -3694,14 +4076,13 @@ def power_mini():
 					m = v
 					bd = dd
 					mp = q
-		go(mp[0], mp[1])
+		go_n(mp[0], mp[1], n)
 		if not can_harvest() and num_items(Items.Water) >= 1:
 			use_item(Items.Water)
 		while not can_harvest():
 			pass
 		harvest()
 		sf.pop(mp)
-
 
 PM_LO = 10
 PM_MIN = 10
@@ -4059,7 +4440,7 @@ def pumpkin_round(goal):
 		per = n * n * 6 * lvl_mult(Unlocks.Pumpkins)
 		pc = PK_PERS_C
 		if n >= 16:
-			pc = 1.26
+			pc = 0.92
 		r = min((goal - num_items(Items.Pumpkin) + per - 1) // per, num_items(Items.Carrot) // (n * n * get_cost(Entities.Pumpkin)[Items.Carrot] * pc))
 	if r >= 2:
 		fan(pk_job, 0, d, d, r)
@@ -5298,9 +5679,10 @@ def b3_job16(i, d, a):
 	ds = DIRS
 	w0 = num_items(i_ws)
 	nops = len(ops)
+	c_pre = 0
 	for r in range(R):
-		if r > 0:
-			while get_entity_type() == e_cac:
+		if r > 0 and i != 0:
+			while num_items(Items.Cactus) == c_pre:
 				pass
 		gt = 0.0
 		is_r0 = r == 0
@@ -5395,6 +5777,7 @@ def b3_job16(i, d, a):
 				harvest()
 				w0 = num_items(i_ws)
 			else:
+				c_pre = num_items(Items.Cactus)
 				if get_entity_type() != e_cac:
 					go_n(sync_c[0], sync_c[1], n)
 				use_item(i_ws)
@@ -6715,16 +7098,8 @@ FREE_LIMIT = 32
 M6_LIN_CAP = 14
 M6_LIN_STEP = 32
 M6_MAX_FALL = 0
-M6_SW2_MAX = (256,256,256,256,256,256,256,256,231,230,229,228,227,226,225,241,223,247,246,245,244,243,242,256,199,198,197,196,195,194,193,241,191,247,246,245,244,243,242,256,167,166,165,164,163,162,161,241,159,247,246,245,244,243,242,256,135,134,133,132,131,130,129,241,127,247,246,245,244,243,242,256,103,102,101,100,99,98,97,241,95,247,246,245,244,243,242,256,71,70,69,68,67,66,65,241,63,247,246,245,244,243,242,256,39,38,37,36,35,34,33,241,31,247,246,245,244,243,242,256,256,256,256,256,256,256,256,256,256,256,256,256,256,256,256,256,231,230,229,228,227,226,225,241,223,247,246,245,244,243,242,256,199,198,197,196,195,194,193,241,191,247,246,245,244,243,242,256,167,166,165,164,163,162,161,241,159,247,246,245,244,243,242,256,135,134,133,132,131,130,129,241,127,247,246,245,244,243,242,256,103,102,101,100,99,98,97,241,95,247,246,245,244,243,242,256,71,70,69,68,67,66,65,241,63,247,246,245,244,243,242,256,39,38,37,36,35,34,33,241,31,247,246,245,244,243,242,256,256,256,256,256,256,256,256,256)
-M6_BEST_M = ((0,2,2,0,0,9,2,1,0,12,2,1,0,23,2,1,0,3,2,1,0,7,2,1,0,0,2,1,0,0,1,1),(0,0,0,0,0,6,6,0,12,0,0,0,0,6,6,12,12,1,1,1,1,7,7,12,12,2,2,2,2,8,8,12,12,3,3,3,3,9,9,12,12,0,4,4,4,10,10,12,12,0,5,5,5,11,11,12,12,12,12,12,12,12,12,12),(0,0,0,0,0,0,0,0,0,6,6,0,12,0,0,0,0,0,0,0,0,6,6,12,12,1,1,1,1,1,1,1,1,7,7,12,12,0,2,2,2,2,2,2,2,8,8,12,12,0,0,3,3,3,3,3,3,9,9,12,12,0,0,4,4,4,4,4,4,10,10,12,12,0,0,0,5,5,5,5,5,11,11,12,12,12,12,12,12,12,12,12,12,12,12,12))
-M6_DVS = (((0,1,2,3,4,5,6,6,6,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1),(0,1,2,3,4,5,6,6,6,7,7,7,8,9,10,11,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1),(0,12,13,13,14,15,16,17,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1),(0,1,2,3,4,18,18,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1),(0,1,2,3,4,5,6,6,6,7,7,7,8,9,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1),(0,12,13,13,14,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1),(0,1,2,3,4,18,18,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1),(0,1,2,3,4,5,19,19,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1),(0,1,2,3,4,5,19,19,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1),(0,12,20,20,20,21,21,21,21,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1),(0,12,13,13,14,15,16,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1),(0,1,2,3,4,5,6,6,6,7,7,7,22,22,22,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1),(0,1,2,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1),(0,1,2,3,4,5,6,6,6,7,7,7,8,9,10,11,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1),(0,12,20,20,20,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1),(0,1,2,3,4,5,6,6,6,7,7,7,8,9,10,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1),(0,12,13,13,14,15,16,17,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1),(0,12,13,13,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1),(0,1,2,3,4,5,6,6,6,7,7,7,8,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1),(0,12,13,13,14,15,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1),(0,1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1),(0,12,20,20,20,21,21,21,21,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1),(0,1,2,3,4,5,6,6,6,7,7,7,22,22,22,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1),(0,1,2,3,23,23,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1),(0,1,2,3,23,23,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1)),((0,1,1,1,1,2,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1),(0,1,1,1,1,2,3,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1),(0,1,1,1,1,2,3,4,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1),(0,1,1,1,1,2,3,4,5,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1),(0,1,1,1,1,2,3,4,5,6,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1),(0,1,1,1,1,2,3,4,5,6,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1),(0,1,1,1,1,7,7,7,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1),(0,1,1,1,1,7,7,7,8,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1),(0,1,1,1,1,7,7,7,8,9,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1),(0,1,1,1,1,7,7,7,8,9,10,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1),(0,1,1,1,1,7,7,7,8,9,10,11,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1),(0,1,1,1,1,7,7,7,8,9,10,11,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1),(0,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1)),((0,1,1,1,1,1,1,1,1,2,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1),(0,1,1,1,1,1,1,1,1,2,3,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1),(0,1,1,1,1,1,1,1,1,2,3,4,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1),(0,1,1,1,1,1,1,1,1,2,3,4,5,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1),(0,1,1,1,1,1,1,1,1,2,3,4,5,6,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1),(0,1,1,1,1,1,1,1,1,2,3,4,5,6,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1),(0,1,1,1,1,1,1,1,1,7,7,7,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1),(0,1,1,1,1,1,1,1,1,7,7,7,8,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1),(0,1,1,1,1,1,1,1,1,7,7,7,8,9,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1),(0,1,1,1,1,1,1,1,1,7,7,7,8,9,10,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1),(0,1,1,1,1,1,1,1,1,7,7,7,8,9,10,11,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1),(0,1,1,1,1,1,1,1,1,7,7,7,8,9,10,11,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1),(0,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1)))
-M6_TBS = (((0,2,2,0,0,9,2,1,0,12,2,1,0,23,2,1,0,3,2,1,0,7,2,1,0,0,2,1,0,0,1,1),(0,20,20,0,0,20,20,1,0,12,20,1,0,23,6,1,0,3,6,1,0,7,6,1,0,0,7,1,0,0,1,1),(0,12,12,0,0,12,12,1,0,12,24,1,0,23,6,1,0,3,6,1,0,7,6,1,0,0,7,1,0,0,1,1),(0,23,23,0,0,23,23,1,0,23,24,1,0,23,6,1,0,3,6,1,0,7,6,1,0,0,7,1,0,0,1,1),(0,3,3,0,0,3,3,1,0,3,3,1,0,3,6,1,0,3,6,1,0,7,6,1,0,0,7,1,0,0,1,1),(0,8,8,0,0,8,8,1,0,8,8,1,0,8,8,1,0,7,7,1,0,7,7,1,0,0,7,1,0,0,1,1),(0,0,0,0,0,0,0,1,0,0,13,1,0,0,15,1,0,0,4,1,0,0,18,1,0,0,11,1,0,0,1,1),(1,11,11,1,1,11,1,1,1,11,13,1,1,11,15,1,1,11,4,1,1,11,18,1,1,11,11,1,1,1,1,1),(1,18,18,1,1,18,1,1,1,18,13,1,1,18,15,1,1,18,4,1,1,18,18,1,1,18,18,1,1,1,1,1),(1,4,4,1,1,4,1,1,1,4,13,1,1,4,15,1,1,4,4,1,1,4,4,1,1,4,4,1,1,1,1,1),(1,15,15,1,1,15,1,1,1,15,13,1,1,15,15,1,1,15,15,1,1,15,15,1,1,15,15,1,1,1,1,1),(1,13,13,1,1,13,1,1,1,13,13,1,1,13,13,1,1,13,13,1,1,13,13,1,1,13,13,1,1,1,1,1),(2,2,2,2,9,9,2,9,9,5,2,9,14,9,2,9,14,10,2,9,14,16,2,9,14,2,2,9,14,14,9,9),(2,2,2,2,17,17,2,2,17,5,2,2,17,19,2,2,17,10,2,2,17,16,2,2,17,2,2,2,17,17,2,2),(2,2,2,2,5,5,2,2,5,5,2,2,5,19,2,2,5,10,2,2,5,16,2,2,5,2,2,2,5,5,2,2),(2,2,2,2,19,19,2,2,19,19,2,2,19,19,2,2,19,10,2,2,19,16,2,2,19,2,2,2,19,19,2,2),(2,2,2,2,10,10,2,2,10,10,2,2,10,10,2,2,10,10,2,2,10,16,2,2,10,2,2,2,10,10,2,2),(2,2,2,2,16,16,2,2,16,16,2,2,16,16,2,2,16,16,2,2,16,16,2,2,16,2,2,2,16,16,2,2),(3,3,3,3,3,3,3,6,3,3,3,6,3,3,6,6,3,3,6,6,6,6,6,6,6,6,6,6,6,6,6,6),(7,8,8,7,7,8,8,7,7,8,8,7,7,8,8,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7),(9,9,9,9,9,9,9,9,9,9,14,9,14,9,14,9,14,9,21,9,14,9,21,9,14,14,9,9,14,14,9,9),(9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,21,9,21,9,21,9,21,21,9,9,21,21,9,9),(11,11,11,11,11,11,11,11,11,11,11,22,11,11,22,22,11,11,22,22,11,11,22,22,11,11,11,11,11,11,11,11),(23,23,23,23,23,23,23,24,23,23,24,24,23,23,24,24,24,24,24,24,24,24,24,24,24,24,24,24,24,24,24,24)),((0,0,0,0,0,6,6,0,12,0,0,0,0,6,6,12,12,1,1,1,1,7,7,12,12,2,2,2,2,8,8,12,12,3,3,3,3,9,9,12,12,0,4,4,4,10,10,12,12,0,5,5,5,11,11,12,12,12,12,12,12,12,12,12),(0,0,0,0,0,6,6,0,0,0,0,0,0,6,6,0,0,1,1,1,1,7,7,0,0,2,2,2,2,8,8,0,0,3,3,3,3,9,9,0,0,0,4,4,4,10,10,0,0,0,5,5,5,11,11,0,0,0,0,0,0,0,0,0),(0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,1,1,1,1,0,0,0,0,2,2,2,2,0,0,0,0,3,3,3,3,0,0,0,0,0,4,4,4,0,0,0,0,0,5,5,5,0,0,0,0,0,0,0,0,0,0,0),(1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,2,2,2,2,1,1,1,1,3,3,3,3,1,1,1,1,4,4,4,4,1,1,1,1,1,5,5,5,1,1,1,1,1,1,1,1,1,1,1),(2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,3,3,3,3,2,2,2,2,4,4,4,4,2,2,2,2,5,5,5,5,2,2,2,2,2,2,2,2,2,2,2),(3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,4,4,4,4,3,3,3,3,5,5,5,5,3,3,3,3,3,3,3,3,3,3,3),(4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,5,5,5,5,4,4,4,4,4,4,4,4,4,4,4),(6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,7,7,7,7,7,7,6,6,8,8,8,8,8,8,6,6,6,9,9,9,9,9,6,6,6,6,10,10,10,10,6,6,6,6,11,11,11,11,6,6,6,6,6,6,6,6,6),(7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,8,8,8,8,8,8,7,7,9,9,9,9,9,9,7,7,7,10,10,10,10,10,7,7,7,7,11,11,11,11,7,7,7,7,7,7,7,7,7),(8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,9,9,9,9,9,9,8,8,10,10,10,10,10,10,8,8,8,11,11,11,11,11,8,8,8,8,8,8,8,8,8),(9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,10,10,10,10,10,10,9,9,11,11,11,11,11,11,9,9,9,9,9,9,9,9,9),(10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,11,11,11,11,11,11,10,10,10,10,10,10,10,10,10)),((0,0,0,0,0,0,0,0,0,6,6,0,12,0,0,0,0,0,0,0,0,6,6,12,12,1,1,1,1,1,1,1,1,7,7,12,12,0,2,2,2,2,2,2,2,8,8,12,12,0,0,3,3,3,3,3,3,9,9,12,12,0,0,4,4,4,4,4,4,10,10,12,12,0,0,0,5,5,5,5,5,11,11,12,12,12,12,12,12,12,12,12,12,12,12,12),(0,0,0,0,0,0,0,0,0,6,6,0,0,0,0,0,0,0,0,0,0,6,6,0,0,1,1,1,1,1,1,1,1,7,7,0,0,0,2,2,2,2,2,2,2,8,8,0,0,0,0,3,3,3,3,3,3,9,9,0,0,0,0,4,4,4,4,4,4,10,10,0,0,0,0,0,5,5,5,5,5,11,11,0,0,0,0,0,0,0,0,0,0,0,0,0),(0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,1,1,1,1,1,1,1,1,0,0,0,0,0,2,2,2,2,2,2,2,0,0,0,0,0,0,3,3,3,3,3,3,0,0,0,0,0,0,4,4,4,4,4,4,0,0,0,0,0,0,0,5,5,5,5,5,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0),(1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,2,2,2,2,2,2,2,2,1,1,1,1,1,3,3,3,3,3,3,3,1,1,1,1,1,1,4,4,4,4,4,4,1,1,1,1,1,1,5,5,5,5,5,5,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1),(2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,3,3,3,3,3,3,3,3,2,2,2,2,2,4,4,4,4,4,4,4,2,2,2,2,2,2,5,5,5,5,5,5,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2),(3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,4,4,4,4,4,4,4,4,3,3,3,3,3,5,5,5,5,5,5,5,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3),(4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,5,5,5,5,5,5,5,5,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4),(6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,7,7,7,7,7,7,7,7,7,7,6,6,6,6,8,8,8,8,8,8,8,8,6,6,6,6,9,9,9,9,9,9,9,9,6,6,6,6,6,10,10,10,10,10,10,10,6,6,6,6,6,6,11,11,11,11,11,11,6,6,6,6,6,6,6,6,6,6,6,6,6),(7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,8,8,8,8,8,8,8,8,8,8,7,7,7,7,9,9,9,9,9,9,9,9,7,7,7,7,10,10,10,10,10,10,10,10,7,7,7,7,7,11,11,11,11,11,11,11,7,7,7,7,7,7,7,7,7,7,7,7,7),(8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,9,9,9,9,9,9,9,9,9,9,8,8,8,8,10,10,10,10,10,10,10,10,8,8,8,8,11,11,11,11,11,11,11,11,8,8,8,8,8,8,8,8,8,8,8,8,8),(9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,10,10,10,10,10,10,10,10,10,10,9,9,9,9,11,11,11,11,11,11,11,11,9,9,9,9,9,9,9,9,9,9,9,9,9),(10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,11,11,11,11,11,11,11,11,11,11,10,10,10,10,10,10,10,10,10,10,10,10,10)))
-M6_DVC = (((0,0,0,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1),(0,0,0,1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1),(0,0,0,1,2,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1),(0,0,0,1,2,3,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1),(0,0,0,1,2,3,4,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1),(0,0,0,1,2,3,4,5,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1),(0,0,0,1,2,3,4,5,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1)),((0,0,0,0,0,0,0,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1),(0,0,0,0,0,0,0,1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1),(0,0,0,0,0,0,0,1,2,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1),(0,0,0,0,0,0,0,1,2,3,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1),(0,0,0,0,0,0,0,1,2,3,4,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1),(0,0,0,0,0,0,0,1,2,3,4,5,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1),(0,0,0,0,0,0,0,1,2,3,4,5,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1)),((0,0,0,0,0,0,0,0,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1),(0,0,0,0,0,0,0,0,1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1),(0,0,0,0,0,0,0,0,1,2,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1),(0,0,0,0,0,0,0,0,1,2,3,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1),(0,0,0,0,0,0,0,0,1,2,3,4,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1),(0,0,0,0,0,0,0,0,1,2,3,4,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1)))
-M6_TBC = (((0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,1,1,0,0,2,2,0,0,3,3,0,0,4,4,0,0,5,5,0,0,6,6,0,0,0,0,0),(1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,2,2,1,1,3,3,1,1,4,4,1,1,5,5,1,1,6,6,1,1,1,1,1),(2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,3,3,2,2,4,4,2,2,5,5,2,2,6,6,2,2,2,2,2),(3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,4,4,3,3,5,5,3,3,6,6,3,3,3,3,3),(4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,5,5,4,4,6,6,4,4,4,4,4),(5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,6,6,5,5,5,5,5)),((0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,1,1,0,0,0,0,0,0,2,2,0,0,0,0,0,0,3,3,0,0,0,0,0,0,4,4,0,0,0,0,0,0,5,5,0,0,0,0,0,0,6,6,0,0,0,0,0,0,0,0,0),(1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,2,2,1,1,1,1,1,1,3,3,1,1,1,1,1,1,4,4,1,1,1,1,1,1,5,5,1,1,1,1,1,1,6,6,1,1,1,1,1,1,1,1,1),(2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,3,3,2,2,2,2,2,2,4,4,2,2,2,2,2,2,5,5,2,2,2,2,2,2,6,6,2,2,2,2,2,2,2,2,2),(3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,4,4,3,3,3,3,3,3,5,5,3,3,3,3,3,3,6,6,3,3,3,3,3,3,3,3,3),(4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,5,5,4,4,4,4,4,4,6,6,4,4,4,4,4,4,4,4,4),(5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,6,6,5,5,5,5,5,5,5,5,5)),((0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,1,1,1,1,1,1,0,0,2,2,2,2,2,2,0,0,3,3,3,3,3,3,0,0,4,4,4,4,4,4,0,0,5,5,5,5,5,5,0,0,0,0,0,0,0,0,0),(1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,2,2,2,2,2,2,1,1,3,3,3,3,3,3,1,1,4,4,4,4,4,4,1,1,5,5,5,5,5,5,1,1,1,1,1,1,1,1,1),(2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,3,3,3,3,3,3,2,2,4,4,4,4,4,4,2,2,5,5,5,5,5,5,2,2,2,2,2,2,2,2,2),(3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,4,4,4,4,4,4,3,3,5,5,5,5,5,5,3,3,3,3,3,3,3,3,3),(4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,5,5,5,5,5,5,4,4,4,4,4,4,4,4,4)))
-M6_CBEST = ((-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,0,0,-1,-1,1,1,-1,-1,2,2,-1,-1,3,3,-1,-1,4,4,-1,-1,5,5,-1,-1,6,6,-1,-1,-1,-1,-1),(-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,0,0,-1,-1,-1,-1,-1,-1,1,1,-1,-1,-1,-1,-1,-1,2,2,-1,-1,-1,-1,-1,-1,3,3,-1,-1,-1,-1,-1,-1,4,4,-1,-1,-1,-1,-1,-1,5,5,-1,-1,-1,-1,-1,-1,6,6,-1,-1,-1,-1,-1,-1,-1,-1,-1),(-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,0,0,0,-1,-1,-1,-1,-1,0,0,0,-1,-1,-1,-1,-1,1,1,1,-1,-1,-1,-1,-1,2,2,2,-1,-1,-1,-1,-1,3,3,3,-1,-1,-1,-1,-1,4,4,4,-1,-1,-1,-1,-1,5,5,5,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1))
-M6_PAIR = (0,1,2,-1,-1,-1,-1,-1,-1,0,1,2,-1,-1,-1,-1,-1,-1,0,1,12,-1,-1,-1,-1,-1,-1,0,10,14,-1,-1,-1,-1,-1,-1,0,1,2,-1,-1,-1,-1,-1,-1,0,1,2,13,-1,-1,-1,-1,-1,0,1,11,15,-1,-1,-1,-1,-1,0)
-M6_MOD8 = (0,1,2,3,4,5,6,7,0,1,2,3,4,5,6,7)
-M6_J0S = ('EEEEEEENWWWWWWWNEEEEEEENWWWWWWW','EEEEEEENNNWWWWWWSEEEEESWWWWWWNN','NNEEEEEESWWWWWSEEEEEENNNWWWWWWW','EEEENWWWWNEEEEESSEENWNENWWWWWWW','EEEEEEENNNWWWSEESWWWWWWNEEENWWW','NNEESWSEEEEEENWWWWNEEEENWWWWWWW','EEEENWNEESSEENWNENWWWWWWSESWWNN','EEEEENWNEESSENNNWWWWWWSEESWWWNN','EEEEENWWWWWNEEEEEESSENNNWWWWWWW','NESENESENESEENWNENWWSWNWSWNWSWN','NNEEEESWWWSEEEEEENWWNEENWWWWWWW','EEEEEEENNNWSSWWWWWWNEEEEENWWWWW','EENWWNEEESSEEEENWWWNEEENWWWWWWW','EEEEEEENNNWWWWWSEEEESWWWWWWNENW','NESEEEEEENWWWWWNEEEEENWWWWWWSWN','EEEEEEENNNWWWWSEEESWWWWWWNEENWW','NNEEEEESWWWWSEEEEEENWNENWWWWWWW','NNESSEEEEEENWWWWWNEEEEENWWWWWWW','EEEEEEENNNWWSESWWWWWWNEEEENWWWW','NNEEESWWSEEEEEENWWWNEEENWWWWWWW','ENWNEESSEEEEENWWWWNEEEENWWWWWWW','NESENESEEEENWWWNEEENWWWWSWNWSWN','EEEEEEENNNWSSWNNWSSWNNWSSWWNENW','EEENWWWNEEEESSEEENWWNEENWWWWWWW','EEENWNEESSEEENWWNEENWWWWWWSSWNN')
+M6_READY = False
+
 PLAN = True
 MARGIN = 1
 ROOM = 1
@@ -7842,6 +8217,29 @@ def dino_bg():
 
 
 def dino_setup():
+	global M6_READY
+	global M6_SW2_MAX
+	global M6_BEST_M
+	global M6_DVS
+	global M6_TBS
+	global M6_DVC
+	global M6_TBC
+	global M6_CBEST
+	global M6_PAIR
+	global M6_MOD8
+	global M6_J0S
+	if not M6_READY:
+		M6_READY = True
+		M6_SW2_MAX = (256,256,256,256,256,256,256,256,231,230,229,228,227,226,225,241,223,247,246,245,244,243,242,256,199,198,197,196,195,194,193,241,191,247,246,245,244,243,242,256,167,166,165,164,163,162,161,241,159,247,246,245,244,243,242,256,135,134,133,132,131,130,129,241,127,247,246,245,244,243,242,256,103,102,101,100,99,98,97,241,95,247,246,245,244,243,242,256,71,70,69,68,67,66,65,241,63,247,246,245,244,243,242,256,39,38,37,36,35,34,33,241,31,247,246,245,244,243,242,256,256,256,256,256,256,256,256,256,256,256,256,256,256,256,256,256,231,230,229,228,227,226,225,241,223,247,246,245,244,243,242,256,199,198,197,196,195,194,193,241,191,247,246,245,244,243,242,256,167,166,165,164,163,162,161,241,159,247,246,245,244,243,242,256,135,134,133,132,131,130,129,241,127,247,246,245,244,243,242,256,103,102,101,100,99,98,97,241,95,247,246,245,244,243,242,256,71,70,69,68,67,66,65,241,63,247,246,245,244,243,242,256,39,38,37,36,35,34,33,241,31,247,246,245,244,243,242,256,256,256,256,256,256,256,256,256)
+		M6_BEST_M = ((0,2,2,0,0,9,2,1,0,12,2,1,0,23,2,1,0,3,2,1,0,7,2,1,0,0,2,1,0,0,1,1),(0,0,0,0,0,6,6,0,12,0,0,0,0,6,6,12,12,1,1,1,1,7,7,12,12,2,2,2,2,8,8,12,12,3,3,3,3,9,9,12,12,0,4,4,4,10,10,12,12,0,5,5,5,11,11,12,12,12,12,12,12,12,12,12),(0,0,0,0,0,0,0,0,0,6,6,0,12,0,0,0,0,0,0,0,0,6,6,12,12,1,1,1,1,1,1,1,1,7,7,12,12,0,2,2,2,2,2,2,2,8,8,12,12,0,0,3,3,3,3,3,3,9,9,12,12,0,0,4,4,4,4,4,4,10,10,12,12,0,0,0,5,5,5,5,5,11,11,12,12,12,12,12,12,12,12,12,12,12,12,12))
+		M6_DVS = (((0,1,2,3,4,5,6,6,6,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1),(0,1,2,3,4,5,6,6,6,7,7,7,8,9,10,11,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1),(0,12,13,13,14,15,16,17,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1),(0,1,2,3,4,18,18,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1),(0,1,2,3,4,5,6,6,6,7,7,7,8,9,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1),(0,12,13,13,14,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1),(0,1,2,3,4,18,18,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1),(0,1,2,3,4,5,19,19,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1),(0,1,2,3,4,5,19,19,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1),(0,12,20,20,20,21,21,21,21,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1),(0,12,13,13,14,15,16,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1),(0,1,2,3,4,5,6,6,6,7,7,7,22,22,22,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1),(0,1,2,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1),(0,1,2,3,4,5,6,6,6,7,7,7,8,9,10,11,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1),(0,12,20,20,20,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1),(0,1,2,3,4,5,6,6,6,7,7,7,8,9,10,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1),(0,12,13,13,14,15,16,17,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1),(0,12,13,13,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1),(0,1,2,3,4,5,6,6,6,7,7,7,8,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1),(0,12,13,13,14,15,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1),(0,1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1),(0,12,20,20,20,21,21,21,21,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1),(0,1,2,3,4,5,6,6,6,7,7,7,22,22,22,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1),(0,1,2,3,23,23,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1),(0,1,2,3,23,23,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1)),((0,1,1,1,1,2,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1),(0,1,1,1,1,2,3,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1),(0,1,1,1,1,2,3,4,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1),(0,1,1,1,1,2,3,4,5,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1),(0,1,1,1,1,2,3,4,5,6,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1),(0,1,1,1,1,2,3,4,5,6,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1),(0,1,1,1,1,7,7,7,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1),(0,1,1,1,1,7,7,7,8,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1),(0,1,1,1,1,7,7,7,8,9,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1),(0,1,1,1,1,7,7,7,8,9,10,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1),(0,1,1,1,1,7,7,7,8,9,10,11,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1),(0,1,1,1,1,7,7,7,8,9,10,11,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1),(0,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1)),((0,1,1,1,1,1,1,1,1,2,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1),(0,1,1,1,1,1,1,1,1,2,3,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1),(0,1,1,1,1,1,1,1,1,2,3,4,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1),(0,1,1,1,1,1,1,1,1,2,3,4,5,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1),(0,1,1,1,1,1,1,1,1,2,3,4,5,6,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1),(0,1,1,1,1,1,1,1,1,2,3,4,5,6,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1),(0,1,1,1,1,1,1,1,1,7,7,7,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1),(0,1,1,1,1,1,1,1,1,7,7,7,8,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1),(0,1,1,1,1,1,1,1,1,7,7,7,8,9,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1),(0,1,1,1,1,1,1,1,1,7,7,7,8,9,10,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1),(0,1,1,1,1,1,1,1,1,7,7,7,8,9,10,11,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1),(0,1,1,1,1,1,1,1,1,7,7,7,8,9,10,11,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1),(0,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1)))
+		M6_TBS = (((0,2,2,0,0,9,2,1,0,12,2,1,0,23,2,1,0,3,2,1,0,7,2,1,0,0,2,1,0,0,1,1),(0,20,20,0,0,20,20,1,0,12,20,1,0,23,6,1,0,3,6,1,0,7,6,1,0,0,7,1,0,0,1,1),(0,12,12,0,0,12,12,1,0,12,24,1,0,23,6,1,0,3,6,1,0,7,6,1,0,0,7,1,0,0,1,1),(0,23,23,0,0,23,23,1,0,23,24,1,0,23,6,1,0,3,6,1,0,7,6,1,0,0,7,1,0,0,1,1),(0,3,3,0,0,3,3,1,0,3,3,1,0,3,6,1,0,3,6,1,0,7,6,1,0,0,7,1,0,0,1,1),(0,8,8,0,0,8,8,1,0,8,8,1,0,8,8,1,0,7,7,1,0,7,7,1,0,0,7,1,0,0,1,1),(0,0,0,0,0,0,0,1,0,0,13,1,0,0,15,1,0,0,4,1,0,0,18,1,0,0,11,1,0,0,1,1),(1,11,11,1,1,11,1,1,1,11,13,1,1,11,15,1,1,11,4,1,1,11,18,1,1,11,11,1,1,1,1,1),(1,18,18,1,1,18,1,1,1,18,13,1,1,18,15,1,1,18,4,1,1,18,18,1,1,18,18,1,1,1,1,1),(1,4,4,1,1,4,1,1,1,4,13,1,1,4,15,1,1,4,4,1,1,4,4,1,1,4,4,1,1,1,1,1),(1,15,15,1,1,15,1,1,1,15,13,1,1,15,15,1,1,15,15,1,1,15,15,1,1,15,15,1,1,1,1,1),(1,13,13,1,1,13,1,1,1,13,13,1,1,13,13,1,1,13,13,1,1,13,13,1,1,13,13,1,1,1,1,1),(2,2,2,2,9,9,2,9,9,5,2,9,14,9,2,9,14,10,2,9,14,16,2,9,14,2,2,9,14,14,9,9),(2,2,2,2,17,17,2,2,17,5,2,2,17,19,2,2,17,10,2,2,17,16,2,2,17,2,2,2,17,17,2,2),(2,2,2,2,5,5,2,2,5,5,2,2,5,19,2,2,5,10,2,2,5,16,2,2,5,2,2,2,5,5,2,2),(2,2,2,2,19,19,2,2,19,19,2,2,19,19,2,2,19,10,2,2,19,16,2,2,19,2,2,2,19,19,2,2),(2,2,2,2,10,10,2,2,10,10,2,2,10,10,2,2,10,10,2,2,10,16,2,2,10,2,2,2,10,10,2,2),(2,2,2,2,16,16,2,2,16,16,2,2,16,16,2,2,16,16,2,2,16,16,2,2,16,2,2,2,16,16,2,2),(3,3,3,3,3,3,3,6,3,3,3,6,3,3,6,6,3,3,6,6,6,6,6,6,6,6,6,6,6,6,6,6),(7,8,8,7,7,8,8,7,7,8,8,7,7,8,8,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7),(9,9,9,9,9,9,9,9,9,9,14,9,14,9,14,9,14,9,21,9,14,9,21,9,14,14,9,9,14,14,9,9),(9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,21,9,21,9,21,9,21,21,9,9,21,21,9,9),(11,11,11,11,11,11,11,11,11,11,11,22,11,11,22,22,11,11,22,22,11,11,22,22,11,11,11,11,11,11,11,11),(23,23,23,23,23,23,23,24,23,23,24,24,23,23,24,24,24,24,24,24,24,24,24,24,24,24,24,24,24,24,24,24)),((0,0,0,0,0,6,6,0,12,0,0,0,0,6,6,12,12,1,1,1,1,7,7,12,12,2,2,2,2,8,8,12,12,3,3,3,3,9,9,12,12,0,4,4,4,10,10,12,12,0,5,5,5,11,11,12,12,12,12,12,12,12,12,12),(0,0,0,0,0,6,6,0,0,0,0,0,0,6,6,0,0,1,1,1,1,7,7,0,0,2,2,2,2,8,8,0,0,3,3,3,3,9,9,0,0,0,4,4,4,10,10,0,0,0,5,5,5,11,11,0,0,0,0,0,0,0,0,0),(0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,1,1,1,1,0,0,0,0,2,2,2,2,0,0,0,0,3,3,3,3,0,0,0,0,0,4,4,4,0,0,0,0,0,5,5,5,0,0,0,0,0,0,0,0,0,0,0),(1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,2,2,2,2,1,1,1,1,3,3,3,3,1,1,1,1,4,4,4,4,1,1,1,1,1,5,5,5,1,1,1,1,1,1,1,1,1,1,1),(2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,3,3,3,3,2,2,2,2,4,4,4,4,2,2,2,2,5,5,5,5,2,2,2,2,2,2,2,2,2,2,2),(3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,4,4,4,4,3,3,3,3,5,5,5,5,3,3,3,3,3,3,3,3,3,3,3),(4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,5,5,5,5,4,4,4,4,4,4,4,4,4,4,4),(6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,7,7,7,7,7,7,6,6,8,8,8,8,8,8,6,6,6,9,9,9,9,9,6,6,6,6,10,10,10,10,6,6,6,6,11,11,11,11,6,6,6,6,6,6,6,6,6),(7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,8,8,8,8,8,8,7,7,9,9,9,9,9,9,7,7,7,10,10,10,10,10,7,7,7,7,11,11,11,11,7,7,7,7,7,7,7,7,7),(8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,9,9,9,9,9,9,8,8,10,10,10,10,10,10,8,8,8,11,11,11,11,11,8,8,8,8,8,8,8,8,8),(9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,10,10,10,10,10,10,9,9,11,11,11,11,11,11,9,9,9,9,9,9,9,9,9),(10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,11,11,11,11,11,11,10,10,10,10,10,10,10,10,10)),((0,0,0,0,0,0,0,0,0,6,6,0,12,0,0,0,0,0,0,0,0,6,6,12,12,1,1,1,1,1,1,1,1,7,7,12,12,0,2,2,2,2,2,2,2,8,8,12,12,0,0,3,3,3,3,3,3,9,9,12,12,0,0,4,4,4,4,4,4,10,10,12,12,0,0,0,5,5,5,5,5,11,11,12,12,12,12,12,12,12,12,12,12,12,12,12),(0,0,0,0,0,0,0,0,0,6,6,0,0,0,0,0,0,0,0,0,0,6,6,0,0,1,1,1,1,1,1,1,1,7,7,0,0,0,2,2,2,2,2,2,2,8,8,0,0,0,0,3,3,3,3,3,3,9,9,0,0,0,0,4,4,4,4,4,4,10,10,0,0,0,0,0,5,5,5,5,5,11,11,0,0,0,0,0,0,0,0,0,0,0,0,0),(0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,1,1,1,1,1,1,1,1,0,0,0,0,0,2,2,2,2,2,2,2,0,0,0,0,0,0,3,3,3,3,3,3,0,0,0,0,0,0,4,4,4,4,4,4,0,0,0,0,0,0,0,5,5,5,5,5,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0),(1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,2,2,2,2,2,2,2,2,1,1,1,1,1,3,3,3,3,3,3,3,1,1,1,1,1,1,4,4,4,4,4,4,1,1,1,1,1,1,5,5,5,5,5,5,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1),(2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,3,3,3,3,3,3,3,3,2,2,2,2,2,4,4,4,4,4,4,4,2,2,2,2,2,2,5,5,5,5,5,5,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2),(3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,4,4,4,4,4,4,4,4,3,3,3,3,3,5,5,5,5,5,5,5,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3),(4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,5,5,5,5,5,5,5,5,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4),(6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,7,7,7,7,7,7,7,7,7,7,6,6,6,6,8,8,8,8,8,8,8,8,6,6,6,6,9,9,9,9,9,9,9,9,6,6,6,6,6,10,10,10,10,10,10,10,6,6,6,6,6,6,11,11,11,11,11,11,6,6,6,6,6,6,6,6,6,6,6,6,6),(7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,8,8,8,8,8,8,8,8,8,8,7,7,7,7,9,9,9,9,9,9,9,9,7,7,7,7,10,10,10,10,10,10,10,10,7,7,7,7,7,11,11,11,11,11,11,11,7,7,7,7,7,7,7,7,7,7,7,7,7),(8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,9,9,9,9,9,9,9,9,9,9,8,8,8,8,10,10,10,10,10,10,10,10,8,8,8,8,11,11,11,11,11,11,11,11,8,8,8,8,8,8,8,8,8,8,8,8,8),(9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,10,10,10,10,10,10,10,10,10,10,9,9,9,9,11,11,11,11,11,11,11,11,9,9,9,9,9,9,9,9,9,9,9,9,9),(10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,11,11,11,11,11,11,11,11,11,11,10,10,10,10,10,10,10,10,10,10,10,10,10)))
+		M6_DVC = (((0,0,0,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1),(0,0,0,1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1),(0,0,0,1,2,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1),(0,0,0,1,2,3,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1),(0,0,0,1,2,3,4,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1),(0,0,0,1,2,3,4,5,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1),(0,0,0,1,2,3,4,5,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1)),((0,0,0,0,0,0,0,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1),(0,0,0,0,0,0,0,1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1),(0,0,0,0,0,0,0,1,2,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1),(0,0,0,0,0,0,0,1,2,3,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1),(0,0,0,0,0,0,0,1,2,3,4,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1),(0,0,0,0,0,0,0,1,2,3,4,5,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1),(0,0,0,0,0,0,0,1,2,3,4,5,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1)),((0,0,0,0,0,0,0,0,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1),(0,0,0,0,0,0,0,0,1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1),(0,0,0,0,0,0,0,0,1,2,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1),(0,0,0,0,0,0,0,0,1,2,3,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1),(0,0,0,0,0,0,0,0,1,2,3,4,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1),(0,0,0,0,0,0,0,0,1,2,3,4,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1)))
+		M6_TBC = (((0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,1,1,0,0,2,2,0,0,3,3,0,0,4,4,0,0,5,5,0,0,6,6,0,0,0,0,0),(1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,2,2,1,1,3,3,1,1,4,4,1,1,5,5,1,1,6,6,1,1,1,1,1),(2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,3,3,2,2,4,4,2,2,5,5,2,2,6,6,2,2,2,2,2),(3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,4,4,3,3,5,5,3,3,6,6,3,3,3,3,3),(4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,5,5,4,4,6,6,4,4,4,4,4),(5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,6,6,5,5,5,5,5)),((0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,1,1,0,0,0,0,0,0,2,2,0,0,0,0,0,0,3,3,0,0,0,0,0,0,4,4,0,0,0,0,0,0,5,5,0,0,0,0,0,0,6,6,0,0,0,0,0,0,0,0,0),(1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,2,2,1,1,1,1,1,1,3,3,1,1,1,1,1,1,4,4,1,1,1,1,1,1,5,5,1,1,1,1,1,1,6,6,1,1,1,1,1,1,1,1,1),(2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,3,3,2,2,2,2,2,2,4,4,2,2,2,2,2,2,5,5,2,2,2,2,2,2,6,6,2,2,2,2,2,2,2,2,2),(3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,4,4,3,3,3,3,3,3,5,5,3,3,3,3,3,3,6,6,3,3,3,3,3,3,3,3,3),(4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,5,5,4,4,4,4,4,4,6,6,4,4,4,4,4,4,4,4,4),(5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,6,6,5,5,5,5,5,5,5,5,5)),((0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,1,1,1,1,1,1,0,0,2,2,2,2,2,2,0,0,3,3,3,3,3,3,0,0,4,4,4,4,4,4,0,0,5,5,5,5,5,5,0,0,0,0,0,0,0,0,0),(1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,2,2,2,2,2,2,1,1,3,3,3,3,3,3,1,1,4,4,4,4,4,4,1,1,5,5,5,5,5,5,1,1,1,1,1,1,1,1,1),(2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,3,3,3,3,3,3,2,2,4,4,4,4,4,4,2,2,5,5,5,5,5,5,2,2,2,2,2,2,2,2,2),(3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,4,4,4,4,4,4,3,3,5,5,5,5,5,5,3,3,3,3,3,3,3,3,3),(4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,5,5,5,5,5,5,4,4,4,4,4,4,4,4,4)))
+		M6_CBEST = ((-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,0,0,-1,-1,1,1,-1,-1,2,2,-1,-1,3,3,-1,-1,4,4,-1,-1,5,5,-1,-1,6,6,-1,-1,-1,-1,-1),(-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,0,0,-1,-1,-1,-1,-1,-1,1,1,-1,-1,-1,-1,-1,-1,2,2,-1,-1,-1,-1,-1,-1,3,3,-1,-1,-1,-1,-1,-1,4,4,-1,-1,-1,-1,-1,-1,5,5,-1,-1,-1,-1,-1,-1,6,6,-1,-1,-1,-1,-1,-1,-1,-1,-1),(-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,0,0,0,-1,-1,-1,-1,-1,0,0,0,-1,-1,-1,-1,-1,1,1,1,-1,-1,-1,-1,-1,2,2,2,-1,-1,-1,-1,-1,3,3,3,-1,-1,-1,-1,-1,4,4,4,-1,-1,-1,-1,-1,5,5,5,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1))
+		M6_PAIR = (0,1,2,-1,-1,-1,-1,-1,-1,0,1,2,-1,-1,-1,-1,-1,-1,0,1,12,-1,-1,-1,-1,-1,-1,0,10,14,-1,-1,-1,-1,-1,-1,0,1,2,-1,-1,-1,-1,-1,-1,0,1,2,13,-1,-1,-1,-1,-1,0,1,11,15,-1,-1,-1,-1,-1,0)
+		M6_MOD8 = (0,1,2,3,4,5,6,7,0,1,2,3,4,5,6,7)
+		M6_J0S = ('EEEEEEENWWWWWWWNEEEEEEENWWWWWWW','EEEEEEENNNWWWWWWSEEEEESWWWWWWNN','NNEEEEEESWWWWWSEEEEEENNNWWWWWWW','EEEENWWWWNEEEEESSEENWNENWWWWWWW','EEEEEEENNNWWWSEESWWWWWWNEEENWWW','NNEESWSEEEEEENWWWWNEEEENWWWWWWW','EEEENWNEESSEENWNENWWWWWWSESWWNN','EEEEENWNEESSENNNWWWWWWSEESWWWNN','EEEEENWWWWWNEEEEEESSENNNWWWWWWW','NESENESENESEENWNENWWSWNWSWNWSWN','NNEEEESWWWSEEEEEENWWNEENWWWWWWW','EEEEEEENNNWSSWWWWWWNEEEEENWWWWW','EENWWNEEESSEEEENWWWNEEENWWWWWWW','EEEEEEENNNWWWWWSEEEESWWWWWWNENW','NESEEEEEENWWWWWNEEEEENWWWWWWSWN','EEEEEEENNNWWWWSEEESWWWWWWNEENWW','NNEEEEESWWWWSEEEEEENWNENWWWWWWW','NNESSEEEEEENWWWWWNEEEEENWWWWWWW','EEEEEEENNNWWSESWWWWWWNEEEENWWWW','NNEEESWWSEEEEEENWWWNEEENWWWWWWW','ENWNEESSEEEEENWWWWNEEEENWWWWWWW','NESENESEEEENWWWNEEENWWWWSWNWSWN','EEEEEEENNNWSSWNNWSSWNNWSSWWNENW','EEENWWWNEEEESSEEENWWNEENWWWWWWW','EEENWNEESSEEENWWNEENWWWWWWSSWNN')
 	global SN
 	global SS
 	global SHORTCUT_LIMIT
@@ -8933,38 +9331,41 @@ def play():
 			k += 1
 			ca = IDX[nxt[0]][nxt[1]]
 		tt = t + 1 - k
-		L = hst[tt] - ch - 1
-		if L < 0:
+		L = hst[tt] - ch
+		if L <= 0:
 			L += 256
 		ao = ca - ch
 		if ao < 0:
 			ao += 256
-		if ao > L:
-			if L <= 0:
+		if ao >= L:
+			if L <= 1:
 				done = True
 				break
-			while ao > L:
-				if sd2[ch] > L:
+			while ao >= L:
+				d2 = sd2[ch]
+				if d2 >= L:
 					move(nx[ch])
 					ch = st0[ch]
 					ao -= 1
-				elif L < sw2_max[ch]:
-					ao -= sd2[ch]
+				elif L <= sw2_max[ch]:
+					ao -= d2
 					move(sw2[ch])
 					ch = st2[ch]
-				elif sd1[ch] <= L:
-					ao -= sd1[ch]
-					move(sw1[ch])
-					ch = st1[ch]
 				else:
-					move(nx[ch])
-					ch = st0[ch]
-					ao -= 1
+					d1 = sd1[ch]
+					if d1 < L:
+						ao -= d1
+						move(sw1[ch])
+						ch = st1[ch]
+					else:
+						move(nx[ch])
+						ch = st0[ch]
+						ao -= 1
 				t += 1
 				tt += 1
 				hst[t] = ch
-				L = hst[tt] - ch - 1
-				if L < 0:
+				L = hst[tt] - ch
+				if L <= 0:
 					L += 256
 		if ao > 0:
 			L = ao
@@ -8976,22 +9377,25 @@ def play():
 						t += 1
 						hst[t] = ch
 					break
-				if sd2[ch] > L:
+				d2 = sd2[ch]
+				if d2 > L:
 					move(nx[ch])
 					ch = st0[ch]
 					L -= 1
 				elif L < sw2_max[ch]:
-					L -= sd2[ch]
+					L -= d2
 					move(sw2[ch])
 					ch = st2[ch]
-				elif sd1[ch] <= L:
-					L -= sd1[ch]
-					move(sw1[ch])
-					ch = st1[ch]
 				else:
-					move(nx[ch])
-					ch = st0[ch]
-					L -= 1
+					d1 = sd1[ch]
+					if d1 <= L:
+						L -= d1
+						move(sw1[ch])
+						ch = st1[ch]
+					else:
+						move(nx[ch])
+						ch = st0[ch]
+						L -= 1
 				t += 1
 				hst[t] = ch
 		if ch == ca:
@@ -9293,10 +9697,14 @@ def play():
 						if sa == seg:
 							sa = ab
 							ia = base_p0[la0]
-			for q in sdir[seg][i:ia]:
-				move(q)
-			t += ia - i
-			i = ia
+			if ia > i:
+				if ia == i + 1:
+					move(sdir[seg][i])
+				else:
+					for q in sdir[seg][i:ia]:
+						move(q)
+				t += ia - i
+				i = ia
 			at = True
 			if get_entity_type() != Entities.Apple:
 				break
@@ -9381,7 +9789,7 @@ def farm(item, amount):
 		c = cells * 2 * m
 		if num_unlocked(Unlocks.Cactus) == 2 and num_unlocked(Unlocks.Expand) >= 7:
 			k = (amount - num_items(Items.Pumpkin) + cells * 6 * m - 1) // (cells * 6 * m)
-			c = max(c, k * cells * m * 1.26 + 256)
+			c = max(c, k * cells * m * 1.26 + 256 - 8000)
 		elif num_items(Items.Carrot) < c:
 			# the seeds of every round this purchase still needs in one go: carrot passes between
 			# pumpkin rounds start on a cleared field
@@ -9514,149 +9922,6 @@ def with_seeds(need):
 			else:
 				need[it] = seeds
 	return need
-
-
-def opening():
-	# the first unlocks with tight loops: grass on 1x1, then a 1x3 strip, then bushes for wood
-	# Plant before Expand 1 and Speed 1: a 1x1 grass cell gives 2 hay/s at any speed, and on
-	# the 1x3 strip the grass can then want one of the bushes as its companion (x5 hay)
-	# 1x1 grass regrows in exactly one harvest's time (0.5 s at speed 0): cut it blind
-	for _ in range(50):
-		harvest()
-	unlock(Unlocks.Plant)
-	for _ in range(30):
-		harvest()
-	unlock(Unlocks.Expand)
-	# 1x3: bushes at y 0 and 1; the drone sits on the grass at y 2 while they grow
-	due = 0
-	while num_unlocked(Unlocks.Expand) < 2:
-		y = get_pos_y()
-		if y == OG1:
-			while get_time() < due:
-				if can_harvest():
-					harvest()
-					if num_unlocked(Unlocks.Speed) == 0 and num_items(Items.Hay) >= 20:
-						buy(Unlocks.Speed)
-			if can_harvest():
-				harvest()
-		else:
-			e = get_entity_type()
-			if e == Entities.Bush:
-				while not can_harvest():
-					pass
-				harvest()
-			elif e != None:
-				harvest()
-			plant(Entities.Bush)
-			if y == (OG1 + 1) % 3:
-				due = get_time() + 4.5
-			if num_unlocked(Unlocks.Speed) > 0:
-				buy(Unlocks.Expand)
-			elif num_items(Items.Hay) >= 20:
-				buy(Unlocks.Speed)
-		move(North)
-	for u in OPENING_WOOD:
-		while num_unlocked(u[0]) < u[1]:
-			n = get_world_size()
-			w = width()
-			if w == 1 and SW_ON:
-				# 1x3 strip: bushes on y 0 and 1 are cut the moment they ripen (the strip is
-				# growth-bound), and the drone sits on the grass at y 2 cutting hay in between
-				go(0, 0)
-				ta = get_time()
-				while num_unlocked(u[0]) < u[1]:
-					for y in range(2):
-						if get_entity_type() == Entities.Bush:
-							while not can_harvest():
-								pass
-						harvest()
-						plant(Entities.Bush)
-						if y == 0:
-							ta = get_time()
-						move(North)
-					if buy(u[0]):
-						break
-					ta = ta + SW_T
-					while get_time() < ta:
-						if can_harvest():
-							harvest()
-					move(North)
-				break
-			if w == 3:
-				u0 = u[0]
-				gw = get_cost(u0)[Items.Wood]
-				x = get_pos_x()
-				while num_items(Items.Wood) < gw:
-					if x == 2:
-						if can_harvest():
-							harvest()
-						move(North)
-						if can_harvest():
-							harvest()
-						move(North)
-						if can_harvest():
-							harvest()
-					else:
-						for _r in range(3):
-							e = get_entity_type()
-							if e == Entities.Bush:
-								if can_harvest():
-									harvest()
-									if num_items(Items.Wood) >= gw:
-										break
-									plant(Entities.Bush)
-							else:
-								if e != None:
-									harvest()
-								plant(Entities.Bush)
-							if _r < 2:
-								move(North)
-					if num_items(Items.Wood) >= gw:
-						break
-					move(East)
-					x = (x + 1) % 3
-				buy(u0)
-				break
-			for x in range(w):
-				for y in range(n):
-					e = get_entity_type()
-					if open_grass(x, y, w, n):
-						# kept as grass and cut on the way past: cheap hay for Grass 2 and the carrot seeds, and a
-						# companion for the bushes that want grass
-						if OG_H and e == Entities.Grass and can_harvest():
-							harvest()
-					elif e == Entities.Bush:
-						if can_harvest():
-							harvest()
-							plant(Entities.Bush)
-					else:
-						if e != None:
-							harvest()
-						plant(Entities.Bush)
-					if y < n - 1:
-						move(North)
-				move(North)
-				if w > 1:
-					move(East)
-				if buy(u[0]):
-					break
-
-
-def open_grass(x, y, w, n):
-	if w == 1:
-		return y == OG1
-	return (x + y) % OG_M == 0 and OG_M > 0
-
-
-OG1 = 2
-# strip: how long after planting the y 0 bush the drone leaves the grass (bushes ripen in 3.2-4.8 s)
-SW_ON = True
-SW_T = 3.6
-OG_H = True
-OG_M = 2
-# Speed 2 on the 1x3 strip, before Expand 2: the strip is growth-bound (two bushes), so the
-# speed costs it little, and the 3x3 farm runs at Speed 2 from its start (~6 s a run)
-OPENING_WOOD = [(Unlocks.Expand, 2), (Unlocks.Speed, 2), (Unlocks.Carrots, 1)]
 
 
 
@@ -9805,8 +10070,5 @@ PLAN = [
 	(Unlocks.Leaderboard, 1),
 ]
 
-# (skipped when the script is restarted on a farm already past the opening: tfwr-sim --fork-at)
-if num_unlocked(Unlocks.Carrots) == 0:
-	opening()
 run_plan(PLAN)
 log("done")
