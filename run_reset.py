@@ -613,7 +613,23 @@ def mixed_blk(i, d, n, w, lp, goal):
 	i_wat = Items.Water
 	i_pw = Items.Power
 	rrk = RRK[0]
-	go_n(px[0], py[0], n)
+	sx = get_pos_x()
+	sy = get_pos_y()
+	bi = 0
+	bd = 999
+	for _t in range(N):
+		_dx = (px[_t] - sx) % w
+		if _dx > w - _dx:
+			_dx = w - _dx
+		_dy = (py[_t] - sy) % n
+		if _dy > n - _dy:
+			_dy = n - _dy
+		if _dx + _dy < bd:
+			bd = _dx + _dy
+			bi = _t
+	if bi > 0:
+		steps = steps[bi:] + steps[:bi]
+	go_n(steps[0][0][0], steps[0][0][1], n)
 	j = 0
 	while True:
 		if lp and j > 0:
@@ -2756,7 +2772,7 @@ def mz_serve3(goal, per, cost, g0, park):
 			if ok:
 				last = -1
 				last_t = None
-			if adopt >= 0:
+			if ok and adopt >= 0:
 				mz_adopt(adopt)
 				for ox_i in own:
 					ot_k = (ox_i % n, ox_i // n)
@@ -3480,24 +3496,63 @@ def sun_plant2(i, d, wet, b):
 		gx = d // gy
 		bx = i % gx
 		bj = i // gx
+		x0 = bx * w // gx
+		x1 = (bx + 1) * w // gx
 		y0 = bj * n // gy
 		y1 = (bj + 1) * n // gy
-		for x in range(bx * w // gx, (bx + 1) * w // gx):
-			if (x - bx * w // gx) % 2 == 0:
+		sx = get_pos_x()
+		sy = get_pos_y()
+		fx = i > 0 and min((x1 - 1 - sx) % w, (sx - (x1 - 1)) % w) < min((x0 - sx) % w, (sx - x0) % w)
+		fy = i > 0 and min((y1 - 1 - sy) % n, (sy - (y1 - 1)) % n) < min((y0 - sy) % n, (sy - y0) % n)
+		xr = range(x0, x1)
+		if fx:
+			xr = range(x1 - 1, x0 - 1, -1)
+		k_col = 0
+		for x in xr:
+			if (k_col % 2 == 0) != fy:
 				for y in range(y0, y1):
 					cl.append((x, y))
 			else:
 				for y in range(y1 - 1, y0 - 1, -1):
 					cl.append((x, y))
+			k_col += 1
 		if b > 0 and len(cl) > b:
 			cl = cl[:b]
 	else:
-		for c in range(lo, hi):
-			x = c // n
-			y = c % n
-			if d > w and x % 2 == 1:
-				y = n - 1 - y
-			cl.append((x, y))
+		if d <= w and b == 0:
+			x0 = cs[0]
+			x1 = cs[-1]
+			sx = get_pos_x()
+			sy = get_pos_y()
+			fx = i > 0 and min((x1 - sx) % w, (sx - x1) % w) < min((x0 - sx) % w, (sx - x0) % w)
+			xr = range(x0, x1 + 1)
+			if fx:
+				xr = range(x1, x0 - 1, -1)
+			k_col = 0
+			if i > 0:
+				for x in xr:
+					if k_col % 2 == 0:
+						for _dy in range(n):
+							cl.append((x, (sy + _dy) % n))
+					else:
+						for _dy in range(n - 1, -1, -1):
+							cl.append((x, (sy + _dy) % n))
+					k_col += 1
+			else:
+				for x in xr:
+					if (x - x0) % 2 == 0:
+						for y in range(n):
+							cl.append((x, y))
+					else:
+						for y in range(n - 1, -1, -1):
+							cl.append((x, y))
+		else:
+			for c in range(lo, hi):
+				x = c // n
+				y = c % n
+				if d > w and x % 2 == 1:
+					y = n - 1 - y
+				cl.append((x, y))
 	act_p = 200 / (400 * 1.5 ** num_unlocked(Unlocks.Speed))
 	if num_items(Items.Power) > 0:
 		act_p = act_p / 2
@@ -3557,7 +3612,7 @@ def sun_plant2(i, d, wet, b):
 	c -= 1
 	cx = c // n
 	cy = c % n
-	if d > w and cx % 2 == 1:
+	if (d > w or b == 0) and cx % 2 == 1:
 		cy = n - 1 - cy
 	if SUN_BLK > 0 and d >= SUN_BLK and w == n:
 		# drone 0's block ends where its snake ends
@@ -3807,7 +3862,12 @@ def power_round2(n):
 		est += 0.06
 	t_ref = get_time()
 	T = [0]
-	now = t_ref + est + 8 * act
+	d_pad = 5
+	if d <= 2:
+		d_pad = 2
+	elif d <= 4:
+		d_pad = 3
+	now = t_ref + est + d_pad * act
 	ts = []
 	for i in range(d):
 		ts.append(now)
@@ -4179,8 +4239,22 @@ def pk_job(i, d, a):
 	elif d == 16 and n == 12:
 		x0 = (i % 4) * 3
 		y0 = (i // 4) * 3
-		px = [x0, x0, x0, x0 + 1, x0 + 2, x0 + 2, x0 + 2, x0 + 1, x0 + 1]
-		py = [y0, y0 + 1, y0 + 2, y0 + 2, y0 + 2, y0 + 1, y0, y0, y0 + 1]
+		sx = get_pos_x()
+		sy = get_pos_y()
+		fx = i > 0 and min((x0 + 2 - sx) % 12, (sx - (x0 + 2)) % 12) < min((x0 - sx) % 12, (sx - x0) % 12)
+		fy = i > 0 and min((y0 + 2 - sy) % 12, (sy - (y0 + 2)) % 12) < min((y0 - sy) % 12, (sy - y0) % 12)
+		xa = x0
+		xb = x0 + 2
+		if fx:
+			xa = x0 + 2
+			xb = x0
+		ya = y0
+		yb = y0 + 2
+		if fy:
+			ya = y0 + 2
+			yb = y0
+		px = [xa, xa, xa, x0 + 1, xb, xb, xb, x0 + 1, x0 + 1]
+		py = [ya, y0 + 1, yb, yb, yb, y0 + 1, ya, ya, y0 + 1]
 		loop_mode = 2
 	else:
 		p = snake(i, d)
@@ -4188,9 +4262,26 @@ def pk_job(i, d, a):
 		py = p[1]
 	L = len(px)
 	seed = get_cost(Entities.Pumpkin)[Items.Carrot]
+	if loop_mode == 1 and i > 0:
+		sx = get_pos_x()
+		sy = get_pos_y()
+		bi = 0
+		bd = 999
+		for _t in range(L):
+			_dx = (px[_t] - sx) % n
+			if _dx > n - _dx:
+				_dx = n - _dx
+			_dy = (py[_t] - sy) % n
+			if _dy > n - _dy:
+				_dy = n - _dy
+			if _dx + _dy < bd:
+				bd = _dx + _dy
+				bi = _t
+		if bi > 0:
+			px = px[bi:] + px[:bi]
+			py = py[bi:] + py[:bi]
 	go_n(px[0], py[0], n)
 	while get_pos_x() != px[0] or get_pos_y() != py[0]:
-		# a maze still stands (its walls stopped a move): cut it down from where this drone is
 		e = get_entity_type()
 		if e == Entities.Hedge or e == Entities.Treasure:
 			harvest()
@@ -4198,6 +4289,11 @@ def pk_job(i, d, a):
 	pdir = []
 	for t in range(L - 1):
 		pdir.append(step_dir(px[t], py[t], px[t + 1], py[t + 1]))
+	if loop_mode == 1:
+		pdir.append(step_dir(px[L - 1], py[L - 1], px[0], py[0]))
+	elif loop_mode == 2:
+		pdir.append(step_dir(px[L - 1], py[L - 1], px[L - 1], py[0]))
+		pdir.append(step_dir(px[L - 1], py[0], px[0], py[0]))
 	first = True
 	while True:
 		pk_pass(px, py, L, seed, i, n, a, pdir, first, loop_mode)
@@ -4208,8 +4304,8 @@ def pk_job(i, d, a):
 		if i == 0:
 			# the field is one pumpkin once (0, n - 1) and (0, 0) (north of it, round the edge) match
 			go_n(0, n - 1, n)
-			if (n >= 12 and d >= 16) or (n == 8 and d == 4):
-				tw = get_time() + 4.5
+			if True:
+				tw = get_time() + 2.5
 				while not (can_harvest() and measure() == measure(North)):
 					if num_items(Items.Carrot) < seed and get_time() > tw:
 						if get_entity_type() == Entities.Pumpkin:
@@ -4224,8 +4320,8 @@ def pk_job(i, d, a):
 			# pre-position at the start of the next pass during the idle harvest wait
 			if get_pos_x() != px[0] or get_pos_y() != py[0]:
 				go_n(px[0], py[0], n)
-			if (n >= 12 and d >= 16) or (n == 8 and d == 4):
-				tw = get_time() + 4.5
+			if True:
+				tw = get_time() + 2.5
 				while get_entity_type() == Entities.Pumpkin:
 					if num_items(Items.Carrot) < seed and get_time() > tw:
 						return 0
@@ -4255,9 +4351,8 @@ def pk_pass(px, py, L, seed, i, n, a, pdir, first, loop_mode):
 			e = get_entity_type()
 			if e != e_pk:
 				if e == e_dp:
-					if num_items(i_car) < seed:
+					if not plant(e_pk):
 						return 0
-					plant(e_pk)
 				else:
 					if e != None:
 						harvest()
@@ -4275,8 +4370,6 @@ def pk_pass(px, py, L, seed, i, n, a, pdir, first, loop_mode):
 				move(pdir[t])
 	else:
 		for t in range(L):
-			if num_items(i_car) < seed:
-				return 0
 			if not plant(e_pk):
 				return 0
 			if get_water() < wlo and num_items(i_wat) >= wwg:
@@ -4288,10 +4381,10 @@ def pk_pass(px, py, L, seed, i, n, a, pdir, first, loop_mode):
 	pn = 0
 	if loop_mode > 0 and len(todo) == L:
 		if loop_mode == 1:
-			move(West)
+			move(pdir[Lm1])
 		else:
-			move(South)
-			move(West)
+			move(pdir[Lm1])
+			move(pdir[L])
 		nt = []
 		for t in range(L):
 			e = get_entity_type()
@@ -4299,17 +4392,23 @@ def pk_pass(px, py, L, seed, i, n, a, pdir, first, loop_mode):
 				if not can_harvest():
 					nt.append(t)
 			else:
-				if e == None and a > 0 and num_items(Items.Pumpkin) > p0:
-					return 0
-				if num_items(i_car) < seed:
-					return 0
 				if e != e_dp:
+					if e == None and a > 0 and num_items(Items.Pumpkin) > p0:
+						return 0
 					if e != None:
 						harvest()
 					if get_ground_type() != g_soil:
 						till()
-				plant(e_pk)
-				pk_wet2(i)
+				if not plant(e_pk):
+					return 0
+				_w = get_water()
+				if _w < 0.5:
+					_s = num_items(i_wat)
+					if _s >= wwg:
+						if _s >= 4:
+							use_item(i_wat, 3 - _w // 0.25)
+						else:
+							use_item(i_wat)
 				nt.append(t)
 			if t < Lm1:
 				move(pdir[t])
@@ -4323,7 +4422,7 @@ def pk_pass(px, py, L, seed, i, n, a, pdir, first, loop_mode):
 			alone = len(todo) == 1
 			fert = len(todo) <= 2 and get_time() - t0 >= ft
 			for t in todo:
-				if t == at + 1:
+				if t == at + 1 or (loop_mode == 1 and at == Lm1 and t == 0):
 					move(pdir[at])
 				else:
 					go_n(px[t], py[t], n)
@@ -4342,16 +4441,23 @@ def pk_pass(px, py, L, seed, i, n, a, pdir, first, loop_mode):
 							nt.append(t)
 							break
 					else:
-						if e == None and a > 0 and num_items(Items.Pumpkin) > p0:
-							break
-						if e != e_dp and e != None:
-							harvest()
-						if num_items(i_car) < seed:
+						if e != e_dp:
+							if e == None and a > 0 and num_items(Items.Pumpkin) > p0:
+								break
+							if e != None:
+								harvest()
+							if get_ground_type() != g_soil:
+								till()
+						if not plant(e_pk):
 							return 0
-						if get_ground_type() != g_soil:
-							till()
-						plant(e_pk)
-						pk_wet2(i)
+						_w = get_water()
+						if _w < 0.5:
+							_s = num_items(i_wat)
+							if _s >= wwg:
+								if _s >= 4:
+									use_item(i_wat, 3 - _w // 0.25)
+								else:
+									use_item(i_wat)
 						if not fert and alone and get_time() - t0 >= ft:
 							fert = True
 						if fert and num_items(i_frt) >= wg:
@@ -4373,7 +4479,7 @@ def pk_pass(px, py, L, seed, i, n, a, pdir, first, loop_mode):
 			alone = len(todo) == 1
 			fert = len(todo) <= PK_FA and get_time() - t0 >= PK_FT
 			for t in todo:
-				if t == at + 1:
+				if t == at + 1 or (loop_mode == 1 and at == Lm1 and t == 0):
 					move(pdir[at])
 				else:
 					go_n(px[t], py[t], n)
@@ -4392,16 +4498,23 @@ def pk_pass(px, py, L, seed, i, n, a, pdir, first, loop_mode):
 							nt.append(t)
 							break
 					else:
-						if e == None and a > 0 and num_items(Items.Pumpkin) > p0:
-							break
-						if e != e_dp and e != None:
-							harvest()
-						if num_items(i_car) < seed:
+						if e != e_dp:
+							if e == None and a > 0 and num_items(Items.Pumpkin) > p0:
+								break
+							if e != None:
+								harvest()
+							if get_ground_type() != g_soil:
+								till()
+						if not plant(e_pk):
 							return 0
-						if get_ground_type() != g_soil:
-							till()
-						plant(e_pk)
-						pk_wet2(i)
+						_w = get_water()
+						if _w < 0.5:
+							_s = num_items(i_wat)
+							if _s >= wwg:
+								if _s >= 4:
+									use_item(i_wat, 3 - _w // 0.25)
+								else:
+									use_item(i_wat)
 						if not fert and alone and n == 8 and L <= 16 and get_time() - t0 >= PK_FT:
 							fert = True
 						if fert and num_items(i_frt) >= wg:
@@ -4422,7 +4535,7 @@ def pumpkin_round(goal):
 		d = min(max_drones(), width() * get_world_size())
 	n = get_world_size()
 	r = 0
-	if PK_PERS and ((d >= PK_PERS_MIN and n >= 6) or (d >= 2 and n >= 8)):
+	if PK_PERS and d >= 2 and n >= 6:
 		# several rounds with the same drones: drone 0 harvests once the field has merged and
 		# the others replant as soon as their cells are cut
 		per = n * n * 6 * lvl_mult(Unlocks.Pumpkins)
@@ -4430,7 +4543,11 @@ def pumpkin_round(goal):
 		if n >= 16:
 			pc = 0.92
 		elif n == 8 and d == 4:
-			pc = 1.28
+			pc = 1.20
+		elif n == 8 and d == 2:
+			pc = 1.26
+		elif n == 6:
+			pc = 1.50
 		r = min((goal - num_items(Items.Pumpkin) + per - 1) // per, (num_items(Items.Carrot) + PK_STC) // (n * n * get_cost(Entities.Pumpkin)[Items.Carrot] * pc))
 	if r >= 2:
 		fan(pk_job, 0, d, d, r)
@@ -6441,9 +6558,9 @@ def mz_life2(me, goal, stop, st, start_at, park):
 		MZ_ADOPT = 4
 	else:
 		MZ_RESCUE = 1.0
-		MZ_ADOPT = 0
+		MZ_ADOPT = 4
 	if max_drones() == 2:
-		MZ_RACE = 8
+		MZ_RACE = 4
 	elif max_drones() == 4 or max_drones() == 8:
 		MZ_RACE = 5
 	m = lvl_mult(Unlocks.Mazes)
