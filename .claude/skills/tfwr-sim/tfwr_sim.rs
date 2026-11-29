@@ -13023,6 +13023,8 @@ struct Prof {
     drones: Vec<Option<DProf>>,
     /// game seconds by (segment, call stack, line, category, main drone)
     acc: FxMap<(u32, u32, u32, u8, bool), f64>,
+    /// game seconds by (call stack, drone id) -> (active, poll+wait) for worker load balance
+    per_drone: FxMap<(u32, usize), (f64, f64)>,
     /// the main drone's wait_for seconds, by the awaited drone's call stack
     wait_on: FxMap<u32, f64>,
     segs: Vec<SegInfo>,
@@ -13048,6 +13050,7 @@ struct ProfOut {
     line_names: Vec<(String, usize)>,
     stacks: Vec<Vec<u32>>,
     acc: Vec<((u32, u32, u32, u8, bool), f64)>,
+    per_drone: Vec<((u32, usize), (f64, f64))>,
     wait_on: Vec<(u32, f64)>,
     segs: Vec<SegInfo>,
     seg_cap: Vec<f64>,
@@ -13067,6 +13070,7 @@ impl Prof {
             scratch: Vec::new(),
             drones: Vec::new(),
             acc: FxMap::default(),
+            per_drone: FxMap::default(),
             wait_on: FxMap::default(),
             segs: Vec::new(),
             seg_cap: vec![0.0],
@@ -13150,6 +13154,17 @@ impl Prof {
             *self.acc.entry((self.segs.len() as u32, stack, line, cat, main)).or_insert(0.0) += dt;
         }
     }
+    #[inline]
+    fn add_drone(&mut self, stack: u32, di: usize, cat: u8, dt: f64) {
+        if dt > 0.0 {
+            let e = self.per_drone.entry((stack, di)).or_insert((0.0, 0.0));
+            if cat == PC_POLL || cat == PC_WAIT {
+                e.1 += dt;
+            } else {
+                e.0 += dt;
+            }
+        }
+    }
     /// books the time since pw_t as without power if `none`
     fn power_time(&mut self, t: f64, none: bool) {
         if t > self.pw_t {
@@ -13227,16 +13242,20 @@ impl Sim {
                 *prof.wait_on.entry(waited.unwrap()).or_insert(0.0) += gap;
             }
             prof.add(stack, line, PC_WAIT, main, gap);
+            if !main { prof.add_drone(stack, di, PC_WAIT, gap); }
         } else if is_read {
             let key = (node as usize, prof_read_args(&b.current_side_effect));
             let poll = d.reads.contains(&key);
             if !poll && d.reads.len() < 32 {
                 d.reads.push(key);
             }
-            prof.add(stack, line, if poll { PC_POLL } else { PC_COMPUTE }, main, gap);
+            let c = if poll { PC_POLL } else { PC_COMPUTE };
+            prof.add(stack, line, c, main, gap);
+            if !main { prof.add_drone(stack, di, c, gap); }
         } else {
             d.reads.clear();
             prof.add(stack, line, PC_COMPUTE, main, gap);
+            if !main { prof.add_drone(stack, di, PC_COMPUTE, gap); }
         }
         let mut unlock = None;
         let mut await_on = None;
@@ -13277,7 +13296,9 @@ impl Sim {
         };
         let cost_ops = op_now - p.op;
         let cat = if p.cat < PC_READ && cost_ops <= OPERATION_OPS { PC_READ } else { p.cat };
-        prof.add(p.stack, p.line, cat, p.main, cost_ops * p.tsec);
+        let dt = cost_ops * p.tsec;
+        prof.add(p.stack, p.line, cat, p.main, dt);
+        if !p.main { prof.add_drone(p.stack, di, cat, dt); }
         let wait_root = match p.await_on {
             // the awaited drone's call stack as of its last side effect (named in the report)
             Some(id) if awaiting >= 0 => Some(prof.drones.get(id as usize).and_then(|d| d.as_ref()).map_or(0, |d| d.last.0)),
@@ -13379,6 +13400,7 @@ impl Sim {
             line_names: prof.line_names,
             stacks: prof.stacks,
             acc: prof.acc.into_iter().collect(),
+            per_drone: prof.per_drone.into_iter().collect(),
             wait_on: prof.wait_on.into_iter().collect(),
             segs: prof.segs,
             seg_cap: prof.seg_cap,
@@ -13438,6 +13460,8 @@ fn prof_report(script: &std::path::Path, outs: &[&ProfOut]) {
     let mut fn_self: HashMap<String, ([f64; NPC], [f64; NPC])> = HashMap::new();
     let mut lines: HashMap<(String, usize), ([f64; NPC], [f64; NPC])> = HashMap::new();
     let mut wait_on: HashMap<String, f64> = HashMap::new();
+    // job_name -> (drones_sum, act_min_sum, act_med_sum, act_max_sum, poll_min_sum, poll_max_sum, tot_sum, runs)
+    let mut load_bal: HashMap<String, (f64, f64, f64, f64, f64, f64, f64, f64)> = HashMap::new();
     let mut seg_order: Vec<String> = Vec::new();
     let mut segs: HashMap<String, SegAgg> = HashMap::new();
     for o in outs {
@@ -13458,6 +13482,35 @@ fn prof_report(script: &std::path::Path, outs: &[&ProfOut]) {
         };
         for (w, dt) in &o.wait_on {
             *wait_on.entry(job_of(*w)).or_insert(0.0) += dt;
+        }
+        let mut by_job_di: HashMap<(String, usize), (f64, f64)> = HashMap::new();
+        for &((stack, di), (act, pw)) in &o.per_drone {
+            let e = by_job_di.entry((job_of(stack), di)).or_insert((0.0, 0.0));
+            e.0 += act;
+            e.1 += pw;
+        }
+        let mut by_job_vec: HashMap<String, Vec<(f64, f64)>> = HashMap::new();
+        for ((job, _), v) in by_job_di {
+            by_job_vec.entry(job).or_default().push(v);
+        }
+        for (job, mut v) in by_job_vec {
+            if v.len() < 2 { continue; }
+            v.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap());
+            let tot: f64 = v.iter().map(|x| x.0 + x.1).sum();
+            let amin = v.first().unwrap().0;
+            let amed = v[v.len() / 2].0;
+            let amax = v.last().unwrap().0;
+            let pmin = v.iter().map(|x| x.1).fold(f64::INFINITY, f64::min);
+            let pmax = v.iter().map(|x| x.1).fold(0.0f64, f64::max);
+            let e = load_bal.entry(job).or_insert((0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0));
+            e.0 += v.len() as f64;
+            e.1 += amin;
+            e.2 += amed;
+            e.3 += amax;
+            e.4 += pmin;
+            e.5 += pmax;
+            e.6 += tot;
+            e.7 += 1.0;
         }
         // segments: labels repeat when a script buys the same level twice in a row; number them
         let mut labels: Vec<String> = Vec::new();
@@ -13679,6 +13732,27 @@ fn prof_report(script: &std::path::Path, outs: &[&ProfOut]) {
             break;
         }
         println!("  {:<24} {:>9} {:>5} {:>9}   {}", k, pdur(sum(a)), pct(sum(a), cap_total), pdur(sum(m)), cat_split(a, 4));
+    }
+    let mut lb: Vec<(String, (f64, f64, f64, f64, f64, f64, f64, f64))> = load_bal.into_iter().collect();
+    lb.sort_by(|a, b| b.1 .6.partial_cmp(&a.1 .6).unwrap());
+    if !lb.is_empty() {
+        println!();
+        println!("Worker Load Balance (per-worker-drone active vs poll+wait across spawned drones):");
+        println!("  {:<20} {:>6}  {:>7} / {:>7} / {:>7}  {:>7}..{:<7}  {:>8}", "job", "drones", "actMin", "actMed", "actMax", "pwMin", "pwMax", "spread");
+        for (job, (dc, amin, amed, amax, pmin, pmax, tot, r)) in lb.iter().take(12) {
+            if tot / n < 5.0 { continue; }
+            println!(
+                "  {:<20} {:>6.1}  {:>7} / {:>7} / {:>7}  {:>7}..{:<7}  {:>8}",
+                job,
+                dc / r,
+                pdur(amin / r),
+                pdur(amed / r),
+                pdur(amax / r),
+                pdur(pmin / r),
+                pdur(pmax / r),
+                pdur((amax - amin) / r)
+            );
+        }
     }
 
     // ---- lines
@@ -16102,7 +16176,8 @@ fn run_leaderboards(cfgs: &[Config], first_seed: i32, fixed_runs: Option<i32>, w
             let mean = d.iter().sum::<f64>() / k;
             let var = d.iter().map(|x| (x - mean) * (x - mean)).sum::<f64>() / (k - 1.0);
             let faster = d.iter().filter(|x| **x < 0.0).count();
-            println!("  {:+.4}s ± {:.4}s  (faster on {} of {} seeds)  {}", mean, (var / k).sqrt(), faster, d.len(), cfgs[ci].script.display());
+            let five_seconds = d.iter().filter(|delta| **delta <= -5.0).count();
+            println!("  {:+.4}s ± {:.4}s  (faster on {} of {} seeds, saved >=5s on {})  {}", mean, (var / k).sqrt(), faster, d.len(), five_seconds, cfgs[ci].script.display());
             if phase_diff {
                 let mut labels: Vec<String> = Vec::new();
                 if let Some(v0) = segs_by_seed[0].values().next() {
