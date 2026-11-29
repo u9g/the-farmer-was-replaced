@@ -1272,6 +1272,8 @@ def mixed_ham(cl, m, n, k, lp, goal, strip, weird, fm, pi):
 		p3 = choose3()
 		ce = p3[0]
 		co = p3[1]
+		if POLY and NV[2] >= 100000 and NV[6] == 0 and num_items(Items.Hay) < 10000:
+			co = Entities.Grass
 		if ce == co and not POLY and FL[0]:
 			if ce == Entities.Grass and FL[2]:
 				ce = Entities.Tree
@@ -3318,7 +3320,7 @@ def step_dir(x0, y0, x1, y1):
 PK_WLO = 0.2
 PK_FA = 1
 PK_FT = 2.0
-PK_RES = 6000
+PK_RES = 10000
 PK_ALL = True
 PK_PERS = True
 PK_PERS_MIN = 4
@@ -7150,7 +7152,10 @@ def dino_round():
 def carrots_for(n):
 	# make sure n carrots are on hand (seeds for pumpkins / sunflowers)
 	while num_items(Items.Carrot) < n:
-		c = with_seeds({Items.Carrot: n * 2})
+		cm = 2
+		if num_unlocked(Unlocks.Carrots) >= 6:
+			cm = 1.4
+		c = with_seeds({Items.Carrot: n * cm})
 		if num_unlocked(Unlocks.Polyculture) > 0 and max_drones() > width():
 			d = min(max_drones(), width() * get_world_size())
 			spawn_node(0, d, d, (mixed_job, (c, c, {Items.Carrot: n}), (False, False)))
@@ -7176,10 +7181,12 @@ def farm(item, amount):
 		n = with_seeds({item: amount})
 		mixed_round((n, n))
 	elif item == Items.Pumpkin:
+		if num_unlocked(Unlocks.Cactus) == 0 and num_unlocked(Unlocks.Pumpkins) >= 5:
+			amount += 20000
 		if num_unlocked(Unlocks.Cactus) == 2 and num_unlocked(Unlocks.Expand) >= 7:
 			# Cactus 3's pumpkins: one more round in the same batch for the seeds of the cactus
 			# rounds after it, instead of a pumpkin round of its own between them
-			amount += 24000
+			amount += 36000
 		m = lvl_mult(Unlocks.Pumpkins)
 		c = cells * 2 * m
 		if num_items(Items.Carrot) < c:
@@ -7579,9 +7586,10 @@ PLAN = [
 	(Unlocks.Watering, 6),
 	(Unlocks.Pumpkins, 4),
 	(Unlocks.Megafarm, 2),
-	(Unlocks.Cactus, 1),
 	(Unlocks.Expand, 6),
+	(Unlocks.Carrots, 6),
 	(Unlocks.Pumpkins, 5),
+	(Unlocks.Cactus, 1),
 	(Unlocks.Cactus, 2),
 	(Unlocks.Mazes, 2),
 	(Unlocks.Mazes, 3),
