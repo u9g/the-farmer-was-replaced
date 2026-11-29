@@ -74,28 +74,6 @@ def go_n(tx, ty, n):
 			for _ in range(n - dy):
 				move(South)
 
-def go(tx, ty):
-	n = get_world_size()
-	if n > 3:
-		go_n(tx, ty, n)
-		return
-	w = width()
-	dx = (tx - get_pos_x()) % w
-	if dx <= w // 2:
-		for _ in range(dx):
-			move(East)
-	else:
-		for _ in range(w - dx):
-			move(West)
-	dy = (ty - get_pos_y()) % n
-	if dy <= n // 2:
-		for _ in range(dy):
-			move(North)
-	else:
-		for _ in range(n - dy):
-			move(South)
-
-
 def opening():
 	# the first unlocks with tight loops: grass on 1x1, then a 1x3 strip, then bushes for wood
 	# Plant before Expand 1 and Speed 1: a 1x1 grass cell gives 2 hay/s at any speed, and on
@@ -138,121 +116,53 @@ def opening():
 				buy(Unlocks.Speed)
 		move(North)
 	for u in OPENING_WOOD:
-		while num_unlocked(u[0]) < u[1]:
-			n = get_world_size()
-			w = width()
-			if w == 1 and SW_ON:
-				# 1x3 strip: bushes on y 0 and 1 are cut the moment they ripen (the strip is
-				# growth-bound), and the drone sits on the grass at y 2 cutting hay in between
-				go(0, 0)
-				ta = get_time()
-				while num_unlocked(u[0]) < u[1]:
-					for y in range(2):
-						if get_entity_type() == Entities.Bush:
-							while not can_harvest():
-								pass
-						harvest()
-						plant(Entities.Bush)
-						if y == 0:
-							ta = get_time()
-						move(North)
-					if buy(u[0]):
-						break
-					ta = ta + SW_T
-					while get_time() < ta:
-						if can_harvest():
-							harvest()
-					move(North)
-				break
-			if w == 3:
-				u0 = u[0]
-				gw = get_cost(u0)[Items.Wood]
-				x = get_pos_x()
-				while num_items(Items.Wood) < gw:
-					if x == 2:
-						if can_harvest():
-							harvest()
-						move(North)
-						if can_harvest():
-							harvest()
-						move(North)
-						if can_harvest():
-							harvest()
-					else:
-						for _r in range(3):
-							e = get_entity_type()
-							if e == Entities.Bush:
-								if can_harvest():
-									harvest()
-									if num_items(Items.Wood) >= gw:
-										break
-									plant(Entities.Bush)
-							else:
-								if e != None:
-									harvest()
-								plant(Entities.Bush)
-							if _r < 2:
-								move(North)
-					if num_items(Items.Wood) >= gw:
-						break
-					move(East)
-					x = (x + 1) % 3
-				buy(u0)
-				break
-			for x in range(w):
-				for y in range(n):
+		u0 = u[0]
+		if num_unlocked(u0) >= u[1]:
+			continue
+		gw = get_cost(u0)[Items.Wood]
+		x = get_pos_x()
+		while num_items(Items.Wood) < gw:
+			if x == 2:
+				if can_harvest():
+					harvest()
+				move(North)
+				if can_harvest():
+					harvest()
+				move(North)
+				if can_harvest():
+					harvest()
+			else:
+				for _r in range(3):
 					e = get_entity_type()
-					if open_grass(x, y, w, n):
-						# kept as grass and cut on the way past: cheap hay for Grass 2 and the carrot seeds, and a
-						# companion for the bushes that want grass
-						if OG_H and e == Entities.Grass and can_harvest():
-							harvest()
-					elif e == Entities.Bush:
+					if e == Entities.Bush:
 						if can_harvest():
 							harvest()
+							if num_items(Items.Wood) >= gw:
+								break
 							plant(Entities.Bush)
 					else:
 						if e != None:
 							harvest()
 						plant(Entities.Bush)
-					if y < n - 1:
+					if _r < 2:
 						move(North)
-				move(North)
-				if w > 1:
-					move(East)
-				if buy(u[0]):
-					break
-
-
-def open_grass(x, y, w, n):
-	if w == 1:
-		return y == OG1
-	return (x + y) % OG_M == 0 and OG_M > 0
-
+			if num_items(Items.Wood) >= gw:
+				break
+			move(East)
+			x = (x + 1) % 3
+		buy(u0)
 
 OG1 = 2
 # strip: how long after planting the y 0 bush the drone leaves the grass (bushes ripen in 3.2-4.8 s)
-SW_ON = True
-SW_T = 3.6
-OG_H = True
-OG_M = 2
 # Speed 2 on the 1x3 strip, before Expand 2: the strip is growth-bound (two bushes), so the
 # speed costs it little, and the 3x3 farm runs at Speed 2 from its start (~6 s a run)
-OPENING_WOOD = [(Unlocks.Expand, 2), (Unlocks.Speed, 2), (Unlocks.Carrots, 1)]
+OPENING_WOOD = [(Unlocks.Speed, 2), (Unlocks.Carrots, 1)]
 
 
 
 if num_unlocked(Unlocks.Carrots) == 0:
 	opening()
 
-WET_LO = 0.5
-WET_N = 3
-
-
-def wet():
-	# top the cell up with water when it has run low and water is in stock
-	if get_water() < WET_LO and num_items(Items.Water) >= WET_N:
-		use_item(Items.Water, WET_N)
 
 
 def soil():
@@ -287,8 +197,7 @@ def spawn_node(lo, hi, d, pack):
 	res = [job(lo, d, pack[1], pack[2])]
 	k = len(hs) - 1
 	while k >= 0:
-		for e in wait_for(hs[k]):
-			res.append(e)
+		res = res + wait_for(hs[k])
 		k -= 1
 	return res
 
@@ -307,10 +216,7 @@ def my_cols(i, d):
 
 NEED = ({}, {})
 POLY = False
-PEND_H = 0
-PEND_W = 0
-PEND_C = 0
-SUN = {}
+PEND = {Items.Hay: 0, Items.Wood: 0, Items.Carrot: 0, Items.Weird_Substance: 0}
 
 
 def yield_of(e):
@@ -324,96 +230,6 @@ def yield_of(e):
 	if e == Entities.Carrot:
 		return lvl_mult(Unlocks.Carrots) * f
 	return 0
-
-
-def item_of(e):
-	if e == Entities.Carrot:
-		return Items.Carrot
-	if e == Entities.Grass:
-		return Items.Hay
-	return Items.Wood
-
-
-
-
-
-
-def sun_max():
-	m = 0
-	for k in SUN:
-		if SUN[k] > m:
-			m = SUN[k]
-	return m
-
-
-def sun_cell():
-	# sunflower strip: only the highest-numbered sunflower is cut (8x power)
-	pos = (get_pos_x(), get_pos_y())
-	e = get_entity_type()
-	if e == Entities.Sunflower and pos in SUN:
-		if not can_harvest() or SUN[pos] < sun_max() or len(SUN) < 10:
-			return
-		harvest()
-	elif e != None:
-		harvest()
-	soil()
-	if plant(Entities.Sunflower):
-		SUN[pos] = measure()
-	elif pos in SUN:
-		SUN.pop(pos)
-
-
-def mixed_cell(strip, weird, c):
-	if strip and get_pos_x() < 2:
-		sun_cell()
-		return
-	if POLY:
-		tend_mixed(c)
-	else:
-		tend_plain(c)
-	# plus shapes centred where (x + 2y) % 5 == 0 tile the field: the west and south arms were
-	# just replanted, the north and east arms are cut later in this same pass
-	if weird and (get_pos_x() + 2 * get_pos_y()) % 5 == 0:
-		if num_items(Items.Weird_Substance) >= 1:
-			use_item(Items.Weird_Substance)
-		elif num_items(Items.Fertilizer) >= 1:
-			use_item(Items.Fertilizer)
-
-
-def tend_plain(c):
-	global PEND_H
-	global PEND_W
-	global PEND_C
-	# no companions yet: cut what is ripe and plant this cell's crop
-	e = get_entity_type()
-	if e == Entities.Grass:
-		if c == Entities.Grass:
-			if can_harvest():
-				harvest()
-			if get_ground_type() == Grounds.Soil:
-				till()
-			return
-		harvest()
-	elif e != None:
-		if not can_harvest():
-			return
-		harvest()
-	if c == Entities.Grass:
-		if get_ground_type() == Grounds.Soil:
-			till()
-		return
-	if c == Entities.Carrot:
-		if get_ground_type() != Grounds.Soil:
-			till()
-	if plant(c):
-		if c == Entities.Carrot:
-			PEND_C += yield_of(c)
-		elif c == Entities.Grass:
-			PEND_H += yield_of(c)
-		else:
-			PEND_W += yield_of(c)
-		if (c == Entities.Tree or c == Entities.Carrot) and get_water() < WT_LO and num_items(Items.Water) >= 1:
-			use_item(Items.Water)
 
 
 WT_LO = 0.12
@@ -430,147 +246,7 @@ REQ = {}
 COLS = [0, 0]
 
 
-def tend_mixed(cdef):
-	global PEND_H
-	global PEND_W
-	global PEND_C
-	e = get_entity_type()
-	pos = (get_pos_x(), get_pos_y())
-	if e != None and e != Entities.Grass and not can_harvest():
-		# a growing plant stays, unless a neighbour needs another type here as its companion
-		if pos not in WANT or WANT[pos][0] == e:
-			return
-	if e != None:
-		harvest()
-	if pos in REQ:
-		# this plant's companion claim ends with its harvest
-		c = REQ.pop(pos)
-		if c in WANT and WANT[c][1] == pos:
-			WANT.pop(c)
-	if pos in WANT:
-		c = WANT[pos][0]
-	else:
-		c = cdef
-	if c == Entities.Grass:
-		if get_ground_type() == Grounds.Soil:
-			plant(Entities.Grass)
-	else:
-		if c == Entities.Carrot:
-			soil()
-		if not plant(c):
-			return
-		if c == Entities.Carrot:
-			PEND_C += yield_of(c)
-		elif c == Entities.Grass:
-			PEND_H += yield_of(c)
-		else:
-			PEND_W += yield_of(c)
-		if pos not in WANT and get_water() < WM_LO and num_items(Items.Water) >= 1:
-			use_item(Items.Water)
-	if POLY and pos not in WANT:
-		# claim the companion's cell (a companion planted for another plant claims none: its own
-		# claim could make the farm cut a growing crop, and so on down a chain); if it is taken by
-		# another type, replant for a new companion
-		# (with two drones a wish often falls in the other drone's columns: one reroll, then keep it)
-		k = RR_N
-		if max_drones() <= RR_FEW_D:
-			k = RR_FEW
-		for r in range(k):
-			comp = get_companion()
-			if comp == None:
-				return
-			cp = comp[1]
-			ok = cp[0] >= COLS[0] and cp[0] < COLS[1] and cp != pos
-			if ok and PW_C1[0] > 0:
-				n = get_world_size()
-				tc = cp[0] * n + cp[1]
-				if cp[0] % 2 == 1:
-					tc = cp[0] * n + n - 1 - cp[1]
-				ok = tc >= PW_C0[0] and tc < PW_C1[0]
-			if ok:
-				if cp not in WANT:
-					WANT[cp] = (comp[0], pos)
-					REQ[pos] = cp
-					return
-				# taken: the newest plant holds the cell (for its type)
-				WANT[cp] = (comp[0], pos)
-				REQ[pos] = cp
-				return
-			if r == k - 1:
-				return
-			harvest()
-			if c != Entities.Grass or get_ground_type() == Grounds.Soil:
-				if not plant(c):
-					return
-
-
-def tend_fm(pos, cdef):
-	global PEND_H
-	global PEND_W
-	global PEND_C
-	# tend_mixed for mixed_job's own columns, with the round's yields and reroll count cached
-	e = get_entity_type()
-	w = pos in WANT
-	if e != None and e != Entities.Grass and not can_harvest():
-		if not w or WANT[pos][0] == e:
-			return
-	if e != None:
-		harvest()
-	if pos in REQ:
-		c = REQ.pop(pos)
-		if c in WANT and WANT[c][1] == pos:
-			WANT.pop(c)
-	if w:
-		c = WANT[pos][0]
-	else:
-		c = cdef
-	if c == Entities.Grass:
-		if get_ground_type() == Grounds.Soil:
-			plant(Entities.Grass)
-	else:
-		if c == Entities.Carrot:
-			if get_ground_type() != Grounds.Soil:
-				till()
-		if not plant(c):
-			return
-		if c == Entities.Carrot:
-			PEND_C += YLD[c]
-		else:
-			PEND_W += YLD[c]
-		if not w and get_water() < WM_LO and num_items(Items.Water) >= 1:
-			use_item(Items.Water)
-	if w:
-		if c == F_CE or c == F_CO:
-			comp = get_companion()
-			if comp != None:
-				cp = comp[1]
-				if cp[0] >= COLS[0] and cp[0] < COLS[1] and cp != pos and not (cp in WANT):
-					if comp[0] != Entities.Tree or F_CE != Entities.Tree or (cp[0] + cp[1]) % 2 == 0:
-						WANT[cp] = (comp[0], pos)
-						REQ[pos] = cp
-		return
-	k = RRK[0]
-	for r in range(k):
-		comp = get_companion()
-		if comp == None:
-			return
-		cp = comp[1]
-		if cp[0] >= COLS[0] and cp[0] < COLS[1] and cp != pos:
-			if comp[0] != Entities.Tree or F_CE != Entities.Tree or (cp[0] + cp[1]) % 2 == 0:
-				WANT[cp] = (comp[0], pos)
-				REQ[pos] = cp
-				return
-		if r == k - 1 or (c == Entities.Grass and get_ground_type() != Grounds.Soil):
-			return
-		harvest()
-		if c != Entities.Grass or get_ground_type() == Grounds.Soil:
-			if not plant(c):
-				return
-
 def mixed_blk(i, d, n, w, lp, goal):
-	global PEND_H
-	global PEND_W
-	global PEND_C
 	gy = 1
 	while (gy + 1) * (gy + 1) <= d:
 		gy += 1
@@ -776,20 +452,24 @@ def mixed_blk(i, d, n, w, lp, goal):
 						done = False
 				if done or num_items(i_pw) < LP_PW:
 					return (0, True)
-		PEND_H = 0
-		PEND_W = 0
-		PEND_C = 0
-		ce, co = choose3()
-		cs = (ce, co)
-		for pos, par, mv, sx, sy in steps:
+		PEND[Items.Hay] = 0
+		PEND[Items.Wood] = 0
+		PEND[Items.Carrot] = 0
+		p3 = choose3()
+		ce = p3[0]
+		co = p3[1]
+		cs = [ce, co]
+		for st in steps:
 			if lp and gn == 1 and num_items(g0) >= v0:
 				return (0, True)
+			pos = st[0]
 			e = get_entity_type()
 			if (pos in WANT and e == WANT[pos][0] and e != e_grass and e != ce and e != co) or (e != None and e != e_grass and not can_harvest()):
+				mv = st[2]
 				if mv != None:
 					move(mv)
 				else:
-					go_n(sx, sy, n)
+					go_n(st[3], st[4], n)
 				continue
 			if e != None:
 				harvest()
@@ -803,7 +483,7 @@ def mixed_blk(i, d, n, w, lp, goal):
 			if w_in:
 				c = WANT[pos][0]
 			else:
-				c = cs[par]
+				c = cs[st[1]]
 			pl = True
 			if c == e_grass:
 				if get_ground_type() == g_soil:
@@ -814,10 +494,7 @@ def mixed_blk(i, d, n, w, lp, goal):
 				if not plant(c):
 					pl = False
 				else:
-					if c == e_car:
-						PEND_C += YLD[c]
-					else:
-						PEND_W += YLD[c]
+					PEND[IT[c]] += YLD[c]
 					if not w_in and get_water() < WM_LO and num_items(i_wat) >= 1:
 						use_item(i_wat)
 			if pl:
@@ -825,22 +502,24 @@ def mixed_blk(i, d, n, w, lp, goal):
 					if c == ce or c == co:
 						comp = get_companion()
 						if comp != None:
-							cc, cp = comp
-							cx, cy = cp
+							cp = comp[1]
+							cx = cp[0]
+							cy = cp[1]
 							if cx >= x0 and cx < x1 and cy >= y0 and cy < y1 and cp != pos and not (cp in WANT):
-								if cc != e_tree or ce != e_tree or (cx + cy) % 2 == 0:
-									WANT[cp] = (cc, pos)
+								if comp[0] != e_tree or ce != e_tree or (cx + cy) % 2 == 0:
+									WANT[cp] = (comp[0], pos)
 									REQ[pos] = cp
 				else:
 					for r2 in range(rrk):
 						comp = get_companion()
 						if comp == None:
 							break
-						cc, cp = comp
-						cx, cy = cp
+						cp = comp[1]
+						cx = cp[0]
+						cy = cp[1]
 						if cx >= x0 and cx < x1 and cy >= y0 and cy < y1 and cp != pos:
-							if cc != e_tree or ce != e_tree or (cx + cy) % 2 == 0:
-								WANT[cp] = (cc, pos)
+							if comp[0] != e_tree or ce != e_tree or (cx + cy) % 2 == 0:
+								WANT[cp] = (comp[0], pos)
 								REQ[pos] = cp
 								break
 						if r2 == rrk - 1 or (c == e_grass and get_ground_type() != g_soil):
@@ -849,10 +528,11 @@ def mixed_blk(i, d, n, w, lp, goal):
 						if c != e_grass or get_ground_type() == g_soil:
 							if not plant(c):
 								break
+			mv = st[2]
 			if mv != None:
 				move(mv)
 			else:
-				go_n(sx, sy, n)
+				go_n(st[3], st[4], n)
 		j += 1
 		if not lp:
 			return (0, True)
@@ -861,28 +541,20 @@ def mixed_blk(i, d, n, w, lp, goal):
 YLD = {}
 RRK = [1]
 
-F_CE = None
-F_CO = None
 P_PLAN = None
 
 
 
 def mixed_job(i, d, need, flags):
-	global PEND_H
-	global PEND_W
-	global PEND_C
 	global NEED
 	global POLY
-	global F_CE
-	global F_CO
 	NEED = need
 	POLY = num_unlocked(Unlocks.Polyculture) > 0
 	n = get_world_size()
 	w = width()
 	if POLY and not flags[0] and not flags[1] and (d >= 16 or (d == 4 and n == 8 and len(NEED) > 2 and len(NEED[2]) == 1 and Items.Carrot in NEED[2])):
-		PEND_H = 0
-		PEND_W = 0
-		PEND_C = 0
+		for k in PEND:
+			PEND[k] = 0
 		for ct in [Entities.Carrot, Entities.Tree, Entities.Bush, Entities.Grass]:
 			YLD[ct] = yield_of(ct)
 		RRK[0] = RR_N
@@ -901,21 +573,10 @@ def mixed_job(i, d, need, flags):
 		COLS[0] = 2
 	strip = flags[0]
 	weird = flags[1]
-	PEND_H = 0
-	PEND_W = 0
-	PEND_C = 0
+	for k in PEND:
+		PEND[k] = 0
 	n = get_world_size()
 	w = width()
-	if w * n == 1:
-		goal = 0
-		if Items.Hay in NEED[0]:
-			goal = NEED[0][Items.Hay]
-		if num_items(Items.Hay) >= goal:
-			goal = num_items(Items.Hay) + 1
-		while num_items(Items.Hay) < goal:
-			if can_harvest():
-				harvest()
-		return 0
 	if POLY or d > 1 or strip or weird:
 		cl = my_cols(i, d)
 		m = len(cl)
@@ -937,67 +598,18 @@ def mixed_job(i, d, need, flags):
 			goal = NEED[2]
 		need_vars()
 		j = 0
-		if m > 1 and m < w and n % 2 == 0 and HAM:
-			pi = -1
-			if lp and len(flags) > 3 and (fm or (not strip and not weird)):
-				pi = flags[3]
-			return mixed_ham(cl, m, n, k, lp, goal, strip, weird, fm, pi)
-		while True:
-			if lp and j > 0:
-				done = True
-				for it in goal:
-					if num_items(it) < goal[it]:
-						done = False
-				if done or (k == 0 and num_items(Items.Power) < LP_PW):
-					return (k, POLY)
-				if k == 0:
-					for it in PEND:
-						PEND[it] = 0
-			x = cl[k]
-			go(x, 0)
-			p3 = choose3()
-			ce = p3[0]
-			co = p3[1]
-			if ce == co and not POLY and num_unlocked(Unlocks.Plant) > 0:
-				# a mix of crop types lets some plants find their companion (x5 even before polyculture)
-				if ce == Entities.Grass and FL2:
-					ce = Entities.Tree
-				elif ce == Entities.Grass:
-					co = Entities.Bush
-				else:
-					co = Entities.Grass
-			if x % 2 == 0:
-				cs = [ce, co]
-			else:
-				cs = [co, ce]
-			if fm:
-				F_CE = ce
-				F_CO = co
-				for y in range(n):
-					tend_fm((x, y), cs[y % 2])
-					move(North)
-			else:
-				for y in range(n):
-					mixed_cell(strip, weird, cs[y % 2])
-					move(North)
-			k = (k + 1) % m
-			j += 1
-			if not lp and k == 0:
-				return (k, POLY)
+		pi = -1
+		if lp and len(flags) > 3 and (fm or (not strip and not weird)):
+			pi = flags[3]
+		return mixed_ham(cl, m, n, k, lp, goal, strip, weird, fm, pi)
 	# one drone, no polyculture: pass after pass until the current unlock is affordable;
 	# a torus walk (n - 1 steps north per column, then east) visits n * n cells in n * n moves
 	small = w * n <= 3
 	lt = lvl_mult(Unlocks.Trees)
 	lc = lvl_mult(Unlocks.Carrots)
-	global YC_T
-	global YC_B
-	global YC_C
-	YC_T = 10 * lt
-	YC_B = 2 * lt
-	YC_C = 2 * lc
-	YC[Entities.Tree] = YC_T
-	YC[Entities.Bush] = YC_B
-	YC[Entities.Carrot] = YC_C
+	YC[Entities.Tree] = 5 * lt * 2
+	YC[Entities.Bush] = lt * 2
+	YC[Entities.Carrot] = lc * 2
 	plant_on = num_unlocked(Unlocks.Plant) > 0
 	need_vars()
 	goal = NEED[0]
@@ -1026,88 +638,51 @@ def mixed_job(i, d, need, flags):
 	# Fast paths for n == 3, 4, 6 (99% of 1-drone time!)
 	if n == 3 and not small:
 		while True:
-			ce, co = choose3()
-			if ce == co and plant_on:
-				if ce == Entities.Grass:
-					co = Entities.Bush
-					if FL2:
-						ce = Entities.Tree
-						co = Entities.Grass
-				else:
-					co = Entities.Grass
-			# Call third(ce, co) ONCE per pass instead of 3x!
-			cl = [ce, co, third(ce, co)]
-			f0 = TF[cl[0]]
-			f1 = TF[cl[1]]
-			f2 = TF[cl[2]]
-			fs = [f0, f1, f2]
-			fa = fs[y]
-			fb = fs[(y + 1) % 3]
-			fc = fs[(y + 2) % 3]
-			fa()
-			move(North)
-			fb()
-			move(North)
-			fc()
-			if gn == 1:
-				if num_items(g0) >= v0:
-					return 0
-			elif gn == 2:
+			if x == 0:
+				for _k in range(3):
+					e = get_entity_type()
+					if e != None:
+						if e == Entities.Grass or can_harvest():
+							harvest()
+							if get_ground_type() != Grounds.Soil:
+								till()
+							plant(Entities.Carrot)
+					else:
+						if get_ground_type() != Grounds.Soil:
+							till()
+						plant(Entities.Carrot)
+					if _k < 2:
+						move(North)
+			elif x == 1:
+				for _k in range(3):
+					e = get_entity_type()
+					if e != None:
+						if e == Entities.Grass or can_harvest():
+							harvest()
+							plant(Entities.Bush)
+					else:
+						plant(Entities.Bush)
+					if _k < 2:
+						move(North)
+			else:
+				if can_harvest():
+					harvest()
+				move(North)
+				if can_harvest():
+					harvest()
+				move(North)
+				if can_harvest():
+					harvest()
+			if gn == 2:
 				if num_items(g0) >= v0 and num_items(g1) >= v1:
 					return 0
-			else:
-				done = True
-				for q in range(gn):
-					if num_items(gi[q]) < gv[q]:
-						done = False
-				if done:
-					return 0
-			move(East)
-			fc()
-			move(North)
-			fa()
-			move(North)
-			fb()
-			if gn == 1:
+			elif gn == 1:
 				if num_items(g0) >= v0:
 					return 0
-			elif gn == 2:
-				if num_items(g0) >= v0 and num_items(g1) >= v1:
-					return 0
-			else:
-				done = True
-				for q in range(gn):
-					if num_items(gi[q]) < gv[q]:
-						done = False
-				if done:
-					return 0
 			move(East)
-			fb()
-			move(North)
-			fc()
-			move(North)
-			fa()
-			if gn == 1:
-				if num_items(g0) >= v0:
-					return 0
-			elif gn == 2:
-				if num_items(g0) >= v0 and num_items(g1) >= v1:
-					return 0
-			else:
-				done = True
-				for q in range(gn):
-					if num_items(gi[q]) < gv[q]:
-						done = False
-				if done:
-					return 0
-			move(East)
-			PEND_H = 0
-			PEND_W = 0
-			PEND_C = 0
+			x = (x + 1) % 3
 	if (n == 4 or n == 6) and w == n:
-		ev_first = (x + y) % 2 == 0
-		n2 = n // 2
-		n2m1 = n2 - 1
+		y0 = y % 2
 		pi1 = -1
 		if len(flags) > 3:
 			pi1 = flags[3]
@@ -1120,25 +695,16 @@ def mixed_job(i, d, need, flags):
 		i_car = Items.Carrot
 		i_hay = Items.Hay
 		i_wat = Items.Water
+		pend = PEND
 		wt_lo = WT_LO
 		yc_t = YC[e_tree]
 		yc_b = YC[e_bush]
 		yc_c = YC[e_car]
-		has_sun = num_unlocked(Unlocks.Sunflowers) > 0
+		first_col = True
 		while True:
-			ce, co = choose3()
-			if ce == co and plant_on:
-				if ce == e_grass and FL2:
-					ce = e_tree
-				elif ce == e_grass:
-					co = e_bush
-				else:
-					co = e_grass
-			fe = TF[ce]
-			fo = TF[co]
 			for i in range(n):
-				if i > 0:
-					done = False
+				need_c3 = i % 2 == 0
+				if not first_col:
 					if gn == 1:
 						done = num_items(g0) >= v0
 					elif gn == 2:
@@ -1176,9 +742,6 @@ def mixed_job(i, d, need, flags):
 						yc_t = 5 * lt * 2
 						yc_b = lt * 2
 						yc_c = lc * 2
-						YC_T = yc_t
-						YC_B = yc_b
-						YC_C = yc_c
 						YC[e_tree] = yc_t
 						YC[e_bush] = yc_b
 						YC[e_car] = yc_c
@@ -1193,295 +756,94 @@ def mixed_job(i, d, need, flags):
 						if gn == 2:
 							g1 = gi[1]
 							v1 = gv[1]
-						PEND_H = 0
-						PEND_W = 0
-						PEND_C = 0
-						ce, co = choose3()
-						if ce == co and plant_on:
-							if ce == e_grass and FL2:
-								ce = e_tree
-							elif ce == e_grass:
-								co = e_bush
-							else:
-								co = e_grass
-						fe = TF[ce]
-						fo = TF[co]
+						pend[i_hay] = 0
+						pend[i_wood] = 0
+						pend[i_car] = 0
+						need_c3 = True
 					move(East)
-					if i % 2 == 0 and not done:
-						ce, co = choose3()
-						if ce == co and plant_on:
-							if ce == e_grass and FL2:
-								ce = e_tree
-							elif ce == e_grass:
-								co = e_bush
-							else:
-								co = e_grass
-						fe = TF[ce]
-						fo = TF[co]
-				if co == e_grass and (ce == e_tree or ce == e_car):
-					if ce == e_tree:
-						for _k in range(n2):
-							if ev_first:
-								e = get_entity_type()
-								if e != None:
-									if e == e_grass or can_harvest():
-										harvest()
-										if plant(e_tree):
-											PEND_W += yc_t
-											if get_water() < wt_lo and num_items(i_wat) >= 1:
-												use_item(i_wat)
-								elif plant(e_tree):
-									PEND_W += yc_t
-									if get_water() < wt_lo and num_items(i_wat) >= 1:
-										use_item(i_wat)
-								move(North)
-								e = get_entity_type()
-								if e == e_grass:
-									if can_harvest():
-										harvest()
-								elif e != None:
-									if can_harvest():
-										harvest()
-										if get_ground_type() == g_soil:
-											till()
-								elif get_ground_type() == g_soil:
-									till()
-							else:
-								e = get_entity_type()
-								if e == e_grass:
-									if can_harvest():
-										harvest()
-								elif e != None:
-									if can_harvest():
-										harvest()
-										if get_ground_type() == g_soil:
-											till()
-								elif get_ground_type() == g_soil:
-									till()
-								move(North)
-								e = get_entity_type()
-								if e != None:
-									if e == e_grass or can_harvest():
-										harvest()
-										if plant(e_tree):
-											PEND_W += yc_t
-											if get_water() < wt_lo and num_items(i_wat) >= 1:
-												use_item(i_wat)
-								elif plant(e_tree):
-									PEND_W += yc_t
-									if get_water() < wt_lo and num_items(i_wat) >= 1:
-										use_item(i_wat)
-							if _k < n2m1:
-								move(North)
-					else:
-						for _k in range(n2):
-							if ev_first:
-								e = get_entity_type()
-								if e != None:
-									if e == e_grass or can_harvest():
-										harvest()
-										if get_ground_type() != g_soil:
-											till()
-										if plant(e_car):
-											PEND_C += yc_c
-								else:
-									if get_ground_type() != g_soil:
-										till()
-									if plant(e_car):
-										PEND_C += yc_c
-								move(North)
-								e = get_entity_type()
-								if e == e_grass:
-									if can_harvest():
-										harvest()
-								elif e != None:
-									if can_harvest():
-										harvest()
-										if get_ground_type() == g_soil:
-											till()
-								elif get_ground_type() == g_soil:
-									till()
-							else:
-								e = get_entity_type()
-								if e == e_grass:
-									if can_harvest():
-										harvest()
-								elif e != None:
-									if can_harvest():
-										harvest()
-										if get_ground_type() == g_soil:
-											till()
-								elif get_ground_type() == g_soil:
-									till()
-								move(North)
-								e = get_entity_type()
-								if e != None:
-									if e == e_grass or can_harvest():
-										harvest()
-										if get_ground_type() != g_soil:
-											till()
-										if plant(e_car):
-											PEND_C += yc_c
-								else:
-									if get_ground_type() != g_soil:
-										till()
-									if plant(e_car):
-										PEND_C += yc_c
-							if _k < n2m1:
-								move(North)
+					x = (x + 1) % n
+					if i == 0:
+						pend[i_hay] = 0
+						pend[i_wood] = 0
+						pend[i_car] = 0
+				first_col = False
+				if need_c3:
+					p = choose3()
+					ce = p[0]
+					co = p[1]
+					if ce == co and plant_on:
+						if ce == e_grass and FL[2]:
+							ce = e_tree
+						elif ce == e_grass:
+							co = e_bush
+						else:
+							co = e_grass
+					fe = TF[ce]
+					fo = TF[co]
+				ev_first = (x + y0) % 2 == 0
+				if ev_first:
+					fa = fe
+					fb = fo
 				else:
-					if ev_first:
-						fa = fe
-						fb = fo
+					fa = fo
+					fb = fe
+				if n == 4 and not FL[2] and num_unlocked(Unlocks.Grass) >= 2 and num_items(i_car) < 65 and num_items(i_wood) < 55:
+					r4 = (x + get_pos_y()) % 4
+					if r4 == 0:
+						tc()
+						move(North)
+						tg()
+						move(North)
+						tb()
+						move(North)
+						tg()
+					elif r4 == 1:
+						tg()
+						move(North)
+						tb()
+						move(North)
+						tg()
+						move(North)
+						tc()
+					elif r4 == 2:
+						tb()
+						move(North)
+						tg()
+						move(North)
+						tc()
+						move(North)
+						tg()
 					else:
-						fa = fo
-						fb = fe
-					if n == 4:
-						fa()
+						tg()
 						move(North)
-						fb()
+						tc()
 						move(North)
-						fa()
+						tg()
 						move(North)
-						fb()
-					else:
-						fa()
-						move(North)
-						fb()
-						move(North)
-						fa()
-						move(North)
-						fb()
-						move(North)
-						fa()
-						move(North)
-						fb()
-			done = False
-			if gn == 1:
-				done = num_items(g0) >= v0
-			elif gn == 2:
-				done = num_items(g0) >= v0 and num_items(g1) >= v1
-			else:
-				done = True
-				for q in range(gn):
-					if num_items(gi[q]) < gv[q]:
-						done = False
-			if done:
-				if pi1 < 0:
-					return 0
-				while pi1 < len(P_PLAN):
-					u0 = P_PLAN[pi1][0]
-					if num_unlocked(u0) >= P_PLAN[pi1][1]:
-						pi1 += 1
-						continue
-					if lacking(u0) == None:
-						buy(u0)
-						pi1 += 1
-						continue
-					break
-				if pi1 >= len(P_PLAN) or get_world_size() != n:
-					return 0
-				if num_unlocked(Unlocks.Sunflowers) > 0 and num_items(Items.Power) < PM_LO:
-					return 0
-				it0 = lacking(P_PLAN[pi1][0])
-				if it0 != i_hay and it0 != i_wood and it0 != i_car:
-					return 0
-				NEED = set_need(P_PLAN, pi1)
-				goal = NEED[2]
-				need_vars()
-				lt = lvl_mult(Unlocks.Trees)
-				lc = lvl_mult(Unlocks.Carrots)
-				yc_t = 5 * lt * 2
-				yc_b = lt * 2
-				yc_c = lc * 2
-				YC_T = yc_t
-				YC_B = yc_b
-				YC_C = yc_c
-				YC[e_tree] = yc_t
-				YC[e_bush] = yc_b
-				YC[e_car] = yc_c
-				gi = []
-				gv = []
-				for it in goal:
-					gi.append(it)
-					gv.append(goal[it])
-				gn = len(gi)
-				g0 = gi[0]
-				v0 = gv[0]
-				if gn == 2:
-					g1 = gi[1]
-					v1 = gv[1]
-			move(East)
-			PEND_H = 0
-			PEND_W = 0
-			PEND_C = 0
-	# Fallback for small / other sizes
-	x0 = (get_pos_x() + 1) % w
-	while True:
-		p = None
-		for i in range(w):
-			x = (x0 + i) % w
-			if i > 0:
-				done = True
-				for it in goal:
-					if num_items(it) < goal[it]:
-						done = False
-				if done:
-					return 0
-			px = get_pos_x()
-			if px != x:
-				if (px + 1) % w == x:
-					move(East)
-				else:
-					go_n(x, get_pos_y(), n)
-			if p == None or (n != 3 and i % 2 == 0):
-				ce, co = choose3()
-			if ce == co and plant_on:
-				if ce == Entities.Grass and FL2 and n != 3:
-					ce = Entities.Tree
-				elif ce == Entities.Grass:
-					co = Entities.Bush
-					if FL2:
-						ce = Entities.Tree
-						co = Entities.Grass
-				else:
-					co = Entities.Grass
-			if x % 2 == 0:
-				cs = [ce, co]
-			else:
-				cs = [co, ce]
-			if small:
-				for k in range(n):
-					tend_wait(cs[get_pos_y() % 2])
+						tb()
+				elif n == 4:
+					fa()
 					move(North)
-			else:
-				for k in range(n - 1):
-					tend_fast(cs[get_pos_y() % 2])
+					fb()
 					move(North)
-				tend_fast(cs[get_pos_y() % 2])
-		done = True
-		for it in goal:
-			if num_items(it) < goal[it]:
-				done = False
-		if done:
-			return 0
-		PEND_H = 0
-		PEND_W = 0
-		PEND_C = 0
-
+					fa()
+					move(North)
+					fb()
+				else:
+					fa()
+					move(North)
+					fb()
+					move(North)
+					fa()
+					move(North)
+					fb()
+					move(North)
+					fa()
+					move(North)
+					fb()
+				y0 = 1 - y0
 
 def mixed_ham(cl, m, n, k, lp, goal, strip, weird, fm, pi):
-	e_grass = Entities.Grass
-	e_tree = Entities.Tree
-	e_bush = Entities.Bush
-	e_car = Entities.Carrot
-	g_soil = Grounds.Soil
-	i_wat = Items.Water
-	i_car = Items.Carrot
-	i_hay = Items.Hay
-	global PEND_H
-	global PEND_W
-	global PEND_C
 	c0 = cl[0]
 	px = []
 	py = []
@@ -1513,13 +875,6 @@ def mixed_ham(cl, m, n, k, lp, goal, strip, weird, fm, pi):
 			ds.append(North)
 		else:
 			ds.append(South)
-	segs = []
-	for _kk in range(m):
-		seg = []
-		_t0 = _kk * n
-		for q in range(_t0, _t0 + n):
-			seg.append((idxs[q], ds[q], par[q]))
-		segs.append(seg)
 	c0_col = COLS[0]
 	c1_col = COLS[1]
 	rrk = RRK[0]
@@ -1534,11 +889,8 @@ def mixed_ham(cl, m, n, k, lp, goal, strip, weird, fm, pi):
 			req.append(-1)
 			reqc.append(None)
 	else:
-		for ct in (Entities.Carrot, Entities.Tree, Entities.Bush, Entities.Grass):
+		for ct in [Entities.Carrot, Entities.Tree, Entities.Bush, Entities.Grass]:
 			YLD[ct] = yield_of(ct)
-	y_car = YLD[Entities.Carrot]
-	y_tree = YLD[Entities.Tree]
-	y_bush = YLD[Entities.Bush]
 	u0 = None
 	gi = []
 	gv = []
@@ -1629,9 +981,9 @@ def mixed_ham(cl, m, n, k, lp, goal, strip, weird, fm, pi):
 								global NEED
 								NEED = ({Items.Carrot: pf_c * 2}, {Items.Carrot: pf_c * 2}, goal)
 								need_vars()
-								PEND_H = 0
-								PEND_W = 0
-								PEND_C = 0
+								PEND[Items.Hay] = 0
+								PEND[Items.Wood] = 0
+								PEND[Items.Carrot] = 0
 							else:
 								return (k, POLY)
 						elif it0 != Items.Hay and it0 != Items.Wood and it0 != Items.Carrot:
@@ -1641,14 +993,11 @@ def mixed_ham(cl, m, n, k, lp, goal, strip, weird, fm, pi):
 							NEED = set_need(P_PLAN, pi)
 							goal = NEED[2]
 							need_vars()
-							for ct in (Entities.Carrot, Entities.Tree, Entities.Bush, Entities.Grass):
+							for ct in [Entities.Carrot, Entities.Tree, Entities.Bush, Entities.Grass]:
 								YLD[ct] = yield_of(ct)
-							y_car = YLD[Entities.Carrot]
-							y_tree = YLD[Entities.Tree]
-							y_bush = YLD[Entities.Bush]
-							PEND_H = 0
-							PEND_W = 0
-							PEND_C = 0
+							PEND[Items.Hay] = 0
+							PEND[Items.Wood] = 0
+							PEND[Items.Carrot] = 0
 							u0 = P_PLAN[pi][0]
 							uc = get_cost(u0)
 							gi = []
@@ -1677,14 +1026,16 @@ def mixed_ham(cl, m, n, k, lp, goal, strip, weird, fm, pi):
 				if done or (k == 0 and num_items(Items.Power) < LP_PW):
 					return (k, POLY)
 			if k == 0:
-				PEND_H = 0
-				PEND_W = 0
-				PEND_C = 0
-		ce, co = choose3()
-		if POLY and NV2 >= 100000 and NV6 == 0 and num_items(Items.Hay) < 3000:
+				PEND[Items.Hay] = 0
+				PEND[Items.Wood] = 0
+				PEND[Items.Carrot] = 0
+		p3 = choose3()
+		ce = p3[0]
+		co = p3[1]
+		if POLY and NV[2] >= 100000 and NV[6] == 0 and num_items(Items.Hay) < 3000:
 			co = Entities.Grass
-		if ce == co and not POLY and FL0:
-			if ce == Entities.Grass and FL2:
+		if ce == co and not POLY and FL[0]:
+			if ce == Entities.Grass and FL[2]:
 				ce = Entities.Tree
 			elif ce == Entities.Grass:
 				co = Entities.Bush
@@ -1692,49 +1043,38 @@ def mixed_ham(cl, m, n, k, lp, goal, strip, weird, fm, pi):
 				co = Entities.Grass
 		if fm and m4 and u0 == Unlocks.Pumpkins and NV6 > 0 and NV6 <= 5000 and num_items(Items.Carrot) >= NV6 - 2500:
 			ce = Entities.Tree
-		cs = (ce, co)
+		cs = [ce, co]
 		if fm and rrk == 1:
-			tr_ok = ce != e_tree and not m4
-			nv_h = NV0 > 0 or NV1 > 0
-			if u0 == Unlocks.Watering and num_unlocked(Unlocks.Watering) == 5:
-				mx_t = 1
-			elif m == 3:
-				mx_t = 4
-			elif co == e_car:
-				mx_t = 6
-			else:
-				mx_t = 8
-			co_g = co == e_grass
-			bush_t = ce == e_tree
-			for idx, mv, pr in segs[k]:
+			for q in range(t, t + n):
+				idx = idxs[q]
 				e = get_entity_type()
 				wc = wt[idx]
 				if wc != None:
 					c = wc
 				else:
-					c = cs[pr]
+					c = cs[par[q]]
 				if e != None:
-					if e != e_grass and not can_harvest():
+					if e != Entities.Grass and not can_harvest():
 						if wc == None or wc == e:
 							if wc == e:
 								wt[idx] = None
 							rc = req[idx]
 							if rc >= 0 and wt[rc] == None:
 								wt[rc] = reqc[idx]
-							move(mv)
+							move(ds[q])
 							continue
 					harvest()
-					if pf_v and num_items(i_car) >= pf_v:
+					if pf_v and num_items(Items.Carrot) >= pf_v:
 						return (k, POLY)
 				wt[idx] = None
 				req[idx] = -1
-				if c == e_grass:
-					if get_ground_type() == g_soil:
-						if co_g:
+				if c == Entities.Grass:
+					if get_ground_type() == Grounds.Soil:
+						if co == Entities.Grass:
 							till()
 						else:
-							plant(e_grass)
-					if (wc == None or c == ce or c == co) and (nv_h or num_items(i_hay) < 12000):
+							plant(Entities.Grass)
+					if (wc == None or c == ce or c == co) and (NV0 > 0 or NV1 > 0 or num_items(Items.Hay) < 12000):
 						mx = 6
 						if c != ce and c != co:
 							mx = 1
@@ -1742,12 +1082,13 @@ def mixed_ham(cl, m, n, k, lp, goal, strip, weird, fm, pi):
 							comp = get_companion()
 							if comp == None:
 								break
-							cc, cp = comp
-							cx, cy = cp
+							cc = comp[0]
+							cp = comp[1]
+							cx = cp[0]
+							cy = cp[1]
 							if cx >= c0_col and cx < c1_col:
 								ci = cx + cy * n
-								wci = wt[ci]
-								if ci != idx and (wci == None or wci == cc) and (cc != e_tree or tr_ok or (cx + cy) % 2 == 0):
+								if ci != idx and (wt[ci] == None or wt[ci] == cc) and (cc != Entities.Tree or (ce != Entities.Tree and not m4) or (cx + cy) % 2 == 0):
 									wt[ci] = cc
 									req[idx] = ci
 									reqc[idx] = cc
@@ -1755,100 +1096,86 @@ def mixed_ham(cl, m, n, k, lp, goal, strip, weird, fm, pi):
 							elif (cc == ce and (cx + cy) % 2 == 0) or (cc == co and (cx + cy) % 2 == 1):
 								break
 							if _r < mx - 1:
-								plant(e_grass)
+								plant(Entities.Grass)
 				else:
-					if c == e_car and get_ground_type() != g_soil:
+					if c == Entities.Carrot and get_ground_type() != Grounds.Soil:
 						till()
 					if plant(c):
-						if c == e_car:
-							PEND_C += y_car
-						elif c == e_tree:
-							PEND_W += y_tree
-						else:
-							PEND_W += y_bush
-						if wc == None and get_water() < WM_LO and num_items(i_wat) >= 1:
-							use_item(i_wat)
-						if wc == None or c == ce or c == co or (bush_t and c == e_bush) or m4:
-							if c == e_tree and mx_t > 1:
-								for _r in range(mx_t):
-									comp = get_companion()
-									if comp == None:
-										break
-									cc, cp = comp
-									cx, cy = cp
-									if cx >= c0_col and cx < c1_col:
-										ci = cx + cy * n
-										wci = wt[ci]
-										if ci != idx and (wci == None or wci == cc) and (cc != e_tree or tr_ok or (cx + cy) % 2 == 0):
-											wt[ci] = cc
-											req[idx] = ci
-											reqc[idx] = cc
-											break
-									elif (cc == ce and (cx + cy) % 2 == 0) or (cc == co and (cx + cy) % 2 == 1):
-										break
-									if _r < mx_t - 1:
-										harvest()
-										if not plant(c):
-											break
-							else:
+						PEND[IT[c]] += YLD[c]
+						if wc == None and get_water() < WM_LO and num_items(Items.Water) >= 1:
+							use_item(Items.Water)
+						if wc == None or c == ce or c == co or (c == Entities.Bush and ce == Entities.Tree) or (m4 and c != Entities.Grass):
+							mx = 1
+							if c == Entities.Tree:
+								if u0 == Unlocks.Watering and num_unlocked(Unlocks.Watering) == 5:
+									mx = 1
+								elif m == 3:
+									mx = 4
+								elif co == Entities.Carrot:
+									mx = 6
+								else:
+									mx = 8
+							for _r in range(mx):
 								comp = get_companion()
-								if comp != None:
-									cc, cp = comp
-									cx, cy = cp
-									if cx >= c0_col and cx < c1_col:
-										ci = cx + cy * n
-										wci = wt[ci]
-										if ci != idx and (wci == None or wci == cc) and (cc != e_tree or tr_ok or (cx + cy) % 2 == 0):
-											wt[ci] = cc
-											req[idx] = ci
-											reqc[idx] = cc
-				move(mv)
-		elif fm:
-			for q in range(t, t + n):
-				tend_fm((px[q], py[q]), cs[par[q]])
+								if comp == None:
+									break
+								cc = comp[0]
+								cp = comp[1]
+								cx = cp[0]
+								cy = cp[1]
+								if cx >= c0_col and cx < c1_col:
+									ci = cx + cy * n
+									if ci != idx and (wt[ci] == None or wt[ci] == cc) and (cc != Entities.Tree or (ce != Entities.Tree and not m4) or (cx + cy) % 2 == 0):
+										wt[ci] = cc
+										req[idx] = ci
+										reqc[idx] = cc
+										break
+								elif (cc == ce and (cx + cy) % 2 == 0) or (cc == co and (cx + cy) % 2 == 1):
+									break
+								if _r < mx - 1:
+									harvest()
+									if not plant(c):
+										break
 				move(ds[q])
 		elif not strip and not weird and not POLY:
-			for idx, mv, pr in segs[k]:
-				c = cs[pr]
+			ce_it = IT[ce]
+			ce_yl = YLD[ce]
+			co_it = IT[co]
+			co_yl = YLD[co]
+			chk1 = lp and gn == 1 and pi < 0
+			for q in range(t, t + n):
+				pq = par[q]
+				c = cs[pq]
 				e = get_entity_type()
-				if e == e_grass:
-					if c == e_grass:
+				if e == Entities.Grass:
+					if c == Entities.Grass:
 						if can_harvest():
 							harvest()
-						if get_ground_type() == g_soil:
-							till()
-						move(mv)
+						move(ds[q])
 						continue
 					if can_harvest():
 						harvest()
 				elif e != None:
 					if not can_harvest():
-						move(mv)
+						move(ds[q])
 						continue
 					harvest()
-					if pf_v and num_items(i_car) >= pf_v:
+					if chk1 and num_items(g0) >= v0:
 						return (k, POLY)
-				if c == e_grass:
-					if get_ground_type() == g_soil:
+				if c == Entities.Grass:
+					if get_ground_type() == Grounds.Soil:
 						till()
 				else:
-					if c == e_car and get_ground_type() != g_soil:
+					if c == Entities.Carrot and get_ground_type() != Grounds.Soil:
 						till()
 					if plant(c):
-						if c == e_car:
-							PEND_C += y_car
-						elif c == e_tree:
-							PEND_W += y_tree
+						if pq == 0:
+							PEND[ce_it] += ce_yl
 						else:
-							PEND_W += y_bush
-						if c == e_tree or c == e_car:
-							wt2 = get_water()
-							if (wt2 < WT_LO and num_items(i_wat) >= 1) or (wt2 < 0.5 and num_items(i_wat) >= 4):
-								use_item(i_wat)
-				move(mv)
-		else:
-			for q in range(t, t + n):
-				mixed_cell(strip, weird, cs[par[q]])
+							PEND[co_it] += co_yl
+						wt2 = get_water()
+						if (wt2 < WT_LO and num_items(Items.Water) >= 1) or (wt2 < 0.5 and num_items(Items.Water) >= 4):
+							use_item(Items.Water)
 				move(ds[q])
 		k = (k + 1) % m
 		t = k * n
@@ -1856,49 +1183,13 @@ def mixed_ham(cl, m, n, k, lp, goal, strip, weird, fm, pi):
 		if not lp and k == 0:
 			return (k, POLY)
 
-HAM = True
 
 
-
-
-def third(ce, co):
-	best = co
-	bs = 0
-	if ce != Entities.Grass and co != Entities.Grass:
-		hv = num_items(Items.Hay) + PEND_H
-		s = 0
-		if NV0 > hv:
-			s = 10 + (NV0 - hv) / NV0
-		if NV1 > hv:
-			s += (NV1 - hv) / NV1
-		if s > bs:
-			bs = s
-			best = Entities.Grass
-	if FL0 and ce != Entities.Bush and co != Entities.Bush and ce != Entities.Tree and co != Entities.Tree:
-		hv = num_items(Items.Wood) + PEND_W
-		s = 0
-		if NV2 > hv:
-			s = 10 + (NV2 - hv) / NV2
-		if NV3 > hv:
-			s += (NV3 - hv) / NV3
-		if s > bs:
-			bs = s
-			best = Entities.Bush
-			if FL2:
-				best = Entities.Tree
-	if FL3 and ce != Entities.Carrot and co != Entities.Carrot:
-		hv = num_items(Items.Carrot) + PEND_C
-		s = 0
-		if NV6 > hv:
-			s = 10 + (NV6 - hv) / NV6
-		if NV7 > hv:
-			s += (NV7 - hv) / NV7
-		if s > bs and num_items(Items.Wood) >= FL4 and num_items(Items.Hay) >= FL5:
-			best = Entities.Carrot
-	return best
 
 
 def need_vars():
+	global NV
+	global FL
 	global NV0
 	global NV1
 	global NV2
@@ -1915,39 +1206,23 @@ def need_vars():
 	global FL5
 	global FL4_40
 	global FL5_40
-	cur, look = NEED[0], NEED[1]
-	if Items.Hay in cur:
-		NV0 = cur[Items.Hay]
-	else:
-		NV0 = 0
-	if Items.Hay in look:
-		NV1 = look[Items.Hay]
-	else:
-		NV1 = 0
-	if Items.Wood in cur:
-		NV2 = cur[Items.Wood]
-	else:
-		NV2 = 0
-	if Items.Wood in look:
-		NV3 = look[Items.Wood]
-	else:
-		NV3 = 0
-	if Items.Weird_Substance in cur:
-		NV4 = cur[Items.Weird_Substance]
-	else:
-		NV4 = 0
-	if Items.Weird_Substance in look:
-		NV5 = look[Items.Weird_Substance]
-	else:
-		NV5 = 0
-	if Items.Carrot in cur:
-		NV6 = cur[Items.Carrot]
-	else:
-		NV6 = 0
-	if Items.Carrot in look:
-		NV7 = look[Items.Carrot]
-	else:
-		NV7 = 0
+	cur = NEED[0]
+	look = NEED[1]
+	NV = []
+	for it in [Items.Hay, Items.Wood, Items.Weird_Substance, Items.Carrot]:
+		for d in [cur, look]:
+			if it in d:
+				NV.append(d[it])
+			else:
+				NV.append(0)
+	NV0 = NV[0]
+	NV1 = NV[1]
+	NV2 = NV[2]
+	NV3 = NV[3]
+	NV4 = NV[4]
+	NV5 = NV[5]
+	NV6 = NV[6]
+	NV7 = NV[7]
 	c = get_cost(Entities.Carrot)
 	FL0 = num_unlocked(Unlocks.Plant) > 0
 	FL1 = NV4 > 0 or NV5 > 0
@@ -1957,6 +1232,7 @@ def need_vars():
 	FL5 = c[Items.Hay]
 	FL4_40 = FL4 * 40
 	FL5_40 = FL5 * 40
+	FL = [FL0, FL1, FL2, FL3, FL4, FL5]
 
 
 NV = []
@@ -1969,10 +1245,10 @@ def choose3():
 	if not POLY:
 		hay = num_items(Items.Hay)
 		bs = 0
-		if NV1 or NV0:
-			hv = hay + PEND_H
+		if NV0 or NV1:
+			hv = hay + PEND[Items.Hay]
 			if NV0 > hv:
-				bs = 11 - hv / NV0
+				bs = 10 + (NV0 - hv) / NV0
 			if NV1 > hv:
 				bs += (NV1 - hv) / NV1
 		so = bs
@@ -1980,17 +1256,17 @@ def choose3():
 		if FL0:
 			wood = num_items(Items.Wood)
 			s = 0
-			if NV3 or NV2:
-				hv = wood + PEND_W
+			if NV2 or NV3:
+				hv = wood + PEND[Items.Wood]
 				if NV2 > hv:
-					s = 11 - hv / NV2
+					s = 10 + (NV2 - hv) / NV2
 				if NV3 > hv:
 					s += (NV3 - hv) / NV3
-			if FL1 and (NV4 or NV5):
-				hv = num_items(Items.Weird_Substance)
+			if FL1:
+				hv = num_items(Items.Weird_Substance) + PEND[Items.Weird_Substance]
 				s2 = 0
 				if NV4 > hv:
-					s2 = 11 - hv / NV4
+					s2 = 10 + (NV4 - hv) / NV4
 				if NV5 > hv:
 					s2 += (NV5 - hv) / NV5
 				if s2 > s:
@@ -2003,11 +1279,11 @@ def choose3():
 					so = s
 					be = Entities.Bush
 					bo = be
-		if FL3 and (NV7 or NV6) and wood >= FL4 and hay >= FL5:
-			chv = num_items(Items.Carrot) + PEND_C
+		if FL3 and wood >= FL4 and hay >= FL5 and (NV6 or NV7):
+			chv = num_items(Items.Carrot) + PEND[Items.Carrot]
 			s = 0
 			if NV6 > chv:
-				s = 11 - chv / NV6
+				s = 10 + (NV6 - chv) / NV6
 			if NV7 > chv:
 				s += (NV7 - chv) / NV7
 			if s > bs:
@@ -2018,13 +1294,13 @@ def choose3():
 	sd = 0
 	chv = -1
 	if NV6 > 0:
-		chv = num_items(Items.Carrot) + PEND_C
+		chv = num_items(Items.Carrot) + PEND[Items.Carrot]
 		if NV6 > chv:
 			sd = (NV6 - chv) // 16
 	hay = num_items(Items.Hay)
 	bs = 0
 	if NV0 or NV1 or sd:
-		hv = hay + PEND_H
+		hv = hay + PEND[Items.Hay]
 		c0 = NV0
 		l0 = NV1
 		if NV0 >= 15000 and hay >= NV0 - 4000:
@@ -2035,23 +1311,21 @@ def choose3():
 			else:
 				l0 += sd
 		if c0 > hv:
-			bs = 11 - hv / c0
+			bs = 10 + (c0 - hv) / c0
 		if l0 > hv:
 			bs += (l0 - hv) / l0
 	so = bs
 	wood = num_items(Items.Wood)
 	s = 0
 	if NV2 or NV3 or sd:
-		hv = wood + PEND_W
+		hv = wood + PEND[Items.Wood]
 		c0 = NV2
 		l0 = NV3
-		if NV2 >= 100000:
-			if wood >= NV2 - 28000:
-				c0 = 0
-		elif NV2 >= 50000:
-			if NV3 == NV2 and wood >= NV2 - 10000:
-				c0 = 0
-		elif NV2 >= 10000 and NV2 < 20000 and NV1 >= 15000 and wood >= NV2 - 4000:
+		if NV2 >= 100000 and wood >= NV2 - 28000:
+			c0 = 0
+		if NV2 >= 50000 and NV2 < 100000 and NV3 == NV2 and wood >= NV2 - 10000:
+			c0 = 0
+		if NV2 >= 10000 and NV2 < 20000 and NV1 >= 15000 and wood >= NV2 - 4000:
 			c0 = 0
 		if sd:
 			if wood < FL4 * 15:
@@ -2059,27 +1333,18 @@ def choose3():
 			else:
 				l0 += sd
 		if c0 > hv:
-			s = 11 - hv / c0
+			s = 10 + (c0 - hv) / c0
 		if l0 > hv:
 			s += (l0 - hv) / l0
-	if FL1 and (NV4 or NV5):
-		hv = num_items(Items.Weird_Substance)
-		s2 = 0
-		if NV4 > hv:
-			s2 = 11 - hv / NV4
-		if NV5 > hv:
-			s2 += (NV5 - hv) / NV5
-		if s2 > s:
-			s = s2
 	if s > bs:
 		bs = s
 		be = Entities.Tree
-	if (NV6 or NV7) and wood >= FL4 and hay >= FL5:
+	if wood >= FL4 and hay >= FL5 and (NV6 or NV7):
 		if chv < 0:
-			chv = num_items(Items.Carrot) + PEND_C
+			chv = num_items(Items.Carrot) + PEND[Items.Carrot]
 		s = 0
 		if NV6 > chv:
-			s = 11 - chv / NV6
+			s = 10 + (NV6 - chv) / NV6
 		if NV7 > chv:
 			s += (NV7 - chv) / NV7
 		if s > bs:
@@ -2089,9 +1354,6 @@ def choose3():
 	return (be, bo)
 
 YC = {Entities.Grass: 0}
-YC_T = 0
-YC_B = 0
-YC_C = 0
 IT = {Entities.Carrot: Items.Carrot, Entities.Grass: Items.Hay, Entities.Bush: Items.Wood, Entities.Tree: Items.Wood}
 
 
@@ -2102,7 +1364,6 @@ def mz_serve_1d(goal, per, cost, g0):
 	dd = DD
 	dirs = DIRS
 	bk = BACK
-	d2k = {North: 0, East: 1, South: 2, West: 3}
 	pd = MZ_PD
 	dp = MZ_DP
 	adj = MZ_ADJ
@@ -2113,13 +1374,13 @@ def mz_serve_1d(goal, per, cost, g0):
 		ax = adj[x]
 		pr = []
 		if py < n - 1 and not (0 in ax):
-			pr.append(North)
+			pr.append((0, North, South, x + dd[0]))
 		if px < n - 1 and not (1 in ax):
-			pr.append(East)
+			pr.append((1, East, West, x + dd[1]))
 		if py > 0 and not (2 in ax):
-			pr.append(South)
+			pr.append((2, South, North, x + dd[2]))
 		if px > 0 and not (3 in ax):
-			pr.append(West)
+			pr.append((3, West, East, x + dd[3]))
 		if len(pr) > 0:
 			prb.append(pr)
 		else:
@@ -2130,7 +1391,6 @@ def mz_serve_1d(goal, per, cost, g0):
 	solves = 0
 	rr_cnt = 0
 	lms = []
-	has_lms = False
 	while True:
 		t = measure()
 		if t == None:
@@ -2138,8 +1398,7 @@ def mz_serve_1d(goal, per, cost, g0):
 			if num_items(Items.Gold) >= goal:
 				return 0
 			return 1
-		tx, ty = t
-		c = tx + ty * n
+		c = t[0] + t[1] * n
 		new_u = -1
 		a = cur
 		b = c
@@ -2165,7 +1424,7 @@ def mz_serve_1d(goal, per, cost, g0):
 			down.append(k)
 			b -= dd[k]
 		best_d = len(up) + len(down)
-		if best_d > 4 and has_lms:
+		if best_d > 4 and len(lms) > 0:
 			best_lm = None
 			for lm in lms:
 				d2 = lm[0]
@@ -2197,19 +1456,19 @@ def mz_serve_1d(goal, per, cost, g0):
 				pr = prb[cur]
 				if pr != None:
 					got = False
-					for d in pr:
-						if can_move(d):
+					for p0 in pr:
+						if can_move(p0[1]):
 							got = True
-							k2 = d2k[d]
-							y = cur + dd[k2]
+							k2 = p0[0]
+							y = p0[3]
 							adj[cur].append(k2)
 							adj[y].append(bk[k2])
 							new_u = cur
 							py_p = prb[y]
 							if py_p != None:
-								rd2 = rdirs[k2]
+								rd2 = p0[2]
 								for j2 in range(len(py_p)):
-									if py_p[j2] == rd2:
+									if py_p[j2][1] == rd2:
 										py_p.pop(j2)
 										break
 								if len(py_p) == 0:
@@ -2217,9 +1476,9 @@ def mz_serve_1d(goal, per, cost, g0):
 					if got:
 						keep = []
 						ax = adj[cur]
-						for d in pr:
-							if not (d2k[d] in ax):
-								keep.append(d)
+						for p0 in pr:
+							if not (p0[0] in ax):
+								keep.append(p0)
 						if len(keep) > 0:
 							prb[cur] = keep
 						else:
@@ -2231,19 +1490,19 @@ def mz_serve_1d(goal, per, cost, g0):
 				pr = prb[cur]
 				if pr != None:
 					got = False
-					for d in pr:
-						if can_move(d):
+					for p0 in pr:
+						if can_move(p0[1]):
 							got = True
-							k2 = d2k[d]
-							y = cur + dd[k2]
+							k2 = p0[0]
+							y = p0[3]
 							adj[cur].append(k2)
 							adj[y].append(bk[k2])
 							new_u = cur
 							py_p = prb[y]
 							if py_p != None:
-								rd2 = rdirs[k2]
+								rd2 = p0[2]
 								for j2 in range(len(py_p)):
-									if py_p[j2] == rd2:
+									if py_p[j2][1] == rd2:
 										py_p.pop(j2)
 										break
 								if len(py_p) == 0:
@@ -2251,42 +1510,40 @@ def mz_serve_1d(goal, per, cost, g0):
 					if got:
 						keep = []
 						ax = adj[cur]
-						for d in pr:
-							if not (d2k[d] in ax):
-								keep.append(d)
+						for p0 in pr:
+							if not (p0[0] in ax):
+								keep.append(p0)
 						if len(keep) > 0:
 							prb[cur] = keep
 						else:
 							prb[cur] = None
-			if new_u >= 0 and rr_cnt < 6:
-				rr_cnt += 1
-				lms.append((dp, pd))
-				has_lms = True
-				dp = []
-				pd = []
-				for i in range(nn):
-					dp.append(-1)
-					pd.append(-1)
-				dp[new_u] = 0
-				q = [new_u]
-				qi = 0
-				while qi < len(q):
-					x = q[qi]
-					qi += 1
-					d1 = dp[x] + 1
-					for k in adj[x]:
-						y = x + dd[k]
-						if dp[y] < 0:
-							dp[y] = d1
-							pd[y] = k
-							q.append(y)
 		else:
 			for k in up:
 				move(rdirs[k])
 			for i in range(len(down) - 1, -1, -1):
 				move(dirs[down[i]])
 			cur = c
-
+		if new_u >= 0 and rr_cnt < 6:
+			rr_cnt += 1
+			lms.append((dp, pd))
+			dp = []
+			pd = []
+			for i in range(nn):
+				dp.append(-1)
+				pd.append(-1)
+			dp[new_u] = 0
+			q = [new_u]
+			qi = 0
+			while qi < len(q):
+				x = q[qi]
+				qi += 1
+				d1 = dp[x] + 1
+				for k in adj[x]:
+					y = x + dd[k]
+					if dp[y] < 0:
+						dp[y] = d1
+						pd[y] = k
+						q.append(y)
 		solves += 1
 		if num_items(Items.Gold) + per >= goal:
 			if get_entity_type() == Entities.Treasure:
@@ -2299,6 +1556,115 @@ def mz_serve_1d(goal, per, cost, g0):
 				if num_items(Items.Gold) > g:
 					MZ_CUR = cur
 					return 2
+
+
+def mz_try_cell(x, prb):
+	if not (x in prb):
+		return mz_try(x)
+	prx = prb[x]
+	if prx != None:
+		for _d in prx:
+			if can_move(_d):
+				return mz_try(x)
+	return False
+
+
+def mz_relax_bfs(wk, paths, race, own_t):
+	global MZ_PATH
+	global MZ_SC
+	adj = MZ_ADJ
+	dd = DD
+	bk = BACK
+	q = []
+	for x2 in wk:
+		if x2 in paths:
+			lx2 = len(paths[x2])
+			for k in adj[x2]:
+				y = x2 + dd[k]
+				if not (y in paths):
+					if lx2 < race:
+						paths[y] = paths[x2] + [k]
+						q.append(y)
+				elif lx2 + 1 < len(paths[y]):
+					paths[y] = paths[x2] + [k]
+					q.append(y)
+				elif len(paths[y]) + 1 < lx2:
+					paths[x2] = paths[y] + [bk[k]]
+					lx2 = len(paths[x2])
+					q.append(x2)
+	j = 0
+	pref = None
+	while j < len(q):
+		if j % 2 == 0:
+			t3 = measure()
+			if t3 in own_t:
+				pref = t3
+				break
+		x2 = q[j]
+		j += 1
+		px = paths[x2]
+		L = len(px) + 1
+		for k in adj[x2]:
+			y = x2 + dd[k]
+			if not (y in paths):
+				if L <= race:
+					paths[y] = px + [k]
+					q.append(y)
+			elif L < len(paths[y]):
+				paths[y] = px + [k]
+				q.append(y)
+	MZ_PATH = paths
+	MZ_SC = True
+	return pref
+
+
+def mz_walk_home(cur, home, own_t, skip_t):
+	dd = DD
+	dirs = DIRS
+	rdirs = RDIRS
+	pd_w = MZ_PD
+	dp_w = MZ_DP
+	a_w = cur
+	b_w = home
+	da_w = dp_w[a_w]
+	db_w = dp_w[b_w]
+	up_w = []
+	dn_w = []
+	while da_w > db_w:
+		k_w = pd_w[a_w]
+		up_w.append(k_w)
+		a_w -= dd[k_w]
+		da_w -= 1
+	while db_w > da_w:
+		k_w = pd_w[b_w]
+		dn_w.append(k_w)
+		b_w -= dd[k_w]
+		db_w -= 1
+	while a_w != b_w:
+		k_w = pd_w[a_w]
+		up_w.append(k_w)
+		a_w -= dd[k_w]
+		k_w = pd_w[b_w]
+		dn_w.append(k_w)
+		b_w -= dd[k_w]
+	for k_w in up_w:
+		move(rdirs[k_w])
+		cur -= dd[k_w]
+		t_w = measure()
+		if t_w == None:
+			return (cur, None)
+		if t_w != skip_t and t_w in own_t:
+			return (cur, t_w)
+	for i_w in range(len(dn_w) - 1, -1, -1):
+		k_w = dn_w[i_w]
+		move(dirs[k_w])
+		cur += dd[k_w]
+		t_w = measure()
+		if t_w == None:
+			return (cur, None)
+		if t_w != skip_t and t_w in own_t:
+			return (cur, t_w)
+	return (cur, None)
 
 
 def mz_serve3(goal, per, cost, g0, park):
@@ -2330,54 +1696,9 @@ def mz_serve3(goal, per, cost, g0, park):
 	t = measure()
 	if t == None or not (t in own_t):
 		if cur != home:
-			pd_w = MZ_PD
-			dp_w = MZ_DP
-			a_w = cur
-			b_w = home
-			da_w = dp_w[a_w]
-			db_w = dp_w[b_w]
-			up_w = []
-			dn_w = []
-			while da_w > db_w:
-				k_w = pd_w[a_w]
-				up_w.append(k_w)
-				a_w -= dd[k_w]
-				da_w -= 1
-			while db_w > da_w:
-				k_w = pd_w[b_w]
-				dn_w.append(k_w)
-				b_w -= dd[k_w]
-				db_w -= 1
-			while a_w != b_w:
-				k_w = pd_w[a_w]
-				up_w.append(k_w)
-				a_w -= dd[k_w]
-				k_w = pd_w[b_w]
-				dn_w.append(k_w)
-				b_w -= dd[k_w]
-			abt_w = False
-			for k_w in up_w:
-				move(rdirs[k_w])
-				cur -= dd[k_w]
-				t_w = measure()
-				if t_w == None:
-					abt_w = True
-					break
-				if t_w in own_t:
-					pref_t = t_w
-					abt_w = True
-					break
-			if not abt_w:
-				for i_w in range(len(dn_w) - 1, -1, -1):
-					k_w = dn_w[i_w]
-					move(dirs[k_w])
-					cur += dd[k_w]
-					t_w = measure()
-					if t_w == None:
-						break
-					if t_w in own_t:
-						pref_t = t_w
-						break
+			_wh = mz_walk_home(cur, home, own_t, None)
+			cur = _wh[0]
+			pref_t = _wh[1]
 	last_t = None
 	last = -1
 	seen = 0
@@ -2387,7 +1708,6 @@ def mz_serve3(goal, per, cost, g0, park):
 	lp_i = 0
 	lp_p = None
 	lp_race = race
-	hp_cnt = 0
 	is_m2 = n == 8
 	is_m4 = n == 16
 	use_med = n >= 12
@@ -2443,8 +1763,7 @@ def mz_serve3(goal, per, cost, g0, park):
 			last = c
 			last_t = t
 			if cur == home and c in paths:
-				_pk = paths[c]
-				for k in _pk:
+				for k in paths[c]:
 					move(dirs[k])
 				cur = c
 			elif use_med and c in ap_p and cur in ap_p[c]:
@@ -2469,15 +1788,11 @@ def mz_serve3(goal, per, cost, g0, park):
 			elif MZ_VIA and cur in paths and c in paths:
 				p = paths[cur]
 				q = paths[c]
-				lp = len(p)
-				lq = len(q)
 				j = 0
-				m = lp
-				if lq < m:
-					m = lq
+				m = min(len(p), len(q))
 				while j < m and p[j] == q[j]:
 					j += 1
-				via_d = lp + lq - 2 * j
+				via_d = len(p) + len(q) - 2 * j
 				best_lm = None
 				if is_m2 and via_d > 3 and len(lm8) > 0:
 					bd8 = via_d
@@ -2519,9 +1834,9 @@ def mz_serve3(goal, per, cost, g0, park):
 					for i8 in range(len(dw8) - 1, -1, -1):
 						move(dw8[i8])
 				elif not (MZ_SC and via_d > 4 and mz_walk(cur, c, via_d)):
-					for i in range(lp - 1, j - 1, -1):
+					for i in range(len(p) - 1, j - 1, -1):
 						move(rdirs[p[i]])
-					for i in range(j, lq):
+					for i in range(j, len(q)):
 						move(dirs[q[i]])
 				cur = c
 			else:
@@ -2556,30 +1871,12 @@ def mz_serve3(goal, per, cost, g0, park):
 				while nt == t:
 					nt = measure()
 				if nt in own_t:
-					if is_m2:
-						if not (c in prb):
-							if mz_try(c):
-								pend_wk.append(c)
-								lm_brk += 1
-								sc_re += 1
-								if len(lm8) < lm_cap or lm_brk >= 1:
-									lm_brk = 0
-									lm8_pend.append(c)
-								MZ_SC = True
-						else:
-							prc = prb[c]
-							if prc != None:
-								for _d in prc:
-									if can_move(_d):
-										if mz_try(c):
-											pend_wk.append(c)
-											lm_brk += 1
-											sc_re += 1
-											if len(lm8) < lm_cap or lm_brk >= 1:
-												lm_brk = 0
-												lm8_pend.append(c)
-											MZ_SC = True
-										break
+					if is_m2 and mz_try_cell(c, prb):
+						pend_wk.append(c)
+						sc_re += 1
+						lm_brk = 0
+						lm8_pend.append(c)
+						MZ_SC = True
 					pref_t = nt
 					continue
 			if c in paths:
@@ -2587,19 +1884,9 @@ def mz_serve3(goal, per, cost, g0, park):
 				x = c
 				got = False
 				got_x = -1
-				if not (x in prb):
-					if mz_try(x):
-						got = True
-						got_x = x
-				else:
-					prx = prb[x]
-					if prx != None:
-						for _d in prx:
-							if can_move(_d):
-								if mz_try(x):
-									got = True
-									got_x = x
-								break
+				if mz_try_cell(x, prb):
+					got = True
+					got_x = x
 				wk = [x]
 				brk = False
 				lp1 = len(p) - 1
@@ -2616,19 +1903,9 @@ def mz_serve3(goal, per, cost, g0, park):
 						brk = True
 						pref_t = t2
 						break
-					if not (x in prb):
-						if mz_try(x):
-							got = True
-							got_x = x
-					else:
-						prx = prb[x]
-						if prx != None:
-							for _d in prx:
-								if can_move(_d):
-									if mz_try(x):
-										got = True
-										got_x = x
-									break
+					if mz_try_cell(x, prb):
+						got = True
+						got_x = x
 				if got:
 					if is_m2:
 						if got_x >= 0:
@@ -2645,98 +1922,17 @@ def mz_serve3(goal, per, cost, g0, park):
 							pend_wk.append(x2)
 						MZ_SC = True
 					else:
-						adj = MZ_ADJ
-						q = []
-						for x2 in wk:
-							if x2 in paths:
-								lx2 = len(paths[x2])
-								for k in adj[x2]:
-									y = x2 + dd[k]
-									if not (y in paths):
-										if lx2 < race:
-											paths[y] = paths[x2] + [k]
-											q.append(y)
-									elif lx2 + 1 < len(paths[y]):
-										paths[y] = paths[x2] + [k]
-										q.append(y)
-									elif len(paths[y]) + 1 < lx2:
-										paths[x2] = paths[y] + [bk[k]]
-										lx2 = len(paths[x2])
-										q.append(x2)
-						j = 0
-						while j < len(q):
-							if j % 2 == 0:
-								t3 = measure()
-								if t3 in own_t:
-									for x2 in wk:
-										pend_wk.append(x2)
-									pref_t = t3
-									break
-							x2 = q[j]
-							j += 1
-							px = paths[x2]
-							L = len(px) + 1
-							for k in adj[x2]:
-								y = x2 + dd[k]
-								if not (y in paths):
-									if L <= race:
-										paths[y] = px + [k]
-										q.append(y)
-								elif L < len(paths[y]):
-									paths[y] = px + [k]
-									q.append(y)
-						MZ_PATH = paths
-						MZ_SC = True
+						_pr = mz_relax_bfs(wk, paths, race, own_t)
+						if _pr != None:
+							for x2 in wk:
+								pend_wk.append(x2)
+							pref_t = _pr
 				cur = x
 			else:
-				pd_w = MZ_PD
-				dp_w = MZ_DP
-				a_w = cur
-				b_w = home
-				da_w = dp_w[a_w]
-				db_w = dp_w[b_w]
-				up_w = []
-				dn_w = []
-				while da_w > db_w:
-					k_w = pd_w[a_w]
-					up_w.append(k_w)
-					a_w -= dd[k_w]
-					da_w -= 1
-				while db_w > da_w:
-					k_w = pd_w[b_w]
-					dn_w.append(k_w)
-					b_w -= dd[k_w]
-					db_w -= 1
-				while a_w != b_w:
-					k_w = pd_w[a_w]
-					up_w.append(k_w)
-					a_w -= dd[k_w]
-					k_w = pd_w[b_w]
-					dn_w.append(k_w)
-					b_w -= dd[k_w]
-				abt_w = False
-				for k_w in up_w:
-					move(rdirs[k_w])
-					cur -= dd[k_w]
-					t_w = measure()
-					if t_w == None:
-						abt_w = True
-						break
-					if t_w != nt and t_w in own_t:
-						pref_t = t_w
-						abt_w = True
-						break
-				if not abt_w:
-					for i_w in range(len(dn_w) - 1, -1, -1):
-						k_w = dn_w[i_w]
-						move(dirs[k_w])
-						cur += dd[k_w]
-						t_w = measure()
-						if t_w == None:
-							break
-						if t_w != nt and t_w in own_t:
-							pref_t = t_w
-							break
+				_wh = mz_walk_home(cur, home, own_t, nt)
+				cur = _wh[0]
+				if _wh[1] != None:
+					pref_t = _wh[1]
 			continue
 		# NON-OWN TREASURE PATH
 		c = t[0] + t[1] * n
@@ -2802,49 +1998,9 @@ def mz_serve3(goal, per, cost, g0, park):
 					paths = lp_p
 					lp_q = None
 				if len(pend_wk) > 0:
-					adj = MZ_ADJ
-					q = []
-					for x2 in pend_wk:
-						if x2 in paths:
-							lx2 = len(paths[x2])
-							for k in adj[x2]:
-								y = x2 + dd[k]
-								if not (y in paths):
-									if lx2 < race:
-										paths[y] = paths[x2] + [k]
-										q.append(y)
-								elif lx2 + 1 < len(paths[y]):
-									paths[y] = paths[x2] + [k]
-									q.append(y)
-								elif len(paths[y]) + 1 < lx2:
-									paths[x2] = paths[y] + [bk[k]]
-									lx2 = len(paths[x2])
-									q.append(x2)
-					j = 0
-					intr_p = False
-					while j < len(q):
-						if j % 2 == 0:
-							t3 = measure()
-							if t3 in own_t:
-								pref_t = t3
-								intr_p = True
-								break
-						x2 = q[j]
-						j += 1
-						px = paths[x2]
-						L = len(px) + 1
-						for k in adj[x2]:
-							y = x2 + dd[k]
-							if not (y in paths):
-								if L <= race:
-									paths[y] = px + [k]
-									q.append(y)
-							elif L < len(paths[y]):
-								paths[y] = px + [k]
-								q.append(y)
-					MZ_PATH = paths
-					MZ_SC = True
-					if intr_p:
+					_pr = mz_relax_bfs(pend_wk, paths, race, own_t)
+					if _pr != None:
+						pref_t = _pr
 						continue
 					pend_wk = []
 				go_for = cur == home and c in paths and len(paths[c]) <= race
@@ -2892,27 +2048,6 @@ def mz_serve3(goal, per, cost, g0, park):
 								MZ_CUR = cur
 								return 4
 						if cur == home:
-							if True:
-								hp_cnt += 1
-								if hp_cnt >= 2:
-									hp_cnt = 0
-									if not (home in prb):
-										if mz_try(home):
-											sc_re += 1
-											pend_wk.append(home)
-											if is_m2:
-												lm8_pend.append(home)
-											MZ_SC = True
-									else:
-										prh = prb[home]
-										if prh != None:
-											for _dh in prh:
-												if can_move(_dh):
-													if mz_try(home):
-														sc_re += 1
-														pend_wk.append(home)
-														MZ_SC = True
-													break
 							if len(own) >= 4 and med_cnt < 12:
 								if (med_st == 0 and sc_re >= 1 and g_now + 20 * per < goal) or med_st == 1:
 									_ad = MZ_ADJ
@@ -3220,19 +2355,15 @@ def mz_serve3(goal, per, cost, g0, park):
 			elif MZ_VIA and cur in paths and c in paths:
 				p = paths[cur]
 				q = paths[c]
-				lp = len(p)
-				lq = len(q)
 				j = 0
-				m = lp
-				if lq < m:
-					m = lq
+				m = min(len(p), len(q))
 				while j < m and p[j] == q[j]:
 					j += 1
-				via_d = lp + lq - 2 * j
+				via_d = len(p) + len(q) - 2 * j
 				if not (MZ_SC and via_d > 4 and mz_walk(cur, c, via_d)):
 					x = cur
 					step = 0
-					for i in range(lp - 1, j - 1, -1):
+					for i in range(len(p) - 1, j - 1, -1):
 						if step > 0:
 							t2 = measure()
 							if t2 != t:
@@ -3244,7 +2375,7 @@ def mz_serve3(goal, per, cost, g0, park):
 						x -= dd[k]
 						step += 1
 					if not aborted:
-						for i in range(j, lq):
+						for i in range(j, len(q)):
 							if step > 0:
 								t2 = measure()
 								if t2 != t:
@@ -3268,15 +2399,7 @@ def mz_serve3(goal, per, cost, g0, park):
 					p = paths[cur]
 					x = cur
 					got = False
-					if not (x in prb):
-						got = mz_try(x)
-					else:
-						prx = prb[x]
-						if prx != None:
-							for _d in prx:
-								if can_move(_d):
-									got = mz_try(x)
-									break
+					got = mz_try_cell(x, prb)
 					wk = [x]
 					for i in range(len(p) - 1, -1, -1):
 						t2 = measure()
@@ -3289,17 +2412,8 @@ def mz_serve3(goal, per, cost, g0, park):
 						move(rdirs[k])
 						x -= dd[k]
 						wk.append(x)
-						if not (x in prb):
-							if mz_try(x):
-								got = True
-						else:
-							prx = prb[x]
-							if prx != None:
-								for _d in prx:
-									if can_move(_d):
-										if mz_try(x):
-											got = True
-										break
+						if mz_try_cell(x, prb):
+							got = True
 					if got:
 						if use_med:
 							sc_re += 1
@@ -3348,19 +2462,9 @@ def mz_serve3(goal, per, cost, g0, park):
 				x = c
 				got = False
 				got_x = -1
-				if not (x in prb):
-					if mz_try(x):
-						got = True
-						got_x = x
-				else:
-					prx = prb[x]
-					if prx != None:
-						for _d in prx:
-							if can_move(_d):
-								if mz_try(x):
-									got = True
-									got_x = x
-								break
+				if mz_try_cell(x, prb):
+					got = True
+					got_x = x
 				wk = [x]
 				brk = False
 				lp1 = len(p) - 1
@@ -3377,19 +2481,9 @@ def mz_serve3(goal, per, cost, g0, park):
 						brk = True
 						pref_t = t2
 						break
-					if not (x in prb):
-						if mz_try(x):
-							got = True
-							got_x = x
-					else:
-						prx = prb[x]
-						if prx != None:
-							for _d in prx:
-								if can_move(_d):
-									if mz_try(x):
-										got = True
-										got_x = x
-									break
+					if mz_try_cell(x, prb):
+						got = True
+						got_x = x
 				if got:
 					if is_m2:
 						if got_x >= 0:
@@ -3406,88 +2500,15 @@ def mz_serve3(goal, per, cost, g0, park):
 							pend_wk.append(x2)
 						MZ_SC = True
 					else:
-						adj = MZ_ADJ
-						q = []
-						for x2 in wk:
-							if x2 in paths:
-								lx2 = len(paths[x2])
-								for k in adj[x2]:
-									y = x2 + dd[k]
-									if not (y in paths):
-										if lx2 < race:
-											paths[y] = paths[x2] + [k]
-											q.append(y)
-									elif lx2 + 1 < len(paths[y]):
-										paths[y] = paths[x2] + [k]
-										q.append(y)
-									elif len(paths[y]) + 1 < lx2:
-										paths[x2] = paths[y] + [bk[k]]
-										lx2 = len(paths[x2])
-										q.append(x2)
-						j = 0
-						while j < len(q):
-							if j % 2 == 0:
-								t3 = measure()
-								if t3 in own_t:
-									for x2 in wk:
-										pend_wk.append(x2)
-									pref_t = t3
-									break
-							x2 = q[j]
-							j += 1
-							px = paths[x2]
-							L = len(px) + 1
-							for k in adj[x2]:
-								y = x2 + dd[k]
-								if not (y in paths):
-									if L <= race:
-										paths[y] = px + [k]
-										q.append(y)
-								elif L < len(paths[y]):
-									paths[y] = px + [k]
-									q.append(y)
-						MZ_PATH = paths
-						MZ_SC = True
+						_pr = mz_relax_bfs(wk, paths, race, own_t)
+						if _pr != None:
+							for x2 in wk:
+								pend_wk.append(x2)
+							pref_t = _pr
 				cur = x
 			else:
 				mz_walk(cur, home, 9999)
 				cur = home
-
-
-def tend_fast(c):
-	global PEND_H
-	global PEND_W
-	global PEND_C
-	# tend_plain with the yields cached for the pass
-	e = get_entity_type()
-	if e == Entities.Grass:
-		if c == Entities.Grass:
-			if can_harvest():
-				harvest()
-			if get_ground_type() == Grounds.Soil:
-				till()
-			return
-		harvest()
-	elif e != None:
-		if not can_harvest():
-			return
-		harvest()
-	if c == Entities.Grass:
-		if get_ground_type() == Grounds.Soil:
-			till()
-		return
-	if c == Entities.Carrot:
-		if get_ground_type() != Grounds.Soil:
-			till()
-	if plant(c):
-		if c == Entities.Carrot:
-			PEND_C += YC_C
-		else:
-			PEND_W += YC[c]
-		if c == Entities.Tree and get_water() < WT_LO and num_items(Items.Water) >= 1:
-			# one water at planting ripens the tree within a pass on a small farm, and the
-			# soil keeps enough for the next tree as long as it is above WT_LO
-			use_item(Items.Water)
 
 
 def tg():
@@ -3505,31 +2526,28 @@ def tg():
 
 
 def tt():
-	global PEND_W
 	e = get_entity_type()
 	if e != None:
 		if e != Entities.Grass and not can_harvest():
 			return
 		harvest()
 	if plant(Entities.Tree):
-		PEND_W += YC_T
+		PEND[Items.Wood] += YC[Entities.Tree]
 		if get_water() < WT_LO and num_items(Items.Water) >= 1:
 			use_item(Items.Water)
 
 
 def tb():
-	global PEND_W
 	e = get_entity_type()
 	if e != None:
 		if e != Entities.Grass and not can_harvest():
 			return
 		harvest()
 	if plant(Entities.Bush):
-		PEND_W += YC_B
+		PEND[Items.Wood] += YC[Entities.Bush]
 
 
 def tc():
-	global PEND_C
 	e = get_entity_type()
 	if e != None:
 		if e != Entities.Grass and not can_harvest():
@@ -3538,19 +2556,10 @@ def tc():
 	if get_ground_type() != Grounds.Soil:
 		till()
 	if plant(Entities.Carrot):
-		PEND_C += YC_C
+		PEND[Items.Carrot] += YC[Entities.Carrot]
 
 
 TF = {Entities.Grass: tg, Entities.Tree: tt, Entities.Bush: tb, Entities.Carrot: tc}
-
-
-def tend_wait(c):
-	# small farm, growth-bound: wait for the crop here instead of walking past it
-	e = get_entity_type()
-	if e != None and e != Entities.Grass and e == c:
-		while not can_harvest():
-			pass
-	tend_plain(c)
 
 
 def mixed_round(need, pi=-1):
@@ -3567,9 +2576,6 @@ def mixed_round(need, pi=-1):
 # cells are made into the wished type when the drone passes them, which is always before the crop
 # is cut again. Free servant cells stay grass and give hay.
 
-PW_T = []
-PW_BY = []
-PW_C0 = [0]
 PW_C1 = [0]
 
 
@@ -3917,40 +2923,10 @@ def weird_round(goal):
 
 # ---- power -------------------------------------------------------------------------------------
 
-def sun_plant_job(i, d, a, b):
-	n = get_world_size()
-	cells = []
-	for x in my_cols(i, d):
-		go(x, 0)
-		for y in range(n):
-			if get_entity_type() != Entities.Sunflower:
-				clear_cell()
-				soil()
-				plant(Entities.Sunflower)
-			v = measure()
-			sun_water(v)
-			cells.append((x, y, v))
-			move(North)
-	return cells
-
-
-# soil water a sunflower gets at planting, by petal count: the flowers cut first wait for growth
-# (7 s dry, 1 / (1 + 4 * water) of that when wet); later levels have grown by their turn anyway
-SUN_WT = {15: 0.7, 14: 0.45, 13: 0.2, 12: 0.05, 11: 0.01}
 
 
 
 
-def sun_cut_job(i, d, lists, v):
-	for c in lists[i]:
-		go(c[0], c[1])
-		while not can_harvest():
-			pass
-		harvest()
-	return 0
-
-
-SUN_PER = 1
 
 
 def power_round():
@@ -3967,55 +2943,24 @@ def power_round():
 		LP_PW = _lp
 		if num_items(Items.Carrot) < n:
 			return
-	if SUN_NEW:
-		power_round2(n)
-		return
-	d = drones()
-	cells = all_drones(sun_plant_job, 0, 0)
-	for v in range(15, 6, -1):
-		if SUN_TARGET > 0 and num_items(Items.Power) >= SUN_TARGET:
-			break
-		# this petal count's cells, in field order, shared out evenly in runs of neighbours
-		cv = []
-		for cl in cells:
-			for c in cl:
-				if c[2] == v:
-					cv.append(c)
-		m = len(cv)
-		if m == 0:
-			continue
-		k = min(d, (m + SUN_PER - 1) // SUN_PER)
-		lists = []
-		for j in range(k):
-			lists.append(cv[j * m // k:(j + 1) * m // k])
-		spawn_node(0, k, k, (sun_cut_job, lists, v))
-
+	power_round2(n)
 
 SUN_STRIP = False
-SUN_COLS = 2
 
-SUN_WET = 1.0
-SUN_WN = 4
 SUN_WRES = 0
 # the last power round (nothing else needs water after it): water by petal count, see sun_water
-SUN_GRADED = True
-SUN_WSAFE = 1.06
 # the snake's neighbour tables are built during a power round's wait for its flowers
 SUN_DINO = True
 # the cut drones' schedule counts actions at their exact length (-3.4 s ± 0.9 on 64 seeds against
 # 1.04, faster on 44 of 64; 0.96 and 1.02 both slower)
 SUN_MARGIN = 1.03
 SUN_SLACK = 0
-SUN_GROW = 0.05
-SUN_NEW = True
 SUN_BLK = 16
 # a sunflower's petals are drawn anew at every planting: in the last power round (carrots to
 # spare) one planted with fewer than SUN_MINP is cut at once (not grown: nothing lost but its
 # seed) and planted again, so the round has fewer petal levels and fewer passes of its drones.
 # Earlier rounds do not: the extra plantings cost them what the passes save.
-SUN_MINP = 0
 # carrots a round leaves alone when it plants again
-SUN_SEEDS = 100
 
 
 def sun_dist(x0, y0, x1, y1, w, n):
@@ -4037,10 +2982,8 @@ def sun_plant2(i, d, wet, b):
 	for v in range(16):
 		by.append([])
 	ready = 0
-	minp = 0
 	gm = 8.1
 	if num_unlocked(Unlocks.Mazes) >= 4:
-		minp = SUN_MINP
 		gm = 8.4
 	# my cells: whole columns, or with more drones than columns a stretch of the whole field's
 	# snake path (up column 0, down column 1, ...)
@@ -4115,13 +3058,6 @@ def sun_plant2(i, d, wet, b):
 					else:
 						for y in range(n - 1, -1, -1):
 							cl.append((x, y))
-		else:
-			for c in range(lo, hi):
-				x = c // n
-				y = c % n
-				if d > w and x % 2 == 1:
-					y = n - 1 - y
-				cl.append((x, y))
 	act_p = 200 / (400 * 1.5 ** num_unlocked(Unlocks.Speed))
 	if num_items(Items.Power) > 0:
 		act_p = act_p / 2
@@ -4142,11 +3078,6 @@ def sun_plant2(i, d, wet, b):
 			clear_cell()
 			soil()
 			plant(Entities.Sunflower)
-			m = measure()
-			while m != None and m < minp and num_items(Items.Carrot) > SUN_SEEDS:
-				harvest()
-				plant(Entities.Sunflower)
-				m = measure()
 		m = measure()
 		w_cur = get_water()
 		if wet[0] == 2:
@@ -4267,51 +3198,6 @@ def sun_cut2(i, d, a):
 		mz_life(mz[0][i], mz[1], mz[2], mz[3], mz[4], mz[5])
 
 
-def sun_water(nf, fl, lv):
-	# waters (0.25 each) a flower gets at planting, by petal count (entry 0 marks the list), for
-	# nf flowers (fl a drone) on lv petal levels and the water in stock. The flowers are cut from
-	# 15 petals down, a pass of the drones per level, and a dry one takes up to 8.4 s to grow: a
-	# level that is watered is cut while the dry ones still grow. So the 15s get the most and
-	# every level after them enough to be grown when its turn comes (a turn taken as short as it
-	# can be, so no level is ever late), and the richest such plan the stock covers is taken.
-	# With less than a water a flower the top levels get one each.
-	act = 200 / (400 * 1.5 ** num_unlocked(Unlocks.Speed))
-	if num_items(Items.Power) > 0:
-		act = act / 2
-	step = act * (fl * 2 / lv + 3)
-	have = (num_items(Items.Water) - SUN_WRES) * lv / nf
-	us = None
-	for u in [1, 2, 3, 4]:
-		g = 8.4 / (1 + 0.95 * u)
-		vs = [u]
-		cost = u
-		for j in range(1, lv):
-			need = (8.4 / (g + j * step) - 1.08) / 0.95
-			k = 1
-			while k < need and k < u:
-				k += 1
-			vs.append(k)
-			cost += k
-		if cost < lv * u:
-			# uneven: the stock must also cover more flowers than usual on the watered levels
-			cost = cost * SUN_WSAFE
-		if cost > have:
-			if u == 1:
-				us = vs
-				for j in range(lv):
-					if us[j] > have:
-						us[j] = 0
-					have -= us[j]
-			break
-		us = vs
-	wl = [1]
-	for v in range(1, 16):
-		wl.append(0)
-	for j in range(lv):
-		wl[15 - j] = us[j]
-	return wl
-
-
 def power_round2(n):
 	d = drones()
 	if width() > 1:
@@ -4429,7 +3315,6 @@ def power_round2(n):
 			if mz_asg[i] == 0:
 				mz_asg[i] = mz_asg[0]
 				mz_asg[0] = 0
-	fast_pr5 = True
 	est = 0.03 + d * 0.022
 	if mz_asg != None:
 		est += 0.06
@@ -4466,13 +3351,6 @@ def power_round2(n):
 		else:
 			T.append(tv)
 	mz = None
-	if not fast_pr5:
-		dt = get_time() - t_ref
-		if dt > 0:
-			for li in range(1, len(T)):
-				T[li] = T[li] + dt
-			for i in range(d):
-				ts[i] = ts[i] + dt
 	if mz_asg != None:
 		start_at = 0
 		act0 = 200 / (400 * 1.5 ** num_unlocked(Unlocks.Speed)) / 2
@@ -4481,20 +3359,13 @@ def power_round2(n):
 			t = ts[i] + act0 * (sun_dist(mz_last[i][0], mz_last[i][1], x % n2, x // n2, w, n2) + MZ_SUNW)
 			if t > start_at:
 				start_at = t
-		if fast_pr5:
-			rem = get_time() - (t_ref + est)
-			if rem != 0:
-				for li in range(1, len(T)):
-					T[li] = T[li] + rem
-				start_at = start_at + rem
-		else:
-			dt2 = get_time() - (t_ref + dt)
-			if dt2 > 0:
-				for li in range(1, len(T)):
-					T[li] = T[li] + dt2
-				start_at = start_at + dt2
+		rem = get_time() - (t_ref + est)
+		if rem != 0:
+			for li in range(1, len(T)):
+				T[li] = T[li] + rem
+			start_at = start_at + rem
 		mz = (mz_asg, SUN_MZ[0], SUN_MZ[1], st, start_at, SUN_MZ[3])
-	elif fast_pr5:
+	else:
 		rem = get_time() - (t_ref + est)
 		if rem != 0:
 			for li in range(1, len(T)):
@@ -4505,17 +3376,11 @@ def power_round2(n):
 
 
 
-MZ_TPF = 0.21
-SUN_PAD = 150
 SUN_TARGET = 0
 SUN_PART = True
 SUN_PDR = 4
 PW_LATE = 100
 PW_MARGIN = 0.74
-
-
-def mz_split0(goal, per, cost, g0, park):
-	mz_splitq(goal, per, cost, g0, park, 0)
 
 
 def power_mini():
@@ -4525,7 +3390,6 @@ def power_mini():
 	for _ in range(16):
 		bk.append([])
 	cnt = 0
-	miss = []
 	nw = n * w
 	cx = get_pos_x()
 	cy = get_pos_y()
@@ -4550,26 +3414,11 @@ def power_mini():
 							use_item(Items.Water)
 							wv += 0.25
 						bk[m].append((cx, cy, get_time() + 7.0 / (1 + 4 * wv)))
-				else:
-					miss.append((cx, cy))
 			if k < n - 1:
 				move(North)
 				cy = (cy + 1) % n
 		move(East)
 		cx = (cx + 1) % w
-	if len(miss) > 0 and cnt < nw:
-		for pos in miss:
-			if cnt >= nw or num_items(Items.Carrot) < 1:
-				break
-			go_n(pos[0], pos[1], n)
-			cx = pos[0]
-			cy = pos[1]
-			if get_ground_type() != Grounds.Soil:
-				till()
-			if plant(Entities.Sunflower):
-				m = measure()
-				cnt += 1
-				bk[m].append((cx, cy, get_time() + 7.0))
 	m = 15
 	while cnt >= PM_MIN:
 		while len(bk[m]) == 0:
@@ -4581,12 +3430,13 @@ def power_mini():
 		br = 999999999
 		have_ripe = False
 		for j in range(len(b)):
-			qx, qy, r = b[j]
+			q = b[j]
+			r = q[2]
 			if r <= now:
-				dx = (qx - cx) % w
+				dx = (q[0] - cx) % w
 				if dx > w - dx:
 					dx = w - dx
-				dy = (qy - cy) % n
+				dy = (q[1] - cy) % n
 				if dy > n - dy:
 					dy = n - dy
 				dd = dx + dy
@@ -4598,31 +3448,10 @@ def power_mini():
 				if r < br:
 					br = r
 					bi = j
-		mx, my, _mr = b.pop(bi)
-		dx = (mx - cx) % w
-		if dx:
-			if dx == 1:
-				move(East)
-			elif dx == w - 1:
-				move(West)
-			elif dx + dx <= w:
-				for _ in range(dx):
-					move(East)
-			else:
-				for _ in range(w - dx):
-					move(West)
-		dy = (my - cy) % n
-		if dy:
-			if dy == 1:
-				move(North)
-			elif dy == n - 1:
-				move(South)
-			elif dy + dy <= n:
-				for _ in range(dy):
-					move(North)
-			else:
-				for _ in range(n - dy):
-					move(South)
+		mp = b.pop(bi)
+		mx = mp[0]
+		my = mp[1]
+		go_n(mx, my, n)
 		cx = mx
 		cy = my
 		if not can_harvest() and num_items(Items.Water) >= 1:
@@ -4696,36 +3525,6 @@ def fan(job, lo, hi, d, a):
 
 
 
-def snake(i, d):
-	# path through drone i's columns: up the first, down the next, ...
-	n = get_world_size()
-	if d > n:
-		# more drones than columns: drone i takes cells i*N//d.. of the whole field's path
-		px = []
-		py = []
-		N = n * n
-		for t in range(i * N // d, (i + 1) * N // d):
-			x = t // n
-			px.append(x)
-			if x % 2 == 0:
-				py.append(t % n)
-			else:
-				py.append(n - 1 - t % n)
-		return (px, py)
-	px = []
-	py = []
-	up = True
-	for x in my_cols(i, d):
-		for k in range(n):
-			px.append(x)
-			if up:
-				py.append(k)
-			else:
-				py.append(n - 1 - k)
-		up = not up
-	return (px, py)
-
-
 def step_dir(x0, y0, x1, y1):
 	if x1 > x0:
 		return East
@@ -4750,23 +3549,10 @@ PK_FT = 2.0
 PK_RES = 10000
 PK_ALL = True
 PK_PERS = True
-PK_PERS_MIN = 4
 PK_PERS_C = 1.4
 PK_STC = 0
 
 
-
-
-def pk_wet2(i):
-	w = get_water()
-	s = num_items(Items.Water)
-	if get_world_size() == 12 and num_unlocked(Unlocks.Megafarm) >= 4 and num_unlocked(Unlocks.Expand) == 6 and s < 150:
-		return
-	if w < 0.5:
-		if s >= 4:
-			use_item(Items.Water, 3 - w // 0.25)
-		elif s >= 1 + (i % 3):
-			use_item(Items.Water)
 
 
 def pk_job(i, d, a):
@@ -4824,10 +3610,6 @@ def pk_job(i, d, a):
 		px = [xa, xa, xa, x0 + 1, xb, xb, xb, x0 + 1, x0 + 1]
 		py = [ya, y0 + 1, yb, yb, yb, y0 + 1, ya, ya, y0 + 1]
 		loop_mode = 2
-	else:
-		p = snake(i, d)
-		px = p[0]
-		py = p[1]
 	L = len(px)
 	seed = get_cost(Entities.Pumpkin)[Items.Carrot]
 	if loop_mode == 1 and i > 0:
@@ -4849,11 +3631,6 @@ def pk_job(i, d, a):
 			px = px[bi:] + px[:bi]
 			py = py[bi:] + py[:bi]
 	go_n(px[0], py[0], n)
-	while get_pos_x() != px[0] or get_pos_y() != py[0]:
-		e = get_entity_type()
-		if e == Entities.Hedge or e == Entities.Treasure:
-			harvest()
-		go_n(px[0], py[0], n)
 	pdir = []
 	for t in range(L - 1):
 		pdir.append(step_dir(px[t], py[t], px[t + 1], py[t + 1]))
@@ -4883,21 +3660,16 @@ def pk_job(i, d, a):
 			# pre-position at the start of the next pass during the idle harvest wait
 			if get_pos_x() != px[0] or get_pos_y() != py[0]:
 				go_n(px[0], py[0], n)
-			if True:
-				tw = get_time() + 2.5
-				while get_entity_type() == Entities.Pumpkin:
-					if num_items(Items.Carrot) < seed and get_time() > tw:
-						return 0
-			else:
-				while get_entity_type() == Entities.Pumpkin:
-					pass
+			tw = get_time() + 2.5
+			while get_entity_type() == Entities.Pumpkin:
+				if num_items(Items.Carrot) < seed and get_time() > tw:
+					return 0
 
 
 def pk_pass(px, py, L, seed, i, n, a, pdir, first, loop_mode):
 	t0 = get_time()
 	todo = []
-	i_pk = Items.Pumpkin
-	p0 = num_items(i_pk)
+	p0 = num_items(Items.Pumpkin)
 	e_pk = Entities.Pumpkin
 	e_dp = Entities.Dead_Pumpkin
 	g_soil = Grounds.Soil
@@ -4944,162 +3716,64 @@ def pk_pass(px, py, L, seed, i, n, a, pdir, first, loop_mode):
 			if t < Lm1:
 				move(pdir[t])
 	at = Lm1
-	pn = 0
-	if loop_mode > 0 and len(todo) == L:
-		if loop_mode == 1:
-			move(pdir[Lm1])
-		else:
-			move(pdir[Lm1])
-			move(pdir[L])
-		nt = []
-		for t in range(L):
-			e = get_entity_type()
-			if e == e_pk:
-				if not can_harvest():
-					nt.append(t)
-			else:
-				if e != e_dp:
-					if e == None and a > 0 and num_items(i_pk) > p0:
-						return 0
-					if e != None:
-						harvest()
-					if get_ground_type() != g_soil:
-						till()
-				if not plant(e_pk):
-					return 0
-				_w = get_water()
-				if _w < 0.5:
-					_s = num_items(i_wat)
-					if _s >= wwg:
-						if _s >= 4:
-							if (n >= 16 and _s < 25) or wwg == 125:
-								use_item(i_wat, 2 - _w // 0.25)
-							else:
-								use_item(i_wat, 3 - _w // 0.25)
-						else:
-							use_item(i_wat)
-				nt.append(t)
-			if t < Lm1:
-				move(pdir[t])
-		todo = nt
-		at = Lm1
-		pn = 1
+	ft = PK_FT
+	fa = PK_FA
 	if n >= 12 and L <= 16:
 		ft = 4.2
-		while len(todo) > 0:
-			nt = []
-			alone = len(todo) == 1
-			fert = len(todo) <= 2 and get_time() - t0 >= ft
-			for t in todo:
-				if t == at + 1 or (loop_mode == 1 and at == Lm1 and t == 0):
-					move(pdir[at])
+		fa = 2
+	while len(todo) > 0:
+		nt = []
+		alone = len(todo) == 1
+		fert = len(todo) <= fa and get_time() - t0 >= ft
+		for t in todo:
+			if t == at + 1 or (loop_mode == 1 and at == Lm1 and t == 0):
+				move(pdir[at])
+			else:
+				go_n(px[t], py[t], n)
+			at = t
+			while True:
+				e = get_entity_type()
+				if e == e_pk:
+					if can_harvest():
+						break
+					if not fert and alone and (n <= 8 or L <= 16) and get_time() - t0 >= ft:
+						fert = True
+					if fert and num_items(i_frt) >= wg:
+						use_item(i_frt)
+						continue
+					if not alone:
+						nt.append(t)
+						break
 				else:
-					go_n(px[t], py[t], n)
-				at = t
-				while True:
-					e = get_entity_type()
-					if e == e_pk:
-						if can_harvest():
+					if e != e_dp:
+						if e == None and a > 0 and num_items(Items.Pumpkin) > p0:
 							break
-						if not fert and alone and get_time() - t0 >= ft:
-							fert = True
-						if fert and num_items(i_frt) >= wg:
-							use_item(i_frt)
-							continue
-						if not alone:
-							nt.append(t)
-							break
-					else:
-						if e != e_dp:
-							if e == None and a > 0 and num_items(i_pk) > p0:
-								break
-							if e != None:
-								harvest()
-							if get_ground_type() != g_soil:
-								till()
-						if not plant(e_pk):
-							return 0
-						_w = get_water()
-						if _w < 0.5:
-							_s = num_items(i_wat)
-							if _s >= wwg:
-								if _s >= 4:
-									if _s < 40 or wwg == 125:
-										use_item(i_wat, 2 - _w // 0.25)
-									else:
-										use_item(i_wat, 3 - _w // 0.25)
+						if e != None:
+							harvest()
+						if get_ground_type() != g_soil:
+							till()
+					if not plant(e_pk):
+						return 0
+					_w = get_water()
+					if _w < 0.5:
+						_s = num_items(i_wat)
+						if _s >= wwg:
+							if _s >= 4:
+								if _s < 40 or wwg == 125:
+									use_item(i_wat, 2 - _w // 0.25)
 								else:
-									use_item(i_wat)
-						if not fert and alone and get_time() - t0 >= ft:
-							fert = True
-						if fert and num_items(i_frt) >= wg:
-							use_item(i_frt)
-							continue
-						if not alone:
-							nt.append(t)
-							break
-			todo = nt
-			pn += 1
-	else:
-		while len(todo) > 0:
-			nt = []
-			if pn > 0 and loop_mode == 0 and abs(at - todo[len(todo) - 1]) < abs(at - todo[0]):
-				r = []
-				for qi in range(len(todo) - 1, -1, -1):
-					r.append(todo[qi])
-				todo = r
-			alone = len(todo) == 1
-			fert = len(todo) <= PK_FA and get_time() - t0 >= PK_FT
-			for t in todo:
-				if t == at + 1 or (loop_mode == 1 and at == Lm1 and t == 0):
-					move(pdir[at])
-				else:
-					go_n(px[t], py[t], n)
-				at = t
-				while True:
-					e = get_entity_type()
-					if e == e_pk:
-						if can_harvest():
-							break
-						if not fert and alone and n <= 8 and get_time() - t0 >= PK_FT:
-							fert = True
-						if fert and num_items(i_frt) >= wg:
-							use_item(i_frt)
-							continue
-						if not alone:
-							nt.append(t)
-							break
-					else:
-						if e != e_dp:
-							if e == None and a > 0 and num_items(i_pk) > p0:
-								break
-							if e != None:
-								harvest()
-							if get_ground_type() != g_soil:
-								till()
-						if not plant(e_pk):
-							return 0
-						_w = get_water()
-						if _w < 0.5:
-							_s = num_items(i_wat)
-							if _s >= wwg:
-								if _s >= 4:
-									if _s < 40 or wwg == 125:
-										use_item(i_wat, 2 - _w // 0.25)
-									else:
-										use_item(i_wat, 3 - _w // 0.25)
-								else:
-									use_item(i_wat)
-						if not fert and alone and n <= 8 and get_time() - t0 >= PK_FT:
-							fert = True
-						if fert and num_items(i_frt) >= wg:
-							use_item(i_frt)
-							continue
-						if not alone:
-							nt.append(t)
-							break
-			todo = nt
-			pn += 1
+									use_item(i_wat, 3 - _w // 0.25)
+							else:
+								use_item(i_wat)
+					if not fert and alone and (n <= 8 or L <= 16) and get_time() - t0 >= ft:
+						fert = True
+					if fert and num_items(i_frt) >= wg:
+						use_item(i_frt)
+						continue
+					if not alone:
+						nt.append(t)
+						break
+		todo = nt
 	return 0
 
 
@@ -5219,7 +3893,7 @@ def b3_get_plan16():
 		B3_PLAN_16_C = ((((1,14,11,1,None),(0,15,13,None),(2,15,14,1,(0,)),(1,12,13,2,None)),((14,11),(15,11),(14,10),(15,13),(15,14),(14,14),(15,15),(12,13),(13,13),(12,12),(13,12),(14,12),(13,11)),((13,12,True,True,True,True,()),(12,13,True,False,True,True,(3,0)),(14,11,True,True,True,True,(1,1,2,2)),(15,14,False,True,True,True,(1,0,0,0))),(),((13,12),(15,13)),(14,11)),(((1,4,1,1,None),(0,2,0,None),(2,1,0,1,(3,)),(1,2,3,2,None)),((4,1),(5,1),(4,0),(2,0),(1,0),(0,0),(1,1),(2,3),(3,3),(2,2),(3,2),(4,2),(3,1)),((3,2,True,True,True,True,()),(2,3,True,True,False,True,(3,0)),(4,1,True,True,True,True,(1,1,2,2)),(1,0,True,True,True,False,(3,3,3,2))),(),((3,2),(2,0)),(4,1)),(((1,1,8,4,None),),((5,4),(4,4),(5,5),(4,5),(3,5),(4,6),(3,6),(2,6),(3,7),(2,7),(1,7),(2,8),(1,8),(0,8),(1,9)),((5,4,True,True,True,True,()),(4,5,True,True,True,True,(3,0)),(3,6,True,True,True,True,(3,0)),(2,7,True,True,True,True,(3,0)),(1,8,True,True,True,True,(3,0))),(),((1,8),(3,6),(4,4)),(1,8)),(((1,2,11,5,None),),((2,11),(3,11),(2,10),(3,10),(4,10),(3,9),(4,9),(5,9),(4,8),(5,8),(6,8),(5,7),(6,7),(7,7),(6,6)),((6,7,True,True,True,True,()),(5,8,True,True,True,True,(3,0)),(4,9,True,True,True,True,(3,0)),(3,10,True,True,True,True,(3,0)),(2,11,True,True,False,True,(3,0))),(),((3,10),(5,8)),(2,11)),(((2,11,2,4,None),),((7,6),(8,6),(7,5),(8,5),(9,5),(8,4),(9,4),(10,4),(9,3),(10,3),(11,3),(10,2),(11,2),(12,2),(11,1)),((7,6,True,True,True,True,()),(8,5,True,True,True,True,(1,2)),(9,4,True,True,True,True,(1,2)),(10,3,True,True,True,True,(1,2)),(11,2,True,True,True,True,(1,2))),(),((7,6),(9,4),(10,2)),(11,2)),(((1,4,13,5,None),),((4,13),(5,13),(4,12),(5,12),(6,12),(5,11),(6,11),(7,11),(6,10),(7,10),(8,10),(7,9),(8,9),(9,9),(8,8)),((8,9,True,True,True,True,()),(7,10,True,True,True,True,(3,0)),(6,11,True,True,True,True,(3,0)),(5,12,True,True,True,True,(3,0)),(4,13,True,False,True,True,(3,0))),(),((5,12),(7,10)),(4,13)),(((2,13,4,4,None),),((9,8),(10,8),(10,7),(9,7),(11,7),(11,6),(10,6),(12,6),(12,5),(11,5),(13,5),(13,4),(12,4),(14,4),(13,3)),((9,8,True,True,True,True,()),(10,7,True,True,True,True,(1,2)),(11,6,True,True,True,True,(1,2)),(12,5,True,True,True,True,(1,2)),(13,4,True,True,True,True,(1,2))),(),((9,8),(11,6),(12,4)),(13,4)),(((2,13,8,5,None),),((13,8),(12,8),(13,9),(12,9),(11,9),(12,10),(11,10),(10,10),(11,11),(10,11),(9,11),(10,12),(9,12),(8,12),(9,13)),((9,12,True,True,True,True,()),(10,11,True,True,True,True,(1,2)),(11,10,True,True,True,True,(1,2)),(12,9,True,True,True,True,(1,2)),(13,8,False,True,True,True,(1,2))),(),((9,12),(11,10),(12,8)),(13,8)),(((2,8,13,2,None),(2,7,2,2,None)),((8,13),(7,13),(8,14),(7,14),(6,14),(7,15),(7,2),(6,2),(7,3),(6,3),(5,3),(6,4)),((6,3,True,True,True,True,()),(7,2,True,True,True,False,(1,2)),(7,14,True,True,True,True,(2,2,2,2)),(8,13,True,True,True,True,(1,2))),(),((6,3),(7,14)),(8,13)),(((0,0,6,None),(0,1,5,(1,2)),(0,1,4,(2,)),(0,0,4,(3,)),(0,0,5,(0,)),(0,0,3,(2,2)),(0,0,2,(2,)),(0,0,1,(2,)),(0,2,4,None)),((0,6),(1,5),(1,4),(0,4),(0,5),(0,3),(0,2),(0,1),(2,4)),(),((((0,1),(0,2),(0,3),(0,4),(1,4),(0,5),(1,1),(0,0),(1,5),(2,4),(0,6)),([(0,1,False),(1,6,False),(2,7,True)],[(0,2,False),(2,0,True)],[(0,3,False),(2,1,True)],[(0,5,False),(1,4,False),(2,2,True)],[(0,8,False),(1,9,False),(3,3,True)],[(0,10,False),(1,8,False),(2,3,True)]),6,(((2,7),),((2,0),),((2,1),),((2,2),),((3,3),),((2,3),)),(((0,1),(1,6)),((0,2),),((0,3),),((0,5),(1,4)),((0,8),(1,9)),((0,10),(1,8))),(((),(0,),(0,0),(0,0,0),(1,0,0,0),(0,0,0,0)),((2,),(),(0,),(0,0),(1,0,0),(0,0,0)),((2,2),(2,),(),(0,),(1,0),(0,0)),((2,2,2),(2,2),(2,),(),(1,),(0,)),((3,2,2,2),(3,2,2),(3,2),(3,),(),(3,0)),((2,2,2,2),(2,2,2),(2,2),(2,),(1,2),()))),),((0,1),(0,4),(2,4),(1,5)),(0,5)),(((0,10,0,None),(0,9,1,(3,0)),(0,8,1,(3,)),(0,8,0,(2,)),(0,9,0,(1,)),(0,7,0,(3,3)),(0,6,0,(3,)),(0,5,0,(3,)),(0,8,2,None)),((10,0),(9,1),(8,1),(8,0),(9,0),(7,0),(6,0),(5,0),(8,2)),(),((((5,0),(6,0),(7,0),(8,0),(8,1),(9,0),(5,1),(4,0),(8,2),(9,1),(10,0)),([(0,6,False),(1,1,False),(3,7,True)],[(1,2,False),(3,0,True)],[(1,3,False),(3,1,True)],[(0,4,False),(1,5,False),(3,2,True)],[(0,8,False),(1,9,False),(2,3,True)],[(0,9,False),(1,10,False),(3,3,True)]),6,(((3,7),),((3,0),),((3,1),),((3,2),),((2,3),),((3,3),)),(((0,6),(1,1)),((1,2),),((1,3),),((0,4),(1,5)),((0,8),(1,9)),((0,9),(1,10))),(((),(1,),(1,1),(1,1,1),(1,1,1,0),(1,1,1,1)),((3,),(),(1,),(1,1),(1,1,0),(1,1,1)),((3,3),(3,),(),(1,),(1,0),(1,1)),((3,3,3),(3,3),(3,),(),(0,),(1,)),((3,3,3,2),(3,3,2),(3,2),(2,),(),(1,2)),((3,3,3,3),(3,3,3),(3,3),(3,),(3,0),()))),),((5,0),(8,0),(8,2),(9,1)),(9,0)),(((0,0,14,None),(0,1,13,(1,2)),(0,1,12,(2,)),(0,0,12,(3,)),(0,0,13,(0,)),(0,0,11,(2,2)),(0,0,10,(2,)),(0,0,9,(2,)),(0,2,12,None)),((0,14),(1,13),(1,12),(0,12),(0,13),(0,11),(0,10),(0,9),(2,12)),(),((((0,9),(0,10),(0,11),(0,12),(1,12),(0,13),(1,9),(0,8),(1,13),(2,12),(0,14)),([(0,1,False),(1,6,False),(2,7,True)],[(0,2,False),(2,0,True)],[(0,3,False),(2,1,True)],[(0,5,False),(1,4,False),(2,2,True)],[(0,8,False),(1,9,False),(3,3,True)],[(0,10,False),(1,8,False),(2,3,True)]),6,(((2,7),),((2,0),),((2,1),),((2,2),),((3,3),),((2,3),)),(((0,1),(1,6)),((0,2),),((0,3),),((0,5),(1,4)),((0,8),(1,9)),((0,10),(1,8))),(((),(0,),(0,0),(0,0,0),(1,0,0,0),(0,0,0,0)),((2,),(),(0,),(0,0),(1,0,0),(0,0,0)),((2,2),(2,),(),(0,),(1,0),(0,0)),((2,2,2),(2,2),(2,),(),(1,),(0,)),((3,2,2,2),(3,2,2),(3,2),(3,),(),(3,0)),((2,2,2,2),(2,2,2),(2,2),(2,),(1,2),()))),),((0,12),(0,10),(2,12),(1,13)),(0,13)),(((1,14,3,1,None),(0,15,2,None),(0,15,1,(2,)),(0,15,0,(2,)),(0,14,0,(3,)),(0,13,0,(3,)),(1,12,1,1,None)),((14,3),(15,3),(15,2),(14,2),(15,1),(15,0),(14,0),(13,0),(12,1),(13,1),(12,0)),((14,3,True,True,True,True,()),(12,1,True,True,True,True,(3,3,2,2))),((((15,2),(15,1),(15,0),(14,0),(13,0),(15,3),(14,2),(13,1),(12,0)),([(0,5,False),(2,1,True),(3,6,True)],[(0,0,False),(2,2,True)],[(0,1,False),(3,3,True)],[(1,2,False),(3,4,True)],[(0,7,False),(1,3,False),(3,8,True)]),5,(((2,1),(3,6)),((2,2),),((3,3),),((3,4),),((3,8),)),(((0,5),),((0,0),),((0,1),),((1,2),),((0,7),(1,3))),(((),(2,),(2,2),(3,2,2),(3,3,2,2)),((0,),(),(2,),(3,2),(3,3,2)),((0,0),(0,),(),(3,),(3,3)),((1,0,0),(1,0),(1,),(),(3,)),((1,1,0,0),(1,1,0),(1,1),(1,),()))),),((12,1),(14,3),(14,0),(15,1)),(13,0)),(((0,1,15,None),(0,2,14,(1,2)),(0,3,14,(1,)),(0,3,15,(0,)),(0,2,15,(3,)),(0,4,15,(1,1)),(0,5,15,(1,)),(0,6,15,(1,)),(0,3,13,None)),((1,15),(2,14),(3,14),(3,15),(2,15),(4,15),(5,15),(6,15),(3,13)),(),((((6,15),(5,15),(4,15),(3,15),(2,15),(3,14),(7,15),(6,14),(2,14),(1,15),(3,13)),([(1,6,False),(2,7,True),(3,1,True)],[(1,0,False),(3,2,True)],[(1,1,False),(3,3,True)],[(1,2,False),(2,5,True),(3,4,True)],[(1,3,False),(2,8,True),(3,9,True)],[(0,3,False),(2,10,True),(3,8,True)]),6,(((2,7),(3,1)),((3,2),),((3,3),),((2,5),(3,4)),((2,8),(3,9)),((2,10),(3,8))),(((1,6),),((1,0),),((1,1),),((1,2),),((1,3),),((0,3),)),(((),(3,),(3,3),(3,3,3),(3,3,3,3),(3,3,3,2)),((1,),(),(3,),(3,3),(3,3,3),(3,3,2)),((1,1),(1,),(),(3,),(3,3),(3,2)),((1,1,1),(1,1),(1,),(),(3,),(2,)),((1,1,1,1),(1,1,1),(1,1),(1,),(),(1,2)),((1,1,1,0),(1,1,0),(1,0),(0,),(3,0),()))),),((2,15),(3,13),(5,15)),(3,14)),(((0,15,5,None),(0,14,6,(3,0)),(0,14,7,(0,)),(0,15,7,(1,)),(0,15,6,(2,)),(0,15,8,(0,0)),(0,15,9,(0,)),(0,15,10,(0,)),(0,13,7,None)),((15,5),(14,6),(14,7),(15,7),(15,6),(15,8),(15,9),(15,10),(13,7)),(),((((15,10),(15,9),(15,8),(15,7),(15,6),(14,7),(15,11),(14,10),(15,5),(14,6),(13,7)),([(0,6,False),(2,1,True),(3,7,True)],[(0,0,False),(2,2,True)],[(0,1,False),(2,3,True)],[(0,2,False),(2,4,True),(3,5,True)],[(0,3,False),(2,8,True),(3,9,True)],[(1,3,False),(2,9,True),(3,10,True)]),6,(((2,1),(3,7)),((2,2),),((2,3),),((2,4),(3,5)),((2,8),(3,9)),((2,9),(3,10))),(((0,6),),((0,0),),((0,1),),((0,2),),((0,3),),((1,3),)),(((),(2,),(2,2),(2,2,2),(2,2,2,2),(3,2,2,2)),((0,),(),(2,),(2,2),(2,2,2),(3,2,2)),((0,0),(0,),(),(2,),(2,2),(3,2)),((0,0,0),(0,0),(0,),(),(2,),(3,)),((0,0,0,0),(0,0,0),(0,0),(0,),(),(3,0)),((1,0,0,0),(1,0,0),(1,0),(1,),(1,2),()))),),((14,7),(15,10),(15,5)),(14,7)),(((0,9,15,None),(0,10,14,(1,2)),(0,11,14,(1,)),(0,11,15,(0,)),(0,10,15,(3,)),(0,12,15,(1,1)),(0,13,15,(1,)),(0,14,15,(1,)),(0,11,13,None)),((9,15),(10,14),(11,14),(11,15),(10,15),(12,15),(13,15),(14,15),(11,13)),(),((((14,15),(13,15),(12,15),(11,15),(10,15),(11,14),(15,15),(14,14),(10,14),(9,15),(11,13)),([(1,6,False),(2,7,True),(3,1,True)],[(1,0,False),(3,2,True)],[(1,1,False),(3,3,True)],[(1,2,False),(2,5,True),(3,4,True)],[(1,3,False),(2,8,True),(3,9,True)],[(0,3,False),(2,10,True),(3,8,True)]),6,(((2,7),(3,1)),((3,2),),((3,3),),((2,5),(3,4)),((2,8),(3,9)),((2,10),(3,8))),(((1,6),),((1,0),),((1,1),),((1,2),),((1,3),),((0,3),)),(((),(3,),(3,3),(3,3,3),(3,3,3,3),(3,3,3,2)),((1,),(),(3,),(3,3),(3,3,3),(3,3,2)),((1,1),(1,),(),(3,),(3,3),(3,2)),((1,1,1),(1,1),(1,),(),(3,),(2,)),((1,1,1,1),(1,1,1),(1,1),(1,),(),(1,2)),((1,1,1,0),(1,1,0),(1,0),(0,),(3,0),()))),),((10,15),(14,15),(11,13)),(11,14)))
 	return B3_PLAN_16_C
 
-def b3_pk_se(cnt, gt, can_wat, is_r0):
+def b3_pk(cnt, gt, can_wat, is_r0, d_hi, d_lo, d_bk):
 	e_cac = Entities.Cactus
 	i_wat = Items.Water
 	pd = False
@@ -5240,7 +3914,7 @@ def b3_pk_se(cnt, gt, can_wat, is_r0):
 		v = measure()
 		if pd:
 			if v <= 3:
-				swap(South)
+				swap(d_lo)
 				plant(e_cac)
 				if need_w:
 					w = get_water()
@@ -5249,7 +3923,7 @@ def b3_pk_se(cnt, gt, can_wat, is_r0):
 						w = get_water()
 					if w < wm:
 						wm = w
-				swap(North)
+				swap(d_bk)
 				plant(e_cac)
 				if need_w:
 					w = get_water()
@@ -5259,7 +3933,7 @@ def b3_pk_se(cnt, gt, can_wat, is_r0):
 					if w < wm:
 						wm = w
 				pd = False
-				move(East)
+				move(d_hi)
 				plant(e_cac)
 				if need_w:
 					w = get_water()
@@ -5277,10 +3951,10 @@ def b3_pk_se(cnt, gt, can_wat, is_r0):
 				if t > gt:
 					gt = t
 				if not last:
-					move(South)
+					move(d_lo)
 				continue
 			else:
-				swap(North)
+				swap(d_bk)
 				plant(e_cac)
 				if need_w:
 					w = get_water()
@@ -5292,7 +3966,7 @@ def b3_pk_se(cnt, gt, can_wat, is_r0):
 				v = measure()
 				pd = False
 		if v >= 6 or (last and v >= 5):
-			swap(East)
+			swap(d_hi)
 			plant(e_cac)
 			if need_w:
 				w = get_water()
@@ -5301,7 +3975,7 @@ def b3_pk_se(cnt, gt, can_wat, is_r0):
 					w = get_water()
 				if w < wm:
 					wm = w
-			move(South)
+			move(d_lo)
 			plant(e_cac)
 			if need_w:
 				w = get_water()
@@ -5319,9 +3993,9 @@ def b3_pk_se(cnt, gt, can_wat, is_r0):
 			if t > gt:
 				gt = t
 			if not last:
-				move(East)
+				move(d_hi)
 		elif v <= 3 or last:
-			swap(South)
+			swap(d_lo)
 			plant(e_cac)
 			if need_w:
 				w = get_water()
@@ -5330,7 +4004,7 @@ def b3_pk_se(cnt, gt, can_wat, is_r0):
 					w = get_water()
 				if w < wm:
 					wm = w
-			move(East)
+			move(d_hi)
 			plant(e_cac)
 			if need_w:
 				w = get_water()
@@ -5348,9 +4022,9 @@ def b3_pk_se(cnt, gt, can_wat, is_r0):
 			if t > gt:
 				gt = t
 			if not last:
-				move(South)
+				move(d_lo)
 		else:
-			move(South)
+			move(d_lo)
 			plant(e_cac)
 			if need_w:
 				w = get_water()
@@ -5367,159 +4041,7 @@ def b3_pk_se(cnt, gt, can_wat, is_r0):
 				t = get_time() + 1.03
 			if t > gt:
 				gt = t
-			move(East)
-			pd = True
-	return gt
-
-def b3_pk_nw(cnt, gt, can_wat, is_r0):
-	e_cac = Entities.Cactus
-	i_wat = Items.Water
-	pd = False
-	for s in range(cnt):
-		last = s == cnt - 1
-		need_w = is_r0 or cnt > 5 or s >= cnt - 3
-		wat_ok = last or (cnt <= 5 and s >= cnt - 2)
-		plant(e_cac)
-		if need_w:
-			w = get_water()
-			if is_r0 and can_wat and w < 0.14 and num_items(i_wat) >= 1:
-				use_item(i_wat)
-				w = get_water()
-			elif wat_ok and can_wat and ((last and ((w < 0.25 and num_items(i_wat) >= 3) or (w < 0.55 and (num_items(i_wat) >= 15 or (cnt == 2 and num_items(i_wat) >= 4))))) or (not last and ((cnt == 2 and w < 0.35 and num_items(i_wat) >= 3) or (w < 0.28 and num_items(i_wat) >= 20)))):
-				use_item(i_wat)
-				w = get_water()
-			wm = w
-		v = measure()
-		if pd:
-			if v <= 3:
-				swap(West)
-				plant(e_cac)
-				if need_w:
-					w = get_water()
-					if is_r0 and can_wat and w < 0.14 and num_items(i_wat) >= 1:
-						use_item(i_wat)
-						w = get_water()
-					if w < wm:
-						wm = w
-				swap(East)
-				plant(e_cac)
-				if need_w:
-					w = get_water()
-					if is_r0 and can_wat and w < 0.14 and num_items(i_wat) >= 1:
-						use_item(i_wat)
-						w = get_water()
-					if w < wm:
-						wm = w
-				pd = False
-				move(North)
-				plant(e_cac)
-				if need_w:
-					w = get_water()
-					if is_r0 and can_wat and w < 0.14 and num_items(i_wat) >= 1:
-						use_item(i_wat)
-						w = get_water()
-					elif wat_ok and can_wat and ((last and ((w < 0.25 and num_items(i_wat) >= 3) or (w < 0.55 and (num_items(i_wat) >= 15 or (cnt == 2 and num_items(i_wat) >= 4))))) or (not last and ((cnt == 2 and w < 0.35 and num_items(i_wat) >= 3) or (w < 0.28 and num_items(i_wat) >= 20)))):
-						use_item(i_wat)
-						w = get_water()
-					if w < wm:
-						wm = w
-					t = get_time() + 1.0 / (1.0 + 3.8 * wm) + 0.03
-				else:
-					t = get_time() + 1.03
-				if t > gt:
-					gt = t
-				if not last:
-					move(West)
-				continue
-			else:
-				swap(East)
-				plant(e_cac)
-				if need_w:
-					w = get_water()
-					if is_r0 and can_wat and w < 0.14 and num_items(i_wat) >= 1:
-						use_item(i_wat)
-						w = get_water()
-					if w < wm:
-						wm = w
-				v = measure()
-				pd = False
-		if v >= 6 or (last and v >= 5):
-			swap(North)
-			plant(e_cac)
-			if need_w:
-				w = get_water()
-				if is_r0 and can_wat and w < 0.14 and num_items(i_wat) >= 1:
-					use_item(i_wat)
-					w = get_water()
-				if w < wm:
-					wm = w
-			move(West)
-			plant(e_cac)
-			if need_w:
-				w = get_water()
-				if is_r0 and can_wat and w < 0.14 and num_items(i_wat) >= 1:
-					use_item(i_wat)
-					w = get_water()
-				elif wat_ok and can_wat and ((last and ((w < 0.25 and num_items(i_wat) >= 3) or (w < 0.55 and (num_items(i_wat) >= 15 or (cnt == 2 and num_items(i_wat) >= 4))))) or (not last and ((cnt == 2 and w < 0.35 and num_items(i_wat) >= 3) or (w < 0.28 and num_items(i_wat) >= 20)))):
-					use_item(i_wat)
-					w = get_water()
-				if w < wm:
-					wm = w
-				t = get_time() + 1.0 / (1.0 + 3.8 * wm) + 0.03
-			else:
-				t = get_time() + 1.03
-			if t > gt:
-				gt = t
-			if not last:
-				move(North)
-		elif v <= 3 or last:
-			swap(West)
-			plant(e_cac)
-			if need_w:
-				w = get_water()
-				if is_r0 and can_wat and w < 0.14 and num_items(i_wat) >= 1:
-					use_item(i_wat)
-					w = get_water()
-				if w < wm:
-					wm = w
-			move(North)
-			plant(e_cac)
-			if need_w:
-				w = get_water()
-				if is_r0 and can_wat and w < 0.14 and num_items(i_wat) >= 1:
-					use_item(i_wat)
-					w = get_water()
-				elif wat_ok and can_wat and ((last and ((w < 0.25 and num_items(i_wat) >= 3) or (w < 0.55 and (num_items(i_wat) >= 15 or (cnt == 2 and num_items(i_wat) >= 4))))) or (not last and ((cnt == 2 and w < 0.35 and num_items(i_wat) >= 3) or (w < 0.28 and num_items(i_wat) >= 20)))):
-					use_item(i_wat)
-					w = get_water()
-				if w < wm:
-					wm = w
-				t = get_time() + 1.0 / (1.0 + 3.8 * wm) + 0.03
-			else:
-				t = get_time() + 1.03
-			if t > gt:
-				gt = t
-			if not last:
-				move(West)
-		else:
-			move(West)
-			plant(e_cac)
-			if need_w:
-				w = get_water()
-				if is_r0 and can_wat and w < 0.14 and num_items(i_wat) >= 1:
-					use_item(i_wat)
-					w = get_water()
-				elif wat_ok and can_wat and ((cnt == 2 and w < 0.35 and num_items(i_wat) >= 3) or (w < 0.28 and num_items(i_wat) >= 20)):
-					use_item(i_wat)
-					w = get_water()
-				if w < wm:
-					wm = w
-				t = get_time() + 1.0 / (1.0 + 3.8 * wm) + 0.03
-			else:
-				t = get_time() + 1.03
-			if t > gt:
-				gt = t
-			move(North)
+			move(d_hi)
 			pd = True
 	return gt
 
@@ -5599,42 +4121,6 @@ def b3_fix_mid(f0, f1, f2, f3):
 			elif nn < h:
 				swap(North)
 				h = nn
-				continue
-			break
-		return
-	if f0 and f1 and f2 and f3:
-		while True:
-			h = measure()
-			if h == None:
-				plant(Entities.Cactus)
-				h = measure()
-			while h == None or h > 9:
-				h = measure()
-			w = measure(West)
-			while w == None or w > 9:
-				w = measure(West)
-			s = measure(South)
-			while s == None or s > 9:
-				s = measure(South)
-			if w > s:
-				if w > h:
-					swap(West)
-					continue
-			elif s > h:
-				swap(South)
-				continue
-			e = measure(East)
-			while e == None or e > 9:
-				e = measure(East)
-			nn = measure(North)
-			while nn == None or nn > 9:
-				nn = measure(North)
-			if e < nn:
-				if e < h:
-					swap(East)
-					continue
-			elif nn < h:
-				swap(North)
 				continue
 			break
 		return
@@ -6193,11 +4679,11 @@ def b3_job12(i, d, a):
 					swap(West)
 					plant(e_cac)
 					swap(North)
-				b3_pk_se(4, 0.0, False, False)
+				b3_pk(4, 0.0, False, False, East, South, North)
 				go_n(7, 2, n)
 				plant(e_cac)
 				go_n(3, 2, n)
-				gt = b3_pk_se(2, 0.0, False, False)
+				gt = b3_pk(2, 0.0, False, False, East, South, North)
 				go_n(8, 1, n)
 				gt = b3_jc_plant_sort(B3_JC_CFG[10], jcs[0], fjs[0], n, gt, True, False)
 				go_n(4, 1, n)
@@ -6231,14 +4717,14 @@ def b3_job12(i, d, a):
 					swap(West)
 					plant(e_cac)
 					swap(North)
-				b3_pk_se(2, 0.0, False, False)
+				b3_pk(2, 0.0, False, False, East, South, North)
 				go_n(4, 9, n)
 				b3_fix_mid(3, False, False, False)
 				move(West)
 				move(North)
 				b3_fix_mid(3, False, False, False)
 				go_n(2, 7, n)
-				b3_pk_nw(2, 0.0, False, False)
+				b3_pk(2, 0.0, False, False, North, West, East)
 				go_n(1, 8, n)
 				b3_fix_mid(3, False, False, False)
 				move(East)
@@ -6410,9 +4896,9 @@ def b3_job12(i, d, a):
 			else:
 				if r == 0:
 					go_n(5, 8, n)
-				b3_pk_se(4, 0.0, False, False)
+				b3_pk(4, 0.0, False, False, East, South, North)
 				go_n(9, 8, n)
-				b3_pk_se(2, 0.0, False, False)
+				b3_pk(2, 0.0, False, False, East, South, North)
 				go_n(10, 7, n)
 				b3_fix_mid(2, False, False, False)
 				move(West)
@@ -7382,7 +5868,7 @@ def b3_d12_run2(ch, fj, m0, m1, n, gt, can_wat, is_r0):
 		gt = t
 	move(West)
 	move(North)
-	gt = b3_pk_se(1, gt, can_wat, is_r0)
+	gt = b3_pk(1, gt, can_wat, is_r0, East, South, North)
 	go_n(12, 1, n)
 	b3_fix_mid(3, False, False, False)
 	move(South)
@@ -7640,7 +6126,7 @@ def b3_job16(i, d, a):
 		elif (cl0 or r > 0) and (i == 0 or i == 1):
 			if is_r0:
 				go_n(x0, y0, n)
-			gt = b3_pk_se(1, gt, False, is_r0)
+			gt = b3_pk(1, gt, False, is_r0, East, South, North)
 			op1 = ops[1]
 			go_n(op1[1], op1[2], n)
 			plant(e_cac)
@@ -7670,7 +6156,7 @@ def b3_job16(i, d, a):
 			b3_fix_mid(m3[2], m3[3], m3[4], m3[5])
 			op3 = ops[3]
 			go_n(op3[1], op3[2], n)
-			gt = b3_pk_se(op3[3], gt, can_wat, is_r0)
+			gt = b3_pk(op3[3], gt, can_wat, is_r0, East, South, North)
 			m0 = mids[0]
 			go_n(m0[0], m0[1], n)
 			b3_fix_mid(2, False, False, False)
@@ -7701,7 +6187,7 @@ def b3_job16(i, d, a):
 				t = get_time() + 1.03
 				if t > gt:
 					gt = t
-				gt = b3_pk_se(4, gt, can_wat, is_r0)
+				gt = b3_pk(4, gt, can_wat, is_r0, East, South, North)
 			else:
 				if v1 >= 5:
 					swap(East)
@@ -7714,7 +6200,7 @@ def b3_job16(i, d, a):
 				t = get_time() + 1.03
 				if t > gt:
 					gt = t
-				gt = b3_pk_nw(4, gt, can_wat, is_r0)
+				gt = b3_pk(4, gt, can_wat, is_r0, North, West, East)
 			go_n(m0[0], m0[1], n)
 			plant(e_cac)
 			w = get_water()
@@ -7765,38 +6251,18 @@ def b3_job16(i, d, a):
 			for oi in range(nops):
 				op = ops[oi]
 				oc = op[0]
-				if oc == 0:
-					if oi > 0 or is_r0:
-						mv = op[3]
-						if mv != None:
-							for md in mv:
-								move(ds[md])
-						else:
-							go_n(op[1], op[2], n)
-					plant(e_cac)
-					w = get_water()
-					if is_r0 and can_wat and w < 0.14 and num_items(i_wat) >= 1:
-						use_item(i_wat)
-						w = get_water()
-					elif oi == nops - 1 and can_wat and w < 0.25 and num_items(i_wat) >= 3:
-						use_item(i_wat)
-						w = get_water()
-					t = get_time() + 1.0 / (1.0 + 3.8 * w) + 0.03
-					if t > gt:
-						gt = t
-				else:
-					if oi > 0 or is_r0:
-						mv = op[4]
-						if mv != None:
-							for md in mv:
-								move(ds[md])
-						else:
-							go_n(op[1], op[2], n)
-					is_lw = oi == nops - 1
-					if oc == 1:
-						gt = b3_pk_se(op[3], gt, is_lw and can_wat, is_r0)
+				if oi > 0 or is_r0:
+					mv = op[4]
+					if mv != None:
+						for md in mv:
+							move(ds[md])
 					else:
-						gt = b3_pk_nw(op[3], gt, is_lw and can_wat, is_r0)
+						go_n(op[1], op[2], n)
+				is_lw = oi == nops - 1
+				if oc == 1:
+					gt = b3_pk(op[3], gt, is_lw and can_wat, is_r0, East, South, North)
+				else:
+					gt = b3_pk(op[3], gt, is_lw and can_wat, is_r0, North, West, East)
 		else:
 			t0_r0 = get_time()
 			nac = len(acells)
@@ -7988,9 +6454,6 @@ RDIRS = [South, West, North, East]
 # a step's change of cell index (set for the maze's size in mz_explore)
 DD = [0, 1, 0, -1]
 MAZE_SECS = 90
-POLY_FARM = True
-WET_PK = True
-WET_POLY = True
 
 # ---- shared mazes --------------------------------------------------------------------------
 # One maze over the whole field and one drone per start cell (the centres of a grid of blocks).
@@ -8018,12 +6481,7 @@ MZ_CUR = 0
 MZ_PATH = {}
 MZ_ADJ = {}
 MZ_PROBE = {}
-MZ_SHORT = True
-MZ_ORDER = -1
 MZ_RACE = 4
-MZ_PRUNE = True
-MZ_RACE2 = 0
-MZ_PRUNE_MIN = 2
 MZ_LOST = 3.0
 MZ_GX = 1
 MZ_GY = 1
@@ -8031,11 +6489,8 @@ MZ_WAIT = 3
 MZ_RESCUE = 1.0
 MZ_PARKING = True
 MZ_PARK_MIN = 2
-MZ_NEXT = True
-MZ_EXP_USE = 99
 MZ_COST = 0
 MZ_GOAL = 0
-MZ_NEXT2 = True
 MZ_VIA = True
 MZ_UP = 0
 MZ_EARLY = 4
@@ -8056,7 +6511,6 @@ MERGE_MF = True
 # a wall on my map has come down: its shortest ways may leave the tree
 MZ_SC = False
 MZ_HEAL = True
-MZ_HOME = True
 MZ_HEALN = 24
 # with at least this many cells of my own, ways only to my cells and those a race takes me to
 MZ_PRX = 24
@@ -8113,30 +6567,6 @@ def mz_walk(a, b, lim):
 	for i in range(len(down) - 1, -1, -1):
 		move(dirs[down[i]])
 	return True
-
-
-def mz_paths(park):
-	dd = DD
-	adj = MZ_ADJ
-	own = MZ_OWN
-	race = MZ_RACE
-	if len(own) < MZ_PRX:
-		race = 999
-	path = {park: []}
-	q = [park]
-	i = 0
-	while i < len(q):
-		x = q[i]
-		i += 1
-		px = path[x]
-		if len(px) >= race and not (x in own):
-			continue
-		for k in adj[x]:
-			y = x + dd[k]
-			if not (y in path):
-				path[y] = px + [k]
-				q.append(y)
-	return path
 
 
 def mz_try(x):
@@ -8222,30 +6652,6 @@ def mz_try(x):
 
 
 
-def mz_dist(a, b):
-	dd = DD
-	pd = MZ_PD
-	dp = MZ_DP
-	d = 0
-	da = dp[a]
-	db = dp[b]
-	while da > db:
-		a -= dd[pd[a]]
-		da -= 1
-		d += 1
-	while db > da:
-		b -= dd[pd[b]]
-		db -= 1
-		d += 1
-	while a != b:
-		a -= dd[pd[a]]
-		b -= dd[pd[b]]
-		d += 2
-	return d
-
-
-
-
 def mz_seek(tc, chase):
 	# depth first toward cell tc, closer steps first; gives up once the treasure leaves tc.
 	# Returns the moves made, a simple path from where it started.
@@ -8305,147 +6711,6 @@ def mz_adopt(c):
 			if not (y in own) and y in adj:
 				own[y] = True
 				q.append(y)
-
-
-def mz_split(goal, per, cost, g0, park):
-	# give the half of my cells under one tree edge to a new drone (it starts where I stand)
-	global MZ_OWN
-	global MZ_PARK
-	global MZ_PATH
-	global MZ_KID
-	global MZ_BUY
-	global MZ_LOST
-	n = MZ_N
-	pd = MZ_PD
-	dp = MZ_DP
-	own = {}
-	extra = {}
-	md = 0
-	for x in MZ_OWN:
-		if dp[x] > md:
-			md = dp[x]
-	lv = []
-	for i in range(md + 1):
-		lv.append([])
-	for x in MZ_OWN:
-		lv[dp[x]].append(x)
-	for L in range(md + 1):
-		for x in lv[L]:
-			k = pd[x]
-			if k < 0 or (x - DX[k] - DY[k] * n) in own:
-				own[x] = True
-			else:
-				extra[x] = True
-	md = 0
-	for x in own:
-		if dp[x] > md:
-			md = dp[x]
-	byd = []
-	for i in range(md + 1):
-		byd.append([])
-	for x in own:
-		byd[dp[x]].append(x)
-	par = {}
-	cnt = {}
-	for x in own:
-		cnt[x] = 1
-		k = pd[x]
-		if k >= 0:
-			par[x] = x - DX[k] - DY[k] * n
-	for L in range(md, 0, -1):
-		for x in byd[L]:
-			cnt[par[x]] += cnt[x]
-	tot = len(own)
-	root = MZ_ROOT
-	best = -1
-	bv = 999999
-	for x in own:
-		if x != root:
-			v = abs(2 * cnt[x] - tot)
-			if v < bv:
-				bv = v
-				best = x
-	if best < 0:
-		return
-	sub = {best: True}
-	for L in range(dp[best] + 1, md + 1):
-		for x in byd[L]:
-			if par[x] in sub:
-				sub[x] = True
-	rest = {}
-	for x in own:
-		if not (x in sub):
-			rest[x] = True
-	ts = len(sub)
-	pa = best
-	for x in sub:
-		if 2 * cnt[x] > ts and dp[x] > dp[pa]:
-			pa = x
-	anc = {}
-	x = best
-	while x != root:
-		x = par[x]
-		anc[x] = True
-	tr = len(rest)
-	pb = root
-	for x in rest:
-		c = cnt[x]
-		if x in anc:
-			c -= ts
-		if 2 * c > tr and dp[x] > dp[pb]:
-			pb = x
-	MZ_BUY = 0
-	MZ_OWN = sub
-	MZ_PARK = pa
-	MZ_PATH = mz_paths(pa)
-	keep = MZ_LOST
-	MZ_LOST = 0
-	MZ_KID = None
-	h = spawn_drone(mz_kid, goal, per, cost, g0, park)
-	MZ_LOST = keep
-	for x in extra:
-		rest[x] = True
-	if h == None:
-		MZ_OWN = own
-		for x in extra:
-			MZ_OWN[x] = True
-		MZ_PARK = pb
-		MZ_PATH = mz_paths(pb)
-		return
-	MZ_KID = h
-	MZ_OWN = rest
-	MZ_PARK = pb
-	MZ_PATH = mz_paths(pb)
-
-
-def mz_kid(goal, per, cost, g0, park):
-	global MZ_MD
-	MZ_MD = max_drones()
-	r = mz_serve3(goal, per, cost, g0, park)
-	while r == 3:
-		sp = MZ_SPENT
-		goal -= sp
-		g0 -= sp
-		MZ_MD = max_drones()
-		mz_split(goal, per, cost, g0, park)
-		MZ_MD = max_drones()
-		r = mz_serve3(goal, per, cost, g0, park)
-	if r == 2:
-		# I emptied the maze: make the next one here once the others can be on their starts
-		n = MZ_N
-		g = num_items(Items.Gold)
-		finds = (goal - g) // per + 1
-		if g < goal and num_items(Items.Weird_Substance) >= cost * (min(finds, 300) + 1):
-			act = 200 / (400 * 1.5 ** num_unlocked(Unlocks.Speed))
-			t0 = get_time()
-			plant(Entities.Bush)
-			until = t0 + act * (MZ_WAIT + n)
-			while get_time() < until:
-				pass
-			use_item(Items.Weird_Substance, cost)
-	if MZ_KID != None:
-		wait_for(MZ_KID)
-	return 0
 
 
 def mz_life(me, goal, stop, st, start_at, park):
@@ -8531,7 +6796,7 @@ def mz_life2(me, goal, stop, st, start_at, park):
 				goal -= sp
 				g0 -= sp
 				MZ_MD = max_drones()
-				mz_split(goal, per, cost, g0, park)
+				mz_splitq(goal, per, cost, g0, park, 0)
 				MZ_MD = 0
 			else:
 				mz_splitq(goal, per, cost, g0, park, 2)
@@ -8644,11 +6909,9 @@ M6_MAX_FALL = 0
 M6_READY = False
 
 PLAN = True
-MARGIN = 1
 ROOM = 1
 SN = 0
 SS = 0
-SHORTCUT_LIMIT = 0
 K2 = 86
 HALVES = False
 IDX = []
@@ -8662,8 +6925,6 @@ WALK = []
 TO = []
 occ = []
 hist = []
-vis = []
-fills = [0]
 fills2 = [0]
 NB2 = []
 COR = []
@@ -8676,15 +6937,6 @@ SPLITS = 0
 FALLS = 0
 
 
-NBLK = 0
-RDIR = []
-RPOS = []
-NMODES = 40
-JMAX = 1
-SKIP = True
-TB = None
-DV = None
-CH = None
 
 
 
@@ -8820,13 +7072,13 @@ def mz_explore3(si):
 				b = bk[k]
 				adj[c] = [b]
 				ks = []
-				if b != 0 and not ((c + n) in dp) and can_move(North):
+				if b != 0 and can_move(North) and not ((c + n) in dp):
 					ks.append(0)
-				if b != 1 and not ((c + 1) in dp) and can_move(East):
+				if b != 1 and can_move(East) and not ((c + 1) in dp):
 					ks.append(1)
-				if b != 2 and not ((c - n) in dp) and can_move(South):
+				if b != 2 and can_move(South) and not ((c - n) in dp):
 					ks.append(2)
-				if b != 3 and not ((c - 1) in dp) and can_move(West):
+				if b != 3 and can_move(West) and not ((c - 1) in dp):
 					ks.append(3)
 				kids.append(ks)
 				pending += len(ks)
@@ -8916,9 +7168,9 @@ def mz_explore3(si):
 			ks2 = []
 			hit = False
 			tie = False
-			if b != 0:
+			if b != 0 and can_move(North):
 				nc = c + n
-				if not (nc in dp) and can_move(North):
+				if not (nc in dp):
 					if nc in si:
 						pd[nc] = 0
 						dp[nc] = nd + 1
@@ -8932,9 +7184,9 @@ def mz_explore3(si):
 						ks2.append(0)
 					else:
 						ks.append(0)
-			if b != 1:
+			if b != 1 and can_move(East):
 				nc = c + 1
-				if not (nc in dp) and can_move(East):
+				if not (nc in dp):
 					if nc in si:
 						pd[nc] = 1
 						dp[nc] = nd + 1
@@ -8948,9 +7200,9 @@ def mz_explore3(si):
 						ks2.append(1)
 					else:
 						ks.append(1)
-			if b != 2:
+			if b != 2 and can_move(South):
 				nc = c - n
-				if not (nc in dp) and can_move(South):
+				if not (nc in dp):
 					if nc in si:
 						pd[nc] = 2
 						dp[nc] = nd + 1
@@ -8964,9 +7216,9 @@ def mz_explore3(si):
 						ks2.append(2)
 					else:
 						ks.append(2)
-			if b != 3:
+			if b != 3 and can_move(West):
 				nc = c - 1
-				if not (nc in dp) and can_move(West):
+				if not (nc in dp):
 					if nc in si:
 						pd[nc] = 3
 						dp[nc] = nd + 1
@@ -9058,7 +7310,6 @@ def mz_explore3(si):
 
 
 
-BG_BLK = 3
 SD1 = []
 SW1 = []
 ST1 = []
@@ -9067,45 +7318,7 @@ SW2 = []
 ST2 = []
 ST0 = []
 G2 = None
-BGB = []
 BGT = None
-CX = [1, 1, -1, -1]
-CY = [1, -1, -1, 1]
-
-
-def dn_rows(j, d, a, b):
-	# drone j of d: the neighbour tables the free phase needs, for its slice of the cells
-	S = SS
-	N = SN
-	nb = []
-	nb2 = []
-	cor = []
-	for i in range(j * S // d, (j + 1) * S // d):
-		row = []
-		r2 = []
-		q = []
-		px = PX[i]
-		py = PY[i]
-		for k in range(4):
-			x = px + DX[k]
-			y = py + DY[k]
-			if x >= 0 and x < N and y >= 0 and y < N:
-				c = IDX[x][y]
-				row.append(c)
-				r2.append(c)
-			else:
-				row.append(-1)
-				r2.append(S)
-			x = px + CX[k]
-			y = py + CY[k]
-			if x >= 0 and x < N and y >= 0 and y < N:
-				q.append(IDX[x][y])
-			else:
-				q.append(S)
-		nb.append(row)
-		nb2.append(r2)
-		cor.append(q)
-	return [nb, nb2, cor]
 
 
 def cyc_rep(arr):
@@ -9119,7 +7332,9 @@ def cyc_chunk(lo, hi):
 	S = SS
 	nb = NB
 	drs = DIRS
-	ed = []
+	ah = []
+	wy = []
+	to = []
 	nx = []
 	d1 = []
 	w1 = []
@@ -9153,10 +7368,9 @@ def cyc_chunk(lo, hi):
 					pos -= 1
 				if d == 1:
 					nx.append(drs[k])
-		e_l = []
-		for q in range(len(ds)):
-			e_l.append((ds[q], ts[q], ws[q]))
-		ed.append(e_l)
+		ah.append(ds)
+		wy.append(ws)
+		to.append(ts)
 		b1 = 1000000
 		b1w = 0
 		b2 = 1000000
@@ -9175,7 +7389,7 @@ def cyc_chunk(lo, hi):
 		w1.append(b1w)
 		d2.append(b2)
 		w2.append(b2w)
-	return [nx, d1, w1, d2, w2, ed]
+	return [ah, wy, to, nx, d1, w1, d2, w2]
 
 def cyc_u1(arr, off, laps):
 	base = []
@@ -9195,18 +7409,12 @@ def cyc_u_pair(a0, a1, off0, off1, laps):
 def cyc_u_tri(a0, a1, a2, off0, off1, off2, laps):
 	return [cyc_u1(a0, off0, laps), cyc_u1(a1, off1, laps), cyc_u1(a2, off2, laps)]
 
-def cyc_ut(lo_lp, hi_lp, base):
-	out = []
-	ap = out.append
-	for lp in range(lo_lp, hi_lp):
-		b = lp * 256
-		for d_nx, sd2, swm, d_sw2, st2, sd1, d_sw1, st1, kg2, ksw2 in base:
-			ap((d_nx, sd2 + b, swm + b, d_sw2, st2 + b, sd1 + b, d_sw1, st1 + b, kg2 + b, ksw2 + b))
-	return out
-
 def cyc_tables(a, b):
 	if a == 1:
-		return list(range(2048))
+		z = [0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0]
+		while len(z) < 2048:
+			z = z + z
+		return z
 	S = SS
 	half = S // 2
 	hc = spawn_drone(cyc_chunk, half, S)
@@ -9215,12 +7423,14 @@ def cyc_tables(a, b):
 		c1 = wait_for(hc)
 	else:
 		c1 = cyc_chunk(half, S)
-	nx = c0[0] + c1[0]
-	d1 = c0[1] + c1[1]
-	w1 = c0[2] + c1[2]
-	d2 = c0[3] + c1[3]
-	w2 = c0[4] + c1[4]
-	ed = c0[5] + c1[5]
+	ah = c0[0] + c1[0]
+	wy = c0[1] + c1[1]
+	to = c0[2] + c1[2]
+	nx = c0[3] + c1[3]
+	d1 = c0[4] + c1[4]
+	w1 = c0[5] + c1[5]
+	d2 = c0[6] + c1[6]
+	w2 = c0[7] + c1[7]
 	g = []
 	for i in range(S):
 		g.append(0)
@@ -9232,50 +7442,65 @@ def cyc_tables(a, b):
 			m = d2[i]
 		g[i] = m
 	swm = M6_SW2_MAX
-	base = []
-	for i in range(S):
-		base.append((nx[i], i + d2[i] - 256, i + swm[i] - 256, w2[i], i + d2[i], i + d1[i] - 256, w1[i], i + d1[i], i + g[i], i + swm[i]))
-	h1 = spawn_drone(cyc_ut, 4, 8, base)
-	h2 = spawn_drone(cyc_ut, 8, 12, base)
-	h3 = spawn_drone(cyc_ut, 12, 16, base)
-	u0 = cyc_ut(0, 4, base)
+	laps = 16
+	h1 = spawn_drone(cyc_u_tri, d2, swm, d1, -256, -256, -256, laps)
+	h2 = spawn_drone(cyc_u_pair, d2, d1, 0, 0, laps)
+	h3 = spawn_drone(cyc_u_pair, g, swm, 0, 0, laps)
 	nx_e = cyc_rep(nx)
+	w2_e = cyc_rep(w2)
+	w1_e = cyc_rep(w1)
 	nx_m = [nx[255]] + nx_e
 	if h1 != None:
-		u1 = wait_for(h1)
+		r1 = wait_for(h1)
 	else:
-		u1 = cyc_ut(4, 8, base)
+		r1 = cyc_u_tri(d2, swm, d1, -256, -256, -256, laps)
 	if h2 != None:
-		u2 = wait_for(h2)
+		r2 = wait_for(h2)
 	else:
-		u2 = cyc_ut(8, 12, base)
+		r2 = cyc_u_pair(d2, d1, 0, 0, laps)
 	if h3 != None:
-		u3 = wait_for(h3)
+		r3 = wait_for(h3)
 	else:
-		u3 = cyc_ut(12, 16, base)
-	u_tab = u0 + u1 + u2 + u3
-	return [u_tab, nx_m, nx_e, nx, ed]
-
-
-U_TAB = None
+		r3 = cyc_u_pair(g, swm, 0, 0, laps)
+	return [ah, wy, to, nx_e, r1[2], w1_e, r2[1], r1[0], w2_e, r2[0], r1[1], r3[0], r3[1], nx_m, nx]
 
 
 def get_tables():
 	global BGT
-	global U_TAB
+	global AHEAD
+	global WAY
+	global TO
 	global NEXT
 	global WALK
+	global SD1
+	global SW1
+	global ST1
+	global SD2
+	global SW2
+	global ST2
+	global ST0
+	global G2
 	if BGT != None:
 		r = wait_for(BGT)
 		BGT = None
+		AHEAD = r[0]
+		WAY = r[1]
+		TO = r[2]
+		NEXT = r[3]
+		SD1 = r[4]
+		SW1 = r[5]
+		ST1 = r[6]
+		SD2 = r[7]
+		SW2 = r[8]
+		ST2 = r[9]
+		ST0 = r[10]
+		G2 = r[11]
+		global SW2U_E
 		global NXM_E
 		global NEXT0
-		global EDGES
-		U_TAB = r[0]
-		NXM_E = r[1]
-		NEXT = r[2]
-		NEXT0 = r[3]
-		EDGES = r[4]
+		SW2U_E = r[12]
+		NXM_E = r[13]
+		NEXT0 = r[14]
 		global HB
 		HB = wait_for(BGH)
 		if HALVES:
@@ -9304,259 +7529,593 @@ M6_IA0T = None
 M6_LAT1 = None
 M6_LAT2 = None
 
-def m6_path_to_dirs(p):
-	ds = []
-	for i in range(len(p) - 1):
-		a = p[i]
-		b = p[i + 1]
-		if b[0] > a[0]:
-			ds.append(East)
-		elif b[0] < a[0]:
-			ds.append(West)
-		elif b[1] > a[1]:
-			ds.append(North)
-		else:
-			ds.append(South)
-	return ds
+def m6_path_to_dirs(arr):
+	nn = len(arr)
+	bt = []
+	b = 8
+	while b < nn:
+		bt.append(arr[b:])
+		b += 8
+	bt.append(NOM)
+	return bt
 
 def m6_mk_4x8(j, m):
+	H = 4 * (j + 1)
+	nc = 8 * H
+	z = [0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0]
+	while len(z) * 2 <= nc:
+		z = z + z
+	pos = z + []
+	while len(pos) < nc:
+		pos = pos + [0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0]
+	dl = []
+	dr = []
+	al = dl.append
+	ar = dr.append
 	if j == 0:
 		x = 0
 		y = 0
-		p = [(0, 0)]
+		idx = 0
 		for ch in M6_J0S[m]:
+			idx += 1
 			if ch == "E":
 				x += 1
+				al(West)
+				ar(East)
 			elif ch == "W":
 				x -= 1
+				al(East)
+				ar(West)
 			elif ch == "N":
 				y += 1
+				al(North)
+				ar(South)
 			else:
 				y -= 1
-			p.append((x, y))
-		return p
+				al(South)
+				ar(North)
+			pos[x * 4 + y] = idx
+		return [dl, dr, pos]
 	r0 = 4 * j
-	H = r0 + 4
-	p = []
+	idx = 0
 	if m < 6:
 		a = m + 1
-		for y in range(r0 + 1):
-			p.append((0, y))
+		for y in range(1, r0 + 1):
+			idx += 1
+			al(North)
+			ar(South)
+			pos[y] = idx
 		for x in range(1, a + 1):
-			p.append((x, r0))
+			idx += 1
+			al(West)
+			ar(East)
+			pos[x * H + r0] = idx
 		for ri in range(r0):
 			y = r0 - 1 - ri
+			idx += 1
+			al(South)
+			ar(North)
 			if ri % 2 == 0:
-				for x in range(a, 0, -1):
-					p.append((x, y))
+				pos[a * H + y] = idx
+				for x in range(a - 1, 0, -1):
+					idx += 1
+					al(East)
+					ar(West)
+					pos[x * H + y] = idx
 			else:
-				for x in range(1, a + 1):
-					p.append((x, y))
-		for ri in range(r0):
-			if ri % 2 == 0:
-				for x in range(a + 1, 8):
-					p.append((x, ri))
+				pos[H + y] = idx
+				for x in range(2, a + 1):
+					idx += 1
+					al(West)
+					ar(East)
+					pos[x * H + y] = idx
+		idx += 1
+		al(West)
+		ar(East)
+		pos[(a + 1) * H] = idx
+		for x in range(a + 2, 8):
+			idx += 1
+			al(West)
+			ar(East)
+			pos[x * H] = idx
+		for ri in range(1, r0):
+			idx += 1
+			al(North)
+			ar(South)
+			if ri % 2 == 1:
+				pos[7 * H + ri] = idx
+				for x in range(6, a, -1):
+					idx += 1
+					al(East)
+					ar(West)
+					pos[x * H + ri] = idx
 			else:
-				for x in range(7, a, -1):
-					p.append((x, ri))
-		for x in range(a + 1, 8):
-			p.append((x, r0))
-		for x in range(7, -1, -1):
-			p.append((x, r0 + 1))
-		for x in range(8):
-			p.append((x, r0 + 2))
-		for x in range(7, -1, -1):
-			p.append((x, r0 + 3))
-		return p
+				pos[(a + 1) * H + ri] = idx
+				for x in range(a + 2, 8):
+					idx += 1
+					al(West)
+					ar(East)
+					pos[x * H + ri] = idx
+		idx += 1
+		al(North)
+		ar(South)
+		pos[(a + 1) * H + r0] = idx
+		for x in range(a + 2, 8):
+			idx += 1
+			al(West)
+			ar(East)
+			pos[x * H + r0] = idx
+		idx += 1
+		al(North)
+		ar(South)
+		pos[7 * H + r0 + 1] = idx
+		for x in range(6, -1, -1):
+			idx += 1
+			al(East)
+			ar(West)
+			pos[x * H + r0 + 1] = idx
+		idx += 1
+		al(North)
+		ar(South)
+		pos[r0 + 2] = idx
+		for x in range(1, 8):
+			idx += 1
+			al(West)
+			ar(East)
+			pos[x * H + r0 + 2] = idx
+		idx += 1
+		al(North)
+		ar(South)
+		pos[7 * H + r0 + 3] = idx
+		for x in range(6, -1, -1):
+			idx += 1
+			al(East)
+			ar(West)
+			pos[x * H + r0 + 3] = idx
+		return [dl, dr, pos]
 	if m < 12:
 		a = m - 5
-		for y in range(r0 + 3):
-			p.append((0, y))
+		for y in range(1, r0 + 3):
+			idx += 1
+			al(North)
+			ar(South)
+			pos[y] = idx
 		for x in range(1, a + 1):
-			p.append((x, r0 + 2))
-		for x in range(a, 0, -1):
-			p.append((x, r0 + 1))
-		for x in range(1, a + 1):
-			p.append((x, r0))
+			idx += 1
+			al(West)
+			ar(East)
+			pos[x * H + r0 + 2] = idx
+		idx += 1
+		al(South)
+		ar(North)
+		pos[a * H + r0 + 1] = idx
+		for x in range(a - 1, 0, -1):
+			idx += 1
+			al(East)
+			ar(West)
+			pos[x * H + r0 + 1] = idx
+		idx += 1
+		al(South)
+		ar(North)
+		pos[H + r0] = idx
+		for x in range(2, a + 1):
+			idx += 1
+			al(West)
+			ar(East)
+			pos[x * H + r0] = idx
 		for ri in range(r0):
 			y = r0 - 1 - ri
+			idx += 1
+			al(South)
+			ar(North)
 			if ri % 2 == 0:
-				for x in range(a, 0, -1):
-					p.append((x, y))
+				pos[a * H + y] = idx
+				for x in range(a - 1, 0, -1):
+					idx += 1
+					al(East)
+					ar(West)
+					pos[x * H + y] = idx
 			else:
-				for x in range(1, a + 1):
-					p.append((x, y))
-		for ri in range(r0 + 3):
-			if ri % 2 == 0:
-				for x in range(a + 1, 8):
-					p.append((x, ri))
+				pos[H + y] = idx
+				for x in range(2, a + 1):
+					idx += 1
+					al(West)
+					ar(East)
+					pos[x * H + y] = idx
+		idx += 1
+		al(West)
+		ar(East)
+		pos[(a + 1) * H] = idx
+		for x in range(a + 2, 8):
+			idx += 1
+			al(West)
+			ar(East)
+			pos[x * H] = idx
+		for ri in range(1, r0 + 3):
+			idx += 1
+			al(North)
+			ar(South)
+			if ri % 2 == 1:
+				pos[7 * H + ri] = idx
+				for x in range(6, a, -1):
+					idx += 1
+					al(East)
+					ar(West)
+					pos[x * H + ri] = idx
 			else:
-				for x in range(7, a, -1):
-					p.append((x, ri))
-		for x in range(7, -1, -1):
-			p.append((x, r0 + 3))
-		return p
-	for x in range(8):
-		p.append((x, 0))
+				pos[(a + 1) * H + ri] = idx
+				for x in range(a + 2, 8):
+					idx += 1
+					al(West)
+					ar(East)
+					pos[x * H + ri] = idx
+		idx += 1
+		al(North)
+		ar(South)
+		pos[7 * H + r0 + 3] = idx
+		for x in range(6, -1, -1):
+			idx += 1
+			al(East)
+			ar(West)
+			pos[x * H + r0 + 3] = idx
+		return [dl, dr, pos]
+	for x in range(1, 8):
+		idx += 1
+		al(West)
+		ar(East)
+		pos[x * H] = idx
 	for y in range(1, H):
-		p.append((7, y))
+		idx += 1
+		al(North)
+		ar(South)
+		pos[7 * H + y] = idx
 	for x in range(6, 0, -1):
-		p.append((x, H - 1))
+		idx += 1
+		al(East)
+		ar(West)
+		pos[x * H + H - 1] = idx
 	for ri in range(H - 2):
 		y = H - 2 - ri
+		idx += 1
+		al(South)
+		ar(North)
 		if ri % 2 == 0:
-			for x in range(1, 7):
-				p.append((x, y))
+			pos[H + y] = idx
+			for x in range(2, 7):
+				idx += 1
+				al(West)
+				ar(East)
+				pos[x * H + y] = idx
 		else:
-			for x in range(6, 0, -1):
-				p.append((x, y))
-	for y in range(1, H):
-		p.append((0, y))
-	return p
+			pos[6 * H + y] = idx
+			for x in range(5, 0, -1):
+				idx += 1
+				al(East)
+				ar(West)
+				pos[x * H + y] = idx
+	idx += 1
+	al(East)
+	ar(West)
+	pos[1] = idx
+	for y in range(2, H):
+		idx += 1
+		al(North)
+		ar(South)
+		pos[y] = idx
+	return [dl, dr, pos]
 
 def m6_mk_cross(ctype, m):
-	p = []
+	H = 4
+	if ctype > 0:
+		H = 8
+	z = [0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0]
+	z = z + z
+	z = z + z
+	if H == 8:
+		z = z + z
+	pos = z + []
+	ds = []
+	dsr = []
+	a1 = ds.append
+	a2 = dsr.append
+	idx = 0
 	if ctype == 0:
 		a = 8 + m
-		p.append((7, 0))
-		p.append((7, 1))
+		pos[28] = 0
+		idx = 1
+		a1(North)
+		a2(South)
+		pos[29] = 1
 		for x in range(8, a + 1):
-			p.append((x, 1))
-		for x in range(a, 7, -1):
-			p.append((x, 2))
-		p.append((7, 2))
-		for x in range(6, 0, -1):
-			p.append((x, 2))
-		for x in range(1, 7):
-			p.append((x, 1))
-		for x in range(6, -1, -1):
-			p.append((x, 0))
-		p.append((0, 1))
-		p.append((0, 2))
-		p.append((0, 3))
+			idx += 1
+			a1(East)
+			a2(West)
+			pos[x * 4 + 1] = idx
+		idx += 1
+		a1(North)
+		a2(South)
+		pos[a * 4 + 2] = idx
+		for x in range(a - 1, 0, -1):
+			idx += 1
+			a1(West)
+			a2(East)
+			pos[x * 4 + 2] = idx
+		idx += 1
+		a1(South)
+		a2(North)
+		pos[5] = idx
+		for x in range(2, 7):
+			idx += 1
+			a1(East)
+			a2(West)
+			pos[x * 4 + 1] = idx
+		idx += 1
+		a1(South)
+		a2(North)
+		pos[24] = idx
+		for x in range(5, -1, -1):
+			idx += 1
+			a1(West)
+			a2(East)
+			pos[x * 4] = idx
+		for y in range(1, 4):
+			idx += 1
+			a1(North)
+			a2(South)
+			pos[y] = idx
 		for x in range(1, 16):
-			p.append((x, 3))
-		for x in range(15, a, -1):
-			p.append((x, 2))
-		for x in range(a + 1, 16):
-			p.append((x, 1))
-		for x in range(15, 7, -1):
-			p.append((x, 0))
-		return p
+			idx += 1
+			a1(East)
+			a2(West)
+			pos[x * 4 + 3] = idx
+		idx += 1
+		a1(South)
+		a2(North)
+		pos[62] = idx
+		for x in range(14, a, -1):
+			idx += 1
+			a1(West)
+			a2(East)
+			pos[x * 4 + 2] = idx
+		idx += 1
+		a1(South)
+		a2(North)
+		pos[(a + 1) * 4 + 1] = idx
+		for x in range(a + 2, 16):
+			idx += 1
+			a1(East)
+			a2(West)
+			pos[x * 4 + 1] = idx
+		idx += 1
+		a1(South)
+		a2(North)
+		pos[60] = idx
+		for x in range(14, 7, -1):
+			idx += 1
+			a1(West)
+			a2(East)
+			pos[x * 4] = idx
+		return [ds, dsr, pos]
 	if ctype == 1:
 		a = 8 + m
-		for y in range(6):
-			p.append((7, y))
+		pos[56] = 0
+		for y in range(1, 6):
+			idx += 1
+			a1(North)
+			a2(South)
+			pos[56 + y] = idx
 		for x in range(8, a + 1):
-			p.append((x, 5))
-		for x in range(a, 7, -1):
-			p.append((x, 6))
-		p.append((7, 6))
-		ri = 0
-		for y in range(6, 0, -1):
-			if ri % 2 == 0:
-				for x in range(6, 0, -1):
-					p.append((x, y))
+			idx += 1
+			a1(East)
+			a2(West)
+			pos[x * 8 + 5] = idx
+		idx += 1
+		a1(North)
+		a2(South)
+		pos[a * 8 + 6] = idx
+		for x in range(a - 1, 0, -1):
+			idx += 1
+			a1(West)
+			a2(East)
+			pos[x * 8 + 6] = idx
+		ri = 1
+		for y in range(5, 0, -1):
+			idx += 1
+			a1(South)
+			a2(North)
+			if ri % 2 == 1:
+				pos[8 + y] = idx
+				for x in range(2, 7):
+					idx += 1
+					a1(East)
+					a2(West)
+					pos[x * 8 + y] = idx
 			else:
-				for x in range(1, 7):
-					p.append((x, y))
+				pos[48 + y] = idx
+				for x in range(5, 0, -1):
+					idx += 1
+					a1(West)
+					a2(East)
+					pos[x * 8 + y] = idx
 			ri += 1
-		for x in range(6, -1, -1):
-			p.append((x, 0))
+		idx += 1
+		a1(South)
+		a2(North)
+		pos[48] = idx
+		for x in range(5, -1, -1):
+			idx += 1
+			a1(West)
+			a2(East)
+			pos[x * 8] = idx
 		for y in range(1, 8):
-			p.append((0, y))
+			idx += 1
+			a1(North)
+			a2(South)
+			pos[y] = idx
 		for x in range(1, 16):
-			p.append((x, 7))
-		for x in range(15, a, -1):
-			p.append((x, 6))
-		for x in range(a + 1, 16):
-			p.append((x, 5))
-		for x in range(15, 7, -1):
-			p.append((x, 4))
-		return p
+			idx += 1
+			a1(East)
+			a2(West)
+			pos[x * 8 + 7] = idx
+		idx += 1
+		a1(South)
+		a2(North)
+		pos[126] = idx
+		for x in range(14, a, -1):
+			idx += 1
+			a1(West)
+			a2(East)
+			pos[x * 8 + 6] = idx
+		idx += 1
+		a1(South)
+		a2(North)
+		pos[(a + 1) * 8 + 5] = idx
+		for x in range(a + 2, 16):
+			idx += 1
+			a1(East)
+			a2(West)
+			pos[x * 8 + 5] = idx
+		idx += 1
+		a1(South)
+		a2(North)
+		pos[124] = idx
+		for x in range(14, 7, -1):
+			idx += 1
+			a1(West)
+			a2(East)
+			pos[x * 8 + 4] = idx
+		return [ds, dsr, pos]
 	a = 9 + m
-	p.append((7, 4))
-	p.append((7, 5))
-	for y in range(5, 0, -1):
-		p.append((8, y))
+	pos[60] = 0
+	idx = 1
+	a1(North)
+	a2(South)
+	pos[61] = 1
+	idx = 2
+	a1(East)
+	a2(West)
+	pos[69] = 2
+	for y in range(4, 0, -1):
+		idx += 1
+		a1(South)
+		a2(North)
+		pos[64 + y] = idx
 	for x in range(9, a + 1):
-		p.append((x, 1))
+		idx += 1
+		a1(East)
+		a2(West)
+		pos[x * 8 + 1] = idx
 	ri = 0
 	for y in range(2, 7):
+		idx += 1
+		a1(North)
+		a2(South)
 		if ri % 2 == 0:
-			for x in range(a, 8, -1):
-				p.append((x, y))
+			pos[a * 8 + y] = idx
+			for x in range(a - 1, 8, -1):
+				idx += 1
+				a1(West)
+				a2(East)
+				pos[x * 8 + y] = idx
 		else:
-			for x in range(9, a + 1):
-				p.append((x, y))
+			pos[72 + y] = idx
+			for x in range(10, a + 1):
+				idx += 1
+				a1(East)
+				a2(West)
+				pos[x * 8 + y] = idx
 		ri += 1
-	p.append((8, 6))
-	p.append((7, 6))
-	for x in range(6, 0, -1):
-		p.append((x, 6))
-	for x in range(1, 7):
-		p.append((x, 5))
-	for x in range(6, -1, -1):
-		p.append((x, 4))
-	p.append((0, 5))
-	p.append((0, 6))
-	p.append((0, 7))
+	idx += 1
+	a1(West)
+	a2(East)
+	pos[70] = idx
+	for x in range(7, 0, -1):
+		idx += 1
+		a1(West)
+		a2(East)
+		pos[x * 8 + 6] = idx
+	idx += 1
+	a1(South)
+	a2(North)
+	pos[13] = idx
+	for x in range(2, 7):
+		idx += 1
+		a1(East)
+		a2(West)
+		pos[x * 8 + 5] = idx
+	idx += 1
+	a1(South)
+	a2(North)
+	pos[52] = idx
+	for x in range(5, -1, -1):
+		idx += 1
+		a1(West)
+		a2(East)
+		pos[x * 8 + 4] = idx
+	for y in range(5, 8):
+		idx += 1
+		a1(North)
+		a2(South)
+		pos[y] = idx
 	for x in range(1, 16):
-		p.append((x, 7))
+		idx += 1
+		a1(East)
+		a2(West)
+		pos[x * 8 + 7] = idx
 	ri = 0
 	for y in range(6, 0, -1):
+		idx += 1
+		a1(South)
+		a2(North)
 		if ri % 2 == 0:
-			for x in range(15, a, -1):
-				p.append((x, y))
+			pos[120 + y] = idx
+			for x in range(14, a, -1):
+				idx += 1
+				a1(West)
+				a2(East)
+				pos[x * 8 + y] = idx
 		else:
-			for x in range(a + 1, 16):
-				p.append((x, y))
+			pos[(a + 1) * 8 + y] = idx
+			for x in range(a + 2, 16):
+				idx += 1
+				a1(East)
+				a2(West)
+				pos[x * 8 + y] = idx
 		ri += 1
-	for x in range(15, 7, -1):
-		p.append((x, 0))
-	return p
+	idx += 1
+	a1(South)
+	a2(North)
+	pos[120] = idx
+	for x in range(14, 7, -1):
+		idx += 1
+		a1(West)
+		a2(East)
+		pos[x * 8] = idx
+	return [ds, dsr, pos]
 
 def m6_blk_worker(tasks):
 	out = []
-	dm_l = {East: West, West: East, North: North, South: South}
-	dm_r = {East: East, West: West, North: South, South: North}
-	dm_rot = {East: West, West: East, North: South, South: North}
 	for tk in tasks:
 		if tk[0] == 0:
 			j = tk[1]
 			m = tk[2]
-			p = m6_mk_4x8(j, m)
-			H = 4 * (j + 1)
-			ds = m6_path_to_dirs(p)
-			dl = []
-			dr = []
-			for d in ds:
-				dl.append(dm_l[d])
-				dr.append(dm_r[d])
-			pos = []
-			for _q in range(8 * H):
-				pos.append(0)
-			for idx in range(len(p)):
-				pos[p[idx][0] * H + p[idx][1]] = idx
-			out.append([0, j, m, dl + [North], dl + [East], dr + [South], dr + [West], pos])
+			r = m6_mk_4x8(j, m)
+			dl = r[0]
+			dr = r[1]
+			ln = dl + [North]
+			le = dl + [East]
+			rs = dr + [South]
+			rw = dr + [West]
+			out.append([0, j, m, ln, le, rs, rw, r[2], m6_path_to_dirs(ln), m6_path_to_dirs(le), m6_path_to_dirs(rs), m6_path_to_dirs(rw)])
 		else:
 			ct = tk[1]
 			m = tk[2]
-			p = m6_mk_cross(ct, m)
-			ds = m6_path_to_dirs(p)
-			dsr = []
-			for d in ds:
-				dsr.append(dm_rot[d])
-			H = 4
-			if ct > 0:
-				H = 8
-			pos = []
-			for _q in range(16 * H):
-				pos.append(0)
-			for idx in range(len(p)):
-				pos[p[idx][0] * H + p[idx][1]] = idx
-			out.append([1, ct, m, ds + [South], dsr + [North], pos])
+			r = m6_mk_cross(ct, m)
+			c0 = r[0] + [South]
+			c1 = r[1] + [North]
+			out.append([1, ct, m, c0, c1, r[2], m6_path_to_dirs(c0), m6_path_to_dirs(c1)])
 	return out
+
 
 def m6_blk_setup():
 	tasks = []
@@ -9596,12 +8155,20 @@ def m6_blk_setup():
 	rdir_rs = [[], [], []]
 	rdir_rw = [[], [], []]
 	rpos = [[], [], []]
+	rsuf_ln = [[], [], []]
+	rsuf_le = [[], [], []]
+	rsuf_rs = [[], [], []]
+	rsuf_rw = [[], [], []]
 	for _m in range(nm0):
 		rdir_ln[0].append(0)
 		rdir_le[0].append(0)
 		rdir_rs[0].append(0)
 		rdir_rw[0].append(0)
 		rpos[0].append(0)
+		rsuf_ln[0].append(0)
+		rsuf_le[0].append(0)
+		rsuf_rs[0].append(0)
+		rsuf_rw[0].append(0)
 	for j in range(1, 3):
 		for _m in range(13):
 			rdir_ln[j].append(0)
@@ -9609,8 +8176,13 @@ def m6_blk_setup():
 			rdir_rs[j].append(0)
 			rdir_rw[j].append(0)
 			rpos[j].append(0)
+			rsuf_ln[j].append(0)
+			rsuf_le[j].append(0)
+			rsuf_rs[j].append(0)
+			rsuf_rw[j].append(0)
 	cdir = [[], [], [], [], [], []]
 	cpos = [[], [], []]
+	csuf = [[], [], [], [], [], []]
 	for ct in range(3):
 		nc = 7
 		if ct == 2:
@@ -9619,19 +8191,30 @@ def m6_blk_setup():
 			cdir[2 * ct].append(0)
 			cdir[2 * ct + 1].append(0)
 			cpos[ct].append(0)
+			csuf[2 * ct].append(0)
+			csuf[2 * ct + 1].append(0)
 	for r in rs:
 		for e in r:
 			if e[0] == 0:
-				rdir_ln[e[1]][e[2]] = e[3]
-				rdir_le[e[1]][e[2]] = e[4]
-				rdir_rs[e[1]][e[2]] = e[5]
-				rdir_rw[e[1]][e[2]] = e[6]
-				rpos[e[1]][e[2]] = e[7]
+				j1 = e[1]
+				m1 = e[2]
+				rdir_ln[j1][m1] = e[3]
+				rdir_le[j1][m1] = e[4]
+				rdir_rs[j1][m1] = e[5]
+				rdir_rw[j1][m1] = e[6]
+				rpos[j1][m1] = e[7]
+				rsuf_ln[j1][m1] = e[8]
+				rsuf_le[j1][m1] = e[9]
+				rsuf_rs[j1][m1] = e[10]
+				rsuf_rw[j1][m1] = e[11]
 			else:
 				ct = e[1]
-				cdir[2 * ct][e[2]] = e[3]
-				cdir[2 * ct + 1][e[2]] = e[4]
-				cpos[ct][e[2]] = e[5]
+				m1 = e[2]
+				cdir[2 * ct][m1] = e[3]
+				cdir[2 * ct + 1][m1] = e[4]
+				cpos[ct][m1] = e[5]
+				csuf[2 * ct][m1] = e[6]
+				csuf[2 * ct + 1][m1] = e[7]
 	abt = []
 	acxt = []
 	acyt = []
@@ -9660,20 +8243,27 @@ def m6_blk_setup():
 		acyt.append(r_cy)
 		la0t.append(r_la)
 	rdir_by = []
+	rsuf_by = []
 	for sg in range(8):
 		row = []
+		srow = []
 		for p in range(3):
 			if sg < 4:
 				if sg + p == 3:
 					row.append(rdir_le[p])
+					srow.append(rsuf_le[p])
 				else:
 					row.append(rdir_ln[p])
+					srow.append(rsuf_ln[p])
 			else:
 				if sg + p == 7:
 					row.append(rdir_rw[p])
+					srow.append(rsuf_rw[p])
 				else:
 					row.append(rdir_rs[p])
+					srow.append(rsuf_rs[p])
 		rdir_by.append(row)
+		rsuf_by.append(srow)
 	m6s = []
 	for _i in range(256):
 		if PX[_i] < 8:
@@ -9720,13 +8310,15 @@ def m6_blk_setup():
 		ia0t.append(ri)
 		lat1.append(r1)
 		lat2.append(r2)
-	cellt = []
-	for x in range(16):
-		r_c = []
-		for y in range(16):
-			r_c.append((abt[x][y], la0t[x][y], acxt[x][y], cla4t[x][y], cla8t[x][y], bm0t[x][y], ia0t[x][y], lat1[x][y], lat2[x][y]))
-		cellt.append(r_c)
-	return [rdir_by, rpos, cdir, cpos, abt, acxt, acyt, la0t, m6s, rdir0, base_d, cla4t, cla8t, bm0t, ia0t, lat1, lat2, cellt]
+	rsuf0 = (rsuf_by[0][0], rsuf_by[1][0], rsuf_by[2][0], rsuf_by[3][0], rsuf_by[4][0], rsuf_by[5][0], rsuf_by[6][0], rsuf_by[7][0])
+	base_s = (rsuf0[0][0], rsuf0[1][0], rsuf0[2][0], rsuf0[3][0], rsuf0[4][0], rsuf0[5][0], rsuf0[6][0], rsuf0[7][0])
+	bte = [0]
+	bti = [0]
+	for _q in range(1, 96):
+		g_q = (_q - 1) // 8
+		bte.append((g_q + 1) * 8)
+		bti.append(g_q)
+	return [rdir_by, rpos, cdir, cpos, abt, acxt, acyt, la0t, m6s, rdir0, base_d, cla4t, cla8t, bm0t, ia0t, lat1, lat2, rsuf_by, csuf, rsuf0, base_s, bte, bti]
 
 def m6_get_4x8():
 	global M6_BLK_BG
@@ -9767,14 +8359,23 @@ def m6_get_4x8():
 		M6_IA0T = r[14]
 		M6_LAT1 = r[15]
 		M6_LAT2 = r[16]
-		global M6_CELLT
-		M6_CELLT = r[17]
+		global M6_RSUF_BY
+		global M6_CSUF
+		global M6_RSUF0
+		global M6_BASE_S
+		global M6_BTE
+		global M6_BTI
+		M6_RSUF_BY = r[17]
+		M6_CSUF = r[18]
+		M6_RSUF0 = r[19]
+		M6_BASE_S = r[20]
+		M6_BTE = r[21]
+		M6_BTI = r[22]
 
 def dino_bg():
 	# the tables the snake needs only later (lining up on the cycle, the block routes), each built
 	# on a drone of its own while the first snake runs
 	global BGT
-	global BGB
 	DINO_BG[0] = True
 	BGT = spawn_drone(cyc_tables, 0, 0)
 	global BGH
@@ -9793,7 +8394,6 @@ def dino_setup():
 	global M6_DVC
 	global M6_TBC
 	global M6_CBEST
-	global M6_PAIR
 	global M6_MOD8
 	global M6_J0S
 	global M6_PAIR2
@@ -9806,20 +8406,17 @@ def dino_setup():
 		M6_DVC = (((0,0,0,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1),(0,0,0,1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1),(0,0,0,1,2,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1),(0,0,0,1,2,3,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1),(0,0,0,1,2,3,4,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1),(0,0,0,1,2,3,4,5,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1),(0,0,0,1,2,3,4,5,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1)),((0,0,0,0,0,0,0,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1),(0,0,0,0,0,0,0,1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1),(0,0,0,0,0,0,0,1,2,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1),(0,0,0,0,0,0,0,1,2,3,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1),(0,0,0,0,0,0,0,1,2,3,4,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1),(0,0,0,0,0,0,0,1,2,3,4,5,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1),(0,0,0,0,0,0,0,1,2,3,4,5,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1)),((0,0,0,0,0,0,0,0,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1),(0,0,0,0,0,0,0,0,1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1),(0,0,0,0,0,0,0,0,1,2,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1),(0,0,0,0,0,0,0,0,1,2,3,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1),(0,0,0,0,0,0,0,0,1,2,3,4,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1),(0,0,0,0,0,0,0,0,1,2,3,4,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1)))
 		M6_TBC = (((0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,1,1,0,0,2,2,0,0,3,3,0,0,4,4,0,0,5,5,0,0,6,6,0,0,0,0,0),(1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,2,2,1,1,3,3,1,1,4,4,1,1,5,5,1,1,6,6,1,1,1,1,1),(2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,3,3,2,2,4,4,2,2,5,5,2,2,6,6,2,2,2,2,2),(3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,4,4,3,3,5,5,3,3,6,6,3,3,3,3,3),(4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,5,5,4,4,6,6,4,4,4,4,4),(5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,6,6,5,5,5,5,5)),((0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,1,1,0,0,0,0,0,0,2,2,0,0,0,0,0,0,3,3,0,0,0,0,0,0,4,4,0,0,0,0,0,0,5,5,0,0,0,0,0,0,6,6,0,0,0,0,0,0,0,0,0),(1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,2,2,1,1,1,1,1,1,3,3,1,1,1,1,1,1,4,4,1,1,1,1,1,1,5,5,1,1,1,1,1,1,6,6,1,1,1,1,1,1,1,1,1),(2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,3,3,2,2,2,2,2,2,4,4,2,2,2,2,2,2,5,5,2,2,2,2,2,2,6,6,2,2,2,2,2,2,2,2,2),(3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,4,4,3,3,3,3,3,3,5,5,3,3,3,3,3,3,6,6,3,3,3,3,3,3,3,3,3),(4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,5,5,4,4,4,4,4,4,6,6,4,4,4,4,4,4,4,4,4),(5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,6,6,5,5,5,5,5,5,5,5,5)),((0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,1,1,1,1,1,1,0,0,2,2,2,2,2,2,0,0,3,3,3,3,3,3,0,0,4,4,4,4,4,4,0,0,5,5,5,5,5,5,0,0,0,0,0,0,0,0,0),(1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,2,2,2,2,2,2,1,1,3,3,3,3,3,3,1,1,4,4,4,4,4,4,1,1,5,5,5,5,5,5,1,1,1,1,1,1,1,1,1),(2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,3,3,3,3,3,3,2,2,4,4,4,4,4,4,2,2,5,5,5,5,5,5,2,2,2,2,2,2,2,2,2),(3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,4,4,4,4,4,4,3,3,5,5,5,5,5,5,3,3,3,3,3,3,3,3,3),(4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,5,5,5,5,5,5,4,4,4,4,4,4,4,4,4)))
 		M6_CBEST = ((-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,0,0,-1,-1,1,1,-1,-1,2,2,-1,-1,3,3,-1,-1,4,4,-1,-1,5,5,-1,-1,6,6,-1,-1,-1,-1,-1),(-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,0,0,-1,-1,-1,-1,-1,-1,1,1,-1,-1,-1,-1,-1,-1,2,2,-1,-1,-1,-1,-1,-1,3,3,-1,-1,-1,-1,-1,-1,4,4,-1,-1,-1,-1,-1,-1,5,5,-1,-1,-1,-1,-1,-1,6,6,-1,-1,-1,-1,-1,-1,-1,-1,-1),(-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,0,0,0,-1,-1,-1,-1,-1,0,0,0,-1,-1,-1,-1,-1,1,1,1,-1,-1,-1,-1,-1,2,2,2,-1,-1,-1,-1,-1,3,3,3,-1,-1,-1,-1,-1,4,4,4,-1,-1,-1,-1,-1,5,5,5,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1))
-		M6_PAIR = (0,1,2,-1,-1,-1,-1,-1,-1,0,1,2,-1,-1,-1,-1,-1,-1,0,1,12,-1,-1,-1,-1,-1,-1,0,10,14,-1,-1,-1,-1,-1,-1,0,1,2,-1,-1,-1,-1,-1,-1,0,1,2,13,-1,-1,-1,-1,-1,0,1,11,15,-1,-1,-1,-1,-1,0)
 		M6_MOD8 = (0,1,2,3,4,5,6,7,0,1,2,3,4,5,6,7)
 		M6_PAIR2 = ((0,1,2,-1,-1,-1,-1,-1),(-1,0,1,2,-1,-1,-1,-1),(-1,-1,0,1,12,-1,-1,-1),(-1,-1,-1,0,10,14,-1,-1),(-1,-1,-1,-1,0,1,2,-1),(-1,-1,-1,-1,-1,0,1,2),(13,-1,-1,-1,-1,-1,0,1),(11,15,-1,-1,-1,-1,-1,0))
 		M6_J0S = ('EEEEEEENWWWWWWWNEEEEEEENWWWWWWW','EEEEEEENNNWWWWWWSEEEEESWWWWWWNN','NNEEEEEESWWWWWSEEEEEENNNWWWWWWW','EEEENWWWWNEEEEESSEENWNENWWWWWWW','EEEEEEENNNWWWSEESWWWWWWNEEENWWW','NNEESWSEEEEEENWWWWNEEEENWWWWWWW','EEEENWNEESSEENWNENWWWWWWSESWWNN','EEEEENWNEESSENNNWWWWWWSEESWWWNN','EEEEENWWWWWNEEEEEESSENNNWWWWWWW','NESENESENESEENWNENWWSWNWSWNWSWN','NNEEEESWWWSEEEEEENWWNEENWWWWWWW','EEEEEEENNNWSSWWWWWWNEEEEENWWWWW','EENWWNEEESSEEEENWWWNEEENWWWWWWW','EEEEEEENNNWWWWWSEEEESWWWWWWNENW','NESEEEEEENWWWWWNEEEEENWWWWWWSWN','EEEEEEENNNWWWWSEEESWWWWWWNEENWW','NNEEEEESWWWWSEEEEEENWNENWWWWWWW','NNESSEEEEEENWWWWWNEEEEENWWWWWWW','EEEEEEENNNWWSESWWWWWWNEEEENWWWW','NNEEESWWSEEEEEENWWWNEEENWWWWWWW','ENWNEESSEEEEENWWWWNEEEENWWWWWWW','NESENESEEEENWWWNEEENWWWWSWNWSWN','EEEEEEENNNWSSWNNWSSWNNWSSWWNENW','EEENWWWNEEEESSEEENWWNEENWWWWWWW','EEENWNEESSEEENWWNEENWWWWWWSSWNN')
 	global SN
 	global SS
-	global SHORTCUT_LIMIT
 	global IDX
 	global PX
 	global PY
 	global NB
 	global occ
 	global hist
-	global vis
 	global NB2
 	global COR
 	global MT
@@ -9832,127 +8429,16 @@ def dino_setup():
 	S = N * N
 	SN = N
 	SS = S
-	SHORTCUT_LIMIT = S * 30 // 100
-	if N == 16 and not HALVES:
-		# the tables below for 16x16, written out (the loops cost ~1.4 s of the main drone)
-		IDX = ((7,8,23,24,39,40,55,56,71,72,87,88,103,104,119,120),(6,9,22,25,38,41,54,57,70,73,86,89,102,105,118,121),(5,10,21,26,37,42,53,58,69,74,85,90,101,106,117,122),(4,11,20,27,36,43,52,59,68,75,84,91,100,107,116,123),(3,12,19,28,35,44,51,60,67,76,83,92,99,108,115,124),(2,13,18,29,34,45,50,61,66,77,82,93,98,109,114,125),(1,14,17,30,33,46,49,62,65,78,81,94,97,110,113,126),(0,15,16,31,32,47,48,63,64,79,80,95,96,111,112,127),(255,240,239,224,223,208,207,192,191,176,175,160,159,144,143,128),(254,241,238,225,222,209,206,193,190,177,174,161,158,145,142,129),(253,242,237,226,221,210,205,194,189,178,173,162,157,146,141,130),(252,243,236,227,220,211,204,195,188,179,172,163,156,147,140,131),(251,244,235,228,219,212,203,196,187,180,171,164,155,148,139,132),(250,245,234,229,218,213,202,197,186,181,170,165,154,149,138,133),(249,246,233,230,217,214,201,198,185,182,169,166,153,150,137,134),(248,247,232,231,216,215,200,199,184,183,168,167,152,151,136,135))
-		PX = (7,6,5,4,3,2,1,0,0,1,2,3,4,5,6,7,7,6,5,4,3,2,1,0,0,1,2,3,4,5,6,7,7,6,5,4,3,2,1,0,0,1,2,3,4,5,6,7,7,6,5,4,3,2,1,0,0,1,2,3,4,5,6,7,7,6,5,4,3,2,1,0,0,1,2,3,4,5,6,7,7,6,5,4,3,2,1,0,0,1,2,3,4,5,6,7,7,6,5,4,3,2,1,0,0,1,2,3,4,5,6,7,7,6,5,4,3,2,1,0,0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,15,14,13,12,11,10,9,8,8,9,10,11,12,13,14,15,15,14,13,12,11,10,9,8,8,9,10,11,12,13,14,15,15,14,13,12,11,10,9,8,8,9,10,11,12,13,14,15,15,14,13,12,11,10,9,8,8,9,10,11,12,13,14,15,15,14,13,12,11,10,9,8,8,9,10,11,12,13,14,15,15,14,13,12,11,10,9,8,8,9,10,11,12,13,14,15,15,14,13,12,11,10,9,8,8,9,10,11,12,13,14,15,15,14,13,12,11,10,9,8)
-		PY = (0,0,0,0,0,0,0,0,1,1,1,1,1,1,1,1,2,2,2,2,2,2,2,2,3,3,3,3,3,3,3,3,4,4,4,4,4,4,4,4,5,5,5,5,5,5,5,5,6,6,6,6,6,6,6,6,7,7,7,7,7,7,7,7,8,8,8,8,8,8,8,8,9,9,9,9,9,9,9,9,10,10,10,10,10,10,10,10,11,11,11,11,11,11,11,11,12,12,12,12,12,12,12,12,13,13,13,13,13,13,13,13,14,14,14,14,14,14,14,14,15,15,15,15,15,15,15,15,15,15,15,15,15,15,15,15,14,14,14,14,14,14,14,14,13,13,13,13,13,13,13,13,12,12,12,12,12,12,12,12,11,11,11,11,11,11,11,11,10,10,10,10,10,10,10,10,9,9,9,9,9,9,9,9,8,8,8,8,8,8,8,8,7,7,7,7,7,7,7,7,6,6,6,6,6,6,6,6,5,5,5,5,5,5,5,5,4,4,4,4,4,4,4,4,3,3,3,3,3,3,3,3,2,2,2,2,2,2,2,2,1,1,1,1,1,1,1,1,0,0,0,0,0,0,0,0)
-		NB = ((15,255,-1,1),(14,0,-1,2),(13,1,-1,3),(12,2,-1,4),(11,3,-1,5),(10,4,-1,6),(9,5,-1,7),(8,6,-1,-1),(23,9,7,-1),(22,10,6,8),(21,11,5,9),(20,12,4,10),(19,13,3,11),(18,14,2,12),(17,15,1,13),(16,240,0,14),(31,239,15,17),(30,16,14,18),(29,17,13,19),(28,18,12,20),(27,19,11,21),(26,20,10,22),(25,21,9,23),(24,22,8,-1),(39,25,23,-1),(38,26,22,24),(37,27,21,25),(36,28,20,26),(35,29,19,27),(34,30,18,28),(33,31,17,29),(32,224,16,30),(47,223,31,33),(46,32,30,34),(45,33,29,35),(44,34,28,36),(43,35,27,37),(42,36,26,38),(41,37,25,39),(40,38,24,-1),(55,41,39,-1),(54,42,38,40),(53,43,37,41),(52,44,36,42),(51,45,35,43),(50,46,34,44),(49,47,33,45),(48,208,32,46),(63,207,47,49),(62,48,46,50),(61,49,45,51),(60,50,44,52),(59,51,43,53),(58,52,42,54),(57,53,41,55),(56,54,40,-1),(71,57,55,-1),(70,58,54,56),(69,59,53,57),(68,60,52,58),(67,61,51,59),(66,62,50,60),(65,63,49,61),(64,192,48,62),(79,191,63,65),(78,64,62,66),(77,65,61,67),(76,66,60,68),(75,67,59,69),(74,68,58,70),(73,69,57,71),(72,70,56,-1),(87,73,71,-1),(86,74,70,72),(85,75,69,73),(84,76,68,74),(83,77,67,75),(82,78,66,76),(81,79,65,77),(80,176,64,78),(95,175,79,81),(94,80,78,82),(93,81,77,83),(92,82,76,84),(91,83,75,85),(90,84,74,86),(89,85,73,87),(88,86,72,-1),(103,89,87,-1),(102,90,86,88),(101,91,85,89),(100,92,84,90),(99,93,83,91),(98,94,82,92),(97,95,81,93),(96,160,80,94),(111,159,95,97),(110,96,94,98),(109,97,93,99),(108,98,92,100),(107,99,91,101),(106,100,90,102),(105,101,89,103),(104,102,88,-1),(119,105,103,-1),(118,106,102,104),(117,107,101,105),(116,108,100,106),(115,109,99,107),(114,110,98,108),(113,111,97,109),(112,144,96,110),(127,143,111,113),(126,112,110,114),(125,113,109,115),(124,114,108,116),(123,115,107,117),(122,116,106,118),(121,117,105,119),(120,118,104,-1),(-1,121,119,-1),(-1,122,118,120),(-1,123,117,121),(-1,124,116,122),(-1,125,115,123),(-1,126,114,124),(-1,127,113,125),(-1,128,112,126),(-1,129,143,127),(-1,130,142,128),(-1,131,141,129),(-1,132,140,130),(-1,133,139,131),(-1,134,138,132),(-1,135,137,133),(-1,-1,136,134),(135,-1,151,137),(134,136,150,138),(133,137,149,139),(132,138,148,140),(131,139,147,141),(130,140,146,142),(129,141,145,143),(128,142,144,112),(143,145,159,111),(142,146,158,144),(141,147,157,145),(140,148,156,146),(139,149,155,147),(138,150,154,148),(137,151,153,149),(136,-1,152,150),(151,-1,167,153),(150,152,166,154),(149,153,165,155),(148,154,164,156),(147,155,163,157),(146,156,162,158),(145,157,161,159),(144,158,160,96),(159,161,175,95),(158,162,174,160),(157,163,173,161),(156,164,172,162),(155,165,171,163),(154,166,170,164),(153,167,169,165),(152,-1,168,166),(167,-1,183,169),(166,168,182,170),(165,169,181,171),(164,170,180,172),(163,171,179,173),(162,172,178,174),(161,173,177,175),(160,174,176,80),(175,177,191,79),(174,178,190,176),(173,179,189,177),(172,180,188,178),(171,181,187,179),(170,182,186,180),(169,183,185,181),(168,-1,184,182),(183,-1,199,185),(182,184,198,186),(181,185,197,187),(180,186,196,188),(179,187,195,189),(178,188,194,190),(177,189,193,191),(176,190,192,64),(191,193,207,63),(190,194,206,192),(189,195,205,193),(188,196,204,194),(187,197,203,195),(186,198,202,196),(185,199,201,197),(184,-1,200,198),(199,-1,215,201),(198,200,214,202),(197,201,213,203),(196,202,212,204),(195,203,211,205),(194,204,210,206),(193,205,209,207),(192,206,208,48),(207,209,223,47),(206,210,222,208),(205,211,221,209),(204,212,220,210),(203,213,219,211),(202,214,218,212),(201,215,217,213),(200,-1,216,214),(215,-1,231,217),(214,216,230,218),(213,217,229,219),(212,218,228,220),(211,219,227,221),(210,220,226,222),(209,221,225,223),(208,222,224,32),(223,225,239,31),(222,226,238,224),(221,227,237,225),(220,228,236,226),(219,229,235,227),(218,230,234,228),(217,231,233,229),(216,-1,232,230),(231,-1,247,233),(230,232,246,234),(229,233,245,235),(228,234,244,236),(227,235,243,237),(226,236,242,238),(225,237,241,239),(224,238,240,16),(239,241,255,15),(238,242,254,240),(237,243,253,241),(236,244,252,242),(235,245,251,243),(234,246,250,244),(233,247,249,245),(232,-1,248,246),(247,-1,-1,249),(246,248,-1,250),(245,249,-1,251),(244,250,-1,252),(243,251,-1,253),(242,252,-1,254),(241,253,-1,255),(240,254,-1,0))
-		NB2 = ((15,255,256,1),(14,0,256,2),(13,1,256,3),(12,2,256,4),(11,3,256,5),(10,4,256,6),(9,5,256,7),(8,6,256,256),(23,9,7,256),(22,10,6,8),(21,11,5,9),(20,12,4,10),(19,13,3,11),(18,14,2,12),(17,15,1,13),(16,240,0,14),(31,239,15,17),(30,16,14,18),(29,17,13,19),(28,18,12,20),(27,19,11,21),(26,20,10,22),(25,21,9,23),(24,22,8,256),(39,25,23,256),(38,26,22,24),(37,27,21,25),(36,28,20,26),(35,29,19,27),(34,30,18,28),(33,31,17,29),(32,224,16,30),(47,223,31,33),(46,32,30,34),(45,33,29,35),(44,34,28,36),(43,35,27,37),(42,36,26,38),(41,37,25,39),(40,38,24,256),(55,41,39,256),(54,42,38,40),(53,43,37,41),(52,44,36,42),(51,45,35,43),(50,46,34,44),(49,47,33,45),(48,208,32,46),(63,207,47,49),(62,48,46,50),(61,49,45,51),(60,50,44,52),(59,51,43,53),(58,52,42,54),(57,53,41,55),(56,54,40,256),(71,57,55,256),(70,58,54,56),(69,59,53,57),(68,60,52,58),(67,61,51,59),(66,62,50,60),(65,63,49,61),(64,192,48,62),(79,191,63,65),(78,64,62,66),(77,65,61,67),(76,66,60,68),(75,67,59,69),(74,68,58,70),(73,69,57,71),(72,70,56,256),(87,73,71,256),(86,74,70,72),(85,75,69,73),(84,76,68,74),(83,77,67,75),(82,78,66,76),(81,79,65,77),(80,176,64,78),(95,175,79,81),(94,80,78,82),(93,81,77,83),(92,82,76,84),(91,83,75,85),(90,84,74,86),(89,85,73,87),(88,86,72,256),(103,89,87,256),(102,90,86,88),(101,91,85,89),(100,92,84,90),(99,93,83,91),(98,94,82,92),(97,95,81,93),(96,160,80,94),(111,159,95,97),(110,96,94,98),(109,97,93,99),(108,98,92,100),(107,99,91,101),(106,100,90,102),(105,101,89,103),(104,102,88,256),(119,105,103,256),(118,106,102,104),(117,107,101,105),(116,108,100,106),(115,109,99,107),(114,110,98,108),(113,111,97,109),(112,144,96,110),(127,143,111,113),(126,112,110,114),(125,113,109,115),(124,114,108,116),(123,115,107,117),(122,116,106,118),(121,117,105,119),(120,118,104,256),(256,121,119,256),(256,122,118,120),(256,123,117,121),(256,124,116,122),(256,125,115,123),(256,126,114,124),(256,127,113,125),(256,128,112,126),(256,129,143,127),(256,130,142,128),(256,131,141,129),(256,132,140,130),(256,133,139,131),(256,134,138,132),(256,135,137,133),(256,256,136,134),(135,256,151,137),(134,136,150,138),(133,137,149,139),(132,138,148,140),(131,139,147,141),(130,140,146,142),(129,141,145,143),(128,142,144,112),(143,145,159,111),(142,146,158,144),(141,147,157,145),(140,148,156,146),(139,149,155,147),(138,150,154,148),(137,151,153,149),(136,256,152,150),(151,256,167,153),(150,152,166,154),(149,153,165,155),(148,154,164,156),(147,155,163,157),(146,156,162,158),(145,157,161,159),(144,158,160,96),(159,161,175,95),(158,162,174,160),(157,163,173,161),(156,164,172,162),(155,165,171,163),(154,166,170,164),(153,167,169,165),(152,256,168,166),(167,256,183,169),(166,168,182,170),(165,169,181,171),(164,170,180,172),(163,171,179,173),(162,172,178,174),(161,173,177,175),(160,174,176,80),(175,177,191,79),(174,178,190,176),(173,179,189,177),(172,180,188,178),(171,181,187,179),(170,182,186,180),(169,183,185,181),(168,256,184,182),(183,256,199,185),(182,184,198,186),(181,185,197,187),(180,186,196,188),(179,187,195,189),(178,188,194,190),(177,189,193,191),(176,190,192,64),(191,193,207,63),(190,194,206,192),(189,195,205,193),(188,196,204,194),(187,197,203,195),(186,198,202,196),(185,199,201,197),(184,256,200,198),(199,256,215,201),(198,200,214,202),(197,201,213,203),(196,202,212,204),(195,203,211,205),(194,204,210,206),(193,205,209,207),(192,206,208,48),(207,209,223,47),(206,210,222,208),(205,211,221,209),(204,212,220,210),(203,213,219,211),(202,214,218,212),(201,215,217,213),(200,256,216,214),(215,256,231,217),(214,216,230,218),(213,217,229,219),(212,218,228,220),(211,219,227,221),(210,220,226,222),(209,221,225,223),(208,222,224,32),(223,225,239,31),(222,226,238,224),(221,227,237,225),(220,228,236,226),(219,229,235,227),(218,230,234,228),(217,231,233,229),(216,256,232,230),(231,256,247,233),(230,232,246,234),(229,233,245,235),(228,234,244,236),(227,235,243,237),(226,236,242,238),(225,237,241,239),(224,238,240,16),(239,241,255,15),(238,242,254,240),(237,243,253,241),(236,244,252,242),(235,245,251,243),(234,246,250,244),(233,247,249,245),(232,256,248,246),(247,256,256,249),(246,248,256,250),(245,249,256,251),(244,250,256,252),(243,251,256,253),(242,252,256,254),(241,253,256,255),(240,254,256,0))
-		COR = ((240,256,256,14),(15,256,256,13),(14,256,256,12),(13,256,256,11),(12,256,256,10),(11,256,256,9),(10,256,256,8),(9,256,256,256),(22,6,256,256),(21,5,7,23),(20,4,6,22),(19,3,5,21),(18,2,4,20),(17,1,3,19),(16,0,2,18),(239,255,1,17),(224,240,14,30),(31,15,13,29),(30,14,12,28),(29,13,11,27),(28,12,10,26),(27,11,9,25),(26,10,8,24),(25,9,256,256),(38,22,256,256),(37,21,23,39),(36,20,22,38),(35,19,21,37),(34,18,20,36),(33,17,19,35),(32,16,18,34),(223,239,17,33),(208,224,30,46),(47,31,29,45),(46,30,28,44),(45,29,27,43),(44,28,26,42),(43,27,25,41),(42,26,24,40),(41,25,256,256),(54,38,256,256),(53,37,39,55),(52,36,38,54),(51,35,37,53),(50,34,36,52),(49,33,35,51),(48,32,34,50),(207,223,33,49),(192,208,46,62),(63,47,45,61),(62,46,44,60),(61,45,43,59),(60,44,42,58),(59,43,41,57),(58,42,40,56),(57,41,256,256),(70,54,256,256),(69,53,55,71),(68,52,54,70),(67,51,53,69),(66,50,52,68),(65,49,51,67),(64,48,50,66),(191,207,49,65),(176,192,62,78),(79,63,61,77),(78,62,60,76),(77,61,59,75),(76,60,58,74),(75,59,57,73),(74,58,56,72),(73,57,256,256),(86,70,256,256),(85,69,71,87),(84,68,70,86),(83,67,69,85),(82,66,68,84),(81,65,67,83),(80,64,66,82),(175,191,65,81),(160,176,78,94),(95,79,77,93),(94,78,76,92),(93,77,75,91),(92,76,74,90),(91,75,73,89),(90,74,72,88),(89,73,256,256),(102,86,256,256),(101,85,87,103),(100,84,86,102),(99,83,85,101),(98,82,84,100),(97,81,83,99),(96,80,82,98),(159,175,81,97),(144,160,94,110),(111,95,93,109),(110,94,92,108),(109,93,91,107),(108,92,90,106),(107,91,89,105),(106,90,88,104),(105,89,256,256),(118,102,256,256),(117,101,103,119),(116,100,102,118),(115,99,101,117),(114,98,100,116),(113,97,99,115),(112,96,98,114),(143,159,97,113),(128,144,110,126),(127,111,109,125),(126,110,108,124),(125,109,107,123),(124,108,106,122),(123,107,105,121),(122,106,104,120),(121,105,256,256),(256,118,256,256),(256,117,119,256),(256,116,118,256),(256,115,117,256),(256,114,116,256),(256,113,115,256),(256,112,114,256),(256,143,113,256),(256,142,112,256),(256,141,143,256),(256,140,142,256),(256,139,141,256),(256,138,140,256),(256,137,139,256),(256,136,138,256),(256,256,137,256),(256,256,150,134),(135,151,149,133),(134,150,148,132),(133,149,147,131),(132,148,146,130),(131,147,145,129),(130,146,144,128),(129,145,111,127),(142,158,96,112),(141,157,159,143),(140,156,158,142),(139,155,157,141),(138,154,156,140),(137,153,155,139),(136,152,154,138),(256,256,153,137),(256,256,166,150),(151,167,165,149),(150,166,164,148),(149,165,163,147),(148,164,162,146),(147,163,161,145),(146,162,160,144),(145,161,95,111),(158,174,80,96),(157,173,175,159),(156,172,174,158),(155,171,173,157),(154,170,172,156),(153,169,171,155),(152,168,170,154),(256,256,169,153),(256,256,182,166),(167,183,181,165),(166,182,180,164),(165,181,179,163),(164,180,178,162),(163,179,177,161),(162,178,176,160),(161,177,79,95),(174,190,64,80),(173,189,191,175),(172,188,190,174),(171,187,189,173),(170,186,188,172),(169,185,187,171),(168,184,186,170),(256,256,185,169),(256,256,198,182),(183,199,197,181),(182,198,196,180),(181,197,195,179),(180,196,194,178),(179,195,193,177),(178,194,192,176),(177,193,63,79),(190,206,48,64),(189,205,207,191),(188,204,206,190),(187,203,205,189),(186,202,204,188),(185,201,203,187),(184,200,202,186),(256,256,201,185),(256,256,214,198),(199,215,213,197),(198,214,212,196),(197,213,211,195),(196,212,210,194),(195,211,209,193),(194,210,208,192),(193,209,47,63),(206,222,32,48),(205,221,223,207),(204,220,222,206),(203,219,221,205),(202,218,220,204),(201,217,219,203),(200,216,218,202),(256,256,217,201),(256,256,230,214),(215,231,229,213),(214,230,228,212),(213,229,227,211),(212,228,226,210),(211,227,225,209),(210,226,224,208),(209,225,31,47),(222,238,16,32),(221,237,239,223),(220,236,238,222),(219,235,237,221),(218,234,236,220),(217,233,235,219),(216,232,234,218),(256,256,233,217),(256,256,246,230),(231,247,245,229),(230,246,244,228),(229,245,243,227),(228,244,242,226),(227,243,241,225),(226,242,240,224),(225,241,15,31),(238,254,0,16),(237,253,255,239),(236,252,254,238),(235,251,253,237),(234,250,252,236),(233,249,251,235),(232,248,250,234),(256,256,249,233),(256,256,256,246),(247,256,256,245),(246,256,256,244),(245,256,256,243),(244,256,256,242),(243,256,256,241),(242,256,256,240),(241,256,256,15))
-		MT = (-1,11,12,2,13,-1,3,4,10,1,-1,4,0,4,4,-1)
-		MT2 = (0,2,3,0,0,0,0,0,1,0,0,0,0,0,0,0)
-		ORD = ((1,0,2,3),(0,1,3,2),(1,2,0,3),(2,1,3,0),(1,0,2,3),(1,0,2,3),(3,0,2,1),(0,3,1,2),(3,2,0,1),(2,3,1,0),(3,0,2,1),(3,0,2,1),(0,1,3,2),(0,1,3,2),(2,1,3,0),(2,1,3,0),(0,1,2,3),(0,1,2,3))
-	else:
-		IDX = []
-		for x in range(N):
-			col = []
-			for y in range(N):
-				col.append(0)
-			IDX.append(col)
-		PX = []
-		PY = []
-		if HALVES:
-			h = N // 2
-			for y in range(N):
-				if y % 2 == 0:
-					xs = range(h - 1, -1, -1)
-				else:
-					xs = range(h)
-				for x in xs:
-					PX.append(x)
-					PY.append(y)
-			for c in range(N):
-				if c % 2 == 0:
-					xs = range(h, N)
-				else:
-					xs = range(N - 1, h - 1, -1)
-				for x in xs:
-					PX.append(x)
-					PY.append(N - 1 - c)
-		else:
-			PX.append(0)
-			PY.append(0)
-			for y in range(N):
-				if y % 2 == 0:
-					xs = range(1, N)
-				else:
-					xs = range(N - 1, 0, -1)
-				for x in xs:
-					PX.append(x)
-					PY.append(y)
-			for y in range(N - 1, 0, -1):
-				PX.append(0)
-				PY.append(y)
-		for i in range(S):
-			IDX[PX[i]][PY[i]] = i
-		# the free phase's neighbour tables are built by every drone at once, a slice each (before
-		# the background drones below take any of the drone limit)
-		NB = []
-		NB2 = []
-		COR = []
-		for r in all_drones(dn_rows, 0, 0):
-			for e in r[0]:
-				NB.append(e)
-			for e in r[1]:
-				NB2.append(e)
-			for e in r[2]:
-				COR.append(e)
-		MT = []
-		MT2 = []
-		PW = [1, 2, 4, 8]
-		for m in range(16):
-			fr = []
-			bl = []
-			for k in range(4):
-				if (m // PW[k]) % 2 == 0:
-					fr.append(k)
-				else:
-					bl.append(k)
-			v = -1
-			v2 = 0
-			if len(fr) == 1:
-				v = 4
-			elif len(fr) == 2:
-				if (fr[1] - fr[0]) == 1:
-					v = fr[0]
-				elif fr[0] == 0 and fr[1] == 3:
-					v = 3
-			elif len(fr) == 3:
-				j = bl[0]
-				v = 10 + (j + 1) % 4
-				v2 = (j + 2) % 4
-			MT.append(v)
-			MT2.append(v2)
-		# ORD[s]: s = sx * 6 + sy * 2 + (|dx| < |dy|); sx/sy: 0 positive, 1 negative, 2 zero
-		ORD = []
-		for sx in range(3):
-			for sy in range(3):
-				for mj in range(2):
-					hs = [1, 3, -1][sx]
-					vs = [0, 2, -1][sy]
-					o = []
-					if mj == 0:
-						if hs >= 0:
-							o.append(hs)
-						if vs >= 0:
-							o.append(vs)
-					else:
-						if vs >= 0:
-							o.append(vs)
-						if hs >= 0:
-							o.append(hs)
-					if len(o) == 0:
-						o = [0, 1, 2, 3]
-					op = (o[0] + 2) % 4
-					for e in [0, 1, 2, 3]:
-						if not (e in o) and e != op:
-							o.append(e)
-					for e in [0, 1, 2, 3]:
-						if not (e in o):
-							o.append(e)
-					ORD.append(o)
+	# the tables below for 16x16, written out (the loops cost ~1.4 s of the main drone)
+	IDX = ((7,8,23,24,39,40,55,56,71,72,87,88,103,104,119,120),(6,9,22,25,38,41,54,57,70,73,86,89,102,105,118,121),(5,10,21,26,37,42,53,58,69,74,85,90,101,106,117,122),(4,11,20,27,36,43,52,59,68,75,84,91,100,107,116,123),(3,12,19,28,35,44,51,60,67,76,83,92,99,108,115,124),(2,13,18,29,34,45,50,61,66,77,82,93,98,109,114,125),(1,14,17,30,33,46,49,62,65,78,81,94,97,110,113,126),(0,15,16,31,32,47,48,63,64,79,80,95,96,111,112,127),(255,240,239,224,223,208,207,192,191,176,175,160,159,144,143,128),(254,241,238,225,222,209,206,193,190,177,174,161,158,145,142,129),(253,242,237,226,221,210,205,194,189,178,173,162,157,146,141,130),(252,243,236,227,220,211,204,195,188,179,172,163,156,147,140,131),(251,244,235,228,219,212,203,196,187,180,171,164,155,148,139,132),(250,245,234,229,218,213,202,197,186,181,170,165,154,149,138,133),(249,246,233,230,217,214,201,198,185,182,169,166,153,150,137,134),(248,247,232,231,216,215,200,199,184,183,168,167,152,151,136,135))
+	PX = (7,6,5,4,3,2,1,0,0,1,2,3,4,5,6,7,7,6,5,4,3,2,1,0,0,1,2,3,4,5,6,7,7,6,5,4,3,2,1,0,0,1,2,3,4,5,6,7,7,6,5,4,3,2,1,0,0,1,2,3,4,5,6,7,7,6,5,4,3,2,1,0,0,1,2,3,4,5,6,7,7,6,5,4,3,2,1,0,0,1,2,3,4,5,6,7,7,6,5,4,3,2,1,0,0,1,2,3,4,5,6,7,7,6,5,4,3,2,1,0,0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,15,14,13,12,11,10,9,8,8,9,10,11,12,13,14,15,15,14,13,12,11,10,9,8,8,9,10,11,12,13,14,15,15,14,13,12,11,10,9,8,8,9,10,11,12,13,14,15,15,14,13,12,11,10,9,8,8,9,10,11,12,13,14,15,15,14,13,12,11,10,9,8,8,9,10,11,12,13,14,15,15,14,13,12,11,10,9,8,8,9,10,11,12,13,14,15,15,14,13,12,11,10,9,8,8,9,10,11,12,13,14,15,15,14,13,12,11,10,9,8)
+	PY = (0,0,0,0,0,0,0,0,1,1,1,1,1,1,1,1,2,2,2,2,2,2,2,2,3,3,3,3,3,3,3,3,4,4,4,4,4,4,4,4,5,5,5,5,5,5,5,5,6,6,6,6,6,6,6,6,7,7,7,7,7,7,7,7,8,8,8,8,8,8,8,8,9,9,9,9,9,9,9,9,10,10,10,10,10,10,10,10,11,11,11,11,11,11,11,11,12,12,12,12,12,12,12,12,13,13,13,13,13,13,13,13,14,14,14,14,14,14,14,14,15,15,15,15,15,15,15,15,15,15,15,15,15,15,15,15,14,14,14,14,14,14,14,14,13,13,13,13,13,13,13,13,12,12,12,12,12,12,12,12,11,11,11,11,11,11,11,11,10,10,10,10,10,10,10,10,9,9,9,9,9,9,9,9,8,8,8,8,8,8,8,8,7,7,7,7,7,7,7,7,6,6,6,6,6,6,6,6,5,5,5,5,5,5,5,5,4,4,4,4,4,4,4,4,3,3,3,3,3,3,3,3,2,2,2,2,2,2,2,2,1,1,1,1,1,1,1,1,0,0,0,0,0,0,0,0)
+	NB = ((15,255,-1,1),(14,0,-1,2),(13,1,-1,3),(12,2,-1,4),(11,3,-1,5),(10,4,-1,6),(9,5,-1,7),(8,6,-1,-1),(23,9,7,-1),(22,10,6,8),(21,11,5,9),(20,12,4,10),(19,13,3,11),(18,14,2,12),(17,15,1,13),(16,240,0,14),(31,239,15,17),(30,16,14,18),(29,17,13,19),(28,18,12,20),(27,19,11,21),(26,20,10,22),(25,21,9,23),(24,22,8,-1),(39,25,23,-1),(38,26,22,24),(37,27,21,25),(36,28,20,26),(35,29,19,27),(34,30,18,28),(33,31,17,29),(32,224,16,30),(47,223,31,33),(46,32,30,34),(45,33,29,35),(44,34,28,36),(43,35,27,37),(42,36,26,38),(41,37,25,39),(40,38,24,-1),(55,41,39,-1),(54,42,38,40),(53,43,37,41),(52,44,36,42),(51,45,35,43),(50,46,34,44),(49,47,33,45),(48,208,32,46),(63,207,47,49),(62,48,46,50),(61,49,45,51),(60,50,44,52),(59,51,43,53),(58,52,42,54),(57,53,41,55),(56,54,40,-1),(71,57,55,-1),(70,58,54,56),(69,59,53,57),(68,60,52,58),(67,61,51,59),(66,62,50,60),(65,63,49,61),(64,192,48,62),(79,191,63,65),(78,64,62,66),(77,65,61,67),(76,66,60,68),(75,67,59,69),(74,68,58,70),(73,69,57,71),(72,70,56,-1),(87,73,71,-1),(86,74,70,72),(85,75,69,73),(84,76,68,74),(83,77,67,75),(82,78,66,76),(81,79,65,77),(80,176,64,78),(95,175,79,81),(94,80,78,82),(93,81,77,83),(92,82,76,84),(91,83,75,85),(90,84,74,86),(89,85,73,87),(88,86,72,-1),(103,89,87,-1),(102,90,86,88),(101,91,85,89),(100,92,84,90),(99,93,83,91),(98,94,82,92),(97,95,81,93),(96,160,80,94),(111,159,95,97),(110,96,94,98),(109,97,93,99),(108,98,92,100),(107,99,91,101),(106,100,90,102),(105,101,89,103),(104,102,88,-1),(119,105,103,-1),(118,106,102,104),(117,107,101,105),(116,108,100,106),(115,109,99,107),(114,110,98,108),(113,111,97,109),(112,144,96,110),(127,143,111,113),(126,112,110,114),(125,113,109,115),(124,114,108,116),(123,115,107,117),(122,116,106,118),(121,117,105,119),(120,118,104,-1),(-1,121,119,-1),(-1,122,118,120),(-1,123,117,121),(-1,124,116,122),(-1,125,115,123),(-1,126,114,124),(-1,127,113,125),(-1,128,112,126),(-1,129,143,127),(-1,130,142,128),(-1,131,141,129),(-1,132,140,130),(-1,133,139,131),(-1,134,138,132),(-1,135,137,133),(-1,-1,136,134),(135,-1,151,137),(134,136,150,138),(133,137,149,139),(132,138,148,140),(131,139,147,141),(130,140,146,142),(129,141,145,143),(128,142,144,112),(143,145,159,111),(142,146,158,144),(141,147,157,145),(140,148,156,146),(139,149,155,147),(138,150,154,148),(137,151,153,149),(136,-1,152,150),(151,-1,167,153),(150,152,166,154),(149,153,165,155),(148,154,164,156),(147,155,163,157),(146,156,162,158),(145,157,161,159),(144,158,160,96),(159,161,175,95),(158,162,174,160),(157,163,173,161),(156,164,172,162),(155,165,171,163),(154,166,170,164),(153,167,169,165),(152,-1,168,166),(167,-1,183,169),(166,168,182,170),(165,169,181,171),(164,170,180,172),(163,171,179,173),(162,172,178,174),(161,173,177,175),(160,174,176,80),(175,177,191,79),(174,178,190,176),(173,179,189,177),(172,180,188,178),(171,181,187,179),(170,182,186,180),(169,183,185,181),(168,-1,184,182),(183,-1,199,185),(182,184,198,186),(181,185,197,187),(180,186,196,188),(179,187,195,189),(178,188,194,190),(177,189,193,191),(176,190,192,64),(191,193,207,63),(190,194,206,192),(189,195,205,193),(188,196,204,194),(187,197,203,195),(186,198,202,196),(185,199,201,197),(184,-1,200,198),(199,-1,215,201),(198,200,214,202),(197,201,213,203),(196,202,212,204),(195,203,211,205),(194,204,210,206),(193,205,209,207),(192,206,208,48),(207,209,223,47),(206,210,222,208),(205,211,221,209),(204,212,220,210),(203,213,219,211),(202,214,218,212),(201,215,217,213),(200,-1,216,214),(215,-1,231,217),(214,216,230,218),(213,217,229,219),(212,218,228,220),(211,219,227,221),(210,220,226,222),(209,221,225,223),(208,222,224,32),(223,225,239,31),(222,226,238,224),(221,227,237,225),(220,228,236,226),(219,229,235,227),(218,230,234,228),(217,231,233,229),(216,-1,232,230),(231,-1,247,233),(230,232,246,234),(229,233,245,235),(228,234,244,236),(227,235,243,237),(226,236,242,238),(225,237,241,239),(224,238,240,16),(239,241,255,15),(238,242,254,240),(237,243,253,241),(236,244,252,242),(235,245,251,243),(234,246,250,244),(233,247,249,245),(232,-1,248,246),(247,-1,-1,249),(246,248,-1,250),(245,249,-1,251),(244,250,-1,252),(243,251,-1,253),(242,252,-1,254),(241,253,-1,255),(240,254,-1,0))
+	NB2 = ((15,255,256,1),(14,0,256,2),(13,1,256,3),(12,2,256,4),(11,3,256,5),(10,4,256,6),(9,5,256,7),(8,6,256,256),(23,9,7,256),(22,10,6,8),(21,11,5,9),(20,12,4,10),(19,13,3,11),(18,14,2,12),(17,15,1,13),(16,240,0,14),(31,239,15,17),(30,16,14,18),(29,17,13,19),(28,18,12,20),(27,19,11,21),(26,20,10,22),(25,21,9,23),(24,22,8,256),(39,25,23,256),(38,26,22,24),(37,27,21,25),(36,28,20,26),(35,29,19,27),(34,30,18,28),(33,31,17,29),(32,224,16,30),(47,223,31,33),(46,32,30,34),(45,33,29,35),(44,34,28,36),(43,35,27,37),(42,36,26,38),(41,37,25,39),(40,38,24,256),(55,41,39,256),(54,42,38,40),(53,43,37,41),(52,44,36,42),(51,45,35,43),(50,46,34,44),(49,47,33,45),(48,208,32,46),(63,207,47,49),(62,48,46,50),(61,49,45,51),(60,50,44,52),(59,51,43,53),(58,52,42,54),(57,53,41,55),(56,54,40,256),(71,57,55,256),(70,58,54,56),(69,59,53,57),(68,60,52,58),(67,61,51,59),(66,62,50,60),(65,63,49,61),(64,192,48,62),(79,191,63,65),(78,64,62,66),(77,65,61,67),(76,66,60,68),(75,67,59,69),(74,68,58,70),(73,69,57,71),(72,70,56,256),(87,73,71,256),(86,74,70,72),(85,75,69,73),(84,76,68,74),(83,77,67,75),(82,78,66,76),(81,79,65,77),(80,176,64,78),(95,175,79,81),(94,80,78,82),(93,81,77,83),(92,82,76,84),(91,83,75,85),(90,84,74,86),(89,85,73,87),(88,86,72,256),(103,89,87,256),(102,90,86,88),(101,91,85,89),(100,92,84,90),(99,93,83,91),(98,94,82,92),(97,95,81,93),(96,160,80,94),(111,159,95,97),(110,96,94,98),(109,97,93,99),(108,98,92,100),(107,99,91,101),(106,100,90,102),(105,101,89,103),(104,102,88,256),(119,105,103,256),(118,106,102,104),(117,107,101,105),(116,108,100,106),(115,109,99,107),(114,110,98,108),(113,111,97,109),(112,144,96,110),(127,143,111,113),(126,112,110,114),(125,113,109,115),(124,114,108,116),(123,115,107,117),(122,116,106,118),(121,117,105,119),(120,118,104,256),(256,121,119,256),(256,122,118,120),(256,123,117,121),(256,124,116,122),(256,125,115,123),(256,126,114,124),(256,127,113,125),(256,128,112,126),(256,129,143,127),(256,130,142,128),(256,131,141,129),(256,132,140,130),(256,133,139,131),(256,134,138,132),(256,135,137,133),(256,256,136,134),(135,256,151,137),(134,136,150,138),(133,137,149,139),(132,138,148,140),(131,139,147,141),(130,140,146,142),(129,141,145,143),(128,142,144,112),(143,145,159,111),(142,146,158,144),(141,147,157,145),(140,148,156,146),(139,149,155,147),(138,150,154,148),(137,151,153,149),(136,256,152,150),(151,256,167,153),(150,152,166,154),(149,153,165,155),(148,154,164,156),(147,155,163,157),(146,156,162,158),(145,157,161,159),(144,158,160,96),(159,161,175,95),(158,162,174,160),(157,163,173,161),(156,164,172,162),(155,165,171,163),(154,166,170,164),(153,167,169,165),(152,256,168,166),(167,256,183,169),(166,168,182,170),(165,169,181,171),(164,170,180,172),(163,171,179,173),(162,172,178,174),(161,173,177,175),(160,174,176,80),(175,177,191,79),(174,178,190,176),(173,179,189,177),(172,180,188,178),(171,181,187,179),(170,182,186,180),(169,183,185,181),(168,256,184,182),(183,256,199,185),(182,184,198,186),(181,185,197,187),(180,186,196,188),(179,187,195,189),(178,188,194,190),(177,189,193,191),(176,190,192,64),(191,193,207,63),(190,194,206,192),(189,195,205,193),(188,196,204,194),(187,197,203,195),(186,198,202,196),(185,199,201,197),(184,256,200,198),(199,256,215,201),(198,200,214,202),(197,201,213,203),(196,202,212,204),(195,203,211,205),(194,204,210,206),(193,205,209,207),(192,206,208,48),(207,209,223,47),(206,210,222,208),(205,211,221,209),(204,212,220,210),(203,213,219,211),(202,214,218,212),(201,215,217,213),(200,256,216,214),(215,256,231,217),(214,216,230,218),(213,217,229,219),(212,218,228,220),(211,219,227,221),(210,220,226,222),(209,221,225,223),(208,222,224,32),(223,225,239,31),(222,226,238,224),(221,227,237,225),(220,228,236,226),(219,229,235,227),(218,230,234,228),(217,231,233,229),(216,256,232,230),(231,256,247,233),(230,232,246,234),(229,233,245,235),(228,234,244,236),(227,235,243,237),(226,236,242,238),(225,237,241,239),(224,238,240,16),(239,241,255,15),(238,242,254,240),(237,243,253,241),(236,244,252,242),(235,245,251,243),(234,246,250,244),(233,247,249,245),(232,256,248,246),(247,256,256,249),(246,248,256,250),(245,249,256,251),(244,250,256,252),(243,251,256,253),(242,252,256,254),(241,253,256,255),(240,254,256,0))
+	COR = ((240,256,256,14),(15,256,256,13),(14,256,256,12),(13,256,256,11),(12,256,256,10),(11,256,256,9),(10,256,256,8),(9,256,256,256),(22,6,256,256),(21,5,7,23),(20,4,6,22),(19,3,5,21),(18,2,4,20),(17,1,3,19),(16,0,2,18),(239,255,1,17),(224,240,14,30),(31,15,13,29),(30,14,12,28),(29,13,11,27),(28,12,10,26),(27,11,9,25),(26,10,8,24),(25,9,256,256),(38,22,256,256),(37,21,23,39),(36,20,22,38),(35,19,21,37),(34,18,20,36),(33,17,19,35),(32,16,18,34),(223,239,17,33),(208,224,30,46),(47,31,29,45),(46,30,28,44),(45,29,27,43),(44,28,26,42),(43,27,25,41),(42,26,24,40),(41,25,256,256),(54,38,256,256),(53,37,39,55),(52,36,38,54),(51,35,37,53),(50,34,36,52),(49,33,35,51),(48,32,34,50),(207,223,33,49),(192,208,46,62),(63,47,45,61),(62,46,44,60),(61,45,43,59),(60,44,42,58),(59,43,41,57),(58,42,40,56),(57,41,256,256),(70,54,256,256),(69,53,55,71),(68,52,54,70),(67,51,53,69),(66,50,52,68),(65,49,51,67),(64,48,50,66),(191,207,49,65),(176,192,62,78),(79,63,61,77),(78,62,60,76),(77,61,59,75),(76,60,58,74),(75,59,57,73),(74,58,56,72),(73,57,256,256),(86,70,256,256),(85,69,71,87),(84,68,70,86),(83,67,69,85),(82,66,68,84),(81,65,67,83),(80,64,66,82),(175,191,65,81),(160,176,78,94),(95,79,77,93),(94,78,76,92),(93,77,75,91),(92,76,74,90),(91,75,73,89),(90,74,72,88),(89,73,256,256),(102,86,256,256),(101,85,87,103),(100,84,86,102),(99,83,85,101),(98,82,84,100),(97,81,83,99),(96,80,82,98),(159,175,81,97),(144,160,94,110),(111,95,93,109),(110,94,92,108),(109,93,91,107),(108,92,90,106),(107,91,89,105),(106,90,88,104),(105,89,256,256),(118,102,256,256),(117,101,103,119),(116,100,102,118),(115,99,101,117),(114,98,100,116),(113,97,99,115),(112,96,98,114),(143,159,97,113),(128,144,110,126),(127,111,109,125),(126,110,108,124),(125,109,107,123),(124,108,106,122),(123,107,105,121),(122,106,104,120),(121,105,256,256),(256,118,256,256),(256,117,119,256),(256,116,118,256),(256,115,117,256),(256,114,116,256),(256,113,115,256),(256,112,114,256),(256,143,113,256),(256,142,112,256),(256,141,143,256),(256,140,142,256),(256,139,141,256),(256,138,140,256),(256,137,139,256),(256,136,138,256),(256,256,137,256),(256,256,150,134),(135,151,149,133),(134,150,148,132),(133,149,147,131),(132,148,146,130),(131,147,145,129),(130,146,144,128),(129,145,111,127),(142,158,96,112),(141,157,159,143),(140,156,158,142),(139,155,157,141),(138,154,156,140),(137,153,155,139),(136,152,154,138),(256,256,153,137),(256,256,166,150),(151,167,165,149),(150,166,164,148),(149,165,163,147),(148,164,162,146),(147,163,161,145),(146,162,160,144),(145,161,95,111),(158,174,80,96),(157,173,175,159),(156,172,174,158),(155,171,173,157),(154,170,172,156),(153,169,171,155),(152,168,170,154),(256,256,169,153),(256,256,182,166),(167,183,181,165),(166,182,180,164),(165,181,179,163),(164,180,178,162),(163,179,177,161),(162,178,176,160),(161,177,79,95),(174,190,64,80),(173,189,191,175),(172,188,190,174),(171,187,189,173),(170,186,188,172),(169,185,187,171),(168,184,186,170),(256,256,185,169),(256,256,198,182),(183,199,197,181),(182,198,196,180),(181,197,195,179),(180,196,194,178),(179,195,193,177),(178,194,192,176),(177,193,63,79),(190,206,48,64),(189,205,207,191),(188,204,206,190),(187,203,205,189),(186,202,204,188),(185,201,203,187),(184,200,202,186),(256,256,201,185),(256,256,214,198),(199,215,213,197),(198,214,212,196),(197,213,211,195),(196,212,210,194),(195,211,209,193),(194,210,208,192),(193,209,47,63),(206,222,32,48),(205,221,223,207),(204,220,222,206),(203,219,221,205),(202,218,220,204),(201,217,219,203),(200,216,218,202),(256,256,217,201),(256,256,230,214),(215,231,229,213),(214,230,228,212),(213,229,227,211),(212,228,226,210),(211,227,225,209),(210,226,224,208),(209,225,31,47),(222,238,16,32),(221,237,239,223),(220,236,238,222),(219,235,237,221),(218,234,236,220),(217,233,235,219),(216,232,234,218),(256,256,233,217),(256,256,246,230),(231,247,245,229),(230,246,244,228),(229,245,243,227),(228,244,242,226),(227,243,241,225),(226,242,240,224),(225,241,15,31),(238,254,0,16),(237,253,255,239),(236,252,254,238),(235,251,253,237),(234,250,252,236),(233,249,251,235),(232,248,250,234),(256,256,249,233),(256,256,256,246),(247,256,256,245),(246,256,256,244),(245,256,256,243),(244,256,256,242),(243,256,256,241),(242,256,256,240),(241,256,256,15))
+	MT = (-1,11,12,2,13,-1,3,4,10,1,-1,4,0,4,4,-1)
+	MT2 = (0,2,3,0,0,0,0,0,1,0,0,0,0,0,0,0)
+	ORD = ((1,0,2,3),(0,1,3,2),(1,2,0,3),(2,1,3,0),(1,0,2,3),(1,0,2,3),(3,0,2,1),(0,3,1,2),(3,2,0,1),(2,3,1,0),(3,0,2,1),(3,0,2,1),(0,1,3,2),(0,1,3,2),(2,1,3,0),(2,1,3,0),(0,1,2,3),(0,1,2,3))
 	DINO_BG[0] = False
 	z = [0]
 	while len(z) * 2 <= S:
@@ -10024,9 +8510,16 @@ def alive(c, low, need):
 	nb2 = NB2
 	oc = occ
 	v2[c] = f
-	front = [c]
+	front = []
 	cnt = 0
-	lim = low - 1
+	for e in nb2[c]:
+		if oc[e] < low:
+			v2[e] = f
+			front.append(e)
+			cnt += 1
+	if cnt >= need:
+		return NOM
+	lim = low
 	while front:
 		lim += 1
 		ahead = []
@@ -10043,7 +8536,6 @@ def alive(c, low, need):
 						return NOM
 		front = ahead
 	return None
-
 
 def sides(c, o, low, need):
 	fills2[0] += 4
@@ -10107,43 +8599,7 @@ def sides(c, o, low, need):
 								return NOM
 				f0 = ahead
 			if merged:
-				if st0 == 1 or st1 == 1:
-					return NOM
-				cnt_m = c0 + c1
-				front = f0 + f1
-				if f1:
-					ahead1 = []
-					for x in f1:
-						for e in nb2_l[x]:
-							oc = occ_l[e]
-							if oc < low:
-								if v2_l[e] < f:
-									v2_l[e] = l0
-									ahead1.append(e)
-									cnt_m += 1
-									if cnt_m >= need:
-										return NOM
-							elif oc < gone and e != c:
-								return NOM
-					front = f0 + ahead1
-				lim = gone
-				while front:
-					lim += 1
-					ahead = []
-					for x in front:
-						for e in nb2_l[x]:
-							oc = occ_l[e]
-							if oc < low:
-								if v2_l[e] < f:
-									v2_l[e] = l0
-									ahead.append(e)
-									cnt_m += 1
-									if cnt_m >= need:
-										return NOM
-							elif oc < lim and e != c:
-								return NOM
-					front = ahead
-				return None
+				return alive(c, low, need)
 			if st1 == 0 and f1:
 				ahead = []
 				for x in f1:
@@ -10171,28 +8627,7 @@ def sides(c, o, low, need):
 								return NOM
 				f1 = ahead
 				if merged:
-					if st0 == 1 or st1 == 1 or c0 + c1 >= need:
-						return NOM
-					cnt_m = c0 + c1
-					front = f0 + f1
-					lim = gone
-					while front:
-						lim += 1
-						ahead = []
-						for x in front:
-							for e in nb2_l[x]:
-								oc = occ_l[e]
-								if oc < low:
-									if v2_l[e] < f:
-										v2_l[e] = l0
-										ahead.append(e)
-										cnt_m += 1
-										if cnt_m >= need:
-											return NOM
-								elif oc < lim and e != c:
-									return NOM
-						front = ahead
-					return None
+					return alive(c, low, need)
 			if st0 == 0:
 				if c0 >= need:
 					st0 = 1
@@ -10283,146 +8718,35 @@ def sides(c, o, low, need):
 	return None
 
 
-def chk_line(c, low):
+def chk_line(c, low, need):
 	o = NB2[c]
-	o0, o1, o2, o3 = o
 	oc = occ
 	m = 0
-	if oc[o0] >= low:
+	if oc[o[0]] >= low:
 		m = 1
-	if oc[o1] >= low:
+	if oc[o[1]] >= low:
 		m += 2
-	if oc[o2] >= low:
+	if oc[o[2]] >= low:
 		m += 4
-	if oc[o3] >= low:
+	if oc[o[3]] >= low:
 		m += 8
 	v = MT[m]
-	if v == 4:
-		return alive(c, low, 14)
-	if v >= 0:
+	if v >= 0 and v != 4:
 		q = COR[c]
 		if v < 4:
 			if oc[q[v]] < low:
 				return NOM
 		elif oc[q[v - 10]] < low and oc[q[MT2[m]]] < low:
 			return NOM
-	return sides(c, o, low, 14)
+	cap = need
+	if cap > M6_LIN_CAP:
+		cap = M6_LIN_CAP
+	if v == 4:
+		return alive(c, low, cap)
+	return sides(c, o, low, cap)
 
 
-def plan_fast(ch, ax, ay, t, low, need):
-	dx = ax - PX[ch]
-	dy = ay - PY[ch]
-	hd = 1
-	if dx < 0:
-		hd = 3
-		dx = -dx
-	vd = 0
-	if dy < 0:
-		vd = 2
-		dy = -dy
-	cs = [(hd, dx, vd, dy, 0, 0)]
-	if dx > 0 and dy > 0:
-		cs.append((vd, dy, hd, dx, 0, 0))
-		if dy > 1:
-			m1 = dy // 2
-			cs.append((vd, m1, hd, dx, vd, dy - m1))
-		if dx > 1:
-			m1 = dx // 2
-			cs.append((hd, m1, vd, dy, hd, dx - m1))
-		if dy > 2:
-			cs.append((vd, 1, hd, dx, vd, dy - 1))
-		if dx > 2:
-			cs.append((hd, 1, vd, dy, hd, dx - 1))
-	nb2 = NB2
-	oc = occ
-	bd = bad
-	drs = DIRS
-	for d0, n1, d1, n2, d2, n3 in cs:
-		n = n1 + n2 + n3
-		if n == 0:
-			continue
-		f = d2
-		if n1 > 0:
-			f = d0
-		elif n2 > 0:
-			f = d1
-		if bd[nb2[ch][f]] == t:
-			continue
-		c = ch
-		lim = low - 1
-		ok = True
-		for _j in range(n1):
-			c = nb2[c][d0]
-			lim += 1
-			if oc[c] >= lim:
-				ok = False
-				break
-		if not ok:
-			continue
-		for _j in range(n2):
-			c = nb2[c][d1]
-			lim += 1
-			if oc[c] >= lim:
-				ok = False
-				break
-		if not ok:
-			continue
-		for _j in range(n3):
-			c = nb2[c][d2]
-			lim += 1
-			if oc[c] >= lim:
-				ok = False
-				break
-		if not ok:
-			continue
-		cells = []
-		olds = []
-		ds = []
-		c = ch
-		i = t
-		w = drs[d0]
-		for _j in range(n1):
-			c = nb2[c][d0]
-			i += 1
-			cells.append(c)
-			ds.append(w)
-			olds.append(oc[c])
-			oc[c] = i
-		w = drs[d1]
-		for _j in range(n2):
-			c = nb2[c][d1]
-			i += 1
-			cells.append(c)
-			ds.append(w)
-			olds.append(oc[c])
-			oc[c] = i
-		w = drs[d2]
-		for _j in range(n3):
-			c = nb2[c][d2]
-			i += 1
-			cells.append(c)
-			ds.append(w)
-			olds.append(oc[c])
-			oc[c] = i
-		nc = need
-		if nc > 14:
-			nc = 14
-		nb = chk_plan(c, lim, nc)
-		if nb != None:
-			for x in nb:
-				bd[x] = t + n
-			return [cells, ds]
-		for j in range(n):
-			oc[cells[j]] = olds[j]
-	return None
-
-
-def plan(ch, ax, ay, t, low, need):
-	# a path to the apple made of up to three straight runs (the two L shapes first, then Z shapes
-	# of the same length, then detours a little longer), every cell free when it is reached and
-	# passing the split test; the path's cells are written into occ. Returns [cells, dirs].
-	# (the L shapes are tried before the other shapes are listed, and every shape is checked
-	# run by run: the same paths as checking cell by cell, for fewer ticks)
+def plan(ch, ax, ay, t, low, need, fast=False):
 	dx = ax - PX[ch]
 	dy = ay - PY[ch]
 	hd = 1
@@ -10436,11 +8760,22 @@ def plan(ch, ax, ay, t, low, need):
 	cs = [[hd, dx, vd, dy, 0, 0]]
 	if dx > 0 and dy > 0:
 		cs.append([vd, dy, hd, dx, 0, 0])
+		if fast:
+			if dy > 1:
+				m1 = dy // 2
+				cs.append([vd, m1, hd, dx, vd, dy - m1])
+			if dx > 1:
+				m1 = dx // 2
+				cs.append([hd, m1, vd, dy, hd, dx - m1])
+			if dy > 2:
+				cs.append([vd, 1, hd, dx, vd, dy - 1])
+			if dx > 2:
+				cs.append([hd, 1, vd, dy, hd, dx - 1])
 	nb2 = NB2
 	oc = occ
 	bd = bad
 	drs = DIRS
-	built = False
+	built = fast
 	q = 0
 	while True:
 		if q >= len(cs):
@@ -10487,7 +8822,6 @@ def plan(ch, ax, ay, t, low, need):
 			f = d1
 		if bd[nb2[ch][f]] == t:
 			continue
-		# every cell free when it is reached, before any split test
 		c = ch
 		lim = low - 1
 		ok = True
@@ -10544,14 +8878,16 @@ def plan(ch, ax, ay, t, low, need):
 			ds.append(w)
 			olds.append(oc[c])
 			oc[c] = i
-		nb = chk_plan(c, lim, need)
+		nc = need
+		if fast and nc > 14:
+			nc = 14
+		nb = chk_plan(c, lim, nc)
 		if nb != None:
 			for x in nb:
 				bd[x] = t + n
 			return [cells, ds]
 		for j in range(n):
 			oc[cells[j]] = olds[j]
-
 
 
 def free_step(ch, ax, ay, low, need, t):
@@ -10570,9 +8906,9 @@ def free_step(ch, ax, ay, low, need, t):
 		v = 2
 	nbs = NB[ch]
 	if abs(dx) >= abs(dy):
-		order = (h, v, 0, 1, 2, 3)
+		order = [h, v, 0, 1, 2, 3]
 	else:
-		order = (v, h, 0, 1, 2, 3)
+		order = [v, h, 0, 1, 2, 3]
 	oc = occ
 	bd = bad
 	fallback = -1
@@ -10818,12 +9154,11 @@ def helper(w, x, t, k, p):
 
 def play():
 	S = SS
-	e_apple = Entities.Apple
 	change_hat(Hats.Dinosaur_Hat)
 	x0 = get_pos_x()
 	y0 = get_pos_y()
 	ch = IDX[x0][y0]
-	if get_entity_type() != e_apple:
+	if get_entity_type() != Entities.Apple:
 		change_hat(Hats.Straw_Hat)
 		return 0
 	nxt = measure()
@@ -10878,7 +9213,7 @@ def play():
 				done = True
 				break
 			ch = ca
-			if get_entity_type() != e_apple:
+			if get_entity_type() != Entities.Apple:
 				done = True
 				break
 			if h != None:
@@ -10914,7 +9249,8 @@ def play():
 				done = True
 				break
 			k += 1
-			ax, ay = nxt
+			ax = nxt[0]
+			ay = nxt[1]
 			ca = f_idx[ax][ay]
 			fsteps = 0
 		low = t + 1 - k
@@ -10922,7 +9258,7 @@ def play():
 		if PLAN and tried != k:
 			tried = k
 			if k >= 26:
-				pl = plan_fast(ch, ax, ay, t, low, need)
+				pl = plan(ch, ax, ay, t, low, need, True)
 				if pl == None and M6_MAX_FALL == 0:
 					break
 			else:
@@ -10939,7 +9275,7 @@ def play():
 				if done:
 					break
 				ch = ca
-				if get_entity_type() != e_apple:
+				if get_entity_type() != Entities.Apple:
 					done = True
 					break
 				nxt = measure()
@@ -10970,7 +9306,7 @@ def play():
 				if fb < 0:
 					fb = d
 				if k >= 26:
-					r = chk_line(c, low)
+					r = chk_line(c, low, need)
 				else:
 					r = chk(c, low, need)
 				if r != None:
@@ -10996,7 +9332,7 @@ def play():
 		for x in mk:
 			f_bd[x] = t
 		if ch == ca:
-			if get_entity_type() != e_apple:
+			if get_entity_type() != Entities.Apple:
 				done = True
 				break
 			nxt = measure()
@@ -11026,82 +9362,76 @@ def play():
 		else:
 			break
 	l_idx = IDX
-	l_ed = EDGES
+	l_ah = AHEAD
+	l_to = TO
+	l_wy = WAY
 	l_oc = occ
 	l_bd = bad
 	l_nb = NB
+	l_nb2 = NB2
+	l_cor = COR
+	l_mt = MT
+	l_mt2 = MT2
 	l_dr = DIRS
 	l_hs = hist
-	l_nb2 = NB2
-	l_mt = MT
-	l_cor = COR
-	l_mt2 = MT2
 	l_st = M6_LIN_STEP
-	sm2 = S - 2
+	l_cap = M6_LIN_CAP
 	while not done:
 		if ch == ca:
 			if last:
 				done = True
 				break
 			k += 1
-			ax, ay = nxt
+			ax = nxt[0]
+			ay = nxt[1]
 			ca = l_idx[ax][ay]
 		low = t + 1 - k
 		d = 0
 		mk = NOM
-		lim = ca - ch
-		if lim < 0:
-			lim += S
-		room = sm2 - cum - k + m
-		if room < lim:
-			lim = room
-		if lim > l_st:
-			lim = l_st
-		for dj, c, wj in l_ed[ch]:
-			if dj <= lim and l_oc[c] < low and l_bd[c] != t:
-				o = l_nb2[c]
-				o0, o1, o2, o3 = o
-				mm = 0
-				if l_oc[o0] >= low:
-					mm = 1
-				if l_oc[o1] >= low:
-					mm += 2
-				if l_oc[o2] >= low:
-					mm += 4
-				if l_oc[o3] >= low:
-					mm += 8
-				vv = l_mt[mm]
-				if vv == 4:
-					r = alive(c, low, 14)
-					if r != None:
-						d = dj
-						way = wj
-						mk = r
-						break
-				elif vv >= 0:
-					qq = l_cor[c]
-					if vv < 4:
-						if l_oc[qq[vv]] < low:
-							d = dj
-							way = wj
+		if lining:
+			lim = ca - ch
+			if lim < 0:
+				lim += S
+			room = S - 2 - cum - (k - m)
+			if room < lim:
+				lim = room
+			if lim > l_st:
+				lim = l_st
+			ds = l_ah[ch]
+			tq = l_to[ch]
+			for j in range(len(ds)):
+				if ds[j] <= lim:
+					c = tq[j]
+					if l_oc[c] < low and l_bd[c] != t:
+						o = l_nb2[c]
+						bm_l = 0
+						if l_oc[o[0]] >= low:
+							bm_l = 1
+						if l_oc[o[1]] >= low:
+							bm_l += 2
+						if l_oc[o[2]] >= low:
+							bm_l += 4
+						if l_oc[o[3]] >= low:
+							bm_l += 8
+						v_l = l_mt[bm_l]
+						r = None
+						if v_l >= 0 and v_l != 4:
+							q_l = l_cor[c]
+							if v_l < 4:
+								if l_oc[q_l[v_l]] < low:
+									r = NOM
+							elif l_oc[q_l[v_l - 10]] < low and l_oc[q_l[l_mt2[bm_l]]] < low:
+								r = NOM
+						if r == None:
+							if v_l == 4:
+								r = alive(c, low, l_cap)
+							else:
+								r = sides(c, o, low, l_cap)
+						if r != None:
+							d = ds[j]
+							way = l_wy[ch][j]
+							mk = r
 							break
-					elif l_oc[qq[vv - 10]] < low and l_oc[qq[l_mt2[mm]]] < low:
-						d = dj
-						way = wj
-						break
-					r = sides(c, o, low, 14)
-					if r != None:
-						d = dj
-						way = wj
-						mk = r
-						break
-				else:
-					r = sides(c, o, low, 14)
-					if r != None:
-						d = dj
-						way = wj
-						mk = r
-						break
 		if d > 0:
 			m += 1
 			cum += d
@@ -11111,7 +9441,9 @@ def play():
 		else:
 			m = 0
 			cum = 0
-			e, mk = free_step(ch, ax, ay, low, k + ROOM, t)
+			r = free_step(ch, ax, ay, low, k + ROOM, t)
+			e = r[0]
+			mk = r[1]
 			if e < 0:
 				done = True
 				break
@@ -11126,16 +9458,28 @@ def play():
 		for x in mk:
 			l_bd[x] = t
 		if ch == ca:
-			if get_entity_type() != e_apple:
+			if get_entity_type() != Entities.Apple:
 				done = True
 				break
 			nxt = measure()
 			if nxt == None:
 				last = True
-		if m >= k:
-			break
-	tu = U_TAB
+		if lining:
+			if m >= k:
+				break
+		elif k >= FREE_LIMIT:
+			lining = True
+	sd2u = SD2
+	sw2mu = ST0
+	sd1u = SD1
+	st2 = ST2
+	st1 = ST1
+	sw2 = SW2
+	sw1 = SW1
+	nx = NEXT
 	nxm = NXM_E
+	g2u = G2
+	sw2u = SW2U_E
 	c_idx = IDX
 	u = ch + 256
 	cur_u = u
@@ -11177,75 +9521,63 @@ def play():
 				done = True
 				break
 			while ca_m >= tail:
-				d_nx, k_sd2, k_sw2m, d_sw2, k_st2, k_sd1, d_sw1, k_st1, k_g2, k_sw2u = tu[u]
-				if k_sd2 >= tail:
-					move(d_nx)
+				if sd2u[u] >= tail:
+					move(nx[u])
 					u += 1
-				elif tail <= k_sw2m:
-					move(d_sw2)
-					u = k_st2
-				elif k_sd1 < tail:
-					move(d_sw1)
-					u = k_st1
+				elif tail <= sw2mu[u]:
+					move(sw2[u])
+					u = st2[u]
+				elif sd1u[u] < tail:
+					move(sw1[u])
+					u = st1[u]
 				else:
-					move(d_nx)
+					move(nx[u])
 					u += 1
 				ap(u)
 				tt += 1
 				tail = ch_h[tt]
 		while u < ca_u:
-			d_nx, k_sd2, k_sw2m, d_sw2, k_st2, k_sd1, d_sw1, k_st1, k_g2, k_sw2u = tu[u]
-			if ca_u < k_g2:
+			if ca_u < g2u[u]:
 				for q in range(u + 1, ca_u + 1):
 					move(nxm[q])
 					ap(q)
 				u = ca_u
 				break
-			if k_st2 > ca_u:
-				move(d_nx)
+			n2 = st2[u]
+			if n2 > ca_u:
+				move(nx[u])
 				u += 1
-			elif ca_u < k_sw2u:
-				move(d_sw2)
-				u = k_st2
-			elif k_st1 <= ca_u:
-				move(d_sw1)
-				u = k_st1
+			elif ca_u < sw2u[u]:
+				move(sw2[u])
+				u = n2
 			else:
-				move(d_nx)
-				u += 1
+				n1 = st1[u]
+				if n1 <= ca_u:
+					move(sw1[u])
+					u = n1
+				else:
+					move(nx[u])
+					u += 1
 			ap(u)
 		ch = ca
-		if get_entity_type() != e_apple:
+		if get_entity_type() != Entities.Apple:
 			done = True
 			break
 		nxt = measure()
 		if nxt == None:
 			last = True
 	t = ht_off + len(ch_h) - 1
-	if HALVES:
-		while not done:
-			if ch == ca:
-				if last:
-					move(NEXT0[ch])
-					break
-				k += 1
-				ca = IDX[nxt[0]][nxt[1]]
-			far = ca
-			if far < ch:
-				far += S
-			for p in range(ch, far):
-				move(WALK[p])
-			ch = ca
-			if get_entity_type() != e_apple:
-				break
-			nxt = measure()
-			if nxt == None:
-				last = True
-	elif not done:
+	if not done:
 		m6_get_4x8()
 		rdir_by = M6_RDIR_BY
 		rdir0 = M6_RDIR0
 		base_d = M6_BASE_D
+		rsuf_by = M6_RSUF_BY
+		csuf = M6_CSUF
+		rsuf0 = M6_RSUF0
+		base_s = M6_BASE_S
+		bte = M6_BTE
+		bti = M6_BTI
 		rpos = M6_RPOS
 		rpos0 = rpos[0]
 		best_mt = M6_BEST_M
@@ -11261,9 +9593,17 @@ def play():
 		cbest = M6_CBEST
 		pair2 = M6_PAIR2
 		mod8 = M6_MOD8
-		cellt = M6_CELLT
+		abt = M6_ABT
+		acxt = M6_ACXT
+		acyt = M6_ACYT
+		la0t = M6_LA0T
+		cla4t = M6_CLA4T
+		cla8t = M6_CLA8T
+		bm0t = M6_BM0T
+		ia0t = M6_IA0T
+		lat1 = M6_LAT1
+		lat2 = M6_LAT2
 		m6_seg = M6_SEG
-		c_nxt1 = (1, 2, 3, 4, 5, 6, 7, 0)
 		base_p0 = rpos0[0]
 		blast = [-258, -258, -258, -258, -258, -258, -258, -258]
 		sst = [0, 1, 2, 3, 4, 5, 6, 7]
@@ -11272,6 +9612,7 @@ def play():
 		skind = [0, 0, 0, 0, 0, 0, 0, 0]
 		sdir = [base_d[0], base_d[1], base_d[2], base_d[3], base_d[4], base_d[5], base_d[6], base_d[7]]
 		spos = [base_p0, base_p0, base_p0, base_p0, base_p0, base_p0, base_p0, base_p0]
+		ssuf = [base_s[0], base_s[1], base_s[2], base_s[3], base_s[4], base_s[5], base_s[6], base_s[7]]
 		n_ch = len(ch_h)
 		for q_i in range(n_ch - 1 - k, n_ch - 1):
 			blast[m6_seg[ch_h[q_i] % 256]] = ht_off + q_i
@@ -11294,8 +9635,10 @@ def play():
 				move(sdir[seg][i])
 				break
 			k += 1
-			ax, ay = nxt
-			ab, la0, c_par, cla0, cla1, bm0_c, ia0_c, c_la1, c_la2 = cellt[ax][ay]
+			ax = nxt[0]
+			ay = nxt[1]
+			ab = abt[ax][ay]
+			la0 = la0t[ax][ay]
 			sa = sst[ab]
 			ia = -1
 			if sa == seg:
@@ -11311,14 +9654,15 @@ def play():
 							if ia2 < ia:
 								smode[seg] = m2
 								sdir[seg] = rdir0[seg][m2]
+								ssuf[seg] = rsuf0[seg][m2]
 								spos[seg] = rp
 								ia = ia2
 				elif sk < 0:
 					sl_sa = slen[sa]
 					if sa < 4:
-						la = c_par * (4 * sl_sa) + (ay - 4 * sa)
+						la = acxt[ax][ay] * (4 * sl_sa) + (ay - 4 * sa)
 					else:
-						la = c_par * (4 * sl_sa) + (31 - 4 * sa - ay)
+						la = acxt[ax][ay] * (4 * sl_sa) + (4 * (7 - sa) + 3 - ay)
 					ia = spos[sa][la]
 					if fr and ia > i:
 						jn_s = sl_sa - 1
@@ -11330,13 +9674,14 @@ def play():
 							if ia2 < ia:
 								smode[seg] = m2
 								sdir[seg] = rdir_by[seg][jn_s][m2]
+								ssuf[seg] = rsuf_by[seg][jn_s][m2]
 								spos[seg] = rp
 								ia = ia2
 				else:
 					if sk <= 2:
-						cla = cla0
+						cla = cla4t[ax][ay]
 					else:
-						cla = cla1
+						cla = cla8t[ax][ay]
 					ia = spos[sa][cla]
 					if fr and ia > i:
 						ct = (sk - 1) // 2
@@ -11348,6 +9693,7 @@ def play():
 							if ia2 < ia:
 								smode[seg] = m2
 								sdir[seg] = cdir[sk - 1][m2]
+								ssuf[seg] = csuf[sk - 1][m2]
 								spos[seg] = rp
 								ia = ia2
 			while seg != sa or (ia >= 0 and i > ia):
@@ -11358,58 +9704,41 @@ def play():
 						move(q)
 					t += 32 * sl
 				else:
-					for q in D[i:]:
+					for q in D[i:bte[i]]:
 						move(q)
-					t += len(D) - i
+					for q in ssuf[seg][bti[i]]:
+						move(q)
+					t += 32 * sl - i
 				tm1 = t - 1
 				blast[seg] = tm1
 				if sl > 1:
-					blast[c_nxt1[seg]] = tm1
+					blast[mod8[seg + 1]] = tm1
 					if sl == 3:
 						blast[mod8[seg + 2]] = tm1
 				seg = mod8[seg + sl]
 				i = 0
 				fr = False
 				p = pair2[seg][ab]
-				if p < 0:
-					sl_cur = slen[seg]
-					if sl_cur > 1:
-						low = t + 1 - k
-						free = True
-						for off in range(sl_cur):
-							if blast[mod8[seg + off]] >= low:
-								free = False
-								break
-						if free:
-							for off in range(sl_cur):
-								b = mod8[seg + off]
-								sst[b] = b
-								slen[b] = 1
-								smode[b] = 0
-								skind[b] = 0
-								sdir[b] = base_d[b]
-								spos[b] = base_p0
-							if sa == seg:
-								sa = ab
-								ia = base_p0[la0]
-				elif p == 0 and slen[seg] == 1:
+				if p == 0 and slen[seg] == 1:
 					if blast[seg] < t + 1 - k:
-						smode[seg] = bm0_c
-						sdir[seg] = rdir0[seg][bm0_c]
-						spos[seg] = rpos0[bm0_c]
+						bm = bm0t[ax][ay]
+						smode[seg] = bm
+						sdir[seg] = rdir0[seg][bm]
+						ssuf[seg] = rsuf0[seg][bm]
+						spos[seg] = rpos0[bm]
 						sa = seg
-						ia = ia0_c
+						ia = ia0t[ax][ay]
 						fr = True
-				else:
+				elif p >= 0:
 					ck = 0
 					bm = 0
 					if p >= 10:
 						ck = p - 9
 						if ck <= 2:
-							cla = cla0
+							cla = cla4t[ax][ay]
 							bm = cbest[0][cla]
 						else:
-							cla = cla1
+							cla = cla8t[ax][ay]
 							bm = cbest[(ck - 1) // 2][cla]
 					if bm >= 0:
 						end_span = mod8[sa - seg + 8] + slen[sa]
@@ -11429,12 +9758,13 @@ def play():
 										smode[b] = 0
 										skind[b] = 0
 										sdir[b] = base_d[b]
+										ssuf[b] = base_s[b]
 										spos[b] = base_p0
 								if ck == 0:
 									if p == 1:
-										la = c_la1
+										la = lat1[ax][ay]
 									elif p == 2:
-										la = c_la2
+										la = lat2[ax][ay]
 									else:
 										la = la0
 									bm = best_mt[p][la]
@@ -11445,6 +9775,7 @@ def play():
 									else:
 										skind[seg] = 0
 									sdir[seg] = rdir_by[seg][p][bm]
+									ssuf[seg] = rsuf_by[seg][p][bm]
 									sp = rpos[p][bm]
 									spos[seg] = sp
 									if p > 0:
@@ -11462,6 +9793,7 @@ def play():
 									smode[seg] = bm
 									skind[seg] = ck
 									sdir[seg] = cdir[ck - 1][bm]
+									ssuf[seg] = csuf[ck - 1][bm]
 									sp = cpos[ct][bm]
 									spos[seg] = sp
 									for off in range(clen):
@@ -11469,6 +9801,27 @@ def play():
 									sa = seg
 									ia = sp[cla]
 									fr = True
+				elif slen[seg] > 1:
+					sl_cur = slen[seg]
+					low = t + 1 - k
+					free = True
+					for off in range(sl_cur):
+						if blast[mod8[seg + off]] >= low:
+							free = False
+							break
+					if free:
+						for off in range(sl_cur):
+							b = mod8[seg + off]
+							sst[b] = b
+							slen[b] = 1
+							smode[b] = 0
+							skind[b] = 0
+							sdir[b] = base_d[b]
+							ssuf[b] = base_s[b]
+							spos[b] = base_p0
+						if sa == seg:
+							sa = ab
+							ia = base_p0[la0]
 			if ia < 0:
 				sk = skind[sa]
 				if sk == 0:
@@ -11476,15 +9829,15 @@ def play():
 				elif sk < 0:
 					sl_sa = slen[sa]
 					if sa < 4:
-						la = c_par * (4 * sl_sa) + (ay - 4 * sa)
+						la = acxt[ax][ay] * (4 * sl_sa) + (ay - 4 * sa)
 					else:
-						la = c_par * (4 * sl_sa) + (31 - 4 * sa - ay)
+						la = acxt[ax][ay] * (4 * sl_sa) + (4 * (7 - sa) + 3 - ay)
 					ia = spos[sa][la]
 				else:
 					if sk <= 2:
-						cla = cla0
+						cla = cla4t[ax][ay]
 					else:
-						cla = cla1
+						cla = cla8t[ax][ay]
 					ia = spos[sa][cla]
 			if ia > i:
 				if ia == i + 1:
@@ -11494,7 +9847,7 @@ def play():
 						move(q)
 				t += ia - i
 				i = ia
-			if get_entity_type() != e_apple:
+			if get_entity_type() != Entities.Apple:
 				break
 			nxt = measure()
 			if nxt == None:
@@ -11541,14 +9894,16 @@ def carrots_for(n):
 				cm = 1.0
 		c = with_seeds({Items.Carrot: n * cm})
 		if num_unlocked(Unlocks.Polyculture) > 0 and max_drones() > width():
+			before_c = num_items(Items.Carrot)
 			d = min(max_drones(), width() * get_world_size())
 			spawn_node(0, d, d, (mixed_job, (c, c, {Items.Carrot: n}), (False, False)))
+			if num_items(Items.Carrot) == before_c and num_items(Items.Power) < LP_PW:
+				power_check()
 		else:
 			mixed_round((c, c, {Items.Carrot: n}, 0))
 
 
 WSB = 60000
-PREP = True
 CJ_P = 5
 
 
@@ -11776,10 +10131,7 @@ def run_plan(plan):
 				MZ_BUY = c
 				MZ_SPENT = c
 				# this maze's own versions of the maze functions
-				global mz_split
 				global MZ_QN
-				k_split = mz_split
-				mz_split = mz_split0
 				global MZ_CNT
 				global MZ_PAR
 				global MZ_ORD
@@ -11790,7 +10142,6 @@ def run_plan(plan):
 				MZ_LAZY = False
 				MZ_QN = 1.0 * get_world_size() * get_world_size()
 				farm(item, c * 5)
-				mz_split = k_split
 				# (the faster mapping and serving stay on for the mazes that follow)
 				MZ_BUY = 0
 				MZ_SPENT = 0
