@@ -1698,10 +1698,12 @@ def mixed_ham(cl, m, n, k, lp, goal, strip, weird, fm, pi):
 						if wc == None or c == ce or c == co or (c == Entities.Bush and ce == Entities.Tree):
 							mx = 1
 							if c == Entities.Tree:
-								if co == Entities.Carrot:
-									mx = 2
+								if u0 == Unlocks.Watering and num_unlocked(Unlocks.Watering) == 5:
+									mx = 1
+								elif co == Entities.Carrot:
+									mx = 6
 								else:
-									mx = 4
+									mx = 8
 							for _r in range(mx):
 								comp = get_companion()
 								if comp == None:
@@ -1923,7 +1925,7 @@ def choose3():
 	if NV6 > 0:
 		chv = num_items(Items.Carrot) + PEND[Items.Carrot]
 		if NV6 > chv:
-			sd = (NV6 - chv) // 8
+			sd = (NV6 - chv) // 16
 	hay = num_items(Items.Hay)
 	bs = 0
 	if NV0 or NV1 or sd:
@@ -1931,8 +1933,8 @@ def choose3():
 		c0 = NV0
 		l0 = NV1
 		if sd:
-			if hay < FL5_40:
-				c0 += sd
+			if hay < FL5 * 15:
+				c0 += min(sd, FL5 * 25)
 			else:
 				l0 += sd
 		if c0 > hv:
@@ -1947,8 +1949,8 @@ def choose3():
 		c0 = NV2
 		l0 = NV3
 		if sd:
-			if wood < FL4_40:
-				c0 += sd
+			if wood < FL4 * 15:
+				c0 += min(sd, FL4 * 25)
 			else:
 				l0 += sd
 		if c0 > hv:
@@ -3870,7 +3872,9 @@ def power_round2(n):
 		av = w_av - w_r
 		if av < 0:
 			av = 0
-		if av >= nf * 0.8:
+		if get_world_size() == 12 and d == 4 and av >= 35:
+			g_t = 2.5
+		elif av >= nf * 0.8:
 			g_t = 1.62
 		elif av >= nf * 0.45:
 			g_t = 2.15
@@ -3884,7 +3888,9 @@ def power_round2(n):
 		else:
 			g_t = 3.8
 		w_fl = 0.0
-		if d >= 16 and num_unlocked(Unlocks.Dinosaurs) == 0 and get_world_size() < 16 and av >= nf * 2.2:
+		if num_unlocked(Unlocks.Dinosaurs) >= 5 and av >= nf * 3.5:
+			w_fl = 1.0
+		elif d >= 16 and num_unlocked(Unlocks.Dinosaurs) == 0 and get_world_size() < 16 and av >= nf * 2.2:
 			w_fl = 0.5
 		wet = [3, g_t, w_r, w_fl]
 	res = spawn_node(0, d, d, (sun_plant2, wet, b))
@@ -8698,9 +8704,9 @@ def alive(c, low, need):
 						return NOM
 					v2[e] = f
 					ahead.append(e)
-		cnt += len(ahead)
-		if cnt >= need:
-			return NOM
+					cnt += 1
+					if cnt >= need:
+						return NOM
 		front = ahead
 	return None
 
@@ -8750,24 +8756,28 @@ def sides(c, o, low, need):
 							if w < f:
 								v2_l[e] = l0
 								ahead.append(e)
+								c0 += 1
+								if c0 >= need:
+									st0 = 1
+									if st1 == 1 or merged:
+										return NOM
+								elif merged and c0 + c1 >= need:
+									return NOM
 							elif w == l1:
 								merged = True
+								if st0 == 1 or st1 == 1 or c0 + c1 >= need:
+									return NOM
 						elif oc < gone and e != c:
 							st0 = 1
-				c0 += len(ahead)
+							if st1 == 1 or merged:
+								return NOM
 				f0 = ahead
-				if merged:
-					if st0 == 1 or st1 == 1 or c0 + c1 >= need:
-						return NOM
 			if merged:
-				# Single combined region now: grow f0 + f1 until c0+c1 >= need or tail!
 				if st0 == 1 or st1 == 1:
 					return NOM
 				cnt_m = c0 + c1
 				front = f0 + f1
-				lim = gone - 1
 				if f1:
-					# f1 hasn't expanded at this dd yet!
 					ahead1 = []
 					for x in f1:
 						for e in nb2_l[x]:
@@ -8776,11 +8786,11 @@ def sides(c, o, low, need):
 								if v2_l[e] < f:
 									v2_l[e] = l0
 									ahead1.append(e)
+									cnt_m += 1
+									if cnt_m >= need:
+										return NOM
 							elif oc < gone and e != c:
 								return NOM
-					cnt_m += len(ahead1)
-					if cnt_m >= need:
-						return NOM
 					front = f0 + ahead1
 				lim = gone
 				while front:
@@ -8793,11 +8803,11 @@ def sides(c, o, low, need):
 								if v2_l[e] < f:
 									v2_l[e] = l0
 									ahead.append(e)
+									cnt_m += 1
+									if cnt_m >= need:
+										return NOM
 							elif oc < lim and e != c:
 								return NOM
-					cnt_m += len(ahead)
-					if cnt_m >= need:
-						return NOM
 					front = ahead
 				return None
 			if st1 == 0 and f1:
@@ -8810,11 +8820,21 @@ def sides(c, o, low, need):
 							if w < f:
 								v2_l[e] = l1
 								ahead.append(e)
+								c1 += 1
+								if c1 >= need:
+									st1 = 1
+									if st0 == 1 or merged:
+										return NOM
+								elif merged and c0 + c1 >= need:
+									return NOM
 							elif w == l0:
 								merged = True
+								if st0 == 1 or st1 == 1 or c0 + c1 >= need:
+									return NOM
 						elif oc < gone and e != c:
 							st1 = 1
-				c1 += len(ahead)
+							if st0 == 1 or merged:
+								return NOM
 				f1 = ahead
 				if merged:
 					if st0 == 1 or st1 == 1 or c0 + c1 >= need:
@@ -8832,11 +8852,11 @@ def sides(c, o, low, need):
 									if v2_l[e] < f:
 										v2_l[e] = l0
 										ahead.append(e)
+										cnt_m += 1
+										if cnt_m >= need:
+											return NOM
 								elif oc < lim and e != c:
 									return NOM
-						cnt_m += len(ahead)
-						if cnt_m >= need:
-							return NOM
 						front = ahead
 					return None
 			if st0 == 0:
@@ -9059,8 +9079,8 @@ def plan_fast(ch, ax, ay, t, low, need):
 			olds.append(oc[c])
 			oc[c] = i
 		nc = need
-		if nc > 18:
-			nc = 18
+		if nc > 14:
+			nc = 14
 		nb = chk_plan(c, lim, nc)
 		if nb != None:
 			for x in nb:
@@ -9309,46 +9329,51 @@ def leg(ch, ca, t, k):
 
 
 def fly(tx, ty):
-	# to (tx, ty) the short way round, stepping around the snake, which blocks drones
 	n = SN
 	h = n // 2
-	for i in range(3 * n):
-		x = get_pos_x()
-		y = get_pos_y()
+	x = get_pos_x()
+	y = get_pos_y()
+	for _i in range(3 * n):
 		if x == tx and y == ty:
 			return True
 		dx = (tx - x) % n
 		dy = (ty - y) % n
-		a = -1
-		b = -1
-		if dx > 0:
-			if dx <= h:
-				a = East
-			else:
-				a = West
-		if dy > 0:
-			if dy <= h:
-				b = North
-			else:
-				b = South
-		ddx = dx
-		if ddx > h:
-			ddx = n - ddx
-		ddy = dy
-		if ddy > h:
-			ddy = n - ddy
-		if ddx < ddy:
-			c = a
-			a = b
-			b = c
-		if a != -1 and move(a):
-			continue
-		if b != -1 and move(b):
-			continue
+		if dx > h:
+			dx -= n
+		if dy > h:
+			dy -= n
+		if abs(dx) >= abs(dy):
+			if dx > 0 and move(East):
+				x = (x + 1) % n
+				continue
+			if dx < 0 and move(West):
+				x = (x - 1) % n
+				continue
+			if dy > 0 and move(North):
+				y = (y + 1) % n
+				continue
+			if dy < 0 and move(South):
+				y = (y - 1) % n
+				continue
+		else:
+			if dy > 0 and move(North):
+				y = (y + 1) % n
+				continue
+			if dy < 0 and move(South):
+				y = (y - 1) % n
+				continue
+			if dx > 0 and move(East):
+				x = (x + 1) % n
+				continue
+			if dx < 0 and move(West):
+				x = (x - 1) % n
+				continue
 		for d in DIRS:
 			if move(d):
+				x = get_pos_x()
+				y = get_pos_y()
 				break
-	return get_pos_x() == tx and get_pos_y() == ty
+	return x == tx and y == ty
 
 
 def helper(w, x, t, k, p):
