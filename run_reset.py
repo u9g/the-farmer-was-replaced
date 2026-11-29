@@ -452,6 +452,8 @@ def mixed_blk(i, d, n, w, lp, goal):
 						continue
 				elif e != None and e != e_grass:
 					harvest()
+				if num_items(I_WOOD) < FL4 or num_items(I_HAY) < FL5:
+					break
 				if get_ground_type() != g_soil:
 					till()
 				if plant(e_car):
@@ -467,9 +469,13 @@ def mixed_blk(i, d, n, w, lp, goal):
 						if (comp[1][0] + comp[1][1]) % 2 == 1:
 							break
 						if _r < 4:
+							if num_items(I_WOOD) < FL4 or num_items(I_HAY) < FL5:
+								break
 							harvest()
 							if not plant(e_car):
 								break
+				else:
+					break
 			for ci_k in range(nc):
 				if num_items(g0) >= v0:
 					return (0, True)
@@ -508,9 +514,10 @@ def mixed_blk(i, d, n, w, lp, goal):
 								if get_ground_type() == g_soil:
 									plant(e_grass)
 							else:
-								if cc == e_car and get_ground_type() != g_soil:
-									till()
-								plant(cc)
+								if cc != e_car or (num_items(I_WOOD) >= FL4 and num_items(I_HAY) >= FL5):
+									if cc == e_car and get_ground_type() != g_soil:
+										till()
+									plant(cc)
 						for _s in range(abs(dx)):
 							if dx > 0:
 								move(West)
@@ -3702,6 +3709,8 @@ def power_round():
 	n = width() * get_world_size()
 	if max_drones() == 1:
 		if n >= 12:
+			if n >= 36 and num_items(Items.Carrot) < n:
+				carrots_for(n)
 			power_mini()
 		return
 	if num_items(Items.Carrot) < n:
@@ -4207,6 +4216,7 @@ def power_mini():
 	for _ in range(16):
 		bk.append([])
 	cnt = 0
+	miss = []
 	nw = n * w
 	cx = get_pos_x()
 	cy = get_pos_y()
@@ -4231,11 +4241,27 @@ def power_mini():
 							use_item(I_WAT)
 							wv += 0.25
 						bk[m].append((cx, cy, get_time() + 7.0 / (1 + 4 * wv)))
+				else:
+					miss.append((cx, cy))
 			if k < n - 1:
 				move(North)
 				cy = (cy + 1) % n
 		move(East)
 		cx = (cx + 1) % w
+	if miss and cnt < nw:
+		for mx, my in miss:
+			if cnt >= nw or num_items(I_CAR) < 1:
+				break
+			go_n(mx, my, n)
+			cx = mx
+			cy = my
+			if get_ground_type() != G_SOIL:
+				till()
+			if plant(E_SUN):
+				m = measure()
+				cnt += 1
+				wv = get_water()
+				bk[m].append((cx, cy, get_time() + 7.0 / (1 + 4 * wv)))
 	dxt = []
 	for _q in range(w):
 		dxt.append(min(_q, w - _q))
@@ -4289,8 +4315,10 @@ def power_check():
 	lim = 50 * drones()
 	if drones() <= 2:
 		lim = 20 * drones()
+	elif drones() == 4 and get_world_size() == 8:
+		lim = 240
 	elif max_drones() >= 16:
-		lim = 260
+		lim = 360
 	if get_world_size() >= 16 and num_unlocked(Unlocks.Cactus) < 3:
 		lim = 1500
 	elif num_unlocked(Unlocks.Dinosaurs) >= 1 or num_unlocked(Unlocks.Mazes) >= 4:
@@ -4302,9 +4330,7 @@ def power_check():
 			lim = 145
 	if num_items(Items.Power) < lim:
 		global SUN_TARGET
-		if drones() == 4 and get_world_size() == 12:
-			SUN_TARGET = 1000
-		elif num_unlocked(Unlocks.Mazes) >= 5:
+		if num_unlocked(Unlocks.Mazes) >= 5:
 			if num_items(Items.Bone) > 0:
 				SUN_TARGET = 1020
 			else:
