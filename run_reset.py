@@ -1417,27 +1417,31 @@ def mz_serve_1d(goal, per, cost, g0):
 	dp = MZ_DP
 	adj = MZ_ADJ
 	prb = []
-	for x in range(nn):
-		px = x % n
-		py = x // n
-		ax = adj[x]
-		pr = []
-		if py < n - 1 and not (0 in ax):
-			pr.append((0, North, South, x + dd[0]))
-		if px < n - 1 and not (1 in ax):
-			pr.append((1, East, West, x + dd[1]))
-		if py > 0 and not (2 in ax):
-			pr.append((2, South, North, x + dd[2]))
-		if px > 0 and not (3 in ax):
-			pr.append((3, West, East, x + dd[3]))
-		if len(pr) > 0:
-			prb.append(pr)
-		else:
-			prb.append(None)
+	n1 = n - 1
+	x = 0
+	for py in range(n):
+		for px in range(n):
+			ax = adj[x]
+			pr = []
+			if py < n1 and not (0 in ax):
+				pr.append((0, North, South, x + dd[0]))
+			if px < n1 and not (1 in ax):
+				pr.append((1, East, West, x + dd[1]))
+			if py > 0 and not (2 in ax):
+				pr.append((2, South, North, x + dd[2]))
+			if px > 0 and not (3 in ax):
+				pr.append((3, West, East, x + dd[3]))
+			if len(pr) > 0:
+				prb.append(pr)
+			else:
+				prb.append(None)
+			x += 1
 	rdirs = RDIRS
 	lim = g0 + 300 * per
 	cur = MZ_CUR
 	solves = 0
+	need_s = (goal - num_items(Items.Gold) + per - 1) // per
+	m36 = [-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1]
 	rr_cnt = 0
 	lms = []
 	has_lms = False
@@ -1455,6 +1459,41 @@ def mz_serve_1d(goal, per, cost, g0):
 		b = c
 		da = dp[a]
 		db = dp[b]
+		if not has_lms and (solves < 6 or solves >= 44 or solves % 2 == 1):
+			down = []
+			while da > db:
+				k = pd[a]
+				move(rdirs[k])
+				a -= dd[k]
+				da -= 1
+			while db > da:
+				k = pd[b]
+				down.append(dirs[k])
+				b -= dd[k]
+				db -= 1
+			while a != b:
+				k = pd[a]
+				move(rdirs[k])
+				a -= dd[k]
+				k = pd[b]
+				down.append(dirs[k])
+				b -= dd[k]
+			for i in range(len(down) - 1, -1, -1):
+				move(down[i])
+			cur = c
+			solves += 1
+			if solves >= need_s:
+				if get_entity_type() == Entities.Treasure:
+					harvest()
+				return 0
+			if not use_item(Items.Weird_Substance, cost):
+				g = num_items(Items.Gold)
+				if (g >= lim or num_items(Items.Weird_Substance) < cost) and get_entity_type() == Entities.Treasure:
+					harvest()
+					if num_items(Items.Gold) > g:
+						MZ_CUR = cur
+						return 2
+			continue
 		up = []
 		down = []
 		while da > db:
@@ -1484,22 +1523,31 @@ def mz_serve_1d(goal, per, cost, g0):
 					best_d = dv
 					best_lm = lm
 			if best_lm != None:
+				d2 = best_lm[0]
 				p2 = best_lm[1]
 				up = []
 				down = []
 				a = cur
-				while p2[a] >= 0:
+				b = c
+				da = d2[a]
+				db = d2[b]
+				while da > db:
 					k = p2[a]
 					up.append(k)
 					a -= dd[k]
-				b = c
-				while p2[b] >= 0:
+					da -= 1
+				while db > da:
 					k = p2[b]
 					down.append(k)
 					b -= dd[k]
-				while len(up) > 0 and len(down) > 0 and up[-1] == down[-1]:
-					up.pop()
-					down.pop()
+					db -= 1
+				while a != b:
+					k = p2[a]
+					up.append(k)
+					a -= dd[k]
+					k = p2[b]
+					down.append(k)
+					b -= dd[k]
 		if solves >= 6 and solves < 44 and (solves % 2 == 0):
 			for k in up:
 				move(rdirs[k])
@@ -1572,11 +1620,15 @@ def mz_serve_1d(goal, per, cost, g0):
 				rr_cnt += 1
 				lms.append((dp, pd))
 				has_lms = True
-				dp = []
-				pd = []
-				for i in range(nn):
-					dp.append(-1)
-					pd.append(-1)
+				if nn == 36:
+					dp = m36[:]
+					pd = m36[:]
+				else:
+					dp = []
+					pd = []
+					for i in range(nn):
+						dp.append(-1)
+						pd.append(-1)
 				dp[new_u] = 0
 				q = [new_u]
 				qi = 0
@@ -1597,7 +1649,7 @@ def mz_serve_1d(goal, per, cost, g0):
 				move(dirs[down[i]])
 			cur = c
 		solves += 1
-		if num_items(Items.Gold) + per >= goal:
+		if solves >= need_s:
 			if get_entity_type() == Entities.Treasure:
 				harvest()
 			return 0
@@ -1760,7 +1812,7 @@ def mz_serve3(goal, per, cost, g0, park):
 	lp_race = race
 	is_m2 = n == 8
 	is_m4 = n == 16
-	use_med = n >= 12
+	use_med = True
 	chk_md = MZ_MD > 0
 	sp_chk = False
 	if is_m2:
@@ -2676,19 +2728,27 @@ def mz_splitq(goal, per, cost, g0, park, q):
 			best = -1
 			bv = 999999
 			side = True
-			for x in own:
-				if x != root:
-					c = cn[x]
-					v = abs(q * c - j * tot)
-					if v < bv:
-						bv = v
-						best = x
-						side = True
-					v = abs(q * (tot - c) - j * tot)
-					if v < bv:
-						bv = v
-						best = x
-						side = False
+			if q == 2:
+				for x in own:
+					if x != root:
+						v = abs(2 * cn[x] - tot)
+						if v < bv:
+							bv = v
+							best = x
+			else:
+				for x in own:
+					if x != root:
+						c = cn[x]
+						v = abs(q * c - j * tot)
+						if v < bv:
+							bv = v
+							best = x
+							side = True
+						v = abs(q * (tot - c) - j * tot)
+						if v < bv:
+							bv = v
+							best = x
+							side = False
 			if best < 0:
 				break
 			sub = {best: True}
@@ -3234,15 +3294,23 @@ def sun_cut2(i, d, a):
 	T = a[1]
 	plan = plans[i]
 	mz = a[3]
+	P = a[4]
+	t0_b = a[5]
+	br_b = a[6]
 	for li in range(a[2]):
 		route = plan[li][0]
 		until = T[li]
+		pw_t = P[li]
 		for k in range(len(route)):
 			c = route[k]
 			go_n(c[0], c[1], n)
 			if k == 0:
-				while get_time() < until:
-					pass
+				if li > 0:
+					while get_time() < until and num_items(Items.Power) + (get_time() - t0_b) * br_b < pw_t:
+						pass
+				else:
+					while get_time() < until:
+						pass
 			if mz == None:
 				while not can_harvest():
 					pass
@@ -3338,7 +3406,7 @@ def power_round2(n):
 			cut_tot -= cnt[L]
 	mz_asg = None
 	mz_last = None
-	if SUN_MZ != None and d == len(SUN_MZ[2]) and d == MZ_GXS * MZ_GXS:
+	if SUN_MZ != None and d == len(SUN_MZ[2]) and (d == MZ_GXS * MZ_GXS or d == 4):
 		global SUN_MZ_DONE
 		SUN_MZ_DONE = True
 		n2 = get_world_size()
@@ -3353,6 +3421,8 @@ def power_round2(n):
 					c = r[-1]
 			mz_last.append(c)
 		gx = MZ_GXS
+		if d == 4:
+			gx = 2
 		gy = d // gx
 		mz_asg = []
 		for i in range(d):
@@ -3415,7 +3485,10 @@ def power_round2(n):
 		act0 = 200 / (400 * 1.5 ** num_unlocked(Unlocks.Speed)) / 2
 		for i in range(d):
 			x = st[mz_asg[i]]
-			t = ts[i] + act0 * (sun_dist(mz_last[i][0], mz_last[i][1], x % n2, x // n2, w, n2) + MZ_SUNW)
+			_sw = MZ_SUNW
+			if d == 4:
+				_sw = 2
+			t = ts[i] + act0 * (sun_dist(mz_last[i][0], mz_last[i][1], x % n2, x // n2, w, n2) + _sw)
 			if t > start_at:
 				start_at = t
 		rem = get_time() - (t_ref + est)
@@ -3429,7 +3502,16 @@ def power_round2(n):
 		if rem != 0:
 			for li in range(1, len(T)):
 				T[li] = T[li] + rem
-	fan(sun_cut2, 0, d, d, (plans, T, L, mz))
+	P = [0]
+	t0_b = get_time()
+	p0_pw = num_items(Items.Power)
+	br_b = d * (400 * 1.5 ** num_unlocked(Unlocks.Speed) * 2) / 6000.0
+	cum_c = 0
+	per_pw = 8 * lvl_mult(Unlocks.Sunflowers)
+	for li in range(L):
+		cum_c += cnt[li]
+		P.append(p0_pw + cum_c * per_pw - 2.0)
+	fan(sun_cut2, 0, d, d, (plans, T, L, mz, P, t0_b, br_b))
 
 
 
@@ -6501,7 +6583,9 @@ def b3_job16(i, d, a):
 				w0 = num_items(i_ws)
 			else:
 				need_go = True
-				if get_time() < gt - 0.03:
+				if i >= 2 and i <= 7:
+					need_go = False
+				elif get_time() < gt - 0.03:
 					go_n(x0, y0, n)
 					need_go = False
 				elif get_entity_type() != e_cac:
@@ -6972,7 +7056,10 @@ def mz_life2(me, goal, stop, st, start_at, park):
 def mz_prep(goal):
 	# what maze_round sets up, for a maze run by the drones of the power round before it
 	global MZ_MD
-	MZ_MD = 0
+	if MZ_BUY > 0:
+		MZ_MD = max_drones()
+	else:
+		MZ_MD = 0
 	stop = get_time() + MAZE_SECS
 	n = get_world_size()
 	d = min(max_drones(), n * n)
@@ -7109,13 +7196,18 @@ def mz_explore3(si):
 		pending = len(ks)
 		if max_drones() == 1:
 			nn = n * n
-			adj = []
-			pd = []
-			dp = []
-			for i in range(nn):
-				adj.append([])
-				pd.append(-1)
-				dp.append(-1)
+			if nn == 36:
+				adj = [[],[],[],[],[],[],[],[],[],[],[],[],[],[],[],[],[],[],[],[],[],[],[],[],[],[],[],[],[],[],[],[],[],[],[],[]]
+				pd = [-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1]
+				dp = pd[:]
+			else:
+				adj = []
+				pd = []
+				dp = []
+				for i in range(nn):
+					adj.append([])
+					pd.append(-1)
+					dp.append(-1)
 			dp[c] = 0
 			vis_n = 1
 			_t0 = measure()
@@ -7123,16 +7215,15 @@ def mz_explore3(si):
 			if _t0 != None:
 				_tc0 = _t0[0] + _t0[1] * n
 			nd = 0
-			while pending > 0 and vis_n < nn:
+			while vis_n < nn:
 				ks = kids[-1]
 				if len(ks) > 0:
 					k = ks.pop()
-					pending -= 1
 					nc = c + dd[k]
 					if dp[nc] >= 0:
 						continue
 					move(dirs[k])
-					if nc == _tc0 and num_items(Items.Gold) < MZ_GOAL:
+					if nc == _tc0:
 						use_item(Items.Weird_Substance, MZ_COST)
 						_t0 = measure()
 						if _t0 != None:
@@ -7158,7 +7249,6 @@ def mz_explore3(si):
 					if b != 3 and can_move(West) and dp[c - 1] < 0:
 						ks.append(3)
 					kids.append(ks)
-					pending += len(ks)
 				else:
 					kids.pop()
 					k = stack.pop()
@@ -7178,19 +7268,26 @@ def mz_explore3(si):
 		adj = {c: []}
 		order = [c]
 		nn = n * n
-		oth = ((1, 2, 3), (0, 2, 3), (0, 1, 3), (0, 1, 2))
+		_t0 = measure()
+		_tc0 = -1
+		if _t0 != None:
+			_tc0 = _t0[0] + _t0[1] * n
 		nd = 0
-		while pending > 0 and len(dp) < nn:
+		while len(dp) < nn:
 			ks = kids[-1]
 			if len(ks) > 0:
 				k = ks.pop()
-				pending -= 1
 				nc = c + dd[k]
 				if nc in dp:
 					continue
 				move(dirs[k])
-				if get_entity_type() == Entities.Treasure and num_items(Items.Gold) < MZ_GOAL:
+				if nc == _tc0:
 					use_item(Items.Weird_Substance, MZ_COST)
+					_t0 = measure()
+					if _t0 != None:
+						_tc0 = _t0[0] + _t0[1] * n
+					else:
+						_tc0 = -1
 				stack.append(k)
 				nd += 1
 				adj[c].append(k)
@@ -7211,7 +7308,6 @@ def mz_explore3(si):
 				if b != 3 and not ((c - 1) in dp) and can_move(West):
 					ks.append(3)
 				kids.append(ks)
-				pending += len(ks)
 			else:
 				kids.pop()
 				k = stack.pop()
@@ -10029,7 +10125,10 @@ def farm(item, amount):
 			pcap = (num_items(Items.Power) - 100) // drones()
 			if drones() >= 16 and num_items(Items.Power) >= 220:
 				pcap = 999
-			R = min((amount - num_items(Items.Cactus) + y - 1) // y, num_items(Items.Pumpkin) // (b * pc), pcap, num_items(Items.Weird_Substance) // (2 * drones()))
+			wcap = num_items(Items.Weird_Substance) // (2 * drones())
+			if w:
+				wcap = 999
+			R = min((amount - num_items(Items.Cactus) + y - 1) // y, num_items(Items.Pumpkin) // (b * pc), pcap, wcap)
 			if R < 1:
 				R = 1
 		cactus_round(w, R)
@@ -10066,7 +10165,13 @@ def farm(item, amount):
 					SUN_TARGET = 0
 					SUN_MZ = None
 				else:
-					power_round()
+					if MZ_AFTER_SUN and n == 12 and max_drones() == 4:
+						global SUN_MZ
+						SUN_MZ = mz_prep(amount)
+						power_round()
+						SUN_MZ = None
+					else:
+						power_round()
 			if SUN_MZ_DONE:
 				SUN_MZ_DONE = False
 			else:
