@@ -3496,7 +3496,13 @@ def power_round():
 			power_mini()
 		return
 	if num_items(Items.Carrot) < n:
-		return
+		global LP_PW
+		_lp = LP_PW
+		LP_PW = 0
+		carrots_for(n)
+		LP_PW = _lp
+		if num_items(Items.Carrot) < n:
+			return
 	if SUN_NEW:
 		power_round2(n)
 		return
@@ -4085,9 +4091,9 @@ def power_mini():
 				cy = (cy + 1) % n
 		move(East)
 		cx = (cx + 1) % w
-	if len(miss) > 0 and cnt < PM_MIN + 2:
+	if len(miss) > 0 and cnt < nw:
 		for pos in miss:
-			if cnt >= PM_MIN + 2 or num_items(Items.Carrot) < 1:
+			if cnt >= nw or num_items(Items.Carrot) < 1:
 				break
 			go_n(pos[0], pos[1], n)
 			cx = pos[0]
@@ -4442,6 +4448,8 @@ def pk_pass(px, py, L, seed, i, n, a, pdir, first, loop_mode):
 	wlo = PK_WLO
 	Lm1 = L - 1
 	wg = 1 + (i % 3)
+	if n <= 8 and L >= 18:
+		wg = 1
 	wwg = wg
 	if n == 12 and num_unlocked(Unlocks.Megafarm) >= 4 and num_unlocked(Unlocks.Expand) == 6:
 		wwg = 150
@@ -4588,7 +4596,7 @@ def pk_pass(px, py, L, seed, i, n, a, pdir, first, loop_mode):
 					if e == e_pk:
 						if can_harvest():
 							break
-						if not fert and alone and n == 8 and L <= 16 and get_time() - t0 >= PK_FT:
+						if not fert and alone and n <= 8 and get_time() - t0 >= PK_FT:
 							fert = True
 						if fert and num_items(i_frt) >= wg:
 							use_item(i_frt)
@@ -4614,7 +4622,7 @@ def pk_pass(px, py, L, seed, i, n, a, pdir, first, loop_mode):
 									use_item(i_wat, 3 - _w // 0.25)
 								else:
 									use_item(i_wat)
-						if not fert and alone and n == 8 and L <= 16 and get_time() - t0 >= PK_FT:
+						if not fert and alone and n <= 8 and get_time() - t0 >= PK_FT:
 							fert = True
 						if fert and num_items(i_frt) >= wg:
 							use_item(i_frt)
