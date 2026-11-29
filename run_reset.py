@@ -1049,6 +1049,8 @@ def mixed_ham(cl, m, n, k, lp, goal, strip, weird, fm, pi):
 			wt.append(None)
 			req.append(-1)
 			reqc.append(None)
+		r_t = (1, 1, 1, 1, 1, 1, 1, 0)
+		r_g = (1, 1, 1, 1, 1, 0)
 	else:
 		set_yld()
 	y_car = YLD[e_car]
@@ -1091,7 +1093,6 @@ def mixed_ham(cl, m, n, k, lp, goal, strip, weird, fm, pi):
 		if gn == 2:
 			g1 = gi[1]
 			v1 = gv[1]
-	u_wat5 = num_unlocked(U_WAT) == 5
 	wt_lo = WT_LO
 	wm_lo = WM_LO
 	j = 0
@@ -1160,7 +1161,6 @@ def mixed_ham(cl, m, n, k, lp, goal, strip, weird, fm, pi):
 							NEED = set_need(P_PLAN, pi)
 							goal = NEED[2]
 							need_vars()
-							u_wat5 = num_unlocked(U_WAT) == 5
 							set_yld()
 							y_car = YLD[e_car]
 							y_tree = YLD[e_tree]
@@ -1215,254 +1215,105 @@ def mixed_ham(cl, m, n, k, lp, goal, strip, weird, fm, pi):
 		cs = (ce, co)
 		if fm and rrk == 1:
 			tr_ok = ce != e_tree and not m4
-			nv_h = HAS_H
-			if u0 == U_WAT and u_wat5:
-				mx_t = 1
-			elif m == 3:
-				mx_t = 4
-			elif co == e_car:
-				mx_t = 6
-			else:
-				mx_t = 8
 			co_g = co == e_grass
-			bush_t = ce == e_tree
+			gr_q = (ce == e_grass or co_g) and (HAS_H or num_items(i_hay) < 12000)
+			tr_q = ce == e_tree or m4
 			for idx, mv, pr in segs[k]:
-				e = get_entity_type()
 				wc = wt[idx]
-				if wc:
-					c = wc
-				else:
-					c = cs[pr]
-				if e:
-					if e != e_grass:
-						if not can_harvest():
-							if not wc or wc == e:
-								if wc:
-									wt[idx] = None
-								rc = req[idx]
-								if rc >= 0:
-									if not wt[rc]:
-										wt[rc] = reqc[idx]
-								move(mv)
-								continue
+				if can_harvest():
 					harvest()
-					if pf_v:
-						if num_items(i_car) >= pf_v:
+					if pf_v and num_items(i_car) >= pf_v:
+						return (k, POLY)
+				else:
+					e = get_entity_type()
+					if e:
+						if e != e_grass and (not wc or wc == e):
+							if wc:
+								wt[idx] = None
+							rc = req[idx]
+							if rc >= 0 and not wt[rc]:
+								wt[rc] = reqc[idx]
+							move(mv)
+							continue
+						harvest()
+						if pf_v and num_items(i_car) >= pf_v:
 							return (k, POLY)
 				req[idx] = -1
 				if wc:
 					wt[idx] = None
-					if c == e_grass:
-						if get_ground_type() == g_soil:
-							if co_g:
-								till()
-							else:
-								plant(e_grass)
-						if (c == ce or c == co) and (nv_h or num_items(i_hay) < 12000):
-							for _r in range(6):
-								comp = get_companion()
-								if comp:
-									cc, cp = comp
-									cx, cy = cp
-									if in_dom[cx]:
-										ci = cx + cy * n
-										if ci != idx:
-											wci = wt[ci]
-											if (not wci or wci == cc) and (cc != e_tree or tr_ok or (cx + cy) % 2 == 0):
-												wt[ci] = cc
-												req[idx] = ci
-												reqc[idx] = cc
-												break
-									elif (cc == ce and (cx + cy) % 2 == 0) or (cc == co and (cx + cy) % 2 == 1):
-										break
-									if _r < 5:
-										plant(e_grass)
-								else:
-									break
-					elif c == e_car:
-						if get_ground_type() != g_soil:
-							till()
-						if plant(e_car):
-							PEND_C += y_car
-							if c == ce or c == co or m4:
-								comp = get_companion()
-								if comp:
-									cc, cp = comp
-									cx, cy = cp
-									if in_dom[cx]:
-										ci = cx + cy * n
-										if ci != idx:
-											wci = wt[ci]
-											if (not wci or wci == cc) and (cc != e_tree or tr_ok or (cx + cy) % 2 == 0):
-												wt[ci] = cc
-												req[idx] = ci
-												reqc[idx] = cc
-					elif c == e_tree:
-						if plant(e_tree):
-							PEND_W += y_tree
-							if c == ce or c == co or m4:
-								if mx_t > 1:
-									mxm1 = mx_t - 1
-									for _r in range(mx_t):
-										comp = get_companion()
-										if comp:
-											cc, cp = comp
-											cx, cy = cp
-											if in_dom[cx]:
-												ci = cx + cy * n
-												if ci != idx:
-													wci = wt[ci]
-													if (not wci or wci == cc) and (cc != e_tree or tr_ok or (cx + cy) % 2 == 0):
-														wt[ci] = cc
-														req[idx] = ci
-														reqc[idx] = cc
-														break
-											elif (cc == ce and (cx + cy) % 2 == 0) or (cc == co and (cx + cy) % 2 == 1):
-												break
-											if _r < mxm1:
-												harvest()
-												if not plant(e_tree):
-													break
-										else:
-											break
-								else:
-									comp = get_companion()
-									if comp:
-										cc, cp = comp
-										cx, cy = cp
-										if in_dom[cx]:
-											ci = cx + cy * n
-											if ci != idx:
-												wci = wt[ci]
-												if (not wci or wci == cc) and (cc != e_tree or tr_ok or (cx + cy) % 2 == 0):
-													wt[ci] = cc
-													req[idx] = ci
-													reqc[idx] = cc
-					else:
-						if plant(c):
-							PEND_W += y_bush
-							if c == ce or c == co or bush_t or m4:
-								comp = get_companion()
-								if comp:
-									cc, cp = comp
-									cx, cy = cp
-									if in_dom[cx]:
-										ci = cx + cy * n
-										if ci != idx:
-											wci = wt[ci]
-											if (not wci or wci == cc) and (cc != e_tree or tr_ok or (cx + cy) % 2 == 0):
-												wt[ci] = cc
-												req[idx] = ci
-												reqc[idx] = cc
+					c = wc
 				else:
-					if c == e_grass:
-						if get_ground_type() == g_soil:
-							if co_g:
-								till()
-							else:
-								plant(e_grass)
-						if nv_h or num_items(i_hay) < 12000:
-							for _r in range(6):
+					c = cs[pr]
+				if c == e_car:
+					if get_ground_type() != g_soil:
+						till()
+					if plant(e_car):
+						PEND_C += y_car
+						if get_water() < wm_lo and num_items(i_wat):
+							use_item(i_wat)
+						comp = get_companion()
+						if comp:
+							cc, (cx, cy) = comp
+							if in_dom[cx]:
+								ci = cx + cy * n
+								wci = wt[ci]
+								if (not wci or wci == cc) and (cc != e_tree or tr_ok or (cx + cy) % 2 == 0):
+									wt[ci] = cc
+									req[idx] = ci
+									reqc[idx] = cc
+				elif c == e_tree:
+					if plant(e_tree):
+						PEND_W += y_tree
+						if get_water() < wm_lo and num_items(i_wat):
+							use_item(i_wat)
+						if tr_q:
+							for _rr in r_t:
 								comp = get_companion()
 								if comp:
-									cc, cp = comp
-									cx, cy = cp
+									cc, (cx, cy) = comp
 									if in_dom[cx]:
 										ci = cx + cy * n
-										if ci != idx:
-											wci = wt[ci]
-											if (not wci or wci == cc) and (cc != e_tree or tr_ok or (cx + cy) % 2 == 0):
-												wt[ci] = cc
-												req[idx] = ci
-												reqc[idx] = cc
-												break
-									elif (cc == ce and (cx + cy) % 2 == 0) or (cc == co and (cx + cy) % 2 == 1):
+										wci = wt[ci]
+										if not wci or wci == cc:
+											wt[ci] = cc
+											req[idx] = ci
+											reqc[idx] = cc
+											break
+									elif cc == cs[(cx + cy) % 2]:
 										break
-									if _r < 5:
-										plant(e_grass)
+									if _rr:
+										harvest()
+										plant(e_tree)
 								else:
 									break
-					elif c == e_car:
-						if get_ground_type() != g_soil:
+				elif c == e_grass:
+					if get_ground_type() == g_soil:
+						if co_g:
 							till()
-						if plant(e_car):
-							PEND_C += y_car
-							if get_water() < wm_lo:
-								if num_items(i_wat) >= 1:
-									use_item(i_wat)
+						else:
+							plant(e_grass)
+					if gr_q:
+						for _rr in r_g:
 							comp = get_companion()
 							if comp:
-								cc, cp = comp
-								cx, cy = cp
+								cc, (cx, cy) = comp
 								if in_dom[cx]:
 									ci = cx + cy * n
-									if ci != idx:
-										wci = wt[ci]
-										if (not wci or wci == cc) and (cc != e_tree or tr_ok or (cx + cy) % 2 == 0):
-											wt[ci] = cc
-											req[idx] = ci
-											reqc[idx] = cc
-					elif c == e_tree:
-						if plant(e_tree):
-							PEND_W += y_tree
-							if get_water() < wm_lo:
-								if num_items(i_wat) >= 1:
-									use_item(i_wat)
-							if mx_t > 1:
-								mxm1 = mx_t - 1
-								for _r in range(mx_t):
-									comp = get_companion()
-									if comp:
-										cc, cp = comp
-										cx, cy = cp
-										if in_dom[cx]:
-											ci = cx + cy * n
-											if ci != idx:
-												wci = wt[ci]
-												if (not wci or wci == cc) and (cc != e_tree or tr_ok or (cx + cy) % 2 == 0):
-													wt[ci] = cc
-													req[idx] = ci
-													reqc[idx] = cc
-													break
-										elif (cc == ce and (cx + cy) % 2 == 0) or (cc == co and (cx + cy) % 2 == 1):
-											break
-										if _r < mxm1:
-											harvest()
-											if not plant(e_tree):
-												break
-									else:
+									wci = wt[ci]
+									if (not wci or wci == cc) and (cc != e_tree or tr_ok or (cx + cy) % 2 == 0):
+										wt[ci] = cc
+										req[idx] = ci
+										reqc[idx] = cc
 										break
+								elif cc == cs[(cx + cy) % 2]:
+									break
+								if _rr:
+									plant(e_grass)
 							else:
-								comp = get_companion()
-								if comp:
-									cc, cp = comp
-									cx, cy = cp
-									if in_dom[cx]:
-										ci = cx + cy * n
-										if ci != idx:
-											wci = wt[ci]
-											if (not wci or wci == cc) and (cc != e_tree or tr_ok or (cx + cy) % 2 == 0):
-												wt[ci] = cc
-												req[idx] = ci
-												reqc[idx] = cc
-					else:
-						if plant(c):
-							PEND_W += y_bush
-							if get_water() < wm_lo:
-								if num_items(i_wat) >= 1:
-									use_item(i_wat)
-							comp = get_companion()
-							if comp:
-								cc, cp = comp
-								cx, cy = cp
-								if in_dom[cx]:
-									ci = cx + cy * n
-									if ci != idx:
-										wci = wt[ci]
-										if (not wci or wci == cc) and (cc != e_tree or tr_ok or (cx + cy) % 2 == 0):
-											wt[ci] = cc
-											req[idx] = ci
-											reqc[idx] = cc
+								break
+				else:
+					if plant(c):
+						PEND_W += y_bush
 				move(mv)
 		elif not strip and not weird and not POLY:
 			chk1 = lp and gn == 1 and pi < 0
@@ -1597,9 +1448,9 @@ def need_vars():
 		W_CUT = NV2 - 28000
 	elif NV2 >= 50000:
 		if NV3 == NV2:
-			W_CUT = NV2 - 10000
+			W_CUT = NV2 - 28000
 	elif 10000 <= NV2 < 20000 and NV1 >= 15000:
-		W_CUT = NV2 - 4000
+		W_CUT = NV2 - 6000
 
 
 def choose3():
