@@ -3800,7 +3800,7 @@ def sun_plant2(i, d, wet, b):
 		if b > 0 and len(cl) > b:
 			cl = cl[:b]
 	else:
-		if d <= w and b == 0:
+		if d <= w:
 			x0 = cs[0]
 			x1 = cs[-1]
 			sx = get_pos_x()
@@ -3827,6 +3827,8 @@ def sun_plant2(i, d, wet, b):
 					else:
 						for y in range(n - 1, -1, -1):
 							cl.append((x, y))
+			if b > 0 and len(cl) > b:
+				cl = cl[:b]
 	act_p = 200 / (400 * 1.5 ** num_unlocked(Unlocks.Speed))
 	if num_items(Items.Power) > 0:
 		act_p = act_p / 2
