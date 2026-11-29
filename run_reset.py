@@ -3288,10 +3288,8 @@ def power_round2(n):
 		elif av >= nf * 0.45:
 			g_t = 2.15
 			if get_world_size() >= 16 and num_unlocked(Unlocks.Cactus) < 3:
-				if av < 145:
-					g_t = 3.1
-				elif av < 190:
-					g_t = 2.8
+				if av < 190:
+					g_t = 2.75
 		elif av >= nf * 0.2:
 			g_t = 2.9
 		else:
