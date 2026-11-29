@@ -1245,17 +1245,41 @@ def mixed_ham(cl, m, n, k, lp, goal, strip, weird, fm, pi):
 					if pi >= len(P_PLAN) or get_world_size() != n:
 						return (k, POLY)
 					it0 = lacking(P_PLAN[pi][0])
-					if it0 != Items.Hay and it0 != Items.Wood and it0 != Items.Carrot:
+					if it0 == Items.Pumpkin and (num_unlocked(Unlocks.Pumpkins) == 1 or num_unlocked(Unlocks.Pumpkins) == 4 or (num_unlocked(Unlocks.Pumpkins) == 5 and m == 3)):
+						u_pk = P_PLAN[pi][0]
+						pk_amt = get_cost(u_pk)[Items.Pumpkin]
+						if num_unlocked(Unlocks.Cactus) == 0 and num_unlocked(Unlocks.Pumpkins) >= 5:
+							pk_amt += 20000
+						pk_need = pk_amt - num_items(Items.Pumpkin)
+						per_pk = n * n * min(n, 6) * lvl_mult(Unlocks.Pumpkins)
+						r_pk = (pk_need + per_pk - 1) // per_pk
+						if r_pk >= 2:
+							pf_c = (r_pk * n * n * get_cost(Entities.Pumpkin)[Items.Carrot] * PK_PERS_C) // 1 + 16
+						else:
+							pf_c = n * n * 2 * lvl_mult(Unlocks.Pumpkins)
+						if num_items(Items.Carrot) < pf_c:
+							pi = -1
+							goal = {Items.Carrot: pf_c}
+							global NEED
+							NEED = ({Items.Carrot: pf_c * 2}, {Items.Carrot: pf_c * 2}, goal)
+							need_vars()
+							PEND[Items.Hay] = 0
+							PEND[Items.Wood] = 0
+							PEND[Items.Carrot] = 0
+						else:
+							return (k, POLY)
+					elif it0 != Items.Hay and it0 != Items.Wood and it0 != Items.Carrot:
 						return (k, POLY)
-					global NEED
-					NEED = set_need(P_PLAN, pi)
-					goal = NEED[2]
-					need_vars()
-					for ct in [Entities.Carrot, Entities.Tree, Entities.Bush, Entities.Grass]:
-						YLD[ct] = yield_of(ct)
-					PEND[Items.Hay] = 0
-					PEND[Items.Wood] = 0
-					PEND[Items.Carrot] = 0
+					if pi >= 0:
+						global NEED
+						NEED = set_need(P_PLAN, pi)
+						goal = NEED[2]
+						need_vars()
+						for ct in [Entities.Carrot, Entities.Tree, Entities.Bush, Entities.Grass]:
+							YLD[ct] = yield_of(ct)
+						PEND[Items.Hay] = 0
+						PEND[Items.Wood] = 0
+						PEND[Items.Carrot] = 0
 				if k == 0 and num_items(Items.Power) < LP_PW:
 					return (k, POLY)
 			else:
@@ -1354,7 +1378,8 @@ def mixed_ham(cl, m, n, k, lp, goal, strip, weird, fm, pi):
 							till()
 						move(ds[q])
 						continue
-					harvest()
+					if can_harvest():
+						harvest()
 				elif e != None:
 					if not can_harvest():
 						move(ds[q])
@@ -1368,8 +1393,10 @@ def mixed_ham(cl, m, n, k, lp, goal, strip, weird, fm, pi):
 						till()
 					if plant(c):
 						PEND[IT[c]] += YLD[c]
-						if (c == Entities.Tree or c == Entities.Carrot) and get_water() < WT_LO and num_items(Items.Water) >= 1:
-							use_item(Items.Water)
+						if c == Entities.Tree or c == Entities.Carrot:
+							wt = get_water()
+							if (wt < WT_LO and num_items(Items.Water) >= 1) or (wt < 0.5 and num_items(Items.Water) >= 4):
+								use_item(Items.Water)
 				move(ds[q])
 		else:
 			for q in range(t, t + n):
@@ -3808,6 +3835,8 @@ def cactus3_job(i, d, a):
 				f = mid_f[k]
 				while True:
 					h = measure()
+					if h == None:
+						break
 					e = h
 					if f[0]:
 						e = measure(East)
@@ -7555,8 +7584,8 @@ PLAN = [
 	(Unlocks.Expand, 3),
 	(Unlocks.Grass, 2),
 	(Unlocks.Trees, 1),
-	(Unlocks.Watering, 1),
 	(Unlocks.Trees, 2),
+	(Unlocks.Watering, 1),
 	(Unlocks.Watering, 2),
 	(Unlocks.Carrots, 2),
 	(Unlocks.Carrots, 3),
@@ -7566,8 +7595,8 @@ PLAN = [
 	(Unlocks.Speed, 4),
 	(Unlocks.Fertilizer, 1),
 	(Unlocks.Trees, 3),
-	(Unlocks.Mazes, 1),
 	(Unlocks.Watering, 3),
+	(Unlocks.Mazes, 1),
 	(Unlocks.Megafarm, 1),
 	(Unlocks.Watering, 4),
 	(Unlocks.Grass, 4),
