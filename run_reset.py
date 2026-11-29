@@ -197,7 +197,8 @@ def spawn_node(lo, hi, d, pack):
 	res = [job(lo, d, pack[1], pack[2])]
 	k = len(hs) - 1
 	while k >= 0:
-		res = res + wait_for(hs[k])
+		for e in wait_for(hs[k]):
+			res.append(e)
 		k -= 1
 	return res
 
@@ -216,7 +217,9 @@ def my_cols(i, d):
 
 NEED = ({}, {})
 POLY = False
-PEND = {Items.Hay: 0, Items.Wood: 0, Items.Carrot: 0, Items.Weird_Substance: 0}
+PEND_H = 0
+PEND_W = 0
+PEND_C = 0
 
 
 def yield_of(e):
@@ -247,6 +250,9 @@ COLS = [0, 0]
 
 
 def mixed_blk(i, d, n, w, lp, goal):
+	global PEND_H
+	global PEND_W
+	global PEND_C
 	gy = 1
 	while (gy + 1) * (gy + 1) <= d:
 		gy += 1
@@ -452,24 +458,20 @@ def mixed_blk(i, d, n, w, lp, goal):
 						done = False
 				if done or num_items(i_pw) < LP_PW:
 					return (0, True)
-		PEND[Items.Hay] = 0
-		PEND[Items.Wood] = 0
-		PEND[Items.Carrot] = 0
-		p3 = choose3()
-		ce = p3[0]
-		co = p3[1]
-		cs = [ce, co]
-		for st in steps:
+		PEND_H = 0
+		PEND_W = 0
+		PEND_C = 0
+		ce, co = choose3()
+		cs = (ce, co)
+		for pos, par, mv, sx, sy in steps:
 			if lp and gn == 1 and num_items(g0) >= v0:
 				return (0, True)
-			pos = st[0]
 			e = get_entity_type()
 			if (pos in WANT and e == WANT[pos][0] and e != e_grass and e != ce and e != co) or (e != None and e != e_grass and not can_harvest()):
-				mv = st[2]
 				if mv != None:
 					move(mv)
 				else:
-					go_n(st[3], st[4], n)
+					go_n(sx, sy, n)
 				continue
 			if e != None:
 				harvest()
@@ -483,7 +485,7 @@ def mixed_blk(i, d, n, w, lp, goal):
 			if w_in:
 				c = WANT[pos][0]
 			else:
-				c = cs[st[1]]
+				c = cs[par]
 			pl = True
 			if c == e_grass:
 				if get_ground_type() == g_soil:
@@ -494,7 +496,10 @@ def mixed_blk(i, d, n, w, lp, goal):
 				if not plant(c):
 					pl = False
 				else:
-					PEND[IT[c]] += YLD[c]
+					if c == e_car:
+						PEND_C += YLD[c]
+					else:
+						PEND_W += YLD[c]
 					if not w_in and get_water() < WM_LO and num_items(i_wat) >= 1:
 						use_item(i_wat)
 			if pl:
@@ -502,24 +507,22 @@ def mixed_blk(i, d, n, w, lp, goal):
 					if c == ce or c == co:
 						comp = get_companion()
 						if comp != None:
-							cp = comp[1]
-							cx = cp[0]
-							cy = cp[1]
+							cc, cp = comp
+							cx, cy = cp
 							if cx >= x0 and cx < x1 and cy >= y0 and cy < y1 and cp != pos and not (cp in WANT):
-								if comp[0] != e_tree or ce != e_tree or (cx + cy) % 2 == 0:
-									WANT[cp] = (comp[0], pos)
+								if cc != e_tree or ce != e_tree or (cx + cy) % 2 == 0:
+									WANT[cp] = (cc, pos)
 									REQ[pos] = cp
 				else:
 					for r2 in range(rrk):
 						comp = get_companion()
 						if comp == None:
 							break
-						cp = comp[1]
-						cx = cp[0]
-						cy = cp[1]
+						cc, cp = comp
+						cx, cy = cp
 						if cx >= x0 and cx < x1 and cy >= y0 and cy < y1 and cp != pos:
-							if comp[0] != e_tree or ce != e_tree or (cx + cy) % 2 == 0:
-								WANT[cp] = (comp[0], pos)
+							if cc != e_tree or ce != e_tree or (cx + cy) % 2 == 0:
+								WANT[cp] = (cc, pos)
 								REQ[pos] = cp
 								break
 						if r2 == rrk - 1 or (c == e_grass and get_ground_type() != g_soil):
@@ -528,11 +531,10 @@ def mixed_blk(i, d, n, w, lp, goal):
 						if c != e_grass or get_ground_type() == g_soil:
 							if not plant(c):
 								break
-			mv = st[2]
 			if mv != None:
 				move(mv)
 			else:
-				go_n(st[3], st[4], n)
+				go_n(sx, sy, n)
 		j += 1
 		if not lp:
 			return (0, True)
@@ -546,6 +548,9 @@ P_PLAN = None
 
 
 def mixed_job(i, d, need, flags):
+	global PEND_H
+	global PEND_W
+	global PEND_C
 	global NEED
 	global POLY
 	NEED = need
@@ -553,9 +558,10 @@ def mixed_job(i, d, need, flags):
 	n = get_world_size()
 	w = width()
 	if POLY and not flags[0] and not flags[1] and (d >= 16 or (d == 4 and n == 8 and len(NEED) > 2 and len(NEED[2]) == 1 and Items.Carrot in NEED[2])):
-		for k in PEND:
-			PEND[k] = 0
-		for ct in [Entities.Carrot, Entities.Tree, Entities.Bush, Entities.Grass]:
+		PEND_H = 0
+		PEND_W = 0
+		PEND_C = 0
+		for ct in (Entities.Carrot, Entities.Tree, Entities.Bush, Entities.Grass):
 			YLD[ct] = yield_of(ct)
 		RRK[0] = RR_N
 		if max_drones() <= RR_FEW_D:
@@ -573,8 +579,9 @@ def mixed_job(i, d, need, flags):
 		COLS[0] = 2
 	strip = flags[0]
 	weird = flags[1]
-	for k in PEND:
-		PEND[k] = 0
+	PEND_H = 0
+	PEND_W = 0
+	PEND_C = 0
 	n = get_world_size()
 	w = width()
 	if POLY or d > 1 or strip or weird:
@@ -607,9 +614,12 @@ def mixed_job(i, d, need, flags):
 	small = w * n <= 3
 	lt = lvl_mult(Unlocks.Trees)
 	lc = lvl_mult(Unlocks.Carrots)
-	YC[Entities.Tree] = 5 * lt * 2
-	YC[Entities.Bush] = lt * 2
-	YC[Entities.Carrot] = lc * 2
+	global YC_T
+	global YC_B
+	global YC_C
+	YC_T = 10 * lt
+	YC_B = 2 * lt
+	YC_C = 2 * lc
 	plant_on = num_unlocked(Unlocks.Plant) > 0
 	need_vars()
 	goal = NEED[0]
@@ -695,11 +705,7 @@ def mixed_job(i, d, need, flags):
 		i_car = Items.Carrot
 		i_hay = Items.Hay
 		i_wat = Items.Water
-		pend = PEND
 		wt_lo = WT_LO
-		yc_t = YC[e_tree]
-		yc_b = YC[e_bush]
-		yc_c = YC[e_car]
 		first_col = True
 		while True:
 			for i in range(n):
@@ -739,12 +745,9 @@ def mixed_job(i, d, need, flags):
 						need_vars()
 						lt = lvl_mult(Unlocks.Trees)
 						lc = lvl_mult(Unlocks.Carrots)
-						yc_t = 5 * lt * 2
-						yc_b = lt * 2
-						yc_c = lc * 2
-						YC[e_tree] = yc_t
-						YC[e_bush] = yc_b
-						YC[e_car] = yc_c
+						YC_T = 10 * lt
+						YC_B = 2 * lt
+						YC_C = 2 * lc
 						gi = []
 						gv = []
 						for it in goal:
@@ -756,23 +759,21 @@ def mixed_job(i, d, need, flags):
 						if gn == 2:
 							g1 = gi[1]
 							v1 = gv[1]
-						pend[i_hay] = 0
-						pend[i_wood] = 0
-						pend[i_car] = 0
+						PEND_H = 0
+						PEND_W = 0
+						PEND_C = 0
 						need_c3 = True
 					move(East)
 					x = (x + 1) % n
 					if i == 0:
-						pend[i_hay] = 0
-						pend[i_wood] = 0
-						pend[i_car] = 0
+						PEND_H = 0
+						PEND_W = 0
+						PEND_C = 0
 				first_col = False
 				if need_c3:
-					p = choose3()
-					ce = p[0]
-					co = p[1]
+					ce, co = choose3()
 					if ce == co and plant_on:
-						if ce == e_grass and FL[2]:
+						if ce == e_grass and FL2:
 							ce = e_tree
 						elif ce == e_grass:
 							co = e_bush
@@ -787,7 +788,7 @@ def mixed_job(i, d, need, flags):
 				else:
 					fa = fo
 					fb = fe
-				if n == 4 and not FL[2] and num_unlocked(Unlocks.Grass) >= 2 and num_items(i_car) < 65 and num_items(i_wood) < 55:
+				if n == 4 and not FL2 and num_unlocked(Unlocks.Grass) >= 2 and num_items(i_car) < 65 and num_items(i_wood) < 55:
 					r4 = (x + get_pos_y()) % 4
 					if r4 == 0:
 						tc()
@@ -844,6 +845,17 @@ def mixed_job(i, d, need, flags):
 				y0 = 1 - y0
 
 def mixed_ham(cl, m, n, k, lp, goal, strip, weird, fm, pi):
+	e_grass = Entities.Grass
+	e_tree = Entities.Tree
+	e_bush = Entities.Bush
+	e_car = Entities.Carrot
+	g_soil = Grounds.Soil
+	i_wat = Items.Water
+	i_car = Items.Carrot
+	i_hay = Items.Hay
+	global PEND_H
+	global PEND_W
+	global PEND_C
 	c0 = cl[0]
 	px = []
 	py = []
@@ -875,6 +887,13 @@ def mixed_ham(cl, m, n, k, lp, goal, strip, weird, fm, pi):
 			ds.append(North)
 		else:
 			ds.append(South)
+	segs = []
+	for _kk in range(m):
+		seg = []
+		_t0 = _kk * n
+		for q in range(_t0, _t0 + n):
+			seg.append((idxs[q], ds[q], par[q]))
+		segs.append(seg)
 	c0_col = COLS[0]
 	c1_col = COLS[1]
 	rrk = RRK[0]
@@ -889,8 +908,11 @@ def mixed_ham(cl, m, n, k, lp, goal, strip, weird, fm, pi):
 			req.append(-1)
 			reqc.append(None)
 	else:
-		for ct in [Entities.Carrot, Entities.Tree, Entities.Bush, Entities.Grass]:
+		for ct in (Entities.Carrot, Entities.Tree, Entities.Bush, Entities.Grass):
 			YLD[ct] = yield_of(ct)
+	y_car = YLD[Entities.Carrot]
+	y_tree = YLD[Entities.Tree]
+	y_bush = YLD[Entities.Bush]
 	u0 = None
 	gi = []
 	gv = []
@@ -981,9 +1003,9 @@ def mixed_ham(cl, m, n, k, lp, goal, strip, weird, fm, pi):
 								global NEED
 								NEED = ({Items.Carrot: pf_c * 2}, {Items.Carrot: pf_c * 2}, goal)
 								need_vars()
-								PEND[Items.Hay] = 0
-								PEND[Items.Wood] = 0
-								PEND[Items.Carrot] = 0
+								PEND_H = 0
+								PEND_W = 0
+								PEND_C = 0
 							else:
 								return (k, POLY)
 						elif it0 != Items.Hay and it0 != Items.Wood and it0 != Items.Carrot:
@@ -993,11 +1015,14 @@ def mixed_ham(cl, m, n, k, lp, goal, strip, weird, fm, pi):
 							NEED = set_need(P_PLAN, pi)
 							goal = NEED[2]
 							need_vars()
-							for ct in [Entities.Carrot, Entities.Tree, Entities.Bush, Entities.Grass]:
+							for ct in (Entities.Carrot, Entities.Tree, Entities.Bush, Entities.Grass):
 								YLD[ct] = yield_of(ct)
-							PEND[Items.Hay] = 0
-							PEND[Items.Wood] = 0
-							PEND[Items.Carrot] = 0
+							y_car = YLD[Entities.Carrot]
+							y_tree = YLD[Entities.Tree]
+							y_bush = YLD[Entities.Bush]
+							PEND_H = 0
+							PEND_W = 0
+							PEND_C = 0
 							u0 = P_PLAN[pi][0]
 							uc = get_cost(u0)
 							gi = []
@@ -1026,16 +1051,14 @@ def mixed_ham(cl, m, n, k, lp, goal, strip, weird, fm, pi):
 				if done or (k == 0 and num_items(Items.Power) < LP_PW):
 					return (k, POLY)
 			if k == 0:
-				PEND[Items.Hay] = 0
-				PEND[Items.Wood] = 0
-				PEND[Items.Carrot] = 0
-		p3 = choose3()
-		ce = p3[0]
-		co = p3[1]
-		if POLY and NV[2] >= 100000 and NV[6] == 0 and num_items(Items.Hay) < 3000:
+				PEND_H = 0
+				PEND_W = 0
+				PEND_C = 0
+		ce, co = choose3()
+		if POLY and NV2 >= 100000 and NV6 == 0 and num_items(Items.Hay) < 3000:
 			co = Entities.Grass
-		if ce == co and not POLY and FL[0]:
-			if ce == Entities.Grass and FL[2]:
+		if ce == co and not POLY and FL0:
+			if ce == Entities.Grass and FL2:
 				ce = Entities.Tree
 			elif ce == Entities.Grass:
 				co = Entities.Bush
@@ -1043,38 +1066,49 @@ def mixed_ham(cl, m, n, k, lp, goal, strip, weird, fm, pi):
 				co = Entities.Grass
 		if fm and m4 and u0 == Unlocks.Pumpkins and NV6 > 0 and NV6 <= 5000 and num_items(Items.Carrot) >= NV6 - 2500:
 			ce = Entities.Tree
-		cs = [ce, co]
+		cs = (ce, co)
 		if fm and rrk == 1:
-			for q in range(t, t + n):
-				idx = idxs[q]
+			tr_ok = ce != e_tree and not m4
+			nv_h = NV0 > 0 or NV1 > 0
+			if u0 == Unlocks.Watering and num_unlocked(Unlocks.Watering) == 5:
+				mx_t = 1
+			elif m == 3:
+				mx_t = 4
+			elif co == e_car:
+				mx_t = 6
+			else:
+				mx_t = 8
+			co_g = co == e_grass
+			bush_t = ce == e_tree
+			for idx, mv, pr in segs[k]:
 				e = get_entity_type()
 				wc = wt[idx]
 				if wc != None:
 					c = wc
 				else:
-					c = cs[par[q]]
+					c = cs[pr]
 				if e != None:
-					if e != Entities.Grass and not can_harvest():
+					if e != e_grass and not can_harvest():
 						if wc == None or wc == e:
 							if wc == e:
 								wt[idx] = None
 							rc = req[idx]
 							if rc >= 0 and wt[rc] == None:
 								wt[rc] = reqc[idx]
-							move(ds[q])
+							move(mv)
 							continue
 					harvest()
-					if pf_v and num_items(Items.Carrot) >= pf_v:
+					if pf_v and num_items(i_car) >= pf_v:
 						return (k, POLY)
 				wt[idx] = None
 				req[idx] = -1
-				if c == Entities.Grass:
-					if get_ground_type() == Grounds.Soil:
-						if co == Entities.Grass:
+				if c == e_grass:
+					if get_ground_type() == g_soil:
+						if co_g:
 							till()
 						else:
-							plant(Entities.Grass)
-					if (wc == None or c == ce or c == co) and (NV0 > 0 or NV1 > 0 or num_items(Items.Hay) < 12000):
+							plant(e_grass)
+					if (wc == None or c == ce or c == co) and (nv_h or num_items(i_hay) < 12000):
 						mx = 6
 						if c != ce and c != co:
 							mx = 1
@@ -1082,13 +1116,12 @@ def mixed_ham(cl, m, n, k, lp, goal, strip, weird, fm, pi):
 							comp = get_companion()
 							if comp == None:
 								break
-							cc = comp[0]
-							cp = comp[1]
-							cx = cp[0]
-							cy = cp[1]
+							cc, cp = comp
+							cx, cy = cp
 							if cx >= c0_col and cx < c1_col:
 								ci = cx + cy * n
-								if ci != idx and (wt[ci] == None or wt[ci] == cc) and (cc != Entities.Tree or (ce != Entities.Tree and not m4) or (cx + cy) % 2 == 0):
+								wci = wt[ci]
+								if ci != idx and (wci == None or wci == cc) and (cc != e_tree or tr_ok or (cx + cy) % 2 == 0):
 									wt[ci] = cc
 									req[idx] = ci
 									reqc[idx] = cc
@@ -1096,87 +1129,91 @@ def mixed_ham(cl, m, n, k, lp, goal, strip, weird, fm, pi):
 							elif (cc == ce and (cx + cy) % 2 == 0) or (cc == co and (cx + cy) % 2 == 1):
 								break
 							if _r < mx - 1:
-								plant(Entities.Grass)
+								plant(e_grass)
 				else:
-					if c == Entities.Carrot and get_ground_type() != Grounds.Soil:
+					if c == e_car and get_ground_type() != g_soil:
 						till()
 					if plant(c):
-						PEND[IT[c]] += YLD[c]
-						if wc == None and get_water() < WM_LO and num_items(Items.Water) >= 1:
-							use_item(Items.Water)
-						if wc == None or c == ce or c == co or (c == Entities.Bush and ce == Entities.Tree) or (m4 and c != Entities.Grass):
-							mx = 1
-							if c == Entities.Tree:
-								if u0 == Unlocks.Watering and num_unlocked(Unlocks.Watering) == 5:
-									mx = 1
-								elif m == 3:
-									mx = 4
-								elif co == Entities.Carrot:
-									mx = 6
-								else:
-									mx = 8
-							for _r in range(mx):
+						if c == e_car:
+							PEND_C += y_car
+						elif c == e_tree:
+							PEND_W += y_tree
+						else:
+							PEND_W += y_bush
+						if wc == None and get_water() < WM_LO and num_items(i_wat) >= 1:
+							use_item(i_wat)
+						if wc == None or c == ce or c == co or (bush_t and c == e_bush) or m4:
+							if c == e_tree and mx_t > 1:
+								for _r in range(mx_t):
+									comp = get_companion()
+									if comp == None:
+										break
+									cc, cp = comp
+									cx, cy = cp
+									if cx >= c0_col and cx < c1_col:
+										ci = cx + cy * n
+										wci = wt[ci]
+										if ci != idx and (wci == None or wci == cc) and (cc != e_tree or tr_ok or (cx + cy) % 2 == 0):
+											wt[ci] = cc
+											req[idx] = ci
+											reqc[idx] = cc
+											break
+									elif (cc == ce and (cx + cy) % 2 == 0) or (cc == co and (cx + cy) % 2 == 1):
+										break
+									if _r < mx_t - 1:
+										harvest()
+										if not plant(c):
+											break
+							else:
 								comp = get_companion()
-								if comp == None:
-									break
-								cc = comp[0]
-								cp = comp[1]
-								cx = cp[0]
-								cy = cp[1]
-								if cx >= c0_col and cx < c1_col:
-									ci = cx + cy * n
-									if ci != idx and (wt[ci] == None or wt[ci] == cc) and (cc != Entities.Tree or (ce != Entities.Tree and not m4) or (cx + cy) % 2 == 0):
-										wt[ci] = cc
-										req[idx] = ci
-										reqc[idx] = cc
-										break
-								elif (cc == ce and (cx + cy) % 2 == 0) or (cc == co and (cx + cy) % 2 == 1):
-									break
-								if _r < mx - 1:
-									harvest()
-									if not plant(c):
-										break
-				move(ds[q])
+								if comp != None:
+									cc, cp = comp
+									cx, cy = cp
+									if cx >= c0_col and cx < c1_col:
+										ci = cx + cy * n
+										wci = wt[ci]
+										if ci != idx and (wci == None or wci == cc) and (cc != e_tree or tr_ok or (cx + cy) % 2 == 0):
+											wt[ci] = cc
+											req[idx] = ci
+											reqc[idx] = cc
+				move(mv)
 		elif not strip and not weird and not POLY:
-			ce_it = IT[ce]
-			ce_yl = YLD[ce]
-			co_it = IT[co]
-			co_yl = YLD[co]
 			chk1 = lp and gn == 1 and pi < 0
-			for q in range(t, t + n):
-				pq = par[q]
-				c = cs[pq]
+			for idx, mv, pr in segs[k]:
+				c = cs[pr]
 				e = get_entity_type()
-				if e == Entities.Grass:
-					if c == Entities.Grass:
+				if e == e_grass:
+					if c == e_grass:
 						if can_harvest():
 							harvest()
-						move(ds[q])
+						move(mv)
 						continue
 					if can_harvest():
 						harvest()
 				elif e != None:
 					if not can_harvest():
-						move(ds[q])
+						move(mv)
 						continue
 					harvest()
 					if chk1 and num_items(g0) >= v0:
 						return (k, POLY)
-				if c == Entities.Grass:
-					if get_ground_type() == Grounds.Soil:
+				if c == e_grass:
+					if get_ground_type() == g_soil:
 						till()
 				else:
-					if c == Entities.Carrot and get_ground_type() != Grounds.Soil:
+					if c == e_car and get_ground_type() != g_soil:
 						till()
 					if plant(c):
-						if pq == 0:
-							PEND[ce_it] += ce_yl
+						if c == e_car:
+							PEND_C += y_car
+						elif c == e_tree:
+							PEND_W += y_tree
 						else:
-							PEND[co_it] += co_yl
+							PEND_W += y_bush
 						wt2 = get_water()
-						if (wt2 < WT_LO and num_items(Items.Water) >= 1) or (wt2 < 0.5 and num_items(Items.Water) >= 4):
-							use_item(Items.Water)
-				move(ds[q])
+						if (wt2 < WT_LO and num_items(i_wat) >= 1) or (wt2 < 0.5 and num_items(i_wat) >= 4):
+							use_item(i_wat)
+				move(mv)
 		k = (k + 1) % m
 		t = k * n
 		j += 1
@@ -1188,8 +1225,6 @@ def mixed_ham(cl, m, n, k, lp, goal, strip, weird, fm, pi):
 
 
 def need_vars():
-	global NV
-	global FL
 	global NV0
 	global NV1
 	global NV2
@@ -1206,23 +1241,39 @@ def need_vars():
 	global FL5
 	global FL4_40
 	global FL5_40
-	cur = NEED[0]
-	look = NEED[1]
-	NV = []
-	for it in [Items.Hay, Items.Wood, Items.Weird_Substance, Items.Carrot]:
-		for d in [cur, look]:
-			if it in d:
-				NV.append(d[it])
-			else:
-				NV.append(0)
-	NV0 = NV[0]
-	NV1 = NV[1]
-	NV2 = NV[2]
-	NV3 = NV[3]
-	NV4 = NV[4]
-	NV5 = NV[5]
-	NV6 = NV[6]
-	NV7 = NV[7]
+	cur, look = NEED[0], NEED[1]
+	if Items.Hay in cur:
+		NV0 = cur[Items.Hay]
+	else:
+		NV0 = 0
+	if Items.Hay in look:
+		NV1 = look[Items.Hay]
+	else:
+		NV1 = 0
+	if Items.Wood in cur:
+		NV2 = cur[Items.Wood]
+	else:
+		NV2 = 0
+	if Items.Wood in look:
+		NV3 = look[Items.Wood]
+	else:
+		NV3 = 0
+	if Items.Weird_Substance in cur:
+		NV4 = cur[Items.Weird_Substance]
+	else:
+		NV4 = 0
+	if Items.Weird_Substance in look:
+		NV5 = look[Items.Weird_Substance]
+	else:
+		NV5 = 0
+	if Items.Carrot in cur:
+		NV6 = cur[Items.Carrot]
+	else:
+		NV6 = 0
+	if Items.Carrot in look:
+		NV7 = look[Items.Carrot]
+	else:
+		NV7 = 0
 	c = get_cost(Entities.Carrot)
 	FL0 = num_unlocked(Unlocks.Plant) > 0
 	FL1 = NV4 > 0 or NV5 > 0
@@ -1232,11 +1283,6 @@ def need_vars():
 	FL5 = c[Items.Hay]
 	FL4_40 = FL4 * 40
 	FL5_40 = FL5 * 40
-	FL = [FL0, FL1, FL2, FL3, FL4, FL5]
-
-
-NV = []
-FL = []
 
 
 def choose3():
@@ -1245,10 +1291,10 @@ def choose3():
 	if not POLY:
 		hay = num_items(Items.Hay)
 		bs = 0
-		if NV0 or NV1:
-			hv = hay + PEND[Items.Hay]
+		if NV1 or NV0:
+			hv = hay + PEND_H
 			if NV0 > hv:
-				bs = 10 + (NV0 - hv) / NV0
+				bs = 11 - hv / NV0
 			if NV1 > hv:
 				bs += (NV1 - hv) / NV1
 		so = bs
@@ -1256,17 +1302,17 @@ def choose3():
 		if FL0:
 			wood = num_items(Items.Wood)
 			s = 0
-			if NV2 or NV3:
-				hv = wood + PEND[Items.Wood]
+			if NV3 or NV2:
+				hv = wood + PEND_W
 				if NV2 > hv:
-					s = 10 + (NV2 - hv) / NV2
+					s = 11 - hv / NV2
 				if NV3 > hv:
 					s += (NV3 - hv) / NV3
-			if FL1:
-				hv = num_items(Items.Weird_Substance) + PEND[Items.Weird_Substance]
+			if FL1 and (NV4 or NV5):
+				hv = num_items(Items.Weird_Substance)
 				s2 = 0
 				if NV4 > hv:
-					s2 = 10 + (NV4 - hv) / NV4
+					s2 = 11 - hv / NV4
 				if NV5 > hv:
 					s2 += (NV5 - hv) / NV5
 				if s2 > s:
@@ -1279,11 +1325,11 @@ def choose3():
 					so = s
 					be = Entities.Bush
 					bo = be
-		if FL3 and wood >= FL4 and hay >= FL5 and (NV6 or NV7):
-			chv = num_items(Items.Carrot) + PEND[Items.Carrot]
+		if FL3 and (NV7 or NV6) and wood >= FL4 and hay >= FL5:
+			chv = num_items(Items.Carrot) + PEND_C
 			s = 0
 			if NV6 > chv:
-				s = 10 + (NV6 - chv) / NV6
+				s = 11 - chv / NV6
 			if NV7 > chv:
 				s += (NV7 - chv) / NV7
 			if s > bs:
@@ -1294,13 +1340,13 @@ def choose3():
 	sd = 0
 	chv = -1
 	if NV6 > 0:
-		chv = num_items(Items.Carrot) + PEND[Items.Carrot]
+		chv = num_items(Items.Carrot) + PEND_C
 		if NV6 > chv:
 			sd = (NV6 - chv) // 16
 	hay = num_items(Items.Hay)
 	bs = 0
 	if NV0 or NV1 or sd:
-		hv = hay + PEND[Items.Hay]
+		hv = hay + PEND_H
 		c0 = NV0
 		l0 = NV1
 		if NV0 >= 15000 and hay >= NV0 - 4000:
@@ -1311,21 +1357,23 @@ def choose3():
 			else:
 				l0 += sd
 		if c0 > hv:
-			bs = 10 + (c0 - hv) / c0
+			bs = 11 - hv / c0
 		if l0 > hv:
 			bs += (l0 - hv) / l0
 	so = bs
 	wood = num_items(Items.Wood)
 	s = 0
 	if NV2 or NV3 or sd:
-		hv = wood + PEND[Items.Wood]
+		hv = wood + PEND_W
 		c0 = NV2
 		l0 = NV3
-		if NV2 >= 100000 and wood >= NV2 - 28000:
-			c0 = 0
-		if NV2 >= 50000 and NV2 < 100000 and NV3 == NV2 and wood >= NV2 - 10000:
-			c0 = 0
-		if NV2 >= 10000 and NV2 < 20000 and NV1 >= 15000 and wood >= NV2 - 4000:
+		if NV2 >= 100000:
+			if wood >= NV2 - 28000:
+				c0 = 0
+		elif NV2 >= 50000:
+			if NV3 == NV2 and wood >= NV2 - 10000:
+				c0 = 0
+		elif NV2 >= 10000 and NV2 < 20000 and NV1 >= 15000 and wood >= NV2 - 4000:
 			c0 = 0
 		if sd:
 			if wood < FL4 * 15:
@@ -1333,18 +1381,18 @@ def choose3():
 			else:
 				l0 += sd
 		if c0 > hv:
-			s = 10 + (c0 - hv) / c0
+			s = 11 - hv / c0
 		if l0 > hv:
 			s += (l0 - hv) / l0
 	if s > bs:
 		bs = s
 		be = Entities.Tree
-	if wood >= FL4 and hay >= FL5 and (NV6 or NV7):
+	if (NV6 or NV7) and wood >= FL4 and hay >= FL5:
 		if chv < 0:
-			chv = num_items(Items.Carrot) + PEND[Items.Carrot]
+			chv = num_items(Items.Carrot) + PEND_C
 		s = 0
 		if NV6 > chv:
-			s = 10 + (NV6 - chv) / NV6
+			s = 11 - chv / NV6
 		if NV7 > chv:
 			s += (NV7 - chv) / NV7
 		if s > bs:
@@ -1353,8 +1401,9 @@ def choose3():
 			bo = Entities.Carrot
 	return (be, bo)
 
-YC = {Entities.Grass: 0}
-IT = {Entities.Carrot: Items.Carrot, Entities.Grass: Items.Hay, Entities.Bush: Items.Wood, Entities.Tree: Items.Wood}
+YC_T = 0
+YC_B = 0
+YC_C = 0
 
 
 def mz_serve_1d(goal, per, cost, g0):
@@ -1391,6 +1440,7 @@ def mz_serve_1d(goal, per, cost, g0):
 	solves = 0
 	rr_cnt = 0
 	lms = []
+	has_lms = False
 	while True:
 		t = measure()
 		if t == None:
@@ -1398,7 +1448,8 @@ def mz_serve_1d(goal, per, cost, g0):
 			if num_items(Items.Gold) >= goal:
 				return 0
 			return 1
-		c = t[0] + t[1] * n
+		tx, ty = t
+		c = tx + ty * n
 		new_u = -1
 		a = cur
 		b = c
@@ -1424,7 +1475,7 @@ def mz_serve_1d(goal, per, cost, g0):
 			down.append(k)
 			b -= dd[k]
 		best_d = len(up) + len(down)
-		if best_d > 4 and len(lms) > 0:
+		if best_d > 4 and has_lms:
 			best_lm = None
 			for lm in lms:
 				d2 = lm[0]
@@ -1517,33 +1568,34 @@ def mz_serve_1d(goal, per, cost, g0):
 							prb[cur] = keep
 						else:
 							prb[cur] = None
+			if new_u >= 0 and rr_cnt < 6:
+				rr_cnt += 1
+				lms.append((dp, pd))
+				has_lms = True
+				dp = []
+				pd = []
+				for i in range(nn):
+					dp.append(-1)
+					pd.append(-1)
+				dp[new_u] = 0
+				q = [new_u]
+				qi = 0
+				while qi < len(q):
+					x = q[qi]
+					qi += 1
+					d1 = dp[x] + 1
+					for k in adj[x]:
+						y = x + dd[k]
+						if dp[y] < 0:
+							dp[y] = d1
+							pd[y] = k
+							q.append(y)
 		else:
 			for k in up:
 				move(rdirs[k])
 			for i in range(len(down) - 1, -1, -1):
 				move(dirs[down[i]])
 			cur = c
-		if new_u >= 0 and rr_cnt < 6:
-			rr_cnt += 1
-			lms.append((dp, pd))
-			dp = []
-			pd = []
-			for i in range(nn):
-				dp.append(-1)
-				pd.append(-1)
-			dp[new_u] = 0
-			q = [new_u]
-			qi = 0
-			while qi < len(q):
-				x = q[qi]
-				qi += 1
-				d1 = dp[x] + 1
-				for k in adj[x]:
-					y = x + dd[k]
-					if dp[y] < 0:
-						dp[y] = d1
-						pd[y] = k
-						q.append(y)
 		solves += 1
 		if num_items(Items.Gold) + per >= goal:
 			if get_entity_type() == Entities.Treasure:
@@ -1696,9 +1748,7 @@ def mz_serve3(goal, per, cost, g0, park):
 	t = measure()
 	if t == None or not (t in own_t):
 		if cur != home:
-			_wh = mz_walk_home(cur, home, own_t, None)
-			cur = _wh[0]
-			pref_t = _wh[1]
+			cur, pref_t = mz_walk_home(cur, home, own_t, None)
 	last_t = None
 	last = -1
 	seen = 0
@@ -1763,7 +1813,8 @@ def mz_serve3(goal, per, cost, g0, park):
 			last = c
 			last_t = t
 			if cur == home and c in paths:
-				for k in paths[c]:
+				_pk = paths[c]
+				for k in _pk:
 					move(dirs[k])
 				cur = c
 			elif use_med and c in ap_p and cur in ap_p[c]:
@@ -1788,11 +1839,15 @@ def mz_serve3(goal, per, cost, g0, park):
 			elif MZ_VIA and cur in paths and c in paths:
 				p = paths[cur]
 				q = paths[c]
+				lp = len(p)
+				lq = len(q)
 				j = 0
-				m = min(len(p), len(q))
+				m = lp
+				if lq < m:
+					m = lq
 				while j < m and p[j] == q[j]:
 					j += 1
-				via_d = len(p) + len(q) - 2 * j
+				via_d = lp + lq - 2 * j
 				best_lm = None
 				if is_m2 and via_d > 3 and len(lm8) > 0:
 					bd8 = via_d
@@ -1834,9 +1889,9 @@ def mz_serve3(goal, per, cost, g0, park):
 					for i8 in range(len(dw8) - 1, -1, -1):
 						move(dw8[i8])
 				elif not (MZ_SC and via_d > 4 and mz_walk(cur, c, via_d)):
-					for i in range(len(p) - 1, j - 1, -1):
+					for i in range(lp - 1, j - 1, -1):
 						move(rdirs[p[i]])
-					for i in range(j, len(q)):
+					for i in range(j, lq):
 						move(dirs[q[i]])
 				cur = c
 			else:
@@ -1929,10 +1984,9 @@ def mz_serve3(goal, per, cost, g0, park):
 							pref_t = _pr
 				cur = x
 			else:
-				_wh = mz_walk_home(cur, home, own_t, nt)
-				cur = _wh[0]
-				if _wh[1] != None:
-					pref_t = _wh[1]
+				cur, _p = mz_walk_home(cur, home, own_t, nt)
+				if _p != None:
+					pref_t = _p
 			continue
 		# NON-OWN TREASURE PATH
 		c = t[0] + t[1] * n
@@ -2355,15 +2409,19 @@ def mz_serve3(goal, per, cost, g0, park):
 			elif MZ_VIA and cur in paths and c in paths:
 				p = paths[cur]
 				q = paths[c]
+				lp = len(p)
+				lq = len(q)
 				j = 0
-				m = min(len(p), len(q))
+				m = lp
+				if lq < m:
+					m = lq
 				while j < m and p[j] == q[j]:
 					j += 1
-				via_d = len(p) + len(q) - 2 * j
+				via_d = lp + lq - 2 * j
 				if not (MZ_SC and via_d > 4 and mz_walk(cur, c, via_d)):
 					x = cur
 					step = 0
-					for i in range(len(p) - 1, j - 1, -1):
+					for i in range(lp - 1, j - 1, -1):
 						if step > 0:
 							t2 = measure()
 							if t2 != t:
@@ -2375,7 +2433,7 @@ def mz_serve3(goal, per, cost, g0, park):
 						x -= dd[k]
 						step += 1
 					if not aborted:
-						for i in range(j, len(q)):
+						for i in range(j, lq):
 							if step > 0:
 								t2 = measure()
 								if t2 != t:
@@ -2526,28 +2584,31 @@ def tg():
 
 
 def tt():
+	global PEND_W
 	e = get_entity_type()
 	if e != None:
 		if e != Entities.Grass and not can_harvest():
 			return
 		harvest()
 	if plant(Entities.Tree):
-		PEND[Items.Wood] += YC[Entities.Tree]
+		PEND_W += YC_T
 		if get_water() < WT_LO and num_items(Items.Water) >= 1:
 			use_item(Items.Water)
 
 
 def tb():
+	global PEND_W
 	e = get_entity_type()
 	if e != None:
 		if e != Entities.Grass and not can_harvest():
 			return
 		harvest()
 	if plant(Entities.Bush):
-		PEND[Items.Wood] += YC[Entities.Bush]
+		PEND_W += YC_B
 
 
 def tc():
+	global PEND_C
 	e = get_entity_type()
 	if e != None:
 		if e != Entities.Grass and not can_harvest():
@@ -2556,7 +2617,7 @@ def tc():
 	if get_ground_type() != Grounds.Soil:
 		till()
 	if plant(Entities.Carrot):
-		PEND[Items.Carrot] += YC[Entities.Carrot]
+		PEND_C += YC_C
 
 
 TF = {Entities.Grass: tg, Entities.Tree: tt, Entities.Bush: tb, Entities.Carrot: tc}
@@ -3430,13 +3491,12 @@ def power_mini():
 		br = 999999999
 		have_ripe = False
 		for j in range(len(b)):
-			q = b[j]
-			r = q[2]
+			qx, qy, r = b[j]
 			if r <= now:
-				dx = (q[0] - cx) % w
+				dx = (qx - cx) % w
 				if dx > w - dx:
 					dx = w - dx
-				dy = (q[1] - cy) % n
+				dy = (qy - cy) % n
 				if dy > n - dy:
 					dy = n - dy
 				dd = dx + dy
@@ -3448,9 +3508,7 @@ def power_mini():
 				if r < br:
 					br = r
 					bi = j
-		mp = b.pop(bi)
-		mx = mp[0]
-		my = mp[1]
+		mx, my, _mr = b.pop(bi)
 		go_n(mx, my, n)
 		cx = mx
 		cy = my
@@ -3669,7 +3727,8 @@ def pk_job(i, d, a):
 def pk_pass(px, py, L, seed, i, n, a, pdir, first, loop_mode):
 	t0 = get_time()
 	todo = []
-	p0 = num_items(Items.Pumpkin)
+	i_pk = Items.Pumpkin
+	p0 = num_items(i_pk)
 	e_pk = Entities.Pumpkin
 	e_dp = Entities.Dead_Pumpkin
 	g_soil = Grounds.Soil
@@ -3746,7 +3805,7 @@ def pk_pass(px, py, L, seed, i, n, a, pdir, first, loop_mode):
 						break
 				else:
 					if e != e_dp:
-						if e == None and a > 0 and num_items(Items.Pumpkin) > p0:
+						if e == None and a > 0 and num_items(i_pk) > p0:
 							break
 						if e != None:
 							harvest()
@@ -6917,12 +6976,10 @@ HALVES = False
 IDX = []
 PX = []
 PY = []
-AHEAD = []
-WAY = []
 NEXT = []
 NB = []
 WALK = []
-TO = []
+EDGES = []
 occ = []
 hist = []
 fills2 = [0]
@@ -7072,13 +7129,13 @@ def mz_explore3(si):
 				b = bk[k]
 				adj[c] = [b]
 				ks = []
-				if b != 0 and can_move(North) and not ((c + n) in dp):
+				if b != 0 and not ((c + n) in dp) and can_move(North):
 					ks.append(0)
-				if b != 1 and can_move(East) and not ((c + 1) in dp):
+				if b != 1 and not ((c + 1) in dp) and can_move(East):
 					ks.append(1)
-				if b != 2 and can_move(South) and not ((c - n) in dp):
+				if b != 2 and not ((c - n) in dp) and can_move(South):
 					ks.append(2)
-				if b != 3 and can_move(West) and not ((c - 1) in dp):
+				if b != 3 and not ((c - 1) in dp) and can_move(West):
 					ks.append(3)
 				kids.append(ks)
 				pending += len(ks)
@@ -7168,9 +7225,9 @@ def mz_explore3(si):
 			ks2 = []
 			hit = False
 			tie = False
-			if b != 0 and can_move(North):
+			if b != 0:
 				nc = c + n
-				if not (nc in dp):
+				if not (nc in dp) and can_move(North):
 					if nc in si:
 						pd[nc] = 0
 						dp[nc] = nd + 1
@@ -7184,9 +7241,9 @@ def mz_explore3(si):
 						ks2.append(0)
 					else:
 						ks.append(0)
-			if b != 1 and can_move(East):
+			if b != 1:
 				nc = c + 1
-				if not (nc in dp):
+				if not (nc in dp) and can_move(East):
 					if nc in si:
 						pd[nc] = 1
 						dp[nc] = nd + 1
@@ -7200,9 +7257,9 @@ def mz_explore3(si):
 						ks2.append(1)
 					else:
 						ks.append(1)
-			if b != 2 and can_move(South):
+			if b != 2:
 				nc = c - n
-				if not (nc in dp):
+				if not (nc in dp) and can_move(South):
 					if nc in si:
 						pd[nc] = 2
 						dp[nc] = nd + 1
@@ -7216,9 +7273,9 @@ def mz_explore3(si):
 						ks2.append(2)
 					else:
 						ks.append(2)
-			if b != 3 and can_move(West):
+			if b != 3:
 				nc = c - 1
-				if not (nc in dp):
+				if not (nc in dp) and can_move(West):
 					if nc in si:
 						pd[nc] = 3
 						dp[nc] = nd + 1
@@ -7310,14 +7367,7 @@ def mz_explore3(si):
 
 
 
-SD1 = []
-SW1 = []
-ST1 = []
-SD2 = []
-SW2 = []
-ST2 = []
-ST0 = []
-G2 = None
+U_TAB = None
 BGT = None
 
 
@@ -7332,9 +7382,7 @@ def cyc_chunk(lo, hi):
 	S = SS
 	nb = NB
 	drs = DIRS
-	ah = []
-	wy = []
-	to = []
+	ed = []
 	nx = []
 	d1 = []
 	w1 = []
@@ -7368,9 +7416,10 @@ def cyc_chunk(lo, hi):
 					pos -= 1
 				if d == 1:
 					nx.append(drs[k])
-		ah.append(ds)
-		wy.append(ws)
-		to.append(ts)
+		e_l = []
+		for q in range(len(ds)):
+			e_l.append((ds[q], ts[q], ws[q]))
+		ed.append(e_l)
 		b1 = 1000000
 		b1w = 0
 		b2 = 1000000
@@ -7389,32 +7438,20 @@ def cyc_chunk(lo, hi):
 		w1.append(b1w)
 		d2.append(b2)
 		w2.append(b2w)
-	return [ah, wy, to, nx, d1, w1, d2, w2]
+	return [nx, d1, w1, d2, w2, ed]
 
-def cyc_u1(arr, off, laps):
-	base = []
-	for i in range(256):
-		base.append(i + arr[i] + off)
+def cyc_ut(lo_lp, hi_lp, base):
 	out = []
 	ap = out.append
-	for lp in range(laps):
+	for lp in range(lo_lp, hi_lp):
 		b = lp * 256
-		for v in base:
-			ap(b + v)
+		for d_nx, sd2, swm, d_sw2, st2, sd1, d_sw1, st1, kg2, ksw2 in base:
+			ap((d_nx, sd2 + b, swm + b, d_sw2, st2 + b, sd1 + b, d_sw1, st1 + b, kg2 + b, ksw2 + b))
 	return out
-
-def cyc_u_pair(a0, a1, off0, off1, laps):
-	return [cyc_u1(a0, off0, laps), cyc_u1(a1, off1, laps)]
-
-def cyc_u_tri(a0, a1, a2, off0, off1, off2, laps):
-	return [cyc_u1(a0, off0, laps), cyc_u1(a1, off1, laps), cyc_u1(a2, off2, laps)]
 
 def cyc_tables(a, b):
 	if a == 1:
-		z = [0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0]
-		while len(z) < 2048:
-			z = z + z
-		return z
+		return list(range(2048))
 	S = SS
 	half = S // 2
 	hc = spawn_drone(cyc_chunk, half, S)
@@ -7423,14 +7460,12 @@ def cyc_tables(a, b):
 		c1 = wait_for(hc)
 	else:
 		c1 = cyc_chunk(half, S)
-	ah = c0[0] + c1[0]
-	wy = c0[1] + c1[1]
-	to = c0[2] + c1[2]
-	nx = c0[3] + c1[3]
-	d1 = c0[4] + c1[4]
-	w1 = c0[5] + c1[5]
-	d2 = c0[6] + c1[6]
-	w2 = c0[7] + c1[7]
+	nx = c0[0] + c1[0]
+	d1 = c0[1] + c1[1]
+	w1 = c0[2] + c1[2]
+	d2 = c0[3] + c1[3]
+	w2 = c0[4] + c1[4]
+	ed = c0[5] + c1[5]
 	g = []
 	for i in range(S):
 		g.append(0)
@@ -7442,65 +7477,47 @@ def cyc_tables(a, b):
 			m = d2[i]
 		g[i] = m
 	swm = M6_SW2_MAX
-	laps = 16
-	h1 = spawn_drone(cyc_u_tri, d2, swm, d1, -256, -256, -256, laps)
-	h2 = spawn_drone(cyc_u_pair, d2, d1, 0, 0, laps)
-	h3 = spawn_drone(cyc_u_pair, g, swm, 0, 0, laps)
+	base = []
+	for i in range(S):
+		base.append((nx[i], i + d2[i] - 256, i + swm[i] - 256, w2[i], i + d2[i], i + d1[i] - 256, w1[i], i + d1[i], i + g[i], i + swm[i]))
+	h1 = spawn_drone(cyc_ut, 4, 8, base)
+	h2 = spawn_drone(cyc_ut, 8, 12, base)
+	h3 = spawn_drone(cyc_ut, 12, 16, base)
+	u0 = cyc_ut(0, 4, base)
 	nx_e = cyc_rep(nx)
-	w2_e = cyc_rep(w2)
-	w1_e = cyc_rep(w1)
 	nx_m = [nx[255]] + nx_e
 	if h1 != None:
-		r1 = wait_for(h1)
+		u1 = wait_for(h1)
 	else:
-		r1 = cyc_u_tri(d2, swm, d1, -256, -256, -256, laps)
+		u1 = cyc_ut(4, 8, base)
 	if h2 != None:
-		r2 = wait_for(h2)
+		u2 = wait_for(h2)
 	else:
-		r2 = cyc_u_pair(d2, d1, 0, 0, laps)
+		u2 = cyc_ut(8, 12, base)
 	if h3 != None:
-		r3 = wait_for(h3)
+		u3 = wait_for(h3)
 	else:
-		r3 = cyc_u_pair(g, swm, 0, 0, laps)
-	return [ah, wy, to, nx_e, r1[2], w1_e, r2[1], r1[0], w2_e, r2[0], r1[1], r3[0], r3[1], nx_m, nx]
+		u3 = cyc_ut(12, 16, base)
+	u_tab = u0 + u1 + u2 + u3
+	return [u_tab, nx_m, nx_e, nx, ed]
 
 
 def get_tables():
 	global BGT
-	global AHEAD
-	global WAY
-	global TO
+	global U_TAB
 	global NEXT
 	global WALK
-	global SD1
-	global SW1
-	global ST1
-	global SD2
-	global SW2
-	global ST2
-	global ST0
-	global G2
 	if BGT != None:
 		r = wait_for(BGT)
 		BGT = None
-		AHEAD = r[0]
-		WAY = r[1]
-		TO = r[2]
-		NEXT = r[3]
-		SD1 = r[4]
-		SW1 = r[5]
-		ST1 = r[6]
-		SD2 = r[7]
-		SW2 = r[8]
-		ST2 = r[9]
-		ST0 = r[10]
-		G2 = r[11]
-		global SW2U_E
 		global NXM_E
 		global NEXT0
-		SW2U_E = r[12]
-		NXM_E = r[13]
-		NEXT0 = r[14]
+		global EDGES
+		U_TAB = r[0]
+		NXM_E = r[1]
+		NEXT = r[2]
+		NEXT0 = r[3]
+		EDGES = r[4]
 		global HB
 		HB = wait_for(BGH)
 		if HALVES:
@@ -7518,16 +7535,7 @@ M6_RDIR_BY = None
 M6_RPOS = None
 M6_CDIR = None
 M6_CPOS = None
-M6_ABT = None
-M6_ACXT = None
-M6_ACYT = None
-M6_LA0T = None
-M6_CLA4T = None
-M6_CLA8T = None
-M6_BM0T = None
-M6_IA0T = None
-M6_LAT1 = None
-M6_LAT2 = None
+M6_CELLT = None
 
 def m6_path_to_dirs(arr):
 	nn = len(arr)
@@ -8318,7 +8326,13 @@ def m6_blk_setup():
 		g_q = (_q - 1) // 8
 		bte.append((g_q + 1) * 8)
 		bti.append(g_q)
-	return [rdir_by, rpos, cdir, cpos, abt, acxt, acyt, la0t, m6s, rdir0, base_d, cla4t, cla8t, bm0t, ia0t, lat1, lat2, rsuf_by, csuf, rsuf0, base_s, bte, bti]
+	cellt = []
+	for x in range(16):
+		r_c = []
+		for y in range(16):
+			r_c.append((abt[x][y], la0t[x][y], acxt[x][y], cla4t[x][y], cla8t[x][y], bm0t[x][y], ia0t[x][y], lat1[x][y], lat2[x][y]))
+		cellt.append(r_c)
+	return [rdir_by, rpos, cdir, cpos, m6s, rdir0, base_d, rsuf_by, csuf, rsuf0, base_s, bte, bti, cellt]
 
 def m6_get_4x8():
 	global M6_BLK_BG
@@ -8326,19 +8340,10 @@ def m6_get_4x8():
 	global M6_RPOS
 	global M6_CDIR
 	global M6_CPOS
-	global M6_ABT
-	global M6_ACXT
-	global M6_ACYT
-	global M6_LA0T
 	global M6_SEG
 	global M6_RDIR0
 	global M6_BASE_D
-	global M6_CLA4T
-	global M6_CLA8T
-	global M6_BM0T
-	global M6_IA0T
-	global M6_LAT1
-	global M6_LAT2
+	global M6_CELLT
 	if M6_BLK_BG != None:
 		r = wait_for(M6_BLK_BG)
 		M6_BLK_BG = None
@@ -8346,31 +8351,22 @@ def m6_get_4x8():
 		M6_RPOS = r[1]
 		M6_CDIR = r[2]
 		M6_CPOS = r[3]
-		M6_ABT = r[4]
-		M6_ACXT = r[5]
-		M6_ACYT = r[6]
-		M6_LA0T = r[7]
-		M6_SEG = r[8]
-		M6_RDIR0 = r[9]
-		M6_BASE_D = r[10]
-		M6_CLA4T = r[11]
-		M6_CLA8T = r[12]
-		M6_BM0T = r[13]
-		M6_IA0T = r[14]
-		M6_LAT1 = r[15]
-		M6_LAT2 = r[16]
+		M6_SEG = r[4]
+		M6_RDIR0 = r[5]
+		M6_BASE_D = r[6]
 		global M6_RSUF_BY
 		global M6_CSUF
 		global M6_RSUF0
 		global M6_BASE_S
 		global M6_BTE
 		global M6_BTI
-		M6_RSUF_BY = r[17]
-		M6_CSUF = r[18]
-		M6_RSUF0 = r[19]
-		M6_BASE_S = r[20]
-		M6_BTE = r[21]
-		M6_BTI = r[22]
+		M6_RSUF_BY = r[7]
+		M6_CSUF = r[8]
+		M6_RSUF0 = r[9]
+		M6_BASE_S = r[10]
+		M6_BTE = r[11]
+		M6_BTI = r[12]
+		M6_CELLT = r[13]
 
 def dino_bg():
 	# the tables the snake needs only later (lining up on the cycle, the block routes), each built
@@ -8718,32 +8714,30 @@ def sides(c, o, low, need):
 	return None
 
 
-def chk_line(c, low, need):
+def chk_line(c, low):
 	o = NB2[c]
+	o0, o1, o2, o3 = o
 	oc = occ
 	m = 0
-	if oc[o[0]] >= low:
+	if oc[o0] >= low:
 		m = 1
-	if oc[o[1]] >= low:
+	if oc[o1] >= low:
 		m += 2
-	if oc[o[2]] >= low:
+	if oc[o2] >= low:
 		m += 4
-	if oc[o[3]] >= low:
+	if oc[o3] >= low:
 		m += 8
 	v = MT[m]
-	if v >= 0 and v != 4:
+	if v == 4:
+		return alive(c, low, 14)
+	if v >= 0:
 		q = COR[c]
 		if v < 4:
 			if oc[q[v]] < low:
 				return NOM
 		elif oc[q[v - 10]] < low and oc[q[MT2[m]]] < low:
 			return NOM
-	cap = need
-	if cap > M6_LIN_CAP:
-		cap = M6_LIN_CAP
-	if v == 4:
-		return alive(c, low, cap)
-	return sides(c, o, low, cap)
+	return sides(c, o, low, 14)
 
 
 def plan(ch, ax, ay, t, low, need, fast=False):
@@ -8757,20 +8751,20 @@ def plan(ch, ax, ay, t, low, need, fast=False):
 	if dy < 0:
 		vd = 2
 		dy = -dy
-	cs = [[hd, dx, vd, dy, 0, 0]]
+	cs = [(hd, dx, vd, dy, 0, 0)]
 	if dx > 0 and dy > 0:
-		cs.append([vd, dy, hd, dx, 0, 0])
+		cs.append((vd, dy, hd, dx, 0, 0))
 		if fast:
 			if dy > 1:
 				m1 = dy // 2
-				cs.append([vd, m1, hd, dx, vd, dy - m1])
+				cs.append((vd, m1, hd, dx, vd, dy - m1))
 			if dx > 1:
 				m1 = dx // 2
-				cs.append([hd, m1, vd, dy, hd, dx - m1])
+				cs.append((hd, m1, vd, dy, hd, dx - m1))
 			if dy > 2:
-				cs.append([vd, 1, hd, dx, vd, dy - 1])
+				cs.append((vd, 1, hd, dx, vd, dy - 1))
 			if dx > 2:
-				cs.append([hd, 1, vd, dy, hd, dx - 1])
+				cs.append((hd, 1, vd, dy, hd, dx - 1))
 	nb2 = NB2
 	oc = occ
 	bd = bad
@@ -8784,34 +8778,28 @@ def plan(ch, ax, ay, t, low, need, fast=False):
 			built = True
 			if dx > 0 and dy > 0:
 				for a in range(1, min(dy, 5)):
-					cs.append([vd, a, hd, dx, vd, dy - a])
+					cs.append((vd, a, hd, dx, vd, dy - a))
 				for a in range(1, min(dx, 5)):
-					cs.append([hd, a, vd, dy, hd, dx - a])
+					cs.append((hd, a, vd, dy, hd, dx - a))
 			for e in range(1, 3):
 				if dx > 0:
 					if dy > 0:
-						cs.append([(vd + 2) % 4, e, hd, dx, vd, dy + e])
-						cs.append([vd, dy + e, hd, dx, (vd + 2) % 4, e])
+						cs.append(((vd + 2) % 4, e, hd, dx, vd, dy + e))
+						cs.append((vd, dy + e, hd, dx, (vd + 2) % 4, e))
 					else:
-						cs.append([0, e, hd, dx, 2, e])
-						cs.append([2, e, hd, dx, 0, e])
+						cs.append((0, e, hd, dx, 2, e))
+						cs.append((2, e, hd, dx, 0, e))
 				if dy > 0:
 					if dx > 0:
-						cs.append([(hd + 2) % 4, e, vd, dy, hd, dx + e])
-						cs.append([hd, dx + e, vd, dy, (hd + 2) % 4, e])
+						cs.append(((hd + 2) % 4, e, vd, dy, hd, dx + e))
+						cs.append((hd, dx + e, vd, dy, (hd + 2) % 4, e))
 					else:
-						cs.append([1, e, vd, dy, 3, e])
-						cs.append([3, e, vd, dy, 1, e])
+						cs.append((1, e, vd, dy, 3, e))
+						cs.append((3, e, vd, dy, 1, e))
 			if q >= len(cs):
 				return None
-		sg = cs[q]
+		d0, n1, d1, n2, d2, n3 = cs[q]
 		q += 1
-		d0 = sg[0]
-		n1 = sg[1]
-		d1 = sg[2]
-		n2 = sg[3]
-		d2 = sg[4]
-		n3 = sg[5]
 		n = n1 + n2 + n3
 		if n == 0:
 			continue
@@ -8906,9 +8894,9 @@ def free_step(ch, ax, ay, low, need, t):
 		v = 2
 	nbs = NB[ch]
 	if abs(dx) >= abs(dy):
-		order = [h, v, 0, 1, 2, 3]
+		order = (h, v, 0, 1, 2, 3)
 	else:
-		order = [v, h, 0, 1, 2, 3]
+		order = (v, h, 0, 1, 2, 3)
 	oc = occ
 	bd = bad
 	fallback = -1
@@ -8920,8 +8908,8 @@ def free_step(ch, ax, ay, low, need, t):
 					fallback = e
 				r = chk(c, low, need)
 				if r != None:
-					return [e, r]
-	return [fallback, NOM]
+					return (e, r)
+	return (fallback, NOM)
 
 
 HL = 25
@@ -9154,11 +9142,12 @@ def helper(w, x, t, k, p):
 
 def play():
 	S = SS
+	e_apple = Entities.Apple
 	change_hat(Hats.Dinosaur_Hat)
 	x0 = get_pos_x()
 	y0 = get_pos_y()
 	ch = IDX[x0][y0]
-	if get_entity_type() != Entities.Apple:
+	if get_entity_type() != e_apple:
 		change_hat(Hats.Straw_Hat)
 		return 0
 	nxt = measure()
@@ -9180,7 +9169,6 @@ def play():
 	ax = 0
 	ay = 0
 	k = 0
-	lining = True
 	m = 0
 	cum = 0
 	last = False
@@ -9213,7 +9201,7 @@ def play():
 				done = True
 				break
 			ch = ca
-			if get_entity_type() != Entities.Apple:
+			if get_entity_type() != e_apple:
 				done = True
 				break
 			if h != None:
@@ -9249,8 +9237,7 @@ def play():
 				done = True
 				break
 			k += 1
-			ax = nxt[0]
-			ay = nxt[1]
+			ax, ay = nxt
 			ca = f_idx[ax][ay]
 			fsteps = 0
 		low = t + 1 - k
@@ -9275,7 +9262,7 @@ def play():
 				if done:
 					break
 				ch = ca
-				if get_entity_type() != Entities.Apple:
+				if get_entity_type() != e_apple:
 					done = True
 					break
 				nxt = measure()
@@ -9306,7 +9293,7 @@ def play():
 				if fb < 0:
 					fb = d
 				if k >= 26:
-					r = chk_line(c, low, need)
+					r = chk_line(c, low)
 				else:
 					r = chk(c, low, need)
 				if r != None:
@@ -9332,7 +9319,7 @@ def play():
 		for x in mk:
 			f_bd[x] = t
 		if ch == ca:
-			if get_entity_type() != Entities.Apple:
+			if get_entity_type() != e_apple:
 				done = True
 				break
 			nxt = measure()
@@ -9362,9 +9349,7 @@ def play():
 		else:
 			break
 	l_idx = IDX
-	l_ah = AHEAD
-	l_to = TO
-	l_wy = WAY
+	l_ed = EDGES
 	l_oc = occ
 	l_bd = bad
 	l_nb = NB
@@ -9375,63 +9360,71 @@ def play():
 	l_dr = DIRS
 	l_hs = hist
 	l_st = M6_LIN_STEP
-	l_cap = M6_LIN_CAP
+	sm2 = S - 2
 	while not done:
 		if ch == ca:
 			if last:
 				done = True
 				break
 			k += 1
-			ax = nxt[0]
-			ay = nxt[1]
+			ax, ay = nxt
 			ca = l_idx[ax][ay]
 		low = t + 1 - k
 		d = 0
 		mk = NOM
-		if lining:
-			lim = ca - ch
-			if lim < 0:
-				lim += S
-			room = S - 2 - cum - (k - m)
-			if room < lim:
-				lim = room
-			if lim > l_st:
-				lim = l_st
-			ds = l_ah[ch]
-			tq = l_to[ch]
-			for j in range(len(ds)):
-				if ds[j] <= lim:
-					c = tq[j]
-					if l_oc[c] < low and l_bd[c] != t:
-						o = l_nb2[c]
-						bm_l = 0
-						if l_oc[o[0]] >= low:
-							bm_l = 1
-						if l_oc[o[1]] >= low:
-							bm_l += 2
-						if l_oc[o[2]] >= low:
-							bm_l += 4
-						if l_oc[o[3]] >= low:
-							bm_l += 8
-						v_l = l_mt[bm_l]
-						r = None
-						if v_l >= 0 and v_l != 4:
-							q_l = l_cor[c]
-							if v_l < 4:
-								if l_oc[q_l[v_l]] < low:
-									r = NOM
-							elif l_oc[q_l[v_l - 10]] < low and l_oc[q_l[l_mt2[bm_l]]] < low:
-								r = NOM
-						if r == None:
-							if v_l == 4:
-								r = alive(c, low, l_cap)
-							else:
-								r = sides(c, o, low, l_cap)
-						if r != None:
-							d = ds[j]
-							way = l_wy[ch][j]
-							mk = r
+		lim = ca - ch
+		if lim < 0:
+			lim += S
+		room = sm2 - cum - k + m
+		if room < lim:
+			lim = room
+		if lim > l_st:
+			lim = l_st
+		for dj, c, wj in l_ed[ch]:
+			if dj <= lim and l_oc[c] < low and l_bd[c] != t:
+				o = l_nb2[c]
+				o0, o1, o2, o3 = o
+				mm = 0
+				if l_oc[o0] >= low:
+					mm = 1
+				if l_oc[o1] >= low:
+					mm += 2
+				if l_oc[o2] >= low:
+					mm += 4
+				if l_oc[o3] >= low:
+					mm += 8
+				vv = l_mt[mm]
+				if vv == 4:
+					r = alive(c, low, 14)
+					if r != None:
+						d = dj
+						way = wj
+						mk = r
+						break
+				elif vv >= 0:
+					qq = l_cor[c]
+					if vv < 4:
+						if l_oc[qq[vv]] < low:
+							d = dj
+							way = wj
 							break
+					elif l_oc[qq[vv - 10]] < low and l_oc[qq[l_mt2[mm]]] < low:
+						d = dj
+						way = wj
+						break
+					r = sides(c, o, low, 14)
+					if r != None:
+						d = dj
+						way = wj
+						mk = r
+						break
+				else:
+					r = sides(c, o, low, 14)
+					if r != None:
+						d = dj
+						way = wj
+						mk = r
+						break
 		if d > 0:
 			m += 1
 			cum += d
@@ -9441,9 +9434,7 @@ def play():
 		else:
 			m = 0
 			cum = 0
-			r = free_step(ch, ax, ay, low, k + ROOM, t)
-			e = r[0]
-			mk = r[1]
+			e, mk = free_step(ch, ax, ay, low, k + ROOM, t)
 			if e < 0:
 				done = True
 				break
@@ -9458,28 +9449,16 @@ def play():
 		for x in mk:
 			l_bd[x] = t
 		if ch == ca:
-			if get_entity_type() != Entities.Apple:
+			if get_entity_type() != e_apple:
 				done = True
 				break
 			nxt = measure()
 			if nxt == None:
 				last = True
-		if lining:
-			if m >= k:
-				break
-		elif k >= FREE_LIMIT:
-			lining = True
-	sd2u = SD2
-	sw2mu = ST0
-	sd1u = SD1
-	st2 = ST2
-	st1 = ST1
-	sw2 = SW2
-	sw1 = SW1
-	nx = NEXT
+		if m >= k:
+			break
+	tu = U_TAB
 	nxm = NXM_E
-	g2u = G2
-	sw2u = SW2U_E
 	c_idx = IDX
 	u = ch + 256
 	cur_u = u
@@ -9521,46 +9500,45 @@ def play():
 				done = True
 				break
 			while ca_m >= tail:
-				if sd2u[u] >= tail:
-					move(nx[u])
+				d_nx, k_sd2, k_sw2m, d_sw2, k_st2, k_sd1, d_sw1, k_st1, k_g2, k_sw2u = tu[u]
+				if k_sd2 >= tail:
+					move(d_nx)
 					u += 1
-				elif tail <= sw2mu[u]:
-					move(sw2[u])
-					u = st2[u]
-				elif sd1u[u] < tail:
-					move(sw1[u])
-					u = st1[u]
+				elif tail <= k_sw2m:
+					move(d_sw2)
+					u = k_st2
+				elif k_sd1 < tail:
+					move(d_sw1)
+					u = k_st1
 				else:
-					move(nx[u])
+					move(d_nx)
 					u += 1
 				ap(u)
 				tt += 1
 				tail = ch_h[tt]
 		while u < ca_u:
-			if ca_u < g2u[u]:
+			d_nx, k_sd2, k_sw2m, d_sw2, k_st2, k_sd1, d_sw1, k_st1, k_g2, k_sw2u = tu[u]
+			if ca_u < k_g2:
 				for q in range(u + 1, ca_u + 1):
 					move(nxm[q])
 					ap(q)
 				u = ca_u
 				break
-			n2 = st2[u]
-			if n2 > ca_u:
-				move(nx[u])
+			if k_st2 > ca_u:
+				move(d_nx)
 				u += 1
-			elif ca_u < sw2u[u]:
-				move(sw2[u])
-				u = n2
+			elif ca_u < k_sw2u:
+				move(d_sw2)
+				u = k_st2
+			elif k_st1 <= ca_u:
+				move(d_sw1)
+				u = k_st1
 			else:
-				n1 = st1[u]
-				if n1 <= ca_u:
-					move(sw1[u])
-					u = n1
-				else:
-					move(nx[u])
-					u += 1
+				move(d_nx)
+				u += 1
 			ap(u)
 		ch = ca
-		if get_entity_type() != Entities.Apple:
+		if get_entity_type() != e_apple:
 			done = True
 			break
 		nxt = measure()
@@ -9593,17 +9571,9 @@ def play():
 		cbest = M6_CBEST
 		pair2 = M6_PAIR2
 		mod8 = M6_MOD8
-		abt = M6_ABT
-		acxt = M6_ACXT
-		acyt = M6_ACYT
-		la0t = M6_LA0T
-		cla4t = M6_CLA4T
-		cla8t = M6_CLA8T
-		bm0t = M6_BM0T
-		ia0t = M6_IA0T
-		lat1 = M6_LAT1
-		lat2 = M6_LAT2
+		cellt = M6_CELLT
 		m6_seg = M6_SEG
+		c_nxt1 = (1, 2, 3, 4, 5, 6, 7, 0)
 		base_p0 = rpos0[0]
 		blast = [-258, -258, -258, -258, -258, -258, -258, -258]
 		sst = [0, 1, 2, 3, 4, 5, 6, 7]
@@ -9635,10 +9605,8 @@ def play():
 				move(sdir[seg][i])
 				break
 			k += 1
-			ax = nxt[0]
-			ay = nxt[1]
-			ab = abt[ax][ay]
-			la0 = la0t[ax][ay]
+			ax, ay = nxt
+			ab, la0, c_par, cla0, cla1, bm0_c, ia0_c, c_la1, c_la2 = cellt[ax][ay]
 			sa = sst[ab]
 			ia = -1
 			if sa == seg:
@@ -9660,9 +9628,9 @@ def play():
 				elif sk < 0:
 					sl_sa = slen[sa]
 					if sa < 4:
-						la = acxt[ax][ay] * (4 * sl_sa) + (ay - 4 * sa)
+						la = c_par * (4 * sl_sa) + (ay - 4 * sa)
 					else:
-						la = acxt[ax][ay] * (4 * sl_sa) + (4 * (7 - sa) + 3 - ay)
+						la = c_par * (4 * sl_sa) + (31 - 4 * sa - ay)
 					ia = spos[sa][la]
 					if fr and ia > i:
 						jn_s = sl_sa - 1
@@ -9679,9 +9647,9 @@ def play():
 								ia = ia2
 				else:
 					if sk <= 2:
-						cla = cla4t[ax][ay]
+						cla = cla0
 					else:
-						cla = cla8t[ax][ay]
+						cla = cla1
 					ia = spos[sa][cla]
 					if fr and ia > i:
 						ct = (sk - 1) // 2
@@ -9712,33 +9680,54 @@ def play():
 				tm1 = t - 1
 				blast[seg] = tm1
 				if sl > 1:
-					blast[mod8[seg + 1]] = tm1
+					blast[c_nxt1[seg]] = tm1
 					if sl == 3:
 						blast[mod8[seg + 2]] = tm1
 				seg = mod8[seg + sl]
 				i = 0
 				fr = False
 				p = pair2[seg][ab]
-				if p == 0 and slen[seg] == 1:
+				if p < 0:
+					sl_cur = slen[seg]
+					if sl_cur > 1:
+						low = t + 1 - k
+						free = True
+						for off in range(sl_cur):
+							if blast[mod8[seg + off]] >= low:
+								free = False
+								break
+						if free:
+							for off in range(sl_cur):
+								b = mod8[seg + off]
+								sst[b] = b
+								slen[b] = 1
+								smode[b] = 0
+								skind[b] = 0
+								sdir[b] = base_d[b]
+								ssuf[b] = base_s[b]
+								spos[b] = base_p0
+							if sa == seg:
+								sa = ab
+								ia = base_p0[la0]
+				elif p == 0 and slen[seg] == 1:
 					if blast[seg] < t + 1 - k:
-						bm = bm0t[ax][ay]
-						smode[seg] = bm
-						sdir[seg] = rdir0[seg][bm]
-						ssuf[seg] = rsuf0[seg][bm]
-						spos[seg] = rpos0[bm]
+						smode[seg] = bm0_c
+						sdir[seg] = rdir0[seg][bm0_c]
+						ssuf[seg] = rsuf0[seg][bm0_c]
+						spos[seg] = rpos0[bm0_c]
 						sa = seg
-						ia = ia0t[ax][ay]
+						ia = ia0_c
 						fr = True
-				elif p >= 0:
+				else:
 					ck = 0
 					bm = 0
 					if p >= 10:
 						ck = p - 9
 						if ck <= 2:
-							cla = cla4t[ax][ay]
+							cla = cla0
 							bm = cbest[0][cla]
 						else:
-							cla = cla8t[ax][ay]
+							cla = cla1
 							bm = cbest[(ck - 1) // 2][cla]
 					if bm >= 0:
 						end_span = mod8[sa - seg + 8] + slen[sa]
@@ -9762,9 +9751,9 @@ def play():
 										spos[b] = base_p0
 								if ck == 0:
 									if p == 1:
-										la = lat1[ax][ay]
+										la = c_la1
 									elif p == 2:
-										la = lat2[ax][ay]
+										la = c_la2
 									else:
 										la = la0
 									bm = best_mt[p][la]
@@ -9801,27 +9790,6 @@ def play():
 									sa = seg
 									ia = sp[cla]
 									fr = True
-				elif slen[seg] > 1:
-					sl_cur = slen[seg]
-					low = t + 1 - k
-					free = True
-					for off in range(sl_cur):
-						if blast[mod8[seg + off]] >= low:
-							free = False
-							break
-					if free:
-						for off in range(sl_cur):
-							b = mod8[seg + off]
-							sst[b] = b
-							slen[b] = 1
-							smode[b] = 0
-							skind[b] = 0
-							sdir[b] = base_d[b]
-							ssuf[b] = base_s[b]
-							spos[b] = base_p0
-						if sa == seg:
-							sa = ab
-							ia = base_p0[la0]
 			if ia < 0:
 				sk = skind[sa]
 				if sk == 0:
@@ -9829,15 +9797,15 @@ def play():
 				elif sk < 0:
 					sl_sa = slen[sa]
 					if sa < 4:
-						la = acxt[ax][ay] * (4 * sl_sa) + (ay - 4 * sa)
+						la = c_par * (4 * sl_sa) + (ay - 4 * sa)
 					else:
-						la = acxt[ax][ay] * (4 * sl_sa) + (4 * (7 - sa) + 3 - ay)
+						la = c_par * (4 * sl_sa) + (31 - 4 * sa - ay)
 					ia = spos[sa][la]
 				else:
 					if sk <= 2:
-						cla = cla4t[ax][ay]
+						cla = cla0
 					else:
-						cla = cla8t[ax][ay]
+						cla = cla1
 					ia = spos[sa][cla]
 			if ia > i:
 				if ia == i + 1:
@@ -9847,7 +9815,7 @@ def play():
 						move(q)
 				t += ia - i
 				i = ia
-			if get_entity_type() != Entities.Apple:
+			if get_entity_type() != e_apple:
 				break
 			nxt = measure()
 			if nxt == None:
