@@ -1912,6 +1912,7 @@ def mz_serve_1d(goal, per, cost, g0):
 	cur = MZ_CUR
 	solves = 0
 	rr_cnt = 0
+	lms = []
 	while True:
 		t = measure()
 		if t == None:
@@ -1944,7 +1945,33 @@ def mz_serve_1d(goal, per, cost, g0):
 			k = pd[b]
 			down.append(k)
 			b -= dd[k]
-		if solves >= 6 and solves < 46 and (solves % 2 == 0):
+		best_d = len(up) + len(down)
+		if best_d > 4 and len(lms) > 0:
+			best_lm = None
+			for lm in lms:
+				d2 = lm[0]
+				dv = d2[cur] + d2[c]
+				if dv < best_d:
+					best_d = dv
+					best_lm = lm
+			if best_lm != None:
+				p2 = best_lm[1]
+				up = []
+				down = []
+				a = cur
+				while p2[a] >= 0:
+					k = p2[a]
+					up.append(k)
+					a -= dd[k]
+				b = c
+				while p2[b] >= 0:
+					k = p2[b]
+					down.append(k)
+					b -= dd[k]
+				while len(up) > 0 and len(down) > 0 and up[-1] == down[-1]:
+					up.pop()
+					down.pop()
+		if solves >= 4 and solves < 48 and (solves % 2 == 0):
 			for k in up:
 				move(rdirs[k])
 				cur -= dd[k]
@@ -1958,8 +1985,7 @@ def mz_serve_1d(goal, per, cost, g0):
 							y = cur + dd[k2]
 							adj[cur].append(k2)
 							adj[y].append(bk[k2])
-							if abs(dp[cur] - dp[y]) >= 3:
-								new_u = cur
+							new_u = cur
 					if got:
 						keep = []
 						ax = adj[cur]
@@ -1984,8 +2010,7 @@ def mz_serve_1d(goal, per, cost, g0):
 							y = cur + dd[k2]
 							adj[cur].append(k2)
 							adj[y].append(bk[k2])
-							if abs(dp[cur] - dp[y]) >= 3:
-								new_u = cur
+							new_u = cur
 					if got:
 						keep = []
 						ax = adj[cur]
@@ -2002,12 +2027,15 @@ def mz_serve_1d(goal, per, cost, g0):
 			for i in range(len(down) - 1, -1, -1):
 				move(dirs[down[i]])
 			cur = c
-		if new_u >= 0 and rr_cnt < 4:
+		if new_u >= 0 and rr_cnt < 6:
 			rr_cnt += 1
+			lms.append((dp, pd))
+			dp = []
+			pd = []
 			for i in range(nn):
-				dp[i] = -1
+				dp.append(-1)
+				pd.append(-1)
 			dp[new_u] = 0
-			pd[new_u] = -1
 			q = [new_u]
 			qi = 0
 			while qi < len(q):
@@ -2021,7 +2049,7 @@ def mz_serve_1d(goal, per, cost, g0):
 						pd[y] = k
 						q.append(y)
 		solves += 1
-		if num_items(Items.Gold) >= goal:
+		if num_items(Items.Gold) + per >= goal:
 			if get_entity_type() == Entities.Treasure:
 				harvest()
 			return 0
@@ -3857,15 +3885,21 @@ def mz_split0(goal, per, cost, g0, park):
 def power_mini():
 	n = get_world_size()
 	w = width()
-	sf = {}
+	bk = []
+	for _ in range(16):
+		bk.append([])
+	cnt = 0
 	miss = []
 	nw = n * w
+	cx = get_pos_x()
+	cy = get_pos_y()
 	for i in range(w):
 		for k in range(n):
 			e = get_entity_type()
-			pos = (get_pos_x(), get_pos_y())
 			if e == Entities.Sunflower:
-				sf[pos] = measure()
+				m = measure()
+				bk[m].append((cx, cy, 0))
+				cnt += 1
 			else:
 				if e != None:
 					harvest()
@@ -3874,32 +3908,46 @@ def power_mini():
 						till()
 					if plant(Entities.Sunflower):
 						m = measure()
-						sf[pos] = m
-						if m >= 12 and len(sf) >= nw - 14 and get_water() < 0.25 and num_items(Items.Water) >= 5:
+						cnt += 1
+						wv = get_water()
+						if m >= 12 and cnt >= nw - 14 and wv < 0.25 and num_items(Items.Water) >= 5:
 							use_item(Items.Water)
+							wv += 0.25
+						bk[m].append((cx, cy, get_time() + 7.0 / (1 + 4 * wv)))
 				else:
-					miss.append(pos)
+					miss.append((cx, cy))
 			if k < n - 1:
 				move(North)
+				cy = (cy + 1) % n
 		move(East)
-	if len(miss) > 0 and len(sf) < PM_MIN + 2:
+		cx = (cx + 1) % w
+	if len(miss) > 0 and cnt < PM_MIN + 2:
 		for pos in miss:
-			if len(sf) >= PM_MIN + 2 or num_items(Items.Carrot) < 1:
+			if cnt >= PM_MIN + 2 or num_items(Items.Carrot) < 1:
 				break
 			go_n(pos[0], pos[1], n)
+			cx = pos[0]
+			cy = pos[1]
 			if get_ground_type() != Grounds.Soil:
 				till()
 			if plant(Entities.Sunflower):
-				sf[pos] = measure()
-	while len(sf) >= PM_MIN:
-		mp = None
-		m = 0
+				m = measure()
+				cnt += 1
+				bk[m].append((cx, cy, get_time() + 7.0))
+	m = 15
+	while cnt >= PM_MIN:
+		while len(bk[m]) == 0:
+			m -= 1
+		b = bk[m]
+		now = get_time()
+		bi = 0
 		bd = 999
-		cx = get_pos_x()
-		cy = get_pos_y()
-		for q in sf:
-			v = sf[q]
-			if v >= m:
+		br = 999999999
+		have_ripe = False
+		for j in range(len(b)):
+			q = b[j]
+			r = q[2]
+			if r <= now:
 				dx = (q[0] - cx) % w
 				if dx > w - dx:
 					dx = w - dx
@@ -3907,17 +3955,49 @@ def power_mini():
 				if dy > n - dy:
 					dy = n - dy
 				dd = dx + dy
-				if v > m or dd < bd:
-					m = v
+				if (not have_ripe) or dd < bd:
+					have_ripe = True
 					bd = dd
-					mp = q
-		go_n(mp[0], mp[1], n)
+					bi = j
+			elif not have_ripe:
+				if r < br:
+					br = r
+					bi = j
+		mp = b.pop(bi)
+		mx = mp[0]
+		my = mp[1]
+		dx = (mx - cx) % w
+		if dx:
+			if dx == 1:
+				move(East)
+			elif dx == w - 1:
+				move(West)
+			elif dx + dx <= w:
+				for _ in range(dx):
+					move(East)
+			else:
+				for _ in range(w - dx):
+					move(West)
+		dy = (my - cy) % n
+		if dy:
+			if dy == 1:
+				move(North)
+			elif dy == n - 1:
+				move(South)
+			elif dy + dy <= n:
+				for _ in range(dy):
+					move(North)
+			else:
+				for _ in range(n - dy):
+					move(South)
+		cx = mx
+		cy = my
 		if not can_harvest() and num_items(Items.Water) >= 1:
 			use_item(Items.Water)
 		while not can_harvest():
 			pass
 		harvest()
-		sf.pop(mp)
+		cnt -= 1
 
 PM_LO = 10
 PM_MIN = 10
@@ -4347,7 +4427,11 @@ def pumpkin_round(goal):
 	else:
 		fan(pk_job, 0, d, d, 0)
 	if get_entity_type() == Entities.Pumpkin:
+		p0 = num_items(Items.Pumpkin)
 		harvest()
+		if n == 16 and num_items(Items.Pumpkin) - p0 >= 10000:
+			global B3_LT_16
+			B3_LT_16 = get_time()
 
 
 
@@ -5835,7 +5919,7 @@ def cactus_round(weird, R):
 	if n == 16 and d == 16:
 		pl16 = b3_get_plan16()
 		can_wat = (not weird) and num_unlocked(Unlocks.Cactus) >= 3
-		cl0 = num_unlocked(Unlocks.Cactus) >= 3 and ((get_time() - B3_LT_16 < 1.0) or (get_ground_type() == Grounds.Soil and get_entity_type() == None))
+		cl0 = num_unlocked(Unlocks.Cactus) >= 3 and (get_time() - B3_LT_16 < 2.0)
 		fan(b3_job16, 0, d, d, (pl16, weird, R, can_wat, cl0))
 		if get_entity_type() != Entities.Cactus:
 			go_n(0, 0, n)
