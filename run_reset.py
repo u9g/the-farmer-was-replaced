@@ -645,7 +645,9 @@ def mixed_blk(i, d, n, w, lp, goal):
 					till()
 				if plant(e_car):
 					wv = get_water()
-					if (wv < 0.25 and num_items(i_wat) >= 1) or (wv < 0.65 and num_items(i_wat) >= 45):
+					if n == 12 and wv < 0.5 and num_items(i_wat) >= 80:
+						use_item(i_wat, 2 - wv // 0.25)
+					elif (wv < 0.25 and num_items(i_wat) >= 1) or (wv < 0.65 and num_items(i_wat) >= 45):
 						use_item(i_wat)
 					for _r in range(5):
 						comp = get_companion()
@@ -665,9 +667,6 @@ def mixed_blk(i, d, n, w, lp, goal):
 				go_n(rx, ry, n)
 				e = get_entity_type()
 				if e == e_car:
-					while not can_harvest():
-						if num_items(g0) >= v0:
-							return (0, True)
 					comp = get_companion()
 					if comp != None:
 						cc = comp[0]
@@ -698,6 +697,8 @@ def mixed_blk(i, d, n, w, lp, goal):
 								if get_ground_type() == g_soil:
 									plant(e_grass)
 							else:
+								if cc == e_car and get_ground_type() != g_soil:
+									till()
 								plant(cc)
 						for _s in range(abs(dx)):
 							if dx > 0:
@@ -709,6 +710,9 @@ def mixed_blk(i, d, n, w, lp, goal):
 								move(South)
 							else:
 								move(North)
+					while not can_harvest():
+						if num_items(g0) >= v0:
+							return (0, True)
 					harvest()
 					if num_items(g0) >= v0:
 						return (0, True)
@@ -848,7 +852,7 @@ def mixed_job(i, d, need, flags):
 	POLY = num_unlocked(Unlocks.Polyculture) > 0
 	n = get_world_size()
 	w = width()
-	if POLY and d >= 16 and not flags[0] and not flags[1]:
+	if POLY and not flags[0] and not flags[1] and (d >= 16 or (d == 4 and n == 8 and len(NEED) > 2 and len(NEED[2]) == 1 and Items.Carrot in NEED[2])):
 		for k in PEND:
 			PEND[k] = 0
 		for ct in [Entities.Carrot, Entities.Tree, Entities.Bush, Entities.Grass]:
@@ -1473,6 +1477,7 @@ def mixed_ham(cl, m, n, k, lp, goal, strip, weird, fm, pi):
 	c1_col = COLS[1]
 	rrk = RRK[0]
 	if fm:
+		m4 = m == 4
 		nn = n * n
 		wt = []
 		req = []
@@ -1679,7 +1684,7 @@ def mixed_ham(cl, m, n, k, lp, goal, strip, weird, fm, pi):
 							cy = cp[1]
 							if cx >= c0_col and cx < c1_col:
 								ci = cx + cy * n
-								if ci != idx and (wt[ci] == None or wt[ci] == cc) and (cc != Entities.Tree or ce != Entities.Tree or (cx + cy) % 2 == 0):
+								if ci != idx and (wt[ci] == None or wt[ci] == cc) and (cc != Entities.Tree or (ce != Entities.Tree and not m4) or (cx + cy) % 2 == 0):
 									wt[ci] = cc
 									req[idx] = ci
 									reqc[idx] = cc
@@ -1695,11 +1700,13 @@ def mixed_ham(cl, m, n, k, lp, goal, strip, weird, fm, pi):
 						PEND[IT[c]] += YLD[c]
 						if wc == None and get_water() < WM_LO and num_items(Items.Water) >= 1:
 							use_item(Items.Water)
-						if wc == None or c == ce or c == co or (c == Entities.Bush and ce == Entities.Tree):
+						if wc == None or c == ce or c == co or (c == Entities.Bush and ce == Entities.Tree) or (m4 and c != Entities.Grass):
 							mx = 1
 							if c == Entities.Tree:
 								if u0 == Unlocks.Watering and num_unlocked(Unlocks.Watering) == 5:
 									mx = 1
+								elif m == 3:
+									mx = 4
 								elif co == Entities.Carrot:
 									mx = 6
 								else:
@@ -1714,7 +1721,7 @@ def mixed_ham(cl, m, n, k, lp, goal, strip, weird, fm, pi):
 								cy = cp[1]
 								if cx >= c0_col and cx < c1_col:
 									ci = cx + cy * n
-									if ci != idx and (wt[ci] == None or wt[ci] == cc) and (cc != Entities.Tree or ce != Entities.Tree or (cx + cy) % 2 == 0):
+									if ci != idx and (wt[ci] == None or wt[ci] == cc) and (cc != Entities.Tree or (ce != Entities.Tree and not m4) or (cx + cy) % 2 == 0):
 										wt[ci] = cc
 										req[idx] = ci
 										reqc[idx] = cc
@@ -4126,7 +4133,7 @@ def power_round2(n):
 		nf = min(n, b * d)
 	w_av = num_items(Items.Water)
 	w_r = 20
-	if num_unlocked(Unlocks.Dinosaurs) > 0 or num_unlocked(Unlocks.Mazes) >= 4 or get_world_size() >= 16:
+	if num_unlocked(Unlocks.Dinosaurs) > 0 or num_unlocked(Unlocks.Mazes) >= 4 or get_world_size() >= 16 or (get_world_size() == 12 and d == 4):
 		w_r = SUN_WRES
 	if w_av <= w_r + 12 and d == 2:
 		wet = [2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
@@ -4135,7 +4142,7 @@ def power_round2(n):
 		if av < 0:
 			av = 0
 		if get_world_size() == 12 and d == 4 and av >= 35:
-			g_t = 2.5
+			g_t = 1.62
 		elif av >= nf * 0.8:
 			g_t = 1.62
 		elif av >= nf * 0.45:
@@ -4236,10 +4243,8 @@ def power_round2(n):
 	t_ref = get_time()
 	T = [0]
 	d_pad = 5
-	if d <= 2:
-		d_pad = 2
-	elif d <= 4:
-		d_pad = 3
+	if d <= 4:
+		d_pad = 1
 	now = t_ref + est + d_pad * act
 	ts = []
 	for i in range(d):
@@ -4313,7 +4318,7 @@ SUN_TARGET = 0
 SUN_PART = True
 SUN_PDR = 4
 PW_LATE = 100
-PW_MARGIN = 0.8
+PW_MARGIN = 0.74
 
 
 def mz_split0(goal, per, cost, g0, park):
@@ -4716,11 +4721,11 @@ def pk_pass(px, py, L, seed, i, n, a, pdir, first, loop_mode):
 	wlo = PK_WLO
 	Lm1 = L - 1
 	wg = 1 + (i % 3)
-	if n <= 8 and L >= 18:
+	if (n <= 8 and L >= 18) or n >= 12:
 		wg = 1
 	wwg = wg
 	if n == 12 and num_unlocked(Unlocks.Megafarm) >= 4 and num_unlocked(Unlocks.Expand) == 6:
-		wwg = 150
+		wwg = 125
 	if first:
 		for t in range(L):
 			e = get_entity_type()
@@ -4781,7 +4786,10 @@ def pk_pass(px, py, L, seed, i, n, a, pdir, first, loop_mode):
 					_s = num_items(i_wat)
 					if _s >= wwg:
 						if _s >= 4:
-							use_item(i_wat, 3 - _w // 0.25)
+							if n >= 16 and _s < 25:
+								use_item(i_wat, 2 - _w // 0.25)
+							else:
+								use_item(i_wat, 3 - _w // 0.25)
 						else:
 							use_item(i_wat)
 				nt.append(t)
@@ -4934,6 +4942,9 @@ def pumpkin_round(goal):
 		if n == 16 and num_items(Items.Pumpkin) - p0 >= 10000:
 			global B3_LT_16
 			B3_LT_16 = get_time()
+		elif n == 12 and num_items(Items.Pumpkin) - p0 >= 5000:
+			global B3_LT_12
+			B3_LT_12 = get_time()
 
 
 
@@ -7657,7 +7668,7 @@ def cactus_round(weird, R):
 	n = get_world_size()
 	if n == 12 and d == 4:
 		pl12 = b3_get_plan12()
-		cl0 = (get_time() - B3_LT_12 < 1.0) or (num_unlocked(Unlocks.Mazes) == 1 and get_ground_type() == Grounds.Soil and get_entity_type() == None)
+		cl0 = get_time() - B3_LT_12 < 1.0
 		if not weird and num_unlocked(Unlocks.Mazes) == 1 and R == 1:
 			if num_unlocked(Unlocks.Cactus) == 2 and num_items(Items.Pumpkin) >= 4 * B3_CELLS_12 * 4 and num_items(Items.Weird_Substance) >= 60:
 				fan(b3_job12, 0, d, d, (pl12, (0, 2, 1, 0), cl0, True))
