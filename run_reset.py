@@ -1630,7 +1630,7 @@ def mixed_ham(cl, m, n, k, lp, goal, strip, weird, fm, pi):
 		p3 = choose3()
 		ce = p3[0]
 		co = p3[1]
-		if POLY and NV[2] >= 100000 and NV[6] == 0 and num_items(Items.Hay) < 10000:
+		if POLY and NV[2] >= 100000 and NV[6] == 0 and num_items(Items.Hay) < 3000:
 			co = Entities.Grass
 		if ce == co and not POLY and FL[0]:
 			if ce == Entities.Grass and FL[2]:
@@ -1670,7 +1670,7 @@ def mixed_ham(cl, m, n, k, lp, goal, strip, weird, fm, pi):
 							till()
 						else:
 							plant(Entities.Grass)
-					if wc == None or c == ce or c == co:
+					if (wc == None or c == ce or c == co) and (NV0 > 0 or NV1 > 0 or num_items(Items.Hay) < FL5 * 60):
 						mx = 6
 						if c != ce and c != co:
 							mx = 1
@@ -1939,6 +1939,8 @@ def choose3():
 		hv = hay + PEND[Items.Hay]
 		c0 = NV0
 		l0 = NV1
+		if NV0 >= 15000 and hay >= NV0 - 4000:
+			c0 = 0
 		if sd:
 			if hay < FL5 * 15:
 				c0 += min(sd, FL5 * 25)
@@ -1955,6 +1957,12 @@ def choose3():
 		hv = wood + PEND[Items.Wood]
 		c0 = NV2
 		l0 = NV3
+		if NV2 >= 100000 and wood >= NV2 - 34000:
+			c0 = 0
+		if NV2 >= 50000 and NV2 < 100000 and NV3 == NV2 and wood >= NV2 - 10000:
+			c0 = 0
+		if NV2 >= 10000 and NV2 < 20000 and NV1 >= 15000 and wood >= NV2 - 4000:
+			c0 = 0
 		if sd:
 			if wood < FL4 * 15:
 				c0 += min(sd, FL4 * 25)
@@ -3890,7 +3898,7 @@ SUN_BLK = 16
 # spare) one planted with fewer than SUN_MINP is cut at once (not grown: nothing lost but its
 # seed) and planted again, so the round has fewer petal levels and fewer passes of its drones.
 # Earlier rounds do not: the extra plantings cost them what the passes save.
-SUN_MINP = 10
+SUN_MINP = 0
 # carrots a round leaves alone when it plants again
 SUN_SEEDS = 100
 
@@ -4312,9 +4320,9 @@ def power_round2(n):
 		est += 0.06
 	t_ref = get_time()
 	T = [0]
-	d_pad = 5
+	d_pad = 4
 	if d <= 4:
-		d_pad = 1
+		d_pad = 2
 	now = t_ref + est + d_pad * act
 	ts = []
 	for i in range(d):
@@ -4360,7 +4368,7 @@ def power_round2(n):
 				start_at = t
 		if fast_pr5:
 			rem = get_time() - (t_ref + est)
-			if rem > 0:
+			if rem != 0:
 				for li in range(1, len(T)):
 					T[li] = T[li] + rem
 				start_at = start_at + rem
@@ -4373,7 +4381,7 @@ def power_round2(n):
 		mz = (mz_asg, SUN_MZ[0], SUN_MZ[1], st, start_at, SUN_MZ[3])
 	elif fast_pr5:
 		rem = get_time() - (t_ref + est)
-		if rem > 0:
+		if rem != 0:
 			for li in range(1, len(T)):
 				T[li] = T[li] + rem
 	fan(sun_cut2, 0, d, d, (plans, T, L, mz))
@@ -4750,20 +4758,15 @@ def pk_job(i, d, a):
 			return 0
 		a -= 1
 		if i == 0:
-			# the field is one pumpkin once (0, n - 1) and (0, 0) (north of it, round the edge) match
-			go_n(0, n - 1, n)
-			if True:
-				tw = get_time() + 2.5
-				while not (can_harvest() and measure() == measure(North)):
-					if num_items(Items.Carrot) < seed and get_time() > tw:
-						if get_entity_type() == Entities.Pumpkin:
-							harvest()
-						return 0
-			else:
-				while not (can_harvest() and measure() == measure(North)):
-					pass
+			# the field is one pumpkin once (0, 0) and (0, n - 1) (south of it, round the edge) match
+			go_n(0, 0, n)
+			tw = get_time() + 2.5
+			while not (can_harvest() and measure() == measure(South)):
+				if num_items(Items.Carrot) < seed and get_time() > tw:
+					if get_entity_type() == Entities.Pumpkin:
+						harvest()
+					return 0
 			harvest()
-			move(North)
 		else:
 			# pre-position at the start of the next pass during the idle harvest wait
 			if get_pos_x() != px[0] or get_pos_y() != py[0]:
@@ -4856,7 +4859,7 @@ def pk_pass(px, py, L, seed, i, n, a, pdir, first, loop_mode):
 					_s = num_items(i_wat)
 					if _s >= wwg:
 						if _s >= 4:
-							if n >= 16 and _s < 25:
+							if (n >= 16 and _s < 25) or wwg == 125:
 								use_item(i_wat, 2 - _w // 0.25)
 							else:
 								use_item(i_wat, 3 - _w // 0.25)
@@ -4908,7 +4911,10 @@ def pk_pass(px, py, L, seed, i, n, a, pdir, first, loop_mode):
 							_s = num_items(i_wat)
 							if _s >= wwg:
 								if _s >= 4:
-									use_item(i_wat, 3 - _w // 0.25)
+									if _s < 40 or wwg == 125:
+										use_item(i_wat, 2 - _w // 0.25)
+									else:
+										use_item(i_wat, 3 - _w // 0.25)
 								else:
 									use_item(i_wat)
 						if not fert and alone and get_time() - t0 >= ft:
@@ -4965,7 +4971,10 @@ def pk_pass(px, py, L, seed, i, n, a, pdir, first, loop_mode):
 							_s = num_items(i_wat)
 							if _s >= wwg:
 								if _s >= 4:
-									use_item(i_wat, 3 - _w // 0.25)
+									if _s < 40 or wwg == 125:
+										use_item(i_wat, 2 - _w // 0.25)
+									else:
+										use_item(i_wat, 3 - _w // 0.25)
 								else:
 									use_item(i_wat)
 						if not fert and alone and n <= 8 and get_time() - t0 >= PK_FT:
@@ -6756,12 +6765,12 @@ def b3_jc_plant_sort(cfg, ch, fj, n, gt, can_wat, is_r0):
 		plant(e_cac)
 		vh = measure()
 		w = get_water()
-		if can_wat and ((w < 0.25 and num_items(i_wat) >= 3) or (w < 0.55 and num_items(i_wat) >= 15)):
+		if can_wat and w < 0.25 and num_items(i_wat) >= 3:
 			use_item(i_wat)
 			w = get_water()
 		wc = w
-		if wc > 0.25:
-			wc = 0.25
+		if wc > 0.42:
+			wc = 0.42
 		t = get_time() + 1.0 / (1.0 + 3.8 * wc) + 0.03
 		if t > gt:
 			gt = t
@@ -6936,8 +6945,8 @@ def b3_jc_plant_sort(cfg, ch, fj, n, gt, can_wat, is_r0):
 			use_item(i_wat)
 			w = get_water()
 		wc = w
-		if wc > 0.25:
-			wc = 0.25
+		if wc > 0.42:
+			wc = 0.42
 		t = get_time() + 1.0 / (1.0 + 3.8 * wc) + 0.03
 		if t > gt:
 			gt = t
@@ -6993,36 +7002,62 @@ def b3_jc_plant_sort(cfg, ch, fj, n, gt, can_wat, is_r0):
 	else:
 		wl[0] = True
 		mv0 = True
+	l00, l01, l02, l03, l04, l05 = L0[0], L0[1], L0[2], L0[3], L0[4], L0[5]
+	l10, l11, l12, l13, l14, l15 = L1[0], L1[1], L1[2], L1[3], L1[4], L1[5]
+	u00, u01, u02, u03, u04, u05 = U0[0], U0[1], U0[2], U0[3], U0[4], U0[5]
+	u10, u11, u12, u13, u14, u15 = U1[0], U1[1], U1[2], U1[3], U1[4], U1[5]
 	cur = 0
-	wdir = 1
 	while True:
 		best = -1
 		bd = 999
 		row_l = JLEN[cur]
-		for k in range(m):
-			if wl[k]:
-				h = V[k]
-				if (k == 0 and mv0) or V[L0[k]] > h or V[L1[k]] > h or V[U0[k]] < h or V[U1[k]] < h:
-					dd = row_l[k]
-					if k == 0 and mv0:
-						dd += 50
-					elif wdir == 1:
-						if k < cur:
-							dd += 20
-					else:
-						if k > cur:
-							dd += 20
-					if dd < bd:
-						bd = dd
-						best = k
-				else:
-					wl[k] = False
+		if wl[0]:
+			dd = row_l[0]
+			if mv0:
+				dd += 50
+			h = V[0]
+			if mv0 or V[l00] > h or V[l10] > h or V[u00] < h or V[u10] < h:
+				bd = dd
+				best = 0
+			else:
+				wl[0] = False
+		if wl[1] and row_l[1] < bd:
+			h = V[1]
+			if V[l01] > h or V[l11] > h or V[u01] < h or V[u11] < h:
+				bd = row_l[1]
+				best = 1
+			else:
+				wl[1] = False
+		if wl[2] and row_l[2] < bd:
+			h = V[2]
+			if V[l02] > h or V[l12] > h or V[u02] < h or V[u12] < h:
+				bd = row_l[2]
+				best = 2
+			else:
+				wl[2] = False
+		if wl[3] and row_l[3] < bd:
+			h = V[3]
+			if V[l03] > h or V[l13] > h or V[u03] < h or V[u13] < h:
+				bd = row_l[3]
+				best = 3
+			else:
+				wl[3] = False
+		if wl[4] and row_l[4] < bd:
+			h = V[4]
+			if V[l04] > h or V[l14] > h or V[u04] < h or V[u14] < h:
+				bd = row_l[4]
+				best = 4
+			else:
+				wl[4] = False
+		if wl[5] and row_l[5] < bd:
+			h = V[5]
+			if V[l05] > h or V[l15] > h or V[u05] < h or V[u15] < h:
+				bd = row_l[5]
+				best = 5
+			else:
+				wl[5] = False
 		if best < 0:
 			break
-		if best > cur:
-			wdir = 1
-		elif best < cur:
-			wdir = -1
 		wl[best] = False
 		if best == 0:
 			mv0 = False
@@ -7207,7 +7242,7 @@ def b3_d12_run2(ch, fj, m0, m1, n, gt, can_wat, is_r0):
 		plant(e_cac)
 		v3 = measure()
 	w = get_water()
-	if can_wat and w < 0.28 and num_items(i_wat) >= 20:
+	if can_wat and ((w < 0.25 and num_items(i_wat) >= 3) or (w < 0.55 and num_items(i_wat) >= 15)):
 		use_item(i_wat)
 		w = get_water()
 	t = get_time() + 1.0 / (1.0 + 3.8 * w) + 0.03
@@ -7227,17 +7262,14 @@ def b3_d12_run2(ch, fj, m0, m1, n, gt, can_wat, is_r0):
 		use_item(i_wat)
 		w = get_water()
 	wc = w
-	if wc > 0.25:
-		wc = 0.25
+	if wc > 0.42:
+		wc = 0.42
 	t = get_time() + 1.0 / (1.0 + 3.8 * wc) + 0.03
 	if t > gt:
 		gt = t
 	move(West)
 	move(North)
 	gt = b3_pk_se(1, gt, can_wat, is_r0)
-	t = get_time() + 0.52
-	if t > gt:
-		gt = t
 	go_n(12, 1, n)
 	b3_fix_mid(3, False, False, False)
 	move(South)
@@ -7260,21 +7292,66 @@ def b3_d12_run2(ch, fj, m0, m1, n, gt, can_wat, is_r0):
 	NU = fj[9]
 	JLEN = fj[10]
 	b3_cj_fix(4, LO_J[4], UP_J[4], m, V, wl)
+	l00 = L0[0]
+	l01 = L0[1]
+	l02 = L0[2]
+	l03 = L0[3]
+	l04 = L0[4]
+	l10 = L1[0]
+	l11 = L1[1]
+	l12 = L1[2]
+	l13 = L1[3]
+	l14 = L1[4]
+	u00 = U0[0]
+	u01 = U0[1]
+	u02 = U0[2]
+	u03 = U0[3]
+	u04 = U0[4]
+	u10 = U1[0]
+	u11 = U1[1]
+	u12 = U1[2]
+	u13 = U1[3]
+	u14 = U1[4]
 	cur = 4
 	while True:
 		best = -1
 		bd = 999
 		row_l = JLEN[cur]
-		for k in range(m):
-			if wl[k]:
-				dd = row_l[k]
-				if dd < bd:
-					h = V[k]
-					if V[L0[k]] > h or V[L1[k]] > h or V[U0[k]] < h or V[U1[k]] < h:
-						bd = dd
-						best = k
-					else:
-						wl[k] = False
+		if wl[0]:
+			h = V[0]
+			if V[l00] > h or V[l10] > h or V[u00] < h or V[u10] < h:
+				bd = row_l[0]
+				best = 0
+			else:
+				wl[0] = False
+		if wl[1] and row_l[1] < bd:
+			h = V[1]
+			if V[l01] > h or V[l11] > h or V[u01] < h or V[u11] < h:
+				bd = row_l[1]
+				best = 1
+			else:
+				wl[1] = False
+		if wl[2] and row_l[2] < bd:
+			h = V[2]
+			if V[l02] > h or V[l12] > h or V[u02] < h or V[u12] < h:
+				bd = row_l[2]
+				best = 2
+			else:
+				wl[2] = False
+		if wl[3] and row_l[3] < bd:
+			h = V[3]
+			if V[l03] > h or V[l13] > h or V[u03] < h or V[u13] < h:
+				bd = row_l[3]
+				best = 3
+			else:
+				wl[3] = False
+		if wl[4] and row_l[4] < bd:
+			h = V[4]
+			if V[l04] > h or V[l14] > h or V[u04] < h or V[u14] < h:
+				bd = row_l[4]
+				best = 4
+			else:
+				wl[4] = False
 		if best < 0:
 			break
 		wl[best] = False
@@ -7854,7 +7931,7 @@ MZ_ADOPT = 4
 MZ_AFTER_SUN = True
 SUN_MZ = None
 SUN_MZ_DONE = False
-MZ_SUNW = 1
+MZ_SUNW = 0
 MZ_GXS = 4
 # a maze that pays for two Megafarm levels: the main drone buys the first one mid-maze (MZ_BUY gold),
 # then every drone hands half of its cells to a new drone instead of a new maze being made
@@ -11264,7 +11341,7 @@ def farm(item, amount):
 		if num_unlocked(Unlocks.Cactus) == 2 and num_unlocked(Unlocks.Expand) >= 7:
 			k = (amount - num_items(Items.Pumpkin) + cells * 6 * m - 1) // (cells * 6 * m)
 			c = max(c, k * cells * m * 1.26 + 256)
-		elif num_items(Items.Carrot) < c:
+		elif num_items(Items.Carrot) < c or num_unlocked(Unlocks.Expand) >= 6:
 			# the seeds of every round this purchase still needs in one go: carrot passes between
 			# pumpkin rounds start on a cleared field
 			k = (amount - num_items(Items.Pumpkin)) // (cells * min(get_world_size(), 6) * m) + 1
