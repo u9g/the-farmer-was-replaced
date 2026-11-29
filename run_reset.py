@@ -7048,76 +7048,113 @@ def dn_rows(j, d, a, b):
 	return [nb, nb2, cor]
 
 
-def cyc_tables(a, b):
-	# AHEAD, WAY, TO and NEXT along the cycle, on a drone of its own while the first snake starts
-	# (they are first needed when the snake lines up on the cycle); get_tables() collects them
-	if a == 1:
-		# (a drone of its own) the move history list play() switches to once lined up
-		return list(range(16384))
+def cyc_rep(arr):
+	a = arr + arr
+	a = a + a
+	a = a + a
+	a = a + a
+	return a
+
+def cyc_chunk(lo, hi):
 	S = SS
-	N = SN
+	nb = NB
+	drs = DIRS
 	ah = []
 	wy = []
 	to = []
 	nx = []
 	d1 = []
 	w1 = []
-	t1 = []
 	d2 = []
 	w2 = []
-	t2 = []
-	t0 = []
-	for i in range(S):
-		pairs = []
-		px = PX[i]
-		py = PY[i]
-		for k in range(4):
-			x = px + DX[k]
-			y = py + DY[k]
-			if x >= 0 and x < N and y >= 0 and y < N:
-				pairs.append([(IDX[x][y] - i) % S, DIRS[k]])
+	for i in range(lo, hi):
+		row = nb[i]
 		ds = []
 		ws = []
 		ts = []
-		while pairs:
-			best = pairs[0]
-			for p in pairs:
-				if p[0] > best[0]:
-					best = p
-			pairs.remove(best)
-			ds.append(best[0])
-			ws.append(best[1])
-			ts.append((i + best[0]) % S)
-			if best[0] == 1:
-				nx.append(best[1])
+		for k in range(4):
+			c = row[k]
+			if c >= 0:
+				d = c - i
+				if d < 0:
+					d += S
+				pos = len(ds)
+				ds.append(d)
+				ws.append(drs[k])
+				ts.append(c)
+				while pos > 0 and ds[pos] > ds[pos - 1]:
+					td = ds[pos]
+					ds[pos] = ds[pos - 1]
+					ds[pos - 1] = td
+					tw = ws[pos]
+					ws[pos] = ws[pos - 1]
+					ws[pos - 1] = tw
+					tt = ts[pos]
+					ts[pos] = ts[pos - 1]
+					ts[pos - 1] = tt
+					pos -= 1
+				if d == 1:
+					nx.append(drs[k])
 		ah.append(ds)
 		wy.append(ws)
 		to.append(ts)
-		# the shortcuts other than the cycle's next and previous cell, longest first
-		e = []
+		b1 = 1000000
+		b1w = 0
+		b2 = 1000000
+		b2w = 0
 		for q in range(len(ds)):
-			if ds[q] != 1 and ds[q] != S - 1:
-				e.append(q)
-		if len(e) > 0:
-			d1.append(ds[e[0]])
-			w1.append(ws[e[0]])
-			t1.append(ts[e[0]])
-		else:
-			d1.append(1000000)
-			w1.append(0)
-			t1.append(0)
-		if len(e) > 0:
-			# the shorter one (the only one when there is one)
-			q = e[len(e) - 1]
-			d2.append(ds[q])
-			w2.append(ws[q])
-			t2.append(ts[q])
-		else:
-			d2.append(1000000)
-			w2.append(0)
-			t2.append(0)
-		t0.append((i + 1) % S)
-	# g[i]: the least d2[i + r] + r, so fewer than g[i] cycle steps from i never meet a shortcut
+			dv = ds[q]
+			if dv != 1 and dv != S - 1:
+				if b1 == 1000000:
+					b1 = dv
+					b1w = ws[q]
+				b2 = dv
+				b2w = ws[q]
+		if b1 == b2:
+			b1 = 256
+		d1.append(b1)
+		w1.append(b1w)
+		d2.append(b2)
+		w2.append(b2w)
+	return [ah, wy, to, nx, d1, w1, d2, w2]
+
+def cyc_u1(arr, off, laps):
+	base = []
+	for i in range(256):
+		base.append(i + arr[i] + off)
+	out = []
+	ap = out.append
+	for lp in range(laps):
+		b = lp * 256
+		for v in base:
+			ap(b + v)
+	return out
+
+def cyc_u_pair(a0, a1, off0, off1, laps):
+	return [cyc_u1(a0, off0, laps), cyc_u1(a1, off1, laps)]
+
+def cyc_u_tri(a0, a1, a2, off0, off1, off2, laps):
+	return [cyc_u1(a0, off0, laps), cyc_u1(a1, off1, laps), cyc_u1(a2, off2, laps)]
+
+def cyc_tables(a, b):
+	if a == 1:
+		return list(range(2048))
+	S = SS
+	half = S // 2
+	hc = spawn_drone(cyc_chunk, half, S)
+	c0 = cyc_chunk(0, half)
+	if hc != None:
+		c1 = wait_for(hc)
+	else:
+		c1 = cyc_chunk(half, S)
+	ah = c0[0] + c1[0]
+	wy = c0[1] + c1[1]
+	to = c0[2] + c1[2]
+	nx = c0[3] + c1[3]
+	d1 = c0[4] + c1[4]
+	w1 = c0[5] + c1[5]
+	d2 = c0[6] + c1[6]
+	w2 = c0[7] + c1[7]
 	g = []
 	for i in range(S):
 		g.append(0)
@@ -7128,7 +7165,28 @@ def cyc_tables(a, b):
 		if d2[i] < m:
 			m = d2[i]
 		g[i] = m
-	return [ah, wy, to, nx, d1, w1, t1, d2, w2, t2, t0, g]
+	swm = M6_SW2_MAX
+	laps = 16
+	h1 = spawn_drone(cyc_u_tri, d2, swm, d1, -256, -256, -256, laps)
+	h2 = spawn_drone(cyc_u_pair, d2, d1, 0, 0, laps)
+	h3 = spawn_drone(cyc_u_pair, g, swm, 0, 0, laps)
+	nx_e = cyc_rep(nx)
+	w2_e = cyc_rep(w2)
+	w1_e = cyc_rep(w1)
+	nx_m = [nx[255]] + nx_e
+	if h1 != None:
+		r1 = wait_for(h1)
+	else:
+		r1 = cyc_u_tri(d2, swm, d1, -256, -256, -256, laps)
+	if h2 != None:
+		r2 = wait_for(h2)
+	else:
+		r2 = cyc_u_pair(d2, d1, 0, 0, laps)
+	if h3 != None:
+		r3 = wait_for(h3)
+	else:
+		r3 = cyc_u_pair(g, swm, 0, 0, laps)
+	return [ah, wy, to, nx_e, r1[2], w1_e, r2[1], r1[0], w2_e, r2[0], r1[1], r3[0], r3[1], nx_m, nx]
 
 
 def get_tables():
@@ -7161,9 +7219,12 @@ def get_tables():
 		ST2 = r[9]
 		ST0 = r[10]
 		G2 = r[11]
-		for _i in range(len(SD1)):
-			if SD1[_i] == SD2[_i]:
-				SD1[_i] = 256
+		global SW2U_E
+		global NXM_E
+		global NEXT0
+		SW2U_E = r[12]
+		NXM_E = r[13]
+		NEXT0 = r[14]
 		global HB
 		HB = wait_for(BGH)
 		if HALVES:
@@ -7177,11 +7238,14 @@ DINO_BG = [False]
 
 
 M6_BLK_BG = None
-M6_RDIR_L = None
-M6_RDIR_R = None
+M6_RDIR_BY = None
 M6_RPOS = None
 M6_CDIR = None
 M6_CPOS = None
+M6_ABT = None
+M6_ACXT = None
+M6_ACYT = None
+M6_LA0T = None
 
 def m6_path_to_dirs(p):
 	ds = []
@@ -7417,7 +7481,7 @@ def m6_blk_worker(tasks):
 				pos.append(0)
 			for idx in range(len(p)):
 				pos[p[idx][0] * H + p[idx][1]] = idx
-			out.append([0, j, m, dl, dr, pos])
+			out.append([0, j, m, dl + [North], dl + [East], dr + [South], dr + [West], pos])
 		else:
 			ct = tk[1]
 			m = tk[2]
@@ -7434,7 +7498,7 @@ def m6_blk_worker(tasks):
 				pos.append(0)
 			for idx in range(len(p)):
 				pos[p[idx][0] * H + p[idx][1]] = idx
-			out.append([1, ct, m, ds, dsr, pos])
+			out.append([1, ct, m, ds + [South], dsr + [North], pos])
 	return out
 
 def m6_blk_setup():
@@ -7451,29 +7515,42 @@ def m6_blk_setup():
 		tasks.append([1, 1, m])
 	for m in range(6):
 		tasks.append([1, 2, m])
-	nw = 10
+	nw = 7
 	qs = []
 	for _w in range(nw):
 		qs.append([])
 	for i in range(len(tasks)):
 		qs[i % nw].append(tasks[i])
 	hs = []
+	inline_q = []
 	for w in range(1, nw):
-		hs.append(spawn_drone(m6_blk_worker, qs[w]))
+		hw = spawn_drone(m6_blk_worker, qs[w])
+		if hw != None:
+			hs.append(hw)
+		else:
+			inline_q.append(qs[w])
 	rs = [m6_blk_worker(qs[0])]
+	for iq in inline_q:
+		rs.append(m6_blk_worker(iq))
 	for h in hs:
 		rs.append(wait_for(h))
-	rdir_l = [[], [], []]
-	rdir_r = [[], [], []]
+	rdir_ln = [[], [], []]
+	rdir_le = [[], [], []]
+	rdir_rs = [[], [], []]
+	rdir_rw = [[], [], []]
 	rpos = [[], [], []]
 	for _m in range(nm0):
-		rdir_l[0].append(0)
-		rdir_r[0].append(0)
+		rdir_ln[0].append(0)
+		rdir_le[0].append(0)
+		rdir_rs[0].append(0)
+		rdir_rw[0].append(0)
 		rpos[0].append(0)
 	for j in range(1, 3):
 		for _m in range(13):
-			rdir_l[j].append(0)
-			rdir_r[j].append(0)
+			rdir_ln[j].append(0)
+			rdir_le[j].append(0)
+			rdir_rs[j].append(0)
+			rdir_rw[j].append(0)
 			rpos[j].append(0)
 	cdir = [[], [], [], [], [], []]
 	cpos = [[], [], []]
@@ -7488,31 +7565,81 @@ def m6_blk_setup():
 	for r in rs:
 		for e in r:
 			if e[0] == 0:
-				rdir_l[e[1]][e[2]] = e[3]
-				rdir_r[e[1]][e[2]] = e[4]
-				rpos[e[1]][e[2]] = e[5]
+				rdir_ln[e[1]][e[2]] = e[3]
+				rdir_le[e[1]][e[2]] = e[4]
+				rdir_rs[e[1]][e[2]] = e[5]
+				rdir_rw[e[1]][e[2]] = e[6]
+				rpos[e[1]][e[2]] = e[7]
 			else:
 				ct = e[1]
 				cdir[2 * ct][e[2]] = e[3]
 				cdir[2 * ct + 1][e[2]] = e[4]
 				cpos[ct][e[2]] = e[5]
-	return [rdir_l, rdir_r, rpos, cdir, cpos]
+	abt = []
+	acxt = []
+	acyt = []
+	la0t = []
+	for x in range(16):
+		r_ab = []
+		r_cx = []
+		r_cy = []
+		r_la = []
+		for y in range(16):
+			if x < 8:
+				ab = y // 4
+				cx = 7 - x
+				cy = y - 4 * ab
+			else:
+				sb = y // 4
+				ab = 7 - sb
+				cx = x - 8
+				cy = 4 * sb + 3 - y
+			r_ab.append(ab)
+			r_cx.append(cx)
+			r_cy.append(cy)
+			r_la.append(cx * 4 + cy)
+		abt.append(r_ab)
+		acxt.append(r_cx)
+		acyt.append(r_cy)
+		la0t.append(r_la)
+	rdir_by = []
+	for sg in range(8):
+		row = []
+		for p in range(3):
+			if sg < 4:
+				if sg + p == 3:
+					row.append(rdir_le[p])
+				else:
+					row.append(rdir_ln[p])
+			else:
+				if sg + p == 7:
+					row.append(rdir_rw[p])
+				else:
+					row.append(rdir_rs[p])
+		rdir_by.append(row)
+	return [rdir_by, rpos, cdir, cpos, abt, acxt, acyt, la0t]
 
 def m6_get_4x8():
 	global M6_BLK_BG
-	global M6_RDIR_L
-	global M6_RDIR_R
+	global M6_RDIR_BY
 	global M6_RPOS
 	global M6_CDIR
 	global M6_CPOS
+	global M6_ABT
+	global M6_ACXT
+	global M6_ACYT
+	global M6_LA0T
 	if M6_BLK_BG != None:
 		r = wait_for(M6_BLK_BG)
 		M6_BLK_BG = None
-		M6_RDIR_L = r[0]
-		M6_RDIR_R = r[1]
-		M6_RPOS = r[2]
-		M6_CDIR = r[3]
-		M6_CPOS = r[4]
+		M6_RDIR_BY = r[0]
+		M6_RPOS = r[1]
+		M6_CDIR = r[2]
+		M6_CPOS = r[3]
+		M6_ABT = r[4]
+		M6_ACXT = r[5]
+		M6_ACYT = r[6]
+		M6_LA0T = r[7]
 
 def dino_bg():
 	# the tables the snake needs only later (lining up on the cycle, the block routes), each built
@@ -7711,17 +7838,16 @@ NOM = []
 
 
 def chk(c, low, need):
-	# None when moving into c leaves no big enough free side; else the list of c's neighbours
-	# that start a small closed side (to keep out of on the next move)
 	o = NB2[c]
+	oc = occ
 	m = 0
-	if occ[o[0]] >= low:
+	if oc[o[0]] >= low:
 		m = 1
-	if occ[o[1]] >= low:
+	if oc[o[1]] >= low:
 		m += 2
-	if occ[o[2]] >= low:
+	if oc[o[2]] >= low:
 		m += 4
-	if occ[o[3]] >= low:
+	if oc[o[3]] >= low:
 		m += 8
 	v = MT[m]
 	if v == 4:
@@ -7729,22 +7855,23 @@ def chk(c, low, need):
 	if v >= 0:
 		q = COR[c]
 		if v < 4:
-			if occ[q[v]] < low:
+			if oc[q[v]] < low:
 				return NOM
-		elif occ[q[v - 10]] < low and occ[q[MT2[m]]] < low:
+		elif oc[q[v - 10]] < low and oc[q[MT2[m]]] < low:
 			return NOM
 	return sides(c, o, low, need)
 
 def chk_plan(c, low, need):
 	o = NB2[c]
+	oc = occ
 	m = 0
-	if occ[o[0]] >= low:
+	if oc[o[0]] >= low:
 		m = 1
-	if occ[o[1]] >= low:
+	if oc[o[1]] >= low:
 		m += 2
-	if occ[o[2]] >= low:
+	if oc[o[2]] >= low:
 		m += 4
-	if occ[o[3]] >= low:
+	if oc[o[3]] >= low:
 		m += 8
 	v = MT[m]
 	if v == 4:
@@ -7752,21 +7879,20 @@ def chk_plan(c, low, need):
 	if v >= 0:
 		q = COR[c]
 		if v < 4:
-			if occ[q[v]] < low:
+			if oc[q[v]] < low:
 				return alive(c, low, need)
-		elif occ[q[v - 10]] < low and occ[q[MT2[m]]] < low:
+		elif oc[q[v - 10]] < low and oc[q[MT2[m]]] < low:
 			return alive(c, low, need)
 	return sides(c, o, low, need)
 
 
 def alive(c, low, need):
-	# c has one way on: grow the free cells beyond it breadth first, a cell at distance D taken
-	# once it is free by the time the head could get there (occ < low + D - 1, a step kept for an
-	# apple eaten on the way). Good on need cells, or on a body cell left free in time (the head
-	# can then follow the tail for ever). None when neither, else NOM.
 	fills2[0] += 4
 	f = fills2[0]
-	vis2[c] = f
+	v2 = vis2
+	nb2 = NB2
+	oc = occ
+	v2[c] = f
 	front = [c]
 	cnt = 0
 	lim = low - 1
@@ -7774,12 +7900,12 @@ def alive(c, low, need):
 		lim += 1
 		ahead = []
 		for x in front:
-			for e in NB2[x]:
-				o = occ[e]
-				if o < lim and vis2[e] != f:
+			for e in nb2[x]:
+				o = oc[e]
+				if o < lim and v2[e] != f:
 					if o >= low:
 						return NOM
-					vis2[e] = f
+					v2[e] = f
 					ahead.append(e)
 		cnt += len(ahead)
 		if cnt >= need:
@@ -7789,31 +7915,165 @@ def alive(c, low, need):
 
 
 def sides(c, o, low, need):
-	# c splits the free cells around it: grow each side breadth first, a level at a time, until
-	# every side is settled. Sides that meet are one region and are judged together. A region is
-	# good when it reaches need cells or a body cell that is gone by then. Returns None when no
-	# region is good, else the start cells of the sides whose region closed small (every side is
-	# grown to the end: one still open when the others are settled may be a dead end too).
-	global SPLITS
-	SPLITS += 1
 	fills2[0] += 4
 	f = fills2[0]
-	vis2[c] = f
-	fr = []
-	lb = []
+	nb2_l = NB2
+	occ_l = occ
+	v2_l = vis2
+	v2_l[c] = f
 	sc = []
 	for e in o:
-		if occ[e] < low:
-			vis2[e] = f + len(fr) + 1
-			fr.append([e])
-			lb.append(vis2[e])
+		if occ_l[e] < low:
 			sc.append(e)
-	ns = len(fr)
+	ns = len(sc)
 	if ns == 0:
 		for e in o:
-			if occ[e] < low + 1:
+			if occ_l[e] < low + 1:
 				return NOM
 		return None
+	if ns == 2:
+		s0 = sc[0]
+		s1 = sc[1]
+		l0 = f + 1
+		l1 = f + 2
+		v2_l[s0] = l0
+		v2_l[s1] = l1
+		f0 = [s0]
+		f1 = [s1]
+		c0 = 1
+		c1 = 1
+		st0 = 0
+		st1 = 0
+		merged = False
+		dd = 0
+		while True:
+			dd += 1
+			gone = low + dd - 1
+			if st0 == 0 and f0:
+				ahead = []
+				for x in f0:
+					for e in nb2_l[x]:
+						oc = occ_l[e]
+						if oc < low:
+							w = v2_l[e]
+							if w < f:
+								v2_l[e] = l0
+								ahead.append(e)
+							elif w == l1:
+								merged = True
+						elif oc < gone and e != c:
+							st0 = 1
+				c0 += len(ahead)
+				f0 = ahead
+				if merged:
+					if st0 == 1 or st1 == 1 or c0 + c1 >= need:
+						return NOM
+			if merged:
+				# Single combined region now: grow f0 + f1 until c0+c1 >= need or tail!
+				if st0 == 1 or st1 == 1:
+					return NOM
+				cnt_m = c0 + c1
+				front = f0 + f1
+				lim = gone - 1
+				if f1:
+					# f1 hasn't expanded at this dd yet!
+					ahead1 = []
+					for x in f1:
+						for e in nb2_l[x]:
+							oc = occ_l[e]
+							if oc < low:
+								if v2_l[e] < f:
+									v2_l[e] = l0
+									ahead1.append(e)
+							elif oc < gone and e != c:
+								return NOM
+					cnt_m += len(ahead1)
+					if cnt_m >= need:
+						return NOM
+					front = f0 + ahead1
+				lim = gone
+				while front:
+					lim += 1
+					ahead = []
+					for x in front:
+						for e in nb2_l[x]:
+							oc = occ_l[e]
+							if oc < low:
+								if v2_l[e] < f:
+									v2_l[e] = l0
+									ahead.append(e)
+							elif oc < lim and e != c:
+								return NOM
+					cnt_m += len(ahead)
+					if cnt_m >= need:
+						return NOM
+					front = ahead
+				return None
+			if st1 == 0 and f1:
+				ahead = []
+				for x in f1:
+					for e in nb2_l[x]:
+						oc = occ_l[e]
+						if oc < low:
+							w = v2_l[e]
+							if w < f:
+								v2_l[e] = l1
+								ahead.append(e)
+							elif w == l0:
+								merged = True
+						elif oc < gone and e != c:
+							st1 = 1
+				c1 += len(ahead)
+				f1 = ahead
+				if merged:
+					if st0 == 1 or st1 == 1 or c0 + c1 >= need:
+						return NOM
+					cnt_m = c0 + c1
+					front = f0 + f1
+					lim = gone
+					while front:
+						lim += 1
+						ahead = []
+						for x in front:
+							for e in nb2_l[x]:
+								oc = occ_l[e]
+								if oc < low:
+									if v2_l[e] < f:
+										v2_l[e] = l0
+										ahead.append(e)
+								elif oc < lim and e != c:
+									return NOM
+						cnt_m += len(ahead)
+						if cnt_m >= need:
+							return NOM
+						front = ahead
+					return None
+			if st0 == 0:
+				if c0 >= need:
+					st0 = 1
+				elif not f0:
+					st0 = 2
+			if st1 == 0:
+				if c1 >= need:
+					st1 = 1
+				elif not f1:
+					st1 = 2
+			if st0 != 0 and st1 != 0:
+				break
+		if st0 == 1 and st1 == 1:
+			return NOM
+		if st0 == 1:
+			return [s1]
+		if st1 == 1:
+			return [s0]
+		return None
+	fr = []
+	lb = []
+	for i in range(ns):
+		e = sc[i]
+		v2_l[e] = f + i + 1
+		fr.append([e])
+		lb.append(f + i + 1)
 	grp = []
 	cnt = []
 	st = []
@@ -7832,12 +8092,12 @@ def sides(c, o, low, need):
 				me = lb[i]
 				ahead = []
 				for x in fr[i]:
-					for e in NB2[x]:
-						oc = occ[e]
+					for e in nb2_l[x]:
+						oc = occ_l[e]
 						if oc < low:
-							w = vis2[e]
+							w = v2_l[e]
 							if w < f:
-								vis2[e] = me
+								v2_l[e] = me
 								ahead.append(e)
 							elif w != me and w != f:
 								h = grp[w - f - 1]
@@ -7932,6 +8192,8 @@ def plan_fast(ch, ax, ay, t, low, need):
 			cs.append([hd, 1, vd, dy, hd, dx - 1])
 	nb2 = NB2
 	oc = occ
+	bd = bad
+	drs = DIRS
 	for sg in cs:
 		d0 = sg[0]
 		n1 = sg[1]
@@ -7947,7 +8209,7 @@ def plan_fast(ch, ax, ay, t, low, need):
 			f = d0
 		elif n2 > 0:
 			f = d1
-		if bad[nb2[ch][f]] == t:
+		if bd[nb2[ch][f]] == t:
 			continue
 		c = ch
 		lim = low - 1
@@ -7981,7 +8243,7 @@ def plan_fast(ch, ax, ay, t, low, need):
 		ds = []
 		c = ch
 		i = t
-		w = DIRS[d0]
+		w = drs[d0]
 		for _j in range(n1):
 			c = nb2[c][d0]
 			i += 1
@@ -7989,7 +8251,7 @@ def plan_fast(ch, ax, ay, t, low, need):
 			ds.append(w)
 			olds.append(oc[c])
 			oc[c] = i
-		w = DIRS[d1]
+		w = drs[d1]
 		for _j in range(n2):
 			c = nb2[c][d1]
 			i += 1
@@ -7997,7 +8259,7 @@ def plan_fast(ch, ax, ay, t, low, need):
 			ds.append(w)
 			olds.append(oc[c])
 			oc[c] = i
-		w = DIRS[d2]
+		w = drs[d2]
 		for _j in range(n3):
 			c = nb2[c][d2]
 			i += 1
@@ -8005,10 +8267,13 @@ def plan_fast(ch, ax, ay, t, low, need):
 			ds.append(w)
 			olds.append(oc[c])
 			oc[c] = i
-		nb = chk_plan(c, lim, need)
+		nc = need
+		if nc > 18:
+			nc = 18
+		nb = chk_plan(c, lim, nc)
 		if nb != None:
 			for x in nb:
-				bad[x] = t + n
+				bd[x] = t + n
 			return [cells, ds]
 		for j in range(n):
 			oc[cells[j]] = olds[j]
@@ -8034,6 +8299,10 @@ def plan(ch, ax, ay, t, low, need):
 	cs = [[hd, dx, vd, dy, 0, 0]]
 	if dx > 0 and dy > 0:
 		cs.append([vd, dy, hd, dx, 0, 0])
+	nb2 = NB2
+	oc = occ
+	bd = bad
+	drs = DIRS
 	built = False
 	q = 0
 	while True:
@@ -8079,32 +8348,32 @@ def plan(ch, ax, ay, t, low, need):
 			f = d0
 		elif n2 > 0:
 			f = d1
-		if bad[NB2[ch][f]] == t:
+		if bd[nb2[ch][f]] == t:
 			continue
 		# every cell free when it is reached, before any split test
 		c = ch
 		lim = low - 1
 		ok = True
 		for j in range(n1):
-			c = NB2[c][d0]
+			c = nb2[c][d0]
 			lim += 1
-			if occ[c] >= lim:
+			if oc[c] >= lim:
 				ok = False
 				break
 		if not ok:
 			continue
 		for j in range(n2):
-			c = NB2[c][d1]
+			c = nb2[c][d1]
 			lim += 1
-			if occ[c] >= lim:
+			if oc[c] >= lim:
 				ok = False
 				break
 		if not ok:
 			continue
 		for j in range(n3):
-			c = NB2[c][d2]
+			c = nb2[c][d2]
 			lim += 1
-			if occ[c] >= lim:
+			if oc[c] >= lim:
 				ok = False
 				break
 		if not ok:
@@ -8114,37 +8383,37 @@ def plan(ch, ax, ay, t, low, need):
 		ds = []
 		c = ch
 		i = t
-		w = DIRS[d0]
+		w = drs[d0]
 		for j in range(n1):
-			c = NB2[c][d0]
+			c = nb2[c][d0]
 			i += 1
 			cells.append(c)
 			ds.append(w)
-			olds.append(occ[c])
-			occ[c] = i
-		w = DIRS[d1]
+			olds.append(oc[c])
+			oc[c] = i
+		w = drs[d1]
 		for j in range(n2):
-			c = NB2[c][d1]
+			c = nb2[c][d1]
 			i += 1
 			cells.append(c)
 			ds.append(w)
-			olds.append(occ[c])
-			occ[c] = i
-		w = DIRS[d2]
+			olds.append(oc[c])
+			oc[c] = i
+		w = drs[d2]
 		for j in range(n3):
-			c = NB2[c][d2]
+			c = nb2[c][d2]
 			i += 1
 			cells.append(c)
 			ds.append(w)
-			olds.append(occ[c])
-			occ[c] = i
+			olds.append(oc[c])
+			oc[c] = i
 		nb = chk_plan(c, lim, need)
 		if nb != None:
 			for x in nb:
-				bad[x] = t + n
+				bd[x] = t + n
 			return [cells, ds]
 		for j in range(n):
-			occ[cells[j]] = olds[j]
+			oc[cells[j]] = olds[j]
 
 
 
@@ -8167,11 +8436,13 @@ def free_step(ch, ax, ay, low, need, t):
 		order = [h, v, 0, 1, 2, 3]
 	else:
 		order = [v, h, 0, 1, 2, 3]
+	oc = occ
+	bd = bad
 	fallback = -1
 	for e in order:
 		if e >= 0:
 			c = nbs[e]
-			if c >= 0 and occ[c] < low and bad[c] != t:
+			if c >= 0 and oc[c] < low and bd[c] != t:
 				if fallback < 0:
 					fallback = e
 				r = chk(c, low, need)
@@ -8314,7 +8585,15 @@ def helper(w, x, t, k, p):
 		nxt = measure()
 		x = IDX[nxt[0]][nxt[1]]
 		if x in p:
-			return [None, None, None, None, None, None]
+			x0 = x
+			until = get_time() + len(p) * 0.025
+			while x == x0 and get_time() < until:
+				if num_items(Items.Bone) != b0 or get_entity_type() != Entities.Apple:
+					return [None, None, None, None, None, None]
+				nxt = measure()
+				x = IDX[nxt[0]][nxt[1]]
+			if x in p:
+				return [None, None, None, None, None, None]
 		if abs(PX[x] - PX[w]) + abs(PY[x] - PY[w]) >= 2:
 			b = spawn_drone(helper, w, x, t, k, 0)
 	elif abs(PX[x] - PX[w]) + abs(PY[x] - PY[w]) >= 2:
@@ -8343,7 +8622,7 @@ def helper(w, x, t, k, p):
 		# the snake may step on that cell before it gets here, and the game then picks the
 		# next apple again: wait for that (as long as the snake's walk here can take)
 		y0 = y
-		until = get_time() + len(r[0]) * 0.07
+		until = get_time() + len(r[0]) * 0.025
 		while y == y0 and get_time() < until:
 			if num_items(Items.Bone) != b0 or get_entity_type() != Entities.Apple:
 				return [None, None, None, None, None, bad]
@@ -8406,13 +8685,16 @@ def play():
 		while True:
 			cells = r[0]
 			ds = r[1]
+			p_hs = hist
+			p_oc = occ
 			for j in range(len(ds)):
 				if not move(ds[j]):
 					done = True
 					break
 				t += 1
-				hist[t % S] = cells[j]
-				occ[cells[j]] = t
+				c_j = cells[j]
+				p_hs[t % S] = c_j
+				p_oc[c_j] = t
 			if done or not r[2]:
 				done = True
 				break
@@ -8438,6 +8720,15 @@ def play():
 				k += 1
 				ca = IDX[nxt[0]][nxt[1]]
 	fsteps = 0
+	f_idx = IDX
+	f_px = PX
+	f_py = PY
+	f_nb2 = NB2
+	f_ord = ORD
+	f_oc = occ
+	f_bd = bad
+	f_dr = DIRS
+	f_hs = hist
 	while k < FREE_LIMIT and not done:
 		if ch == ca:
 			if last:
@@ -8446,7 +8737,7 @@ def play():
 			k += 1
 			ax = nxt[0]
 			ay = nxt[1]
-			ca = IDX[ax][ay]
+			ca = f_idx[ax][ay]
 			fsteps = 0
 		low = t + 1 - k
 		need = k + ROOM
@@ -8466,7 +8757,7 @@ def play():
 						done = True
 						break
 					t += 1
-					hist[t % S] = cells[j]
+					f_hs[t % S] = cells[j]
 				if done:
 					break
 				ch = ca
@@ -8477,8 +8768,8 @@ def play():
 				if nxt == None:
 					last = True
 				continue
-		dx = ax - PX[ch]
-		dy = ay - PY[ch]
+		dx = ax - f_px[ch]
+		dy = ay - f_py[ch]
 		if dx > 0:
 			s = 0
 		elif dx < 0:
@@ -8491,13 +8782,13 @@ def play():
 			s += 4
 		if abs(dx) < abs(dy):
 			s += 1
-		nbs = NB2[ch]
+		nbs = f_nb2[ch]
 		e = -1
 		fb = -1
 		mk = NOM
-		for d in ORD[s]:
+		for d in f_ord[s]:
 			c = nbs[d]
-			if occ[c] < low and bad[c] != t:
+			if f_oc[c] < low and f_bd[c] != t:
 				if fb < 0:
 					fb = d
 				if k >= 26:
@@ -8515,17 +8806,17 @@ def play():
 				done = True
 				break
 		ch = nbs[e]
-		if not move(DIRS[e]):
+		if not move(f_dr[e]):
 			done = True
 			break
 		t += 1
-		hist[t % S] = ch
-		occ[ch] = t
+		f_hs[t % S] = ch
+		f_oc[ch] = t
 		fsteps += 1
 		if k >= 26 and fsteps >= M6_MAX_FALL:
 			break
 		for x in mk:
-			bad[x] = t
+			f_bd[x] = t
 		if ch == ca:
 			if get_entity_type() != Entities.Apple:
 				done = True
@@ -8556,6 +8847,16 @@ def play():
 			qq -= 1
 		else:
 			break
+	l_idx = IDX
+	l_ah = AHEAD
+	l_to = TO
+	l_wy = WAY
+	l_oc = occ
+	l_bd = bad
+	l_nb = NB
+	l_dr = DIRS
+	l_hs = hist
+	l_st = M6_LIN_STEP
 	while not done:
 		if ch == ca:
 			if last:
@@ -8564,27 +8865,29 @@ def play():
 			k += 1
 			ax = nxt[0]
 			ay = nxt[1]
-			ca = IDX[ax][ay]
+			ca = l_idx[ax][ay]
 		low = t + 1 - k
 		d = 0
 		mk = NOM
 		if lining:
-			lim = (ca - ch) % S
+			lim = ca - ch
+			if lim < 0:
+				lim += S
 			room = S - 2 - cum - (k - m)
 			if room < lim:
 				lim = room
-			if lim > M6_LIN_STEP:
-				lim = M6_LIN_STEP
-			ds = AHEAD[ch]
-			tq = TO[ch]
+			if lim > l_st:
+				lim = l_st
+			ds = l_ah[ch]
+			tq = l_to[ch]
 			for j in range(len(ds)):
 				if ds[j] <= lim:
 					c = tq[j]
-					if occ[c] < low and bad[c] != t:
+					if l_oc[c] < low and l_bd[c] != t:
 						r = chk_line(c, low, k + ROOM)
 						if r != None:
 							d = ds[j]
-							way = WAY[ch][j]
+							way = l_wy[ch][j]
 							mk = r
 							break
 		if d > 0:
@@ -8602,16 +8905,16 @@ def play():
 			if e < 0:
 				done = True
 				break
-			way = DIRS[e]
-			ch = NB[ch][e]
+			way = l_dr[e]
+			ch = l_nb[ch][e]
 		if not move(way):
 			done = True
 			break
 		t += 1
-		hist[t] = ch
-		occ[ch] = t
+		l_hs[t] = ch
+		l_oc[ch] = t
 		for x in mk:
-			bad[x] = t
+			l_bd[x] = t
 		if ch == ca:
 			if get_entity_type() != Entities.Apple:
 				done = True
@@ -8624,104 +8927,109 @@ def play():
 				break
 		elif k >= FREE_LIMIT:
 			lining = True
-	sw2_max = M6_SW2_MAX
-	sd1 = SD1
-	sd2 = SD2
-	sw1 = SW1
-	sw2 = SW2
-	st0 = ST0
-	st1 = ST1
+	sd2u = SD2
+	sw2mu = ST0
+	sd1u = SD1
 	st2 = ST2
+	st1 = ST1
+	sw2 = SW2
+	sw1 = SW1
 	nx = NEXT
-	g2 = G2
-	hst = hist
+	nxm = NXM_E
+	g2u = G2
+	sw2u = SW2U_E
+	c_idx = IDX
+	u = ch + 256
+	cur_u = u
+	ch_h = []
+	for _q in range(k + 1):
+		ch_h.append(0)
+	ch_h[k] = cur_u
+	for _q in range(k - 1, -1, -1):
+		_c = hist[t - k + _q]
+		_d = (cur_u - _c) % 256
+		if _d == 0:
+			_d = 256
+		cur_u -= _d
+		ch_h[_q] = cur_u
+	ht_off = t - k
+	ap = ch_h.append
 	while not done and k < K2:
 		if ch == ca:
 			if last:
 				done = True
 				break
 			k += 1
-			ca = IDX[nxt[0]][nxt[1]]
-		tt = t + 1 - k
-		L = hst[tt] - ch
-		if L <= 0:
-			L += 256
-		ao = ca - ch
-		if ao < 0:
-			ao += 256
-		if ao >= L:
-			if L <= 1:
+			ca = c_idx[nxt[0]][nxt[1]]
+		if u >= 3584:
+			sh = u - (u % 256) - 256
+			u -= sh
+			n_h = len(ch_h)
+			for _q in range(n_h - k - 1, n_h):
+				ch_h[_q] -= sh
+		dc = ca - ch
+		if dc < 0:
+			dc += 256
+		ca_u = u + dc
+		ca_m = ca_u - 256
+		tt = len(ch_h) - k
+		tail = ch_h[tt]
+		if ca_m >= tail:
+			if tail + 256 - u <= 1:
 				done = True
 				break
-			while ao >= L:
-				d2 = sd2[ch]
-				if d2 >= L:
-					move(nx[ch])
-					ch = st0[ch]
-					ao -= 1
-				elif L <= sw2_max[ch]:
-					ao -= d2
-					move(sw2[ch])
-					ch = st2[ch]
+			while ca_m >= tail:
+				if sd2u[u] >= tail:
+					move(nx[u])
+					u += 1
+				elif tail <= sw2mu[u]:
+					move(sw2[u])
+					u = st2[u]
+				elif sd1u[u] < tail:
+					move(sw1[u])
+					u = st1[u]
 				else:
-					d1 = sd1[ch]
-					if d1 < L:
-						ao -= d1
-						move(sw1[ch])
-						ch = st1[ch]
-					else:
-						move(nx[ch])
-						ch = st0[ch]
-						ao -= 1
-				t += 1
+					move(nx[u])
+					u += 1
+				ap(u)
 				tt += 1
-				hst[t] = ch
-				L = hst[tt] - ch
-				if L <= 0:
-					L += 256
-		if ao > 0:
-			L = ao
-			while L > 0:
-				if L < g2[ch]:
-					for q in range(L):
-						move(nx[ch])
-						ch = st0[ch]
-						t += 1
-						hst[t] = ch
-					break
-				d2 = sd2[ch]
-				if d2 > L:
-					move(nx[ch])
-					ch = st0[ch]
-					L -= 1
-				elif L < sw2_max[ch]:
-					L -= d2
-					move(sw2[ch])
-					ch = st2[ch]
-				else:
-					d1 = sd1[ch]
-					if d1 <= L:
-						L -= d1
-						move(sw1[ch])
-						ch = st1[ch]
-					else:
-						move(nx[ch])
-						ch = st0[ch]
-						L -= 1
-				t += 1
-				hst[t] = ch
-		if ch == ca:
-			if get_entity_type() != Entities.Apple:
-				done = True
+				tail = ch_h[tt]
+		while u < ca_u:
+			if ca_u < g2u[u]:
+				for q in range(u + 1, ca_u + 1):
+					move(nxm[q])
+					ap(q)
+				u = ca_u
 				break
-			nxt = measure()
-			if nxt == None:
-				last = True
+			n2 = st2[u]
+			if n2 > ca_u:
+				move(nx[u])
+				u += 1
+			elif ca_u < sw2u[u]:
+				move(sw2[u])
+				u = n2
+			else:
+				n1 = st1[u]
+				if n1 <= ca_u:
+					move(sw1[u])
+					u = n1
+				else:
+					move(nx[u])
+					u += 1
+			ap(u)
+		ch = ca
+		if get_entity_type() != Entities.Apple:
+			done = True
+			break
+		nxt = measure()
+		if nxt == None:
+			last = True
+	t = ht_off + len(ch_h) - 1
 	if HALVES:
 		while not done:
 			if ch == ca:
 				if last:
-					move(NEXT[ch])
+					move(NEXT0[ch])
 					break
 				k += 1
 				ca = IDX[nxt[0]][nxt[1]]
@@ -8738,10 +9046,9 @@ def play():
 				last = True
 	elif not done:
 		m6_get_4x8()
-		rdir_l = M6_RDIR_L
-		rdir_r = M6_RDIR_R
-		rdir_l0 = rdir_l[0]
-		rdir_r0 = rdir_r[0]
+		rdir_by = M6_RDIR_BY
+		rdir0 = (rdir_by[0][0], rdir_by[1][0], rdir_by[2][0], rdir_by[3][0], rdir_by[4][0], rdir_by[5][0], rdir_by[6][0], rdir_by[7][0])
+		base_d = (rdir0[0][0], rdir0[1][0], rdir0[2][0], rdir0[3][0], rdir0[4][0], rdir0[5][0], rdir0[6][0], rdir0[7][0])
 		rpos = M6_RPOS
 		rpos0 = rpos[0]
 		best_mt = M6_BEST_M
@@ -8755,27 +9062,29 @@ def play():
 		cdir = M6_CDIR
 		cpos = M6_CPOS
 		cbest = M6_CBEST
-		pair = M6_PAIR
+		pair2 = (M6_PAIR[0:8], M6_PAIR[8:16], M6_PAIR[16:24], M6_PAIR[24:32], M6_PAIR[32:40], M6_PAIR[40:48], M6_PAIR[48:56], M6_PAIR[56:64])
 		mod8 = M6_MOD8
-		exit_d = (North, North, North, East, South, South, South, West)
-		base_l0 = rdir_l0[0]
-		base_r0 = rdir_r0[0]
+		abt = M6_ABT
+		acxt = M6_ACXT
+		acyt = M6_ACYT
+		la0t = M6_LA0T
 		base_p0 = rpos0[0]
 		blast = [-258, -258, -258, -258, -258, -258, -258, -258]
 		sst = [0, 1, 2, 3, 4, 5, 6, 7]
 		slen = [1, 1, 1, 1, 1, 1, 1, 1]
 		smode = [0, 0, 0, 0, 0, 0, 0, 0]
 		skind = [0, 0, 0, 0, 0, 0, 0, 0]
-		sdir = [base_l0, base_l0, base_l0, base_l0, base_r0, base_r0, base_r0, base_r0]
+		sdir = [base_d[0], base_d[1], base_d[2], base_d[3], base_d[4], base_d[5], base_d[6], base_d[7]]
 		spos = [base_p0, base_p0, base_p0, base_p0, base_p0, base_p0, base_p0, base_p0]
-		for q in range(t - k, t):
-			c = hist[q]
+		n_ch = len(ch_h)
+		for q_i in range(n_ch - 1 - k, n_ch - 1):
+			c = ch_h[q_i] % 256
 			rx = PX[c]
 			ry = PY[c]
 			if rx < 8:
-				blast[ry // 4] = q
+				blast[ry // 4] = ht_off + q_i
 			else:
-				blast[7 - ry // 4] = q
+				blast[7 - ry // 4] = ht_off + q_i
 		hx = PX[ch]
 		hy = PY[ch]
 		if hx < 8:
@@ -8785,73 +9094,52 @@ def play():
 			sb = hy // 4
 			seg = 7 - sb
 			i = base_p0[(hx - 8) * 4 + (4 * sb + 3 - hy)]
-		at = ch == ca
 		fr = False
 		ktm1 = DINO_KT - 1
+		if ch != ca:
+			nxt = (PX[ca], PY[ca])
+			k -= 1
 		while True:
-			if at:
-				if last or k >= ktm1:
-					D = sdir[seg]
-					if i < len(D):
-						move(D[i])
-					else:
-						move(exit_d[mod8[seg + slen[seg] - 1]])
-					break
-				k += 1
-				ax = nxt[0]
-				ay = nxt[1]
-			else:
-				ax = PX[ca]
-				ay = PY[ca]
-			if ax < 8:
-				ab = ay // 4
-				acx = 7 - ax
-				acy = ay - 4 * ab
-			else:
-				sb = ay // 4
-				ab = 7 - sb
-				acx = ax - 8
-				acy = 4 * sb + 3 - ay
-			la0 = acx * 4 + acy
+			if last or k >= ktm1:
+				move(sdir[seg][i])
+				break
+			k += 1
+			ax = nxt[0]
+			ay = nxt[1]
+			ab = abt[ax][ay]
+			la0 = la0t[ax][ay]
 			sa = sst[ab]
 			sk = skind[sa]
 			if sk == 0:
+				ia = spos[sa][la0]
+				if sa == seg and fr and ia > i:
+					bid = dv0[smode[seg]][i]
+					if bid >= 0:
+						m2 = tb0[bid][la0]
+						ia2 = rpos0[m2][la0]
+						if ia2 < ia:
+							smode[seg] = m2
+							sdir[seg] = rdir0[seg][m2]
+							spos[seg] = rpos0[m2]
+							ia = ia2
+			elif sk < 0:
 				sl_sa = slen[sa]
-				if sl_sa == 1:
-					ia = spos[sa][la0]
-					if fr and sa == seg and ia > i:
-						bid = dv0[smode[seg]][i]
-						if bid >= 0:
-							m2 = tb0[bid][la0]
-							ia2 = rpos0[m2][la0]
-							if ia2 < ia:
-								smode[seg] = m2
-								if seg < 4:
-									sdir[seg] = rdir_l0[m2]
-								else:
-									sdir[seg] = rdir_r0[m2]
-								spos[seg] = rpos0[m2]
-								ia = ia2
+				if sa < 4:
+					la = acxt[ax][ay] * (4 * sl_sa) + (ay - 4 * sa)
 				else:
-					if sa < 4:
-						la = acx * (4 * sl_sa) + (ay - 4 * sa)
-					else:
-						la = acx * (4 * sl_sa) + (4 * (7 - sa) + 3 - ay)
-					ia = spos[sa][la]
-					if fr and sa == seg and ia > i:
-						jn_s = sl_sa - 1
-						bid = dvs[jn_s][smode[seg]][i]
-						if bid >= 0:
-							m2 = tbs[jn_s][bid][la]
-							ia2 = rpos[jn_s][m2][la]
-							if ia2 < ia:
-								smode[seg] = m2
-								if seg < 4:
-									sdir[seg] = rdir_l[jn_s][m2]
-								else:
-									sdir[seg] = rdir_r[jn_s][m2]
-								spos[seg] = rpos[jn_s][m2]
-								ia = ia2
+					la = acxt[ax][ay] * (4 * sl_sa) + (4 * (7 - sa) + 3 - ay)
+				ia = spos[sa][la]
+				if sa == seg and fr and ia > i:
+					jn_s = sl_sa - 1
+					bid = dvs[jn_s][smode[seg]][i]
+					if bid >= 0:
+						m2 = tbs[jn_s][bid][la]
+						ia2 = rpos[jn_s][m2][la]
+						if ia2 < ia:
+							smode[seg] = m2
+							sdir[seg] = rdir_by[seg][jn_s][m2]
+							spos[seg] = rpos[jn_s][m2]
+							ia = ia2
 			else:
 				if sk == 1:
 					cla = ax * 4 + (ay - 12)
@@ -8862,7 +9150,7 @@ def play():
 				else:
 					cla = (15 - ax) * 8 + (7 - ay)
 				ia = spos[sa][cla]
-				if fr and sa == seg and ia > i:
+				if sa == seg and fr and ia > i:
 					ct = (sk - 1) // 2
 					bid = dvc[ct][smode[seg]][i]
 					if bid >= 0:
@@ -8882,26 +9170,22 @@ def play():
 					for q in D[i:]:
 						move(q)
 				sl = slen[seg]
-				end_b = mod8[seg + sl - 1]
-				move(exit_d[end_b])
-				t += len(D) - i + 1
-				if sl == 1:
-					blast[seg] = t - 1
-				else:
-					for off in range(sl):
-						blast[mod8[seg + off]] = t - 1
-				seg = mod8[end_b + 1]
+				t += len(D) - i
+				tm1 = t - 1
+				blast[seg] = tm1
+				if sl > 1:
+					blast[mod8[seg + 1]] = tm1
+					if sl == 3:
+						blast[mod8[seg + 2]] = tm1
+				seg = mod8[seg + sl]
 				i = 0
 				fr = False
-				p = pair[seg * 8 + ab]
+				p = pair2[seg][ab]
 				if p == 0 and slen[seg] == 1:
 					if blast[seg] < t + 1 - k:
 						bm = bm0[la0]
 						smode[seg] = bm
-						if seg < 4:
-							sdir[seg] = rdir_l0[bm]
-						else:
-							sdir[seg] = rdir_r0[bm]
+						sdir[seg] = rdir0[seg][bm]
 						sp = rpos0[bm]
 						spos[seg] = sp
 						sa = seg
@@ -8947,21 +9231,18 @@ def play():
 										slen[b] = 1
 										smode[b] = 0
 										skind[b] = 0
-										if b < 4:
-											sdir[b] = base_l0
-										else:
-											sdir[b] = base_r0
+										sdir[b] = base_d[b]
 										spos[b] = base_p0
 								if ck == 0:
-									la = acx * (4 * (p + 1)) + (4 * p + acy)
+									la = acxt[ax][ay] * (4 * (p + 1)) + (4 * p + acyt[ax][ay])
 									bm = best_mt[p][la]
 									slen[seg] = p + 1
 									smode[seg] = bm
-									skind[seg] = 0
-									if seg < 4:
-										sdir[seg] = rdir_l[p][bm]
+									if p > 0:
+										skind[seg] = -1
 									else:
-										sdir[seg] = rdir_r[p][bm]
+										skind[seg] = 0
+									sdir[seg] = rdir_by[seg][p][bm]
 									sp = rpos[p][bm]
 									spos[seg] = sp
 									if p > 0:
@@ -9001,10 +9282,7 @@ def play():
 							slen[b] = 1
 							smode[b] = 0
 							skind[b] = 0
-							if b < 4:
-								sdir[b] = base_l0
-							else:
-								sdir[b] = base_r0
+							sdir[b] = base_d[b]
 							spos[b] = base_p0
 						if sa == seg:
 							sa = ab
@@ -9017,7 +9295,6 @@ def play():
 						move(q)
 				t += ia - i
 				i = ia
-			at = True
 			if get_entity_type() != Entities.Apple:
 				break
 			nxt = measure()
