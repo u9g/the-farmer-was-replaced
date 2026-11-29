@@ -1639,6 +1639,8 @@ def mixed_ham(cl, m, n, k, lp, goal, strip, weird, fm, pi):
 				co = Entities.Bush
 			else:
 				co = Entities.Grass
+		if fm and m4 and u0 == Unlocks.Pumpkins and NV6 > 0 and NV6 <= 5000 and num_items(Items.Carrot) >= NV6 - 2500:
+			ce = Entities.Tree
 		cs = [ce, co]
 		if fm and rrk == 1:
 			for q in range(t, t + n):
@@ -1670,7 +1672,7 @@ def mixed_ham(cl, m, n, k, lp, goal, strip, weird, fm, pi):
 							till()
 						else:
 							plant(Entities.Grass)
-					if (wc == None or c == ce or c == co) and (NV0 > 0 or NV1 > 0 or num_items(Items.Hay) < FL5 * 60):
+					if (wc == None or c == ce or c == co) and (NV0 > 0 or NV1 > 0 or num_items(Items.Hay) < 12000):
 						mx = 6
 						if c != ce and c != co:
 							mx = 1
@@ -1957,7 +1959,7 @@ def choose3():
 		hv = wood + PEND[Items.Wood]
 		c0 = NV2
 		l0 = NV3
-		if NV2 >= 100000 and wood >= NV2 - 34000:
+		if NV2 >= 100000 and wood >= NV2 - 28000:
 			c0 = 0
 		if NV2 >= 50000 and NV2 < 100000 and NV3 == NV2 and wood >= NV2 - 10000:
 			c0 = 0
