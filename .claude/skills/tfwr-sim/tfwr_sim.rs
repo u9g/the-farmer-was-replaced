@@ -15701,9 +15701,28 @@ fn clock(seconds: f64) -> String {
 fn run_leaderboards(cfgs: &[Config], first_seed: i32, fixed_runs: Option<i32>, workers: usize, brief: bool) -> bool {
     let mut all_ok = true;
     let mut rows: Vec<(f64, String)> = Vec::new();
+    let phase_diff = std::env::var("PHASE_DIFF").is_ok();
     // each script's time by seed, for the paired comparison at the end
     let mut by_seed: Vec<std::collections::HashMap<i32, f64>> = Vec::new();
-    for (ci, cfg) in cfgs.iter().enumerate() {
+    let mut segs_by_seed: Vec<std::collections::HashMap<i32, Vec<(String, f64)>>> = Vec::new();
+    let mut warn_totals: Vec<std::collections::BTreeMap<String, u64>> = Vec::new();
+    for (ci, cfg_in) in cfgs.iter().enumerate() {
+        let cfg_owned = Config {
+            script: cfg_in.script.clone(),
+            item: cfg_in.item.clone(),
+            unlocks: cfg_in.unlocks.clone(),
+            items: cfg_in.items.clone(),
+            world_size: cfg_in.world_size,
+            max_drones: cfg_in.max_drones,
+            fps: cfg_in.fps,
+            echo: cfg_in.echo,
+            leaderboard: cfg_in.leaderboard,
+            tweak: cfg_in.tweak.clone(),
+            profile: cfg_in.profile || phase_diff,
+            audit: cfg_in.audit,
+            fork: cfg_in.fork.clone(),
+        };
+        let cfg = &cfg_owned;
         let lb = cfg.leaderboard.unwrap();
         if !brief && cfgs.len() > 1 {
             println!("{}== {} ==", if ci > 0 { "\n" } else { "" }, cfg.script.display());
@@ -15741,6 +15760,27 @@ fn run_leaderboards(cfgs: &[Config], first_seed: i32, fixed_runs: Option<i32>, w
         });
         let n = runs.iter().filter(|(_, r)| r.lb_success).count();
         by_seed.push(runs.iter().filter(|(_, r)| r.lb_success).map(|(s, r)| (*s, r.elapsed)).collect());
+        if phase_diff {
+            let mut smap = std::collections::HashMap::new();
+            let mut wmap: std::collections::BTreeMap<String, u64> = std::collections::BTreeMap::new();
+            for (s, r) in runs.iter() {
+                if !r.lb_success { continue; }
+                for (w, c) in r.warnings.iter() {
+                    *wmap.entry(w.clone()).or_insert(0) += *c;
+                }
+                if let Some(p) = &r.prof {
+                    let mut v: Vec<(String, f64)> = Vec::new();
+                    let mut prev = 0.0;
+                    for seg in p.segs.iter() {
+                        v.push((seg.label.clone(), seg.t - prev));
+                        prev = seg.t;
+                    }
+                    smap.insert(*s, v);
+                }
+            }
+            segs_by_seed.push(smap);
+            warn_totals.push(wmap);
+        }
         let times: Vec<f64> = runs.iter().filter(|(_, r)| r.lb_success).map(|(_, r)| r.elapsed).collect();
         let mean = if n > 0 { times.iter().sum::<f64>() / n as f64 } else { 0.0 };
         let score = (mean * 1000.0).floor() / 1000.0;
@@ -15825,6 +15865,39 @@ fn run_leaderboards(cfgs: &[Config], first_seed: i32, fixed_runs: Option<i32>, w
             let var = d.iter().map(|x| (x - mean) * (x - mean)).sum::<f64>() / (k - 1.0);
             let faster = d.iter().filter(|x| **x < 0.0).count();
             println!("  {:+.4}s ± {:.4}s  (faster on {} of {} seeds)  {}", mean, (var / k).sqrt(), faster, d.len(), cfgs[ci].script.display());
+            if phase_diff {
+                let mut labels: Vec<String> = Vec::new();
+                if let Some(v0) = segs_by_seed[0].values().next() {
+                    for (lbl, _) in v0.iter() {
+                        labels.push(lbl.clone());
+                    }
+                }
+                println!("  Phase deltas (mean ± SE, cum) vs {}:", cfgs[0].script.display());
+                let mut cum = 0.0;
+                for lbl in labels.iter() {
+                    let mut pd: Vec<f64> = Vec::new();
+                    for (seed, v0) in segs_by_seed[0].iter() {
+                        if let Some(v1) = segs_by_seed[ci].get(seed) {
+                            let d0: f64 = v0.iter().filter(|(l, _)| l == lbl).map(|(_, x)| *x).sum();
+                            let d1: f64 = v1.iter().filter(|(l, _)| l == lbl).map(|(_, x)| *x).sum();
+                            pd.push(d1 - d0);
+                        }
+                    }
+                    if pd.len() >= 2 {
+                        let pk = pd.len() as f64;
+                        let pm = pd.iter().sum::<f64>() / pk;
+                        let pv = pd.iter().map(|x| (x - pm) * (x - pm)).sum::<f64>() / (pk - 1.0);
+                        let pse = (pv / pk).sqrt();
+                        cum += pm;
+                        if pm.abs() >= 0.08 {
+                            println!("    {:<20} {:+7.3}s ± {:5.3}s  (cum {:+7.3}s)", lbl, pm, pse, cum);
+                        }
+                    }
+                }
+                if warn_totals[ci] != warn_totals[0] {
+                    println!("  Warnings base={:?} vs cand={:?}", warn_totals[0], warn_totals[ci]);
+                }
+            }
         }
     }
     all_ok
