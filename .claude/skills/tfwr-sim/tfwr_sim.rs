@@ -13763,8 +13763,13 @@ fn prof_report(script: &std::path::Path, outs: &[&ProfOut]) {
         scale(&mut a);
         (k, m, a)
     }).collect();
-    let mut show_lines = |title: &str, ls: &mut Vec<((String, usize), [f64; NPC], [f64; NPC])>, main: bool| {
-        let key = |x: &((String, usize), [f64; NPC], [f64; NPC])| if main { sum(&x.1) } else { sum(&x.2) };
+    let mut show_lines = |title: &str, ls: &mut Vec<((String, usize), [f64; NPC], [f64; NPC])>, mode: u8| {
+        let main = mode != 1;
+        let key = |x: &((String, usize), [f64; NPC], [f64; NPC])| match mode {
+            0 => sum(&x.1),
+            1 => sum(&x.2),
+            _ => x.1[PC_COMPUTE as usize] + x.1[PC_READ as usize],
+        };
         ls.sort_by(|a, b| key(b).partial_cmp(&key(a)).unwrap());
         println!();
         println!("{}", title);
@@ -13782,8 +13787,9 @@ fn prof_report(script: &std::path::Path, outs: &[&ProfOut]) {
             println!("  {:>14} {:>8} {:>5}  {:<60} {}", format!("{}:{}", file, ln), pdur(v), pct(v, if main { total } else { cap_total }), text, cat_split(c, 3));
         }
     };
-    show_lines("Lines by the main drone's time (a gap of compute or waiting is booked to the line of the side effect that ends it).", &mut ls, true);
-    show_lines("Lines by drone time, all drones.", &mut ls, false);
+    show_lines("Lines by the main drone's time (a gap of compute or waiting is booked to the line of the side effect that ends it).", &mut ls, 0);
+    show_lines("Lines by main-drone compute + reads.", &mut ls, 2);
+    show_lines("Lines by drone time, all drones.", &mut ls, 1);
 }
 
 // ---------------------------------------------------------------------------------------------
