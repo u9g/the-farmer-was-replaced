@@ -1543,16 +1543,47 @@ IT = {Entities.Carrot: Items.Carrot, Entities.Grass: Items.Hay, Entities.Bush: I
 
 
 def mz_serve_1d(goal, per, cost, g0):
-	# ultra-lean 1-drone server (Maze #1): zero multi-drone checks
 	global MZ_CUR
 	n = MZ_N
+	nn = n * n
 	dd = DD
 	dirs = DIRS
 	bk = BACK
-	pd = MZ_PD
-	dp = MZ_DP
+	d2k = {North: 0, East: 1, South: 2, West: 3}
+	pd_d = MZ_PD
+	dp_d = MZ_DP
+	pd = []
+	dp = []
+	for x in range(nn):
+		pd.append(pd_d[x])
+		dp.append(dp_d[x])
+	adj = MZ_ADJ
+	prb = []
+	for x in range(nn):
+		px = x % n
+		py = x // n
+		if (px + py) % 2 == 1:
+			prb.append(None)
+			continue
+		ax = adj[x]
+		pr = []
+		if py < n - 1 and not (0 in ax):
+			pr.append(North)
+		if px < n - 1 and not (1 in ax):
+			pr.append(East)
+		if py > 0 and not (2 in ax):
+			pr.append(South)
+		if px > 0 and not (3 in ax):
+			pr.append(West)
+		if len(pr) > 0:
+			prb.append(pr)
+		else:
+			prb.append(None)
+	rdirs = RDIRS
 	lim = g0 + 300 * per
 	cur = MZ_CUR
+	solves = 0
+	rr_cnt = 0
 	while True:
 		t = measure()
 		if t == None:
@@ -1561,6 +1592,7 @@ def mz_serve_1d(goal, per, cost, g0):
 				return 0
 			return 1
 		c = t[0] + t[1] * n
+		new_u = -1
 		a = cur
 		b = c
 		da = dp[a]
@@ -1569,7 +1601,7 @@ def mz_serve_1d(goal, per, cost, g0):
 		down = []
 		while da > db:
 			k = pd[a]
-			up.append(bk[k])
+			up.append(k)
 			a -= dd[k]
 			da -= 1
 		while db > da:
@@ -1579,16 +1611,88 @@ def mz_serve_1d(goal, per, cost, g0):
 			db -= 1
 		while a != b:
 			k = pd[a]
-			up.append(bk[k])
+			up.append(k)
 			a -= dd[k]
 			k = pd[b]
 			down.append(k)
 			b -= dd[k]
-		for k in up:
-			move(dirs[k])
-		for i in range(len(down) - 1, -1, -1):
-			move(dirs[down[i]])
-		cur = c
+		if solves >= 6 and solves < 46 and (solves % 2 == 0):
+			for k in up:
+				move(rdirs[k])
+				cur -= dd[k]
+				pr = prb[cur]
+				if pr != None:
+					got = False
+					for d in pr:
+						if can_move(d):
+							got = True
+							k2 = d2k[d]
+							y = cur + dd[k2]
+							adj[cur].append(k2)
+							adj[y].append(bk[k2])
+							if abs(dp[cur] - dp[y]) >= 3:
+								new_u = cur
+					if got:
+						keep = []
+						ax = adj[cur]
+						for d in pr:
+							if not (d2k[d] in ax):
+								keep.append(d)
+						if len(keep) > 0:
+							prb[cur] = keep
+						else:
+							prb[cur] = None
+			for i in range(len(down) - 1, -1, -1):
+				k = down[i]
+				move(dirs[k])
+				cur += dd[k]
+				pr = prb[cur]
+				if pr != None:
+					got = False
+					for d in pr:
+						if can_move(d):
+							got = True
+							k2 = d2k[d]
+							y = cur + dd[k2]
+							adj[cur].append(k2)
+							adj[y].append(bk[k2])
+							if abs(dp[cur] - dp[y]) >= 3:
+								new_u = cur
+					if got:
+						keep = []
+						ax = adj[cur]
+						for d in pr:
+							if not (d2k[d] in ax):
+								keep.append(d)
+						if len(keep) > 0:
+							prb[cur] = keep
+						else:
+							prb[cur] = None
+		else:
+			for k in up:
+				move(rdirs[k])
+			for i in range(len(down) - 1, -1, -1):
+				move(dirs[down[i]])
+			cur = c
+		if new_u >= 0 and rr_cnt < 4:
+			rr_cnt += 1
+			for i in range(nn):
+				dp[i] = -1
+			dp[new_u] = 0
+			pd[new_u] = -1
+			q = [new_u]
+			qi = 0
+			while qi < len(q):
+				x = q[qi]
+				qi += 1
+				d1 = dp[x] + 1
+				for k in adj[x]:
+					y = x + dd[k]
+					if dp[y] < 0:
+						dp[y] = d1
+						pd[y] = k
+						q.append(y)
+		solves += 1
 		if num_items(Items.Gold) >= goal:
 			if get_entity_type() == Entities.Treasure:
 				harvest()
@@ -1602,7 +1706,6 @@ def mz_serve_1d(goal, per, cost, g0):
 					return 2
 
 
-
 def mz_serve3(goal, per, cost, g0, park):
 	# 0: done, 1: the maze's uses are spent, 2: I harvested the spent maze, 3: megafarm split
 	if not park:
@@ -1611,6 +1714,7 @@ def mz_serve3(goal, per, cost, g0, park):
 	global MZ_LAZY
 	global MZ_PATH
 	global MZ_SC
+	global MZ_PARK
 	n = MZ_N
 	dd = DD
 	dirs = DIRS
@@ -1624,16 +1728,76 @@ def mz_serve3(goal, per, cost, g0, park):
 	prb = MZ_PROBE
 	lim = g0 + 300 * per
 	cur = MZ_CUR
+	own_t = {}
+	for ox_i in own:
+		own_t[(ox_i % n, ox_i // n)] = ox_i
+	pref_t = None
 	t = measure()
-	if t == None or not ((t[0] + t[1] * n) in own):
-		mz_walk(cur, home, 9999)
-		cur = home
+	if t == None or not (t in own_t):
+		if cur != home:
+			pd_w = MZ_PD
+			dp_w = MZ_DP
+			a_w = cur
+			b_w = home
+			da_w = dp_w[a_w]
+			db_w = dp_w[b_w]
+			up_w = []
+			dn_w = []
+			while da_w > db_w:
+				k_w = pd_w[a_w]
+				up_w.append(k_w)
+				a_w -= dd[k_w]
+				da_w -= 1
+			while db_w > da_w:
+				k_w = pd_w[b_w]
+				dn_w.append(k_w)
+				b_w -= dd[k_w]
+				db_w -= 1
+			while a_w != b_w:
+				k_w = pd_w[a_w]
+				up_w.append(k_w)
+				a_w -= dd[k_w]
+				k_w = pd_w[b_w]
+				dn_w.append(k_w)
+				b_w -= dd[k_w]
+			abt_w = False
+			for k_w in up_w:
+				move(rdirs[k_w])
+				cur -= dd[k_w]
+				t_w = measure()
+				if t_w == None:
+					abt_w = True
+					break
+				if t_w in own_t:
+					pref_t = t_w
+					abt_w = True
+					break
+			if not abt_w:
+				for i_w in range(len(dn_w) - 1, -1, -1):
+					k_w = dn_w[i_w]
+					move(dirs[k_w])
+					cur += dd[k_w]
+					t_w = measure()
+					if t_w == None:
+						break
+					if t_w in own_t:
+						pref_t = t_w
+						break
+	last_t = None
 	last = -1
 	seen = 0
 	adopt = -1
 	pend_wk = []
-	pref_c = -1
-	pref_t = None
+	lp_q = None
+	lp_i = 0
+	lp_p = None
+	lp_race = race
+	hp_cnt = 0
+	lm8 = []
+	lm8_pend = []
+	lm_cap = 6
+	lm_rot = 0
+	lm_brk = 0
 	while True:
 		if MZ_MD > 0:
 			if MZ_BUY > 0 and MZ_ME == 0 and num_items(Items.Gold) >= MZ_BUY:
@@ -1642,10 +1806,9 @@ def mz_serve3(goal, per, cost, g0, park):
 			if max_drones() > MZ_MD:
 				MZ_CUR = cur
 				return 3
-		if pref_c >= 0:
-			c = pref_c
+		if pref_t != None:
 			t = pref_t
-			pref_c = -1
+			pref_t = None
 		else:
 			t = measure()
 			if t == None:
@@ -1653,43 +1816,178 @@ def mz_serve3(goal, per, cost, g0, park):
 				if num_items(Items.Gold) >= goal:
 					return 0
 				return 1
-			c = t[0] + t[1] * n
-		go_for = False
-		adj_k = -1
-		if c != last:
+		# ULTRA-FAST PATH: t is in my own territory!
+		if t in own_t:
+			c = own_t[t]
 			last = c
-			if num_items(Items.Gold) > lim:
-				MZ_CUR = cur
-				return 1
-			if c in own:
-				go_for = True
+			last_t = t
+			if cur == home and c in paths:
+				for k in paths[c]:
+					move(dirs[k])
+				cur = c
+			elif MZ_VIA and cur in paths and c in paths:
+				p = paths[cur]
+				q = paths[c]
+				j = 0
+				m = min(len(p), len(q))
+				while j < m and p[j] == q[j]:
+					j += 1
+				via_d = len(p) + len(q) - 2 * j
+				best_lm = None
+				if (n == 8) and via_d > 3 and len(lm8) > 0:
+					bd8 = via_d
+					for lm in lm8:
+						d8 = lm[0]
+						if cur in d8 and c in d8:
+							dv8 = d8[cur] + d8[c]
+							if dv8 < bd8:
+								bd8 = dv8
+								best_lm = lm
+				if best_lm != None:
+					d8 = best_lm[0]
+					p8 = best_lm[1]
+					a8 = cur
+					b8 = c
+					da8 = d8[a8]
+					db8 = d8[b8]
+					u8 = []
+					dw8 = []
+					while da8 > db8:
+						k8 = p8[a8]
+						u8.append(rdirs[k8])
+						a8 -= dd[k8]
+						da8 -= 1
+					while db8 > da8:
+						k8 = p8[b8]
+						dw8.append(dirs[k8])
+						b8 -= dd[k8]
+						db8 -= 1
+					while a8 != b8:
+						k8 = p8[a8]
+						u8.append(rdirs[k8])
+						a8 -= dd[k8]
+						k8 = p8[b8]
+						dw8.append(dirs[k8])
+						b8 -= dd[k8]
+					for d_m in u8:
+						move(d_m)
+					for i8 in range(len(dw8) - 1, -1, -1):
+						move(dw8[i8])
+				elif not (MZ_SC and via_d > 4 and mz_walk(cur, c, via_d)):
+					for i in range(len(p) - 1, j - 1, -1):
+						move(rdirs[p[i]])
+					for i in range(j, len(q)):
+						move(dirs[q[i]])
+				cur = c
 			else:
-				seen = get_time()
-				# O(1) 1-step adjacent grab (even across borders or when cur != home)
-				df = c - cur
-				if df == n:
-					if can_move(North):
-						adj_k = 0
-				elif df == -n:
-					if can_move(South):
-						adj_k = 2
-				elif df == 1:
-					if t[0] > 0 and can_move(East):
-						adj_k = 1
-				elif df == -1:
-					if t[0] < n - 1 and can_move(West):
-						adj_k = 3
-				if adj_k >= 0:
-					go_for = True
+				mz_walk(cur, c, 9999)
+				cur = c
+			if num_items(Items.Gold) >= goal:
+				if get_entity_type() == Entities.Treasure:
+					harvest()
+				return 0
+			ok = use_item(Items.Weird_Substance, cost)
+			if ok:
+				last = -1
+				last_t = None
+			else:
+				g = num_items(Items.Gold)
+				if (g >= lim or num_items(Items.Weird_Substance) < cost) and get_entity_type() == Entities.Treasure:
+					harvest()
+					if num_items(Items.Gold) > g:
+						MZ_CUR = cur
+						return 2
+			nt = None
+			if ok:
+				nt = measure()
+				while nt == t:
+					nt = measure()
+				if nt in own_t:
+					if n == 8:
+						if not (c in prb):
+							if mz_try(c):
+								pend_wk.append(c)
+								lm_brk += 1
+								if len(lm8) < lm_cap or lm_brk >= 4:
+									lm_brk = 0
+									lm8_pend.append(c)
+								MZ_SC = True
+						else:
+							prc = prb[c]
+							if prc != None:
+								for _d in prc:
+									if can_move(_d):
+										if mz_try(c):
+											pend_wk.append(c)
+											lm_brk += 1
+											if len(lm8) < lm_cap or lm_brk >= 4:
+												lm_brk = 0
+												lm8_pend.append(c)
+											MZ_SC = True
+										break
+					pref_t = nt
+					continue
+			if c in paths:
+				p = paths[c]
+				x = c
+				got = False
+				got_x = -1
+				if not (x in prb):
+					if mz_try(x):
+						got = True
+						got_x = x
 				else:
-					if MZ_LAZY:
-						MZ_LAZY = False
-						MZ_PATH = mz_paths(home)
-						paths = MZ_PATH
-					if len(pend_wk) > 0:
+					prx = prb[x]
+					if prx != None:
+						for _d in prx:
+							if can_move(_d):
+								if mz_try(x):
+									got = True
+									got_x = x
+								break
+				wk = [x]
+				brk = False
+				lp1 = len(p) - 1
+				for i in range(lp1, -1, -1):
+					k = p[i]
+					move(rdirs[k])
+					x -= dd[k]
+					wk.append(x)
+					t2 = measure()
+					if t2 == None:
+						brk = True
+						break
+					if t2 != nt and t2 in own_t:
+						brk = True
+						pref_t = t2
+						break
+					if not (x in prb):
+						if mz_try(x):
+							got = True
+							got_x = x
+					else:
+						prx = prb[x]
+						if prx != None:
+							for _d in prx:
+								if can_move(_d):
+									if mz_try(x):
+										got = True
+										got_x = x
+									break
+				if got:
+					if (n == 8) and got_x >= 0:
+						lm_brk += 1
+						if len(lm8) < lm_cap or lm_brk >= 4:
+							lm_brk = 0
+							lm8_pend.append(got_x)
+					if brk or (measure() in own_t):
+						for x2 in wk:
+							pend_wk.append(x2)
+						MZ_SC = True
+					else:
 						adj = MZ_ADJ
 						q = []
-						for x2 in pend_wk:
+						for x2 in wk:
 							if x2 in paths:
 								lx2 = len(paths[x2])
 								for k in adj[x2]:
@@ -1707,6 +2005,13 @@ def mz_serve3(goal, per, cost, g0, park):
 										q.append(x2)
 						j = 0
 						while j < len(q):
+							if j % 6 == 0:
+								t3 = measure()
+								if t3 in own_t:
+									for x2 in wk:
+										pend_wk.append(x2)
+									pref_t = t3
+									break
 							x2 = q[j]
 							j += 1
 							px = paths[x2]
@@ -1722,19 +2027,175 @@ def mz_serve3(goal, per, cost, g0, park):
 									q.append(y)
 						MZ_PATH = paths
 						MZ_SC = True
-						pend_wk = []
-					if num_items(Items.Gold) >= goal:
-						return 0
-					go_for = cur == home and c in paths and len(paths[c]) <= race
+				cur = x
+			else:
+				mz_walk(cur, home, 9999)
+				cur = home
+			continue
+		# NON-OWN TREASURE PATH
+		c = t[0] + t[1] * n
+		go_for = False
+		adj_k = -1
+		if c != last:
+			last = c
+			last_t = t
+			g_now = num_items(Items.Gold)
+			if g_now >= goal:
+				return 0
+			if g_now > lim:
+				MZ_CUR = cur
+				return 1
+			seen = get_time()
+			df = c - cur
+			if df == n:
+				if can_move(North):
+					adj_k = 0
+			elif df == -n:
+				if can_move(South):
+					adj_k = 2
+			elif df == 1:
+				if t[0] > 0 and can_move(East):
+					adj_k = 1
+			elif df == -1:
+				if t[0] < n - 1 and can_move(West):
+					adj_k = 3
+			if adj_k >= 0:
+				go_for = True
+			else:
+				if MZ_LAZY:
+					adj = MZ_ADJ
+					if lp_q == None:
+						lp_race = race
+						if len(own) < MZ_PRX:
+							lp_race = 999
+						lp_p = {home: []}
+						lp_q = [home]
+						lp_i = 0
+					intr_p = False
+					while lp_i < len(lp_q):
+						if lp_i % 6 == 0:
+							t3 = measure()
+							if t3 in own_t:
+								pref_t = t3
+								intr_p = True
+								break
+						x = lp_q[lp_i]
+						lp_i += 1
+						px = lp_p[x]
+						if len(px) >= lp_race and not (x in own):
+							continue
+						for k in adj[x]:
+							y = x + dd[k]
+							if not (y in lp_p):
+								lp_p[y] = px + [k]
+								lp_q.append(y)
+					if intr_p:
+						continue
+					MZ_LAZY = False
+					MZ_PATH = lp_p
+					paths = lp_p
+					lp_q = None
+				if len(pend_wk) > 0:
+					adj = MZ_ADJ
+					q = []
+					for x2 in pend_wk:
+						if x2 in paths:
+							lx2 = len(paths[x2])
+							for k in adj[x2]:
+								y = x2 + dd[k]
+								if not (y in paths):
+									if lx2 < race:
+										paths[y] = paths[x2] + [k]
+										q.append(y)
+								elif lx2 + 1 < len(paths[y]):
+									paths[y] = paths[x2] + [k]
+									q.append(y)
+								elif len(paths[y]) + 1 < lx2:
+									paths[x2] = paths[y] + [bk[k]]
+									lx2 = len(paths[x2])
+									q.append(x2)
+					j = 0
+					intr_p = False
+					while j < len(q):
+						if j % 6 == 0:
+							t3 = measure()
+							if t3 in own_t:
+								pref_t = t3
+								intr_p = True
+								break
+						x2 = q[j]
+						j += 1
+						px = paths[x2]
+						L = len(px) + 1
+						for k in adj[x2]:
+							y = x2 + dd[k]
+							if not (y in paths):
+								if L <= race:
+									paths[y] = px + [k]
+									q.append(y)
+							elif L < len(paths[y]):
+								paths[y] = px + [k]
+								q.append(y)
+					MZ_PATH = paths
+					MZ_SC = True
+					if intr_p:
+						continue
+					pend_wk = []
+				go_for = cur == home and c in paths and len(paths[c]) <= race
+				if not go_for and (n == 8) and len(lm8_pend) > 0:
+					src8 = lm8_pend.pop()
+					adj8 = MZ_ADJ
+					if src8 in adj8:
+						d8 = {src8: 0}
+						p8 = {src8: -1}
+						q8 = [src8]
+						i8 = 0
+						intr8 = False
+						while i8 < len(q8):
+							if i8 % 8 == 0 and measure() in own_t:
+								intr8 = True
+								break
+							x8 = q8[i8]
+							i8 += 1
+							dd8 = d8[x8] + 1
+							for k8 in adj8[x8]:
+								y8 = x8 + dd[k8]
+								if not (y8 in d8) and y8 in adj8:
+									d8[y8] = dd8
+									p8[y8] = k8
+									q8.append(y8)
+						if not intr8:
+							if len(lm8) < lm_cap:
+								lm8.append((d8, p8))
+							else:
+								lm8[lm_rot] = (d8, p8)
+								lm_rot = (lm_rot + 1) % lm_cap
+						else:
+							lm8_pend.append(src8)
+				if not go_for and n == 16 and cur == home:
+					hp_cnt += 1
+					if hp_cnt >= 6:
+						hp_cnt = 0
+						if not (home in prb):
+							if mz_try(home):
+								pend_wk.append(home)
+								MZ_SC = True
+						else:
+							prh = prb[home]
+							if prh != None:
+								for _dh in prh:
+									if can_move(_dh):
+										if mz_try(home):
+											pend_wk.append(home)
+											MZ_SC = True
+										break
+
 		elif MZ_LOST > 0 and not (c in known) and (c % n) * MZ_GX // n + ((c // n) * MZ_GY // n) * MZ_GX == MZ_ME:
 			deadline = seen + MZ_LOST
-			while c == last and get_time() < deadline:
-				t = measure()
-				if t == None:
-					c = -2
-				else:
-					c = t[0] + t[1] * n
-			if c == last:
+			lt_p = t
+			while measure() == lt_p and get_time() < deadline:
+				pass
+			if measure() == lt_p:
 				x = get_pos_x() + get_pos_y() * n
 				p = mz_seek(c, True)
 				if get_pos_x() + get_pos_y() * n == c:
@@ -1755,6 +2216,7 @@ def mz_serve3(goal, per, cost, g0, park):
 								adj[x].append(k)
 								adj[y].append(bk[k])
 							own[y] = True
+							own_t[(y % n, y // n)] = y
 							if x in paths:
 								if not (y in paths) or len(paths[x]) + 1 < len(paths[y]):
 									paths[y] = paths[x] + [k]
@@ -1777,6 +2239,7 @@ def mz_serve3(goal, per, cost, g0, park):
 								adj[x].append(k)
 								adj[y] = [bk[k]]
 								own[y] = True
+								own_t[(y % n, y // n)] = y
 								if x in paths:
 									paths[y] = paths[x] + [k]
 								st2.append(k)
@@ -1794,40 +2257,25 @@ def mz_serve3(goal, per, cost, g0, park):
 									x -= dd[k]
 				for i in range(len(p) - 1, -1, -1):
 					move(rdirs[p[i]])
-			elif c >= 0:
-				pref_c = c
-				pref_t = t
 		elif c in known:
 			deadline = seen + MZ_RESCUE
 			is_early = seen < MZ_UP + MZ_EARLY
 			if is_early:
 				deadline = seen + MZ_RESCUE_E
-			while c == last and get_time() < deadline:
-				t = measure()
-				if t == None:
-					c = -2
-				else:
-					c = t[0] + t[1] * n
-			go_for = c == last
+			lt_p = t
+			while measure() == lt_p and get_time() < deadline:
+				pass
+			go_for = measure() == lt_p
 			if go_for and MZ_ADOPT > 0 and not is_early and c in MZ_ADJ:
 				adopt = c
-			elif not go_for and c >= 0:
-				pref_c = c
-				pref_t = t
 		else:
-			while c == last:
-				t = measure()
-				if t == None:
-					c = -2
-				else:
-					c = t[0] + t[1] * n
-			if c >= 0:
-				pref_c = c
-				pref_t = t
+			lt_p = t
+			while measure() == lt_p:
+				pass
+			continue
 		if go_for:
 			aborted = False
 			abt_t = None
-			abt_y = -1
 			if adj_k >= 0:
 				move(dirs[adj_k])
 				adj = MZ_ADJ
@@ -1846,30 +2294,19 @@ def mz_serve3(goal, per, cost, g0, park):
 				cur = c
 			elif cur == home and c in paths:
 				pc = paths[c]
-				if not (c in own):
-					# racing: abort immediately if another drone solves c first
-					x = cur
-					step = 0
-					for k in pc:
-						if step > 0:
-							t2 = measure()
-							if t2 == None:
-								aborted = True
-								break
-							y2 = t2[0] + t2[1] * n
-							if y2 != c:
-								aborted = True
-								abt_t = t2
-								abt_y = y2
-								break
-						move(dirs[k])
-						x += dd[k]
-						step += 1
-					cur = x
-				else:
-					for k in pc:
-						move(dirs[k])
-					cur = c
+				x = cur
+				step = 0
+				for k in pc:
+					if step > 0:
+						t2 = measure()
+						if t2 != t:
+							aborted = True
+							abt_t = t2
+							break
+					move(dirs[k])
+					x += dd[k]
+					step += 1
+				cur = x
 			elif MZ_VIA and cur in paths and c in paths:
 				p = paths[cur]
 				q = paths[c]
@@ -1877,83 +2314,78 @@ def mz_serve3(goal, per, cost, g0, park):
 				m = min(len(p), len(q))
 				while j < m and p[j] == q[j]:
 					j += 1
-				if not (MZ_SC and mz_walk(cur, c, len(p) + len(q) - 2 * j)):
-					if not (c in own):
-						x = cur
-						step = 0
-						for i in range(len(p) - 1, j - 1, -1):
+				via_d = len(p) + len(q) - 2 * j
+				if not (MZ_SC and via_d > 4 and mz_walk(cur, c, via_d)):
+					x = cur
+					step = 0
+					for i in range(len(p) - 1, j - 1, -1):
+						if step > 0:
+							t2 = measure()
+							if t2 != t:
+								aborted = True
+								abt_t = t2
+								break
+						k = p[i]
+						move(rdirs[k])
+						x -= dd[k]
+						step += 1
+					if not aborted:
+						for i in range(j, len(q)):
 							if step > 0:
 								t2 = measure()
-								if t2 == None:
-									aborted = True
-									break
-								y2 = t2[0] + t2[1] * n
-								if y2 != c:
+								if t2 != t:
 									aborted = True
 									abt_t = t2
-									abt_y = y2
 									break
-							k = p[i]
-							move(rdirs[k])
-							x -= dd[k]
+							k = q[i]
+							move(dirs[k])
+							x += dd[k]
 							step += 1
-						if not aborted:
-							for i in range(j, len(q)):
-								if step > 0:
-									t2 = measure()
-									if t2 == None:
-										aborted = True
-										break
-									y2 = t2[0] + t2[1] * n
-									if y2 != c:
-										aborted = True
-										abt_t = t2
-										abt_y = y2
-										break
-								k = q[i]
-								move(dirs[k])
-								x += dd[k]
-								step += 1
-						cur = x
-					else:
-						for i in range(len(p) - 1, j - 1, -1):
-							move(rdirs[p[i]])
-						for i in range(j, len(q)):
-							move(dirs[q[i]])
-						cur = c
+					cur = x
 				else:
 					cur = c
 			else:
 				mz_walk(cur, c, 9999)
 				cur = c
 			if aborted:
-				if abt_y >= 0 and abt_y in own:
-					pref_c = abt_y
+				if abt_t in own_t:
 					pref_t = abt_t
 				elif cur in paths and cur != home:
 					p = paths[cur]
 					x = cur
 					got = False
-					if not (x in prb) or len(prb[x]) > 0:
+					if not (x in prb):
 						got = mz_try(x)
+					else:
+						prx = prb[x]
+						if prx != None:
+							for _d in prx:
+								if can_move(_d):
+									got = mz_try(x)
+									break
 					wk = [x]
 					for i in range(len(p) - 1, -1, -1):
 						t2 = measure()
-						if t2 != None:
-							y = t2[0] + t2[1] * n
-							if y in own:
-								pref_c = y
-								pref_t = t2
-								break
-						else:
+						if t2 == None:
+							break
+						if t2 in own_t:
+							pref_t = t2
 							break
 						k = p[i]
 						move(rdirs[k])
 						x -= dd[k]
 						wk.append(x)
-						if not (x in prb) or len(prb[x]) > 0:
+						if not (x in prb):
 							if mz_try(x):
 								got = True
+						else:
+							prx = prb[x]
+							if prx != None:
+								for _d in prx:
+									if can_move(_d):
+										if mz_try(x):
+											got = True
+										break
 					if got:
 						for x2 in wk:
 							pend_wk.append(x2)
@@ -1967,8 +2399,13 @@ def mz_serve3(goal, per, cost, g0, park):
 			ok = use_item(Items.Weird_Substance, cost)
 			if ok:
 				last = -1
+				last_t = None
 			if adopt >= 0:
 				mz_adopt(adopt)
+				for ox_i in own:
+					ot_k = (ox_i % n, ox_i // n)
+					if not (ot_k in own_t):
+						own_t[ot_k] = ox_i
 				adopt = -1
 			if not ok:
 				g = num_items(Items.Gold)
@@ -1977,51 +2414,71 @@ def mz_serve3(goal, per, cost, g0, park):
 					if num_items(Items.Gold) > g:
 						MZ_CUR = cur
 						return 2
-			nxt = -1
 			nt = None
 			if ok:
 				nt = measure()
-				while nt != None and nt[0] + nt[1] * n == c:
+				while nt == t:
 					nt = measure()
-				if nt != None:
-					nxt = nt[0] + nt[1] * n
-			if nxt in own:
-				pref_c = nxt
-				pref_t = nt
-			elif adj_k >= 0 and not (c in paths):
+				if nt in own_t:
+					pref_t = nt
+					continue
+			if adj_k >= 0 and not (c in paths):
 				move(rdirs[adj_k])
 				cur = prev_cur
 			elif c in paths:
 				p = paths[c]
 				x = c
 				got = False
-				if not (x in prb) or len(prb[x]) > 0:
-					got = mz_try(x)
+				got_x = -1
+				if not (x in prb):
+					if mz_try(x):
+						got = True
+						got_x = x
+				else:
+					prx = prb[x]
+					if prx != None:
+						for _d in prx:
+							if can_move(_d):
+								if mz_try(x):
+									got = True
+									got_x = x
+								break
 				wk = [x]
 				brk = False
 				lp1 = len(p) - 1
 				for i in range(lp1, -1, -1):
-					if i < lp1:
-						t2 = measure()
-						if t2 != None:
-							y = t2[0] + t2[1] * n
-							if y != nxt and y in own:
-								brk = True
-								pref_c = y
-								pref_t = t2
-								break
-						else:
-							brk = True
-							break
 					k = p[i]
 					move(rdirs[k])
 					x -= dd[k]
 					wk.append(x)
-					if not (x in prb) or len(prb[x]) > 0:
+					t2 = measure()
+					if t2 == None:
+						brk = True
+						break
+					if t2 != nt and t2 in own_t:
+						brk = True
+						pref_t = t2
+						break
+					if not (x in prb):
 						if mz_try(x):
 							got = True
+							got_x = x
+					else:
+						prx = prb[x]
+						if prx != None:
+							for _d in prx:
+								if can_move(_d):
+									if mz_try(x):
+										got = True
+										got_x = x
+									break
 				if got:
-					if brk:
+					if (n == 8) and got_x >= 0:
+						lm_brk += 1
+						if len(lm8) < lm_cap or lm_brk >= 4:
+							lm_brk = 0
+							lm8_pend.append(got_x)
+					if brk or (measure() in own_t):
 						for x2 in wk:
 							pend_wk.append(x2)
 						MZ_SC = True
@@ -2046,6 +2503,13 @@ def mz_serve3(goal, per, cost, g0, park):
 										q.append(x2)
 						j = 0
 						while j < len(q):
+							if j % 6 == 0:
+								t3 = measure()
+								if t3 in own_t:
+									for x2 in wk:
+										pend_wk.append(x2)
+									pref_t = t3
+									break
 							x2 = q[j]
 							j += 1
 							px = paths[x2]
@@ -2372,7 +2836,7 @@ def pw_make(e, t):
 
 def mz_kidq(goal, per, cost, g0, park, q, w):
 	global MZ_MD
-	MZ_MD = max_drones()
+	MZ_MD = 0
 	if q > 1:
 		mz_splitq(goal, per, cost, g0, park, q)
 	else:
@@ -5328,45 +5792,61 @@ def mz_paths(park):
 
 
 def mz_try(x):
+	prb_d = MZ_PROBE
 	adj = MZ_ADJ
-	prb = MZ_PROBE
-	if x in prb:
-		pr = prb[x]
-	else:
-		n = MZ_N
+	n = MZ_N
+	if not (x in prb_d):
 		px = x % n
 		py = x // n
 		ax = adj[x]
 		pr = []
 		if py < n - 1 and not (0 in ax):
-			pr.append((0, North, 2, x + n))
+			pr.append(North)
 		if px < n - 1 and not (1 in ax):
-			pr.append((1, East, 3, x + 1))
+			pr.append(East)
 		if py > 0 and not (2 in ax):
-			pr.append((2, South, 0, x - n))
+			pr.append(South)
 		if px > 0 and not (3 in ax):
-			pr.append((3, West, 1, x - 1))
-		prb[x] = pr
-	if len(pr) == 0:
-		return False
+			pr.append(West)
+		if len(pr) == 0:
+			prb_d[x] = None
+			return False
+		prb_d[x] = pr
+	else:
+		pr = prb_d[x]
+		if pr == None:
+			return False
 	got = False
-	for e in pr:
-		if can_move(e[1]):
+	dd = DD
+	bk = BACK
+	for d in pr:
+		if can_move(d):
 			got = True
-			k = e[0]
-			y = e[3]
+			if d == North:
+				k = 0
+			elif d == East:
+				k = 1
+			elif d == South:
+				k = 2
+			else:
+				k = 3
+			b = bk[k]
+			y = x + dd[k]
 			adj[x].append(k)
 			if y in adj:
-				adj[y].append(e[2])
-				if y in prb:
-					py = prb[y]
-					b = e[2]
-					for j in range(len(py)):
-						if py[j][0] == b:
-							py.pop(j)
-							break
+				adj[y].append(b)
+				if y in prb_d:
+					py = prb_d[y]
+					if py != None:
+						rd = RDIRS[k]
+						for j in range(len(py)):
+							if py[j] == rd:
+								py.pop(j)
+								break
+						if len(py) == 0:
+							prb_d[y] = None
 			else:
-				adj[y] = [e[2]]
+				adj[y] = [b]
 				if not (y in MZ_DP):
 					MZ_DP[y] = MZ_DP[x] + 1
 					MZ_PD[y] = k
@@ -5375,11 +5855,23 @@ def mz_try(x):
 	if got:
 		keep = []
 		ax = adj[x]
-		for e in pr:
-			if not (e[0] in ax):
-				keep.append(e)
-		prb[x] = keep
+		for d in pr:
+			if d == North:
+				k = 0
+			elif d == East:
+				k = 1
+			elif d == South:
+				k = 2
+			else:
+				k = 3
+			if not (k in ax):
+				keep.append(d)
+		if len(keep) > 0:
+			prb_d[x] = keep
+		else:
+			prb_d[x] = None
 	return got
+
 
 
 def mz_dist(a, b):
@@ -6118,7 +6610,7 @@ def mz_life2(me, goal, stop, st, start_at, park):
 			g0 -= sp
 			MZ_MD = max_drones()
 			mz_split(goal, per, cost, g0, park)
-			MZ_MD = max_drones()
+			MZ_MD = 0
 			r = mz_serve3(goal, per, cost, g0, park)
 		if r == 0:
 			return 0
@@ -6184,6 +6676,8 @@ def maze_round(s, goal):
 		MZ_MD = max_drones()
 	clear()
 	act = 200 / (400 * 1.5 ** num_unlocked(Unlocks.Speed))
+	if num_items(Items.Power) > 0:
+		act = act * 0.55
 	# farthest first, so the walks overlap the spawns
 	dist = []
 	for i in range(len(st)):
@@ -6413,7 +6907,13 @@ def mz_explore3(si):
 		kids.append(ks)
 		pending = len(ks)
 		if max_drones() == 1:
-			while pending > 0:
+			nn = n * n
+			adj = []
+			for i in range(nn):
+				adj.append([])
+			oth = ((1, 2, 3), (0, 2, 3), (0, 1, 3), (0, 1, 2))
+			nd = 0
+			while pending > 0 and len(dp) < nn:
 				ks = kids[-1]
 				if len(ks) > 0:
 					k = ks.pop()
@@ -6425,16 +6925,22 @@ def mz_explore3(si):
 					if get_entity_type() == Entities.Treasure and num_items(Items.Gold) < MZ_GOAL:
 						use_item(Items.Weird_Substance, MZ_COST)
 					stack.append(k)
-					nd = dp[c] + 1
+					nd += 1
+					adj[c].append(k)
+					b = bk[k]
+					adj[nc].append(b)
 					c = nc
 					pd[c] = k
 					dp[c] = nd
-					b = bk[k]
 					ks = []
-					for k2 in range(4):
-						if k2 != b and can_move(dirs[k2]):
-							if not ((c + dd[k2]) in dp):
-								ks.append(k2)
+					if b != 0 and can_move(North) and not ((c + n) in dp):
+						ks.append(0)
+					if b != 1 and can_move(East) and not ((c + 1) in dp):
+						ks.append(1)
+					if b != 2 and can_move(South) and not ((c - n) in dp):
+						ks.append(2)
+					if b != 3 and can_move(West) and not ((c - 1) in dp):
+						ks.append(3)
 					kids.append(ks)
 					pending += len(ks)
 				else:
@@ -6442,6 +6948,8 @@ def mz_explore3(si):
 					k = stack.pop()
 					move(rdirs[k])
 					c -= dd[k]
+					nd -= 1
+			MZ_ADJ = adj
 			MZ_PD = pd
 			MZ_DP = dp
 			MZ_CUR = c
@@ -6451,7 +6959,10 @@ def mz_explore3(si):
 		par = {c: c}
 		adj = {c: []}
 		order = [c]
-		while pending > 0:
+		nn = n * n
+		oth = ((1, 2, 3), (0, 2, 3), (0, 1, 3), (0, 1, 2))
+		nd = 0
+		while pending > 0 and len(dp) < nn:
 			ks = kids[-1]
 			if len(ks) > 0:
 				k = ks.pop()
@@ -6463,7 +6974,7 @@ def mz_explore3(si):
 				if get_entity_type() == Entities.Treasure and num_items(Items.Gold) < MZ_GOAL:
 					use_item(Items.Weird_Substance, MZ_COST)
 				stack.append(k)
-				nd = dp[c] + 1
+				nd += 1
 				adj[c].append(k)
 				par[nc] = c
 				c = nc
@@ -6473,10 +6984,14 @@ def mz_explore3(si):
 				b = bk[k]
 				adj[c] = [b]
 				ks = []
-				for k2 in range(4):
-					if k2 != b and can_move(dirs[k2]):
-						if not ((c + dd[k2]) in dp):
-							ks.append(k2)
+				if b != 0 and can_move(North) and not ((c + n) in dp):
+					ks.append(0)
+				if b != 1 and can_move(East) and not ((c + 1) in dp):
+					ks.append(1)
+				if b != 2 and can_move(South) and not ((c - n) in dp):
+					ks.append(2)
+				if b != 3 and can_move(West) and not ((c - 1) in dp):
+					ks.append(3)
 				kids.append(ks)
 				pending += len(ks)
 			else:
@@ -6484,6 +6999,7 @@ def mz_explore3(si):
 				k = stack.pop()
 				move(rdirs[k])
 				c -= dd[k]
+				nd -= 1
 		own = {}
 		cnt = {}
 		for x in order:
@@ -6507,8 +7023,10 @@ def mz_explore3(si):
 		MZ_PAR = par
 		MZ_ORD = order
 		return
-	rx = c % n
-	ry = c // n
+	dx_v = (0, 1, 0, -1)
+	dy_v = (1, 0, -1, 0)
+	cx = 0
+	cy = 0
 	pd = {c: -1}
 	dp = {c: 0}
 	par = {c: c}
@@ -6526,11 +7044,15 @@ def mz_explore3(si):
 			elif nc in si:
 				pd[nc] = k
 				dp[nc] = 1
+				adj[c].append(k)
+				adj[nc] = [bk[k]]
 				found.append(nc)
 			else:
 				ks.append(k)
 	kids.append(ks)
 	pending = len(ks)
+	nd = 0
+	away12 = n == 12
 	while pending > 0:
 		ks = kids[-1]
 		if len(ks) > 0:
@@ -6543,7 +7065,9 @@ def mz_explore3(si):
 			if get_entity_type() == Entities.Treasure and num_items(Items.Gold) < MZ_GOAL:
 				use_item(Items.Weird_Substance, MZ_COST)
 			stack.append(k)
-			nd = dp[c] + 1
+			nd += 1
+			cx += dx_v[k]
+			cy += dy_v[k]
 			adj[c].append(k)
 			par[nc] = c
 			c = nc
@@ -6556,33 +7080,84 @@ def mz_explore3(si):
 			ks2 = []
 			hit = False
 			tie = False
-			cx = c % n - rx
-			cy = c // n - ry
-			tw = [cy < 0, cx < 0, cy > 0, cx > 0]
-			for k2 in range(4):
-				if k2 != b and can_move(dirs[k2]):
-					nc = c + dd[k2]
-					if nc in dp:
-						pass
-					elif nc in si:
-						pd[nc] = k2
+			if b != 0 and can_move(North):
+				nc = c + n
+				if not (nc in dp):
+					if nc in si:
+						pd[nc] = 0
 						dp[nc] = nd + 1
+						adj[c].append(0)
+						adj[nc] = [bk[0]]
 						found.append(nc)
 						hit = True
 						if si[nc] < me:
 							tie = True
-					elif tw[k2]:
-						ks2.append(k2)
+					elif cy < 0:
+						ks2.append(0)
 					else:
-						ks.append(k2)
+						ks.append(0)
+			if b != 1 and can_move(East):
+				nc = c + 1
+				if not (nc in dp):
+					if nc in si:
+						pd[nc] = 1
+						dp[nc] = nd + 1
+						adj[c].append(1)
+						adj[nc] = [bk[1]]
+						found.append(nc)
+						hit = True
+						if si[nc] < me:
+							tie = True
+					elif cx < 0:
+						ks2.append(1)
+					else:
+						ks.append(1)
+			if b != 2 and can_move(South):
+				nc = c - n
+				if not (nc in dp):
+					if nc in si:
+						pd[nc] = 2
+						dp[nc] = nd + 1
+						adj[c].append(2)
+						adj[nc] = [bk[2]]
+						found.append(nc)
+						hit = True
+						if si[nc] < me:
+							tie = True
+					elif cy > 0:
+						ks2.append(2)
+					else:
+						ks.append(2)
+			if b != 3 and can_move(West):
+				nc = c - 1
+				if not (nc in dp):
+					if nc in si:
+						pd[nc] = 3
+						dp[nc] = nd + 1
+						adj[c].append(3)
+						adj[nc] = [bk[3]]
+						found.append(nc)
+						hit = True
+						if si[nc] < me:
+							tie = True
+					elif cx > 0:
+						ks2.append(3)
+					else:
+						ks.append(3)
 			if len(ks2) > 0:
-				ks = ks + ks2
+				if away12:
+					ks = ks2 + ks
+				else:
+					ks = ks + ks2
 			kids.append(ks)
 			pending += len(ks)
 			if hit:
 				h = nd + 1
 				L = nd
-				while L >= 0 and (2 * L > h or (2 * L == h and tie)):
+				min_k = 0
+				if n == 16 and len(order) < 40:
+					min_k = 4
+				while L >= min_k and (2 * L > h or (2 * L == h and tie)):
 					pending -= len(kids[L])
 					kids[L] = []
 					L -= 1
@@ -6591,8 +7166,12 @@ def mz_explore3(si):
 			k = stack.pop()
 			move(rdirs[k])
 			c -= dd[k]
+			nd -= 1
+			cx -= dx_v[k]
+			cy -= dy_v[k]
 	cut = {}
 	for f in found:
+		cut[f] = True
 		j = si[f]
 		h = dp[f]
 		k = pd[f]
