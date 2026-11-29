@@ -613,6 +613,107 @@ def mixed_blk(i, d, n, w, lp, goal):
 	i_wat = Items.Water
 	i_pw = Items.Power
 	rrk = RRK[0]
+	if lp and gn == 1 and g0 == Items.Carrot:
+		e_bush = Entities.Bush
+		c_x = []
+		c_y = []
+		for t in range(N):
+			if (px[t] + py[t]) % 2 == 0:
+				c_x.append(px[t])
+				c_y.append(py[t])
+		nc = len(c_x)
+		while num_items(g0) < v0 and num_items(i_pw) >= LP_PW:
+			if num_items(Items.Wood) < FL4_40 or num_items(Items.Hay) < FL5_40:
+				break
+			for ci_k in range(nc):
+				if num_items(g0) >= v0:
+					return (0, True)
+				rx = c_x[ci_k]
+				ry = c_y[ci_k]
+				go_n(rx, ry, n)
+				e = get_entity_type()
+				if e == e_car:
+					if can_harvest():
+						harvest()
+						if num_items(g0) >= v0:
+							return (0, True)
+					else:
+						continue
+				elif e != None and e != e_grass:
+					harvest()
+				if get_ground_type() != g_soil:
+					till()
+				if plant(e_car):
+					wv = get_water()
+					if (wv < 0.25 and num_items(i_wat) >= 1) or (wv < 0.65 and num_items(i_wat) >= 45):
+						use_item(i_wat)
+					for _r in range(5):
+						comp = get_companion()
+						if comp == None:
+							break
+						if (comp[1][0] + comp[1][1]) % 2 == 1:
+							break
+						if _r < 4:
+							harvest()
+							if not plant(e_car):
+								break
+			for ci_k in range(nc):
+				if num_items(g0) >= v0:
+					return (0, True)
+				rx = c_x[ci_k]
+				ry = c_y[ci_k]
+				go_n(rx, ry, n)
+				e = get_entity_type()
+				if e == e_car:
+					while not can_harvest():
+						if num_items(g0) >= v0:
+							return (0, True)
+					comp = get_companion()
+					if comp != None:
+						cc = comp[0]
+						cp = comp[1]
+						cx = cp[0]
+						cy = cp[1]
+						dx = (cx - rx) % n
+						if dx > n // 2:
+							dx -= n
+						dy = (cy - ry) % n
+						if dy > n // 2:
+							dy -= n
+						for _s in range(abs(dx)):
+							if dx > 0:
+								move(East)
+							else:
+								move(West)
+						for _s in range(abs(dy)):
+							if dy > 0:
+								move(North)
+							else:
+								move(South)
+						e2 = get_entity_type()
+						if e2 != cc and e2 != e_car:
+							if e2 != None and e2 != e_grass:
+								harvest()
+							if cc == e_grass:
+								if get_ground_type() == g_soil:
+									plant(e_grass)
+							else:
+								plant(cc)
+						for _s in range(abs(dx)):
+							if dx > 0:
+								move(West)
+							else:
+								move(East)
+						for _s in range(abs(dy)):
+							if dy > 0:
+								move(South)
+							else:
+								move(North)
+					harvest()
+					if num_items(g0) >= v0:
+						return (0, True)
+		if num_items(g0) >= v0 or num_items(i_pw) < LP_PW:
+			return (0, True)
 	sx = get_pos_x()
 	sy = get_pos_y()
 	bi = 0
@@ -1374,12 +1475,12 @@ def mixed_ham(cl, m, n, k, lp, goal, strip, weird, fm, pi):
 	if fm:
 		nn = n * n
 		wt = []
-		wo = []
 		req = []
+		reqc = []
 		for _z in range(nn):
 			wt.append(None)
-			wo.append(-1)
 			req.append(-1)
+			reqc.append(None)
 	else:
 		for ct in [Entities.Carrot, Entities.Tree, Entities.Bush, Entities.Grass]:
 			YLD[ct] = yield_of(ct)
@@ -1546,48 +1647,47 @@ def mixed_ham(cl, m, n, k, lp, goal, strip, weird, fm, pi):
 				if e != None:
 					if e != Entities.Grass and not can_harvest():
 						if wc == None or wc == e:
+							if wc == e:
+								wt[idx] = None
+							rc = req[idx]
+							if rc >= 0 and wt[rc] == None:
+								wt[rc] = reqc[idx]
 							move(ds[q])
 							continue
 					harvest()
 					if pf_v and num_items(Items.Carrot) >= pf_v:
 						return (k, POLY)
-				rc = req[idx]
-				if rc >= 0:
-					req[idx] = -1
-					if wo[rc] == idx:
-						wt[rc] = None
+				wt[idx] = None
+				req[idx] = -1
 				if c == Entities.Grass:
 					if get_ground_type() == Grounds.Soil:
-						plant(Entities.Grass)
-					if wc != None:
-						if c == ce or c == co:
+						if co == Entities.Grass:
+							till()
+						else:
+							plant(Entities.Grass)
+					if wc == None or c == ce or c == co:
+						mx = 6
+						if c != ce and c != co:
+							mx = 1
+						for _r in range(mx):
 							comp = get_companion()
-							if comp != None:
-								cp = comp[1]
-								cx = cp[0]
-								if cx >= c0_col and cx < c1_col:
-									cy = cp[1]
-									ci = cx + cy * n
-									if ci != idx and wt[ci] == None:
-										cc = comp[0]
-										if cc != Entities.Tree or ce != Entities.Tree or (cx + cy) % 2 == 0:
-											wt[ci] = cc
-											wo[ci] = idx
-											req[idx] = ci
-					else:
-						comp = get_companion()
-						if comp != None:
+							if comp == None:
+								break
+							cc = comp[0]
 							cp = comp[1]
 							cx = cp[0]
+							cy = cp[1]
 							if cx >= c0_col and cx < c1_col:
-								cy = cp[1]
 								ci = cx + cy * n
-								if ci != idx:
-									cc = comp[0]
-									if cc != Entities.Tree or ce != Entities.Tree or (cx + cy) % 2 == 0:
-										wt[ci] = cc
-										wo[ci] = idx
-										req[idx] = ci
+								if ci != idx and (wt[ci] == None or wt[ci] == cc) and (cc != Entities.Tree or ce != Entities.Tree or (cx + cy) % 2 == 0):
+									wt[ci] = cc
+									req[idx] = ci
+									reqc[idx] = cc
+									break
+							elif (cc == ce and (cx + cy) % 2 == 0) or (cc == co and (cx + cy) % 2 == 1):
+								break
+							if _r < mx - 1:
+								plant(Entities.Grass)
 				else:
 					if c == Entities.Carrot and get_ground_type() != Grounds.Soil:
 						till()
@@ -1595,35 +1695,34 @@ def mixed_ham(cl, m, n, k, lp, goal, strip, weird, fm, pi):
 						PEND[IT[c]] += YLD[c]
 						if wc == None and get_water() < WM_LO and num_items(Items.Water) >= 1:
 							use_item(Items.Water)
-						if wc != None:
-							if c == ce or c == co or (c == Entities.Bush and ce == Entities.Tree):
+						if wc == None or c == ce or c == co or (c == Entities.Bush and ce == Entities.Tree):
+							mx = 1
+							if c == Entities.Tree:
+								if co == Entities.Carrot:
+									mx = 2
+								else:
+									mx = 4
+							for _r in range(mx):
 								comp = get_companion()
-								if comp != None:
-									cp = comp[1]
-									cx = cp[0]
-									if cx >= c0_col and cx < c1_col:
-										cy = cp[1]
-										ci = cx + cy * n
-										if ci != idx and wt[ci] == None:
-											cc = comp[0]
-											if cc != Entities.Tree or ce != Entities.Tree or (cx + cy) % 2 == 0:
-												wt[ci] = cc
-												wo[ci] = idx
-												req[idx] = ci
-						else:
-							comp = get_companion()
-							if comp != None:
+								if comp == None:
+									break
+								cc = comp[0]
 								cp = comp[1]
 								cx = cp[0]
+								cy = cp[1]
 								if cx >= c0_col and cx < c1_col:
-									cy = cp[1]
 									ci = cx + cy * n
-									if ci != idx:
-										cc = comp[0]
-										if cc != Entities.Tree or ce != Entities.Tree or (cx + cy) % 2 == 0:
-											wt[ci] = cc
-											wo[ci] = idx
-											req[idx] = ci
+									if ci != idx and (wt[ci] == None or wt[ci] == cc) and (cc != Entities.Tree or ce != Entities.Tree or (cx + cy) % 2 == 0):
+										wt[ci] = cc
+										req[idx] = ci
+										reqc[idx] = cc
+										break
+								elif (cc == ce and (cx + cy) % 2 == 0) or (cc == co and (cx + cy) % 2 == 1):
+									break
+								if _r < mx - 1:
+									harvest()
+									if not plant(c):
+										break
 				move(ds[q])
 		elif fm:
 			for q in range(t, t + n):
@@ -9491,7 +9590,7 @@ def farm(item, amount):
 		c = cells * 2 * m
 		if num_unlocked(Unlocks.Cactus) == 2 and num_unlocked(Unlocks.Expand) >= 7:
 			k = (amount - num_items(Items.Pumpkin) + cells * 6 * m - 1) // (cells * 6 * m)
-			c = max(c, k * cells * m * 1.26 + 256 - 5500)
+			c = max(c, k * cells * m * 1.26 + 256)
 		elif num_items(Items.Carrot) < c:
 			# the seeds of every round this purchase still needs in one go: carrot passes between
 			# pumpkin rounds start on a cleared field
