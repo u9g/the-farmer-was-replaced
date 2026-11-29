@@ -4285,38 +4285,51 @@ def pk_pass(px, py, L, seed, i, n, a, pdir, first, next_t, pdir_init, all_t):
 	gy = GO_Y[n]
 	ft = PK_FT
 	fa = PK_FA
-	if n >= 12 and L <= 16:
-		ft = 4.2
-		fa = 2
-	allow_f = n <= 8 or L <= 16
+	allow_f = n <= 8 or L <= 16 or num_items(I_WS) < 100
+	if n == 8 and L == 16:
+		ft = 2.8
+	elif n == 12 and L <= 16:
+		if num_items(i_frt) >= 18:
+			ft = 2.6
+			fa = 1
+		else:
+			ft = 4.2
+			fa = 2
+	elif n >= 16:
+		_fr = num_items(i_frt)
+		if a <= 1:
+			ft = 2.2
+			fa = 2
+		elif a == 2 and _fr >= 5:
+			ft = 3.4
+			fa = 2
+		else:
+			ft = 4.2
+			fa = 2
 	while todo:
 		nt = []
 		lt = len(todo)
 		alone = lt == 1
-		fert = lt <= fa and get_time() - t0 >= ft
+		fert = allow_f and lt <= fa and get_time() - t0 >= ft
 		if not alone and not fert:
 			for t in todo:
 				if t == next_t[at]:
 					move(pdir[at])
-					cx = px[t]
-					cy = py[t]
 				else:
-					tx = px[t]
-					ty = py[t]
-					dx = tx - cx
+					dx = px[t] - px[at]
 					if dx:
 						for _d in gx[dx]:
 							move(_d)
-						cx = tx
-					dy = ty - cy
+					dy = py[t] - py[at]
 					if dy:
 						for _d in gy[dy]:
 							move(_d)
-						cy = ty
 				at = t
 				e = get_entity_type()
 				if e == e_pk:
 					if not can_harvest():
+						if lt <= 6 and get_water() < 0.25 and num_items(i_wat) >= wwg:
+							use_item(i_wat)
 						nt.append(t)
 				else:
 					if e != e_dp:
@@ -4332,39 +4345,35 @@ def pk_pass(px, py, L, seed, i, n, a, pdir, first, next_t, pdir_init, all_t):
 					if _w < 0.5:
 						_s = num_items(i_wat)
 						if _s >= wwg:
-							if _s >= 4:
+							if _s >= 4 and (n < 16 or _s >= 20):
 								if _s < 40 or wwg == 125:
 									use_item(i_wat, 2 - _w // 0.25)
 								else:
 									use_item(i_wat, 3 - _w // 0.25)
-							else:
+							elif n < 16 or _w < 0.25:
 								use_item(i_wat)
 					nt.append(t)
 		else:
 			for t in todo:
 				if t == next_t[at]:
 					move(pdir[at])
-					cx = px[t]
-					cy = py[t]
 				else:
-					tx = px[t]
-					ty = py[t]
-					dx = tx - cx
+					dx = px[t] - px[at]
 					if dx:
 						for _d in gx[dx]:
 							move(_d)
-						cx = tx
-					dy = ty - cy
+					dy = py[t] - py[at]
 					if dy:
 						for _d in gy[dy]:
 							move(_d)
-						cy = ty
 				at = t
 				while True:
 					e = get_entity_type()
 					if e == e_pk:
 						if can_harvest():
 							break
+						if alone and get_water() < 0.25 and num_items(i_wat) >= wwg:
+							use_item(i_wat)
 						if not fert and alone and allow_f and get_time() - t0 >= ft:
 							fert = True
 						if fert and num_items(i_frt) >= wg:
@@ -4387,12 +4396,12 @@ def pk_pass(px, py, L, seed, i, n, a, pdir, first, next_t, pdir_init, all_t):
 						if _w < 0.5:
 							_s = num_items(i_wat)
 							if _s >= wwg:
-								if _s >= 4:
+								if _s >= 4 and (n < 16 or _s >= 20):
 									if _s < 40 or wwg == 125:
 										use_item(i_wat, 2 - _w // 0.25)
 									else:
 										use_item(i_wat, 3 - _w // 0.25)
-								else:
+								elif n < 16 or _w < 0.25:
 									use_item(i_wat)
 						if not fert and alone and allow_f and get_time() - t0 >= ft:
 							fert = True
@@ -4424,7 +4433,7 @@ def pumpkin_round(goal):
 		if n >= 16:
 			pc = 0.92
 		elif n == 8 and d == 4:
-			pc = 1.20
+			pc = 1.26
 		elif n == 8 and d == 2:
 			pc = 1.26
 		elif n == 6:
