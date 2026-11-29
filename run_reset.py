@@ -2686,8 +2686,14 @@ def mz_serve3(goal, per, cost, g0, park):
 										med_st = 0
 										sc_re = 0
 
-		elif MZ_LOST > 0 and not (c in known) and (c % n) * MZ_GX // n + ((c // n) * MZ_GY // n) * MZ_GX == MZ_ME:
-			deadline = seen + MZ_LOST
+		elif MZ_LOST > 0 and not (c in known) and ((c % n) * MZ_GX // n + ((c // n) * MZ_GY // n) * MZ_GX == MZ_ME or (is_m4 and seen >= MZ_UP + 6.0 and ((ty < n - 1 and (c + n) in known) or (ty > 0 and (c - n) in known) or (tx < n - 1 and (c + 1) in known) or (tx > 0 and (c - 1) in known)))):
+			_lw = MZ_LOST
+			if is_m4 and seen >= MZ_UP + 6.0:
+				if (c % n) * MZ_GX // n + ((c // n) * MZ_GY // n) * MZ_GX == MZ_ME:
+					_lw = 1.2
+				else:
+					_lw = 1.6
+			deadline = seen + _lw
 			lt_p = t
 			if chk_md:
 				if buy_md:
@@ -2707,6 +2713,29 @@ def mz_serve3(goal, per, cost, g0, park):
 				while measure() == lt_p and get_time() < deadline:
 					pass
 			if measure() == lt_p:
+				_pre = None
+				_used_w = False
+				_bv = cur
+				if is_m4:
+					_bd = abs(cur % n - tx) + abs(cur // n - ty)
+					for _kv in known:
+						_kd = abs(_kv % n - tx) + abs(_kv // n - ty)
+						if _kd < _bd:
+							_bd = _kd
+							_bv = _kv
+							if _bd == 1:
+								break
+					if _bv != cur:
+						if cur == home and _bv in paths:
+							_pre = []
+							for _pk in paths[_bv]:
+								if measure() != lt_p:
+									break
+								move(dirs[_pk])
+								_pre.append(_pk)
+						else:
+							mz_walk(cur, _bv, 9999)
+							_used_w = True
 				x = get_pos_x() + get_pos_y() * n
 				p = mz_seek(c, True)
 				if get_pos_x() + get_pos_y() * n == c:
@@ -2766,13 +2795,32 @@ def mz_serve3(goal, per, cost, g0, park):
 									k = st2.pop()
 									move(rdirs[k])
 									x -= dd[k]
+						if is_m4:
+							MZ_LAZY = True
+							lp_q = None
+							if use_med:
+								sc_re += 1
 				for i in range(len(p) - 1, -1, -1):
 					move(rdirs[p[i]])
+				if is_m4:
+					if _pre != None:
+						for i in range(len(_pre) - 1, -1, -1):
+							move(rdirs[_pre[i]])
+					elif _used_w:
+						mz_walk(_bv, cur, 9999)
 		elif c in known:
 			deadline = seen + MZ_RESCUE
 			is_early = seen < MZ_UP + MZ_EARLY
 			if is_early:
 				deadline = seen + MZ_RESCUE_E
+			elif is_m4:
+				if c in paths:
+					_rd = len(paths[c])
+				else:
+					_rd = abs(cur % n - tx) + abs(cur // n - ty)
+				if _rd > 12:
+					_rd = 12
+				deadline = seen + 0.55 + 0.04 * _rd
 			lt_p = t
 			if chk_md:
 				if buy_md:
@@ -2792,7 +2840,7 @@ def mz_serve3(goal, per, cost, g0, park):
 				while measure() == lt_p and get_time() < deadline:
 					pass
 			go_for = measure() == lt_p
-			if go_for and MZ_ADOPT > 0 and not is_early and c in MZ_ADJ:
+			if go_for and MZ_ADOPT > 0 and not is_early and (not is_m4 or seen >= MZ_UP + 7.5) and c in MZ_ADJ:
 				adopt = c
 		else:
 			lt_p = t
@@ -2931,6 +2979,9 @@ def mz_serve3(goal, per, cost, g0, park):
 				last_t = None
 			if ok and adopt >= 0:
 				mz_adopt(adopt)
+				if is_m4:
+					MZ_LAZY = True
+					lp_q = None
 				if use_med:
 					sc_re += 1
 				for ox_i in own:
@@ -8937,7 +8988,7 @@ def mz_adopt(c):
 		i += 1
 		for k in adj[x]:
 			y = x + DX[k] + DY[k] * n
-			if not (y in own) and y in adj:
+			if not (y in own) and y in adj and (n != 16 or not (y in MZ_SI)):
 				own[y] = True
 				q.append(y)
 
@@ -8971,12 +9022,17 @@ def mz_life2(me, goal, stop, st, start_at, park):
 	global MZ_GOAL
 	MZ_N = n
 	MZ_ME = me
+	si = {}
+	for i in range(len(st)):
+		si[st[i]] = i
 	if len(st) < 16:
 		MZ_RESCUE = 2.0
 		MZ_ADOPT = 4
 	else:
+		global MZ_SI
+		MZ_SI = si
 		MZ_RESCUE = 1.0
-		MZ_ADOPT = 4
+		MZ_ADOPT = 12
 	if max_drones() == 2:
 		MZ_RACE = 4
 	elif max_drones() == 4 or max_drones() == 8:
@@ -8986,9 +9042,6 @@ def mz_life2(me, goal, stop, st, start_at, park):
 	MZ_COST = cost
 	MZ_GOAL = goal
 	per = n * n * m
-	si = {}
-	for i in range(len(st)):
-		si[st[i]] = i
 	if len(st) == 1:
 		root = get_pos_x() + get_pos_y() * n
 		plant(Entities.Bush)
