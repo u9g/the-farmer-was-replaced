@@ -4124,6 +4124,8 @@ def bd_job(i, d, x):
 
 
 def bd_cells_n():
+	if get_world_size() == 12 and drones() == 4:
+		return B3_CELLS_12
 	# cactus in one round of the 3-wide band layout, for yield estimates (cells squared times the
 	# cactus multiplier): the field less the empty diagonals, plus a connector in each and less
 	# the cell left empty beside each connector that is not in a corner
@@ -4222,7 +4224,720 @@ def cj_sort(ch):
 		go_n(R[best][0], R[best][1], get_world_size())
 		cj_fix(best, ch, V, wl)
 
-def cactus_round(weird, R):
+
+# ---- m3 unified 3-wide cactus engine v22 (m3_v22_orig.py) ----
+B3_PLAN_12_C = None
+B3_CELLS_12 = 111
+B3_LT_12 = -99.0
+B3_PLAN_16_C = None
+B3_LT_16 = -99.0
+
+def b3_get_plan12():
+	global B3_PLAN_12_C
+	if B3_PLAN_12_C == None:
+		B3_PLAN_12_C = ((((0, 2, 0, None), (2, 1, 0, 1, (3,)), (0, 11, 9, None), (2, 11, 10, 1, (0,)), (0, 0, 10, None), (0, 0, 9, (2,)), (0, 0, 11, (0, 0)), (0, 1, 11, (1,)), (0, 2, 11, (1,)), (0, 5, 11, (1, 1, 1)), (0, 6, 10, (1, 2)), (0, 7, 9, (1, 2)), (1, 8, 9, 1, (1,)), (0, 7, 10, None), (0, 7, 11, (0,)), (0, 8, 11, (1,)), (0, 9, 11, (1,)), (0, 10, 11, (1,)), (0, 6, 11, (3, 3, 3, 3))), ((2, 0), (1, 0), (1, 1), (0, 0), (0, 11), (1, 11), (2, 11), (11, 11), (11, 10), (0, 10), (0, 9), (11, 9), (10, 10), (10, 11), (9, 11), (8, 11), (7, 11), (6, 11), (5, 11), (6, 10), (7, 10), (7, 9), (8, 9), (9, 9), (8, 8)), ((8, 9, True, False, True, True, ()), (11, 10, False, True, True, True, (1, 1, 1, 0)), (1, 0, True, True, True, False, (1, 1, 0, 0))), ((((2, 11), (1, 11), (0, 11), (0, 10), (0, 9), (3, 11), (2, 10), (1, 9), (0, 8)), ([(1, 5, False), (2, 6, True), (3, 1, True)], [(1, 0, False), (3, 2, True)], [(1, 1, False), (2, 3, True)], [(0, 2, False), (2, 4, True)], [(0, 3, False), (1, 7, False), (2, 8, True)]), 5, (((2, 6), (3, 1)), ((3, 2),), ((2, 3),), ((2, 4),), ((2, 8),)), (((1, 5),), ((1, 0),), ((1, 1),), ((0, 2),), ((0, 3), (1, 7))), (((), (3,), (3, 3), (3, 3, 2), (3, 3, 2, 2)), ((1,), (), (3,), (3, 2), (3, 2, 2)), ((1, 1), (1,), (), (2,), (2, 2)), ((1, 1, 0), (1, 0), (0,), (), (2,)), ((1, 1, 0, 0), (1, 0, 0), (0, 0), (0,), ()))), (((10, 11), (9, 11), (8, 11), (7, 11), (6, 11), (7, 10), (11, 11), (10, 10), (6, 10), (5, 11), (7, 9)), ([(1, 6, False), (2, 7, True), (3, 1, True)], [(1, 0, False), (3, 2, True)], [(1, 1, False), (3, 3, True)], [(1, 2, False), (2, 5, True), (3, 4, True)], [(1, 3, False), (2, 8, True), (3, 9, True)], [(0, 3, False), (2, 10, True), (3, 8, True)]), 6, (((2, 7), (3, 1)), ((3, 2),), ((3, 3),), ((2, 5), (3, 4)), ((2, 8), (3, 9)), ((2, 10), (3, 8))), (((1, 6),), ((1, 0),), ((1, 1),), ((1, 2),), ((1, 3),), ((0, 3),)), (((), (3,), (3, 3), (3, 3, 3), (3, 3, 3, 3), (3, 3, 3, 2)), ((1,), (), (3,), (3, 3), (3, 3, 3), (3, 3, 2)), ((1, 1), (1,), (), (3,), (3, 3), (3, 2)), ((1, 1, 1), (1, 1), (1,), (), (3,), (2,)), ((1, 1, 1, 1), (1, 1, 1), (1, 1), (1,), (), (1, 2)), ((1, 1, 1, 0), (1, 1, 0), (1, 0), (0,), (3, 0), ())))), ((7, 9, None), (8, 11, (1, 0, 0)), (5, 11, (3, 3, 3)), (1, 11, (3, 3, 3, 3)), (0, 10, (3, 2)), (10, 10, (3, 3)), (0, 0, (1, 1, 0, 0))), (), (7, 10)), (((1, 3, 2, 2, None), (0, 5, 0, None), (0, 6, 0, (1,)), (0, 7, 0, (1,)), (0, 8, 0, (1,)), (0, 8, 1, (0,)), (0, 9, 1, (1,)), (0, 9, 0, (2,)), (0, 10, 0, (1,)), (0, 8, 2, (3, 3, 0, 0)), (2, 7, 2, 5, (3,))), ((3, 2), (4, 2), (4, 1), (3, 1), (5, 1), (5, 0), (4, 0), (6, 0), (7, 0), (8, 0), (8, 1), (8, 2), (7, 2), (6, 2), (6, 3), (5, 3), (5, 4), (4, 4), (4, 5), (3, 5), (3, 6), (4, 6), (5, 5), (6, 4), (7, 3), (9, 1), (9, 0), (10, 0), (3, 7), (2, 6)), ((3, 6, True, True, True, True, ()), (4, 5, True, True, True, True, (1, 2)), (5, 4, True, True, True, True, (1, 2)), (6, 3, True, True, True, True, (1, 2)), (7, 2, True, True, True, False, (1, 2)), (4, 1, True, True, True, True, (3, 3, 3, 2)), (3, 2, True, True, True, True, (3, 0))), ((((5, 0), (6, 0), (7, 0), (8, 0), (8, 1), (9, 0), (5, 1), (4, 0), (8, 2), (9, 1), (10, 0)), ([(0, 6, False), (1, 1, False), (3, 7, True)], [(1, 2, False), (3, 0, True)], [(1, 3, False), (3, 1, True)], [(0, 4, False), (1, 5, False), (3, 2, True)], [(0, 8, False), (1, 9, False), (2, 3, True)], [(0, 9, False), (1, 10, False), (3, 3, True)]), 6, (((3, 7),), ((3, 0),), ((3, 1),), ((3, 2),), ((2, 3),), ((3, 3),)), (((0, 6), (1, 1)), ((1, 2),), ((1, 3),), ((0, 4), (1, 5)), ((0, 8), (1, 9)), ((0, 9), (1, 10))), (((), (1,), (1, 1), (1, 1, 1), (1, 1, 1, 0), (1, 1, 1, 1)), ((3,), (), (1,), (1, 1), (1, 1, 0), (1, 1, 1)), ((3, 3), (3,), (), (1,), (1, 0), (1, 1)), ((3, 3, 3), (3, 3), (3,), (), (0,), (1,)), ((3, 3, 3, 2), (3, 3, 2), (3, 2), (2,), (), (1, 2)), ((3, 3, 3, 3), (3, 3, 3), (3, 3), (3,), (3, 0), ()))),), ((10, 0, None), (8, 1, (3, 3, 0)), (6, 2, (3, 3, 0)), (5, 0, (3, 2, 2)), (5, 4, (0, 0, 0, 0)), (3, 2, (3, 3, 2, 2)), (3, 6, (0, 0, 0, 0))), ((5, 4, None), (3, 2, (3, 3, 2, 2))), (9, 0)), (((0, 0, 6, None), (0, 0, 5, (2,)), (0, 1, 5, (1,)), (0, 1, 4, (2,)), (0, 2, 4, (1,)), (0, 2, 3, (2,)), (0, 3, 3, (1,)), (0, 2, 2, (3, 2)), (0, 0, 2, (3, 3)), (0, 0, 1, (2,)), (0, 0, 3, (0, 0)), (0, 0, 4, (0,)), (0, 1, 3, (1, 2)), (2, 2, 7, 2, (1, 0, 0, 0, 0)), (0, 2, 10, None), (0, 3, 11, (1, 0)), (1, 3, 10, 2, (2,))), ((0, 6), (0, 5), (1, 5), (1, 4), (0, 4), (0, 3), (0, 2), (0, 1), (1, 3), (2, 3), (2, 4), (3, 3), (2, 2), (2, 10), (3, 10), (3, 9), (4, 9), (4, 8), (2, 8), (2, 7), (1, 7), (1, 8), (0, 8), (1, 9), (3, 11), (4, 10), (5, 9)), ((4, 9, True, True, True, True, ()), (3, 10, True, True, True, True, (3, 0)), (1, 8, True, True, True, True, (3, 3, 2, 2)), (2, 7, True, True, True, True, (1, 2))), ((((0, 5), (2, 3), (1, 4), (1, 3), (0, 4), (0, 3), (0, 2), (0, 1), (0, 6), (1, 5), (2, 4), (3, 3), (2, 2), (1, 1), (0, 0)), ([(0, 8, False), (1, 9, False), (2, 4, True)], [(0, 10, False), (1, 11, False), (2, 12, True), (3, 3, True)], [(0, 9, False), (1, 10, False), (2, 3, True), (3, 4, True)], [(0, 2, False), (1, 1, False), (3, 5, True)], [(0, 0, False), (1, 2, False), (2, 5, True)], [(0, 4, False), (1, 3, False), (2, 6, True)], [(0, 5, False), (2, 7, True)], [(0, 6, False), (1, 13, False), (2, 14, True)]), 8, (((2, 4),), ((2, 12), (3, 3)), ((2, 3), (3, 4)), ((3, 5),), ((2, 5),), ((2, 6),), ((2, 7),), ((2, 14),)), (((0, 8), (1, 9)), ((0, 10), (1, 11)), ((0, 9), (1, 10)), ((0, 2), (1, 1)), ((0, 0), (1, 2)), ((0, 4), (1, 3)), ((0, 5),), ((0, 6), (1, 13))), (((), (1, 1, 2, 2), (1, 2), (1, 2, 2), (2,), (2, 2), (2, 2, 2), (2, 2, 2, 2)), ((3, 3, 0, 0), (), (3, 0), (3,), (3, 3, 0), (3, 3), (3, 3, 2), (3, 3, 2, 2)), ((3, 0), (1, 2), (), (2,), (3,), (3, 2), (3, 2, 2), (3, 2, 2, 2)), ((3, 0, 0), (1,), (0,), (), (3, 0), (3,), (3, 2), (3, 2, 2)), ((0,), (1, 1, 2), (1,), (1, 2), (), (2,), (2, 2), (2, 2, 2)), ((0, 0), (1, 1), (1, 0), (1,), (0,), (), (2,), (2, 2)), ((0, 0, 0), (1, 1, 0), (1, 0, 0), (1, 0), (0, 0), (0,), (), (2,)), ((0, 0, 0, 0), (1, 1, 0, 0), (1, 0, 0, 0), (1, 0, 0), (0, 0, 0), (0, 0), (0,), ()))),), ((0, 3, None), (0, 5, (0, 0)), (2, 4, (1, 1, 2)), (1, 8, (3, 0, 0, 0, 0)), (4, 8, (1, 1, 1)), (3, 10, (3, 0, 0))), ((1, 8, None), (3, 10, (1, 1, 0, 0))), (0, 1)), (((1, 5, 8, 4, None), (0, 9, 4, None), (0, 9, 3, (2,)), (0, 10, 3, (1,)), (0, 10, 4, (0,)), (0, 11, 4, (1,)), (0, 11, 3, (2,)), (0, 11, 2, (2,)), (0, 10, 2, (3,)), (0, 11, 1, (1, 2)), (0, 11, 5, (0, 0, 0, 0)), (0, 11, 6, (0,)), (1, 9, 8, 2, (3, 3, 0, 0))), ((5, 8), (6, 8), (6, 7), (5, 7), (7, 7), (7, 6), (6, 6), (8, 6), (8, 5), (7, 5), (9, 5), (9, 4), (8, 4), (9, 3), (10, 3), (10, 4), (11, 4), (11, 5), (11, 6), (11, 7), (10, 7), (10, 8), (9, 8), (9, 7), (10, 6), (11, 3), (11, 2), (10, 2), (11, 1)), ((10, 7, True, True, True, True, ()), (9, 8, True, True, True, True, (3, 0)), (8, 5, True, True, True, True, (3, 2, 2, 2)), (7, 6, True, True, True, True, (3, 0)), (6, 7, True, True, True, True, (3, 0)), (5, 8, True, True, True, True, (3, 0))), ((((11, 6), (11, 5), (11, 4), (9, 4), (10, 4), (11, 3), (11, 2), (10, 3), (11, 7), (10, 6), (9, 5), (9, 3), (8, 4), (11, 1), (10, 2)), ([(0, 8, False), (2, 1, True), (3, 9, True)], [(0, 0, False), (2, 2, True)], [(0, 1, False), (2, 5, True), (3, 4, True)], [(0, 10, False), (1, 4, False), (2, 11, True), (3, 12, True)], [(1, 2, False), (2, 7, True), (3, 3, True)], [(0, 2, False), (2, 6, True), (3, 7, True)], [(0, 5, False), (2, 13, True), (3, 14, True)], [(0, 4, False), (1, 5, False), (2, 14, True), (3, 11, True)]), 8, (((2, 1), (3, 9)), ((2, 2),), ((2, 5), (3, 4)), ((2, 11), (3, 12)), ((2, 7), (3, 3)), ((2, 6), (3, 7)), ((2, 13), (3, 14)), ((2, 14), (3, 11))), (((0, 8),), ((0, 0),), ((0, 1),), ((0, 10), (1, 4)), ((1, 2),), ((0, 2),), ((0, 5),), ((0, 4), (1, 5))), (((), (2,), (2, 2), (3, 3, 2, 2), (3, 2, 2), (2, 2, 2), (2, 2, 2, 2), (3, 2, 2, 2)), ((0,), (), (2,), (3, 3, 2), (3, 2), (2, 2), (2, 2, 2), (3, 2, 2)), ((0, 0), (0,), (), (3, 3), (3,), (2,), (2, 2), (3, 2)), ((1, 1, 0, 0), (1, 1, 0), (1, 1), (), (1,), (1, 1, 2), (1, 1, 2, 2), (1, 2)), ((1, 0, 0), (1, 0), (1,), (3,), (), (1, 2), (1, 2, 2), (2,)), ((0, 0, 0), (0, 0), (0,), (3, 3, 0), (3, 0), (), (2,), (3,)), ((0, 0, 0, 0), (0, 0, 0), (0, 0), (3, 3, 0, 0), (3, 0, 0), (0,), (), (3, 0)), ((1, 0, 0, 0), (1, 0, 0), (1, 0), (3, 0), (0,), (1,), (1, 2), ()))),), ((9, 3, None), (11, 2, (1, 1, 2)), (11, 4, (0, 0)), (11, 7, (0, 0, 0)), (9, 8, (3, 3, 0)), (8, 5, (3, 2, 2, 2)), (6, 7, (3, 3, 0, 0))), ((9, 8, None), (6, 7, (3, 3, 3, 2))), (10, 3)))
+	return B3_PLAN_12_C
+
+def b3_get_plan16():
+	global B3_PLAN_16_C
+	if B3_PLAN_16_C == None:
+		B3_PLAN_16_C = ((((0, 15, 13, None), (2, 15, 14, 1, (0,)), (2, 1, 0, 1, None), (0, 2, 0, None), (0, 2, 4, (0, 0, 0, 0)), (1, 2, 3, 2, (2,))), ((15, 13), (15, 14), (15, 15), (14, 14), (0, 0), (1, 0), (1, 1), (2, 0), (2, 2), (2, 3), (2, 4), (3, 3), (3, 2), (3, 1), (4, 2)), ((3, 2, True, True, True, True, ()), (2, 3, True, True, False, True, (3, 0)), (1, 0, True, True, True, False, (3, 2, 2, 2)), (15, 14, False, True, True, True, (3, 3, 2, 2))), (), ((15, 15), (0, 0), (3, 1), (2, 4)), (15, 14)), (((1, 4, 1, 1, None), (0, 8, 2, None), (2, 7, 2, 4, (3,))), ((4, 1), (5, 1), (4, 0), (6, 2), (7, 2), (8, 2), (7, 3), (6, 3), (5, 3), (5, 4), (4, 4), (4, 5), (5, 5), (6, 4), (4, 6), (3, 5)), ((4, 5, True, True, True, True, ()), (5, 4, True, True, True, True, (1, 2)), (6, 3, True, True, True, True, (1, 2)), (7, 2, True, True, True, False, (1, 2)), (4, 1, True, True, True, True, (3, 3, 3, 2))), (), ((6, 2), (5, 5)), (4, 1)), (((2, 3, 6, 3, None), (0, 2, 12, None), (1, 2, 11, 1, (2,))), ((3, 6), (3, 7), (2, 7), (2, 6), (2, 8), (1, 8), (1, 7), (1, 9), (0, 8), (2, 10), (2, 11), (3, 11), (2, 12)), ((2, 11, True, True, False, True, ()), (1, 8, True, True, True, True, (3, 2, 2, 2)), (2, 7, True, True, True, True, (1, 2)), (3, 6, True, True, True, True, (1, 2))), (), ((3, 6), (1, 7), (3, 11)), (3, 6)), (((1, 3, 10, 5, None),), ((3, 10), (4, 10), (4, 9), (3, 9), (5, 9), (5, 8), (4, 8), (6, 8), (6, 7), (5, 7), (7, 7), (7, 6), (6, 6), (8, 6), (7, 5)), ((7, 6, True, True, True, True, ()), (6, 7, True, True, True, True, (3, 0)), (5, 8, True, True, True, True, (3, 0)), (4, 9, True, True, True, True, (3, 0)), (3, 10, True, True, True, True, (3, 0))), (), ((4, 8), (6, 7), (8, 6)), (3, 10)), (((1, 8, 5, 5, None),), ((8, 5), (9, 5), (9, 4), (8, 4), (10, 4), (10, 3), (9, 3), (11, 3), (11, 2), (10, 2), (12, 2), (12, 1), (11, 1), (13, 1), (12, 0)), ((12, 1, True, True, True, True, ()), (11, 2, True, True, True, True, (3, 0)), (10, 3, True, True, True, True, (3, 0)), (9, 4, True, True, True, True, (3, 0)), (8, 5, True, True, True, True, (3, 0))), (), ((9, 3), (11, 2), (13, 1)), (8, 5)), (((0, 3, 13, None), (1, 4, 13, 5, (1,))), ((3, 13), (4, 13), (5, 13), (5, 12), (4, 12), (6, 12), (6, 11), (5, 11), (7, 11), (7, 10), (6, 10), (8, 10), (8, 9), (7, 9), (9, 9), (8, 8)), ((8, 9, True, True, True, True, ()), (7, 10, True, True, True, True, (3, 0)), (6, 11, True, True, True, True, (3, 0)), (5, 12, True, True, True, True, (3, 0)), (4, 13, True, False, True, True, (3, 0))), (), ((4, 13), (6, 12), (7, 9)), (4, 13)), (((1, 9, 8, 5, None),), ((9, 8), (10, 8), (10, 7), (9, 7), (11, 7), (11, 6), (10, 6), (12, 6), (12, 5), (11, 5), (13, 5), (13, 4), (12, 4), (14, 4), (13, 3)), ((13, 4, True, True, True, True, ()), (12, 5, True, True, True, True, (3, 0)), (11, 6, True, True, True, True, (3, 0)), (10, 7, True, True, True, True, (3, 0)), (9, 8, True, True, True, True, (3, 0))), (), ((9, 8), (11, 7), (12, 4)), (9, 8)), (((1, 14, 11, 1, None), (0, 13, 7, None), (2, 13, 8, 4, (0,))), ((14, 11), (15, 11), (14, 10), (13, 9), (13, 8), (13, 7), (12, 8), (12, 9), (12, 10), (11, 10), (11, 11), (10, 11), (10, 10), (11, 9), (10, 12), (9, 11)), ((10, 11, True, True, True, True, ()), (11, 10, True, True, True, True, (1, 2)), (12, 9, True, True, True, True, (1, 2)), (13, 8, False, True, True, True, (1, 2)), (14, 11, True, True, True, True, (1, 0, 0, 0))), (), ((12, 9), (10, 10)), (14, 11)), (((2, 9, 12, 3, None), (0, 11, 13, None), (1, 12, 13, 2, (1,))), ((9, 12), (9, 13), (8, 13), (8, 12), (8, 14), (7, 14), (7, 13), (7, 15), (6, 14), (11, 13), (12, 13), (12, 12), (13, 12), (13, 13), (14, 12), (13, 11)), ((13, 12, True, True, True, True, ()), (12, 13, True, False, True, True, (3, 0)), (7, 14, True, True, True, True, (3, 3, 3, 3, 3, 0)), (8, 13, True, True, True, True, (1, 2)), (9, 12, True, True, True, True, (1, 2))), (), ((9, 13), (7, 14), (13, 11)), (9, 12)), (((0, 0, 6, None), (0, 1, 5, (1, 2)), (0, 1, 4, (2,)), (0, 0, 4, (3,)), (0, 0, 5, (0,)), (0, 0, 3, (2, 2)), (0, 0, 2, (2,)), (0, 0, 1, (2,))), ((0, 6), (0, 5), (1, 5), (1, 4), (0, 4), (0, 3), (0, 2), (0, 1)), (), ((((0, 1), (0, 2), (0, 3), (0, 4), (1, 4), (0, 5), (1, 1), (0, 0), (1, 5), (2, 4), (0, 6)), ([(0, 1, False), (1, 6, False), (2, 7, True)], [(0, 2, False), (2, 0, True)], [(0, 3, False), (2, 1, True)], [(0, 5, False), (1, 4, False), (2, 2, True)], [(0, 8, False), (1, 9, False), (3, 3, True)], [(0, 10, False), (1, 8, False), (2, 3, True)]), 6, (((2, 7),), ((2, 0),), ((2, 1),), ((2, 2),), ((3, 3),), ((2, 3),)), (((0, 1), (1, 6)), ((0, 2),), ((0, 3),), ((0, 5), (1, 4)), ((0, 8), (1, 9)), ((0, 10), (1, 8))), (((), (0,), (0, 0), (0, 0, 0), (1, 0, 0, 0), (0, 0, 0, 0)), ((2,), (), (0,), (0, 0), (1, 0, 0), (0, 0, 0)), ((2, 2), (2,), (), (0,), (1, 0), (0, 0)), ((2, 2, 2), (2, 2), (2,), (), (1,), (0,)), ((3, 2, 2, 2), (3, 2, 2), (3, 2), (3,), (), (3, 0)), ((2, 2, 2, 2), (2, 2, 2), (2, 2), (2,), (1, 2), ()))),), ((0, 5),), (0, 5)), (((0, 10, 0, None), (0, 9, 1, (3, 0)), (0, 8, 1, (3,)), (0, 8, 0, (2,)), (0, 9, 0, (1,)), (0, 7, 0, (3, 3)), (0, 6, 0, (3,)), (0, 5, 0, (3,))), ((10, 0), (9, 0), (9, 1), (8, 1), (8, 0), (7, 0), (6, 0), (5, 0)), (), ((((5, 0), (6, 0), (7, 0), (8, 0), (8, 1), (9, 0), (5, 1), (4, 0), (8, 2), (9, 1), (10, 0)), ([(0, 6, False), (1, 1, False), (3, 7, True)], [(1, 2, False), (3, 0, True)], [(1, 3, False), (3, 1, True)], [(0, 4, False), (1, 5, False), (3, 2, True)], [(0, 8, False), (1, 9, False), (2, 3, True)], [(0, 9, False), (1, 10, False), (3, 3, True)]), 6, (((3, 7),), ((3, 0),), ((3, 1),), ((3, 2),), ((2, 3),), ((3, 3),)), (((0, 6), (1, 1)), ((1, 2),), ((1, 3),), ((0, 4), (1, 5)), ((0, 8), (1, 9)), ((0, 9), (1, 10))), (((), (1,), (1, 1), (1, 1, 1), (1, 1, 1, 0), (1, 1, 1, 1)), ((3,), (), (1,), (1, 1), (1, 1, 0), (1, 1, 1)), ((3, 3), (3,), (), (1,), (1, 0), (1, 1)), ((3, 3, 3), (3, 3), (3,), (), (0,), (1,)), ((3, 3, 3, 2), (3, 3, 2), (3, 2), (2,), (), (1, 2)), ((3, 3, 3, 3), (3, 3, 3), (3, 3), (3,), (3, 0), ()))),), ((10, 0), (8, 1), (5, 0)), (9, 0)), (((0, 0, 14, None), (0, 1, 13, (1, 2)), (0, 1, 12, (2,)), (0, 0, 12, (3,)), (0, 0, 13, (0,)), (0, 0, 11, (2, 2)), (0, 0, 10, (2,)), (0, 0, 9, (2,))), ((0, 14), (0, 13), (1, 13), (1, 12), (0, 12), (0, 11), (0, 10), (0, 9)), (), ((((0, 9), (0, 10), (0, 11), (0, 12), (1, 12), (0, 13), (1, 9), (0, 8), (1, 13), (2, 12), (0, 14)), ([(0, 1, False), (1, 6, False), (2, 7, True)], [(0, 2, False), (2, 0, True)], [(0, 3, False), (2, 1, True)], [(0, 5, False), (1, 4, False), (2, 2, True)], [(0, 8, False), (1, 9, False), (3, 3, True)], [(0, 10, False), (1, 8, False), (2, 3, True)]), 6, (((2, 7),), ((2, 0),), ((2, 1),), ((2, 2),), ((3, 3),), ((2, 3),)), (((0, 1), (1, 6)), ((0, 2),), ((0, 3),), ((0, 5), (1, 4)), ((0, 8), (1, 9)), ((0, 10), (1, 8))), (((), (0,), (0, 0), (0, 0, 0), (1, 0, 0, 0), (0, 0, 0, 0)), ((2,), (), (0,), (0, 0), (1, 0, 0), (0, 0, 0)), ((2, 2), (2,), (), (0,), (1, 0), (0, 0)), ((2, 2, 2), (2, 2), (2,), (), (1,), (0,)), ((3, 2, 2, 2), (3, 2, 2), (3, 2), (3,), (), (3, 0)), ((2, 2, 2, 2), (2, 2, 2), (2, 2), (2,), (1, 2), ()))),), ((1, 12), (0, 10)), (0, 13)), (((1, 14, 3, 1, None), (0, 15, 2, None), (0, 15, 1, (2,)), (0, 15, 0, (2,)), (0, 14, 0, (3,)), (0, 13, 0, (3,))), ((14, 3), (15, 3), (15, 2), (14, 2), (15, 1), (15, 0), (14, 0), (13, 0)), ((14, 3, True, True, True, True, ()),), ((((15, 2), (15, 1), (15, 0), (14, 0), (13, 0), (15, 3), (14, 2), (13, 1), (12, 0)), ([(0, 5, False), (2, 1, True), (3, 6, True)], [(0, 0, False), (2, 2, True)], [(0, 1, False), (3, 3, True)], [(1, 2, False), (3, 4, True)], [(0, 7, False), (1, 3, False), (3, 8, True)]), 5, (((2, 1), (3, 6)), ((2, 2),), ((3, 3),), ((3, 4),), ((3, 8),)), (((0, 5),), ((0, 0),), ((0, 1),), ((1, 2),), ((0, 7), (1, 3))), (((), (2,), (2, 2), (3, 2, 2), (3, 3, 2, 2)), ((0,), (), (2,), (3, 2), (3, 3, 2)), ((0, 0), (0,), (), (3,), (3, 3)), ((1, 0, 0), (1, 0), (1,), (), (3,)), ((1, 1, 0, 0), (1, 1, 0), (1, 1), (1,), ()))),), ((15, 0), (14, 3)), (13, 0)), (((0, 1, 15, None), (0, 2, 14, (1, 2)), (0, 3, 14, (1,)), (0, 3, 15, (0,)), (0, 2, 15, (3,)), (0, 4, 15, (1, 1)), (0, 5, 15, (1,)), (0, 6, 15, (1,))), ((1, 15), (2, 15), (2, 14), (3, 14), (3, 15), (4, 15), (5, 15), (6, 15)), (), ((((6, 15), (5, 15), (4, 15), (3, 15), (2, 15), (3, 14), (7, 15), (6, 14), (2, 14), (1, 15), (3, 13)), ([(1, 6, False), (2, 7, True), (3, 1, True)], [(1, 0, False), (3, 2, True)], [(1, 1, False), (3, 3, True)], [(1, 2, False), (2, 5, True), (3, 4, True)], [(1, 3, False), (2, 8, True), (3, 9, True)], [(0, 3, False), (2, 10, True), (3, 8, True)]), 6, (((2, 7), (3, 1)), ((3, 2),), ((3, 3),), ((2, 5), (3, 4)), ((2, 8), (3, 9)), ((2, 10), (3, 8))), (((1, 6),), ((1, 0),), ((1, 1),), ((1, 2),), ((1, 3),), ((0, 3),)), (((), (3,), (3, 3), (3, 3, 3), (3, 3, 3, 3), (3, 3, 3, 2)), ((1,), (), (3,), (3, 3), (3, 3, 3), (3, 3, 2)), ((1, 1), (1,), (), (3,), (3, 3), (3, 2)), ((1, 1, 1), (1, 1), (1,), (), (3,), (2,)), ((1, 1, 1, 1), (1, 1, 1), (1, 1), (1,), (), (1, 2)), ((1, 1, 1, 0), (1, 1, 0), (1, 0), (0,), (3, 0), ()))),), ((2, 14), (5, 15)), (3, 14)), (((0, 15, 5, None), (0, 14, 6, (3, 0)), (0, 14, 7, (0,)), (0, 15, 7, (1,)), (0, 15, 6, (2,)), (0, 15, 8, (0, 0)), (0, 15, 9, (0,)), (0, 15, 10, (0,))), ((15, 5), (15, 6), (14, 6), (14, 7), (15, 7), (15, 8), (15, 9), (15, 10)), (), ((((15, 10), (15, 9), (15, 8), (15, 7), (15, 6), (14, 7), (15, 11), (14, 10), (15, 5), (14, 6), (13, 7)), ([(0, 6, False), (2, 1, True), (3, 7, True)], [(0, 0, False), (2, 2, True)], [(0, 1, False), (2, 3, True)], [(0, 2, False), (2, 4, True), (3, 5, True)], [(0, 3, False), (2, 8, True), (3, 9, True)], [(1, 3, False), (2, 9, True), (3, 10, True)]), 6, (((2, 1), (3, 7)), ((2, 2),), ((2, 3),), ((2, 4), (3, 5)), ((2, 8), (3, 9)), ((2, 9), (3, 10))), (((0, 6),), ((0, 0),), ((0, 1),), ((0, 2),), ((0, 3),), ((1, 3),)), (((), (2,), (2, 2), (2, 2, 2), (2, 2, 2, 2), (3, 2, 2, 2)), ((0,), (), (2,), (2, 2), (2, 2, 2), (3, 2, 2)), ((0, 0), (0,), (), (2,), (2, 2), (3, 2)), ((0, 0, 0), (0, 0), (0,), (), (2,), (3,)), ((0, 0, 0, 0), (0, 0, 0), (0, 0), (0,), (), (3, 0)), ((1, 0, 0, 0), (1, 0, 0), (1, 0), (1,), (1, 2), ()))),), ((15, 5), (15, 10)), (14, 7)), (((0, 9, 15, None), (0, 10, 14, (1, 2)), (0, 11, 14, (1,)), (0, 11, 15, (0,)), (0, 10, 15, (3,)), (0, 12, 15, (1, 1)), (0, 13, 15, (1,)), (0, 14, 15, (1,))), ((9, 15), (10, 15), (10, 14), (11, 14), (11, 15), (12, 15), (13, 15), (14, 15)), (), ((((14, 15), (13, 15), (12, 15), (11, 15), (10, 15), (11, 14), (15, 15), (14, 14), (10, 14), (9, 15), (11, 13)), ([(1, 6, False), (2, 7, True), (3, 1, True)], [(1, 0, False), (3, 2, True)], [(1, 1, False), (3, 3, True)], [(1, 2, False), (2, 5, True), (3, 4, True)], [(1, 3, False), (2, 8, True), (3, 9, True)], [(0, 3, False), (2, 10, True), (3, 8, True)]), 6, (((2, 7), (3, 1)), ((3, 2),), ((3, 3),), ((2, 5), (3, 4)), ((2, 8), (3, 9)), ((2, 10), (3, 8))), (((1, 6),), ((1, 0),), ((1, 1),), ((1, 2),), ((1, 3),), ((0, 3),)), (((), (3,), (3, 3), (3, 3, 3), (3, 3, 3, 3), (3, 3, 3, 2)), ((1,), (), (3,), (3, 3), (3, 3, 3), (3, 3, 2)), ((1, 1), (1,), (), (3,), (3, 3), (3, 2)), ((1, 1, 1), (1, 1), (1,), (), (3,), (2,)), ((1, 1, 1, 1), (1, 1, 1), (1, 1), (1,), (), (1, 2)), ((1, 1, 1, 0), (1, 1, 0), (1, 0), (0,), (3, 0), ()))),), ((10, 15),), (11, 14)))
+	return B3_PLAN_16_C
+
+def b3_pk_se(cnt, gt, can_wat, is_r0):
+	e_cac = Entities.Cactus
+	i_wat = Items.Water
+	pd = False
+	for s in range(cnt):
+		last = s == cnt - 1
+		plant(e_cac)
+		w = get_water()
+		if is_r0 and can_wat and w < 0.14 and num_items(i_wat) >= 1:
+			use_item(i_wat)
+			w = get_water()
+		elif last and can_wat and w < 0.25 and num_items(i_wat) >= 3:
+			use_item(i_wat)
+			w = get_water()
+		wm = w
+		t = get_time() + 1.0 / (1.0 + 3.8 * wm) + 0.03
+		if t > gt:
+			gt = t
+		v = measure()
+		if pd:
+			if v <= 3:
+				swap(South)
+				plant(e_cac)
+				w = get_water()
+				if is_r0 and can_wat and w < 0.14 and num_items(i_wat) >= 1:
+					use_item(i_wat)
+					w = get_water()
+				if w < wm:
+					wm = w
+				t = get_time() + 1.0 / (1.0 + 3.8 * wm) + 0.03
+				if t > gt:
+					gt = t
+				swap(North)
+				plant(e_cac)
+				w = get_water()
+				if is_r0 and can_wat and w < 0.14 and num_items(i_wat) >= 1:
+					use_item(i_wat)
+					w = get_water()
+				if w < wm:
+					wm = w
+				t = get_time() + 1.0 / (1.0 + 3.8 * wm) + 0.03
+				if t > gt:
+					gt = t
+				pd = False
+				move(East)
+				plant(e_cac)
+				w = get_water()
+				if is_r0 and can_wat and w < 0.14 and num_items(i_wat) >= 1:
+					use_item(i_wat)
+					w = get_water()
+				elif last and can_wat and w < 0.25 and num_items(i_wat) >= 3:
+					use_item(i_wat)
+					w = get_water()
+				if w < wm:
+					wm = w
+				t = get_time() + 1.0 / (1.0 + 3.8 * wm) + 0.03
+				if t > gt:
+					gt = t
+				if not last:
+					move(South)
+				continue
+			else:
+				swap(North)
+				plant(e_cac)
+				w = get_water()
+				if is_r0 and can_wat and w < 0.14 and num_items(i_wat) >= 1:
+					use_item(i_wat)
+					w = get_water()
+				if w < wm:
+					wm = w
+				t = get_time() + 1.0 / (1.0 + 3.8 * wm) + 0.03
+				if t > gt:
+					gt = t
+				v = measure()
+				pd = False
+		if v >= 6 or (last and v >= 5):
+			swap(East)
+			plant(e_cac)
+			w = get_water()
+			if is_r0 and can_wat and w < 0.14 and num_items(i_wat) >= 1:
+				use_item(i_wat)
+				w = get_water()
+			if w < wm:
+				wm = w
+			t = get_time() + 1.0 / (1.0 + 3.8 * wm) + 0.03
+			if t > gt:
+				gt = t
+			move(South)
+			plant(e_cac)
+			w = get_water()
+			if is_r0 and can_wat and w < 0.14 and num_items(i_wat) >= 1:
+				use_item(i_wat)
+				w = get_water()
+			elif last and can_wat and w < 0.25 and num_items(i_wat) >= 3:
+				use_item(i_wat)
+				w = get_water()
+			if w < wm:
+				wm = w
+			t = get_time() + 1.0 / (1.0 + 3.8 * wm) + 0.03
+			if t > gt:
+				gt = t
+			if not last:
+				move(East)
+		elif v <= 3 or last:
+			swap(South)
+			plant(e_cac)
+			w = get_water()
+			if is_r0 and can_wat and w < 0.14 and num_items(i_wat) >= 1:
+				use_item(i_wat)
+				w = get_water()
+			if w < wm:
+				wm = w
+			t = get_time() + 1.0 / (1.0 + 3.8 * wm) + 0.03
+			if t > gt:
+				gt = t
+			move(East)
+			plant(e_cac)
+			w = get_water()
+			if is_r0 and can_wat and w < 0.14 and num_items(i_wat) >= 1:
+				use_item(i_wat)
+				w = get_water()
+			elif last and can_wat and w < 0.25 and num_items(i_wat) >= 3:
+				use_item(i_wat)
+				w = get_water()
+			if w < wm:
+				wm = w
+			t = get_time() + 1.0 / (1.0 + 3.8 * wm) + 0.03
+			if t > gt:
+				gt = t
+			if not last:
+				move(South)
+		else:
+			move(South)
+			plant(e_cac)
+			w = get_water()
+			if is_r0 and can_wat and w < 0.14 and num_items(i_wat) >= 1:
+				use_item(i_wat)
+				w = get_water()
+			if w < wm:
+				wm = w
+			t = get_time() + 1.0 / (1.0 + 3.8 * wm) + 0.03
+			if t > gt:
+				gt = t
+			move(East)
+			pd = True
+	return gt
+
+def b3_pk_nw(cnt, gt, can_wat, is_r0):
+	e_cac = Entities.Cactus
+	i_wat = Items.Water
+	pd = False
+	for s in range(cnt):
+		last = s == cnt - 1
+		plant(e_cac)
+		w = get_water()
+		if is_r0 and can_wat and w < 0.14 and num_items(i_wat) >= 1:
+			use_item(i_wat)
+			w = get_water()
+		elif last and can_wat and w < 0.25 and num_items(i_wat) >= 3:
+			use_item(i_wat)
+			w = get_water()
+		wm = w
+		t = get_time() + 1.0 / (1.0 + 3.8 * wm) + 0.03
+		if t > gt:
+			gt = t
+		v = measure()
+		if pd:
+			if v <= 3:
+				swap(West)
+				plant(e_cac)
+				w = get_water()
+				if is_r0 and can_wat and w < 0.14 and num_items(i_wat) >= 1:
+					use_item(i_wat)
+					w = get_water()
+				if w < wm:
+					wm = w
+				t = get_time() + 1.0 / (1.0 + 3.8 * wm) + 0.03
+				if t > gt:
+					gt = t
+				swap(East)
+				plant(e_cac)
+				w = get_water()
+				if is_r0 and can_wat and w < 0.14 and num_items(i_wat) >= 1:
+					use_item(i_wat)
+					w = get_water()
+				if w < wm:
+					wm = w
+				t = get_time() + 1.0 / (1.0 + 3.8 * wm) + 0.03
+				if t > gt:
+					gt = t
+				pd = False
+				move(North)
+				plant(e_cac)
+				w = get_water()
+				if is_r0 and can_wat and w < 0.14 and num_items(i_wat) >= 1:
+					use_item(i_wat)
+					w = get_water()
+				elif last and can_wat and w < 0.25 and num_items(i_wat) >= 3:
+					use_item(i_wat)
+					w = get_water()
+				if w < wm:
+					wm = w
+				t = get_time() + 1.0 / (1.0 + 3.8 * wm) + 0.03
+				if t > gt:
+					gt = t
+				if not last:
+					move(West)
+				continue
+			else:
+				swap(East)
+				plant(e_cac)
+				w = get_water()
+				if is_r0 and can_wat and w < 0.14 and num_items(i_wat) >= 1:
+					use_item(i_wat)
+					w = get_water()
+				if w < wm:
+					wm = w
+				t = get_time() + 1.0 / (1.0 + 3.8 * wm) + 0.03
+				if t > gt:
+					gt = t
+				v = measure()
+				pd = False
+		if v >= 6 or (last and v >= 5):
+			swap(North)
+			plant(e_cac)
+			w = get_water()
+			if is_r0 and can_wat and w < 0.14 and num_items(i_wat) >= 1:
+				use_item(i_wat)
+				w = get_water()
+			if w < wm:
+				wm = w
+			t = get_time() + 1.0 / (1.0 + 3.8 * wm) + 0.03
+			if t > gt:
+				gt = t
+			move(West)
+			plant(e_cac)
+			w = get_water()
+			if is_r0 and can_wat and w < 0.14 and num_items(i_wat) >= 1:
+				use_item(i_wat)
+				w = get_water()
+			elif last and can_wat and w < 0.25 and num_items(i_wat) >= 3:
+				use_item(i_wat)
+				w = get_water()
+			if w < wm:
+				wm = w
+			t = get_time() + 1.0 / (1.0 + 3.8 * wm) + 0.03
+			if t > gt:
+				gt = t
+			if not last:
+				move(North)
+		elif v <= 3 or last:
+			swap(West)
+			plant(e_cac)
+			w = get_water()
+			if is_r0 and can_wat and w < 0.14 and num_items(i_wat) >= 1:
+				use_item(i_wat)
+				w = get_water()
+			if w < wm:
+				wm = w
+			t = get_time() + 1.0 / (1.0 + 3.8 * wm) + 0.03
+			if t > gt:
+				gt = t
+			move(North)
+			plant(e_cac)
+			w = get_water()
+			if is_r0 and can_wat and w < 0.14 and num_items(i_wat) >= 1:
+				use_item(i_wat)
+				w = get_water()
+			elif last and can_wat and w < 0.25 and num_items(i_wat) >= 3:
+				use_item(i_wat)
+				w = get_water()
+			if w < wm:
+				wm = w
+			t = get_time() + 1.0 / (1.0 + 3.8 * wm) + 0.03
+			if t > gt:
+				gt = t
+			if not last:
+				move(West)
+		else:
+			move(West)
+			plant(e_cac)
+			w = get_water()
+			if is_r0 and can_wat and w < 0.14 and num_items(i_wat) >= 1:
+				use_item(i_wat)
+				w = get_water()
+			if w < wm:
+				wm = w
+			t = get_time() + 1.0 / (1.0 + 3.8 * wm) + 0.03
+			if t > gt:
+				gt = t
+			move(North)
+			pd = True
+	return gt
+
+def b3_fix_mid(f0, f1, f2, f3):
+	while True:
+		h = measure()
+		if h == None:
+			plant(Entities.Cactus)
+			h = measure()
+		while h == None or h > 9:
+			h = measure()
+		e = h
+		if f0:
+			e = measure(East)
+			while e == None or e > 9:
+				e = measure(East)
+		nn = h
+		if f1:
+			nn = measure(North)
+			while nn == None or nn > 9:
+				nn = measure(North)
+		w = h
+		if f2:
+			w = measure(West)
+			while w == None or w > 9:
+				w = measure(West)
+		s = h
+		if f3:
+			s = measure(South)
+			while s == None or s > 9:
+				s = measure(South)
+		if w > s:
+			if w > h:
+				swap(West)
+				continue
+		elif s > h:
+			swap(South)
+			continue
+		if e < nn:
+			if e < h:
+				swap(East)
+				continue
+		elif nn < h:
+			swap(North)
+			continue
+		break
+
+def b3_cj_fix(k, lo_nb, up_nb, m, V, wl):
+	ds = DIRS
+	while True:
+		h = measure()
+		if h == None:
+			plant(Entities.Cactus)
+			h = measure()
+		while h == None or h > 9:
+			h = measure()
+		V[k] = h
+		ml = -1
+		el = -1
+		ej = -1
+		for e in lo_nb:
+			z = measure(ds[e[0]])
+			while z == None or z > 9:
+				z = measure(ds[e[0]])
+			V[e[1]] = z
+			if z > ml:
+				ml = z
+				el = e[0]
+				ej = e[1]
+		if ml > h:
+			if swap(ds[el]):
+				V[k] = ml
+				V[ej] = h
+				if ej < m:
+					wl[ej] = True
+			continue
+		mu = 10
+		eu = -1
+		uj = -1
+		for e in up_nb:
+			z = measure(ds[e[0]])
+			while z == None or z > 9:
+				z = measure(ds[e[0]])
+			V[e[1]] = z
+			if z < mu:
+				mu = z
+				eu = e[0]
+				uj = e[1]
+		if mu < h:
+			if swap(ds[eu]):
+				V[k] = mu
+				V[uj] = h
+				if uj < m:
+					wl[uj] = True
+			continue
+		break
+
+def b3_cj_sort(ch, n):
+	R = ch[0]
+	NB = ch[1]
+	m = ch[2]
+	LO_J = ch[3]
+	UP_J = ch[4]
+	JMOV = ch[5]
+	ds = DIRS
+	V = []
+	wl = []
+	for _ in R:
+		V.append(-1)
+	for _ in range(m):
+		wl.append(False)
+	go_n(R[0][0], R[0][1], n)
+	b3_cj_fix(0, LO_J[0], UP_J[0], m, V, wl)
+	cur = 0
+	for k in range(1, m):
+		for md in JMOV[cur][k]:
+			move(ds[md])
+		cur = k
+		b3_cj_fix(k, LO_J[k], UP_J[k], m, V, wl)
+	while True:
+		best = -1
+		bd = 999
+		row_m = JMOV[cur]
+		for k in range(m):
+			if wl[k]:
+				h = V[k]
+				bad = False
+				for e in NB[k]:
+					z = V[e[1]]
+					if e[2]:
+						if z > h:
+							bad = True
+							break
+					elif z < h:
+						bad = True
+						break
+				if bad:
+					dd = len(row_m[k])
+					if dd < bd:
+						bd = dd
+						best = k
+				else:
+					wl[k] = False
+		if best < 0:
+			break
+		wl[best] = False
+		for md in row_m[best]:
+			move(ds[md])
+		cur = best
+		b3_cj_fix(best, LO_J[best], UP_J[best], m, V, wl)
+
+def b3_job12(i, d, a):
+	n = get_world_size()
+	dat = a[0][i]
+	ops = dat[0]
+	acells = dat[1]
+	mids = dat[2]
+	jcs = dat[3]
+	wfull = dat[4]
+	wpart = dat[5]
+	sync_c = dat[6]
+	wmodes = a[1]
+	R = len(wmodes)
+	cl0 = a[2]
+	e_cac = Entities.Cactus
+	g_soil = Grounds.Soil
+	i_wat = Items.Water
+	i_ws = Items.Weird_Substance
+	ds = DIRS
+	w0 = num_items(i_ws)
+	nops = len(ops)
+	for r in range(R):
+		if r > 0:
+			while get_entity_type() == e_cac:
+				pass
+			w0 = num_items(i_ws)
+		wm = wmodes[r]
+		gt = 0.0
+		if cl0 or r > 0:
+			for oi in range(nops):
+				op = ops[oi]
+				oc = op[0]
+				if oc == 0:
+					mv = op[3]
+					if mv != None:
+						for md in mv:
+							move(ds[md])
+					else:
+						go_n(op[1], op[2], n)
+					plant(e_cac)
+					w = get_water()
+					if w < 0.14 and num_items(i_wat) >= 2:
+						use_item(i_wat)
+						w = get_water()
+					elif oi >= nops - 2 and w < 0.25 and num_items(i_wat) >= 3:
+						use_item(i_wat)
+						w = get_water()
+					t = get_time() + 1.0 / (1.0 + 3.8 * w) + 0.03
+					if t > gt:
+						gt = t
+				else:
+					mv = op[4]
+					if mv != None:
+						for md in mv:
+							move(ds[md])
+					else:
+						go_n(op[1], op[2], n)
+					is_lw = oi >= nops - 2
+					if oc == 1:
+						gt = b3_pk_se(op[3], gt, is_lw, False)
+					else:
+						gt = b3_pk_nw(op[3], gt, is_lw, False)
+		else:
+			for c in acells:
+				go_n(c[0], c[1], n)
+				e = get_entity_type()
+				if e != e_cac:
+					if e != None:
+						harvest()
+					if get_ground_type() != g_soil:
+						till()
+					plant(e_cac)
+				w = get_water()
+				if w < 0.25 and num_items(i_wat) >= 2:
+					use_item(i_wat)
+					w = get_water()
+				t = get_time() + 1.0 / (1.0 + 3.8 * w) + 0.03
+				if t > gt:
+					gt = t
+		if len(mids) > 0:
+			m0 = mids[0]
+			go_n(m0[0], m0[1], n)
+			b3_fix_mid(m0[2], m0[3], m0[4], m0[5])
+			for km in range(1, len(mids)):
+				m = mids[km]
+				for md in m[6]:
+					move(ds[md])
+				b3_fix_mid(m[2], m[3], m[4], m[5])
+		for ch in jcs:
+			b3_cj_sort(ch, n)
+		if wm == 2:
+			for c in wfull:
+				if c[2] != None:
+					for md in c[2]:
+						move(ds[md])
+				else:
+					go_n(c[0], c[1], n)
+				if num_items(i_ws) >= 1 and get_entity_type() == e_cac:
+					use_item(i_ws)
+		elif wm == 1:
+			for c in wpart:
+				if c[2] != None:
+					for md in c[2]:
+						move(ds[md])
+				else:
+					go_n(c[0], c[1], n)
+				if num_items(i_ws) >= 1 and get_entity_type() == e_cac:
+					use_item(i_ws)
+		while get_time() < gt:
+			pass
+		if r < R - 1:
+			if i == 0:
+				ws_drop = 2 * (d - 1)
+				if wm == 2:
+					ws_drop += 27
+				elif wm == 1:
+					ws_drop += 6
+				while num_items(i_ws) > w0 - ws_drop:
+					pass
+				if get_entity_type() != e_cac:
+					go_n(sync_c[0], sync_c[1], n)
+				harvest()
+			else:
+				if get_entity_type() != e_cac:
+					go_n(sync_c[0], sync_c[1], n)
+				use_item(i_ws)
+				use_item(i_ws)
+	return 0
+
+def b3_job16(i, d, a):
+	n = get_world_size()
+	dat = a[0][i]
+	ops = dat[0]
+	acells = dat[1]
+	mids = dat[2]
+	jcs = dat[3]
+	wcells = dat[4]
+	sync_c = dat[5]
+	wd = a[1]
+	R = a[2]
+	can_wat = a[3]
+	cl0 = a[4]
+	e_cac = Entities.Cactus
+	g_soil = Grounds.Soil
+	i_wat = Items.Water
+	i_ws = Items.Weird_Substance
+	ds = DIRS
+	w0 = num_items(i_ws)
+	nops = len(ops)
+	for r in range(R):
+		if r > 0:
+			while get_entity_type() == e_cac:
+				pass
+		gt = 0.0
+		is_r0 = r == 0
+		if r > 0 and not wd:
+			for oi in range(nops):
+				op = ops[oi]
+				oc = op[0]
+				if oc == 0:
+					mv = op[3]
+					if mv != None:
+						for md in mv:
+							move(ds[md])
+					else:
+						go_n(op[1], op[2], n)
+					plant(e_cac)
+					w = get_water()
+					if is_r0 and can_wat and w < 0.14 and num_items(i_wat) >= 1:
+						use_item(i_wat)
+						w = get_water()
+					elif oi == nops - 1 and can_wat and w < 0.25 and num_items(i_wat) >= 3:
+						use_item(i_wat)
+						w = get_water()
+					t = get_time() + 1.0 / (1.0 + 3.8 * w) + 0.03
+					if t > gt:
+						gt = t
+				else:
+					mv = op[4]
+					if mv != None:
+						for md in mv:
+							move(ds[md])
+					else:
+						go_n(op[1], op[2], n)
+					is_lw = oi == nops - 1
+					if oc == 1:
+						gt = b3_pk_se(op[3], gt, is_lw and can_wat, is_r0)
+					else:
+						gt = b3_pk_nw(op[3], gt, is_lw and can_wat, is_r0)
+		else:
+			t0_r0 = get_time()
+			for c in acells:
+				go_n(c[0], c[1], n)
+				e = get_entity_type()
+				if e != e_cac:
+					if e != None:
+						harvest()
+					if get_ground_type() != g_soil:
+						till()
+					plant(e_cac)
+				w = get_water()
+				if can_wat:
+					st = num_items(i_wat)
+					if w < 0.12 and st >= 1:
+						use_item(i_wat)
+						w = get_water()
+					elif w < 0.25 and st > 18:
+						use_item(i_wat)
+						w = get_water()
+				t = get_time() + 1.0 / (1.0 + 3.8 * w) + 0.03
+				if t > gt:
+					gt = t
+			if len(jcs) > 0:
+				while get_time() < t0_r0 + 0.85:
+					pass
+		if len(mids) > 0:
+			m0 = mids[0]
+			go_n(m0[0], m0[1], n)
+			b3_fix_mid(m0[2], m0[3], m0[4], m0[5])
+			for km in range(1, len(mids)):
+				m = mids[km]
+				for md in m[6]:
+					move(ds[md])
+				b3_fix_mid(m[2], m[3], m[4], m[5])
+		if wd:
+			wc_lim = len(wcells)
+			if num_unlocked(Unlocks.Cactus) >= 3 and wc_lim >= 3:
+				wc_lim -= 1
+			for wk in range(wc_lim):
+				c = wcells[wk]
+				go_n(c[0], c[1], n)
+				if num_items(i_ws) >= 1 and get_entity_type() == e_cac:
+					use_item(i_ws)
+		for ch in jcs:
+			b3_cj_sort(ch, n)
+		while get_time() < gt:
+			pass
+		if r < R - 1:
+			if i == 0:
+				while num_items(i_ws) > w0 - 2 * (d - 1):
+					pass
+				if get_entity_type() != e_cac:
+					go_n(sync_c[0], sync_c[1], n)
+				harvest()
+				w0 = num_items(i_ws)
+			else:
+				if get_entity_type() != e_cac:
+					go_n(sync_c[0], sync_c[1], n)
+				use_item(i_ws)
+				use_item(i_ws)
+	return 0
+
+def cactus_round_orig(weird, R):
 	global CJ_N
 	global CJ_S
 	d = drones()
@@ -4402,6 +5117,53 @@ def cactus_round(weird, R):
 	if get_entity_type() != Entities.Cactus:
 		go(0, 0)
 	harvest()
+
+
+def cactus_round(weird, R):
+	global B3_LT_12
+	global B3_LT_16
+	d = drones()
+	n = get_world_size()
+	if n == 12 and d == 4:
+		pl12 = b3_get_plan12()
+		cl0 = get_time() - B3_LT_12 < 1.0
+		if not weird and num_unlocked(Unlocks.Mazes) == 1 and R == 1:
+			fan(b3_job12, 0, d, d, (pl12, (0,), False))
+			if get_entity_type() != Entities.Cactus:
+				go_n(0, 0, n)
+			harvest()
+			B3_LT_12 = get_time()
+			return
+		if weird and num_unlocked(Unlocks.Mazes) == 2 and num_items(Items.Cactus) < 30000 and num_items(Items.Pumpkin) >= 3 * B3_CELLS_12 * 2 * lvl_mult(Unlocks.Cactus) and num_items(Items.Weird_Substance) >= 40:
+			fan(b3_job12, 0, d, d, (pl12, (2, 1, 0), cl0))
+			if get_entity_type() != Entities.Cactus:
+				go_n(0, 0, n)
+			harvest()
+			B3_LT_12 = get_time()
+			return
+		wmodes = []
+		wm0 = 0
+		if weird:
+			wm0 = 2
+		for _ in range(R):
+			wmodes.append(wm0)
+		fan(b3_job12, 0, d, d, (pl12, tuple(wmodes), cl0))
+		if get_entity_type() != Entities.Cactus:
+			go_n(0, 0, n)
+		harvest()
+		B3_LT_12 = get_time()
+		return
+	if n == 16 and d == 16:
+		pl16 = b3_get_plan16()
+		can_wat = (not weird) and num_unlocked(Unlocks.Cactus) >= 3
+		cl0 = (not weird) and num_unlocked(Unlocks.Cactus) >= 3 and (get_time() - B3_LT_16 < 1.0)
+		fan(b3_job16, 0, d, d, (pl16, weird, R, can_wat, cl0))
+		if get_entity_type() != Entities.Cactus:
+			go_n(0, 0, n)
+		harvest()
+		B3_LT_16 = get_time()
+		return
+	cactus_round_orig(weird, R)
 
 
 # ---- mazes -------------------------------------------------------------------------------------
