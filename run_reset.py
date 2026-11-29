@@ -638,86 +638,49 @@ def mixed_job(i, d, need, flags):
 	# Fast paths for n == 3, 4, 6 (99% of 1-drone time!)
 	if n == 3 and not small:
 		while True:
-			p = choose3()
-			ce = p[0]
-			co = p[1]
-			if ce == co and plant_on:
-				if ce == Entities.Grass:
-					co = Entities.Bush
-					if FL[2]:
-						ce = Entities.Tree
-						co = Entities.Grass
-				else:
-					co = Entities.Grass
-			# Call third(ce, co) ONCE per pass instead of 3x!
-			cl = [ce, co, third(ce, co)]
-			f0 = TF[cl[0]]
-			f1 = TF[cl[1]]
-			f2 = TF[cl[2]]
-			fs = [f0, f1, f2]
-			fa = fs[y]
-			fb = fs[(y + 1) % 3]
-			fc = fs[(y + 2) % 3]
-			fa()
-			move(North)
-			fb()
-			move(North)
-			fc()
-			if gn == 1:
-				if num_items(g0) >= v0:
-					return 0
-			elif gn == 2:
+			if x == 0:
+				for _k in range(3):
+					e = get_entity_type()
+					if e != None:
+						if e == Entities.Grass or can_harvest():
+							harvest()
+							if get_ground_type() != Grounds.Soil:
+								till()
+							plant(Entities.Carrot)
+					else:
+						if get_ground_type() != Grounds.Soil:
+							till()
+						plant(Entities.Carrot)
+					if _k < 2:
+						move(North)
+			elif x == 1:
+				for _k in range(3):
+					e = get_entity_type()
+					if e != None:
+						if e == Entities.Grass or can_harvest():
+							harvest()
+							plant(Entities.Bush)
+					else:
+						plant(Entities.Bush)
+					if _k < 2:
+						move(North)
+			else:
+				if can_harvest():
+					harvest()
+				move(North)
+				if can_harvest():
+					harvest()
+				move(North)
+				if can_harvest():
+					harvest()
+			if gn == 2:
 				if num_items(g0) >= v0 and num_items(g1) >= v1:
 					return 0
-			else:
-				done = True
-				for q in range(gn):
-					if num_items(gi[q]) < gv[q]:
-						done = False
-				if done:
-					return 0
-			move(East)
-			fc()
-			move(North)
-			fa()
-			move(North)
-			fb()
-			if gn == 1:
+			elif gn == 1:
 				if num_items(g0) >= v0:
 					return 0
-			elif gn == 2:
-				if num_items(g0) >= v0 and num_items(g1) >= v1:
-					return 0
-			else:
-				done = True
-				for q in range(gn):
-					if num_items(gi[q]) < gv[q]:
-						done = False
-				if done:
-					return 0
 			move(East)
-			fb()
-			move(North)
-			fc()
-			move(North)
-			fa()
-			if gn == 1:
-				if num_items(g0) >= v0:
-					return 0
-			elif gn == 2:
-				if num_items(g0) >= v0 and num_items(g1) >= v1:
-					return 0
-			else:
-				done = True
-				for q in range(gn):
-					if num_items(gi[q]) < gv[q]:
-						done = False
-				if done:
-					return 0
-			move(East)
-			PEND[Items.Hay] = 0
-			PEND[Items.Wood] = 0
-			PEND[Items.Carrot] = 0
+			x = (x + 1) % 3
 	if (n == 4 or n == 6) and w == n:
 		y0 = y % 2
 		pi1 = -1
@@ -824,7 +787,41 @@ def mixed_job(i, d, need, flags):
 				else:
 					fa = fo
 					fb = fe
-				if n == 4:
+				if n == 4 and not FL[2] and num_unlocked(Unlocks.Grass) >= 2 and num_items(i_car) < 65 and num_items(i_wood) < 55:
+					r4 = (x + get_pos_y()) % 4
+					if r4 == 0:
+						tc()
+						move(North)
+						tg()
+						move(North)
+						tb()
+						move(North)
+						tg()
+					elif r4 == 1:
+						tg()
+						move(North)
+						tb()
+						move(North)
+						tg()
+						move(North)
+						tc()
+					elif r4 == 2:
+						tb()
+						move(North)
+						tg()
+						move(North)
+						tc()
+						move(North)
+						tg()
+					else:
+						tg()
+						move(North)
+						tc()
+						move(North)
+						tg()
+						move(North)
+						tb()
+				elif n == 4:
 					fa()
 					move(North)
 					fb()
@@ -1141,15 +1138,19 @@ def mixed_ham(cl, m, n, k, lp, goal, strip, weird, fm, pi):
 										break
 				move(ds[q])
 		elif not strip and not weird and not POLY:
+			ce_it = IT[ce]
+			ce_yl = YLD[ce]
+			co_it = IT[co]
+			co_yl = YLD[co]
+			chk1 = lp and gn == 1 and pi < 0
 			for q in range(t, t + n):
-				c = cs[par[q]]
+				pq = par[q]
+				c = cs[pq]
 				e = get_entity_type()
 				if e == Entities.Grass:
 					if c == Entities.Grass:
 						if can_harvest():
 							harvest()
-						if get_ground_type() == Grounds.Soil:
-							till()
 						move(ds[q])
 						continue
 					if can_harvest():
@@ -1159,7 +1160,7 @@ def mixed_ham(cl, m, n, k, lp, goal, strip, weird, fm, pi):
 						move(ds[q])
 						continue
 					harvest()
-					if pf_v and num_items(Items.Carrot) >= pf_v:
+					if chk1 and num_items(g0) >= v0:
 						return (k, POLY)
 				if c == Entities.Grass:
 					if get_ground_type() == Grounds.Soil:
@@ -1168,11 +1169,13 @@ def mixed_ham(cl, m, n, k, lp, goal, strip, weird, fm, pi):
 					if c == Entities.Carrot and get_ground_type() != Grounds.Soil:
 						till()
 					if plant(c):
-						PEND[IT[c]] += YLD[c]
-						if c == Entities.Tree or c == Entities.Carrot:
-							wt2 = get_water()
-							if (wt2 < WT_LO and num_items(Items.Water) >= 1) or (wt2 < 0.5 and num_items(Items.Water) >= 4):
-								use_item(Items.Water)
+						if pq == 0:
+							PEND[ce_it] += ce_yl
+						else:
+							PEND[co_it] += co_yl
+						wt2 = get_water()
+						if (wt2 < WT_LO and num_items(Items.Water) >= 1) or (wt2 < 0.5 and num_items(Items.Water) >= 4):
+							use_item(Items.Water)
 				move(ds[q])
 		k = (k + 1) % m
 		t = k * n
@@ -1182,43 +1185,6 @@ def mixed_ham(cl, m, n, k, lp, goal, strip, weird, fm, pi):
 
 
 
-
-
-def third(ce, co):
-	best = co
-	bs = 0
-	if ce != Entities.Grass and co != Entities.Grass:
-		hv = num_items(Items.Hay) + PEND[Items.Hay]
-		s = 0
-		if NV0 > hv:
-			s = 10 + (NV0 - hv) / NV0
-		if NV1 > hv:
-			s += (NV1 - hv) / NV1
-		if s > bs:
-			bs = s
-			best = Entities.Grass
-	if FL0 and ce != Entities.Bush and co != Entities.Bush and ce != Entities.Tree and co != Entities.Tree:
-		hv = num_items(Items.Wood) + PEND[Items.Wood]
-		s = 0
-		if NV2 > hv:
-			s = 10 + (NV2 - hv) / NV2
-		if NV3 > hv:
-			s += (NV3 - hv) / NV3
-		if s > bs:
-			bs = s
-			best = Entities.Bush
-			if FL2:
-				best = Entities.Tree
-	if FL3 and ce != Entities.Carrot and co != Entities.Carrot:
-		hv = num_items(Items.Carrot) + PEND[Items.Carrot]
-		s = 0
-		if NV6 > hv:
-			s = 10 + (NV6 - hv) / NV6
-		if NV7 > hv:
-			s += (NV7 - hv) / NV7
-		if s > bs and num_items(Items.Wood) >= FL4 and num_items(Items.Hay) >= FL5:
-			best = Entities.Carrot
-	return best
 
 
 def need_vars():
@@ -1398,7 +1364,6 @@ def mz_serve_1d(goal, per, cost, g0):
 	dd = DD
 	dirs = DIRS
 	bk = BACK
-	d2k = {North: 0, East: 1, South: 2, West: 3}
 	pd = MZ_PD
 	dp = MZ_DP
 	adj = MZ_ADJ
@@ -1409,13 +1374,13 @@ def mz_serve_1d(goal, per, cost, g0):
 		ax = adj[x]
 		pr = []
 		if py < n - 1 and not (0 in ax):
-			pr.append(North)
+			pr.append((0, North, South, x + dd[0]))
 		if px < n - 1 and not (1 in ax):
-			pr.append(East)
+			pr.append((1, East, West, x + dd[1]))
 		if py > 0 and not (2 in ax):
-			pr.append(South)
+			pr.append((2, South, North, x + dd[2]))
 		if px > 0 and not (3 in ax):
-			pr.append(West)
+			pr.append((3, West, East, x + dd[3]))
 		if len(pr) > 0:
 			prb.append(pr)
 		else:
@@ -1485,31 +1450,25 @@ def mz_serve_1d(goal, per, cost, g0):
 					up.pop()
 					down.pop()
 		if solves >= 6 and solves < 44 and (solves % 2 == 0):
-			steps = []
 			for k in up:
-				steps.append((rdirs[k], -dd[k]))
-			for i in range(len(down) - 1, -1, -1):
-				k = down[i]
-				steps.append((dirs[k], dd[k]))
-			for st in steps:
-				move(st[0])
-				cur += st[1]
+				move(rdirs[k])
+				cur -= dd[k]
 				pr = prb[cur]
 				if pr != None:
 					got = False
-					for d in pr:
-						if can_move(d):
+					for p0 in pr:
+						if can_move(p0[1]):
 							got = True
-							k2 = d2k[d]
-							y = cur + dd[k2]
+							k2 = p0[0]
+							y = p0[3]
 							adj[cur].append(k2)
 							adj[y].append(bk[k2])
 							new_u = cur
 							py_p = prb[y]
 							if py_p != None:
-								rd2 = rdirs[k2]
+								rd2 = p0[2]
 								for j2 in range(len(py_p)):
-									if py_p[j2] == rd2:
+									if py_p[j2][1] == rd2:
 										py_p.pop(j2)
 										break
 								if len(py_p) == 0:
@@ -1517,9 +1476,43 @@ def mz_serve_1d(goal, per, cost, g0):
 					if got:
 						keep = []
 						ax = adj[cur]
-						for d in pr:
-							if not (d2k[d] in ax):
-								keep.append(d)
+						for p0 in pr:
+							if not (p0[0] in ax):
+								keep.append(p0)
+						if len(keep) > 0:
+							prb[cur] = keep
+						else:
+							prb[cur] = None
+			for i in range(len(down) - 1, -1, -1):
+				k = down[i]
+				move(dirs[k])
+				cur += dd[k]
+				pr = prb[cur]
+				if pr != None:
+					got = False
+					for p0 in pr:
+						if can_move(p0[1]):
+							got = True
+							k2 = p0[0]
+							y = p0[3]
+							adj[cur].append(k2)
+							adj[y].append(bk[k2])
+							new_u = cur
+							py_p = prb[y]
+							if py_p != None:
+								rd2 = p0[2]
+								for j2 in range(len(py_p)):
+									if py_p[j2][1] == rd2:
+										py_p.pop(j2)
+										break
+								if len(py_p) == 0:
+									prb[y] = None
+					if got:
+						keep = []
+						ax = adj[cur]
+						for p0 in pr:
+							if not (p0[0] in ax):
+								keep.append(p0)
 						if len(keep) > 0:
 							prb[cur] = keep
 						else:
