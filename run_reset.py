@@ -1582,7 +1582,7 @@ def mz_serve_1d(goal, per, cost, g0):
 				return 0
 			if not use_item(I_WS, cost):
 				g = num_items(I_GOLD)
-				if (g >= lim or num_items(I_WS) < cost) and get_entity_type() == E_TR:
+				if (g >= lim or num_items(I_WS) < cost) and can_harvest() and get_entity_type() == E_TR:
 					harvest()
 					if num_items(I_GOLD) > g:
 						MZ_CUR = cur
@@ -1749,7 +1749,7 @@ def mz_serve_1d(goal, per, cost, g0):
 			return 0
 		if not use_item(I_WS, cost):
 			g = num_items(I_GOLD)
-			if (g >= lim or num_items(I_WS) < cost) and get_entity_type() == E_TR:
+			if (g >= lim or num_items(I_WS) < cost) and can_harvest() and get_entity_type() == E_TR:
 				harvest()
 				if num_items(I_GOLD) > g:
 					MZ_CUR = cur
@@ -1793,11 +1793,10 @@ def mz_relax_bfs(wk, paths, race, own_t):
 	j = 0
 	pref = None
 	while j < len(q):
-		if j % 2 == 0:
-			t3 = measure()
-			if t3 in own_t:
-				pref = t3
-				break
+		t3 = measure()
+		if t3 in own_t:
+			pref = t3
+			break
 		x2 = q[j]
 		j += 1
 		px = paths[x2]
@@ -1906,6 +1905,9 @@ def mz_serve3(goal, per, cost, g0, park):
 	lp_race = race
 	is_m2 = n == 8
 	is_m4 = n == 16
+	goal_h = goal
+	if is_m4:
+		goal_h = goal - per
 	use_med = True
 	chk_md = MZ_MD > 0
 	sp_chk = False
@@ -1915,6 +1917,7 @@ def mz_serve3(goal, per, cost, g0, park):
 		lm_cap = 12
 		lm_rot = 0
 		lm_brk = 0
+		lm_q = None
 		sc_re = 0
 		med_cnt = 0
 		med_st = 0
@@ -1926,7 +1929,7 @@ def mz_serve3(goal, per, cost, g0, park):
 			buy_md = MZ_BUY > 0 and MZ_ME == 0
 		elif n == 12 and max_drones() == 8 and len(own) >= 24:
 			sp_chk = True
-			sp_t = get_time() + 1.5 + max(0, 60 - len(own)) * 0.04
+			sp_t = get_time() + 0.5 + max(0, 60 - len(own)) * 0.02
 		sc_re = 0
 		med_cnt = 0
 		med_st = 0
@@ -1963,7 +1966,7 @@ def mz_serve3(goal, per, cost, g0, park):
 				for k in _pk:
 					move(dirs[k])
 				cur = c
-			elif use_med and c in ap_p and cur in ap_p[c]:
+			elif c in ap_p and cur in ap_p[c]:
 				_ap = ap_p[c]
 				_z = cur
 				while _z != c:
@@ -1971,7 +1974,7 @@ def mz_serve3(goal, per, cost, g0, park):
 					move(rdirs[_kk])
 					_z -= dd[_kk]
 				cur = c
-			elif use_med and cur in ap_p and c in ap_p[cur]:
+			elif cur in ap_p and c in ap_p[cur]:
 				_ap = ap_p[cur]
 				_st = []
 				_z = c
@@ -2043,7 +2046,13 @@ def mz_serve3(goal, per, cost, g0, park):
 			else:
 				mz_walk(cur, c, 9999)
 				cur = c
-			if num_items(I_GOLD) >= goal:
+			if num_items(I_GOLD) >= goal_h:
+				if is_m4:
+					if can_harvest() and get_entity_type() == E_TR:
+						harvest()
+					if num_items(I_GOLD) >= goal:
+						return 0
+					continue
 				if get_entity_type() == E_TR:
 					harvest()
 				return 0
@@ -2061,7 +2070,7 @@ def mz_serve3(goal, per, cost, g0, park):
 						return 3
 			else:
 				g = num_items(I_GOLD)
-				if (g >= lim or num_items(I_WS) < cost) and get_entity_type() == E_TR:
+				if (g >= lim or num_items(I_WS) < cost) and can_harvest() and get_entity_type() == E_TR:
 					harvest()
 					if num_items(I_GOLD) > g:
 						MZ_CUR = cur
@@ -2176,12 +2185,11 @@ def mz_serve3(goal, per, cost, g0, park):
 						lp_i = 0
 					intr_p = False
 					while lp_i < len(lp_q):
-						if lp_i % 2 == 0:
-							t3 = measure()
-							if t3 in own_t:
-								pref_t = t3
-								intr_p = True
-								break
+						t3 = measure()
+						if t3 in own_t:
+							pref_t = t3
+							intr_p = True
+							break
 						x = lp_q[lp_i]
 						lp_i += 1
 						px = lp_p[x]
@@ -2207,41 +2215,48 @@ def mz_serve3(goal, per, cost, g0, park):
 				go_for = cur == home and c in paths and len(paths[c]) <= race
 				if not go_for:
 					if is_m2:
-						if len(lm8_pend) > 0:
-							src8 = lm8_pend.pop()
+						if lm_q != None or len(lm8_pend) > 0:
 							adj8 = MZ_ADJ
-							if src8 in adj8:
-								d8 = {src8: 0}
-								p8 = {src8: -1}
-								q8 = [src8]
-								i8 = 0
+							if lm_q == None:
+								src8 = lm8_pend.pop()
+								if src8 in adj8:
+									lm_src = src8
+									lm_d = {src8: 0}
+									lm_p = {src8: -1}
+									lm_q = [src8]
+									lm_i = 0
+									lm_rem = len(own)
+									if src8 in own:
+										lm_rem -= 1
+							if lm_q != None:
 								intr8 = False
-								while i8 < len(q8):
-									if i8 % 2 == 0:
-										_t8 = measure()
-										if _t8 != t:
-											if _t8 in own_t:
-												pref_t = _t8
-											intr8 = True
-											break
-									x8 = q8[i8]
-									i8 += 1
-									dd8 = d8[x8] + 1
+								while lm_i < len(lm_q) and lm_rem > 0:
+									_t8 = measure()
+									if _t8 != t:
+										if _t8 in own_t:
+											pref_t = _t8
+										intr8 = True
+										break
+									x8 = lm_q[lm_i]
+									lm_i += 1
+									dd8 = lm_d[x8] + 1
 									for k8 in adj8[x8]:
 										y8 = x8 + dd[k8]
-										if not (y8 in d8) and y8 in adj8:
-											d8[y8] = dd8
-											p8[y8] = k8
-											q8.append(y8)
+										if not (y8 in lm_d) and y8 in adj8:
+											lm_d[y8] = dd8
+											lm_p[y8] = k8
+											lm_q.append(y8)
+											if y8 in own:
+												lm_rem -= 1
 								if not intr8:
+									ap_p[lm_src] = lm_p
 									if len(lm8) < lm_cap:
-										lm8.append((d8, p8))
+										lm8.append((lm_d, lm_p))
 									else:
-										lm8[lm_rot] = (d8, p8)
+										lm8[lm_rot] = (lm_d, lm_p)
 										lm_rot = (lm_rot + 1) % lm_cap
-								else:
-									lm8_pend.append(src8)
-					if (not is_m2) or len(lm8_pend) == 0:
+									lm_q = None
+					if (not is_m2) or (lm_q == None and len(lm8_pend) == 0):
 						if sp_chk:
 							if num_drones() >= 8:
 								sp_chk = False
@@ -2627,8 +2642,14 @@ def mz_serve3(goal, per, cost, g0, park):
 						MZ_SC = True
 					cur = x
 				continue
-			if num_items(Items.Gold) >= goal:
-				if get_entity_type() == Entities.Treasure:
+			if num_items(I_GOLD) >= goal_h:
+				if is_m4:
+					if can_harvest() and get_entity_type() == E_TR:
+						harvest()
+					if num_items(I_GOLD) >= goal:
+						return 0
+					continue
+				if get_entity_type() == E_TR:
 					harvest()
 				return 0
 			ok = use_item(Items.Weird_Substance, cost)
@@ -2646,7 +2667,7 @@ def mz_serve3(goal, per, cost, g0, park):
 				adopt = -1
 			if not ok:
 				g = num_items(Items.Gold)
-				if (g >= lim or num_items(Items.Weird_Substance) < cost) and get_entity_type() == Entities.Treasure:
+				if (g >= lim or num_items(Items.Weird_Substance) < cost) and can_harvest() and get_entity_type() == Entities.Treasure:
 					harvest()
 					if num_items(Items.Gold) > g:
 						MZ_CUR = cur
@@ -7507,7 +7528,7 @@ def mz_life2(me, goal, stop, st, start_at, park):
 			use_item(Items.Weird_Substance, cost)
 		else:
 			# wait for the harvest, then for the next maze (or give up when none comes)
-			while num_items(Items.Gold) < g0 + 301 * per:
+			while num_items(Items.Gold) < g0 + 301 * per and num_items(Items.Gold) < goal:
 				pass
 			if num_items(Items.Gold) >= goal:
 				return 0
@@ -9740,9 +9761,8 @@ def helper(w, x, t, k, p):
 				x = IDX[nxt[0]][nxt[1]]
 			if x in p:
 				return [None, None, None, None, None, None]
-		if abs(PX[x] - PX[w]) + abs(PY[x] - PY[w]) >= 5:
-			b = spawn_drone(helper, w, x, t, k, 0)
-	elif abs(PX[x] - PX[w]) + abs(PY[x] - PY[w]) >= 5:
+		b = spawn_drone(helper, w, x, t, k, 0)
+	else:
 		b = spawn_drone(helper, w, x, t, k, 0)
 	if not fly(PX[x], PY[x]):
 		return [None, None, None, None, None, None]
