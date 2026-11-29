@@ -8526,7 +8526,7 @@ def maze_round(s, goal):
 
 # ---- dinosaur snake (dinosaurs.py, whole field) ------------------------------------------------
 
-FREE_LIMIT = 32
+FREE_LIMIT = 30
 M6_LIN_CAP = 14
 M6_LIN_STEP = 32
 M6_MAX_FALL = 0
@@ -8538,7 +8538,7 @@ ROOM = 1
 SN = 0
 SS = 0
 SHORTCUT_LIMIT = 0
-K2 = 76
+K2 = 86
 HALVES = False
 IDX = []
 PX = []
@@ -9195,6 +9195,12 @@ M6_ABT = None
 M6_ACXT = None
 M6_ACYT = None
 M6_LA0T = None
+M6_CLA4T = None
+M6_CLA8T = None
+M6_BM0T = None
+M6_IA0T = None
+M6_LAT1 = None
+M6_LAT2 = None
 
 def m6_path_to_dirs(p):
 	ds = []
@@ -9566,7 +9572,53 @@ def m6_blk_setup():
 				else:
 					row.append(rdir_rs[p])
 		rdir_by.append(row)
-	return [rdir_by, rpos, cdir, cpos, abt, acxt, acyt, la0t]
+	m6s = []
+	for _i in range(256):
+		if PX[_i] < 8:
+			m6s.append(PY[_i] // 4)
+		else:
+			m6s.append(7 - PY[_i] // 4)
+	rdir0 = (rdir_by[0][0], rdir_by[1][0], rdir_by[2][0], rdir_by[3][0], rdir_by[4][0], rdir_by[5][0], rdir_by[6][0], rdir_by[7][0])
+	base_d = (rdir0[0][0], rdir0[1][0], rdir0[2][0], rdir0[3][0], rdir0[4][0], rdir0[5][0], rdir0[6][0], rdir0[7][0])
+	cla4t = []
+	cla8t = []
+	for x in range(16):
+		r4 = []
+		r8 = []
+		for y in range(16):
+			if y >= 8:
+				r4.append(x * 4 + (y - 12))
+				r8.append(x * 8 + (y - 8))
+			else:
+				r4.append((15 - x) * 4 + (3 - y))
+				r8.append((15 - x) * 8 + (7 - y))
+		cla4t.append(r4)
+		cla8t.append(r8)
+	bm0t = []
+	ia0t = []
+	lat1 = []
+	lat2 = []
+	bm0_l = M6_BEST_M[0]
+	rp0_l = rpos[0]
+	for x in range(16):
+		rb = []
+		ri = []
+		r1 = []
+		r2 = []
+		for y in range(16):
+			l0 = la0t[x][y]
+			bm = bm0_l[l0]
+			rb.append(bm)
+			ri.append(rp0_l[bm][l0])
+			cx = acxt[x][y]
+			cy = acyt[x][y]
+			r1.append(cx * 8 + (4 + cy))
+			r2.append(cx * 12 + (8 + cy))
+		bm0t.append(rb)
+		ia0t.append(ri)
+		lat1.append(r1)
+		lat2.append(r2)
+	return [rdir_by, rpos, cdir, cpos, abt, acxt, acyt, la0t, m6s, rdir0, base_d, cla4t, cla8t, bm0t, ia0t, lat1, lat2]
 
 def m6_get_4x8():
 	global M6_BLK_BG
@@ -9578,6 +9630,15 @@ def m6_get_4x8():
 	global M6_ACXT
 	global M6_ACYT
 	global M6_LA0T
+	global M6_SEG
+	global M6_RDIR0
+	global M6_BASE_D
+	global M6_CLA4T
+	global M6_CLA8T
+	global M6_BM0T
+	global M6_IA0T
+	global M6_LAT1
+	global M6_LAT2
 	if M6_BLK_BG != None:
 		r = wait_for(M6_BLK_BG)
 		M6_BLK_BG = None
@@ -9589,6 +9650,15 @@ def m6_get_4x8():
 		M6_ACXT = r[5]
 		M6_ACYT = r[6]
 		M6_LA0T = r[7]
+		M6_SEG = r[8]
+		M6_RDIR0 = r[9]
+		M6_BASE_D = r[10]
+		M6_CLA4T = r[11]
+		M6_CLA8T = r[12]
+		M6_BM0T = r[13]
+		M6_IA0T = r[14]
+		M6_LAT1 = r[15]
+		M6_LAT2 = r[16]
 
 def dino_bg():
 	# the tables the snake needs only later (lining up on the cycle, the block routes), each built
@@ -9616,6 +9686,7 @@ def dino_setup():
 	global M6_PAIR
 	global M6_MOD8
 	global M6_J0S
+	global M6_PAIR2
 	if not M6_READY:
 		M6_READY = True
 		M6_SW2_MAX = (256,256,256,256,256,256,256,256,231,230,229,228,227,226,225,241,223,247,246,245,244,243,242,256,199,198,197,196,195,194,193,241,191,247,246,245,244,243,242,256,167,166,165,164,163,162,161,241,159,247,246,245,244,243,242,256,135,134,133,132,131,130,129,241,127,247,246,245,244,243,242,256,103,102,101,100,99,98,97,241,95,247,246,245,244,243,242,256,71,70,69,68,67,66,65,241,63,247,246,245,244,243,242,256,39,38,37,36,35,34,33,241,31,247,246,245,244,243,242,256,256,256,256,256,256,256,256,256,256,256,256,256,256,256,256,256,231,230,229,228,227,226,225,241,223,247,246,245,244,243,242,256,199,198,197,196,195,194,193,241,191,247,246,245,244,243,242,256,167,166,165,164,163,162,161,241,159,247,246,245,244,243,242,256,135,134,133,132,131,130,129,241,127,247,246,245,244,243,242,256,103,102,101,100,99,98,97,241,95,247,246,245,244,243,242,256,71,70,69,68,67,66,65,241,63,247,246,245,244,243,242,256,39,38,37,36,35,34,33,241,31,247,246,245,244,243,242,256,256,256,256,256,256,256,256,256)
@@ -9627,6 +9698,7 @@ def dino_setup():
 		M6_CBEST = ((-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,0,0,-1,-1,1,1,-1,-1,2,2,-1,-1,3,3,-1,-1,4,4,-1,-1,5,5,-1,-1,6,6,-1,-1,-1,-1,-1),(-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,0,0,-1,-1,-1,-1,-1,-1,1,1,-1,-1,-1,-1,-1,-1,2,2,-1,-1,-1,-1,-1,-1,3,3,-1,-1,-1,-1,-1,-1,4,4,-1,-1,-1,-1,-1,-1,5,5,-1,-1,-1,-1,-1,-1,6,6,-1,-1,-1,-1,-1,-1,-1,-1,-1),(-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,0,0,0,-1,-1,-1,-1,-1,0,0,0,-1,-1,-1,-1,-1,1,1,1,-1,-1,-1,-1,-1,2,2,2,-1,-1,-1,-1,-1,3,3,3,-1,-1,-1,-1,-1,4,4,4,-1,-1,-1,-1,-1,5,5,5,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1))
 		M6_PAIR = (0,1,2,-1,-1,-1,-1,-1,-1,0,1,2,-1,-1,-1,-1,-1,-1,0,1,12,-1,-1,-1,-1,-1,-1,0,10,14,-1,-1,-1,-1,-1,-1,0,1,2,-1,-1,-1,-1,-1,-1,0,1,2,13,-1,-1,-1,-1,-1,0,1,11,15,-1,-1,-1,-1,-1,0)
 		M6_MOD8 = (0,1,2,3,4,5,6,7,0,1,2,3,4,5,6,7)
+		M6_PAIR2 = ((0,1,2,-1,-1,-1,-1,-1),(-1,0,1,2,-1,-1,-1,-1),(-1,-1,0,1,12,-1,-1,-1),(-1,-1,-1,0,10,14,-1,-1),(-1,-1,-1,-1,0,1,2,-1),(-1,-1,-1,-1,-1,0,1,2),(13,-1,-1,-1,-1,-1,0,1),(11,15,-1,-1,-1,-1,-1,0))
 		M6_J0S = ('EEEEEEENWWWWWWWNEEEEEEENWWWWWWW','EEEEEEENNNWWWWWWSEEEEESWWWWWWNN','NNEEEEEESWWWWWSEEEEEENNNWWWWWWW','EEEENWWWWNEEEEESSEENWNENWWWWWWW','EEEEEEENNNWWWSEESWWWWWWNEEENWWW','NNEESWSEEEEEENWWWWNEEEENWWWWWWW','EEEENWNEESSEENWNENWWWWWWSESWWNN','EEEEENWNEESSENNNWWWWWWSEESWWWNN','EEEEENWWWWWNEEEEEESSENNNWWWWWWW','NESENESENESEENWNENWWSWNWSWNWSWN','NNEEEESWWWSEEEEEENWWNEENWWWWWWW','EEEEEEENNNWSSWWWWWWNEEEEENWWWWW','EENWWNEEESSEEEENWWWNEEENWWWWWWW','EEEEEEENNNWWWWWSEEEESWWWWWWNENW','NESEEEEEENWWWWWNEEEEENWWWWWWSWN','EEEEEEENNNWWWWSEEESWWWWWWNEENWW','NNEEEEESWWWWSEEEEEENWNENWWWWWWW','NNESSEEEEEENWWWWWNEEEEENWWWWWWW','EEEEEEENNNWWSESWWWWWWNEEEENWWWW','NNEEESWWSEEEEEENWWWNEEENWWWWWWW','ENWNEESSEEEEENWWWWNEEEENWWWWWWW','NESENESEEEENWWWNEEENWWWWSWNWSWN','EEEEEEENNNWSSWNNWSSWNNWSSWWNENW','EEENWWWNEEEESSEEENWWNEENWWWWWWW','EEENWNEESSEEENWWNEENWWWWWWSSWNN')
 	global SN
 	global SS
@@ -10414,7 +10486,7 @@ def free_step(ch, ax, ay, low, need, t):
 	return [fallback, NOM]
 
 
-HL = 26
+HL = 25
 
 
 def leg(ch, ca, t, k):
@@ -10485,6 +10557,8 @@ def fly(tx, ty):
 	h = n // 2
 	x = get_pos_x()
 	y = get_pos_y()
+	last_opp = None
+	last_fb = False
 	for _i in range(3 * n):
 		if x == tx and y == ty:
 			return True
@@ -10495,36 +10569,73 @@ def fly(tx, ty):
 		if dy > h:
 			dy -= n
 		if abs(dx) >= abs(dy):
-			if dx > 0 and move(East):
+			if dx > 0 and (not last_fb or last_opp != East) and move(East):
 				x = (x + 1) % n
+				last_opp = West
+				last_fb = False
 				continue
-			if dx < 0 and move(West):
+			if dx < 0 and (not last_fb or last_opp != West) and move(West):
 				x = (x - 1) % n
+				last_opp = East
+				last_fb = False
 				continue
-			if dy > 0 and move(North):
+			if dy > 0 and (not last_fb or last_opp != North) and move(North):
 				y = (y + 1) % n
+				last_opp = South
+				last_fb = False
 				continue
-			if dy < 0 and move(South):
+			if dy < 0 and (not last_fb or last_opp != South) and move(South):
 				y = (y - 1) % n
+				last_opp = North
+				last_fb = False
 				continue
 		else:
-			if dy > 0 and move(North):
+			if dy > 0 and (not last_fb or last_opp != North) and move(North):
 				y = (y + 1) % n
+				last_opp = South
+				last_fb = False
 				continue
-			if dy < 0 and move(South):
+			if dy < 0 and (not last_fb or last_opp != South) and move(South):
 				y = (y - 1) % n
+				last_opp = North
+				last_fb = False
 				continue
-			if dx > 0 and move(East):
+			if dx > 0 and (not last_fb or last_opp != East) and move(East):
 				x = (x + 1) % n
+				last_opp = West
+				last_fb = False
 				continue
-			if dx < 0 and move(West):
+			if dx < 0 and (not last_fb or last_opp != West) and move(West):
 				x = (x - 1) % n
+				last_opp = East
+				last_fb = False
 				continue
+		moved = False
 		for d in DIRS:
-			if move(d):
+			if d != last_opp and move(d):
+				if d == North:
+					y = (y + 1) % n
+					last_opp = South
+				elif d == South:
+					y = (y - 1) % n
+					last_opp = North
+				elif d == East:
+					x = (x + 1) % n
+					last_opp = West
+				else:
+					x = (x - 1) % n
+					last_opp = East
+				moved = True
+				last_fb = True
+				break
+		if not moved:
+			if last_opp != None and move(last_opp):
 				x = get_pos_x()
 				y = get_pos_y()
-				break
+				last_opp = None
+				last_fb = False
+			else:
+				return False
 	return x == tx and y == ty
 
 
@@ -10554,7 +10665,7 @@ def helper(w, x, t, k, p):
 		x = IDX[nxt[0]][nxt[1]]
 		if x in p:
 			x0 = x
-			until = get_time() + len(p) * 0.025
+			until = get_time() + len(p) * 0.052
 			while x == x0 and get_time() < until:
 				if num_items(Items.Bone) != b0 or get_entity_type() != Entities.Apple:
 					return [None, None, None, None, None, None]
@@ -10562,9 +10673,9 @@ def helper(w, x, t, k, p):
 				x = IDX[nxt[0]][nxt[1]]
 			if x in p:
 				return [None, None, None, None, None, None]
-		if abs(PX[x] - PX[w]) + abs(PY[x] - PY[w]) >= 2:
+		if abs(PX[x] - PX[w]) + abs(PY[x] - PY[w]) >= 5:
 			b = spawn_drone(helper, w, x, t, k, 0)
-	elif abs(PX[x] - PX[w]) + abs(PY[x] - PY[w]) >= 2:
+	elif abs(PX[x] - PX[w]) + abs(PY[x] - PY[w]) >= 5:
 		b = spawn_drone(helper, w, x, t, k, 0)
 	if not fly(PX[x], PY[x]):
 		return [None, None, None, None, None, None]
@@ -10582,7 +10693,7 @@ def helper(w, x, t, k, p):
 		h = spawn_drone(helper, x, -1, t, k + 1, r[0])
 	b0 = num_items(Items.Bone)
 	while get_entity_type() != Entities.Apple:
-		if num_items(Items.Bone) != b0:
+		if num_items(Items.Bone) != b0 or get_entity_type() == Entities.Dinosaur:
 			return [None, None, None, None, None, None]
 	nxt = measure()
 	y = IDX[nxt[0]][nxt[1]]
@@ -10590,7 +10701,7 @@ def helper(w, x, t, k, p):
 		# the snake may step on that cell before it gets here, and the game then picks the
 		# next apple again: wait for that (as long as the snake's walk here can take)
 		y0 = y
-		until = get_time() + len(r[0]) * 0.025
+		until = get_time() + len(r[0]) * 0.052
 		while y == y0 and get_time() < until:
 			if num_items(Items.Bone) != b0 or get_entity_type() != Entities.Apple:
 				return [None, None, None, None, None, bad]
@@ -10606,16 +10717,13 @@ def helper(w, x, t, k, p):
 def play():
 	S = SS
 	change_hat(Hats.Dinosaur_Hat)
-	ch = IDX[get_pos_x()][get_pos_y()]
+	x0 = get_pos_x()
+	y0 = get_pos_y()
+	ch = IDX[x0][y0]
 	if get_entity_type() != Entities.Apple:
 		change_hat(Hats.Straw_Hat)
 		return 0
 	nxt = measure()
-	# the first apple is under the drone and the next one anywhere, its moves at the full 400
-	# ticks: a far one is dropped for another (two hat changes, 400 ticks) while the expected
-	# saving beats that (from the corner one of 10 moves or fewer, near the middle 7)
-	x0 = get_pos_x()
-	y0 = get_pos_y()
 	lim = 6 + (abs(2 * x0 + 1 - SN) // 2 + abs(2 * y0 + 1 - SN) // 2) // 3
 	q = 0
 	while nxt != None and abs(nxt[0] - x0) + abs(nxt[1] - y0) > lim and q < 40:
@@ -11015,8 +11123,8 @@ def play():
 	elif not done:
 		m6_get_4x8()
 		rdir_by = M6_RDIR_BY
-		rdir0 = (rdir_by[0][0], rdir_by[1][0], rdir_by[2][0], rdir_by[3][0], rdir_by[4][0], rdir_by[5][0], rdir_by[6][0], rdir_by[7][0])
-		base_d = (rdir0[0][0], rdir0[1][0], rdir0[2][0], rdir0[3][0], rdir0[4][0], rdir0[5][0], rdir0[6][0], rdir0[7][0])
+		rdir0 = M6_RDIR0
+		base_d = M6_BASE_D
 		rpos = M6_RPOS
 		rpos0 = rpos[0]
 		best_mt = M6_BEST_M
@@ -11030,12 +11138,19 @@ def play():
 		cdir = M6_CDIR
 		cpos = M6_CPOS
 		cbest = M6_CBEST
-		pair2 = (M6_PAIR[0:8], M6_PAIR[8:16], M6_PAIR[16:24], M6_PAIR[24:32], M6_PAIR[32:40], M6_PAIR[40:48], M6_PAIR[48:56], M6_PAIR[56:64])
+		pair2 = M6_PAIR2
 		mod8 = M6_MOD8
 		abt = M6_ABT
 		acxt = M6_ACXT
 		acyt = M6_ACYT
 		la0t = M6_LA0T
+		cla4t = M6_CLA4T
+		cla8t = M6_CLA8T
+		bm0t = M6_BM0T
+		ia0t = M6_IA0T
+		lat1 = M6_LAT1
+		lat2 = M6_LAT2
+		m6_seg = M6_SEG
 		base_p0 = rpos0[0]
 		blast = [-258, -258, -258, -258, -258, -258, -258, -258]
 		sst = [0, 1, 2, 3, 4, 5, 6, 7]
@@ -11046,13 +11161,7 @@ def play():
 		spos = [base_p0, base_p0, base_p0, base_p0, base_p0, base_p0, base_p0, base_p0]
 		n_ch = len(ch_h)
 		for q_i in range(n_ch - 1 - k, n_ch - 1):
-			c = ch_h[q_i] % 256
-			rx = PX[c]
-			ry = PY[c]
-			if rx < 8:
-				blast[ry // 4] = ht_off + q_i
-			else:
-				blast[7 - ry // 4] = ht_off + q_i
+			blast[m6_seg[ch_h[q_i] % 256]] = ht_off + q_i
 		hx = PX[ch]
 		hy = PY[ch]
 		if hx < 8:
@@ -11077,68 +11186,70 @@ def play():
 			ab = abt[ax][ay]
 			la0 = la0t[ax][ay]
 			sa = sst[ab]
-			sk = skind[sa]
-			if sk == 0:
-				ia = spos[sa][la0]
-				if sa == seg and fr and ia > i:
-					bid = dv0[smode[seg]][i]
-					if bid >= 0:
-						m2 = tb0[bid][la0]
-						ia2 = rpos0[m2][la0]
-						if ia2 < ia:
-							smode[seg] = m2
-							sdir[seg] = rdir0[seg][m2]
-							spos[seg] = rpos0[m2]
-							ia = ia2
-			elif sk < 0:
-				sl_sa = slen[sa]
-				if sa < 4:
-					la = acxt[ax][ay] * (4 * sl_sa) + (ay - 4 * sa)
+			ia = -1
+			if sa == seg:
+				sk = skind[sa]
+				if sk == 0:
+					ia = spos[sa][la0]
+					if fr and ia > i:
+						bid = dv0[smode[seg]][i]
+						if bid >= 0:
+							m2 = tb0[bid][la0]
+							rp = rpos0[m2]
+							ia2 = rp[la0]
+							if ia2 < ia:
+								smode[seg] = m2
+								sdir[seg] = rdir0[seg][m2]
+								spos[seg] = rp
+								ia = ia2
+				elif sk < 0:
+					sl_sa = slen[sa]
+					if sa < 4:
+						la = acxt[ax][ay] * (4 * sl_sa) + (ay - 4 * sa)
+					else:
+						la = acxt[ax][ay] * (4 * sl_sa) + (4 * (7 - sa) + 3 - ay)
+					ia = spos[sa][la]
+					if fr and ia > i:
+						jn_s = sl_sa - 1
+						bid = dvs[jn_s][smode[seg]][i]
+						if bid >= 0:
+							m2 = tbs[jn_s][bid][la]
+							rp = rpos[jn_s][m2]
+							ia2 = rp[la]
+							if ia2 < ia:
+								smode[seg] = m2
+								sdir[seg] = rdir_by[seg][jn_s][m2]
+								spos[seg] = rp
+								ia = ia2
 				else:
-					la = acxt[ax][ay] * (4 * sl_sa) + (4 * (7 - sa) + 3 - ay)
-				ia = spos[sa][la]
-				if sa == seg and fr and ia > i:
-					jn_s = sl_sa - 1
-					bid = dvs[jn_s][smode[seg]][i]
-					if bid >= 0:
-						m2 = tbs[jn_s][bid][la]
-						ia2 = rpos[jn_s][m2][la]
-						if ia2 < ia:
-							smode[seg] = m2
-							sdir[seg] = rdir_by[seg][jn_s][m2]
-							spos[seg] = rpos[jn_s][m2]
-							ia = ia2
-			else:
-				if sk == 1:
-					cla = ax * 4 + (ay - 12)
-				elif sk == 2:
-					cla = (15 - ax) * 4 + (3 - ay)
-				elif sk == 3 or sk == 5:
-					cla = ax * 8 + (ay - 8)
-				else:
-					cla = (15 - ax) * 8 + (7 - ay)
-				ia = spos[sa][cla]
-				if sa == seg and fr and ia > i:
-					ct = (sk - 1) // 2
-					bid = dvc[ct][smode[seg]][i]
-					if bid >= 0:
-						m2 = tbc[ct][bid][cla]
-						ia2 = cpos[ct][m2][cla]
-						if ia2 < ia:
-							smode[seg] = m2
-							sdir[seg] = cdir[sk - 1][m2]
-							spos[seg] = cpos[ct][m2]
-							ia = ia2
-			while seg != sa or i > ia:
+					if sk <= 2:
+						cla = cla4t[ax][ay]
+					else:
+						cla = cla8t[ax][ay]
+					ia = spos[sa][cla]
+					if fr and ia > i:
+						ct = (sk - 1) // 2
+						bid = dvc[ct][smode[seg]][i]
+						if bid >= 0:
+							m2 = tbc[ct][bid][cla]
+							rp = cpos[ct][m2]
+							ia2 = rp[cla]
+							if ia2 < ia:
+								smode[seg] = m2
+								sdir[seg] = cdir[sk - 1][m2]
+								spos[seg] = rp
+								ia = ia2
+			while seg != sa or (ia >= 0 and i > ia):
 				D = sdir[seg]
+				sl = slen[seg]
 				if i == 0:
 					for q in D:
 						move(q)
+					t += 32 * sl
 				else:
 					for q in D[i:]:
 						move(q)
-				sl = slen[seg]
-				t += len(D) - i
+					t += len(D) - i
 				tm1 = t - 1
 				blast[seg] = tm1
 				if sl > 1:
@@ -11151,37 +11262,24 @@ def play():
 				p = pair2[seg][ab]
 				if p == 0 and slen[seg] == 1:
 					if blast[seg] < t + 1 - k:
-						bm = bm0[la0]
+						bm = bm0t[ax][ay]
 						smode[seg] = bm
 						sdir[seg] = rdir0[seg][bm]
-						sp = rpos0[bm]
-						spos[seg] = sp
+						spos[seg] = rpos0[bm]
 						sa = seg
-						ia = sp[la0]
+						ia = ia0t[ax][ay]
 						fr = True
 				elif p >= 0:
 					ck = 0
 					bm = 0
 					if p >= 10:
 						ck = p - 9
-						if ck == 1:
-							cla = ax * 4 + (ay - 12)
+						if ck <= 2:
+							cla = cla4t[ax][ay]
 							bm = cbest[0][cla]
-						elif ck == 2:
-							cla = (15 - ax) * 4 + (3 - ay)
-							bm = cbest[0][cla]
-						elif ck == 3:
-							cla = ax * 8 + (ay - 8)
-							bm = cbest[1][cla]
-						elif ck == 4:
-							cla = (15 - ax) * 8 + (7 - ay)
-							bm = cbest[1][cla]
-						elif ck == 5:
-							cla = ax * 8 + (ay - 8)
-							bm = cbest[2][cla]
 						else:
-							cla = (15 - ax) * 8 + (7 - ay)
-							bm = cbest[2][cla]
+							cla = cla8t[ax][ay]
+							bm = cbest[(ck - 1) // 2][cla]
 					if bm >= 0:
 						end_span = mod8[sa - seg + 8] + slen[sa]
 						if end_span <= 7:
@@ -11202,7 +11300,12 @@ def play():
 										sdir[b] = base_d[b]
 										spos[b] = base_p0
 								if ck == 0:
-									la = acxt[ax][ay] * (4 * (p + 1)) + (4 * p + acyt[ax][ay])
+									if p == 1:
+										la = lat1[ax][ay]
+									elif p == 2:
+										la = lat2[ax][ay]
+									else:
+										la = la0
 									bm = best_mt[p][la]
 									slen[seg] = p + 1
 									smode[seg] = bm
@@ -11255,6 +11358,23 @@ def play():
 						if sa == seg:
 							sa = ab
 							ia = base_p0[la0]
+			if ia < 0:
+				sk = skind[sa]
+				if sk == 0:
+					ia = spos[sa][la0]
+				elif sk < 0:
+					sl_sa = slen[sa]
+					if sa < 4:
+						la = acxt[ax][ay] * (4 * sl_sa) + (ay - 4 * sa)
+					else:
+						la = acxt[ax][ay] * (4 * sl_sa) + (4 * (7 - sa) + 3 - ay)
+					ia = spos[sa][la]
+				else:
+					if sk <= 2:
+						cla = cla4t[ax][ay]
+					else:
+						cla = cla8t[ax][ay]
+					ia = spos[sa][cla]
 			if ia > i:
 				if ia == i + 1:
 					move(sdir[seg][i])
