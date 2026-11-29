@@ -1,20 +1,7 @@
-# Fastest reset: from a 1x1 farm to unlocking the leaderboard again (1M gold, 2M bone).
-# Run with run_reset_lb.py (leaderboard_run(Leaderboards.Fastest_Reset, "run_reset", 256)).
-#
-# Opening: tight loops for the first unlocks (grass on 1x1, a 1x3 strip, then bushes for wood).
-# Early game: one drone on a mixed farm, pass after pass until the next unlock is affordable.
-# Every column grows the crops the next few unlocks are shortest of, always two types on the
-# two checkerboard colours, since a plant next to the companion it wants gives 5x even before
-# polyculture. Megafarm 1 comes before polyculture: weird substance from a checkerboard of
-# weird trees, then gold from one maze. Once polyculture is bought, crops grow on one
-# checkerboard colour and the other colour holds the companion each crop asks for.
-# After that the script works through PLAN: for each unlock it cannot afford yet it runs a round
-# for the first item it lacks, using every drone (pumpkin field watered for faster growth, cactus
-# on sorted antidiagonal bands, one maze shared by all drones and mapped by drones splitting at its forks, the
-# dinosaur snake), with a sunflower round whenever power runs low.
+# Fastest Reset — compiled by reset_meta (staged Python -> TFWR-Python)
+# Run with run_reset_lb.py or tfwr_sim.rs --leaderboard fastest_reset
 
 T0 = get_time()
-
 
 def log(msg):
 	quick_print(get_time() - T0, msg)
@@ -97,10 +84,6 @@ def go(tx, ty):
 
 
 def opening():
-	# the first unlocks with tight loops: grass on 1x1, then a 1x3 strip, then bushes for wood
-	# Plant before Expand 1 and Speed 1: a 1x1 grass cell gives 2 hay/s at any speed, and on
-	# the 1x3 strip the grass can then want one of the bushes as its companion (x5 hay)
-	# 1x1 grass regrows in exactly one harvest's time (0.5 s at speed 0): cut it blind
 	while not can_harvest():
 		pass
 	for _ in range(50):
@@ -109,7 +92,6 @@ def opening():
 	for _ in range(30):
 		harvest()
 	unlock(Unlocks.Expand)
-	# 1x3: bushes at y 0 and 1; the drone sits on the grass at y 2 while they grow
 	due = 0
 	while num_unlocked(Unlocks.Expand) < 2:
 		y = get_pos_y()
@@ -142,8 +124,6 @@ def opening():
 			n = get_world_size()
 			w = width()
 			if w == 1 and SW_ON:
-				# 1x3 strip: bushes on y 0 and 1 are cut the moment they ripen (the strip is
-				# growth-bound), and the drone sits on the grass at y 2 cutting hay in between
 				go(0, 0)
 				ta = get_time()
 				while num_unlocked(u[0]) < u[1]:
@@ -203,8 +183,6 @@ def opening():
 				for y in range(n):
 					e = get_entity_type()
 					if open_grass(x, y, w, n):
-						# kept as grass and cut on the way past: cheap hay for Grass 2 and the carrot seeds, and a
-						# companion for the bushes that want grass
 						if OG_H and e == Entities.Grass and can_harvest():
 							harvest()
 					elif e == Entities.Bush:
@@ -231,16 +209,11 @@ def open_grass(x, y, w, n):
 
 
 OG1 = 2
-# strip: how long after planting the y 0 bush the drone leaves the grass (bushes ripen in 3.2-4.8 s)
 SW_ON = True
 SW_T = 3.6
 OG_H = True
 OG_M = 2
-# Speed 2 on the 1x3 strip, before Expand 2: the strip is growth-bound (two bushes), so the
-# speed costs it little, and the 3x3 farm runs at Speed 2 from its start (~6 s a run)
 OPENING_WOOD = [(Unlocks.Expand, 2), (Unlocks.Speed, 2), (Unlocks.Carrots, 1)]
-
-
 
 if num_unlocked(Unlocks.Carrots) == 0:
 	opening()
@@ -250,7 +223,6 @@ WET_N = 3
 
 
 def wet():
-	# top the cell up with water when it has run low and water is in stock
 	if get_water() < WET_LO and num_items(Items.Water) >= WET_N:
 		use_item(Items.Water, WET_N)
 
@@ -261,20 +233,18 @@ def soil():
 
 
 def clear_cell():
-	# harvest whatever stands here, so something else can be planted
 	if get_entity_type() != None:
 		harvest()
 
 
-# ---- running a job on every drone ------------------------------------------------------------
+
+# ---- drone tree fan-out (O(log d) spawn latency) -------------------------------------------------
 
 def drones():
 	return min(max_drones(), width())
 
 
 def spawn_node(lo, hi, d, pack):
-	# drone lo runs job for drones lo..hi-1: it hands the upper half of its range to a new drone,
-	# again and again, so the drones are spawned in a tree (log2(d) spawns before any drone works)
 	hs = []
 	while hi - lo > 1:
 		mid = (lo + hi + 1) // 2
@@ -293,7 +263,6 @@ def spawn_node(lo, hi, d, pack):
 
 
 def all_drones(job, a, b):
-	# job(i, d, a, b) runs on drone i of d; returns the list of results
 	return spawn_node(0, drones(), drones(), (job, a, b))
 
 
@@ -302,7 +271,64 @@ def my_cols(i, d):
 	return range(i * w // d, (i + 1) * w // d)
 
 
-# ---- mixed farm (hay, wood, carrots) -----------------------------------------------------------
+def fan(job, lo, hi, d, a):
+	hs = []
+	left = []
+	while hi - lo > 1:
+		mid = (lo + hi + 1) // 2
+		h = spawn_drone(fan, job, mid, hi, d, a)
+		if h == None:
+			left.append((mid, hi))
+		else:
+			hs.append(h)
+		hi = mid
+	job(lo, d, a)
+	for r in left:
+		fan(job, r[0], r[1], d, a)
+	for h in hs:
+		wait_for(h)
+
+
+def snake(i, d):
+	n = get_world_size()
+	if d > n:
+		px = []
+		py = []
+		N = n * n
+		for t in range(i * N // d, (i + 1) * N // d):
+			x = t // n
+			px.append(x)
+			if x % 2 == 0:
+				py.append(t % n)
+			else:
+				py.append(n - 1 - t % n)
+		return (px, py)
+	px = []
+	py = []
+	up = True
+	for x in my_cols(i, d):
+		for k in range(n):
+			px.append(x)
+			if up:
+				py.append(k)
+			else:
+				py.append(n - 1 - k)
+		up = not up
+	return (px, py)
+
+
+def step_dir(x0, y0, x1, y1):
+	if x1 > x0:
+		return East
+	if x1 < x0:
+		return West
+	if y1 > y0:
+		return North
+	return South
+
+
+
+# ---- mixed & polyculture farm (hay, wood, carrots, pre-cactus weird substance) -------------------
 
 NEED = ({}, {})
 POLY = False
@@ -331,45 +357,11 @@ def item_of(e):
 	return Items.Wood
 
 
-
-
-
-
-def sun_max():
-	m = 0
-	for k in SUN:
-		if SUN[k] > m:
-			m = SUN[k]
-	return m
-
-
-def sun_cell():
-	# sunflower strip: only the highest-numbered sunflower is cut (8x power)
-	pos = (get_pos_x(), get_pos_y())
-	e = get_entity_type()
-	if e == Entities.Sunflower and pos in SUN:
-		if not can_harvest() or SUN[pos] < sun_max() or len(SUN) < 10:
-			return
-		harvest()
-	elif e != None:
-		harvest()
-	soil()
-	if plant(Entities.Sunflower):
-		SUN[pos] = measure()
-	elif pos in SUN:
-		SUN.pop(pos)
-
-
 def mixed_cell(strip, weird, c):
-	if strip and get_pos_x() < 2:
-		sun_cell()
-		return
 	if POLY:
 		tend_mixed(c)
 	else:
 		tend_plain(c)
-	# plus shapes centred where (x + 2y) % 5 == 0 tile the field: the west and south arms were
-	# just replanted, the north and east arms are cut later in this same pass
 	if weird and (get_pos_x() + 2 * get_pos_y()) % 5 == 0:
 		if num_items(Items.Weird_Substance) >= 1:
 			use_item(Items.Weird_Substance)
@@ -378,7 +370,6 @@ def mixed_cell(strip, weird, c):
 
 
 def tend_plain(c):
-	# no companions yet: cut what is ripe and plant this cell's crop
 	e = get_entity_type()
 	if e == Entities.Grass:
 		if c == Entities.Grass:
@@ -408,9 +399,7 @@ def tend_plain(c):
 WT_LO = 0.12
 LPS = None
 LP_PW = 40
-# polyculture farm: a crop (not a companion cell) planted on soil below WM_LO gets one water
 WM_LO = 0.25
-# companion checks per planting (a failed check rerolls the plant), fewer while drones own few columns
 RR_N = 2
 RR_FEW = 1
 RR_FEW_D = 4
@@ -423,13 +412,11 @@ def tend_mixed(cdef):
 	e = get_entity_type()
 	pos = (get_pos_x(), get_pos_y())
 	if e != None and e != Entities.Grass and not can_harvest():
-		# a growing plant stays, unless a neighbour needs another type here as its companion
 		if pos not in WANT or WANT[pos][0] == e:
 			return
 	if e != None:
 		harvest()
 	if pos in REQ:
-		# this plant's companion claim ends with its harvest
 		c = REQ.pop(pos)
 		if c in WANT and WANT[c][1] == pos:
 			WANT.pop(c)
@@ -449,10 +436,6 @@ def tend_mixed(cdef):
 		if pos not in WANT and get_water() < WM_LO and num_items(Items.Water) >= 1:
 			use_item(Items.Water)
 	if POLY and pos not in WANT:
-		# claim the companion's cell (a companion planted for another plant claims none: its own
-		# claim could make the farm cut a growing crop, and so on down a chain); if it is taken by
-		# another type, replant for a new companion
-		# (with two drones a wish often falls in the other drone's columns: one reroll, then keep it)
 		k = RR_N
 		if max_drones() <= RR_FEW_D:
 			k = RR_FEW
@@ -469,11 +452,6 @@ def tend_mixed(cdef):
 					tc = cp[0] * n + n - 1 - cp[1]
 				ok = tc >= PW_C0[0] and tc < PW_C1[0]
 			if ok:
-				if cp not in WANT:
-					WANT[cp] = (comp[0], pos)
-					REQ[pos] = cp
-					return
-				# taken: the newest plant holds the cell (for its type)
 				WANT[cp] = (comp[0], pos)
 				REQ[pos] = cp
 				return
@@ -486,7 +464,6 @@ def tend_mixed(cdef):
 
 
 def tend_fm(pos, cdef):
-	# tend_mixed for mixed_job's own columns, with the round's yields and reroll count cached
 	e = get_entity_type()
 	w = pos in WANT
 	if e != None and e != Entities.Grass and not can_harvest():
@@ -541,6 +518,7 @@ def tend_fm(pos, cdef):
 		if c != Entities.Grass or get_ground_type() == Grounds.Soil:
 			if not plant(c):
 				return
+
 
 def mixed_blk(i, d, n, w, lp, goal):
 	gy = 1
@@ -598,6 +576,7 @@ def mixed_blk(i, d, n, w, lp, goal):
 		elif dy == -1 and dx == 0:
 			mv = South
 		steps.append(((px[t], py[t]), (px[t] + py[t]) % 2, mv, px[u], py[u]))
+
 	gi = []
 	gv = []
 	for it in goal:
@@ -606,6 +585,9 @@ def mixed_blk(i, d, n, w, lp, goal):
 	gn = len(gi)
 	g0 = gi[0]
 	v0 = gv[0]
+	if gn == 2:
+		g1 = gi[1]
+		v1 = gv[1]
 	e_grass = Entities.Grass
 	e_car = Entities.Carrot
 	e_tree = Entities.Tree
@@ -836,11 +818,9 @@ def mixed_blk(i, d, n, w, lp, goal):
 
 YLD = {}
 RRK = [1]
-
 F_CE = None
 F_CO = None
 P_PLAN = None
-
 
 
 def mixed_job(i, d, need, flags):
@@ -875,8 +855,6 @@ def mixed_job(i, d, need, flags):
 	weird = flags[1]
 	for k in PEND:
 		PEND[k] = 0
-	n = get_world_size()
-	w = width()
 	if w * n == 1:
 		goal = 0
 		if Items.Hay in NEED[0]:
@@ -890,8 +868,6 @@ def mixed_job(i, d, need, flags):
 	if POLY or d > 1 or strip or weird:
 		cl = my_cols(i, d)
 		m = len(cl)
-		# two or more drones on an unlock's round: pass after pass until it is affordable, checked every
-		# column (as one drone does), each drone carrying on from the column it stopped at last round
 		lp = d >= 2 and len(NEED) > 2
 		fm = POLY and not strip and not weird and PW_C1[0] == 0
 		if fm:
@@ -930,7 +906,6 @@ def mixed_job(i, d, need, flags):
 			ce = p3[0]
 			co = p3[1]
 			if ce == co and not POLY and num_unlocked(Unlocks.Plant) > 0:
-				# a mix of crop types lets some plants find their companion (x5 even before polyculture)
 				if ce == Entities.Grass and FL[2]:
 					ce = Entities.Tree
 				elif ce == Entities.Grass:
@@ -955,8 +930,6 @@ def mixed_job(i, d, need, flags):
 			j += 1
 			if not lp and k == 0:
 				return (k, POLY)
-	# one drone, no polyculture: pass after pass until the current unlock is affordable;
-	# a torus walk (n - 1 steps north per column, then east) visits n * n cells in n * n moves
 	small = w * n <= 3
 	lt = lvl_mult(Unlocks.Trees)
 	lc = lvl_mult(Unlocks.Carrots)
@@ -968,7 +941,7 @@ def mixed_job(i, d, need, flags):
 	goal = NEED[0]
 	if len(NEED) > 2:
 		goal = NEED[2]
-	# Unpack goal dict once to avoid dict iteration on every column!
+
 	gi = []
 	gv = []
 	for it in goal:
@@ -982,13 +955,11 @@ def mixed_job(i, d, need, flags):
 	if gn == 2:
 		g1 = gi[1]
 		v1 = gv[1]
-	# carry on from the column after the one the last round ended on
 	x = get_pos_x()
 	y = get_pos_y()
 	if not small:
 		move(East)
 		x = (x + 1) % w
-	# Fast paths for n == 3, 4, 6 (99% of 1-drone time!)
 	if n == 3 and not small:
 		while True:
 			p = choose3()
@@ -1002,15 +973,12 @@ def mixed_job(i, d, need, flags):
 						co = Entities.Grass
 				else:
 					co = Entities.Grass
-			# Call third(ce, co) ONCE per pass instead of 3x!
 			cl = [ce, co, third(ce, co)]
-			f0 = TF[cl[0]]
-			f1 = TF[cl[1]]
-			f2 = TF[cl[2]]
-			fs = [f0, f1, f2]
+			fs = [TF[cl[0]], TF[cl[1]], TF[cl[2]]]
 			fa = fs[y]
 			fb = fs[(y + 1) % 3]
 			fc = fs[(y + 2) % 3]
+
 			fa()
 			move(North)
 			fb()
@@ -1090,7 +1058,7 @@ def mixed_job(i, d, need, flags):
 		yc_t = YC[e_tree]
 		yc_b = YC[e_bush]
 		yc_c = YC[e_car]
-		has_sun = num_unlocked(Unlocks.Sunflowers) > 0
+
 		while True:
 			p = choose3()
 			ce = p[0]
@@ -1106,7 +1074,6 @@ def mixed_job(i, d, need, flags):
 			fo = TF[co]
 			for i in range(n):
 				if i > 0:
-					done = False
 					if gn == 1:
 						done = num_items(g0) >= v0
 					elif gn == 2:
@@ -1328,7 +1295,6 @@ def mixed_job(i, d, need, flags):
 						move(North)
 						fb()
 				y0 = 1 - y0
-			done = False
 			if gn == 1:
 				done = num_items(g0) >= v0
 			elif gn == 2:
@@ -1385,7 +1351,6 @@ def mixed_job(i, d, need, flags):
 			pend[i_hay] = 0
 			pend[i_wood] = 0
 			pend[i_car] = 0
-	# Fallback for small / other sizes
 	x0 = (get_pos_x() + 1) % w
 	while True:
 		p = None
@@ -1529,10 +1494,10 @@ def mixed_ham(cl, m, n, k, lp, goal, strip, weird, fm, pi):
 	j = 0
 	t = k * n
 	go_n(px[t], py[t], n)
+
 	while True:
 		if lp and j > 0:
 			if pi >= 0:
-				can_buy = False
 				if gn == 1:
 					can_buy = num_items(g0) >= v0
 				elif gn == 2:
@@ -1611,6 +1576,7 @@ def mixed_ham(cl, m, n, k, lp, goal, strip, weird, fm, pi):
 								v1 = gv[1]
 				if k == 0 and num_items(Items.Power) < LP_PW:
 					return (k, POLY)
+
 			else:
 				if gn == 1:
 					done = num_items(g0) >= v0
@@ -1642,6 +1608,7 @@ def mixed_ham(cl, m, n, k, lp, goal, strip, weird, fm, pi):
 		if fm and m4 and u0 == Unlocks.Pumpkins and NV6 > 0 and NV6 <= 5000 and num_items(Items.Carrot) >= NV6 - 2500:
 			ce = Entities.Tree
 		cs = [ce, co]
+
 		if fm and rrk == 1:
 			for q in range(t, t + n):
 				idx = idxs[q]
@@ -1666,6 +1633,7 @@ def mixed_ham(cl, m, n, k, lp, goal, strip, weird, fm, pi):
 						return (k, POLY)
 				wt[idx] = None
 				req[idx] = -1
+
 				if c == Entities.Grass:
 					if get_ground_type() == Grounds.Soil:
 						if co == Entities.Grass:
@@ -1773,6 +1741,7 @@ def mixed_ham(cl, m, n, k, lp, goal, strip, weird, fm, pi):
 							if (wt2 < WT_LO and num_items(Items.Water) >= 1) or (wt2 < 0.5 and num_items(Items.Water) >= 4):
 								use_item(Items.Water)
 				move(ds[q])
+
 		else:
 			for q in range(t, t + n):
 				mixed_cell(strip, weird, cs[par[q]])
@@ -1784,8 +1753,6 @@ def mixed_ham(cl, m, n, k, lp, goal, strip, weird, fm, pi):
 			return (k, POLY)
 
 HAM = True
-
-
 
 
 def third(ce, co):
@@ -2004,1354 +1971,7 @@ YC = {Entities.Grass: 0}
 IT = {Entities.Carrot: Items.Carrot, Entities.Grass: Items.Hay, Entities.Bush: Items.Wood, Entities.Tree: Items.Wood}
 
 
-def mz_serve_1d(goal, per, cost, g0):
-	global MZ_CUR
-	n = MZ_N
-	nn = n * n
-	dd = DD
-	dirs = DIRS
-	bk = BACK
-	d2k = {North: 0, East: 1, South: 2, West: 3}
-	pd = MZ_PD
-	dp = MZ_DP
-	adj = MZ_ADJ
-	prb = []
-	for x in range(nn):
-		px = x % n
-		py = x // n
-		ax = adj[x]
-		pr = []
-		if py < n - 1 and not (0 in ax):
-			pr.append(North)
-		if px < n - 1 and not (1 in ax):
-			pr.append(East)
-		if py > 0 and not (2 in ax):
-			pr.append(South)
-		if px > 0 and not (3 in ax):
-			pr.append(West)
-		if len(pr) > 0:
-			prb.append(pr)
-		else:
-			prb.append(None)
-	rdirs = RDIRS
-	lim = g0 + 300 * per
-	cur = MZ_CUR
-	solves = 0
-	rr_cnt = 0
-	lms = []
-	while True:
-		t = measure()
-		if t == None:
-			MZ_CUR = cur
-			if num_items(Items.Gold) >= goal:
-				return 0
-			return 1
-		c = t[0] + t[1] * n
-		new_u = -1
-		a = cur
-		b = c
-		da = dp[a]
-		db = dp[b]
-		up = []
-		down = []
-		while da > db:
-			k = pd[a]
-			up.append(k)
-			a -= dd[k]
-			da -= 1
-		while db > da:
-			k = pd[b]
-			down.append(k)
-			b -= dd[k]
-			db -= 1
-		while a != b:
-			k = pd[a]
-			up.append(k)
-			a -= dd[k]
-			k = pd[b]
-			down.append(k)
-			b -= dd[k]
-		best_d = len(up) + len(down)
-		if best_d > 4 and len(lms) > 0:
-			best_lm = None
-			for lm in lms:
-				d2 = lm[0]
-				dv = d2[cur] + d2[c]
-				if dv < best_d:
-					best_d = dv
-					best_lm = lm
-			if best_lm != None:
-				p2 = best_lm[1]
-				up = []
-				down = []
-				a = cur
-				while p2[a] >= 0:
-					k = p2[a]
-					up.append(k)
-					a -= dd[k]
-				b = c
-				while p2[b] >= 0:
-					k = p2[b]
-					down.append(k)
-					b -= dd[k]
-				while len(up) > 0 and len(down) > 0 and up[-1] == down[-1]:
-					up.pop()
-					down.pop()
-		if solves >= 6 and solves < 44 and (solves % 2 == 0):
-			for k in up:
-				move(rdirs[k])
-				cur -= dd[k]
-				pr = prb[cur]
-				if pr != None:
-					got = False
-					for d in pr:
-						if can_move(d):
-							got = True
-							k2 = d2k[d]
-							y = cur + dd[k2]
-							adj[cur].append(k2)
-							adj[y].append(bk[k2])
-							new_u = cur
-							py_p = prb[y]
-							if py_p != None:
-								rd2 = rdirs[k2]
-								for j2 in range(len(py_p)):
-									if py_p[j2] == rd2:
-										py_p.pop(j2)
-										break
-								if len(py_p) == 0:
-									prb[y] = None
-					if got:
-						keep = []
-						ax = adj[cur]
-						for d in pr:
-							if not (d2k[d] in ax):
-								keep.append(d)
-						if len(keep) > 0:
-							prb[cur] = keep
-						else:
-							prb[cur] = None
-			for i in range(len(down) - 1, -1, -1):
-				k = down[i]
-				move(dirs[k])
-				cur += dd[k]
-				pr = prb[cur]
-				if pr != None:
-					got = False
-					for d in pr:
-						if can_move(d):
-							got = True
-							k2 = d2k[d]
-							y = cur + dd[k2]
-							adj[cur].append(k2)
-							adj[y].append(bk[k2])
-							new_u = cur
-							py_p = prb[y]
-							if py_p != None:
-								rd2 = rdirs[k2]
-								for j2 in range(len(py_p)):
-									if py_p[j2] == rd2:
-										py_p.pop(j2)
-										break
-								if len(py_p) == 0:
-									prb[y] = None
-					if got:
-						keep = []
-						ax = adj[cur]
-						for d in pr:
-							if not (d2k[d] in ax):
-								keep.append(d)
-						if len(keep) > 0:
-							prb[cur] = keep
-						else:
-							prb[cur] = None
-		else:
-			for k in up:
-				move(rdirs[k])
-			for i in range(len(down) - 1, -1, -1):
-				move(dirs[down[i]])
-			cur = c
-		if new_u >= 0 and rr_cnt < 6:
-			rr_cnt += 1
-			lms.append((dp, pd))
-			dp = []
-			pd = []
-			for i in range(nn):
-				dp.append(-1)
-				pd.append(-1)
-			dp[new_u] = 0
-			q = [new_u]
-			qi = 0
-			while qi < len(q):
-				x = q[qi]
-				qi += 1
-				d1 = dp[x] + 1
-				for k in adj[x]:
-					y = x + dd[k]
-					if dp[y] < 0:
-						dp[y] = d1
-						pd[y] = k
-						q.append(y)
-		solves += 1
-		if num_items(Items.Gold) + per >= goal:
-			if get_entity_type() == Entities.Treasure:
-				harvest()
-			return 0
-		if not use_item(Items.Weird_Substance, cost):
-			g = num_items(Items.Gold)
-			if (g >= lim or num_items(Items.Weird_Substance) < cost) and get_entity_type() == Entities.Treasure:
-				harvest()
-				if num_items(Items.Gold) > g:
-					MZ_CUR = cur
-					return 2
-
-
-def mz_serve3(goal, per, cost, g0, park):
-	# 0: done, 1: the maze's uses are spent, 2: I harvested the spent maze, 3: megafarm split
-	if not park:
-		return mz_serve_1d(goal, per, cost, g0)
-	global MZ_CUR
-	global MZ_LAZY
-	global MZ_PATH
-	global MZ_SC
-	global MZ_PARK
-	n = MZ_N
-	dd = DD
-	dirs = DIRS
-	rdirs = RDIRS
-	bk = BACK
-	own = MZ_OWN
-	known = MZ_DP
-	paths = MZ_PATH
-	home = MZ_PARK
-	race = MZ_RACE
-	prb = MZ_PROBE
-	lim = g0 + 300 * per
-	cur = MZ_CUR
-	own_t = {}
-	for ox_i in own:
-		own_t[(ox_i % n, ox_i // n)] = ox_i
-	pref_t = None
-	t = measure()
-	if t == None or not (t in own_t):
-		if cur != home:
-			pd_w = MZ_PD
-			dp_w = MZ_DP
-			a_w = cur
-			b_w = home
-			da_w = dp_w[a_w]
-			db_w = dp_w[b_w]
-			up_w = []
-			dn_w = []
-			while da_w > db_w:
-				k_w = pd_w[a_w]
-				up_w.append(k_w)
-				a_w -= dd[k_w]
-				da_w -= 1
-			while db_w > da_w:
-				k_w = pd_w[b_w]
-				dn_w.append(k_w)
-				b_w -= dd[k_w]
-				db_w -= 1
-			while a_w != b_w:
-				k_w = pd_w[a_w]
-				up_w.append(k_w)
-				a_w -= dd[k_w]
-				k_w = pd_w[b_w]
-				dn_w.append(k_w)
-				b_w -= dd[k_w]
-			abt_w = False
-			for k_w in up_w:
-				move(rdirs[k_w])
-				cur -= dd[k_w]
-				t_w = measure()
-				if t_w == None:
-					abt_w = True
-					break
-				if t_w in own_t:
-					pref_t = t_w
-					abt_w = True
-					break
-			if not abt_w:
-				for i_w in range(len(dn_w) - 1, -1, -1):
-					k_w = dn_w[i_w]
-					move(dirs[k_w])
-					cur += dd[k_w]
-					t_w = measure()
-					if t_w == None:
-						break
-					if t_w in own_t:
-						pref_t = t_w
-						break
-	last_t = None
-	last = -1
-	seen = 0
-	adopt = -1
-	pend_wk = []
-	lp_q = None
-	lp_i = 0
-	lp_p = None
-	lp_race = race
-	hp_cnt = 0
-	is_m2 = n == 8
-	is_m4 = n == 16
-	use_med = n >= 12
-	chk_md = MZ_MD > 0
-	sp_chk = False
-	if is_m2:
-		lm8 = []
-		lm8_pend = []
-		lm_cap = 12
-		lm_rot = 0
-		lm_brk = 0
-		sc_re = 0
-		med_cnt = 0
-		med_st = 0
-		med_q = None
-		med_best_v = home
-		ap_p = {}
-	else:
-		if chk_md:
-			buy_md = MZ_BUY > 0 and MZ_ME == 0
-		elif n == 12 and max_drones() == 8 and len(own) >= 24:
-			sp_chk = True
-			sp_t = get_time() + 1.5 + max(0, 60 - len(own)) * 0.04
-		sc_re = 0
-		med_cnt = 0
-		med_st = 0
-		if MZ_SC and n == 12 and len(own) >= 6:
-			med_st = 1
-		med_q = None
-		med_best_v = home
-		ap_p = {}
-	while True:
-		if chk_md:
-			if MZ_BUY > 0 and MZ_ME == 0 and num_items(Items.Gold) >= MZ_BUY:
-				unlock(Unlocks.Megafarm)
-				log("MZ bought " + str(num_unlocked(Unlocks.Megafarm)))
-			if max_drones() > MZ_MD:
-				MZ_CUR = cur
-				return 3
-		if pref_t != None:
-			t = pref_t
-			pref_t = None
-		else:
-			t = measure()
-			if t == None:
-				MZ_CUR = cur
-				if num_items(Items.Gold) >= goal:
-					return 0
-				return 1
-		# ULTRA-FAST PATH: t is in my own territory!
-		if t in own_t:
-			c = own_t[t]
-			last = c
-			last_t = t
-			if cur == home and c in paths:
-				for k in paths[c]:
-					move(dirs[k])
-				cur = c
-			elif use_med and c in ap_p and cur in ap_p[c]:
-				_ap = ap_p[c]
-				_z = cur
-				while _z != c:
-					_kk = _ap[_z]
-					move(rdirs[_kk])
-					_z -= dd[_kk]
-				cur = c
-			elif use_med and cur in ap_p and c in ap_p[cur]:
-				_ap = ap_p[cur]
-				_st = []
-				_z = c
-				while _z != cur:
-					_kk = _ap[_z]
-					_st.append(_kk)
-					_z -= dd[_kk]
-				for _si in range(len(_st) - 1, -1, -1):
-					move(dirs[_st[_si]])
-				cur = c
-			elif MZ_VIA and cur in paths and c in paths:
-				p = paths[cur]
-				q = paths[c]
-				j = 0
-				m = min(len(p), len(q))
-				while j < m and p[j] == q[j]:
-					j += 1
-				via_d = len(p) + len(q) - 2 * j
-				best_lm = None
-				if is_m2 and via_d > 3 and len(lm8) > 0:
-					bd8 = via_d
-					for lm in lm8:
-						d8 = lm[0]
-						if cur in d8 and c in d8:
-							dv8 = d8[cur] + d8[c]
-							if dv8 < bd8:
-								bd8 = dv8
-								best_lm = lm
-				if best_lm != None:
-					d8 = best_lm[0]
-					p8 = best_lm[1]
-					a8 = cur
-					b8 = c
-					da8 = d8[a8]
-					db8 = d8[b8]
-					u8 = []
-					dw8 = []
-					while da8 > db8:
-						k8 = p8[a8]
-						u8.append(rdirs[k8])
-						a8 -= dd[k8]
-						da8 -= 1
-					while db8 > da8:
-						k8 = p8[b8]
-						dw8.append(dirs[k8])
-						b8 -= dd[k8]
-						db8 -= 1
-					while a8 != b8:
-						k8 = p8[a8]
-						u8.append(rdirs[k8])
-						a8 -= dd[k8]
-						k8 = p8[b8]
-						dw8.append(dirs[k8])
-						b8 -= dd[k8]
-					for d_m in u8:
-						move(d_m)
-					for i8 in range(len(dw8) - 1, -1, -1):
-						move(dw8[i8])
-				elif not (MZ_SC and via_d > 4 and mz_walk(cur, c, via_d)):
-					for i in range(len(p) - 1, j - 1, -1):
-						move(rdirs[p[i]])
-					for i in range(j, len(q)):
-						move(dirs[q[i]])
-				cur = c
-			else:
-				mz_walk(cur, c, 9999)
-				cur = c
-			if num_items(Items.Gold) >= goal:
-				if get_entity_type() == Entities.Treasure:
-					harvest()
-				return 0
-			ok = use_item(Items.Weird_Substance, cost)
-			if ok:
-				last = -1
-				last_t = None
-				if chk_md:
-					if buy_md and num_items(Items.Gold) >= MZ_BUY:
-						unlock(Unlocks.Megafarm)
-						MZ_CUR = cur
-						return 3
-					if max_drones() > MZ_MD:
-						MZ_CUR = cur
-						return 3
-			else:
-				g = num_items(Items.Gold)
-				if (g >= lim or num_items(Items.Weird_Substance) < cost) and get_entity_type() == Entities.Treasure:
-					harvest()
-					if num_items(Items.Gold) > g:
-						MZ_CUR = cur
-						return 2
-			nt = None
-			if ok:
-				nt = measure()
-				while nt == t:
-					nt = measure()
-				if nt in own_t:
-					if is_m2:
-						if not (c in prb):
-							if mz_try(c):
-								pend_wk.append(c)
-								lm_brk += 1
-								sc_re += 1
-								if len(lm8) < lm_cap or lm_brk >= 1:
-									lm_brk = 0
-									lm8_pend.append(c)
-								MZ_SC = True
-						else:
-							prc = prb[c]
-							if prc != None:
-								for _d in prc:
-									if can_move(_d):
-										if mz_try(c):
-											pend_wk.append(c)
-											lm_brk += 1
-											sc_re += 1
-											if len(lm8) < lm_cap or lm_brk >= 1:
-												lm_brk = 0
-												lm8_pend.append(c)
-											MZ_SC = True
-										break
-					pref_t = nt
-					continue
-			if c in paths:
-				p = paths[c]
-				x = c
-				got = False
-				got_x = -1
-				if not (x in prb):
-					if mz_try(x):
-						got = True
-						got_x = x
-				else:
-					prx = prb[x]
-					if prx != None:
-						for _d in prx:
-							if can_move(_d):
-								if mz_try(x):
-									got = True
-									got_x = x
-								break
-				wk = [x]
-				brk = False
-				lp1 = len(p) - 1
-				for i in range(lp1, -1, -1):
-					k = p[i]
-					move(rdirs[k])
-					x -= dd[k]
-					wk.append(x)
-					t2 = measure()
-					if t2 == None:
-						brk = True
-						break
-					if t2 != nt and t2 in own_t:
-						brk = True
-						pref_t = t2
-						break
-					if not (x in prb):
-						if mz_try(x):
-							got = True
-							got_x = x
-					else:
-						prx = prb[x]
-						if prx != None:
-							for _d in prx:
-								if can_move(_d):
-									if mz_try(x):
-										got = True
-										got_x = x
-									break
-				if got:
-					if is_m2:
-						if got_x >= 0:
-							lm_brk += 1
-							sc_re += 1
-							if len(lm8) < lm_cap or lm_brk >= 1:
-								lm_brk = 0
-								lm8_pend.append(got_x)
-					else:
-						sc_re += 1
-
-					if brk or (measure() in own_t):
-						for x2 in wk:
-							pend_wk.append(x2)
-						MZ_SC = True
-					else:
-						adj = MZ_ADJ
-						q = []
-						for x2 in wk:
-							if x2 in paths:
-								lx2 = len(paths[x2])
-								for k in adj[x2]:
-									y = x2 + dd[k]
-									if not (y in paths):
-										if lx2 < race:
-											paths[y] = paths[x2] + [k]
-											q.append(y)
-									elif lx2 + 1 < len(paths[y]):
-										paths[y] = paths[x2] + [k]
-										q.append(y)
-									elif len(paths[y]) + 1 < lx2:
-										paths[x2] = paths[y] + [bk[k]]
-										lx2 = len(paths[x2])
-										q.append(x2)
-						j = 0
-						while j < len(q):
-							if j % 2 == 0:
-								t3 = measure()
-								if t3 in own_t:
-									for x2 in wk:
-										pend_wk.append(x2)
-									pref_t = t3
-									break
-							x2 = q[j]
-							j += 1
-							px = paths[x2]
-							L = len(px) + 1
-							for k in adj[x2]:
-								y = x2 + dd[k]
-								if not (y in paths):
-									if L <= race:
-										paths[y] = px + [k]
-										q.append(y)
-								elif L < len(paths[y]):
-									paths[y] = px + [k]
-									q.append(y)
-						MZ_PATH = paths
-						MZ_SC = True
-				cur = x
-			else:
-				pd_w = MZ_PD
-				dp_w = MZ_DP
-				a_w = cur
-				b_w = home
-				da_w = dp_w[a_w]
-				db_w = dp_w[b_w]
-				up_w = []
-				dn_w = []
-				while da_w > db_w:
-					k_w = pd_w[a_w]
-					up_w.append(k_w)
-					a_w -= dd[k_w]
-					da_w -= 1
-				while db_w > da_w:
-					k_w = pd_w[b_w]
-					dn_w.append(k_w)
-					b_w -= dd[k_w]
-					db_w -= 1
-				while a_w != b_w:
-					k_w = pd_w[a_w]
-					up_w.append(k_w)
-					a_w -= dd[k_w]
-					k_w = pd_w[b_w]
-					dn_w.append(k_w)
-					b_w -= dd[k_w]
-				abt_w = False
-				for k_w in up_w:
-					move(rdirs[k_w])
-					cur -= dd[k_w]
-					t_w = measure()
-					if t_w == None:
-						abt_w = True
-						break
-					if t_w != nt and t_w in own_t:
-						pref_t = t_w
-						abt_w = True
-						break
-				if not abt_w:
-					for i_w in range(len(dn_w) - 1, -1, -1):
-						k_w = dn_w[i_w]
-						move(dirs[k_w])
-						cur += dd[k_w]
-						t_w = measure()
-						if t_w == None:
-							break
-						if t_w != nt and t_w in own_t:
-							pref_t = t_w
-							break
-			continue
-		# NON-OWN TREASURE PATH
-		c = t[0] + t[1] * n
-		go_for = False
-		adj_k = -1
-		if c != last:
-			last = c
-			last_t = t
-			g_now = num_items(Items.Gold)
-			if g_now >= goal:
-				return 0
-			if g_now > lim:
-				MZ_CUR = cur
-				return 1
-			seen = get_time()
-			df = c - cur
-			if df == n:
-				if can_move(North):
-					adj_k = 0
-			elif df == -n:
-				if can_move(South):
-					adj_k = 2
-			elif df == 1:
-				if t[0] > 0 and can_move(East):
-					adj_k = 1
-			elif df == -1:
-				if t[0] < n - 1 and can_move(West):
-					adj_k = 3
-			if adj_k >= 0:
-				go_for = True
-			else:
-				if MZ_LAZY:
-					adj = MZ_ADJ
-					if lp_q == None:
-						lp_race = race
-						if len(own) < MZ_PRX:
-							lp_race = 999
-						lp_p = {home: []}
-						lp_q = [home]
-						lp_i = 0
-					intr_p = False
-					while lp_i < len(lp_q):
-						if lp_i % 2 == 0:
-							t3 = measure()
-							if t3 in own_t:
-								pref_t = t3
-								intr_p = True
-								break
-						x = lp_q[lp_i]
-						lp_i += 1
-						px = lp_p[x]
-						if len(px) >= lp_race and not (x in own):
-							continue
-						for k in adj[x]:
-							y = x + dd[k]
-							if not (y in lp_p):
-								lp_p[y] = px + [k]
-								lp_q.append(y)
-					if intr_p:
-						continue
-					MZ_LAZY = False
-					MZ_PATH = lp_p
-					paths = lp_p
-					lp_q = None
-				if len(pend_wk) > 0:
-					adj = MZ_ADJ
-					q = []
-					for x2 in pend_wk:
-						if x2 in paths:
-							lx2 = len(paths[x2])
-							for k in adj[x2]:
-								y = x2 + dd[k]
-								if not (y in paths):
-									if lx2 < race:
-										paths[y] = paths[x2] + [k]
-										q.append(y)
-								elif lx2 + 1 < len(paths[y]):
-									paths[y] = paths[x2] + [k]
-									q.append(y)
-								elif len(paths[y]) + 1 < lx2:
-									paths[x2] = paths[y] + [bk[k]]
-									lx2 = len(paths[x2])
-									q.append(x2)
-					j = 0
-					intr_p = False
-					while j < len(q):
-						if j % 2 == 0:
-							t3 = measure()
-							if t3 in own_t:
-								pref_t = t3
-								intr_p = True
-								break
-						x2 = q[j]
-						j += 1
-						px = paths[x2]
-						L = len(px) + 1
-						for k in adj[x2]:
-							y = x2 + dd[k]
-							if not (y in paths):
-								if L <= race:
-									paths[y] = px + [k]
-									q.append(y)
-							elif L < len(paths[y]):
-								paths[y] = px + [k]
-								q.append(y)
-					MZ_PATH = paths
-					MZ_SC = True
-					if intr_p:
-						continue
-					pend_wk = []
-				go_for = cur == home and c in paths and len(paths[c]) <= race
-				if not go_for:
-					if is_m2:
-						if len(lm8_pend) > 0:
-							src8 = lm8_pend.pop()
-							adj8 = MZ_ADJ
-							if src8 in adj8:
-								d8 = {src8: 0}
-								p8 = {src8: -1}
-								q8 = [src8]
-								i8 = 0
-								intr8 = False
-								while i8 < len(q8):
-									if i8 % 2 == 0:
-										_t8 = measure()
-										if _t8 != t:
-											if _t8 in own_t:
-												pref_t = _t8
-											intr8 = True
-											break
-									x8 = q8[i8]
-									i8 += 1
-									dd8 = d8[x8] + 1
-									for k8 in adj8[x8]:
-										y8 = x8 + dd[k8]
-										if not (y8 in d8) and y8 in adj8:
-											d8[y8] = dd8
-											p8[y8] = k8
-											q8.append(y8)
-								if not intr8:
-									if len(lm8) < lm_cap:
-										lm8.append((d8, p8))
-									else:
-										lm8[lm_rot] = (d8, p8)
-										lm_rot = (lm_rot + 1) % lm_cap
-								else:
-									lm8_pend.append(src8)
-					if (not is_m2) or len(lm8_pend) == 0:
-						if sp_chk:
-							if num_drones() >= 8:
-								sp_chk = False
-							elif get_time() >= sp_t:
-								MZ_CUR = cur
-								return 4
-						if cur == home:
-							if True:
-								hp_cnt += 1
-								if hp_cnt >= 2:
-									hp_cnt = 0
-									if not (home in prb):
-										if mz_try(home):
-											sc_re += 1
-											pend_wk.append(home)
-											if is_m2:
-												lm8_pend.append(home)
-											MZ_SC = True
-									else:
-										prh = prb[home]
-										if prh != None:
-											for _dh in prh:
-												if can_move(_dh):
-													if mz_try(home):
-														sc_re += 1
-														pend_wk.append(home)
-														MZ_SC = True
-													break
-							if len(own) >= 4 and med_cnt < 12:
-								if (med_st == 0 and sc_re >= 1 and g_now + 20 * per < goal) or med_st == 1:
-									_ad = MZ_ADJ
-									med_home_s = 0
-									_ok_h = True
-									for _v in own:
-										if _v in paths:
-											med_home_s += len(paths[_v])
-										else:
-											_ok_h = False
-											break
-									if _ok_h:
-										med_cands = []
-										_mc2 = []
-										for _v in own:
-											if _v != home and _v in _ad and _v in paths:
-												_dv = len(_ad[_v])
-												if _dv >= 3:
-													med_cands.append(_v)
-												elif _dv == 2:
-													_mc2.append(_v)
-										for _v in _mc2:
-											med_cands.append(_v)
-										med_ci = 0
-										med_q = None
-										med_best_v = home
-										med_best_s = med_home_s
-										med_st = 2
-									else:
-										med_st = 0
-										sc_re = 0
-								if med_st == 2:
-									_ad = MZ_ADJ
-									_intr = False
-									_own_n = len(own)
-									while med_ci < len(med_cands):
-										if med_q == None:
-											_v0 = med_cands[med_ci]
-											med_d = {_v0: 0}
-											med_par = {_v0: -1}
-											med_q = [_v0]
-											med_qi = 0
-											med_sm = 0
-											med_rem = _own_n - 1
-										_pruned = False
-										while med_qi < len(med_q) and med_rem > 0:
-											_t3 = measure()
-											if _t3 != t:
-												if _t3 in own_t:
-													pref_t = _t3
-												_intr = True
-												break
-											_x = med_q[med_qi]
-											med_qi += 1
-											_dx = med_d[_x] + 1
-											if med_sm + med_rem * _dx >= med_best_s:
-												_pruned = True
-												break
-											for _k in _ad[_x]:
-												_y = _x + dd[_k]
-												if not (_y in med_d) and _y in _ad:
-													med_d[_y] = _dx
-													med_par[_y] = _k
-													med_q.append(_y)
-													if _y in own:
-														med_sm += _dx
-														med_rem -= 1
-														if med_rem == 0:
-															break
-										if _intr:
-											break
-										ap_p[med_cands[med_ci]] = med_par
-										if not _pruned and med_rem == 0 and med_sm < med_best_s:
-											med_best_s = med_sm
-											med_best_v = med_cands[med_ci]
-										med_q = None
-										med_ci += 1
-									if _intr:
-										continue
-									_min_g = len(own) // 5
-									if not is_m2:
-										_min_g = len(own) // 10
-									if _min_g < 1:
-										_min_g = 1
-									if med_best_v != home and med_best_v in paths and med_home_s - med_best_s >= _min_g:
-										med_np = {med_best_v: []}
-										med_nq = [med_best_v]
-										med_ni = 0
-										med_st = 3
-									else:
-										med_st = 0
-										sc_re = 0
-								if med_st == 3:
-									_ad = MZ_ADJ
-									_mr = race
-									if len(own) < MZ_PRX:
-										_mr = 999
-									_intr = False
-									while med_ni < len(med_nq):
-										_t3 = measure()
-										if _t3 != t:
-											if _t3 in own_t:
-												pref_t = _t3
-											_intr = True
-											break
-										_x = med_nq[med_ni]
-										med_ni += 1
-										_px = med_np[_x]
-										if len(_px) >= _mr and not (_x in own):
-											continue
-										for _k in _ad[_x]:
-											_y = _x + dd[_k]
-											if not (_y in med_np) and _y in _ad:
-												med_np[_y] = _px + [_k]
-												med_nq.append(_y)
-									if _intr:
-										continue
-									med_st = 4
-								if med_st == 4:
-									if med_best_v in paths and measure() == t:
-										_wp = paths[med_best_v]
-										_x = cur
-										_ab = False
-										for _k in _wp:
-											move(dirs[_k])
-											_x += dd[_k]
-											_t2 = measure()
-											if _t2 == None or _t2 in own_t:
-												if _t2 in own_t:
-													pref_t = _t2
-												_ab = True
-												break
-											if chk_md and max_drones() > MZ_MD:
-												_ab = True
-												break
-										cur = _x
-										home = med_best_v
-										MZ_PARK = home
-										paths = med_np
-										MZ_PATH = paths
-										med_st = 0
-										sc_re = 0
-										med_cnt += 1
-										if _ab:
-											continue
-									elif not (med_best_v in paths):
-										med_st = 0
-										sc_re = 0
-
-		elif MZ_LOST > 0 and not (c in known) and (c % n) * MZ_GX // n + ((c // n) * MZ_GY // n) * MZ_GX == MZ_ME:
-			deadline = seen + MZ_LOST
-			lt_p = t
-			if chk_md:
-				if buy_md:
-					while measure() == lt_p and get_time() < deadline and num_items(Items.Gold) < MZ_BUY:
-						pass
-					if num_items(Items.Gold) >= MZ_BUY:
-						unlock(Unlocks.Megafarm)
-						MZ_CUR = cur
-						return 3
-				else:
-					while measure() == lt_p and get_time() < deadline and max_drones() <= MZ_MD:
-						pass
-					if max_drones() > MZ_MD:
-						MZ_CUR = cur
-						return 3
-			else:
-				while measure() == lt_p and get_time() < deadline:
-					pass
-			if measure() == lt_p:
-				x = get_pos_x() + get_pos_y() * n
-				p = mz_seek(c, True)
-				if get_pos_x() + get_pos_y() * n == c:
-					use_item(Items.Weird_Substance, cost)
-					if MZ_HEAL and x in known:
-						pd = MZ_PD
-						adj = MZ_ADJ
-						if not (x in adj):
-							adj[x] = []
-						for k in p:
-							y = x + dd[k]
-							if not (y in known):
-								pd[y] = k
-								known[y] = known[x] + 1
-							if not (y in adj):
-								adj[y] = []
-							if not (k in adj[x]):
-								adj[x].append(k)
-								adj[y].append(bk[k])
-							own[y] = True
-							own_t[(y % n, y // n)] = y
-							if x in paths:
-								if not (y in paths) or len(paths[x]) + 1 < len(paths[y]):
-									paths[y] = paths[x] + [k]
-							x = y
-						st2 = []
-						todo = [[]]
-						for k in range(4):
-							if can_move(dirs[k]) and not ((x + dd[k]) in known):
-								todo[0].append(k)
-						left = MZ_HEALN
-						while len(todo) > 0:
-							if len(todo[-1]) > 0 and left > 0:
-								k = todo[-1].pop()
-								y = x + dd[k]
-								if y in known or not move(dirs[k]):
-									continue
-								left -= 1
-								pd[y] = k
-								known[y] = known[x] + 1
-								adj[x].append(k)
-								adj[y] = [bk[k]]
-								own[y] = True
-								own_t[(y % n, y // n)] = y
-								if x in paths:
-									paths[y] = paths[x] + [k]
-								st2.append(k)
-								x = y
-								ks = []
-								for k2 in range(4):
-									if k2 != bk[k] and can_move(dirs[k2]) and not ((x + dd[k2]) in known):
-										ks.append(k2)
-								todo.append(ks)
-							else:
-								todo.pop()
-								if len(st2) > 0 and len(todo) > 0:
-									k = st2.pop()
-									move(rdirs[k])
-									x -= dd[k]
-				for i in range(len(p) - 1, -1, -1):
-					move(rdirs[p[i]])
-		elif c in known:
-			deadline = seen + MZ_RESCUE
-			is_early = seen < MZ_UP + MZ_EARLY
-			if is_early:
-				deadline = seen + MZ_RESCUE_E
-			lt_p = t
-			if chk_md:
-				if buy_md:
-					while measure() == lt_p and get_time() < deadline and num_items(Items.Gold) < MZ_BUY:
-						pass
-					if num_items(Items.Gold) >= MZ_BUY:
-						unlock(Unlocks.Megafarm)
-						MZ_CUR = cur
-						return 3
-				else:
-					while measure() == lt_p and get_time() < deadline and max_drones() <= MZ_MD:
-						pass
-					if max_drones() > MZ_MD:
-						MZ_CUR = cur
-						return 3
-			else:
-				while measure() == lt_p and get_time() < deadline:
-					pass
-			go_for = measure() == lt_p
-			if go_for and MZ_ADOPT > 0 and not is_early and c in MZ_ADJ:
-				adopt = c
-		else:
-			lt_p = t
-			if chk_md:
-				if buy_md:
-					while measure() == lt_p and num_items(Items.Gold) < MZ_BUY:
-						pass
-				else:
-					while measure() == lt_p and max_drones() <= MZ_MD:
-						pass
-			else:
-				while measure() == lt_p:
-					pass
-			continue
-		if go_for:
-			aborted = False
-			abt_t = None
-			if adj_k >= 0:
-				move(dirs[adj_k])
-				adj = MZ_ADJ
-				if not (c in known):
-					known[c] = known[cur] + 1
-					MZ_PD[c] = adj_k
-				if cur in adj and not (adj_k in adj[cur]):
-					adj[cur].append(adj_k)
-					if c in adj:
-						adj[c].append(bk[adj_k])
-					else:
-						adj[c] = [bk[adj_k]]
-					if cur in paths and not (c in paths) and len(paths[cur]) < race:
-						paths[c] = paths[cur] + [adj_k]
-				prev_cur = cur
-				cur = c
-			elif cur == home and c in paths:
-				pc = paths[c]
-				x = cur
-				step = 0
-				for k in pc:
-					if step > 0:
-						t2 = measure()
-						if t2 != t:
-							aborted = True
-							abt_t = t2
-							break
-					move(dirs[k])
-					x += dd[k]
-					step += 1
-				cur = x
-			elif MZ_VIA and cur in paths and c in paths:
-				p = paths[cur]
-				q = paths[c]
-				j = 0
-				m = min(len(p), len(q))
-				while j < m and p[j] == q[j]:
-					j += 1
-				via_d = len(p) + len(q) - 2 * j
-				if not (MZ_SC and via_d > 4 and mz_walk(cur, c, via_d)):
-					x = cur
-					step = 0
-					for i in range(len(p) - 1, j - 1, -1):
-						if step > 0:
-							t2 = measure()
-							if t2 != t:
-								aborted = True
-								abt_t = t2
-								break
-						k = p[i]
-						move(rdirs[k])
-						x -= dd[k]
-						step += 1
-					if not aborted:
-						for i in range(j, len(q)):
-							if step > 0:
-								t2 = measure()
-								if t2 != t:
-									aborted = True
-									abt_t = t2
-									break
-							k = q[i]
-							move(dirs[k])
-							x += dd[k]
-							step += 1
-					cur = x
-				else:
-					cur = c
-			else:
-				mz_walk(cur, c, 9999)
-				cur = c
-			if aborted:
-				if abt_t in own_t:
-					pref_t = abt_t
-				elif cur in paths and cur != home:
-					p = paths[cur]
-					x = cur
-					got = False
-					if not (x in prb):
-						got = mz_try(x)
-					else:
-						prx = prb[x]
-						if prx != None:
-							for _d in prx:
-								if can_move(_d):
-									got = mz_try(x)
-									break
-					wk = [x]
-					for i in range(len(p) - 1, -1, -1):
-						t2 = measure()
-						if t2 == None:
-							break
-						if t2 in own_t:
-							pref_t = t2
-							break
-						k = p[i]
-						move(rdirs[k])
-						x -= dd[k]
-						wk.append(x)
-						if not (x in prb):
-							if mz_try(x):
-								got = True
-						else:
-							prx = prb[x]
-							if prx != None:
-								for _d in prx:
-									if can_move(_d):
-										if mz_try(x):
-											got = True
-										break
-					if got:
-						if use_med:
-							sc_re += 1
-						for x2 in wk:
-							pend_wk.append(x2)
-						MZ_SC = True
-					cur = x
-				continue
-			if num_items(Items.Gold) >= goal:
-				if get_entity_type() == Entities.Treasure:
-					harvest()
-				return 0
-			ok = use_item(Items.Weird_Substance, cost)
-			if ok:
-				last = -1
-				last_t = None
-			if ok and adopt >= 0:
-				mz_adopt(adopt)
-				if use_med:
-					sc_re += 1
-				for ox_i in own:
-					ot_k = (ox_i % n, ox_i // n)
-					if not (ot_k in own_t):
-						own_t[ot_k] = ox_i
-				adopt = -1
-			if not ok:
-				g = num_items(Items.Gold)
-				if (g >= lim or num_items(Items.Weird_Substance) < cost) and get_entity_type() == Entities.Treasure:
-					harvest()
-					if num_items(Items.Gold) > g:
-						MZ_CUR = cur
-						return 2
-			nt = None
-			if ok:
-				nt = measure()
-				while nt == t:
-					nt = measure()
-				if nt in own_t:
-					pref_t = nt
-					continue
-			if adj_k >= 0 and not (c in paths):
-				move(rdirs[adj_k])
-				cur = prev_cur
-			elif c in paths:
-				p = paths[c]
-				x = c
-				got = False
-				got_x = -1
-				if not (x in prb):
-					if mz_try(x):
-						got = True
-						got_x = x
-				else:
-					prx = prb[x]
-					if prx != None:
-						for _d in prx:
-							if can_move(_d):
-								if mz_try(x):
-									got = True
-									got_x = x
-								break
-				wk = [x]
-				brk = False
-				lp1 = len(p) - 1
-				for i in range(lp1, -1, -1):
-					k = p[i]
-					move(rdirs[k])
-					x -= dd[k]
-					wk.append(x)
-					t2 = measure()
-					if t2 == None:
-						brk = True
-						break
-					if t2 != nt and t2 in own_t:
-						brk = True
-						pref_t = t2
-						break
-					if not (x in prb):
-						if mz_try(x):
-							got = True
-							got_x = x
-					else:
-						prx = prb[x]
-						if prx != None:
-							for _d in prx:
-								if can_move(_d):
-									if mz_try(x):
-										got = True
-										got_x = x
-									break
-				if got:
-					if is_m2:
-						if got_x >= 0:
-							lm_brk += 1
-							sc_re += 1
-							if len(lm8) < lm_cap or lm_brk >= 1:
-								lm_brk = 0
-								lm8_pend.append(got_x)
-					else:
-						sc_re += 1
-
-					if brk or (measure() in own_t):
-						for x2 in wk:
-							pend_wk.append(x2)
-						MZ_SC = True
-					else:
-						adj = MZ_ADJ
-						q = []
-						for x2 in wk:
-							if x2 in paths:
-								lx2 = len(paths[x2])
-								for k in adj[x2]:
-									y = x2 + dd[k]
-									if not (y in paths):
-										if lx2 < race:
-											paths[y] = paths[x2] + [k]
-											q.append(y)
-									elif lx2 + 1 < len(paths[y]):
-										paths[y] = paths[x2] + [k]
-										q.append(y)
-									elif len(paths[y]) + 1 < lx2:
-										paths[x2] = paths[y] + [bk[k]]
-										lx2 = len(paths[x2])
-										q.append(x2)
-						j = 0
-						while j < len(q):
-							if j % 2 == 0:
-								t3 = measure()
-								if t3 in own_t:
-									for x2 in wk:
-										pend_wk.append(x2)
-									pref_t = t3
-									break
-							x2 = q[j]
-							j += 1
-							px = paths[x2]
-							L = len(px) + 1
-							for k in adj[x2]:
-								y = x2 + dd[k]
-								if not (y in paths):
-									if L <= race:
-										paths[y] = px + [k]
-										q.append(y)
-								elif L < len(paths[y]):
-									paths[y] = px + [k]
-									q.append(y)
-						MZ_PATH = paths
-						MZ_SC = True
-				cur = x
-			else:
-				mz_walk(cur, home, 9999)
-				cur = home
-
-
 def tend_fast(c):
-	# tend_plain with the yields cached for the pass
 	e = get_entity_type()
 	if e == Entities.Grass:
 		if c == Entities.Grass:
@@ -3375,8 +1995,6 @@ def tend_fast(c):
 	if plant(c):
 		PEND[IT[c]] += YC[c]
 		if c == Entities.Tree and get_water() < WT_LO and num_items(Items.Water) >= 1:
-			# one water at planting ripens the tree within a pass on a small farm, and the
-			# soil keeps enough for the next tree as long as it is above WT_LO
 			use_item(Items.Water)
 
 
@@ -3385,54 +2003,57 @@ def tg():
 	if e == Entities.Grass:
 		if can_harvest():
 			harvest()
-		return
-	if e != None:
-		if not can_harvest():
-			return
-		harvest()
-	if get_ground_type() == Grounds.Soil:
+	elif e != None:
+		if can_harvest():
+			harvest()
+			if get_ground_type() == Grounds.Soil:
+				till()
+	elif get_ground_type() == Grounds.Soil:
 		till()
-
 
 def tt():
 	e = get_entity_type()
 	if e != None:
-		if e != Entities.Grass and not can_harvest():
-			return
-		harvest()
-	if plant(Entities.Tree):
+		if e == Entities.Grass or can_harvest():
+			harvest()
+			if plant(Entities.Tree):
+				PEND[Items.Wood] += YC[Entities.Tree]
+				if get_water() < WT_LO and num_items(Items.Water) >= 1:
+					use_item(Items.Water)
+	elif plant(Entities.Tree):
 		PEND[Items.Wood] += YC[Entities.Tree]
 		if get_water() < WT_LO and num_items(Items.Water) >= 1:
 			use_item(Items.Water)
 
-
 def tb():
 	e = get_entity_type()
 	if e != None:
-		if e != Entities.Grass and not can_harvest():
-			return
-		harvest()
-	if plant(Entities.Bush):
+		if e == Entities.Grass or can_harvest():
+			harvest()
+			if plant(Entities.Bush):
+				PEND[Items.Wood] += YC[Entities.Bush]
+	elif plant(Entities.Bush):
 		PEND[Items.Wood] += YC[Entities.Bush]
-
 
 def tc():
 	e = get_entity_type()
 	if e != None:
-		if e != Entities.Grass and not can_harvest():
-			return
-		harvest()
-	if get_ground_type() != Grounds.Soil:
-		till()
-	if plant(Entities.Carrot):
-		PEND[Items.Carrot] += YC[Entities.Carrot]
-
+		if e == Entities.Grass or can_harvest():
+			harvest()
+			if get_ground_type() != Grounds.Soil:
+				till()
+			if plant(Entities.Carrot):
+				PEND[Items.Carrot] += YC[Entities.Carrot]
+	else:
+		if get_ground_type() != Grounds.Soil:
+			till()
+		if plant(Entities.Carrot):
+			PEND[Items.Carrot] += YC[Entities.Carrot]
 
 TF = {Entities.Grass: tg, Entities.Tree: tt, Entities.Bush: tb, Entities.Carrot: tc}
 
 
 def tend_wait(c):
-	# small farm, growth-bound: wait for the crop here instead of walking past it
 	e = get_entity_type()
 	if e != None and e != Entities.Grass and e == c:
 		while not can_harvest():
@@ -3447,282 +2068,15 @@ def mixed_round(need, pi=-1):
 	LPS = all_drones(mixed_job, need, (strip, weird, LPS, pi))
 
 
-# ---- polyculture farm ----------------------------------------------------------------------------
-# Crops grow on the cells where (x + y) is even, servants on the odd cells. A crop's companion
-# wish is claimed when it is planted: an odd cell in the drone's own columns that nobody else has
-# claimed for another type. A wish that cannot be claimed is rerolled (cut and replant). Servant
-# cells are made into the wished type when the drone passes them, which is always before the crop
-# is cut again. Free servant cells stay grass and give hay.
-
 PW_T = []
 PW_BY = []
 PW_C0 = [0]
 PW_C1 = [0]
 
 
-
-
-def mz_splitq(goal, per, cost, g0, park, q):
-	# my cells are worth q drones (q 0: my share of the field's cells times the drone limit): cut
-	# them at tree edges into parts of about 1/q each, and hand q - 1 of them to new drones
-	global MZ_OWN
-	global MZ_KID
-	global MZ_BUY
-	global MZ_LOST
-	global MZ_ROOT
-	global MZ_CNT
-	n = MZ_N
-	pd = MZ_PD
-	dp = MZ_DP
-	root = MZ_ROOT
-	MZ_BUY = 0
-	if q == 0:
-		q = (2 * len(MZ_OWN) * max_drones() + MZ_QN) // (2 * MZ_QN)
-	while q > 1:
-		# never plan for more drones than there are left to spawn
-		f = max_drones() - num_drones() + 1
-		if q > f:
-			q = f
-			if q <= 1:
-				break
-		cn = MZ_CNT
-		if cn != None and root in cn and cn[root] == len(MZ_OWN):
-			# my cells are still those of my mapping walk: its subtree counts give the cut at once
-			par = MZ_PAR
-			own = MZ_OWN
-			extra = {}
-			tot = len(own)
-			j = q // 2
-			best = -1
-			bv = 999999
-			side = True
-			for x in own:
-				if x != root:
-					c = cn[x]
-					v = abs(q * c - j * tot)
-					if v < bv:
-						bv = v
-						best = x
-						side = True
-					v = abs(q * (tot - c) - j * tot)
-					if v < bv:
-						bv = v
-						best = x
-						side = False
-			if best < 0:
-				break
-			sub = {best: True}
-			for x in MZ_ORD:
-				if x in own and x != best and par[x] in sub:
-					sub[x] = True
-			rest = {}
-			for x in own:
-				if not (x in sub):
-					rest[x] = True
-			ts = len(sub)
-			y = par[best]
-			while True:
-				cn[y] -= ts
-				if y == root:
-					break
-				y = par[y]
-		else:
-			MZ_CNT = None
-			own = {}
-			extra = {}
-			md = 0
-			for x in MZ_OWN:
-				if dp[x] > md:
-					md = dp[x]
-			lv = []
-			byd = []
-			for i in range(md + 1):
-				lv.append([])
-				byd.append([])
-			for x in MZ_OWN:
-				lv[dp[x]].append(x)
-			par = {}
-			cnt = {}
-			for L in range(md + 1):
-				for x in lv[L]:
-					if x == root:
-						own[x] = True
-						byd[L].append(x)
-						cnt[x] = 1
-					else:
-						k = pd[x]
-						y = x - DX[k] - DY[k] * n
-						if y in own:
-							own[x] = True
-							byd[L].append(x)
-							cnt[x] = 1
-							par[x] = y
-						else:
-							extra[x] = True
-			for L in range(md, dp[root], -1):
-				for x in byd[L]:
-					cnt[par[x]] += cnt[x]
-			tot = len(own)
-			j = q // 2
-			# a cut with j parts on one side and q - j on the other; the new drone takes the j side
-			best = -1
-			bv = 999999
-			for x in own:
-				if x != root:
-					c = cnt[x]
-					v = abs(q * c - j * tot)
-					if v < bv:
-						bv = v
-						best = x
-						side = True
-					v = abs(q * (tot - c) - j * tot)
-					if v < bv:
-						bv = v
-						best = x
-						side = False
-			if best < 0:
-				break
-			sub = {best: True}
-			for L in range(dp[best] + 1, md + 1):
-				for x in byd[L]:
-					if par[x] in sub:
-						sub[x] = True
-			rest = {}
-			for x in own:
-				if not (x in sub):
-					rest[x] = True
-			for x in extra:
-				rest[x] = True
-		if q == 2:
-			ts2 = measure()
-			if ts2 != None:
-				tc2 = ts2[0] + ts2[1] * n
-				if tc2 in sub:
-					side = False
-				elif tc2 in rest:
-					side = True
-		if side:
-			MZ_OWN = sub
-			MZ_ROOT = best
-		else:
-			MZ_OWN = rest
-		keep = MZ_LOST
-		MZ_LOST = 0
-		w = MZ_KID
-		MZ_KID = None
-		h = spawn_drone(mz_kidq, goal, per, cost, g0, park, j, w)
-		MZ_LOST = keep
-		MZ_ROOT = root
-		if h == None:
-			MZ_KID = w
-			MZ_OWN = own
-			for x in extra:
-				MZ_OWN[x] = True
-			break
-		MZ_KID = h
-		if side:
-			MZ_OWN = rest
-		else:
-			MZ_OWN = sub
-			MZ_ROOT = best
-			root = best
-		q -= j
-	mz_park()
-
-
-
-
-def mz_kidq(goal, per, cost, g0, park, q, w):
-	global MZ_MD
-	MZ_MD = 0
-	if q > 1:
-		mz_splitq(goal, per, cost, g0, park, q)
-	else:
-		mz_park()
-	r = mz_serve3(goal, per, cost, g0, park)
-	while r == 4:
-		mz_splitq(goal, per, cost, g0, park, 2)
-		r = mz_serve3(goal, per, cost, g0, park)
-	if r == 2:
-		# I emptied the maze: make the next one here once the others can be on their starts
-		n = MZ_N
-		g = num_items(Items.Gold)
-		finds = (goal - g) // per + 1
-		if g < goal and num_items(Items.Weird_Substance) >= cost * (min(finds, 300) + 1):
-			act = 200 / (400 * 1.5 ** num_unlocked(Unlocks.Speed))
-			t0 = get_time()
-			plant(Entities.Bush)
-			until = t0 + act * (MZ_WAIT + n)
-			while get_time() < until:
-				pass
-			use_item(Items.Weird_Substance, cost)
-	if MZ_KID != None:
-		wait_for(MZ_KID)
-	if w != None:
-		wait_for(w)
-	return 0
-
-
-def mz_park():
-	# park at the middle of my cells (the deepest cell over half of them), ways from there
-	global MZ_PARK
-	global MZ_PATH
-	n = MZ_N
-	pd = MZ_PD
-	dp = MZ_DP
-	own = MZ_OWN
-	root = MZ_ROOT
-	cn = MZ_CNT
-	if cn != None and root in cn and cn[root] == len(own):
-		tr = len(own)
-		pb = root
-		for x in own:
-			if 2 * cn[x] > tr and dp[x] > dp[pb]:
-				pb = x
-	else:
-		cnt = {}
-		md = 0
-		for x in own:
-			cnt[x] = 1
-			if dp[x] > md:
-				md = dp[x]
-		byd = []
-		for i in range(md + 1):
-			byd.append([])
-		for x in own:
-			byd[dp[x]].append(x)
-		for L in range(md, 0, -1):
-			for x in byd[L]:
-				if x != root:
-					k = pd[x]
-					y = x - DX[k] - DY[k] * n
-					if y in cnt:
-						cnt[y] += cnt[x]
-		tr = len(own)
-		pb = root
-		for x in own:
-			if 2 * cnt[x] > tr and dp[x] > dp[pb]:
-				pb = x
-	MZ_PARK = pb
-	global MZ_LAZY
-	MZ_LAZY = True
-	MZ_PATH = {}
-
-
-
-
-
-# ---- weird substance before cactus ------------------------------------------------------------
-# Trees on one checkerboard colour, grass on the other. Plus shapes centred where (x + 2y) % 5 == 0
-# tile the field, so one weird substance per centre turns every plant weird once a pass; a weird
-# plant gives half its yield as weird substance. Fertilizer starts it off (it only marks its own
-# cell).
-
 def wsub_job(i, d, goal, b):
 	n = get_world_size()
 	if d == 1:
-		# one drone: unripe trees are walked past instead of waited for, each ripe tree is made weird
-		# just before it is cut, and the grass between them is cut on every pass
 		while True:
 			for k in range(n):
 				e = get_entity_type()
@@ -3768,8 +2122,6 @@ def wsub_job(i, d, goal, b):
 					if e == Entities.Tree and not can_harvest():
 						pass
 					elif e == Entities.Tree:
-						# made weird just before it is cut (it and its four grass neighbours flip): every ripe
-						# tree yields weird substance in the same pass, from the first pass on
 						if num_items(Items.Weird_Substance) >= 1:
 							use_item(Items.Weird_Substance)
 						elif num_items(Items.Fertilizer) >= 1:
@@ -3785,7 +2137,6 @@ def wsub_job(i, d, goal, b):
 							use_item(Items.Water)
 						plant(Entities.Tree)
 				elif get_ground_type() == Grounds.Soil:
-					# back to grassland, so grass stands here and regrows by itself
 					if e != None and can_harvest():
 						harvest()
 					till()
@@ -3802,43 +2153,8 @@ def weird_round(goal):
 	all_drones(wsub_job, goal, 0)
 
 
-# ---- power -------------------------------------------------------------------------------------
 
-def sun_plant_job(i, d, a, b):
-	n = get_world_size()
-	cells = []
-	for x in my_cols(i, d):
-		go(x, 0)
-		for y in range(n):
-			if get_entity_type() != Entities.Sunflower:
-				clear_cell()
-				soil()
-				plant(Entities.Sunflower)
-			v = measure()
-			sun_water(v)
-			cells.append((x, y, v))
-			move(North)
-	return cells
-
-
-# soil water a sunflower gets at planting, by petal count: the flowers cut first wait for growth
-# (7 s dry, 1 / (1 + 4 * water) of that when wet); later levels have grown by their turn anyway
-SUN_WT = {15: 0.7, 14: 0.45, 13: 0.2, 12: 0.05, 11: 0.01}
-
-
-
-
-def sun_cut_job(i, d, lists, v):
-	for c in lists[i]:
-		go(c[0], c[1])
-		while not can_harvest():
-			pass
-		harvest()
-	return 0
-
-
-SUN_PER = 1
-
+# ---- power / sunflowers (level-scheduled parallel harvest + zero-handoff maze chain) -------------
 
 def power_round():
 	n = width() * get_world_size()
@@ -3854,54 +2170,23 @@ def power_round():
 		LP_PW = _lp
 		if num_items(Items.Carrot) < n:
 			return
-	if SUN_NEW:
-		power_round2(n)
-		return
-	d = drones()
-	cells = all_drones(sun_plant_job, 0, 0)
-	for v in range(15, 6, -1):
-		if SUN_TARGET > 0 and num_items(Items.Power) >= SUN_TARGET:
-			break
-		# this petal count's cells, in field order, shared out evenly in runs of neighbours
-		cv = []
-		for cl in cells:
-			for c in cl:
-				if c[2] == v:
-					cv.append(c)
-		m = len(cv)
-		if m == 0:
-			continue
-		k = min(d, (m + SUN_PER - 1) // SUN_PER)
-		lists = []
-		for j in range(k):
-			lists.append(cv[j * m // k:(j + 1) * m // k])
-		spawn_node(0, k, k, (sun_cut_job, lists, v))
 
+	power_round2(n)
 
 SUN_STRIP = False
 SUN_COLS = 2
-
 SUN_WET = 1.0
 SUN_WN = 4
 SUN_WRES = 0
-# the last power round (nothing else needs water after it): water by petal count, see sun_water
 SUN_GRADED = True
 SUN_WSAFE = 1.06
-# the snake's neighbour tables are built during a power round's wait for its flowers
 SUN_DINO = True
-# the cut drones' schedule counts actions at their exact length (-3.4 s ± 0.9 on 64 seeds against
-# 1.04, faster on 44 of 64; 0.96 and 1.02 both slower)
 SUN_MARGIN = 1.03
 SUN_SLACK = 0
-SUN_GROW = 0.05
 SUN_NEW = True
+SUN_PER = 1
 SUN_BLK = 16
-# a sunflower's petals are drawn anew at every planting: in the last power round (carrots to
-# spare) one planted with fewer than SUN_MINP is cut at once (not grown: nothing lost but its
-# seed) and planted again, so the round has fewer petal levels and fewer passes of its drones.
-# Earlier rounds do not: the extra plantings cost them what the passes save.
 SUN_MINP = 0
-# carrots a round leaves alone when it plants again
 SUN_SEEDS = 100
 
 
@@ -3916,8 +2201,6 @@ def sun_dist(x0, y0, x1, y1, w, n):
 
 
 def sun_plant2(i, d, wet, b):
-	# plant my columns, water them when stock allows, then plan my cuts level by level from the
-	# main drone's end cell (where every cut drone is spawned)
 	n = get_world_size()
 	w = width()
 	by = []
@@ -3929,8 +2212,6 @@ def sun_plant2(i, d, wet, b):
 	if num_unlocked(Unlocks.Mazes) >= 4:
 		minp = SUN_MINP
 		gm = 8.4
-	# my cells: whole columns, or with more drones than columns a stretch of the whole field's
-	# snake path (up column 0, down column 1, ...)
 	N = w * n
 	lo = i * N // d
 	hi = (i + 1) * N // d
@@ -3939,11 +2220,10 @@ def sun_plant2(i, d, wet, b):
 		lo = cs[0] * n
 		hi = lo + len(cs) * n
 	if b > 0 and hi > lo + b:
-		# a part round: only the first b cells
 		hi = lo + b
 	cl = []
+
 	if SUN_BLK > 0 and d >= SUN_BLK and w == n:
-		# square-ish blocks: my level-by-level cuts stay close together
 		gy = 1
 		while (gy + 1) * (gy + 1) <= d:
 			gy += 1
@@ -3974,6 +2254,7 @@ def sun_plant2(i, d, wet, b):
 			k_col += 1
 		if b > 0 and len(cl) > b:
 			cl = cl[:b]
+
 	else:
 		if d <= w and b == 0:
 			x0 = cs[0]
@@ -4009,6 +2290,7 @@ def sun_plant2(i, d, wet, b):
 				if d > w and x % 2 == 1:
 					y = n - 1 - y
 				cl.append((x, y))
+
 	act_p = 200 / (400 * 1.5 ** num_unlocked(Unlocks.Speed))
 	if num_items(Items.Power) > 0:
 		act_p = act_p / 2
@@ -4059,7 +2341,6 @@ def sun_plant2(i, d, wet, b):
 			ready = t
 		if m != None:
 			by[m].append((x, y, t))
-	# the main drone's end cell, where every cut drone is spawned
 	c = 1 * N // d
 	if d <= w:
 		c = (my_cols(0, d)[-1] + 1) * n
@@ -4071,7 +2352,6 @@ def sun_plant2(i, d, wet, b):
 	if (d > w or b == 0) and cx % 2 == 1:
 		cy = n - 1 - cy
 	if SUN_BLK > 0 and d >= SUN_BLK and w == n:
-		# drone 0's block ends where its snake ends
 		gy = 1
 		while (gy + 1) * (gy + 1) <= d:
 			gy += 1
@@ -4143,60 +2423,13 @@ def sun_cut2(i, d, a):
 					pass
 				harvest()
 			else:
-				# the maze may already be up if this flower was slow: never harvest a hedge
 				e = get_entity_type()
 				while e == Entities.Sunflower and not can_harvest():
 					e = get_entity_type()
 				if e == Entities.Sunflower:
 					harvest()
 	if mz != None:
-		# straight on to my start in the maze that follows
 		mz_life(mz[0][i], mz[1], mz[2], mz[3], mz[4], mz[5])
-
-
-def sun_water(nf, fl, lv):
-	# waters (0.25 each) a flower gets at planting, by petal count (entry 0 marks the list), for
-	# nf flowers (fl a drone) on lv petal levels and the water in stock. The flowers are cut from
-	# 15 petals down, a pass of the drones per level, and a dry one takes up to 8.4 s to grow: a
-	# level that is watered is cut while the dry ones still grow. So the 15s get the most and
-	# every level after them enough to be grown when its turn comes (a turn taken as short as it
-	# can be, so no level is ever late), and the richest such plan the stock covers is taken.
-	# With less than a water a flower the top levels get one each.
-	act = 200 / (400 * 1.5 ** num_unlocked(Unlocks.Speed))
-	if num_items(Items.Power) > 0:
-		act = act / 2
-	step = act * (fl * 2 / lv + 3)
-	have = (num_items(Items.Water) - SUN_WRES) * lv / nf
-	us = None
-	for u in [1, 2, 3, 4]:
-		g = 8.4 / (1 + 0.95 * u)
-		vs = [u]
-		cost = u
-		for j in range(1, lv):
-			need = (8.4 / (g + j * step) - 1.08) / 0.95
-			k = 1
-			while k < need and k < u:
-				k += 1
-			vs.append(k)
-			cost += k
-		if cost < lv * u:
-			# uneven: the stock must also cover more flowers than usual on the watered levels
-			cost = cost * SUN_WSAFE
-		if cost > have:
-			if u == 1:
-				us = vs
-				for j in range(lv):
-					if us[j] > have:
-						us[j] = 0
-					have -= us[j]
-			break
-		us = vs
-	wl = [1]
-	for v in range(1, 16):
-		wl.append(0)
-	for j in range(lv):
-		wl[15 - j] = us[j]
-	return wl
 
 
 def power_round2(n):
@@ -4206,8 +2439,6 @@ def power_round2(n):
 	b = 0
 	nf = n
 	if SUN_TARGET > 0 and SUN_PART:
-		# plant only what the target needs: 8 power a cut, the drones' own use meanwhile, and the
-		# last 9 flowers (cut once fewer than 10 are left) give almost nothing
 		k = (SUN_TARGET - num_items(Items.Power) + d * SUN_PDR) // (8 * lvl_mult(Unlocks.Sunflowers)) + 12
 		b = k // d + 1
 		nf = min(n, b * d)
@@ -4244,7 +2475,6 @@ def power_round2(n):
 		wet = [3, g_t, w_r, w_fl]
 	res = spawn_node(0, d, d, (sun_plant2, wet, b))
 	if SUN_DINO and SUN_TARGET == 0 and get_world_size() >= 16 and SN != get_world_size():
-		# the snake's neighbour tables, built by every drone while the sunflowers grow
 		dino_setup()
 	d = len(res)
 	act = 200 / (400 * 1.5 ** num_unlocked(Unlocks.Speed))
@@ -4316,7 +2546,6 @@ def power_round2(n):
 			if mz_asg[i] == 0:
 				mz_asg[i] = mz_asg[0]
 				mz_asg[0] = 0
-	fast_pr5 = True
 	est = 0.03 + d * 0.022
 	if mz_asg != None:
 		est += 0.06
@@ -4353,13 +2582,7 @@ def power_round2(n):
 		else:
 			T.append(tv)
 	mz = None
-	if not fast_pr5:
-		dt = get_time() - t_ref
-		if dt > 0:
-			for li in range(1, len(T)):
-				T[li] = T[li] + dt
-			for i in range(d):
-				ts[i] = ts[i] + dt
+
 	if mz_asg != None:
 		start_at = 0
 		act0 = 200 / (400 * 1.5 ** num_unlocked(Unlocks.Speed)) / 2
@@ -4368,29 +2591,19 @@ def power_round2(n):
 			t = ts[i] + act0 * (sun_dist(mz_last[i][0], mz_last[i][1], x % n2, x // n2, w, n2) + MZ_SUNW)
 			if t > start_at:
 				start_at = t
-		if fast_pr5:
-			rem = get_time() - (t_ref + est)
-			if rem != 0:
-				for li in range(1, len(T)):
-					T[li] = T[li] + rem
-				start_at = start_at + rem
-		else:
-			dt2 = get_time() - (t_ref + dt)
-			if dt2 > 0:
-				for li in range(1, len(T)):
-					T[li] = T[li] + dt2
-				start_at = start_at + dt2
-		mz = (mz_asg, SUN_MZ[0], SUN_MZ[1], st, start_at, SUN_MZ[3])
-	elif fast_pr5:
 		rem = get_time() - (t_ref + est)
 		if rem != 0:
 			for li in range(1, len(T)):
 				T[li] = T[li] + rem
+			start_at = start_at + rem
+		mz = (mz_asg, SUN_MZ[0], SUN_MZ[1], st, start_at, SUN_MZ[3])
+	else:
+		rem = get_time() - (t_ref + est)
+		if rem != 0:
+			for li in range(1, len(T)):
+				T[li] = T[li] + rem
+
 	fan(sun_cut2, 0, d, d, (plans, T, L, mz))
-
-
-
-
 
 MZ_TPF = 0.21
 SUN_PAD = 150
@@ -4399,10 +2612,6 @@ SUN_PART = True
 SUN_PDR = 4
 PW_LATE = 100
 PW_MARGIN = 0.74
-
-
-def mz_split0(goal, per, cost, g0, park):
-	mz_splitq(goal, per, cost, g0, park, 0)
 
 
 def power_mini():
@@ -4458,6 +2667,7 @@ def power_mini():
 				cnt += 1
 				bk[m].append((cx, cy, get_time() + 7.0))
 	m = 15
+
 	while cnt >= PM_MIN:
 		while len(bk[m]) == 0:
 			m -= 1
@@ -4489,6 +2699,7 @@ def power_mini():
 		mp = b.pop(bi)
 		mx = mp[0]
 		my = mp[1]
+
 		dx = (mx - cx) % w
 		if dx:
 			if dx == 1:
@@ -4560,79 +2771,8 @@ def power_check():
 		SUN_TARGET = 0
 
 
-# ---- pumpkins ----------------------------------------------------------------------------------
-# Entry points: pumpkin_round() (one whole-field pumpkin, harvested), pumpkin_until(goal).
-# Helpers shared with the cactus section: fan, snake, step_dir.
 
-def fan(job, lo, hi, d, a):
-	# job(i, d, a) on drones lo..hi-1: each drone hands the upper half of its range to a new drone,
-	# so the last one starts after log2(d) spawns instead of d - 1
-	hs = []
-	left = []
-	while hi - lo > 1:
-		mid = (lo + hi + 1) // 2
-		h = spawn_drone(fan, job, mid, hi, d, a)
-		if h == None:
-			left.append((mid, hi))
-		else:
-			hs.append(h)
-		hi = mid
-	job(lo, d, a)
-	for r in left:
-		fan(job, r[0], r[1], d, a)
-	for h in hs:
-		wait_for(h)
-
-
-
-
-def snake(i, d):
-	# path through drone i's columns: up the first, down the next, ...
-	n = get_world_size()
-	if d > n:
-		# more drones than columns: drone i takes cells i*N//d.. of the whole field's path
-		px = []
-		py = []
-		N = n * n
-		for t in range(i * N // d, (i + 1) * N // d):
-			x = t // n
-			px.append(x)
-			if x % 2 == 0:
-				py.append(t % n)
-			else:
-				py.append(n - 1 - t % n)
-		return (px, py)
-	px = []
-	py = []
-	up = True
-	for x in my_cols(i, d):
-		for k in range(n):
-			px.append(x)
-			if up:
-				py.append(k)
-			else:
-				py.append(n - 1 - k)
-		up = not up
-	return (px, py)
-
-
-def step_dir(x0, y0, x1, y1):
-	if x1 > x0:
-		return East
-	if x1 < x0:
-		return West
-	if y1 > y0:
-		return North
-	return South
-
-
-# One pumpkin over the whole field. Every drone plants its columns, then walks over just the cells
-# of its columns that have not grown yet, replanting the dead ones, and is done once all of them
-# have grown (a grown pumpkin cannot die any more). Once column
-# 0: measure() there equals measure(North), which wraps round to (0, 0), only once one pumpkin
-# spans the whole height, so it harvests the moment the field has merged.
-# Water: a cell below PK_WLO gets one water whenever there is any. Water stays in the soil (it
-# loses about 1% a second), so it is spread thin over many cells rather than poured on a few.
+# ---- pumpkins (closed Hamiltonian loops + persistent multi-round workers) ------------------------
 
 PK_WLO = 0.2
 PK_FA = 1
@@ -4645,23 +2785,8 @@ PK_PERS_C = 1.4
 PK_STC = 0
 
 
-
-
-def pk_wet2(i):
-	w = get_water()
-	s = num_items(Items.Water)
-	if get_world_size() == 12 and num_unlocked(Unlocks.Megafarm) >= 4 and num_unlocked(Unlocks.Expand) == 6 and s < 150:
-		return
-	if w < 0.5:
-		if s >= 4:
-			use_item(Items.Water, 3 - w // 0.25)
-		elif s >= 1 + (i % 3):
-			use_item(Items.Water)
-
-
 def pk_job(i, d, a):
 	n = get_world_size()
-	# Closed 2D Hamiltonian loops (cell L-1 is 1 step West from cell 0!) so FIFO revisits oldest cells first!
 	loop_mode = 0
 	if (d == 2 and (n == 6 or n == 8)) or (d == 4 and (n == 8 or n == 12)) or (d == 16 and n == 16):
 		if d == 2:
@@ -4760,7 +2885,6 @@ def pk_job(i, d, a):
 			return 0
 		a -= 1
 		if i == 0:
-			# the field is one pumpkin once (0, 0) and (0, n - 1) (south of it, round the edge) match
 			go_n(0, 0, n)
 			tw = get_time() + 2.5
 			while not (can_harvest() and measure() == measure(South)):
@@ -4770,17 +2894,12 @@ def pk_job(i, d, a):
 					return 0
 			harvest()
 		else:
-			# pre-position at the start of the next pass during the idle harvest wait
 			if get_pos_x() != px[0] or get_pos_y() != py[0]:
 				go_n(px[0], py[0], n)
-			if True:
-				tw = get_time() + 2.5
-				while get_entity_type() == Entities.Pumpkin:
-					if num_items(Items.Carrot) < seed and get_time() > tw:
-						return 0
-			else:
-				while get_entity_type() == Entities.Pumpkin:
-					pass
+			tw = get_time() + 2.5
+			while get_entity_type() == Entities.Pumpkin:
+				if num_items(Items.Carrot) < seed and get_time() > tw:
+					return 0
 
 
 def pk_pass(px, py, L, seed, i, n, a, pdir, first, loop_mode):
@@ -4834,6 +2953,7 @@ def pk_pass(px, py, L, seed, i, n, a, pdir, first, loop_mode):
 				move(pdir[t])
 	at = Lm1
 	pn = 0
+
 	if loop_mode > 0 and len(todo) == L:
 		if loop_mode == 1:
 			move(pdir[Lm1])
@@ -4991,17 +3111,13 @@ def pk_pass(px, py, L, seed, i, n, a, pdir, first, loop_mode):
 			pn += 1
 	return 0
 
-
 def pumpkin_round(goal):
-	# every drone returns once its columns have grown, so the field is one pumpkin by then
 	d = drones()
 	if PK_ALL and width() > 1:
 		d = min(max_drones(), width() * get_world_size())
 	n = get_world_size()
 	r = 0
 	if PK_PERS and d >= 2 and n >= 6:
-		# several rounds with the same drones: drone 0 harvests once the field has merged and
-		# the others replant as soon as their cells are cut
 		per = n * n * 6 * lvl_mult(Unlocks.Pumpkins)
 		pc = PK_PERS_C
 		if n >= 16:
@@ -5029,48 +3145,14 @@ def pumpkin_round(goal):
 
 
 
+# ---- cactus (3-wide antidiagonal bands: 12x12 4d & 16x16 16d) ------------------------------------
 
-# ---- cactus ------------------------------------------------------------------------------------
-# Entry point: cactus_round(weird). weird=True makes the cactus weird as they are planted (each
-# drone tracks its cactus' weird flags through its swaps, see bd_job).
-# The field is not sorted whole. Cactus go on 2-wide antidiagonal bands (cells with x + y = s or
-# s + 1) separated by an empty diagonal, the bands joined into one snake by a connector cell in
-# each empty diagonal, at the field edge. A band cell's band neighbours all lie on the other
-# diagonal of its band, so a cell on s is "pure low" (it only has to be no bigger than its
-# neighbours) and one on s + 1 "pure high": swapping an out-of-order pair of pure cells moves both
-# values the safe way and never breaks another pair, so each edge is fixed once, by one
-# compare-and-swap. Only the connectors and the cells next to them are "mixed" (smaller and bigger
-# neighbours both), a chain over five diagonals that is settled with a short work list. The harvest
-# pops the whole snake: about 45% of the cells (97 on 12x12, 172 on 16x16) for 45% of a full
-# field's yield, in a quarter of the time a full sort takes.
-# Every drone takes a stretch of the snake: it walks there, plants it forwards fixing each cell
-# against the ones before it, then walks back over the last part of the stretch fixing it while
-# the cactus grow (the 1 s growth wait is otherwise idle). Where two stretches meet, the earlier
-# drone fixes the shared edge once it has planted its last cell. BD_CUTS holds stretches and walk
-# backs planned offline for the field sizes and drone counts the run uses (a cost model of
-# travel, planting, fixes and connectors, fitted to the simulator, in bd_cuts); any other size cuts the snake
-# evenly, away from the connectors, and fixes everything while planting.
-
-
-
-
-
-
-
-
-
-
-
-
-
+B3_CELLS_12 = 111
 
 
 def bd_cells_n():
 	if get_world_size() == 12 and drones() == 4:
 		return B3_CELLS_12
-	# cactus in one round of the 3-wide band layout, for yield estimates (cells squared times the
-	# cactus multiplier): the field less the empty diagonals, plus a connector in each and less
-	# the cell left empty beside each connector that is not in a corner
 	n = get_world_size()
 	c = n * n
 	q = 3
@@ -5084,17 +3166,11 @@ def bd_cells_n():
 		q += 4
 	return c
 
-
-
-
-
-
-# ---- m3 unified 3-wide cactus engine v22 (m3_v22_orig.py) ----
 B3_PLAN_12_C = None
-B3_CELLS_12 = 111
 B3_LT_12 = -99.0
 B3_PLAN_16_C = None
 B3_LT_16 = -99.0
+
 
 def b3_get_plan12():
 	global B3_PLAN_12_C
@@ -5441,18 +3517,18 @@ def b3_fix_mid(f0, f1, f2, f3):
 				h = s
 				s = t
 				continue
-			if e < nn:
+			if e <= nn:
 				if e < h:
 					swap(East)
-					t = h
-					h = e
-					e = t
+					t = e
+					e = h
+					h = t
 					continue
 			elif nn < h:
 				swap(North)
-				t = h
-				h = nn
-				nn = t
+				t = nn
+				nn = h
+				h = t
 				continue
 			break
 		return
@@ -5574,20 +3650,14 @@ def b3_cj_fix(k, lo_nb, up_nb, m, V, wl):
 	ds = DIRS
 	nl = len(lo_nb)
 	nu = len(up_nb)
-	if nl == 1:
-		dl0 = ds[lo_nb[0][0]]
-		jl0 = lo_nb[0][1]
-	else:
-		dl0 = ds[lo_nb[0][0]]
-		jl0 = lo_nb[0][1]
+	dl0 = ds[lo_nb[0][0]]
+	jl0 = lo_nb[0][1]
+	if nl > 1:
 		dl1 = ds[lo_nb[1][0]]
 		jl1 = lo_nb[1][1]
-	if nu == 1:
-		du0 = ds[up_nb[0][0]]
-		ju0 = up_nb[0][1]
-	else:
-		du0 = ds[up_nb[0][0]]
-		ju0 = up_nb[0][1]
+	du0 = ds[up_nb[0][0]]
+	ju0 = up_nb[0][1]
+	if nu > 1:
 		du1 = ds[up_nb[1][0]]
 		ju1 = up_nb[1][1]
 	while True:
@@ -5669,7 +3739,6 @@ def b3_cj_fix(k, lo_nb, up_nb, m, V, wl):
 
 def b3_cj_sort(ch, n):
 	R = ch[0]
-	NB = ch[1]
 	m = ch[2]
 	LO_J = ch[3]
 	UP_J = ch[4]
@@ -5720,6 +3789,7 @@ def b3_cj_sort(ch, n):
 			move(ds[md])
 		cur = best
 		b3_cj_fix(best, LO_J[best], UP_J[best], m, V, wl)
+
 
 def b3_job12(i, d, a):
 	def b3_wl12(ch, fj, V, wl, cur, use_ext):
@@ -5867,18 +3937,8 @@ def b3_job12(i, d, a):
 	w0 = num_items(i_ws)
 	wfull = (((1, 11), (0, 0), (0, 10), (10, 10), (10, 0), (5, 11), (3, 10), (1, 8)), ((3, 2), (6, 2), (5, 0), (2, 4)), ((9, 3), (8, 1), (8, 11), (7, 9), (9, 8), (6, 7), (4, 8), (3, 6), (5, 4), (8, 5)), ((0, 5), (11, 4), (0, 3), (11, 2), (11, 7)))[i]
 	wpart = (((3, 2), (5, 4)), (), ((1, 4), (2, 7), (3, 10), (5, 8)), ())[i]
-	if i == 0:
-		x0 = 1
-		y0 = 0
-	elif i == 1:
-		x0 = 3
-		y0 = 6
-	elif i == 2:
-		x0 = 3
-		y0 = 10
-	else:
-		x0 = 5
-		y0 = 8
+	x0 = (1, 3, 3, 5)[i]
+	y0 = (0, 6, 10, 8)[i]
 	fjs = []
 	for ch in jcs:
 		m = ch[2]
@@ -6207,22 +4267,22 @@ def b3_job12(i, d, a):
 				while True:
 					if v12 > v1:
 						swap(South)
-						t = v1
-						v1 = v12
-						v12 = t
+						t = v12
+						v12 = v1
+						v1 = t
 						continue
-					if v10 < v11:
+					if v10 <= v11:
 						if v10 < v1:
 							swap(North)
-							t = v1
-							v1 = v10
-							v10 = t
+							t = v10
+							v10 = v1
+							v1 = t
 							continue
 					elif v11 < v1:
 						swap(East)
-						t = v1
-						v1 = v11
-						v11 = t
+						t = v11
+						v11 = v1
+						v1 = t
 						continue
 					break
 				move(West)
@@ -6572,7 +4632,6 @@ def b3_job12(i, d, a):
 				pass
 	return 0
 
-# Fast online-swap planting + known-V junction sorting for D9,D10,D11,D13,D14,D15
 B3_JC_CFG = {
 	9: (1, 0, 2, 1, 3, 10, 5, 8, 4, 9, 3, 2, 1, 0, 6, 7, True),
 	10: (1, 1, 3, 0, 2, 10, 5, 9, 4, 8, 3, 2, 1, 0, 6, 7, True),
@@ -6581,6 +4640,7 @@ B3_JC_CFG = {
 	14: (0, 0, 2, 3, 1, 8, 4, 9, 5, 10, 3, 2, 1, 0, 6, 7, True),
 	15: (0, 1, 3, 2, 0, 9, 4, 8, 5, 10, 3, 2, 1, 0, 6, 7, True),
 }
+
 
 def b3_jc_plant_sort(cfg, ch, fj, n, gt, can_wat, is_r0):
 	ds = DIRS
@@ -6603,7 +4663,6 @@ def b3_jc_plant_sort(cfg, ch, fj, n, gt, can_wat, is_r0):
 	V = [-1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1]
 	wl = [False, False, False, False, False, False]
 	if hi_mode:
-		# Start at d=(1,4): neighbors dx(d_in,HI), c(d_hi,HI), e(d_out,LO) ALL EMPTY!
 		e_done = False
 		c_done = False
 		dx_done = False
@@ -6655,7 +4714,6 @@ def b3_jc_plant_sort(cfg, ch, fj, n, gt, can_wat, is_r0):
 				continue
 			break
 		V[i_dx] = zdx
-		# Move d -> e (1): if ve <= 3, push down to f!
 		move(d_out)
 		if ve <= 3:
 			vf = ve
@@ -6663,7 +4721,6 @@ def b3_jc_plant_sort(cfg, ch, fj, n, gt, can_wat, is_r0):
 			f_done = True
 			plant(e_cac)
 			ve = measure()
-		# Move e -> b (1): remote-plant a!
 		move(d_hi)
 		plant(e_cac)
 		va = measure()
@@ -6691,7 +4748,6 @@ def b3_jc_plant_sort(cfg, ch, fj, n, gt, can_wat, is_r0):
 				vb = tmp
 				continue
 			break
-		# Move b -> e (1): sort e with f(if f_done), b, d!
 		move(d_lo)
 		while True:
 			if f_done and vf > ve:
@@ -6714,7 +4770,6 @@ def b3_jc_plant_sort(cfg, ch, fj, n, gt, can_wat, is_r0):
 				ve = tmp
 				continue
 			break
-		# Move e -> f (1)
 		move(d_lo)
 		if not f_done:
 			plant(e_cac)
@@ -6745,7 +4800,6 @@ def b3_jc_plant_sort(cfg, ch, fj, n, gt, can_wat, is_r0):
 			tmp = ve
 			ve = vf
 			vf = tmp
-		# Move f -> g (1)
 		move(d_lo)
 		if not g_done:
 			plant(e_cac)
@@ -6762,7 +4816,6 @@ def b3_jc_plant_sort(cfg, ch, fj, n, gt, can_wat, is_r0):
 			tmp = vf
 			vf = vg
 			vg = tmp
-		# Move g -> h (1)
 		move(d_lo)
 		plant(e_cac)
 		vh = measure()
@@ -6785,7 +4838,6 @@ def b3_jc_plant_sort(cfg, ch, fj, n, gt, can_wat, is_r0):
 		V[i_g] = vg
 		V[i_h] = vh
 	else:
-		# lo_mode: Start at d=(3,14): neighbors dx(d_in,LO), c(d_lo,LO), e(d_out,HI) ALL EMPTY!
 		e_done = False
 		c_done = False
 		dx_done = False
@@ -6960,7 +5012,6 @@ def b3_jc_plant_sort(cfg, ch, fj, n, gt, can_wat, is_r0):
 		V[i_f] = vf
 		V[i_g] = vg
 		V[i_h] = vh
-	# Now standing at R[0]! Fix R[0] immediately, then run ultra-fast flat known-V worklist!
 	m = ch[2]
 	LO_J = ch[3]
 	UP_J = ch[4]
@@ -7148,10 +5199,8 @@ def b3_d12_run2(ch, fj, m0, m1, n, gt, can_wat, is_r0):
 	ds = DIRS
 	e_cac = Entities.Cactus
 	i_wat = Items.Water
-	# Already at (14,3)! 2-remote plant (15,3)[E] and (14,2)[S], then plant (14,3) and fix (14,3) RIGHT NOW!
 	plant(e_cac)
-	v1 = measure()
-	if v1 >= 5:
+	if measure() >= 5:
 		swap(East)
 		plant(e_cac)
 		swap(South)
@@ -7164,10 +5213,8 @@ def b3_d12_run2(ch, fj, m0, m1, n, gt, can_wat, is_r0):
 	if t > gt:
 		gt = t
 	b3_fix_mid(3, False, False, False)
-	# Move (14,3) -> (15,2): East, South (2 moves!)
 	move(East)
 	move(South)
-	# (15,2)=R[0]: upper N=(15,3)[5], lower W=(14,2)[6] — smart push small (<=3) to (15,1)!
 	n1_done = False
 	n2_done = False
 	n3_done = False
@@ -7201,7 +5248,6 @@ def b3_d12_run2(ch, fj, m0, m1, n, gt, can_wat, is_r0):
 			tmp = v6
 			v6 = v0
 			v0 = tmp
-	# (15,1)=R[1]: upper N=(15,2)[0] — smart push small (<=2) to (15,0)!
 	move(South)
 	if not n1_done:
 		plant(e_cac)
@@ -7218,7 +5264,6 @@ def b3_d12_run2(ch, fj, m0, m1, n, gt, can_wat, is_r0):
 		tmp = v0
 		v0 = v1
 		v1 = tmp
-	# (15,0)=R[2]: upper N=(15,1)[1] — smart push small (<=2) to (14,0)!
 	move(South)
 	if not n2_done:
 		plant(e_cac)
@@ -7238,7 +5283,6 @@ def b3_d12_run2(ch, fj, m0, m1, n, gt, can_wat, is_r0):
 		tmp = v1
 		v1 = v2
 		v2 = tmp
-	# (14,0)=R[3]: upper E=(15,0)[2]
 	move(West)
 	if not n3_done:
 		plant(e_cac)
@@ -7255,7 +5299,6 @@ def b3_d12_run2(ch, fj, m0, m1, n, gt, can_wat, is_r0):
 		tmp = v2
 		v2 = v3
 		v3 = tmp
-	# (13,0)=R[4]: upper E=(14,0)[3], N=(13,1)[7]; lower W=(12,0)[8]
 	move(West)
 	plant(e_cac)
 	v4 = measure()
@@ -7294,26 +5337,10 @@ def b3_d12_run2(ch, fj, m0, m1, n, gt, can_wat, is_r0):
 	NU = fj[9]
 	JLEN = fj[10]
 	b3_cj_fix(4, LO_J[4], UP_J[4], m, V, wl)
-	l00 = L0[0]
-	l01 = L0[1]
-	l02 = L0[2]
-	l03 = L0[3]
-	l04 = L0[4]
-	l10 = L1[0]
-	l11 = L1[1]
-	l12 = L1[2]
-	l13 = L1[3]
-	l14 = L1[4]
-	u00 = U0[0]
-	u01 = U0[1]
-	u02 = U0[2]
-	u03 = U0[3]
-	u04 = U0[4]
-	u10 = U1[0]
-	u11 = U1[1]
-	u12 = U1[2]
-	u13 = U1[3]
-	u14 = U1[4]
+	l00, l01, l02, l03, l04 = L0[0], L0[1], L0[2], L0[3], L0[4]
+	l10, l11, l12, l13, l14 = L1[0], L1[1], L1[2], L1[3], L1[4]
+	u00, u01, u02, u03, u04 = U0[0], U0[1], U0[2], U0[3], U0[4]
+	u10, u11, u12, u13, u14 = U1[0], U1[1], U1[2], U1[3], U1[4]
 	cur = 4
 	while True:
 		best = -1
@@ -7539,8 +5566,7 @@ def b3_job16(i, d, a):
 				gt = t
 			move(ds[ops[2][4][0]])
 			plant(e_cac)
-			v1 = measure()
-			if v1 >= 5:
+			if measure() >= 5:
 				swap(North)
 				plant(e_cac)
 				swap(West)
@@ -7550,9 +5576,10 @@ def b3_job16(i, d, a):
 				swap(North)
 			plant(e_cac)
 			w = get_water()
-			if w > 0.18:
-				w = 0.18
-			t = get_time() + 1.0 / (1.0 + 3.8 * w) + 0.03
+			wc = w
+			if wc > 0.18:
+				wc = 0.18
+			t = get_time() + 1.0 / (1.0 + 3.8 * wc) + 0.03
 			if t > gt:
 				gt = t
 			m3 = mids[3]
@@ -7576,10 +5603,9 @@ def b3_job16(i, d, a):
 			if is_r0:
 				go_n(x0, y0, n)
 			m0 = mids[0]
-			plant(e_cac)
-			v1 = measure()
 			if ops[0][0] == 1:
-				if v1 >= 5:
+				plant(e_cac)
+				if measure() >= 5:
 					swap(North)
 					plant(e_cac)
 					swap(West)
@@ -7592,7 +5618,8 @@ def b3_job16(i, d, a):
 					gt = t
 				gt = b3_pk_se(4, gt, can_wat, is_r0)
 			else:
-				if v1 >= 5:
+				plant(e_cac)
+				if measure() >= 5:
 					swap(East)
 					plant(e_cac)
 					swap(South)
@@ -7650,7 +5677,7 @@ def b3_job16(i, d, a):
 				move(South)
 				b3_fix_mid(3, False, False, False)
 			did_jc = True
-		elif (cl0 or r > 0):
+		elif cl0 or r > 0:
 			for oi in range(nops):
 				op = ops[oi]
 				oc = op[0]
@@ -7785,10 +5812,10 @@ def b3_job16(i, d, a):
 				go_n(x0, y0, n)
 				while get_time() < gt:
 					pass
-				w_drop = 2 * (d - 1)
+				ws_drop = 2 * (d - 1)
 				if wd and is_r0:
-					w_drop += 47
-				while num_items(i_ws) > w0 - w_drop:
+					ws_drop += 47
+				while num_items(i_ws) > w0 - ws_drop:
 					pass
 				while not can_harvest():
 					pass
@@ -7815,8 +5842,6 @@ def b3_job16(i, d, a):
 			while get_time() < gt:
 				pass
 	return 0
-
-
 
 def cactus_round(weird, R):
 	global B3_LT_12
@@ -7867,34 +5892,19 @@ def cactus_round(weird, R):
 		return
 
 
-# ---- mazes -------------------------------------------------------------------------------------
+
+# ---- shared mazes (tree+shortcut mapping, 1-median home, landmark/APSP routing) ------------------
 
 DIRS = [North, East, South, West]
 DX = [0, 1, 0, -1]
 DY = [1, 0, -1, 0]
 BACK = [2, 3, 0, 1]
 RDIRS = [South, West, North, East]
-# a step's change of cell index (set for the maze's size in mz_explore)
 DD = [0, 1, 0, -1]
 MAZE_SECS = 90
 POLY_FARM = True
 WET_PK = True
 WET_POLY = True
-
-# ---- shared mazes --------------------------------------------------------------------------
-# One maze over the whole field and one drone per start cell (the centres of a grid of blocks).
-# Every drone stands on its start before the maze is made, then maps only its own part: a depth
-# first walk from its start that stops at other drones' starts and drops whatever hangs off a
-# path past the middle between two starts. A fresh maze is a tree, so the cells nearest a start
-# along the maze follow from that walk alone and no drone needs anybody else's map: nothing is
-# merged, nobody walks out from a leader, and each drone serves as soon as its own walk is done.
-# A drone parks at the middle of its cells, goes for the treasure when it lands there (or close
-# to its park, racing the owner), and on the way back tries the walls next to its path, since
-# every use knocks a few out, then re-plans its shortest ways. A treasure left lying (a cell no
-# map covers, from walls knocked out during the walks) is fetched by a drone that knows the cell
-# after MZ_RESCUE s, or found by search by the drone of its block after MZ_LOST s. The gold
-# count tells everybody when the 300 uses are spent: the owner of the last spot harvests, walks
-# to its start and makes the next maze there once the others are back on theirs.
 
 MZ_N = 0
 MZ_ME = 0
@@ -7935,23 +5945,1619 @@ SUN_MZ = None
 SUN_MZ_DONE = False
 MZ_SUNW = 0
 MZ_GXS = 4
-# a maze that pays for two Megafarm levels: the main drone buys the first one mid-maze (MZ_BUY gold),
-# then every drone hands half of its cells to a new drone instead of a new maze being made
 MZ_BUY = 0
 MZ_SPENT = 0
 MZ_MD = 0
 MZ_KID = None
 MERGE_MF = True
-# a wall on my map has come down: its shortest ways may leave the tree
 MZ_SC = False
 MZ_HEAL = True
 MZ_HOME = True
 MZ_HEALN = 24
-# with at least this many cells of my own, ways only to my cells and those a race takes me to
 MZ_PRX = 24
-# for these drone counts (bits: 2, 4, 8, 16) half the drones map the maze, then each hands half
-# of its cells (cut at one tree edge, so the halves are even) to a new drone
 MZ_HALF = 2
+
+
+def mz_serve_1d(goal, per, cost, g0):
+	global MZ_CUR
+	n = MZ_N
+	nn = n * n
+	dd = DD
+	dirs = DIRS
+	bk = BACK
+	d2k = {North: 0, East: 1, South: 2, West: 3}
+	pd = MZ_PD
+	dp = MZ_DP
+	adj = MZ_ADJ
+	prb = []
+	for x in range(nn):
+		px = x % n
+		py = x // n
+		ax = adj[x]
+		pr = []
+		if py < n - 1 and not (0 in ax):
+			pr.append(North)
+		if px < n - 1 and not (1 in ax):
+			pr.append(East)
+		if py > 0 and not (2 in ax):
+			pr.append(South)
+		if px > 0 and not (3 in ax):
+			pr.append(West)
+		if len(pr) > 0:
+			prb.append(pr)
+		else:
+			prb.append(None)
+	rdirs = RDIRS
+	lim = g0 + 300 * per
+	cur = MZ_CUR
+	solves = 0
+	rr_cnt = 0
+	lms = []
+
+	while True:
+		t = measure()
+		if t == None:
+			MZ_CUR = cur
+			if num_items(Items.Gold) >= goal:
+				return 0
+			return 1
+		c = t[0] + t[1] * n
+		new_u = -1
+		a = cur
+		b = c
+		da = dp[a]
+		db = dp[b]
+		up = []
+		down = []
+		while da > db:
+			k = pd[a]
+			up.append(k)
+			a -= dd[k]
+			da -= 1
+		while db > da:
+			k = pd[b]
+			down.append(k)
+			b -= dd[k]
+			db -= 1
+		while a != b:
+			k = pd[a]
+			up.append(k)
+			a -= dd[k]
+			k = pd[b]
+			down.append(k)
+			b -= dd[k]
+		best_d = len(up) + len(down)
+		if best_d > 4 and len(lms) > 0:
+			best_lm = None
+			for lm in lms:
+				d2 = lm[0]
+				dv = d2[cur] + d2[c]
+				if dv < best_d:
+					best_d = dv
+					best_lm = lm
+			if best_lm != None:
+				p2 = best_lm[1]
+				up = []
+				down = []
+				a = cur
+				while p2[a] >= 0:
+					k = p2[a]
+					up.append(k)
+					a -= dd[k]
+				b = c
+				while p2[b] >= 0:
+					k = p2[b]
+					down.append(k)
+					b -= dd[k]
+				while len(up) > 0 and len(down) > 0 and up[-1] == down[-1]:
+					up.pop()
+					down.pop()
+
+		if solves >= 6 and solves < 44 and (solves % 2 == 0):
+			for k in up:
+				move(rdirs[k])
+				cur -= dd[k]
+				pr = prb[cur]
+				if pr != None:
+					got = False
+					for d in pr:
+						if can_move(d):
+							got = True
+							k2 = d2k[d]
+							y = cur + dd[k2]
+							adj[cur].append(k2)
+							adj[y].append(bk[k2])
+							new_u = cur
+							py_p = prb[y]
+							if py_p != None:
+								rd2 = rdirs[k2]
+								for j2 in range(len(py_p)):
+									if py_p[j2] == rd2:
+										py_p.pop(j2)
+										break
+								if len(py_p) == 0:
+									prb[y] = None
+					if got:
+						keep = []
+						ax = adj[cur]
+						for d in pr:
+							if not (d2k[d] in ax):
+								keep.append(d)
+						if len(keep) > 0:
+							prb[cur] = keep
+						else:
+							prb[cur] = None
+
+			for i in range(len(down) - 1, -1, -1):
+				k = down[i]
+				move(dirs[k])
+				cur += dd[k]
+				pr = prb[cur]
+				if pr != None:
+					got = False
+					for d in pr:
+						if can_move(d):
+							got = True
+							k2 = d2k[d]
+							y = cur + dd[k2]
+							adj[cur].append(k2)
+							adj[y].append(bk[k2])
+							new_u = cur
+							py_p = prb[y]
+							if py_p != None:
+								rd2 = rdirs[k2]
+								for j2 in range(len(py_p)):
+									if py_p[j2] == rd2:
+										py_p.pop(j2)
+										break
+								if len(py_p) == 0:
+									prb[y] = None
+					if got:
+						keep = []
+						ax = adj[cur]
+						for d in pr:
+							if not (d2k[d] in ax):
+								keep.append(d)
+						if len(keep) > 0:
+							prb[cur] = keep
+						else:
+							prb[cur] = None
+
+		else:
+			for k in up:
+				move(rdirs[k])
+			for i in range(len(down) - 1, -1, -1):
+				move(dirs[down[i]])
+			cur = c
+		if new_u >= 0 and rr_cnt < 6:
+			rr_cnt += 1
+			lms.append((dp, pd))
+			dp = []
+			pd = []
+			for i in range(nn):
+				dp.append(-1)
+				pd.append(-1)
+			dp[new_u] = 0
+			q = [new_u]
+			qi = 0
+			while qi < len(q):
+				x = q[qi]
+				qi += 1
+				d1 = dp[x] + 1
+				for k in adj[x]:
+					y = x + dd[k]
+					if dp[y] < 0:
+						dp[y] = d1
+						pd[y] = k
+						q.append(y)
+		solves += 1
+		if num_items(Items.Gold) + per >= goal:
+			if get_entity_type() == Entities.Treasure:
+				harvest()
+			return 0
+		if not use_item(Items.Weird_Substance, cost):
+			g = num_items(Items.Gold)
+			if (g >= lim or num_items(Items.Weird_Substance) < cost) and get_entity_type() == Entities.Treasure:
+				harvest()
+				if num_items(Items.Gold) > g:
+					MZ_CUR = cur
+					return 2
+
+
+def mz_serve3(goal, per, cost, g0, park):
+	if not park:
+		return mz_serve_1d(goal, per, cost, g0)
+	global MZ_CUR
+	global MZ_LAZY
+	global MZ_PATH
+	global MZ_SC
+	global MZ_PARK
+	n = MZ_N
+	dd = DD
+	dirs = DIRS
+	rdirs = RDIRS
+	bk = BACK
+	own = MZ_OWN
+	known = MZ_DP
+	paths = MZ_PATH
+	home = MZ_PARK
+	race = MZ_RACE
+	prb = MZ_PROBE
+	lim = g0 + 300 * per
+	cur = MZ_CUR
+	own_t = {}
+	for ox_i in own:
+		own_t[(ox_i % n, ox_i // n)] = ox_i
+	pref_t = None
+	t = measure()
+
+	if t == None or not (t in own_t):
+		if cur != home:
+			pd_w = MZ_PD
+			dp_w = MZ_DP
+			a_w = cur
+			b_w = home
+			da_w = dp_w[a_w]
+			db_w = dp_w[b_w]
+			up_w = []
+			dn_w = []
+			while da_w > db_w:
+				k_w = pd_w[a_w]
+				up_w.append(k_w)
+				a_w -= dd[k_w]
+				da_w -= 1
+			while db_w > da_w:
+				k_w = pd_w[b_w]
+				dn_w.append(k_w)
+				b_w -= dd[k_w]
+				db_w -= 1
+			while a_w != b_w:
+				k_w = pd_w[a_w]
+				up_w.append(k_w)
+				a_w -= dd[k_w]
+				k_w = pd_w[b_w]
+				dn_w.append(k_w)
+				b_w -= dd[k_w]
+			abt_w = False
+			for k_w in up_w:
+				move(rdirs[k_w])
+				cur -= dd[k_w]
+				t_w = measure()
+				if t_w == None:
+					abt_w = True
+					break
+				if t_w in own_t:
+					pref_t = t_w
+					abt_w = True
+					break
+			if not abt_w:
+				for i_w in range(len(dn_w) - 1, -1, -1):
+					k_w = dn_w[i_w]
+					move(dirs[k_w])
+					cur += dd[k_w]
+					t_w = measure()
+					if t_w == None:
+						break
+					if t_w in own_t:
+						pref_t = t_w
+						break
+	last_t = None
+	last = -1
+	seen = 0
+	adopt = -1
+	pend_wk = []
+	lp_q = None
+	lp_i = 0
+	lp_p = None
+	lp_race = race
+	hp_cnt = 0
+	is_m2 = n == 8
+	is_m4 = n == 16
+	use_med = n >= 12
+	chk_md = MZ_MD > 0
+	sp_chk = False
+	if is_m2:
+		lm8 = []
+		lm8_pend = []
+		lm_cap = 12
+		lm_rot = 0
+		lm_brk = 0
+		sc_re = 0
+		med_cnt = 0
+		med_st = 0
+		med_q = None
+		med_best_v = home
+		ap_p = {}
+	else:
+		if chk_md:
+			buy_md = MZ_BUY > 0 and MZ_ME == 0
+		elif n == 12 and max_drones() == 8 and len(own) >= 24:
+			sp_chk = True
+			sp_t = get_time() + 1.5 + max(0, 60 - len(own)) * 0.04
+		sc_re = 0
+		med_cnt = 0
+		med_st = 0
+		if MZ_SC and n == 12 and len(own) >= 6:
+			med_st = 1
+		med_q = None
+		med_best_v = home
+		ap_p = {}
+
+	while True:
+		if chk_md:
+			if MZ_BUY > 0 and MZ_ME == 0 and num_items(Items.Gold) >= MZ_BUY:
+				unlock(Unlocks.Megafarm)
+				log("MZ bought " + str(num_unlocked(Unlocks.Megafarm)))
+			if max_drones() > MZ_MD:
+				MZ_CUR = cur
+				return 3
+		if pref_t != None:
+			t = pref_t
+			pref_t = None
+		else:
+			t = measure()
+			if t == None:
+				MZ_CUR = cur
+				if num_items(Items.Gold) >= goal:
+					return 0
+				return 1
+
+		if t in own_t:
+			c = own_t[t]
+			last = c
+			last_t = t
+			if cur == home and c in paths:
+				for k in paths[c]:
+					move(dirs[k])
+				cur = c
+			elif use_med and c in ap_p and cur in ap_p[c]:
+				_ap = ap_p[c]
+				_z = cur
+				while _z != c:
+					_kk = _ap[_z]
+					move(rdirs[_kk])
+					_z -= dd[_kk]
+				cur = c
+			elif use_med and cur in ap_p and c in ap_p[cur]:
+				_ap = ap_p[cur]
+				_st = []
+				_z = c
+				while _z != cur:
+					_kk = _ap[_z]
+					_st.append(_kk)
+					_z -= dd[_kk]
+				for _si in range(len(_st) - 1, -1, -1):
+					move(dirs[_st[_si]])
+				cur = c
+			elif MZ_VIA and cur in paths and c in paths:
+				p = paths[cur]
+				q = paths[c]
+				j = 0
+				m = min(len(p), len(q))
+				while j < m and p[j] == q[j]:
+					j += 1
+				via_d = len(p) + len(q) - 2 * j
+				best_lm = None
+				if is_m2 and via_d > 3 and len(lm8) > 0:
+					bd8 = via_d
+					for lm in lm8:
+						d8 = lm[0]
+						if cur in d8 and c in d8:
+							dv8 = d8[cur] + d8[c]
+							if dv8 < bd8:
+								bd8 = dv8
+								best_lm = lm
+				if best_lm != None:
+
+					pd8 = best_lm[1]
+					dp8 = best_lm[0]
+					a8 = cur
+					b8 = c
+					da8 = dp8[a8]
+					db8 = dp8[b8]
+					up8 = []
+					dn8 = []
+					while da8 > db8:
+						k8 = pd8[a8]
+						up8.append(k8)
+						a8 -= dd[k8]
+						da8 -= 1
+					while db8 > da8:
+						k8 = pd8[b8]
+						dn8.append(k8)
+						b8 -= dd[k8]
+						db8 -= 1
+					while a8 != b8:
+						k8 = pd8[a8]
+						up8.append(k8)
+						a8 -= dd[k8]
+						k8 = pd8[b8]
+						dn8.append(k8)
+						b8 -= dd[k8]
+					for k8 in up8:
+						move(rdirs[k8])
+					for i8 in range(len(dn8) - 1, -1, -1):
+						move(dirs[dn8[i8]])
+				elif not (MZ_SC and via_d > 4 and mz_walk(cur, c, via_d)):
+					for i in range(len(p) - 1, j - 1, -1):
+						move(rdirs[p[i]])
+					for i in range(j, len(q)):
+						move(dirs[q[i]])
+				cur = c
+			else:
+				mz_walk(cur, c, 9999)
+				cur = c
+			if num_items(Items.Gold) >= goal:
+				if get_entity_type() == Entities.Treasure:
+					harvest()
+				return 0
+			ok = use_item(Items.Weird_Substance, cost)
+			if ok:
+				last = -1
+				last_t = None
+				if chk_md:
+					if buy_md and num_items(Items.Gold) >= MZ_BUY:
+						unlock(Unlocks.Megafarm)
+						MZ_CUR = cur
+						return 3
+					if max_drones() > MZ_MD:
+						MZ_CUR = cur
+						return 3
+			else:
+				g = num_items(Items.Gold)
+				if (g >= lim or num_items(Items.Weird_Substance) < cost) and get_entity_type() == Entities.Treasure:
+					harvest()
+					if num_items(Items.Gold) > g:
+						MZ_CUR = cur
+						return 2
+			nt = None
+
+			if ok:
+				nt = measure()
+				while nt == t:
+					nt = measure()
+				if nt in own_t:
+					if is_m2:
+						if not (c in prb):
+							if mz_try(c):
+								pend_wk.append(c)
+								lm_brk += 1
+								sc_re += 1
+								if len(lm8) < lm_cap or lm_brk >= 1:
+									lm_brk = 0
+									lm8_pend.append(c)
+								MZ_SC = True
+						else:
+							_prc = prb[c]
+							if _prc != None:
+								for _d in _prc:
+									if can_move(_d):
+										if mz_try(c):
+											pend_wk.append(c)
+											lm_brk += 1
+											sc_re += 1
+											if len(lm8) < lm_cap or lm_brk >= 1:
+												lm_brk = 0
+												lm8_pend.append(c)
+											MZ_SC = True
+										break
+					pref_t = nt
+					continue
+			if c in paths:
+				p = paths[c]
+				x = c
+				got = False
+				got_x = -1
+				if not (x in prb):
+					if mz_try(x):
+						got = True
+						got_x = x
+				else:
+					_prc = prb[x]
+					if _prc != None:
+						for _d in _prc:
+							if can_move(_d):
+								if mz_try(x):
+									got = True
+									got_x = x
+								break
+				wk = [x]
+				brk = False
+				lp1 = len(p) - 1
+				for i in range(lp1, -1, -1):
+					k = p[i]
+					move(rdirs[k])
+					x -= dd[k]
+					wk.append(x)
+					t2 = measure()
+					if t2 == None:
+						brk = True
+						break
+					if t2 != nt and t2 in own_t:
+						brk = True
+						pref_t = t2
+						break
+					if not (x in prb):
+						if mz_try(x):
+							got = True
+							got_x = x
+					else:
+						_prc = prb[x]
+						if _prc != None:
+							for _d in _prc:
+								if can_move(_d):
+									if mz_try(x):
+										got = True
+										got_x = x
+									break
+				if got:
+					if is_m2:
+						if got_x >= 0:
+							lm_brk += 1
+							sc_re += 1
+							if len(lm8) < lm_cap or lm_brk >= 1:
+								lm_brk = 0
+								lm8_pend.append(got_x)
+					else:
+						sc_re += 1
+					if brk or (measure() in own_t):
+						for x2 in wk:
+							pend_wk.append(x2)
+						MZ_SC = True
+					else:
+						adj = MZ_ADJ
+						q = []
+						for x2 in wk:
+							if x2 in paths:
+								lx2 = len(paths[x2])
+								for k in adj[x2]:
+									y = x2 + dd[k]
+									if not (y in paths):
+										if lx2 < race:
+											paths[y] = paths[x2] + [k]
+											q.append(y)
+									elif lx2 + 1 < len(paths[y]):
+										paths[y] = paths[x2] + [k]
+										q.append(y)
+									elif len(paths[y]) + 1 < lx2:
+										paths[x2] = paths[y] + [bk[k]]
+										lx2 = len(paths[x2])
+										q.append(x2)
+						j = 0
+						while j < len(q):
+							if j % 2 == 0:
+								t3 = measure()
+								if t3 in own_t:
+									for x2 in wk:
+										pend_wk.append(x2)
+									pref_t = t3
+									break
+							x2 = q[j]
+							j += 1
+							px = paths[x2]
+							L = len(px) + 1
+							for k in adj[x2]:
+								y = x2 + dd[k]
+								if not (y in paths):
+									if L <= race:
+										paths[y] = px + [k]
+										q.append(y)
+								elif L < len(paths[y]):
+									paths[y] = px + [k]
+									q.append(y)
+						MZ_PATH = paths
+						MZ_SC = True
+				cur = x
+			else:
+				pd_w = MZ_PD
+				dp_w = MZ_DP
+				a_w = cur
+				b_w = home
+				da_w = dp_w[a_w]
+				db_w = dp_w[b_w]
+				up_w = []
+				dn_w = []
+				while da_w > db_w:
+					k_w = pd_w[a_w]
+					up_w.append(k_w)
+					a_w -= dd[k_w]
+					da_w -= 1
+				while db_w > da_w:
+					k_w = pd_w[b_w]
+					dn_w.append(k_w)
+					b_w -= dd[k_w]
+					db_w -= 1
+				while a_w != b_w:
+					k_w = pd_w[a_w]
+					up_w.append(k_w)
+					a_w -= dd[k_w]
+					k_w = pd_w[b_w]
+					dn_w.append(k_w)
+					b_w -= dd[k_w]
+				abt_w = False
+				for k_w in up_w:
+					move(rdirs[k_w])
+					cur -= dd[k_w]
+					t_w = measure()
+					if t_w == None:
+						abt_w = True
+						break
+					if t_w != nt and t_w in own_t:
+						pref_t = t_w
+						abt_w = True
+						break
+				if not abt_w:
+					for i_w in range(len(dn_w) - 1, -1, -1):
+						k_w = dn_w[i_w]
+						move(dirs[k_w])
+						cur += dd[k_w]
+						t_w = measure()
+						if t_w == None:
+							break
+						if t_w != nt and t_w in own_t:
+							pref_t = t_w
+							break
+			continue
+		c = t[0] + t[1] * n
+		go_for = False
+		adj_k = -1
+
+		if c != last:
+			last = c
+			last_t = t
+			g_now = num_items(Items.Gold)
+			if g_now >= goal:
+				return 0
+			if g_now > lim:
+				MZ_CUR = cur
+				return 1
+			seen = get_time()
+			df = c - cur
+			if df == n:
+				if can_move(North):
+					adj_k = 0
+			elif df == -n:
+				if can_move(South):
+					adj_k = 2
+			elif df == 1:
+				if t[0] > 0 and can_move(East):
+					adj_k = 1
+			elif df == -1:
+				if t[0] < n - 1 and can_move(West):
+					adj_k = 3
+
+			if adj_k >= 0:
+				go_for = True
+			else:
+				if MZ_LAZY:
+					adj = MZ_ADJ
+					if lp_q == None:
+						lp_race = race
+						if len(own) < MZ_PRX:
+							lp_race = 999
+						lp_p = {home: []}
+						lp_q = [home]
+						lp_i = 0
+					intr_p = False
+					while lp_i < len(lp_q):
+						if lp_i % 2 == 0:
+							t3 = measure()
+							if t3 in own_t:
+								pref_t = t3
+								intr_p = True
+								break
+						x = lp_q[lp_i]
+						lp_i += 1
+						px = lp_p[x]
+						if len(px) >= lp_race and not (x in own):
+							continue
+						for k in adj[x]:
+							y = x + dd[k]
+							if not (y in lp_p):
+								lp_p[y] = px + [k]
+								lp_q.append(y)
+					if intr_p:
+						continue
+					MZ_LAZY = False
+					MZ_PATH = lp_p
+					paths = lp_p
+					lp_q = None
+
+				if len(pend_wk) > 0:
+					adj = MZ_ADJ
+					q = []
+					for x2 in pend_wk:
+						if x2 in paths:
+							lx2 = len(paths[x2])
+							for k in adj[x2]:
+								y = x2 + dd[k]
+								if not (y in paths):
+									if lx2 < race:
+										paths[y] = paths[x2] + [k]
+										q.append(y)
+								elif lx2 + 1 < len(paths[y]):
+									paths[y] = paths[x2] + [k]
+									q.append(y)
+								elif len(paths[y]) + 1 < lx2:
+									paths[x2] = paths[y] + [bk[k]]
+									lx2 = len(paths[x2])
+									q.append(x2)
+					j = 0
+					intr_p = False
+					while j < len(q):
+						if j % 2 == 0:
+							t3 = measure()
+							if t3 in own_t:
+								intr_p = True
+								pref_t = t3
+								break
+						x2 = q[j]
+						j += 1
+						px = paths[x2]
+						L = len(px) + 1
+						for k in adj[x2]:
+							y = x2 + dd[k]
+							if not (y in paths):
+								if L <= race:
+									paths[y] = px + [k]
+									q.append(y)
+							elif L < len(paths[y]):
+								paths[y] = px + [k]
+								q.append(y)
+					MZ_PATH = paths
+					MZ_SC = True
+					if intr_p:
+						continue
+					pend_wk = []
+				go_for = cur == home and c in paths and len(paths[c]) <= race
+				if not go_for:
+					if is_m2:
+						if len(lm8_pend) > 0:
+							src8 = lm8_pend.pop()
+							adj8 = MZ_ADJ
+							if src8 in adj8:
+								d8 = {src8: 0}
+								p8 = {src8: -1}
+								q8 = [src8]
+								i8 = 0
+								intr8 = False
+								while i8 < len(q8):
+									if i8 % 2 == 0:
+										_t8 = measure()
+										if _t8 != t:
+											if _t8 in own_t:
+												pref_t = _t8
+											intr8 = True
+											break
+									x8 = q8[i8]
+									i8 += 1
+									dd8 = d8[x8] + 1
+									for k8 in adj8[x8]:
+										y8 = x8 + dd[k8]
+										if not (y8 in d8) and y8 in adj8:
+											d8[y8] = dd8
+											p8[y8] = k8
+											q8.append(y8)
+								if not intr8:
+									if len(lm8) < lm_cap:
+										lm8.append((d8, p8))
+									else:
+										lm8[lm_rot] = (d8, p8)
+										lm_rot = (lm_rot + 1) % lm_cap
+								else:
+									lm8_pend.append(src8)
+
+					if (not is_m2) or len(lm8_pend) == 0:
+						if sp_chk:
+							if num_drones() >= 8:
+								sp_chk = False
+							elif get_time() >= sp_t:
+								MZ_CUR = cur
+								return 4
+
+						if cur == home:
+							hp_cnt += 1
+							if hp_cnt >= 2:
+								hp_cnt = 0
+								if not (home in prb):
+									if mz_try(home):
+										sc_re += 1
+										pend_wk.append(home)
+										if is_m2:
+											lm8_pend.append(home)
+										MZ_SC = True
+								else:
+									_prc = prb[home]
+									if _prc != None:
+										for _d in _prc:
+											if can_move(_d):
+												if mz_try(home):
+													sc_re += 1
+													pend_wk.append(home)
+													if is_m2:
+														lm8_pend.append(home)
+													MZ_SC = True
+												break
+							if len(own) >= 4 and med_cnt < 12:
+								if (med_st == 0 and sc_re >= 1 and g_now + 20 * per < goal) or med_st == 1:
+									_ad = MZ_ADJ
+									med_home_s = 0
+									_ok_h = True
+									for _v in own:
+										if _v in paths:
+											med_home_s += len(paths[_v])
+										else:
+											_ok_h = False
+											break
+									if _ok_h:
+										med_cands = []
+										_mc2 = []
+										for _v in own:
+											if _v != home and _v in _ad and _v in paths:
+												_dv = len(_ad[_v])
+												if _dv >= 3:
+													med_cands.append(_v)
+												elif _dv == 2:
+													_mc2.append(_v)
+										for _v in _mc2:
+											med_cands.append(_v)
+										med_ci = 0
+										med_q = None
+										med_best_v = home
+										med_best_s = med_home_s
+										med_st = 2
+									else:
+										med_st = 0
+										sc_re = 0
+								if med_st == 2:
+									_ad = MZ_ADJ
+									_intr = False
+									_own_n = len(own)
+									while med_ci < len(med_cands):
+										if med_q == None:
+											_v0 = med_cands[med_ci]
+											med_d = {_v0: 0}
+											med_par = {_v0: -1}
+											med_q = [_v0]
+											med_qi = 0
+											med_sm = 0
+											med_rem = _own_n - 1
+										_pruned = False
+										while med_qi < len(med_q) and med_rem > 0:
+											_t3 = measure()
+											if _t3 != t:
+												if _t3 in own_t:
+													pref_t = _t3
+												_intr = True
+												break
+											_x = med_q[med_qi]
+											med_qi += 1
+											_dx = med_d[_x] + 1
+											if med_sm + med_rem * _dx >= med_best_s:
+												_pruned = True
+												break
+											for _k in _ad[_x]:
+												_y = _x + dd[_k]
+												if not (_y in med_d) and _y in _ad:
+													med_d[_y] = _dx
+													med_par[_y] = _k
+													med_q.append(_y)
+													if _y in own:
+														med_sm += _dx
+														med_rem -= 1
+														if med_rem == 0:
+															break
+										if _intr:
+											break
+										ap_p[med_cands[med_ci]] = med_par
+										if not _pruned and med_rem == 0 and med_sm < med_best_s:
+											med_best_s = med_sm
+											med_best_v = med_cands[med_ci]
+										med_q = None
+										med_ci += 1
+									if _intr:
+										continue
+									_min_g = len(own) // 5
+									if not is_m2:
+										_min_g = len(own) // 10
+									if _min_g < 1:
+										_min_g = 1
+									if med_best_v != home and med_best_v in paths and med_home_s - med_best_s >= _min_g:
+										med_np = {med_best_v: []}
+										med_nq = [med_best_v]
+										med_ni = 0
+										med_st = 3
+									else:
+										med_st = 0
+										sc_re = 0
+								if med_st == 3:
+									_ad = MZ_ADJ
+									_mr = race
+									if len(own) < MZ_PRX:
+										_mr = 999
+									_intr = False
+									while med_ni < len(med_nq):
+										_t3 = measure()
+										if _t3 != t:
+											if _t3 in own_t:
+												pref_t = _t3
+											_intr = True
+											break
+										_x = med_nq[med_ni]
+										med_ni += 1
+										_px = med_np[_x]
+										if len(_px) >= _mr and not (_x in own):
+											continue
+										for _k in _ad[_x]:
+											_y = _x + dd[_k]
+											if not (_y in med_np) and _y in _ad:
+												med_np[_y] = _px + [_k]
+												med_nq.append(_y)
+									if _intr:
+										continue
+									med_st = 4
+								if med_st == 4:
+									if med_best_v in paths and measure() == t:
+										_wp = paths[med_best_v]
+										_x = cur
+										_ab = False
+										for _k in _wp:
+											move(dirs[_k])
+											_x += dd[_k]
+											_t2 = measure()
+											if _t2 == None or _t2 in own_t:
+												if _t2 in own_t:
+													pref_t = _t2
+												_ab = True
+												break
+											if chk_md and max_drones() > MZ_MD:
+												_ab = True
+												break
+										cur = _x
+										home = med_best_v
+										MZ_PARK = home
+										paths = med_np
+										MZ_PATH = paths
+										med_st = 0
+										sc_re = 0
+										med_cnt += 1
+										if _ab:
+											continue
+									elif not (med_best_v in paths):
+										med_st = 0
+										sc_re = 0
+
+		elif MZ_LOST > 0 and not (c in known) and (c % n) * MZ_GX // n + ((c // n) * MZ_GY // n) * MZ_GX == MZ_ME:
+			deadline = seen + MZ_LOST
+			lt_p = t
+			if chk_md:
+				if buy_md:
+					while measure() == lt_p and get_time() < deadline and num_items(Items.Gold) < MZ_BUY:
+						pass
+					if num_items(Items.Gold) >= MZ_BUY:
+						unlock(Unlocks.Megafarm)
+						MZ_CUR = cur
+						return 3
+				else:
+					while measure() == lt_p and get_time() < deadline and max_drones() <= MZ_MD:
+						pass
+					if max_drones() > MZ_MD:
+						MZ_CUR = cur
+						return 3
+			else:
+				while measure() == lt_p and get_time() < deadline:
+					pass
+			if measure() == lt_p:
+				x = get_pos_x() + get_pos_y() * n
+				p = mz_seek(c, True)
+				if get_pos_x() + get_pos_y() * n == c:
+					use_item(Items.Weird_Substance, cost)
+					if MZ_HEAL and x in known:
+						pd = MZ_PD
+						adj = MZ_ADJ
+						if not (x in adj):
+							adj[x] = []
+						for k in p:
+							y = x + dd[k]
+							if not (y in known):
+								pd[y] = k
+								known[y] = known[x] + 1
+							if not (y in adj):
+								adj[y] = []
+							if not (k in adj[x]):
+								adj[x].append(k)
+								adj[y].append(bk[k])
+							own[y] = True
+							own_t[(y % n, y // n)] = y
+							if x in paths:
+								if not (y in paths) or len(paths[x]) + 1 < len(paths[y]):
+									paths[y] = paths[x] + [k]
+							x = y
+						st2 = []
+						todo = [[]]
+						for k in range(4):
+							if can_move(dirs[k]) and not ((x + dd[k]) in known):
+								todo[0].append(k)
+						left = MZ_HEALN
+						while len(todo) > 0:
+							if len(todo[-1]) > 0 and left > 0:
+								k = todo[-1].pop()
+								y = x + dd[k]
+								if y in known or not move(dirs[k]):
+									continue
+								left -= 1
+								pd[y] = k
+								known[y] = known[x] + 1
+								adj[x].append(k)
+								adj[y] = [bk[k]]
+								own[y] = True
+								own_t[(y % n, y // n)] = y
+								if x in paths:
+									paths[y] = paths[x] + [k]
+								st2.append(k)
+								x = y
+								ks = []
+								for k2 in range(4):
+									if k2 != bk[k] and can_move(dirs[k2]) and not ((x + dd[k2]) in known):
+										ks.append(k2)
+								todo.append(ks)
+							else:
+								todo.pop()
+								if len(st2) > 0 and len(todo) > 0:
+									k = st2.pop()
+									move(rdirs[k])
+									x -= dd[k]
+				for i in range(len(p) - 1, -1, -1):
+					move(rdirs[p[i]])
+
+		elif c in known:
+			deadline = seen + MZ_RESCUE
+			is_early = seen < MZ_UP + MZ_EARLY
+			if is_early:
+				deadline = seen + MZ_RESCUE_E
+			lt_p = t
+			if chk_md:
+				if buy_md:
+					while measure() == lt_p and get_time() < deadline and num_items(Items.Gold) < MZ_BUY:
+						pass
+					if num_items(Items.Gold) >= MZ_BUY:
+						unlock(Unlocks.Megafarm)
+						MZ_CUR = cur
+						return 3
+				else:
+					while measure() == lt_p and get_time() < deadline and max_drones() <= MZ_MD:
+						pass
+					if max_drones() > MZ_MD:
+						MZ_CUR = cur
+						return 3
+			else:
+				while measure() == lt_p and get_time() < deadline:
+					pass
+			go_for = measure() == lt_p
+			if go_for and MZ_ADOPT > 0 and not is_early and c in MZ_ADJ:
+				adopt = c
+		else:
+			lt_p = t
+			if chk_md:
+				if buy_md:
+					while measure() == lt_p and num_items(Items.Gold) < MZ_BUY:
+						pass
+				else:
+					while measure() == lt_p and max_drones() <= MZ_MD:
+						pass
+			else:
+				while measure() == lt_p:
+					pass
+			continue
+		if go_for:
+			aborted = False
+			abt_t = None
+			if adj_k >= 0:
+				move(dirs[adj_k])
+				adj = MZ_ADJ
+				if not (c in known):
+					known[c] = known[cur] + 1
+					MZ_PD[c] = adj_k
+				if cur in adj and not (adj_k in adj[cur]):
+					adj[cur].append(adj_k)
+					if c in adj:
+						adj[c].append(bk[adj_k])
+					else:
+						adj[c] = [bk[adj_k]]
+					if cur in paths and not (c in paths) and len(paths[cur]) < race:
+						paths[c] = paths[cur] + [adj_k]
+				prev_cur = cur
+				cur = c
+			elif cur == home and c in paths:
+				pc = paths[c]
+				x = cur
+				step = 0
+				for k in pc:
+					if step > 0:
+						t2 = measure()
+						if t2 != t:
+							aborted = True
+							abt_t = t2
+							break
+					move(dirs[k])
+					x += dd[k]
+					step += 1
+				cur = x
+			elif MZ_VIA and cur in paths and c in paths:
+				p = paths[cur]
+				q = paths[c]
+				j = 0
+				m = min(len(p), len(q))
+				while j < m and p[j] == q[j]:
+					j += 1
+				via_d = len(p) + len(q) - 2 * j
+				if not (MZ_SC and via_d > 4 and mz_walk(cur, c, via_d)):
+					x = cur
+					step = 0
+					for i in range(len(p) - 1, j - 1, -1):
+						if step > 0:
+							t2 = measure()
+							if t2 != t:
+								aborted = True
+								abt_t = t2
+								break
+						k = p[i]
+						move(rdirs[k])
+						x -= dd[k]
+						step += 1
+					if not aborted:
+						for i in range(j, len(q)):
+							if step > 0:
+								t2 = measure()
+								if t2 != t:
+									aborted = True
+									abt_t = t2
+									break
+							k = q[i]
+							move(dirs[k])
+							x += dd[k]
+							step += 1
+					cur = x
+				else:
+					cur = c
+			else:
+				mz_walk(cur, c, 9999)
+				cur = c
+
+			if aborted:
+				if abt_t in own_t:
+					pref_t = abt_t
+				elif cur in paths and cur != home:
+					p = paths[cur]
+					x = cur
+					got = False
+					if not (x in prb):
+						if mz_try(x):
+							got = True
+					else:
+						_prc = prb[x]
+						if _prc != None:
+							for _d in _prc:
+								if can_move(_d):
+									if mz_try(x):
+										got = True
+									break
+					wk = [x]
+					for i in range(len(p) - 1, -1, -1):
+						t2 = measure()
+						if t2 == None:
+							break
+						if t2 in own_t:
+							pref_t = t2
+							break
+						k = p[i]
+						move(rdirs[k])
+						x -= dd[k]
+						wk.append(x)
+						if not (x in prb):
+							if mz_try(x):
+								got = True
+						else:
+							_prc = prb[x]
+							if _prc != None:
+								for _d in _prc:
+									if can_move(_d):
+										if mz_try(x):
+											got = True
+										break
+					if got:
+						if use_med:
+							sc_re += 1
+						for x2 in wk:
+							pend_wk.append(x2)
+						MZ_SC = True
+					cur = x
+				continue
+			if num_items(Items.Gold) >= goal:
+				if get_entity_type() == Entities.Treasure:
+					harvest()
+				return 0
+			ok = use_item(Items.Weird_Substance, cost)
+			if ok:
+				last = -1
+				last_t = None
+			if ok and adopt >= 0:
+				mz_adopt(adopt)
+				if use_med:
+					sc_re += 1
+				for ox_i in own:
+					ot_k = (ox_i % n, ox_i // n)
+					if not (ot_k in own_t):
+						own_t[ot_k] = ox_i
+				adopt = -1
+			if not ok:
+				g = num_items(Items.Gold)
+				if (g >= lim or num_items(Items.Weird_Substance) < cost) and get_entity_type() == Entities.Treasure:
+					harvest()
+					if num_items(Items.Gold) > g:
+						MZ_CUR = cur
+						return 2
+			nt = None
+			if ok:
+				nt = measure()
+				while nt == t:
+					nt = measure()
+				if nt in own_t:
+					pref_t = nt
+					continue
+			if adj_k >= 0 and not (c in paths):
+				move(rdirs[adj_k])
+				cur = prev_cur
+
+			elif c in paths:
+				p = paths[c]
+				x = c
+				got = False
+				got_x = -1
+				if not (x in prb):
+					if mz_try(x):
+						got = True
+						got_x = x
+				else:
+					_prc = prb[x]
+					if _prc != None:
+						for _d in _prc:
+							if can_move(_d):
+								if mz_try(x):
+									got = True
+									got_x = x
+								break
+				wk = [x]
+				brk = False
+				lp1 = len(p) - 1
+				for i in range(lp1, -1, -1):
+					k = p[i]
+					move(rdirs[k])
+					x -= dd[k]
+					wk.append(x)
+					t2 = measure()
+					if t2 == None:
+						brk = True
+						break
+					if t2 != nt and t2 in own_t:
+						brk = True
+						pref_t = t2
+						break
+					if not (x in prb):
+						if mz_try(x):
+							got = True
+							got_x = x
+					else:
+						_prc = prb[x]
+						if _prc != None:
+							for _d in _prc:
+								if can_move(_d):
+									if mz_try(x):
+										got = True
+										got_x = x
+									break
+				if got:
+					if is_m2:
+						if got_x >= 0:
+							lm_brk += 1
+							sc_re += 1
+							if len(lm8) < lm_cap or lm_brk >= 1:
+								lm_brk = 0
+								lm8_pend.append(got_x)
+					else:
+						sc_re += 1
+					if brk or (measure() in own_t):
+						for x2 in wk:
+							pend_wk.append(x2)
+						MZ_SC = True
+					else:
+						adj = MZ_ADJ
+						q = []
+						for x2 in wk:
+							if x2 in paths:
+								lx2 = len(paths[x2])
+								for k in adj[x2]:
+									y = x2 + dd[k]
+									if not (y in paths):
+										if lx2 < race:
+											paths[y] = paths[x2] + [k]
+											q.append(y)
+									elif lx2 + 1 < len(paths[y]):
+										paths[y] = paths[x2] + [k]
+										q.append(y)
+									elif len(paths[y]) + 1 < lx2:
+										paths[x2] = paths[y] + [bk[k]]
+										lx2 = len(paths[x2])
+										q.append(x2)
+						j = 0
+						while j < len(q):
+							if j % 2 == 0:
+								t3 = measure()
+								if t3 in own_t:
+									for x2 in wk:
+										pend_wk.append(x2)
+									pref_t = t3
+									break
+							x2 = q[j]
+							j += 1
+							px = paths[x2]
+							L = len(px) + 1
+							for k in adj[x2]:
+								y = x2 + dd[k]
+								if not (y in paths):
+									if L <= race:
+										paths[y] = px + [k]
+										q.append(y)
+								elif L < len(paths[y]):
+									paths[y] = px + [k]
+									q.append(y)
+						MZ_PATH = paths
+						MZ_SC = True
+				cur = x
+			else:
+				mz_walk(cur, home, 9999)
+				cur = home
+
+def mz_splitq(goal, per, cost, g0, park, q):
+	global MZ_OWN
+	global MZ_KID
+	global MZ_BUY
+	global MZ_LOST
+	global MZ_ROOT
+	global MZ_CNT
+	n = MZ_N
+	pd = MZ_PD
+	dp = MZ_DP
+	root = MZ_ROOT
+	MZ_BUY = 0
+	if q == 0:
+		q = (2 * len(MZ_OWN) * max_drones() + MZ_QN) // (2 * MZ_QN)
+	while q > 1:
+		f = max_drones() - num_drones() + 1
+		if q > f:
+			q = f
+			if q <= 1:
+				break
+		cn = MZ_CNT
+		if cn != None and root in cn and cn[root] == len(MZ_OWN):
+			par = MZ_PAR
+			own = MZ_OWN
+			extra = {}
+			tot = len(own)
+			j = q // 2
+			best = -1
+			bv = 999999
+			side = True
+			for x in own:
+				if x != root:
+					c = cn[x]
+					v = abs(q * c - j * tot)
+					if v < bv:
+						bv = v
+						best = x
+						side = True
+					v = abs(q * (tot - c) - j * tot)
+					if v < bv:
+						bv = v
+						best = x
+						side = False
+			if best < 0:
+				break
+			sub = {best: True}
+			for x in MZ_ORD:
+				if x in own and x != best and par[x] in sub:
+					sub[x] = True
+			rest = {}
+			for x in own:
+				if not (x in sub):
+					rest[x] = True
+			ts = len(sub)
+			y = par[best]
+			while True:
+				cn[y] -= ts
+				if y == root:
+					break
+				y = par[y]
+		else:
+			MZ_CNT = None
+			own = {}
+			extra = {}
+			md = 0
+			for x in MZ_OWN:
+				if dp[x] > md:
+					md = dp[x]
+			lv = []
+			byd = []
+			for i in range(md + 1):
+				lv.append([])
+				byd.append([])
+			for x in MZ_OWN:
+				lv[dp[x]].append(x)
+			par = {}
+			cnt = {}
+			for L in range(md + 1):
+				for x in lv[L]:
+					if x == root:
+						own[x] = True
+						byd[L].append(x)
+						cnt[x] = 1
+					else:
+						k = pd[x]
+						y = x - DX[k] - DY[k] * n
+						if y in own:
+							own[x] = True
+							byd[L].append(x)
+							cnt[x] = 1
+							par[x] = y
+						else:
+							extra[x] = True
+			for L in range(md, dp[root], -1):
+				for x in byd[L]:
+					cnt[par[x]] += cnt[x]
+			tot = len(own)
+			j = q // 2
+			best = -1
+			bv = 999999
+			for x in own:
+				if x != root:
+					c = cnt[x]
+					v = abs(q * c - j * tot)
+					if v < bv:
+						bv = v
+						best = x
+						side = True
+					v = abs(q * (tot - c) - j * tot)
+					if v < bv:
+						bv = v
+						best = x
+						side = False
+			if best < 0:
+				break
+			sub = {best: True}
+			for L in range(dp[best] + 1, md + 1):
+				for x in byd[L]:
+					if par[x] in sub:
+						sub[x] = True
+			rest = {}
+			for x in own:
+				if not (x in sub):
+					rest[x] = True
+			for x in extra:
+				rest[x] = True
+		if q == 2:
+			ts2 = measure()
+			if ts2 != None:
+				tc2 = ts2[0] + ts2[1] * n
+				if tc2 in sub:
+					side = False
+				elif tc2 in rest:
+					side = True
+		if side:
+			MZ_OWN = sub
+			MZ_ROOT = best
+		else:
+			MZ_OWN = rest
+		keep = MZ_LOST
+		MZ_LOST = 0
+		w = MZ_KID
+		MZ_KID = None
+		h = spawn_drone(mz_kidq, goal, per, cost, g0, park, j, w)
+		MZ_LOST = keep
+		MZ_ROOT = root
+		if h == None:
+			MZ_KID = w
+			MZ_OWN = own
+			for x in extra:
+				MZ_OWN[x] = True
+			break
+		MZ_KID = h
+		if side:
+			MZ_OWN = rest
+		else:
+			MZ_OWN = sub
+			MZ_ROOT = best
+			root = best
+		q -= j
+	mz_park()
+
+
+def mz_kidq(goal, per, cost, g0, park, q, w):
+	global MZ_MD
+	MZ_MD = 0
+	if q > 1:
+		mz_splitq(goal, per, cost, g0, park, q)
+	else:
+		mz_park()
+	r = mz_serve3(goal, per, cost, g0, park)
+	while r == 4:
+		mz_splitq(goal, per, cost, g0, park, 2)
+		r = mz_serve3(goal, per, cost, g0, park)
+	if r == 2:
+		n = MZ_N
+		g = num_items(Items.Gold)
+		finds = (goal - g) // per + 1
+		if g < goal and num_items(Items.Weird_Substance) >= cost * (min(finds, 300) + 1):
+			act = 200 / (400 * 1.5 ** num_unlocked(Unlocks.Speed))
+			t0 = get_time()
+			plant(Entities.Bush)
+			until = t0 + act * (MZ_WAIT + n)
+			while get_time() < until:
+				pass
+			use_item(Items.Weird_Substance, cost)
+	if MZ_KID != None:
+		wait_for(MZ_KID)
+	if w != None:
+		wait_for(w)
+	return 0
+
+
+def mz_park():
+	global MZ_PARK
+	global MZ_PATH
+	n = MZ_N
+	pd = MZ_PD
+	dp = MZ_DP
+	own = MZ_OWN
+	root = MZ_ROOT
+	cn = MZ_CNT
+	if cn != None and root in cn and cn[root] == len(own):
+		tr = len(own)
+		pb = root
+		for x in own:
+			if 2 * cn[x] > tr and dp[x] > dp[pb]:
+				pb = x
+	else:
+		cnt = {}
+		md = 0
+		for x in own:
+			cnt[x] = 1
+			if dp[x] > md:
+				md = dp[x]
+		byd = []
+		for i in range(md + 1):
+			byd.append([])
+		for x in own:
+			byd[dp[x]].append(x)
+		for L in range(md, 0, -1):
+			for x in byd[L]:
+				if x != root:
+					k = pd[x]
+					y = x - DX[k] - DY[k] * n
+					if y in cnt:
+						cnt[y] += cnt[x]
+		tr = len(own)
+		pb = root
+		for x in own:
+			if 2 * cnt[x] > tr and dp[x] > dp[pb]:
+				pb = x
+	MZ_PARK = pb
+	global MZ_LAZY
+	MZ_LAZY = True
+	MZ_PATH = {}
+
+
+def mz_split0(goal, per, cost, g0, park):
+	mz_splitq(goal, per, cost, g0, park, 0)
 
 
 def mz_starts(n, d):
@@ -8110,7 +7716,6 @@ def mz_try(x):
 	return got
 
 
-
 def mz_dist(a, b):
 	dd = DD
 	pd = MZ_PD
@@ -8133,11 +7738,7 @@ def mz_dist(a, b):
 	return d
 
 
-
-
 def mz_seek(tc, chase):
-	# depth first toward cell tc, closer steps first; gives up once the treasure leaves tc.
-	# Returns the moves made, a simple path from where it started.
 	n = MZ_N
 	tx = tc % n
 	ty = tc // n
@@ -8174,12 +7775,7 @@ def mz_seek(tc, chase):
 	return stack
 
 
-
-
 def mz_adopt(c):
-	# nobody came for spot c on my map: the maps disagree there (a wall that came down while
-	# the drones mapped gives two of them different ways round), so c and up to MZ_ADOPT cells
-	# joined to it that are not mine become mine
 	n = MZ_N
 	own = MZ_OWN
 	adj = MZ_ADJ
@@ -8197,7 +7793,6 @@ def mz_adopt(c):
 
 
 def mz_split(goal, per, cost, g0, park):
-	# give the half of my cells under one tree edge to a new drone (it starts where I stand)
 	global MZ_OWN
 	global MZ_PARK
 	global MZ_PATH
@@ -8320,7 +7915,6 @@ def mz_kid(goal, per, cost, g0, park):
 		MZ_MD = max_drones()
 		r = mz_serve3(goal, per, cost, g0, park)
 	if r == 2:
-		# I emptied the maze: make the next one here once the others can be on their starts
 		n = MZ_N
 		g = num_items(Items.Gold)
 		finds = (goal - g) // per + 1
@@ -8399,7 +7993,6 @@ def mz_life2(me, goal, stop, st, start_at, park):
 				pass
 			use_item(Items.Weird_Substance, cost)
 	while True:
-		# wait for the maze on my start cell
 		e = get_entity_type()
 		while e != Entities.Hedge and e != Entities.Treasure:
 			e = get_entity_type()
@@ -8429,7 +8022,6 @@ def mz_life2(me, goal, stop, st, start_at, park):
 			return 0
 		act = 200 / (400 * 1.5 ** num_unlocked(Unlocks.Speed))
 		if r == 2:
-			# I emptied the maze: make the next one at my start, once the others stand on theirs
 			t0 = get_time()
 			g = num_items(Items.Gold)
 			finds = (goal - g) // per + 1
@@ -8442,7 +8034,6 @@ def mz_life2(me, goal, stop, st, start_at, park):
 				pass
 			use_item(Items.Weird_Substance, cost)
 		else:
-			# wait for the harvest, then for the next maze (or give up when none comes)
 			while num_items(Items.Gold) < g0 + 301 * per:
 				pass
 			if num_items(Items.Gold) >= goal:
@@ -8462,7 +8053,6 @@ def mz_life2(me, goal, stop, st, start_at, park):
 
 
 def mz_prep(goal):
-	# what maze_round sets up, for a maze run by the drones of the power round before it
 	global MZ_MD
 	MZ_MD = 0
 	stop = get_time() + MAZE_SECS
@@ -8474,8 +8064,6 @@ def mz_prep(goal):
 
 
 def maze_round(s, goal):
-	# s is ignored: the maze always covers the whole field. Keeps making mazes (each good for
-	# 300 treasures) until goal gold, MAZE_SECS, or too little weird substance for another maze.
 	stop = get_time() + MAZE_SECS
 	n = get_world_size()
 	d = min(max_drones(), n * n)
@@ -8491,7 +8079,6 @@ def maze_round(s, goal):
 	act = 200 / (400 * 1.5 ** num_unlocked(Unlocks.Speed))
 	if num_items(Items.Power) > 0:
 		act = act * 0.55
-	# farthest first, so the walks overlap the spawns
 	dist = []
 	for i in range(len(st)):
 		x = st[i] % n
@@ -8521,63 +8108,6 @@ def maze_round(s, goal):
 	mz_life(0, goal, stop, st, ready, park)
 	for h in hs:
 		wait_for(h)
-
-
-
-# ---- dinosaur snake (dinosaurs.py, whole field) ------------------------------------------------
-
-FREE_LIMIT = 30
-M6_LIN_CAP = 14
-M6_LIN_STEP = 32
-M6_MAX_FALL = 0
-M6_READY = False
-
-PLAN = True
-MARGIN = 1
-ROOM = 1
-SN = 0
-SS = 0
-SHORTCUT_LIMIT = 0
-K2 = 86
-HALVES = False
-IDX = []
-PX = []
-PY = []
-AHEAD = []
-WAY = []
-NEXT = []
-NB = []
-WALK = []
-TO = []
-occ = []
-hist = []
-vis = []
-fills = [0]
-fills2 = [0]
-NB2 = []
-COR = []
-MT = []
-MT2 = []
-ORD = []
-vis2 = []
-bad = []
-SPLITS = 0
-FALLS = 0
-
-
-NBLK = 0
-RDIR = []
-RPOS = []
-NMODES = 40
-JMAX = 1
-SKIP = True
-TB = None
-DV = None
-CH = None
-
-
-
-
 
 
 def mz_explore3(si):
@@ -8685,7 +8215,6 @@ def mz_explore3(si):
 		adj = {c: []}
 		order = [c]
 		nn = n * n
-		oth = ((1, 2, 3), (0, 2, 3), (0, 1, 3), (0, 1, 2))
 		nd = 0
 		while pending > 0 and len(dp) < nn:
 			ks = kids[-1]
@@ -8778,6 +8307,7 @@ def mz_explore3(si):
 	pending = len(ks)
 	nd = 0
 	away12 = n == 12
+
 	while pending > 0:
 		ks = kids[-1]
 		if len(ks) > 0:
@@ -8805,6 +8335,7 @@ def mz_explore3(si):
 			ks2 = []
 			hit = False
 			tie = False
+
 			if b != 0 and can_move(North):
 				nc = c + n
 				if not (nc in dp):
@@ -8886,6 +8417,7 @@ def mz_explore3(si):
 					pending -= len(kids[L])
 					kids[L] = []
 					L -= 1
+
 		else:
 			kids.pop()
 			k = stack.pop()
@@ -8894,6 +8426,7 @@ def mz_explore3(si):
 			nd -= 1
 			cx -= dx_v[k]
 			cy -= dy_v[k]
+
 	cut = {}
 	for f in found:
 		cut[f] = True
@@ -8942,10 +8475,45 @@ def mz_explore3(si):
 
 
 
+# ---- dinosaur snake (16x16 multi-phase snake: helper -> free -> line -> cyc -> M6) ---------------
 
+FREE_LIMIT = 30
+M6_LIN_CAP = 14
+M6_LIN_STEP = 32
+M6_MAX_FALL = 0
+M6_READY = False
 
-
-
+PLAN = True
+MARGIN = 1
+ROOM = 1
+SN = 0
+SS = 0
+SHORTCUT_LIMIT = 0
+K2 = 86
+HALVES = False
+IDX = []
+PX = []
+PY = []
+AHEAD = []
+WAY = []
+NEXT = []
+NB = []
+WALK = []
+TO = []
+occ = []
+hist = []
+vis = []
+fills = [0]
+fills2 = [0]
+NB2 = []
+COR = []
+MT = []
+MT2 = []
+ORD = []
+vis2 = []
+bad = []
+SPLITS = 0
+FALLS = 0
 
 BG_BLK = 3
 SD1 = []
@@ -8963,7 +8531,6 @@ CY = [1, -1, -1, 1]
 
 
 def dn_rows(j, d, a, b):
-	# drone j of d: the neighbour tables the free phase needs, for its slice of the cells
 	S = SS
 	N = SN
 	nb = []
@@ -9153,6 +8720,10 @@ def get_tables():
 	global ST2
 	global ST0
 	global G2
+	global SW2U_E
+	global NXM_E
+	global NEXT0
+	global HB
 	if BGT != None:
 		r = wait_for(BGT)
 		BGT = None
@@ -9168,24 +8739,12 @@ def get_tables():
 		ST2 = r[9]
 		ST0 = r[10]
 		G2 = r[11]
-		global SW2U_E
-		global NXM_E
-		global NEXT0
 		SW2U_E = r[12]
 		NXM_E = r[13]
 		NEXT0 = r[14]
-		global HB
 		HB = wait_for(BGH)
-		if HALVES:
-			WALK = []
-			for i in range(2 * SS):
-				WALK.append(NEXT[i % SS])
-
 
 DINO_BG = [False]
-
-
-
 M6_BLK_BG = None
 M6_RDIR_BY = None
 M6_RPOS = None
@@ -9620,6 +9179,7 @@ def m6_blk_setup():
 		lat2.append(r2)
 	return [rdir_by, rpos, cdir, cpos, abt, acxt, acyt, la0t, m6s, rdir0, base_d, cla4t, cla8t, bm0t, ia0t, lat1, lat2]
 
+
 def m6_get_4x8():
 	global M6_BLK_BG
 	global M6_RDIR_BY
@@ -9661,18 +9221,14 @@ def m6_get_4x8():
 		M6_LAT2 = r[16]
 
 def dino_bg():
-	# the tables the snake needs only later (lining up on the cycle, the block routes), each built
-	# on a drone of its own while the first snake runs
 	global BGT
 	global BGB
+	global BGH
 	DINO_BG[0] = True
 	BGT = spawn_drone(cyc_tables, 0, 0)
-	global BGH
 	BGH = spawn_drone(cyc_tables, 1, 0)
-	if not HALVES:
-		global M6_BLK_BG
-		M6_BLK_BG = spawn_drone(m6_blk_setup)
-
+	global M6_BLK_BG
+	M6_BLK_BG = spawn_drone(m6_blk_setup)
 
 def dino_setup():
 	global M6_READY
@@ -9685,8 +9241,8 @@ def dino_setup():
 	global M6_CBEST
 	global M6_PAIR
 	global M6_MOD8
-	global M6_J0S
 	global M6_PAIR2
+	global M6_J0S
 	if not M6_READY:
 		M6_READY = True
 		M6_SW2_MAX = (256,256,256,256,256,256,256,256,231,230,229,228,227,226,225,241,223,247,246,245,244,243,242,256,199,198,197,196,195,194,193,241,191,247,246,245,244,243,242,256,167,166,165,164,163,162,161,241,159,247,246,245,244,243,242,256,135,134,133,132,131,130,129,241,127,247,246,245,244,243,242,256,103,102,101,100,99,98,97,241,95,247,246,245,244,243,242,256,71,70,69,68,67,66,65,241,63,247,246,245,244,243,242,256,39,38,37,36,35,34,33,241,31,247,246,245,244,243,242,256,256,256,256,256,256,256,256,256,256,256,256,256,256,256,256,256,231,230,229,228,227,226,225,241,223,247,246,245,244,243,242,256,199,198,197,196,195,194,193,241,191,247,246,245,244,243,242,256,167,166,165,164,163,162,161,241,159,247,246,245,244,243,242,256,135,134,133,132,131,130,129,241,127,247,246,245,244,243,242,256,103,102,101,100,99,98,97,241,95,247,246,245,244,243,242,256,71,70,69,68,67,66,65,241,63,247,246,245,244,243,242,256,39,38,37,36,35,34,33,241,31,247,246,245,244,243,242,256,256,256,256,256,256,256,256,256)
@@ -9707,14 +9263,14 @@ def dino_setup():
 	global PX
 	global PY
 	global NB
-	global occ
-	global hist
-	global vis
 	global NB2
 	global COR
 	global MT
 	global MT2
 	global ORD
+	global occ
+	global hist
+	global vis
 	global vis2
 	global bad
 	global BGT
@@ -9724,7 +9280,6 @@ def dino_setup():
 	SS = S
 	SHORTCUT_LIMIT = S * 30 // 100
 	if N == 16 and not HALVES:
-		# the tables below for 16x16, written out (the loops cost ~1.4 s of the main drone)
 		IDX = ((7,8,23,24,39,40,55,56,71,72,87,88,103,104,119,120),(6,9,22,25,38,41,54,57,70,73,86,89,102,105,118,121),(5,10,21,26,37,42,53,58,69,74,85,90,101,106,117,122),(4,11,20,27,36,43,52,59,68,75,84,91,100,107,116,123),(3,12,19,28,35,44,51,60,67,76,83,92,99,108,115,124),(2,13,18,29,34,45,50,61,66,77,82,93,98,109,114,125),(1,14,17,30,33,46,49,62,65,78,81,94,97,110,113,126),(0,15,16,31,32,47,48,63,64,79,80,95,96,111,112,127),(255,240,239,224,223,208,207,192,191,176,175,160,159,144,143,128),(254,241,238,225,222,209,206,193,190,177,174,161,158,145,142,129),(253,242,237,226,221,210,205,194,189,178,173,162,157,146,141,130),(252,243,236,227,220,211,204,195,188,179,172,163,156,147,140,131),(251,244,235,228,219,212,203,196,187,180,171,164,155,148,139,132),(250,245,234,229,218,213,202,197,186,181,170,165,154,149,138,133),(249,246,233,230,217,214,201,198,185,182,169,166,153,150,137,134),(248,247,232,231,216,215,200,199,184,183,168,167,152,151,136,135))
 		PX = (7,6,5,4,3,2,1,0,0,1,2,3,4,5,6,7,7,6,5,4,3,2,1,0,0,1,2,3,4,5,6,7,7,6,5,4,3,2,1,0,0,1,2,3,4,5,6,7,7,6,5,4,3,2,1,0,0,1,2,3,4,5,6,7,7,6,5,4,3,2,1,0,0,1,2,3,4,5,6,7,7,6,5,4,3,2,1,0,0,1,2,3,4,5,6,7,7,6,5,4,3,2,1,0,0,1,2,3,4,5,6,7,7,6,5,4,3,2,1,0,0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,15,14,13,12,11,10,9,8,8,9,10,11,12,13,14,15,15,14,13,12,11,10,9,8,8,9,10,11,12,13,14,15,15,14,13,12,11,10,9,8,8,9,10,11,12,13,14,15,15,14,13,12,11,10,9,8,8,9,10,11,12,13,14,15,15,14,13,12,11,10,9,8,8,9,10,11,12,13,14,15,15,14,13,12,11,10,9,8,8,9,10,11,12,13,14,15,15,14,13,12,11,10,9,8,8,9,10,11,12,13,14,15,15,14,13,12,11,10,9,8)
 		PY = (0,0,0,0,0,0,0,0,1,1,1,1,1,1,1,1,2,2,2,2,2,2,2,2,3,3,3,3,3,3,3,3,4,4,4,4,4,4,4,4,5,5,5,5,5,5,5,5,6,6,6,6,6,6,6,6,7,7,7,7,7,7,7,7,8,8,8,8,8,8,8,8,9,9,9,9,9,9,9,9,10,10,10,10,10,10,10,10,11,11,11,11,11,11,11,11,12,12,12,12,12,12,12,12,13,13,13,13,13,13,13,13,14,14,14,14,14,14,14,14,15,15,15,15,15,15,15,15,15,15,15,15,15,15,15,15,14,14,14,14,14,14,14,14,13,13,13,13,13,13,13,13,12,12,12,12,12,12,12,12,11,11,11,11,11,11,11,11,10,10,10,10,10,10,10,10,9,9,9,9,9,9,9,9,8,8,8,8,8,8,8,8,7,7,7,7,7,7,7,7,6,6,6,6,6,6,6,6,5,5,5,5,5,5,5,5,4,4,4,4,4,4,4,4,3,3,3,3,3,3,3,3,2,2,2,2,2,2,2,2,1,1,1,1,1,1,1,1,0,0,0,0,0,0,0,0)
@@ -9743,42 +9298,21 @@ def dino_setup():
 			IDX.append(col)
 		PX = []
 		PY = []
-		if HALVES:
-			h = N // 2
-			for y in range(N):
-				if y % 2 == 0:
-					xs = range(h - 1, -1, -1)
-				else:
-					xs = range(h)
-				for x in xs:
-					PX.append(x)
-					PY.append(y)
-			for c in range(N):
-				if c % 2 == 0:
-					xs = range(h, N)
-				else:
-					xs = range(N - 1, h - 1, -1)
-				for x in xs:
-					PX.append(x)
-					PY.append(N - 1 - c)
-		else:
-			PX.append(0)
-			PY.append(0)
-			for y in range(N):
-				if y % 2 == 0:
-					xs = range(1, N)
-				else:
-					xs = range(N - 1, 0, -1)
-				for x in xs:
-					PX.append(x)
-					PY.append(y)
-			for y in range(N - 1, 0, -1):
-				PX.append(0)
+		PX.append(0)
+		PY.append(0)
+		for y in range(N):
+			if y % 2 == 0:
+				xs = range(1, N)
+			else:
+				xs = range(N - 1, 0, -1)
+			for x in xs:
+				PX.append(x)
 				PY.append(y)
+		for y in range(N - 1, 0, -1):
+			PX.append(0)
+			PY.append(y)
 		for i in range(S):
 			IDX[PX[i]][PY[i]] = i
-		# the free phase's neighbour tables are built by every drone at once, a slice each (before
-		# the background drones below take any of the drone limit)
 		NB = []
 		NB2 = []
 		COR = []
@@ -9789,60 +9323,10 @@ def dino_setup():
 				NB2.append(e)
 			for e in r[2]:
 				COR.append(e)
-		MT = []
-		MT2 = []
-		PW = [1, 2, 4, 8]
-		for m in range(16):
-			fr = []
-			bl = []
-			for k in range(4):
-				if (m // PW[k]) % 2 == 0:
-					fr.append(k)
-				else:
-					bl.append(k)
-			v = -1
-			v2 = 0
-			if len(fr) == 1:
-				v = 4
-			elif len(fr) == 2:
-				if (fr[1] - fr[0]) == 1:
-					v = fr[0]
-				elif fr[0] == 0 and fr[1] == 3:
-					v = 3
-			elif len(fr) == 3:
-				j = bl[0]
-				v = 10 + (j + 1) % 4
-				v2 = (j + 2) % 4
-			MT.append(v)
-			MT2.append(v2)
-		# ORD[s]: s = sx * 6 + sy * 2 + (|dx| < |dy|); sx/sy: 0 positive, 1 negative, 2 zero
-		ORD = []
-		for sx in range(3):
-			for sy in range(3):
-				for mj in range(2):
-					hs = [1, 3, -1][sx]
-					vs = [0, 2, -1][sy]
-					o = []
-					if mj == 0:
-						if hs >= 0:
-							o.append(hs)
-						if vs >= 0:
-							o.append(vs)
-					else:
-						if vs >= 0:
-							o.append(vs)
-						if hs >= 0:
-							o.append(hs)
-					if len(o) == 0:
-						o = [0, 1, 2, 3]
-					op = (o[0] + 2) % 4
-					for e in [0, 1, 2, 3]:
-						if not (e in o) and e != op:
-							o.append(e)
-					for e in [0, 1, 2, 3]:
-						if not (e in o):
-							o.append(e)
-					ORD.append(o)
+
+		MT = (-1,11,12,2,13,-1,3,4,10,1,-1,4,0,4,4,-1)
+		MT2 = (0,2,3,0,0,0,0,0,1,0,0,0,0,0,0,0)
+		ORD = ((1,0,2,3),(0,1,3,2),(1,2,0,3),(2,1,3,0),(1,0,2,3),(1,0,2,3),(3,0,2,1),(0,3,1,2),(3,2,0,1),(2,3,1,0),(3,0,2,1),(3,0,2,1),(0,1,3,2),(0,1,3,2),(2,1,3,0),(2,1,3,0),(0,1,2,3),(0,1,2,3))
 	DINO_BG[0] = False
 	z = [0]
 	while len(z) * 2 <= S:
@@ -9856,7 +9340,6 @@ def dino_setup():
 
 
 NOM = []
-
 
 def chk(c, low, need):
 	o = NB2[c]
@@ -9906,6 +9389,32 @@ def chk_plan(c, low, need):
 			return alive(c, low, need)
 	return sides(c, o, low, need)
 
+def chk_line(c, low, need):
+	o = NB2[c]
+	oc = occ
+	m = 0
+	if oc[o[0]] >= low:
+		m = 1
+	if oc[o[1]] >= low:
+		m += 2
+	if oc[o[2]] >= low:
+		m += 4
+	if oc[o[3]] >= low:
+		m += 8
+	v = MT[m]
+	if v >= 0 and v != 4:
+		q = COR[c]
+		if v < 4:
+			if oc[q[v]] < low:
+				return NOM
+		elif oc[q[v - 10]] < low and oc[q[MT2[m]]] < low:
+			return NOM
+	cap = need
+	if cap > M6_LIN_CAP:
+		cap = M6_LIN_CAP
+	if v == 4:
+		return alive(c, low, cap)
+	return sides(c, o, low, cap)
 
 def alive(c, low, need):
 	fills2[0] += 4
@@ -10173,34 +9682,6 @@ def sides(c, o, low, need):
 	return None
 
 
-def chk_line(c, low, need):
-	o = NB2[c]
-	oc = occ
-	m = 0
-	if oc[o[0]] >= low:
-		m = 1
-	if oc[o[1]] >= low:
-		m += 2
-	if oc[o[2]] >= low:
-		m += 4
-	if oc[o[3]] >= low:
-		m += 8
-	v = MT[m]
-	if v >= 0 and v != 4:
-		q = COR[c]
-		if v < 4:
-			if oc[q[v]] < low:
-				return NOM
-		elif oc[q[v - 10]] < low and oc[q[MT2[m]]] < low:
-			return NOM
-	cap = need
-	if cap > M6_LIN_CAP:
-		cap = M6_LIN_CAP
-	if v == 4:
-		return alive(c, low, cap)
-	return sides(c, o, low, cap)
-
-
 def plan_fast(ch, ax, ay, t, low, need):
 	dx = ax - PX[ch]
 	dy = ay - PY[ch]
@@ -10229,6 +9710,7 @@ def plan_fast(ch, ax, ay, t, low, need):
 	oc = occ
 	bd = bad
 	drs = DIRS
+
 	for sg in cs:
 		d0 = sg[0]
 		n1 = sg[1]
@@ -10314,13 +9796,7 @@ def plan_fast(ch, ax, ay, t, low, need):
 			oc[cells[j]] = olds[j]
 	return None
 
-
 def plan(ch, ax, ay, t, low, need):
-	# a path to the apple made of up to three straight runs (the two L shapes first, then Z shapes
-	# of the same length, then detours a little longer), every cell free when it is reached and
-	# passing the split test; the path's cells are written into occ. Returns [cells, dirs].
-	# (the L shapes are tried before the other shapes are listed, and every shape is checked
-	# run by run: the same paths as checking cell by cell, for fewer ticks)
 	dx = ax - PX[ch]
 	dy = ay - PY[ch]
 	hd = 1
@@ -10340,6 +9816,7 @@ def plan(ch, ax, ay, t, low, need):
 	drs = DIRS
 	built = False
 	q = 0
+
 	while True:
 		if q >= len(cs):
 			if built:
@@ -10369,6 +9846,7 @@ def plan(ch, ax, ay, t, low, need):
 				return None
 		sg = cs[q]
 		q += 1
+
 		d0 = sg[0]
 		n1 = sg[1]
 		d1 = sg[2]
@@ -10385,7 +9863,6 @@ def plan(ch, ax, ay, t, low, need):
 			f = d1
 		if bd[nb2[ch][f]] == t:
 			continue
-		# every cell free when it is reached, before any split test
 		c = ch
 		lim = low - 1
 		ok = True
@@ -10450,10 +9927,7 @@ def plan(ch, ax, ay, t, low, need):
 		for j in range(n):
 			oc[cells[j]] = olds[j]
 
-
-
 def free_step(ch, ax, ay, low, need, t):
-	# a step towards the apple that passes chk (else the first free one); returns [dir, marks]
 	dx = ax - PX[ch]
 	dy = ay - PY[ch]
 	h = -1
@@ -10490,8 +9964,6 @@ HL = 25
 
 
 def leg(ch, ca, t, k):
-	# the free phase's moves from ch to the apple ca at length k, as play() makes them
-	# (a planned path, else greedy steps); writes occ. Returns [cells, dirs, ok].
 	ax = PX[ca]
 	ay = PY[ca]
 	low = t + 1 - k
@@ -10530,8 +10002,6 @@ def leg(ch, ca, t, k):
 				if fb < 0:
 					fb = d
 					if lp:
-						# a long way round: the snake may be going round after its own tail
-						# for ever; take the first free way towards the apple
 						break
 				r = chk(c, low, need)
 				if r != None:
@@ -10636,23 +10106,12 @@ def fly(tx, ty):
 				last_fb = False
 			else:
 				return False
+
 	return x == tx and y == ty
 
-
 def helper(w, x, t, k, p):
-	# flies to apple x, works out the snake's moves to it (as the drone that sent it did),
-	# sends the next helper off from x (it waits there with this drone), reads the next apple
-	# off x as soon as it is there and returns the snake's moves from x to that next apple.
-	# The next helper reads the same apple at the same moment and flies straight on, so no
-	# spawn is on either drone's way once the apple is up. p: the path to w when this drone
-	# was sent off at w before w's apple was there (x then still to be read off w).
-	# The game picks the next apple again when the snake steps off it, so a next apple on the
-	# way to x is not final: None. None too when the snake's body keeps it from reaching x
-	# (the snake may be waiting on x), and when the snake has ended (its bones came in)
-	# before x was an apple.
 	global bad
 	if p == 0:
-		# only the snake's moves from w to x, for the helper that flies to x meanwhile
 		r = leg(w, x, t, k)
 		return [r[0], r[1], r[2], None, None, bad]
 	b = None
@@ -10698,8 +10157,6 @@ def helper(w, x, t, k, p):
 	nxt = measure()
 	y = IDX[nxt[0]][nxt[1]]
 	if y in r[0]:
-		# the snake may step on that cell before it gets here, and the game then picks the
-		# next apple again: wait for that (as long as the snake's walk here can take)
 		y0 = y
 		until = get_time() + len(r[0]) * 0.052
 		while y == y0 and get_time() < until:
@@ -10711,7 +10168,6 @@ def helper(w, x, t, k, p):
 			return [None, None, None, None, None, bad]
 	r2 = leg(x, y, t, k + 1)
 	return [r2[0], r2[1], r2[2], h, nxt, bad]
-
 
 
 def play():
@@ -10901,7 +10357,6 @@ def play():
 			if nxt == None:
 				last = True
 	get_tables()
-	# from here on the move history is kept by move count: the last k moves copied over
 	global hist
 	for q in range(t - k, t + 1):
 		HB[q] = hist[q % S]
@@ -11101,26 +10556,8 @@ def play():
 		if nxt == None:
 			last = True
 	t = ht_off + len(ch_h) - 1
-	if HALVES:
-		while not done:
-			if ch == ca:
-				if last:
-					move(NEXT0[ch])
-					break
-				k += 1
-				ca = IDX[nxt[0]][nxt[1]]
-			far = ca
-			if far < ch:
-				far += S
-			for p in range(ch, far):
-				move(WALK[p])
-			ch = ca
-			if get_entity_type() != Entities.Apple:
-				break
-			nxt = measure()
-			if nxt == None:
-				last = True
-	elif not done:
+
+	if not done:
 		m6_get_4x8()
 		rdir_by = M6_RDIR_BY
 		rdir0 = M6_RDIR0
@@ -11388,23 +10825,19 @@ def play():
 			nxt = measure()
 			if nxt == None:
 				last = True
+
 	change_hat(Hats.Straw_Hat)
 	FALLS = num_items(Items.Power)
 	SPLITS = num_items(Items.Cactus)
 	return k
-
 
 DINO_GOAL = 0
 DINO_KT = 1000000000
 
 
 def dino_round():
-	# a snake of k cells pays k * k * 2 ** (Dinosaurs - 1) bones: it stops at the length that
-	# covers what the purchase still needs (DINO_GOAL, set by farm), when that is under a full field
 	global DINO_KT
 	if SN != get_world_size() or num_items(Items.Power) > FALLS or num_items(Items.Cactus) > SPLITS:
-		# no other round since the last snake (it made no power or cactus): its field is empty,
-		# and the next snake starts where it ended rather than in the corner
 		clear()
 	if SN != get_world_size():
 		dino_setup()
@@ -11418,10 +10851,10 @@ def dino_round():
 	log("snake " + str(k) + " bones " + str(num_items(Items.Bone)))
 
 
-# ---- what to do for a missing item -------------------------------------------------------------
+
+# ---- macro unlock planner & round dispatch -------------------------------------------------------
 
 def carrots_for(n):
-	# make sure n carrots are on hand (seeds for pumpkins / sunflowers)
 	while num_items(Items.Carrot) < n:
 		cm = 2
 		if num_unlocked(Unlocks.Carrots) >= 6:
@@ -11455,8 +10888,6 @@ def farm(item, amount):
 		if num_unlocked(Unlocks.Expand) == 6 and num_unlocked(Unlocks.Megafarm) >= 4:
 			amount += PK_RES
 		if num_unlocked(Unlocks.Cactus) == 2 and num_unlocked(Unlocks.Expand) >= 7:
-			# Cactus 3's pumpkins: one more round in the same batch for the seeds of the cactus
-			# rounds after it, instead of a pumpkin round of its own between them
 			amount += 65000
 		m = lvl_mult(Unlocks.Pumpkins)
 		c = cells * 2 * m
@@ -11464,8 +10895,6 @@ def farm(item, amount):
 			k = (amount - num_items(Items.Pumpkin) + cells * 6 * m - 1) // (cells * 6 * m)
 			c = max(c, k * cells * m * 1.26 + 256)
 		elif num_items(Items.Carrot) < c or num_unlocked(Unlocks.Expand) >= 6:
-			# the seeds of every round this purchase still needs in one go: carrot passes between
-			# pumpkin rounds start on a cleared field
 			k = (amount - num_items(Items.Pumpkin)) // (cells * min(get_world_size(), 6) * m) + 1
 			fm_c = 1.1
 			if get_world_size() == 8 and drones() == 4:
@@ -11481,9 +10910,6 @@ def farm(item, amount):
 		PK_STC = 0
 		e7 = get_cost(Unlocks.Expand)[Items.Pumpkin]
 		if num_unlocked(Unlocks.Expand) == 6 and num_items(Items.Pumpkin) >= e7 and num_items(Items.Pumpkin) < e7 + PK_RES:
-			# Expand 7 is affordable: first the pumpkins for the cactus seeds after it, made here
-			# on the 12x12 field (6,900 in ~5 s) instead of in a 16x16 round later (~20 s with
-			# the carrots for its seeds)
 			carrots_for(cells * 2 * lvl_mult(Unlocks.Pumpkins))
 			pumpkin_round(e7 + PK_RES)
 	elif item == Items.Weird_Substance and num_unlocked(Unlocks.Cactus) == 0:
@@ -11492,12 +10918,9 @@ def farm(item, amount):
 		pc = 2 * lvl_mult(Unlocks.Cactus)
 		while num_items(Items.Pumpkin) < cells * pc:
 			farm(Items.Pumpkin, cells * pc)
-		# from Mazes 3 on, cactus rounds also make weird substance (an extra pass over 1 cell in 5) until
-		# WSB is banked, so the last maze needs no weird round of its own
 		w = item == Items.Weird_Substance or (num_unlocked(Unlocks.Mazes) >= 3 and num_items(Items.Weird_Substance) < WSB)
 		R = 1
 		if (not w or (num_unlocked(Unlocks.Cactus) >= 3 and num_items(Items.Weird_Substance) >= 80)) and CJ_P > 0:
-			# every round this purchase needs, with the drones staying out between them
 			b = bd_cells_n()
 			y = b * b * lvl_mult(Unlocks.Cactus)
 			if num_unlocked(Unlocks.Cactus) >= 3:
@@ -11536,7 +10959,6 @@ def farm(item, amount):
 		if num_items(Items.Weird_Substance) < s_need:
 			farm(Items.Weird_Substance, s_need)
 		else:
-			# the maze drones spend about one power a second each: make sure it lasts the round
 			pw = min(max_drones(), n * n) * (min(finds, 600) * 0.22 + 12)
 			if MZ_BUY > 0:
 				f1 = (MZ_BUY - num_items(Items.Gold)) // (n * n * m) + 1
@@ -11609,14 +11031,10 @@ def with_seeds(need):
 	return need
 
 
-
 WEIRD_EARLY = True
 
 
 def weird_early(u, mf):
-	# make this cactus round weird (about half its yield as the next maze's weird substance) when
-	# that does not add a round: rounds left counting the cactus u still lacks and the maze's weird
-	# substance, either way
 	n = get_world_size()
 	y = bd_cells_n() * bd_cells_n() * lvl_mult(Unlocks.Cactus)
 	c = get_cost(u)[Items.Cactus] - num_items(Items.Cactus)
@@ -11650,13 +11068,10 @@ def run_plan(plan):
 				power_check()
 				g = get_cost(u)[item]
 				if u == Unlocks.Mazes and num_unlocked(u) == 0 and i + 2 < len(plan) and Unlocks.Megafarm in (plan[i + 1][0], plan[i + 2][0]):
-					# the first maze's own weird substance (one maze cost per treasure) in the same round
-					# (Watering 3 sits between Mazes 1 and Megafarm 1 in PLAN, so look two entries ahead)
 					n = get_world_size()
 					g += ((get_cost(Unlocks.Megafarm)[Items.Gold] - num_items(Items.Gold)) // (n * n) + 2) * n
 				weird_round(g)
 			elif item == Items.Cactus and WEIRD_EARLY and i + 1 < len(plan) and plan[i + 1][0] == Unlocks.Megafarm and num_unlocked(Unlocks.Mazes) > 0 and weird_early(u, plan[i + 1][0]):
-				# the last cactus round before a maze: half its yield as the maze's weird substance
 				farm(Items.Weird_Substance, 1)
 			elif item == Items.Gold and MERGE_MF and u == Unlocks.Megafarm and i + 1 < len(plan) and plan[i + 1][0] == Unlocks.Megafarm and num_unlocked(Unlocks.Megafarm) >= 2:
 				global MZ_BUY
@@ -11664,7 +11079,6 @@ def run_plan(plan):
 				c = get_cost(u)[item]
 				MZ_BUY = c
 				MZ_SPENT = c
-				# this maze's own versions of the maze functions
 				global mz_split
 				global MZ_QN
 				k_split = mz_split
@@ -11680,7 +11094,6 @@ def run_plan(plan):
 				MZ_QN = 1.0 * get_world_size() * get_world_size()
 				farm(item, c * 5)
 				mz_split = k_split
-				# (the faster mapping and serving stay on for the mazes that follow)
 				MZ_BUY = 0
 				MZ_SPENT = 0
 			else:
