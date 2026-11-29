@@ -23,6 +23,8 @@ cargo +nightly -Zscript <skill folder>/tfwr_sim.rs script.py [script2.py ...] --
 2. **Ceiling-check before big rewrites:** Never write a >30-line rewrite before a 5-line diagnostic or `--tweak` (including `poly_comp=1`, `pre_comp=1`, `water=1`, `free_water=1`, `grow=`, `compute=`, `cost.*=`, `yield.*=`) confirms the theoretical ceiling isn't floored by growth time, water, or downstream stock.
 3. **Screen fast, confirm once:** Batch variants in one `tfwr_sim` command (uses all cores; do not spawn subagents). Screen with 16–32 `--crn` seeds (`--fork-at` / `--until` for long runs), then confirm the combined finalist **once** on 128–256 fresh seeds **without** `--crn`.
 
+Set `PHASE_DIFF=1` for a paired leaderboard comparison to see how much earlier each route reaches a shared unlock. The checkpoint column compares actual elapsed times, including when routes buy unlocks in different orders. Each row counts only seeds that reached that checkpoint in both runs.
+
 ## Gotchas
 
 - **Scratch files:** Never drop temporary `.py` files into the game save folder (the game deletes unknown `.py` files when it saves). Use `/tmp/...` or inline `@NAME=val` / `--sweep`.

@@ -16022,7 +16022,7 @@ fn run_leaderboards(cfgs: &[Config], first_seed: i32, fixed_runs: Option<i32>, w
     let phase_diff = std::env::var("PHASE_DIFF").is_ok();
     // each script's time by seed, for the paired comparison at the end
     let mut by_seed: Vec<std::collections::HashMap<i32, f64>> = Vec::new();
-    let mut segs_by_seed: Vec<std::collections::HashMap<i32, Vec<(String, f64)>>> = Vec::new();
+    let mut segs_by_seed: Vec<std::collections::BTreeMap<i32, Vec<(String, f64, f64)>>> = Vec::new();
     let mut warn_totals: Vec<std::collections::BTreeMap<String, u64>> = Vec::new();
     for (ci, cfg_in) in cfgs.iter().enumerate() {
         let cfg_owned = Config {
@@ -16079,7 +16079,7 @@ fn run_leaderboards(cfgs: &[Config], first_seed: i32, fixed_runs: Option<i32>, w
         let n = runs.iter().filter(|(_, r)| r.lb_success).count();
         by_seed.push(runs.iter().filter(|(_, r)| r.lb_success).map(|(s, r)| (*s, r.elapsed)).collect());
         if phase_diff {
-            let mut smap = std::collections::HashMap::new();
+            let mut smap = std::collections::BTreeMap::new();
             let mut wmap: std::collections::BTreeMap<String, u64> = std::collections::BTreeMap::new();
             for (s, r) in runs.iter() {
                 if !r.lb_success { continue; }
@@ -16087,10 +16087,10 @@ fn run_leaderboards(cfgs: &[Config], first_seed: i32, fixed_runs: Option<i32>, w
                     *wmap.entry(w.clone()).or_insert(0) += *c;
                 }
                 if let Some(p) = &r.prof {
-                    let mut v: Vec<(String, f64)> = Vec::new();
+                    let mut v = Vec::new();
                     let mut prev = 0.0;
                     for seg in p.segs.iter() {
-                        v.push((seg.label.clone(), seg.t - prev));
+                        v.push((seg.label.clone(), seg.t - prev, seg.t));
                         prev = seg.t;
                     }
                     smap.insert(*s, v);
@@ -16186,20 +16186,24 @@ fn run_leaderboards(cfgs: &[Config], first_seed: i32, fixed_runs: Option<i32>, w
             println!("  {:+.4}s ± {:.4}s  (faster on {} of {} seeds, saved >=5s on {})  {}", mean, (var / k).sqrt(), faster, d.len(), five_seconds, cfgs[ci].script.display());
             if phase_diff {
                 let mut labels: Vec<String> = Vec::new();
-                if let Some(v0) = segs_by_seed[0].values().next() {
-                    for (lbl, _) in v0.iter() {
-                        labels.push(lbl.clone());
+                for phases in segs_by_seed[0].values() {
+                    for (label, _, _) in phases {
+                        if !labels.contains(label) {
+                            labels.push(label.clone());
+                        }
                     }
                 }
-                println!("  Phase deltas (mean ± SE, cum) vs {}:", cfgs[0].script.display());
-                let mut cum = 0.0;
-                for lbl in labels.iter() {
-                    let mut pd: Vec<f64> = Vec::new();
-                    for (seed, v0) in segs_by_seed[0].iter() {
-                        if let Some(v1) = segs_by_seed[ci].get(seed) {
-                            let d0: f64 = v0.iter().filter(|(l, _)| l == lbl).map(|(_, x)| *x).sum();
-                            let d1: f64 = v1.iter().filter(|(l, _)| l == lbl).map(|(_, x)| *x).sum();
+                println!("  Phase deltas (mean ± SE, time at checkpoint) vs {}:", cfgs[0].script.display());
+                for lbl in &labels {
+                    let mut pd = Vec::new();
+                    let mut checkpoint_total = 0.0;
+                    for (seed, base) in &segs_by_seed[0] {
+                        let Some(candidate) = segs_by_seed[ci].get(seed) else { continue };
+                        let base_phase = base.iter().find(|p| &p.0 == lbl);
+                        let candidate_phase = candidate.iter().find(|p| &p.0 == lbl);
+                        if let (Some((_, d0, t0)), Some((_, d1, t1))) = (base_phase, candidate_phase) {
                             pd.push(d1 - d0);
+                            checkpoint_total += t1 - t0;
                         }
                     }
                     if pd.len() >= 2 {
@@ -16207,9 +16211,9 @@ fn run_leaderboards(cfgs: &[Config], first_seed: i32, fixed_runs: Option<i32>, w
                         let pm = pd.iter().sum::<f64>() / pk;
                         let pv = pd.iter().map(|x| (x - pm) * (x - pm)).sum::<f64>() / (pk - 1.0);
                         let pse = (pv / pk).sqrt();
-                        cum += pm;
-                        if pm.abs() >= 0.08 {
-                            println!("    {:<20} {:+7.3}s ± {:5.3}s  (cum {:+7.3}s)", lbl, pm, pse, cum);
+                        let checkpoint = checkpoint_total / pk;
+                        if pm.abs() >= 0.08 || checkpoint.abs() >= 5.0 {
+                            println!("    {:<20} {:+7.3}s ± {:5.3}s  (at checkpoint {:+7.3}s, {} pairs)", lbl, pm, pse, checkpoint, pd.len());
                         }
                     }
                 }
