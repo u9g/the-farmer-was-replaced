@@ -9087,7 +9087,10 @@ def cyc_u_tri(a0, a1, a2, off0, off1, off2, laps):
 
 def cyc_tables(a, b):
 	if a == 1:
-		return list(range(2048))
+		z = [0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0]
+		while len(z) < 2048:
+			z = z + z
+		return z
 	S = SS
 	half = S // 2
 	hc = spawn_drone(cyc_chunk, half, S)
@@ -9202,259 +9205,593 @@ M6_IA0T = None
 M6_LAT1 = None
 M6_LAT2 = None
 
-def m6_path_to_dirs(p):
-	ds = []
-	for i in range(len(p) - 1):
-		a = p[i]
-		b = p[i + 1]
-		if b[0] > a[0]:
-			ds.append(East)
-		elif b[0] < a[0]:
-			ds.append(West)
-		elif b[1] > a[1]:
-			ds.append(North)
-		else:
-			ds.append(South)
-	return ds
+def m6_path_to_dirs(arr):
+	nn = len(arr)
+	bt = []
+	b = 8
+	while b < nn:
+		bt.append(arr[b:])
+		b += 8
+	bt.append(NOM)
+	return bt
 
 def m6_mk_4x8(j, m):
+	H = 4 * (j + 1)
+	nc = 8 * H
+	z = [0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0]
+	while len(z) * 2 <= nc:
+		z = z + z
+	pos = z + []
+	while len(pos) < nc:
+		pos = pos + [0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0]
+	dl = []
+	dr = []
+	al = dl.append
+	ar = dr.append
 	if j == 0:
 		x = 0
 		y = 0
-		p = [(0, 0)]
+		idx = 0
 		for ch in M6_J0S[m]:
+			idx += 1
 			if ch == "E":
 				x += 1
+				al(West)
+				ar(East)
 			elif ch == "W":
 				x -= 1
+				al(East)
+				ar(West)
 			elif ch == "N":
 				y += 1
+				al(North)
+				ar(South)
 			else:
 				y -= 1
-			p.append((x, y))
-		return p
+				al(South)
+				ar(North)
+			pos[x * 4 + y] = idx
+		return [dl, dr, pos]
 	r0 = 4 * j
-	H = r0 + 4
-	p = []
+	idx = 0
 	if m < 6:
 		a = m + 1
-		for y in range(r0 + 1):
-			p.append((0, y))
+		for y in range(1, r0 + 1):
+			idx += 1
+			al(North)
+			ar(South)
+			pos[y] = idx
 		for x in range(1, a + 1):
-			p.append((x, r0))
+			idx += 1
+			al(West)
+			ar(East)
+			pos[x * H + r0] = idx
 		for ri in range(r0):
 			y = r0 - 1 - ri
+			idx += 1
+			al(South)
+			ar(North)
 			if ri % 2 == 0:
-				for x in range(a, 0, -1):
-					p.append((x, y))
+				pos[a * H + y] = idx
+				for x in range(a - 1, 0, -1):
+					idx += 1
+					al(East)
+					ar(West)
+					pos[x * H + y] = idx
 			else:
-				for x in range(1, a + 1):
-					p.append((x, y))
-		for ri in range(r0):
-			if ri % 2 == 0:
-				for x in range(a + 1, 8):
-					p.append((x, ri))
+				pos[H + y] = idx
+				for x in range(2, a + 1):
+					idx += 1
+					al(West)
+					ar(East)
+					pos[x * H + y] = idx
+		idx += 1
+		al(West)
+		ar(East)
+		pos[(a + 1) * H] = idx
+		for x in range(a + 2, 8):
+			idx += 1
+			al(West)
+			ar(East)
+			pos[x * H] = idx
+		for ri in range(1, r0):
+			idx += 1
+			al(North)
+			ar(South)
+			if ri % 2 == 1:
+				pos[7 * H + ri] = idx
+				for x in range(6, a, -1):
+					idx += 1
+					al(East)
+					ar(West)
+					pos[x * H + ri] = idx
 			else:
-				for x in range(7, a, -1):
-					p.append((x, ri))
-		for x in range(a + 1, 8):
-			p.append((x, r0))
-		for x in range(7, -1, -1):
-			p.append((x, r0 + 1))
-		for x in range(8):
-			p.append((x, r0 + 2))
-		for x in range(7, -1, -1):
-			p.append((x, r0 + 3))
-		return p
+				pos[(a + 1) * H + ri] = idx
+				for x in range(a + 2, 8):
+					idx += 1
+					al(West)
+					ar(East)
+					pos[x * H + ri] = idx
+		idx += 1
+		al(North)
+		ar(South)
+		pos[(a + 1) * H + r0] = idx
+		for x in range(a + 2, 8):
+			idx += 1
+			al(West)
+			ar(East)
+			pos[x * H + r0] = idx
+		idx += 1
+		al(North)
+		ar(South)
+		pos[7 * H + r0 + 1] = idx
+		for x in range(6, -1, -1):
+			idx += 1
+			al(East)
+			ar(West)
+			pos[x * H + r0 + 1] = idx
+		idx += 1
+		al(North)
+		ar(South)
+		pos[r0 + 2] = idx
+		for x in range(1, 8):
+			idx += 1
+			al(West)
+			ar(East)
+			pos[x * H + r0 + 2] = idx
+		idx += 1
+		al(North)
+		ar(South)
+		pos[7 * H + r0 + 3] = idx
+		for x in range(6, -1, -1):
+			idx += 1
+			al(East)
+			ar(West)
+			pos[x * H + r0 + 3] = idx
+		return [dl, dr, pos]
 	if m < 12:
 		a = m - 5
-		for y in range(r0 + 3):
-			p.append((0, y))
+		for y in range(1, r0 + 3):
+			idx += 1
+			al(North)
+			ar(South)
+			pos[y] = idx
 		for x in range(1, a + 1):
-			p.append((x, r0 + 2))
-		for x in range(a, 0, -1):
-			p.append((x, r0 + 1))
-		for x in range(1, a + 1):
-			p.append((x, r0))
+			idx += 1
+			al(West)
+			ar(East)
+			pos[x * H + r0 + 2] = idx
+		idx += 1
+		al(South)
+		ar(North)
+		pos[a * H + r0 + 1] = idx
+		for x in range(a - 1, 0, -1):
+			idx += 1
+			al(East)
+			ar(West)
+			pos[x * H + r0 + 1] = idx
+		idx += 1
+		al(South)
+		ar(North)
+		pos[H + r0] = idx
+		for x in range(2, a + 1):
+			idx += 1
+			al(West)
+			ar(East)
+			pos[x * H + r0] = idx
 		for ri in range(r0):
 			y = r0 - 1 - ri
+			idx += 1
+			al(South)
+			ar(North)
 			if ri % 2 == 0:
-				for x in range(a, 0, -1):
-					p.append((x, y))
+				pos[a * H + y] = idx
+				for x in range(a - 1, 0, -1):
+					idx += 1
+					al(East)
+					ar(West)
+					pos[x * H + y] = idx
 			else:
-				for x in range(1, a + 1):
-					p.append((x, y))
-		for ri in range(r0 + 3):
-			if ri % 2 == 0:
-				for x in range(a + 1, 8):
-					p.append((x, ri))
+				pos[H + y] = idx
+				for x in range(2, a + 1):
+					idx += 1
+					al(West)
+					ar(East)
+					pos[x * H + y] = idx
+		idx += 1
+		al(West)
+		ar(East)
+		pos[(a + 1) * H] = idx
+		for x in range(a + 2, 8):
+			idx += 1
+			al(West)
+			ar(East)
+			pos[x * H] = idx
+		for ri in range(1, r0 + 3):
+			idx += 1
+			al(North)
+			ar(South)
+			if ri % 2 == 1:
+				pos[7 * H + ri] = idx
+				for x in range(6, a, -1):
+					idx += 1
+					al(East)
+					ar(West)
+					pos[x * H + ri] = idx
 			else:
-				for x in range(7, a, -1):
-					p.append((x, ri))
-		for x in range(7, -1, -1):
-			p.append((x, r0 + 3))
-		return p
-	for x in range(8):
-		p.append((x, 0))
+				pos[(a + 1) * H + ri] = idx
+				for x in range(a + 2, 8):
+					idx += 1
+					al(West)
+					ar(East)
+					pos[x * H + ri] = idx
+		idx += 1
+		al(North)
+		ar(South)
+		pos[7 * H + r0 + 3] = idx
+		for x in range(6, -1, -1):
+			idx += 1
+			al(East)
+			ar(West)
+			pos[x * H + r0 + 3] = idx
+		return [dl, dr, pos]
+	for x in range(1, 8):
+		idx += 1
+		al(West)
+		ar(East)
+		pos[x * H] = idx
 	for y in range(1, H):
-		p.append((7, y))
+		idx += 1
+		al(North)
+		ar(South)
+		pos[7 * H + y] = idx
 	for x in range(6, 0, -1):
-		p.append((x, H - 1))
+		idx += 1
+		al(East)
+		ar(West)
+		pos[x * H + H - 1] = idx
 	for ri in range(H - 2):
 		y = H - 2 - ri
+		idx += 1
+		al(South)
+		ar(North)
 		if ri % 2 == 0:
-			for x in range(1, 7):
-				p.append((x, y))
+			pos[H + y] = idx
+			for x in range(2, 7):
+				idx += 1
+				al(West)
+				ar(East)
+				pos[x * H + y] = idx
 		else:
-			for x in range(6, 0, -1):
-				p.append((x, y))
-	for y in range(1, H):
-		p.append((0, y))
-	return p
+			pos[6 * H + y] = idx
+			for x in range(5, 0, -1):
+				idx += 1
+				al(East)
+				ar(West)
+				pos[x * H + y] = idx
+	idx += 1
+	al(East)
+	ar(West)
+	pos[1] = idx
+	for y in range(2, H):
+		idx += 1
+		al(North)
+		ar(South)
+		pos[y] = idx
+	return [dl, dr, pos]
 
 def m6_mk_cross(ctype, m):
-	p = []
+	H = 4
+	if ctype > 0:
+		H = 8
+	z = [0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0]
+	z = z + z
+	z = z + z
+	if H == 8:
+		z = z + z
+	pos = z + []
+	ds = []
+	dsr = []
+	a1 = ds.append
+	a2 = dsr.append
+	idx = 0
 	if ctype == 0:
 		a = 8 + m
-		p.append((7, 0))
-		p.append((7, 1))
+		pos[28] = 0
+		idx = 1
+		a1(North)
+		a2(South)
+		pos[29] = 1
 		for x in range(8, a + 1):
-			p.append((x, 1))
-		for x in range(a, 7, -1):
-			p.append((x, 2))
-		p.append((7, 2))
-		for x in range(6, 0, -1):
-			p.append((x, 2))
-		for x in range(1, 7):
-			p.append((x, 1))
-		for x in range(6, -1, -1):
-			p.append((x, 0))
-		p.append((0, 1))
-		p.append((0, 2))
-		p.append((0, 3))
+			idx += 1
+			a1(East)
+			a2(West)
+			pos[x * 4 + 1] = idx
+		idx += 1
+		a1(North)
+		a2(South)
+		pos[a * 4 + 2] = idx
+		for x in range(a - 1, 0, -1):
+			idx += 1
+			a1(West)
+			a2(East)
+			pos[x * 4 + 2] = idx
+		idx += 1
+		a1(South)
+		a2(North)
+		pos[5] = idx
+		for x in range(2, 7):
+			idx += 1
+			a1(East)
+			a2(West)
+			pos[x * 4 + 1] = idx
+		idx += 1
+		a1(South)
+		a2(North)
+		pos[24] = idx
+		for x in range(5, -1, -1):
+			idx += 1
+			a1(West)
+			a2(East)
+			pos[x * 4] = idx
+		for y in range(1, 4):
+			idx += 1
+			a1(North)
+			a2(South)
+			pos[y] = idx
 		for x in range(1, 16):
-			p.append((x, 3))
-		for x in range(15, a, -1):
-			p.append((x, 2))
-		for x in range(a + 1, 16):
-			p.append((x, 1))
-		for x in range(15, 7, -1):
-			p.append((x, 0))
-		return p
+			idx += 1
+			a1(East)
+			a2(West)
+			pos[x * 4 + 3] = idx
+		idx += 1
+		a1(South)
+		a2(North)
+		pos[62] = idx
+		for x in range(14, a, -1):
+			idx += 1
+			a1(West)
+			a2(East)
+			pos[x * 4 + 2] = idx
+		idx += 1
+		a1(South)
+		a2(North)
+		pos[(a + 1) * 4 + 1] = idx
+		for x in range(a + 2, 16):
+			idx += 1
+			a1(East)
+			a2(West)
+			pos[x * 4 + 1] = idx
+		idx += 1
+		a1(South)
+		a2(North)
+		pos[60] = idx
+		for x in range(14, 7, -1):
+			idx += 1
+			a1(West)
+			a2(East)
+			pos[x * 4] = idx
+		return [ds, dsr, pos]
 	if ctype == 1:
 		a = 8 + m
-		for y in range(6):
-			p.append((7, y))
+		pos[56] = 0
+		for y in range(1, 6):
+			idx += 1
+			a1(North)
+			a2(South)
+			pos[56 + y] = idx
 		for x in range(8, a + 1):
-			p.append((x, 5))
-		for x in range(a, 7, -1):
-			p.append((x, 6))
-		p.append((7, 6))
-		ri = 0
-		for y in range(6, 0, -1):
-			if ri % 2 == 0:
-				for x in range(6, 0, -1):
-					p.append((x, y))
+			idx += 1
+			a1(East)
+			a2(West)
+			pos[x * 8 + 5] = idx
+		idx += 1
+		a1(North)
+		a2(South)
+		pos[a * 8 + 6] = idx
+		for x in range(a - 1, 0, -1):
+			idx += 1
+			a1(West)
+			a2(East)
+			pos[x * 8 + 6] = idx
+		ri = 1
+		for y in range(5, 0, -1):
+			idx += 1
+			a1(South)
+			a2(North)
+			if ri % 2 == 1:
+				pos[8 + y] = idx
+				for x in range(2, 7):
+					idx += 1
+					a1(East)
+					a2(West)
+					pos[x * 8 + y] = idx
 			else:
-				for x in range(1, 7):
-					p.append((x, y))
+				pos[48 + y] = idx
+				for x in range(5, 0, -1):
+					idx += 1
+					a1(West)
+					a2(East)
+					pos[x * 8 + y] = idx
 			ri += 1
-		for x in range(6, -1, -1):
-			p.append((x, 0))
+		idx += 1
+		a1(South)
+		a2(North)
+		pos[48] = idx
+		for x in range(5, -1, -1):
+			idx += 1
+			a1(West)
+			a2(East)
+			pos[x * 8] = idx
 		for y in range(1, 8):
-			p.append((0, y))
+			idx += 1
+			a1(North)
+			a2(South)
+			pos[y] = idx
 		for x in range(1, 16):
-			p.append((x, 7))
-		for x in range(15, a, -1):
-			p.append((x, 6))
-		for x in range(a + 1, 16):
-			p.append((x, 5))
-		for x in range(15, 7, -1):
-			p.append((x, 4))
-		return p
+			idx += 1
+			a1(East)
+			a2(West)
+			pos[x * 8 + 7] = idx
+		idx += 1
+		a1(South)
+		a2(North)
+		pos[126] = idx
+		for x in range(14, a, -1):
+			idx += 1
+			a1(West)
+			a2(East)
+			pos[x * 8 + 6] = idx
+		idx += 1
+		a1(South)
+		a2(North)
+		pos[(a + 1) * 8 + 5] = idx
+		for x in range(a + 2, 16):
+			idx += 1
+			a1(East)
+			a2(West)
+			pos[x * 8 + 5] = idx
+		idx += 1
+		a1(South)
+		a2(North)
+		pos[124] = idx
+		for x in range(14, 7, -1):
+			idx += 1
+			a1(West)
+			a2(East)
+			pos[x * 8 + 4] = idx
+		return [ds, dsr, pos]
 	a = 9 + m
-	p.append((7, 4))
-	p.append((7, 5))
-	for y in range(5, 0, -1):
-		p.append((8, y))
+	pos[60] = 0
+	idx = 1
+	a1(North)
+	a2(South)
+	pos[61] = 1
+	idx = 2
+	a1(East)
+	a2(West)
+	pos[69] = 2
+	for y in range(4, 0, -1):
+		idx += 1
+		a1(South)
+		a2(North)
+		pos[64 + y] = idx
 	for x in range(9, a + 1):
-		p.append((x, 1))
+		idx += 1
+		a1(East)
+		a2(West)
+		pos[x * 8 + 1] = idx
 	ri = 0
 	for y in range(2, 7):
+		idx += 1
+		a1(North)
+		a2(South)
 		if ri % 2 == 0:
-			for x in range(a, 8, -1):
-				p.append((x, y))
+			pos[a * 8 + y] = idx
+			for x in range(a - 1, 8, -1):
+				idx += 1
+				a1(West)
+				a2(East)
+				pos[x * 8 + y] = idx
 		else:
-			for x in range(9, a + 1):
-				p.append((x, y))
+			pos[72 + y] = idx
+			for x in range(10, a + 1):
+				idx += 1
+				a1(East)
+				a2(West)
+				pos[x * 8 + y] = idx
 		ri += 1
-	p.append((8, 6))
-	p.append((7, 6))
-	for x in range(6, 0, -1):
-		p.append((x, 6))
-	for x in range(1, 7):
-		p.append((x, 5))
-	for x in range(6, -1, -1):
-		p.append((x, 4))
-	p.append((0, 5))
-	p.append((0, 6))
-	p.append((0, 7))
+	idx += 1
+	a1(West)
+	a2(East)
+	pos[70] = idx
+	for x in range(7, 0, -1):
+		idx += 1
+		a1(West)
+		a2(East)
+		pos[x * 8 + 6] = idx
+	idx += 1
+	a1(South)
+	a2(North)
+	pos[13] = idx
+	for x in range(2, 7):
+		idx += 1
+		a1(East)
+		a2(West)
+		pos[x * 8 + 5] = idx
+	idx += 1
+	a1(South)
+	a2(North)
+	pos[52] = idx
+	for x in range(5, -1, -1):
+		idx += 1
+		a1(West)
+		a2(East)
+		pos[x * 8 + 4] = idx
+	for y in range(5, 8):
+		idx += 1
+		a1(North)
+		a2(South)
+		pos[y] = idx
 	for x in range(1, 16):
-		p.append((x, 7))
+		idx += 1
+		a1(East)
+		a2(West)
+		pos[x * 8 + 7] = idx
 	ri = 0
 	for y in range(6, 0, -1):
+		idx += 1
+		a1(South)
+		a2(North)
 		if ri % 2 == 0:
-			for x in range(15, a, -1):
-				p.append((x, y))
+			pos[120 + y] = idx
+			for x in range(14, a, -1):
+				idx += 1
+				a1(West)
+				a2(East)
+				pos[x * 8 + y] = idx
 		else:
-			for x in range(a + 1, 16):
-				p.append((x, y))
+			pos[(a + 1) * 8 + y] = idx
+			for x in range(a + 2, 16):
+				idx += 1
+				a1(East)
+				a2(West)
+				pos[x * 8 + y] = idx
 		ri += 1
-	for x in range(15, 7, -1):
-		p.append((x, 0))
-	return p
+	idx += 1
+	a1(South)
+	a2(North)
+	pos[120] = idx
+	for x in range(14, 7, -1):
+		idx += 1
+		a1(West)
+		a2(East)
+		pos[x * 8] = idx
+	return [ds, dsr, pos]
 
 def m6_blk_worker(tasks):
 	out = []
-	dm_l = {East: West, West: East, North: North, South: South}
-	dm_r = {East: East, West: West, North: South, South: North}
-	dm_rot = {East: West, West: East, North: South, South: North}
 	for tk in tasks:
 		if tk[0] == 0:
 			j = tk[1]
 			m = tk[2]
-			p = m6_mk_4x8(j, m)
-			H = 4 * (j + 1)
-			ds = m6_path_to_dirs(p)
-			dl = []
-			dr = []
-			for d in ds:
-				dl.append(dm_l[d])
-				dr.append(dm_r[d])
-			pos = []
-			for _q in range(8 * H):
-				pos.append(0)
-			for idx in range(len(p)):
-				pos[p[idx][0] * H + p[idx][1]] = idx
-			out.append([0, j, m, dl + [North], dl + [East], dr + [South], dr + [West], pos])
+			r = m6_mk_4x8(j, m)
+			dl = r[0]
+			dr = r[1]
+			ln = dl + [North]
+			le = dl + [East]
+			rs = dr + [South]
+			rw = dr + [West]
+			out.append([0, j, m, ln, le, rs, rw, r[2], m6_path_to_dirs(ln), m6_path_to_dirs(le), m6_path_to_dirs(rs), m6_path_to_dirs(rw)])
 		else:
 			ct = tk[1]
 			m = tk[2]
-			p = m6_mk_cross(ct, m)
-			ds = m6_path_to_dirs(p)
-			dsr = []
-			for d in ds:
-				dsr.append(dm_rot[d])
-			H = 4
-			if ct > 0:
-				H = 8
-			pos = []
-			for _q in range(16 * H):
-				pos.append(0)
-			for idx in range(len(p)):
-				pos[p[idx][0] * H + p[idx][1]] = idx
-			out.append([1, ct, m, ds + [South], dsr + [North], pos])
+			r = m6_mk_cross(ct, m)
+			c0 = r[0] + [South]
+			c1 = r[1] + [North]
+			out.append([1, ct, m, c0, c1, r[2], m6_path_to_dirs(c0), m6_path_to_dirs(c1)])
 	return out
+
 
 def m6_blk_setup():
 	tasks = []
@@ -9494,12 +9831,20 @@ def m6_blk_setup():
 	rdir_rs = [[], [], []]
 	rdir_rw = [[], [], []]
 	rpos = [[], [], []]
+	rsuf_ln = [[], [], []]
+	rsuf_le = [[], [], []]
+	rsuf_rs = [[], [], []]
+	rsuf_rw = [[], [], []]
 	for _m in range(nm0):
 		rdir_ln[0].append(0)
 		rdir_le[0].append(0)
 		rdir_rs[0].append(0)
 		rdir_rw[0].append(0)
 		rpos[0].append(0)
+		rsuf_ln[0].append(0)
+		rsuf_le[0].append(0)
+		rsuf_rs[0].append(0)
+		rsuf_rw[0].append(0)
 	for j in range(1, 3):
 		for _m in range(13):
 			rdir_ln[j].append(0)
@@ -9507,8 +9852,13 @@ def m6_blk_setup():
 			rdir_rs[j].append(0)
 			rdir_rw[j].append(0)
 			rpos[j].append(0)
+			rsuf_ln[j].append(0)
+			rsuf_le[j].append(0)
+			rsuf_rs[j].append(0)
+			rsuf_rw[j].append(0)
 	cdir = [[], [], [], [], [], []]
 	cpos = [[], [], []]
+	csuf = [[], [], [], [], [], []]
 	for ct in range(3):
 		nc = 7
 		if ct == 2:
@@ -9517,19 +9867,30 @@ def m6_blk_setup():
 			cdir[2 * ct].append(0)
 			cdir[2 * ct + 1].append(0)
 			cpos[ct].append(0)
+			csuf[2 * ct].append(0)
+			csuf[2 * ct + 1].append(0)
 	for r in rs:
 		for e in r:
 			if e[0] == 0:
-				rdir_ln[e[1]][e[2]] = e[3]
-				rdir_le[e[1]][e[2]] = e[4]
-				rdir_rs[e[1]][e[2]] = e[5]
-				rdir_rw[e[1]][e[2]] = e[6]
-				rpos[e[1]][e[2]] = e[7]
+				j1 = e[1]
+				m1 = e[2]
+				rdir_ln[j1][m1] = e[3]
+				rdir_le[j1][m1] = e[4]
+				rdir_rs[j1][m1] = e[5]
+				rdir_rw[j1][m1] = e[6]
+				rpos[j1][m1] = e[7]
+				rsuf_ln[j1][m1] = e[8]
+				rsuf_le[j1][m1] = e[9]
+				rsuf_rs[j1][m1] = e[10]
+				rsuf_rw[j1][m1] = e[11]
 			else:
 				ct = e[1]
-				cdir[2 * ct][e[2]] = e[3]
-				cdir[2 * ct + 1][e[2]] = e[4]
-				cpos[ct][e[2]] = e[5]
+				m1 = e[2]
+				cdir[2 * ct][m1] = e[3]
+				cdir[2 * ct + 1][m1] = e[4]
+				cpos[ct][m1] = e[5]
+				csuf[2 * ct][m1] = e[6]
+				csuf[2 * ct + 1][m1] = e[7]
 	abt = []
 	acxt = []
 	acyt = []
@@ -9558,20 +9919,27 @@ def m6_blk_setup():
 		acyt.append(r_cy)
 		la0t.append(r_la)
 	rdir_by = []
+	rsuf_by = []
 	for sg in range(8):
 		row = []
+		srow = []
 		for p in range(3):
 			if sg < 4:
 				if sg + p == 3:
 					row.append(rdir_le[p])
+					srow.append(rsuf_le[p])
 				else:
 					row.append(rdir_ln[p])
+					srow.append(rsuf_ln[p])
 			else:
 				if sg + p == 7:
 					row.append(rdir_rw[p])
+					srow.append(rsuf_rw[p])
 				else:
 					row.append(rdir_rs[p])
+					srow.append(rsuf_rs[p])
 		rdir_by.append(row)
+		rsuf_by.append(srow)
 	m6s = []
 	for _i in range(256):
 		if PX[_i] < 8:
@@ -9618,7 +9986,15 @@ def m6_blk_setup():
 		ia0t.append(ri)
 		lat1.append(r1)
 		lat2.append(r2)
-	return [rdir_by, rpos, cdir, cpos, abt, acxt, acyt, la0t, m6s, rdir0, base_d, cla4t, cla8t, bm0t, ia0t, lat1, lat2]
+	rsuf0 = (rsuf_by[0][0], rsuf_by[1][0], rsuf_by[2][0], rsuf_by[3][0], rsuf_by[4][0], rsuf_by[5][0], rsuf_by[6][0], rsuf_by[7][0])
+	base_s = (rsuf0[0][0], rsuf0[1][0], rsuf0[2][0], rsuf0[3][0], rsuf0[4][0], rsuf0[5][0], rsuf0[6][0], rsuf0[7][0])
+	bte = [0]
+	bti = [0]
+	for _q in range(1, 96):
+		g_q = (_q - 1) // 8
+		bte.append((g_q + 1) * 8)
+		bti.append(g_q)
+	return [rdir_by, rpos, cdir, cpos, abt, acxt, acyt, la0t, m6s, rdir0, base_d, cla4t, cla8t, bm0t, ia0t, lat1, lat2, rsuf_by, csuf, rsuf0, base_s, bte, bti]
 
 def m6_get_4x8():
 	global M6_BLK_BG
@@ -9659,6 +10035,18 @@ def m6_get_4x8():
 		M6_IA0T = r[14]
 		M6_LAT1 = r[15]
 		M6_LAT2 = r[16]
+		global M6_RSUF_BY
+		global M6_CSUF
+		global M6_RSUF0
+		global M6_BASE_S
+		global M6_BTE
+		global M6_BTI
+		M6_RSUF_BY = r[17]
+		M6_CSUF = r[18]
+		M6_RSUF0 = r[19]
+		M6_BASE_S = r[20]
+		M6_BTE = r[21]
+		M6_BTI = r[22]
 
 def dino_bg():
 	# the tables the snake needs only later (lining up on the cycle, the block routes), each built
@@ -9734,115 +10122,6 @@ def dino_setup():
 		MT = (-1,11,12,2,13,-1,3,4,10,1,-1,4,0,4,4,-1)
 		MT2 = (0,2,3,0,0,0,0,0,1,0,0,0,0,0,0,0)
 		ORD = ((1,0,2,3),(0,1,3,2),(1,2,0,3),(2,1,3,0),(1,0,2,3),(1,0,2,3),(3,0,2,1),(0,3,1,2),(3,2,0,1),(2,3,1,0),(3,0,2,1),(3,0,2,1),(0,1,3,2),(0,1,3,2),(2,1,3,0),(2,1,3,0),(0,1,2,3),(0,1,2,3))
-	else:
-		IDX = []
-		for x in range(N):
-			col = []
-			for y in range(N):
-				col.append(0)
-			IDX.append(col)
-		PX = []
-		PY = []
-		if HALVES:
-			h = N // 2
-			for y in range(N):
-				if y % 2 == 0:
-					xs = range(h - 1, -1, -1)
-				else:
-					xs = range(h)
-				for x in xs:
-					PX.append(x)
-					PY.append(y)
-			for c in range(N):
-				if c % 2 == 0:
-					xs = range(h, N)
-				else:
-					xs = range(N - 1, h - 1, -1)
-				for x in xs:
-					PX.append(x)
-					PY.append(N - 1 - c)
-		else:
-			PX.append(0)
-			PY.append(0)
-			for y in range(N):
-				if y % 2 == 0:
-					xs = range(1, N)
-				else:
-					xs = range(N - 1, 0, -1)
-				for x in xs:
-					PX.append(x)
-					PY.append(y)
-			for y in range(N - 1, 0, -1):
-				PX.append(0)
-				PY.append(y)
-		for i in range(S):
-			IDX[PX[i]][PY[i]] = i
-		# the free phase's neighbour tables are built by every drone at once, a slice each (before
-		# the background drones below take any of the drone limit)
-		NB = []
-		NB2 = []
-		COR = []
-		for r in all_drones(dn_rows, 0, 0):
-			for e in r[0]:
-				NB.append(e)
-			for e in r[1]:
-				NB2.append(e)
-			for e in r[2]:
-				COR.append(e)
-		MT = []
-		MT2 = []
-		PW = [1, 2, 4, 8]
-		for m in range(16):
-			fr = []
-			bl = []
-			for k in range(4):
-				if (m // PW[k]) % 2 == 0:
-					fr.append(k)
-				else:
-					bl.append(k)
-			v = -1
-			v2 = 0
-			if len(fr) == 1:
-				v = 4
-			elif len(fr) == 2:
-				if (fr[1] - fr[0]) == 1:
-					v = fr[0]
-				elif fr[0] == 0 and fr[1] == 3:
-					v = 3
-			elif len(fr) == 3:
-				j = bl[0]
-				v = 10 + (j + 1) % 4
-				v2 = (j + 2) % 4
-			MT.append(v)
-			MT2.append(v2)
-		# ORD[s]: s = sx * 6 + sy * 2 + (|dx| < |dy|); sx/sy: 0 positive, 1 negative, 2 zero
-		ORD = []
-		for sx in range(3):
-			for sy in range(3):
-				for mj in range(2):
-					hs = [1, 3, -1][sx]
-					vs = [0, 2, -1][sy]
-					o = []
-					if mj == 0:
-						if hs >= 0:
-							o.append(hs)
-						if vs >= 0:
-							o.append(vs)
-					else:
-						if vs >= 0:
-							o.append(vs)
-						if hs >= 0:
-							o.append(hs)
-					if len(o) == 0:
-						o = [0, 1, 2, 3]
-					op = (o[0] + 2) % 4
-					for e in [0, 1, 2, 3]:
-						if not (e in o) and e != op:
-							o.append(e)
-					for e in [0, 1, 2, 3]:
-						if not (e in o):
-							o.append(e)
-					ORD.append(o)
 	DINO_BG[0] = False
 	z = [0]
 	while len(z) * 2 <= S:
@@ -9914,9 +10193,16 @@ def alive(c, low, need):
 	nb2 = NB2
 	oc = occ
 	v2[c] = f
-	front = [c]
+	front = []
 	cnt = 0
-	lim = low - 1
+	for e in nb2[c]:
+		if oc[e] < low:
+			v2[e] = f
+			front.append(e)
+			cnt += 1
+	if cnt >= need:
+		return NOM
+	lim = low
 	while front:
 		lim += 1
 		ahead = []
@@ -9933,7 +10219,6 @@ def alive(c, low, need):
 						return NOM
 		front = ahead
 	return None
-
 
 def sides(c, o, low, need):
 	fills2[0] += 4
@@ -10930,9 +11215,14 @@ def play():
 	l_oc = occ
 	l_bd = bad
 	l_nb = NB
+	l_nb2 = NB2
+	l_cor = COR
+	l_mt = MT
+	l_mt2 = MT2
 	l_dr = DIRS
 	l_hs = hist
 	l_st = M6_LIN_STEP
+	l_cap = M6_LIN_CAP
 	while not done:
 		if ch == ca:
 			if last:
@@ -10960,7 +11250,30 @@ def play():
 				if ds[j] <= lim:
 					c = tq[j]
 					if l_oc[c] < low and l_bd[c] != t:
-						r = chk_line(c, low, k + ROOM)
+						o = l_nb2[c]
+						bm_l = 0
+						if l_oc[o[0]] >= low:
+							bm_l = 1
+						if l_oc[o[1]] >= low:
+							bm_l += 2
+						if l_oc[o[2]] >= low:
+							bm_l += 4
+						if l_oc[o[3]] >= low:
+							bm_l += 8
+						v_l = l_mt[bm_l]
+						r = None
+						if v_l >= 0 and v_l != 4:
+							q_l = l_cor[c]
+							if v_l < 4:
+								if l_oc[q_l[v_l]] < low:
+									r = NOM
+							elif l_oc[q_l[v_l - 10]] < low and l_oc[q_l[l_mt2[bm_l]]] < low:
+								r = NOM
+						if r == None:
+							if v_l == 4:
+								r = alive(c, low, l_cap)
+							else:
+								r = sides(c, o, low, l_cap)
 						if r != None:
 							d = ds[j]
 							way = l_wy[ch][j]
@@ -11125,6 +11438,12 @@ def play():
 		rdir_by = M6_RDIR_BY
 		rdir0 = M6_RDIR0
 		base_d = M6_BASE_D
+		rsuf_by = M6_RSUF_BY
+		csuf = M6_CSUF
+		rsuf0 = M6_RSUF0
+		base_s = M6_BASE_S
+		bte = M6_BTE
+		bti = M6_BTI
 		rpos = M6_RPOS
 		rpos0 = rpos[0]
 		best_mt = M6_BEST_M
@@ -11159,6 +11478,7 @@ def play():
 		skind = [0, 0, 0, 0, 0, 0, 0, 0]
 		sdir = [base_d[0], base_d[1], base_d[2], base_d[3], base_d[4], base_d[5], base_d[6], base_d[7]]
 		spos = [base_p0, base_p0, base_p0, base_p0, base_p0, base_p0, base_p0, base_p0]
+		ssuf = [base_s[0], base_s[1], base_s[2], base_s[3], base_s[4], base_s[5], base_s[6], base_s[7]]
 		n_ch = len(ch_h)
 		for q_i in range(n_ch - 1 - k, n_ch - 1):
 			blast[m6_seg[ch_h[q_i] % 256]] = ht_off + q_i
@@ -11200,6 +11520,7 @@ def play():
 							if ia2 < ia:
 								smode[seg] = m2
 								sdir[seg] = rdir0[seg][m2]
+								ssuf[seg] = rsuf0[seg][m2]
 								spos[seg] = rp
 								ia = ia2
 				elif sk < 0:
@@ -11219,6 +11540,7 @@ def play():
 							if ia2 < ia:
 								smode[seg] = m2
 								sdir[seg] = rdir_by[seg][jn_s][m2]
+								ssuf[seg] = rsuf_by[seg][jn_s][m2]
 								spos[seg] = rp
 								ia = ia2
 				else:
@@ -11237,6 +11559,7 @@ def play():
 							if ia2 < ia:
 								smode[seg] = m2
 								sdir[seg] = cdir[sk - 1][m2]
+								ssuf[seg] = csuf[sk - 1][m2]
 								spos[seg] = rp
 								ia = ia2
 			while seg != sa or (ia >= 0 and i > ia):
@@ -11247,9 +11570,11 @@ def play():
 						move(q)
 					t += 32 * sl
 				else:
-					for q in D[i:]:
+					for q in D[i:bte[i]]:
 						move(q)
-					t += len(D) - i
+					for q in ssuf[seg][bti[i]]:
+						move(q)
+					t += 32 * sl - i
 				tm1 = t - 1
 				blast[seg] = tm1
 				if sl > 1:
@@ -11265,6 +11590,7 @@ def play():
 						bm = bm0t[ax][ay]
 						smode[seg] = bm
 						sdir[seg] = rdir0[seg][bm]
+						ssuf[seg] = rsuf0[seg][bm]
 						spos[seg] = rpos0[bm]
 						sa = seg
 						ia = ia0t[ax][ay]
@@ -11298,6 +11624,7 @@ def play():
 										smode[b] = 0
 										skind[b] = 0
 										sdir[b] = base_d[b]
+										ssuf[b] = base_s[b]
 										spos[b] = base_p0
 								if ck == 0:
 									if p == 1:
@@ -11314,6 +11641,7 @@ def play():
 									else:
 										skind[seg] = 0
 									sdir[seg] = rdir_by[seg][p][bm]
+									ssuf[seg] = rsuf_by[seg][p][bm]
 									sp = rpos[p][bm]
 									spos[seg] = sp
 									if p > 0:
@@ -11331,6 +11659,7 @@ def play():
 									smode[seg] = bm
 									skind[seg] = ck
 									sdir[seg] = cdir[ck - 1][bm]
+									ssuf[seg] = csuf[ck - 1][bm]
 									sp = cpos[ct][bm]
 									spos[seg] = sp
 									for off in range(clen):
@@ -11354,6 +11683,7 @@ def play():
 							smode[b] = 0
 							skind[b] = 0
 							sdir[b] = base_d[b]
+							ssuf[b] = base_s[b]
 							spos[b] = base_p0
 						if sa == seg:
 							sa = ab
