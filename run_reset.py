@@ -331,42 +331,8 @@ def item_of(e):
 	return Items.Wood
 
 
-def short(item):
-	# NEED = (current unlock's cost, the next few unlocks' cost); the current one comes first
-	r = 0
-	have = num_items(item) + PEND[item]
-	cur = NEED[0]
-	if item in cur and cur[item] > have:
-		r = 10 + (cur[item] - have) / cur[item]
-	look = NEED[1]
-	if item in look and look[item] > have:
-		r += (look[item] - have) / look[item]
-	return r
 
 
-def choose(even):
-	best = Entities.Grass
-	bs = short(Items.Hay)
-	if num_unlocked(Unlocks.Plant) > 0:
-		s = max(short(Items.Wood), short(Items.Weird_Substance))
-		if s > bs:
-			if num_unlocked(Unlocks.Trees) == 0:
-				bs = s
-				best = Entities.Bush
-			elif even:
-				bs = s
-				best = Entities.Tree
-	if num_unlocked(Unlocks.Carrots) > 0:
-		s = short(Items.Carrot)
-		if s > bs:
-			c = get_cost(Entities.Carrot)
-			ok = True
-			for it in c:
-				if num_items(it) < c[it]:
-					ok = False
-			if ok:
-				best = Entities.Carrot
-	return best
 
 
 def sun_max():
@@ -1694,13 +1660,6 @@ def mixed_ham(cl, m, n, k, lp, goal, strip, weird, fm, pi):
 HAM = True
 
 
-def sh(have, c, l):
-	r = 0
-	if c > have:
-		r = 10 + (c - have) / c
-	if l > have:
-		r += (l - have) / l
-	return r
 
 
 def third(ce, co):
@@ -3010,12 +2969,6 @@ PW_C0 = [0]
 PW_C1 = [0]
 
 
-def pw_item(e):
-	if e == Entities.Carrot:
-		return Items.Carrot
-	if e == Entities.Grass:
-		return Items.Hay
-	return Items.Wood
 
 
 def mz_splitq(goal, per, cost, g0, park, q):
@@ -3186,21 +3139,6 @@ def mz_splitq(goal, per, cost, g0, park, q):
 	mz_park()
 
 
-def pw_make(e, t):
-	# make the entity here type t (t is never None)
-	if e == t:
-		return
-	if t == Entities.Grass:
-		if e != None:
-			harvest()
-		if get_ground_type() == Grounds.Soil:
-			plant(Entities.Grass)
-		return
-	if e != None and e != Entities.Grass:
-		harvest()
-	if t == Entities.Carrot and get_ground_type() != Grounds.Soil:
-		till()
-	plant(t)
 
 
 def mz_kidq(goal, per, cost, g0, park, q, w):
@@ -3277,65 +3215,6 @@ def mz_park():
 	MZ_PATH = {}
 
 
-def mixed_seg(i, d, need, flags):
-	# mixed_job for more drones than columns: drone i tends cells i*N//d.. of the whole field's
-	# snake path (up column 0, down column 1, ...) and claims companions only inside that stretch
-	# (PW_C0[0]..PW_C1[0] as path indices)
-	global NEED
-	global POLY
-	NEED = need
-	POLY = True
-	for k in PEND:
-		PEND[k] = 0
-	n = get_world_size()
-	w = width()
-	N = w * n
-	lo = i * N // d
-	hi = (i + 1) * N // d
-	PW_C0[0] = lo
-	PW_C1[0] = hi
-	COLS[0] = 0
-	COLS[1] = w
-	cx = -1
-	cs = []
-	need_vars()
-	todo = range(lo, hi)
-	if len(need) > 2:
-		# whole passes until the goal is on hand, checked every column
-		todo = []
-		for k in range(40):
-			for t in range(lo, hi):
-				todo.append(t)
-	for t in todo:
-		if t == lo or t % n == 0:
-			if len(need) > 2 and num_items(Items.Carrot) >= need[2][Items.Carrot]:
-				break
-			if t == lo:
-				cx = -1
-				for k in PEND:
-					PEND[k] = 0
-		x = t // n
-		y = t % n
-		if x % 2 == 1:
-			y = n - 1 - y
-		if x != cx:
-			cx = x
-			go_n(x, y, n)
-			p3 = choose3()
-			ce = p3[0]
-			co = p3[1]
-			if x % 2 == 0:
-				cs = [ce, co]
-			else:
-				cs = [co, ce]
-		mixed_cell(False, flags[1], cs[y % 2])
-		if t < hi - 1 and (t + 1) // n == x:
-			if x % 2 == 0:
-				move(North)
-			else:
-				move(South)
-	PW_C1[0] = 0
-	return 0
 
 
 
@@ -3453,70 +3332,6 @@ def sun_plant_job(i, d, a, b):
 SUN_WT = {15: 0.7, 14: 0.45, 13: 0.2, 12: 0.05, 11: 0.01}
 
 
-def bd_settle(k, a, f, b, dfr, LO, UP, MX, path, wf):
-	# insert cell k: fix it against the cells already in place. Planting forwards (dfr False) those
-	# are the indices up to k; on the walk back (dfr True) the indices from k to b - 1 and those
-	# before f. A mixed cell's neighbours all lie in its own stretch (cuts are between pure cells).
-	# A swap moves a pure cell's value the safe way; a mixed cell can be broken on one side only
-	# (the side it moved towards), so it goes back on the work list for that side.
-	# 0: lower, 1: upper, 2: both. wf: the stretch's weird flags (index - a), or None
-	work = [(k, 2)]
-	cur = k
-	while len(work) > 0:
-		it = work.pop()
-		c = it[0]
-		sd = it[1]
-		if c != cur:
-			if abs(path[cur][0] - path[c][0]) + abs(path[cur][1] - path[c][1]) == 1:
-				move(step_dir(path[cur][0], path[cur][1], path[c][0], path[c][1]))
-			else:
-				go(path[c][0], path[c][1])
-			cur = c
-		v = measure()
-		bd = None
-		bq = -1
-		bv = 0
-		bl = False
-		if sd != 1:
-			for e in LO[c]:
-				q = e[1]
-				if (dfr and ((q >= k and q < b) or q < f)) or (not dfr and q <= k):
-					w = measure(e[0])
-					if w - v > bv:
-						bv = w - v
-						bd = e[0]
-						bq = q
-						bl = True
-		if sd != 0:
-			for e in UP[c]:
-				q = e[1]
-				if (dfr and ((q >= k and q < b) or q < f)) or (not dfr and q <= k):
-					w = measure(e[0])
-					if v - w > bv:
-						bv = v - w
-						bd = e[0]
-						bq = q
-						bl = False
-		if bd != None:
-			swap(bd)
-			if wf != None:
-				t = wf[c - a]
-				wf[c - a] = wf[bq - a]
-				wf[bq - a] = t
-			# swapped with a lower neighbour: this cell got bigger (check its uppers), the
-			# neighbour smaller (check its lowers); the other way round for an upper one
-			if bl:
-				if MX[bq]:
-					work.append((bq, 0))
-				if MX[c]:
-					work.append((c, 1))
-			else:
-				if MX[bq]:
-					work.append((bq, 1))
-				if MX[c]:
-					work.append((c, 0))
-	if cur != k:
-		go_n(path[k][0], path[k][1], get_world_size())
 
 
 def sun_cut_job(i, d, lists, v):
@@ -4222,9 +4037,6 @@ PK_PERS_C = 1.4
 PK_STC = 0
 
 
-def pk_wet(i):
-	if get_water() < PK_WLO and num_items(Items.Water) >= 1 + (i % 3):
-		use_item(Items.Water)
 
 
 def pk_wet2(i):
@@ -4561,499 +4373,18 @@ def pumpkin_round(goal):
 # travel, planting, fixes and connectors, fitted to the simulator, in bd_cuts); any other size cuts the snake
 # evenly, away from the connectors, and fixes everything while planting.
 
-BANDS = {}
-BD_OFF = 0
-BD_GROW = 1.0
 
 
-def bd_cuts():
-	# n * 1000 + drones: (first cell of each stretch, cells fixed on the walk back). A function, so
-	# the table costs nothing until the first cactus round
-	return {12004: ([0, 24, 44, 72, 97], [9, 14, 5, 5]), 12008: ([0, 10, 20, 37, 53, 65, 73, 87, 97], [5, 4, 7, 5, 10, 2, 5, 5]), 16008: ([0, 20, 43, 66, 88, 112, 134, 159, 172], [8, 13, 15, 10, 8, 8, 8, 7]), 16016: ([0, 10, 19, 33, 46, 53, 69, 82, 97, 110, 126, 139, 146, 153, 159, 166, 172], [8, 3, 8, 11, 1, 14, 8, 13, 8, 14, 8, 5, 1, 4, 1, 1])}
 
 
-def bd_cells(n, s):
-	# the band on diagonals s and s + 1, as a staircase from the top-left end
-	r = []
-	for i in range(n):
-		if 0 <= s + 1 - i and s + 1 - i < n:
-			r.append((i, s + 1 - i))
-		if 0 <= s - i and s - i < n:
-			r.append((i, s - i))
-	return r
 
 
-def bd_path(n, o):
-	# the snake: bands on s = o - 3, o, o + 3, ..., every other one walked backwards, each joined
-	# to the next by a connector on s + 2 (dropping up to two cells at the band ends to reach it)
-	path = []
-	j = 0
-	ps = 0
-	s = o - 3
-	while s <= 2 * n - 2:
-		b = bd_cells(n, s)
-		if len(b) > 0:
-			if j % 2 == 1:
-				r = []
-				for k in range(len(b) - 1, -1, -1):
-					r.append(b[k])
-				b = r
-			if len(path) == 0:
-				path = b
-			else:
-				best = None
-				for da in range(3):
-					for db in range(3):
-						if da < len(path) and db < len(b):
-							E = path[len(path) - 1 - da]
-							F = b[db]
-							if E[0] + E[1] == ps + 1 and F[0] + F[1] == ps + 3:
-								for C in [(E[0] + 1, E[1]), (E[0], E[1] + 1)]:
-									if C[0] < n and C[1] < n and abs(C[0] - F[0]) + abs(C[1] - F[1]) == 1:
-										if best == None or da + db < best[0]:
-											best = (da + db, da, db, C)
-				if best == None:
-					return path
-				for _ in range(best[1]):
-					path.pop()
-				path.append(best[3])
-				for k in range(best[2], len(b)):
-					path.append(b[k])
-			ps = s
-			j += 1
-		s += 3
-	return path
 
 
-def bd_plan(n, d):
-	# (path, F, B, NB, MX, (cuts, walk backs), SP, LW, SQ, LO, UP), built once per size
-	key = n * 1000 + d
-	if key in BANDS:
-		return BANDS[key]
-	path = bd_path(n, BD_OFF)
-	L = len(path)
-	idx = {}
-	for k in range(L):
-		idx[path[k]] = k
-	F = [None]
-	B = [None]
-	NB = []
-	MX = []
-	for k in range(L):
-		x = path[k][0]
-		y = path[k][1]
-		if k < L - 1:
-			F.append(step_dir(x, y, path[k + 1][0], path[k + 1][1]))
-			B.append(step_dir(path[k + 1][0], path[k + 1][1], x, y))
-		# neighbours: (dir, index, is_lower)
-		nb = []
-		lo = 0
-		up = 0
-		if (x, y - 1) in idx:
-			nb.append((South, idx[(x, y - 1)], True))
-			lo += 1
-		if (x - 1, y) in idx:
-			nb.append((West, idx[(x - 1, y)], True))
-			lo += 1
-		if (x, y + 1) in idx:
-			nb.append((North, idx[(x, y + 1)], False))
-			up += 1
-		if (x + 1, y) in idx:
-			nb.append((East, idx[(x + 1, y)], False))
-			up += 1
-		NB.append(nb)
-		MX.append(lo > 0 and up > 0)
-	cuts = bd_cuts()
-	if key in cuts:
-		cut = cuts[key]
-	else:
-		# even stretches, cut away from mixed cells and their neighbours, nothing deferred
-		near = []
-		for k in range(L):
-			near.append(MX[k])
-		for k in range(L):
-			if MX[k]:
-				for e in NB[k]:
-					near[e[1]] = True
-		cs = [0]
-		cm = []
-		for i in range(1, d):
-			t = i * L // d
-			k = t
-			while k < L - 1 and (near[k] or near[k - 1]):
-				k += 1
-			k2 = t
-			while k2 > 1 and (near[k2] or near[k2 - 1]):
-				k2 -= 1
-			if t - k2 < k - t and not (near[k2] or near[k2 - 1]):
-				k = k2
-			if k <= cs[len(cs) - 1]:
-				k = cs[len(cs) - 1] + 1
-			cs.append(k)
-			cm.append(0)
-		cs.append(L)
-		cm.append(0)
-		cut = (cs, cm)
-	# SP / SQ: a pure cell whose only neighbour fixed before it is the previous cell (planting
-	# forwards) / the next cell (walking back), neither mixed: one compare-and-swap with it.
-	# LW: is cell k + 1 an upper neighbour of cell k? LO / UP: lower / upper neighbours (dir, index)
-	SP = []
-	SQ = []
-	LW = []
-	LO = []
-	UP = []
-	for k in range(L):
-		ear = []
-		lat = []
-		lo = []
-		up = []
-		lw = False
-		for e in NB[k]:
-			if e[1] < k:
-				ear.append(e)
-			else:
-				lat.append(e)
-			if e[2]:
-				lo.append((e[0], e[1]))
-			else:
-				up.append((e[0], e[1]))
-			if e[1] == k + 1:
-				lw = not e[2]
-		sp = None
-		if not MX[k] and len(ear) == 1 and ear[0][1] == k - 1 and not MX[k - 1]:
-			sp = (ear[0][0], ear[0][2])
-		sq = None
-		if not MX[k] and len(lat) == 1 and lat[0][1] == k + 1 and not MX[k + 1]:
-			sq = (lat[0][0], lat[0][2])
-		SP.append(sp)
-		SQ.append(sq)
-		LW.append(lw)
-		LO.append(lo)
-		UP.append(up)
-	plan = (path, F, B, NB, MX, cut, SP, LW, SQ, LO, UP)
-	BANDS[key] = plan
-	return plan
 
 
-def cactus3_job(i, d, a):
-	# Band layout: the antidiagonals x + y = 3 mod 4 stay empty but for one connector cell each
-	# (at a field edge), so the field is a chain of 3-wide bands. In a band the low and high
-	# diagonals only touch the middle one: fixing a middle cell (swap with its largest lower or
-	# smallest upper neighbour until it fits) only ever improves the other cells, so one pass over
-	# the middles sorts a band. Each connector, with the cells either side of it along the edge,
-	# is a short chain (one cell beside it is left empty for that), sorted by one drone.
-	# The tables come from cactus_round.
-	n = get_world_size()
-	CN = CJ_S[0]
-	DR = CJ_S[1]
-	JC = CJ_S[2]
-	px = []
-	py = []
-	for g in range(CJ_S[3][i], CJ_S[3][i + 1]):
-		x = g // n
-		y = g % n
-		if x % 2 == 1:
-			y = n - 1 - y
-		if CJ_S[4][i]:
-			px.insert(0, x)
-			py.insert(0, y)
-		else:
-			px.append(x)
-			py.append(y)
-	L = len(px)
-	wd = a[0]
-	R = a[1]
-	w0 = num_items(Items.Weird_Substance)
-	k1 = 0
-	while not (((px[k1] + py[k1]) % 4 != 3 and not (px[k1], py[k1]) in DR) or (px[k1], py[k1]) in CN):
-		k1 += 1
-	# sunflowers on my path's empty cells (a few ballast ones with fewer than 12 petals that
-	# stay, so 10 always stand)
-	sfi = {}
-	if a[2]:
-		for k in range(L):
-			x = px[k]
-			y = py[k]
-			if not (((x + y) % 4 != 3 and not (x, y) in DR) or (x, y) in CN):
-				sfi[k] = (x + 4 * y) % 6 == 0
-	is_cac = []
-	is_mid = []
-	is_wd = []
-	fdir = []
-	bdir = []
-	mid_f = []
-	for k in range(L):
-		x = px[k]
-		y = py[k]
-		cc = ((x + y) % 4 != 3 and not (x, y) in DR) or (x, y) in CN
-		is_cac.append(cc)
-		mm = (x + y) % 4 == 1 and not (x, y) in JC and not (x, y) in DR
-		is_mid.append(mm)
-		is_wd.append(wd and (x + 2 * y) % 5 == 0)
-		if mm:
-			mid_f.append((x < n - 1 and not (x + 1, y) in DR, y < n - 1 and not (x, y + 1) in DR, x > 0 and not (x - 1, y) in DR, y > 0 and not (x, y - 1) in DR))
-		else:
-			mid_f.append(None)
-		if k < L - 1:
-			fdir.append(step_dir(x, y, px[k + 1], py[k + 1]))
-		else:
-			fdir.append(None)
-		if k > 0:
-			bdir.append(step_dir(x, y, px[k - 1], py[k - 1]))
-		else:
-			bdir.append(None)
-	for r in range(R):
-		if r > 0:
-			# the harvest pops my cell
-			while get_entity_type() == Entities.Cactus:
-				pass
-		act = 0
-		if len(sfi) > 0:
-			p = (a[3] + r) % 7
-			if p == 0:
-				if a[4] - a[3] - r - 1 >= 2 + 4:
-					act = 1
-			elif p > 2:
-				act = 2
-				lv = 15 - (p - 2 - 1)
-		go_n(px[0], py[0], n)
-		tl = get_time()
-		e_cac = Entities.Cactus
-		e_sun = Entities.Sunflower
-		g_soil = Grounds.Soil
-		Lm1 = L - 1
-		if r > 0 and not wd:
-			for k in range(L):
-				if is_cac[k]:
-					plant(e_cac)
-					tl = get_time()
-				if k < Lm1:
-					move(fdir[k])
-		else:
-			for k in range(L):
-				if is_cac[k]:
-					e = get_entity_type()
-					if e != e_cac:
-						if e != None:
-							harvest()
-						if get_ground_type() != g_soil:
-							till()
-						plant(e_cac)
-						tl = get_time()
-				else:
-					e = get_entity_type()
-					if e != None and (wd or not k in sfi or e != e_sun):
-						harvest()
-				if k < Lm1:
-					move(fdir[k])
-		# back along the path: fix the middles
-		k = L - 1
-		while k >= 0:
-			if act > 0 and k in sfi:
-				if act == 1:
-					if get_entity_type() == None and num_items(Items.Carrot) > 2000:
-						soil()
-						plant(Entities.Sunflower)
-						if sfi[k]:
-							while measure() >= 12:
-								harvest()
-								plant(Entities.Sunflower)
-						else:
-							while measure() < 12:
-								harvest()
-								plant(Entities.Sunflower)
-				elif get_entity_type() == Entities.Sunflower and measure() >= lv and can_harvest():
-					harvest()
-			if is_mid[k]:
-				f = mid_f[k]
-				while True:
-					h = measure()
-					if h == None:
-						break
-					e = h
-					if f[0]:
-						e = measure(East)
-						while e == None:
-							e = measure(East)
-					nn = h
-					if f[1]:
-						nn = measure(North)
-						while nn == None:
-							nn = measure(North)
-					w = h
-					if f[2]:
-						w = measure(West)
-						while w == None:
-							w = measure(West)
-					s = h
-					if f[3]:
-						s = measure(South)
-						while s == None:
-							s = measure(South)
-					if w > s:
-						if w > h:
-							swap(West)
-							continue
-					elif s > h:
-						swap(South)
-						continue
-					if e < nn:
-						if e < h:
-							swap(East)
-							continue
-					elif nn < h:
-						swap(North)
-						continue
-					break
-			if is_wd[k] and num_items(Items.Weird_Substance) >= 1 and get_entity_type() == Entities.Cactus:
-				# a weird round: weird substance turns this cactus and its neighbours (the centres
-				# cover the field once)
-				use_item(Items.Weird_Substance)
-			if k > 0:
-				move(bdir[k])
-			k -= 1
-		for ch in CJ_S[5][i]:
-			cj_sort(ch)
-		tl += 1.0
-		while get_time() < tl:
-			pass
-		if r < R - 1:
-			# done: drone 0 harvests once every other drone has used two weird substance (the
-			# second use undoes the first's weird cactus), then all go on with the next round
-			if i == 0:
-				if len(sfi) > 0:
-					# a sunflower toggled weird by a drone's signal and cut (4 weird substance)
-					# would keep the count up: go on once it has stood still for a while
-					c0 = num_items(Items.Weird_Substance)
-					t0 = get_time()
-					while c0 > w0 - 2 * (d - 1):
-						c = num_items(Items.Weird_Substance)
-						if c != c0:
-							c0 = c
-							t0 = get_time()
-						elif get_time() > t0 + 2.5 and (c0 - w0 + 2 * (d - 1)) % 4 == 0:
-							break
-				else:
-					while num_items(Items.Weird_Substance) > w0 - 2 * (d - 1):
-						pass
-				if get_entity_type() != Entities.Cactus:
-					go(0, 0)
-				harvest()
-				w0 = num_items(Items.Weird_Substance)
-			else:
-				if get_entity_type() != Entities.Cactus:
-					go_n(px[k1], py[k1], n)
-				use_item(Items.Weird_Substance)
-				use_item(Items.Weird_Substance)
-	return 0
 
 
-def bd_job(i, d, x):
-	# stretch i: walk to its first cell a, plant forwards to b - 1 (fixing the cells before f as
-	# they are planted), fix the edge to the next stretch, walk back to f fixing the rest, then
-	# wait until the last cactus planted here has grown. x = (plan, weird)
-	pl = x[0]
-	wd = x[1]
-	path = pl[0]
-	F = pl[1]
-	B = pl[2]
-	MX = pl[4]
-	SP = pl[6]
-	SQ = pl[8]
-	LO = pl[9]
-	UP = pl[10]
-	a = pl[5][0][i]
-	b = pl[5][0][i + 1]
-	f = b - pl[5][1][i]
-	go_n(path[a][0], path[a][1], get_world_size())
-	tl = get_time()
-	wmin = 1.0
-	wf = None
-	if wd:
-		# weird flags of this stretch's cactus, kept through the swaps (index - a)
-		wf = []
-		for k in range(a, b):
-			wf.append(False)
-	for k in range(a, b):
-		if k > a:
-			move(F[k])
-		if get_entity_type() != Entities.Cactus:
-			clear_cell()
-			soil()
-			plant(Entities.Cactus)
-			wc = get_water()
-			if wc < wmin:
-				wmin = wc
-			tl = get_time()
-		if k > a and k < f:
-			sp = SP[k]
-			if sp == None:
-				bd_settle(k, a, f, b, False, LO, UP, MX, path, wf)
-			else:
-				v = measure()
-				w = measure(sp[0])
-				if sp[1]:
-					if w > v:
-						swap(sp[0])
-						if wd:
-							t = wf[k - a]
-							wf[k - a] = wf[k - a - 1]
-							wf[k - a - 1] = t
-				elif w < v:
-					swap(sp[0])
-					if wd:
-						t = wf[k - a]
-						wf[k - a] = wf[k - a - 1]
-						wf[k - a - 1] = t
-		if wd and k > a and not wf[k - a - 1]:
-			# weird substance turns this cactus and its planted neighbours. Used whenever the
-			# cactus before this one is not weird yet: everything behind stays weird, and a
-			# cactus left plain here (it was weird, or a swap moved a weird one in) is paired
-			# with the next one
-			if num_items(Items.Weird_Substance) >= 1:
-				use_item(Items.Weird_Substance)
-			elif num_items(Items.Fertilizer) >= 1:
-				use_item(Items.Fertilizer)
-			wf[k - a] = not wf[k - a]
-			for e in LO[k]:
-				if e[1] >= a and e[1] < k:
-					wf[e[1] - a] = not wf[e[1] - a]
-			for e in UP[k]:
-				if e[1] >= a and e[1] < k:
-					wf[e[1] - a] = not wf[e[1] - a]
-	if b < len(path):
-		# the edge to the next stretch's first cell, planted when its drone arrived
-		v = measure()
-		dd = F[b]
-		w = measure(dd)
-		if w != None:
-			if pl[7][b - 1]:
-				if w < v:
-					swap(dd)
-			elif w > v:
-				swap(dd)
-	k = b - 1
-	while k >= f:
-		sp = SQ[k]
-		if sp == None or k == f or k == b - 1:
-			bd_settle(k, a, f, b, True, LO, UP, MX, path, wf)
-		else:
-			v = measure()
-			w = measure(sp[0])
-			if sp[1]:
-				if w > v:
-					swap(sp[0])
-			elif w < v:
-				swap(sp[0])
-			# (the flags are not needed after the forward pass: swaps keep the count)
-		if k > f:
-			move(B[k])
-		k -= 1
-	# soil still carries water from the pumpkin rounds before this: scale the 1 s growth wait by it
-	t = tl + BD_GROW / (1.0 + 3.6 * wmin) + 0.04
-	while get_time() < t:
-		pass
-	return 0
 
 
 def bd_cells_n():
@@ -5076,86 +4407,8 @@ def bd_cells_n():
 	return c
 
 
-def cj_fix(k, ch, V, wl):
-	NB = ch[1][k]
-	while True:
-		h = measure()
-		while h == None:
-			h = measure()
-		V[k] = h
-		ml = -1
-		mu = 10
-		el = None
-		eu = None
-		for e in NB:
-			z = measure(DIRS[e[0]])
-			while z == None:
-				z = measure(DIRS[e[0]])
-			V[e[1]] = z
-			if e[2]:
-				if z > ml:
-					ml = z
-					el = e
-			elif z < mu:
-				mu = z
-				eu = e
-		if ml > h:
-			if mu < h and h - mu >= ml - h:
-				el = eu
-		elif mu < h:
-			el = eu
-		else:
-			break
-		swap(DIRS[el[0]])
-		V[k] = V[el[1]]
-		V[el[1]] = h
-		if el[1] < ch[2]:
-			wl[el[1]] = True
 
 
-def cj_sort(ch):
-	# one junction chain: every cell fixed in order, then (values kept in V) the nearest cell a
-	# swap may have put out of order, until none is
-	R = ch[0]
-	NB = ch[1]
-	m = ch[2]
-	V = []
-	wl = []
-	for _ in R:
-		V.append(-1)
-	for k in range(m):
-		wl.append(False)
-	for k in range(m):
-		go_n(R[k][0], R[k][1], get_world_size())
-		cj_fix(k, ch, V, wl)
-	while True:
-		x0 = get_pos_x()
-		y0 = get_pos_y()
-		best = -1
-		bd = 999
-		for k in range(m):
-			if wl[k]:
-				h = V[k]
-				bad = False
-				for e in NB[k]:
-					z = V[e[1]]
-					if e[2]:
-						if z > h:
-							bad = True
-					elif z < h:
-						bad = True
-				if bad:
-					dd = abs(R[k][0] - x0) + abs(R[k][1] - y0)
-					if dd < bd:
-						bd = dd
-						best = k
-				else:
-					wl[k] = False
-		if best < 0:
-			break
-		wl[best] = False
-		go_n(R[best][0], R[best][1], get_world_size())
-		cj_fix(best, ch, V, wl)
 
 
 # ---- m3 unified 3-wide cactus engine v22 (m3_v22_orig.py) ----
@@ -5174,7 +4427,7 @@ def b3_get_plan12():
 def b3_get_plan16():
 	global B3_PLAN_16_C
 	if B3_PLAN_16_C == None:
-		B3_PLAN_16_C = ((((0, 15, 13, None), (2, 15, 14, 1, (0,)), (2, 1, 0, 1, None), (0, 2, 0, None), (0, 2, 4, (0, 0, 0, 0)), (1, 2, 3, 2, (2,))), ((15, 13), (15, 14), (15, 15), (14, 14), (0, 0), (1, 0), (1, 1), (2, 0), (2, 2), (2, 3), (2, 4), (3, 3), (3, 2), (3, 1), (4, 2)), ((3, 2, True, True, True, True, ()), (2, 3, True, True, False, True, (3, 0)), (1, 0, True, True, True, False, (3, 2, 2, 2)), (15, 14, False, True, True, True, (3, 3, 2, 2))), (), ((15, 15), (0, 0), (3, 1), (2, 4)), (15, 14)), (((1, 4, 1, 1, None), (0, 8, 2, None), (2, 7, 2, 4, (3,))), ((4, 1), (5, 1), (4, 0), (6, 2), (7, 2), (8, 2), (7, 3), (6, 3), (5, 3), (5, 4), (4, 4), (4, 5), (5, 5), (6, 4), (4, 6), (3, 5)), ((4, 5, True, True, True, True, ()), (5, 4, True, True, True, True, (1, 2)), (6, 3, True, True, True, True, (1, 2)), (7, 2, True, True, True, False, (1, 2)), (4, 1, True, True, True, True, (3, 3, 3, 2))), (), ((6, 2), (5, 5)), (4, 1)), (((2, 3, 6, 3, None), (0, 2, 12, None), (1, 2, 11, 1, (2,))), ((3, 6), (3, 7), (2, 7), (2, 6), (2, 8), (1, 8), (1, 7), (1, 9), (0, 8), (2, 10), (2, 11), (3, 11), (2, 12)), ((2, 11, True, True, False, True, ()), (1, 8, True, True, True, True, (3, 2, 2, 2)), (2, 7, True, True, True, True, (1, 2)), (3, 6, True, True, True, True, (1, 2))), (), ((3, 6), (1, 7), (3, 11)), (3, 6)), (((1, 3, 10, 5, None),), ((3, 10), (4, 10), (4, 9), (3, 9), (5, 9), (5, 8), (4, 8), (6, 8), (6, 7), (5, 7), (7, 7), (7, 6), (6, 6), (8, 6), (7, 5)), ((7, 6, True, True, True, True, ()), (6, 7, True, True, True, True, (3, 0)), (5, 8, True, True, True, True, (3, 0)), (4, 9, True, True, True, True, (3, 0)), (3, 10, True, True, True, True, (3, 0))), (), ((4, 8), (6, 7), (8, 6)), (3, 10)), (((1, 8, 5, 5, None),), ((8, 5), (9, 5), (9, 4), (8, 4), (10, 4), (10, 3), (9, 3), (11, 3), (11, 2), (10, 2), (12, 2), (12, 1), (11, 1), (13, 1), (12, 0)), ((12, 1, True, True, True, True, ()), (11, 2, True, True, True, True, (3, 0)), (10, 3, True, True, True, True, (3, 0)), (9, 4, True, True, True, True, (3, 0)), (8, 5, True, True, True, True, (3, 0))), (), ((9, 3), (11, 2), (13, 1)), (8, 5)), (((0, 3, 13, None), (1, 4, 13, 5, (1,))), ((3, 13), (4, 13), (5, 13), (5, 12), (4, 12), (6, 12), (6, 11), (5, 11), (7, 11), (7, 10), (6, 10), (8, 10), (8, 9), (7, 9), (9, 9), (8, 8)), ((8, 9, True, True, True, True, ()), (7, 10, True, True, True, True, (3, 0)), (6, 11, True, True, True, True, (3, 0)), (5, 12, True, True, True, True, (3, 0)), (4, 13, True, False, True, True, (3, 0))), (), ((4, 13), (6, 12), (7, 9)), (4, 13)), (((1, 9, 8, 5, None),), ((9, 8), (10, 8), (10, 7), (9, 7), (11, 7), (11, 6), (10, 6), (12, 6), (12, 5), (11, 5), (13, 5), (13, 4), (12, 4), (14, 4), (13, 3)), ((13, 4, True, True, True, True, ()), (12, 5, True, True, True, True, (3, 0)), (11, 6, True, True, True, True, (3, 0)), (10, 7, True, True, True, True, (3, 0)), (9, 8, True, True, True, True, (3, 0))), (), ((9, 8), (11, 7), (12, 4)), (9, 8)), (((1, 14, 11, 1, None), (0, 13, 7, None), (2, 13, 8, 4, (0,))), ((14, 11), (15, 11), (14, 10), (13, 9), (13, 8), (13, 7), (12, 8), (12, 9), (12, 10), (11, 10), (11, 11), (10, 11), (10, 10), (11, 9), (10, 12), (9, 11)), ((10, 11, True, True, True, True, ()), (11, 10, True, True, True, True, (1, 2)), (12, 9, True, True, True, True, (1, 2)), (13, 8, False, True, True, True, (1, 2)), (14, 11, True, True, True, True, (1, 0, 0, 0))), (), ((12, 9), (10, 10)), (14, 11)), (((2, 9, 12, 3, None), (0, 11, 13, None), (1, 12, 13, 2, (1,))), ((9, 12), (9, 13), (8, 13), (8, 12), (8, 14), (7, 14), (7, 13), (7, 15), (6, 14), (11, 13), (12, 13), (12, 12), (13, 12), (13, 13), (14, 12), (13, 11)), ((13, 12, True, True, True, True, ()), (12, 13, True, False, True, True, (3, 0)), (7, 14, True, True, True, True, (3, 3, 3, 3, 3, 0)), (8, 13, True, True, True, True, (1, 2)), (9, 12, True, True, True, True, (1, 2))), (), ((9, 13), (7, 14), (13, 11)), (9, 12)), (((0, 0, 6, None), (0, 1, 5, (1, 2)), (0, 1, 4, (2,)), (0, 0, 4, (3,)), (0, 0, 5, (0,)), (0, 0, 3, (2, 2)), (0, 0, 2, (2,)), (0, 0, 1, (2,))), ((0, 6), (0, 5), (1, 5), (1, 4), (0, 4), (0, 3), (0, 2), (0, 1)), (), ((((0, 1), (0, 2), (0, 3), (0, 4), (1, 4), (0, 5), (1, 1), (0, 0), (1, 5), (2, 4), (0, 6)), ([(0, 1, False), (1, 6, False), (2, 7, True)], [(0, 2, False), (2, 0, True)], [(0, 3, False), (2, 1, True)], [(0, 5, False), (1, 4, False), (2, 2, True)], [(0, 8, False), (1, 9, False), (3, 3, True)], [(0, 10, False), (1, 8, False), (2, 3, True)]), 6, (((2, 7),), ((2, 0),), ((2, 1),), ((2, 2),), ((3, 3),), ((2, 3),)), (((0, 1), (1, 6)), ((0, 2),), ((0, 3),), ((0, 5), (1, 4)), ((0, 8), (1, 9)), ((0, 10), (1, 8))), (((), (0,), (0, 0), (0, 0, 0), (1, 0, 0, 0), (0, 0, 0, 0)), ((2,), (), (0,), (0, 0), (1, 0, 0), (0, 0, 0)), ((2, 2), (2,), (), (0,), (1, 0), (0, 0)), ((2, 2, 2), (2, 2), (2,), (), (1,), (0,)), ((3, 2, 2, 2), (3, 2, 2), (3, 2), (3,), (), (3, 0)), ((2, 2, 2, 2), (2, 2, 2), (2, 2), (2,), (1, 2), ()))),), ((0, 5),), (0, 5)), (((0, 10, 0, None), (0, 9, 1, (3, 0)), (0, 8, 1, (3,)), (0, 8, 0, (2,)), (0, 9, 0, (1,)), (0, 7, 0, (3, 3)), (0, 6, 0, (3,)), (0, 5, 0, (3,))), ((10, 0), (9, 0), (9, 1), (8, 1), (8, 0), (7, 0), (6, 0), (5, 0)), (), ((((5, 0), (6, 0), (7, 0), (8, 0), (8, 1), (9, 0), (5, 1), (4, 0), (8, 2), (9, 1), (10, 0)), ([(0, 6, False), (1, 1, False), (3, 7, True)], [(1, 2, False), (3, 0, True)], [(1, 3, False), (3, 1, True)], [(0, 4, False), (1, 5, False), (3, 2, True)], [(0, 8, False), (1, 9, False), (2, 3, True)], [(0, 9, False), (1, 10, False), (3, 3, True)]), 6, (((3, 7),), ((3, 0),), ((3, 1),), ((3, 2),), ((2, 3),), ((3, 3),)), (((0, 6), (1, 1)), ((1, 2),), ((1, 3),), ((0, 4), (1, 5)), ((0, 8), (1, 9)), ((0, 9), (1, 10))), (((), (1,), (1, 1), (1, 1, 1), (1, 1, 1, 0), (1, 1, 1, 1)), ((3,), (), (1,), (1, 1), (1, 1, 0), (1, 1, 1)), ((3, 3), (3,), (), (1,), (1, 0), (1, 1)), ((3, 3, 3), (3, 3), (3,), (), (0,), (1,)), ((3, 3, 3, 2), (3, 3, 2), (3, 2), (2,), (), (1, 2)), ((3, 3, 3, 3), (3, 3, 3), (3, 3), (3,), (3, 0), ()))),), ((10, 0), (8, 1), (5, 0)), (9, 0)), (((0, 0, 14, None), (0, 1, 13, (1, 2)), (0, 1, 12, (2,)), (0, 0, 12, (3,)), (0, 0, 13, (0,)), (0, 0, 11, (2, 2)), (0, 0, 10, (2,)), (0, 0, 9, (2,))), ((0, 14), (0, 13), (1, 13), (1, 12), (0, 12), (0, 11), (0, 10), (0, 9)), (), ((((0, 9), (0, 10), (0, 11), (0, 12), (1, 12), (0, 13), (1, 9), (0, 8), (1, 13), (2, 12), (0, 14)), ([(0, 1, False), (1, 6, False), (2, 7, True)], [(0, 2, False), (2, 0, True)], [(0, 3, False), (2, 1, True)], [(0, 5, False), (1, 4, False), (2, 2, True)], [(0, 8, False), (1, 9, False), (3, 3, True)], [(0, 10, False), (1, 8, False), (2, 3, True)]), 6, (((2, 7),), ((2, 0),), ((2, 1),), ((2, 2),), ((3, 3),), ((2, 3),)), (((0, 1), (1, 6)), ((0, 2),), ((0, 3),), ((0, 5), (1, 4)), ((0, 8), (1, 9)), ((0, 10), (1, 8))), (((), (0,), (0, 0), (0, 0, 0), (1, 0, 0, 0), (0, 0, 0, 0)), ((2,), (), (0,), (0, 0), (1, 0, 0), (0, 0, 0)), ((2, 2), (2,), (), (0,), (1, 0), (0, 0)), ((2, 2, 2), (2, 2), (2,), (), (1,), (0,)), ((3, 2, 2, 2), (3, 2, 2), (3, 2), (3,), (), (3, 0)), ((2, 2, 2, 2), (2, 2, 2), (2, 2), (2,), (1, 2), ()))),), ((1, 12), (0, 10)), (0, 13)), (((1, 14, 3, 1, None), (0, 15, 2, None), (0, 15, 1, (2,)), (0, 15, 0, (2,)), (0, 14, 0, (3,)), (0, 13, 0, (3,))), ((14, 3), (15, 3), (15, 2), (14, 2), (15, 1), (15, 0), (14, 0), (13, 0)), ((14, 3, True, True, True, True, ()),), ((((15, 2), (15, 1), (15, 0), (14, 0), (13, 0), (15, 3), (14, 2), (13, 1), (12, 0)), ([(0, 5, False), (2, 1, True), (3, 6, True)], [(0, 0, False), (2, 2, True)], [(0, 1, False), (3, 3, True)], [(1, 2, False), (3, 4, True)], [(0, 7, False), (1, 3, False), (3, 8, True)]), 5, (((2, 1), (3, 6)), ((2, 2),), ((3, 3),), ((3, 4),), ((3, 8),)), (((0, 5),), ((0, 0),), ((0, 1),), ((1, 2),), ((0, 7), (1, 3))), (((), (2,), (2, 2), (3, 2, 2), (3, 3, 2, 2)), ((0,), (), (2,), (3, 2), (3, 3, 2)), ((0, 0), (0,), (), (3,), (3, 3)), ((1, 0, 0), (1, 0), (1,), (), (3,)), ((1, 1, 0, 0), (1, 1, 0), (1, 1), (1,), ()))),), ((15, 0), (14, 3)), (13, 0)), (((0, 1, 15, None), (0, 2, 14, (1, 2)), (0, 3, 14, (1,)), (0, 3, 15, (0,)), (0, 2, 15, (3,)), (0, 4, 15, (1, 1)), (0, 5, 15, (1,)), (0, 6, 15, (1,))), ((1, 15), (2, 15), (2, 14), (3, 14), (3, 15), (4, 15), (5, 15), (6, 15)), (), ((((6, 15), (5, 15), (4, 15), (3, 15), (2, 15), (3, 14), (7, 15), (6, 14), (2, 14), (1, 15), (3, 13)), ([(1, 6, False), (2, 7, True), (3, 1, True)], [(1, 0, False), (3, 2, True)], [(1, 1, False), (3, 3, True)], [(1, 2, False), (2, 5, True), (3, 4, True)], [(1, 3, False), (2, 8, True), (3, 9, True)], [(0, 3, False), (2, 10, True), (3, 8, True)]), 6, (((2, 7), (3, 1)), ((3, 2),), ((3, 3),), ((2, 5), (3, 4)), ((2, 8), (3, 9)), ((2, 10), (3, 8))), (((1, 6),), ((1, 0),), ((1, 1),), ((1, 2),), ((1, 3),), ((0, 3),)), (((), (3,), (3, 3), (3, 3, 3), (3, 3, 3, 3), (3, 3, 3, 2)), ((1,), (), (3,), (3, 3), (3, 3, 3), (3, 3, 2)), ((1, 1), (1,), (), (3,), (3, 3), (3, 2)), ((1, 1, 1), (1, 1), (1,), (), (3,), (2,)), ((1, 1, 1, 1), (1, 1, 1), (1, 1), (1,), (), (1, 2)), ((1, 1, 1, 0), (1, 1, 0), (1, 0), (0,), (3, 0), ()))),), ((2, 14), (5, 15)), (3, 14)), (((0, 15, 5, None), (0, 14, 6, (3, 0)), (0, 14, 7, (0,)), (0, 15, 7, (1,)), (0, 15, 6, (2,)), (0, 15, 8, (0, 0)), (0, 15, 9, (0,)), (0, 15, 10, (0,))), ((15, 5), (15, 6), (14, 6), (14, 7), (15, 7), (15, 8), (15, 9), (15, 10)), (), ((((15, 10), (15, 9), (15, 8), (15, 7), (15, 6), (14, 7), (15, 11), (14, 10), (15, 5), (14, 6), (13, 7)), ([(0, 6, False), (2, 1, True), (3, 7, True)], [(0, 0, False), (2, 2, True)], [(0, 1, False), (2, 3, True)], [(0, 2, False), (2, 4, True), (3, 5, True)], [(0, 3, False), (2, 8, True), (3, 9, True)], [(1, 3, False), (2, 9, True), (3, 10, True)]), 6, (((2, 1), (3, 7)), ((2, 2),), ((2, 3),), ((2, 4), (3, 5)), ((2, 8), (3, 9)), ((2, 9), (3, 10))), (((0, 6),), ((0, 0),), ((0, 1),), ((0, 2),), ((0, 3),), ((1, 3),)), (((), (2,), (2, 2), (2, 2, 2), (2, 2, 2, 2), (3, 2, 2, 2)), ((0,), (), (2,), (2, 2), (2, 2, 2), (3, 2, 2)), ((0, 0), (0,), (), (2,), (2, 2), (3, 2)), ((0, 0, 0), (0, 0), (0,), (), (2,), (3,)), ((0, 0, 0, 0), (0, 0, 0), (0, 0), (0,), (), (3, 0)), ((1, 0, 0, 0), (1, 0, 0), (1, 0), (1,), (1, 2), ()))),), ((15, 5), (15, 10)), (14, 7)), (((0, 9, 15, None), (0, 10, 14, (1, 2)), (0, 11, 14, (1,)), (0, 11, 15, (0,)), (0, 10, 15, (3,)), (0, 12, 15, (1, 1)), (0, 13, 15, (1,)), (0, 14, 15, (1,))), ((9, 15), (10, 15), (10, 14), (11, 14), (11, 15), (12, 15), (13, 15), (14, 15)), (), ((((14, 15), (13, 15), (12, 15), (11, 15), (10, 15), (11, 14), (15, 15), (14, 14), (10, 14), (9, 15), (11, 13)), ([(1, 6, False), (2, 7, True), (3, 1, True)], [(1, 0, False), (3, 2, True)], [(1, 1, False), (3, 3, True)], [(1, 2, False), (2, 5, True), (3, 4, True)], [(1, 3, False), (2, 8, True), (3, 9, True)], [(0, 3, False), (2, 10, True), (3, 8, True)]), 6, (((2, 7), (3, 1)), ((3, 2),), ((3, 3),), ((2, 5), (3, 4)), ((2, 8), (3, 9)), ((2, 10), (3, 8))), (((1, 6),), ((1, 0),), ((1, 1),), ((1, 2),), ((1, 3),), ((0, 3),)), (((), (3,), (3, 3), (3, 3, 3), (3, 3, 3, 3), (3, 3, 3, 2)), ((1,), (), (3,), (3, 3), (3, 3, 3), (3, 3, 2)), ((1, 1), (1,), (), (3,), (3, 3), (3, 2)), ((1, 1, 1), (1, 1), (1,), (), (3,), (2,)), ((1, 1, 1, 1), (1, 1, 1), (1, 1), (1,), (), (1, 2)), ((1, 1, 1, 0), (1, 1, 0), (1, 0), (0,), (3, 0), ()))),), ((10, 15),), (11, 14)))
+		B3_PLAN_16_C = ((((1, 14, 11, 1, None), (0, 15, 13, None), (2, 15, 14, 1, (0,)), (1, 12, 13, 2, None)), ((14, 11), (15, 11), (14, 10), (15, 13), (15, 14), (14, 14), (15, 15), (12, 13), (13, 13), (12, 12), (13, 12), (14, 12), (13, 11)), ((13, 12, True, True, True, True, ()), (12, 13, True, False, True, True, (3, 0)), (14, 11, True, True, True, True, (1, 1, 2, 2)), (15, 14, False, True, True, True, (1, 0, 0, 0))), (), ((15, 15), (13, 11)), (14, 11)), (((1, 4, 1, 1, None), (0, 2, 0, None), (2, 1, 0, 1, (3,)), (1, 2, 3, 2, None)), ((4, 1), (5, 1), (4, 0), (2, 0), (1, 0), (0, 0), (1, 1), (2, 3), (3, 3), (2, 2), (3, 2), (4, 2), (3, 1)), ((3, 2, True, True, True, True, ()), (2, 3, True, True, False, True, (3, 0)), (4, 1, True, True, True, True, (1, 1, 2, 2)), (1, 0, True, True, True, False, (3, 3, 3, 2))), (), ((0, 0), (3, 1)), (4, 1)), (((2, 4, 5, 4, None), (1, 2, 11, 1, None)), ((4, 5), (3, 5), (4, 6), (3, 6), (2, 6), (3, 7), (2, 7), (1, 7), (2, 8), (1, 8), (0, 8), (1, 9), (2, 11), (3, 11), (2, 10)), ((2, 11, True, True, False, True, ()), (1, 8, True, True, True, True, (3, 2, 2, 2)), (2, 7, True, True, True, True, (1, 2)), (3, 6, True, True, True, True, (1, 2)), (4, 5, True, True, True, True, (1, 2))), (), ((3, 6), (1, 7), (3, 11)), (4, 5)), (((1, 3, 10, 5, None),), ((3, 10), (4, 10), (4, 9), (3, 9), (5, 9), (5, 8), (4, 8), (6, 8), (6, 7), (5, 7), (7, 7), (7, 6), (6, 6), (8, 6), (7, 5)), ((7, 6, True, True, True, True, ()), (6, 7, True, True, True, True, (3, 0)), (5, 8, True, True, True, True, (3, 0)), (4, 9, True, True, True, True, (3, 0)), (3, 10, True, True, True, True, (3, 0))), (), ((4, 8), (6, 7), (8, 6)), (3, 10)), (((1, 8, 5, 5, None),), ((8, 5), (9, 5), (9, 4), (8, 4), (10, 4), (10, 3), (9, 3), (11, 3), (11, 2), (10, 2), (12, 2), (12, 1), (11, 1), (13, 1), (12, 0)), ((12, 1, True, True, True, True, ()), (11, 2, True, True, True, True, (3, 0)), (10, 3, True, True, True, True, (3, 0)), (9, 4, True, True, True, True, (3, 0)), (8, 5, True, True, True, True, (3, 0))), (), ((9, 3), (11, 2), (13, 1)), (8, 5)), (((1, 4, 13, 5, None),), ((4, 13), (5, 13), (4, 12), (5, 12), (6, 12), (5, 11), (6, 11), (7, 11), (6, 10), (7, 10), (8, 10), (7, 9), (8, 9), (9, 9), (8, 8)), ((8, 9, True, True, True, True, ()), (7, 10, True, True, True, True, (3, 0)), (6, 11, True, True, True, True, (3, 0)), (5, 12, True, True, True, True, (3, 0)), (4, 13, True, False, True, True, (3, 0))), (), ((4, 13), (6, 12), (7, 9)), (4, 13)), (((1, 9, 8, 5, None),), ((9, 8), (10, 8), (10, 7), (9, 7), (11, 7), (11, 6), (10, 6), (12, 6), (12, 5), (11, 5), (13, 5), (13, 4), (12, 4), (14, 4), (13, 3)), ((13, 4, True, True, True, True, ()), (12, 5, True, True, True, True, (3, 0)), (11, 6, True, True, True, True, (3, 0)), (10, 7, True, True, True, True, (3, 0)), (9, 8, True, True, True, True, (3, 0))), (), ((9, 8), (11, 7), (12, 4)), (9, 8)), (((2, 13, 8, 5, None),), ((13, 8), (12, 8), (13, 9), (12, 9), (11, 9), (12, 10), (11, 10), (10, 10), (11, 11), (10, 11), (9, 11), (10, 12), (9, 12), (8, 12), (9, 13)), ((9, 12, True, True, True, True, ()), (10, 11, True, True, True, True, (1, 2)), (11, 10, True, True, True, True, (1, 2)), (12, 9, True, True, True, True, (1, 2)), (13, 8, False, True, True, True, (1, 2))), (), ((12, 9), (10, 10), (9, 13)), (13, 8)), (((2, 8, 13, 2, None), (2, 7, 2, 3, None)), ((8, 13), (7, 13), (8, 14), (7, 14), (6, 14), (7, 15), (7, 2), (6, 2), (7, 3), (6, 3), (5, 3), (6, 4), (5, 4), (4, 4), (5, 5)), ((5, 4, True, True, True, True, ()), (6, 3, True, True, True, True, (1, 2)), (7, 2, True, True, True, False, (1, 2)), (7, 14, True, True, True, True, (2, 2, 2, 2)), (8, 13, True, True, True, True, (1, 2))), (), ((7, 14), (6, 2), (5, 5)), (8, 13)), (((0, 0, 6, None), (0, 1, 5, (1, 2)), (0, 1, 4, (2,)), (0, 0, 4, (3,)), (0, 0, 5, (0,)), (0, 0, 3, (2, 2)), (0, 0, 2, (2,)), (0, 0, 1, (2,)), (0, 2, 4, None)), ((0, 6), (1, 5), (1, 4), (0, 4), (0, 5), (0, 3), (0, 2), (0, 1), (2, 4)), (), ((((0, 1), (0, 2), (0, 3), (0, 4), (1, 4), (0, 5), (1, 1), (0, 0), (1, 5), (2, 4), (0, 6)), ([(0, 1, False), (1, 6, False), (2, 7, True)], [(0, 2, False), (2, 0, True)], [(0, 3, False), (2, 1, True)], [(0, 5, False), (1, 4, False), (2, 2, True)], [(0, 8, False), (1, 9, False), (3, 3, True)], [(0, 10, False), (1, 8, False), (2, 3, True)]), 6, (((2, 7),), ((2, 0),), ((2, 1),), ((2, 2),), ((3, 3),), ((2, 3),)), (((0, 1), (1, 6)), ((0, 2),), ((0, 3),), ((0, 5), (1, 4)), ((0, 8), (1, 9)), ((0, 10), (1, 8))), (((), (0,), (0, 0), (0, 0, 0), (1, 0, 0, 0), (0, 0, 0, 0)), ((2,), (), (0,), (0, 0), (1, 0, 0), (0, 0, 0)), ((2, 2), (2,), (), (0,), (1, 0), (0, 0)), ((2, 2, 2), (2, 2), (2,), (), (1,), (0,)), ((3, 2, 2, 2), (3, 2, 2), (3, 2), (3,), (), (3, 0)), ((2, 2, 2, 2), (2, 2, 2), (2, 2), (2,), (1, 2), ()))),), ((0, 5), (2, 4)), (0, 5)), (((0, 10, 0, None), (0, 9, 1, (3, 0)), (0, 8, 1, (3,)), (0, 8, 0, (2,)), (0, 9, 0, (1,)), (0, 7, 0, (3, 3)), (0, 6, 0, (3,)), (0, 5, 0, (3,)), (0, 8, 2, None)), ((10, 0), (9, 1), (8, 1), (8, 0), (9, 0), (7, 0), (6, 0), (5, 0), (8, 2)), (), ((((5, 0), (6, 0), (7, 0), (8, 0), (8, 1), (9, 0), (5, 1), (4, 0), (8, 2), (9, 1), (10, 0)), ([(0, 6, False), (1, 1, False), (3, 7, True)], [(1, 2, False), (3, 0, True)], [(1, 3, False), (3, 1, True)], [(0, 4, False), (1, 5, False), (3, 2, True)], [(0, 8, False), (1, 9, False), (2, 3, True)], [(0, 9, False), (1, 10, False), (3, 3, True)]), 6, (((3, 7),), ((3, 0),), ((3, 1),), ((3, 2),), ((2, 3),), ((3, 3),)), (((0, 6), (1, 1)), ((1, 2),), ((1, 3),), ((0, 4), (1, 5)), ((0, 8), (1, 9)), ((0, 9), (1, 10))), (((), (1,), (1, 1), (1, 1, 1), (1, 1, 1, 0), (1, 1, 1, 1)), ((3,), (), (1,), (1, 1), (1, 1, 0), (1, 1, 1)), ((3, 3), (3,), (), (1,), (1, 0), (1, 1)), ((3, 3, 3), (3, 3), (3,), (), (0,), (1,)), ((3, 3, 3, 2), (3, 3, 2), (3, 2), (2,), (), (1, 2)), ((3, 3, 3, 3), (3, 3, 3), (3, 3), (3,), (3, 0), ()))),), ((10, 0), (8, 1), (5, 0)), (9, 0)), (((0, 0, 14, None), (0, 1, 13, (1, 2)), (0, 1, 12, (2,)), (0, 0, 12, (3,)), (0, 0, 13, (0,)), (0, 0, 11, (2, 2)), (0, 0, 10, (2,)), (0, 0, 9, (2,)), (0, 2, 12, None)), ((0, 14), (1, 13), (1, 12), (0, 12), (0, 13), (0, 11), (0, 10), (0, 9), (2, 12)), (), ((((0, 9), (0, 10), (0, 11), (0, 12), (1, 12), (0, 13), (1, 9), (0, 8), (1, 13), (2, 12), (0, 14)), ([(0, 1, False), (1, 6, False), (2, 7, True)], [(0, 2, False), (2, 0, True)], [(0, 3, False), (2, 1, True)], [(0, 5, False), (1, 4, False), (2, 2, True)], [(0, 8, False), (1, 9, False), (3, 3, True)], [(0, 10, False), (1, 8, False), (2, 3, True)]), 6, (((2, 7),), ((2, 0),), ((2, 1),), ((2, 2),), ((3, 3),), ((2, 3),)), (((0, 1), (1, 6)), ((0, 2),), ((0, 3),), ((0, 5), (1, 4)), ((0, 8), (1, 9)), ((0, 10), (1, 8))), (((), (0,), (0, 0), (0, 0, 0), (1, 0, 0, 0), (0, 0, 0, 0)), ((2,), (), (0,), (0, 0), (1, 0, 0), (0, 0, 0)), ((2, 2), (2,), (), (0,), (1, 0), (0, 0)), ((2, 2, 2), (2, 2), (2,), (), (1,), (0,)), ((3, 2, 2, 2), (3, 2, 2), (3, 2), (3,), (), (3, 0)), ((2, 2, 2, 2), (2, 2, 2), (2, 2), (2,), (1, 2), ()))),), ((1, 12), (0, 10)), (0, 13)), (((1, 14, 3, 1, None), (0, 15, 2, None), (0, 15, 1, (2,)), (0, 15, 0, (2,)), (0, 14, 0, (3,)), (0, 13, 0, (3,))), ((14, 3), (15, 3), (15, 2), (14, 2), (15, 1), (15, 0), (14, 0), (13, 0)), ((14, 3, True, True, True, True, ()),), ((((15, 2), (15, 1), (15, 0), (14, 0), (13, 0), (15, 3), (14, 2), (13, 1), (12, 0)), ([(0, 5, False), (2, 1, True), (3, 6, True)], [(0, 0, False), (2, 2, True)], [(0, 1, False), (3, 3, True)], [(1, 2, False), (3, 4, True)], [(0, 7, False), (1, 3, False), (3, 8, True)]), 5, (((2, 1), (3, 6)), ((2, 2),), ((3, 3),), ((3, 4),), ((3, 8),)), (((0, 5),), ((0, 0),), ((0, 1),), ((1, 2),), ((0, 7), (1, 3))), (((), (2,), (2, 2), (3, 2, 2), (3, 3, 2, 2)), ((0,), (), (2,), (3, 2), (3, 3, 2)), ((0, 0), (0,), (), (3,), (3, 3)), ((1, 0, 0), (1, 0), (1,), (), (3,)), ((1, 1, 0, 0), (1, 1, 0), (1, 1), (1,), ()))),), ((15, 0), (14, 3)), (13, 0)), (((0, 1, 15, None), (0, 2, 14, (1, 2)), (0, 3, 14, (1,)), (0, 3, 15, (0,)), (0, 2, 15, (3,)), (0, 4, 15, (1, 1)), (0, 5, 15, (1,)), (0, 6, 15, (1,)), (0, 3, 13, None)), ((1, 15), (2, 14), (3, 14), (3, 15), (2, 15), (4, 15), (5, 15), (6, 15), (3, 13)), (), ((((6, 15), (5, 15), (4, 15), (3, 15), (2, 15), (3, 14), (7, 15), (6, 14), (2, 14), (1, 15), (3, 13)), ([(1, 6, False), (2, 7, True), (3, 1, True)], [(1, 0, False), (3, 2, True)], [(1, 1, False), (3, 3, True)], [(1, 2, False), (2, 5, True), (3, 4, True)], [(1, 3, False), (2, 8, True), (3, 9, True)], [(0, 3, False), (2, 10, True), (3, 8, True)]), 6, (((2, 7), (3, 1)), ((3, 2),), ((3, 3),), ((2, 5), (3, 4)), ((2, 8), (3, 9)), ((2, 10), (3, 8))), (((1, 6),), ((1, 0),), ((1, 1),), ((1, 2),), ((1, 3),), ((0, 3),)), (((), (3,), (3, 3), (3, 3, 3), (3, 3, 3, 3), (3, 3, 3, 2)), ((1,), (), (3,), (3, 3), (3, 3, 3), (3, 3, 2)), ((1, 1), (1,), (), (3,), (3, 3), (3, 2)), ((1, 1, 1), (1, 1), (1,), (), (3,), (2,)), ((1, 1, 1, 1), (1, 1, 1), (1, 1), (1,), (), (1, 2)), ((1, 1, 1, 0), (1, 1, 0), (1, 0), (0,), (3, 0), ()))),), ((2, 14), (5, 15)), (3, 14)), (((0, 15, 5, None), (0, 14, 6, (3, 0)), (0, 14, 7, (0,)), (0, 15, 7, (1,)), (0, 15, 6, (2,)), (0, 15, 8, (0, 0)), (0, 15, 9, (0,)), (0, 15, 10, (0,)), (0, 13, 7, None)), ((15, 5), (14, 6), (14, 7), (15, 7), (15, 6), (15, 8), (15, 9), (15, 10), (13, 7)), (), ((((15, 10), (15, 9), (15, 8), (15, 7), (15, 6), (14, 7), (15, 11), (14, 10), (15, 5), (14, 6), (13, 7)), ([(0, 6, False), (2, 1, True), (3, 7, True)], [(0, 0, False), (2, 2, True)], [(0, 1, False), (2, 3, True)], [(0, 2, False), (2, 4, True), (3, 5, True)], [(0, 3, False), (2, 8, True), (3, 9, True)], [(1, 3, False), (2, 9, True), (3, 10, True)]), 6, (((2, 1), (3, 7)), ((2, 2),), ((2, 3),), ((2, 4), (3, 5)), ((2, 8), (3, 9)), ((2, 9), (3, 10))), (((0, 6),), ((0, 0),), ((0, 1),), ((0, 2),), ((0, 3),), ((1, 3),)), (((), (2,), (2, 2), (2, 2, 2), (2, 2, 2, 2), (3, 2, 2, 2)), ((0,), (), (2,), (2, 2), (2, 2, 2), (3, 2, 2)), ((0, 0), (0,), (), (2,), (2, 2), (3, 2)), ((0, 0, 0), (0, 0), (0,), (), (2,), (3,)), ((0, 0, 0, 0), (0, 0, 0), (0, 0), (0,), (), (3, 0)), ((1, 0, 0, 0), (1, 0, 0), (1, 0), (1,), (1, 2), ()))),), ((15, 5), (15, 10)), (14, 7)), (((0, 9, 15, None), (0, 10, 14, (1, 2)), (0, 11, 14, (1,)), (0, 11, 15, (0,)), (0, 10, 15, (3,)), (0, 12, 15, (1, 1)), (0, 13, 15, (1,)), (0, 14, 15, (1,)), (0, 11, 13, None)), ((9, 15), (10, 14), (11, 14), (11, 15), (10, 15), (12, 15), (13, 15), (14, 15), (11, 13)), (), ((((14, 15), (13, 15), (12, 15), (11, 15), (10, 15), (11, 14), (15, 15), (14, 14), (10, 14), (9, 15), (11, 13)), ([(1, 6, False), (2, 7, True), (3, 1, True)], [(1, 0, False), (3, 2, True)], [(1, 1, False), (3, 3, True)], [(1, 2, False), (2, 5, True), (3, 4, True)], [(1, 3, False), (2, 8, True), (3, 9, True)], [(0, 3, False), (2, 10, True), (3, 8, True)]), 6, (((2, 7), (3, 1)), ((3, 2),), ((3, 3),), ((2, 5), (3, 4)), ((2, 8), (3, 9)), ((2, 10), (3, 8))), (((1, 6),), ((1, 0),), ((1, 1),), ((1, 2),), ((1, 3),), ((0, 3),)), (((), (3,), (3, 3), (3, 3, 3), (3, 3, 3, 3), (3, 3, 3, 2)), ((1,), (), (3,), (3, 3), (3, 3, 3), (3, 3, 2)), ((1, 1), (1,), (), (3,), (3, 3), (3, 2)), ((1, 1, 1), (1, 1), (1,), (), (3,), (2,)), ((1, 1, 1, 1), (1, 1, 1), (1, 1), (1,), (), (1, 2)), ((1, 1, 1, 0), (1, 1, 0), (1, 0), (0,), (3, 0), ()))),), ((10, 15),), (11, 14)))
 	return B3_PLAN_16_C
 
 def b3_pk_se(cnt, gt, can_wat, is_r0):
@@ -5188,13 +4441,10 @@ def b3_pk_se(cnt, gt, can_wat, is_r0):
 		if is_r0 and can_wat and w < 0.14 and num_items(i_wat) >= 1:
 			use_item(i_wat)
 			w = get_water()
-		elif last and can_wat and w < 0.25 and num_items(i_wat) >= 3:
+		elif last and can_wat and ((w < 0.25 and num_items(i_wat) >= 3) or (w < 0.50 and num_items(i_wat) >= 20)):
 			use_item(i_wat)
 			w = get_water()
 		wm = w
-		t = get_time() + 1.0 / (1.0 + 3.8 * wm) + 0.03
-		if t > gt:
-			gt = t
 		v = measure()
 		if pd:
 			if v <= 3:
@@ -5206,9 +4456,6 @@ def b3_pk_se(cnt, gt, can_wat, is_r0):
 					w = get_water()
 				if w < wm:
 					wm = w
-				t = get_time() + 1.0 / (1.0 + 3.8 * wm) + 0.03
-				if t > gt:
-					gt = t
 				swap(North)
 				plant(e_cac)
 				w = get_water()
@@ -5217,9 +4464,6 @@ def b3_pk_se(cnt, gt, can_wat, is_r0):
 					w = get_water()
 				if w < wm:
 					wm = w
-				t = get_time() + 1.0 / (1.0 + 3.8 * wm) + 0.03
-				if t > gt:
-					gt = t
 				pd = False
 				move(East)
 				plant(e_cac)
@@ -5227,7 +4471,7 @@ def b3_pk_se(cnt, gt, can_wat, is_r0):
 				if is_r0 and can_wat and w < 0.14 and num_items(i_wat) >= 1:
 					use_item(i_wat)
 					w = get_water()
-				elif last and can_wat and w < 0.25 and num_items(i_wat) >= 3:
+				elif last and can_wat and ((w < 0.25 and num_items(i_wat) >= 3) or (w < 0.50 and num_items(i_wat) >= 20)):
 					use_item(i_wat)
 					w = get_water()
 				if w < wm:
@@ -5247,9 +4491,6 @@ def b3_pk_se(cnt, gt, can_wat, is_r0):
 					w = get_water()
 				if w < wm:
 					wm = w
-				t = get_time() + 1.0 / (1.0 + 3.8 * wm) + 0.03
-				if t > gt:
-					gt = t
 				v = measure()
 				pd = False
 		if v >= 6 or (last and v >= 5):
@@ -5261,16 +4502,13 @@ def b3_pk_se(cnt, gt, can_wat, is_r0):
 				w = get_water()
 			if w < wm:
 				wm = w
-			t = get_time() + 1.0 / (1.0 + 3.8 * wm) + 0.03
-			if t > gt:
-				gt = t
 			move(South)
 			plant(e_cac)
 			w = get_water()
 			if is_r0 and can_wat and w < 0.14 and num_items(i_wat) >= 1:
 				use_item(i_wat)
 				w = get_water()
-			elif last and can_wat and w < 0.25 and num_items(i_wat) >= 3:
+			elif last and can_wat and ((w < 0.25 and num_items(i_wat) >= 3) or (w < 0.50 and num_items(i_wat) >= 20)):
 				use_item(i_wat)
 				w = get_water()
 			if w < wm:
@@ -5289,16 +4527,13 @@ def b3_pk_se(cnt, gt, can_wat, is_r0):
 				w = get_water()
 			if w < wm:
 				wm = w
-			t = get_time() + 1.0 / (1.0 + 3.8 * wm) + 0.03
-			if t > gt:
-				gt = t
 			move(East)
 			plant(e_cac)
 			w = get_water()
 			if is_r0 and can_wat and w < 0.14 and num_items(i_wat) >= 1:
 				use_item(i_wat)
 				w = get_water()
-			elif last and can_wat and w < 0.25 and num_items(i_wat) >= 3:
+			elif last and can_wat and ((w < 0.25 and num_items(i_wat) >= 3) or (w < 0.50 and num_items(i_wat) >= 20)):
 				use_item(i_wat)
 				w = get_water()
 			if w < wm:
@@ -5335,13 +4570,10 @@ def b3_pk_nw(cnt, gt, can_wat, is_r0):
 		if is_r0 and can_wat and w < 0.14 and num_items(i_wat) >= 1:
 			use_item(i_wat)
 			w = get_water()
-		elif last and can_wat and w < 0.25 and num_items(i_wat) >= 3:
+		elif last and can_wat and ((w < 0.25 and num_items(i_wat) >= 3) or (w < 0.50 and num_items(i_wat) >= 20)):
 			use_item(i_wat)
 			w = get_water()
 		wm = w
-		t = get_time() + 1.0 / (1.0 + 3.8 * wm) + 0.03
-		if t > gt:
-			gt = t
 		v = measure()
 		if pd:
 			if v <= 3:
@@ -5353,9 +4585,6 @@ def b3_pk_nw(cnt, gt, can_wat, is_r0):
 					w = get_water()
 				if w < wm:
 					wm = w
-				t = get_time() + 1.0 / (1.0 + 3.8 * wm) + 0.03
-				if t > gt:
-					gt = t
 				swap(East)
 				plant(e_cac)
 				w = get_water()
@@ -5364,9 +4593,6 @@ def b3_pk_nw(cnt, gt, can_wat, is_r0):
 					w = get_water()
 				if w < wm:
 					wm = w
-				t = get_time() + 1.0 / (1.0 + 3.8 * wm) + 0.03
-				if t > gt:
-					gt = t
 				pd = False
 				move(North)
 				plant(e_cac)
@@ -5374,7 +4600,7 @@ def b3_pk_nw(cnt, gt, can_wat, is_r0):
 				if is_r0 and can_wat and w < 0.14 and num_items(i_wat) >= 1:
 					use_item(i_wat)
 					w = get_water()
-				elif last and can_wat and w < 0.25 and num_items(i_wat) >= 3:
+				elif last and can_wat and ((w < 0.25 and num_items(i_wat) >= 3) or (w < 0.50 and num_items(i_wat) >= 20)):
 					use_item(i_wat)
 					w = get_water()
 				if w < wm:
@@ -5394,9 +4620,6 @@ def b3_pk_nw(cnt, gt, can_wat, is_r0):
 					w = get_water()
 				if w < wm:
 					wm = w
-				t = get_time() + 1.0 / (1.0 + 3.8 * wm) + 0.03
-				if t > gt:
-					gt = t
 				v = measure()
 				pd = False
 		if v >= 6 or (last and v >= 5):
@@ -5408,16 +4631,13 @@ def b3_pk_nw(cnt, gt, can_wat, is_r0):
 				w = get_water()
 			if w < wm:
 				wm = w
-			t = get_time() + 1.0 / (1.0 + 3.8 * wm) + 0.03
-			if t > gt:
-				gt = t
 			move(West)
 			plant(e_cac)
 			w = get_water()
 			if is_r0 and can_wat and w < 0.14 and num_items(i_wat) >= 1:
 				use_item(i_wat)
 				w = get_water()
-			elif last and can_wat and w < 0.25 and num_items(i_wat) >= 3:
+			elif last and can_wat and ((w < 0.25 and num_items(i_wat) >= 3) or (w < 0.50 and num_items(i_wat) >= 20)):
 				use_item(i_wat)
 				w = get_water()
 			if w < wm:
@@ -5436,16 +4656,13 @@ def b3_pk_nw(cnt, gt, can_wat, is_r0):
 				w = get_water()
 			if w < wm:
 				wm = w
-			t = get_time() + 1.0 / (1.0 + 3.8 * wm) + 0.03
-			if t > gt:
-				gt = t
 			move(North)
 			plant(e_cac)
 			w = get_water()
 			if is_r0 and can_wat and w < 0.14 and num_items(i_wat) >= 1:
 				use_item(i_wat)
 				w = get_water()
-			elif last and can_wat and w < 0.25 and num_items(i_wat) >= 3:
+			elif last and can_wat and ((w < 0.25 and num_items(i_wat) >= 3) or (w < 0.50 and num_items(i_wat) >= 20)):
 				use_item(i_wat)
 				w = get_water()
 			if w < wm:
@@ -5472,6 +4689,42 @@ def b3_pk_nw(cnt, gt, can_wat, is_r0):
 	return gt
 
 def b3_fix_mid(f0, f1, f2, f3):
+	if f0 and f1 and f2 and f3:
+		while True:
+			h = measure()
+			if h == None:
+				plant(Entities.Cactus)
+				h = measure()
+			while h == None or h > 9:
+				h = measure()
+			w = measure(West)
+			while w == None or w > 9:
+				w = measure(West)
+			s = measure(South)
+			while s == None or s > 9:
+				s = measure(South)
+			if w > s:
+				if w > h:
+					swap(West)
+					continue
+			elif s > h:
+				swap(South)
+				continue
+			e = measure(East)
+			while e == None or e > 9:
+				e = measure(East)
+			nn = measure(North)
+			while nn == None or nn > 9:
+				nn = measure(North)
+			if e < nn:
+				if e < h:
+					swap(East)
+					continue
+			elif nn < h:
+				swap(North)
+				continue
+			break
+		return
 	while True:
 		h = measure()
 		if h == None:
@@ -5479,16 +4732,6 @@ def b3_fix_mid(f0, f1, f2, f3):
 			h = measure()
 		while h == None or h > 9:
 			h = measure()
-		e = h
-		if f0:
-			e = measure(East)
-			while e == None or e > 9:
-				e = measure(East)
-		nn = h
-		if f1:
-			nn = measure(North)
-			while nn == None or nn > 9:
-				nn = measure(North)
 		w = h
 		if f2:
 			w = measure(West)
@@ -5506,6 +4749,16 @@ def b3_fix_mid(f0, f1, f2, f3):
 		elif s > h:
 			swap(South)
 			continue
+		e = h
+		if f0:
+			e = measure(East)
+			while e == None or e > 9:
+				e = measure(East)
+		nn = h
+		if f1:
+			nn = measure(North)
+			while nn == None or nn > 9:
+				nn = measure(North)
 		if e < nn:
 			if e < h:
 				swap(East)
@@ -5517,6 +4770,30 @@ def b3_fix_mid(f0, f1, f2, f3):
 
 def b3_cj_fix(k, lo_nb, up_nb, m, V, wl):
 	ds = DIRS
+	nl = len(lo_nb)
+	nu = len(up_nb)
+	if nl == 1:
+		e0 = lo_nb[0]
+		ld0 = ds[e0[0]]
+		lj0 = e0[1]
+	else:
+		e0 = lo_nb[0]
+		ld0 = ds[e0[0]]
+		lj0 = e0[1]
+		e1 = lo_nb[1]
+		ld1 = ds[e1[0]]
+		lj1 = e1[1]
+	if nu == 1:
+		u0 = up_nb[0]
+		ud0 = ds[u0[0]]
+		uj0 = u0[1]
+	else:
+		u0 = up_nb[0]
+		ud0 = ds[u0[0]]
+		uj0 = u0[1]
+		u1 = up_nb[1]
+		ud1 = ds[u1[0]]
+		uj1 = u1[1]
 	while True:
 		h = measure()
 		if h == None:
@@ -5525,46 +4802,79 @@ def b3_cj_fix(k, lo_nb, up_nb, m, V, wl):
 		while h == None or h > 9:
 			h = measure()
 		V[k] = h
-		ml = -1
-		el = -1
-		ej = -1
-		for e in lo_nb:
-			z = measure(ds[e[0]])
-			while z == None or z > 9:
-				z = measure(ds[e[0]])
-			V[e[1]] = z
-			if z > ml:
-				ml = z
-				el = e[0]
-				ej = e[1]
-		if ml > h:
-			if swap(ds[el]):
-				V[k] = ml
-				V[ej] = h
-				if ej < m:
-					wl[ej] = True
-			continue
-		mu = 10
-		eu = -1
-		uj = -1
-		for e in up_nb:
-			z = measure(ds[e[0]])
-			while z == None or z > 9:
-				z = measure(ds[e[0]])
-			V[e[1]] = z
-			if z < mu:
-				mu = z
-				eu = e[0]
-				uj = e[1]
-		if mu < h:
-			if swap(ds[eu]):
-				V[k] = mu
-				V[uj] = h
-				if uj < m:
-					wl[uj] = True
-			continue
+		if nl == 1:
+			z0 = measure(ld0)
+			while z0 == None or z0 > 9:
+				z0 = measure(ld0)
+			V[lj0] = z0
+			if z0 > h:
+				if swap(ld0):
+					V[k] = z0
+					V[lj0] = h
+					if lj0 < m:
+						wl[lj0] = True
+				continue
+		else:
+			z0 = measure(ld0)
+			while z0 == None or z0 > 9:
+				z0 = measure(ld0)
+			V[lj0] = z0
+			z1 = measure(ld1)
+			while z1 == None or z1 > 9:
+				z1 = measure(ld1)
+			V[lj1] = z1
+			if z0 >= z1:
+				if z0 > h:
+					if swap(ld0):
+						V[k] = z0
+						V[lj0] = h
+						if lj0 < m:
+							wl[lj0] = True
+					continue
+			elif z1 > h:
+				if swap(ld1):
+					V[k] = z1
+					V[lj1] = h
+					if lj1 < m:
+						wl[lj1] = True
+				continue
+		if nu == 1:
+			v0 = measure(ud0)
+			while v0 == None or v0 > 9:
+				v0 = measure(ud0)
+			V[uj0] = v0
+			if v0 < h:
+				if swap(ud0):
+					V[k] = v0
+					V[uj0] = h
+					if uj0 < m:
+						wl[uj0] = True
+				continue
+		else:
+			v0 = measure(ud0)
+			while v0 == None or v0 > 9:
+				v0 = measure(ud0)
+			V[uj0] = v0
+			v1 = measure(ud1)
+			while v1 == None or v1 > 9:
+				v1 = measure(ud1)
+			V[uj1] = v1
+			if v0 <= v1:
+				if v0 < h:
+					if swap(ud0):
+						V[k] = v0
+						V[uj0] = h
+						if uj0 < m:
+							wl[uj0] = True
+					continue
+			elif v1 < h:
+				if swap(ud1):
+					V[k] = v1
+					V[uj1] = h
+					if uj1 < m:
+						wl[uj1] = True
+				continue
 		break
-
 def b3_cj_sort(ch, n):
 	R = ch[0]
 	NB = ch[1]
@@ -5593,24 +4903,24 @@ def b3_cj_sort(ch, n):
 		row_m = JMOV[cur]
 		for k in range(m):
 			if wl[k]:
-				h = V[k]
-				bad = False
-				for e in NB[k]:
-					z = V[e[1]]
-					if e[2]:
-						if z > h:
+				dd = len(row_m[k])
+				if dd < bd:
+					h = V[k]
+					bad = False
+					for e in LO_J[k]:
+						if V[e[1]] > h:
 							bad = True
 							break
-					elif z < h:
-						bad = True
-						break
-				if bad:
-					dd = len(row_m[k])
-					if dd < bd:
+					if not bad:
+						for e in UP_J[k]:
+							if V[e[1]] < h:
+								bad = True
+								break
+					if bad:
 						bd = dd
 						best = k
-				else:
-					wl[k] = False
+					else:
+						wl[k] = False
 		if best < 0:
 			break
 		wl[best] = False
@@ -5636,14 +4946,17 @@ def b3_job12(i, d, a):
 	g_soil = Grounds.Soil
 	i_wat = Items.Water
 	i_ws = Items.Weird_Substance
+	i_cac = Items.Cactus
 	ds = DIRS
 	w0 = num_items(i_ws)
 	nops = len(ops)
+	x0 = ops[0][1]
+	y0 = ops[0][2]
+	c_pre = 0
 	for r in range(R):
-		if r > 0:
-			while get_entity_type() == e_cac:
+		if r > 0 and i != 0:
+			while num_items(i_cac) == c_pre:
 				pass
-			w0 = num_items(i_ws)
 		wm = wmodes[r]
 		gt = 0.0
 		if cl0 or r > 0:
@@ -5651,12 +4964,13 @@ def b3_job12(i, d, a):
 				op = ops[oi]
 				oc = op[0]
 				if oc == 0:
-					mv = op[3]
-					if mv != None:
-						for md in mv:
-							move(ds[md])
-					else:
-						go_n(op[1], op[2], n)
+					if oi > 0 or r == 0:
+						mv = op[3]
+						if mv != None:
+							for md in mv:
+								move(ds[md])
+						else:
+							go_n(op[1], op[2], n)
 					plant(e_cac)
 					w = get_water()
 					if w < 0.14 and num_items(i_wat) >= 2:
@@ -5669,12 +4983,13 @@ def b3_job12(i, d, a):
 					if t > gt:
 						gt = t
 				else:
-					mv = op[4]
-					if mv != None:
-						for md in mv:
-							move(ds[md])
-					else:
-						go_n(op[1], op[2], n)
+					if oi > 0 or r == 0:
+						mv = op[4]
+						if mv != None:
+							for md in mv:
+								move(ds[md])
+						else:
+							go_n(op[1], op[2], n)
 					is_lw = oi >= nops - 2
 					if oc == 1:
 						gt = b3_pk_se(op[3], gt, is_lw, False)
@@ -5726,10 +5041,11 @@ def b3_job12(i, d, a):
 					go_n(c[0], c[1], n)
 				if num_items(i_ws) >= 1 and get_entity_type() == e_cac:
 					use_item(i_ws)
-		while get_time() < gt:
-			pass
 		if r < R - 1:
 			if i == 0:
+				go_n(x0, y0, n)
+				while get_time() < gt:
+					pass
 				ws_drop = 2 * (d - 1)
 				if wm == 2:
 					ws_drop += 27
@@ -5737,15 +5053,570 @@ def b3_job12(i, d, a):
 					ws_drop += 6
 				while num_items(i_ws) > w0 - ws_drop:
 					pass
-				if get_entity_type() != e_cac:
-					go_n(sync_c[0], sync_c[1], n)
 				harvest()
+				w0 = num_items(i_ws)
 			else:
+				while get_time() < gt:
+					pass
+				c_pre = num_items(i_cac)
 				if get_entity_type() != e_cac:
 					go_n(sync_c[0], sync_c[1], n)
 				use_item(i_ws)
 				use_item(i_ws)
+				go_n(x0, y0, n)
+		else:
+			while get_time() < gt:
+				pass
 	return 0
+
+# Fast online-swap planting + known-V junction sorting for D9,D10,D11,D13,D14,D15
+B3_JC_CFG = {
+	9: (1, 0, 2, 1, 3, 10, 5, 8, 4, 9, 3, 2, 1, 0, 6, 7, True),
+	10: (1, 1, 3, 0, 2, 10, 5, 9, 4, 8, 3, 2, 1, 0, 6, 7, True),
+	11: (1, 0, 2, 1, 3, 10, 5, 8, 4, 9, 3, 2, 1, 0, 6, 7, True),
+	13: (0, 1, 3, 2, 0, 9, 4, 8, 5, 10, 3, 2, 1, 0, 6, 7, True),
+	14: (0, 0, 2, 3, 1, 8, 4, 9, 5, 10, 3, 2, 1, 0, 6, 7, True),
+	15: (0, 1, 3, 2, 0, 9, 4, 8, 5, 10, 3, 2, 1, 0, 6, 7, True),
+}
+
+def b3_jc_plant_sort(cfg, ch, n, gt, can_wat, is_r0):
+	ds = DIRS
+	e_cac = Entities.Cactus
+	i_wat = Items.Water
+	hi_mode = cfg[0]
+	d_hi = ds[cfg[1]]
+	d_lo = ds[cfg[2]]
+	d_in = ds[cfg[3]]
+	d_out = ds[cfg[4]]
+	i_a = cfg[5]
+	i_b = cfg[6]
+	i_c = cfg[7]
+	i_d = cfg[8]
+	i_dx = cfg[9]
+	i_e = cfg[10]
+	i_f = cfg[11]
+	i_g = cfg[12]
+	i_h = cfg[13]
+	i_hx1 = cfg[14]
+	i_hx2 = cfg[15]
+	p_dx = cfg[16]
+	V = [-1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1]
+	mv = [True, False, False, False, False, False]
+	wl = [False, False, False, False, False, False]
+	if hi_mode:
+		# Start at a=(0,6). Walk d_lo->b, d_in->c, d_lo->d, d_out->e, d_lo->f, d_lo->g, d_lo->h=R[0]
+		# Note: d_hi and d_in are UPPER; d_lo and d_out are LOWER.
+		# 0: a=(0,6)
+		plant(e_cac)
+		va = measure()
+		w = get_water()
+		t = get_time() + 1.0 / (1.0 + 3.8 * w) + 0.03
+		if t > gt:
+			gt = t
+		# 1: b=(0,5) [upper: d_hi=a]
+		move(d_lo)
+		plant(e_cac)
+		vb = measure()
+		w = get_water()
+		t = get_time() + 1.0 / (1.0 + 3.8 * w) + 0.03
+		if t > gt:
+			gt = t
+		if vb > va:
+			swap(d_hi)
+			tmp = va
+			va = vb
+			vb = tmp
+		# 2: c=(1,5) [lower: d_out=b]
+		move(d_in)
+		plant(e_cac)
+		vc = measure()
+		w = get_water()
+		t = get_time() + 1.0 / (1.0 + 3.8 * w) + 0.03
+		if t > gt:
+			gt = t
+		if vc < vb:
+			swap(d_out)
+			tmp = vb
+			vb = vc
+			vc = tmp
+		# 3: d=(1,4) [upper: d_hi=c, d_in=ext dx]
+		move(d_lo)
+		plant(e_cac)
+		vd = measure()
+		w = get_water()
+		t = get_time() + 1.0 / (1.0 + 3.8 * w) + 0.03
+		if t > gt:
+			gt = t
+		if p_dx:
+			move(d_in)
+			plant(e_cac)
+			zdx = measure()
+			w = get_water()
+			t = get_time() + 1.0 / (1.0 + 3.8 * w) + 0.03
+			if t > gt:
+				gt = t
+			move(d_out)
+		else:
+			zdx = measure(d_in)
+		if zdx != None and zdx <= 9:
+			V[i_dx] = zdx
+			if zdx < vc:
+				if vd > zdx:
+					swap(d_in)
+					tmp = zdx
+					zdx = vd
+					vd = tmp
+					V[i_dx] = zdx
+				if vd > vc:
+					swap(d_hi)
+					tmp = vc
+					vc = vd
+					vd = tmp
+					if vc > zdx and vd > zdx:
+						pass
+			else:
+				if vd > vc:
+					swap(d_hi)
+					tmp = vc
+					vc = vd
+					vd = tmp
+				if vd > zdx:
+					swap(d_in)
+					tmp = zdx
+					zdx = vd
+					vd = tmp
+					V[i_dx] = zdx
+		else:
+			mv[i_d] = True
+			if vd > vc:
+				swap(d_hi)
+				tmp = vc
+				vc = vd
+				vd = tmp
+		# 4: e=(0,4) [upper: d_hi=b, d_in=d]
+		move(d_out)
+		plant(e_cac)
+		ve = measure()
+		w = get_water()
+		t = get_time() + 1.0 / (1.0 + 3.8 * w) + 0.03
+		if t > gt:
+			gt = t
+		if vb < vd:
+			if ve > vb:
+				swap(d_hi)
+				tmp = vb
+				vb = ve
+				ve = tmp
+				wl[i_b] = True
+			if ve > vd:
+				swap(d_in)
+				tmp = vd
+				vd = ve
+				ve = tmp
+				wl[i_d] = True
+		else:
+			if ve > vd:
+				swap(d_in)
+				tmp = vd
+				vd = ve
+				ve = tmp
+				wl[i_d] = True
+			if ve > vb:
+				swap(d_hi)
+				tmp = vb
+				vb = ve
+				ve = tmp
+				wl[i_b] = True
+		# 5: f=(0,3) [upper: d_hi=e]
+		move(d_lo)
+		plant(e_cac)
+		vf = measure()
+		w = get_water()
+		t = get_time() + 1.0 / (1.0 + 3.8 * w) + 0.03
+		if t > gt:
+			gt = t
+		if vf > ve:
+			swap(d_hi)
+			tmp = ve
+			ve = vf
+			vf = tmp
+			wl[i_e] = True
+		# 6: g=(0,2) [upper: d_hi=f]
+		move(d_lo)
+		plant(e_cac)
+		vg = measure()
+		w = get_water()
+		t = get_time() + 1.0 / (1.0 + 3.8 * w) + 0.03
+		if t > gt:
+			gt = t
+		if vg > vf:
+			swap(d_hi)
+			tmp = vf
+			vf = vg
+			vg = tmp
+			wl[i_f] = True
+		# 7: h=(0,1)=R[0] [upper: d_hi=g, d_in=hx1; lower: d_lo=hx2]
+		move(d_lo)
+		plant(e_cac)
+		vh = measure()
+		w = get_water()
+		if can_wat and w < 0.25 and num_items(i_wat) >= 3:
+			use_item(i_wat)
+			w = get_water()
+		t = get_time() + 1.0 / (1.0 + 3.8 * w) + 0.03
+		if t > gt:
+			gt = t
+		V[i_a] = va
+		V[i_b] = vb
+		V[i_c] = vc
+		V[i_d] = vd
+		V[i_e] = ve
+		V[i_f] = vf
+		V[i_g] = vg
+		V[i_h] = vh
+	else:
+		# lo_mode (D13, D14, D15): Start at a=(1,15)[LOW]. Walk d_hi->b, d_in->c, d_hi->d, d_out->e, d_hi->f, d_hi->g, d_hi->h=R[0]
+		# Note: d_hi and d_out are UPPER; d_lo and d_in are LOWER!
+		# 0: a=(1,15)
+		plant(e_cac)
+		va = measure()
+		w = get_water()
+		t = get_time() + 1.0 / (1.0 + 3.8 * w) + 0.03
+		if t > gt:
+			gt = t
+		# 1: b=(2,15) [lower: d_lo=a]
+		move(d_hi)
+		plant(e_cac)
+		vb = measure()
+		w = get_water()
+		t = get_time() + 1.0 / (1.0 + 3.8 * w) + 0.03
+		if t > gt:
+			gt = t
+		if vb < va:
+			swap(d_lo)
+			tmp = va
+			va = vb
+			vb = tmp
+		# 2: c=(2,14) [upper: d_out=b]
+		move(d_in)
+		plant(e_cac)
+		vc = measure()
+		w = get_water()
+		t = get_time() + 1.0 / (1.0 + 3.8 * w) + 0.03
+		if t > gt:
+			gt = t
+		if vc > vb:
+			swap(d_out)
+			tmp = vb
+			vb = vc
+			vc = tmp
+		# 3: d=(3,14) [lower: d_lo=c, d_in=ext dx]
+		move(d_hi)
+		plant(e_cac)
+		vd = measure()
+		w = get_water()
+		t = get_time() + 1.0 / (1.0 + 3.8 * w) + 0.03
+		if t > gt:
+			gt = t
+		if p_dx:
+			move(d_in)
+			plant(e_cac)
+			zdx = measure()
+			w = get_water()
+			t = get_time() + 1.0 / (1.0 + 3.8 * w) + 0.03
+			if t > gt:
+				gt = t
+			move(d_out)
+		else:
+			zdx = measure(d_in)
+		if zdx != None and zdx <= 9:
+			V[i_dx] = zdx
+			if zdx > vc:
+				if vd < zdx:
+					swap(d_in)
+					tmp = zdx
+					zdx = vd
+					vd = tmp
+					V[i_dx] = zdx
+				if vd < vc:
+					swap(d_lo)
+					tmp = vc
+					vc = vd
+					vd = tmp
+			else:
+				if vd < vc:
+					swap(d_lo)
+					tmp = vc
+					vc = vd
+					vd = tmp
+				if vd < zdx:
+					swap(d_in)
+					tmp = zdx
+					zdx = vd
+					vd = tmp
+					V[i_dx] = zdx
+		else:
+			mv[i_d] = True
+			if vd < vc:
+				swap(d_lo)
+				tmp = vc
+				vc = vd
+				vd = tmp
+		# 4: e=(3,15) [lower: d_lo=b, d_in=d]
+		move(d_out)
+		plant(e_cac)
+		ve = measure()
+		w = get_water()
+		t = get_time() + 1.0 / (1.0 + 3.8 * w) + 0.03
+		if t > gt:
+			gt = t
+		if vb > vd:
+			if ve < vb:
+				swap(d_lo)
+				tmp = vb
+				vb = ve
+				ve = tmp
+				wl[i_b] = True
+			if ve < vd:
+				swap(d_in)
+				tmp = vd
+				vd = ve
+				ve = tmp
+				wl[i_d] = True
+		else:
+			if ve < vd:
+				swap(d_in)
+				tmp = vd
+				vd = ve
+				ve = tmp
+				wl[i_d] = True
+			if ve < vb:
+				swap(d_lo)
+				tmp = vb
+				vb = ve
+				ve = tmp
+				wl[i_b] = True
+		# 5: f=(4,15) [lower: d_lo=e]
+		move(d_hi)
+		plant(e_cac)
+		vf = measure()
+		w = get_water()
+		t = get_time() + 1.0 / (1.0 + 3.8 * w) + 0.03
+		if t > gt:
+			gt = t
+		if vf < ve:
+			swap(d_lo)
+			tmp = ve
+			ve = vf
+			vf = tmp
+			wl[i_e] = True
+		# 6: g=(5,15) [lower: d_lo=f]
+		move(d_hi)
+		plant(e_cac)
+		vg = measure()
+		w = get_water()
+		t = get_time() + 1.0 / (1.0 + 3.8 * w) + 0.03
+		if t > gt:
+			gt = t
+		if vg < vf:
+			swap(d_lo)
+			tmp = vf
+			vf = vg
+			vg = tmp
+			wl[i_f] = True
+		# 7: h=(6,15)=R[0]
+		move(d_hi)
+		plant(e_cac)
+		vh = measure()
+		w = get_water()
+		if can_wat and w < 0.25 and num_items(i_wat) >= 3:
+			use_item(i_wat)
+			w = get_water()
+		t = get_time() + 1.0 / (1.0 + 3.8 * w) + 0.03
+		if t > gt:
+			gt = t
+		V[i_a] = va
+		V[i_b] = vb
+		V[i_c] = vc
+		V[i_d] = vd
+		V[i_e] = ve
+		V[i_f] = vf
+		V[i_g] = vg
+		V[i_h] = vh
+	# Now standing at R[0]! Fix R[0] immediately, then run known-V worklist!
+	NB = ch[1]
+	m = ch[2]
+	LO_J = ch[3]
+	UP_J = ch[4]
+	JMOV = ch[5]
+	b3_cj_fix(0, LO_J[0], UP_J[0], m, V, wl)
+	mv[0] = False
+	# Mark any remaining interior cells with violations in V (b, d, e, f, g)
+	# Notice: we may have changed c when swapping at d, or b when swapping at c, so check all 6 in wl!
+	for k in range(1, m):
+		wl[k] = True
+	cur = 0
+	while True:
+		best = -1
+		bd = 999
+		row_m = JMOV[cur]
+		for k in range(m):
+			if wl[k] or mv[k]:
+				dd = len(row_m[k])
+				if dd < bd:
+					bad = mv[k]
+					if not bad:
+						h = V[k]
+						for e in LO_J[k]:
+							if V[e[1]] > h:
+								bad = True
+								break
+						if not bad:
+							for e in UP_J[k]:
+								if V[e[1]] < h:
+									bad = True
+									break
+					if bad:
+						bd = dd
+						best = k
+					else:
+						wl[k] = False
+		if best < 0:
+			break
+		wl[best] = False
+		mv[best] = False
+		for md in row_m[best]:
+			move(ds[md])
+		cur = best
+		b3_cj_fix(best, LO_J[best], UP_J[best], m, V, wl)
+	return gt
+
+def b3_d12_run2(ch, m0, n, gt, can_wat, is_r0):
+	ds = DIRS
+	e_cac = Entities.Cactus
+	i_wat = Items.Water
+	# Already at (14,3)! Plant (14,3),(15,3),(14,2)
+	gt = b3_pk_se(1, gt, False, is_r0)
+	# Ends at (15,3) or (14,2) -> go_n(15,2) is 1 move!
+	go_n(15, 2, n)
+	# (15,2)=R[0]: upper N=(15,3)[5], lower W=(14,2)[6] — BOTH ALREADY PLANTED BY D12!
+	plant(e_cac)
+	v0 = measure()
+	w = get_water()
+	t = get_time() + 1.0 / (1.0 + 3.8 * w) + 0.03
+	if t > gt:
+		gt = t
+	v5 = measure(North)
+	v6 = measure(West)
+	if v6 > v0:
+		swap(West)
+		tmp = v6
+		v6 = v0
+		v0 = tmp
+	if v0 > v5:
+		swap(North)
+		tmp = v5
+		v5 = v0
+		v0 = tmp
+		if v6 > v0:
+			swap(West)
+			tmp = v6
+			v6 = v0
+			v0 = tmp
+	# (15,1)=R[1]: upper N=(15,2)[0]
+	move(South)
+	plant(e_cac)
+	v1 = measure()
+	w = get_water()
+	t = get_time() + 1.0 / (1.0 + 3.8 * w) + 0.03
+	if t > gt:
+		gt = t
+	if v1 > v0:
+		swap(North)
+		tmp = v0
+		v0 = v1
+		v1 = tmp
+	# (15,0)=R[2]: upper N=(15,1)[1]
+	move(South)
+	plant(e_cac)
+	v2 = measure()
+	w = get_water()
+	t = get_time() + 1.0 / (1.0 + 3.8 * w) + 0.03
+	if t > gt:
+		gt = t
+	if v2 > v1:
+		swap(North)
+		tmp = v1
+		v1 = v2
+		v2 = tmp
+	# (14,0)=R[3]: upper E=(15,0)[2]
+	move(West)
+	plant(e_cac)
+	v3 = measure()
+	w = get_water()
+	t = get_time() + 1.0 / (1.0 + 3.8 * w) + 0.03
+	if t > gt:
+		gt = t
+	if v3 > v2:
+		swap(East)
+		tmp = v2
+		v2 = v3
+		v3 = tmp
+	# (13,0)=R[4]: upper E=(14,0)[3], N=(13,1)[7]; lower W=(12,0)[8]
+	move(West)
+	plant(e_cac)
+	v4 = measure()
+	w = get_water()
+	if can_wat and w < 0.25 and num_items(i_wat) >= 3:
+		use_item(i_wat)
+		w = get_water()
+	t = get_time() + 1.0 / (1.0 + 3.8 * w) + 0.03
+	if t > gt:
+		gt = t
+	V = [v0, v1, v2, v3, v4, v5, v6, -1, -1]
+	wl = [True, True, True, True, False]
+	NB = ch[1]
+	m = ch[2]
+	LO_J = ch[3]
+	UP_J = ch[4]
+	JMOV = ch[5]
+	b3_cj_fix(4, LO_J[4], UP_J[4], m, V, wl)
+	cur = 4
+	while True:
+		best = -1
+		bd = 999
+		row_m = JMOV[cur]
+		for k in range(m):
+			if wl[k]:
+				dd = len(row_m[k])
+				if dd < bd:
+					h = V[k]
+					bad = False
+					for e in LO_J[k]:
+						if V[e[1]] > h:
+							bad = True
+							break
+					if not bad:
+						for e in UP_J[k]:
+							if V[e[1]] < h:
+								bad = True
+								break
+					if bad:
+						bd = dd
+						best = k
+					else:
+						wl[k] = False
+		if best < 0:
+			break
+		wl[best] = False
+		for md in row_m[best]:
+			move(ds[md])
+		cur = best
+		b3_cj_fix(best, LO_J[best], UP_J[best], m, V, wl)
+	# NOW fix mid (14,3) — D6 has finished planting (13,4) and (14,3) is monotone-safe with R5!
+	go_n(m0[0], m0[1], n)
+	b3_fix_mid(m0[2], m0[3], m0[4], m0[5])
+	return gt
 
 def b3_job16(i, d, a):
 	n = get_world_size()
@@ -5764,27 +5635,70 @@ def b3_job16(i, d, a):
 	g_soil = Grounds.Soil
 	i_wat = Items.Water
 	i_ws = Items.Weird_Substance
+	i_cac = Items.Cactus
 	ds = DIRS
 	w0 = num_items(i_ws)
 	nops = len(ops)
+	x0 = ops[0][1]
+	y0 = ops[0][2]
 	c_pre = 0
 	for r in range(R):
 		if r > 0 and i != 0:
-			while num_items(Items.Cactus) == c_pre:
+			while num_items(i_cac) == c_pre:
 				pass
 		gt = 0.0
 		is_r0 = r == 0
-		if r > 0 and not wd:
+		did_jc = False
+		if (cl0 or r > 0) and i in B3_JC_CFG:
+			if is_r0:
+				go_n(x0, y0, n)
+			gt = b3_jc_plant_sort(B3_JC_CFG[i], jcs[0], n, gt, can_wat, is_r0)
+			did_jc = True
+		elif (cl0 or r > 0) and i == 12:
+			if is_r0:
+				go_n(x0, y0, n)
+			gt = b3_d12_run2(jcs[0], mids[0], n, gt, can_wat, is_r0)
+			did_jc = True
+		elif (cl0 or r > 0) and (i == 0 or i == 1):
+			if is_r0:
+				go_n(x0, y0, n)
+			gt = b3_pk_se(1, gt, False, is_r0)
+			op1 = ops[1]
+			go_n(op1[1], op1[2], n)
+			plant(e_cac)
+			w = get_water()
+			t = get_time() + 1.0 / (1.0 + 3.8 * w) + 0.03
+			if t > gt:
+				gt = t
+			move(ds[ops[2][4][0]])
+			gt = b3_pk_nw(1, gt, False, is_r0)
+			m3 = mids[3]
+			go_n(m3[0], m3[1], n)
+			b3_fix_mid(m3[2], m3[3], m3[4], m3[5])
+			op3 = ops[3]
+			go_n(op3[1], op3[2], n)
+			gt = b3_pk_se(op3[3], gt, can_wat, is_r0)
+			m0 = mids[0]
+			go_n(m0[0], m0[1], n)
+			b3_fix_mid(m0[2], m0[3], m0[4], m0[5])
+			for km in range(1, 3):
+				m = mids[km]
+				for md in m[6]:
+					move(ds[md])
+				b3_fix_mid(m[2], m[3], m[4], m[5])
+			did_jc = True
+		elif (cl0 or r > 0):
 			for oi in range(nops):
 				op = ops[oi]
 				oc = op[0]
 				if oc == 0:
-					mv = op[3]
-					if mv != None:
-						for md in mv:
-							move(ds[md])
-					else:
-						go_n(op[1], op[2], n)
+					if oi > 0 or is_r0:
+						mv = op[3]
+						if mv != None:
+							for md in mv:
+								move(ds[md])
+						else:
+							go_n(op[1], op[2], n)
 					plant(e_cac)
 					w = get_water()
 					if is_r0 and can_wat and w < 0.14 and num_items(i_wat) >= 1:
@@ -5797,12 +5711,13 @@ def b3_job16(i, d, a):
 					if t > gt:
 						gt = t
 				else:
-					mv = op[4]
-					if mv != None:
-						for md in mv:
-							move(ds[md])
-					else:
-						go_n(op[1], op[2], n)
+					if oi > 0 or is_r0:
+						mv = op[4]
+						if mv != None:
+							for md in mv:
+								move(ds[md])
+						else:
+							go_n(op[1], op[2], n)
 					is_lw = oi == nops - 1
 					if oc == 1:
 						gt = b3_pk_se(op[3], gt, is_lw and can_wat, is_r0)
@@ -5831,10 +5746,10 @@ def b3_job16(i, d, a):
 				t = get_time() + 1.0 / (1.0 + 3.8 * w) + 0.03
 				if t > gt:
 					gt = t
-			if len(jcs) > 0:
+			if len(jcs) > 0 and not wd:
 				while get_time() < t0_r0 + 0.85:
 					pass
-		if len(mids) > 0:
+		if not did_jc and len(mids) > 0:
 			m0 = mids[0]
 			go_n(m0[0], m0[1], n)
 			b3_fix_mid(m0[2], m0[3], m0[4], m0[5])
@@ -5852,206 +5767,35 @@ def b3_job16(i, d, a):
 				go_n(c[0], c[1], n)
 				if num_items(i_ws) >= 1 and get_entity_type() == e_cac:
 					use_item(i_ws)
-		for ch in jcs:
-			b3_cj_sort(ch, n)
-		while get_time() < gt:
-			pass
+		if not did_jc:
+			if wd and len(jcs) > 0:
+				while get_time() < t0_r0 + 0.85:
+					pass
+			for ch in jcs:
+				b3_cj_sort(ch, n)
 		if r < R - 1:
 			if i == 0:
+				go_n(x0, y0, n)
+				while get_time() < gt:
+					pass
 				while num_items(i_ws) > w0 - 2 * (d - 1):
 					pass
-				if get_entity_type() != e_cac:
-					go_n(sync_c[0], sync_c[1], n)
 				harvest()
 				w0 = num_items(i_ws)
 			else:
-				c_pre = num_items(Items.Cactus)
+				while get_time() < gt:
+					pass
+				c_pre = num_items(i_cac)
 				if get_entity_type() != e_cac:
 					go_n(sync_c[0], sync_c[1], n)
 				use_item(i_ws)
 				use_item(i_ws)
+				go_n(x0, y0, n)
+		else:
+			while get_time() < gt:
+				pass
 	return 0
 
-def cactus_round_orig(weird, R):
-	global CJ_N
-	global CJ_S
-	d = drones()
-	n = get_world_size()
-	if d <= 4 and n * 1000 + d in bd_cuts():
-		if n * 1000 + d == 12004 and not 12004 in BANDS:
-			# bd_plan(12, 4) written out (saves 3 s of compute)
-			BANDS[12004] = ([(0,1),(0,0),(1,0),(2,0),(3,0),(3,1),(2,1),(2,2),(1,2),(1,3),(0,3),(0,4),(0,5),(0,6),(1,6),(1,5),(2,5),(2,4),(3,4),(3,3),(4,3),(4,2),(5,2),(5,1),(6,1),(6,0),(7,0),(8,0),(9,0),(9,1),(8,1),(8,2),(7,2),(7,3),(6,3),(6,4),(5,4),(5,5),(4,5),(4,6),(3,6),(3,7),(2,7),(2,8),(1,8),(1,9),(0,9),(0,10),(1,10),(1,11),(2,11),(2,10),(3,10),(3,9),(4,9),(4,8),(5,8),(5,7),(6,7),(6,6),(7,6),(7,5),(8,5),(8,4),(9,4),(9,3),(10,3),(10,2),(11,2),(11,3),(11,4),(11,5),(10,5),(10,6),(9,6),(9,7),(8,7),(8,8),(7,8),(7,9),(6,9),(6,10),(5,10),(5,11),(6,11),(7,11),(8,11),(8,10),(9,10),(9,9),(10,9),(10,8),(11,8),(11,9),(11,10),(11,11),(10,11)],[None,South,East,East,East,North,West,North,West,North,West,North,North,North,East,South,East,South,East,South,East,South,East,South,East,South,East,East,East,North,West,North,West,North,West,North,West,North,West,North,West,North,West,North,West,North,West,North,East,North,East,South,East,South,East,South,East,South,East,South,East,South,East,South,East,South,East,South,East,North,North,North,West,North,West,North,West,North,West,North,West,North,West,North,East,East,East,South,East,South,East,South,East,North,North,North,West],[None,North,West,West,West,South,East,South,East,South,East,South,South,South,West,North,West,North,West,North,West,North,West,North,West,North,West,West,West,South,East,South,East,South,East,South,East,South,East,South,East,South,East,South,East,South,East,South,West,South,West,North,West,North,West,North,West,North,West,North,West,North,West,North,West,North,West,North,West,South,South,South,East,South,East,South,East,South,East,South,East,South,East,South,West,West,West,North,West,North,West,North,West,South,South,South,East],[[(South,1,True)],[(North,0,False),(East,2,False)],[(West,1,True),(East,3,False)],[(West,2,True),(North,6,False),(East,4,False)],[(West,3,True),(North,5,False)],[(South,4,True),(West,6,True)],[(South,3,True),(North,7,False),(East,5,False)],[(South,6,True),(West,8,True)],[(North,9,False),(East,7,False)],[(South,8,True),(West,10,True)],[(North,11,False),(East,9,False)],[(South,10,True),(North,12,False)],[(South,11,True),(North,13,False),(East,15,False)],[(South,12,True),(East,14,False)],[(South,15,True),(West,13,True)],[(West,12,True),(North,14,False),(East,16,False)],[(South,17,True),(West,15,True)],[(North,16,False),(East,18,False)],[(South,19,True),(West,17,True)],[(North,18,False),(East,20,False)],[(South,21,True),(West,19,True)],[(North,20,False),(East,22,False)],[(South,23,True),(West,21,True)],[(North,22,False),(East,24,False)],[(South,25,True),(West,23,True)],[(North,24,False),(East,26,False)],[(West,25,True),(East,27,False)],[(West,26,True),(North,30,False),(East,28,False)],[(West,27,True),(North,29,False)],[(South,28,True),(West,30,True)],[(South,27,True),(North,31,False),(East,29,False)],[(South,30,True),(West,32,True)],[(North,33,False),(East,31,False)],[(South,32,True),(West,34,True)],[(North,35,False),(East,33,False)],[(South,34,True),(West,36,True)],[(North,37,False),(East,35,False)],[(South,36,True),(West,38,True)],[(North,39,False),(East,37,False)],[(South,38,True),(West,40,True)],[(North,41,False),(East,39,False)],[(South,40,True),(West,42,True)],[(North,43,False),(East,41,False)],[(South,42,True),(West,44,True)],[(North,45,False),(East,43,False)],[(South,44,True),(West,46,True),(North,48,False)],[(North,47,False),(East,45,False)],[(South,46,True),(East,48,False)],[(South,45,True),(West,47,True),(North,49,False),(East,51,False)],[(South,48,True),(East,50,False)],[(South,51,True),(West,49,True)],[(West,48,True),(North,50,False),(East,52,False)],[(South,53,True),(West,51,True)],[(North,52,False),(East,54,False)],[(South,55,True),(West,53,True)],[(North,54,False),(East,56,False)],[(South,57,True),(West,55,True)],[(North,56,False),(East,58,False)],[(South,59,True),(West,57,True)],[(North,58,False),(East,60,False)],[(South,61,True),(West,59,True)],[(North,60,False),(East,62,False)],[(South,63,True),(West,61,True)],[(North,62,False),(East,64,False)],[(South,65,True),(West,63,True)],[(North,64,False),(East,66,False)],[(South,67,True),(West,65,True),(East,69,False)],[(North,66,False),(East,68,False)],[(West,67,True),(North,69,False)],[(South,68,True),(West,66,True),(North,70,False)],[(South,69,True),(North,71,False)],[(South,70,True),(West,72,True)],[(North,73,False),(East,71,False)],[(South,72,True),(West,74,True)],[(North,75,False),(East,73,False)],[(South,74,True),(West,76,True)],[(North,77,False),(East,75,False)],[(South,76,True),(West,78,True)],[(North,79,False),(East,77,False)],[(South,78,True),(West,80,True)],[(North,81,False),(East,79,False)],[(South,80,True),(West,82,True),(North,84,False)],[(North,83,False),(East,81,False)],[(South,82,True),(East,84,False)],[(South,81,True),(West,83,True),(East,85,False)],[(West,84,True),(East,86,False)],[(South,87,True),(West,85,True)],[(North,86,False),(East,88,False)],[(South,89,True),(West,87,True)],[(North,88,False),(East,90,False)],[(South,91,True),(West,89,True),(East,93,False)],[(North,90,False),(East,92,False)],[(West,91,True),(North,93,False)],[(South,92,True),(West,90,True),(North,94,False)],[(South,93,True),(North,95,False)],[(South,94,True),(West,96,True)],[(East,95,False)]],[False,False,True,True,True,False,True,False,False,False,False,True,True,True,False,True,False,False,False,False,False,False,False,False,False,False,True,True,True,False,True,False,False,False,False,False,False,False,False,False,False,False,False,False,False,True,False,True,True,True,False,True,False,False,False,False,False,False,False,False,False,False,False,False,False,False,True,False,True,True,True,False,False,False,False,False,False,False,False,False,False,True,False,True,True,True,False,False,False,False,True,False,True,True,True,False,False],([0,24,44,72,97],[9,14,5,5]),[None,(North,False),None,None,None,None,None,None,(East,False),(South,True),(East,False),None,None,None,None,None,None,(North,False),(West,True),(North,False),(West,True),(North,False),(West,True),(North,False),(West,True),(North,False),None,None,None,None,None,None,(East,False),(South,True),(East,False),(South,True),(East,False),(South,True),(East,False),(South,True),(East,False),(South,True),(East,False),(South,True),(East,False),None,None,None,None,None,None,None,None,(North,False),(West,True),(North,False),(West,True),(North,False),(West,True),(North,False),(West,True),(North,False),(West,True),(North,False),(West,True),(North,False),None,None,None,None,None,None,(East,False),(South,True),(East,False),(South,True),(East,False),(South,True),(East,False),(South,True),(East,False),None,None,None,None,None,None,(North,False),(West,True),(North,False),None,None,None,None,None,None,(East,False)],[False,True,True,True,True,False,True,False,True,False,True,True,True,True,False,True,False,True,False,True,False,True,False,True,False,True,True,True,True,False,True,False,True,False,True,False,True,False,True,False,True,False,True,False,True,False,True,True,True,True,False,True,False,True,False,True,False,True,False,True,False,True,False,True,False,True,False,True,True,True,True,False,True,False,True,False,True,False,True,False,True,False,True,True,True,True,False,True,False,True,False,True,True,True,True,False,False],[(South,True),None,None,None,None,None,None,(West,True),(North,False),(West,True),None,None,None,None,None,None,(South,True),(East,False),(South,True),(East,False),(South,True),(East,False),(South,True),(East,False),(South,True),None,None,None,None,None,None,(West,True),(North,False),(West,True),(North,False),(West,True),(North,False),(West,True),(North,False),(West,True),(North,False),(West,True),(North,False),(West,True),None,None,None,None,None,None,None,None,(South,True),(East,False),(South,True),(East,False),(South,True),(East,False),(South,True),(East,False),(South,True),(East,False),(South,True),(East,False),(South,True),None,None,None,None,None,None,(West,True),(North,False),(West,True),(North,False),(West,True),(North,False),(West,True),(North,False),(West,True),None,None,None,None,None,None,(South,True),(East,False),(South,True),None,None,None,None,None,None,(West,True),None],[[(South,1)],[],[(West,1)],[(West,2)],[(West,3)],[(South,4),(West,6)],[(South,3)],[(South,6),(West,8)],[],[(South,8),(West,10)],[],[(South,10)],[(South,11)],[(South,12)],[(South,15),(West,13)],[(West,12)],[(South,17),(West,15)],[],[(South,19),(West,17)],[],[(South,21),(West,19)],[],[(South,23),(West,21)],[],[(South,25),(West,23)],[],[(West,25)],[(West,26)],[(West,27)],[(South,28),(West,30)],[(South,27)],[(South,30),(West,32)],[],[(South,32),(West,34)],[],[(South,34),(West,36)],[],[(South,36),(West,38)],[],[(South,38),(West,40)],[],[(South,40),(West,42)],[],[(South,42),(West,44)],[],[(South,44),(West,46)],[],[(South,46)],[(South,45),(West,47)],[(South,48)],[(South,51),(West,49)],[(West,48)],[(South,53),(West,51)],[],[(South,55),(West,53)],[],[(South,57),(West,55)],[],[(South,59),(West,57)],[],[(South,61),(West,59)],[],[(South,63),(West,61)],[],[(South,65),(West,63)],[],[(South,67),(West,65)],[],[(West,67)],[(South,68),(West,66)],[(South,69)],[(South,70),(West,72)],[],[(South,72),(West,74)],[],[(South,74),(West,76)],[],[(South,76),(West,78)],[],[(South,78),(West,80)],[],[(South,80),(West,82)],[],[(South,82)],[(South,81),(West,83)],[(West,84)],[(South,87),(West,85)],[],[(South,89),(West,87)],[],[(South,91),(West,89)],[],[(West,91)],[(South,92),(West,90)],[(South,93)],[(South,94),(West,96)],[]],[[],[(North,0),(East,2)],[(East,3)],[(North,6),(East,4)],[(North,5)],[],[(North,7),(East,5)],[],[(North,9),(East,7)],[],[(North,11),(East,9)],[(North,12)],[(North,13),(East,15)],[(East,14)],[],[(North,14),(East,16)],[],[(North,16),(East,18)],[],[(North,18),(East,20)],[],[(North,20),(East,22)],[],[(North,22),(East,24)],[],[(North,24),(East,26)],[(East,27)],[(North,30),(East,28)],[(North,29)],[],[(North,31),(East,29)],[],[(North,33),(East,31)],[],[(North,35),(East,33)],[],[(North,37),(East,35)],[],[(North,39),(East,37)],[],[(North,41),(East,39)],[],[(North,43),(East,41)],[],[(North,45),(East,43)],[(North,48)],[(North,47),(East,45)],[(East,48)],[(North,49),(East,51)],[(East,50)],[],[(North,50),(East,52)],[],[(North,52),(East,54)],[],[(North,54),(East,56)],[],[(North,56),(East,58)],[],[(North,58),(East,60)],[],[(North,60),(East,62)],[],[(North,62),(East,64)],[],[(North,64),(East,66)],[(East,69)],[(North,66),(East,68)],[(North,69)],[(North,70)],[(North,71)],[],[(North,73),(East,71)],[],[(North,75),(East,73)],[],[(North,77),(East,75)],[],[(North,79),(East,77)],[],[(North,81),(East,79)],[(North,84)],[(North,83),(East,81)],[(East,84)],[(East,85)],[(East,86)],[],[(North,86),(East,88)],[],[(North,88),(East,90)],[(East,93)],[(North,90),(East,92)],[(North,93)],[(North,94)],[(North,95)],[],[(East,95)]])
-		pl = bd_plan(n, d)
-		if R == 0:
-			return
-		for r in range(R):
-			fan(bd_job, 0, d, d, (pl, weird))
-			if get_entity_type() != Entities.Cactus:
-				go_n(pl[0][0][0], pl[0][0][1], n)
-			harvest()
-		return
-	if CJ_N != n * 100 + d and n * 100 + d == 1616:
-		# the 16x16 layout for 16 drones as worked out below, written out (saves 2.5 s of compute)
-		CJ_N = 1616
-		CJ_S = ({(0,3):True,(7,0):True,(0,11):True,(15,0):True,(4,15):True,(15,8):True,(12,15):True},{(1,3):True,(7,1):True,(1,11):True,(4,14):True,(14,8):True,(12,14):True},{(0,1):True,(0,2):True,(0,3):True,(0,4):True,(1,4):True,(0,5):True,(5,0):True,(6,0):True,(7,0):True,(8,0):True,(8,1):True,(9,0):True,(0,9):True,(0,10):True,(0,11):True,(0,12):True,(1,12):True,(0,13):True,(13,0):True,(14,0):True,(15,0):True,(15,1):True,(15,2):True,(3,14):True,(2,15):True,(3,15):True,(4,15):True,(5,15):True,(6,15):True,(14,7):True,(15,6):True,(15,7):True,(15,8):True,(15,9):True,(15,10):True,(11,14):True,(10,15):True,(11,15):True,(12,15):True,(13,15):True,(14,15):True},[0,10,18,41,62,85,90,98,120,141,162,183,203,225,237,247,256],[False,False,False,False,False,False,True,False,False,False,False,False,False,False,False,False],[[([(0,1),(0,2),(0,3),(0,4),(1,4),(0,5),(1,1),(0,0),(1,5),(2,4),(0,6)],[[(0,1,False),(1,6,False),(2,7,True)],[(0,2,False),(2,0,True)],[(0,3,False),(2,1,True)],[(0,5,False),(1,4,False),(2,2,True)],[(0,8,False),(1,9,False),(3,3,True)],[(0,10,False),(1,8,False),(2,3,True)]],6)],[([(0,9),(0,10),(0,11),(0,12),(1,12),(0,13),(1,9),(0,8),(1,13),(2,12),(0,14)],[[(0,1,False),(1,6,False),(2,7,True)],[(0,2,False),(2,0,True)],[(0,3,False),(2,1,True)],[(0,5,False),(1,4,False),(2,2,True)],[(0,8,False),(1,9,False),(3,3,True)],[(0,10,False),(1,8,False),(2,3,True)]],6)],[],[],[],[([(5,0),(6,0),(7,0),(8,0),(8,1),(9,0),(5,1),(4,0),(8,2),(9,1),(10,0)],[[(0,6,False),(1,1,False),(3,7,True)],[(1,2,False),(3,0,True)],[(1,3,False),(3,1,True)],[(0,4,False),(1,5,False),(3,2,True)],[(0,8,False),(1,9,False),(2,3,True)],[(0,9,False),(1,10,False),(3,3,True)]],6)],[([(6,15),(5,15),(4,15),(3,15),(2,15),(3,14),(7,15),(6,14),(2,14),(1,15),(3,13)],[[(1,6,False),(2,7,True),(3,1,True)],[(1,0,False),(3,2,True)],[(1,1,False),(3,3,True)],[(1,2,False),(2,5,True),(3,4,True)],[(1,3,False),(2,8,True),(3,9,True)],[(0,3,False),(2,10,True),(3,8,True)]],6)],[],[],[],[],[],[],[([(13,0),(14,0),(15,0),(15,1),(15,2),(13,1),(12,0),(15,3),(14,2)],[[(0,5,False),(1,1,False),(3,6,True)],[(1,2,False),(3,0,True)],[(0,3,False),(3,1,True)],[(0,4,False),(2,2,True)],[(0,7,False),(2,3,True),(3,8,True)]],5)],[([(14,15),(13,15),(12,15),(11,15),(10,15),(11,14),(15,15),(14,14),(10,14),(9,15),(11,13)],[[(1,6,False),(2,7,True),(3,1,True)],[(1,0,False),(3,2,True)],[(1,1,False),(3,3,True)],[(1,2,False),(2,5,True),(3,4,True)],[(1,3,False),(2,8,True),(3,9,True)],[(0,3,False),(2,10,True),(3,8,True)]],6)],[([(14,7),(15,6),(15,7),(15,8),(15,9),(15,10),(14,6),(13,7),(15,5),(15,11),(14,10)],[[(1,2,False),(2,6,True),(3,7,True)],[(0,2,False),(2,8,True),(3,6,True)],[(0,3,False),(2,1,True),(3,0,True)],[(0,4,False),(2,2,True)],[(0,5,False),(2,3,True)],[(0,9,False),(2,4,True),(3,10,True)]],6)]])
-	if CJ_N != n * 100 + d:
-		# the band layout, worked out once per field size: connectors, the cells left empty beside
-		# them, the junction chains and each drone's path with what to do on every cell
-		CJ_N = n * 100 + d
-		CN = {}
-		DR = {}
-		CH = []
-		q = 3
-		while q <= 2 * n - 2:
-			if (q // 4) % 2 == 0:
-				if q < n - 1:
-					c = (0, q)
-					DR[(1, q)] = True
-					ch = [(0, q - 2), (0, q - 1), c, (0, q + 1), (1, q + 1), (0, q + 2)]
-				elif q == n - 1:
-					c = (0, q)
-					ch = [(0, q - 2), (0, q - 1), c, (1, q), (2, q)]
-				else:
-					x0 = q - n + 1
-					c = (x0, n - 1)
-					DR[(x0, n - 2)] = True
-					ch = [(x0 - 1, n - 2), (x0 - 2, n - 1), (x0 - 1, n - 1), c, (x0 + 1, n - 1), (x0 + 2, n - 1)]
-			else:
-				if q < n - 1:
-					c = (q, 0)
-					DR[(q, 1)] = True
-					ch = [(q - 2, 0), (q - 1, 0), c, (q + 1, 0), (q + 1, 1), (q + 2, 0)]
-				elif q == n - 1:
-					c = (q, 0)
-					ch = [(q - 2, 0), (q - 1, 0), c, (q, 1), (q, 2)]
-				else:
-					y0 = q - n + 1
-					c = (n - 1, y0)
-					DR[(n - 2, y0)] = True
-					ch = [(n - 2, y0 - 1), (n - 1, y0 - 2), (n - 1, y0 - 1), c, (n - 1, y0 + 1), (n - 1, y0 + 2)]
-			CN[c] = True
-			CH.append(ch)
-			q += 4
-		JC = {}
-		for ch in CH:
-			for b in ch:
-				JC[b] = True
-		# paths: the field's column-by-column snake (cell g is column g // n) cut into one stretch
-		# per drone; each drone ends where its stretch started (plant out, fix back), or walks it
-		# the other way round to end next to its junction. Junction drones get shorter stretches.
-		N = n * n
-		CUT = []
-		for t in range(d + 1):
-			CUT.append(t * N // d)
-		HAS = []
-		CO = []
-		for it in range(2):
-			RV = []
-			OWN = []
-			for t in range(d):
-				RV.append(False)
-				OWN.append([])
-			for c in range(len(CH)):
-				ch = CH[c]
-				best = None
-				for e in [0, len(ch) - 1]:
-					cx = ch[e][0]
-					cy = ch[e][1]
-					if it > 0:
-						t0 = CO[c]
-						ts = [t0]
-					else:
-						g = cx * n + cy
-						if cx % 2 == 1:
-							g = cx * n + n - 1 - cy
-						t0 = g * d // N
-						ts = range(max(0, t0 - 1), min(d, t0 + 2))
-					for t in ts:
-						for r in [False, True]:
-							if len(OWN[t]) > 0 and r != RV[t]:
-								continue
-							g = CUT[t]
-							if r:
-								g = CUT[t + 1] - 1
-							ex = g // n
-							ey = g % n
-							if ex % 2 == 1:
-								ey = n - 1 - ey
-							ax = abs(cx - ex)
-							ay = abs(cy - ey)
-							cost = min(ax, n - ax) + min(ay, n - ay) + 1000 * len(OWN[t])
-							if best == None or cost < best[0]:
-								best = (cost, t, r, e)
-				t = best[1]
-				RV[t] = best[2]
-				if it == 0:
-					CO.append(t)
-				cells = ch
-				if best[3] > 0:
-					cells = []
-					for b in ch:
-						cells.insert(0, b)
-				OWN[t].append(cells)
-			if it > 0:
-				break
-			# junction drones get CJ_D cells less per junction
-			k = len(CH)
-			acc = 0
-			adj = []
-			for t in range(d):
-				adj.append(0)
-			ad = {1616: [1, -1, 2, 0, 2, -4, -1, 0, 0, 0, 0, -1, 1, 3, 1, 0], 1204: [3, -2, -1, 0]}
-			if n * 100 + d in ad:
-				adj = ad[n * 100 + d]
-			ma = 0
-			for t in range(d):
-				ma += adj[t] / d
-			cd = CJ_D
-			if d < 8:
-				cd = CJ_D4
-			for t in range(d):
-				acc += (N + cd * k) / d - cd * len(OWN[t]) + adj[t] - ma
-				CUT[t + 1] = min(N, (acc + 0.5) // 1)
-			CUT[d] = N
-		for t in range(d):
-			cl2 = []
-			for cells in OWN[t]:
-				# R: the chain's cells, then the band cells next to them; NB[k]: (dir, index in R,
-				# is lower) for chain cell k's cactus neighbours
-				RC = []
-				for b in cells:
-					RC.append(b)
-				m = len(RC)
-				NB = []
-				for b in cells:
-					v = []
-					for dd in range(4):
-						x2 = b[0] + DX[dd]
-						y2 = b[1] + DY[dd]
-						if x2 >= 0 and x2 < n and y2 >= 0 and y2 < n and (((x2 + y2) % 4 != 3 and not (x2, y2) in DR) or (x2, y2) in CN):
-							if not (x2, y2) in RC:
-								RC.append((x2, y2))
-							j = 0
-							while RC[j] != (x2, y2):
-								j += 1
-							v.append((dd, j, dd >= 2))
-					NB.append(v)
-				cl2.append((RC, NB, m))
-			OWN[t] = cl2
-		CJ_S = (CN, DR, JC, CUT, RV, OWN)
-	sf = not weird and d >= 16
-	R0 = R
-	if R > 1:
-		# the first round on its own: plants it clears could yield weird substance, which the
-		# drones of the rounds after it count to tell they are done
-		fan(cactus3_job, 0, d, d, (weird, 1, sf, 0, R0))
-		go(0, 0)
-		harvest()
-		R -= 1
-	fan(cactus3_job, 0, d, d, (weird, R, sf, R0 - R, R0))
-	if get_entity_type() != Entities.Cactus:
-		go(0, 0)
-	harvest()
 
 
 def cactus_round(weird, R):
@@ -6091,14 +5835,13 @@ def cactus_round(weird, R):
 	if n == 16 and d == 16:
 		pl16 = b3_get_plan16()
 		can_wat = (not weird) and num_unlocked(Unlocks.Cactus) >= 3
-		cl0 = (not weird) and num_unlocked(Unlocks.Cactus) >= 3 and (get_time() - B3_LT_16 < 1.0)
+		cl0 = num_unlocked(Unlocks.Cactus) >= 3 and ((get_time() - B3_LT_16 < 1.0) or (get_ground_type() == Grounds.Soil and get_entity_type() == None))
 		fan(b3_job16, 0, d, d, (pl16, weird, R, can_wat, cl0))
 		if get_entity_type() != Entities.Cactus:
 			go_n(0, 0, n)
 		harvest()
 		B3_LT_16 = get_time()
 		return
-	cactus_round_orig(weird, R)
 
 
 # ---- mazes -------------------------------------------------------------------------------------
@@ -6367,161 +6110,6 @@ def mz_dist(a, b):
 	return d
 
 
-def mz_explore(si):
-	# si: start cell -> drone index. Depth first from here, never into another start.
-	global MZ_PD
-	global MZ_DP
-	global MZ_OWN
-	global MZ_ROOT
-	global MZ_PARK
-	global MZ_CUR
-	global MZ_PATH
-	global MZ_ADJ
-	global MZ_PROBE
-	global MZ_SC
-	n = MZ_N
-	global DD
-	DD = [n, 1, -n, -1]
-	me = MZ_ME
-	c = get_pos_x() + get_pos_y() * n
-	root = c
-	rx = c % n
-	ry = c // n
-	pd = {c: -1}
-	dp = {c: 0}
-	par = {c: c}
-	adj = {c: []}
-	order = [c]
-	found = []
-	stack = []
-	kids = []
-	ks = []
-	for k in range(4):
-		if can_move(DIRS[k]):
-			nc = c + DX[k] + DY[k] * n
-			if nc in dp:
-				pass
-			elif nc in si:
-				pd[nc] = k
-				dp[nc] = 1
-				found.append(nc)
-			else:
-				ks.append(k)
-	kids.append(ks)
-	pending = len(ks)
-	nd = 0
-	while pending > 0:
-		ks = kids[-1]
-		if len(ks) > 0:
-			k = ks.pop()
-			pending -= 1
-			nc = c + DD[k]
-			if nc in dp:
-				continue
-			move(DIRS[k])
-			if len(si) <= MZ_EXP_USE and get_entity_type() == Entities.Treasure and num_items(Items.Gold) < MZ_GOAL:
-				use_item(Items.Weird_Substance, MZ_COST)
-			stack.append(k)
-			nd = dp[c] + 1
-			adj[c].append(k)
-			par[nc] = c
-			c = nc
-			pd[c] = k
-			dp[c] = nd
-			order.append(c)
-			b = BACK[k]
-			adj[c] = [b]
-			ks = []
-			ks2 = []
-			hit = False
-			tie = False
-			# with MZ_ORDER -1 the sides back toward my start's row or column go last on the list
-			# (explored first); tw[k] is (DX[k] * cx + DY[k] * cy) * MZ_ORDER > 0
-			cx = c % n - rx
-			cy = c // n - ry
-			if MZ_ORDER < 0:
-				tw = [cy < 0, cx < 0, cy > 0, cx > 0]
-			elif MZ_ORDER > 0:
-				tw = [cy > 0, cx > 0, cy < 0, cx < 0]
-			else:
-				tw = [False, False, False, False]
-			for k2 in range(4):
-				if k2 != b and can_move(DIRS[k2]):
-					nc = c + DD[k2]
-					if nc in dp:
-						pass
-					elif nc in si:
-						pd[nc] = k2
-						dp[nc] = nd + 1
-						found.append(nc)
-						hit = True
-						if si[nc] < me:
-							tie = True
-					elif tw[k2]:
-						ks2.append(k2)
-					else:
-						ks.append(k2)
-			if len(ks2) > 0:
-				ks = ks + ks2
-			kids.append(ks)
-			pending += len(ks)
-			if MZ_PRUNE and hit and len(si) >= MZ_PRUNE_MIN:
-				# whatever hangs off this path past its middle is the other drone's: skip it
-				h = nd + 1
-				L = nd
-				while L >= 0 and (2 * L > h or (2 * L == h and tie)):
-					pending -= len(kids[L])
-					kids[L] = []
-					L -= 1
-		else:
-			kids.pop()
-			k = stack.pop()
-			move(RDIRS[k])
-			c = c - DD[k]
-	# cut every path to another start at its middle (ties to the lower index)
-	cut = {}
-	for f in found:
-		j = si[f]
-		h = dp[f]
-		k = pd[f]
-		x = f - DX[k] - DY[k] * n
-		while x != root:
-			if 2 * dp[x] > h or (2 * dp[x] == h and j < me):
-				cut[x] = True
-				x = par[x]
-			else:
-				break
-	own = {root: True}
-	cnt = {root: 1}
-	for i in range(1, len(order)):
-		x = order[i]
-		if par[x] in own and not (x in cut):
-			own[x] = True
-			cnt[x] = 1
-		else:
-			cnt[x] = 0
-	for i in range(len(order) - 1, 0, -1):
-		x = order[i]
-		if cnt[x] > 0:
-			cnt[par[x]] += cnt[x]
-	tot = len(own)
-	park = root
-	for x in own:
-		if 2 * cnt[x] > tot and dp[x] > dp[park]:
-			park = x
-	# adj: the open sides of every cell walked (tree edges for now; walls only ever come down)
-	MZ_ADJ = adj
-	MZ_OWN = own
-	MZ_SC = False
-	MZ_PROBE = {}
-	path = mz_paths(park)
-	MZ_PATH = path
-	MZ_PD = pd
-	MZ_DP = dp
-	MZ_OWN = own
-	MZ_ROOT = root
-	MZ_PARK = park
-	MZ_CUR = c
 
 
 def mz_seek(tc, chase):
@@ -6563,277 +6151,6 @@ def mz_seek(tc, chase):
 	return stack
 
 
-def mz_serve(goal, per, cost, g0, park):
-	# 0: done, 1: the maze's uses are spent, 2: I harvested the spent maze
-	global MZ_CUR
-	global MZ_PATH
-	global MZ_SC
-	n = MZ_N
-	own = MZ_OWN
-	known = MZ_DP
-	paths = MZ_PATH
-	dd = [n, 1, -n, -1]
-	dirs = DIRS
-	rdirs = RDIRS
-	home = MZ_PARK
-	race = MZ_RACE
-	rep = 0
-	lim = g0 + 300 * per
-	cur = MZ_CUR
-	if park:
-		mz_walk(cur, home, 9999)
-		cur = home
-	last = -1
-	seen = 0
-	adopt = -1
-	while True:
-		if MZ_MD > 0:
-			if MZ_BUY > 0 and MZ_ME == 0 and num_items(Items.Gold) >= MZ_BUY:
-				unlock(Unlocks.Megafarm)
-				log("MZ bought " + str(num_unlocked(Unlocks.Megafarm)))
-			if max_drones() > MZ_MD:
-				MZ_CUR = cur
-				return 3
-		t = measure()
-		if t == None:
-			MZ_CUR = cur
-			if num_items(Items.Gold) >= goal:
-				return 0
-			return 1
-		c = t[0] + t[1] * n
-		go_for = False
-		if c != last:
-			# a new spot: mine, or close enough to my park to race its owner for it
-			last = c
-			seen = get_time()
-			if num_items(Items.Gold) > lim:
-				# this is the next maze already: my map is stale
-				MZ_CUR = cur
-				return 1
-			if c in own:
-				go_for = True
-			else:
-				if num_items(Items.Gold) >= goal:
-					return 0
-				if park:
-					go_for = cur == home and c in paths and len(paths[c]) <= race
-				else:
-					go_for = c in known and mz_dist(cur, c) <= MZ_RACE2
-		elif MZ_LOST > 0 and not (c in known) and (c % n) * MZ_GX // n + ((c // n) * MZ_GY // n) * MZ_GX == MZ_ME:
-			# in my block but on nobody's map I know of: after a long wait, search the maze for it
-			deadline = seen + MZ_LOST
-			while c == last and get_time() < deadline:
-				t = measure()
-				if t == None:
-					c = -2
-				else:
-					c = t[0] + t[1] * n
-			if c == last:
-				x = get_pos_x() + get_pos_y() * n
-				p = mz_seek(c, True)
-				if get_pos_x() + get_pos_y() * n == c:
-					use_item(Items.Weird_Substance, cost)
-					if MZ_HEAL and x in known:
-						# nobody maps this spot: the way I found to it becomes mine, so the next
-						# treasure there is fetched at once instead of after another search
-						pd = MZ_PD
-						adj = MZ_ADJ
-						if not (x in adj):
-							adj[x] = []
-						for k in p:
-							y = x + DX[k] + DY[k] * n
-							if not (y in known):
-								pd[y] = k
-								known[y] = known[x] + 1
-							if not (y in adj):
-								adj[y] = []
-							if not (k in adj[x]):
-								adj[x].append(k)
-								adj[y].append(BACK[k])
-							own[y] = True
-							if x in paths:
-								if not (y in paths) or len(paths[x]) + 1 < len(paths[y]):
-									paths[y] = paths[x] + [k]
-							x = y
-						# and the cells round it that nobody I know of maps, depth first
-						st2 = []
-						todo = [[]]
-						for k in range(4):
-							if can_move(DIRS[k]) and not ((x + DX[k] + DY[k] * n) in known):
-								todo[0].append(k)
-						left = MZ_HEALN
-						while len(todo) > 0:
-							if len(todo[-1]) > 0 and left > 0:
-								k = todo[-1].pop()
-								y = x + DX[k] + DY[k] * n
-								if y in known or not move(DIRS[k]):
-									continue
-								left -= 1
-								pd[y] = k
-								known[y] = known[x] + 1
-								adj[x].append(k)
-								adj[y] = [BACK[k]]
-								own[y] = True
-								if x in paths:
-									paths[y] = paths[x] + [k]
-								st2.append(k)
-								x = y
-								ks = []
-								for k2 in range(4):
-									if k2 != BACK[k] and can_move(DIRS[k2]) and not ((x + DX[k2] + DY[k2] * n) in known):
-										ks.append(k2)
-								todo.append(ks)
-							else:
-								todo.pop()
-								if len(st2) > 0 and len(todo) > 0:
-									k = st2.pop()
-									move(RDIRS[k])
-									x = x - DX[k] - DY[k] * n
-				for i in range(len(p) - 1, -1, -1):
-					move(RDIRS[p[i]])
-		elif c in known:
-			# not mine, but on my map: fetch it if its owner has not come for a while
-			deadline = seen + MZ_RESCUE
-			if seen < MZ_UP + MZ_EARLY:
-				# the maze is new: its owner is likely still mapping its cells
-				deadline = seen + MZ_RESCUE_E
-			while c == last and get_time() < deadline:
-				t = measure()
-				if t == None:
-					c = -2
-				else:
-					c = t[0] + t[1] * n
-			go_for = c == last
-			if go_for and MZ_ADOPT > 0 and c in MZ_ADJ:
-				adopt = c
-		else:
-			# wait for it to move (skippable: only reads the farm)
-			while c == last:
-				t = measure()
-				if t == None:
-					c = -2
-				else:
-					c = t[0] + t[1] * n
-		if go_for:
-			if cur == home and c in paths:
-				for k in paths[c]:
-					move(dirs[k])
-			elif MZ_VIA and cur in paths and c in paths:
-				# from where I stand: back to where my way from the park and its way to the
-				# spot part, then on (shorter than the map's tree once walls have come down)
-				p = paths[cur]
-				q = paths[c]
-				j = 0
-				m = min(len(p), len(q))
-				while j < m and p[j] == q[j]:
-					j += 1
-				if not (MZ_SC and mz_walk(cur, c, len(p) + len(q) - 2 * j)):
-					# (while no wall has come down on my map, the ways are its tree: this is its path)
-					for i in range(len(p) - 1, j - 1, -1):
-						move(rdirs[p[i]])
-					for i in range(j, len(q)):
-						move(dirs[q[i]])
-			else:
-				mz_walk(cur, c, 9999)
-			cur = c
-			if num_items(Items.Gold) >= goal:
-				if get_entity_type() == Entities.Treasure:
-					harvest()
-				return 0
-			ok = use_item(Items.Weird_Substance, cost)
-			if ok:
-				# the treasure can come back to this cell after a find elsewhere: see it as new
-				last = -1
-			if adopt >= 0:
-				mz_adopt(adopt)
-				adopt = -1
-			if not ok:
-				g = num_items(Items.Gold)
-				# out of weird substance (a short final maze): cash the treasure in rather than spin
-				if (g >= lim or num_items(Items.Weird_Substance) < cost) and get_entity_type() == Entities.Treasure:
-					harvest()
-					if num_items(Items.Gold) > g:
-						MZ_CUR = cur
-						return 2
-			until = get_time() + rep
-			if park:
-				nxt = -1
-				if ok and MZ_NEXT:
-					# where the treasure goes next: if it is mine, go straight there
-					t = measure()
-					while t != None and t[0] + t[1] * n == c:
-						t = measure()
-					if t != None:
-						nxt = t[0] + t[1] * n
-				if nxt in own:
-					pass
-				elif c in paths:
-					p = paths[c]
-					# on the way back, look for walls that came down, then re-plan
-					x = c
-					got = mz_try(x)
-					wk = [x]
-					for i in range(len(p) - 1, -1, -1):
-						if MZ_NEXT2:
-							t = measure()
-							if t != None:
-								y = t[0] + t[1] * n
-								if y != nxt and y in own:
-									break
-							elif MZ_HOME:
-								# the maze is gone: off to my start for the next one, the short way
-								break
-						k = p[i]
-						move(rdirs[k])
-						x = x - dd[k]
-						wk.append(x)
-						if mz_try(x):
-							got = True
-					if got:
-						# every side found open is next to a cell I walked: shorten the ways over
-						# those sides and pass the gain on (cheaper than a new search from the park)
-						adj = MZ_ADJ
-						q = []
-						for x2 in wk:
-							if not (x2 in paths):
-								continue
-							for k in adj[x2]:
-								y = x2 + dd[k]
-								if not (y in paths):
-									if len(paths[x2]) < race:
-										paths[y] = paths[x2] + [k]
-										if y in adj:
-											q.append(y)
-								elif len(paths[x2]) + 1 < len(paths[y]):
-									paths[y] = paths[x2] + [k]
-									q.append(y)
-								elif len(paths[y]) + 1 < len(paths[x2]):
-									paths[x2] = paths[y] + [BACK[k]]
-									q.append(x2)
-						j = 0
-						while j < len(q):
-							x2 = q[j]
-							j += 1
-							px = paths[x2]
-							L = len(px) + 1
-							for k in adj[x2]:
-								y = x2 + dd[k]
-								if y in paths:
-									if L < len(paths[y]):
-										paths[y] = px + [k]
-										q.append(y)
-								elif L <= race:
-									paths[y] = px + [k]
-									if y in adj:
-										q.append(y)
-						MZ_PATH = paths
-						MZ_SC = True
-					cur = x
-				else:
-					mz_walk(cur, home, 9999)
-					cur = home
-			while get_time() < until:
-				pass
 
 
 def mz_adopt(c):
@@ -7232,105 +6549,8 @@ DV = None
 CH = None
 
 
-def dir_to(a, b):
-	if b[0] > a[0]:
-		return East
-	if b[0] < a[0]:
-		return West
-	if b[1] > a[1]:
-		return North
-	return South
 
 
-def mk_path(j, m, N):
-	# cells (x, y) of segment route j (0: one block, mode m; j > 0: j skipped blocks + the
-	# apple block, detour into the skipped area at column 2 + 2m), y relative to the segment
-	W = N - 1
-	p = []
-	if j == 0 and m >= 3:
-		# a route that reaches some of the block's cells early (found offline: the shortest way
-		# to each cell that still leaves a way through the rest, and the routes a search made
-		# from them most often when the apple came up inside the block)
-		ws = ['ENWNEESSEEEEEEEEEEEENWWWWWWWWWWWNEEEEEEEEEEENWWWWWWWWWWWWWW', 'EENWWNEEESSEEEEEEEEEEENWWWWWWWWWWNEEEEEEEEEENWWWWWWWWWWWWWW', 'EENNESSEEEEEEEEEEENWWWWWWWWWWNEEEEEEEEEENWWWWWWWWWWWWWSSWNN', 'EEENWWWNEEEESSEEEEEEEEEENWWWWWWWWWNEEEEEEEEENWWWWWWWWWWWWWW', 'EEENNESSEEEEEEEEEENWWWWWWWWWNEEEEEEEEENWWWWWWWWWWWWWSESWWNN', 'EEEENWWWWNEEEEESSEEEEEEEEENWWWWWWWWNEEEEEEEENWWWWWWWWWWWWWW', 'EEEENNESSEEEEEEEEENWWWWWWWWNEEEEEEEENWWWWWWWWWWWWWSEESWWWNN', 'EEEEENWWWWWNEEEEEESSEEEEEEEENWWWWWWWNEEEEEEENWWWWWWWWWWWWWW', 'EEEEENNESSEEEEEEEENWWWWWWWNEEEEEEENWWWWWWWWWWWWWSEEESWWWWNN', 'EEEEEENWWWWWWNEEEEEEESSEEEEEEENWWWWWWNEEEEEENWWWWWWWWWWWWWW', 'EEEEEENNESSEEEEEEENWWWWWWNEEEEEENWWWWWWWWWWWWWSEEEESWWWWWNN', 'EEEEEEENWWWWWWWNEEEEEEEESSEEEEEENWWWWWNEEEEENWWWWWWWWWWWWWW', 'EEEEEEENNESSEEEEEENWWWWWNEEEEENWWWWWWWWWWWWWSEEEEESWWWWWWNN', 'EEEEEEEENWWWWWWWWNEEEEEEEEESSEEEEENWWWWNEEEENWWWWWWWWWWWWWW', 'EEEEEEEENNESSEEEEENWWWWNEEEENWWWWWWWWWWWWWSEEEEEESWWWWWWWNN', 'EEEEEEEEENWWWWWWWWWNEEEEEEEEEESSEEEENWWWNEEENWWWWWWWWWWWWWW', 'EEEEEEEEENNESSEEEENWWWNEEENWWWWWWWWWWWWWSEEEEEEESWWWWWWWWNN', 'EEEEEEEEEEEEEENNNWWWWWWWWWWWWWSEEEEEEEEEEEESWWWWWWWWWWWWWNN', 'EEEEEEEEEENWWWWWWWWWWNEEEEEEEEEEESSEEENWWNEENWWWWWWWWWWWWWW', 'EEEEEEEEEENNESSEEENWWNEENWWWWWWWWWWWWWSEEEEEEEESWWWWWWWWWNN', 'EEEEEEEEEEENWWWWWWWWWWWNEEEEEEEEEEEESSEENWNENWWWWWWWWWWWWWW', 'EEEEEEEEEEENNESSEENWNENWWWWWWWWWWWWWSEEEEEEEEESWWWWWWWWWWNN', 'EEEEEEEEEEEENWWWWWWWWWWWWNEEEEEEEEEEEEESSENNNWWWWWWWWWWWWWW', 'EEEEEEEEEEEENNESSENNNWWWWWWWWWWWWWSEEEEEEEEEESWWWWWWWWWWWNN', 'EEEEEEEEEEEENESENNNWSWNWWWWWWWWWWWSEEEEEEEEEESWWWWWWWWWWWNN', 'EEEEEEEEEEEEEENNNWWWWWWWWWSEEEEEEEESWWWWWWWWWWWWWNEEEENWWWW', 'EEEEEEEEEEEEEENNNWWWWWWWWWWWWSEEEEEEEEEEESWWWWWWWWWWWWWNENW', 'EEEEEEEEEEEEEENNNWWWWWWWWSEEEEEEESWWWWWWWWWWWWWNEEEEENWWWWW', 'EEEEEEEEEEEEEENNNWSSWWWWWWWWWWWWWNEEEEEEEEEEEENWWWWWWWWWWWW', 'EEEEEEEEEEEEEENNNWWWWWWWWWWSEEEEEEEEESWWWWWWWWWWWWWNEEENWWW', 'EEEEEEEEEEEEEENNNWWWWSEEESWWWWWWWWWWWWWNEEEEEEEEENWWWWWWWWW', 'EEEEEEEEEEEEEENNNWWWWWWWWWWWSEEEEEEEEEESWWWWWWWWWWWWWNEENWW', 'EENNEEEEEEEEEEESWWWWWWWWWWSEEEEEEEEEEENNNWWWWWWWWWWWWWSSWNN', 'NNESSEEEEEEEEEEEEENWWWWWWWWWWWWNEEEEEEEEEEEENWWWWWWWWWWWWWW', 'EEEEEEEEEEEEEENNNWWWSEESWWWWWWWWWWWWWNEEEEEEEEEENWWWWWWWWWW', 'NNEEEEEEEEEEEEESWWWWWWWWWWWWSEEEEEEEEEEEEENNNWWWWWWWWWWWWWW', 'EEEEEEEEEEEEEENNNWWWWWWWSEEEEEESWWWWWWWWWWWWWNEEEEEENWWWWWW']
-		x = 1
-		y = 0
-		p.append((x, y))
-		for c in ws[m - 3]:
-			if c == "E":
-				x += 1
-			elif c == "W":
-				x -= 1
-			elif c == "N":
-				y += 1
-			else:
-				y -= 1
-			p.append((x, y))
-		return p
-	if j == 0:
-		if m == 0:
-			for y in range(4):
-				if y % 2 == 0:
-					xs = range(1, W + 1)
-				else:
-					xs = range(W, 0, -1)
-				for x in xs:
-					p.append((x, y))
-		elif m == 1:
-			for x in range(1, W + 1):
-				p.append((x, 0))
-			i = 0
-			for x in range(W, 0, -1):
-				if i % 2 == 0:
-					ys = range(1, 4)
-				else:
-					ys = range(3, 0, -1)
-				for y in ys:
-					p.append((x, y))
-				i += 1
-		else:
-			i = 0
-			for x in range(1, W + 1):
-				if i % 2 == 0:
-					ys = range(0, 3)
-				else:
-					ys = range(2, -1, -1)
-				for y in ys:
-					p.append((x, y))
-				i += 1
-			for x in range(W, 0, -1):
-				p.append((x, 3))
-		return p
-	a = 2 + 2 * m
-	r0 = 4 * j
-	for y in range(r0 + 1):
-		p.append((1, y))
-	for x in range(1, W + 1):
-		if x % 2 == 1:
-			ys = range(r0, r0 + 3)
-		else:
-			ys = range(r0 + 2, r0 - 1, -1)
-		for y in ys:
-			if x != 1 or y != r0:
-				p.append((x, y))
-		if x == a:
-			for ri in range(r0):
-				y = r0 - 1 - ri
-				if ri % 2 == 0:
-					xs = range(a, 1, -1)
-				else:
-					xs = range(2, a + 1)
-				for xx in xs:
-					p.append((xx, y))
-			for ri in range(r0):
-				if ri % 2 == 0:
-					xs = range(a + 1, W + 1)
-				else:
-					xs = range(W, a, -1)
-				for xx in xs:
-					p.append((xx, ri))
-	for x in range(W, 0, -1):
-		p.append((x, r0 + 3))
-	return p
 
 
 def mz_explore3(si):
@@ -7679,99 +6899,10 @@ def mz_explore3(si):
 	MZ_ORD = order
 
 
-def block_setup(N):
-	# rows 4s..4s+3, columns 1..N-1 form block s; column 0 is the way back down.
-	# A segment is one block walked in one of NMODES ways, or j skipped blocks plus the block
-	# after them; every route enters at (1, 4s) and leaves at the segment's top left corner.
-	# The routes are worked out on BG_BLK drones of their own while the first snake runs
-	# (the block phase comes 40 s in); get_blocks() collects them.
-	NBLK = N // 4
-	# the block routes form a tree (routes that start alike share a branch). DV[m]: pairs
-	# DV[m][i]: the branch route m is on at its cell i; TB[branch][x * 4 + y]:
-	# the route of that branch that reaches cell (x, y) of the block soonest (a letter)
-	TB = ['AAAAACCAADCUAEFUAGFUAIHUAKJUAMLUAONUAQPUASRUAVTUAXWUAZYUAbaBAABB', 'AAAAADDAADDUAEFUAGFUAIHUAKJUAMLUAONUAQPUASRUAVTUAXWUAZYUAbaBAABB', 'AAAAAEEAAEEUAEFUAGFUAIHUAKJUAMLUAONUAQPUASRUAVTUAXWUAZYUAbaBAABB', 'AAAAAGGAAGGUAGGUAGHUAIHUAKJUAMLUAONUAQPUASRUAVTUAXWUAZYUAbaBAABB', 'AAAAAIIAAIIUAIIUAIIUAIJUAKJUAMLUAONUAQPUASRUAVTUAXWUAZYUAbaBAABB', 'AAAAAKKAAKKUAKKUAKKUAKKUAKLUAMLUAONUAQPUASRUAVTUAXWUAZYUAbaBAABB', 'AAAAAMMAAMMUAMMUAMMUAMMUAMMUAMNUAONUAQPUASRUAVTUAXWUAZYUAbaBAABB', 'AAAAAOOAAOOUAOOUAOOUAOOUAOOUAOOUAOPUAQPUASRUAVTUAXWUAZYUAbaBAABB', 'AAAAAQQAAQQUAQQUAQQUAQQUAQQUAQQUAQQUAQRUASRUAVTUAXWUAZYUAbaBAABB', 'AAAAASSAASSUASSUASSUASSUASSUASSUASnUASnUASTUAVTUAXWUAZYUAbaBAABB', 'AAAAAVVAAVVUAVVUAVVUAVVUAVVUAVeUAVnUAVnUAVnUAVWUAXWUAZYUAbaBAABB', 'AAAAAXXAAXXUAXXUAXXUAXXUAXcUAXeUAXnUAXnUAXnUAXhUAXYUAZYUAbaBAABB', 'AAAAAZZAAZZUAZZUAZZUAZgUAZcUAZeUAZnUAZnUAZnUAZhUAZlUAZaUAbaBAABB', 'AAAAAAAAAAAUAAdUAAiUAAgUAAcUAAeUAAnUAAnUAAnUAAhUAAlUAABUAABBAABB', 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA', 'AAAABffBBfUUBfdUBfiUBfgUBfcUBfeUBfnUBfnUBfnUBfhUBflUBBBUBBBBBBBB', 'AAAABffBBffBBffBBffBBffBBffBBfBBBfBBBfBBBfBBBfBBBfBBBBBBBBBBBBBB', 'AAAABBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB', 'AAAACCCCCCCCCCmCkCmCkCmCkCmCkCmCkCmCkmmCkmmCkmmCkmmCkmmCkmmCkkCC', 'AAAACCCCCCCCCCCCkCCCkCCCkCCCkCCCkCCCkCCCkkCCkkCCkkCCkkCCkkCCkkCC', 'AAAACCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC', 'AAAADDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDD', 'AAAAEEEEEEEFEEFFFFFFFjjFFjjFFjjFFjjFFjjFFjjFFjjFFjjFFjjFFjjFFFFF', 'AAAAEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEE', 'AAAAFFFFFFFFFFFFFFFFFjjFFjjFFjjFFjjFFjjFFjjFFjjFFjjFFjjFFjjFFFFF', 'AAAAFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF', 'AAAAGGGGGGGHGGGHGGHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH', 'AAAAGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGG', 'AAAAHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH', 'AAAAIIIIIIIJIIIJIIIJIIJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJ', 'AAAAIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIII', 'AAAAJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJ', 'AAAAKKKKKKKLKKKLKKKLKKKLKKLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLL', 'AAAAKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKK', 'AAAALLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLL', 'AAAAMMMMMMMNMMMNMMMNMMMNMMMNMMNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNN', 'AAAAMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMM', 'AAAANNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNN', 'AAAAOOOOOOOPOOOPOOOPOOOPOOOPOOOPOOPPPPPPPPPPPPPPPPPPPPPPPPPPPPPP', 'AAAAOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOO', 'AAAAPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPP', 'AAAAQQQQQQQRQQQRQQQRQQQRQQQRQQQRQQQRQQRRRRRRRRRRRRRRRRRRRRRRRRRR', 'AAAAQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQ', 'AAAARRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRR', 'AAAASSSSSSSTSSSTSSSTSSSTSSSTSSSTSSSTSSSTSSTTTTTTTTTTTTTTTTTTTTTT', 'AAAASSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSS', 'AAAATTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTT', 'AAAAUllUUlUUUldUUliUUlgUUlcUUleUUlnUUlnUUlnUUlhUUllUUllUUllUUUUU', 'AAAAUhhUUhUUUhdUUhiUUhgUUhcUUheUUhnUUhnUUhnUUhhUUhhUUhhUUhhUUUUU', 'AAAAUnnUUnUUUndUUniUUngUUncUUneUUnnUUnnUUnnUUnnUUnnUUnnUUnnUUUUU', 'AAAAUeeUUeUUUedUUeiUUegUUecUUeeUUeeUUeeUUeeUUeeUUeeUUeeUUeeUUUUU', 'AAAAUccUUcUUUcdUUciUUcgUUccUUccUUccUUccUUccUUccUUccUUccUUccUUUUU', 'AAAAUggUUgUUUgdUUgiUUggUUggUUggUUggUUggUUggUUggUUggUUggUUggUUUUU', 'AAAAUiiUUiUUUidUUiiUUiiUUiiUUiiUUiiUUiiUUiiUUiiUUiiUUiiUUiiUUUUU', 'AAAAUddUUdUUUddUUddUUddUUddUUddUUddUUddUUddUUddUUddUUddUUddUUUUU', 'AAAAUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUU', 'AAAAVVVVVVVWVVVWVVVWVVVWVVVWVVVWVVVWVVVWVVVWVVWWWWWWWWWWWWWWWWWW', 'AAAAVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVV', 'AAAAWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWW', 'AAAAXXXXXXXYXXXYXXXYXXXYXXXYXXXYXXXYXXXYXXXYXXXYXXYYYYYYYYYYYYYY', 'AAAAXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX', 'AAAAYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYY', 'AAAAZZZZZZZaZZZaZZZaZZZaZZZaZZZaZZZaZZZaZZZaZZZaZZZaZZaabbabbbbb', 'AAAAZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZ', 'AAAAaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', 'AAAAbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb', 'AAAAcccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc', 'AAAAdddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd', 'AAAAeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee', 'AAAAffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff', 'AAAAgggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg', 'AAAAhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhh', 'AAAAiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiii', 'AAAAjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjj', 'AAAAkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk', 'AAAAllllllllllllllllllllllllllllllllllllllllllllllllllllllllllll', 'AAAAmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm', 'AAAAnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn']
-	DV = [[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 13, 13, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14], [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 13, 13, 15, 15, 15, 16, 16, 16, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17], [0, 18, 18, 18, 19, 19, 19, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20], [0, 1, 21, 21, 21, 21, 21, 21, 21, 21, 21, 21, 21, 21, 21, 21, 21, 21, 21, 21, 21, 21, 21, 21, 21, 21, 21, 21, 21, 21, 21, 21, 21, 21, 21, 21, 21, 21, 21, 21, 21, 21, 21, 21, 21, 21, 21, 21, 21, 21, 21, 21, 21, 21, 21, 21, 21, 21, 21, 21], [0, 1, 2, 22, 23, 23, 23, 23, 23, 23, 23, 23, 23, 23, 23, 23, 23, 23, 23, 23, 23, 23, 23, 23, 23, 23, 23, 23, 23, 23, 23, 23, 23, 23, 23, 23, 23, 23, 23, 23, 23, 23, 23, 23, 23, 23, 23, 23, 23, 23, 23, 23, 23, 23, 23, 23, 23, 23, 23, 23], [0, 1, 2, 22, 24, 24, 25, 25, 25, 25, 25, 25, 25, 25, 25, 25, 25, 25, 25, 25, 25, 25, 25, 25, 25, 25, 25, 25, 25, 25, 25, 25, 25, 25, 25, 25, 25, 25, 25, 25, 25, 25, 25, 25, 25, 25, 25, 25, 25, 25, 25, 25, 25, 25, 25, 25, 25, 25, 25, 25], [0, 1, 2, 3, 26, 27, 27, 27, 27, 27, 27, 27, 27, 27, 27, 27, 27, 27, 27, 27, 27, 27, 27, 27, 27, 27, 27, 27, 27, 27, 27, 27, 27, 27, 27, 27, 27, 27, 27, 27, 27, 27, 27, 27, 27, 27, 27, 27, 27, 27, 27, 27, 27, 27, 27, 27, 27, 27, 27, 27], [0, 1, 2, 3, 26, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28], [0, 1, 2, 3, 4, 29, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30], [0, 1, 2, 3, 4, 29, 31, 31, 31, 31, 31, 31, 31, 31, 31, 31, 31, 31, 31, 31, 31, 31, 31, 31, 31, 31, 31, 31, 31, 31, 31, 31, 31, 31, 31, 31, 31, 31, 31, 31, 31, 31, 31, 31, 31, 31, 31, 31, 31, 31, 31, 31, 31, 31, 31, 31, 31, 31, 31, 31], [0, 1, 2, 3, 4, 5, 32, 33, 33, 33, 33, 33, 33, 33, 33, 33, 33, 33, 33, 33, 33, 33, 33, 33, 33, 33, 33, 33, 33, 33, 33, 33, 33, 33, 33, 33, 33, 33, 33, 33, 33, 33, 33, 33, 33, 33, 33, 33, 33, 33, 33, 33, 33, 33, 33, 33, 33, 33, 33, 33], [0, 1, 2, 3, 4, 5, 32, 34, 34, 34, 34, 34, 34, 34, 34, 34, 34, 34, 34, 34, 34, 34, 34, 34, 34, 34, 34, 34, 34, 34, 34, 34, 34, 34, 34, 34, 34, 34, 34, 34, 34, 34, 34, 34, 34, 34, 34, 34, 34, 34, 34, 34, 34, 34, 34, 34, 34, 34, 34, 34], [0, 1, 2, 3, 4, 5, 6, 35, 36, 36, 36, 36, 36, 36, 36, 36, 36, 36, 36, 36, 36, 36, 36, 36, 36, 36, 36, 36, 36, 36, 36, 36, 36, 36, 36, 36, 36, 36, 36, 36, 36, 36, 36, 36, 36, 36, 36, 36, 36, 36, 36, 36, 36, 36, 36, 36, 36, 36, 36, 36], [0, 1, 2, 3, 4, 5, 6, 35, 37, 37, 37, 37, 37, 37, 37, 37, 37, 37, 37, 37, 37, 37, 37, 37, 37, 37, 37, 37, 37, 37, 37, 37, 37, 37, 37, 37, 37, 37, 37, 37, 37, 37, 37, 37, 37, 37, 37, 37, 37, 37, 37, 37, 37, 37, 37, 37, 37, 37, 37, 37], [0, 1, 2, 3, 4, 5, 6, 7, 38, 39, 39, 39, 39, 39, 39, 39, 39, 39, 39, 39, 39, 39, 39, 39, 39, 39, 39, 39, 39, 39, 39, 39, 39, 39, 39, 39, 39, 39, 39, 39, 39, 39, 39, 39, 39, 39, 39, 39, 39, 39, 39, 39, 39, 39, 39, 39, 39, 39, 39, 39], [0, 1, 2, 3, 4, 5, 6, 7, 38, 40, 40, 40, 40, 40, 40, 40, 40, 40, 40, 40, 40, 40, 40, 40, 40, 40, 40, 40, 40, 40, 40, 40, 40, 40, 40, 40, 40, 40, 40, 40, 40, 40, 40, 40, 40, 40, 40, 40, 40, 40, 40, 40, 40, 40, 40, 40, 40, 40, 40, 40], [0, 1, 2, 3, 4, 5, 6, 7, 8, 41, 42, 42, 42, 42, 42, 42, 42, 42, 42, 42, 42, 42, 42, 42, 42, 42, 42, 42, 42, 42, 42, 42, 42, 42, 42, 42, 42, 42, 42, 42, 42, 42, 42, 42, 42, 42, 42, 42, 42, 42, 42, 42, 42, 42, 42, 42, 42, 42, 42, 42], [0, 1, 2, 3, 4, 5, 6, 7, 8, 41, 43, 43, 43, 43, 43, 43, 43, 43, 43, 43, 43, 43, 43, 43, 43, 43, 43, 43, 43, 43, 43, 43, 43, 43, 43, 43, 43, 43, 43, 43, 43, 43, 43, 43, 43, 43, 43, 43, 43, 43, 43, 43, 43, 43, 43, 43, 43, 43, 43, 43], [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 44, 45, 45, 45, 45, 45, 45, 45, 45, 45, 45, 45, 45, 45, 45, 45, 45, 45, 45, 45, 45, 45, 45, 45, 45, 45, 45, 45, 45, 45, 45, 45, 45, 45, 45, 45, 45, 45, 45, 45, 45, 45, 45, 45, 45, 45, 45, 45, 45, 45], [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 44, 46, 46, 46, 46, 46, 46, 46, 46, 46, 46, 46, 46, 46, 46, 46, 46, 46, 46, 46, 46, 46, 46, 46, 46, 46, 46, 46, 46, 46, 46, 46, 46, 46, 46, 46, 46, 46, 46, 46, 46, 46, 46, 46, 46, 46, 46, 46, 46, 46], [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 13, 13, 15, 15, 15, 47, 47, 48, 49, 49, 49, 50, 51, 52, 53, 54, 55, 55, 55, 55, 55, 55, 55, 55, 55, 55, 55, 55, 55, 55, 55, 55, 55, 55, 55, 55, 55, 55, 55, 55, 55, 55, 55, 55, 55, 55], [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 56, 57, 57, 57, 57, 57, 57, 57, 57, 57, 57, 57, 57, 57, 57, 57, 57, 57, 57, 57, 57, 57, 57, 57, 57, 57, 57, 57, 57, 57, 57, 57, 57, 57, 57, 57, 57, 57, 57, 57, 57, 57, 57, 57, 57, 57, 57, 57, 57], [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 56, 58, 58, 58, 58, 58, 58, 58, 58, 58, 58, 58, 58, 58, 58, 58, 58, 58, 58, 58, 58, 58, 58, 58, 58, 58, 58, 58, 58, 58, 58, 58, 58, 58, 58, 58, 58, 58, 58, 58, 58, 58, 58, 58, 58, 58, 58, 58, 58], [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 59, 60, 60, 60, 60, 60, 60, 60, 60, 60, 60, 60, 60, 60, 60, 60, 60, 60, 60, 60, 60, 60, 60, 60, 60, 60, 60, 60, 60, 60, 60, 60, 60, 60, 60, 60, 60, 60, 60, 60, 60, 60, 60, 60, 60, 60, 60, 60], [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 59, 61, 61, 61, 61, 61, 61, 61, 61, 61, 61, 61, 61, 61, 61, 61, 61, 61, 61, 61, 61, 61, 61, 61, 61, 61, 61, 61, 61, 61, 61, 61, 61, 61, 61, 61, 61, 61, 61, 61, 61, 61, 61, 61, 61, 61, 61, 61], [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 62, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63], [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 62, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64], [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 62, 65, 65, 65, 65, 65, 65, 65, 65, 65, 65, 65, 65, 65, 65, 65, 65, 65, 65, 65, 65, 65, 65, 65, 65, 65, 65, 65, 65, 65, 65, 65, 65, 65, 65, 65, 65, 65, 65, 65, 65, 65, 65, 65, 65, 65, 65], [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 13, 13, 15, 15, 15, 47, 47, 48, 49, 49, 49, 50, 51, 66, 66, 66, 66, 66, 66, 66, 66, 66, 66, 66, 66, 66, 66, 66, 66, 66, 66, 66, 66, 66, 66, 66, 66, 66, 66, 66, 66, 66, 66, 66, 66, 66], [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 13, 13, 15, 15, 15, 47, 47, 48, 49, 49, 49, 50, 51, 52, 53, 54, 67, 67, 67, 67, 67, 67, 67, 67, 67, 67, 67, 67, 67, 67, 67, 67, 67, 67, 67, 67, 67, 67, 67, 67, 67, 67, 67, 67, 67, 67], [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 13, 13, 15, 15, 15, 47, 47, 48, 49, 49, 49, 50, 68, 68, 68, 68, 68, 68, 68, 68, 68, 68, 68, 68, 68, 68, 68, 68, 68, 68, 68, 68, 68, 68, 68, 68, 68, 68, 68, 68, 68, 68, 68, 68, 68, 68], [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 13, 13, 15, 15, 15, 16, 16, 16, 69, 69, 69, 69, 69, 69, 69, 69, 69, 69, 69, 69, 69, 69, 69, 69, 69, 69, 69, 69, 69, 69, 69, 69, 69, 69, 69, 69, 69, 69, 69, 69, 69, 69, 69, 69, 69, 69], [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 13, 13, 15, 15, 15, 47, 47, 48, 49, 49, 49, 50, 51, 52, 70, 70, 70, 70, 70, 70, 70, 70, 70, 70, 70, 70, 70, 70, 70, 70, 70, 70, 70, 70, 70, 70, 70, 70, 70, 70, 70, 70, 70, 70, 70, 70], [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 13, 13, 15, 15, 15, 47, 47, 48, 71, 71, 71, 71, 71, 71, 71, 71, 71, 71, 71, 71, 71, 71, 71, 71, 71, 71, 71, 71, 71, 71, 71, 71, 71, 71, 71, 71, 71, 71, 71, 71, 71, 71, 71, 71, 71, 71], [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 13, 13, 15, 15, 15, 47, 47, 48, 49, 49, 49, 50, 51, 52, 53, 72, 72, 72, 72, 72, 72, 72, 72, 72, 72, 72, 72, 72, 72, 72, 72, 72, 72, 72, 72, 72, 72, 72, 72, 72, 72, 72, 72, 72, 72, 72], [0, 1, 2, 22, 24, 24, 73, 73, 73, 73, 73, 73, 73, 73, 73, 73, 73, 73, 73, 73, 73, 73, 73, 73, 73, 73, 73, 73, 73, 73, 73, 73, 73, 73, 73, 73, 73, 73, 73, 73, 73, 73, 73, 73, 73, 73, 73, 73, 73, 73, 73, 73, 73, 73, 73, 73, 73, 73, 73, 73], [0, 18, 18, 18, 19, 19, 19, 74, 74, 74, 74, 74, 74, 74, 74, 74, 74, 74, 74, 74, 74, 74, 74, 74, 74, 74, 74, 74, 74, 74, 74, 74, 74, 74, 74, 74, 74, 74, 74, 74, 74, 74, 74, 74, 74, 74, 74, 74, 74, 74, 74, 74, 74, 74, 74, 74, 74, 74, 74, 74], [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 13, 13, 15, 15, 15, 47, 47, 75, 75, 75, 75, 75, 75, 75, 75, 75, 75, 75, 75, 75, 75, 75, 75, 75, 75, 75, 75, 75, 75, 75, 75, 75, 75, 75, 75, 75, 75, 75, 75, 75, 75, 75, 75, 75, 75, 75], [0, 18, 18, 18, 76, 76, 76, 76, 76, 76, 76, 76, 76, 76, 76, 76, 76, 76, 76, 76, 76, 76, 76, 76, 76, 76, 76, 76, 76, 76, 76, 76, 76, 76, 76, 76, 76, 76, 76, 76, 76, 76, 76, 76, 76, 76, 76, 76, 76, 76, 76, 76, 76, 76, 76, 76, 76, 76, 76, 76], [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 13, 13, 15, 15, 15, 47, 47, 48, 49, 49, 49, 77, 77, 77, 77, 77, 77, 77, 77, 77, 77, 77, 77, 77, 77, 77, 77, 77, 77, 77, 77, 77, 77, 77, 77, 77, 77, 77, 77, 77, 77, 77, 77, 77, 77, 77]]
-	CH = {}
-	for q in range(40):
-		CH["ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmn"[q]] = q
-	tasks = []
-	RDIR = []
-	RPOS = []
-	for j in range(JMAX + 1):
-		RDIR.append([])
-		RPOS.append([])
-		if j == 0:
-			n = NMODES
-		else:
-			n = (N - 2) // 2
-		for m in range(n):
-			tasks.append([j, m])
-			RDIR[j].append(0)
-			RPOS[j].append(0)
-	# biggest routes first, each to the drone with the least work so far
-	qs = []
-	load = []
-	for b in range(BG_BLK):
-		qs.append([])
-		load.append(0)
-	q = len(tasks) - 1
-	while q >= 0:
-		b = 0
-		for c in range(BG_BLK):
-			if load[c] < load[b]:
-				b = c
-		qs[b].append(q)
-		load[b] += tasks[q][0] + 1
-		q -= 1
-	hs = []
-	for b in range(1, BG_BLK):
-		hs.append(spawn_drone(blk_job, qs[b], tasks, N))
-	rs = [blk_job(qs[0], tasks, N)]
-	for h in hs:
-		rs.append(wait_for(h))
-	for r in rs:
-		for e in r:
-			RDIR[e[0]][e[1]] = e[2]
-			RPOS[e[0]][e[1]] = e[3]
-	return [NBLK, TB, DV, CH, RDIR, RPOS]
 
 
-def blk_job(qs, tasks, N):
-	out = []
-	for q in qs:
-		j = tasks[q][0]
-		m = tasks[q][1]
-		p = mk_path(j, m, N)
-		h = 4 * (j + 1)
-		pos = []
-		for c in range(N * h):
-			pos.append(0)
-		ds = []
-		for c in range(len(p)):
-			pos[p[c][0] * h + p[c][1]] = c
-			if c + 1 < len(p):
-				ds.append(dir_to(p[c], p[c + 1]))
-		out.append([j, m, ds, pos])
-	return out
 
 
-def get_blocks():
-	global BGB
-	global NBLK
-	global RDIR
-	global RPOS
-	global TB
-	global DV
-	global CH
-	if BGB != None:
-		r = wait_for(BGB)
-		BGB = None
-		NBLK = r[0]
-		TB = r[1]
-		DV = r[2]
-		CH = r[3]
-		RDIR = r[4]
-		RPOS = r[5]
 
 
 BG_BLK = 3
@@ -9848,10 +8979,6 @@ def carrots_for(n):
 
 
 WSB = 60000
-CJ_N = 0
-CJ_S = 0
-CJ_D = 12
-CJ_D4 = 6
 PREP = True
 CJ_P = 5
 
@@ -10087,13 +9214,7 @@ def run_plan(plan):
 				MZ_CNT = None
 				MZ_PAR = None
 				MZ_ORD = None
-				global mz_serve
-				global mz_explore
 				global MZ_LAZY
-				k_serve = mz_serve
-				k_explore = mz_explore
-				mz_serve = mz_serve3
-				mz_explore = mz_explore3
 				MZ_LAZY = False
 				MZ_QN = 1.0 * get_world_size() * get_world_size()
 				farm(item, c * 5)
