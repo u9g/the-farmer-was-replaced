@@ -2824,8 +2824,12 @@ def sun_plant2(i, d, wet, b):
 	if num_items(Items.Power) > 0:
 		act_p = act_p / 2
 	act_pm = act_p * SUN_MARGIN
-	step_p = act_p * (len(cl) * 2 / 9 + 3)
-	pl_per = act_p * 2.6
+	if d >= 16:
+		step_p = act_p * (len(cl) * 2 / 9 + 7)
+		pl_per = act_p * 5.0
+	else:
+		step_p = act_p * (len(cl) * 2 / 9 + 3)
+		pl_per = act_p * 2.6
 	ci = len(cl)
 	for xy in cl:
 		x = xy[0]
@@ -3173,9 +3177,9 @@ MZ_TPF = 0.21
 SUN_PAD = 150
 SUN_TARGET = 0
 SUN_PART = True
-SUN_PDR = 12
+SUN_PDR = 4
 PW_LATE = 100
-PW_MARGIN = 0.9
+PW_MARGIN = 0.78
 
 
 def mz_split0(goal, per, cost, g0, park):
@@ -3250,14 +3254,12 @@ def power_check():
 	if drones() <= 2:
 		lim = 20 * drones()
 	elif max_drones() >= 16:
-		# 16 drones (Megafarm 4 on): the power round comes before the first pumpkin round on the
-		# 12x12 field rather than after it, with enough stock for the stretch up to the cactus
-		# rounds' sunflowers
-		lim = 80 * drones()
-	if num_unlocked(Unlocks.Dinosaurs) >= 1 or num_unlocked(Unlocks.Mazes) >= 4:
-		# only the Mazes 4 cactus, snakes (one drone and its helpers) and the last maze are left:
-		# that maze's own power check makes just what it needs, in a part round merged into the
-		# maze (~4 s), which is far cheaper than a whole-field round here (~9 s)
+		lim = 260
+	if num_unlocked(Unlocks.Dinosaurs) >= 2 and num_unlocked(Unlocks.Cactus) < 3:
+		lim = 1500
+	elif get_world_size() >= 16 and num_unlocked(Unlocks.Dinosaurs) < 2:
+		lim = 20
+	elif num_unlocked(Unlocks.Dinosaurs) >= 1 or num_unlocked(Unlocks.Mazes) >= 4:
 		lim = PW_LATE
 	if num_items(Items.Power) < lim:
 		global SUN_TARGET
@@ -3354,24 +3356,68 @@ PK_PERS_MIN = 4
 PK_PERS_C = 1.4
 
 
-def pk_wet():
-	if get_water() < PK_WLO and num_items(Items.Water) >= 1:
+def pk_wet(i):
+	if get_water() < PK_WLO and num_items(Items.Water) >= 1 + (i % 3):
 		use_item(Items.Water)
 
 
-def pk_wet2():
-	# a replanted cell is likely to be among the last to grow: water it more
+def pk_wet2(i):
 	w = get_water()
 	s = num_items(Items.Water)
-	if w < 0.5 and s >= 1:
-		use_item(Items.Water, min(s, 3 - w // 0.25))
+	if get_world_size() == 12 and num_unlocked(Unlocks.Megafarm) >= 4 and num_unlocked(Unlocks.Expand) == 6 and s < 150:
+		return
+	if w < 0.5:
+		if s >= 4:
+			use_item(Items.Water, 3 - w // 0.25)
+		elif s >= 1 + (i % 3):
+			use_item(Items.Water)
 
 
 def pk_job(i, d, a):
 	n = get_world_size()
-	p = snake(i, d)
-	px = p[0]
-	py = p[1]
+	# Closed 2D Hamiltonian loops (cell L-1 is 1 step West from cell 0!) so FIFO revisits oldest cells first!
+	loop_mode = 0
+	if (d == 2 and (n == 6 or n == 8)) or (d == 4 and (n == 8 or n == 12)) or (d == 16 and n == 16):
+		if d == 2:
+			tw = n // 2
+			th = n
+			x0 = i * tw
+			y0 = 0
+		elif d == 4:
+			tw = n // 2
+			th = tw
+			x0 = (i % 2) * tw
+			y0 = (i // 2) * th
+		else:
+			tw = 4
+			th = 4
+			x0 = (i % 4) * 4
+			y0 = (i // 4) * 4
+		px = []
+		py = []
+		for dy in range(th):
+			px.append(x0)
+			py.append(y0 + dy)
+		for dy in range(th - 1, -1, -1):
+			if (th - 1 - dy) % 2 == 0:
+				for dx in range(1, tw):
+					px.append(x0 + dx)
+					py.append(y0 + dy)
+			else:
+				for dx in range(tw - 1, 0, -1):
+					px.append(x0 + dx)
+					py.append(y0 + dy)
+		loop_mode = 1
+	elif d == 16 and n == 12:
+		x0 = (i % 4) * 3
+		y0 = (i // 4) * 3
+		px = [x0, x0, x0, x0 + 1, x0 + 2, x0 + 2, x0 + 2, x0 + 1, x0 + 1]
+		py = [y0, y0 + 1, y0 + 2, y0 + 2, y0 + 2, y0 + 1, y0, y0, y0 + 1]
+		loop_mode = 2
+	else:
+		p = snake(i, d)
+		px = p[0]
+		py = p[1]
 	L = len(px)
 	seed = get_cost(Entities.Pumpkin)[Items.Carrot]
 	go_n(px[0], py[0], n)
@@ -3384,8 +3430,10 @@ def pk_job(i, d, a):
 	pdir = []
 	for t in range(L - 1):
 		pdir.append(step_dir(px[t], py[t], px[t + 1], py[t + 1]))
+	first = True
 	while True:
-		pk_pass(px, py, L, seed, i, n, a, pdir)
+		pk_pass(px, py, L, seed, i, n, a, pdir, first, loop_mode)
+		first = False
 		if a <= 1:
 			return 0
 		a -= 1
@@ -3398,12 +3446,13 @@ def pk_job(i, d, a):
 			move(North)
 		else:
 			# pre-position at the start of the next pass during the idle harvest wait
-			go_n(px[0], py[0], n)
+			if get_pos_x() != px[0] or get_pos_y() != py[0]:
+				go_n(px[0], py[0], n)
 			while get_entity_type() == Entities.Pumpkin:
 				pass
 
 
-def pk_pass(px, py, L, seed, i, n, a, pdir):
+def pk_pass(px, py, L, seed, i, n, a, pdir, first, loop_mode):
 	t0 = get_time()
 	todo = []
 	p0 = num_items(Items.Pumpkin)
@@ -3412,41 +3461,87 @@ def pk_pass(px, py, L, seed, i, n, a, pdir):
 	g_soil = Grounds.Soil
 	i_car = Items.Carrot
 	i_wat = Items.Water
+	i_frt = Items.Fertilizer
 	wlo = PK_WLO
 	Lm1 = L - 1
-	for t in range(L):
-		e = get_entity_type()
-		if e != e_pk:
-			if e == e_dp:
-				plant(e_pk)
-			else:
-				if e != None:
-					harvest()
-				if num_items(i_car) < seed:
-					return 0
-				if get_ground_type() != g_soil:
-					till()
-				plant(e_pk)
-			if get_water() < wlo and num_items(i_wat) >= 1:
+	wg = 1 + (i % 3)
+	wwg = wg
+	if n == 12 and num_unlocked(Unlocks.Megafarm) >= 4 and num_unlocked(Unlocks.Expand) == 6:
+		wwg = 150
+	if first:
+		for t in range(L):
+			e = get_entity_type()
+			if e != e_pk:
+				if e == e_dp:
+					if num_items(i_car) < seed:
+						return 0
+					plant(e_pk)
+				else:
+					if e != None:
+						harvest()
+					if num_items(i_car) < seed:
+						return 0
+					if get_ground_type() != g_soil:
+						till()
+					plant(e_pk)
+				if get_water() < wlo and num_items(i_wat) >= wwg:
+					use_item(i_wat)
+				todo.append(t)
+			elif not can_harvest():
+				todo.append(t)
+			if t < Lm1:
+				move(pdir[t])
+	else:
+		for t in range(L):
+			if num_items(i_car) < seed:
+				return 0
+			if not plant(e_pk):
+				return 0
+			if get_water() < wlo and num_items(i_wat) >= wwg:
 				use_item(i_wat)
 			todo.append(t)
-		elif not can_harvest():
-			todo.append(t)
-		if t < Lm1:
-			move(pdir[t])
-	# first revisit pass goes oldest-first (FIFO) so early dead pumpkins are replanted immediately
-	# instead of walking backward over just-planted cells; later passes pick the nearest end
-	at = L - 1
+			if t < Lm1:
+				move(pdir[t])
+	at = Lm1
 	pn = 0
+	if loop_mode > 0 and len(todo) == L:
+		if loop_mode == 1:
+			move(West)
+		else:
+			move(South)
+			move(West)
+		nt = []
+		for t in range(L):
+			e = get_entity_type()
+			if e == e_pk:
+				if not can_harvest():
+					nt.append(t)
+			else:
+				if e == None and a > 0 and num_items(Items.Pumpkin) > p0:
+					return 0
+				if num_items(i_car) < seed:
+					return 0
+				if e != e_dp:
+					if e != None:
+						harvest()
+					if get_ground_type() != g_soil:
+						till()
+				plant(e_pk)
+				pk_wet2(i)
+				nt.append(t)
+			if t < Lm1:
+				move(pdir[t])
+		todo = nt
+		at = Lm1
+		pn = 1
 	while len(todo) > 0:
 		nt = []
-		if pn > 0 and abs(at - todo[len(todo) - 1]) < abs(at - todo[0]):
+		if pn > 0 and loop_mode == 0 and abs(at - todo[len(todo) - 1]) < abs(at - todo[0]):
 			r = []
-			for t in todo:
-				r.insert(0, t)
+			for qi in range(len(todo) - 1, -1, -1):
+				r.append(todo[qi])
 			todo = r
 		alone = len(todo) == 1
-		# hold fertilizer for late stragglers so fast drones do not drain stock before sitting idle
 		fert = len(todo) <= PK_FA and get_time() - t0 >= PK_FT
 		for t in todo:
 			if t == at + 1:
@@ -3456,27 +3551,29 @@ def pk_pass(px, py, L, seed, i, n, a, pdir):
 			at = t
 			while True:
 				e = get_entity_type()
-				if e == Entities.Pumpkin:
+				if e == e_pk:
 					if can_harvest():
 						break
-					if fert and num_items(Items.Fertilizer) >= 1:
-						use_item(Items.Fertilizer)
+					if fert and num_items(i_frt) >= wg:
+						use_item(i_frt)
 						continue
 					if not alone:
 						nt.append(t)
 						break
 				else:
 					if e == None and a > 0 and num_items(Items.Pumpkin) > p0:
-						# cut: drone 0 found the field whole (an empty cell is otherwise a planting
-						# that failed when another drone took the last carrots first)
 						break
-					if e != Entities.Dead_Pumpkin and e != None:
+					if e != e_dp and e != None:
 						harvest()
-					if num_items(Items.Carrot) < seed:
+					if num_items(i_car) < seed:
 						return 0
-					soil()
-					plant(Entities.Pumpkin)
-					pk_wet2()
+					if get_ground_type() != g_soil:
+						till()
+					plant(e_pk)
+					pk_wet2(i)
+					if fert and num_items(i_frt) >= wg:
+						use_item(i_frt)
+						continue
 					if not alone:
 						nt.append(t)
 						break
@@ -3496,7 +3593,10 @@ def pumpkin_round(goal):
 		# several rounds with the same drones: drone 0 harvests once the field has merged and
 		# the others replant as soon as their cells are cut
 		per = n * n * 6 * lvl_mult(Unlocks.Pumpkins)
-		r = min((goal - num_items(Items.Pumpkin) + per - 1) // per, num_items(Items.Carrot) // (n * n * get_cost(Entities.Pumpkin)[Items.Carrot] * PK_PERS_C))
+		pc = PK_PERS_C
+		if n >= 16:
+			pc = 1.26
+		r = min((goal - num_items(Items.Pumpkin) + per - 1) // per, num_items(Items.Carrot) // (n * n * get_cost(Entities.Pumpkin)[Items.Carrot] * pc))
 	if r >= 2:
 		fan(pk_job, 0, d, d, r)
 	else:
@@ -7184,6 +7284,8 @@ def carrots_for(n):
 		cm = 2
 		if num_unlocked(Unlocks.Carrots) >= 6:
 			cm = 1.4
+			if get_world_size() >= 16:
+				cm = 1.0
 		c = with_seeds({Items.Carrot: n * cm})
 		if num_unlocked(Unlocks.Polyculture) > 0 and max_drones() > width():
 			d = min(max_drones(), width() * get_world_size())
@@ -7212,13 +7314,18 @@ def farm(item, amount):
 	elif item == Items.Pumpkin:
 		if num_unlocked(Unlocks.Cactus) == 0 and num_unlocked(Unlocks.Pumpkins) >= 5:
 			amount += 20000
+		if num_unlocked(Unlocks.Expand) == 6 and num_unlocked(Unlocks.Megafarm) >= 4:
+			amount += PK_RES
 		if num_unlocked(Unlocks.Cactus) == 2 and num_unlocked(Unlocks.Expand) >= 7:
 			# Cactus 3's pumpkins: one more round in the same batch for the seeds of the cactus
 			# rounds after it, instead of a pumpkin round of its own between them
 			amount += 36000
 		m = lvl_mult(Unlocks.Pumpkins)
 		c = cells * 2 * m
-		if num_items(Items.Carrot) < c:
+		if num_unlocked(Unlocks.Cactus) == 2 and num_unlocked(Unlocks.Expand) >= 7:
+			k = (amount - num_items(Items.Pumpkin) + cells * 6 * m - 1) // (cells * 6 * m)
+			c = max(c, k * cells * m * 1.26 + 256)
+		elif num_items(Items.Carrot) < c:
 			# the seeds of every round this purchase still needs in one go: carrot passes between
 			# pumpkin rounds start on a cleared field
 			k = (amount - num_items(Items.Pumpkin)) // (cells * min(get_world_size(), 6) * m) + 1
@@ -7260,7 +7367,10 @@ def farm(item, amount):
 					a2 += get_cost(Unlocks.Mazes)[Items.Cactus]
 				if a2 > amount:
 					amount = a2
-			R = min((amount - num_items(Items.Cactus) + y - 1) // y, num_items(Items.Pumpkin) // (b * pc), (num_items(Items.Power) - 100) // drones(), num_items(Items.Weird_Substance) // (2 * drones()))
+			pcap = (num_items(Items.Power) - 100) // drones()
+			if drones() >= 16 and num_items(Items.Power) >= 220:
+				pcap = 999
+			R = min((amount - num_items(Items.Cactus) + y - 1) // y, num_items(Items.Pumpkin) // (b * pc), pcap, num_items(Items.Weird_Substance) // (2 * drones()))
 			if R < 1:
 				R = 1
 		cactus_round(w, R)
@@ -7281,7 +7391,10 @@ def farm(item, amount):
 				pw = min(max_drones(), n * n) * (f1 * 0.22 + 12) + 2 * min(max_drones(), n * n) * ((finds - f1) * 0.22 + 12)
 			if max_drones() == 1:
 				pw = max(pw, 60)
-			if num_unlocked(Unlocks.Sunflowers) > 0 and num_items(Items.Power) < pw:
+			pw_chk = pw
+			if num_unlocked(Unlocks.Mazes) >= 4 and SUN_PART:
+				pw_chk = pw * PW_MARGIN
+			if num_unlocked(Unlocks.Sunflowers) > 0 and num_items(Items.Power) < pw_chk:
 				if num_unlocked(Unlocks.Mazes) >= 4 and SUN_PART:
 					# the last maze: a power round just big enough for it
 					global MZ_RACE
