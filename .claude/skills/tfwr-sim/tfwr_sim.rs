@@ -14628,6 +14628,9 @@ impl Sim {
                     }
                 } else {
                     ca.harvest_unripe += 1;
+                    if ph.is_reroll {
+                        ca.harvest_reroll += 1;
+                    }
                 }
             };
             rec(&mut a.crops[poly_i][ci]);
@@ -14659,9 +14662,11 @@ impl Sim {
         if ph.is_pumpkin && ph.is_grown && got > 0.0 {
             a.pumpkin_merges += 1;
             a.pumpkin_yield_cells += 1;
+            a.pumpkin_by_size.entry(ph.phase.2).or_default().0 += 1;
         }
         if ph.is_cactus && ph.is_grown && got > 0.0 {
             a.cactus_harvests += 1;
+            a.cactus_by_size.entry(ph.phase.2).or_default().0 += 1;
         }
     }
 
@@ -14673,9 +14678,13 @@ impl Sim {
         a.dino_end(t, 0.0);
         Some(Box::new(AuditOut {
             elapsed: t,
+            poly_time: a.poly_time,
             produced: a.produced,
             unlock_spent: a.unlock_spent,
             seed_use_spent: a.seed_use_spent,
+            produced_pre: a.produced_pre,
+            unlock_spent_pre: a.unlock_spent_pre,
+            seed_use_spent_pre: a.seed_use_spent_pre,
             end_items: self.items.clone(),
             crops: a.crops,
             phase_crops: a.phase_crops.into_iter().collect(),
@@ -14693,8 +14702,10 @@ impl Sim {
             pumpkin_dead: a.pumpkin_dead,
             pumpkin_merges: a.pumpkin_merges,
             pumpkin_yield_cells: a.pumpkin_yield_cells,
+            pumpkin_by_size: a.pumpkin_by_size.into_iter().collect(),
             cactus_harvests: a.cactus_harvests,
             cactus_swaps: a.cactus_swaps,
+            cactus_by_size: a.cactus_by_size.into_iter().collect(),
         }))
     }
 }
@@ -14709,12 +14720,24 @@ fn audit_report(script: &std::path::Path, outs: &[&AuditOut]) {
     let mut produced = empty_items();
     let mut unlock_spent = empty_items();
     let mut seed_use_spent = empty_items();
+    let mut produced_pre = empty_items();
+    let mut unlock_spent_pre = empty_items();
+    let mut seed_use_spent_pre = empty_items();
     let mut end_items = empty_items();
+    let mut poly_t_sum = 0.0;
+    let mut poly_t_cnt = 0.0;
     for o in outs {
+        if let Some(pt) = o.poly_time {
+            poly_t_sum += pt;
+            poly_t_cnt += 1.0;
+        }
         for i in 0..ITEM_NAMES.len() {
             produced[i] += o.produced[i] / n;
             unlock_spent[i] += o.unlock_spent[i] / n;
             seed_use_spent[i] += o.seed_use_spent[i] / n;
+            produced_pre[i] += o.produced_pre[i] / n;
+            unlock_spent_pre[i] += o.unlock_spent_pre[i] / n;
+            seed_use_spent_pre[i] += o.seed_use_spent_pre[i] / n;
             end_items[i] += o.end_items[i] / n;
         }
     }
@@ -14733,6 +14756,26 @@ fn audit_report(script: &std::path::Path, outs: &[&AuditOut]) {
                 group(end_items[id]),
                 pct(end_items[id], produced[id])
             );
+        }
+    }
+    if poly_t_cnt > 0.0 {
+        println!("  [Pre-Polyculture vs Post-Polyculture, poly unlocked at {}]", pdur(poly_t_sum / poly_t_cnt));
+        println!("  {:<16} {:>12} {:>12} {:>12} {:>12}", "item", "preProd", "preSpent", "postProd", "postSpent");
+        for name in ["hay", "wood", "carrot", "pumpkin", "weird_substance", "power", "gold"] {
+            let id = item_id(name);
+            let pre_s = unlock_spent_pre[id] + seed_use_spent_pre[id];
+            let post_p = (produced[id] - produced_pre[id]).max(0.0);
+            let post_s = (unlock_spent[id] + seed_use_spent[id] - pre_s).max(0.0);
+            if produced[id] > 0.0 {
+                println!(
+                    "  {:<16} {:>12} {:>12} {:>12} {:>12}",
+                    name,
+                    group(produced_pre[id]),
+                    group(pre_s),
+                    group(post_p),
+                    group(post_s)
+                );
+            }
         }
     }
 
@@ -14757,8 +14800,8 @@ fn audit_report(script: &std::path::Path, outs: &[&AuditOut]) {
     for (p, label) in [(0, "Pre-Polyculture (5x companion)"), (1, "Post-Polyculture (10x companion)")] {
         println!("  [{}]", label);
         println!(
-            "  {:<10} {:>7} {:>7} {:>7} {:>6} {:>6} {:>6} {:>7} {:>7} {:>7} {:>7}",
-            "crop", "ripe", "unripe", "comp%", "missE", "missC", "plants", "avgW", "avgWstk", "dryW", "avgGrow"
+            "  {:<10} {:>7} {:>6} {:>5} {:>7} {:>6} {:>6} {:>7} {:>7} {:>7} {:>7} {:>7} {:>10}",
+            "crop", "ripe", "unripe", "rerol", "comp%", "missE", "missC", "plants", "avgW", "avgWstk", "dryW", "avgGrow", "compLost"
         );
         for c in 0..7 {
             let ca = &crops[p][c];
@@ -14769,11 +14812,13 @@ fn audit_report(script: &std::path::Path, outs: &[&AuditOut]) {
             let avg_w = if ca.plants > 0 { ca.water_sum / ca.plants as f64 } else { 0.0 };
             let avg_ws = if ca.plants > 0 { ca.water_stock_sum / ca.plants as f64 } else { 0.0 };
             let avg_g = if ca.plants > 0 { ca.grow_time_sum / ca.plants as f64 } else { 0.0 };
+            let lost = (ca.yield_pot - ca.yield_got).max(0.0) / n;
             println!(
-                "  {:<10} {:>7.0} {:>7.0} {:>7} {:>6} {:>6} {:>7.0} {:>7.2} {:>7.1} {:>7.0} {:>6.2}s",
+                "  {:<10} {:>7.0} {:>6.0} {:>5.0} {:>7} {:>6} {:>6} {:>7.0} {:>7.2} {:>7.1} {:>7.0} {:>6.2}s {:>10}",
                 AUDIT_CROPS[c],
                 ca.harvest_ripe as f64 / n,
                 ca.harvest_unripe as f64 / n,
+                ca.harvest_reroll as f64 / n,
                 if comp_tot > 0 { pct(ca.comp_hits as f64, comp_tot as f64) } else { "-".into() },
                 if ca.comp_misses > 0 { pct(ca.comp_miss_empty as f64, ca.comp_misses as f64) } else { "-".into() },
                 if ca.comp_misses > 0 { pct(ca.comp_miss_diff_col as f64, ca.comp_misses as f64) } else { "-".into() },
@@ -14781,11 +14826,12 @@ fn audit_report(script: &std::path::Path, outs: &[&AuditOut]) {
                 avg_w,
                 avg_ws,
                 ca.dry_with_stock as f64 / n,
-                avg_g
+                avg_g,
+                if c < 4 && lost > 0.5 { group(lost) } else { "-".into() }
             );
         }
     }
-    println!("  (missE = % of companion misses where companion cell was empty; missC = % where comp x != self x; dryW = planted with soil water < 0.5 while water >= 1 in stock)");
+    println!("  (rerol = unripe harvest <0.05s old; compLost = potential yield lost from missed companions; dryW = soil water <0.5 while stock >=1)");
 
     // Phase breakdown of mixed-farm crops (grass+bush+tree+carrot)
     let mut phases: Vec<((i32, bool, i32, i32), [CropAudit; 4])> = phase_crops.into_iter().collect();
@@ -14793,8 +14839,8 @@ fn audit_report(script: &std::path::Path, outs: &[&AuditOut]) {
     println!();
     println!("  Mixed-Farm Companion & Watering by Phase (drones, poly, size):");
     println!(
-        "  {:<18} {:>6} {:>6} {:>6} {:>5} {:>5} {:>5} {:>5} {:>5} {:>5} {:>6} {:>5} {:>7}",
-        "phase", "ripe", "unr", "comp%", "unQ%", "othD%", "ovrW%", "noV%", "ign%", "trAdj", "plants", "avgW", "avgGrow"
+        "  {:<18} {:>6} {:>5} {:>5} {:>6} {:>5} {:>5} {:>5} {:>5} {:>5} {:>5} {:>6} {:>5} {:>7} {:>10}",
+        "phase", "ripe", "unr", "rerol", "comp%", "unQ%", "othD%", "ovrW%", "noV%", "ign%", "trAdj", "plants", "avgW", "avgGrow", "compLost"
     );
     for ((d, poly, wx, wy), arr) in phases {
         let mut tot = CropAudit::default();
@@ -14807,11 +14853,13 @@ fn audit_report(script: &std::path::Path, outs: &[&AuditOut]) {
         let comp_tot = tot.comp_hits + tot.comp_misses;
         let avg_w = if tot.plants > 0 { tot.water_sum / tot.plants as f64 } else { 0.0 };
         let avg_g = if tot.plants > 0 { tot.grow_time_sum / tot.plants as f64 } else { 0.0 };
+        let lost = (tot.yield_pot - tot.yield_got).max(0.0) / n;
         println!(
-            "  {:<18} {:>6.0} {:>6.0} {:>6} {:>5} {:>5} {:>5} {:>5} {:>5} {:>5.0} {:>6.0} {:>5.2} {:>6.2}s",
+            "  {:<18} {:>6.0} {:>5.0} {:>5.0} {:>6} {:>5} {:>5} {:>5} {:>5} {:>5} {:>5.0} {:>6.0} {:>5.2} {:>6.2}s {:>10}",
             format!("{}d {} {}x{}", d, if poly { "poly" } else { "pre " }, wx, wy),
             tot.harvest_ripe as f64 / n,
             tot.harvest_unripe as f64 / n,
+            tot.harvest_reroll as f64 / n,
             pct(tot.comp_hits as f64, comp_tot as f64),
             pct(tot.comp_miss_unqueried as f64, tot.comp_misses as f64),
             pct(tot.comp_miss_other_drone as f64, tot.comp_misses as f64),
@@ -14821,7 +14869,8 @@ fn audit_report(script: &std::path::Path, outs: &[&AuditOut]) {
             tot.tree_adj as f64 / n,
             tot.plants as f64 / n,
             avg_w,
-            avg_g
+            avg_g,
+            if lost > 0.5 { group(lost) } else { "-".into() }
         );
     }
     println!("  (miss buckets: unQ=never queried, othD=other drone's cell, ovrW=matched then overwritten, noV=never visited comp_pos, ign=visited but not planted)");
@@ -14967,6 +15016,41 @@ fn audit_report(script: &std::path::Path, outs: &[&AuditOut]) {
         if d_man > 0.0 { d_act / d_man } else { 0.0 },
         (d_act - d_man).max(0.0)
     );
+    for (i, s) in dino.per_snake.iter().enumerate() {
+        let sap = s.apples as f64 / n;
+        if sap < 0.05 { continue; }
+        let sman = s.sum_manhattan as f64 / n;
+        let sact = s.sum_actual as f64 / n;
+        println!(
+            "    snake #{}: apples {:.1}, time {}, moves {:.0}, manh {:.2} vs act {:.2} ({:.2}x)",
+            i + 1,
+            sap,
+            pdur(s.time / n),
+            s.moves as f64 / n,
+            if sap > 0.0 { sman / sap } else { 0.0 },
+            if sap > 0.0 { sact / sap } else { 0.0 },
+            if sman > 0.0 { sact / sman } else { 0.0 }
+        );
+    }
+    let blabels = ["k<40", "k 40-79", "k 80-159", "k>=160"];
+    for (bi, lbl) in blabels.iter().enumerate() {
+        let b = &dino.buckets[bi];
+        let bap = b.apples as f64 / n;
+        if bap < 0.1 { continue; }
+        let bman = b.sum_manhattan as f64 / n;
+        let bact = b.sum_actual as f64 / n;
+        println!(
+            "    {:<9}: apples {:.1}, time {}, moves {:.0}, manh {:.2} vs act {:.2} ({:.2}x, excess {:.0})",
+            lbl,
+            bap,
+            pdur(b.time / n),
+            b.moves as f64 / n,
+            if bap > 0.0 { bman / bap } else { 0.0 },
+            if bap > 0.0 { bact / bap } else { 0.0 },
+            if bman > 0.0 { bact / bman } else { 0.0 },
+            (bact - bman).max(0.0)
+        );
+    }
 
     // 7. Pumpkins & Cactus
     let pk_dead: f64 = outs.iter().map(|o| o.pumpkin_dead as f64).sum::<f64>() / n;
@@ -14974,16 +15058,47 @@ fn audit_report(script: &std::path::Path, outs: &[&AuditOut]) {
     let pk_plants: f64 = (crops[0][5].plants + crops[1][5].plants) as f64 / n;
     let ca_harv: f64 = outs.iter().map(|o| o.cactus_harvests as f64).sum::<f64>() / n;
     let ca_swaps: f64 = outs.iter().map(|o| o.cactus_swaps as f64).sum::<f64>() / n;
+    let mut pk_sz: HashMap<i32, (u64, u64, u64)> = HashMap::new();
+    let mut ca_sz: HashMap<i32, (u64, u64)> = HashMap::new();
+    for o in outs {
+        for &(sz, v) in &o.pumpkin_by_size {
+            let e = pk_sz.entry(sz).or_default();
+            e.0 += v.0;
+            e.1 += v.1;
+            e.2 += v.2;
+        }
+        for &(sz, v) in &o.cactus_by_size {
+            let e = ca_sz.entry(sz).or_default();
+            e.0 += v.0;
+            e.1 += v.1;
+        }
+    }
     println!();
     println!("7. Pumpkins & Cactus (mean per run):");
     println!(
         "  pumpkins: merges {:.1}, plants {:.0}, dead {:.0} ({} of plants)",
         pk_merges, pk_plants, pk_dead, pct(pk_dead, pk_plants)
     );
+    let mut pk_rows: Vec<(i32, (u64, u64, u64))> = pk_sz.into_iter().collect();
+    pk_rows.sort_by_key(|x| x.0);
+    for (sz, (m, p, d)) in pk_rows {
+        println!(
+            "    {}x{}: merges {:.1}, plants {:.0}, dead {:.0} ({})",
+            sz, sz, m as f64 / n, p as f64 / n, d as f64 / n, pct(d as f64, p as f64)
+        );
+    }
     println!(
         "  cactus: harvests {:.1}, swaps {:.0} ({:.1} swaps/harvest)",
         ca_harv, ca_swaps, if ca_harv > 0.0 { ca_swaps / ca_harv } else { 0.0 }
     );
+    let mut ca_rows: Vec<(i32, (u64, u64))> = ca_sz.into_iter().collect();
+    ca_rows.sort_by_key(|x| x.0);
+    for (sz, (h, s)) in ca_rows {
+        println!(
+            "    {}x{}: harvests {:.1}, swaps {:.0} ({:.1} swaps/harv)",
+            sz, sz, h as f64 / n, s as f64 / n, if h > 0 { s as f64 / h as f64 } else { 0.0 }
+        );
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
