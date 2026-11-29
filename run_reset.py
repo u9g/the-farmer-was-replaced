@@ -9633,20 +9633,32 @@ def cyc_ut(lo_lp, hi_lp, base):
 def cyc_tables(a, b):
 	if a == 1:
 		return list(range(2048))
+	if a == 2:
+		nbd = ([], [], [], [])
+		for _e in NB2:
+			nbd[0].append(_e[0])
+			nbd[1].append(_e[1])
+			nbd[2].append(_e[2])
+			nbd[3].append(_e[3])
+		return (cyc_rep(list(range(256))), nbd)
 	S = SS
-	half = S // 2
-	hc = spawn_drone(cyc_chunk, half, S)
-	c0 = cyc_chunk(0, half)
-	if hc != None:
-		c1 = wait_for(hc)
-	else:
-		c1 = cyc_chunk(half, S)
-	nx = c0[0] + c1[0]
-	d1 = c0[1] + c1[1]
-	w1 = c0[2] + c1[2]
-	d2 = c0[3] + c1[3]
-	w2 = c0[4] + c1[4]
-	ed = c0[5] + c1[5]
+	q = S // 4
+	hm = spawn_drone(cyc_tables, 2, 0)
+	hcs = []
+	for a0, b0 in ((q, 2 * q), (2 * q, 3 * q), (3 * q, S)):
+		hcs.append((spawn_drone(cyc_chunk, a0, b0), a0, b0))
+	nx, d1, w1, d2, w2, ed = cyc_chunk(0, q)
+	for hc, a0, b0 in hcs:
+		if hc != None:
+			c1 = wait_for(hc)
+		else:
+			c1 = cyc_chunk(a0, b0)
+		nx = nx + c1[0]
+		d1 = d1 + c1[1]
+		w1 = w1 + c1[2]
+		d2 = d2 + c1[3]
+		w2 = w2 + c1[4]
+		ed = ed + c1[5]
 	g = []
 	for i in range(S):
 		g.append(0)
@@ -9661,26 +9673,22 @@ def cyc_tables(a, b):
 	base = []
 	for i in range(S):
 		base.append((nx[i], i + 1, i + d2[i] - 256, i + swm[i] - 256, w2[i], i + d2[i], i + d1[i] - 256, w1[i], i + d1[i], i + g[i], i + swm[i]))
-	h1 = spawn_drone(cyc_ut, 4, 8, base)
-	h2 = spawn_drone(cyc_ut, 8, 12, base)
-	h3 = spawn_drone(cyc_ut, 12, 16, base)
-	u0 = cyc_ut(0, 4, base)
+	hs = []
+	for a0, b0 in ((2, 5), (5, 8), (8, 11), (11, 14), (14, 16)):
+		hs.append((spawn_drone(cyc_ut, a0, b0, base), a0, b0))
+	u_tab = cyc_ut(0, 2, base)
 	nx_e = cyc_rep(nx)
 	nx_m = [nx[255]] + nx_e
-	if h1 != None:
-		u1 = wait_for(h1)
+	for h, a0, b0 in hs:
+		if h != None:
+			u_tab = u_tab + wait_for(h)
+		else:
+			u_tab = u_tab + cyc_ut(a0, b0, base)
+	if hm != None:
+		m256, nbd = wait_for(hm)
 	else:
-		u1 = cyc_ut(4, 8, base)
-	if h2 != None:
-		u2 = wait_for(h2)
-	else:
-		u2 = cyc_ut(8, 12, base)
-	if h3 != None:
-		u3 = wait_for(h3)
-	else:
-		u3 = cyc_ut(12, 16, base)
-	u_tab = u0 + u1 + u2 + u3
-	return [u_tab, nx_m, nx_e, nx, ed]
+		m256, nbd = cyc_tables(2, 0)
+	return [u_tab, nx_m, nx_e, nx, ed, m256, nbd]
 
 
 def get_tables():
@@ -9698,7 +9706,11 @@ def get_tables():
 		NXM_E = r[1]
 		NEXT = r[2]
 		NEXT0 = r[3]
+		global MOD256
+		global NB_D
 		EDGES = r[4]
+		MOD256 = r[5]
+		NB_D = r[6]
 		if HALVES:
 			WALK = []
 			for i in range(2 * SS):
@@ -11325,6 +11337,212 @@ def helper(w, x, t, k, p):
 
 
 
+
+DIP_K_MAX = 85
+DIP_MIN_SAVE = 2
+DIP_BUF = 2
+
+def dino_geo_chk4(ch, d0, n0, d1, n1, d2, n2, ld, ln, rd, st, low0):
+	nbd = NB_D
+	oc = occ
+	c = ch
+	lim = low0
+	for dd, nn in ((d0, n0), (d1, n1), (d2, n2)):
+		if nn:
+			nb = nbd[dd]
+			for _j in range(nn):
+				c = nb[c]
+				if oc[c] >= lim:
+					return False
+				lim += 1
+	lim -= 2
+	for dd, nn in ((ld, ln), (rd, st)):
+		if nn:
+			nb = nbd[dd]
+			for _j in range(nn):
+				c = nb[c]
+				if oc[c] >= lim:
+					return False
+				lim += 1
+	return True
+
+def dino_sync_occ(occ_i, tt, n_ch, ch_h, ht_off):
+	s_i = occ_i
+	if tt > s_i:
+		s_i = tt
+	if s_i < n_ch:
+		oc = occ
+		m256 = MOD256
+		tq = ht_off + s_i
+		for uq in ch_h[s_i:n_ch]:
+			oc[m256[uq]] = tq
+			tq += 1
+	return n_ch
+
+def dino_find_dip(ch, ca, ca_m, u, tail, tt, n_ch, ch_h, ht_off, k, occ_i):
+	hx = PX[ch]
+	ax = PX[ca]
+	hy = PY[ch]
+	ay = PY[ca]
+	ub = u - ch
+	low0 = ht_off + n_ch - k
+	lim_b = 254 - DIP_BUF
+	if (hx < 8) != (ax < 8):
+		if hx >= 8:
+			if hy < 7 or ay < 7:
+				return (None, occ_i)
+			n0 = hx - ax
+			d0 = 3
+			d1 = 2
+			ld = 2
+			if ay < hy:
+				ry = ay
+				n1 = hy - ay
+				ln = 0
+			elif ay == hy:
+				ry = ay - 1
+				n1 = 0
+				ln = 1
+			else:
+				ry = hy - 1
+				n1 = n0
+				n0 = ay - hy
+				ln = ay - ry
+				d0 = 0
+				d1 = 3
+			st = 8 - ax
+			rd = 1
+			umin = ub + 8 * ry
+			reju = ub + IDX[8][ry]
+		else:
+			if hy > 8 or ay > 8:
+				return (None, occ_i)
+			n0 = ax - hx
+			d0 = 1
+			d1 = 0
+			ld = 0
+			if ay > hy:
+				ry = ay
+				n1 = ay - hy
+				ln = 0
+			elif ay == hy:
+				ry = ay + 1
+				n1 = 0
+				ln = 1
+			else:
+				ry = hy + 1
+				n1 = n0
+				n0 = hy - ay
+				ln = ry - ay
+				d0 = 2
+				d1 = 1
+			st = ax - 7
+			rd = 3
+			umin = ub - 8 - 8 * ry
+			reju = ub + IDX[7][ry]
+		if umin <= tail + 1:
+			return (None, occ_i)
+		tot = n0 + n1 + ln + st
+		ck = tt + tot + DIP_MIN_SAVE - 1
+		if ck >= n_ch or ch_h[ck] > ca_m:
+			return (None, occ_i)
+		tta = tt + tot - 1
+		tn = umin - k + 1
+		if tta < n_ch and ch_h[tta] < tn:
+			tn = ch_h[tta]
+		if reju > tn + lim_b:
+			return (None, occ_i)
+		occ_i = dino_sync_occ(occ_i, tt, n_ch, ch_h, ht_off)
+		if dino_geo_chk4(ch, d0, n0, d1, n1, 0, 0, ld, ln, rd, st, low0):
+			return ((d0, n0, d1, n1, 0, 0, ld, ln, rd, st, reju, umin), occ_i)
+		return (None, occ_i)
+	if hx < 8:
+		if ay > hy:
+			return (None, occ_i)
+		vdir = 2
+		rdir = 0
+		ady = hy - ay
+		ry = hy + 1
+		umin = ub + 8 * ay
+		xlo = 0
+		xhi = 7
+	else:
+		if ay < hy:
+			return (None, occ_i)
+		vdir = 0
+		rdir = 2
+		ady = ay - hy
+		ry = hy - 1
+		umin = ub + 248 - 8 * ay
+		xlo = 8
+		xhi = 15
+	if umin <= tail + 1:
+		return (None, occ_i)
+	dx = ax - hx
+	if dx < 0:
+		hd = 3
+		adx = -dx
+	else:
+		hd = 1
+		adx = dx
+	tot0 = 2 * ady + adx
+	ck0 = tt + tot0 + DIP_MIN_SAVE - 1
+	if ck0 >= n_ch or ch_h[ck0] > ca_m:
+		return (None, occ_i)
+	tn_b = umin - k + 1
+	if adx > 0:
+		for _ry, _rst, _ck, _tta in ((hy, ady, ck0, tt + tot0 - 1), (ry, ady + 1, ck0 + 1, tt + tot0)):
+			if _ry < 0 or _ry > 15:
+				continue
+			if _rst == ady and (ady == 0 or IDX[ax][hy] <= ch):
+				continue
+			if _ck >= n_ch or ch_h[_ck] > ca_m:
+				return (None, occ_i)
+			reju = ub + IDX[ax][_ry]
+			tn = tn_b
+			if _tta < n_ch and ch_h[_tta] < tn:
+				tn = ch_h[_tta]
+			if reju <= tn + lim_b:
+				if occ_i < n_ch:
+					occ_i = dino_sync_occ(occ_i, tt, n_ch, ch_h, ht_off)
+				if dino_geo_chk4(ch, hd, adx - 1, vdir, ady, hd, 1, 0, 0, rdir, _rst, low0):
+					return ((hd, adx - 1, vdir, ady, hd, 1, 0, 0, rdir, _rst, reju, umin), occ_i)
+				if adx >= 2 and dino_geo_chk4(ch, vdir, ady, hd, adx, 0, 0, 0, 0, rdir, _rst, low0):
+					return ((vdir, ady, hd, adx, 0, 0, 0, 0, rdir, _rst, reju, umin), occ_i)
+	if ry < 0 or ry > 15:
+		return (None, occ_i)
+	ck2 = ck0 + 2
+	if ck2 < n_ch and ch_h[ck2] <= ca_m:
+		if adx > 0:
+			if dx > 0:
+				s_list = ((ax + 1, 1),)
+			else:
+				s_list = ((ax - 1, 3),)
+			p1a = hd
+			p1n = adx
+			p1b = vdir
+			p1m = ady
+		else:
+			s_list = ((ax + 1, 1), (ax - 1, 3))
+			p1a = vdir
+			p1n = ady
+			p1b = 0
+			p1m = 0
+		tta = tt + tot0 + 1
+		tn = tn_b
+		if tta < n_ch and ch_h[tta] < tn:
+			tn = ch_h[tta]
+		for ax2, ld2 in s_list:
+			if ax2 >= xlo and ax2 <= xhi:
+				reju = ub + IDX[ax2][ry]
+				if reju <= tn + lim_b:
+					if occ_i < n_ch:
+						occ_i = dino_sync_occ(occ_i, tt, n_ch, ch_h, ht_off)
+					if dino_geo_chk4(ch, p1a, p1n, p1b, p1m, 0, 0, ld2, 1, rdir, ady + 1, low0):
+						return ((p1a, p1n, p1b, p1m, 0, 0, ld2, 1, rdir, ady + 1, reju, umin), occ_i)
+	return (None, occ_i)
+
+
 def play():
 	S = SS
 	e_apple = E_APPLE
@@ -11665,7 +11883,7 @@ def play():
 	tu = U_TAB
 	nxm = NXM_E
 	c_idx = IDX
-	u = ch + 256
+	u = ch + 512
 	cur_u = u
 	ch_h = []
 	for _q in range(k + 1):
@@ -11680,6 +11898,9 @@ def play():
 		ch_h[_q] = cur_u
 	ht_off = t - k
 	ap = ch_h.append
+	occ_i = len(ch_h)
+	dip_exp = 0
+	p4_dr = DIRS
 	while not done and k < K2:
 		if ch == ca:
 			if last:
@@ -11698,12 +11919,97 @@ def play():
 			dc += 256
 		ca_u = u + dc
 		ca_m = ca_u - 256
-		tt = len(ch_h) - k
+		n_ch = len(ch_h)
+		tt = n_ch - k
 		tail = ch_h[tt]
 		if ca_m >= tail:
 			if tail + 256 - u <= 1:
 				done = True
 				break
+			if k <= DIP_K_MAX and ca_m > tail:
+				_found, occ_i = dino_find_dip(ch, ca, ca_m, u, tail, tt, n_ch, ch_h, ht_off, k, occ_i)
+				if _found != None:
+					_d0, _n0, _d1, _n1, _d2, _n2, _ld, _ln, _rd, _st, rejoin_u, u_min = _found
+					_ti = ht_off + n_ch - 1
+					_rem = _n0 + _n1 + _n2 + _ln + _st
+					for _dd, _nn in ((_d0, _n0), (_d1, _n1), (_d2, _n2), (_ld, _ln), (_rd, _st)):
+						if _nn and not done:
+							_ww = p4_dr[_dd]
+							_nb = NB_D[_dd]
+							for _j in range(_nn):
+								move(_ww)
+								ch = _nb[ch]
+								_ti += 1
+								occ[ch] = _ti
+								_rem -= 1
+								if _rem == 0:
+									ap(rejoin_u)
+								else:
+									ap(u_min)
+								if ch == ca:
+									if get_entity_type() != e_apple:
+										done = True
+										break
+									nxt = measure()
+									if nxt == None:
+										last = True
+										done = True
+										break
+									ca = c_idx[nxt[0]][nxt[1]]
+									k += 1
+					if done:
+						break
+					occ_i = len(ch_h)
+					_ei = occ_i - 2
+					ch_h[_ei] = u_min
+					_val = u_min - 1
+					_ib = _ei - 1
+					while _ib >= 0 and ch_h[_ib] > _val:
+						ch_h[_ib] = _val
+						_val -= 1
+						_ib -= 1
+					u = rejoin_u
+					dip_exp = occ_i + k + 5
+					continue
+			if n_ch < dip_exp:
+				if k >= 16:
+					while ca_m >= ch_h[tt + 15]:
+						for tail in ch_h[tt:tt + 16]:
+							d_nx, k_u1, k_sd2, k_sw2m, d_sw2, k_st2, k_sd1, d_sw1, k_st1, k_g2, k_sw2u = tu[u]
+							_tl = tail - 2
+							if k_sd2 >= _tl:
+								move(d_nx)
+								u = k_u1
+							elif _tl <= k_sw2m:
+								move(d_sw2)
+								u = k_st2
+							elif k_sd1 < _tl:
+								move(d_sw1)
+								u = k_st1
+							else:
+								move(d_nx)
+								u = k_u1
+							ap(u)
+						tt += 16
+				tail = ch_h[tt]
+				while ca_m >= tail:
+					d_nx, k_u1, k_sd2, k_sw2m, d_sw2, k_st2, k_sd1, d_sw1, k_st1, k_g2, k_sw2u = tu[u]
+					_tl = tail - 2
+					if k_sd2 >= _tl:
+						move(d_nx)
+						u = k_u1
+					elif _tl <= k_sw2m:
+						move(d_sw2)
+						u = k_st2
+					elif k_sd1 < _tl:
+						move(d_sw1)
+						u = k_st1
+					else:
+						move(d_nx)
+						u = k_u1
+					ap(u)
+					tt += 1
+					tail = ch_h[tt]
 			if k >= 16:
 				while ca_m >= ch_h[tt + 15]:
 					for tail in ch_h[tt:tt + 16]:
@@ -11755,6 +12061,13 @@ def play():
 				else:
 					move(d_nx)
 					u = k_u1
+				ap(u)
+				tt += 1
+				tail = ch_h[tt]
+		if n_ch < dip_exp:
+			while u + 1 < ca_u and ca_u >= tail + 250:
+				move(tu[u][0])
+				u += 1
 				ap(u)
 				tt += 1
 				tail = ch_h[tt]
@@ -11824,8 +12137,18 @@ def play():
 		spos = [base_p0, base_p0, base_p0, base_p0, base_p0, base_p0, base_p0, base_p0]
 		sdirty = [False, False, False, False, False, False, False, False]
 		n_ch = len(ch_h)
-		for q_i in range(n_ch - 1 - k, n_ch - 1):
-			blast[m6_seg[ch_h[q_i] % 256]] = ht_off + q_i
+		if n_ch < dip_exp:
+			dino_sync_occ(occ_i, n_ch - 1 - k, n_ch, ch_h, ht_off)
+			_min_t = ht_off + n_ch - 1 - k
+			for _c in range(256):
+				_ot = occ[_c]
+				if _ot >= _min_t and _ot < ht_off + n_ch - 1:
+					_sg = m6_seg[_c]
+					if _ot > blast[_sg]:
+						blast[_sg] = _ot
+		else:
+			for q_i in range(n_ch - 1 - k, n_ch - 1):
+				blast[m6_seg[ch_h[q_i] % 256]] = ht_off + q_i
 		hx = PX[ch]
 		hy = PY[ch]
 		if hx < 8:
