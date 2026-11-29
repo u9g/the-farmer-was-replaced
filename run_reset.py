@@ -2266,13 +2266,33 @@ def mz_serve3(goal, per, cost, g0, park):
 	lp_p = None
 	lp_race = race
 	hp_cnt = 0
-	lm8 = []
-	lm8_pend = []
-	lm_cap = 6
-	lm_rot = 0
-	lm_brk = 0
+	is_m2 = n == 8
+	is_m4 = n == 16
+	use_med = n >= 12
+	chk_md = MZ_MD > 0
+	sp_chk = False
+	if is_m2:
+		lm8 = []
+		lm8_pend = []
+		lm_cap = 6
+		lm_rot = 0
+		lm_brk = 0
+	else:
+		if chk_md:
+			buy_md = MZ_BUY > 0 and MZ_ME == 0
+		elif n == 12 and max_drones() == 8 and len(own) >= 24:
+			sp_chk = True
+			sp_t = get_time() + 1.5 + max(0, 60 - len(own)) * 0.04
+		sc_re = 0
+		med_cnt = 0
+		med_st = 0
+		if MZ_SC and n == 12 and len(own) >= 6:
+			med_st = 1
+		med_q = None
+		med_best_v = home
+		ap_p = {}
 	while True:
-		if MZ_MD > 0:
+		if chk_md:
 			if MZ_BUY > 0 and MZ_ME == 0 and num_items(Items.Gold) >= MZ_BUY:
 				unlock(Unlocks.Megafarm)
 				log("MZ bought " + str(num_unlocked(Unlocks.Megafarm)))
@@ -2298,6 +2318,25 @@ def mz_serve3(goal, per, cost, g0, park):
 				for k in paths[c]:
 					move(dirs[k])
 				cur = c
+			elif use_med and c in ap_p and cur in ap_p[c]:
+				_ap = ap_p[c]
+				_z = cur
+				while _z != c:
+					_kk = _ap[_z]
+					move(rdirs[_kk])
+					_z -= dd[_kk]
+				cur = c
+			elif use_med and cur in ap_p and c in ap_p[cur]:
+				_ap = ap_p[cur]
+				_st = []
+				_z = c
+				while _z != cur:
+					_kk = _ap[_z]
+					_st.append(_kk)
+					_z -= dd[_kk]
+				for _si in range(len(_st) - 1, -1, -1):
+					move(dirs[_st[_si]])
+				cur = c
 			elif MZ_VIA and cur in paths and c in paths:
 				p = paths[cur]
 				q = paths[c]
@@ -2307,7 +2346,7 @@ def mz_serve3(goal, per, cost, g0, park):
 					j += 1
 				via_d = len(p) + len(q) - 2 * j
 				best_lm = None
-				if (n == 8) and via_d > 3 and len(lm8) > 0:
+				if is_m2 and via_d > 3 and len(lm8) > 0:
 					bd8 = via_d
 					for lm in lm8:
 						d8 = lm[0]
@@ -2363,6 +2402,14 @@ def mz_serve3(goal, per, cost, g0, park):
 			if ok:
 				last = -1
 				last_t = None
+				if chk_md:
+					if buy_md and num_items(Items.Gold) >= MZ_BUY:
+						unlock(Unlocks.Megafarm)
+						MZ_CUR = cur
+						return 3
+					if max_drones() > MZ_MD:
+						MZ_CUR = cur
+						return 3
 			else:
 				g = num_items(Items.Gold)
 				if (g >= lim or num_items(Items.Weird_Substance) < cost) and get_entity_type() == Entities.Treasure:
@@ -2376,7 +2423,7 @@ def mz_serve3(goal, per, cost, g0, park):
 				while nt == t:
 					nt = measure()
 				if nt in own_t:
-					if n == 8:
+					if is_m2:
 						if not (c in prb):
 							if mz_try(c):
 								pend_wk.append(c)
@@ -2448,11 +2495,15 @@ def mz_serve3(goal, per, cost, g0, park):
 										got_x = x
 									break
 				if got:
-					if (n == 8) and got_x >= 0:
-						lm_brk += 1
-						if len(lm8) < lm_cap or lm_brk >= 4:
-							lm_brk = 0
-							lm8_pend.append(got_x)
+					if is_m2:
+						if got_x >= 0:
+							lm_brk += 1
+							if len(lm8) < lm_cap or lm_brk >= 4:
+								lm_brk = 0
+								lm8_pend.append(got_x)
+					else:
+						sc_re += 1
+
 					if brk or (measure() in own_t):
 						for x2 in wk:
 							pend_wk.append(x2)
@@ -2478,7 +2529,7 @@ def mz_serve3(goal, per, cost, g0, park):
 										q.append(x2)
 						j = 0
 						while j < len(q):
-							if j % 6 == 0:
+							if j % 2 == 0:
 								t3 = measure()
 								if t3 in own_t:
 									for x2 in wk:
@@ -2546,7 +2597,7 @@ def mz_serve3(goal, per, cost, g0, park):
 						lp_i = 0
 					intr_p = False
 					while lp_i < len(lp_q):
-						if lp_i % 6 == 0:
+						if lp_i % 2 == 0:
 							t3 = measure()
 							if t3 in own_t:
 								pref_t = t3
@@ -2590,7 +2641,7 @@ def mz_serve3(goal, per, cost, g0, park):
 					j = 0
 					intr_p = False
 					while j < len(q):
-						if j % 6 == 0:
+						if j % 2 == 0:
 							t3 = measure()
 							if t3 in own_t:
 								pref_t = t3
@@ -2615,59 +2666,236 @@ def mz_serve3(goal, per, cost, g0, park):
 						continue
 					pend_wk = []
 				go_for = cur == home and c in paths and len(paths[c]) <= race
-				if not go_for and (n == 8) and len(lm8_pend) > 0:
-					src8 = lm8_pend.pop()
-					adj8 = MZ_ADJ
-					if src8 in adj8:
-						d8 = {src8: 0}
-						p8 = {src8: -1}
-						q8 = [src8]
-						i8 = 0
-						intr8 = False
-						while i8 < len(q8):
-							if i8 % 8 == 0 and measure() in own_t:
-								intr8 = True
-								break
-							x8 = q8[i8]
-							i8 += 1
-							dd8 = d8[x8] + 1
-							for k8 in adj8[x8]:
-								y8 = x8 + dd[k8]
-								if not (y8 in d8) and y8 in adj8:
-									d8[y8] = dd8
-									p8[y8] = k8
-									q8.append(y8)
-						if not intr8:
-							if len(lm8) < lm_cap:
-								lm8.append((d8, p8))
-							else:
-								lm8[lm_rot] = (d8, p8)
-								lm_rot = (lm_rot + 1) % lm_cap
-						else:
-							lm8_pend.append(src8)
-				if not go_for and n == 16 and cur == home:
-					hp_cnt += 1
-					if hp_cnt >= 6:
-						hp_cnt = 0
-						if not (home in prb):
-							if mz_try(home):
-								pend_wk.append(home)
-								MZ_SC = True
-						else:
-							prh = prb[home]
-							if prh != None:
-								for _dh in prh:
-									if can_move(_dh):
+				if not go_for:
+					if is_m2:
+						if len(lm8_pend) > 0:
+							src8 = lm8_pend.pop()
+							adj8 = MZ_ADJ
+							if src8 in adj8:
+								d8 = {src8: 0}
+								p8 = {src8: -1}
+								q8 = [src8]
+								i8 = 0
+								intr8 = False
+								while i8 < len(q8):
+									if i8 % 2 == 0:
+										_t8 = measure()
+										if _t8 != t:
+											if _t8 in own_t:
+												pref_t = _t8
+											intr8 = True
+											break
+									x8 = q8[i8]
+									i8 += 1
+									dd8 = d8[x8] + 1
+									for k8 in adj8[x8]:
+										y8 = x8 + dd[k8]
+										if not (y8 in d8) and y8 in adj8:
+											d8[y8] = dd8
+											p8[y8] = k8
+											q8.append(y8)
+								if not intr8:
+									if len(lm8) < lm_cap:
+										lm8.append((d8, p8))
+									else:
+										lm8[lm_rot] = (d8, p8)
+										lm_rot = (lm_rot + 1) % lm_cap
+								else:
+									lm8_pend.append(src8)
+					else:
+						if sp_chk:
+							if num_drones() >= 8:
+								sp_chk = False
+							elif get_time() >= sp_t:
+								MZ_CUR = cur
+								return 4
+						if cur == home:
+							if is_m4:
+								hp_cnt += 1
+								if hp_cnt >= 6:
+									hp_cnt = 0
+									if not (home in prb):
 										if mz_try(home):
+											sc_re += 1
 											pend_wk.append(home)
 											MZ_SC = True
-										break
+									else:
+										prh = prb[home]
+										if prh != None:
+											for _dh in prh:
+												if can_move(_dh):
+													if mz_try(home):
+														sc_re += 1
+														pend_wk.append(home)
+														MZ_SC = True
+													break
+							if len(own) >= 4 and med_cnt < 6:
+								if (med_st == 0 and sc_re >= 1 and g_now + 20 * per < goal) or med_st == 1:
+									_ad = MZ_ADJ
+									med_home_s = 0
+									_ok_h = True
+									for _v in own:
+										if _v in paths:
+											med_home_s += len(paths[_v])
+										else:
+											_ok_h = False
+											break
+									if _ok_h:
+										med_cands = []
+										_mc2 = []
+										for _v in own:
+											if _v != home and _v in _ad and _v in paths:
+												_dv = len(_ad[_v])
+												if _dv >= 3:
+													med_cands.append(_v)
+												elif _dv == 2:
+													_mc2.append(_v)
+										for _v in _mc2:
+											med_cands.append(_v)
+										med_ci = 0
+										med_q = None
+										med_best_v = home
+										med_best_s = med_home_s
+										med_st = 2
+									else:
+										med_st = 0
+										sc_re = 0
+								if med_st == 2:
+									_ad = MZ_ADJ
+									_intr = False
+									_own_n = len(own)
+									while med_ci < len(med_cands):
+										if med_q == None:
+											_v0 = med_cands[med_ci]
+											med_d = {_v0: 0}
+											med_par = {_v0: -1}
+											med_q = [_v0]
+											med_qi = 0
+											med_sm = 0
+											med_rem = _own_n - 1
+										_pruned = False
+										while med_qi < len(med_q) and med_rem > 0:
+											_t3 = measure()
+											if _t3 != t:
+												if _t3 in own_t:
+													pref_t = _t3
+												_intr = True
+												break
+											_x = med_q[med_qi]
+											med_qi += 1
+											_dx = med_d[_x] + 1
+											if med_sm + med_rem * _dx >= med_best_s:
+												_pruned = True
+												break
+											for _k in _ad[_x]:
+												_y = _x + dd[_k]
+												if not (_y in med_d) and _y in _ad:
+													med_d[_y] = _dx
+													med_par[_y] = _k
+													med_q.append(_y)
+													if _y in own:
+														med_sm += _dx
+														med_rem -= 1
+														if med_rem == 0:
+															break
+										if _intr:
+											break
+										ap_p[med_cands[med_ci]] = med_par
+										if not _pruned and med_rem == 0 and med_sm < med_best_s:
+											med_best_s = med_sm
+											med_best_v = med_cands[med_ci]
+										med_q = None
+										med_ci += 1
+									if _intr:
+										continue
+									_min_g = len(own) // 5
+									if _min_g < 1:
+										_min_g = 1
+									if med_best_v != home and med_best_v in paths and med_home_s - med_best_s >= _min_g:
+										med_np = {med_best_v: []}
+										med_nq = [med_best_v]
+										med_ni = 0
+										med_st = 3
+									else:
+										med_st = 0
+										sc_re = 0
+								if med_st == 3:
+									_ad = MZ_ADJ
+									_mr = race
+									if len(own) < MZ_PRX:
+										_mr = 999
+									_intr = False
+									while med_ni < len(med_nq):
+										_t3 = measure()
+										if _t3 != t:
+											if _t3 in own_t:
+												pref_t = _t3
+											_intr = True
+											break
+										_x = med_nq[med_ni]
+										med_ni += 1
+										_px = med_np[_x]
+										if len(_px) >= _mr and not (_x in own):
+											continue
+										for _k in _ad[_x]:
+											_y = _x + dd[_k]
+											if not (_y in med_np) and _y in _ad:
+												med_np[_y] = _px + [_k]
+												med_nq.append(_y)
+									if _intr:
+										continue
+									med_st = 4
+								if med_st == 4:
+									if med_best_v in paths and measure() == t:
+										_wp = paths[med_best_v]
+										_x = cur
+										_ab = False
+										for _k in _wp:
+											move(dirs[_k])
+											_x += dd[_k]
+											_t2 = measure()
+											if _t2 == None or _t2 in own_t:
+												if _t2 in own_t:
+													pref_t = _t2
+												_ab = True
+												break
+											if chk_md and max_drones() > MZ_MD:
+												_ab = True
+												break
+										cur = _x
+										home = med_best_v
+										MZ_PARK = home
+										paths = med_np
+										MZ_PATH = paths
+										med_st = 0
+										sc_re = 0
+										med_cnt += 1
+										if _ab:
+											continue
+									elif not (med_best_v in paths):
+										med_st = 0
+										sc_re = 0
 
 		elif MZ_LOST > 0 and not (c in known) and (c % n) * MZ_GX // n + ((c // n) * MZ_GY // n) * MZ_GX == MZ_ME:
 			deadline = seen + MZ_LOST
 			lt_p = t
-			while measure() == lt_p and get_time() < deadline:
-				pass
+			if chk_md:
+				if buy_md:
+					while measure() == lt_p and get_time() < deadline and num_items(Items.Gold) < MZ_BUY:
+						pass
+					if num_items(Items.Gold) >= MZ_BUY:
+						unlock(Unlocks.Megafarm)
+						MZ_CUR = cur
+						return 3
+				else:
+					while measure() == lt_p and get_time() < deadline and max_drones() <= MZ_MD:
+						pass
+					if max_drones() > MZ_MD:
+						MZ_CUR = cur
+						return 3
+			else:
+				while measure() == lt_p and get_time() < deadline:
+					pass
 			if measure() == lt_p:
 				x = get_pos_x() + get_pos_y() * n
 				p = mz_seek(c, True)
@@ -2736,15 +2964,38 @@ def mz_serve3(goal, per, cost, g0, park):
 			if is_early:
 				deadline = seen + MZ_RESCUE_E
 			lt_p = t
-			while measure() == lt_p and get_time() < deadline:
-				pass
+			if chk_md:
+				if buy_md:
+					while measure() == lt_p and get_time() < deadline and num_items(Items.Gold) < MZ_BUY:
+						pass
+					if num_items(Items.Gold) >= MZ_BUY:
+						unlock(Unlocks.Megafarm)
+						MZ_CUR = cur
+						return 3
+				else:
+					while measure() == lt_p and get_time() < deadline and max_drones() <= MZ_MD:
+						pass
+					if max_drones() > MZ_MD:
+						MZ_CUR = cur
+						return 3
+			else:
+				while measure() == lt_p and get_time() < deadline:
+					pass
 			go_for = measure() == lt_p
 			if go_for and MZ_ADOPT > 0 and not is_early and c in MZ_ADJ:
 				adopt = c
 		else:
 			lt_p = t
-			while measure() == lt_p:
-				pass
+			if chk_md:
+				if buy_md:
+					while measure() == lt_p and num_items(Items.Gold) < MZ_BUY:
+						pass
+				else:
+					while measure() == lt_p and max_drones() <= MZ_MD:
+						pass
+			else:
+				while measure() == lt_p:
+					pass
 			continue
 		if go_for:
 			aborted = False
@@ -2860,6 +3111,8 @@ def mz_serve3(goal, per, cost, g0, park):
 											got = True
 										break
 					if got:
+						if use_med:
+							sc_re += 1
 						for x2 in wk:
 							pend_wk.append(x2)
 						MZ_SC = True
@@ -2875,6 +3128,8 @@ def mz_serve3(goal, per, cost, g0, park):
 				last_t = None
 			if ok and adopt >= 0:
 				mz_adopt(adopt)
+				if use_med:
+					sc_re += 1
 				for ox_i in own:
 					ot_k = (ox_i % n, ox_i // n)
 					if not (ot_k in own_t):
@@ -2946,11 +3201,15 @@ def mz_serve3(goal, per, cost, g0, park):
 										got_x = x
 									break
 				if got:
-					if (n == 8) and got_x >= 0:
-						lm_brk += 1
-						if len(lm8) < lm_cap or lm_brk >= 4:
-							lm_brk = 0
-							lm8_pend.append(got_x)
+					if is_m2:
+						if got_x >= 0:
+							lm_brk += 1
+							if len(lm8) < lm_cap or lm_brk >= 4:
+								lm_brk = 0
+								lm8_pend.append(got_x)
+					else:
+						sc_re += 1
+
 					if brk or (measure() in own_t):
 						for x2 in wk:
 							pend_wk.append(x2)
@@ -2976,7 +3235,7 @@ def mz_serve3(goal, per, cost, g0, park):
 										q.append(x2)
 						j = 0
 						while j < len(q):
-							if j % 6 == 0:
+							if j % 2 == 0:
 								t3 = measure()
 								if t3 in own_t:
 									for x2 in wk:
@@ -3294,6 +3553,9 @@ def mz_kidq(goal, per, cost, g0, park, q, w):
 	else:
 		mz_park()
 	r = mz_serve3(goal, per, cost, g0, park)
+	while r == 4:
+		mz_splitq(goal, per, cost, g0, park, 2)
+		r = mz_serve3(goal, per, cost, g0, park)
 	if r == 2:
 		# I emptied the maze: make the next one here once the others can be on their starts
 		n = MZ_N
@@ -7281,14 +7543,16 @@ def mz_life2(me, goal, stop, st, start_at, park):
 			mz_splitq(goal, per, cost, g0, park, 2)
 			MZ_BUY = keep
 		r = mz_serve3(goal, per, cost, g0, park)
-		while r == 3:
-			# the next Megafarm level is bought: its gold is gone, and there are drones to spare
-			sp = MZ_SPENT
-			goal -= sp
-			g0 -= sp
-			MZ_MD = max_drones()
-			mz_split(goal, per, cost, g0, park)
-			MZ_MD = 0
+		while r >= 3:
+			if r == 3:
+				sp = MZ_SPENT
+				goal -= sp
+				g0 -= sp
+				MZ_MD = max_drones()
+				mz_split(goal, per, cost, g0, park)
+				MZ_MD = 0
+			else:
+				mz_splitq(goal, per, cost, g0, park, 2)
 			r = mz_serve3(goal, per, cost, g0, park)
 		if r == 0:
 			return 0
@@ -7375,11 +7639,13 @@ def maze_round(s, goal):
 	ready = t
 	hs = []
 	for j in range(len(idx)):
+		if j == 0 and num_items(Items.Power) > 0:
+			act = act * 0.927
 		i = idx[j]
 		h = spawn_drone(mz_life, i, goal, stop, st, 0, park)
 		if h != None:
 			hs.append(h)
-		ready = max(ready, t + act * (j + 2 + dist[i]))
+		ready = max(ready, t + act * (j + 1.5 + dist[i]))
 	ready = max(ready, get_time() + act * (dist[0] + 2))
 	mz_life(0, goal, stop, st, ready, park)
 	for h in hs:
