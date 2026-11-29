@@ -9643,135 +9643,59 @@ def m6_mk_cross(ctype, m):
 	a1 = ds.append
 	a2 = dsr.append
 	idx = 0
-	if ctype == 0:
+	if ctype <= 1:
 		a = 8 + m
-		pos[28] = 0
-		idx = 1
-		a1(North)
-		a2(South)
-		pos[29] = 1
+		ym = H - 3
+		pos[7 * H] = 0
+		for y in range(1, ym + 1):
+			idx += 1
+			a1(North)
+			a2(South)
+			pos[7 * H + y] = idx
 		for x in range(8, a + 1):
 			idx += 1
 			a1(East)
 			a2(West)
-			pos[x * 4 + 1] = idx
+			pos[x * H + ym] = idx
 		idx += 1
 		a1(North)
 		a2(South)
-		pos[a * 4 + 2] = idx
+		pos[a * H + ym + 1] = idx
 		for x in range(a - 1, 0, -1):
 			idx += 1
 			a1(West)
 			a2(East)
-			pos[x * 4 + 2] = idx
-		idx += 1
-		a1(South)
-		a2(North)
-		pos[5] = idx
-		for x in range(2, 7):
-			idx += 1
-			a1(East)
-			a2(West)
-			pos[x * 4 + 1] = idx
-		idx += 1
-		a1(South)
-		a2(North)
-		pos[24] = idx
-		for x in range(5, -1, -1):
-			idx += 1
-			a1(West)
-			a2(East)
-			pos[x * 4] = idx
-		for y in range(1, 4):
-			idx += 1
-			a1(North)
-			a2(South)
-			pos[y] = idx
-		for x in range(1, 16):
-			idx += 1
-			a1(East)
-			a2(West)
-			pos[x * 4 + 3] = idx
-		idx += 1
-		a1(South)
-		a2(North)
-		pos[62] = idx
-		for x in range(14, a, -1):
-			idx += 1
-			a1(West)
-			a2(East)
-			pos[x * 4 + 2] = idx
-		idx += 1
-		a1(South)
-		a2(North)
-		pos[(a + 1) * 4 + 1] = idx
-		for x in range(a + 2, 16):
-			idx += 1
-			a1(East)
-			a2(West)
-			pos[x * 4 + 1] = idx
-		idx += 1
-		a1(South)
-		a2(North)
-		pos[60] = idx
-		for x in range(14, 7, -1):
-			idx += 1
-			a1(West)
-			a2(East)
-			pos[x * 4] = idx
-		return [ds, dsr, pos]
-	if ctype == 1:
-		a = 8 + m
-		pos[56] = 0
-		for y in range(1, 6):
-			idx += 1
-			a1(North)
-			a2(South)
-			pos[56 + y] = idx
-		for x in range(8, a + 1):
-			idx += 1
-			a1(East)
-			a2(West)
-			pos[x * 8 + 5] = idx
-		idx += 1
-		a1(North)
-		a2(South)
-		pos[a * 8 + 6] = idx
-		for x in range(a - 1, 0, -1):
-			idx += 1
-			a1(West)
-			a2(East)
-			pos[x * 8 + 6] = idx
+			pos[x * H + ym + 1] = idx
 		ri = 1
-		for y in range(5, 0, -1):
+		for y in range(ym, 0, -1):
 			idx += 1
 			a1(South)
 			a2(North)
 			if ri % 2 == 1:
-				pos[8 + y] = idx
+				pos[H + y] = idx
 				for x in range(2, 7):
 					idx += 1
 					a1(East)
 					a2(West)
-					pos[x * 8 + y] = idx
+					pos[x * H + y] = idx
 			else:
-				pos[48 + y] = idx
+				pos[6 * H + y] = idx
 				for x in range(5, 0, -1):
 					idx += 1
 					a1(West)
 					a2(East)
-					pos[x * 8 + y] = idx
+					pos[x * H + y] = idx
 			ri += 1
 		idx += 1
 		a1(South)
 		a2(North)
-		pos[48] = idx
+		pos[6 * H] = idx
 		for x in range(5, -1, -1):
 			idx += 1
 			a1(West)
 			a2(East)
-			pos[x * 8] = idx
-		for y in range(1, 8):
+			pos[x * H] = idx
+		for y in range(1, H):
 			idx += 1
 			a1(North)
 			a2(South)
@@ -9780,34 +9704,34 @@ def m6_mk_cross(ctype, m):
 			idx += 1
 			a1(East)
 			a2(West)
-			pos[x * 8 + 7] = idx
+			pos[x * H + H - 1] = idx
 		idx += 1
 		a1(South)
 		a2(North)
-		pos[126] = idx
+		pos[15 * H + ym + 1] = idx
 		for x in range(14, a, -1):
 			idx += 1
 			a1(West)
 			a2(East)
-			pos[x * 8 + 6] = idx
+			pos[x * H + ym + 1] = idx
 		idx += 1
 		a1(South)
 		a2(North)
-		pos[(a + 1) * 8 + 5] = idx
+		pos[(a + 1) * H + ym] = idx
 		for x in range(a + 2, 16):
 			idx += 1
 			a1(East)
 			a2(West)
-			pos[x * 8 + 5] = idx
+			pos[x * H + ym] = idx
 		idx += 1
 		a1(South)
 		a2(North)
-		pos[124] = idx
+		pos[15 * H + H - 4] = idx
 		for x in range(14, 7, -1):
 			idx += 1
 			a1(West)
 			a2(East)
-			pos[x * 8 + 4] = idx
+			pos[x * H + H - 4] = idx
 		return [ds, dsr, pos]
 	a = 9 + m
 	pos[60] = 0
@@ -9916,7 +9840,6 @@ def m6_mk_cross(ctype, m):
 		a2(East)
 		pos[x * 8] = idx
 	return [ds, dsr, pos]
-
 def m6_blk_worker(tasks):
 	out = []
 	for tk in tasks:
@@ -10303,6 +10226,7 @@ def alive(c, low, need):
 	while front:
 		lim += 1
 		ahead = []
+		aa = ahead.append
 		for x in front:
 			for e in nb2[x]:
 				o = oc[e]
@@ -10311,7 +10235,7 @@ def alive(c, low, need):
 						if o >= low:
 							return NOM
 						v2[e] = f
-						ahead.append(e)
+						aa(e)
 						cnt += 1
 						if cnt >= need:
 							return NOM
@@ -10355,6 +10279,7 @@ def sides(c, o, low, need):
 			gone = low + dd - 1
 			if st0 == 0 and f0:
 				ahead = []
+				aa = ahead.append
 				for x in f0:
 					for e in nb2_l[x]:
 						oc = occ_l[e]
@@ -10362,7 +10287,7 @@ def sides(c, o, low, need):
 							w = v2_l[e]
 							if w < f:
 								v2_l[e] = l0
-								ahead.append(e)
+								aa(e)
 								c0 += 1
 								if c0 >= need:
 									st0 = 1
@@ -10386,6 +10311,7 @@ def sides(c, o, low, need):
 				return alive(c, low, need)
 			if st1 == 0 and f1:
 				ahead = []
+				aa = ahead.append
 				for x in f1:
 					for e in nb2_l[x]:
 						oc = occ_l[e]
@@ -10393,7 +10319,7 @@ def sides(c, o, low, need):
 							w = v2_l[e]
 							if w < f:
 								v2_l[e] = l1
-								ahead.append(e)
+								aa(e)
 								c1 += 1
 								if c1 >= need:
 									st1 = 1
@@ -10458,6 +10384,7 @@ def sides(c, o, low, need):
 			if st[g] == 0 and len(fr[i]) > 0:
 				me = lb[i]
 				ahead = []
+				aa = ahead.append
 				for x in fr[i]:
 					for e in nb2_l[x]:
 						oc = occ_l[e]
@@ -10465,7 +10392,7 @@ def sides(c, o, low, need):
 							w = v2_l[e]
 							if w < f:
 								v2_l[e] = me
-								ahead.append(e)
+								aa(e)
 							elif w != me and w != f:
 								h = grp[w - f - 1]
 								if h != g:
@@ -10910,9 +10837,11 @@ def helper(w, x, t, k, p):
 				x = IDX[nxt[0]][nxt[1]]
 			if x in p:
 				return (None, None, None, None, None, None)
-		b = spawn_drone(helper, w, x, t, k, 0)
+		if k >= 6:
+			b = spawn_drone(helper, w, x, t, k, 0)
 	else:
-		b = spawn_drone(helper, w, x, t, k, 0)
+		if k >= 6:
+			b = spawn_drone(helper, w, x, t, k, 0)
 	if not fly(PX[x], PY[x]):
 		return (None, None, None, None, None, None)
 	if b != None:
@@ -10963,19 +10892,67 @@ def dino_geo_chk4(ch, d0, n0, d1, n1, d2, n2, ld, ln, rd, st, low0):
 	oc = occ
 	c = ch
 	lim = low0
-	for dd, nn in ((d0, n0), (d1, n1), (d2, n2)):
-		if nn:
-			nb = nbd[dd]
-			for _j in range(nn):
+	if n0:
+		if n0 == 1:
+			c = nbd[d0][c]
+			if oc[c] >= lim:
+				return False
+			lim += 1
+		else:
+			nb = nbd[d0]
+			for _j in range(n0):
+				c = nb[c]
+				if oc[c] >= lim:
+					return False
+				lim += 1
+	if n1:
+		if n1 == 1:
+			c = nbd[d1][c]
+			if oc[c] >= lim:
+				return False
+			lim += 1
+		else:
+			nb = nbd[d1]
+			for _j in range(n1):
+				c = nb[c]
+				if oc[c] >= lim:
+					return False
+				lim += 1
+	if n2:
+		if n2 == 1:
+			c = nbd[d2][c]
+			if oc[c] >= lim:
+				return False
+			lim += 1
+		else:
+			nb = nbd[d2]
+			for _j in range(n2):
 				c = nb[c]
 				if oc[c] >= lim:
 					return False
 				lim += 1
 	lim -= 2
-	for dd, nn in ((ld, ln), (rd, st)):
-		if nn:
-			nb = nbd[dd]
-			for _j in range(nn):
+	if ln:
+		if ln == 1:
+			c = nbd[ld][c]
+			if oc[c] >= lim:
+				return False
+			lim += 1
+		else:
+			nb = nbd[ld]
+			for _j in range(ln):
+				c = nb[c]
+				if oc[c] >= lim:
+					return False
+				lim += 1
+	if st:
+		if st == 1:
+			c = nbd[rd][c]
+			if oc[c] >= lim:
+				return False
+		else:
+			nb = nbd[rd]
+			for _j in range(st):
 				c = nb[c]
 				if oc[c] >= lim:
 					return False
@@ -11003,6 +10980,7 @@ def dino_find_dip(ch, ca, ca_m, u, tail, tt, n_ch, ch_h, ht_off, k, occ_i):
 	ub = u - ch
 	low0 = ht_off + n_ch - k
 	lim_b = 254 - DIP_BUF
+	idx_l = IDX
 	if (hx < 8) != (ax < 8):
 		if hx >= 8:
 			if hy < 7 or ay < 7:
@@ -11029,7 +11007,7 @@ def dino_find_dip(ch, ca, ca_m, u, tail, tt, n_ch, ch_h, ht_off, k, occ_i):
 			st = 8 - ax
 			rd = 1
 			umin = ub + 8 * ry
-			reju = ub + IDX[8][ry]
+			reju = ub + idx_l[8][ry]
 		else:
 			if hy > 8 or ay > 8:
 				return (None, occ_i)
@@ -11055,7 +11033,7 @@ def dino_find_dip(ch, ca, ca_m, u, tail, tt, n_ch, ch_h, ht_off, k, occ_i):
 			st = ax - 7
 			rd = 3
 			umin = ub - 8 - 8 * ry
-			reju = ub + IDX[7][ry]
+			reju = ub + idx_l[7][ry]
 		if umin <= tail + 1:
 			return (None, occ_i)
 		tot = n0 + n1 + ln + st
@@ -11068,7 +11046,8 @@ def dino_find_dip(ch, ca, ca_m, u, tail, tt, n_ch, ch_h, ht_off, k, occ_i):
 			tn = ch_h[tta]
 		if reju > tn + lim_b:
 			return (None, occ_i)
-		occ_i = dino_sync_occ(occ_i, tt, n_ch, ch_h, ht_off)
+		if occ_i < n_ch:
+			occ_i = dino_sync_occ(occ_i, tt, n_ch, ch_h, ht_off)
 		if dino_geo_chk4(ch, d0, n0, d1, n1, 0, 0, ld, ln, rd, st, low0):
 			return ((d0, n0, d1, n1, 0, 0, ld, ln, rd, st, reju, umin), occ_i)
 		return (None, occ_i)
@@ -11107,24 +11086,31 @@ def dino_find_dip(ch, ca, ca_m, u, tail, tt, n_ch, ch_h, ht_off, k, occ_i):
 		return (None, occ_i)
 	tn_b = umin - k + 1
 	if adx > 0:
-		for _ry, _rst, _ck, _tta in ((hy, ady, ck0, tt + tot0 - 1), (ry, ady + 1, ck0 + 1, tt + tot0)):
-			if _ry < 0 or _ry > 15:
-				continue
-			if _rst == ady and (ady == 0 or IDX[ax][hy] <= ch):
-				continue
-			if _ck >= n_ch or ch_h[_ck] > ca_m:
-				return (None, occ_i)
-			reju = ub + IDX[ax][_ry]
+		if ady > 0 and idx_l[ax][hy] > ch:
+			reju = ub + idx_l[ax][hy]
+			tta = tt + tot0 - 1
 			tn = tn_b
-			if _tta < n_ch and ch_h[_tta] < tn:
-				tn = ch_h[_tta]
+			if tta < n_ch and ch_h[tta] < tn:
+				tn = ch_h[tta]
 			if reju <= tn + lim_b:
 				if occ_i < n_ch:
 					occ_i = dino_sync_occ(occ_i, tt, n_ch, ch_h, ht_off)
-				if dino_geo_chk4(ch, hd, adx - 1, vdir, ady, hd, 1, 0, 0, rdir, _rst, low0):
-					return ((hd, adx - 1, vdir, ady, hd, 1, 0, 0, rdir, _rst, reju, umin), occ_i)
-				if adx >= 2 and dino_geo_chk4(ch, vdir, ady, hd, adx, 0, 0, 0, 0, rdir, _rst, low0):
-					return ((vdir, ady, hd, adx, 0, 0, 0, 0, rdir, _rst, reju, umin), occ_i)
+				if dino_geo_chk4(ch, hd, adx - 1, vdir, ady, hd, 1, 0, 0, rdir, ady, low0):
+					return ((hd, adx - 1, vdir, ady, hd, 1, 0, 0, rdir, ady, reju, umin), occ_i)
+		if ry >= 0 and ry <= 15:
+			ck1 = ck0 + 1
+			if ck1 >= n_ch or ch_h[ck1] > ca_m:
+				return (None, occ_i)
+			reju = ub + idx_l[ax][ry]
+			tta = tt + tot0
+			tn = tn_b
+			if tta < n_ch and ch_h[tta] < tn:
+				tn = ch_h[tta]
+			if reju <= tn + lim_b:
+				if occ_i < n_ch:
+					occ_i = dino_sync_occ(occ_i, tt, n_ch, ch_h, ht_off)
+				if dino_geo_chk4(ch, hd, adx - 1, vdir, ady, hd, 1, 0, 0, rdir, ady + 1, low0):
+					return ((hd, adx - 1, vdir, ady, hd, 1, 0, 0, rdir, ady + 1, reju, umin), occ_i)
 	if ry < 0 or ry > 15:
 		return (None, occ_i)
 	ck2 = ck0 + 2
@@ -11150,14 +11136,41 @@ def dino_find_dip(ch, ca, ca_m, u, tail, tt, n_ch, ch_h, ht_off, k, occ_i):
 			tn = ch_h[tta]
 		for ax2, ld2 in s_list:
 			if ax2 >= xlo and ax2 <= xhi:
-				reju = ub + IDX[ax2][ry]
+				reju = ub + idx_l[ax2][ry]
 				if reju <= tn + lim_b:
 					if occ_i < n_ch:
 						occ_i = dino_sync_occ(occ_i, tt, n_ch, ch_h, ht_off)
 					if dino_geo_chk4(ch, p1a, p1n, p1b, p1m, 0, 0, ld2, 1, rdir, ady + 1, low0):
 						return ((p1a, p1n, p1b, p1m, 0, 0, ld2, 1, rdir, ady + 1, reju, umin), occ_i)
+		if adx > 0:
+			ck3 = ck0 + 3
+			if ck3 < n_ch and ch_h[ck3] <= ca_m:
+				if occ_i < n_ch:
+					occ_i = dino_sync_occ(occ_i, tt, n_ch, ch_h, ht_off)
+				c1 = NB_D[rdir][ch]
+				if occ[c1] < low0:
+					if adx >= 2:
+						reju = ub + idx_l[ax][ry]
+						tta = tt + tot0 + 2
+						tn = tn_b
+						if tta < n_ch and ch_h[tta] < tn:
+							tn = ch_h[tta]
+						if reju <= tn + lim_b:
+							if dino_geo_chk4(c1, hd, adx - 1, vdir, ady + 1, hd, 1, 0, 0, rdir, ady + 1, low0 + 1):
+								return ((rdir, 1, hd, adx - 1, vdir, ady + 1, hd, 1, rdir, ady + 1, reju, umin), occ_i)
+					ck4 = ck0 + 4
+					if ck4 < n_ch and ch_h[ck4] <= ca_m:
+						tta = tt + tot0 + 3
+						tn = tn_b
+						if tta < n_ch and ch_h[tta] < tn:
+							tn = ch_h[tta]
+						for ax2, ld2 in s_list:
+							if ax2 >= xlo and ax2 <= xhi:
+								reju = ub + idx_l[ax2][ry]
+								if reju <= tn + lim_b:
+									if dino_geo_chk4(ch, rdir, 1, hd, adx, vdir, ady + 1, ld2, 1, rdir, ady + 1, low0):
+										return ((rdir, 1, hd, adx, vdir, ady + 1, ld2, 1, rdir, ady + 1, reju, umin), occ_i)
 	return (None, occ_i)
-
 
 def play():
 	S = SS
@@ -11747,10 +11760,7 @@ def play():
 		slen = [1, 1, 1, 1, 1, 1, 1, 1]
 		smode = [0, 0, 0, 0, 0, 0, 0, 0]
 		skind = [0, 0, 0, 0, 0, 0, 0, 0]
-		sdir = [base_t[0][0], base_t[1][0], base_t[2][0], base_t[3][0], base_t[4][0], base_t[5][0], base_t[6][0], base_t[7][0]]
-		ssuf = [base_t[0][1], base_t[1][1], base_t[2][1], base_t[3][1], base_t[4][1], base_t[5][1], base_t[6][1], base_t[7][1]]
-		spref = [base_t[0][2], base_t[1][2], base_t[2][2], base_t[3][2], base_t[4][2], base_t[5][2], base_t[6][2], base_t[7][2]]
-		spos = [base_p0, base_p0, base_p0, base_p0, base_p0, base_p0, base_p0, base_p0]
+		sdat = [base_t[0], base_t[1], base_t[2], base_t[3], base_t[4], base_t[5], base_t[6], base_t[7]]
 		sdirty = [False, False, False, False, False, False, False, False]
 		n_ch = len(ch_h)
 		if n_ch < dip_exp:
@@ -11774,16 +11784,17 @@ def play():
 			sb = hy // 4
 			seg = 7 - sb
 			i = base_p0[(hx - 8) * 4 + (4 * sb + 3 - hy)]
+		c_dir, c_suf, c_pref, c_pos = sdat[seg]
 		fr = False
 		ktm1 = DINO_KT - 1
 		if ch != ca:
 			nxt = (PX[ca], PY[ca])
 			k -= 1
 		if last:
-			move(sdir[seg][i])
+			move(c_dir[i])
 		while not last:
 			if k >= ktm1:
-				move(sdir[seg][i])
+				move(c_dir[i])
 				break
 			k += 1
 			ax, ay = nxt
@@ -11793,7 +11804,7 @@ def play():
 			if sa == seg:
 				sk = skind[sa]
 				if sk == 0:
-					ia = spos[sa][la0]
+					ia = c_pos[la0]
 					if ia > i:
 						if fr:
 							bid = dv0[smode[seg]][i]
@@ -11802,10 +11813,12 @@ def play():
 								ia2 = rpos0[m2][la0]
 								if ia2 < ia:
 									smode[seg] = m2
-									sdir[seg], ssuf[seg], spref[seg], spos[seg] = r0[seg][m2]
+									dt_n = r0[seg][m2]
+									sdat[seg] = dt_n
+									c_dir, c_suf, c_pref, c_pos = dt_n
 									sdirty[seg] = True
 									ia = ia2
-						for q in sdir[seg][i:ia]:
+						for q in c_dir[i:ia]:
 							move(q)
 						t += ia - i
 						i = ia
@@ -11813,7 +11826,7 @@ def play():
 							break
 						nxt = measure()
 						if nxt == None:
-							move(sdir[seg][i])
+							move(c_dir[i])
 							break
 						continue
 				elif sk < 0:
@@ -11822,7 +11835,7 @@ def play():
 						la = c_par * (4 * sl_sa) + (ay - 4 * sa)
 					else:
 						la = c_par * (4 * sl_sa) + (31 - 4 * sa - ay)
-					ia = spos[sa][la]
+					ia = c_pos[la]
 					if ia > i:
 						if fr:
 							jn_s = sl_sa - 1
@@ -11832,9 +11845,11 @@ def play():
 								ia2 = rpos[jn_s][m2][la]
 								if ia2 < ia:
 									smode[seg] = m2
-									sdir[seg], ssuf[seg], spref[seg], spos[seg] = rby[seg][jn_s][m2]
+									dt_n = rby[seg][jn_s][m2]
+									sdat[seg] = dt_n
+									c_dir, c_suf, c_pref, c_pos = dt_n
 									ia = ia2
-						for q in sdir[seg][i:ia]:
+						for q in c_dir[i:ia]:
 							move(q)
 						t += ia - i
 						i = ia
@@ -11842,7 +11857,7 @@ def play():
 							break
 						nxt = measure()
 						if nxt == None:
-							move(sdir[seg][i])
+							move(c_dir[i])
 							break
 						continue
 				else:
@@ -11850,7 +11865,7 @@ def play():
 						cla = cla0
 					else:
 						cla = cla1
-					ia = spos[sa][cla]
+					ia = c_pos[cla]
 					if ia > i:
 						if fr:
 							ct = (sk - 1) // 2
@@ -11860,9 +11875,11 @@ def play():
 								ia2 = cpos[ct][m2][cla]
 								if ia2 < ia:
 									smode[seg] = m2
-									sdir[seg], ssuf[seg], spref[seg], spos[seg] = cby[sk - 1][m2]
+									dt_n = cby[sk - 1][m2]
+									sdat[seg] = dt_n
+									c_dir, c_suf, c_pref, c_pos = dt_n
 									ia = ia2
-						for q in sdir[seg][i:ia]:
+						for q in c_dir[i:ia]:
 							move(q)
 						t += ia - i
 						i = ia
@@ -11870,21 +11887,21 @@ def play():
 							break
 						nxt = measure()
 						if nxt == None:
-							move(sdir[seg][i])
+							move(c_dir[i])
 							break
 						continue
 			while seg != sa or i > ia:
 				sl = slen[seg]
 				if i == 0:
-					for q in sdir[seg]:
+					for q in c_dir:
 						move(q)
 					t += 32 * sl
 				else:
 					be_i, bi_i = btei[i]
 					if i < be_i:
-						for q in sdir[seg][i:be_i]:
+						for q in c_dir[i:be_i]:
 							move(q)
-					for q in ssuf[seg][bi_i]:
+					for q in c_suf[bi_i]:
 						move(q)
 					t += 32 * sl - i
 				tm1 = t - 1
@@ -11914,7 +11931,7 @@ def play():
 								slen[b] = 1
 								smode[b] = 0
 								skind[b] = 0
-								sdir[b], ssuf[b], spref[b], spos[b] = base_t[b]
+								sdat[b] = base_t[b]
 								sdirty[b] = False
 							if sa == seg:
 								sa = ab
@@ -11923,7 +11940,7 @@ def play():
 					if blast[seg] < t + 1 - k:
 						if bm0_c != smode[seg]:
 							smode[seg] = bm0_c
-							sdir[seg], ssuf[seg], spref[seg], spos[seg] = r0[seg][bm0_c]
+							sdat[seg] = r0[seg][bm0_c]
 							sdirty[seg] = True
 						sa = seg
 						ia = ia0_c
@@ -11951,12 +11968,12 @@ def play():
 									break
 							if free:
 								for b in bs_sp:
-									if sdirty[b]:
+									if b != seg and sdirty[b]:
 										sst[b] = b
 										slen[b] = 1
 										smode[b] = 0
 										skind[b] = 0
-										sdir[b], ssuf[b], spref[b], spos[b] = base_t[b]
+										sdat[b] = base_t[b]
 										sdirty[b] = False
 								if ck == 0:
 									if p == 1:
@@ -11966,21 +11983,22 @@ def play():
 									else:
 										la = la0
 									bm = best_mt[p][la]
+									sst[seg] = seg
 									slen[seg] = p + 1
 									smode[seg] = bm
 									if p > 0:
 										skind[seg] = -1
 									else:
 										skind[seg] = 0
-									sdir[seg], ssuf[seg], spref[seg], sp = rby[seg][p][bm]
+									dt_n = rby[seg][p][bm]
+									sdat[seg] = dt_n
 									sdirty[seg] = True
-									spos[seg] = sp
 									if p > 0:
-										for off in range(p + 1):
+										for off in range(1, p + 1):
 											sst[seg + off] = seg
 											sdirty[seg + off] = True
 									sa = seg
-									ia = sp[la]
+									ia = dt_n[3][la]
 									fr = True
 								else:
 									ct = (ck - 1) // 2
@@ -11990,39 +12008,40 @@ def play():
 									slen[seg] = clen
 									smode[seg] = bm
 									skind[seg] = ck
-									sdir[seg], ssuf[seg], spref[seg], sp = cby[ck - 1][bm]
+									dt_n = cby[ck - 1][bm]
+									sdat[seg] = dt_n
 									sdirty[seg] = True
-									spos[seg] = sp
 									for b in m8s[seg][clen]:
 										sst[b] = seg
 										sdirty[b] = True
 									sa = seg
-									ia = sp[cla]
+									ia = dt_n[3][cla]
 									fr = True
+				c_dir, c_suf, c_pref, c_pos = sdat[seg]
 			if ia == 999:
 				sk = skind[sa]
 				if sk == 0:
-					ia = spos[sa][la0]
+					ia = c_pos[la0]
 				elif sk < 0:
 					sl_sa = slen[sa]
 					if sa < 4:
 						la = c_par * (4 * sl_sa) + (ay - 4 * sa)
 					else:
 						la = c_par * (4 * sl_sa) + (31 - 4 * sa - ay)
-					ia = spos[sa][la]
+					ia = c_pos[la]
 				else:
 					if sk <= 2:
 						cla = cla0
 					else:
 						cla = cla1
-					ia = spos[sa][cla]
+					ia = c_pos[cla]
 			if ia:
 				g8, b8 = g8t[ia]
 				if g8:
-					for q in spref[seg][g8]:
+					for q in c_pref[g8]:
 						move(q)
 				if b8 < ia:
-					for q in sdir[seg][b8:ia]:
+					for q in c_dir[b8:ia]:
 						move(q)
 				t += ia
 				i = ia
@@ -12030,7 +12049,7 @@ def play():
 				break
 			nxt = measure()
 			if nxt == None:
-				move(sdir[seg][i])
+				move(c_dir[i])
 				break
 	change_hat(H_STRAW)
 	FALLS = num_items(I_PWR)
