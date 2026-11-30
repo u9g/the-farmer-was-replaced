@@ -17618,6 +17618,23 @@ fn run_profile(base: &Config, first_seed: i32, runs: usize, workers: usize, prof
         }
     }
     if audit {
+        // UNLOCK_TSV=<path>: every run's unlock times (seed, unlock, level, time s), for per-seed
+        // variance: which stretch makes a slow seed slow (see unlock_var.py next to this file)
+        if let Ok(p) = std::env::var("UNLOCK_TSV") {
+            let mut tsv = String::from("seed\tunlock\tlevel\ttime\n");
+            for (i, (r, t)) in results[..runs].iter().zip(base_times.iter()).enumerate() {
+                if let (Ok(r), Ok(_)) = (r, t) {
+                    if let Some(a) = r.audit.as_deref() {
+                        for b in &a.boundaries {
+                            tsv.push_str(&format!("{}\t{}\t{}\t{:.3}\n", first_seed.wrapping_add(i as i32), b.unlock, b.level, b.time));
+                        }
+                    }
+                }
+            }
+            if let Err(e) = std::fs::write(&p, tsv) {
+                eprintln!("UNLOCK_TSV: {}", e);
+            }
+        }
         let outs: Vec<&AuditOut> = results[..runs].iter().zip(base_times.iter()).filter(|(_, t)| t.is_ok()).filter_map(|(r, _)| r.as_ref().ok().and_then(|r| r.audit.as_deref())).collect();
         if outs.is_empty() {
             println!("no run to audit");

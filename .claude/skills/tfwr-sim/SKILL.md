@@ -25,6 +25,17 @@ cargo +nightly -Zscript <skill folder>/tfwr_sim.rs script.py [script2.py ...] --
 
 Set `PHASE_DIFF=1` for a paired leaderboard comparison to see how much earlier each route reaches a shared unlock. The checkpoint column compares actual elapsed times, including when routes buy unlocks in different orders. Each row counts only seeds that reached that checkpoint in both runs. Set `WHATIF_PHASE=1` with `--whatif` to print the top 8 unlock stretches saved by each what-if variant, and `WHATIF_CEIL=1` to include ceiling variants (`water=1`, `poly_comp=1`, `pre_comp=1`, `power=0`). `--profile` now includes an **Exclusive Macro Subsystem Wall-Time Budget** (`opening`, `mixed`, `wsub`, `sunflowers`, `pumpkins`, `cactus`, `mazes`, `dino`, `other`), and `--audit` includes **1c. Tech-Tree Multiplier Delay & Pre-Jump Surplus**. Set `CACTUS_PROF=<prefix>` to write per-seed per-round per-drone cactus critical-path traces (`<prefix>.<seed>.tsv` with `H` harvest rows and `D` drone timing/action rows) for head-of-line and barrier debugging.
 
+## Per-seed variance (which stretch makes slow seeds slow)
+
+`UNLOCK_TSV=<out.tsv>` with `--audit` writes every run's unlock times; `unlock_var.py` (next to this file) prints, per unlock stretch, mean, sd, its share of the run-time variance and how much longer it is in the slowest quarter of seeds:
+
+```
+UNLOCK_TSV=/tmp/unl.tsv cargo +nightly -Zscript <skill folder>/tfwr_sim.rs run_reset.py --leaderboard fastest_reset --seed 2000 --seeds 96 --audit > /dev/null
+python <skill folder>/unlock_var.py /tmp/unl.tsv
+```
+
+A stretch with a large var% and a big slow-rest gap is a failure-mode candidate; a quantized spread (e.g. run_reset's Expand 2 at 16/21/25/29/35/45 s = bush regrowth cycles on the 1x3 strip) is companion/growth luck the script cannot see.
+
 ## Coverage (dead / rare code for AST cuts)
 
 `COVERAGE=<out.tsv>` counts every executed op of every run (no cost when unset) and writes per-line hit counts, runs-hit, AST nodes per line and per-function call counts. Run **one** script per command (two scripts with the same module name merge). Then:
