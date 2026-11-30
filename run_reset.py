@@ -4875,7 +4875,7 @@ def b3_d12(i, cl0):
 	if i == 0:
 		fjs = (b3_mk_fj((6,2,3,4,8),(1,2,3,4,8),(South,West,South,South,South),(West,West,South,South,South),(2,1,1,1,1),(5,0,1,2,3),(5,0,1,2,7),(East,East,East,North,North),(East,East,East,North,East),(1,1,1,1,2),(True,False,False,False,True),((0,0),(-1,0),(-2,0),(-2,-1),(-2,-2)),12),b3_mk_fj((7,2,3,5,8,10),(1,2,3,4,9,8),(South,West,West,South,South,South),(West,West,West,West,West,West),(2,1,1,2,2,2),(6,0,1,2,3,3),(6,0,1,2,3,3),(East,East,East,East,East,North),(East,East,East,East,East,North),(1,1,1,1,1,1),(True,False,False,False,True,True),((0,0),(-1,0),(-2,0),(-3,0),(-4,0),(-3,-1)),12))
 		wf = (11,10,((East,East,North,North),))
-		wp = (10,11,((East,East,South,South),(East,North,North,North)))
+		wp = (1,11,((South,South,South),(North,North,North,North)))
 		if cl0:
 			return (None, None, None, fjs, 7, 10, wf, wp)
 		return ((1,1,((South,South),(East,),(North,),(West,),(West,),(South,),(West,),(South,),(East,),(South,),(West,),(West,North),(North,),(West,),(West,),(West,),(West,West),(East,),(South,),(East,),(South,),(East,),(East,),(West,South))), ((8,9,True,False,True,True,()),(11,10,False,True,True,True,(East,East,East,North)),(9,8,True,True,True,True,(West,West,South,South)),(1,0,True,True,True,False,(East,East,East,East,North,North,North,North))), ((2,11,9,5),(10,11,11,6)), fjs, 7, 10, wf, wp)
@@ -4889,7 +4889,7 @@ def b3_d12(i, cl0):
 	elif i == 2:
 		fjs = (b3_mk_fj((4,12,3,5,5,6,7,14),(4,3,4,5,5,6,7,14),(South,South,South,West,South,South,South,South),(South,West,West,West,South,South,South,South),(1,2,2,1,1,1,1,1),(8,10,9,2,0,4,5,6),(9,11,10,1,2,3,5,13),(North,North,North,North,North,North,North,North),(East,East,East,East,East,East,North,East),(2,2,2,2,2,2,1,2),(True,True,True,False,False,False,False,True),((0,0),(2,-2),(1,-1),(1,-2),(0,-1),(0,-2),(0,-3),(0,-4)),12),)
 		wf = (1,4,((East,North,North,North),(East,North,North,North)))
-		wp = (0,4,((East,East,East,South,South),(South,South,South,South)))
+		wp = (0,3,((East,East,East,South),(South,South,South,South)))
 		if cl0:
 			return (None, None, None, fjs, 0, 1, wf, wp)
 		return ((0,1,((North,),(East,East),(East,North),(West,),(North,),(West,West),(South,),(East,),(North,),(North,),(West,),(North,),(East,North),(East,),(North,),(West,West),(East,),(North,),(East,North),(East,North),(South,),(East,),(South,South),(East,North),(West,),(West,))), ((4,9,True,True,True,True,()),(3,10,True,True,True,True,(West,North)),(1,8,True,True,True,True,(West,West,South,South)),(2,7,True,True,True,True,(East,South)),(3,6,True,True,True,True,(East,South))), ((0,5,15,8),), fjs, 0, 1, wf, wp)
@@ -7880,256 +7880,235 @@ def b3_d12_run2(fj, can_wat, is_r0):
 	plant(e_cac)
 	gt = get_time() + 1.03
 	b3_fm3()
-	move(East)
 	move(South)
-	n1_done = False
-	n2_done = False
+	move(East)
+	v8 = measure(West)
+	v7 = measure(North)
 	n3_done = False
+	n2_done = False
+	n1_done = False
 	plant(e_cac)
-	v1 = measure()
-	if v1 <= 3:
-		v1_s = v1
-		swap(South)
-		n1_done = True
+	v4 = measure()
+	if v4 >= 8:
+		v3 = v4
+		swap(East)
+		n3_done = True
 		plant(e_cac)
-		v0 = measure()
-	else:
-		v0 = v1
+		v4 = measure()
+	while True:
+		if v8 > v4:
+			swap(West)
+			tmp = v8
+			v8 = v4
+			v4 = tmp
+			continue
+		if v7 < v4:
+			swap(North)
+			tmp = v7
+			v7 = v4
+			v4 = tmp
+			continue
+		break
 	t = get_time() + 1.03
 	if t > gt:
 		gt = t
-	v5 = measure(North)
-	v6 = measure(West)
-	if v6 > v0:
-		swap(West)
-		tmp = v6
-		v6 = v0
-		v0 = tmp
-	if v0 > v5:
-		swap(North)
-		tmp = v5
-		v5 = v0
-		v0 = tmp
-		if v6 > v0:
-			swap(West)
-			tmp = v6
-			v6 = v0
-			v0 = tmp
-	move(South)
-	if not n1_done:
+	move(East)
+	if not n3_done:
 		plant(e_cac)
-		v1_s = measure()
-	if v1_s <= 2:
-		v2 = v1_s
-		swap(South)
+		v3 = measure()
+	if v3 >= 8:
+		v2 = v3
+		swap(East)
 		n2_done = True
 		plant(e_cac)
-		v1_s = measure()
-	v1 = v1_s
-	if v1 > v0:
-		swap(North)
-		tmp = v0
-		v0 = v1
-		v1 = tmp
-	move(South)
+		v3 = measure()
+	if v4 > v3:
+		swap(West)
+		tmp = v4
+		v4 = v3
+		v3 = tmp
+	move(East)
 	if not n2_done:
 		plant(e_cac)
 		v2 = measure()
-	if v2 <= 2:
-		v3 = v2
-		swap(West)
-		n3_done = True
+	if v2 >= 8:
+		v1 = v2
+		swap(North)
+		n1_done = True
 		plant(e_cac)
 		v2 = measure()
+	w = get_water()
+	t = get_time() + 1.0 / (1.0 + 3.8 * w) + 0.03
+	if t > gt:
+		gt = t
+	if v3 > v2:
+		swap(West)
+		tmp = v3
+		v3 = v2
+		v2 = tmp
+	move(North)
+	if not n1_done:
+		plant(e_cac)
+		v1 = measure()
 	w = get_water()
 	t = get_time() + 1.0 / (1.0 + 3.8 * w) + 0.03
 	if t > gt:
 		gt = t
 	if v2 > v1:
-		swap(North)
-		tmp = v1
-		v1 = v2
-		v2 = tmp
-	move(West)
-	if not n3_done:
-		plant(e_cac)
-		v3 = measure()
+		swap(South)
+		tmp = v2
+		v2 = v1
+		v1 = tmp
+	move(North)
+	plant(e_cac)
+	v0 = measure()
 	w = get_water()
 	if can_wat:
-		if w < 0.25:
-			if num_items(i_wat) >= 3:
-				use_item(i_wat)
-				w = get_water()
-		elif w < 0.55:
-			if num_items(i_wat) >= 15:
-				use_item(i_wat)
-				w = get_water()
+		if w < 0.25 and num_items(i_wat) >= 3:
+			use_item(i_wat)
+			w = get_water()
+		elif w < 0.50 and num_items(i_wat) >= 15:
+			use_item(i_wat)
+			w = get_water()
 	t = get_time() + 1.0 / (1.0 + 3.8 * w) + 0.03
 	if t > gt:
 		gt = t
-	if v3 > v2:
-		swap(East)
-		tmp = v2
-		v2 = v3
-		v3 = tmp
+	if v1 > v0:
+		swap(South)
+		tmp = v1
+		v1 = v0
+		v0 = tmp
 	move(West)
 	plant(e_cac)
-	v4 = measure()
 	w = get_water()
 	if can_wat:
-		if w < 0.25:
-			if num_items(i_wat) >= 3:
-				use_item(i_wat)
-				w = get_water()
-		elif w < 0.55:
-			if num_items(i_wat) >= 15:
-				use_item(i_wat)
-				w = get_water()
-	wc = w
-	if wc > 0.35:
-		wc = 0.35
-	t = get_time() + 1.0 / (1.0 + 3.8 * wc) + 0.03
+		if w < 0.25 and num_items(i_wat) >= 3:
+			use_item(i_wat)
+			w = get_water()
+		elif w < 0.55 and num_items(i_wat) >= 15:
+			use_item(i_wat)
+			w = get_water()
+	w6 = w
+	t = get_time() + 1.0 / (1.0 + 3.8 * w) + 0.03
 	if t > gt:
 		gt = t
-	move(West)
 	move(North)
-	if can_wat and not is_r0:
-		wt = 0.0
-		st = num_items(i_wat)
-		if st >= 15:
-			wt = 0.55
-		elif st >= 3:
-			wt = 0.25
-		plant(e_cac)
-		w = get_water()
-		if wt:
-			if w < wt:
-				if num_items(i_wat) >= 1:
-					use_item(i_wat)
-					w = get_water()
-		wm = w
-		if measure() >= 5:
-			swap(East)
-			plant(e_cac)
+	plant(e_cac)
+	w = get_water()
+	if can_wat:
+		if w < 0.25 and num_items(i_wat) >= 3:
+			use_item(i_wat)
 			w = get_water()
-			if w < wm:
-				wm = w
-			move(South)
-			plant(e_cac)
+		elif w < 0.55 and num_items(i_wat) >= 15:
+			use_item(i_wat)
 			w = get_water()
-			if wt:
-				if w < wt:
-					if num_items(i_wat) >= 1:
-						use_item(i_wat)
-						w = get_water()
-			if w < wm:
-				wm = w
-			t = get_time() + 1.0 / (1.0 + 3.8 * wm) + 0.03
-			if t > gt:
-				gt = t
-			move(North)
-		else:
-			swap(South)
-			plant(e_cac)
-			w = get_water()
-			if w < wm:
-				wm = w
-			move(East)
-			plant(e_cac)
-			w = get_water()
-			if wt:
-				if w < wt:
-					if num_items(i_wat) >= 1:
-						use_item(i_wat)
-						w = get_water()
-			if w < wm:
-				wm = w
-			t = get_time() + 1.0 / (1.0 + 3.8 * wm) + 0.03
-			if t > gt:
-				gt = t
-			move(West)
-	else:
-		gt = b3_pk(11, gt, can_wat, is_r0, East, South, North)
+	swap(East)
+	plant(e_cac)
+	t_p = get_time()
+	wc = w
+	if w6 < wc:
+		wc = w6
+	if is_r0:
+		if wc > 0.28:
+			wc = 0.28
+	elif wc > 0.4:
+		wc = 0.4
+	t = t_p + 1.0 / (1.0 + 3.8 * wc) + 0.03
+	if t > gt:
+		gt = t
 	b3_fm3()
-	move(South)
+	v6 = measure(South)
 	move(East)
-	V = [v0, v1, v2, v3, v4, v5, v6, -1, -1]
-	wl = [True, True, True, True, False]
+	w = get_water()
+	if can_wat:
+		if w < 0.25 and num_items(i_wat) >= 3:
+			use_item(i_wat)
+			w = get_water()
+		elif w < 0.55 and num_items(i_wat) >= 15:
+			use_item(i_wat)
+			w = get_water()
+	t = t_p + 1.0 / (1.0 + 3.8 * w) + 0.03
+	if t > gt:
+		gt = t
+	v5 = measure()
+	move(South)
+	V = [v0, v1, v2, v3, v4, v5, v6, v7, v8]
+	wl = [False, True, True, True, True]
 	L0, L1, LD0, LD1, NL, U0, U1, UD0, UD1, NU, JLEN, _ext, JMOVD = fj
-	b3_cj_fix_fj(4, L0, L1, LD0, LD1, NL, U0, U1, UD0, UD1, NU, 5, V, wl)
 	l00, l01, l02, l03, l04 = L0
 	l10, l11, l12, l13, l14 = L1
 	u00, u01, u02, u03, u04 = U0
 	u10, u11, u12, u13, u14 = U1
-	cur = 4
+	h = V[0]
+	while True:
+		z0 = V[l00]
+		z1 = V[l10]
+		if z0 >= z1:
+			if z0 > h:
+				swap(South)
+				V[l00] = h
+				h = z0
+				wl[l00] = True
+		elif z1 > h:
+			swap(West)
+			V[l10] = h
+			h = z1
+		v0_u = V[u00]
+		if v0_u < h:
+			swap(North)
+			V[u00] = h
+			h = v0_u
+			continue
+		break
+	V[0] = h
+	cur = 0
 	while True:
 		best = -1
 		bd = 999
 		row_l = JLEN[cur]
-		if wl[0]:
-			h = V[0]
-			if V[l00] > h:
-				bd = row_l[0]
-				best = 0
-			elif V[l10] > h:
-				bd = row_l[0]
-				best = 0
-			elif V[u00] < h:
-				bd = row_l[0]
-				best = 0
+		if wl[4]:
+			h = V[4]
+			if V[l04] > h or V[u04] < h or V[u14] < h:
+				bd = row_l[4]
+				best = 4
 			else:
-				wl[0] = False
-		if wl[1]:
-			dd = row_l[1]
-			if dd < bd:
-				h = V[1]
-				if V[l01] > h:
-					bd = dd
-					best = 1
-				elif V[u01] < h:
-					bd = dd
-					best = 1
-				else:
-					wl[1] = False
-		if wl[2]:
-			dd = row_l[2]
-			if dd < bd:
-				h = V[2]
-				if V[l02] > h:
-					bd = dd
-					best = 2
-				elif V[u02] < h:
-					bd = dd
-					best = 2
-				else:
-					wl[2] = False
+				wl[4] = False
 		if wl[3]:
 			dd = row_l[3]
 			if dd < bd:
 				h = V[3]
-				if V[l03] > h:
-					bd = dd
-					best = 3
-				elif V[u03] < h:
+				if V[l03] > h or V[u03] < h:
 					bd = dd
 					best = 3
 				else:
 					wl[3] = False
-		if wl[4]:
-			dd = row_l[4]
+		if wl[2]:
+			dd = row_l[2]
 			if dd < bd:
-				h = V[4]
-				if V[l04] > h:
+				h = V[2]
+				if V[l02] > h or V[u02] < h:
 					bd = dd
-					best = 4
-				elif V[u04] < h:
-					bd = dd
-					best = 4
-				elif V[u14] < h:
-					bd = dd
-					best = 4
+					best = 2
 				else:
-					wl[4] = False
+					wl[2] = False
+		if wl[1]:
+			dd = row_l[1]
+			if dd < bd:
+				h = V[1]
+				if V[l01] > h or V[u01] < h:
+					bd = dd
+					best = 1
+				else:
+					wl[1] = False
+		if wl[0]:
+			dd = row_l[0]
+			if dd < bd:
+				h = V[0]
+				if V[l00] > h or V[l10] > h or V[u00] < h:
+					bd = dd
+					best = 0
+				else:
+					wl[0] = False
 		if best < 0:
 			break
 		wl[best] = False
@@ -8160,11 +8139,11 @@ def b3_d12_run2(fj, can_wat, is_r0):
 					h = z1
 					if lj1 < 5:
 						wl[lj1] = True
-				v0 = V[uj0]
-				if v0 < h:
+				v0_u = V[uj0]
+				if v0_u < h:
 					swap(du0)
 					V[uj0] = h
-					h = v0
+					h = v0_u
 					if uj0 < 5:
 						wl[uj0] = True
 					continue
@@ -8180,20 +8159,20 @@ def b3_d12_run2(fj, can_wat, is_r0):
 					h = z0
 					if lj0 < 5:
 						wl[lj0] = True
-				v0 = V[uj0]
-				v1 = V[uj1]
-				if v0 <= v1:
-					if v0 < h:
+				v0_u = V[uj0]
+				v1_u = V[uj1]
+				if v0_u <= v1_u:
+					if v0_u < h:
 						swap(du0)
 						V[uj0] = h
-						h = v0
+						h = v0_u
 						if uj0 < 5:
 							wl[uj0] = True
 						continue
-				elif v1 < h:
+				elif v1_u < h:
 					swap(du1)
 					V[uj1] = h
-					h = v1
+					h = v1_u
 					if uj1 < 5:
 						wl[uj1] = True
 					continue
@@ -8206,11 +8185,11 @@ def b3_d12_run2(fj, can_wat, is_r0):
 					V[lj0] = h
 					h = z0
 					wl[lj0] = True
-				v0 = V[uj0]
-				if v0 < h:
+				v0_u = V[uj0]
+				if v0_u < h:
 					swap(du0)
 					V[uj0] = h
-					h = v0
+					h = v0_u
 					wl[uj0] = True
 					continue
 				break
@@ -8289,7 +8268,7 @@ def b3_job16(i, d, a):
 		fj = b3_fj16(3)
 	elif i == 12:
 		rl = 3
-		x0, y0, sx, sy = 14, 3, 13, 0
+		x0, y0, sx, sy = 12, 1, 13, 0
 		fj = b3_fj16(2)
 	elif i == 0:
 		rl = 4
@@ -8424,8 +8403,6 @@ def b3_job16(i, d, a):
 				w0_r = num_items(i_ws)
 		else:
 			go_n(x0, y0, n)
-			while get_time() < t_r0:
-				pass
 			w0_r = num_items(i_ws)
 		if rl == 0:
 			if r == 0:
@@ -8539,9 +8516,22 @@ def b3_job16(i, d, a):
 			move(d1)
 			move(d2)
 			b3_fm3()
+			if can_wat and i == 6 and num_items(i_wat) >= 5:
+				if r == 1 or r == 14 or r == 28:
+					move(dh0)
+					wx = get_water()
+					if wx < 0.75:
+						use_item(i_wat, (0.75 - wx) // 0.25 + 1)
+					move(dl1)
+				elif r == 2 or r == 15 or r == 29:
+					move(dl0)
+					wx = get_water()
+					if wx < 0.75:
+						use_item(i_wat, (0.75 - wx) // 0.25 + 1)
+					move(dh1)
 		elif rl == 2:
 			gt = b3_jc_plant_sort(jc_cfg, fj, 0.0, can_wat)
-			if can_wat and i == 14 and r % 4 == 1:
+			if can_wat and i == 14 and r % 10 == 1:
 				go_n(x0, y0, n)
 				move(West)
 				ws_d14 = get_water()
@@ -8550,7 +8540,6 @@ def b3_job16(i, d, a):
 					if nw > 3:
 						nw = 3
 					use_item(i_wat, nw)
-				move(East)
 		elif rl == 3:
 			gt = b3_d12_run2(fj, can_wat, r == 0)
 		elif rl == 4:
@@ -8737,7 +8726,7 @@ def cactus_round(weird, R):
 	if n == 16 and d == 16:
 		can_wat = num_unlocked(U_CAC) >= 3
 		cl0 = can_wat and (get_time() - B3_LT_16 < 2.0)
-		fan(b3_job16, 0, d, d, (weird, R, can_wat, cl0, num_items(I_WS) >= 480, get_time() + 0.50))
+		fan(b3_job16, 0, d, d, (weird, R, can_wat, cl0, num_items(I_WS) >= 480, 0.0))
 		if get_entity_type() != B3_E_CAC:
 			go_n(0, 0, n)
 		harvest()
