@@ -12530,16 +12530,14 @@ def dino_geo_chk4(ch, d0, n0, d1, n1, d2, n2, ld, ln, rd, st, low0, d5=0, n5=0):
 			lim += 1
 	return True
 
-def dino_sync_occ(occ_i, tt, n_ch, ch_h, ht_off):
+def dino_sync_occ(occ_i, tt, n_ch, ch_h):
 	s_i = occ_i
 	if tt > s_i:
 		s_i = tt
 	if s_i < n_ch:
 		oc = occ
-		tq = ht_off + s_i
-		for uq in ch_h[s_i:n_ch]:
-			oc[uq % 256] = tq
-			tq += 1
+		for tq in range(s_i, n_ch):
+			oc[ch_h[tq] % 256] = tq
 	return n_ch
 
 
@@ -12587,8 +12585,8 @@ def dino_find_dip(ch, ca, ca_m, u, tail, tt, n_ch, ch_h, ht_off, k, occ_i):
 			if reju > umin - k + 253 or (tta < n_ch and reju - 252 > ch_h[tta]):
 				return (None, occ_i)
 			if occ_i < n_ch:
-				occ_i = dino_sync_occ(occ_i, tt, n_ch, ch_h, ht_off)
-			if dino_geo_chk4(ch, d0, n0, d1, n1, 0, 0, ld, ln, rd, st, ht_off + tt):
+				occ_i = dino_sync_occ(occ_i, tt, n_ch, ch_h)
+			if dino_geo_chk4(ch, d0, n0, d1, n1, 0, 0, ld, ln, rd, st, tt):
 				return ((((d0, n0), (d1, n1), (ld, ln), (rd, st)), reju, umin), occ_i)
 			if ln == 0:
 				ck_x = ck + 1
@@ -12598,7 +12596,7 @@ def dino_find_dip(ch, ca, ca_m, u, tail, tt, n_ch, ch_h, ht_off, k, occ_i):
 						tta_x = tta + 1
 						reju_x = ub + idx_l[7][ay + 1]
 						if reju_x <= umin_x - k + 253 and (tta_x >= n_ch or reju_x - 252 <= ch_h[tta_x]):
-							if dino_geo_chk4(ch, 0, n1, 1, n0, 0, 0, 0, 1, 3, st, ht_off + tt):
+							if dino_geo_chk4(ch, 0, n1, 1, n0, 0, 0, 0, 1, 3, st, tt):
 								return ((((0, n1), (1, n0), (0, 1), (3, st)), reju_x, umin_x), occ_i)
 			return (None, occ_i)
 		if ca >= ch + 8:
@@ -12658,8 +12656,8 @@ def dino_find_dip(ch, ca, ca_m, u, tail, tt, n_ch, ch_h, ht_off, k, occ_i):
 			if reju > umin - k + 253 or (tta < n_ch and reju - 252 > ch_h[tta]):
 				return (None, occ_i)
 			if occ_i < n_ch:
-				occ_i = dino_sync_occ(occ_i, tt, n_ch, ch_h, ht_off)
-			if dino_geo_chk4(ch, d0, n0, d1, n1, 0, 0, ld, ln, rd, st, ht_off + tt):
+				occ_i = dino_sync_occ(occ_i, tt, n_ch, ch_h)
+			if dino_geo_chk4(ch, d0, n0, d1, n1, 0, 0, ld, ln, rd, st, tt):
 				return ((((d0, n0), (d1, n1), (ld, ln), (rd, st)), reju, umin), occ_i)
 			if ln == 0:
 				ck_x = ck + 1
@@ -12669,7 +12667,7 @@ def dino_find_dip(ch, ca, ca_m, u, tail, tt, n_ch, ch_h, ht_off, k, occ_i):
 						tta_x = tta + 1
 						reju_x = ub + idx_l[8][ay - 1]
 						if reju_x <= umin_x - k + 253 and (tta_x >= n_ch or reju_x - 252 <= ch_h[tta_x]):
-							if dino_geo_chk4(ch, 2, n1, 3, n0, 0, 0, 2, 1, 1, st, ht_off + tt):
+							if dino_geo_chk4(ch, 2, n1, 3, n0, 0, 0, 2, 1, 1, st, tt):
 								return ((((2, n1), (3, n0), (2, 1), (1, st)), reju_x, umin_x), occ_i)
 			return (None, occ_i)
 		if ca >= ch + 8:
@@ -12703,7 +12701,7 @@ def dino_find_dip(ch, ca, ca_m, u, tail, tt, n_ch, ch_h, ht_off, k, occ_i):
 		return (None, occ_i)
 	idx_l = IDX
 	tn_b2 = umin - k + 253
-	low0 = ht_off + tt
+	low0 = tt
 	if adx > 0:
 		_f1 = False
 		if ady > 0 and idx_l[ax][hy] > ch:
@@ -12711,7 +12709,7 @@ def dino_find_dip(ch, ca, ca_m, u, tail, tt, n_ch, ch_h, ht_off, k, occ_i):
 			tta = tt + tot0 - 1
 			if reju <= tn_b2 and (tta >= n_ch or reju - 252 <= ch_h[tta]):
 				if occ_i < n_ch:
-					occ_i = dino_sync_occ(occ_i, tt, n_ch, ch_h, ht_off)
+					occ_i = dino_sync_occ(occ_i, tt, n_ch, ch_h)
 				if dino_geo_chk4(ch, hd, adx - 1, vdir, ady, hd, 1, 0, 0, rdir, ady, low0):
 					return ((((hd, adx - 1), (vdir, ady), (hd, 1), (rdir, ady)), reju, umin), occ_i)
 				_f1 = True
@@ -12724,7 +12722,7 @@ def dino_find_dip(ch, ca, ca_m, u, tail, tt, n_ch, ch_h, ht_off, k, occ_i):
 				tta = tt + tot0
 				if reju <= tn_b2 and (tta >= n_ch or reju - 252 <= ch_h[tta]):
 					if occ_i < n_ch:
-						occ_i = dino_sync_occ(occ_i, tt, n_ch, ch_h, ht_off)
+						occ_i = dino_sync_occ(occ_i, tt, n_ch, ch_h)
 					if dino_geo_chk4(ch, hd, adx - 1, vdir, ady, hd, 1, 0, 0, rdir, ady + 1, low0):
 						return ((((hd, adx - 1), (vdir, ady), (hd, 1), (rdir, ady + 1)), reju, umin), occ_i)
 	if ry < 0 or ry > 15:
@@ -12748,14 +12746,14 @@ def dino_find_dip(ch, ca, ca_m, u, tail, tt, n_ch, ch_h, ht_off, k, occ_i):
 				reju = ub + idx_l[ax2][ry]
 				if reju <= tn:
 					if occ_i < n_ch:
-						occ_i = dino_sync_occ(occ_i, tt, n_ch, ch_h, ht_off)
+						occ_i = dino_sync_occ(occ_i, tt, n_ch, ch_h)
 					if dino_geo_chk4(ch, hd, adx, vdir, ady, 0, 0, ld2, 1, rdir, ady + 1, low0):
 						return ((((hd, adx), (vdir, ady), (ld2, 1), (rdir, ady + 1)), reju, umin), occ_i)
 			ck3 = ck0 + 3
 			if ck3 < n_ch and ch_h[ck3] <= ca_m:
 				c1 = NB_D[rdir][ch]
 				if occ_i < n_ch:
-					occ_i = dino_sync_occ(occ_i, tt, n_ch, ch_h, ht_off)
+					occ_i = dino_sync_occ(occ_i, tt, n_ch, ch_h)
 				if occ[c1] < low0:
 					if adx >= 2:
 						reju = ub + idx_l[ax][ry]
@@ -12776,7 +12774,7 @@ def dino_find_dip(ch, ca, ca_m, u, tail, tt, n_ch, ch_h, ht_off, k, occ_i):
 					reju = ub + idx_l[ax2][ry]
 					if reju <= tn:
 						if occ_i < n_ch:
-							occ_i = dino_sync_occ(occ_i, tt, n_ch, ch_h, ht_off)
+							occ_i = dino_sync_occ(occ_i, tt, n_ch, ch_h)
 						if dino_geo_chk4(ch, vdir, ady, 0, 0, 0, 0, ld2, 1, rdir, ady + 1, low0):
 							return ((((vdir, ady), (ld2, 1), (rdir, ady + 1)), reju, umin), occ_i)
 	if adx > 0 and ady > 0:
@@ -12803,7 +12801,7 @@ def dino_find_dip(ch, ca, ca_m, u, tail, tt, n_ch, ch_h, ht_off, k, occ_i):
 						tta_s = tt + tot_s - 1
 						if reju_s <= umin_v - k + 253 and (tta_s >= n_ch or reju_s - 252 <= ch_h[tta_s]):
 							if occ_i < n_ch:
-								occ_i = dino_sync_occ(occ_i, tt, n_ch, ch_h, ht_off)
+								occ_i = dino_sync_occ(occ_i, tt, n_ch, ch_h)
 							if occ[c_a2] < low0 + ady + adx - 2 and dino_geo_chk4(ch, vdir, ady, hd, adx, vdir, 1, bd, adx + 1, rdir, ady + 1, low0):
 								return ((((vdir, ady), (hd, adx), (vdir, 1), (bd, adx + 1), (rdir, ady + 1)), reju_s, umin_v), occ_i)
 							_fs = True
@@ -12813,7 +12811,7 @@ def dino_find_dip(ch, ca, ca_m, u, tail, tt, n_ch, ch_h, ht_off, k, occ_i):
 						tta_s = tt + tot_s
 						if reju_s <= umin_v - k + 253 and (tta_s >= n_ch or reju_s - 252 <= ch_h[tta_s]):
 							if occ_i < n_ch:
-								occ_i = dino_sync_occ(occ_i, tt, n_ch, ch_h, ht_off)
+								occ_i = dino_sync_occ(occ_i, tt, n_ch, ch_h)
 							if occ[c_a2] < low0 + ady + adx - 2 and dino_geo_chk4(ch, vdir, ady, hd, adx, vdir, 1, bd, adx + 1, rdir, ady + 2, low0):
 								return ((((vdir, ady), (hd, adx), (vdir, 1), (bd, adx + 1), (rdir, ady + 2)), reju_s, umin_v), occ_i)
 	if ady > 0:
@@ -12862,7 +12860,7 @@ def dino_find_dip(ch, ca, ca_m, u, tail, tt, n_ch, ch_h, ht_off, k, occ_i):
 								_tta_c = tt + _tot_c - 1
 								if _reju_c <= umin_v - k + 253 and (_tta_c >= n_ch or _reju_c - 252 <= ch_h[_tta_c]):
 									if occ_i < n_ch:
-										occ_i = dino_sync_occ(occ_i, tt, n_ch, ch_h, ht_off)
+										occ_i = dino_sync_occ(occ_i, tt, n_ch, ch_h)
 									if dino_geo_chk4(ch, _d1, _n1, vdir, ady, _d3, _n3, vdir, 1, _d5, _n5, low0, rdir, ady + 1):
 										return ((((_d1, _n1), (vdir, ady), (_d3, _n3), (vdir, 1), (_d5, _n5), (rdir, ady + 1)), _reju_c, umin_v), occ_i)
 									_fc = True
@@ -12874,7 +12872,7 @@ def dino_find_dip(ch, ca, ca_m, u, tail, tt, n_ch, ch_h, ht_off, k, occ_i):
 								_tta_c = tt + _tot_c - 1
 								if _reju_c <= umin_v - k + 253 and (_tta_c >= n_ch or _reju_c - 252 <= ch_h[_tta_c]):
 									if occ_i < n_ch:
-										occ_i = dino_sync_occ(occ_i, tt, n_ch, ch_h, ht_off)
+										occ_i = dino_sync_occ(occ_i, tt, n_ch, ch_h)
 									if dino_geo_chk4(ch, _d1, _n1, vdir, ady, _d3, _n3, vdir, 1, _d5, _n5, low0, rdir, ady + 2):
 										return ((((_d1, _n1), (vdir, ady), (_d3, _n3), (vdir, 1), (_d5, _n5), (rdir, ady + 2)), _reju_c, umin_v), occ_i)
 	return (None, occ_i)
@@ -13104,7 +13102,25 @@ def play():
 	sm2 = S - 2
 	sm2_k = sm2 - k
 	low = t + 1 - k
-	while not done:
+	_p3f = False
+	if not done and m < k:
+		_u0 = ch + 512
+		_cu = _u0
+		_lu = _u0 - 245
+		_ht0 = t - k
+		_p3f = True
+		for _q in range(k - 1, -1, -1):
+			_d0 = (_u0 - hist[_ht0 + _q]) % 256
+			if _d0 == 0:
+				_d0 = 256
+			_uj = _u0 - _d0
+			if _uj >= _cu:
+				_uj = _cu - 1
+			if _uj < _lu:
+				_p3f = False
+				break
+			_cu = _uj
+	while not done and not _p3f:
 		if ch == ca:
 			if last:
 				done = True
@@ -13210,6 +13226,24 @@ def play():
 				break
 		if m >= k:
 			break
+		_u0 = ch + 512
+		_cu = _u0
+		_lu = _u0 - 245
+		_ht0 = t - k
+		_p3f = True
+		for _q in range(k - 1, -1, -1):
+			_d0 = (_u0 - hist[_ht0 + _q]) % 256
+			if _d0 == 0:
+				_d0 = 256
+			_uj = _u0 - _d0
+			if _uj >= _cu:
+				_uj = _cu - 1
+			if _uj < _lu:
+				_p3f = False
+				break
+			_cu = _uj
+		if _p3f:
+			break
 	tu = U_TAB
 	tu_d = U_TAB_D
 	p4_oc = occ
@@ -13222,17 +13256,33 @@ def play():
 	for _q in range(k + 1):
 		ch_h.append(0)
 	ch_h[k] = cur_u
-	for _q in range(k - 1, -1, -1):
-		_c = hist[t - k + _q]
-		_d = (cur_u - _c) % 256
-		if _d == 0:
-			_d = 256
-		cur_u -= _d
-		ch_h[_q] = cur_u
 	ht_off = t - k
+	if _p3f:
+		for _q in range(k - 1, -1, -1):
+			_d = (u - hist[ht_off + _q]) % 256
+			if _d == 0:
+				_d = 256
+			_uj = u - _d
+			if _uj >= cur_u:
+				_uj = cur_u - 1
+			cur_u = _uj
+			ch_h[_q] = cur_u
+		dip_exp = k + k + 6
+	else:
+		for _q in range(k - 1, -1, -1):
+			_c = hist[ht_off + _q]
+			_d = (cur_u - _c) % 256
+			if _d == 0:
+				_d = 256
+			cur_u -= _d
+			ch_h[_q] = cur_u
+		dip_exp = 0
+	for _q in range(256):
+		p4_oc[_q] = -1
+	for _q in range(k + 1):
+		p4_oc[hist[ht_off + _q]] = _q
 	ap = ch_h.append
 	occ_i = len(ch_h)
-	dip_exp = 0
 	p4_dr = DIRS
 	while not done and k < K2:
 		if ch == ca:
@@ -13262,7 +13312,7 @@ def play():
 				_found, occ_i = dino_find_dip(ch, ca, ca_m, u, tail, tt, n_ch, ch_h, ht_off, k, occ_i)
 				if _found != None:
 					_legs, rejoin_u, u_min = _found
-					_ti = ht_off + n_ch - 1
+					_ti = n_ch - 1
 					for _dd, _nn in _legs:
 						if _nn:
 							_ww = p4_dr[_dd]
@@ -13419,14 +13469,14 @@ def play():
 		sdat = [base_t[0], base_t[1], base_t[2], base_t[3], base_t[4], base_t[5], base_t[6], base_t[7]]
 		n_ch = len(ch_h)
 		if n_ch < dip_exp:
-			dino_sync_occ(occ_i, n_ch - 1 - k, n_ch, ch_h, ht_off)
-			_min_t = ht_off + n_ch - 1 - k
+			dino_sync_occ(occ_i, n_ch - 1 - k, n_ch, ch_h)
+			_min_t = n_ch - 1 - k
 			for _c in range(256):
 				_ot = occ[_c]
-				if _ot >= _min_t and _ot < ht_off + n_ch - 1:
+				if _ot >= _min_t and _ot < n_ch - 1:
 					_sg = m6_seg[_c]
-					if _ot + 1 > blast[_sg]:
-						blast[_sg] = _ot + 1
+					if ht_off + _ot + 1 > blast[_sg]:
+						blast[_sg] = ht_off + _ot + 1
 		else:
 			for q_i in range(n_ch - 1 - k, n_ch - 1):
 				blast[m6_seg[ch_h[q_i] % 256]] = ht_off + q_i + 1
