@@ -1327,26 +1327,7 @@ def mz_serve_1d(goal, per, cost, g0):
 	pd = MZ_PD
 	dp = MZ_DP
 	adj = MZ_ADJ
-	prb = []
-	n1 = n - 1
-	x = 0
-	for py in range(n):
-		for px in range(n):
-			ax = adj[x]
-			pr = []
-			if py < n1 and not (0 in ax):
-				pr.append((0, North, South, x + dd[0]))
-			if px < n1 and not (1 in ax):
-				pr.append((1, East, West, x + dd[1]))
-			if py > 0 and not (2 in ax):
-				pr.append((2, South, North, x + dd[2]))
-			if px > 0 and not (3 in ax):
-				pr.append((3, West, East, x + dd[3]))
-			if len(pr) > 0:
-				prb.append(pr)
-			else:
-				prb.append(None)
-			x += 1
+	prb = MZ_PROBE
 	rdirs = RDIRS
 	lim = g0 + 300 * per
 	cur = MZ_CUR
@@ -1356,13 +1337,7 @@ def mz_serve_1d(goal, per, cost, g0):
 	rr_cnt = 0
 	lms = []
 	has_lms = False
-	pt = []
-	for _i in range(nn):
-		_k = pd[_i]
-		if _k >= 0:
-			pt.append((_i - dd[_k], rdirs[_k], dirs[_k], _k))
-		else:
-			pt.append((_i, North, North, -1))
+	pt = pd
 	while True:
 		t = measure()
 		if t == None:
@@ -1386,17 +1361,17 @@ def mz_serve_1d(goal, per, cost, g0):
 			if not do_prb:
 				down = []
 				while da > db:
-					a, _rm, _fm, _k = pt[a]
+					a, _rm, _fm = pt[a]
 					move(_rm)
 					da -= 1
 				while db > da:
-					b, _rm, _fm, _k = pt[b]
+					b, _rm, _fm = pt[b]
 					down.append(_fm)
 					db -= 1
 				while a != b:
-					a, _rm, _fm, _k = pt[a]
+					a, _rm, _fm = pt[a]
 					move(_rm)
-					b, _rm, _fm, _k = pt[b]
+					b, _rm, _fm = pt[b]
 					down.append(_fm)
 				for _d in down[::-1]:
 					move(_d)
@@ -1418,18 +1393,20 @@ def mz_serve_1d(goal, per, cost, g0):
 			up = []
 			down = []
 			while da > db:
-				a, _rm, _fm, _k = pt[a]
-				up.append(_k)
+				a, _rm, _fm = pt[a]
+				up.append((_rm, a))
 				da -= 1
 			while db > da:
-				b, _rm, _fm, _k = pt[b]
-				down.append(_k)
+				_bp = b
+				b, _rm, _fm = pt[b]
+				down.append((_fm, _bp))
 				db -= 1
 			while a != b:
-				a, _rm, _fm, _k = pt[a]
-				up.append(_k)
-				b, _rm, _fm, _k = pt[b]
-				down.append(_k)
+				a, _rm, _fm = pt[a]
+				up.append((_rm, a))
+				_bp = b
+				b, _rm, _fm = pt[b]
+				down.append((_fm, _bp))
 			best_d = len(up) + len(down)
 			if has_lms:
 				if best_d > 4:
@@ -1448,74 +1425,82 @@ def mz_serve_1d(goal, per, cost, g0):
 						da = d2[a]
 						db = d2[b]
 						while da > db:
-							a, _rm, _fm, _k = pt2[a]
-							up.append(_k)
+							a, _rm, _fm = pt2[a]
+							up.append((_rm, a))
 							da -= 1
 						while db > da:
-							b, _rm, _fm, _k = pt2[b]
-							down.append(_k)
+							_bp = b
+							b, _rm, _fm = pt2[b]
+							down.append((_fm, _bp))
 							db -= 1
 						while a != b:
-							a, _rm, _fm, _k = pt2[a]
-							up.append(_k)
-							b, _rm, _fm, _k = pt2[b]
-							down.append(_k)
-			for k in up:
-				move(rdirs[k])
-				cur -= dd[k]
+							a, _rm, _fm = pt2[a]
+							up.append((_rm, a))
+							_bp = b
+							b, _rm, _fm = pt2[b]
+							down.append((_fm, _bp))
+			for _mv, cur in up:
+				move(_mv)
 				pr = prb[cur]
-				if pr != None:
+				if pr:
 					got = False
-					for k2, d2, rd2, y in pr:
-						if can_move(d2):
-							got = True
-							adj[cur].append(k2)
-							adj[y].append(bk[k2])
+					for e in pr:
+						if can_move(e[0]):
+							if not got:
+								got = True
+								keep = []
+								for e0 in pr:
+									if e0 == e:
+										break
+									keep.append(e0)
+							d2, rd2, y = e
+							adj[cur].append((y, rd2, d2))
+							adj[y].append((cur, d2, rd2))
 							new_u = cur
 							py_p = prb[y]
-							if py_p != None:
+							if py_p:
 								for j2 in range(len(py_p)):
-									if py_p[j2][1] == rd2:
+									if py_p[j2][0] == rd2:
 										py_p.pop(j2)
 										break
 								if not py_p:
 									prb[y] = None
+						elif got:
+							keep.append(e)
 					if got:
-						keep = []
-						ax = adj[cur]
-						for p0 in pr:
-							if not (p0[0] in ax):
-								keep.append(p0)
 						if keep:
 							prb[cur] = keep
 						else:
 							prb[cur] = None
-			for k in down[::-1]:
-				move(dirs[k])
-				cur += dd[k]
+			for _mv, cur in down[::-1]:
+				move(_mv)
 				pr = prb[cur]
-				if pr != None:
+				if pr:
 					got = False
-					for k2, d2, rd2, y in pr:
-						if can_move(d2):
-							got = True
-							adj[cur].append(k2)
-							adj[y].append(bk[k2])
+					for e in pr:
+						if can_move(e[0]):
+							if not got:
+								got = True
+								keep = []
+								for e0 in pr:
+									if e0 == e:
+										break
+									keep.append(e0)
+							d2, rd2, y = e
+							adj[cur].append((y, rd2, d2))
+							adj[y].append((cur, d2, rd2))
 							new_u = cur
 							py_p = prb[y]
-							if py_p != None:
+							if py_p:
 								for j2 in range(len(py_p)):
-									if py_p[j2][1] == rd2:
+									if py_p[j2][0] == rd2:
 										py_p.pop(j2)
 										break
 								if not py_p:
 									prb[y] = None
+						elif got:
+							keep.append(e)
 					if got:
-						keep = []
-						ax = adj[cur]
-						for p0 in pr:
-							if not (p0[0] in ax):
-								keep.append(p0)
 						if keep:
 							prb[cur] = keep
 						else:
@@ -1535,34 +1520,30 @@ def mz_serve_1d(goal, per, cost, g0):
 							dp.append(-1)
 							pt.append(None)
 					dp[new_u] = 0
-					pt[new_u] = (new_u, North, North, -1)
+					pt[new_u] = (new_u, North, North)
 					q = [new_u]
-					qi = 0
-					while qi < len(q):
-						x = q[qi]
-						qi += 1
+					for x in q:
 						d1 = dp[x] + 1
-						for k in adj[x]:
-							y = x + dd[k]
+						for y, _rm, _fm in adj[x]:
 							if dp[y] < 0:
 								dp[y] = d1
-								pt[y] = (x, rdirs[k], dirs[k], k)
+								pt[y] = (x, _rm, _fm)
 								q.append(y)
 		else:
 			up = []
 			down = []
 			while da > db:
-				a, _rm, _fm, _k = pt[a]
+				a, _rm, _fm = pt[a]
 				up.append(_rm)
 				da -= 1
 			while db > da:
-				b, _rm, _fm, _k = pt[b]
+				b, _rm, _fm = pt[b]
 				down.append(_fm)
 				db -= 1
 			while a != b:
-				a, _rm, _fm, _k = pt[a]
+				a, _rm, _fm = pt[a]
 				up.append(_rm)
-				b, _rm, _fm, _k = pt[b]
+				b, _rm, _fm = pt[b]
 				down.append(_fm)
 			best_d = len(up) + len(down)
 			if best_d > 4:
@@ -1581,17 +1562,17 @@ def mz_serve_1d(goal, per, cost, g0):
 					da = d2[a]
 					db = d2[b]
 					while da > db:
-						a, _rm, _fm, _k = pt2[a]
+						a, _rm, _fm = pt2[a]
 						up.append(_rm)
 						da -= 1
 					while db > da:
-						b, _rm, _fm, _k = pt2[b]
+						b, _rm, _fm = pt2[b]
 						down.append(_fm)
 						db -= 1
 					while a != b:
-						a, _rm, _fm, _k = pt2[a]
+						a, _rm, _fm = pt2[a]
 						up.append(_rm)
-						b, _rm, _fm, _k = pt2[b]
+						b, _rm, _fm = pt2[b]
 						down.append(_fm)
 			for _d in up:
 				move(_d)
@@ -1618,13 +1599,12 @@ def mz_try_cell(x, prb):
 		if not pr:
 			return False
 		got = False
-		keep = None
-		adj = MZ_ADJ
-		ax = adj[x]
 		for e in pr:
 			if can_move(e[0]):
 				if not got:
 					got = True
+					adj = MZ_ADJ
+					ax = adj[x]
 					keep = []
 					for e0 in pr:
 						if e0 == e:
@@ -1687,15 +1667,12 @@ def mz_relax_bfs(wk, paths, race, own_t):
 					paths[x2] = paths[y] + [bk[k]]
 					lx2 = len(paths[x2])
 					q.append(x2)
-	j = 0
 	pref = None
-	while j < len(q):
+	for x2 in q:
 		t3 = measure()
 		if t3 in own_t:
 			pref = t3
 			break
-		x2 = q[j]
-		j += 1
 		px = paths[x2]
 		L = len(px) + 1
 		for k in adj[x2]:
@@ -1857,8 +1834,6 @@ def mz_serve3(goal, per, cost, g0, park):
 		# ULTRA-FAST PATH: t is in my own territory!
 		if t in own_t:
 			c = own_t[t]
-			last = c
-			last_t = t
 			if cur == home and c in paths:
 				_pk = paths[c]
 				for k in _pk:
@@ -3041,7 +3016,7 @@ def mz_splitq(goal, per, cost, g0, park, q):
 						cnt[x] = 1
 					else:
 						k = pd[x]
-						y = x - DX[k] - DY[k] * n
+						y = x - DD[k]
 						if y in own:
 							own[x] = True
 							byd[L].append(x)
@@ -3164,11 +3139,15 @@ def mz_park():
 	root = MZ_ROOT
 	cn = MZ_CNT
 	if cn != None and root in cn and cn[root] == len(own):
-		tr = len(own)
+		half = len(own) // 2
 		pb = root
+		pdp = dp[root]
 		for x in own:
-			if 2 * cn[x] > tr and dp[x] > dp[pb]:
-				pb = x
+			if cn[x] > half:
+				dx = dp[x]
+				if dx > pdp:
+					pdp = dx
+					pb = x
 	else:
 		cnt = {}
 		md = 0
@@ -3185,7 +3164,7 @@ def mz_park():
 			for x in byd[L]:
 				if x != root:
 					k = pd[x]
-					y = x - DX[k] - DY[k] * n
+					y = x - DD[k]
 					if y in cnt:
 						cnt[y] += cnt[x]
 		tr = len(own)
@@ -3335,7 +3314,7 @@ SUN_WRES = 0
 SUN_DINO = True
 # the cut drones' schedule counts actions at their exact length (-3.4 s ± 0.9 on 64 seeds against
 # 1.04, faster on 44 of 64; 0.96 and 1.02 both slower)
-SUN_MARGIN = 1.01
+SUN_MARGIN = 1.03
 SUN_SLACK = 0
 SUN_BLK = 16
 # a sunflower's petals are drawn anew at every planting: in the last power round (carrots to
@@ -8583,7 +8562,7 @@ def mz_adopt(c):
 		x = q[i]
 		i += 1
 		for k in adj[x]:
-			y = x + DX[k] + DY[k] * n
+			y = x + DD[k]
 			if not (y in own) and y in adj and (n != 16 or not (y in MZ_SI)):
 				own[y] = True
 				q.append(y)
@@ -8853,27 +8832,49 @@ def mz_explore3(si):
 	if len(si) == 1:
 		stack = []
 		kids = []
-		ks = []
-		for k in range(4):
-			if can_move(dirs[k]):
-				ks.append(k)
-		kids.append(ks)
-		pending = len(ks)
 		if max_drones() == 1:
 			nn = n * n
+			nn_n = nn - n
+			n1 = n - 1
 			if nn == 36:
 				adj = [[],[],[],[],[],[],[],[],[],[],[],[],[],[],[],[],[],[],[],[],[],[],[],[],[],[],[],[],[],[],[],[],[],[],[],[]]
-				pd = [-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1]
-				dp = pd[:]
+				dp = [-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1]
+				pd = dp[:]
+				prb = [None,None,None,None,None,None,None,None,None,None,None,None,None,None,None,None,None,None,None,None,None,None,None,None,None,None,None,None,None,None,None,None,None,None,None,None]
 			else:
 				adj = []
 				pd = []
 				dp = []
+				prb = []
 				for i in range(nn):
 					adj.append([])
 					pd.append(-1)
 					dp.append(-1)
+					prb.append(None)
+			ks = []
+			pr = []
+			_cx = c % n
+			if can_move(North):
+				ks.append(0)
+			elif c < nn_n:
+				pr.append((North, South, c + n))
+			if can_move(East):
+				ks.append(1)
+			elif _cx < n1:
+				pr.append((East, West, c + 1))
+			if can_move(South):
+				ks.append(2)
+			elif c >= n:
+				pr.append((South, North, c - n))
+			if can_move(West):
+				ks.append(3)
+			elif _cx > 0:
+				pr.append((West, East, c - 1))
+			if pr:
+				prb[c] = pr
+			kids.append(ks)
 			dp[c] = 0
+			pd[c] = (c, North, North)
 			vis_n = 1
 			_t0 = measure()
 			_tc0 = -1
@@ -8887,7 +8888,8 @@ def mz_explore3(si):
 					nc = c + dd[k]
 					if dp[nc] >= 0:
 						continue
-					move(dirs[k])
+					_fd = dirs[k]
+					move(_fd)
 					if nc == _tc0:
 						use_item(I_WS, MZ_COST)
 						_t0 = measure()
@@ -8895,46 +8897,72 @@ def mz_explore3(si):
 							_tc0 = _t0[0] + _t0[1] * n
 						else:
 							_tc0 = -1
-					stack.append(k)
+					_rd = rdirs[k]
+					stack.append((_rd, c))
 					nd += 1
-					adj[c].append(k)
+					adj[c].append((nc, _rd, _fd))
 					b = bk[k]
-					adj[nc].append(b)
+					adj[nc].append((c, _fd, _rd))
+					pd[nc] = (c, _rd, _fd)
 					c = nc
-					pd[c] = k
 					dp[c] = nd
 					vis_n += 1
 					ks = []
+					pr = []
+					_cx = c % n
 					if b != 0:
 						if can_move(North):
 							if dp[c + n] < 0:
 								ks.append(0)
+							else:
+								pr.append((North, South, c + n))
+						elif c < nn_n:
+							pr.append((North, South, c + n))
 					if b != 1:
 						if can_move(East):
 							if dp[c + 1] < 0:
 								ks.append(1)
+							else:
+								pr.append((East, West, c + 1))
+						elif _cx < n1:
+							pr.append((East, West, c + 1))
 					if b != 2:
 						if can_move(South):
 							if dp[c - n] < 0:
 								ks.append(2)
+							else:
+								pr.append((South, North, c - n))
+						elif c >= n:
+							pr.append((South, North, c - n))
 					if b != 3:
 						if can_move(West):
 							if dp[c - 1] < 0:
 								ks.append(3)
+							else:
+								pr.append((West, East, c - 1))
+						elif _cx > 0:
+							pr.append((West, East, c - 1))
+					if pr:
+						prb[c] = pr
 					kids.append(ks)
 				else:
 					kids.pop()
-					k = stack.pop()
-					move(rdirs[k])
-					c -= dd[k]
+					_rd, c = stack.pop()
+					move(_rd)
 					nd -= 1
 			MZ_ADJ = adj
 			MZ_PD = pd
 			MZ_DP = dp
+			MZ_PROBE = prb
 			MZ_CUR = c
 			MZ_ROOT = root
 			MZ_PARK = root
 			return
+		ks = []
+		for k in range(4):
+			if can_move(dirs[k]):
+				ks.append(k)
+		kids.append(ks)
 		pd = {c: -1}
 		dp = {c: 0}
 		par = {c: c}
@@ -8961,7 +8989,7 @@ def mz_explore3(si):
 						_tc0 = _t0[0] + _t0[1] * n
 					else:
 						_tc0 = -1
-				stack.append(k)
+				stack.append((rdirs[k], c))
 				nd += 1
 				adj[c].append(k)
 				par[nc] = c
@@ -8991,17 +9019,15 @@ def mz_explore3(si):
 				kids.append(ks)
 			else:
 				kids.pop()
-				k = stack.pop()
-				move(rdirs[k])
-				c -= dd[k]
+				_rd, c = stack.pop()
+				move(_rd)
 				nd -= 1
 		own = {}
 		cnt = {}
 		for x in order:
 			own[x] = True
 			cnt[x] = 1
-		for i in range(len(order) - 1, 0, -1):
-			x = order[i]
+		for x in order[:0:-1]:
 			cnt[par[x]] += cnt[x]
 		MZ_ADJ = adj
 		MZ_OWN = own
@@ -9060,7 +9086,7 @@ def mz_explore3(si):
 			if get_entity_type() == E_TR:
 				if num_items(I_GOLD) < MZ_GOAL:
 					use_item(I_WS, MZ_COST)
-			stack.append(k)
+			stack.append((rdirs[k], c, cx, cy))
 			nd += 1
 			cx += dx_v[k]
 			cy += dy_v[k]
@@ -9163,12 +9189,9 @@ def mz_explore3(si):
 					L -= 1
 		else:
 			kids.pop()
-			k = stack.pop()
-			move(rdirs[k])
-			c -= dd[k]
+			_rd, c, cx, cy = stack.pop()
+			move(_rd)
 			nd -= 1
-			cx -= dx_v[k]
-			cy -= dy_v[k]
 	cut = {}
 	for f in found:
 		cut[f] = True
@@ -9184,22 +9207,23 @@ def mz_explore3(si):
 				break
 	own = {root: True}
 	cnt = {root: 1}
-	for i in range(1, len(order)):
-		x = order[i]
+	own_o = []
+	for x in order[1:]:
 		if par[x] in own and not (x in cut):
 			own[x] = True
 			cnt[x] = 1
-		else:
-			cnt[x] = 0
-	for i in range(len(order) - 1, 0, -1):
-		x = order[i]
-		if cnt[x] > 0:
-			cnt[par[x]] += cnt[x]
-	tot = len(own)
+			own_o.append(x)
+	for x in own_o[::-1]:
+		cnt[par[x]] += cnt[x]
+	half = len(own) // 2
 	park = root
-	for x in own:
-		if 2 * cnt[x] > tot and dp[x] > dp[park]:
-			park = x
+	pdp = 0
+	for x in own_o:
+		if cnt[x] > half:
+			dx = dp[x]
+			if dx > pdp:
+				pdp = dx
+				park = x
 	MZ_ADJ = adj
 	MZ_OWN = own
 	MZ_SC = False
@@ -9213,7 +9237,7 @@ def mz_explore3(si):
 	MZ_CUR = c
 	MZ_CNT = cnt
 	MZ_PAR = par
-	MZ_ORD = order
+	MZ_ORD = own_o
 
 
 
