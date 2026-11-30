@@ -14857,6 +14857,8 @@ struct Audit {
     /// phase = (max_drones, poly>0, wx, wy) -> [CropAudit; 4] (grass, bush, tree, carrot)
     phase_crops: HashMap<(i32, bool, i32, i32), [CropAudit; 4]>,
     phase_mixed_mv: HashMap<(i32, bool, i32, i32), (f64, f64)>,
+    /// main-drone mixed-farm moves by "phase crop parity": [unripe, ripe, prod, other] seconds
+    mixmv: HashMap<String, [f64; 4]>,
     sf_ripe: u64,
     sf_unripe: u64,
     sf_boosted: u64,
@@ -14916,6 +14918,7 @@ struct AuditOut {
     crops: [[CropAudit; 7]; 2],
     phase_crops: Vec<((i32, bool, i32, i32), [CropAudit; 4])>,
     phase_mixed_mv: Vec<((i32, bool, i32, i32), (f64, f64))>,
+    mixmv: Vec<(String, [f64; 4])>,
     sf_ripe: u64,
     sf_unripe: u64,
     sf_boosted: u64,
@@ -14948,6 +14951,7 @@ impl Audit {
             crops: std::array::from_fn(|_| std::array::from_fn(|_| CropAudit::default())),
             phase_crops: HashMap::new(),
             phase_mixed_mv: HashMap::new(),
+            mixmv: HashMap::new(),
             sf_ripe: 0,
             sf_unripe: 0,
             sf_boosted: 0,
@@ -15338,6 +15342,10 @@ impl Sim {
         let main = di == self.main_drone_id;
         let phase = self.audit_phase();
         let st = self.state(di);
+        let cell_name: &'static str = match self.entity_at(old_pos.0, old_pos.1) {
+            Some(e) => e.borrow().so.name,
+            None => "-",
+        };
         let cell_state = match self.entity_at(old_pos.0, old_pos.1) {
             Some(e) => {
                 let b = e.borrow();
@@ -15382,6 +15390,12 @@ impl Sim {
             book(&mut a.move_all);
             if main {
                 book(&mut a.move_main);
+            }
+            if main && (fname == "mixed_ham" || fname == "mixed_job" || fname == "mixed_blk") {
+                let key = format!("{}d {} {}x{} {:<9} {}", phase.0, if phase.1 { "poly" } else { "pre " }, phase.2, phase.3, cell_name, (old_pos.0 + old_pos.1) % 2);
+                let mm = a.mixmv.entry(key).or_default();
+                let slot = if acted { 2 } else if cell_state == 2 { 0 } else if cell_state == 1 { 1 } else { 3 };
+                mm[slot] += dt;
             }
             if fname == "mixed_ham" || fname == "mixed_job" || fname == "mixed_blk" {
                 let pm = a.phase_mixed_mv.entry(phase).or_default();
@@ -15658,6 +15672,7 @@ impl Sim {
             crops: a.crops,
             phase_crops: a.phase_crops.into_iter().collect(),
             phase_mixed_mv: a.phase_mixed_mv.into_iter().collect(),
+            mixmv: a.mixmv.into_iter().collect(),
             sf_ripe: a.sf_ripe,
             sf_unripe: a.sf_unripe,
             sf_boosted: a.sf_boosted,
@@ -16219,6 +16234,28 @@ fn audit_report(script: &std::path::Path, outs: &[&AuditOut]) {
     };
     show_moves("4a. Main Drone Move Waste (moves leaving a cell without mutating it)", &move_main);
     show_moves("4b. All Drones Move Waste", &move_all);
+    if std::env::var("MIXMV").is_ok() {
+        let mut mm: HashMap<String, [f64; 4]> = HashMap::new();
+        for o in outs {
+            for (k, v) in &o.mixmv {
+                let e = mm.entry(k.clone()).or_default();
+                for i in 0..4 {
+                    e[i] += v[i];
+                }
+            }
+        }
+        let mut rows: Vec<(String, [f64; 4])> = mm.into_iter().collect();
+        rows.sort_by(|a, b| a.0.cmp(&b.0));
+        println!();
+        println!("4c. Main-drone mixed-farm moves by phase x crop left x parity (seconds/run):");
+        println!("  {:<34} {:>7} {:>7} {:>7} {:>7}", "phase crop par", "unripe", "ripe", "prod", "other");
+        for (k, v) in rows {
+            if (v[0] + v[1] + v[2] + v[3]) / n < 0.05 {
+                continue;
+            }
+            println!("  {:<34} {:>7.2} {:>7.2} {:>7.2} {:>7.2}", k, v[0] / n, v[1] / n, v[2] / n, v[3] / n);
+        }
+    }
 
     // 5. Mazes
     let mut mazes: HashMap<(i32, i32), MazeAgg> = HashMap::new();
