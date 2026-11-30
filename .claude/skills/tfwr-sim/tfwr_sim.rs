@@ -11665,7 +11665,8 @@ impl Sim {
         let size = t.borrow().maze_size as f64;
         let n = t.borrow().so.drop_amount * size * size * self.yield_factor(t);
         self.collect_items(Some(one_item("gold", n)), 0);
-        let d = dur_mul(self.op_duration, 200.0);
+        // a game timer of 200 ticks: --tweak compute keeps it at its real time, like an action
+        let d = dur_mul(self.op_duration, 200.0 * self.tweak.action_scale());
         self.start_timer(TimerFn::CompleteRepositioning(t.clone()), d);
         (true, true)
     }
