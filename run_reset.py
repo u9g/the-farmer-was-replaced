@@ -1219,7 +1219,12 @@ def mixed_ham(cl, m, n, k, lp, goal, fm, pi, di=0, dd=1):
 						else:
 							PEND_W += y_bush
 						wt2 = get_water()
-						if wt2 < 0.5:
+						_wc = 0.25
+						if c == E_TREE:
+							_wc = 0.30
+						elif g0 == I_WOOD:
+							_wc = 0.15
+						if wt2 < _wc:
 							if (wt2 < WT_LO and num_items(I_WAT) >= 1) or num_items(I_WAT) >= 4:
 								use_item(I_WAT)
 				move(mv)
