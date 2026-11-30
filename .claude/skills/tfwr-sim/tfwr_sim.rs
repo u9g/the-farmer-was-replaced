@@ -6536,6 +6536,18 @@ fn vm_run(st: &StRef, vm: &mut Vm) {
     match r {
         Ok(()) => {}
         Err(c) => {
+            // the def lines of the functions on the failing drone's call stack, outermost first,
+            // appended to the error message (only built when a run fails)
+            let mut stk = String::new();
+            for f in &vm.frames {
+                if let Some(r) = f.code.root.upgrade() {
+                    stk.push_str(&format!(" {}", r.file.line_of(r.word_start)));
+                }
+            }
+            let c = match c {
+                Ctrl::Err(e) if !stk.is_empty() => Ctrl::Err(format!("{} [stack: def lines{}]", e, stk)),
+                c => c,
+            };
             vm.frames.clear();
             program_finished(st, Err(c));
         }
@@ -13426,7 +13438,8 @@ impl Sim {
             SE::Error => {
                 let (msg, node) = {
                     let b = st.borrow();
-                    (b.current_execute_exception.clone().unwrap_or_else(|| "Unexpected error".into()), b.current_executing_node)
+                    let m = b.current_execute_exception.clone().unwrap_or_else(|| "Unexpected error".into());
+                    (m, b.current_executing_node)
                 };
                 let place = match unsafe { node.as_ref() } {
                     Some(n) => format!("{}.py line {}", n.file.name, n.file.line_of(n.word_start)),
