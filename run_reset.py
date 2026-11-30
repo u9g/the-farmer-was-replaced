@@ -1011,11 +1011,28 @@ def mixed_ham(cl, m, n, k, lp, goal, fm, pi, di=0, dd=1):
 		if fm:
 			tr_ok = ce != E_TREE and not m4
 			co_g = co == E_GRASS
-			gr_q = (ce == E_GRASS or co_g) and HAS_H
+			gr_q = ce == E_GRASS and HAS_H
 			tr_q = ce == E_TREE or m4
 			for idx, mv, pr in segs[k]:
 				wc = wt[idx]
 				if can_harvest():
+					if req[idx] == -2:
+						_cmp = get_companion()
+						if _cmp:
+							cc, (cx, cy) = _cmp
+							go_n(cx, cy, n)
+							e2 = get_entity_type()
+							if e2 != cc and (cc != E_TREE or (cx + cy) % 2 == 0):
+								if e2 and e2 != E_GRASS:
+									harvest()
+								if cc == E_GRASS:
+									if get_ground_type() == G_SOIL:
+										plant(E_GRASS)
+								elif cc != E_CAR or (num_items(I_WOOD) >= FL4 and num_items(I_HAY) >= FL5):
+									if cc == E_CAR and get_ground_type() != G_SOIL:
+										till()
+									plant(cc)
+							go_n(idx % n, idx // n, n)
 					harvest()
 					if pf_v:
 						if num_items(I_CAR) >= pf_v:
@@ -1051,25 +1068,32 @@ def mixed_ham(cl, m, n, k, lp, goal, fm, pi, di=0, dd=1):
 						if get_water() < WM_LO:
 							if num_items(I_WAT):
 								use_item(I_WAT)
-						for _rr in (1, 0):
-							cc, (cx, cy) = get_companion()
-							ci = cx + cy * n
-							if in_dom[ci]:
-								wci = wt[ci]
-								if not wci or wci == cc:
-									if cc != E_TREE or tr_ok or (cx + cy) % 2 == 0:
-										wt[ci] = cc
-										req[idx] = ci
-										reqc[idx] = cc
-										break
-							elif cc == cs[(cx + cy) % 2]:
-								break
-							if _rr and use_blk and num_items(I_WOOD) >= FL4_15 and num_items(I_HAY) >= FL5_15:
-								harvest()
-								if not plant(E_CAR):
+						if not use_blk or not wc or ce == E_CAR or co == E_CAR:
+							for _rr in (1, 0):
+								_cmp = get_companion()
+								if not _cmp:
 									break
-							else:
-								break
+								cc, (cx, cy) = _cmp
+								ci = cx + cy * n
+								if in_dom[ci]:
+									wci = wt[ci]
+									if not wci or wci == cc:
+										if cc != E_TREE or tr_ok or (cx + cy) % 2 == 0:
+											wt[ci] = cc
+											req[idx] = ci
+											reqc[idx] = cc
+											break
+								if use_blk and (ce != E_TREE or (cx + cy) % 2 == 1) and (cc != E_TREE or (cx + cy) % 2 == 0):
+									req[idx] = -2
+									break
+								elif cc == cs[(cx + cy) % 2]:
+									break
+								if _rr and use_blk and num_items(I_WOOD) >= FL4_15 and num_items(I_HAY) >= FL5_15:
+									harvest()
+									if not plant(E_CAR):
+										break
+								else:
+									break
 				elif c == E_TREE:
 					if plant(E_TREE):
 						PEND_W += y_tree
@@ -1078,7 +1102,10 @@ def mixed_ham(cl, m, n, k, lp, goal, fm, pi, di=0, dd=1):
 								use_item(I_WAT)
 						if tr_q:
 							for _rr in r_t:
-								cc, (cx, cy) = get_companion()
+								_cmp = get_companion()
+								if not _cmp:
+									break
+								cc, (cx, cy) = _cmp
 								ci = cx + cy * n
 								if in_dom[ci] and (not use_blk or (cx + cy) % 2 == 1):
 									wci = wt[ci]
@@ -1087,6 +1114,9 @@ def mixed_ham(cl, m, n, k, lp, goal, fm, pi, di=0, dd=1):
 										req[idx] = ci
 										reqc[idx] = cc
 										break
+								elif use_blk and (cx + cy) % 2 == 1:
+									req[idx] = -2
+									break
 								elif cc == cs[(cx + cy) % 2]:
 									break
 								if _rr:
@@ -1100,7 +1130,10 @@ def mixed_ham(cl, m, n, k, lp, goal, fm, pi, di=0, dd=1):
 							plant(E_GRASS)
 					if gr_q:
 						for _rr in r_g:
-							cc, (cx, cy) = get_companion()
+							_cmp = get_companion()
+							if not _cmp:
+								break
+							cc, (cx, cy) = _cmp
 							ci = cx + cy * n
 							if in_dom[ci]:
 								wci = wt[ci]
@@ -1884,14 +1917,9 @@ def mz_gprobe(cur, tx, ty, c, t, md, own_t, paths, goal_h, goal, lim, cost, is_m
 			break
 	if gok:
 		if num_items(I_GOLD) >= goal_h:
-			if is_m4:
-				if can_harvest() and get_entity_type() == E_TR:
-					harvest()
-				if num_items(I_GOLD) >= goal:
-					return (c, None, 0)
-			else:
-				if get_entity_type() == E_TR:
-					harvest()
+			if can_harvest() and get_entity_type() == E_TR:
+				harvest()
+			if num_items(I_GOLD) >= goal:
 				return (c, None, 0)
 		if use_item(I_WS, cost):
 			nt2 = measure()
@@ -1972,9 +2000,7 @@ def mz_serve3(goal, per, cost, g0, park):
 	lp_race = race
 	is_m2 = n == 8
 	is_m4 = n == 16
-	goal_h = goal
-	if is_m4:
-		goal_h = goal - per
+	goal_h = goal - per
 	use_med = True
 	chk_md = MZ_MD > 0
 	buy_md = chk_md and MZ_BUY > 0 and MZ_ME == 0
@@ -2174,15 +2200,11 @@ def mz_serve3(goal, per, cost, g0, park):
 					cur = _x
 				continue
 			if num_items(I_GOLD) >= goal_h:
-				if is_m4:
-					if can_harvest() and get_entity_type() == E_TR:
-						harvest()
-					if num_items(I_GOLD) >= goal:
-						return 0
-					continue
-				if get_entity_type() == E_TR:
+				if can_harvest() and get_entity_type() == E_TR:
 					harvest()
-				return 0
+				if num_items(I_GOLD) >= goal:
+					return 0
+				continue
 			ok = use_item(I_WS, cost)
 			if ok:
 				last = -1
@@ -2869,15 +2891,11 @@ def mz_serve3(goal, per, cost, g0, park):
 					cur = x
 				continue
 			if num_items(I_GOLD) >= goal_h:
-				if is_m4:
-					if can_harvest() and get_entity_type() == E_TR:
-						harvest()
-					if num_items(I_GOLD) >= goal:
-						return 0
-					continue
-				if get_entity_type() == E_TR:
+				if can_harvest() and get_entity_type() == E_TR:
 					harvest()
-				return 0
+				if num_items(I_GOLD) >= goal:
+					return 0
+				continue
 			ok = use_item(I_WS, cost)
 			if ok:
 				last = -1
