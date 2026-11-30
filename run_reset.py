@@ -229,6 +229,15 @@ U_POLY = Unlocks.Polyculture
 H_DINO = Hats.Dinosaur_Hat
 H_STRAW = Hats.Straw_Hat
 
+# 3x3 hay bursts (column 2 grass, after each carrot/bush pass until Grass 2 and 320 hay): stand on
+# one grass cell watered to HB_W (up to HB_WQ tanks, idle before Grass 2) and harvest it as it
+# regrows (0.5 s / (1 + 4 * water)) instead of walking between two dry cells (-9 s whole run)
+HB_WQ = 2
+HB_W = 0.5
+HB_N1 = 20
+HB_N2 = 8
+
+
 def _run_3x3():
 	def _go3(tx, ty):
 		dx = (tx - get_pos_x()) % 3
@@ -461,8 +470,6 @@ def _run_3x3():
 				harvest()
 			x = 0
 		move(East)
-	_r10 = range(10)
-	_r4 = range(4)
 	_n3 = (1, 2, 0)
 	_y = get_pos_y()
 	_t1 = num_unlocked(U_TREES) >= 1
@@ -693,111 +700,36 @@ def _run_3x3():
 				if can_harvest():
 					harvest()
 				_y = 1
-			if not _g2:
-				if _y == 0:
+			if not _g2 or num_items(I_HAY) < 320:
+				if _y == 2:
+					move(South)
+					_y = 1
+				elif _y == 0:
 					move(North)
 					_y = 1
-				if _y == 2:
-					_d1 = South
-					_d2 = North
-				else:
-					_d1 = North
-					_d2 = South
-				for _ in _r10:
-					if num_items(I_HAY) >= 300:
-						unlock(U_GRASS)
-						_g2 = True
-						_w3 = 0.38
-						while num_items(I_HAY) < 4:
-							move(_d1)
-							if can_harvest():
-								harvest()
-							if num_items(I_HAY) >= 4:
-								break
-							move(_d2)
-							if can_harvest():
-								harvest()
-						break
-					move(_d1)
-					if can_harvest():
-						harvest()
-					if num_items(I_HAY) >= 300:
-						unlock(U_GRASS)
-						_g2 = True
-						_w3 = 0.38
-						while num_items(I_HAY) < 4:
-							move(_d2)
-							if can_harvest():
-								harvest()
-							if num_items(I_HAY) >= 4:
-								break
-							move(_d1)
-							if can_harvest():
-								harvest()
-						break
-					move(_d2)
-					if can_harvest():
-						harvest()
+				_wq = HB_WQ
+				while _wq > 0 and get_water() < HB_W and num_items(I_WAT) >= 1:
+					use_item(I_WAT)
+					_wq -= 1
+				_hn = HB_N2
 				if not _g2:
-					if num_items(I_HAY) >= 300:
-						unlock(U_GRASS)
-						_g2 = True
-						_w3 = 0.38
-						while num_items(I_HAY) < 4:
-							move(_d1)
-							if can_harvest():
-								harvest()
-							if num_items(I_HAY) >= 4:
-								break
-							move(_d2)
-							if can_harvest():
-								harvest()
-					else:
-						move(_d1)
-						if can_harvest():
-							harvest()
+					_hn = HB_N1
+				for _ in range(_hn):
+					while not can_harvest():
+						pass
+					harvest()
+					if not _g2:
 						if num_items(I_HAY) >= 300:
 							unlock(U_GRASS)
 							_g2 = True
 							_w3 = 0.38
 							while num_items(I_HAY) < 4:
-								move(_d2)
-								if can_harvest():
-									harvest()
-								if num_items(I_HAY) >= 4:
-									break
-								move(_d1)
-								if can_harvest():
-									harvest()
-				_y = get_pos_y()
-			elif num_items(I_HAY) < 320:
-				if _y == 0:
-					move(North)
-					_y = 1
-				if _y == 2:
-					_d1 = South
-					_d2 = North
-				else:
-					_d1 = North
-					_d2 = South
-				_hdone = False
-				for _ in _r4:
-					move(_d1)
-					if can_harvest():
-						harvest()
-					if num_items(I_HAY) >= 320:
-						_hdone = True
+								while not can_harvest():
+									pass
+								harvest()
+							break
+					elif num_items(I_HAY) >= 320:
 						break
-					move(_d2)
-					if can_harvest():
-						harvest()
-					if num_items(I_HAY) >= 320:
-						_hdone = True
-						break
-				if not _hdone:
-					move(_d1)
-					if can_harvest():
-						harvest()
 				_y = get_pos_y()
 			x = 0
 		move(East)
