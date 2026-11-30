@@ -628,6 +628,26 @@ def mixed_job(i, d, need, flags):
 		if is4:
 			col_tbl = COL4
 			col_it = CI_4
+		elif NV6 == 500:
+			_ty6 = (0, 5, 2, 1, 4, 3)
+			while num_items(I_CAR) < 420 and num_items(I_WOOD) < 560 and num_items(I_HAY) >= FL5:
+				_tk = (_ty6[get_pos_x()] - get_pos_y()) % 6
+				_p = par0
+				for _s in (0, 1, 2, 3, 4, 5):
+					if _s == _tk:
+						tt()
+					elif _p:
+						tc()
+					else:
+						tg()
+					if _s < 5:
+						move(North)
+						_p = not _p
+				if num_items(g0) >= v0:
+					return 0
+				move(East)
+			PEND_W = 0
+			PEND_C = 0
 		first_col = True
 		while True:
 			for i, need_c3 in col_it:
@@ -856,42 +876,53 @@ def mixed_ham(cl, m, n, k, lp, goal, fm, pi, di=0, dd=1):
 			g1 = gi[1]
 			v1 = gv[1]
 	if n == 8 and dd == 2 and not fm and u0 == U_TREES:
-		# Trees 4 (hay): plant even=Tree / odd=Bush on 3 filler cols, then loop on 1 pure Grass col
-		# (25% companion rate, 2 actions/harvest, 100% ripe, and keeps 24 standing Trees for Trees 4 2x wood)
+		# Trees 4 (hay): plant even=Tree / odd=Bush on 3 filler rows, then loop on 1 pure Grass row
+		# (y=2 for d0, y=6 for d1 where y=6 is already 100% grassland; leaves 3 standing Trees per col for wsub_job)
 		c0 = cl[0]
-		_y = get_pos_y()
-		go_n(c0 + 3, _y, n)
-		for _dx in (3, 2, 1):
-			_x = c0 + _dx
-			for _s in range(8):
-				if can_harvest():
-					harvest()
-					if num_items(g0) >= v0:
-						return (0, POLY)
-				elif get_entity_type() not in (None, E_GRASS):
-					harvest()
-				if (_x + _y) % 2 == 0:
+		_x = get_pos_x()
+		_y0 = 3
+		if c0 == 0:
+			_y0 = 7
+		go_n(_x, _y0, n)
+		_par = (_x + _y0) % 2 == 0
+		for _fc in (0, 1, 2):
+			for _s in (1, 1, 1, 1, 1, 1, 1, 0):
+				e = get_entity_type()
+				if e:
+					if can_harvest():
+						harvest()
+						if num_items(g0) >= v0:
+							return (0, POLY)
+					elif e != E_GRASS:
+						harvest()
+				if _par:
 					plant(E_TREE)
 				else:
 					plant(E_BUSH)
-				if _s < 7:
-					move(North)
-					_y = (_y + 1) % 8
-			move(West)
-		for _s in range(8):
-			if can_harvest():
-				harvest()
-				if num_items(g0) >= v0:
-					return (0, POLY)
-			elif get_entity_type() not in (None, E_GRASS):
-				harvest()
-			if get_ground_type() == G_SOIL:
-				till()
+				if _s:
+					move(East)
+					_par = not _par
 			move(North)
+			_par = not _par
+		if c0 == 0:
+			for _s in (1, 1, 1, 1, 1, 1, 1, 1):
+				e = get_entity_type()
+				if e == E_GRASS:
+					if can_harvest():
+						harvest()
+						if num_items(g0) >= v0:
+							return (0, POLY)
+				else:
+					if e:
+						harvest()
+						if num_items(g0) >= v0:
+							return (0, POLY)
+					if get_ground_type() == G_SOIL:
+						till()
+				move(East)
 		while num_items(g0) < v0:
-			if can_harvest():
-				harvest()
-			move(North)
+			harvest()
+			move(East)
 		return (0, POLY)
 	j = 0
 	t = k * n
