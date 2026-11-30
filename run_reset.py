@@ -4740,28 +4740,28 @@ def b3_mk_fj(L0, L1, LD0, LD1, NL, U0, U1, UD0, UD1, NU, EXT, pts, n):
 def b3_d12(i, cl0):
 	if i == 0:
 		fjs = (b3_mk_fj((6,2,3,4,8),(1,2,3,4,8),(South,West,South,South,South),(West,West,South,South,South),(2,1,1,1,1),(5,0,1,2,3),(5,0,1,2,7),(East,East,East,North,North),(East,East,East,North,East),(1,1,1,1,2),(True,False,False,False,True),((0,0),(-1,0),(-2,0),(-2,-1),(-2,-2)),12),b3_mk_fj((7,2,3,5,8,10),(1,2,3,4,9,8),(South,West,West,South,South,South),(West,West,West,West,West,West),(2,1,1,2,2,2),(6,0,1,2,3,3),(6,0,1,2,3,3),(East,East,East,East,East,North),(East,East,East,East,East,North),(1,1,1,1,1,1),(True,False,False,False,True,True),((0,0),(-1,0),(-2,0),(-3,0),(-4,0),(-3,-1)),12))
-		wf = (1,11,((East,East,East,East),(West,West,South),(West,West,South,South),(West,North,North),(West,West),(North,North),(East,East)))
+		wf = (0,10,((West,West),(West,West,North),(West,South,South),(West,West,North,North),(West,West,South),(West,West,South,South),(North,North,North),(West,North)))
 		wp = (3,2,((East,East,North,North),))
 		if cl0:
 			return (None, None, None, fjs, 7, 10, wf, wp)
 		return ((1,1,((South,South),(East,),(North,),(West,),(West,),(South,),(West,),(South,),(East,),(South,),(West,),(West,North),(North,),(West,),(West,),(West,),(West,West),(East,),(South,),(East,),(South,),(East,),(East,),(West,South))), ((8,9,True,False,True,True,()),(11,10,False,True,True,True,(East,East,East,North)),(1,0,True,True,True,False,(East,East,North,North))), ((2,11,9,5),(10,11,11,6)), fjs, 7, 10, wf, wp)
 	elif i == 1:
 		fjs = (b3_mk_fj((7,0,1,2,3,3),(7,0,1,2,3,3),(West,West,West,West,South,West),(West,West,West,West,South,West),(1,1,1,1,1,1),(6,2,3,4,8,9),(1,2,3,5,9,10),(North,East,East,North,North,North),(East,East,East,East,East,East),(2,1,1,2,2,2),(True,False,False,False,True,True),((0,0),(1,0),(2,0),(3,0),(3,1),(4,0)),12),)
-		wf = (3,2,((East,East,East),(West,South,South),(West,West,West,North,North,North,North)))
+		wf = (3,6,((East,North,North),(East,South,South,South,South),(West,West,West),(East,South,South)))
 		wp = (3,5,())
 		if cl0:
 			return (None, None, None, fjs, 9, 0, wf, wp)
 		return ((7,3,((West,),(South,),(East,),(East,),(South,),(East,),(South,),(East,),(West,West),(West,),(West,),(West,West),(East,),(North,),(West,),(West,),(North,),(East,),(North,North),(East,South),(North,),(East,),(West,North),(West,),(West,),(North,),(East,),(West,West),(East,North))), ((3,6,True,True,True,True,()),(4,5,True,True,True,True,(East,South)),(5,4,True,True,True,True,(East,South)),(6,3,True,True,True,True,(East,South)),(7,2,True,True,True,False,(East,South)),(4,1,True,True,True,True,(West,West,West,South)),(3,2,True,True,True,True,(West,North))), ((5,0,11,6),), fjs, 9, 0, wf, wp)
 	elif i == 2:
 		fjs = (b3_mk_fj((4,12,3,5,5,6,7,14),(4,3,4,5,5,6,7,14),(South,South,South,West,South,South,South,South),(South,West,West,West,South,South,South,South),(1,2,2,1,1,1,1,1),(8,10,9,2,0,4,5,6),(9,11,10,1,2,3,5,13),(North,North,North,North,North,North,North,North),(East,East,East,East,East,East,North,East),(2,2,2,2,2,2,1,2),(True,True,True,False,False,False,False,True),((0,0),(2,-2),(1,-1),(1,-2),(0,-1),(0,-2),(0,-3),(0,-4)),12),)
-		wf = (9,3,((West,South,South),(South,South),(West,South,South),(East,East,South),(West,West,West,South),(East,East,South,South),(West,West,West,South),(West,West,North,North),(East,North,North)))
+		wf = (0,5,((South,South),(West,South),(West,South,South),(West,West,North),(West,West,North),(West,South,South)))
 		wp = (1,4,((East,North,North,North),(East,North,North,North),(East,East,South,South)))
 		if cl0:
 			return (None, None, None, fjs, 0, 1, wf, wp)
 		return ((0,1,((North,),(East,East),(East,North),(West,),(North,),(West,West),(South,),(East,),(North,),(North,),(West,),(North,),(East,North),(East,),(North,),(West,West),(East,),(North,),(East,North),(East,North),(South,),(East,),(South,South),(East,North),(West,),(West,))), ((4,9,True,True,True,True,()),(3,10,True,True,True,True,(West,North)),(1,8,True,True,True,True,(West,West,South,South)),(2,7,True,True,True,True,(East,South))), ((0,5,15,8),), fjs, 0, 1, wf, wp)
 	else:
 		fjs = (b3_mk_fj((1,2,5,11,7,6,13,14),(9,2,4,12,3,7,14,11),(South,South,South,South,South,South,South,South),(West,South,West,West,West,West,West,West),(2,1,2,2,2,2,2,2),(8,0,1,10,2,2,5,4),(8,0,1,4,2,2,5,5),(North,North,North,North,East,North,North,North),(North,North,North,East,East,North,North,East),(1,1,1,2,1,1,1,2),(True,False,False,True,False,False,True,True),((0,0),(0,-1),(0,-2),(-2,-2),(-1,-2),(0,-3),(0,-4),(-1,-3)),12),)
-		wf = (11,4,((South,South),(East,North),(North,North),(West,North,North)))
+		wf = (11,7,((South,South,South),(West,West,South),(North,North,North,North,North),(West,West,West,South),(East,East,South,South)))
 		wp = None
 		if cl0:
 			return (None, None, None, fjs, 10, 3, wf, wp)
@@ -6228,8 +6228,8 @@ def b3_job12(i, d, a):
 		x0 = 3
 		y0 = 10
 	else:
-		x0 = 5
-		y0 = 8
+		x0 = 8
+		y0 = 5
 	c_pre = 0
 	rm1 = R - 1
 	for r in range(R):
@@ -6401,8 +6401,7 @@ def b3_job12(i, d, a):
 					swap(West)
 					plant(e_cac)
 					swap(North)
-				b3_pk(4, 0.0, False, False, East, South, North)
-				go_n(7, 2, n)
+				b3_pk(24, 0.0, False, False, East, South, North)
 				plant(e_cac)
 				move(West)
 				move(West)
@@ -6632,33 +6631,38 @@ def b3_job12(i, d, a):
 				b3_wl12(8, fj0, V, wl, 7, True)
 			else:
 				if r == 0:
-					go_n(5, 8, n)
-				b3_pk(4, 0.0, False, False, East, South, North)
-				go_n(9, 8, n)
+					go_n(8, 5, n)
+				plant(e_cac)
+				if measure() >= 5:
+					swap(East)
+					plant(e_cac)
+					swap(South)
+				else:
+					swap(South)
+					plant(e_cac)
+					swap(East)
+				b3_pk(23, 0.0, False, False, North, West, East)
+				plant(e_cac)
+				b3_fm3()
+				move(East)
+				move(South)
+				b3_fm2()
+				move(East)
+				move(South)
+				b3_fm2()
+				move(East)
+				move(South)
+				b3_fm2()
+				move(East)
+				move(North)
+				move(North)
+				move(North)
 				b3_pk(2, 0.0, False, False, East, South, North)
 				go_n(10, 7, n)
 				b3_fm2()
 				move(West)
 				move(North)
 				b3_fm3()
-				move(West)
-				move(South)
-				move(South)
-				move(South)
-				b3_fm2()
-				move(West)
-				move(North)
-				b3_fm2()
-				move(West)
-				move(North)
-				b3_fm2()
-				move(West)
-				move(North)
-				b3_fm3()
-				move(East)
-				move(East)
-				move(East)
-				move(East)
 				move(South)
 				move(South)
 				move(South)
@@ -6940,7 +6944,7 @@ def b3_job12(i, d, a):
 					use_item(i_ws)
 					go_n(x0, y0, n)
 		else:
-			while get_time() < gt:
+			while get_time() < gt + 0.14:
 				pass
 	return 0
 
@@ -8033,7 +8037,7 @@ def b3_d12_run2(fj, can_wat, is_r0):
 
 def b3_job16(i, d, a):
 	n = 16
-	wd, R, can_wat, cl0, wf_sh = a
+	wd, R, can_wat, cl0, wf_sh, t_r0 = a
 	e_cac = B3_E_CAC
 	g_soil = G_SOIL
 	i_wat = I_WAT
@@ -8250,9 +8254,12 @@ def b3_job16(i, d, a):
 			if i != 0:
 				while num_items(i_cac) == c_pre:
 					pass
+		else:
+			go_n(x0, y0, n)
+			while get_time() < t_r0:
+				pass
 		if rl == 0:
 			if r == 0:
-				go_n(x0, y0, n)
 				gt = b3_pk(15, 0.0, can_wat, True, d_hi, d_lo, d_bk)
 			elif can_wat:
 				gt = b3_pk_f5(d_hi, d_lo, d_bk, d_hb)
@@ -8277,8 +8284,6 @@ def b3_job16(i, d, a):
 			else:
 				b3_fm_ne()
 		elif rl == 1:
-			if r == 0:
-				go_n(x0, y0, n)
 			h0 = False
 			l0 = False
 			h1 = False
@@ -8367,16 +8372,11 @@ def b3_job16(i, d, a):
 			move(d2)
 			b3_fm3()
 		elif rl == 2:
-			if r == 0:
-				go_n(x0, y0, n)
 			gt = b3_jc_plant_sort(jc_cfg, fj, 0.0, can_wat)
 		elif rl == 3:
-			if r == 0:
-				go_n(x0, y0, n)
 			gt = b3_d12_run2(fj, can_wat, r == 0)
 		elif rl == 4:
 			if r == 0:
-				go_n(x0, y0, n)
 				gt = b3_pk(1, 0.0, can_wat, True, East, South, North)
 			elif r % 12 == 0:
 				gt = b3_pk(1, 0.0, can_wat, False, East, South, North)
@@ -8446,8 +8446,6 @@ def b3_job16(i, d, a):
 			move(South)
 			b3_fm3()
 		else:
-			if r == 0:
-				go_n(x0, y0, n)
 			gt = b3_pk(2, 0.0, False, r == 0, North, West, East)
 			go_n(7, 2, n)
 			if r == 0:
@@ -8510,14 +8508,20 @@ def b3_job16(i, d, a):
 						pass
 					c_pre = num_items(i_cac)
 					use_item(i_ws)
+					if need_go:
+						go_n(x0, y0, n)
 				else:
+					go_after = need_go
+					if need_go and gt - get_time() >= 0.14:
+						go_n(x0, y0, n)
+						go_after = False
 					while get_time() < gt:
 						pass
 					c_pre = num_items(i_cac)
 					use_item(i_ws)
 					use_item(i_ws)
-				if need_go:
-					go_n(x0, y0, n)
+					if go_after:
+						go_n(x0, y0, n)
 		else:
 			while get_time() < gt + 0.15:
 				pass
@@ -8562,7 +8566,7 @@ def cactus_round(weird, R):
 	if n == 16 and d == 16:
 		can_wat = num_unlocked(U_CAC) >= 3
 		cl0 = can_wat and (get_time() - B3_LT_16 < 2.0)
-		fan(b3_job16, 0, d, d, (weird, R, can_wat, cl0, num_items(I_WS) >= 480))
+		fan(b3_job16, 0, d, d, (weird, R, can_wat, cl0, num_items(I_WS) >= 480, get_time() + 0.50))
 		if get_entity_type() != B3_E_CAC:
 			go_n(0, 0, n)
 		harvest()
