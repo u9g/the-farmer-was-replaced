@@ -125,7 +125,13 @@ def opening():
 						unlock(Unlocks.Carrots)
 						break
 				plant(e_bush)
-				move(_d)
+				if _d == West and not _s2:
+					move(East)
+					if can_harvest():
+						harvest()
+					move(East)
+				else:
+					move(_d)
 			if not _s2 and num_unlocked(Unlocks.Carrots) > 0:
 				break
 OG1 = 2
@@ -523,6 +529,8 @@ def mixed_job(i, d, need, flags):
 				for _k in (1, 1, 0):
 					if can_harvest():
 						harvest()
+						if num_unlocked(Unlocks.Watering) < 1 and num_items(I_WOOD) >= 50:
+							unlock(Unlocks.Watering)
 						if num_items(g0) >= v0 and (gn == 1 or num_items(g1) >= v1):
 							if num_unlocked(Unlocks.Speed) < 3:
 								unlock(Unlocks.Speed)
@@ -533,23 +541,29 @@ def mixed_job(i, d, need, flags):
 								gn = 2
 							else:
 								return 0
-						if (num_unlocked(Unlocks.Speed) < 3 and num_items(I_CAR) >= 50 and num_items(I_WOOD) < 50) or (num_unlocked(Unlocks.Speed) >= 3 and num_items(I_CAR) >= 20 and num_items(I_WOOD) < 30):
+						if (get_pos_y() >= 2) or (num_unlocked(Unlocks.Speed) < 3 and num_items(I_CAR) >= 50 and num_items(I_WOOD) < 50) or (num_unlocked(Unlocks.Speed) >= 3 and num_items(I_CAR) >= 20 and num_items(I_WOOD) < 30):
 							plant(E_BUSH)
 						else:
 							if get_ground_type() != G_SOIL:
 								till()
 							plant(E_CAR)
+							if get_water() < 0.75 and num_items(I_WAT) >= 1:
+								use_item(I_WAT)
 					else:
 						e = get_entity_type()
+						if e == E_CAR and get_water() < 0.75 and num_items(I_WAT) >= 1:
+							use_item(I_WAT)
 						if not e or e == E_GRASS:
 							if e:
 								harvest()
-							if (num_unlocked(Unlocks.Speed) < 3 and num_items(I_CAR) >= 50 and num_items(I_WOOD) < 50) or (num_unlocked(Unlocks.Speed) >= 3 and num_items(I_CAR) >= 20 and num_items(I_WOOD) < 30):
+							if (get_pos_y() >= 2) or (num_unlocked(Unlocks.Speed) < 3 and num_items(I_CAR) >= 50 and num_items(I_WOOD) < 50) or (num_unlocked(Unlocks.Speed) >= 3 and num_items(I_CAR) >= 20 and num_items(I_WOOD) < 30):
 								plant(E_BUSH)
 							else:
 								if get_ground_type() != G_SOIL:
 									till()
 								plant(E_CAR)
+								if get_water() < 0.75 and num_items(I_WAT) >= 1:
+									use_item(I_WAT)
 					if _k:
 						move(North)
 				x = 1
@@ -557,6 +571,8 @@ def mixed_job(i, d, need, flags):
 				for _k in (1, 1, 0):
 					if can_harvest():
 						harvest()
+						if num_unlocked(Unlocks.Watering) < 1 and num_items(I_WOOD) >= 50:
+							unlock(Unlocks.Watering)
 						if num_items(g0) >= v0 and (gn == 1 or num_items(g1) >= v1):
 							if num_unlocked(Unlocks.Speed) < 3:
 								unlock(Unlocks.Speed)
@@ -767,7 +783,7 @@ def mixed_job(i, d, need, flags):
 											if _e:
 												harvest()
 											plant(E_TREE)
-									if _x == _y and get_water() < 0.42 and num_items(I_WAT) >= 1:
+									if _x == _y and get_water() < 0.55 and num_items(I_WAT) >= 1:
 										use_item(I_WAT)
 								else:
 									tg()
@@ -812,7 +828,7 @@ def mixed_job(i, d, need, flags):
 									if _e:
 										harvest()
 									plant(E_TREE)
-							if get_water() < 0.42 and num_items(I_WAT) >= 1:
+							if get_water() < 0.55 and num_items(I_WAT) >= 1:
 								use_item(I_WAT)
 							move(North)
 							_sc = 4
@@ -906,17 +922,50 @@ def mixed_job(i, d, need, flags):
 									harvest()
 									if num_items(I_CAR) >= 70 and num_items(I_WOOD) >= 50:
 										buy(U_TREES)
+										if not u_g2 and num_items(I_HAY) >= 300:
+											buy(U_GRASS)
+											u_g2 = True
 										if u_g2 and num_items(I_HAY) >= 300:
 											buy(U_TREES)
+											return 0
+										if get_ground_type() == G_SOIL:
+											till()
+										while num_unlocked(U_TREES) < 2:
+											move(North)
+											while not can_harvest():
+												pass
+											harvest()
+											if num_items(I_HAY) >= 300:
+												if not u_g2:
+													buy(U_GRASS)
+													u_g2 = True
+												else:
+													buy(U_TREES)
+													break
+											move(South)
+											while not can_harvest():
+												pass
+											harvest()
+											if num_items(I_HAY) >= 300:
+												if not u_g2:
+													buy(U_GRASS)
+													u_g2 = True
+												else:
+													buy(U_TREES)
+													break
 										return 0
 									if num_items(I_CAR) < 66 and num_items(I_WOOD) >= 1 and num_items(I_HAY) >= 1:
 										if get_ground_type() != G_SOIL:
 											till()
 										plant(E_CAR)
+										while get_water() < 0.75 and num_items(I_WAT) >= 1:
+											use_item(I_WAT)
 									elif num_items(I_WOOD) < 50:
 										plant(E_BUSH)
 								else:
 									_e = get_entity_type()
+									while _e == E_CAR and get_water() < 0.75 and num_items(I_WAT) >= 1:
+										use_item(I_WAT)
 									if not _e or _e == E_GRASS:
 										if _e:
 											harvest()
@@ -924,6 +973,8 @@ def mixed_job(i, d, need, flags):
 											if get_ground_type() != G_SOIL:
 												till()
 											plant(E_CAR)
+											while get_water() < 0.75 and num_items(I_WAT) >= 1:
+												use_item(I_WAT)
 										elif num_items(I_WOOD) < 50:
 											plant(E_BUSH)
 							elif r4 == 2:
@@ -931,8 +982,37 @@ def mixed_job(i, d, need, flags):
 									harvest()
 									if num_items(I_CAR) >= 70 and num_items(I_WOOD) >= 50:
 										buy(U_TREES)
+										if not u_g2 and num_items(I_HAY) >= 300:
+											buy(U_GRASS)
+											u_g2 = True
 										if u_g2 and num_items(I_HAY) >= 300:
 											buy(U_TREES)
+											return 0
+										if get_ground_type() == G_SOIL:
+											till()
+										while num_unlocked(U_TREES) < 2:
+											move(North)
+											while not can_harvest():
+												pass
+											harvest()
+											if num_items(I_HAY) >= 300:
+												if not u_g2:
+													buy(U_GRASS)
+													u_g2 = True
+												else:
+													buy(U_TREES)
+													break
+											move(South)
+											while not can_harvest():
+												pass
+											harvest()
+											if num_items(I_HAY) >= 300:
+												if not u_g2:
+													buy(U_GRASS)
+													u_g2 = True
+												else:
+													buy(U_TREES)
+													break
 										return 0
 									if num_items(I_WOOD) >= 52 and num_items(I_CAR) < 70 and num_items(I_HAY) >= 1:
 										if get_ground_type() != G_SOIL:
