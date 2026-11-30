@@ -855,6 +855,44 @@ def mixed_ham(cl, m, n, k, lp, goal, fm, pi, di=0, dd=1):
 		if gn == 2:
 			g1 = gi[1]
 			v1 = gv[1]
+	if n == 8 and dd == 2 and not fm and u0 == U_TREES:
+		# Trees 4 (hay): plant even=Tree / odd=Bush on 3 filler cols, then loop on 1 pure Grass col
+		# (25% companion rate, 2 actions/harvest, 100% ripe, and keeps 24 standing Trees for Trees 4 2x wood)
+		c0 = cl[0]
+		_y = get_pos_y()
+		go_n(c0 + 3, _y, n)
+		for _dx in (3, 2, 1):
+			_x = c0 + _dx
+			for _s in range(8):
+				if can_harvest():
+					harvest()
+					if num_items(g0) >= v0:
+						return (0, POLY)
+				elif get_entity_type() not in (None, E_GRASS):
+					harvest()
+				if (_x + _y) % 2 == 0:
+					plant(E_TREE)
+				else:
+					plant(E_BUSH)
+				if _s < 7:
+					move(North)
+					_y = (_y + 1) % 8
+			move(West)
+		for _s in range(8):
+			if can_harvest():
+				harvest()
+				if num_items(g0) >= v0:
+					return (0, POLY)
+			elif get_entity_type() not in (None, E_GRASS):
+				harvest()
+			if get_ground_type() == G_SOIL:
+				till()
+			move(North)
+		while num_items(g0) < v0:
+			if can_harvest():
+				harvest()
+			move(North)
+		return (0, POLY)
 	j = 0
 	t = k * n
 	go_n(px[t], py[t], n)
@@ -3550,6 +3588,7 @@ def wsub_job(i, d, goal, b):
 					repl = lap and (x + get_pos_y()) % 2 == 0
 				elif (e == E_CAR or e == E_GRASS) and can_harvest():
 					harvest()
+					repl = lap and (x + get_pos_y()) % 2 == 0
 				elif lap and (x + get_pos_y()) % 2 == 0 and e != E_TREE:
 					if e != None:
 						harvest()
