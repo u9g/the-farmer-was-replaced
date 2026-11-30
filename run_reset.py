@@ -10996,9 +10996,13 @@ def chk_plan(c, low, need):
 		q = COR[c]
 		if v < 4:
 			if oc[q[v]] < low:
+				if need <= 10:
+					return NOM
 				return alive(c, low, need)
 		elif oc[q[v - 10]] < low:
 			if oc[q[MT2[m]]] < low:
+				if need <= 10:
+					return NOM
 				return alive(c, low, need)
 	return sides(c, o, low, need)
 
@@ -11010,6 +11014,7 @@ def alive(c, low, need):
 	nb2 = NB2
 	oc = occ
 	v2[c] = f
+	v2[256] = f
 	front = []
 	cnt = 0
 	for e in nb2[c]:
@@ -11026,9 +11031,9 @@ def alive(c, low, need):
 		aa = ahead.append
 		for x in front:
 			for e in nb2[x]:
-				o = oc[e]
-				if o < lim:
-					if v2[e] != f:
+				if v2[e] != f:
+					o = oc[e]
+					if o < lim:
 						if o >= low:
 							return NOM
 						v2[e] = f
@@ -11072,7 +11077,6 @@ def sides(c, o, low, need):
 		c1 = 1
 		st0 = 0
 		st1 = 0
-		merged = False
 		dd = 0
 		while True:
 			dd += 1
@@ -11080,78 +11084,84 @@ def sides(c, o, low, need):
 			if st0 == 0 and f0:
 				ahead = []
 				aa = ahead.append
+				if not p3m or len(f0) > 3:
+					lim0 = need
+				else:
+					lim0 = 22
+				v2_l[c] = l0
+				v2_l[256] = l0
 				for x in f0:
 					for e in nb2_l[x]:
-						oc = occ_l[e]
-						if oc < low:
-							w = v2_l[e]
-							if w < f:
-								v2_l[e] = l0
-								aa(e)
-								c0 += 1
-								if c0 >= need:
-									if not p3m or len(f0) > 3 or c0 >= 26:
+						w = v2_l[e]
+						if w != l0:
+							oc = occ_l[e]
+							if oc < low:
+								if w < f:
+									v2_l[e] = l0
+									aa(e)
+									c0 += 1
+									if c0 >= lim0:
 										st0 = 1
-										if st1 == 1 or merged:
+										if st1 == 1:
 											return NOM
-								elif merged and c0 + c1 >= need:
-									return NOM
-							elif w == l1:
-								merged = True
-								if st0 == 1 or st1 == 1 or c0 + c1 >= need:
-									return NOM
-						elif oc < gone:
-							if e != c:
+										break
+								elif w == l1:
+									if st1 == 1 or c0 + c1 >= need:
+										return NOM
+									return alive(c, low, need)
+							elif oc < gone:
 								st0 = 1
 								if st1 == 1:
 									return NOM
-								if merged:
-									return NOM
+								break
+					if st0 == 1:
+						break
 				f0 = ahead
-			if merged:
-				return alive(c, low, need)
 			if st1 == 0 and f1:
 				ahead = []
 				aa = ahead.append
+				if not p3m or len(f1) > 3:
+					lim1 = need
+				else:
+					lim1 = 22
+				v2_l[c] = l1
+				v2_l[256] = l1
 				for x in f1:
 					for e in nb2_l[x]:
-						oc = occ_l[e]
-						if oc < low:
-							w = v2_l[e]
-							if w < f:
-								v2_l[e] = l1
-								aa(e)
-								c1 += 1
-								if c1 >= need:
-									if not p3m or len(f1) > 3 or c1 >= 26:
+						w = v2_l[e]
+						if w != l1:
+							oc = occ_l[e]
+							if oc < low:
+								if w < f:
+									v2_l[e] = l1
+									aa(e)
+									c1 += 1
+									if c1 >= lim1:
 										st1 = 1
-										if st0 == 1 or merged:
+										if st0 == 1:
 											return NOM
-								elif merged and c0 + c1 >= need:
-									return NOM
-							elif w == l0:
-								merged = True
-								if st0 == 1 or st1 == 1 or c0 + c1 >= need:
-									return NOM
-						elif oc < gone:
-							if e != c:
+										break
+								elif w == l0:
+									if st0 == 1 or c0 + c1 >= need:
+										return NOM
+									return alive(c, low, need)
+							elif oc < gone:
 								st1 = 1
 								if st0 == 1:
 									return NOM
-								if merged:
-									return NOM
+								break
+					if st1 == 1:
+						break
 				f1 = ahead
-				if merged:
-					return alive(c, low, need)
 			if st0 == 0:
 				if not f0:
 					st0 = 2
-				elif c0 >= need and (not p3m or len(f0) > 3 or c0 >= 26):
+				elif c0 >= need and (not p3m or len(f0) > 3 or c0 >= 22):
 					st0 = 1
 			if st1 == 0:
 				if not f1:
 					st1 = 2
-				elif c1 >= need and (not p3m or len(f1) > 3 or c1 >= 26):
+				elif c1 >= need and (not p3m or len(f1) > 3 or c1 >= 22):
 					st1 = 1
 			if st0 != 0 and st1 != 0:
 				break
@@ -11332,6 +11342,8 @@ def plan(ch, ax, ay, t, low, need, fast=False):
 			continue
 		c = ch
 		lim = low - 1
+		cells = []
+		ca_p = cells.append
 		ok = True
 		if n1:
 			for j in range(n1):
@@ -11340,6 +11352,7 @@ def plan(ch, ax, ay, t, low, need, fast=False):
 				if oc[c] >= lim:
 					ok = False
 					break
+				ca_p(c)
 			if not ok:
 				continue
 		if n2:
@@ -11349,6 +11362,7 @@ def plan(ch, ax, ay, t, low, need, fast=False):
 				if oc[c] >= lim:
 					ok = False
 					break
+				ca_p(c)
 			if not ok:
 				continue
 		if n3:
@@ -11358,50 +11372,39 @@ def plan(ch, ax, ay, t, low, need, fast=False):
 				if oc[c] >= lim:
 					ok = False
 					break
+				ca_p(c)
 			if not ok:
 				continue
-		cells = []
 		olds = []
-		ds = []
-		c = ch
+		oa_p = olds.append
 		i = t
-		if n1:
-			w = drs[d0]
-			for j in range(n1):
-				c = nb2[c][d0]
-				i += 1
-				cells.append(c)
-				ds.append(w)
-				olds.append(oc[c])
-				oc[c] = i
-		if n2:
-			w = drs[d1]
-			for j in range(n2):
-				c = nb2[c][d1]
-				i += 1
-				cells.append(c)
-				ds.append(w)
-				olds.append(oc[c])
-				oc[c] = i
-		if n3:
-			w = drs[d2]
-			for j in range(n3):
-				c = nb2[c][d2]
-				i += 1
-				cells.append(c)
-				ds.append(w)
-				olds.append(oc[c])
-				oc[c] = i
+		for cc in cells:
+			i += 1
+			oa_p(oc[cc])
+			oc[cc] = i
 		nc = need
-		if fast:
-			if nc > 14:
-				nc = 14
+		if nc > 14:
+			nc = 14
 		nb = chk_plan(c, lim, nc)
 		if nb != None:
 			if nb:
 				tn = t + n
 				for x in nb:
 					bd[x] = tn
+			ds = []
+			da_p = ds.append
+			if n1:
+				w = drs[d0]
+				for j in range(n1):
+					da_p(w)
+			if n2:
+				w = drs[d1]
+				for j in range(n2):
+					da_p(w)
+			if n3:
+				w = drs[d2]
+				for j in range(n3):
+					da_p(w)
 			return [cells, ds]
 		for j in range(n):
 			oc[cells[j]] = olds[j]
@@ -11447,6 +11450,8 @@ def leg(ch, ca, t, k):
 	ay = PY[ca]
 	low = t + 1 - k
 	need = k + ROOM
+	if need > 14:
+		need = 14
 	pl = plan(ch, ax, ay, t, low, need)
 	if pl != None:
 		pl.append(True)
@@ -11639,10 +11644,10 @@ def helper(w, x, t, k, p):
 				x = IDX[nxt[0]][nxt[1]]
 			if x in p:
 				return (None, None, None, None, None, None)
-		if k >= 6:
+		if k >= 10:
 			b = spawn_drone(helper, w, x, t, k, 0)
 	else:
-		if k >= 6:
+		if k >= 10:
 			b = spawn_drone(helper, w, x, t, k, 0)
 	if not fly(PX[x], PY[x]):
 		return (None, None, None, None, None, None)
@@ -11689,7 +11694,7 @@ DIP_K_MAX = 85
 DIP_MIN_SAVE = 2
 DIP_BUF = 2
 
-def dino_geo_chk4(ch, d0, n0, d1, n1, d2, n2, ld, ln, rd, st, low0):
+def dino_geo_chk4(ch, d0, n0, d1, n1, d2, n2, ld, ln, rd, st, low0, d5=0, n5=0):
 	nbd = NB_D
 	oc = occ
 	c = ch
@@ -11759,6 +11764,13 @@ def dino_geo_chk4(ch, d0, n0, d1, n1, d2, n2, ld, ln, rd, st, low0):
 				if oc[c] >= lim:
 					return False
 				lim += 1
+	if n5:
+		nb = nbd[d5]
+		for _j in range(n5):
+			c = nb[c]
+			if oc[c] >= lim:
+				return False
+			lim += 1
 	return True
 
 def dino_sync_occ(occ_i, tt, n_ch, ch_h, ht_off):
@@ -11948,6 +11960,7 @@ def dino_find_dip(ch, ca, ca_m, u, tail, tt, n_ch, ch_h, ht_off, k, occ_i):
 	tn_b = umin - k + 1
 	low0 = ht_off + tt
 	if adx > 0:
+		_f1 = False
 		if ady > 0 and idx_l[ax][hy] > ch:
 			reju = ub + idx_l[ax][hy]
 			tta = tt + tot0 - 1
@@ -11959,20 +11972,22 @@ def dino_find_dip(ch, ca, ca_m, u, tail, tt, n_ch, ch_h, ht_off, k, occ_i):
 					occ_i = dino_sync_occ(occ_i, tt, n_ch, ch_h, ht_off)
 				if dino_geo_chk4(ch, hd, adx - 1, vdir, ady, hd, 1, 0, 0, rdir, ady, low0):
 					return ((hd, adx - 1, vdir, ady, hd, 1, 0, 0, rdir, ady, reju, umin), occ_i)
+				_f1 = True
 		if ry >= 0 and ry <= 15:
 			ck1 = ck0 + 1
 			if ck1 >= n_ch or ch_h[ck1] > ca_m:
 				return (None, occ_i)
-			reju = ub + idx_l[ax][ry]
-			tta = tt + tot0
-			tn = tn_b
-			if tta < n_ch and ch_h[tta] < tn:
-				tn = ch_h[tta]
-			if reju <= tn + 252:
-				if occ_i < n_ch:
-					occ_i = dino_sync_occ(occ_i, tt, n_ch, ch_h, ht_off)
-				if dino_geo_chk4(ch, hd, adx - 1, vdir, ady, hd, 1, 0, 0, rdir, ady + 1, low0):
-					return ((hd, adx - 1, vdir, ady, hd, 1, 0, 0, rdir, ady + 1, reju, umin), occ_i)
+			if not _f1:
+				reju = ub + idx_l[ax][ry]
+				tta = tt + tot0
+				tn = tn_b
+				if tta < n_ch and ch_h[tta] < tn:
+					tn = ch_h[tta]
+				if reju <= tn + 252:
+					if occ_i < n_ch:
+						occ_i = dino_sync_occ(occ_i, tt, n_ch, ch_h, ht_off)
+					if dino_geo_chk4(ch, hd, adx - 1, vdir, ady, hd, 1, 0, 0, rdir, ady + 1, low0):
+						return ((hd, adx - 1, vdir, ady, hd, 1, 0, 0, rdir, ady + 1, reju, umin), occ_i)
 	if ry < 0 or ry > 15:
 		return (None, occ_i)
 	ck2 = ck0 + 2
@@ -12050,6 +12065,7 @@ def dino_find_dip(ch, ca, ca_m, u, tail, tt, n_ch, ch_h, ht_off, k, occ_i):
 				ck_s = tt + tot_s + DIP_MIN_SAVE - 1
 				if ck_s < n_ch and ch_h[ck_s] <= ca_m:
 					c_a2 = NB_D[vdir][ca]
+					_fs = False
 					if idx_l[bx][hy] > ch:
 						reju_s = ub + idx_l[bx][hy]
 						tta_s = tt + tot_s - 1
@@ -12061,8 +12077,9 @@ def dino_find_dip(ch, ca, ca_m, u, tail, tt, n_ch, ch_h, ht_off, k, occ_i):
 								occ_i = dino_sync_occ(occ_i, tt, n_ch, ch_h, ht_off)
 							if occ[c_a2] < low0 + ady + adx - 2 and dino_geo_chk4(ch, vdir, ady, hd, adx, vdir, 1, bd, adx + 1, rdir, ady + 1, low0):
 								return ((vdir, ady, hd, adx, vdir, 1, bd, adx + 1, rdir, ady + 1, reju_s, umin_v), occ_i)
+							_fs = True
 					ck_s2 = ck_s + 1
-					if ck_s2 < n_ch and ch_h[ck_s2] <= ca_m:
+					if not _fs and ck_s2 < n_ch and ch_h[ck_s2] <= ca_m:
 						reju_s = ub + idx_l[bx][ry]
 						tta_s = tt + tot_s
 						tn_s = umin_v - k + 1
@@ -12073,6 +12090,73 @@ def dino_find_dip(ch, ca, ca_m, u, tail, tt, n_ch, ch_h, ht_off, k, occ_i):
 								occ_i = dino_sync_occ(occ_i, tt, n_ch, ch_h, ht_off)
 							if occ[c_a2] < low0 + ady + adx - 2 and dino_geo_chk4(ch, vdir, ady, hd, adx, vdir, 1, bd, adx + 1, rdir, ady + 2, low0):
 								return ((vdir, ady, hd, adx, vdir, 1, bd, adx + 1, rdir, ady + 2, reju_s, umin_v), occ_i)
+	if ady > 0:
+		_ck_g = tt + 2 * ady + 12
+		if _ck_g < n_ch and ch_h[_ck_g] <= ca_m:
+			umin_v = umin - 8
+			if umin_v > tail + 1:
+				if ch < 128:
+					_ok2c = ay >= 1
+					_pairs = ((1, 0), (6, 7))
+				else:
+					_ok2c = ay <= 14
+					_pairs = ((14, 15), (9, 8))
+				if _ok2c:
+					for _xo, _xr in _pairs:
+						if (_xr < _xo and (hx < _xo or ax < _xo)) or (_xr > _xo and (hx > _xo or ax > _xo)):
+							continue
+						_dh1 = _xo - hx
+						if _dh1 >= 0:
+							_d1 = 1
+							_n1 = _dh1
+						else:
+							_d1 = 3
+							_n1 = -_dh1
+						_dh2 = ax - _xo
+						if _dh2 >= 0:
+							_d3 = 1
+							_n3 = _dh2
+						else:
+							_d3 = 3
+							_n3 = -_dh2
+						_dh3 = _xr - ax
+						if _dh3 >= 0:
+							_d5 = 1
+							_n5 = _dh3
+						else:
+							_d5 = 3
+							_n5 = -_dh3
+						_base_n = _n1 + ady + _n3 + 1 + _n5
+						_fc = False
+						if idx_l[_xr][hy] > ch:
+							_tot_c = _base_n + ady + 1
+							_ck_c = tt + _tot_c + 9
+							if _ck_c < n_ch and ch_h[_ck_c] <= ca_m:
+								_reju_c = ub + idx_l[_xr][hy]
+								_tta_c = tt + _tot_c - 1
+								_tn_c = umin_v - k + 1
+								if _tta_c < n_ch and ch_h[_tta_c] < _tn_c:
+									_tn_c = ch_h[_tta_c]
+								if _reju_c <= _tn_c + 252:
+									if occ_i < n_ch:
+										occ_i = dino_sync_occ(occ_i, tt, n_ch, ch_h, ht_off)
+									if dino_geo_chk4(ch, _d1, _n1, vdir, ady, _d3, _n3, vdir, 1, _d5, _n5, low0, rdir, ady + 1):
+										return ((_d1, _n1, vdir, ady, _d3, _n3, vdir, 1, _d5, _n5, rdir, ady + 1, _reju_c, umin_v), occ_i)
+									_fc = True
+						if not _fc and ry >= 0 and ry <= 15:
+							_tot_c = _base_n + ady + 2
+							_ck_c = tt + _tot_c + 9
+							if _ck_c < n_ch and ch_h[_ck_c] <= ca_m:
+								_reju_c = ub + idx_l[_xr][ry]
+								_tta_c = tt + _tot_c - 1
+								_tn_c = umin_v - k + 1
+								if _tta_c < n_ch and ch_h[_tta_c] < _tn_c:
+									_tn_c = ch_h[_tta_c]
+								if _reju_c <= _tn_c + 252:
+									if occ_i < n_ch:
+										occ_i = dino_sync_occ(occ_i, tt, n_ch, ch_h, ht_off)
+									if dino_geo_chk4(ch, _d1, _n1, vdir, ady, _d3, _n3, vdir, 1, _d5, _n5, low0, rdir, ady + 2):
+										return ((_d1, _n1, vdir, ady, _d3, _n3, vdir, 1, _d5, _n5, rdir, ady + 2, _reju_c, umin_v), occ_i)
 	return (None, occ_i)
 
 def play():
@@ -12350,7 +12434,7 @@ def play():
 									ch = c
 									break
 							else:
-								r = alive(c, low, 14)
+								r = alive(c, low, 12)
 								if r != None:
 									d = dj
 									way = wj
@@ -12358,7 +12442,7 @@ def play():
 									mk = r
 									break
 								continue
-							r = sides(c, l_nb2[c], low, 14)
+							r = sides(c, l_nb2[c], low, 12)
 							if r != None:
 								d = dj
 								way = wj
@@ -12368,13 +12452,13 @@ def play():
 						else:
 							if l_oc[u1] < low:
 								if l_oc[u3] < low:
-									r = sides(c, l_nb2[c], low, -14)
+									r = sides(c, l_nb2[c], low, -12)
 								else:
-									r = alive(c, low, 14)
+									r = alive(c, low, 12)
 							elif l_oc[u3] < low:
-								r = alive(c, low, 14)
+								r = alive(c, low, 12)
 							else:
-								r = sides(c, l_nb2[c], low, 14)
+								r = sides(c, l_nb2[c], low, 12)
 							if r != None:
 								d = dj
 								way = wj
@@ -12387,7 +12471,7 @@ def play():
 		else:
 			m = 0
 			cum = 0
-			e, mk = free_step(ch, ax, ay, low, k + ROOM, t)
+			e, mk = free_step(ch, ax, ay, low, 14, t)
 			if e < 0:
 				done = True
 				break
@@ -12461,12 +12545,15 @@ def play():
 			if k <= DIP_K_MAX and ca_m > tail:
 				_found, occ_i = dino_find_dip(ch, ca, ca_m, u, tail, tt, n_ch, ch_h, ht_off, k, occ_i)
 				if _found != None:
-					if occ_i < n_ch:
-						occ_i = dino_sync_occ(occ_i, tt, n_ch, ch_h, ht_off)
-					_d0, _n0, _d1, _n1, _d2, _n2, _ld, _ln, _rd, _st, rejoin_u, u_min = _found
+					if len(_found) == 12:
+						_d0, _n0, _d1, _n1, _d2, _n2, _ld, _ln, _rd, _st, rejoin_u, u_min = _found
+						_d5 = 0
+						_n5 = 0
+					else:
+						_d0, _n0, _d1, _n1, _d2, _n2, _ld, _ln, _rd, _st, _d5, _n5, rejoin_u, u_min = _found
 					_ti = ht_off + n_ch - 1
-					_rem = _n0 + _n1 + _n2 + _ln + _st
-					for _dd, _nn in ((_d0, _n0), (_d1, _n1), (_d2, _n2), (_ld, _ln), (_rd, _st)):
+					_rem = _n0 + _n1 + _n2 + _ln + _st + _n5
+					for _dd, _nn in ((_d0, _n0), (_d1, _n1), (_d2, _n2), (_ld, _ln), (_rd, _st), (_d5, _n5)):
 						if _nn and not done:
 							_ww = p4_dr[_dd]
 							_nb = NB_D[_dd]
