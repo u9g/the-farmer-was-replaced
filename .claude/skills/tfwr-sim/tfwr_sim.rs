@@ -10366,9 +10366,11 @@ impl Sim {
                 if self.plant_rng(4, x, y).next_double() <= 0.2 {
                     self.set_entity(x, y, "dead_pumpkin");
                     let wx = self.wx;
+                    let md = self.max_drones();
                     if let Some(a) = &mut self.audit {
                         a.pumpkin_dead += 1;
                         a.pumpkin_by_size.entry(wx).or_default().2 += 1;
+                        a.pumpkin_by_phase.entry((wx, md)).or_default().2 += 1;
                     }
                 } else {
                     self.add_pumpkin(e);
@@ -14087,6 +14089,35 @@ struct BoundarySnap {
     produced_since: Items,
 }
 
+#[derive(Clone, Default)]
+struct SfPhaseAgg {
+    plants: u64,
+    ripe: u64,
+    boosted: u64,
+    lt10: u64,
+    not_max: u64,
+    poisoned: u64,
+    power_got: f64,
+    power_lost: f64,
+    water_sum: f64,
+    grow_sum: f64,
+}
+
+impl SfPhaseAgg {
+    fn merge(&mut self, o: &SfPhaseAgg) {
+        self.plants += o.plants;
+        self.ripe += o.ripe;
+        self.boosted += o.boosted;
+        self.lt10 += o.lt10;
+        self.not_max += o.not_max;
+        self.poisoned += o.poisoned;
+        self.power_got += o.power_got;
+        self.power_lost += o.power_lost;
+        self.water_sum += o.water_sum;
+        self.grow_sum += o.grow_sum;
+    }
+}
+
 struct Audit {
     produced: Items,
     unlock_spent: Items,
@@ -14095,6 +14126,7 @@ struct Audit {
     crops: [[CropAudit; 7]; 2],
     /// phase = (max_drones, poly>0, wx, wy) -> [CropAudit; 4] (grass, bush, tree, carrot)
     phase_crops: HashMap<(i32, bool, i32, i32), [CropAudit; 4]>,
+    phase_mixed_mv: HashMap<(i32, bool, i32, i32), (f64, f64)>,
     sf_ripe: u64,
     sf_unripe: u64,
     sf_boosted: u64,
@@ -14102,6 +14134,7 @@ struct Audit {
     sf_unboosted_not_max: u64,
     sf_unboosted_poisoned: u64,
     sf_power_lost: f64,
+    sf_by_phase: HashMap<(i32, i32), SfPhaseAgg>,
     acted_on_cell: Vec<bool>,
     cell_last_drone: Vec<usize>,
     cell_last_phase: (i32, bool, i32, i32),
@@ -14116,6 +14149,7 @@ struct Audit {
     pumpkin_merges: u64,
     pumpkin_yield_cells: u64,
     pumpkin_by_size: HashMap<i32, (u64, u64, u64)>,
+    pumpkin_by_phase: HashMap<(i32, i32), (u64, u64, u64, f64, f64)>,
     cactus_harvests: u64,
     cactus_swaps: u64,
     cactus_by_size: HashMap<i32, (u64, u64, f64, f64)>,
@@ -14131,6 +14165,7 @@ struct Audit {
 
 struct AuditOut {
     elapsed: f64,
+    ast_nodes: Option<usize>,
     poly_time: Option<f64>,
     produced: Items,
     unlock_spent: Items,
@@ -14142,6 +14177,7 @@ struct AuditOut {
     boundaries: Vec<BoundarySnap>,
     crops: [[CropAudit; 7]; 2],
     phase_crops: Vec<((i32, bool, i32, i32), [CropAudit; 4])>,
+    phase_mixed_mv: Vec<((i32, bool, i32, i32), (f64, f64))>,
     sf_ripe: u64,
     sf_unripe: u64,
     sf_boosted: u64,
@@ -14149,6 +14185,7 @@ struct AuditOut {
     sf_unboosted_not_max: u64,
     sf_unboosted_poisoned: u64,
     sf_power_lost: f64,
+    sf_by_phase: Vec<((i32, i32), SfPhaseAgg)>,
     move_main: Vec<(String, MoveFnAudit)>,
     move_all: Vec<(String, MoveFnAudit)>,
     mazes: Vec<((i32, i32), MazeAgg)>,
@@ -14157,6 +14194,7 @@ struct AuditOut {
     pumpkin_merges: u64,
     pumpkin_yield_cells: u64,
     pumpkin_by_size: Vec<(i32, (u64, u64, u64))>,
+    pumpkin_by_phase: Vec<((i32, i32), (u64, u64, u64, f64, f64))>,
     cactus_harvests: u64,
     cactus_swaps: u64,
     cactus_by_size: Vec<(i32, (u64, u64, f64, f64))>,
@@ -14170,6 +14208,7 @@ impl Audit {
             seed_use_spent: empty_items(),
             crops: std::array::from_fn(|_| std::array::from_fn(|_| CropAudit::default())),
             phase_crops: HashMap::new(),
+            phase_mixed_mv: HashMap::new(),
             sf_ripe: 0,
             sf_unripe: 0,
             sf_boosted: 0,
@@ -14177,6 +14216,7 @@ impl Audit {
             sf_unboosted_not_max: 0,
             sf_unboosted_poisoned: 0,
             sf_power_lost: 0.0,
+            sf_by_phase: HashMap::new(),
             acted_on_cell: Vec::new(),
             cell_last_drone: Vec::new(),
             cell_last_phase: (0, false, 0, 0),
@@ -14191,6 +14231,7 @@ impl Audit {
             pumpkin_merges: 0,
             pumpkin_yield_cells: 0,
             pumpkin_by_size: HashMap::new(),
+            pumpkin_by_phase: HashMap::new(),
             cactus_harvests: 0,
             cactus_swaps: 0,
             cactus_by_size: HashMap::new(),
@@ -14543,6 +14584,7 @@ impl Sim {
         self.audit_mark_cell_visit(di, new_pos);
         let dt = ops * dur_seconds(self.op_duration);
         let main = di == self.main_drone_id;
+        let phase = self.audit_phase();
         let st = self.state(di);
         let cell_state = match self.entity_at(old_pos.0, old_pos.1) {
             Some(e) => {
@@ -14589,6 +14631,13 @@ impl Sim {
             if main {
                 book(&mut a.move_main);
             }
+            if fname == "mixed_ham" || fname == "mixed_job" || fname == "mixed_blk" {
+                let pm = a.phase_mixed_mv.entry(phase).or_default();
+                pm.1 += dt;
+                if !acted && cell_state == 2 {
+                    pm.0 += dt;
+                }
+            }
         }
     }
 
@@ -14620,6 +14669,16 @@ impl Sim {
             }
             if name == "pumpkin" {
                 a.pumpkin_by_size.entry(phase.2).or_default().1 += 1;
+                let pp = a.pumpkin_by_phase.entry((phase.2, phase.0)).or_default();
+                pp.1 += 1;
+                pp.3 += w;
+                pp.4 += gt;
+            }
+            if name == "sunflower" {
+                let sp = a.sf_by_phase.entry((phase.2, phase.0)).or_default();
+                sp.plants += 1;
+                sp.water_sum += w;
+                sp.grow_sum += gt;
             }
             if let Some(ci) = audit_crop_idx(name) {
                 let rec = |ca: &mut CropAudit| {
@@ -14780,17 +14839,25 @@ impl Sim {
             if ci == 4 {
                 if ph.is_grown {
                     a.sf_ripe += 1;
+                    let sp = a.sf_by_phase.entry((ph.phase.2, ph.phase.0)).or_default();
+                    sp.ripe += 1;
+                    sp.power_got += got;
                     if sf_boost {
                         a.sf_boosted += 1;
+                        sp.boosted += 1;
                     } else {
                         if ph.sf_count < 10 {
                             a.sf_unboosted_lt10 += 1;
+                            sp.lt10 += 1;
                         } else if !ph.sf_is_max {
                             a.sf_unboosted_not_max += 1;
+                            sp.not_max += 1;
                         } else if ph.sf_had_incorrect {
                             a.sf_unboosted_poisoned += 1;
+                            sp.poisoned += 1;
                         }
                         a.sf_power_lost += got * 7.0;
+                        sp.power_lost += got * 7.0;
                         let _ = ph.sf_petals;
                     }
                 } else {
@@ -14802,6 +14869,7 @@ impl Sim {
             a.pumpkin_merges += 1;
             a.pumpkin_yield_cells += 1;
             a.pumpkin_by_size.entry(ph.phase.2).or_default().0 += 1;
+            a.pumpkin_by_phase.entry((ph.phase.2, ph.phase.0)).or_default().0 += 1;
         }
         if ph.is_cactus && ph.is_grown && got > 0.0 {
             a.cactus_harvests += 1;
@@ -14814,7 +14882,7 @@ impl Sim {
         }
     }
 
-    fn audit_finish(&mut self) -> Option<Box<AuditOut>> {
+    fn audit_finish(&mut self, ast_nodes: Option<usize>) -> Option<Box<AuditOut>> {
         self.audit.as_ref()?;
         self.audit_maze_end();
         let t = dur_seconds(self.current_time);
@@ -14822,6 +14890,7 @@ impl Sim {
         a.dino_end(t, 0.0);
         Some(Box::new(AuditOut {
             elapsed: t,
+            ast_nodes,
             poly_time: a.poly_time,
             produced: a.produced,
             unlock_spent: a.unlock_spent,
@@ -14833,6 +14902,7 @@ impl Sim {
             boundaries: a.boundaries,
             crops: a.crops,
             phase_crops: a.phase_crops.into_iter().collect(),
+            phase_mixed_mv: a.phase_mixed_mv.into_iter().collect(),
             sf_ripe: a.sf_ripe,
             sf_unripe: a.sf_unripe,
             sf_boosted: a.sf_boosted,
@@ -14840,6 +14910,7 @@ impl Sim {
             sf_unboosted_not_max: a.sf_unboosted_not_max,
             sf_unboosted_poisoned: a.sf_unboosted_poisoned,
             sf_power_lost: a.sf_power_lost,
+            sf_by_phase: a.sf_by_phase.into_iter().collect(),
             move_main: a.move_main.into_iter().collect(),
             move_all: a.move_all.into_iter().collect(),
             mazes: a.mazes.into_iter().collect(),
@@ -14848,6 +14919,7 @@ impl Sim {
             pumpkin_merges: a.pumpkin_merges,
             pumpkin_yield_cells: a.pumpkin_yield_cells,
             pumpkin_by_size: a.pumpkin_by_size.into_iter().collect(),
+            pumpkin_by_phase: a.pumpkin_by_phase.into_iter().collect(),
             cactus_harvests: a.cactus_harvests,
             cactus_swaps: a.cactus_swaps,
             cactus_by_size: a.cactus_by_size.into_iter().collect(),
@@ -14858,8 +14930,12 @@ impl Sim {
 fn audit_report(script: &std::path::Path, outs: &[&AuditOut]) {
     let n = outs.len().max(1) as f64;
     let total_t = outs.iter().map(|o| o.elapsed).sum::<f64>() / n;
+    let ast_s = match outs.first().and_then(|o| o.ast_nodes) {
+        Some(c) => format!(", AST {} / {}", group(c as f64), group(LEADERBOARD_CODE_LIMIT as f64)),
+        None => String::new(),
+    };
     println!();
-    println!("=== AUDIT of {}: mean of {} runs ({}) ===", script.display(), outs.len(), pdur(total_t));
+    println!("=== AUDIT of {}: mean of {} runs ({}{}) ===", script.display(), outs.len(), pdur(total_t), ast_s);
 
     // 1. Item economy
     let mut produced = empty_items();
@@ -15056,13 +15132,21 @@ fn audit_report(script: &std::path::Path, outs: &[&AuditOut]) {
     println!("  (rerol = unripe harvest <0.05s old; compLost = potential yield lost from missed companions; dryW = soil water <0.5 while stock >=1)");
 
     // Phase breakdown of mixed-farm crops (grass+bush+tree+carrot)
+    let mut phase_mv: HashMap<(i32, bool, i32, i32), (f64, f64)> = HashMap::new();
+    for o in outs {
+        for &(k, v) in &o.phase_mixed_mv {
+            let e = phase_mv.entry(k).or_default();
+            e.0 += v.0;
+            e.1 += v.1;
+        }
+    }
     let mut phases: Vec<((i32, bool, i32, i32), [CropAudit; 4])> = phase_crops.into_iter().collect();
     phases.sort_by_key(|(k, _)| (k.1, k.0, k.2, k.3));
     println!();
     println!("  Mixed-Farm Companion & Watering by Phase (drones, poly, size):");
     println!(
-        "  {:<18} {:>6} {:>5} {:>5} {:>6} {:>5} {:>5} {:>5} {:>5} {:>5} {:>5} {:>6} {:>5} {:>7} {:>10}  want(G/B/T/C)",
-        "phase", "ripe", "unr", "rerol", "comp%", "unQ%", "othD%", "ovrW%", "noV%", "ign%", "trAdj", "plants", "avgW", "avgGrow", "compLost"
+        "  {:<18} {:>6} {:>5} {:>5} {:>6} {:>5} {:>5} {:>5} {:>5} {:>5} {:>5} {:>6} {:>5} {:>7} {:>10} {:>6} {:>6}  want(G/B/T/C)",
+        "phase", "ripe", "unr", "rerol", "comp%", "unQ%", "othD%", "ovrW%", "noV%", "ign%", "trAdj", "plants", "avgW", "avgGrow", "compLost", "unrMv", "unrM%"
     );
     for ((d, poly, wx, wy), arr) in phases {
         let mut tot = CropAudit::default();
@@ -15077,8 +15161,9 @@ fn audit_report(script: &std::path::Path, outs: &[&AuditOut]) {
         let avg_g = if tot.plants > 0 { tot.grow_time_sum / tot.plants as f64 } else { 0.0 };
         let lost = (tot.yield_pot - tot.yield_got).max(0.0) / n;
         let wm = tot.comp_misses.max(1) as f64;
+        let (umv, tmv) = phase_mv.get(&(d, poly, wx, wy)).copied().unwrap_or((0.0, 0.0));
         println!(
-            "  {:<18} {:>6.0} {:>5.0} {:>5.0} {:>6} {:>5} {:>5} {:>5} {:>5} {:>5} {:>5.0} {:>6.0} {:>5.2} {:>6.2}s {:>10}  {:>2.0}/{:>2.0}/{:>2.0}/{:>2.0}%",
+            "  {:<18} {:>6.0} {:>5.0} {:>5.0} {:>6} {:>5} {:>5} {:>5} {:>5} {:>5} {:>5.0} {:>6.0} {:>5.2} {:>6.2}s {:>10} {:>6} {:>6}  {:>2.0}/{:>2.0}/{:>2.0}/{:>2.0}%",
             format!("{}d {} {}x{}", d, if poly { "poly" } else { "pre " }, wx, wy),
             tot.harvest_ripe as f64 / n,
             tot.harvest_unripe as f64 / n,
@@ -15094,6 +15179,8 @@ fn audit_report(script: &std::path::Path, outs: &[&AuditOut]) {
             avg_w,
             avg_g,
             if lost > 0.5 { group(lost) } else { "-".into() },
+            pdur(umv / n),
+            if tmv > 0.0 { pct(umv, tmv) } else { "-".into() },
             tot.comp_miss_want[0] as f64 * 100.0 / wm,
             tot.comp_miss_want[1] as f64 * 100.0 / wm,
             tot.comp_miss_want[2] as f64 * 100.0 / wm,
@@ -15116,6 +15203,38 @@ fn audit_report(script: &std::path::Path, outs: &[&AuditOut]) {
         "  ripe {:.0}, unripe_destroyed {:.0}, boosted_8x {:.0} ({}), unboosted: lt10={:.1}, not_max={:.1}, poisoned={:.1}; power_lost={:.0}",
         sf_ripe, sf_unripe, sf_boosted, pct(sf_boosted, sf_ripe), sf_lt10, sf_nmax, sf_pois, sf_lost
     );
+    let mut sf_ph: HashMap<(i32, i32), SfPhaseAgg> = HashMap::new();
+    for o in outs {
+        for (k, v) in &o.sf_by_phase {
+            sf_ph.entry(*k).or_default().merge(v);
+        }
+    }
+    let mut sf_rows: Vec<((i32, i32), SfPhaseAgg)> = sf_ph.into_iter().collect();
+    sf_rows.sort_by_key(|(k, _)| (k.1, k.0));
+    if !sf_rows.is_empty() {
+        println!(
+            "    {:<12} {:>6} {:>6} {:>6} {:>5} {:>6} {:>5} {:>7} {:>7} {:>5} {:>7}",
+            "phase", "plants", "ripe", "8x%", "lt10", "notMx", "pois", "pwrGot", "pwrLst", "avgW", "avgGrow"
+        );
+        for ((sz, dr), s) in sf_rows {
+            let avg_w = if s.plants > 0 { s.water_sum / s.plants as f64 } else { 0.0 };
+            let avg_g = if s.plants > 0 { s.grow_sum / s.plants as f64 } else { 0.0 };
+            println!(
+                "    {:<12} {:>6.0} {:>6.0} {:>6} {:>5.1} {:>6.1} {:>5.1} {:>7.0} {:>7.0} {:>5.2} {:>6.2}s",
+                format!("{}x{} {}d", sz, sz, dr),
+                s.plants as f64 / n,
+                s.ripe as f64 / n,
+                pct(s.boosted as f64, s.ripe as f64),
+                s.lt10 as f64 / n,
+                s.not_max as f64 / n,
+                s.poisoned as f64 / n,
+                s.power_got / n,
+                s.power_lost / n,
+                avg_w,
+                avg_g
+            );
+        }
+    }
 
     // 4. Move / visit waste
     let mut move_main: HashMap<String, MoveFnAudit> = HashMap::new();
@@ -15295,14 +15414,16 @@ fn audit_report(script: &std::path::Path, outs: &[&AuditOut]) {
     let pk_plants: f64 = (crops[0][5].plants + crops[1][5].plants) as f64 / n;
     let ca_harv: f64 = outs.iter().map(|o| o.cactus_harvests as f64).sum::<f64>() / n;
     let ca_swaps: f64 = outs.iter().map(|o| o.cactus_swaps as f64).sum::<f64>() / n;
-    let mut pk_sz: HashMap<i32, (u64, u64, u64)> = HashMap::new();
+    let mut pk_ph: HashMap<(i32, i32), (u64, u64, u64, f64, f64)> = HashMap::new();
     let mut ca_sz: HashMap<i32, (u64, u64, f64, f64)> = HashMap::new();
     for o in outs {
-        for &(sz, v) in &o.pumpkin_by_size {
-            let e = pk_sz.entry(sz).or_default();
+        for &(k, v) in &o.pumpkin_by_phase {
+            let e = pk_ph.entry(k).or_default();
             e.0 += v.0;
             e.1 += v.1;
             e.2 += v.2;
+            e.3 += v.3;
+            e.4 += v.4;
         }
         for &(sz, v) in &o.cactus_by_size {
             let e = ca_sz.entry(sz).or_default();
@@ -15318,12 +15439,14 @@ fn audit_report(script: &std::path::Path, outs: &[&AuditOut]) {
         "  pumpkins: merges {:.1}, plants {:.0}, dead {:.0} ({} of plants)",
         pk_merges, pk_plants, pk_dead, pct(pk_dead, pk_plants)
     );
-    let mut pk_rows: Vec<(i32, (u64, u64, u64))> = pk_sz.into_iter().collect();
-    pk_rows.sort_by_key(|x| x.0);
-    for (sz, (m, p, d)) in pk_rows {
+    let mut pk_rows: Vec<((i32, i32), (u64, u64, u64, f64, f64))> = pk_ph.into_iter().collect();
+    pk_rows.sort_by_key(|x| (x.0.0, x.0.1));
+    for ((sz, dr), (m, p, d, ws, gs)) in pk_rows {
+        let avg_w = if p > 0 { ws / p as f64 } else { 0.0 };
+        let avg_g = if p > 0 { gs / p as f64 } else { 0.0 };
         println!(
-            "    {}x{}: merges {:.1}, plants {:.0}, dead {:.0} ({})",
-            sz, sz, m as f64 / n, p as f64 / n, d as f64 / n, pct(d as f64, p as f64)
+            "    {}x{} {}d: merges {:.1}, plants {:.0}, dead {:.0} ({}), avgW {:.2}, avgGrow {:.2}s",
+            sz, sz, dr, m as f64 / n, p as f64 / n, d as f64 / n, pct(d as f64, p as f64), avg_w, avg_g
         );
     }
     println!(
@@ -15862,7 +15985,7 @@ fn run_once(cfg: &Config, seed: i32) -> R<RunResult> {
         lb_success,
         goal_at,
         prof: sim.prof_finish(),
-        audit: sim.audit_finish(),
+        audit: sim.audit_finish(sh.lb_nodes.get()),
     })
 }
 
