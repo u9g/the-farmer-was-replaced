@@ -1252,6 +1252,8 @@ def mixed_ham(cl, m, n, k, lp, goal, fm, pi, di=0, dd=1):
 							r_pk = (pk_need + per_pk - 1) // per_pk
 							if r_pk >= 2:
 								pf_c = (r_pk * n * n * get_cost(Entities.Pumpkin)[Items.Carrot] * PK_PERS_C) // 1 + 16
+								if n == 8 and num_unlocked(Unlocks.Pumpkins) == 2:
+									pf_c -= 120
 							else:
 								pf_c = n * n * 2 * LVL_M[num_unlocked(Unlocks.Pumpkins)]
 							if num_items(Items.Carrot) < pf_c:
@@ -1315,8 +1317,6 @@ def mixed_ham(cl, m, n, k, lp, goal, fm, pi, di=0, dd=1):
 				PEND_C = 0
 		if upd_i:
 			hy_chk = POLY and NV2 >= 100000 and NV6 == 0
-			pk_chk = fm and m4 and u0 == U_PK and 0 < NV6 <= 5000
-			pk_cut = NV6 - 2500
 			chk1 = lp and gn == 1 and pi < 0
 			i1 = 0.0
 			if NV1:
@@ -1419,8 +1419,6 @@ def mixed_ham(cl, m, n, k, lp, goal, fm, pi, di=0, dd=1):
 					co = E_CAR
 			if hy_chk and hay < 3000:
 				co = E_GRASS
-			if pk_chk and num_items(I_CAR) >= pk_cut:
-				ce = E_TREE
 		elif chk1 and g0 == I_CAR and num_items(I_WOOD) >= FL4 and num_items(I_HAY) >= FL5:
 			ce = E_CAR
 			co = E_GRASS
@@ -16962,11 +16960,16 @@ def farm(item, amount):
 			fm_c = 1.1
 			if get_world_size() == 8 and drones() == 4:
 				fm_c = 1.26
+				if num_unlocked(Unlocks.Pumpkins) == 2:
+					fm_c = 0.88
 			c = max(c, k * cells * m * fm_c)
 		global PK_STC
 		if num_unlocked(Unlocks.Expand) == 6 and num_unlocked(Unlocks.Megafarm) >= 4 and num_items(Items.Carrot) < c:
 			carrots_for(c)
 			PK_STC = 3500
+		elif get_world_size() == 8 and drones() == 4 and num_unlocked(Unlocks.Pumpkins) == 2:
+			carrots_for(c)
+			PK_STC = 220
 		else:
 			carrots_for(c)
 		pumpkin_round(amount)
@@ -17222,12 +17225,12 @@ PLAN = [
 	(Unlocks.Grass, 5),
 	(Unlocks.Trees, 5),
 	(Unlocks.Watering, 5),
-	(Unlocks.Pumpkins, 3),
 	(Unlocks.Carrots, 5),
 	(Unlocks.Watering, 6),
+	(Unlocks.Pumpkins, 3),
 	(Unlocks.Pumpkins, 4),
-	(Unlocks.Expand, 6),
 	(Unlocks.Fertilizer, 3),
+	(Unlocks.Expand, 6),
 	(Unlocks.Carrots, 6),
 	(Unlocks.Pumpkins, 5),
 	(Unlocks.Cactus, 1),
