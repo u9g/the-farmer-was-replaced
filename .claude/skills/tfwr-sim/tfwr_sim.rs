@@ -3629,6 +3629,7 @@ fn parse_source(name: &str, code: &str) -> R<Rc<Node>> {
         return Ok(t);
     }
     let t = parse_source_uncached(name, code)?;
+    cov_tree(&t);
     PARSED.with(|p| p.borrow_mut().insert(k, t.clone()));
     Ok(t)
 }
@@ -5400,7 +5401,7 @@ fn assign(st: &StRef, depth: i32, lhs: &Rc<Node>, rhs: V, op: &Rc<str>) -> Res {
 // iterator would stop: past the target op count, a side effect, or 1000 resumes.
 // ---------------------------------------------------------------------------------------------
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 enum Op {
     /// ErrorsAndBreakpoints: the depth check and the error location
     Eb(*const Node, u32),
@@ -5544,6 +5545,210 @@ struct Code {
     calls: Vec<CallSite>,
     /// the tree this was compiled from (which owns this code and outlives it)
     root: std::rc::Weak<Node>,
+    /// COVERAGE=<path>: per-op execution counts (None when coverage is off)
+    cov: Option<Rc<CovRec>>,
+}
+
+// ---------------------------------------------------------------------------------------------
+// COVERAGE=<path>: line/function execution coverage over every seed run. Not in the game.
+// Each compiled Code counts how often each op ran; after each run the counts are folded into
+// per-(file, line) totals and written as TSV to <path> (rewritten after every run).
+// ---------------------------------------------------------------------------------------------
+
+static COV_ON: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+fn cov_on() -> bool {
+    COV_ON.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+struct CovRec {
+    file: String,
+    /// source line of each op (0: none)
+    lines: Vec<u32>,
+    counts: Vec<Cell<u64>>,
+    /// COV_DUMP=<line>: each op, as text
+    ops_dbg: Vec<String>,
+    /// for a function's code: (name, def line)
+    func: Option<(String, u32)>,
+}
+
+thread_local! {
+    static COV_RECS: RefCell<Vec<Rc<CovRec>>> = RefCell::new(Vec::new());
+}
+
+#[derive(Default)]
+struct CovAgg {
+    runs: u64,
+    /// (file, line) -> (total op-max count, runs hit)
+    lines: HashMap<(String, u32), (u64, u64)>,
+    /// (file, def line) -> (name, calls, runs called)
+    funcs: HashMap<(String, u32), (String, u64, u64)>,
+    /// (file, line) -> AST nodes starting on that line
+    nodes: HashMap<(String, u32), u64>,
+    /// (file, def line) -> (name, first line, last line, subtree nodes)
+    fdefs: HashMap<(String, u32), (String, u32, u32, u64)>,
+    path: String,
+}
+
+static COV_AGG: std::sync::Mutex<Option<CovAgg>> = std::sync::Mutex::new(None);
+
+fn op_node(op: &Op) -> Option<*const Node> {
+    use Op::*;
+    match *op {
+        Eb(n, _) | SetNode(n) | Load(n, _) | Lit(n, _, _) | CallFunc(n) | LoadCallee(n, _, _) | StoreAssign(n, _) | BinF(n, _) | CmpF(n, _) | IndexF(n, _)
+        | IndexStoreF(n, _) | IndexSS(n) | CmpJF(n, _) | CallA(n, _) | Unary(n) | AndOr(n, _, _) | DotMod(n, _) | DotModFinish(n) | Bin(n) | Cmp(n) | MkDict(n)
+        | MkSet(n) | WaitPre(n, _) | ForInit(n) | EbJump(n, _, _) | PassMark(n) | StoreName(n, _) | StoreAttr(n, _) | IndexTarget(n) | IfLit(n, _, _) | YpE(n, _)
+        | MkConstList(n, _, _) | StoreIdxF(n, _, _) | Unpack(n) | FailAt(n, _) | Def(n, _) | Pass(n, _) | BrkCont(n, _, _) | RetB(n) | ImportStart(n, _)
+        | ImportLoad(n, _) | ImportBind(n, _) | ArgCheck(n) | Defaults(n, _) | BindParams(n) => Some(n),
+        _ => None,
+    }
+}
+
+fn cov_make(node: &Rc<Node>, ops: &[Op], calls: &[CallSite], fused: &[(Opnd, Opnd)]) -> Option<Rc<CovRec>> {
+    if !cov_on() {
+        return None;
+    }
+    let line = |p: *const Node| {
+        let n = node_ref(p);
+        n.file.line_of(n.word_start) as u32
+    };
+    // Only ops that name a node count toward a line: a node-less op (a jump, a pop, the loop
+    // step) can be the target of a jump from elsewhere, so it is not tied to the line before it.
+    let mut lines = Vec::with_capacity(ops.len());
+    for op in ops {
+        let mut last = 0u32;
+        let n = match op {
+            Op::CallF(k) => calls.get(*k as usize).map(|c| c.cn),
+            // a fused store: its value operand (the StoreAssign after it is only a fallback)
+            Op::StoreF(k) => match fused.get(*k as usize).map(|f| f.0) {
+                Some(Opnd::Load(n, _)) | Some(Opnd::Lit(n, _, _)) => Some(n),
+                _ => None,
+            },
+            _ => op_node(op),
+        };
+        if let Some(p) = n {
+            if !p.is_null() && !(matches!(node_ref(p).kind, NK::Seq) && node_ref(p).word_end == 0) {
+                last = line(p);
+            }
+        }
+        lines.push(last);
+    }
+    let func = match &node.kind {
+        NK::Function { name, .. } => Some((name.to_string(), node.file.line_of(node.word_start) as u32)),
+        _ => None,
+    };
+    let ops_dbg = if std::env::var("COV_DUMP").is_ok() { ops.iter().map(|o| format!("{:?}", o)).collect() } else { Vec::new() };
+    let rec = Rc::new(CovRec { file: node.file.name.clone(), counts: (0..ops.len()).map(|_| Cell::new(0)).collect(), lines, ops_dbg, func });
+    COV_RECS.with(|r| r.borrow_mut().push(rec.clone()));
+    Some(rec)
+}
+
+/// a freshly parsed tree: AST nodes per line and every function's line span
+fn cov_tree(tree: &Rc<Node>) {
+    if !cov_on() {
+        return;
+    }
+    let file = tree.file.name.clone();
+    let mut g = COV_AGG.lock().unwrap();
+    let agg = g.get_or_insert_with(CovAgg::default);
+    if agg.nodes.keys().any(|k| k.0 == file) {
+        return;
+    }
+    // (Seq nodes carry no position: they count on their parent's line)
+    fn walk(n: &Node, file: &str, agg: &mut CovAgg, pl: u32) -> (u32, u32, u64) {
+        let l = if matches!(n.kind, NK::Seq) && n.word_start == 0 && n.word_end == 0 { pl } else { n.file.line_of(n.word_start) as u32 };
+        *agg.nodes.entry((file.to_string(), l)).or_insert(0) += 1;
+        let (mut lo, mut hi, mut cnt) = (l, l, 1u64);
+        for s in n.slots.iter() {
+            let (a, b, c) = walk(s, file, agg, l);
+            lo = lo.min(a);
+            hi = hi.max(b);
+            cnt += c;
+        }
+        if let NK::Function { name, .. } = &n.kind {
+            agg.fdefs.insert((file.to_string(), l), (name.to_string(), lo, hi, cnt));
+        }
+        (lo, hi, cnt)
+    }
+    walk(tree, &file, agg, 1);
+}
+
+/// after a run: fold this thread's counts into the totals, reset them, write the TSV
+fn cov_harvest() {
+    if !cov_on() {
+        return;
+    }
+    let recs: Vec<Rc<CovRec>> = COV_RECS.with(|r| {
+        let mut r = r.borrow_mut();
+        r.retain(|c| Rc::strong_count(c) > 1);
+        r.clone()
+    });
+    if let Ok(dl) = std::env::var("COV_DUMP") {
+        let dl: u32 = dl.parse().unwrap_or(0);
+        for c in recs.iter() {
+            for (i, l) in c.lines.iter().enumerate() {
+                if *l + 1 >= dl && *l <= dl + 1 {
+                    eprintln!("COVDUMP line {} pc {} count {} {}", l, i, c.counts[i].get(), c.ops_dbg.get(i).map_or("", |x| x.as_str()));
+                }
+            }
+        }
+    }
+    let mut lines: HashMap<(String, u32), u64> = HashMap::new();
+    let mut funcs: Vec<((String, u32), String, u64)> = Vec::new();
+    for c in recs.iter() {
+        for (i, cnt) in c.counts.iter().enumerate() {
+            let l = c.lines[i];
+            if l == 0 {
+                continue;
+            }
+            let e = lines.entry((c.file.clone(), l)).or_insert(0);
+            *e = (*e).max(cnt.get());
+        }
+        if let Some((name, l)) = &c.func {
+            funcs.push(((c.file.clone(), *l), name.clone(), c.counts.first().map_or(0, |x| x.get())));
+        }
+        for cnt in c.counts.iter() {
+            cnt.set(0);
+        }
+    }
+    let mut g = COV_AGG.lock().unwrap();
+    let agg = g.get_or_insert_with(CovAgg::default);
+    agg.runs += 1;
+    for (k, v) in lines {
+        let e = agg.lines.entry(k).or_insert((0, 0));
+        e.0 += v;
+        if v > 0 {
+            e.1 += 1;
+        }
+    }
+    for (k, name, calls) in funcs {
+        let e = agg.funcs.entry(k).or_insert((name, 0, 0));
+        e.1 += calls;
+        if calls > 0 {
+            e.2 += 1;
+        }
+    }
+    if agg.path.is_empty() {
+        return;
+    }
+    let mut out = String::new();
+    out.push_str(&format!("#runs\t{}\n", agg.runs));
+    let mut keys: Vec<&(String, u32)> = agg.nodes.keys().collect();
+    keys.sort();
+    for k in keys {
+        let (cnt, hit) = match agg.lines.get(k) {
+            Some(v) => (v.0 as i64, v.1 as i64),
+            None => (-1, 0),
+        };
+        out.push_str(&format!("L\t{}\t{}\t{}\t{}\t{}\n", k.0, k.1, agg.nodes[k], cnt, hit));
+    }
+    let mut fk: Vec<&(String, u32)> = agg.fdefs.keys().collect();
+    fk.sort();
+    for k in fk {
+        let d = &agg.fdefs[k];
+        let (calls, hit) = agg.funcs.get(k).map_or((0, 0), |f| (f.1, f.2));
+        out.push_str(&format!("F\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n", k.0, k.1, d.0, d.1, d.2, d.3, calls, hit));
+    }
+    let _ = std::fs::write(&agg.path, out);
 }
 
 /// error message ids used by Fail / FailAt
@@ -6196,7 +6401,8 @@ fn compile(node: &Rc<Node>) -> Rc<Code> {
     }
     c.flush_eb();
     // (the code holds the tree only weakly: the tree holds the code)
-    Rc::new(Code { ops: c.ops, fused: c.fused, consts: c.consts, strs: c.strs, calls: c.calls, root: Rc::downgrade(node) })
+    let cov = cov_make(node, &c.ops, &c.calls, &c.fused);
+    Rc::new(Code { ops: c.ops, fused: c.fused, consts: c.consts, strs: c.strs, calls: c.calls, root: Rc::downgrade(node), cov })
 }
 
 enum FrameKind {
@@ -6425,6 +6631,10 @@ fn vm_loop(st: &StRef, vm: &mut Vm) -> Res {
         }
         loop {
             let op = ops[pc];
+            if let Some(c) = &code.cov {
+                let x = &c.counts[pc];
+                x.set(x.get() + 1);
+            }
             pc += 1;
             match op {
                 Op::Eb(n, d) => eb!(n, d),
@@ -16420,6 +16630,12 @@ thread_local! {
 }
 
 fn run_once(cfg: &Config, seed: i32) -> R<RunResult> {
+    let r = run_once_inner(cfg, seed);
+    cov_harvest();
+    r
+}
+
+fn run_once_inner(cfg: &Config, seed: i32) -> R<RunResult> {
     // dropped last, once everything else of the run is gone
     let _sweep = ScopeSweep;
     let name = split_variant(&cfg.script).0.file_stem().and_then(|s| s.to_str()).unwrap_or("main").to_string();
@@ -17433,6 +17649,12 @@ their own cell and kind, so versions of a script see the same luck for the same 
 paired differences are less noisy; confirm a winner without it.";
 
 fn main() {
+    if let Ok(p) = std::env::var("COVERAGE") {
+        if !p.is_empty() {
+            COV_ON.store(true, std::sync::atomic::Ordering::Relaxed);
+            *COV_AGG.lock().unwrap() = Some(CovAgg { path: p, ..Default::default() });
+        }
+    }
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mut scripts: Vec<String> = Vec::new();
     let mut seed: Option<i32> = None;

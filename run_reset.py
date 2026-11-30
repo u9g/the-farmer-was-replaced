@@ -184,11 +184,9 @@ def opening():
 				if can_harvest():
 					harvest()
 				move(East)
-OG1 = 2
 # strip: how long after planting the y 0 bush the drone leaves the grass (bushes ripen in 3.2-4.8 s)
 # Speed 2 on the 1x3 strip, before Expand 2: the strip is growth-bound (two bushes), so the
 # speed costs it little, and the 3x3 farm runs at Speed 2 from its start (~6 s a run)
-OPENING_WOOD = [(Unlocks.Speed, 2), (Unlocks.Carrots, 1)]
 
 
 
@@ -2822,7 +2820,6 @@ def need_vars():
 	global FL0
 	global FL1
 	global FL2
-	global FL3
 	global FL4
 	global FL5
 	global FL4_40
@@ -2865,7 +2862,6 @@ def need_vars():
 	FL0 = num_unlocked(U_PLANT) > 0
 	FL1 = NV4 > 0 or NV5 > 0
 	FL2 = num_unlocked(U_TREES) > 0
-	FL3 = num_unlocked(U_CAR) > 0
 	FL4 = c[I_WOOD]
 	FL5 = c[I_HAY]
 	FL4_40 = FL4 * 40
@@ -3651,7 +3647,6 @@ def mz_serve3(goal, per, cost, g0, park):
 		lm8_pend = []
 		lm_cap = 12
 		lm_rot = 0
-		lm_brk = 0
 		lm_q = None
 		sc_re = 0
 		med_cnt = 0
@@ -3732,7 +3727,7 @@ def mz_serve3(goal, per, cost, g0, park):
 				for _d in _st[::-1]:
 					move(_d)
 				cur = c
-			elif MZ_VIA and cur in paths and c in paths:
+			elif cur in paths and c in paths:
 				p = paths[cur]
 				q = paths[c]
 				lp = len(p)
@@ -3876,7 +3871,6 @@ def mz_serve3(goal, per, cost, g0, park):
 						pend_wk.append(c)
 						sc_re += 1
 						if is_m2:
-							lm_brk = 0
 							lm8_pend.append(c)
 						MZ_SC = True
 					pref_t = nt
@@ -4357,7 +4351,7 @@ def mz_serve3(goal, per, cost, g0, park):
 				p = mz_seek(c, True)
 				if get_pos_x() + get_pos_y() * n == c:
 					use_item(I_WS, cost)
-					if MZ_HEAL and x in known:
+					if x in known:
 						pd = MZ_PD
 						adj = MZ_ADJ
 						if not (x in adj):
@@ -4773,7 +4767,6 @@ def mz_serve3(goal, per, cost, g0, park):
 							pend_wk.append(c)
 							sc_re += 1
 							if is_m2:
-								lm_brk = 0
 								lm8_pend.append(c)
 							MZ_SC = True
 						pref_t = nt
@@ -4820,41 +4813,6 @@ def mz_serve3(goal, per, cost, g0, park):
 						move(_d)
 						x += d_dd[_d]
 						step += 1
-					cur = x
-				elif MZ_VIA and cur in paths and c in paths:
-					p = paths[cur]
-					q = paths[c]
-					lp = len(p)
-					lq = len(q)
-					j = 0
-					m = lp
-					if lq < m:
-						m = lq
-					while j < m and p[j] == q[j]:
-						j += 1
-					x = cur
-					step = 0
-					for _d in p[j:][::-1]:
-						if step > 0:
-							t2 = measure()
-							if t2 != t:
-								aborted = True
-								abt_t = t2
-								break
-						move(dr[_d])
-						x -= d_dd[_d]
-						step += 1
-					if not aborted:
-						for _d in q[j:]:
-							if step > 0:
-								t2 = measure()
-								if t2 != t:
-									aborted = True
-									abt_t = t2
-									break
-							move(_d)
-							x += d_dd[_d]
-							step += 1
 					cur = x
 				else:
 					mz_walk(cur, c, 9999)
@@ -5263,10 +5221,6 @@ def mixed_round(need, pi=-1):
 
 
 
-def mz_splitq():
-	pass
-def mz_kidq():
-	pass
 def mz_park():
 	# park at the middle of my cells (the deepest cell over half of them), ways from there
 	global MZ_PARK
@@ -5277,9 +5231,9 @@ def mz_park():
 	own = MZ_OWN
 	root = MZ_ROOT
 	cn = MZ_CNT
+	pb = root
 	if cn != None and root in cn and cn[root] == len(own):
 		half = len(own) // 2
-		pb = root
 		pdp = dp[root]
 		for x in own:
 			if cn[x] > half:
@@ -5287,30 +5241,6 @@ def mz_park():
 				if dx > pdp:
 					pdp = dx
 					pb = x
-	else:
-		cnt = {}
-		md = 0
-		for x in own:
-			cnt[x] = 1
-			if dp[x] > md:
-				md = dp[x]
-		byd = []
-		for i in range(md + 1):
-			byd.append([])
-		for x in own:
-			byd[dp[x]].append(x)
-		for L in range(md, 0, -1):
-			for x in byd[L]:
-				if x != root:
-					k = pd[x]
-					y = x - DD[k]
-					if y in cnt:
-						cnt[y] += cnt[x]
-		tr = len(own)
-		pb = root
-		for x in own:
-			if 2 * cnt[x] > tr and dp[x] > dp[pb]:
-				pb = x
 	MZ_PARK = pb
 	global MZ_LAZY
 	MZ_LAZY = True
@@ -5496,12 +5426,10 @@ def power_round():
 			return
 	power_round2(n)
 
-SUN_STRIP = False
 
 SUN_WRES = 0
 # the last power round (nothing else needs water after it): water by petal count, see sun_water
 # the snake's neighbour tables are built during a power round's wait for its flowers
-SUN_DINO = True
 # the cut drones' schedule counts actions at their exact length (-3.4 s ± 0.9 on 64 seeds against
 # 1.04, faster on 44 of 64; 0.96 and 1.02 both slower)
 SUN_MARGIN = 1.03
@@ -5813,7 +5741,7 @@ def power_round2(n):
 	b = 0
 	nf = n
 	per_pw = 8 * LVL_M[num_unlocked(U_SUN)]
-	if SUN_TARGET > 0 and SUN_PART:
+	if SUN_TARGET > 0:
 		k = (SUN_TARGET - num_items(I_PWR) + d * SUN_PDR) // per_pw + 10
 		b = (k + d - 1) // d
 		nf = min(n, b * d)
@@ -5850,7 +5778,7 @@ def power_round2(n):
 			w_fl = 0.5
 		wet = [3, g_t, w_r, w_fl]
 	res = spawn_node(0, d, d, (sun_plant2, wet, b))
-	if SUN_DINO and SUN_TARGET == 0 and ws >= 16 and SN != ws:
+	if SUN_TARGET == 0 and ws >= 16 and SN != ws:
 		dino_setup()
 	d = len(res)
 	spd_r = 400 * 1.5 ** num_unlocked(Unlocks.Speed)
@@ -6014,7 +5942,6 @@ def power_round2(n):
 
 
 SUN_TARGET = 0
-SUN_PART = True
 SUN_PDR = 4
 PW_LATE = 100
 PW_MARGIN = 0.70
@@ -6025,7 +5952,7 @@ def power_check():
 		if num_items(Items.Power) < PM_LO:
 			power_mini()
 		return
-	if num_unlocked(Unlocks.Sunflowers) == 0 or width() < 6 or (SUN_STRIP and drones() == 1):
+	if num_unlocked(Unlocks.Sunflowers) == 0 or width() < 6:
 		return
 	lim = 50 * drones()
 	if drones() <= 2:
@@ -6109,11 +6036,7 @@ def step_dir(x0, y0, x1, y1):
 # loses about 1% a second), so it is spread thin over many cells rather than poured on a few.
 
 PK_WLO = 0.2
-PK_FA = 1
-PK_FT = 2.0
 PK_RES = 10000
-PK_ALL = True
-PK_PERS = True
 PK_PERS_C = 1.4
 PK_STC = 0
 
@@ -6471,11 +6394,11 @@ def pumpkin_round(goal):
 	if _e0 == E_HEDGE or _e0 == E_TR:
 		harvest()
 	d = drones()
-	if PK_ALL and width() > 1:
+	if width() > 1:
 		d = min(max_drones(), width() * get_world_size())
 	n = get_world_size()
 	r = 0
-	if PK_PERS and d >= 2 and n >= 6:
+	if d >= 2 and n >= 6:
 		# several rounds with the same drones: drone 0 harvests once the field has merged and
 		# the others replant as soon as their cells are cut
 		per = n * n * 6 * lvl_mult(Unlocks.Pumpkins)
@@ -11625,30 +11548,10 @@ def cactus_round(weird, R):
 	n = get_world_size()
 	if n == 12 and d == 4:
 		cl0 = get_time() - B3_LT_12 < 1.0
-		if not weird and num_unlocked(Unlocks.Mazes) == 1 and R == 1:
-			if num_unlocked(U_CAC) == 2 and num_items(I_PK) >= 4 * B3_CELLS_12 * 4 and num_items(I_WS) >= 60:
-				fan(b3_job12, 0, d, d, ((2, 1, 1, 1), cl0, True))
-			else:
-				fan(b3_job12, 0, d, d, ((0,), cl0, False))
-			if get_entity_type() != B3_E_CAC:
-				go_n(0, 0, n)
-			harvest()
-			B3_LT_12 = get_time()
-			return
-		if weird and num_unlocked(Unlocks.Mazes) == 2 and num_items(I_CAC) < 30000 and num_items(I_PK) >= 3 * B3_CELLS_12 * 2 * lvl_mult(U_CAC) and num_items(I_WS) >= 40:
-			fan(b3_job12, 0, d, d, ((2, 1, 0), cl0, False))
-			if get_entity_type() != B3_E_CAC:
-				go_n(0, 0, n)
-			harvest()
-			B3_LT_12 = get_time()
-			return
-		wmodes = []
-		wm0 = 0
-		if weird:
-			wm0 = 2
-		for _ in range(R):
-			wmodes.append(wm0)
-		fan(b3_job12, 0, d, d, (wmodes, cl0, False))
+		if num_unlocked(U_CAC) == 2 and num_items(I_PK) >= 4 * B3_CELLS_12 * 4 and num_items(I_WS) >= 60:
+			fan(b3_job12, 0, d, d, ((2, 1, 1, 1), cl0, True))
+		else:
+			fan(b3_job12, 0, d, d, ((0,), cl0, False))
 		if get_entity_type() != B3_E_CAC:
 			go_n(0, 0, n)
 		harvest()
@@ -11706,18 +11609,14 @@ MZ_RACE = 4
 MZ_LOST = 3.0
 MZ_GX = 1
 MZ_GY = 1
-MZ_WAIT = 3
 MZ_RESCUE = 1.0
-MZ_PARKING = True
 MZ_PARK_MIN = 2
 MZ_COST = 0
 MZ_GOAL = 0
-MZ_VIA = True
 MZ_UP = 0
 MZ_EARLY = 4
 MZ_RESCUE_E = 0.2
 MZ_ADOPT = 4
-MZ_AFTER_SUN = True
 SUN_MZ = None
 SUN_MZ_DONE = False
 MZ_SUNW = 0
@@ -11728,16 +11627,13 @@ MZ_BUY = 0
 MZ_SPENT = 0
 MZ_MD = 0
 MZ_KID = None
-MERGE_MF = True
 # a wall on my map has come down: its shortest ways may leave the tree
 MZ_SC = False
-MZ_HEAL = True
 MZ_HEALN = 24
 # with at least this many cells of my own, ways only to my cells and those a race takes me to
 MZ_PRX = 24
 # for these drone counts (bits: 2, 4, 8, 16) half the drones map the maze, then each hands half
 # of its cells (cut at one tree edge, so the halves are even) to a new drone
-MZ_HALF = 2
 
 
 def mz_starts(n, d):
@@ -11796,8 +11692,6 @@ def mz_walk(a, b, lim):
 	return True
 
 
-def mz_try():
-	pass
 def mz_seek(tc, chase):
 	# depth first toward cell tc, closer steps first; gives up once the treasure leaves tc.
 	# Returns the moves made, a simple path from where it started.
@@ -11938,52 +11832,8 @@ def mz_life2(me, goal, stop, st, start_at, park):
 		if get_pos_x() + get_pos_y() * n != root:
 			mz_seek(root, False)
 		mz_explore3(si)
-		r = mz_serve3(goal, per, cost, g0, park)
-		while r >= 3:
-			if r == 3:
-				sp = MZ_SPENT
-				goal -= sp
-				g0 -= sp
-				MZ_MD = max_drones()
-				mz_splitq_m(goal, per, cost, g0, park, 2, False)
-				MZ_MD = 0
-			else:
-				mz_splitq_m(goal, per, cost, g0, park, 2, False)
-			r = mz_serve3(goal, per, cost, g0, park)
-		if r == 0:
-			return 0
-		act = 200 / (400 * 1.5 ** num_unlocked(Unlocks.Speed))
-		if r == 2:
-			# I emptied the maze: make the next one at my start, once the others stand on theirs
-			t0 = get_time()
-			g = num_items(Items.Gold)
-			finds = (goal - g) // per + 1
-			if g >= goal or get_time() > stop or num_items(Items.Weird_Substance) < cost * (min(finds, 300) + 1):
-				return 0
-			go_n(root % n, root // n, n)
-			plant(Entities.Bush)
-			until = t0 + act * MZ_WAIT
-			while get_time() < until:
-				pass
-			use_item(Items.Weird_Substance, cost)
-		else:
-			# wait for the harvest, then for the next maze (or give up when none comes)
-			while num_items(Items.Gold) < g0 + 301 * per and num_items(Items.Gold) < goal:
-				pass
-			if num_items(Items.Gold) >= goal:
-				return 0
-			if get_pos_x() + get_pos_y() * n != root:
-				e = get_entity_type()
-				if e != Entities.Hedge and e != Entities.Treasure:
-					go_n(root % n, root // n, n)
-				else:
-					mz_seek(root, False)
-			until = get_time() + act * (MZ_WAIT + 2 * n + 4)
-			e = get_entity_type()
-			while e != Entities.Hedge and e != Entities.Treasure and get_time() < until:
-				e = get_entity_type()
-			if e != Entities.Hedge and e != Entities.Treasure:
-				return 0
+		mz_serve3(goal, per, cost, g0, park)
+		return 0
 
 
 def mz_prep(goal):
@@ -11997,7 +11847,7 @@ def mz_prep(goal):
 	n = get_world_size()
 	d = min(max_drones(), n * n)
 	st = mz_starts(n, d)
-	park = MZ_PARKING and d >= MZ_PARK_MIN
+	park = d >= MZ_PARK_MIN
 	return (goal, stop, st, park)
 
 
@@ -13124,23 +12974,18 @@ def maze_round(s, goal):
 # ---- dinosaur snake (dinosaurs.py, whole field) ------------------------------------------------
 
 FREE_LIMIT = 30
-M6_LIN_CAP = 14
 M6_LIN_STEP = 32
 M6_MAX_FALL = 0
 M6_READY = False
 
-PLAN = True
 ROOM = 1
 SN = 0
 SS = 0
 K2 = 86
-HALVES = False
 IDX = []
 PX = []
 PY = []
-NEXT = []
 NB = []
-WALK = []
 EDGES = []
 occ = []
 hist = []
@@ -13722,20 +13567,15 @@ def cyc_tables(a, b):
 def get_tables():
 	global BGT
 	global U_TAB
-	global NEXT
-	global WALK
 	if BGT != None:
 		r = wait_for(BGT)
 		BGT = None
 		global NXM_E
-		global NEXT0
 		global EDGES
 		global U_TAB_D
 		U_TAB = r[0]
 		U_TAB_D = r[5]
 		NXM_E = r[1]
-		NEXT = r[2]
-		NEXT0 = r[3]
 		EDGES = r[4]
 		global MOD256
 		MOD256 = r[6]
@@ -13746,13 +13586,9 @@ def get_tables():
 			global PXY
 			NB, NB_D, PXY = wait_for(H_NB)
 			H_NB = None
-		if not HALVES and M6_RBY == None and M6_BLK_BG == None:
+		if M6_RBY == None and M6_BLK_BG == None:
 			global M6_BLK_BG
 			M6_BLK_BG = spawn_drone(m6_blk_setup)
-		if HALVES:
-			WALK = []
-			for i in range(2 * SS):
-				WALK.append(NEXT[i % SS])
 
 
 DINO_BG = [False]
@@ -13835,9 +13671,6 @@ def m6_mk_exact_pf(arr):
 		ap(arr[:b])
 	ap(arr)
 	return pf
-
-def m6_dec2(s, pad_len):
-	return None
 
 def m6_mk_str(s, pos, ci, dm):
 	d1 = []
@@ -14634,30 +14467,6 @@ def sides(c, o, low, need):
 	return None
 
 
-def chk_line(c, low):
-	o = NB2[c]
-	o0, o1, o2, o3 = o
-	oc = occ
-	m = 0
-	if oc[o0] >= low:
-		m = 1
-	if oc[o1] >= low:
-		m += 2
-	if oc[o2] >= low:
-		m += 4
-	if oc[o3] >= low:
-		m += 8
-	v = MT[m]
-	if v == 4:
-		return alive(c, low, 14)
-	if v >= 0:
-		q = COR[c]
-		if v < 4:
-			if oc[q[v]] < low:
-				return NOM
-		elif oc[q[v - 10]] < low and oc[q[MT2[m]]] < low:
-			return NOM
-	return sides(c, o, low, 14)
 
 
 def plan(ch, ax, ay, t, low, need, fast=False):
@@ -15149,8 +14958,6 @@ def helper(w, x, t, k, p):
 
 
 DIP_K_MAX = 85
-DIP_MIN_SAVE = 2
-DIP_BUF = 2
 
 def dino_geo_chk4(ch, d0, n0, d1, n1, d2, n2, ld, ln, rd, st, low0, d5=0, n5=0):
 	nbd = NB_D
@@ -15664,25 +15471,15 @@ def play():
 			_q0 = 0
 		for _q in range(_q0, t + 1):
 			occ[hist[_q]] = _q
-	fsteps = 0
 	f_idx = IDX
-	f_px = PX
-	f_py = PY
-	f_nb2 = NB2
-	f_ord = ORD
-	f_oc = occ
-	f_bd = bad
-	f_dr = DIRS
-	f_hs = hist
 	while k < FREE_LIMIT and not done:
 		if ch == ca:
 			k += 1
 			ax, ay = nxt
 			ca = f_idx[ax][ay]
-			fsteps = 0
 		low = t + 1 - k
 		need = k + ROOM
-		if PLAN and tried != k:
+		if tried != k:
 			tried = k
 			if k >= 26:
 				pl = plan(ch, ax, ay, t, low, need, True)
@@ -15703,60 +15500,7 @@ def play():
 					done = True
 					break
 				continue
-		dx = ax - f_px[ch]
-		dy = ay - f_py[ch]
-		if dx > 0:
-			s = 0
-		elif dx < 0:
-			s = 6
-		else:
-			s = 12
-		if dy < 0:
-			s += 2
-		elif dy == 0:
-			s += 4
-		if abs(dx) < abs(dy):
-			s += 1
-		nbs = f_nb2[ch]
-		e = -1
-		fb = -1
-		mk = NOM
-		for d in f_ord[s]:
-			c = nbs[d]
-			if f_oc[c] < low and f_bd[c] != t:
-				if fb < 0:
-					fb = d
-				if k >= 26:
-					r = chk_line(c, low)
-				else:
-					r = chk(c, low, need)
-				if r != None:
-					e = d
-					mk = r
-					break
-		if e < 0:
-			FALLS += 1
-			e = fb
-			if e < 0:
-				done = True
-				break
-		ch = nbs[e]
-		if not move(f_dr[e]):
-			done = True
-			break
-		t += 1
-		hist.append(ch)
-		f_oc[ch] = t
-		fsteps += 1
-		if k >= 26 and fsteps >= M6_MAX_FALL:
-			break
-		for x in mk:
-			f_bd[x] = t
-		if ch == ca:
-			nxt = measure()
-			if nxt == None:
-				done = True
-				break
+		break
 	get_tables()
 	# from here on the move history is kept by move count: the last k moves copied over
 
@@ -16668,22 +16412,22 @@ def farm(item, amount):
 			if max_drones() == 1:
 				pw = max(pw, 60)
 			pw_chk = pw
-			if num_unlocked(Unlocks.Mazes) >= 4 and SUN_PART:
+			if num_unlocked(Unlocks.Mazes) >= 4:
 				global MZ_RACE
 				MZ_RACE = 9
 				pw_chk = pw * PW_MARGIN
 			if num_unlocked(Unlocks.Sunflowers) > 0 and num_items(Items.Power) < pw_chk:
-				if num_unlocked(Unlocks.Mazes) >= 4 and SUN_PART:
+				if num_unlocked(Unlocks.Mazes) >= 4:
 					global SUN_TARGET
 					global SUN_MZ
 					SUN_TARGET = pw * PW_MARGIN
-					if MZ_AFTER_SUN and MZ_BUY == 0:
+					if MZ_BUY == 0:
 						SUN_MZ = mz_prep(amount)
 					power_round()
 					SUN_TARGET = 0
 					SUN_MZ = None
 				else:
-					if MZ_AFTER_SUN and n == 12 and max_drones() == 4:
+					if n == 12 and max_drones() == 4:
 						global SUN_MZ
 						SUN_MZ = mz_prep(amount)
 						power_round()
@@ -16740,30 +16484,6 @@ def with_seeds(need):
 
 
 
-WEIRD_EARLY = True
-
-
-def weird_early(u, mf):
-	# make this cactus round weird (about half its yield as the next maze's weird substance) when
-	# that does not add a round: rounds left counting the cactus u still lacks and the maze's weird
-	# substance, either way
-	n = get_world_size()
-	y = bd_cells_n() * bd_cells_n() * LVL_M[num_unlocked(Unlocks.Cactus)]
-	c = get_cost(u)[Items.Cactus] - num_items(Items.Cactus)
-	m = LVL_M[num_unlocked(Unlocks.Mazes)]
-	if u == Unlocks.Mazes:
-		m = m * 2
-	g = get_cost(mf)[Items.Gold]
-	if MERGE_MF:
-		g = g * 5
-	w = (g // (n * n * m) + 2) * n * m - num_items(Items.Weird_Substance)
-	if w <= 0:
-		return False
-	rn = (max(c - y, 0) + w + y - 1) // y
-	rw = (max(c - y // 2, 0) + max(w - y // 2, 0) + y - 1) // y
-	return rw <= rn
-
-
 def run_plan(plan):
 	global P_PLAN
 	P_PLAN = plan
@@ -16786,17 +16506,13 @@ def run_plan(plan):
 					n = get_world_size()
 					g += ((get_cost(Unlocks.Megafarm)[Items.Gold] - num_items(Items.Gold) + n * n - 1) // (n * n)) * n - 58
 				weird_round(g)
-			elif item == Items.Cactus and WEIRD_EARLY and i + 1 < len(plan) and plan[i + 1][0] == Unlocks.Megafarm and num_unlocked(Unlocks.Mazes) > 0 and weird_early(u, plan[i + 1][0]):
-				# the last cactus round before a maze: half its yield as the maze's weird substance
-				farm(Items.Weird_Substance, 1)
-			elif item == Items.Gold and MERGE_MF and u == Unlocks.Megafarm and i + 1 < len(plan) and plan[i + 1][0] == Unlocks.Megafarm and num_unlocked(Unlocks.Megafarm) >= 2:
+			elif item == Items.Gold and u == Unlocks.Megafarm and i + 1 < len(plan) and plan[i + 1][0] == Unlocks.Megafarm and num_unlocked(Unlocks.Megafarm) >= 2:
 				global MZ_BUY
 				global MZ_SPENT
 				c = get_cost(u)[item]
 				MZ_BUY = c
 				MZ_SPENT = c
 				# this maze's own versions of the maze functions
-				global MZ_QN
 				global MZ_CNT
 				global MZ_PAR
 				global MZ_ORD
@@ -16805,7 +16521,6 @@ def run_plan(plan):
 				MZ_ORD = None
 				global MZ_LAZY
 				MZ_LAZY = False
-				MZ_QN = 1.0 * get_world_size() * get_world_size()
 				farm(item, c * 5)
 				# (the faster mapping and serving stay on for the mazes that follow)
 				MZ_BUY = 0

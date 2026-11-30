@@ -25,6 +25,17 @@ cargo +nightly -Zscript <skill folder>/tfwr_sim.rs script.py [script2.py ...] --
 
 Set `PHASE_DIFF=1` for a paired leaderboard comparison to see how much earlier each route reaches a shared unlock. The checkpoint column compares actual elapsed times, including when routes buy unlocks in different orders. Each row counts only seeds that reached that checkpoint in both runs. Set `WHATIF_PHASE=1` with `--whatif` to print the top 8 unlock stretches saved by each what-if variant, and `WHATIF_CEIL=1` to include ceiling variants (`water=1`, `poly_comp=1`, `pre_comp=1`, `power=0`). `--profile` now includes an **Exclusive Macro Subsystem Wall-Time Budget** (`opening`, `mixed`, `wsub`, `sunflowers`, `pumpkins`, `cactus`, `mazes`, `dino`, `other`), and `--audit` includes **1c. Tech-Tree Multiplier Delay & Pre-Jump Surplus**. Set `CACTUS_PROF=<prefix>` to write per-seed per-round per-drone cactus critical-path traces (`<prefix>.<seed>.tsv` with `H` harvest rows and `D` drone timing/action rows) for head-of-line and barrier debugging.
 
+## Coverage (dead / rare code for AST cuts)
+
+`COVERAGE=<out.tsv>` counts every executed op of every run (no cost when unset) and writes per-line hit counts, runs-hit, AST nodes per line and per-function call counts. Run **one** script per command (two scripts with the same module name merge). Then:
+
+```
+COVERAGE=/tmp/cov.tsv cargo +nightly -Zscript <skill folder>/tfwr_sim.rs run_reset.py --leaderboard fastest_reset --seed 1000 --seeds 256 --brief
+python <skill folder>/cov_report.py /tmp/cov.tsv run_reset.py --top 40 --rare 0.05 --annotate /tmp/ann.txt
+```
+
+The report lists never-called functions, dead blocks in called functions, rare (seed-dependent) blocks, names stored but never read (or read only on dead lines), and cold small functions, each with exact AST counts; `--annotate` writes the source with a `runs-hit avg/run` gutter (`##DEAD##` for never run). Only ops that name a node count toward a line (jumps/pops are not tied to a line). `COV_DUMP=<line>` prints the ops and counts around one line to stderr. Dead in 256 sim runs is not dead: a 1-in-200 path is invisible at 256 seeds (cutting run_reset's 16x16 cactus `cl0` pre-round, never hit in 256 runs, hung 2 of ~700 runs), so confirm every cut on 512+ fresh seeds with zero `FAILED`. Dead in the sim is also not always dead in the game: tell structural dead code (constant flags, plan-fixed branches) apart from rare safety fallbacks (`buy_md`, `can_move` repairs) before cutting.
+
 ## Gotchas
 
 - **Scratch files:** Never drop temporary `.py` files into the game save folder (the game deletes unknown `.py` files when it saves). Use `/tmp/...` or inline `@NAME=val` / `--sweep`.
