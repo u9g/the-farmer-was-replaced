@@ -10905,7 +10905,7 @@ def m6_blk_setup():
 	M6_TBC = (((0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,1,1,0,0,2,2,0,0,3,3,0,0,4,4,0,0,5,5,0,0,6,6,0,0,0,0,0),(7,7,7,7,7,1,1,7,7,1,1,7,7,1,1,7,7,1,1,7,7,1,1,1,7,7,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,2,2,1,1,3,3,1,1,4,4,1,1,5,5,1,1,6,6,1,1,1,1,1),(7,7,7,7,7,2,2,7,7,2,2,7,7,2,2,7,7,2,2,7,7,2,2,2,7,7,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,3,3,2,2,4,4,2,2,5,5,2,2,6,6,2,2,2,2,2),(7,7,7,7,7,3,3,7,7,3,3,7,7,3,3,7,7,3,3,7,7,3,3,3,7,7,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,4,4,3,3,5,5,3,3,6,6,3,3,3,3,3),(7,7,7,7,7,4,4,7,7,4,4,7,7,4,4,7,7,4,4,7,7,4,4,4,7,7,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,5,5,4,4,6,6,4,4,4,4,4),(7,7,7,7,7,5,5,7,7,5,5,7,7,5,5,7,7,5,5,7,7,5,5,5,7,7,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,6,6,5,5,5,5,5),(7,7,7,7,7,5,5,7,7,5,5,7,7,5,5,7,7,5,5,7,7,5,5,5,7,7,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5)),((11,11,11,11,11,11,11,11,11,10,12,0,0,0,0,11,11,10,12,0,0,0,0,8,11,10,10,0,0,0,0,8,10,10,10,0,0,0,0,8,10,10,10,0,0,0,0,0,10,10,10,10,10,10,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,1,1,0,0,0,0,0,0,2,2,0,0,0,0,0,11,3,3,0,0,0,0,0,11,4,4,0,0,0,0,0,11,5,5,0,0,0,0,0,11,6,6,0,0,0,0,0,11,11,0,0),(11,11,11,11,11,11,11,11,11,10,12,1,1,1,1,11,11,10,12,1,1,1,1,8,11,10,10,1,1,1,1,8,10,10,10,1,1,1,1,8,10,10,10,1,1,1,1,1,10,10,10,10,10,10,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,2,2,1,1,1,1,1,11,3,3,1,1,1,1,1,11,4,4,1,1,1,1,1,11,5,5,1,1,1,1,1,11,6,6,1,1,1,1,1,11,11,1,1),(11,11,11,11,11,11,11,11,11,10,10,1,1,1,1,11,11,10,10,1,1,1,1,10,11,10,10,1,1,1,1,10,10,10,10,1,1,1,1,1,10,10,10,1,1,1,1,1,10,10,10,10,10,10,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,10,10,1,1,1,1,1,11,10,10,1,1,1,1,1,11,10,10,1,1,1,1,1,11,10,1,1,1,1,1,1,11,1,1,1,1,1,1,1,11,11,1,1),(8,8,8,8,8,8,8,8,8,12,12,2,2,2,2,8,8,12,12,2,2,2,2,8,8,12,12,2,2,2,2,8,8,9,12,2,2,2,2,8,8,9,12,2,2,2,2,2,8,8,8,8,8,8,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,3,3,2,2,2,2,2,2,4,4,2,2,2,2,2,2,5,5,2,2,2,2,2,2,6,6,2,2,2,2,2,2,2,2,2),(8,8,8,8,8,8,8,8,8,12,12,3,3,3,3,8,8,12,12,3,3,3,3,8,8,12,12,3,3,3,3,8,8,9,12,3,3,3,3,8,8,9,12,3,3,3,3,3,8,8,8,8,8,8,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,4,4,3,3,3,3,3,3,5,5,3,3,3,3,3,3,6,6,3,3,3,3,3,3,3,3,3),(8,8,8,8,8,8,8,8,8,3,3,3,3,3,3,8,8,3,3,3,3,3,3,8,8,3,3,3,3,3,3,8,8,3,3,3,3,3,3,8,8,3,3,3,3,3,3,3,8,8,8,8,8,8,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3),(7,7,7,7,7,7,7,7,7,12,12,4,4,4,4,7,7,12,12,4,4,4,4,9,7,12,12,4,4,4,4,9,7,9,12,4,4,4,4,9,7,9,12,4,4,4,4,4,7,7,7,7,7,7,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,5,5,4,4,4,4,4,4,6,6,4,4,4,4,4,4,4,4,4),(7,7,7,7,7,7,7,7,7,12,12,5,5,5,5,7,7,12,12,5,5,5,5,9,7,12,12,5,5,5,5,9,7,9,12,5,5,5,5,9,7,9,12,5,5,5,5,5,7,7,7,7,7,7,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,6,6,5,5,5,5,5,5,5,5,5),(7,7,7,7,7,7,7,7,7,7,7,5,5,5,5,7,7,7,5,5,5,5,5,5,7,7,5,5,5,5,5,5,7,7,5,5,5,5,5,5,7,7,5,5,5,5,5,5,7,7,7,7,7,7,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5),(9,9,9,9,9,9,9,9,9,12,12,6,6,6,6,9,9,12,12,6,6,6,6,9,9,12,12,6,6,6,6,9,9,9,12,6,6,6,6,9,9,9,12,6,6,6,6,6,9,9,9,9,9,9,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6),(9,9,9,9,9,9,9,9,9,12,12,12,12,9,9,9,9,12,12,12,12,9,9,9,9,12,12,12,12,9,9,9,9,9,12,12,12,9,9,9,9,9,12,12,12,12,12,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9),(11,11,11,11,11,11,11,11,11,10,10,11,11,11,11,11,11,10,10,10,10,10,10,10,11,10,10,10,10,10,10,10,10,10,10,10,10,11,11,10,10,10,10,10,10,11,11,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,11,10,10,11,10,10,10,10,11,10,10,11,10,10,10,10,11,10,10,11,10,10,10,10,11,10,10,11,10,10,10,10,11,11,11,11)),((0,0,0,0,6,6,6,6,0,0,0,0,6,0,0,6,0,0,0,0,13,0,0,6,0,0,0,0,6,0,0,13,0,0,0,0,13,13,0,13,0,0,0,0,13,13,0,13,0,0,0,0,13,13,0,13,0,0,0,0,0,0,0,0,0,0,0,6,6,0,0,0,13,0,21,6,0,0,0,0,13,14,14,6,13,7,1,0,10,14,18,6,13,12,21,0,10,14,11,6,13,12,12,0,10,14,11,6,6,12,12,0,10,14,19,6,6,12,12,0,10,10,10,10,10,10,0,0),(0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,1,1,1,1,7,1,0,10,2,2,8,2,2,2,0,10,3,3,3,3,3,16,0,10,4,4,16,16,16,16,0,10,5,5,8,16,16,16,0,10,10,10,10,10,10,0,0),(0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,7,7,7,7,7,7,0,10,7,7,7,7,7,7,0,10,7,7,7,7,7,7,0,10,7,7,7,7,7,7,0,10,7,7,7,7,7,7,0,10,10,10,10,10,10,0,0),(0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,10,10,10,0,0,0,0,0,10,10,10,0,0,0,0,0,10,10,10,0,0,0,0,0,10,10,10,0,0,0,0,0,10,10,10,10,10,10,0,0),(1,1,1,1,9,9,9,9,1,1,1,1,9,1,1,9,1,1,1,1,9,1,1,9,1,1,1,1,9,1,1,9,1,1,1,1,9,1,1,9,1,1,1,1,9,1,1,1,1,1,1,1,9,9,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,2,2,8,2,2,2,1,8,3,3,3,3,3,16,1,8,4,4,16,16,16,16,1,8,5,5,8,16,16,16,1,8,8,1,1,1,1,1,1),(1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,8,8,8,8,1,1,8,1,8,8,8,8,1,1,8,1,8,8,8,8,1,1,8,1,8,8,8,8,1,1,8,8,1,1,1,1,1,1),(2,2,2,2,9,9,9,9,2,2,2,2,9,15,15,9,2,2,2,2,9,15,15,9,2,2,2,2,9,15,15,9,2,2,2,2,9,15,15,9,2,2,2,2,9,15,15,15,2,2,2,2,9,9,15,15,2,2,2,2,2,2,15,15,2,2,2,2,2,2,15,15,2,2,2,2,2,2,15,15,2,2,2,2,2,2,2,15,2,2,2,2,2,2,2,15,2,3,3,3,3,3,16,15,2,4,4,16,16,16,16,15,2,5,5,16,16,16,16,15,2,2,2,2,2,2,15,15),(2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,16,16,16,16,16,16,2,2,16,16,16,16,16,16,2,2,16,16,16,16,16,16,2,2,2,2,2,2,2,2,2),(3,3,3,3,9,9,9,9,3,3,3,3,9,15,15,9,3,3,3,3,9,15,15,9,3,3,3,3,9,15,15,9,3,3,3,3,9,15,15,9,3,3,3,3,9,15,15,15,3,3,3,3,9,9,15,15,3,3,3,3,3,3,15,15,3,3,3,3,3,3,15,15,3,3,3,3,15,15,15,15,3,3,3,3,3,3,3,15,3,3,3,3,3,3,3,15,3,3,3,3,3,3,3,15,3,4,4,4,4,4,4,15,3,5,5,5,5,5,5,15,3,3,3,3,3,3,15,15),(4,4,4,4,9,9,9,9,4,4,4,4,9,15,15,9,4,4,4,4,9,15,15,9,4,4,4,4,9,15,15,9,4,4,4,4,9,15,15,9,4,4,4,4,9,15,15,15,4,4,4,4,9,9,15,15,4,4,4,4,4,4,15,15,4,4,4,4,4,4,15,15,4,4,4,4,15,15,15,15,4,4,4,4,4,4,4,15,4,4,4,4,4,4,4,15,4,4,4,4,4,4,4,15,4,4,4,4,4,4,4,15,4,5,5,5,5,5,5,15,4,4,4,4,4,4,15,15),(4,4,4,4,15,15,15,15,4,4,4,4,15,15,15,15,4,4,4,4,15,15,15,15,4,4,4,4,15,15,15,15,4,4,4,4,15,15,15,15,4,4,4,4,15,15,15,15,4,4,4,4,15,15,15,15,4,4,4,4,4,4,15,15,4,4,4,4,4,4,15,15,4,4,4,4,15,15,15,15,4,4,4,4,4,4,4,15,4,4,4,4,4,4,4,15,4,4,4,4,4,4,4,15,4,4,4,4,4,4,4,15,4,4,4,15,15,4,15,15,4,4,4,4,4,4,15,15),(5,5,5,5,9,9,9,9,5,5,5,5,9,9,9,9,5,5,5,5,9,9,9,9,5,5,5,5,9,9,9,9,5,5,5,5,9,9,9,9,5,5,5,5,9,9,5,9,5,5,5,5,9,9,9,9,5,5,5,5,5,5,9,9,5,5,5,5,5,5,9,9,5,5,5,5,9,9,9,9,5,5,5,5,5,5,5,9,5,5,5,5,5,5,5,9,5,5,5,5,5,5,5,9,5,5,5,5,5,5,5,9,5,5,5,5,5,5,5,9,5,5,5,5,5,5,9,9),(6,6,6,6,6,6,6,6,6,6,6,6,6,13,13,6,6,6,6,6,13,6,13,6,6,6,6,6,6,13,13,13,6,6,6,6,13,13,13,13,6,6,6,6,13,13,13,13,6,6,6,6,13,13,19,13,6,6,6,6,6,13,19,13,6,21,21,6,6,13,19,13,13,21,21,6,13,13,19,13,13,14,14,6,13,12,21,13,13,14,18,6,13,12,21,13,13,14,11,6,13,12,12,13,13,14,11,6,6,12,12,13,13,14,19,6,6,12,12,13,13,13,13,13,13,13,13,13),(6,6,6,6,6,6,6,6,6,6,6,6,6,13,13,6,6,6,6,6,13,6,13,6,6,6,6,6,6,13,13,13,6,6,6,6,13,13,13,13,6,6,6,6,13,13,13,13,6,6,6,6,13,13,19,13,6,6,6,6,6,13,19,13,6,11,11,6,6,13,19,13,13,11,11,6,13,13,19,13,13,11,11,6,13,12,12,13,13,11,11,6,13,12,12,13,13,11,11,6,13,12,12,13,13,11,11,6,6,12,12,13,13,11,19,6,6,12,12,13,13,13,13,13,13,13,13,13),(6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,19,6,6,6,6,6,6,6,19,6,6,6,6,6,6,6,19,6,6,6,6,6,6,6,19,6,6,6,6,6,6,6,19,6,6,6,6,6,6,6,19,6,6,11,11,6,6,6,19,6,12,11,11,6,6,6,19,6,12,11,11,6,6,12,12,6,12,11,11,6,6,12,12,6,12,11,11,6,6,12,12,6,12,11,11,6,6,12,12,6,12,11,19,6,6,12,12,6,12,12,6,6,6,6,6,6),(6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,12,6,6,6,6,6,6,6,12,6,6,6,6,6,6,6,12,6,6,6,6,6,6,6,12,6,6,6,6,6,6,6,12,6,12,6,6,6,6,6,12,6,12,6,6,6,6,12,12,6,12,6,6,6,6,12,12,6,12,6,6,6,6,12,12,6,12,6,6,6,6,12,12,6,12,6,6,6,6,12,12,6,12,12,6,6,6,6,6,6),(11,11,11,11,19,19,22,22,11,11,11,11,19,19,19,22,11,11,11,11,19,19,19,22,11,11,11,11,19,19,19,22,11,11,11,11,19,19,19,22,11,11,11,11,19,19,19,19,11,11,11,11,19,19,19,19,11,11,11,11,11,19,19,19,11,11,11,11,11,19,19,19,19,11,11,11,19,19,19,19,19,11,11,11,19,11,11,19,19,11,11,11,19,11,11,19,19,11,11,11,19,11,11,19,19,11,11,11,19,11,11,19,19,11,19,19,19,11,11,19,19,19,19,19,19,19,19,19),(11,11,11,11,22,22,22,22,11,11,11,11,22,22,22,22,11,11,11,11,22,22,22,22,11,11,11,11,22,22,22,22,11,11,11,11,22,11,22,22,11,11,11,11,22,11,11,22,11,11,11,11,22,22,11,22,11,11,11,11,11,22,11,22,11,11,11,11,11,22,11,22,11,11,11,11,11,11,11,22,11,11,11,11,11,11,11,22,11,11,11,11,11,11,11,22,11,11,11,11,11,11,11,22,11,11,11,11,11,11,11,22,11,11,11,11,11,11,11,22,11,11,11,11,11,11,22,22),(13,13,13,13,13,13,13,13,13,13,13,13,13,13,13,13,13,13,13,13,13,13,13,13,13,13,13,13,13,13,13,13,13,13,13,13,13,13,13,13,13,13,13,13,13,13,13,13,13,13,13,13,13,13,13,13,13,13,13,13,13,13,13,13,13,20,20,13,13,13,13,13,13,20,20,13,13,13,13,13,13,20,20,13,13,20,20,13,13,20,20,13,13,20,20,13,13,20,20,13,13,20,20,13,13,20,20,20,20,20,20,13,13,20,20,20,20,20,20,13,13,13,13,13,13,13,13,13),(14,14,14,14,18,18,18,18,14,14,14,14,18,18,18,18,14,14,14,14,18,18,18,18,14,14,14,14,18,18,18,18,14,14,14,14,18,18,18,18,14,14,14,14,18,18,18,18,14,14,14,14,18,18,21,18,14,14,14,14,14,18,21,18,14,21,21,14,14,18,21,18,14,21,21,14,18,18,21,18,14,14,14,14,18,21,21,18,14,14,18,18,18,21,21,18,14,14,14,14,14,14,14,18,18,14,14,14,14,14,14,18,18,14,14,14,14,14,14,18,18,18,18,18,18,18,18,18),(14,14,14,14,18,18,18,18,14,14,14,14,18,18,18,18,14,14,14,14,18,18,18,18,14,14,14,14,18,18,18,18,14,14,14,14,18,18,18,18,14,14,14,14,18,18,18,18,14,14,14,14,18,18,14,18,14,14,14,14,14,18,14,18,14,14,14,14,14,18,14,18,14,14,14,14,18,18,14,18,14,14,14,14,18,14,14,18,14,14,18,18,18,14,14,18,14,14,14,14,14,14,14,18,18,14,14,14,14,14,14,18,18,14,14,14,14,14,14,18,18,18,18,18,18,18,18,18),(14,14,14,14,17,17,17,17,14,14,14,14,17,17,17,17,14,14,14,14,17,17,17,17,14,14,14,14,17,17,17,17,14,14,14,14,17,17,17,17,14,14,14,14,17,17,17,17,14,14,14,14,17,17,14,17,14,14,14,14,14,17,14,17,14,14,14,14,14,17,14,17,14,14,14,14,17,17,14,17,14,14,14,14,17,14,14,17,14,14,14,14,17,14,14,17,14,14,14,14,14,14,14,17,14,14,14,14,14,14,14,17,14,14,14,14,14,14,14,17,14,14,14,14,17,17,17,17)))
 	M6_CBEST = m6_dec2('33-aa--bb--cc--dd--ee--ff--gg5-;69-aa6-bb6-cc6-dd6-ee6-ff6-gg9-;65-aag5-avg5-oog5-osg5-olg5-olg5-otg12-', 0)
 	M6_MOD8 = (0,1,2,3,4,5,6,7,0,1,2,3,4,5,6,7)
-	M6_PAIR2 = ((0,1,2,-1,-1,-1,-1,-1),(-1,0,1,2,-1,-1,-1,-1),(-1,-1,0,1,12,-1,-1,-1),(-1,-1,-1,0,10,14,-1,-1),(-1,-1,-1,-1,0,1,2,-1),(-1,-1,-1,-1,-1,0,1,2),(13,-1,-1,-1,-1,-1,0,1),(11,15,-1,-1,-1,-1,-1,0))
+	M6_PAIR2 = ((0,-1,-1,-1,-1,-1,13,11),(1,0,-1,-1,-1,-1,-1,15),(2,1,0,-1,-1,-1,-1,-1),(-1,2,1,0,-1,-1,-1,-1),(-1,-1,12,10,0,-1,-1,-1),(-1,-1,-1,14,1,0,-1,-1),(-1,-1,-1,-1,2,1,0,-1),(-1,-1,-1,-1,-1,2,1,0))
 	tasks = [
 		[2, 0, 0, 'abcdef3g;abcdef3g3hijkl;amnnopqr;abcdess;abcdef3g3hij;amnno;abcdess;abcdeftu;abcdeftu;am3v4w;amnnopq;abcdef3g3h3x;abcy;abcdef3g3hijkl;am3v6z;abcdef3g3hijk;amnnopqr;amnn9A;abcdef3g3hi;amnnop;ab;am3v4w;abcdef3g3h3x;abcdBC;abcdBC;abcdeft;amnn9A;abcy;abcdB;am3v6z', 32], [2, 0, 1, 'a4bc;a4bcd;a4bcde;a4bcdef;a4bcdefg;a4bcdefg4h;a4bijjklmm;a4bijjn4o;a4bijjnpq;a4bijjnprs;a4bijjnprt3u;a4bijjnprtvv6w;a12x3yzzA3BCC4D;a12x3yzzE;a4bcdefgF;a12x3yzzAG;a4bijjnpq;a4bcdefg4h;a12x3yzzA3BCC4D;a12x3yzzA3B;a4bijjn4o;a4bijjnprtvv;a4bijjk;a4bcdefgF4H;a12x3yzzE;a4bijjnprs;a4biII;a4bijjnprtvv6w;a4bcdefJ;a4bcdeK;a12x;a4bijjklmm;a4bijjkl;a4biII3L;a4bcdeK;a4bcdefJ;a4biII3L;a12x3yzzAG;a12x3y;a4bijjnprt3u;a12x3yzzA3BCC;a4biII;a4bcdefgF4H', 64], [2, 0, 2, 'a8bc15d;a8bce22f;a8bceg;a8bcegh5i;a8bceghj;a8bceghjkk;a8b3lmm6n12o;a8b3lp12q;a8b3lprs;a8b3lprtu;a8b3lprtvw;a8b3lprtvxx7y;a19z4ABBCC5D;a19z4ABBCC5D;a8bceghjE;a19z3F;a8b3lprs;a19z4ABB5G;a8b3lmm6n12o;a8bceghjkk;a8b3lprtvxx7y;a8b3lprtvw8H;a8bce22f;a19z4ABBCC;a8b3lprtuI;a8b3lp12q;a8b3lprs;a8b3lprtuI;a8b3lmm;a8bceghjE4J;a19z4A3K;a8b3lprtvxx;a8bceLM7N;a19z4ABB5G;a8bc15d;a8bcegh5i;a8bceLM;a8bceL;a8bceghjE4J;a8b3lprtvw8H;a19z3F;a19z4A3K;a8bceLM7N;a8b3lmm6n', 96],
 		[2, 2, 0, '3a;3ab;3abc;3abcd;3abcde;3abcdef8g;3abcdef;3abcdef8g', 64], [2, 2, 1, '7a;7ab4c;7abd;7abde6f;7abdeg;7abdegh8i;7abdegh10j;7abdegh8i;7abde6f;7abdegh10j4k;7ab4c8l;7ab4c8l;7abdegh10j4k', 96], [2, 2, 2, 'a7b4c41d;a7be4f;a7begh;a7begi;a7begij6k;a7begij8l;a4mnno8p;a7b4c;a7be4f;a7begij8l;a7b4c41d;a4mnnoq21r;a4mnno8p;a4mnn42s;a4mtuu8v;a7begij6k;a7begh;a4mtuu8v;a4mtuu;a4mnnoq;a4mnn42s;a4mt;a4mnnoq21r', 96],
@@ -11042,22 +11042,25 @@ def m6_blk_setup():
 			else:
 				c4 = r4b - y
 				c8 = r8b - y
-			r_c.append((ab, l0, cx, c4, c8, bm, rp0_l[bm][l0], cx8 + cy, cx12 + cy, cx * 8 + cy, cx * 12 + cy))
+			r_c.append((ab, l0, c4, c8, bm, rp0_l[bm][l0], cx8 + cy, cx12 + cy, cx * 8 + cy, cx * 12 + cy))
 		cellt.append(r_c)
 	btei = [(0, 0)]
 	for _q in range(1, 96):
 		g_q = (_q - 1) // 16
 		btei.append(((g_q + 1) * 16, g_q))
-	g8t = None
+	g8t = []
 	m8s = []
 	for _sg in range(8):
 		_row = []
+		_r2 = []
 		for _sp in range(8):
 			_bs = []
 			for _of in range(_sp):
 				_bs.append((_sg + _of) % 8)
 			_row.append(_bs)
+			_r2.append(_bs[1:])
 		m8s.append(_row)
+		g8t.append(_r2)
 	return [rby, rpos, cby, cpos, m6s, r0, base_t, btei, g8t, m8s, cellt, M6_BEST_M, M6_DVS, M6_TBS, M6_DVC, M6_TBC, M6_CBEST, M6_MOD8, M6_PAIR2]
 
 def m6_get_4x8():
@@ -11272,13 +11275,13 @@ def alive(c, low, need):
 	v2[c] = f
 	v2[256] = f
 	front = []
-	cnt = 0
+	rem = need
 	for e in nb2[c]:
 		if oc[e] < low:
 			v2[e] = f
 			front.append(e)
-			cnt += 1
-	if cnt >= need:
+			rem -= 1
+	if rem <= 0:
 		return NOM
 	lim = low
 	while front:
@@ -11294,8 +11297,8 @@ def alive(c, low, need):
 							return NOM
 						v2[e] = f
 						aa(e)
-						cnt += 1
-						if cnt >= need:
+						rem -= 1
+						if not rem:
 							return NOM
 		front = ahead
 	return None
@@ -11340,10 +11343,10 @@ def sides(c, o, low, need):
 			if st0 == 0 and f0:
 				ahead = []
 				aa = ahead.append
-				if not p3m or len(f0) > 3:
-					lim0 = need
-				else:
+				if p3m and len(f0) <= 3:
 					lim0 = 22
+				else:
+					lim0 = need
 				v2_l[c] = l0
 				v2_l[256] = l0
 				for x in f0:
@@ -11376,10 +11379,10 @@ def sides(c, o, low, need):
 			if st1 == 0 and f1:
 				ahead = []
 				aa = ahead.append
-				if not p3m or len(f1) > 3:
-					lim1 = need
-				else:
+				if p3m and len(f1) <= 3:
 					lim1 = 22
+				else:
+					lim1 = need
 				v2_l[c] = l1
 				v2_l[256] = l1
 				for x in f1:
@@ -11973,31 +11976,19 @@ def dino_geo_chk4(ch, d0, n0, d1, n1, d2, n2, ld, ln, rd, st, low0, d5=0, n5=0):
 	c = ch
 	lim = low0
 	if n0:
-		if n0 == 1:
-			c = nbd[d0][c]
+		nb = nbd[d0]
+		for _j in range(n0):
+			c = nb[c]
 			if oc[c] >= lim:
 				return False
 			lim += 1
-		else:
-			nb = nbd[d0]
-			for _j in range(n0):
-				c = nb[c]
-				if oc[c] >= lim:
-					return False
-				lim += 1
 	if n1:
-		if n1 == 1:
-			c = nbd[d1][c]
+		nb = nbd[d1]
+		for _j in range(n1):
+			c = nb[c]
 			if oc[c] >= lim:
 				return False
 			lim += 1
-		else:
-			nb = nbd[d1]
-			for _j in range(n1):
-				c = nb[c]
-				if oc[c] >= lim:
-					return False
-				lim += 1
 	if n2:
 		if n2 == 1:
 			c = nbd[d2][c]
@@ -12026,17 +12017,12 @@ def dino_geo_chk4(ch, d0, n0, d1, n1, d2, n2, ld, ln, rd, st, low0, d5=0, n5=0):
 					return False
 				lim += 1
 	if st:
-		if st == 1:
-			c = nbd[rd][c]
+		nb = nbd[rd]
+		for _j in range(st):
+			c = nb[c]
 			if oc[c] >= lim:
 				return False
-		else:
-			nb = nbd[rd]
-			for _j in range(st):
-				c = nb[c]
-				if oc[c] >= lim:
-					return False
-				lim += 1
+			lim += 1
 	if n5:
 		nb = nbd[d5]
 		for _j in range(n5):
@@ -12095,33 +12081,27 @@ def dino_find_dip(ch, ca, ca_m, u, tail, tt, n_ch, ch_h, ht_off, k, occ_i):
 			if umin <= tail + 1:
 				return (None, occ_i)
 			tot = n0 + n1 + ln + st
-			ck = tt + tot + DIP_MIN_SAVE - 1
+			ck = tt + tot + 1
 			if ck >= n_ch or ch_h[ck] > ca_m:
 				return (None, occ_i)
 			reju = ub + idx_l[7][ry]
 			tta = tt + tot - 1
-			tn = umin - k + 1
-			if tta < n_ch and ch_h[tta] < tn:
-				tn = ch_h[tta]
-			if reju > tn + 252:
+			if reju > umin - k + 253 or (tta < n_ch and reju - 252 > ch_h[tta]):
 				return (None, occ_i)
 			if occ_i < n_ch:
 				occ_i = dino_sync_occ(occ_i, tt, n_ch, ch_h, ht_off)
 			if dino_geo_chk4(ch, d0, n0, d1, n1, 0, 0, ld, ln, rd, st, ht_off + tt):
-				return ((d0, n0, d1, n1, 0, 0, ld, ln, rd, st, reju, umin), occ_i)
+				return ((((d0, n0), (d1, n1), (ld, ln), (rd, st)), reju, umin), occ_i)
 			if ln == 0:
 				ck_x = ck + 1
 				if ck_x < n_ch and ch_h[ck_x] <= ca_m and ay <= 14:
 					umin_x = umin - 8
 					if umin_x > tail + 1:
 						tta_x = tta + 1
-						tn_x = umin_x - k + 1
-						if tta_x < n_ch and ch_h[tta_x] < tn_x:
-							tn_x = ch_h[tta_x]
 						reju_x = ub + idx_l[7][ay + 1]
-						if reju_x <= tn_x + 252:
+						if reju_x <= umin_x - k + 253 and (tta_x >= n_ch or reju_x - 252 <= ch_h[tta_x]):
 							if dino_geo_chk4(ch, 0, n1, 1, n0, 0, 0, 0, 1, 3, st, ht_off + tt):
-								return ((0, n1, 1, n0, 0, 0, 0, 1, 3, st, reju_x, umin_x), occ_i)
+								return ((((0, n1), (1, n0), (0, 1), (3, st)), reju_x, umin_x), occ_i)
 			return (None, occ_i)
 		if ca >= ch + 8:
 			return (None, occ_i)
@@ -12172,33 +12152,27 @@ def dino_find_dip(ch, ca, ca_m, u, tail, tt, n_ch, ch_h, ht_off, k, occ_i):
 			if umin <= tail + 1:
 				return (None, occ_i)
 			tot = n0 + n1 + ln + st
-			ck = tt + tot + DIP_MIN_SAVE - 1
+			ck = tt + tot + 1
 			if ck >= n_ch or ch_h[ck] > ca_m:
 				return (None, occ_i)
 			reju = ub + idx_l[8][ry]
 			tta = tt + tot - 1
-			tn = umin - k + 1
-			if tta < n_ch and ch_h[tta] < tn:
-				tn = ch_h[tta]
-			if reju > tn + 252:
+			if reju > umin - k + 253 or (tta < n_ch and reju - 252 > ch_h[tta]):
 				return (None, occ_i)
 			if occ_i < n_ch:
 				occ_i = dino_sync_occ(occ_i, tt, n_ch, ch_h, ht_off)
 			if dino_geo_chk4(ch, d0, n0, d1, n1, 0, 0, ld, ln, rd, st, ht_off + tt):
-				return ((d0, n0, d1, n1, 0, 0, ld, ln, rd, st, reju, umin), occ_i)
+				return ((((d0, n0), (d1, n1), (ld, ln), (rd, st)), reju, umin), occ_i)
 			if ln == 0:
 				ck_x = ck + 1
 				if ck_x < n_ch and ch_h[ck_x] <= ca_m and ay >= 1:
 					umin_x = umin - 8
 					if umin_x > tail + 1:
 						tta_x = tta + 1
-						tn_x = umin_x - k + 1
-						if tta_x < n_ch and ch_h[tta_x] < tn_x:
-							tn_x = ch_h[tta_x]
 						reju_x = ub + idx_l[8][ay - 1]
-						if reju_x <= tn_x + 252:
+						if reju_x <= umin_x - k + 253 and (tta_x >= n_ch or reju_x - 252 <= ch_h[tta_x]):
 							if dino_geo_chk4(ch, 2, n1, 3, n0, 0, 0, 2, 1, 1, st, ht_off + tt):
-								return ((2, n1, 3, n0, 0, 0, 2, 1, 1, st, reju_x, umin_x), occ_i)
+								return ((((2, n1), (3, n0), (2, 1), (1, st)), reju_x, umin_x), occ_i)
 			return (None, occ_i)
 		if ca >= ch + 8:
 			return (None, occ_i)
@@ -12226,25 +12200,22 @@ def dino_find_dip(ch, ca, ca_m, u, tail, tt, n_ch, ch_h, ht_off, k, occ_i):
 		hd = 1
 		adx = dx
 	tot0 = 2 * ady + adx
-	ck0 = tt + tot0 + DIP_MIN_SAVE - 1
+	ck0 = tt + tot0 + 1
 	if ck0 >= n_ch or ch_h[ck0] > ca_m:
 		return (None, occ_i)
 	idx_l = IDX
-	tn_b = umin - k + 1
+	tn_b2 = umin - k + 253
 	low0 = ht_off + tt
 	if adx > 0:
 		_f1 = False
 		if ady > 0 and idx_l[ax][hy] > ch:
 			reju = ub + idx_l[ax][hy]
 			tta = tt + tot0 - 1
-			tn = tn_b
-			if tta < n_ch and ch_h[tta] < tn:
-				tn = ch_h[tta]
-			if reju <= tn + 252:
+			if reju <= tn_b2 and (tta >= n_ch or reju - 252 <= ch_h[tta]):
 				if occ_i < n_ch:
 					occ_i = dino_sync_occ(occ_i, tt, n_ch, ch_h, ht_off)
 				if dino_geo_chk4(ch, hd, adx - 1, vdir, ady, hd, 1, 0, 0, rdir, ady, low0):
-					return ((hd, adx - 1, vdir, ady, hd, 1, 0, 0, rdir, ady, reju, umin), occ_i)
+					return ((((hd, adx - 1), (vdir, ady), (hd, 1), (rdir, ady)), reju, umin), occ_i)
 				_f1 = True
 		if ry >= 0 and ry <= 15:
 			ck1 = ck0 + 1
@@ -12253,22 +12224,21 @@ def dino_find_dip(ch, ca, ca_m, u, tail, tt, n_ch, ch_h, ht_off, k, occ_i):
 			if not _f1:
 				reju = ub + idx_l[ax][ry]
 				tta = tt + tot0
-				tn = tn_b
-				if tta < n_ch and ch_h[tta] < tn:
-					tn = ch_h[tta]
-				if reju <= tn + 252:
+				if reju <= tn_b2 and (tta >= n_ch or reju - 252 <= ch_h[tta]):
 					if occ_i < n_ch:
 						occ_i = dino_sync_occ(occ_i, tt, n_ch, ch_h, ht_off)
 					if dino_geo_chk4(ch, hd, adx - 1, vdir, ady, hd, 1, 0, 0, rdir, ady + 1, low0):
-						return ((hd, adx - 1, vdir, ady, hd, 1, 0, 0, rdir, ady + 1, reju, umin), occ_i)
+						return ((((hd, adx - 1), (vdir, ady), (hd, 1), (rdir, ady + 1)), reju, umin), occ_i)
 	if ry < 0 or ry > 15:
 		return (None, occ_i)
 	ck2 = ck0 + 2
 	if ck2 < n_ch and ch_h[ck2] <= ca_m:
 		tta = tt + tot0 + 1
-		tn = tn_b
-		if tta < n_ch and ch_h[tta] < tn:
-			tn = ch_h[tta]
+		tn = tn_b2
+		if tta < n_ch:
+			_tv = ch_h[tta] + 252
+			if _tv < tn:
+				tn = _tv
 		if adx > 0:
 			if dx > 0:
 				ax2 = ax + 1
@@ -12278,11 +12248,11 @@ def dino_find_dip(ch, ca, ca_m, u, tail, tt, n_ch, ch_h, ht_off, k, occ_i):
 				ld2 = 3
 			if ax2 >= xlo and ax2 <= xhi:
 				reju = ub + idx_l[ax2][ry]
-				if reju <= tn + 252:
+				if reju <= tn:
 					if occ_i < n_ch:
 						occ_i = dino_sync_occ(occ_i, tt, n_ch, ch_h, ht_off)
 					if dino_geo_chk4(ch, hd, adx, vdir, ady, 0, 0, ld2, 1, rdir, ady + 1, low0):
-						return ((hd, adx, vdir, ady, 0, 0, ld2, 1, rdir, ady + 1, reju, umin), occ_i)
+						return ((((hd, adx), (vdir, ady), (ld2, 1), (rdir, ady + 1)), reju, umin), occ_i)
 			ck3 = ck0 + 3
 			if ck3 < n_ch and ch_h[ck3] <= ca_m:
 				c1 = NB_D[rdir][ch]
@@ -12292,31 +12262,25 @@ def dino_find_dip(ch, ca, ca_m, u, tail, tt, n_ch, ch_h, ht_off, k, occ_i):
 					if adx >= 2:
 						reju = ub + idx_l[ax][ry]
 						tta = tt + tot0 + 2
-						tn = tn_b
-						if tta < n_ch and ch_h[tta] < tn:
-							tn = ch_h[tta]
-						if reju <= tn + 252:
+						if reju <= tn_b2 and (tta >= n_ch or reju - 252 <= ch_h[tta]):
 							if dino_geo_chk4(c1, hd, adx - 1, vdir, ady + 1, hd, 1, 0, 0, rdir, ady + 1, low0 + 1):
-								return ((rdir, 1, hd, adx - 1, vdir, ady + 1, hd, 1, rdir, ady + 1, reju, umin), occ_i)
+								return ((((rdir, 1), (hd, adx - 1), (vdir, ady + 1), (hd, 1), (rdir, ady + 1)), reju, umin), occ_i)
 					ck4 = ck0 + 4
 					if ck4 < n_ch and ch_h[ck4] <= ca_m and ax2 >= xlo and ax2 <= xhi:
 						tta = tt + tot0 + 3
-						tn = tn_b
-						if tta < n_ch and ch_h[tta] < tn:
-							tn = ch_h[tta]
 						reju = ub + idx_l[ax2][ry]
-						if reju <= tn + 252:
+						if reju <= tn_b2 and (tta >= n_ch or reju - 252 <= ch_h[tta]):
 							if dino_geo_chk4(ch, rdir, 1, hd, adx, vdir, ady + 1, ld2, 1, rdir, ady + 1, low0):
-								return ((rdir, 1, hd, adx, vdir, ady + 1, ld2, 1, rdir, ady + 1, reju, umin), occ_i)
+								return ((((rdir, 1), (hd, adx), (vdir, ady + 1), (ld2, 1), (rdir, ady + 1)), reju, umin), occ_i)
 		else:
 			for ax2, ld2 in ((ax + 1, 1), (ax - 1, 3)):
 				if ax2 >= xlo and ax2 <= xhi:
 					reju = ub + idx_l[ax2][ry]
-					if reju <= tn + 252:
+					if reju <= tn:
 						if occ_i < n_ch:
 							occ_i = dino_sync_occ(occ_i, tt, n_ch, ch_h, ht_off)
 						if dino_geo_chk4(ch, vdir, ady, 0, 0, 0, 0, ld2, 1, rdir, ady + 1, low0):
-							return ((vdir, ady, 0, 0, 0, 0, ld2, 1, rdir, ady + 1, reju, umin), occ_i)
+							return ((((vdir, ady), (ld2, 1), (rdir, ady + 1)), reju, umin), occ_i)
 	if adx > 0 and ady > 0:
 		umin_v = umin - 8
 		if umin_v > tail + 1:
@@ -12332,34 +12296,28 @@ def dino_find_dip(ch, ca, ca_m, u, tail, tt, n_ch, ch_h, ht_off, k, occ_i):
 				bd = 1
 			if ay2 >= 0 and ay2 <= 15 and bx >= xlo and bx <= xhi:
 				tot_s = 2 * ady + 2 * adx + 3
-				ck_s = tt + tot_s + DIP_MIN_SAVE - 1
+				ck_s = tt + tot_s + 1
 				if ck_s < n_ch and ch_h[ck_s] <= ca_m:
 					c_a2 = NB_D[vdir][ca]
 					_fs = False
 					if idx_l[bx][hy] > ch:
 						reju_s = ub + idx_l[bx][hy]
 						tta_s = tt + tot_s - 1
-						tn_s = umin_v - k + 1
-						if tta_s < n_ch and ch_h[tta_s] < tn_s:
-							tn_s = ch_h[tta_s]
-						if reju_s <= tn_s + 252:
+						if reju_s <= umin_v - k + 253 and (tta_s >= n_ch or reju_s - 252 <= ch_h[tta_s]):
 							if occ_i < n_ch:
 								occ_i = dino_sync_occ(occ_i, tt, n_ch, ch_h, ht_off)
 							if occ[c_a2] < low0 + ady + adx - 2 and dino_geo_chk4(ch, vdir, ady, hd, adx, vdir, 1, bd, adx + 1, rdir, ady + 1, low0):
-								return ((vdir, ady, hd, adx, vdir, 1, bd, adx + 1, rdir, ady + 1, reju_s, umin_v), occ_i)
+								return ((((vdir, ady), (hd, adx), (vdir, 1), (bd, adx + 1), (rdir, ady + 1)), reju_s, umin_v), occ_i)
 							_fs = True
 					ck_s2 = ck_s + 1
 					if not _fs and ck_s2 < n_ch and ch_h[ck_s2] <= ca_m:
 						reju_s = ub + idx_l[bx][ry]
 						tta_s = tt + tot_s
-						tn_s = umin_v - k + 1
-						if tta_s < n_ch and ch_h[tta_s] < tn_s:
-							tn_s = ch_h[tta_s]
-						if reju_s <= tn_s + 252:
+						if reju_s <= umin_v - k + 253 and (tta_s >= n_ch or reju_s - 252 <= ch_h[tta_s]):
 							if occ_i < n_ch:
 								occ_i = dino_sync_occ(occ_i, tt, n_ch, ch_h, ht_off)
 							if occ[c_a2] < low0 + ady + adx - 2 and dino_geo_chk4(ch, vdir, ady, hd, adx, vdir, 1, bd, adx + 1, rdir, ady + 2, low0):
-								return ((vdir, ady, hd, adx, vdir, 1, bd, adx + 1, rdir, ady + 2, reju_s, umin_v), occ_i)
+								return ((((vdir, ady), (hd, adx), (vdir, 1), (bd, adx + 1), (rdir, ady + 2)), reju_s, umin_v), occ_i)
 	if ady > 0:
 		_ck_g = tt + 2 * ady + 12
 		if _ck_g < n_ch and ch_h[_ck_g] <= ca_m:
@@ -12404,14 +12362,11 @@ def dino_find_dip(ch, ca, ca_m, u, tail, tt, n_ch, ch_h, ht_off, k, occ_i):
 							if _ck_c < n_ch and ch_h[_ck_c] <= ca_m:
 								_reju_c = ub + idx_l[_xr][hy]
 								_tta_c = tt + _tot_c - 1
-								_tn_c = umin_v - k + 1
-								if _tta_c < n_ch and ch_h[_tta_c] < _tn_c:
-									_tn_c = ch_h[_tta_c]
-								if _reju_c <= _tn_c + 252:
+								if _reju_c <= umin_v - k + 253 and (_tta_c >= n_ch or _reju_c - 252 <= ch_h[_tta_c]):
 									if occ_i < n_ch:
 										occ_i = dino_sync_occ(occ_i, tt, n_ch, ch_h, ht_off)
 									if dino_geo_chk4(ch, _d1, _n1, vdir, ady, _d3, _n3, vdir, 1, _d5, _n5, low0, rdir, ady + 1):
-										return ((_d1, _n1, vdir, ady, _d3, _n3, vdir, 1, _d5, _n5, rdir, ady + 1, _reju_c, umin_v), occ_i)
+										return ((((_d1, _n1), (vdir, ady), (_d3, _n3), (vdir, 1), (_d5, _n5), (rdir, ady + 1)), _reju_c, umin_v), occ_i)
 									_fc = True
 						if not _fc and ry >= 0 and ry <= 15:
 							_tot_c = _base_n + ady + 2
@@ -12419,14 +12374,11 @@ def dino_find_dip(ch, ca, ca_m, u, tail, tt, n_ch, ch_h, ht_off, k, occ_i):
 							if _ck_c < n_ch and ch_h[_ck_c] <= ca_m:
 								_reju_c = ub + idx_l[_xr][ry]
 								_tta_c = tt + _tot_c - 1
-								_tn_c = umin_v - k + 1
-								if _tta_c < n_ch and ch_h[_tta_c] < _tn_c:
-									_tn_c = ch_h[_tta_c]
-								if _reju_c <= _tn_c + 252:
+								if _reju_c <= umin_v - k + 253 and (_tta_c >= n_ch or _reju_c - 252 <= ch_h[_tta_c]):
 									if occ_i < n_ch:
 										occ_i = dino_sync_occ(occ_i, tt, n_ch, ch_h, ht_off)
 									if dino_geo_chk4(ch, _d1, _n1, vdir, ady, _d3, _n3, vdir, 1, _d5, _n5, low0, rdir, ady + 2):
-										return ((_d1, _n1, vdir, ady, _d3, _n3, vdir, 1, _d5, _n5, rdir, ady + 2, _reju_c, umin_v), occ_i)
+										return ((((_d1, _n1), (vdir, ady), (_d3, _n3), (vdir, 1), (_d5, _n5), (rdir, ady + 2)), _reju_c, umin_v), occ_i)
 	return (None, occ_i)
 
 def play():
@@ -12541,9 +12493,6 @@ def play():
 	f_hs = hist
 	while k < FREE_LIMIT and not done:
 		if ch == ca:
-			if last:
-				done = True
-				break
 			k += 1
 			ax, ay = nxt
 			ca = f_idx[ax][ay]
@@ -12568,12 +12517,10 @@ def play():
 				if done:
 					break
 				ch = ca
-				if get_entity_type() != e_apple:
-					done = True
-					break
 				nxt = measure()
 				if nxt == None:
-					last = True
+					done = True
+					break
 				continue
 		dx = ax - f_px[ch]
 		dy = ay - f_py[ch]
@@ -12625,12 +12572,10 @@ def play():
 		for x in mk:
 			f_bd[x] = t
 		if ch == ca:
-			if get_entity_type() != e_apple:
-				done = True
-				break
 			nxt = measure()
 			if nxt == None:
-				last = True
+				done = True
+				break
 	get_tables()
 	# from here on the move history is kept by move count: the last k moves copied over
 
@@ -12656,11 +12601,7 @@ def play():
 	l_oc = occ
 	l_bd = bad
 	l_nb2 = NB2
-	l_cor = COR
-	l_mt = MT
-	l_mt2 = MT2
 	l_dr = DIRS
-	l_hs = hist
 	l_st = M6_LIN_STEP
 	sm2 = S - 2
 	sm2_k = sm2 - k
@@ -12765,12 +12706,10 @@ def play():
 			for x in mk:
 				l_bd[x] = t
 		if ch == ca:
-			if get_entity_type() != e_apple:
-				done = True
-				break
 			nxt = measure()
 			if nxt == None:
-				last = True
+				done = True
+				break
 		if m >= k:
 			break
 	tu = U_TAB
@@ -12819,21 +12758,16 @@ def play():
 		tt = n_ch - k
 		tail = ch_h[tt]
 		if ca_m >= tail:
-			if tail + 256 - u <= 1:
+			if u - tail >= 255:
 				done = True
 				break
 			if k <= DIP_K_MAX and ca_m > tail:
 				_found, occ_i = dino_find_dip(ch, ca, ca_m, u, tail, tt, n_ch, ch_h, ht_off, k, occ_i)
 				if _found != None:
-					if len(_found) == 12:
-						_d0, _n0, _d1, _n1, _d2, _n2, _ld, _ln, _rd, _st, rejoin_u, u_min = _found
-						_d5 = 0
-						_n5 = 0
-					else:
-						_d0, _n0, _d1, _n1, _d2, _n2, _ld, _ln, _rd, _st, _d5, _n5, rejoin_u, u_min = _found
+					_legs, rejoin_u, u_min = _found
 					_ti = ht_off + n_ch - 1
-					for _dd, _nn in ((_d0, _n0), (_d1, _n1), (_d2, _n2), (_ld, _ln), (_rd, _st), (_d5, _n5)):
-						if _nn and not done:
+					for _dd, _nn in _legs:
+						if _nn:
 							_ww = p4_dr[_dd]
 							_nb = p4_nbd[_dd]
 							for _j in range(_nn):
@@ -12843,9 +12777,6 @@ def play():
 								p4_oc[ch] = _ti
 								ap(u_min)
 								if ch == ca:
-									if get_entity_type() != e_apple:
-										done = True
-										break
 									nxt = measure()
 									if nxt == None:
 										last = True
@@ -12853,6 +12784,8 @@ def play():
 										break
 									ca = c_idx[nxt[0]][nxt[1]]
 									k += 1
+							if done:
+								break
 					if done:
 						break
 					occ_i = len(ch_h)
@@ -12872,42 +12805,40 @@ def play():
 				tu_c = tu_d
 			else:
 				tu_c = tu
-			if k >= 16:
-				while ca_m >= ch_h[tt + 15]:
-					for tail in ch_h[tt:tt + 16]:
-						d_nx, k_u1, k_sd2, k_sw2m, d_sw2, k_st2, k_sd1, d_sw1, k_st1, k_g2, k_sw2u = tu_c[u]
-						if k_sd2 >= tail:
-							move(d_nx)
-							u = k_u1
-						elif tail <= k_sw2m:
-							move(d_sw2)
-							u = k_st2
-						elif k_sd1 < tail:
-							move(d_sw1)
-							u = k_st1
-						else:
-							move(d_nx)
-							u = k_u1
-						ap(u)
-					tt += 16
-			if k >= 8:
-				if ca_m >= ch_h[tt + 7]:
-					for tail in ch_h[tt:tt + 8]:
-						d_nx, k_u1, k_sd2, k_sw2m, d_sw2, k_st2, k_sd1, d_sw1, k_st1, k_g2, k_sw2u = tu_c[u]
-						if k_sd2 >= tail:
-							move(d_nx)
-							u = k_u1
-						elif tail <= k_sw2m:
-							move(d_sw2)
-							u = k_st2
-						elif k_sd1 < tail:
-							move(d_sw1)
-							u = k_st1
-						else:
-							move(d_nx)
-							u = k_u1
-						ap(u)
-					tt += 8
+			while ca_m >= ch_h[tt + 15]:
+				for tail in ch_h[tt:tt + 16]:
+					d_nx, k_u1, k_sd2, k_sw2m, d_sw2, k_st2, k_sd1, d_sw1, k_st1, k_g2, k_sw2u = tu_c[u]
+					if k_sd2 >= tail:
+						move(d_nx)
+						u = k_u1
+					elif tail <= k_sw2m:
+						move(d_sw2)
+						u = k_st2
+					elif k_sd1 < tail:
+						move(d_sw1)
+						u = k_st1
+					else:
+						move(d_nx)
+						u = k_u1
+					ap(u)
+				tt += 16
+			if ca_m >= ch_h[tt + 7]:
+				for tail in ch_h[tt:tt + 8]:
+					d_nx, k_u1, k_sd2, k_sw2m, d_sw2, k_st2, k_sd1, d_sw1, k_st1, k_g2, k_sw2u = tu_c[u]
+					if k_sd2 >= tail:
+						move(d_nx)
+						u = k_u1
+					elif tail <= k_sw2m:
+						move(d_sw2)
+						u = k_st2
+					elif k_sd1 < tail:
+						move(d_sw1)
+						u = k_st1
+					else:
+						move(d_nx)
+						u = k_u1
+					ap(u)
+				tt += 8
 			tail = ch_h[tt]
 			while ca_m >= tail:
 				d_nx, k_u1, k_sd2, k_sw2m, d_sw2, k_st2, k_sd1, d_sw1, k_st1, k_g2, k_sw2u = tu_c[u]
@@ -12955,12 +12886,10 @@ def play():
 				u = k_u1
 			ap(u)
 		ch = ca
-		if get_entity_type() != e_apple:
-			done = True
-			break
 		nxt = measure()
 		if nxt == None:
-			last = True
+			done = True
+			break
 	t = ht_off + len(ch_h) - 1
 	if not done:
 		m6_get_4x8()
@@ -12970,6 +12899,7 @@ def play():
 		base_t = M6_BASE_T
 		btei = M6_BTEI
 		m8s = M6_M8S
+		m8s2 = M6_G8T
 		rpos = M6_RPOS
 		rpos0 = rpos[0]
 		best_mt = M6_BEST_M
@@ -12990,7 +12920,6 @@ def play():
 		blast = [-257, -257, -257, -257, -257, -257, -257, -257]
 		sst = [0, 1, 2, 3, 4, 5, 6, 7]
 		sdat = [base_t[0], base_t[1], base_t[2], base_t[3], base_t[4], base_t[5], base_t[6], base_t[7]]
-		sdirty = [False, False, False, False, False, False, False, False]
 		n_ch = len(ch_h)
 		if n_ch < dip_exp:
 			dino_sync_occ(occ_i, n_ch - 1 - k, n_ch, ch_h, ht_off)
@@ -13019,271 +12948,268 @@ def play():
 		if ch != ca:
 			nxt = (PX[ca], PY[ca])
 			k -= 1
-		if last:
+		if not last:
+			while k < ktm1:
+				k += 1
+				ax, ay = nxt
+				ab, la0, cla0, cla1, bm0_c, ia0_c, c_la1, c_la2, c_l10, c_l20 = cellt[ax][ay]
+				sa = sst[ab]
+				if sa == seg:
+					if c_sk == 0:
+						ia = c_pos[la0]
+						if ia > i:
+							if fr:
+								bid = dv0[c_sm][i]
+								if bid >= 0:
+									m2 = tb0[bid][la0]
+									if m2 != c_sm:
+										ia2 = rpos0[m2][la0]
+										if ia2 < ia:
+											dt_n = r0[seg][m2]
+											sdat[seg] = dt_n
+											c_dir, c_suf, c_pref, c_pos, c_ex, c_s32, c_sl, c_sk, c_sm = dt_n
+											ia = ia2
+							for q in c_dir[i:ia]:
+								move(q)
+							t += ia - i
+							i = ia
+							nxt = measure()
+							if nxt == None:
+								last = True
+								break
+							continue
+					elif c_sk < 0:
+						if c_sl == 2:
+							la = c_l10 + 4 * (ab - sa)
+						else:
+							la = c_l20 + 4 * (ab - sa)
+						ia = c_pos[la]
+						if ia > i:
+							if fr:
+								jn_s = c_sl - 1
+								bid = dvs[jn_s][c_sm][i]
+								if bid >= 0:
+									m2 = tbs[jn_s][bid][la]
+									if m2 != c_sm:
+										ia2 = rpos[jn_s][m2][la]
+										if ia2 < ia:
+											dt_n = rby[seg][jn_s][m2]
+											sdat[seg] = dt_n
+											c_dir, c_suf, c_pref, c_pos, c_ex, c_s32, c_sl, c_sk, c_sm = dt_n
+											ia = ia2
+							for q in c_dir[i:ia]:
+								move(q)
+							t += ia - i
+							i = ia
+							nxt = measure()
+							if nxt == None:
+								last = True
+								break
+							continue
+					else:
+						if c_sk <= 2:
+							cla = cla0
+						else:
+							cla = cla1
+						ia = c_pos[cla]
+						if ia > i:
+							if fr:
+								ct = (c_sk - 1) // 2
+								bid = dvc[ct][c_sm][i]
+								if bid >= 0:
+									m2 = tbc[ct][bid][cla]
+									if m2 != c_sm:
+										ia2 = cpos[ct][m2][cla]
+										if ia2 < ia:
+											dt_n = cby[c_sk - 1][m2]
+											sdat[seg] = dt_n
+											c_dir, c_suf, c_pref, c_pos, c_ex, c_s32, c_sl, c_sk, c_sm = dt_n
+											ia = ia2
+							for q in c_dir[i:ia]:
+								move(q)
+							t += ia - i
+							i = ia
+							nxt = measure()
+							if nxt == None:
+								last = True
+								break
+							continue
+				p_row = pair2[ab]
+				while True:
+					if i:
+						if c_sk == 0:
+							for q in c_suf[i]:
+								move(q)
+						else:
+							be_i, bi_i = btei[i]
+							if i < be_i:
+								for q in c_dir[i:be_i]:
+									move(q)
+							for q in c_suf[bi_i]:
+								move(q)
+						move(c_ex)
+						t += c_s32 - i
+					else:
+						for q in c_dir:
+							move(q)
+						move(c_ex)
+						t += c_s32
+					blast[seg] = t
+					if c_sl == 1:
+						seg = c_nxt1[seg]
+					else:
+						blast[c_nxt1[seg]] = t
+						if c_sl == 3:
+							blast[mod8[seg + 2]] = t
+						seg = mod8[seg + c_sl]
+					i = 0
+					fr = False
+					c_dir, c_suf, c_pref, c_pos, c_ex, c_s32, c_sl, c_sk, c_sm = sdat[seg]
+					p = p_row[seg]
+					if p < 0:
+						if c_sk == 0:
+							while True:
+								for q in c_dir:
+									move(q)
+								move(c_ex)
+								t += 32
+								blast[seg] = t
+								seg = c_nxt1[seg]
+								c_dir, c_suf, c_pref, c_pos, c_ex, c_s32, c_sl, c_sk, c_sm = sdat[seg]
+								p = p_row[seg]
+								if p >= 0 or c_sk != 0:
+									break
+						if p < 0:
+							low = t + 1 - k
+							if blast[seg] <= low:
+								bs2 = m8s2[seg][c_sl]
+								free = True
+								for b in bs2:
+									if blast[b] > low:
+										free = False
+										break
+								if free:
+									sst[seg] = seg
+									sdat[seg] = base_t[seg]
+									for b in bs2:
+										sst[b] = b
+										sdat[b] = base_t[b]
+									c_dir, c_suf, c_pref, c_pos, c_ex, c_s32, c_sl, c_sk, c_sm = base_t[seg]
+							continue
+					if p == 0 and c_sk == 0:
+						if blast[seg] <= t + 1 - k:
+							if bm0_c != c_sm:
+								dt_n = r0[seg][bm0_c]
+								sdat[seg] = dt_n
+								c_dir, c_suf, c_pref, c_pos, c_ex, c_s32, c_sl, c_sk, c_sm = dt_n
+							ia = ia0_c
+							fr = True
+						else:
+							ia = c_pos[la0]
+						if ia:
+							for q in c_pref[ia]:
+								move(q)
+							t += ia
+							i = ia
+						break
+					low = t + 1 - k
+					if blast[seg] <= low:
+						ck = 0
+						bm = 0
+						if p >= 10:
+							ck = p - 9
+							if ck <= 2:
+								cla = cla0
+								bm = cbest[0][cla]
+							else:
+								cla = cla1
+								bm = cbest[(ck - 1) // 2][cla]
+						if bm >= 0:
+							end_span = mod8[sa - seg + 8] + sdat[sa][6]
+							if end_span <= 7:
+								bs2 = m8s2[seg][end_span]
+								free = True
+								for b in bs2:
+									if blast[b] > low:
+										free = False
+										break
+								if free:
+									for b in bs2:
+										sst[b] = b
+										sdat[b] = base_t[b]
+									if ck == 0:
+										if p == 1:
+											la = c_la1
+										elif p == 2:
+											la = c_la2
+										else:
+											la = la0
+										bm = best_mt[p][la]
+										sst[seg] = seg
+										dt_n = rby[seg][p][bm]
+										sdat[seg] = dt_n
+										c_dir, c_suf, c_pref, c_pos, c_ex, c_s32, c_sl, c_sk, c_sm = dt_n
+										sa = seg
+										ia = c_pos[la]
+										fr = True
+										if p > 0:
+											sst[seg + 1] = seg
+											if p == 2:
+												sst[seg + 2] = seg
+											for q in c_dir[:ia]:
+												move(q)
+											t += ia
+											i = ia
+										elif ia:
+											for q in c_pref[ia]:
+												move(q)
+											t += ia
+											i = ia
+										break
+									clen = 2
+									if ck > 2:
+										clen = 3
+									dt_n = cby[ck - 1][bm]
+									sdat[seg] = dt_n
+									c_dir, c_suf, c_pref, c_pos, c_ex, c_s32, c_sl, c_sk, c_sm = dt_n
+									for b in m8s[seg][clen]:
+										sst[b] = seg
+									sa = seg
+									ia = c_pos[cla]
+									fr = True
+									for q in c_dir[:ia]:
+										move(q)
+									t += ia
+									i = ia
+									break
+					if seg == sa:
+						if c_sk < 0:
+							if c_sl == 2:
+								la = c_l10 + 4 * (ab - sa)
+							else:
+								la = c_l20 + 4 * (ab - sa)
+							ia = c_pos[la]
+						else:
+							if c_sk <= 2:
+								cla = cla0
+							else:
+								cla = cla1
+							ia = c_pos[cla]
+						if ia:
+							for q in c_dir[:ia]:
+								move(q)
+							t += ia
+							i = ia
+						break
+				nxt = measure()
+				if nxt == None:
+					last = True
+					break
+		if last or k >= ktm1:
 			if i < len(c_dir):
 				move(c_dir[i])
 			else:
 				move(c_ex)
-		while not last:
-			if k >= ktm1:
-				if i < len(c_dir):
-					move(c_dir[i])
-				else:
-					move(c_ex)
-				break
-			k += 1
-			ax, ay = nxt
-			ab, la0, c_par, cla0, cla1, bm0_c, ia0_c, c_la1, c_la2, c_l10, c_l20 = cellt[ax][ay]
-			sa = sst[ab]
-			ia = 999
-			if sa == seg:
-				if c_sk == 0:
-					ia = c_pos[la0]
-					if ia > i:
-						if fr:
-							bid = dv0[c_sm][i]
-							if bid >= 0:
-								m2 = tb0[bid][la0]
-								if m2 != c_sm:
-									ia2 = rpos0[m2][la0]
-									if ia2 < ia:
-										dt_n = r0[seg][m2]
-										sdat[seg] = dt_n
-										c_dir, c_suf, c_pref, c_pos, c_ex, c_s32, c_sl, c_sk, c_sm = dt_n
-										sdirty[seg] = True
-										ia = ia2
-						for q in c_dir[i:ia]:
-							move(q)
-						t += ia - i
-						i = ia
-						if get_entity_type() != e_apple:
-							break
-						nxt = measure()
-						if nxt == None:
-							if i < len(c_dir):
-								move(c_dir[i])
-							else:
-								move(c_ex)
-							break
-						continue
-				elif c_sk < 0:
-					if c_sl == 2:
-						la = c_l10 + 4 * (ab - sa)
-					else:
-						la = c_l20 + 4 * (ab - sa)
-					ia = c_pos[la]
-					if ia > i:
-						if fr:
-							jn_s = c_sl - 1
-							bid = dvs[jn_s][c_sm][i]
-							if bid >= 0:
-								m2 = tbs[jn_s][bid][la]
-								if m2 != c_sm:
-									ia2 = rpos[jn_s][m2][la]
-									if ia2 < ia:
-										dt_n = rby[seg][jn_s][m2]
-										sdat[seg] = dt_n
-										c_dir, c_suf, c_pref, c_pos, c_ex, c_s32, c_sl, c_sk, c_sm = dt_n
-										ia = ia2
-						for q in c_dir[i:ia]:
-							move(q)
-						t += ia - i
-						i = ia
-						if get_entity_type() != e_apple:
-							break
-						nxt = measure()
-						if nxt == None:
-							if i < len(c_dir):
-								move(c_dir[i])
-							else:
-								move(c_ex)
-							break
-						continue
-				else:
-					if c_sk <= 2:
-						cla = cla0
-					else:
-						cla = cla1
-					ia = c_pos[cla]
-					if ia > i:
-						if fr:
-							ct = (c_sk - 1) // 2
-							bid = dvc[ct][c_sm][i]
-							if bid >= 0:
-								m2 = tbc[ct][bid][cla]
-								if m2 != c_sm:
-									ia2 = cpos[ct][m2][cla]
-									if ia2 < ia:
-										dt_n = cby[c_sk - 1][m2]
-										sdat[seg] = dt_n
-										c_dir, c_suf, c_pref, c_pos, c_ex, c_s32, c_sl, c_sk, c_sm = dt_n
-										ia = ia2
-						for q in c_dir[i:ia]:
-							move(q)
-						t += ia - i
-						i = ia
-						if get_entity_type() != e_apple:
-							break
-						nxt = measure()
-						if nxt == None:
-							if i < len(c_dir):
-								move(c_dir[i])
-							else:
-								move(c_ex)
-							break
-						continue
-			while seg != sa or i > ia:
-				if i:
-					if c_sl == 1:
-						for q in c_suf[i]:
-							move(q)
-					else:
-						be_i, bi_i = btei[i]
-						if i < be_i:
-							for q in c_dir[i:be_i]:
-								move(q)
-						for q in c_suf[bi_i]:
-							move(q)
-					move(c_ex)
-					t += c_s32 - i
-				else:
-					for q in c_dir:
-						move(q)
-					move(c_ex)
-					t += c_s32
-				blast[seg] = t
-				if c_sl == 1:
-					seg = c_nxt1[seg]
-				else:
-					blast[c_nxt1[seg]] = t
-					if c_sl == 3:
-						blast[mod8[seg + 2]] = t
-					seg = mod8[seg + c_sl]
-				i = 0
-				fr = False
-				dt_c = sdat[seg]
-				p = pair2[seg][ab]
-				if p == 0 and dt_c[6] == 1:
-					if blast[seg] <= t + 1 - k:
-						if bm0_c != dt_c[8]:
-							dt_c = r0[seg][bm0_c]
-							sdat[seg] = dt_c
-							sdirty[seg] = True
-						sa = seg
-						ia = ia0_c
-						fr = True
-				elif p >= 0:
-					ck = 0
-					bm = 0
-					if p >= 10:
-						ck = p - 9
-						if ck <= 2:
-							cla = cla0
-							bm = cbest[0][cla]
-						else:
-							cla = cla1
-							bm = cbest[(ck - 1) // 2][cla]
-					if bm >= 0:
-						end_span = mod8[sa - seg + 8] + sdat[sa][6]
-						if end_span <= 7:
-							low = t + 1 - k
-							free = True
-							bs_sp = m8s[seg][end_span]
-							for b in bs_sp:
-								if blast[b] > low:
-									free = False
-									break
-							if free:
-								for b in bs_sp:
-									if b != seg:
-										if sst[b] != b:
-											sst[b] = b
-										if sdirty[b]:
-											sdat[b] = base_t[b]
-											sdirty[b] = False
-								if ck == 0:
-									if p == 1:
-										la = c_la1
-									elif p == 2:
-										la = c_la2
-									else:
-										la = la0
-									bm = best_mt[p][la]
-									sst[seg] = seg
-									dt_c = rby[seg][p][bm]
-									sdat[seg] = dt_c
-									sdirty[seg] = True
-									if p > 0:
-										sst[seg + 1] = seg
-										if p == 2:
-											sst[seg + 2] = seg
-									sa = seg
-									ia = dt_c[3][la]
-									fr = True
-								else:
-									clen = 2
-									if ck > 2:
-										clen = 3
-									dt_c = cby[ck - 1][bm]
-									sdat[seg] = dt_c
-									sdirty[seg] = True
-									for b in m8s[seg][clen]:
-										sst[b] = seg
-									sa = seg
-									ia = dt_c[3][cla]
-									fr = True
-				else:
-					sl_cur = dt_c[6]
-					if sl_cur > 1:
-						low = t + 1 - k
-						free = True
-						for b in m8s[seg][sl_cur]:
-							if blast[b] > low:
-								free = False
-								break
-						if free:
-							for b in m8s[seg][sl_cur]:
-								sst[b] = b
-								sdat[b] = base_t[b]
-								sdirty[b] = False
-							dt_c = base_t[seg]
-							if sa == seg:
-								sa = ab
-								ia = base_p0[la0]
-				c_dir, c_suf, c_pref, c_pos, c_ex, c_s32, c_sl, c_sk, c_sm = dt_c
-			if ia == 999:
-				if c_sk == 0:
-					ia = c_pos[la0]
-				elif c_sk < 0:
-					if c_sl == 2:
-						la = c_l10 + 4 * (ab - sa)
-					else:
-						la = c_l20 + 4 * (ab - sa)
-					ia = c_pos[la]
-				else:
-					if c_sk <= 2:
-						cla = cla0
-					else:
-						cla = cla1
-					ia = c_pos[cla]
-			if ia:
-				if c_sl == 1:
-					for q in c_pref[ia]:
-						move(q)
-				else:
-					for q in c_dir[:ia]:
-						move(q)
-				t += ia
-				i = ia
-			if get_entity_type() != e_apple:
-				break
-			nxt = measure()
-			if nxt == None:
-				if i < len(c_dir):
-					move(c_dir[i])
-				else:
-					move(c_ex)
-				break
 	change_hat(H_STRAW)
 	FALLS = num_items(I_PWR)
 	SPLITS = num_items(I_CAC)
