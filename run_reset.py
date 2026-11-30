@@ -364,16 +364,54 @@ def mixed_blk(i, d, n, w, lp, goal):
 	v0 = goal[I_CAR]
 	while num_items(I_CAR) < v0 and num_items(I_PWR) >= LP_PW:
 		if num_items(I_WOOD) < FL4_40 or num_items(I_HAY) < FL5_40:
-			for rx, ry in cells:
-				go_n(rx, ry, n)
-				e = get_entity_type()
-				if e and (e == E_GRASS or can_harvest()):
-					harvest()
-				if num_items(I_HAY) < FL5_40:
-					if get_ground_type() == G_SOIL:
+			_nh = num_items(I_HAY) < FL5_40
+			rx, ry = cells[0]
+			go_n(rx, ry, n)
+			e = get_entity_type()
+			if e:
+				harvest()
+			if _nh:
+				if get_ground_type() == G_SOIL:
+					plant(E_GRASS)
+				_cp = None
+				for _r in (1, 1, 1, 1, 0):
+					_cp = get_companion()
+					if not _cp or ((_cp[1][0] + _cp[1][1]) % 2 == 1 and _cp[0] != E_TREE):
+						break
+					if _r:
 						plant(E_GRASS)
-				else:
-					plant(E_TREE)
+			else:
+				plant(E_TREE)
+				if get_water() < 0.25 and num_items(I_WAT) >= 1:
+					use_item(I_WAT)
+				_cp = None
+				for _r in (1, 1, 1, 1, 0):
+					_cp = get_companion()
+					if not _cp or (_cp[1][0] + _cp[1][1]) % 2 == 1:
+						break
+					if _r:
+						harvest()
+						plant(E_TREE)
+			if _cp:
+				cc, (cx, cy) = _cp
+				go_n(cx, cy, n)
+				e2 = get_entity_type()
+				if e2 != cc and (e2 != E_CAR or (cx + cy) % 2 == 1):
+					if e2 and e2 != E_GRASS:
+						harvest()
+					if cc == E_GRASS:
+						if get_ground_type() == G_SOIL:
+							plant(E_GRASS)
+					elif cc != E_CAR or (num_items(I_WOOD) >= FL4 and num_items(I_HAY) >= FL5):
+						if cc == E_CAR and get_ground_type() != G_SOIL:
+							till()
+						plant(cc)
+				go_n(rx, ry, n)
+			while not can_harvest():
+				if not get_entity_type() or num_items(I_CAR) >= v0:
+					break
+			if can_harvest():
+				harvest()
 			continue
 		todo = []
 		for rx, ry in cells:
@@ -1250,8 +1288,9 @@ def mixed_ham(cl, m, n, k, lp, goal, fm, pi, di=0, dd=1):
 						till()
 					if plant(E_CAR):
 						PEND_C += y_car
-						if cw_ok and get_water() < WM_LO:
-							if num_items(I_WAT):
+						if cw_ok:
+							wv = get_water()
+							if (wv < WM_LO and num_items(I_WAT) >= 1) or (use_blk and wv < 0.50 and num_items(I_WAT) >= 10):
 								use_item(I_WAT)
 						if not use_blk or not wc or ce == E_CAR or co == E_CAR:
 							for _rr in (1, 0):
@@ -1282,9 +1321,9 @@ def mixed_ham(cl, m, n, k, lp, goal, fm, pi, di=0, dd=1):
 				elif c == E_TREE:
 					if plant(E_TREE):
 						PEND_W += y_tree
-						if get_water() < WM_LO:
-							if num_items(I_WAT):
-								use_item(I_WAT)
+						wv = get_water()
+						if (wv < WM_LO and num_items(I_WAT) >= 1) or (use_blk and wv < 0.50 and num_items(I_WAT) >= 10):
+							use_item(I_WAT)
 						if tr_q:
 							for _rr in r_t:
 								_cmp = get_companion()
@@ -1469,9 +1508,9 @@ def need_vars():
 			if drones() <= 2:
 				W_CUT = NV2 - 28000
 			else:
-				W_CUT = NV2 - 20000
+				W_CUT = NV2 - 4000
 	elif 10000 <= NV2 < 20000 and NV1 >= 15000:
-		W_CUT = NV2 - 6000
+		W_CUT = NV2 - 8000
 
 
 def choose3():
