@@ -1735,43 +1735,62 @@ def mz_try_cell(x, prb):
 		px = x % n
 		py = x // n
 		pr = []
-		if py < n1 and not (0 in ax):
-			pr.append((North, 0, x + n))
-		if px < n1 and not (1 in ax):
-			pr.append((East, 1, x + 1))
-		if py > 0 and not (2 in ax):
-			pr.append((South, 2, x - n))
-		if px > 0 and not (3 in ax):
-			pr.append((West, 3, x - 1))
+		if py < n1:
+			if not (0 in ax):
+				pr.append(North)
+		if px < n1:
+			if not (1 in ax):
+				pr.append(East)
+		if py > 0:
+			if not (2 in ax):
+				pr.append(South)
+		if px > 0:
+			if not (3 in ax):
+				pr.append(West)
 		if not pr:
 			prb[x] = None
 			return False
 		prb[x] = pr
 	got = False
-	for e in pr:
-		if can_move(e[0]):
+	for d in pr:
+		if can_move(d):
 			if not got:
 				got = True
 				adj = MZ_ADJ
 				ax = adj[x]
 				keep = []
-				for e0 in pr:
-					if e0 == e:
+				for d0 in pr:
+					if d0 == d:
 						break
-					keep.append(e0)
-			k = e[1]
-			y = e[2]
-			b = BACK[k]
+					keep.append(d0)
+			if d == North:
+				k = 0
+				y = x + MZ_N
+				b = 2
+				bd = South
+			elif d == East:
+				k = 1
+				y = x + 1
+				b = 3
+				bd = West
+			elif d == South:
+				k = 2
+				y = x - MZ_N
+				b = 0
+				bd = North
+			else:
+				k = 3
+				y = x - 1
+				b = 1
+				bd = East
 			ax.append(k)
 			if y in adj:
 				adj[y].append(b)
 				if y in prb:
 					py = prb[y]
 					if py:
-						for j in range(len(py)):
-							if py[j][1] == b:
-								py.pop(j)
-								break
+						if bd in py:
+							py.remove(bd)
 						if not py:
 							prb[y] = None
 			else:
@@ -1783,7 +1802,7 @@ def mz_try_cell(x, prb):
 					if len(MZ_PATH[x]) < MZ_RACE:
 						MZ_PATH[y] = MZ_PATH[x] + [k]
 		elif got:
-			keep.append(e)
+			keep.append(d)
 	if got:
 		if keep:
 			prb[x] = keep
@@ -1797,6 +1816,7 @@ def mz_relax_bfs(wk, paths, race, own_t):
 	adj = MZ_ADJ
 	dd = DD
 	bk = BACK
+	unlim = not MZ_FULL and MZ_N != 8
 	q = []
 	for x2 in wk:
 		if x2 in paths:
@@ -1804,7 +1824,7 @@ def mz_relax_bfs(wk, paths, race, own_t):
 			for k in adj[x2]:
 				y = x2 + dd[k]
 				if not (y in paths):
-					if (not MZ_FULL and MZ_N != 8) or lx2 < race:
+					if unlim or lx2 < race:
 						paths[y] = paths[x2] + [k]
 						q.append(y)
 				elif lx2 + 1 < len(paths[y]):
@@ -1815,17 +1835,20 @@ def mz_relax_bfs(wk, paths, race, own_t):
 					lx2 = len(paths[x2])
 					q.append(x2)
 	pref = None
+	_mi = 0
 	for x2 in q:
-		t3 = measure()
-		if t3 in own_t:
-			pref = t3
-			break
+		if _mi % 2 == 0:
+			t3 = measure()
+			if t3 in own_t:
+				pref = t3
+				break
+		_mi += 1
 		px = paths[x2]
 		L = len(px) + 1
 		for k in adj[x2]:
 			y = x2 + dd[k]
 			if not (y in paths):
-				if (not MZ_FULL and MZ_N != 8) or L <= race:
+				if unlim or L <= race:
 					paths[y] = px + [k]
 					q.append(y)
 			elif L < len(paths[y]):
@@ -2183,7 +2206,7 @@ def mz_serve3(goal, per, cost, g0, park):
 					for d_m in dw8[::-1]:
 						move(d_m)
 					cur = c
-				elif True:
+				else:
 					if is_m2 or via_d <= 11:
 						for _k in p[j:][::-1]:
 							move(rdirs[_k])
@@ -2215,8 +2238,6 @@ def mz_serve3(goal, per, cost, g0, park):
 								_x += dd[_k]
 								_st0 += 1
 						cur = _x
-				else:
-					cur = c
 			else:
 				mz_walk(cur, c, 9999)
 				cur = c
@@ -2267,16 +2288,23 @@ def mz_serve3(goal, per, cost, g0, park):
 				while nt == t:
 					nt = measure()
 				if nt in own_t:
-					if is_m2:
-						if mz_try_cell(c, prb):
-							pend_wk.append(c)
-							sc_re += 1
-							lm_brk = 0
-							lm8_pend.append(c)
-							MZ_SC = True
+					_cg = False
+					if c in prb:
+						_pr = prb[c]
+						if _pr:
+							for _d in _pr:
+								if can_move(_d):
+									mz_try_cell(c, prb)
+									_cg = True
+									break
 					elif mz_try_cell(c, prb):
+						_cg = True
+					if _cg:
 						pend_wk.append(c)
 						sc_re += 1
+						if is_m2:
+							lm_brk = 0
+							lm8_pend.append(c)
 						MZ_SC = True
 					pref_t = nt
 					continue
@@ -2285,7 +2313,16 @@ def mz_serve3(goal, per, cost, g0, park):
 				x = c
 				got = False
 				got_x = -1
-				if mz_try_cell(x, prb):
+				if x in prb:
+					_pr = prb[x]
+					if _pr:
+						for _d in _pr:
+							if can_move(_d):
+								mz_try_cell(x, prb)
+								got = True
+								got_x = x
+								break
+				elif mz_try_cell(x, prb):
 					got = True
 					got_x = x
 				wk = [x]
@@ -2303,7 +2340,16 @@ def mz_serve3(goal, per, cost, g0, park):
 							brk = True
 							pref_t = t2
 							break
-					if mz_try_cell(x, prb):
+					if x in prb:
+						_pr = prb[x]
+						if _pr:
+							for _d in _pr:
+								if can_move(_d):
+									mz_try_cell(x, prb)
+									got = True
+									got_x = x
+									break
+					elif mz_try_cell(x, prb):
 						got = True
 						got_x = x
 				if got:
@@ -2370,11 +2416,12 @@ def mz_serve3(goal, per, cost, g0, park):
 						lp_i = 0
 					intr_p = False
 					while lp_i < len(lp_q):
-						t3 = measure()
-						if t3 in own_t:
-							pref_t = t3
-							intr_p = True
-							break
+						if lp_i % 2 == 0:
+							t3 = measure()
+							if t3 in own_t:
+								pref_t = t3
+								intr_p = True
+								break
 						x = lp_q[lp_i]
 						lp_i += 1
 						px = lp_p[x]
@@ -2400,7 +2447,7 @@ def mz_serve3(goal, per, cost, g0, park):
 				go_for = cur == home and c in paths and len(paths[c]) <= race
 				if not go_for and cur == home and not MZ_FULL and not is_m2 and not (c in paths):
 					_gmd = abs(tx - cur % n) + abs(ty - cur // n)
-					if _gmd >= 2 and _gmd <= 3:
+					if _gmd >= 2 and _gmd <= 4:
 						w2g_tried = c
 						cur, _gpt, _gr = mz_gprobe(cur, tx, ty, c, t, _gmd, own_t, paths, goal_h, goal, lim, cost, is_m4, pend_wk)
 						if _gr == 0:
@@ -2971,7 +3018,16 @@ def mz_serve3(goal, per, cost, g0, park):
 				x = c
 				got = False
 				got_x = -1
-				if mz_try_cell(x, prb):
+				if x in prb:
+					_pr = prb[x]
+					if _pr:
+						for _d in _pr:
+							if can_move(_d):
+								mz_try_cell(x, prb)
+								got = True
+								got_x = x
+								break
+				elif mz_try_cell(x, prb):
 					got = True
 					got_x = x
 				wk = [x]
@@ -2989,7 +3045,16 @@ def mz_serve3(goal, per, cost, g0, park):
 							brk = True
 							pref_t = t2
 							break
-					if mz_try_cell(x, prb):
+					if x in prb:
+						_pr = prb[x]
+						if _pr:
+							for _d in _pr:
+								if can_move(_d):
+									mz_try_cell(x, prb)
+									got = True
+									got_x = x
+									break
+					elif mz_try_cell(x, prb):
 						got = True
 						got_x = x
 				if got:
@@ -8900,11 +8965,13 @@ def mz_explore_edges4(me, si, n, cost, goal, ret_state):
 	c = cx + cy * n
 	if get_entity_type() == E_TR and num_items(I_GOLD) < goal:
 		use_item(I_WS, cost)
-	exp_dl = get_time() + 3.8
+	exp_dl = get_time() + 3.4
 	h2 = n // 2
-	x0 = (me % 2) * h2
+	qx = me % 2
+	qy = me // 2
+	x0 = qx * h2
 	x1 = x0 + h2
-	y0 = (me // 2) * h2
+	y0 = qy * h2
 	y1 = y0 + h2
 	ost = []
 	for _sc in si:
@@ -8976,8 +9043,9 @@ def mz_explore_edges4(me, si, n, cost, goal, ret_state):
 			if nc in dp:
 				continue
 			move(dirs[k])
-			if get_entity_type() == E_TR and num_items(I_GOLD) < goal:
-				use_item(I_WS, cost)
+			if get_entity_type() == E_TR:
+				if num_items(I_GOLD) < goal:
+					use_item(I_WS, cost)
 			b = bk[k]
 			if ret_state:
 				adj[c].append(k)
@@ -8994,100 +9062,131 @@ def mz_explore_edges4(me, si, n, cost, goal, ret_state):
 			cx += dx_v[k]
 			cy += dy_v[k]
 			dp[c] = nd
-			tx = -1
-			bd = 999
-			for _ox, _oy, _osc in ost:
-				if not (_osc in hit_s):
-					_d = abs(cx - _ox) + abs(cy - _oy)
-					if _d < bd:
-						bd = _d
-						tx = _ox
-						ty = _oy
 			ks = []
 			ks2 = []
 			ks3 = []
-			in_x = cx >= x0 and cx < x1
-			in_y = cy >= y0 and cy < y1
-			if b != 0 and can_move(North):
-				nc = c + n
-				if not (nc in dp):
-					if nc in si:
-						dp[nc] = nd + 1
-						hit_s[nc] = True
-						if ret_state:
-							pd[nc] = 0
-							par[nc] = c
-							order.append(nc)
-							adj[c].append(0)
-							adj[nc] = [2]
+			in_x = (cx // h2) == qx
+			in_y = (cy // h2) == qy
+			if b != 0:
+				if can_move(North):
+					nc = c + n
+					if not (nc in dp):
+						if nc in si:
+							dp[nc] = nd + 1
+							hit_s[nc] = True
+							if ret_state:
+								pd[nc] = 0
+								par[nc] = c
+								order.append(nc)
+								adj[c].append(0)
+								adj[nc] = [2]
+							else:
+								edges.append((c, 0, nc, 2))
+							tx = -1
+							bd = 999
+							for _ox, _oy, _osc in ost:
+								if not (_osc in hit_s):
+									_d = abs(cx - _ox) + abs(cy - _oy)
+									if _d < bd:
+										bd = _d
+										tx = _ox
+										ty = _oy
+						elif in_x and (cy + 1) // h2 == qy:
+							ks3.append(0)
+						elif tx >= 0 and cy < ty:
+							ks2.append(0)
 						else:
-							edges.append((c, 0, nc, 2))
-					elif in_x and cy + 1 >= y0 and cy + 1 < y1:
-						ks3.append(0)
-					elif tx >= 0 and cy < ty:
-						ks2.append(0)
-					else:
-						ks.append(0)
-			if b != 1 and can_move(East):
-				nc = c + 1
-				if not (nc in dp):
-					if nc in si:
-						dp[nc] = nd + 1
-						hit_s[nc] = True
-						if ret_state:
-							pd[nc] = 1
-							par[nc] = c
-							order.append(nc)
-							adj[c].append(1)
-							adj[nc] = [3]
+							ks.append(0)
+			if b != 1:
+				if can_move(East):
+					nc = c + 1
+					if not (nc in dp):
+						if nc in si:
+							dp[nc] = nd + 1
+							hit_s[nc] = True
+							if ret_state:
+								pd[nc] = 1
+								par[nc] = c
+								order.append(nc)
+								adj[c].append(1)
+								adj[nc] = [3]
+							else:
+								edges.append((c, 1, nc, 3))
+							tx = -1
+							bd = 999
+							for _ox, _oy, _osc in ost:
+								if not (_osc in hit_s):
+									_d = abs(cx - _ox) + abs(cy - _oy)
+									if _d < bd:
+										bd = _d
+										tx = _ox
+										ty = _oy
+						elif in_y and (cx + 1) // h2 == qx:
+							ks3.append(1)
+						elif tx >= 0 and cx < tx:
+							ks2.append(1)
 						else:
-							edges.append((c, 1, nc, 3))
-					elif in_y and cx + 1 >= x0 and cx + 1 < x1:
-						ks3.append(1)
-					elif tx >= 0 and cx < tx:
-						ks2.append(1)
-					else:
-						ks.append(1)
-			if b != 2 and can_move(South):
-				nc = c - n
-				if not (nc in dp):
-					if nc in si:
-						dp[nc] = nd + 1
-						hit_s[nc] = True
-						if ret_state:
-							pd[nc] = 2
-							par[nc] = c
-							order.append(nc)
-							adj[c].append(2)
-							adj[nc] = [0]
+							ks.append(1)
+			if b != 2:
+				if can_move(South):
+					nc = c - n
+					if not (nc in dp):
+						if nc in si:
+							dp[nc] = nd + 1
+							hit_s[nc] = True
+							if ret_state:
+								pd[nc] = 2
+								par[nc] = c
+								order.append(nc)
+								adj[c].append(2)
+								adj[nc] = [0]
+							else:
+								edges.append((c, 2, nc, 0))
+							tx = -1
+							bd = 999
+							for _ox, _oy, _osc in ost:
+								if not (_osc in hit_s):
+									_d = abs(cx - _ox) + abs(cy - _oy)
+									if _d < bd:
+										bd = _d
+										tx = _ox
+										ty = _oy
+						elif in_x and (cy - 1) // h2 == qy:
+							ks3.append(2)
+						elif tx >= 0 and cy > ty:
+							ks2.append(2)
 						else:
-							edges.append((c, 2, nc, 0))
-					elif in_x and cy - 1 >= y0 and cy - 1 < y1:
-						ks3.append(2)
-					elif tx >= 0 and cy > ty:
-						ks2.append(2)
-					else:
-						ks.append(2)
-			if b != 3 and can_move(West):
-				nc = c - 1
-				if not (nc in dp):
-					if nc in si:
-						dp[nc] = nd + 1
-						hit_s[nc] = True
-						if ret_state:
-							pd[nc] = 3
-							par[nc] = c
-							order.append(nc)
-							adj[c].append(3)
-							adj[nc] = [1]
+							ks.append(2)
+			if b != 3:
+				if can_move(West):
+					nc = c - 1
+					if not (nc in dp):
+						if nc in si:
+							dp[nc] = nd + 1
+							hit_s[nc] = True
+							if ret_state:
+								pd[nc] = 3
+								par[nc] = c
+								order.append(nc)
+								adj[c].append(3)
+								adj[nc] = [1]
+							else:
+								edges.append((c, 3, nc, 1))
+							tx = -1
+							bd = 999
+							for _ox, _oy, _osc in ost:
+								if not (_osc in hit_s):
+									_d = abs(cx - _ox) + abs(cy - _oy)
+									if _d < bd:
+										bd = _d
+										tx = _ox
+										ty = _oy
+						elif in_y and (cx - 1) // h2 == qx:
+							ks3.append(3)
+						elif tx >= 0 and cx > tx:
+							ks2.append(3)
 						else:
-							edges.append((c, 3, nc, 1))
-					elif in_y and cx - 1 >= x0 and cx - 1 < x1:
-						ks3.append(3)
-					elif tx >= 0 and cx > tx:
-						ks2.append(3)
-					else:
-						ks.append(3)
+							ks.append(3)
 			if ks2:
 				ks += ks2
 			if ks3:
@@ -9188,78 +9287,82 @@ def mz_explore_edges(me, si, n, cost, goal, ret_state):
 			ks = []
 			hit = False
 			tie = False
-			if b != 0 and can_move(North):
-				nc = c + n
-				if not (nc in dp):
-					if nc in si:
-						dp[nc] = nd + 1
-						if ret_state:
-							pd[nc] = 0
-							par[nc] = c
-							order.append(nc)
-							adj[c].append(0)
-							adj[nc] = [2]
+			if b != 0:
+				if can_move(North):
+					nc = c + n
+					if not (nc in dp):
+						if nc in si:
+							dp[nc] = nd + 1
+							if ret_state:
+								pd[nc] = 0
+								par[nc] = c
+								order.append(nc)
+								adj[c].append(0)
+								adj[nc] = [2]
+							else:
+								edges.append((c, 0, nc, 2))
+							hit = True
+							if si[nc] < me:
+								tie = True
 						else:
-							edges.append((c, 0, nc, 2))
-						hit = True
-						if si[nc] < me:
-							tie = True
-					else:
-						ks.append(0)
-			if b != 1 and can_move(East):
-				nc = c + 1
-				if not (nc in dp):
-					if nc in si:
-						dp[nc] = nd + 1
-						if ret_state:
-							pd[nc] = 1
-							par[nc] = c
-							order.append(nc)
-							adj[c].append(1)
-							adj[nc] = [3]
+							ks.append(0)
+			if b != 1:
+				if can_move(East):
+					nc = c + 1
+					if not (nc in dp):
+						if nc in si:
+							dp[nc] = nd + 1
+							if ret_state:
+								pd[nc] = 1
+								par[nc] = c
+								order.append(nc)
+								adj[c].append(1)
+								adj[nc] = [3]
+							else:
+								edges.append((c, 1, nc, 3))
+							hit = True
+							if si[nc] < me:
+								tie = True
 						else:
-							edges.append((c, 1, nc, 3))
-						hit = True
-						if si[nc] < me:
-							tie = True
-					else:
-						ks.append(1)
-			if b != 2 and can_move(South):
-				nc = c - n
-				if not (nc in dp):
-					if nc in si:
-						dp[nc] = nd + 1
-						if ret_state:
-							pd[nc] = 2
-							par[nc] = c
-							order.append(nc)
-							adj[c].append(2)
-							adj[nc] = [0]
+							ks.append(1)
+			if b != 2:
+				if can_move(South):
+					nc = c - n
+					if not (nc in dp):
+						if nc in si:
+							dp[nc] = nd + 1
+							if ret_state:
+								pd[nc] = 2
+								par[nc] = c
+								order.append(nc)
+								adj[c].append(2)
+								adj[nc] = [0]
+							else:
+								edges.append((c, 2, nc, 0))
+							hit = True
+							if si[nc] < me:
+								tie = True
 						else:
-							edges.append((c, 2, nc, 0))
-						hit = True
-						if si[nc] < me:
-							tie = True
-					else:
-						ks.append(2)
-			if b != 3 and can_move(West):
-				nc = c - 1
-				if not (nc in dp):
-					if nc in si:
-						dp[nc] = nd + 1
-						if ret_state:
-							pd[nc] = 3
-							par[nc] = c
-							order.append(nc)
-							adj[c].append(3)
-							adj[nc] = [1]
+							ks.append(2)
+			if b != 3:
+				if can_move(West):
+					nc = c - 1
+					if not (nc in dp):
+						if nc in si:
+							dp[nc] = nd + 1
+							if ret_state:
+								pd[nc] = 3
+								par[nc] = c
+								order.append(nc)
+								adj[c].append(3)
+								adj[nc] = [1]
+							else:
+								edges.append((c, 3, nc, 1))
+							hit = True
+							if si[nc] < me:
+								tie = True
 						else:
-							edges.append((c, 3, nc, 1))
-						hit = True
-						if si[nc] < me:
-							tie = True
-					else:
-						ks.append(3)
+							ks.append(3)
 			kids.append(ks)
 			pending += len(ks)
 			if hit:
@@ -9351,10 +9454,7 @@ def mz_merge_ext(adj, dp, pd, par, order, el, dd):
 			par[c] = nc
 			order.append(c)
 			q.append(c)
-	qi = 0
-	while qi < len(q):
-		x = q[qi]
-		qi += 1
+	for x in q:
 		dx = dp[x] + 1
 		for k in adj[x]:
 			y = x + dd[k]
@@ -9414,10 +9514,7 @@ def mz_dfs_pocket(cur, u, k0, adj, dp, pd, par, order, own, cnt, cost, goal, flo
 			added += 1
 			if flood and len(adj[y]) > 1:
 				q = [y]
-				qi = 0
-				while qi < len(q):
-					qx = q[qi]
-					qi += 1
+				for qx in q:
 					qdx = dp[qx] + 1
 					for qk in adj[qx]:
 						qy = qx + dd[qk]
@@ -9560,6 +9657,22 @@ def mz_wait_and_solve(r0, hs_sc, n, cost, goal):
 					abt = True
 					break
 				if _rem_st > 3:
+					_ad = True
+					for _h0 in pend:
+						if not has_finished(_h0):
+							_ad = False
+							break
+					if _ad:
+						abt = True
+						break
+				_rem_st -= 1
+				move(rdirs[k])
+				cur -= dd[k]
+			if not abt:
+				for k in dn[::-1]:
+					if measure() != t:
+						abt = True
+						break
 					if _rem_st > 3:
 						_ad = True
 						for _h0 in pend:
@@ -9570,22 +9683,6 @@ def mz_wait_and_solve(r0, hs_sc, n, cost, goal):
 							abt = True
 							break
 					_rem_st -= 1
-				_rem_st -= 1
-				move(rdirs[k])
-				cur -= dd[k]
-			if not abt:
-				for k in dn[::-1]:
-					if measure() != t:
-						abt = True
-						break
-					_ad = True
-					for _h0 in pend:
-						if not has_finished(_h0):
-							_ad = False
-							break
-					if _ad:
-						abt = True
-						break
 					move(dirs[k])
 					cur += dd[k]
 			if cur == tc and measure() == t:
@@ -9741,39 +9838,42 @@ def mz_splitq_m(goal, per, cost, g0, park, q, keep_md):
 		bv = 999999999
 		j0 = q // 2
 		targ = j0 * tot // q
-		for x in ord_l:
-			if x != root:
-				v = abs(cn[x] - targ)
-				if v < bv:
-					bv = v
-					best = x
+		bi = -1
+		_oi = 1
+		for x in ord_l[1:]:
+			v = abs(cn[x] - targ)
+			if v < bv:
+				bv = v
+				best = x
+				bi = _oi
+			_oi += 1
 		bj = j0
 		if q > 2 and bv * 10 > tot:
 			q2 = 2 * q
 			t2 = 2 * tot
 			qm = q - 1
 			bv2 = 999999999
-			for x in ord_l:
-				if x != root:
-					c = cn[x]
-					jc = (q2 * c + tot) // t2
-					if jc < 1:
-						jc = 1
-					elif jc > qm:
-						jc = qm
-					v = abs(q * c - jc * tot) * 32 + abs(2 * jc - q)
-					if v < bv2:
-						bv2 = v
-						best = x
-						bj = jc
+			_oi = 1
+			for x in ord_l[1:]:
+				c = cn[x]
+				jc = (q2 * c + tot) // t2
+				if jc < 1:
+					jc = 1
+				elif jc > qm:
+					jc = qm
+				v = abs(q * c - jc * tot) * 32 + abs(2 * jc - q)
+				if v < bv2:
+					bv2 = v
+					best = x
+					bi = _oi
+					bj = jc
+				_oi += 1
 		if best < 0:
 			break
 		sub = {best: True}
 		sub_ord = [best]
-		rest_ord = []
-		for x in ord_l:
-			if x == best:
-				continue
+		rest_ord = ord_l[:bi]
+		for x in ord_l[bi + 1:]:
 			if par[x] in sub:
 				sub[x] = True
 				sub_ord.append(x)
@@ -9905,7 +10005,7 @@ def mz_after_exp_live(r0, hs_sc, goal, stop, d, park):
 	if max_drones() == 2:
 		MZ_RACE = 4
 	elif max_drones() == 4:
-		MZ_RACE = 5
+		MZ_RACE = 7
 	elif max_drones() == 8:
 		MZ_RACE = 4
 	else:
