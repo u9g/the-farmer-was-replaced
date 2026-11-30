@@ -39,6 +39,10 @@ def opening():
 			pass
 		harvest()
 	unlock(u_spd)
+	# 1x3 strip (bush A, bush B, grass G): harvest the first-ripe bush, leave it as the grass
+	# that regrows there at once, and harvest the other bush beside it, whose random companion
+	# (one of the 2 other cells, 1/3 grass) now finds grass in both (1/3 instead of 1/6 for 5x);
+	# then replant both and alternate the direction, since the later-harvested bush was replanted first
 	due = 0
 	while True:
 		while get_time() < due:
@@ -52,8 +56,6 @@ def opening():
 		if num_items(i_wood) >= 20:
 			unlock(u_exp)
 			break
-		plant(e_bush)
-		due = get_time() + 3.4
 		move(North)
 		while not can_harvest():
 			pass
@@ -61,6 +63,32 @@ def opening():
 		if num_items(i_wood) >= 20:
 			unlock(u_exp)
 			break
+		plant(e_bush)
+		due = get_time() + 3.0
+		move(South)
+		plant(e_bush)
+		move(South)
+		while get_time() < due:
+			while not can_harvest():
+				pass
+			harvest()
+		move(South)
+		while not can_harvest():
+			pass
+		harvest()
+		if num_items(i_wood) >= 20:
+			unlock(u_exp)
+			break
+		move(South)
+		while not can_harvest():
+			pass
+		harvest()
+		if num_items(i_wood) >= 20:
+			unlock(u_exp)
+			break
+		plant(e_bush)
+		due = get_time() + 3.0
+		move(North)
 		plant(e_bush)
 		move(North)
 	if num_unlocked(Unlocks.Carrots) < 1:
@@ -184,7 +212,7 @@ def opening():
 				if can_harvest():
 					harvest()
 				move(East)
-# strip: how long after planting the y 0 bush the drone leaves the grass (bushes ripen in 3.2-4.8 s)
+# strip: how long after planting the first bush the drone leaves the grass (bushes ripen in 3.2-4.8 s)
 # Speed 2 on the 1x3 strip, before Expand 2: the strip is growth-bound (two bushes), so the
 # speed costs it little, and the 3x3 farm runs at Speed 2 from its start (~6 s a run)
 
