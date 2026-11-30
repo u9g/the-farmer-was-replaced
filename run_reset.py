@@ -1805,6 +1805,50 @@ def mixed_ham(cl, m, n, k, lp, goal, fm, pi, di=0, dd=1):
 			gr_q = ce == E_GRASS and HAS_H
 			cw_ok = ce != E_TREE or NV6 > 0
 			if use_blk:
+				if gr_q and u0 == U_TREES:
+					_m4 = ((East, East), (North, North), (West, West), (South, South))
+					go_n(bx0 + 1, by0, 8)
+					for _si in (0, 1, 2, 3):
+						e = get_entity_type()
+						if e and e != E_GRASS:
+							harvest()
+						if get_ground_type() == G_SOIL:
+							till()
+						for _rr in (1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0):
+							_cmp = get_companion()
+							if not _cmp or (_cmp[0] == E_TREE and not par[_cmp[1][0] + _cmp[1][1] * 8]):
+								break
+							if _rr:
+								plant(E_GRASS)
+						move(_m4[_si][0])
+						move(_m4[_si][1])
+					while num_items(I_HAY) < v0 + 2000 and num_unlocked(U_TREES) < 5:
+						for _si in (0, 1, 2, 3):
+							while not can_harvest():
+								if num_items(I_HAY) >= v0 + 2000 or num_unlocked(U_TREES) >= 5:
+									break
+							if num_items(I_HAY) >= v0 + 2000 or num_unlocked(U_TREES) >= 5:
+								break
+							harvest()
+							if num_items(I_HAY) >= v0 + 2000:
+								break
+							for _rr in (1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0):
+								_cmp = get_companion()
+								if not _cmp or (_cmp[0] == E_TREE and not par[_cmp[1][0] + _cmp[1][1] * 8]):
+									break
+								if _rr:
+									plant(E_GRASS)
+							move(_m4[_si][0])
+							move(_m4[_si][1])
+					for _seg_s in segs:
+						for _si, _smv, _spr in _seg_s:
+							if _spr == 0 and req[_si] >= 0 and (req[_si] // 8) % 2 == 0 and reqc[_si] != E_GRASS:
+								req[_si] = -2
+							elif _spr == 1:
+								wt[_si] = None
+					go_n(starts[k][0], starts[k][1], 8)
+					j += 1
+					continue
 				car_q_all = ce == E_CAR or co == E_CAR
 				ce_nt = ce != E_TREE
 				for idx, mv, pr in segs[k]:
@@ -2276,7 +2320,7 @@ def need_vars():
 			else:
 				W_CUT = NV2 - 8000
 	elif 10000 <= NV2 < 20000 and NV1 >= 15000:
-		W_CUT = NV2 - 8000
+		W_CUT = 0
 
 
 def choose3():
@@ -5693,9 +5737,7 @@ def pk_pass(px, py, L, seed, i, n, a, pdir, first, next_t, pdir_init, all_t, sta
 		ft = 1.8
 	tf = t0 + ft
 	w_lt16 = n < 16
-	w_hi = 4
-	if not w_lt16:
-		w_hi = 12
+	w_rep = 0.42
 	a_pos = a > 0
 	while todo:
 		nt = []
@@ -5705,7 +5747,6 @@ def pk_pass(px, py, L, seed, i, n, a, pdir, first, next_t, pdir_init, all_t, sta
 		if lt <= fa and get_time() >= tf:
 			fert = True
 		if not alone and not fert:
-			chk_w = lt <= 6
 			for t in todo:
 				if t == next_t[at]:
 					move(pdir[at])
@@ -5723,10 +5764,6 @@ def pk_pass(px, py, L, seed, i, n, a, pdir, first, next_t, pdir_init, all_t, sta
 					continue
 				e = get_entity_type()
 				if e == E_PK:
-					if chk_w:
-						if get_water() < 0.25:
-							if num_items(I_WAT) >= wwg:
-								use_item(I_WAT)
 					nt.append(t)
 				else:
 					if e != E_DP:
@@ -5741,15 +5778,13 @@ def pk_pass(px, py, L, seed, i, n, a, pdir, first, next_t, pdir_init, all_t, sta
 					if not plant(E_PK):
 						return -1
 					_w = get_water()
-					if _w < 0.5:
-						_s = num_items(I_WAT)
-						if _s >= wwg:
-							if _s >= w_hi:
-								if _w < 0.25:
-									use_item(I_WAT, 2)
-								else:
-									use_item(I_WAT)
-							elif w_lt16 or _w < 0.25:
+					if _w < w_rep:
+						if w_lt16:
+							if num_items(I_WAT) >= wwg:
+								use_item(I_WAT)
+						else:
+							_s = num_items(I_WAT)
+							if _s >= 12 or (_w < 0.25 and _s >= 1):
 								use_item(I_WAT)
 					nt.append(t)
 		else:
@@ -5772,9 +5807,6 @@ def pk_pass(px, py, L, seed, i, n, a, pdir, first, next_t, pdir_init, all_t, sta
 					e = get_entity_type()
 					if e == E_PK:
 						if alone:
-							if get_water() < 0.25:
-								if num_items(I_WAT) >= wwg:
-									use_item(I_WAT)
 							if not fert and get_time() >= tf:
 								fert = True
 							if fert:
@@ -5805,15 +5837,13 @@ def pk_pass(px, py, L, seed, i, n, a, pdir, first, next_t, pdir_init, all_t, sta
 						if fert and num_items(I_FRT) >= 1:
 							if _w < 0.225 and num_items(I_WAT) >= wwg:
 								use_item(I_WAT)
-						elif _w < 0.5:
-							_s = num_items(I_WAT)
-							if _s >= wwg:
-								if _s >= w_hi:
-									if _w < 0.25:
-										use_item(I_WAT, 2)
-									else:
-										use_item(I_WAT)
-								elif w_lt16 or _w < 0.25:
+						elif _w < w_rep:
+							if w_lt16:
+								if num_items(I_WAT) >= wwg:
+									use_item(I_WAT)
+							else:
+								_s = num_items(I_WAT)
+								if _s >= 12 or (_w < 0.25 and _s >= 1):
 									use_item(I_WAT)
 						if alone:
 							if not fert and get_time() >= tf:
