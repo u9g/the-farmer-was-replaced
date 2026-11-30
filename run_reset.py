@@ -111,6 +111,7 @@ def opening():
 			move(_d)
 		_gw = 20
 		_s2 = True
+		_w1 = True
 		while True:
 			for _d in (North, North, East, South, South, West):
 				while not can_harvest():
@@ -121,6 +122,9 @@ def opening():
 						unlock(u_spd)
 						_s2 = False
 						_gw = 50
+					elif _w1:
+						unlock(Unlocks.Watering)
+						_w1 = False
 					else:
 						unlock(Unlocks.Carrots)
 						break
@@ -529,8 +533,6 @@ def mixed_job(i, d, need, flags):
 				for _k in (1, 1, 0):
 					if can_harvest():
 						harvest()
-						if num_unlocked(Unlocks.Watering) < 1 and num_items(I_WOOD) >= 50:
-							unlock(Unlocks.Watering)
 						if num_items(g0) >= v0 and (gn == 1 or num_items(g1) >= v1):
 							if num_unlocked(Unlocks.Speed) < 3:
 								unlock(Unlocks.Speed)
@@ -541,7 +543,7 @@ def mixed_job(i, d, need, flags):
 								gn = 2
 							else:
 								return 0
-						if (get_pos_y() >= 2) or (num_unlocked(Unlocks.Speed) < 3 and num_items(I_CAR) >= 50 and num_items(I_WOOD) < 50) or (num_unlocked(Unlocks.Speed) >= 3 and num_items(I_CAR) >= 20 and num_items(I_WOOD) < 30):
+						if (num_unlocked(Unlocks.Speed) < 3 and num_items(I_CAR) >= 50 and num_items(I_WOOD) < 50) or (num_unlocked(Unlocks.Speed) >= 3 and num_items(I_CAR) >= 20 and num_items(I_WOOD) < 30):
 							plant(E_BUSH)
 						else:
 							if get_ground_type() != G_SOIL:
@@ -556,7 +558,7 @@ def mixed_job(i, d, need, flags):
 						if not e or e == E_GRASS:
 							if e:
 								harvest()
-							if (get_pos_y() >= 2) or (num_unlocked(Unlocks.Speed) < 3 and num_items(I_CAR) >= 50 and num_items(I_WOOD) < 50) or (num_unlocked(Unlocks.Speed) >= 3 and num_items(I_CAR) >= 20 and num_items(I_WOOD) < 30):
+							if (num_unlocked(Unlocks.Speed) < 3 and num_items(I_CAR) >= 50 and num_items(I_WOOD) < 50) or (num_unlocked(Unlocks.Speed) >= 3 and num_items(I_CAR) >= 20 and num_items(I_WOOD) < 30):
 								plant(E_BUSH)
 							else:
 								if get_ground_type() != G_SOIL:
@@ -571,8 +573,6 @@ def mixed_job(i, d, need, flags):
 				for _k in (1, 1, 0):
 					if can_harvest():
 						harvest()
-						if num_unlocked(Unlocks.Watering) < 1 and num_items(I_WOOD) >= 50:
-							unlock(Unlocks.Watering)
 						if num_items(g0) >= v0 and (gn == 1 or num_items(g1) >= v1):
 							if num_unlocked(Unlocks.Speed) < 3:
 								unlock(Unlocks.Speed)
@@ -605,7 +605,7 @@ def mixed_job(i, d, need, flags):
 					harvest()
 				if num_unlocked(Unlocks.Speed) >= 3:
 					if num_unlocked(U_GRASS) < 2:
-						for _ in range(9):
+						for _ in range(21):
 							if num_items(I_HAY) >= 300:
 								unlock(U_GRASS)
 								while num_items(I_HAY) < 4:
@@ -922,38 +922,7 @@ def mixed_job(i, d, need, flags):
 									harvest()
 									if num_items(I_CAR) >= 70 and num_items(I_WOOD) >= 50:
 										buy(U_TREES)
-										if not u_g2 and num_items(I_HAY) >= 300:
-											buy(U_GRASS)
-											u_g2 = True
-										if u_g2 and num_items(I_HAY) >= 300:
-											buy(U_TREES)
-											return 0
-										if get_ground_type() == G_SOIL:
-											till()
-										while num_unlocked(U_TREES) < 2:
-											move(North)
-											while not can_harvest():
-												pass
-											harvest()
-											if num_items(I_HAY) >= 300:
-												if not u_g2:
-													buy(U_GRASS)
-													u_g2 = True
-												else:
-													buy(U_TREES)
-													break
-											move(South)
-											while not can_harvest():
-												pass
-											harvest()
-											if num_items(I_HAY) >= 300:
-												if not u_g2:
-													buy(U_GRASS)
-													u_g2 = True
-												else:
-													buy(U_TREES)
-													break
-										return 0
+										break
 									if num_items(I_CAR) < 66 and num_items(I_WOOD) >= 1 and num_items(I_HAY) >= 1:
 										if get_ground_type() != G_SOIL:
 											till()
@@ -982,38 +951,7 @@ def mixed_job(i, d, need, flags):
 									harvest()
 									if num_items(I_CAR) >= 70 and num_items(I_WOOD) >= 50:
 										buy(U_TREES)
-										if not u_g2 and num_items(I_HAY) >= 300:
-											buy(U_GRASS)
-											u_g2 = True
-										if u_g2 and num_items(I_HAY) >= 300:
-											buy(U_TREES)
-											return 0
-										if get_ground_type() == G_SOIL:
-											till()
-										while num_unlocked(U_TREES) < 2:
-											move(North)
-											while not can_harvest():
-												pass
-											harvest()
-											if num_items(I_HAY) >= 300:
-												if not u_g2:
-													buy(U_GRASS)
-													u_g2 = True
-												else:
-													buy(U_TREES)
-													break
-											move(South)
-											while not can_harvest():
-												pass
-											harvest()
-											if num_items(I_HAY) >= 300:
-												if not u_g2:
-													buy(U_GRASS)
-													u_g2 = True
-												else:
-													buy(U_TREES)
-													break
-										return 0
+										break
 									if num_items(I_WOOD) >= 52 and num_items(I_CAR) < 70 and num_items(I_HAY) >= 1:
 										if get_ground_type() != G_SOIL:
 											till()
@@ -1035,6 +973,28 @@ def mixed_job(i, d, need, flags):
 							if _s < 3:
 								move(North)
 								r4 = (r4 + 1) % 4
+						if num_unlocked(U_TREES) >= 1:
+							if not u_g2 and num_items(I_HAY) >= 300:
+								buy(U_GRASS)
+								u_g2 = True
+							if u_g2 and num_items(I_HAY) >= 300:
+								buy(U_TREES)
+								return 0
+							if get_ground_type() == G_SOIL:
+								till()
+							while True:
+								for _od in (North, South):
+									move(_od)
+									while not can_harvest():
+										pass
+									harvest()
+									if num_items(I_HAY) >= 300:
+										if not u_g2:
+											buy(U_GRASS)
+											u_g2 = True
+										else:
+											buy(U_TREES)
+											return 0
 						move(East)
 				f_col()
 
