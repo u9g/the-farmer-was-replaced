@@ -1044,6 +1044,7 @@ def mixed_ham(cl, m, n, k, lp, goal, fm, pi, di=0, dd=1):
 			co_g = co == E_GRASS
 			gr_q = ce == E_GRASS and HAS_H
 			tr_q = ce == E_TREE or m4
+			cw_ok = ce != E_TREE or NV6 > 0
 			for idx, mv, pr in segs[k]:
 				wc = wt[idx]
 				if can_harvest():
@@ -1072,8 +1073,8 @@ def mixed_ham(cl, m, n, k, lp, goal, fm, pi, di=0, dd=1):
 					e = get_entity_type()
 					if e:
 						if e != E_GRASS:
-							if not wc or wc == e:
-								if wc:
+							if not wc or wc == e or e == ce:
+								if wc == e:
 									wt[idx] = None
 								rc = req[idx]
 								if rc >= 0:
@@ -1096,7 +1097,7 @@ def mixed_ham(cl, m, n, k, lp, goal, fm, pi, di=0, dd=1):
 						till()
 					if plant(E_CAR):
 						PEND_C += y_car
-						if get_water() < WM_LO:
+						if cw_ok and get_water() < WM_LO:
 							if num_items(I_WAT):
 								use_item(I_WAT)
 						if not use_blk or not wc or ce == E_CAR or co == E_CAR:
@@ -1145,7 +1146,7 @@ def mixed_ham(cl, m, n, k, lp, goal, fm, pi, di=0, dd=1):
 										req[idx] = ci
 										reqc[idx] = cc
 										break
-								elif use_blk and (cx + cy) % 2 == 1:
+								elif not _rr and use_blk and (cx + cy) % 2 == 1:
 									req[idx] = -2
 									break
 								elif cc == cs[(cx + cy) % 2]:
@@ -1304,7 +1305,7 @@ def need_vars():
 		H_CUT = NV0 - 4000
 	W_CUT = 0
 	if NV2 >= 100000:
-		W_CUT = NV2 - 20000
+		W_CUT = NV2 - 34000
 	elif NV2 >= 50000:
 		if NV3 == NV2:
 			if drones() <= 2:
