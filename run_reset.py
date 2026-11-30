@@ -4074,6 +4074,8 @@ def power_round2(n):
 			av = 0
 		if get_world_size() == 8 and d == 4:
 			g_t = 2.4
+		elif get_world_size() == 12 and d == 4 and num_unlocked(Unlocks.Cactus) >= 2:
+			g_t = 3.0
 		elif get_world_size() == 12 and d == 4 and av >= 35:
 			g_t = 1.62
 		elif av >= nf * 0.8:
@@ -4369,8 +4371,10 @@ def power_check():
 		lim = 20 * drones()
 	elif drones() == 4 and get_world_size() == 8:
 		lim = 80
-	elif drones() == 4 and get_world_size() == 12 and num_unlocked(Unlocks.Cactus) < 2:
+	elif drones() == 4 and get_world_size() == 12:
 		lim = 120
+		if num_unlocked(Unlocks.Cactus) >= 2:
+			lim = 100
 	elif max_drones() >= 16:
 		lim = 360
 	if get_world_size() >= 16 and num_unlocked(Unlocks.Cactus) < 3:
