@@ -13138,7 +13138,6 @@ def play():
 		tail = ch_h[tt]
 		if ca_m >= tail:
 			if u - tail >= 255:
-				done = True
 				break
 			if k <= DIP_K_MAX and ca_m > tail:
 				_found, occ_i = dino_find_dip(ch, ca, ca_m, u, tail, tt, n_ch, ch_h, ht_off, k, occ_i)

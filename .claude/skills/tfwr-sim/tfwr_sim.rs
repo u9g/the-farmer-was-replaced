@@ -15677,6 +15677,16 @@ fn audit_report(script: &std::path::Path, outs: &[&AuditOut]) {
             if sman > 0.0 { sact / sman } else { 0.0 }
         );
     }
+    let multi: Vec<String> = outs.iter().enumerate()
+        .filter(|(_, o)| o.dino.per_snake.iter().filter(|s| s.apples > 0).count() > 2)
+        .map(|(ri, o)| {
+            let ks: Vec<String> = o.dino.per_snake.iter().filter(|s| s.apples > 0).map(|s| s.apples.to_string()).collect();
+            format!("#{}[{}]", ri, ks.join(","))
+        })
+        .collect();
+    if !multi.is_empty() {
+        println!("    3+ snakes ({}/{} runs): {}", multi.len(), outs.len(), multi.join(" "));
+    }
     let blabels = ["k<20", "k 20-39", "k 40-59", "k 60-79", "k 80-119", "k 120-159", "k 160-199", "k>=200"];
     let mut tot_ceil = 0.0;
     for (bi, lbl) in blabels.iter().enumerate() {
