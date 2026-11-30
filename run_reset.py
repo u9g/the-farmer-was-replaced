@@ -3155,7 +3155,7 @@ def c6_ct():
 
 COL4 = {E_GRASS: {E_TREE: c4_gt, E_BUSH: c4_gb, E_CAR: c4_gc}, E_TREE: {E_GRASS: c4_tg, E_CAR: c4_tc}, E_BUSH: {E_GRASS: c4_bg, E_CAR: c4_bc}, E_CAR: {E_GRASS: c4_cg, E_TREE: c4_ct, E_BUSH: c4_cb}}
 COL6 = {E_GRASS: {E_TREE: c6_gt, E_CAR: c6_gc}, E_TREE: {E_GRASS: c6_tg, E_CAR: c6_tc}, E_CAR: {E_GRASS: c6_cg, E_TREE: c6_ct}}
-CI_4 = ((0, True), (1, False), (2, True), (3, False))
+CI_4 = ((0, True), (1, False), (2, False), (3, False))
 CI_6 = ((0, True), (1, False), (2, True), (3, False), (4, True), (5, False))
 
 
@@ -3455,7 +3455,7 @@ def wsub_job(i, d, goal, b):
 			return 0
 		par = (get_pos_x() + get_pos_y()) % 2 == 0
 		nm1 = n - 1
-		while True:
+		for _c in range(n):
 			for k in range(n):
 				if par:
 					e = get_entity_type()
@@ -3469,26 +3469,64 @@ def wsub_job(i, d, goal, b):
 							harvest()
 							if num_items(I_WS) >= goal:
 								return 0
-						if get_water() < 0.1:
-							if num_items(I_WAT) >= 1:
-								use_item(I_WAT)
+						if get_water() < 0.1 and num_items(I_WAT) >= 1:
+							use_item(I_WAT)
 						plant(E_TREE)
 				else:
-					if get_ground_type() == G_SOIL:
-						if can_harvest():
-							harvest()
-							if num_items(I_WS) >= goal:
-								return 0
-						till()
-					elif can_harvest():
+					if can_harvest():
 						harvest()
 						if num_items(I_WS) >= goal:
 							return 0
+					if get_ground_type() == G_SOIL:
+						till()
 				if k < nm1:
 					move(North)
 					par = not par
 			move(East)
 			par = not par
+		if par:
+			while True:
+				for _p in (0, 1, 2):
+					if can_harvest():
+						if num_items(I_WS) >= 1:
+							use_item(I_WS)
+						elif num_items(I_FRT) >= 1:
+							use_item(I_FRT)
+						harvest()
+						if num_items(I_WS) >= goal:
+							return 0
+						if get_water() < 0.1 and num_items(I_WAT) >= 1:
+							use_item(I_WAT)
+						plant(E_TREE)
+					move(North)
+					if can_harvest():
+						harvest()
+						if num_items(I_WS) >= goal:
+							return 0
+					if _p < 2:
+						move(North)
+				move(East)
+		while True:
+			for _p in (0, 1, 2):
+				if can_harvest():
+					harvest()
+					if num_items(I_WS) >= goal:
+						return 0
+				move(North)
+				if can_harvest():
+					if num_items(I_WS) >= 1:
+						use_item(I_WS)
+					elif num_items(I_FRT) >= 1:
+						use_item(I_FRT)
+					harvest()
+					if num_items(I_WS) >= goal:
+						return 0
+					if get_water() < 0.1 and num_items(I_WAT) >= 1:
+						use_item(I_WAT)
+					plant(E_TREE)
+				if _p < 2:
+					move(North)
+			move(East)
 	cols = list(my_cols(i, d))
 	sx = get_pos_x()
 	if sx in cols:
