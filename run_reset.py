@@ -13954,7 +13954,6 @@ PLAN = [
 	(Unlocks.Pumpkins, 5),
 	(Unlocks.Cactus, 1),
 	(Unlocks.Cactus, 2),
-	(Unlocks.Fertilizer, 3),
 	(Unlocks.Mazes, 2),
 	(Unlocks.Mazes, 3),
 	(Unlocks.Megafarm, 3),
