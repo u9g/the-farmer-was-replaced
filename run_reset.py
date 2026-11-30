@@ -2263,7 +2263,7 @@ def mz_serve3(goal, per, cost, g0, park):
 					adj = MZ_ADJ
 					if lp_q == None:
 						lp_race = race
-						if not is_m2 or len(own) < MZ_PRX:
+						if not MZ_FULL and (not is_m2 or len(own) < MZ_PRX):
 							lp_race = 999
 						lp_p = {home: []}
 						lp_q = [home]
@@ -2464,7 +2464,7 @@ def mz_serve3(goal, per, cost, g0, park):
 								if med_st == 3:
 									_ad = MZ_ADJ
 									_mr = race
-									if not is_m2 or len(own) < MZ_PRX:
+									if not MZ_FULL and (not is_m2 or len(own) < MZ_PRX):
 										_mr = 999
 									_intr = False
 									while med_ni < len(med_nq):
@@ -2642,9 +2642,9 @@ def mz_serve3(goal, per, cost, g0, park):
 						mz_walk(_bv, cur, 9999)
 		elif c in known:
 			deadline = seen + MZ_RESCUE
-			is_early = seen < MZ_UP + MZ_EARLY
+			is_early = (not MZ_FULL) and seen < MZ_UP + MZ_EARLY
 			_is_w2 = False
-			if not is_m2 and cur == home and c in paths and w2g_tried != c:
+			if not MZ_FULL and not is_m2 and cur == home and c in paths and w2g_tried != c:
 				_lp2 = len(paths[c])
 				if _lp2 <= race + 7:
 					_wd0 = 0.18
@@ -2656,7 +2656,9 @@ def mz_serve3(goal, per, cost, g0, park):
 					if _w2d < deadline:
 						deadline = _w2d
 						_is_w2 = True
-			if is_early:
+			if MZ_FULL:
+				deadline = seen + 5.0
+			elif is_early:
 				deadline = seen + MZ_RESCUE_E
 			elif is_m4 and not _is_w2:
 				if c in paths:
@@ -3863,8 +3865,10 @@ def sun_cut2(i, d, a):
 				if e == E_SUN:
 					harvest()
 	if mz != None:
-		# straight on to my start in the maze that follows
+		if d <= 4:
+			return mz_sun_exp(mz[0][i], mz[1], mz[2], mz[3], mz[4], mz[5])
 		mz_life(mz[0][i], mz[1], mz[2], mz[3], mz[4], mz[5])
+	return None
 
 
 def power_round2(n):
@@ -4053,7 +4057,17 @@ def power_round2(n):
 	for li in range(L):
 		cum_c += cnt[li]
 		P.append(p0_pw + cum_c * per_pw - 2.0)
-	fan(sun_cut2, 0, d, d, (plans, T, L, mz, P, t0_b, br_b))
+	if mz != None and d <= 4:
+		a_sc = (plans, T, L, mz, P, t0_b, br_b)
+		hs_sc = []
+		for _si in range(1, d):
+			_h = spawn_drone(sun_cut2, _si, d, a_sc)
+			if _h != None:
+				hs_sc.append((_h, False))
+		_r0 = sun_cut2(0, d, a_sc)
+		mz_after_exp_live(_r0, hs_sc, mz[1], mz[2], d, mz[5])
+	else:
+		fan(sun_cut2, 0, d, d, (plans, T, L, mz, P, t0_b, br_b))
 
 
 
@@ -8838,6 +8852,10 @@ def mz_life(me, goal, stop, st, start_at, park):
 
 
 def mz_life2(me, goal, stop, st, start_at, park):
+	global MZ_FULL
+	global MZ_LOST
+	MZ_FULL = False
+	MZ_LOST = 3.0
 	global MZ_RESCUE
 	global MZ_RACE
 	global MZ_ADOPT
@@ -8971,25 +8989,816 @@ def mz_prep(goal):
 	return (goal, stop, st, park)
 
 
+MZ_G0 = 0
+MZ_FULL = False
+
+
+def mz_explore_edges(me, si, n, cost, goal, ret_state):
+	global DD
+	dd = [n, 1, -n, -1]
+	DD = dd
+	dirs = DIRS
+	rdirs = RDIRS
+	bk = BACK
+	dx_v = (0, 1, 0, -1)
+	dy_v = (1, 0, -1, 0)
+	c = get_pos_x() + get_pos_y() * n
+	if get_entity_type() == E_TR:
+		if num_items(I_GOLD) < goal:
+			use_item(I_WS, cost)
+	cx = 0
+	cy = 0
+	use_t2 = len(si) == 2
+	if use_t2:
+		for _sc in si:
+			if si[_sc] != me:
+				cx = (c % n) - (_sc % n)
+				cy = (c // n) - (_sc // n)
+	dp = {c: 0}
+	if ret_state:
+		pd = {c: -1}
+		par = {c: c}
+		order = [c]
+		adj = {c: []}
+	else:
+		edges = []
+	stack = []
+	kids = []
+	ks = []
+	for k in range(4):
+		if can_move(dirs[k]):
+			nc = c + dd[k]
+			if nc in dp:
+				pass
+			elif nc in si:
+				dp[nc] = 1
+				b0 = bk[k]
+				if ret_state:
+					pd[nc] = k
+					par[nc] = c
+					order.append(nc)
+					adj[c].append(k)
+					adj[nc] = [b0]
+				else:
+					edges.append((c, k, nc, b0))
+			else:
+				ks.append(k)
+	if use_t2:
+		_kp = []
+		_ko = []
+		for _rk in ks:
+			if (_rk == 0 and cy < 0) or (_rk == 1 and cx < 0) or (_rk == 2 and cy > 0) or (_rk == 3 and cx > 0):
+				_kp.append(_rk)
+			else:
+				_ko.append(_rk)
+		ks = _ko + _kp
+	kids.append(ks)
+	pending = len(ks)
+	nd = 0
+	away12 = n == 12 or use_t2
+	while pending > 0:
+		ks = kids[-1]
+		if ks:
+			k = ks.pop()
+			pending -= 1
+			nc = c + dd[k]
+			if nc in dp:
+				continue
+			move(dirs[k])
+			if get_entity_type() == E_TR:
+				if num_items(I_GOLD) < goal:
+					use_item(I_WS, cost)
+			b = bk[k]
+			if ret_state:
+				adj[c].append(k)
+				adj[nc] = [b]
+				pd[nc] = k
+				par[nc] = c
+				order.append(nc)
+			else:
+				edges.append((c, k, nc, b))
+			stack.append(k)
+			nd += 1
+			cx += dx_v[k]
+			cy += dy_v[k]
+			c = nc
+			dp[c] = nd
+			ks = []
+			ks2 = []
+			hit = False
+			tie = False
+			if b != 0:
+				if can_move(North):
+					nc = c + n
+					if not (nc in dp):
+						if nc in si:
+							dp[nc] = nd + 1
+							if ret_state:
+								pd[nc] = 0
+								par[nc] = c
+								order.append(nc)
+								adj[c].append(0)
+								adj[nc] = [2]
+							else:
+								edges.append((c, 0, nc, 2))
+							hit = True
+							if si[nc] < me:
+								tie = True
+						elif cy < 0:
+							ks2.append(0)
+						else:
+							ks.append(0)
+			if b != 1:
+				if can_move(East):
+					nc = c + 1
+					if not (nc in dp):
+						if nc in si:
+							dp[nc] = nd + 1
+							if ret_state:
+								pd[nc] = 1
+								par[nc] = c
+								order.append(nc)
+								adj[c].append(1)
+								adj[nc] = [3]
+							else:
+								edges.append((c, 1, nc, 3))
+							hit = True
+							if si[nc] < me:
+								tie = True
+						elif cx < 0:
+							ks2.append(1)
+						else:
+							ks.append(1)
+			if b != 2:
+				if can_move(South):
+					nc = c - n
+					if not (nc in dp):
+						if nc in si:
+							dp[nc] = nd + 1
+							if ret_state:
+								pd[nc] = 2
+								par[nc] = c
+								order.append(nc)
+								adj[c].append(2)
+								adj[nc] = [0]
+							else:
+								edges.append((c, 2, nc, 0))
+							hit = True
+							if si[nc] < me:
+								tie = True
+						elif cy > 0:
+							ks2.append(2)
+						else:
+							ks.append(2)
+			if b != 3:
+				if can_move(West):
+					nc = c - 1
+					if not (nc in dp):
+						if nc in si:
+							dp[nc] = nd + 1
+							if ret_state:
+								pd[nc] = 3
+								par[nc] = c
+								order.append(nc)
+								adj[c].append(3)
+								adj[nc] = [1]
+							else:
+								edges.append((c, 3, nc, 1))
+							hit = True
+							if si[nc] < me:
+								tie = True
+						elif cx > 0:
+							ks2.append(3)
+						else:
+							ks.append(3)
+			if ks2:
+				if away12:
+					ks = ks2 + ks
+				else:
+					ks += ks2
+			kids.append(ks)
+			pending += len(ks)
+			if hit:
+				h = nd + 1
+				L = nd
+				while L >= 0 and (2 * L > h or (2 * L == h and tie)):
+					pending -= len(kids[L])
+					kids[L] = []
+					L -= 1
+		else:
+			kids.pop()
+			k = stack.pop()
+			move(rdirs[k])
+			c -= dd[k]
+			nd -= 1
+			cx -= dx_v[k]
+			cy -= dy_v[k]
+	if ret_state:
+		return (adj, dp, pd, par, order, c)
+	return edges
+
+
+def mz_sun_exp(me, goal, stop, st, start_at, park):
+	global MZ_G0
+	global MZ_UP
+	global MZ_N
+	n = get_world_size()
+	MZ_N = n
+	m = LVL_M[num_unlocked(Unlocks.Mazes)]
+	cost = n * m
+	si = {}
+	for i in range(len(st)):
+		si[st[i]] = i
+	root = st[me]
+	go_n(root % n, root // n, n)
+	if me == 0:
+		if get_entity_type() != Entities.Grass:
+			harvest()
+		plant(Entities.Bush)
+		while get_time() < start_at:
+			pass
+		use_item(Items.Weird_Substance, cost)
+	e = get_entity_type()
+	while e != Entities.Hedge and e != Entities.Treasure:
+		e = get_entity_type()
+	if me == 0:
+		MZ_G0 = num_items(Items.Gold)
+		MZ_UP = get_time()
+	if get_pos_x() + get_pos_y() * n != root:
+		mz_seek(root, False)
+	return mz_explore_edges(me, si, n, cost, goal, me == 0)
+
+
+def mz_exp_worker(me, st, n, cost, goal):
+	si = {}
+	for i in range(len(st)):
+		si[st[i]] = i
+	root = st[me]
+	go_n(root % n, root // n, n)
+	e = get_entity_type()
+	while e != Entities.Hedge and e != Entities.Treasure:
+		e = get_entity_type()
+	return mz_explore_edges(me, si, n, cost, goal, False)
+
+
+def mz_merge_ext(adj, dp, pd, par, order, el, dd):
+	added = 0
+	q = []
+	for c, k, nc, b in el:
+		if c in adj:
+			ac = adj[c]
+			if k in ac:
+				continue
+			ac.append(k)
+		else:
+			adj[c] = [k]
+		if nc in adj:
+			adj[nc].append(b)
+		else:
+			adj[nc] = [b]
+		added += 1
+		if c in dp:
+			if not (nc in dp):
+				dp[nc] = dp[c] + 1
+				pd[nc] = k
+				par[nc] = c
+				order.append(nc)
+				q.append(nc)
+		elif nc in dp:
+			dp[c] = dp[nc] + 1
+			pd[c] = b
+			par[c] = nc
+			order.append(c)
+			q.append(c)
+	qi = 0
+	while qi < len(q):
+		x = q[qi]
+		qi += 1
+		dx = dp[x] + 1
+		for k in adj[x]:
+			y = x + dd[k]
+			if not (y in dp):
+				dp[y] = dx
+				pd[y] = k
+				par[y] = x
+				order.append(y)
+				q.append(y)
+	return added
+
+
+def mz_wait_and_solve(r0, hs_sc, n, cost, goal):
+	adj, dp, pd, par, order, cur = r0
+	dd = DD
+	dirs = DIRS
+	rdirs = RDIRS
+	ecnt = len(order) - 1
+	pend = hs_sc[:]
+	while len(pend) > 0:
+		next_p = []
+		for h, is_multi in pend:
+			if has_finished(h):
+				res = wait_for(h)
+				if is_multi:
+					for el in res:
+						if el != None:
+							ecnt += mz_merge_ext(adj, dp, pd, par, order, el, dd)
+				elif res != None:
+					ecnt += mz_merge_ext(adj, dp, pd, par, order, res, dd)
+			else:
+				next_p.append((h, is_multi))
+		pend = next_p
+		if len(pend) == 0:
+			break
+		t = measure()
+		if t == None:
+			for h, is_multi in pend:
+				res = wait_for(h)
+				if is_multi:
+					for el in res:
+						if el != None:
+							ecnt += mz_merge_ext(adj, dp, pd, par, order, el, dd)
+				elif res != None:
+					ecnt += mz_merge_ext(adj, dp, pd, par, order, res, dd)
+			break
+		tc = t[0] + t[1] * n
+		if tc in dp:
+			a = cur
+			b = tc
+			da = dp[a]
+			db = dp[b]
+			up = []
+			dn = []
+			while da > db:
+				k = pd[a]
+				up.append(k)
+				a -= dd[k]
+				da -= 1
+			while db > da:
+				k = pd[b]
+				dn.append(k)
+				b -= dd[k]
+				db -= 1
+			while a != b:
+				k = pd[a]
+				up.append(k)
+				a -= dd[k]
+				k = pd[b]
+				dn.append(k)
+				b -= dd[k]
+			abt = False
+			for k in up:
+				if measure() != t:
+					abt = True
+					break
+				move(rdirs[k])
+				cur -= dd[k]
+			if not abt:
+				for k in dn[::-1]:
+					if measure() != t:
+						abt = True
+						break
+					move(dirs[k])
+					cur += dd[k]
+			if cur == tc and measure() == t:
+				if num_items(I_GOLD) < goal:
+					use_item(I_WS, cost)
+					while measure() == t:
+						pass
+	return (adj, dp, pd, par, order, cur, ecnt)
+
+
+def mz_finalize_merged(st_m, n, cost, goal):
+	global MZ_N
+	global DD
+	global MZ_ADJ
+	global MZ_OWN
+	global MZ_SC
+	global MZ_PROBE
+	global MZ_LAZY
+	global MZ_PATH
+	global MZ_PD
+	global MZ_DP
+	global MZ_ROOT
+	global MZ_PARK
+	global MZ_CUR
+	global MZ_CNT
+	global MZ_PAR
+	global MZ_ORD
+	global MZ_LOST
+	global MZ_FULL
+	adj, dp, pd, par, order, cur, ecnt = st_m
+	MZ_N = n
+	dd = [n, 1, -n, -1]
+	DD = dd
+	bk = BACK
+	dirs = DIRS
+	rdirs = RDIRS
+	nn = n * n
+	root = order[0]
+	# Rare repair if a wall broke during explore causing a disconnected/pruned pocket
+	if len(order) < nn:
+		MZ_PD = pd
+		MZ_DP = dp
+		tried = {}
+		repaired = True
+		while len(order) < nn and repaired:
+			repaired = False
+			for u in order:
+				if u in tried:
+					continue
+				ux = u % n
+				uy = u // n
+				has_miss = False
+				if uy < n - 1 and not ((u + n) in dp):
+					has_miss = True
+				elif ux < n - 1 and not ((u + 1) in dp):
+					has_miss = True
+				elif uy > 0 and not ((u - n) in dp):
+					has_miss = True
+				elif ux > 0 and not ((u - 1) in dp):
+					has_miss = True
+				if not has_miss:
+					continue
+				tried[u] = True
+				mz_walk(cur, u, 9999)
+				cur = u
+				stk = []
+				todo = [[]]
+				for k in range(4):
+					if can_move(dirs[k]) and not ((u + dd[k]) in dp):
+						todo[0].append(k)
+				x = u
+				while len(todo) > 0:
+					if len(todo[-1]) > 0:
+						k = todo[-1].pop()
+						y = x + dd[k]
+						if y in dp:
+							continue
+						move(dirs[k])
+						if get_entity_type() == E_TR and num_items(I_GOLD) < goal:
+							use_item(I_WS, cost)
+						if not (x in adj):
+							adj[x] = []
+						if not (y in adj):
+							adj[y] = []
+						if not (k in adj[x]):
+							adj[x].append(k)
+							adj[y].append(bk[k])
+							ecnt += 1
+						dp[y] = dp[x] + 1
+						pd[y] = k
+						par[y] = x
+						order.append(y)
+						repaired = True
+						stk.append(k)
+						x = y
+						ks = []
+						for k2 in range(4):
+							if k2 != bk[k] and can_move(dirs[k2]) and not ((x + dd[k2]) in dp):
+								ks.append(k2)
+						todo.append(ks)
+					else:
+						todo.pop()
+						if len(stk) > 0:
+							k = stk.pop()
+							move(rdirs[k])
+							x -= dd[k]
+				cur = x
+				if len(order) >= nn:
+					break
+	cnt = {}
+	for x in order:
+		cnt[x] = 1
+	for x in order[:0:-1]:
+		cnt[par[x]] += cnt[x]
+	MZ_ADJ = adj
+	MZ_OWN = dp
+	MZ_SC = ecnt > nn - 1
+	MZ_PROBE = {}
+	MZ_LAZY = True
+	MZ_PATH = {}
+	MZ_PD = pd
+	MZ_DP = dp
+	MZ_ROOT = root
+	MZ_PARK = root
+	MZ_CUR = cur
+	MZ_CNT = cnt
+	MZ_PAR = par
+	MZ_ORD = order
+	MZ_LOST = 0
+	MZ_FULL = True
+
+
+def mz_splitq_m(goal, per, cost, g0, park, q, keep_md):
+	global MZ_OWN
+	global MZ_KID
+	global MZ_BUY
+	global MZ_ME
+	global MZ_MD
+	global MZ_LOST
+	global MZ_ROOT
+	global MZ_CNT
+	global MZ_ORD
+	n = MZ_N
+	par = MZ_PAR
+	root = MZ_ROOT
+	ord_l = MZ_ORD
+	while q > 1:
+		f = max_drones() - num_drones() + 1
+		if q > f:
+			q = f
+			if q <= 1:
+				break
+		cn = MZ_CNT
+		tot = len(ord_l)
+		best = -1
+		bv = 999999999
+		if q == 2:
+			half = tot // 2
+			for x in ord_l[1:]:
+				v = cn[x] - half
+				if v < 0:
+					v = -v
+				if v < bv:
+					bv = v
+					best = x
+			bj = 1
+		else:
+			j0 = q // 2
+			targ = j0 * tot // q
+			for x in ord_l[1:]:
+				v = cn[x] - targ
+				if v < 0:
+					v = -v
+				if v < bv:
+					bv = v
+					best = x
+			bj = j0
+			if bv * 10 > tot:
+				# Hub tree fallback: try flexible j in 1..q-1
+				q2 = 2 * q
+				t2 = 2 * tot
+				qm = q - 1
+				bv2 = 999999999
+				for x in ord_l[1:]:
+					c = cn[x]
+					jc = (q2 * c + tot) // t2
+					if jc < 1:
+						jc = 1
+					elif jc > qm:
+						jc = qm
+					err = q * c - jc * tot
+					if err < 0:
+						err = -err
+					dj = 2 * jc - q
+					if dj < 0:
+						dj = -dj
+					v = err * 32 + dj
+					if v < bv2:
+						bv2 = v
+						best = x
+						bj = jc
+		if best < 0:
+			break
+		sub = {best: True}
+		sub_ord = [best]
+		rest_ord = []
+		for x in ord_l:
+			if x == best:
+				continue
+			if par[x] in sub:
+				sub[x] = True
+				sub_ord.append(x)
+			else:
+				rest_ord.append(x)
+		ts = len(sub)
+		y = par[best]
+		while True:
+			cn[y] -= ts
+			if y == root:
+				break
+			y = par[y]
+		side = True
+		if q == 2:
+			ts2 = measure()
+			if ts2 != None:
+				tc2 = ts2[0] + ts2[1] * n
+				if tc2 in sub:
+					side = False
+				else:
+					side = True
+		elif MZ_CUR in sub:
+			side = False
+		if side:
+			MZ_OWN = sub
+			MZ_ORD = sub_ord
+			MZ_ROOT = best
+			j_kid = bj
+		else:
+			if q - bj == 1:
+				rest = {}
+				for _rx in rest_ord:
+					rest[_rx] = True
+				MZ_OWN = rest
+			MZ_ORD = rest_ord
+			j_kid = q - bj
+		k_buy = MZ_BUY
+		k_me = MZ_ME
+		k_md = MZ_MD
+		MZ_BUY = 0
+		MZ_ME = 1
+		MZ_LOST = 0
+		if not keep_md:
+			MZ_MD = 0
+		w = MZ_KID
+		MZ_KID = None
+		h = spawn_drone(mz_kidq_m, goal, per, cost, g0, park, j_kid, w, keep_md)
+		MZ_BUY = k_buy
+		MZ_ME = k_me
+		MZ_MD = k_md
+		MZ_ROOT = root
+		if h == None:
+			MZ_KID = w
+			MZ_ORD = ord_l
+			break
+		MZ_KID = h
+		if side:
+			ord_l = rest_ord
+			MZ_ORD = rest_ord
+			q -= bj
+		else:
+			MZ_OWN = sub
+			ord_l = sub_ord
+			MZ_ORD = sub_ord
+			MZ_ROOT = best
+			root = best
+			q = bj
+	_fo = {}
+	for _fx in ord_l:
+		_fo[_fx] = True
+	MZ_OWN = _fo
+	mz_park()
+
+
+def mz_kidq_m(goal, per, cost, g0, park, q, w, keep_md):
+	global MZ_MD
+	if not keep_md:
+		MZ_MD = 0
+	if q > 1:
+		mz_splitq_m(goal, per, cost, g0, park, q, keep_md)
+	else:
+		mz_park()
+	r = mz_serve3(goal, per, cost, g0, park)
+	while r >= 3:
+		if r == 3:
+			sp = MZ_SPENT
+			goal -= sp
+			g0 -= sp
+			MZ_MD = 0
+			mz_splitq_m(goal, per, cost, g0, park, 2, False)
+		else:
+			mz_splitq_m(goal, per, cost, g0, park, 2, False)
+		r = mz_serve3(goal, per, cost, g0, park)
+	if MZ_KID != None:
+		wait_for(MZ_KID)
+	if w != None:
+		wait_for(w)
+	return r
+
+
+def mz_after_exp_live(r0, hs_sc, goal, stop, d, park):
+	global MZ_FULL
+	global MZ_LOST
+	global MZ_RESCUE
+	global MZ_RACE
+	global MZ_ADOPT
+	global MZ_MD
+	global MZ_ME
+	global MZ_COST
+	global MZ_GOAL
+	global MZ_KID
+	n = get_world_size()
+	m = LVL_M[num_unlocked(Unlocks.Mazes)]
+	cost = n * m
+	per = n * n * m
+	MZ_COST = cost
+	MZ_GOAL = goal
+	MZ_ME = 0
+	MZ_KID = None
+	if d < 16:
+		MZ_RESCUE = 2.0
+		MZ_ADOPT = 0
+	else:
+		MZ_RESCUE = 1.2
+		MZ_ADOPT = 0
+	if max_drones() == 2:
+		MZ_RACE = 4
+	elif max_drones() == 4 or max_drones() == 8:
+		MZ_RACE = 4
+	else:
+		MZ_RACE = 5
+	g0 = MZ_G0
+	st_m = mz_wait_and_solve(r0, hs_sc, n, cost, goal)
+	if num_items(I_GOLD) >= goal:
+		_e0 = get_entity_type()
+		if _e0 == E_HEDGE or _e0 == E_TR:
+			harvest()
+		return 0
+	mz_finalize_merged(st_m, n, cost, goal)
+	keep_md = MZ_BUY > 0
+	if keep_md:
+		MZ_MD = max_drones()
+	else:
+		MZ_MD = 0
+	mz_splitq_m(goal, per, cost, g0, park, d, keep_md)
+	r = mz_serve3(goal, per, cost, g0, park)
+	while r >= 3:
+		if r == 3:
+			sp = MZ_SPENT
+			goal -= sp
+			g0 -= sp
+			MZ_MD = 0
+			mz_splitq_m(goal, per, cost, g0, park, 2, False)
+		else:
+			mz_splitq_m(goal, per, cost, g0, park, 2, False)
+		r = mz_serve3(goal, per, cost, g0, park)
+	if MZ_KID != None:
+		wait_for(MZ_KID)
+		MZ_KID = None
+	_e0 = get_entity_type()
+	if _e0 == E_HEDGE or _e0 == E_TR:
+		harvest()
+	MZ_FULL = False
+	MZ_LOST = 3.0
+	if r != 0 and num_items(I_GOLD) < goal and get_time() < stop:
+		finds = (goal - num_items(I_GOLD)) // per + 1
+		if num_items(I_WS) >= cost * (min(finds, 300) + 1):
+			maze_round(n, goal)
+	return r
+
+
 def maze_round(s, goal):
-	# s is ignored: the maze always covers the whole field. Keeps making mazes (each good for
-	# 300 treasures) until goal gold, MAZE_SECS, or too little weird substance for another maze.
+	global MZ_MD
+	global MZ_G0
+	global MZ_UP
+	global MZ_FULL
 	stop = get_time() + MAZE_SECS
 	n = get_world_size()
 	d = min(max_drones(), n * n)
 	park = MZ_PARKING and d >= MZ_PARK_MIN
-	if MZ_HALF > 0 and (MZ_HALF // d) % 2 == 1:
-		d = d // 2
+	if d == 1 or d > 4:
+		MZ_FULL = False
+		st = mz_starts(n, d)
+		MZ_MD = 0
+		if MZ_BUY > 0:
+			MZ_MD = max_drones()
+		clear()
+		act = 200 / (400 * 1.5 ** num_unlocked(Unlocks.Speed))
+		if num_items(Items.Power) > 0:
+			act = act * 0.55
+		dist = []
+		for i in range(len(st)):
+			x = st[i] % n
+			y = st[i] // n
+			dist.append(min(x, n - x) + min(y, n - y))
+		idx = []
+		for i in range(1, len(st)):
+			idx.append(i)
+		for a in range(len(idx)):
+			for b in range(a + 1, len(idx)):
+				if dist[idx[b]] > dist[idx[a]]:
+					tmp = idx[a]
+					idx[a] = idx[b]
+					idx[b] = tmp
+		t = get_time()
+		ready = t
+		hs = []
+		for j in range(len(idx)):
+			if j == 0 and num_items(Items.Power) > 0:
+				act = act * 0.927
+			i = idx[j]
+			h = spawn_drone(mz_life, i, goal, stop, st, 0, park)
+			if h != None:
+				hs.append(h)
+			ready = max(ready, t + act * (j + 1.5 + dist[i]))
+		ready = max(ready, get_time() + act * (dist[0] + 2))
+		mz_life(0, goal, stop, st, ready, park)
+		for h in hs:
+			wait_for(h)
+		_e0 = get_entity_type()
+		if _e0 == E_HEDGE or _e0 == E_TR:
+			harvest()
+		return
+	m = LVL_M[num_unlocked(Unlocks.Mazes)]
+	cost = n * m
 	st = mz_starts(n, d)
-	global MZ_MD
-	MZ_MD = 0
-	if MZ_BUY > 0:
-		MZ_MD = max_drones()
+	si = {}
+	for i in range(len(st)):
+		si[st[i]] = i
 	clear()
 	act = 200 / (400 * 1.5 ** num_unlocked(Unlocks.Speed))
 	if num_items(Items.Power) > 0:
 		act = act * 0.55
-	# farthest first, so the walks overlap the spawns
 	dist = []
 	for i in range(len(st)):
 		x = st[i] % n
@@ -9011,17 +9820,21 @@ def maze_round(s, goal):
 		if j == 0 and num_items(Items.Power) > 0:
 			act = act * 0.927
 		i = idx[j]
-		h = spawn_drone(mz_life, i, goal, stop, st, 0, park)
+		h = spawn_drone(mz_exp_worker, i, st, n, cost, goal)
 		if h != None:
-			hs.append(h)
+			hs.append((h, False))
 		ready = max(ready, t + act * (j + 1.5 + dist[i]))
 	ready = max(ready, get_time() + act * (dist[0] + 2))
-	mz_life(0, goal, stop, st, ready, park)
-	for h in hs:
-		wait_for(h)
-	_e0 = get_entity_type()
-	if _e0 == E_HEDGE or _e0 == E_TR:
-		harvest()
+	root = st[0]
+	go_n(root % n, root // n, n)
+	plant(Entities.Bush)
+	while get_time() < ready:
+		pass
+	use_item(Items.Weird_Substance, cost)
+	MZ_G0 = num_items(Items.Gold)
+	MZ_UP = get_time()
+	r0 = mz_explore_edges(0, si, n, cost, goal, True)
+	mz_after_exp_live(r0, hs, goal, stop, d, park)
 
 
 
