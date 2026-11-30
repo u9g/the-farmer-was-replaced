@@ -643,28 +643,6 @@ def mixed_job(i, d, need, flags):
 		if is4:
 			col_tbl = COL4
 			col_it = CI_4
-		elif NV0 == 1200 and NV2 == 0:
-			_t3d = False
-			while True:
-				_p = par0
-				for _s in (0, 1, 2, 3, 4, 5):
-					if _p:
-						tt()
-						if _t3d and num_items(I_WOOD) >= 800:
-							buy(Unlocks.Watering)
-							return 0
-					else:
-						tg()
-						if not _t3d and num_items(I_HAY) >= 1200:
-							buy(U_TREES)
-							_t3d = True
-							if num_items(I_WOOD) >= 800:
-								buy(Unlocks.Watering)
-								return 0
-					if _s < 5:
-						move(North)
-						_p = not _p
-				move(East)
 		elif NV6 == 500:
 			_ty6 = (0, 5, 2, 1, 4, 3)
 			while num_items(I_CAR) < 420 and num_items(I_WOOD) < 500 and num_items(I_HAY) >= FL5:
@@ -741,6 +719,36 @@ def mixed_job(i, d, need, flags):
 							if gn == 2:
 								g1 = gi[1]
 								v1 = gv[1]
+							if not is4 and ((NV2 == 500 and NV0 == 0 and num_unlocked(Unlocks.Fertilizer) == 0) or (NV0 == 1200 and NV2 == 0)):
+								move(East)
+								_f1d = num_unlocked(Unlocks.Fertilizer) >= 1
+								_t3d = num_unlocked(U_TREES) >= 3
+								while True:
+									_p = par0
+									for _s in (0, 1, 2, 3, 4, 5):
+										if _p:
+											tt()
+											if not _f1d and num_items(I_WOOD) >= 500:
+												buy(Unlocks.Fertilizer)
+												_f1d = True
+												if not _t3d and num_items(I_HAY) >= 1200:
+													buy(U_TREES)
+													_t3d = True
+											if _f1d and _t3d and num_items(I_WOOD) >= 800:
+												buy(Unlocks.Watering)
+												return 0
+										else:
+											tg()
+											if _f1d and not _t3d and num_items(I_HAY) >= 1200:
+												buy(U_TREES)
+												_t3d = True
+												if num_items(I_WOOD) >= 800:
+													buy(Unlocks.Watering)
+													return 0
+										if _s < 5:
+											move(North)
+											_p = not _p
+									move(East)
 							PEND_W = 0
 							PEND_C = 0
 							need_c3 = True
