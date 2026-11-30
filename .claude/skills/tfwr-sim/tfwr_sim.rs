@@ -12955,6 +12955,35 @@ impl Sim {
         match se {
             SE::None => {}
             SE::Harvest => {
+                if self.audit.is_some() {
+                    // 2c: harvests of a ripe growable on dry soil (water < 0.02), and how many of
+                    // them happened while water tanks sat in stock (water that could have sped regrowth)
+                    let (x, y) = self.dpos(drone_id);
+                    let info = match self.entity_at(x, y) {
+                        Some(e) => {
+                            let b = e.borrow();
+                            if is_growable(b.class) && b.is_grown { Some(b.so.name) } else { None }
+                        }
+                        None => None,
+                    };
+                    if let Some(cname) = info {
+                        let w = self.cells[self.idx(x, y)].water_volume;
+                        let tanks = self.items[item_id("water")];
+                        let md = self.max_drones();
+                        let ws = self.wx;
+                        if let Some(a) = self.audit.as_mut() {
+                            let e = a.dry_harvests.entry((md, ws, cname)).or_insert([0.0; 4]);
+                            e[0] += 1.0;
+                            if w < 0.02 {
+                                e[1] += 1.0;
+                                if tanks >= 1.0 {
+                                    e[2] += 1.0;
+                                    e[3] += tanks;
+                                }
+                            }
+                        }
+                    }
+                }
                 let r = self.drone_harvest(drone_id);
                 ret = Some(V::Bool(r));
                 ops = if r { ACTION_OPS } else { OPERATION_OPS };
@@ -14856,6 +14885,7 @@ struct Audit {
     last_boundary_produced: Items,
     water_decayed: f64,
     water_pours: HashMap<(i32, i32, &'static str), [f64; 7]>,
+    dry_harvests: HashMap<(i32, i32, &'static str), [f64; 4]>,
 }
 
 struct AuditOut {
@@ -14871,6 +14901,7 @@ struct AuditOut {
     end_items: Items,
     water_decayed: f64,
     water_pours: Vec<((i32, i32, &'static str), [f64; 7])>,
+    dry_harvests: Vec<((i32, i32, &'static str), [f64; 4])>,
     boundaries: Vec<BoundarySnap>,
     crops: [[CropAudit; 7]; 2],
     phase_crops: Vec<((i32, bool, i32, i32), [CropAudit; 4])>,
@@ -14943,6 +14974,7 @@ impl Audit {
             last_boundary_produced: empty_items(),
             water_decayed: 0.0,
             water_pours: HashMap::new(),
+            dry_harvests: HashMap::new(),
         }
     }
     fn mark_acted(&mut self, di: usize) {
@@ -15609,6 +15641,7 @@ impl Sim {
             end_items: self.items.clone(),
             water_decayed: a.water_decayed,
             water_pours: a.water_pours.into_iter().collect(),
+            dry_harvests: a.dry_harvests.into_iter().collect(),
             boundaries: a.boundaries,
             crops: a.crops,
             phase_crops: a.phase_crops.into_iter().collect(),
@@ -15992,6 +16025,41 @@ fn audit_report(script: &std::path::Path, outs: &[&AuditOut]) {
                 v[6] / n
             );
         }
+    }
+
+    // 2c. Dry harvests while water is banked
+    let mut dh_map: HashMap<(i32, i32, &'static str), [f64; 4]> = HashMap::new();
+    for o in outs {
+        for &(k, v) in &o.dry_harvests {
+            let e = dh_map.entry(k).or_insert([0.0; 4]);
+            for i in 0..4 {
+                e[i] += v[i];
+            }
+        }
+    }
+    if dh_map.values().any(|v| v[2] / n >= 0.5) {
+        let mut keys: Vec<_> = dh_map.keys().copied().collect();
+        keys.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(&b.1)).then(a.2.cmp(b.2)));
+        println!();
+        println!("2c. Dry Harvests While Water Is Banked (mean per run; a dry cell regrows at 1x, a watered one up to 5x faster):");
+        println!("  {:<18} {:>8} {:>8} {:>6} {:>10} {:>9}", "phase_crop", "harvests", "dry", "dry%", "dry+tanks", "avgTanks");
+        for k in keys {
+            let v = dh_map[&k];
+            if v[2] / n < 0.5 {
+                continue;
+            }
+            let lbl = format!("{}d {}x{} {}", k.0, k.1, k.1, k.2);
+            println!(
+                "  {:<18} {:>8.1} {:>8.1} {:>5.0}% {:>10.1} {:>9.1}",
+                lbl,
+                v[0] / n,
+                v[1] / n,
+                100.0 * v[1] / v[0].max(1.0),
+                v[2] / n,
+                v[3] / v[2].max(1.0)
+            );
+        }
+        println!("  (dry+tanks = dry harvests with >= 1 water tank in stock: candidates for watering the cell instead)");
     }
 
     // 3. Sunflowers
