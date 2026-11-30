@@ -12957,6 +12957,14 @@ impl Sim {
             4 => V::Num(self.dpos(drone_id).1 as f64),
             5 => V::Num(self.wy as f64),
             6 => {
+                if dir.is_some() && std::env::var_os("DINO_PEEK").is_some() {
+                    if let Some(Some(d)) = self.drones.get(drone_id) {
+                        if let Some(t) = d.hat.dino.as_ref().and_then(|h| h.target.as_ref()) {
+                            let t = t.borrow();
+                            return tuple2(t.apple_next_pos.0 as f64, t.apple_next_pos.1 as f64);
+                        }
+                    }
+                }
                 let (x, y) = self.target_pos(drone_id, dir);
                 let v = match self.entity_at(x, y) {
                     Some(e) => self.entity_measure(&e),
