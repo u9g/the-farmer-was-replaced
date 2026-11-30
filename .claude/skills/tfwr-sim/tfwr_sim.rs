@@ -9715,6 +9715,22 @@ impl Sim {
             }
         }
         let level = self.num_unlocked(so.name) + 1;
+        if let Some(a) = &mut self.audit {
+            let mut prod_since = empty_items();
+            for i in 0..ITEM_NAMES.len() {
+                prod_since[i] = (a.produced[i] - a.last_boundary_produced[i]).max(0.0);
+                a.last_boundary_produced[i] = a.produced[i];
+            }
+            a.boundaries.push(BoundarySnap {
+                unlock: so.name,
+                level,
+                time: t_now,
+                took: (t_now - a.last_boundary_time).max(0.0),
+                items_after: self.items.clone(),
+                produced_since: prod_since,
+            });
+            a.last_boundary_time = t_now;
+        }
         self.unlock(so.name, level);
         self.unlock_all_in(so);
         if let Some((n, l)) = self.tweak.until {
@@ -14062,6 +14078,15 @@ struct PendHarvest {
     is_cactus: bool,
 }
 
+struct BoundarySnap {
+    unlock: &'static str,
+    level: i32,
+    time: f64,
+    took: f64,
+    items_after: Items,
+    produced_since: Items,
+}
+
 struct Audit {
     produced: Items,
     unlock_spent: Items,
@@ -14099,6 +14124,9 @@ struct Audit {
     unlock_spent_pre: Items,
     seed_use_spent_pre: Items,
     pend_harvest: Option<PendHarvest>,
+    boundaries: Vec<BoundarySnap>,
+    last_boundary_time: f64,
+    last_boundary_produced: Items,
 }
 
 struct AuditOut {
@@ -14111,6 +14139,7 @@ struct AuditOut {
     unlock_spent_pre: Items,
     seed_use_spent_pre: Items,
     end_items: Items,
+    boundaries: Vec<BoundarySnap>,
     crops: [[CropAudit; 7]; 2],
     phase_crops: Vec<((i32, bool, i32, i32), [CropAudit; 4])>,
     sf_ripe: u64,
@@ -14170,6 +14199,9 @@ impl Audit {
             unlock_spent_pre: empty_items(),
             seed_use_spent_pre: empty_items(),
             pend_harvest: None,
+            boundaries: Vec::new(),
+            last_boundary_time: 0.0,
+            last_boundary_produced: empty_items(),
         }
     }
     fn mark_acted(&mut self, di: usize) {
@@ -14798,6 +14830,7 @@ impl Sim {
             unlock_spent_pre: a.unlock_spent_pre,
             seed_use_spent_pre: a.seed_use_spent_pre,
             end_items: self.items.clone(),
+            boundaries: a.boundaries,
             crops: a.crops,
             phase_crops: a.phase_crops.into_iter().collect(),
             sf_ripe: a.sf_ripe,
@@ -14888,6 +14921,77 @@ fn audit_report(script: &std::path::Path, outs: &[&AuditOut]) {
                     group(post_s)
                 );
             }
+        }
+    }
+
+    // 1b. Phase-boundary surplus: stock left on hand immediately after each unlock
+    let mut b_order: Vec<(&'static str, i32)> = Vec::new();
+    let mut b_agg: HashMap<(&'static str, i32), (f64, f64, f64, Items, Items)> = HashMap::new();
+    for o in outs {
+        for b in &o.boundaries {
+            let k = (b.unlock, b.level);
+            if !b_agg.contains_key(&k) {
+                b_order.push(k);
+            }
+            let e = b_agg.entry(k).or_insert((0.0, 0.0, 0.0, empty_items(), empty_items()));
+            e.0 += 1.0;
+            e.1 += b.time;
+            e.2 += b.took;
+            for i in 0..ITEM_NAMES.len() {
+                e.3[i] += b.items_after[i];
+                e.4[i] += b.produced_since[i];
+            }
+        }
+    }
+    if !b_order.is_empty() {
+        let ih = item_id("hay");
+        let iw = item_id("wood");
+        let ic = item_id("carrot");
+        let ip = item_id("pumpkin");
+        let ix = item_id("cactus");
+        let iws = item_id("weird_substance");
+        let ig = item_id("gold");
+        let ipw = item_id("power");
+        println!();
+        println!("1b. Phase-Boundary Surplus (mean stock carried across each unlock):");
+        println!(
+            "  {:>7} {:>6}  {:<15} {:>7} {:>8} {:>7} {:>7} {:>9} {:>7} {:>7} {:>6}  {}",
+            "at", "took", "unlock", "hay", "wood", "carrot", "pumpk", "cactus", "weird", "gold", "power", "tier jump"
+        );
+        for &(u, lvl) in &b_order {
+            let (cnt, tsum, tksum, items, _prod) = &b_agg[&(u, lvl)];
+            let jump = match (u, lvl) {
+                ("grass", l) if l >= 2 => "hay x2",
+                ("trees", 1) => "wood x5",
+                ("trees", l) if l >= 2 => "wood x2",
+                ("carrots", l) if l >= 2 => "carrot x2",
+                ("pumpkins", l) if l >= 2 => "pumpkin x2",
+                ("cactus", l) if l >= 2 => "cactus x2",
+                ("mazes", l) if l >= 2 => "gold x2",
+                ("dinosaurs", l) if l >= 2 => "bone x2",
+                ("speed", _) => "speed x1.5",
+                ("expand", _) => "area+",
+                ("megafarm", _) => "drones x2",
+                ("polyculture", 1) => "poly x2+",
+                ("sunflowers", 1) => "power x2",
+                _ => "",
+            };
+            let lbl = format!("{} {}", u, lvl);
+            println!(
+                "  {:>7} {:>6}  {:<15} {:>7} {:>8} {:>7} {:>7} {:>9} {:>7} {:>7} {:>6}  {}",
+                pdur(tsum / cnt),
+                pdur(tksum / cnt),
+                lbl,
+                group(items[ih] / cnt),
+                group(items[iw] / cnt),
+                group(items[ic] / cnt),
+                group(items[ip] / cnt),
+                group(items[ix] / cnt),
+                group(items[iws] / cnt),
+                group(items[ig] / cnt),
+                group(items[ipw] / cnt),
+                jump
+            );
         }
     }
 

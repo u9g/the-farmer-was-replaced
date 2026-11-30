@@ -318,7 +318,7 @@ def set_yld():
 
 WT_LO = 0.12
 LPS = None
-LP_PW = 40
+LP_PW = 20
 # polyculture farm: a crop (not a companion cell) planted on soil below WM_LO gets one water
 WM_LO = 0.25
 # companion checks per planting (a failed check rerolls the plant), fewer while drones own few columns
@@ -486,7 +486,7 @@ def mixed_job(i, d, need, flags):
 		pi = -1
 		if lp and len(flags) > 3:
 			pi = flags[3]
-		return mixed_ham(cl, m, n, k, lp, goal, POLY, pi)
+		return mixed_ham(cl, m, n, k, lp, goal, POLY, pi, i, d)
 	# one drone, no polyculture: pass after pass until the current unlock is affordable;
 	# a torus walk (n - 1 steps north per column, then east) visits n * n cells in n * n moves
 	small = w * n <= 3
@@ -751,30 +751,54 @@ def mixed_job(i, d, need, flags):
 						continue
 				f_col()
 
-def mixed_ham(cl, m, n, k, lp, goal, fm, pi):
+def mixed_ham(cl, m, n, k, lp, goal, fm, pi, di=0, dd=1):
 	global PEND_W
 	global PEND_C
-	c0 = cl[0]
+	use_blk = fm and dd == 4 and n == 8
 	px = []
 	py = []
-	for y in range(n):
-		px.append(c0)
-		py.append(y)
-	for r in range(n - 1, -1, -1):
-		if (n - 1 - r) % 2 == 0:
-			for x in range(c0 + 1, c0 + m):
-				px.append(x)
-				py.append(r)
-		else:
-			for x in range(c0 + m - 1, c0, -1):
-				px.append(x)
-				py.append(r)
-	N = m * n
+	if use_blk:
+		bx0 = (di % 2) * 4
+		by0 = (di // 2) * 4
+		for dy in range(4):
+			px.append(bx0)
+			py.append(by0 + dy)
+		for dy in range(3, -1, -1):
+			if (3 - dy) % 2 == 0:
+				for dx in range(1, 4):
+					px.append(bx0 + dx)
+					py.append(by0 + dy)
+			else:
+				for dx in range(3, 0, -1):
+					px.append(bx0 + dx)
+					py.append(by0 + dy)
+		m = 2
+		if k >= m:
+			k = 0
+		seg_n = 8
+	else:
+		c0 = cl[0]
+		for y in range(n):
+			px.append(c0)
+			py.append(y)
+		for r in range(n - 1, -1, -1):
+			if (n - 1 - r) % 2 == 0:
+				for x in range(c0 + 1, c0 + m):
+					px.append(x)
+					py.append(r)
+			else:
+				for x in range(c0 + m - 1, c0, -1):
+					px.append(x)
+					py.append(r)
+		c0_col = c0
+		c1_col = c0 + m
+		seg_n = n
+	N = m * seg_n
 	segs = []
 	for _kk in range(m):
 		seg = []
-		_t0 = _kk * n
-		for q in range(_t0, _t0 + n):
+		_t0 = _kk * seg_n
+		for q in range(_t0, _t0 + seg_n):
 			u = (q + 1) % N
 			qx = px[q]
 			qy = py[q]
@@ -788,14 +812,19 @@ def mixed_ham(cl, m, n, k, lp, goal, fm, pi):
 				mv = South
 			seg.append((qx + qy * n, mv, (qx + qy) % 2))
 		segs.append(seg)
-	c0_col = c0
-	c1_col = c0 + m
 	if fm:
-		m4 = m == 4
-		in_dom = []
-		for _x in range(n):
-			in_dom.append(c0_col <= _x < c1_col)
+		m4 = m == 4 or use_blk
 		nn = n * n
+		in_dom = []
+		if use_blk:
+			for _y in range(n):
+				_iy = by0 <= _y < by0 + 4
+				for _x in range(n):
+					in_dom.append(_iy and bx0 <= _x < bx0 + 4)
+		else:
+			for _y in range(n):
+				for _x in range(n):
+					in_dom.append(c0_col <= _x < c1_col)
 		wt = [None]
 		req = [-1]
 		while len(wt) < nn:
@@ -1000,8 +1029,8 @@ def mixed_ham(cl, m, n, k, lp, goal, fm, pi):
 						comp = get_companion()
 						if comp:
 							cc, (cx, cy) = comp
-							if in_dom[cx]:
-								ci = cx + cy * n
+							ci = cx + cy * n
+							if in_dom[ci]:
 								wci = wt[ci]
 								if (not wci or wci == cc) and (cc != E_TREE or tr_ok or (cx + cy) % 2 == 0):
 									wt[ci] = cc
@@ -1017,8 +1046,8 @@ def mixed_ham(cl, m, n, k, lp, goal, fm, pi):
 								comp = get_companion()
 								if comp:
 									cc, (cx, cy) = comp
-									if in_dom[cx]:
-										ci = cx + cy * n
+									ci = cx + cy * n
+									if in_dom[ci] and (not use_blk or (cx + cy) % 2 == 1):
 										wci = wt[ci]
 										if not wci or wci == cc:
 											wt[ci] = cc
@@ -1043,8 +1072,8 @@ def mixed_ham(cl, m, n, k, lp, goal, fm, pi):
 							comp = get_companion()
 							if comp:
 								cc, (cx, cy) = comp
-								if in_dom[cx]:
-									ci = cx + cy * n
+								ci = cx + cy * n
+								if in_dom[ci]:
 									wci = wt[ci]
 									if (not wci or wci == cc) and (cc != E_TREE or tr_ok or (cx + cy) % 2 == 0):
 										wt[ci] = cc
@@ -1186,7 +1215,10 @@ def need_vars():
 		W_CUT = NV2 - 28000
 	elif NV2 >= 50000:
 		if NV3 == NV2:
-			W_CUT = NV2 - 28000
+			if drones() <= 2:
+				W_CUT = NV2 - 28000
+			else:
+				W_CUT = NV2 - 20000
 	elif 10000 <= NV2 < 20000 and NV1 >= 15000:
 		W_CUT = NV2 - 6000
 
@@ -3251,25 +3283,25 @@ def wsub_job(i, d, goal, b):
 							elif num_items(I_FRT) >= 1:
 								use_item(I_FRT)
 							harvest()
-							if get_water() < 0.25:
-								if num_items(I_WAT) >= 1:
-									use_item(I_WAT)
+							if num_items(I_WS) >= goal:
+								return 0
+							while get_water() < 0.75 and num_items(I_WAT) >= 1:
+								use_item(I_WAT)
 							plant(E_TREE)
 					else:
 						if e != None:
 							harvest()
-						if get_water() < 0.25:
-							if num_items(I_WAT) >= 1:
-								use_item(I_WAT)
+							if num_items(I_WS) >= goal:
+								return 0
+						while get_water() < 0.75 and num_items(I_WAT) >= 1:
+							use_item(I_WAT)
 						plant(E_TREE)
 				elif get_ground_type() == G_SOIL:
 					if e != None:
-						if can_harvest():
-							harvest()
+						harvest()
 					till()
 				elif e != None and e != E_GRASS:
-					if can_harvest():
-						harvest()
+					harvest()
 				k += 1
 				if k < n:
 					move(dy)
@@ -3917,7 +3949,9 @@ def power_check():
 	if drones() <= 2:
 		lim = 20 * drones()
 	elif drones() == 4 and get_world_size() == 8:
-		lim = 240
+		lim = 80
+	elif drones() == 4 and get_world_size() == 12 and num_unlocked(Unlocks.Cactus) < 2:
+		lim = 120
 	elif max_drones() >= 16:
 		lim = 360
 	if get_world_size() >= 16 and num_unlocked(Unlocks.Cactus) < 3:
@@ -12817,6 +12851,7 @@ PLAN = [
 	(Unlocks.Pumpkins, 1),
 	(Unlocks.Expand, 5),
 	(Unlocks.Trees, 4),
+	(Unlocks.Megafarm, 2),
 	(Unlocks.Carrots, 4),
 	(Unlocks.Pumpkins, 2),
 	(Unlocks.Polyculture, 1),
@@ -12827,7 +12862,6 @@ PLAN = [
 	(Unlocks.Carrots, 5),
 	(Unlocks.Watering, 6),
 	(Unlocks.Pumpkins, 4),
-	(Unlocks.Megafarm, 2),
 	(Unlocks.Expand, 6),
 	(Unlocks.Carrots, 6),
 	(Unlocks.Pumpkins, 5),
