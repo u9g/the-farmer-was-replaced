@@ -4115,7 +4115,7 @@ SUN_TARGET = 0
 SUN_PART = True
 SUN_PDR = 4
 PW_LATE = 100
-PW_MARGIN = 0.74
+PW_MARGIN = 0.65
 
 
 def power_mini():
@@ -4491,7 +4491,11 @@ def pk_pass(px, py, L, seed, i, n, a, pdir, first, next_t, pdir_init, all_t):
 	if n == 8 and L == 16:
 		ft = 2.8
 	elif n == 12 and L <= 16:
-		if num_items(i_frt) >= 22:
+		_fr = num_items(i_frt)
+		if _fr >= 35:
+			ft = 2.4
+			fa = 2
+		elif _fr >= 26:
 			ft = 3.0
 			fa = 1
 		else:
@@ -4503,6 +4507,9 @@ def pk_pass(px, py, L, seed, i, n, a, pdir, first, next_t, pdir_init, all_t):
 			ft = 2.2
 			fa = 2
 		elif a == 2 and _fr >= 5:
+			ft = 3.2
+			fa = 2
+		elif _fr >= 28:
 			ft = 3.4
 			fa = 2
 		else:
@@ -13942,8 +13949,8 @@ PLAN = [
 	(Unlocks.Watering, 6),
 	(Unlocks.Pumpkins, 4),
 	(Unlocks.Expand, 6),
+	(Unlocks.Fertilizer, 3),
 	(Unlocks.Carrots, 6),
-	(Unlocks.Fertilizer, 2),
 	(Unlocks.Pumpkins, 5),
 	(Unlocks.Cactus, 1),
 	(Unlocks.Cactus, 2),
