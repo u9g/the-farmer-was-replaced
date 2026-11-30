@@ -4865,74 +4865,80 @@ def wsub_job(i, d, goal, b):
 	if d == 1:
 		if num_items(I_WS) >= goal:
 			return 0
-		par = (get_pos_x() + get_pos_y()) % 2 == 0
+		x = get_pos_x()
+		y = get_pos_y()
+		tp = (x + y) % 2
+		if get_entity_type() != E_TREE:
+			tp = 1 - tp
+		if tp == 0:
+			gctrs = {8: (7, 9, 2, 14), 17: (16, 11, 23), 25: (24, 26, 19, 31), 34: (33, 35, 28)}
+			tctrs = {0: (1, 6), 4: (3, 5, 10), 12: (6, 18, 13), 21: (20, 22, 15, 27)}
+		else:
+			gctrs = {9: (8, 10, 3, 15), 12: (13, 6, 18), 28: (27, 29, 22, 34), 31: (30, 32, 25)}
+			tctrs = {5: (4, 11), 1: (0, 2, 7), 17: (11, 23, 16), 20: (19, 21, 14, 26)}
+		wst = [False]
+		while len(wst) < 36:
+			wst += wst
 		nm1 = n - 1
-		for _c in range(n):
-			for k in range(n):
-				if par:
-					e = get_entity_type()
-					if e != E_TREE or can_harvest():
-						if e == E_TREE:
-							if num_items(I_WS) >= 1:
-								use_item(I_WS)
-							elif num_items(I_FRT) >= 1:
-								use_item(I_FRT)
-						if e:
+		while True:
+			for _c in (0, 1, 2, 3, 4, 5):
+				for _k in (0, 1, 2, 3, 4, 5):
+					idx = x + y * 6
+					if (x + y) % 2 == tp:
+						if can_harvest():
+							e = get_entity_type()
+							if e == E_TREE:
+								if not wst[idx]:
+									if num_items(I_WS) >= 1:
+										use_item(I_WS)
+										if idx in tctrs:
+											for g in tctrs[idx]:
+												wst[g] = not wst[g]
+									elif num_items(I_FRT) >= 1:
+										use_item(I_FRT)
+								harvest()
+								if num_items(I_WS) >= goal:
+									return 0
+							else:
+								harvest()
+							plant(E_TREE)
+							wst[idx] = False
+						else:
+							e = get_entity_type()
+							if e != E_TREE:
+								if e:
+									harvest()
+								plant(E_TREE)
+								wst[idx] = False
+					else:
+						if idx in gctrs and num_items(I_WS) >= 1:
+							nbrs = gctrs[idx]
+							dl = 0
+							for t in nbrs:
+								if wst[t]:
+									dl -= 1
+								else:
+									dl += 1
+							if dl >= 2:
+								if get_entity_type() == None and get_ground_type() == G_SOIL:
+									till()
+								if get_entity_type() != None:
+									use_item(I_WS)
+									for t in nbrs:
+										wst[t] = not wst[t]
+									wst[idx] = not wst[idx]
+						if can_harvest():
 							harvest()
+							wst[idx] = False
 							if num_items(I_WS) >= goal:
 								return 0
-						plant(E_TREE)
-				else:
-					if can_harvest():
-						harvest()
-						if num_items(I_WS) >= goal:
-							return 0
-					if get_ground_type() == G_SOIL:
-						till()
-				if k < nm1:
-					move(North)
-					par = not par
-			move(East)
-			par = not par
-		if par:
-			while True:
-				for _p in (0, 1, 2):
-					if can_harvest():
-						if num_items(I_WS) >= 1:
-							use_item(I_WS)
-						elif num_items(I_FRT) >= 1:
-							use_item(I_FRT)
-						harvest()
-						if num_items(I_WS) >= goal:
-							return 0
-						plant(E_TREE)
-					move(North)
-					if can_harvest():
-						harvest()
-						if num_items(I_WS) >= goal:
-							return 0
-					if _p < 2:
+						if get_ground_type() == G_SOIL:
+							till()
+					if _k < nm1:
 						move(North)
+						y = (y + 1) % 6
 				move(East)
-		while True:
-			for _p in (0, 1, 2):
-				if can_harvest():
-					harvest()
-					if num_items(I_WS) >= goal:
-						return 0
-				move(North)
-				if can_harvest():
-					if num_items(I_WS) >= 1:
-						use_item(I_WS)
-					elif num_items(I_FRT) >= 1:
-						use_item(I_FRT)
-					harvest()
-					if num_items(I_WS) >= goal:
-						return 0
-					plant(E_TREE)
-				if _p < 2:
-					move(North)
-			move(East)
+				x = (x + 1) % 6
 	cols = list(my_cols(i, d))
 	sx = get_pos_x()
 	if d == 2 and i == 1:
