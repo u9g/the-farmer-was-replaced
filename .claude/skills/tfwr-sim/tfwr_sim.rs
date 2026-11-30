@@ -10190,7 +10190,10 @@ impl Sim {
                 took: (t_now - a.last_boundary_time).max(0.0),
                 items_after: self.items.clone(),
                 produced_since: prod_since,
+                pours_since: a.pour_since.drain().collect(),
+                decayed_since: a.water_decayed - a.decayed_at_boundary,
             });
+            a.decayed_at_boundary = a.water_decayed;
             a.last_boundary_time = t_now;
         }
         self.unlock(so.name, level);
@@ -13107,6 +13110,7 @@ impl Sim {
                                     entry[b] += num3 as f64;
                                     let over = (w + 0.25 * num3 as f64 - 1.0).max(0.0) / 0.25;
                                     entry[6] += over;
+                                    *a.pour_since.entry(cname).or_insert(0.0) += num3 as f64;
                                 }
                             }
                             self.set_water_volume(x, y, w + 0.25 * num3 as f64);
@@ -14809,6 +14813,10 @@ struct BoundarySnap {
     took: f64,
     items_after: Items,
     produced_since: Items,
+    /// water tanks poured since the previous unlock, by the crop on the cell
+    pours_since: Vec<(&'static str, f64)>,
+    /// tank-equivalents decayed from soil since the previous unlock
+    decayed_since: f64,
 }
 
 #[derive(Clone, Default)]
@@ -14886,6 +14894,8 @@ struct Audit {
     water_decayed: f64,
     water_pours: HashMap<(i32, i32, &'static str), [f64; 7]>,
     dry_harvests: HashMap<(i32, i32, &'static str), [f64; 4]>,
+    pour_since: HashMap<&'static str, f64>,
+    decayed_at_boundary: f64,
 }
 
 struct AuditOut {
@@ -14975,6 +14985,8 @@ impl Audit {
             water_decayed: 0.0,
             water_pours: HashMap::new(),
             dry_harvests: HashMap::new(),
+            pour_since: HashMap::new(),
+            decayed_at_boundary: 0.0,
         }
     }
     fn mark_acted(&mut self, di: usize) {
@@ -16060,6 +16072,55 @@ fn audit_report(script: &std::path::Path, outs: &[&AuditOut]) {
             );
         }
         println!("  (dry+tanks = dry harvests with >= 1 water tank in stock: candidates for watering the cell instead)");
+    }
+
+    // 2d. Water timeline: per unlock stretch, tanks made, poured (by crop), decayed, stock after
+    {
+        let iwt = item_id("water");
+        let mut order: Vec<(&'static str, i32)> = Vec::new();
+        let mut agg: HashMap<(&'static str, i32), (f64, f64, f64, f64, f64, HashMap<&'static str, f64>)> = HashMap::new();
+        for o in outs {
+            for b in &o.boundaries {
+                let k = (b.unlock, b.level);
+                if !agg.contains_key(&k) {
+                    order.push(k);
+                }
+                let e = agg.entry(k).or_insert((0.0, 0.0, 0.0, 0.0, 0.0, HashMap::new()));
+                e.0 += 1.0;
+                e.1 += b.time;
+                e.2 += b.produced_since[iwt];
+                e.3 += b.decayed_since;
+                e.4 += b.items_after[iwt];
+                for &(c, v) in &b.pours_since {
+                    *e.5.entry(c).or_insert(0.0) += v;
+                }
+            }
+        }
+        if !order.is_empty() {
+            println!();
+            println!("2d. Water Timeline by unlock stretch (mean tanks: made, poured by crop, decayed from soil, stock after the buy):");
+            println!("  {:>7}  {:<15} {:>6} {:>7} {:>7} {:>6}  poured by crop", "at", "unlock", "made", "poured", "decayed", "stock");
+            for k in &order {
+                let (cnt, t, made, dec, stock, pours) = &agg[k];
+                let tot: f64 = pours.values().sum::<f64>() / cnt;
+                if made / cnt < 0.5 && tot < 0.5 {
+                    continue;
+                }
+                let mut pv: Vec<(&'static str, f64)> = pours.iter().map(|(c, v)| (*c, v / cnt)).filter(|x| x.1 >= 0.5).collect();
+                pv.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap());
+                let ps: Vec<String> = pv.iter().map(|(c, v)| format!("{} {:.0}", c, v)).collect();
+                println!(
+                    "  {:>7}  {:<15} {:>6.1} {:>7.1} {:>7.1} {:>6.1}  {}",
+                    pdur(t / cnt),
+                    format!("{} {}", k.0, k.1),
+                    made / cnt,
+                    tot,
+                    dec / cnt,
+                    stock / cnt,
+                    ps.join(", ")
+                );
+            }
+        }
     }
 
     // 3. Sunflowers
