@@ -4001,6 +4001,10 @@ struct PState {
     spawn_scopes: Vec<ScopeRef>,
     /// the op count a cell sleeper (Sim::cell_sleepers) was left at, NaN when it is not one
     cell_anchor: f64,
+    /// COMPUTE_FN what-if: interpreter ops (not actions) cost this many times their ticks while
+    /// the frame matches (1 otherwise), and the fraction of a tick carried to the next op
+    cfn_scale: f64,
+    cfn_carry: f64,
 }
 
 /// One read of a loop pass: (read kind and argument, see pure_read_code; the op count it was
@@ -4318,6 +4322,8 @@ impl PState {
             cell_prev: CELL_PASS_EMPTY,
             spawn_scopes: Vec::new(),
             cell_anchor: f64::NAN,
+            cfn_scale: 1.0,
+            cfn_carry: 0.0,
         }
     }
     fn current_scope(&self) -> ScopeRef {
@@ -4411,6 +4417,7 @@ fn set_static(st: &StRef, b: bool) {
 #[inline]
 fn check_inc(st: &StRef, ops: f64) -> bool {
     let s = stm(st);
+    let ops = if s.cfn_scale != 1.0 { cfn_scaled(s, ops) } else { ops };
     (*s.op()) += ops;
     (*s.op()) >= s.h().target_op_count || s.has_side_effect()
 }
@@ -6451,6 +6458,94 @@ impl Vm {
     }
 }
 
+// ---------------------------------------------------------------------------------------------
+// COMPUTE_FN=name:factor[:any][,name2:factor2[:any]...]: per-function compute what-if. Not in the
+// game. While the drone's innermost frame (or, with :any, any frame on its call stack) is the
+// function `name`, interpreter ops and 1-tick reads cost `factor` times their ticks (whole ticks,
+// the fraction carried); actions keep their 200 ticks. The first matching entry wins. Unset: no
+// change at all (cfn_scale stays 1). COMPUTE_FN_MODULE=mod limits it to functions defined in mod.py
+// (a renamed copy of the script given next to the original, e.g. with --fork-at, scales only the
+// copy, so the run prints the paired ceiling of that window directly).
+// ---------------------------------------------------------------------------------------------
+
+static CFN: std::sync::OnceLock<Vec<(String, f64, bool)>> = std::sync::OnceLock::new();
+static CFN_MOD: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+static CFN_ON: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+fn cfn_init() {
+    let mut v = Vec::new();
+    if let Ok(e) = std::env::var("COMPUTE_FN") {
+        for part in e.split(',').filter(|p| !p.is_empty()) {
+            let f: Vec<&str> = part.split(':').collect();
+            if f.len() < 2 || f.len() > 3 || (f.len() == 3 && f[2] != "any") {
+                eprintln!("COMPUTE_FN: expected name:factor[:any], got {}", part);
+                std::process::exit(2);
+            }
+            let x: f64 = f[1].parse().unwrap_or_else(|_| {
+                eprintln!("COMPUTE_FN: {} is not a number", f[1]);
+                std::process::exit(2)
+            });
+            v.push((f[0].to_string(), x, f.len() == 3));
+        }
+    }
+    if !v.is_empty() {
+        eprintln!("COMPUTE_FN what-if: {:?}", v);
+        CFN_ON.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+    let _ = CFN.set(v);
+    let _ = CFN_MOD.set(std::env::var("COMPUTE_FN_MODULE").ok().filter(|m| !m.is_empty()));
+}
+#[inline(always)]
+fn cfn_on() -> bool {
+    CFN_ON.load(std::sync::atomic::Ordering::Relaxed)
+}
+fn cfn_name(c: &Code) -> Option<Rc<str>> {
+    match c.root.upgrade() {
+        Some(n) => match &n.kind {
+            NK::Function { name, .. } => match CFN_MOD.get().unwrap() {
+                Some(m) if &*n.file.name != m.as_str() => None,
+                _ => Some(name.clone()),
+            },
+            _ => None,
+        },
+        None => None,
+    }
+}
+/// the factor for the drone's current call stack
+fn cfn_update(st: &StRef, vm: &Vm) {
+    let mut scale = 1.0;
+    let ents = CFN.get().unwrap();
+    let inner = vm.frames.last().and_then(|f| cfn_name(&f.code));
+    'e: for (name, x, any) in ents.iter() {
+        if *any {
+            for f in vm.frames.iter().rev() {
+                if let Some(n) = cfn_name(&f.code) {
+                    if &*n == name.as_str() {
+                        scale = *x;
+                        break 'e;
+                    }
+                }
+            }
+        } else if let Some(n) = &inner {
+            if &**n == name.as_str() {
+                scale = *x;
+                break 'e;
+            }
+        }
+    }
+    stm(st).cfn_scale = scale;
+}
+/// ops * cfn_scale in whole ticks, the fraction carried
+#[inline(never)]
+fn cfn_scaled(s: &mut PState, ops: f64) -> f64 {
+    if ops == 0.0 {
+        return 0.0;
+    }
+    let t = ops * s.cfn_scale + s.cfn_carry;
+    let w = t.floor();
+    s.cfn_carry = t - w;
+    w
+}
+
 /// check_inc, then a yield point if it asks for one: true when the drone must stop here
 #[inline(always)]
 fn charge(st: &StRef, ops: f64) -> bool {
@@ -6566,6 +6661,9 @@ macro_rules! cur_scope {
 
 fn vm_loop(st: &StRef, vm: &mut Vm) -> Res {
     'frames: loop {
+        if cfn_on() {
+            cfn_update(st, vm);
+        }
         let fi = vm.frames.len() - 1;
         // Every Code is also held by its node's cache (code_of) for as long as the tree lives, which
         // outlasts the run: borrowed, not counted.
@@ -13586,6 +13684,10 @@ impl Sim {
             ops = (ops * self.tweak.action_scale()).round();
         }
         let mut b = st.borrow_mut();
+        if flag && ops <= OPERATION_OPS && b.cfn_scale != 1.0 {
+            // COMPUTE_FN: a 1-tick read in the matched function
+            ops = cfn_scaled(&mut *b, ops);
+        }
         if let Some(v) = ret {
             b.module_state.return_value = v;
         }
@@ -18159,6 +18261,10 @@ item's yield) and reports what each would save. --tweak applies such a change to
 speed=1.2 (every tick), compute=0.8 (everything but actions), grow=0.8 (growth times),
 cost.gold=0.8 (every unlock's cost in that item), yield.hay=1.5 (every harvest of that item; a
 script that infers state from exact counts, such as gold per treasure, can stall).
+Per function: COMPUTE_FN=mixed_ham:0.5 scales interpreter work (not actions) only while that
+function is the drone's innermost frame (name:0.5:any: anywhere on its call stack; several
+entries comma-separated); with COMPUTE_FN_MODULE=run_reset_cf it applies only to a renamed copy
+run_reset_cf.py given after the original, so the paired line is that function's compute ceiling.
 
 --until megafarm (or --until expand=4) ends a leaderboard run the moment that unlock reaches that
 level and scores the run by that time, to compare changes to one part of a long run (a fastest
@@ -18179,6 +18285,7 @@ their own cell and kind, so versions of a script see the same luck for the same 
 paired differences are less noisy; confirm a winner without it.";
 
 fn main() {
+    cfn_init();
     if let Ok(p) = std::env::var("COVERAGE") {
         if !p.is_empty() {
             COV_ON.store(true, std::sync::atomic::Ordering::Relaxed);

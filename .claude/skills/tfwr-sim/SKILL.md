@@ -25,6 +25,17 @@ cargo +nightly -Zscript <skill folder>/tfwr_sim.rs script.py [script2.py ...] --
 
 Set `PHASE_DIFF=1` for a paired leaderboard comparison to see how much earlier each route reaches a shared unlock. The checkpoint column compares actual elapsed times, including when routes buy unlocks in different orders. Each row counts only seeds that reached that checkpoint in both runs. Set `WHATIF_PHASE=1` with `--whatif` to print the top 8 unlock stretches saved by each what-if variant, and `WHATIF_CEIL=1` to include ceiling variants (`water=1`, `poly_comp=1`, `pre_comp=1`, `power=0`). `--profile` now includes an **Exclusive Macro Subsystem Wall-Time Budget** (`opening`, `mixed`, `wsub`, `sunflowers`, `pumpkins`, `cactus`, `mazes`, `dino`, `other`), and `--audit` includes **1c. Tech-Tree Multiplier Delay & Pre-Jump Surplus**. Set `MIXMV=1` with `--audit` for **4c**: main-drone mixed-farm (`mixed_ham`/`mixed_job`/`mixed_blk`) move time per phase x crop left x cell parity, split unripe/ripe/prod/other. Set `CACTUS_PROF=<prefix>` to write per-seed per-round per-drone cactus critical-path traces (`<prefix>.<seed>.tsv` with `H` harvest rows and `D` drone timing/action rows) for head-of-line and barrier debugging. `PROFILE_LINES=N` prints N rows (default 25) in the `--profile` line tables. `DINO_PEEK=1` is a snake oracle: `measure(<dir>)` on the dinosaur-hat drone returns the current apple's next cell, for ceiling checks of apple-lookahead ideas. `--tweak` applies to the whole run, including the part before a `--fork-at` point, so for a ceiling that starts at an unlock, subtract a `--until` run of that unlock under the same tweak.
 
+## Per-function compute ceiling
+
+`COMPUTE_FN=name:factor[:any][,...]` scales the cost of non-action ops and 1-tick reads while `name` is the drone's innermost frame (or anywhere on its call stack with `:any`); actions keep their 200 ticks. `COMPUTE_FN_MODULE=run_reset_cf` restricts it to a renamed copy, so one paired command gives the ceiling against the untouched script:
+
+```
+cp run_reset.py /tmp/cf/run_reset_cf.py
+COMPUTE_FN=mz_serve3:0.5 COMPUTE_FN_MODULE=run_reset_cf cargo +nightly -Zscript <skill folder>/tfwr_sim.rs run_reset.py /tmp/cf/run_reset_cf.py --leaderboard fastest_reset --fork-at mazes=5 --seed 1 --seeds 32 --crn --brief
+```
+
+run_reset at 0.5 (2026-11-30): whole run -20s (play -5.9s; everything outside play is spread across worker drones and polling), largest single function mz_serve3 ~-2.9s summed (mid -1.8, final -1.1), _run_4x4 -1.0, _run_3x3 -0.9, mz_serve_1d -0.8, mixed_ham -1.3, pk_job -0.9; all else < 0.8s.
+
 ## Per-seed variance (which stretch makes slow seeds slow)
 
 `UNLOCK_TSV=<out.tsv>` with `--audit` writes every run's unlock times; `unlock_var.py` (next to this file) prints, per unlock stretch, mean, sd, its share of the run-time variance and how much longer it is in the slowest quarter of seeds:
