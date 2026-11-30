@@ -4975,7 +4975,9 @@ def wsub_job(i, d, goal, b):
 			move(East)
 	cols = list(my_cols(i, d))
 	sx = get_pos_x()
-	if sx in cols:
+	if d == 2 and i == 1:
+		cols = [4, 5, 6, 7]
+	elif sx in cols:
 		ci = sx - cols[0]
 		cols = cols[ci:] + cols[:ci]
 	elif min((cols[-1] - sx) % n, (sx - cols[-1]) % n) < min((cols[0] - sx) % n, (sx - cols[0]) % n):
@@ -5002,7 +5004,7 @@ def wsub_job(i, d, goal, b):
 					if num_items(I_WS) >= goal:
 						return 0
 					repl = lap and (x + get_pos_y()) % 2 == 0
-				elif (e == E_CAR or e == E_GRASS) and can_harvest():
+				elif (e == E_CAR or e == E_GRASS or e == E_BUSH) and can_harvest():
 					harvest()
 					repl = lap and (x + get_pos_y()) % 2 == 0
 				elif lap and (x + get_pos_y()) % 2 == 0 and e != E_TREE:
@@ -5010,8 +5012,6 @@ def wsub_job(i, d, goal, b):
 						harvest()
 					repl = True
 				if repl:
-					while get_water() < 0.75 and num_items(I_WAT) >= 1:
-						use_item(I_WAT)
 					plant(E_TREE)
 				if k + 1 < n:
 					move(North)
@@ -5124,7 +5124,7 @@ def sun_plant2(i, d, wet, b):
 		x1 = cs[-1]
 		sx = get_pos_x()
 		sy = get_pos_y()
-		fx = i > 0 and min((x1 - sx) % w, (sx - x1) % w) < min((x0 - sx) % w, (sx - x0) % w)
+		fx = (d == 2 and n == 8 and i == 1) or (i > 0 and min((x1 - sx) % w, (sx - x1) % w) < min((x0 - sx) % w, (sx - x0) % w))
 		xr = range(x0, x1 + 1)
 		if fx:
 			xr = range(x1, x0 - 1, -1)
@@ -5138,6 +5138,14 @@ def sun_plant2(i, d, wet, b):
 					for _dy in range(n - 1, -1, -1):
 						cl.append((x, (sy + _dy) % n))
 				k_col += 1
+		elif d == 2 and n == 8:
+			for y in range(7, -1, -1):
+				if y % 2 == 1:
+					for x in range(x0, x1 + 1):
+						cl.append((x, y))
+				else:
+					for x in range(x1, x0 - 1, -1):
+						cl.append((x, y))
 		else:
 			for x in xr:
 				if (x - x0) % 2 == 0:
@@ -5221,30 +5229,7 @@ def sun_plant2(i, d, wet, b):
 			ready = t
 		if m != None:
 			by[m].append((x, y, t))
-	if is_blk:
-		y1 = n // gy
-		x1 = w // gx
-		cx = x1 - 1
-		cy = y1 - 1
-		if cx % 2 == 1:
-			cy = 0
-		if b > 0 and b < x1 * y1:
-			k = b - 1
-			cx = k // y1
-			cy = k % y1
-			if cx % 2 == 1:
-				cy = y1 - 1 - cy
-	else:
-		c = w * n // d
-		if d <= w:
-			c = (my_cols(0, d)[-1] + 1) * n
-		if b > 0 and c > b:
-			c = b
-		c -= 1
-		cx = c // n
-		cy = c % n
-		if (d > w or b == 0) and cx % 2 == 1:
-			cy = nm1 - cy
+	cx, cy = cl[-1]
 	dxt = []
 	for _q in range(w):
 		dxt.append(min(_q, w - _q))
@@ -5700,7 +5685,7 @@ def power_check():
 	if drones() <= 2:
 		lim = 20 * drones()
 	elif drones() == 4 and get_world_size() == 8:
-		lim = 80
+		lim = 95
 		global PK_PERS_C
 		PK_PERS_C = 1.26
 		if num_unlocked(Unlocks.Fertilizer) == 2 and num_unlocked(U_PK) >= 4:
