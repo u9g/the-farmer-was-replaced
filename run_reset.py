@@ -17226,7 +17226,6 @@ PLAN = [
 	(Unlocks.Trees, 5),
 	(Unlocks.Watering, 5),
 	(Unlocks.Carrots, 5),
-	(Unlocks.Pumpkins, 3),
 	(Unlocks.Watering, 6),
 	(Unlocks.Pumpkins, 3),
 	(Unlocks.Pumpkins, 4),
