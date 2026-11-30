@@ -623,6 +623,7 @@ def mixed_job(i, d, need, flags):
 		is4 = n == 4
 		u_g2 = num_unlocked(U_GRASS) >= 2
 		do_r4 = is4 and not FL2 and u_g2
+		do_s4 = is4 and lt >= 2 and pi1 >= 0 and num_unlocked(U_SUN) == 0
 		col_tbl = COL6
 		col_it = CI_6
 		if is4:
@@ -688,6 +689,7 @@ def mixed_job(i, d, need, flags):
 							u_g2 = num_unlocked(U_GRASS) >= 2
 							do_r4 = is4 and not FL2 and u_g2
 							lt = LVL_M[num_unlocked(U_TREES)]
+							do_s4 = is4 and lt >= 2 and pi1 >= 0 and num_unlocked(U_SUN) == 0
 							lc = LVL_M[num_unlocked(U_CAR)]
 							YC_T = 10 * lt
 							YC_B = 2 * lt
@@ -711,6 +713,157 @@ def mixed_job(i, d, need, flags):
 						PEND_W = 0
 						PEND_C = 0
 				if need_c3:
+					if do_s4:
+						def _adv4(p):
+							while p < len(P_PLAN):
+								u0 = P_PLAN[p][0]
+								if num_unlocked(u0) >= P_PLAN[p][1]:
+									p += 1
+									continue
+								if lacking(u0) == None:
+									buy(u0)
+									p += 1
+									continue
+								break
+							uc = get_cost(P_PLAN[p][0])
+							gi0 = I_WOOD
+							gv0 = 0
+							for it in uc:
+								gi0 = it
+								gv0 = uc[it]
+							return (p, gi0, gv0)
+						pi1, _gi0, _gv0 = _adv4(pi1)
+						while num_unlocked(U_CAR) < 2:
+							_x = get_pos_x()
+							_y = get_pos_y()
+							for _s in (0, 1, 2, 3):
+								if (_x + _y) % 2 == 0:
+									if can_harvest():
+										harvest()
+										plant(E_TREE)
+									else:
+										_e = get_entity_type()
+										if _e != E_TREE:
+											if _e:
+												harvest()
+											plant(E_TREE)
+									if _x == _y and get_water() < 0.42 and num_items(I_WAT) >= 1:
+										use_item(I_WAT)
+								else:
+									tg()
+								if _s < 3:
+									move(North)
+									_y = (_y + 1) % 4
+							if num_items(_gi0) >= _gv0:
+								pi1, _gi0, _gv0 = _adv4(pi1)
+							move(East)
+						_x0 = get_pos_x()
+						go_n(_x0, (_x0 + 2) % 4, 4)
+						for _s in (0, 1, 2, 3):
+							_e = get_entity_type()
+							if _e == E_TREE or not _e:
+								if _e:
+									harvest()
+								plant(E_BUSH)
+							if _s < 3:
+								move(North)
+								move(East)
+						_x0 = get_pos_x()
+						go_n(_x0, _x0, 4)
+						_c2 = num_unlocked(U_CAR) >= 2
+						_c3 = num_unlocked(U_CAR) >= 3
+						_g3 = num_unlocked(U_GRASS) >= 3
+						while True:
+							if can_harvest():
+								harvest()
+								if num_items(_gi0) >= _gv0:
+									pi1, _gi0, _gv0 = _adv4(pi1)
+									_c2 = num_unlocked(U_CAR) >= 2
+									_c3 = num_unlocked(U_CAR) >= 3
+									_g3 = num_unlocked(U_GRASS) >= 3
+									if num_unlocked(U_SUN) > 0:
+										return 0
+								if _g3 and num_items(I_WOOD) >= 100 + ((560 - num_items(I_CAR)) * 6) // 10:
+									break
+								plant(E_TREE)
+							else:
+								_e = get_entity_type()
+								if _e != E_TREE:
+									if _e:
+										harvest()
+									plant(E_TREE)
+							if get_water() < 0.42 and num_items(I_WAT) >= 1:
+								use_item(I_WAT)
+							move(North)
+							_sc = 4
+							if not _c3:
+								_sc = 2
+							if _c2 and num_items(I_HAY) >= _sc + 8 and num_items(I_WOOD) >= _sc:
+								if can_harvest():
+									harvest()
+									if _g3 and num_items(I_CAR) >= 524:
+										buy(U_SUN)
+										return 0
+									if get_ground_type() != G_SOIL:
+										till()
+									plant(E_CAR)
+								else:
+									_e = get_entity_type()
+									if _e != E_CAR:
+										if _e:
+											harvest()
+										if get_ground_type() != G_SOIL:
+											till()
+										plant(E_CAR)
+								if _c3 and get_water() < 0.42 and num_items(I_WAT) >= 1:
+									use_item(I_WAT)
+							else:
+								tg()
+							move(East)
+						while True:
+							if can_harvest():
+								harvest()
+								if num_items(I_CAR) >= 524 or (num_items(I_CAR) >= 500 and num_items(I_WOOD) < 4):
+									buy(U_SUN)
+									return 0
+								if num_items(I_WOOD) < 4:
+									plant(E_TREE)
+								elif num_items(I_HAY) >= 4:
+									if get_ground_type() != G_SOIL:
+										till()
+									plant(E_CAR)
+							else:
+								_e = get_entity_type()
+								if _e != E_CAR and (_e != E_TREE or num_items(I_WOOD) >= 4):
+									if _e:
+										harvest()
+									if num_items(I_WOOD) < 4:
+										plant(E_TREE)
+									elif num_items(I_HAY) >= 4:
+										if get_ground_type() != G_SOIL:
+											till()
+										plant(E_CAR)
+							move(North)
+							if num_items(I_HAY) >= 12 and num_items(I_WOOD) >= 4:
+								if can_harvest():
+									harvest()
+									if num_items(I_CAR) >= 524 or (num_items(I_CAR) >= 500 and num_items(I_WOOD) < 4):
+										buy(U_SUN)
+										return 0
+									if get_ground_type() != G_SOIL:
+										till()
+									plant(E_CAR)
+								else:
+									_e = get_entity_type()
+									if _e != E_CAR:
+										if _e:
+											harvest()
+										if get_ground_type() != G_SOIL:
+											till()
+										plant(E_CAR)
+							else:
+								tg()
+							move(East)
 					ce, co = choose3()
 					if ce == co and plant_on:
 						if ce == E_GRASS:
