@@ -10179,6 +10179,9 @@ impl Sim {
             return;
         }
         self.unlocks.insert(text.clone(), level);
+        if route_trace_on() {
+            eprintln!("RT {:.3} U {} {}", dur_seconds(self.current_time), text, level);
+        }
         match text.as_str() {
             "expand" => {
                 self.size_limit = 0;
@@ -12310,6 +12313,9 @@ impl Sim {
         if self.audit.is_some() {
             self.audit_on_move(di, (x, y), v2, ops);
         }
+        if route_trace_on() && di == 0 {
+            eprintln!("RT {:.3} M ({},{})->({},{})", dur_seconds(self.current_time), x, y, v2.0, v2.1);
+        }
         let d = self.drones[di].as_mut().unwrap();
         d.x = v2.0;
         d.y = v2.1;
@@ -12330,7 +12336,26 @@ impl Sim {
             if b.class == EC::Cactus { self.current_time - b.plant_time } else { 0 }
         };
         let is_cac = self.cact_prof.is_some() && entity.borrow().class == EC::Cactus;
+        let rt_pre = if route_trace_on() && di == 0 {
+            let b = entity.borrow();
+            Some((b.so.name, b.is_grown, b.x, b.y))
+        } else {
+            None
+        };
+        let rt_comp = if rt_pre.is_some() { self.has_companion(&entity) } else { false };
         let items = self.entity_harvest(&entity);
+        if let Some((nm, gr, x, y)) = rt_pre {
+            let mut got = String::new();
+            if let Some(it) = &items {
+                for (i, v) in it.iter().enumerate() {
+                    if *v > 0.0 {
+                        got += &format!("{}={} ", ITEM_NAMES[i], v);
+                    }
+                }
+            }
+            let w = self.cells[self.idx(x, y)].water_volume;
+            eprintln!("RT {:.3} H ({},{}) {} ripe={} comp={} w={:.2} {}", dur_seconds(self.current_time), x, y, nm, gr as u8, rt_comp as u8, w, got);
+        }
         if is_cac {
             if let Some(it) = &items {
                 let cg = it[item_id("cactus")];
@@ -12419,6 +12444,9 @@ impl Sim {
         }
         if self.audit.is_some() {
             self.audit_on_plant(di, name, &cost, &e);
+        }
+        if route_trace_on() && di == 0 {
+            eprintln!("RT {:.3} P ({},{}) {} w={:.2}", dur_seconds(self.current_time), x, y, name, self.cells[self.idx(x, y)].water_volume);
         }
         self.drones[di].as_mut().unwrap().flight_height = 1;
         Ok(true)
@@ -18766,4 +18794,10 @@ fn main() {
     if failed {
         std::process::exit(1);
     }
+}
+
+/// ROUTE_TRACE=1 (--jobs 1): every main-drone move / harvest (ripe, companion hit, water, yield) / plant on stderr
+fn route_trace_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("ROUTE_TRACE").is_ok())
 }
