@@ -4164,32 +4164,16 @@ def sun_dist(x0, y0, x1, y1, w, n):
 
 
 def sun_plant2(i, d, wet, b):
-	# plant my columns, water them when stock allows, then plan my cuts level by level from the
-	# main drone's end cell (where every cut drone is spawned)
 	n = get_world_size()
 	w = width()
-	by = []
-	for v in range(16):
-		by.append([])
+	by = [[], [], [], [], [], [], [], [], [], [], [], [], [], [], [], []]
 	ready = 0
 	gm = 8.1
 	if num_unlocked(Unlocks.Mazes) >= 4:
 		gm = 8.4
-	# my cells: whole columns, or with more drones than columns a stretch of the whole field's
-	# snake path (up column 0, down column 1, ...)
-	N = w * n
-	lo = i * N // d
-	hi = (i + 1) * N // d
-	if d <= w:
-		cs = my_cols(i, d)
-		lo = cs[0] * n
-		hi = lo + len(cs) * n
-	if b > 0 and hi > lo + b:
-		# a part round: only the first b cells
-		hi = lo + b
+	is_blk = SUN_BLK > 0 and d >= SUN_BLK and w == n
 	cl = []
-	if SUN_BLK > 0 and d >= SUN_BLK and w == n:
-		# square-ish blocks: my level-by-level cuts stay close together
+	if is_blk:
 		gy = 1
 		while (gy + 1) * (gy + 1) <= d:
 			gy += 1
@@ -4220,50 +4204,56 @@ def sun_plant2(i, d, wet, b):
 			k_col += 1
 		if b > 0 and len(cl) > b:
 			cl = cl[:b]
-	else:
-		if d <= w:
-			x0 = cs[0]
-			x1 = cs[-1]
-			sx = get_pos_x()
-			sy = get_pos_y()
-			fx = i > 0 and min((x1 - sx) % w, (sx - x1) % w) < min((x0 - sx) % w, (sx - x0) % w)
-			xr = range(x0, x1 + 1)
-			if fx:
-				xr = range(x1, x0 - 1, -1)
-			k_col = 0
-			if i > 0:
-				for x in xr:
-					if k_col % 2 == 0:
-						for _dy in range(n):
-							cl.append((x, (sy + _dy) % n))
-					else:
-						for _dy in range(n - 1, -1, -1):
-							cl.append((x, (sy + _dy) % n))
-					k_col += 1
-			else:
-				for x in xr:
-					if (x - x0) % 2 == 0:
-						for y in range(n):
-							cl.append((x, y))
-					else:
-						for y in range(n - 1, -1, -1):
-							cl.append((x, y))
-			if b > 0 and len(cl) > b:
-				cl = cl[:b]
+	elif d <= w:
+		cs = my_cols(i, d)
+		x0 = cs[0]
+		x1 = cs[-1]
+		sx = get_pos_x()
+		sy = get_pos_y()
+		fx = i > 0 and min((x1 - sx) % w, (sx - x1) % w) < min((x0 - sx) % w, (sx - x0) % w)
+		xr = range(x0, x1 + 1)
+		if fx:
+			xr = range(x1, x0 - 1, -1)
+		k_col = 0
+		if i > 0:
+			for x in xr:
+				if k_col % 2 == 0:
+					for _dy in range(n):
+						cl.append((x, (sy + _dy) % n))
+				else:
+					for _dy in range(n - 1, -1, -1):
+						cl.append((x, (sy + _dy) % n))
+				k_col += 1
+		else:
+			for x in xr:
+				if (x - x0) % 2 == 0:
+					for y in range(n):
+						cl.append((x, y))
+				else:
+					for y in range(n - 1, -1, -1):
+						cl.append((x, y))
+		if b > 0 and len(cl) > b:
+			cl = cl[:b]
 	act_p = 200 / (400 * 1.5 ** num_unlocked(Unlocks.Speed))
-	if num_items(Items.Power) > 0:
+	if num_items(I_PWR) > 0:
 		act_p = act_p / 2
 	act_pm = act_p * SUN_MARGIN
+	ci = len(cl)
 	if d >= 16:
-		step_p = act_p * (len(cl) * 2 / 9 + 7)
+		step_p = act_p * (ci * 2 / 9 + 7)
 		pl_per = act_p * 5.0
 	else:
-		step_p = act_p * (len(cl) * 2 / 9 + 3)
+		step_p = act_p * (ci * 2 / 9 + 3)
 		pl_per = act_p * 2.6
-	ci = len(cl)
+	w0 = wet[0]
+	if w0 == 3:
+		w1 = wet[1]
+		w2 = wet[2]
+		w3 = wet[3]
+	nm1 = n - 1
 	if ci > 0:
-		go_n(cl[0][0], cl[0][1], n)
 		px_c, py_c = cl[0]
+		go_n(px_c, py_c, n)
 	for x, y in cl:
 		if x != px_c:
 			if x == px_c + 1:
@@ -4275,9 +4265,9 @@ def sun_plant2(i, d, wet, b):
 				px_c = x
 				py_c = y
 		if y != py_c:
-			if y == py_c + 1 or (py_c == n - 1 and y == 0):
+			if y == py_c + 1 or (py_c == nm1 and y == 0):
 				move(North)
-			elif y == py_c - 1 or (py_c == 0 and y == n - 1):
+			elif y == py_c - 1 or (py_c == 0 and y == nm1):
 				move(South)
 			else:
 				go_n(x, y, n)
@@ -4293,53 +4283,36 @@ def sun_plant2(i, d, wet, b):
 			plant(E_SUN)
 		m = measure()
 		w_cur = get_water()
-		if wet[0] == 2:
+		if w0 == 3:
+			if m != None:
+				avail_t = w1 + ci * pl_per + (15 - m) * step_p
+				w_need = (8.1 / avail_t - 1.0) / 4.0
+				if w_need < w3:
+					w_need = w3
+				if w_need > 1.0:
+					w_need = 1.0
+				if w_need > w_cur + 0.02:
+					k = (w_need - w_cur + 0.24) // 0.25
+					if k > 4:
+						k = 4
+					if k >= 1 and num_items(I_WAT) >= k + w2:
+						use_item(I_WAT, k)
+						w_cur = get_water()
+		elif w0 == 2:
 			if m != None and ci < 17 and m >= 11 and w_cur < 0.2 and num_items(I_WAT) >= 1:
 				use_item(I_WAT, 1)
 				w_cur = get_water()
-		elif wet[0] == 3 and m != None:
-			avail_t = wet[1] + ci * pl_per + (15 - m) * step_p
-			w_need = (8.1 / avail_t - 1.0) / 4.0
-			if w_need < wet[3]:
-				w_need = wet[3]
-			if w_need > 1.0:
-				w_need = 1.0
-			if w_need > w_cur + 0.02:
-				k = (w_need - w_cur + 0.24) // 0.25
-				if k > 4:
-					k = 4
-				if k >= 1 and num_items(I_WAT) >= k + wet[2]:
-					use_item(I_WAT, k)
-					w_cur = get_water()
 		t = get_time() + gm / (1 + 4.0 * w_cur)
 		if t > ready:
 			ready = t
 		if m != None:
 			by[m].append((x, y, t))
-	# the main drone's end cell, where every cut drone is spawned
-	c = 1 * N // d
-	if d <= w:
-		c = (my_cols(0, d)[-1] + 1) * n
-	if b > 0 and c > b:
-		c = b
-	c -= 1
-	cx = c // n
-	cy = c % n
-	if (d > w or b == 0) and cx % 2 == 1:
-		cy = n - 1 - cy
-	if SUN_BLK > 0 and d >= SUN_BLK and w == n:
-		# drone 0's block ends where its snake ends
-		gy = 1
-		while (gy + 1) * (gy + 1) <= d:
-			gy += 1
-		while d % gy != 0:
-			gy -= 1
-		gx = d // gy
+	if is_blk:
 		y1 = n // gy
 		x1 = w // gx
 		cx = x1 - 1
 		cy = y1 - 1
-		if (x1 - 1) % 2 == 1:
+		if cx % 2 == 1:
 			cy = 0
 		if b > 0 and b < x1 * y1:
 			k = b - 1
@@ -4347,64 +4320,108 @@ def sun_plant2(i, d, wet, b):
 			cy = k % y1
 			if cx % 2 == 1:
 				cy = y1 - 1 - cy
+	else:
+		c = w * n // d
+		if d <= w:
+			c = (my_cols(0, d)[-1] + 1) * n
+		if b > 0 and c > b:
+			c = b
+		c -= 1
+		cx = c // n
+		cy = c % n
+		if (d > w or b == 0) and cx % 2 == 1:
+			cy = nm1 - cy
 	dxt = []
 	for _q in range(w):
 		dxt.append(min(_q, w - _q))
-	dyt = []
-	for _q in range(n):
-		dyt.append(min(_q, n - _q))
+	if w == n:
+		dyt = dxt
+	else:
+		dyt = []
+		for _q in range(n):
+			dyt.append(min(_q, n - _q))
 	plan = []
+	nz = []
+	tot_i = 0
+	last_xy = (0, 0)
 	cur_est = get_time() + 0.1
+	li = 0
 	for v in range(15, 6, -1):
 		left = by[v]
-		route = []
-		walk = 0
-		work = 0
-		rend = 0
-		while left:
-			bj = 0
-			bd = 999
-			bf = 999999999
-			for j in range(len(left)):
-				lx, ly, _lt = left[j]
-				dd = dxt[lx - cx] + dyt[ly - cy]
-				arr = cur_est + dd * act_pm
-				if _lt > arr:
-					arr = _lt
-				if arr < bf - 0.001 or (arr < bf + 0.001 and dd < bd):
-					bf = arr
-					bd = dd
-					bj = j
-			cur_est = bf + act_pm
-			lx, ly, lt = left.pop(bj)
-			if not route:
-				walk = bd
-				rend = lt + act_pm
-			else:
-				work += bd
-				rend = rend + (bd + 1) * act_pm
-				if lt + act_pm > rend:
-					rend = lt + act_pm
-			work += 1
-			route.append((lx, ly))
+		nl = len(left)
+		if nl == 0:
+			plan.append(None)
+		elif nl == 1:
+			lx, ly, lt = left[0]
+			dd = dxt[lx - cx] + dyt[ly - cy]
+			arr = cur_est + dd * act_pm
+			if lt > arr:
+				arr = lt
+			cur_est = arr + act_pm
 			cx = lx
 			cy = ly
-		plan.append((route, walk, work, rend))
-	return (plan, ready)
+			last_xy = (lx, ly)
+			plan.append((last_xy,))
+			nz.append((li, 1, dd, 1, lt + act_pm))
+			tot_i += 1
+		else:
+			route = []
+			walk = 0
+			work = 0
+			rend = 0
+			tot_i += nl
+			while left:
+				if len(left) == 1:
+					lx, ly, lt = left.pop(0)
+					bd = dxt[lx - cx] + dyt[ly - cy]
+					bf = cur_est + bd * act_pm
+					if lt > bf:
+						bf = lt
+				else:
+					bj = 0
+					bd = 999
+					bf = 999999999
+					for j in range(len(left)):
+						lx, ly, _lt = left[j]
+						dd = dxt[lx - cx] + dyt[ly - cy]
+						arr = cur_est + dd * act_pm
+						if _lt > arr:
+							arr = _lt
+						if arr < bf - 0.001 or (arr < bf + 0.001 and dd < bd):
+							bf = arr
+							bd = dd
+							bj = j
+					lx, ly, lt = left.pop(bj)
+				cur_est = bf + act_pm
+				if not route:
+					walk = bd
+					rend = lt + act_pm
+				else:
+					work += bd
+					rend = rend + (bd + 1) * act_pm
+					if lt + act_pm > rend:
+						rend = lt + act_pm
+				work += 1
+				last_xy = (lx, ly)
+				route.append(last_xy)
+				cx = lx
+				cy = ly
+			plan.append(route)
+			nz.append((li, nl, walk, work, rend))
+		li += 1
+	return (plan, ready, nz, tot_i, last_xy)
 
 
 def sun_cut2(i, d, a):
 	n = get_world_size()
-	plans = a[0]
-	T = a[1]
+	plans, T, L_c, mz, P, t0_b, br_b = a
 	plan = plans[i]
-	mz = a[3]
-	P = a[4]
-	t0_b = a[5]
-	br_b = a[6]
+	t0_br = t0_b * br_b
 	pw_off = 0.0
-	for li in range(a[2]):
-		route = plan[li][0]
+	for li in range(L_c):
+		route = plan[li]
+		if route == None:
+			continue
 		until = T[li]
 		pw_t = P[li]
 		first_r = True
@@ -4413,7 +4430,7 @@ def sun_cut2(i, d, a):
 			if first_r:
 				first_r = False
 				if li > 0:
-					_pt = pw_t - pw_off + t0_b * br_b
+					_pt = pw_t - pw_off + t0_br
 					_tn = get_time()
 					while _tn < until and num_items(I_PWR) + _tn * br_b < _pt:
 						_tn = get_time()
@@ -4429,7 +4446,6 @@ def sun_cut2(i, d, a):
 					pass
 				harvest()
 			else:
-				# the maze may already be up if this flower was slow: never harvest a hedge
 				e = get_entity_type()
 				while e == E_SUN and not can_harvest():
 					e = get_entity_type()
@@ -4443,79 +4459,80 @@ def sun_cut2(i, d, a):
 
 
 def power_round2(n):
+	ws = get_world_size()
+	w_cur = width()
 	d = drones()
-	if width() > 1:
-		d = min(max_drones(), width() * get_world_size())
+	if w_cur > 1:
+		d = min(max_drones(), w_cur * ws)
 	b = 0
 	nf = n
+	per_pw = 8 * LVL_M[num_unlocked(U_SUN)]
 	if SUN_TARGET > 0 and SUN_PART:
-		# plant only what the target needs: 8 power a cut, the drones' own use meanwhile, and the
-		# last 9 flowers (cut once fewer than 10 are left) give almost nothing
-		k = (SUN_TARGET - num_items(Items.Power) + d * SUN_PDR) // (8 * LVL_M[num_unlocked(Unlocks.Sunflowers)]) + 12
+		k = (SUN_TARGET - num_items(I_PWR) + d * SUN_PDR) // per_pw + 12
 		b = k // d + 1
 		nf = min(n, b * d)
-	w_av = num_items(Items.Water)
+	w_av = num_items(I_WAT)
 	w_r = SUN_WRES
 	if w_av <= 32 and d == 2:
-		wet = [2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+		wet = [2]
 	else:
 		av = w_av - w_r
 		if av < 0:
 			av = 0
-		if get_world_size() == 8 and d == 4:
+		u_cac = num_unlocked(U_CAC)
+		if ws == 8 and d == 4:
 			g_t = 2.4
-		elif get_world_size() == 12 and d == 4 and num_unlocked(Unlocks.Cactus) >= 2:
+		elif ws == 12 and d == 4 and u_cac >= 2:
 			g_t = 3.0
-		elif get_world_size() == 12 and d == 4 and av >= 35:
+		elif ws == 12 and d == 4 and av >= 35:
 			g_t = 1.62
 		elif av >= nf * 0.8:
 			g_t = 1.62
 		elif av >= nf * 0.45:
 			g_t = 2.15
-			if get_world_size() >= 16 and num_unlocked(Unlocks.Cactus) < 3:
-				if av < 190:
-					g_t = 2.75
+			if ws >= 16 and u_cac < 3 and av < 190:
+				g_t = 2.75
 		elif av >= nf * 0.2:
 			g_t = 2.9
 		else:
 			g_t = 3.8
 		w_fl = 0.0
-		if num_unlocked(Unlocks.Dinosaurs) >= 5 and av >= nf * 3.5:
+		u_dino = num_unlocked(Unlocks.Dinosaurs)
+		if u_dino >= 5 and av >= nf * 3.5:
 			w_fl = 1.0
-		elif d >= 16 and num_unlocked(Unlocks.Dinosaurs) == 0 and get_world_size() < 16 and av >= nf * 2.2:
+		elif d >= 16 and u_dino == 0 and ws < 16 and av >= nf * 2.2:
 			w_fl = 0.5
 		wet = [3, g_t, w_r, w_fl]
 	res = spawn_node(0, d, d, (sun_plant2, wet, b))
-	if SUN_DINO and SUN_TARGET == 0 and get_world_size() >= 16 and SN != get_world_size():
-		# the snake's neighbour tables, built by every drone while the sunflowers grow
+	if SUN_DINO and SUN_TARGET == 0 and ws >= 16 and SN != ws:
 		dino_setup()
 	d = len(res)
 	spd_r = 400 * 1.5 ** num_unlocked(Unlocks.Speed)
 	act0_b = 200 / spd_r
 	act = act0_b
-	if num_items(Items.Power) > 0:
+	if num_items(I_PWR) > 0:
 		act = act / 2
 	act = act * SUN_MARGIN
 	plans = []
 	ready = 0
 	cnt = [0, 0, 0, 0, 0, 0, 0, 0, 0]
+	by_l = [[], [], [], [], [], [], [], [], []]
 	tot = 0
-	for r in res:
-		_pl = r[0]
+	for i in range(d):
+		_pl, _rd, _nz, _ti, _lx = res[i]
 		plans.append(_pl)
-		if r[1] > ready:
-			ready = r[1]
-		for li in range(9):
-			_lc = len(_pl[li][0])
+		if _rd > ready:
+			ready = _rd
+		tot += _ti
+		for li, _lc, c1, c2, c3 in _nz:
 			cnt[li] += _lc
-			tot += _lc
+			by_l[li].append((i, c1, c2, c3))
 	L = 9
 	if SUN_TARGET > 0:
-		gain = num_items(Items.Power) - d * 0.5 * (ready - get_time() + 3)
-		per = 8 * LVL_M[num_unlocked(Unlocks.Sunflowers)]
+		gain = num_items(I_PWR) - d * 0.5 * (ready - get_time() + 3)
 		L = 0
 		while L < 9 and gain < SUN_TARGET:
-			gain += per * cnt[L]
+			gain += per_pw * cnt[L]
 			L += 1
 	else:
 		cut_tot = tot
@@ -4527,30 +4544,37 @@ def power_round2(n):
 	if SUN_MZ != None and d == len(SUN_MZ[2]) and (d == MZ_GXS * MZ_GXS or d == 4):
 		global SUN_MZ_DONE
 		SUN_MZ_DONE = True
-		n2 = get_world_size()
 		st = SUN_MZ[2]
-		w = width()
 		mz_last = []
-		for i in range(d):
-			c = (0, 0)
-			for li in range(L):
-				r = plans[i][li][0]
-				if len(r) > 0:
-					c = r[-1]
-			mz_last.append(c)
+		if L == 9:
+			for r in res:
+				mz_last.append(r[4])
+		else:
+			for i in range(d):
+				c = (0, 0)
+				_pl = plans[i]
+				li = L - 1
+				while li >= 0:
+					_r = _pl[li]
+					if _r != None:
+						c = _r[-1]
+						break
+					li -= 1
+				mz_last.append(c)
 		gx = MZ_GXS
 		if d == 4:
 			gx = 2
 		gy = d // gx
 		mz_asg = []
-		for i in range(d):
-			mz_asg.append(-1)
 		used = {}
 		for i in range(d):
-			j = (mz_last[i][0] * gx // n2) + (mz_last[i][1] * gy // n2) * gx
+			lx, ly = mz_last[i]
+			j = (lx * gx // ws) + (ly * gy // ws) * gx
 			if j < d and not (j in used):
-				mz_asg[i] = j
+				mz_asg.append(j)
 				used[j] = True
+			else:
+				mz_asg.append(-1)
 		j = 0
 		for i in range(d):
 			if mz_asg[i] < 0:
@@ -4562,11 +4586,14 @@ def power_round2(n):
 			if mz_asg[i] == 0:
 				mz_asg[i] = mz_asg[0]
 				mz_asg[0] = 0
-	est = 0.03 + d * 0.022
+				break
+	est = 0.015 + d * 0.010
 	if mz_asg != None:
-		est += 0.06
+		est += 0.03
 	if d >= 16 and SUN_TARGET > 0:
-		est = 0.3
+		est = 0.14
+	if DINO_SH != None:
+		dino_wait_setup()
 	t_ref = get_time()
 	T = [0]
 	d_pad = 4
@@ -4579,54 +4606,48 @@ def power_round2(n):
 	slack_t = SUN_SLACK * act
 	for li in range(L):
 		tv = T[li]
-		f = tv
-		some = False
-		for i in range(d):
-			c0, c1, c2, c3 = plans[i][li]
-			if c0:
-				some = True
-				ti = ts[i] + c1 * act
-				if ti < tv:
-					ti = tv
-				ti = ti + c2 * act
-				if c3 > ti:
-					ti = c3
-				ts[i] = ti
-				if ti > f:
-					f = ti
-		if some:
-			T.append(f + slack_t)
-		else:
+		bl = by_l[li]
+		if not bl:
 			T.append(tv)
+			continue
+		f = tv
+		for i, c1, c2, c3 in bl:
+			ti = ts[i] + c1 * act
+			if ti < tv:
+				ti = tv
+			ti = ti + c2 * act
+			if c3 > ti:
+				ti = c3
+			ts[i] = ti
+			if ti > f:
+				f = ti
+		T.append(f + slack_t)
 	mz = None
 	if mz_asg != None:
 		start_at = 0
 		act0 = act0_b / 2
+		_sw = MZ_SUNW
+		if d == 4:
+			_sw = 2
 		for i in range(d):
 			x = st[mz_asg[i]]
-			_sw = MZ_SUNW
-			if d == 4:
-				_sw = 2
-			t = ts[i] + act0 * (sun_dist(mz_last[i][0], mz_last[i][1], x % n2, x // n2, w, n2) + _sw)
+			lx, ly = mz_last[i]
+			t = ts[i] + act0 * (sun_dist(lx, ly, x % ws, x // ws, w_cur, ws) + _sw)
 			if t > start_at:
 				start_at = t
-		rem = get_time() - (t_ref + est)
-		if rem != 0:
-			for li in range(1, len(T)):
-				T[li] = T[li] + rem
+	rem = get_time() - (t_ref + est)
+	if rem > 0:
+		for li in range(1, len(T)):
+			T[li] = T[li] + rem
+		if mz_asg != None:
 			start_at = start_at + rem
+	if mz_asg != None:
 		mz = (mz_asg, SUN_MZ[0], SUN_MZ[1], st, start_at, SUN_MZ[3])
-	else:
-		rem = get_time() - (t_ref + est)
-		if rem != 0:
-			for li in range(1, len(T)):
-				T[li] = T[li] + rem
 	P = [0]
 	t0_b = get_time()
-	p0_pw = num_items(Items.Power)
+	p0_pw = num_items(I_PWR)
 	br_b = d * spd_r / 3000.0
 	cum_c = 0
-	per_pw = 8 * LVL_M[num_unlocked(Unlocks.Sunflowers)]
 	for li in range(L):
 		cum_c += cnt[li]
 		P.append(p0_pw + cum_c * per_pw - 2.0)
@@ -5303,10 +5324,50 @@ B3_CELLS_12 = 111
 B3_LT_12 = -99.0
 B3_LT_16 = -99.0
 
-def b3_mk_fj(L0, L1, LD0, LD1, NL, U0, U1, UD0, UD1, NU, EXT, pts, n):
+def b3_mk_fj(m, s, n):
+	h = B3_H
+	dm = B3_DM
+	L0 = []
+	L1 = []
+	LD0 = []
+	LD1 = []
+	NL = []
+	U0 = []
+	U1 = []
+	UD0 = []
+	UD1 = []
+	NU = []
+	pts = []
+	m2 = m + m
+	m3 = m2 + m
+	m4 = m3 + m
+	m5 = m4 + m
+	m6 = m5 + m
+	m7 = m6 + m
+	m8 = m7 + m
+	m9 = m8 + m
+	m10 = m9 + m
+	for i in range(m):
+		L0.append(h[s[i]])
+		L1.append(h[s[m + i]])
+		LD0.append(dm[s[m2 + i]])
+		LD1.append(dm[s[m3 + i]])
+		NL.append(h[s[m4 + i]])
+		U0.append(h[s[m5 + i]])
+		U1.append(h[s[m6 + i]])
+		UD0.append(dm[s[m7 + i]])
+		UD1.append(dm[s[m8 + i]])
+		NU.append(h[s[m9 + i]])
+		pi = m10 + i + i
+		pts.append((h[s[pi]] - 4, h[s[pi + 1]] - 4))
+	EXT = None
+	m12 = m10 + m2
+	if len(s) > m12:
+		EXT = []
+		for i in range(m):
+			EXT.append(s[m12 + i] == '1')
 	gx = GO_X[n]
 	gy = GO_Y[n]
-	m = len(pts)
 	jl = []
 	jm = []
 	for a in range(m):
@@ -5324,112 +5385,107 @@ def b3_mk_fj(L0, L1, LD0, LD1, NL, U0, U1, UD0, UD1, NU, EXT, pts, n):
 
 def b3_d12(i, cl0):
 	if i == 0:
-		fjs = (b3_mk_fj((6,2,3,4,8),(1,2,3,4,8),(South,West,South,South,South),(West,West,South,South,South),(2,1,1,1,1),(5,0,1,2,3),(5,0,1,2,7),(East,East,East,North,North),(East,East,East,North,East),(1,1,1,1,2),(True,False,False,False,True),((0,0),(-1,0),(-2,0),(-2,-1),(-2,-2)),12),b3_mk_fj((7,2,3,5,8,10),(1,2,3,4,9,8),(South,West,West,South,South,South),(West,West,West,West,West,West),(2,1,1,2,2,2),(6,0,1,2,3,3),(6,0,1,2,3,3),(East,East,East,East,East,North),(East,East,East,East,East,North),(1,1,1,1,1,1),(True,False,False,False,True,True),((0,0),(-1,0),(-2,0),(-3,0),(-4,0),(-3,-1)),12))
-		wf = (11,10,((East,East,North,North),))
-		wp = (1,11,((South,South,South),(North,North,North,North)))
-		if cl0:
-			return (None, None, None, fjs, 7, 10, wf, wp)
-		return ((1,1,((South,South),(East,),(North,),(West,),(West,),(South,),(West,),(South,),(East,),(South,),(West,),(West,North),(North,),(West,),(West,),(West,),(West,West),(East,),(South,),(East,),(South,),(East,),(East,),(West,South))), ((8,9,True,False,True,True,()),(11,10,False,True,True,True,(East,East,East,North)),(9,8,True,True,True,True,(West,West,South,South)),(1,0,True,True,True,False,(East,East,East,East,North,North,North,North))), ((2,11,9,5),(10,11,11,6)), fjs, 7, 10, wf, wp)
+		fjs = (b3_mk_fj(5, '6234812348SWSSSWWSSS211115012350127EEENNEEENE11112443424232210001', 12), b3_mk_fj(6, '72358a123498SWWSSSWWWWWW211222601233601233EEEEENEEEEEN111111443424140413100011', 12))
+		wf = (11, 10, ((East, East, North, North),))
+		wp = (1, 11, ((South, South, South), (North, North, North, North)))
+		sx = 7
+		sy = 10
 	elif i == 1:
-		fjs = (b3_mk_fj((7,0,1,2,3,3),(7,0,1,2,3,3),(West,West,West,West,South,West),(West,West,West,West,South,West),(1,1,1,1,1,1),(6,2,3,4,8,9),(1,2,3,5,9,10),(North,East,East,North,North,North),(East,East,East,East,East,East),(2,1,1,2,2,2),(True,False,False,False,True,True),((0,0),(1,0),(2,0),(3,0),(3,1),(4,0)),12),)
-		wf = (6,0,())
-		wp = (3,6,())
-		if cl0:
-			return (None, None, None, fjs, 9, 0, wf, wp)
-		return ((7,3,((West,),(South,),(East,),(East,),(South,),(East,),(South,),(East,),(West,West),(West,),(West,),(West,West),(East,),(North,),(West,),(West,),(North,),(East,),(North,North),(East,South),(North,),(East,),(West,North),(West,),(West,),(North,),(East,),(West,West),(East,North))), ((4,5,True,True,True,True,()),(5,4,True,True,True,True,(East,South)),(6,3,True,True,True,True,(East,South)),(7,2,True,True,True,False,(East,South)),(3,2,True,True,True,True,(West,West,West,West)),(4,1,True,True,True,True,(East,South))), ((5,0,11,6),), fjs, 9, 0, wf, wp)
+		fjs = (b3_mk_fj(6, '701233701233WWWWSWWWWWSW11111162348912359aNEENNNEEEEEE211222445464747584100011', 12),)
+		wf = (6, 0, ())
+		wp = (3, 6, ())
+		sx = 9
+		sy = 0
 	elif i == 2:
-		fjs = (b3_mk_fj((4,12,3,5,5,6,7,14),(4,3,4,5,5,6,7,14),(South,South,South,West,South,South,South,South),(South,West,West,West,South,South,South,South),(1,2,2,1,1,1,1,1),(8,10,9,2,0,4,5,6),(9,11,10,1,2,3,5,13),(North,North,North,North,North,North,North,North),(East,East,East,East,East,East,North,East),(2,2,2,2,2,2,1,2),(True,True,True,False,False,False,False,True),((0,0),(2,-2),(1,-1),(1,-2),(0,-1),(0,-2),(0,-3),(0,-4)),12),)
-		wf = (1,4,((East,North,North,North),(East,North,North,North)))
-		wp = (0,3,((East,East,East,South),(South,South,South,South)))
-		if cl0:
-			return (None, None, None, fjs, 0, 1, wf, wp)
-		return ((0,1,((North,),(East,East),(East,North),(West,),(North,),(West,West),(South,),(East,),(North,),(North,),(West,),(North,),(East,North),(East,),(North,),(West,West),(East,),(North,),(East,North),(East,North),(South,),(East,),(South,South),(East,North),(West,),(West,))), ((4,9,True,True,True,True,()),(3,10,True,True,True,True,(West,North)),(1,8,True,True,True,True,(West,West,South,South)),(2,7,True,True,True,True,(East,South)),(3,6,True,True,True,True,(East,South))), ((0,5,15,8),), fjs, 0, 1, wf, wp)
+		fjs = (b3_mk_fj(8, '4c35567e4345567eSSSWSSSSSWWWSSSS122111118a9204569ba1235dNNNNNNNNEEEEEENE22222212446253524342414011100001', 12),)
+		wf = (1, 4, ((East, North, North, North), (East, North, North, North)))
+		wp = (0, 3, ((East, East, East, South), (South, South, South, South)))
+		sx = 0
+		sy = 1
 	else:
-		fjs = (b3_mk_fj((1,2,5,11,7,6,13,14),(9,2,4,12,3,7,14,11),(South,South,South,South,South,South,South,South),(West,South,West,West,West,West,West,West),(2,1,2,2,2,2,2,2),(8,0,1,10,2,2,5,4),(8,0,1,4,2,2,5,5),(North,North,North,North,East,North,North,North),(North,North,North,East,East,North,North,East),(1,1,1,2,1,1,1,2),(True,False,False,True,False,False,True,True),((0,0),(0,-1),(0,-2),(-2,-2),(-1,-2),(0,-3),(0,-4),(-1,-3)),12),)
-		wf = (10,3,())
-		wp = (11,4,())
-		if cl0:
-			return (None, None, None, fjs, 10, 3, wf, wp)
-		return ((11,1,((West,North),(East,),(North,),(West,),(West,),(North,),(North,),(West,),(North,),(West,),(North,),(West,),(West,),(North,),(East,),(South,South),(East,South),(East,South),(East,East),(East,),(North,),(North,),(West,),(North,),(West,),(North,),(East,),(East,South))), ((10,7,True,True,True,True,()),(6,7,True,True,True,True,(West,West,West,West)),(7,6,True,True,True,True,(East,South)),(8,5,True,True,True,True,(East,South)),(5,8,True,True,True,True,(West,West,West,North,North,North))), ((11,6,15,8),), fjs, 10, 3, wf, wp)
+		fjs = (b3_mk_fj(8, '125b76de924c37ebSSSSSSSSWSWWWWWW21222222801a225480142255NNNNENNNNNNEENNE11121112444342223241403110010011', 12),)
+		wf = (10, 3, ())
+		wp = (11, 4, ())
+		sx = 10
+		sy = 3
+	if cl0:
+		return (None, None, None, fjs, sx, sy, wf, wp)
+	dm = B3_DM
+	h = B3_H
+	ax, ay, acs, ms, jm = ((1, 1, 'SS,E,N,W,W,S,W,S,E,S,W,WN,N,W,W,W,WW,E,S,E,S,E,E,WS', '891011;ba0111EEEN;981111WWSS;101110EEEENNNN', ((2, 11, 9, 5), (10, 11, 11, 6))), (7, 3, 'W,S,E,E,S,E,S,E,WW,W,W,WW,E,N,W,W,N,E,NN,ES,N,E,WN,W,W,N,E,WW,EN', '451111;541111ES;631111ES;721110ES;321111WWWW;411111ES', ((5, 0, 11, 6),)), (0, 1, 'N,EE,EN,W,N,WW,S,E,N,N,W,N,EN,E,N,WW,E,N,EN,EN,S,E,SS,EN,W,W', '491111;3a1111WN;181111WWSS;271111ES;361111ES', ((0, 5, 15, 8),)), (11, 1, 'WN,E,N,W,W,N,N,W,N,W,N,W,W,N,E,SS,ES,ES,EE,E,N,N,W,N,W,N,E,ES', 'a71111;671111WWWW;761111ES;851111ES;581111WWWNNN', ((11, 6, 15, 8),)))[i]
+	ac_l = []
+	c = []
+	for ch in acs:
+		if ch == ',':
+			ac_l.append(c)
+			c = []
+		else:
+			c.append(dm[ch])
+	ac_l.append(c)
+	mids = []
+	k = 0
+	ml = len(ms)
+	while k < ml:
+		mx = h[ms[k]]
+		my = h[ms[k + 1]]
+		b0 = ms[k + 2] == '1'
+		b1 = ms[k + 3] == '1'
+		b2 = ms[k + 4] == '1'
+		b3 = ms[k + 5] == '1'
+		k += 6
+		dt = []
+		while k < ml and ms[k] != ';':
+			dt.append(dm[ms[k]])
+			k += 1
+		k += 1
+		mids.append((mx, my, b0, b1, b2, b3, dt))
+	return ((ax, ay, ac_l), mids, jm, fjs, sx, sy, wf, wp)
 def b3_r0_16(i):
-	if i == 0:
-		return ((14,10,((North,),(East,),(North,North),(North,),(North,),(West,South),(West,South),(West,),(South,),(East,),(East,),(West,South))), ((13,12,True,True,True,True,()),(12,13,True,False,True,True,(West,North)),(14,11,True,True,True,True,(East,East,South,South)),(15,14,False,True,True,True,(East,North,North,North))), None)
-	elif i == 1:
-		return ((4,1,((East,),(West,South),(West,West),(West,),(West,),(East,North),(East,North,North),(East,),(West,South),(East,),(East,),(West,South))), ((3,2,True,True,True,True,()),(2,3,True,True,False,True,(West,North)),(4,1,True,True,True,True,(East,East,South,South)),(1,0,True,True,True,False,(West,West,West,South)),(12,1,True,True,True,True,(West,West,West,West,West,North))), None)
-	elif i == 2:
-		return ((1,9,((West,South),(East,),(East,),(West,South),(East,),(East,),(West,South),(East,),(East,),(West,South),(East,),(East,),(West,South),(East,))), ((5,4,True,True,True,True,()),(4,5,True,True,True,True,(West,North)),(3,6,True,True,True,True,(West,North)),(2,7,True,True,True,True,(West,North)),(1,8,True,True,True,True,(West,North))), None)
-	elif i == 3:
-		return ((2,11,((East,),(West,South),(East,),(East,),(West,South),(East,),(East,),(West,South),(East,),(East,),(West,South),(East,),(East,),(West,South))), ((6,7,True,True,True,True,()),(5,8,True,True,True,True,(West,North)),(4,9,True,True,True,True,(West,North)),(3,10,True,True,True,True,(West,North)),(2,11,True,True,False,True,(West,North))), None)
-	elif i == 4:
-		return ((11,1,((North,East),(West,),(West,),(North,East),(West,),(West,),(North,East),(West,),(West,),(North,East),(West,),(West,),(North,East),(West,))), ((7,6,True,True,True,True,()),(8,5,True,True,True,True,(East,South)),(9,4,True,True,True,True,(East,South)),(10,3,True,True,True,True,(East,South)),(11,2,True,True,True,True,(East,South))), None)
-	elif i == 5:
-		return ((4,13,((East,),(West,South),(East,),(East,),(West,South),(East,),(East,),(West,South),(East,),(East,),(West,South),(East,),(East,),(West,South))), ((8,9,True,True,True,True,()),(7,10,True,True,True,True,(West,North)),(6,11,True,True,True,True,(West,North)),(5,12,True,True,True,True,(West,North)),(4,13,True,False,True,True,(West,North))), None)
-	elif i == 6:
-		return ((13,3,((North,East),(West,West),(East,),(North,),(West,West),(East,),(North,),(West,West),(East,),(North,),(West,West),(East,),(North,),(West,))), ((9,8,True,True,True,True,()),(10,7,True,True,True,True,(East,South)),(11,6,True,True,True,True,(East,South)),(12,5,True,True,True,True,(East,South)),(13,4,True,True,True,True,(East,South))), None)
-	elif i == 7:
-		return ((9,13,((West,South),(East,),(East,),(West,South),(East,),(East,),(West,South),(East,),(East,),(West,South),(East,),(East,),(West,South),(East,))), ((13,8,False,True,True,True,()),(12,9,True,True,True,True,(West,North)),(11,10,True,True,True,True,(West,North)),(10,11,True,True,True,True,(West,North)),(9,12,True,True,True,True,(West,North))), None)
-	elif i == 8:
-		return ((8,13,((West,),(East,North),(West,),(West,),(East,North),(North,North,North),(West,),(East,North),(West,),(West,),(East,North))), ((6,3,True,True,True,True,()),(7,2,True,True,True,False,(East,South)),(7,14,True,True,True,True,(South,South,South,South)),(8,13,True,True,True,True,(East,South))), None)
-	elif i == 9:
-		return ((0,6,((South,),(East,),(South,),(East,),(West,West),(South,),(South,),(South,))), (), (0,1,11,6))
-	elif i == 10:
-		return ((10,0,((West,),(North,),(West,),(North,),(South,South),(West,),(West,),(West,))), (), (5,0,11,6))
-	elif i == 11:
-		return ((0,14,((South,),(East,),(South,),(East,),(West,West),(South,),(South,),(South,))), (), (0,9,11,6))
-	elif i == 12:
-		return ((14,3,((East,),(South,),(West,),(East,South),(South,),(West,),(West,),(West,North),(East,),(West,South))), ((14,3,True,True,True,True,()),), (15,2,9,5))
-	elif i == 13:
-		return ((1,15,((East,),(South,),(East,),(South,),(North,North),(East,),(East,),(East,))), (), (6,15,11,6))
-	elif i == 14:
-		return ((15,5,((North,),(West,),(North,),(West,),(East,East),(North,),(North,),(North,))), (), (15,10,11,6))
-	else:
-		return ((9,15,((East,),(South,),(East,),(South,),(North,North),(East,),(East,),(East,))), (), (14,15,11,6))
+	dm = B3_DM
+	h = B3_H
+	ax, ay, acs, ms, jm = ((14, 10, 'N,E,NN,N,N,WS,WS,W,S,E,E,WS', 'dc1111;cd1011WN;eb1111EESS;fe0111ENNN', None), (4, 1, 'E,WS,WW,W,W,EN,ENN,E,WS,E,E,WS', '321111;231101WN;411111EESS;101110WWWS;c11111WWWWWN', None), (1, 9, 'WS,E,E,WS,E,E,WS,E,E,WS,E,E,WS,E', '541111;451111WN;361111WN;271111WN;181111WN', None), (2, 11, 'E,WS,E,E,WS,E,E,WS,E,E,WS,E,E,WS', '671111;581111WN;491111WN;3a1111WN;2b1101WN', None), (11, 1, 'NE,W,W,NE,W,W,NE,W,W,NE,W,W,NE,W', '761111;851111ES;941111ES;a31111ES;b21111ES', None), (4, 13, 'E,WS,E,E,WS,E,E,WS,E,E,WS,E,E,WS', '891111;7a1111WN;6b1111WN;5c1111WN;4d1011WN', None), (13, 3, 'NE,WW,E,N,WW,E,N,WW,E,N,WW,E,N,W', '981111;a71111ES;b61111ES;c51111ES;d41111ES', None), (9, 13, 'WS,E,E,WS,E,E,WS,E,E,WS,E,E,WS,E', 'd80111;c91111WN;ba1111WN;ab1111WN;9c1111WN', None), (8, 13, 'W,EN,W,W,EN,NNN,W,EN,W,W,EN', '631111;721110ES;7e1111SSSS;8d1111ES', None), (0, 6, 'S,E,S,E,WW,S,S,S', '', (0, 1, 11, 6)), (10, 0, 'W,N,W,N,SS,W,W,W', '', (5, 0, 11, 6)), (0, 14, 'S,E,S,E,WW,S,S,S', '', (0, 9, 11, 6)), (14, 3, 'E,S,W,ES,S,W,W,WN,E,WS', 'e31111', (15, 2, 9, 5)), (1, 15, 'E,S,E,S,NN,E,E,E', '', (6, 15, 11, 6)), (15, 5, 'N,W,N,W,EE,N,N,N', '', (15, 10, 11, 6)), (9, 15, 'E,S,E,S,NN,E,E,E', '', (14, 15, 11, 6)))[i]
+	ac_l = []
+	c = []
+	for ch in acs:
+		if ch == ',':
+			ac_l.append(c)
+			c = []
+		else:
+			c.append(dm[ch])
+	ac_l.append(c)
+	mids = []
+	if ms:
+		k = 0
+		ml = len(ms)
+		while k < ml:
+			mx = h[ms[k]]
+			my = h[ms[k + 1]]
+			b0 = ms[k + 2] == '1'
+			b1 = ms[k + 3] == '1'
+			b2 = ms[k + 4] == '1'
+			b3 = ms[k + 5] == '1'
+			k += 6
+			dt = []
+			while k < ml and ms[k] != ';':
+				dt.append(dm[ms[k]])
+				k += 1
+			k += 1
+			mids.append((mx, my, b0, b1, b2, b3, dt))
+	return ((ax, ay, ac_l), mids, jm)
 
 def b3_wc_16(i):
-	if i == 0:
-		return ((13, 12), (15, 13))
-	elif i == 1:
-		return ((3, 2), (2, 0))
-	elif i == 2:
-		return ((1, 8), (3, 6), (4, 4))
-	elif i == 3:
-		return ((3, 10), (5, 8))
-	elif i == 4:
-		return ((7, 6), (9, 4), (10, 2))
-	elif i == 5:
-		return ((5, 12), (7, 10))
-	elif i == 6:
-		return ((9, 8), (11, 6), (12, 4))
-	elif i == 7:
-		return ((9, 12), (11, 10), (12, 8))
-	elif i == 8:
-		return ((6, 3), (7, 14))
-	elif i == 9:
-		return ((0, 1), (0, 4), (2, 4), (1, 5))
-	elif i == 10:
-		return ((5, 0), (8, 0), (8, 2), (9, 1))
-	elif i == 11:
-		return ((0, 12), (0, 10), (2, 12), (1, 13))
-	elif i == 12:
-		return ((12, 1), (14, 3), (14, 0), (15, 1))
-	elif i == 13:
-		return ((2, 15), (3, 13), (5, 15))
-	elif i == 14:
-		return ((14, 7), (15, 10), (15, 5))
-	else:
-		return ((10, 15), (14, 15), (11, 13))
+	h = B3_H
+	s = ('dcfd', '3220', '183644', '3a58', '7694a2', '5c7a', '98b6c4', '9cbac8', '637e', '01042415', '50808291', '0c0a2c1d', 'c1e3e0f1', '2f3d5f', 'e7faf5', 'afefbd')[i]
+	out = []
+	k = 0
+	while k < len(s):
+		out.append((h[s[k]], h[s[k + 1]]))
+		k += 2
+	return out
 
 def b3_fj16(t):
-	if t == 0:
-		return b3_mk_fj((7,0,1,2,3,3),(7,0,1,2,3,3),(South,South,South,South,West,South),(South,South,South,South,West,South),(1,1,1,1,1,1),(1,2,3,5,8,10),(6,2,3,4,9,8),(North,North,North,North,North,North),(East,North,North,East,East,East),(2,1,1,2,2,2),None,((0,0),(0,1),(0,2),(0,3),(1,3),(0,4)),16)
-	elif t == 1:
-		return b3_mk_fj((7,0,1,2,3,3),(7,0,1,2,3,3),(West,West,West,West,South,West),(West,West,West,West,South,West),(1,1,1,1,1,1),(6,2,3,4,8,9),(1,2,3,5,9,10),(North,East,East,North,North,North),(East,East,East,East,East,East),(2,1,1,2,2,2),None,((0,0),(1,0),(2,0),(3,0),(3,1),(4,0)),16)
-	elif t == 2:
-		return b3_mk_fj((1,2,3,4,8),(6,2,3,4,8),(South,South,West,West,West),(West,South,West,West,West),(2,1,1,1,1),(5,0,1,2,7),(5,0,1,2,3),(North,North,North,East,North),(North,North,North,East,East),(1,1,1,1,2),None,((0,0),(0,-1),(0,-2),(-1,-2),(-2,-2)),16)
-	elif t == 3:
-		return b3_mk_fj((7,2,3,5,8,10),(1,2,3,4,9,8),(South,West,West,South,South,South),(West,West,West,West,West,West),(2,1,1,2,2,2),(6,0,1,2,3,3),(6,0,1,2,3,3),(East,East,East,East,East,North),(East,East,East,East,East,North),(1,1,1,1,1,1),None,((0,0),(-1,0),(-2,0),(-3,0),(-4,0),(-3,-1)),16)
-	else:
-		return b3_mk_fj((1,2,3,4,8,9),(7,2,3,5,9,10),(South,South,South,South,South,South),(West,South,South,West,West,West),(2,1,1,2,2,2),(6,0,1,2,3,3),(6,0,1,2,3,3),(North,North,North,North,North,East),(North,North,North,North,North,East),(1,1,1,1,1,1),None,((0,0),(0,-1),(0,-2),(0,-3),(0,-4),(-1,-3)),16)
+	m, s = ((6, '701233701233SSSSWSSSSSWS11111112358a623498NNNNNNENNEEE211222444546475748'), (6, '701233701233WWWWSWWWWWSW11111162348912359aNEENNNEEEEEE211222445464747584'), (5, '1234862348SSWWWWSWWW211115012750123NNNENNNNEE111124443423222'), (6, '72358a123498SWWSSSWWWWWW211222601233601233EEEEENEEEEEN111111443424140413'), (6, '12348972359aSSSSSSWSSWWW211222601233601233NNNNNENNNNNE111111444342414031'))[t]
+	return b3_mk_fj(m, s, 16)
 def b3_pk(cnt, gt, can_wat, is_r0, d_hi, d_lo, d_bk):
 	e_cac = B3_E_CAC
 	i_wat = I_WAT
@@ -9139,6 +9195,10 @@ def b3_job16(i, d, a):
 	return 0
 
 def cactus_round(weird, R):
+	global B3_H
+	global B3_DM
+	B3_H = {'0':0,'1':1,'2':2,'3':3,'4':4,'5':5,'6':6,'7':7,'8':8,'9':9,'a':10,'b':11,'c':12,'d':13,'e':14,'f':15}
+	B3_DM = {'N':North,'E':East,'S':South,'W':West}
 	global B3_LT_12
 	global B3_LT_16
 	d = drones()
@@ -11058,7 +11118,9 @@ def cyc_rep(arr):
 def cyc_chunk(lo, hi):
 	S = SS
 	nb = NB2
+	cor = COR
 	drs = DIRS
+	kmap = ((3, 0, 1), (0, 1, 2), (1, 2, 3), (2, 3, 0))
 	ed = []
 	nx = []
 	d1 = []
@@ -11067,60 +11129,38 @@ def cyc_chunk(lo, hi):
 	w2 = []
 	for i in range(lo, hi):
 		row = nb[i]
-		ds = []
-		ws = []
-		ts = []
+		items = []
 		for k in range(4):
 			c = row[k]
 			if c < 256:
 				d = c - i
 				if d < 0:
 					d += S
-				pos = len(ds)
-				ds.append(d)
-				ws.append(drs[k])
-				ts.append(c)
-				while pos > 0 and ds[pos] > ds[pos - 1]:
-					td = ds[pos]
-					ds[pos] = ds[pos - 1]
-					ds[pos - 1] = td
-					tw = ws[pos]
-					ws[pos] = ws[pos - 1]
-					ws[pos - 1] = tw
-					tt = ts[pos]
-					ts[pos] = ts[pos - 1]
-					ts[pos - 1] = tt
-					pos -= 1
+				pos = len(items)
+				items.append((d, drs[k], c, k))
+				while pos > 0 and items[pos][0] > items[pos - 1][0]:
+					p1 = pos - 1
+					items[pos], items[p1] = items[p1], items[pos]
+					pos = p1
 				if d == 1:
 					nx.append(drs[k])
 		e_l = []
-		for q in range(len(ds)):
-			tc = ts[q]
-			tw = ws[q]
-			if tw == North:
-				d0 = 2
-			elif tw == East:
-				d0 = 3
-			elif tw == South:
-				d0 = 0
-			else:
-				d0 = 1
-			nb_c = NB2[tc]
-			cor_c = COR[tc]
-			e_l.append((ds[q], tc, tw, nb_c[(d0 + 1) % 4], nb_c[(d0 + 2) % 4], nb_c[(d0 + 3) % 4], cor_c[(d0 + 1) % 4], cor_c[(d0 + 2) % 4]))
-		ed.append(e_l)
 		b1 = 1000000
 		b1w = 0
 		b2 = 1000000
 		b2w = 0
-		for q in range(len(ds)):
-			dv = ds[q]
+		for dv, tw, tc, kk in items:
+			m1, m2, m3 = kmap[kk]
+			nb_c = nb[tc]
+			cor_c = cor[tc]
+			e_l.append((dv, tc, tw, nb_c[m1], nb_c[m2], nb_c[m3], cor_c[m1], cor_c[m2]))
 			if dv != 1 and dv != S - 1:
 				if b1 == 1000000:
 					b1 = dv
-					b1w = ws[q]
+					b1w = tw
 				b2 = dv
-				b2w = ws[q]
+				b2w = tw
+		ed.append(e_l)
 		if b1 == b2:
 			b1 = 256
 		d1.append(b1)
@@ -11143,15 +11183,14 @@ def cyc_ut(lo_lp, hi_lp, base):
 	return (out, out_d)
 
 def cyc_tables(a, b):
-	if a == 1:
-		return list(range(2048))
 	if a == 2:
 		nbd = ([], [], [], [])
-		for _e in NB2:
-			nbd[0].append(_e[0])
-			nbd[1].append(_e[1])
-			nbd[2].append(_e[2])
-			nbd[3].append(_e[3])
+		a0, a1, a2, a3 = nbd[0].append, nbd[1].append, nbd[2].append, nbd[3].append
+		for e0, e1, e2, e3 in NB2:
+			a0(e0)
+			a1(e1)
+			a2(e2)
+			a3(e3)
 		return (None, nbd)
 	S = SS
 	q = S // 8
@@ -11159,21 +11198,24 @@ def cyc_tables(a, b):
 	hcs = []
 	for a0, b0 in ((q, 2 * q), (2 * q, 3 * q), (3 * q, 4 * q), (4 * q, 5 * q), (5 * q, 6 * q), (6 * q, 7 * q), (7 * q, S)):
 		hcs.append((spawn_drone(cyc_chunk, a0, b0), a0, b0))
-	nx, d1, w1, d2, w2, ed = cyc_chunk(0, q)
+	cs = [cyc_chunk(0, q)]
 	for hc, a0, b0 in hcs:
 		if hc != None:
-			c1 = wait_for(hc)
+			cs.append(wait_for(hc))
 		else:
-			c1 = cyc_chunk(a0, b0)
-		nx = nx + c1[0]
-		d1 = d1 + c1[1]
-		w1 = w1 + c1[2]
-		d2 = d2 + c1[3]
-		w2 = w2 + c1[4]
-		ed = ed + c1[5]
-	g = []
-	for i in range(S):
-		g.append(0)
+			cs.append(cyc_chunk(a0, b0))
+	nx = (cs[0][0] + cs[1][0] + (cs[2][0] + cs[3][0])) + ((cs[4][0] + cs[5][0]) + (cs[6][0] + cs[7][0]))
+	d1 = (cs[0][1] + cs[1][1] + (cs[2][1] + cs[3][1])) + ((cs[4][1] + cs[5][1]) + (cs[6][1] + cs[7][1]))
+	w1 = (cs[0][2] + cs[1][2] + (cs[2][2] + cs[3][2])) + ((cs[4][2] + cs[5][2]) + (cs[6][2] + cs[7][2]))
+	d2 = (cs[0][3] + cs[1][3] + (cs[2][3] + cs[3][3])) + ((cs[4][3] + cs[5][3]) + (cs[6][3] + cs[7][3]))
+	w2 = (cs[0][4] + cs[1][4] + (cs[2][4] + cs[3][4])) + ((cs[4][4] + cs[5][4]) + (cs[6][4] + cs[7][4]))
+	ed = (cs[0][5] + cs[1][5] + (cs[2][5] + cs[3][5])) + ((cs[4][5] + cs[5][5]) + (cs[6][5] + cs[7][5]))
+	g = [0, 0, 0, 0, 0, 0, 0, 0]
+	g = g + g
+	g = g + g
+	g = g + g
+	g = g + g
+	g = g + g
 	m = 1000000
 	for q in range(2 * S - 1, -1, -1):
 		i = q % S
@@ -11181,23 +11223,29 @@ def cyc_tables(a, b):
 		if d2[i] < m:
 			m = d2[i]
 		g[i] = m
-	swm = (256,256,256,256,256,256,256,256,231,230,229,228,227,226,225,241,223,247,246,245,244,243,242,256,199,198,197,196,195,194,193,241,191,247,246,245,244,243,242,256,167,166,165,164,163,162,161,241,159,247,246,245,244,243,242,256,135,134,133,132,131,130,129,241,127,247,246,245,244,243,242,256,103,102,101,100,99,98,97,241,95,247,246,245,244,243,242,256,71,70,69,68,67,66,65,241,63,247,246,245,244,243,242,256,39,38,37,36,35,34,33,241,31,247,246,245,244,243,242,256,256,256,256,256,256,256,256,256,256,256,256,256,256,256,256,256,231,230,229,228,227,226,225,241,223,247,246,245,244,243,242,256,199,198,197,196,195,194,193,241,191,247,246,245,244,243,242,256,167,166,165,164,163,162,161,241,159,247,246,245,244,243,242,256,135,134,133,132,131,130,129,241,127,247,246,245,244,243,242,256,103,102,101,100,99,98,97,241,95,247,246,245,244,243,242,256,71,70,69,68,67,66,65,241,63,247,246,245,244,243,242,256,39,38,37,36,35,34,33,241,31,247,246,245,244,243,242,256,256,256,256,256,256,256,256,256)
+	s8 = [256, 256, 256, 256, 256, 256, 256, 256]
+	sw = s8 + []
+	for r in range(7):
+		b0 = 231 - 32 * r
+		sw = sw + [b0, b0 - 1, b0 - 2, b0 - 3, b0 - 4, b0 - 5, b0 - 6, 241, b0 - 8, 247, 246, 245, 244, 243, 242, 256]
+	sw = sw + s8
+	swm = sw + sw
 	base = []
 	for i in range(S):
 		base.append((nx[i], i + 1, i + d2[i] - 256, i + swm[i] - 256, w2[i], i + d2[i], i + d1[i] - 256, w1[i], i + d1[i], i + g[i], i + swm[i]))
 	hs = []
 	for a0, b0 in ((1, 2), (2, 3), (3, 4), (4, 5), (5, 6), (6, 7), (7, 8)):
 		hs.append((spawn_drone(cyc_ut, a0, b0, base), a0, b0))
-	u_tab, u_tab_d = cyc_ut(0, 1, base)
+	u0 = [cyc_ut(0, 1, base)]
 	nx_e = cyc_rep(nx)
 	nx_m = [nx[255]] + nx_e
 	for h, a0, b0 in hs:
 		if h != None:
-			_r = wait_for(h)
+			u0.append(wait_for(h))
 		else:
-			_r = cyc_ut(a0, b0, base)
-		u_tab = u_tab + _r[0]
-		u_tab_d = u_tab_d + _r[1]
+			u0.append(cyc_ut(a0, b0, base))
+	u_tab = ((u0[0][0] + u0[1][0]) + (u0[2][0] + u0[3][0])) + ((u0[4][0] + u0[5][0]) + (u0[6][0] + u0[7][0]))
+	u_tab_d = ((u0[0][1] + u0[1][1]) + (u0[2][1] + u0[3][1])) + ((u0[4][1] + u0[5][1]) + (u0[6][1] + u0[7][1]))
 	if hm != None:
 		m256, nbd = wait_for(hm)
 	else:
@@ -11257,14 +11305,47 @@ def m6_path_to_dirs(arr):
 	bt.append(NOM)
 	return bt
 
-def m6_mk_pf(arr):
-	nn = len(arr)
-	pf = [NOM]
-	b = 16
-	while b <= nn:
-		pf.append(arr[:b])
-		b += 16
-	return pf
+def m6_mk_pf(specs):
+	p_s = '!#$%&()*+,-./0123456789:<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[]^_`abcdefghijklmnopqrstuvwxyz{|}~¡¢£¤¥¦§¨©ª«¬®¯°±²³´µ¶·¸¹º»¼½¾¿ÀÁÂÃÄÅÆÇ'
+	v_s = 'ÈÉÊËÌÍÎÏÐÑÒÓÔÕÖ×ØÙÚÛÜÝÞßàáâãäåæçèéêëìíîïðñòóô'
+	f_s = 'õö÷øùúûüýþÿĀāĂăĄąĆćĈĉĊċČčĎďĐđĒēĔĕĖėĘęĚěĜĝĞğĠġ'
+	c_s = 'ĢģĤĥĦħĨĩĪīĬĭĮįİıĲĳĴĵĶķĸĹĺĻļĽľĿŀŁłŃńŅņŇňŉŊŋŌōŎ'
+	m = {';': -100}
+	for i in range(128):
+		m[p_s[i]] = i
+	for i in range(45):
+		m[v_s[i]] = -1 - i
+		m[f_s[i]] = -101 - i
+		m[c_s[i]] = -201 - i
+	fill = {}
+	res = []
+	for kind, idx, rlen, s in specs:
+		out = []
+		row = None
+		v = 0
+		for ch in s:
+			x = m[ch]
+			if x >= 0:
+				row[x] = v
+			elif x >= -45:
+				v = -2 - x
+			elif x == -100:
+				out.append(row)
+			elif x >= -145:
+				mv = -102 - x
+				if not (mv in fill):
+					f = [mv, mv, mv, mv, mv, mv, mv, mv]
+					f = f + f
+					f = f + f
+					f = f + f
+					f = f + f
+					fill[mv] = f
+				row = fill[mv][:rlen]
+			else:
+				row = out[-201 - x][:rlen]
+		out.append(row)
+		res.append((kind, idx, out))
+	return res
 
 def m6_mk_exact_sf(arr):
 	nn = len(arr)
@@ -11283,37 +11364,7 @@ def m6_mk_exact_pf(arr):
 	return pf
 
 def m6_dec2(s, pad_len):
-	d = {'-':-1,'a':0,'b':1,'c':2,'d':3,'e':4,'f':5,'g':6,'h':7,'i':8,'j':9,'k':10,'l':11,'m':12,'n':13,'o':14,'p':15,'q':16,'r':17,'s':18,'t':19,'u':20,'v':21,'w':22,'x':23,'y':24,'z':25,'A':26,'B':27,'C':28,'D':29,'E':30,'F':31,'G':32,'H':33,'I':34,'J':35,'K':36,'L':37,'M':38,'N':39,'O':40,'P':41,'Q':42,'R':43}
-	n = {'0':0,'1':1,'2':2,'3':3,'4':4,'5':5,'6':6,'7':7,'8':8,'9':9}
-	neg = [-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1]
-	neg = neg + neg
-	neg = neg + neg + neg
-	rw = []
-	cur = []
-	cnt = 0
-	for ch in s:
-		if ch in n:
-			cnt = cnt * 10 + n[ch]
-		elif ch == ';':
-			if pad_len and len(cur) < pad_len:
-				cur = cur + neg[:pad_len - len(cur)]
-			rw.append(cur)
-			cur = []
-		else:
-			v = d[ch]
-			if cnt:
-				if v == -1:
-					cur = cur + neg[:cnt]
-				else:
-					for _k in range(cnt):
-						cur.append(v)
-				cnt = 0
-			else:
-				cur.append(v)
-	if pad_len and len(cur) < pad_len:
-		cur = cur + neg[:pad_len - len(cur)]
-	rw.append(cur)
-	return rw
+	return None
 
 def m6_mk_str(s, pos, ci, dm):
 	d1 = []
@@ -11386,7 +11437,7 @@ def m6_blk_worker(tasks):
 			ck2 = ck1 + 1
 			out.append([1, ct, m, (d1, m6_path_to_dirs(d1), None, rp, South, s32, sl, ck1, m), (d2, m6_path_to_dirs(d2), None, rp, North, s32, sl, ck2, m), rp])
 		else:
-			out.append([2, tk[1], tk[2], m6_dec2(tk[3], tk[4])])
+			out.append([2, m6_mk_pf(tk[1])])
 	return out
 
 def m6_blk_setup():
@@ -11398,15 +11449,11 @@ def m6_blk_setup():
 	global M6_CBEST
 	global M6_MOD8
 	global M6_PAIR2
-	M6_BEST_M = ((0,2,2,0,0,9,2,1,0,12,2,1,0,23,2,1,0,3,2,1,0,7,2,1,0,25,2,1,0,0,1,1),(0,0,0,0,0,6,6,0,12,0,0,0,0,26,6,12,12,1,1,1,1,26,7,12,12,2,2,2,2,29,8,12,12,17,17,3,3,28,9,12,12,23,25,4,4,14,10,12,12,23,23,5,5,23,11,12,12,12,12,12,12,12,12,12),(0,0,0,0,0,0,0,0,0,6,6,0,12,0,0,0,0,0,0,0,0,6,6,12,12,1,43,1,1,1,1,1,1,32,7,12,12,0,43,2,2,2,2,2,2,32,8,12,12,0,24,24,24,16,16,3,3,32,9,12,12,29,19,36,36,36,36,4,4,14,10,12,12,29,19,19,19,19,19,5,5,29,11,12,12,12,12,12,12,12,12,12,12,12,12,12))
-	M6_TBS = (((0,2,2,0,0,9,2,1,0,12,2,1,0,23,2,1,0,3,2,1,0,7,2,1,0,25,2,1,0,0,1,1),(0,20,20,0,0,20,20,1,0,12,20,1,0,23,28,1,0,3,28,1,0,7,28,1,0,25,28,1,0,0,1,1),(0,12,12,0,0,12,12,1,0,12,24,1,0,23,28,1,0,3,28,1,0,7,28,1,0,25,28,1,0,0,1,1),(0,23,23,0,0,23,23,1,0,23,24,1,0,23,28,1,0,3,28,1,0,7,28,1,0,25,28,1,0,0,1,1),(0,3,3,0,0,3,3,1,0,3,3,1,0,3,6,1,0,3,6,1,0,7,6,1,0,25,7,1,0,0,1,1),(0,8,8,0,0,8,8,1,0,8,8,1,0,8,8,1,0,7,7,1,0,7,7,1,0,25,7,1,0,0,1,1),(0,0,0,0,0,0,0,1,0,0,13,1,0,0,15,1,0,0,4,1,0,0,18,1,0,0,11,1,0,0,1,1),(1,11,11,1,1,11,1,1,1,11,13,1,1,11,15,1,1,11,4,1,1,11,18,1,1,11,11,1,1,1,1,1),(1,18,18,1,1,18,1,1,1,18,13,1,1,18,15,1,1,18,4,1,1,18,18,1,1,18,18,1,1,1,1,1),(1,4,4,1,1,4,1,1,1,4,13,1,1,4,15,1,1,4,4,1,1,4,4,1,1,4,4,1,1,1,1,1),(1,15,15,1,1,15,1,1,1,15,13,1,1,15,15,1,1,15,15,1,1,15,15,1,1,15,15,1,1,1,1,1),(1,13,13,1,1,13,1,1,1,13,13,1,1,13,13,1,1,13,13,1,1,13,13,1,1,13,13,1,1,1,1,1),(2,2,2,2,9,9,2,9,9,5,2,9,14,9,2,29,14,10,2,29,14,16,2,29,14,2,2,29,14,14,29,29),(2,2,2,2,17,17,2,2,17,5,2,2,17,19,2,26,17,10,2,26,17,16,2,26,17,2,2,26,17,17,26,26),(2,2,2,2,5,5,2,2,5,5,2,2,5,19,2,2,5,10,2,2,5,16,2,2,5,2,2,2,5,5,2,2),(2,2,2,2,19,19,2,2,19,19,2,2,19,19,2,2,19,10,2,2,19,16,2,2,19,2,2,2,19,19,2,2),(2,2,2,2,10,10,2,2,10,10,2,2,10,10,2,2,10,10,2,2,10,16,2,2,10,2,2,2,10,10,2,2),(2,2,2,2,16,16,2,2,16,16,2,2,16,16,2,2,16,16,2,2,16,16,2,2,16,2,2,2,16,16,2,2),(3,3,3,3,3,3,3,6,3,3,3,6,3,3,6,6,3,3,6,6,6,6,6,6,6,6,6,6,6,6,6,6),(7,8,8,7,7,8,8,25,7,8,8,25,7,8,8,25,7,7,7,25,7,7,7,25,25,25,7,25,25,25,25,25),(7,8,8,7,7,8,8,7,7,8,8,7,7,8,8,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7),(9,9,9,9,9,9,9,9,9,9,14,9,14,9,14,29,14,9,21,29,14,9,21,29,14,14,9,29,14,14,29,29),(9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,21,9,21,9,21,9,21,21,9,9,21,21,9,9),(11,11,11,11,11,11,11,11,11,11,11,22,11,11,22,22,11,11,22,22,11,11,22,22,11,11,11,11,11,11,11,11),(12,12,12,12,12,12,12,27,12,12,12,27,27,27,12,27,27,27,27,27,27,27,27,27,27,27,27,27,27,27,27,27),(14,14,14,14,14,14,14,14,14,14,14,14,14,14,14,29,14,14,14,29,14,14,14,29,14,14,14,29,14,14,29,29),(17,17,17,17,17,17,17,17,17,17,17,17,17,17,17,26,17,17,17,26,17,17,26,26,17,17,26,26,17,17,26,26),(23,23,23,23,23,23,23,28,23,23,24,28,23,23,28,28,24,24,28,28,24,28,28,28,24,28,28,28,24,24,28,28),(23,23,23,23,23,23,23,24,23,23,24,24,23,23,24,24,24,24,24,24,24,24,24,24,24,24,24,24,24,24,24,24)),((0,0,0,0,0,6,6,0,12,0,0,0,0,26,6,12,12,1,1,1,1,26,7,12,12,2,2,2,2,29,8,12,12,17,17,3,3,28,9,12,12,23,25,4,4,14,10,12,12,23,23,5,5,23,11,12,12,12,12,12,12,12,12,12),(0,0,0,0,0,6,6,0,0,0,0,0,0,26,6,17,0,1,1,1,1,26,7,17,0,2,2,2,2,29,8,31,0,17,17,3,3,28,9,31,0,23,25,4,4,14,10,31,0,23,23,5,5,23,11,33,0,0,33,33,33,33,33,33),(0,0,0,0,0,29,29,0,0,0,0,0,0,29,29,17,0,1,1,1,1,29,29,17,0,2,2,2,2,29,29,17,0,17,17,3,3,28,28,17,0,23,34,4,4,14,28,17,0,23,23,5,5,23,28,17,0,0,0,0,0,0,17,17),(1,1,1,1,1,29,29,1,1,1,1,1,1,29,29,17,1,1,1,1,1,29,29,17,1,2,2,2,2,29,29,17,1,17,17,3,3,28,28,17,1,23,34,4,4,14,28,17,1,23,23,5,5,23,28,17,1,1,1,1,1,1,17,17),(2,2,2,2,2,29,29,2,2,2,2,2,2,29,29,17,2,2,2,2,2,29,29,17,2,2,2,2,2,29,29,17,2,17,17,3,3,28,28,17,2,23,34,4,4,14,28,17,2,23,23,5,5,23,28,17,2,2,2,2,2,2,17,17),(3,3,3,3,3,35,35,3,3,3,3,3,3,35,35,17,3,3,3,3,3,35,35,17,3,17,3,3,3,35,35,17,3,17,17,3,3,28,28,17,3,23,42,4,4,14,28,17,3,23,23,5,5,23,28,17,3,3,3,3,3,3,17,17),(4,4,4,4,4,14,14,4,4,4,4,4,4,14,14,17,4,4,4,4,4,14,14,17,4,17,4,4,4,14,14,17,4,17,17,4,4,14,14,17,4,23,42,4,4,14,14,17,4,23,23,5,5,23,14,17,4,4,4,4,4,4,17,17),(5,5,5,5,5,5,5,5,17,17,5,5,5,5,5,17,17,17,5,5,5,5,5,17,17,17,17,5,5,5,5,17,17,17,17,5,5,5,5,17,17,5,5,5,5,5,5,17,17,5,5,5,5,5,5,17,17,17,5,5,5,5,17,17),(6,6,6,6,6,6,6,6,6,6,6,6,6,26,6,26,6,7,31,36,33,26,7,26,6,36,31,8,32,41,8,31,6,31,25,25,25,41,9,31,6,21,25,16,16,10,10,31,6,21,21,16,16,11,11,33,6,6,33,33,33,33,33,33),(6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,7,31,7,32,7,7,6,6,39,31,8,32,8,8,31,6,31,25,25,25,9,9,31,6,21,25,16,16,10,10,31,6,21,21,16,16,11,11,22,6,6,22,22,22,22,22,22),(6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,31,31,32,32,22,22,6,6,31,31,32,32,22,22,31,6,31,31,32,32,32,32,31,6,31,31,32,32,32,32,31,6,31,31,32,32,32,32,22,6,6,22,22,22,22,22,22),(6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,31,31,32,32,32,32,6,6,31,31,32,32,32,32,31,6,31,31,32,32,32,32,31,6,31,31,32,32,32,32,31,6,31,31,32,32,32,32,31,6,6,6,6,31,31,31,31),(6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,31,31,6,6,6,6,6,6,31,31,6,6,6,31,31,6,31,31,6,6,6,31,31,6,31,31,6,6,6,31,31,6,31,31,6,6,6,31,31,6,6,6,6,31,31,31,31),(7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,39,39,8,20,8,8,7,7,16,25,25,25,9,9,20,7,21,25,16,16,10,10,20,7,21,21,16,16,11,11,20,7,7,7,7,20,20,20,20),(7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,20,20,20,20,7,7,7,7,20,20,20,20,7,20,20,7,7,7,7,7,7,20,20,7,7,7,7,7,7,20,20,7,7,7,7,20,20,20,20),(8,8,8,8,8,8,8,8,27,27,8,8,8,8,8,8,27,39,8,8,8,8,8,8,8,39,39,8,8,8,8,8,8,16,25,25,25,9,9,8,8,21,25,16,16,10,10,16,8,21,21,16,16,11,11,16,8,8,8,8,8,8,16,16),(8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,16,16,16,16,16,8,8,8,16,16,16,16,16,8,16,8,16,16,16,16,8,16,16,8,8,8,8,8,8,16,16),(9,9,9,9,9,9,9,9,27,27,27,27,9,9,9,9,27,39,39,9,9,9,9,9,39,39,39,39,39,9,9,9,39,9,25,25,25,9,9,9,9,21,25,25,25,10,10,9,9,21,21,21,21,11,11,9,9,9,9,9,9,9,9,9),(9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,25,25,25,9,9,9,9,25,25,25,25,25,25,9,9,25,25,25,25,25,25,9,9,9,9,9,9,9,9,9),(10,10,10,10,10,10,10,10,27,27,27,27,10,10,10,10,27,39,39,39,10,10,10,10,39,39,39,39,39,10,10,10,39,21,21,10,10,10,10,10,10,21,21,21,10,10,10,10,10,21,21,21,21,11,11,10,10,10,10,10,10,10,10,10),(10,10,10,10,10,10,10,10,39,39,10,10,10,10,10,10,39,39,39,39,10,10,10,10,39,39,39,39,39,10,10,10,39,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10),(11,11,11,11,11,11,11,11,27,27,27,27,11,11,11,11,27,27,27,27,11,11,11,11,27,21,21,11,11,11,11,11,27,21,21,21,11,11,11,11,27,21,21,21,21,11,11,11,27,21,21,21,21,11,11,11,27,27,11,11,11,11,11,11),(11,11,11,11,11,11,11,11,27,27,27,27,11,11,11,11,27,27,27,27,11,11,11,11,27,27,11,11,11,11,11,11,27,11,11,11,11,11,11,11,27,11,11,11,11,11,11,11,27,11,11,11,11,11,11,11,27,27,11,11,11,11,11,11),(12,30,30,30,30,30,30,12,12,30,19,19,19,19,12,12,12,30,15,15,15,15,12,12,12,30,15,15,40,15,15,12,12,30,24,24,24,24,13,12,12,30,24,24,24,24,13,12,12,30,30,30,30,30,38,12,12,12,12,12,12,12,12,12),(12,38,38,38,38,38,38,12,12,38,19,19,19,19,12,12,12,38,15,15,15,15,12,12,12,38,15,15,40,15,15,12,12,38,24,24,24,24,13,12,12,38,24,24,24,24,13,12,12,38,38,38,38,38,38,12,12,12,12,12,12,12,12,12),(12,13,13,13,13,13,13,12,12,13,19,19,19,19,12,12,12,13,15,15,15,15,12,12,12,13,15,15,40,15,15,12,12,13,24,24,24,24,13,12,12,13,24,24,24,24,13,12,12,13,13,13,13,13,13,12,12,12,12,12,12,12,12,12),(12,37,37,37,37,37,37,12,12,37,19,19,19,19,12,12,12,37,15,15,15,15,12,12,12,37,15,15,40,15,15,12,12,37,40,15,15,12,37,12,12,37,15,15,15,12,37,12,12,37,37,37,37,37,37,12,12,12,12,12,12,12,12,12),(12,18,18,18,18,12,12,12,12,18,19,19,19,19,12,12,12,18,19,19,19,19,12,12,12,18,40,40,40,40,12,12,12,18,40,40,40,12,12,12,12,18,40,12,12,12,12,12,12,18,18,18,18,12,12,12,12,12,12,12,12,12,12,12),(12,18,18,18,18,12,12,12,12,18,18,18,12,12,12,12,12,18,18,12,12,12,12,12,12,18,40,40,40,40,12,12,12,18,40,40,40,12,12,12,12,18,40,12,12,12,12,12,12,18,18,18,18,12,12,12,12,12,12,12,12,12,12,12),(12,18,18,18,18,12,12,12,12,18,18,18,12,12,12,12,12,18,18,12,12,12,12,12,12,18,18,12,12,12,12,12,12,18,18,12,12,12,12,12,12,18,18,12,12,12,12,12,12,18,18,18,18,12,12,12,12,12,12,12,12,12,12,12),(13,13,13,13,13,13,13,13,13,13,13,13,13,13,13,13,13,13,13,24,24,24,24,24,13,13,24,24,24,24,24,24,13,13,24,24,24,24,13,13,13,13,24,24,24,24,13,13,13,13,13,13,13,13,13,13,13,13,13,13,13,13,13,13),(14,14,14,14,14,14,14,14,42,42,42,42,14,14,14,23,42,42,42,42,14,14,14,23,42,23,23,42,14,14,14,23,42,23,23,42,14,14,14,23,42,23,42,42,14,14,14,23,23,23,23,23,23,23,14,23,23,23,23,23,23,23,23,23),(15,37,37,37,37,37,37,15,15,37,37,37,37,37,37,15,15,37,15,15,15,15,15,15,15,37,15,15,15,15,15,15,15,37,15,15,15,15,37,15,15,37,15,15,15,15,37,15,15,37,37,37,37,37,37,15,15,15,15,15,15,15,15,15),(23,23,23,23,23,42,42,23,42,42,42,42,23,42,23,23,42,42,42,42,23,42,23,23,42,23,23,42,23,42,23,23,42,23,23,42,23,42,42,23,42,23,42,42,23,23,23,23,23,23,23,23,23,23,23,23,23,23,23,23,23,23,23,23),(26,26,26,26,26,26,26,26,33,33,33,33,33,26,26,26,33,36,36,36,33,26,26,26,33,36,26,26,26,41,26,33,33,36,26,41,26,41,41,33,33,36,26,41,26,26,41,36,33,36,41,41,41,41,41,33,33,33,33,33,33,33,33,33),(28,28,28,28,28,35,35,28,35,35,28,28,28,35,35,28,35,28,28,28,28,35,35,28,35,28,28,28,28,35,35,28,35,28,28,28,28,28,28,28,35,28,28,28,28,28,28,28,35,28,28,28,28,28,28,28,35,35,28,28,28,28,28,28),(29,29,29,29,29,29,29,29,34,34,34,34,29,29,29,34,34,34,34,34,29,29,29,34,34,34,34,34,29,29,29,34,34,34,34,34,34,34,29,34,34,34,34,34,29,29,29,34,34,34,34,34,29,29,29,34,34,34,34,34,34,34,34,34),(33,33,33,33,33,33,33,33,33,33,33,33,33,33,33,33,33,36,36,36,33,33,33,33,33,36,36,36,36,36,33,33,33,36,36,36,36,36,33,33,33,36,33,33,33,33,33,36,33,36,33,33,33,33,33,33,33,33,33,33,33,33,33,33)),((0,0,0,0,0,0,0,0,0,6,6,0,12,0,0,0,0,0,0,0,0,6,6,12,12,1,43,1,1,1,1,1,1,32,7,12,12,0,43,2,2,2,2,2,2,32,8,12,12,0,24,24,24,16,16,3,3,32,9,12,12,29,19,36,36,36,36,4,4,14,10,12,12,29,19,19,19,19,19,5,5,29,11,12,12,12,12,12,12,12,12,12,12,12,12,12),(0,0,0,0,0,0,0,0,0,6,6,0,0,0,0,0,0,0,0,0,0,6,6,35,0,1,43,1,1,1,1,1,1,32,7,35,0,0,43,2,2,2,2,2,2,32,8,35,0,0,24,24,24,16,16,3,3,32,9,34,0,29,19,36,36,36,36,4,4,14,10,34,0,29,19,19,19,19,19,5,5,29,11,34,0,0,34,34,34,34,34,34,34,34,34,34),(0,0,0,0,0,0,0,0,0,14,14,0,0,0,0,0,0,0,0,0,0,14,14,35,0,1,1,1,1,1,1,1,1,32,37,35,0,0,2,2,2,2,2,2,2,32,37,35,0,0,36,36,36,3,3,3,3,32,32,34,0,29,19,36,36,36,36,4,4,14,32,34,0,29,19,19,19,19,19,5,5,29,32,34,0,0,34,34,34,34,34,34,34,34,34,34),(0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,34,34,0,0,0,0,0,0,0,0,0,0,34,34,34,34,0,0,0,0,0,0,0,0,34,34,34,34,0,0,0,0,0,0,34,34,34,34,34,34,0,0,34,34,34,34,34,34,34,34,34,34),(1,1,1,1,1,1,1,1,1,14,14,1,35,35,1,1,1,1,1,1,1,14,14,35,35,1,1,1,1,1,1,1,1,32,37,35,35,2,2,2,2,2,2,2,2,32,37,35,35,19,36,36,36,3,3,3,3,32,32,35,35,29,19,36,36,36,36,4,4,14,32,35,35,29,19,19,19,19,19,5,5,29,32,35,35,35,35,35,35,35,35,35,35,35,35,35),(1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,22,22,1,1,1,1,1,1,1,1,1,1,22,22,1,1,1,1,1,1,1,1,1,1,22,22,1,1,1,1,1,1,1,22,22,22,22,22,1,1,1,1,1,1,1,22,22,22,22,22,1,1,1,1,1,1,1,22,22,22,22,22,1,1,22,22,22,22,22,22,22,22,22,22),(2,2,2,2,2,2,2,2,2,14,14,2,35,35,35,35,35,35,2,2,2,14,14,35,35,2,2,2,2,2,2,2,2,14,14,35,35,2,2,2,2,2,2,2,2,14,14,35,35,19,19,3,3,3,3,3,3,14,14,35,35,29,19,19,19,4,38,4,4,14,14,35,35,29,19,19,19,19,19,5,5,29,14,35,35,35,35,35,35,35,35,35,35,35,35,35),(3,3,3,3,3,3,3,3,3,14,14,3,35,35,35,35,35,35,3,3,3,14,14,35,35,3,3,3,3,3,3,3,3,14,14,35,35,19,3,3,3,3,3,3,3,14,14,35,35,19,19,3,3,3,3,3,3,14,14,35,35,29,19,19,19,4,38,4,4,14,14,35,35,29,19,19,19,19,19,5,5,29,14,35,35,35,35,35,35,35,35,35,35,35,35,35),(3,3,3,3,3,3,3,3,3,3,3,3,35,35,35,35,35,35,3,3,3,3,35,35,35,3,3,3,3,3,3,3,3,3,35,35,35,3,3,3,3,3,3,3,3,3,35,35,35,3,3,3,3,3,3,3,3,3,35,35,35,3,3,3,3,3,3,3,3,3,35,35,35,3,3,3,3,35,35,35,35,35,35,35,35,35,35,35,35,35,35,35,35,35,35,35),(4,4,4,4,4,4,4,4,4,14,14,4,38,38,4,4,4,4,4,4,4,14,14,19,38,4,4,4,4,4,4,4,4,14,14,19,38,19,19,4,4,4,4,4,4,14,14,19,38,19,19,19,19,4,4,4,4,14,14,19,38,29,19,19,19,4,38,4,4,14,14,19,38,29,19,19,19,19,19,5,5,29,14,19,38,38,4,4,4,4,4,4,4,4,19,19),(5,5,5,5,5,5,5,5,5,5,5,5,19,19,5,5,5,5,5,5,5,5,5,19,19,19,5,5,5,5,5,5,5,5,5,19,19,19,19,19,5,5,5,5,5,5,5,19,19,19,19,19,19,5,5,5,5,5,5,19,19,5,19,19,19,19,5,5,5,5,19,19,5,5,19,19,19,19,19,5,5,5,19,19,5,5,5,5,5,5,5,5,5,5,19,19),(6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,7,43,7,7,7,7,7,28,7,7,6,6,6,43,43,25,8,16,16,16,8,8,18,6,6,24,24,24,16,16,24,24,9,9,18,6,31,24,21,26,16,26,26,21,10,10,18,6,31,31,21,16,16,21,21,21,11,11,18,6,6,18,18,18,18,18,18,18,18,18,18),(6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,43,43,43,43,43,43,28,28,28,6,6,6,43,43,43,43,28,28,28,28,28,18,6,6,43,43,43,28,28,28,28,28,28,18,6,6,43,43,18,28,28,28,28,28,28,18,6,6,18,6,18,28,28,28,28,28,28,18,6,6,18,18,18,18,18,18,18,18,18,18),(6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,43,43,43,43,43,43,43,43,43,6,6,6,43,43,43,43,43,43,43,43,43,18,6,6,43,43,43,43,43,43,43,43,43,18,6,6,43,43,18,18,18,18,18,43,43,18,6,6,18,6,18,18,18,18,18,18,18,18,6,6,18,18,18,18,18,18,18,18,18,18),(6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,18,18,18,18,6,6,18,6,6,6,6,6,18,18,18,18,6,6,18,6,18,18,18,18,18,18,18,18,6,6,18,6,18,18,18,18,18,18,18,18,6,6,18,18,18,18,18,18,18,18,18,18),(7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,16,16,8,25,8,16,16,16,8,8,7,7,16,24,24,24,16,16,24,24,9,9,7,7,31,24,21,26,16,26,26,21,10,10,26,7,31,31,21,16,16,21,21,21,11,11,27,7,7,7,7,27,27,27,27,27,27,27,27),(7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,25,25,25,25,25,25,25,7,7,7,7,7,25,25,25,25,25,25,25,7,7,7,7,7,25,25,25,25,25,25,25,7,7,7,7,7,25,25,25,25,25,25,25,7,7,7,7,7,7,7,7,7,7,7,7,7),(8,8,8,8,8,8,8,8,8,8,8,8,27,27,27,27,27,27,8,8,8,8,8,8,27,20,8,8,8,8,8,8,8,8,8,8,27,16,16,8,8,8,16,16,16,8,8,8,27,16,24,24,24,16,16,24,24,9,9,8,27,31,24,21,26,16,26,26,21,10,10,26,27,31,31,21,16,16,21,21,21,11,11,27,27,27,27,27,27,27,27,27,27,27,27,27),(8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,16,16,8,8,8,16,16,16,8,8,8,8,16,16,16,26,16,16,26,26,26,8,8,8,8,16,16,26,16,26,26,26,26,8,26,8,8,16,16,16,16,8,8,8,16,16,16,8,8,8,8,8,8,16,16,16,16,16,16),(9,9,9,9,9,9,9,9,9,9,9,9,27,27,27,27,27,27,27,27,9,9,9,9,27,20,20,39,9,20,9,27,9,9,9,9,27,39,39,39,9,9,9,9,27,9,9,9,27,39,24,24,24,24,24,24,24,9,9,9,27,31,24,21,21,21,21,10,21,10,10,9,27,31,31,21,21,21,21,21,21,11,11,27,27,27,27,27,27,27,27,27,27,27,27,27),(9,9,9,9,9,9,9,9,9,9,9,9,27,27,27,27,27,27,27,27,9,9,9,9,27,27,9,9,9,9,9,27,9,9,9,9,27,27,9,9,9,9,9,9,27,9,9,9,27,27,24,24,24,24,24,24,24,9,9,9,27,27,24,24,24,24,24,24,24,24,24,9,27,27,24,24,24,24,24,24,24,24,24,27,27,27,27,27,27,27,27,27,27,27,27,27),(10,10,10,10,10,10,10,10,10,10,10,10,20,20,20,20,20,20,20,20,10,10,10,10,20,20,20,39,39,20,20,20,10,10,10,10,20,39,39,39,39,10,10,10,10,10,10,10,20,39,39,39,39,10,10,10,10,10,10,10,20,31,31,21,21,21,21,10,21,10,10,10,20,31,31,21,21,21,21,21,21,11,11,10,20,20,20,20,20,20,20,20,10,10,10,10),(10,10,10,10,10,10,10,10,10,10,10,10,21,21,21,21,21,21,10,10,10,10,10,10,21,21,21,39,39,10,10,10,10,10,10,10,10,39,39,39,39,10,10,10,10,10,10,10,10,39,39,39,39,10,10,10,10,10,10,10,10,39,39,21,21,21,21,10,21,10,10,10,10,39,39,21,21,21,21,21,21,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10),(11,11,11,11,11,11,11,11,11,11,11,11,20,20,20,20,20,20,20,20,11,11,11,11,20,20,20,20,20,20,20,20,11,11,11,11,20,20,20,20,20,11,11,11,11,11,11,11,20,31,31,31,31,31,11,11,11,11,11,11,20,31,31,31,31,31,31,11,11,11,11,11,20,31,31,31,31,31,31,31,31,11,11,11,20,20,20,20,20,20,20,20,11,11,11,11),(11,11,11,11,11,11,11,11,11,11,11,11,20,20,20,20,20,20,20,20,11,11,11,11,20,20,20,20,20,20,20,20,11,11,11,11,20,20,20,20,20,11,11,11,11,11,11,11,20,20,20,20,11,11,11,11,11,11,11,11,20,20,20,20,11,11,11,11,11,11,11,11,20,20,20,11,11,11,11,11,11,11,11,11,20,20,20,20,20,20,20,20,11,11,11,11),(12,15,15,15,15,15,15,15,15,15,15,12,12,15,33,33,33,17,17,17,17,17,12,12,12,15,33,33,33,17,17,17,17,12,30,12,12,15,23,23,23,23,23,23,23,23,30,12,12,15,15,15,15,41,40,40,40,41,30,12,12,15,15,15,15,41,40,40,40,12,30,12,12,15,15,15,15,15,15,15,15,15,15,12,12,12,12,12,12,12,12,12,12,12,12,12),(12,30,30,30,30,30,30,30,30,30,30,12,12,30,33,33,33,17,17,17,17,17,12,12,12,30,33,33,33,17,17,17,17,12,30,12,12,30,23,23,23,23,23,23,23,23,30,12,12,30,23,23,41,41,41,41,41,41,30,12,12,30,13,13,41,41,41,13,13,12,30,12,12,30,30,30,30,30,30,30,30,30,30,12,12,12,12,12,12,12,12,12,12,12,12,12),(12,13,13,13,13,13,13,13,13,12,12,12,12,13,33,33,33,17,17,17,17,17,12,12,12,13,33,33,33,17,17,17,17,12,12,12,12,13,23,23,23,23,23,23,23,23,12,12,12,13,23,23,23,23,23,23,12,12,12,12,12,13,13,13,13,13,13,13,13,12,12,12,12,13,13,13,13,13,13,13,13,12,12,12,12,12,12,12,12,12,12,12,12,12,12,12),(12,13,13,13,13,13,13,13,13,12,12,12,12,13,13,13,12,12,12,12,12,12,12,12,12,13,13,13,12,12,12,12,12,12,12,12,12,13,23,23,23,23,23,23,23,23,12,12,12,13,23,23,23,23,23,23,12,12,12,12,12,13,13,13,13,13,13,13,13,12,12,12,12,13,13,13,13,13,13,13,13,12,12,12,12,12,12,12,12,12,12,12,12,12,12,12),(12,13,13,13,13,13,13,13,13,12,12,12,12,13,13,13,12,12,12,12,12,12,12,12,12,13,13,13,12,12,12,12,12,12,12,12,12,13,13,13,12,12,12,12,12,12,12,12,12,13,13,13,12,12,12,12,12,12,12,12,12,13,13,13,13,13,13,13,13,12,12,12,12,13,13,13,13,13,13,13,13,12,12,12,12,12,12,12,12,12,12,12,12,12,12,12),(14,14,14,14,14,14,14,14,14,14,14,14,38,38,38,38,38,38,38,38,14,14,14,38,38,38,29,38,38,38,38,38,14,14,14,38,38,29,29,38,38,38,38,38,14,14,14,38,38,29,29,29,29,38,38,38,14,14,14,29,38,29,29,29,29,29,38,38,14,14,14,29,38,29,29,29,29,29,29,29,29,29,14,29,38,38,38,38,38,29,29,29,29,29,29,29),(15,15,15,15,15,15,15,15,15,15,15,15,15,15,15,15,15,15,15,15,15,15,40,40,15,15,15,15,15,40,40,40,40,40,40,40,15,15,15,15,15,40,40,40,40,40,40,40,15,15,15,15,15,40,40,40,40,40,40,40,15,15,15,15,15,40,40,40,40,40,40,40,15,15,15,15,15,15,15,15,15,15,15,15,15,15,15,15,15,15,15,15,15,15,15,15),(17,17,17,17,17,17,17,17,17,17,17,17,17,17,33,33,33,17,17,17,17,17,17,17,17,17,33,33,33,17,17,17,17,17,17,17,17,17,33,17,17,17,17,17,17,17,17,17,17,17,33,17,17,17,17,17,17,33,33,17,17,17,17,17,17,17,17,17,17,33,33,17,17,17,17,17,17,17,17,17,17,33,33,17,17,17,17,17,17,17,17,17,17,17,17,17),(21,21,21,21,21,21,21,21,21,21,21,21,21,21,21,21,21,21,21,21,21,21,21,21,21,21,21,39,39,39,39,21,21,21,21,21,21,39,39,39,39,39,39,39,21,21,21,21,21,39,39,39,39,39,39,21,21,21,21,21,21,39,39,21,21,21,21,21,21,21,21,21,21,39,39,21,21,21,21,21,21,21,21,21,21,21,21,21,21,21,21,21,21,21,21,21),(24,24,24,24,24,24,24,24,24,24,24,24,27,27,27,27,27,27,27,27,27,27,24,24,27,27,27,24,24,24,24,27,27,27,24,24,27,27,24,24,24,24,24,24,27,27,24,24,27,27,24,24,24,24,24,24,24,24,24,24,27,27,24,24,24,24,24,24,24,24,24,24,27,27,24,24,24,24,24,24,24,24,24,27,27,27,27,27,27,27,27,27,27,27,27,27),(29,29,29,29,29,29,29,29,29,29,29,29,38,38,38,38,38,38,38,38,29,29,38,38,38,38,29,38,38,38,38,38,29,29,38,38,38,29,29,38,38,38,38,38,29,29,29,38,38,29,29,29,29,38,38,38,29,29,29,29,38,29,29,29,29,29,38,38,29,29,29,29,38,29,29,29,29,29,29,29,29,29,29,29,38,38,38,38,38,29,29,29,29,29,29,29),(30,30,30,30,30,30,30,30,30,30,30,30,30,30,30,30,30,30,30,30,30,30,30,30,30,30,30,30,30,30,30,30,30,30,30,30,30,30,30,30,30,30,30,30,30,30,30,30,30,30,30,30,41,41,41,41,41,41,30,30,30,30,30,30,41,41,41,41,41,41,30,30,30,30,30,30,30,30,30,30,30,30,30,30,30,30,30,30,30,30,30,30,30,30,30,30),(32,32,32,32,32,32,32,32,32,32,32,32,37,37,37,37,37,37,37,37,32,32,32,32,37,37,42,42,42,42,42,37,32,32,37,32,37,37,36,36,36,36,36,37,36,32,37,32,37,37,36,36,36,36,36,32,36,32,32,32,37,37,36,36,36,36,36,36,36,32,32,32,37,37,37,32,32,32,32,32,32,32,32,37,37,37,37,37,37,37,37,37,37,37,37,37),(32,32,32,32,32,32,32,32,32,32,32,32,36,36,42,42,42,42,42,42,32,32,32,32,36,36,42,42,42,42,42,42,32,32,32,32,36,36,36,36,36,36,36,42,36,32,32,32,36,36,36,36,36,36,36,32,36,32,32,32,36,36,36,36,36,36,36,36,36,32,32,32,36,42,42,32,32,32,32,32,32,32,32,32,36,36,36,36,36,36,36,36,36,36,32,32),(32,32,32,32,32,32,32,32,32,32,32,32,42,42,42,42,42,42,42,42,32,32,32,32,42,42,42,42,42,42,42,42,32,32,32,32,42,42,42,32,42,42,32,42,42,32,32,32,42,42,42,32,32,32,32,32,42,32,32,32,42,42,42,32,32,32,32,32,32,32,32,32,42,42,42,32,32,32,32,32,32,32,32,32,42,42,42,42,42,42,42,42,32,32,32,32)))
-	M6_TBC = (((0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,1,1,0,0,2,2,0,0,3,3,0,0,4,4,0,0,5,5,0,0,6,6,0,0,0,0,0),(7,7,7,7,7,1,1,7,7,1,1,7,7,1,1,7,7,1,1,7,7,1,1,1,7,7,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,2,2,1,1,3,3,1,1,4,4,1,1,5,5,1,1,6,6,1,1,1,1,1),(7,7,7,7,7,2,2,7,7,2,2,7,7,2,2,7,7,2,2,7,7,2,2,2,7,7,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,3,3,2,2,4,4,2,2,5,5,2,2,6,6,2,2,2,2,2),(7,7,7,7,7,3,3,7,7,3,3,7,7,3,3,7,7,3,3,7,7,3,3,3,7,7,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,4,4,3,3,5,5,3,3,6,6,3,3,3,3,3),(7,7,7,7,7,4,4,7,7,4,4,7,7,4,4,7,7,4,4,7,7,4,4,4,7,7,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,5,5,4,4,6,6,4,4,4,4,4),(7,7,7,7,7,5,5,7,7,5,5,7,7,5,5,7,7,5,5,7,7,5,5,5,7,7,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,6,6,5,5,5,5,5),(7,7,7,7,7,5,5,7,7,5,5,7,7,5,5,7,7,5,5,7,7,5,5,5,7,7,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5)),((11,11,11,11,11,11,11,11,11,10,12,0,0,0,0,11,11,10,12,0,0,0,0,8,11,10,10,0,0,0,0,8,10,10,10,0,0,0,0,8,10,10,10,0,0,0,0,0,10,10,10,10,10,10,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,1,1,0,0,0,0,0,0,2,2,0,0,0,0,0,11,3,3,0,0,0,0,0,11,4,4,0,0,0,0,0,11,5,5,0,0,0,0,0,11,6,6,0,0,0,0,0,11,11,0,0),(11,11,11,11,11,11,11,11,11,10,12,1,1,1,1,11,11,10,12,1,1,1,1,8,11,10,10,1,1,1,1,8,10,10,10,1,1,1,1,8,10,10,10,1,1,1,1,1,10,10,10,10,10,10,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,2,2,1,1,1,1,1,11,3,3,1,1,1,1,1,11,4,4,1,1,1,1,1,11,5,5,1,1,1,1,1,11,6,6,1,1,1,1,1,11,11,1,1),(11,11,11,11,11,11,11,11,11,10,10,1,1,1,1,11,11,10,10,1,1,1,1,10,11,10,10,1,1,1,1,10,10,10,10,1,1,1,1,1,10,10,10,1,1,1,1,1,10,10,10,10,10,10,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,10,10,1,1,1,1,1,11,10,10,1,1,1,1,1,11,10,10,1,1,1,1,1,11,10,1,1,1,1,1,1,11,1,1,1,1,1,1,1,11,11,1,1),(8,8,8,8,8,8,8,8,8,12,12,2,2,2,2,8,8,12,12,2,2,2,2,8,8,12,12,2,2,2,2,8,8,9,12,2,2,2,2,8,8,9,12,2,2,2,2,2,8,8,8,8,8,8,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,3,3,2,2,2,2,2,2,4,4,2,2,2,2,2,2,5,5,2,2,2,2,2,2,6,6,2,2,2,2,2,2,2,2,2),(8,8,8,8,8,8,8,8,8,12,12,3,3,3,3,8,8,12,12,3,3,3,3,8,8,12,12,3,3,3,3,8,8,9,12,3,3,3,3,8,8,9,12,3,3,3,3,3,8,8,8,8,8,8,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,4,4,3,3,3,3,3,3,5,5,3,3,3,3,3,3,6,6,3,3,3,3,3,3,3,3,3),(8,8,8,8,8,8,8,8,8,3,3,3,3,3,3,8,8,3,3,3,3,3,3,8,8,3,3,3,3,3,3,8,8,3,3,3,3,3,3,8,8,3,3,3,3,3,3,3,8,8,8,8,8,8,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3),(7,7,7,7,7,7,7,7,7,12,12,4,4,4,4,7,7,12,12,4,4,4,4,9,7,12,12,4,4,4,4,9,7,9,12,4,4,4,4,9,7,9,12,4,4,4,4,4,7,7,7,7,7,7,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,5,5,4,4,4,4,4,4,6,6,4,4,4,4,4,4,4,4,4),(7,7,7,7,7,7,7,7,7,12,12,5,5,5,5,7,7,12,12,5,5,5,5,9,7,12,12,5,5,5,5,9,7,9,12,5,5,5,5,9,7,9,12,5,5,5,5,5,7,7,7,7,7,7,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,6,6,5,5,5,5,5,5,5,5,5),(7,7,7,7,7,7,7,7,7,7,7,5,5,5,5,7,7,7,5,5,5,5,5,5,7,7,5,5,5,5,5,5,7,7,5,5,5,5,5,5,7,7,5,5,5,5,5,5,7,7,7,7,7,7,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5),(9,9,9,9,9,9,9,9,9,12,12,6,6,6,6,9,9,12,12,6,6,6,6,9,9,12,12,6,6,6,6,9,9,9,12,6,6,6,6,9,9,9,12,6,6,6,6,6,9,9,9,9,9,9,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6),(9,9,9,9,9,9,9,9,9,12,12,12,12,9,9,9,9,12,12,12,12,9,9,9,9,12,12,12,12,9,9,9,9,9,12,12,12,9,9,9,9,9,12,12,12,12,12,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9),(11,11,11,11,11,11,11,11,11,10,10,11,11,11,11,11,11,10,10,10,10,10,10,10,11,10,10,10,10,10,10,10,10,10,10,10,10,11,11,10,10,10,10,10,10,11,11,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,11,10,10,11,10,10,10,10,11,10,10,11,10,10,10,10,11,10,10,11,10,10,10,10,11,10,10,11,10,10,10,10,11,11,11,11)),((0,0,0,0,6,6,6,6,0,0,0,0,6,0,0,6,0,0,0,0,13,0,0,6,0,0,0,0,6,0,0,13,0,0,0,0,13,13,0,13,0,0,0,0,13,13,0,13,0,0,0,0,13,13,0,13,0,0,0,0,0,0,0,0,0,0,0,6,6,0,0,0,13,0,21,6,0,0,0,0,13,14,14,6,13,7,1,0,10,14,18,6,13,12,21,0,10,14,11,6,13,12,12,0,10,14,11,6,6,12,12,0,10,14,19,6,6,12,12,0,10,10,10,10,10,10,0,0),(0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,1,1,1,1,7,1,0,10,2,2,8,2,2,2,0,10,3,3,3,3,3,16,0,10,4,4,16,16,16,16,0,10,5,5,8,16,16,16,0,10,10,10,10,10,10,0,0),(0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,7,7,7,7,7,7,0,10,7,7,7,7,7,7,0,10,7,7,7,7,7,7,0,10,7,7,7,7,7,7,0,10,7,7,7,7,7,7,0,10,10,10,10,10,10,0,0),(0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,10,10,10,0,0,0,0,0,10,10,10,0,0,0,0,0,10,10,10,0,0,0,0,0,10,10,10,0,0,0,0,0,10,10,10,10,10,10,0,0),(1,1,1,1,9,9,9,9,1,1,1,1,9,1,1,9,1,1,1,1,9,1,1,9,1,1,1,1,9,1,1,9,1,1,1,1,9,1,1,9,1,1,1,1,9,1,1,1,1,1,1,1,9,9,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,2,2,8,2,2,2,1,8,3,3,3,3,3,16,1,8,4,4,16,16,16,16,1,8,5,5,8,16,16,16,1,8,8,1,1,1,1,1,1),(1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,8,8,8,8,1,1,8,1,8,8,8,8,1,1,8,1,8,8,8,8,1,1,8,1,8,8,8,8,1,1,8,8,1,1,1,1,1,1),(2,2,2,2,9,9,9,9,2,2,2,2,9,15,15,9,2,2,2,2,9,15,15,9,2,2,2,2,9,15,15,9,2,2,2,2,9,15,15,9,2,2,2,2,9,15,15,15,2,2,2,2,9,9,15,15,2,2,2,2,2,2,15,15,2,2,2,2,2,2,15,15,2,2,2,2,2,2,15,15,2,2,2,2,2,2,2,15,2,2,2,2,2,2,2,15,2,3,3,3,3,3,16,15,2,4,4,16,16,16,16,15,2,5,5,16,16,16,16,15,2,2,2,2,2,2,15,15),(2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,16,16,16,16,16,16,2,2,16,16,16,16,16,16,2,2,16,16,16,16,16,16,2,2,2,2,2,2,2,2,2),(3,3,3,3,9,9,9,9,3,3,3,3,9,15,15,9,3,3,3,3,9,15,15,9,3,3,3,3,9,15,15,9,3,3,3,3,9,15,15,9,3,3,3,3,9,15,15,15,3,3,3,3,9,9,15,15,3,3,3,3,3,3,15,15,3,3,3,3,3,3,15,15,3,3,3,3,15,15,15,15,3,3,3,3,3,3,3,15,3,3,3,3,3,3,3,15,3,3,3,3,3,3,3,15,3,4,4,4,4,4,4,15,3,5,5,5,5,5,5,15,3,3,3,3,3,3,15,15),(4,4,4,4,9,9,9,9,4,4,4,4,9,15,15,9,4,4,4,4,9,15,15,9,4,4,4,4,9,15,15,9,4,4,4,4,9,15,15,9,4,4,4,4,9,15,15,15,4,4,4,4,9,9,15,15,4,4,4,4,4,4,15,15,4,4,4,4,4,4,15,15,4,4,4,4,15,15,15,15,4,4,4,4,4,4,4,15,4,4,4,4,4,4,4,15,4,4,4,4,4,4,4,15,4,4,4,4,4,4,4,15,4,5,5,5,5,5,5,15,4,4,4,4,4,4,15,15),(4,4,4,4,15,15,15,15,4,4,4,4,15,15,15,15,4,4,4,4,15,15,15,15,4,4,4,4,15,15,15,15,4,4,4,4,15,15,15,15,4,4,4,4,15,15,15,15,4,4,4,4,15,15,15,15,4,4,4,4,4,4,15,15,4,4,4,4,4,4,15,15,4,4,4,4,15,15,15,15,4,4,4,4,4,4,4,15,4,4,4,4,4,4,4,15,4,4,4,4,4,4,4,15,4,4,4,4,4,4,4,15,4,4,4,15,15,4,15,15,4,4,4,4,4,4,15,15),(5,5,5,5,9,9,9,9,5,5,5,5,9,9,9,9,5,5,5,5,9,9,9,9,5,5,5,5,9,9,9,9,5,5,5,5,9,9,9,9,5,5,5,5,9,9,5,9,5,5,5,5,9,9,9,9,5,5,5,5,5,5,9,9,5,5,5,5,5,5,9,9,5,5,5,5,9,9,9,9,5,5,5,5,5,5,5,9,5,5,5,5,5,5,5,9,5,5,5,5,5,5,5,9,5,5,5,5,5,5,5,9,5,5,5,5,5,5,5,9,5,5,5,5,5,5,9,9),(6,6,6,6,6,6,6,6,6,6,6,6,6,13,13,6,6,6,6,6,13,6,13,6,6,6,6,6,6,13,13,13,6,6,6,6,13,13,13,13,6,6,6,6,13,13,13,13,6,6,6,6,13,13,19,13,6,6,6,6,6,13,19,13,6,21,21,6,6,13,19,13,13,21,21,6,13,13,19,13,13,14,14,6,13,12,21,13,13,14,18,6,13,12,21,13,13,14,11,6,13,12,12,13,13,14,11,6,6,12,12,13,13,14,19,6,6,12,12,13,13,13,13,13,13,13,13,13),(6,6,6,6,6,6,6,6,6,6,6,6,6,13,13,6,6,6,6,6,13,6,13,6,6,6,6,6,6,13,13,13,6,6,6,6,13,13,13,13,6,6,6,6,13,13,13,13,6,6,6,6,13,13,19,13,6,6,6,6,6,13,19,13,6,11,11,6,6,13,19,13,13,11,11,6,13,13,19,13,13,11,11,6,13,12,12,13,13,11,11,6,13,12,12,13,13,11,11,6,13,12,12,13,13,11,11,6,6,12,12,13,13,11,19,6,6,12,12,13,13,13,13,13,13,13,13,13),(6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,19,6,6,6,6,6,6,6,19,6,6,6,6,6,6,6,19,6,6,6,6,6,6,6,19,6,6,6,6,6,6,6,19,6,6,6,6,6,6,6,19,6,6,11,11,6,6,6,19,6,12,11,11,6,6,6,19,6,12,11,11,6,6,12,12,6,12,11,11,6,6,12,12,6,12,11,11,6,6,12,12,6,12,11,11,6,6,12,12,6,12,11,19,6,6,12,12,6,12,12,6,6,6,6,6,6),(6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,12,6,6,6,6,6,6,6,12,6,6,6,6,6,6,6,12,6,6,6,6,6,6,6,12,6,6,6,6,6,6,6,12,6,12,6,6,6,6,6,12,6,12,6,6,6,6,12,12,6,12,6,6,6,6,12,12,6,12,6,6,6,6,12,12,6,12,6,6,6,6,12,12,6,12,6,6,6,6,12,12,6,12,12,6,6,6,6,6,6),(11,11,11,11,19,19,22,22,11,11,11,11,19,19,19,22,11,11,11,11,19,19,19,22,11,11,11,11,19,19,19,22,11,11,11,11,19,19,19,22,11,11,11,11,19,19,19,19,11,11,11,11,19,19,19,19,11,11,11,11,11,19,19,19,11,11,11,11,11,19,19,19,19,11,11,11,19,19,19,19,19,11,11,11,19,11,11,19,19,11,11,11,19,11,11,19,19,11,11,11,19,11,11,19,19,11,11,11,19,11,11,19,19,11,19,19,19,11,11,19,19,19,19,19,19,19,19,19),(11,11,11,11,22,22,22,22,11,11,11,11,22,22,22,22,11,11,11,11,22,22,22,22,11,11,11,11,22,22,22,22,11,11,11,11,22,11,22,22,11,11,11,11,22,11,11,22,11,11,11,11,22,22,11,22,11,11,11,11,11,22,11,22,11,11,11,11,11,22,11,22,11,11,11,11,11,11,11,22,11,11,11,11,11,11,11,22,11,11,11,11,11,11,11,22,11,11,11,11,11,11,11,22,11,11,11,11,11,11,11,22,11,11,11,11,11,11,11,22,11,11,11,11,11,11,22,22),(13,13,13,13,13,13,13,13,13,13,13,13,13,13,13,13,13,13,13,13,13,13,13,13,13,13,13,13,13,13,13,13,13,13,13,13,13,13,13,13,13,13,13,13,13,13,13,13,13,13,13,13,13,13,13,13,13,13,13,13,13,13,13,13,13,20,20,13,13,13,13,13,13,20,20,13,13,13,13,13,13,20,20,13,13,20,20,13,13,20,20,13,13,20,20,13,13,20,20,13,13,20,20,13,13,20,20,20,20,20,20,13,13,20,20,20,20,20,20,13,13,13,13,13,13,13,13,13),(14,14,14,14,18,18,18,18,14,14,14,14,18,18,18,18,14,14,14,14,18,18,18,18,14,14,14,14,18,18,18,18,14,14,14,14,18,18,18,18,14,14,14,14,18,18,18,18,14,14,14,14,18,18,21,18,14,14,14,14,14,18,21,18,14,21,21,14,14,18,21,18,14,21,21,14,18,18,21,18,14,14,14,14,18,21,21,18,14,14,18,18,18,21,21,18,14,14,14,14,14,14,14,18,18,14,14,14,14,14,14,18,18,14,14,14,14,14,14,18,18,18,18,18,18,18,18,18),(14,14,14,14,18,18,18,18,14,14,14,14,18,18,18,18,14,14,14,14,18,18,18,18,14,14,14,14,18,18,18,18,14,14,14,14,18,18,18,18,14,14,14,14,18,18,18,18,14,14,14,14,18,18,14,18,14,14,14,14,14,18,14,18,14,14,14,14,14,18,14,18,14,14,14,14,18,18,14,18,14,14,14,14,18,14,14,18,14,14,18,18,18,14,14,18,14,14,14,14,14,14,14,18,18,14,14,14,14,14,14,18,18,14,14,14,14,14,14,18,18,18,18,18,18,18,18,18),(14,14,14,14,17,17,17,17,14,14,14,14,17,17,17,17,14,14,14,14,17,17,17,17,14,14,14,14,17,17,17,17,14,14,14,14,17,17,17,17,14,14,14,14,17,17,17,17,14,14,14,14,17,17,14,17,14,14,14,14,14,17,14,17,14,14,14,14,14,17,14,17,14,14,14,14,17,17,14,17,14,14,14,14,17,14,14,17,14,14,14,14,17,14,14,17,14,14,14,14,14,14,14,17,14,14,14,14,14,14,14,17,14,14,14,14,14,14,14,17,14,14,14,14,17,17,17,17)))
-	M6_CBEST = m6_dec2('33-aa--bb--cc--dd--ee--ff--gg5-;69-aa6-bb6-cc6-dd6-ee6-ff6-gg9-;65-aag5-avg5-oog5-osg5-olg5-olg5-otg12-', 0)
 	M6_MOD8 = (0,1,2,3,4,5,6,7,0,1,2,3,4,5,6,7)
 	M6_PAIR2 = ((0,-1,-1,-1,-1,-1,13,11),(1,0,-1,-1,-1,-1,-1,15),(2,1,0,-1,-1,-1,-1,-1),(-1,2,1,0,-1,-1,-1,-1),(-1,-1,12,10,0,-1,-1,-1),(-1,-1,-1,14,1,0,-1,-1),(-1,-1,-1,-1,2,1,0,-1),(-1,-1,-1,-1,-1,2,1,0))
 	tasks = [
-		[2, 0, 0, 'abcdef3g;abcdef3g3hijkl;amnnopqr;abcdess;abcdef3g3hij;amnno;abcdess;abcdeftu;abcdeftu;am3v4w;amnnopq;abcdef3g3h3x;abcy;abcdef3g3hijkl;am3v6z;abcdef3g3hijk;amnnopqr;amnn9A;abcdef3g3hi;amnnop;ab;am3v4w;abcdef3g3h3x;abcdBC;abcdBC;abcdeft;amnn9A;abcy;abcdB;am3v6z', 32], [2, 0, 1, 'a4bc;a4bcd;a4bcde;a4bcdef;a4bcdefg;a4bcdefg4h;a4bijjklmm;a4bijjn4o;a4bijjnpq;a4bijjnprs;a4bijjnprt3u;a4bijjnprtvv6w;a12x3yzzA3BCC4D;a12x3yzzE;a4bcdefgF;a12x3yzzAG;a4bijjnpq;a4bcdefg4h;a12x3yzzA3BCC4D;a12x3yzzA3B;a4bijjn4o;a4bijjnprtvv;a4bijjk;a4bcdefgF4H;a12x3yzzE;a4bijjnprs;a4biII;a4bijjnprtvv6w;a4bcdefJ;a4bcdeK;a12x;a4bijjklmm;a4bijjkl;a4biII3L;a4bcdeK;a4bcdefJ;a4biII3L;a12x3yzzAG;a12x3y;a4bijjnprt3u;a12x3yzzA3BCC;a4biII;a4bcdefgF4H', 64], [2, 0, 2, 'a8bc15d;a8bce22f;a8bceg;a8bcegh5i;a8bceghj;a8bceghjkk;a8b3lmm6n12o;a8b3lp12q;a8b3lprs;a8b3lprtu;a8b3lprtvw;a8b3lprtvxx7y;a19z4ABBCC5D;a19z4ABBCC5D;a8bceghjE;a19z3F;a8b3lprs;a19z4ABB5G;a8b3lmm6n12o;a8bceghjkk;a8b3lprtvxx7y;a8b3lprtvw8H;a8bce22f;a19z4ABBCC;a8b3lprtuI;a8b3lp12q;a8b3lprs;a8b3lprtuI;a8b3lmm;a8bceghjE4J;a19z4A3K;a8b3lprtvxx;a8bceLM7N;a19z4ABB5G;a8bc15d;a8bcegh5i;a8bceLM;a8bceL;a8bceghjE4J;a8b3lprtvw8H;a19z3F;a19z4A3K;a8bceLM7N;a8b3lmm6n', 96],
-		[2, 2, 0, '3a;3ab;3abc;3abcd;3abcde;3abcdef8g;3abcdef;3abcdef8g', 64], [2, 2, 1, '7a;7ab4c;7abd;7abde6f;7abdeg;7abdegh8i;7abdegh10j;7abdegh8i;7abde6f;7abdegh10j4k;7ab4c8l;7ab4c8l;7abdegh10j4k', 96], [2, 2, 2, 'a7b4c41d;a7be4f;a7begh;a7begi;a7begij6k;a7begij8l;a4mnno8p;a7b4c;a7be4f;a7begij8l;a7b4c41d;a4mnnoq21r;a4mnno8p;a4mnn42s;a4mtuu8v;a7begij6k;a7begh;a4mtuu8v;a4mtuu;a4mnnoq;a4mnn42s;a4mt;a4mnnoq21r', 96],
+		[2, [(0, 0, 32, 'öË#$)-159>Ò(Ê*.26:?BCÕ,à0Ì4Ð8â=;ĢÝ#$()-å159>;ģÕ#$()á-;Ĥà#$(),;ĢÌ#$(),-0Ï159Ð>;ĦÑ#$(),-01Ð459;öÊ*.26:?BCÖ-Ø1Í5Û9Ô>;÷Ô#$(,048=>Ö-Ø1Í5Û9;ĩÛ#$(,048=>;ĩÍ#$(,0489=>;ĩØ#$(,04589=>;ĩÖ#$(,014589=>;øÒ&(*+.0Î,×/37<@Aæ26:?BCÓ4Ù8;ĮÚ&(+/37<@AË*.Ü0ã26:?BC;øÎ&(+,/37<@AÜ0Ó4Ù8;İÜ&(+,/37<@A;İÓ&(+,/037<@A;İÙ&(+,/0347<@A;üÌ!#$%&()+,-/034;ħÐ!%&+/37â*.26:<?@ABC;ýÑ#$(),-01;ĮÒ!#$%),48>×-1=Þ59;ÿÞ579<=@A;āß.12569:;đÕ!#$%&()+,-1;Ąæ26:?BC;ćã269:>?BC;Ēà!#$%&()+,/0á-347<@A;Ďà!#$%&()+,/0'), (0, 1, 64, 'ĂÉ!#$%&*,-./Ï()1ã08Ê4567Ð9Ë=>?@æAÑBÚEFÌGHåIÒJàMUVYâNÍOP×QÓRÎWXÔZ;ĢÉ+3<DLT]^Ú2:èCKSê[_`abcd;ģæ()0189BÚCKS[cdåJRZëNÉ_`ab;ĤÊ!#$%&*+,-./3<DLT]^_`ab;ĤË!#$%&*+,-./34567<DLT]^_`ab;ùì()0189ABÚ2:=CEFKS[cdåIJRZàMUVYóNÍOP×QÎWX;ú×()0189ABIJQRZÚ2:=CEFKS[cdàMUVYóNÎWX;ûÚ+,234:<=>CDEFKLST[]^cd;üã028:Ð49è5>CEKSí6=ê7[_`abcdÑ?Bé@òAIâFGHNÒJÞMUVÙOPWXÓQRÔYZ;ĪÏ02:Ð68é7ð=ÑAÒIß[_`abcd;īè4=FMNUVé6?GHIJOPQRWXYZß89AB;Ĭé89ABè[abcdÏ_`;ĭÏ6789?@AGHIOPQWXYèBJRZ;ýð=>Ñ?ABÝ@KS[abcdÙEOPWXâFGHNÒIJÞMUVÓQRÔYZ;ýÝ=>?@EFGHJKRSZ[abcd;þä+,3ð4=>ÙEOPSWX[cdâFGHNÒIJÞMUVÓQRÔYZ;þÙEFGHIMNOPQSUVWXZ[cd;ÿä+,-.3ð45<=>?@DâFGHNOPÞMUVWXÓQRÔYZ;ÿâFGHMNOPQRUVWXYZ;Āä+,-.3ð456<=>?@DÞEFMNOUVWXÔYZ;Āð+,3456<=>?@D;āä+,-.3456<DLT]^Þ=>EFGMNOPUVWX;ķä=Ô>EFGMNOPUVWX;Ăç#$%&(),4=EMUVWXYÜ-./0Ø5678>?ABñ@áFGHINOPQÖJRïZ;Ĺï#$%&(),4=EMUVWXY;ĹÖ#$%&(),4=EMUVWXYZ;Ĺî#$%&(),4=EJMRUVWXYZñFØGHNOPÕIQ;ĂÛ#$%&,4=EMUVWXÜ-./05678ñ>?@AFGHN;ĽÛ-.5Õ/0678;ľÛ>FNÕ?@AGH;ăá6789:>?@ABCFGHINOPQ;č×!#$%&()*/01789@ABHIJPQRZó+,-.3456<?DGLNO;ąî#$%&(),-./014=EJMRUVWXYZ;čó()+,-.034568<?ADGIJLNO;Đê+,-./37<CDKLT[]^_`abcdí456=EMSUòAGIJORVWXYZ;Ēì()+,01389<ABDLT]^;Ęæ!#$%&()*/01789@ABJPQRXYZ;ėí456=>?@AEFGHIMSU'), (0, 2, 96, 'ĂÉ!#$%&()*+.01234567IUÏ,-89Ê=?@ABCDô>JéEQ^ÐFËKLMNOPÑRáVWXÙYZÌ[]Ò_æbnvÜcopqrsídefgÍhi×jÓkÎtuÔw;ĢÉ/<HTamyzì:GSë`lx{|}~¡¢£¤¥¦;ģ×,-89Ê>îFRËJíVWXÌYZé_kw;öëPQ]^_`ijklstuvwx{|}~¡¢£¤¥¦;ĤÊ!#$%&()*+.1234567ì/0<HT`almxyz{|}~¡¢£¤¥¦ËIÜU;÷ß9:FGRS[]^_`hijkltuvwx{|}~¡¢£¤¥¦;ĦË!#$%&()*+.567=>?@ABCDì1234×EFQR^_kwÜVdeÌWXÍfïg;ĨÌ!#$%&()*+.567=>?@ABCDJKLMNOPÜI;ĩÌ,-8EIQUV^bcdefghijnopqì9FR_krstuvw;ú×,-89EFQR^_jkwï/0<HTagmyzÜ:GIJSUVWX`cdelopqrsx¥¦æbnvÎtu;ûÜ/0:<=GHIJKSTUVWX`acdefklopqrswx¥¦;üÐ=?@ABCEFô>JKåDâLÑMQRÙNOPYZfqrÛS`lx{|}~¡¢£¤¥¦áVWX[]cÒ^_èbnoÞdipstuãeghÓjkÔvw;ĭÏ=bnpô?@ABCLMVWXcdåEFNOPQRYZ[]^_fghijkrstuvwÛeoq;ĮôDEFNOPQRYZ[]^_jkÛfghirstuvw;įÏ>?@ABCDEFJKLMNOWXYZ[dÛPQRV]^_cjk;ýÙIJNOPUYZfqrÑKMQRâLáVWX[]cÒ^_èbnoÞdipstuãeghlÓjkÔvwäx}~¡¢£¤¥¦;ýâLMNOPQRXYZ[]^_efghijkqrstuvw;ıÑ!#$%&()*+,-.56789:>?@ABCDEFGLS`ä/01234<HTamyz{|Ý=;þÙIJNOPUVWYZcdfopqrvwx¡¢£¤¥¦ãX[]^eghijl;ĳÒ!#$%&()*+,-.789:@BDEFGLMNOQRS`lä56CPÝ>Að?IJKUáYZÞefgqrÓh;ĵä=IUbnÒ>?AJKádefghijkopqrstuvw;ĀÝ/0123456<=>ABCHTamyz{|}~¡¢ð?@IJKLUVWXèbcnoÞdefgipqrstuÔvw;ķÞ/01234<=>Ó56ABCHTamvwyz{|}~¡¢ðbcno;āÝ/0123456<=>?@ABCHIJKLTamyz{|}~¡¢èUVWXYbcdefgnopqrstu;ĹÝUVWbcdnoÔXYefgpqrstu;ąÕ!./9:<EGHST`ajlmxyz{|}~¡¢£¤¥¦ê123>?@Ú45678ABCDçFR_kàJKLMNOPQòY^fñZ[]ghi;Ļç#$%&()*+,-0=IUbnopqrstuvwàVWòXZ[]egÖcdhi;ļÖ#$%&()*+0=IUbefgnopqrstuÕ,-FR]^_kvwàXYZ[;ĽÖ12>?Õ345678@ABCD;ľÖJKVWÕLMNOPQXYZ[;Ĝ×!#$%&()*+,-.789DEFPQR]^_ijkwæ>IJUVWX`bcdeflnopqrstuvx~¡¢£¤¥¦;ąñ9:ABCDEFGMNOPQRSYZ[]^_`fghijkl;ćê123>?@JV^_jkvw;ċð?@ABIJKLMNOUVWXYZbcno;Ķá!#$%&()*+,-.9:?@ABFGJKLMNORS^_`lä78>DEQ;ŀæ!#$%&()*+,-.78DEPQR]^_ijkwï9F;ĔòXYZ[]^efghij;Ėî/0123456<=CFHIORTUabmnoxyz{|}~¡¢£¤¥¦ó>?@ABíJKLMNPVWXYZ]cdefghi;Ňí/0<=HITUabmyz{|}~¡¢£¤ó123456COnoéFRx¥¦;ňó/0<=HIJLMPTUV]abcmyz{|}~¡¢éKNWXYZdefghi£¤'), (2, 0, 32, 'õÉ!Ê#Ë$Ì%Í&Î(Ï)*+;ĢÐ,-.Ñ/Ò0Ó1Ô2;õÉ!Õ#Ö$%×&Ø(Ù)Ú*;ĢÛ()È*+;ģÈ12;ĤÈ()*;ĥ;ĢÜ)Ý*È+;ĩ;ĤÞ$%&ß()*+;ĤÈ*;Ħà/01;õÉ!Ê#Ë$á%;ģ;īâ()*+,-;ģÈ2;Ĥ;Ĥã&()*+,-./;ĦÈ0;ħØ(;õÉ!Ê#;ī;ĭ;ĥä&å(È);Ĺ;ĩÈ*;ĳ;Į;ĹÈ(;İ'), (2, 1, 64, 'õÉ!Ê#$%&Ë(;ĢÌ);ģÍ*;ĤÎ+;ĥÏ,;ĦÐ-./0;ĢÑ(Ò)*Ó+Ô,Õ-.;ĨÖ+×,-./;ĨÖ+Ø,Ù-È.;ĪÚ-Û.;īÜ.Ý/01;ĬÞ/0ß123456;Ģà#$%&()*+,-./á012â34ã5ä678å9:æ<=>?;Įç5È6789:<=>?;Ħè-;įã5é6;Ī;ħ;Į;ıä678;ĩ;īÜ.Þ/0;ĨÈ,-.;İê./01;į;ī;ĢÑ(ë)*;ĭ;ĥì,;Ĥí+;įÈ012345;Ĩ;ĸÔ,;ļî+,-;Ŀ;ľ;Ń;ı;įÈ345;Ĭ;ĵå9:;ļ;Ĺ'), (2, 2, 96, 'õÉ!Ê#$%&()*+Ë,Ì-./0123456789:<;ĢÍ-Î./0123456789:<=>?@ABCD;õÉ!Ê#$%&()*+Ë,Í-Ï.;ĤÐ/Ñ01234;ĤÐ/Ò0;ĦÓ12;ĢÔ,-.Õ/0Ö123456×789:<=>?@ABC;ĢÔ,-.Ø/Ù0123456789:<;ĤÔ,-.Ø/Ú0Û1;ĪÜ1Ý2;īÞ2ß3;Ĭà34á56789:<;Ģâ#$%&()*+,-./0123456ã789:ä<=å>?æ@ABCD;Į;Ħç1;Įè789È:<=>?@ABCD;Ī;Įé>?@ABÈCD;Ĩ;ħ;ĭ;Ĭê456789:<;ģ;ĮÈ@ABCD;īë3;ĩ;Ī;ĺ;ĪÕ/0È1;İì2345;Ĺí<=>È?;Ĭà34;Ĥî.ï/ð0123456;ĳ;Ģ;ĥ;Ĥî.ï/;Ĥî.;Ŀ;ķ;ı;ŀ;ł;ľÖ123456')]],
+		[2, [(1, 0, 64, 'öÊIJËMNÌQRÍUVÎYZÏ^_;÷Ð!#$%&*+./2367<=ËMNÌQRÍUVÎYZÏ^_;øÐ!#$%&*+./2367<=ÌQRÍUVÎYZÏ^_;ùÐ!#$%&*+./2367<=ÍUVÎYZÏ^_;úÐ!#$%&*+./2367<=ÎYZÏ^_;ûÐ!#$%&*+./2367<=Ï^_;ħÎ^_'), (1, 1, 128, 'öÔ!#$%&()*+23<£«´¼ÄÅÓ,4=>DEFLMNTUVWXYÕ-5Ñ:CKÊrsËz{Ì¤¥Í¬®Îµ¶Ï½¾;÷Ô!#$%&()*+23<£«´¼ÄÅÓ,4=>DEFLMNTUVWXYÕ-5Ñ:CKËz{Ì¤¥Í¬®Îµ¶Ï½¾;ģÓ-5:Cz{¤¥¬®µÊK¶½¾;øÑ!#$%&()*+23:<CDKLTUVWXYÕ,-45=>FNÒEMÌ¤¥Í¬®Îµ¶Ï½¾;ùÑ!#$%&()*+23:<CDKLTUVWXYÕ,-45=>FNÒEMÍ¬®Îµ¶Ï½¾;ĦÌ,-45=>EFMN¬®µ¶½¾;úÐ!#$%&()*+23<DLTUVWXYÕ,-45=>FNÒ:CEKMÎµ¶Ï½¾;ûÐ!#$%&()*+23<DLTUVWXYÕ,-45=>FNÒ:CEKMÏ½¾;ĩÐ,-4=EMÎ5:>CFKN½¾;üÒ!#$%&()*+23:<CDEKLMTUVWXYÕ,-45=>FN;ÿÕ,-./4567=>?@FGHNOPQR;ĀÔ!#$%&()*+./0123<IJQR£¦«¯´·¼¿ÄÅÆÇ'), (1, 2, 128, 'öÏ&()*/2:@hipx¢ª³´»¼Ö7CHIKPQSXY[muy£«Þo¥×vw~¨±¹ÐzÊ{Ó}§°¸ÀÁÂÃÄÅÛ¡Õ¤¬®µ¶½¾Ô©²Üº;öÊvwxy{ÐzÓ}§°¸ÀÁÂÃÄÅË~¡£¤¥Ñ¢»Ì¨©ª«¬Ù®³´µ¶¼½¾Í±²Î¹º;ģÐvwxy{~¡¢£¤¥¨©ª«¬®±²³´µ¶¹º»¼½¾;öÓ}~¡§¨©°±²¸¹ºÀÁÂÃÄÅ;÷Ò&()*/27:@CHKPXYË~¡£¤¥Ñ¢§°¸»ÀÁÌ¨©ª«¬Ù®³´µ¶¼½¾Í±²Î¹º;÷Ñ¡¢£¤§©ª«¬°²³´µ¸º»¼½ÀÁ;øÒ&()*/27:@CHKPXYØ0189ABIJQRSZ[cdklst|¦¯·¿ÆÇÌ¨©ª«¬Ù®³´µ¶»¼½¾Í±²Î¹º;øÙ¨©ª«¬®±²³´µ¶¹º»¼½¾;ùÒ&()*/27:@CHKPXYØ0189ABIJQRSZ[cdklqrst|¦¯·¿ÆÇÍ±²³´µ¶Î¹º»¼½¾;úÒ&()*/27:@CHKPXYØ0189ABIJQRSZ[cdklqrst|¦¯·¿ÆÇÎ¹º»¼½¾;īØ&()*/27:@CHKPXY»¼¾Í¹º½;ûÒ&()*/012789:@ABCHIJKPQSXYZ[cdklqrst|¦¯·¿ÆÇ;üÖ0179ABCHIJKPQRSXY[bdjlmqrtuy|}£¦§«¯°·¸¿ÀÁÂÃÄÅÆÇÜZcksºÞfgno{¥×vw~¨±¹Õz¤¬®µ¶½¾Û¡Ô©²;ĮÔfgnovw~¡¨±¹Õ{¥;üÜ9BJRZcksºÔfgnovw~¡¨©±²¹Õmuz{}¤¥§¬®°µ¶¸½¾ÀÁ;İÏ9Bfgnovw~¡¨©±²¹ºÕJRZcks;āÜ&(/01789@ABHIJPQRSXYZ[bcdjklmqrstuy|}£¦§«¯°´·¸º»¼¿ÀÁÂÃÄÅÆÇß)*2:CK;āß&()*/012789:@ABCHJKPSXY[bdjlt|¦¯·¿ÆÇ;ăÝfgnovwz{~¡¤¥¨©¬®±²³´µ¶¹º»¼½¾;ĄÛ&()*/012789:@ABCHIJKPQRSXY[bdjlqrty|¡¢£¦¯°·¸¿ÀÁÂÃÄÅÆÇÞZcfgknosz{¤¥;ĵ×Zcfgknosz{¤¥;ĄÚ&()*/012789:@ABCHIJKPQRSXY[bdjlqrty|£¦¯·¿ÄÅÆÇ'), (3, 0, 64, 'õÉ!#$;ĢÊ%;ģË&;ĤÌ(;ĥÍ);ĦÎ*Ï+,-./012;ĦÎ*;ħ'), (3, 1, 96, 'õÉ!#$%&();ĢÊ*Ë+,-.;ĢÊ*Ì+;ĤÍ,Î-./012;ĤÍ,Ï-;ĦÐ.Ñ/0123456;ħÒ/012345678;ħ;ĥ;ĨÓ9:<=;ģÔ/0123456;Ĭ;ī'), (3, 2, 96, 'õÉ!Ê#$%&()*Ë+,-.Ì/0123456789:<=>?@ABCDEFGHIJKLMNOPQRSTUVWX;õÉ!Ê#$%&()*Í+Î,-./;ģÏ,Ð-È./;ĤÑ-;ĥÒ.Ó/01234;ĦÔ/0123456;ģÕ#$%&Ö()×*Ø+,-./012;ĤË+,-.;ģ;ħ;Ģ;ĨÙ+Ú,-./0123456789:<=>?@A;Ĩ;ĨÛ*+,-./0123456789:<=>?@ABCDEFGHIJKLMNOPQRST;ĨÜ(Ý)*Þ+,-./012;Ħ;Ĥ;İ;õÉ!Õ#$%&Ü(Ý)*;ĴÖ()×*Ù+;į;ĴÈ)*;ĭ'), (4, 0, 32, 'öË#$)-159>Ò(Ê*.26:?BCÕ,à0Ì4Ð8â='), (4, 1, 64, 'ĂÉ!#$%&*,-./Ï()1ã08Ê4567Ð9Ë=>?@æAÑBÚEFÌGHåIÒJàMUVYâNÍOP×QÓRÎWXÔZ'), (4, 2, 96, 'ĂÉ!#$%&()*+.01234567IUÏ,-89Ê=?@ABCDô>JéEQ^ÐFËKLMNOPÑRáVWXÙYZÌ[]Ò_æbnvÜcopqrsídefgÍhi×jÓkÎtuÔw'), (5, 0, 64, 'õÉEFÊIJËMNÌQRÍUVÎYZÏ^_'), (5, 1, 128, 'õÉjkÊrsËz{Ì¤¥Í¬®Îµ¶Ï½¾'), (5, 2, 128, 'õÉfgnÏhpx¢ª³»Þo×vw~¨±¹Û¡Ô©²Üº')]],
 	]
 	m6_rstr = (('EEEEEEENWWWWWWWNEEEEEEENWWWWWWW', 'EEEEEEENNNWWWWWWSEEEEESWWWWWWNN', 'NNEEEEEESWWWWWSEEEEEENNNWWWWWWW', 'EEEENWWWWNEEEEESSEENWNENWWWWWWW', 'EEEEEEENNNWWWSEESWWWWWWNEEENWWW', 'NNEESWSEEEEEENWWWWNEEEENWWWWWWW', 'EEEENWNEESSEENWNENWWWWWWSESWWNN', 'EEEEENWNEESSENNNWWWWWWSEESWWWNN', 'EEEEENWWWWWNEEEEEESSENNNWWWWWWW', 'NESENESENESEENWNENWWSWNWSWNWSWN', 'NNEEEESWWWSEEEEEENWWNEENWWWWWWW', 'EEEEEEENNNWSSWWWWWWNEEEEENWWWWW', 'EENWWNEEESSEEEENWWWNEEENWWWWWWW', 'EEEEEEENNNWWWWWSEEEESWWWWWWNENW', 'NESEEEEEENWWWWWNEEEEENWWWWWWSWN', 'EEEEEEENNNWWWWSEEESWWWWWWNEENWW', 'NNEEEEESWWWWSEEEEEENWNENWWWWWWW', 'NNESSEEEEEENWWWWWNEEEEENWWWWWWW', 'EEEEEEENNNWWSESWWWWWWNEEEENWWWW', 'NNEEESWWSEEEEEENWWWNEEENWWWWWWW', 'ENWNEESSEEEEENWWWWNEEEENWWWWWWW', 'NESENESEEEENWWWNEEENWWWWSWNWSWN', 'EEEEEEENNNWSSWNNWSSWNNWSSWWNENW', 'EEENWWWNEEEESSEEENWWNEENWWWWWWW', 'EEENWNEESSEEENWWNEENWWWWWWSSWNN', 'EEEEENESENNNWSWNWWWWSEEESWWWWNN', 'NNESSEEEEEENNNWSSWNNWWSESWWNNWW', 'EENESEEEENNNWSSWWNENWWSWNWSSWNN', 'EEENNEEESWWSEEENNNWWWWWWSESWWNN', 'NESEEEEEENNNWWWWSEEESWWWWNNWSWN'), ('NNNNESSSSEEEEEENWWWWWNEEEEENWWWWWNEEEEENWWWWWWWNEEEEEEENWWWWWWW', 'NNNNEESWSESWSEEEEEENWWWWNEEEENWWWWNEEEENWWWWWWWNEEEEEEENWWWWWWW', 'NNNNEEESWWSEESWWSEEEEEENWWWNEEENWWWNEEENWWWWWWWNEEEEEEENWWWWWWW', 'NNNNEEEESWWWSEEESWWWSEEEEEENWWNEENWWNEENWWWWWWWNEEEEEEENWWWWWWW', 'NNNNEEEEESWWWWSEEEESWWWWSEEEEEENWNENWNENWWWWWWWNEEEEEEENWWWWWWW', 'NNNNEEEEEESWWWWWSEEEEESWWWWWSEEEEEENNNNNWWWWWWWNEEEEEEENWWWWWWW', 'NNNNNNESSSSSSEEEEEENWWWWWNEEEEENWWWWWNEEEEENWWWWWNEEEEENWWWWWWW', 'NNNNNNEESWSESWSESWSEEEEEENWWWWNEEEENWWWWNEEEENWWWWNEEEENWWWWWWW', 'NNNNNNEEESWWSEESWWSEESWWSEEEEEENWWWNEEENWWWNEEENWWWNEEENWWWWWWW', 'NNNNNNEEEESWWWSEEESWWWSEEESWWWSEEEEEENWWNEENWWNEENWWNEENWWWWWWW', 'NNNNNNEEEEESWWWWSEEEESWWWWSEEEESWWWWSEEEEEENWNENWNENWNENWWWWWWW', 'NNNNNNEEEEEESWWWWWSEEEEESWWWWWSEEEEESWWWWWSEEEEEENNNNNNNWWWWWWW', 'EEEEEEENNNNNNNWWWWWWSEEEEESWWWWWSEEEEESWWWWWSEEEEESWWWWWWNNNNNN', 'EEEEEEENNNNNNNWWWSEESSSSSWWWWWWNNNNNESSSSEEEENNNWSSWWNENWNENWWW', 'NNNNEEEEENWWWWWNEEEEEESSSWWWWWSEEEEESWWWWWSEEEEEENNNNNNNWWWWWWW', 'EEEEEEENNNNNNNWWWWSSWSSSENNESSENNNWNEESSSSSWWWWWWNENWNENWNEENWW', 'NNNNNNEEESEESESWSESWWNNNWSSSWNNNNWSSSSSEEEEEENNNNNWNENWWSWNWWWW', 'NNNNEEEEEESWWSSWNNWWSESWSEEEEEENWWNEENNNNNWWWWWWSEEEEESWWWWWWNN', 'EEEEEEENNNNNNNWWWWWWSEEEEESSSSSWWWWWWNNNESSEEEENNNWWSESWWNNWWNN', 'EEEEEEENNNNNNNWWWWWWSSSSSENNNNESSSSENNNNEESWSESWSESWWWWWWNNNNNN', 'NNNNNNEESWSEEESWWWSEEESWWWSEEEEEENWWNEENNNNNWWWSEESSSWNNWWNNWWW', 'NNNNNNEEEEEESSSSSWNNNNWSSSSWNNNNWWSESWSESWSEEEEEENNNNNNNWWWWWWW', 'NNNNNNESENESSWWSSSSEEEEEENNNNNNNWSSSSSSWWWWNNESEENWNENWNENWWWWW', 'NNNNEEEEENESSSSWNNWSSWNNWWSESWSEEEEEENNNNNNNWSWNWWWWSEEESWWWWNN', 'EEEEEEENNNNNNNWWWSSSSSENNNNESSSSSWWWNNNNNNWSSSSSSWWNENWNENWNENW', 'NNNNNNEEEESSSSENNNNESSSSSWWWNNNNWWSESWSESWSEEEEEENNNNNNNWWWWWWW', 'NNNNNEENESENESSWWWWSEEEESWWWWSSENESENESEENWNENWNENWNENWWWWWWSWN', 'NNNNNNEEEEEESWWWWWSSSSSENNNNEEEESWWWSSSEEEENWWWNEEENNNNNWWWWWWW', 'NNNNEEEENNEESWSESWWWWWSEEEEESWWWWWSEEEEEENNNNNNNWWWWSSWNNWSSWNN', 'NNNNEEENWWWNEEEESSENNESSSWWWWWSSSENNESSENNESSEENWNENNNNNWWWWWWW', 'EEEEEEENNNNNWSSSSWWWWWWNNNNNESSSSENNNNESSSSEENWNENWNEEENWWWWWWW', 'NNNNNNESSSSEEEEESWWWWWSEEEEEENNNNNNNWWWWSEEESSSWNNWWSESWWNNNNWW', 'NNNNNNESSEEEENWWWNEEEESSSWWWWWSEEEEESWWWWWSEEEEEENNNNNNNWWWWWWW', 'NNNNNEESWSSSSEEEEEENNNNNNNWSSWSESWSESWWNWSWNNEENWNENENWWSWNWSWN', 'NNNNEEENESSEESWWWNWWSESWSEENESENESENNNNWWNEENNWSWNWSWNWWSESWWNN', 'NNNNEEEENWWWWNEEEEESSSWWWWSSSEEEEEENWWWWWNEEEEENWNENWNENWWWWWWW', 'NNNNNEESWSESWSSENESEEEENWWWNWNNNEESWSESEENWNENWNENWWSWNWSWNWSWN', 'EEEEEEENNNNNNNWWWWSEEESSSSSWWWWWWNNNNNESSSSENNESSEENWNENWWWNNWW', 'EEEEEEENNNNNNNWSSSSSSWWWWWWNNNNNESSSSENNNNESSSSEENWNENWNENWWWWW', 'NNNNNNEEEEESWWSSSSWNNNNWSSSSSEEENNNNESSSSEENWNENWNENWNENWWWWWWW', 'EEEEEEENNNNNNNWWWWWWSEESSSSENNNNEESWSESWSESWWWWWWNEENWWNEENWWNN', 'NNNNNEEEENEESWSESWWNWWWSEESEEESWWWWNWSSEEEEEENNNNNNNWWWWSWNWSWN', 'NNNNEEEEENESSSWNWWWWSEEESWWWSEEEENESENNNNNNNWSWNWSSWWWWNEEENWWW'), ('NNNNNNNNESSSSSSSSEEEEEENWWWWWNEEEEENWWWWWNEEEEENWWWWWNEEEEENWWWWWNEEEEENWWWWWWWNEEEEEEENWWWWWWW', 'NNNNNNNNEESWSESWSESWSESWSEEEEEENWWWWNEEEENWWWWNEEEENWWWWNEEEENWWWWNEEEENWWWWWWWNEEEEEEENWWWWWWW', 'NNNNNNNNEEESWWSEESWWSEESWWSEESWWSEEEEEENWWWNEEENWWWNEEENWWWNEEENWWWNEEENWWWWWWWNEEEEEEENWWWWWWW', 'NNNNNNNNEEEESWWWSEEESWWWSEEESWWWSEEESWWWSEEEEEENWWNEENWWNEENWWNEENWWNEENWWWWWWWNEEEEEEENWWWWWWW', 'NNNNNNNNEEEEESWWWWSEEEESWWWWSEEEESWWWWSEEEESWWWWSEEEEEENWNENWNENWNENWNENWWWWWWWNEEEEEEENWWWWWWW', 'NNNNNNNNEEEEEESWWWWWSEEEEESWWWWWSEEEEESWWWWWSEEEEESWWWWWSEEEEEENNNNNNNNNWWWWWWWNEEEEEEENWWWWWWW', 'NNNNNNNNNNESSSSSSSSSSEEEEEENWWWWWNEEEEENWWWWWNEEEEENWWWWWNEEEEENWWWWWNEEEEENWWWWWNEEEEENWWWWWWW', 'NNNNNNNNNNEESWSESWSESWSESWSESWSEEEEEENWWWWNEEEENWWWWNEEEENWWWWNEEEENWWWWNEEEENWWWWNEEEENWWWWWWW', 'NNNNNNNNNNEEESWWSEESWWSEESWWSEESWWSEESWWSEEEEEENWWWNEEENWWWNEEENWWWNEEENWWWNEEENWWWNEEENWWWWWWW', 'NNNNNNNNNNEEEESWWWSEEESWWWSEEESWWWSEEESWWWSEEESWWWSEEEEEENWWNEENWWNEENWWNEENWWNEENWWNEENWWWWWWW', 'NNNNNNNNNNEEEEESWWWWSEEEESWWWWSEEEESWWWWSEEEESWWWWSEEEESWWWWSEEEEEENWNENWNENWNENWNENWNENWWWWWWW', 'NNNNNNNNNNEEEEEESWWWWWSEEEEESWWWWWSEEEEESWWWWWSEEEEESWWWWWSEEEEESWWWWWSEEEEEENNNNNNNNNNNWWWWWWW', 'EEEEEEENNNNNNNNNNNWWWWWWSEEEEESWWWWWSEEEEESWWWWWSEEEEESWWWWWSEEEEESWWWWWSEEEEESWWWWWWNNNNNNNNNN', 'EEEEEEENNNNNNNNNNNWWWWWWSEEEEESWSESWSESWSESSSWNNWSSWNNWSSWWNENWNEEEENWWWWNNNESSEEENWWNEENWWWWNN', 'NNNNNNNNEEEEENWWWWWNEEEEEESSSWWWWWSEEEEESWWWWWSEEEEESWWWWWSEEEEESWWWWWSEEEEEENNNNNNNNNNNWWWWWWW', 'EEEEEEENNNNNNNNNNNWSSSSSSSWWSEESSWNWSWWWWNNNNNNNNNESSSSSSSSEENWNENWNNNNNESSSSESENNWNENWNENWWWWW', 'NNNNNNNNNNEEESSSSESEESWWSEESWWSWNNNNWNNNNWSSSSSESWSESWSEEEENESENNNNNNNNNNNWSSSSSWNWNENWNENWWWWW', 'EEEEEEENNNNNNNNNNNWWWWWWSSSSSSENNNNNESSSSSSWWSEEENNNNNNNEESWSESWSESWSESWSESWWNWSWNWSWNNNNNNNNNN', 'NNNNNNNNNNESSSSSSSSSSEEEEEENWWWNEEENNNNNWSSSSWNNNNNEENNNWWWWSEEESWWWSESSSSSWSSWNNNENWNENWNNNNWW', 'NNNNNNNNEEEEEESSSSSSWNNNNNWSSSSSSWNNNNNNWWSESWSESWSESWSEEEENESENNNNNNNNNNNWSSWNNWWWWSEEESWWWWNN', 'NNNNNNNNNNEEEEEESWWWWWSESWSESWSSSSSENNNNESSSSENNNNESSSSEENWNENWNENWWWWNEEEENWWWWNEEEENNNWWWWWWW', 'NNNNNNNNNNEEEEESSESSSSSWNNNNWNNWWWSSSSSSSSSENNNNNNNNESSESWSESWSSSEEEENWWWNEEENNNNNNNWNENWWWWWWW', 'NNNNNNNNEESWSESWSESWSESWSEEEEEENNNNNNNNNNNWWWWWWSEEEEESWWSEESWWSEESWWSEESWWSEESWWWNNNNNNNNWWWNN', 'EEEEEEENNNNNNNNNNNWWWWWWSEESSSSSSSSENNNNNNNNEESWSESWSESWSESWSESWWWWWWNNNNNNNESSSSSSENNNNNNNWWNN', 'NNNNNNNNNNEEEESSSSSSSSENNNNNNNNESSSSSSSSSWWWNNNNNNNNWWSESWSESWSESWSESWSEEEEEENNNNNNNNNNNWWWWWWW', 'NNNNNNNNNNEESWSESWSESWSEENNNNNNESSSSSSENNNNNNESSSSSSSWWWWWSEEEEESWWWWWSEEEEEENNNNNNNNNNNWWWWWWW', 'NNNNNNNNNNEEESEESSSSSWNNNNWSSSSWNNNNNWSSSSSSEEEESWWWWSSENESENESEENWNENWNENWNENWNENWNENWWSWNWWWW', 'NNNNNNNNNNEEEESSWNWWSESWSSSSSSSEEEEEENWWWWWNEEEEENNNNNNNNNWSSSSSSSSWWWWNEEENWWWNENESENNNNNWWWWW', 'NNNNNNNNNNESSEENWNEESSENNESSSWWWWWSEEEEESWWWWWSSSSSEEEEEENWWWWWNNNESSEEEENWWWNEEENNNNNNNWWWWWWW', 'NNNNNNNNEEEEENESSSSSSSSWNNNNNNWSSSSSSWNNNNNNWWSESWSESWSESWSEEEEEENNNNNNNNNNNWSWNWSSWNNWSSWWNENW', 'EEEEEEENNNNNNNNNNNWWWWWSEEEESSSSSSSSSWWWWWWNEEEEENWWWWWNNNNNESSSSENNNNESSSSEENWNENWNENWWWWWNENW', 'NNNNNNNNNNEEEEEESSSSSSSSSWNNNNNNNNWSSSSSSSSWNNNNNNNNWWSESWSESWSESWSESWSEEEEEENNNNNNNNNNNWWWWWWW', 'NNNNNNNNEENEENEESWSESWWNWSWWSEEEEESWWWWWSEEEEESWWWWWSEEEEESWWWWWSEEEEEENNNNNNNNNNNWWWWSWNWSSWNN', 'EEEEEEENNNNNNNNNNNWWWWWWSSSSSSSSSENNNNNNNNEEEESWWWSSSSSSSENNNNNNEESWSESWSESWSESWWWWWWNNNNNNNNNN', 'NNNNNNNNESSSSSSSSEEEEEENNNNNNNNNWWNEENWWWSSWSEEESSSSSSSWWWWNEEENWWWNEEENNNWSSWWNENWNNWWNEEENWWW', 'NNNNNNNNEEEESWWWSSSSSSSEEEEEENNNNNNNNNNNWWWWWWSEEEEESSSSSSSSSWNNNNWSSSSWWNENWNENWNEEENNNWWWWWNN', 'NNNNNNNNEENESEESSSSSSWNNNNNWSSSSSWNNNNNWSSSSSSSENESENESEENWNENWNENWNENWNENWWWNEEENWWWWSWNWSSWNN', 'NNNNNNNNEENNESSSWWSSSSSSSEEEEEENWWWWWNEEEEENNNNNNNNNWSSSSSSSSWNNWSSWWNENWNEEENWNENWNENWWWWSSWNN', 'NNNNNNNNEEEEENESSSWNWWWWSEEESWWWSEEESWWWSSSEEEEEENWWWWWNEEEEENNWSWNNEENNNNNNWSWNWWWWSEEESWWWWNN', 'NNNNNNNNNNEEEEESSESSSSSWWSEESWWWNNWNEEENWWWNEEENWWWNEENWWWSSSSSSSESWSEEEEEENNNNNNNNNWNENWWWWWWW', 'EEEEEEENNNNNNNNNNNWSSSWWSEESWWWNNNEENNWSWNWWSESSSSSEEEESSSSWNNNWWWSEESSWNWSWWNENWNENWNENWNENWNN', 'EEEEEEENNNNNNNNNNNWWWWWSEESSSSSSENNNNNNESSSSSSSSSWWWWWWNEEEEENWWWWWNNNNNESSSSEENWNENWNENWWWNENW', 'NNNNNNNNEENEENEESWSWWSWWSESWSSSENNENNENESESWWSEESWWWSEEESWWWWWSEEEEEENNNNNNNWNENNNWWWWSWNWSSWNN', 'NNNNNNNNNNESSSSSSSSEEEENWWWNNNNNNNESSSSSSENNNNNNESSSSSSESSSWWWWWSEEEEEENNNNNWNENWNENWNENWWWWWWW'))
 	m6_cstr = (('NENWWWWWWWSEEEEESWWWWWWNNNEEEEEEEEEEEEEEESWWWWWWSEEEEEESWWWWWWW', 'NEENWWWWWWWWSEEEEESWWWWWWNNNEEEEEEEEEEEEEEESWWWWWSEEEEESWWWWWWW', 'NEEENWWWWWWWWWSEEEEESWWWWWWNNNEEEEEEEEEEEEEEESWWWWSEEEESWWWWWWW', 'NEEEENWWWWWWWWWWSEEEEESWWWWWWNNNEEEEEEEEEEEEEEESWWWSEEESWWWWWWW', 'NEEEEENWWWWWWWWWWWSEEEEESWWWWWWNNNEEEEEEEEEEEEEEESWWSEESWWWWWWW', 'NEEEEEENWWWWWWWWWWWWSEEEEESWWWWWWNNNEEEEEEEEEEEEEEESWSESWWWWWWW', 'NEEEEEEENWWWWWWWWWWWWWSEEEEESWWWWWWNNNEEEEEEEEEEEEEEESSSWWWWWWW', 'NEEEEEENWWWWWWWSSWWWWWWNNNEEEESWWWSEEEENNEEEEEEEEEESWSESWWWWWWW'), ('NNNNNENWWWWWWWSEEEEESWWWWWSEEEEESWWWWWSEEEEESWWWWWWNNNNNNNEEEEEEEEEEEEEEESWWWWWWSEEEEEESWWWWWWW', 'NNNNNEENWWWWWWWWSEEEEESWWWWWSEEEEESWWWWWSEEEEESWWWWWWNNNNNNNEEEEEEEEEEEEEEESWWWWWSEEEEESWWWWWWW', 'NNNNNEEENWWWWWWWWWSEEEEESWWWWWSEEEEESWWWWWSEEEEESWWWWWWNNNNNNNEEEEEEEEEEEEEEESWWWWSEEEESWWWWWWW', 'NNNNNEEEENWWWWWWWWWWSEEEEESWWWWWSEEEEESWWWWWSEEEEESWWWWWWNNNNNNNEEEEEEEEEEEEEEESWWWSEEESWWWWWWW', 'NNNNNEEEEENWWWWWWWWWWWSEEEEESWWWWWSEEEEESWWWWWSEEEEESWWWWWWNNNNNNNEEEEEEEEEEEEEEESWWSEESWWWWWWW', 'NNNNNEEEEEENWWWWWWWWWWWWSEEEEESWWWWWSEEEEESWWWWWSEEEEESWWWWWWNNNNNNNEEEEEEEEEEEEEEESWSESWWWWWWW', 'NNNNNEEEEEEENWWWWWWWWWWWWWSEEEEESWWWWWSEEEEESWWWWWSEEEEESWWWWWWNNNNNNNEEEEEEEEEEEEEEESSSWWWWWWW', 'NNNNNEEEEEENWWWWWWWSSSSSSWWWWWWNNNNNNNESSSSSSEEEENNNNNWSSSSWWNENWNENWNEEEEEEEEEEEEESWSESWWWWWWW', 'NNNNNEEEENWWWWWSSSSSSWWWWWWNNNNNNNEEEESWWWSEEESWWWSSSENNESSEENWNENNNNEEEEEEEEEESWWWSEEESWWWWWWW', 'NNNNNEEEEEEENWWWWWWWWSSSSSSWNWSWWWWNNNNNNNEEEESWWWSEEESWWWSESWSEENNESENNNNNEEEEEEEEEESSSWWWWWWW', 'NNNNNEENWWWSSSSSSWWNENWWSSWWWNEENWWNEEEEENWWWWWNNNESSENNESSEENWNEEEEEESSENNESSENNEESWSESWWWWWWW', 'NNNNNEENWWWSSSSSSWWWWWWNNNNNNNESSSSSSEEEENNNNNWSSSSWWNENWNENWNEEEEEEEEEEEEESSSWWWWNEEENWWWWSSWW', 'NNNNNEEEEEEENWWWWWWWWSSSSWWWWWSEEEEESWWWWWWNNNEEEEENWWWWWNNNESSENNESSEENWNEEEEEEEEEEESSSWWWWWWW'), ('NESSSSENNNNNWWWWWWWWSEEEEESWWWWWWNNNEEEEEEEEEEEEEEESWWWWWSEEEEESWWWWWSEEEEESWWWWWSEEEEESWWWWWWW', 'NESSSSEENWNENWNENWWWWWWWWWSEEEEESWWWWWWNNNEEEEEEEEEEEEEEESWWWWSEEEESWWWWSEEEESWWWWSEEEESWWWWWWW', 'NESSSSEEENWWNEENWWNEENWWWWWWWWWWSEEEEESWWWWWWNNNEEEEEEEEEEEEEEESWWWSEEESWWWSEEESWWWSEEESWWWWWWW', 'NESSSSEEEENWWWNEEENWWWNEEENWWWWWWWWWWWSEEEEESWWWWWWNNNEEEEEEEEEEEEEEESWWSEESWWSEESWWSEESWWWWWWW', 'NESSSSEEEEENWWWWNEEEENWWWWNEEEENWWWWWWWWWWWWSEEEEESWWWWWWNNNEEEEEEEEEEEEEEESWSESWSESWSESWWWWWWW', 'NESSSSEEEEEENWWWWWNEEEEENWWWWWNEEEEENWWWWWWWWWWWWWSEEEEESWWWWWWNNNEEEEEEEEEEEEEEESSSSSSSWWWWWWW', 'ESEEEEEENWWWWWNWWWSWNWSWNWSWWNENWNEESENESENESENESENEEEEEESWWWWWSEEEEESSSWWWWWWWSEEEEEEESWWWWWWW', 'NESSSSENNNNESSSSEEEENWWWNEEENWWWNEEENWWWWWWWWSSWWWWWWNEEEEENWWWWWNEEEEEEEEEEEEEEESSSSSSSWWWWWWW', 'NESSSSEENWNEESEEENWWNEENWWWSWWNENWWWWSSWNNWSSWNNWSSWWNENWNEEEEEEEEEEESENESENESSSSSSSWNWSWNWSWWW', 'NESSSSEEEEEENWWWWWNNNNWWWSSWWWWWWNNNEEEESWWWSEEEENNEEEEESSSSEEEENWWWNNNEEEESWWWSEEESSSSSWWWWWWW', 'NESSSSENNNNNWWWWWWWWSEEEEESWWWWWWNNNEEEEEEEEEEEEEEESSSSSSSWWWWNEEENWWWNEEENNNWWWWSEEESWWWSSSSWW', 'ESEEEEESWWWWWSEEEEEENNNWWWWWNEEEEENWWWWWWSWNWSSWNNWSSWNNWSSWWNENWNEEEEEEEEEEEEEEESSSSSSSWWWWWWW', 'ESEEEEEENWWWWWNEEEEENWWWWWWSWNWSSWNNWSSWWWWNEEENWWWNEEEEEEEEEEEEEEESSSSSSSWWWWWWNEEEEENWWWWWWSS', 'ESEEEENWWWNWWWSWWNENWWSSWNNWSSWNNNEEEEEESENESENEEEEEESSSSSSSWWWWWWNEEEEENNNNNWWWWSEEESSSWWWWWSS', 'ESEESSEEEENWWWNEEENWWWWWNEEEEENWWWWWWSWNWSSWWWWWWNNNESSENNESSEENWNEEEEEEEEEEESSSSSSSWWWWWWNNWSS', 'NESSSSEEEEENWWWWNNNNWWWWWWWWSEEEEESWWWWWWNNNEEEEEEEEEEEEEEESWWWWWSSSEEEENWWWNEEEESSSWSESWWWWWWW', 'NESSSSEEENESEENWNENWNENWWSSSWNNNWSSSSWNNNNWWWSSWNNWSSWNNWSSWWNENWNEEEEEEEEEEEEEEESSSSSSSWWWWWWW', 'ESEESSEEEENWWWNNWWNWWWSWNWSWNWSWWNENWNEESENESENESENESENEEEEEESWWWWWSEEEEESWWWSEEESSSWWWWWWNNWSS', 'ESEESSENNNWWNWWWSWNNWSSWNNWSSWWNENWNEEEEEESENESENEEEEEESSSSSSSWWNENWNENNNWWWWSEEESWSSSSWWWNNWSS', 'ESEEEEESENNWWWWWNNWSWNWSSWNNWSSWNNWSSWWNENWNEEEEEEEEEESSEEEENWWWNEEEESSSSSSSWNWSWNNWSSWWNENWWSS', 'ESEEEENWWWNWWWSWWNENWWSSWNNWSSWNNNEEEEEESENESENESSEEESSSWWWWWSEEEEEENNNNNWWWNEEEESSSSSSSWWWWWWW', 'ESEESWWSEEENNNWWNEENWWWSWNWSSWWWWWWNEEEEENWWWWWNEEEEEEEEEEEESSSSSSENNNNNNEESWSESWSESWSESWWWWWWW', 'ESEEEEESWWWWWSEEEEEENNNWWWWWNWWWSWWWWWWNNNEEEESWWWSEEEENNESENESENESSENNESSENNEESWSESSSSSWWWWWWW'))
@@ -11441,27 +11488,35 @@ def m6_blk_setup():
 			rs.append(m6_blk_worker(iq))
 	for h in hs:
 		rs.append(wait_for(h))
-	r_ln = [[], [], []]
-	r_le = [[], [], []]
-	r_rs = [[], [], []]
-	r_rw = [[], [], []]
-	rpos = [[], [], []]
+	z64 = [0, 0, 0, 0, 0, 0, 0, 0]
+	z64 = z64 + z64
+	z64 = z64 + z64
+	z64 = z64 + z64
+	r_ln = []
+	r_le = []
+	r_rs = []
+	r_rw = []
+	rpos = []
 	for j in range(3):
-		for _m in range(len(m6_rstr[j])):
-			r_ln[j].append(0)
-			r_le[j].append(0)
-			r_rs[j].append(0)
-			r_rw[j].append(0)
-			rpos[j].append(0)
-	cby = [[], [], [], [], [], []]
-	cpos = [[], [], []]
+		lj = len(m6_rstr[j])
+		r_ln.append(z64[:lj])
+		r_le.append(z64[:lj])
+		r_rs.append(z64[:lj])
+		r_rw.append(z64[:lj])
+		rpos.append(z64[:lj])
+	cby = []
+	cpos = []
 	for ct in range(3):
-		for _m in range(len(m6_cstr[ct])):
-			cby[2 * ct].append(0)
-			cby[2 * ct + 1].append(0)
-			cpos[ct].append(0)
+		lc = len(m6_cstr[ct])
+		cby.append(z64[:lc])
+		cby.append(z64[:lc])
+		cpos.append(z64[:lc])
 	M6_DVS = [0, 0, 0]
 	M6_DVC = [0, 0, 0]
+	M6_TBS = [0, 0, 0]
+	M6_TBC = [0, 0, 0]
+	M6_BEST_M = [0, 0, 0]
+	M6_CBEST = [0, 0, 0]
 	for r in rs:
 		for e in r:
 			if e[0] == 0:
@@ -11479,11 +11534,19 @@ def m6_blk_setup():
 				cby[2 * ct + 1][m1] = e[4]
 				cpos[ct][m1] = e[5]
 			else:
-				tb_k = e[1]
-				if tb_k == 0:
-					M6_DVS[e[2]] = e[3]
-				elif tb_k == 2:
-					M6_DVC[e[2]] = e[3]
+				for k2, i2, v2 in e[1]:
+					if k2 == 0:
+						M6_TBS[i2] = v2
+					elif k2 == 1:
+						M6_TBC[i2] = v2
+					elif k2 == 2:
+						M6_DVS[i2] = v2
+					elif k2 == 3:
+						M6_DVC[i2] = v2
+					elif k2 == 4:
+						M6_BEST_M[i2] = v2[0]
+					else:
+						M6_CBEST[i2] = v2[0]
 	rby = []
 	for sg in range(8):
 		row = []
@@ -11615,24 +11678,110 @@ def dino_bg():
 
 DINO_SH = None
 
-def dino_mk_nb2():
-	return ((15,255,256,1),(14,0,256,2),(13,1,256,3),(12,2,256,4),(11,3,256,5),(10,4,256,6),(9,5,256,7),(8,6,256,256),(23,9,7,256),(22,10,6,8),(21,11,5,9),(20,12,4,10),(19,13,3,11),(18,14,2,12),(17,15,1,13),(16,240,0,14),(31,239,15,17),(30,16,14,18),(29,17,13,19),(28,18,12,20),(27,19,11,21),(26,20,10,22),(25,21,9,23),(24,22,8,256),(39,25,23,256),(38,26,22,24),(37,27,21,25),(36,28,20,26),(35,29,19,27),(34,30,18,28),(33,31,17,29),(32,224,16,30),(47,223,31,33),(46,32,30,34),(45,33,29,35),(44,34,28,36),(43,35,27,37),(42,36,26,38),(41,37,25,39),(40,38,24,256),(55,41,39,256),(54,42,38,40),(53,43,37,41),(52,44,36,42),(51,45,35,43),(50,46,34,44),(49,47,33,45),(48,208,32,46),(63,207,47,49),(62,48,46,50),(61,49,45,51),(60,50,44,52),(59,51,43,53),(58,52,42,54),(57,53,41,55),(56,54,40,256),(71,57,55,256),(70,58,54,56),(69,59,53,57),(68,60,52,58),(67,61,51,59),(66,62,50,60),(65,63,49,61),(64,192,48,62),(79,191,63,65),(78,64,62,66),(77,65,61,67),(76,66,60,68),(75,67,59,69),(74,68,58,70),(73,69,57,71),(72,70,56,256),(87,73,71,256),(86,74,70,72),(85,75,69,73),(84,76,68,74),(83,77,67,75),(82,78,66,76),(81,79,65,77),(80,176,64,78),(95,175,79,81),(94,80,78,82),(93,81,77,83),(92,82,76,84),(91,83,75,85),(90,84,74,86),(89,85,73,87),(88,86,72,256),(103,89,87,256),(102,90,86,88),(101,91,85,89),(100,92,84,90),(99,93,83,91),(98,94,82,92),(97,95,81,93),(96,160,80,94),(111,159,95,97),(110,96,94,98),(109,97,93,99),(108,98,92,100),(107,99,91,101),(106,100,90,102),(105,101,89,103),(104,102,88,256),(119,105,103,256),(118,106,102,104),(117,107,101,105),(116,108,100,106),(115,109,99,107),(114,110,98,108),(113,111,97,109),(112,144,96,110),(127,143,111,113),(126,112,110,114),(125,113,109,115),(124,114,108,116),(123,115,107,117),(122,116,106,118),(121,117,105,119),(120,118,104,256),(256,121,119,256),(256,122,118,120),(256,123,117,121),(256,124,116,122),(256,125,115,123),(256,126,114,124),(256,127,113,125),(256,128,112,126),(256,129,143,127),(256,130,142,128),(256,131,141,129),(256,132,140,130),(256,133,139,131),(256,134,138,132),(256,135,137,133),(256,256,136,134),(135,256,151,137),(134,136,150,138),(133,137,149,139),(132,138,148,140),(131,139,147,141),(130,140,146,142),(129,141,145,143),(128,142,144,112),(143,145,159,111),(142,146,158,144),(141,147,157,145),(140,148,156,146),(139,149,155,147),(138,150,154,148),(137,151,153,149),(136,256,152,150),(151,256,167,153),(150,152,166,154),(149,153,165,155),(148,154,164,156),(147,155,163,157),(146,156,162,158),(145,157,161,159),(144,158,160,96),(159,161,175,95),(158,162,174,160),(157,163,173,161),(156,164,172,162),(155,165,171,163),(154,166,170,164),(153,167,169,165),(152,256,168,166),(167,256,183,169),(166,168,182,170),(165,169,181,171),(164,170,180,172),(163,171,179,173),(162,172,178,174),(161,173,177,175),(160,174,176,80),(175,177,191,79),(174,178,190,176),(173,179,189,177),(172,180,188,178),(171,181,187,179),(170,182,186,180),(169,183,185,181),(168,256,184,182),(183,256,199,185),(182,184,198,186),(181,185,197,187),(180,186,196,188),(179,187,195,189),(178,188,194,190),(177,189,193,191),(176,190,192,64),(191,193,207,63),(190,194,206,192),(189,195,205,193),(188,196,204,194),(187,197,203,195),(186,198,202,196),(185,199,201,197),(184,256,200,198),(199,256,215,201),(198,200,214,202),(197,201,213,203),(196,202,212,204),(195,203,211,205),(194,204,210,206),(193,205,209,207),(192,206,208,48),(207,209,223,47),(206,210,222,208),(205,211,221,209),(204,212,220,210),(203,213,219,211),(202,214,218,212),(201,215,217,213),(200,256,216,214),(215,256,231,217),(214,216,230,218),(213,217,229,219),(212,218,228,220),(211,219,227,221),(210,220,226,222),(209,221,225,223),(208,222,224,32),(223,225,239,31),(222,226,238,224),(221,227,237,225),(220,228,236,226),(219,229,235,227),(218,230,234,228),(217,231,233,229),(216,256,232,230),(231,256,247,233),(230,232,246,234),(229,233,245,235),(228,234,244,236),(227,235,243,237),(226,236,242,238),(225,237,241,239),(224,238,240,16),(239,241,255,15),(238,242,254,240),(237,243,253,241),(236,244,252,242),(235,245,251,243),(234,246,250,244),(233,247,249,245),(232,256,248,246),(247,256,256,249),(246,248,256,250),(245,249,256,251),(244,250,256,252),(243,251,256,253),(242,252,256,254),(241,253,256,255),(240,254,256,0))
+def dino_mk_nb2(half):
+	p = []
+	for col in IDX:
+		p.append(col + (256,))
+	b = (256, 256, 256, 256, 256, 256, 256, 256, 256, 256, 256, 256, 256, 256, 256, 256, 256)
+	p.append(b)
+	out = []
+	ap = out.append
+	if half == 0:
+		x0 = (7, 6, 5, 4, 3, 2, 1, 0)
+		x1 = (0, 1, 2, 3, 4, 5, 6, 7)
+		for y in range(16):
+			xs = x0
+			if y % 2:
+				xs = x1
+			for x in xs:
+				ap((p[x][y + 1], p[x + 1][y], p[x][y - 1], p[x - 1][y]))
+	else:
+		x0 = (8, 9, 10, 11, 12, 13, 14, 15)
+		x1 = (15, 14, 13, 12, 11, 10, 9, 8)
+		for y in range(15, -1, -1):
+			xs = x1
+			if y % 2:
+				xs = x0
+			for x in xs:
+				ap((p[x][y + 1], p[x + 1][y], p[x][y - 1], p[x - 1][y]))
+	return out
 
-def dino_mk_cor():
-	return ((240,256,256,14),(15,256,256,13),(14,256,256,12),(13,256,256,11),(12,256,256,10),(11,256,256,9),(10,256,256,8),(9,256,256,256),(22,6,256,256),(21,5,7,23),(20,4,6,22),(19,3,5,21),(18,2,4,20),(17,1,3,19),(16,0,2,18),(239,255,1,17),(224,240,14,30),(31,15,13,29),(30,14,12,28),(29,13,11,27),(28,12,10,26),(27,11,9,25),(26,10,8,24),(25,9,256,256),(38,22,256,256),(37,21,23,39),(36,20,22,38),(35,19,21,37),(34,18,20,36),(33,17,19,35),(32,16,18,34),(223,239,17,33),(208,224,30,46),(47,31,29,45),(46,30,28,44),(45,29,27,43),(44,28,26,42),(43,27,25,41),(42,26,24,40),(41,25,256,256),(54,38,256,256),(53,37,39,55),(52,36,38,54),(51,35,37,53),(50,34,36,52),(49,33,35,51),(48,32,34,50),(207,223,33,49),(192,208,46,62),(63,47,45,61),(62,46,44,60),(61,45,43,59),(60,44,42,58),(59,43,41,57),(58,42,40,56),(57,41,256,256),(70,54,256,256),(69,53,55,71),(68,52,54,70),(67,51,53,69),(66,50,52,68),(65,49,51,67),(64,48,50,66),(191,207,49,65),(176,192,62,78),(79,63,61,77),(78,62,60,76),(77,61,59,75),(76,60,58,74),(75,59,57,73),(74,58,56,72),(73,57,256,256),(86,70,256,256),(85,69,71,87),(84,68,70,86),(83,67,69,85),(82,66,68,84),(81,65,67,83),(80,64,66,82),(175,191,65,81),(160,176,78,94),(95,79,77,93),(94,78,76,92),(93,77,75,91),(92,76,74,90),(91,75,73,89),(90,74,72,88),(89,73,256,256),(102,86,256,256),(101,85,87,103),(100,84,86,102),(99,83,85,101),(98,82,84,100),(97,81,83,99),(96,80,82,98),(159,175,81,97),(144,160,94,110),(111,95,93,109),(110,94,92,108),(109,93,91,107),(108,92,90,106),(107,91,89,105),(106,90,88,104),(105,89,256,256),(118,102,256,256),(117,101,103,119),(116,100,102,118),(115,99,101,117),(114,98,100,116),(113,97,99,115),(112,96,98,114),(143,159,97,113),(128,144,110,126),(127,111,109,125),(126,110,108,124),(125,109,107,123),(124,108,106,122),(123,107,105,121),(122,106,104,120),(121,105,256,256),(256,118,256,256),(256,117,119,256),(256,116,118,256),(256,115,117,256),(256,114,116,256),(256,113,115,256),(256,112,114,256),(256,143,113,256),(256,142,112,256),(256,141,143,256),(256,140,142,256),(256,139,141,256),(256,138,140,256),(256,137,139,256),(256,136,138,256),(256,256,137,256),(256,256,150,134),(135,151,149,133),(134,150,148,132),(133,149,147,131),(132,148,146,130),(131,147,145,129),(130,146,144,128),(129,145,111,127),(142,158,96,112),(141,157,159,143),(140,156,158,142),(139,155,157,141),(138,154,156,140),(137,153,155,139),(136,152,154,138),(256,256,153,137),(256,256,166,150),(151,167,165,149),(150,166,164,148),(149,165,163,147),(148,164,162,146),(147,163,161,145),(146,162,160,144),(145,161,95,111),(158,174,80,96),(157,173,175,159),(156,172,174,158),(155,171,173,157),(154,170,172,156),(153,169,171,155),(152,168,170,154),(256,256,169,153),(256,256,182,166),(167,183,181,165),(166,182,180,164),(165,181,179,163),(164,180,178,162),(163,179,177,161),(162,178,176,160),(161,177,79,95),(174,190,64,80),(173,189,191,175),(172,188,190,174),(171,187,189,173),(170,186,188,172),(169,185,187,171),(168,184,186,170),(256,256,185,169),(256,256,198,182),(183,199,197,181),(182,198,196,180),(181,197,195,179),(180,196,194,178),(179,195,193,177),(178,194,192,176),(177,193,63,79),(190,206,48,64),(189,205,207,191),(188,204,206,190),(187,203,205,189),(186,202,204,188),(185,201,203,187),(184,200,202,186),(256,256,201,185),(256,256,214,198),(199,215,213,197),(198,214,212,196),(197,213,211,195),(196,212,210,194),(195,211,209,193),(194,210,208,192),(193,209,47,63),(206,222,32,48),(205,221,223,207),(204,220,222,206),(203,219,221,205),(202,218,220,204),(201,217,219,203),(200,216,218,202),(256,256,217,201),(256,256,230,214),(215,231,229,213),(214,230,228,212),(213,229,227,211),(212,228,226,210),(211,227,225,209),(210,226,224,208),(209,225,31,47),(222,238,16,32),(221,237,239,223),(220,236,238,222),(219,235,237,221),(218,234,236,220),(217,233,235,219),(216,232,234,218),(256,256,233,217),(256,256,246,230),(231,247,245,229),(230,246,244,228),(229,245,243,227),(228,244,242,226),(227,243,241,225),(226,242,240,224),(225,241,15,31),(238,254,0,16),(237,253,255,239),(236,252,254,238),(235,251,253,237),(234,250,252,236),(233,249,251,235),(232,248,250,234),(256,256,249,233),(256,256,256,246),(247,256,256,245),(246,256,256,244),(245,256,256,243),(244,256,256,242),(243,256,256,241),(242,256,256,240),(241,256,256,15))
+def dino_mk_cor(half):
+	p = []
+	for col in IDX:
+		p.append(col + (256,))
+	b = (256, 256, 256, 256, 256, 256, 256, 256, 256, 256, 256, 256, 256, 256, 256, 256, 256)
+	p.append(b)
+	out = []
+	ap = out.append
+	if half == 0:
+		x0 = (7, 6, 5, 4, 3, 2, 1, 0)
+		x1 = (0, 1, 2, 3, 4, 5, 6, 7)
+		for y in range(16):
+			xs = x0
+			if y % 2:
+				xs = x1
+			for x in xs:
+				ap((p[x + 1][y + 1], p[x + 1][y - 1], p[x - 1][y - 1], p[x - 1][y + 1]))
+	else:
+		x0 = (8, 9, 10, 11, 12, 13, 14, 15)
+		x1 = (15, 14, 13, 12, 11, 10, 9, 8)
+		for y in range(15, -1, -1):
+			xs = x1
+			if y % 2:
+				xs = x0
+			for x in xs:
+				ap((p[x + 1][y + 1], p[x + 1][y - 1], p[x - 1][y - 1], p[x - 1][y + 1]))
+	return out
 
 def dino_mk_pxy():
-	PX = (7,6,5,4,3,2,1,0,0,1,2,3,4,5,6,7,7,6,5,4,3,2,1,0,0,1,2,3,4,5,6,7,7,6,5,4,3,2,1,0,0,1,2,3,4,5,6,7,7,6,5,4,3,2,1,0,0,1,2,3,4,5,6,7,7,6,5,4,3,2,1,0,0,1,2,3,4,5,6,7,7,6,5,4,3,2,1,0,0,1,2,3,4,5,6,7,7,6,5,4,3,2,1,0,0,1,2,3,4,5,6,7,7,6,5,4,3,2,1,0,0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,15,14,13,12,11,10,9,8,8,9,10,11,12,13,14,15,15,14,13,12,11,10,9,8,8,9,10,11,12,13,14,15,15,14,13,12,11,10,9,8,8,9,10,11,12,13,14,15,15,14,13,12,11,10,9,8,8,9,10,11,12,13,14,15,15,14,13,12,11,10,9,8,8,9,10,11,12,13,14,15,15,14,13,12,11,10,9,8,8,9,10,11,12,13,14,15,15,14,13,12,11,10,9,8,8,9,10,11,12,13,14,15,15,14,13,12,11,10,9,8)
-	PY = (0,0,0,0,0,0,0,0,1,1,1,1,1,1,1,1,2,2,2,2,2,2,2,2,3,3,3,3,3,3,3,3,4,4,4,4,4,4,4,4,5,5,5,5,5,5,5,5,6,6,6,6,6,6,6,6,7,7,7,7,7,7,7,7,8,8,8,8,8,8,8,8,9,9,9,9,9,9,9,9,10,10,10,10,10,10,10,10,11,11,11,11,11,11,11,11,12,12,12,12,12,12,12,12,13,13,13,13,13,13,13,13,14,14,14,14,14,14,14,14,15,15,15,15,15,15,15,15,15,15,15,15,15,15,15,15,14,14,14,14,14,14,14,14,13,13,13,13,13,13,13,13,12,12,12,12,12,12,12,12,11,11,11,11,11,11,11,11,10,10,10,10,10,10,10,10,9,9,9,9,9,9,9,9,8,8,8,8,8,8,8,8,7,7,7,7,7,7,7,7,6,6,6,6,6,6,6,6,5,5,5,5,5,5,5,5,4,4,4,4,4,4,4,4,3,3,3,3,3,3,3,3,2,2,2,2,2,2,2,2,1,1,1,1,1,1,1,1,0,0,0,0,0,0,0,0)
-	z = [0]
-	while len(z) * 2 <= 256:
-		z = z + z
-	o = [-258]
-	while len(o) * 2 <= 256:
-		o = o + o
-	b = [-5]
-	while len(b) * 2 <= 256:
-		b = b + b
+	a = [7, 6, 5, 4, 3, 2, 1, 0, 0, 1, 2, 3, 4, 5, 6, 7]
+	a = a + a
+	a = a + a
+	a = a + a
+	c = [8, 9, 10, 11, 12, 13, 14, 15, 15, 14, 13, 12, 11, 10, 9, 8]
+	c = c + c
+	c = c + c
+	c = c + c
+	PX = a + c
+	PY = []
+	ap = PY.append
+	for y in range(16):
+		ap(y)
+		ap(y)
+		ap(y)
+		ap(y)
+		ap(y)
+		ap(y)
+		ap(y)
+		ap(y)
+	for y in range(15, -1, -1):
+		ap(y)
+		ap(y)
+		ap(y)
+		ap(y)
+		ap(y)
+		ap(y)
+		ap(y)
+		ap(y)
+	z = [0, 0, 0, 0, 0, 0, 0, 0]
+	z = z + z
+	z = z + z
+	z = z + z
+	z = z + z
+	z = z + z
+	o = [-258, -258, -258, -258, -258, -258, -258, -258]
+	o = o + o
+	o = o + o
+	o = o + o
+	o = o + o
+	o = o + o
+	b = [-5, -5, -5, -5, -5, -5, -5, -5]
+	b = b + b
+	b = b + b
+	b = b + b
+	b = b + b
+	b = b + b
 	return (PX, PY, o + [1000000000], z + [], z + [0], b + [-5])
 
 def dino_wait_setup():
@@ -11646,16 +11795,26 @@ def dino_wait_setup():
 	global vis2
 	global bad
 	if DINO_SH != None:
-		h1, h2, h3 = DINO_SH
+		h1a, h1b, h2a, h2b, h3 = DINO_SH
 		DINO_SH = None
-		if h1 != None:
-			NB2 = wait_for(h1)
+		if h1a != None:
+			n0 = wait_for(h1a)
 		else:
-			NB2 = dino_mk_nb2()
-		if h2 != None:
-			COR = wait_for(h2)
+			n0 = dino_mk_nb2(0)
+		if h1b != None:
+			n1 = wait_for(h1b)
 		else:
-			COR = dino_mk_cor()
+			n1 = dino_mk_nb2(1)
+		NB2 = n0 + n1
+		if h2a != None:
+			c0 = wait_for(h2a)
+		else:
+			c0 = dino_mk_cor(0)
+		if h2b != None:
+			c1 = wait_for(h2b)
+		else:
+			c1 = dino_mk_cor(1)
+		COR = c0 + c1
 		if h3 != None:
 			PX, PY, occ, hist, vis2, bad = wait_for(h3)
 		else:
@@ -11696,8 +11855,8 @@ def dino_setup():
 	SS = S
 	# the tables below for 16x16, written out (the loops cost ~1.4 s of the main drone)
 	global DINO_SH
-	DINO_SH = (spawn_drone(dino_mk_nb2), spawn_drone(dino_mk_cor), spawn_drone(dino_mk_pxy))
 	IDX = ((7,8,23,24,39,40,55,56,71,72,87,88,103,104,119,120),(6,9,22,25,38,41,54,57,70,73,86,89,102,105,118,121),(5,10,21,26,37,42,53,58,69,74,85,90,101,106,117,122),(4,11,20,27,36,43,52,59,68,75,84,91,100,107,116,123),(3,12,19,28,35,44,51,60,67,76,83,92,99,108,115,124),(2,13,18,29,34,45,50,61,66,77,82,93,98,109,114,125),(1,14,17,30,33,46,49,62,65,78,81,94,97,110,113,126),(0,15,16,31,32,47,48,63,64,79,80,95,96,111,112,127),(255,240,239,224,223,208,207,192,191,176,175,160,159,144,143,128),(254,241,238,225,222,209,206,193,190,177,174,161,158,145,142,129),(253,242,237,226,221,210,205,194,189,178,173,162,157,146,141,130),(252,243,236,227,220,211,204,195,188,179,172,163,156,147,140,131),(251,244,235,228,219,212,203,196,187,180,171,164,155,148,139,132),(250,245,234,229,218,213,202,197,186,181,170,165,154,149,138,133),(249,246,233,230,217,214,201,198,185,182,169,166,153,150,137,134),(248,247,232,231,216,215,200,199,184,183,168,167,152,151,136,135))
+	DINO_SH = (spawn_drone(dino_mk_nb2, 0), spawn_drone(dino_mk_nb2, 1), spawn_drone(dino_mk_cor, 0), spawn_drone(dino_mk_cor, 1), spawn_drone(dino_mk_pxy))
 	MT = (-1,11,12,2,13,-1,3,4,10,1,-1,4,0,4,4,-1)
 	MT2 = (0,2,3,0,0,0,0,0,1,0,0,0,0,0,0,0)
 	ORD = ((1,0,2,3),(0,1,3,2),(1,2,0,3),(2,1,3,0),(1,0,2,3),(1,0,2,3),(3,0,2,1),(0,3,1,2),(3,2,0,1),(2,3,1,0),(3,0,2,1),(3,0,2,1),(0,1,3,2),(0,1,3,2),(2,1,3,0),(2,1,3,0),(0,1,2,3),(0,1,2,3))
