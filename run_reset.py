@@ -9052,7 +9052,241 @@ MZ_G0 = 0
 MZ_FULL = False
 
 
+MZ_DOORS = []
+
+
+def mz_explore_edges4(me, si, n, cost, goal, ret_state):
+	global DD
+	dd = [n, 1, -n, -1]
+	DD = dd
+	dirs = DIRS
+	rdirs = RDIRS
+	bk = BACK
+	dx_v = (0, 1, 0, -1)
+	dy_v = (1, 0, -1, 0)
+	cx = get_pos_x()
+	cy = get_pos_y()
+	c = cx + cy * n
+	if get_entity_type() == E_TR and num_items(I_GOLD) < goal:
+		use_item(I_WS, cost)
+	exp_dl = get_time() + 3.8
+	h2 = n // 2
+	x0 = (me % 2) * h2
+	x1 = x0 + h2
+	y0 = (me // 2) * h2
+	y1 = y0 + h2
+	ost = []
+	for _sc in si:
+		if si[_sc] != me:
+			ost.append((_sc % n, _sc // n, _sc))
+	hit_s = {}
+	tx = -1
+	ty = -1
+	bd = 999
+	for _ox, _oy, _osc in ost:
+		_d = abs(cx - _ox) + abs(cy - _oy)
+		if _d < bd:
+			bd = _d
+			tx = _ox
+			ty = _oy
+	dp = {c: 0}
+	if ret_state:
+		pd = {c: -1}
+		par = {c: c}
+		order = [c]
+		adj = {c: []}
+	else:
+		edges = []
+	stack = []
+	nodes = [c]
+	kids = []
+	ks = []
+	ks2 = []
+	ks3 = []
+	for k in range(4):
+		if can_move(dirs[k]):
+			nc = c + dd[k]
+			if nc in dp:
+				pass
+			elif nc in si:
+				dp[nc] = 1
+				hit_s[nc] = True
+				b0 = bk[k]
+				if ret_state:
+					pd[nc] = k
+					par[nc] = c
+					order.append(nc)
+					adj[c].append(k)
+					adj[nc] = [b0]
+				else:
+					edges.append((c, k, nc, b0))
+			else:
+				nx = cx + dx_v[k]
+				ny = cy + dy_v[k]
+				if nx >= x0 and nx < x1 and ny >= y0 and ny < y1:
+					ks3.append(k)
+				elif (k == 0 and cy < ty) or (k == 1 and cx < tx) or (k == 2 and cy > ty) or (k == 3 and cx > tx):
+					ks2.append(k)
+				else:
+					ks.append(k)
+	if ks2:
+		ks += ks2
+	if ks3:
+		ks += ks3
+	kids.append(ks)
+	pending = len(ks)
+	nd = 0
+	while pending > 0 and get_time() < exp_dl:
+		ks = kids[-1]
+		if ks:
+			k = ks.pop()
+			pending -= 1
+			nc = c + dd[k]
+			if nc in dp:
+				continue
+			move(dirs[k])
+			if get_entity_type() == E_TR and num_items(I_GOLD) < goal:
+				use_item(I_WS, cost)
+			b = bk[k]
+			if ret_state:
+				adj[c].append(k)
+				adj[nc] = [b]
+				pd[nc] = k
+				par[nc] = c
+				order.append(nc)
+			else:
+				edges.append((c, k, nc, b))
+			stack.append(k)
+			nodes.append(nc)
+			nd += 1
+			c = nc
+			cx += dx_v[k]
+			cy += dy_v[k]
+			dp[c] = nd
+			tx = -1
+			bd = 999
+			for _ox, _oy, _osc in ost:
+				if not (_osc in hit_s):
+					_d = abs(cx - _ox) + abs(cy - _oy)
+					if _d < bd:
+						bd = _d
+						tx = _ox
+						ty = _oy
+			ks = []
+			ks2 = []
+			ks3 = []
+			in_x = cx >= x0 and cx < x1
+			in_y = cy >= y0 and cy < y1
+			if b != 0 and can_move(North):
+				nc = c + n
+				if not (nc in dp):
+					if nc in si:
+						dp[nc] = nd + 1
+						hit_s[nc] = True
+						if ret_state:
+							pd[nc] = 0
+							par[nc] = c
+							order.append(nc)
+							adj[c].append(0)
+							adj[nc] = [2]
+						else:
+							edges.append((c, 0, nc, 2))
+					elif in_x and cy + 1 >= y0 and cy + 1 < y1:
+						ks3.append(0)
+					elif tx >= 0 and cy < ty:
+						ks2.append(0)
+					else:
+						ks.append(0)
+			if b != 1 and can_move(East):
+				nc = c + 1
+				if not (nc in dp):
+					if nc in si:
+						dp[nc] = nd + 1
+						hit_s[nc] = True
+						if ret_state:
+							pd[nc] = 1
+							par[nc] = c
+							order.append(nc)
+							adj[c].append(1)
+							adj[nc] = [3]
+						else:
+							edges.append((c, 1, nc, 3))
+					elif in_y and cx + 1 >= x0 and cx + 1 < x1:
+						ks3.append(1)
+					elif tx >= 0 and cx < tx:
+						ks2.append(1)
+					else:
+						ks.append(1)
+			if b != 2 and can_move(South):
+				nc = c - n
+				if not (nc in dp):
+					if nc in si:
+						dp[nc] = nd + 1
+						hit_s[nc] = True
+						if ret_state:
+							pd[nc] = 2
+							par[nc] = c
+							order.append(nc)
+							adj[c].append(2)
+							adj[nc] = [0]
+						else:
+							edges.append((c, 2, nc, 0))
+					elif in_x and cy - 1 >= y0 and cy - 1 < y1:
+						ks3.append(2)
+					elif tx >= 0 and cy > ty:
+						ks2.append(2)
+					else:
+						ks.append(2)
+			if b != 3 and can_move(West):
+				nc = c - 1
+				if not (nc in dp):
+					if nc in si:
+						dp[nc] = nd + 1
+						hit_s[nc] = True
+						if ret_state:
+							pd[nc] = 3
+							par[nc] = c
+							order.append(nc)
+							adj[c].append(3)
+							adj[nc] = [1]
+						else:
+							edges.append((c, 3, nc, 1))
+					elif in_y and cx - 1 >= x0 and cx - 1 < x1:
+						ks3.append(3)
+					elif tx >= 0 and cx > tx:
+						ks2.append(3)
+					else:
+						ks.append(3)
+			if ks2:
+				ks += ks2
+			if ks3:
+				ks += ks3
+			kids.append(ks)
+			pending += len(ks)
+		else:
+			kids.pop()
+			nodes.pop()
+			k = stack.pop()
+			move(rdirs[k])
+			c -= dd[k]
+			cx -= dx_v[k]
+			cy -= dy_v[k]
+			nd -= 1
+	doors = []
+	for _i in range(len(kids)):
+		_u = nodes[_i]
+		for _k in kids[_i]:
+			_y = _u + dd[_k]
+			if not (_y in dp):
+				doors.append((_u, _k, _y, bk[_k]))
+	if ret_state:
+		return (adj, dp, pd, par, order, c, doors)
+	return (edges, doors)
+
+
 def mz_explore_edges(me, si, n, cost, goal, ret_state):
+	if len(si) == 4:
+		return mz_explore_edges4(me, si, n, cost, goal, ret_state)
 	global DD
 	dd = [n, 1, -n, -1]
 	DD = dd
@@ -9253,8 +9487,8 @@ def mz_explore_edges(me, si, n, cost, goal, ret_state):
 			cx -= dx_v[k]
 			cy -= dy_v[k]
 	if ret_state:
-		return (adj, dp, pd, par, order, c)
-	return edges
+		return (adj, dp, pd, par, order, c, [])
+	return (edges, [])
 
 
 def mz_sun_exp(me, goal, stop, st, start_at, park):
@@ -9345,24 +9579,150 @@ def mz_merge_ext(adj, dp, pd, par, order, el, dd):
 	return added
 
 
+def mz_dfs_pocket(cur, u, k0, adj, dp, pd, par, order, own, cnt, cost, goal, flood):
+	dd = DD
+	dirs = DIRS
+	rdirs = RDIRS
+	bk = BACK
+	mz_walk(cur, u, 9999)
+	stk = []
+	if k0 >= 0:
+		todo = [[k0]]
+	else:
+		ks0 = []
+		for k in range(4):
+			if can_move(dirs[k]) and not ((u + dd[k]) in dp):
+				ks0.append(k)
+		todo = [ks0]
+	pend_n = len(todo[0])
+	x = u
+	added = 0
+	while pend_n > 0:
+		if len(todo[-1]) > 0:
+			k = todo[-1].pop()
+			pend_n -= 1
+			y = x + dd[k]
+			if y in dp:
+				continue
+			if not move(dirs[k]):
+				continue
+			if get_entity_type() == E_TR and num_items(I_GOLD) < goal:
+				use_item(I_WS, cost)
+			if not (x in adj):
+				adj[x] = []
+			if not (y in adj):
+				adj[y] = []
+			if not (k in adj[x]):
+				adj[x].append(k)
+				adj[y].append(bk[k])
+			dp[y] = dp[x] + 1
+			pd[y] = k
+			par[y] = x
+			order.append(y)
+			if own != None:
+				own[y] = True
+			if cnt != None:
+				cnt[y] = 1
+			added += 1
+			if flood and len(adj[y]) > 1:
+				q = [y]
+				qi = 0
+				while qi < len(q):
+					qx = q[qi]
+					qi += 1
+					qdx = dp[qx] + 1
+					for qk in adj[qx]:
+						qy = qx + dd[qk]
+						if not (qy in dp):
+							dp[qy] = qdx
+							pd[qy] = qk
+							par[qy] = qx
+							order.append(qy)
+							q.append(qy)
+			stk.append(k)
+			x = y
+			ks = []
+			for k2 in range(4):
+				if k2 != bk[k] and can_move(dirs[k2]) and not ((x + dd[k2]) in dp):
+					ks.append(k2)
+			todo.append(ks)
+			pend_n += len(ks)
+		else:
+			todo.pop()
+			k = stk.pop()
+			move(rdirs[k])
+			x -= dd[k]
+	return (x, added)
+
+
+def mz_finish_my_doors(cost, goal):
+	global MZ_CUR
+	global MZ_DOORS
+	if not MZ_DOORS:
+		return
+	own = MZ_OWN
+	dp = MZ_DP
+	my_d = []
+	for u, k, y, b in MZ_DOORS:
+		if u in own and not (y in dp):
+			my_d.append((u, k, y))
+	MZ_DOORS = []
+	if not my_d:
+		return
+	n = MZ_N
+	ord_l = MZ_ORD
+	cnt = MZ_CNT
+	par = MZ_PAR
+	cur = MZ_CUR
+	added_any = 0
+	while len(my_d) > 0:
+		best_i = -1
+		best_dist = 999999
+		cx0 = cur % n
+		cy0 = cur // n
+		for i in range(len(my_d)):
+			u, k, y = my_d[i]
+			if not (y in dp):
+				_d = abs(u % n - cx0) + abs(u // n - cy0)
+				if _d < best_dist:
+					best_dist = _d
+					best_i = i
+		if best_i < 0:
+			break
+		u, k0, y0 = my_d.pop(best_i)
+		if y0 in dp:
+			continue
+		cur, _a = mz_dfs_pocket(cur, u, k0, MZ_ADJ, dp, MZ_PD, par, ord_l, own, cnt, cost, goal, False)
+		added_any += _a
+	MZ_CUR = cur
+	if added_any > 0:
+		for _cx in ord_l:
+			cnt[_cx] = 1
+		for _cx in ord_l[:0:-1]:
+			_px = par[_cx]
+			if _px in cnt:
+				cnt[_px] += cnt[_cx]
+		mz_park()
+
+
 def mz_wait_and_solve(r0, hs_sc, n, cost, goal):
-	adj, dp, pd, par, order, cur = r0
+	adj, dp, pd, par, order, cur, doors = r0
 	dd = DD
 	dirs = DIRS
 	rdirs = RDIRS
 	ecnt = len(order) - 1
+	all_doors = doors[:]
 	pend = hs_sc[:]
 	while len(pend) > 0:
 		next_p = []
 		for h, is_multi in pend:
 			if has_finished(h):
 				res = wait_for(h)
-				if is_multi:
-					for el in res:
-						if el != None:
-							ecnt += mz_merge_ext(adj, dp, pd, par, order, el, dd)
-				elif res != None:
-					ecnt += mz_merge_ext(adj, dp, pd, par, order, res, dd)
+				if res != None:
+					el, drs = res
+					ecnt += mz_merge_ext(adj, dp, pd, par, order, el, dd)
+					for _dr in drs:
+						all_doors.append(_dr)
 			else:
 				next_p.append((h, is_multi))
 		pend = next_p
@@ -9372,12 +9732,11 @@ def mz_wait_and_solve(r0, hs_sc, n, cost, goal):
 		if t == None:
 			for h, is_multi in pend:
 				res = wait_for(h)
-				if is_multi:
-					for el in res:
-						if el != None:
-							ecnt += mz_merge_ext(adj, dp, pd, par, order, el, dd)
-				elif res != None:
-					ecnt += mz_merge_ext(adj, dp, pd, par, order, res, dd)
+				if res != None:
+					el, drs = res
+					ecnt += mz_merge_ext(adj, dp, pd, par, order, el, dd)
+					for _dr in drs:
+						all_doors.append(_dr)
 			break
 		tc = t[0] + t[1] * n
 		if tc in dp:
@@ -9405,10 +9764,21 @@ def mz_wait_and_solve(r0, hs_sc, n, cost, goal):
 				dn.append(k)
 				b -= dd[k]
 			abt = False
+			_rem_st = len(up) + len(dn)
 			for k in up:
 				if measure() != t:
 					abt = True
 					break
+				if _rem_st > 3:
+					_all_d = True
+					for _ph, _pm in pend:
+						if not has_finished(_ph):
+							_all_d = False
+							break
+					if _all_d:
+						abt = True
+						break
+				_rem_st -= 1
 				move(rdirs[k])
 				cur -= dd[k]
 			if not abt:
@@ -9423,7 +9793,16 @@ def mz_wait_and_solve(r0, hs_sc, n, cost, goal):
 					use_item(I_WS, cost)
 					while measure() == t:
 						pass
-	return (adj, dp, pd, par, order, cur, ecnt)
+	bridges = []
+	open_d = []
+	for u, k, y, b in all_doors:
+		if u in adj and y in adj:
+			bridges.append((u, k, y, b))
+		else:
+			open_d.append((u, k, y, b))
+	if bridges:
+		ecnt += mz_merge_ext(adj, dp, pd, par, order, bridges, dd)
+	return (adj, dp, pd, par, order, cur, ecnt, open_d)
 
 
 def mz_finalize_merged(st_m, n, cost, goal):
@@ -9445,94 +9824,82 @@ def mz_finalize_merged(st_m, n, cost, goal):
 	global MZ_ORD
 	global MZ_LOST
 	global MZ_FULL
-	adj, dp, pd, par, order, cur, ecnt = st_m
+	global MZ_DOORS
+	adj, dp, pd, par, order, cur, ecnt, open_d = st_m
 	MZ_N = n
-	dd = [n, 1, -n, -1]
-	DD = dd
-	bk = BACK
-	dirs = DIRS
-	rdirs = RDIRS
+	DD = [n, 1, -n, -1]
 	nn = n * n
 	root = order[0]
-	# Rare repair if a wall broke during explore causing a disconnected/pruned pocket
-	if len(order) < nn:
+	_tlen = len(adj)
+	if n == 8:
+		_tlen = nn
+	else:
+		_dc = 0
+		_sd0 = {}
+		for _u0, _k0, _y0, _b0 in open_d:
+			if _u0 in dp and not (_y0 in dp) and not (_y0 in _sd0):
+				_sd0[_y0] = True
+				_dc += 1
+		if _dc < 1:
+			_dc = 1
+		_need_t = nn - 14 * _dc
+		if _need_t > 128:
+			_need_t = 128
+		if _tlen < _need_t:
+			_tlen = _need_t
+	if len(order) < _tlen:
 		MZ_PD = pd
 		MZ_DP = dp
-		tried = {}
-		repaired = True
-		while len(order) < nn and repaired:
-			repaired = False
-			for u in order:
-				if u in tried:
-					continue
-				ux = u % n
-				uy = u // n
-				has_miss = False
-				if uy < n - 1 and not ((u + n) in dp):
-					has_miss = True
-				elif ux < n - 1 and not ((u + 1) in dp):
-					has_miss = True
-				elif uy > 0 and not ((u - n) in dp):
-					has_miss = True
-				elif ux > 0 and not ((u - 1) in dp):
-					has_miss = True
-				if not has_miss:
-					continue
-				tried[u] = True
-				mz_walk(cur, u, 9999)
-				cur = u
-				stk = []
-				todo = [[]]
-				for k in range(4):
-					if can_move(dirs[k]) and not ((u + dd[k]) in dp):
-						todo[0].append(k)
-				x = u
-				while len(todo) > 0:
-					if len(todo[-1]) > 0:
-						k = todo[-1].pop()
-						y = x + dd[k]
-						if y in dp:
-							continue
-						move(dirs[k])
-						if get_entity_type() == E_TR and num_items(I_GOLD) < goal:
-							use_item(I_WS, cost)
-						if not (x in adj):
-							adj[x] = []
-						if not (y in adj):
-							adj[y] = []
-						if not (k in adj[x]):
-							adj[x].append(k)
-							adj[y].append(bk[k])
-							ecnt += 1
-						dp[y] = dp[x] + 1
-						pd[y] = k
-						par[y] = x
-						order.append(y)
-						repaired = True
-						stk.append(k)
-						x = y
-						ks = []
-						for k2 in range(4):
-							if k2 != bk[k] and can_move(dirs[k2]) and not ((x + dd[k2]) in dp):
-								ks.append(k2)
-						todo.append(ks)
-					else:
-						todo.pop()
-						if len(stk) > 0:
-							k = stk.pop()
-							move(rdirs[k])
-							x -= dd[k]
-				cur = x
-				if len(order) >= nn:
-					break
+		while len(order) < _tlen:
+			best_u = -1
+			best_k = -1
+			best_d = 999999
+			cx0 = cur % n
+			cy0 = cur // n
+			for u, k, y, b in open_d:
+				if u in dp and not (y in dp):
+					_d = abs(u % n - cx0) + abs(u // n - cy0)
+					if _d < best_d:
+						best_d = _d
+						best_u = u
+						best_k = k
+			if best_u < 0:
+				break
+			cur, _a = mz_dfs_pocket(cur, best_u, best_k, adj, dp, pd, par, order, None, None, cost, goal, True)
+			ecnt += _a
+		if len(order) < _tlen:
+			tried = {}
+			repaired = True
+			while len(order) < _tlen and repaired:
+				repaired = False
+				for u in order:
+					if u in tried:
+						continue
+					ux = u % n
+					uy = u // n
+					if (uy < n - 1 and not ((u + n) in dp)) or (ux < n - 1 and not ((u + 1) in dp)) or (uy > 0 and not ((u - n) in dp)) or (ux > 0 and not ((u - 1) in dp)):
+						tried[u] = True
+						cur, _a = mz_dfs_pocket(cur, u, -1, adj, dp, pd, par, order, None, None, cost, goal, True)
+						if _a > 0:
+							ecnt += _a
+							repaired = True
+						if len(order) >= _tlen:
+							break
+	rem_d = []
+	seen_d = {}
+	for u, k, y, b in open_d:
+		if u in dp and not (y in dp) and not (y in seen_d):
+			seen_d[y] = True
+			rem_d.append((u, k, y, b))
 	cnt = {}
 	for x in order:
 		cnt[x] = 1
 	for x in order[:0:-1]:
 		cnt[par[x]] += cnt[x]
+	MZ_DOORS = rem_d
 	MZ_ADJ = adj
 	MZ_OWN = dp
-	MZ_SC = ecnt > nn - 1
+	MZ_SC = ecnt > len(order) - 1
 	MZ_PROBE = {}
 	MZ_LAZY = True
 	MZ_PATH = {}
@@ -9707,6 +10074,7 @@ def mz_kidq_m(goal, per, cost, g0, park, q, w, keep_md):
 		mz_splitq_m(goal, per, cost, g0, park, q, keep_md)
 	else:
 		mz_park()
+	mz_finish_my_doors(cost, goal)
 	r = mz_serve3(goal, per, cost, g0, park)
 	while r >= 3:
 		if r == 3:
@@ -9770,6 +10138,7 @@ def mz_after_exp_live(r0, hs_sc, goal, stop, d, park):
 	else:
 		MZ_MD = 0
 	mz_splitq_m(goal, per, cost, g0, park, d, keep_md)
+	mz_finish_my_doors(cost, goal)
 	r = mz_serve3(goal, per, cost, g0, park)
 	while r >= 3:
 		if r == 3:
