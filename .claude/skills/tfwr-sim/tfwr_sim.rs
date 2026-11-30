@@ -14952,11 +14952,13 @@ fn audit_report(script: &std::path::Path, outs: &[&AuditOut]) {
         let iws = item_id("weird_substance");
         let ig = item_id("gold");
         let ipw = item_id("power");
+        let iwt = item_id("water");
+        let ifr = item_id("fertilizer");
         println!();
         println!("1b. Phase-Boundary Surplus (mean stock carried across each unlock):");
         println!(
-            "  {:>7} {:>6}  {:<15} {:>7} {:>8} {:>7} {:>7} {:>9} {:>7} {:>7} {:>6}  {}",
-            "at", "took", "unlock", "hay", "wood", "carrot", "pumpk", "cactus", "weird", "gold", "power", "tier jump"
+            "  {:>7} {:>6}  {:<15} {:>7} {:>8} {:>7} {:>7} {:>9} {:>7} {:>7} {:>6} {:>5} {:>4}  {}",
+            "at", "took", "unlock", "hay", "wood", "carrot", "pumpk", "cactus", "weird", "gold", "power", "water", "fert", "tier jump"
         );
         for &(u, lvl) in &b_order {
             let (cnt, tsum, tksum, items, _prod) = &b_agg[&(u, lvl)];
@@ -14969,6 +14971,8 @@ fn audit_report(script: &std::path::Path, outs: &[&AuditOut]) {
                 ("cactus", l) if l >= 2 => "cactus x2",
                 ("mazes", l) if l >= 2 => "gold x2",
                 ("dinosaurs", l) if l >= 2 => "bone x2",
+                ("watering", l) if l >= 2 => "water x2",
+                ("fertilizer", l) if l >= 2 => "fert x2",
                 ("speed", _) => "speed x1.5",
                 ("expand", _) => "area+",
                 ("megafarm", _) => "drones x2",
@@ -14978,7 +14982,7 @@ fn audit_report(script: &std::path::Path, outs: &[&AuditOut]) {
             };
             let lbl = format!("{} {}", u, lvl);
             println!(
-                "  {:>7} {:>6}  {:<15} {:>7} {:>8} {:>7} {:>7} {:>9} {:>7} {:>7} {:>6}  {}",
+                "  {:>7} {:>6}  {:<15} {:>7} {:>8} {:>7} {:>7} {:>9} {:>7} {:>7} {:>6} {:>5} {:>4}  {}",
                 pdur(tsum / cnt),
                 pdur(tksum / cnt),
                 lbl,
@@ -14990,6 +14994,8 @@ fn audit_report(script: &std::path::Path, outs: &[&AuditOut]) {
                 group(items[iws] / cnt),
                 group(items[ig] / cnt),
                 group(items[ipw] / cnt),
+                group(items[iwt] / cnt),
+                group(items[ifr] / cnt),
                 jump
             );
         }
