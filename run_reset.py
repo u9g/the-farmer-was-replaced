@@ -1936,8 +1936,11 @@ def mixed_blk(i, d, n, w, lp, goal):
 	while d % gy != 0:
 		gy -= 1
 	gx = d // gy
-	bx = i % gx
-	by = i // gx
+	_bi = i
+	if SUN_PERM != None and d == 16:
+		_bi = SUN_PERM[i]
+	bx = _bi % gx
+	by = _bi // gx
 	x0 = bx * w // gx
 	x1 = (bx + 1) * w // gx
 	y0 = by * n // gy
@@ -1967,6 +1970,7 @@ def mixed_blk(i, d, n, w, lp, goal):
 	if d == 4 and n == 8 and len(cells) > 3:
 		cells = cells[:3]
 	v0 = goal[I_CAR]
+	_cl = -1
 	while num_items(I_CAR) < v0 and num_items(I_PWR) >= LP_PW:
 		if num_items(I_WOOD) < FL4 * 20 or num_items(I_HAY) < FL5 * 20:
 			_nh = num_items(I_HAY) < FL5 * 20
@@ -2001,7 +2005,7 @@ def mixed_blk(i, d, n, w, lp, goal):
 				cc, (cx, cy) = _cp
 				go_n(cx, cy, n)
 				e2 = get_entity_type()
-				if e2 != cc and (e2 != E_CAR or (cx + cy) % 2 == 1):
+				if e2 != cc and e2 != E_PK and (e2 != E_CAR or (cx + cy) % 2 == 1):
 					if e2 and e2 != E_GRASS:
 						harvest()
 					if cc == E_GRASS:
@@ -2013,15 +2017,18 @@ def mixed_blk(i, d, n, w, lp, goal):
 						plant(cc)
 				go_n(rx, ry, n)
 			while not can_harvest():
-				if not get_entity_type() or num_items(I_CAR) >= v0:
+				if not get_entity_type() or num_items(I_CAR) >= v0 or num_items(I_CAR) < _cl:
 					break
 			if can_harvest():
 				harvest()
 			continue
 		todo = []
 		for rx, ry in cells:
-			if num_items(I_CAR) >= v0:
+			_cn = num_items(I_CAR)
+			if _cn >= v0 or _cn < _cl:
 				return (0, True)
+			if CAR_STOP and _cn - 48 > _cl:
+				_cl = _cn - 48
 			go_n(rx, ry, n)
 			e = get_entity_type()
 			if e == E_CAR:
@@ -2069,13 +2076,16 @@ def mixed_blk(i, d, n, w, lp, goal):
 				_sj -= 1
 			todo[_sj + 1] = _cur
 		for _tr, rx, ry, comp in todo:
-			if num_items(I_CAR) >= v0:
+			_cn = num_items(I_CAR)
+			if _cn >= v0 or _cn < _cl:
 				return (0, True)
+			if CAR_STOP and _cn - 48 > _cl:
+				_cl = _cn - 48
 			if comp:
 				cc, (cx, cy) = comp
 				go_n(cx, cy, n)
 				e2 = get_entity_type()
-				if e2 != cc and (e2 != E_CAR or (cx + cy) % 2 == 1):
+				if e2 != cc and e2 != E_PK and (e2 != E_CAR or (cx + cy) % 2 == 1):
 					if e2 and e2 != E_GRASS:
 						harvest()
 					if cc == E_GRASS:
@@ -2088,7 +2098,7 @@ def mixed_blk(i, d, n, w, lp, goal):
 			go_n(rx, ry, n)
 			if get_entity_type() == E_CAR:
 				while not can_harvest():
-					if num_items(I_CAR) >= v0:
+					if num_items(I_CAR) >= v0 or num_items(I_CAR) < _cl:
 						return (0, True)
 				harvest()
 				if num_items(I_CAR) >= v0:
@@ -5939,7 +5949,7 @@ def power_round():
 				carrots_for(n)
 			power_mini()
 		return
-	if num_items(Items.Carrot) < n:
+	if num_items(Items.Carrot) < n and SUN_RES == None:
 		global LP_PW
 		_lp = LP_PW
 		LP_PW = 0
@@ -5992,8 +6002,11 @@ def sun_plant2(i, d, wet, b):
 		while d % gy != 0:
 			gy -= 1
 		gx = d // gy
-		bx = i % gx
-		bj = i // gx
+		_bi = i
+		if SUN_PERM != None and d == 16:
+			_bi = SUN_PERM[i]
+		bx = _bi % gx
+		bj = _bi // gx
 		x0 = bx * w // gx
 		x1 = (bx + 1) * w // gx
 		y0 = bj * n // gy
@@ -6260,6 +6273,12 @@ def sun_cut2(i, d, a):
 					_tn = get_time()
 				break
 		mixed_job(i, d, SUN_NEXT, (False, False))
+		if PK_CHAIN > 0:
+			# straight on to this drone's pumpkin tile (and the cactus rounds after it)
+			pk_job(i, d, PK_CHAIN)
+			if i == 0:
+				global PK_CHAINED
+				PK_CHAINED = True
 		return None
 	if mz != None:
 		if d <= 4:
@@ -6268,12 +6287,7 @@ def sun_cut2(i, d, a):
 	return None
 
 
-def power_round2(n):
-	ws = get_world_size()
-	w_cur = width()
-	d = drones()
-	if w_cur > 1:
-		d = min(max_drones(), w_cur * ws)
+def sun_wet(n, d, ws):
 	b = 0
 	nf = n
 	per_pw = 8 * LVL_M[num_unlocked(U_SUN)]
@@ -6313,7 +6327,24 @@ def power_round2(n):
 		elif d >= 16 and u_dino == 0 and ws < 16 and av >= nf * 2.2:
 			w_fl = 0.5
 		wet = [3, g_t, w_r, w_fl]
-	res = spawn_node(0, d, d, (sun_plant2, wet, b))
+	return (wet, b)
+
+
+def power_round2(n):
+	ws = get_world_size()
+	w_cur = width()
+	d = drones()
+	if w_cur > 1:
+		d = min(max_drones(), w_cur * ws)
+	per_pw = 8 * LVL_M[num_unlocked(U_SUN)]
+	global SUN_RES
+	if SUN_RES != None:
+		# the plantings of the pumpkin drones that went straight on to their flower blocks
+		res = SUN_RES
+		SUN_RES = None
+	else:
+		wb = sun_wet(n, d, ws)
+		res = spawn_node(0, d, d, (sun_plant2, wb[0], wb[1]))
 	if SUN_TARGET == 0 and ws >= 16 and SN != ws:
 		dino_setup()
 	d = len(res)
@@ -6621,12 +6652,16 @@ def pk_job(i, d, a):
 					py.append(y0 + dy)
 		loop_mode = 1
 	elif d == 16 and n == 12:
-		x0 = (i % 4) * 3
-		y0 = (i // 4) * 3
+		_bi = i
+		if SUN_PERM != None:
+			_bi = SUN_PERM[i]
+			hv = 1
+		x0 = (_bi % 4) * 3
+		y0 = (_bi // 4) * 3
 		sx = get_pos_x()
 		sy = get_pos_y()
-		fx = i > 0 and min((x0 + 2 - sx) % 12, (sx - (x0 + 2)) % 12) < min((x0 - sx) % 12, (sx - x0) % 12)
-		fy = i > 0 and min((y0 + 2 - sy) % 12, (sy - (y0 + 2)) % 12) < min((y0 - sy) % 12, (sy - y0) % 12)
+		fx = i != hv and min((x0 + 2 - sx) % 12, (sx - (x0 + 2)) % 12) < min((x0 - sx) % 12, (sx - x0) % 12)
+		fy = i != hv and min((y0 + 2 - sy) % 12, (sy - (y0 + 2)) % 12) < min((y0 - sy) % 12, (sy - y0) % 12)
 		xa = x0
 		xb = x0 + 2
 		if fx:
@@ -16893,6 +16928,12 @@ def carrots_for(n):
 
 WSB = 60000
 PK_CX = None
+PK_CHAIN = 0
+PK_CHAINED = False
+SUN_PERM = None
+SUN_RES = None
+PK_C12 = 1.15
+CAR_STOP = False
 PK_FUSE = 1
 SUN_NEXT = None
 SUN_FUSE = 1
@@ -16902,10 +16943,91 @@ PK_T16 = [15, 0, 11, 9, 2, 5, 6, 10, 13, 4, 1, 8, 3, 12, 7, 14]
 CJ_P = 5
 
 
+def pk_chain_setup(k):
+	global PK_CX
+	global PK_CHAIN
+	global B3_H
+	global B3_DM
+	w = num_unlocked(Unlocks.Mazes) >= 3 and num_items(Items.Weird_Substance) < WSB
+	if k >= 2 and PK_FUSE and CJ_P > 0 and num_items(Items.Weird_Substance) >= 480 and (w or num_items(Items.Weird_Substance) >= 4000):
+		B3_H = {'0':0,'1':1,'2':2,'3':3,'4':4,'5':5,'6':6,'7':7,'8':8,'9':9,'a':10,'b':11,'c':12,'d':13,'e':14,'f':15}
+		B3_DM = {'N':North,'E':East,'S':South,'W':West}
+		b = bd_cells_n()
+		y = b * b * LVL_M[3]
+		PK_CX = (w, min((cac_need(0, w) - num_items(Items.Cactus) + y - 1) // y, 65000 // (b * 2 * LVL_M[3])), True, True, True, 0.0)
+		PK_CHAIN = k
+		global SUN_PERM
+		SUN_PERM = PK_T16
+		global CAR_STOP
+		CAR_STOP = True
+
+
+def mixed_pk(i, d, need, r):
+	mixed_job(i, d, need, (False, False))
+	pk_job(i, d, r)
+	# then on to this drone's flower block of the power round after Expand 7
+	tw = get_time() + 6.0
+	if i == 1:
+		go_n(0, 0, 12)
+		while not (can_harvest() and measure() == measure(South)):
+			if get_time() > tw:
+				return None
+		harvest()
+		if not buy(Unlocks.Expand):
+			return None
+	else:
+		while num_unlocked(Unlocks.Expand) < 7:
+			if get_time() > tw:
+				return None
+	n = get_world_size()
+	wb = sun_wet(n * n, d, n)
+	return sun_plant2(i, d, wb[0], wb[1])
+
+
+def pk_chain12(c, r):
+	# Expand 7's 12x12 batch: the carrot drones go straight on to their pumpkin blocks (the
+	# same 3x3 blocks, in PK_T16's order like everything up to the cactus rounds), and after
+	# the last round the drone on block 0 cuts the field and buys Expand 7, and every drone
+	# plants its block of the power round's flowers (power_round2 takes their plans,
+	# SUN_RES). A carrot drone stops once the stock falls (CAR_STOP: the others have started
+	# planting pumpkins). 2: Expand 7 bought, 1: batch done, False: not chained
+	global PK_CX
+	global B3_LT_12
+	n = get_world_size()
+	if r < 2 or n != 12 or max_drones() < 16:
+		return False
+	PK_CX = None
+	global SUN_PERM
+	global SUN_RES
+	global CAR_STOP
+	SUN_PERM = PK_T16
+	CAR_STOP = True
+	d = min(max_drones(), n * n)
+	c = c * PK_C12
+	res = spawn_node(0, d, d, (mixed_pk, ({Items.Carrot: c * 1.4}, {Items.Carrot: c * 1.4}, {Items.Carrot: c}), r))
+	if num_unlocked(Unlocks.Expand) >= 7:
+		ok = len(res) == d
+		for q in res:
+			if q == None:
+				ok = False
+		if ok:
+			SUN_RES = res
+		return 2
+	if get_entity_type() == Entities.Pumpkin:
+		p0 = num_items(Items.Pumpkin)
+		harvest()
+		if num_items(Items.Pumpkin) - p0 >= 5000:
+			B3_LT_12 = get_time()
+	return 1
+
+
 def farm(item, amount):
 	global DINO_GOAL
 	global PK_CX
 	global SUN_NEXT
+	global PK_CHAIN
+	global PK_CHAINED
+	global B3_LT_16
 	if item == Items.Pumpkin and SUN_FUSE and num_unlocked(Unlocks.Cactus) == 2 and num_unlocked(Unlocks.Expand) >= 7 and get_world_size() == 16 and drones() == 16:
 		# Cactus 3's pumpkins: the carrots for their seeds (as below) are grown by the drones
 		# of the power round, each starting on its block as soon as its sunflowers are cut
@@ -16914,9 +17036,29 @@ def farm(item, amount):
 		c = max(512 * m, k * 256 * m * 1.24 + 256)
 		if num_items(Items.Carrot) < c:
 			SUN_NEXT = ({Items.Carrot: c}, {Items.Carrot: c}, {Items.Carrot: c})
+			pk_chain_setup(k)
 	if item != Items.Gold:
 		power_check()
 	SUN_NEXT = None
+	PK_CHAIN = 0
+	global SUN_PERM
+	SUN_PERM = None
+	global CAR_STOP
+	CAR_STOP = False
+	global SUN_RES
+	SUN_RES = None
+	if PK_CHAINED:
+		PK_CHAINED = False
+		if PK_CX == 0:
+			if get_entity_type() != B3_E_CAC:
+				go_n(0, 0, get_world_size())
+			harvest()
+			B3_LT_16 = get_time()
+		elif get_entity_type() == Entities.Pumpkin:
+			harvest()
+		PK_CX = None
+		return
+	PK_CX = None
 	cells = width() * get_world_size()
 	if item == Items.Hay or item == Items.Wood or item == Items.Carrot:
 		n = with_seeds({item: amount})
@@ -16955,8 +17097,14 @@ def farm(item, amount):
 					fm_c = 0.88
 			c = max(c, k * cells * m * fm_c)
 		global PK_STC
+		_ch = False
 		if num_unlocked(Unlocks.Expand) == 6 and num_unlocked(Unlocks.Megafarm) >= 4 and num_items(Items.Carrot) < c:
-			carrots_for(c)
+			_per = cells * 6 * m
+			_ch = pk_chain12(c, (amount - num_items(Items.Pumpkin) + _per - 1) // _per)
+			if _ch == 2:
+				return
+			if not _ch:
+				carrots_for(c)
 			PK_STC = 3500
 		elif get_world_size() == 8 and drones() == 4 and num_unlocked(Unlocks.Pumpkins) == 2:
 			carrots_for(c)
@@ -16966,7 +17114,8 @@ def farm(item, amount):
 			PK_STC = 5000
 		else:
 			carrots_for(c)
-		pumpkin_round(amount)
+		if not _ch:
+			pumpkin_round(amount)
 		PK_CX = None
 		PK_STC = 0
 		e7 = get_cost(Unlocks.Expand)[Items.Pumpkin]
