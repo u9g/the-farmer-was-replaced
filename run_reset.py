@@ -99,7 +99,7 @@ def opening():
 			move(North)
 			break
 		plant(e_bush)
-		due = get_time() + 3.8
+		due = get_time() + 3.5
 		move(North)
 		while not can_harvest():
 			pass
@@ -111,57 +111,29 @@ def opening():
 			break
 		plant(e_bush)
 		move(North)
-	if num_unlocked(u_spd) < 2:
-		while num_items(i_wood) < 20:
+	if num_unlocked(Unlocks.Carrots) < 1:
+		_gw = 20
+		_s2 = True
+		while True:
 			for _d in (North, North, East, South, South, West):
-				if can_harvest():
+				if get_entity_type() == e_bush:
+					while not can_harvest():
+						pass
 					harvest()
-					if num_items(i_wood) >= 20:
-						break
+					if num_items(i_wood) >= _gw:
+						if _s2:
+							unlock(u_spd)
+							_s2 = False
+							_gw = 50
+						else:
+							unlock(Unlocks.Carrots)
+							break
 					plant(e_bush)
 				else:
-					e = get_entity_type()
-					if e != e_bush:
-						if e:
-							harvest()
-						plant(e_bush)
+					plant(e_bush)
 				move(_d)
-		unlock(u_spd)
-		plant(e_bush)
-	if num_unlocked(Unlocks.Carrots) < 1:
-		x = get_pos_x()
-		while num_items(i_wood) < 50:
-			if x == 2:
-				if can_harvest():
-					harvest()
-				move(North)
-				if can_harvest():
-					harvest()
-				move(North)
-				if can_harvest():
-					harvest()
-				move(East)
-				x = 0
-			else:
-				for _k in (1, 1, 0):
-					if can_harvest():
-						harvest()
-						if num_items(i_wood) >= 50:
-							break
-						plant(e_bush)
-					else:
-						e = get_entity_type()
-						if e != e_bush:
-							if e:
-								harvest()
-							plant(e_bush)
-					if _k:
-						move(North)
-				if num_items(i_wood) >= 50:
-					break
-				move(East)
-				x += 1
-		unlock(Unlocks.Carrots)
+			if not _s2 and num_unlocked(Unlocks.Carrots) > 0:
+				break
 OG1 = 2
 # strip: how long after planting the y 0 bush the drone leaves the grass (bushes ripen in 3.2-4.8 s)
 # Speed 2 on the 1x3 strip, before Expand 2: the strip is growth-bound (two bushes), so the
@@ -566,6 +538,15 @@ def mixed_job(i, d, need, flags):
 								v1 = 20
 								gn = 2
 							else:
+								if num_unlocked(U_GRASS) < 2:
+									go_n(2, get_pos_y(), 3)
+									while num_items(I_HAY) < 300:
+										if can_harvest():
+											harvest()
+											if num_items(I_HAY) >= 300:
+												break
+										move(North)
+									unlock(U_GRASS)
 								return 0
 						if get_ground_type() != G_SOIL:
 							till()
@@ -597,6 +578,15 @@ def mixed_job(i, d, need, flags):
 								v1 = 20
 								gn = 2
 							else:
+								if num_unlocked(U_GRASS) < 2:
+									go_n(2, get_pos_y(), 3)
+									while num_items(I_HAY) < 300:
+										if can_harvest():
+											harvest()
+											if num_items(I_HAY) >= 300:
+												break
+										move(North)
+									unlock(U_GRASS)
 								return 0
 						plant(E_BUSH)
 					else:
@@ -618,6 +608,30 @@ def mixed_job(i, d, need, flags):
 				move(North)
 				if can_harvest():
 					harvest()
+				if num_unlocked(Unlocks.Speed) >= 3:
+					if num_unlocked(U_GRASS) < 2:
+						for _ in range(9):
+							if num_items(I_HAY) >= 300:
+								unlock(U_GRASS)
+								while num_items(I_HAY) < 4:
+									move(North)
+									if can_harvest():
+										harvest()
+								break
+							move(North)
+							if can_harvest():
+								harvest()
+						if num_unlocked(U_GRASS) < 2 and num_items(I_HAY) >= 300:
+							unlock(U_GRASS)
+							while num_items(I_HAY) < 4:
+								move(North)
+								if can_harvest():
+									harvest()
+					else:
+						for _ in range(3):
+							move(North)
+							if can_harvest():
+								harvest()
 				x = 0
 			move(East)
 	if (n == 4 or n == 6) and w == n:
