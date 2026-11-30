@@ -1083,6 +1083,9 @@ def mixed_ham(cl, m, n, k, lp, goal, fm, pi, di=0, dd=1):
 					in_dom.append(c0 <= _x < c0 + m)
 	if fm:
 		m4 = m == 4 or use_blk
+		wc_off = 0
+		if n == 12:
+			wc_off = (1 - di) * 6000
 		nn = n * n
 		wt = [None]
 		req = [-1]
@@ -1368,7 +1371,7 @@ def mixed_ham(cl, m, n, k, lp, goal, fm, pi, di=0, dd=1):
 				so = bs
 				if HAS_W:
 					hv = wood + PEND_W
-					if NV2 > hv and (not W_CUT or wood < W_CUT):
+					if NV2 > hv and (not W_CUT or wood < W_CUT + wc_off):
 						s = 12 - hv * i23
 					elif NV3 > hv:
 						s = 1 - hv * i3
@@ -1629,7 +1632,7 @@ def mixed_ham(cl, m, n, k, lp, goal, fm, pi, di=0, dd=1):
 						e = get_entity_type()
 						if e:
 							if e != E_GRASS:
-								if not wc or wc == e or e == ce:
+								if not wc or wc == e or (e == ce and ce == E_TREE):
 									if wc and wc == e:
 										wt[idx] = None
 									rc = req[idx]
