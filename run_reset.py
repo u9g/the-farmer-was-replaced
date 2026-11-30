@@ -7191,6 +7191,12 @@ def b3_d12(i, cl0):
 	dm = B3_DM
 	h = B3_H
 	ax, ay, acs, ms, jm = ((1, 1, 'SS,E,N,W,W,S,W,S,E,S,W,WN,N,W,W,W,WW,E,S,E,S,E,E,WS', '891011;981111ES;ba0111EENN;101110EENN', ((2, 11, 9, 5), (10, 11, 11, 6))), (7, 3, 'W,S,E,E,S,E,S,E,WW,W,W,WW,E,N,W,W,N,E,NN,ES,N,E,WN,W,W,N,E,WW,EN', '451111;541111ES;631111ES;721110ES;321111WWWW;411111ES', ((5, 0, 11, 6),)), (0, 1, 'N,EE,EN,W,N,WW,S,E,N,N,W,N,EN,E,N,WW,E,N,EN,EN,S,E,SS,EN,W,W', '491111;3a1111WN;181111WWSS;271111ES;361111ES', ((0, 5, 15, 8),)), (11, 1, 'WN,E,N,W,W,N,N,W,N,W,N,W,W,N,E,SS,ES,ES,EE,E,N,N,W,N,W,N,E,ES', 'a71111;671111WWWW;581111WN;761111EESS;851111ES', ((11, 6, 15, 8),)))[i]
+	ac_l, mids = b3_dec(acs, ms)
+	return ((ax, ay, ac_l), mids, jm, fjs, sx, sy, wf, wp)
+# a cactus pre-round route: moves between plant stops (',') and the mid stops (6 chars + moves, ';')
+def b3_dec(acs, ms):
+	dm = B3_DM
+	h = B3_H
 	ac_l = []
 	c = []
 	for ch in acs:
@@ -7217,38 +7223,14 @@ def b3_d12(i, cl0):
 			k += 1
 		k += 1
 		mids.append((mx, my, b0, b1, b2, b3, dt))
-	return ((ax, ay, ac_l), mids, jm, fjs, sx, sy, wf, wp)
+	return (ac_l, mids)
 def b3_r0_16(i):
 	dm = B3_DM
 	h = B3_H
 	ax, ay, acs, ms, jm = ((14, 10, 'N,E,NN,N,N,WS,WS,W,S,E,E,WS', 'dc1111;cd1011WN;eb1111EESS;fe0111ENNN', None), (4, 1, 'E,WS,WW,W,W,EN,ENN,E,WS,E,E,WS', '321111;231101WN;411111EESS;101110WWWS;c11111WWWWWN', None), (1, 9, 'WS,E,E,WS,E,E,WS,E,E,WS,E,E,WS,E', '541111;451111WN;361111WN;271111WN;181111WN', None), (2, 11, 'E,WS,E,E,WS,E,E,WS,E,E,WS,E,E,WS', '671111;581111WN;491111WN;3a1111WN;2b1101WN', None), (11, 1, 'NE,W,W,NE,W,W,NE,W,W,NE,W,W,NE,W', '761111;851111ES;941111ES;a31111ES;b21111ES', None), (4, 13, 'E,WS,E,E,WS,E,E,WS,E,E,WS,E,E,WS', '891111;7a1111WN;6b1111WN;5c1111WN;4d1011WN', None), (13, 3, 'NE,WW,E,N,WW,E,N,WW,E,N,WW,E,N,W', '981111;a71111ES;b61111ES;c51111ES;d41111ES', None), (9, 13, 'WS,E,E,WS,E,E,WS,E,E,WS,E,E,WS,E', 'd80111;c91111WN;ba1111WN;ab1111WN;9c1111WN', None), (8, 13, 'W,EN,W,W,EN,NNN,W,EN,W,W,EN', '631111;721110ES;7e1111SSSS;8d1111ES', None), (0, 6, 'S,E,S,E,WW,S,S,S', '', (0, 1, 11, 6)), (10, 0, 'W,N,W,N,SS,W,W,W', '', (5, 0, 11, 6)), (0, 14, 'S,E,S,E,WW,S,S,S', '', (0, 9, 11, 6)), (14, 3, 'E,S,W,ES,S,W,W,WN,E,WS', 'e31111', (15, 2, 9, 5)), (1, 15, 'E,S,E,S,NN,E,E,E', '', (6, 15, 11, 6)), (15, 5, 'N,W,N,W,EE,N,N,N', '', (15, 10, 11, 6)), (9, 15, 'E,S,E,S,NN,E,E,E', '', (14, 15, 11, 6)))[i]
-	ac_l = []
-	c = []
-	for ch in acs:
-		if ch == ',':
-			ac_l.append(c)
-			c = []
-		else:
-			c.append(dm[ch])
-	ac_l.append(c)
-	mids = []
-	if ms:
-		k = 0
-		ml = len(ms)
-		while k < ml:
-			mx = h[ms[k]]
-			my = h[ms[k + 1]]
-			b0 = ms[k + 2] == '1'
-			b1 = ms[k + 3] == '1'
-			b2 = ms[k + 4] == '1'
-			b3 = ms[k + 5] == '1'
-			k += 6
-			dt = []
-			while k < ml and ms[k] != ';':
-				dt.append(dm[ms[k]])
-				k += 1
-			k += 1
-			mids.append((mx, my, b0, b1, b2, b3, dt))
+	if not ms:
+		ms = ''
+	ac_l, mids = b3_dec(acs, ms)
 	return ((ax, ay, ac_l), mids, jm)
 
 def b3_wc_16(i):
@@ -14112,12 +14094,14 @@ def cyc_tables(a, b):
 			cs.append(wait_for(hc))
 		else:
 			cs.append(cyc_chunk(a0, b0))
-	nx = (cs[0][0] + cs[1][0] + (cs[2][0] + cs[3][0])) + ((cs[4][0] + cs[5][0]) + (cs[6][0] + cs[7][0]))
-	d1 = (cs[0][1] + cs[1][1] + (cs[2][1] + cs[3][1])) + ((cs[4][1] + cs[5][1]) + (cs[6][1] + cs[7][1]))
-	w1 = (cs[0][2] + cs[1][2] + (cs[2][2] + cs[3][2])) + ((cs[4][2] + cs[5][2]) + (cs[6][2] + cs[7][2]))
-	d2 = (cs[0][3] + cs[1][3] + (cs[2][3] + cs[3][3])) + ((cs[4][3] + cs[5][3]) + (cs[6][3] + cs[7][3]))
-	w2 = (cs[0][4] + cs[1][4] + (cs[2][4] + cs[3][4])) + ((cs[4][4] + cs[5][4]) + (cs[6][4] + cs[7][4]))
-	ed = (cs[0][5] + cs[1][5] + (cs[2][5] + cs[3][5])) + ((cs[4][5] + cs[5][5]) + (cs[6][5] + cs[7][5]))
+	nx, d1, w1, d2, w2, ed = [], [], [], [], [], []
+	for c in cs:
+		nx += c[0]
+		d1 += c[1]
+		w1 += c[2]
+		d2 += c[3]
+		w2 += c[4]
+		ed += c[5]
 	g = [0, 0, 0, 0, 0, 0, 0, 0]
 	g = g + g
 	g = g + g
@@ -14152,8 +14136,11 @@ def cyc_tables(a, b):
 			u0.append(wait_for(h))
 		else:
 			u0.append(cyc_ut(a0, b0, base))
-	u_tab = ((u0[0][0] + u0[1][0]) + (u0[2][0] + u0[3][0])) + ((u0[4][0] + u0[5][0]) + (u0[6][0] + u0[7][0]))
-	u_tab_d = ((u0[0][1] + u0[1][1]) + (u0[2][1] + u0[3][1])) + ((u0[4][1] + u0[5][1]) + (u0[6][1] + u0[7][1]))
+	u_tab = []
+	u_tab_d = []
+	for c in u0:
+		u_tab += c[0]
+		u_tab_d += c[1]
 	_o = [-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1]
 	_o += _o
 	_o += _o
@@ -14296,15 +14283,11 @@ def m6_mk_str(s, pos, ci, dm):
 	return [d1, d2, pos]
 
 def m6_blk_worker(tasks):
-	dmr = (
-		{'E':(4,West,East),'W':(-4,East,West),'N':(1,North,South),'S':(-1,South,North)},
-		{'E':(8,West,East),'W':(-8,East,West),'N':(1,North,South),'S':(-1,South,North)},
-		{'E':(12,West,East),'W':(-12,East,West),'N':(1,North,South),'S':(-1,South,North)},
-	)
-	dmc = (
-		{'E':(4,East,West),'W':(-4,West,East),'N':(1,North,South),'S':(-1,South,North)},
-		{'E':(8,East,West),'W':(-8,West,East),'N':(1,North,South),'S':(-1,South,North)},
-	)
+	dmr = []
+	dmc = []
+	for k in (4, 8, 12):
+		dmr.append({'E':(k,West,East),'W':(-k,East,West),'N':(1,North,South),'S':(-1,South,North)})
+		dmc.append({'E':(k,East,West),'W':(-k,West,East),'N':(1,North,South),'S':(-1,South,North)})
 	z16 = [0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0]
 	z32 = z16 + z16
 	z64 = z32 + z32
@@ -14482,8 +14465,11 @@ def m6_blk_setup():
 			m6s.append(PY[_i] // 4)
 		else:
 			m6s.append(7 - PY[_i] // 4)
-	r0 = (rby[0][0], rby[1][0], rby[2][0], rby[3][0], rby[4][0], rby[5][0], rby[6][0], rby[7][0])
-	base_t = (r0[0][0], r0[1][0], r0[2][0], r0[3][0], r0[4][0], r0[5][0], r0[6][0], r0[7][0])
+	r0 = []
+	base_t = []
+	for q in rby:
+		r0.append(q[0])
+		base_t.append(q[0][0])
 	bm0_l = M6_BEST_M[0]
 	rp0_l = rpos[0]
 	cellt = []
@@ -16554,7 +16540,7 @@ def play():
 		base_p0 = rpos0[0]
 		blast = [-257, -257, -257, -257, -257, -257, -257, -257]
 		sst = [0, 1, 2, 3, 4, 5, 6, 7]
-		sdat = [base_t[0], base_t[1], base_t[2], base_t[3], base_t[4], base_t[5], base_t[6], base_t[7]]
+		sdat = base_t + []
 		n_ch = len(ch_h)
 		if n_ch < dip_exp:
 			dino_sync_occ(occ_i, n_ch - 1 - k, n_ch, ch_h)

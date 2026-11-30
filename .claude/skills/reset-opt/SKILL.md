@@ -5,7 +5,7 @@ description: Map, phase fork commands, invariants, and proven dead-ends for opti
 
 # `run_reset.py` Optimization Notes
 
-Target: `run_reset.py` (~14,000 lines, `~90,170 / 100,000` AST nodes, launched by `run_reset_lb.py` for `Leaderboards.Fastest_Reset`, ~21:14 mean).
+Target: `run_reset.py` (~14,000 lines, `~92,610 / 100,000` AST nodes, launched by `run_reset_lb.py` for `Leaderboards.Fastest_Reset`, ~21:14 mean).
 
 ## File Map (approximate line ranges)
 
