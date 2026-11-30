@@ -12988,6 +12988,14 @@ impl Sim {
     /// Execution.ApplySideEffect
     fn apply_side_effect(&mut self, drone_id: usize) -> R<f64> {
         let st = self.state(drone_id);
+        if self.audit.is_some() {
+            let t = dur_seconds(self.current_time);
+            let a = self.audit.as_mut().unwrap();
+            a.t_now = t;
+            if matches!(a.handoff_pending.get(drone_id), Some(Some(_))) {
+                a.cur_leaf = a.leaf_fn(&st);
+            }
+        }
         // the reads (each as the match below would do it), noted for a recorded loop pass
         let read = pure_read_code(&st.borrow().current_side_effect);
         if let Some((kind, arg)) = read {
@@ -13440,6 +13448,17 @@ impl Sim {
                     };
                     let num11 = self.add_drone(drone_id)?;
                     let function_node = py_function.syntax_tree.clone().unwrap();
+                    if let Some(a) = self.audit.as_mut() {
+                        let job = match &function_node.kind {
+                            NK::Function { name, .. } => name.to_string(),
+                            _ => "?".to_string(),
+                        };
+                        if a.handoff_pending.len() <= num11 {
+                            a.handoff_pending.resize(num11 + 1, None);
+                        }
+                        let t = a.t_now;
+                        a.handoff_pending[num11] = Some((t, job));
+                    }
                     let list2: Vec<V> = obj[1..].iter().map(|a| deep_copy(a, &mut copies)).collect();
                     spawn_reach(&mut copies);
                     let g = self.execution.as_ref().unwrap().global_op_count;
@@ -14951,6 +14970,10 @@ struct Audit {
     sf_power_lost: f64,
     sf_by_phase: HashMap<(i32, i32), SfPhaseAgg>,
     acted_on_cell: Vec<bool>,
+    t_now: f64,
+    cur_leaf: String,
+    handoff_pending: Vec<Option<(f64, String)>>,
+    handoffs: HashMap<String, [f64; 2]>,
     cell_last_drone: Vec<usize>,
     cell_last_phase: (i32, bool, i32, i32),
     fn_cache: FxMap<usize, String>,
@@ -14997,6 +15020,7 @@ struct AuditOut {
     water_decayed: f64,
     water_pours: Vec<((i32, i32, &'static str), [f64; 7])>,
     dry_harvests: Vec<((i32, i32, &'static str), [f64; 4])>,
+    handoffs: Vec<(String, [f64; 2])>,
     boundaries: Vec<BoundarySnap>,
     crops: [[CropAudit; 7]; 2],
     phase_crops: Vec<((i32, bool, i32, i32), [CropAudit; 4])>,
@@ -15044,6 +15068,10 @@ impl Audit {
             sf_power_lost: 0.0,
             sf_by_phase: HashMap::new(),
             acted_on_cell: Vec::new(),
+            t_now: 0.0,
+            cur_leaf: String::new(),
+            handoff_pending: Vec::new(),
+            handoffs: HashMap::new(),
             cell_last_drone: Vec::new(),
             cell_last_phase: (0, false, 0, 0),
             fn_cache: FxMap::default(),
@@ -15077,6 +15105,12 @@ impl Audit {
         }
     }
     fn mark_acted(&mut self, di: usize) {
+        if let Some(Some((t0, job))) = self.handoff_pending.get_mut(di).map(|x| x.take()) {
+            let key = if job == self.cur_leaf { job } else { format!("{} > {}", job, self.cur_leaf) };
+            let e = self.handoffs.entry(key).or_insert([0.0; 2]);
+            e[0] += 1.0;
+            e[1] += self.t_now - t0;
+        }
         if self.acted_on_cell.len() <= di {
             self.acted_on_cell.resize(di + 1, false);
         }
@@ -15903,6 +15937,7 @@ impl Sim {
             water_decayed: a.water_decayed,
             water_pours: a.water_pours.into_iter().collect(),
             dry_harvests: a.dry_harvests.into_iter().collect(),
+            handoffs: a.handoffs.into_iter().collect(),
             boundaries: a.boundaries,
             crops: a.crops,
             phase_crops: a.phase_crops.into_iter().collect(),
@@ -16401,6 +16436,32 @@ fn audit_report(script: &std::path::Path, outs: &[&AuditOut]) {
                 );
             }
         }
+    }
+
+    // 2e. Drone hand-offs: spawn -> first productive action (plant/harvest/till/swap/use_item)
+    let mut ho: HashMap<String, [f64; 2]> = HashMap::new();
+    for o in outs {
+        for (k, v) in &o.handoffs {
+            let e = ho.entry(k.clone()).or_insert([0.0; 2]);
+            e[0] += v[0];
+            e[1] += v[1];
+        }
+    }
+    if !ho.is_empty() {
+        let mut hv: Vec<(String, [f64; 2])> = ho.into_iter().collect();
+        hv.sort_by(|a, b| b.1[1].partial_cmp(&a.1[1]).unwrap());
+        let tot: f64 = hv.iter().map(|x| x.1[1]).sum::<f64>() / n;
+        println!();
+        println!("2e. Drone Hand-offs: spawn -> first productive action, by spawned job (mean per run; {:.1} drone-s total):", tot);
+        println!("  {:<34} {:>8} {:>10} {:>10}", "spawned > first acting fn", "spawns", "mean_s", "drone_s");
+        for (k, v) in hv.iter().take(15) {
+            if v[1] / n < 0.2 {
+                continue;
+            }
+            println!("  {:<34} {:>8.1} {:>10.3} {:>10.1}", k, v[0] / n, v[1] / v[0].max(1.0), v[1] / n);
+        }
+        println!("  (drone-seconds spent spawning, walking to the block and setting up before the first plant/harvest/till/swap/use;");
+        println!("   chaining workers into the next job on their own block removes most of it: 5f103df, 911642b)");
     }
 
     // 3. Sunflowers
