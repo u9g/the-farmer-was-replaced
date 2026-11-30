@@ -309,6 +309,8 @@ def set_yld():
 	f = 1
 	if POLY:
 		f = 3 * 2 ** num_unlocked(U_POLY)
+		if num_unlocked(Unlocks.Fertilizer) == 1 and num_unlocked(U_TREES) >= 5:
+			buy(Unlocks.Fertilizer)
 	lt = LVL_M[num_unlocked(U_TREES)] * f
 	YLD[E_TREE] = 5 * lt
 	YLD[E_BUSH] = lt
@@ -1112,7 +1114,7 @@ def mixed_ham(cl, m, n, k, lp, goal, fm, pi, di=0, dd=1):
 						if pi >= len(P_PLAN) or get_world_size() != n:
 							return (k, POLY)
 						it0 = lacking(P_PLAN[pi][0])
-						if it0 == Items.Pumpkin and (num_unlocked(Unlocks.Pumpkins) == 1 or num_unlocked(Unlocks.Pumpkins) == 4 or (num_unlocked(Unlocks.Pumpkins) == 5 and m == 3)):
+						if it0 == Items.Pumpkin and (num_unlocked(Unlocks.Pumpkins) == 1 or (num_unlocked(Unlocks.Pumpkins) == 4 or num_unlocked(Unlocks.Pumpkins) == 2) or (num_unlocked(Unlocks.Pumpkins) == 5 and m == 3)):
 							u_pk = P_PLAN[pi][0]
 							pk_amt = get_cost(u_pk)[Items.Pumpkin]
 							if num_unlocked(Unlocks.Cactus) == 0 and num_unlocked(Unlocks.Pumpkins) >= 5:
@@ -1464,16 +1466,16 @@ def need_vars():
 	HAS_C = NV6 > 0 or NV7 > 0
 	H_CUT = 0
 	if NV0 >= 15000:
-		H_CUT = NV0 - 4000
+		H_CUT = NV0 - 2000
 	W_CUT = 0
 	if NV2 >= 100000:
-		W_CUT = NV2 - 34000
+		W_CUT = NV2 - 26000
 	elif NV2 >= 50000:
 		if NV3 == NV2:
 			if drones() <= 2:
 				W_CUT = NV2 - 28000
 			else:
-				W_CUT = NV2 - 4000
+				W_CUT = NV2 - 8000
 	elif 10000 <= NV2 < 20000 and NV1 >= 15000:
 		W_CUT = NV2 - 8000
 
@@ -4294,8 +4296,14 @@ def power_check():
 		lim = 20 * drones()
 	elif drones() == 4 and get_world_size() == 8:
 		lim = 80
+		global PK_PERS_C
+		PK_PERS_C = 1.26
+		if num_unlocked(Unlocks.Fertilizer) == 2 and num_unlocked(U_PK) >= 4:
+			buy(Unlocks.Fertilizer)
 	elif drones() == 4 and get_world_size() == 12:
 		lim = 120
+		global PK_PERS_C
+		PK_PERS_C = 1.4
 		if num_unlocked(Unlocks.Cactus) >= 2:
 			lim = 100
 	elif max_drones() >= 16:
@@ -13252,7 +13260,7 @@ def carrots_for(n):
 		if num_unlocked(Unlocks.Polyculture) > 0 and max_drones() > width():
 			before_c = num_items(Items.Carrot)
 			d = min(max_drones(), width() * get_world_size())
-			spawn_node(0, d, d, (mixed_job, (c, c, {Items.Carrot: n}), (False, False)))
+			spawn_node_v(0, d, d, (mixed_job, (c, c, {Items.Carrot: n}), (False, False)))
 			if num_items(Items.Carrot) == before_c and num_items(Items.Power) < LP_PW:
 				power_check()
 		else:
@@ -13284,14 +13292,14 @@ def farm(item, amount):
 		c = cells * 2 * m
 		if num_unlocked(Unlocks.Cactus) == 2 and num_unlocked(Unlocks.Expand) >= 7:
 			k = (amount - num_items(Items.Pumpkin) + cells * 6 * m - 1) // (cells * 6 * m)
-			c = max(c, k * cells * m * 1.26 + 256)
+			c = max(c, k * cells * m * 1.24 + 256)
 		elif num_items(Items.Carrot) < c or num_unlocked(Unlocks.Expand) >= 6:
 			# the seeds of every round this purchase still needs in one go: carrot passes between
 			# pumpkin rounds start on a cleared field
 			k = (amount - num_items(Items.Pumpkin)) // (cells * min(get_world_size(), 6) * m) + 1
 			fm_c = 1.1
 			if get_world_size() == 8 and drones() == 4:
-				fm_c = 1.30
+				fm_c = 1.26
 			c = max(c, k * cells * m * fm_c)
 		global PK_STC
 		if num_unlocked(Unlocks.Expand) == 6 and num_unlocked(Unlocks.Megafarm) >= 4 and num_items(Items.Carrot) < c:
