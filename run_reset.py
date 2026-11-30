@@ -6886,11 +6886,11 @@ def pk_pass(px, py, L, seed, i, n, a, pdir, first, next_t, pdir_init, all_t, sta
 					nt.append(t)
 				else:
 					if e != E_DP:
-						# (once the field is cut, a cactus here is the next job's: leave it)
-						if not e or e == B3_E_CAC:
-							if a_pos:
-								if num_items(I_PK) > p0 or num_items(I_PK) < p0 - 60000:
-									continue
+						# (once the field is cut, whatever stands here is the next job's (cactus, flowers):
+						# leave it; Expand 7 / Cactus 3 may be bought by then)
+						if a_pos:
+							if num_items(I_PK) != p0:
+								continue
 						if e:
 							harvest()
 						if get_ground_type() != G_SOIL:
@@ -6943,10 +6943,9 @@ def pk_pass(px, py, L, seed, i, n, a, pdir, first, next_t, pdir_init, all_t, sta
 							break
 					else:
 						if e != E_DP:
-							if not e or e == B3_E_CAC:
-								if a_pos:
-									if num_items(I_PK) > p0 or num_items(I_PK) < p0 - 60000:
-										break
+							if a_pos:
+								if num_items(I_PK) != p0:
+									break
 							if e:
 								harvest()
 							if get_ground_type() != G_SOIL:
