@@ -6210,7 +6210,7 @@ def sun_cut2(i, d, a):
 				else:
 					while get_time() < until:
 						pass
-			if mz == None:
+			if mz == None and SUN_NEXT == None:
 				while not can_harvest():
 					pass
 				harvest()
@@ -6220,6 +6220,19 @@ def sun_cut2(i, d, a):
 					e = get_entity_type()
 				if e == E_SUN:
 					harvest()
+	if SUN_NEXT != None and mz == None:
+		# straight on to the carrots of the pumpkin rounds after this one, on the same block;
+		# a block that still holds unboosted sunflowers waits until every boosted one is cut
+		# (harvesting one out of order would cost the next cut its boost)
+		for li in range(L_c, 9):
+			if plan[li] != None:
+				_pt = P[L_c] - pw_off + t0_br
+				_tn = get_time()
+				while _tn < T[L_c] and num_items(I_PWR) + _tn * br_b < _pt:
+					_tn = get_time()
+				break
+		mixed_job(i, d, SUN_NEXT, (False, False))
+		return None
 	if mz != None:
 		if d <= 4:
 			return mz_sun_exp(mz[0][i], mz[1], mz[2], mz[3], mz[4], mz[5])
@@ -6397,7 +6410,7 @@ def power_round2(n):
 		act0 = act0_b / 2
 		_sw = MZ_SUNW
 		if d == 4:
-			_sw = 2
+			_sw = 0
 		for i in range(d):
 			x = st[mz_asg[i]]
 			lx, ly = mz_last[i]
@@ -6539,9 +6552,11 @@ PK_STC = 0
 
 
 def pk_job(i, d, a):
+	global PK_CX
 	n = get_world_size()
 	# Closed 2D Hamiltonian loops (cell L-1 is 1 step West from cell 0!) so FIFO revisits oldest cells first!
 	loop_mode = 0
+	hv = 0
 	if (d == 2 and (n == 6 or n == 8)) or (d == 4 and (n == 8 or n == 12)) or (d == 16 and n == 16):
 		if d == 2:
 			tw = n // 2
@@ -6554,10 +6569,14 @@ def pk_job(i, d, a):
 			x0 = (i % 2) * tw
 			y0 = (i // 2) * th
 		else:
+			# 4x4 tiles, each drone's next to its cactus stretch (tile 0, at the wrap corner,
+			# is the harvester's)
 			tw = 4
 			th = 4
-			x0 = (i % 4) * 4
-			y0 = (i // 4) * 4
+			t16 = PK_T16[i]
+			x0 = (t16 % 4) * 4
+			y0 = (t16 // 4) * 4
+			hv = 1
 		px = []
 		py = []
 		for dy in range(th):
@@ -6637,9 +6656,25 @@ def pk_job(i, d, a):
 		at = pk_pass(px, py, L, seed, i, n, a, pdir, first, next_t, pdir_init, all_t2, start_at)
 		first = False
 		if a <= 1:
+			if PK_CX == None:
+				return 0
+			# Cactus 3's batch: the drones go on to the cactus rounds without a respawn, each
+			# walking to its stretch while the last pumpkin cells grow; the harvester cuts the
+			# merged pumpkin and buys Cactus 3, which starts them
+			if i == hv:
+				go_n(3, 0, n)
+				tw = get_time() + 2.5
+				while not (can_harvest() and measure() == measure(South)):
+					if num_items(I_CAR) < seed and get_time() > tw:
+						return 0
+				harvest()
+				if not buy(U_CAC):
+					return 0
+			if b3_job16(i, d, PK_CX) == 0 and i == 0:
+				PK_CX = 0
 			return 0
 		a -= 1
-		if i == 0:
+		if i == hv:
 			md = South
 			start_at = 0
 			if loop_mode != 1 or at < 0:
@@ -6788,11 +6823,12 @@ def pk_pass(px, py, L, seed, i, n, a, pdir, first, next_t, pdir_init, all_t, sta
 					nt.append(t)
 				else:
 					if e != E_DP:
-						if not e:
+						# (once the field is cut, a cactus here is the next job's: leave it)
+						if not e or e == B3_E_CAC:
 							if a_pos:
-								if num_items(I_PK) > p0:
+								if num_items(I_PK) > p0 or num_items(I_PK) < p0 - 60000:
 									continue
-						else:
+						if e:
 							harvest()
 						if get_ground_type() != G_SOIL:
 							till()
@@ -6844,11 +6880,11 @@ def pk_pass(px, py, L, seed, i, n, a, pdir, first, next_t, pdir_init, all_t, sta
 							break
 					else:
 						if e != E_DP:
-							if not e:
+							if not e or e == B3_E_CAC:
 								if a_pos:
-									if num_items(I_PK) > p0:
+									if num_items(I_PK) > p0 or num_items(I_PK) < p0 - 60000:
 										break
-							else:
+							if e:
 								harvest()
 							if get_ground_type() != G_SOIL:
 								till()
@@ -6884,6 +6920,8 @@ def pk_pass(px, py, L, seed, i, n, a, pdir, first, next_t, pdir_init, all_t, sta
 
 
 def pumpkin_round(goal):
+	global PK_CX
+	global B3_LT_16
 	# every drone returns once its columns have grown, so the field is one pumpkin by then
 	_e0 = get_entity_type()
 	if _e0 == E_HEDGE or _e0 == E_TR:
@@ -6906,16 +6944,27 @@ def pumpkin_round(goal):
 			pc = 1.26
 		elif n == 6:
 			pc = 1.50
-		r = min((goal - num_items(Items.Pumpkin) + per - 1) // per, (num_items(Items.Carrot) + PK_STC) // (n * n * get_cost(Entities.Pumpkin)[Items.Carrot] * pc))
+		r = (goal - num_items(Items.Pumpkin) + per - 1) // per
+		rc = (num_items(Items.Carrot) + PK_STC) // (n * n * get_cost(Entities.Pumpkin)[Items.Carrot] * pc)
+		if rc < r:
+			r = rc
+			PK_CX = None
+	if r < 2:
+		PK_CX = None
 	if r >= 2:
 		fan(pk_job, 0, d, d, r)
 	else:
 		fan(pk_job, 0, d, d, 0)
-	if get_entity_type() == Entities.Pumpkin:
+	if PK_CX == 0:
+		# the cactus rounds ran on in pk_job: their last harvest, once every drone is back
+		if get_entity_type() != B3_E_CAC:
+			go_n(0, 0, n)
+		harvest()
+		B3_LT_16 = get_time()
+	elif get_entity_type() == Entities.Pumpkin:
 		p0 = num_items(Items.Pumpkin)
 		harvest()
 		if n == 16 and num_items(Items.Pumpkin) - p0 >= 10000:
-			global B3_LT_16
 			B3_LT_16 = get_time()
 		elif n == 12 and num_items(Items.Pumpkin) - p0 >= 5000:
 			global B3_LT_12
@@ -10273,6 +10322,12 @@ def b3_job16(i, d, a):
 				w0_r = num_items(i_ws)
 		else:
 			go_n(x0, y0, n)
+			if PK_CX != None:
+				tw = get_time() + 30.0
+				while num_unlocked(U_CAC) < 3:
+					if get_time() > tw:
+						return -1
+				w0 = num_items(i_ws)
 			w0_r = num_items(i_ws)
 		if rl == 0:
 			if r == 0:
@@ -11859,6 +11914,14 @@ def b3_job16(i, d, a):
 					while num_items(i_cac) == c_pre:
 						pass
 					w0_r = num_items(i_ws)
+					if B3_BUY:
+						# drone 1 has the most slack: right after a harvest (before any drone
+						# reads the cactus count it waits on) it buys what the cactus pays for,
+						# one a round, so the main buys only the last unlock after the rounds
+						for q in B3_BUYS:
+							if num_unlocked(q[0]) < q[1]:
+								buy(q[0])
+								break
 				if r % 12 == 0:
 					gt = b3_pk(1, 0.0, True, False, East, South, North)
 					go_n(op1_x, op1_y, 16)
@@ -15858,7 +15921,29 @@ def play():
 		nxt = measure()
 		q += 1
 	global bad
+	pw = None
 	if DINO_SH != None:
+		# a 1-cell snake cannot block itself: walk the first leg while the setup drones finish
+		pw = []
+		px0 = x0
+		py0 = y0
+		while px0 != nxt[0]:
+			if px0 < nxt[0]:
+				move(East)
+				px0 += 1
+			else:
+				move(West)
+				px0 -= 1
+			pw.append(IDX[px0][py0])
+		while py0 != nxt[1]:
+			if py0 < nxt[1]:
+				move(North)
+				py0 += 1
+			else:
+				move(South)
+				py0 -= 1
+			pw.append(IDX[px0][py0])
+		nxt = measure()
 		dino_wait_setup()
 		if not DINO_BG[0]:
 			dino_bg()
@@ -15878,10 +15963,17 @@ def play():
 	occ[ch] = 0
 	global hist
 	hist = [ch]
+	k = 0
+	if pw:
+		for c in pw:
+			t += 1
+			occ[c] = t
+		hist += pw
+		ch = pw[-1]
+		k = 1
 	ca = ch
 	ax = 0
 	ay = 0
-	k = 0
 	m = 0
 	cum = 0
 	last = False
@@ -15893,7 +15985,7 @@ def play():
 	tried = -1
 	global bad
 	if HL >= 2:
-		k = 1
+		k += 1
 		ca = IDX[nxt[0]][nxt[1]]
 		h = spawn_drone(helper, ch, ca, t, k, None)
 		r = leg(ch, ca, t, k)
@@ -16772,13 +16864,31 @@ def carrots_for(n):
 
 
 WSB = 60000
+PK_CX = None
+PK_FUSE = 1
+SUN_NEXT = None
+SUN_FUSE = 1
+B3_BUY = 1
+B3_BUYS = [(Unlocks.Dinosaurs, 1), (Unlocks.Dinosaurs, 2), (Unlocks.Dinosaurs, 3), (Unlocks.Dinosaurs, 4), (Unlocks.Mazes, 4), (Unlocks.Dinosaurs, 5)]
+PK_T16 = [15, 0, 11, 9, 2, 5, 6, 10, 13, 4, 1, 8, 3, 12, 7, 14]
 CJ_P = 5
 
 
 def farm(item, amount):
 	global DINO_GOAL
+	global PK_CX
+	global SUN_NEXT
+	if item == Items.Pumpkin and SUN_FUSE and num_unlocked(Unlocks.Cactus) == 2 and num_unlocked(Unlocks.Expand) >= 7 and get_world_size() == 16 and drones() == 16:
+		# Cactus 3's pumpkins: the carrots for their seeds (as below) are grown by the drones
+		# of the power round, each starting on its block as soon as its sunflowers are cut
+		m = LVL_M[num_unlocked(Unlocks.Pumpkins)]
+		k = (amount + 65000 - num_items(Items.Pumpkin) + 1536 * m - 1) // (1536 * m)
+		c = max(512 * m, k * 256 * m * 1.24 + 256)
+		if num_items(Items.Carrot) < c:
+			SUN_NEXT = ({Items.Carrot: c}, {Items.Carrot: c}, {Items.Carrot: c})
 	if item != Items.Gold:
 		power_check()
+	SUN_NEXT = None
 	cells = width() * get_world_size()
 	if item == Items.Hay or item == Items.Wood or item == Items.Carrot:
 		n = with_seeds({item: amount})
@@ -16797,6 +16907,15 @@ def farm(item, amount):
 		if num_unlocked(Unlocks.Cactus) == 2 and num_unlocked(Unlocks.Expand) >= 7:
 			k = (amount - num_items(Items.Pumpkin) + cells * 6 * m - 1) // (cells * 6 * m)
 			c = max(c, k * cells * m * 1.24 + 256)
+			w = num_unlocked(Unlocks.Mazes) >= 3 and num_items(Items.Weird_Substance) < WSB
+			if PK_FUSE and get_world_size() == 16 and drones() == 16 and CJ_P > 0 and num_items(Items.Power) >= 900 and num_items(Items.Weird_Substance) >= 480 and (w or num_items(Items.Weird_Substance) >= 4000):
+				global B3_H
+				global B3_DM
+				B3_H = {'0':0,'1':1,'2':2,'3':3,'4':4,'5':5,'6':6,'7':7,'8':8,'9':9,'a':10,'b':11,'c':12,'d':13,'e':14,'f':15}
+				B3_DM = {'N':North,'E':East,'S':South,'W':West}
+				b = bd_cells_n()
+				y = b * b * LVL_M[3]
+				PK_CX = (w, min((cac_need(0, w) - num_items(Items.Cactus) + y - 1) // y, 65000 // (b * 2 * LVL_M[3])), True, True, True, 0.0)
 		elif num_items(Items.Carrot) < c or num_unlocked(Unlocks.Expand) >= 6:
 			# the seeds of every round this purchase still needs in one go: carrot passes between
 			# pumpkin rounds start on a cleared field
@@ -16820,6 +16939,7 @@ def farm(item, amount):
 		else:
 			carrots_for(c)
 		pumpkin_round(amount)
+		PK_CX = None
 		PK_STC = 0
 		e7 = get_cost(Unlocks.Expand)[Items.Pumpkin]
 		if num_unlocked(Unlocks.Expand) == 6 and num_items(Items.Pumpkin) >= e7 and num_items(Items.Pumpkin) < e7 + PK_RES:
@@ -16843,24 +16963,7 @@ def farm(item, amount):
 			b = bd_cells_n()
 			y = b * b * LVL_M[num_unlocked(Unlocks.Cactus)]
 			if num_unlocked(Unlocks.Cactus) >= 3:
-				a2 = 0
-				dl = num_unlocked(Unlocks.Dinosaurs)
-				cc = get_cost(Unlocks.Dinosaurs)[Items.Cactus]
-				while dl < 5:
-					a2 += cc
-					cc = cc * 6
-					dl += 1
-				ml = num_unlocked(Unlocks.Mazes)
-				mc = get_cost(Unlocks.Mazes)[Items.Cactus]
-				while ml < 5:
-					a2 += mc
-					mc = mc * 6
-					ml += 1
-				a2 += 16384
-				if w:
-					a2 += 68000
-				if a2 > amount:
-					amount = a2
+				amount = cac_need(amount, w)
 			pcap = (num_items(Items.Power) - 100) // drones()
 			if drones() >= 16 and num_items(Items.Power) >= 220:
 				pcap = 999
@@ -16929,6 +17032,27 @@ def farm(item, amount):
 	else:
 		log("no farm for " + str(item))
 		mixed_round(({Items.Hay: 100}, {}))
+
+
+def cac_need(amount, w):
+	# cactus for every Dinosaurs and Mazes level up to 5, the snake's apples and (w) the weird
+	# substance the rounds make
+	a2 = 16384
+	dl = num_unlocked(Unlocks.Dinosaurs)
+	cc = get_cost(Unlocks.Dinosaurs)[Items.Cactus]
+	while dl < 5:
+		a2 += cc
+		cc = cc * 6
+		dl += 1
+	ml = num_unlocked(Unlocks.Mazes)
+	mc = get_cost(Unlocks.Mazes)[Items.Cactus]
+	while ml < 5:
+		a2 += mc
+		mc = mc * 6
+		ml += 1
+	if w:
+		a2 += 68000
+	return max(amount, a2)
 
 
 def add_cost(need, u):
