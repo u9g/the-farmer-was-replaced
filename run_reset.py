@@ -231,7 +231,9 @@ H_STRAW = Hats.Straw_Hat
 
 # 3x3 hay bursts (column 2 grass, after each carrot/bush pass until Grass 2 and 320 hay): stand on
 # one grass cell watered to HB_W (up to HB_WQ tanks, idle before Grass 2) and harvest it as it
-# regrows (0.5 s / (1 + 4 * water)) instead of walking between two dry cells (-9 s whole run)
+# regrows (0.5 s / (1 + 4 * water)) instead of walking between two dry cells (-9 s whole run).
+# The burst cell is (2, 2), a 5-Tree cycle tree (and 4x4 D0 tree) later, so the burst water feeds
+# those trees too; column 2 is walked bush (2, 0) -> South -> burst cell without backtracking.
 HB_WQ = 2
 HB_W = 0.5
 HB_N1 = 20
@@ -634,6 +636,11 @@ def _run_3x3():
 			_c1b = True
 			x = 2
 		else:
+			if _y == 1:
+				if can_harvest():
+					harvest()
+				move(South)
+				_y = 0
 			if _y == 0:
 				if can_harvest():
 					harvest()
@@ -649,64 +656,8 @@ def _run_3x3():
 							harvest()
 						plant(E_BUSH)
 					_b20 = True
-				move(North)
-				if can_harvest():
-					harvest()
-				move(North)
-				if can_harvest():
-					harvest()
-				_y = 2
-			elif _y == 1:
-				if can_harvest():
-					harvest()
-				move(North)
-				if can_harvest():
-					harvest()
-				move(North)
-				if can_harvest():
-					harvest()
-					if num_items(I_WOOD) >= 50 and num_items(I_CAR) >= 70:
-						unlock(U_TREES)
-						break
-					plant(E_BUSH)
-					_b20 = True
-				elif not _b20:
-					_e = get_entity_type()
-					if _e != E_BUSH:
-						if _e:
-							harvest()
-						plant(E_BUSH)
-					_b20 = True
-				_y = 0
-			else:
-				if can_harvest():
-					harvest()
-				move(North)
-				if can_harvest():
-					harvest()
-					if num_items(I_WOOD) >= 50 and num_items(I_CAR) >= 70:
-						unlock(U_TREES)
-						break
-					plant(E_BUSH)
-					_b20 = True
-				elif not _b20:
-					_e = get_entity_type()
-					if _e != E_BUSH:
-						if _e:
-							harvest()
-						plant(E_BUSH)
-					_b20 = True
-				move(North)
-				if can_harvest():
-					harvest()
-				_y = 1
+				move(South)
 			if not _g2 or num_items(I_HAY) < 320:
-				if _y == 2:
-					move(South)
-					_y = 1
-				elif _y == 0:
-					move(North)
-					_y = 1
 				_wq = HB_WQ
 				while _wq > 0 and get_water() < HB_W and num_items(I_WAT) >= 1:
 					use_item(I_WAT)
@@ -730,7 +681,27 @@ def _run_3x3():
 							break
 					elif num_items(I_HAY) >= 320:
 						break
-				_y = get_pos_y()
+			elif can_harvest():
+				harvest()
+			if _y == 2:
+				move(North)
+				if can_harvest():
+					harvest()
+					if num_items(I_WOOD) >= 50 and num_items(I_CAR) >= 70:
+						unlock(U_TREES)
+						break
+					plant(E_BUSH)
+					_b20 = True
+				elif not _b20:
+					_e = get_entity_type()
+					if _e != E_BUSH:
+						if _e:
+							harvest()
+						plant(E_BUSH)
+					_b20 = True
+				_y = 0
+			else:
+				_y = 2
 			x = 0
 		move(East)
 	if not _g2 and num_items(I_HAY) >= 300:
@@ -739,14 +710,10 @@ def _run_3x3():
 	if _g2 and num_items(I_HAY) >= 300:
 		unlock(U_TREES)
 	if num_unlocked(U_TREES) < 2:
-		_go3(2, 1)
-		if get_ground_type() == G_SOIL:
-			till()
-		move(North)
+		_go3(2, 2)
 		if get_ground_type() == G_SOIL:
 			till()
 		while num_unlocked(U_TREES) < 2:
-			move(South)
 			while not can_harvest():
 				pass
 			harvest()
@@ -756,18 +723,6 @@ def _run_3x3():
 					_g2 = True
 				else:
 					unlock(U_TREES)
-					break
-			move(North)
-			while not can_harvest():
-				pass
-			harvest()
-			if num_items(I_HAY) >= 300:
-				if not _g2:
-					unlock(U_GRASS)
-					_g2 = True
-				else:
-					unlock(U_TREES)
-					break
 	# Unrolled 7-move 5-Tree non-adjacent torus cycle on 3x3:
 	_go3(0, 0)
 	_w2 = num_unlocked(Unlocks.Watering) >= 2
