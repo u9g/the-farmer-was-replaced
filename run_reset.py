@@ -4388,9 +4388,6 @@ def pk_job(i, d, a):
 		next_t.append(0)
 	else:
 		next_t.append(-1)
-		if loop_mode == 2:
-			pdir.append(step_dir(px[L - 1], py[L - 1], px[L - 1], py[0]))
-			pdir.append(step_dir(px[L - 1], py[0], px[0], py[0]))
 	first = True
 	while True:
 		pk_pass(px, py, L, seed, i, n, a, pdir, first, next_t, pdir_init, all_t)
@@ -4419,42 +4416,30 @@ def pk_job(i, d, a):
 
 
 def pk_pass(px, py, L, seed, i, n, a, pdir, first, next_t, pdir_init, all_t):
-	t0 = get_time()
-	i_pk = I_PK
-	p0 = num_items(i_pk)
-	e_pk = E_PK
-	e_dp = E_DP
-	g_soil = G_SOIL
-	i_car = I_CAR
-	i_wat = I_WAT
-	i_frt = I_FRT
-	wlo = PK_WLO
+	p0 = num_items(I_PK)
 	Lm1 = L - 1
-	wg = 1 + (i % 3)
-	if (n <= 8 and L >= 18) or n >= 12:
-		wg = 1
-	wwg = wg
+	wwg = 1
 	if n == 12 and num_unlocked(U_MF) >= 4 and num_unlocked(U_EXP) == 6:
 		wwg = 125
 	if first:
 		todo = []
 		for t in range(L):
 			e = get_entity_type()
-			if e != e_pk:
-				if e == e_dp:
-					if not plant(e_pk):
+			if e != E_PK:
+				if e == E_DP:
+					if not plant(E_PK):
 						return 0
 				else:
 					if e:
 						harvest()
-					if num_items(i_car) < seed:
+					if num_items(I_CAR) < seed:
 						return 0
-					if get_ground_type() != g_soil:
+					if get_ground_type() != G_SOIL:
 						till()
-					plant(e_pk)
-				if get_water() < wlo:
-					if num_items(i_wat) >= wwg:
-						use_item(i_wat)
+					plant(E_PK)
+				if get_water() < PK_WLO:
+					if num_items(I_WAT) >= wwg:
+						use_item(I_WAT)
 				todo.append(t)
 			elif not can_harvest():
 				todo.append(t)
@@ -4462,51 +4447,43 @@ def pk_pass(px, py, L, seed, i, n, a, pdir, first, next_t, pdir_init, all_t):
 				move(pdir[t])
 	else:
 		for d_m in pdir_init:
-			if not plant(e_pk):
+			if not plant(E_PK):
 				return 0
-			if get_water() < wlo:
-				if num_items(i_wat) >= wwg:
-					use_item(i_wat)
+			if get_water() < PK_WLO:
+				if num_items(I_WAT) >= wwg:
+					use_item(I_WAT)
 			move(d_m)
-		if not plant(e_pk):
+		if not plant(E_PK):
 			return 0
-		if get_water() < wlo:
-			if num_items(i_wat) >= wwg:
-				use_item(i_wat)
+		if get_water() < PK_WLO:
+			if num_items(I_WAT) >= wwg:
+				use_item(I_WAT)
 		todo = all_t + []
 	at = Lm1
 	gx = GO_X[n]
 	gy = GO_Y[n]
-	ft = PK_FT
-	fa = PK_FA
-	allow_f = n <= 8 or L <= 16 or num_items(I_WS) < 100
-	if n == 8 and L == 16:
-		ft = 2.8
+	t0 = get_time()
+	fa = 2
+	allow_f = True
+	_fr = num_items(I_FRT)
+	_r = a
+	if _r < 1:
+		_r = 1
+	if n < 8:
+		ft = 2.0
+	elif n == 8 and L == 16:
+		ft = 2.2
+	elif n == 12 and L > 16:
+		ft = 3.0
 	elif n == 12 and L <= 16:
-		_fr = num_items(i_frt)
-		if _fr >= 35:
-			ft = 2.4
-			fa = 2
-		elif _fr >= 26:
-			ft = 3.0
-			fa = 1
-		else:
-			ft = 4.2
-			fa = 2
+		ft = 3.2 - min(1.1, max(0, _fr - 18) / (_r * 4.0))
 	elif n >= 16:
-		_fr = num_items(i_frt)
 		if a <= 1:
-			ft = 2.2
-			fa = 2
-		elif a == 2 and _fr >= 5:
-			ft = 3.2
-			fa = 2
-		elif _fr >= 28:
-			ft = 3.4
-			fa = 2
+			ft = 1.4
 		else:
-			ft = 4.2
-			fa = 2
+			ft = 3.6 - min(1.0, _fr / (a * 5.0))
+	else:
+		ft = 1.8
 	tf = t0 + ft
 	w_lt16 = n < 16
 	w_hi = 4
@@ -4540,43 +4517,44 @@ def pk_pass(px, py, L, seed, i, n, a, pdir, first, next_t, pdir_init, all_t):
 						for _d in gy[dy]:
 							move(_d)
 				at = t
+				if can_harvest():
+					continue
 				e = get_entity_type()
-				if e == e_pk:
-					if not can_harvest():
-						if chk_w:
-							if get_water() < 0.25:
-								if num_items(i_wat) >= wwg:
-									use_item(i_wat)
-						nt.append(t)
+				if e == E_PK:
+					if chk_w:
+						if get_water() < 0.25:
+							if num_items(I_WAT) >= wwg:
+								use_item(I_WAT)
+					nt.append(t)
 				else:
-					if e != e_dp:
+					if e != E_DP:
 						if not e:
 							if a_pos:
-								if num_items(i_pk) > p0:
+								if num_items(I_PK) > p0:
 									continue
 						else:
 							harvest()
-						if get_ground_type() != g_soil:
+						if get_ground_type() != G_SOIL:
 							till()
-					if not plant(e_pk):
+					if not plant(E_PK):
 						return 0
 					_w = get_water()
 					if _w < 0.5:
-						_s = num_items(i_wat)
+						_s = num_items(I_WAT)
 						if _s >= wwg:
 							if _s >= w_hi:
 								if _s < w_cap:
 									if _w < 0.25:
-										use_item(i_wat, 2)
+										use_item(I_WAT, 2)
 									else:
-										use_item(i_wat)
+										use_item(I_WAT)
 								else:
 									if _w < 0.25:
-										use_item(i_wat, 3)
+										use_item(I_WAT, 3)
 									else:
-										use_item(i_wat, 2)
+										use_item(I_WAT, 2)
 							elif w_lt16 or _w < 0.25:
-								use_item(i_wat)
+								use_item(I_WAT)
 					nt.append(t)
 		else:
 			for t in todo:
@@ -4593,69 +4571,74 @@ def pk_pass(px, py, L, seed, i, n, a, pdir, first, next_t, pdir_init, all_t):
 							move(_d)
 				at = t
 				while True:
+					if can_harvest():
+						break
 					e = get_entity_type()
-					if e == e_pk:
-						if can_harvest():
-							break
+					if e == E_PK:
 						if alone:
 							if get_water() < 0.25:
-								if num_items(i_wat) >= wwg:
-									use_item(i_wat)
+								if num_items(I_WAT) >= wwg:
+									use_item(I_WAT)
 							if not fert:
 								if allow_f:
 									if get_time() >= tf:
 										fert = True
 							if fert:
-								if num_items(i_frt) >= wg:
-									use_item(i_frt)
+								if num_items(I_FRT) >= 1:
+									use_item(I_FRT)
 						else:
 							if fert:
-								if num_items(i_frt) >= wg:
-									use_item(i_frt)
+								if num_items(I_FRT) >= 1:
+									if get_water() < 0.25 and num_items(I_WAT) >= wwg:
+										use_item(I_WAT)
+									use_item(I_FRT)
 									continue
 							nt.append(t)
 							break
 					else:
-						if e != e_dp:
+						if e != E_DP:
 							if not e:
 								if a_pos:
-									if num_items(i_pk) > p0:
+									if num_items(I_PK) > p0:
 										break
 							else:
 								harvest()
-							if get_ground_type() != g_soil:
+							if get_ground_type() != G_SOIL:
 								till()
-						if not plant(e_pk):
+						if not plant(E_PK):
 							return 0
 						_w = get_water()
-						if _w < 0.5:
-							_s = num_items(i_wat)
+						if fert and num_items(I_FRT) >= 1:
+							if _w < 0.25 and num_items(I_WAT) >= wwg:
+								use_item(I_WAT)
+						elif _w < 0.5:
+							_s = num_items(I_WAT)
 							if _s >= wwg:
 								if _s >= w_hi:
 									if _s < w_cap:
 										if _w < 0.25:
-											use_item(i_wat, 2)
+											use_item(I_WAT, 2)
 										else:
-											use_item(i_wat)
+											use_item(I_WAT)
 									else:
 										if _w < 0.25:
-											use_item(i_wat, 3)
+											use_item(I_WAT, 3)
 										else:
-											use_item(i_wat, 2)
+											use_item(I_WAT, 2)
 								elif w_lt16 or _w < 0.25:
-									use_item(i_wat)
+									use_item(I_WAT)
 						if alone:
 							if not fert:
 								if allow_f:
 									if get_time() >= tf:
 										fert = True
 							if fert:
-								if num_items(i_frt) >= wg:
-									use_item(i_frt)
+								if num_items(I_FRT) >= 1:
+									use_item(I_FRT)
 						else:
 							if fert:
-								if num_items(i_frt) >= wg:
-									use_item(i_frt)
+								if num_items(I_FRT) >= 1:
+									use_item(I_FRT)
 									continue
 							nt.append(t)
 							break
