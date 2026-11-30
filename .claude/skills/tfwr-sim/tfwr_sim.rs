@@ -9757,7 +9757,8 @@ impl Sim {
                     }
                 }
                 let w = self.num_unlocked("watering");
-                self.start_timer(TimerFn::ReceiveWater, dur_from_seconds(20.0 / (1i64 << w) as f64));
+                let rate = self.tweak.water_rate.max(1e-6);
+                self.start_timer(TimerFn::ReceiveWater, dur_from_seconds(20.0 / ((1i64 << w) as f64 * rate)));
             }
             TimerFn::ReceiveFertilizer => {
                 if self.num_unlocked("fertilizer") > 0 {
@@ -10370,6 +10371,11 @@ impl Sim {
                 let r = if crn { self.random_water.next_double() } else { self.random_various.next_double() };
                 if r < 0.1 {
                     let w = self.cells[self.idx(k, j)].water_volume;
+                    if w > 0.0 {
+                        if let Some(a) = &mut self.audit {
+                            a.water_decayed += w * 0.01 / 0.25;
+                        }
+                    }
                     self.set_water_volume(k, j, w * 0.99);
                 }
             }
@@ -10520,12 +10526,27 @@ impl Sim {
     }
 
     fn grow_time_factor(&self, e: &E) -> f64 {
-        let (x, y, class) = {
+        let (x, y, class, name) = {
             let b = e.borrow();
-            (b.x, b.y, b.class)
+            (b.x, b.y, b.class, b.so.name)
         };
         let mut num = 1.0;
-        if self.tweak.full_water {
+        let crop_bit = match name {
+            "grass" => 1u8 << 0,
+            "bush" => 1u8 << 1,
+            "tree" => 1u8 << 2,
+            "carrot" => 1u8 << 3,
+            "sunflower" => 1u8 << 4,
+            "pumpkin" => 1u8 << 5,
+            "cactus" => 1u8 << 6,
+            _ => 0u8,
+        };
+        let poly = self.num_unlocked("polyculture") > 0;
+        let full_w = self.tweak.full_water
+            || (self.tweak.water_crop_mask & crop_bit) != 0
+            || (self.tweak.water_pre && !poly)
+            || (self.tweak.water_post && poly);
+        if full_w {
             num += 4.0;
         } else {
             num += self.cells[self.idx(x, y)].water_volume * 4.0;
@@ -11774,6 +11795,71 @@ impl Sim {
                 dino.tail.back().unwrap().borrow_mut().can_move_to = true;
             }
         }
+        let mut bfs_next: Option<u64> = None;
+        if on_apple {
+            if let Some(t) = &dino.target {
+                if self.audit.is_some() {
+                    let next = {
+                        let b = t.borrow();
+                        (b.x, b.y)
+                    };
+                    let wx = self.wx;
+                    let wy = self.wy;
+                    let sz = (wx * wy) as usize;
+                    let mut clear_at = vec![0i32; sz];
+                    let tlen = dino.tail.len() as i32;
+                    for (idx, seg) in dino.tail.iter().enumerate() {
+                        let sb = seg.borrow();
+                        let sx = sb.x;
+                        let sy = sb.y;
+                        if sx >= 0 && sy >= 0 && sx < wx && sy < wy {
+                            // idx=0 is closest to head (clears last, at step tlen); idx=tlen-1 is tip (clears at step 1)
+                            clear_at[(sx + sy * wx) as usize] = tlen - idx as i32;
+                        }
+                    }
+                    let mut dist = vec![-1i32; sz];
+                    let mut q = VecDeque::new();
+                    if new_pos.0 >= 0 && new_pos.1 >= 0 && new_pos.0 < wx && new_pos.1 < wy {
+                        let si = (new_pos.0 + new_pos.1 * wx) as usize;
+                        dist[si] = 0;
+                        q.push_back(new_pos);
+                    }
+                    let mut found = -1i32;
+                    while let Some((cx, cy)) = q.pop_front() {
+                        let d0 = dist[(cx + cy * wx) as usize];
+                        if (cx, cy) == next {
+                            found = d0;
+                            break;
+                        }
+                        let nd = d0 + 1;
+                        for (dx, dy) in DIRS {
+                            let nx = cx + dx;
+                            let ny = cy + dy;
+                            if nx >= 0 && ny >= 0 && nx < wx && ny < wy {
+                                let ni = (nx + ny * wx) as usize;
+                                if dist[ni] == -1 && nd >= clear_at[ni] {
+                                    dist[ni] = nd;
+                                    q.push_back((nx, ny));
+                                }
+                            }
+                        }
+                    }
+                    if found >= 0 {
+                        bfs_next = Some(found as u64);
+                    } else {
+                        let md = ((next.0 - new_pos.0).abs() + (next.1 - new_pos.1).abs()) as u64;
+                        bfs_next = Some(md);
+                    }
+                }
+            }
+        }
+        if let Some(bd) = bfs_next {
+            if let Some(a) = &mut self.audit {
+                if let Some(ad) = &mut a.active_dino {
+                    ad.next_bfs = Some(bd);
+                }
+            }
+        }
         let retarget = matches!(&dino.target, Some(t) if t.borrow().apple_next_pos == old_pos);
         if retarget {
             let mut target_pos2 = (0, 0);
@@ -12743,7 +12829,7 @@ impl Sim {
             }
             SE::UseItem(item, num3) => {
                 let id = item_id(item);
-                let free_w = item == "water" && self.tweak.free_water;
+                let free_w = (item == "water" && self.tweak.free_water) || (item == "fertilizer" && self.tweak.free_fert);
                 if !free_w && self.items[id] < num3 as f64 {
                     self.sh.warn(format!("warning_no_item_to_use [Items.{}]", to_upper_snake(item)));
                     ret = Some(V::Bool(false));
@@ -13192,13 +13278,18 @@ struct Tweak {
     /// --tweak poly_comp=1 / pre_comp=1: ceiling check for companion hit rate
     poly_comp: bool,
     pre_comp: bool,
-    /// --tweak water=1 / free_water=1: ceiling checks for watering
+    /// --tweak water=1 / free_water=1 / water.<crop>=1 / water.pre=1 / water.post=1 / free_fert=1 / water_rate=F
     full_water: bool,
     free_water: bool,
+    water_crop_mask: u8,
+    water_pre: bool,
+    water_post: bool,
+    free_fert: bool,
+    water_rate: f64,
 }
 impl Tweak {
     fn none() -> Tweak {
-        Tweak { speed: 1.0, compute: 1.0, ascale: 1.0, grow: 1.0, power: 1.0, yields: false, yield_mul: vec![1.0; ITEM_NAMES.len()], yield_carry: vec![0.0; ITEM_NAMES.len()], costs: false, cost_mul: vec![1.0; ITEM_NAMES.len()], until: None, crn: false, poly_comp: false, pre_comp: false, full_water: false, free_water: false }
+        Tweak { speed: 1.0, compute: 1.0, ascale: 1.0, grow: 1.0, power: 1.0, yields: false, yield_mul: vec![1.0; ITEM_NAMES.len()], yield_carry: vec![0.0; ITEM_NAMES.len()], costs: false, cost_mul: vec![1.0; ITEM_NAMES.len()], until: None, crn: false, poly_comp: false, pre_comp: false, full_water: false, free_water: false, water_crop_mask: 0, water_pre: false, water_post: false, free_fert: false, water_rate: 1.0 }
     }
     #[inline]
     fn action_scale(&self) -> f64 {
@@ -13225,6 +13316,18 @@ impl Tweak {
                 "pre_comp" => self.pre_comp = f > 0.0,
                 "water" => self.full_water = f > 0.0,
                 "free_water" => self.free_water = f > 0.0,
+                "free_fert" => self.free_fert = f > 0.0,
+                "water_rate" => self.water_rate *= f,
+                "water.grass" => if f > 0.0 { self.water_crop_mask |= 1 << 0; },
+                "water.bush" => if f > 0.0 { self.water_crop_mask |= 1 << 1; },
+                "water.tree" => if f > 0.0 { self.water_crop_mask |= 1 << 2; },
+                "water.carrot" => if f > 0.0 { self.water_crop_mask |= 1 << 3; },
+                "water.sunflower" => if f > 0.0 { self.water_crop_mask |= 1 << 4; },
+                "water.pumpkin" => if f > 0.0 { self.water_crop_mask |= 1 << 5; },
+                "water.cactus" => if f > 0.0 { self.water_crop_mask |= 1 << 6; },
+                "water.mixed" => if f > 0.0 { self.water_crop_mask |= 0b1111; },
+                "water.pre" => self.water_pre = f > 0.0,
+                "water.post" => self.water_post = f > 0.0,
                 _ => match (k.split_once('.'), k.split_once('.').and_then(|(_, n)| ITEM_NAMES.iter().position(|x| *x == n))) {
                     (Some(("yield", _)), Some(id)) => {
                         self.yield_mul[id] *= f;
@@ -14340,6 +14443,7 @@ struct DinoBucket {
     apples: u64,
     moves: u64,
     sum_manhattan: u64,
+    sum_bfs: u64,
     sum_actual: u64,
     time: f64,
     move_time: f64,
@@ -14350,6 +14454,7 @@ impl DinoBucket {
         self.apples += o.apples;
         self.moves += o.moves;
         self.sum_manhattan += o.sum_manhattan;
+        self.sum_bfs += o.sum_bfs;
         self.sum_actual += o.sum_actual;
         self.time += o.time;
         self.move_time += o.move_time;
@@ -14363,6 +14468,7 @@ struct DinoAgg {
     total_moves: u64,
     total_time: f64,
     sum_manhattan: u64,
+    sum_bfs: u64,
     sum_actual_moves: u64,
     bones: f64,
     buckets: [DinoBucket; DINO_BUCKETS],
@@ -14376,6 +14482,7 @@ impl DinoAgg {
         self.total_moves += o.total_moves;
         self.total_time += o.total_time;
         self.sum_manhattan += o.sum_manhattan;
+        self.sum_bfs += o.sum_bfs;
         self.sum_actual_moves += o.sum_actual_moves;
         self.bones += o.bones;
         for i in 0..DINO_BUCKETS {
@@ -14395,10 +14502,12 @@ struct ActiveDino {
     last_apple_t: f64,
     head_at_spawn: (i32, i32),
     apple_pos: Option<(i32, i32)>,
+    next_bfs: Option<u64>,
     moves_since_spawn: u64,
     apples: u64,
     total_moves: u64,
     sum_manhattan: u64,
+    sum_bfs: u64,
     sum_actual_moves: u64,
     buckets: [DinoBucket; DINO_BUCKETS],
 }
@@ -14506,6 +14615,7 @@ struct Audit {
     boundaries: Vec<BoundarySnap>,
     last_boundary_time: f64,
     last_boundary_produced: Items,
+    water_decayed: f64,
 }
 
 struct AuditOut {
@@ -14519,6 +14629,7 @@ struct AuditOut {
     unlock_spent_pre: Items,
     seed_use_spent_pre: Items,
     end_items: Items,
+    water_decayed: f64,
     boundaries: Vec<BoundarySnap>,
     crops: [[CropAudit; 7]; 2],
     phase_crops: Vec<((i32, bool, i32, i32), [CropAudit; 4])>,
@@ -14589,6 +14700,7 @@ impl Audit {
             boundaries: Vec::new(),
             last_boundary_time: 0.0,
             last_boundary_produced: empty_items(),
+            water_decayed: 0.0,
         }
     }
     fn mark_acted(&mut self, di: usize) {
@@ -14624,10 +14736,12 @@ impl Audit {
             last_apple_t: t,
             head_at_spawn: head,
             apple_pos: Some(next_apple),
+            next_bfs: None,
             moves_since_spawn: 0,
             apples: 0,
             total_moves: 0,
             sum_manhattan: 0,
+            sum_bfs: 0,
             sum_actual_moves: 0,
             buckets: std::array::from_fn(|_| DinoBucket::default()),
         });
@@ -14645,15 +14759,19 @@ impl Audit {
                 if d.apples > 0 {
                     if let Some(ap) = d.apple_pos {
                         let md = ((ap.0 - d.head_at_spawn.0).abs() + (ap.1 - d.head_at_spawn.1).abs()) as u64;
+                        let bd = d.next_bfs.unwrap_or(md).max(md);
                         d.sum_manhattan += md;
+                        d.sum_bfs += bd;
                         d.sum_actual_moves += d.moves_since_spawn;
                         d.buckets[bi].sum_manhattan += md;
+                        d.buckets[bi].sum_bfs += bd;
                         d.buckets[bi].sum_actual += d.moves_since_spawn;
                     }
                 }
                 d.apples += 1;
                 d.head_at_spawn = new_pos;
                 d.apple_pos = next_apple;
+                d.next_bfs = None;
                 d.moves_since_spawn = 1;
             } else {
                 d.moves_since_spawn += 1;
@@ -14673,6 +14791,7 @@ impl Audit {
                 s.apples += d.apples;
                 s.moves += d.total_moves;
                 s.sum_manhattan += d.sum_manhattan;
+                s.sum_bfs += d.sum_bfs;
                 s.sum_actual += d.sum_actual_moves;
                 s.time += (t - d.start_t).max(0.0);
                 s.move_time += d.buckets.iter().map(|b| b.move_time).sum::<f64>();
@@ -14682,6 +14801,7 @@ impl Audit {
             self.dino.total_moves += d.total_moves;
             self.dino.total_time += (t - d.start_t).max(0.0);
             self.dino.sum_manhattan += d.sum_manhattan;
+            self.dino.sum_bfs += d.sum_bfs;
             self.dino.sum_actual_moves += d.sum_actual_moves;
             self.dino.bones += bones;
             for i in 0..DINO_BUCKETS {
@@ -15245,6 +15365,7 @@ impl Sim {
             unlock_spent_pre: a.unlock_spent_pre,
             seed_use_spent_pre: a.seed_use_spent_pre,
             end_items: self.items.clone(),
+            water_decayed: a.water_decayed,
             boundaries: a.boundaries,
             crops: a.crops,
             phase_crops: a.phase_crops.into_iter().collect(),
@@ -15325,6 +15446,10 @@ fn audit_report(script: &std::path::Path, outs: &[&AuditOut]) {
                 pct(end_items[id], produced[id])
             );
         }
+    }
+    let w_dec: f64 = outs.iter().map(|o| o.water_decayed).sum::<f64>() / n;
+    if w_dec > 0.5 {
+        println!("  [water evaporation: {:.1} tank-equivalents decayed from soil ({} of used)]", w_dec, pct(w_dec, seed_use_spent[item_id("water")]));
     }
     if poly_t_cnt > 0.0 {
         println!("  [Pre-Polyculture vs Post-Polyculture, poly unlocked at {}]", pdur(poly_t_sum / poly_t_cnt));
@@ -15747,32 +15872,37 @@ fn audit_report(script: &std::path::Path, outs: &[&AuditOut]) {
     let d_ap = dino.apples as f64 / n;
     let d_mv = dino.total_moves as f64 / n;
     let d_man = dino.sum_manhattan as f64 / n;
+    let d_bfs = dino.sum_bfs as f64 / n;
     let d_act = dino.sum_actual_moves as f64 / n;
     println!(
-        "  snakes {:.1}, apples {:.0}, time {}, total_moves {:.0}, per-apple: manhattan {:.2} vs actual {:.2} (ratio {:.2}x, excess {:.0} moves)",
+        "  snakes {:.1}, apples {:.0}, time {}, total_moves {:.0}, per-apple: manh {:.2}, bfs {:.2} vs act {:.2} ({:.2}x manh, {:.2}x bfs, excess {:.0} vs bfs)",
         dino.snakes as f64 / n,
         d_ap,
         pdur(dino.total_time / n),
         d_mv,
         if d_ap > 0.0 { d_man / d_ap } else { 0.0 },
+        if d_ap > 0.0 { d_bfs / d_ap } else { 0.0 },
         if d_ap > 0.0 { d_act / d_ap } else { 0.0 },
         if d_man > 0.0 { d_act / d_man } else { 0.0 },
-        (d_act - d_man).max(0.0)
+        if d_bfs > 0.0 { d_act / d_bfs } else { 0.0 },
+        (d_act - d_bfs).max(0.0)
     );
     for (i, s) in dino.per_snake.iter().enumerate() {
         let sap = s.apples as f64 / n;
         if sap < 0.05 { continue; }
         let sman = s.sum_manhattan as f64 / n;
+        let sbfs = s.sum_bfs as f64 / n;
         let sact = s.sum_actual as f64 / n;
         println!(
-            "    snake #{}: apples {:.1}, time {}, moves {:.0}, manh {:.2} vs act {:.2} ({:.2}x)",
+            "    snake #{}: apples {:.1}, time {}, moves {:.0}, manh {:.2}, bfs {:.2} vs act {:.2} ({:.2}x bfs)",
             i + 1,
             sap,
             pdur(s.time / n),
             s.moves as f64 / n,
             if sap > 0.0 { sman / sap } else { 0.0 },
+            if sap > 0.0 { sbfs / sap } else { 0.0 },
             if sap > 0.0 { sact / sap } else { 0.0 },
-            if sman > 0.0 { sact / sman } else { 0.0 }
+            if sbfs > 0.0 { sact / sbfs } else { 0.0 }
         );
     }
     let multi: Vec<String> = outs.iter().enumerate()
@@ -15787,19 +15917,23 @@ fn audit_report(script: &std::path::Path, outs: &[&AuditOut]) {
     }
     let blabels = ["k<20", "k 20-39", "k 40-59", "k 60-79", "k 80-119", "k 120-159", "k 160-199", "k>=200"];
     let mut tot_ceil = 0.0;
+    let mut tot_bfs_ceil = 0.0;
     for (bi, lbl) in blabels.iter().enumerate() {
         let b = &dino.buckets[bi];
         let bap = b.apples as f64 / n;
         if bap < 0.1 { continue; }
         let bman = b.sum_manhattan as f64 / n;
+        let bbfs = b.sum_bfs as f64 / n;
         let bact = b.sum_actual as f64 / n;
         let bt = b.time / n;
         let bmt = b.move_time / n;
         let bct = (bt - bmt).max(0.0);
         let save_ceil = if bact > 0.0 { bmt * (1.0 - (bman / bact).min(1.0)) } else { 0.0 };
+        let bfs_ceil = if bact > 0.0 { bmt * (1.0 - (bbfs / bact).min(1.0)) } else { 0.0 };
         tot_ceil += save_ceil;
+        tot_bfs_ceil += bfs_ceil;
         println!(
-            "    {:<9}: apples {:>5.1}, time {:>6} (mv {:>5} + cmp {:>4}), moves {:>5.0}, manh {:>5.2} vs act {:>5.2} ({:.2}x, excess {:>4.0}, manhSave~{:>4.1}s)",
+            "    {:<9}: apples {:>5.1}, time {:>6} (mv {:>5} + cmp {:>4}), moves {:>5.0}, manh {:>5.2}, bfs {:>5.2} vs act {:>5.2} ({:.2}x bfs, bfsSave~{:>4.1}s)",
             lbl,
             bap,
             pdur(bt),
@@ -15807,13 +15941,13 @@ fn audit_report(script: &std::path::Path, outs: &[&AuditOut]) {
             pdur(bct),
             b.moves as f64 / n,
             if bap > 0.0 { bman / bap } else { 0.0 },
+            if bap > 0.0 { bbfs / bap } else { 0.0 },
             if bap > 0.0 { bact / bap } else { 0.0 },
-            if bman > 0.0 { bact / bman } else { 0.0 },
-            (bact - bman).max(0.0),
-            save_ceil
+            if bbfs > 0.0 { bact / bbfs } else { 0.0 },
+            bfs_ceil
         );
     }
-    println!("    [total move-time above Manhattan lower bound: {:.1}s]", tot_ceil);
+    println!("    [total move-time above lower bound: {:.1}s vs manh, {:.1}s vs body-aware BFS]", tot_ceil, tot_bfs_ceil);
 
     // 7. Pumpkins & Cactus
     let pk_dead: f64 = outs.iter().map(|o| o.pumpkin_dead as f64).sum::<f64>() / n;
@@ -16256,7 +16390,7 @@ fn run_once(cfg: &Config, seed: i32) -> R<RunResult> {
     if cfg.tweak.crn {
         sim.enable_crn(seed);
     }
-    if cfg.tweak.speed != 1.0 || cfg.tweak.compute != 1.0 || cfg.tweak.grow != 1.0 || cfg.tweak.power != 1.0 || cfg.tweak.yields || cfg.tweak.costs || cfg.tweak.until.is_some() || cfg.tweak.poly_comp || cfg.tweak.pre_comp || cfg.tweak.full_water || cfg.tweak.free_water {
+    if cfg.tweak.speed != 1.0 || cfg.tweak.compute != 1.0 || cfg.tweak.grow != 1.0 || cfg.tweak.power != 1.0 || cfg.tweak.yields || cfg.tweak.costs || cfg.tweak.until.is_some() || cfg.tweak.poly_comp || cfg.tweak.pre_comp || cfg.tweak.full_water || cfg.tweak.free_water || cfg.tweak.water_crop_mask != 0 || cfg.tweak.water_pre || cfg.tweak.water_post || cfg.tweak.free_fert || cfg.tweak.water_rate != 1.0 {
         sim.tweak = cfg.tweak.clone();
         let sf = sim.speed_factor;
         sim.change_execution_speed(sf);
