@@ -2069,6 +2069,45 @@ def mz_serve_1d(goal, per, cost, g0):
 	lms = []
 	has_lms = False
 	pt = pd
+	def _ph(cell, c, n, prb, adj, new_us):
+		pr = prb[cell]
+		keep = []
+		hit_c = False
+		for _d0 in pr:
+			if can_move(_d0):
+				if _d0 == North:
+					rd2 = South
+					y = cell + n
+				elif _d0 == East:
+					rd2 = West
+					y = cell + 1
+				elif _d0 == South:
+					rd2 = North
+					y = cell - n
+				else:
+					rd2 = East
+					y = cell - 1
+				adj[cell].append((y, rd2, _d0))
+				adj[y].append((cell, _d0, rd2))
+				new_us.append(cell)
+				py_p = prb[y]
+				if py_p:
+					if rd2 in py_p:
+						py_p.remove(rd2)
+					if not py_p:
+						prb[y] = None
+				if y == c:
+					hit_c = True
+					_hd = _d0
+			else:
+				keep.append(_d0)
+		if keep:
+			prb[cell] = keep
+		else:
+			prb[cell] = None
+		if hit_c:
+			move(_hd)
+		return hit_c
 	while True:
 		t = measure()
 		if not t:
@@ -2081,273 +2120,63 @@ def mz_serve_1d(goal, per, cost, g0):
 		b = c
 		da = dp[a]
 		db = dp[b]
+		use_g0 = False
 		if not has_lms:
-			if solves < 6 or solves >= 44 or solves % 2 != 0:
+			do_prb = solves >= 6 and solves < 44 and solves % 2 == 0
+			d2 = dp
+			pt2 = pt
+		else:
+			best_d = 999
+			best_lm = None
+			for _d2, _pt2 in lms:
+				dv = _d2[cur] + _d2[c]
+				if dv < best_d:
+					best_d = dv
+					best_lm = (_d2, _pt2)
+			d2, pt2 = best_lm
+			do_prb = solves < 44 and solves % 2 == 0
+			_rem = best_d - abs(da - db)
+			if _rem >= 0:
+				up = []
 				down = []
-				while da > db:
-					a, _rm, _fm = pt[a]
-					move(_rm)
-					da -= 1
-				while db > da:
-					b, _rm, _fm = pt[b]
-					down.append(_fm)
-					db -= 1
-				while a != b:
-					a, _rm, _fm = pt[a]
-					move(_rm)
-					b, _rm, _fm = pt[b]
-					down.append(_fm)
-				for _d in down[::-1]:
-					move(_d)
-				cur = c
-			else:
-				new_us = None
-				down = []
-				_hit_c = False
-				while da > db:
-					a, _rm, _fm = pt[a]
-					move(_rm)
-					da -= 1
-					pr = prb[a]
-					if pr:
-						_hit = False
-						for _d0 in pr:
-							if can_move(_d0):
-								_hit = True
-								break
-						if _hit:
-							keep = []
-							for _d0 in pr:
-								if can_move(_d0):
-									if _d0 == North:
-										rd2 = South
-										y = a + n
-									elif _d0 == East:
-										rd2 = West
-										y = a + 1
-									elif _d0 == South:
-										rd2 = North
-										y = a - n
-									else:
-										rd2 = East
-										y = a - 1
-									adj[a].append((y, rd2, _d0))
-									adj[y].append((a, _d0, rd2))
-									if new_us == None:
-										new_us = [a]
-									else:
-										new_us.append(a)
-									py_p = prb[y]
-									if py_p:
-										if rd2 in py_p:
-											py_p.remove(rd2)
-										if not py_p:
-											prb[y] = None
-									if y == c:
-										_hit_c = True
-										_hd = _d0
-								else:
-									keep.append(_d0)
-							if keep:
-								prb[a] = keep
-							else:
-								prb[a] = None
-							if _hit_c:
-								move(_hd)
-								break
-				if not _hit_c:
+				if do_prb:
+					while da > db:
+						a, _rm, _fm = pt[a]
+						up.append((_rm, a))
+						da -= 1
 					while db > da:
 						_bp = b
 						b, _rm, _fm = pt[b]
 						down.append((_fm, _bp))
 						db -= 1
-					while a != b:
+					while a != b and _rem >= 2:
 						a, _rm, _fm = pt[a]
-						move(_rm)
+						up.append((_rm, a))
 						_bp = b
 						b, _rm, _fm = pt[b]
 						down.append((_fm, _bp))
-						pr = prb[a]
-						if pr:
-							_hit = False
-							for _d0 in pr:
-								if can_move(_d0):
-									_hit = True
-									break
-							if _hit:
-								keep = []
-								for _d0 in pr:
-									if can_move(_d0):
-										if _d0 == North:
-											rd2 = South
-											y = a + n
-										elif _d0 == East:
-											rd2 = West
-											y = a + 1
-										elif _d0 == South:
-											rd2 = North
-											y = a - n
-										else:
-											rd2 = East
-											y = a - 1
-										adj[a].append((y, rd2, _d0))
-										adj[y].append((a, _d0, rd2))
-										if new_us == None:
-											new_us = [a]
-										else:
-											new_us.append(a)
-										py_p = prb[y]
-										if py_p:
-											if rd2 in py_p:
-												py_p.remove(rd2)
-											if not py_p:
-												prb[y] = None
-										if y == c:
-											_hit_c = True
-											_hd = _d0
-									else:
-										keep.append(_d0)
-								if keep:
-									prb[a] = keep
-								else:
-									prb[a] = None
-								if _hit_c:
-									move(_hd)
-									break
-				if not _hit_c:
-					for _mv, cur in down[::-1]:
-						move(_mv)
-						pr = prb[cur]
-						if pr:
-							_hit = False
-							for _d0 in pr:
-								if can_move(_d0):
-									_hit = True
-									break
-							if _hit:
-								keep = []
-								for _d0 in pr:
-									if can_move(_d0):
-										if _d0 == North:
-											rd2 = South
-											y = cur + n
-										elif _d0 == East:
-											rd2 = West
-											y = cur + 1
-										elif _d0 == South:
-											rd2 = North
-											y = cur - n
-										else:
-											rd2 = East
-											y = cur - 1
-										adj[cur].append((y, rd2, _d0))
-										adj[y].append((cur, _d0, rd2))
-										if new_us == None:
-											new_us = [cur]
-										else:
-											new_us.append(cur)
-										py_p = prb[y]
-										if py_p:
-											if rd2 in py_p:
-												py_p.remove(rd2)
-											if not py_p:
-												prb[y] = None
-										if y == c:
-											_hit_c = True
-											_hd = _d0
-									else:
-										keep.append(_d0)
-								if keep:
-									prb[cur] = keep
-								else:
-									prb[cur] = None
-								if _hit_c:
-									move(_hd)
-									break
-				cur = c
-				if new_us != None:
-					for _nu in new_us:
-						if rr_cnt < 10:
-							rr_cnt += 1
-							dp2 = m36[:]
-							pt2 = m36[:]
-							dp2[_nu] = 0
-							pt2[_nu] = (_nu, North, North)
-							q = [_nu]
-							for x in q:
-								d1 = dp2[x] + 1
-								for y, _rm, _fm in adj[x]:
-									if dp2[y] < 0:
-										dp2[y] = d1
-										pt2[y] = (x, _rm, _fm)
-										q.append(y)
-							lms.append((dp2, pt2))
-							has_lms = True
-			solves += 1
-			if solves >= need_s:
-				if get_entity_type() == E_TR:
-					harvest()
-				return 0
-			if not use_item(I_WS, cost):
-				g = num_items(I_GOLD)
-				if (g >= lim or num_items(I_WS) < cost) and can_harvest() and get_entity_type() == E_TR:
-					harvest()
-					if num_items(I_GOLD) > g:
-						MZ_CUR = cur
-						return 2
-			continue
-		best_d = 999
-		best_lm = None
-		for d2, pt2 in lms:
-			dv = d2[cur] + d2[c]
-			if dv < best_d:
-				best_d = dv
-				best_lm = (d2, pt2)
-		use_g0 = False
-		do_prb = solves < 44 and solves % 2 == 0
-		_rem = best_d - abs(da - db)
-		if _rem >= 0:
-			up = []
-			down = []
-			if do_prb:
-				while da > db:
-					a, _rm, _fm = pt[a]
-					up.append((_rm, a))
-					da -= 1
-				while db > da:
-					_bp = b
-					b, _rm, _fm = pt[b]
-					down.append((_fm, _bp))
-					db -= 1
-				while a != b and _rem >= 2:
-					a, _rm, _fm = pt[a]
-					up.append((_rm, a))
-					_bp = b
-					b, _rm, _fm = pt[b]
-					down.append((_fm, _bp))
-					_rem -= 2
-			else:
-				while da > db:
-					a, _rm, _fm = pt[a]
-					up.append(_rm)
-					da -= 1
-				while db > da:
-					b, _rm, _fm = pt[b]
-					down.append(_fm)
-					db -= 1
-				while a != b and _rem >= 2:
-					a, _rm, _fm = pt[a]
-					up.append(_rm)
-					b, _rm, _fm = pt[b]
-					down.append(_fm)
-					_rem -= 2
-			if a == b:
-				use_g0 = True
+						_rem -= 2
+				else:
+					while da > db:
+						a, _rm, _fm = pt[a]
+						up.append(_rm)
+						da -= 1
+					while db > da:
+						b, _rm, _fm = pt[b]
+						down.append(_fm)
+						db -= 1
+					while a != b and _rem >= 2:
+						a, _rm, _fm = pt[a]
+						up.append(_rm)
+						b, _rm, _fm = pt[b]
+						down.append(_fm)
+						_rem -= 2
+				if a == b:
+					use_g0 = True
 		if do_prb:
-			new_us = None
+			new_us = []
 			_hit_c = False
 			if not use_g0:
-				d2, pt2 = best_lm
 				down = []
 				a = cur
 				b = c
@@ -2359,51 +2188,12 @@ def mz_serve_1d(goal, per, cost, g0):
 					da -= 1
 					pr = prb[a]
 					if pr:
-						_hit = False
 						for _d0 in pr:
 							if can_move(_d0):
-								_hit = True
+								_hit_c = _ph(a, c, n, prb, adj, new_us)
 								break
-						if _hit:
-							keep = []
-							for _d0 in pr:
-								if can_move(_d0):
-									if _d0 == North:
-										rd2 = South
-										y = a + n
-									elif _d0 == East:
-										rd2 = West
-										y = a + 1
-									elif _d0 == South:
-										rd2 = North
-										y = a - n
-									else:
-										rd2 = East
-										y = a - 1
-									adj[a].append((y, rd2, _d0))
-									adj[y].append((a, _d0, rd2))
-									if new_us == None:
-										new_us = [a]
-									else:
-										new_us.append(a)
-									py_p = prb[y]
-									if py_p:
-										if rd2 in py_p:
-											py_p.remove(rd2)
-										if not py_p:
-											prb[y] = None
-									if y == c:
-										_hit_c = True
-										_hd = _d0
-								else:
-									keep.append(_d0)
-							if keep:
-								prb[a] = keep
-							else:
-								prb[a] = None
-							if _hit_c:
-								move(_hd)
-								break
+						if _hit_c:
+							break
 				if not _hit_c:
 					while db > da:
 						_bp = b
@@ -2418,154 +2208,36 @@ def mz_serve_1d(goal, per, cost, g0):
 						down.append((_fm, _bp))
 						pr = prb[a]
 						if pr:
-							_hit = False
 							for _d0 in pr:
 								if can_move(_d0):
-									_hit = True
+									_hit_c = _ph(a, c, n, prb, adj, new_us)
 									break
-							if _hit:
-								keep = []
-								for _d0 in pr:
-									if can_move(_d0):
-										if _d0 == North:
-											rd2 = South
-											y = a + n
-										elif _d0 == East:
-											rd2 = West
-											y = a + 1
-										elif _d0 == South:
-											rd2 = North
-											y = a - n
-										else:
-											rd2 = East
-											y = a - 1
-										adj[a].append((y, rd2, _d0))
-										adj[y].append((a, _d0, rd2))
-										if new_us == None:
-											new_us = [a]
-										else:
-											new_us.append(a)
-										py_p = prb[y]
-										if py_p:
-											if rd2 in py_p:
-												py_p.remove(rd2)
-											if not py_p:
-												prb[y] = None
-										if y == c:
-											_hit_c = True
-											_hd = _d0
-									else:
-										keep.append(_d0)
-								if keep:
-									prb[a] = keep
-								else:
-									prb[a] = None
-								if _hit_c:
-									move(_hd)
-									break
+							if _hit_c:
+								break
 				if not _hit_c:
 					for _mv, cur in down[::-1]:
 						move(_mv)
 						pr = prb[cur]
 						if pr:
-							_hit = False
 							for _d0 in pr:
 								if can_move(_d0):
-									_hit = True
+									_hit_c = _ph(cur, c, n, prb, adj, new_us)
 									break
-							if _hit:
-								keep = []
-								for _d0 in pr:
-									if can_move(_d0):
-										if _d0 == North:
-											rd2 = South
-											y = cur + n
-										elif _d0 == East:
-											rd2 = West
-											y = cur + 1
-										elif _d0 == South:
-											rd2 = North
-											y = cur - n
-										else:
-											rd2 = East
-											y = cur - 1
-										adj[cur].append((y, rd2, _d0))
-										adj[y].append((cur, _d0, rd2))
-										if new_us == None:
-											new_us = [cur]
-										else:
-											new_us.append(cur)
-										py_p = prb[y]
-										if py_p:
-											if rd2 in py_p:
-												py_p.remove(rd2)
-											if not py_p:
-												prb[y] = None
-										if y == c:
-											_hit_c = True
-											_hd = _d0
-									else:
-										keep.append(_d0)
-								if keep:
-									prb[cur] = keep
-								else:
-									prb[cur] = None
-								if _hit_c:
-									move(_hd)
-									break
-				cur = c
+							if _hit_c:
+								break
 			else:
 				for _mv, cur in up + down[::-1]:
 					move(_mv)
 					pr = prb[cur]
 					if pr:
-						_hit = False
 						for _d0 in pr:
 							if can_move(_d0):
-								_hit = True
+								_hit_c = _ph(cur, c, n, prb, adj, new_us)
 								break
-						if _hit:
-							keep = []
-							for _d0 in pr:
-								if can_move(_d0):
-									if _d0 == North:
-										rd2 = South
-										y = cur + n
-									elif _d0 == East:
-										rd2 = West
-										y = cur + 1
-									elif _d0 == South:
-										rd2 = North
-										y = cur - n
-									else:
-										rd2 = East
-										y = cur - 1
-									adj[cur].append((y, rd2, _d0))
-									adj[y].append((cur, _d0, rd2))
-									if new_us == None:
-										new_us = [cur]
-									else:
-										new_us.append(cur)
-									py_p = prb[y]
-									if py_p:
-										if rd2 in py_p:
-											py_p.remove(rd2)
-										if not py_p:
-											prb[y] = None
-									if y == c:
-										_hit_c = True
-										_hd = _d0
-								else:
-									keep.append(_d0)
-							if keep:
-								prb[cur] = keep
-							else:
-								prb[cur] = None
-							if _hit_c:
-								move(_hd)
-								cur = c
-								break
-			if new_us != None:
+						if _hit_c:
+							break
+			cur = c
+			if new_us:
 				for _nu in new_us:
 					if rr_cnt < 10:
 						rr_cnt += 1
@@ -2582,6 +2254,7 @@ def mz_serve_1d(goal, per, cost, g0):
 									pt2[y] = (x, _rm, _fm)
 									q.append(y)
 						lms.append((dp2, pt2))
+						has_lms = True
 		else:
 			if use_g0:
 				for _d in up:
@@ -2589,7 +2262,6 @@ def mz_serve_1d(goal, per, cost, g0):
 				for _d in down[::-1]:
 					move(_d)
 			else:
-				d2, pt2 = best_lm
 				down = []
 				a = cur
 				b = c
@@ -3714,41 +3386,8 @@ def mz_serve3(goal, per, cost, g0, park):
 				while t == lt_p and get_time() < deadline:
 					t = measure()
 				if t != lt_p:
-					if t in fast_p:
-						_fpk = fast_p[t]
-						for _d in _fpk:
-							move(_d)
-						if g_now >= goal_h4 and num_items(I_GOLD) >= goal_h:
-							cur = own_t[t]
-							if can_harvest() and get_entity_type() == E_TR:
-								harvest()
-							if num_items(I_GOLD) >= goal:
-								return 0
-							continue
-						_fok = use_item(I_WS, cost)
-						_did_f = True
-					elif t in race_p and g_now < lim_h4:
-						_rpk = race_p[t]
-						_rx = home
-						_rst = 0
-						_rab = False
-						_rat = None
-						for _d in _rpk:
-							if _rst > 0:
-								_rt2 = measure()
-								if _rt2 != t:
-									_rab = True
-									_rat = _rt2
-									break
-							move(_d)
-							_rx += d_dd[_d]
-							_rst += 1
-						if not _rab:
-							_rok = use_item(I_WS, cost)
-						_did_r = True
-					else:
-						pref_t = t
-						continue
+					pref_t = t
+					continue
 			else:
 				while measure() == lt_p and get_time() < deadline:
 					pass
@@ -3852,112 +3491,59 @@ def mz_serve3(goal, per, cost, g0, park):
 		elif MZ_FULL:
 			lt_p = t
 			if chk_md:
+				t = measure()
 				if buy_md:
-					if cur == home:
+					while t == lt_p and num_items(I_GOLD) < MZ_BUY:
 						t = measure()
-						while t == lt_p and num_items(I_GOLD) < MZ_BUY:
-							t = measure()
-						if num_items(I_GOLD) >= MZ_BUY:
-							unlock(U_MF)
-							MZ_CUR = cur
-							return 3
-						if t in fast_p:
-							_fpk = fast_p[t]
-							for _d in _fpk:
-								move(_d)
-							if g_now >= goal_h4 and num_items(I_GOLD) >= goal_h:
-								cur = own_t[t]
-								if can_harvest() and get_entity_type() == E_TR:
-									harvest()
-								if num_items(I_GOLD) >= goal:
-									return 0
-								continue
-							_fok = use_item(I_WS, cost)
-							_did_f = True
-						elif t in race_p and g_now < lim_h4:
-							_rpk = race_p[t]
-							_rx = home
-							_rst = 0
-							_rab = False
-							_rat = None
-							for _d in _rpk:
-								if _rst > 0:
-									_rt2 = measure()
-									if _rt2 != t:
-										_rab = True
-										_rat = _rt2
-										break
-								move(_d)
-								_rx += d_dd[_d]
-								_rst += 1
-							if not _rab:
-								_rok = use_item(I_WS, cost)
-							_did_r = True
-						else:
-							pref_t = t
+					if num_items(I_GOLD) >= MZ_BUY:
+						unlock(U_MF)
+						MZ_CUR = cur
+						return 3
+				else:
+					while t == lt_p and max_drones() <= MZ_MD:
+						t = measure()
+					if max_drones() > MZ_MD:
+						MZ_CUR = cur
+						return 3
+				if cur == home:
+					if t in fast_p:
+						_fpk = fast_p[t]
+						for _d in _fpk:
+							move(_d)
+						if g_now >= goal_h4 and num_items(I_GOLD) >= goal_h:
+							cur = own_t[t]
+							if can_harvest() and get_entity_type() == E_TR:
+								harvest()
+							if num_items(I_GOLD) >= goal:
+								return 0
 							continue
+						_fok = use_item(I_WS, cost)
+						_did_f = True
+					elif t in race_p and g_now < lim_h4:
+						_rpk = race_p[t]
+						_rx = home
+						_rst = 0
+						_rab = False
+						_rat = None
+						for _d in _rpk:
+							if _rst > 0:
+								_rt2 = measure()
+								if _rt2 != t:
+									_rab = True
+									_rat = _rt2
+									break
+							move(_d)
+							_rx += d_dd[_d]
+							_rst += 1
+						if not _rab:
+							_rok = use_item(I_WS, cost)
+						_did_r = True
 					else:
-						t = measure()
-						while t == lt_p and num_items(I_GOLD) < MZ_BUY:
-							t = measure()
-						if num_items(I_GOLD) >= MZ_BUY:
-							unlock(U_MF)
-							MZ_CUR = cur
-							return 3
 						pref_t = t
 						continue
 				else:
-					if cur == home:
-						t = measure()
-						while t == lt_p and max_drones() <= MZ_MD:
-							t = measure()
-						if max_drones() > MZ_MD:
-							MZ_CUR = cur
-							return 3
-						if t in fast_p:
-							_fpk = fast_p[t]
-							for _d in _fpk:
-								move(_d)
-							if g_now >= goal_h4 and num_items(I_GOLD) >= goal_h:
-								cur = own_t[t]
-								if can_harvest() and get_entity_type() == E_TR:
-									harvest()
-								if num_items(I_GOLD) >= goal:
-									return 0
-								continue
-							_fok = use_item(I_WS, cost)
-							_did_f = True
-						elif t in race_p and g_now < lim_h4:
-							_rpk = race_p[t]
-							_rx = home
-							_rst = 0
-							_rab = False
-							_rat = None
-							for _d in _rpk:
-								if _rst > 0:
-									_rt2 = measure()
-									if _rt2 != t:
-										_rab = True
-										_rat = _rt2
-										break
-								move(_d)
-								_rx += d_dd[_d]
-								_rst += 1
-							if not _rab:
-								_rok = use_item(I_WS, cost)
-							_did_r = True
-						else:
-							pref_t = t
-							continue
-					else:
-						t = measure()
-						while t == lt_p and max_drones() <= MZ_MD:
-							t = measure()
-						if max_drones() > MZ_MD:
-							MZ_CUR = cur
-							return 3
-						pref_t = t
-						continue
+					pref_t = t
+					continue
 			elif cur == home:
 				if is_m2:
 					t = measure()
@@ -4191,15 +3777,7 @@ def mz_serve3(goal, per, cost, g0, park):
 			elif cur in paths and cur != home:
 				_rx = cur
 				_rgot = False
-				if _rx in prb:
-					_pr = prb[_rx]
-					if _pr:
-						for _d in _pr:
-							if can_move(_d):
-								mz_try_cell(_rx, prb)
-								_rgot = True
-								break
-				elif mz_try_cell(_rx, prb):
+				if mz_try_cell(_rx, prb):
 					_rgot = True
 				_rwk = [_rx]
 				for _d in paths[cur][::-1]:
@@ -4212,15 +3790,7 @@ def mz_serve3(goal, per, cost, g0, park):
 					move(dr[_d])
 					_rx -= d_dd[_d]
 					_rwk.append(_rx)
-					if _rx in prb:
-						_pr = prb[_rx]
-						if _pr:
-							for _d2 in _pr:
-								if can_move(_d2):
-									mz_try_cell(_rx, prb)
-									_rgot = True
-									break
-					elif mz_try_cell(_rx, prb):
+					if mz_try_cell(_rx, prb):
 						_rgot = True
 				if _rgot:
 					sc_re += 1
@@ -4229,170 +3799,80 @@ def mz_serve3(goal, per, cost, g0, park):
 					MZ_SC = True
 				cur = _rx
 			continue
-		if _did_f:
-			c = own_t[t]
-			cur = c
-			if _fok:
-				g_now += per
-				_pno = None
-				last = -1
-				if chk_md:
-					if buy_md and num_items(I_GOLD) >= MZ_BUY:
-						unlock(U_MF)
-						MZ_CUR = cur
-						return 3
-					if max_drones() > MZ_MD:
-						MZ_CUR = cur
-						return 3
-				nt = measure()
-				while nt == t:
-					nt = measure()
-				if nt in own_t:
-					_cg = False
-					if c in prb:
-						_pr = prb[c]
-						if _pr:
-							for _d in _pr:
-								if can_move(_d):
-									mz_try_cell(c, prb)
-									_cg = True
-									break
-					elif mz_try_cell(c, prb):
-						_cg = True
-					if _cg:
-						pend_wk.append(c)
-						sc_re += 1
-						if is_m2:
-							lm_brk = 0
-							lm8_pend.append(c)
-						MZ_SC = True
-					pref_t = nt
-					continue
-			else:
-				nt = -1
-				g = num_items(I_GOLD)
-				if (g >= lim or num_items(I_WS) < cost) and can_harvest() and get_entity_type() == E_TR:
-					harvest()
-					if num_items(I_GOLD) > g:
-						MZ_CUR = cur
-						return 2
-			x = c
-			got = False
-			got_x = -1
-			if x in prb:
-				_pr = prb[x]
-				if _pr:
-					for _d in _pr:
-						if can_move(_d):
-							mz_try_cell(x, prb)
-							got = True
-							got_x = x
-							break
-			elif mz_try_cell(x, prb):
-				got = True
-				got_x = x
-			wk = [x]
-			brk = False
-			for _dk in _fpk[::-1]:
-				move(dr[_dk])
-				x -= d_dd[_dk]
-				wk.append(x)
-				t2 = measure()
-				if t2 != nt:
-					if t2 == None:
-						brk = True
-						break
-					if t2 in own_t:
-						brk = True
-						pref_t = t2
-						break
-				if x in prb:
-					_pr = prb[x]
-					if _pr:
-						for _d in _pr:
-							if can_move(_d):
-								mz_try_cell(x, prb)
-								got = True
-								got_x = x
-								break
-				elif mz_try_cell(x, prb):
-					got = True
-					got_x = x
-			if got:
-				sc_re += 1
-				if is_m2 and got_x >= 0:
-					lm8_pend.append(got_x)
-				if brk or (measure() in own_t):
-					for x2 in wk:
-						pend_wk.append(x2)
-					MZ_SC = True
-				else:
-					_pr = mz_relax_bfs(wk, paths, _rbfs, own_t, fast_p, race_p)
-					if _pr != None:
-						for x2 in wk:
-							pend_wk.append(x2)
-						pref_t = _pr
-			cur = x
-			continue
-		if go_for:
-			aborted = False
-			abt_t = None
-			if adj_k >= 0:
-				move(dirs[adj_k])
-				adj = MZ_ADJ
-				if not (c in known):
-					known[c] = known[cur] + 1
-					MZ_PD[c] = adj_k
-				if cur in adj and not (adj_k in adj[cur]):
-					adj[cur].append(adj_k)
-					if c in adj:
-						adj[c].append(bk[adj_k])
-					else:
-						adj[c] = [bk[adj_k]]
-					if cur in paths and not (c in paths) and len(paths[cur]) < race:
-						paths[c] = paths[cur] + [dirs[adj_k]]
-				prev_cur = cur
+		if _did_f or go_for:
+			_wh_p = None
+			if _did_f:
+				c = own_t[t]
 				cur = c
-			elif cur == home and c in paths:
-				pc = paths[c]
-				x = cur
-				step = 0
-				for _d in pc:
-					if step > 0:
-						t2 = measure()
-						if t2 != t:
-							aborted = True
-							abt_t = t2
-							break
-					move(_d)
-					x += d_dd[_d]
-					step += 1
-				cur = x
-			elif MZ_VIA and cur in paths and c in paths:
-				p = paths[cur]
-				q = paths[c]
-				lp = len(p)
-				lq = len(q)
-				j = 0
-				m = lp
-				if lq < m:
-					m = lq
-				while j < m and p[j] == q[j]:
-					j += 1
-				x = cur
-				step = 0
-				for _d in p[j:][::-1]:
-					if step > 0:
-						t2 = measure()
-						if t2 != t:
-							aborted = True
-							abt_t = t2
-							break
-					move(dr[_d])
-					x -= d_dd[_d]
-					step += 1
-				if not aborted:
-					for _d in q[j:]:
+				if _fok:
+					g_now += per
+					_pno = None
+					last = -1
+					if chk_md:
+						if buy_md and num_items(I_GOLD) >= MZ_BUY:
+							unlock(U_MF)
+							MZ_CUR = cur
+							return 3
+						if max_drones() > MZ_MD:
+							MZ_CUR = cur
+							return 3
+					nt = measure()
+					while nt == t:
+						nt = measure()
+					if nt in own_t:
+						_cg = False
+						if c in prb:
+							_pr = prb[c]
+							if _pr:
+								for _d in _pr:
+									if can_move(_d):
+										mz_try_cell(c, prb)
+										_cg = True
+										break
+						elif mz_try_cell(c, prb):
+							_cg = True
+						if _cg:
+							pend_wk.append(c)
+							sc_re += 1
+							if is_m2:
+								lm_brk = 0
+								lm8_pend.append(c)
+							MZ_SC = True
+						pref_t = nt
+						continue
+				else:
+					nt = -1
+					g = num_items(I_GOLD)
+					if (g >= lim or num_items(I_WS) < cost) and can_harvest() and get_entity_type() == E_TR:
+						harvest()
+						if num_items(I_GOLD) > g:
+							MZ_CUR = cur
+							return 2
+				_wh_p = _fpk
+			else:
+				aborted = False
+				abt_t = None
+				if adj_k >= 0:
+					move(dirs[adj_k])
+					adj = MZ_ADJ
+					if not (c in known):
+						known[c] = known[cur] + 1
+						MZ_PD[c] = adj_k
+					if cur in adj and not (adj_k in adj[cur]):
+						adj[cur].append(adj_k)
+						if c in adj:
+							adj[c].append(bk[adj_k])
+						else:
+							adj[c] = [bk[adj_k]]
+						if cur in paths and not (c in paths) and len(paths[cur]) < race:
+							paths[c] = paths[cur] + [dirs[adj_k]]
+					prev_cur = cur
+					cur = c
+				elif cur == home and c in paths:
+					pc = paths[c]
+					x = cur
+					step = 0
+					for _d in pc:
 						if step > 0:
 							t2 = measure()
 							if t2 != t:
@@ -4402,81 +3882,120 @@ def mz_serve3(goal, per, cost, g0, park):
 						move(_d)
 						x += d_dd[_d]
 						step += 1
-				cur = x
-			else:
-				mz_walk(cur, c, 9999)
-				cur = c
-			if aborted:
-				if abt_t in own_t:
-					pref_t = abt_t
-				elif cur in paths and cur != home:
+					cur = x
+				elif MZ_VIA and cur in paths and c in paths:
 					p = paths[cur]
+					q = paths[c]
+					lp = len(p)
+					lq = len(q)
+					j = 0
+					m = lp
+					if lq < m:
+						m = lq
+					while j < m and p[j] == q[j]:
+						j += 1
 					x = cur
-					got = False
-					got = mz_try_cell(x, prb)
-					wk = [x]
-					for _d in p[::-1]:
-						t2 = measure()
-						if t2 == None:
-							break
-						if t2 in own_t:
-							pref_t = t2
-							break
+					step = 0
+					for _d in p[j:][::-1]:
+						if step > 0:
+							t2 = measure()
+							if t2 != t:
+								aborted = True
+								abt_t = t2
+								break
 						move(dr[_d])
 						x -= d_dd[_d]
-						wk.append(x)
-						if mz_try_cell(x, prb):
-							got = True
-					if got:
-						if use_med:
-							sc_re += 1
-						for x2 in wk:
-							pend_wk.append(x2)
-						MZ_SC = True
+						step += 1
+					if not aborted:
+						for _d in q[j:]:
+							if step > 0:
+								t2 = measure()
+								if t2 != t:
+									aborted = True
+									abt_t = t2
+									break
+							move(_d)
+							x += d_dd[_d]
+							step += 1
 					cur = x
-				continue
-			if num_items(I_GOLD) >= goal_h:
-				if can_harvest() and get_entity_type() == E_TR:
-					harvest()
-				if num_items(I_GOLD) >= goal:
-					return 0
-				continue
-			ok = use_item(I_WS, cost)
-			if ok:
-				g_now += per
-				_pno = None
-				last = -1
-			if ok and adopt >= 0:
-				mz_adopt(adopt)
-				MZ_LAZY = True
-				lp_q = None
-				if use_med:
-					sc_re += 1
-				for ox_i in own:
-					ot_k = (ox_i % n, ox_i // n)
-					if not (ot_k in own_t):
-						own_t[ot_k] = ox_i
-				adopt = -1
-			if not ok:
-				g = num_items(I_GOLD)
-				if (g >= lim or num_items(I_WS) < cost) and can_harvest() and get_entity_type() == E_TR:
-					harvest()
-					if num_items(I_GOLD) > g:
-						MZ_CUR = cur
-						return 2
-			nt = -1
-			if ok:
-				nt = measure()
-				while nt == t:
-					nt = measure()
-				if nt in own_t:
-					pref_t = nt
+				else:
+					mz_walk(cur, c, 9999)
+					cur = c
+				if aborted:
+					if abt_t in own_t:
+						pref_t = abt_t
+					elif cur in paths and cur != home:
+						p = paths[cur]
+						x = cur
+						got = False
+						got = mz_try_cell(x, prb)
+						wk = [x]
+						for _d in p[::-1]:
+							t2 = measure()
+							if t2 == None:
+								break
+							if t2 in own_t:
+								pref_t = t2
+								break
+							move(dr[_d])
+							x -= d_dd[_d]
+							wk.append(x)
+							if mz_try_cell(x, prb):
+								got = True
+						if got:
+							if use_med:
+								sc_re += 1
+							for x2 in wk:
+								pend_wk.append(x2)
+							MZ_SC = True
+						cur = x
 					continue
-			if adj_k >= 0 and not (c in paths):
-				move(rdirs[adj_k])
-				cur = prev_cur
-			elif c in paths:
-				p = paths[c]
+				if num_items(I_GOLD) >= goal_h:
+					if can_harvest() and get_entity_type() == E_TR:
+						harvest()
+					if num_items(I_GOLD) >= goal:
+						return 0
+					continue
+				ok = use_item(I_WS, cost)
+				if ok:
+					g_now += per
+					_pno = None
+					last = -1
+				if ok and adopt >= 0:
+					mz_adopt(adopt)
+					MZ_LAZY = True
+					lp_q = None
+					if use_med:
+						sc_re += 1
+					for ox_i in own:
+						ot_k = (ox_i % n, ox_i // n)
+						if not (ot_k in own_t):
+							own_t[ot_k] = ox_i
+					adopt = -1
+				if not ok:
+					g = num_items(I_GOLD)
+					if (g >= lim or num_items(I_WS) < cost) and can_harvest() and get_entity_type() == E_TR:
+						harvest()
+						if num_items(I_GOLD) > g:
+							MZ_CUR = cur
+							return 2
+				nt = -1
+				if ok:
+					nt = measure()
+					while nt == t:
+						nt = measure()
+					if nt in own_t:
+						pref_t = nt
+						continue
+				if adj_k >= 0 and not (c in paths):
+					move(rdirs[adj_k])
+					cur = prev_cur
+				elif c in paths:
+					_wh_p = paths[c]
+				else:
+					mz_walk(cur, home, 9999)
+					cur = home
+			if _wh_p != None:
 				x = c
 				got = False
 				got_x = -1
@@ -4494,7 +4013,7 @@ def mz_serve3(goal, per, cost, g0, park):
 					got_x = x
 				wk = [x]
 				brk = False
-				for _dk in p[::-1]:
+				for _dk in _wh_p[::-1]:
 					move(dr[_dk])
 					x -= d_dd[_dk]
 					wk.append(x)
@@ -4523,7 +4042,6 @@ def mz_serve3(goal, per, cost, g0, park):
 					sc_re += 1
 					if is_m2 and got_x >= 0:
 						lm8_pend.append(got_x)
-
 					if brk or (measure() in own_t):
 						for x2 in wk:
 							pend_wk.append(x2)
@@ -4535,9 +4053,6 @@ def mz_serve3(goal, per, cost, g0, park):
 								pend_wk.append(x2)
 							pref_t = _pr
 				cur = x
-			else:
-				mz_walk(cur, home, 9999)
-				cur = home
 
 
 def tg():
@@ -6556,11 +6071,82 @@ def b3_pk(cnt, gt, can_wat, is_r0, d_hi, d_lo, d_bk):
 			pd = True
 	return gt
 
-def b3_pk_f5(d_hi, d_lo, d_bk, d_hb):
-	pass
+def b3_pk_f5(d_hi, d_lo, d_bk):
+	e_cac = B3_E_CAC
+	plant(e_cac)
+	v = measure()
+	pd = False
+	if v >= 6:
+		swap(d_hi)
+		plant(e_cac)
+		move(d_lo)
+		plant(e_cac)
+		move(d_hi)
+	elif v <= 3:
+		swap(d_lo)
+		plant(e_cac)
+		move(d_hi)
+		plant(e_cac)
+		move(d_lo)
+	else:
+		move(d_lo)
+		plant(e_cac)
+		move(d_hi)
+		pd = True
+	plant(e_cac)
+	v = measure()
+	dp1 = False
+	if pd:
+		if v <= 3:
+			swap(d_lo)
+			plant(e_cac)
+			swap(d_bk)
+			plant(e_cac)
+			swap(d_hi)
+			plant(e_cac)
+			dp1 = True
+		else:
+			swap(d_bk)
+			plant(e_cac)
+			v = measure()
+	if not dp1:
+		if v >= 5:
+			swap(d_hi)
+			plant(e_cac)
+			swap(d_lo)
+			plant(e_cac)
+		else:
+			swap(d_lo)
+			plant(e_cac)
+			swap(d_hi)
+			plant(e_cac)
 
-def b3_pk_f3(gt, d_hi, d_lo, d_bk):
-	pass
+def b3_pk_f3(r, rm1, gt, w0_r, wf_sh, rl, need_go, x0, y0):
+	if r < rm1:
+		go_after = need_go
+		if need_go and gt - get_time() >= 0.05:
+			go_n(x0, y0, 16)
+			go_after = False
+		ws_now = num_items(I_WS)
+		if ws_now < 95000 and ((rl <= 1 and ((not wf_sh and r < 9) or (r >= 34 and ws_now < 73000))) or (rl > 1 and r >= 37 and ws_now < 73000) or (get_time() > gt - 0.017 and (ws_now <= w0_r - 27 or (ws_now <= w0_r - 25 and ws_now < 2500 * r + 12000 and ws_now < 85000)))):
+			while get_time() < gt + 0.016:
+				pass
+			c_pre = num_items(I_CAC)
+			use_item(I_WS, 2)
+		else:
+			while get_time() < gt - 0.017:
+				pass
+			use_item(I_WS)
+			while get_time() < gt + 0.016:
+				pass
+			c_pre = num_items(I_CAC)
+			use_item(I_WS)
+		if go_after:
+			go_n(x0, y0, 16)
+		return c_pre
+	while get_time() < gt + 0.03:
+		pass
+	return 0
 
 def b3_pk_f2(gt, d_hi, d_lo, d_bk, d_hb):
 	e_cac = B3_E_CAC
@@ -6929,8 +6515,8 @@ def b3_cj_fix_r0(k, L0, L1, LD0, LD1, NL, U0, U1, UD0, UD1, NU, m, V, wl):
 	if nu > 1:
 		ju1 = U1[k]
 		du1 = UD1[k]
+	h = measure()
 	while True:
-		h = measure()
 		if nl == 1:
 			z0 = measure(dl0)
 			while z0 == None or z0 > 9:
@@ -7007,94 +6593,7 @@ def b3_cj_fix_r0(k, L0, L1, LD0, LD1, NL, U0, U1, UD0, UD1, NU, m, V, wl):
 	V[k] = h
 
 def b3_cj_fix_fj(k, L0, L1, LD0, LD1, NL, U0, U1, UD0, UD1, NU, m, V, wl):
-	nl = NL[k]
-	jl0 = L0[k]
-	dl0 = LD0[k]
-	if nl > 1:
-		jl1 = L1[k]
-		dl1 = LD1[k]
-	nu = NU[k]
-	ju0 = U0[k]
-	du0 = UD0[k]
-	if nu > 1:
-		ju1 = U1[k]
-		du1 = UD1[k]
-	h = measure()
-	while True:
-		if nl == 1:
-			z0 = measure(dl0)
-			while z0 == None:
-				z0 = measure(dl0)
-			V[jl0] = z0
-			if z0 > h:
-				swap(dl0)
-				V[jl0] = h
-				h = z0
-				if jl0 < m:
-					wl[jl0] = True
-				continue
-		else:
-			z0 = measure(dl0)
-			while z0 == None:
-				z0 = measure(dl0)
-			z1 = measure(dl1)
-			while z1 == None:
-				z1 = measure(dl1)
-			V[jl0] = z0
-			V[jl1] = z1
-			if z0 >= z1:
-				if z0 > h:
-					swap(dl0)
-					V[jl0] = h
-					h = z0
-					if jl0 < m:
-						wl[jl0] = True
-					continue
-			elif z1 > h:
-				swap(dl1)
-				V[jl1] = h
-				h = z1
-				if jl1 < m:
-					wl[jl1] = True
-				continue
-		if nu == 1:
-			v0 = measure(du0)
-			while v0 == None:
-				v0 = measure(du0)
-			V[ju0] = v0
-			if v0 < h:
-				swap(du0)
-				V[ju0] = h
-				h = v0
-				if ju0 < m:
-					wl[ju0] = True
-				continue
-		else:
-			v0 = measure(du0)
-			while v0 == None:
-				v0 = measure(du0)
-			v1 = measure(du1)
-			while v1 == None:
-				v1 = measure(du1)
-			V[ju0] = v0
-			V[ju1] = v1
-			if v0 <= v1:
-				if v0 < h:
-					swap(du0)
-					V[ju0] = h
-					h = v0
-					if ju0 < m:
-						wl[ju0] = True
-					continue
-			elif v1 < h:
-				swap(du1)
-				V[ju1] = h
-				h = v1
-				if ju1 < m:
-					wl[ju1] = True
-				continue
-		break
-	V[k] = h
+	b3_cj_fix_r0(k, L0, L1, LD0, LD1, NL, U0, U1, UD0, UD1, NU, m, V, wl)
 
 def b3_cj_fix_hi(k, L0, LD0, U0, U1, UD0, UD1, m, V, wl):
 	jl0 = L0[k]
@@ -7237,6 +6736,47 @@ def b3_cj_sort_fj(jm, fj, n):
 		b3_cj_fix_r0(best, L0, L1, LD0, LD1, NL, U0, U1, UD0, UD1, NU, m, V, wl)
 
 def b3_job12(i, d, a):
+	def _s3(v, l0, l1, u0):
+		while True:
+			if l0 > l1:
+				if l0 > v:
+					swap(South)
+					t = v
+					v = l0
+					l0 = t
+					continue
+			elif l1 > v:
+				swap(West)
+				t = v
+				v = l1
+				l1 = t
+				continue
+			if u0 < v:
+				swap(North)
+				t = v
+				v = u0
+				u0 = t
+				continue
+			return (v, l0, l1, u0)
+	def _wg(gt, thr):
+		w = get_water()
+		if w < thr and num_items(I_WAT) >= 4:
+			use_item(I_WAT)
+			w = get_water()
+		t = get_time() + 1.0 / (1.0 + 3.8 * w) + 0.03
+		if t > gt:
+			return t
+		return gt
+	def _p2(dh, dl):
+		plant(B3_E_CAC)
+		if measure() >= 5:
+			swap(dh)
+			plant(B3_E_CAC)
+			swap(dl)
+		else:
+			swap(dl)
+			plant(B3_E_CAC)
+			swap(dh)
 	def b3_wl12(m, fj, V, wl, cur, use_ext):
 		L0, L1, LD0, LD1, NL, U0, U1, UD0, UD1, NU, JLEN, EXT, JMOVD = fj
 		wdir = -1
@@ -7408,28 +6948,7 @@ def b3_job12(i, d, a):
 						swap(West)
 						w_d = True
 				plant(e_cac)
-				while True:
-					h = measure()
-					w = measure(West)
-					while w == None:
-						w = measure(West)
-					if w > h:
-						swap(West)
-						continue
-					e = measure(East)
-					while e == None:
-						e = measure(East)
-					nn = measure(North)
-					while nn == None:
-						nn = measure(North)
-					if e < nn:
-						if e < h:
-							swap(East)
-							continue
-					elif nn < h:
-						swap(North)
-						continue
-					break
+				b3_fm_ns()
 				move(West)
 				move(West)
 				move(South)
@@ -7453,92 +6972,28 @@ def b3_job12(i, d, a):
 						swap(North)
 						n_d = True
 				plant(e_cac)
-				while True:
-					h = measure()
-					w = measure(West)
-					while w == None:
-						w = measure(West)
-					s = measure(South)
-					while s == None:
-						s = measure(South)
-					if w > s:
-						if w > h:
-							swap(West)
-							continue
-					elif s > h:
-						swap(South)
-						continue
-					nn = measure(North)
-					while nn == None:
-						nn = measure(North)
-					if nn < h:
-						swap(North)
-						continue
-					break
+				b3_fm_ne()
 				move(West)
 				move(West)
 				move(West)
 				move(South)
-				plant(e_cac)
-				if measure() >= 5:
-					swap(East)
-					plant(e_cac)
-					swap(South)
-				else:
-					swap(South)
-					plant(e_cac)
-					swap(East)
+				_p2(East, South)
 				plant(e_cac)
 				move(West)
 				move(North)
 				gt = b3_jc_plant_sort(B3_JC_CFG[13], fjs[1], gt, True)
 				go_n(8, 9, n)
-				while True:
-					h = measure()
-					w = measure(West)
-					while w == None:
-						w = measure(West)
-					s = measure(South)
-					while s == None:
-						s = measure(South)
-					if w > s:
-						if w > h:
-							swap(West)
-							continue
-					elif s > h:
-						swap(South)
-						continue
-					e = measure(East)
-					while e == None:
-						e = measure(East)
-					if e < h:
-						swap(East)
-						continue
-					break
+				b3_fm_nn()
 				move(East)
 				move(East)
 				move(East)
 				move(East)
 				plant(e_cac)
-				w = get_water()
-				if w < 0.50:
-					if num_items(i_wat) >= 4:
-						use_item(i_wat)
-						w = get_water()
-				t = get_time() + 1.0 / (1.0 + 3.8 * w) + 0.03
-				if t > gt:
-					gt = t
+				gt = _wg(gt, 0.50)
 				v4 = measure()
 				move(North)
 				plant(e_cac)
-				w = get_water()
-				if w < 0.50:
-					if num_items(i_wat) >= 4:
-						use_item(i_wat)
-						w = get_water()
-				t = get_time() + 1.0 / (1.0 + 3.8 * w) + 0.03
-				if t > gt:
-					gt = t
+				gt = _wg(gt, 0.50)
 				v3 = measure()
 				if v4 > v3:
 					swap(South)
@@ -7547,14 +7002,7 @@ def b3_job12(i, d, a):
 					v4 = t
 				move(North)
 				plant(e_cac)
-				w = get_water()
-				if w < 0.50:
-					if num_items(i_wat) >= 4:
-						use_item(i_wat)
-						w = get_water()
-				t = get_time() + 1.0 / (1.0 + 3.8 * w) + 0.03
-				if t > gt:
-					gt = t
+				gt = _wg(gt, 0.50)
 				v2 = measure()
 				if v3 > v2:
 					swap(South)
@@ -7563,14 +7011,7 @@ def b3_job12(i, d, a):
 					v3 = t
 				move(East)
 				plant(e_cac)
-				w = get_water()
-				if w < 0.50:
-					if num_items(i_wat) >= 4:
-						use_item(i_wat)
-						w = get_water()
-				t = get_time() + 1.0 / (1.0 + 3.8 * w) + 0.03
-				if t > gt:
-					gt = t
+				gt = _wg(gt, 0.50)
 				v1 = measure()
 				if v2 > v1:
 					swap(West)
@@ -7579,14 +7020,7 @@ def b3_job12(i, d, a):
 					v2 = t
 				move(East)
 				plant(e_cac)
-				w = get_water()
-				if w < 0.55:
-					if num_items(i_wat) >= 4:
-						use_item(i_wat)
-						w = get_water()
-				t = get_time() + 1.0 / (1.0 + 3.8 * w) + 0.03
-				if t > gt:
-					gt = t
+				gt = _wg(gt, 0.55)
 				v0 = measure()
 				if v1 > v0:
 					swap(West)
@@ -7601,24 +7035,8 @@ def b3_job12(i, d, a):
 			elif i == 1:
 				if r == 0:
 					go_n(3, 6, n)
-				plant(e_cac)
-				if measure() >= 5:
-					swap(North)
-					plant(e_cac)
-					swap(West)
-				else:
-					swap(West)
-					plant(e_cac)
-					swap(North)
-				plant(e_cac)
-				if measure() >= 5:
-					swap(East)
-					plant(e_cac)
-					swap(South)
-				else:
-					swap(South)
-					plant(e_cac)
-					swap(East)
+				_p2(North, West)
+				_p2(East, South)
 				plant(e_cac)
 				while True:
 					h = measure()
@@ -7641,189 +7059,50 @@ def b3_job12(i, d, a):
 						swap(North)
 						continue
 					break
-				move(East)
-				move(South)
-				plant(e_cac)
-				if measure() >= 5:
-					swap(East)
-					plant(e_cac)
-					swap(South)
-				else:
-					swap(South)
-					plant(e_cac)
-					swap(East)
-				plant(e_cac)
-				h = measure()
-				w = measure(West)
-				s = measure(South)
-				e = measure(East)
-				nn = measure(North)
-				while True:
-					if w > s:
-						if w > h:
-							swap(West)
-							t = h
-							h = w
-							w = t
-					elif s > h:
-						swap(South)
-						t = h
-						h = s
-						s = t
-					if e < nn:
-						if e < h:
-							swap(East)
-							t = h
-							h = e
-							e = t
-							continue
-					elif nn < h:
-						swap(North)
-						t = h
-						h = nn
-						nn = t
-						continue
-					break
-				move(East)
-				move(South)
-				plant(e_cac)
-				if measure() >= 5:
-					swap(East)
-					plant(e_cac)
-					swap(South)
-				else:
-					swap(South)
-					plant(e_cac)
-					swap(East)
-				plant(e_cac)
-				h = measure()
-				w = measure(West)
-				s = measure(South)
-				e = measure(East)
-				nn = measure(North)
-				while True:
-					if w > s:
-						if w > h:
-							swap(West)
-							t = h
-							h = w
-							w = t
-					elif s > h:
-						swap(South)
-						t = h
-						h = s
-						s = t
-					if e < nn:
-						if e < h:
-							swap(East)
-							t = h
-							h = e
-							e = t
-							continue
-					elif nn < h:
-						swap(North)
-						t = h
-						h = nn
-						nn = t
-						continue
-					break
-				move(East)
-				move(South)
-				plant(e_cac)
-				if measure() >= 5:
-					swap(East)
-					plant(e_cac)
-					swap(South)
-				else:
-					swap(South)
-					plant(e_cac)
-					swap(East)
-				plant(e_cac)
-				h = measure()
-				w = measure(West)
-				s = measure(South)
-				e = measure(East)
-				nn = measure(North)
-				while True:
-					if w > s:
-						if w > h:
-							swap(West)
-							t = h
-							h = w
-							w = t
-					elif s > h:
-						swap(South)
-						t = h
-						h = s
-						s = t
-					if e < nn:
-						if e < h:
-							swap(East)
-							t = h
-							h = e
-							e = t
-							continue
-					elif nn < h:
-						swap(North)
-						t = h
-						h = nn
-						nn = t
-						continue
-					break
-				move(East)
-				move(South)
-				plant(e_cac)
-				move(West)
-				move(West)
-				move(West)
-				move(West)
-				plant(e_cac)
-				v = measure()
-				pd = False
-				if v >= 6:
-					swap(East)
-					plant(e_cac)
-					move(South)
-					plant(e_cac)
+				for _ in range(3):
 					move(East)
-				elif v <= 3:
-					swap(South)
-					plant(e_cac)
-					move(East)
-					plant(e_cac)
 					move(South)
-				else:
-					move(South)
+					_p2(East, South)
 					plant(e_cac)
-					move(East)
-					pd = True
+					h = measure()
+					w = measure(West)
+					s = measure(South)
+					e = measure(East)
+					nn = measure(North)
+					while True:
+						if w > s:
+							if w > h:
+								swap(West)
+								t = h
+								h = w
+								w = t
+						elif s > h:
+							swap(South)
+							t = h
+							h = s
+							s = t
+						if e < nn:
+							if e < h:
+								swap(East)
+								t = h
+								h = e
+								e = t
+								continue
+						elif nn < h:
+							swap(North)
+							t = h
+							h = nn
+							nn = t
+							continue
+						break
+				move(East)
+				move(South)
 				plant(e_cac)
-				v = measure()
-				dp1 = False
-				if pd:
-					if v <= 3:
-						swap(South)
-						plant(e_cac)
-						swap(North)
-						plant(e_cac)
-						swap(East)
-						plant(e_cac)
-						dp1 = True
-					else:
-						swap(North)
-						plant(e_cac)
-						v = measure()
-				if not dp1:
-					if v >= 5:
-						swap(East)
-						plant(e_cac)
-						swap(South)
-						plant(e_cac)
-					else:
-						swap(South)
-						plant(e_cac)
-						swap(East)
-						plant(e_cac)
+				move(West)
+				move(West)
+				move(West)
+				move(West)
+				b3_pk_f5(East, South, North)
 				gt = get_time() + 1.03
 				move(East)
 				move(East)
@@ -7831,272 +7110,29 @@ def b3_job12(i, d, a):
 				move(East)
 				gt = b3_jc_plant_sort(B3_JC_CFG[10], fjs[0], gt, True)
 				go_n(7, 2, n)
-				while True:
-					h = measure()
-					w = measure(West)
-					while w == None:
-						w = measure(West)
-					if w > h:
-						swap(West)
-						continue
-					e = measure(East)
-					while e == None:
-						e = measure(East)
-					nn = measure(North)
-					while nn == None:
-						nn = measure(North)
-					if e < nn:
-						if e < h:
-							swap(East)
-							continue
-					elif nn < h:
-						swap(North)
-						continue
-					break
+				b3_fm_ns()
 				move(West)
 				move(West)
 				move(West)
 				move(South)
-				h = measure()
-				w = measure(West)
-				while w == None:
-					w = measure(West)
-				s = measure(South)
-				while s == None:
-					s = measure(South)
-				e = measure(East)
-				while e == None:
-					e = measure(East)
-				nn = measure(North)
-				while nn == None:
-					nn = measure(North)
-				while True:
-					if w > s:
-						if w > h:
-							swap(West)
-							t = h
-							h = w
-							w = t
-					elif s > h:
-						swap(South)
-						t = h
-						h = s
-						s = t
-					if e < nn:
-						if e < h:
-							swap(East)
-							t = h
-							h = e
-							e = t
-							continue
-					elif nn < h:
-						swap(North)
-						t = h
-						h = nn
-						nn = t
-						continue
-					break
+				b3_fm2()
 				move(West)
 				move(North)
-				while True:
-					h = measure()
-					w = measure(West)
-					while w == None:
-						w = measure(West)
-					s = measure(South)
-					while s == None:
-						s = measure(South)
-					if w > s:
-						if w > h:
-							swap(West)
-							continue
-					elif s > h:
-						swap(South)
-						continue
-					e = measure(East)
-					while e == None:
-						e = measure(East)
-					nn = measure(North)
-					while nn == None:
-						nn = measure(North)
-					if e < nn:
-						if e < h:
-							swap(East)
-							continue
-					elif nn < h:
-						swap(North)
-						continue
-					break
+				b3_fm3()
 			elif i == 2:
 				if r == 0:
 					go_n(3, 10, n)
-				plant(e_cac)
-				if measure() >= 5:
-					swap(North)
-					plant(e_cac)
-					swap(West)
-				else:
-					swap(West)
-					plant(e_cac)
-					swap(North)
-				plant(e_cac)
-				v = measure()
-				pd = False
-				if v >= 6:
-					swap(East)
-					plant(e_cac)
-					move(South)
-					plant(e_cac)
-					move(East)
-				elif v <= 3:
-					swap(South)
-					plant(e_cac)
-					move(East)
-					plant(e_cac)
-					move(South)
-				else:
-					move(South)
-					plant(e_cac)
-					move(East)
-					pd = True
-				plant(e_cac)
-				v = measure()
-				dp1 = False
-				if pd:
-					if v <= 3:
-						swap(South)
-						plant(e_cac)
-						swap(North)
-						plant(e_cac)
-						swap(East)
-						plant(e_cac)
-						dp1 = True
-					else:
-						swap(North)
-						plant(e_cac)
-						v = measure()
-				if not dp1:
-					if v >= 5:
-						swap(East)
-						plant(e_cac)
-						swap(South)
-						plant(e_cac)
-					else:
-						swap(South)
-						plant(e_cac)
-						swap(East)
-						plant(e_cac)
-				while True:
-					h = measure()
-					w = measure(West)
-					while w == None:
-						w = measure(West)
-					s = measure(South)
-					while s == None:
-						s = measure(South)
-					if w > s:
-						if w > h:
-							swap(West)
-							continue
-					elif s > h:
-						swap(South)
-						continue
-					e = measure(East)
-					while e == None:
-						e = measure(East)
-					nn = measure(North)
-					while nn == None:
-						nn = measure(North)
-					if e < nn:
-						if e < h:
-							swap(East)
-							continue
-					elif nn < h:
-						swap(North)
-						continue
-					break
+				_p2(North, West)
+				b3_pk_f5(East, South, North)
+				b3_fm3()
 				move(West)
 				move(North)
-				while True:
-					h = measure()
-					w = measure(West)
-					while w == None:
-						w = measure(West)
-					s = measure(South)
-					while s == None:
-						s = measure(South)
-					if w > s:
-						if w > h:
-							swap(West)
-							continue
-					elif s > h:
-						swap(South)
-						continue
-					e = measure(East)
-					while e == None:
-						e = measure(East)
-					nn = measure(North)
-					while nn == None:
-						nn = measure(North)
-					if e < nn:
-						if e < h:
-							swap(East)
-							continue
-					elif nn < h:
-						swap(North)
-						continue
-					break
+				b3_fm3()
 				move(West)
 				move(South)
 				move(South)
 				move(South)
-				plant(e_cac)
-				v = measure()
-				pd = False
-				if v >= 6:
-					swap(North)
-					plant(e_cac)
-					move(West)
-					plant(e_cac)
-					move(North)
-				elif v <= 3:
-					swap(West)
-					plant(e_cac)
-					move(North)
-					plant(e_cac)
-					move(West)
-				else:
-					move(West)
-					plant(e_cac)
-					move(North)
-					pd = True
-				plant(e_cac)
-				v = measure()
-				dp1 = False
-				if pd:
-					if v <= 3:
-						swap(West)
-						plant(e_cac)
-						swap(East)
-						plant(e_cac)
-						swap(North)
-						plant(e_cac)
-						dp1 = True
-					else:
-						swap(East)
-						plant(e_cac)
-						v = measure()
-				if not dp1:
-					if v >= 5:
-						swap(North)
-						plant(e_cac)
-						swap(West)
-						plant(e_cac)
-					else:
-						swap(West)
-						plant(e_cac)
-						swap(North)
-						plant(e_cac)
+				b3_pk_f5(North, West, East)
 				if r == rm1:
 					move(North)
 					if get_water() < 0.50 and num_items(i_wat) >= 2:
@@ -8106,66 +7142,10 @@ def b3_job12(i, d, a):
 					if get_water() < 0.50 and num_items(i_wat) >= 2:
 						use_item(i_wat)
 					move(East)
-				while True:
-					h = measure()
-					w = measure(West)
-					while w == None:
-						w = measure(West)
-					s = measure(South)
-					while s == None:
-						s = measure(South)
-					if w > s:
-						if w > h:
-							swap(West)
-							continue
-					elif s > h:
-						swap(South)
-						continue
-					e = measure(East)
-					while e == None:
-						e = measure(East)
-					nn = measure(North)
-					while nn == None:
-						nn = measure(North)
-					if e < nn:
-						if e < h:
-							swap(East)
-							continue
-					elif nn < h:
-						swap(North)
-						continue
-					break
+				b3_fm3()
 				move(East)
 				move(South)
-				while True:
-					h = measure()
-					w = measure(West)
-					while w == None:
-						w = measure(West)
-					s = measure(South)
-					while s == None:
-						s = measure(South)
-					if w > s:
-						if w > h:
-							swap(West)
-							continue
-					elif s > h:
-						swap(South)
-						continue
-					e = measure(East)
-					while e == None:
-						e = measure(East)
-					nn = measure(North)
-					while nn == None:
-						nn = measure(North)
-					if e < nn:
-						if e < h:
-							swap(East)
-							continue
-					elif nn < h:
-						swap(North)
-						continue
-					break
+				b3_fm3()
 				move(West)
 				move(West)
 				move(South)
@@ -8261,14 +7241,7 @@ def b3_job12(i, d, a):
 					break
 				move(West)
 				plant(e_cac)
-				w = get_water()
-				if w < 0.45:
-					if num_items(i_wat) >= 4:
-						use_item(i_wat)
-						w = get_water()
-				t = get_time() + 1.0 / (1.0 + 3.8 * w) + 0.03
-				if t > gt:
-					gt = t
+				gt = _wg(gt, 0.45)
 				v3 = measure()
 				if v2 < v1:
 					if v2 < v3:
@@ -8283,14 +7256,7 @@ def b3_job12(i, d, a):
 					v1 = t
 				move(West)
 				plant(e_cac)
-				w = get_water()
-				if w < 0.50:
-					if num_items(i_wat) >= 4:
-						use_item(i_wat)
-						w = get_water()
-				t = get_time() + 1.0 / (1.0 + 3.8 * w) + 0.03
-				if t > gt:
-					gt = t
+				gt = _wg(gt, 0.50)
 				v5 = measure()
 				if v4 < v3:
 					if v4 < v5:
@@ -8305,14 +7271,7 @@ def b3_job12(i, d, a):
 					v3 = t
 				move(South)
 				plant(e_cac)
-				w = get_water()
-				if w < 0.50:
-					if num_items(i_wat) >= 4:
-						use_item(i_wat)
-						w = get_water()
-				t = get_time() + 1.0 / (1.0 + 3.8 * w) + 0.03
-				if t > gt:
-					gt = t
+				gt = _wg(gt, 0.50)
 				v6 = measure()
 				if v6 > v5:
 					swap(North)
@@ -8321,14 +7280,7 @@ def b3_job12(i, d, a):
 					v6 = t
 				move(South)
 				plant(e_cac)
-				w = get_water()
-				if w < 0.55:
-					if num_items(i_wat) >= 4:
-						use_item(i_wat)
-						w = get_water()
-				t = get_time() + 1.0 / (1.0 + 3.8 * w) + 0.03
-				if t > gt:
-					gt = t
+				gt = _wg(gt, 0.55)
 				v7 = measure()
 				V = [v0, v1, v2, v3, v4, v5, v6, v7, v8, v9, v10, v11, v12, -1, -1]
 				wl = [True, True, True, True, True, True, True, False]
@@ -8338,285 +7290,39 @@ def b3_job12(i, d, a):
 			else:
 				if r == 0:
 					go_n(8, 5, n)
+				_p2(East, South)
+				_p2(North, West)
 				plant(e_cac)
-				if measure() >= 5:
-					swap(East)
-					plant(e_cac)
-					swap(South)
-				else:
-					swap(South)
-					plant(e_cac)
-					swap(East)
+				b3_fm3()
+				move(West)
+				move(North)
+				_p2(North, West)
 				plant(e_cac)
-				if measure() >= 5:
-					swap(North)
-					plant(e_cac)
-					swap(West)
-				else:
-					swap(West)
-					plant(e_cac)
-					swap(North)
+				b3_fm2()
+				move(West)
+				move(North)
+				_p2(North, West)
 				plant(e_cac)
-				while True:
-					h = measure()
-					w = measure(West)
-					while w == None:
-						w = measure(West)
-					s = measure(South)
-					while s == None:
-						s = measure(South)
-					if w > s:
-						if w > h:
-							swap(West)
-							continue
-					elif s > h:
-						swap(South)
-						continue
-					e = measure(East)
-					while e == None:
-						e = measure(East)
-					nn = measure(North)
-					while nn == None:
-						nn = measure(North)
-					if e < nn:
-						if e < h:
-							swap(East)
-							continue
-					elif nn < h:
-						swap(North)
-						continue
-					break
+				b3_fm2()
 				move(West)
 				move(North)
 				plant(e_cac)
-				if measure() >= 5:
-					swap(North)
-					plant(e_cac)
-					swap(West)
-				else:
-					swap(West)
-					plant(e_cac)
-					swap(North)
-				plant(e_cac)
-				h = measure()
-				w = measure(West)
-				while w == None:
-					w = measure(West)
-				s = measure(South)
-				while s == None:
-					s = measure(South)
-				e = measure(East)
-				while e == None:
-					e = measure(East)
-				nn = measure(North)
-				while nn == None:
-					nn = measure(North)
-				while True:
-					if w > s:
-						if w > h:
-							swap(West)
-							t = h
-							h = w
-							w = t
-					elif s > h:
-						swap(South)
-						t = h
-						h = s
-						s = t
-					if e < nn:
-						if e < h:
-							swap(East)
-							t = h
-							h = e
-							e = t
-							continue
-					elif nn < h:
-						swap(North)
-						t = h
-						h = nn
-						nn = t
-						continue
-					break
-				move(West)
-				move(North)
-				plant(e_cac)
-				if measure() >= 5:
-					swap(North)
-					plant(e_cac)
-					swap(West)
-				else:
-					swap(West)
-					plant(e_cac)
-					swap(North)
-				plant(e_cac)
-				h = measure()
-				w = measure(West)
-				while w == None:
-					w = measure(West)
-				s = measure(South)
-				while s == None:
-					s = measure(South)
-				e = measure(East)
-				while e == None:
-					e = measure(East)
-				nn = measure(North)
-				while nn == None:
-					nn = measure(North)
-				while True:
-					if w > s:
-						if w > h:
-							swap(West)
-							t = h
-							h = w
-							w = t
-					elif s > h:
-						swap(South)
-						t = h
-						h = s
-						s = t
-					if e < nn:
-						if e < h:
-							swap(East)
-							t = h
-							h = e
-							e = t
-							continue
-					elif nn < h:
-						swap(North)
-						t = h
-						h = nn
-						nn = t
-						continue
-					break
-				move(West)
-				move(North)
-				plant(e_cac)
-				while True:
-					h = measure()
-					w = measure(West)
-					while w == None:
-						w = measure(West)
-					s = measure(South)
-					while s == None:
-						s = measure(South)
-					if w > s:
-						if w > h:
-							swap(West)
-							continue
-					elif s > h:
-						swap(South)
-						continue
-					e = measure(East)
-					while e == None:
-						e = measure(East)
-					nn = measure(North)
-					while nn == None:
-						nn = measure(North)
-					if e < nn:
-						if e < h:
-							swap(East)
-							continue
-					elif nn < h:
-						swap(North)
-						continue
-					break
+				b3_fm3()
 				move(East)
 				move(East)
 				move(East)
 				move(East)
+				_p2(East, South)
 				plant(e_cac)
-				if measure() >= 5:
-					swap(East)
-					plant(e_cac)
-					swap(South)
-				else:
-					swap(South)
-					plant(e_cac)
-					swap(East)
-				plant(e_cac)
-				while True:
-					h = measure()
-					w = measure(West)
-					while w == None:
-						w = measure(West)
-					s = measure(South)
-					while s == None:
-						s = measure(South)
-					if w > s:
-						if w > h:
-							swap(West)
-							continue
-					elif s > h:
-						swap(South)
-						continue
-					e = measure(East)
-					while e == None:
-						e = measure(East)
-					nn = measure(North)
-					while nn == None:
-						nn = measure(North)
-					if e < nn:
-						if e < h:
-							swap(East)
-							continue
-					elif nn < h:
-						swap(North)
-						continue
-					break
+				b3_fm3()
 				move(East)
 				move(South)
-				plant(e_cac)
-				if measure() >= 5:
-					swap(East)
-					plant(e_cac)
-					swap(South)
-				else:
-					swap(South)
-					plant(e_cac)
-					swap(East)
+				_p2(East, South)
 				plant(e_cac)
 				t = get_time() + 1.02
 				if t > gt:
 					gt = t
-				h = measure()
-				w = measure(West)
-				while w == None:
-					w = measure(West)
-				s = measure(South)
-				while s == None:
-					s = measure(South)
-				e = measure(East)
-				while e == None:
-					e = measure(East)
-				nn = measure(North)
-				while nn == None:
-					nn = measure(North)
-				while True:
-					if w > s:
-						if w > h:
-							swap(West)
-							t = h
-							h = w
-							w = t
-					elif s > h:
-						swap(South)
-						t = h
-						h = s
-						s = t
-					if e < nn:
-						if e < h:
-							swap(East)
-							t = h
-							h = e
-							e = t
-							continue
-					elif nn < h:
-						swap(North)
-						t = h
-						h = nn
-						nn = t
-						continue
-					break
+				b3_fm2()
 				move(West)
 				move(South)
 				move(South)
@@ -8628,27 +7334,7 @@ def b3_job12(i, d, a):
 				swap(South)
 				plant(e_cac)
 				v3 = measure()
-				while True:
-					if v11 > v12:
-						if v11 > v3:
-							swap(South)
-							t = v3
-							v3 = v11
-							v11 = t
-							continue
-					elif v12 > v3:
-						swap(West)
-						t = v3
-						v3 = v12
-						v12 = t
-						continue
-					if v10 < v3:
-						swap(North)
-						t = v3
-						v3 = v10
-						v10 = t
-						continue
-					break
+				v3, v11, v12, v10 = _s3(v3, v11, v12, v10)
 				move(East)
 				plant(e_cac)
 				v4 = measure()
@@ -8663,27 +7349,7 @@ def b3_job12(i, d, a):
 				swap(South)
 				plant(e_cac)
 				v7 = measure()
-				while True:
-					if v14 > v11:
-						if v14 > v7:
-							swap(South)
-							t = v7
-							v7 = v14
-							v14 = t
-							continue
-					elif v11 > v7:
-						swap(West)
-						t = v7
-						v7 = v11
-						v11 = t
-						continue
-					if v4 < v7:
-						swap(North)
-						t = v7
-						v7 = v4
-						v4 = t
-						continue
-					break
+				v7, v14, v11, v4 = _s3(v7, v14, v11, v4)
 				move(East)
 				plant(e_cac)
 				v5 = measure()
@@ -8707,38 +7373,11 @@ def b3_job12(i, d, a):
 				if t > gt:
 					gt = t
 				v6 = measure()
-				while True:
-					if v13 > v14:
-						if v13 > v6:
-							swap(South)
-							t = v6
-							v6 = v13
-							v13 = t
-							continue
-					elif v14 > v6:
-						swap(West)
-						t = v6
-						v6 = v14
-						v14 = t
-						continue
-					if v5 < v6:
-						swap(North)
-						t = v6
-						v6 = v5
-						v5 = t
-						continue
-					break
+				v6, v13, v14, v5 = _s3(v6, v13, v14, v5)
 				move(North)
 				move(North)
 				plant(e_cac)
-				w = get_water()
-				if w < 0.50:
-					if num_items(i_wat) >= 4:
-						use_item(i_wat)
-						w = get_water()
-				t = get_time() + 1.0 / (1.0 + 3.8 * w) + 0.03
-				if t > gt:
-					gt = t
+				gt = _wg(gt, 0.50)
 				v2 = measure()
 				if v5 > v4:
 					if v5 > v2:
@@ -8753,14 +7392,7 @@ def b3_job12(i, d, a):
 					v4 = t
 				move(North)
 				plant(e_cac)
-				w = get_water()
-				if w < 0.50:
-					if num_items(i_wat) >= 4:
-						use_item(i_wat)
-						w = get_water()
-				t = get_time() + 1.0 / (1.0 + 3.8 * w) + 0.03
-				if t > gt:
-					gt = t
+				gt = _wg(gt, 0.50)
 				v1 = measure()
 				if v2 > v1:
 					swap(South)
@@ -8771,36 +7403,9 @@ def b3_job12(i, d, a):
 				v8 = measure(North)
 				v9 = measure(West)
 				plant(e_cac)
-				w = get_water()
-				if w < 0.55:
-					if num_items(i_wat) >= 4:
-						use_item(i_wat)
-						w = get_water()
-				t = get_time() + 1.0 / (1.0 + 3.8 * w) + 0.03
-				if t > gt:
-					gt = t
+				gt = _wg(gt, 0.55)
 				v0 = measure()
-				while True:
-					if v1 > v9:
-						if v1 > v0:
-							swap(South)
-							t = v0
-							v0 = v1
-							v1 = t
-							continue
-					elif v9 > v0:
-						swap(West)
-						t = v0
-						v0 = v9
-						v9 = t
-						continue
-					if v8 < v0:
-						swap(North)
-						t = v0
-						v0 = v8
-						v8 = t
-						continue
-					break
+				v0, v1, v9, v8 = _s3(v0, v1, v9, v8)
 				V = [v0, v1, v2, v3, v4, v5, v6, v7, v8, v9, v10, v11, v12, v13, v14]
 				wl = [False, True, True, True, True, True, True, True]
 				b3_wl12(8, fjs[0], V, wl, 0, False)
@@ -9126,50 +7731,7 @@ def b3_jc_plant_sort(cfg, fj, gt, can_wat):
 		elif measure(UD1[0]) == None:
 			r0_rdy = False
 		if r0_rdy:
-			jl0 = L0[0]
-			dl0 = LD0[0]
-			ju0 = U0[0]
-			du0 = UD0[0]
-			ju1 = U1[0]
-			du1 = UD1[0]
-			h = measure()
-			while True:
-				z0 = measure(dl0)
-				while z0 == None:
-					z0 = measure(dl0)
-				V[jl0] = z0
-				if z0 > h:
-					swap(dl0)
-					V[jl0] = h
-					h = z0
-					if jl0 < 6:
-						wl[jl0] = True
-					continue
-				v0 = measure(du0)
-				while v0 == None:
-					v0 = measure(du0)
-				v1 = measure(du1)
-				while v1 == None:
-					v1 = measure(du1)
-				V[ju0] = v0
-				V[ju1] = v1
-				if v0 <= v1:
-					if v0 < h:
-						swap(du0)
-						V[ju0] = h
-						h = v0
-						if ju0 < 6:
-							wl[ju0] = True
-						continue
-				elif v1 < h:
-					swap(du1)
-					V[ju1] = h
-					h = v1
-					if ju1 < 6:
-						wl[ju1] = True
-					continue
-				break
-			V[0] = h
+			b3_cj_fix_hi(0, L0, LD0, U0, U1, UD0, UD1, 6, V, wl)
 			mv0 = False
 		else:
 			wl[0] = True
@@ -9272,97 +7834,10 @@ def b3_jc_plant_sort(cfg, fj, gt, can_wat):
 			for md in JMOVD[cur][best]:
 				move(md)
 			cur = best
-			if best == 0:
-				mv0 = False
-				jl0 = L0[0]
-				dl0 = LD0[0]
-				ju0 = U0[0]
-				du0 = UD0[0]
-				ju1 = U1[0]
-				du1 = UD1[0]
-				h = measure()
-				while True:
-					z0 = measure(dl0)
-					while z0 == None:
-						z0 = measure(dl0)
-					V[jl0] = z0
-					if z0 > h:
-						swap(dl0)
-						V[jl0] = h
-						h = z0
-						if jl0 < 6:
-							wl[jl0] = True
-						continue
-					v0 = measure(du0)
-					while v0 == None:
-						v0 = measure(du0)
-					v1 = measure(du1)
-					while v1 == None:
-						v1 = measure(du1)
-					V[ju0] = v0
-					V[ju1] = v1
-					if v0 <= v1:
-						if v0 < h:
-							swap(du0)
-							V[ju0] = h
-							h = v0
-							if ju0 < 6:
-								wl[ju0] = True
-							continue
-					elif v1 < h:
-						swap(du1)
-						V[ju1] = h
-						h = v1
-						if ju1 < 6:
-							wl[ju1] = True
-						continue
-					break
-				V[0] = h
-			elif best == i_d:
-				jl0 = L0[best]
-				dl0 = LD0[best]
-				ju0 = U0[best]
-				du0 = UD0[best]
-				ju1 = U1[best]
-				du1 = UD1[best]
-				h = measure()
-				while True:
-					z0 = measure(dl0)
-					while z0 == None:
-						z0 = measure(dl0)
-					V[jl0] = z0
-					if z0 > h:
-						swap(dl0)
-						V[jl0] = h
-						h = z0
-						if jl0 < 6:
-							wl[jl0] = True
-						continue
-					v0 = measure(du0)
-					while v0 == None:
-						v0 = measure(du0)
-					v1 = measure(du1)
-					while v1 == None:
-						v1 = measure(du1)
-					V[ju0] = v0
-					V[ju1] = v1
-					if v0 <= v1:
-						if v0 < h:
-							swap(du0)
-							V[ju0] = h
-							h = v0
-							if ju0 < 6:
-								wl[ju0] = True
-							continue
-					elif v1 < h:
-						swap(du1)
-						V[ju1] = h
-						h = v1
-						if ju1 < 6:
-							wl[ju1] = True
-						continue
-					break
-				V[best] = h
+			if best == 0 or best == i_d:
+				if best == 0:
+					mv0 = False
+				b3_cj_fix_hi(best, L0, LD0, U0, U1, UD0, UD1, 6, V, wl)
 			else:
 				lj0 = L0[best]
 				dl0 = LD0[best]
@@ -9620,50 +8095,7 @@ def b3_jc_plant_sort(cfg, fj, gt, can_wat):
 		elif measure(UD0[0]) == None:
 			r0_rdy = False
 		if r0_rdy:
-			jl0 = L0[0]
-			dl0 = LD0[0]
-			jl1 = L1[0]
-			dl1 = LD1[0]
-			ju0 = U0[0]
-			du0 = UD0[0]
-			h = measure()
-			while True:
-				z0 = measure(dl0)
-				while z0 == None:
-					z0 = measure(dl0)
-				z1 = measure(dl1)
-				while z1 == None:
-					z1 = measure(dl1)
-				V[jl0] = z0
-				V[jl1] = z1
-				if z0 >= z1:
-					if z0 > h:
-						swap(dl0)
-						V[jl0] = h
-						h = z0
-						if jl0 < 6:
-							wl[jl0] = True
-						continue
-				elif z1 > h:
-					swap(dl1)
-					V[jl1] = h
-					h = z1
-					if jl1 < 6:
-						wl[jl1] = True
-					continue
-				v0 = measure(du0)
-				while v0 == None:
-					v0 = measure(du0)
-				V[ju0] = v0
-				if v0 < h:
-					swap(du0)
-					V[ju0] = h
-					h = v0
-					if ju0 < 6:
-						wl[ju0] = True
-					continue
-				break
-			V[0] = h
+			b3_cj_fix_lo(0, L0, L1, LD0, LD1, U0, UD0, 6, V, wl)
 			mv0 = False
 		else:
 			wl[0] = True
@@ -9766,97 +8198,10 @@ def b3_jc_plant_sort(cfg, fj, gt, can_wat):
 			for md in JMOVD[cur][best]:
 				move(md)
 			cur = best
-			if best == 0:
-				mv0 = False
-				jl0 = L0[0]
-				dl0 = LD0[0]
-				jl1 = L1[0]
-				dl1 = LD1[0]
-				ju0 = U0[0]
-				du0 = UD0[0]
-				h = measure()
-				while True:
-					z0 = measure(dl0)
-					while z0 == None:
-						z0 = measure(dl0)
-					z1 = measure(dl1)
-					while z1 == None:
-						z1 = measure(dl1)
-					V[jl0] = z0
-					V[jl1] = z1
-					if z0 >= z1:
-						if z0 > h:
-							swap(dl0)
-							V[jl0] = h
-							h = z0
-							if jl0 < 6:
-								wl[jl0] = True
-							continue
-					elif z1 > h:
-						swap(dl1)
-						V[jl1] = h
-						h = z1
-						if jl1 < 6:
-							wl[jl1] = True
-						continue
-					v0 = measure(du0)
-					while v0 == None:
-						v0 = measure(du0)
-					V[ju0] = v0
-					if v0 < h:
-						swap(du0)
-						V[ju0] = h
-						h = v0
-						if ju0 < 6:
-							wl[ju0] = True
-						continue
-					break
-				V[0] = h
-			elif best == i_d:
-				jl0 = L0[best]
-				dl0 = LD0[best]
-				jl1 = L1[best]
-				dl1 = LD1[best]
-				ju0 = U0[best]
-				du0 = UD0[best]
-				h = measure()
-				while True:
-					z0 = measure(dl0)
-					while z0 == None:
-						z0 = measure(dl0)
-					z1 = measure(dl1)
-					while z1 == None:
-						z1 = measure(dl1)
-					V[jl0] = z0
-					V[jl1] = z1
-					if z0 >= z1:
-						if z0 > h:
-							swap(dl0)
-							V[jl0] = h
-							h = z0
-							if jl0 < 6:
-								wl[jl0] = True
-							continue
-					elif z1 > h:
-						swap(dl1)
-						V[jl1] = h
-						h = z1
-						if jl1 < 6:
-							wl[jl1] = True
-						continue
-					v0 = measure(du0)
-					while v0 == None:
-						v0 = measure(du0)
-					V[ju0] = v0
-					if v0 < h:
-						swap(du0)
-						V[ju0] = h
-						h = v0
-						if ju0 < 6:
-							wl[ju0] = True
-						continue
-					break
-				V[best] = h
+			if best == 0 or best == i_d:
+				if best == 0:
+					mv0 = False
+				b3_cj_fix_lo(best, L0, L1, LD0, LD1, U0, UD0, 6, V, wl)
 			else:
 				lj0 = L0[best]
 				dl0 = LD0[best]
@@ -9924,35 +8269,7 @@ def b3_d12_run2(fj, can_wat, is_r0):
 		swap(East)
 	plant(e_cac)
 	gt = get_time() + 1.03
-	while True:
-		h = measure()
-		w = measure(West)
-		while w == None:
-			w = measure(West)
-		s = measure(South)
-		while s == None:
-			s = measure(South)
-		if w > s:
-			if w > h:
-				swap(West)
-				continue
-		elif s > h:
-			swap(South)
-			continue
-		e = measure(East)
-		while e == None:
-			e = measure(East)
-		nn = measure(North)
-		while nn == None:
-			nn = measure(North)
-		if e < nn:
-			if e < h:
-				swap(East)
-				continue
-		elif nn < h:
-			swap(North)
-			continue
-		break
+	b3_fm3()
 	move(South)
 	move(East)
 	v8 = measure(West)
@@ -10089,35 +8406,7 @@ def b3_d12_run2(fj, can_wat, is_r0):
 	t = t_p + 1.0 / (1.0 + 3.8 * wc) + 0.03
 	if t > gt:
 		gt = t
-	while True:
-		h = measure()
-		w = measure(West)
-		while w == None:
-			w = measure(West)
-		s = measure(South)
-		while s == None:
-			s = measure(South)
-		if w > s:
-			if w > h:
-				swap(West)
-				continue
-		elif s > h:
-			swap(South)
-			continue
-		e = measure(East)
-		while e == None:
-			e = measure(East)
-		nn = measure(North)
-		while nn == None:
-			nn = measure(North)
-		if e < nn:
-			if e < h:
-				swap(East)
-				continue
-		elif nn < h:
-			swap(North)
-			continue
-		break
+	b3_fm3()
 	v6 = measure(South)
 	move(East)
 	w = get_water()
@@ -10309,76 +8598,47 @@ def b3_job16(i, d, a):
 	w_fast = wd and R >= 7
 	need_go = i > 8
 	fj = None
-	if i == 3:
+	if i == 3 or i == 5:
 		rl = 0
-		x0, y0, sx, sy = 2, 11, 2, 11
+		if i == 3:
+			x0, y0 = 2, 11
+		else:
+			x0, y0 = 4, 13
+		sx, sy = x0, y0
 		d_hi, d_lo, d_bk, d_hb, d1, d2 = East, South, North, West, West, North
-	elif i == 5:
-		rl = 0
-		x0, y0, sx, sy = 4, 13, 4, 13
-		d_hi, d_lo, d_bk, d_hb, d1, d2 = East, South, North, West, West, North
-	elif i == 7:
+	elif i == 7 or i == 2 or i == 4 or i == 6:
 		rl = 1
-		x0, y0, sx, sy = 9, 12, 9, 12
-		dh0, dl0, dh1, dl1 = North, West, East, South
-		d_hi, d_lo, d_bk, d1, d2 = East, South, North, West, North
-	elif i == 2:
-		rl = 1
-		x0, y0, sx, sy = 1, 8, 1, 8
-		dh0, dl0, dh1, dl1 = North, West, East, South
-		d_hi, d_lo, d_bk, d1, d2 = East, South, North, West, North
-	elif i == 4:
-		rl = 1
-		x0, y0, sx, sy = 11, 2, 11, 2
-		dh0, dl0, dh1, dl1 = East, South, North, West
-		d_hi, d_lo, d_bk, d1, d2 = North, West, East, East, South
-	elif i == 6:
-		rl = 1
-		x0, y0, sx, sy = 13, 4, 13, 4
-		dh0, dl0, dh1, dl1 = East, South, North, West
-		d_hi, d_lo, d_bk, d1, d2 = North, West, East, East, South
-	elif i == 9:
+		if i == 7 or i == 2:
+			if i == 7:
+				x0, y0 = 9, 12
+			else:
+				x0, y0 = 1, 8
+			dh0, dl0, dh1, dl1 = North, West, East, South
+			d_hi, d_lo, d_bk, d1, d2 = East, South, North, West, North
+		else:
+			if i == 4:
+				x0, y0 = 11, 2
+			else:
+				x0, y0 = 13, 4
+			dh0, dl0, dh1, dl1 = East, South, North, West
+			d_hi, d_lo, d_bk, d1, d2 = North, West, East, East, South
+		sx, sy = x0, y0
+	elif i in B3_JC_CFG:
 		rl = 2
-		x0, y0, sx, sy = 1, 4, 0, 5
-		jc_cfg = B3_JC_CFG[9]
-		fj = b3_fj16(0)
-	elif i == 10:
-		rl = 2
-		x0, y0, sx, sy = 8, 1, 9, 0
-		jc_cfg = B3_JC_CFG[10]
-		fj = b3_fj16(1)
-	elif i == 11:
-		rl = 2
-		x0, y0, sx, sy = 1, 12, 0, 13
-		jc_cfg = B3_JC_CFG[11]
-		fj = b3_fj16(0)
-	elif i == 13:
-		rl = 2
-		x0, y0, sx, sy = 3, 14, 3, 14
-		jc_cfg = B3_JC_CFG[13]
-		fj = b3_fj16(3)
-	elif i == 14:
-		rl = 2
-		x0, y0, sx, sy = 14, 7, 14, 7
-		jc_cfg = B3_JC_CFG[14]
-		fj = b3_fj16(4)
-	elif i == 15:
-		rl = 2
-		x0, y0, sx, sy = 11, 14, 11, 14
-		jc_cfg = B3_JC_CFG[15]
-		fj = b3_fj16(3)
+		x0, y0, sx, sy, _fj = {9: (1, 4, 0, 5, 0), 10: (8, 1, 9, 0, 1), 11: (1, 12, 0, 13, 0), 13: (3, 14, 3, 14, 3), 14: (14, 7, 14, 7, 4), 15: (11, 14, 11, 14, 3)}[i]
+		jc_cfg = B3_JC_CFG[i]
+		fj = b3_fj16(_fj)
 	elif i == 12:
 		rl = 3
 		x0, y0, sx, sy = 12, 1, 13, 0
 		fj = b3_fj16(2)
-	elif i == 0:
+	elif i == 0 or i == 1:
 		rl = 4
-		x0, y0, sx, sy = 14, 11, 14, 11
-		op1_x, op1_y, op2_d = 15, 13, North
-	elif i == 1:
-		rl = 4
-		x0, y0, sx, sy = 4, 1, 4, 1
-		op1_x, op1_y, op2_d = 2, 0, West
+		if i == 0:
+			x0, y0, op1_x, op1_y, op2_d = 14, 11, 15, 13, North
+		else:
+			x0, y0, op1_x, op1_y, op2_d = 4, 1, 2, 0, West
+		sx, sy = x0, y0
 	else:
 		rl = 5
 		x0, y0, sx, sy = 8, 13, 8, 13
@@ -10514,15 +8774,10 @@ def b3_job16(i, d, a):
 			else:
 				gt = b3_pk(15, 0.0, can_wat, False, d_hi, d_lo, d_bk)
 			b3_fm3()
-			move(d1)
-			move(d2)
-			b3_fm2()
-			move(d1)
-			move(d2)
-			b3_fm2()
-			move(d1)
-			move(d2)
-			b3_fm2()
+			for _ in range(3):
+				move(d1)
+				move(d2)
+				b3_fm2()
 			move(d1)
 			move(d2)
 			if i == 3:
@@ -10604,15 +8859,10 @@ def b3_job16(i, d, a):
 				b3_fm_ne()
 			else:
 				b3_fm3()
-			move(d1)
-			move(d2)
-			b3_fm2()
-			move(d1)
-			move(d2)
-			b3_fm2()
-			move(d1)
-			move(d2)
-			b3_fm2()
+			for _ in range(3):
+				move(d1)
+				move(d2)
+				b3_fm2()
 			move(d1)
 			move(d2)
 			b3_fm3()
@@ -10966,35 +9216,7 @@ def b3_job16(i, d, a):
 							if t > gt:
 								gt = t
 							move(d_hb)
-				while True:
-					h = measure()
-					w = measure(West)
-					while w == None:
-						w = measure(West)
-					s = measure(South)
-					while s == None:
-						s = measure(South)
-					if w > s:
-						if w > h:
-							swap(West)
-							continue
-					elif s > h:
-						swap(South)
-						continue
-					e = measure(East)
-					while e == None:
-						e = measure(East)
-					nn = measure(North)
-					while nn == None:
-						nn = measure(North)
-					if e < nn:
-						if e < h:
-							swap(East)
-							continue
-					elif nn < h:
-						swap(North)
-						continue
-					break
+				b3_fm3()
 				move(d1)
 				move(d2)
 				h = measure()
@@ -11097,51 +9319,9 @@ def b3_job16(i, d, a):
 				move(d1)
 				move(d2)
 				if is_i3:
-					while True:
-						h = measure()
-						s = measure(South)
-						while s == None:
-							s = measure(South)
-						if s > h:
-							swap(South)
-							continue
-						e = measure(East)
-						while e == None:
-							e = measure(East)
-						nn = measure(North)
-						while nn == None:
-							nn = measure(North)
-						if e < nn:
-							if e < h:
-								swap(East)
-								continue
-						elif nn < h:
-							swap(North)
-							continue
-						break
+					b3_fm_nw()
 				else:
-					while True:
-						h = measure()
-						w = measure(West)
-						while w == None:
-							w = measure(West)
-						s = measure(South)
-						while s == None:
-							s = measure(South)
-						if w > s:
-							if w > h:
-								swap(West)
-								continue
-						elif s > h:
-							swap(South)
-							continue
-						e = measure(East)
-						while e == None:
-							e = measure(East)
-						if e < h:
-							swap(East)
-							continue
-						break
+					b3_fm_nn()
 				if r < rm1:
 					ws_now = num_items(i_ws)
 					if ws_now < 95000 and ((not wf_sh and r < 9) or (r >= 34 and ws_now < 73000) or (get_time() > gt - 0.017 and (ws_now <= w0_r - 27 or (ws_now <= w0_r - 25 and ws_now < 2500 * r + 12000 and ws_now < 85000)))):
@@ -11381,58 +9561,9 @@ def b3_job16(i, d, a):
 				if t > gt:
 					gt = t
 				if is_i7:
-					while True:
-						h = measure()
-						w = measure(West)
-						while w == None:
-							w = measure(West)
-						s = measure(South)
-						while s == None:
-							s = measure(South)
-						if w > s:
-							if w > h:
-								swap(West)
-								continue
-						elif s > h:
-							swap(South)
-							continue
-						nn = measure(North)
-						while nn == None:
-							nn = measure(North)
-						if nn < h:
-							swap(North)
-							continue
-						break
+					b3_fm_ne()
 				else:
-					while True:
-						h = measure()
-						w = measure(West)
-						while w == None:
-							w = measure(West)
-						s = measure(South)
-						while s == None:
-							s = measure(South)
-						if w > s:
-							if w > h:
-								swap(West)
-								continue
-						elif s > h:
-							swap(South)
-							continue
-						e = measure(East)
-						while e == None:
-							e = measure(East)
-						nn = measure(North)
-						while nn == None:
-							nn = measure(North)
-						if e < nn:
-							if e < h:
-								swap(East)
-								continue
-						elif nn < h:
-							swap(North)
-							continue
-						break
+					b3_fm3()
 				move(d1)
 				move(d2)
 				h = measure()
@@ -11534,35 +9665,7 @@ def b3_job16(i, d, a):
 					break
 				move(d1)
 				move(d2)
-				while True:
-					h = measure()
-					w = measure(West)
-					while w == None:
-						w = measure(West)
-					s = measure(South)
-					while s == None:
-						s = measure(South)
-					if w > s:
-						if w > h:
-							swap(West)
-							continue
-					elif s > h:
-						swap(South)
-						continue
-					e = measure(East)
-					while e == None:
-						e = measure(East)
-					nn = measure(North)
-					while nn == None:
-						nn = measure(North)
-					if e < nn:
-						if e < h:
-							swap(East)
-							continue
-					elif nn < h:
-						swap(North)
-						continue
-					break
+				b3_fm3()
 				if is_i6:
 					if r == 1 or r == 14 or r == 28:
 						if num_items(i_wat) >= 5:
@@ -11597,1149 +9700,107 @@ def b3_job16(i, d, a):
 					while get_time() < gt + 0.03:
 						pass
 		elif rl == 2:
-			hi_mode, d_hi, d_lo, d_in, d_out, i_c, i_d = jc_cfg
-			L0, L1, LD0, LD1, NL, U0, U1, UD0, UD1, NU, JLEN, _ext, JMOVD = fj
-			l00, l01, l02, l03, l04, l05 = L0
-			u00, u01, u02, u03, u04, u05 = U0
-			ic8 = i_c == 8
-			ld00 = LD0[0]
-			if hi_mode:
-				u10, u11, u12, u13, u14, u15 = U1
-				ud10 = UD1[0]
-				for r in range(1, R):
-					while num_items(i_cac) == c_pre:
-						pass
-					w0_r = num_items(i_ws)
-					gt = 0.0
-					f_done = False
-					g_done = False
-					plant(e_cac)
-					v1 = measure()
-					if v1 <= 4:
-						ve = v1
-						swap(d_out)
-						plant(e_cac)
-						v1 = measure()
-						if v1 >= 5:
-							zdx = v1
-							swap(d_in)
-							plant(e_cac)
-							vc = measure()
-							swap(d_hi)
-						else:
-							vc = v1
-							swap(d_hi)
-							plant(e_cac)
-							zdx = measure()
-							swap(d_in)
-					else:
-						zdx = v1
-						swap(d_in)
-						plant(e_cac)
-						v1 = measure()
-						if v1 <= 4:
-							ve = v1
-							swap(d_out)
-							plant(e_cac)
-							vc = measure()
-							swap(d_hi)
-						else:
-							vc = v1
-							swap(d_hi)
-							plant(e_cac)
-							ve = measure()
-							swap(d_out)
-					t = get_time() + 1.03
-					if t > gt:
-						gt = t
-					plant(e_cac)
-					vd = measure()
-					while True:
-						if ve > vd:
-							swap(d_out)
-							tmp = ve
-							ve = vd
-							vd = tmp
-							continue
-						if vc <= zdx:
-							if vc < vd:
-								swap(d_hi)
-								tmp = vc
-								vc = vd
-								vd = tmp
-								continue
-						elif zdx < vd:
-							swap(d_in)
-							tmp = zdx
-							zdx = vd
-							vd = tmp
-							continue
-						break
-					move(d_out)
-					if ve <= 3:
-						vf = ve
-						swap(d_lo)
-						f_done = True
-						plant(e_cac)
-						ve = measure()
-					move(d_hi)
-					plant(e_cac)
-					va = measure()
-					swap(d_hi)
-					plant(e_cac)
-					vb = measure()
-					while True:
-						if ve > vb:
-							swap(d_lo)
-							tmp = ve
-							ve = vb
-							vb = tmp
-							continue
-						if va <= vc:
-							if va < vb:
-								swap(d_hi)
-								tmp = va
-								va = vb
-								vb = tmp
-								continue
-						elif vc < vb:
-							swap(d_in)
-							tmp = vc
-							vc = vb
-							vb = tmp
-							continue
-						break
-					move(d_lo)
-					while True:
-						if f_done:
-							if vf > ve:
-								swap(d_lo)
-								tmp = vf
-								vf = ve
-								ve = tmp
-								continue
-						if vb <= vd:
-							if vb < ve:
-								swap(d_hi)
-								tmp = vb
-								vb = ve
-								ve = tmp
-								continue
-						elif vd < ve:
-							swap(d_in)
-							tmp = vd
-							vd = ve
-							ve = tmp
-							continue
-						break
-					move(d_lo)
-					if not f_done:
-						plant(e_cac)
-						v1 = measure()
-						if v1 <= 2:
-							vg = v1
-							swap(d_lo)
-							g_done = True
-							plant(e_cac)
-							vf = measure()
-						else:
-							vf = v1
-					elif vf <= 2:
-						vg = vf
-						swap(d_lo)
-						g_done = True
-						plant(e_cac)
-						vf = measure()
-					w = get_water()
-					if w < 0.28:
-						if num_items(i_wat) >= 20:
-							use_item(i_wat)
-							w = get_water()
-					t = get_time() + 1.0 / (1.0 + 3.8 * w) + 0.03
-					if t > gt:
-						gt = t
-					if vf > ve:
-						swap(d_hi)
-						tmp = ve
-						ve = vf
-						vf = tmp
-					move(d_lo)
-					if not g_done:
-						plant(e_cac)
-						vg = measure()
-					w = get_water()
-					if w < 0.50:
-						if num_items(i_wat) >= 20:
-							use_item(i_wat)
-							w = get_water()
-					if w > 0.30:
-						w = 0.30
-					t = get_time() + 1.0 / (1.0 + 3.8 * w) + 0.03
-					if t > gt:
-						gt = t
-					if vg > vf:
-						swap(d_hi)
-						tmp = vf
-						vf = vg
-						vg = tmp
-					move(d_lo)
-					plant(e_cac)
-					vh = measure()
-					w = get_water()
-					if w < 0.25 and num_items(i_wat) >= 3:
-						use_item(i_wat)
-						w = get_water()
-					elif w < 0.50 and num_items(i_wat) >= 18:
-						use_item(i_wat)
-						w = get_water()
-					wc = w
-					if wc > 0.22:
-						wc = 0.22
-					t = get_time() + 1.0 / (1.0 + 3.8 * wc) + 0.03
-					if t > gt:
-						gt = t
-					if ic8:
-						V = [vh, vg, vf, ve, vd, vb, -1, -1, vc, zdx, va]
-					else:
-						V = [vh, vg, vf, ve, vd, vb, -1, -1, zdx, vc, va]
-					wl = [False, True, True, True, True, True]
-					r0_rdy = True
-					if measure(ld00) == None:
-						r0_rdy = False
-					elif measure(ud10) == None:
-						r0_rdy = False
-					if r0_rdy:
-						jl0 = L0[0]
-						dl0 = ld00
-						ju0 = U0[0]
-						du0 = UD0[0]
-						ju1 = U1[0]
-						du1 = ud10
-						h = measure()
-						while True:
-							z0 = measure(dl0)
-							while z0 == None:
-								z0 = measure(dl0)
-							V[jl0] = z0
-							if z0 > h:
-								swap(dl0)
-								V[jl0] = h
-								h = z0
-								if jl0 < 6:
-									wl[jl0] = True
-								continue
-							v0 = measure(du0)
-							while v0 == None:
-								v0 = measure(du0)
-							v1 = measure(du1)
-							while v1 == None:
-								v1 = measure(du1)
-							V[ju0] = v0
-							V[ju1] = v1
-							if v0 <= v1:
-								if v0 < h:
-									swap(du0)
-									V[ju0] = h
-									h = v0
-									if ju0 < 6:
-										wl[ju0] = True
-									continue
-							elif v1 < h:
-								swap(du1)
-								V[ju1] = h
-								h = v1
-								if ju1 < 6:
-									wl[ju1] = True
-								continue
-							break
-						V[0] = h
-						mv0 = False
-					else:
-						wl[0] = True
-						mv0 = True
-					cur = 0
-					while True:
-						best = -1
-						bd = 999
-						row_l = JLEN[cur]
-						if wl[0]:
-							dd = row_l[0]
-							if mv0:
-								bd = dd + 50
-								best = 0
-							else:
-								h = V[0]
-								if V[l00] > h:
-									bd = dd
-									best = 0
-								elif V[u00] < h:
-									bd = dd
-									best = 0
-								elif V[u10] < h:
-									bd = dd
-									best = 0
-								else:
-									wl[0] = False
-						if wl[1]:
-							dd = row_l[1]
-							if dd < bd:
-								h = V[1]
-								if V[l01] > h:
-									bd = dd
-									best = 1
-								elif V[u01] < h:
-									bd = dd
-									best = 1
-								else:
-									wl[1] = False
-						if wl[2]:
-							dd = row_l[2]
-							if dd < bd:
-								h = V[2]
-								if V[l02] > h:
-									bd = dd
-									best = 2
-								elif V[u02] < h:
-									bd = dd
-									best = 2
-								else:
-									wl[2] = False
-						if wl[3]:
-							dd = row_l[3]
-							if dd < bd:
-								h = V[3]
-								if V[l03] > h:
-									bd = dd
-									best = 3
-								elif V[u03] < h:
-									bd = dd
-									best = 3
-								elif V[u13] < h:
-									bd = dd
-									best = 3
-								else:
-									wl[3] = False
-						if wl[4]:
-							dd = row_l[4]
-							if dd < bd:
-								h = V[4]
-								if V[l04] > h:
-									bd = dd
-									best = 4
-								elif V[u04] < h:
-									bd = dd
-									best = 4
-								elif V[u14] < h:
-									bd = dd
-									best = 4
-								else:
-									wl[4] = False
-						if wl[5]:
-							dd = row_l[5]
-							if dd < bd:
-								h = V[5]
-								if V[l05] > h:
-									bd = dd
-									best = 5
-								elif V[u05] < h:
-									bd = dd
-									best = 5
-								elif V[u15] < h:
-									bd = dd
-									best = 5
-								else:
-									wl[5] = False
-						if best < 0:
-							break
-						wl[best] = False
-						for md in JMOVD[cur][best]:
-							move(md)
-						cur = best
-						if best == 0:
-							mv0 = False
-							jl0 = L0[0]
-							dl0 = ld00
-							ju0 = U0[0]
-							du0 = UD0[0]
-							ju1 = U1[0]
-							du1 = ud10
-							h = measure()
-							while True:
-								z0 = measure(dl0)
-								while z0 == None:
-									z0 = measure(dl0)
-								V[jl0] = z0
-								if z0 > h:
-									swap(dl0)
-									V[jl0] = h
-									h = z0
-									if jl0 < 6:
-										wl[jl0] = True
-									continue
-								v0 = measure(du0)
-								while v0 == None:
-									v0 = measure(du0)
-								v1 = measure(du1)
-								while v1 == None:
-									v1 = measure(du1)
-								V[ju0] = v0
-								V[ju1] = v1
-								if v0 <= v1:
-									if v0 < h:
-										swap(du0)
-										V[ju0] = h
-										h = v0
-										if ju0 < 6:
-											wl[ju0] = True
-										continue
-								elif v1 < h:
-									swap(du1)
-									V[ju1] = h
-									h = v1
-									if ju1 < 6:
-										wl[ju1] = True
-									continue
-								break
-							V[0] = h
-						elif best == i_d:
-							jl0 = L0[best]
-							dl0 = LD0[best]
-							ju0 = U0[best]
-							du0 = UD0[best]
-							ju1 = U1[best]
-							du1 = UD1[best]
-							h = measure()
-							while True:
-								z0 = measure(dl0)
-								while z0 == None:
-									z0 = measure(dl0)
-								V[jl0] = z0
-								if z0 > h:
-									swap(dl0)
-									V[jl0] = h
-									h = z0
-									if jl0 < 6:
-										wl[jl0] = True
-									continue
-								v0 = measure(du0)
-								while v0 == None:
-									v0 = measure(du0)
-								v1 = measure(du1)
-								while v1 == None:
-									v1 = measure(du1)
-								V[ju0] = v0
-								V[ju1] = v1
-								if v0 <= v1:
-									if v0 < h:
-										swap(du0)
-										V[ju0] = h
-										h = v0
-										if ju0 < 6:
-											wl[ju0] = True
-										continue
-								elif v1 < h:
-									swap(du1)
-									V[ju1] = h
-									h = v1
-									if ju1 < 6:
-										wl[ju1] = True
-									continue
-								break
-							V[best] = h
-						else:
-							lj0 = L0[best]
-							dl0 = LD0[best]
-							uj0 = U0[best]
-							du0 = UD0[best]
-							h = V[best]
-							if best <= 2:
-								while True:
-									z0 = V[lj0]
-									if z0 > h:
-										swap(dl0)
-										V[lj0] = h
-										h = z0
-										wl[lj0] = True
-									v0 = V[uj0]
-									if v0 < h:
-										swap(du0)
-										V[uj0] = h
-										h = v0
-										wl[uj0] = True
-										continue
-									break
-							else:
-								uj1 = U1[best]
-								du1 = UD1[best]
-								while True:
-									z0 = V[lj0]
-									if z0 > h:
-										swap(dl0)
-										V[lj0] = h
-										h = z0
-										if lj0 < 6:
-											wl[lj0] = True
-									v0 = V[uj0]
-									v1 = V[uj1]
-									if v0 <= v1:
-										if v0 < h:
-											swap(du0)
-											V[uj0] = h
-											h = v0
-											if uj0 < 6:
-												wl[uj0] = True
-											continue
-									elif v1 < h:
-										swap(du1)
-										V[uj1] = h
-										h = v1
-										if uj1 < 6:
-											wl[uj1] = True
-										continue
-									break
-							V[best] = h
-					if r < rm1:
-						go_after = True
-						if gt - get_time() >= 0.05:
-							go_n(x0, y0, n)
-							go_after = False
-						ws_now = num_items(i_ws)
-						if ws_now < 95000 and ((r >= 37 and ws_now < 73000) or (get_time() > gt - 0.017 and (ws_now <= w0_r - 27 or (ws_now <= w0_r - 25 and ws_now < 2500 * r + 12000 and ws_now < 85000)))):
-							while get_time() < gt + 0.016:
-								pass
-							c_pre = num_items(i_cac)
-							use_item(i_ws, 2)
-						else:
-							while get_time() < gt - 0.017:
-								pass
-							use_item(i_ws)
-							while get_time() < gt + 0.016:
-								pass
-							c_pre = num_items(i_cac)
-							use_item(i_ws)
-						if go_after:
-							go_n(x0, y0, n)
-					else:
-						while get_time() < gt + 0.03:
-							pass
-			else:
-				l10, l11, l12, l13, l14, l15 = L1
-				ud00 = UD0[0]
-				is_i14 = i == 14
-				for r in range(1, R):
-					while num_items(i_cac) == c_pre:
-						pass
-					w0_r = num_items(i_ws)
-					gt = 0.0
-					f_done = False
-					g_done = False
-					plant(e_cac)
-					v1 = measure()
-					if v1 >= 5:
-						ve = v1
-						swap(d_out)
-						plant(e_cac)
-						v1 = measure()
-						if v1 <= 4:
-							zdx = v1
-							swap(d_in)
-							plant(e_cac)
-							vc = measure()
-							swap(d_lo)
-						else:
-							vc = v1
-							swap(d_lo)
-							plant(e_cac)
-							zdx = measure()
-							swap(d_in)
-					else:
-						zdx = v1
-						swap(d_in)
-						plant(e_cac)
-						v1 = measure()
-						if v1 >= 5:
-							ve = v1
-							swap(d_out)
-							plant(e_cac)
-							vc = measure()
-							swap(d_lo)
-						else:
-							vc = v1
-							swap(d_lo)
-							plant(e_cac)
-							ve = measure()
-							swap(d_out)
-					t = get_time() + 1.03
-					if t > gt:
-						gt = t
-					plant(e_cac)
-					vd = measure()
-					while True:
-						if ve < vd:
-							swap(d_out)
-							tmp = ve
-							ve = vd
-							vd = tmp
-							continue
-						if vc >= zdx:
-							if vc > vd:
-								swap(d_lo)
-								tmp = vc
-								vc = vd
-								vd = tmp
-								continue
-						elif zdx > vd:
-							swap(d_in)
-							tmp = zdx
-							zdx = vd
-							vd = tmp
-							continue
-						break
-					move(d_out)
-					if ve >= 6:
-						vf = ve
-						swap(d_hi)
-						f_done = True
-						plant(e_cac)
-						ve = measure()
-					move(d_lo)
-					plant(e_cac)
-					va = measure()
-					swap(d_lo)
-					plant(e_cac)
-					vb = measure()
-					while True:
-						if ve < vb:
-							swap(d_hi)
-							tmp = ve
-							ve = vb
-							vb = tmp
-							continue
-						if va >= vc:
-							if va > vb:
-								swap(d_lo)
-								tmp = va
-								va = vb
-								vb = tmp
-								continue
-						elif vc > vb:
-							swap(d_in)
-							tmp = vc
-							vc = vb
-							vb = tmp
-							continue
-						break
-					move(d_hi)
-					while True:
-						if f_done:
-							if vf < ve:
-								swap(d_hi)
-								tmp = vf
-								vf = ve
-								ve = tmp
-								continue
-						if vb >= vd:
-							if vb > ve:
-								swap(d_lo)
-								tmp = vb
-								vb = ve
-								ve = tmp
-								continue
-						elif vd > ve:
-							swap(d_in)
-							tmp = vd
-							vd = ve
-							ve = tmp
-							continue
-						break
-					move(d_hi)
-					if not f_done:
-						plant(e_cac)
-						v1 = measure()
-						if v1 >= 7:
-							vg = v1
-							swap(d_hi)
-							g_done = True
-							plant(e_cac)
-							vf = measure()
-						else:
-							vf = v1
-					elif vf >= 7:
-						vg = vf
-						swap(d_hi)
-						g_done = True
-						plant(e_cac)
-						vf = measure()
-					w = get_water()
-					if w < 0.28:
-						if num_items(i_wat) >= 20:
-							use_item(i_wat)
-							w = get_water()
-					t = get_time() + 1.0 / (1.0 + 3.8 * w) + 0.03
-					if t > gt:
-						gt = t
-					if vf < ve:
-						swap(d_lo)
-						tmp = ve
-						ve = vf
-						vf = tmp
-					move(d_hi)
-					if not g_done:
-						plant(e_cac)
-						vg = measure()
-					w = get_water()
-					if w < 0.50:
-						if num_items(i_wat) >= 20:
-							use_item(i_wat)
-							w = get_water()
-					if w > 0.30:
-						w = 0.30
-					t = get_time() + 1.0 / (1.0 + 3.8 * w) + 0.03
-					if t > gt:
-						gt = t
-					if vg < vf:
-						swap(d_lo)
-						tmp = vf
-						vf = vg
-						vg = tmp
-					move(d_hi)
-					plant(e_cac)
-					vh = measure()
-					w = get_water()
-					if w < 0.25:
-						if num_items(i_wat) >= 3:
-							use_item(i_wat)
-							w = get_water()
-					elif w < 0.55:
-						if num_items(i_wat) >= 15:
-							use_item(i_wat)
-							w = get_water()
-					wc = w
-					if wc > 0.22:
-						wc = 0.22
-					t = get_time() + 1.0 / (1.0 + 3.8 * wc) + 0.03
-					if t > gt:
-						gt = t
-					if ic8:
-						V = [vh, vg, vf, ve, vb, vd, -1, -1, vc, va, zdx]
-					else:
-						V = [vh, vg, vf, ve, vb, vd, -1, -1, va, vc, zdx]
-					wl = [False, True, True, True, True, True]
-					r0_rdy = True
-					if measure(ld00) == None:
-						r0_rdy = False
-					elif measure(ud00) == None:
-						r0_rdy = False
-					if r0_rdy:
-						jl0 = L0[0]
-						dl0 = ld00
-						jl1 = L1[0]
-						dl1 = LD1[0]
-						ju0 = U0[0]
-						du0 = ud00
-						h = measure()
-						while True:
-							z0 = measure(dl0)
-							while z0 == None:
-								z0 = measure(dl0)
-							z1 = measure(dl1)
-							while z1 == None:
-								z1 = measure(dl1)
-							V[jl0] = z0
-							V[jl1] = z1
-							if z0 >= z1:
-								if z0 > h:
-									swap(dl0)
-									V[jl0] = h
-									h = z0
-									if jl0 < 6:
-										wl[jl0] = True
-									continue
-							elif z1 > h:
-								swap(dl1)
-								V[jl1] = h
-								h = z1
-								if jl1 < 6:
-									wl[jl1] = True
-								continue
-							v0 = measure(du0)
-							while v0 == None:
-								v0 = measure(du0)
-							V[ju0] = v0
-							if v0 < h:
-								swap(du0)
-								V[ju0] = h
-								h = v0
-								if ju0 < 6:
-									wl[ju0] = True
-								continue
-							break
-						V[0] = h
-						mv0 = False
-					else:
-						wl[0] = True
-						mv0 = True
-					cur = 0
-					while True:
-						best = -1
-						bd = 999
-						row_l = JLEN[cur]
-						if wl[0]:
-							dd = row_l[0]
-							if mv0:
-								bd = dd + 50
-								best = 0
-							else:
-								h = V[0]
-								if V[l00] > h:
-									bd = dd
-									best = 0
-								elif V[l10] > h:
-									bd = dd
-									best = 0
-								elif V[u00] < h:
-									bd = dd
-									best = 0
-								else:
-									wl[0] = False
-						if wl[1]:
-							dd = row_l[1]
-							if dd < bd:
-								h = V[1]
-								if V[l01] > h:
-									bd = dd
-									best = 1
-								elif V[u01] < h:
-									bd = dd
-									best = 1
-								else:
-									wl[1] = False
-						if wl[2]:
-							dd = row_l[2]
-							if dd < bd:
-								h = V[2]
-								if V[l02] > h:
-									bd = dd
-									best = 2
-								elif V[u02] < h:
-									bd = dd
-									best = 2
-								else:
-									wl[2] = False
-						if wl[3]:
-							dd = row_l[3]
-							if dd < bd:
-								h = V[3]
-								if V[l03] > h:
-									bd = dd
-									best = 3
-								elif V[l13] > h:
-									bd = dd
-									best = 3
-								elif V[u03] < h:
-									bd = dd
-									best = 3
-								else:
-									wl[3] = False
-						if wl[4]:
-							dd = row_l[4]
-							if dd < bd:
-								h = V[4]
-								if V[l04] > h:
-									bd = dd
-									best = 4
-								elif V[l14] > h:
-									bd = dd
-									best = 4
-								elif V[u04] < h:
-									bd = dd
-									best = 4
-								else:
-									wl[4] = False
-						if wl[5]:
-							dd = row_l[5]
-							if dd < bd:
-								h = V[5]
-								if V[l05] > h:
-									bd = dd
-									best = 5
-								elif V[l15] > h:
-									bd = dd
-									best = 5
-								elif V[u05] < h:
-									bd = dd
-									best = 5
-								else:
-									wl[5] = False
-						if best < 0:
-							break
-						wl[best] = False
-						for md in JMOVD[cur][best]:
-							move(md)
-						cur = best
-						if best == 0:
-							mv0 = False
-							jl0 = L0[0]
-							dl0 = ld00
-							jl1 = L1[0]
-							dl1 = LD1[0]
-							ju0 = U0[0]
-							du0 = ud00
-							h = measure()
-							while True:
-								z0 = measure(dl0)
-								while z0 == None:
-									z0 = measure(dl0)
-								z1 = measure(dl1)
-								while z1 == None:
-									z1 = measure(dl1)
-								V[jl0] = z0
-								V[jl1] = z1
-								if z0 >= z1:
-									if z0 > h:
-										swap(dl0)
-										V[jl0] = h
-										h = z0
-										if jl0 < 6:
-											wl[jl0] = True
-										continue
-								elif z1 > h:
-									swap(dl1)
-									V[jl1] = h
-									h = z1
-									if jl1 < 6:
-										wl[jl1] = True
-									continue
-								v0 = measure(du0)
-								while v0 == None:
-									v0 = measure(du0)
-								V[ju0] = v0
-								if v0 < h:
-									swap(du0)
-									V[ju0] = h
-									h = v0
-									if ju0 < 6:
-										wl[ju0] = True
-									continue
-								break
-							V[0] = h
-						elif best == i_d:
-							jl0 = L0[best]
-							dl0 = LD0[best]
-							jl1 = L1[best]
-							dl1 = LD1[best]
-							ju0 = U0[best]
-							du0 = UD0[best]
-							h = measure()
-							while True:
-								z0 = measure(dl0)
-								while z0 == None:
-									z0 = measure(dl0)
-								z1 = measure(dl1)
-								while z1 == None:
-									z1 = measure(dl1)
-								V[jl0] = z0
-								V[jl1] = z1
-								if z0 >= z1:
-									if z0 > h:
-										swap(dl0)
-										V[jl0] = h
-										h = z0
-										if jl0 < 6:
-											wl[jl0] = True
-										continue
-								elif z1 > h:
-									swap(dl1)
-									V[jl1] = h
-									h = z1
-									if jl1 < 6:
-										wl[jl1] = True
-									continue
-								v0 = measure(du0)
-								while v0 == None:
-									v0 = measure(du0)
-								V[ju0] = v0
-								if v0 < h:
-									swap(du0)
-									V[ju0] = h
-									h = v0
-									if ju0 < 6:
-										wl[ju0] = True
-									continue
-								break
-							V[best] = h
-						else:
-							lj0 = L0[best]
-							dl0 = LD0[best]
-							uj0 = U0[best]
-							du0 = UD0[best]
-							h = V[best]
-							if best <= 2:
-								while True:
-									z0 = V[lj0]
-									if z0 > h:
-										swap(dl0)
-										V[lj0] = h
-										h = z0
-										wl[lj0] = True
-									v0 = V[uj0]
-									if v0 < h:
-										swap(du0)
-										V[uj0] = h
-										h = v0
-										wl[uj0] = True
-										continue
-									break
-							else:
-								lj1 = L1[best]
-								dl1 = LD1[best]
-								while True:
-									z0 = V[lj0]
-									z1 = V[lj1]
-									if z0 >= z1:
-										if z0 > h:
-											swap(dl0)
-											V[lj0] = h
-											h = z0
-											if lj0 < 6:
-												wl[lj0] = True
-									elif z1 > h:
-										swap(dl1)
-										V[lj1] = h
-										h = z1
-										if lj1 < 6:
-											wl[lj1] = True
-									v0 = V[uj0]
-									if v0 < h:
-										swap(du0)
-										V[uj0] = h
-										h = v0
-										if uj0 < 6:
-											wl[uj0] = True
-										continue
-									break
-							V[best] = h
-					if is_i14 and r % 10 == 1:
-						go_n(x0, y0, n)
-						move(West)
-						ws_d14 = get_water()
-						if ws_d14 < 0.85 and num_items(i_wat) >= 4:
-							nw = (0.85 - ws_d14) // 0.25 + 1
-							if nw > 3:
-								nw = 3
-							use_item(i_wat, nw)
-					if r < rm1:
-						go_after = True
-						if gt - get_time() >= 0.05:
-							go_n(x0, y0, n)
-							go_after = False
-						ws_now = num_items(i_ws)
-						if ws_now < 95000 and ((r >= 37 and ws_now < 73000) or (get_time() > gt - 0.017 and (ws_now <= w0_r - 27 or (ws_now <= w0_r - 25 and ws_now < 2500 * r + 12000 and ws_now < 85000)))):
-							while get_time() < gt + 0.016:
-								pass
-							c_pre = num_items(i_cac)
-							use_item(i_ws, 2)
-						else:
-							while get_time() < gt - 0.017:
-								pass
-							use_item(i_ws)
-							while get_time() < gt + 0.016:
-								pass
-							c_pre = num_items(i_cac)
-							use_item(i_ws)
-						if go_after:
-							go_n(x0, y0, n)
-					else:
-						while get_time() < gt + 0.03:
-							pass
+			is_i14 = i == 14
+			for r in range(1, R):
+				while num_items(i_cac) == c_pre:
+					pass
+				w0_r = num_items(i_ws)
+				gt = b3_jc_plant_sort(jc_cfg, fj, 0.0, True)
+				if is_i14 and r % 10 == 1:
+					go_n(x0, y0, n)
+					move(West)
+					ws_d14 = get_water()
+					if ws_d14 < 0.85 and num_items(i_wat) >= 4:
+						nw = (0.85 - ws_d14) // 0.25 + 1
+						if nw > 3:
+							nw = 3
+						use_item(i_wat, nw)
+				c_pre = b3_pk_f3(r, rm1, gt, w0_r, wf_sh, 2, True, x0, y0)
 		elif rl == 3:
 			for r in range(1, R):
 				while num_items(i_cac) == c_pre:
 					pass
 				w0_r = num_items(i_ws)
 				gt = b3_d12_run2(fj, True, False)
-				if r < rm1:
-					go_after = True
-					if gt - get_time() >= 0.05:
-						go_n(x0, y0, n)
-						go_after = False
-					ws_now = num_items(i_ws)
-					if ws_now < 95000 and ((r >= 37 and ws_now < 73000) or (get_time() > gt - 0.017 and (ws_now <= w0_r - 27 or (ws_now <= w0_r - 25 and ws_now < 2500 * r + 12000 and ws_now < 85000)))):
-						while get_time() < gt + 0.016:
-							pass
-						c_pre = num_items(i_cac)
-						use_item(i_ws, 2)
-					else:
-						while get_time() < gt - 0.017:
-							pass
-						use_item(i_ws)
-						while get_time() < gt + 0.016:
-							pass
-						c_pre = num_items(i_cac)
-						use_item(i_ws)
-					if go_after:
-						go_n(x0, y0, n)
-				else:
-					while get_time() < gt + 0.03:
-						pass
+				c_pre = b3_pk_f3(r, rm1, gt, w0_r, wf_sh, 3, True, x0, y0)
 		elif rl == 4:
-			if i == 0:
-				for r in range(1, R):
-					if r % 12 == 0:
-						gt = b3_pk(1, 0.0, True, False, East, South, North)
-						go_n(15, 13, 16)
+			is_i0 = i == 0
+			for r in range(1, R):
+				if not is_i0:
+					while num_items(i_cac) == c_pre:
+						pass
+					w0_r = num_items(i_ws)
+				if r % 12 == 0:
+					gt = b3_pk(1, 0.0, True, False, East, South, North)
+					go_n(op1_x, op1_y, 16)
+				else:
+					plant(e_cac)
+					if measure() >= 5:
+						swap(East)
+						plant(e_cac)
+						swap(South)
 					else:
+						swap(South)
 						plant(e_cac)
-						if measure() >= 5:
-							swap(East)
-							plant(e_cac)
-							swap(South)
-						else:
-							swap(South)
-							plant(e_cac)
-							swap(East)
-						plant(e_cac)
-						gt = get_time() + 1.03
+						swap(East)
+					plant(e_cac)
+					gt = get_time() + 1.03
+					if is_i0:
 						move(East)
 						move(North)
 						move(North)
-					plant(e_cac)
-					w = get_water()
-					t = get_time() + 1.0 / (1.0 + 3.8 * w) + 0.03
-					if t > gt:
-						gt = t
-					move(North)
-					plant(e_cac)
-					if measure() >= 5:
-						swap(North)
-						plant(e_cac)
-						swap(West)
 					else:
-						swap(West)
-						plant(e_cac)
-						swap(North)
+						move(West)
+						move(West)
+						move(South)
+				plant(e_cac)
+				w = get_water()
+				t = get_time() + 1.0 / (1.0 + 3.8 * w) + 0.03
+				if t > gt:
+					gt = t
+				move(op2_d)
+				plant(e_cac)
+				if measure() >= 5:
+					swap(North)
 					plant(e_cac)
-					w = get_water()
-					if w > 0.18:
-						w = 0.18
-					t = get_time() + 1.0 / (1.0 + 3.8 * w) + 0.03
-					if t > gt:
-						gt = t
+					swap(West)
+				else:
+					swap(West)
+					plant(e_cac)
+					swap(North)
+				plant(e_cac)
+				w = get_water()
+				if w > 0.18:
+					w = 0.18
+				t = get_time() + 1.0 / (1.0 + 3.8 * w) + 0.03
+				if t > gt:
+					gt = t
+				if is_i0:
 					b3_fm_ne()
 					move(West)
 					move(West)
 					move(West)
 					move(South)
-					gt = b3_pk_f2(gt, East, South, North, West)
-					b3_fm2()
-					move(West)
+				else:
+					b3_fm_ns()
+					move(East)
 					move(North)
+					move(North)
+					move(North)
+				gt = b3_pk_f2(gt, East, South, North, West)
+				b3_fm2()
+				move(West)
+				move(North)
+				if is_i0:
 					b3_fm_nn()
-					move(East)
-					move(East)
-					move(South)
-					move(South)
-					b3_fm3()
+				else:
+					b3_fm_nw()
+				move(East)
+				move(East)
+				move(South)
+				move(South)
+				b3_fm3()
+				if is_i0:
 					if r < rm1:
 						while get_time() < gt + 0.016:
 							pass
@@ -12752,84 +9813,8 @@ def b3_job16(i, d, a):
 					else:
 						while get_time() < gt + 0.03:
 							pass
-			else:
-				for r in range(1, R):
-					while num_items(i_cac) == c_pre:
-						pass
-					w0_r = num_items(i_ws)
-					if r % 12 == 0:
-						gt = b3_pk(1, 0.0, True, False, East, South, North)
-						go_n(2, 0, 16)
-					else:
-						plant(e_cac)
-						if measure() >= 5:
-							swap(East)
-							plant(e_cac)
-							swap(South)
-						else:
-							swap(South)
-							plant(e_cac)
-							swap(East)
-						plant(e_cac)
-						gt = get_time() + 1.03
-						move(West)
-						move(West)
-						move(South)
-					plant(e_cac)
-					w = get_water()
-					t = get_time() + 1.0 / (1.0 + 3.8 * w) + 0.03
-					if t > gt:
-						gt = t
-					move(West)
-					plant(e_cac)
-					if measure() >= 5:
-						swap(North)
-						plant(e_cac)
-						swap(West)
-					else:
-						swap(West)
-						plant(e_cac)
-						swap(North)
-					plant(e_cac)
-					w = get_water()
-					if w > 0.18:
-						w = 0.18
-					t = get_time() + 1.0 / (1.0 + 3.8 * w) + 0.03
-					if t > gt:
-						gt = t
-					b3_fm_ns()
-					move(East)
-					move(North)
-					move(North)
-					move(North)
-					gt = b3_pk_f2(gt, East, South, North, West)
-					b3_fm2()
-					move(West)
-					move(North)
-					b3_fm_nw()
-					move(East)
-					move(East)
-					move(South)
-					move(South)
-					b3_fm3()
-					if r < rm1:
-						ws_now = num_items(i_ws)
-						if ws_now < 95000 and ((r >= 37 and ws_now < 73000) or (get_time() > gt - 0.017 and (ws_now <= w0_r - 27 or (ws_now <= w0_r - 25 and ws_now < 2500 * r + 12000 and ws_now < 85000)))):
-							while get_time() < gt + 0.016:
-								pass
-							c_pre = num_items(i_cac)
-							use_item(i_ws, 2)
-						else:
-							while get_time() < gt - 0.017:
-								pass
-							use_item(i_ws)
-							while get_time() < gt + 0.016:
-								pass
-							c_pre = num_items(i_cac)
-							use_item(i_ws)
-					else:
-						while get_time() < gt + 0.03:
-							pass
+				else:
+					c_pre = b3_pk_f3(r, rm1, gt, w0_r, wf_sh, 4, False, x0, y0)
 		else:
 			for r in range(1, R):
 				while num_items(i_cac) == c_pre:
@@ -12850,24 +9835,7 @@ def b3_job16(i, d, a):
 				move(East)
 				move(South)
 				b3_fm3()
-				if r < rm1:
-					ws_now = num_items(i_ws)
-					if ws_now < 95000 and ((r >= 37 and ws_now < 73000) or (get_time() > gt - 0.017 and (ws_now <= w0_r - 27 or (ws_now <= w0_r - 25 and ws_now < 2500 * r + 12000 and ws_now < 85000)))):
-						while get_time() < gt + 0.016:
-							pass
-						c_pre = num_items(i_cac)
-						use_item(i_ws, 2)
-					else:
-						while get_time() < gt - 0.017:
-							pass
-						use_item(i_ws)
-						while get_time() < gt + 0.016:
-							pass
-						c_pre = num_items(i_cac)
-						use_item(i_ws)
-				else:
-					while get_time() < gt + 0.03:
-						pass
+				c_pre = b3_pk_f3(r, rm1, gt, w0_r, wf_sh, 5, False, x0, y0)
 	return 0
 
 def cactus_round(weird, R):
