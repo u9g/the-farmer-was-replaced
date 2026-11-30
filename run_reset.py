@@ -1210,7 +1210,7 @@ def need_vars():
 		H_CUT = NV0 - 4000
 	W_CUT = 0
 	if NV2 >= 100000:
-		W_CUT = NV2 - 28000
+		W_CUT = NV2 - 20000
 	elif NV2 >= 50000:
 		if NV3 == NV2:
 			if drones() <= 2:
@@ -13909,6 +13909,7 @@ PLAN = [
 	(Unlocks.Pumpkins, 5),
 	(Unlocks.Cactus, 1),
 	(Unlocks.Cactus, 2),
+	(Unlocks.Fertilizer, 3),
 	(Unlocks.Mazes, 2),
 	(Unlocks.Mazes, 3),
 	(Unlocks.Megafarm, 3),
