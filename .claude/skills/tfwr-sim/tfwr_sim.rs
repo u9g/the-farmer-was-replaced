@@ -9264,6 +9264,242 @@ fn reverse_dir(d: u8) -> u8 {
     (d + 2) % 4
 }
 
+#[derive(Clone, Default)]
+struct CactDroneRound {
+    first_plant_pos: (i32, i32),
+    t_first_act: f64,
+    t_first_plant: f64,
+    t_last_plant: f64,
+    t_last_grow: f64,
+    t_work_done: f64,
+    t_sig_first: f64,
+    t_sig_last: f64,
+    t_post_sig_end: f64,
+    moves: u32,
+    pre_plant_moves: u32,
+    post_sig_moves: u32,
+    plants: u32,
+    swaps: u32,
+    waters: u32,
+    ws_uses: u32,
+}
+
+#[derive(Clone, Default)]
+struct CactRoundAgg {
+    rounds: u64,
+    dt_sum: f64,
+    avg_work_sum: f64,
+    max_work_sum: f64,
+    max_grow_sum: f64,
+    bar_ovhd_sum: f64,
+    grow_bound: u64,
+    cells_hist: Vec<(i32, u64)>,
+}
+
+impl CactRoundAgg {
+    fn add_cells(&mut self, cells: i32) {
+        if let Some((_, c)) = self.cells_hist.iter_mut().find(|(k, _)| *k == cells) {
+            *c += 1;
+        } else {
+            self.cells_hist.push((cells, 1));
+        }
+    }
+    fn merge(&mut self, o: &CactRoundAgg) {
+        self.rounds += o.rounds;
+        self.dt_sum += o.dt_sum;
+        self.avg_work_sum += o.avg_work_sum;
+        self.max_work_sum += o.max_work_sum;
+        self.max_grow_sum += o.max_grow_sum;
+        self.bar_ovhd_sum += o.bar_ovhd_sum;
+        self.grow_bound += o.grow_bound;
+        for &(cells, cnt) in &o.cells_hist {
+            if let Some((_, c)) = self.cells_hist.iter_mut().find(|(k, _)| *k == cells) {
+                *c += cnt;
+            } else {
+                self.cells_hist.push((cells, cnt));
+            }
+        }
+    }
+}
+
+struct CactProf {
+    seed: i32,
+    out_path: Option<String>,
+    round_idx: usize,
+    round_start_t: f64,
+    prev_wx: i32,
+    drones: Vec<CactDroneRound>,
+    lines: Vec<String>,
+    by_size: HashMap<i32, CactRoundAgg>,
+}
+
+impl CactProf {
+    fn new(seed: i32, out_path: Option<String>) -> Self {
+        CactProf {
+            seed,
+            out_path,
+            round_idx: 0,
+            round_start_t: -1.0,
+            prev_wx: -1,
+            drones: Vec::new(),
+            lines: Vec::new(),
+            by_size: HashMap::new(),
+        }
+    }
+    fn reset(&mut self) {
+        self.round_idx = 0;
+        self.round_start_t = -1.0;
+        self.prev_wx = -1;
+        self.drones.clear();
+        self.lines.clear();
+        self.by_size.clear();
+    }
+    fn d(&mut self, di: usize) -> &mut CactDroneRound {
+        if self.drones.len() <= di {
+            self.drones.resize_with(di + 1, CactDroneRound::default);
+        }
+        &mut self.drones[di]
+    }
+    fn note_act(&mut self, di: usize, t: f64, end_t: f64, kind: u8, x: i32, y: i32) {
+        let d = self.d(di);
+        if d.t_first_act == 0.0 {
+            d.t_first_act = t;
+        }
+        match kind {
+            0 => {
+                d.moves += 1;
+                if d.plants == 0 {
+                    d.pre_plant_moves += 1;
+                }
+                if d.ws_uses > 0 {
+                    d.post_sig_moves += 1;
+                    d.t_post_sig_end = end_t;
+                } else {
+                    d.t_work_done = end_t;
+                }
+            }
+            1 => {
+                if d.plants == 0 {
+                    d.t_first_plant = t;
+                    d.first_plant_pos = (x, y);
+                }
+                d.plants += 1;
+                d.t_last_plant = t;
+                if d.ws_uses == 0 {
+                    d.t_work_done = end_t;
+                }
+            }
+            2 => {
+                d.swaps += 1;
+                if d.ws_uses == 0 {
+                    d.t_work_done = end_t;
+                }
+            }
+            3 => {
+                d.waters += 1;
+                if d.ws_uses == 0 {
+                    d.t_work_done = end_t;
+                }
+            }
+            4 => {
+                if d.ws_uses == 0 {
+                    d.t_sig_first = t;
+                }
+                d.ws_uses += 1;
+                d.t_sig_last = t;
+                d.t_post_sig_end = end_t;
+            }
+            5 => {
+                if d.ws_uses == 0 {
+                    d.t_work_done = end_t;
+                }
+            }
+            _ => {}
+        }
+    }
+    fn note_grow(&mut self, di: usize, t: f64) {
+        if di < 64 {
+            let d = self.d(di);
+            if t > d.t_last_grow {
+                d.t_last_grow = t;
+            }
+        }
+    }
+    fn on_harvest(&mut self, wx: i32, t_harv: f64, cac_got: f64, ws_got: f64, lvl_mult: f64, water_stk: f64) {
+        let active: Vec<(usize, &CactDroneRound)> = self.drones.iter().enumerate().filter(|(_, d)| d.plants > 0).collect();
+        if active.is_empty() {
+            return;
+        }
+        let r0 = if self.round_start_t < 0.0 {
+            active.iter().map(|(_, d)| d.t_first_act).fold(f64::INFINITY, f64::min)
+        } else {
+            self.round_start_t
+        };
+        let dt = t_harv - r0;
+        let cells = ((cac_got + ws_got) / lvl_mult).sqrt().round() as i32;
+        let agg = self.by_size.entry(wx).or_default();
+        agg.add_cells(cells);
+        if self.prev_wx == wx && dt < 10.0 {
+            let mut sum_w = 0.0;
+            let mut max_w = 0.0f64;
+            let mut max_g = 0.0f64;
+            for (_, d) in &active {
+                let w = (d.t_work_done - r0).max(0.0);
+                let g = (d.t_last_grow - r0).max(0.0);
+                sum_w += w;
+                if w > max_w { max_w = w; }
+                if g > max_g { max_g = g; }
+            }
+            let avg_w = sum_w / active.len() as f64;
+            let bound = max_w.max(max_g);
+            agg.rounds += 1;
+            agg.dt_sum += dt;
+            agg.avg_work_sum += avg_w;
+            agg.max_work_sum += max_w;
+            agg.max_grow_sum += max_g;
+            agg.bar_ovhd_sum += (dt - bound).max(0.0);
+            if max_g > max_w {
+                agg.grow_bound += 1;
+            }
+        }
+        if self.out_path.is_some() {
+            self.lines.push(format!(
+                "H\t{}\t{}\t{}\t{:.5}\t{:.5}\t{:.5}\t{}\t{:.0}\t{:.0}\t{:.1}",
+                self.seed, wx, self.round_idx, r0, t_harv, dt, cells, cac_got, ws_got, water_stk
+            ));
+            for (di, d) in &active {
+                let rel = |v: f64| if v > 0.0 { v - r0 } else { -1.0 };
+                self.lines.push(format!(
+                    "D\t{}\t{}\t{}\t{}\t{},{}\t{:.5}\t{:.5}\t{:.5}\t{:.5}\t{:.5}\t{:.5}\t{:.5}\t{:.5}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
+                    self.seed, wx, self.round_idx, di, d.first_plant_pos.0, d.first_plant_pos.1,
+                    rel(d.t_first_act), rel(d.t_first_plant), rel(d.t_last_plant), rel(d.t_last_grow),
+                    rel(d.t_work_done), rel(d.t_sig_first), rel(d.t_sig_last), rel(d.t_post_sig_end),
+                    d.moves, d.pre_plant_moves, d.post_sig_moves, d.plants, d.swaps, d.waters, d.ws_uses
+                ));
+            }
+        }
+        self.round_idx += 1;
+        self.round_start_t = t_harv;
+        self.prev_wx = wx;
+        self.drones.clear();
+    }
+    fn flush(&mut self) {
+        if let Some(prefix) = &self.out_path {
+            if self.lines.is_empty() {
+                return;
+            }
+            use std::io::Write;
+            let path = format!("{}.{}.tsv", prefix, self.seed);
+            if let Ok(mut f) = std::fs::File::create(&path) {
+                for l in &self.lines {
+                    let _ = writeln!(f, "{}", l);
+                }
+            }
+            self.lines.clear();
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------------------------
 // Simulation + Farm + GridManager + controllers + Execution, in one struct
 // ---------------------------------------------------------------------------------------------
@@ -9353,6 +9589,8 @@ struct Sim {
     prof: Option<Box<Prof>>,
     /// --audit: deep efficiency diagnostics (see Audit)
     audit: Option<Box<Audit>>,
+    /// --audit or CACTUS_PROF=<prefix>: per-round cactus critical-path & HOL tracker
+    cact_prof: Option<Box<CactProf>>,
 }
 
 static START_UNLOCKS: &[&str] = &[
@@ -9429,6 +9667,7 @@ impl Sim {
             fork_hit: false,
             prof: None,
             audit: None,
+            cact_prof: std::env::var("CACTUS_PROF").ok().filter(|p| !p.is_empty()).map(|p| Box::new(CactProf::new(seed, Some(p)))),
         };
         // GridManager constructor
         sim.start_timer(TimerFn::WaterDecay, dur_from_seconds(0.1));
@@ -10361,6 +10600,11 @@ impl Sim {
             EC::Cactus => {
                 let i = self.idx(x, y);
                 self.cells[i].cactus_number = -1;
+                if let Some(cp) = &mut self.cact_prof {
+                    let pby = e.borrow().planted_by;
+                    let t = dur_seconds(self.current_time);
+                    cp.note_grow(pby, t);
+                }
             }
             EC::Pumpkin => {
                 if self.plant_rng(4, x, y).next_double() <= 0.2 {
@@ -11629,7 +11873,23 @@ impl Sim {
             let b = entity.borrow();
             if b.class == EC::Cactus { self.current_time - b.plant_time } else { 0 }
         };
+        let is_cac = self.cact_prof.is_some() && entity.borrow().class == EC::Cactus;
         let items = self.entity_harvest(&entity);
+        if is_cac {
+            if let Some(it) = &items {
+                let cg = it[item_id("cactus")];
+                let wg = it[item_id("weird_substance")];
+                if cg + wg > 0.0 {
+                    let wx = self.wx;
+                    let t = dur_seconds(self.current_time);
+                    let lvl = (1i32 << (self.num_unlocked("cactus") - 1).max(0)) as f64;
+                    let wstk = self.items[item_id("water")];
+                    if let Some(cp) = &mut self.cact_prof {
+                        cp.on_harvest(wx, t, cg, wg, lvl, wstk);
+                    }
+                }
+            }
+        }
         if self.audit.is_some() {
             self.audit_after_harvest(di, &entity, &items);
         }
@@ -11695,6 +11955,12 @@ impl Sim {
             return Ok(false);
         }
         let e = self.set_entity(x, y, name);
+        if self.cact_prof.is_some() && name == "cactus" {
+            e.borrow_mut().planted_by = di;
+            let t = dur_seconds(self.current_time);
+            let dt_act = ACTION_OPS * self.tweak.action_scale() * dur_seconds(self.op_duration);
+            self.cact_prof.as_mut().unwrap().note_act(di, t, t + dt_act, 1, x, y);
+        }
         if self.audit.is_some() {
             self.audit_on_plant(di, name, &cost, &e);
         }
@@ -12397,6 +12663,11 @@ impl Sim {
                 let (x, y) = self.dpos(drone_id);
                 let r = self.swap(x, y, dir);
                 if r {
+                    if self.cact_prof.is_some() {
+                        let t = dur_seconds(self.current_time);
+                        let dt_act = ACTION_OPS * self.tweak.action_scale() * dur_seconds(self.op_duration);
+                        self.cact_prof.as_mut().unwrap().note_act(drone_id, t, t + dt_act, 2, x, y);
+                    }
                     let wx = self.wx;
                     if let Some(a) = &mut self.audit {
                         a.cactus_swaps += 1;
@@ -12417,6 +12688,12 @@ impl Sim {
             }
             SE::Move(dir) => {
                 let (r, o) = self.drone_move(drone_id, dir);
+                if r && self.cact_prof.is_some() {
+                    let t = dur_seconds(self.current_time);
+                    let dt_act = o * self.tweak.action_scale() * dur_seconds(self.op_duration);
+                    let (mx, my) = self.dpos(drone_id);
+                    self.cact_prof.as_mut().unwrap().note_act(drone_id, t, t + dt_act, 0, mx, my);
+                }
                 ret = Some(V::Bool(r));
                 ops = o;
             }
@@ -12426,6 +12703,12 @@ impl Sim {
             }
             SE::Till => {
                 self.drone_till(drone_id);
+                if self.cact_prof.is_some() {
+                    let t = dur_seconds(self.current_time);
+                    let dt_act = ACTION_OPS * self.tweak.action_scale() * dur_seconds(self.op_duration);
+                    let (mx, my) = self.dpos(drone_id);
+                    self.cact_prof.as_mut().unwrap().note_act(drone_id, t, t + dt_act, 5, mx, my);
+                }
                 ret = Some(V::None);
                 ops = ACTION_OPS;
             }
@@ -12532,6 +12815,20 @@ impl Sim {
                     }
                     ret = Some(V::Bool(flag4));
                     if flag4 {
+                        if self.cact_prof.is_some() && use_action_ticks {
+                            let kind = if item == "water" {
+                                Some(3u8)
+                            } else if item == "weird_substance" {
+                                Some(4u8)
+                            } else {
+                                None
+                            };
+                            if let Some(k) = kind {
+                                let t = dur_seconds(self.current_time);
+                                let dt_act = ACTION_OPS * self.tweak.action_scale() * dur_seconds(self.op_duration);
+                                self.cact_prof.as_mut().unwrap().note_act(drone_id, t, t + dt_act, k, x, y);
+                            }
+                        }
                         if !free_w {
                             self.items[id] -= num3 as f64;
                         }
@@ -14198,6 +14495,7 @@ struct AuditOut {
     cactus_harvests: u64,
     cactus_swaps: u64,
     cactus_by_size: Vec<(i32, (u64, u64, f64, f64))>,
+    cactus_rounds_by_size: Vec<(i32, CactRoundAgg)>,
 }
 
 impl Audit {
@@ -14923,6 +15221,7 @@ impl Sim {
             cactus_harvests: a.cactus_harvests,
             cactus_swaps: a.cactus_swaps,
             cactus_by_size: a.cactus_by_size.into_iter().collect(),
+            cactus_rounds_by_size: self.cact_prof.as_ref().map(|cp| cp.by_size.iter().map(|(&k, v)| (k, v.clone())).collect()).unwrap_or_default(),
         }))
     }
 }
@@ -15455,6 +15754,12 @@ fn audit_report(script: &std::path::Path, outs: &[&AuditOut]) {
     );
     let mut ca_rows: Vec<(i32, (u64, u64, f64, f64))> = ca_sz.into_iter().collect();
     ca_rows.sort_by_key(|x| x.0);
+    let mut ca_r: HashMap<i32, CactRoundAgg> = HashMap::new();
+    for o in outs {
+        for (sz, v) in &o.cactus_rounds_by_size {
+            ca_r.entry(*sz).or_default().merge(v);
+        }
+    }
     for (sz, (h, s, cy, wy)) in ca_rows {
         let fh = (h as f64).max(1.0);
         println!(
@@ -15462,6 +15767,22 @@ fn audit_report(script: &std::path::Path, outs: &[&AuditOut]) {
             sz, sz, h as f64 / n, s as f64 / n, if h > 0 { s as f64 / h as f64 } else { 0.0 },
             group((cy + wy) / fh), group(cy / fh), group(wy / fh)
         );
+        if let Some(r) = ca_r.get(&sz) {
+            if r.rounds > 0 {
+                let fr = r.rounds as f64;
+                let max_cells = r.cells_hist.iter().map(|&(c, _)| c).max().unwrap_or(0);
+                let shorts: u64 = r.cells_hist.iter().filter(|&&(c, _)| c < max_cells).map(|&(_, cnt)| cnt).sum();
+                let dt = r.dt_sum / fr;
+                let aw = r.avg_work_sum / fr;
+                let mw = r.max_work_sum / fr;
+                let mg = r.max_grow_sum / fr;
+                let bo = r.bar_ovhd_sum / fr;
+                println!(
+                    "      steady rounds {:.1}: dt {:.3}s, avgW {:.3}s, maxW {:.3}s (imbal {:.3}s), maxG {:.3}s, barOvhd {:.3}s, growBnd {}, shorts {:.2} (<{} cells)",
+                    fr / n, dt, aw, mw, (mw - aw).max(0.0), mg, bo, pct(r.grow_bound as f64, fr), shorts as f64 / n, max_cells
+                );
+            }
+        }
     }
 }
 
@@ -15837,6 +16158,9 @@ fn run_once(cfg: &Config, seed: i32) -> R<RunResult> {
     }
     if cfg.audit {
         sim.audit = Some(Box::new(Audit::new()));
+        if sim.cact_prof.is_none() {
+            sim.cact_prof = Some(Box::new(CactProf::new(seed, None)));
+        }
     }
     let start_items = sim.items.clone();
     let world = (sim.wx, sim.wy);
@@ -15925,6 +16249,9 @@ fn run_once(cfg: &Config, seed: i32) -> R<RunResult> {
                     if sim.audit.is_some() {
                         sim.audit = Some(Box::new(Audit::new()));
                     }
+                    if let Some(cp) = &mut sim.cact_prof {
+                        cp.reset();
+                    }
                     sim.start_program_execution(fork_tree.take().unwrap());
                     continue;
                 } else if sim.finished {
@@ -15969,6 +16296,9 @@ fn run_once(cfg: &Config, seed: i32) -> R<RunResult> {
         Some(lb) => sim.finished && sim.error.is_none() && (sim.until_at.is_some() || leaderboard_success(&sim, lb)),
         None => false,
     };
+    if let Some(cp) = &mut sim.cact_prof {
+        cp.flush();
+    }
     Ok(RunResult {
         elapsed: dur_seconds(sim.current_time),
         start_items,
