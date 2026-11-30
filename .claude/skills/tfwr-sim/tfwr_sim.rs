@@ -17882,11 +17882,15 @@ fn run_leaderboards(cfgs: &[Config], first_seed: i32, fixed_runs: Option<i32>, w
         let lag: Vec<f64> = runs.iter().filter_map(|(_, r)| r.goal_at.map(|g| r.elapsed - g)).collect();
         let mean_lag = if lag.is_empty() { 0.0 } else { lag.iter().sum::<f64>() / lag.len() as f64 };
         if !brief {
-            // The first run in full, and the failed one if it is another.
-            if let Some((seed, r)) = runs.first() {
+            // The first run in full, and the failed one if it is another (LB_ALL_RUNS=1: every run).
+            if std::env::var("LB_ALL_RUNS").is_ok() {
+                for (seed, r) in runs.iter() {
+                    report(cfg, *seed, r);
+                }
+            } else if let Some((seed, r)) = runs.first() {
                 report(cfg, *seed, r);
             }
-            if failure.is_some() && runs.len() > 1 {
+            if failure.is_some() && runs.len() > 1 && std::env::var("LB_ALL_RUNS").is_err() {
                 let (seed, r) = runs.last().unwrap();
                 println!();
                 report(cfg, *seed, r);
