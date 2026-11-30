@@ -3753,16 +3753,16 @@ def power_round2(n):
 		b = k // d + 1
 		nf = min(n, b * d)
 	w_av = num_items(Items.Water)
-	w_r = 20
-	if num_unlocked(Unlocks.Dinosaurs) > 0 or num_unlocked(Unlocks.Mazes) >= 4 or get_world_size() >= 16 or (get_world_size() == 12 and d == 4):
-		w_r = SUN_WRES
-	if w_av <= w_r + 12 and d == 2:
+	w_r = SUN_WRES
+	if w_av <= 32 and d == 2:
 		wet = [2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
 	else:
 		av = w_av - w_r
 		if av < 0:
 			av = 0
-		if get_world_size() == 12 and d == 4 and av >= 35:
+		if get_world_size() == 8 and d == 4:
+			g_t = 2.4
+		elif get_world_size() == 12 and d == 4 and av >= 35:
 			g_t = 1.62
 		elif av >= nf * 0.8:
 			g_t = 1.62
@@ -3946,7 +3946,7 @@ SUN_TARGET = 0
 SUN_PART = True
 SUN_PDR = 4
 PW_LATE = 100
-PW_MARGIN = 0.65
+PW_MARGIN = 0.70
 
 
 def power_mini():
