@@ -59,7 +59,6 @@ def go_n(tx, ty, n):
 			move(_d)
 
 def opening():
-	# the first unlocks with tight loops: grass on 1x1, then a 1x3 strip, then bushes for wood
 	while not can_harvest():
 		pass
 	for _ in range(50):
@@ -73,44 +72,65 @@ def opening():
 	i_hay = Items.Hay
 	i_wood = Items.Wood
 	unlock(u_exp)
-	# 1x3: bushes at y 0 and 1; the drone sits on the grass at y 2 while they grow
+	harvest()
+	plant(e_bush)
+	move(North)
+	harvest()
+	plant(e_bush)
+	move(North)
+	while num_items(i_hay) < 20:
+		while not can_harvest():
+			pass
+		harvest()
+	unlock(u_spd)
 	due = 0
-	spd0 = True
-	while num_unlocked(u_exp) < 2:
-		y = get_pos_y()
-		if y == OG1:
-			while get_time() < due:
+	while True:
+		while get_time() < due:
+			while not can_harvest():
+				pass
+			harvest()
+		move(North)
+		while not can_harvest():
+			pass
+		harvest()
+		if num_items(i_wood) >= 20:
+			plant(e_bush)
+			unlock(u_exp)
+			move(North)
+			break
+		plant(e_bush)
+		due = get_time() + 3.8
+		move(North)
+		while not can_harvest():
+			pass
+		harvest()
+		if num_items(i_wood) >= 20:
+			plant(e_bush)
+			unlock(u_exp)
+			move(North)
+			break
+		plant(e_bush)
+		move(North)
+	if num_unlocked(u_spd) < 2:
+		while num_items(i_wood) < 20:
+			for _d in (North, North, East, South, South, West):
 				if can_harvest():
 					harvest()
-					if spd0:
-						if num_items(i_hay) >= 20:
-							if buy(u_spd):
-								spd0 = False
-			if can_harvest():
-				harvest()
-		else:
-			e = get_entity_type()
-			if e == e_bush:
-				while not can_harvest():
-					pass
-				harvest()
-			elif e:
-				harvest()
-			plant(e_bush)
-			if y == 0:
-				due = get_time() + 4.5
-			if not spd0:
-				buy(u_exp)
-			elif num_items(i_hay) >= 20:
-				if buy(u_spd):
-					spd0 = False
-		move(North)
-	for u0, u1 in OPENING_WOOD:
-		if num_unlocked(u0) >= u1:
-			continue
-		gw = get_cost(u0)[i_wood]
+					if num_items(i_wood) >= 20:
+						break
+					plant(e_bush)
+				else:
+					e = get_entity_type()
+					if e != e_bush:
+						if e:
+							harvest()
+						plant(e_bush)
+				move(_d)
+		unlock(u_spd)
+		plant(e_bush)
+	if num_unlocked(Unlocks.Carrots) < 1:
 		x = get_pos_x()
-		while num_items(i_wood) < gw:
+		while num_items(i_wood) < 50:
 			if x == 2:
 				if can_harvest():
 					harvest()
@@ -123,45 +143,25 @@ def opening():
 				move(East)
 				x = 0
 			else:
-				if can_harvest():
-					harvest()
-					if num_items(i_wood) >= gw:
-						break
-					plant(e_bush)
-				else:
-					e = get_entity_type()
-					if e != e_bush:
-						if e:
-							harvest()
+				for _k in (1, 1, 0):
+					if can_harvest():
+						harvest()
+						if num_items(i_wood) >= 50:
+							break
 						plant(e_bush)
-				move(North)
-				if can_harvest():
-					harvest()
-					if num_items(i_wood) >= gw:
-						break
-					plant(e_bush)
-				else:
-					e = get_entity_type()
-					if e != e_bush:
-						if e:
-							harvest()
-						plant(e_bush)
-				move(North)
-				if can_harvest():
-					harvest()
-					if num_items(i_wood) >= gw:
-						break
-					plant(e_bush)
-				else:
-					e = get_entity_type()
-					if e != e_bush:
-						if e:
-							harvest()
-						plant(e_bush)
+					else:
+						e = get_entity_type()
+						if e != e_bush:
+							if e:
+								harvest()
+							plant(e_bush)
+					if _k:
+						move(North)
+				if num_items(i_wood) >= 50:
+					break
 				move(East)
 				x += 1
-		buy(u0)
-
+		unlock(Unlocks.Carrots)
 OG1 = 2
 # strip: how long after planting the y 0 bush the drone leaves the grass (bushes ripen in 3.2-4.8 s)
 # Speed 2 on the 1x3 strip, before Expand 2: the strip is growth-bound (two bushes), so the
@@ -552,90 +552,60 @@ def mixed_job(i, d, need, flags):
 	if n == 3 and not small:
 		while True:
 			if x == 0:
-				if can_harvest():
-					harvest()
-					if get_ground_type() != G_SOIL:
-						till()
-					plant(E_CAR)
-				else:
-					e = get_entity_type()
-					if e == E_GRASS:
+				for _k in (1, 1, 0):
+					if can_harvest():
 						harvest()
+						if num_items(g0) >= v0 and (gn == 1 or num_items(g1) >= v1):
+							if num_unlocked(Unlocks.Speed) < 3:
+								unlock(Unlocks.Speed)
+								g0 = I_WOOD
+								v0 = 30
+								g1 = I_CAR
+								v1 = 20
+								gn = 2
+							else:
+								return 0
 						if get_ground_type() != G_SOIL:
 							till()
 						plant(E_CAR)
-					elif not e:
-						if get_ground_type() != G_SOIL:
-							till()
-						plant(E_CAR)
-				move(North)
-				if can_harvest():
-					harvest()
-					if get_ground_type() != G_SOIL:
-						till()
-					plant(E_CAR)
-				else:
-					e = get_entity_type()
-					if e == E_GRASS:
-						harvest()
-						if get_ground_type() != G_SOIL:
-							till()
-						plant(E_CAR)
-					elif not e:
-						if get_ground_type() != G_SOIL:
-							till()
-						plant(E_CAR)
-				move(North)
-				if can_harvest():
-					harvest()
-					if get_ground_type() != G_SOIL:
-						till()
-					plant(E_CAR)
-				else:
-					e = get_entity_type()
-					if e == E_GRASS:
-						harvest()
-						if get_ground_type() != G_SOIL:
-							till()
-						plant(E_CAR)
-					elif not e:
-						if get_ground_type() != G_SOIL:
-							till()
-						plant(E_CAR)
+					else:
+						e = get_entity_type()
+						if e == E_GRASS:
+							harvest()
+							if get_ground_type() != G_SOIL:
+								till()
+							plant(E_CAR)
+						elif not e:
+							if get_ground_type() != G_SOIL:
+								till()
+							plant(E_CAR)
+					if _k:
+						move(North)
 				x = 1
 			elif x == 1:
-				if can_harvest():
-					harvest()
-					plant(E_BUSH)
-				else:
-					e = get_entity_type()
-					if e == E_GRASS:
+				for _k in (1, 1, 0):
+					if can_harvest():
 						harvest()
+						if num_items(g0) >= v0 and (gn == 1 or num_items(g1) >= v1):
+							if num_unlocked(Unlocks.Speed) < 3:
+								unlock(Unlocks.Speed)
+								g0 = I_WOOD
+								v0 = 30
+								g1 = I_CAR
+								v1 = 20
+								gn = 2
+							else:
+								return 0
 						plant(E_BUSH)
-					elif not e:
-						plant(E_BUSH)
-				move(North)
-				if can_harvest():
-					harvest()
-					plant(E_BUSH)
-				else:
-					e = get_entity_type()
-					if e == E_GRASS:
-						harvest()
-						plant(E_BUSH)
-					elif not e:
-						plant(E_BUSH)
-				move(North)
-				if can_harvest():
-					harvest()
-					plant(E_BUSH)
-				else:
-					e = get_entity_type()
-					if e == E_GRASS:
-						harvest()
-						plant(E_BUSH)
-					elif not e:
-						plant(E_BUSH)
+					else:
+						e = get_entity_type()
+						if e == E_GRASS:
+							harvest()
+							plant(E_BUSH)
+						elif not e:
+							plant(E_BUSH)
+					if _k:
+						move(North)
 				x = 2
 			else:
 				if can_harvest():
@@ -647,11 +617,6 @@ def mixed_job(i, d, need, flags):
 				if can_harvest():
 					harvest()
 				x = 0
-			if num_items(g0) >= v0:
-				if gn == 1:
-					return 0
-				if gn == 2 and num_items(g1) >= v1:
-					return 0
 			move(East)
 	if (n == 4 or n == 6) and w == n:
 		par0 = (x + y) % 2 == 0
@@ -1655,7 +1620,9 @@ def mz_serve_1d(goal, per, cost, g0):
 	cur = MZ_CUR
 	solves = 0
 	need_s = (goal - num_items(I_GOLD) + per - 1) // per
-	m36 = [-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1]
+	m36 = []
+	for _i in range(nn):
+		m36.append(-1)
 	rr_cnt = 0
 	lms = []
 	has_lms = False
@@ -1761,40 +1728,7 @@ def mz_serve_1d(goal, per, cost, g0):
 							_bp = b
 							b, _rm, _fm = pt2[b]
 							down.append((_fm, _bp))
-			for _mv, cur in up:
-				move(_mv)
-				pr = prb[cur]
-				if pr:
-					got = False
-					for e in pr:
-						if can_move(e[0]):
-							if not got:
-								got = True
-								keep = []
-								for e0 in pr:
-									if e0 == e:
-										break
-									keep.append(e0)
-							d2, rd2, y = e
-							adj[cur].append((y, rd2, d2))
-							adj[y].append((cur, d2, rd2))
-							new_u = cur
-							py_p = prb[y]
-							if py_p:
-								for j2 in range(len(py_p)):
-									if py_p[j2][0] == rd2:
-										py_p.pop(j2)
-										break
-								if not py_p:
-									prb[y] = None
-						elif got:
-							keep.append(e)
-					if got:
-						if keep:
-							prb[cur] = keep
-						else:
-							prb[cur] = None
-			for _mv, cur in down[::-1]:
+			for _mv, cur in up + down[::-1]:
 				move(_mv)
 				pr = prb[cur]
 				if pr:
@@ -1832,15 +1766,8 @@ def mz_serve_1d(goal, per, cost, g0):
 					rr_cnt += 1
 					lms.append((dp, pt))
 					has_lms = True
-					if nn == 36:
-						dp = m36[:]
-						pt = m36[:]
-					else:
-						dp = []
-						pt = []
-						for i in range(nn):
-							dp.append(-1)
-							pt.append(None)
+					dp = m36[:]
+					pt = m36[:]
 					dp[new_u] = 0
 					pt[new_u] = (new_u, North, North)
 					q = [new_u]
@@ -3106,34 +3033,30 @@ def mz_serve3(goal, per, cost, g0, park):
 					m = lq
 				while j < m and p[j] == q[j]:
 					j += 1
-				via_d = lp + lq - 2 * j
-				if True:
-					x = cur
-					step = 0
-					for k in p[j:][::-1]:
+				x = cur
+				step = 0
+				for k in p[j:][::-1]:
+					if step > 0:
+						t2 = measure()
+						if t2 != t:
+							aborted = True
+							abt_t = t2
+							break
+					move(rdirs[k])
+					x -= dd[k]
+					step += 1
+				if not aborted:
+					for k in q[j:]:
 						if step > 0:
 							t2 = measure()
 							if t2 != t:
 								aborted = True
 								abt_t = t2
 								break
-						move(rdirs[k])
-						x -= dd[k]
+						move(dirs[k])
+						x += dd[k]
 						step += 1
-					if not aborted:
-						for k in q[j:]:
-							if step > 0:
-								t2 = measure()
-								if t2 != t:
-									aborted = True
-									abt_t = t2
-									break
-							move(dirs[k])
-							x += dd[k]
-							step += 1
-					cur = x
-				else:
-					cur = c
+				cur = x
 			else:
 				mz_walk(cur, c, 9999)
 				cur = c
@@ -9073,10 +8996,6 @@ def mz_life2(me, goal, stop, st, start_at, park):
 		if get_pos_x() + get_pos_y() * n != root:
 			mz_seek(root, False)
 		mz_explore3(si)
-		if MZ_HALF > 0 and 2 * len(st) <= max_drones() and (MZ_HALF // (2 * len(st))) % 2 == 1:
-			keep = MZ_BUY
-			mz_splitq_m(goal, per, cost, g0, park, 2, False)
-			MZ_BUY = keep
 		r = mz_serve3(goal, per, cost, g0, park)
 		while r >= 3:
 			if r == 3:
@@ -9263,126 +9182,81 @@ def mz_explore_edges4(me, si, n, cost, goal, ret_state):
 			ks3 = []
 			in_x = (cx // h2) == qx
 			in_y = (cy // h2) == qy
-			if b != 0:
-				if can_move(North):
-					nc = c + n
-					if not (nc in dp):
-						if nc in si:
-							dp[nc] = nd + 1
-							hit_s[nc] = True
-							if ret_state:
-								pd[nc] = 0
-								par[nc] = c
-								order.append(nc)
-								adj[c].append(0)
-								adj[nc] = [2]
-							else:
-								edges.append((c, 0, nc, 2))
-							tx = -1
-							bd = 999
-							for _ox, _oy, _osc in ost:
-								if not (_osc in hit_s):
-									_d = abs(cx - _ox) + abs(cy - _oy)
-									if _d < bd:
-										bd = _d
-										tx = _ox
-										ty = _oy
-						elif in_x and (cy + 1) // h2 == qy:
-							ks3.append(0)
-						elif tx >= 0 and cy < ty:
-							ks2.append(0)
+			_hs = None
+			if b != 0 and can_move(North):
+				nc = c + n
+				if not (nc in dp):
+					if nc in si:
+						_hs = [(0, nc, 2)]
+					elif in_x and (cy + 1) // h2 == qy:
+						ks3.append(0)
+					elif tx >= 0 and cy < ty:
+						ks2.append(0)
+					else:
+						ks.append(0)
+			if b != 1 and can_move(East):
+				nc = c + 1
+				if not (nc in dp):
+					if nc in si:
+						if _hs == None:
+							_hs = [(1, nc, 3)]
 						else:
-							ks.append(0)
-			if b != 1:
-				if can_move(East):
-					nc = c + 1
-					if not (nc in dp):
-						if nc in si:
-							dp[nc] = nd + 1
-							hit_s[nc] = True
-							if ret_state:
-								pd[nc] = 1
-								par[nc] = c
-								order.append(nc)
-								adj[c].append(1)
-								adj[nc] = [3]
-							else:
-								edges.append((c, 1, nc, 3))
-							tx = -1
-							bd = 999
-							for _ox, _oy, _osc in ost:
-								if not (_osc in hit_s):
-									_d = abs(cx - _ox) + abs(cy - _oy)
-									if _d < bd:
-										bd = _d
-										tx = _ox
-										ty = _oy
-						elif in_y and (cx + 1) // h2 == qx:
-							ks3.append(1)
-						elif tx >= 0 and cx < tx:
-							ks2.append(1)
+							_hs.append((1, nc, 3))
+					elif in_y and (cx + 1) // h2 == qx:
+						ks3.append(1)
+					elif tx >= 0 and cx < tx:
+						ks2.append(1)
+					else:
+						ks.append(1)
+			if b != 2 and can_move(South):
+				nc = c - n
+				if not (nc in dp):
+					if nc in si:
+						if _hs == None:
+							_hs = [(2, nc, 0)]
 						else:
-							ks.append(1)
-			if b != 2:
-				if can_move(South):
-					nc = c - n
-					if not (nc in dp):
-						if nc in si:
-							dp[nc] = nd + 1
-							hit_s[nc] = True
-							if ret_state:
-								pd[nc] = 2
-								par[nc] = c
-								order.append(nc)
-								adj[c].append(2)
-								adj[nc] = [0]
-							else:
-								edges.append((c, 2, nc, 0))
-							tx = -1
-							bd = 999
-							for _ox, _oy, _osc in ost:
-								if not (_osc in hit_s):
-									_d = abs(cx - _ox) + abs(cy - _oy)
-									if _d < bd:
-										bd = _d
-										tx = _ox
-										ty = _oy
-						elif in_x and (cy - 1) // h2 == qy:
-							ks3.append(2)
-						elif tx >= 0 and cy > ty:
-							ks2.append(2)
+							_hs.append((2, nc, 0))
+					elif in_x and (cy - 1) // h2 == qy:
+						ks3.append(2)
+					elif tx >= 0 and cy > ty:
+						ks2.append(2)
+					else:
+						ks.append(2)
+			if b != 3 and can_move(West):
+				nc = c - 1
+				if not (nc in dp):
+					if nc in si:
+						if _hs == None:
+							_hs = [(3, nc, 1)]
 						else:
-							ks.append(2)
-			if b != 3:
-				if can_move(West):
-					nc = c - 1
-					if not (nc in dp):
-						if nc in si:
-							dp[nc] = nd + 1
-							hit_s[nc] = True
-							if ret_state:
-								pd[nc] = 3
-								par[nc] = c
-								order.append(nc)
-								adj[c].append(3)
-								adj[nc] = [1]
-							else:
-								edges.append((c, 3, nc, 1))
-							tx = -1
-							bd = 999
-							for _ox, _oy, _osc in ost:
-								if not (_osc in hit_s):
-									_d = abs(cx - _ox) + abs(cy - _oy)
-									if _d < bd:
-										bd = _d
-										tx = _ox
-										ty = _oy
-						elif in_y and (cx - 1) // h2 == qx:
-							ks3.append(3)
-						elif tx >= 0 and cx > tx:
-							ks2.append(3)
-						else:
-							ks.append(3)
+							_hs.append((3, nc, 1))
+					elif in_y and (cx - 1) // h2 == qx:
+						ks3.append(3)
+					elif tx >= 0 and cx > tx:
+						ks2.append(3)
+					else:
+						ks.append(3)
+			if _hs:
+				for _hk, nc, _hb in _hs:
+					dp[nc] = nd + 1
+					hit_s[nc] = True
+					if ret_state:
+						pd[nc] = _hk
+						par[nc] = c
+						order.append(nc)
+						adj[c].append(_hk)
+						adj[nc] = [_hb]
+					else:
+						edges.append((c, _hk, nc, _hb))
+				tx = -1
+				bd = 999
+				for _ox, _oy, _osc in ost:
+					if not (_osc in hit_s):
+						_d = abs(cx - _ox) + abs(cy - _oy)
+						if _d < bd:
+							bd = _d
+							tx = _ox
+							ty = _oy
 			if ks2:
 				ks += ks2
 			if ks3:
@@ -9483,82 +9357,58 @@ def mz_explore_edges(me, si, n, cost, goal, ret_state):
 			ks = []
 			hit = False
 			tie = False
-			if b != 0:
-				if can_move(North):
-					nc = c + n
-					if not (nc in dp):
-						if nc in si:
-							dp[nc] = nd + 1
-							if ret_state:
-								pd[nc] = 0
-								par[nc] = c
-								order.append(nc)
-								adj[c].append(0)
-								adj[nc] = [2]
-							else:
-								edges.append((c, 0, nc, 2))
-							hit = True
-							if si[nc] < me:
-								tie = True
+			_hs = None
+			if b != 0 and can_move(North):
+				nc = c + n
+				if not (nc in dp):
+					if nc in si:
+						_hs = [(0, nc, 2)]
+					else:
+						ks.append(0)
+			if b != 1 and can_move(East):
+				nc = c + 1
+				if not (nc in dp):
+					if nc in si:
+						if _hs == None:
+							_hs = [(1, nc, 3)]
 						else:
-							ks.append(0)
-			if b != 1:
-				if can_move(East):
-					nc = c + 1
-					if not (nc in dp):
-						if nc in si:
-							dp[nc] = nd + 1
-							if ret_state:
-								pd[nc] = 1
-								par[nc] = c
-								order.append(nc)
-								adj[c].append(1)
-								adj[nc] = [3]
-							else:
-								edges.append((c, 1, nc, 3))
-							hit = True
-							if si[nc] < me:
-								tie = True
+							_hs.append((1, nc, 3))
+					else:
+						ks.append(1)
+			if b != 2 and can_move(South):
+				nc = c - n
+				if not (nc in dp):
+					if nc in si:
+						if _hs == None:
+							_hs = [(2, nc, 0)]
 						else:
-							ks.append(1)
-			if b != 2:
-				if can_move(South):
-					nc = c - n
-					if not (nc in dp):
-						if nc in si:
-							dp[nc] = nd + 1
-							if ret_state:
-								pd[nc] = 2
-								par[nc] = c
-								order.append(nc)
-								adj[c].append(2)
-								adj[nc] = [0]
-							else:
-								edges.append((c, 2, nc, 0))
-							hit = True
-							if si[nc] < me:
-								tie = True
+							_hs.append((2, nc, 0))
+					else:
+						ks.append(2)
+			if b != 3 and can_move(West):
+				nc = c - 1
+				if not (nc in dp):
+					if nc in si:
+						if _hs == None:
+							_hs = [(3, nc, 1)]
 						else:
-							ks.append(2)
-			if b != 3:
-				if can_move(West):
-					nc = c - 1
-					if not (nc in dp):
-						if nc in si:
-							dp[nc] = nd + 1
-							if ret_state:
-								pd[nc] = 3
-								par[nc] = c
-								order.append(nc)
-								adj[c].append(3)
-								adj[nc] = [1]
-							else:
-								edges.append((c, 3, nc, 1))
-							hit = True
-							if si[nc] < me:
-								tie = True
-						else:
-							ks.append(3)
+							_hs.append((3, nc, 1))
+					else:
+						ks.append(3)
+			if _hs:
+				hit = True
+				for _hk, nc, _hb in _hs:
+					dp[nc] = nd + 1
+					if ret_state:
+						pd[nc] = _hk
+						par[nc] = c
+						order.append(nc)
+						adj[c].append(_hk)
+						adj[nc] = [_hb]
+					else:
+						edges.append((c, _hk, nc, _hb))
+					if si[nc] < me:
+						tie = True
 			kids.append(ks)
 			pending += len(ks)
 			if hit:
@@ -10256,31 +10106,31 @@ def maze_round(s, goal):
 	stop = get_time() + MAZE_SECS
 	n = get_world_size()
 	d = min(max_drones(), n * n)
-	park = MZ_PARKING and d >= MZ_PARK_MIN
+	park = d >= 2
+	st = mz_starts(n, d)
+	dist = []
+	for i in range(len(st)):
+		x = st[i] % n
+		y = st[i] // n
+		dist.append(min(x, n - x) + min(y, n - y))
+	idx = []
+	for i in range(1, len(st)):
+		idx.append(i)
+	for a in range(len(idx)):
+		for b in range(a + 1, len(idx)):
+			if dist[idx[b]] > dist[idx[a]]:
+				tmp = idx[a]
+				idx[a] = idx[b]
+				idx[b] = tmp
+	act = 200 / (400 * 1.5 ** num_unlocked(Unlocks.Speed))
 	if d == 1 or d > 4:
 		MZ_FULL = False
-		st = mz_starts(n, d)
 		MZ_MD = 0
 		if MZ_BUY > 0:
 			MZ_MD = max_drones()
 		clear()
-		act = 200 / (400 * 1.5 ** num_unlocked(Unlocks.Speed))
 		if num_items(Items.Power) > 0:
 			act = act * 0.55
-		dist = []
-		for i in range(len(st)):
-			x = st[i] % n
-			y = st[i] // n
-			dist.append(min(x, n - x) + min(y, n - y))
-		idx = []
-		for i in range(1, len(st)):
-			idx.append(i)
-		for a in range(len(idx)):
-			for b in range(a + 1, len(idx)):
-				if dist[idx[b]] > dist[idx[a]]:
-					tmp = idx[a]
-					idx[a] = idx[b]
-					idx[b] = tmp
 		t = get_time()
 		ready = t
 		hs = []
@@ -10302,28 +10152,12 @@ def maze_round(s, goal):
 		return
 	m = LVL_M[num_unlocked(Unlocks.Mazes)]
 	cost = n * m
-	st = mz_starts(n, d)
 	si = {}
 	for i in range(len(st)):
 		si[st[i]] = i
 	clear()
-	act = 200 / (400 * 1.5 ** num_unlocked(Unlocks.Speed))
 	if num_items(Items.Power) > 0:
 		act = act * 0.50
-	dist = []
-	for i in range(len(st)):
-		x = st[i] % n
-		y = st[i] // n
-		dist.append(min(x, n - x) + min(y, n - y))
-	idx = []
-	for i in range(1, len(st)):
-		idx.append(i)
-	for a in range(len(idx)):
-		for b in range(a + 1, len(idx)):
-			if dist[idx[b]] > dist[idx[a]]:
-				tmp = idx[a]
-				idx[a] = idx[b]
-				idx[b] = tmp
 	t = get_time()
 	ready = t
 	hs = []
@@ -10418,40 +10252,24 @@ def mz_explore3(si):
 			nn = n * n
 			nn_n = nn - n
 			n1 = n - 1
-			if nn == 36:
-				adj = [[],[],[],[],[],[],[],[],[],[],[],[],[],[],[],[],[],[],[],[],[],[],[],[],[],[],[],[],[],[],[],[],[],[],[],[]]
-				dp = [-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1]
-				pd = dp[:]
-				prb = [None,None,None,None,None,None,None,None,None,None,None,None,None,None,None,None,None,None,None,None,None,None,None,None,None,None,None,None,None,None,None,None,None,None,None,None]
-			else:
-				adj = []
-				pd = []
-				dp = []
-				prb = []
-				for i in range(nn):
-					adj.append([])
-					pd.append(-1)
-					dp.append(-1)
-					prb.append(None)
+			adj = []
+			pd = []
+			dp = []
+			prb = []
+			for i in range(nn):
+				adj.append([])
+				pd.append(-1)
+				dp.append(-1)
+				prb.append(None)
 			ks = []
 			pr = []
 			_cx = c % n
-			if can_move(North):
-				ks.append(0)
-			elif c < nn_n:
-				pr.append((North, South, c + n))
-			if can_move(East):
-				ks.append(1)
-			elif _cx < n1:
-				pr.append((East, West, c + 1))
-			if can_move(South):
-				ks.append(2)
-			elif c >= n:
-				pr.append((South, North, c - n))
-			if can_move(West):
-				ks.append(3)
-			elif _cx > 0:
-				pr.append((West, East, c - 1))
+			for _k in (0, 1, 2, 3):
+				_d = dirs[_k]
+				if can_move(_d):
+					ks.append(_k)
+				elif (_k == 0 and c < nn_n) or (_k == 1 and _cx < n1) or (_k == 2 and c >= n) or (_k == 3 and _cx > 0):
+					pr.append((_d, rdirs[_k], c + dd[_k]))
 			if pr:
 				prb[c] = pr
 			kids.append(ks)
@@ -10598,74 +10416,62 @@ def mz_explore3(si):
 			ks2 = []
 			hit = False
 			tie = False
-			if b != 0:
-				if can_move(North):
-					nc = c + n
-					if not (nc in dp):
-						if nc in si:
-							pd[nc] = 0
-							dp[nc] = nd + 1
-							adj[c].append(0)
-							adj[nc] = [2]
-							found.append(nc)
-							hit = True
-							if si[nc] < me:
-								tie = True
-						elif cy < 0:
-							ks2.append(0)
+			_hs = None
+			if b != 0 and can_move(North):
+				nc = c + n
+				if not (nc in dp):
+					if nc in si:
+						_hs = [(0, nc, 2)]
+					elif cy < 0:
+						ks2.append(0)
+					else:
+						ks.append(0)
+			if b != 1 and can_move(East):
+				nc = c + 1
+				if not (nc in dp):
+					if nc in si:
+						if _hs == None:
+							_hs = [(1, nc, 3)]
 						else:
-							ks.append(0)
-			if b != 1:
-				if can_move(East):
-					nc = c + 1
-					if not (nc in dp):
-						if nc in si:
-							pd[nc] = 1
-							dp[nc] = nd + 1
-							adj[c].append(1)
-							adj[nc] = [3]
-							found.append(nc)
-							hit = True
-							if si[nc] < me:
-								tie = True
-						elif cx < 0:
-							ks2.append(1)
+							_hs.append((1, nc, 3))
+					elif cx < 0:
+						ks2.append(1)
+					else:
+						ks.append(1)
+			if b != 2 and can_move(South):
+				nc = c - n
+				if not (nc in dp):
+					if nc in si:
+						if _hs == None:
+							_hs = [(2, nc, 0)]
 						else:
-							ks.append(1)
-			if b != 2:
-				if can_move(South):
-					nc = c - n
-					if not (nc in dp):
-						if nc in si:
-							pd[nc] = 2
-							dp[nc] = nd + 1
-							adj[c].append(2)
-							adj[nc] = [0]
-							found.append(nc)
-							hit = True
-							if si[nc] < me:
-								tie = True
-						elif cy > 0:
-							ks2.append(2)
+							_hs.append((2, nc, 0))
+					elif cy > 0:
+						ks2.append(2)
+					else:
+						ks.append(2)
+			if b != 3 and can_move(West):
+				nc = c - 1
+				if not (nc in dp):
+					if nc in si:
+						if _hs == None:
+							_hs = [(3, nc, 1)]
 						else:
-							ks.append(2)
-			if b != 3:
-				if can_move(West):
-					nc = c - 1
-					if not (nc in dp):
-						if nc in si:
-							pd[nc] = 3
-							dp[nc] = nd + 1
-							adj[c].append(3)
-							adj[nc] = [1]
-							found.append(nc)
-							hit = True
-							if si[nc] < me:
-								tie = True
-						elif cx > 0:
-							ks2.append(3)
-						else:
-							ks.append(3)
+							_hs.append((3, nc, 1))
+					elif cx > 0:
+						ks2.append(3)
+					else:
+						ks.append(3)
+			if _hs:
+				hit = True
+				for _hk, nc, _hb in _hs:
+					pd[nc] = _hk
+					dp[nc] = nd + 1
+					adj[c].append(_hk)
+					adj[nc] = [_hb]
+					found.append(nc)
+					if si[nc] < me:
+						tie = True
 			if ks2:
 				if away12:
 					ks = ks2 + ks
