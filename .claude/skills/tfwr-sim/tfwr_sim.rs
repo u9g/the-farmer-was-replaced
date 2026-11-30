@@ -10978,6 +10978,26 @@ impl Sim {
         if self.tweak.pre_comp && self.num_unlocked("polyculture") == 0 {
             return true;
         }
+        // diagnostic ceiling: POLY_COMP_ONLY=crop:size:drones (each part may be * ), post-polyculture only
+        {
+            static PCO: std::sync::OnceLock<Option<(String, i32, i32)>> = std::sync::OnceLock::new();
+            let pco = PCO.get_or_init(|| {
+                std::env::var("POLY_COMP_ONLY").ok().map(|v| {
+                    let p: Vec<&str> = v.split(':').collect();
+                    let g = |i: usize| p.get(i).and_then(|t| t.parse::<i32>().ok()).unwrap_or(0);
+                    (p.get(0).unwrap_or(&"*").to_string(), g(1), g(2))
+                })
+            });
+            if let Some((c, sz, dr)) = pco {
+                if self.num_unlocked("polyculture") > 0
+                    && (c == "*" || c == b.so.name)
+                    && (*sz == 0 || *sz == self.wx)
+                    && (*dr == 0 || *dr == self.max_drones())
+                {
+                    return true;
+                }
+            }
+        }
         match self.entity_or_null(b.companion_pos.0, b.companion_pos.1) {
             Some(o) => {
                 if same(&o, e) {
@@ -11701,7 +11721,7 @@ impl Sim {
         }
         self.choose_next_position(&obj);
         if self.audit.is_some() {
-            self.audit_maze_spawn(next);
+            self.audit_maze_spawn(next, (x, y));
         }
         t.borrow_mut().removed = true;
         let obj2 = self.set_entity(x, y, "hedge");
@@ -14651,6 +14671,11 @@ struct MazeAgg {
     sum_wrong_d_t: f64,
     sum_detour_t: f64,
     sum_lag_t: f64,
+    km_cnt: [f64; 17],
+    km_cur: [f64; 17],
+    km_opt: [f64; 17],
+    km_fix: [f64; 17],
+    km_home: [f64; 17],
 }
 
 impl MazeAgg {
@@ -14667,6 +14692,13 @@ impl MazeAgg {
         self.sum_latency += o.sum_latency;
         self.sum_ideal_latency += o.sum_ideal_latency;
         self.sum_reposition_wait += o.sum_reposition_wait;
+        for i in 0..17 {
+            self.km_cnt[i] += o.km_cnt[i];
+            self.km_cur[i] += o.km_cur[i];
+            self.km_opt[i] += o.km_opt[i];
+            self.km_fix[i] += o.km_fix[i];
+            self.km_home[i] += o.km_home[i];
+        }
         self.sum_wrong_d_t += o.sum_wrong_d_t;
         self.sum_detour_t += o.sum_detour_t;
         self.sum_lag_t += o.sum_lag_t;
@@ -14697,6 +14729,12 @@ struct ActiveMaze {
     sum_wrong_d_t: f64,
     sum_detour_t: f64,
     sum_lag_t: f64,
+    km_cnt: [f64; 17],
+    km_cur: [f64; 17],
+    km_opt: [f64; 17],
+    km_fix: [f64; 17],
+    km_home: [f64; 17],
+    km_hist: std::collections::HashMap<(usize, usize), u32>,
 }
 
 const DINO_BUCKETS: usize = 8;
@@ -15039,6 +15077,13 @@ impl Audit {
     }
     fn dino_move_apple(&mut self, t: f64, move_dt: f64, on_apple: bool, new_pos: (i32, i32), next_apple: Option<(i32, i32)>) {
         if let Some(d) = &mut self.active_dino {
+            if let Ok(path) = std::env::var("DINO_PATH") {
+                use std::io::Write;
+                let line = format!("{}\t{}\t{}\t{}\t{}\n", d.apples, new_pos.0, new_pos.1, on_apple as i32, match next_apple { Some(a) => format!("{}\t{}", a.0, a.1), None => "-1\t-1".into() });
+                if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&path) {
+                    let _ = f.write_all(line.as_bytes());
+                }
+            }
             d.total_moves += 1;
             let bi = dino_bucket_idx(d.apples);
             d.buckets[bi].moves += 1;
@@ -15057,6 +15102,13 @@ impl Audit {
                         d.buckets[bi].sum_manhattan += md;
                         d.buckets[bi].sum_bfs += bd;
                         d.buckets[bi].sum_actual += d.moves_since_spawn;
+                        if let Ok(path) = std::env::var("DINO_TRACE") {
+                            use std::io::Write;
+                            let line = format!("{:?}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{:.3}\n", std::thread::current().id(), d.start_t, d.apples, d.head_at_spawn.0, d.head_at_spawn.1, ap.0, ap.1, bd, d.moves_since_spawn, t - d.start_t);
+                            if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&path) {
+                                let _ = f.write_all(line.as_bytes());
+                            }
+                        }
                     }
                 }
                 d.apples += 1;
@@ -15143,6 +15195,79 @@ impl Sim {
         dist
     }
 
+    fn audit_kmed(&self, corner: (i32, i32), size: i32, prev: (i32, i32), homes: &Vec<usize>) -> Option<(usize, f64, f64, f64, f64)> {
+        let n = (size * size) as usize;
+        let mut dm = vec![0i32; n * n];
+        for s in 0..n {
+            let b = self.audit_maze_bfs(corner, size, (corner.0 + (s as i32) % size, corner.1 + (s as i32) / size));
+            for c in 0..n {
+                dm[s * n + c] = if b[c] < 0 { 999 } else { b[c] };
+            }
+        }
+        let mut pos: Vec<usize> = vec![];
+        for dr in self.drones.iter().flatten() {
+            let lx = dr.x - corner.0;
+            let ly = dr.y - corner.1;
+            if lx >= 0 && ly >= 0 && lx < size && ly < size {
+                pos.push((lx + ly * size) as usize);
+            }
+        }
+        let k = pos.len();
+        if k == 0 {
+            return None;
+        }
+        let cost = |p: &Vec<usize>| -> f64 {
+            let mut t = 0i64;
+            for c in 0..n {
+                let mut b = i32::MAX;
+                for &q in p.iter() {
+                    let v = dm[q * n + c];
+                    if v < b {
+                        b = v;
+                    }
+                }
+                t += b as i64;
+            }
+            t as f64 / n as f64
+        };
+        let ec = cost(&pos);
+        let pi = ((prev.0 - corner.0) + (prev.1 - corner.1) * size) as usize;
+        let fixed = pos.iter().position(|&q| q == pi);
+        let mut res = [ec, ec];
+        for pass in 0..2 {
+        let mut best = pos.clone();
+        let mut bc = ec;
+        loop {
+            let mut imp = false;
+            for i in 0..k {
+                if pass == 1 && Some(i) == fixed {
+                    continue;
+                }
+                for cand in 0..n {
+                    let old = best[i];
+                    if cand == old {
+                        continue;
+                    }
+                    best[i] = cand;
+                    let c = cost(&best);
+                    if c < bc - 1e-9 {
+                        bc = c;
+                        imp = true;
+                    } else {
+                        best[i] = old;
+                    }
+                }
+            }
+            if !imp {
+                break;
+            }
+        }
+        res[pass] = bc;
+        }
+        let eh = if homes.len() == k { cost(homes) } else { ec };
+        Some((k, ec, res[0], res[1], eh))
+    }
+
     fn audit_maze_record_dists(&self, corner: (i32, i32), size: i32, goal: (i32, i32)) -> (i32, Vec<i32>) {
         let bfs = self.audit_maze_bfs(corner, size, goal);
         let mut dd = vec![-1i32; self.drones.len()];
@@ -15194,17 +15319,69 @@ impl Sim {
                 sum_wrong_d_t: 0.0,
                 sum_detour_t: 0.0,
                 sum_lag_t: 0.0,
+                km_cnt: [0.0; 17],
+                km_cur: [0.0; 17],
+                km_opt: [0.0; 17],
+                km_fix: [0.0; 17],
+                km_home: [0.0; 17],
+                km_hist: std::collections::HashMap::new(),
             });
         }
     }
 
-    fn audit_maze_spawn(&mut self, goal: (i32, i32)) {
+    fn audit_maze_spawn(&mut self, goal: (i32, i32), prev: (i32, i32)) {
         let info = self.audit.as_ref().and_then(|a| a.active_maze.as_ref().map(|m| (m.corner, m.size)));
         let Some((corner, size)) = info else { return };
         let t = dur_seconds(self.current_time);
         let (nearest, dd) = self.audit_maze_record_dists(corner, size, goal);
         let act = ACTION_OPS * dur_seconds(self.op_duration);
         let ndr = self.drones.len();
+        let km_do = std::env::var("MAZE_KMED").is_ok()
+            && self.audit.as_ref().and_then(|a| a.active_maze.as_ref()).map_or(false, |m| m.treasures % 4 == 1);
+        if km_do {
+            let mut slots: Vec<(usize, usize)> = vec![];
+            for (si, dr) in self.drones.iter().enumerate() {
+                if let Some(dr) = dr {
+                    let lx = dr.x - corner.0;
+                    let ly = dr.y - corner.1;
+                    if lx >= 0 && ly >= 0 && lx < size && ly < size {
+                        slots.push((si, (lx + ly * size) as usize));
+                    }
+                }
+            }
+            let pi = ((prev.0 - corner.0) + (prev.1 - corner.1) * size) as usize;
+            let mut homes: Vec<usize> = vec![];
+            if let Some(m) = self.audit.as_mut().and_then(|a| a.active_maze.as_mut()) {
+                for &(si, p) in slots.iter() {
+                    if p == pi {
+                        homes.push(p);
+                    } else {
+                        let mut best = p;
+                        let mut bc = 0u32;
+                        for (&(s2, q), &c) in m.km_hist.iter() {
+                            if s2 == si && c > bc {
+                                bc = c;
+                                best = q;
+                            }
+                        }
+                        homes.push(best);
+                    }
+                }
+                for &(si, p) in slots.iter() {
+                    *m.km_hist.entry((si, p)).or_insert(0) += 1;
+                }
+            }
+            if let Some((k, ec, eo, ef, eh)) = self.audit_kmed(corner, size, prev, &homes) {
+                if let Some(m) = self.audit.as_mut().and_then(|a| a.active_maze.as_mut()) {
+                    let k = if k >= 8 { 8 + ((m.treasures / 40) as usize).min(8) } else { k };
+                    m.km_cnt[k] += 1.0;
+                    m.km_cur[k] += ec;
+                    m.km_opt[k] += eo;
+                    m.km_fix[k] += ef;
+                    m.km_home[k] += eh;
+                }
+            }
+        }
         if let Some(a) = &mut self.audit {
             if let Some(m) = &mut a.active_maze {
                 if let Some(rs) = m.reposition_start_t.take() {
@@ -15226,6 +15403,9 @@ impl Sim {
                 m.treasures += 1;
                 if m.first_find_t.is_none() {
                     m.first_find_t = Some(t);
+                    if m.size >= 16 && std::env::var("MAZE_TRACE").is_ok() {
+                        eprintln!("MZT {:.3} {:.3} di={} nd=0 fd=0 mv=0 lat=0 ideal=0 wr=0 det=0 lag=0 first=1", t, t - m.start_t, di);
+                    }
                 } else if m.nearest_dist_at_spawn >= 0 {
                     // Only count serving stats after the initial explore treasure
                     let nd = m.nearest_dist_at_spawn as u64;
@@ -15246,6 +15426,9 @@ impl Sim {
                         let wrong_t = ((fd - m.nearest_dist_at_spawn).max(0) as f64) * act;
                         let detour_t = ((fmv as i64 - fdu as i64).max(0) as f64) * act;
                         let lag_t = (lat - ideal - wrong_t - detour_t).max(0.0);
+                        if m.size >= 16 && std::env::var("MAZE_TRACE").is_ok() {
+                            eprintln!("MZT {:.3} {:.3} di={} nd={} fd={} mv={} lat={:.3} ideal={:.3} wr={:.3} det={:.3} lag={:.3}", t, t - m.start_t, di, nd, fd, fmv, lat, ideal, wrong_t, detour_t, lag_t);
+                        }
                         m.sum_wrong_d_t += wrong_t;
                         m.sum_detour_t += detour_t;
                         m.sum_lag_t += lag_t;
@@ -15276,6 +15459,13 @@ impl Sim {
                 agg.sum_latency += m.sum_latency;
                 agg.sum_ideal_latency += m.sum_ideal_latency;
                 agg.sum_reposition_wait += m.sum_reposition_wait;
+                for i in 0..17 {
+                    agg.km_cnt[i] += m.km_cnt[i];
+                    agg.km_cur[i] += m.km_cur[i];
+                    agg.km_opt[i] += m.km_opt[i];
+                    agg.km_fix[i] += m.km_fix[i];
+                    agg.km_home[i] += m.km_home[i];
+                }
                 agg.sum_wrong_d_t += m.sum_wrong_d_t;
                 agg.sum_detour_t += m.sum_detour_t;
                 agg.sum_lag_t += m.sum_lag_t;
@@ -16012,6 +16202,36 @@ fn audit_report(script: &std::path::Path, outs: &[&AuditOut]) {
             tot.comp_miss_want[2] as f64 * 100.0 / wm,
             tot.comp_miss_want[3] as f64 * 100.0 / wm
         );
+        if std::env::var("AUDIT_CROP").is_ok() {
+            for c in 0..4 {
+                let ca = &arr[c];
+                if ca.harvest_ripe < 5 && ca.plants < 5 {
+                    continue;
+                }
+                let ct = ca.comp_hits + ca.comp_misses;
+                let cm = ca.comp_misses.max(1) as f64;
+                let lost = (ca.yield_pot - ca.yield_got).max(0.0) / n;
+                println!(
+                    "    {:<16} {:>6.0} {:>5.0} {:>5.0} {:>6} {:>5} {:>5} {:>5} {:>5} {:>5} {:>5} {:>6.0} {:>5.2} {:>6.2}s {:>10} yield {:.0}",
+                    AUDIT_CROPS[c],
+                    ca.harvest_ripe as f64 / n,
+                    ca.harvest_unripe as f64 / n,
+                    ca.harvest_reroll as f64 / n,
+                    if ct > 0 { pct(ca.comp_hits as f64, ct as f64) } else { "-".into() },
+                    pct(ca.comp_miss_unqueried as f64, cm),
+                    pct(ca.comp_miss_other_drone as f64, cm),
+                    pct(ca.comp_miss_overwritten as f64, cm),
+                    pct(ca.comp_miss_not_visited as f64, cm),
+                    pct(ca.comp_miss_ignored as f64, cm),
+                    "",
+                    ca.plants as f64 / n,
+                    if ca.plants > 0 { ca.water_sum / ca.plants as f64 } else { 0.0 },
+                    if ca.plants > 0 { ca.grow_time_sum / ca.plants as f64 } else { 0.0 },
+                    if lost > 0.5 { group(lost) } else { "-".into() },
+                    ca.yield_got / n
+                );
+            }
+        }
     }
     println!("  (miss buckets: unQ=never queried, othD=other drone's cell, ovrW=matched then overwritten, noV=never visited comp_pos, ign=visited but not planted)");
 
@@ -16277,6 +16497,14 @@ fn audit_report(script: &std::path::Path, outs: &[&AuditOut]) {
     let mut tot_wrng = 0.0;
     let mut tot_det = 0.0;
     let mut tot_lag = 0.0;
+    for ((sz, dr), m) in mrows.iter() {
+        for k in 0..17 {
+            if m.km_cnt[k] > 0.0 {
+                println!("  KMED {}x{} {}d  k={:>2} samples {:>6.0}  E[nearest] at spawn {:.3}  k-median opt {:.3}  opt w/ server fixed {:.3}  gap {:.3}  others-at-mode {:.3}",
+                    sz, sz, dr, k, m.km_cnt[k], m.km_cur[k] / m.km_cnt[k], m.km_opt[k] / m.km_cnt[k], m.km_fix[k] / m.km_cnt[k], (m.km_cur[k] - m.km_fix[k]) / m.km_cnt[k], m.km_home[k] / m.km_cnt[k]);
+            }
+        }
+    }
     for ((sz, dr), m) in mrows {
         let srv_tr = (m.treasures.saturating_sub(m.count)).max(1) as f64;
         let lat = m.sum_latency / n;
