@@ -11355,6 +11355,32 @@ impl Sim {
         let mut num_weird = 0;
         self.cactus_pop(c, &mut list, &mut num_weird);
         let count = list.len() as f64;
+        // CACTUS_MAP=<min cells>: print every harvest of at least that many cells as a map to stderr
+        // (popped cells as their size 0-9, unpopped cactus as a-j, w = popped weird, '.' no cactus)
+        static CMAP: std::sync::OnceLock<Option<usize>> = std::sync::OnceLock::new();
+        if let Some(mc) = *CMAP.get_or_init(|| std::env::var("CACTUS_MAP").ok().and_then(|v| v.parse::<usize>().ok())) {
+            if list.len() >= mc {
+                let mut s = format!("CMAP cells={} weird={} at=({},{})\n", list.len(), num_weird, x, y);
+                for yy in (0..self.wy).rev() {
+                    for xx in 0..self.wx {
+                        let ch = match self.cactus_at(xx, yy) {
+                            None => '.',
+                            Some(e) => {
+                                let b = e.borrow();
+                                if b.is_popped {
+                                    if b.weird { 'w' } else { (b'0' + b.number as u8) as char }
+                                } else {
+                                    (b'a' + b.number as u8) as char
+                                }
+                            }
+                        };
+                        s.push(ch);
+                    }
+                    s.push('\n');
+                }
+                eprint!("{}", s);
+            }
+        }
         for item in list.iter() {
             let (ix, iy) = {
                 let b = item.borrow();

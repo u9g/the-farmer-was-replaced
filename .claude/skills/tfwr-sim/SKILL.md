@@ -53,6 +53,7 @@ The report lists never-called functions, dead blocks in called functions, rare (
 - `MAZE_KMED=1` + `--audit`: `KMED` rows per maze size x drones x treasure bucket: expected nearest-drone distance at spawn vs the k-median optimum of waiting spots (gap 0.4-1.2 moves/treasure; mostly undiscovered fallen walls).
 - `DINO_TRACE=<file>` + `--audit`: one line per apple (k, head, apple, body-aware BFS distance, actual moves). `DINO_PATH=<file>` (`--jobs 1`): every snake move. Showed the Phase 4 -> 5 handoff at k=86..88 costs ~80 moves/apple (body spread over 190-250 cycle positions, gap apples cost a lap).
 - `AUDIT_CROP=1` + `--audit`: per-crop sub-rows under "Mixed-Farm Companion & Watering by Phase" (the pooled rows count never-queried companion crops as misses; carrots alone are 86% at 16d 16x16).
+- `CACTUS_MAP=<min cells>`: every cactus harvest of at least that many cells prints a `CMAP` header and the field (top row first) to stderr just before the cells are removed: popped cells as their size `0-9`, popped weird `w`, unpopped cactus `a-j`, `.` no cactus. Showed run_reset's 16x16 band layout: only the 6 empty cells beside the connectors could ever join the group (a random size fits their final neighbours 16-23% of the time); all other separator cells sit between a band's high end and the next band's low end (infeasible 97-100%).
 - `POLY_COMP_ONLY=crop:size:drones` (`*` wildcards): post-Polyculture companions always satisfied for that crop/size/drones only, for per-phase ceilings (4d 12x12 carrots -7.9s, 4d 8x8 all -9.0s, 16d phases <1s).
 
 ## Gotchas
