@@ -1802,10 +1802,11 @@ def mixed_ham(cl, m, n, k, lp, goal, fm, pi, di=0, dd=1):
 					if c == E_TREE:
 						if plant(E_TREE):
 							PEND_W += y_tree
-							wv = get_water()
-							if wv < 0.5:
-								if num_items(I_WAT) >= 10 or (wv < WM_LO and num_items(I_WAT) >= 1):
-									use_item(I_WAT)
+							if not ce_nt:
+								wv = get_water()
+								if wv < 0.5:
+									if num_items(I_WAT) >= 10 or (num_items(I_WAT) >= 2 and num_unlocked(Unlocks.Watering) < 6) or (wv < WM_LO and num_items(I_WAT) >= 1):
+										use_item(I_WAT)
 							for _rr in r_t:
 								_cmp = get_companion()
 								if not _cmp:
@@ -1823,6 +1824,8 @@ def mixed_ham(cl, m, n, k, lp, goal, fm, pi, di=0, dd=1):
 									req[idx] = -2
 									break
 								elif cc == cs[par[ci]]:
+									if par[ci] and not HAS_H:
+										req[idx] = -2
 									break
 								if _rr:
 									harvest()
@@ -1832,11 +1835,7 @@ def mixed_ham(cl, m, n, k, lp, goal, fm, pi, di=0, dd=1):
 							till()
 						if plant(E_CAR):
 							PEND_C += y_car
-							if cw_ok:
-								wv = get_water()
-								if wv < 0.5:
-									if num_items(I_WAT) >= 10 or (wv < WM_LO and num_items(I_WAT) >= 1):
-										use_item(I_WAT)
+							_mc = False
 							if car_q_all or not wc:
 								for _rr in (1, 0):
 									_cmp = get_companion()
@@ -1852,11 +1851,14 @@ def mixed_ham(cl, m, n, k, lp, goal, fm, pi, di=0, dd=1):
 												wt[ci] = cc
 												req[idx] = ci
 												reqc[idx] = cc
+												_mc = True
 												break
 									if (ce_nt or pc) and (cc != E_TREE or not pc):
 										req[idx] = -2
+										_mc = True
 										break
 									elif cc == cs[pc]:
+										_mc = True
 										break
 									if _rr and num_items(I_WOOD) >= FL4_15 and num_items(I_HAY) >= FL5_15:
 										harvest()
@@ -1864,6 +1866,11 @@ def mixed_ham(cl, m, n, k, lp, goal, fm, pi, di=0, dd=1):
 											break
 									else:
 										break
+							if cw_ok and car_q_all and _mc:
+								wv = get_water()
+								if wv < 0.5:
+									if num_items(I_WAT) >= 10 or (wv < WM_LO and num_items(I_WAT) >= 1):
+										use_item(I_WAT)
 					elif c == E_GRASS:
 						if get_ground_type() == G_SOIL:
 							if co_g:
@@ -1927,9 +1934,8 @@ def mixed_ham(cl, m, n, k, lp, goal, fm, pi, di=0, dd=1):
 					if c == E_TREE:
 						if plant(E_TREE):
 							PEND_W += y_tree
-							if get_water() < WM_LO and num_items(I_WAT) >= 1:
-								use_item(I_WAT)
 							if tr_q:
+								_mt = False
 								for _rr in r_t:
 									_cmp = get_companion()
 									if not _cmp:
@@ -1942,19 +1948,21 @@ def mixed_ham(cl, m, n, k, lp, goal, fm, pi, di=0, dd=1):
 											wt[ci] = cc
 											req[idx] = ci
 											reqc[idx] = cc
+											_mt = True
 											break
 									elif cc == cs[par[ci]]:
+										_mt = True
 										break
 									if _rr:
 										harvest()
 										plant(E_TREE)
+								if _mt and get_water() < WM_LO and num_items(I_WAT) >= 1:
+									use_item(I_WAT)
 					elif c == E_CAR:
 						if get_ground_type() != G_SOIL:
 							till()
 						if plant(E_CAR):
 							PEND_C += y_car
-							if cw_ok and get_water() < WM_LO and num_items(I_WAT) >= 1:
-								use_item(I_WAT)
 							_cmp = get_companion()
 							if _cmp:
 								cc, (cx, cy) = _cmp
@@ -1966,6 +1974,8 @@ def mixed_ham(cl, m, n, k, lp, goal, fm, pi, di=0, dd=1):
 											wt[ci] = cc
 											req[idx] = ci
 											reqc[idx] = cc
+							if cw_ok and req[idx] != -1 and get_water() < WM_LO and num_items(I_WAT) >= 1:
+								use_item(I_WAT)
 					elif c == E_GRASS:
 						if get_ground_type() == G_SOIL:
 							if co_g:
