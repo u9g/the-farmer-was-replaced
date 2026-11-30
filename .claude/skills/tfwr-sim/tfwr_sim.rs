@@ -13781,6 +13781,21 @@ fn prof_report(script: &std::path::Path, outs: &[&ProfOut]) {
     let mut load_bal: HashMap<String, (f64, f64, f64, f64, f64, f64, f64, f64)> = HashMap::new();
     let mut seg_order: Vec<String> = Vec::new();
     let mut segs: HashMap<String, SegAgg> = HashMap::new();
+    let mut subsys_main: HashMap<&'static str, [f64; NPC]> = HashMap::new();
+    let classify_subsys = |st: &[u32], fn_names: &[String]| -> &'static str {
+        for &f in st.iter().rev() {
+            let name = fn_names[f as usize].as_str();
+            if name == "opening" { return "opening"; }
+            if name.starts_with("mz_") || name == "maze_round" { return "mazes"; }
+            if name.starts_with("dino") || name == "play" || name.starts_with("m6_") || name.starts_with("cyc_") || name == "fly" || name == "leg" || name == "plan" || name == "free_step" || name == "alive" || name == "sides" || name == "chk" || name == "chk_plan" || name == "chk_line" || name == "helper" { return "dino"; }
+            if name.starts_with("b3_") || name == "cactus_round" { return "cactus"; }
+            if name.starts_with("pk_") || name == "pumpkin_round" { return "pumpkins"; }
+            if name.starts_with("sun_") || name.starts_with("power_") { return "sunflowers"; }
+            if name == "wsub_job" || name == "weird_round" { return "wsub"; }
+            if name.starts_with("mixed_") || name == "choose3" || name == "need_vars" || name == "carrots_for" || name.starts_with("c4_") || name.starts_with("c6_") || name == "tg" || name == "tt" || name == "tb" || name == "tc" { return "mixed"; }
+        }
+        "other"
+    };
     for o in outs {
         total += o.total;
         cap_total += o.seg_cap.iter().sum::<f64>();
@@ -13864,6 +13879,8 @@ fn prof_report(script: &std::path::Path, outs: &[&ProfOut]) {
             all_cat[cat] += dt;
             if *main {
                 main_cat[cat] += dt;
+                let ss = classify_subsys(st, &o.fn_names);
+                subsys_main.entry(ss).or_insert([0.0; NPC])[cat] += dt;
             }
             let leaf = &o.fn_names[*st.last().unwrap() as usize];
             let e = fn_self.entry(leaf.clone()).or_insert(([0.0; NPC], [0.0; NPC]));
@@ -13928,6 +13945,37 @@ fn prof_report(script: &std::path::Path, outs: &[&ProfOut]) {
     println!("All drones: {:.2} drone-hours of capacity (drone limit x time), {} of it used. Where it went:", cap_total / 3600.0, pct(busy, cap_total));
     let idle = (cap_total - busy).max(0.0);
     println!("  no drone (limit not used) {} ({}), {}", pdur(idle), pct(idle, cap_total), line(&all_cat, cap_total));
+
+    // ---- exclusive macro subsystem wall-time budget (main drone)
+    let mut ss_rows: Vec<(&'static str, f64, [f64; NPC])> = subsys_main
+        .into_iter()
+        .map(|(k, mut v)| {
+            scale(&mut v);
+            let s = sum(&v);
+            (k, s, v)
+        })
+        .filter(|(_, s, _)| *s >= 0.05)
+        .collect();
+    ss_rows.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap());
+    if !ss_rows.is_empty() {
+        println!();
+        println!("Exclusive Macro Subsystem Wall-Time Budget (main drone, non-overlapping):");
+        println!("  {:<12} {:>7} {:>5}  {:>7} {:>7} {:>7} {:>7}", "subsystem", "wall", "pct", "act", "comp", "poll", "wait");
+        for (k, s, v) in &ss_rows {
+            let act: f64 = v[..PC_READ as usize].iter().sum::<f64>() + v[12];
+            let comp = v[PC_READ as usize] + v[PC_COMPUTE as usize];
+            println!(
+                "  {:<12} {:>7} {:>5}  {:>7} {:>7} {:>7} {:>7}",
+                k,
+                pdur(*s),
+                pct(*s, total),
+                pdur(act),
+                pdur(comp),
+                pdur(v[PC_POLL as usize]),
+                pdur(v[PC_WAIT as usize]),
+            );
+        }
+    }
 
     // ---- unlock timeline
     println!();
@@ -15373,6 +15421,56 @@ fn audit_report(script: &std::path::Path, outs: &[&AuditOut]) {
                 group(items[ifr] / cnt),
                 jump
             );
+        }
+        // 1c. Tech-tree multiplier delay & pre-tier-jump over-farming audit
+        println!();
+        println!("1c. Tech-Tree Multiplier Delay & Pre-Jump Surplus (major compounding unlocks):");
+        println!(
+            "  {:<15} {:>7} {:>10} {:>14}  {}",
+            "unlock", "at", "after_req", "pre_jump_left", "multiplier"
+        );
+        let time_of_u = |name: &str, lvl: i32| -> Option<f64> {
+            b_agg.get(&(name, lvl)).map(|(cnt, tsum, _, _, _)| tsum / cnt)
+        };
+        for &(u, lvl) in &b_order {
+            let (cnt, tsum, _, items, _) = &b_agg[&(u, lvl)];
+            let at = tsum / cnt;
+            let (prereq, mult, watch_item): (Option<(&str, i32)>, &str, Option<usize>) = match (u, lvl) {
+                ("speed", l) if l >= 3 => (Some(("speed", l - 1)), "speed x1.5", None),
+                ("expand", l) if l >= 3 => (Some(("expand", l - 1)), "area+", None),
+                ("sunflowers", 1) => (Some(("watering", 1)), "power x2 (ALL)", None),
+                ("megafarm", 1) => (Some(("watering", 1)), "drones x2 (ALL)", None),
+                ("megafarm", l) if l >= 2 => (Some(("megafarm", l - 1)), "drones x2 (ALL)", None),
+                ("polyculture", 1) => (Some(("pumpkins", 1)), "poly x2+ (H/W/C)", None),
+                ("grass", l) if l >= 2 => (Some(("grass", l - 1)), "hay x2", Some(ih)),
+                ("trees", 1) => (Some(("carrots", 1)), "wood x5", Some(iw)),
+                ("trees", l) if l >= 2 => (Some(("trees", l - 1)), "wood x2", Some(iw)),
+                ("carrots", l) if l >= 2 => (Some(("carrots", l - 1)), "carrot x2", Some(ic)),
+                ("pumpkins", l) if l >= 2 => (Some(("pumpkins", l - 1)), "pumpkin x2", Some(ip)),
+                ("cactus", l) if l >= 2 => (Some(("cactus", l - 1)), "cactus x2", Some(ix)),
+                ("mazes", l) if l >= 2 => (Some(("mazes", l - 1)), "gold x2", Some(ig)),
+                ("dinosaurs", l) if l >= 2 => (Some(("dinosaurs", l - 1)), "bone x2", None),
+                _ => continue,
+            };
+            let wait_s = prereq.and_then(|(pn, pl)| time_of_u(pn, pl)).map(|pt| (at - pt).max(0.0));
+            let left_str = match watch_item {
+                Some(id) => format!("{} {}", group(items[id] / cnt), ITEM_NAMES[id]),
+                None => "-".into(),
+            };
+            let wait_str = match wait_s {
+                Some(w) if w >= 1.0 => pdur(w),
+                _ => "-".into(),
+            };
+            if wait_s.unwrap_or(0.0) >= 20.0 || watch_item.map(|id| items[id] / cnt >= 200.0).unwrap_or(false) {
+                println!(
+                    "  {:<15} {:>7} {:>10} {:>14}  {}",
+                    format!("{} {}", u, lvl),
+                    pdur(at),
+                    wait_str,
+                    left_str,
+                    mult
+                );
+            }
         }
     }
 
@@ -16870,25 +16968,42 @@ fn run_profile(base: &Config, first_seed: i32, runs: usize, workers: usize, prof
     };
     let f = 1.0 + step;
     let p = (step * 100.0).round();
-    let mut variants: Vec<(String, Config)> = vec![("as it is".to_string(), with(base.tweak.clone(), profile, audit))];
+    let whatif_phase = std::env::var("WHATIF_PHASE").ok().as_deref() == Some("1");
+    let whatif_ceil = std::env::var("WHATIF_CEIL").ok().as_deref() == Some("1");
+    let mut variants: Vec<(String, Config)> = vec![("as it is".to_string(), with(base.tweak.clone(), profile || whatif_phase, audit))];
     if whatif {
+        let wp = whatif_phase;
         let mut t = base.tweak.clone();
         t.speed *= f;
-        variants.push((format!("every tick {}% faster", p), with(t, false, false)));
+        variants.push((format!("every tick {}% faster", p), with(t, wp, false)));
         let mut t = base.tweak.clone();
         t.set_compute(t.compute / f);
-        variants.push((format!("compute {}% faster (all but actions)", p), with(t, false, false)));
+        variants.push((format!("compute {}% faster (all but actions)", p), with(t, wp, false)));
         let mut t = base.tweak.clone();
         t.grow /= f;
-        variants.push((format!("plants grow {}% faster", p), with(t, false, false)));
+        variants.push((format!("plants grow {}% faster", p), with(t, wp, false)));
         let mut t = base.tweak.clone();
         t.power /= f;
-        variants.push((format!("power lasts {}% longer", p), with(t, false, false)));
+        variants.push((format!("power lasts {}% longer", p), with(t, wp, false)));
         for item in ["hay", "wood", "carrot", "pumpkin", "cactus", "weird_substance", "gold", "bone"] {
             let mut t = base.tweak.clone();
             t.cost_mul[item_id(item)] /= f;
             t.costs = true;
-            variants.push((format!("unlocks need {}% less {}", p, item), with(t, false, false)));
+            variants.push((format!("unlocks need {}% less {}", p, item), with(t, wp, false)));
+        }
+        if whatif_ceil {
+            let mut t = base.tweak.clone();
+            t.full_water = true;
+            variants.push(("[ceil] 100% soil water everywhere".to_string(), with(t, wp, false)));
+            let mut t = base.tweak.clone();
+            t.poly_comp = true;
+            variants.push(("[ceil] 100% post-poly companion hit".to_string(), with(t, wp, false)));
+            let mut t = base.tweak.clone();
+            t.pre_comp = true;
+            variants.push(("[ceil] 100% pre-poly companion hit".to_string(), with(t, wp, false)));
+            let mut t = base.tweak.clone();
+            t.power = 0.0;
+            variants.push(("[ceil] infinite power (no sunflowers)".to_string(), with(t, wp, false)));
         }
     }
     let jobs: Vec<(usize, i32)> = (0..variants.len()).flat_map(|v| (0..runs).map(move |r| (v, first_seed.wrapping_add(r as i32)))).collect();
@@ -17006,6 +17121,51 @@ fn run_profile(base: &Config, first_seed: i32, runs: usize, workers: usize, prof
         println!("  {:<38} {:>8} {:>6}  {:<9} {}", "as it is", "", "", "", pdur(mean_base));
         for (_, l) in rows {
             println!("{}", l);
+        }
+        if whatif_phase {
+            println!();
+            println!("Per-phase breakdown of top What-Ifs (top 8 unlock stretches saved per variant):");
+            for (v, (label, _)) in variants.iter().enumerate().skip(1) {
+                let mut per_lbl: HashMap<String, Vec<f64>> = HashMap::new();
+                let mut tot_saved = 0.0;
+                let mut cnt = 0.0;
+                for &(i, tb) in &ok_base {
+                    let (Ok(rb), Ok(rv)) = (&results[i], &results[v * runs + i]) else { continue };
+                    let (Some(pb), Some(pv)) = (&rb.prof, &rv.prof) else { continue };
+                    let Ok(tv) = time_of(&results[v * runs + i]) else { continue };
+                    tot_saved += tb - tv;
+                    cnt += 1.0;
+                    let mut b_map: HashMap<String, f64> = HashMap::new();
+                    let mut tp = 0.0;
+                    for s in &pb.segs {
+                        b_map.insert(s.label.clone(), s.t - tp);
+                        tp = s.t;
+                    }
+                    tp = 0.0;
+                    for s in &pv.segs {
+                        if let Some(&db) = b_map.get(&s.label) {
+                            per_lbl.entry(s.label.clone()).or_default().push(db - (s.t - tp));
+                        }
+                        tp = s.t;
+                    }
+                }
+                if cnt < 1.0 || (tot_saved / cnt).abs() < 3.0 {
+                    continue;
+                }
+                let mut top: Vec<(String, f64)> = per_lbl
+                    .into_iter()
+                    .map(|(k, vals)| (k, vals.iter().sum::<f64>() / vals.len() as f64))
+                    .collect();
+                top.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap());
+                let summary = top
+                    .iter()
+                    .filter(|(_, s)| *s >= 0.5)
+                    .take(8)
+                    .map(|(k, s)| format!("{} {:+.1}s", k, s))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                println!("  {:<38} ({:+.1}s): {}", label, tot_saved / cnt, summary);
+            }
         }
         println!("  (\"need less\" divides every unlock's cost in that item: what making that item {}% faster is worth,", p);
         println!("  counting only what goes into unlocks, not an item spent to make another, such as cactus for bones)");
