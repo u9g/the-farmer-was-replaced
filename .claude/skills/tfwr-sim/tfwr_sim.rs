@@ -13338,6 +13338,15 @@ impl Sim {
                 }
                 ops = OPERATION_OPS;
             }
+            SE::Measure(dir) if dir.is_some() && std::env::var_os("DINO_PEEK").is_some()
+                && matches!(self.drones[drone_id].as_ref(), Some(d) if d.hat.dino.as_ref().map_or(false, |h| h.target.is_some())) => {
+                // diagnostic oracle (DINO_PEEK=1): measure(dir) on the dinosaur-hat drone returns the
+                // current apple's next cell, as if read off the apple
+                let d = self.drones[drone_id].as_ref().unwrap();
+                let t = d.hat.dino.as_ref().unwrap().target.as_ref().unwrap().borrow();
+                ret = Some(tuple2(t.apple_next_pos.0 as f64, t.apple_next_pos.1 as f64));
+                ops = OPERATION_OPS;
+            }
             SE::Measure(dir) => {
                 let (x, y) = self.target_pos(drone_id, dir);
                 let v = match self.entity_at(x, y) {
@@ -14534,7 +14543,8 @@ fn prof_report(script: &std::path::Path, outs: &[&ProfOut]) {
         ls.sort_by(|a, b| key(b).partial_cmp(&key(a)).unwrap());
         println!();
         println!("{}", title);
-        for x in ls.iter().take(25) {
+        let n_top = std::env::var("PROFILE_LINES").ok().and_then(|v| v.parse().ok()).unwrap_or(25usize);
+        for x in ls.iter().take(n_top) {
             let v = key(x);
             if v <= 0.0 {
                 break;
