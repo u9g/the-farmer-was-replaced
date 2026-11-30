@@ -12842,6 +12842,22 @@ impl Sim {
                     match item {
                         "water" => {
                             let w = self.cells[self.idx(x, y)].water_volume;
+                            if self.audit.is_some() {
+                                let cname: &'static str = match &entity {
+                                    Some(e) => e.borrow().so.name,
+                                    None => "empty",
+                                };
+                                let md = self.max_drones();
+                                let ws = self.wx;
+                                if let Some(a) = self.audit.as_mut() {
+                                    let entry = a.water_pours.entry((md, ws, cname)).or_insert([0.0; 7]);
+                                    entry[0] += num3 as f64;
+                                    let b = if w < 0.02 { 1 } else if w < 0.25 { 2 } else if w < 0.50 { 3 } else if w < 0.75 { 4 } else { 5 };
+                                    entry[b] += num3 as f64;
+                                    let over = (w + 0.25 * num3 as f64 - 1.0).max(0.0) / 0.25;
+                                    entry[6] += over;
+                                }
+                            }
                             self.set_water_volume(x, y, w + 0.25 * num3 as f64);
                             flag4 = true;
                             use_action_ticks = true;
@@ -14616,6 +14632,7 @@ struct Audit {
     last_boundary_time: f64,
     last_boundary_produced: Items,
     water_decayed: f64,
+    water_pours: HashMap<(i32, i32, &'static str), [f64; 7]>,
 }
 
 struct AuditOut {
@@ -14630,6 +14647,7 @@ struct AuditOut {
     seed_use_spent_pre: Items,
     end_items: Items,
     water_decayed: f64,
+    water_pours: Vec<((i32, i32, &'static str), [f64; 7])>,
     boundaries: Vec<BoundarySnap>,
     crops: [[CropAudit; 7]; 2],
     phase_crops: Vec<((i32, bool, i32, i32), [CropAudit; 4])>,
@@ -14701,6 +14719,7 @@ impl Audit {
             last_boundary_time: 0.0,
             last_boundary_produced: empty_items(),
             water_decayed: 0.0,
+            water_pours: HashMap::new(),
         }
     }
     fn mark_acted(&mut self, di: usize) {
@@ -15366,6 +15385,7 @@ impl Sim {
             seed_use_spent_pre: a.seed_use_spent_pre,
             end_items: self.items.clone(),
             water_decayed: a.water_decayed,
+            water_pours: a.water_pours.into_iter().collect(),
             boundaries: a.boundaries,
             crops: a.crops,
             phase_crops: a.phase_crops.into_iter().collect(),
@@ -15710,6 +15730,46 @@ fn audit_report(script: &std::path::Path, outs: &[&AuditOut]) {
         );
     }
     println!("  (miss buckets: unQ=never queried, othD=other drone's cell, ovrW=matched then overwritten, noV=never visited comp_pos, ign=visited but not planted)");
+
+    // 2b. Water Pour Efficiency & Multi-Pour Audit
+    let mut wp_map: HashMap<(i32, i32, &'static str), [f64; 7]> = HashMap::new();
+    for o in outs {
+        for &(k, v) in &o.water_pours {
+            let e = wp_map.entry(k).or_insert([0.0; 7]);
+            for i in 0..7 {
+                e[i] += v[i];
+            }
+        }
+    }
+    if !wp_map.is_empty() {
+        let mut wp_keys: Vec<_> = wp_map.keys().copied().collect();
+        wp_keys.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(&b.1)).then(a.2.cmp(b.2)));
+        println!();
+        println!("2b. Water Pour Efficiency by Phase x Crop (mean tanks poured, binned by soil water before pour):");
+        println!(
+            "  {:<18} {:>6}  {:>6} {:>7} {:>7} {:>7} {:>7}  {:>6}",
+            "phase_crop", "tanks", "<0.02", ".02-.25", ".25-.50", ".50-.75", ">=0.75", "overfl"
+        );
+        for k in wp_keys {
+            let v = wp_map[&k];
+            let tot = v[0] / n;
+            if tot < 0.5 {
+                continue;
+            }
+            let lbl = format!("{}d {}x{} {}", k.0, k.1, k.1, k.2);
+            println!(
+                "  {:<18} {:>6.1}  {:>6.1} {:>7.1} {:>7.1} {:>7.1} {:>7.1}  {:>6.1}",
+                lbl,
+                tot,
+                v[1] / n,
+                v[2] / n,
+                v[3] / n,
+                v[4] / n,
+                v[5] / n,
+                v[6] / n
+            );
+        }
+    }
 
     // 3. Sunflowers
     let sf_ripe: f64 = outs.iter().map(|o| o.sf_ripe as f64).sum::<f64>() / n;
