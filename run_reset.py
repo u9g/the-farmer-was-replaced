@@ -2086,13 +2086,8 @@ def mixed_blk(i, d, n, w, lp, goal):
 			go_n(rx, ry, n)
 			e = get_entity_type()
 			if e == E_CAR:
-				if can_harvest():
-					harvest()
-					if num_items(I_CAR) >= v0:
-						return (0, True)
-				else:
-					todo.append((0.0, rx, ry, get_companion()))
-					continue
+				todo.append((0.0, rx, ry, get_companion()))
+				continue
 			elif e and e != E_GRASS:
 				harvest()
 			if num_items(I_WOOD) < FL4 or num_items(I_HAY) < FL5:
@@ -6213,6 +6208,11 @@ def sun_cut2(i, d, a):
 	plan = plans[i]
 	t0_br = t0_b * br_b
 	pw_off = 0.0
+	_sn = SUN_NEXT != None and mz == None
+	if _sn:
+		cut_c = []
+		pre_car = []
+		pre_set = {}
 	for li in range(L_c):
 		route = plan[li]
 		if route == None:
@@ -6246,7 +6246,44 @@ def sun_cut2(i, d, a):
 					e = get_entity_type()
 				if e == E_SUN:
 					harvest()
-	if SUN_NEXT != None and mz == None:
+					if _sn:
+						cut_c.append((cx, cy))
+		if _sn and cut_c:
+			_nxl = li + 1
+			while _nxl < L_c and plan[_nxl] == None:
+				_nxl += 1
+			_nu = T[_nxl]
+			_npt = P[_nxl] - pw_off + t0_br - 8
+			while cut_c and len(pre_car) < 8:
+				_nt = get_time()
+				if _nt >= _nu - 0.04 or num_items(I_PWR) + _nt * br_b >= _npt or num_items(I_HAY) < 800 or num_items(I_WOOD) < 800:
+					break
+				_ex, _ey = cut_c.pop()
+				if _ex != cx or _ey != cy:
+					if _nt >= _nu - 0.12 or num_items(I_PWR) + _nt * br_b >= _npt - 16:
+						cut_c.append((_ex, _ey))
+						break
+					go_n(_ex, _ey, n)
+					cx = _ex
+					cy = _ey
+				if get_ground_type() != G_SOIL:
+					till()
+				if plant(E_CAR):
+					_wv = get_water()
+					pre_set[(_ex, _ey)] = True
+					_cp = None
+					for _rr in (1, 0):
+						_cp = get_companion()
+						if not _cp or _cp[0] == E_CAR or not (_cp[1] in pre_set):
+							break
+						if _rr:
+							_nt = get_time()
+							if _nt >= _nu - 0.04 or num_items(I_PWR) + _nt * br_b >= _npt or num_items(I_HAY) < 1000 or num_items(I_WOOD) < 1000:
+								break
+							harvest()
+							plant(E_CAR)
+					pre_car.append((get_time() + 6.0 / (1.0 + 4.0 * _wv), _ex, _ey, _cp))
+	if _sn:
 		# straight on to the carrots of the pumpkin rounds after this one, on the same block;
 		# a block that still holds unboosted sunflowers waits until every boosted one is cut
 		# (harvesting one out of order would cost the next cut its boost)
@@ -6255,9 +6292,93 @@ def sun_cut2(i, d, a):
 				_pt = P[L_c] - pw_off + t0_br
 				_tn = get_time()
 				while _tn < T[L_c] and num_items(I_PWR) + _tn * br_b < _pt:
+					if cut_c and len(pre_car) < 8 and _tn < T[L_c] - 0.04 and num_items(I_PWR) + _tn * br_b < _pt - 8 and num_items(I_HAY) >= 800 and num_items(I_WOOD) >= 800:
+						_ex, _ey = cut_c.pop()
+						go_n(_ex, _ey, n)
+						if get_ground_type() != G_SOIL:
+							till()
+						if plant(E_CAR):
+							_wv = get_water()
+							pre_set[(_ex, _ey)] = True
+							_cp = None
+							for _rr in (1, 0):
+								_cp = get_companion()
+								if not _cp or _cp[0] == E_CAR or not (_cp[1] in pre_set):
+									break
+								if _rr:
+									_tn = get_time()
+									if _tn >= T[L_c] - 0.04 or num_items(I_PWR) + _tn * br_b >= _pt - 8 or num_items(I_HAY) < 1000 or num_items(I_WOOD) < 1000:
+										break
+									harvest()
+									plant(E_CAR)
+							pre_car.append((get_time() + 6.0 / (1.0 + 4.0 * _wv), _ex, _ey, _cp))
 					_tn = get_time()
 				break
-		mixed_job(i, d, SUN_NEXT, (False, False))
+		_need_m = True
+		if pre_car:
+			for _si in range(1, len(pre_car)):
+				_cur = pre_car[_si]
+				_sj = _si - 1
+				while _sj >= 0 and pre_car[_sj][0] > _cur[0]:
+					pre_car[_sj + 1] = pre_car[_sj]
+					_sj -= 1
+				pre_car[_sj + 1] = _cur
+			_v0 = SUN_NEXT[2][I_CAR]
+			_fl4 = get_cost(E_CAR)[I_WOOD]
+			_fl5 = get_cost(E_CAR)[I_HAY]
+			_cl = -1
+			_work = pre_car
+			for _pass in (0, 1, 2):
+				if not _work or not _need_m:
+					break
+				_retry = []
+				for _tr, _rx, _ry, _cp in _work:
+					_cn = num_items(I_CAR)
+					if _cn >= _v0 or _cn < _cl:
+						_need_m = False
+						break
+					if CAR_STOP and _cn - 48 > _cl:
+						_cl = _cn - 48
+					_blk = False
+					if _cp:
+						_cc, (_qx, _qy) = _cp
+						go_n(_qx, _qy, n)
+						_e2 = get_entity_type()
+						if _e2 == E_CAR and _cc != E_CAR:
+							if _pass < 2:
+								_blk = True
+						elif _e2 != _cc and _e2 != E_PK and _e2 != E_DP:
+							if _e2 and _e2 != E_GRASS:
+								harvest()
+							if _cc == E_GRASS:
+								if get_ground_type() == G_SOIL:
+									plant(E_GRASS)
+							elif _cc != E_CAR or (num_items(I_WOOD) >= _fl4 and num_items(I_HAY) >= _fl5):
+								if _cc == E_CAR and get_ground_type() != G_SOIL:
+									till()
+								plant(_cc)
+					if _blk:
+						_retry.append((_tr, _rx, _ry, _cp))
+						continue
+					go_n(_rx, _ry, n)
+					if get_entity_type() == E_CAR:
+						while not can_harvest():
+							_cn = num_items(I_CAR)
+							if _cn >= _v0 or _cn < _cl:
+								_need_m = False
+								break
+							if get_entity_type() != E_CAR:
+								break
+						if not _need_m:
+							break
+						if can_harvest() and get_entity_type() == E_CAR:
+							harvest()
+							if num_items(I_CAR) >= _v0:
+								_need_m = False
+								break
+				_work = _retry
+		if _need_m and num_items(I_CAR) < SUN_NEXT[2][I_CAR]:
+			mixed_job(i, d, SUN_NEXT, (False, False))
 		if PK_CHAIN > 0:
 			# straight on to this drone's pumpkin tile (and the cactus rounds after it)
 			pk_job(i, d, PK_CHAIN)
