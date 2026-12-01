@@ -94,6 +94,8 @@ def opening():
 	if num_unlocked(Unlocks.Carrots) < 1:
 		u_wat = Unlocks.Watering
 		u_car = Unlocks.Carrots
+		# Speed 1 on 3x3: 5-bush cycle (column 0, (1, 2), (1, 0)); (1, 1) stays grass until Speed 2, so
+		# each bush has more grass companions and the 15-action lap matches bush growth at Speed 1
 		plant(e_bush)
 		move(North)
 		plant(e_bush)
@@ -101,108 +103,130 @@ def opening():
 		plant(e_bush)
 		move(East)
 		plant(e_bush)
-		move(South)
-		plant(e_bush)
-		move(South)
+		move(North)
 		plant(e_bush)
 		move(West)
-		_gw = 20
 		_s2 = True
+		while _s2:
+			while not can_harvest():
+				pass
+			harvest()
+			if num_items(i_wood) >= 20:
+				unlock(u_spd)
+				_s2 = False
+			plant(e_bush)
+			move(North)
+			while not can_harvest():
+				pass
+			harvest()
+			if _s2 and num_items(i_wood) >= 20:
+				unlock(u_spd)
+				_s2 = False
+			plant(e_bush)
+			move(North)
+			while not can_harvest():
+				pass
+			harvest()
+			if _s2 and num_items(i_wood) >= 20:
+				unlock(u_spd)
+				_s2 = False
+			plant(e_bush)
+			move(East)
+			while not can_harvest():
+				pass
+			harvest()
+			if _s2 and num_items(i_wood) >= 20:
+				unlock(u_spd)
+				_s2 = False
+			plant(e_bush)
+			move(North)
+			while not can_harvest():
+				pass
+			harvest()
+			if _s2 and num_items(i_wood) >= 20:
+				unlock(u_spd)
+				_s2 = False
+			plant(e_bush)
+			move(West)
+		# Speed 2: 6 bushes (columns 0-1) and one grass cut at (2, 0) per lap. The cell where Carrots 1
+		# is bought is replanted before handing over (it would otherwise sit as grass for a whole lap).
 		_w1 = True
 		while True:
 			while not can_harvest():
 				pass
 			harvest()
-			if num_items(i_wood) >= _gw:
-				if _s2:
-					unlock(u_spd)
-					_s2 = False
-					_gw = 50
-				elif _w1:
+			if num_items(i_wood) >= 50:
+				if _w1:
 					unlock(u_wat)
 					_w1 = False
 				else:
 					unlock(u_car)
+					plant(e_bush)
 					return
 			plant(e_bush)
 			move(North)
 			while not can_harvest():
 				pass
 			harvest()
-			if num_items(i_wood) >= _gw:
-				if _s2:
-					unlock(u_spd)
-					_s2 = False
-					_gw = 50
-				elif _w1:
+			if num_items(i_wood) >= 50:
+				if _w1:
 					unlock(u_wat)
 					_w1 = False
 				else:
 					unlock(u_car)
+					plant(e_bush)
 					return
 			plant(e_bush)
 			move(North)
 			while not can_harvest():
 				pass
 			harvest()
-			if num_items(i_wood) >= _gw:
-				if _s2:
-					unlock(u_spd)
-					_s2 = False
-					_gw = 50
-				elif _w1:
+			if num_items(i_wood) >= 50:
+				if _w1:
 					unlock(u_wat)
 					_w1 = False
 				else:
 					unlock(u_car)
+					plant(e_bush)
 					return
 			plant(e_bush)
 			move(East)
 			while not can_harvest():
 				pass
 			harvest()
-			if num_items(i_wood) >= _gw:
-				if _s2:
-					unlock(u_spd)
-					_s2 = False
-					_gw = 50
-				elif _w1:
+			if num_items(i_wood) >= 50:
+				if _w1:
 					unlock(u_wat)
 					_w1 = False
 				else:
 					unlock(u_car)
+					plant(e_bush)
 					return
 			plant(e_bush)
 			move(South)
 			while not can_harvest():
 				pass
 			harvest()
-			if num_items(i_wood) >= _gw:
-				if _s2:
-					unlock(u_spd)
-					_s2 = False
-					_gw = 50
-				elif _w1:
+			if num_items(i_wood) >= 50:
+				if _w1:
 					unlock(u_wat)
 					_w1 = False
 				else:
 					unlock(u_car)
+					plant(e_bush)
 					return
 			plant(e_bush)
 			move(South)
 			while not can_harvest():
 				pass
 			harvest()
-			if num_items(i_wood) >= _gw:
-				if _s2:
-					unlock(u_spd)
-					_s2 = False
-					_gw = 50
-				elif _w1:
+			if num_items(i_wood) >= 50:
+				if _w1:
 					unlock(u_wat)
 					_w1 = False
 				else:
 					unlock(u_car)
+					plant(e_bush)
 					return
 			plant(e_bush)
 			if _s2:
@@ -1973,6 +1997,9 @@ def mixed_blk(i, d, n, w, lp, goal):
 	_cl = -1
 	while num_items(I_CAR) < v0 and num_items(I_PWR) >= LP_PW:
 		if num_items(I_WOOD) < FL4 * 20 or num_items(I_HAY) < FL5 * 20:
+			# (a chained carrot drone stuck making hay still stops once the stock falls)
+			if num_items(I_CAR) < _cl:
+				return (0, True)
 			_nh = num_items(I_HAY) < FL5 * 20
 			rx, ry = cells[0]
 			go_n(rx, ry, n)
@@ -6509,6 +6536,7 @@ def power_round2(n):
 
 
 SUN_TARGET = 0
+PW_P2 = 180
 SUN_PDR = 4
 PW_LATE = 100
 PW_MARGIN = 0.70
@@ -6526,6 +6554,8 @@ def power_check():
 		lim = 20 * drones()
 	elif drones() == 4 and get_world_size() == 8:
 		lim = 95
+		if num_unlocked(U_PK) == 2:
+			lim = PW_P2
 		global PK_PERS_C
 		PK_PERS_C = 1.26
 		if num_unlocked(Unlocks.Fertilizer) == 2 and num_unlocked(U_PK) >= 4:
@@ -10386,8 +10416,12 @@ def b3_job16(i, d, a):
 			go_n(x0, y0, n)
 			if PK_CX != None:
 				tw = get_time() + 30.0
+				# (out of carrots: the harvester has given up on the last pumpkin)
+				tc = get_time() + PK_GIVE
+				sc = get_cost(E_PK)[I_CAR]
 				while num_unlocked(U_CAC) < 3:
-					if get_time() > tw:
+					_tq = get_time()
+					if _tq > tw or (_tq > tc and num_items(I_CAR) < sc):
 						return -1
 				w0 = num_items(i_ws)
 			w0_r = num_items(i_ws)
@@ -16928,6 +16962,7 @@ def carrots_for(n):
 WSB = 60000
 PK_CX = None
 PK_CHAIN = 0
+PK_GIVE = 6.0
 PK_CHAINED = False
 SUN_PERM = None
 SUN_RES = None
