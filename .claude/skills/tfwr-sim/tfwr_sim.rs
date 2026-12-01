@@ -10342,6 +10342,25 @@ impl Sim {
             if let Some(a) = &mut self.audit {
                 a.seed_use_spent[p] += actual;
             }
+            let t_now = dur_seconds(self.current_time);
+            let stock = self.items[p];
+            if let Some(pr) = self.prof.as_mut() {
+                if pr.pwd {
+                    let seg = pr.segs.len() as u32;
+                    let gained = if pr.pw_last_stock.is_nan() { 0.0 } else { (stock - pr.pw_last_stock).max(0.0) };
+                    let dt = if pr.pw_last_t.is_nan() { 0.0 } else { t_now - pr.pw_last_t };
+                    let e = pr.pw_seg.entry(seg).or_insert((0.0, 0.0, f64::INFINITY, 0.0, 0.0));
+                    e.0 += actual;
+                    e.1 += gained;
+                    e.2 = e.2.min(stock - actual);
+                    if stock < 25.0 {
+                        e.3 += dt;
+                    }
+                    e.4 = stock - actual;
+                    pr.pw_last_stock = stock - actual;
+                    pr.pw_last_t = t_now;
+                }
+            }
             if self.items[p] < used {
                 self.items[p] = 0.0;
             } else {
@@ -12934,6 +12953,17 @@ impl Sim {
                     let n = ex.states.len();
                     // PState::consume_ops for every drone (an empty slot keeps op == last, so adds 0).
                     // Op counts are whole numbers, so the sum is exact in any order: four lanes.
+                    if let Some(pr) = self.prof.as_mut() {
+                        if pr.pwd && self.items[item_id("power")] > 0.0 {
+                            let div = 200.0 * self.tweak.action_scale() * 30.0;
+                            for i in 0..n {
+                                let d = ex.ops[i] - ex.lasts[i];
+                                if d > 0.0 {
+                                    pr.pw_pend_add(i, d / div);
+                                }
+                            }
+                        }
+                    }
                     num2 += consume_all(&ex.ops[..n], &mut ex.lasts[..n]);
                 }
                 let mut due_mask = 0u64;
@@ -13946,6 +13976,21 @@ struct Prof {
     /// the inventory every 0.1 s (and at each unlock) since the last unlock
     inv: Vec<(f64, Items)>,
     pend: Option<PPend>,
+    /// POWER_DIAG=1: power demand (ops / 6000) by (segment, call stack, category, main drone)
+    pwd: bool,
+    pw_pend: Vec<f64>,
+    pw: FxMap<(u32, u32, u8, bool), f64>,
+    /// POWER_DIAG: by segment (spent, gained, min stock, seconds with stock < 25, stock at end)
+    pw_seg: FxMap<u32, (f64, f64, f64, f64, f64)>,
+    pw_last_stock: f64,
+    pw_last_t: f64,
+    /// POWER_DIAG: the main drone's current stack, and demand by (segment, main stack, stack, category)
+    pw_main: u32,
+    pw_ph: FxMap<(u32, u32, u32, u8), f64>,
+    /// POWER_DIAG: per drone, the idle (poll/wait) streak it is in: (start time, power, stack, line)
+    pw_streak: Vec<Option<(f64, f64, u32, u32)>>,
+    /// by (stack, line of the streak's last read): (streaks, seconds, power, streaks >= 2 s, their power, max s)
+    pw_idle: FxMap<(u32, u32), (f64, f64, f64, f64, f64, f64)>,
 }
 
 /// what a profiled run hands back (plain data, so it can leave the run's thread)
@@ -13960,6 +14005,10 @@ struct ProfOut {
     segs: Vec<SegInfo>,
     seg_cap: Vec<f64>,
     nopower: Vec<f64>,
+    pw: Vec<((u32, u32, u8, bool), f64)>,
+    pw_seg: Vec<(u32, (f64, f64, f64, f64, f64))>,
+    pw_ph: Vec<((u32, u32, u32, u8), f64)>,
+    pw_idle: Vec<((u32, u32), (f64, f64, f64, f64, f64, f64))>,
 }
 
 impl Prof {
@@ -13986,7 +14035,31 @@ impl Prof {
             pw_t: 0.0,
             inv: Vec::new(),
             pend: None,
+            pwd: std::env::var("POWER_DIAG").map_or(false, |v| !v.is_empty() && v != "0"),
+            pw_pend: Vec::new(),
+            pw: FxMap::default(),
+            pw_seg: FxMap::default(),
+            pw_last_stock: f64::NAN,
+            pw_last_t: f64::NAN,
+            pw_main: 0,
+            pw_ph: FxMap::default(),
+            pw_streak: Vec::new(),
+            pw_idle: FxMap::default(),
         }
+    }
+    /// POWER_DIAG: books `ops` of drone `di` (power demand) to a stack and category
+    #[inline]
+    fn pw_add(&mut self, stack: u32, cat: u8, main: bool, pw: f64) {
+        if pw > 0.0 {
+            *self.pw.entry((self.segs.len() as u32, stack, cat, main)).or_insert(0.0) += pw;
+            *self.pw_ph.entry((self.segs.len() as u32, self.pw_main, stack, cat)).or_insert(0.0) += pw;
+        }
+    }
+    fn pw_pend_add(&mut self, di: usize, pw: f64) {
+        if self.pw_pend.len() <= di {
+            self.pw_pend.resize(di + 1, 0.0);
+        }
+        self.pw_pend[di] += pw;
     }
     /// the drone's call stack (outermost first) as an interned id
     fn stack_of(&mut self, b: &PState) -> u32 {
@@ -14138,10 +14211,70 @@ impl Sim {
         if prof.stacks[stack as usize] == [0] {
             (stack, line) = prof.drones[di].as_ref().unwrap().last;
         }
+        let pwd_div = 200.0 * self.tweak.action_scale() * 30.0;
+        let pw_gap = if prof.pwd {
+            if self.items[item_id("power")] > 0.0 {
+                prof.pw_pend_add(di, (op - *b.last()).max(0.0) / pwd_div);
+            }
+            let x = prof.pw_pend.get(di).cloned().unwrap_or(0.0);
+            if di < prof.pw_pend.len() {
+                prof.pw_pend[di] = 0.0;
+            }
+            x
+        } else {
+            0.0
+        };
         let d = prof.drones[di].as_mut().unwrap();
         d.last = (stack, line);
         let gap = (op - d.prev_end).max(0.0) * tsec;
         let waited = d.waiting_on.take();
+        let pw_cat = if waited.is_some() {
+            PC_WAIT
+        } else if is_read {
+            let key = (node as usize, prof_read_args(&b.current_side_effect));
+            if d.reads.contains(&key) { PC_POLL } else { PC_COMPUTE }
+        } else {
+            PC_COMPUTE
+        };
+        if prof.pwd {
+            if main {
+                prof.pw_main = stack;
+            }
+            prof.pw_add(stack, pw_cat, main, pw_gap);
+            // POWER_FREE=fn1,fn2 (POWER_FREE_MODULE=name): idle (poll/wait) power of those innermost
+            // functions is not drained, for ceilings
+            if (pw_cat == PC_POLL || pw_cat == PC_WAIT) && pw_gap > 0.0 {
+                if let Ok(fl) = std::env::var("POWER_FREE") {
+                    let leaf = &prof.fn_names[*prof.stacks[stack as usize].last().unwrap() as usize];
+                    let modok = std::env::var("POWER_FREE_MODULE").map_or(true, |m| prof.line_names[line as usize].0 == m);
+                    if modok && (fl == "*" || fl.split(',').any(|f| f == leaf)) {
+                        self.used_power -= pw_gap;
+                    }
+                }
+            }
+            if prof.pw_streak.len() <= di {
+                prof.pw_streak.resize(di + 1, None);
+            }
+            if pw_cat == PC_POLL || pw_cat == PC_WAIT {
+                let st0 = t - gap;
+                let e = prof.pw_streak[di].get_or_insert((st0, 0.0, stack, line));
+                e.1 += pw_gap;
+                e.2 = stack;
+                e.3 = line;
+            } else if let Some((t0, pw, st, ln)) = prof.pw_streak[di].take() {
+                let dur = t - gap - t0;
+                let e = prof.pw_idle.entry((st, ln)).or_insert((0.0, 0.0, 0.0, 0.0, 0.0, 0.0));
+                e.0 += 1.0;
+                e.1 += dur;
+                e.2 += pw;
+                if dur >= 2.0 {
+                    e.3 += 1.0;
+                    e.4 += pw;
+                }
+                e.5 = e.5.max(dur);
+            }
+        }
+        let d = prof.drones[di].as_mut().unwrap();
         if waited.is_some() {
             if main {
                 *prof.wait_on.entry(waited.unwrap()).or_insert(0.0) += gap;
@@ -14203,6 +14336,9 @@ impl Sim {
         let cat = if p.cat < PC_READ && cost_ops <= OPERATION_OPS { PC_READ } else { p.cat };
         let dt = cost_ops * p.tsec;
         prof.add(p.stack, p.line, cat, p.main, dt);
+        if prof.pwd && self.items[item_id("power")] > 0.0 {
+            prof.pw_add(p.stack, cat, p.main, cost_ops.max(0.0) / (200.0 * self.tweak.action_scale() * 30.0));
+        }
         if !p.main { prof.add_drone(p.stack, di, cat, dt); }
         let wait_root = match p.await_on {
             // the awaited drone's call stack as of its last side effect (named in the report)
@@ -14310,7 +14446,223 @@ impl Sim {
             segs: prof.segs,
             seg_cap: prof.seg_cap,
             nopower: prof.nopower,
+            pw: prof.pw.into_iter().collect(),
+            pw_seg: prof.pw_seg.into_iter().collect(),
+            pw_ph: prof.pw_ph.into_iter().collect(),
+            pw_idle: prof.pw_idle.into_iter().collect(),
         }))
+    }
+}
+
+
+fn rows_pw() -> usize {
+    std::env::var("PROFILE_LINES").ok().and_then(|v| v.parse().ok()).unwrap_or(25usize)
+}
+
+/// POWER_DIAG=1 with --profile: power demand (1 per 6,000 ops summed over drones, while power is in
+/// stock) by job/function and kind, and by unlock stretch with stock, spending and refills
+fn prof_power_report(outs: &[&ProfOut]) {
+    if outs.iter().all(|o| o.pw.is_empty()) {
+        return;
+    }
+    let n = outs.len().max(1) as f64;
+    // kind groups: 0 action, 1 reads+compute, 2 polling, 3 wait_for
+    let grp = |c: u8| -> usize {
+        if c == PC_POLL { 2 } else if c == PC_WAIT { 3 } else if c == PC_READ || c == PC_COMPUTE { 1 } else { 0 }
+    };
+    let gnames = ["action", "comp", "poll", "wait"];
+    let mut tot = [0f64; 4];
+    let mut tot_main = [0f64; 4];
+    let mut by_fn: HashMap<(String, String), [f64; 4]> = HashMap::new();
+    let mut by_job: HashMap<String, [f64; 4]> = HashMap::new();
+    let mut seg_order: Vec<String> = Vec::new();
+    let mut seg_dem: HashMap<String, ([f64; 4], f64, HashMap<String, f64>)> = HashMap::new();
+    let mut seg_st: HashMap<String, (f64, f64, f64, f64, f64, f64)> = HashMap::new();
+    for o in outs {
+        let mut spawners: HashSet<u32> = HashSet::new();
+        for ((_, stack, _, cat, _), _) in &o.acc {
+            if *cat == 6 {
+                spawners.insert(*o.stacks[*stack as usize].last().unwrap());
+            }
+        }
+        let job_of = |stack: u32| -> String {
+            let st = &o.stacks[stack as usize];
+            let f = st.iter().find(|f| !spawners.contains(f)).unwrap_or(st.last().unwrap());
+            o.fn_names[*f as usize].clone()
+        };
+        let mut labels: Vec<String> = Vec::new();
+        let mut seen: HashMap<String, usize> = HashMap::new();
+        for s in &o.segs {
+            let k = seen.entry(s.label.clone()).or_insert(0);
+            *k += 1;
+            labels.push(if *k > 1 { format!("{} #{}", s.label, k) } else { s.label.clone() });
+        }
+        for l in &labels {
+            if !seg_order.contains(l) {
+                seg_order.push(l.clone());
+            }
+        }
+        for ((seg, stack, cat, main), pw) in &o.pw {
+            let g = grp(*cat);
+            tot[g] += pw;
+            let job = if *main { "(main)".to_string() } else { job_of(*stack) };
+            if *main {
+                tot_main[g] += pw;
+            }
+            let st = &o.stacks[*stack as usize];
+            let leaf = o.fn_names[*st.last().unwrap() as usize].clone();
+            by_fn.entry((job.clone(), leaf)).or_insert([0.0; 4])[g] += pw;
+            by_job.entry(job.clone()).or_insert([0.0; 4])[g] += pw;
+            if let Some(l) = labels.get(*seg as usize) {
+                let e = seg_dem.entry(l.clone()).or_insert(([0.0; 4], 0.0, HashMap::new()));
+                e.0[g] += pw;
+                if g >= 2 {
+                    *e.2.entry(job).or_insert(0.0) += pw;
+                }
+            }
+        }
+        for (seg, (sp, ga, mn, low, end)) in &o.pw_seg {
+            if let Some(l) = labels.get(*seg as usize) {
+                let e = seg_st.entry(l.clone()).or_insert((0.0, 0.0, 0.0, 0.0, 0.0, 0.0));
+                e.0 += sp;
+                e.1 += ga;
+                e.2 += if mn.is_finite() { *mn } else { 0.0 };
+                e.3 += low;
+                e.4 += end;
+                e.5 += 1.0;
+            }
+        }
+        for (i, l) in labels.iter().enumerate() {
+            if let Some(e) = seg_dem.get_mut(l) {
+                if i < o.nopower.len() {
+                    e.1 += 1.0;
+                }
+            }
+        }
+    }
+    // by (stretch, main drone phase, worker function): POWER_DIAG_PH=1
+    let mut ph: HashMap<(String, String, String), [f64; 4]> = HashMap::new();
+    for o in outs {
+        let mut labels: Vec<String> = Vec::new();
+        let mut seen: HashMap<String, usize> = HashMap::new();
+        for s in &o.segs {
+            let k = seen.entry(s.label.clone()).or_insert(0);
+            *k += 1;
+            labels.push(if *k > 1 { format!("{} #{}", s.label, k) } else { s.label.clone() });
+        }
+        for ((seg, mst, st, cat), pw) in &o.pw_ph {
+            let ms = &o.stacks[*mst as usize];
+            let mph = o.fn_names[ms[ms.len().min(4) - 1] as usize].clone();
+            let ws = &o.stacks[*st as usize];
+            let wf = o.fn_names[*ws.last().unwrap() as usize].clone();
+            let l = labels.get(*seg as usize).cloned().unwrap_or_default();
+            ph.entry((l, mph, wf)).or_insert([0.0; 4])[grp(*cat)] += pw;
+        }
+    }
+    let s4 = |v: &[f64; 4]| v.iter().sum::<f64>();
+    let all = s4(&tot);
+    {
+        let mut id: HashMap<(String, String, usize), (f64, f64, f64, f64, f64, f64)> = HashMap::new();
+        for o in outs {
+            for ((st, ln), v) in &o.pw_idle {
+                let sv = &o.stacks[*st as usize];
+                let f = o.fn_names[*sv.last().unwrap() as usize].clone();
+                let r = o.fn_names[sv[sv.len().min(2) - 1] as usize].clone();
+                let l = o.line_names[*ln as usize].1;
+                let e = id.entry((r, f, l)).or_insert((0.0, 0.0, 0.0, 0.0, 0.0, 0.0));
+                e.0 += v.0;
+                e.1 += v.1;
+                e.2 += v.2;
+                e.3 += v.3;
+                e.4 += v.4;
+                e.5 = e.5.max(v.5);
+            }
+        }
+        let mut v: Vec<((String, String, usize), (f64, f64, f64, f64, f64, f64))> = id.into_iter().collect();
+        v.sort_by(|a, b| b.1 .2.partial_cmp(&a.1 .2).unwrap());
+        println!();
+        println!("  Idle streaks (consecutive poll/wait gaps of one drone, ended by its next non-poll side effect), by");
+        println!("  root(2nd frame) > innermost function : line of the last poll; per run: streaks, mean s, power, streaks >= 2s and their power, max s:");
+        for ((r, f, l), x) in v.iter().take(rows_pw()) {
+            println!(
+                "    {:<36} {:>7.1} {:>6.2}s {:>7.1}pw  >=2s: {:>6.1} {:>7.1}pw  max {:>5.1}s",
+                format!("{} > {}:{}", r, f, l),
+                x.0 / n,
+                x.1 / x.0.max(1.0),
+                x.2 / n,
+                x.3 / n,
+                x.4 / n,
+                x.5
+            );
+        }
+    }
+    if std::env::var("POWER_DIAG_PH").is_ok() {
+        let mut v: Vec<((String, String, String), [f64; 4])> = ph.into_iter().filter(|x| s4(&x.1) / n >= 2.0).collect();
+        v.sort_by(|a, b| seg_order.iter().position(|l| *l == a.0 .0).cmp(&seg_order.iter().position(|l| *l == b.0 .0)).then(s4(&b.1).partial_cmp(&s4(&a.1)).unwrap()));
+        println!();
+        println!("  POWER_DIAG_PH: by stretch > main drone phase (4th frame) > any drone's innermost function, power per run (>= 2):");
+        for ((l, m, w), x) in &v {
+            println!("    {:<16} {:<18} {:<22} total {:>6.1}  act {:>6.1} comp {:>6.1} poll {:>6.1} wait {:>5.1}", l, m, w, s4(x) / n, x[0] / n, x[1] / n, x[2] / n, x[3] / n);
+        }
+    }
+    println!();
+    println!("Power demand (POWER_DIAG): 1 power per 6,000 ops summed over live drones, booked only while power is in stock");
+    println!("(wait = a drone blocked in wait_for: charged in full when it wakes; only a drone that ends stops draining).");
+    println!(
+        "  per run: {:.0} power; {}; main drone {:.0}",
+        all / n,
+        (0..4).map(|g| format!("{} {:.0} ({})", gnames[g], tot[g] / n, pct(tot[g], all))).collect::<Vec<_>>().join(", "),
+        s4(&tot_main) / n
+    );
+    println!();
+    println!("  By job (the worker's spawned function; main drone separate), power per run:");
+    println!("    {:<24} {:>7} {:>7} {:>7} {:>7} {:>7}", "job", "total", "action", "comp", "poll", "wait");
+    let mut jv: Vec<(String, [f64; 4])> = by_job.into_iter().collect();
+    jv.sort_by(|a, b| s4(&b.1).partial_cmp(&s4(&a.1)).unwrap());
+    let rows = std::env::var("PROFILE_LINES").ok().and_then(|v| v.parse().ok()).unwrap_or(25usize);
+    for (j, v) in jv.iter().take(rows) {
+        println!("    {:<24} {:>7.1} {:>7.1} {:>7.1} {:>7.1} {:>7.1}", j, s4(v) / n, v[0] / n, v[1] / n, v[2] / n, v[3] / n);
+    }
+    println!();
+    println!("  Top idle burners (poll + wait) by job > innermost function, power per run:");
+    let mut fv: Vec<((String, String), [f64; 4])> = by_fn.into_iter().collect();
+    fv.sort_by(|a, b| (b.1[2] + b.1[3]).partial_cmp(&(a.1[2] + a.1[3])).unwrap());
+    for ((j, f), v) in fv.iter().take(rows) {
+        println!("    {:<40} poll {:>6.1}  wait {:>6.1}  (total {:>6.1})", format!("{} > {}", j, f), v[2] / n, v[3] / n, s4(v) / n);
+    }
+    println!();
+    println!("  By unlock stretch (per run): demand, its poll+wait share, power spent/gained, mean min/end stock,");
+    println!("  seconds with stock < 25, and the top idle burners:");
+    println!(
+        "    {:<20} {:>7} {:>6} {:>7} {:>7} {:>7} {:>7} {:>6}  {}",
+        "stretch", "demand", "idle%", "spent", "gained", "min", "end", "low s", "idle burners"
+    );
+    for l in &seg_order {
+        let d = match seg_dem.get(l) {
+            Some(d) => d,
+            None => continue,
+        };
+        let dem = s4(&d.0) / n;
+        if dem < 0.5 {
+            continue;
+        }
+        let st = seg_st.get(l).cloned().unwrap_or((0.0, 0.0, 0.0, 0.0, 0.0, 1.0));
+        let r = st.5.max(1.0);
+        let mut b: Vec<(&String, &f64)> = d.2.iter().collect();
+        b.sort_by(|x, y| y.1.partial_cmp(x.1).unwrap());
+        let burn = b.iter().take(3).map(|(k, v)| format!("{} {:.1}", k, *v / n)).collect::<Vec<_>>().join(", ");
+        println!(
+            "    {:<20} {:>7.1} {:>6} {:>7.1} {:>7.1} {:>7.0} {:>7.0} {:>6.1}  {}",
+            l,
+            dem,
+            pct(d.0[2] + d.0[3], s4(&d.0)),
+            st.0 / n,
+            st.1 / n,
+            st.2 / r,
+            st.4 / r,
+            st.3 / n,
+            burn
+        );
     }
 }
 
@@ -17314,7 +17666,7 @@ fn run_once_inner(cfg: &Config, seed: i32) -> R<RunResult> {
         let sf = sim.speed_factor;
         sim.change_execution_speed(sf);
     }
-    if cfg.profile {
+    if cfg.profile || std::env::var("POWER_FREE").is_ok() {
         sim.prof = Some(Box::new(Prof::new(sim.max_drones())));
     }
     if cfg.audit {
@@ -18120,6 +18472,7 @@ fn run_profile(base: &Config, first_seed: i32, runs: usize, workers: usize, prof
             println!("no run to profile");
         } else {
             prof_report(&base.script, &outs);
+            prof_power_report(&outs);
         }
     }
     if audit {

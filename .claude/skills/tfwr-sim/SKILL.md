@@ -36,6 +36,10 @@ COMPUTE_FN=mz_serve3:0.5 COMPUTE_FN_MODULE=run_reset_cf cargo +nightly -Zscript 
 
 run_reset at 0.5 (2026-11-30): whole run -20s (play -5.9s; everything outside play is spread across worker drones and polling), largest single function mz_serve3 ~-2.9s summed (mid -1.8, final -1.1), _run_4x4 -1.0, _run_3x3 -0.9, mz_serve_1d -0.8, mixed_ham -1.3, pk_job -0.9; all else < 0.8s.
 
+## Power diagnostic
+
+`POWER_DIAG=1` with `--profile` prints power demand (1 power per 6,000 ticks summed over live drones; actions count 200) by job/function and kind (action / compute / poll / wait), the top idle burners, idle streaks by function and line (count, mean length, power, how many >= 2 s), and per unlock stretch: demand, idle share, power spent and gained, min and end stock, seconds below 25. `POWER_DIAG_PH=1` adds stretch > main-drone phase > worker function. `POWER_FREE=fn,...|*` with `POWER_FREE_MODULE=<renamed copy>` stops billing idle power for those functions in that copy only (a paired ceiling). Note: a drone blocked in `wait_for` is billed its whole wait when it wakes (only ending a drone stops the drain).
+
 ## Per-seed variance (which stretch makes slow seeds slow)
 
 `UNLOCK_TSV=<out.tsv>` with `--audit` writes every run's unlock times; `unlock_var.py` (next to this file) prints, per unlock stretch, mean, sd, its share of the run-time variance and how much longer it is in the slowest quarter of seeds:
