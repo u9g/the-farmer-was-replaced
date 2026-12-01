@@ -318,8 +318,16 @@ def _run_3x3():
 			_w3 = 0.38
 	_c0c = 0
 	_c0s = False
+	# Carrots 1 -> Speed 3: lap column 0 North, column 1 South, then only the column 2 cell (2, 2)
+	# (one hay; the rest of the hay comes cheaper after Speed 3 from the (2, 2) burst), so the lap is
+	# 7 moves; it is then about as long as a bush grows, so wait at an unripe bush (or wet carrot)
+	# instead of skipping it for a whole lap
 	while not _s3:
 		if x == 0:
+			_e = get_entity_type()
+			if _e == E_BUSH or (_e == E_CAR and get_water() > 0.1):
+				while not can_harvest():
+					pass
 			if can_harvest():
 				harvest()
 				if num_items(I_WOOD) >= 50:
@@ -368,6 +376,10 @@ def _run_3x3():
 			if _c0c >= 3:
 				_c0s = True
 			move(North)
+			_e = get_entity_type()
+			if _e == E_BUSH or (_e == E_CAR and get_water() > 0.1):
+				while not can_harvest():
+					pass
 			if can_harvest():
 				harvest()
 				if num_items(I_WOOD) >= 50:
@@ -416,6 +428,10 @@ def _run_3x3():
 			if _c0c >= 3:
 				_c0s = True
 			move(North)
+			_e = get_entity_type()
+			if _e == E_BUSH or (_e == E_CAR and get_water() > 0.1):
+				while not can_harvest():
+					pass
 			if can_harvest():
 				harvest()
 				if num_items(I_WOOD) >= 50:
@@ -465,6 +481,10 @@ def _run_3x3():
 				_c0s = True
 			x = 1
 		elif x == 1:
+			_e = get_entity_type()
+			if _e == E_BUSH or (_e == E_CAR and get_water() > 0.1):
+				while not can_harvest():
+					pass
 			if can_harvest():
 				harvest()
 				if not _s3 and num_items(I_WOOD) >= 50 and num_items(I_CAR) >= 50:
@@ -480,7 +500,11 @@ def _run_3x3():
 					plant(E_BUSH)
 				elif not e:
 					plant(E_BUSH)
-			move(North)
+			move(South)
+			_e = get_entity_type()
+			if _e == E_BUSH or (_e == E_CAR and get_water() > 0.1):
+				while not can_harvest():
+					pass
 			if can_harvest():
 				harvest()
 				if not _s3 and num_items(I_WOOD) >= 50 and num_items(I_CAR) >= 50:
@@ -496,7 +520,11 @@ def _run_3x3():
 					plant(E_BUSH)
 				elif not e:
 					plant(E_BUSH)
-			move(North)
+			move(South)
+			_e = get_entity_type()
+			if _e == E_BUSH or (_e == E_CAR and get_water() > 0.1):
+				while not can_harvest():
+					pass
 			if can_harvest():
 				harvest()
 				if not _s3 and num_items(I_WOOD) >= 50 and num_items(I_CAR) >= 50:
@@ -514,12 +542,15 @@ def _run_3x3():
 					plant(E_BUSH)
 			x = 2
 		else:
-			if can_harvest():
-				harvest()
-			move(North)
-			if can_harvest():
-				harvest()
-			move(North)
+			_yb = get_pos_y()
+			if _yb == 1:
+				if can_harvest():
+					harvest()
+				move(North)
+			elif _yb == 0:
+				if can_harvest():
+					harvest()
+				move(South)
 			if can_harvest():
 				harvest()
 			x = 0
