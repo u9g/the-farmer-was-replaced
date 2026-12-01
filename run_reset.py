@@ -2235,10 +2235,8 @@ def mixed_job(i, d, need, flags):
 			pi1 = flags[3]
 		is4 = n == 4
 		u_g2 = num_unlocked(U_GRASS) >= 2
-		col_tbl = COL6
 		col_it = CI_6
 		if is4:
-			col_tbl = COL4
 			col_it = CI_4
 		elif NV6 == 500:
 			_ty6 = (0, 5, 2, 1, 4, 3)
@@ -2423,10 +2421,10 @@ def mixed_job(i, d, need, flags):
 						else:
 							co = E_GRASS
 					if par0:
-						f_col = col_tbl[ce][co]
+						f_col = (COL_J[ce], COL_J[co])
 					else:
-						f_col = col_tbl[co][ce]
-				f_col()
+						f_col = (COL_J[co], COL_J[ce])
+				col_ab(f_col[0], f_col[1], n)
 
 def mixed_ham(cl, m, n, k, lp, goal, fm, pi, di=0, dd=1):
 	global PEND_W
@@ -3409,8 +3407,6 @@ def need_vars():
 	global FL2
 	global FL4
 	global FL5
-	global FL4_40
-	global FL5_40
 	global FL4_15
 	global FL4_25
 	global FL5_15
@@ -3451,8 +3447,6 @@ def need_vars():
 	FL2 = num_unlocked(U_TREES) > 0
 	FL4 = c[I_WOOD]
 	FL5 = c[I_HAY]
-	FL4_40 = FL4 * 40
-	FL5_40 = FL5 * 40
 	FL4_15 = FL4 * 15
 	FL4_25 = FL4 * 25
 	FL5_15 = FL5 * 15
@@ -3790,12 +3784,21 @@ def mz_serve_1d(goal, per, cost, g0):
 				harvest()
 			return 0
 		if not use_item(I_WS, cost):
-			g = num_items(I_GOLD)
-			if (g >= lim or num_items(I_WS) < cost) and can_harvest() and get_entity_type() == E_TR:
-				harvest()
-				if num_items(I_GOLD) > g:
-					MZ_CUR = cur
-					return 2
+			if mz_endh(lim, cost):
+				MZ_CUR = cur
+				return 2
+
+def mz_endh(lim, cost):
+	g = num_items(I_GOLD)
+	if (g >= lim or num_items(I_WS) < cost) and can_harvest() and get_entity_type() == E_TR:
+		harvest()
+		return num_items(I_GOLD) > g
+	return False
+
+def mz_hclr():
+	_e0 = get_entity_type()
+	if _e0 == E_HEDGE or _e0 == E_TR:
+		harvest()
 
 def mz_try_cell(x, prb):
 	if x in prb:
@@ -4449,12 +4452,9 @@ def mz_serve3(goal, per, cost, g0, park):
 						MZ_CUR = cur
 						return 3
 			else:
-				g = num_items(I_GOLD)
-				if (g >= lim or num_items(I_WS) < cost) and can_harvest() and get_entity_type() == E_TR:
-					harvest()
-					if num_items(I_GOLD) > g:
-						MZ_CUR = cur
-						return 2
+				if mz_endh(lim, cost):
+					MZ_CUR = cur
+					return 2
 			nt = -1
 			if ok:
 				nt = measure()
@@ -5386,12 +5386,9 @@ def mz_serve3(goal, per, cost, g0, park):
 						continue
 				else:
 					nt = -1
-					g = num_items(I_GOLD)
-					if (g >= lim or num_items(I_WS) < cost) and can_harvest() and get_entity_type() == E_TR:
-						harvest()
-						if num_items(I_GOLD) > g:
-							MZ_CUR = cur
-							return 2
+					if mz_endh(lim, cost):
+						MZ_CUR = cur
+						return 2
 				_wh_p = _fpk
 			else:
 				aborted = False
@@ -5486,12 +5483,9 @@ def mz_serve3(goal, per, cost, g0, park):
 							own_t[ot_k] = ox_i
 					adopt = -1
 				if not ok:
-					g = num_items(I_GOLD)
-					if (g >= lim or num_items(I_WS) < cost) and can_harvest() and get_entity_type() == E_TR:
-						harvest()
-						if num_items(I_GOLD) > g:
-							MZ_CUR = cur
-							return 2
+					if mz_endh(lim, cost):
+						MZ_CUR = cur
+						return 2
 				nt = -1
 				if ok:
 					nt = measure()
@@ -5640,176 +5634,21 @@ def tc():
 		PEND_C += YC_C
 
 
-def c4_gt():
-	tg()
+def col_ab(a, b, n):
+	a()
 	move(North)
-	tt()
+	b()
 	move(North)
-	tg()
+	a()
 	move(North)
-	tt()
+	b()
+	if n == 6:
+		move(North)
+		a()
+		move(North)
+		b()
 
-def c4_tg():
-	tt()
-	move(North)
-	tg()
-	move(North)
-	tt()
-	move(North)
-	tg()
-
-def c4_gb():
-	tg()
-	move(North)
-	tb()
-	move(North)
-	tg()
-	move(North)
-	tb()
-
-def c4_bg():
-	tb()
-	move(North)
-	tg()
-	move(North)
-	tb()
-	move(North)
-	tg()
-
-def c4_gc():
-	tg()
-	move(North)
-	tc()
-	move(North)
-	tg()
-	move(North)
-	tc()
-
-def c4_cg():
-	tc()
-	move(North)
-	tg()
-	move(North)
-	tc()
-	move(North)
-	tg()
-
-def c4_tc():
-	tt()
-	move(North)
-	tc()
-	move(North)
-	tt()
-	move(North)
-	tc()
-
-def c4_ct():
-	tc()
-	move(North)
-	tt()
-	move(North)
-	tc()
-	move(North)
-	tt()
-
-def c4_bc():
-	tb()
-	move(North)
-	tc()
-	move(North)
-	tb()
-	move(North)
-	tc()
-
-def c4_cb():
-	tc()
-	move(North)
-	tb()
-	move(North)
-	tc()
-	move(North)
-	tb()
-
-def c6_gt():
-	tg()
-	move(North)
-	tt()
-	move(North)
-	tg()
-	move(North)
-	tt()
-	move(North)
-	tg()
-	move(North)
-	tt()
-
-def c6_tg():
-	tt()
-	move(North)
-	tg()
-	move(North)
-	tt()
-	move(North)
-	tg()
-	move(North)
-	tt()
-	move(North)
-	tg()
-
-def c6_gc():
-	tg()
-	move(North)
-	tc()
-	move(North)
-	tg()
-	move(North)
-	tc()
-	move(North)
-	tg()
-	move(North)
-	tc()
-
-def c6_cg():
-	tc()
-	move(North)
-	tg()
-	move(North)
-	tc()
-	move(North)
-	tg()
-	move(North)
-	tc()
-	move(North)
-	tg()
-
-def c6_tc():
-	tt()
-	move(North)
-	tc()
-	move(North)
-	tt()
-	move(North)
-	tc()
-	move(North)
-	tt()
-	move(North)
-	tc()
-
-def c6_ct():
-	tc()
-	move(North)
-	tt()
-	move(North)
-	tc()
-	move(North)
-	tt()
-	move(North)
-	tc()
-	move(North)
-	tt()
-
-COL4 = {E_GRASS: {E_TREE: c4_gt, E_BUSH: c4_gb, E_CAR: c4_gc}, E_TREE: {E_GRASS: c4_tg, E_CAR: c4_tc}, E_BUSH: {E_GRASS: c4_bg, E_CAR: c4_bc}, E_CAR: {E_GRASS: c4_cg, E_TREE: c4_ct, E_BUSH: c4_cb}}
-COL6 = {E_GRASS: {E_TREE: c6_gt, E_CAR: c6_gc}, E_TREE: {E_GRASS: c6_tg, E_CAR: c6_tc}, E_CAR: {E_GRASS: c6_cg, E_TREE: c6_ct}}
+COL_J = {E_GRASS: tg, E_TREE: tt, E_BUSH: tb, E_CAR: tc}
 CI_4 = ((0, True), (1, False), (2, False), (3, False))
 CI_6 = ((0, True), (1, False), (2, True), (3, False), (4, True), (5, False))
 
@@ -7169,9 +7008,7 @@ def pumpkin_round(goal):
 	global PK_CX
 	global B3_LT_16
 	# every drone returns once its columns have grown, so the field is one pumpkin by then
-	_e0 = get_entity_type()
-	if _e0 == E_HEDGE or _e0 == E_TR:
-		harvest()
+	mz_hclr()
 	d = drones()
 	if width() > 1:
 		d = min(max_drones(), width() * get_world_size())
@@ -7675,7 +7512,7 @@ def b3_pk_f3(r, rm1, gt, w0_r, wf_sh, rl, need_go, x0, y0):
 			go_n(x0, y0, 16)
 			go_after = False
 		ws_now = num_items(I_WS)
-		if (ws_now <= w0_r - 28 and ws_now < 102000 and get_time() > gt - 0.017) or (ws_now < 95000 and ((get_time() > gt - 0.017 and (ws_now <= w0_r - 27 or (ws_now <= w0_r - 25 and ws_now < 2500 * r + 12000 and ws_now < 85000))) or (r >= 37 and ws_now < 73000))):
+		if (ws_now <= w0_r - 28 and ws_now < 102000 and get_time() > gt - 0.017) or (ws_now < 95000 and ((get_time() > gt - 0.017 and (ws_now <= w0_r - 27 or (ws_now <= w0_r - 25 and ws_now < 2500 * r + 12000 and ws_now < 85000))) or (r >= 37 and ws_now < 73000) or (rl < 2 and ((not wf_sh and r < 9) or (r >= 34 and ws_now < 73000))))):
 			while get_time() < gt + 0.016:
 				pass
 			c_pre = num_items(I_CAC)
@@ -7937,20 +7774,7 @@ def b3_fix_mid(f0, f1, f2, f3):
 			continue
 		break
 
-def b3_fm2():
-	h = measure()
-	w = measure(West)
-	while w == None:
-		w = measure(West)
-	s = measure(South)
-	while s == None:
-		s = measure(South)
-	e = measure(East)
-	while e == None:
-		e = measure(East)
-	nn = measure(North)
-	while nn == None:
-		nn = measure(North)
+def b3_srt(h, w, s, e, nn):
 	while True:
 		if w > s:
 			if w > h:
@@ -7977,6 +7801,23 @@ def b3_fm2():
 			nn = t
 			continue
 		break
+	return (h, w, s, e, nn)
+
+def b3_fm2():
+	h = measure()
+	w = measure(West)
+	while w == None:
+		w = measure(West)
+	s = measure(South)
+	while s == None:
+		s = measure(South)
+	e = measure(East)
+	while e == None:
+		e = measure(East)
+	nn = measure(North)
+	while nn == None:
+		nn = measure(North)
+	b3_srt(h, w, s, e, nn)
 
 def b3_fm3():
 	while True:
@@ -9584,32 +9425,7 @@ def b3_job12(i, d, a):
 				s = measure(South)
 				e = measure(East)
 				nn = measure(North)
-				while True:
-					if w > s:
-						if w > h:
-							swap(West)
-							t = h
-							h = w
-							w = t
-					elif s > h:
-						swap(South)
-						t = h
-						h = s
-						s = t
-					if e < nn:
-						if e < h:
-							swap(East)
-							t = h
-							h = e
-							e = t
-							continue
-					elif nn < h:
-						swap(North)
-						t = h
-						h = nn
-						nn = t
-						continue
-					break
+				h, w, s, e, nn = b3_srt(h, w, s, e, nn)
 				for _ in range(3):
 					move(East)
 					move(South)
@@ -9620,32 +9436,7 @@ def b3_job12(i, d, a):
 					h = measure()
 					s = measure(South)
 					e = measure(East)
-					while True:
-						if w > s:
-							if w > h:
-								swap(West)
-								t = h
-								h = w
-								w = t
-						elif s > h:
-							swap(South)
-							t = h
-							h = s
-							s = t
-						if e < nn:
-							if e < h:
-								swap(East)
-								t = h
-								h = e
-								e = t
-								continue
-						elif nn < h:
-							swap(North)
-							t = h
-							h = nn
-							nn = t
-							continue
-						break
+					h, w, s, e, nn = b3_srt(h, w, s, e, nn)
 				move(East)
 				move(South)
 				plant(e_cac)
@@ -10056,6 +9847,17 @@ def b3_jc_plant_sort(cfg, fj, gt, can_wat):
 		return b3_jc_fast_hi(d_hi, d_lo, d_in, d_out, gt, can_wat)
 	return b3_jc_fast_lo(d_hi, d_lo, d_in, d_out, gt, can_wat)
 
+def b3_cw(can_wat, hi, st):
+	w = get_water()
+	if can_wat:
+		if w < 0.25 and num_items(I_WAT) >= 3:
+			use_item(I_WAT)
+			w = get_water()
+		elif w < hi and num_items(I_WAT) >= st:
+			use_item(I_WAT)
+			w = get_water()
+	return w
+
 def b3_d12_run2(fj, can_wat, is_r0):
 	e_cac = B3_E_CAC
 	i_wat = I_WAT
@@ -10153,14 +9955,7 @@ def b3_d12_run2(fj, can_wat, is_r0):
 	move(North)
 	plant(e_cac)
 	v0 = measure()
-	w = get_water()
-	if can_wat:
-		if w < 0.25 and num_items(i_wat) >= 3:
-			use_item(i_wat)
-			w = get_water()
-		elif w < 0.50 and num_items(i_wat) >= 15:
-			use_item(i_wat)
-			w = get_water()
+	w = b3_cw(can_wat, 0.50, 15)
 	t = get_time() + 1.0 / (1.0 + 3.8 * w) + 0.03
 	if t > gt:
 		gt = t
@@ -10171,28 +9966,14 @@ def b3_d12_run2(fj, can_wat, is_r0):
 		v0 = tmp
 	move(West)
 	plant(e_cac)
-	w = get_water()
-	if can_wat:
-		if w < 0.25 and num_items(i_wat) >= 3:
-			use_item(i_wat)
-			w = get_water()
-		elif w < 0.55 and num_items(i_wat) >= 15:
-			use_item(i_wat)
-			w = get_water()
+	w = b3_cw(can_wat, 0.55, 15)
 	w6 = w
 	t = get_time() + 1.0 / (1.0 + 3.8 * w) + 0.03
 	if t > gt:
 		gt = t
 	move(North)
 	plant(e_cac)
-	w = get_water()
-	if can_wat:
-		if w < 0.25 and num_items(i_wat) >= 3:
-			use_item(i_wat)
-			w = get_water()
-		elif w < 0.55 and num_items(i_wat) >= 15:
-			use_item(i_wat)
-			w = get_water()
+	w = b3_cw(can_wat, 0.55, 15)
 	swap(East)
 	plant(e_cac)
 	t_p = get_time()
@@ -10210,14 +9991,7 @@ def b3_d12_run2(fj, can_wat, is_r0):
 	b3_fm3()
 	v6 = measure(South)
 	move(East)
-	w = get_water()
-	if can_wat:
-		if w < 0.25 and num_items(i_wat) >= 3:
-			use_item(i_wat)
-			w = get_water()
-		elif w < 0.55 and num_items(i_wat) >= 15:
-			use_item(i_wat)
-			w = get_water()
+	w = b3_cw(can_wat, 0.55, 15)
 	t = t_p + 1.0 / (1.0 + 3.8 * w) + 0.03
 	if t > gt:
 		gt = t
@@ -10646,14 +10420,7 @@ def b3_job16(i, d, a):
 			else:
 				gt = b3_pk(23, gt, can_wat, False, d_hi, d_lo, d_bk)
 			plant(e_cac)
-			w = get_water()
-			if can_wat:
-				if w < 0.25 and num_items(i_wat) >= 3:
-					use_item(i_wat)
-					w = get_water()
-				elif w < 0.55 and num_items(i_wat) >= 12:
-					use_item(i_wat)
-					w = get_water()
+			w = b3_cw(can_wat, 0.55, 12)
 			wc = w
 			if r >= 2:
 				if num_items(i_wat) >= 8:
@@ -11119,32 +10886,7 @@ def b3_job16(i, d, a):
 				s = measure(South)
 				e = measure(East)
 				nn = measure(North)
-				while True:
-					if w > s:
-						if w > h:
-							swap(West)
-							t = h
-							h = w
-							w = t
-					elif s > h:
-						swap(South)
-						t = h
-						h = s
-						s = t
-					if e < nn:
-						if e < h:
-							swap(East)
-							t = h
-							h = e
-							e = t
-							continue
-					elif nn < h:
-						swap(North)
-						t = h
-						h = nn
-						nn = t
-						continue
-					break
+				h, w, s, e, nn = b3_srt(h, w, s, e, nn)
 				move(d1)
 				move(d2)
 				s = w
@@ -11152,32 +10894,7 @@ def b3_job16(i, d, a):
 				h = measure()
 				w = measure(West)
 				nn = measure(North)
-				while True:
-					if w > s:
-						if w > h:
-							swap(West)
-							t = h
-							h = w
-							w = t
-					elif s > h:
-						swap(South)
-						t = h
-						h = s
-						s = t
-					if e < nn:
-						if e < h:
-							swap(East)
-							t = h
-							h = e
-							e = t
-							continue
-					elif nn < h:
-						swap(North)
-						t = h
-						h = nn
-						nn = t
-						continue
-					break
+				h, w, s, e, nn = b3_srt(h, w, s, e, nn)
 				move(d1)
 				move(d2)
 				s = w
@@ -11185,56 +10902,14 @@ def b3_job16(i, d, a):
 				h = measure()
 				w = measure(West)
 				nn = measure(North)
-				while True:
-					if w > s:
-						if w > h:
-							swap(West)
-							t = h
-							h = w
-							w = t
-					elif s > h:
-						swap(South)
-						t = h
-						h = s
-						s = t
-					if e < nn:
-						if e < h:
-							swap(East)
-							t = h
-							h = e
-							e = t
-							continue
-					elif nn < h:
-						swap(North)
-						t = h
-						h = nn
-						nn = t
-						continue
-					break
+				h, w, s, e, nn = b3_srt(h, w, s, e, nn)
 				move(d1)
 				move(d2)
 				if is_i3:
 					b3_fm_nw()
 				else:
 					b3_fm_nn()
-				if r < rm1:
-					ws_now = num_items(i_ws)
-					if (ws_now <= w0_r - 28 and ws_now < 102000 and get_time() > gt - 0.017) or (ws_now < 95000 and ((get_time() > gt - 0.017 and (ws_now <= w0_r - 27 or (ws_now <= w0_r - 25 and ws_now < 2500 * r + 12000 and ws_now < 85000))) or (not wf_sh and r < 9) or (r >= 34 and ws_now < 73000))):
-						while get_time() < gt + 0.016:
-							pass
-						c_pre = num_items(i_cac)
-						use_item(i_ws, 2)
-					else:
-						while get_time() < gt - 0.017:
-							pass
-						use_item(i_ws)
-						while get_time() < gt + 0.016:
-							pass
-						c_pre = num_items(i_cac)
-						use_item(i_ws)
-				else:
-					while get_time() < gt + 0.03:
-						pass
+				c_pre = b3_pk_f3(r, rm1, gt, w0_r, wf_sh, 0, False, x0, y0)
 		elif rl == 1:
 			is_i7 = i == 7
 			is_i6 = i == 6
@@ -11559,32 +11234,7 @@ def b3_job16(i, d, a):
 				s = measure(South)
 				e = measure(East)
 				nn = measure(North)
-				while True:
-					if w > s:
-						if w > h:
-							swap(West)
-							t = h
-							h = w
-							w = t
-					elif s > h:
-						swap(South)
-						t = h
-						h = s
-						s = t
-					if e < nn:
-						if e < h:
-							swap(East)
-							t = h
-							h = e
-							e = t
-							continue
-					elif nn < h:
-						swap(North)
-						t = h
-						h = nn
-						nn = t
-						continue
-					break
+				h, w, s, e, nn = b3_srt(h, w, s, e, nn)
 				move(d1)
 				move(d2)
 				h = measure()
@@ -11598,32 +11248,7 @@ def b3_job16(i, d, a):
 					nn = e
 					s = measure(South)
 					e = measure(East)
-				while True:
-					if w > s:
-						if w > h:
-							swap(West)
-							t = h
-							h = w
-							w = t
-					elif s > h:
-						swap(South)
-						t = h
-						h = s
-						s = t
-					if e < nn:
-						if e < h:
-							swap(East)
-							t = h
-							h = e
-							e = t
-							continue
-					elif nn < h:
-						swap(North)
-						t = h
-						h = nn
-						nn = t
-						continue
-					break
+				h, w, s, e, nn = b3_srt(h, w, s, e, nn)
 				move(d1)
 				move(d2)
 				h = measure()
@@ -11637,32 +11262,7 @@ def b3_job16(i, d, a):
 					nn = e
 					s = measure(South)
 					e = measure(East)
-				while True:
-					if w > s:
-						if w > h:
-							swap(West)
-							t = h
-							h = w
-							w = t
-					elif s > h:
-						swap(South)
-						t = h
-						h = s
-						s = t
-					if e < nn:
-						if e < h:
-							swap(East)
-							t = h
-							h = e
-							e = t
-							continue
-					elif nn < h:
-						swap(North)
-						t = h
-						h = nn
-						nn = t
-						continue
-					break
+				h, w, s, e, nn = b3_srt(h, w, s, e, nn)
 				move(d1)
 				move(d2)
 				b3_fm3()
@@ -11681,24 +11281,7 @@ def b3_job16(i, d, a):
 							if wx < 0.75:
 								use_item(i_wat, (0.75 - wx) // 0.25 + 1)
 							move(dh1)
-				if r < rm1:
-					ws_now = num_items(i_ws)
-					if (ws_now <= w0_r - 28 and ws_now < 102000 and get_time() > gt - 0.017) or (ws_now < 95000 and ((get_time() > gt - 0.017 and (ws_now <= w0_r - 27 or (ws_now <= w0_r - 25 and ws_now < 2500 * r + 12000 and ws_now < 85000))) or (not wf_sh and r < 9) or (r >= 34 and ws_now < 73000))):
-						while get_time() < gt + 0.016:
-							pass
-						c_pre = num_items(i_cac)
-						use_item(i_ws, 2)
-					else:
-						while get_time() < gt - 0.017:
-							pass
-						use_item(i_ws)
-						while get_time() < gt + 0.016:
-							pass
-						c_pre = num_items(i_cac)
-						use_item(i_ws)
-				else:
-					while get_time() < gt + 0.03:
-						pass
+				c_pre = b3_pk_f3(r, rm1, gt, w0_r, wf_sh, 0, False, x0, y0)
 		elif rl == 2:
 			is_i14 = i == 14
 			hi_mode, d_hi, d_lo, d_in, d_out, _ic, _id = jc_cfg
@@ -11708,30 +11291,7 @@ def b3_job16(i, d, a):
 						pass
 					w0_r = num_items(i_ws)
 					gt = b3_jc_fast_hi(d_hi, d_lo, d_in, d_out, 0.0, True)
-					if r < rm1:
-						go_after = True
-						if gt - get_time() >= 0.05:
-							go_n(x0, y0, 16)
-							go_after = False
-						ws_now = num_items(i_ws)
-						if (ws_now <= w0_r - 28 and ws_now < 102000 and get_time() > gt - 0.017) or (ws_now < 95000 and ((get_time() > gt - 0.017 and (ws_now <= w0_r - 27 or (ws_now <= w0_r - 25 and ws_now < 2500 * r + 12000 and ws_now < 85000))) or (r >= 37 and ws_now < 73000))):
-							while get_time() < gt + 0.016:
-								pass
-							c_pre = num_items(i_cac)
-							use_item(i_ws, 2)
-						else:
-							while get_time() < gt - 0.017:
-								pass
-							use_item(i_ws)
-							while get_time() < gt + 0.016:
-								pass
-							c_pre = num_items(i_cac)
-							use_item(i_ws)
-						if go_after:
-							go_n(x0, y0, 16)
-					else:
-						while get_time() < gt + 0.03:
-							pass
+					c_pre = b3_pk_f3(r, rm1, gt, w0_r, wf_sh, 5, True, x0, y0)
 			else:
 				for r in range(1, R):
 					while num_items(i_cac) == c_pre:
@@ -11747,30 +11307,7 @@ def b3_job16(i, d, a):
 							if nw > 3:
 								nw = 3
 							use_item(i_wat, nw)
-					if r < rm1:
-						go_after = True
-						if gt - get_time() >= 0.05:
-							go_n(x0, y0, 16)
-							go_after = False
-						ws_now = num_items(i_ws)
-						if (ws_now <= w0_r - 28 and ws_now < 102000 and get_time() > gt - 0.017) or (ws_now < 95000 and ((get_time() > gt - 0.017 and (ws_now <= w0_r - 27 or (ws_now <= w0_r - 25 and ws_now < 2500 * r + 12000 and ws_now < 85000))) or (r >= 37 and ws_now < 73000))):
-							while get_time() < gt + 0.016:
-								pass
-							c_pre = num_items(i_cac)
-							use_item(i_ws, 2)
-						else:
-							while get_time() < gt - 0.017:
-								pass
-							use_item(i_ws)
-							while get_time() < gt + 0.016:
-								pass
-							c_pre = num_items(i_cac)
-							use_item(i_ws)
-						if go_after:
-							go_n(x0, y0, 16)
-					else:
-						while get_time() < gt + 0.03:
-							pass
+					c_pre = b3_pk_f3(r, rm1, gt, w0_r, wf_sh, 5, True, x0, y0)
 		elif rl == 3:
 			for r in range(1, R):
 				while num_items(i_cac) == c_pre:
@@ -12133,30 +11670,7 @@ def b3_job16(i, d, a):
 								v3 = tmp
 								continue
 							break
-				if r < rm1:
-					go_after = True
-					if gt - get_time() >= 0.05:
-						go_n(x0, y0, 16)
-						go_after = False
-					ws_now = num_items(i_ws)
-					if (ws_now <= w0_r - 28 and ws_now < 102000 and get_time() > gt - 0.017) or (ws_now < 95000 and ((get_time() > gt - 0.017 and (ws_now <= w0_r - 27 or (ws_now <= w0_r - 25 and ws_now < 2500 * r + 12000 and ws_now < 85000))) or (r >= 37 and ws_now < 73000))):
-						while get_time() < gt + 0.016:
-							pass
-						c_pre = num_items(i_cac)
-						use_item(i_ws, 2)
-					else:
-						while get_time() < gt - 0.017:
-							pass
-						use_item(i_ws)
-						while get_time() < gt + 0.016:
-							pass
-						c_pre = num_items(i_cac)
-						use_item(i_ws)
-					if go_after:
-						go_n(x0, y0, 16)
-				else:
-					while get_time() < gt + 0.03:
-						pass
+				c_pre = b3_pk_f3(r, rm1, gt, w0_r, wf_sh, 5, True, x0, y0)
 		elif rl == 4:
 			is_i0 = i == 0
 			for r in range(1, R):
@@ -12164,14 +11678,13 @@ def b3_job16(i, d, a):
 					while num_items(i_cac) == c_pre:
 						pass
 					w0_r = num_items(i_ws)
-					if B3_BUY:
-						# drone 1 has the most slack: right after a harvest (before any drone
-						# reads the cactus count it waits on) it buys what the cactus pays for,
-						# one a round, so the main buys only the last unlock after the rounds
-						for q in B3_BUYS:
-							if num_unlocked(q[0]) < q[1]:
-								buy(q[0])
-								break
+					# drone 1 has the most slack: right after a harvest (before any drone
+					# reads the cactus count it waits on) it buys what the cactus pays for,
+					# one a round, so the main buys only the last unlock after the rounds
+					for q in B3_BUYS:
+						if num_unlocked(q[0]) < q[1]:
+							buy(q[0])
+							break
 				if r % 12 == 0:
 					gt = b3_pk(1, 0.0, True, False, East, South, North)
 					go_n(op1_x, op1_y, 16)
@@ -12235,32 +11748,7 @@ def b3_job16(i, d, a):
 				s = measure(South)
 				e = measure(East)
 				nn = measure(North)
-				while True:
-					if w > s:
-						if w > h:
-							swap(West)
-							t = h
-							h = w
-							w = t
-					elif s > h:
-						swap(South)
-						t = h
-						h = s
-						s = t
-					if e < nn:
-						if e < h:
-							swap(East)
-							t = h
-							h = e
-							e = t
-							continue
-					elif nn < h:
-						swap(North)
-						t = h
-						h = nn
-						nn = t
-						continue
-					break
+				h, w, s, e, nn = b3_srt(h, w, s, e, nn)
 				move(West)
 				move(North)
 				if is_i0:
@@ -12286,24 +11774,7 @@ def b3_job16(i, d, a):
 						while get_time() < gt + 0.03:
 							pass
 				else:
-					if r < rm1:
-						ws_now = num_items(i_ws)
-						if (ws_now <= w0_r - 28 and ws_now < 102000 and get_time() > gt - 0.017) or (ws_now < 95000 and ((get_time() > gt - 0.017 and (ws_now <= w0_r - 27 or (ws_now <= w0_r - 25 and ws_now < 2500 * r + 12000 and ws_now < 85000))) or (r >= 37 and ws_now < 73000))):
-							while get_time() < gt + 0.016:
-								pass
-							c_pre = num_items(i_cac)
-							use_item(i_ws, 2)
-						else:
-							while get_time() < gt - 0.017:
-								pass
-							use_item(i_ws)
-							while get_time() < gt + 0.016:
-								pass
-							c_pre = num_items(i_cac)
-							use_item(i_ws)
-					else:
-						while get_time() < gt + 0.03:
-							pass
+					c_pre = b3_pk_f3(r, rm1, gt, w0_r, wf_sh, 5, False, x0, y0)
 		else:
 			for r in range(1, R):
 				while num_items(i_cac) == c_pre:
@@ -12327,11 +11798,14 @@ def b3_job16(i, d, a):
 				c_pre = b3_pk_f3(r, rm1, gt, w0_r, wf_sh, 5, False, x0, y0)
 	return 0
 
-def cactus_round(weird, R):
+def b3_init():
 	global B3_H
 	global B3_DM
 	B3_H = {'0':0,'1':1,'2':2,'3':3,'4':4,'5':5,'6':6,'7':7,'8':8,'9':9,'a':10,'b':11,'c':12,'d':13,'e':14,'f':15}
 	B3_DM = {'N':North,'E':East,'S':South,'W':West}
+
+def cactus_round(weird, R):
+	b3_init()
 	global B3_LT_12
 	global B3_LT_16
 	d = drones()
@@ -12702,9 +12176,7 @@ def mz_explore_edges4(me, si, n, cost, goal, ret_state):
 	for k in range(4):
 		if can_move(dirs[k]):
 			nc = c + dd[k]
-			if nc in dp:
-				pass
-			elif nc in si:
+			if nc in si:
 				dp[nc] = 1
 				hit_s[nc] = True
 				b0 = bk[k]
@@ -12894,9 +12366,7 @@ def mz_explore_edges(me, si, n, cost, goal, ret_state):
 	for k in range(4):
 		if can_move(dirs[k]):
 			nc = c + dd[k]
-			if nc in dp:
-				pass
-			elif nc in si:
+			if nc in si:
 				dp[nc] = 1
 				b0 = bk[k]
 				if ret_state:
@@ -13577,15 +13047,9 @@ def mz_splitq_m(goal, per, cost, g0, park, q, keep_md):
 	mz_park()
 
 
-def mz_kidq_m(goal, per, cost, g0, park, q, w, keep_md):
+def mz_serve_r(goal, per, cost, g0, park):
 	global MZ_MD
 	global MZ_RACE
-	if not keep_md:
-		MZ_MD = 0
-	if q > 1:
-		mz_splitq_m(goal, per, cost, g0, park, q, keep_md)
-	else:
-		mz_park()
 	mz_finish_my_doors(cost, goal)
 	r = mz_serve3(goal, per, cost, g0, park)
 	while r >= 3:
@@ -13595,10 +13059,19 @@ def mz_kidq_m(goal, per, cost, g0, park, q, w, keep_md):
 			g0 -= sp
 			MZ_MD = 0
 			MZ_RACE = 4
-			mz_splitq_m(goal, per, cost, g0, park, 2, False)
-		else:
-			mz_splitq_m(goal, per, cost, g0, park, 2, False)
+		mz_splitq_m(goal, per, cost, g0, park, 2, False)
 		r = mz_serve3(goal, per, cost, g0, park)
+	return (r, goal)
+
+def mz_kidq_m(goal, per, cost, g0, park, q, w, keep_md):
+	global MZ_MD
+	if not keep_md:
+		MZ_MD = 0
+	if q > 1:
+		mz_splitq_m(goal, per, cost, g0, park, q, keep_md)
+	else:
+		mz_park()
+	r = mz_serve_r(goal, per, cost, g0, park)[0]
 	if MZ_KID != None:
 		wait_for(MZ_KID)
 	if w != None:
@@ -13642,9 +13115,7 @@ def mz_after_exp_live(r0, hs_sc, goal, stop, d, park):
 	g0 = MZ_G0
 	st_m = mz_wait_and_solve(r0, hs_sc, n, cost, goal)
 	if num_items(I_GOLD) >= goal:
-		_e0 = get_entity_type()
-		if _e0 == E_HEDGE or _e0 == E_TR:
-			harvest()
+		mz_hclr()
 		return 0
 	mz_finalize_merged(st_m, n, cost, goal)
 	keep_md = MZ_BUY > 0
@@ -13653,25 +13124,11 @@ def mz_after_exp_live(r0, hs_sc, goal, stop, d, park):
 	else:
 		MZ_MD = 0
 	mz_splitq_m(goal, per, cost, g0, park, d, keep_md)
-	mz_finish_my_doors(cost, goal)
-	r = mz_serve3(goal, per, cost, g0, park)
-	while r >= 3:
-		if r == 3:
-			sp = MZ_SPENT
-			goal -= sp
-			g0 -= sp
-			MZ_MD = 0
-			MZ_RACE = 4
-			mz_splitq_m(goal, per, cost, g0, park, 2, False)
-		else:
-			mz_splitq_m(goal, per, cost, g0, park, 2, False)
-		r = mz_serve3(goal, per, cost, g0, park)
+	r, goal = mz_serve_r(goal, per, cost, g0, park)
 	if MZ_KID != None:
 		wait_for(MZ_KID)
 		MZ_KID = None
-	_e0 = get_entity_type()
-	if _e0 == E_HEDGE or _e0 == E_TR:
-		harvest()
+	mz_hclr()
 	MZ_FULL = False
 	MZ_LOST = 3.0
 	if r != 0 and num_items(I_GOLD) < goal and get_time() < stop:
@@ -13729,9 +13186,7 @@ def maze_round(s, goal):
 		mz_life(0, goal, stop, st, ready, park)
 		for h in hs:
 			wait_for(h)
-		_e0 = get_entity_type()
-		if _e0 == E_HEDGE or _e0 == E_TR:
-			harvest()
+		mz_hclr()
 		return
 	m = LVL_M[num_unlocked(Unlocks.Mazes)]
 	cost = n * m
@@ -14005,9 +13460,7 @@ def mz_explore3(si):
 	for k in range(4):
 		if can_move(dirs[k]):
 			nc = c + dd[k]
-			if nc in dp:
-				pass
-			elif nc in si:
+			if nc in si:
 				pd[nc] = k
 				dp[nc] = 1
 				adj[c].append(k)
@@ -14832,24 +14285,19 @@ def dino_mk_nb2(half):
 	p.append(b)
 	out = []
 	ap = out.append
-	if half == 0:
-		x0 = (7, 6, 5, 4, 3, 2, 1, 0)
-		x1 = (0, 1, 2, 3, 4, 5, 6, 7)
-		for y in range(16):
-			xs = x0
-			if y % 2:
-				xs = x1
-			for x in xs:
-				ap((p[x][y + 1], p[x + 1][y], p[x][y - 1], p[x - 1][y]))
-	else:
-		x0 = (8, 9, 10, 11, 12, 13, 14, 15)
-		x1 = (15, 14, 13, 12, 11, 10, 9, 8)
-		for y in range(15, -1, -1):
+	x0 = (7, 6, 5, 4, 3, 2, 1, 0)
+	x1 = (0, 1, 2, 3, 4, 5, 6, 7)
+	ys = range(16)
+	if half:
+		x0 = (15, 14, 13, 12, 11, 10, 9, 8)
+		x1 = (8, 9, 10, 11, 12, 13, 14, 15)
+		ys = range(15, -1, -1)
+	for y in ys:
+		xs = x0
+		if y % 2:
 			xs = x1
-			if y % 2:
-				xs = x0
-			for x in xs:
-				ap((p[x][y + 1], p[x + 1][y], p[x][y - 1], p[x - 1][y]))
+		for x in xs:
+			ap((p[x][y + 1], p[x + 1][y], p[x][y - 1], p[x - 1][y]))
 	return out
 
 def dino_mk_cor(half):
@@ -14860,24 +14308,19 @@ def dino_mk_cor(half):
 	p.append(b)
 	out = []
 	ap = out.append
-	if half == 0:
-		x0 = (7, 6, 5, 4, 3, 2, 1, 0)
-		x1 = (0, 1, 2, 3, 4, 5, 6, 7)
-		for y in range(16):
-			xs = x0
-			if y % 2:
-				xs = x1
-			for x in xs:
-				ap((p[x + 1][y + 1], p[x + 1][y - 1], p[x - 1][y - 1], p[x - 1][y + 1]))
-	else:
-		x0 = (8, 9, 10, 11, 12, 13, 14, 15)
-		x1 = (15, 14, 13, 12, 11, 10, 9, 8)
-		for y in range(15, -1, -1):
+	x0 = (7, 6, 5, 4, 3, 2, 1, 0)
+	x1 = (0, 1, 2, 3, 4, 5, 6, 7)
+	ys = range(16)
+	if half:
+		x0 = (15, 14, 13, 12, 11, 10, 9, 8)
+		x1 = (8, 9, 10, 11, 12, 13, 14, 15)
+		ys = range(15, -1, -1)
+	for y in ys:
+		xs = x0
+		if y % 2:
 			xs = x1
-			if y % 2:
-				xs = x0
-			for x in xs:
-				ap((p[x + 1][y + 1], p[x + 1][y - 1], p[x - 1][y - 1], p[x - 1][y + 1]))
+		for x in xs:
+			ap((p[x + 1][y + 1], p[x + 1][y - 1], p[x - 1][y - 1], p[x - 1][y + 1]))
 	return out
 
 def dino_mk_pxy():
@@ -15870,6 +15313,33 @@ def dino_sync_occ(occ_i, tt, n_ch, ch_h):
 	return n_ch
 
 
+def dino_dip_t(ch, ca_m, tail, tt, n_ch, ch_h, k, occ_i, ub, umin, ry, d0, n0, d1, n1, ld, ln, rd, st, col, ok_x, ay2, e0, e1, e2, e3):
+	if umin <= tail + 1:
+		return (None, occ_i)
+	tot = n0 + n1 + ln + st
+	ck = tt + tot + 1
+	if ck >= n_ch or ch_h[ck] > ca_m:
+		return (None, occ_i)
+	reju = ub + col[ry]
+	tta = tt + tot - 1
+	if reju > umin - k + 253 or reju - 252 > ch_h[tta]:
+		return (None, occ_i)
+	if occ_i < n_ch:
+		occ_i = dino_sync_occ(occ_i, tt, n_ch, ch_h)
+	if dino_geo_chk4(ch, d0, n0, d1, n1, 0, 0, ld, ln, rd, st, tt):
+		return ((((d0, n0), (d1, n1), (ld, ln), (rd, st)), reju, umin), occ_i)
+	if ln == 0:
+		ck_x = ck + 1
+		if ck_x < n_ch and ch_h[ck_x] <= ca_m and ok_x:
+			umin_x = umin - 8
+			if umin_x > tail + 1:
+				tta_x = tta + 1
+				reju_x = ub + col[ay2]
+				if reju_x <= umin_x - k + 253 and reju_x - 252 <= ch_h[tta_x]:
+					if dino_geo_chk4(ch, e0, n1, e1, n0, 0, 0, e2, 1, e3, st, tt):
+						return ((((e0, n1), (e1, n0), (e2, 1), (e3, st)), reju_x, umin_x), occ_i)
+	return (None, occ_i)
+
 def dino_find_dip(ch, ca, ca_m, u, tail, tt, n_ch, ch_h, k, occ_i):
 	if ch < 128:
 		if ca >= 128:
@@ -15879,7 +15349,6 @@ def dino_find_dip(ch, ca, ca_m, u, tail, tt, n_ch, ch_h, k, occ_i):
 			hx, hy = pxy[ch]
 			ax, ay = pxy[ca]
 			ub = u - ch
-			idx_l = IDX
 			n0 = ax - hx
 			d0 = 1
 			d1 = 0
@@ -15902,31 +15371,7 @@ def dino_find_dip(ch, ca, ca_m, u, tail, tt, n_ch, ch_h, k, occ_i):
 			st = ax - 7
 			rd = 3
 			umin = ub - 8 - 8 * ry
-			if umin <= tail + 1:
-				return (None, occ_i)
-			tot = n0 + n1 + ln + st
-			ck = tt + tot + 1
-			if ck >= n_ch or ch_h[ck] > ca_m:
-				return (None, occ_i)
-			reju = ub + idx_l[7][ry]
-			tta = tt + tot - 1
-			if reju > umin - k + 253 or reju - 252 > ch_h[tta]:
-				return (None, occ_i)
-			if occ_i < n_ch:
-				occ_i = dino_sync_occ(occ_i, tt, n_ch, ch_h)
-			if dino_geo_chk4(ch, d0, n0, d1, n1, 0, 0, ld, ln, rd, st, tt):
-				return ((((d0, n0), (d1, n1), (ld, ln), (rd, st)), reju, umin), occ_i)
-			if ln == 0:
-				ck_x = ck + 1
-				if ck_x < n_ch and ch_h[ck_x] <= ca_m and ay <= 14:
-					umin_x = umin - 8
-					if umin_x > tail + 1:
-						tta_x = tta + 1
-						reju_x = ub + idx_l[7][ay + 1]
-						if reju_x <= umin_x - k + 253 and reju_x - 252 <= ch_h[tta_x]:
-							if dino_geo_chk4(ch, 0, n1, 1, n0, 0, 0, 0, 1, 3, st, tt):
-								return ((((0, n1), (1, n0), (0, 1), (3, st)), reju_x, umin_x), occ_i)
-			return (None, occ_i)
+			return dino_dip_t(ch, ca_m, tail, tt, n_ch, ch_h, k, occ_i, ub, umin, ry, d0, n0, d1, n1, ld, ln, rd, st, IDX[7], ay <= 14, ay + 1, 0, 1, 0, 3)
 		if ca >= ch + 8:
 			return (None, occ_i)
 		pxy = PXY
@@ -15950,7 +15395,6 @@ def dino_find_dip(ch, ca, ca_m, u, tail, tt, n_ch, ch_h, k, occ_i):
 			hx, hy = pxy[ch]
 			ax, ay = pxy[ca]
 			ub = u - ch
-			idx_l = IDX
 			n0 = hx - ax
 			d0 = 3
 			d1 = 2
@@ -15973,31 +15417,7 @@ def dino_find_dip(ch, ca, ca_m, u, tail, tt, n_ch, ch_h, k, occ_i):
 			st = 8 - ax
 			rd = 1
 			umin = ub + 8 * ry
-			if umin <= tail + 1:
-				return (None, occ_i)
-			tot = n0 + n1 + ln + st
-			ck = tt + tot + 1
-			if ck >= n_ch or ch_h[ck] > ca_m:
-				return (None, occ_i)
-			reju = ub + idx_l[8][ry]
-			tta = tt + tot - 1
-			if reju > umin - k + 253 or reju - 252 > ch_h[tta]:
-				return (None, occ_i)
-			if occ_i < n_ch:
-				occ_i = dino_sync_occ(occ_i, tt, n_ch, ch_h)
-			if dino_geo_chk4(ch, d0, n0, d1, n1, 0, 0, ld, ln, rd, st, tt):
-				return ((((d0, n0), (d1, n1), (ld, ln), (rd, st)), reju, umin), occ_i)
-			if ln == 0:
-				ck_x = ck + 1
-				if ck_x < n_ch and ch_h[ck_x] <= ca_m and ay >= 1:
-					umin_x = umin - 8
-					if umin_x > tail + 1:
-						tta_x = tta + 1
-						reju_x = ub + idx_l[8][ay - 1]
-						if reju_x <= umin_x - k + 253 and reju_x - 252 <= ch_h[tta_x]:
-							if dino_geo_chk4(ch, 2, n1, 3, n0, 0, 0, 2, 1, 1, st, tt):
-								return ((((2, n1), (3, n0), (2, 1), (1, st)), reju_x, umin_x), occ_i)
-			return (None, occ_i)
+			return dino_dip_t(ch, ca_m, tail, tt, n_ch, ch_h, k, occ_i, ub, umin, ry, d0, n0, d1, n1, ld, ln, rd, st, IDX[8], ay >= 1, ay - 1, 2, 3, 2, 1)
 		if ca >= ch + 8:
 			return (None, occ_i)
 		pxy = PXY
@@ -17162,24 +16582,17 @@ SUN_PERM = None
 SUN_RES = None
 PK_C12 = 1.15
 CAR_STOP = False
-PK_FUSE = 1
 SUN_NEXT = None
-SUN_FUSE = 1
-B3_BUY = 1
 B3_BUYS = [(Unlocks.Dinosaurs, 1), (Unlocks.Dinosaurs, 2), (Unlocks.Dinosaurs, 3), (Unlocks.Dinosaurs, 4), (Unlocks.Mazes, 4), (Unlocks.Dinosaurs, 5)]
 PK_T16 = [15, 0, 11, 9, 2, 5, 6, 10, 13, 4, 1, 8, 3, 12, 7, 14]
-CJ_P = 5
 
 
 def pk_chain_setup(k):
 	global PK_CX
 	global PK_CHAIN
-	global B3_H
-	global B3_DM
 	w = num_unlocked(Unlocks.Mazes) >= 3 and num_items(Items.Weird_Substance) < WSB
-	if k >= 2 and PK_FUSE and CJ_P > 0 and num_items(Items.Weird_Substance) >= 480 and (w or num_items(Items.Weird_Substance) >= 4000):
-		B3_H = {'0':0,'1':1,'2':2,'3':3,'4':4,'5':5,'6':6,'7':7,'8':8,'9':9,'a':10,'b':11,'c':12,'d':13,'e':14,'f':15}
-		B3_DM = {'N':North,'E':East,'S':South,'W':West}
+	if k >= 2 and num_items(Items.Weird_Substance) >= 480 and (w or num_items(Items.Weird_Substance) >= 4000):
+		b3_init()
 		b = bd_cells_n()
 		y = b * b * LVL_M[3]
 		PK_CX = (w, min((cac_need(0, w) - num_items(Items.Cactus) + y - 1) // y, 65000 // (b * 2 * LVL_M[3])), True, True, True, 0.0)
@@ -17256,7 +16669,7 @@ def farm(item, amount):
 	global PK_CHAIN
 	global PK_CHAINED
 	global B3_LT_16
-	if item == Items.Pumpkin and SUN_FUSE and num_unlocked(Unlocks.Cactus) == 2 and num_unlocked(Unlocks.Expand) >= 7 and get_world_size() == 16 and drones() == 16:
+	if item == Items.Pumpkin and num_unlocked(Unlocks.Cactus) == 2 and num_unlocked(Unlocks.Expand) >= 7 and get_world_size() == 16 and drones() == 16:
 		# Cactus 3's pumpkins: the carrots for their seeds (as below) are grown by the drones
 		# of the power round, each starting on its block as soon as its sunflowers are cut
 		m = LVL_M[num_unlocked(Unlocks.Pumpkins)]
@@ -17296,25 +16709,9 @@ def farm(item, amount):
 			amount += 20000
 		if num_unlocked(Unlocks.Expand) == 6 and num_unlocked(Unlocks.Megafarm) >= 4:
 			amount += PK_RES
-		if num_unlocked(Unlocks.Cactus) == 2 and num_unlocked(Unlocks.Expand) >= 7:
-			# Cactus 3's pumpkins: one more round in the same batch for the seeds of the cactus
-			# rounds after it, instead of a pumpkin round of its own between them
-			amount += 65000
 		m = LVL_M[num_unlocked(Unlocks.Pumpkins)]
 		c = cells * 2 * m
-		if num_unlocked(Unlocks.Cactus) == 2 and num_unlocked(Unlocks.Expand) >= 7:
-			k = (amount - num_items(Items.Pumpkin) + cells * 6 * m - 1) // (cells * 6 * m)
-			c = max(c, k * cells * m * 1.24 + 256)
-			w = num_unlocked(Unlocks.Mazes) >= 3 and num_items(Items.Weird_Substance) < WSB
-			if PK_FUSE and get_world_size() == 16 and drones() == 16 and CJ_P > 0 and num_items(Items.Power) >= 900 and num_items(Items.Weird_Substance) >= 480 and (w or num_items(Items.Weird_Substance) >= 4000):
-				global B3_H
-				global B3_DM
-				B3_H = {'0':0,'1':1,'2':2,'3':3,'4':4,'5':5,'6':6,'7':7,'8':8,'9':9,'a':10,'b':11,'c':12,'d':13,'e':14,'f':15}
-				B3_DM = {'N':North,'E':East,'S':South,'W':West}
-				b = bd_cells_n()
-				y = b * b * LVL_M[3]
-				PK_CX = (w, min((cac_need(0, w) - num_items(Items.Cactus) + y - 1) // y, 65000 // (b * 2 * LVL_M[3])), True, True, True, 0.0)
-		elif num_items(Items.Carrot) < c or num_unlocked(Unlocks.Expand) >= 6:
+		if num_items(Items.Carrot) < c or num_unlocked(Unlocks.Expand) >= 6:
 			# the seeds of every round this purchase still needs in one go: carrot passes between
 			# pumpkin rounds start on a cleared field
 			k = (amount - num_items(Items.Pumpkin)) // (cells * min(get_world_size(), 6) * m) + 1
@@ -17363,7 +16760,7 @@ def farm(item, amount):
 		# WSB is banked, so the last maze needs no weird round of its own
 		w = item == Items.Weird_Substance or (num_unlocked(Unlocks.Mazes) >= 3 and num_items(Items.Weird_Substance) < WSB)
 		R = 1
-		if (not w or (num_unlocked(Unlocks.Cactus) >= 3 and num_items(Items.Weird_Substance) >= 80)) and CJ_P > 0:
+		if (not w or (num_unlocked(Unlocks.Cactus) >= 3 and num_items(Items.Weird_Substance) >= 80)):
 			# every round this purchase needs, with the drones staying out between them
 			b = bd_cells_n()
 			y = b * b * LVL_M[num_unlocked(Unlocks.Cactus)]
