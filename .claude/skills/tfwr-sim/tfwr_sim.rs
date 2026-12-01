@@ -10046,6 +10046,8 @@ struct Sim {
     /// and whether it has been bought (the hand-over waits until the main drone is alone)
     fork_at: Option<(&'static str, i32)>,
     fork_hit: bool,
+    /// --fork-at: game time the fork unlock was bought (the hand-over waits for main_alone)
+    fork_hit_t: f64,
     /// GIVE_AT: not in the game, items added (or removed) right after buying an unlock
     give: Vec<(String, i32, Vec<(usize, f64)>)>,
     /// --profile: where each drone's time goes (see Prof)
@@ -10128,6 +10130,7 @@ impl Sim {
             until_at: None,
             fork_at: None,
             fork_hit: false,
+            fork_hit_t: 0.0,
             give: Vec::new(),
             prof: None,
             audit: None,
@@ -10462,8 +10465,9 @@ impl Sim {
             }
         }
         if let Some((n, l)) = self.fork_at {
-            if n == so.name && level >= l {
+            if n == so.name && level >= l && !self.fork_hit {
                 self.fork_hit = true;
+                self.fork_hit_t = dur_seconds(self.current_time);
             }
         }
         true
@@ -18204,6 +18208,18 @@ fn run_once_inner(cfg: &Config, seed: i32) -> R<RunResult> {
                     // --fork-at: the base script stops here (as if the player pressed stop) and
                     // the measured script starts from its top on the same farm, items and time
                     sim.stop_program_execution();
+                    {
+                        // the hand-over waits until only the main drone is left: a fork point
+                        // inside a multi-drone stretch silently starts much later than the buy
+                        static WARNED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+                        let late = dur_seconds(sim.current_time) - sim.fork_hit_t;
+                        if late > 2.0 && !WARNED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                            eprintln!(
+                                "warning: --fork-at {}={}: the fork starts {:.1}s after the buy (the base script kept running until only the main drone was left); changes to code that ran in between are not measured",
+                                sim.fork_at.map_or("", |f| f.0), sim.fork_at.map_or(0, |f| f.1), late
+                            );
+                        }
+                    }
                     sim.fork_at = None;
                     if sim.prof.is_some() {
                         // --profile with --fork-at covers only the measured script's part

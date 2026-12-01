@@ -25,6 +25,17 @@ cargo +nightly -Zscript <skill folder>/tfwr_sim.rs script.py [script2.py ...] --
 
 Set `PHASE_DIFF=1` for a paired leaderboard comparison to see how much earlier each route reaches a shared unlock. The checkpoint column compares actual elapsed times, including when routes buy unlocks in different orders. Each row counts only seeds that reached that checkpoint in both runs. Set `WHATIF_PHASE=1` with `--whatif` to print the top 8 unlock stretches saved by each what-if variant, and `WHATIF_CEIL=1` to include ceiling variants (`water=1`, `poly_comp=1`, `pre_comp=1`, `power=0`). `--profile` now includes an **Exclusive Macro Subsystem Wall-Time Budget** (`opening`, `mixed`, `wsub`, `sunflowers`, `pumpkins`, `cactus`, `mazes`, `dino`, `other`), and `--audit` includes **1c. Tech-Tree Multiplier Delay & Pre-Jump Surplus**. Set `MIXMV=1` with `--audit` for **4c**: main-drone mixed-farm (`mixed_ham`/`mixed_job`/`mixed_blk`) move time per phase x crop left x cell parity, split unripe/ripe/prod/other. Set `CACTUS_PROF=<prefix>` to write per-seed per-round per-drone cactus critical-path traces (`<prefix>.<seed>.tsv` with `H` harvest rows and `D` drone timing/action rows) for head-of-line and barrier debugging. `ROUTE_TRACE=1` (with `--jobs 1`) prints every main-drone move/harvest/plant to stderr (cell, crop, ripe, companion match, soil water, items gained) plus each unlock. `PROFILE_LINES=N` prints N rows (default 25) in the `--profile` line tables. `DINO_PEEK=1` is a snake oracle: `measure(<dir>)` on the dinosaur-hat drone returns the current apple's next cell, for ceiling checks of apple-lookahead ideas. `--tweak` applies to the whole run, including the part before a `--fork-at` point, so for a ceiling that starts at an unlock, subtract a `--until` run of that unlock under the same tweak.
 
+## Cactus round critical path (CACTUS_PROF + cactus_prof_ceil.py)
+
+`cactus_prof_ceil.py` (next to this file) reads `CACTUS_PROF` traces and prints, per drone, mean work done / last plant / last growth of its own cells / effective finish (start of its last weird-substance signal) / action counts / how often it is the slowest, then trace-based ceilings in seconds over 41 rounds: balanced drone means, perfect information (harvest at max over drones of work done and growth), last-drone single signal, every drone 1-2 actions faster, and `--cut "drone:actions,..;..."` for chosen drones (sim drone ids; 0 = main; the first planted cell maps them to script roles):
+
+```
+CACTUS_PROF=/tmp/cp/r cargo +nightly -Zscript <skill folder>/tfwr_sim.rs run_reset.py --leaderboard fastest_reset --until mazes=5 --seed 100 --seeds 8 --crn --brief
+python <skill folder>/cactus_prof_ceil.py "/tmp/cp/r.*.tsv" --cut "10:3,12:3"
+```
+
+`--fork-at` forks only once the main drone is alone, so a fork at an unlock bought while workers run fires when they end: `run_reset --fork-at cactus=3` forks after the whole 42-round 16x16 batch (a `do_a_flip()` added to `b3_job16` measured `+0.000s`), while `--fork-at expand=7` sees it (`+37s`). Check a fork point with a deliberately slowed variant before trusting it.
+
 ## Per-function compute ceiling
 
 `COMPUTE_FN=name:factor[:any][,...]` scales the cost of non-action ops and 1-tick reads while `name` is the drone's innermost frame (or anywhere on its call stack with `:any`); actions keep their 200 ticks. `COMPUTE_FN_MODULE=run_reset_cf` restricts it to a renamed copy, so one paired command gives the ceiling against the untouched script:
@@ -106,3 +117,5 @@ The report lists never-called functions, dead blocks in called functions, rare (
   ```
 - **Real-time cap:** Runs abort at 10s wall time (120s for leaderboards). Write busy waits in skippable forms (`while get_time() < x: pass`, `while num_items(Items.X) > y: pass`, or pure farm-read loops like `while not can_harvest(): pass`).
 - **Exact mechanics & edits:** Check `tfwr_sim.rs` directly for exact tick/plant/unlock rules (actions = 200 ticks, sensors/ops = 1 tick, `400 * 1.5^speed` ticks/s, ×2 with power). If modifying `tfwr_sim.rs`, preserve `yp()` yield points and verify determinism by `cmp`ing full output of old vs new binaries on the same seeds.
+
+`--fork-at` hands over only once the main drone is alone, so a fork point inside a multi-drone stretch starts later than the buy; the sim prints `warning: --fork-at X: the fork starts Ns after the buy` (once per process, when > 2s). Pick an earlier fork point when you see it.
