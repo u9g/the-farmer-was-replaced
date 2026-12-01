@@ -6542,7 +6542,9 @@ def power_check():
 	if drones() <= 2:
 		lim = 20 * drones()
 	elif drones() == 4 and get_world_size() == 8:
-		lim = 95
+		# 95 let 1 in 10 runs (power 95-113 at Fertilizer 3) slip this round past Expand 6 into a
+		# dry 12x12 round; 115..170 are all the same
+		lim = 140
 		if num_unlocked(U_PK) == 2:
 			lim = PW_P2
 		global PK_PERS_C
