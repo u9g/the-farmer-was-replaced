@@ -6479,6 +6479,49 @@ impl Vm {
 // copy, so the run prints the paired ceiling of that window directly).
 // ---------------------------------------------------------------------------------------------
 
+// GIVE_AT=[mod@]unlock=level:item=n[,item=n][;...]: not in the game. Right after the script buys
+// that unlock level (in the run, not when a run starts from save unlocks), the items are added to
+// stock (negative n removes, floored at 0), e.g. GIVE_AT='megafarm=2:power=200' prices power at a
+// round boundary. `mod@` limits an entry to the measured script mod.py, and GIVE_MODULE=mod limits
+// the entries without one; with renamed copies next to the original, one command prices several
+// points against the untouched script (each script runs in its own sim, also the --fork-at base
+// part, so the fork unlock itself works too). Unset: no change at all.
+fn give_parse(script: &str) -> Vec<(String, i32, Vec<(usize, f64)>)> {
+    let mut v = Vec::new();
+    let g = match std::env::var("GIVE_AT") {
+        Ok(g) if !g.is_empty() => g,
+        _ => return v,
+    };
+    let gm = std::env::var("GIVE_MODULE").ok().filter(|m| !m.is_empty());
+    for part in g.split(';').filter(|p| !p.is_empty()) {
+        let bad = || -> ! {
+            eprintln!("GIVE_AT: expected [mod@]unlock=level:item=n[,item=n], got {}", part);
+            std::process::exit(2)
+        };
+        let (m, rest) = match part.split_once('@') {
+            Some((m, r)) => (Some(m), r),
+            None => (gm.as_deref(), part),
+        };
+        if m.is_some_and(|m| m != script) {
+            continue;
+        }
+        let (u, its) = rest.split_once(':').unwrap_or_else(|| bad());
+        let (un, lv) = u.split_once('=').unwrap_or_else(|| bad());
+        let lv: i32 = lv.parse().unwrap_or_else(|_| bad());
+        let mut items = Vec::new();
+        for it in its.split(',') {
+            let (n, x) = it.split_once('=').unwrap_or_else(|| bad());
+            let n = n.to_lowercase();
+            if !ITEM_NAMES.iter().any(|m| *m == n.as_str()) {
+                bad();
+            }
+            items.push((item_id(&n), x.parse::<f64>().unwrap_or_else(|_| bad())));
+        }
+        v.push((un.to_lowercase(), lv, items));
+    }
+    v
+}
+
 static CFN: std::sync::OnceLock<Vec<(String, f64, bool)>> = std::sync::OnceLock::new();
 static CFN_MOD: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
 static CFN_ON: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -9988,6 +10031,8 @@ struct Sim {
     /// and whether it has been bought (the hand-over waits until the main drone is alone)
     fork_at: Option<(&'static str, i32)>,
     fork_hit: bool,
+    /// GIVE_AT: not in the game, items added (or removed) right after buying an unlock
+    give: Vec<(String, i32, Vec<(usize, f64)>)>,
     /// --profile: where each drone's time goes (see Prof)
     prof: Option<Box<Prof>>,
     /// --audit: deep efficiency diagnostics (see Audit)
@@ -10068,6 +10113,7 @@ impl Sim {
             until_at: None,
             fork_at: None,
             fork_hit: false,
+            give: Vec::new(),
             prof: None,
             audit: None,
             cact_prof: std::env::var("CACTUS_PROF").ok().filter(|p| !p.is_empty()).map(|p| Box::new(CactProf::new(seed, Some(p)))),
@@ -10382,6 +10428,15 @@ impl Sim {
         }
         self.unlock(so.name, level);
         self.unlock_all_in(so);
+        if !self.give.is_empty() {
+            for (gn, gl, its) in self.give.clone() {
+                if gn == so.name && gl == level {
+                    for (id, v) in its {
+                        self.items[id] = (self.items[id] + v).max(0.0);
+                    }
+                }
+            }
+        }
         if let Some((n, l)) = self.tweak.until {
             if self.until_at.is_none() && n == so.name && level >= l {
                 self.until_at = Some(self.current_time);
@@ -18037,6 +18092,7 @@ fn run_once_inner(cfg: &Config, seed: i32) -> R<RunResult> {
     if cfg.tweak.crn {
         sim.enable_crn(seed);
     }
+    sim.give = give_parse(&name);
     if cfg.tweak.speed != 1.0 || cfg.tweak.compute != 1.0 || cfg.tweak.grow != 1.0 || cfg.tweak.power != 1.0 || cfg.tweak.yields || cfg.tweak.costs || cfg.tweak.until.is_some() || cfg.tweak.poly_comp || cfg.tweak.pre_comp || cfg.tweak.full_water || cfg.tweak.free_water || cfg.tweak.water_crop_mask != 0 || cfg.tweak.water_pre || cfg.tweak.water_post || cfg.tweak.free_fert || cfg.tweak.water_rate != 1.0 {
         sim.tweak = cfg.tweak.clone();
         let sf = sim.speed_factor;
