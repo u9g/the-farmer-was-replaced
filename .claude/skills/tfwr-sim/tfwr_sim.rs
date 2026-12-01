@@ -14103,7 +14103,7 @@ struct Prof {
     /// --fork-at: the game time the profile starts (the fork)
     start: f64,
     cap_n: i32,
-    /// seconds with sunflowers unlocked but no power in stock (every drone at half speed), by
+    /// seconds with sunflowers unlocked but no power in stock (every drone without the x2 power bonus, i.e. at its unpowered speed), by
     /// segment; and the time this was last brought up to date
     nopower: Vec<f64>,
     pw_t: f64,
@@ -15126,7 +15126,7 @@ fn prof_report(script: &std::path::Path, outs: &[&ProfOut]) {
     println!();
     println!("Unlocks. took = time since the previous unlock; last item = the cost item that was last to be on hand;");
     println!("slack = how long the whole cost was on hand before the script bought it; drones = drones running on average");
-    println!("(of the limit); no power = time with sunflowers unlocked but no power in stock, every drone at half speed;");
+    println!("(of the limit); no power = time with sunflowers unlocked but no power in stock (drones lose the x2 power bonus; not slower than before Sunflowers);");
     println!("main = the main drone's split; phase = the deepest function the main drone spent half the stretch in.");
     println!(
         "  {:>8} {:>7}  {:<18} {:<16} {:>6}  {:>11} {:>8}  {:<36} {}",
