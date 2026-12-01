@@ -14,6 +14,37 @@
 # dinosaur snake), with a sunflower round whenever power runs low.
 
 T0 = get_time()
+# time per phase, on the main drone: ph(k) charges the time since the last switch to the
+# current phase, makes k current and returns the old one (to restore after a nested round)
+PH_KS = ["Farming before Polyculture", "Farming after Polyculture", "Sunflowers (power)", "Pumpkins", "Weird substance", "Mazes (gold)", "Cactus", "Dinosaurs (bones)"]
+PH = [T0, 0, [0, 0, 0, 0, 0, 0, 0, 0]]
+
+
+def ph(k):
+	t = get_time()
+	o = PH[1]
+	PH[2][o] += t - PH[0]
+	PH[0] = t
+	PH[1] = k
+	return o
+
+
+def hms(t):
+	c = (t * 100 + 0.5) // 1
+	s = c // 100
+	h = s // 3600
+	m = s // 60 % 60
+	f = c % 100
+	s = s % 60
+	return str(h) + ":" + str(m // 10) + str(m % 10) + ":" + str(s // 10) + str(s % 10) + "." + str(f // 10) + str(f % 10)
+
+
+def ph_report():
+	ph(PH[1])
+	quick_print("---- time per phase ----")
+	for i in range(8):
+		quick_print(PH_KS[i] + ": " + hms(PH[2][i]))
+	quick_print("Total run time: " + hms(get_time() - T0))
 
 
 def opening():
@@ -1148,6 +1179,12 @@ GO_Y = {1: ((),), 3: ((), _N1, _S1), 4: ((), _N1, _N2, _S1), 6: ((), _N1, _N2, _
 # ---- running a job on every drone ------------------------------------------------------------
 
 def power_mini():
+	o = ph(2)
+	power_mini_()
+	ph(o)
+
+
+def power_mini_():
 	n = get_world_size()
 	w = width()
 	bk = [[], [], [], [], [], [], [], [], [], [], [], [], [], [], [], []]
@@ -5862,6 +5899,12 @@ def weird_round(goal):
 
 
 def power_round():
+	o = ph(2)
+	power_round_()
+	ph(o)
+
+
+def power_round_():
 	n = width() * get_world_size()
 	if max_drones() == 1:
 		if n >= 12:
@@ -6123,6 +6166,7 @@ def sun_plant2(i, d, wet, b):
 				while get_time() < tv:
 					pass
 				harvest()
+			ph(5)
 			mz_life(_bi, SUN_MZ[0], SUN_MZ[1], SUN_MZ[2], t0 + (15 - FZ_LO) * fd + act_p * FZ_SW, SUN_MZ[3])
 			return None
 	cx, cy = cl[-1]
@@ -6257,6 +6301,7 @@ def sun_cut2(i, d, a):
 				while _tn < T[L_c] and num_items(I_PWR) + _tn * br_b < _pt:
 					_tn = get_time()
 				break
+		ph(3)
 		mixed_job(i, d, SUN_NEXT, (False, False))
 		if PK_CHAIN > 0:
 			# straight on to this drone's pumpkin tile (and the cactus rounds after it)
@@ -6266,6 +6311,7 @@ def sun_cut2(i, d, a):
 				PK_CHAINED = True
 		return None
 	if mz != None:
+		ph(5)
 		if d <= 4:
 			return mz_sun_exp(mz[0][i], mz[1], mz[2], mz[3], mz[4], mz[5])
 		mz_life(mz[0][i], mz[1], mz[2], mz[3], mz[4], mz[5])
@@ -6509,6 +6555,7 @@ def power_round2(n):
 			if _h != None:
 				hs_sc.append((_h, False))
 		_r0 = sun_cut2(0, d, a_sc)
+		ph(5)
 		mz_after_exp_live(_r0, hs_sc, mz[1], mz[2], d, mz[5])
 	else:
 		fan(sun_cut2, 0, d, d, (plans, T, L, mz, P, t0_b, br_b))
@@ -10353,6 +10400,7 @@ def b3_job16(i, d, a):
 					_tq = get_time()
 					if _tq > tw or (_tq > tc and num_items(I_CAR) < sc):
 						return -1
+				ph(6)
 				w0 = num_items(i_ws)
 			w0_r = num_items(i_ws)
 		if rl == 0:
@@ -16672,6 +16720,25 @@ def pk_chain12(c, r):
 
 
 def farm(item, amount):
+	k = 0
+	if num_unlocked(Unlocks.Polyculture) > 0:
+		k = 1
+	if item == Items.Pumpkin:
+		k = 3
+	elif item == Items.Weird_Substance:
+		k = 4
+	elif item == Items.Gold:
+		k = 5
+	elif item == Items.Cactus:
+		k = 6
+	elif item == Items.Bone:
+		k = 7
+	o = ph(k)
+	farm_(item, amount)
+	ph(o)
+
+
+def farm_(item, amount):
 	global DINO_GOAL
 	global PK_CX
 	global SUN_NEXT
@@ -16906,14 +16973,18 @@ def run_plan(plan):
 	for i in range(len(plan)):
 		u = plan[i][0]
 		while num_unlocked(u) < plan[i][1]:
+			if u == Unlocks.Leaderboard and lacking(u) == None:
+				ph_report()
 			if buy(u):
 				continue
 			item = lacking(u)
 			if item == Items.Hay or item == Items.Wood or item == Items.Carrot:
 				power_check()
+				ph(num_unlocked(Unlocks.Polyculture))
 				mixed_round(set_need(plan, i), i)
 			elif item == Items.Weird_Substance and num_unlocked(Unlocks.Cactus) == 0:
 				power_check()
+				ph(4)
 				g = get_cost(u)[item]
 				if u == Unlocks.Mazes and num_unlocked(u) == 0 and i + 2 < len(plan) and Unlocks.Megafarm in (plan[i + 1][0], plan[i + 2][0]):
 					# the first maze's own weird substance (one maze cost per treasure) in the same round
