@@ -13681,6 +13681,7 @@ def cyc_rep(arr):
 	a = a + a
 	a = a + a
 	a = a + a
+	a = a + a
 	return a
 
 def cyc_chunk(lo, hi):
@@ -13821,7 +13822,7 @@ def cyc_tables(a, b):
 	for i in range(S):
 		base.append((nx[i], i + 1, i + d2[i] - 256, i + swm[i] - 256, w2[i], i + d2[i], i + d1[i] - 256, w1[i], i + d1[i], i + g[i], i + swm[i]))
 	hs = []
-	for a0, b0 in ((1, 2), (2, 3), (3, 4), (4, 5), (5, 6), (6, 7), (7, 8)):
+	for a0, b0 in ((1, 5), (5, 9), (9, 13), (13, 17), (17, 21), (21, 26), (26, 32)):
 		hs.append((spawn_drone(cyc_ut, a0, b0, base), a0, b0))
 	u0 = [cyc_ut(0, 1, base)]
 	nx_e = cyc_rep(nx)
@@ -14396,7 +14397,8 @@ def dino_wait_setup():
 			n1 = wait_for(h1b)
 		else:
 			n1 = dino_mk_nb2(1)
-		NB2 = n0 + n1
+		n0 += n1
+		NB2 = n0
 		if h2a != None:
 			c0 = wait_for(h2a)
 		else:
@@ -14405,7 +14407,8 @@ def dino_wait_setup():
 			c1 = wait_for(h2b)
 		else:
 			c1 = dino_mk_cor(1)
-		COR = c0 + c1
+		c0 += c1
+		COR = c0
 		if h3 != None:
 			PX, PY, occ, hist, vis2, bad = wait_for(h3)
 		else:
@@ -16034,8 +16037,9 @@ def play():
 				done = True
 				break
 			k += 1
-			ca = c_idx[nxt[0]][nxt[1]]
-		if u >= 1280:
+			_ax, _ay = nxt
+			ca = c_idx[_ax][_ay]
+		if u >= 7424:
 			sh = u - (u % 256) - 256
 			u -= sh
 			n_h = len(ch_h)
@@ -16072,7 +16076,8 @@ def play():
 										last = True
 										done = True
 										break
-									ca = c_idx[nxt[0]][nxt[1]]
+									_ax, _ay = nxt
+									ca = c_idx[_ax][_ay]
 									k += 1
 							if done:
 								break
@@ -16243,8 +16248,10 @@ def play():
 					if ht_off + _ot + 1 > blast[_sg]:
 						blast[_sg] = ht_off + _ot + 1
 		else:
-			for q_i in range(n_ch - 1 - k, n_ch - 1):
-				blast[m6_seg[ch_h[q_i] % 256]] = ht_off + q_i + 1
+			_bv = ht_off + n_ch - k
+			for _uu in ch_h[n_ch - 1 - k:n_ch - 1]:
+				blast[m6_seg[_uu % 256]] = _bv
+				_bv += 1
 		hx = PX[ch]
 		hy = PY[ch]
 		if hx < 8:
