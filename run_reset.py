@@ -94,18 +94,21 @@ def opening():
 	if num_unlocked(Unlocks.Carrots) < 1:
 		u_wat = Unlocks.Watering
 		u_car = Unlocks.Carrots
-		# Speed 1 on 3x3: 5-bush cycle (column 0, (1, 2), (1, 0)); (1, 1) stays grass until Speed 2, so
-		# each bush has more grass companions and the 15-action lap matches bush growth at Speed 1
-		plant(e_bush)
-		move(North)
-		plant(e_bush)
-		move(North)
-		plant(e_bush)
-		move(East)
-		plant(e_bush)
-		move(North)
-		plant(e_bush)
-		move(West)
+		# Speed 1 on 3x3: 5-bush cycle (column 0, (1, 1), (1, 2)); (1, 0) stays grass until Speed 2, so
+		# each bush has more grass companions and the 15-action lap matches bush growth at Speed 1.
+		# Rows match _run_3x3's lap (column 0 from (0, 2)), so no cell is revisited early at the
+		# Carrots 1 hand-over: plant along the cycle from the Expand 2 cell, harvest once up to (0, 2)
+		y = get_pos_y()
+		_cyc = ((North, East, North, West, North), (East, North, West, North, North), (North, North, East, North, West))[y]
+		for d in _cyc:
+			plant(e_bush)
+			move(d)
+		for d in _cyc[:(4, 3, 0)[y]]:
+			while not can_harvest():
+				pass
+			harvest()
+			plant(e_bush)
+			move(d)
 		_s2 = True
 		while _s2:
 			while not can_harvest():
@@ -148,8 +151,8 @@ def opening():
 				_s2 = False
 			plant(e_bush)
 			move(West)
-		# Speed 2: 6 bushes (columns 0-1) and one grass cut at (2, 0) per lap. The cell where Carrots 1
-		# is bought is replanted before handing over (it would otherwise sit as grass for a whole lap).
+		# Speed 2: 6 bushes (columns 0-1) and one grass cut at (2, 2) per lap. Once Carrots 1 is bought
+		# the lap is finished up to (1, 2), so _run_3x3 goes on with (2, 2) and column 0 in step.
 		_w1 = True
 		while True:
 			while not can_harvest():
@@ -161,8 +164,7 @@ def opening():
 					_w1 = False
 				else:
 					unlock(u_car)
-					plant(e_bush)
-					return
+					_w1 = None
 			plant(e_bush)
 			move(North)
 			while not can_harvest():
@@ -174,8 +176,7 @@ def opening():
 					_w1 = False
 				else:
 					unlock(u_car)
-					plant(e_bush)
-					return
+					_w1 = None
 			plant(e_bush)
 			move(North)
 			while not can_harvest():
@@ -187,8 +188,7 @@ def opening():
 					_w1 = False
 				else:
 					unlock(u_car)
-					plant(e_bush)
-					return
+					_w1 = None
 			plant(e_bush)
 			move(East)
 			while not can_harvest():
@@ -200,8 +200,7 @@ def opening():
 					_w1 = False
 				else:
 					unlock(u_car)
-					plant(e_bush)
-					return
+					_w1 = None
 			plant(e_bush)
 			move(South)
 			while not can_harvest():
@@ -213,8 +212,7 @@ def opening():
 					_w1 = False
 				else:
 					unlock(u_car)
-					plant(e_bush)
-					return
+					_w1 = None
 			plant(e_bush)
 			move(South)
 			while not can_harvest():
@@ -226,16 +224,14 @@ def opening():
 					_w1 = False
 				else:
 					unlock(u_car)
-					plant(e_bush)
-					return
+					_w1 = None
 			plant(e_bush)
-			if _s2:
-				move(West)
-			else:
-				move(East)
-				if can_harvest():
-					harvest()
-				move(East)
+			if _w1 == None:
+				return
+			move(East)
+			if can_harvest():
+				harvest()
+			move(East)
 # strip: how long after planting the first bush the drone leaves the grass (bushes ripen in 3.2-4.8 s)
 # Speed 2 on the 1x3 strip, before Expand 2: the strip is growth-bound (two bushes), so the
 # speed costs it little, and the 3x3 farm runs at Speed 2 from its start (~6 s a run)
