@@ -2063,7 +2063,7 @@ def mixed_blk(i, d, n, w, lp, goal):
 				cc, (cx, cy) = _cp
 				go_n(cx, cy, n)
 				e2 = get_entity_type()
-				if e2 != cc and e2 != E_PK and (e2 != E_CAR or (cx + cy) % 2 == 1):
+				if e2 != cc and e2 != E_PK and e2 != E_DP and (e2 != E_CAR or (cx + cy) % 2 == 1):
 					if e2 and e2 != E_GRASS:
 						harvest()
 					if cc == E_GRASS:
@@ -2143,7 +2143,7 @@ def mixed_blk(i, d, n, w, lp, goal):
 				cc, (cx, cy) = comp
 				go_n(cx, cy, n)
 				e2 = get_entity_type()
-				if e2 != cc and e2 != E_PK and (e2 != E_CAR or (cx + cy) % 2 == 1):
+				if e2 != cc and e2 != E_PK and e2 != E_DP and (e2 != E_CAR or (cx + cy) % 2 == 1):
 					if e2 and e2 != E_GRASS:
 						harvest()
 					if cc == E_GRASS:
@@ -6987,7 +6987,11 @@ def pk_pass(px, py, L, seed, i, n, a, pdir, first, next_t, pdir_init, all_t, sta
 						return -1
 					if get_ground_type() != G_SOIL:
 						till()
-					plant(E_PK)
+					if not plant(E_PK):
+						# a late carrot drone's companion landed here between the till and the
+						# planting (a grown one would pass for a grown pumpkin below)
+						harvest()
+						plant(E_PK)
 				if get_water() < PK_WLO:
 					if num_items(I_WAT) >= wwg:
 						use_item(I_WAT)
