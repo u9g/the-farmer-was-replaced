@@ -9351,10 +9351,12 @@ struct Ent {
     // Apple
     apple_next_pos: (i32, i32),
     has_next_pos: bool,
-    // WASTE_DIAG (audit): plant time, water tanks and pours put on this plant
+    // WASTE_DIAG / WATER_DIAG (audit): plant time, water tanks, pours, and soil water before/after pour
     aw_t: i64,
     aw_w: f32,
     aw_p: u16,
+    aw_w0: f32,
+    aw_w1: f32,
 }
 type E = Rc<RefCell<Ent>>;
 
@@ -10893,9 +10895,32 @@ impl Sim {
                 let r = if crn { self.random_water.next_double() } else { self.random_various.next_double() };
                 if r < 0.1 {
                     let w = self.cells[self.idx(k, j)].water_volume;
-                    if w > 0.0 {
+                    if w > 0.0 && self.audit.is_some() {
+                        let dw = w * 0.01 / 0.25;
+                        let wd_info = if water_diag_on() {
+                            let ci = self.idx(k, j);
+                            let st: String = match &self.cells[ci].entity {
+                                None => "empty".into(),
+                                Some(e) => {
+                                    let b = e.borrow();
+                                    if b.so.name == "grass" || b.so.name == "hedge" || b.so.name == "dead_pumpkin" || b.so.name == "apple" || b.so.name == "dinosaur" || b.so.name == "treasure" {
+                                        b.so.name.into()
+                                    } else if is_growable(b.class) {
+                                        if b.is_grown { format!("ripe:{}", b.so.name) } else { format!("grow:{}", b.so.name) }
+                                    } else {
+                                        "other".into()
+                                    }
+                                }
+                            };
+                            Some((self.max_drones(), self.wx, st))
+                        } else {
+                            None
+                        };
                         if let Some(a) = &mut self.audit {
-                            a.water_decayed += w * 0.01 / 0.25;
+                            a.water_decayed += dw;
+                            if let Some(key) = wd_info {
+                                *a.wd_evap.entry(key).or_insert(0.0) += dw;
+                            }
                         }
                     }
                     self.set_water_volume(k, j, w * 0.99);
@@ -10958,6 +10983,8 @@ impl Sim {
             aw_t: 0,
             aw_w: 0.0,
             aw_p: 0,
+            aw_w0: -1.0,
+            aw_w1: 0.0,
         }));
         let i = self.idx(x, y);
         self.cells[i].entity = Some(e.clone());
@@ -13508,16 +13535,32 @@ impl Sim {
                     let info = match self.entity_at(x, y) {
                         Some(e) => {
                             let b = e.borrow();
-                            if is_growable(b.class) && b.is_grown { Some((b.so.name, dur_seconds(self.current_time - b.grown_time))) } else { None }
+                            if is_growable(b.class) && b.is_grown {
+                                let grow_s = if b.aw_t > 0 && b.grown_time >= b.aw_t { dur_seconds(b.grown_time - b.aw_t) } else { 0.0 };
+                                Some((b.so.name, dur_seconds(self.current_time - b.grown_time), b.aw_w as f64, b.aw_w0 as f64, b.aw_w1 as f64, grow_s))
+                            } else { None }
                         }
                         None => None,
                     };
-                    if let Some((cname, ripe_wait)) = info {
+                    if let Some((cname, ripe_wait, aw_w, aw_w0, aw_w1, grow_s)) = info {
                         let w = self.cells[self.idx(x, y)].water_volume;
                         let tanks = self.items[item_id("water")];
                         let md = self.max_drones();
                         let ws = self.wx;
                         if let Some(a) = self.audit.as_mut() {
+                            if water_diag_on() && aw_w > 0.0 && aw_w0 >= 0.0 {
+                                let dt_saved = if grow_s > 0.0 { grow_s * ((1.0 + 4.0 * aw_w1) / (1.0 + 4.0 * aw_w0) - 1.0).max(0.0) } else { 0.0 };
+                                let z = a.wd_zero.entry((md, ws, cname)).or_insert([0.0; 6]);
+                                z[0] += 1.0;
+                                z[1] += aw_w;
+                                if ripe_wait >= dt_saved {
+                                    z[2] += aw_w;
+                                }
+                                let frac = if dt_saved > 1e-6 { (ripe_wait / dt_saved).min(1.0) } else { 1.0 };
+                                z[3] += aw_w * frac;
+                                z[4] += ripe_wait;
+                                z[5] += dt_saved;
+                            }
                             let r = a.ripe_waits.entry((md, ws, cname)).or_insert([0.0; 4]);
                             r[0] += 1.0;
                             r[1] += ripe_wait;
@@ -13671,7 +13714,11 @@ impl Sim {
                                 }
                                 if let Some(e) = &entity {
                                     let mut b = e.borrow_mut();
+                                    if b.aw_w0 < 0.0 {
+                                        b.aw_w0 = w as f32;
+                                    }
                                     b.aw_w += num3 as f32;
+                                    b.aw_w1 = (w + 0.25 * num3 as f64).min(1.0) as f32;
                                     b.aw_p = b.aw_p.saturating_add(1);
                                 }
                             }
@@ -15987,6 +16034,11 @@ struct Audit {
     /// drones, size, crop): [count, age s, ripe, water tanks, actions s (plant + pours), age < 1 s,
     /// age < 3.5 s]
     waste: HashMap<(String, String, i32, i32, &'static str), [f64; 7]>,
+    /// WATER_DIAG: soil water decayed (tanks) by (drones, size, state)
+    wd_evap: HashMap<(i32, i32, String), f64>,
+    /// WATER_DIAG: poured-harvest zero-speedup stats by (drones, size, crop):
+    /// [harv, tanks, zero_spd_tanks, eaten_tanks, sum_ripe_wait, sum_dt_saved]
+    wd_zero: HashMap<(i32, i32, &'static str), [f64; 6]>,
 }
 
 struct AuditOut {
@@ -16005,6 +16057,8 @@ struct AuditOut {
     dry_harvests: Vec<((i32, i32, &'static str), [f64; 4])>,
     ripe_waits: Vec<((i32, i32, &'static str), [f64; 4])>,
     waste: Vec<((String, String, i32, i32, &'static str), [f64; 7])>,
+    wd_evap: Vec<((i32, i32, String), f64)>,
+    wd_zero: Vec<((i32, i32, &'static str), [f64; 6])>,
     handoffs: Vec<(String, [f64; 2])>,
     boundaries: Vec<BoundarySnap>,
     crops: [[CropAudit; 7]; 2],
@@ -16089,6 +16143,8 @@ impl Audit {
             kill_cause: "",
             kill_fn: String::new(),
             waste: HashMap::new(),
+            wd_evap: HashMap::new(),
+            wd_zero: HashMap::new(),
             pour_since: HashMap::new(),
             decayed_at_boundary: 0.0,
         }
@@ -16969,6 +17025,8 @@ impl Sim {
             dry_harvests: a.dry_harvests.into_iter().collect(),
             ripe_waits: a.ripe_waits.into_iter().collect(),
             waste: a.waste.into_iter().collect(),
+            wd_evap: a.wd_evap.into_iter().collect(),
+            wd_zero: a.wd_zero.into_iter().collect(),
             handoffs: a.handoffs.into_iter().collect(),
             boundaries: a.boundaries,
             crops: a.crops,
@@ -17543,6 +17601,68 @@ fn audit_report(script: &std::path::Path, outs: &[&AuditOut]) {
         }
         println!("  (act_s = plant + pour actions spent on them; ripe% = ready but never harvested (lost yield); age = seconds since planting;");
         println!("   reroll = unripe harvest < 0.1 s after planting (rows hidden unless WASTE_REROLL=1); stretch = the Expand that wiped the field, or the last unlock before it)");
+    }
+
+    // 2h. WATER_DIAG: idle-soil evaporation & zero-speedup pours
+    let mut wev: HashMap<(i32, i32, String), f64> = HashMap::new();
+    let mut wzr: HashMap<(i32, i32, &'static str), [f64; 6]> = HashMap::new();
+    for o in outs {
+        for (k, v) in &o.wd_evap {
+            *wev.entry(k.clone()).or_insert(0.0) += *v;
+        }
+        for &(k, v) in &o.wd_zero {
+            let e = wzr.entry(k).or_insert([0.0; 6]);
+            for i in 0..6 {
+                e[i] += v[i];
+            }
+        }
+    }
+    if !wev.is_empty() || !wzr.is_empty() {
+        println!();
+        println!("2h. Water Evaporation by Cell State & Zero-Speedup Pours (WATER_DIAG, mean per run):");
+        let mut by_st: HashMap<String, f64> = HashMap::new();
+        let mut grow_tot = 0.0;
+        let mut idle_tot = 0.0;
+        for ((_, _, st), &v) in &wev {
+            *by_st.entry(st.clone()).or_insert(0.0) += v / n;
+            if st.starts_with("grow:") {
+                grow_tot += v / n;
+            } else {
+                idle_tot += v / n;
+            }
+        }
+        println!("  Evaporation summary: growing {:.1} tanks ({:.0}%), idle/non-growing {:.1} tanks ({:.0}%)", grow_tot, 100.0 * grow_tot / (grow_tot + idle_tot).max(1e-9), idle_tot, 100.0 * idle_tot / (grow_tot + idle_tot).max(1e-9));
+        let mut bsv: Vec<_> = by_st.into_iter().collect();
+        bsv.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap());
+        print!("  By state:");
+        for (st, v) in bsv.iter().take(12) {
+            print!(" {} {:.1},", st, v);
+        }
+        println!();
+        let mut wph: HashMap<(i32, i32), (f64, f64)> = HashMap::new();
+        for ((md, ws, st), &v) in &wev {
+            let e = wph.entry((*md, *ws)).or_insert((0.0, 0.0));
+            if st.starts_with("grow:") { e.0 += v / n; } else { e.1 += v / n; }
+        }
+        let mut wphv: Vec<_> = wph.into_iter().collect();
+        wphv.sort_by_key(|x| (x.0 .0, x.0 .1));
+        println!("  {:<12} {:>8} {:>8} {:>7}  top idle states", "phase", "grow_tk", "idle_tk", "idle%");
+        for ((md, ws), (gt, it)) in &wphv {
+            let mut sub: Vec<_> = wev.iter().filter(|(k, _)| k.0 == *md && k.1 == *ws && !k.2.starts_with("grow:")).map(|(k, &v)| (k.2.as_str(), v / n)).collect();
+            sub.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap());
+            let top: Vec<String> = sub.into_iter().take(3).filter(|x| x.1 >= 0.5).map(|(s, v)| format!("{} {:.1}", s, v)).collect();
+            println!("  {:<12} {:>8.1} {:>8.1} {:>6.0}%  {}", format!("{}d {}x{}", md, ws, ws), gt, it, 100.0 * it / (gt + it).max(1e-9), top.join(", "));
+        }
+        if !wzr.is_empty() {
+            let mut wzv: Vec<_> = wzr.into_iter().collect();
+            wzv.sort_by(|a, b| b.1[3].partial_cmp(&a.1[3]).unwrap());
+            println!("  Zero-speedup pours (ripe_wait ate part/all of this plant's pour speedup):");
+            println!("  {:<18} {:>6} {:>7} {:>8} {:>8} {:>7} {:>7}", "phase_crop", "harv", "tanks", "zeroTk", "eatenTk", "ripeW", "dtSav");
+            for ((md, ws, crop), v) in &wzv {
+                if v[1] / n < 0.2 { continue; }
+                println!("  {:<18} {:>6.1} {:>7.1} {:>8.1} {:>8.1} {:>6.2}s {:>6.2}s", format!("{}d {}x{} {}", md, ws, ws, crop), v[0] / n, v[1] / n, v[2] / n, v[3] / n, v[4] / v[0].max(1.0), v[5] / v[0].max(1.0));
+            }
+        }
     }
 
     // 2e. Drone hand-offs: spawn -> first productive action (plant/harvest/till/swap/use_item)
@@ -19798,6 +19918,11 @@ fn main() {
 fn waste_diag_on() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var("WASTE_DIAG").map_or(false, |v| !v.is_empty() && v != "0"))
+}
+
+fn water_diag_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("WATER_DIAG").map_or(false, |v| !v.is_empty() && v != "0"))
 }
 
 fn route_trace_on() -> bool {
