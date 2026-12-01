@@ -14305,6 +14305,8 @@ struct SegInfo {
 }
 
 struct Prof {
+    alone: FxMap<(u32, u32, u8), f64>,
+    livecnt: usize,
     fn_ids: FxMap<usize, u32>,
     fn_names: Vec<String>,
     line_ids: FxMap<usize, u32>,
@@ -14429,6 +14431,8 @@ impl Prof {
 
     fn new(drones: i32) -> Prof {
         Prof {
+            alone: FxMap::default(),
+            livecnt: 1,
             fn_ids: FxMap::default(),
             fn_names: vec!["?".into()],
             line_ids: FxMap::default(),
@@ -14549,6 +14553,10 @@ impl Prof {
     }
     #[inline]
     fn add(&mut self, stack: u32, line: u32, cat: u8, main: bool, dt: f64) {
+        if dt > 0.0 && main && self.cap_n > 1 {
+            let k = if self.livecnt <= 1 { 0u8 } else if (self.livecnt as i32) < self.cap_n { 1u8 } else { 2u8 };
+            *self.alone.entry((if k <= 1 || cat == PC_WAIT { stack } else { u32::MAX }, if k <= 1 || cat == PC_WAIT { line } else { 0 }, k * 32 + cat)).or_insert(0.0) += dt;
+        }
         if dt > 0.0 {
             *self.acc.entry((self.segs.len() as u32, stack, line, cat, main)).or_insert(0.0) += dt;
         }
@@ -14611,6 +14619,7 @@ impl Sim {
     /// scheduler applies the one it is at
     fn prof_before(&mut self, di: usize, st: &StRef) {
         let mut prof = self.prof.take().unwrap();
+        prof.livecnt = self.execution.as_ref().map_or(1, |e| e.states.iter().flatten().count());
         let t = dur_seconds(self.current_time);
         let tsec = dur_seconds(self.op_duration);
         let main = di == self.main_drone_id;
@@ -14744,6 +14753,7 @@ impl Sim {
     /// --profile: books the side effect's own ticks, and an unlock it bought
     fn prof_after(&mut self, di: usize, st: &StRef, ok: bool) {
         let mut prof = self.prof.take().unwrap();
+        prof.livecnt = self.execution.as_ref().map_or(1, |e| e.states.iter().flatten().count());
         let p = prof.pend.take().unwrap();
         if p.terminated || !ok {
             if di < prof.drones.len() {
@@ -14861,6 +14871,18 @@ impl Sim {
         let none = self.num_unlocked("sunflowers") > 0 && self.items[item_id("power")] <= 0.0;
         prof.power_time(t, none);
         let drones = prof.cap_n;
+        if std::env::var("ALONE").is_ok() {
+            let mut o = String::new();
+            for (&(st, ln, kc), &v) in prof.alone.iter() {
+                let nm = if st == u32::MAX { "-".to_string() } else {
+                    let fs = &prof.stacks[st as usize];
+                    let lo = if fs.len() > 4 { fs.len() - 4 } else { 0 };
+                    fs[lo..].iter().map(|&f| prof.fn_names[f as usize].clone()).collect::<Vec<_>>().join(">")
+                };
+                o.push_str(&format!("ALONE\t{}\t{}\t{}\t{:.4}\t{}\n", kc / 32, PCAT_NAMES[(kc % 32) as usize], nm, v, prof.line_names[ln as usize].1));
+            }
+            eprint!("{}", o);
+        }
         prof.segs.push(SegInfo { label: "(script ends)".into(), t, bottleneck: None, ready: t, drones });
         Some(Box::new(ProfOut {
             total: t - prof.start,

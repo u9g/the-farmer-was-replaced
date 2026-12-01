@@ -83,6 +83,8 @@ python <skill folder>/unlock_var.py /tmp/unl.tsv
 
 A stretch with a large var% and a big slow-rest gap is a failure-mode candidate; a quantized spread (e.g. run_reset's Expand 2 at 16/21/25/29/35/45 s = bush regrowth cycles on the 1x3 strip) is companion/growth luck the script cannot see.
 
+- `ALONE=1` with `--profile` prints `ALONE` rows (drones-alive class 0 = main only, 1 = under the limit, 2 = full; kind; call stack; seconds per run; line) booking the main drone's time after Megafarm 1 by how many drones are alive: finds main-drone-alone gaps between rounds (measured at 20:24: ~6.5 s/run main-alone outside the snake, no single source > 0.8 s).
+
 ## Coverage (dead / rare code for AST cuts)
 
 `COVERAGE=<out.tsv>` counts every executed op of every run (no cost when unset) and writes per-line hit counts, runs-hit, AST nodes per line and per-function call counts. Run **one** script per command (two scripts with the same module name merge). Then:
