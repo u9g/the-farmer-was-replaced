@@ -40,6 +40,8 @@ COMPUTE_FN=mz_serve3:0.5 COMPUTE_FN_MODULE=run_reset_cf cargo +nightly -Zscript 
 COMPUTE_LINES=4754-4831:0 COMPUTE_FN_MODULE=run_reset_cf cargo +nightly -Zscript <skill folder>/tfwr_sim.rs run_reset.py /tmp/cf/run_reset_cf.py --leaderboard fastest_reset --fork-at mazes=3 --until expand=7 --seed 101 --seeds 32 --crn --brief
 ```
 
+`COMPUTE_FN_MAIN=1` restricts `COMPUTE_FN` to the main drone (a `run_plan` frame on the stack), for functions that workers run too (`mixed_ham`, `pk_pass`). Avoid factor 0 on drones that busy-wait (`while not can_harvest(): pass`): the wait loop then costs no time and the sim spins (34 min instead of 8 s per run); use 0.2 and scale up.
+
 `LINE_TSV=<out.tsv>` with `--profile` writes every line's main-drone compute and read seconds at full precision (`file, line, compute, reads, total`), since the printed tables round to 0.1s; summing a function's rows gives an exact compute budget without a COMPUTE_FN run.
 
 run_reset at 0.5 (2026-11-30): whole run -20s (play -5.9s; everything outside play is spread across worker drones and polling), largest single function mz_serve3 ~-2.9s summed (mid -1.8, final -1.1), _run_4x4 -1.0, _run_3x3 -0.9, mz_serve_1d -0.8, mixed_ham -1.3, pk_job -0.9; all else < 0.8s.

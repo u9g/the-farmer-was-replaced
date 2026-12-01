@@ -6576,6 +6576,14 @@ fn cfn_update(st: &StRef, vm: &Vm) {
     let mut scale = 1.0;
     let ents = CFN.get().unwrap();
     let inner = vm.frames.last().and_then(|f| cfn_name(&f.code));
+    // COMPUTE_FN_MAIN=1: only the main drone (a run_plan frame on its stack)
+    static CFN_MAIN: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if *CFN_MAIN.get_or_init(|| std::env::var("COMPUTE_FN_MAIN").is_ok())
+        && !vm.frames.iter().any(|f| cfn_name(&f.code).is_some_and(|n| &*n == "run_plan"))
+    {
+        stm(st).cfn_scale = 1.0;
+        return;
+    }
     'e: for (name, x, any) in ents.iter() {
         if *any {
             for f in vm.frames.iter().rev() {
