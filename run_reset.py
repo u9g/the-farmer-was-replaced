@@ -315,7 +315,7 @@ def _run_3x3():
 		_clim = 64
 		_w3 = 0.01
 		if _g2:
-			_w3 = 0.38
+			_w3 = 0.2
 	_c0c = 0
 	_c0s = False
 	# Carrots 1 -> Speed 3: lap column 0 North, column 1 South, then only the column 2 cell (2, 2)
@@ -756,7 +756,7 @@ def _run_3x3():
 						if num_items(I_HAY) >= 300:
 							unlock(U_GRASS)
 							_g2 = True
-							_w3 = 0.38
+							_w3 = 0.2
 							while num_items(I_HAY) < 4:
 								while not can_harvest():
 									pass
