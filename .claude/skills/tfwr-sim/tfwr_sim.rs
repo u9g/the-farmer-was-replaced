@@ -15366,6 +15366,14 @@ fn prof_report(script: &std::path::Path, outs: &[&ProfOut]) {
     };
     show_lines("Lines by the main drone's time (a gap of compute or waiting is booked to the line of the side effect that ends it).", &mut ls, 0);
     show_lines("Lines by main-drone compute + reads.", &mut ls, 2);
+    if let Ok(pth) = std::env::var("LINE_TSV") {
+        let mut o = String::new();
+        for ((file, ln), m, _a) in ls.iter() {
+            o.push_str(&format!("{}	{}	{:.5}	{:.5}	{:.5}
+", file, ln, m[PC_COMPUTE as usize], m[PC_READ as usize], sum(m)));
+        }
+        std::fs::write(pth, o).unwrap();
+    }
     show_lines("Lines by drone time, all drones.", &mut ls, 1);
     // WASTE_DIAG: main-drone idle right after unlocks and routine switches
     let mut i5: HashMap<String, [f64; 3]> = HashMap::new();
