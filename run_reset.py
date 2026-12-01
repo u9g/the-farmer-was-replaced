@@ -6087,6 +6087,20 @@ def sun_plant2(i, d, wet, b):
 			k_col += 1
 		if b > 0 and len(cl) > b:
 			cl = cl[:b]
+		if wet[0] == 3 and wet[4] and b <= 5:
+			# fertilized flowers on a plus inside the block: one weird substance at its centre
+			# turns them all back (a weird flower gives half its power)
+			cl = []
+			_pc = ((1, 0), (1, 1), (1, 2), (2, 1), (0, 1))[:b]
+			if b == 1:
+				_pc = ((1, 1),)
+			for lx, ly in _pc:
+				if fx:
+					lx = x1 - x0 - 1 - lx
+				if fy:
+					ly = y1 - y0 - 1 - ly
+				cl.append((x0 + lx, y0 + ly))
+			fz_c = cl[1 % len(cl)]
 	elif d <= w:
 		cs = my_cols(i, d)
 		x0 = cs[0]
@@ -6137,10 +6151,15 @@ def sun_plant2(i, d, wet, b):
 		step_p = act_p * (ci * 2 / 9 + 3)
 		pl_per = act_p * 2.6
 	w0 = wet[0]
+	fz = False
 	if w0 == 3:
 		w1 = wet[1]
 		w2 = wet[2]
 		w3 = wet[3]
+		fz = 0
+		if is_blk and b <= 5:
+			fz = wet[4]
+	mine = []
 	nm1 = n - 1
 	if ci > 0:
 		px_c, py_c = cl[0]
@@ -6193,11 +6212,57 @@ def sun_plant2(i, d, wet, b):
 			if m != None and ci < 17 and m >= 11 and w_cur < 0.2 and num_items(I_WAT) >= 1:
 				use_item(I_WAT, 1)
 				w_cur = get_water()
+		if fz == 2:
+			while m != None and m > 7 and m in mine:
+				harvest()
+				plant(E_SUN)
+				m = measure()
+			mine.append(m)
+		if fz and m != None:
+			use_item(I_FRT)
 		t = get_time() + gm / (1 + 4.0 * w_cur)
 		if t > ready:
 			ready = t
 		if m != None:
 			by[m].append((x, y, t))
+	if fz:
+		go_n(fz_c[0], fz_c[1], n)
+		use_item(I_WS)
+		t = get_time()
+		ready = t
+		for v in range(7, 16):
+			_bv = by[v]
+			for j in range(len(_bv)):
+				_bx, _by, _bt = _bv[j]
+				_bv[j] = (_bx, _by, t)
+		cl.append(fz_c)
+		if fz == 2:
+			# every drone cuts its own flowers, one petal level per slot after the last toggle
+			# (no plan, no new drones), then goes straight on to its start of the maze
+			seq = []
+			for v in range(15, 7, -1):
+				for _bx, _by, _bt in by[v]:
+					seq.append((v, _bx, _by))
+			if seq:
+				go_n(seq[0][1], seq[0][2], n)
+			tw = get_time() + 1.5
+			while num_items(I_WS) > FZ_W0 - d and get_time() < tw:
+				pass
+			t0 = get_time() + act_p * 1.5
+			fd = act_p * FZ_D
+			for v, _bx, _by in seq:
+				if v < FZ_LO:
+					break
+				go_n(_bx, _by, n)
+				tv = t0 + (15 - v) * fd
+				if get_time() > tv + fd - act_p * 0.6:
+					# too late for this level's slot: cutting it now could come after a lower level
+					continue
+				while get_time() < tv:
+					pass
+				harvest()
+			mz_life(_bi, SUN_MZ[0], SUN_MZ[1], SUN_MZ[2], t0 + (15 - FZ_LO) * fd + act_p * FZ_SW, SUN_MZ[3])
+			return None
 	cx, cy = cl[-1]
 	dxt = []
 	for _q in range(w):
@@ -6384,7 +6449,17 @@ def sun_wet(n, d, ws):
 			w_fl = 1.0
 		elif d >= 16 and u_dino == 0 and ws < 16 and av >= nf * 2.2:
 			w_fl = 0.5
-		wet = [3, g_t, w_r, w_fl]
+		fz = 0
+		global SUN_FZ
+		SUN_FZ = False
+		if w_fl == 1.0 and SUN_TARGET > 0 and d >= 16 and ws >= 16 and 0 < b and b <= 5 and num_items(I_FRT) >= b * d and num_items(I_WS) >= d:
+			fz = 1
+			SUN_FZ = True
+			global FZ_W0
+			FZ_W0 = num_items(I_WS)
+			if FZC and SUN_MZ != None and len(SUN_MZ[2]) == d and d == MZ_GXS * MZ_GXS and d >= SUN_BLK:
+				fz = 2
+		wet = [3, g_t, w_r, w_fl, fz]
 	return (wet, b)
 
 
@@ -6403,6 +6478,10 @@ def power_round2(n):
 	else:
 		wb = sun_wet(n, d, ws)
 		res = spawn_node(0, d, d, (sun_plant2, wb[0], wb[1]))
+		if wb[0][0] == 3 and wb[0][4] == 2:
+			global SUN_MZ_DONE
+			SUN_MZ_DONE = True
+			return
 	if SUN_TARGET == 0 and ws >= 16 and SN != ws:
 		dino_setup()
 	d = len(res)
@@ -6502,6 +6581,16 @@ def power_round2(n):
 	ts = []
 	for i in range(d):
 		ts.append(now)
+	if SUN_FZ:
+		# no growth to wait for: the cut drones' spawn and walk from here set when each can start
+		_mx = get_pos_x()
+		_my = get_pos_y()
+		for i in range(d):
+			for _r in plans[i]:
+				if _r != None:
+					_fx, _fy = _r[0]
+					ts[i] = now + (FZ_SP + sun_dist(_mx, _my, _fx, _fy, w_cur, ws)) * act
+					break
 	slack_t = SUN_SLACK * act
 	for li in range(L):
 		tv = T[li]
@@ -6568,6 +6657,13 @@ def power_round2(n):
 
 SUN_TARGET = 0
 PW_P2 = 180
+SUN_FZ = False
+FZC = True
+FZ_W0 = 0
+FZ_D = 2.7
+FZ_SW = 5
+FZ_LO = 9
+FZ_SP = 5
 SUN_PDR = 4
 PW_LATE = 100
 PW_MARGIN = 0.70
