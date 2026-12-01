@@ -80,6 +80,8 @@ The report lists never-called functions, dead blocks in called functions, rare (
 
 ## Gotchas
 
+- **`--fork-at` resets script globals:** a fork restarts the script from the checkpoint's farm/items, so module globals go back to their initial values. Timing globals such as `B3_LT_12`/`B3_LT_16` (last cactus harvest) then send the first round down a slow path that never runs in whole runs: forcing the 12x12 fast path screened -0.96s +/-0.07 from `cactus=1` but -0.0003s from `pumpkins=5`. Fork at least one stretch before any code that reads state set by the previous stretch, and confirm on whole runs.
+
 - **Scratch files:** Never drop temporary `.py` files into the game save folder (the game deletes unknown `.py` files when it saves). Use `/tmp/...` or inline `@NAME=val` / `--sweep`.
 - **TFWR quirks:** No `round()` builtin; `tfwr_sim` prefixes `quick_print` lines with `[ 1234.567s] `.
 - **Never read `save.json` directly while the game is running:** Normal reads (`open()`, `cat`) break the game's `File.Replace` save. Use `watch_save.py` (next to this file) or `tfwr_sim`, which open with `FILE_SHARE_DELETE`:
