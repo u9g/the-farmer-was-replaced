@@ -11158,7 +11158,14 @@ impl Sim {
                 }
             }
             EC::Pumpkin => {
-                if self.plant_rng(4, x, y).next_double() <= 0.2 {
+                let orc = pk_oracle(self.wx);
+                let dies = self.plant_rng(4, x, y).next_double() <= 0.2;
+                if dies && orc == 1 {
+                    // PK_ORACLE=1: a dying pumpkin is replanted on the spot for free
+                    self.restart_growth(e);
+                    return;
+                }
+                if dies && orc != 2 {
                     self.set_entity(x, y, "dead_pumpkin");
                     let wx = self.wx;
                     let md = self.max_drones();
@@ -11727,6 +11734,16 @@ impl Sim {
                 return (0, 0);
             }
         };
+        if rect.w + 1 >= 12 && std::env::var("PK_WDUMP").is_ok() {
+            let mut v: Vec<f64> = Vec::new();
+            let mut l: Vec<f64> = Vec::new();
+            for item in rect.positions() {
+                let w = self.cells[self.idx(item.0, item.1)].water_volume;
+                if item.0 >= 12 || item.1 >= 12 { l.push(w); } else { v.push(w); }
+            }
+            let f = |a: &mut Vec<f64>| -> String { if a.is_empty() { return String::new(); } a.sort_by(|x, y| x.partial_cmp(y).unwrap()); let n = a.len(); let m: f64 = a.iter().sum::<f64>() / n as f64; format!("n={} mean={:.3} p10={:.2} p50={:.2} p90={:.2}", n, m, a[n / 10], a[n / 2], a[n * 9 / 10]) };
+            eprintln!("PKW {:.3} size={} in12: {} | L: {} stock={}", dur_seconds(self.current_time), rect.w + 1, f(&mut v), f(&mut l), self.items[item_id("water")]);
+        }
         for item in rect.positions() {
             if let Some(q) = self.pumpkins.get(&item).cloned() {
                 self.groups.remove(&eptr(&q));
@@ -14305,8 +14322,6 @@ struct SegInfo {
 }
 
 struct Prof {
-    alone: FxMap<(u32, u32, u8), f64>,
-    livecnt: usize,
     fn_ids: FxMap<usize, u32>,
     fn_names: Vec<String>,
     line_ids: FxMap<usize, u32>,
@@ -14431,8 +14446,6 @@ impl Prof {
 
     fn new(drones: i32) -> Prof {
         Prof {
-            alone: FxMap::default(),
-            livecnt: 1,
             fn_ids: FxMap::default(),
             fn_names: vec!["?".into()],
             line_ids: FxMap::default(),
@@ -14553,10 +14566,6 @@ impl Prof {
     }
     #[inline]
     fn add(&mut self, stack: u32, line: u32, cat: u8, main: bool, dt: f64) {
-        if dt > 0.0 && main && self.cap_n > 1 {
-            let k = if self.livecnt <= 1 { 0u8 } else if (self.livecnt as i32) < self.cap_n { 1u8 } else { 2u8 };
-            *self.alone.entry((if k <= 1 || cat == PC_WAIT { stack } else { u32::MAX }, if k <= 1 || cat == PC_WAIT { line } else { 0 }, k * 32 + cat)).or_insert(0.0) += dt;
-        }
         if dt > 0.0 {
             *self.acc.entry((self.segs.len() as u32, stack, line, cat, main)).or_insert(0.0) += dt;
         }
@@ -14619,7 +14628,6 @@ impl Sim {
     /// scheduler applies the one it is at
     fn prof_before(&mut self, di: usize, st: &StRef) {
         let mut prof = self.prof.take().unwrap();
-        prof.livecnt = self.execution.as_ref().map_or(1, |e| e.states.iter().flatten().count());
         let t = dur_seconds(self.current_time);
         let tsec = dur_seconds(self.op_duration);
         let main = di == self.main_drone_id;
@@ -14753,7 +14761,6 @@ impl Sim {
     /// --profile: books the side effect's own ticks, and an unlock it bought
     fn prof_after(&mut self, di: usize, st: &StRef, ok: bool) {
         let mut prof = self.prof.take().unwrap();
-        prof.livecnt = self.execution.as_ref().map_or(1, |e| e.states.iter().flatten().count());
         let p = prof.pend.take().unwrap();
         if p.terminated || !ok {
             if di < prof.drones.len() {
@@ -14871,18 +14878,6 @@ impl Sim {
         let none = self.num_unlocked("sunflowers") > 0 && self.items[item_id("power")] <= 0.0;
         prof.power_time(t, none);
         let drones = prof.cap_n;
-        if std::env::var("ALONE").is_ok() {
-            let mut o = String::new();
-            for (&(st, ln, kc), &v) in prof.alone.iter() {
-                let nm = if st == u32::MAX { "-".to_string() } else {
-                    let fs = &prof.stacks[st as usize];
-                    let lo = if fs.len() > 4 { fs.len() - 4 } else { 0 };
-                    fs[lo..].iter().map(|&f| prof.fn_names[f as usize].clone()).collect::<Vec<_>>().join(">")
-                };
-                o.push_str(&format!("ALONE\t{}\t{}\t{}\t{:.4}\t{}\n", kc / 32, PCAT_NAMES[(kc % 32) as usize], nm, v, prof.line_names[ln as usize].1));
-            }
-            eprint!("{}", o);
-        }
         prof.segs.push(SegInfo { label: "(script ends)".into(), t, bottleneck: None, ready: t, drones });
         Some(Box::new(ProfOut {
             total: t - prof.start,
@@ -19808,4 +19803,20 @@ fn waste_diag_on() -> bool {
 fn route_trace_on() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var("ROUTE_TRACE").is_ok())
+}
+
+/// PK_ORACLE=mode[:size] (not in the game): 1 dying pumpkins regrow at once, 2 pumpkins never die
+fn pk_oracle(wx: i32) -> u8 {
+    thread_local! { static PKO: (u8, i32) = {
+        match std::env::var("PK_ORACLE") {
+            Ok(v) => {
+                let mut it = v.split(':');
+                let m = it.next().and_then(|a| a.parse().ok()).unwrap_or(0u8);
+                let sz = it.next().and_then(|a| a.parse().ok()).unwrap_or(0i32);
+                (m, sz)
+            }
+            Err(_) => (0, 0),
+        }
+    }; }
+    PKO.with(|&(m, sz)| if m != 0 && (sz == 0 || sz == wx) { m } else { 0 })
 }
