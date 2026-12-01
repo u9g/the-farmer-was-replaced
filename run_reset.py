@@ -802,183 +802,138 @@ def _run_3x3():
 					_g2 = True
 				else:
 					unlock(U_TREES)
-	# Unrolled 7-move 5-Tree non-adjacent torus cycle on 3x3:
+	# b4_w70_1p: Unrolled 6-move 4-Tree D0 cycle
 	_go3(0, 0)
 	_w2 = num_unlocked(Unlocks.Watering) >= 2
 	_c2 = num_unlocked(U_CAR) >= 2
 	_t0 = False
 	_t1 = False
 	_t2 = False
-	_t3 = False
-	_t5 = False
+	_t4 = False
 	_st = 0
 	while not _c2:
-		if can_harvest():
-			harvest()
-			if not _w2:
-				if num_items(I_WOOD) >= 200:
-					unlock(Unlocks.Watering)
-					_w2 = True
-			elif num_items(I_WOOD) >= 250:
-				unlock(U_CAR)
-				_c2 = True
+		if _t0:
+			if can_harvest():
+				harvest()
+				if not _w2:
+					if num_items(I_WOOD) >= 200:
+						unlock(Unlocks.Watering)
+						_w2 = True
+				elif num_items(I_WOOD) >= 250:
+					unlock(U_CAR)
+					_c2 = True
+					plant(E_TREE)
+					if get_water() < 0.7 and num_items(I_WAT) >= 1:
+						use_item(I_WAT)
+					move(South)
+					_st = 1
+					break
 				plant(E_TREE)
-				if get_water() < 0.55 and num_items(I_WAT) >= 1:
+				if get_water() < 0.7 and num_items(I_WAT) >= 1:
 					use_item(I_WAT)
-				_t0 = True
-				move(South)
-				_st = 1
-				break
-			plant(E_TREE)
-			if get_water() < 0.55 and num_items(I_WAT) >= 1:
-				use_item(I_WAT)
-			_t0 = True
-		elif not _t0:
+			else:
+				if get_water() < 0.7 and num_items(I_WAT) >= 1:
+					use_item(I_WAT)
+		else:
 			_e = get_entity_type()
 			if _e != E_TREE:
 				if _e:
 					harvest()
 				plant(E_TREE)
 			_t0 = True
-			if get_water() < 0.55 and num_items(I_WAT) >= 1:
+			if get_water() < 0.7 and num_items(I_WAT) >= 1:
 				use_item(I_WAT)
+		move(South)
+		if _t1:
+			if can_harvest():
+				harvest()
+				if not _w2:
+					if num_items(I_WOOD) >= 200:
+						unlock(Unlocks.Watering)
+						_w2 = True
+				elif num_items(I_WOOD) >= 250:
+					unlock(U_CAR)
+					_c2 = True
+					plant(E_TREE)
+					move(West)
+					_st = 2
+					break
+				plant(E_TREE)
+			else:
+				pass
 		else:
-			if get_water() < 0.55 and num_items(I_WAT) >= 1:
+			_e = get_entity_type()
+			if _e != E_TREE:
+				if _e:
+					harvest()
+				plant(E_TREE)
+			_t1 = True
+		move(West)
+		if _t2:
+			if can_harvest():
+				harvest()
+				if not _w2:
+					if num_items(I_WOOD) >= 200:
+						unlock(Unlocks.Watering)
+						_w2 = True
+				elif num_items(I_WOOD) >= 250:
+					unlock(U_CAR)
+					_c2 = True
+					plant(E_TREE)
+					if get_water() < 0.7 and num_items(I_WAT) >= 1:
+						use_item(I_WAT)
+					move(South)
+					_st = 3
+					break
+				plant(E_TREE)
+				if get_water() < 0.7 and num_items(I_WAT) >= 1:
+					use_item(I_WAT)
+			else:
+				if get_water() < 0.7 and num_items(I_WAT) >= 1:
+					use_item(I_WAT)
+		else:
+			_e = get_entity_type()
+			if _e != E_TREE:
+				if _e:
+					harvest()
+				plant(E_TREE)
+			_t2 = True
+			if get_water() < 0.7 and num_items(I_WAT) >= 1:
 				use_item(I_WAT)
 		move(South)
 		if can_harvest():
 			harvest()
-			if not _w2:
-				if num_items(I_WOOD) >= 200:
-					unlock(Unlocks.Watering)
-					_w2 = True
-			elif num_items(I_WOOD) >= 250:
-				unlock(U_CAR)
-				_c2 = True
-				plant(E_TREE)
-				if get_water() < 0.01 and num_items(I_WAT) >= 1:
-					use_item(I_WAT)
-				_t1 = True
-				move(West)
-				_st = 2
-				break
-			plant(E_TREE)
-			if get_water() < 0.01 and num_items(I_WAT) >= 1:
-				use_item(I_WAT)
-			_t1 = True
-		elif not _t1:
-			_e = get_entity_type()
-			if _e != E_TREE:
-				if _e:
-					harvest()
-				plant(E_TREE)
-			_t1 = True
-			if get_water() < 0.01 and num_items(I_WAT) >= 1:
-				use_item(I_WAT)
-		else:
-			if get_water() < 0.01 and num_items(I_WAT) >= 1:
-				use_item(I_WAT)
 		move(West)
-		if can_harvest():
-			harvest()
-			if not _w2:
-				if num_items(I_WOOD) >= 200:
-					unlock(Unlocks.Watering)
-					_w2 = True
-			elif num_items(I_WOOD) >= 250:
-				unlock(U_CAR)
-				_c2 = True
+		if _t4:
+			if can_harvest():
+				harvest()
+				if not _w2:
+					if num_items(I_WOOD) >= 200:
+						unlock(Unlocks.Watering)
+						_w2 = True
+				elif num_items(I_WOOD) >= 250:
+					unlock(U_CAR)
+					_c2 = True
+					plant(E_TREE)
+					if get_water() < 0.7 and num_items(I_WAT) >= 1:
+						use_item(I_WAT)
+					move(West)
+					_st = 5
+					break
 				plant(E_TREE)
-				if get_water() < 0.55 and num_items(I_WAT) >= 1:
+				if get_water() < 0.7 and num_items(I_WAT) >= 1:
 					use_item(I_WAT)
-				_t2 = True
-				move(North)
-				_st = 3
-				break
-			plant(E_TREE)
-			if get_water() < 0.55 and num_items(I_WAT) >= 1:
-				use_item(I_WAT)
-			_t2 = True
-		elif not _t2:
+			else:
+				if get_water() < 0.7 and num_items(I_WAT) >= 1:
+					use_item(I_WAT)
+		else:
 			_e = get_entity_type()
 			if _e != E_TREE:
 				if _e:
 					harvest()
 				plant(E_TREE)
-			_t2 = True
-			if get_water() < 0.55 and num_items(I_WAT) >= 1:
-				use_item(I_WAT)
-		else:
-			if get_water() < 0.55 and num_items(I_WAT) >= 1:
-				use_item(I_WAT)
-		move(North)
-		if can_harvest():
-			harvest()
-			if not _w2:
-				if num_items(I_WOOD) >= 200:
-					unlock(Unlocks.Watering)
-					_w2 = True
-			elif num_items(I_WOOD) >= 250:
-				unlock(U_CAR)
-				_c2 = True
-				plant(E_TREE)
-				if get_water() < 0.01 and num_items(I_WAT) >= 1:
-					use_item(I_WAT)
-				_t3 = True
-				move(North)
-				_st = 4
-				break
-			plant(E_TREE)
-			if get_water() < 0.01 and num_items(I_WAT) >= 1:
-				use_item(I_WAT)
-			_t3 = True
-		elif not _t3:
-			_e = get_entity_type()
-			if _e != E_TREE:
-				if _e:
-					harvest()
-				plant(E_TREE)
-			_t3 = True
-			if get_water() < 0.01 and num_items(I_WAT) >= 1:
-				use_item(I_WAT)
-		else:
-			if get_water() < 0.01 and num_items(I_WAT) >= 1:
-				use_item(I_WAT)
-		move(North)
-		if can_harvest():
-			harvest()
-		move(West)
-		if can_harvest():
-			harvest()
-			if not _w2:
-				if num_items(I_WOOD) >= 200:
-					unlock(Unlocks.Watering)
-					_w2 = True
-			elif num_items(I_WOOD) >= 250:
-				unlock(U_CAR)
-				_c2 = True
-				plant(E_TREE)
-				if get_water() < 0.55 and num_items(I_WAT) >= 1:
-					use_item(I_WAT)
-				_t5 = True
-				move(West)
-				_st = 6
-				break
-			plant(E_TREE)
-			if get_water() < 0.55 and num_items(I_WAT) >= 1:
-				use_item(I_WAT)
-			_t5 = True
-		elif not _t5:
-			_e = get_entity_type()
-			if _e != E_TREE:
-				if _e:
-					harvest()
-				plant(E_TREE)
-			_t5 = True
-			if get_water() < 0.55 and num_items(I_WAT) >= 1:
-				use_item(I_WAT)
-		else:
-			if get_water() < 0.55 and num_items(I_WAT) >= 1:
+			_t4 = True
+			if get_water() < 0.7 and num_items(I_WAT) >= 1:
 				use_item(I_WAT)
 		move(West)
 		if can_harvest():
@@ -998,14 +953,14 @@ def _run_3x3():
 					till()
 				plant(E_CAR)
 		move(South)
-	_seq5 = ((0, South), (1, West), (2, North), (3, North), (4, West), (5, West), (6, South))
+	_seq6 = ((0, South), (1, West), (2, South), (3, West), (4, West), (5, South))
 	while True:
-		_idx, _mv = _seq5[_st]
-		_st = (_st + 1) % 7
-		if _idx == 4:
+		_idx, _mv = _seq6[_st]
+		_st = (_st + 1) % 6
+		if _idx == 3:
 			if can_harvest():
 				harvest()
-		elif _idx == 6:
+		elif _idx == 5:
 			if can_harvest():
 				harvest()
 				if num_items(I_WOOD) >= 30 and num_items(I_CAR) >= 20:
@@ -1026,9 +981,9 @@ def _run_3x3():
 						till()
 					plant(E_CAR)
 		else:
-			_wt = 0.55
-			if _idx == 1 or _idx == 3:
-				_wt = 0.01
+			_wt = 0.7
+			if _idx == 1:
+				_wt = 0.0
 			_want_c = num_items(I_CAR) < 20 and (_idx == 0 or _idx == 1) and num_items(I_HAY) >= 4 and num_items(I_WOOD) >= 4
 			if can_harvest():
 				harvest()
@@ -1043,7 +998,7 @@ def _run_3x3():
 						use_item(I_WAT)
 				else:
 					plant(E_TREE)
-					if get_water() < _wt and num_items(I_WAT) >= 1:
+					if _wt > 0 and get_water() < _wt and num_items(I_WAT) >= 1:
 						use_item(I_WAT)
 			else:
 				_e = get_entity_type()
@@ -1060,9 +1015,9 @@ def _run_3x3():
 					if _e:
 						harvest()
 					plant(E_TREE)
-					if get_water() < _wt and num_items(I_WAT) >= 1:
+					if _wt > 0 and get_water() < _wt and num_items(I_WAT) >= 1:
 						use_item(I_WAT)
-				elif get_water() < _wt and num_items(I_WAT) >= 1:
+				elif _wt > 0 and get_water() < _wt and num_items(I_WAT) >= 1:
 					use_item(I_WAT)
 		move(_mv)
 
