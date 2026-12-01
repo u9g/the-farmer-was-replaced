@@ -1113,41 +1113,52 @@ def power_mini():
 	cy = get_pos_y()
 	_bt = n == 4 and num_items(I_PWR) < 1
 	_bt0 = False
-	for i in range(w):
-		for k in range(n):
-			e = get_entity_type()
-			if e == E_SUN:
-				m = measure()
-				bk[m].append((cx, cy, 0))
-				cnt += 1
+	_d01 = (cy - cx) % 4
+	if _bt and (_d01 == 0 or _d01 == 1):
+		if _d01 == 0:
+			_p1 = (North, East, North, East, North, East, North)
+			_ret = East
+			_p2 = (East, South, West, South, West, South, West, South)
+		else:
+			_p1 = (East, North, East, North, East, North, East)
+			_ret = North
+			_p2 = (North, West, South, West, South, West, South, West)
+		e = get_entity_type()
+		if e:
+			harvest()
+		if get_ground_type() != G_SOIL:
+			till()
+		if num_items(I_CAR) >= 1 and plant(E_SUN):
+			cnt += 1
+			_bt0 = True
+			wv = get_water()
+			if wv < 0.28 and num_items(I_WAT) >= 1:
+				use_item(I_WAT)
+		for _d in _p1:
+			move(_d)
+			if _d == North:
+				cy = (cy + 1) % 4
 			else:
-				if e:
-					harvest()
-				if num_items(I_CAR) >= 1:
-					if get_ground_type() != G_SOIL:
-						till()
-					if plant(E_SUN):
-						m = measure()
-						cnt += 1
-						wv = get_water()
-						if _bt and i == 0 and k == 0:
-							_bt0 = True
-							if wv < 0.42 and num_items(I_WAT) >= 1:
-								use_item(I_WAT)
-								wv += 0.25
-						else:
-							if m >= 12 and cnt >= nw - 14 and wv < 0.01 and num_items(I_WAT) >= 1:
-								use_item(I_WAT)
-								wv += 0.25
-							bk[m].append((cx, cy, get_time() + 7.0 / (1 + 4 * wv)))
-				else:
-					miss.append((cx, cy))
-			if k < n - 1:
-				move(North)
-				cy = (cy + 1) % n
-		if _bt0 and i == 0:
-			move(North)
-			cy = (cy + 1) % n
+				cx = (cx + 1) % 4
+			e = get_entity_type()
+			if e:
+				harvest()
+			if num_items(I_CAR) >= 1:
+				if get_ground_type() != G_SOIL:
+					till()
+				if plant(E_SUN):
+					m = measure()
+					cnt += 1
+					wv = get_water()
+					bk[m].append((cx, cy, get_time() + 7.0 / (1 + 4 * wv)))
+			else:
+				miss.append((cx, cy))
+		move(_ret)
+		if _ret == North:
+			cy = (cy + 1) % 4
+		else:
+			cx = (cx + 1) % 4
+		if _bt0:
 			while not can_harvest():
 				pass
 			harvest()
@@ -1157,9 +1168,80 @@ def power_mini():
 				cnt += 1
 				wv = get_water()
 				bk[m].append((cx, cy, get_time() + 7.0 / (1 + 4 * wv)))
-		if i < w - 1:
-			move(East)
-			cx = (cx + 1) % w
+		for _d in _p2:
+			move(_d)
+			if _d == North:
+				cy = (cy + 1) % 4
+			elif _d == South:
+				cy = (cy - 1) % 4
+			elif _d == East:
+				cx = (cx + 1) % 4
+			else:
+				cx = (cx - 1) % 4
+			e = get_entity_type()
+			if num_items(I_CAR) >= 1:
+				if get_ground_type() != G_SOIL:
+					till()
+				elif e:
+					harvest()
+				if plant(E_SUN):
+					m = measure()
+					cnt += 1
+					wv = get_water()
+					if m >= 12 and wv < 0.01 and num_items(I_WAT) >= 1:
+						use_item(I_WAT)
+						wv += 0.25
+					bk[m].append((cx, cy, get_time() + 7.0 / (1 + 4 * wv)))
+			else:
+				miss.append((cx, cy))
+	else:
+		for i in range(w):
+			for k in range(n):
+				e = get_entity_type()
+				if e == E_SUN:
+					m = measure()
+					bk[m].append((cx, cy, 0))
+					cnt += 1
+				else:
+					if e:
+						harvest()
+					if num_items(I_CAR) >= 1:
+						if get_ground_type() != G_SOIL:
+							till()
+						if plant(E_SUN):
+							m = measure()
+							cnt += 1
+							wv = get_water()
+							if _bt and i == 0 and k == 0:
+								_bt0 = True
+								if wv < 0.42 and num_items(I_WAT) >= 1:
+									use_item(I_WAT)
+									wv += 0.25
+							else:
+								if m >= 12 and cnt >= nw - 14 and wv < 0.01 and num_items(I_WAT) >= 1:
+									use_item(I_WAT)
+									wv += 0.25
+								bk[m].append((cx, cy, get_time() + 7.0 / (1 + 4 * wv)))
+					else:
+						miss.append((cx, cy))
+				if k < n - 1:
+					move(North)
+					cy = (cy + 1) % n
+			if _bt0 and i == 0:
+				move(North)
+				cy = (cy + 1) % n
+				while not can_harvest():
+					pass
+				harvest()
+				cnt -= 1
+				if num_items(I_CAR) >= 1 and plant(E_SUN):
+					m = measure()
+					cnt += 1
+					wv = get_water()
+					bk[m].append((cx, cy, get_time() + 7.0 / (1 + 4 * wv)))
+			if i < w - 1:
+				move(East)
+				cx = (cx + 1) % w
 	if miss and cnt < nw:
 		for mx, my in miss:
 			if cnt >= nw or num_items(I_CAR) < 1:
