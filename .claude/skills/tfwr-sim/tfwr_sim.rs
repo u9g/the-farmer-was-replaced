@@ -9188,6 +9188,7 @@ struct Ent {
     number: i32,
     is_popped: bool,
     plant_time: i64,
+    grown_time: i64,
     get_boost: bool,
     // Pumpkin
     mysterious_number: f64,
@@ -10762,6 +10763,7 @@ impl Sim {
             number: 0,
             is_popped: false,
             plant_time: 0,
+            grown_time: 0,
             get_boost: false,
             mysterious_number: 0.0,
             walls: Rc::new(RefCell::new([false; 4])),
@@ -10956,6 +10958,7 @@ impl Sim {
         let (x, y, class) = {
             let mut b = e.borrow_mut();
             b.is_grown = true;
+            b.grown_time = self.current_time;
             // a grown entity never looks at its timer again (stop_growing skips it); letting go
             // of it breaks the entity <-> timer cycle
             b.grow_timer = None;
@@ -13184,16 +13187,25 @@ impl Sim {
                     let info = match self.entity_at(x, y) {
                         Some(e) => {
                             let b = e.borrow();
-                            if is_growable(b.class) && b.is_grown { Some(b.so.name) } else { None }
+                            if is_growable(b.class) && b.is_grown { Some((b.so.name, dur_seconds(self.current_time - b.grown_time))) } else { None }
                         }
                         None => None,
                     };
-                    if let Some(cname) = info {
+                    if let Some((cname, ripe_wait)) = info {
                         let w = self.cells[self.idx(x, y)].water_volume;
                         let tanks = self.items[item_id("water")];
                         let md = self.max_drones();
                         let ws = self.wx;
                         if let Some(a) = self.audit.as_mut() {
+                            let r = a.ripe_waits.entry((md, ws, cname)).or_insert([0.0; 4]);
+                            r[0] += 1.0;
+                            r[1] += ripe_wait;
+                            if ripe_wait < 0.05 {
+                                r[2] += 1.0;
+                            }
+                            if ripe_wait >= 1.0 {
+                                r[3] += 1.0;
+                            }
                             let e = a.dry_harvests.entry((md, ws, cname)).or_insert([0.0; 4]);
                             e[0] += 1.0;
                             if w < 0.02 {
@@ -15484,6 +15496,7 @@ struct Audit {
     water_decayed: f64,
     water_pours: HashMap<(i32, i32, &'static str), [f64; 7]>,
     dry_harvests: HashMap<(i32, i32, &'static str), [f64; 4]>,
+    ripe_waits: HashMap<(i32, i32, &'static str), [f64; 4]>,
     pour_since: HashMap<&'static str, f64>,
     decayed_at_boundary: f64,
 }
@@ -15502,6 +15515,7 @@ struct AuditOut {
     water_decayed: f64,
     water_pours: Vec<((i32, i32, &'static str), [f64; 7])>,
     dry_harvests: Vec<((i32, i32, &'static str), [f64; 4])>,
+    ripe_waits: Vec<((i32, i32, &'static str), [f64; 4])>,
     handoffs: Vec<(String, [f64; 2])>,
     boundaries: Vec<BoundarySnap>,
     crops: [[CropAudit; 7]; 2],
@@ -15582,6 +15596,7 @@ impl Audit {
             water_decayed: 0.0,
             water_pours: HashMap::new(),
             dry_harvests: HashMap::new(),
+            ripe_waits: HashMap::new(),
             pour_since: HashMap::new(),
             decayed_at_boundary: 0.0,
         }
@@ -16419,6 +16434,7 @@ impl Sim {
             water_decayed: a.water_decayed,
             water_pours: a.water_pours.into_iter().collect(),
             dry_harvests: a.dry_harvests.into_iter().collect(),
+            ripe_waits: a.ripe_waits.into_iter().collect(),
             handoffs: a.handoffs.into_iter().collect(),
             boundaries: a.boundaries,
             crops: a.crops,
@@ -16918,6 +16934,40 @@ fn audit_report(script: &std::path::Path, outs: &[&AuditOut]) {
                 );
             }
         }
+    }
+
+    // 2f. Ripe wait at harvest: how long each harvested growable had been ripe
+    let mut rw: HashMap<(i32, i32, &'static str), [f64; 4]> = HashMap::new();
+    for o in outs {
+        for &(k, v) in &o.ripe_waits {
+            let e = rw.entry(k).or_insert([0.0; 4]);
+            for i in 0..4 {
+                e[i] += v[i];
+            }
+        }
+    }
+    if !rw.is_empty() {
+        let mut keys: Vec<_> = rw.keys().copied().collect();
+        keys.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(&b.1)).then(a.2.cmp(b.2)));
+        println!();
+        println!("2f. Ripe Wait at Harvest (mean per run; how long a harvested crop had already been ripe):");
+        println!("  {:<18} {:>8} {:>9} {:>8} {:>8}", "phase_crop", "harvests", "meanWait", "fresh%", ">=1s%");
+        for k in keys {
+            let v = rw[&k];
+            if v[0] / n < 5.0 {
+                continue;
+            }
+            println!(
+                "  {:<18} {:>8.1} {:>8.2}s {:>7.0}% {:>7.0}%",
+                format!("{}d {}x{} {}", k.0, k.1, k.1, k.2),
+                v[0] / n,
+                v[1] / v[0],
+                100.0 * v[2] / v[0],
+                100.0 * v[3] / v[0]
+            );
+        }
+        println!("  (fresh = harvested within 0.05s of ripening, i.e. the drone waited for it: growth-bound;");
+        println!("   a long mean wait means the lap is action-bound and crops sit ripe: shorten the lap / drop filler visits, cf. 8c33449)");
     }
 
     // 2e. Drone hand-offs: spawn -> first productive action (plant/harvest/till/swap/use_item)
