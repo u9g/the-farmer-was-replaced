@@ -55,6 +55,8 @@ for u in fertilizer=3 cactus=1; do m=g_${u%=*}${u#*=}; cp run_reset.py /tmp/g/$m
 PHASE_DIFF=1 GIVE_AT="$G" cargo +nightly -Zscript <skill folder>/tfwr_sim.rs run_reset.py $L --leaderboard fastest_reset --fork-at megafarm=2 --seed 1000 --seeds 32 --crn --brief
 ```
 
+The pseudo-item `drones=N` sets `max_drones()` to N from that unlock on (stock is untouched), so `GIVE_AT='mf5@mazes=5:drones=32'` prices Megafarm 5 without its 512k gold (2026-12-01, run_reset: 32 drones from Mazes 5 `-8.3s ± 0.65` (16 crn from `cactus=3`), final 16x16 maze 40.6s -> 27.3s but the final power round, sized by `max_drones()`, starts it ~5s later; from Cactus 3/Dinosaurs 1/Mazes 4 the 16x16 cactus code crashes, `px` unassigned at line ~6699, drone 31).
+
 ## Per-seed variance (which stretch makes slow seeds slow)
 
 `UNLOCK_TSV=<out.tsv>` with `--audit` writes every run's unlock times; `unlock_var.py` (next to this file) prints, per unlock stretch, mean, sd, its share of the run-time variance and how much longer it is in the slowest quarter of seeds:

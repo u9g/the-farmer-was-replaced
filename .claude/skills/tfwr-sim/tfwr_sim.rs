@@ -6485,7 +6485,9 @@ impl Vm {
 // round boundary. `mod@` limits an entry to the measured script mod.py, and GIVE_MODULE=mod limits
 // the entries without one; with renamed copies next to the original, one command prices several
 // points against the untouched script (each script runs in its own sim, also the --fork-at base
-// part, so the fork unlock itself works too). Unset: no change at all.
+// part, so the fork unlock itself works too). The pseudo-item `drones=N` sets max_drones() to N
+// from that unlock on (e.g. 'cactus=3:drones=32' prices Megafarm 5 without its gold).
+// Unset: no change at all.
 fn give_parse(script: &str) -> Vec<(String, i32, Vec<(usize, f64)>)> {
     let mut v = Vec::new();
     let g = match std::env::var("GIVE_AT") {
@@ -6512,6 +6514,11 @@ fn give_parse(script: &str) -> Vec<(String, i32, Vec<(usize, f64)>)> {
         for it in its.split(',') {
             let (n, x) = it.split_once('=').unwrap_or_else(|| bad());
             let n = n.to_lowercase();
+            if n == "drones" {
+                // pseudo-item: max_drones() is this from now on (a ceiling for a Megafarm level)
+                items.push((usize::MAX, x.parse::<f64>().unwrap_or_else(|_| bad())));
+                continue;
+            }
             if !ITEM_NAMES.iter().any(|m| *m == n.as_str()) {
                 bad();
             }
@@ -10432,6 +10439,10 @@ impl Sim {
             for (gn, gl, its) in self.give.clone() {
                 if gn == so.name && gl == level {
                     for (id, v) in its {
+                        if id == usize::MAX {
+                            self.max_drones_override = Some(v as i32);
+                            continue;
+                        }
                         self.items[id] = (self.items[id] + v).max(0.0);
                     }
                 }
