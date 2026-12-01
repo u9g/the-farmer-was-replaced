@@ -13348,7 +13348,12 @@ impl Sim {
                         f & (F_PRESENT | F_AWAIT) == F_PRESENT && f & F_SE != 0 && !(ex.ops[num6] > ex.global_op_count)
                     };
                     if due {
-                        let s = ex.states[num6].clone().unwrap();
+                        // a due mask built before this pass can name a drone that ended mid-pass
+                        // (states collapse to the main drone): skip it instead of indexing past the end
+                        let s = match ex.states.get(num6) {
+                            Some(Some(s)) => s.clone(),
+                            _ => continue,
+                        };
                         let changes_cells = !self.cell_sleepers.is_empty() && self.se_may_change_cells(num6, &s);
                         if self.prof.is_some() {
                             self.prof_before(num6, &s);
