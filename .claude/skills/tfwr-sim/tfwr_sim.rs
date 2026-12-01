@@ -894,6 +894,10 @@ impl DMap {
     }
 }
 
+fn orc_mode() -> u8 {
+    thread_local! { static M: u8 = std::env::var("MZ_ORACLE").ok().and_then(|v| v.parse().ok()).unwrap_or(0); }
+    M.with(|m| *m)
+}
 fn new_list(v: Vec<V>) -> V {
     V::List(Rc::new(RefCell::new(v)))
 }
@@ -4051,6 +4055,9 @@ impl CellPass {
 /// own.)
 fn pure_read_code(se: &SE) -> Option<(u8, u8)> {
     let d = |d: &Option<u8>| d.unwrap_or(255);
+    if orc_mode() > 0 && matches!(se, SE::CanMove(_) | SE::Measure(Some(_))) {
+        return None;
+    }
     Some(match se {
         SE::CanHarvest => (0, 0),
         SE::GetEntityType(dir) => (1, d(dir)),
@@ -10056,6 +10063,12 @@ struct Sim {
     audit: Option<Box<Audit>>,
     /// --audit or CACTUS_PROF=<prefix>: per-round cactus critical-path & HOL tracker
     cact_prof: Option<Box<CactProf>>,
+    /// MZ_ORACLE: per-cell bitmask of edges any drone has seen open (can_move true / moved)
+    orc_seen: Vec<u8>,
+    /// MZ_ORACLE: per drone, the cell it last called the oracle from at home (-1 none)
+    orc_home: Vec<i64>,
+    /// MZ_ORACLE=3: first drone to stand on each maze cell (-1 none)
+    orc_owner: Vec<i64>,
 }
 
 static START_UNLOCKS: &[&str] = &[
@@ -10135,6 +10148,9 @@ impl Sim {
             prof: None,
             audit: None,
             cact_prof: std::env::var("CACTUS_PROF").ok().filter(|p| !p.is_empty()).map(|p| Box::new(CactProf::new(seed, Some(p)))),
+            orc_seen: Vec::new(),
+            orc_home: Vec::new(),
+            orc_owner: Vec::new(),
         };
         // GridManager constructor
         sim.start_timer(TimerFn::WaterDecay, dur_from_seconds(0.1));
@@ -11840,7 +11856,107 @@ impl Sim {
     }
 
     /// BushPlant.GenerateHedgeMaze
+    fn orc_note(&mut self, x: i32, y: i32, dir: u8) {
+        let n = self.wx;
+        if self.orc_seen.len() != (n * self.wy) as usize {
+            return;
+        }
+        let (vx, vy) = (x + DIRS[dir as usize].0, y + DIRS[dir as usize].1);
+        if vx < 0 || vy < 0 || vx >= n || vy >= self.wy {
+            return;
+        }
+        self.orc_seen[(x + y * n) as usize] |= 1 << dir;
+        self.orc_seen[(vx + vy * n) as usize] |= 1 << reverse_dir(dir);
+    }
+
+    /// true open-edge mask of cell (x, y) in the maze
+    fn orc_true_mask(&self, x: i32, y: i32) -> u8 {
+        let mut m = 0u8;
+        let n = self.wx;
+        if let Some(e) = self.entity_at(x, y) {
+            let b = e.borrow();
+            if !is_hedge(b.class) {
+                return 0;
+            }
+            let w = b.walls.borrow();
+            for k in 0..4u8 {
+                let (vx, vy) = (x + DIRS[k as usize].0, y + DIRS[k as usize].1);
+                if vx < 0 || vy < 0 || vx >= n || vy >= self.wy {
+                    continue;
+                }
+                if w[k as usize] {
+                    continue;
+                }
+                if let Some(e2) = self.entity_at(vx, vy) {
+                    let b2 = e2.borrow();
+                    if is_hedge(b2.class) && !b2.walls.borrow()[reverse_dir(k) as usize] {
+                        m |= 1 << k;
+                    }
+                }
+            }
+        }
+        m
+    }
+
+    /// MZ_ORACLE=1 (true walls) / 2 (pooled observations); MZ_ORACLE_SPLIT=1 adds a Voronoi
+    /// re-split over the registered homes (bit 4 = mine, bit 5 = split valid).
+    /// The calling drone's position is registered as its home.
+    fn orc_query(&mut self, di: usize) -> V {
+        let n = self.wx;
+        let nn = (n * self.wy) as usize;
+        if self.orc_seen.len() != nn {
+            self.orc_seen = vec![0u8; nn];
+        }
+        let mut mask = vec![0u8; nn];
+        for c in 0..nn {
+            let (x, y) = ((c as i32) % n, (c as i32) / n);
+            mask[c] = if orc_mode() == 1 { self.orc_true_mask(x, y) } else { self.orc_seen[c] & self.orc_true_mask(x, y) };
+        }
+        let (x, y) = self.dpos(di);
+        if self.orc_home.len() <= di {
+            self.orc_home.resize(di + 1, -1);
+        }
+        self.orc_home[di] = (x + y * n) as i64;
+        let split = std::env::var("MZ_ORACLE_SPLIT").map_or(false, |v| v == "1");
+        let live = self.drones.iter().filter(|d| d.is_some()).count();
+        let reg = self.orc_home.iter().filter(|&&h| h >= 0).count();
+        if split && reg >= live && live >= 16 {
+            // multi-source BFS, ties to the lower drone id (sources pushed in id order)
+            let mut owner = vec![usize::MAX; nn];
+            let mut q = std::collections::VecDeque::new();
+            for (d, &h) in self.orc_home.iter().enumerate() {
+                if h >= 0 && owner[h as usize] == usize::MAX {
+                    owner[h as usize] = d;
+                    q.push_back(h as usize);
+                }
+            }
+            while let Some(c) = q.pop_front() {
+                let (cx, cy) = ((c as i32) % n, (c as i32) / n);
+                for k in 0..4u8 {
+                    if mask[c] & (1 << k) == 0 {
+                        continue;
+                    }
+                    let v = (cx + DIRS[k as usize].0 + (cy + DIRS[k as usize].1) * n) as usize;
+                    if owner[v] == usize::MAX {
+                        owner[v] = owner[c];
+                        q.push_back(v);
+                    }
+                }
+            }
+            for c in 0..nn {
+                mask[c] |= 32;
+                if owner[c] == di {
+                    mask[c] |= 16;
+                }
+            }
+        }
+        new_list(mask.into_iter().map(|m| V::Num(m as f64)).collect())
+    }
+
     fn generate_hedge_maze(&mut self, bush: &E, desired_size: i32) {
+        self.orc_seen = vec![0u8; (self.wx * self.wy) as usize];
+        self.orc_home.clear();
+        self.orc_owner = vec![-1i64; (self.wx * self.wy) as usize];
         let pos = {
             let b = bush.borrow();
             (b.x, b.y)
@@ -12503,6 +12619,13 @@ impl Sim {
         }
         if route_trace_on() && di == 0 {
             eprintln!("RT {:.3} M ({},{})->({},{})", dur_seconds(self.current_time), x, y, v2.0, v2.1);
+        }
+        if orc_mode() > 0 {
+            self.orc_note(x, y, dir);
+            let c = (v2.0 + v2.1 * self.wx) as usize;
+            if c < self.orc_owner.len() && self.orc_owner[c] < 0 {
+                self.orc_owner[c] = di as i64;
+            }
         }
         let d = self.drones[di].as_mut().unwrap();
         d.x = v2.0;
@@ -13450,7 +13573,12 @@ impl Sim {
                 ops = o;
             }
             SE::CanMove(dir) => {
-                ret = Some(V::Bool(self.drone_can_move(drone_id, dir)));
+                let cm = self.drone_can_move(drone_id, dir);
+                if cm && orc_mode() > 0 {
+                    let (x, y) = self.dpos(drone_id);
+                    self.orc_note(x, y, dir);
+                }
+                ret = Some(V::Bool(cm));
                 ops = OPERATION_OPS;
             }
             SE::Till => {
@@ -13750,6 +13878,24 @@ impl Sim {
                 let d = self.drones[drone_id].as_ref().unwrap();
                 let t = d.hat.dino.as_ref().unwrap().target.as_ref().unwrap().borrow();
                 ret = Some(tuple2(t.apple_next_pos.0 as f64, t.apple_next_pos.1 as f64));
+                ops = OPERATION_OPS;
+            }
+            SE::Measure(dir) if dir.is_some() && orc_mode() > 0
+                && matches!(self.entity_under_drone(drone_id), Some(e) if is_hedge(e.borrow().class)) => {
+                if orc_mode() == 3 {
+                    let (x, y) = self.dpos(drone_id);
+                    let n = self.wx;
+                    let c = (x + y * n) as usize;
+                    if c < self.orc_owner.len() && self.orc_owner[c] < 0 {
+                        self.orc_owner[c] = drone_id as i64;
+                    }
+                    let (tx, ty) = self.target_pos(drone_id, dir);
+                    let t = (tx + ty * n) as usize;
+                    let o = if t < self.orc_owner.len() { self.orc_owner[t] } else { -1 };
+                    ret = Some(V::Num(if o >= 0 && o != drone_id as i64 { 1.0 } else { 0.0 }));
+                } else {
+                    ret = Some(self.orc_query(drone_id));
+                }
                 ops = OPERATION_OPS;
             }
             SE::Measure(dir) => {

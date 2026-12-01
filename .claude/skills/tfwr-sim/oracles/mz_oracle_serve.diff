@@ -1,0 +1,104 @@
+--- run_reset.py	2026-12-01 17:20:29.553404259 +0000
++++ rr_orc.py	2026-12-01 17:41:59.067898379 +0000
+@@ -4169,6 +4169,80 @@
+ 	return (gx, None, -1)
+ 
+ 
++
++MZ_ORC_NOMED = False
++MZ_ORC_KEEP = False
++
++
++def mz_orc(home, own, race):
++	global MZ_ADJ
++	global MZ_DP
++	global MZ_PD
++	global MZ_PATH
++	global MZ_OWN
++	global MZ_PROBE
++	global MZ_LAZY
++	n = MZ_N
++	m = measure(North)
++	if m == None:
++		return None
++	nn = n * n
++	dd = DD
++	dirs = DIRS
++	adj = {}
++	for c in range(nn):
++		b = m[c]
++		ks = []
++		for k in range(4):
++			if (b // (2 ** k)) % 2 == 1:
++				ks.append(k)
++		adj[c] = ks
++	if m[0] >= 32:
++		own = {}
++		for c in range(nn):
++			if (m[c] // 16) % 2 == 1:
++				own[c] = True
++	paths = {home: []}
++	dp = {home: 0}
++	pd = {home: -1}
++	q = [home]
++	for x in q:
++		px = paths[x]
++		for k in adj[x]:
++			y = x + dd[k]
++			if not (y in paths):
++				paths[y] = px + [dirs[k]]
++				dp[y] = dp[x] + 1
++				pd[y] = k
++				q.append(y)
++	own_t = {}
++	fast_p = {}
++	race_p = {}
++	for c in own:
++		own_t[(c % n, c // n)] = c
++	for c in paths:
++		L = len(paths[c])
++		if c in own:
++			if L <= 11:
++				fast_p[(c % n, c // n)] = paths[c]
++		elif L <= race:
++			race_p[(c % n, c // n)] = paths[c]
++	if MZ_ORC_KEEP:
++		prb = MZ_PROBE
++	else:
++		prb = {}
++		for c in range(nn):
++			prb[c] = None
++	MZ_ADJ = adj
++	MZ_DP = dp
++	MZ_PD = pd
++	MZ_PATH = paths
++	MZ_OWN = own
++	MZ_PROBE = prb
++	MZ_LAZY = False
++	return (own, own_t, paths, dp, fast_p, race_p, prb)
++
++
+ def mz_serve3(goal, per, cost, g0, park):
+ 	# 0: done, 1: the maze's uses are spent, 2: I harvested the spent maze, 3: megafarm split
+ 	if not park:
+@@ -4265,6 +4339,13 @@
+ 		med_best_v = home
+ 		ap_p = {}
+ 	while True:
++		if is_m4 and cur == home:
++			_orr = mz_orc(home, own, race)
++			if _orr != None:
++				own, own_t, paths, known, fast_p, race_p, prb = _orr
++				lp_q = None
++				if MZ_ORC_NOMED:
++					med_cnt = 99
+ 		if chk_md:
+ 			if buy_md:
+ 				if num_items(I_GOLD) >= MZ_BUY:
+@@ -17009,4 +17090,4 @@
+ ]
+ 
+ run_plan(PLAN)
+-log("done")
+\ No newline at end of file
++log("done")

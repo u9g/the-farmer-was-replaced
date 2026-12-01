@@ -1,0 +1,57 @@
+--- run_reset.py	2026-12-01 17:20:29.553404259 +0000
++++ rr_map.py	2026-12-01 17:52:23.314220952 +0000
+@@ -13255,6 +13255,9 @@
+ 
+ 
+ 
++MZ_MAPO = False
++
++
+ def mz_explore3(si):
+ 	global MZ_PD
+ 	global MZ_DP
+@@ -13460,7 +13463,7 @@
+ 	kids = []
+ 	ks = []
+ 	for k in range(4):
+-		if can_move(dirs[k]):
++		if can_move(dirs[k]) and (not MZ_MAPO or measure(dirs[k]) == 0):
+ 			nc = c + dd[k]
+ 			if nc in si:
+ 				pd[nc] = k
+@@ -13543,7 +13546,7 @@
+ 			hit = False
+ 			tie = False
+ 			_hs = None
+-			if can_move(North):
++			if can_move(North) and (not MZ_MAPO or measure(North) == 0):
+ 				nc = c + n
+ 				if not (nc in dp):
+ 					if nc in si:
+@@ -13552,7 +13555,7 @@
+ 						ks2.append(0)
+ 					else:
+ 						ks.append(0)
+-			if can_move(East):
++			if can_move(East) and (not MZ_MAPO or measure(East) == 0):
+ 				nc = c + 1
+ 				if not (nc in dp):
+ 					if nc in si:
+@@ -13564,7 +13567,7 @@
+ 						ks2.append(1)
+ 					else:
+ 						ks.append(1)
+-			if can_move(South):
++			if can_move(South) and (not MZ_MAPO or measure(South) == 0):
+ 				nc = c - n
+ 				if not (nc in dp):
+ 					if nc in si:
+@@ -13576,7 +13579,7 @@
+ 						ks2.append(2)
+ 					else:
+ 						ks.append(2)
+-			if can_move(West):
++			if can_move(West) and (not MZ_MAPO or measure(West) == 0):
+ 				nc = c - 1
+ 				if not (nc in dp):
+ 					if nc in si:
