@@ -9286,6 +9286,10 @@ struct Ent {
     // Apple
     apple_next_pos: (i32, i32),
     has_next_pos: bool,
+    // WASTE_DIAG (audit): plant time, water tanks and pours put on this plant
+    aw_t: i64,
+    aw_w: f32,
+    aw_p: u16,
 }
 type E = Rc<RefCell<Ent>>;
 
@@ -10857,6 +10861,9 @@ impl Sim {
             drone_uid: 0,
             apple_next_pos: (0, 0),
             has_next_pos: false,
+            aw_t: 0,
+            aw_w: 0.0,
+            aw_p: 0,
         }));
         let i = self.idx(x, y);
         self.cells[i].entity = Some(e.clone());
@@ -10875,6 +10882,9 @@ impl Sim {
     }
 
     fn free(&mut self, e: &E) {
+        if self.audit.is_some() && waste_diag_on() {
+            self.audit_on_destroy(e);
+        }
         let (x, y) = {
             let b = e.borrow();
             (b.x, b.y)
@@ -12443,7 +12453,14 @@ impl Sim {
             None
         };
         let rt_comp = if rt_pre.is_some() { self.has_companion(&entity) } else { false };
+        let unripe = self.audit.is_some() && !entity.borrow().is_grown;
+        if unripe {
+            self.kill_cause("unripe_harvest");
+        }
         let items = self.entity_harvest(&entity);
+        if unripe {
+            self.kill_cause("");
+        }
         if let Some((nm, gr, x, y)) = rt_pre {
             let mut got = String::new();
             if let Some(it) = &items {
@@ -12491,7 +12508,9 @@ impl Sim {
         }
         let under_hedge = |sim: &Sim| matches!(sim.entity_at(x, y), Some(e) if is_hedge(e.borrow().class));
         if !under_hedge(self) {
+            self.kill_cause("till");
             self.remove_entity(x, y, false);
+            self.kill_cause("");
         }
         let is_over = matches!(self.entity_at(x, y), Some(e) if e.borrow().so.name == "soil") || ground == "soil";
         if is_over {
@@ -12535,7 +12554,9 @@ impl Sim {
             self.sh.warn(format!("warning_missing_seed [Entities.{}]", to_upper_snake(name)));
             return Ok(false);
         }
+        self.kill_cause("overplant");
         let e = self.set_entity(x, y, name);
+        self.kill_cause("");
         if self.cact_prof.is_some() && name == "cactus" {
             e.borrow_mut().planted_by = di;
             let t = dur_seconds(self.current_time);
@@ -13252,6 +13273,10 @@ impl Sim {
             return Ok(OPERATION_OPS);
         }
         let se = st.borrow().current_side_effect.clone();
+        if self.audit.is_some() && waste_diag_on() {
+            let a = self.audit.as_mut().unwrap();
+            a.kill_fn = a.leaf_fn(&st);
+        }
         let mut ops = 0.0;
         let mut flag = true;
         let mut ret: Option<V> = None;
@@ -13421,6 +13446,11 @@ impl Sim {
                                     entry[6] += over;
                                     *a.pour_since.entry(cname).or_insert(0.0) += num3 as f64;
                                 }
+                                if let Some(e) = &entity {
+                                    let mut b = e.borrow_mut();
+                                    b.aw_w += num3 as f32;
+                                    b.aw_p = b.aw_p.saturating_add(1);
+                                }
                             }
                             self.set_water_volume(x, y, w + 0.25 * num3 as f64);
                             flag4 = true;
@@ -13455,7 +13485,9 @@ impl Sim {
                                     if num5 < 1 {
                                         self.toggle_weird(e);
                                     } else {
+                                        self.kill_cause("maze");
                                         self.generate_hedge_maze(e, num5);
+                                        self.kill_cause("");
                                         flag4 = true;
                                         use_action_ticks = true;
                                     }
@@ -13523,7 +13555,10 @@ impl Sim {
                 self.drones[drone_id].as_mut().unwrap().flight_height = 1;
                 ops = ACTION_OPS;
                 st.borrow_mut().module_state.return_value = V::None;
-                self.drone_change_hat(drone_id, create_hat(hat, false))?;
+                self.kill_cause("hat");
+                let r = self.drone_change_hat(drone_id, create_hat(hat, false));
+                self.kill_cause("");
+                r?;
                 ret = Some(V::None);
             }
             SE::NumItems(item) => {
@@ -13573,7 +13608,9 @@ impl Sim {
             }
             SE::Clear => {
                 self.remove_spawned_drones();
+                self.kill_cause("clear");
                 self.clear_grid();
+                self.kill_cause("");
                 if let Some(Some(d)) = self.drones.get_mut(0) {
                     d.flight_height = 1;
                     d.x = 0;
@@ -13616,7 +13653,9 @@ impl Sim {
                 ops = OPERATION_OPS;
             }
             SE::Unlock(name) => {
+                self.kill_cause("expand");
                 let r = self.unlock_or_upgrade(unlock_so(name).unwrap());
+                self.kill_cause("");
                 ret = Some(V::Bool(r));
                 ops = if r { ACTION_OPS } else { OPERATION_OPS };
             }
@@ -13662,7 +13701,9 @@ impl Sim {
                         d.x = 0;
                         d.y = 0;
                     }
+                    self.kill_cause("set_world_size");
                     self.set_size_limit(num13);
+                    self.kill_cause("");
                 }
                 ret = Some(V::None);
                 ops = ACTION_OPS;
@@ -14084,6 +14125,16 @@ struct Prof {
     pw_streak: Vec<Option<(f64, f64, u32, u32)>>,
     /// by (stack, line of the streak's last read): (streaks, seconds, power, streaks >= 2 s, their power, max s)
     pw_idle: FxMap<(u32, u32), (f64, f64, f64, f64, f64, f64)>,
+    /// WASTE_DIAG: the main drone's poll/wait seconds in the first 5 s after each unlock ("U ...")
+    /// or routine switch ("R a > b"): key -> [windows, poll s, wait s]
+    wd_on: bool,
+    idle5: FxMap<String, [f64; 3]>,
+    idle5_at: FxMap<(String, String), f64>,
+    /// open windows (start, key); the routine of the main drone's last action and its time; idle
+    /// gaps since that action (start, end, wait?)
+    wd_win: Vec<(f64, String)>,
+    wd_rt: (u32, f64),
+    wd_gaps: Vec<(f64, f64, bool)>,
 }
 
 /// what a profiled run hands back (plain data, so it can leave the run's thread)
@@ -14102,9 +14153,56 @@ struct ProfOut {
     pw_seg: Vec<(u32, (f64, f64, f64, f64, f64))>,
     pw_ph: Vec<((u32, u32, u32, u8), f64)>,
     pw_idle: Vec<((u32, u32), (f64, f64, f64, f64, f64, f64))>,
+    idle5: Vec<(String, [f64; 3])>,
+    idle5_at: Vec<((String, String), f64)>,
 }
 
 impl Prof {
+    /// WASTE_DIAG: opens a 5 s window at t0, crediting the idle gaps already seen after t0
+    fn wd_open(&mut self, t0: f64, key: String) {
+        let e = self.idle5.entry(key.clone()).or_insert([0.0; 3]);
+        e[0] += 1.0;
+        for &(a, b, w) in &self.wd_gaps {
+            let o = (b.min(t0 + 5.0) - a.max(t0)).max(0.0);
+            e[if w { 2 } else { 1 }] += o;
+        }
+        self.wd_win.push((t0, key));
+    }
+
+    /// WASTE_DIAG: the main drone's gap [t - gap, t] of kind pw_cat, before a side effect of kind cat
+    fn wd_track(&mut self, t: f64, gap: f64, pw_cat: u8, cat: u8, stack: u32, line: u32) {
+        let t0 = t - gap;
+        self.wd_win.retain(|w| w.0 + 5.0 > t0);
+        if pw_cat == PC_POLL || pw_cat == PC_WAIT {
+            let w = pw_cat == PC_WAIT;
+            let at = {
+                let fs = &self.stacks[stack as usize];
+                format!("{}:{}", self.fn_names[*fs.last().unwrap() as usize], self.line_names[line as usize].1)
+            };
+            for (s, k) in &self.wd_win {
+                let o = (t.min(s + 5.0) - t0.max(*s)).max(0.0);
+                if o > 0.0 {
+                    self.idle5.get_mut(k).unwrap()[if w { 2 } else { 1 }] += o;
+                    *self.idle5_at.entry((k.clone(), at.clone())).or_insert(0.0) += o;
+                }
+            }
+            self.wd_gaps.push((t0, t, w));
+        }
+        if cat < PC_READ && cat != 6 && cat != 7 {
+            // an action: its routine is the first frame that is not plan plumbing
+            const SKIP: [&str; 5] = ["run_plan", "farm", "mixed_round", "weird_round", "with_seeds"];
+            let fs = &self.stacks[stack as usize];
+            let r = fs.iter().skip(1).copied().find(|&f| !SKIP.contains(&self.fn_names[f as usize].as_str())).unwrap_or(0);
+            let (r0, ta) = self.wd_rt;
+            if r != r0 && r0 != u32::MAX {
+                let key = format!("R {} > {}", self.fn_names[r0 as usize], self.fn_names[r as usize]);
+                self.wd_open(ta, key);
+            }
+            self.wd_rt = (r, t);
+            self.wd_gaps.clear();
+        }
+    }
+
     fn new(drones: i32) -> Prof {
         Prof {
             fn_ids: FxMap::default(),
@@ -14138,6 +14236,12 @@ impl Prof {
             pw_ph: FxMap::default(),
             pw_streak: Vec::new(),
             pw_idle: FxMap::default(),
+            wd_on: waste_diag_on(),
+            idle5: FxMap::default(),
+            idle5_at: FxMap::default(),
+            wd_win: Vec::new(),
+            wd_rt: (u32::MAX, 0.0),
+            wd_gaps: Vec::new(),
         }
     }
     /// POWER_DIAG: books `ops` of drone `di` (power demand) to a stack and category
@@ -14367,6 +14471,9 @@ impl Sim {
                 e.5 = e.5.max(dur);
             }
         }
+        if prof.wd_on && main {
+            prof.wd_track(t, gap, pw_cat, cat, stack, line);
+        }
         let d = prof.drones[di].as_mut().unwrap();
         if waited.is_some() {
             if main {
@@ -14455,6 +14562,9 @@ impl Sim {
                 let multi = unlock_so(name).map_or(false, |s| s.max_level > 1);
                 let label = if multi { format!("{} {}", to_upper_snake(name), lv) } else { to_upper_snake(name) };
                 let drones = prof.cap_n;
+                if prof.wd_on {
+                    prof.wd_open(t, format!("U {}", label));
+                }
                 prof.segs.push(SegInfo { label, t, bottleneck: bn.map(|i| ITEM_NAMES[i].to_string()), ready, drones });
                 prof.seg_cap.push(0.0);
                 prof.cap_n = self.max_drones();
@@ -14543,6 +14653,8 @@ impl Sim {
             pw_seg: prof.pw_seg.into_iter().collect(),
             pw_ph: prof.pw_ph.into_iter().collect(),
             pw_idle: prof.pw_idle.into_iter().collect(),
+            idle5: prof.idle5.into_iter().collect(),
+            idle5_at: prof.idle5_at.into_iter().collect(),
         }))
     }
 }
@@ -15189,6 +15301,44 @@ fn prof_report(script: &std::path::Path, outs: &[&ProfOut]) {
     show_lines("Lines by the main drone's time (a gap of compute or waiting is booked to the line of the side effect that ends it).", &mut ls, 0);
     show_lines("Lines by main-drone compute + reads.", &mut ls, 2);
     show_lines("Lines by drone time, all drones.", &mut ls, 1);
+    // WASTE_DIAG: main-drone idle right after unlocks and routine switches
+    let mut i5: HashMap<String, [f64; 3]> = HashMap::new();
+    for o in outs {
+        for (k, v) in &o.idle5 {
+            let e = i5.entry(k.clone()).or_insert([0.0; 3]);
+            for i in 0..3 {
+                e[i] += v[i];
+            }
+        }
+    }
+    if !i5.is_empty() {
+        let mut iv: Vec<_> = i5.into_iter().collect();
+        iv.sort_by(|a, b| (b.1[1] + b.1[2]).partial_cmp(&(a.1[1] + a.1[2])).unwrap());
+        let tot: f64 = iv.iter().map(|x| x.1[1] + x.1[2]).sum::<f64>() / n;
+        println!();
+        println!("WASTE_DIAG: main-drone poll/wait in the first 5 s after an unlock (U) or a routine switch (R, from the old routine's last action), mean per run ({:.2}s total, windows overlap):", tot);
+        println!("  {:<58} {:>7} {:>8} {:>8} {:>9}", "window", "count", "poll_s", "wait_s", "per_win");
+        let mut at: HashMap<String, Vec<(String, f64)>> = HashMap::new();
+        for o in outs {
+            for ((w, l), v) in &o.idle5_at {
+                let e = at.entry(w.clone()).or_default();
+                match e.iter_mut().find(|x| &x.0 == l) {
+                    Some(x) => x.1 += v,
+                    None => e.push((l.clone(), *v)),
+                }
+            }
+        }
+        for (k, v) in iv.iter().take(rows_pw()) {
+            if (v[1] + v[2]) / n < 0.01 {
+                break;
+            }
+            let kk: String = k.chars().take(58).collect();
+            let mut ls = at.remove(k).unwrap_or_default();
+            ls.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap());
+            let top: Vec<String> = ls.iter().take(2).map(|x| format!("{} {:.2}s", x.0, x.1 / n)).collect();
+            println!("  {:<58} {:>7.2} {:>7.2}s {:>7.2}s {:>8.2}s  {}", kk, v[0] / n, v[1] / n, v[2] / n, (v[1] + v[2]) / v[0], top.join(", "));
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -15580,6 +15730,14 @@ struct Audit {
     ripe_waits: HashMap<(i32, i32, &'static str), [f64; 4]>,
     pour_since: HashMap<&'static str, f64>,
     decayed_at_boundary: f64,
+    /// WASTE_DIAG: what is destroying entities right now ("" = a harvest or nothing)
+    kill_cause: &'static str,
+    /// WASTE_DIAG: the innermost function of the side effect being applied
+    kill_fn: String,
+    /// WASTE_DIAG: drone-planted growables destroyed unharvested, by (stretch, cause@function,
+    /// drones, size, crop): [count, age s, ripe, water tanks, actions s (plant + pours), age < 1 s,
+    /// age < 3.5 s]
+    waste: HashMap<(String, String, i32, i32, &'static str), [f64; 7]>,
 }
 
 struct AuditOut {
@@ -15597,6 +15755,7 @@ struct AuditOut {
     water_pours: Vec<((i32, i32, &'static str), [f64; 7])>,
     dry_harvests: Vec<((i32, i32, &'static str), [f64; 4])>,
     ripe_waits: Vec<((i32, i32, &'static str), [f64; 4])>,
+    waste: Vec<((String, String, i32, i32, &'static str), [f64; 7])>,
     handoffs: Vec<(String, [f64; 2])>,
     boundaries: Vec<BoundarySnap>,
     crops: [[CropAudit; 7]; 2],
@@ -15678,6 +15837,9 @@ impl Audit {
             water_pours: HashMap::new(),
             dry_harvests: HashMap::new(),
             ripe_waits: HashMap::new(),
+            kill_cause: "",
+            kill_fn: String::new(),
+            waste: HashMap::new(),
             pour_since: HashMap::new(),
             decayed_at_boundary: 0.0,
         }
@@ -16257,9 +16419,11 @@ impl Sim {
     fn audit_on_plant(&mut self, di: usize, name: &'static str, cost: &Items, e: &E) {
         let phase = self.audit_phase();
         let poly_i = if phase.1 { 1 } else { 0 };
+        let now = self.current_time;
         let (x, y, gt, has_comp_flag) = {
             let mut b = e.borrow_mut();
             b.planted_by = di;
+            b.aw_t = now;
             (b.x, b.y, dur_seconds(b.grow_time), b.so.companion)
         };
         if has_comp_flag && self.has_companion(e) {
@@ -16313,6 +16477,45 @@ impl Sim {
                 }
             }
         }
+    }
+
+    /// WASTE_DIAG: what destroys entities until the next call ("" = nothing / a ripe harvest)
+    fn kill_cause(&mut self, c: &'static str) {
+        if let Some(a) = &mut self.audit {
+            a.kill_cause = c;
+        }
+    }
+
+    /// WASTE_DIAG: a drone-planted growable is freed by something other than its harvest
+    fn audit_on_destroy(&mut self, e: &E) {
+        let cause = self.audit.as_ref().unwrap().kill_cause;
+        let (class, name, planted_by, aw_t, aw_w, aw_p, ripe) = {
+            let b = e.borrow();
+            (b.class, b.so.name, b.planted_by, b.aw_t, b.aw_w, b.aw_p, b.is_grown)
+        };
+        if cause.is_empty() || planted_by == usize::MAX || !is_growable(class) {
+            return;
+        }
+        let age = dur_seconds(self.current_time - aw_t);
+        let act_s = (1.0 + aw_p as f64) * ACTION_OPS * self.tweak.action_scale() * dur_seconds(self.op_duration);
+        let (md, ws) = (self.max_drones(), self.wx);
+        let a = self.audit.as_mut().unwrap();
+        let label = match a.boundaries.last() {
+            Some(b) if cause == "expand" => format!("{} {}", to_upper_snake(b.unlock), b.level),
+            Some(b) => format!("after {} {}", to_upper_snake(b.unlock), b.level),
+            None => "start".to_string(),
+        };
+        // an unripe harvest within 0.1 s of planting is a deliberate companion re-roll
+        let c = if cause == "unripe_harvest" && age < 0.1 { "reroll" } else { cause };
+        let key = format!("{}@{}", c, a.kill_fn);
+        let r = a.waste.entry((label, key, md, ws, name)).or_insert([0.0; 7]);
+        r[0] += 1.0;
+        r[1] += age;
+        r[2] += ripe as u8 as f64;
+        r[3] += aw_w as f64;
+        r[4] += act_s;
+        r[5] += (age < 1.0) as u8 as f64;
+        r[6] += (age < 3.5) as u8 as f64;
     }
 
     fn audit_before_harvest(&mut self, di: usize, e: &E) {
@@ -16516,6 +16719,7 @@ impl Sim {
             water_pours: a.water_pours.into_iter().collect(),
             dry_harvests: a.dry_harvests.into_iter().collect(),
             ripe_waits: a.ripe_waits.into_iter().collect(),
+            waste: a.waste.into_iter().collect(),
             handoffs: a.handoffs.into_iter().collect(),
             boundaries: a.boundaries,
             crops: a.crops,
@@ -17049,6 +17253,47 @@ fn audit_report(script: &std::path::Path, outs: &[&AuditOut]) {
         }
         println!("  (fresh = harvested within 0.05s of ripening, i.e. the drone waited for it: growth-bound;");
         println!("   a long mean wait means the lap is action-bound and crops sit ripe: shorten the lap / drop filler visits, cf. 8c33449)");
+    }
+
+    // 2g. WASTE_DIAG: drone-planted growables destroyed without being harvested
+    let mut wd: HashMap<(String, String, i32, i32, &'static str), [f64; 7]> = HashMap::new();
+    for o in outs {
+        for (k, v) in &o.waste {
+            let e = wd.entry(k.clone()).or_insert([0.0; 7]);
+            for i in 0..7 {
+                e[i] += v[i];
+            }
+        }
+    }
+    if !wd.is_empty() {
+        let mut wv: Vec<_> = wd.into_iter().collect();
+        wv.sort_by(|a, b| b.1[4].partial_cmp(&a.1[4]).unwrap());
+        let mut by_cause: HashMap<&str, [f64; 4]> = HashMap::new();
+        for (k, v) in &wv {
+            let e = by_cause.entry(k.1.split('@').next().unwrap()).or_insert([0.0; 4]);
+            e[0] += v[0] / n;
+            e[1] += v[4] / n;
+            e[2] += v[2] / n;
+            e[3] += v[3] / n;
+        }
+        println!();
+        println!("2g. Destroyed Unharvested Plants (WASTE_DIAG; drone-planted growables freed by something other than a ripe harvest, mean per run):");
+        let mut bc: Vec<_> = by_cause.into_iter().collect();
+        bc.sort_by(|a, b| b.1[1].partial_cmp(&a.1[1]).unwrap());
+        for (c, v) in &bc {
+            println!("  cause {:<15} plants {:>8.1}  actions {:>6.2}s  ripe {:>7.1}  water {:>6.2} tanks", c, v[0], v[1], v[2], v[3]);
+        }
+        println!("  {:<22} {:<30} {:<12} {:>7} {:>7} {:>7} {:>6} {:>7} {:>6} {:>6}", "stretch", "cause@function", "phase_crop", "plants", "act_s", "meanAge", "ripe%", "water", "<1s%", "<3.5s%");
+        let rows = std::env::var("WASTE_ROWS").ok().and_then(|v| v.parse().ok()).unwrap_or(40usize);
+        for (k, v) in wv.iter().filter(|x| x.1[0] / n >= 0.05 && (std::env::var("WASTE_REROLL").is_ok() || !x.0 .1.starts_with("reroll"))).take(rows) {
+            println!(
+                "  {:<22} {:<30} {:<12} {:>7.2} {:>6.2}s {:>6.2}s {:>5.0}% {:>7.2} {:>5.0}% {:>5.0}%",
+                k.0, k.1, format!("{}d {}x{} {}", k.2, k.3, k.3, k.4),
+                v[0] / n, v[4] / n, v[1] / v[0], 100.0 * v[2] / v[0], v[3] / n, 100.0 * v[5] / v[0], 100.0 * v[6] / v[0]
+            );
+        }
+        println!("  (act_s = plant + pour actions spent on them; ripe% = ready but never harvested (lost yield); age = seconds since planting;");
+        println!("   reroll = unripe harvest < 0.1 s after planting (rows hidden unless WASTE_REROLL=1); stretch = the Expand that wiped the field, or the last unlock before it)");
     }
 
     // 2e. Drone hand-offs: spawn -> first productive action (plant/harvest/till/swap/use_item)
@@ -19288,6 +19533,11 @@ fn main() {
 }
 
 /// ROUTE_TRACE=1 (--jobs 1): every main-drone move / harvest (ripe, companion hit, water, yield) / plant on stderr
+fn waste_diag_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("WASTE_DIAG").map_or(false, |v| !v.is_empty() && v != "0"))
+}
+
 fn route_trace_on() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var("ROUTE_TRACE").is_ok())
