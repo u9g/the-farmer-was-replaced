@@ -4005,6 +4005,9 @@ struct PState {
     /// the frame matches (1 otherwise), and the fraction of a tick carried to the next op
     cfn_scale: f64,
     cfn_carry: f64,
+    /// COMPUTE_LINES what-if: the node whose line factor was looked up last, and that factor
+    cln_node: *const Node,
+    cln_f: f64,
 }
 
 /// One read of a loop pass: (read kind and argument, see pure_read_code; the op count it was
@@ -4324,6 +4327,8 @@ impl PState {
             cell_anchor: f64::NAN,
             cfn_scale: 1.0,
             cfn_carry: 0.0,
+            cln_node: std::ptr::null(),
+            cln_f: 1.0,
         }
     }
     fn current_scope(&self) -> ScopeRef {
@@ -4417,7 +4422,13 @@ fn set_static(st: &StRef, b: bool) {
 #[inline]
 fn check_inc(st: &StRef, ops: f64) -> bool {
     let s = stm(st);
-    let ops = if s.cfn_scale != 1.0 { cfn_scaled(s, ops) } else { ops };
+    let ops = if cln_on() {
+        cln_scaled(s, ops)
+    } else if s.cfn_scale != 1.0 {
+        cfn_scaled(s, ops)
+    } else {
+        ops
+    };
     (*s.op()) += ops;
     (*s.op()) >= s.h().target_op_count || s.has_side_effect()
 }
@@ -6534,6 +6545,73 @@ fn cfn_update(st: &StRef, vm: &Vm) {
     }
     stm(st).cfn_scale = scale;
 }
+// COMPUTE_LINES=start-end:factor[,...]: per-line compute what-if. Not in the game. Interpreter
+// ops and 1-tick reads whose current node (the statement or expression the op belongs to, as an
+// error message would name it) starts on a line in [start, end] cost `factor` times their ticks;
+// node-less ops (jumps, pops, the `for` step) count toward the last node run before them. The first
+// matching range wins; it multiplies any COMPUTE_FN factor. COMPUTE_FN_MODULE=mod limits it to
+// nodes in mod.py. Unset: no change at all.
+static CLN: std::sync::OnceLock<Vec<(usize, usize, f64)>> = std::sync::OnceLock::new();
+static CLN_ON: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+fn cln_init() {
+    let mut v = Vec::new();
+    if let Ok(e) = std::env::var("COMPUTE_LINES") {
+        for part in e.split(',').filter(|p| !p.is_empty()) {
+            let bad = || -> ! {
+                eprintln!("COMPUTE_LINES: expected start-end:factor, got {}", part);
+                std::process::exit(2)
+            };
+            let (r, f) = part.split_once(':').unwrap_or_else(|| bad());
+            let (a, b) = r.split_once('-').unwrap_or((r, r));
+            let a: usize = a.trim().parse().unwrap_or_else(|_| bad());
+            let b: usize = b.trim().parse().unwrap_or_else(|_| bad());
+            let f: f64 = f.trim().parse().unwrap_or_else(|_| bad());
+            v.push((a, b, f));
+        }
+    }
+    if !v.is_empty() {
+        eprintln!("COMPUTE_LINES what-if: {:?}", v);
+        CLN_ON.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+    let _ = CLN.set(v);
+}
+#[inline(always)]
+fn cln_on() -> bool {
+    CLN_ON.load(std::sync::atomic::Ordering::Relaxed)
+}
+/// ops * (COMPUTE_FN factor * the current node's COMPUTE_LINES factor), the fraction carried
+#[inline(never)]
+fn cln_scaled(s: &mut PState, ops: f64) -> f64 {
+    let n = s.current_executing_node;
+    if n != s.cln_node {
+        s.cln_node = n;
+        s.cln_f = 1.0;
+        if let Some(nd) = unsafe { n.as_ref() } {
+            let in_mod = match CFN_MOD.get().unwrap() {
+                Some(m) => nd.file.name == m.as_str(),
+                None => true,
+            };
+            if in_mod {
+                let l = nd.file.line_of(nd.word_start);
+                for (a, b, f) in CLN.get().unwrap().iter() {
+                    if l >= *a && l <= *b {
+                        s.cln_f = *f;
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    let x = s.cfn_scale * s.cln_f;
+    if x == 1.0 || ops == 0.0 {
+        return ops;
+    }
+    let t = ops * x + s.cfn_carry;
+    let w = t.floor();
+    s.cfn_carry = t - w;
+    w
+}
+
 /// ops * cfn_scale in whole ticks, the fraction carried
 #[inline(never)]
 fn cfn_scaled(s: &mut PState, ops: f64) -> f64 {
@@ -13754,7 +13832,10 @@ impl Sim {
             ops = (ops * self.tweak.action_scale()).round();
         }
         let mut b = st.borrow_mut();
-        if flag && ops <= OPERATION_OPS && b.cfn_scale != 1.0 {
+        if flag && ops <= OPERATION_OPS && cln_on() {
+            // COMPUTE_LINES (and COMPUTE_FN): a 1-tick read on a matched line
+            ops = cln_scaled(&mut *b, ops);
+        } else if flag && ops <= OPERATION_OPS && b.cfn_scale != 1.0 {
             // COMPUTE_FN: a 1-tick read in the matched function
             ops = cfn_scaled(&mut *b, ops);
         }
@@ -18700,6 +18781,8 @@ Per function: COMPUTE_FN=mixed_ham:0.5 scales interpreter work (not actions) onl
 function is the drone's innermost frame (name:0.5:any: anywhere on its call stack; several
 entries comma-separated); with COMPUTE_FN_MODULE=run_reset_cf it applies only to a renamed copy
 run_reset_cf.py given after the original, so the paired line is that function's compute ceiling.
+COMPUTE_LINES=4500-4620:0,4700-4710:0.5 does the same for ops whose node starts on a line in those
+ranges (node-less ops count toward the last node run; also limited by COMPUTE_FN_MODULE).
 
 --until megafarm (or --until expand=4) ends a leaderboard run the moment that unlock reaches that
 level and scores the run by that time, to compare changes to one part of a long run (a fastest
@@ -18721,6 +18804,7 @@ paired differences are less noisy; confirm a winner without it.";
 
 fn main() {
     cfn_init();
+    cln_init();
     if let Ok(p) = std::env::var("COVERAGE") {
         if !p.is_empty() {
             COV_ON.store(true, std::sync::atomic::Ordering::Relaxed);

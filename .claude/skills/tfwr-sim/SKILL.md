@@ -34,6 +34,12 @@ cp run_reset.py /tmp/cf/run_reset_cf.py
 COMPUTE_FN=mz_serve3:0.5 COMPUTE_FN_MODULE=run_reset_cf cargo +nightly -Zscript <skill folder>/tfwr_sim.rs run_reset.py /tmp/cf/run_reset_cf.py --leaderboard fastest_reset --fork-at mazes=5 --seed 1 --seeds 32 --crn --brief
 ```
 
+`COMPUTE_LINES=<start>-<end>:<factor>[,...]` does the same per source line range (first matching range wins; it multiplies any `COMPUTE_FN` factor; also limited by `COMPUTE_FN_MODULE`, so line numbers refer to the copy). An op counts toward the line of its current node (the statement/expression an error would name); node-less ops (jumps, pops, the `for` step) count toward the last node run, so split ranges at statement boundaries, not inside a loop body's header. Unset: output byte-identical. Use it to split a function's ceiling into blocks, one range per command (the run is deterministic per seed, but every change re-rolls the later run, so whole-run splits carry ~±0.15s chaos; `--until` windows and the final maze are far less noisy):
+
+```
+COMPUTE_LINES=4754-4831:0 COMPUTE_FN_MODULE=run_reset_cf cargo +nightly -Zscript <skill folder>/tfwr_sim.rs run_reset.py /tmp/cf/run_reset_cf.py --leaderboard fastest_reset --fork-at mazes=3 --until expand=7 --seed 101 --seeds 32 --crn --brief
+```
+
 run_reset at 0.5 (2026-11-30): whole run -20s (play -5.9s; everything outside play is spread across worker drones and polling), largest single function mz_serve3 ~-2.9s summed (mid -1.8, final -1.1), _run_4x4 -1.0, _run_3x3 -0.9, mz_serve_1d -0.8, mixed_ham -1.3, pk_job -0.9; all else < 0.8s.
 
 ## Power diagnostic
