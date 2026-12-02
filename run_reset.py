@@ -7317,8 +7317,17 @@ def sun_cut2(i, d, a):
 					while get_time() < until:
 						pass
 			if mz == None and SUN_NEXT == None:
-				while not can_harvest():
-					pass
+				if _e6p:
+					# a drone already on its pumpkin tile may have cut this sunflower and planted a
+					# pumpkin here: harvesting it would split the field and the merge would never come
+					e = get_entity_type()
+					while e == E_SUN and not can_harvest():
+						e = get_entity_type()
+					if e != E_SUN:
+						continue
+				else:
+					while not can_harvest():
+						pass
 				harvest()
 				if _c4m:
 					if (cx + cy) % 2 == 0:
