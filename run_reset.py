@@ -122,33 +122,37 @@ def opening():
 			while not can_harvest():
 				pass
 			harvest()
-			if _s2 and num_items(i_wood) >= 20:
-				unlock(u_spd)
-				_s2 = False
+			if _s2:
+				if num_items(i_wood) >= 20:
+					unlock(u_spd)
+					_s2 = False
 			plant(e_bush)
 			move(North)
 			while not can_harvest():
 				pass
 			harvest()
-			if _s2 and num_items(i_wood) >= 20:
-				unlock(u_spd)
-				_s2 = False
+			if _s2:
+				if num_items(i_wood) >= 20:
+					unlock(u_spd)
+					_s2 = False
 			plant(e_bush)
 			move(East)
 			while not can_harvest():
 				pass
 			harvest()
-			if _s2 and num_items(i_wood) >= 20:
-				unlock(u_spd)
-				_s2 = False
+			if _s2:
+				if num_items(i_wood) >= 20:
+					unlock(u_spd)
+					_s2 = False
 			plant(e_bush)
 			move(North)
 			while not can_harvest():
 				pass
 			harvest()
-			if _s2 and num_items(i_wood) >= 20:
-				unlock(u_spd)
-				_s2 = False
+			if _s2:
+				if num_items(i_wood) >= 20:
+					unlock(u_spd)
+					_s2 = False
 			plant(e_bush)
 			move(West)
 		# Speed 2: 6 bushes (columns 0-1) and one grass cut at (2, 2) per lap. Once Carrots 1 is bought
@@ -331,11 +335,12 @@ def _run_3x3():
 			if _ok:
 				harvest()
 				if num_items(I_WOOD) >= 50:
-					if not _s3 and num_items(I_CAR) >= 50:
-						unlock(Unlocks.Speed)
-						_s3 = True
-						_clim = 64
-						_w3 = 0.01
+					if not _s3:
+						if num_items(I_CAR) >= 50:
+							unlock(Unlocks.Speed)
+							_s3 = True
+							_clim = 64
+							_w3 = 0.01
 					if not _c0s:
 						if get_ground_type() != G_SOIL:
 							till()
@@ -343,8 +348,9 @@ def _run_3x3():
 						if _c0c >= 3:
 							_c0s = True
 					plant(E_CAR)
-					if num_items(I_WAT) and get_water() < _w3:
-						use_item(I_WAT)
+					if num_items(I_WAT):
+						if get_water() < _w3:
+							use_item(I_WAT)
 				elif num_items(I_CAR) >= _clim:
 					plant(E_BUSH)
 					if not _c0s:
@@ -357,12 +363,14 @@ def _run_3x3():
 						if _c0c >= 3:
 							_c0s = True
 					plant(E_CAR)
-					if num_items(I_WAT) and get_water() < _w3:
-						use_item(I_WAT)
+					if num_items(I_WAT):
+						if get_water() < _w3:
+							use_item(I_WAT)
 			else:
 				if _e == E_CAR:
-					if num_items(I_WAT) and get_water() < _w3:
-						use_item(I_WAT)
+					if num_items(I_WAT):
+						if get_water() < _w3:
+							use_item(I_WAT)
 					if not _c0s:
 						_c0c += 1
 						if _c0c >= 3:
@@ -382,8 +390,9 @@ def _run_3x3():
 							if _c0c >= 3:
 								_c0s = True
 						plant(E_CAR)
-						if num_items(I_WAT) and get_water() < _w3:
-							use_item(I_WAT)
+						if num_items(I_WAT):
+							if get_water() < _w3:
+								use_item(I_WAT)
 				elif not _c0s:
 					_c0c = 0
 			move(North)
@@ -397,11 +406,12 @@ def _run_3x3():
 			if _ok:
 				harvest()
 				if num_items(I_WOOD) >= 50:
-					if not _s3 and num_items(I_CAR) >= 50:
-						unlock(Unlocks.Speed)
-						_s3 = True
-						_clim = 64
-						_w3 = 0.01
+					if not _s3:
+						if num_items(I_CAR) >= 50:
+							unlock(Unlocks.Speed)
+							_s3 = True
+							_clim = 64
+							_w3 = 0.01
 					if not _c0s:
 						if get_ground_type() != G_SOIL:
 							till()
@@ -409,8 +419,9 @@ def _run_3x3():
 						if _c0c >= 3:
 							_c0s = True
 					plant(E_CAR)
-					if num_items(I_WAT) and get_water() < _w3:
-						use_item(I_WAT)
+					if num_items(I_WAT):
+						if get_water() < _w3:
+							use_item(I_WAT)
 				elif num_items(I_CAR) >= _clim:
 					plant(E_BUSH)
 					if not _c0s:
@@ -423,12 +434,14 @@ def _run_3x3():
 						if _c0c >= 3:
 							_c0s = True
 					plant(E_CAR)
-					if num_items(I_WAT) and get_water() < _w3:
-						use_item(I_WAT)
+					if num_items(I_WAT):
+						if get_water() < _w3:
+							use_item(I_WAT)
 			else:
 				if _e == E_CAR:
-					if num_items(I_WAT) and get_water() < _w3:
-						use_item(I_WAT)
+					if num_items(I_WAT):
+						if get_water() < _w3:
+							use_item(I_WAT)
 					if not _c0s:
 						_c0c += 1
 						if _c0c >= 3:
@@ -448,8 +461,9 @@ def _run_3x3():
 							if _c0c >= 3:
 								_c0s = True
 						plant(E_CAR)
-						if num_items(I_WAT) and get_water() < _w3:
-							use_item(I_WAT)
+						if num_items(I_WAT):
+							if get_water() < _w3:
+								use_item(I_WAT)
 				elif not _c0s:
 					_c0c = 0
 			move(North)
@@ -463,11 +477,12 @@ def _run_3x3():
 			if _ok:
 				harvest()
 				if num_items(I_WOOD) >= 50:
-					if not _s3 and num_items(I_CAR) >= 50:
-						unlock(Unlocks.Speed)
-						_s3 = True
-						_clim = 64
-						_w3 = 0.01
+					if not _s3:
+						if num_items(I_CAR) >= 50:
+							unlock(Unlocks.Speed)
+							_s3 = True
+							_clim = 64
+							_w3 = 0.01
 					if not _c0s:
 						if get_ground_type() != G_SOIL:
 							till()
@@ -475,8 +490,9 @@ def _run_3x3():
 						if _c0c >= 3:
 							_c0s = True
 					plant(E_CAR)
-					if num_items(I_WAT) and get_water() < _w3:
-						use_item(I_WAT)
+					if num_items(I_WAT):
+						if get_water() < _w3:
+							use_item(I_WAT)
 				elif num_items(I_CAR) >= _clim:
 					plant(E_BUSH)
 					if not _c0s:
@@ -489,12 +505,14 @@ def _run_3x3():
 						if _c0c >= 3:
 							_c0s = True
 					plant(E_CAR)
-					if num_items(I_WAT) and get_water() < _w3:
-						use_item(I_WAT)
+					if num_items(I_WAT):
+						if get_water() < _w3:
+							use_item(I_WAT)
 			else:
 				if _e == E_CAR:
-					if num_items(I_WAT) and get_water() < _w3:
-						use_item(I_WAT)
+					if num_items(I_WAT):
+						if get_water() < _w3:
+							use_item(I_WAT)
 					if not _c0s:
 						_c0c += 1
 						if _c0c >= 3:
@@ -514,19 +532,22 @@ def _run_3x3():
 							if _c0c >= 3:
 								_c0s = True
 						plant(E_CAR)
-						if num_items(I_WAT) and get_water() < _w3:
-							use_item(I_WAT)
+						if num_items(I_WAT):
+							if get_water() < _w3:
+								use_item(I_WAT)
 				elif not _c0s:
 					_c0c = 0
 			x = 1
 		elif x == 1:
 			if can_harvest():
 				harvest()
-				if not _s3 and num_items(I_CAR) >= 50 and num_items(I_WOOD) >= 50:
-					unlock(Unlocks.Speed)
-					_s3 = True
-					_clim = 64
-					_w3 = 0.01
+				if not _s3:
+					if num_items(I_CAR) >= 50:
+						if num_items(I_WOOD) >= 50:
+							unlock(Unlocks.Speed)
+							_s3 = True
+							_clim = 64
+							_w3 = 0.01
 				plant(E_BUSH)
 			else:
 				_e = get_entity_type()
@@ -534,11 +555,13 @@ def _run_3x3():
 					while not can_harvest():
 						pass
 					harvest()
-					if not _s3 and num_items(I_CAR) >= 50 and num_items(I_WOOD) >= 50:
-						unlock(Unlocks.Speed)
-						_s3 = True
-						_clim = 64
-						_w3 = 0.01
+					if not _s3:
+						if num_items(I_CAR) >= 50:
+							if num_items(I_WOOD) >= 50:
+								unlock(Unlocks.Speed)
+								_s3 = True
+								_clim = 64
+								_w3 = 0.01
 					plant(E_BUSH)
 				elif _e == E_GRASS:
 					harvest()
@@ -548,11 +571,13 @@ def _run_3x3():
 			move(South)
 			if can_harvest():
 				harvest()
-				if not _s3 and num_items(I_CAR) >= 50 and num_items(I_WOOD) >= 50:
-					unlock(Unlocks.Speed)
-					_s3 = True
-					_clim = 64
-					_w3 = 0.01
+				if not _s3:
+					if num_items(I_CAR) >= 50:
+						if num_items(I_WOOD) >= 50:
+							unlock(Unlocks.Speed)
+							_s3 = True
+							_clim = 64
+							_w3 = 0.01
 				plant(E_BUSH)
 			else:
 				_e = get_entity_type()
@@ -560,11 +585,13 @@ def _run_3x3():
 					while not can_harvest():
 						pass
 					harvest()
-					if not _s3 and num_items(I_CAR) >= 50 and num_items(I_WOOD) >= 50:
-						unlock(Unlocks.Speed)
-						_s3 = True
-						_clim = 64
-						_w3 = 0.01
+					if not _s3:
+						if num_items(I_CAR) >= 50:
+							if num_items(I_WOOD) >= 50:
+								unlock(Unlocks.Speed)
+								_s3 = True
+								_clim = 64
+								_w3 = 0.01
 					plant(E_BUSH)
 				elif _e == E_GRASS:
 					harvest()
@@ -574,11 +601,13 @@ def _run_3x3():
 			move(South)
 			if can_harvest():
 				harvest()
-				if not _s3 and num_items(I_CAR) >= 50 and num_items(I_WOOD) >= 50:
-					unlock(Unlocks.Speed)
-					_s3 = True
-					_clim = 64
-					_w3 = 0.01
+				if not _s3:
+					if num_items(I_CAR) >= 50:
+						if num_items(I_WOOD) >= 50:
+							unlock(Unlocks.Speed)
+							_s3 = True
+							_clim = 64
+							_w3 = 0.01
 				plant(E_BUSH)
 			else:
 				_e = get_entity_type()
@@ -586,11 +615,13 @@ def _run_3x3():
 					while not can_harvest():
 						pass
 					harvest()
-					if not _s3 and num_items(I_CAR) >= 50 and num_items(I_WOOD) >= 50:
-						unlock(Unlocks.Speed)
-						_s3 = True
-						_clim = 64
-						_w3 = 0.01
+					if not _s3:
+						if num_items(I_CAR) >= 50:
+							if num_items(I_WOOD) >= 50:
+								unlock(Unlocks.Speed)
+								_s3 = True
+								_clim = 64
+								_w3 = 0.01
 					plant(E_BUSH)
 				elif _e == E_GRASS:
 					harvest()
@@ -631,8 +662,9 @@ def _run_3x3():
 						if get_ground_type() != G_SOIL:
 							till()
 					plant(E_CAR)
-					if num_items(I_WAT) and get_water() < _w3:
-						use_item(I_WAT)
+					if num_items(I_WAT):
+						if get_water() < _w3:
+							use_item(I_WAT)
 				elif num_items(I_CAR) >= 64:
 					plant(E_BUSH)
 				else:
@@ -640,24 +672,28 @@ def _run_3x3():
 						if get_ground_type() != G_SOIL:
 							till()
 					plant(E_CAR)
-					if num_items(I_WAT) and get_water() < _w3:
-						use_item(I_WAT)
+					if num_items(I_WAT):
+						if get_water() < _w3:
+							use_item(I_WAT)
 			else:
 				e = get_entity_type()
 				if e == E_CAR:
-					if num_items(I_WAT) and get_water() < _w3:
-						use_item(I_WAT)
+					if num_items(I_WAT):
+						if get_water() < _w3:
+							use_item(I_WAT)
 				elif not e or e == E_GRASS:
 					if e:
 						harvest()
 					if num_items(I_CAR) >= 64 and num_items(I_WOOD) < 50:
 						plant(E_BUSH)
 					else:
-						if not _c0s and get_ground_type() != G_SOIL:
-							till()
+						if not _c0s:
+							if get_ground_type() != G_SOIL:
+								till()
 						plant(E_CAR)
-						if num_items(I_WAT) and get_water() < _w3:
-							use_item(I_WAT)
+						if num_items(I_WAT):
+							if get_water() < _w3:
+								use_item(I_WAT)
 			move(North)
 			if can_harvest():
 				harvest()
@@ -669,8 +705,9 @@ def _run_3x3():
 						if get_ground_type() != G_SOIL:
 							till()
 					plant(E_CAR)
-					if num_items(I_WAT) and get_water() < _w3:
-						use_item(I_WAT)
+					if num_items(I_WAT):
+						if get_water() < _w3:
+							use_item(I_WAT)
 				elif num_items(I_CAR) >= 64:
 					plant(E_BUSH)
 				else:
@@ -678,24 +715,28 @@ def _run_3x3():
 						if get_ground_type() != G_SOIL:
 							till()
 					plant(E_CAR)
-					if num_items(I_WAT) and get_water() < _w3:
-						use_item(I_WAT)
+					if num_items(I_WAT):
+						if get_water() < _w3:
+							use_item(I_WAT)
 			else:
 				e = get_entity_type()
 				if e == E_CAR:
-					if num_items(I_WAT) and get_water() < _w3:
-						use_item(I_WAT)
+					if num_items(I_WAT):
+						if get_water() < _w3:
+							use_item(I_WAT)
 				elif not e or e == E_GRASS:
 					if e:
 						harvest()
 					if num_items(I_CAR) >= 64 and num_items(I_WOOD) < 50:
 						plant(E_BUSH)
 					else:
-						if not _c0s and get_ground_type() != G_SOIL:
-							till()
+						if not _c0s:
+							if get_ground_type() != G_SOIL:
+								till()
 						plant(E_CAR)
-						if num_items(I_WAT) and get_water() < _w3:
-							use_item(I_WAT)
+						if num_items(I_WAT):
+							if get_water() < _w3:
+								use_item(I_WAT)
 			move(North)
 			if can_harvest():
 				harvest()
@@ -707,8 +748,9 @@ def _run_3x3():
 						if get_ground_type() != G_SOIL:
 							till()
 					plant(E_CAR)
-					if num_items(I_WAT) and get_water() < _w3:
-						use_item(I_WAT)
+					if num_items(I_WAT):
+						if get_water() < _w3:
+							use_item(I_WAT)
 				elif num_items(I_CAR) >= 64:
 					plant(E_BUSH)
 				else:
@@ -716,32 +758,37 @@ def _run_3x3():
 						if get_ground_type() != G_SOIL:
 							till()
 					plant(E_CAR)
-					if num_items(I_WAT) and get_water() < _w3:
-						use_item(I_WAT)
+					if num_items(I_WAT):
+						if get_water() < _w3:
+							use_item(I_WAT)
 			else:
 				e = get_entity_type()
 				if e == E_CAR:
-					if num_items(I_WAT) and get_water() < _w3:
-						use_item(I_WAT)
+					if num_items(I_WAT):
+						if get_water() < _w3:
+							use_item(I_WAT)
 				elif not e or e == E_GRASS:
 					if e:
 						harvest()
 					if num_items(I_CAR) >= 64 and num_items(I_WOOD) < 50:
 						plant(E_BUSH)
 					else:
-						if not _c0s and get_ground_type() != G_SOIL:
-							till()
+						if not _c0s:
+							if get_ground_type() != G_SOIL:
+								till()
 						plant(E_CAR)
-						if num_items(I_WAT) and get_water() < _w3:
-							use_item(I_WAT)
+						if num_items(I_WAT):
+							if get_water() < _w3:
+								use_item(I_WAT)
 			_y = _p2[_y]
 			x = 1
 		elif x == 1:
 			if can_harvest():
 				harvest()
-				if num_items(I_CAR) >= 70 and num_items(I_WOOD) >= 50:
-					unlock(U_TREES)
-					break
+				if num_items(I_CAR) >= 70:
+					if num_items(I_WOOD) >= 50:
+						unlock(U_TREES)
+						break
 				plant(E_BUSH)
 			elif not _c1b:
 				e = get_entity_type()
@@ -753,9 +800,10 @@ def _run_3x3():
 			move(North)
 			if can_harvest():
 				harvest()
-				if num_items(I_CAR) >= 70 and num_items(I_WOOD) >= 50:
-					unlock(U_TREES)
-					break
+				if num_items(I_CAR) >= 70:
+					if num_items(I_WOOD) >= 50:
+						unlock(U_TREES)
+						break
 				plant(E_BUSH)
 			elif not _c1b:
 				e = get_entity_type()
@@ -767,9 +815,10 @@ def _run_3x3():
 			move(North)
 			if can_harvest():
 				harvest()
-				if num_items(I_CAR) >= 70 and num_items(I_WOOD) >= 50:
-					unlock(U_TREES)
-					break
+				if num_items(I_CAR) >= 70:
+					if num_items(I_WOOD) >= 50:
+						unlock(U_TREES)
+						break
 				plant(E_BUSH)
 			elif not _c1b:
 				e = get_entity_type()
@@ -790,9 +839,10 @@ def _run_3x3():
 			if _y == 0:
 				if can_harvest():
 					harvest()
-					if num_items(I_CAR) >= 70 and num_items(I_WOOD) >= 50:
-						unlock(U_TREES)
-						break
+					if num_items(I_CAR) >= 70:
+						if num_items(I_WOOD) >= 50:
+							unlock(U_TREES)
+							break
 					plant(E_BUSH)
 					_b20 = True
 				elif not _b20:
@@ -835,9 +885,10 @@ def _run_3x3():
 				move(North)
 				if can_harvest():
 					harvest()
-					if num_items(I_CAR) >= 70 and num_items(I_WOOD) >= 50:
-						unlock(U_TREES)
-						break
+					if num_items(I_CAR) >= 70:
+						if num_items(I_WOOD) >= 50:
+							unlock(U_TREES)
+							break
 					plant(E_BUSH)
 					_b20 = True
 				elif not _b20:
@@ -852,11 +903,13 @@ def _run_3x3():
 				_y = 2
 			x = 0
 		move(East)
-	if not _g2 and num_items(I_HAY) >= 300:
-		unlock(U_GRASS)
-		_g2 = True
-	if _g2 and num_items(I_HAY) >= 300:
-		unlock(U_TREES)
+	if not _g2:
+		if num_items(I_HAY) >= 300:
+			unlock(U_GRASS)
+			_g2 = True
+	if _g2:
+		if num_items(I_HAY) >= 300:
+			unlock(U_TREES)
 	if num_unlocked(U_TREES) < 2:
 		_go3(2, 2)
 		if get_ground_type() == G_SOIL:
@@ -892,17 +945,20 @@ def _run_3x3():
 					unlock(U_CAR)
 					_c2 = True
 					plant(E_TREE)
-					if num_items(I_WAT) and get_water() < 0.7:
-						use_item(I_WAT)
+					if num_items(I_WAT):
+						if get_water() < 0.7:
+							use_item(I_WAT)
 					move(South)
 					_st = 1
 					break
 				plant(E_TREE)
-				if num_items(I_WAT) and get_water() < 0.7:
-					use_item(I_WAT)
+				if num_items(I_WAT):
+					if get_water() < 0.7:
+						use_item(I_WAT)
 			else:
-				if num_items(I_WAT) and get_water() < 0.7:
-					use_item(I_WAT)
+				if num_items(I_WAT):
+					if get_water() < 0.7:
+						use_item(I_WAT)
 		else:
 			_e = get_entity_type()
 			if _e != E_TREE:
@@ -910,8 +966,9 @@ def _run_3x3():
 					harvest()
 				plant(E_TREE)
 			_t0 = True
-			if num_items(I_WAT) and get_water() < 0.7:
-				use_item(I_WAT)
+			if num_items(I_WAT):
+				if get_water() < 0.7:
+					use_item(I_WAT)
 		move(South)
 		if _t1:
 			if can_harvest():
@@ -949,17 +1006,20 @@ def _run_3x3():
 					unlock(U_CAR)
 					_c2 = True
 					plant(E_TREE)
-					if num_items(I_WAT) and get_water() < 0.7:
-						use_item(I_WAT)
+					if num_items(I_WAT):
+						if get_water() < 0.7:
+							use_item(I_WAT)
 					move(South)
 					_st = 3
 					break
 				plant(E_TREE)
-				if num_items(I_WAT) and get_water() < 0.7:
-					use_item(I_WAT)
+				if num_items(I_WAT):
+					if get_water() < 0.7:
+						use_item(I_WAT)
 			else:
-				if num_items(I_WAT) and get_water() < 0.7:
-					use_item(I_WAT)
+				if num_items(I_WAT):
+					if get_water() < 0.7:
+						use_item(I_WAT)
 		else:
 			_e = get_entity_type()
 			if _e != E_TREE:
@@ -967,8 +1027,9 @@ def _run_3x3():
 					harvest()
 				plant(E_TREE)
 			_t2 = True
-			if num_items(I_WAT) and get_water() < 0.7:
-				use_item(I_WAT)
+			if num_items(I_WAT):
+				if get_water() < 0.7:
+					use_item(I_WAT)
 		move(South)
 		if can_harvest():
 			harvest()
@@ -984,17 +1045,20 @@ def _run_3x3():
 					unlock(U_CAR)
 					_c2 = True
 					plant(E_TREE)
-					if num_items(I_WAT) and get_water() < 0.7:
-						use_item(I_WAT)
+					if num_items(I_WAT):
+						if get_water() < 0.7:
+							use_item(I_WAT)
 					move(West)
 					_st = 5
 					break
 				plant(E_TREE)
-				if num_items(I_WAT) and get_water() < 0.7:
-					use_item(I_WAT)
+				if num_items(I_WAT):
+					if get_water() < 0.7:
+						use_item(I_WAT)
 			else:
-				if num_items(I_WAT) and get_water() < 0.7:
-					use_item(I_WAT)
+				if num_items(I_WAT):
+					if get_water() < 0.7:
+						use_item(I_WAT)
 		else:
 			_e = get_entity_type()
 			if _e != E_TREE:
@@ -1002,25 +1066,34 @@ def _run_3x3():
 					harvest()
 				plant(E_TREE)
 			_t4 = True
-			if num_items(I_WAT) and get_water() < 0.7:
-				use_item(I_WAT)
+			if num_items(I_WAT):
+				if get_water() < 0.7:
+					use_item(I_WAT)
 		move(West)
 		if can_harvest():
 			harvest()
-			if num_items(I_CAR) < 20 and num_items(I_HAY) >= 4 and num_items(I_WOOD) >= 4:
-				if not _c0s and get_ground_type() != G_SOIL:
-					till()
-				plant(E_CAR)
-				if num_items(I_WAT) and get_water() < 0.25:
-					use_item(I_WAT)
+			if num_items(I_CAR) < 20:
+				if num_items(I_HAY) >= 4:
+					if num_items(I_WOOD) >= 4:
+						if not _c0s:
+							if get_ground_type() != G_SOIL:
+								till()
+						plant(E_CAR)
+						if num_items(I_WAT):
+							if get_water() < 0.25:
+								use_item(I_WAT)
 		else:
 			_e = get_entity_type()
-			if _e != E_CAR and num_items(I_CAR) < 20 and num_items(I_HAY) >= 4 and num_items(I_WOOD) >= 4:
-				if _e:
-					harvest()
-				if not _c0s and get_ground_type() != G_SOIL:
-					till()
-				plant(E_CAR)
+			if _e != E_CAR:
+				if num_items(I_CAR) < 20:
+					if num_items(I_HAY) >= 4:
+						if num_items(I_WOOD) >= 4:
+							if _e:
+								harvest()
+							if not _c0s:
+								if get_ground_type() != G_SOIL:
+									till()
+							plant(E_CAR)
 		move(South)
 	_seq6 = ((0, South), (1, West), (2, South), (3, West), (4, West), (5, South))
 	while True:
@@ -1032,25 +1105,32 @@ def _run_3x3():
 		elif _idx == 5:
 			if can_harvest():
 				harvest()
-				if num_items(I_CAR) >= 20 and num_items(I_WOOD) >= 30:
-					unlock(U_EXP)
-					return
-				if num_items(I_CAR) < 20 and num_items(I_HAY) >= 4 and num_items(I_WOOD) >= 4:
-					if not _c0s:
-						if get_ground_type() != G_SOIL:
-							till()
-					plant(E_CAR)
-					if num_items(I_WAT) and get_water() < 0.25:
-						use_item(I_WAT)
+				if num_items(I_CAR) >= 20:
+					if num_items(I_WOOD) >= 30:
+						unlock(U_EXP)
+						return
+				if num_items(I_CAR) < 20:
+					if num_items(I_HAY) >= 4:
+						if num_items(I_WOOD) >= 4:
+							if not _c0s:
+								if get_ground_type() != G_SOIL:
+									till()
+							plant(E_CAR)
+							if num_items(I_WAT):
+								if get_water() < 0.25:
+									use_item(I_WAT)
 			else:
 				_e = get_entity_type()
-				if _e != E_CAR and num_items(I_CAR) < 20 and num_items(I_HAY) >= 4 and num_items(I_WOOD) >= 4:
-					if _e:
-						harvest()
-					if not _c0s:
-						if get_ground_type() != G_SOIL:
-							till()
-					plant(E_CAR)
+				if _e != E_CAR:
+					if num_items(I_CAR) < 20:
+						if num_items(I_HAY) >= 4:
+							if num_items(I_WOOD) >= 4:
+								if _e:
+									harvest()
+								if not _c0s:
+									if get_ground_type() != G_SOIL:
+										till()
+								plant(E_CAR)
 		else:
 			_wt = 0.7
 			if _idx == 1:
@@ -1058,39 +1138,50 @@ def _run_3x3():
 			_want_c = _idx < 2 and num_items(I_CAR) < 20 and num_items(I_HAY) >= 4 and num_items(I_WOOD) >= 4
 			if can_harvest():
 				harvest()
-				if num_items(I_CAR) >= 20 and num_items(I_WOOD) >= 30:
-					unlock(U_EXP)
-					return
+				if num_items(I_CAR) >= 20:
+					if num_items(I_WOOD) >= 30:
+						unlock(U_EXP)
+						return
 				if _want_c:
 					if not _c0s:
 						if get_ground_type() != G_SOIL:
 							till()
 					plant(E_CAR)
-					if num_items(I_WAT) and get_water() < 0.25:
-						use_item(I_WAT)
+					if num_items(I_WAT):
+						if get_water() < 0.25:
+							use_item(I_WAT)
 				else:
 					plant(E_TREE)
-					if _wt > 0 and num_items(I_WAT) and get_water() < _wt:
-						use_item(I_WAT)
+					if _wt > 0:
+						if num_items(I_WAT):
+							if get_water() < _wt:
+								use_item(I_WAT)
 			else:
 				_e = get_entity_type()
 				if _want_c:
-					if _e != E_CAR and _e != E_TREE:
-						if _e:
-							harvest()
-						if not _c0s and get_ground_type() != G_SOIL:
-							till()
-						plant(E_CAR)
-						if num_items(I_WAT) and get_water() < 0.25:
-							use_item(I_WAT)
+					if _e != E_CAR:
+						if _e != E_TREE:
+							if _e:
+								harvest()
+							if not _c0s:
+								if get_ground_type() != G_SOIL:
+									till()
+							plant(E_CAR)
+							if num_items(I_WAT):
+								if get_water() < 0.25:
+									use_item(I_WAT)
 				elif _e != E_TREE:
 					if _e:
 						harvest()
 					plant(E_TREE)
-					if _wt > 0 and num_items(I_WAT) and get_water() < _wt:
-						use_item(I_WAT)
-				elif _wt > 0 and num_items(I_WAT) and get_water() < _wt:
-					use_item(I_WAT)
+					if _wt > 0:
+						if num_items(I_WAT):
+							if get_water() < _wt:
+								use_item(I_WAT)
+				elif _wt > 0:
+					if num_items(I_WAT):
+						if get_water() < _wt:
+							use_item(I_WAT)
 		move(_mv)
 
 if num_unlocked(Unlocks.Expand) < 3:
@@ -1181,6 +1272,8 @@ def power_mini():
 	cnt = 0
 	miss = []
 	nw = n * w
+	nw14 = nw - 14
+	n1 = n - 1
 	cx = get_pos_x()
 	cy = get_pos_y()
 	_bt = n == 4 and num_items(I_PWR) < 1
@@ -1208,12 +1301,14 @@ def power_mini():
 			harvest()
 		if get_ground_type() != G_SOIL:
 			till()
-		if num_items(I_CAR) >= 1 and plant(E_SUN):
-			cnt += 1
-			_bt0 = True
-			wv = get_water()
-			if wv < 0.28 and num_items(I_WAT):
-				use_item(I_WAT)
+		if num_items(I_CAR) >= 1:
+			if plant(E_SUN):
+				cnt += 1
+				_bt0 = True
+				wv = get_water()
+				if wv < 0.28:
+					if num_items(I_WAT):
+						use_item(I_WAT)
 		for _d in _p1:
 			move(_d)
 			if _d == North:
@@ -1243,11 +1338,12 @@ def power_mini():
 				pass
 			harvest()
 			cnt -= 1
-			if num_items(I_CAR) >= 1 and plant(E_SUN):
-				m = measure()
-				cnt += 1
-				wv = get_water()
-				bk[m].append((cx, cy, get_time() + 7.0 / (1 + 4 * wv)))
+			if num_items(I_CAR) >= 1:
+				if plant(E_SUN):
+					m = measure()
+					cnt += 1
+					wv = get_water()
+					bk[m].append((cx, cy, get_time() + 7.0 / (1 + 4 * wv)))
 		for _d in _p2:
 			move(_d)
 			if _d == North:
@@ -1268,9 +1364,11 @@ def power_mini():
 					m = measure()
 					cnt += 1
 					wv = get_water()
-					if m >= 12 and wv < 0.01 and num_items(I_WAT):
-						use_item(I_WAT)
-						wv += 0.25
+					if m >= 12:
+						if wv < 0.01:
+							if num_items(I_WAT):
+								use_item(I_WAT)
+								wv += 0.25
 					bk[m].append((cx, cy, get_time() + 7.0 / (1 + 4 * wv)))
 			else:
 				miss.append((cx, cy))
@@ -1295,51 +1393,58 @@ def power_mini():
 							if _bt:
 								_bt = False
 								_bt0 = True
-								if wv < 0.42 and num_items(I_WAT):
-									use_item(I_WAT)
-									wv += 0.25
+								if wv < 0.42:
+									if num_items(I_WAT):
+										use_item(I_WAT)
+										wv += 0.25
 							else:
-								if m >= 12 and cnt >= nw - 14 and wv < 0.01 and num_items(I_WAT):
-									use_item(I_WAT)
-									wv += 0.25
+								if m >= 12:
+									if cnt >= nw14:
+										if wv < 0.01:
+											if num_items(I_WAT):
+												use_item(I_WAT)
+												wv += 0.25
 								bk[m].append((cx, cy, get_time() + 7.0 / (1 + 4 * wv)))
 					else:
 						miss.append((cx, cy))
-				if k < n - 1:
+				if k < n1:
 					move(North)
 					if _ny:
 						cy = _ny[cy]
 					else:
 						cy = (cy + 1) % n
-			if _bt0 and i == 0:
-				move(North)
-				cy = (cy + 1) % n
-				while not can_harvest():
-					pass
-				harvest()
-				cnt -= 1
-				if num_items(I_CAR) >= 1 and plant(E_SUN):
+			if _bt0:
+				if i == 0:
+					move(North)
+					cy = (cy + 1) % n
+					while not can_harvest():
+						pass
+					harvest()
+					cnt -= 1
+					if num_items(I_CAR) >= 1:
+						if plant(E_SUN):
+							m = measure()
+							cnt += 1
+							wv = get_water()
+							bk[m].append((cx, cy, get_time() + 7.0 / (1 + 4 * wv)))
+			if i < w - 1:
+				move(East)
+				cx = (cx + 1) % w
+	if miss:
+		if cnt < nw:
+			for mx, my in miss:
+				if cnt >= nw or num_items(I_CAR) < 1:
+					break
+				go_n(mx, my, n)
+				cx = mx
+				cy = my
+				if get_ground_type() != G_SOIL:
+					till()
+				if plant(E_SUN):
 					m = measure()
 					cnt += 1
 					wv = get_water()
 					bk[m].append((cx, cy, get_time() + 7.0 / (1 + 4 * wv)))
-			if i < w - 1:
-				move(East)
-				cx = (cx + 1) % w
-	if miss and cnt < nw:
-		for mx, my in miss:
-			if cnt >= nw or num_items(I_CAR) < 1:
-				break
-			go_n(mx, my, n)
-			cx = mx
-			cy = my
-			if get_ground_type() != G_SOIL:
-				till()
-			if plant(E_SUN):
-				m = measure()
-				cnt += 1
-				wv = get_water()
-				bk[m].append((cx, cy, get_time() + 7.0 / (1 + 4 * wv)))
 	if n == 4:
 		dxt = (0, 1, 2, 1)
 	elif n == 6:
@@ -1396,23 +1501,28 @@ def power_mini():
 				move(_d)
 		cx = mx
 		cy = my
-		if not can_harvest() and num_items(I_WAT):
-			use_item(I_WAT)
-		while not can_harvest():
-			pass
+		if not can_harvest():
+			if num_items(I_WAT):
+				use_item(I_WAT)
+			while not can_harvest():
+				pass
 		harvest()
 		cnt -= 1
-		if _rep > 0 and num_items(I_CAR) >= 1 and plant(E_SUN):
-			_rep -= 1
-			_m2 = measure()
-			cnt += 1
-			if _m2 > m:
-				m = _m2
-			_wv2 = get_water()
-			if _m2 >= 12 and _wv2 < 0.45 and num_items(I_WAT):
-				use_item(I_WAT)
-				_wv2 += 0.25
-			bk[_m2].append((cx, cy, get_time() + 7.0 / (1 + 4 * _wv2)))
+		if _rep > 0:
+			if num_items(I_CAR) >= 1:
+				if plant(E_SUN):
+					_rep -= 1
+					_m2 = measure()
+					cnt += 1
+					if _m2 > m:
+						m = _m2
+					_wv2 = get_water()
+					if _m2 >= 12:
+						if _wv2 < 0.45:
+							if num_items(I_WAT):
+								use_item(I_WAT)
+								_wv2 += 0.25
+					bk[_m2].append((cx, cy, get_time() + 7.0 / (1 + 4 * _wv2)))
 
 PM_LO = 10
 PM_MIN = 10
@@ -1461,44 +1571,55 @@ def _run_4x4():
 							unlock(U_CAR)
 							_c3 = True
 						plant(E_TREE)
-					if not _c3 and num_items(I_WAT) and get_water() < 0.55:
-						use_item(I_WAT)
+					if not _c3:
+						if num_items(I_WAT):
+							if get_water() < 0.55:
+								use_item(I_WAT)
 					move(East)
 					if can_harvest():
 						harvest()
 					move(North)
 					if can_harvest():
 						harvest()
-						if not _c3 and num_items(I_WOOD) >= 1250:
-							unlock(U_CAR)
-							_c3 = True
+						if not _c3:
+							if num_items(I_WOOD) >= 1250:
+								unlock(U_CAR)
+								_c3 = True
 						plant(E_TREE)
-					if not _c3 and num_items(I_WAT) and get_water() < 0.55:
-						use_item(I_WAT)
+					if not _c3:
+						if num_items(I_WAT):
+							if get_water() < 0.55:
+								use_item(I_WAT)
 					move(East)
 					if can_harvest():
 						harvest()
 					move(North)
 					if can_harvest():
 						harvest()
-						if not _c3 and num_items(I_WOOD) >= 1250:
-							unlock(U_CAR)
-							_c3 = True
+						if not _c3:
+							if num_items(I_WOOD) >= 1250:
+								unlock(U_CAR)
+								_c3 = True
 						plant(E_TREE)
-					if not _c3 and num_items(I_WAT) and get_water() < 0.55:
-						use_item(I_WAT)
+					if not _c3:
+						if num_items(I_WAT):
+							if get_water() < 0.55:
+								use_item(I_WAT)
 					move(East)
 					if can_harvest():
 						harvest()
 					move(North)
 					if can_harvest():
 						harvest()
-						if not _c3 and num_items(I_WOOD) >= 1250:
-							unlock(U_CAR)
-							_c3 = True
+						if not _c3:
+							if num_items(I_WOOD) >= 1250:
+								unlock(U_CAR)
+								_c3 = True
 						plant(E_TREE)
-					if not _c3 and num_items(I_WAT) and get_water() < 0.55:
-						use_item(I_WAT)
+					if not _c3:
+						if num_items(I_WAT):
+							if get_water() < 0.55:
+								use_item(I_WAT)
 					move(East)
 					if can_harvest():
 						harvest()
@@ -1507,27 +1628,32 @@ def _run_4x4():
 					for _s4 in _r4s:
 						if can_harvest():
 							harvest()
-							if not _c3 and num_items(I_WOOD) >= 1250:
-								unlock(U_CAR)
-								_c3 = True
+							if not _c3:
+								if num_items(I_WOOD) >= 1250:
+									unlock(U_CAR)
+									_c3 = True
 							plant(E_TREE)
-							if not _d0a and not _d0t[_s4]:
+							if not _d0a:
+								if not _d0t[_s4]:
+									_d0t[_s4] = True
+									_d0tc += 1
+									if _d0tc >= 4:
+										_d0a = True
+						elif not _d0a:
+							if not _d0t[_s4]:
+								_e = get_entity_type()
+								if _e != E_TREE:
+									if _e:
+										harvest()
+									plant(E_TREE)
 								_d0t[_s4] = True
 								_d0tc += 1
 								if _d0tc >= 4:
 									_d0a = True
-						elif not _d0a and not _d0t[_s4]:
-							_e = get_entity_type()
-							if _e != E_TREE:
-								if _e:
-									harvest()
-								plant(E_TREE)
-							_d0t[_s4] = True
-							_d0tc += 1
-							if _d0tc >= 4:
-								_d0a = True
-						if not _c3 and num_items(I_WAT) and get_water() < 0.55:
-							use_item(I_WAT)
+						if not _c3:
+							if num_items(I_WAT):
+								if get_water() < 0.55:
+									use_item(I_WAT)
 						move(East)
 						if _d3c:
 							if can_harvest():
@@ -1553,132 +1679,159 @@ def _run_4x4():
 							unlock(U_CAR)
 							_c3 = True
 						plant(E_TREE)
-					if not _c3 and num_items(I_WAT) and get_water() < 0.55:
-						use_item(I_WAT)
+					if not _c3:
+						if num_items(I_WAT):
+							if get_water() < 0.55:
+								use_item(I_WAT)
 					move(North)
 					if not _c3 or num_items(I_WOOD) >= 4:
 						if can_harvest():
 							harvest()
 							plant(E_CAR)
 						if _c3:
-							if num_items(I_WAT) and get_water() < 0.3:
-								use_item(I_WAT)
+							if num_items(I_WAT):
+								if get_water() < 0.3:
+									use_item(I_WAT)
 					move(East)
 					if can_harvest():
 						harvest()
-						if not _c3 and num_items(I_WOOD) >= 1250:
-							unlock(U_CAR)
-							_c3 = True
+						if not _c3:
+							if num_items(I_WOOD) >= 1250:
+								unlock(U_CAR)
+								_c3 = True
 						plant(E_TREE)
-					if not _c3 and num_items(I_WAT) and get_water() < 0.55:
-						use_item(I_WAT)
+					if not _c3:
+						if num_items(I_WAT):
+							if get_water() < 0.55:
+								use_item(I_WAT)
 					move(North)
 					if not _c3 or num_items(I_WOOD) >= 4:
 						if can_harvest():
 							harvest()
 							plant(E_CAR)
 						if _c3:
-							if num_items(I_WAT) and get_water() < 0.3:
-								use_item(I_WAT)
+							if num_items(I_WAT):
+								if get_water() < 0.3:
+									use_item(I_WAT)
 					move(East)
 					if can_harvest():
 						harvest()
-						if not _c3 and num_items(I_WOOD) >= 1250:
-							unlock(U_CAR)
-							_c3 = True
+						if not _c3:
+							if num_items(I_WOOD) >= 1250:
+								unlock(U_CAR)
+								_c3 = True
 						plant(E_TREE)
-					if not _c3 and num_items(I_WAT) and get_water() < 0.55:
-						use_item(I_WAT)
+					if not _c3:
+						if num_items(I_WAT):
+							if get_water() < 0.55:
+								use_item(I_WAT)
 					move(North)
 					if not _c3 or num_items(I_WOOD) >= 4:
 						if can_harvest():
 							harvest()
 							plant(E_CAR)
 						if _c3:
-							if num_items(I_WAT) and get_water() < 0.3:
-								use_item(I_WAT)
+							if num_items(I_WAT):
+								if get_water() < 0.3:
+									use_item(I_WAT)
 					move(East)
 					if can_harvest():
 						harvest()
-						if not _c3 and num_items(I_WOOD) >= 1250:
-							unlock(U_CAR)
-							_c3 = True
+						if not _c3:
+							if num_items(I_WOOD) >= 1250:
+								unlock(U_CAR)
+								_c3 = True
 						plant(E_TREE)
-					if not _c3 and num_items(I_WAT) and get_water() < 0.55:
-						use_item(I_WAT)
+					if not _c3:
+						if num_items(I_WAT):
+							if get_water() < 0.55:
+								use_item(I_WAT)
 					move(North)
 					if not _c3 or num_items(I_WOOD) >= 4:
 						if can_harvest():
 							harvest()
 							plant(E_CAR)
 						if _c3:
-							if num_items(I_WAT) and get_water() < 0.3:
-								use_item(I_WAT)
+							if num_items(I_WAT):
+								if get_water() < 0.3:
+									use_item(I_WAT)
 					move(East)
 				else:
 					for _s4 in _r4s:
 						if can_harvest():
 							harvest()
-							if not _c3 and num_items(I_WOOD) >= 1250:
-								unlock(U_CAR)
-								_c3 = True
+							if not _c3:
+								if num_items(I_WOOD) >= 1250:
+									unlock(U_CAR)
+									_c3 = True
 							plant(E_TREE)
-							if not _d0a and not _d0t[_s4]:
+							if not _d0a:
+								if not _d0t[_s4]:
+									_d0t[_s4] = True
+									_d0tc += 1
+									if _d0tc >= 4:
+										_d0a = True
+						elif not _d0a:
+							if not _d0t[_s4]:
+								_e = get_entity_type()
+								if _e != E_TREE:
+									if _e:
+										harvest()
+									plant(E_TREE)
 								_d0t[_s4] = True
 								_d0tc += 1
 								if _d0tc >= 4:
 									_d0a = True
-						elif not _d0a and not _d0t[_s4]:
-							_e = get_entity_type()
-							if _e != E_TREE:
-								if _e:
-									harvest()
-								plant(E_TREE)
-							_d0t[_s4] = True
-							_d0tc += 1
-							if _d0tc >= 4:
-								_d0a = True
-						if not _c3 and num_items(I_WAT) and get_water() < 0.55:
-							use_item(I_WAT)
+						if not _c3:
+							if num_items(I_WAT):
+								if get_water() < 0.55:
+									use_item(I_WAT)
 						move(North)
 						_sc = 2
 						if _c3:
 							_sc = 4
-						if num_items(I_HAY) >= _sc and num_items(I_WOOD) >= _sc:
-							if can_harvest():
-								harvest()
-								if not _d1a and not _d1s[_s4]:
-									if get_ground_type() != G_SOIL:
-										till()
-									_d1s[_s4] = True
-									_d1c += 1
-									if _d1c >= 4:
-										_d1a = True
-								plant(E_CAR)
-								if not _d1pa and not _d1p[_s4]:
-									_d1p[_s4] = True
-									_d1pc += 1
-									if _d1pc >= 4:
-										_d1pa = True
-							elif not _d1pa and not _d1p[_s4]:
-								_e = get_entity_type()
-								if _e != E_CAR:
-									if _e:
-										harvest()
-									if not _d1a and not _d1s[_s4]:
-										if get_ground_type() != G_SOIL:
-											till()
-										_d1s[_s4] = True
-										_d1c += 1
-										if _d1c >= 4:
-											_d1a = True
+						if num_items(I_HAY) >= _sc:
+							if num_items(I_WOOD) >= _sc:
+								if can_harvest():
+									harvest()
+									if not _d1a:
+										if not _d1s[_s4]:
+											if get_ground_type() != G_SOIL:
+												till()
+											_d1s[_s4] = True
+											_d1c += 1
+											if _d1c >= 4:
+												_d1a = True
 									plant(E_CAR)
-								_d1p[_s4] = True
-								_d1pc += 1
-								if _d1pc >= 4:
-									_d1pa = True
-							if _c3 and get_water() < 0.3 and num_items(I_WAT) >= 1:
-								use_item(I_WAT)
+									if not _d1pa:
+										if not _d1p[_s4]:
+											_d1p[_s4] = True
+											_d1pc += 1
+											if _d1pc >= 4:
+												_d1pa = True
+								elif not _d1pa:
+									if not _d1p[_s4]:
+										_e = get_entity_type()
+										if _e != E_CAR:
+											if _e:
+												harvest()
+											if not _d1a:
+												if not _d1s[_s4]:
+													if get_ground_type() != G_SOIL:
+														till()
+													_d1s[_s4] = True
+													_d1c += 1
+													if _d1c >= 4:
+														_d1a = True
+											plant(E_CAR)
+										_d1p[_s4] = True
+										_d1pc += 1
+										if _d1pc >= 4:
+											_d1pa = True
+								if _c3:
+									if get_water() < 0.3:
+										if num_items(I_WAT) >= 1:
+											use_item(I_WAT)
 						move(East)
 		_done_m = False
 		_sun = False
@@ -1760,8 +1913,9 @@ def _run_4x4():
 									_done_m = True
 									break
 							plant(E_CAR)
-						if num_items(I_WAT) and get_water() < 0.3:
-							use_item(I_WAT)
+						if num_items(I_WAT):
+							if get_water() < 0.3:
+								use_item(I_WAT)
 					move(East)
 					if can_harvest():
 						harvest()
@@ -1799,8 +1953,9 @@ def _run_4x4():
 									_done_m = True
 									break
 							plant(E_CAR)
-						if num_items(I_WAT) and get_water() < 0.3:
-							use_item(I_WAT)
+						if num_items(I_WAT):
+							if get_water() < 0.3:
+								use_item(I_WAT)
 					move(East)
 					if can_harvest():
 						harvest()
@@ -1838,8 +1993,9 @@ def _run_4x4():
 									_done_m = True
 									break
 							plant(E_CAR)
-						if num_items(I_WAT) and get_water() < 0.3:
-							use_item(I_WAT)
+						if num_items(I_WAT):
+							if get_water() < 0.3:
+								use_item(I_WAT)
 					move(East)
 					if can_harvest():
 						harvest()
@@ -1877,8 +2033,9 @@ def _run_4x4():
 									_done_m = True
 									break
 							plant(E_CAR)
-						if num_items(I_WAT) and get_water() < 0.3:
-							use_item(I_WAT)
+						if num_items(I_WAT):
+							if get_water() < 0.3:
+								use_item(I_WAT)
 					move(East)
 				else:
 					for _s4 in _r4s:
@@ -1899,46 +2056,53 @@ def _run_4x4():
 									break
 							plant(E_TREE)
 						move(North)
-						if num_items(I_HAY) >= 4 and num_items(I_WOOD) >= 4:
-							if can_harvest():
-								harvest()
-								if _g3 and num_items(I_CAR) >= 540:
-									unlock(U_SUN)
-									_sun = True
-									_done_m = True
-									break
-								if not _d1a and not _d1s[_s4]:
-									if get_ground_type() != G_SOIL:
-										till()
-									_d1s[_s4] = True
-									_d1c += 1
-									if _d1c >= 4:
-										_d1a = True
-								plant(E_CAR)
-								if not _d1pa and not _d1p[_s4]:
-									_d1p[_s4] = True
-									_d1pc += 1
-									if _d1pc >= 4:
-										_d1pa = True
-							elif not _d1pa and not _d1p[_s4]:
-								_e = get_entity_type()
-								if _e != E_CAR:
-									if _e:
-										harvest()
-									if not _d1a and not _d1s[_s4]:
-										if get_ground_type() != G_SOIL:
-											till()
-										_d1s[_s4] = True
-										_d1c += 1
-										if _d1c >= 4:
-											_d1a = True
+						if num_items(I_HAY) >= 4:
+							if num_items(I_WOOD) >= 4:
+								if can_harvest():
+									harvest()
+									if _g3:
+										if num_items(I_CAR) >= 540:
+											unlock(U_SUN)
+											_sun = True
+											_done_m = True
+											break
+									if not _d1a:
+										if not _d1s[_s4]:
+											if get_ground_type() != G_SOIL:
+												till()
+											_d1s[_s4] = True
+											_d1c += 1
+											if _d1c >= 4:
+												_d1a = True
 									plant(E_CAR)
-								_d1p[_s4] = True
-								_d1pc += 1
-								if _d1pc >= 4:
-									_d1pa = True
-							if num_items(I_WAT) and get_water() < 0.3:
-								use_item(I_WAT)
+									if not _d1pa:
+										if not _d1p[_s4]:
+											_d1p[_s4] = True
+											_d1pc += 1
+											if _d1pc >= 4:
+												_d1pa = True
+								elif not _d1pa:
+									if not _d1p[_s4]:
+										_e = get_entity_type()
+										if _e != E_CAR:
+											if _e:
+												harvest()
+											if not _d1a:
+												if not _d1s[_s4]:
+													if get_ground_type() != G_SOIL:
+														till()
+													_d1s[_s4] = True
+													_d1c += 1
+													if _d1c >= 4:
+														_d1a = True
+											plant(E_CAR)
+										_d1p[_s4] = True
+										_d1pc += 1
+										if _d1pc >= 4:
+											_d1pa = True
+								if num_items(I_WAT):
+									if get_water() < 0.3:
+										use_item(I_WAT)
 						move(East)
 		if not _sun:
 			if not _d1a:
@@ -1961,30 +2125,33 @@ def _run_4x4():
 							if _iw < 4:
 								plant(E_TREE)
 							elif num_items(I_HAY) >= 4:
-								if not _d0a and not _d0s[_s4]:
-									if get_ground_type() != G_SOIL:
-										till()
-									_d0s[_s4] = True
-									_d0c += 1
-									if _d0c >= 4:
-										_d0a = True
-								plant(E_CAR)
-						else:
-							_e = get_entity_type()
-							if _e != E_CAR and (_e != E_TREE or num_items(I_WOOD) >= 4):
-								if _e:
-									harvest()
-								if num_items(I_WOOD) < 4:
-									plant(E_TREE)
-								elif num_items(I_HAY) >= 4:
-									if not _d0a and not _d0s[_s4]:
+								if not _d0a:
+									if not _d0s[_s4]:
 										if get_ground_type() != G_SOIL:
 											till()
 										_d0s[_s4] = True
 										_d0c += 1
 										if _d0c >= 4:
 											_d0a = True
-									plant(E_CAR)
+								plant(E_CAR)
+						else:
+							_e = get_entity_type()
+							if _e != E_CAR:
+								if (_e != E_TREE or num_items(I_WOOD) >= 4):
+									if _e:
+										harvest()
+									if num_items(I_WOOD) < 4:
+										plant(E_TREE)
+									elif num_items(I_HAY) >= 4:
+										if not _d0a:
+											if not _d0s[_s4]:
+												if get_ground_type() != G_SOIL:
+													till()
+												_d0s[_s4] = True
+												_d0c += 1
+												if _d0c >= 4:
+													_d0a = True
+										plant(E_CAR)
 						move(East)
 						if _d3c:
 							if can_harvest():
@@ -2067,24 +2234,28 @@ def _run_4x4():
 								plant(E_CAR)
 						else:
 							_e = get_entity_type()
-							if _e != E_CAR and num_items(I_WOOD) >= 4:
-								if _e:
-									harvest()
-								if not _d1a:
-									if not _d1s[_s4]:
-										if get_ground_type() != G_SOIL:
-											till()
-										_d1s[_s4] = True
-										_d1c += 1
-										if _d1c >= 4:
-											_d1a = True
-								plant(E_CAR)
+							if _e != E_CAR:
+								if num_items(I_WOOD) >= 4:
+									if _e:
+										harvest()
+									if not _d1a:
+										if not _d1s[_s4]:
+											if get_ground_type() != G_SOIL:
+												till()
+											_d1s[_s4] = True
+											_d1c += 1
+											if _d1c >= 4:
+												_d1a = True
+									plant(E_CAR)
 						move(East)
-	if num_unlocked(U_SUN) > 0 and num_unlocked(U_EXP) < 4 and num_items(I_PWR) < PM_LO:
-		power_mini()
+	if num_unlocked(U_SUN) > 0:
+		if num_unlocked(U_EXP) < 4:
+			if num_items(I_PWR) < PM_LO:
+				power_mini()
 
-if num_unlocked(U_EXP) == 3 and (num_unlocked(U_SUN) == 0 or num_items(I_PWR) < PM_LO):
-	_run_4x4()
+if num_unlocked(U_EXP) == 3:
+	if (num_unlocked(U_SUN) == 0 or num_items(I_PWR) < PM_LO):
+		_run_4x4()
 def drones():
 	return min(max_drones(), width())
 
@@ -2362,19 +2533,25 @@ def mixed_job(i, d, need, flags):
 	if lp:
 		goal = NEED[2]
 	need_vars()
-	if POLY and (d >= 16 or (d == 4 and n == 8 and lp and len(goal) == 1 and I_CAR in goal)):
-		return mixed_blk(i, d, n, w, lp, goal)
+	if POLY:
+		if (d >= 16 or (d == 4 and n == 8 and lp and len(goal) == 1 and I_CAR in goal)):
+			return mixed_blk(i, d, n, w, lp, goal)
 	if POLY or d > 1:
 		cl = my_cols(i, d)
 		m = len(cl)
 		lp = d >= 2 and lp
 		set_yld()
 		k = 0
-		if lp and len(flags) > 2 and flags[2] != None and len(flags[2]) == d and flags[2][i][1] == POLY:
-			k = flags[2][i][0]
+		if lp:
+			if len(flags) > 2:
+				if flags[2] != None:
+					if len(flags[2]) == d:
+						if flags[2][i][1] == POLY:
+							k = flags[2][i][0]
 		pi = -1
-		if lp and len(flags) > 3:
-			pi = flags[3]
+		if lp:
+			if len(flags) > 3:
+				pi = flags[3]
 		return mixed_ham(cl, m, n, k, lp, goal, POLY, pi, i, d)
 	# one drone, no polyculture: pass after pass until the current unlock is affordable;
 	# a torus walk (n - 1 steps north per column, then east) visits n * n cells in n * n moves
@@ -2409,375 +2586,400 @@ def mixed_job(i, d, need, flags):
 		move(East)
 		x = (x + 1) % w
 	# Fast paths for n == 3, 4, 6 (99% of 1-drone time!)
-	if (n == 4 or n == 6) and w == n:
-		par0 = (x + y) % 2 == 0
-		pi1 = -1
-		if len(flags) > 3:
-			pi1 = flags[3]
-		is4 = n == 4
-		u_g2 = num_unlocked(U_GRASS) >= 2
-		col_it = CI_6
-		if is4:
-			col_it = CI_4
-		elif NV6 == 500:
-			go_n(0, 0, 6)
-			_wk = ((2, North, 1, 0), (1, North, 0, 0), (2, North, 1, 0), (1, East, 0, 1), (2, South, 1, 0), (1, South, 0, 2), (1, South, 1, 3), (1, East, 0, 4), (1, North, 1, 5), (1, North, 0, 6), (2, North, 1, 0), (1, East, 0, 7), (1, South, 1, 8), (1, South, 0, 9), (2, South, 1, 0), (1, East, 0, 10), (0, North, 1, 0), (0, North, 0, 0), (0, North, 1, 0), (1, East, 0, 11), (2, South, 1, 0), (0, South, 0, 0), (0, South, 1, 0), (0, East, 0, 0))
-			_cs = [False, False, False, False, False, False, False, False, False, False, False, False]
-			_c_cnt = 0
-			_c_all = False
-			_s4d = False
-			_f1d = False
-			_fl5_12 = FL5 * 12
-			_fl4_12 = FL4 * 12
-			while not _s4d:
-				_hw_ok = num_items(I_HAY) >= _fl5_12 and num_items(I_WOOD) >= _fl4_12
-				for _ct, _mv, _ev, _ci in _wk:
-					if _ct == 1:
-						if not _s4d:
+	if (n == 4 or n == 6):
+		if w == n:
+			par0 = (x + y) % 2 == 0
+			pi1 = -1
+			if len(flags) > 3:
+				pi1 = flags[3]
+			is4 = n == 4
+			u_g2 = num_unlocked(U_GRASS) >= 2
+			col_it = CI_6
+			if is4:
+				col_it = CI_4
+			elif NV6 == 500:
+				go_n(0, 0, 6)
+				_wk = ((2, North, 1, 0), (1, North, 0, 0), (2, North, 1, 0), (1, East, 0, 1), (2, South, 1, 0), (1, South, 0, 2), (1, South, 1, 3), (1, East, 0, 4), (1, North, 1, 5), (1, North, 0, 6), (2, North, 1, 0), (1, East, 0, 7), (1, South, 1, 8), (1, South, 0, 9), (2, South, 1, 0), (1, East, 0, 10), (0, North, 1, 0), (0, North, 0, 0), (0, North, 1, 0), (1, East, 0, 11), (2, South, 1, 0), (0, South, 0, 0), (0, South, 1, 0), (0, East, 0, 0))
+				_cs = [False, False, False, False, False, False, False, False, False, False, False, False]
+				_c_cnt = 0
+				_c_all = False
+				_s4d = False
+				_f1d = False
+				_fl5_12 = FL5 * 12
+				_fl4_12 = FL4 * 12
+				while not _s4d:
+					_hw_ok = num_items(I_HAY) >= _fl5_12 and num_items(I_WOOD) >= _fl4_12
+					for _ct, _mv, _ev, _ci in _wk:
+						if _ct == 1:
+							if not _s4d:
+								if can_harvest():
+									harvest()
+									if num_items(I_CAR) >= 500:
+										buy(Unlocks.Speed)
+										_s4d = True
+										if num_items(I_WOOD) >= 500:
+											buy(Unlocks.Fertilizer)
+											_f1d = True
+											break
+									elif _hw_ok or (num_items(I_HAY) >= FL5 and num_items(I_WOOD) >= FL4):
+										if not _c_all:
+											if not _cs[_ci]:
+												if get_ground_type() != G_SOIL:
+													till()
+												_cs[_ci] = True
+												_c_cnt += 1
+												if _c_cnt >= 12:
+													_c_all = True
+										plant(E_CAR)
+								else:
+									_e = get_entity_type()
+									if _e != E_CAR:
+										if (not _e or _e == E_GRASS):
+											if (_hw_ok or (num_items(I_HAY) >= FL5 and num_items(I_WOOD) >= FL4)):
+												if _e:
+													harvest()
+												if not _c_all:
+													if not _cs[_ci]:
+														if get_ground_type() != G_SOIL:
+															till()
+														_cs[_ci] = True
+														_c_cnt += 1
+														if _c_cnt >= 12:
+															_c_all = True
+												plant(E_CAR)
+							else:
+								if can_harvest():
+									harvest()
+									if _ev:
+										plant(E_TREE)
+									else:
+										plant(E_BUSH)
+						elif _ct == 2:
 							if can_harvest():
 								harvest()
-								if num_items(I_CAR) >= 500:
-									buy(Unlocks.Speed)
-									_s4d = True
+								if _s4d:
 									if num_items(I_WOOD) >= 500:
 										buy(Unlocks.Fertilizer)
 										_f1d = True
 										break
-								elif _hw_ok or (num_items(I_HAY) >= FL5 and num_items(I_WOOD) >= FL4):
-									if not _c_all:
-										if not _cs[_ci]:
-											if get_ground_type() != G_SOIL:
-												till()
-											_cs[_ci] = True
-											_c_cnt += 1
-											if _c_cnt >= 12:
-												_c_all = True
-									plant(E_CAR)
+								if plant(E_TREE):
+									if num_items(I_WAT):
+										if get_water() < WT_LO:
+											use_item(I_WAT)
 							else:
 								_e = get_entity_type()
-								if _e != E_CAR and (not _e or _e == E_GRASS) and (_hw_ok or (num_items(I_HAY) >= FL5 and num_items(I_WOOD) >= FL4)):
-									if _e:
-										harvest()
-									if not _c_all:
-										if not _cs[_ci]:
-											if get_ground_type() != G_SOIL:
-												till()
-											_cs[_ci] = True
-											_c_cnt += 1
-											if _c_cnt >= 12:
-												_c_all = True
-									plant(E_CAR)
+								if _e != E_TREE:
+									if (not _e or _e == E_GRASS):
+										if _e:
+											harvest()
+										if plant(E_TREE):
+											if num_items(I_WAT):
+												if get_water() < WT_LO:
+													use_item(I_WAT)
 						else:
+							if can_harvest():
+								harvest()
+						move(_mv)
+				while not _f1d:
+					for _ct, _mv, _ev, _ci in _wk:
+						if _ct == 1:
 							if can_harvest():
 								harvest()
 								if _ev:
 									plant(E_TREE)
 								else:
 									plant(E_BUSH)
-					elif _ct == 2:
-						if can_harvest():
-							harvest()
-							if _s4d and num_items(I_WOOD) >= 500:
-								buy(Unlocks.Fertilizer)
-								_f1d = True
-								break
-							if plant(E_TREE):
-								if num_items(I_WAT) and get_water() < WT_LO:
-									use_item(I_WAT)
-						else:
-							_e = get_entity_type()
-							if _e != E_TREE and (not _e or _e == E_GRASS):
-								if _e:
-									harvest()
+						elif _ct == 2:
+							if can_harvest():
+								harvest()
+								if num_items(I_WOOD) >= 500:
+									buy(Unlocks.Fertilizer)
+									_f1d = True
+									break
 								if plant(E_TREE):
-									if num_items(I_WAT) and get_water() < WT_LO:
-										use_item(I_WAT)
-					else:
-						if can_harvest():
-							harvest()
-					move(_mv)
-			while not _f1d:
-				for _ct, _mv, _ev, _ci in _wk:
-					if _ct == 1:
-						if can_harvest():
-							harvest()
-							if _ev:
-								plant(E_TREE)
+									if num_items(I_WAT):
+										if get_water() < WT_LO:
+											use_item(I_WAT)
 							else:
-								plant(E_BUSH)
-					elif _ct == 2:
-						if can_harvest():
-							harvest()
-							if num_items(I_WOOD) >= 500:
-								buy(Unlocks.Fertilizer)
-								_f1d = True
-								break
-							if plant(E_TREE):
-								if num_items(I_WAT) and get_water() < WT_LO:
-									use_item(I_WAT)
+								_e = get_entity_type()
+								if _e != E_TREE:
+									if (not _e or _e == E_GRASS):
+										if _e:
+											harvest()
+										if plant(E_TREE):
+											if num_items(I_WAT):
+												if get_water() < WT_LO:
+													use_item(I_WAT)
 						else:
-							_e = get_entity_type()
-							if _e != E_TREE and (not _e or _e == E_GRASS):
-								if _e:
-									harvest()
-								if plant(E_TREE):
-									if num_items(I_WAT) and get_water() < WT_LO:
-										use_item(I_WAT)
-					else:
+							if can_harvest():
+								harvest()
+						move(_mv)
+				go_n(1, 1, 6)
+				_e = get_entity_type()
+				if _e != E_TREE:
+					if _e:
+						harvest()
+					plant(E_TREE)
+				move(East)
+				move(South)
+				_e = get_entity_type()
+				if _e != E_TREE:
+					if _e:
+						harvest()
+					plant(E_TREE)
+				move(East)
+				move(East)
+				_e = get_entity_type()
+				if _e != E_TREE:
+					if _e:
+						harvest()
+					plant(E_TREE)
+				move(East)
+				move(North)
+				_e = get_entity_type()
+				if _e != E_TREE:
+					if _e:
+						harvest()
+					plant(E_TREE)
+				move(North)
+				_e = get_entity_type()
+				if _e != E_BUSH:
+					if _e:
+						harvest()
+					plant(E_BUSH)
+				move(West)
+				_e = get_entity_type()
+				if _e != E_TREE:
+					if _e:
+						harvest()
+					plant(E_TREE)
+				move(North)
+				move(North)
+				_e = get_entity_type()
+				if _e != E_TREE:
+					if _e:
+						harvest()
+					plant(E_TREE)
+				move(East)
+				move(North)
+				_e = get_entity_type()
+				if _e != E_TREE:
+					if _e:
+						harvest()
+					plant(E_TREE)
+				move(West)
+				move(West)
+				_e = get_entity_type()
+				if _e != E_TREE:
+					if _e:
+						harvest()
+					plant(E_TREE)
+				move(West)
+				_e = get_entity_type()
+				if _e != E_BUSH:
+					if _e:
+						harvest()
+					plant(E_BUSH)
+				move(West)
+				_e = get_entity_type()
+				if _e != E_TREE:
+					if _e:
+						harvest()
+					plant(E_TREE)
+				move(West)
+				move(South)
+				_e = get_entity_type()
+				if _e != E_TREE:
+					if _e:
+						harvest()
+					plant(E_TREE)
+				move(East)
+				_e = get_entity_type()
+				if _e != E_BUSH:
+					if _e:
+						harvest()
+					plant(E_BUSH)
+				move(East)
+				_e = get_entity_type()
+				if _e != E_TREE:
+					if _e:
+						harvest()
+					plant(E_TREE)
+				move(East)
+				_e = get_entity_type()
+				if _e != E_BUSH:
+					if _e:
+						harvest()
+					plant(E_BUSH)
+				move(South)
+				_e = get_entity_type()
+				if _e != E_TREE:
+					if _e:
+						harvest()
+					plant(E_TREE)
+				move(West)
+				_m22 = (West, South, East, North)
+				for _d22 in _m22:
+					_e = get_entity_type()
+					if _e:
+						if _e != E_GRASS:
+							harvest()
+					if get_ground_type() == G_SOIL:
+						till()
+					move(_d22)
+				while num_items(I_HAY) < 1200:
+					for _d22 in _m22:
 						if can_harvest():
 							harvest()
-					move(_mv)
-			go_n(1, 1, 6)
-			_e = get_entity_type()
-			if _e != E_TREE:
-				if _e:
-					harvest()
-				plant(E_TREE)
-			move(East)
-			move(South)
-			_e = get_entity_type()
-			if _e != E_TREE:
-				if _e:
-					harvest()
-				plant(E_TREE)
-			move(East)
-			move(East)
-			_e = get_entity_type()
-			if _e != E_TREE:
-				if _e:
-					harvest()
-				plant(E_TREE)
-			move(East)
-			move(North)
-			_e = get_entity_type()
-			if _e != E_TREE:
-				if _e:
-					harvest()
-				plant(E_TREE)
-			move(North)
-			_e = get_entity_type()
-			if _e != E_BUSH:
-				if _e:
-					harvest()
-				plant(E_BUSH)
-			move(West)
-			_e = get_entity_type()
-			if _e != E_TREE:
-				if _e:
-					harvest()
-				plant(E_TREE)
-			move(North)
-			move(North)
-			_e = get_entity_type()
-			if _e != E_TREE:
-				if _e:
-					harvest()
-				plant(E_TREE)
-			move(East)
-			move(North)
-			_e = get_entity_type()
-			if _e != E_TREE:
-				if _e:
-					harvest()
-				plant(E_TREE)
-			move(West)
-			move(West)
-			_e = get_entity_type()
-			if _e != E_TREE:
-				if _e:
-					harvest()
-				plant(E_TREE)
-			move(West)
-			_e = get_entity_type()
-			if _e != E_BUSH:
-				if _e:
-					harvest()
-				plant(E_BUSH)
-			move(West)
-			_e = get_entity_type()
-			if _e != E_TREE:
-				if _e:
-					harvest()
-				plant(E_TREE)
-			move(West)
-			move(South)
-			_e = get_entity_type()
-			if _e != E_TREE:
-				if _e:
-					harvest()
-				plant(E_TREE)
-			move(East)
-			_e = get_entity_type()
-			if _e != E_BUSH:
-				if _e:
-					harvest()
-				plant(E_BUSH)
-			move(East)
-			_e = get_entity_type()
-			if _e != E_TREE:
-				if _e:
-					harvest()
-				plant(E_TREE)
-			move(East)
-			_e = get_entity_type()
-			if _e != E_BUSH:
-				if _e:
-					harvest()
-				plant(E_BUSH)
-			move(South)
-			_e = get_entity_type()
-			if _e != E_TREE:
-				if _e:
-					harvest()
-				plant(E_TREE)
-			move(West)
-			_m22 = (West, South, East, North)
-			for _d22 in _m22:
-				_e = get_entity_type()
-				if _e and _e != E_GRASS:
-					harvest()
-				if get_ground_type() == G_SOIL:
-					till()
-				move(_d22)
-			while num_items(I_HAY) < 1200:
-				for _d22 in _m22:
-					if can_harvest():
-						harvest()
-						if num_items(I_HAY) >= 1200:
-							break
-					move(_d22)
-			buy(U_TREES)
-			if (get_pos_x() + get_pos_y()) % 2 == 0 and get_entity_type() != E_TREE:
-				move(North)
-			return 0
-		first_col = True
-		while True:
-			for i, need_c3 in col_it:
-				if first_col:
-					first_col = False
-				else:
-					if num_items(g0) >= v0:
-						done = True
-						if gn == 2:
-							done = num_items(g1) >= v1
-						elif gn > 2:
-							for q in range(1, gn):
-								if num_items(gi[q]) < gv[q]:
-									done = False
-						if done:
-							if pi1 < 0:
-								return 0
-							while pi1 < len(P_PLAN):
-								u0 = P_PLAN[pi1][0]
-								if num_unlocked(u0) >= P_PLAN[pi1][1]:
-									pi1 += 1
-									continue
-								if lacking(u0) == None:
-									buy(u0)
-									pi1 += 1
-									continue
+							if num_items(I_HAY) >= 1200:
 								break
-							if pi1 >= len(P_PLAN) or get_world_size() != n:
-								return 0
-							if num_unlocked(U_SUN) > 0 and num_items(I_PWR) < PM_LO:
-								return 0
-							it0 = lacking(P_PLAN[pi1][0])
-							if it0 != I_HAY and it0 != I_WOOD and it0 != I_CAR:
-								return 0
-							NEED = set_need(P_PLAN, pi1)
-							goal = NEED[2]
-							need_vars()
-							u_g2 = num_unlocked(U_GRASS) >= 2
-							lt = LVL_M[num_unlocked(U_TREES)]
-							lc = LVL_M[num_unlocked(U_CAR)]
-							YC_T = 10 * lt
-							YC_B = 2 * lt
-							YC_C = 2 * lc
-							gi = []
-							gv = []
-							for it in goal:
-								gi.append(it)
-								gv.append(goal[it])
-							gn = len(gi)
-							g0 = gi[0]
-							v0 = gv[0]
+						move(_d22)
+				buy(U_TREES)
+				if (get_pos_x() + get_pos_y()) % 2 == 0:
+					if get_entity_type() != E_TREE:
+						move(North)
+				return 0
+			first_col = True
+			while True:
+				for i, need_c3 in col_it:
+					if first_col:
+						first_col = False
+					else:
+						if num_items(g0) >= v0:
+							done = True
 							if gn == 2:
-								g1 = gi[1]
-								v1 = gv[1]
-							if not is4 and ((NV2 == 500 and NV0 == 0 and num_unlocked(Unlocks.Fertilizer) == 0) or (NV0 == 1200 and NV2 == 0)):
-								move(East)
-								_f1d = num_unlocked(Unlocks.Fertilizer) >= 1
-								_t3d = num_unlocked(U_TREES) >= 3
-								while True:
-									_p = par0
-									for _s in (1, 1, 1, 1, 1, 0):
-										if _p:
-											if can_harvest():
-												harvest()
-												if plant(E_TREE):
-													if num_items(I_WAT) and get_water() < WT_LO:
-														use_item(I_WAT)
-											else:
-												_e = get_entity_type()
-												if not _e or _e == E_GRASS:
-													if _e:
+								done = num_items(g1) >= v1
+							elif gn > 2:
+								for q in range(1, gn):
+									if num_items(gi[q]) < gv[q]:
+										done = False
+							if done:
+								if pi1 < 0:
+									return 0
+								while pi1 < len(P_PLAN):
+									u0 = P_PLAN[pi1][0]
+									if num_unlocked(u0) >= P_PLAN[pi1][1]:
+										pi1 += 1
+										continue
+									if lacking(u0) == None:
+										buy(u0)
+										pi1 += 1
+										continue
+									break
+								if pi1 >= len(P_PLAN) or get_world_size() != n:
+									return 0
+								if num_unlocked(U_SUN) > 0:
+									if num_items(I_PWR) < PM_LO:
+										return 0
+								it0 = lacking(P_PLAN[pi1][0])
+								if it0 != I_HAY:
+									if it0 != I_WOOD:
+										if it0 != I_CAR:
+											return 0
+								NEED = set_need(P_PLAN, pi1)
+								goal = NEED[2]
+								need_vars()
+								u_g2 = num_unlocked(U_GRASS) >= 2
+								lt = LVL_M[num_unlocked(U_TREES)]
+								lc = LVL_M[num_unlocked(U_CAR)]
+								YC_T = 10 * lt
+								YC_B = 2 * lt
+								YC_C = 2 * lc
+								gi = []
+								gv = []
+								for it in goal:
+									gi.append(it)
+									gv.append(goal[it])
+								gn = len(gi)
+								g0 = gi[0]
+								v0 = gv[0]
+								if gn == 2:
+									g1 = gi[1]
+									v1 = gv[1]
+								if not is4:
+									if ((NV2 == 500 and NV0 == 0 and num_unlocked(Unlocks.Fertilizer) == 0) or (NV0 == 1200 and NV2 == 0)):
+										move(East)
+										_f1d = num_unlocked(Unlocks.Fertilizer) >= 1
+										_t3d = num_unlocked(U_TREES) >= 3
+										while True:
+											_p = par0
+											for _s in (1, 1, 1, 1, 1, 0):
+												if _p:
+													if can_harvest():
 														harvest()
-													if plant(E_TREE):
-														if num_items(I_WAT) and get_water() < WT_LO:
-															use_item(I_WAT)
-											if not _f1d and num_items(I_WOOD) >= 500:
-												buy(Unlocks.Fertilizer)
-												_f1d = True
-												if not _t3d and num_items(I_HAY) >= 1200:
-													buy(U_TREES)
-													_t3d = True
-											if _f1d and _t3d and num_items(I_WOOD) >= 800:
-												buy(Unlocks.Watering)
-												return 0
-										else:
-											_e = get_entity_type()
-											if _e == E_GRASS:
-												if can_harvest():
-													harvest()
-											elif _e:
-												if can_harvest():
-													harvest()
-													if get_ground_type() == G_SOIL:
+														if plant(E_TREE):
+															if num_items(I_WAT):
+																if get_water() < WT_LO:
+																	use_item(I_WAT)
+													else:
+														_e = get_entity_type()
+														if not _e or _e == E_GRASS:
+															if _e:
+																harvest()
+															if plant(E_TREE):
+																if num_items(I_WAT):
+																	if get_water() < WT_LO:
+																		use_item(I_WAT)
+													if not _f1d:
+														if num_items(I_WOOD) >= 500:
+															buy(Unlocks.Fertilizer)
+															_f1d = True
+															if not _t3d:
+																if num_items(I_HAY) >= 1200:
+																	buy(U_TREES)
+																	_t3d = True
+													if _f1d:
+														if _t3d:
+															if num_items(I_WOOD) >= 800:
+																buy(Unlocks.Watering)
+																return 0
+												else:
+													_e = get_entity_type()
+													if _e == E_GRASS:
+														if can_harvest():
+															harvest()
+													elif _e:
+														if can_harvest():
+															harvest()
+															if get_ground_type() == G_SOIL:
+																till()
+													elif get_ground_type() == G_SOIL:
 														till()
-											elif get_ground_type() == G_SOIL:
-												till()
-											if _f1d and not _t3d and num_items(I_HAY) >= 1200:
-												buy(U_TREES)
-												_t3d = True
-												if num_items(I_WOOD) >= 800:
-													buy(Unlocks.Watering)
-													return 0
-										if _s:
-											move(North)
-											_p = not _p
-									move(East)
+													if _f1d:
+														if not _t3d:
+															if num_items(I_HAY) >= 1200:
+																buy(U_TREES)
+																_t3d = True
+																if num_items(I_WOOD) >= 800:
+																	buy(Unlocks.Watering)
+																	return 0
+												if _s:
+													move(North)
+													_p = not _p
+											move(East)
+								PEND_W = 0
+								PEND_C = 0
+								need_c3 = True
+						move(East)
+						if i == 0:
 							PEND_W = 0
 							PEND_C = 0
-							need_c3 = True
-					move(East)
-					if i == 0:
-						PEND_W = 0
-						PEND_C = 0
-				if need_c3:
-					ce, co = choose3()
-					if ce == co and plant_on:
-						if ce == E_GRASS:
-							if FL2:
-								ce = E_TREE
-							else:
-								co = E_BUSH
+					if need_c3:
+						ce, co = choose3()
+						if ce == co:
+							if plant_on:
+								if ce == E_GRASS:
+									if FL2:
+										ce = E_TREE
+									else:
+										co = E_BUSH
+								else:
+									co = E_GRASS
+						if par0:
+							f_col = (COL_J[ce], COL_J[co])
 						else:
-							co = E_GRASS
-					if par0:
-						f_col = (COL_J[ce], COL_J[co])
-					else:
-						f_col = (COL_J[co], COL_J[ce])
-				col_ab(f_col[0], f_col[1], n)
+							f_col = (COL_J[co], COL_J[ce])
+					col_ab(f_col[0], f_col[1], n)
 
 MH_R9 = (0, 1, 2, 3, 4, 5, 6, 7, 8)
 MH_R10 = (0, 1, 2, 3, 4, 5, 6, 7, 8, 9)
@@ -3410,6 +3612,9 @@ def mixed_ham(cl, m, n, k, lp, goal, fm, pi, di=0, dd=1):
 							if num_items(I_HAY) >= v0_2k or num_unlocked(U_TREES) >= 5:
 								break
 							harvest()
+							if num_items(I_HAY) >= v0:
+								if buy(U_TREES):
+									break
 							if num_items(I_HAY) >= v0_2k:
 								break
 							for _rr in MH_R10:
@@ -4181,8 +4386,8 @@ def mz_serve_1d(goal, per, cost, g0):
 	lim = g0 + 300 * per
 	cur = MZ_CUR
 	solves = 0
+	_ev = True
 	need_s = (goal - num_items(I_GOLD) + per - 1) // per
-	m36 = [-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1]
 	rr_cnt = 0
 	lms = []
 	has_lms = False
@@ -4233,17 +4438,18 @@ def mz_serve_1d(goal, per, cost, g0):
 			if num_items(I_GOLD) >= goal:
 				return 0
 			return 1
-		c = t[0] + t[1] * n
-		a = cur
-		b = c
-		da = dp[a]
-		db = dp[b]
+		tx, ty = t
+		c = tx + ty * n
 		use_g0 = False
 		if not has_lms:
-			do_prb = solves >= 6 and solves < 44 and solves % 2 == 0
+			do_prb = _ev and solves >= 6 and solves < 44
 			d2 = dp
 			pt2 = pt
 		else:
+			a = cur
+			b = c
+			da = dp[a]
+			db = dp[b]
 			best_d = 999
 			for _d2, _pt2 in lms:
 				dv = _d2[cur] + _d2[c]
@@ -4251,7 +4457,7 @@ def mz_serve_1d(goal, per, cost, g0):
 					best_d = dv
 					d2 = _d2
 					pt2 = _pt2
-			do_prb = solves < 44 and solves % 2 == 0
+			do_prb = _ev and solves < 44
 			_rem = best_d - abs(da - db)
 			if _rem >= 0:
 				up = []
@@ -4369,15 +4575,13 @@ def mz_serve_1d(goal, per, cost, g0):
 				for _nu in new_us:
 					if rr_cnt < 10:
 						rr_cnt += 1
-						dp2 = m36[:]
-						pt2 = m36[:]
-						dp2[_nu] = 0
-						pt2[_nu] = (_nu, North, North)
+						dp2 = {_nu: 0}
+						pt2 = {_nu: (_nu, North, North)}
 						q = [_nu]
 						for x in q:
 							d1 = dp2[x] + 1
 							for y, _rm, _fm in adj[x]:
-								if dp2[y] < 0:
+								if y not in dp2:
 									dp2[y] = d1
 									pt2[y] = (x, _rm, _fm)
 									q.append(y)
@@ -4412,6 +4616,7 @@ def mz_serve_1d(goal, per, cost, g0):
 					move(_d)
 			cur = c
 		solves += 1
+		_ev = not _ev
 		if solves >= need_s:
 			if get_entity_type() == E_TR:
 				harvest()
@@ -6437,16 +6642,18 @@ def wsub_job(i, d, goal, b):
 							elif num_items(I_FRT) >= 1:
 								use_item(I_FRT)
 						harvest()
-						if _w3_need and num_items(I_WOOD) >= 800:
-							buy(Unlocks.Watering)
-							_w3_need = False
+						if _w3_need:
+							if num_items(I_WOOD) >= 800:
+								buy(Unlocks.Watering)
+								_w3_need = False
 						if num_items(I_WS) >= goal:
 							return 0
 					else:
 						harvest()
 					plant(E_TREE)
-					if num_items(I_WAT) and get_water() < 0.01:
-						use_item(I_WAT)
+					if num_items(I_WAT):
+						if get_water() < 0.01:
+							use_item(I_WAT)
 					wst[idx] = False
 				else:
 					e = get_entity_type()
@@ -6454,25 +6661,28 @@ def wsub_job(i, d, goal, b):
 						if e:
 							harvest()
 						plant(E_TREE)
-						if num_items(I_WAT) and get_water() < 0.01:
-							use_item(I_WAT)
+						if num_items(I_WAT):
+							if get_water() < 0.01:
+								use_item(I_WAT)
 						wst[idx] = False
 			else:
-				if _nb and num_items(I_WS) >= 1:
-					dl = 0
-					for t in _nb:
-						if wst[t]:
-							dl -= 1
-						else:
-							dl += 1
-					if dl >= 2:
-						if get_entity_type() == None and get_ground_type() == G_SOIL:
-							till()
-						if get_entity_type() != None:
-							use_item(I_WS)
-							for t in _nb:
-								wst[t] = not wst[t]
-							wst[idx] = not wst[idx]
+				if _nb:
+					if num_items(I_WS) >= 1:
+						dl = 0
+						for t in _nb:
+							if wst[t]:
+								dl -= 1
+							else:
+								dl += 1
+						if dl >= 2:
+							if get_entity_type() == None:
+								if get_ground_type() == G_SOIL:
+									till()
+							if get_entity_type() != None:
+								use_item(I_WS)
+								for t in _nb:
+									wst[t] = not wst[t]
+								wst[idx] = not wst[idx]
 				if can_harvest():
 					harvest()
 					wst[idx] = False
@@ -6494,9 +6704,10 @@ def wsub_job(i, d, goal, b):
 							elif num_items(I_FRT) >= 1:
 								use_item(I_FRT)
 						harvest()
-						if _w3_need and num_items(I_WOOD) >= 800:
-							buy(Unlocks.Watering)
-							_w3_need = False
+						if _w3_need:
+							if num_items(I_WOOD) >= 800:
+								buy(Unlocks.Watering)
+								_w3_need = False
 						if num_items(I_WS) >= goal:
 							return 0
 						plant(E_TREE)
@@ -6532,6 +6743,8 @@ def wsub_job(i, d, goal, b):
 		cols = range(cols[-1], cols[0] - 1, -1)
 	lap = 0
 	while num_items(I_WS) < goal:
+		if WS_L0 and lap:
+			return 0
 		for x in cols:
 			if num_items(I_WS) >= goal:
 				return 0
@@ -6555,10 +6768,12 @@ def wsub_job(i, d, goal, b):
 				elif (e == E_CAR or e == E_GRASS or e == E_BUSH) and can_harvest():
 					harvest()
 					repl = lap and (x + get_pos_y()) % 2 == 0
-				elif lap and (x + get_pos_y()) % 2 == 0 and e != E_TREE:
-					if e != None:
-						harvest()
-					repl = True
+				elif lap:
+					if (x + get_pos_y()) % 2 == 0:
+						if e != E_TREE:
+							if e != None:
+								harvest()
+							repl = True
 				if repl:
 					plant(E_TREE)
 				if k + 1 < n:
@@ -6599,6 +6814,11 @@ def power_round():
 
 
 SUN_WRES = 0
+WS_L0 = False
+SUN_RT = None
+# Megafarm 2's weird trees left short after one weird lap: fresh weird trees on these lattice tree
+# cells (wet ones first), planted before the power round's sunflowers and cut in their growth wait
+SUN_RTC = (((1, 1), (1, 3), (1, 5), (3, 1), (3, 3), (3, 5), (0, 0), (0, 4), (2, 0), (2, 4), (1, 7), (3, 7)), ((5, 1), (5, 3), (5, 5), (4, 0), (4, 4), (7, 1), (7, 3), (7, 5), (6, 0), (6, 4), (5, 7), (7, 7)))
 # the last power round (nothing else needs water after it): water by petal count, see sun_water
 # the snake's neighbour tables are built during a power round's wait for its flowers
 # the cut drones' schedule counts actions at their exact length (-3.4 s ± 0.9 on 64 seeds against
@@ -6744,6 +6964,23 @@ def sun_plant2(i, d, wet, b):
 			fz = wet[4]
 	mine = []
 	nm1 = n - 1
+	_rs = {}
+	_rl = []
+	if SUN_RT != None and d == 2:
+		_rl = SUN_RT[i]
+		for _rx, _ry in _rl:
+			_rs[(_rx, _ry)] = True
+			go_n(_rx, _ry, n)
+			_e = get_entity_type()
+			if _e:
+				if _e == E_TREE and can_harvest():
+					use_item(I_WS)
+				harvest()
+			plant(E_TREE)
+			use_item(I_WS)
+			_iw = num_items(I_WAT)
+			if _iw and get_water() < 0.2:
+				use_item(I_WAT, min(_iw, 2))
 	if ci > 0:
 		px_c, py_c = cl[0]
 		go_n(px_c, py_c, n)
@@ -6783,6 +7020,8 @@ def sun_plant2(i, d, wet, b):
 			px_c = x
 			py_c = y
 		ci -= 1
+		if _rs and (x, y) in _rs:
+			continue
 		_e = get_entity_type()
 		if _e != E_SUN:
 			if get_ground_type() != G_SOIL:
@@ -6875,6 +7114,13 @@ def sun_plant2(i, d, wet, b):
 			mz_life(_bi, SUN_MZ[0], SUN_MZ[1], SUN_MZ[2], t0 + (15 - FZ_LO) * fd + act_p * FZ_SW, SUN_MZ[3])
 			return None
 	cx, cy = cl[-1]
+	for _rx, _ry in _rl:
+		go_n(_rx, _ry, n)
+		while get_entity_type() == E_TREE and not can_harvest():
+			pass
+		harvest()
+		cx = _rx
+		cy = _ry
 	dxt = SUN_DXT[w]
 	dyt = SUN_DXT[n]
 	plan = []
@@ -14288,7 +14534,6 @@ def mz_explore3(si):
 							_tc0 = -1
 							_tx0 = -1
 					_rd = rdirs[k]
-					stack.append((_rd, c))
 					nd += 1
 					adj[c].append((nc, _rd, _fd))
 					b = bk[k]
@@ -14302,50 +14547,54 @@ def mz_explore3(si):
 					pr = []
 					_cx = c % n
 					_cy = c // n
-					if b != 0 and c < nn_n:
-						if can_move(North):
-							if dp[c + n] < 0:
-								if _cy < _ty0:
-									ks2.append(0)
+					if b != 0:
+						if c < nn_n:
+							if can_move(North):
+								if dp[c + n] < 0:
+									if _cy < _ty0:
+										ks2.append(0)
+									else:
+										ks.append(0)
 								else:
-									ks.append(0)
+									pr.append(North)
 							else:
 								pr.append(North)
-						else:
-							pr.append(North)
-					if b != 1 and _cx < n1:
-						if can_move(East):
-							if dp[c + 1] < 0:
-								if _cx < _tx0:
-									ks2.append(1)
+					if b != 1:
+						if _cx < n1:
+							if can_move(East):
+								if dp[c + 1] < 0:
+									if _cx < _tx0:
+										ks2.append(1)
+									else:
+										ks.append(1)
 								else:
-									ks.append(1)
+									pr.append(East)
 							else:
 								pr.append(East)
-						else:
-							pr.append(East)
-					if b != 2 and c >= n:
-						if can_move(South):
-							if dp[c - n] < 0:
-								if _cy > _ty0:
-									ks2.append(2)
+					if b != 2:
+						if c >= n:
+							if can_move(South):
+								if dp[c - n] < 0:
+									if _cy > _ty0:
+										ks2.append(2)
+									else:
+										ks.append(2)
 								else:
-									ks.append(2)
+									pr.append(South)
 							else:
 								pr.append(South)
-						else:
-							pr.append(South)
-					if b != 3 and _cx > 0:
-						if can_move(West):
-							if dp[c - 1] < 0:
-								if _cx > _tx0:
-									ks2.append(3)
+					if b != 3:
+						if _cx > 0:
+							if can_move(West):
+								if dp[c - 1] < 0:
+									if _cx > _tx0:
+										ks2.append(3)
+									else:
+										ks.append(3)
 								else:
-									ks.append(3)
+									pr.append(West)
 							else:
 								pr.append(West)
-						else:
-							pr.append(West)
 					if ks2:
 						ks += ks2
 					if pr:
@@ -14353,7 +14602,7 @@ def mz_explore3(si):
 					kids.append(ks)
 				else:
 					kids.pop()
-					_rd, c = stack.pop()
+					c, _rd, _fd = pd[c]
 					move(_rd)
 					nd -= 1
 			MZ_ADJ = adj
@@ -17715,7 +17964,21 @@ def farm(item, amount):
 		if max_drones() == 1 and num_unlocked(Unlocks.Sunflowers) > 0 and num_items(Items.Power) < 60:
 			power_round()
 		if num_items(Items.Weird_Substance) < s_need:
-			farm(Items.Weird_Substance, s_need)
+			if n == 8 and max_drones() == 2 and num_unlocked(Unlocks.Sunflowers) > 0 and num_items(Items.Power) < 2 * (min(finds, 600) * 0.22 + 12):
+				# one weird lap only; what it leaves short is made by the power round
+				global WS_L0
+				global SUN_RT
+				WS_L0 = True
+				farm(Items.Weird_Substance, s_need)
+				WS_L0 = False
+				k = s_need - num_items(Items.Weird_Substance)
+				if k > 0:
+					k = (k + 24) // 25 + 0
+					SUN_RT = (SUN_RTC[0][:min(12, (k + 1) // 2)], SUN_RTC[1][:min(12, k // 2)])
+					power_round()
+					SUN_RT = None
+			else:
+				farm(Items.Weird_Substance, s_need)
 		else:
 			# the maze drones spend about one power a second each: make sure it lasts the round
 			pw = min(max_drones(), n * n) * (min(finds, 600) * 0.22 + 12)
