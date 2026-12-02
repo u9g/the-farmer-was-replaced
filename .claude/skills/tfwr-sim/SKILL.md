@@ -85,6 +85,8 @@ A stretch with a large var% and a big slow-rest gap is a failure-mode candidate;
 
 - `ALONE=1` with `--profile` prints `ALONE` rows (drones-alive class 0 = main only, 1 = under the limit, 2 = full; kind; call stack; seconds per run; line) booking the main drone's time after Megafarm 1 by how many drones are alive: finds main-drone-alone gaps between rounds (measured at 20:24: ~6.5 s/run main-alone outside the snake, no single source > 0.8 s).
 
+- `CDIAG=1` with `--audit` writes one stderr line per companion-crop harvest (unlock stretch, wanted type and offset, miss bucket, what stands on the wanted cell, which drone planted it) for companion miss-cause tables; `POLY_COMP_ONLY=...` takes a `PCO_U` unlock filter to price perfect companions in one stretch only.
+
 ## Coverage (dead / rare code for AST cuts)
 
 `COVERAGE=<out.tsv>` counts every executed op of every run (no cost when unset) and writes per-line hit counts, runs-hit, AST nodes per line and per-function call counts. Run **one** script per command (two scripts with the same module name merge). Then:

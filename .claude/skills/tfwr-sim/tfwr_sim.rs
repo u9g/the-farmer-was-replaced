@@ -10027,6 +10027,7 @@ struct Sim {
     size_limit: i32,
     world_size_override: (i32, i32),
     had_incorrect_sunflower_harvest: bool,
+    last_unlock: String,
     /// FindFreeCells' visiting order from each start cell (cell indices x * wy + y, start left
     /// out), which depends only on the farm's size: built on first use, dropped when the size
     /// changes
@@ -10129,6 +10130,7 @@ impl Sim {
             size_limit: 0,
             world_size_override,
             had_incorrect_sunflower_harvest: false,
+            last_unlock: String::new(),
             flood_orders: Vec::new(),
             flood_size: (0, 0),
             grid_version: 0,
@@ -10344,6 +10346,7 @@ impl Sim {
             return;
         }
         self.unlocks.insert(text.clone(), level);
+        self.last_unlock = format!("{}{}", text, level);
         if route_trace_on() {
             eprintln!("RT {:.3} U {} {}", dur_seconds(self.current_time), text, level);
         }
@@ -11332,6 +11335,7 @@ impl Sim {
                     && (c == "*" || c == b.so.name)
                     && (*sz == 0 || *sz == self.wx)
                     && (*dr == 0 || *dr == self.max_drones())
+                    && std::env::var("PCO_U").map_or(true, |u| u.split(',').any(|t| t == self.last_unlock))
                 {
                     return true;
                 }
@@ -16888,6 +16892,20 @@ impl Sim {
                 5u8 // owner visited comp_pos yet never planted companion
             }
         };
+        if is_grown && has_comp_flag && phase.1 && std::env::var("CDIAG").is_ok() {
+            let (tn, tg, tpb) = match self.entity_or_null(comp_pos.0, comp_pos.1) {
+                Some(t) => { let tb = t.borrow(); (tb.so.name, tb.is_grown, tb.planted_by) }
+                None => ("none", false, usize::MAX),
+            };
+            let mut dx = comp_pos.0 - x; let mut dy = comp_pos.1 - y;
+            if dx > self.wx / 2 { dx -= self.wx } if dx < -self.wx / 2 { dx += self.wx }
+            if dy > self.wy / 2 { dy -= self.wy } if dy < -self.wy / 2 { dy += self.wy }
+            let age = dur_seconds(self.current_time - e.borrow().grow_start);
+            let lastu = self.audit.as_ref().and_then(|a| a.boundaries.last()).map(|b| format!("{}{}", b.unlock, b.level)).unwrap_or_default();
+            eprintln!("CD {}d{} {} {} u={} hit={} want={} dx={} dy={} par={} bk={} tgt={} tgrown={} towner={} q={} ever={} vis={} age={:.2} x={} y={}",
+                phase.0, phase.2, name, di, lastu, has_comp as u8, comp_type, dx, dy, (dx+dy).rem_euclid(2), comp_miss_bucket, tn, tg as u8,
+                if tpb == usize::MAX { -1 } else { tpb as i64 }, comp_queried as u8, comp_ever as u8, comp_vis as u8, age, x, y);
+        }
         let comp_mul = (5i32 << self.num_unlocked("polyculture")) as f64;
         let mut sf_count = 0;
         let mut sf_max = i32::MIN;
