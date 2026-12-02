@@ -1276,22 +1276,26 @@ def power_mini():
 				else:
 					if e:
 						harvest()
-					if _hc or num_items(I_CAR):
-						if get_ground_type() != G_SOIL:
-							till()
-						if plant(E_SUN):
-							m = measure()
-							cnt += 1
-							wv = get_water()
-							if cnt >= nw14:
-								if m >= 12:
-									if wv < 0.01:
-										if num_items(I_WAT):
-											use_item(I_WAT)
-											wv += 0.25
-							bk[m].append((cx, cy, get_time() + 1.75 / (0.25 + wv)))
-					else:
-						miss.append((cx, cy))
+					if not _hc:
+						if not num_items(I_CAR):
+							miss.append((cx, cy))
+							if _mn:
+								move(North)
+								cy = _ny[cy]
+							continue
+					if get_ground_type() != G_SOIL:
+						till()
+					if plant(E_SUN):
+						m = measure()
+						cnt += 1
+						wv = get_water()
+						if cnt >= nw14:
+							if m >= 12:
+								if wv < 0.01:
+									if num_items(I_WAT):
+										use_item(I_WAT)
+										wv += 0.25
+						bk[m].append((cx, cy, get_time() + 1.75 / (0.25 + wv)))
 				if _mn:
 					move(North)
 					cy = _ny[cy]
@@ -1321,8 +1325,8 @@ def power_mini():
 	gx = GO_X[n]
 	gy = GO_Y[n]
 	m = 15
+	b = bk[15]
 	while cnt >= PM_MIN:
-		b = bk[m]
 		while not b:
 			m -= 1
 			b = bk[m]
@@ -1371,6 +1375,7 @@ def power_mini():
 					cnt += 1
 					if _m2 > m:
 						m = _m2
+						b = bk[m]
 					_wv2 = get_water()
 					if _m2 >= 12:
 						if _wv2 < 0.45:
@@ -1416,10 +1421,10 @@ def _run_4x4():
 		_r4s = (0, 1, 2, 3)
 		while not _c3:
 			_ih = num_items(I_HAY)
-			_do_d3 = _ih < _lim_h
+			_lh0 = _lim_h
 			_lim_h = 220
-			_last_d3 = _do_d3
-			if _do_d3:
+			if _ih < _lh0:
+				_last_d3 = True
 				if _d0a:
 					if _d3c:
 						if num_items(I_WOOD) < 1040:
@@ -1494,6 +1499,7 @@ def _run_4x4():
 					move(North)
 				_d3c = True
 			else:
+				_last_d3 = False
 				if _d0a:
 					if _d1pa:
 						if _ih >= 20:
@@ -1624,9 +1630,8 @@ def _run_4x4():
 			else:
 				_hlim = 12
 			_ih = num_items(I_HAY)
-			_do_d3 = _ih < _hlim
-			_last_d3 = _do_d3
-			if _do_d3:
+			if _ih < _hlim:
+				_last_d3 = True
 				if _d3c:
 					if _g3:
 						_ic = num_items(I_CAR)
@@ -1715,6 +1720,7 @@ def _run_4x4():
 					if not _done_m:
 						_d3c = True
 			else:
+				_last_d3 = False
 				if _d1pa:
 					if _ih >= 20:
 						_iw = num_items(I_WOOD)
@@ -2417,7 +2423,7 @@ def mixed_job(i, d, need, flags):
 			if NV6 == 500:
 				move(East)
 				go_n(0, 0, 6)
-				_wk = ((False, True, North, E_TREE, 0), (True, False, North, E_BUSH, 0), (False, True, North, E_TREE, 0), (True, False, East, E_BUSH, 1), (False, True, South, E_TREE, 0), (True, False, South, E_BUSH, 2), (True, False, South, E_TREE, 3), (True, False, East, E_BUSH, 4), (True, False, North, E_TREE, 5), (True, False, North, E_BUSH, 6), (False, True, North, E_TREE, 0), (True, False, East, E_BUSH, 7), (True, False, South, E_TREE, 8), (True, False, South, E_BUSH, 9), (False, True, South, E_TREE, 0), (True, False, East, E_BUSH, 10), (False, False, North, E_TREE, 0), (False, False, North, E_BUSH, 0), (False, False, North, E_TREE, 0), (True, False, East, E_BUSH, 11), (False, True, South, E_TREE, 0), (False, False, South, E_BUSH, 0), (False, False, South, E_TREE, 0), (False, False, East, E_BUSH, 0))
+				_wk = ((False, True, North, E_TREE, 0, 1), (True, False, North, E_BUSH, 0, 2), (False, True, North, E_TREE, 0, 3), (True, False, East, E_BUSH, 1, 4), (False, True, South, E_TREE, 0, 5), (True, False, South, E_BUSH, 2, 6), (True, False, South, E_TREE, 3, 7), (True, False, East, E_BUSH, 4, 8), (True, False, North, E_TREE, 5, 9), (True, False, North, E_BUSH, 6, 10), (False, True, North, E_TREE, 0, 11), (True, False, East, E_BUSH, 7, 12), (True, False, South, E_TREE, 8, 13), (True, False, South, E_BUSH, 9, 14), (False, True, South, E_TREE, 0, 15), (True, False, East, E_BUSH, 10, 16), (False, False, North, E_TREE, 0, 17), (False, False, North, E_BUSH, 0, 18), (False, False, North, E_TREE, 0, 19), (True, False, East, E_BUSH, 11, 20), (False, True, South, E_TREE, 0, 21), (False, False, South, E_BUSH, 0, 22), (False, False, South, E_TREE, 0, 23), (False, False, East, E_BUSH, 0, 24))
 				_cs = [False, False, False, False, False, False, False, False, False, False, False, False]
 				_c_cnt = 0
 				_c_all = False
@@ -2433,13 +2439,21 @@ def mixed_job(i, d, need, flags):
 					_fast_s4 = False
 					if _c_all:
 						if _hw_ok:
-							if num_items(I_CAR) < 260:
-								_fast_s4 = True
+							_fast_s4 = True
+							_chk_u = num_items(I_CAR) >= 260
 					if _fast_s4:
-						for _is_c, _is_t, _mv, _pl, _ci in _wk:
+						for _is_c, _is_t, _mv, _pl, _ci, _wki in _wk:
 							if _is_c:
 								if can_harvest():
 									harvest()
+									if _chk_u:
+										if unlock(Unlocks.Speed):
+											_s4d = True
+											if unlock(Unlocks.Fertilizer):
+												_f1d = True
+												break
+											move(_mv)
+											break
 									plant(E_CAR)
 								else:
 									_e = get_entity_type()
@@ -2470,69 +2484,60 @@ def mixed_job(i, d, need, flags):
 									harvest()
 							move(_mv)
 					else:
-						for _is_c, _is_t, _mv, _pl, _ci in _wk:
+						for _is_c, _is_t, _mv, _pl, _ci, _wki in _wk:
 							if _is_c:
-								if not _s4d:
-									if can_harvest():
-										harvest()
-										if unlock(Unlocks.Speed):
-											_s4d = True
-											if unlock(Unlocks.Fertilizer):
-												_f1d = True
-												break
-										elif _c_all:
-											if _hw_ok:
+								if can_harvest():
+									harvest()
+									if unlock(Unlocks.Speed):
+										_s4d = True
+										if unlock(Unlocks.Fertilizer):
+											_f1d = True
+											break
+										move(_mv)
+										break
+									if _c_all:
+										if num_items(I_HAY) >= FL5:
+											if num_items(I_WOOD) >= FL4:
 												plant(E_CAR)
-											elif num_items(I_HAY) >= FL5:
+									else:
+										_gc = _hw_ok
+										if not _gc:
+											if num_items(I_HAY) >= FL5:
 												if num_items(I_WOOD) >= FL4:
-													plant(E_CAR)
-										else:
+													_gc = True
+										if _gc:
+											if not _cs[_ci]:
+												if get_ground_type() != G_SOIL:
+													till()
+												_cs[_ci] = True
+												_c_cnt += 1
+												if _c_cnt >= 12:
+													_c_all = True
+											plant(E_CAR)
+								else:
+									_e = get_entity_type()
+									if _e != E_CAR:
+										if not _e or _e == E_GRASS:
 											_gc = _hw_ok
 											if not _gc:
 												if num_items(I_HAY) >= FL5:
 													if num_items(I_WOOD) >= FL4:
 														_gc = True
 											if _gc:
-												if not _cs[_ci]:
-													if get_ground_type() != G_SOIL:
-														till()
-													_cs[_ci] = True
-													_c_cnt += 1
-													if _c_cnt >= 12:
-														_c_all = True
+												if _e:
+													harvest()
+												if not _c_all:
+													if not _cs[_ci]:
+														if get_ground_type() != G_SOIL:
+															till()
+														_cs[_ci] = True
+														_c_cnt += 1
+														if _c_cnt >= 12:
+															_c_all = True
 												plant(E_CAR)
-									else:
-										_e = get_entity_type()
-										if _e != E_CAR:
-											if not _e or _e == E_GRASS:
-												_gc = _hw_ok
-												if not _gc:
-													if num_items(I_HAY) >= FL5:
-														if num_items(I_WOOD) >= FL4:
-															_gc = True
-												if _gc:
-													if _e:
-														harvest()
-													if not _c_all:
-														if not _cs[_ci]:
-															if get_ground_type() != G_SOIL:
-																till()
-															_cs[_ci] = True
-															_c_cnt += 1
-															if _c_cnt >= 12:
-																_c_all = True
-													plant(E_CAR)
-								else:
-									if can_harvest():
-										harvest()
-										plant(_pl)
 							elif _is_t:
 								if can_harvest():
 									harvest()
-									if _s4d:
-										if unlock(Unlocks.Fertilizer):
-											_f1d = True
-											break
 									plant(E_TREE)
 									if num_items(I_WAT):
 										if get_water() < WT_LO:
@@ -2551,8 +2556,9 @@ def mixed_job(i, d, need, flags):
 								if can_harvest():
 									harvest()
 							move(_mv)
+				_wk_cur = _wk[_wki:]
 				while not _f1d:
-					for _is_c, _is_t, _mv, _pl, _ci in _wk:
+					for _is_c, _is_t, _mv, _pl, _ci, _wki in _wk_cur:
 						if _is_c:
 							if can_harvest():
 								harvest()
@@ -2581,6 +2587,7 @@ def mixed_job(i, d, need, flags):
 							if can_harvest():
 								harvest()
 						move(_mv)
+					_wk_cur = _wk
 				go_n(1, 1, 6)
 				for _cc, _ms in ((E_TREE, (East, South)), (E_TREE, _E2), (E_TREE, (East, North)), (E_TREE, _N1), (E_BUSH, _W1), (E_TREE, _N2), (E_TREE, (East, North)), (E_TREE, _W2), (E_TREE, _W1), (E_BUSH, _W1), (E_TREE, (West, South)), (E_TREE, _E1), (E_BUSH, _E1), (E_TREE, _E1), (E_BUSH, _S1), (E_TREE, _W1)):
 					_e = get_entity_type()
@@ -4319,62 +4326,73 @@ def mz_serve_1d(goal, per, cost, g0):
 	do_prb = False
 	rem_s = (goal - num_items(I_GOLD) + per - 1) // per
 	rr_cnt = 0
-	lms = []
-	has_lms = False
+	lms0 = None
+	lms1 = []
 	pt = pd
 	da = dp[cur]
 	_pm = {North: (South, n), East: (West, 1), South: (North, -n), West: (East, -1)}
-	def _ph(cell, c, prb, adj, new_us):
+	def _ph(cell, c, prb, adj, new_us, d_hit):
 		pr = prb[cell]
-		keep = []
-		hit_c = False
-		for _d0 in pr:
-			if can_move(_d0):
-				rd2, _df = _pm[_d0]
-				y = cell + _df
-				adj[cell].append((y, (cell, rd2, _d0, y)))
-				adj[y].append((cell, (y, _d0, rd2, cell)))
-				new_us.append(cell)
-				py_p = prb[y]
-				if py_p:
-					if rd2 in py_p:
-						py_p.remove(rd2)
-					if not py_p:
-						prb[y] = None
-				if y == c:
-					hit_c = True
-					_hd = _d0
-			else:
-				keep.append(_d0)
-		if keep:
-			prb[cell] = keep
+		open_d = [d_hit]
+		if len(pr) == 1:
+			prb[cell] = ()
 		else:
-			prb[cell] = None
+			keep = []
+			got = False
+			for _d0 in pr:
+				if got:
+					if can_move(_d0):
+						open_d.append(_d0)
+					else:
+						keep.append(_d0)
+				elif _d0 == d_hit:
+					got = True
+				else:
+					keep.append(_d0)
+			prb[cell] = keep
+		hit_c = False
+		for _d0 in open_d:
+			rd2, _df = _pm[_d0]
+			y = cell + _df
+			adj[cell].append((cell, rd2, _d0, y))
+			adj[y].append((y, _d0, rd2, cell))
+			new_us.append(cell)
+			py_p = prb[y]
+			if py_p:
+				if rd2 in py_p:
+					py_p.remove(rd2)
+			if y == c:
+				hit_c = True
+				_hd = _d0
 		if hit_c:
 			move(_hd)
 		return hit_c
 	while True:
 		t = measure()
-		if not t:
+		if t:
+			tx, ty = t
+		else:
 			MZ_CUR = cur
 			if num_items(I_GOLD) >= goal:
 				return 0
 			return 1
-		tx, ty = t
 		c = tx + ty * n
 		db = dp[c]
 		use_g0 = False
-		if not has_lms:
-			d2 = dp
-			pt2 = pt
-		else:
-			best_d = 999
-			for _d2, _pt2 in lms:
-				dv = _d2[cur] + _d2[c]
+		if lms0:
+			_d2, pt2 = lms0
+			_da2 = _d2[cur]
+			_db2 = _d2[c]
+			best_d = _da2 + _db2
+			for _d2, _pt2 in lms1:
+				_x1 = _d2[cur]
+				_x2 = _d2[c]
+				dv = _x1 + _x2
 				if dv < best_d:
 					best_d = dv
-					d2 = _d2
 					pt2 = _pt2
+					_da2 = _x1
+					_db2 = _x2
 			_dif = da - db
 			if _dif > 0:
 				_rem = best_d - _dif
@@ -4429,82 +4447,75 @@ def mz_serve_1d(goal, per, cost, g0):
 							if a == b:
 								use_g0 = True
 								break
+		else:
+			pt2 = pt
+			_da2 = da
+			_db2 = db
 		if do_prb:
 			new_us = []
-			_hit_c = False
-			if not use_g0:
+			_ok_p = True
+			if use_g0:
+				for cur, _mv, _fm, _x in up:
+					move(_mv)
+					for _d0 in prb[cur]:
+						if can_move(_d0):
+							if _ph(cur, c, prb, adj, new_us, _d0):
+								_ok_p = False
+							break
+					if not _ok_p:
+						break
+				if _ok_p:
+					while down:
+						_p0, _rm, _mv, cur = down.pop()
+						move(_mv)
+						for _d0 in prb[cur]:
+							if can_move(_d0):
+								if _ph(cur, c, prb, adj, new_us, _d0):
+									down = []
+								break
+			else:
 				down = []
 				a = cur
 				b = c
-				if has_lms:
-					_dif = d2[a] - d2[b]
-				else:
-					_dif = da - db
+				_dif = _da2 - _db2
 				if _dif > 0:
 					for _ in range(_dif):
 						a, _rm, _fm, _x = pt2[a]
 						move(_rm)
-						pr = prb[a]
-						if pr:
-							for _d0 in pr:
-								if can_move(_d0):
-									_hit_c = _ph(a, c, prb, adj, new_us)
-									break
-							if _hit_c:
+						for _d0 in prb[a]:
+							if can_move(_d0):
+								if _ph(a, c, prb, adj, new_us, _d0):
+									_ok_p = False
 								break
+						if not _ok_p:
+							break
 				elif _dif < 0:
 					for _ in range(-_dif):
 						_e = pt2[b]
 						down.append(_e)
 						b, _rm, _fm, _x = _e
-				if not _hit_c:
+				if _ok_p:
 					while a != b:
 						a, _rm, _fm, _x = pt2[a]
 						move(_rm)
 						_e = pt2[b]
 						down.append(_e)
 						b, _rm, _fm, _x = _e
-						pr = prb[a]
-						if pr:
-							for _d0 in pr:
-								if can_move(_d0):
-									_hit_c = _ph(a, c, prb, adj, new_us)
-									if _hit_c:
-										a = b
-									break
-				if not _hit_c:
-					while down:
-						_p0, _rm, _mv, cur = down.pop()
-						move(_mv)
-						pr = prb[cur]
-						if pr:
-							for _d0 in pr:
-								if can_move(_d0):
-									if _ph(cur, c, prb, adj, new_us):
-										down = []
-									break
-			else:
-				for cur, _mv, _fm, _x in up:
-					move(_mv)
-					pr = prb[cur]
-					if pr:
-						for _d0 in pr:
+						for _d0 in prb[a]:
 							if can_move(_d0):
-								_hit_c = _ph(cur, c, prb, adj, new_us)
+								if _ph(a, c, prb, adj, new_us, _d0):
+									_ok_p = False
+									a = b
 								break
-						if _hit_c:
-							break
-				if not _hit_c:
+				if _ok_p:
 					while down:
 						_p0, _rm, _mv, cur = down.pop()
 						move(_mv)
-						pr = prb[cur]
-						if pr:
-							for _d0 in pr:
-								if can_move(_d0):
-									if _ph(cur, c, prb, adj, new_us):
-										down = []
-									break
+						for _d0 in prb[cur]:
+							if can_move(_d0):
+								if _ph(cur, c, prb, adj, new_us, _d0):
+									down = []
+								break
 			cur = c
 			if new_us:
 				for _nu in new_us:
@@ -4517,17 +4528,18 @@ def mz_serve_1d(goal, per, cost, g0):
 						while q:
 							nq = []
 							for x in q:
-								for y, _pt in adj[x]:
+								for _pt in adj[x]:
+									_p0, _rm, _fm, y = _pt
 									if y not in dp2:
 										dp2[y] = d1
 										pt2[y] = _pt
 										nq.append(y)
-							if len(dp2) == nn:
-								break
 							q = nq
 							d1 += 1
-						lms.append((dp2, pt2))
-						has_lms = True
+						if lms0:
+							lms1.append((dp2, pt2))
+						else:
+							lms0 = (dp2, pt2)
 		else:
 			if use_g0:
 				for _d in up:
@@ -4535,41 +4547,50 @@ def mz_serve_1d(goal, per, cost, g0):
 				while down:
 					move(down.pop())
 			else:
-				down = []
 				a = cur
 				b = c
-				if has_lms:
-					_dif = d2[a] - d2[b]
-				else:
-					_dif = da - db
+				_dif = _da2 - _db2
 				if _dif > 0:
 					for _ in range(_dif):
 						a, _rm, _fm, _x = pt2[a]
 						move(_rm)
-				elif _dif < 0:
-					for _ in range(-_dif):
+					if a != b:
+						down = []
+						while a != b:
+							a, _rm, _fm, _x = pt2[a]
+							move(_rm)
+							b, _rm, _fm, _x = pt2[b]
+							down.append(_fm)
+						while down:
+							move(down.pop())
+				else:
+					down = []
+					if _dif < 0:
+						for _ in range(-_dif):
+							b, _rm, _fm, _x = pt2[b]
+							down.append(_fm)
+					while a != b:
+						a, _rm, _fm, _x = pt2[a]
+						move(_rm)
 						b, _rm, _fm, _x = pt2[b]
 						down.append(_fm)
-				while a != b:
-					a, _rm, _fm, _x = pt2[a]
-					move(_rm)
-					b, _rm, _fm, _x = pt2[b]
-					down.append(_fm)
-				while down:
-					move(down.pop())
+					while down:
+						move(down.pop())
 			cur = c
 		da = db
 		if _prb_q:
 			do_prb = _prb_q.pop()
 		rem_s -= 1
-		if not rem_s:
-			if get_entity_type() == E_TR:
-				harvest()
-			return 0
-		if not use_item(I_WS, cost):
+		if rem_s:
+			if use_item(I_WS, cost):
+				continue
 			if mz_endh(lim, cost):
 				MZ_CUR = cur
 				return 2
+		else:
+			if get_entity_type() == E_TR:
+				harvest()
+			return 0
 
 def mz_endh(lim, cost):
 	g = num_items(I_GOLD)
@@ -4650,8 +4671,8 @@ def mz_try_cell(x, prb, _tm, pr=None, d_hit=None):
 		k, _df, bd, _t3l = _tm[d]
 		y = x + _df
 		ax.append(y)
-		if y in adj:
-			adj[y].append(x)
+		if y in MZ_ADJ:
+			MZ_ADJ[y].append(x)
 			if y in prb:
 				py = prb[y]
 				if py:
@@ -4660,7 +4681,7 @@ def mz_try_cell(x, prb, _tm, pr=None, d_hit=None):
 					if not py:
 						prb[y] = ()
 		else:
-			adj[y] = [x]
+			MZ_ADJ[y] = [x]
 			if y not in MZ_DP:
 				MZ_DP[y] = MZ_DP[x] + 1
 				MZ_PD[y] = k
@@ -4672,32 +4693,28 @@ def mz_try_cell(x, prb, _tm, pr=None, d_hit=None):
 def mz_relax_bfs(wk, paths, race, own_t, dmv3l, fast_p=None, race_p=None):
 	global MZ_PATH
 	global MZ_SC
-	adj = MZ_ADJ
-	own = MZ_OWN
-	n = MZ_N
 	_rl = race
 	if not MZ_FULL:
-		if n != 8:
+		if MZ_N != 8:
 			_rl = 999
-	rlim = MZ_RACE
 	has_rp = race_p != None
 	q = []
 	for x2 in wk:
 		if x2 in paths:
 			px2 = paths[x2]
 			lx2 = len(px2)
-			for y in adj[x2]:
+			for y in MZ_ADJ[x2]:
 				if y not in paths:
 					if lx2 < _rl:
 						_py = px2 + dmv3l[y - x2]
 						paths[y] = _py
 						if fast_p:
-							if y in own:
+							if y in MZ_OWN:
 								if lx2 < 11:
-									fast_p[(y % n, y // n)] = (_py, y)
+									fast_p[(y % MZ_N, y // MZ_N)] = (_py, y)
 							elif has_rp:
-								if lx2 < rlim:
-									race_p[(y % n, y // n)] = _py
+								if lx2 < MZ_RACE:
+									race_p[(y % MZ_N, y // MZ_N)] = _py
 						q.append(y)
 				else:
 					_py0 = paths[y]
@@ -4706,24 +4723,24 @@ def mz_relax_bfs(wk, paths, race, own_t, dmv3l, fast_p=None, race_p=None):
 						_py = px2 + dmv3l[y - x2]
 						paths[y] = _py
 						if fast_p:
-							if y in own:
+							if y in MZ_OWN:
 								if lx2 < 11:
-									fast_p[(y % n, y // n)] = (_py, y)
+									fast_p[(y % MZ_N, y // MZ_N)] = (_py, y)
 							elif has_rp:
-								if lx2 < rlim:
-									race_p[(y % n, y // n)] = _py
+								if lx2 < MZ_RACE:
+									race_p[(y % MZ_N, y // MZ_N)] = _py
 						q.append(y)
 					elif _ly + 1 < lx2:
 						px2 = _py0 + dmv3l[x2 - y]
 						paths[x2] = px2
 						lx2 = len(px2)
 						if fast_p:
-							if x2 in own:
+							if x2 in MZ_OWN:
 								if lx2 <= 11:
-									fast_p[(x2 % n, x2 // n)] = (px2, x2)
+									fast_p[(x2 % MZ_N, x2 // MZ_N)] = (px2, x2)
 							elif has_rp:
-								if lx2 <= rlim:
-									race_p[(x2 % n, x2 // n)] = px2
+								if lx2 <= MZ_RACE:
+									race_p[(x2 % MZ_N, x2 // MZ_N)] = px2
 						q.append(x2)
 	pref = None
 	_mi = True
@@ -4736,29 +4753,29 @@ def mz_relax_bfs(wk, paths, race, own_t, dmv3l, fast_p=None, race_p=None):
 		_mi = not _mi
 		px = paths[x2]
 		L = len(px) + 1
-		for y in adj[x2]:
+		for y in MZ_ADJ[x2]:
 			if y not in paths:
 				if L <= _rl:
 					_py = px + dmv3l[y - x2]
 					paths[y] = _py
 					if fast_p:
-						if y in own:
+						if y in MZ_OWN:
 							if L <= 11:
-								fast_p[(y % n, y // n)] = (_py, y)
+								fast_p[(y % MZ_N, y // MZ_N)] = (_py, y)
 						elif has_rp:
-							if L <= rlim:
-								race_p[(y % n, y // n)] = _py
+							if L <= MZ_RACE:
+								race_p[(y % MZ_N, y // MZ_N)] = _py
 					q.append(y)
 			elif L < len(paths[y]):
 				_py = px + dmv3l[y - x2]
 				paths[y] = _py
 				if fast_p:
-					if y in own:
+					if y in MZ_OWN:
 						if L <= 11:
-							fast_p[(y % n, y // n)] = (_py, y)
+							fast_p[(y % MZ_N, y // MZ_N)] = (_py, y)
 					elif has_rp:
-						if L <= rlim:
-							race_p[(y % n, y // n)] = _py
+						if L <= MZ_RACE:
+							race_p[(y % MZ_N, y // MZ_N)] = _py
 				q.append(y)
 	MZ_PATH = paths
 	MZ_SC = True
@@ -4814,7 +4831,7 @@ def mz_walk_home(cur, home, own_t, skip_t):
 	return (a_w, None)
 
 
-def mz_gprobe(cur, tx, ty, c, t, md, own_t, paths, _tm, goal_h, goal, lim, cost, is_m4, pend_wk):
+def mz_gprobe(cur, dx, dy, c, t, md, own_t, paths, _tm, goal_h, goal, lim, cost, is_m4, pend_wk):
 	global MZ_SC
 	n = MZ_N
 	dd = DD
@@ -4828,46 +4845,85 @@ def mz_gprobe(cur, tx, ty, c, t, md, own_t, paths, _tm, goal_h, goal, lim, cost,
 	gok = False
 	gab = False
 	gat = None
-	dx = tx - cur % n
-	dy = ty - cur // n
+	if dx >= 0:
+		ax = dx
+		xd = East
+		xrd = West
+		xk = 1
+		xdd = 1
+	else:
+		ax = -dx
+		xd = West
+		xrd = East
+		xk = 3
+		xdd = -1
+	if dy >= 0:
+		ay = dy
+		yd = North
+		yrd = South
+		yk = 0
+		ydd = n
+	else:
+		ay = -dy
+		yd = South
+		yrd = North
+		yk = 2
+		ydd = -n
 	for _ in range(md):
-		gk = -1
-		if abs(dx) >= abs(dy):
-			if dx > 0 and can_move(East):
-				gk = 1
-			elif dx < 0 and can_move(West):
-				gk = 3
-			elif dy > 0 and can_move(North):
-				gk = 0
-			elif dy < 0 and can_move(South):
-				gk = 2
+		if ax >= ay:
+			if can_move(xd):
+				gk = xk
+				gd = xd
+				grd = xrd
+				gdd = xdd
+				ax -= 1
+			elif ay:
+				if can_move(yd):
+					gk = yk
+					gd = yd
+					grd = yrd
+					gdd = ydd
+					ay -= 1
+				else:
+					break
+			else:
+				break
 		else:
-			if dy > 0 and can_move(North):
-				gk = 0
-			elif dy < 0 and can_move(South):
-				gk = 2
-			elif dx > 0 and can_move(East):
-				gk = 1
-			elif dx < 0 and can_move(West):
-				gk = 3
-		if gk < 0:
-			break
+			if can_move(yd):
+				gk = yk
+				gd = yd
+				grd = yrd
+				gdd = ydd
+				ay -= 1
+			elif ax:
+				if can_move(xd):
+					gk = xk
+					gd = xd
+					grd = xrd
+					gdd = xdd
+					ax -= 1
+				else:
+					break
+			else:
+				break
 		if gstk:
 			gt2 = measure()
 			if gt2 != t:
 				gab = True
 				gat = gt2
 				break
-		move(dirs[gk])
-		gy = gx + dd[gk]
+		move(gd)
+		gy = gx + gdd
 		if gx in adg:
 			_agx = adg[gx]
 			if gy not in _agx:
 				_agx.append(gy)
 				if gx in paths:
 					_pgx = paths[gx]
-					if gy not in paths or len(_pgx) + 1 < len(paths[gy]):
-						paths[gy] = _pgx + [(dirs[gk], rdirs[gk], dd[gk])]
+					if gy not in paths:
+						paths[gy] = _pgx + _tm[gd][3]
+					elif len(_pgx) + 1 < len(paths[gy]):
+						paths[gy] = _pgx + _tm[gd][3]
 				if gy in adg:
 					adg[gy].append(gx)
 				else:
@@ -4883,7 +4939,8 @@ def mz_gprobe(cur, tx, ty, c, t, md, own_t, paths, _tm, goal_h, goal, lim, cost,
 							_lgy1 = len(_pgy) + 1
 							for _pk2 in (0, 1, 2, 3):
 								if _pk2 != _bgk:
-									if can_move(dirs[_pk2]):
+									_d2 = dirs[_pk2]
+									if can_move(_d2):
 										_gz = gy + dd[_pk2]
 										_agy.append(_gz)
 										if _gz in adg:
@@ -4895,21 +4952,15 @@ def mz_gprobe(cur, tx, ty, c, t, md, own_t, paths, _tm, goal_h, goal, lim, cost,
 											if _gz not in known:
 												known[_gz] = known[gy] + 1
 												MZ_PD[_gz] = _pk2
-										if _gz not in paths or _lgy1 < len(paths[_gz]):
-											paths[_gz] = _pgy + [(dirs[_pk2], rdirs[_pk2], dd[_pk2])]
+										if _gz not in paths:
+											paths[_gz] = _pgy + _tm[_d2][3]
+										elif _lgy1 < len(paths[_gz]):
+											paths[_gz] = _pgy + _tm[_d2][3]
 							pend_wk.append(gy)
 				pend_wk.append(gx)
 				MZ_SC = True
 		gx = gy
-		if gk == 1:
-			dx -= 1
-		elif gk == 3:
-			dx += 1
-		elif not gk:
-			dy -= 1
-		else:
-			dy += 1
-		gstk.append(gk)
+		gstk.append((grd, gdd))
 		if gx == c:
 			gok = True
 			break
@@ -4940,7 +4991,7 @@ def mz_gprobe(cur, tx, ty, c, t, md, own_t, paths, _tm, goal_h, goal, lim, cost,
 		return (gx, None, -1)
 	_gpr = MZ_PROBE
 	while gstk:
-		gk = gstk.pop()
+		_grd, _gdd = gstk.pop()
 		gt2 = measure()
 		if not gt2:
 			break
@@ -4958,8 +5009,8 @@ def mz_gprobe(cur, tx, ty, c, t, md, own_t, paths, _tm, goal_h, goal, lim, cost,
 			elif mz_try_cell(gx, _gpr, _tm):
 				pend_wk.append(gx)
 				MZ_SC = True
-		move(rdirs[gk])
-		gx -= dd[gk]
+		move(_grd)
+		gx -= _gdd
 	if _rc == 10 or gab:
 		return (gx, None, _rc)
 	return (gx, None, -1)
@@ -5011,6 +5062,8 @@ def mz_serve3(goal, per, cost, g0, park):
 	known = MZ_DP
 	paths = MZ_PATH
 	home = MZ_PARK
+	hx = home % n
+	hy = home // n
 	race = MZ_RACE
 	prb = MZ_PROBE
 	lim = g0 + 300 * per
@@ -5037,6 +5090,7 @@ def mz_serve3(goal, per, cost, g0, park):
 	lp_race = race
 	is_m2 = n == 8
 	is_m4 = n == 16
+	_gp_ok = (not MZ_FULL) and (not is_m2)
 	goal_h = goal - per
 	goal_h4 = goal_h - 4 * per
 	g_now = num_items(I_GOLD)
@@ -5332,21 +5386,15 @@ def mz_serve3(goal, per, cost, g0, park):
 			if c in paths:
 				p = paths[c]
 				x = c
-				got = False
-				got_x = -1
+				wk = None
 				if x in prb:
 					_pr = prb[x]
 					for _d in _pr:
 						if can_move(_d):
 							mz_try_cell(x, prb, _tm, _pr, _d)
-							got = True
-							got_x = x
+							wk = [x]
 							break
 				elif mz_try_cell(x, prb, _tm):
-					got = True
-					got_x = x
-				wk = None
-				if got:
 					wk = [x]
 				brk = False
 				for _d0, _rd, _dd in p[::-1]:
@@ -5357,33 +5405,29 @@ def mz_serve3(goal, per, cost, g0, park):
 						brk = True
 						pref_t = t2
 						break
-					if not t2:
+					if t2:
+						if x in prb:
+							_pr = prb[x]
+							for _d in _pr:
+								if can_move(_d):
+									mz_try_cell(x, prb, _tm, _pr, _d)
+									if wk:
+										wk.append(x)
+									else:
+										wk = [x]
+									break
+						elif mz_try_cell(x, prb, _tm):
+							if wk:
+								wk.append(x)
+							else:
+								wk = [x]
+					else:
 						brk = True
 						break
-					if x in prb:
-						_pr = prb[x]
-						for _d in _pr:
-							if can_move(_d):
-								mz_try_cell(x, prb, _tm, _pr, _d)
-								got = True
-								got_x = x
-								if wk:
-									wk.append(x)
-								else:
-									wk = [x]
-								break
-					elif mz_try_cell(x, prb, _tm):
-						got = True
-						got_x = x
-						if wk:
-							wk.append(x)
-						else:
-							wk = [x]
-				if got:
+				if wk:
 					sc_re += 1
 					if is_m2:
-						if got_x >= 0:
-							lm8_pend.append(got_x)
+						lm8_pend.append(wk[-1])
 					if not brk:
 						if measure() in own_t:
 							brk = True
@@ -5507,22 +5551,26 @@ def mz_serve3(goal, per, cost, g0, park):
 									_ox, _oy = _old_pno
 									if _lp < abs(tx - _ox) + abs(ty - _oy):
 										go_for = True
-					elif not MZ_FULL:
-						if not is_m2:
-							_gmd = abs(tx - cur % n) + abs(ty - cur // n)
-							if 2 <= _gmd <= 4:
-								w2g_tried = c
-								cur, _gpt, _gr = mz_gprobe(cur, tx, ty, c, t, _gmd, own_t, paths, _tm, goal_h, goal, lim, cost, is_m4, pend_wk)
-								if not _gr:
-									return 0
-								if _gr == 2:
-									MZ_CUR = cur
-									return 2
-								if _gr >= 10:
-									if _gr == 10:
-										last = -1
-									pref_t = _gpt
-									continue
+					elif _gp_ok:
+						_dx = tx - hx
+						_adx = abs(_dx)
+						if _adx <= 4:
+							_dy = ty - hy
+							_gmd = _adx + abs(_dy)
+							if _gmd <= 4:
+								if _gmd >= 2:
+									w2g_tried = c
+									cur, _gpt, _gr = mz_gprobe(cur, _dx, _dy, c, t, _gmd, own_t, paths, _tm, goal_h, goal, lim, cost, is_m4, pend_wk)
+									if not _gr:
+										return 0
+									if _gr == 2:
+										MZ_CUR = cur
+										return 2
+									if _gr >= 10:
+										if _gr == 10:
+											last = -1
+										pref_t = _gpt
+										continue
 				if not go_for:
 					if is_m2:
 						if lm_q or lm8_pend:
@@ -5775,6 +5823,8 @@ def mz_serve3(goal, per, cost, g0, park):
 																break
 													cur = _x
 													home = med_best_v
+													hx = home % n
+													hy = home // n
 													MZ_PARK = home
 													_hpr = None
 													_hp_on = _hp12
@@ -5980,14 +6030,14 @@ def mz_serve3(goal, per, cost, g0, park):
 				if chk_md:
 					if buy_md:
 						while measure() == lt_p and get_time() < deadline and num_items(I_GOLD) < MZ_BUY:
-							pass
+							continue
 						if num_items(I_GOLD) >= MZ_BUY:
 							unlock(U_MF)
 							MZ_CUR = cur
 							return 3
 					else:
 						while measure() == lt_p and get_time() < deadline and max_drones() <= MZ_MD:
-							pass
+							continue
 						if max_drones() > MZ_MD:
 							MZ_CUR = cur
 							return 3
@@ -6032,7 +6082,7 @@ def mz_serve3(goal, per, cost, g0, park):
 							continue
 				else:
 					while measure() == lt_p and get_time() < deadline:
-						pass
+						continue
 				if not _did_f and not _did_r:
 					go_for = measure() == lt_p
 					if go_for and not _is_w2 and MZ_ADOPT > 0 and not is_early and (not is_m4 or seen >= _up_75) and c in MZ_ADJ:
@@ -6087,7 +6137,7 @@ def mz_serve3(goal, per, cost, g0, park):
 							continue
 					else:
 						while measure() == lt_p and get_time() < deadline:
-							pass
+							continue
 					if measure() == lt_p:
 						_pre = None
 						_used_w = False
@@ -6189,10 +6239,10 @@ def mz_serve3(goal, per, cost, g0, park):
 					if chk_md:
 						if buy_md:
 							while measure() == lt_p and num_items(I_GOLD) < MZ_BUY:
-								pass
+								continue
 						else:
 							while measure() == lt_p and max_drones() <= MZ_MD:
-								pass
+								continue
 						continue
 					elif cur == home:
 						t = measure()
@@ -6257,18 +6307,15 @@ def mz_serve3(goal, per, cost, g0, park):
 			elif cur != home:
 				if cur in paths:
 					_rx = cur
-					_rgot = False
+					_rwk = None
 					if _rx in prb:
 						_pr = prb[_rx]
 						for _d0 in _pr:
 							if can_move(_d0):
 								mz_try_cell(_rx, prb, _tm, _pr, _d0)
-								_rgot = True
+								_rwk = [_rx]
 								break
 					elif mz_try_cell(_rx, prb, _tm):
-						_rgot = True
-					_rwk = None
-					if _rgot:
 						_rwk = [_rx]
 					for _d0, _rd, _dd in paths[cur][::-1]:
 						_rt2 = measure()
@@ -6279,23 +6326,22 @@ def mz_serve3(goal, per, cost, g0, park):
 							break
 						move(_rd)
 						_rx -= _dd
-						_rh = False
 						if _rx in prb:
 							_pr = prb[_rx]
 							for _d0 in _pr:
 								if can_move(_d0):
 									mz_try_cell(_rx, prb, _tm, _pr, _d0)
-									_rh = True
+									if _rwk:
+										_rwk.append(_rx)
+									else:
+										_rwk = [_rx]
 									break
 						elif mz_try_cell(_rx, prb, _tm):
-							_rh = True
-						if _rh:
-							_rgot = True
 							if _rwk:
 								_rwk.append(_rx)
 							else:
 								_rwk = [_rx]
-					if _rgot:
+					if _rwk:
 						sc_re += 1
 						pend_wk += _rwk
 						MZ_SC = True
@@ -6391,18 +6437,15 @@ def mz_serve3(goal, per, cost, g0, park):
 						if cur in paths:
 							p = paths[cur]
 							x = cur
-							got = False
+							wk = None
 							if x in prb:
 								_pr = prb[x]
 								for _d0 in _pr:
 									if can_move(_d0):
 										mz_try_cell(x, prb, _tm, _pr, _d0)
-										got = True
+										wk = [x]
 										break
 							elif mz_try_cell(x, prb, _tm):
-								got = True
-							wk = None
-							if got:
 								wk = [x]
 							for _d0, _rd, _dd in p[::-1]:
 								t2 = measure()
@@ -6413,23 +6456,22 @@ def mz_serve3(goal, per, cost, g0, park):
 									break
 								move(_rd)
 								x -= _dd
-								_hit = False
 								if x in prb:
 									_pr = prb[x]
 									for _d0 in _pr:
 										if can_move(_d0):
 											mz_try_cell(x, prb, _tm, _pr, _d0)
-											_hit = True
+											if wk:
+												wk.append(x)
+											else:
+												wk = [x]
 											break
 								elif mz_try_cell(x, prb, _tm):
-									_hit = True
-								if _hit:
-									got = True
 									if wk:
 										wk.append(x)
 									else:
 										wk = [x]
-							if got:
+							if wk:
 								sc_re += 1
 								pend_wk += wk
 								MZ_SC = True
@@ -6478,21 +6520,15 @@ def mz_serve3(goal, per, cost, g0, park):
 					cur = home
 			if _wh_p != None:
 				x = c
-				got = False
-				got_x = -1
+				wk = None
 				if x in prb:
 					_pr = prb[x]
 					for _d in _pr:
 						if can_move(_d):
 							mz_try_cell(x, prb, _tm, _pr, _d)
-							got = True
-							got_x = x
+							wk = [x]
 							break
 				elif mz_try_cell(x, prb, _tm):
-					got = True
-					got_x = x
-				wk = None
-				if got:
 					wk = [x]
 				brk = False
 				for _d0, _rd, _dd in _wh_p[::-1]:
@@ -6503,33 +6539,29 @@ def mz_serve3(goal, per, cost, g0, park):
 						brk = True
 						pref_t = t2
 						break
-					if not t2:
+					if t2:
+						if x in prb:
+							_pr = prb[x]
+							for _d in _pr:
+								if can_move(_d):
+									mz_try_cell(x, prb, _tm, _pr, _d)
+									if wk:
+										wk.append(x)
+									else:
+										wk = [x]
+									break
+						elif mz_try_cell(x, prb, _tm):
+							if wk:
+								wk.append(x)
+							else:
+								wk = [x]
+					else:
 						brk = True
 						break
-					if x in prb:
-						_pr = prb[x]
-						for _d in _pr:
-							if can_move(_d):
-								mz_try_cell(x, prb, _tm, _pr, _d)
-								got = True
-								got_x = x
-								if wk:
-									wk.append(x)
-								else:
-									wk = [x]
-								break
-					elif mz_try_cell(x, prb, _tm):
-						got = True
-						got_x = x
-						if wk:
-							wk.append(x)
-						else:
-							wk = [x]
-				if got:
+				if wk:
 					sc_re += 1
 					if is_m2:
-						if got_x >= 0:
-							lm8_pend.append(got_x)
+						lm8_pend.append(wk[-1])
 					if not brk:
 						if measure() in own_t:
 							brk = True
@@ -6654,14 +6686,12 @@ def mz_park():
 	global MZ_PARK
 	global MZ_PATH
 	global MZ_LAZY
-	own = MZ_OWN
-	root = MZ_ROOT
 	cn = MZ_CNT
-	pb = root
-	no = len(own)
+	pb = MZ_ROOT
+	no = len(MZ_OWN)
 	if cn:
-		if root in cn:
-			if cn[root] == no:
+		if MZ_ROOT in cn:
+			if cn[MZ_ROOT] == no:
 				half = no // 2
 				ord_l = MZ_ORD
 				if len(ord_l) == no:
@@ -6670,8 +6700,8 @@ def mz_park():
 							pb = x
 				else:
 					dp = MZ_DP
-					pdp = dp[root]
-					for x in own:
+					pdp = dp[MZ_ROOT]
+					for x in MZ_OWN:
 						if cn[x] > half:
 							dx = dp[x]
 							if dx > pdp:
@@ -6995,14 +7025,6 @@ SUN_BLK = 16
 # carrots a round leaves alone when it plants again
 
 
-def sun_dist(x0, y0, x1, y1, w, n):
-	dx = (x1 - x0) % w
-	if dx > w - dx:
-		dx = w - dx
-	dy = (y1 - y0) % n
-	if dy > n - dy:
-		dy = n - dy
-	return dx + dy
 
 
 SUN_DXT = {4: (0, 1, 2, 1), 6: (0, 1, 2, 3, 2, 1), 8: (0, 1, 2, 3, 4, 3, 2, 1), 12: (0, 1, 2, 3, 4, 5, 6, 5, 4, 3, 2, 1), 16: (0, 1, 2, 3, 4, 5, 6, 7, 8, 7, 6, 5, 4, 3, 2, 1)}
@@ -8892,7 +8914,7 @@ def b3_pk(cnt, gt, can_wat, is_r0, d_hi, d_lo, d_bk):
 		if need_w:
 			if can_wat:
 				if last or (cnt <= 5 and s >= cm2):
-					st = num_items(i_wat)
+					st = num_items(I_WAT)
 					if last:
 						if st >= 15:
 							wt = 0.55
@@ -8905,33 +8927,33 @@ def b3_pk(cnt, gt, can_wat, is_r0, d_hi, d_lo, d_bk):
 							wt = 0.35
 					elif st >= 20:
 						wt = 0.28
-		plant(e_cac)
+		plant(B3_E_CAC)
 		if need_w:
 			w = get_water()
 			if wt > 0.0:
 				if w < wt:
-					if num_items(i_wat) >= 1:
-						use_item(i_wat)
+					if num_items(I_WAT) >= 1:
+						use_item(I_WAT)
 						w = get_water()
 			wm = w
 		v = measure()
 		if pd:
 			if v <= 3:
 				swap(d_lo)
-				plant(e_cac)
+				plant(B3_E_CAC)
 				if need_w:
 					w = get_water()
 					if w < wm:
 						wm = w
 				swap(d_bk)
-				plant(e_cac)
+				plant(B3_E_CAC)
 				if need_w:
 					w = get_water()
 					if w < wm:
 						wm = w
 				pd = False
 				move(d_hi)
-				plant(e_cac)
+				plant(B3_E_CAC)
 				gt = b3_pk_gt(need_w, wt, wm, gt)
 				if not last:
 					move(d_lo)
@@ -8942,7 +8964,7 @@ def b3_pk(cnt, gt, can_wat, is_r0, d_hi, d_lo, d_bk):
 				continue
 			else:
 				swap(d_bk)
-				plant(e_cac)
+				plant(B3_E_CAC)
 				if need_w:
 					w = get_water()
 					if w < wm:
@@ -8963,13 +8985,13 @@ def b3_pk(cnt, gt, can_wat, is_r0, d_hi, d_lo, d_bk):
 			lo_t = 3
 		if v >= hi_t:
 			swap(d_hi)
-			plant(e_cac)
+			plant(B3_E_CAC)
 			if need_w:
 				w = get_water()
 				if w < wm:
 					wm = w
 			move(d_lo)
-			plant(e_cac)
+			plant(B3_E_CAC)
 			gt = b3_pk_gt(need_w, wt, wm, gt)
 			if not last:
 				move(d_hi)
@@ -8979,13 +9001,13 @@ def b3_pk(cnt, gt, can_wat, is_r0, d_hi, d_lo, d_bk):
 				move(d_hi)
 		elif v <= lo_t:
 			swap(d_lo)
-			plant(e_cac)
+			plant(B3_E_CAC)
 			if need_w:
 				w = get_water()
 				if w < wm:
 					wm = w
 			move(d_hi)
-			plant(e_cac)
+			plant(B3_E_CAC)
 			gt = b3_pk_gt(need_w, wt, wm, gt)
 			if not last:
 				move(d_lo)
@@ -9054,28 +9076,57 @@ def b3_pk_f5(d_hi, d_lo, d_bk):
 def b3_pk_f3(r, rm1, gt, w0_r, wf_sh, rl, need_go, x0, y0):
 	if r < rm1:
 		go_after = need_go
-		if need_go and gt - get_time() >= 0.05:
-			go_n(x0, y0, 16)
-			go_after = False
+		if need_go:
+			if gt - get_time() >= 0.05:
+				go_n(x0, y0, 16)
+				go_after = False
 		ws_now = num_items(I_WS)
-		if (ws_now <= w0_r - 28 and ws_now < 102000 and get_time() > gt - 0.017) or (ws_now < 95000 and ((get_time() > gt - 0.017 and (ws_now <= w0_r - 27 or (ws_now <= w0_r - 25 and ws_now < 2500 * r + 12000 and ws_now < 85000))) or (r >= 37 and ws_now < 73000) or (rl < 2 and ((not wf_sh and r < 9) or (r >= 34 and ws_now < 73000))))):
-			while get_time() < gt + 0.016:
-				pass
+		_gt_m = gt - 0.017
+		_gt_p = gt + 0.016
+		_w1 = False
+		if ws_now < 102000:
+			if get_time() > _gt_m:
+				if ws_now <= w0_r - 28:
+					_w1 = True
+				elif ws_now < 95000:
+					if ws_now <= w0_r - 27:
+						_w1 = True
+					elif ws_now <= w0_r - 25:
+						if ws_now < 85000:
+							if ws_now < 2500 * r + 12000:
+								_w1 = True
+			if not _w1:
+				if ws_now < 95000:
+					if rl < 2:
+						if not wf_sh:
+							if r < 9:
+								_w1 = True
+						if not _w1:
+							if r >= 34:
+								if ws_now < 73000:
+									_w1 = True
+					elif r >= 37:
+						if ws_now < 73000:
+							_w1 = True
+		if _w1:
+			while get_time() < _gt_p:
+				continue
 			c_pre = num_items(I_CAC)
 			use_item(I_WS, 2)
 		else:
-			while get_time() < gt - 0.017:
-				pass
+			while get_time() < _gt_m:
+				continue
 			use_item(I_WS)
-			while get_time() < gt + 0.016:
-				pass
+			while get_time() < _gt_p:
+				continue
 			c_pre = num_items(I_CAC)
 			use_item(I_WS)
 		if go_after:
 			go_n(x0, y0, 16)
 		return c_pre
-	while get_time() < gt + 0.03:
-		pass
+	_gt_e = gt + 0.03
+	while get_time() < _gt_e:
+		continue
 	return 0
 
 def b3_f2w(wt):
@@ -9626,7 +9677,7 @@ def b3_1l2u_lo(dl, du1, du2, c, l, u1, u2):
 	return (c, l, u1, u2)
 
 def b3_jc_rep(d_hi, d_lo, d_in, d_out, mv0, va, vb, vc, vd, ve, vf, vg, vh, zdx, v6, v7, neg):
-	if vh > vg or vf < vg:
+	if not (vh <= vg <= vf):
 		move(d_hi)
 		cur = 1
 	elif ve < vf:
@@ -9672,7 +9723,7 @@ def b3_jc_rep(d_hi, d_lo, d_in, d_out, mv0, va, vb, vc, vd, ve, vf, vg, vh, zdx,
 						tmp = vg
 						vg = vh
 						vh = tmp
-				if v7 > vh or v6 < vh:
+				if not (v7 <= vh <= v6):
 					move(d_lo)
 					cur = 0
 				elif ve < vf:
@@ -9719,7 +9770,7 @@ def b3_jc_rep(d_hi, d_lo, d_in, d_out, mv0, va, vb, vc, vd, ve, vf, vg, vh, zdx,
 				elif vb < ve or vd < ve:
 					move(d_hi)
 					cur = 3
-				elif v7 > vh or v6 < vh:
+				elif not (v7 <= vh <= v6):
 					move(d_lo)
 					move(d_lo)
 					cur = 0
@@ -9822,7 +9873,7 @@ def b3_jc_rep(d_hi, d_lo, d_in, d_out, mv0, va, vb, vc, vd, ve, vf, vg, vh, zdx,
 					move(d_lo)
 					move(d_lo)
 					cur = 1
-				elif v7 > vh or v6 < vh or mv0:
+				elif not (v7 <= vh <= v6) or mv0:
 					move(d_lo)
 					move(d_lo)
 					move(d_lo)
@@ -9871,7 +9922,7 @@ def b3_jc_rep(d_hi, d_lo, d_in, d_out, mv0, va, vb, vc, vd, ve, vf, vg, vh, zdx,
 					move(d_lo)
 					move(d_lo)
 					cur = 1
-				elif v7 > vh or v6 < vh or mv0:
+				elif not (v7 <= vh <= v6) or mv0:
 					move(d_out)
 					move(d_lo)
 					move(d_lo)
@@ -9897,7 +9948,7 @@ def b3_jc_rep(d_hi, d_lo, d_in, d_out, mv0, va, vb, vc, vd, ve, vf, vg, vh, zdx,
 					move(d_lo)
 					move(d_lo)
 					cur = 1
-				elif v7 > vh or v6 < vh or mv0:
+				elif not (v7 <= vh <= v6) or mv0:
 					move(d_lo)
 					move(d_lo)
 					move(d_lo)
@@ -9905,6 +9956,33 @@ def b3_jc_rep(d_hi, d_lo, d_in, d_out, mv0, va, vb, vc, vd, ve, vf, vg, vh, zdx,
 					cur = 0
 				else:
 					return
+
+def b3_jw2(can_wat, thr, cap, gt):
+	w = get_water()
+	if w < thr:
+		if can_wat:
+			if num_items(I_WAT) >= 14:
+				use_item(I_WAT, 2)
+				w = get_water()
+	if cap:
+		if w > cap:
+			w = cap
+	return b3_gt1(w, gt)
+
+def b3_jw3(can_wat, gt):
+	w = get_water()
+	if w < 0.28:
+		if can_wat:
+			if num_items(I_WAT) >= 14:
+				use_item(I_WAT, 2)
+				w = get_water()
+			elif w < 0.22:
+				if num_items(I_WAT) >= 3:
+					use_item(I_WAT)
+					w = get_water()
+	if w > 0.22:
+		w = 0.22
+	return b3_gt1(w, gt)
 
 def b3_jc_fast_hi(d_hi, d_lo, d_in, d_out, gt, can_wat):
 	f_done = False
@@ -9997,13 +10075,7 @@ def b3_jc_fast_hi(d_hi, d_lo, d_in, d_out, gt, can_wat):
 		g_done = True
 		plant(B3_E_CAC)
 		vf = measure()
-	w = get_water()
-	if w < 0.12:
-		if can_wat:
-			if num_items(I_WAT) >= 14:
-				use_item(I_WAT, 2)
-				w = get_water()
-	gt = b3_gt1(w, gt)
+	gt = b3_jw2(can_wat, 0.12, 0, gt)
 	if vf > ve:
 		swap(d_hi)
 		tmp = ve
@@ -10013,15 +10085,7 @@ def b3_jc_fast_hi(d_hi, d_lo, d_in, d_out, gt, can_wat):
 	if not g_done:
 		plant(B3_E_CAC)
 		vg = measure()
-	w = get_water()
-	if w < 0.20:
-		if can_wat:
-			if num_items(I_WAT) >= 14:
-				use_item(I_WAT, 2)
-				w = get_water()
-	if w > 0.30:
-		w = 0.30
-	gt = b3_gt1(w, gt)
+	gt = b3_jw2(can_wat, 0.20, 0.30, gt)
 	if vg > vf:
 		swap(d_hi)
 		tmp = vf
@@ -10030,19 +10094,7 @@ def b3_jc_fast_hi(d_hi, d_lo, d_in, d_out, gt, can_wat):
 	move(d_lo)
 	plant(B3_E_CAC)
 	vh = measure()
-	w = get_water()
-	if w < 0.28:
-		if can_wat:
-			if num_items(I_WAT) >= 14:
-				use_item(I_WAT, 2)
-				w = get_water()
-			elif w < 0.22:
-				if num_items(I_WAT) >= 3:
-					use_item(I_WAT)
-					w = get_water()
-	if w > 0.22:
-		w = 0.22
-	gt = b3_gt1(w, gt)
+	gt = b3_jw3(can_wat, gt)
 	v7 = measure(d_lo)
 	v6 = measure(d_in)
 	mv0 = True
@@ -10169,13 +10221,7 @@ def b3_jc_fast_lo(d_hi, d_lo, d_in, d_out, gt, can_wat):
 		g_done = True
 		plant(B3_E_CAC)
 		vf = measure()
-	w = get_water()
-	if w < 0.12:
-		if can_wat:
-			if num_items(I_WAT) >= 14:
-				use_item(I_WAT, 2)
-				w = get_water()
-	gt = b3_gt1(w, gt)
+	gt = b3_jw2(can_wat, 0.12, 0, gt)
 	if vf < ve:
 		swap(d_lo)
 		tmp = ve
@@ -10185,15 +10231,7 @@ def b3_jc_fast_lo(d_hi, d_lo, d_in, d_out, gt, can_wat):
 	if not g_done:
 		plant(B3_E_CAC)
 		vg = measure()
-	w = get_water()
-	if w < 0.20:
-		if can_wat:
-			if num_items(I_WAT) >= 14:
-				use_item(I_WAT, 2)
-				w = get_water()
-	if w > 0.30:
-		w = 0.30
-	gt = b3_gt1(w, gt)
+	gt = b3_jw2(can_wat, 0.20, 0.30, gt)
 	if vg < vf:
 		swap(d_lo)
 		tmp = vf
@@ -10202,19 +10240,7 @@ def b3_jc_fast_lo(d_hi, d_lo, d_in, d_out, gt, can_wat):
 	move(d_hi)
 	plant(B3_E_CAC)
 	vh = measure()
-	w = get_water()
-	if w < 0.28:
-		if can_wat:
-			if num_items(I_WAT) >= 14:
-				use_item(I_WAT, 2)
-				w = get_water()
-			elif w < 0.22:
-				if num_items(I_WAT) >= 3:
-					use_item(I_WAT)
-					w = get_water()
-	if w > 0.22:
-		w = 0.22
-	gt = b3_gt1(w, gt)
+	gt = b3_jw3(can_wat, gt)
 	v7 = measure(d_in)
 	v6 = measure(d_hi)
 	mv0 = True
@@ -10371,11 +10397,12 @@ def b3_wl12_fn(m, fj, ks, V, wl, cur, use_ext):
 						dd += 20
 					if dd < bd:
 						h = V[k]
-						if V[l0k] > h or V[l1k] > h or V[u0k] < h or V[u1k] < h:
-							bd = dd
-							best = k
-						else:
-							wl[k] = False
+						if V[l0k] <= h <= V[u0k]:
+							if V[l1k] <= h <= V[u1k]:
+								wl[k] = False
+								continue
+						bd = dd
+						best = k
 		else:
 			for k, l0k, l1k, u0k, u1k in ks:
 				if wl[k]:
@@ -10384,11 +10411,12 @@ def b3_wl12_fn(m, fj, ks, V, wl, cur, use_ext):
 						dd += 20
 					if dd < bd:
 						h = V[k]
-						if V[l0k] > h or V[l1k] > h or V[u0k] < h or V[u1k] < h:
-							bd = dd
-							best = k
-						else:
-							wl[k] = False
+						if V[l0k] <= h <= V[u0k]:
+							if V[l1k] <= h <= V[u1k]:
+								wl[k] = False
+								continue
+						bd = dd
+						best = k
 		if best < 0:
 			break
 		if best > cur:
@@ -10399,49 +10427,61 @@ def b3_wl12_fn(m, fj, ks, V, wl, cur, use_ext):
 			move(md)
 		cur = best
 		wl[cur] = False
-		if use_ext and EXT[cur]:
-			b3_cj_fix_fj(cur, L0, L1, LD0, LD1, NL, U0, U1, UD0, UD1, NU, m, V, wl)
-		else:
-			h = V[cur]
-			nl = NL[cur]
-			lj0 = L0[cur]
-			dl0 = LD0[cur]
-			if nl > 1:
-				lj1 = L1[cur]
-				dl1 = LD1[cur]
-			nu = NU[cur]
-			uj0 = U0[cur]
-			du0 = UD0[cur]
-			if nu > 1:
-				uj1 = U1[cur]
-				du1 = UD1[cur]
-			while True:
-				if nl == 1:
-					z0 = V[lj0]
+		if use_ext:
+			if EXT[cur]:
+				b3_cj_fix_fj(cur, L0, L1, LD0, LD1, NL, U0, U1, UD0, UD1, NU, m, V, wl)
+				continue
+		h = V[cur]
+		nl = NL[cur]
+		lj0 = L0[cur]
+		dl0 = LD0[cur]
+		if nl > 1:
+			lj1 = L1[cur]
+			dl1 = LD1[cur]
+		nu = NU[cur]
+		uj0 = U0[cur]
+		du0 = UD0[cur]
+		if nu > 1:
+			uj1 = U1[cur]
+			du1 = UD1[cur]
+		while True:
+			if nl == 1:
+				z0 = V[lj0]
+				if z0 > h:
+					swap(dl0)
+					V[lj0] = h
+					h = z0
+					if lj0 < m:
+						wl[lj0] = True
+			else:
+				z0 = V[lj0]
+				z1 = V[lj1]
+				if z0 >= z1:
 					if z0 > h:
 						swap(dl0)
 						V[lj0] = h
 						h = z0
 						if lj0 < m:
 							wl[lj0] = True
-				else:
-					z0 = V[lj0]
-					z1 = V[lj1]
-					if z0 >= z1:
-						if z0 > h:
-							swap(dl0)
-							V[lj0] = h
-							h = z0
-							if lj0 < m:
-								wl[lj0] = True
-					elif z1 > h:
-						swap(dl1)
-						V[lj1] = h
-						h = z1
-						if lj1 < m:
-							wl[lj1] = True
-				if nu == 1:
-					v0 = V[uj0]
+				elif z1 > h:
+					swap(dl1)
+					V[lj1] = h
+					h = z1
+					if lj1 < m:
+						wl[lj1] = True
+			if nu == 1:
+				v0 = V[uj0]
+				if v0 < h:
+					swap(du0)
+					V[uj0] = h
+					h = v0
+					if uj0 < m:
+						wl[uj0] = True
+					continue
+			else:
+				v0 = V[uj0]
+				v1 = V[uj1]
+				if v0 <= v1:
 					if v0 < h:
 						swap(du0)
 						V[uj0] = h
@@ -10449,26 +10489,16 @@ def b3_wl12_fn(m, fj, ks, V, wl, cur, use_ext):
 						if uj0 < m:
 							wl[uj0] = True
 						continue
-				else:
-					v0 = V[uj0]
-					v1 = V[uj1]
-					if v0 <= v1:
-						if v0 < h:
-							swap(du0)
-							V[uj0] = h
-							h = v0
-							if uj0 < m:
-								wl[uj0] = True
-							continue
-					elif v1 < h:
-						swap(du1)
-						V[uj1] = h
-						h = v1
-						if uj1 < m:
-							wl[uj1] = True
-						continue
-				break
-			V[cur] = h
+				elif v1 < h:
+					swap(du1)
+					V[uj1] = h
+					h = v1
+					if uj1 < m:
+						wl[uj1] = True
+					continue
+			break
+		V[cur] = h
+
 
 def b3_job12(i, d, a):
 	n = 12
@@ -10510,7 +10540,7 @@ def b3_job12(i, d, a):
 		if r > 0:
 			if i != 0:
 				while num_items(i_cac) == c_pre:
-					pass
+					continue
 		wm = wmodes[r]
 		gt = 0.0
 		if cl0 or r > 0:
@@ -10980,12 +11010,12 @@ def b3_job12(i, d, a):
 		if wh != None:
 			go_n(wh[0], wh[1], n)
 			while get_entity_type() != e_cac:
-				pass
+				continue
 			mv_l = wh[2]
 			n_mv = len(mv_l)
 			if n_mv == 0 and r < rm1 and i != 0:
 				while get_time() < gt:
-					pass
+					continue
 				c_pre = num_items(i_cac)
 			if num_items(i_ws) >= 1:
 				use_item(i_ws)
@@ -10993,10 +11023,10 @@ def b3_job12(i, d, a):
 				for md in mv_l[ki]:
 					move(md)
 				while get_entity_type() != e_cac:
-					pass
+					continue
 				if ki == n_mv - 1 and r < rm1 and i != 0:
 					while get_time() < gt:
-						pass
+						continue
 					c_pre = num_items(i_cac)
 				if num_items(i_ws) >= 1:
 					use_item(i_ws)
@@ -11004,16 +11034,15 @@ def b3_job12(i, d, a):
 			if i == 0:
 				go_n(x0, y0, n)
 				while get_time() < gt:
-					pass
+					continue
 				ws_drop = 6
-				if wm == 2:
+				if wm:
 					ws_drop = 7
-				elif wm == 1:
-					ws_drop = 7
-				while num_items(i_ws) > w0 - ws_drop:
-					pass
+				_wt12 = w0 - ws_drop
+				while num_items(i_ws) > _wt12:
+					continue
 				while not can_harvest():
-					pass
+					continue
 				harvest()
 				if buy_m2:
 					if r == 0:
@@ -11025,13 +11054,13 @@ def b3_job12(i, d, a):
 				elif get_time() < gt - 0.03:
 					go_n(x0, y0, n)
 					while get_time() < gt:
-						pass
+						continue
 					c_pre = num_items(i_cac)
 					use_item(i_ws)
 					use_item(i_ws)
 				else:
 					while get_time() < gt:
-						pass
+						continue
 					c_pre = num_items(i_cac)
 					if get_entity_type() != e_cac:
 						go_n(sx, sy, n)
@@ -11039,8 +11068,9 @@ def b3_job12(i, d, a):
 					use_item(i_ws)
 					go_n(x0, y0, n)
 		else:
-			while get_time() < gt + 0.03:
-				pass
+			_gt12e = gt + 0.03
+			while get_time() < _gt12e:
+				continue
 	return 0
 
 B3_JC_CFG = {
@@ -11092,13 +11122,13 @@ def b3_d12_run2(fj, can_wat, is_r0):
 	n3_done = False
 	n2_done = False
 	n1_done = False
-	plant(e_cac)
+	plant(B3_E_CAC)
 	v4 = measure()
 	if v4 >= 8:
 		v3 = v4
 		swap(East)
 		n3_done = True
-		plant(e_cac)
+		plant(B3_E_CAC)
 		v4 = measure()
 	while True:
 		if v8 > v4:
@@ -11119,13 +11149,13 @@ def b3_d12_run2(fj, can_wat, is_r0):
 		gt = t
 	move(East)
 	if not n3_done:
-		plant(e_cac)
+		plant(B3_E_CAC)
 		v3 = measure()
 	if v3 >= 8:
 		v2 = v3
 		swap(East)
 		n2_done = True
-		plant(e_cac)
+		plant(B3_E_CAC)
 		v3 = measure()
 	if v4 > v3:
 		swap(West)
@@ -11134,13 +11164,13 @@ def b3_d12_run2(fj, can_wat, is_r0):
 		v3 = tmp
 	move(East)
 	if not n2_done:
-		plant(e_cac)
+		plant(B3_E_CAC)
 		v2 = measure()
 	if v2 >= 8:
 		v1 = v2
 		swap(North)
 		n1_done = True
-		plant(e_cac)
+		plant(B3_E_CAC)
 		v2 = measure()
 	w = get_water()
 	gt = b3_gt1(w, gt)
@@ -11151,7 +11181,7 @@ def b3_d12_run2(fj, can_wat, is_r0):
 		v2 = tmp
 	move(North)
 	if not n1_done:
-		plant(e_cac)
+		plant(B3_E_CAC)
 		v1 = measure()
 	w = get_water()
 	gt = b3_gt1(w, gt)
@@ -11161,7 +11191,7 @@ def b3_d12_run2(fj, can_wat, is_r0):
 		v2 = v1
 		v1 = tmp
 	move(North)
-	plant(e_cac)
+	plant(B3_E_CAC)
 	v0 = measure()
 	w = b3_cw(can_wat, 0.50, 15)
 	gt = b3_gt1(w, gt)
@@ -11171,15 +11201,15 @@ def b3_d12_run2(fj, can_wat, is_r0):
 		v1 = v0
 		v0 = tmp
 	move(West)
-	plant(e_cac)
+	plant(B3_E_CAC)
 	w = b3_cw(can_wat, 0.55, 15)
 	w6 = w
 	gt = b3_gt1(w, gt)
 	move(North)
-	plant(e_cac)
+	plant(B3_E_CAC)
 	w = b3_cw(can_wat, 0.55, 15)
 	swap(East)
-	plant(e_cac)
+	plant(B3_E_CAC)
 	t_p = get_time()
 	wc = w
 	if w6 < wc:
@@ -11334,6 +11364,35 @@ def b3_w34():
 			return get_water()
 	return w
 
+def b3_s3_pd(v, d_hi, d_lo, d_bk):
+	if v <= 3:
+		swap(d_lo)
+		plant(B3_E_CAC)
+		swap(d_bk)
+		plant(B3_E_CAC)
+		move(d_hi)
+		plant(B3_E_CAC)
+		return -1
+	swap(d_bk)
+	plant(B3_E_CAC)
+	return measure()
+
+def b3_s3_mv(v, d_hi, d_lo):
+	if v >= 6:
+		swap(d_hi)
+		plant(B3_E_CAC)
+		move(d_lo)
+		plant(B3_E_CAC)
+		return d_hi
+	if v <= 3:
+		swap(d_lo)
+		plant(B3_E_CAC)
+		move(d_hi)
+		plant(B3_E_CAC)
+		return d_lo
+	move(d_lo)
+	plant(B3_E_CAC)
+
 def b3_s3(s0, pd, gt, d_hi, d_lo, d_bk, d_e0, d_e1):
 	if not s0:
 		plant(B3_E_CAC)
@@ -11382,38 +11441,14 @@ def b3_s3(s0, pd, gt, d_hi, d_lo, d_bk, d_e0, d_e1):
 		if st >= 16:
 			wm = b3_wt2(wm, st)
 	v = measure()
-	_go = True
 	if pd:
 		pd = False
-		if v <= 3:
-			swap(d_lo)
-			plant(B3_E_CAC)
-			swap(d_bk)
-			plant(B3_E_CAC)
-			move(d_hi)
-			plant(B3_E_CAC)
-			_end = d_lo
-			_go = False
-		else:
-			swap(d_bk)
-			plant(B3_E_CAC)
-			v = measure()
-	if _go:
-		if v >= 6:
-			swap(d_hi)
-			plant(B3_E_CAC)
-			move(d_lo)
-			plant(B3_E_CAC)
-			_end = d_hi
-		elif v <= 3:
-			swap(d_lo)
-			plant(B3_E_CAC)
-			move(d_hi)
-			plant(B3_E_CAC)
-			_end = d_lo
-		else:
-			move(d_lo)
-			plant(B3_E_CAC)
+		v = b3_s3_pd(v, d_hi, d_lo, d_bk)
+	if v < 0:
+		_end = d_lo
+	else:
+		_end = b3_s3_mv(v, d_hi, d_lo)
+		if not _end:
 			_end = d_hi
 			pd = True
 	w = get_water()
@@ -11433,34 +11468,22 @@ def b3_s3(s0, pd, gt, d_hi, d_lo, d_bk, d_e0, d_e1):
 			if st >= 3:
 				wm = b3_wt2(wm, st)
 	v = measure()
-	_go = True
 	if pd:
-		if v <= 3:
-			swap(d_lo)
-			plant(B3_E_CAC)
-			swap(d_bk)
-			plant(B3_E_CAC)
-			move(d_hi)
-			plant(B3_E_CAC)
-			_end = d_e0
-			_go = False
-		else:
-			swap(d_bk)
-			plant(B3_E_CAC)
-			v = measure()
-	if _go:
-		if v >= 5:
-			swap(d_hi)
-			plant(B3_E_CAC)
-			move(d_lo)
-			plant(B3_E_CAC)
-			_end = d_e1
-		else:
-			swap(d_lo)
-			plant(B3_E_CAC)
-			move(d_hi)
-			plant(B3_E_CAC)
-			_end = d_e0
+		v = b3_s3_pd(v, d_hi, d_lo, d_bk)
+	if v < 0:
+		_end = d_e0
+	elif v >= 5:
+		swap(d_hi)
+		plant(B3_E_CAC)
+		move(d_lo)
+		plant(B3_E_CAC)
+		_end = d_e1
+	else:
+		swap(d_lo)
+		plant(B3_E_CAC)
+		move(d_hi)
+		plant(B3_E_CAC)
+		_end = d_e0
 	w = get_water()
 	if w < 0.34:
 		st = num_items(I_WAT)
@@ -11574,7 +11597,7 @@ def b3_job16(i, d, a):
 		if jmeta != None:
 			if not wd:
 				while get_time() < t0_r0 + 0.85:
-					pass
+					continue
 		if len(mids) > 0:
 			m0 = mids[0]
 			go_n(m0[0], m0[1], n)
@@ -11587,7 +11610,7 @@ def b3_job16(i, d, a):
 		if jmeta != None:
 			if wd:
 				while get_time() < t0_r0 + 0.85:
-					pass
+					continue
 			b3_cj_sort_fj(jmeta, fj, n)
 		gt += 0.10
 		if wd:
@@ -11601,14 +11624,15 @@ def b3_job16(i, d, a):
 			if i == 0:
 				go_n(x0, y0, n)
 				while get_time() < gt:
-					pass
+					continue
 				w_drop = 30
 				if not w_fast and wd:
 					w_drop = 77
-				while num_items(I_WS) > w0 - w_drop:
-					pass
+				_wt16_0 = w0 - w_drop
+				while num_items(I_WS) > _wt16_0:
+					continue
 				while not can_harvest():
-					pass
+					continue
 				harvest()
 				w0 = num_items(I_WS)
 			else:
@@ -11619,23 +11643,23 @@ def b3_job16(i, d, a):
 				elif get_entity_type() != B3_E_CAC:
 					go_n(sx, sy, n)
 				while get_time() < gt - 0.025:
-					pass
+					continue
 				if w_fast and (not wf_sh and rl <= 1 or num_items(I_WS) <= w0 - 26):
 					while get_time() < gt:
-						pass
+						continue
 					c_pre = num_items(I_CAC)
 					use_item(I_WS, 2)
 				else:
 					use_item(I_WS)
 					while get_time() < gt:
-						pass
+						continue
 					c_pre = num_items(I_CAC)
 					use_item(I_WS)
 				if go_after:
 					go_n(x0, y0, n)
 		else:
 			while get_time() < gt:
-				pass
+				continue
 		r_start = 1
 	r_end = R
 	if can_wat and w_fast:
@@ -11644,7 +11668,7 @@ def b3_job16(i, d, a):
 		if r > 0:
 			if i != 0:
 				while num_items(I_CAC) == c_pre:
-					pass
+					continue
 				w0_r = num_items(I_WS)
 		else:
 			go_n(x0, y0, n)
@@ -11655,8 +11679,9 @@ def b3_job16(i, d, a):
 				sc = get_cost(E_PK)[I_CAR]
 				while num_unlocked(U_CAC) < 3:
 					_tq = get_time()
-					if _tq > tw or (_tq > tc and num_items(I_CAR) < sc):
-						return -1
+					if _tq > tc:
+						if _tq > tw or num_items(I_CAR) < sc:
+							return -1
 				w0 = num_items(I_WS)
 			w0_r = num_items(I_WS)
 		if rl == 0:
@@ -11857,15 +11882,17 @@ def b3_job16(i, d, a):
 								use_item(I_WS)
 		if r < rm1:
 			if i == 0:
-				while get_time() < gt + 0.016:
-					pass
+				_gt16p = gt + 0.016
+				while get_time() < _gt16p:
+					continue
 				w_drop = 30
 				if not w_fast and wd and r == 0:
 					w_drop = 77
-				while num_items(I_WS) > w0 - w_drop:
-					pass
+				_wt16 = w0 - w_drop
+				while num_items(I_WS) > _wt16:
+					continue
 				while not can_harvest():
-					pass
+					continue
 				if r == 0:
 					_rp = 1 + num_items(I_PK) // 1544
 					if _rp < R:
@@ -11888,7 +11915,7 @@ def b3_job16(i, d, a):
 						want_1 = True
 				if want_1:
 					while get_time() < gt + 0.016:
-						pass
+						continue
 					if r == 0:
 						_rp = 1 + num_items(I_PK) // 1544
 						if _rp < R:
@@ -11897,11 +11924,13 @@ def b3_job16(i, d, a):
 					c_pre = num_items(I_CAC)
 					use_item(I_WS, 2)
 				else:
-					while get_time() < gt - 0.017:
-						pass
+					_gt16m = gt - 0.017
+					while get_time() < _gt16m:
+						continue
 					use_item(I_WS)
-					while get_time() < gt + 0.016:
-						pass
+					_gt16p2 = gt + 0.016
+					while get_time() < _gt16p2:
+						continue
 					if r == 0:
 						_rp = 1 + num_items(I_PK) // 1544
 						if _rp < R:
@@ -11913,13 +11942,13 @@ def b3_job16(i, d, a):
 					go_n(x0, y0, n)
 		else:
 			while get_time() < gt + 0.03:
-				pass
+				continue
 	if can_wat and w_fast and R > 1:
 		if rl == 0:
 			is_i3 = i == 3
 			for r in range(1, R):
 				while num_items(I_CAC) == c_pre:
-					pass
+					continue
 				w0_r = num_items(I_WS)
 				pd = False
 				plant(B3_E_CAC)
@@ -12034,7 +12063,7 @@ def b3_job16(i, d, a):
 			_i6w = (0, 1, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
 			for r in range(1, R):
 				while num_items(I_CAC) == c_pre:
-					pass
+					continue
 				w0_r = num_items(I_WS)
 				plant(B3_E_CAC)
 				if measure() >= 5:
@@ -12220,14 +12249,14 @@ def b3_job16(i, d, a):
 			if hi_mode:
 				for r in range(1, R):
 					while num_items(I_CAC) == c_pre:
-						pass
+						continue
 					w0_r = num_items(I_WS)
 					gt = b3_jc_fast_hi(d_hi, d_lo, d_in, d_out, 0.0, True)
 					c_pre = b3_pk_f3(r, rm1, gt, w0_r, wf_sh, 5, True, x0, y0)
 			else:
 				for r in range(1, R):
 					while num_items(I_CAC) == c_pre:
-						pass
+						continue
 					w0_r = num_items(I_WS)
 					gt = b3_jc_fast_lo(d_hi, d_lo, d_in, d_out, 0.0, True)
 					if is_i14:
@@ -12245,7 +12274,7 @@ def b3_job16(i, d, a):
 		elif rl == 3:
 			for r in range(1, R):
 				while num_items(I_CAC) == c_pre:
-					pass
+					continue
 				w0_r = num_items(I_WS)
 				b3_p2_12(East, South)
 				plant(B3_E_CAC)
@@ -12593,14 +12622,14 @@ def b3_job16(i, d, a):
 			for r in range(1, R):
 				if not is_i0:
 					while num_items(I_CAC) == c_pre:
-						pass
+						continue
 					w0_r = num_items(I_WS)
 					# drone 1 has the most slack: right after a harvest (before any drone
 					# reads the cactus count it waits on) it buys what the cactus pays for,
 					# one a round, so the main buys only the last unlock after the rounds
-					for q in B3_BUYS:
-						if num_unlocked(q[0]) < q[1]:
-							buy(q[0])
+					for _bu, _bl in B3_BUYS:
+						if num_unlocked(_bu) < _bl:
+							buy(_bu)
 							break
 				if r % 12 == 0:
 					gt = b3_pk(1, 0.0, True, False, East, South, North)
@@ -12661,23 +12690,24 @@ def b3_job16(i, d, a):
 					if r < rm1:
 						_gt16 = gt + 0.016
 						while get_time() < _gt16:
-							pass
+							continue
 						_w30 = w0 - 30
 						while num_items(I_WS) > _w30:
-							pass
+							continue
 						while not can_harvest():
-							pass
+							continue
 						harvest()
 						w0 = num_items(I_WS)
 					else:
-						while get_time() < gt + 0.03:
-							pass
+						_gt16e = gt + 0.03
+						while get_time() < _gt16e:
+							continue
 				else:
 					c_pre = b3_pk_f3(r, rm1, gt, w0_r, wf_sh, 5, False, x0, y0)
 		else:
 			for r in range(1, R):
 				while num_items(I_CAC) == c_pre:
-					pass
+					continue
 				w0_r = num_items(I_WS)
 				gt = b3_pk(2, 0.0, False, False, North, West, East)
 				go_n(7, 2, n)
@@ -12969,7 +12999,7 @@ def mz_life2(me, goal, stop, st, start_at, park):
 				harvest()
 			plant(Entities.Bush)
 			while get_time() < start_at:
-				pass
+				continue
 			use_item(Items.Weird_Substance, cost)
 	while True:
 		# wait for the maze on my start cell
@@ -13102,15 +13132,15 @@ def mz_explore_edges4(me, si, n, cost, goal, ret_state):
 	ty_hi = ty
 	ty_lo = ty
 	while pending:
-		if get_time() >= exp_dl:
-			break
-		ks = kids[-1]
 		if ks:
 			k, dk, _fd, _rd, b, _dx, _dy = ks.pop()
-			pending -= 1
 			nc = c + dk
 			if nc in dp:
+				pending -= 1
 				continue
+			if get_time() >= exp_dl:
+				ks.append((k, dk, _fd, _rd, b, _dx, _dy))
+				break
 			move(_fd)
 			if get_entity_type() == E_TR:
 				if num_items(I_GOLD) < goal:
@@ -13131,9 +13161,9 @@ def mz_explore_edges4(me, si, n, cost, goal, ret_state):
 			cx += _dx
 			cy += _dy
 			dp[c] = nd
-			ks = []
-			ks2 = []
-			ks3 = []
+			nks = None
+			ks2 = None
+			ks3 = None
 			_hs = None
 			if can_move(North):
 				nc = c + n
@@ -13141,11 +13171,11 @@ def mz_explore_edges4(me, si, n, cost, goal, ret_state):
 					if nc in si:
 						_hs = [(0, nc, 2)]
 					elif nc in in_q:
-						ks3.append(d0)
+						ks3 = [d0]
 					elif cy < ty_hi:
-						ks2.append(d0)
+						ks2 = [d0]
 					else:
-						ks.append(d0)
+						nks = [d0]
 			if can_move(East):
 				nc = c + 1
 				if nc not in dp:
@@ -13155,11 +13185,22 @@ def mz_explore_edges4(me, si, n, cost, goal, ret_state):
 						else:
 							_hs = [(1, nc, 3)]
 					elif nc in in_q:
-						ks3.append(d1)
+						if ks3:
+							ks3.append(d1)
+							pending += 1
+						else:
+							ks3 = [d1]
 					elif cx < tx_hi:
-						ks2.append(d1)
+						if ks2:
+							ks2.append(d1)
+							pending += 1
+						else:
+							ks2 = [d1]
+					elif nks:
+						nks.append(d1)
+						pending += 1
 					else:
-						ks.append(d1)
+						nks = [d1]
 			if can_move(South):
 				nc = c - n
 				if nc not in dp:
@@ -13169,11 +13210,22 @@ def mz_explore_edges4(me, si, n, cost, goal, ret_state):
 						else:
 							_hs = [(2, nc, 0)]
 					elif nc in in_q:
-						ks3.append(d2)
+						if ks3:
+							ks3.append(d2)
+							pending += 1
+						else:
+							ks3 = [d2]
 					elif cy > ty_lo:
-						ks2.append(d2)
+						if ks2:
+							ks2.append(d2)
+							pending += 1
+						else:
+							ks2 = [d2]
+					elif nks:
+						nks.append(d2)
+						pending += 1
 					else:
-						ks.append(d2)
+						nks = [d2]
 			if can_move(West):
 				nc = c - 1
 				if nc not in dp:
@@ -13183,11 +13235,22 @@ def mz_explore_edges4(me, si, n, cost, goal, ret_state):
 						else:
 							_hs = [(3, nc, 1)]
 					elif nc in in_q:
-						ks3.append(d3)
+						if ks3:
+							ks3.append(d3)
+							pending += 1
+						else:
+							ks3 = [d3]
 					elif cx > tx_lo:
-						ks2.append(d3)
+						if ks2:
+							ks2.append(d3)
+							pending += 1
+						else:
+							ks2 = [d3]
+					elif nks:
+						nks.append(d3)
+						pending += 1
 					else:
-						ks.append(d3)
+						nks = [d3]
 			if _hs:
 				for _hk, nc, _hb in _hs:
 					dp[nc] = nd + 1
@@ -13215,30 +13278,37 @@ def mz_explore_edges4(me, si, n, cost, goal, ret_state):
 							ty_hi = _oy
 							ty_lo = _oy
 			if ks2:
-				if ks:
-					ks += ks2
+				if nks:
+					nks += ks2
+					pending += 1
 				else:
-					ks = ks2
+					nks = ks2
 			if ks3:
-				if ks:
-					ks += ks3
+				if nks:
+					nks += ks3
+					pending += 1
 				else:
-					ks = ks3
-			if ks:
+					nks = ks3
+			if nks:
 				stack.append((_rd, oc, ocx, ocy))
 				nodes.append(c)
-				kids.append(ks)
-				pending += len(ks)
-			elif pending:
-				if get_time() >= exp_dl:
-					break
-				move(_rd)
-				c = oc
-				cx = ocx
-				cy = ocy
-				nd -= 1
+				kids.append(nks)
+				ks = nks
+			else:
+				pending -= 1
+				if pending:
+					if get_time() >= exp_dl:
+						break
+					move(_rd)
+					c = oc
+					cx = ocx
+					cy = ocy
+					nd -= 1
 		else:
+			if get_time() >= exp_dl:
+				break
 			kids.pop()
+			ks = kids[-1]
 			nodes.pop()
 			_rd, c, cx, cy = stack.pop()
 			move(_rd)
@@ -13304,12 +13374,11 @@ def mz_explore_edges(me, si, n, cost, goal, ret_state):
 	pending = len(ks)
 	nd = 0
 	while pending:
-		ks = kids[-1]
 		if ks:
 			k, dk, _fd, _rd, b = ks.pop()
-			pending -= 1
 			nc = c + dk
 			if nc in dp:
+				pending -= 1
 				continue
 			move(_fd)
 			if get_entity_type() == E_TR:
@@ -13327,9 +13396,7 @@ def mz_explore_edges(me, si, n, cost, goal, ret_state):
 			nd += 1
 			c = nc
 			dp[c] = nd
-			ks = []
-			hit = False
-			tie = False
+			nks = None
 			_hs = None
 			if can_move(North):
 				nc = c + n
@@ -13337,7 +13404,7 @@ def mz_explore_edges(me, si, n, cost, goal, ret_state):
 					if nc in si:
 						_hs = [(0, nc, 2)]
 					else:
-						ks.append(d0)
+						nks = [d0]
 			if can_move(East):
 				nc = c + 1
 				if nc not in dp:
@@ -13346,8 +13413,11 @@ def mz_explore_edges(me, si, n, cost, goal, ret_state):
 							_hs.append((1, nc, 3))
 						else:
 							_hs = [(1, nc, 3)]
+					elif nks:
+						nks.append(d1)
+						pending += 1
 					else:
-						ks.append(d1)
+						nks = [d1]
 			if can_move(South):
 				nc = c - n
 				if nc not in dp:
@@ -13356,8 +13426,11 @@ def mz_explore_edges(me, si, n, cost, goal, ret_state):
 							_hs.append((2, nc, 0))
 						else:
 							_hs = [(2, nc, 0)]
+					elif nks:
+						nks.append(d2)
+						pending += 1
 					else:
-						ks.append(d2)
+						nks = [d2]
 			if can_move(West):
 				nc = c - 1
 				if nc not in dp:
@@ -13366,10 +13439,13 @@ def mz_explore_edges(me, si, n, cost, goal, ret_state):
 							_hs.append((3, nc, 1))
 						else:
 							_hs = [(3, nc, 1)]
+					elif nks:
+						nks.append(d3)
+						pending += 1
 					else:
-						ks.append(d3)
+						nks = [d3]
 			if _hs:
-				hit = True
+				tie = False
 				for _hk, nc, _hb in _hs:
 					dp[nc] = nd + 1
 					if ret_state:
@@ -13382,28 +13458,33 @@ def mz_explore_edges(me, si, n, cost, goal, ret_state):
 						edges.append((c, _hk, nc, _hb))
 					if si[nc] < me:
 						tie = True
-			if hit:
 				if tie:
 					_ls = nd // 2
 				else:
 					_ls = (nd + 1) // 2
 				if nd > _ls:
-					ks = None
+					if nks:
+						pending += 1 - len(nks)
+						nks = None
 					for L in range(_ls + 1, nd):
 						_kl = kids[L]
 						if _kl:
 							pending -= len(_kl)
 							kids[L] = []
-			if ks:
+					ks = kids[-1]
+			if nks:
 				stack.append((_rd, oc))
-				kids.append(ks)
-				pending += len(ks)
-			elif pending:
-				move(_rd)
-				c = oc
-				nd -= 1
+				kids.append(nks)
+				ks = nks
+			else:
+				pending -= 1
+				if pending:
+					move(_rd)
+					c = oc
+					nd -= 1
 		else:
 			kids.pop()
+			ks = kids[-1]
 			_rd, c = stack.pop()
 			move(_rd)
 			nd -= 1
@@ -13429,7 +13510,7 @@ def mz_sun_exp(me, goal, stop, st, start_at, park):
 			harvest()
 		plant(Entities.Bush)
 		while get_time() < start_at:
-			pass
+			continue
 		use_item(Items.Weird_Substance, cost)
 	e = get_entity_type()
 	while e != Entities.Hedge and e != Entities.Treasure:
@@ -13455,31 +13536,28 @@ def mz_exp_worker(me, st, n, cost, goal):
 
 
 def mz_merge_ext(adj, dp, pd, par, order, el, dd):
+	if not el:
+		return 0
+	c0 = el[0][0]
+	if c0 not in adj:
+		adj[c0] = []
 	dup = 0
 	q = []
 	for c, k, nc, b in el:
 		if nc not in adj:
 			adj[nc] = [c]
-			if c in adj:
-				adj[c].append(nc)
-			else:
-				adj[c] = [nc]
+			adj[c].append(nc)
 			if c in dp:
 				dp[nc] = dp[c] + 1
 				pd[nc] = k
 				par[nc] = c
 				order.append(nc)
 		else:
-			c_had = False
-			if c in adj:
-				ac = adj[c]
-				if nc in ac:
-					dup += 1
-					continue
-				ac.append(nc)
-				c_had = True
-			else:
-				adj[c] = [nc]
+			ac = adj[c]
+			if nc in ac:
+				dup += 1
+				continue
+			ac.append(nc)
 			adj[nc].append(c)
 			if c in dp:
 				if nc not in dp:
@@ -13493,7 +13571,7 @@ def mz_merge_ext(adj, dp, pd, par, order, el, dd):
 				pd[c] = b
 				par[c] = nc
 				order.append(c)
-				if c_had:
+				if len(ac) > 1:
 					q.append(c)
 	if q:
 		_n0 = dd[0]
@@ -13522,24 +13600,24 @@ def mz_dfs_pocket(cur, u, k0, adj, dp, pd, par, order, own, cnt, cost, goal, flo
 	else:
 		ks0 = []
 		for k in (0, 1, 2, 3):
-			if can_move(dirs[k]):
-				if (u + dd[k]) not in dp:
+			if can_move(DIRS[k]):
+				if (u + DD[k]) not in dp:
 					ks0.append(k)
 		todo = [ks0]
 	pend_n = len(todo[0])
 	x = u
 	added = 0
-	_n0 = dd[0]
+	_n0 = DD[0]
 	dk_p = None
 	while pend_n:
 		_tk = todo[-1]
 		if _tk:
 			k = _tk.pop()
 			pend_n -= 1
-			y = x + dd[k]
+			y = x + DD[k]
 			if y in dp:
 				continue
-			if not move(dirs[k]):
+			if not move(DIRS[k]):
 				continue
 			if get_entity_type() == E_TR:
 				if num_items(I_GOLD) < goal:
@@ -13610,17 +13688,14 @@ def mz_finish_my_doors(cost, goal):
 	global MZ_DOORS
 	if not MZ_DOORS:
 		return
-	own = MZ_OWN
-	dp = MZ_DP
 	my_d = []
 	for u, k, y, b in MZ_DOORS:
-		if u in own:
-			if y not in dp:
+		if u in MZ_OWN:
+			if y not in MZ_DP:
 				my_d.append((u, k, y))
 	MZ_DOORS = []
 	if not my_d:
 		return
-	n = MZ_N
 	ord_l = MZ_ORD
 	cnt = MZ_CNT
 	par = MZ_PAR
@@ -13629,21 +13704,21 @@ def mz_finish_my_doors(cost, goal):
 	while my_d:
 		best_i = -1
 		best_dist = 999999
-		cx0 = cur % n
-		cy0 = cur // n
+		cx0 = cur % MZ_N
+		cy0 = cur // MZ_N
 		for i in range(len(my_d)):
 			u, k, y = my_d[i]
-			if y not in dp:
-				_d = abs(u % n - cx0) + abs(u // n - cy0)
+			if y not in MZ_DP:
+				_d = abs(u % MZ_N - cx0) + abs(u // MZ_N - cy0)
 				if _d < best_dist:
 					best_dist = _d
 					best_i = i
 		if best_i < 0:
 			break
 		u, k0, y0 = my_d.pop(best_i)
-		if y0 in dp:
+		if y0 in MZ_DP:
 			continue
-		cur, _a = mz_dfs_pocket(cur, u, k0, MZ_ADJ, dp, MZ_PD, par, ord_l, own, cnt, cost, goal, False)
+		cur, _a = mz_dfs_pocket(cur, u, k0, MZ_ADJ, MZ_DP, MZ_PD, par, ord_l, MZ_OWN, cnt, cost, goal, False)
 		added_any += _a
 	MZ_CUR = cur
 	if added_any:
@@ -13766,7 +13841,7 @@ def mz_wait_and_solve(r0, hs_sc, n, cost, goal):
 					if num_items(I_GOLD) < goal:
 						use_item(I_WS, cost)
 						while measure() in _lt_d:
-							pass
+							continue
 	bridges = []
 	open_d = []
 	for _dr in all_doors:
@@ -13782,6 +13857,18 @@ def mz_wait_and_solve(r0, hs_sc, n, cost, goal):
 		ecnt += mz_merge_ext(adj, dp, pd, par, order, bridges, dd)
 	return (adj, dp, pd, par, order, cur, ecnt, open_d)
 
+
+def mz_rem_d(open_d, dp):
+	rem_d = []
+	_sd0 = {}
+	for _dr in open_d:
+		_u0, _k0, _y0, _b0 = _dr
+		if _y0 not in dp:
+			if _u0 in dp:
+				if _y0 not in _sd0:
+					_sd0[_y0] = True
+					rem_d.append(_dr)
+	return rem_d
 
 def mz_finalize_merged(st_m, n, cost, goal):
 	global MZ_N
@@ -13813,15 +13900,7 @@ def mz_finalize_merged(st_m, n, cost, goal):
 	if n == 8:
 		_tlen = nn
 	else:
-		rem_d = []
-		_sd0 = {}
-		for _dr in open_d:
-			_u0, _k0, _y0, _b0 = _dr
-			if _y0 not in dp:
-				if _u0 in dp:
-					if _y0 not in _sd0:
-						_sd0[_y0] = True
-						rem_d.append(_dr)
+		rem_d = mz_rem_d(open_d, dp)
 		_dc = len(rem_d)
 		if _dc < 1:
 			_dc = 1
@@ -13873,15 +13952,7 @@ def mz_finalize_merged(st_m, n, cost, goal):
 						if len(order) >= _tlen:
 							break
 	if rem_d == None:
-		rem_d = []
-		seen_d = {}
-		for _dr in open_d:
-			u, k, y, b = _dr
-			if y not in dp:
-				if u in dp:
-					if y not in seen_d:
-						seen_d[y] = True
-						rem_d.append(_dr)
+		rem_d = mz_rem_d(open_d, dp)
 	cnt = {}
 	for x in order:
 		cnt[x] = 1
@@ -13943,8 +14014,7 @@ def mz_splitq_m(goal, per, cost, g0, park, q, keep_md):
 			for _oi in range(2, tot):
 				x = ord_l[_oi]
 				cx = cn[x]
-				if cx > lo:
-					if cx < hi:
+				if lo < cx < hi:
 						best = x
 						bi = _oi
 						bc = cx
@@ -13979,12 +14049,19 @@ def mz_splitq_m(goal, per, cost, g0, park, q, keep_md):
 							bj = jc
 							c_min = (tot - bv2 // 32) // q
 		ts = bc
-		sub = {best: True}
-		sub_ord = [best]
 		rest_ord = ord_l[:bi]
 		if ts == 1:
+			sub = {best: True}
+			sub_ord = [best]
 			rest_ord += ord_l[bi + 1:]
+		elif bi + ts == tot:
+			sub_ord = ord_l[bi:]
+			sub = {}
+			for x in sub_ord:
+				sub[x] = True
 		else:
+			sub = {best: True}
+			sub_ord = [best]
 			for x in ord_l[bi + 1:]:
 				if par[x] in sub:
 					sub[x] = True
@@ -14231,7 +14308,7 @@ def maze_round(s, goal):
 	go_n(root % n, root // n, n)
 	plant(Entities.Bush)
 	while get_time() < ready:
-		pass
+		continue
 	use_item(Items.Weird_Substance, cost)
 	MZ_G0 = num_items(Items.Gold)
 	MZ_UP = get_time()
@@ -14305,7 +14382,8 @@ def mz_explore3(si):
 			adj = {c: []}
 			pd = {c: (c, North, North, c)}
 			dp = {c: 0}
-			prb = [None,None,None,None,None,None,None,None,None,None,None,None,None,None,None,None,None,None,None,None,None,None,None,None,None,None,None,None,None,None,None,None,None,None,None,None]
+			_mt = ()
+			prb = [_mt,_mt,_mt,_mt,_mt,_mt,_mt,_mt,_mt,_mt,_mt,_mt,_mt,_mt,_mt,_mt,_mt,_mt,_mt,_mt,_mt,_mt,_mt,_mt,_mt,_mt,_mt,_mt,_mt,_mt,_mt,_mt,_mt,_mt,_mt,_mt]
 			d0 = (n, North, South, 2)
 			d1 = (1, East, West, 3)
 			d2 = (-n, South, North, 0)
@@ -14313,28 +14391,35 @@ def mz_explore3(si):
 			_t0 = measure()
 			_tc0 = -1
 			_tx0 = -1
-			_ty0 = -1
+			_ty0_n = -n
+			_ty0_hi = 0
 			_used = False
 			if _t0:
 				_tx0, _ty0 = _t0
-				_tc0 = _tx0 + _ty0 * n
+				_ty0_n = _ty0 * n
+				_ty0_hi = _ty0_n + n
+				_tc0 = _tx0 + _ty0_n
 				if c == _tc0:
 					use_item(I_WS, MZ_COST)
 					_used = True
 					_t0 = measure()
 					if _t0:
 						_tx0, _ty0 = _t0
-						_tc0 = _tx0 + _ty0 * n
+						_ty0_n = _ty0 * n
+						_ty0_hi = _ty0_n + n
+						_tc0 = _tx0 + _ty0_n
 					else:
 						_tc0 = -1
+						_tx0 = -1
+						_ty0_n = -n
+						_ty0_hi = 0
 			ks = []
 			ks2 = []
 			pr = []
 			_cx = c % n
-			_cy = c // n
 			if c < nn_n:
 				if can_move(North):
-					if _cy < _ty0:
+					if c < _ty0_n:
 						ks2.append(d0)
 					else:
 						ks.append(d0)
@@ -14350,7 +14435,7 @@ def mz_explore3(si):
 					pr.append(East)
 			if c >= n:
 				if can_move(South):
-					if _cy > _ty0:
+					if c >= _ty0_hi:
 						ks2.append(d2)
 					else:
 						ks.append(d2)
@@ -14366,13 +14451,10 @@ def mz_explore3(si):
 					pr.append(West)
 			if ks2:
 				ks += ks2
-			if pr:
-				prb[c] = pr
-			kids.append(ks)
+			prb[c] = pr
 			rem = nn - 1
 			nd = 0
 			while rem:
-				ks = kids[-1]
 				if ks:
 					dk, _fd, _rd, b = ks.pop()
 					nc = c + dk
@@ -14386,83 +14468,165 @@ def mz_explore3(si):
 						_t0 = measure()
 						if _t0:
 							_tx0, _ty0 = _t0
-							_tc0 = _tx0 + _ty0 * n
+							_ty0_n = _ty0 * n
+							_ty0_hi = _ty0_n + n
+							_tc0 = _tx0 + _ty0_n
 						else:
 							_tc0 = -1
 							_tx0 = -1
+							_ty0_n = -n
+							_ty0_hi = 0
 					nd += 1
 					_p1 = (c, _rd, _fd, nc)
-					adj[c].append((nc, _p1))
-					adj[nc] = [(c, (nc, _fd, _rd, c))]
+					adj[c].append(_p1)
+					adj[nc] = [(nc, _fd, _rd, c)]
 					pd[nc] = _p1
 					c = nc
 					dp[c] = nd
 					rem -= 1
-					ks = []
-					ks2 = []
+					nks = None
+					ks2 = None
 					pr = []
 					_cx = c % n
-					_cy = c // n
-					if b != 0:
-						if c < nn_n:
-							if can_move(North):
-								if not _used or c + n not in dp:
-									if _cy < _ty0:
-										ks2.append(d0)
+					if b < 2:
+						if b:
+							if c < nn_n:
+								if can_move(North):
+									if not _used or c + n not in dp:
+										if c < _ty0_n:
+											ks2 = [d0]
+										else:
+											nks = [d0]
 									else:
-										ks.append(d0)
+										pr.append(North)
 								else:
 									pr.append(North)
-							else:
-								pr.append(North)
-					if b != 1:
-						if _cx < n1:
-							if can_move(East):
-								if not _used or c + 1 not in dp:
-									if _cx < _tx0:
-										ks2.append(d1)
+						else:
+							if _cx < n1:
+								if can_move(East):
+									if not _used or c + 1 not in dp:
+										if _cx < _tx0:
+											ks2 = [d1]
+										else:
+											nks = [d1]
 									else:
-										ks.append(d1)
+										pr.append(East)
 								else:
 									pr.append(East)
-							else:
-								pr.append(East)
-					if b != 2:
 						if c >= n:
 							if can_move(South):
 								if not _used or c - n not in dp:
-									if _cy > _ty0:
-										ks2.append(d2)
+									if c >= _ty0_hi:
+										if ks2:
+											ks2.append(d2)
+										else:
+											ks2 = [d2]
 									else:
-										ks.append(d2)
+										if nks:
+											nks.append(d2)
+										else:
+											nks = [d2]
 								else:
 									pr.append(South)
 							else:
 								pr.append(South)
-					if b != 3:
 						if _cx:
 							if can_move(West):
 								if not _used or c - 1 not in dp:
 									if _cx > _tx0:
-										ks2.append(d3)
+										if ks2:
+											ks2.append(d3)
+										else:
+											ks2 = [d3]
 									else:
-										ks.append(d3)
+										if nks:
+											nks.append(d3)
+										else:
+											nks = [d3]
 								else:
 									pr.append(West)
 							else:
 								pr.append(West)
+					else:
+						if c < nn_n:
+							if can_move(North):
+								if not _used or c + n not in dp:
+									if c < _ty0_n:
+										ks2 = [d0]
+									else:
+										nks = [d0]
+								else:
+									pr.append(North)
+							else:
+								pr.append(North)
+						if _cx < n1:
+							if can_move(East):
+								if not _used or c + 1 not in dp:
+									if _cx < _tx0:
+										if ks2:
+											ks2.append(d1)
+										else:
+											ks2 = [d1]
+									else:
+										if nks:
+											nks.append(d1)
+										else:
+											nks = [d1]
+								else:
+									pr.append(East)
+							else:
+								pr.append(East)
+						if b == 2:
+							if _cx:
+								if can_move(West):
+									if not _used or c - 1 not in dp:
+										if _cx > _tx0:
+											if ks2:
+												ks2.append(d3)
+											else:
+												ks2 = [d3]
+										else:
+											if nks:
+												nks.append(d3)
+											else:
+												nks = [d3]
+									else:
+										pr.append(West)
+								else:
+									pr.append(West)
+						else:
+							if c >= n:
+								if can_move(South):
+									if not _used or c - n not in dp:
+										if c >= _ty0_hi:
+											if ks2:
+												ks2.append(d2)
+											else:
+												ks2 = [d2]
+										else:
+											if nks:
+												nks.append(d2)
+											else:
+												nks = [d2]
+									else:
+										pr.append(South)
+								else:
+									pr.append(South)
 					if ks2:
-						ks += ks2
-					if pr:
-						prb[c] = pr
-					if ks:
+						if nks:
+							nks += ks2
+						else:
+							nks = ks2
+					prb[c] = pr
+					if nks:
 						kids.append(ks)
+						ks = nks
 					elif rem:
 						c, _rd, _fd, _x = pd[c]
 						move(_rd)
 						nd -= 1
 				else:
-					kids.pop()
+					ks = kids.pop()
 					c, _rd, _fd, _x = pd[c]
 					move(_rd)
 					nd -= 1
@@ -14481,7 +14645,7 @@ def mz_explore3(si):
 	dp = {c: 0}
 	par = {c: c}
 	adj = {c: []}
-	order = [c]
+	order = []
 	found = []
 	kids = []
 	d0 = (0, n, North, South)
@@ -14552,12 +14716,11 @@ def mz_explore3(si):
 									move(rdirs[k])
 								for k in up[::-1]:
 									move(dirs[k])
-		ks = kids[-1]
 		if ks:
 			k, dk, _fd, _rd = ks.pop()
-			pending -= 1
 			nc = c + dk
 			if nc in dp:
+				pending -= 1
 				continue
 			move(_fd)
 			if get_entity_type() == E_TR:
@@ -14572,20 +14735,19 @@ def mz_explore3(si):
 			pd[c] = k
 			dp[c] = nd
 			order.append(c)
-			ks = []
-			ks2 = []
-			hit = False
-			tie = False
+			nks = None
+			ks2 = None
 			_hs = None
+			_cx = c % n
 			if can_move(North):
 				nc = c + n
 				if nc not in dp:
 					if nc in si:
 						_hs = [(0, nc)]
 					elif c < _rlo:
-						ks2.append(d0)
+						ks2 = [d0]
 					else:
-						ks.append(d0)
+						nks = [d0]
 			if can_move(East):
 				nc = c + 1
 				if nc not in dp:
@@ -14594,10 +14756,17 @@ def mz_explore3(si):
 							_hs.append((1, nc))
 						else:
 							_hs = [(1, nc)]
-					elif c % n < _rx0:
-						ks2.append(d1)
+					elif _cx < _rx0:
+						if ks2:
+							ks2.append(d1)
+							pending += 1
+						else:
+							ks2 = [d1]
+					elif nks:
+						nks.append(d1)
+						pending += 1
 					else:
-						ks.append(d1)
+						nks = [d1]
 			if can_move(South):
 				nc = c - n
 				if nc not in dp:
@@ -14607,9 +14776,16 @@ def mz_explore3(si):
 						else:
 							_hs = [(2, nc)]
 					elif c >= _rhi:
-						ks2.append(d2)
+						if ks2:
+							ks2.append(d2)
+							pending += 1
+						else:
+							ks2 = [d2]
+					elif nks:
+						nks.append(d2)
+						pending += 1
 					else:
-						ks.append(d2)
+						nks = [d2]
 			if can_move(West):
 				nc = c - 1
 				if nc not in dp:
@@ -14618,12 +14794,28 @@ def mz_explore3(si):
 							_hs.append((3, nc))
 						else:
 							_hs = [(3, nc)]
-					elif c % n > _rx0:
-						ks2.append(d3)
+					elif _cx > _rx0:
+						if ks2:
+							ks2.append(d3)
+							pending += 1
+						else:
+							ks2 = [d3]
+					elif nks:
+						nks.append(d3)
+						pending += 1
 					else:
-						ks.append(d3)
+						nks = [d3]
+			if ks2:
+				if nks:
+					pending += 1
+					if away12:
+						nks = ks2 + nks
+					else:
+						nks += ks2
+				else:
+					nks = ks2
 			if _hs:
-				hit = True
+				tie = False
 				for _hk, nc in _hs:
 					pd[nc] = _hk
 					dp[nc] = nd + 1
@@ -14632,70 +14824,71 @@ def mz_explore3(si):
 					found.append(nc)
 					if si[nc] < me:
 						tie = True
-			if ks2:
-				if not ks:
-					ks = ks2
-				elif away12:
-					ks = ks2 + ks
-				else:
-					ks += ks2
-			if hit:
 				if tie:
 					_ls = nd // 2
 				else:
 					_ls = (nd + 1) // 2
 				if nd > _ls:
-					ks = None
+					if nks:
+						pending += 1 - len(nks)
+						nks = None
 					for L in range(_ls + 1, nd):
 						_kl = kids[L]
 						if _kl:
 							pending -= len(_kl)
 							kids[L] = []
-			if ks:
-				kids.append(ks)
-				pending += len(ks)
-			elif pending:
-				move(_rd)
-				c = oc
-				nd -= 1
+					ks = kids[-1]
+			if nks:
+				kids.append(nks)
+				ks = nks
+			else:
+				pending -= 1
+				if pending:
+					move(_rd)
+					c = oc
+					nd -= 1
 		else:
 			kids.pop()
+			ks = kids[-1]
 			move(rdirs[pd[c]])
 			c = par[c]
 			nd -= 1
-	cut = {}
-	for f in found:
-		cut[f] = True
-		j = si[f]
-		h = dp[f]
-		if j < me:
-			_hl = (h - 1) // 2
-		else:
-			_hl = h // 2
-		x = f - dd[pd[f]]
-		while dp[x] > _hl:
-			cut[x] = True
-			x = par[x]
 	own = {root: True}
 	cnt = {root: 1}
-	own_o = []
-	for x in order[1:]:
-		if par[x] in own:
-			if x not in cut:
-				own[x] = True
-				cnt[x] = 1
-				own_o.append(x)
-	for x in own_o[::-1]:
-		cnt[par[x]] += cnt[x]
+	if found:
+		cut = {}
+		for f in found:
+			cut[f] = True
+			j = si[f]
+			h = dp[f]
+			if j < me:
+				_hl = (h - 1) // 2
+			else:
+				_hl = h // 2
+			x = f - dd[pd[f]]
+			while dp[x] > _hl:
+				cut[x] = True
+				x = par[x]
+		own_o = []
+		for x in order:
+			if par[x] in own:
+				if x not in cut:
+					own[x] = True
+					cnt[x] = 1
+					own_o.append(x)
+	else:
+		own_o = order
+		for x in order:
+			own[x] = True
+			cnt[x] = 1
 	half = len(own) // 2
 	park = root
-	pdp = 0
-	for x in own_o:
-		if cnt[x] > half:
-			dx = dp[x]
-			if dx > pdp:
-				pdp = dx
-				park = x
+	for x in own_o[::-1]:
+		_cx0 = cnt[x]
+		cnt[par[x]] += _cx0
+		if _cx0 > half:
+			park = x
+			half = 999999
 	MZ_ADJ = adj
 	MZ_OWN = own
 	MZ_SC = False
@@ -14784,22 +14977,6 @@ def cyc_chunk(lo, hi):
 		d2.append(b2)
 		w2.append(b2w)
 	return [nx, d1, w1, d2, w2, ed]
-
-def cyc_ut(lo_lp, hi_lp, base):
-	out = []
-	out_d = []
-	ap = out.append
-	apd = out_d.append
-	for lp in range(lo_lp, hi_lp):
-		b = lp * 256
-		b2 = b + 2
-		for d_nx, u1, sd2, swm, d_sw2, st2, sd1, d_sw1, st1, kg2, ksw2 in base:
-			_u1 = u1 + b
-			_st2 = st2 + b
-			_st1 = st1 + b
-			ap((d_nx, _u1, sd2 + b, swm + b, d_sw2, _st2, sd1 + b, d_sw1, _st1, kg2 + b, ksw2 + b))
-			apd((d_nx, _u1, sd2 + b2, swm + b2, d_sw2, _st2, sd1 + b2, d_sw1, _st1, 0, 0))
-	return (out, out_d)
 
 def cyc_tables(a, b):
 	if a >= 5:
@@ -15112,7 +15289,7 @@ def m6_blk_worker(tasks):
 				for _b in range(0, len(dl), 8):
 					pfl.append(dl[_b:_b + 8])
 					pfr.append(dr[_b:_b + 8])
-				sk = -1
+				sk = -j
 			oap((0, j, m, (dl, sfl, pfl, rp, North, s32, sl, sk, m), (dl, sfl, pfl, rp, East, s32, sl, sk, m), (dr, sfr, pfr, rp, South, s32, sl, sk, m), (dr, sfr, pfr, rp, West, s32, sl, sk, m), rp))
 		elif knd == 1:
 			ct = tk[1]
@@ -15404,12 +15581,17 @@ def m6_blk_setup():
 			ab4 = 4 * ab + cy
 			rc_a((ab, l0, c4, c8, cx8_0 + ab4, cx12_0 + ab4, pt))
 		cellt.append(r_c)
-	btei = [(0, 0)]
+	btei = [(0, 0, 0)]
 	bhi = [(0, 0)]
 	blo = [(0, 0)]
 	for _q in range(1, 96):
 		g_q = (_q - 1) // 16
-		btei.append(((g_q + 1) * 16, g_q))
+		e16 = (g_q + 1) * 16
+		m8 = e16 - 8
+		if _q <= m8:
+			btei.append((m8, 2 * g_q + 1, g_q))
+		else:
+			btei.append((e16, 0, g_q))
 		g_h = (_q + 7) // 8
 		bhi.append((g_h * 8, g_h))
 		g_l = _q // 8
@@ -15422,7 +15604,6 @@ def m6_get_4x8():
 	global M6_RPOS
 	global M6_CBY
 	global M6_CPOS
-	global M6_SEG
 	global M6_R0
 	global M6_BASE_T
 	global M6_BTEI
@@ -15436,7 +15617,6 @@ def m6_get_4x8():
 		M6_RPOS = r[1]
 		M6_CBY = r[2]
 		M6_CPOS = r[3]
-		M6_SEG = r[4]
 		M6_R0 = r[5]
 		M6_BASE_T = r[6]
 		M6_BTEI = r[7]
@@ -15481,14 +15661,13 @@ def dino_mk_tbl(half, diag):
 	p += p
 	p += p
 	p.append((256, 256, 256, 256, 256, 256, 256, 256, 256, 256, 256, 256, 256, 256, 256, 256, 256))
-	_idx = IDX
 	_lo = 0
 	_hi = 9
 	if half:
 		_lo = 7
 		_hi = 16
 	for _c in range(_lo, _hi):
-		p[_c] = _idx[_c] + (256,)
+		p[_c] = IDX[_c] + (256,)
 	out = []
 	ap = out.append
 	x0 = (7, 6, 5, 4, 3, 2, 1, 0)
@@ -15631,11 +15810,11 @@ def chk_plan(c, low, need):
 		q = COR[c]
 		if oc[q[i1]] < low:
 			if i2 < 0:
-				if need <= 10:
+				if 0 <= need <= 10:
 					return NOM
 				return alive(c, low, need)
 			if oc[q[i2]] < low:
-				if need <= 10:
+				if 0 <= need <= 10:
 					return NOM
 				return alive(c, low, need)
 	elif i1 == -1:
@@ -15646,18 +15825,18 @@ def chk_plan(c, low, need):
 DINO_F2 = 0
 
 def alive(c, low, need):
-	global DINO_F2
-	DINO_F2 += 4
-	f = DINO_F2
-	v2 = vis2
+	p3m = need < 0
+	if p3m:
+		need = -need
 	nb2 = NB
 	oc = occ
-	v2[c] = f
+	vis = {c}
+	va = vis.add
 	front = []
 	fa = front.append
 	for e in nb2[c]:
 		if oc[e] < low:
-			v2[e] = f
+			va(e)
 			fa(e)
 	rem = need - len(front)
 	lim = low
@@ -15667,13 +15846,20 @@ def alive(c, low, need):
 		aa = ahead.append
 		for x in front:
 			for e in nb2[x]:
-				if v2[e] != f:
+				if e not in vis:
 					o = oc[e]
 					if o < low:
-						v2[e] = f
+						va(e)
 						rem -= 1
 						if not rem:
-							return NOM
+							if not p3m:
+								return NOM
+							if len(front) > 2:
+								return NOM
+							if need >= 24:
+								return NOM
+							rem = 24 - need
+							need = 24
 						aa(e)
 					elif o < lim:
 						return NOM
@@ -15681,16 +15867,11 @@ def alive(c, low, need):
 	return None
 
 def sides(c, o, low, need):
-	global DINO_F2
 	p3m = need < 0
 	if p3m:
 		need = -need
-	DINO_F2 += 4
-	f = DINO_F2
 	nb2_l = NB
 	occ_l = occ
-	v2_l = vis2
-	v2_l[c] = f
 	sc = []
 	sa = sc.append
 	for e in o:
@@ -15704,10 +15885,10 @@ def sides(c, o, low, need):
 		return None
 	if ns == 2:
 		s0, s1 = sc
-		l0 = f + 1
-		l1 = f + 2
-		v2_l[s0] = l0
-		v2_l[s1] = l1
+		v0 = {c, s0}
+		v1 = {c, s1}
+		v0a = v0.add
+		v1a = v1.add
 		f0 = [s0]
 		f1 = [s1]
 		c0 = 1
@@ -15722,18 +15903,16 @@ def sides(c, o, low, need):
 				aa = ahead.append
 				lim0 = need
 				if p3m:
-					if len(f0) <= 3:
-						lim0 = 22
+					if len(f0) <= 2:
+						lim0 = 24
 				r0 = lim0 - c0
-				v2_l[c] = l0
 				for x in f0:
 					for e in nb2_l[x]:
-						w = v2_l[e]
-						if w != l0:
+						if e not in v0:
 							oc = occ_l[e]
 							if oc < low:
-								if w < f:
-									v2_l[e] = l0
+								if e not in v1:
+									v0a(e)
 									r0 -= 1
 									if not r0:
 										st0 = 1
@@ -15743,11 +15922,13 @@ def sides(c, o, low, need):
 											return (s1,)
 										break
 									aa(e)
-								elif w == l1:
+								else:
 									if st1 == 1:
 										return NOM
 									if lim0 - r0 + c1 >= need:
 										return NOM
+									if p3m:
+										return alive(c, low, -need)
 									return alive(c, low, need)
 							elif oc < gone:
 								st0 = 1
@@ -15770,7 +15951,7 @@ def sides(c, o, low, need):
 						f0 = ahead
 						if p3m:
 							if c0 >= need:
-								if len(ahead) > 3:
+								if len(ahead) > 2:
 									st0 = 1
 									if st1:
 										if st1 == 1:
@@ -15781,18 +15962,16 @@ def sides(c, o, low, need):
 				aa = ahead.append
 				lim1 = need
 				if p3m:
-					if len(f1) <= 3:
-						lim1 = 22
+					if len(f1) <= 2:
+						lim1 = 24
 				r1 = lim1 - c1
-				v2_l[c] = l1
 				for x in f1:
 					for e in nb2_l[x]:
-						w = v2_l[e]
-						if w != l1:
+						if e not in v1:
 							oc = occ_l[e]
 							if oc < low:
-								if w < f:
-									v2_l[e] = l1
+								if e not in v0:
+									v1a(e)
 									r1 -= 1
 									if not r1:
 										st1 = 1
@@ -15802,11 +15981,13 @@ def sides(c, o, low, need):
 											return (s0,)
 										break
 									aa(e)
-								elif w == l0:
+								else:
 									if st0 == 1:
 										return NOM
 									if c0 + lim1 - r1 >= need:
 										return NOM
+									if p3m:
+										return alive(c, low, -need)
 									return alive(c, low, need)
 							elif oc < gone:
 								st1 = 1
@@ -15829,12 +16010,17 @@ def sides(c, o, low, need):
 						f1 = ahead
 						if p3m:
 							if c1 >= need:
-								if len(ahead) > 3:
+								if len(ahead) > 2:
 									st1 = 1
 									if st0:
 										if st0 == 1:
 											return NOM
 										return (s0,)
+	global DINO_F2
+	DINO_F2 += 4
+	f = DINO_F2
+	v2_l = vis2
+	v2_l[c] = f
 	fr = []
 	lb = []
 	grp = []
@@ -15903,7 +16089,15 @@ def sides(c, o, low, need):
 		for g in range(ns):
 			if not st[g]:
 				if grp[g] == g:
+					_ok_g = False
 					if cnt[g] >= need:
+						if not p3m:
+							_ok_g = True
+						elif cnt[g] >= 24:
+							_ok_g = True
+						elif len(fr[g]) > 2:
+							_ok_g = True
+					if _ok_g:
 						st[g] = 1
 					else:
 						live = False
@@ -15971,7 +16165,10 @@ def plan(ch, ax, ay, t, low, need, fast=False):
 	drs = DIRS
 	nc = need
 	if nc > 14:
-		nc = 14
+		if fast:
+			nc = -14
+		else:
+			nc = 14
 	low1 = low + 1
 	built = fast
 	while True:
@@ -16147,16 +16344,59 @@ def free_step(ch, ax, ay, low, need, t):
 	oc = occ
 	bd = bad
 	fallback = -1
-	for e in ORD[s]:
+	nfb = 0
+	ord_s = ORD[s]
+	for e in ord_s:
 		c = nbs[e]
 		if oc[c] < low:
 			if bd[c] != t:
 				if fallback < 0:
 					fallback = e
+				nfb += 1
 				r = chk(c, low, need)
 				if r != None:
 					return (e, r)
-	return (fallback, NOM)
+	if nfb <= 1:
+		if fallback < 0:
+			for e in ord_s:
+				if oc[nbs[e]] < low:
+					return (e, NOM)
+		return (fallback, NOM)
+	best_e = fallback
+	best_sc = -1
+	nb_l = NB
+	for e in ord_s:
+		c = nbs[e]
+		if oc[c] < low:
+			if bd[c] != t:
+				vis = {c}
+				va = vis.add
+				front = [c]
+				cnt = 0
+				lim = low
+				hit = 0
+				while front:
+					lim += 1
+					ahead = []
+					aa = ahead.append
+					for x in front:
+						for nb in nb_l[x]:
+							if nb not in vis:
+								o = oc[nb]
+								if o < low:
+									va(nb)
+									aa(nb)
+									cnt += 1
+								elif o < lim:
+									hit = 1
+					front = ahead
+					if cnt >= 40:
+						break
+				sc = hit * 1000 + cnt
+				if sc > best_sc:
+					best_sc = sc
+					best_e = e
+	return (best_e, NOM)
 
 
 HL = 25
@@ -16278,7 +16518,7 @@ def fly(tx, ty):
 						break
 				if ok_f:
 					return True
-	h = n // 2
+	h = SN // 2
 	x = get_pos_x()
 	y = get_pos_y()
 	last_opp = None
@@ -16287,91 +16527,60 @@ def fly(tx, ty):
 		if x == tx:
 			if y == ty:
 				return True
-		dx = (tx - x) % n
-		dy = (ty - y) % n
+		dx = (tx - x) % SN
+		dy = (ty - y) % SN
 		if dx > h:
-			dx -= n
+			dx -= SN
 			adx = -dx
 		else:
 			adx = dx
 		if dy > h:
-			dy -= n
+			dy -= SN
 			ady = -dy
 		else:
 			ady = dy
+		_cx = None
+		if dx > 0:
+			_cx = (East, 1, 0, West)
+		elif dx < 0:
+			_cx = (West, -1, 0, East)
+		_cy = None
+		if dy > 0:
+			_cy = (North, 0, 1, South)
+		elif dy < 0:
+			_cy = (South, 0, -1, North)
 		if adx >= ady:
-			if dx > 0:
-				if not last_fb or last_opp != East:
-					if move(East):
-						x = (x + 1) % n
-						last_opp = West
-						last_fb = False
-						continue
-			elif dx < 0:
-				if not last_fb or last_opp != West:
-					if move(West):
-						x = (x - 1) % n
-						last_opp = East
-						last_fb = False
-						continue
-			if dy > 0:
-				if not last_fb or last_opp != North:
-					if move(North):
-						y = (y + 1) % n
-						last_opp = South
-						last_fb = False
-						continue
-			elif dy < 0:
-				if not last_fb or last_opp != South:
-					if move(South):
-						y = (y - 1) % n
-						last_opp = North
-						last_fb = False
-						continue
+			_cs = (_cx, _cy)
 		else:
-			if dy > 0:
-				if not last_fb or last_opp != North:
-					if move(North):
-						y = (y + 1) % n
-						last_opp = South
-						last_fb = False
-						continue
-			elif dy < 0:
-				if not last_fb or last_opp != South:
-					if move(South):
-						y = (y - 1) % n
-						last_opp = North
-						last_fb = False
-						continue
-			if dx > 0:
-				if not last_fb or last_opp != East:
-					if move(East):
-						x = (x + 1) % n
-						last_opp = West
-						last_fb = False
-						continue
-			elif dx < 0:
-				if not last_fb or last_opp != West:
-					if move(West):
-						x = (x - 1) % n
-						last_opp = East
-						last_fb = False
-						continue
+			_cs = (_cy, _cx)
 		moved = False
+		for _c0 in _cs:
+			if _c0:
+				_d0, _sx0, _sy0, _op0 = _c0
+				if not last_fb or last_opp != _d0:
+					if move(_d0):
+						x = (x + _sx0) % SN
+						y = (y + _sy0) % SN
+						last_opp = _op0
+						last_fb = False
+						moved = True
+						break
+		if moved:
+			continue
 		for d in DIRS:
 			if d != last_opp:
 				if move(d):
 					if d == North:
-						y = (y + 1) % n
+						y = (y + 1) % SN
 						last_opp = South
 					elif d == South:
-						y = (y - 1) % n
+						y = (y - 1) % SN
 						last_opp = North
 					elif d == East:
-						x = (x + 1) % n
+						x = (x + 1) % SN
 						last_opp = West
 					else:
-						x = (x - 1) % n
+						x = (x - 1) % SN
 						last_opp = East
 					moved = True
 					last_fb = True
@@ -16562,12 +16771,15 @@ def dino_dip_t(ch, ca_m, tail1, tt, n_ch, ch_h, k, ub, umin, ry, d0, n0, d1, n1,
 	if reju - 252 > ch_h[tta]:
 		return None
 	_nbch = NB2[ch]
-	_nk = -1
-	if DINO_OCC_I < n_ch:
+	_uns = DINO_OCC_I < n_ch
+	if _uns:
 		_nk = ch_h[n_ch - 2] % 256
+	else:
+		_nk = -1
 	if _nbch[d0] != _nk:
-		if DINO_OCC_I < n_ch:
+		if _uns:
 			dino_sync_occ(tt, n_ch, ch_h)
+			_uns = False
 		if dino_geo_chk4(ch, d0, n0, d1, n1, 0, 0, ld, ln, rd, st, tt):
 			return (((d0, n0), (d1, n1), (ld, ln), (rd, st)), reju, umin)
 	if ln:
@@ -16591,7 +16803,7 @@ def dino_dip_t(ch, ca_m, tail1, tt, n_ch, ch_h, k, ub, umin, ry, d0, n0, d1, n1,
 							if not n1:
 								_fd = e1
 							if _nbch[_fd] != _nk:
-								if DINO_OCC_I < n_ch:
+								if _uns:
 									dino_sync_occ(tt, n_ch, ch_h)
 								if dino_geo_chk4(ch, e0, n1, e1, n0, 0, 0, e2, 1, e3, st, tt):
 									return (((e0, n1), (e1, n0), (e2, 1), (e3, st)), reju_x, umin_x)
@@ -16720,21 +16932,21 @@ def dino_find_dip(ch, ca, ca_m, u, tail1, tt, n_ch, ch_h, k, pl, pr):
 		return None
 	idx_l = IDX
 	_nbch = NB2[ch]
-	c1 = _nbch[rdir]
-	_nk = -1
-	if DINO_OCC_I < n_ch:
+	_uns = DINO_OCC_I < n_ch
+	if _uns:
 		_nk = ch_h[n_ch - 2] % 256
-		_hd_ok = _nbch[hd] != _nk
 		_vd_ok = _nbch[vdir] != _nk
-		_rd_ok = c1 != _nk
 	else:
+		_nk = -1
 		_oc_l = occ
-		_hd_ok = _oc_l[_nbch[hd]] < tt
 		_vd_ok = _oc_l[_nbch[vdir]] < tt
-		_rd_ok = _oc_l[c1] < tt
 	tn_u = _uo - k + 253
 	ub252 = ub - 252
 	if adx:
+		if _uns:
+			_hd_ok = _nbch[hd] != _nk
+		else:
+			_hd_ok = _oc_l[_nbch[hd]] < tt
 		idx_ax = idx_l[ax]
 		_f1 = False
 		adxm = adx - 1
@@ -16745,14 +16957,14 @@ def dino_find_dip(ch, ca, ca_m, u, tail1, tt, n_ch, ch_h, k, pl, pr):
 		if ady:
 			if _h1_ok:
 				_ixh = idx_ax[hy]
-				if _ixh > ch:
-					if _ixh <= tn_u:
-						if ub252 + _ixh <= ch_h[ck0 - 2]:
-							if DINO_OCC_I < n_ch:
-								dino_sync_occ(tt, n_ch, ch_h)
-							if dino_geo_chk4(ch, hd, adxm, vdir, ady, hd, 1, 0, 0, rdir, ady, tt):
-								return (((hd, adxm), (vdir, ady), (hd, 1), (rdir, ady)), ub + _ixh, umin)
-							_f1 = True
+				if ch < _ixh <= tn_u:
+					if ub252 + _ixh <= ch_h[ck0 - 2]:
+						if _uns:
+							dino_sync_occ(tt, n_ch, ch_h)
+							_uns = False
+						if dino_geo_chk4(ch, hd, adxm, vdir, ady, hd, 1, 0, 0, rdir, ady, tt):
+							return (((hd, adxm), (vdir, ady), (hd, 1), (rdir, ady)), ub + _ixh, umin)
+						_f1 = True
 		if _ry_ok:
 			ck1 = ck0 + 1
 			if ck1 >= n_ch:
@@ -16765,8 +16977,9 @@ def dino_find_dip(ch, ca, ca_m, u, tail1, tt, n_ch, ch_h, k, pl, pr):
 					_ix2 = idx_ax[ry]
 					if _ix2 <= tn_u:
 						if ub252 + _ix2 <= ch_h[ck0 - 1]:
-							if DINO_OCC_I < n_ch:
+							if _uns:
 								dino_sync_occ(tt, n_ch, ch_h)
+								_uns = False
 							if dino_geo_chk4(ch, hd, adxm, vdir, ady, hd, 1, 0, 0, rdir, ady + 1, tt):
 								return (((hd, adxm), (vdir, ady), (hd, 1), (rdir, ady + 1)), ub + _ix2, umin)
 	if not _ry_ok:
@@ -16791,10 +17004,16 @@ def dino_find_dip(ch, ca, ca_m, u, tail1, tt, n_ch, ch_h, k, pl, pr):
 					if _ax2_ok:
 						_ix3 = idx_l[ax2][ry]
 						if _ix3 <= tn:
-							if DINO_OCC_I < n_ch:
+							if _uns:
 								dino_sync_occ(tt, n_ch, ch_h)
+								_uns = False
 							if dino_geo_chk4(ch, hd, adx, vdir, ady, 0, 0, ld2, 1, rdir, ady + 1, tt):
 								return (((hd, adx), (vdir, ady), (ld2, 1), (rdir, ady + 1)), ub + _ix3, umin)
+				c1 = _nbch[rdir]
+				if _uns:
+					_rd_ok = c1 != _nk
+				else:
+					_rd_ok = occ[c1] < tt
 				if _rd_ok:
 					ck3 = ck0 + 3
 					if ck3 < n_ch:
@@ -16804,8 +17023,9 @@ def dino_find_dip(ch, ca, ca_m, u, tail1, tt, n_ch, ch_h, k, pl, pr):
 								if adx >= 2:
 									if _ixr <= tn_u:
 										if ub252 + _ixr <= h_ck1:
-											if DINO_OCC_I < n_ch:
+											if _uns:
 												dino_sync_occ(tt, n_ch, ch_h)
+												_uns = False
 											if occ[c1] < tt:
 												if dino_geo_chk4(c1, hd, adxm, vdir, ady + 1, hd, 1, 0, 0, rdir, ady + 1, tt + 1):
 													return (((rdir, 1), (hd, adxm), (vdir, ady + 1), (hd, 1), (rdir, ady + 1)), ub + _ixr, umin)
@@ -16816,8 +17036,9 @@ def dino_find_dip(ch, ca, ca_m, u, tail1, tt, n_ch, ch_h, k, pl, pr):
 											_ix4 = idx_l[ax2][ry]
 											if _ix4 <= tn_u:
 												if ub252 + _ix4 <= h_ck2:
-													if DINO_OCC_I < n_ch:
+													if _uns:
 														dino_sync_occ(tt, n_ch, ch_h)
+														_uns = False
 													if occ[c1] < tt:
 														if dino_geo_chk4(c1, hd, adx, vdir, ady + 1, 0, 0, ld2, 1, rdir, ady + 1, tt + 1):
 															return (((rdir, 1), (hd, adx), (vdir, ady + 1), (ld2, 1), (rdir, ady + 1)), ub + _ix4, umin)
@@ -16826,15 +17047,17 @@ def dino_find_dip(ch, ca, ca_m, u, tail1, tt, n_ch, ch_h, k, pl, pr):
 					if ax < xhi:
 						_ix3 = idx_l[ax + 1][ry]
 						if _ix3 <= tn:
-							if DINO_OCC_I < n_ch:
+							if _uns:
 								dino_sync_occ(tt, n_ch, ch_h)
+								_uns = False
 							if dino_geo_chk4(ch, vdir, ady, 0, 0, 0, 0, 1, 1, rdir, ady + 1, tt):
 								return (((vdir, ady), (1, 1), (rdir, ady + 1)), ub + _ix3, umin)
 					if ax > xlo:
 						_ix3 = idx_l[ax - 1][ry]
 						if _ix3 <= tn:
-							if DINO_OCC_I < n_ch:
+							if _uns:
 								dino_sync_occ(tt, n_ch, ch_h)
+								_uns = False
 							if dino_geo_chk4(ch, vdir, ady, 0, 0, 0, 0, 3, 1, rdir, ady + 1, tt):
 								return (((vdir, ady), (3, 1), (rdir, ady + 1)), ub + _ix3, umin)
 	if ady:
@@ -16857,14 +17080,14 @@ def dino_find_dip(ch, ca, ca_m, u, tail1, tt, n_ch, ch_h, k, pl, pr):
 							if ck_s < n_ch:
 								if ch_h[ck_s] <= ca_m:
 									_ibh = idx_l[bx][hy]
-									if _ibh > ch:
-										if _ibh <= tn_vu:
-											if ub252 + _ibh <= ch_h[ck_s - 2]:
-												if DINO_OCC_I < n_ch:
-													dino_sync_occ(tt, n_ch, ch_h)
-												if occ[NB_D[vdir][ca]] < tt + ady + adx - 2:
-													if dino_geo_chk4(ch, vdir, ady, hd, adx, vdir, 1, bd, adx + 1, rdir, ady + 1, tt):
-														return (((vdir, ady), (hd, adx), (vdir, 1), (bd, adx + 1), (rdir, ady + 1)), ub + _ibh, umin_v)
+									if ch < _ibh <= tn_vu:
+										if ub252 + _ibh <= ch_h[ck_s - 2]:
+											if _uns:
+												dino_sync_occ(tt, n_ch, ch_h)
+												_uns = False
+											if occ[NB_D[vdir][ca]] < tt + ady + adx - 2:
+												if dino_geo_chk4(ch, vdir, ady, hd, adx, vdir, 1, bd, adx + 1, rdir, ady + 1, tt):
+													return (((vdir, ady), (hd, adx), (vdir, 1), (bd, adx + 1), (rdir, ady + 1)), ub + _ibh, umin_v)
 				_ck_g = ck0 + 11
 				if _ck_g < n_ch:
 					if ch_h[_ck_g] <= ca_m:
@@ -16904,14 +17127,14 @@ def dino_find_dip(ch, ca, ca_m, u, tail1, tt, n_ch, ch_h, k, pl, pr):
 							_fc = False
 							_ixr = idx_l[_xr]
 							_c_hy = _ixr[hy]
-							if _c_hy > ch:
-								if _c_hy <= tn_vu:
-									if ub252 + _c_hy <= ch_h[_ck_c - 10]:
-										if DINO_OCC_I < n_ch:
-											dino_sync_occ(tt, n_ch, ch_h)
-										if dino_geo_chk4(ch, _d1, _n1, vdir, ady, _d3, _n3, vdir, 1, _d5, _n5, tt, rdir, ady + 1):
-											return (((_d1, _n1), (vdir, ady), (_d3, _n3), (vdir, 1), (_d5, _n5), (rdir, ady + 1)), ub + _c_hy, umin_v)
-										_fc = True
+							if ch < _c_hy <= tn_vu:
+								if ub252 + _c_hy <= ch_h[_ck_c - 10]:
+									if _uns:
+										dino_sync_occ(tt, n_ch, ch_h)
+										_uns = False
+									if dino_geo_chk4(ch, _d1, _n1, vdir, ady, _d3, _n3, vdir, 1, _d5, _n5, tt, rdir, ady + 1):
+										return (((_d1, _n1), (vdir, ady), (_d3, _n3), (vdir, 1), (_d5, _n5), (rdir, ady + 1)), ub + _c_hy, umin_v)
+									_fc = True
 							if not _fc:
 								_ck_c += 1
 								if _ck_c < n_ch:
@@ -16919,8 +17142,9 @@ def dino_find_dip(ch, ca, ca_m, u, tail1, tt, n_ch, ch_h, k, pl, pr):
 										_c_ry = _ixr[ry]
 										if _c_ry <= tn_vu:
 											if ub252 + _c_ry <= ch_h[_ck_c - 10]:
-												if DINO_OCC_I < n_ch:
+												if _uns:
 													dino_sync_occ(tt, n_ch, ch_h)
+													_uns = False
 												if dino_geo_chk4(ch, _d1, _n1, vdir, ady, _d3, _n3, vdir, 1, _d5, _n5, tt, rdir, ady + 2):
 													return (((_d1, _n1), (vdir, ady), (_d3, _n3), (vdir, 1), (_d5, _n5), (rdir, ady + 2)), ub + _c_ry, umin_v)
 	return None
@@ -17129,6 +17353,7 @@ def play():
 	l_dr = DIRS
 	l_st = M6_LIN_STEP
 	sm2_k = sm2 - k
+	room = sm2_k - cum + m
 	low = t + 1 - k
 	l_hs = hist
 	hs_ap = l_hs.append
@@ -17136,7 +17361,7 @@ def play():
 	if not done and m < k:
 		_lu = ch + 11
 		_cc = l_hs[t - k]
-		if _cc < ch or _cc >= _lu:
+		if not (ch <= _cc < _lu):
 			_lim = _lu + k
 			_p3f = True
 			if _lim <= 256:
@@ -17162,6 +17387,7 @@ def play():
 				if ch == ca:
 					k += 1
 					sm2_k -= 1
+					room -= 1
 					low -= 1
 					ax, ay = nxt
 					ca = l_idx[ax][ay]
@@ -17170,7 +17396,6 @@ def play():
 				lim = ca - ch
 				if lim < 0:
 					lim += S
-				room = sm2_k - cum + m
 				if room < lim:
 					lim = room
 				if lim > l_st:
@@ -17201,7 +17426,7 @@ def play():
 											ch = c
 											break
 									else:
-										r = alive(c, low, 12)
+										r = alive(c, low, -12)
 										if r != None:
 											d = dj
 											way = wj
@@ -17209,7 +17434,7 @@ def play():
 											mk = r
 											break
 										continue
-									r = sides(c, l_nb[c], low, 12)
+									r = sides(c, l_nb[c], low, -12)
 									if r != None:
 										d = dj
 										way = wj
@@ -17221,11 +17446,11 @@ def play():
 										if l_oc[u3] < low:
 											r = sides(c, l_nb[c], low, -12)
 										else:
-											r = alive(c, low, 12)
+											r = alive(c, low, -12)
 									elif l_oc[u3] < low:
-										r = alive(c, low, 12)
+										r = alive(c, low, -12)
 									else:
-										r = sides(c, l_nb[c], low, 12)
+										r = sides(c, l_nb[c], low, -12)
 									if r != None:
 										d = dj
 										way = wj
@@ -17234,11 +17459,11 @@ def play():
 										break
 				if d:
 					m += 1
-					cum += d
+					room += 1 - d
 				else:
 					m = 0
-					cum = 0
-					e, mk = free_step(ch, ax, ay, low, 14, t)
+					room = sm2_k
+					e, mk = free_step(ch, ax, ay, low, -14, t)
 					if e < 0:
 						done = True
 						break
@@ -17263,7 +17488,7 @@ def play():
 					break
 				_lu = ch + 11
 				_cc = l_hs[low - 1]
-				if _cc < ch or _cc >= _lu:
+				if not (ch <= _cc < _lu):
 					_lim = _lu + k
 					_p3f = True
 					if _lim <= 256:
@@ -17274,15 +17499,25 @@ def play():
 								_p3f = False
 								break
 					else:
-						for _q in range(t - 1, low - 2, -1):
-							_lim -= 1
+						_lim2 = _lim - 256
+						_qs = t - _lim2
+						if _qs < low - 2:
+							_qs = low - 2
+						for _q in range(t - 1, _qs, -1):
+							_lim2 -= 1
 							_cc = l_hs[_q]
-							if ch <= _cc < _lim:
+							if not (_lim2 <= _cc < ch):
 								_p3f = False
 								break
-							elif _cc + 256 < _lim:
-								_p3f = False
-								break
+						if _p3f:
+							if _qs >= low - 1:
+								_lim = 256
+								for _q in range(_qs, low - 2, -1):
+									_lim -= 1
+									_cc = l_hs[_q]
+									if ch <= _cc < _lim:
+										_p3f = False
+										break
 					if _p3f:
 						break
 	tu = U_TAB
@@ -17349,19 +17584,17 @@ def play():
 			_ax, _ay = nxt
 			ca = c_idx[_ax][_ay]
 		while True:
+			n_ch = len(ch_h)
 			if u >= 2816:
-				sh = u - ch - 256
-				u -= sh
-				n_h = len(ch_h)
-				for _q in range(n_h - k - 1, n_h):
-					ch_h[_q] -= sh
+				u -= 2560
+				for _q in range(n_ch - k - 1, n_ch):
+					ch_h[_q] -= 2560
 			if ca < ch:
 				ca_m = u + ca - ch
 				ca_u = ca_m + 256
 			else:
 				ca_u = u + ca - ch
 				ca_m = ca_u - 256
-			n_ch = len(ch_h)
 			tt = n_ch - k
 			tail = ch_h[tt]
 			if ca_m >= tail:
@@ -17432,8 +17665,8 @@ def play():
 						e = tu_d[u]
 					else:
 						e = tu[u]
-					while ca_m >= ch_h[tt + 15]:
-						t16 = tt + 16
+					t16 = tt + 16
+					while ca_m >= ch_h[t16]:
 						for tail in ch_h[tt:t16]:
 							_nm, d_nx, k_u1, k_sd2, k_sw2m, d_sw2, k_st2, k_sd1, d_sw1, k_st1, k_g2, k_sw2u, e1, e2, e3 = e
 							if k_sd2 >= tail:
@@ -17454,6 +17687,7 @@ def play():
 								e = e1
 							ap(u)
 						tt = t16
+						t16 += 16
 					if ca_m >= ch_h[tt + 7]:
 						t8 = tt + 8
 						for tail in ch_h[tt:t8]:
@@ -17543,6 +17777,40 @@ def play():
 						if tail > _ca250:
 							break
 				e = tu[u]
+			_nm, d_nx, k_u1, k_sd2, k_sw2m, d_sw2, k_st2, k_sd1, d_sw1, k_st1, k_g2, k_sw2u, e1, e2, e3 = e
+			if k_st2 > ca_u:
+				if ca_u < k_g2:
+					for q in range(k_u1, ca_u + 1):
+						move(nxm[q])
+						ap(q)
+					u = ca_u
+					ch = ca
+					nxt = measure()
+					if not nxt:
+						done = True
+						break
+					if k >= K2:
+						break
+					k += 1
+					_ax, _ay = nxt
+					ca = c_idx[_ax][_ay]
+					continue
+				move(d_nx)
+				u = k_u1
+				e = e1
+			elif ca_u < k_sw2u:
+				move(d_sw2)
+				u = k_st2
+				e = e2
+			elif k_st1 <= ca_u:
+				move(d_sw1)
+				u = k_st1
+				e = e3
+			else:
+				move(d_nx)
+				u = k_u1
+				e = e1
+			ap(u)
 			while u < ca_u:
 				_nm, d_nx, k_u1, k_sd2, k_sw2m, d_sw2, k_st2, k_sd1, d_sw1, k_st1, k_g2, k_sw2u, e1, e2, e3 = e
 				if k_st2 > ca_u:
@@ -17602,6 +17870,7 @@ def play():
 		s4 = (0, 4, 8, 12, 16, 20, 24, 28)
 		blast = [-257, -257, -257, -257, -257, -257, -257, -257]
 		sst = [0, 1, 2, 3, 4, 5, 6, 7]
+		ssl = [1, 1, 1, 1, 1, 1, 1, 1]
 		sdat = base_t + []
 		n_ch = len(ch_h)
 		if n_ch < dip_exp:
@@ -17629,15 +17898,17 @@ def play():
 				_bu = _uh - (_uh % 32)
 				if ch_h[_lo] >= _bu:
 					break
-				_a = _lo
+				_a = _hi - 32
+				if _a < _lo:
+					_a = _lo
 				_b = _hi
-				while _a + 1 < _b:
+				while _a < _b:
 					_m = (_a + _b) // 2
 					if ch_h[_m] < _bu:
-						_a = _m
+						_a = _m + 1
 					else:
 						_b = _m
-				_hi = _a
+				_hi = _a - 1
 		hx, hy = PXY[ch]
 		if hx < 8:
 			seg = hy // 4
@@ -17682,39 +17953,38 @@ def play():
 								break
 							continue
 					else:
-						if c_sk < 0:
-							if c_sl == 2:
-								la = c_l10 - seg4
-								ia = c_pos[la]
-								if ia <= i:
-									ia = 0
-								elif fr:
-									bid = c_dv[i]
-									if bid >= 0:
-										m2 = tbs1[bid][la]
-										if m2 != c_sm:
-											ia2 = rp1[m2][la]
-											if ia2 < ia:
-												dt_n = r1[seg][m2]
-												sdat[seg] = dt_n
-												c_dir, c_suf, c_pref, c_pos, c_ex, c_s32, c_sl, c_sk, c_sm, c_dv, c_nb = dt_n
-												ia = ia2
-							else:
-								la = c_l20 - seg4
-								ia = c_pos[la]
-								if ia <= i:
-									ia = 0
-								elif fr:
-									bid = c_dv[i]
-									if bid >= 0:
-										m2 = tbs2[bid][la]
-										if m2 != c_sm:
-											ia2 = rp2[m2][la]
-											if ia2 < ia:
-												dt_n = r2[seg][m2]
-												sdat[seg] = dt_n
-												c_dir, c_suf, c_pref, c_pos, c_ex, c_s32, c_sl, c_sk, c_sm, c_dv, c_nb = dt_n
-												ia = ia2
+						if c_sk == -1:
+							la = c_l10 - seg4
+							ia = c_pos[la]
+							if ia <= i:
+								ia = 0
+							elif fr:
+								bid = c_dv[i]
+								if bid >= 0:
+									m2 = tbs1[bid][la]
+									if m2 != c_sm:
+										ia2 = rp1[m2][la]
+										if ia2 < ia:
+											dt_n = r1[seg][m2]
+											sdat[seg] = dt_n
+											c_dir, c_suf, c_pref, c_pos, c_ex, c_s32, c_sl, c_sk, c_sm, c_dv, c_nb = dt_n
+											ia = ia2
+						elif c_sk == -2:
+							la = c_l20 - seg4
+							ia = c_pos[la]
+							if ia <= i:
+								ia = 0
+							elif fr:
+								bid = c_dv[i]
+								if bid >= 0:
+									m2 = tbs2[bid][la]
+									if m2 != c_sm:
+										ia2 = rp2[m2][la]
+										if ia2 < ia:
+											dt_n = r2[seg][m2]
+											sdat[seg] = dt_n
+											c_dir, c_suf, c_pref, c_pos, c_ex, c_s32, c_sl, c_sk, c_sm, c_dv, c_nb = dt_n
+											ia = ia2
 						else:
 							if c_sk <= 2:
 								cla = cla0
@@ -17765,9 +18035,12 @@ def play():
 						seg = c_nxt1[seg]
 					else:
 						if i:
-							be_i, bi_i = btei[i]
+							be_i, mid_ck, bi_i = btei[i]
 							for q in c_dir[i:be_i]:
 								move(q)
+							if mid_ck:
+								for q in c_pref[mid_ck]:
+									move(q)
 							for q in c_suf[bi_i]:
 								move(q)
 						else:
@@ -17803,8 +18076,10 @@ def play():
 									if c_sl == 2:
 										_bt = base_t[seg]
 										sst[seg] = seg
+										ssl[seg] = 1
 										sdat[seg] = _bt
 										sst[_s2] = _s2
+										ssl[_s2] = 1
 										sdat[_s2] = base_t[_s2]
 										c_dir, c_suf, c_pref, c_pos, c_ex, c_s32, c_sl, c_sk, c_sm, c_dv, c_nb = _bt
 									else:
@@ -17812,18 +18087,22 @@ def play():
 										if blast[_s3] <= low:
 											_bt = base_t[seg]
 											sst[seg] = seg
+											ssl[seg] = 1
 											sdat[seg] = _bt
 											sst[_s2] = _s2
+											ssl[_s2] = 1
 											sdat[_s2] = base_t[_s2]
 											sst[_s3] = _s3
+											ssl[_s3] = 1
 											sdat[_s3] = base_t[_s3]
 											c_dir, c_suf, c_pref, c_pos, c_ex, c_s32, c_sl, c_sk, c_sm, c_dv, c_nb = _bt
 							continue
 					p, dt_p, ia_p, pf_p, sst_bs = pe
+					low = t - k
 					if not p:
 						c_dir, c_suf, c_pref, c_pos, c_ex, c_s32, c_sl, c_sk, c_sm, c_dv, c_nb = sdat[seg]
 						if not c_sk:
-							if blast[seg] <= t - k:
+							if blast[seg] <= low:
 								sdat[seg] = dt_p
 								c_dir, c_suf, c_pref, c_pos, c_ex, c_s32, c_sl, c_sk, c_sm, c_dv, c_nb = dt_p
 								for q in pf_p:
@@ -17836,80 +18115,106 @@ def play():
 									move(q)
 								i = ia
 							break
-					low = t - k
-					if blast[seg] <= low:
-						if dt_p:
-							end_span = mod8[sa - seg] + sdat[sa][6]
-							if end_span == 2:
-								_b1 = c_nxt1[seg]
-								if blast[_b1] <= low:
+						if blast[seg] <= low:
+							_b1 = c_nxt1[seg]
+							if blast[_b1] <= low:
+								if c_sl == 2:
 									sdat[seg] = dt_p
+									ssl[seg] = 1
 									c_dir, c_suf, c_pref, c_pos, c_ex, c_s32, c_sl, c_sk, c_sm, c_dv, c_nb = dt_p
-									if c_sl == 2:
-										sst[_b1] = seg
-									else:
-										sst[_b1] = _b1
-										sdat[_b1] = base_t[_b1]
+									sst[_b1] = _b1
+									ssl[_b1] = 1
+									sdat[_b1] = base_t[_b1]
 									fr = True
 									for q in pf_p:
 										move(q)
 									i = ia_p
-									seg4 = s4[seg]
 									break
-							elif end_span == 3:
-								_b1 = c_nxt1[seg]
-								if blast[_b1] <= low:
-									_b2 = c_nxt2[seg]
-									if blast[_b2] <= low:
+								_b2 = c_nxt2[seg]
+								if blast[_b2] <= low:
+									sdat[seg] = dt_p
+									ssl[seg] = 1
+									c_dir, c_suf, c_pref, c_pos, c_ex, c_s32, c_sl, c_sk, c_sm, c_dv, c_nb = dt_p
+									sst[_b1] = _b1
+									ssl[_b1] = 1
+									sdat[_b1] = base_t[_b1]
+									sst[_b2] = _b2
+									ssl[_b2] = 1
+									sdat[_b2] = base_t[_b2]
+									fr = True
+									for q in pf_p:
+										move(q)
+									i = ia_p
+									break
+					else:
+						if blast[seg] <= low:
+							if dt_p:
+								end_span = mod8[sa - seg] + ssl[sa]
+								if end_span == 2:
+									_b1 = c_nxt1[seg]
+									if blast[_b1] <= low:
 										sdat[seg] = dt_p
 										c_dir, c_suf, c_pref, c_pos, c_ex, c_s32, c_sl, c_sk, c_sm, c_dv, c_nb = dt_p
-										if c_sl == 3:
-											sst[_b1] = seg
-											sst[_b2] = seg
-										elif c_sl == 2:
-											sst[_b1] = seg
-											sst[_b2] = _b2
-											sdat[_b2] = base_t[_b2]
-										else:
-											sst[_b1] = _b1
-											sdat[_b1] = base_t[_b1]
-											sst[_b2] = _b2
-											sdat[_b2] = base_t[_b2]
+										ssl[seg] = 2
+										sst[_b1] = seg
 										fr = True
 										for q in pf_p:
 											move(q)
 										i = ia_p
 										seg4 = s4[seg]
 										break
-							else:
-								bs2 = m8s2[seg][end_span]
-								if bs2:
-									free = True
-									for b in bs2:
-										if blast[b] > low:
-											free = False
+								elif end_span == 3:
+									_b1 = c_nxt1[seg]
+									if blast[_b1] <= low:
+										_b2 = c_nxt2[seg]
+										if blast[_b2] <= low:
+											sdat[seg] = dt_p
+											c_dir, c_suf, c_pref, c_pos, c_ex, c_s32, c_sl, c_sk, c_sm, c_dv, c_nb = dt_p
+											ssl[seg] = c_sl
+											if c_sl == 3:
+												sst[_b1] = seg
+												sst[_b2] = seg
+											else:
+												sst[_b1] = seg
+												sst[_b2] = _b2
+												ssl[_b2] = 1
+												sdat[_b2] = base_t[_b2]
+											fr = True
+											for q in pf_p:
+												move(q)
+											i = ia_p
+											seg4 = s4[seg]
 											break
-									if free:
-										sdat[seg] = dt_p
-										c_dir, c_suf, c_pref, c_pos, c_ex, c_s32, c_sl, c_sk, c_sm, c_dv, c_nb = dt_p
-										if end_span > c_sl:
-											for b in m8s_rst[seg][c_sl][end_span]:
-												sst[b] = b
-												sdat[b] = base_t[b]
-										fr = True
-										for b in sst_bs:
-											sst[b] = seg
-										for q in pf_p:
-											move(q)
-										i = ia_p
-										seg4 = s4[seg]
-										break
-					if p:
+								else:
+									bs2 = m8s2[seg][end_span]
+									if bs2:
+										free = True
+										for b in bs2:
+											if blast[b] > low:
+												free = False
+												break
+										if free:
+											sdat[seg] = dt_p
+											c_dir, c_suf, c_pref, c_pos, c_ex, c_s32, c_sl, c_sk, c_sm, c_dv, c_nb = dt_p
+											ssl[seg] = c_sl
+											if end_span > c_sl:
+												for b in m8s_rst[seg][c_sl][end_span]:
+													sst[b] = b
+													ssl[b] = 1
+													sdat[b] = base_t[b]
+											fr = True
+											for b in sst_bs:
+												sst[b] = seg
+											for q in pf_p:
+												move(q)
+											i = ia_p
+											seg4 = s4[seg]
+											break
 						c_dir, c_suf, c_pref, c_pos, c_ex, c_s32, c_sl, c_sk, c_sm, c_dv, c_nb = sdat[seg]
 					if seg == sa:
 						if c_sk < 0:
 							seg4 = s4[seg]
-							if c_sl == 2:
+							if c_sk == -1:
 								la = c_l10 - seg4
 							else:
 								la = c_l20 - seg4
@@ -17933,6 +18238,8 @@ def play():
 				if not nxt:
 					last = True
 					break
+			if not nxt:
+				last = True
 		k += 1
 		if last or k >= ktm1 + 1:
 			if i < len(c_dir):
@@ -17964,7 +18271,7 @@ def dino_round():
 	if need > 0:
 		DINO_KT = (need / LVL_M[num_unlocked(Unlocks.Dinosaurs)]) ** 0.5 + 0.000001
 	k = play()
-	log("snake " + str(k) + " bones " + str(num_items(Items.Bone)))
+
 
 
 # ---- what to do for a missing item -------------------------------------------------------------
