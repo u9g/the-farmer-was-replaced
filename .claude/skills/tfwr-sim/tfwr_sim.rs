@@ -4436,6 +4436,9 @@ fn check_inc(st: &StRef, ops: f64) -> bool {
     } else {
         ops
     };
+    if tick_on() && ops > 0.0 {
+        tick_record(s, ops);
+    }
     (*s.op()) += ops;
     (*s.op()) >= s.h().target_op_count || s.has_side_effect()
 }
@@ -5583,6 +5586,105 @@ struct Code {
 static COV_ON: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 fn cov_on() -> bool {
     COV_ON.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+// TICK_TSV=<path>: exact per-(line, AST-node-kind) VM ticks and game-seconds charged in check_inc
+// (excluding 200-tick actions, which charge via Execute, so this isolates pure VM compute + 1t reads).
+static TICK_ON: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+#[inline(always)]
+fn tick_on() -> bool {
+    TICK_ON.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+#[derive(Default)]
+struct TickAgg {
+    runs: u64,
+    // (line, nk_tag) -> [main_ticks, main_sec, all_ticks, all_sec]
+    entries: HashMap<(u32, &'static str), [f64; 4]>,
+    path: String,
+}
+
+static TICK_AGG: std::sync::Mutex<Option<TickAgg>> = std::sync::Mutex::new(None);
+
+thread_local! {
+    static TICK_LOCAL: RefCell<HashMap<(u32, &'static str), [f64; 4]>> = RefCell::new(HashMap::new());
+}
+
+fn nk_tag(nk: &NK) -> &'static str {
+    match nk {
+        NK::Binary(_, _, bop) => match bop {
+            BOp::Index => "idx",
+            BOp::Add => "add",
+            BOp::Sub => "sub",
+            BOp::Mul => "mul",
+            BOp::Div | BOp::FloorDiv | BOp::Mod => "div",
+            BOp::And | BOp::Or => "andor",
+            BOp::Dot => "dot",
+            _ => "bin",
+        },
+        NK::Comparison(_, cops) => {
+            if cops.iter().any(|c| matches!(c, COp::In | COp::NotIn)) { "in" } else { "cmp" }
+        }
+        NK::Unary(_) => "un",
+        NK::Assignment(op) => if op.as_ref() == "=" { "assign" } else { "aug" },
+        NK::Branch(is_while) => if *is_while { "while" } else { "if" },
+        NK::For => "for",
+        NK::Call => "call",
+        NK::List => "list",
+        NK::Tuple => "tuple",
+        NK::Dict => "dict",
+        NK::Set => "set",
+        NK::Return => "ret",
+        NK::Pass => "pass",
+        NK::Break | NK::Continue => "jmp",
+        NK::Value(_) => "val",
+        NK::Literal(_) => "lit",
+        _ => "other",
+    }
+}
+
+#[inline(never)]
+fn tick_record(s: &PState, ops: f64) {
+    let n = s.current_executing_node;
+    let (ln, tag) = if let Some(nd) = unsafe { n.as_ref() } {
+        (nd.file.line_of(nd.word_start) as u32, nk_tag(&nd.kind))
+    } else {
+        (0u32, "none")
+    };
+    let dt = ops * (s.sh.op_duration_ns.get() as f64) * 1e-9;
+    let is_main = s.drone_id == 0;
+    TICK_LOCAL.with(|m| {
+        let mut map = m.borrow_mut();
+        let e = map.entry((ln, tag)).or_insert([0.0; 4]);
+        if is_main {
+            e[0] += ops;
+            e[1] += dt;
+        }
+        e[2] += ops;
+        e[3] += dt;
+    });
+}
+
+fn tick_harvest() {
+    if !tick_on() {
+        return;
+    }
+    let local = TICK_LOCAL.with(|m| std::mem::take(&mut *m.borrow_mut()));
+    let mut g = TICK_AGG.lock().unwrap();
+    let Some(agg) = g.as_mut() else { return; };
+    agg.runs += 1;
+    for (k, v) in local {
+        let e = agg.entries.entry(k).or_insert([0.0; 4]);
+        for i in 0..4 { e[i] += v[i]; }
+    }
+    let r = agg.runs as f64;
+    let mut rows: Vec<_> = agg.entries.iter().map(|(&(ln, tag), &v)| (ln, tag, v)).collect();
+    rows.sort_by(|a, b| b.2[1].partial_cmp(&a.2[1]).unwrap_or(std::cmp::Ordering::Equal));
+    let mut o = String::from("line\top\tmain_ticks\tmain_sec\tall_ticks\tall_sec\n");
+    for (ln, tag, v) in rows {
+        o.push_str(&format!("{}\t{}\t{:.1}\t{:.5}\t{:.1}\t{:.5}\n", ln, tag, v[0]/r, v[1]/r, v[2]/r, v[3]/r));
+    }
+    let _ = std::fs::write(&agg.path, o);
 }
 
 struct CovRec {
@@ -15631,9 +15733,9 @@ fn prof_report(script: &std::path::Path, outs: &[&ProfOut]) {
     show_lines("Lines by main-drone compute + reads.", &mut ls, 2);
     if let Ok(pth) = std::env::var("LINE_TSV") {
         let mut o = String::new();
-        for ((file, ln), m, _a) in ls.iter() {
-            o.push_str(&format!("{}	{}	{:.5}	{:.5}	{:.5}
-", file, ln, m[PC_COMPUTE as usize], m[PC_READ as usize], sum(m)));
+        for ((file, ln), m, a) in ls.iter() {
+            o.push_str(&format!("{}	{}	{:.5}	{:.5}	{:.5}	{:.5}	{:.5}	{:.5}
+", file, ln, m[PC_COMPUTE as usize], m[PC_READ as usize], sum(m), a[PC_COMPUTE as usize], a[PC_READ as usize], sum(a)));
         }
         std::fs::write(pth, o).unwrap();
     }
@@ -18427,6 +18529,7 @@ thread_local! {
 fn run_once(cfg: &Config, seed: i32) -> R<RunResult> {
     let r = run_once_inner(cfg, seed);
     cov_harvest();
+    tick_harvest();
     r
 }
 
@@ -19491,6 +19594,12 @@ fn main() {
         if !p.is_empty() {
             COV_ON.store(true, std::sync::atomic::Ordering::Relaxed);
             *COV_AGG.lock().unwrap() = Some(CovAgg { path: p, ..Default::default() });
+        }
+    }
+    if let Ok(p) = std::env::var("TICK_TSV") {
+        if !p.is_empty() {
+            TICK_ON.store(true, std::sync::atomic::Ordering::Relaxed);
+            *TICK_AGG.lock().unwrap() = Some(TickAgg { path: p, ..Default::default() });
         }
     }
     let args: Vec<String> = std::env::args().skip(1).collect();
