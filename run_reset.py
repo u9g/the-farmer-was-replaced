@@ -6795,10 +6795,11 @@ def sun_plant2(i, d, wet, b):
 	ready = 0
 	gm = 8.1
 	_c4 = n == 8 and d == 4 and num_unlocked(Unlocks.Carrots) < 4
+	_c3 = n == 16 and d == 16 and num_unlocked(U_CAC) < 3
 	_pa = 1
-	if _c4:
+	if _c4 or _c3:
 		_pa = 2
-	if num_unlocked(Unlocks.Mazes) >= 4 or _c4:
+	if num_unlocked(Unlocks.Mazes) >= 4 or _c4 or _c3:
 		gm = 8.4
 	is_blk = SUN_BLK > 0 and d >= SUN_BLK and w == n
 	cl = []
@@ -7175,9 +7176,19 @@ def sun_cut2(i, d, a):
 		_pk_sd = get_cost(E_PK)[I_CAR]
 		cut_c = []
 	if _sn:
-		cut_c = []
 		pre_car = []
 		pre_set = {}
+		will_cut = {}
+		want = {}
+		comp_set = {}
+		cut_done = {}
+		wait_comp = []
+		for _wli in range(L_c):
+			_wr = plan[_wli]
+			if _wr != None:
+				for _wxy in _wr:
+					will_cut[_wxy] = True
+		_sn_v0 = SUN_NEXT[2][I_CAR]
 	gx = GO_X[n]
 	gy = GO_Y[n]
 	px_c = get_pos_x()
@@ -7232,7 +7243,30 @@ def sun_cut2(i, d, a):
 				if e == E_SUN:
 					harvest()
 					if _sn:
-						cut_c.append((cx, cy))
+						_cpos = (cx, cy)
+						will_cut[_cpos] = False
+						cut_done[_cpos] = True
+						_pc = None
+						_in_w = _cpos in want
+						if _in_w:
+							_pc = want[_cpos]
+						elif len(pre_car) < 8:
+							_pc = E_CAR
+						if _pc != None and (_pc != E_CAR or (num_items(I_HAY) >= 640 and num_items(I_WOOD) >= 640)):
+							if plant(_pc):
+								if _in_w:
+									comp_set[_cpos] = _pc
+								if _pc == E_CAR:
+									_wv = get_water()
+									_cp = get_companion()
+									pre_set[_cpos] = True
+									pre_car.append((get_time() + 6.0 / (1.0 + 4.0 * _wv), cx, cy, _cp))
+									if _cp:
+										_cc, _tpos = _cp
+										if _tpos in will_cut and will_cut[_tpos] and (not (_tpos in want) or want[_tpos] == _cc):
+											want[_tpos] = _cc
+										elif _tpos in cut_done and not (_tpos in pre_set) and not (_tpos in comp_set):
+											wait_comp.append((_cc, _tpos[0], _tpos[1]))
 		if _e6p and cut_c:
 			_ex, _ey = cut_c.pop()
 			if _ex == cx and _ey == cy:
@@ -7258,43 +7292,29 @@ def sun_cut2(i, d, a):
 					py_c = _ey
 					if num_items(I_CAR) >= _pk_sd:
 						plant(E_PK)
-		if _sn and cut_c:
+		if _sn and wait_comp:
 			_nxl = li + 1
 			while _nxl < L_c and plan[_nxl] == None:
 				_nxl += 1
 			_nu = T[_nxl]
-			_npt = P[_nxl] - pw_off + t0_br - 8
-			while cut_c and len(pre_car) < 8:
+			_npt = P[_nxl] - pw_off + t0_br - 16
+			while wait_comp:
 				_nt = get_time()
-				if _nt >= _nu - 0.04 or num_items(I_PWR) + _nt * br_b >= _npt or num_items(I_HAY) < 800 or num_items(I_WOOD) < 800:
+				if _nt >= _nu - 0.14 or num_items(I_PWR) + _nt * br_b >= _npt:
 					break
-				_ex, _ey = cut_c.pop()
-				if _ex != cx or _ey != cy:
-					if _nt >= _nu - 0.12 or num_items(I_PWR) + _nt * br_b >= _npt - 16:
-						cut_c.append((_ex, _ey))
-						break
-					go_n(_ex, _ey, n)
-					cx = _ex
-					cy = _ey
-					px_c = _ex
-					py_c = _ey
-				if get_ground_type() != G_SOIL:
-					till()
-				if plant(E_CAR):
-					_wv = get_water()
-					pre_set[(_ex, _ey)] = True
-					_cp = None
-					for _rr in (1, 0):
-						_cp = get_companion()
-						if not _cp or _cp[0] == E_CAR or not (_cp[1] in pre_set):
-							break
-						if _rr:
-							_nt = get_time()
-							if _nt >= _nu - 0.04 or num_items(I_PWR) + _nt * br_b >= _npt or num_items(I_HAY) < 1000 or num_items(I_WOOD) < 1000:
-								break
-							harvest()
-							plant(E_CAR)
-					pre_car.append((get_time() + 6.0 / (1.0 + 4.0 * _wv), _ex, _ey, _cp))
+				_wcc, _wx, _wy = wait_comp.pop()
+				_wpos = (_wx, _wy)
+				if (_wpos in pre_set) or (_wpos in comp_set):
+					continue
+				if _wcc == E_CAR and (num_items(I_HAY) < 640 or num_items(I_WOOD) < 640):
+					continue
+				go_n(_wx, _wy, n)
+				cx = _wx
+				cy = _wy
+				px_c = _wx
+				py_c = _wy
+				if get_entity_type() == None and plant(_wcc):
+					comp_set[_wpos] = _wcc
 	if _sn:
 		# straight on to the carrots of the pumpkin rounds after this one, on the same block;
 		# a block that still holds unboosted sunflowers waits until every boosted one is cut
@@ -7303,27 +7323,27 @@ def sun_cut2(i, d, a):
 			if plan[li] != None:
 				_pt = P[L_c] - pw_off + t0_br
 				_tn = get_time()
+				_lc_hi = 0
 				while _tn < T[L_c] and num_items(I_PWR) + _tn * br_b < _pt:
-					if cut_c and len(pre_car) < 8 and _tn < T[L_c] - 0.04 and num_items(I_PWR) + _tn * br_b < _pt - 8 and num_items(I_HAY) >= 800 and num_items(I_WOOD) >= 800:
-						_ex, _ey = cut_c.pop()
-						go_n(_ex, _ey, n)
-						if get_ground_type() != G_SOIL:
-							till()
-						if plant(E_CAR):
-							_wv = get_water()
-							pre_set[(_ex, _ey)] = True
-							_cp = None
-							for _rr in (1, 0):
-								_cp = get_companion()
-								if not _cp or _cp[0] == E_CAR or not (_cp[1] in pre_set):
-									break
-								if _rr:
-									_tn = get_time()
-									if _tn >= T[L_c] - 0.04 or num_items(I_PWR) + _tn * br_b >= _pt - 8 or num_items(I_HAY) < 1000 or num_items(I_WOOD) < 1000:
-										break
-									harvest()
-									plant(E_CAR)
-							pre_car.append((get_time() + 6.0 / (1.0 + 4.0 * _wv), _ex, _ey, _cp))
+					if wait_comp:
+						_wcc, _wx, _wy = wait_comp.pop()
+						_wpos = (_wx, _wy)
+						if not (_wpos in pre_set) and not (_wpos in comp_set):
+							if _wcc != E_CAR or (num_items(I_HAY) >= 640 and num_items(I_WOOD) >= 640):
+								go_n(_wx, _wy, n)
+								if get_entity_type() == None and plant(_wcc):
+									comp_set[_wpos] = _wcc
+					elif _lc_hi < len(pre_car) and num_items(I_CAR) < _sn_v0:
+						_htr, _hrx, _hry, _hcp = pre_car[_lc_hi]
+						if _hcp and _hcp[1] in comp_set and comp_set[_hcp[1]] == _hcp[0]:
+							go_n(_hrx, _hry, n)
+							if get_entity_type() == E_CAR and can_harvest():
+								harvest()
+								if (_hrx, _hry) in pre_set:
+									pre_set.pop((_hrx, _hry))
+								pre_car.pop(_lc_hi)
+								_lc_hi -= 1
+						_lc_hi += 1
 					_tn = get_time()
 				break
 		_need_m = True
@@ -7339,7 +7359,27 @@ def sun_cut2(i, d, a):
 			_fl4 = get_cost(E_CAR)[I_WOOD]
 			_fl5 = get_cost(E_CAR)[I_HAY]
 			_cl = -1
-			_work = pre_car
+			_work = []
+			for _item in pre_car:
+				_tr, _rx, _ry, _cp = _item
+				if _cp and _cp[1] in comp_set and comp_set[_cp[1]] == _cp[0]:
+					_cn = num_items(I_CAR)
+					if _cn >= _v0 or _cn < _cl:
+						_need_m = False
+						break
+					if CAR_STOP and _cn - 48 > _cl:
+						_cl = _cn - 48
+					go_n(_rx, _ry, n)
+					if get_entity_type() == E_CAR:
+						if can_harvest():
+							harvest()
+							if num_items(I_CAR) >= _v0:
+								_need_m = False
+								break
+						else:
+							_work.append(_item)
+				else:
+					_work.append(_item)
 			for _pass in (0, 1, 2):
 				if not _work or not _need_m:
 					break
