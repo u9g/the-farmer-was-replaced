@@ -6474,6 +6474,10 @@ def mixed_round(need, pi=-1):
 		mixed_job(0, 1, need, (False, False, LPS, pi))
 		LPS = None
 	else:
+		global SUN_MIX_DONE
+		if SUN_MIX_DONE:
+			SUN_MIX_DONE = False
+			return
 		LPS = spawn_node(0, _md, _md, (mixed_job, need, (False, False, LPS, pi)))
 
 
@@ -6791,6 +6795,9 @@ def sun_plant2(i, d, wet, b):
 	ready = 0
 	gm = 8.1
 	_c4 = n == 8 and d == 4 and num_unlocked(Unlocks.Carrots) < 4
+	_pa = 1
+	if _c4:
+		_pa = 2
 	if num_unlocked(Unlocks.Mazes) >= 4 or _c4:
 		gm = 8.4
 	is_blk = SUN_BLK > 0 and d >= SUN_BLK and w == n
@@ -7079,12 +7086,12 @@ def sun_plant2(i, d, wet, b):
 			arr = cur_est + dd * act_pm
 			if lt > arr:
 				arr = lt
-			cur_est = arr + act_pm
+			cur_est = arr + _pa * act_pm
 			cx = lx
 			cy = ly
 			last_xy = (lx, ly)
 			plan.append((last_xy,))
-			nz.append((li, 1, dd, 1, lt + act_pm))
+			nz.append((li, 1, dd, _pa, lt + _pa * act_pm))
 			tot_i += 1
 		else:
 			route = []
@@ -7133,16 +7140,16 @@ def sun_plant2(i, d, wet, b):
 								bj = j
 						j += 1
 					lx, ly, lt = left.pop(bj)
-				cur_est = bf + act_pm
+				cur_est = bf + _pa * act_pm
 				if not route:
 					walk = bd
-					rend = lt + act_pm
+					rend = lt + _pa * act_pm
 				else:
 					work += bd
-					rend = rend + (bd + 1) * act_pm
-					if lt + act_pm > rend:
-						rend = lt + act_pm
-				work += 1
+					rend = rend + (bd + _pa) * act_pm
+					if lt + _pa * act_pm > rend:
+						rend = lt + _pa * act_pm
+				work += _pa
 				last_xy = (lx, ly)
 				route.append(last_xy)
 				cx = lx
@@ -7160,6 +7167,13 @@ def sun_cut2(i, d, a):
 	t0_br = t0_b * br_b
 	pw_off = 0.0
 	_sn = SUN_NEXT != None and mz == None
+	_c4m = n == 8 and d == 4 and mz == None and num_unlocked(Unlocks.Carrots) < 4
+	_e6p = n == 8 and d == 4 and mz == None and num_unlocked(U_PK) == 4 and num_unlocked(U_EXP) == 5
+	if _c4m:
+		_c4_sd = get_cost(E_CAR)[I_HAY]
+	elif _e6p:
+		_pk_sd = get_cost(E_PK)[I_CAR]
+		cut_c = []
 	if _sn:
 		cut_c = []
 		pre_car = []
@@ -7204,6 +7218,13 @@ def sun_cut2(i, d, a):
 				while not can_harvest():
 					pass
 				harvest()
+				if _c4m:
+					if (cx + cy) % 2 == 0:
+						plant(E_TREE)
+					elif num_items(I_HAY) >= _c4_sd and num_items(I_WOOD) >= _c4_sd:
+						plant(E_CAR)
+				elif _e6p:
+					cut_c.append((cx, cy))
 			else:
 				e = get_entity_type()
 				while e == E_SUN and not can_harvest():
@@ -7212,6 +7233,31 @@ def sun_cut2(i, d, a):
 					harvest()
 					if _sn:
 						cut_c.append((cx, cy))
+		if _e6p and cut_c:
+			_ex, _ey = cut_c.pop()
+			if _ex == cx and _ey == cy:
+				if num_items(I_CAR) >= _pk_sd:
+					plant(E_PK)
+			else:
+				cut_c.append((_ex, _ey))
+			if cut_c:
+				_nxl = li + 1
+				while _nxl < L_c and plan[_nxl] == None:
+					_nxl += 1
+				_nu = T[_nxl]
+				_npt = P[_nxl] - pw_off + t0_br - 24
+				while cut_c:
+					_nt = get_time()
+					if _nt >= _nu - 0.22 or num_items(I_PWR) + _nt * br_b >= _npt:
+						break
+					_ex, _ey = cut_c.pop()
+					go_n(_ex, _ey, n)
+					cx = _ex
+					cy = _ey
+					px_c = _ex
+					py_c = _ey
+					if num_items(I_CAR) >= _pk_sd:
+						plant(E_PK)
 		if _sn and cut_c:
 			_nxl = li + 1
 			while _nxl < L_c and plan[_nxl] == None:
@@ -7352,6 +7398,37 @@ def sun_cut2(i, d, a):
 				global PK_CHAINED
 				PK_CHAINED = True
 		return None
+	if _c4m and SUN_MIX != None:
+		for li in range(L_c, 9):
+			if plan[li] != None:
+				_pt = P[L_c] - pw_off + t0_br
+				_tn = get_time()
+				while _tn < T[L_c] and num_items(I_PWR) + _tn * br_b < _pt:
+					_tn = get_time()
+				break
+		_k0 = 0
+		if py_c >= 4:
+			_k0 = 1
+		mixed_job(i, d, SUN_MIX, (False, False, ((_k0, False), (_k0, False), (_k0, False), (_k0, False)), SUN_PI))
+		if i == 0:
+			global SUN_MIX_DONE
+			SUN_MIX_DONE = True
+		return None
+	if _e6p and PK_CHAIN > 0:
+		_pt = P[L_c] - pw_off + t0_br
+		_tn = get_time()
+		while _tn < T[L_c] and num_items(I_PWR) + _tn * br_b < _pt:
+			if cut_c and _tn < T[L_c] - 0.14 and num_items(I_PWR) + _tn * br_b < _pt - 24:
+				_ex, _ey = cut_c.pop()
+				go_n(_ex, _ey, n)
+				if num_items(I_CAR) >= _pk_sd:
+					plant(E_PK)
+			_tn = get_time()
+		pk_job(i, d, PK_CHAIN)
+		if i == 0:
+			global PK_CHAINED
+			PK_CHAINED = True
+		return None
 	if mz != None:
 		if d <= 4:
 			return mz_sun_exp(mz[0][i], mz[1], mz[2], mz[3], mz[4], mz[5])
@@ -7438,10 +7515,8 @@ def power_round2(n):
 	d = len(res)
 	spd_r = 400 * 1.5 ** num_unlocked(Unlocks.Speed)
 	act0_b = 200 / spd_r
-	act = act0_b
-	if num_items(I_PWR) > 0:
-		act = act / 2
-	act = act * SUN_MARGIN
+	_p0_zero = num_items(I_PWR) < 1.0
+	act = (act0_b / 2) * SUN_MARGIN
 	plans = []
 	ready = 0
 	cnt = [0, 0, 0, 0, 0, 0, 0, 0, 0]
@@ -7587,6 +7662,13 @@ def power_round2(n):
 	P = [0]
 	t0_b = get_time()
 	p0_pw = num_items(I_PWR)
+	if _p0_zero and by_l[0]:
+		_m0 = by_l[0][0][3]
+		for _b0 in by_l[0]:
+			if _b0[3] < _m0:
+				_m0 = _b0[3]
+		if _m0 > t0_b:
+			t0_b = _m0
 	br_b = d * spd_r / 3000.0
 	cum_c = 0
 	for li in range(L):
@@ -7661,13 +7743,32 @@ def power_check():
 			lim = 145
 	if num_items(Items.Power) < lim:
 		global SUN_TARGET
+		global SUN_MIX
+		global SUN_PI
+		global PK_CHAIN
 		if num_unlocked(Unlocks.Mazes) >= 5:
 			if num_items(Items.Bone) > 0:
 				SUN_TARGET = 1020
 			else:
 				SUN_TARGET = 1160
+		elif drones() == 4 and get_world_size() == 8:
+			if num_unlocked(Unlocks.Carrots) < 4 and P_PLAN != None:
+				for _pi in range(len(P_PLAN)):
+					if P_PLAN[_pi][0] == Unlocks.Carrots and P_PLAN[_pi][1] == 4:
+						SUN_PI = _pi
+						SUN_MIX = set_need(P_PLAN, _pi)
+						break
+			elif num_unlocked(U_PK) == 4 and num_unlocked(U_EXP) == 5 and PK_CHAIN == 0:
+				_m6 = LVL_M[4]
+				_e6a = get_cost(Unlocks.Expand)[Items.Pumpkin]
+				_k6 = (_e6a - num_items(Items.Pumpkin) + 64 * 6 * _m6 - 1) // (64 * 6 * _m6)
+				_c6 = max(64 * 2 * _m6, _k6 * 64 * _m6 * 1.26)
+				if _k6 >= 2 and num_items(Items.Carrot) >= _c6:
+					PK_CHAIN = _k6
 		power_round()
 		SUN_TARGET = 0
+		SUN_MIX = None
+		SUN_PI = -1
 
 
 # ---- pumpkins ----------------------------------------------------------------------------------
@@ -17117,6 +17218,9 @@ SUN_RES = None
 PK_C12 = 1.15
 CAR_STOP = False
 SUN_NEXT = None
+SUN_MIX = None
+SUN_PI = -1
+SUN_MIX_DONE = False
 B3_BUYS = [(Unlocks.Dinosaurs, 1), (Unlocks.Dinosaurs, 2), (Unlocks.Dinosaurs, 3), (Unlocks.Dinosaurs, 4), (Unlocks.Mazes, 4), (Unlocks.Dinosaurs, 5)]
 PK_T16 = [15, 0, 11, 9, 2, 5, 6, 10, 13, 4, 1, 8, 3, 12, 7, 14]
 
