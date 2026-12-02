@@ -2507,6 +2507,8 @@ def mixed_blk(i, d, n, w, lp, goal):
 					if num_items(I_CAR) >= v0 or num_items(I_CAR) < _cl:
 						return (0, True)
 				harvest()
+				if CAR_STOP and n == 12 and num_items(I_CAR) >= 16:
+					plant(E_PK)
 				if num_items(I_CAR) >= v0:
 					return (0, True)
 	return (0, True)
@@ -3240,6 +3242,8 @@ def mixed_ham(cl, m, n, k, lp, goal, fm, pi, di=0, dd=1):
 	upd_i = True
 	_s2_t = 0
 	_s2_cg = 0
+	_pk_c = 1
+	_pk_lap = 0
 	while True:
 		if lp and j > 0:
 			if pi >= 0:
@@ -3284,7 +3288,7 @@ def mixed_ham(cl, m, n, k, lp, goal, fm, pi, di=0, dd=1):
 								if n == 8 and num_unlocked(Unlocks.Pumpkins) == 2:
 									pf_c -= 120
 								elif n == 12 and num_unlocked(Unlocks.Pumpkins) == 5:
-									pf_c = 3000
+									pf_c = 4400
 							else:
 								pf_c = n * n * 2 * LVL_M[num_unlocked(Unlocks.Pumpkins)]
 							if num_items(Items.Carrot) < pf_c:
@@ -3787,7 +3791,54 @@ def mixed_ham(cl, m, n, k, lp, goal, fm, pi, di=0, dd=1):
 						if plant(c):
 							PEND_W += y_bush
 					move(mv)
+			elif n == 12 and dd == 4 and _pk_c and (pf_v >= 1000 or (u0 == U_PK and u0_lvl == 5 and num_items(I_CAR) >= 59000)):
+				if k == 0:
+					_pk_lap = 0
+				for idx, mv, pr in segs[k]:
+					wc = wt[idx]
+					e = get_entity_type()
+					if e == E_PK:
+						move(mv)
+						continue
+					if e == E_CAR:
+						_pk_lap += 1
+						if not can_harvest():
+							move(mv)
+							continue
+						harvest()
+						if plant(E_PK) and get_water() < PK_WLO and num_items(I_WAT) >= 1:
+							use_item(I_WAT)
+						if pf_v and num_items(I_CAR) >= pf_v:
+							return (k, POLY)
+						move(mv)
+						continue
+					if e != E_DP:
+						if wc and (pf_v == 0 or num_items(I_CAR) < pf_v - 1500):
+							if e != wc:
+								if e and e != E_GRASS:
+									harvest()
+								if wc == E_GRASS:
+									if get_ground_type() == G_SOIL:
+										plant(E_GRASS)
+								else:
+									if wc == E_CAR and get_ground_type() != G_SOIL:
+										till()
+									plant(wc)
+							wt[idx] = None
+							move(mv)
+							continue
+						if e and e != E_GRASS:
+							harvest()
+						if get_ground_type() != G_SOIL:
+							till()
+					if plant(E_PK) and get_water() < PK_WLO and num_items(I_WAT) >= 1:
+						use_item(I_WAT)
+					move(mv)
+				if k == m - 1 and _pk_lap == 0:
+					_pk_c = 0
 			else:
+				if k == m - 1:
+					_pk_c = 1
 				tr_ok = ce != E_TREE and not m4
 				tr_q = ce == E_TREE or m4
 				for idx, mv, pr in segs[k]:
@@ -4042,7 +4093,43 @@ def mixed_ham(cl, m, n, k, lp, goal, fm, pi, di=0, dd=1):
 						_s2_t = 0
 			elif segs2 and ce == E_CAR and co == E_GRASS:
 				_s2_t = 0
-				if _s2_cg >= m:
+				if pf_v > 100 and _pk_c and n == 8 and num_unlocked(U_PK) == 2 and num_items(I_PWR) >= PW_P2 and num_items(I_CAR) >= pf_v - 100:
+					_s2_cg = 0
+					if k == 0:
+						_pk_lap = 0
+					for m0, m1 in segs2[k]:
+						e = get_entity_type()
+						if e == E_CAR:
+							_pk_lap += 1
+							if can_harvest():
+								harvest()
+								plant(E_PK)
+								if num_items(g0) >= v0:
+									return (k, POLY)
+						elif e == E_DP:
+							plant(E_PK)
+						elif e != E_PK:
+							if e and can_harvest():
+								harvest()
+							if not e or e == E_GRASS or get_entity_type() == None:
+								if get_ground_type() != G_SOIL:
+									till()
+								plant(E_PK)
+						move(m0)
+						e = get_entity_type()
+						if e != E_PK:
+							if e == E_DP:
+								plant(E_PK)
+							elif e == E_GRASS or not e or can_harvest():
+								if e and can_harvest():
+									harvest()
+								if get_ground_type() != G_SOIL:
+									till()
+								plant(E_PK)
+						move(m1)
+					if k == m - 1 and _pk_lap == 0:
+						_pk_c = 0
+				elif _s2_cg >= m:
 					for m0, m1 in segs2[k]:
 						if can_harvest():
 							harvest()
@@ -4063,6 +4150,8 @@ def mixed_ham(cl, m, n, k, lp, goal, fm, pi, di=0, dd=1):
 							harvest()
 						move(m1)
 				else:
+					if k == m - 1:
+						_pk_c = 1
 					_seg_ok = True
 					for m0, m1 in segs2[k]:
 						if can_harvest():
@@ -4100,7 +4189,9 @@ def mixed_ham(cl, m, n, k, lp, goal, fm, pi, di=0, dd=1):
 									_seg_ok = False
 						move(m0)
 						e = get_entity_type()
-						if e == E_GRASS:
+						if _pk_c == 0 and e == E_PK:
+							_seg_ok = False
+						elif e == E_GRASS:
 							if can_harvest():
 								harvest()
 						elif e:
@@ -8145,7 +8236,8 @@ def pk_pass(L, seed, i, n, a, first, pdir_init, all_t2, start_at, gxy):
 				else:
 					if e != E_DP:
 						if a_pos:
-							if num_items(I_PK) != p0:
+							_npk = num_items(I_PK)
+							if _npk < p0 or _npk >= p0 + n * n * seed:
 								continue
 						if e:
 							harvest()
@@ -8210,7 +8302,8 @@ def pk_pass(L, seed, i, n, a, first, pdir_init, all_t2, start_at, gxy):
 					else:
 						if e != E_DP:
 							if a_pos:
-								if num_items(I_PK) != p0:
+								_npk = num_items(I_PK)
+								if _npk < p0 or _npk >= p0 + n * n * seed:
 									break
 							if e:
 								harvest()
@@ -17413,7 +17506,7 @@ def farm(item, amount):
 			carrots_for(c)
 			PK_STC = 220
 		elif get_world_size() == 12 and drones() == 4 and num_unlocked(Unlocks.Pumpkins) == 5:
-			carrots_for(3000)
+			carrots_for(4400)
 			PK_STC = 5000
 		else:
 			carrots_for(c)
