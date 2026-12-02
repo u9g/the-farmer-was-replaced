@@ -6892,7 +6892,7 @@ def sun_plant2(i, d, wet, b):
 		_pa = 2
 	if num_unlocked(Unlocks.Mazes) >= 4 or _c4 or _c3:
 		gm = 8.4
-	is_blk = SUN_BLK > 0 and d >= SUN_BLK and w == n
+	is_blk = w == n and ((SUN_BLK > 0 and d >= SUN_BLK) or PK_CHAIN > 0)
 	cl = []
 	if is_blk:
 		gy = 1
@@ -7352,7 +7352,7 @@ def sun_cut2(i, d, a):
 							_pc = want[_cpos]
 						elif len(pre_car) < 8:
 							_pc = E_CAR
-						if _pc != None and (_pc != E_CAR or (num_items(I_HAY) >= 640 and num_items(I_WOOD) >= 640)):
+						if _pc != None and (_pc != E_CAR or (num_items(I_HAY) >= 32 and num_items(I_WOOD) >= 32)):
 							if plant(_pc):
 								if _in_w:
 									comp_set[_cpos] = _pc
@@ -7374,24 +7374,6 @@ def sun_cut2(i, d, a):
 					plant(E_PK)
 			else:
 				cut_c.append((_ex, _ey))
-			if cut_c:
-				_nxl = li + 1
-				while _nxl < L_c and plan[_nxl] == None:
-					_nxl += 1
-				_nu = T[_nxl]
-				_npt = P[_nxl] - pw_off + t0_br - 24
-				while cut_c:
-					_nt = get_time()
-					if _nt >= _nu - 0.22 or num_items(I_PWR) + _nt * br_b >= _npt:
-						break
-					_ex, _ey = cut_c.pop()
-					go_n(_ex, _ey, n)
-					cx = _ex
-					cy = _ey
-					px_c = _ex
-					py_c = _ey
-					if num_items(I_CAR) >= _pk_sd:
-						plant(E_PK)
 		if _sn and wait_comp:
 			_nxl = li + 1
 			while _nxl < L_c and plan[_nxl] == None:
@@ -7406,7 +7388,7 @@ def sun_cut2(i, d, a):
 				_wpos = (_wx, _wy)
 				if (_wpos in pre_set) or (_wpos in comp_set):
 					continue
-				if _wcc == E_CAR and (num_items(I_HAY) < 640 or num_items(I_WOOD) < 640):
+				if _wcc == E_CAR and (num_items(I_HAY) < 32 or num_items(I_WOOD) < 32):
 					continue
 				go_n(_wx, _wy, n)
 				cx = _wx
@@ -7416,36 +7398,23 @@ def sun_cut2(i, d, a):
 				if get_entity_type() == None and plant(_wcc):
 					comp_set[_wpos] = _wcc
 	if _sn:
-		# straight on to the carrots of the pumpkin rounds after this one, on the same block;
-		# a block that still holds unboosted sunflowers waits until every boosted one is cut
-		# (harvesting one out of order would cost the next cut its boost)
+		_pt = P[L_c] - pw_off + t0_br
+		_tlc = T[L_c]
+		_has_unb = False
 		for li in range(L_c, 9):
 			if plan[li] != None:
-				_pt = P[L_c] - pw_off + t0_br
-				_tn = get_time()
-				_lc_hi = 0
-				while _tn < T[L_c] and num_items(I_PWR) + _tn * br_b < _pt:
-					if wait_comp:
-						_wcc, _wx, _wy = wait_comp.pop()
-						_wpos = (_wx, _wy)
-						if not (_wpos in pre_set) and not (_wpos in comp_set):
-							if _wcc != E_CAR or (num_items(I_HAY) >= 640 and num_items(I_WOOD) >= 640):
-								go_n(_wx, _wy, n)
-								if get_entity_type() == None and plant(_wcc):
-									comp_set[_wpos] = _wcc
-					elif _lc_hi < len(pre_car) and num_items(I_CAR) < _sn_v0:
-						_htr, _hrx, _hry, _hcp = pre_car[_lc_hi]
-						if _hcp and _hcp[1] in comp_set and comp_set[_hcp[1]] == _hcp[0]:
-							go_n(_hrx, _hry, n)
-							if get_entity_type() == E_CAR and can_harvest():
-								harvest()
-								if (_hrx, _hry) in pre_set:
-									pre_set.pop((_hrx, _hry))
-								pre_car.pop(_lc_hi)
-								_lc_hi -= 1
-						_lc_hi += 1
-					_tn = get_time()
+				_has_unb = True
 				break
+		while wait_comp:
+			_wcc, _wx, _wy = wait_comp.pop()
+			_wpos = (_wx, _wy)
+			if not (_wpos in pre_set) and not (_wpos in comp_set):
+				if _wcc != E_CAR or (num_items(I_HAY) >= 32 and num_items(I_WOOD) >= 32):
+					go_n(_wx, _wy, n)
+					px_c = _wx
+					py_c = _wy
+					if get_entity_type() == None and plant(_wcc):
+						comp_set[_wpos] = _wcc
 		_need_m = True
 		if pre_car:
 			for _si in range(1, len(pre_car)):
@@ -7499,6 +7468,23 @@ def sun_cut2(i, d, a):
 						if _e2 == E_CAR and _cc != E_CAR:
 							if _pass < 2:
 								_blk = True
+						elif _e2 == E_SUN and _e2 != _cc:
+							_tn = get_time()
+							if _tn < _tlc and num_items(I_PWR) + _tn * br_b < _pt:
+								if _pass < 2:
+									_blk = True
+								else:
+									while _tn < _tlc and num_items(I_PWR) + _tn * br_b < _pt:
+										_tn = get_time()
+							if not _blk:
+								harvest()
+								if _cc == E_GRASS:
+									if get_ground_type() == G_SOIL:
+										plant(E_GRASS)
+								elif _cc != E_CAR or (num_items(I_WOOD) >= _fl4 and num_items(I_HAY) >= _fl5):
+									if _cc == E_CAR and get_ground_type() != G_SOIL:
+										till()
+									plant(_cc)
 						elif _e2 != _cc and _e2 != E_PK and _e2 != E_DP:
 							if _e2 and _e2 != E_GRASS:
 								harvest()
@@ -7529,6 +7515,10 @@ def sun_cut2(i, d, a):
 								_need_m = False
 								break
 				_work = _retry
+		if _has_unb:
+			_tn = get_time()
+			while _tn < _tlc and num_items(I_PWR) + _tn * br_b < _pt:
+				_tn = get_time()
 		if _need_m and num_items(I_CAR) < SUN_NEXT[2][I_CAR]:
 			mixed_job(i, d, SUN_NEXT, (False, False))
 		if PK_CHAIN > 0:
@@ -7996,6 +7986,7 @@ def _pk_init():
 
 def pk_job(i, d, a):
 	global PK_CX
+	global PK_CX12
 	if PK_TABS == None:
 		_pk_init()
 	n = get_world_size()
@@ -8077,16 +8068,43 @@ def pk_job(i, d, a):
 		at = pk_pass(L, seed, i, n, a, first, pdir_init, all_t2, start_at, gxy)
 		first = False
 		if a <= 1:
+			if PK_CX12 != None:
+				_pre12 = b3_d12(i, True)
+				if i == 0:
+					go_n(1, 0, n)
+					tw_t = get_time() + 4.0
+					while not (can_harvest() and measure() == measure(South)):
+						if get_time() > tw_t and (num_items(I_CAR) < seed or get_time() > tw_t + 25.0):
+							return 0
+					harvest()
+					if not buy(U_CAC):
+						return 0
+					if not buy(U_CAC):
+						return 0
+				else:
+					if i == 1:
+						go_n(3, 2, n)
+					elif i == 2:
+						go_n(3, 10, n)
+					else:
+						go_n(8, 5, n)
+					tw_t = get_time() + 12.0
+					while num_unlocked(U_CAC) < 2:
+						if get_time() > tw_t:
+							return 0
+				if b3_job12(i, d, (PK_CX12[0], PK_CX12[1], PK_CX12[2], _pre12)) == 0 and i == 0:
+					PK_CX12 = 0
+				return 0
 			if PK_CX == None:
 				return 0
 			if i == hv:
 				go_n(3, 0, n)
 				tw_t = get_time() + 2.5
 				while not (can_harvest() and measure() == measure(South)):
-					if num_items(I_CAR) < seed and get_time() > tw_t:
+					if get_time() > tw_t and (num_items(I_CAR) < seed or get_time() > tw_t + 25.0):
 						return 0
 				harvest()
-				if not buy(U_CAC):
+				if num_items(I_PK) < 121544 or not buy(U_CAC):
 					return 0
 			if b3_job16(i, d, PK_CX) == 0 and i == 0:
 				PK_CX = 0
@@ -8114,10 +8132,12 @@ def pk_job(i, d, a):
 				start_at = at
 			tw_t = get_time() + 2.5
 			while not (can_harvest() and measure() == measure(md)):
-				if num_items(I_CAR) < seed:
-					if get_time() > tw_t:
+				if get_time() > tw_t:
+					if num_items(I_CAR) < seed:
 						if get_entity_type() == E_PK:
 							harvest()
+						return 0
+					if get_time() > tw_t + 25.0:
 						return 0
 			harvest()
 		else:
@@ -8130,9 +8150,8 @@ def pk_job(i, d, a):
 				start_at = 0
 			tw_t = get_time() + 2.5
 			while get_entity_type() == E_PK:
-				if num_items(I_CAR) < seed:
-					if get_time() > tw_t:
-						return 0
+				if get_time() > tw_t and (num_items(I_CAR) < seed or get_time() > tw_t + 25.0):
+					return 0
 
 
 def pk_pass(L, seed, i, n, a, first, pdir_init, all_t2, start_at, gxy):
@@ -8351,6 +8370,9 @@ def pk_pass(L, seed, i, n, a, first, pdir_init, all_t2, start_at, gxy):
 
 def pumpkin_round(goal):
 	global PK_CX
+	global PK_CX12
+	global SUN_RES
+	global B3_LT_12
 	if PK_TABS == None:
 		_pk_init()
 	global B3_LT_16
@@ -8379,13 +8401,20 @@ def pumpkin_round(goal):
 		if rc < r:
 			r = rc
 			PK_CX = None
+			PK_CX12 = None
 	if r < 2:
 		PK_CX = None
+		PK_CX12 = None
 	if r >= 2:
 		fan(pk_job, 0, d, d, r)
 	else:
 		fan(pk_job, 0, d, d, 0)
-	if PK_CX == 0:
+	if PK_CX12 == 0:
+		if get_entity_type() != B3_E_CAC:
+			go_n(0, 0, n)
+		harvest()
+		B3_LT_12 = get_time()
+	elif PK_CX == 0:
 		# the cactus rounds ran on in pk_job: their last harvest, once every drone is back
 		if get_entity_type() != B3_E_CAC:
 			go_n(0, 0, n)
@@ -10255,8 +10284,12 @@ def b3_job12(i, d, a):
 				V[best] = h
 
 	n = 12
-	wmodes, cl0, buy_m2 = a
-	ac, mids, jmeta, fjs, sx, sy, wf, wp = b3_d12(i, cl0)
+	if len(a) == 4:
+		wmodes, cl0, buy_m2, _pre12 = a
+		ac, mids, jmeta, fjs, sx, sy, wf, wp = _pre12
+	else:
+		wmodes, cl0, buy_m2 = a
+		ac, mids, jmeta, fjs, sx, sy, wf, wp = b3_d12(i, cl0)
 	R = len(wmodes)
 	e_cac = B3_E_CAC
 	g_soil = G_SOIL
@@ -11660,6 +11693,11 @@ def b3_job16(i, d, a):
 					pass
 				while not can_harvest():
 					pass
+				if r == 0:
+					_rp = 1 + num_items(I_PK) // 1544
+					if _rp < R:
+						R = _rp
+						rm1 = R - 1
 				harvest()
 				w0 = num_items(i_ws)
 			else:
@@ -11678,6 +11716,11 @@ def b3_job16(i, d, a):
 				if want_1:
 					while get_time() < gt + 0.016:
 						pass
+					if r == 0:
+						_rp = 1 + num_items(I_PK) // 1544
+						if _rp < R:
+							R = _rp
+							rm1 = R - 1
 					c_pre = num_items(i_cac)
 					use_item(i_ws, 2)
 				else:
@@ -11686,6 +11729,11 @@ def b3_job16(i, d, a):
 					use_item(i_ws)
 					while get_time() < gt + 0.016:
 						pass
+					if r == 0:
+						_rp = 1 + num_items(I_PK) // 1544
+						if _rp < R:
+							R = _rp
+							rm1 = R - 1
 					c_pre = num_items(i_cac)
 					use_item(i_ws)
 				if go_after:
@@ -14894,9 +14942,21 @@ def m6_blk_setup():
 	rp0_l = rpos[0]
 	rp1_l = rpos[1]
 	rp2_l = rpos[2]
-	cellt = []
+	g8t = []
+	m8s = []
+	for _sg in range(8):
+		_row = []
+		_r2 = []
+		for _sp in range(8):
+			_bs = []
+			for _of in range(_sp):
+				_bs.append((_sg + _of) % 8)
+			_row.append(_bs)
+			_r2.append(_bs[1:])
+		m8s.append(_row)
+		g8t.append(_r2)
+	cellt = {}
 	for x in range(16):
-		r_c = []
 		x_lt8 = x < 8
 		if x_lt8:
 			cx = 7 - x
@@ -14934,13 +14994,19 @@ def m6_blk_setup():
 				if _pv < 0:
 					pt.append(None)
 				elif _pv == 0:
-					pt.append((0, r0[_sg][bm], rp0_l[bm][l0], 1))
+					_dt = r0[_sg][bm]
+					_ia = rp0_l[bm][l0]
+					pt.append((0, _dt, _ia, _dt[2][_ia], m8s[_sg][1]))
 				elif _pv == 1:
 					_b1 = bm1_l[la1]
-					pt.append((1, rby[_sg][1][_b1], rp1_l[_b1][la1], 2))
+					_dt = rby[_sg][1][_b1]
+					_ia = rp1_l[_b1][la1]
+					pt.append((1, _dt, _ia, _dt[0][:_ia], m8s[_sg][2]))
 				elif _pv == 2:
 					_b2 = bm2_l[la2]
-					pt.append((2, rby[_sg][2][_b2], rp2_l[_b2][la2], 3))
+					_dt = rby[_sg][2][_b2]
+					_ia = rp2_l[_b2][la2]
+					pt.append((2, _dt, _ia, _dt[0][:_ia], m8s[_sg][3]))
 				else:
 					_ck = _pv - 9
 					_ct = (_ck - 1) // 2
@@ -14952,28 +15018,16 @@ def m6_blk_setup():
 						_cln = 2
 						if _ck > 2:
 							_cln = 3
-						pt.append((_pv, cby[_ck - 1][_bc], cpos[_ct][_bc][_cla], _cln))
+						_dt = cby[_ck - 1][_bc]
+						_ia = cpos[_ct][_bc][_cla]
+						pt.append((_pv, _dt, _ia, _dt[0][:_ia], m8s[_sg][_cln]))
 					else:
-						pt.append((-1, None, 0, 0))
-			r_c.append((ab, l0, c4, c8, bm, rp0_l[bm][l0], cx * 8 + cy + 4 * ab, cx * 12 + cy + 4 * ab, pt, r0[ab][bm]))
-		cellt.append(r_c)
+						pt.append((-1, None, 0, NOM, NOM))
+			cellt[(x, y)] = (ab, l0, c4, c8, bm, rp0_l[bm][l0], cx * 8 + cy + 4 * ab, cx * 12 + cy + 4 * ab, pt, r0[ab][bm])
 	btei = [(0, 0)]
 	for _q in range(1, 96):
 		g_q = (_q - 1) // 16
 		btei.append(((g_q + 1) * 16, g_q))
-	g8t = []
-	m8s = []
-	for _sg in range(8):
-		_row = []
-		_r2 = []
-		for _sp in range(8):
-			_bs = []
-			for _of in range(_sp):
-				_bs.append((_sg + _of) % 8)
-			_row.append(_bs)
-			_r2.append(_bs[1:])
-		m8s.append(_row)
-		g8t.append(_r2)
 	return [rby, rpos, cby, cpos, m6s, r0, base_t, btei, g8t, m8s, cellt, M6_BEST_M, M6_DVS, M6_TBS, M6_DVC, M6_TBC, M6_CBEST, M6_MOD8, M6_PAIR2]
 
 def m6_get_4x8():
@@ -16067,10 +16121,9 @@ def dino_sync_occ(occ_i, tt, n_ch, ch_h):
 	s_i = occ_i
 	if tt > s_i:
 		s_i = tt
-	if s_i < n_ch:
-		oc = occ
-		for tq in range(s_i, n_ch):
-			oc[ch_h[tq] % 256] = tq
+	oc = occ
+	for tq in range(s_i, n_ch):
+		oc[ch_h[tq] % 256] = tq
 	return n_ch
 
 
@@ -16079,26 +16132,32 @@ def dino_dip_t(ch, ca_m, tail, tt, n_ch, ch_h, k, occ_i, ub, umin, ry, d0, n0, d
 		return (None, occ_i)
 	tot = n0 + n1 + ln + st
 	ck = tt + tot + 1
-	if ck >= n_ch or ch_h[ck] > ca_m:
+	if ck >= n_ch:
+		return (None, occ_i)
+	if ch_h[ck] > ca_m:
 		return (None, occ_i)
 	reju = ub + col[ry]
+	if reju > umin - k + 253:
+		return (None, occ_i)
 	tta = tt + tot - 1
-	if reju > umin - k + 253 or reju - 252 > ch_h[tta]:
+	if reju - 252 > ch_h[tta]:
 		return (None, occ_i)
 	if occ_i < n_ch:
 		occ_i = dino_sync_occ(occ_i, tt, n_ch, ch_h)
 	if dino_geo_chk4(ch, d0, n0, d1, n1, 0, 0, ld, ln, rd, st, tt):
 		return ((((d0, n0), (d1, n1), (ld, ln), (rd, st)), reju, umin), occ_i)
-	if ln == 0:
-		ck_x = ck + 1
-		if ck_x < n_ch and ch_h[ck_x] <= ca_m and ok_x:
-			umin_x = umin - 8
-			if umin_x > tail + 1:
-				tta_x = tta + 1
-				reju_x = ub + col[ay2]
-				if reju_x <= umin_x - k + 253 and reju_x - 252 <= ch_h[tta_x]:
-					if dino_geo_chk4(ch, e0, n1, e1, n0, 0, 0, e2, 1, e3, st, tt):
-						return ((((e0, n1), (e1, n0), (e2, 1), (e3, st)), reju_x, umin_x), occ_i)
+	if not ln:
+		if ok_x:
+			ck_x = ck + 1
+			if ck_x < n_ch:
+				if ch_h[ck_x] <= ca_m:
+					umin_x = umin - 8
+					if umin_x > tail + 1:
+						reju_x = ub + col[ay2]
+						if reju_x <= umin_x - k + 253:
+							if reju_x - 252 <= ch_h[tta + 1]:
+								if dino_geo_chk4(ch, e0, n1, e1, n0, 0, 0, e2, 1, e3, st, tt):
+									return ((((e0, n1), (e1, n0), (e2, 1), (e3, st)), reju_x, umin_x), occ_i)
 	return (None, occ_i)
 
 def dino_find_dip(ch, ca, ca_m, u, tail, tt, n_ch, ch_h, k, occ_i):
@@ -16148,6 +16207,8 @@ def dino_find_dip(ch, ca, ca_m, u, tail, tt, n_ch, ch_h, k, occ_i):
 		umin = ub + 8 * ay
 		xlo = 0
 		xhi = 7
+		ay2 = ay - 1
+		_pairs = ((1, 0, 3, 1, 3), (6, 7, 1, 3, 1))
 	else:
 		if ca < 128:
 			if ch >= 200 or ca < 56:
@@ -16194,6 +16255,8 @@ def dino_find_dip(ch, ca, ca_m, u, tail, tt, n_ch, ch_h, k, occ_i):
 		umin = ub + 248 - 8 * ay
 		xlo = 8
 		xhi = 15
+		ay2 = ay + 1
+		_pairs = ((14, 15, 1, 3, 1), (9, 8, 3, 1, 3))
 	if umin <= tail + 1:
 		return (None, occ_i)
 	dx = ax - hx
@@ -16205,173 +16268,178 @@ def dino_find_dip(ch, ca, ca_m, u, tail, tt, n_ch, ch_h, k, occ_i):
 		adx = dx
 	tot0 = 2 * ady + adx
 	ck0 = tt + tot0 + 1
-	if ck0 >= n_ch or ch_h[ck0] > ca_m:
+	if ck0 >= n_ch:
+		return (None, occ_i)
+	if ch_h[ck0] > ca_m:
 		return (None, occ_i)
 	idx_l = IDX
 	idx_ax = idx_l[ax]
 	tn_b2 = umin - k + 253
 	low0 = tt
-	if adx > 0:
+	_ry_ok = 0 <= ry <= 15
+	if adx:
 		_f1 = False
-		if ady > 0 and idx_ax[hy] > ch:
-			reju = ub + idx_ax[hy]
-			tta = tt + tot0 - 1
-			if reju <= tn_b2 and reju - 252 <= ch_h[tta]:
-				if occ_i < n_ch:
-					occ_i = dino_sync_occ(occ_i, tt, n_ch, ch_h)
-				if dino_geo_chk4(ch, hd, adx - 1, vdir, ady, hd, 1, 0, 0, rdir, ady, low0):
-					return ((((hd, adx - 1), (vdir, ady), (hd, 1), (rdir, ady)), reju, umin), occ_i)
-				_f1 = True
-		if 0 <= ry <= 15:
+		if ady:
+			_ixh = idx_ax[hy]
+			if _ixh > ch:
+				reju = ub + _ixh
+				if reju <= tn_b2:
+					if reju - 252 <= ch_h[tt + tot0 - 1]:
+						if occ_i < n_ch:
+							occ_i = dino_sync_occ(occ_i, tt, n_ch, ch_h)
+						if dino_geo_chk4(ch, hd, adx - 1, vdir, ady, hd, 1, 0, 0, rdir, ady, low0):
+							return ((((hd, adx - 1), (vdir, ady), (hd, 1), (rdir, ady)), reju, umin), occ_i)
+						_f1 = True
+		if _ry_ok:
 			ck1 = ck0 + 1
-			if ck1 >= n_ch or ch_h[ck1] > ca_m:
+			if ck1 >= n_ch:
+				return (None, occ_i)
+			if ch_h[ck1] > ca_m:
 				return (None, occ_i)
 			if not _f1:
 				reju = ub + idx_ax[ry]
-				tta = tt + tot0
-				if reju <= tn_b2 and reju - 252 <= ch_h[tta]:
-					if occ_i < n_ch:
-						occ_i = dino_sync_occ(occ_i, tt, n_ch, ch_h)
-					if dino_geo_chk4(ch, hd, adx - 1, vdir, ady, hd, 1, 0, 0, rdir, ady + 1, low0):
-						return ((((hd, adx - 1), (vdir, ady), (hd, 1), (rdir, ady + 1)), reju, umin), occ_i)
-	if ry < 0 or ry > 15:
+				if reju <= tn_b2:
+					if reju - 252 <= ch_h[tt + tot0]:
+						if occ_i < n_ch:
+							occ_i = dino_sync_occ(occ_i, tt, n_ch, ch_h)
+						if dino_geo_chk4(ch, hd, adx - 1, vdir, ady, hd, 1, 0, 0, rdir, ady + 1, low0):
+							return ((((hd, adx - 1), (vdir, ady), (hd, 1), (rdir, ady + 1)), reju, umin), occ_i)
+	if not _ry_ok:
 		return (None, occ_i)
 	ck2 = ck0 + 2
-	if ck2 < n_ch and ch_h[ck2] <= ca_m:
-		tn = ch_h[tt + tot0 + 1] + 252
-		if tn_b2 < tn:
-			tn = tn_b2
-		if adx > 0:
-			if dx > 0:
-				ax2 = ax + 1
-				ld2 = 1
-			else:
-				ax2 = ax - 1
-				ld2 = 3
-			if xlo <= ax2 <= xhi:
-				reju = ub + idx_l[ax2][ry]
-				if reju <= tn:
-					if occ_i < n_ch:
-						occ_i = dino_sync_occ(occ_i, tt, n_ch, ch_h)
-					if dino_geo_chk4(ch, hd, adx, vdir, ady, 0, 0, ld2, 1, rdir, ady + 1, low0):
-						return ((((hd, adx), (vdir, ady), (ld2, 1), (rdir, ady + 1)), reju, umin), occ_i)
-			ck3 = ck0 + 3
-			if ck3 < n_ch and ch_h[ck3] <= ca_m and idx_ax[ry] > idx_l[hx][ry]:
-				if adx >= 2:
-					reju = ub + idx_ax[ry]
-					tta = tt + tot0 + 2
-					if reju <= tn_b2 and reju - 252 <= ch_h[tta]:
-						if occ_i < n_ch:
-							occ_i = dino_sync_occ(occ_i, tt, n_ch, ch_h)
-						c1 = NB_D[rdir][ch]
-						if occ[c1] < low0 and dino_geo_chk4(c1, hd, adx - 1, vdir, ady + 1, hd, 1, 0, 0, rdir, ady + 1, low0 + 1):
-							return ((((rdir, 1), (hd, adx - 1), (vdir, ady + 1), (hd, 1), (rdir, ady + 1)), reju, umin), occ_i)
-				ck4 = ck0 + 4
-				if ck4 < n_ch and ch_h[ck4] <= ca_m and xlo <= ax2 <= xhi:
-					tta = tt + tot0 + 3
-					reju = ub + idx_l[ax2][ry]
-					if reju <= tn_b2 and reju - 252 <= ch_h[tta]:
-						if occ_i < n_ch:
-							occ_i = dino_sync_occ(occ_i, tt, n_ch, ch_h)
-						if dino_geo_chk4(ch, rdir, 1, hd, adx, vdir, ady + 1, ld2, 1, rdir, ady + 1, low0):
-							return ((((rdir, 1), (hd, adx), (vdir, ady + 1), (ld2, 1), (rdir, ady + 1)), reju, umin), occ_i)
-		else:
-			for ax2, ld2 in ((ax + 1, 1), (ax - 1, 3)):
-				if xlo <= ax2 <= xhi:
+	if ck2 < n_ch:
+		if ch_h[ck2] <= ca_m:
+			tn = ch_h[tt + tot0 + 1] + 252
+			if tn_b2 < tn:
+				tn = tn_b2
+			if adx:
+				if dx > 0:
+					ax2 = ax + 1
+					ld2 = 1
+				else:
+					ax2 = ax - 1
+					ld2 = 3
+				_ax2_ok = xlo <= ax2 <= xhi
+				if _ax2_ok:
 					reju = ub + idx_l[ax2][ry]
 					if reju <= tn:
 						if occ_i < n_ch:
 							occ_i = dino_sync_occ(occ_i, tt, n_ch, ch_h)
-						if dino_geo_chk4(ch, vdir, ady, 0, 0, 0, 0, ld2, 1, rdir, ady + 1, low0):
-							return ((((vdir, ady), (ld2, 1), (rdir, ady + 1)), reju, umin), occ_i)
-	if adx > 0 and ady > 0:
+						if dino_geo_chk4(ch, hd, adx, vdir, ady, 0, 0, ld2, 1, rdir, ady + 1, low0):
+							return ((((hd, adx), (vdir, ady), (ld2, 1), (rdir, ady + 1)), reju, umin), occ_i)
+				ck3 = ck0 + 3
+				if ck3 < n_ch:
+					if ch_h[ck3] <= ca_m:
+						_ixr = idx_ax[ry]
+						if _ixr > idx_l[hx][ry]:
+							if adx >= 2:
+								reju = ub + _ixr
+								if reju <= tn_b2:
+									if reju - 252 <= ch_h[tt + tot0 + 2]:
+										if occ_i < n_ch:
+											occ_i = dino_sync_occ(occ_i, tt, n_ch, ch_h)
+										c1 = NB_D[rdir][ch]
+										if occ[c1] < low0:
+											if dino_geo_chk4(c1, hd, adx - 1, vdir, ady + 1, hd, 1, 0, 0, rdir, ady + 1, low0 + 1):
+												return ((((rdir, 1), (hd, adx - 1), (vdir, ady + 1), (hd, 1), (rdir, ady + 1)), reju, umin), occ_i)
+							if _ax2_ok:
+								ck4 = ck0 + 4
+								if ck4 < n_ch:
+									if ch_h[ck4] <= ca_m:
+										reju = ub + idx_l[ax2][ry]
+										if reju <= tn_b2:
+											if reju - 252 <= ch_h[tt + tot0 + 3]:
+												if occ_i < n_ch:
+													occ_i = dino_sync_occ(occ_i, tt, n_ch, ch_h)
+												if dino_geo_chk4(ch, rdir, 1, hd, adx, vdir, ady + 1, ld2, 1, rdir, ady + 1, low0):
+													return ((((rdir, 1), (hd, adx), (vdir, ady + 1), (ld2, 1), (rdir, ady + 1)), reju, umin), occ_i)
+			else:
+				if ax < xhi:
+					reju = ub + idx_l[ax + 1][ry]
+					if reju <= tn:
+						if occ_i < n_ch:
+							occ_i = dino_sync_occ(occ_i, tt, n_ch, ch_h)
+						if dino_geo_chk4(ch, vdir, ady, 0, 0, 0, 0, 1, 1, rdir, ady + 1, low0):
+							return ((((vdir, ady), (1, 1), (rdir, ady + 1)), reju, umin), occ_i)
+				if ax > xlo:
+					reju = ub + idx_l[ax - 1][ry]
+					if reju <= tn:
+						if occ_i < n_ch:
+							occ_i = dino_sync_occ(occ_i, tt, n_ch, ch_h)
+						if dino_geo_chk4(ch, vdir, ady, 0, 0, 0, 0, 3, 1, rdir, ady + 1, low0):
+							return ((((vdir, ady), (3, 1), (rdir, ady + 1)), reju, umin), occ_i)
+	if ady:
 		umin_v = umin - 8
 		if umin_v > tail + 1:
-			if ch < 128:
-				ay2 = ay - 1
-			else:
-				ay2 = ay + 1
-			if dx > 0:
-				bx = hx - 1
-				bd = 3
-			else:
-				bx = hx + 1
-				bd = 1
-			if 0 <= ay2 <= 15 and xlo <= bx <= xhi:
-				tot_s = 2 * ady + 2 * adx + 3
-				ck_s = tt + tot_s + 1
-				if ck_s < n_ch and ch_h[ck_s] <= ca_m:
-					c_a2 = NB_D[vdir][ca]
-					_fs = False
-					if idx_l[bx][hy] > ch:
-						reju_s = ub + idx_l[bx][hy]
-						tta_s = tt + tot_s - 1
-						if reju_s <= umin_v - k + 253 and reju_s - 252 <= ch_h[tta_s]:
-							if occ_i < n_ch:
-								occ_i = dino_sync_occ(occ_i, tt, n_ch, ch_h)
-							if occ[c_a2] < low0 + ady + adx - 2 and dino_geo_chk4(ch, vdir, ady, hd, adx, vdir, 1, bd, adx + 1, rdir, ady + 1, low0):
-								return ((((vdir, ady), (hd, adx), (vdir, 1), (bd, adx + 1), (rdir, ady + 1)), reju_s, umin_v), occ_i)
-							_fs = True
-	if ady > 0:
-		_ck_g = tt + 2 * ady + adx + 12
-		if _ck_g < n_ch and ch_h[_ck_g] <= ca_m:
-			umin_v = umin - 8
-			if umin_v > tail + 1:
-				tn_v = umin_v - k + 253
-				if ch < 128:
-					_ok2c = ay >= 1
-					_pairs = ((1, 0), (6, 7))
+			if adx and 0 <= ay2 <= 15:
+				if dx > 0:
+					bx = hx - 1
+					bd = 3
 				else:
-					_ok2c = ay <= 14
-					_pairs = ((14, 15), (9, 8))
-				if _ok2c:
-					for _xo, _xr in _pairs:
-						if (_xr < _xo and (hx < _xo or ax < _xo)) or (_xr > _xo and (hx > _xo or ax > _xo)):
-							continue
-						_n1 = abs(_xo - hx)
-						_n3 = abs(ax - _xo)
-						_n5 = abs(_xr - ax)
-						_tot_c = _n1 + ady + _n3 + 1 + _n5 + ady + 1
+					bx = hx + 1
+					bd = 1
+				if xlo <= bx <= xhi:
+					tot_s = tot0 + adx + 3
+					ck_s = tt + tot_s + 1
+					if ck_s < n_ch:
+						if ch_h[ck_s] <= ca_m:
+							_ibh = idx_l[bx][hy]
+							if _ibh > ch:
+								reju_s = ub + _ibh
+								if reju_s <= umin_v - k + 253:
+									if reju_s - 252 <= ch_h[tt + tot_s - 1]:
+										if occ_i < n_ch:
+											occ_i = dino_sync_occ(occ_i, tt, n_ch, ch_h)
+										if occ[NB_D[vdir][ca]] < low0 + ady + adx - 2:
+											if dino_geo_chk4(ch, vdir, ady, hd, adx, vdir, 1, bd, adx + 1, rdir, ady + 1, low0):
+												return ((((vdir, ady), (hd, adx), (vdir, 1), (bd, adx + 1), (rdir, ady + 1)), reju_s, umin_v), occ_i)
+			_ck_g = tt + tot0 + 12
+			if _ck_g < n_ch:
+				if ch_h[_ck_g] <= ca_m and 0 <= ay2 <= 15:
+					tn_v = umin_v - k + 253
+					_a22 = 2 * ady + 2
+					for _xo, _xr, _d1, _d3, _d5 in _pairs:
+						if _xr < _xo:
+							if hx < _xo or ax < _xo:
+								continue
+							_n1 = hx - _xo
+							_n3 = ax - _xo
+							_n5 = ax - _xr
+						else:
+							if hx > _xo or ax > _xo:
+								continue
+							_n1 = _xo - hx
+							_n3 = _xo - ax
+							_n5 = _xr - ax
+						_tot_c = _n1 + _n3 + _n5 + _a22
 						_ck_c = tt + _tot_c + 9
-						if _ck_c >= n_ch or ch_h[_ck_c] > ca_m:
+						if _ck_c >= n_ch:
+							continue
+						if ch_h[_ck_c] > ca_m:
 							continue
 						_fc = False
-						_c_hy = idx_l[_xr][hy]
+						_ixr = idx_l[_xr]
+						_c_hy = _ixr[hy]
 						if _c_hy > ch:
 							_reju_c = ub + _c_hy
-							if _reju_c <= tn_v and _reju_c - 252 <= ch_h[tt + _tot_c - 1]:
-								_d1 = 1
-								if _xo < hx:
-									_d1 = 3
-								_d3 = 1
-								if ax < _xo:
-									_d3 = 3
-								_d5 = 1
-								if _xr < ax:
-									_d5 = 3
-								if occ_i < n_ch:
-									occ_i = dino_sync_occ(occ_i, tt, n_ch, ch_h)
-								if dino_geo_chk4(ch, _d1, _n1, vdir, ady, _d3, _n3, vdir, 1, _d5, _n5, low0, rdir, ady + 1):
-									return ((((_d1, _n1), (vdir, ady), (_d3, _n3), (vdir, 1), (_d5, _n5), (rdir, ady + 1)), _reju_c, umin_v), occ_i)
-								_fc = True
-						if not _fc and 0 <= ry <= 15:
-							_ck_c += 1
-							if _ck_c < n_ch and ch_h[_ck_c] <= ca_m:
-								_reju_c = ub + idx_l[_xr][ry]
-								if _reju_c <= tn_v and _reju_c - 252 <= ch_h[tt + _tot_c]:
-									_d1 = 1
-									if _xo < hx:
-										_d1 = 3
-									_d3 = 1
-									if ax < _xo:
-										_d3 = 3
-									_d5 = 1
-									if _xr < ax:
-										_d5 = 3
+							if _reju_c <= tn_v:
+								if _reju_c - 252 <= ch_h[tt + _tot_c - 1]:
 									if occ_i < n_ch:
 										occ_i = dino_sync_occ(occ_i, tt, n_ch, ch_h)
-									if dino_geo_chk4(ch, _d1, _n1, vdir, ady, _d3, _n3, vdir, 1, _d5, _n5, low0, rdir, ady + 2):
-										return ((((_d1, _n1), (vdir, ady), (_d3, _n3), (vdir, 1), (_d5, _n5), (rdir, ady + 2)), _reju_c, umin_v), occ_i)
+									if dino_geo_chk4(ch, _d1, _n1, vdir, ady, _d3, _n3, vdir, 1, _d5, _n5, low0, rdir, ady + 1):
+										return ((((_d1, _n1), (vdir, ady), (_d3, _n3), (vdir, 1), (_d5, _n5), (rdir, ady + 1)), _reju_c, umin_v), occ_i)
+									_fc = True
+						if not _fc:
+							_ck_c += 1
+							if _ck_c < n_ch:
+								if ch_h[_ck_c] <= ca_m:
+									_reju_c = ub + _ixr[ry]
+									if _reju_c <= tn_v:
+										if _reju_c - 252 <= ch_h[tt + _tot_c]:
+											if occ_i < n_ch:
+												occ_i = dino_sync_occ(occ_i, tt, n_ch, ch_h)
+											if dino_geo_chk4(ch, _d1, _n1, vdir, ady, _d3, _n3, vdir, 1, _d5, _n5, low0, rdir, ady + 2):
+												return ((((_d1, _n1), (vdir, ady), (_d3, _n3), (vdir, 1), (_d5, _n5), (rdir, ady + 2)), _reju_c, umin_v), occ_i)
 	return (None, occ_i)
 
 def play():
@@ -16815,7 +16883,7 @@ def play():
 				break
 			if ca_m >= ch_h[tt + 3] and k <= DIP_K_MAX:
 				_found, occ_i = dino_find_dip(ch, ca, ca_m, u, tail, tt, n_ch, ch_h, k, occ_i)
-				if _found != None:
+				if _found:
 					_legs, rejoin_u, u_min = _found
 					_ti = n_ch
 					for _dd, _nn in _legs:
@@ -16829,7 +16897,7 @@ def play():
 								p4_oc[ch] = _tq
 								if ch == ca:
 									nxt = measure()
-									if nxt == None:
+									if not nxt:
 										last = True
 										done = True
 										break
@@ -16961,7 +17029,7 @@ def play():
 			ap(u)
 		ch = ca
 		nxt = measure()
-		if nxt == None:
+		if not nxt:
 			done = True
 			break
 	t = ht_off + len(ch_h) - 1
@@ -16991,7 +17059,12 @@ def play():
 		m6_seg = M6_SEG
 		c_nxt1 = (1, 2, 3, 4, 5, 6, 7, 0)
 		c_nxt2 = (2, 3, 4, 5, 6, 7, 0, 1)
-		c_nxt3 = (3, 4, 5, 6, 7, 0, 1, 2)
+		c_nxt_bl = [None]
+		for _sl in (1, 2, 3):
+			_rbl = []
+			for _sg in range(8):
+				_rbl.append(((_sg + _sl) % 8, m8s[_sg][_sl]))
+			c_nxt_bl.append(_rbl)
 		s4 = (0, 4, 8, 12, 16, 20, 24, 28)
 		dvs1 = dvs[1]
 		dvs2 = dvs[2]
@@ -17002,6 +17075,7 @@ def play():
 		base_p0 = rpos0[0]
 		blast = [-257, -257, -257, -257, -257, -257, -257, -257]
 		sst = [0, 1, 2, 3, 4, 5, 6, 7]
+		ssl = [1, 1, 1, 1, 1, 1, 1, 1]
 		sdat = base_t + []
 		n_ch = len(ch_h)
 		if n_ch < dip_exp:
@@ -17028,7 +17102,6 @@ def play():
 			seg = 7 - sb
 			i = base_p0[(hx - 8) * 4 + (4 * sb + 3 - hy)]
 		c_dir, c_suf, c_pref, c_pos, c_ex, c_s32, c_sl, c_sk, c_sm = sdat[seg]
-		seg4 = s4[seg]
 		fr = False
 		ktm1 = DINO_KT - 2
 		k -= 1
@@ -17038,11 +17111,10 @@ def play():
 		if not last:
 			while k < ktm1:
 				k += 1
-				ax, ay = nxt
-				ab, la0, cla0, cla1, bm0_c, ia0_c, c_l10, c_l20, p_tbl, dt_bm0 = cellt[ax][ay]
+				ab, la0, cla0, cla1, bm0_c, ia0_c, c_l10, c_l20, p_tbl, dt_bm0 = cellt[nxt]
 				sa = sst[ab]
 				if sa == seg:
-					if c_sk == 0:
+					if not c_sk:
 						ia = c_pos[la0]
 						if ia > i:
 							if fr:
@@ -17063,13 +17135,13 @@ def play():
 							t += ia - i
 							i = ia
 							nxt = measure()
-							if nxt == None:
+							if not nxt:
 								last = True
 								break
 							continue
 					elif c_sk < 0:
 						if c_sl == 2:
-							la = c_l10 - seg4
+							la = c_l10 - s4[seg]
 							ia = c_pos[la]
 							if ia > i:
 								if fr:
@@ -17088,12 +17160,12 @@ def play():
 								t += ia - i
 								i = ia
 								nxt = measure()
-								if nxt == None:
+								if not nxt:
 									last = True
 									break
 								continue
 						else:
-							la = c_l20 - seg4
+							la = c_l20 - s4[seg]
 							ia = c_pos[la]
 							if ia > i:
 								if fr:
@@ -17112,7 +17184,7 @@ def play():
 								t += ia - i
 								i = ia
 								nxt = measure()
-								if nxt == None:
+								if not nxt:
 									last = True
 									break
 								continue
@@ -17140,13 +17212,13 @@ def play():
 							t += ia - i
 							i = ia
 							nxt = measure()
-							if nxt == None:
+							if not nxt:
 								last = True
 								break
 							continue
 				while True:
 					if i:
-						if c_sk == 0:
+						if not c_sk:
 							for q in c_suf[i]:
 								move(q)
 						else:
@@ -17163,35 +17235,26 @@ def play():
 							move(q)
 						move(c_ex)
 						t += c_s32
-					blast[seg] = t
-					if c_sl == 1:
-						seg = c_nxt1[seg]
-					elif c_sl == 2:
-						blast[c_nxt1[seg]] = t
-						seg = c_nxt2[seg]
-					else:
-						blast[c_nxt1[seg]] = t
-						blast[c_nxt2[seg]] = t
-						seg = c_nxt3[seg]
+					c_nxt, c_bl = c_nxt_bl[c_sl][seg]
+					for b in c_bl:
+						blast[b] = t
+					seg = c_nxt
 					i = 0
 					fr = False
 					c_dir, c_suf, c_pref, c_pos, c_ex, c_s32, c_sl, c_sk, c_sm = sdat[seg]
-					seg4 = s4[seg]
 					pe = p_tbl[seg]
 					if not pe:
-						if c_sk == 0:
-							while True:
-								for q in c_dir:
-									move(q)
-								move(c_ex)
-								t += 32
-								blast[seg] = t
-								seg = c_nxt1[seg]
-								c_dir, c_suf, c_pref, c_pos, c_ex, c_s32, c_sl, c_sk, c_sm = sdat[seg]
-								seg4 = s4[seg]
-								pe = p_tbl[seg]
-								if pe or c_sk != 0:
-									break
+						while not c_sk:
+							for q in c_dir:
+								move(q)
+							move(c_ex)
+							t += 32
+							blast[seg] = t
+							seg = c_nxt1[seg]
+							c_dir, c_suf, c_pref, c_pos, c_ex, c_s32, c_sl, c_sk, c_sm = sdat[seg]
+							pe = p_tbl[seg]
+							if pe:
+								break
 						if not pe:
 							low = t - k
 							if blast[seg] <= low:
@@ -17200,84 +17263,78 @@ def play():
 									if c_sl == 2:
 										sst[seg] = seg
 										sdat[seg] = base_t[seg]
+										ssl[seg] = 1
 										sst[_s2] = _s2
 										sdat[_s2] = base_t[_s2]
+										ssl[_s2] = 1
 										c_dir, c_suf, c_pref, c_pos, c_ex, c_s32, c_sl, c_sk, c_sm = base_t[seg]
 									else:
 										_s3 = c_nxt2[seg]
 										if blast[_s3] <= low:
 											sst[seg] = seg
 											sdat[seg] = base_t[seg]
+											ssl[seg] = 1
 											sst[_s2] = _s2
 											sdat[_s2] = base_t[_s2]
+											ssl[_s2] = 1
 											sst[_s3] = _s3
 											sdat[_s3] = base_t[_s3]
+											ssl[_s3] = 1
 											c_dir, c_suf, c_pref, c_pos, c_ex, c_s32, c_sl, c_sk, c_sm = base_t[seg]
 							continue
-					p, dt_p, ia_p, clen_p = pe
-					if p == 0 and c_sk == 0:
+					p, dt_p, ia_p, pf_p, sst_bs = pe
+					if not p and not c_sk:
 						if blast[seg] <= t - k:
 							if bm0_c != c_sm:
 								sdat[seg] = dt_bm0
 								c_dir, c_suf, c_pref, c_pos, c_ex, c_s32, c_sl, c_sk, c_sm = dt_bm0
-							ia = ia0_c
+							for q in pf_p:
+								move(q)
+							t += ia0_c
+							i = ia0_c
 							fr = True
 						else:
 							ia = c_pos[la0]
-						if ia:
-							for q in c_pref[ia]:
-								move(q)
-							t += ia
-							i = ia
-						break
-					low = t - k
-					if blast[seg] <= low and dt_p:
-						end_span = mod8[sa - seg] + sdat[sa][6]
-						if end_span <= 7:
-							bs2 = m8s2[seg][end_span]
-							free = True
-							for b in bs2:
-								if blast[b] > low:
-									free = False
-									break
-							if free:
-								for b in bs2:
-									sst[b] = b
-									sdat[b] = base_t[b]
-								sdat[seg] = dt_p
-								c_dir, c_suf, c_pref, c_pos, c_ex, c_s32, c_sl, c_sk, c_sm = dt_p
-								sa = seg
-								ia = ia_p
-								fr = True
-								if p < 10:
-									sst[seg] = seg
-									if p > 0:
-										sst[seg + 1] = seg
-										if p == 2:
-											sst[seg + 2] = seg
-										for q in c_dir[:ia]:
-											move(q)
-										t += ia
-										i = ia
-									elif ia:
-										for q in c_pref[ia]:
-											move(q)
-										t += ia
-										i = ia
-									break
-								for b in m8s[seg][clen_p]:
-									sst[b] = seg
-								for q in c_dir[:ia]:
+							if ia:
+								for q in c_pref[ia]:
 									move(q)
 								t += ia
 								i = ia
-								break
+						break
+					low = t - k
+					if blast[seg] <= low:
+						if dt_p:
+							end_span = mod8[sa - seg] + ssl[sa]
+							if end_span <= 7:
+								bs2 = m8s2[seg][end_span]
+								free = True
+								for b in bs2:
+									if blast[b] > low:
+										free = False
+										break
+								if free:
+									for b in bs2:
+										sst[b] = b
+										sdat[b] = base_t[b]
+										ssl[b] = 1
+									sdat[seg] = dt_p
+									c_dir, c_suf, c_pref, c_pos, c_ex, c_s32, c_sl, c_sk, c_sm = dt_p
+									ssl[seg] = c_sl
+									sa = seg
+									fr = True
+									for b in sst_bs:
+										sst[b] = seg
+									for q in pf_p:
+										move(q)
+									t += ia_p
+									i = ia_p
+									break
 					if seg == sa:
 						if c_sk < 0:
 							if c_sl == 2:
-								la = c_l10 - seg4
+								la = c_l10 - s4[seg]
 							else:
-								la = c_l20 - seg4
+								la = c_l20 - s4[seg]
 							ia = c_pos[la]
 						else:
 							if c_sk <= 2:
@@ -17292,7 +17349,7 @@ def play():
 							i = ia
 						break
 				nxt = measure()
-				if nxt == None:
+				if not nxt:
 					last = True
 					break
 		k += 1
@@ -17352,6 +17409,7 @@ def carrots_for(n):
 
 WSB = 60000
 PK_CX = None
+PK_CX12 = None
 PK_CHAIN = 0
 PK_GIVE = 6.0
 PK_CHAINED = False
@@ -17517,11 +17575,16 @@ def farm(item, amount):
 		elif get_world_size() == 12 and drones() == 4 and num_unlocked(Unlocks.Pumpkins) == 5:
 			carrots_for(4400)
 			PK_STC = 5000
+			if num_unlocked(Unlocks.Cactus) == 0 and num_items(Items.Weird_Substance) >= 60:
+				b3_init()
+				global PK_CX12
+				PK_CX12 = ((2, 1, 1, 1), True, True)
 		else:
 			carrots_for(c)
 		if not _ch:
 			pumpkin_round(amount)
 		PK_CX = None
+		PK_CX12 = None
 		PK_STC = 0
 		e7 = get_cost(Unlocks.Expand)[Items.Pumpkin]
 		if num_unlocked(Unlocks.Expand) == 6 and num_items(Items.Pumpkin) >= e7 and num_items(Items.Pumpkin) < e7 + PK_RES:
