@@ -109,6 +109,7 @@ The report lists never-called functions, dead blocks in called functions, rare (
 - `LB_ALL_RUNS=1`: a leaderboard run prints every run's full report, not only the first.
 - `CACTUS_MAP=<min cells>`: every cactus harvest of at least that many cells prints a `CMAP` header and the field (top row first) to stderr just before the cells are removed: popped cells as their size `0-9`, popped weird `w`, unpopped cactus `a-j`, `.` no cactus. Showed run_reset's 16x16 band layout: only the 6 empty cells beside the connectors could ever join the group (a random size fits their final neighbours 16-23% of the time); all other separator cells sit between a band's high end and the next band's low end (infeasible 97-100%).
 - `POLY_COMP_ONLY=crop:size:drones` (`*` wildcards): post-Polyculture companions always satisfied for that crop/size/drones only, for per-phase ceilings (4d 12x12 carrots -7.9s, 4d 8x8 all -9.0s, 16d phases <1s).
+- `STRETCH_DIAG=1` with `--profile`: prints a per-unlock-stretch table of main-drone seconds (`took`, `move`, `harv`, `plant`, `till`, `swap`, `use`, `spwn`, `comp`, `poll`, `wait`, `allD%` all-drone utilization). Off: output unchanged.
 
 ## Gotchas
 

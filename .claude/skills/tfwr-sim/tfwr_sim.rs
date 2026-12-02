@@ -15481,6 +15481,38 @@ fn prof_report(script: &std::path::Path, outs: &[&ProfOut]) {
         pdur(nopower_total),
         pct(nopower_total, total)
     );
+    if std::env::var_os("STRETCH_DIAG").is_some() {
+        println!();
+        println!("Stretch Action & Overhead Breakdown (main drone, seconds per run; STRETCH_DIAG=1):");
+        println!(
+            "  {:<18} {:>6}  {:>6} {:>6} {:>6} {:>5} {:>5} {:>5} {:>5} {:>5} {:>5} {:>5}  {:>5}",
+            "unlock", "took", "move", "harv", "plant", "till", "swap", "use", "spwn", "comp", "poll", "wait", "allD%"
+        );
+        for l in &seg_order {
+            let a = &segs[l];
+            let r = a.runs;
+            let took = a.took / r;
+            let cap = (a.drones / r).max(1.0) * took.max(1e-9);
+            let util = 100.0 * (sum(&a.all) / r) / cap;
+            let m = &a.main;
+            println!(
+                "  {:<18} {:>6.2}  {:>6.2} {:>6.2} {:>6.2} {:>5.2} {:>5.2} {:>5.2} {:>5.2} {:>5.2} {:>5.2} {:>5.2}  {:>4.0}%",
+                l,
+                took,
+                m[0] / r,
+                m[1] / r,
+                m[2] / r,
+                m[3] / r,
+                m[4] / r,
+                m[5] / r,
+                m[6] / r,
+                (m[PC_READ as usize] + m[PC_COMPUTE as usize]) / r,
+                m[PC_POLL as usize] / r,
+                m[PC_WAIT as usize] / r,
+                util
+            );
+        }
+    }
 
     // ---- functions
     let mut fi: Vec<(String, [f64; NPC], [f64; NPC])> = fn_incl.into_iter().map(|(k, (mut m, mut a))| {
