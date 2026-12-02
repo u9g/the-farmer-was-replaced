@@ -1353,6 +1353,8 @@ def power_mini():
 	_rep = 0
 	if n == 4:
 		_rep = 1
+	elif n == 6:
+		_rep = 3
 	m = 15
 	while cnt >= PM_MIN:
 		while not bk[m]:
@@ -3100,6 +3102,8 @@ def mixed_ham(cl, m, n, k, lp, goal, fm, pi, di=0, dd=1):
 	while True:
 		if lp and j > 0:
 			if pi >= 0:
+				if n == 6 and num_unlocked(Unlocks.Speed) == 4 and num_items(I_CAR) >= 1000:
+					buy(Unlocks.Speed)
 				if num_items(g0) < v0:
 					_trig = num_unlocked(u0) >= u0_lvl
 				elif gn == 1:
@@ -6627,7 +6631,8 @@ def sun_plant2(i, d, wet, b):
 	by_mt = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
 	ready = 0
 	gm = 8.1
-	if num_unlocked(Unlocks.Mazes) >= 4:
+	_c4 = n == 8 and d == 4 and num_unlocked(Unlocks.Carrots) < 4
+	if num_unlocked(Unlocks.Mazes) >= 4 or _c4:
 		gm = 8.4
 	is_blk = SUN_BLK > 0 and d >= SUN_BLK and w == n
 	cl = []
@@ -6780,10 +6785,12 @@ def sun_plant2(i, d, wet, b):
 		ci -= 1
 		_e = get_entity_type()
 		if _e != E_SUN:
-			if _e:
-				harvest()
 			if get_ground_type() != G_SOIL:
+				if _e and not (_c4 and _e == E_GRASS and num_items(I_HAY) >= 350):
+					harvest()
 				till()
+			elif _e:
+				harvest()
 			plant(E_SUN)
 		m = measure()
 		w_cur = get_water()
@@ -7186,6 +7193,8 @@ def sun_wet(n, d, ws):
 		u_cac = num_unlocked(U_CAC)
 		if ws == 8 and d == 4:
 			g_t = 2.4
+			if num_unlocked(Unlocks.Carrots) < 4:
+				g_t = 3.6
 		elif ws == 12 and d == 4 and u_cac >= 2:
 			g_t = 3.0
 		elif ws == 12 and d == 4 and av >= 35:
@@ -7442,7 +7451,7 @@ def power_check():
 		# 95 let 1 in 10 runs (power 95-113 at Fertilizer 3) slip this round past Expand 6 into a
 		# dry 12x12 round; 115..170 are all the same
 		lim = 140
-		if num_unlocked(U_PK) == 2:
+		if num_unlocked(U_PK) == 2 or num_unlocked(U_PK) >= 4:
 			lim = PW_P2
 		global PK_PERS_C
 		PK_PERS_C = 1.26
@@ -17720,6 +17729,8 @@ def farm(item, amount):
 				global MZ_RACE
 				MZ_RACE = 9
 				pw_chk = pw * PW_MARGIN
+			if n == 8 and max_drones() == 2:
+				pw_chk = 25
 			if num_unlocked(Unlocks.Sunflowers) > 0 and num_items(Items.Power) < pw_chk:
 				if num_unlocked(Unlocks.Mazes) >= 4:
 					global SUN_TARGET
