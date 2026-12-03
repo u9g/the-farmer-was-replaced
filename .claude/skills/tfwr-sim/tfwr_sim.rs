@@ -6791,6 +6791,119 @@ fn cfn_scaled(s: &mut PState, ops: f64) -> f64 {
     w
 }
 
+// ACT_COST=<rule>[,...]: per-function or per-line action-cost ceiling oracle. Not in the game.
+// Each rule is `fn:<name[*]>&:<kind>:<factor>` or `lines:<start>-<end>:<kind>:<factor>`, where
+// <kind> is move|swap|plant|till|use|harvest|spawn|all, and <factor> scales the 200-tick action
+// cost (floored at 1 tick, e.g. 0.005 = 1 tick). First matching rule wins. ACT_COST_MODULE=mod
+// restricts it to mod.py for single-command paired ceilings. Unset: zero change.
+#[derive(Debug)]
+enum AcRule {
+    Fn(String, bool, u8, f64),      // (pattern, prefix_wildcard, kind_mask, factor)
+    Lines(usize, usize, u8, f64),   // (start, end, kind_mask, factor)
+}
+static AC_RULES: std::sync::OnceLock<Vec<AcRule>> = std::sync::OnceLock::new();
+static AC_MOD: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+static AC_ON: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+fn ac_kind_mask(k: &str) -> Option<u8> {
+    match k {
+        "move" => Some(1 << 1),
+        "swap" => Some(1 << 2),
+        "plant" => Some(1 << 3),
+        "till" => Some(1 << 4),
+        "use" => Some(1 << 5),
+        "harvest" => Some(1 << 6),
+        "spawn" => Some(1 << 7),
+        "all" => Some(0xfe),
+        _ => None,
+    }
+}
+fn ac_init() {
+    let mut v = Vec::new();
+    if let Ok(e) = std::env::var("ACT_COST") {
+        for part in e.split(',').filter(|p| !p.is_empty()) {
+            let bad = || -> ! {
+                eprintln!("ACT_COST: expected fn:<name[*]>&:<kind>:<factor> or lines:a-b:<kind>:<factor>, got {}", part);
+                std::process::exit(2)
+            };
+            let f: Vec<&str> = part.split(':').collect();
+            if f.len() != 4 {
+                bad();
+            }
+            let mask = ac_kind_mask(f[2]).unwrap_or_else(|| bad());
+            let fac: f64 = f[3].parse().unwrap_or_else(|_| bad());
+            match f[0] {
+                "fn" => {
+                    let (pat, wild) = match f[1].strip_suffix('*') {
+                        Some(p) => (p.to_string(), true),
+                        None => (f[1].to_string(), false),
+                    };
+                    v.push(AcRule::Fn(pat, wild, mask, fac));
+                }
+                "lines" => {
+                    let (a, b) = f[1].split_once('-').unwrap_or((f[1], f[1]));
+                    let a: usize = a.trim().parse().unwrap_or_else(|_| bad());
+                    let b: usize = b.trim().parse().unwrap_or_else(|_| bad());
+                    v.push(AcRule::Lines(a, b, mask, fac));
+                }
+                _ => bad(),
+            }
+        }
+    }
+    if !v.is_empty() {
+        eprintln!("ACT_COST what-if: {:?}", v);
+        AC_ON.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+    let _ = AC_RULES.set(v);
+    let _ = AC_MOD.set(std::env::var("ACT_COST_MODULE").ok().filter(|m| !m.is_empty()));
+}
+#[inline(always)]
+fn ac_on() -> bool {
+    AC_ON.load(std::sync::atomic::Ordering::Relaxed)
+}
+#[inline(never)]
+fn ac_scaled(s: &PState, act_kind: u8, ops: f64) -> f64 {
+    let nd = match unsafe { s.current_executing_node.as_ref() } {
+        Some(n) => n,
+        None => return ops,
+    };
+    if let Some(m) = AC_MOD.get().unwrap() {
+        if nd.file.name != m.as_str() {
+            return ops;
+        }
+    }
+    let bit = 1u8 << act_kind;
+    let line = nd.file.line_of(nd.word_start);
+    let mut fname: Option<Rc<str>> = None;
+    for sc in s.module_state.call_stack.iter().rev() {
+        if let Some(fn_node) = &sc.borrow().function_node {
+            if let NK::Function { name, .. } = &fn_node.kind {
+                fname = Some(name.clone());
+                break;
+            }
+        }
+    }
+    for rule in AC_RULES.get().unwrap().iter() {
+        match rule {
+            AcRule::Fn(pat, wild, mask, fac) => {
+                if (mask & bit) != 0 {
+                    if let Some(fnm) = &fname {
+                        let ok = if *wild { fnm.starts_with(pat.as_str()) } else { &**fnm == pat.as_str() };
+                        if ok {
+                            return (ops * fac).round().max(1.0);
+                        }
+                    }
+                }
+            }
+            AcRule::Lines(a, b, mask, fac) => {
+                if (mask & bit) != 0 && line >= *a && line <= *b {
+                    return (ops * fac).round().max(1.0);
+                }
+            }
+        }
+    }
+    ops
+}
+
 /// check_inc, then a yield point if it asks for one: true when the drone must stop here
 #[inline(always)]
 fn charge(st: &StRef, ops: f64) -> bool {
@@ -13775,6 +13888,20 @@ impl Sim {
             return Ok(OPERATION_OPS);
         }
         let se = st.borrow().current_side_effect.clone();
+        let act_kind: u8 = if ac_on() {
+            match &se {
+                SE::Move(_) => 1,
+                SE::Swap(_) => 2,
+                SE::Plant(_) => 3,
+                SE::Till => 4,
+                SE::UseItem(_, _) => 5,
+                SE::Harvest => 6,
+                SE::SpawnDrone(_) => 7,
+                _ => 0,
+            }
+        } else {
+            0
+        };
         if self.audit.is_some() && waste_diag_on() {
             let a = self.audit.as_mut().unwrap();
             a.kill_fn = a.leaf_fn(&st);
@@ -14426,6 +14553,8 @@ impl Sim {
         } else if flag && ops <= OPERATION_OPS && b.cfn_scale != 1.0 {
             // COMPUTE_FN: a 1-tick read in the matched function
             ops = cfn_scaled(&mut *b, ops);
+        } else if flag && ops > OPERATION_OPS && act_kind != 0 {
+            ops = ac_scaled(&*b, act_kind, ops);
         }
         if let Some(v) = ret {
             b.module_state.return_value = v;
@@ -19982,6 +20111,7 @@ paired differences are less noisy; confirm a winner without it.";
 fn main() {
     cfn_init();
     cln_init();
+    ac_init();
     if let Ok(p) = std::env::var("COVERAGE") {
         if !p.is_empty() {
             COV_ON.store(true, std::sync::atomic::Ordering::Relaxed);
