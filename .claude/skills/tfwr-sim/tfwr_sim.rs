@@ -16365,6 +16365,15 @@ impl Sim {
         if prof.wd_on && main {
             prof.wd_track(t, gap, pw_cat, cat, stack, line);
         }
+        if drone_tl_on() {
+            let leaf = prof.fn_names[*prof.stacks[stack as usize].last().unwrap() as usize].clone();
+            let is_poll = if waited.is_some() { true } else if is_read {
+                let key = (node as usize, prof_read_args(&b.current_side_effect));
+                prof.drones[di].as_ref().unwrap().reads.contains(&key)
+            } else { false };
+            drone_tl_add(di, t - gap, t, if is_poll { 'i' } else { 'c' }, &leaf);
+            drone_tl_t(di, Some(t));
+        }
         let d = prof.drones[di].as_mut().unwrap();
         let mut is_poll_se = false;
         if waited.is_some() {
@@ -16454,6 +16463,12 @@ impl Sim {
         }
         let dt = cost_ops * p.tsec;
         prof.add(p.stack, p.line, cat, p.main, dt);
+        if drone_tl_on() {
+            let leaf = prof.fn_names[*prof.stacks[p.stack as usize].last().unwrap() as usize].clone();
+            let t0 = drone_tl_t(di, None);
+            let c = if cat == PC_POLL || cat == PC_WAIT { 'i' } else if cat == PC_READ || cat == PC_COMPUTE { 'c' } else { 'a' };
+            drone_tl_add(di, t0, t0 + dt, c, &leaf);
+        }
         if prof.sl_on && p.main && dt > 0.0 {
             prof.sl_tl.push((dur_seconds(self.current_time), p.stack, dt));
         }
@@ -16476,6 +16491,7 @@ impl Sim {
             let lv = self.num_unlocked(name);
             if lv > level {
                 let t = dur_seconds(self.current_time);
+                if drone_tl_on() { eprintln!("TLU {:.3} {} {}", t, name, lv); }
                 prof.close_cap(t);
                 prof.nopower.push(0.0);
                 let t_prev = prof.segs.last().map_or(0.0, |s| s.t);
@@ -22021,6 +22037,36 @@ fn water_diag_on() -> bool {
     *ON.get_or_init(|| std::env::var("WATER_DIAG").map_or(false, |v| !v.is_empty() && v != "0"))
 }
 
+/// DRONE_TL=1 (--jobs 1, one seed): merged per-drone segments `TL di t0 t1 cls fn` on stderr
+/// (cls a=action, i=poll/wait, c=compute) and `TLU t unlock level`; off: byte-identical
+fn drone_tl_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("DRONE_TL").is_ok())
+}
+thread_local! {
+    static DRONE_TL_ST: std::cell::RefCell<(Vec<f64>, Vec<Option<(f64, f64, char, String)>>)> = std::cell::RefCell::new((Vec::new(), Vec::new()));
+}
+fn drone_tl_add(di: usize, t0: f64, t1: f64, cls: char, f: &str) {
+    if t1 <= t0 { return; }
+    DRONE_TL_ST.with(|c| {
+        let mut c = c.borrow_mut();
+        if c.1.len() <= di { c.1.resize(di + 1, None); }
+        let mut flush = None;
+        match c.1[di].as_mut() {
+            Some(e) if e.2 == cls && e.3 == f && (t0 - e.1).abs() < 1e-6 => { e.1 = t1; }
+            _ => { flush = c.1[di].take(); c.1[di] = Some((t0, t1, cls, f.to_string())); }
+        }
+        if let Some(e) = flush { eprintln!("TL {} {:.3} {:.3} {} {}", di, e.0, e.1, e.2, e.3); }
+    });
+}
+fn drone_tl_t(di: usize, t: Option<f64>) -> f64 {
+    DRONE_TL_ST.with(|c| {
+        let mut c = c.borrow_mut();
+        if c.0.len() <= di { c.0.resize(di + 1, 0.0); }
+        if let Some(v) = t { c.0[di] = v; }
+        c.0[di]
+    })
+}
 fn route_trace_on() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var("ROUTE_TRACE").is_ok())
