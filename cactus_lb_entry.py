@@ -183,39 +183,41 @@ def own(FS, MS, RS, j, e, DL):
 def fsS_NE():
 	while True:
 		v = measure()
-		a = measure(South)
-		if a == None:
-			continue
-		while a > v:
-			swap(South)
-			v = measure()
-			a = measure(South)
 		a = measure(North)
 		b = measure(East)
 		if not a != None != b:
 			continue
-		if a >= v <= b:
+		while not a >= v <= b:
+			if b < a:
+				swap(East)
+			else:
+				swap(North)
+			v = measure()
+			a = measure(North)
+			b = measure(East)
+		a = measure(South)
+		if a == None:
+			continue
+		if a <= v:
 			return
-		if b < a:
-			swap(East)
-		else:
-			swap(North)
+		swap(South)
 		break
 	while True:
 		v = measure()
-		a = measure(South)
-		while a > v:
-			swap(South)
-			v = measure()
-			a = measure(South)
 		a = measure(North)
 		b = measure(East)
-		if a >= v <= b:
+		while not a >= v <= b:
+			if b < a:
+				swap(East)
+			else:
+				swap(North)
+			v = measure()
+			a = measure(North)
+			b = measure(East)
+		a = measure(South)
+		if a <= v:
 			return
-		if b < a:
-			swap(East)
-		else:
-			swap(North)
+		swap(South)
 
 
 def fsSW_E():
@@ -302,19 +304,20 @@ def fSW_NE():
 	v = measure()
 	s = measure(South)
 	w = measure(West)
-	if not s <= v >= w:
-		if w > s:
-			swap(West)
-			q = w
-			w = v
-			v = q
-		else:
-			swap(South)
-			q = s
-			s = v
-			v = q
 	a = measure(North)
 	b = measure(East)
+	if not s <= v >= w:
+		if not a < v > b:
+			if w > s:
+				swap(West)
+				q = w
+				w = v
+				v = q
+			else:
+				swap(South)
+				q = s
+				s = v
+				v = q
 	while not a >= v <= b:
 		if b < a:
 			swap(East)
@@ -342,22 +345,24 @@ def fSW_NE():
 def fsSW_NE():
 	while True:
 		v = measure()
-		a = measure(South)
-		b = measure(West)
-		if not a != None != b:
-			continue
-		while not a <= v >= b:
-			if b > a:
-				swap(West)
-			else:
-				swap(South)
-			v = measure()
-			a = measure(South)
-			b = measure(West)
+		s = measure(South)
+		w = measure(West)
 		a = measure(North)
 		b = measure(East)
-		if not a != None != b:
+		if not (s != None != w and a != None != b):
 			continue
+		if not s <= v >= w:
+			if not a < v > b:
+				while not s <= v >= w:
+					if w > s:
+						swap(West)
+					else:
+						swap(South)
+					v = measure()
+					s = measure(South)
+					w = measure(West)
+				a = measure(North)
+				b = measure(East)
 		if a >= v <= b:
 			return
 		if b < a:
@@ -390,148 +395,68 @@ def fsSW_NE():
 def fsW_NE():
 	while True:
 		v = measure()
-		a = measure(West)
-		if a == None:
-			continue
-		while a > v:
-			swap(West)
-			v = measure()
-			a = measure(West)
 		a = measure(North)
 		b = measure(East)
 		if not a != None != b:
 			continue
-		if a >= v <= b:
+		while not a >= v <= b:
+			if b < a:
+				swap(East)
+			else:
+				swap(North)
+			v = measure()
+			a = measure(North)
+			b = measure(East)
+		a = measure(West)
+		if a == None:
+			continue
+		if a <= v:
 			return
-		if b < a:
-			swap(East)
-		else:
-			swap(North)
+		swap(West)
 		break
 	while True:
 		v = measure()
-		a = measure(West)
-		while a > v:
-			swap(West)
-			v = measure()
-			a = measure(West)
 		a = measure(North)
 		b = measure(East)
-		if a >= v <= b:
+		while not a >= v <= b:
+			if b < a:
+				swap(East)
+			else:
+				swap(North)
+			v = measure()
+			a = measure(North)
+			b = measure(East)
+		a = measure(West)
+		if a <= v:
 			return
-		if b < a:
-			swap(East)
-		else:
-			swap(North)
+		swap(West)
 
 
 def w0():
-	def w12():
-		def w16():
-			def w26():
-				def w29():
-					move(West)
-					move(West)
-					move(West)
-					move(West)
-					move(West)
-					move(West)
-					move(West)
-					move(West)
-					move(West)
-					move(West)
+	def w26():
+		def w12():
+			def w19():
+				def w11():
+					move(East)
+					move(East)
+					move(South)
+					move(South)
+					move(South)
+					move(South)
+					move(South)
 					move(South)
 					move(South)
 					move(South)
 					move(South)
 					move(South)
 					till()
-					plant(Entities.Cactus)
-					xcas(North, 1)
 					move(East)
 					till()
 					plant(Entities.Cactus)
-					if measure() < measure(West):
-						swap(West)
-					move(South)
-					till()
-					plant(Entities.Cactus)
-					if measure() > measure(North):
-						swap(North)
 					move(East)
-					till()
-					plant(Entities.Cactus)
-					if measure() < measure(West):
-						swap(West)
-					move(South)
-					till()
-					plant(Entities.Cactus)
-					if measure() > measure(North):
-						swap(North)
 					move(East)
-					till()
-					plant(Entities.Cactus)
-					if measure() < measure(West):
-						swap(West)
-					move(South)
-					till()
-					plant(Entities.Cactus)
-					if measure() > measure(North):
-						swap(North)
 					move(East)
-					till()
-					plant(Entities.Cactus)
-					if measure() < measure(West):
-						swap(West)
 					move(South)
-					till()
-					plant(Entities.Cactus)
-					if measure() > measure(North):
-						swap(North)
-					move(East)
-					till()
-					plant(Entities.Cactus)
-					if measure() < measure(West):
-						swap(West)
-					move(South)
-					till()
-					plant(Entities.Cactus)
-					if measure() > measure(North):
-						swap(North)
-					move(East)
-					till()
-					plant(Entities.Cactus)
-					if measure() < measure(West):
-						swap(West)
-					move(South)
-					till()
-					plant(Entities.Cactus)
-					if measure() > measure(North):
-						swap(North)
-					move(East)
-					till()
-					plant(Entities.Cactus)
-					if measure() < measure(West):
-						swap(West)
-					move(South)
-					till()
-					plant(Entities.Cactus)
-					if measure() > measure(North):
-						swap(North)
-					move(East)
-					till()
-					plant(Entities.Cactus)
-					move(South)
-					till()
-					plant(Entities.Cactus)
-					move(East)
-					till()
-					plant(Entities.Cactus)
-					move(South)
-					till()
-					plant(Entities.Cactus)
-					move(North)
-					move(North)
 					till()
 					plant(Entities.Cactus)
 					move(North)
@@ -541,2434 +466,401 @@ def w0():
 					till()
 					plant(Entities.Cactus)
 					move(West)
+					move(South)
 					till()
 					plant(Entities.Cactus)
-					if measure() > measure(East):
-						swap(East)
+					move(North)
+					till()
+					plant(Entities.Cactus)
+					move(North)
+					till()
+					plant(Entities.Cactus)
+					move(West)
+					move(South)
+					till()
+					plant(Entities.Cactus)
+					move(North)
+					till()
+					plant(Entities.Cactus)
+					move(North)
+					till()
+					plant(Entities.Cactus)
+					move(West)
+					move(South)
+					till()
+					plant(Entities.Cactus)
+					move(North)
+					till()
+					plant(Entities.Cactus)
+					move(West)
+					till()
+					plant(Entities.Cactus)
 					move(North)
 					till()
 					plant(Entities.Cactus)
 					if measure() < measure(South):
 						swap(South)
+					move(West)
+					till()
+					plant(Entities.Cactus)
+					move(North)
+					till()
+					plant(Entities.Cactus)
+					move(West)
+					till()
+					plant(Entities.Cactus)
+					swap(North)
+					plant(Entities.Cactus)
+					move(South)
+					till()
+					plant(Entities.Cactus)
+					move(South)
+					till()
+					plant(Entities.Cactus)
+					move(South)
+					till()
+					plant(Entities.Cactus)
+					move(East)
+					till()
+					plant(Entities.Cactus)
+					if measure() < measure(West):
+						swap(West)
+					move(South)
+					till()
+					plant(Entities.Cactus)
 					tl = get_time()
-					xcasw(West, 0)
-					move(South)
-					move(South)
-					move(South)
-					wk = [0, 1, 2, 3]
-					cur = 0
-					qi = 0
-					qn = 4
-					q0 = True
-					q1 = True
-					q2 = True
-					q3 = True
-					q0 = False
-					while True:
-						v = measure()
-						ja = measure(South)
-						while ja == None:
-							ja = measure(South)
-						jb = measure(West)
-						while jb == None:
-							jb = measure(West)
-						if not ja <= v >= jb:
-							if jb > ja:
-								swap(West)
-								v = measure()
-							else:
-								swap(South)
-								v = measure()
-						ja = measure(East)
-						while ja == None:
-							ja = measure(East)
-						if ja >= v:
-							break
-						swap(East)
-						if not q2:
-							wk.append(2)
-							qn += 1
-							q2 = True
-						while True:
-							v = measure()
-							ja = measure(South)
-							jb = measure(West)
-							if not ja <= v >= jb:
-								if jb > ja:
-									swap(West)
-									v = measure()
-								else:
-									swap(South)
-									v = measure()
-							ja = measure(East)
-							if ja >= v:
-								break
+					fsS_NE()
+					move(North)
+					move(North)
+					move(North)
+					v3 = measure()
+					v1 = measure(West)
+					while v1 == None:
+						v1 = measure(West)
+					x6 = measure(North)
+					while x6 == None:
+						x6 = measure(North)
+					x7 = measure(East)
+					while x7 == None:
+						x7 = measure(East)
+					if not x6 >= v3 <= x7:
+						if x7 < x6:
 							swap(East)
-							if not q2:
-								wk.append(2)
-								qn += 1
-								q2 = True
-						break
-					q1 = False
-					move(East)
-					move(South)
-					while True:
-						v = measure()
-						ja = measure(South)
-						while ja == None:
-							ja = measure(South)
-						jb = measure(West)
-						while jb == None:
-							jb = measure(West)
-						if not ja <= v >= jb:
-							if jb > ja:
-								swap(West)
-								v = measure()
-							else:
-								swap(South)
-								v = measure()
-						ja = measure(North)
-						while ja == None:
-							ja = measure(North)
-						if ja >= v:
-							break
-						swap(North)
-						if not q2:
-							wk.append(2)
-							qn += 1
-							q2 = True
-						while True:
-							v = measure()
-							ja = measure(South)
-							jb = measure(West)
-							if not ja <= v >= jb:
-								if jb > ja:
-									swap(West)
-									v = measure()
-								else:
-									swap(South)
-									v = measure()
-							ja = measure(North)
-							if ja >= v:
-								break
+							q = x7
+							x7 = v3
+							v3 = q
+						else:
 							swap(North)
-							if not q2:
-								wk.append(2)
-								qn += 1
-								q2 = True
-						break
-					q2 = False
-					move(North)
-					while True:
-						v = measure()
-						ja = measure(South)
-						while ja == None:
-							ja = measure(South)
-						jb = measure(West)
-						while jb == None:
-							jb = measure(West)
-						if not ja <= v >= jb:
-							if jb > ja:
-								swap(West)
-								if not q0:
-									wk.append(0)
-									qn += 1
-									q0 = True
-								v = measure()
-							else:
-								swap(South)
-								if not q1:
-									wk.append(1)
-									qn += 1
-									q1 = True
-								v = measure()
-						ja = measure(North)
-						while ja == None:
-							ja = measure(North)
-						if ja >= v:
-							break
-						swap(North)
-						if not q3:
-							wk.append(3)
-							qn += 1
-							q3 = True
-						while True:
-							v = measure()
-							ja = measure(South)
-							jb = measure(West)
-							if not ja <= v >= jb:
-								if jb > ja:
-									swap(West)
-									if not q0:
-										wk.append(0)
-										qn += 1
-										q0 = True
-									v = measure()
-								else:
-									swap(South)
-									if not q1:
-										wk.append(1)
-										qn += 1
-										q1 = True
-									v = measure()
-							ja = measure(North)
-							if ja >= v:
-								break
-							swap(North)
-							if not q3:
-								wk.append(3)
-								qn += 1
-								q3 = True
-						break
-					q3 = False
-					move(North)
-					while True:
-						v = measure()
-						ja = measure(South)
-						while ja == None:
-							ja = measure(South)
-						if ja > v:
-							swap(South)
-							if not q2:
-								wk.append(2)
-								qn += 1
-								q2 = True
-							v = measure()
-						ja = measure(North)
-						while ja == None:
-							ja = measure(North)
-						if ja >= v:
-							break
-						swap(North)
-						while True:
-							v = measure()
-							ja = measure(South)
-							if ja > v:
-								swap(South)
-								if not q2:
-									wk.append(2)
-									qn += 1
-									q2 = True
-								v = measure()
-							ja = measure(North)
-							if ja >= v:
-								break
-							swap(North)
-						break
-					cur = 3
-					qi = 4
-					while qi < qn:
-						cx = wk[qi]
-						qi += 1
-						if cx == 0:
-							q0 = False
-							if cur == 1:
-								move(West)
-								move(North)
-							elif cur == 2:
-								move(West)
-							elif cur == 3:
-								move(West)
-								move(South)
-							cur = 0
-							while True:
-								v = measure()
-								ja = measure(South)
-								jb = measure(West)
-								if not ja <= v >= jb:
-									if jb > ja:
-										swap(West)
-										v = measure()
-									else:
-										swap(South)
-										v = measure()
-								ja = measure(East)
-								if ja >= v:
-									break
+							q = x6
+							x6 = v3
+							v3 = q
+					while v1 > v3:
+						swap(West)
+						q = v1
+						v1 = v3
+						v3 = q
+						if not x6 >= v3 <= x7:
+							if x7 < x6:
 								swap(East)
-								if not q2:
-									wk.append(2)
-									qn += 1
-									q2 = True
-						elif cx == 1:
-							q1 = False
-							if cur == 0:
-								move(East)
-								move(South)
-							elif cur == 2:
-								move(South)
-							elif cur == 3:
-								move(South)
-								move(South)
-							cur = 1
-							while True:
-								v = measure()
-								ja = measure(South)
-								jb = measure(West)
-								if not ja <= v >= jb:
-									if jb > ja:
-										swap(West)
-										v = measure()
-									else:
-										swap(South)
-										v = measure()
-								ja = measure(North)
-								if ja >= v:
-									break
+								q = x7
+								x7 = v3
+								v3 = q
+							else:
 								swap(North)
-								if not q2:
-									wk.append(2)
-									qn += 1
-									q2 = True
-						elif cx == 2:
-							q2 = False
-							if cur == 0:
-								move(East)
-							elif cur == 1:
-								move(North)
-							elif cur == 3:
-								move(South)
-							cur = 2
-							while True:
-								v = measure()
-								ja = measure(South)
-								jb = measure(West)
-								if not ja <= v >= jb:
-									if jb > ja:
-										swap(West)
-										if not q0:
-											wk.append(0)
-											qn += 1
-											q0 = True
-										v = measure()
-									else:
-										swap(South)
-										if not q1:
-											wk.append(1)
-											qn += 1
-											q1 = True
-										v = measure()
-								ja = measure(North)
-								if ja >= v:
-									break
-								swap(North)
-								if not q3:
-									wk.append(3)
-									qn += 1
-									q3 = True
-						else:
-							q3 = False
-							if cur == 0:
-								move(East)
-								move(North)
-							elif cur == 1:
-								move(North)
-								move(North)
-							elif cur == 2:
-								move(North)
-							cur = 3
-							while True:
-								v = measure()
-								ja = measure(South)
-								if ja > v:
-									swap(South)
-									if not q2:
-										wk.append(2)
-										qn += 1
-										q2 = True
-									v = measure()
-								ja = measure(North)
-								if ja >= v:
-									break
-								swap(North)
-					c = cur
-					e = tl + 0.9345
-					P = []
-					if c == 0:
-						if get_time() < e:
-							move(West)
-							if get_time() < e:
-								move(West)
-								if get_time() < e:
-									move(West)
-									if get_time() < e:
-										move(North)
-										if get_time() < e:
-											move(North)
-											if get_time() < e:
-												move(North)
-												if get_time() < e:
-													move(North)
-													if get_time() < e:
-														move(North)
-													else:
-														P.append((North,))
-												else:
-													P.append((North, North,))
-											else:
-												P.append((North, North, North,))
-										else:
-											P.append((North, North, North, North,))
-									else:
-										P.append((North, North, North, North, North,))
-								else:
-									P.append((West, North, North, North, North, North,))
-							else:
-								P.append((West, West, North, North, North, North, North,))
-						else:
-							P.append((West, West, West, North, North, North, North, North,))
-					elif c == 1:
-						if get_time() < e:
-							move(West)
-							if get_time() < e:
-								move(West)
-								if get_time() < e:
-									move(West)
-									if get_time() < e:
-										move(West)
-										if get_time() < e:
-											move(North)
-											if get_time() < e:
-												move(North)
-												if get_time() < e:
-													move(North)
-													if get_time() < e:
-														move(North)
-														if get_time() < e:
-															move(North)
-															if get_time() < e:
-																move(North)
-															else:
-																P.append((North,))
-														else:
-															P.append((North, North,))
-													else:
-														P.append((North, North, North,))
-												else:
-													P.append((North, North, North, North,))
-											else:
-												P.append((North, North, North, North, North,))
-										else:
-											P.append((North, North, North, North, North, North,))
-									else:
-										P.append((West, North, North, North, North, North, North,))
-								else:
-									P.append((West, West, North, North, North, North, North, North,))
-							else:
-								P.append((West, West, West, North, North, North, North, North, North,))
-						else:
-							P.append((West, West, West, West, North, North, North, North, North, North,))
-					elif c == 2:
-						if get_time() < e:
-							move(West)
-							if get_time() < e:
-								move(West)
-								if get_time() < e:
-									move(West)
-									if get_time() < e:
-										move(West)
-										if get_time() < e:
-											move(North)
-											if get_time() < e:
-												move(North)
-												if get_time() < e:
-													move(North)
-													if get_time() < e:
-														move(North)
-														if get_time() < e:
-															move(North)
-														else:
-															P.append((North,))
-													else:
-														P.append((North, North,))
-												else:
-													P.append((North, North, North,))
-											else:
-												P.append((North, North, North, North,))
-										else:
-											P.append((North, North, North, North, North,))
-									else:
-										P.append((West, North, North, North, North, North,))
-								else:
-									P.append((West, West, North, North, North, North, North,))
-							else:
-								P.append((West, West, West, North, North, North, North, North,))
-						else:
-							P.append((West, West, West, West, North, North, North, North, North,))
-					elif c == 3:
-						if get_time() < e:
-							move(West)
-							if get_time() < e:
-								move(West)
-								if get_time() < e:
-									move(West)
-									if get_time() < e:
-										move(West)
-										if get_time() < e:
-											move(North)
-											if get_time() < e:
-												move(North)
-												if get_time() < e:
-													move(North)
-													if get_time() < e:
-														move(North)
-													else:
-														P.append((North,))
-												else:
-													P.append((North, North,))
-											else:
-												P.append((North, North, North,))
-										else:
-											P.append((North, North, North, North,))
-									else:
-										P.append((West, North, North, North, North,))
-								else:
-									P.append((West, West, North, North, North, North,))
-							else:
-								P.append((West, West, West, North, North, North, North,))
-						else:
-							P.append((West, West, West, West, North, North, North, North,))
-					wuT = tl + 0.9676
-					while get_time() < wuT:
-						pass
-					if (get_time() // WDT) - num_items(Items.Water) >= NSIG:
-						if get_entity_type() == Entities.Cactus:
-							harvest()
-						else:
-							use_item(Items.Water)
-					else:
-						use_item(Items.Water)
-					for q in P:
-						for d in q:
-							move(d)
-					hb = 0
-					while num_items(Items.Cactus) <= 0:
-						hb = get_time()
-					plant(Entities.Cactus)
-					move(East)
-					plant(Entities.Cactus)
-					if measure() < measure(West):
-						swap(West)
-					move(South)
-					plant(Entities.Cactus)
-					if measure() > measure(North):
-						swap(North)
-					move(East)
-					plant(Entities.Cactus)
-					if measure() < measure(West):
-						swap(West)
-					move(South)
-					plant(Entities.Cactus)
-					if measure() > measure(North):
-						swap(North)
-					move(East)
-					plant(Entities.Cactus)
-					if measure() < measure(West):
-						swap(West)
-					move(South)
-					plant(Entities.Cactus)
-					if measure() > measure(North):
-						swap(North)
-					move(East)
-					plant(Entities.Cactus)
-					if measure() < measure(West):
-						swap(West)
-					move(South)
-					plant(Entities.Cactus)
-					swap(South)
-					plant(Entities.Cactus)
-					move(South)
-					move(South)
-					plant(Entities.Cactus)
-					swap(South)
-					plant(Entities.Cactus)
+								q = x6
+								x6 = v3
+								v3 = q
 					move(West)
-					plant(Entities.Cactus)
-					move(North)
-					plant(Entities.Cactus)
-					move(West)
-					plant(Entities.Cactus)
-					move(North)
-					plant(Entities.Cactus)
-					move(West)
-					plant(Entities.Cactus)
-					move(North)
-					plant(Entities.Cactus)
-					move(West)
-					plant(Entities.Cactus)
-					move(North)
-					plant(Entities.Cactus)
-					move(West)
-					plant(Entities.Cactus)
-					move(North)
-					if use_item(Items.Water, 4):
-						plant(Entities.Cactus)
-						tw = get_time() - 0.0988
-					else:
-						plant(Entities.Cactus)
-						tw = 0
-					tl = get_time()
-					if tw:
-						tl = tw
-					if measure() < measure(South):
-						swap(South)
-					xcas(West, 0)
-					move(South)
-					if measure() > measure(East):
-						swap(East)
-					move(East)
-					if measure() < measure(South):
-						swap(South)
-					move(South)
-					if measure() > measure(East):
-						swap(East)
-					move(East)
-					if measure() < measure(South):
-						swap(South)
-					move(South)
-					if measure() > measure(East):
-						swap(East)
-					move(East)
-					if measure() < measure(South):
-						swap(South)
-					move(East)
-					move(South)
-					wk = [0, 1, 2, 3]
-					cur = 0
-					qi = 0
-					qn = 4
-					q0 = True
-					q1 = True
-					q2 = True
-					q3 = True
-					q0 = False
+					v0 = measure(South)
+					while v0 == None:
+						v0 = measure(South)
+					v2 = measure(North)
+					while v2 == None:
+						v2 = measure(North)
 					while True:
-						v = measure()
-						ja = measure(South)
-						while ja == None:
-							ja = measure(South)
-						jb = measure(West)
-						while jb == None:
-							jb = measure(West)
-						if not ja <= v >= jb:
-							if jb > ja:
-								swap(West)
-								v = measure()
-							else:
-								swap(South)
-								v = measure()
-						ja = measure(East)
-						while ja == None:
-							ja = measure(East)
-						if ja >= v:
-							break
-						swap(East)
-						if not q2:
-							wk.append(2)
-							qn += 1
-							q2 = True
-						while True:
-							v = measure()
-							ja = measure(South)
-							jb = measure(West)
-							if not ja <= v >= jb:
-								if jb > ja:
-									swap(West)
-									v = measure()
-								else:
-									swap(South)
-									v = measure()
-							ja = measure(East)
-							if ja >= v:
-								break
+						if v2 < v1:
+							swap(North)
+							q = v2
+							v2 = v1
+							v1 = q
+						elif v3 < v1 and not (x6 < v1 or x7 < v1):
 							swap(East)
-							if not q2:
-								wk.append(2)
-								qn += 1
-								q2 = True
-						break
-					q1 = False
-					move(East)
-					move(South)
-					while True:
-						v = measure()
-						ja = measure(South)
-						while ja == None:
-							ja = measure(South)
-						jb = measure(West)
-						while jb == None:
-							jb = measure(West)
-						if not ja <= v >= jb:
-							if jb > ja:
-								swap(West)
-								v = measure()
-							else:
-								swap(South)
-								v = measure()
-						ja = measure(North)
-						while ja == None:
-							ja = measure(North)
-						if ja >= v:
-							break
-						swap(North)
-						if not q2:
-							wk.append(2)
-							qn += 1
-							q2 = True
-						while True:
-							v = measure()
-							ja = measure(South)
-							jb = measure(West)
-							if not ja <= v >= jb:
-								if jb > ja:
-									swap(West)
-									v = measure()
-								else:
-									swap(South)
-									v = measure()
-							ja = measure(North)
-							if ja >= v:
-								break
-							swap(North)
-							if not q2:
-								wk.append(2)
-								qn += 1
-								q2 = True
-						break
-					q2 = False
-					move(North)
-					while True:
-						v = measure()
-						ja = measure(South)
-						while ja == None:
-							ja = measure(South)
-						jb = measure(West)
-						while jb == None:
-							jb = measure(West)
-						if not ja <= v >= jb:
-							if jb > ja:
-								swap(West)
-								if not q0:
-									wk.append(0)
-									qn += 1
-									q0 = True
-								v = measure()
-							else:
-								swap(South)
-								if not q1:
-									wk.append(1)
-									qn += 1
-									q1 = True
-								v = measure()
-						ja = measure(North)
-						while ja == None:
-							ja = measure(North)
-						if ja >= v:
-							break
-						swap(North)
-						if not q3:
-							wk.append(3)
-							qn += 1
-							q3 = True
-						while True:
-							v = measure()
-							ja = measure(South)
-							jb = measure(West)
-							if not ja <= v >= jb:
-								if jb > ja:
-									swap(West)
-									if not q0:
-										wk.append(0)
-										qn += 1
-										q0 = True
-									v = measure()
-								else:
-									swap(South)
-									if not q1:
-										wk.append(1)
-										qn += 1
-										q1 = True
-									v = measure()
-							ja = measure(North)
-							if ja >= v:
-								break
-							swap(North)
-							if not q3:
-								wk.append(3)
-								qn += 1
-								q3 = True
-						break
-					q3 = False
-					move(North)
-					while True:
-						v = measure()
-						ja = measure(South)
-						while ja == None:
-							ja = measure(South)
-						if ja > v:
+							q = v3
+							v3 = v1
+							v1 = q
+						elif v0 > v1:
 							swap(South)
-							if not q2:
-								wk.append(2)
-								qn += 1
-								q2 = True
-							v = measure()
-						ja = measure(North)
-						while ja == None:
-							ja = measure(North)
-						if ja >= v:
+							q = v0
+							v0 = v1
+							v1 = q
+						else:
 							break
-						swap(North)
-						while True:
-							v = measure()
-							ja = measure(South)
-							if ja > v:
-								swap(South)
-								if not q2:
-									wk.append(2)
-									qn += 1
-									q2 = True
-								v = measure()
-							ja = measure(North)
-							if ja >= v:
-								break
+					move(North)
+					x5 = measure(North)
+					while x5 == None:
+						x5 = measure(North)
+					x6 = measure(East)
+					if not x5 >= v2 <= x6:
+						if x6 < x5:
+							swap(East)
+							q = x6
+							x6 = v2
+							v2 = q
+						else:
 							swap(North)
-						break
-					cur = 3
-					qi = 4
-					while qi < qn:
-						cx = wk[qi]
-						qi += 1
-						if cx == 0:
-							q0 = False
-							if cur == 1:
-								move(West)
-								move(North)
-							elif cur == 2:
-								move(West)
-							elif cur == 3:
-								move(West)
-								move(South)
-							cur = 0
-							while True:
-								v = measure()
-								ja = measure(South)
-								jb = measure(West)
-								if not ja <= v >= jb:
-									if jb > ja:
-										swap(West)
-										v = measure()
-									else:
-										swap(South)
-										v = measure()
-								ja = measure(East)
-								if ja >= v:
-									break
+							q = x5
+							x5 = v2
+							v2 = q
+					while v1 > v2:
+						swap(South)
+						q = v1
+						v1 = v2
+						v2 = q
+						if not x5 >= v2 <= x6:
+							if x6 < x5:
 								swap(East)
-								if not q2:
-									wk.append(2)
-									qn += 1
-									q2 = True
-						elif cx == 1:
-							q1 = False
-							if cur == 0:
-								move(East)
-								move(South)
-							elif cur == 2:
-								move(South)
-							elif cur == 3:
-								move(South)
-								move(South)
-							cur = 1
-							while True:
-								v = measure()
-								ja = measure(South)
-								jb = measure(West)
-								if not ja <= v >= jb:
-									if jb > ja:
-										swap(West)
-										v = measure()
-									else:
-										swap(South)
-										v = measure()
-								ja = measure(North)
-								if ja >= v:
-									break
-								swap(North)
-								if not q2:
-									wk.append(2)
-									qn += 1
-									q2 = True
-						elif cx == 2:
-							q2 = False
-							if cur == 0:
-								move(East)
-							elif cur == 1:
-								move(North)
-							elif cur == 3:
-								move(South)
-							cur = 2
-							while True:
-								v = measure()
-								ja = measure(South)
-								jb = measure(West)
-								if not ja <= v >= jb:
-									if jb > ja:
-										swap(West)
-										if not q0:
-											wk.append(0)
-											qn += 1
-											q0 = True
-										v = measure()
-									else:
-										swap(South)
-										if not q1:
-											wk.append(1)
-											qn += 1
-											q1 = True
-										v = measure()
-								ja = measure(North)
-								if ja >= v:
-									break
-								swap(North)
-								if not q3:
-									wk.append(3)
-									qn += 1
-									q3 = True
-						else:
-							q3 = False
-							if cur == 0:
-								move(East)
-								move(North)
-							elif cur == 1:
-								move(North)
-								move(North)
-							elif cur == 2:
-								move(North)
-							cur = 3
-							while True:
-								v = measure()
-								ja = measure(South)
-								if ja > v:
-									swap(South)
-									if not q2:
-										wk.append(2)
-										qn += 1
-										q2 = True
-									v = measure()
-								ja = measure(North)
-								if ja >= v:
-									break
-								swap(North)
-					if tl + 0.9676 > hb + 2.6:
-						wuT = tl + 0.9676
-						while get_time() < wuT:
-							pass
-				spawn_drone(w29)
-				move(West)
-				move(West)
-				move(West)
-				move(North)
-				move(North)
-				move(North)
-				move(North)
-				move(North)
-				move(North)
-				move(North)
-				move(North)
-				move(North)
-				move(North)
-				move(North)
-				move(North)
-				move(North)
-				move(North)
-				move(North)
-				till()
-				plant(Entities.Cactus)
-				move(West)
-				till()
-				plant(Entities.Cactus)
-				if measure() > measure(East):
-					swap(East)
-				move(North)
-				till()
-				plant(Entities.Cactus)
-				move(West)
-				till()
-				plant(Entities.Cactus)
-				move(North)
-				till()
-				plant(Entities.Cactus)
-				move(West)
-				till()
-				plant(Entities.Cactus)
-				move(North)
-				till()
-				plant(Entities.Cactus)
-				move(West)
-				till()
-				plant(Entities.Cactus)
-				move(North)
-				till()
-				plant(Entities.Cactus)
-				move(West)
-				till()
-				plant(Entities.Cactus)
-				move(North)
-				till()
-				plant(Entities.Cactus)
-				move(West)
-				till()
-				plant(Entities.Cactus)
-				move(North)
-				till()
-				plant(Entities.Cactus)
-				move(West)
-				till()
-				plant(Entities.Cactus)
-				move(North)
-				till()
-				plant(Entities.Cactus)
-				move(West)
-				till()
-				plant(Entities.Cactus)
-				move(North)
-				till()
-				plant(Entities.Cactus)
-				move(West)
-				till()
-				plant(Entities.Cactus)
-				move(North)
-				till()
-				plant(Entities.Cactus)
-				move(West)
-				till()
-				plant(Entities.Cactus)
-				move(North)
-				till()
-				plant(Entities.Cactus)
-				move(West)
-				till()
-				plant(Entities.Cactus)
-				move(North)
-				till()
-				plant(Entities.Cactus)
-				move(West)
-				till()
-				plant(Entities.Cactus)
-				move(North)
-				till()
-				plant(Entities.Cactus)
-				tl = get_time()
-				if measure() < measure(South):
-					swap(South)
-				xcas(West, 0)
-				move(South)
-				if measure() > measure(East):
-					swap(East)
-				move(East)
-				if measure() < measure(South):
-					swap(South)
-				move(South)
-				if measure() > measure(East):
-					swap(East)
-				move(East)
-				if measure() < measure(South):
-					swap(South)
-				move(South)
-				if measure() > measure(East):
-					swap(East)
-				move(East)
-				if measure() < measure(South):
-					swap(South)
-				move(South)
-				if measure() > measure(East):
-					swap(East)
-				move(East)
-				if measure() < measure(South):
-					swap(South)
-				move(South)
-				if measure() > measure(East):
-					swap(East)
-				move(East)
-				if measure() < measure(South):
-					swap(South)
-				move(South)
-				if measure() > measure(East):
-					swap(East)
-				move(East)
-				if measure() < measure(South):
-					swap(South)
-				move(South)
-				if measure() > measure(East):
-					swap(East)
-				move(East)
-				if measure() < measure(South):
-					swap(South)
-				move(South)
-				if measure() > measure(East):
-					swap(East)
-				move(East)
-				if measure() < measure(South):
-					swap(South)
-				move(South)
-				if measure() > measure(East):
-					swap(East)
-				move(East)
-				if measure() < measure(South):
-					swap(South)
-				move(South)
-				if measure() > measure(East):
-					swap(East)
-				move(East)
-				if measure() < measure(South):
-					swap(South)
-				move(South)
-				if measure() > measure(East):
-					swap(East)
-				move(East)
-				if measure() < measure(South):
-					swap(South)
-				e = tl + 0.9345
-				P = []
-				if get_time() < e:
-					move(East)
-					if get_time() < e:
-						move(North)
-					else:
-						P.append((North,))
-				else:
-					P.append((East, North,))
-				wuT = tl + 0.9676
-				while get_time() < wuT:
-					pass
-				if (get_time() // WDT) - num_items(Items.Water) >= NSIG:
-					if get_entity_type() == Entities.Cactus:
-						harvest()
-					else:
-						use_item(Items.Water)
-				else:
-					use_item(Items.Water)
-				for q in P:
-					for d in q:
-						move(d)
-				hb = 0
-				while num_items(Items.Cactus) <= 0:
-					hb = get_time()
-				plant(Entities.Cactus)
-				move(East)
-				plant(Entities.Cactus)
-				if measure() < measure(West):
-					swap(West)
-				move(South)
-				plant(Entities.Cactus)
-				if measure() > measure(North):
-					swap(North)
-				move(East)
-				plant(Entities.Cactus)
-				if measure() < measure(West):
-					swap(West)
-				move(South)
-				plant(Entities.Cactus)
-				swap(South)
-				plant(Entities.Cactus)
-				move(South)
-				move(South)
-				plant(Entities.Cactus)
-				swap(South)
-				plant(Entities.Cactus)
-				move(West)
-				plant(Entities.Cactus)
-				move(North)
-				plant(Entities.Cactus)
-				move(West)
-				plant(Entities.Cactus)
-				move(North)
-				plant(Entities.Cactus)
-				move(West)
-				plant(Entities.Cactus)
-				move(North)
-				plant(Entities.Cactus)
-				move(West)
-				plant(Entities.Cactus)
-				move(North)
-				plant(Entities.Cactus)
-				move(West)
-				plant(Entities.Cactus)
-				move(North)
-				plant(Entities.Cactus)
-				move(West)
-				tw = 0
-				if get_time() > 5.92:
-					if use_item(Items.Water, 4):
-						tw = 1
-				plant(Entities.Cactus)
-				tl = get_time()
-				if tw:
-					tl = tl - 0.0988
-				if measure() > measure(East):
-					swap(East)
-				xcas(North, 1)
-				move(East)
-				if measure() < measure(South):
-					swap(South)
-				move(South)
-				if measure() > measure(East):
-					swap(East)
-				move(East)
-				if measure() < measure(South):
-					swap(South)
-				move(South)
-				if measure() > measure(East):
-					swap(East)
-				move(East)
-				if measure() < measure(South):
-					swap(South)
-				move(South)
-				if measure() > measure(East):
-					swap(East)
-				move(East)
-				if measure() < measure(South):
-					swap(South)
-				move(East)
-				move(South)
-				wk = [0, 1, 2, 3]
-				cur = 0
-				qi = 0
-				qn = 4
-				q0 = True
-				q1 = True
-				q2 = True
-				q3 = True
-				q0 = False
-				while True:
-					v = measure()
-					ja = measure(South)
-					while ja == None:
-						ja = measure(South)
-					jb = measure(West)
-					while jb == None:
-						jb = measure(West)
-					if not ja <= v >= jb:
-						if jb > ja:
-							swap(West)
-							v = measure()
-						else:
-							swap(South)
-							v = measure()
-					ja = measure(East)
-					while ja == None:
-						ja = measure(East)
-					if ja >= v:
-						break
-					swap(East)
-					if not q2:
-						wk.append(2)
-						qn += 1
-						q2 = True
-					while True:
-						v = measure()
-						ja = measure(South)
-						jb = measure(West)
-						if not ja <= v >= jb:
-							if jb > ja:
-								swap(West)
-								v = measure()
+								q = x6
+								x6 = v2
+								v2 = q
 							else:
-								swap(South)
-								v = measure()
-						ja = measure(East)
-						if ja >= v:
-							break
-						swap(East)
-						if not q2:
-							wk.append(2)
-							qn += 1
-							q2 = True
-					break
-				q1 = False
-				move(East)
-				move(South)
-				while True:
-					v = measure()
-					ja = measure(South)
-					while ja == None:
-						ja = measure(South)
-					jb = measure(West)
-					while jb == None:
-						jb = measure(West)
-					if not ja <= v >= jb:
-						if jb > ja:
-							swap(West)
-							v = measure()
-						else:
-							swap(South)
-							v = measure()
-					ja = measure(North)
-					while ja == None:
-						ja = measure(North)
-					if ja >= v:
-						break
-					swap(North)
-					if not q2:
-						wk.append(2)
-						qn += 1
-						q2 = True
-					while True:
-						v = measure()
-						ja = measure(South)
-						jb = measure(West)
-						if not ja <= v >= jb:
-							if jb > ja:
-								swap(West)
-								v = measure()
-							else:
-								swap(South)
-								v = measure()
-						ja = measure(North)
-						if ja >= v:
-							break
-						swap(North)
-						if not q2:
-							wk.append(2)
-							qn += 1
-							q2 = True
-					break
-				q2 = False
-				move(North)
-				while True:
-					v = measure()
-					ja = measure(South)
-					while ja == None:
-						ja = measure(South)
-					jb = measure(West)
-					while jb == None:
-						jb = measure(West)
-					if not ja <= v >= jb:
-						if jb > ja:
-							swap(West)
-							if not q0:
-								wk.append(0)
-								qn += 1
-								q0 = True
-							v = measure()
-						else:
-							swap(South)
-							if not q1:
-								wk.append(1)
-								qn += 1
-								q1 = True
-							v = measure()
-					ja = measure(North)
-					while ja == None:
-						ja = measure(North)
-					if ja >= v:
-						break
-					swap(North)
-					if not q3:
-						wk.append(3)
-						qn += 1
-						q3 = True
-					while True:
-						v = measure()
-						ja = measure(South)
-						jb = measure(West)
-						if not ja <= v >= jb:
-							if jb > ja:
-								swap(West)
-								if not q0:
-									wk.append(0)
-									qn += 1
-									q0 = True
-								v = measure()
-							else:
-								swap(South)
-								if not q1:
-									wk.append(1)
-									qn += 1
-									q1 = True
-								v = measure()
-						ja = measure(North)
-						if ja >= v:
-							break
-						swap(North)
-						if not q3:
-							wk.append(3)
-							qn += 1
-							q3 = True
-					break
-				q3 = False
-				move(North)
-				while True:
-					v = measure()
-					ja = measure(South)
-					while ja == None:
-						ja = measure(South)
-					if ja > v:
-						swap(South)
-						if not q2:
-							wk.append(2)
-							qn += 1
-							q2 = True
-						v = measure()
-					ja = measure(North)
-					while ja == None:
-						ja = measure(North)
-					if ja >= v:
-						break
-					swap(North)
-					while True:
-						v = measure()
-						ja = measure(South)
-						if ja > v:
-							swap(South)
-							if not q2:
-								wk.append(2)
-								qn += 1
-								q2 = True
-							v = measure()
-						ja = measure(North)
-						if ja >= v:
-							break
-						swap(North)
-					break
-				cur = 3
-				qi = 4
-				while qi < qn:
-					cx = wk[qi]
-					qi += 1
-					if cx == 0:
-						q0 = False
-						if cur == 1:
-							move(West)
-							move(North)
-						elif cur == 2:
-							move(West)
-						elif cur == 3:
-							move(West)
-							move(South)
-						cur = 0
-						while True:
-							v = measure()
-							ja = measure(South)
-							jb = measure(West)
-							if not ja <= v >= jb:
-								if jb > ja:
-									swap(West)
-									v = measure()
-								else:
-									swap(South)
-									v = measure()
-							ja = measure(East)
-							if ja >= v:
-								break
-							swap(East)
-							if not q2:
-								wk.append(2)
-								qn += 1
-								q2 = True
-					elif cx == 1:
-						q1 = False
-						if cur == 0:
-							move(East)
-							move(South)
-						elif cur == 2:
-							move(South)
-						elif cur == 3:
-							move(South)
-							move(South)
-						cur = 1
-						while True:
-							v = measure()
-							ja = measure(South)
-							jb = measure(West)
-							if not ja <= v >= jb:
-								if jb > ja:
-									swap(West)
-									v = measure()
-								else:
-									swap(South)
-									v = measure()
-							ja = measure(North)
-							if ja >= v:
-								break
-							swap(North)
-							if not q2:
-								wk.append(2)
-								qn += 1
-								q2 = True
-					elif cx == 2:
-						q2 = False
-						if cur == 0:
-							move(East)
-						elif cur == 1:
-							move(North)
-						elif cur == 3:
-							move(South)
-						cur = 2
-						while True:
-							v = measure()
-							ja = measure(South)
-							jb = measure(West)
-							if not ja <= v >= jb:
-								if jb > ja:
-									swap(West)
-									if not q0:
-										wk.append(0)
-										qn += 1
-										q0 = True
-									v = measure()
-								else:
-									swap(South)
-									if not q1:
-										wk.append(1)
-										qn += 1
-										q1 = True
-									v = measure()
-							ja = measure(North)
-							if ja >= v:
-								break
-							swap(North)
-							if not q3:
-								wk.append(3)
-								qn += 1
-								q3 = True
-					else:
-						q3 = False
-						if cur == 0:
-							move(East)
-							move(North)
-						elif cur == 1:
-							move(North)
-							move(North)
-						elif cur == 2:
-							move(North)
-						cur = 3
-						while True:
-							v = measure()
-							ja = measure(South)
-							if ja > v:
-								swap(South)
-								if not q2:
-									wk.append(2)
-									qn += 1
-									q2 = True
-								v = measure()
-							ja = measure(North)
-							if ja >= v:
-								break
-							swap(North)
-				if tl + 0.9676 > hb + 2.6:
-					wuT = tl + 0.9676
-					while get_time() < wuT:
-						pass
-			spawn_drone(w26)
-			def w21():
-				move(West)
-				move(West)
-				move(West)
-				move(West)
-				move(West)
-				move(North)
-				move(North)
-				move(North)
-				move(North)
-				move(North)
-				move(North)
-				move(North)
-				move(North)
-				move(North)
-				till()
-				plant(Entities.Cactus)
-				move(North)
-				till()
-				plant(Entities.Cactus)
-				move(West)
-				move(South)
-				till()
-				plant(Entities.Cactus)
-				move(North)
-				till()
-				plant(Entities.Cactus)
-				move(North)
-				till()
-				plant(Entities.Cactus)
-				move(West)
-				move(South)
-				till()
-				plant(Entities.Cactus)
-				move(North)
-				till()
-				plant(Entities.Cactus)
-				move(North)
-				till()
-				plant(Entities.Cactus)
-				move(West)
-				move(South)
-				till()
-				plant(Entities.Cactus)
-				move(North)
-				till()
-				plant(Entities.Cactus)
-				move(North)
-				till()
-				plant(Entities.Cactus)
-				move(West)
-				move(South)
-				till()
-				plant(Entities.Cactus)
-				move(North)
-				till()
-				plant(Entities.Cactus)
-				move(North)
-				till()
-				plant(Entities.Cactus)
-				move(West)
-				move(South)
-				till()
-				plant(Entities.Cactus)
-				move(North)
-				till()
-				plant(Entities.Cactus)
-				move(North)
-				till()
-				plant(Entities.Cactus)
-				move(West)
-				move(South)
-				till()
-				plant(Entities.Cactus)
-				move(North)
-				till()
-				plant(Entities.Cactus)
-				move(North)
-				till()
-				plant(Entities.Cactus)
-				move(West)
-				move(South)
-				till()
-				plant(Entities.Cactus)
-				move(North)
-				till()
-				plant(Entities.Cactus)
-				move(North)
-				till()
-				plant(Entities.Cactus)
-				move(West)
-				move(South)
-				till()
-				plant(Entities.Cactus)
-				tl = get_time()
-				move(East)
-				fsSW_NE()
-				move(East)
-				move(South)
-				fSW_NE()
-				move(East)
-				move(South)
-				fSW_NE()
-				move(East)
-				move(South)
-				fSW_NE()
-				move(East)
-				move(South)
-				fSW_NE()
-				move(East)
-				move(South)
-				fSW_NE()
-				move(East)
-				move(South)
-				fSW_NE()
-				move(East)
-				move(South)
-				fsSW_NE()
-				e = tl + 0.9345
-				P = []
-				if get_time() < e:
-					move(West)
-					if get_time() < e:
-						move(West)
-						if get_time() < e:
-							move(North)
-						else:
-							P.append((North,))
-					else:
-						P.append((West, North,))
-				else:
-					P.append((West, West, North,))
-				wuT = tl + 0.9676
-				while get_time() < wuT:
-					pass
-				if (get_time() // WDT) - num_items(Items.Water) >= NSIG:
-					if get_entity_type() == Entities.Cactus:
-						harvest()
-					else:
-						use_item(Items.Water)
-				else:
-					use_item(Items.Water)
-				for q in P:
-					for d in q:
-						move(d)
-				hb = 0
-				while num_items(Items.Cactus) <= 0:
-					hb = get_time()
-				plant(Entities.Cactus)
-				move(North)
-				pkB(None)
-				pkB(East)
-				pkB(East)
-				pkB(East)
-				pkB(East)
-				pkB(East)
-				pkB(East)
-				pkA(East, North)
-				move(West)
-				if use_item(Items.Water, 4):
-					plant(Entities.Cactus)
-					tw = get_time() - 0.0988
-				else:
-					plant(Entities.Cactus)
-					tw = 0
-				tl = get_time()
-				if tw:
-					tl = tw
-				move(East)
-				DL = tl + 0.9676
-				if DL < hb + 2.6:
-					DL = hb + 2.6
-				TFS = (fsSW_NE, fsSW_NE, fsSW_NE, fsSW_NE, fsSW_NE, fsSW_NE, fsSW_NE, fsSW_NE)
-				TMS = ((East, South), (East, South), (East, South), (East, South), (East, South), (East, South), (East, South))
-				TRS = ((North, West), (North, West), (North, West), (North, West), (North, West), (North, West), (North, West))
-				h = get_time() + 0.7200 > DL and spawn_drone(hlp, TFS, TMS, TRS, 0, 6, 7)
-				if h:
-					own(TFS, TMS, TRS, 0, 5, DL)
-				else:
-					fsSW_NE()
-					move(East)
+								swap(North)
+								q = x5
+								x5 = v2
+								v2 = q
 					move(South)
-					h = get_time() + 0.6300 > DL and spawn_drone(hlp, TFS, TMS, TRS, 1, 6, 7)
-					if h:
-						own(TFS, TMS, TRS, 1, 5, DL)
-					else:
-						fSW_NE()
+					if not v2 >= v1 <= v3:
+						if v3 < v2:
+							swap(East)
+							q = v3
+							v3 = v1
+							v1 = q
+						else:
+							swap(North)
+							q = v2
+							v2 = v1
+							v1 = q
+					while v0 > v1:
+						swap(South)
+						q = v0
+						v0 = v1
+						v1 = q
+						if not v2 >= v1 <= v3:
+							if v3 < v2:
+								swap(East)
+								q = v3
+								v3 = v1
+								v1 = q
+							else:
+								swap(North)
+								q = v2
+								v2 = v1
+								v1 = q
+					move(South)
+					x4 = measure(South)
+					while x4 == None:
+						x4 = measure(South)
+					if x4 > v0:
+						swap(South)
+						q = x4
+						x4 = v0
+						v0 = q
+					if v1 < v0:
+						swap(North)
+						q = v1
+						v1 = v0
+						v0 = q
+						if x4 > v0:
+							swap(South)
+							q = x4
+							x4 = v0
+							v0 = q
+					cur = 0
+					while True:
+						d0 = x4 > v0 or v0 > v1
+						d1 = v0 > v1 or v1 > v2 or v1 > v3
+						d2 = v1 > v2 or v2 > x5 or v2 > x6
+						d3 = v1 > v3 or v3 > x6 or v3 > x7
+						if cur == 0:
+							if d1:
+								move(North)
+								cur = 1
+							elif d2:
+								move(North)
+								move(North)
+								cur = 2
+							elif d3:
+								move(East)
+								move(North)
+								cur = 3
+							else:
+								break
+						elif cur == 1:
+							if d2:
+								move(North)
+								cur = 2
+							elif d0:
+								move(South)
+								cur = 0
+							elif d3:
+								move(East)
+								cur = 3
+							else:
+								break
+						elif cur == 2:
+							if d1:
+								move(South)
+								cur = 1
+							elif d0:
+								move(South)
+								move(South)
+								cur = 0
+							elif d3:
+								move(East)
+								move(South)
+								cur = 3
+							else:
+								break
+						elif cur == 3:
+							if d1:
+								move(West)
+								cur = 1
+							elif d2:
+								move(West)
+								move(North)
+								cur = 2
+							elif d0:
+								move(West)
+								move(South)
+								cur = 0
+							else:
+								break
+						if cur == 0:
+							x4 = measure(South)
+							if x4 > v0:
+								swap(South)
+								q = x4
+								x4 = v0
+								v0 = q
+							if v1 < v0:
+								swap(North)
+								q = v1
+								v1 = v0
+								v0 = q
+								if x4 > v0:
+									swap(South)
+									q = x4
+									x4 = v0
+									v0 = q
+						elif cur == 1:
+							if not v2 >= v1 <= v3:
+								if v3 < v2:
+									swap(East)
+									q = v3
+									v3 = v1
+									v1 = q
+								else:
+									swap(North)
+									q = v2
+									v2 = v1
+									v1 = q
+							while v0 > v1:
+								swap(South)
+								q = v0
+								v0 = v1
+								v1 = q
+								if not v2 >= v1 <= v3:
+									if v3 < v2:
+										swap(East)
+										q = v3
+										v3 = v1
+										v1 = q
+									else:
+										swap(North)
+										q = v2
+										v2 = v1
+										v1 = q
+						elif cur == 2:
+							x5 = measure(North)
+							x6 = measure(East)
+							if not x5 >= v2 <= x6:
+								if x6 < x5:
+									swap(East)
+									q = x6
+									x6 = v2
+									v2 = q
+								else:
+									swap(North)
+									q = x5
+									x5 = v2
+									v2 = q
+							while v1 > v2:
+								swap(South)
+								q = v1
+								v1 = v2
+								v2 = q
+								if not x5 >= v2 <= x6:
+									if x6 < x5:
+										swap(East)
+										q = x6
+										x6 = v2
+										v2 = q
+									else:
+										swap(North)
+										q = x5
+										x5 = v2
+										v2 = q
+						elif cur == 3:
+							x6 = measure(North)
+							x7 = measure(East)
+							if not x6 >= v3 <= x7:
+								if x7 < x6:
+									swap(East)
+									q = x7
+									x7 = v3
+									v3 = q
+								else:
+									swap(North)
+									q = x6
+									x6 = v3
+									v3 = q
+							while v1 > v3:
+								swap(West)
+								q = v1
+								v1 = v3
+								v3 = q
+								if not x6 >= v3 <= x7:
+									if x7 < x6:
+										swap(East)
+										q = x7
+										x7 = v3
+										v3 = q
+									else:
+										swap(North)
+										q = x6
+										x6 = v3
+										v3 = q
+					if cur == 0:
+						move(East)
+						move(East)
+						move(East)
+					elif cur == 1:
+						move(East)
+						move(East)
 						move(East)
 						move(South)
-						h = get_time() + 0.5400 > DL and spawn_drone(hlp, TFS, TMS, TRS, 2, 6, 7)
-						if h:
-							own(TFS, TMS, TRS, 2, 5, DL)
-						else:
-							fSW_NE()
-							move(East)
-							move(South)
-							h = get_time() + 0.4500 > DL and spawn_drone(hlp, TFS, TMS, TRS, 3, 7, 7)
-							if h:
-								own(TFS, TMS, TRS, 3, 6, DL)
-							else:
-								fSW_NE()
-								move(East)
-								move(South)
-								h = get_time() + 0.3600 > DL and spawn_drone(hlp, TFS, TMS, TRS, 4, 7, 7)
-								if h:
-									own(TFS, TMS, TRS, 4, 6, DL)
-								else:
-									fSW_NE()
-									move(East)
-									move(South)
-									h = get_time() + 0.2700 > DL and spawn_drone(hlp, TFS, TMS, TRS, 5, 7, 7)
-									if h:
-										own(TFS, TMS, TRS, 5, 6, DL)
-									else:
-										fSW_NE()
-										move(East)
-										move(South)
-										fSW_NE()
-										move(East)
-										move(South)
-										fsSW_NE()
-				if tl + 0.9676 > hb + 2.6:
-					wuT = tl + 0.9676
-					while get_time() < wuT:
-						pass
-			spawn_drone(w21)
-			move(West)
-			move(West)
-			move(West)
-			move(West)
-			move(West)
-			move(West)
-			move(West)
-			move(West)
-			move(West)
-			move(West)
-			move(West)
-			move(North)
-			move(North)
-			move(North)
-			move(North)
-			move(North)
-			move(North)
-			move(North)
-			till()
-			move(North)
-			till()
-			move(North)
-			move(North)
-			till()
-			plant(Entities.Cactus)
-			move(North)
-			till()
-			plant(Entities.Cactus)
-			move(North)
-			till()
-			plant(Entities.Cactus)
-			move(West)
-			move(South)
-			till()
-			plant(Entities.Cactus)
-			move(North)
-			till()
-			plant(Entities.Cactus)
-			move(North)
-			till()
-			plant(Entities.Cactus)
-			move(West)
-			move(South)
-			till()
-			plant(Entities.Cactus)
-			move(North)
-			till()
-			plant(Entities.Cactus)
-			move(North)
-			till()
-			plant(Entities.Cactus)
-			move(West)
-			move(South)
-			till()
-			plant(Entities.Cactus)
-			move(North)
-			till()
-			plant(Entities.Cactus)
-			move(North)
-			till()
-			plant(Entities.Cactus)
-			move(West)
-			move(South)
-			till()
-			plant(Entities.Cactus)
-			move(North)
-			till()
-			plant(Entities.Cactus)
-			move(North)
-			till()
-			plant(Entities.Cactus)
-			move(West)
-			move(South)
-			till()
-			plant(Entities.Cactus)
-			move(North)
-			till()
-			plant(Entities.Cactus)
-			move(North)
-			till()
-			plant(Entities.Cactus)
-			move(West)
-			move(South)
-			till()
-			plant(Entities.Cactus)
-			move(North)
-			till()
-			plant(Entities.Cactus)
-			move(North)
-			till()
-			plant(Entities.Cactus)
-			tl = get_time()
-			move(East)
-			move(North)
-			till()
-			wA = use_item(Items.Water, 4)
-			plant(Entities.Cactus)
-			move(West)
-			move(South)
-			move(South)
-			fsSW_NE()
-			move(East)
-			move(South)
-			fSW_NE()
-			move(East)
-			move(South)
-			fSW_NE()
-			move(East)
-			move(South)
-			fSW_NE()
-			move(East)
-			move(South)
-			fSW_NE()
-			move(East)
-			move(South)
-			fSW_NE()
-			move(East)
-			move(South)
-			fsSW_NE()
-			e = tl + 0.9345
-			P = []
-			if get_time() < e:
-				move(North)
-			else:
-				P.append((North,))
-			wuT = tl + 0.9676
-			while get_time() < wuT:
-				pass
-			if (get_time() // WDT) - num_items(Items.Water) >= NSIG:
-				if get_entity_type() == Entities.Cactus:
-					harvest()
-				else:
-					use_item(Items.Water)
-			else:
-				use_item(Items.Water)
-			for q in P:
-				for d in q:
-					move(d)
-			hb = 0
-			while num_items(Items.Cactus) <= 0:
-				hb = get_time()
-			plant(Entities.Cactus)
-			move(South)
-			pkC(None)
-			pkC(West)
-			pkC(West)
-			pkC(West)
-			pkC(West)
-			pkC(West)
-			pkC(West)
-			pkA(West, South)
-			move(East)
-			plant(Entities.Cactus)
-			move(South)
-			if use_item(Items.Water, 4):
-				plant(Entities.Cactus)
-				tw = get_time() - 0.0988
-			else:
-				plant(Entities.Cactus)
-				tw = 0
-			tl = get_time()
-			if tw:
-				tl = tw
-			DL = tl + 0.9676
-			if DL < hb + 2.6:
-				DL = hb + 2.6
-			TFS = (fsSW_N, fsSW_NE, fsSW_NE, fsSW_NE, fsSW_NE, fsSW_NE, fsSW_NE, fsSW_NE, fsSW_NE)
-			TMS = ((West, North), (West, North), (West, North), (West, North), (West, North), (West, North), (West, North), (West, North))
-			TRS = ((South, East), (South, East), (South, East), (South, East), (South, East), (South, East), (South, East), (South, East))
-			h = get_time() + 0.8100 > DL and spawn_drone(hlp, TFS, TMS, TRS, 0, 7, 8)
-			if h:
-				own(TFS, TMS, TRS, 0, 6, DL)
-			else:
-				fsSW_N()
-				move(West)
-				move(North)
-				h = get_time() + 0.7200 > DL and spawn_drone(hlp, TFS, TMS, TRS, 1, 7, 8)
-				if h:
-					own(TFS, TMS, TRS, 1, 6, DL)
-				else:
-					fSW_NE()
-					move(West)
-					move(North)
-					h = get_time() + 0.6300 > DL and spawn_drone(hlp, TFS, TMS, TRS, 2, 7, 8)
-					if h:
-						own(TFS, TMS, TRS, 2, 6, DL)
+					elif cur == 2:
+						move(East)
+						move(East)
+						move(East)
+						move(South)
+						move(South)
 					else:
-						fSW_NE()
-						move(West)
-						move(North)
-						h = get_time() + 0.5400 > DL and spawn_drone(hlp, TFS, TMS, TRS, 3, 7, 8)
-						if h:
-							own(TFS, TMS, TRS, 3, 6, DL)
-						else:
-							fSW_NE()
-							move(West)
-							move(North)
-							h = get_time() + 0.4500 > DL and spawn_drone(hlp, TFS, TMS, TRS, 4, 8, 8)
-							if h:
-								own(TFS, TMS, TRS, 4, 7, DL)
-							else:
-								fSW_NE()
-								move(West)
-								move(North)
-								h = get_time() + 0.3600 > DL and spawn_drone(hlp, TFS, TMS, TRS, 5, 8, 8)
-								if h:
-									own(TFS, TMS, TRS, 5, 7, DL)
-								else:
-									fSW_NE()
-									move(West)
-									move(North)
-									h = get_time() + 0.2700 > DL and spawn_drone(hlp, TFS, TMS, TRS, 6, 8, 8)
-									if h:
-										own(TFS, TMS, TRS, 6, 7, DL)
-									else:
-										fSW_NE()
-										move(West)
-										move(North)
-										fSW_NE()
-										move(West)
-										move(North)
-										fsSW_NE()
-			if tl + 0.9676 > hb + 2.6:
-				wuT = tl + 0.9676
-				while get_time() < wuT:
-					pass
-		spawn_drone(w16)
-		def w10():
-			def w11():
-				move(East)
-				move(East)
-				move(East)
-				move(South)
-				move(South)
-				move(South)
-				move(South)
-				move(South)
-				move(South)
-				move(South)
-				move(South)
-				move(South)
-				move(South)
-				till()
-				plant(Entities.Cactus)
-				move(East)
-				move(East)
-				move(East)
-				move(South)
-				till()
-				plant(Entities.Cactus)
-				move(North)
-				till()
-				plant(Entities.Cactus)
-				move(North)
-				till()
-				plant(Entities.Cactus)
-				move(West)
-				move(South)
-				till()
-				plant(Entities.Cactus)
-				move(North)
-				till()
-				plant(Entities.Cactus)
-				move(North)
-				till()
-				plant(Entities.Cactus)
-				move(West)
-				move(South)
-				till()
-				plant(Entities.Cactus)
-				move(North)
-				till()
-				plant(Entities.Cactus)
-				move(North)
-				till()
-				plant(Entities.Cactus)
-				move(West)
-				move(South)
-				till()
-				plant(Entities.Cactus)
-				move(North)
-				till()
-				plant(Entities.Cactus)
-				move(West)
-				till()
-				plant(Entities.Cactus)
-				move(North)
-				till()
-				plant(Entities.Cactus)
-				if measure() < measure(South):
-					swap(South)
-				move(West)
-				till()
-				plant(Entities.Cactus)
-				move(North)
-				till()
-				plant(Entities.Cactus)
-				move(West)
-				till()
-				plant(Entities.Cactus)
-				move(North)
-				plant(Entities.Cactus)
-				move(South)
-				move(South)
-				till()
-				plant(Entities.Cactus)
-				move(South)
-				till()
-				plant(Entities.Cactus)
-				move(South)
-				till()
-				plant(Entities.Cactus)
-				move(East)
-				till()
-				plant(Entities.Cactus)
-				if measure() < measure(West):
-					swap(West)
-				move(South)
-				till()
-				plant(Entities.Cactus)
-				tl = get_time()
-				fsS_NE()
-				move(North)
-				move(North)
-				move(North)
-				wk = [3, 2, 1, 0]
-				cur = 3
-				qi = 0
-				qn = 4
-				q3 = True
-				q2 = True
-				q1 = True
-				q0 = True
-				q3 = False
-				while True:
-					v = measure()
-					ja = measure(West)
-					while ja == None:
-						ja = measure(West)
-					if ja > v:
-						swap(West)
-						if not q1:
-							wk.append(1)
-							qn += 1
-							q1 = True
-						v = measure()
-					ja = measure(North)
-					while ja == None:
-						ja = measure(North)
-					jb = measure(East)
-					while jb == None:
-						jb = measure(East)
-					if ja >= v <= jb:
-						break
-					if jb < ja:
-						swap(East)
-					else:
-						swap(North)
-					while True:
-						v = measure()
-						ja = measure(West)
-						if ja > v:
-							swap(West)
-							if not q1:
-								wk.append(1)
-								qn += 1
-								q1 = True
-							v = measure()
-						ja = measure(North)
-						jb = measure(East)
-						if ja >= v <= jb:
-							break
-						if jb < ja:
-							swap(East)
-						else:
-							swap(North)
-					break
-				q2 = False
-				move(West)
-				move(North)
-				while True:
-					v = measure()
-					ja = measure(South)
-					while ja == None:
-						ja = measure(South)
-					if ja > v:
-						swap(South)
-						if not q1:
-							wk.append(1)
-							qn += 1
-							q1 = True
-						v = measure()
-					ja = measure(North)
-					while ja == None:
-						ja = measure(North)
-					jb = measure(East)
-					while jb == None:
-						jb = measure(East)
-					if ja >= v <= jb:
-						break
-					if jb < ja:
-						swap(East)
-					else:
-						swap(North)
-					while True:
-						v = measure()
-						ja = measure(South)
-						if ja > v:
-							swap(South)
-							if not q1:
-								wk.append(1)
-								qn += 1
-								q1 = True
-							v = measure()
-						ja = measure(North)
-						jb = measure(East)
-						if ja >= v <= jb:
-							break
-						if jb < ja:
-							swap(East)
-						else:
-							swap(North)
-					break
-				q1 = False
-				move(South)
-				while True:
-					v = measure()
-					ja = measure(South)
-					while ja == None:
-						ja = measure(South)
-					if ja > v:
-						swap(South)
-						if not q0:
-							wk.append(0)
-							qn += 1
-							q0 = True
-						v = measure()
-					ja = measure(North)
-					while ja == None:
-						ja = measure(North)
-					jb = measure(East)
-					while jb == None:
-						jb = measure(East)
-					if ja >= v <= jb:
-						break
-					if jb < ja:
-						swap(East)
-						if not q3:
-							wk.append(3)
-							qn += 1
-							q3 = True
-					else:
-						swap(North)
-						if not q2:
-							wk.append(2)
-							qn += 1
-							q2 = True
-					while True:
-						v = measure()
-						ja = measure(South)
-						if ja > v:
-							swap(South)
-							if not q0:
-								wk.append(0)
-								qn += 1
-								q0 = True
-							v = measure()
-						ja = measure(North)
-						jb = measure(East)
-						if ja >= v <= jb:
-							break
-						if jb < ja:
-							swap(East)
-							if not q3:
-								wk.append(3)
-								qn += 1
-								q3 = True
-						else:
-							swap(North)
-							if not q2:
-								wk.append(2)
-								qn += 1
-								q2 = True
-					break
-				q0 = False
-				move(South)
-				while True:
-					v = measure()
-					ja = measure(South)
-					while ja == None:
-						ja = measure(South)
-					if ja > v:
-						swap(South)
-						v = measure()
-					ja = measure(North)
-					while ja == None:
-						ja = measure(North)
-					if ja >= v:
-						break
-					swap(North)
-					if not q1:
-						wk.append(1)
-						qn += 1
-						q1 = True
-					while True:
-						v = measure()
-						ja = measure(South)
-						if ja > v:
-							swap(South)
-							v = measure()
-						ja = measure(North)
-						if ja >= v:
-							break
-						swap(North)
-						if not q1:
-							wk.append(1)
-							qn += 1
-							q1 = True
-					break
-				cur = 0
-				qi = 4
-				while qi < qn:
-					cx = wk[qi]
-					qi += 1
-					if cx == 0:
-						q0 = False
-						if cur == 1:
-							move(South)
-						elif cur == 2:
-							move(South)
-							move(South)
-						elif cur == 3:
-							move(West)
-							move(South)
-						cur = 0
-						while True:
-							v = measure()
-							ja = measure(South)
-							if ja > v:
-								swap(South)
-								v = measure()
-							ja = measure(North)
-							if ja >= v:
-								break
-							swap(North)
-							if not q1:
-								wk.append(1)
-								qn += 1
-								q1 = True
-					elif cx == 1:
-						q1 = False
-						if cur == 0:
-							move(North)
-						elif cur == 2:
-							move(South)
-						elif cur == 3:
-							move(West)
-						cur = 1
-						while True:
-							v = measure()
-							ja = measure(South)
-							if ja > v:
-								swap(South)
-								if not q0:
-									wk.append(0)
-									qn += 1
-									q0 = True
-								v = measure()
-							ja = measure(North)
-							jb = measure(East)
-							if ja >= v <= jb:
-								break
-							if jb < ja:
-								swap(East)
-								if not q3:
-									wk.append(3)
-									qn += 1
-									q3 = True
-							else:
-								swap(North)
-								if not q2:
-									wk.append(2)
-									qn += 1
-									q2 = True
-					elif cx == 2:
-						q2 = False
-						if cur == 0:
-							move(North)
-							move(North)
-						elif cur == 1:
-							move(North)
-						elif cur == 3:
-							move(West)
-							move(North)
-						cur = 2
-						while True:
-							v = measure()
-							ja = measure(South)
-							if ja > v:
-								swap(South)
-								if not q1:
-									wk.append(1)
-									qn += 1
-									q1 = True
-								v = measure()
-							ja = measure(North)
-							jb = measure(East)
-							if ja >= v <= jb:
-								break
-							if jb < ja:
-								swap(East)
-							else:
-								swap(North)
-					else:
-						q3 = False
-						if cur == 0:
-							move(East)
-							move(North)
-						elif cur == 1:
-							move(East)
-						elif cur == 2:
-							move(East)
-							move(South)
-						cur = 3
-						while True:
-							v = measure()
-							ja = measure(West)
-							if ja > v:
-								swap(West)
-								if not q1:
-									wk.append(1)
-									qn += 1
-									q1 = True
-								v = measure()
-							ja = measure(North)
-							jb = measure(East)
-							if ja >= v <= jb:
-								break
-							if jb < ja:
-								swap(East)
-							else:
-								swap(North)
-				if cur == 0:
-					move(East)
-					move(East)
-					move(East)
-				elif cur == 1:
-					move(East)
-					move(East)
-					move(East)
-					move(South)
-				elif cur == 2:
-					move(East)
-					move(East)
-					move(East)
-					move(South)
-					move(South)
-				else:
-					move(East)
-					move(East)
-					move(South)
-				i_v = measure()
-				i_s = measure(South)
-				i_w = measure(West)
-				if not i_s <= i_v >= i_w:
-					if i_w > i_s:
-						swap(West)
-						i_q = i_w
-						i_w = i_v
-						i_v = i_q
-					else:
-						swap(South)
-						i_q = i_s
-						i_s = i_v
-						i_v = i_q
-				i_a = measure(East)
-				while i_a < i_v:
-					swap(East)
-					i_q = i_a
-					i_a = i_v
-					i_v = i_q
+						move(East)
+						move(East)
+						move(South)
+					i_v = measure()
+					i_s = measure(South)
+					i_w = measure(West)
 					if not i_s <= i_v >= i_w:
 						if i_w > i_s:
 							swap(West)
@@ -2980,998 +872,38 @@ def w0():
 							i_q = i_s
 							i_s = i_v
 							i_v = i_q
-				move(East)
-				move(South)
-				fSW_NE()
-				move(East)
-				move(South)
-				fSW_NE()
-				move(East)
-				move(South)
-				fsSW_NE()
-				e = tl + 0.9345
-				P = []
-				if get_time() < e:
-					move(South)
-				else:
-					P.append((South,))
-				wuT = tl + 0.9676
-				while get_time() < wuT:
-					pass
-				if (get_time() // WDT) - num_items(Items.Water) >= NSIG:
-					if get_entity_type() == Entities.Cactus:
-						harvest()
-					else:
-						use_item(Items.Water)
-				else:
-					use_item(Items.Water)
-				for q in P:
-					for d in q:
-						move(d)
-				hb = 0
-				while num_items(Items.Cactus) <= 0:
-					hb = get_time()
-				plant(Entities.Cactus)
-				move(North)
-				pkB(None)
-				pkB(East)
-				pkA(East, North)
-				move(West)
-				plant(Entities.Cactus)
-				move(North)
-				plant(Entities.Cactus)
-				move(West)
-				plant(Entities.Cactus)
-				move(North)
-				plant(Entities.Cactus)
-				if measure() < measure(South):
-					swap(South)
-				move(West)
-				plant(Entities.Cactus)
-				move(North)
-				plant(Entities.Cactus)
-				move(West)
-				plant(Entities.Cactus)
-				swap(North)
-				plant(Entities.Cactus)
-				move(South)
-				plant(Entities.Cactus)
-				move(South)
-				plant(Entities.Cactus)
-				swap(South)
-				plant(Entities.Cactus)
-				tl = get_time()
-				if tl > 6.0:
-					if use_item(Items.Water, 4):
-						tl = get_time() - 0.0988
-				move(South)
-				xcas(East, 1)
-				move(North)
-				move(East)
-				move(North)
-				wk = [3, 2, 1, 0]
-				cur = 3
-				qi = 0
-				qn = 4
-				q3 = True
-				q2 = True
-				q1 = True
-				q0 = True
-				q3 = False
-				while True:
-					v = measure()
-					ja = measure(West)
-					while ja == None:
-						ja = measure(West)
-					if ja > v:
-						swap(West)
-						if not q1:
-							wk.append(1)
-							qn += 1
-							q1 = True
-						v = measure()
-					ja = measure(North)
-					while ja == None:
-						ja = measure(North)
-					jb = measure(East)
-					while jb == None:
-						jb = measure(East)
-					if ja >= v <= jb:
-						break
-					if jb < ja:
+					i_a = measure(East)
+					while i_a < i_v:
 						swap(East)
-					else:
-						swap(North)
-					while True:
-						v = measure()
-						ja = measure(West)
-						if ja > v:
-							swap(West)
-							if not q1:
-								wk.append(1)
-								qn += 1
-								q1 = True
-							v = measure()
-						ja = measure(North)
-						jb = measure(East)
-						if ja >= v <= jb:
-							break
-						if jb < ja:
-							swap(East)
-						else:
-							swap(North)
-					break
-				q2 = False
-				move(West)
-				move(North)
-				while True:
-					v = measure()
-					ja = measure(South)
-					while ja == None:
-						ja = measure(South)
-					if ja > v:
-						swap(South)
-						if not q1:
-							wk.append(1)
-							qn += 1
-							q1 = True
-						v = measure()
-					ja = measure(North)
-					while ja == None:
-						ja = measure(North)
-					jb = measure(East)
-					while jb == None:
-						jb = measure(East)
-					if ja >= v <= jb:
-						break
-					if jb < ja:
-						swap(East)
-					else:
-						swap(North)
-					while True:
-						v = measure()
-						ja = measure(South)
-						if ja > v:
-							swap(South)
-							if not q1:
-								wk.append(1)
-								qn += 1
-								q1 = True
-							v = measure()
-						ja = measure(North)
-						jb = measure(East)
-						if ja >= v <= jb:
-							break
-						if jb < ja:
-							swap(East)
-						else:
-							swap(North)
-					break
-				q1 = False
-				move(South)
-				while True:
-					v = measure()
-					ja = measure(South)
-					while ja == None:
-						ja = measure(South)
-					if ja > v:
-						swap(South)
-						if not q0:
-							wk.append(0)
-							qn += 1
-							q0 = True
-						v = measure()
-					ja = measure(North)
-					while ja == None:
-						ja = measure(North)
-					jb = measure(East)
-					while jb == None:
-						jb = measure(East)
-					if ja >= v <= jb:
-						break
-					if jb < ja:
-						swap(East)
-						if not q3:
-							wk.append(3)
-							qn += 1
-							q3 = True
-					else:
-						swap(North)
-						if not q2:
-							wk.append(2)
-							qn += 1
-							q2 = True
-					while True:
-						v = measure()
-						ja = measure(South)
-						if ja > v:
-							swap(South)
-							if not q0:
-								wk.append(0)
-								qn += 1
-								q0 = True
-							v = measure()
-						ja = measure(North)
-						jb = measure(East)
-						if ja >= v <= jb:
-							break
-						if jb < ja:
-							swap(East)
-							if not q3:
-								wk.append(3)
-								qn += 1
-								q3 = True
-						else:
-							swap(North)
-							if not q2:
-								wk.append(2)
-								qn += 1
-								q2 = True
-					break
-				q0 = False
-				move(South)
-				while True:
-					v = measure()
-					ja = measure(South)
-					while ja == None:
-						ja = measure(South)
-					if ja > v:
-						swap(South)
-						v = measure()
-					ja = measure(North)
-					while ja == None:
-						ja = measure(North)
-					if ja >= v:
-						break
-					swap(North)
-					if not q1:
-						wk.append(1)
-						qn += 1
-						q1 = True
-					while True:
-						v = measure()
-						ja = measure(South)
-						if ja > v:
-							swap(South)
-							v = measure()
-						ja = measure(North)
-						if ja >= v:
-							break
-						swap(North)
-						if not q1:
-							wk.append(1)
-							qn += 1
-							q1 = True
-					break
-				cur = 0
-				qi = 4
-				while qi < qn:
-					cx = wk[qi]
-					qi += 1
-					if cx == 0:
-						q0 = False
-						if cur == 1:
-							move(South)
-						elif cur == 2:
-							move(South)
-							move(South)
-						elif cur == 3:
-							move(West)
-							move(South)
-						cur = 0
-						while True:
-							v = measure()
-							ja = measure(South)
-							if ja > v:
-								swap(South)
-								v = measure()
-							ja = measure(North)
-							if ja >= v:
-								break
-							swap(North)
-							if not q1:
-								wk.append(1)
-								qn += 1
-								q1 = True
-					elif cx == 1:
-						q1 = False
-						if cur == 0:
-							move(North)
-						elif cur == 2:
-							move(South)
-						elif cur == 3:
-							move(West)
-						cur = 1
-						while True:
-							v = measure()
-							ja = measure(South)
-							if ja > v:
-								swap(South)
-								if not q0:
-									wk.append(0)
-									qn += 1
-									q0 = True
-								v = measure()
-							ja = measure(North)
-							jb = measure(East)
-							if ja >= v <= jb:
-								break
-							if jb < ja:
-								swap(East)
-								if not q3:
-									wk.append(3)
-									qn += 1
-									q3 = True
-							else:
-								swap(North)
-								if not q2:
-									wk.append(2)
-									qn += 1
-									q2 = True
-					elif cx == 2:
-						q2 = False
-						if cur == 0:
-							move(North)
-							move(North)
-						elif cur == 1:
-							move(North)
-						elif cur == 3:
-							move(West)
-							move(North)
-						cur = 2
-						while True:
-							v = measure()
-							ja = measure(South)
-							if ja > v:
-								swap(South)
-								if not q1:
-									wk.append(1)
-									qn += 1
-									q1 = True
-								v = measure()
-							ja = measure(North)
-							jb = measure(East)
-							if ja >= v <= jb:
-								break
-							if jb < ja:
-								swap(East)
-							else:
-								swap(North)
-					else:
-						q3 = False
-						if cur == 0:
-							move(East)
-							move(North)
-						elif cur == 1:
-							move(East)
-						elif cur == 2:
-							move(East)
-							move(South)
-						cur = 3
-						while True:
-							v = measure()
-							ja = measure(West)
-							if ja > v:
+						i_q = i_a
+						i_a = i_v
+						i_v = i_q
+						if not i_s <= i_v >= i_w:
+							if i_w > i_s:
 								swap(West)
-								if not q1:
-									wk.append(1)
-									qn += 1
-									q1 = True
-								v = measure()
-							ja = measure(North)
-							jb = measure(East)
-							if ja >= v <= jb:
-								break
-							if jb < ja:
-								swap(East)
+								i_q = i_w
+								i_w = i_v
+								i_v = i_q
 							else:
-								swap(North)
-				if cur == 0:
-					move(East)
-					move(East)
-					move(East)
-				elif cur == 1:
-					move(East)
-					move(East)
+								swap(South)
+								i_q = i_s
+								i_s = i_v
+								i_v = i_q
 					move(East)
 					move(South)
-				elif cur == 2:
-					move(East)
-					move(East)
-					move(East)
-					move(South)
-					move(South)
-				else:
-					move(East)
-					move(East)
-					move(South)
-				fsSW_E()
-				move(East)
-				move(South)
-				fSW_NE()
-				move(East)
-				move(South)
-				fSW_NE()
-				move(East)
-				move(South)
-				fsSW_NE()
-				if tl + 0.9676 > hb + 2.6:
-					wuT = tl + 0.9676
-					while get_time() < wuT:
-						pass
-			spawn_drone(w11)
-			move(East)
-			move(South)
-			move(South)
-			move(South)
-			move(South)
-			move(South)
-			move(South)
-			move(South)
-			move(South)
-			move(South)
-			move(South)
-			till()
-			plant(Entities.Cactus)
-			move(East)
-			move(North)
-			till()
-			plant(Entities.Cactus)
-			move(South)
-			till()
-			plant(Entities.Cactus)
-			move(South)
-			till()
-			plant(Entities.Cactus)
-			move(East)
-			till()
-			plant(Entities.Cactus)
-			move(South)
-			till()
-			plant(Entities.Cactus)
-			move(East)
-			move(North)
-			till()
-			plant(Entities.Cactus)
-			move(South)
-			till()
-			plant(Entities.Cactus)
-			move(South)
-			till()
-			plant(Entities.Cactus)
-			move(East)
-			move(North)
-			till()
-			plant(Entities.Cactus)
-			move(South)
-			till()
-			plant(Entities.Cactus)
-			move(South)
-			till()
-			plant(Entities.Cactus)
-			move(East)
-			move(North)
-			till()
-			plant(Entities.Cactus)
-			move(South)
-			till()
-			plant(Entities.Cactus)
-			move(South)
-			till()
-			plant(Entities.Cactus)
-			move(East)
-			move(North)
-			till()
-			plant(Entities.Cactus)
-			move(South)
-			till()
-			plant(Entities.Cactus)
-			move(South)
-			till()
-			plant(Entities.Cactus)
-			move(East)
-			move(North)
-			till()
-			plant(Entities.Cactus)
-			move(South)
-			till()
-			plant(Entities.Cactus)
-			move(South)
-			till()
-			plant(Entities.Cactus)
-			move(East)
-			move(North)
-			till()
-			plant(Entities.Cactus)
-			move(South)
-			till()
-			plant(Entities.Cactus)
-			move(South)
-			till()
-			plant(Entities.Cactus)
-			move(East)
-			move(North)
-			till()
-			plant(Entities.Cactus)
-			tl = get_time()
-			move(West)
-			fsSW_NE()
-			move(West)
-			move(North)
-			fSW_NE()
-			move(West)
-			move(North)
-			fSW_NE()
-			move(West)
-			move(North)
-			fSW_NE()
-			move(West)
-			move(North)
-			fSW_NE()
-			move(West)
-			move(North)
-			fSW_NE()
-			move(West)
-			move(North)
-			fSW_NE()
-			move(West)
-			move(North)
-			fsSW_NE()
-			e = tl + 0.9345
-			P = []
-			if get_time() < e:
-				move(West)
-				if get_time() < e:
-					move(North)
-					if get_time() < e:
-						move(North)
-					else:
-						P.append((North,))
-				else:
-					P.append((North, North,))
-			else:
-				P.append((West, North, North,))
-			wuT = tl + 0.9676
-			while get_time() < wuT:
-				pass
-			if (get_time() // WDT) - num_items(Items.Water) >= NSIG:
-				if get_entity_type() == Entities.Cactus:
-					harvest()
-				else:
-					use_item(Items.Water)
-			else:
-				use_item(Items.Water)
-			for q in P:
-				for d in q:
-					move(d)
-			hb = 0
-			while num_items(Items.Cactus) <= 0:
-				hb = get_time()
-			plant(Entities.Cactus)
-			move(South)
-			pkC(None)
-			pkC(West)
-			pkC(West)
-			pkC(West)
-			pkC(West)
-			pkC(West)
-			pkC(West)
-			pkA(West, South)
-			move(East)
-			plant(Entities.Cactus)
-			tl = get_time()
-			if use_item(Items.Fertilizer):
-				tl = get_time() - 0.0988
-			move(West)
-			DL = tl + 0.9676
-			if DL < hb + 2.6:
-				DL = hb + 2.6
-			TFS = (fsSW_NE, fsSW_NE, fsSW_NE, fsSW_NE, fsSW_NE, fsSW_NE, fsSW_NE, fsS_NE)
-			TMS = ((West, North), (West, North), (West, North), (West, North), (West, North), (West, North), (West, North))
-			TRS = ((South, East), (South, East), (South, East), (South, East), (South, East), (South, East), (South, East))
-			h = get_time() + 0.7200 > DL and spawn_drone(hlp, TFS, TMS, TRS, 0, 6, 7)
-			if h:
-				own(TFS, TMS, TRS, 0, 5, DL)
-			else:
-				fsSW_NE()
-				move(West)
-				move(North)
-				h = get_time() + 0.6300 > DL and spawn_drone(hlp, TFS, TMS, TRS, 1, 6, 7)
-				if h:
-					own(TFS, TMS, TRS, 1, 5, DL)
-				else:
-					fSW_NE()
-					move(West)
-					move(North)
-					h = get_time() + 0.5400 > DL and spawn_drone(hlp, TFS, TMS, TRS, 2, 6, 7)
-					if h:
-						own(TFS, TMS, TRS, 2, 5, DL)
-					else:
-						fSW_NE()
-						move(West)
-						move(North)
-						h = get_time() + 0.4500 > DL and spawn_drone(hlp, TFS, TMS, TRS, 3, 7, 7)
-						if h:
-							own(TFS, TMS, TRS, 3, 6, DL)
-						else:
-							fSW_NE()
-							move(West)
-							move(North)
-							h = get_time() + 0.3600 > DL and spawn_drone(hlp, TFS, TMS, TRS, 4, 7, 7)
-							if h:
-								own(TFS, TMS, TRS, 4, 6, DL)
-							else:
-								fSW_NE()
-								move(West)
-								move(North)
-								h = get_time() + 0.2700 > DL and spawn_drone(hlp, TFS, TMS, TRS, 5, 7, 7)
-								if h:
-									own(TFS, TMS, TRS, 5, 6, DL)
-								else:
-									fSW_NE()
-									move(West)
-									move(North)
-									fSW_NE()
-									move(West)
-									move(North)
-									fsS_NE()
-			if tl + 0.9676 > hb + 2.6:
-				wuT = tl + 0.9676
-				while get_time() < wuT:
-					pass
-		spawn_drone(w10)
-		move(East)
-		move(East)
-		move(East)
-		move(East)
-		move(East)
-		move(East)
-		move(East)
-		move(East)
-		move(East)
-		move(East)
-		move(East)
-		move(East)
-		move(East)
-		move(North)
-		move(North)
-		move(North)
-		move(North)
-		move(North)
-		move(North)
-		move(North)
-		move(North)
-		move(North)
-		move(North)
-		move(North)
-		move(North)
-		till()
-		plant(Entities.Cactus)
-		move(North)
-		move(North)
-		till()
-		plant(Entities.Cactus)
-		move(North)
-		till()
-		plant(Entities.Cactus)
-		move(North)
-		till()
-		plant(Entities.Cactus)
-		move(West)
-		move(South)
-		till()
-		plant(Entities.Cactus)
-		move(North)
-		till()
-		plant(Entities.Cactus)
-		move(North)
-		till()
-		plant(Entities.Cactus)
-		move(West)
-		move(South)
-		till()
-		plant(Entities.Cactus)
-		move(North)
-		till()
-		plant(Entities.Cactus)
-		move(North)
-		till()
-		plant(Entities.Cactus)
-		move(West)
-		move(South)
-		till()
-		plant(Entities.Cactus)
-		move(North)
-		till()
-		plant(Entities.Cactus)
-		move(North)
-		till()
-		plant(Entities.Cactus)
-		move(West)
-		move(South)
-		till()
-		plant(Entities.Cactus)
-		move(North)
-		till()
-		plant(Entities.Cactus)
-		move(North)
-		till()
-		plant(Entities.Cactus)
-		move(West)
-		move(South)
-		till()
-		plant(Entities.Cactus)
-		move(North)
-		till()
-		plant(Entities.Cactus)
-		move(North)
-		till()
-		plant(Entities.Cactus)
-		move(West)
-		move(South)
-		till()
-		plant(Entities.Cactus)
-		move(North)
-		till()
-		plant(Entities.Cactus)
-		tl = get_time()
-		move(North)
-		till()
-		wA = use_item(Items.Water, 4)
-		plant(Entities.Cactus)
-		move(South)
-		fsSW_NE()
-		move(East)
-		move(South)
-		fSW_NE()
-		move(East)
-		move(South)
-		fSW_NE()
-		move(East)
-		move(South)
-		fSW_NE()
-		move(East)
-		move(South)
-		fSW_NE()
-		move(East)
-		move(South)
-		fSW_NE()
-		move(East)
-		move(South)
-		fsSW_NE()
-		e = tl + 0.9345
-		P = []
-		if get_time() < e:
-			move(East)
-			if get_time() < e:
-				move(East)
-				if get_time() < e:
-					move(South)
-				else:
-					P.append((South,))
-			else:
-				P.append((East, South,))
-		else:
-			P.append((East, East, South,))
-		wuT = tl + 0.9676
-		while get_time() < wuT:
-			pass
-		if (get_time() // WDT) - num_items(Items.Water) >= NSIG:
-			if get_entity_type() == Entities.Cactus:
-				harvest()
-			else:
-				use_item(Items.Water)
-		else:
-			use_item(Items.Water)
-		for q in P:
-			for d in q:
-				move(d)
-		hb = 0
-		while num_items(Items.Cactus) <= 0:
-			hb = get_time()
-		plant(Entities.Cactus)
-		move(West)
-		plant(Entities.Cactus)
-		swap(South)
-		pkB(None)
-		pkB(East)
-		pkB(East)
-		pkB(East)
-		pkB(East)
-		pkB(East)
-		pkB(East)
-		tq = pkq()
-		tl = get_time()
-		if use_item(Items.Water, 4):
-			tl = get_time() - 0.0988
-			if wA:
-				tl = tq
-		DL = tl + 0.9676
-		if DL < hb + 2.6:
-			DL = hb + 2.6
-		TFS = (fsSW_NE, fsSW_NE, fsSW_NE, fsSW_NE, fsSW_NE, fsSW_NE, fsSW_NE, fsSW_NE)
-		TMS = ((East, South), (East, South), (East, South), (East, South), (East, South), (East, South), (East, South))
-		TRS = ((North, West), (North, West), (North, West), (North, West), (North, West), (North, West), (North, West))
-		h = get_time() + 0.7200 > DL and spawn_drone(hlp, TFS, TMS, TRS, 0, 6, 7)
-		if h:
-			own(TFS, TMS, TRS, 0, 5, DL)
-		else:
-			fsSW_NE()
-			move(East)
-			move(South)
-			h = get_time() + 0.6300 > DL and spawn_drone(hlp, TFS, TMS, TRS, 1, 6, 7)
-			if h:
-				own(TFS, TMS, TRS, 1, 5, DL)
-			else:
-				fSW_NE()
-				move(East)
-				move(South)
-				h = get_time() + 0.5400 > DL and spawn_drone(hlp, TFS, TMS, TRS, 2, 6, 7)
-				if h:
-					own(TFS, TMS, TRS, 2, 5, DL)
-				else:
 					fSW_NE()
 					move(East)
 					move(South)
-					h = get_time() + 0.4500 > DL and spawn_drone(hlp, TFS, TMS, TRS, 3, 7, 7)
-					if h:
-						own(TFS, TMS, TRS, 3, 6, DL)
-					else:
-						fSW_NE()
-						move(East)
-						move(South)
-						h = get_time() + 0.3600 > DL and spawn_drone(hlp, TFS, TMS, TRS, 4, 7, 7)
-						if h:
-							own(TFS, TMS, TRS, 4, 6, DL)
-						else:
-							fSW_NE()
-							move(East)
-							move(South)
-							h = get_time() + 0.2700 > DL and spawn_drone(hlp, TFS, TMS, TRS, 5, 7, 7)
-							if h:
-								own(TFS, TMS, TRS, 5, 6, DL)
-							else:
-								fSW_NE()
-								move(East)
-								move(South)
-								fSW_NE()
-								move(East)
-								move(South)
-								fsSW_NE()
-		if tl + 0.9676 > hb + 2.6:
-			wuT = tl + 0.9676
-			while get_time() < wuT:
-				pass
-	spawn_drone(w12)
-	def w8():
-		def w15():
-			def w23():
-				def w24():
-					move(East)
-					move(East)
-					move(East)
-					move(East)
-					move(East)
-					move(East)
-					move(East)
-					move(East)
-					move(East)
-					move(East)
-					move(East)
-					move(East)
-					move(East)
-					move(East)
-					move(South)
-					move(South)
-					move(South)
-					move(South)
-					move(South)
-					move(South)
-					till()
-					plant(Entities.Cactus)
-					move(South)
-					till()
-					plant(Entities.Cactus)
-					move(East)
-					move(North)
-					till()
-					plant(Entities.Cactus)
-					move(South)
-					till()
-					plant(Entities.Cactus)
-					move(South)
-					till()
-					plant(Entities.Cactus)
-					move(East)
-					move(North)
-					till()
-					plant(Entities.Cactus)
-					move(South)
-					till()
-					plant(Entities.Cactus)
-					move(South)
-					till()
-					plant(Entities.Cactus)
-					move(East)
-					move(North)
-					till()
-					plant(Entities.Cactus)
-					move(South)
-					till()
-					plant(Entities.Cactus)
-					move(South)
-					till()
-					plant(Entities.Cactus)
-					move(East)
-					move(North)
-					till()
-					plant(Entities.Cactus)
-					move(South)
-					till()
-					plant(Entities.Cactus)
-					move(South)
-					till()
-					plant(Entities.Cactus)
-					move(East)
-					move(North)
-					till()
-					plant(Entities.Cactus)
-					move(South)
-					till()
-					plant(Entities.Cactus)
-					move(South)
-					till()
-					plant(Entities.Cactus)
-					move(East)
-					move(North)
-					till()
-					plant(Entities.Cactus)
-					move(South)
-					till()
-					plant(Entities.Cactus)
-					move(South)
-					till()
-					plant(Entities.Cactus)
-					move(East)
-					move(North)
-					till()
-					plant(Entities.Cactus)
-					move(South)
-					till()
-					plant(Entities.Cactus)
-					tl = get_time()
-					fsSW_NE()
-					move(West)
-					move(North)
 					fSW_NE()
-					move(West)
-					move(North)
-					fSW_NE()
-					move(West)
-					move(North)
-					fSW_NE()
-					move(West)
-					move(North)
-					fSW_NE()
-					move(West)
-					move(North)
-					fSW_NE()
-					move(West)
-					move(North)
-					fSW_NE()
-					move(West)
-					move(North)
+					move(East)
+					move(South)
 					fsSW_NE()
 					e = tl + 0.9345
 					P = []
 					if get_time() < e:
-						move(East)
-						if get_time() < e:
-							move(South)
-						else:
-							P.append((South,))
+						move(South)
 					else:
-						P.append((East, South,))
+						P.append((South,))
 					wuT = tl + 0.9676
 					while get_time() < wuT:
 						pass
@@ -3989,199 +921,2130 @@ def w0():
 					while num_items(Items.Cactus) <= 0:
 						hb = get_time()
 					plant(Entities.Cactus)
-					move(South)
+					move(North)
+					pkB(None)
+					pkB(East)
+					pkA(East, North)
+					move(West)
 					plant(Entities.Cactus)
-					move(East)
+					move(North)
+					plant(Entities.Cactus)
+					move(West)
+					plant(Entities.Cactus)
+					move(North)
+					plant(Entities.Cactus)
+					if measure() < measure(South):
+						swap(South)
+					move(West)
+					plant(Entities.Cactus)
+					move(North)
+					plant(Entities.Cactus)
+					move(West)
 					plant(Entities.Cactus)
 					swap(North)
-					pkC(None)
-					pkC(West)
-					pkC(West)
-					pkC(West)
-					pkC(West)
-					pkC(West)
-					pkA(West, South)
+					plant(Entities.Cactus)
+					move(South)
+					plant(Entities.Cactus)
+					move(South)
+					plant(Entities.Cactus)
+					swap(South)
+					plant(Entities.Cactus)
 					tl = get_time()
-					DL = tl + 0.9676
-					if DL < hb + 2.6:
-						DL = hb + 2.6
-					TFS = (fsSW_NE, fsSW_NE, fsSW_NE, fsSW_NE, fsSW_NE, fsSW_NE, fsSW_NE, fsSW_NE)
-					TMS = ((West, North), (West, North), (West, North), (West, North), (West, North), (West, North), (West, North))
-					TRS = ((South, East), (South, East), (South, East), (South, East), (South, East), (South, East), (South, East))
-					h = get_time() + 0.7200 > DL and spawn_drone(hlp, TFS, TMS, TRS, 0, 6, 7)
-					if h:
-						own(TFS, TMS, TRS, 0, 5, DL)
-					else:
-						fsSW_NE()
-						move(West)
-						move(North)
-						h = get_time() + 0.6300 > DL and spawn_drone(hlp, TFS, TMS, TRS, 1, 6, 7)
-						if h:
-							own(TFS, TMS, TRS, 1, 5, DL)
+					if hb == 0:
+						if use_item(Items.Water, 4):
+							tl = get_time() - 0.0988
+					move(South)
+					xcas(East, 1)
+					move(North)
+					move(East)
+					move(North)
+					v3 = measure()
+					v1 = measure(West)
+					while v1 == None:
+						v1 = measure(West)
+					x6 = measure(North)
+					while x6 == None:
+						x6 = measure(North)
+					x7 = measure(East)
+					while x7 == None:
+						x7 = measure(East)
+					if not x6 >= v3 <= x7:
+						if x7 < x6:
+							swap(East)
+							q = x7
+							x7 = v3
+							v3 = q
 						else:
-							fSW_NE()
+							swap(North)
+							q = x6
+							x6 = v3
+							v3 = q
+					while v1 > v3:
+						swap(West)
+						q = v1
+						v1 = v3
+						v3 = q
+						if not x6 >= v3 <= x7:
+							if x7 < x6:
+								swap(East)
+								q = x7
+								x7 = v3
+								v3 = q
+							else:
+								swap(North)
+								q = x6
+								x6 = v3
+								v3 = q
+					move(West)
+					v0 = measure(South)
+					while v0 == None:
+						v0 = measure(South)
+					v2 = measure(North)
+					while v2 == None:
+						v2 = measure(North)
+					while True:
+						if v2 < v1:
+							swap(North)
+							q = v2
+							v2 = v1
+							v1 = q
+						elif v3 < v1 and not (x6 < v1 or x7 < v1):
+							swap(East)
+							q = v3
+							v3 = v1
+							v1 = q
+						elif v0 > v1:
+							swap(South)
+							q = v0
+							v0 = v1
+							v1 = q
+						else:
+							break
+					move(North)
+					x5 = measure(North)
+					while x5 == None:
+						x5 = measure(North)
+					x6 = measure(East)
+					if not x5 >= v2 <= x6:
+						if x6 < x5:
+							swap(East)
+							q = x6
+							x6 = v2
+							v2 = q
+						else:
+							swap(North)
+							q = x5
+							x5 = v2
+							v2 = q
+					while v1 > v2:
+						swap(South)
+						q = v1
+						v1 = v2
+						v2 = q
+						if not x5 >= v2 <= x6:
+							if x6 < x5:
+								swap(East)
+								q = x6
+								x6 = v2
+								v2 = q
+							else:
+								swap(North)
+								q = x5
+								x5 = v2
+								v2 = q
+					move(South)
+					if not v2 >= v1 <= v3:
+						if v3 < v2:
+							swap(East)
+							q = v3
+							v3 = v1
+							v1 = q
+						else:
+							swap(North)
+							q = v2
+							v2 = v1
+							v1 = q
+					while v0 > v1:
+						swap(South)
+						q = v0
+						v0 = v1
+						v1 = q
+						if not v2 >= v1 <= v3:
+							if v3 < v2:
+								swap(East)
+								q = v3
+								v3 = v1
+								v1 = q
+							else:
+								swap(North)
+								q = v2
+								v2 = v1
+								v1 = q
+					move(South)
+					x4 = measure(South)
+					while x4 == None:
+						x4 = measure(South)
+					if x4 > v0:
+						swap(South)
+						q = x4
+						x4 = v0
+						v0 = q
+					if v1 < v0:
+						swap(North)
+						q = v1
+						v1 = v0
+						v0 = q
+						if x4 > v0:
+							swap(South)
+							q = x4
+							x4 = v0
+							v0 = q
+					cur = 0
+					while True:
+						d0 = x4 > v0 or v0 > v1
+						d1 = v0 > v1 or v1 > v2 or v1 > v3
+						d2 = v1 > v2 or v2 > x5 or v2 > x6
+						d3 = v1 > v3 or v3 > x6 or v3 > x7
+						if cur == 0:
+							if d1:
+								move(North)
+								cur = 1
+							elif d2:
+								move(North)
+								move(North)
+								cur = 2
+							elif d3:
+								move(East)
+								move(North)
+								cur = 3
+							else:
+								break
+						elif cur == 1:
+							if d2:
+								move(North)
+								cur = 2
+							elif d0:
+								move(South)
+								cur = 0
+							elif d3:
+								move(East)
+								cur = 3
+							else:
+								break
+						elif cur == 2:
+							if d1:
+								move(South)
+								cur = 1
+							elif d0:
+								move(South)
+								move(South)
+								cur = 0
+							elif d3:
+								move(East)
+								move(South)
+								cur = 3
+							else:
+								break
+						elif cur == 3:
+							if d1:
+								move(West)
+								cur = 1
+							elif d2:
+								move(West)
+								move(North)
+								cur = 2
+							elif d0:
+								move(West)
+								move(South)
+								cur = 0
+							else:
+								break
+						if cur == 0:
+							x4 = measure(South)
+							if x4 > v0:
+								swap(South)
+								q = x4
+								x4 = v0
+								v0 = q
+							if v1 < v0:
+								swap(North)
+								q = v1
+								v1 = v0
+								v0 = q
+								if x4 > v0:
+									swap(South)
+									q = x4
+									x4 = v0
+									v0 = q
+						elif cur == 1:
+							if not v2 >= v1 <= v3:
+								if v3 < v2:
+									swap(East)
+									q = v3
+									v3 = v1
+									v1 = q
+								else:
+									swap(North)
+									q = v2
+									v2 = v1
+									v1 = q
+							while v0 > v1:
+								swap(South)
+								q = v0
+								v0 = v1
+								v1 = q
+								if not v2 >= v1 <= v3:
+									if v3 < v2:
+										swap(East)
+										q = v3
+										v3 = v1
+										v1 = q
+									else:
+										swap(North)
+										q = v2
+										v2 = v1
+										v1 = q
+						elif cur == 2:
+							x5 = measure(North)
+							x6 = measure(East)
+							if not x5 >= v2 <= x6:
+								if x6 < x5:
+									swap(East)
+									q = x6
+									x6 = v2
+									v2 = q
+								else:
+									swap(North)
+									q = x5
+									x5 = v2
+									v2 = q
+							while v1 > v2:
+								swap(South)
+								q = v1
+								v1 = v2
+								v2 = q
+								if not x5 >= v2 <= x6:
+									if x6 < x5:
+										swap(East)
+										q = x6
+										x6 = v2
+										v2 = q
+									else:
+										swap(North)
+										q = x5
+										x5 = v2
+										v2 = q
+						elif cur == 3:
+							x6 = measure(North)
+							x7 = measure(East)
+							if not x6 >= v3 <= x7:
+								if x7 < x6:
+									swap(East)
+									q = x7
+									x7 = v3
+									v3 = q
+								else:
+									swap(North)
+									q = x6
+									x6 = v3
+									v3 = q
+							while v1 > v3:
+								swap(West)
+								q = v1
+								v1 = v3
+								v3 = q
+								if not x6 >= v3 <= x7:
+									if x7 < x6:
+										swap(East)
+										q = x7
+										x7 = v3
+										v3 = q
+									else:
+										swap(North)
+										q = x6
+										x6 = v3
+										v3 = q
+					if cur == 0:
+						move(East)
+						move(East)
+						move(East)
+					elif cur == 1:
+						move(East)
+						move(East)
+						move(East)
+						move(South)
+					elif cur == 2:
+						move(East)
+						move(East)
+						move(East)
+						move(South)
+						move(South)
+					else:
+						move(East)
+						move(East)
+						move(South)
+					fsSW_E()
+					move(East)
+					move(South)
+					fSW_NE()
+					move(East)
+					move(South)
+					fSW_NE()
+					move(East)
+					move(South)
+					fsSW_NE()
+					if tl + 0.9676 > hb + 2.56:
+						wuT = tl + 0.9676
+						while get_time() < wuT:
+							pass
+				spawn_drone(w11)
+				def w14():
+					def w20():
+						move(West)
+						move(West)
+						move(West)
+						move(West)
+						move(West)
+						move(West)
+						move(West)
+						move(West)
+						till()
+						plant(Entities.Cactus)
+						move(West)
+						move(West)
+						move(West)
+						move(West)
+						move(West)
+						move(South)
+						move(South)
+						move(South)
+						move(South)
+						move(South)
+						move(South)
+						move(South)
+						move(South)
+						move(South)
+						move(South)
+						move(South)
+						move(South)
+						move(South)
+						move(South)
+						move(South)
+						till()
+						plant(Entities.Cactus)
+						move(North)
+						till()
+						plant(Entities.Cactus)
+						move(West)
+						move(South)
+						till()
+						plant(Entities.Cactus)
+						move(North)
+						till()
+						plant(Entities.Cactus)
+						move(North)
+						till()
+						plant(Entities.Cactus)
+						move(West)
+						move(South)
+						till()
+						plant(Entities.Cactus)
+						move(North)
+						till()
+						plant(Entities.Cactus)
+						move(North)
+						till()
+						plant(Entities.Cactus)
+						move(West)
+						till()
+						plant(Entities.Cactus)
+						move(North)
+						till()
+						plant(Entities.Cactus)
+						move(West)
+						move(South)
+						till()
+						plant(Entities.Cactus)
+						move(North)
+						till()
+						plant(Entities.Cactus)
+						move(North)
+						till()
+						plant(Entities.Cactus)
+						move(West)
+						move(South)
+						till()
+						plant(Entities.Cactus)
+						move(North)
+						till()
+						plant(Entities.Cactus)
+						move(North)
+						till()
+						plant(Entities.Cactus)
+						move(West)
+						move(South)
+						till()
+						plant(Entities.Cactus)
+						move(North)
+						till()
+						plant(Entities.Cactus)
+						tl = get_time()
+						fsSW_NE()
+						move(East)
+						move(South)
+						fSW_NE()
+						move(East)
+						move(South)
+						fSW_NE()
+						move(East)
+						move(South)
+						fSW_NE()
+						move(East)
+						move(South)
+						fSW_NE()
+						move(East)
+						move(South)
+						fSW_NE()
+						move(East)
+						move(South)
+						fsSW_NE()
+						e = tl + 0.9345
+						P = []
+						if get_time() < e:
+							move(East)
+							if get_time() < e:
+								move(East)
+								if get_time() < e:
+									move(South)
+									if get_time() < e:
+										move(South)
+										if get_time() < e:
+											move(South)
+											if get_time() < e:
+												move(South)
+												if get_time() < e:
+													move(South)
+												else:
+													P.append((South,))
+											else:
+												P.append((South, South,))
+										else:
+											P.append((South, South, South,))
+									else:
+										P.append((South, South, South, South,))
+								else:
+									P.append((South, South, South, South, South,))
+							else:
+								P.append((East, South, South, South, South, South,))
+						else:
+							P.append((East, East, South, South, South, South, South,))
+						wuT = tl + 0.9676
+						while get_time() < wuT:
+							pass
+						if (get_time() // WDT) - num_items(Items.Water) >= NSIG:
+							if get_entity_type() == Entities.Cactus:
+								harvest()
+							else:
+								use_item(Items.Water)
+						else:
+							use_item(Items.Water)
+						for q in P:
+							for d in q:
+								move(d)
+						hb = 0
+						while num_items(Items.Cactus) <= 0:
+							hb = get_time()
+						plant(Entities.Cactus)
+						move(South)
+						pkC(None)
+						pkC(West)
+						pkC(West)
+						pkC(West)
+						pkC(West)
+						pkC(West)
+						pkC(West)
+						pkA(West, South)
+						move(East)
+						plant(Entities.Cactus)
+						move(South)
+						if use_item(Items.Water, 4):
+							plant(Entities.Cactus)
+							tw = get_time() - 0.0988
+						else:
+							plant(Entities.Cactus)
+							tw = 0
+						tl = get_time()
+						if tw:
+							tl = tw
+						DL = tl + 0.9676
+						if DL < hb + 2.56:
+							DL = hb + 2.56
+						TFS = (fsSW_N, fsSW_NE, fsSW_NE, fsSW_NE, fsSW_NE, fsSW_NE, fsSW_NE, fsSW_NE, fsSW_NE)
+						TMS = ((West, North), (West, North), (West, North), (West, North), (West, North), (West, North), (West, North), (West, North))
+						TRS = ((South, East), (South, East), (South, East), (South, East), (South, East), (South, East), (South, East), (South, East))
+						h = get_time() + 0.8100 > DL and spawn_drone(hlp, TFS, TMS, TRS, 0, 7, 8)
+						if h:
+							own(TFS, TMS, TRS, 0, 6, DL)
+						else:
+							fsSW_N()
 							move(West)
 							move(North)
-							h = get_time() + 0.5400 > DL and spawn_drone(hlp, TFS, TMS, TRS, 2, 6, 7)
+							h = get_time() + 0.7200 > DL and spawn_drone(hlp, TFS, TMS, TRS, 1, 7, 8)
 							if h:
-								own(TFS, TMS, TRS, 2, 5, DL)
+								own(TFS, TMS, TRS, 1, 6, DL)
 							else:
 								fSW_NE()
 								move(West)
 								move(North)
-								h = get_time() + 0.4500 > DL and spawn_drone(hlp, TFS, TMS, TRS, 3, 7, 7)
+								h = get_time() + 0.6300 > DL and spawn_drone(hlp, TFS, TMS, TRS, 2, 7, 8)
 								if h:
-									own(TFS, TMS, TRS, 3, 6, DL)
+									own(TFS, TMS, TRS, 2, 6, DL)
 								else:
 									fSW_NE()
 									move(West)
 									move(North)
-									h = get_time() + 0.3600 > DL and spawn_drone(hlp, TFS, TMS, TRS, 4, 7, 7)
+									h = get_time() + 0.5400 > DL and spawn_drone(hlp, TFS, TMS, TRS, 3, 7, 8)
 									if h:
-										own(TFS, TMS, TRS, 4, 6, DL)
+										own(TFS, TMS, TRS, 3, 6, DL)
 									else:
 										fSW_NE()
 										move(West)
 										move(North)
-										h = get_time() + 0.2700 > DL and spawn_drone(hlp, TFS, TMS, TRS, 5, 7, 7)
+										h = get_time() + 0.4500 > DL and spawn_drone(hlp, TFS, TMS, TRS, 4, 8, 8)
 										if h:
-											own(TFS, TMS, TRS, 5, 6, DL)
+											own(TFS, TMS, TRS, 4, 7, DL)
 										else:
 											fSW_NE()
 											move(West)
 											move(North)
-											fSW_NE()
-											move(West)
-											move(North)
-											fsSW_NE()
-					if tl + 0.9676 > hb + 2.6:
+											h = get_time() + 0.3600 > DL and spawn_drone(hlp, TFS, TMS, TRS, 5, 8, 8)
+											if h:
+												own(TFS, TMS, TRS, 5, 7, DL)
+											else:
+												fSW_NE()
+												move(West)
+												move(North)
+												h = get_time() + 0.2700 > DL and spawn_drone(hlp, TFS, TMS, TRS, 6, 8, 8)
+												if h:
+													own(TFS, TMS, TRS, 6, 7, DL)
+												else:
+													fSW_NE()
+													move(West)
+													move(North)
+													fSW_NE()
+													move(West)
+													move(North)
+													fsSW_NE()
+						if tl + 0.9676 > hb + 2.56:
+							wuT = tl + 0.9676
+							while get_time() < wuT:
+								pass
+					spawn_drone(w20)
+					move(West)
+					move(West)
+					move(North)
+					move(North)
+					till()
+					plant(Entities.Cactus)
+					move(South)
+					till()
+					plant(Entities.Cactus)
+					move(East)
+					till()
+					plant(Entities.Cactus)
+					move(South)
+					plant(Entities.Cactus)
+					move(West)
+					till()
+					plant(Entities.Cactus)
+					move(West)
+					till()
+					plant(Entities.Cactus)
+					move(West)
+					till()
+					plant(Entities.Cactus)
+					move(North)
+					till()
+					plant(Entities.Cactus)
+					if measure() < measure(South):
+						swap(South)
+					move(West)
+					till()
+					plant(Entities.Cactus)
+					move(North)
+					till()
+					plant(Entities.Cactus)
+					move(West)
+					till()
+					plant(Entities.Cactus)
+					move(North)
+					till()
+					plant(Entities.Cactus)
+					move(West)
+					move(South)
+					till()
+					plant(Entities.Cactus)
+					move(North)
+					till()
+					plant(Entities.Cactus)
+					move(North)
+					till()
+					plant(Entities.Cactus)
+					move(West)
+					move(South)
+					till()
+					plant(Entities.Cactus)
+					move(North)
+					till()
+					plant(Entities.Cactus)
+					move(North)
+					till()
+					plant(Entities.Cactus)
+					move(West)
+					move(South)
+					till()
+					plant(Entities.Cactus)
+					move(North)
+					till()
+					plant(Entities.Cactus)
+					move(North)
+					till()
+					plant(Entities.Cactus)
+					move(West)
+					move(South)
+					till()
+					plant(Entities.Cactus)
+					move(North)
+					till()
+					plant(Entities.Cactus)
+					move(North)
+					till()
+					plant(Entities.Cactus)
+					tl = get_time()
+					move(West)
+					fsSW_NE()
+					move(East)
+					move(South)
+					fsSW_NE()
+					move(East)
+					move(South)
+					fSW_NE()
+					move(East)
+					move(South)
+					fSW_NE()
+					move(East)
+					move(South)
+					fSW_NE()
+					move(East)
+					move(South)
+					fSW_NE()
+					move(East)
+					move(South)
+					fsW_NE()
+					move(East)
+					move(East)
+					move(East)
+					v3 = measure()
+					v1 = measure(South)
+					while v1 == None:
+						v1 = measure(South)
+					x6 = measure(North)
+					while x6 == None:
+						x6 = measure(North)
+					x5 = measure(East)
+					while x5 == None:
+						x5 = measure(East)
+					if not x6 >= v3 <= x5:
+						if x5 < x6:
+							swap(East)
+							q = x5
+							x5 = v3
+							v3 = q
+						else:
+							swap(North)
+							q = x6
+							x6 = v3
+							v3 = q
+					while v1 > v3:
+						swap(South)
+						q = v1
+						v1 = v3
+						v3 = q
+						if not x6 >= v3 <= x5:
+							if x5 < x6:
+								swap(East)
+								q = x5
+								x5 = v3
+								v3 = q
+							else:
+								swap(North)
+								q = x6
+								x6 = v3
+								v3 = q
+					move(South)
+					v0 = measure(West)
+					while v0 == None:
+						v0 = measure(West)
+					v2 = measure(East)
+					while v2 == None:
+						v2 = measure(East)
+					while True:
+						if v2 < v1:
+							swap(East)
+							q = v2
+							v2 = v1
+							v1 = q
+						elif v3 < v1 and not (x6 < v1 or x5 < v1):
+							swap(North)
+							q = v3
+							v3 = v1
+							v1 = q
+						elif v0 > v1:
+							swap(West)
+							q = v0
+							v0 = v1
+							v1 = q
+						else:
+							break
+					move(East)
+					x5 = measure(North)
+					if v1 > v2:
+						swap(West)
+						q = v1
+						v1 = v2
+						v2 = q
+					if x5 < v2:
+						swap(North)
+						q = x5
+						x5 = v2
+						v2 = q
+						if v1 > v2:
+							swap(West)
+							q = v1
+							v1 = v2
+							v2 = q
+					move(West)
+					if not v3 >= v1 <= v2:
+						if v2 < v3:
+							swap(East)
+							q = v2
+							v2 = v1
+							v1 = q
+						else:
+							swap(North)
+							q = v3
+							v3 = v1
+							v1 = q
+					while v0 > v1:
+						swap(West)
+						q = v0
+						v0 = v1
+						v1 = q
+						if not v3 >= v1 <= v2:
+							if v2 < v3:
+								swap(East)
+								q = v2
+								v2 = v1
+								v1 = q
+							else:
+								swap(North)
+								q = v3
+								v3 = v1
+								v1 = q
+					move(West)
+					x4 = measure(West)
+					while x4 == None:
+						x4 = measure(West)
+					if x4 > v0:
+						swap(West)
+						q = x4
+						x4 = v0
+						v0 = q
+					if v1 < v0:
+						swap(East)
+						q = v1
+						v1 = v0
+						v0 = q
+						if x4 > v0:
+							swap(West)
+							q = x4
+							x4 = v0
+							v0 = q
+					cur = 0
+					while True:
+						d0 = x4 > v0 or v0 > v1
+						d1 = v0 > v1 or v1 > v3 or v1 > v2
+						d2 = v1 > v2 or v2 > x5
+						d3 = v1 > v3 or v3 > x6 or v3 > x5
+						if cur == 0:
+							if d1:
+								move(East)
+								cur = 1
+							elif d2:
+								move(East)
+								move(East)
+								cur = 2
+							elif d3:
+								move(East)
+								move(North)
+								cur = 3
+							else:
+								break
+						elif cur == 1:
+							if d0:
+								move(West)
+								cur = 0
+							elif d2:
+								move(East)
+								cur = 2
+							elif d3:
+								move(North)
+								cur = 3
+							else:
+								break
+						elif cur == 2:
+							if d1:
+								move(West)
+								cur = 1
+							elif d0:
+								move(West)
+								move(West)
+								cur = 0
+							elif d3:
+								move(West)
+								move(North)
+								cur = 3
+							else:
+								break
+						elif cur == 3:
+							if d1:
+								move(South)
+								cur = 1
+							elif d0:
+								move(West)
+								move(South)
+								cur = 0
+							elif d2:
+								move(East)
+								move(South)
+								cur = 2
+							else:
+								break
+						if cur == 0:
+							x4 = measure(West)
+							if x4 > v0:
+								swap(West)
+								q = x4
+								x4 = v0
+								v0 = q
+							if v1 < v0:
+								swap(East)
+								q = v1
+								v1 = v0
+								v0 = q
+								if x4 > v0:
+									swap(West)
+									q = x4
+									x4 = v0
+									v0 = q
+						elif cur == 1:
+							if not v3 >= v1 <= v2:
+								if v2 < v3:
+									swap(East)
+									q = v2
+									v2 = v1
+									v1 = q
+								else:
+									swap(North)
+									q = v3
+									v3 = v1
+									v1 = q
+							while v0 > v1:
+								swap(West)
+								q = v0
+								v0 = v1
+								v1 = q
+								if not v3 >= v1 <= v2:
+									if v2 < v3:
+										swap(East)
+										q = v2
+										v2 = v1
+										v1 = q
+									else:
+										swap(North)
+										q = v3
+										v3 = v1
+										v1 = q
+						elif cur == 2:
+							x5 = measure(North)
+							if v1 > v2:
+								swap(West)
+								q = v1
+								v1 = v2
+								v2 = q
+							if x5 < v2:
+								swap(North)
+								q = x5
+								x5 = v2
+								v2 = q
+								if v1 > v2:
+									swap(West)
+									q = v1
+									v1 = v2
+									v2 = q
+						elif cur == 3:
+							x6 = measure(North)
+							x5 = measure(East)
+							if not x6 >= v3 <= x5:
+								if x5 < x6:
+									swap(East)
+									q = x5
+									x5 = v3
+									v3 = q
+								else:
+									swap(North)
+									q = x6
+									x6 = v3
+									v3 = q
+							while v1 > v3:
+								swap(South)
+								q = v1
+								v1 = v3
+								v3 = q
+								if not x6 >= v3 <= x5:
+									if x5 < x6:
+										swap(East)
+										q = x5
+										x5 = v3
+										v3 = q
+									else:
+										swap(North)
+										q = x6
+										x6 = v3
+										v3 = q
+					c = cur
+					e = tl + 0.9345
+					P = []
+					if c == 0:
+						if get_time() < e:
+							move(East)
+							if get_time() < e:
+								move(East)
+								if get_time() < e:
+									move(South)
+									if get_time() < e:
+										move(South)
+									else:
+										P.append((South,))
+								else:
+									P.append((South, South,))
+							else:
+								P.append((East, South, South,))
+						else:
+							P.append((East, East, South, South,))
+					elif c == 1:
+						if get_time() < e:
+							move(East)
+							if get_time() < e:
+								move(South)
+								if get_time() < e:
+									move(South)
+								else:
+									P.append((South,))
+							else:
+								P.append((South, South,))
+						else:
+							P.append((East, South, South,))
+					elif c == 2:
+						if get_time() < e:
+							move(South)
+							if get_time() < e:
+								move(South)
+							else:
+								P.append((South,))
+						else:
+							P.append((South, South,))
+					elif c == 3:
+						if get_time() < e:
+							move(East)
+							if get_time() < e:
+								move(South)
+								if get_time() < e:
+									move(South)
+									if get_time() < e:
+										move(South)
+									else:
+										P.append((South,))
+								else:
+									P.append((South, South,))
+							else:
+								P.append((South, South, South,))
+						else:
+							P.append((East, South, South, South,))
+					wuT = tl + 0.9676
+					while get_time() < wuT:
+						pass
+					if (get_time() // WDT) - num_items(Items.Water) >= NSIG:
+						if get_entity_type() == Entities.Cactus:
+							harvest()
+						else:
+							use_item(Items.Water)
+					else:
+						use_item(Items.Water)
+					for q in P:
+						for d in q:
+							move(d)
+					hb = 0
+					while num_items(Items.Cactus) <= 0:
+						hb = get_time()
+					plant(Entities.Cactus)
+					move(North)
+					plant(Entities.Cactus)
+					if measure() < measure(South):
+						swap(South)
+					move(West)
+					plant(Entities.Cactus)
+					move(West)
+					plant(Entities.Cactus)
+					move(West)
+					plant(Entities.Cactus)
+					swap(West)
+					plant(Entities.Cactus)
+					move(South)
+					plant(Entities.Cactus)
+					move(East)
+					plant(Entities.Cactus)
+					move(South)
+					plant(Entities.Cactus)
+					move(East)
+					plant(Entities.Cactus)
+					if measure() < measure(West):
+						swap(West)
+					move(South)
+					plant(Entities.Cactus)
+					if measure() > measure(North):
+						swap(North)
+					move(East)
+					plant(Entities.Cactus)
+					if measure() < measure(West):
+						swap(West)
+					move(South)
+					plant(Entities.Cactus)
+					swap(South)
+					plant(Entities.Cactus)
+					move(South)
+					move(South)
+					plant(Entities.Cactus)
+					swap(South)
+					plant(Entities.Cactus)
+					move(West)
+					plant(Entities.Cactus)
+					move(North)
+					plant(Entities.Cactus)
+					move(West)
+					tw = 0
+					if hb == 0:
+						if use_item(Items.Water, 4):
+							tw = 1
+					plant(Entities.Cactus)
+					tl = get_time()
+					if tw:
+						tl = tl - 0.0988
+					xcas(North, 1)
+					move(East)
+					v0 = measure()
+					x4 = measure(South)
+					while x4 == None:
+						x4 = measure(South)
+					x5 = measure(West)
+					while x5 == None:
+						x5 = measure(West)
+					v2 = measure(East)
+					while v2 == None:
+						v2 = measure(East)
+					if not x4 <= v0 >= x5:
+						if x5 > x4:
+							swap(West)
+							q = x5
+							x5 = v0
+							v0 = q
+						else:
+							swap(South)
+							q = x4
+							x4 = v0
+							v0 = q
+					while v2 < v0:
+						swap(East)
+						q = v2
+						v2 = v0
+						v0 = q
+						if not x4 <= v0 >= x5:
+							if x5 > x4:
+								swap(West)
+								q = x5
+								x5 = v0
+								v0 = q
+							else:
+								swap(South)
+								q = x4
+								x4 = v0
+								v0 = q
+					move(East)
+					v1 = measure(South)
+					while v1 == None:
+						v1 = measure(South)
+					v3 = measure(North)
+					while v3 == None:
+						v3 = measure(North)
+					while True:
+						if v1 > v2:
+							swap(South)
+							q = v1
+							v1 = v2
+							v2 = q
+						elif v0 > v2 and not (x4 > v2 or x5 > v2):
+							swap(West)
+							q = v0
+							v0 = v2
+							v2 = q
+						elif v3 < v2:
+							swap(North)
+							q = v3
+							v3 = v2
+							v2 = q
+						else:
+							break
+					move(South)
+					x6 = measure(South)
+					while x6 == None:
+						x6 = measure(South)
+					x4 = measure(West)
+					if not x6 <= v1 >= x4:
+						if x4 > x6:
+							swap(West)
+							q = x4
+							x4 = v1
+							v1 = q
+						else:
+							swap(South)
+							q = x6
+							x6 = v1
+							v1 = q
+					while v2 < v1:
+						swap(North)
+						q = v2
+						v2 = v1
+						v1 = q
+						if not x6 <= v1 >= x4:
+							if x4 > x6:
+								swap(West)
+								q = x4
+								x4 = v1
+								v1 = q
+							else:
+								swap(South)
+								q = x6
+								x6 = v1
+								v1 = q
+					move(North)
+					if not v1 <= v2 >= v0:
+						if v0 > v1:
+							swap(West)
+							q = v0
+							v0 = v2
+							v2 = q
+						else:
+							swap(South)
+							q = v1
+							v1 = v2
+							v2 = q
+					while v3 < v2:
+						swap(North)
+						q = v3
+						v3 = v2
+						v2 = q
+						if not v1 <= v2 >= v0:
+							if v0 > v1:
+								swap(West)
+								q = v0
+								v0 = v2
+								v2 = q
+							else:
+								swap(South)
+								q = v1
+								v1 = v2
+								v2 = q
+					move(North)
+					x7 = measure(North)
+					while x7 == None:
+						x7 = measure(North)
+					if v2 > v3:
+						swap(South)
+						q = v2
+						v2 = v3
+						v3 = q
+					if x7 < v3:
+						swap(North)
+						q = x7
+						x7 = v3
+						v3 = q
+						if v2 > v3:
+							swap(South)
+							q = v2
+							v2 = v3
+							v3 = q
+					cur = 3
+					while True:
+						d0 = x4 > v0 or x5 > v0 or v0 > v2
+						d1 = x6 > v1 or x4 > v1 or v1 > v2
+						d2 = v1 > v2 or v0 > v2 or v2 > v3
+						d3 = v2 > v3 or v3 > x7
+						if cur == 0:
+							if d2:
+								move(East)
+								cur = 2
+							elif d1:
+								move(East)
+								move(South)
+								cur = 1
+							elif d3:
+								move(East)
+								move(North)
+								cur = 3
+							else:
+								break
+						elif cur == 1:
+							if d2:
+								move(North)
+								cur = 2
+							elif d0:
+								move(West)
+								move(North)
+								cur = 0
+							elif d3:
+								move(North)
+								move(North)
+								cur = 3
+							else:
+								break
+						elif cur == 2:
+							if d1:
+								move(South)
+								cur = 1
+							elif d0:
+								move(West)
+								cur = 0
+							elif d3:
+								move(North)
+								cur = 3
+							else:
+								break
+						elif cur == 3:
+							if d2:
+								move(South)
+								cur = 2
+							elif d1:
+								move(South)
+								move(South)
+								cur = 1
+							elif d0:
+								move(West)
+								move(South)
+								cur = 0
+							else:
+								break
+						if cur == 0:
+							x4 = measure(South)
+							x5 = measure(West)
+							if not x4 <= v0 >= x5:
+								if x5 > x4:
+									swap(West)
+									q = x5
+									x5 = v0
+									v0 = q
+								else:
+									swap(South)
+									q = x4
+									x4 = v0
+									v0 = q
+							while v2 < v0:
+								swap(East)
+								q = v2
+								v2 = v0
+								v0 = q
+								if not x4 <= v0 >= x5:
+									if x5 > x4:
+										swap(West)
+										q = x5
+										x5 = v0
+										v0 = q
+									else:
+										swap(South)
+										q = x4
+										x4 = v0
+										v0 = q
+						elif cur == 1:
+							x6 = measure(South)
+							x4 = measure(West)
+							if not x6 <= v1 >= x4:
+								if x4 > x6:
+									swap(West)
+									q = x4
+									x4 = v1
+									v1 = q
+								else:
+									swap(South)
+									q = x6
+									x6 = v1
+									v1 = q
+							while v2 < v1:
+								swap(North)
+								q = v2
+								v2 = v1
+								v1 = q
+								if not x6 <= v1 >= x4:
+									if x4 > x6:
+										swap(West)
+										q = x4
+										x4 = v1
+										v1 = q
+									else:
+										swap(South)
+										q = x6
+										x6 = v1
+										v1 = q
+						elif cur == 2:
+							if not v1 <= v2 >= v0:
+								if v0 > v1:
+									swap(West)
+									q = v0
+									v0 = v2
+									v2 = q
+								else:
+									swap(South)
+									q = v1
+									v1 = v2
+									v2 = q
+							while v3 < v2:
+								swap(North)
+								q = v3
+								v3 = v2
+								v2 = q
+								if not v1 <= v2 >= v0:
+									if v0 > v1:
+										swap(West)
+										q = v0
+										v0 = v2
+										v2 = q
+									else:
+										swap(South)
+										q = v1
+										v1 = v2
+										v2 = q
+						elif cur == 3:
+							x7 = measure(North)
+							if v2 > v3:
+								swap(South)
+								q = v2
+								v2 = v3
+								v3 = q
+							if x7 < v3:
+								swap(North)
+								q = x7
+								x7 = v3
+								v3 = q
+								if v2 > v3:
+									swap(South)
+									q = v2
+									v2 = v3
+									v3 = q
+					if cur == 1:
+						move(West)
+						move(West)
+						move(North)
+						move(North)
+						move(North)
+						move(North)
+						move(North)
+					elif cur == 2:
+						move(West)
+						move(West)
+						move(North)
+						move(North)
+						move(North)
+						move(North)
+					elif cur == 3:
+						move(West)
+						move(West)
+						move(North)
+						move(North)
+						move(North)
+					else:
+						move(West)
+						move(North)
+						move(North)
+						move(North)
+						move(North)
+					v0 = measure()
+					x4 = measure(South)
+					while x4 == None:
+						x4 = measure(South)
+					x5 = measure(West)
+					while x5 == None:
+						x5 = measure(West)
+					v2 = measure(North)
+					while v2 == None:
+						v2 = measure(North)
+					if not x4 <= v0 >= x5:
+						if x5 > x4:
+							swap(West)
+							q = x5
+							x5 = v0
+							v0 = q
+						else:
+							swap(South)
+							q = x4
+							x4 = v0
+							v0 = q
+					while v2 < v0:
+						swap(North)
+						q = v2
+						v2 = v0
+						v0 = q
+						if not x4 <= v0 >= x5:
+							if x5 > x4:
+								swap(West)
+								q = x5
+								x5 = v0
+								v0 = q
+							else:
+								swap(South)
+								q = x4
+								x4 = v0
+								v0 = q
+					move(North)
+					v1 = measure(West)
+					while v1 == None:
+						v1 = measure(West)
+					v3 = measure(East)
+					while v3 == None:
+						v3 = measure(East)
+					while True:
+						if v1 > v2:
+							swap(West)
+							q = v1
+							v1 = v2
+							v2 = q
+						elif v0 > v2 and not (x4 > v2 or x5 > v2):
+							swap(South)
+							q = v0
+							v0 = v2
+							v2 = q
+						elif v3 < v2:
+							swap(East)
+							q = v3
+							v3 = v2
+							v2 = q
+						else:
+							break
+					move(West)
+					x5 = measure(South)
+					x6 = measure(West)
+					while x6 == None:
+						x6 = measure(West)
+					if not x5 <= v1 >= x6:
+						if x6 > x5:
+							swap(West)
+							q = x6
+							x6 = v1
+							v1 = q
+						else:
+							swap(South)
+							q = x5
+							x5 = v1
+							v1 = q
+					while v2 < v1:
+						swap(East)
+						q = v2
+						v2 = v1
+						v1 = q
+						if not x5 <= v1 >= x6:
+							if x6 > x5:
+								swap(West)
+								q = x6
+								x6 = v1
+								v1 = q
+							else:
+								swap(South)
+								q = x5
+								x5 = v1
+								v1 = q
+					move(East)
+					if not v0 <= v2 >= v1:
+						if v1 > v0:
+							swap(West)
+							q = v1
+							v1 = v2
+							v2 = q
+						else:
+							swap(South)
+							q = v0
+							v0 = v2
+							v2 = q
+					while v3 < v2:
+						swap(East)
+						q = v3
+						v3 = v2
+						v2 = q
+						if not v0 <= v2 >= v1:
+							if v1 > v0:
+								swap(West)
+								q = v1
+								v1 = v2
+								v2 = q
+							else:
+								swap(South)
+								q = v0
+								v0 = v2
+								v2 = q
+					move(East)
+					x7 = measure(East)
+					while x7 == None:
+						x7 = measure(East)
+					if v2 > v3:
+						swap(West)
+						q = v2
+						v2 = v3
+						v3 = q
+					if x7 < v3:
+						swap(East)
+						q = x7
+						x7 = v3
+						v3 = q
+						if v2 > v3:
+							swap(West)
+							q = v2
+							v2 = v3
+							v3 = q
+					cur = 3
+					while True:
+						d0 = x4 > v0 or x5 > v0 or v0 > v2
+						d1 = x5 > v1 or x6 > v1 or v1 > v2
+						d2 = v0 > v2 or v1 > v2 or v2 > v3
+						d3 = v2 > v3 or v3 > x7
+						if cur == 0:
+							if d2:
+								move(North)
+								cur = 2
+							elif d1:
+								move(West)
+								move(North)
+								cur = 1
+							elif d3:
+								move(East)
+								move(North)
+								cur = 3
+							else:
+								break
+						elif cur == 1:
+							if d2:
+								move(East)
+								cur = 2
+							elif d0:
+								move(East)
+								move(South)
+								cur = 0
+							elif d3:
+								move(East)
+								move(East)
+								cur = 3
+							else:
+								break
+						elif cur == 2:
+							if d0:
+								move(South)
+								cur = 0
+							elif d1:
+								move(West)
+								cur = 1
+							elif d3:
+								move(East)
+								cur = 3
+							else:
+								break
+						elif cur == 3:
+							if d2:
+								move(West)
+								cur = 2
+							elif d0:
+								move(West)
+								move(South)
+								cur = 0
+							elif d1:
+								move(West)
+								move(West)
+								cur = 1
+							else:
+								break
+						if cur == 0:
+							x4 = measure(South)
+							x5 = measure(West)
+							if not x4 <= v0 >= x5:
+								if x5 > x4:
+									swap(West)
+									q = x5
+									x5 = v0
+									v0 = q
+								else:
+									swap(South)
+									q = x4
+									x4 = v0
+									v0 = q
+							while v2 < v0:
+								swap(North)
+								q = v2
+								v2 = v0
+								v0 = q
+								if not x4 <= v0 >= x5:
+									if x5 > x4:
+										swap(West)
+										q = x5
+										x5 = v0
+										v0 = q
+									else:
+										swap(South)
+										q = x4
+										x4 = v0
+										v0 = q
+						elif cur == 1:
+							x5 = measure(South)
+							x6 = measure(West)
+							if not x5 <= v1 >= x6:
+								if x6 > x5:
+									swap(West)
+									q = x6
+									x6 = v1
+									v1 = q
+								else:
+									swap(South)
+									q = x5
+									x5 = v1
+									v1 = q
+							while v2 < v1:
+								swap(East)
+								q = v2
+								v2 = v1
+								v1 = q
+								if not x5 <= v1 >= x6:
+									if x6 > x5:
+										swap(West)
+										q = x6
+										x6 = v1
+										v1 = q
+									else:
+										swap(South)
+										q = x5
+										x5 = v1
+										v1 = q
+						elif cur == 2:
+							if not v0 <= v2 >= v1:
+								if v1 > v0:
+									swap(West)
+									q = v1
+									v1 = v2
+									v2 = q
+								else:
+									swap(South)
+									q = v0
+									v0 = v2
+									v2 = q
+							while v3 < v2:
+								swap(East)
+								q = v3
+								v3 = v2
+								v2 = q
+								if not v0 <= v2 >= v1:
+									if v1 > v0:
+										swap(West)
+										q = v1
+										v1 = v2
+										v2 = q
+									else:
+										swap(South)
+										q = v0
+										v0 = v2
+										v2 = q
+						elif cur == 3:
+							x7 = measure(East)
+							if v2 > v3:
+								swap(West)
+								q = v2
+								v2 = v3
+								v3 = q
+							if x7 < v3:
+								swap(East)
+								q = x7
+								x7 = v3
+								v3 = q
+								if v2 > v3:
+									swap(West)
+									q = v2
+									v2 = v3
+									v3 = q
+					if tl + 0.9676 > hb + 2.56:
 						wuT = tl + 0.9676
 						while get_time() < wuT:
 							pass
-				spawn_drone(w24)
-				move(West)
-				move(West)
-				move(West)
-				move(West)
-				move(West)
-				move(West)
-				move(West)
-				move(West)
-				move(West)
-				move(West)
-				move(West)
-				move(South)
-				till()
-				plant(Entities.Cactus)
-				move(South)
-				move(South)
-				move(South)
-				move(South)
-				move(South)
-				move(South)
-				move(South)
-				move(South)
-				move(South)
-				move(South)
-				move(South)
-				move(South)
-				move(South)
+				spawn_drone(w14)
+				def w6():
+					move(East)
+					move(East)
+					move(East)
+					move(East)
+					move(East)
+					move(East)
+					move(East)
+					move(East)
+					move(East)
+					move(South)
+					till()
+					plant(Entities.Cactus)
+					move(North)
+					move(North)
+					move(North)
+					move(North)
+					move(North)
+					move(North)
+					move(North)
+					move(North)
+					move(North)
+					till()
+					move(East)
+					move(East)
+					till()
+					plant(Entities.Cactus)
+					move(North)
+					till()
+					plant(Entities.Cactus)
+					move(North)
+					till()
+					plant(Entities.Cactus)
+					move(West)
+					move(South)
+					till()
+					plant(Entities.Cactus)
+					move(North)
+					till()
+					plant(Entities.Cactus)
+					move(North)
+					till()
+					plant(Entities.Cactus)
+					move(West)
+					move(South)
+					till()
+					plant(Entities.Cactus)
+					move(North)
+					till()
+					plant(Entities.Cactus)
+					move(North)
+					till()
+					plant(Entities.Cactus)
+					move(West)
+					move(South)
+					till()
+					plant(Entities.Cactus)
+					move(North)
+					till()
+					plant(Entities.Cactus)
+					move(North)
+					till()
+					plant(Entities.Cactus)
+					move(West)
+					move(South)
+					till()
+					plant(Entities.Cactus)
+					move(North)
+					till()
+					plant(Entities.Cactus)
+					move(North)
+					till()
+					plant(Entities.Cactus)
+					move(West)
+					move(South)
+					till()
+					plant(Entities.Cactus)
+					move(North)
+					till()
+					plant(Entities.Cactus)
+					move(North)
+					till()
+					plant(Entities.Cactus)
+					move(West)
+					move(South)
+					till()
+					plant(Entities.Cactus)
+					move(North)
+					till()
+					plant(Entities.Cactus)
+					move(North)
+					till()
+					plant(Entities.Cactus)
+					tl = get_time()
+					move(South)
+					fsSW_NE()
+					move(East)
+					move(South)
+					fSW_NE()
+					move(East)
+					move(South)
+					fSW_NE()
+					move(East)
+					move(South)
+					fSW_NE()
+					move(East)
+					move(South)
+					fSW_NE()
+					move(East)
+					move(South)
+					fSW_NE()
+					move(East)
+					move(South)
+					fsSW_NE()
+					wuT = tl + 0.9676
+					while get_time() < wuT:
+						pass
+					if (get_time() // WDT) - num_items(Items.Water) >= NSIG:
+						if get_entity_type() == Entities.Cactus:
+							harvest()
+						else:
+							use_item(Items.Water)
+					else:
+						use_item(Items.Water)
+					hb = 0
+					while num_items(Items.Cactus) <= 0:
+						hb = get_time()
+					plant(Entities.Cactus)
+					move(North)
+					plant(Entities.Cactus)
+					move(West)
+					plant(Entities.Cactus)
+					swap(South)
+					pkB(None)
+					pkB(East)
+					pkB(East)
+					pkB(East)
+					pkB(East)
+					pkB(East)
+					pkA(East, North)
+					move(West)
+					plant(Entities.Cactus)
+					move(North)
+					tw = 0
+					if hb == 0:
+						if use_item(Items.Water, 4):
+							tw = 1
+					plant(Entities.Cactus)
+					tl = get_time()
+					if tw:
+						tl = tl - 0.0988
+					DL = tl + 0.9676
+					if DL < hb + 2.56:
+						DL = hb + 2.56
+					TFS = (fsSW_E, fsSW_NE, fsSW_NE, fsSW_NE, fsSW_NE, fsSW_NE, fsSW_NE, fsSW_NE, fsSW_NE)
+					TMS = ((East, South), (East, South), (East, South), (East, South), (East, South), (East, South), (East, South), (East, South))
+					TRS = ((North, West), (North, West), (North, West), (North, West), (North, West), (North, West), (North, West), (North, West))
+					h = get_time() + 0.8100 > DL and spawn_drone(hlp, TFS, TMS, TRS, 0, 7, 8)
+					if h:
+						own(TFS, TMS, TRS, 0, 6, DL)
+					else:
+						fsSW_E()
+						move(East)
+						move(South)
+						h = get_time() + 0.7200 > DL and spawn_drone(hlp, TFS, TMS, TRS, 1, 7, 8)
+						if h:
+							own(TFS, TMS, TRS, 1, 6, DL)
+						else:
+							fSW_NE()
+							move(East)
+							move(South)
+							h = get_time() + 0.6300 > DL and spawn_drone(hlp, TFS, TMS, TRS, 2, 7, 8)
+							if h:
+								own(TFS, TMS, TRS, 2, 6, DL)
+							else:
+								fSW_NE()
+								move(East)
+								move(South)
+								h = get_time() + 0.5400 > DL and spawn_drone(hlp, TFS, TMS, TRS, 3, 7, 8)
+								if h:
+									own(TFS, TMS, TRS, 3, 6, DL)
+								else:
+									fSW_NE()
+									move(East)
+									move(South)
+									h = get_time() + 0.4500 > DL and spawn_drone(hlp, TFS, TMS, TRS, 4, 8, 8)
+									if h:
+										own(TFS, TMS, TRS, 4, 7, DL)
+									else:
+										fSW_NE()
+										move(East)
+										move(South)
+										h = get_time() + 0.3600 > DL and spawn_drone(hlp, TFS, TMS, TRS, 5, 8, 8)
+										if h:
+											own(TFS, TMS, TRS, 5, 7, DL)
+										else:
+											fSW_NE()
+											move(East)
+											move(South)
+											h = get_time() + 0.2700 > DL and spawn_drone(hlp, TFS, TMS, TRS, 6, 8, 8)
+											if h:
+												own(TFS, TMS, TRS, 6, 7, DL)
+											else:
+												fSW_NE()
+												move(East)
+												move(South)
+												fSW_NE()
+												move(East)
+												move(South)
+												fsSW_NE()
+					if tl + 0.9676 > hb + 2.56:
+						wuT = tl + 0.9676
+						while get_time() < wuT:
+							pass
+				spawn_drone(w6)
+				move(East)
+				move(East)
+				move(East)
+				move(East)
+				move(East)
+				move(East)
+				move(East)
+				move(East)
+				move(East)
+				move(East)
 				till()
 				plant(Entities.Cactus)
 				move(East)
+				move(East)
+				move(East)
+				move(South)
+				move(South)
+				move(South)
+				move(South)
+				move(South)
+				move(South)
+				move(South)
+				move(South)
+				till()
+				plant(Entities.Cactus)
+				move(West)
+				move(South)
+				till()
+				plant(Entities.Cactus)
 				move(North)
 				till()
 				plant(Entities.Cactus)
-				move(South)
-				till()
-				plant(Entities.Cactus)
-				move(South)
-				till()
-				plant(Entities.Cactus)
-				move(East)
 				move(North)
 				till()
 				plant(Entities.Cactus)
+				move(West)
 				move(South)
 				till()
 				plant(Entities.Cactus)
-				move(South)
-				till()
-				plant(Entities.Cactus)
-				move(East)
 				move(North)
 				till()
 				plant(Entities.Cactus)
-				move(South)
-				till()
-				plant(Entities.Cactus)
-				move(South)
-				till()
-				plant(Entities.Cactus)
-				move(East)
 				move(North)
 				till()
 				plant(Entities.Cactus)
+				move(West)
 				move(South)
 				till()
 				plant(Entities.Cactus)
-				move(South)
-				till()
-				plant(Entities.Cactus)
-				move(East)
 				move(North)
 				till()
 				plant(Entities.Cactus)
-				move(South)
-				till()
-				plant(Entities.Cactus)
-				move(South)
-				till()
-				plant(Entities.Cactus)
-				move(East)
 				move(North)
 				till()
 				plant(Entities.Cactus)
+				move(West)
 				move(South)
 				till()
 				plant(Entities.Cactus)
+				move(North)
+				till()
+				plant(Entities.Cactus)
+				move(North)
+				till()
+				plant(Entities.Cactus)
+				move(West)
 				move(South)
 				till()
 				plant(Entities.Cactus)
-				move(East)
+				move(North)
+				till()
+				plant(Entities.Cactus)
+				move(North)
+				till()
+				plant(Entities.Cactus)
+				move(West)
+				move(South)
+				till()
+				plant(Entities.Cactus)
+				move(North)
+				till()
+				plant(Entities.Cactus)
+				move(North)
+				till()
+				plant(Entities.Cactus)
+				move(West)
+				move(South)
+				till()
+				plant(Entities.Cactus)
 				move(North)
 				till()
 				plant(Entities.Cactus)
 				tl = get_time()
-				move(South)
-				till()
-				use_item(Items.Water, 4)
-				plant(Entities.Cactus)
 				fsSW_NE()
-				move(West)
-				move(North)
+				move(East)
+				move(South)
 				fSW_NE()
-				move(West)
-				move(North)
+				move(East)
+				move(South)
 				fSW_NE()
-				move(West)
-				move(North)
+				move(East)
+				move(South)
 				fSW_NE()
-				move(West)
-				move(North)
+				move(East)
+				move(South)
 				fSW_NE()
-				move(West)
-				move(North)
+				move(East)
+				move(South)
 				fSW_NE()
-				move(West)
-				move(North)
+				move(East)
+				move(South)
 				fsSW_NE()
 				e = tl + 0.9345
 				P = []
 				if get_time() < e:
-					move(East)
+					move(South)
+					if get_time() < e:
+						move(South)
+						if get_time() < e:
+							move(South)
+							if get_time() < e:
+								move(South)
+								if get_time() < e:
+									move(South)
+								else:
+									P.append((South,))
+							else:
+								P.append((South, South,))
+						else:
+							P.append((South, South, South,))
+					else:
+						P.append((South, South, South, South,))
 				else:
-					P.append((East,))
+					P.append((South, South, South, South, South,))
 				wuT = tl + 0.9676
 				while get_time() < wuT:
 					pass
@@ -4198,29 +3061,28 @@ def w0():
 				hb = 0
 				while num_items(Items.Cactus) <= 0:
 					hb = get_time()
+					if (get_time() // WDT) - num_items(Items.Water) >= NSIG + 1:
+						harvest()
+				while num_items(Items.Cactus) <= 0:
+					hb = get_time()
 				plant(Entities.Cactus)
-				move(South)
+				move(East)
+				plant(Entities.Cactus)
+				swap(North)
 				pkC(None)
 				pkC(West)
 				pkC(West)
 				pkC(West)
 				pkC(West)
 				pkC(West)
+				pkC(West)
 				pkA(West, South)
-				move(East)
-				plant(Entities.Cactus)
-				move(South)
-				tw = 0
-				if get_time() > 5.92:
-					if use_item(Items.Water, 4):
-						tw = 1
-				plant(Entities.Cactus)
 				tl = get_time()
-				if tw:
-					tl = tl - 0.0988
+				if use_item(Items.Water, 4):
+					tl = get_time() - 0.0988
 				DL = tl + 0.9676
-				if DL < hb + 2.6:
-					DL = hb + 2.6
+				if DL < hb + 2.56:
+					DL = hb + 2.56
 				TFS = (fsSW_NE, fsSW_NE, fsSW_NE, fsSW_NE, fsSW_NE, fsSW_NE, fsSW_NE, fsSW_NE)
 				TMS = ((West, North), (West, North), (West, North), (West, North), (West, North), (West, North), (West, North))
 				TRS = ((South, East), (South, East), (South, East), (South, East), (South, East), (South, East), (South, East))
@@ -4270,695 +3132,216 @@ def w0():
 										move(West)
 										move(North)
 										fsSW_NE()
-				if tl + 0.9676 > hb + 2.6:
+				if tl + 0.9676 > hb + 2.56:
 					wuT = tl + 0.9676
 					while get_time() < wuT:
 						pass
-			spawn_drone(w23)
-			def w18():
-				move(East)
-				move(East)
-				move(East)
-				move(East)
-				till()
-				plant(Entities.Cactus)
-				move(East)
-				move(East)
-				move(South)
-				till()
-				plant(Entities.Cactus)
-				move(West)
-				move(South)
-				till()
-				plant(Entities.Cactus)
-				move(North)
-				till()
-				plant(Entities.Cactus)
-				move(West)
-				till()
-				plant(Entities.Cactus)
-				move(West)
-				till()
-				plant(Entities.Cactus)
-				move(West)
-				move(West)
-				till()
-				plant(Entities.Cactus)
-				move(East)
-				till()
-				plant(Entities.Cactus)
-				move(South)
-				till()
-				plant(Entities.Cactus)
-				move(East)
-				till()
-				plant(Entities.Cactus)
-				move(South)
-				till()
-				plant(Entities.Cactus)
-				move(East)
-				till()
-				plant(Entities.Cactus)
-				if measure() < measure(West):
-					swap(West)
-				move(South)
-				till()
-				plant(Entities.Cactus)
-				move(South)
-				till()
-				plant(Entities.Cactus)
-				move(East)
-				move(North)
-				till()
-				plant(Entities.Cactus)
-				move(South)
-				till()
-				plant(Entities.Cactus)
-				move(South)
-				till()
-				plant(Entities.Cactus)
-				move(East)
-				move(North)
-				till()
-				plant(Entities.Cactus)
-				move(South)
-				till()
-				plant(Entities.Cactus)
-				move(South)
-				till()
-				plant(Entities.Cactus)
-				move(East)
-				move(North)
-				till()
-				plant(Entities.Cactus)
-				move(South)
-				till()
-				plant(Entities.Cactus)
-				move(South)
-				till()
-				plant(Entities.Cactus)
-				tl = get_time()
-				move(North)
-				fsSW_NE()
-				move(West)
-				move(North)
-				fSW_NE()
-				move(West)
-				move(North)
-				fSW_NE()
-				move(West)
-				move(North)
-				fsS_NE()
-				move(West)
-				move(North)
-				move(North)
-				wk = [0, 1, 2, 3, 4]
-				cur = 0
-				qi = 0
-				qn = 5
-				q0 = True
-				q1 = True
-				q2 = True
-				q3 = True
-				q4 = True
-				q0 = False
-				while True:
-					v = measure()
-					ja = measure(South)
-					while ja == None:
-						ja = measure(South)
-					jb = measure(West)
-					while jb == None:
-						jb = measure(West)
-					if not ja <= v >= jb:
-						if jb > ja:
-							swap(West)
-							v = measure()
-						else:
-							swap(South)
-							v = measure()
-					ja = measure(North)
-					while ja == None:
-						ja = measure(North)
-					if ja >= v:
-						break
-					swap(North)
-					if not q2:
-						wk.append(2)
-						qn += 1
-						q2 = True
-					while True:
-						v = measure()
-						ja = measure(South)
-						jb = measure(West)
-						if not ja <= v >= jb:
-							if jb > ja:
-								swap(West)
-								v = measure()
-							else:
-								swap(South)
-								v = measure()
-						ja = measure(North)
-						if ja >= v:
-							break
-						swap(North)
-						if not q2:
-							wk.append(2)
-							qn += 1
-							q2 = True
-					break
-				q1 = False
-				move(West)
-				move(North)
-				while True:
-					v = measure()
-					ja = measure(South)
-					while ja == None:
-						ja = measure(South)
-					jb = measure(West)
-					while jb == None:
-						jb = measure(West)
-					if not ja <= v >= jb:
-						if jb > ja:
-							swap(West)
-							v = measure()
-						else:
-							swap(South)
-							v = measure()
-					ja = measure(East)
-					while ja == None:
-						ja = measure(East)
-					if ja >= v:
-						break
-					swap(East)
-					if not q2:
-						wk.append(2)
-						qn += 1
-						q2 = True
-					while True:
-						v = measure()
-						ja = measure(South)
-						jb = measure(West)
-						if not ja <= v >= jb:
-							if jb > ja:
-								swap(West)
-								v = measure()
-							else:
-								swap(South)
-								v = measure()
-						ja = measure(East)
-						if ja >= v:
-							break
-						swap(East)
-						if not q2:
-							wk.append(2)
-							qn += 1
-							q2 = True
-					break
-				q2 = False
-				move(East)
-				while True:
-					v = measure()
-					ja = measure(South)
-					while ja == None:
-						ja = measure(South)
-					jb = measure(West)
-					while jb == None:
-						jb = measure(West)
-					if not ja <= v >= jb:
-						if jb > ja:
-							swap(West)
-							if not q1:
-								wk.append(1)
-								qn += 1
-								q1 = True
-							v = measure()
-						else:
-							swap(South)
-							if not q0:
-								wk.append(0)
-								qn += 1
-								q0 = True
-							v = measure()
-					ja = measure(East)
-					while ja == None:
-						ja = measure(East)
-					if ja >= v:
-						break
-					swap(East)
-					if not q3:
-						wk.append(3)
-						qn += 1
-						q3 = True
-					while True:
-						v = measure()
-						ja = measure(South)
-						jb = measure(West)
-						if not ja <= v >= jb:
-							if jb > ja:
-								swap(West)
-								if not q1:
-									wk.append(1)
-									qn += 1
-									q1 = True
-								v = measure()
-							else:
-								swap(South)
-								if not q0:
-									wk.append(0)
-									qn += 1
-									q0 = True
-								v = measure()
-						ja = measure(East)
-						if ja >= v:
-							break
-						swap(East)
-						if not q3:
-							wk.append(3)
-							qn += 1
-							q3 = True
-					break
-				q3 = False
-				move(East)
-				while True:
-					v = measure()
-					ja = measure(West)
-					while ja == None:
-						ja = measure(West)
-					if ja > v:
-						swap(West)
-						if not q2:
-							wk.append(2)
-							qn += 1
-							q2 = True
-						v = measure()
-					ja = measure(East)
-					while ja == None:
-						ja = measure(East)
-					if ja >= v:
-						break
-					swap(East)
-					if not q4:
-						wk.append(4)
-						qn += 1
-						q4 = True
-					while True:
-						v = measure()
-						ja = measure(West)
-						if ja > v:
-							swap(West)
-							if not q2:
-								wk.append(2)
-								qn += 1
-								q2 = True
-							v = measure()
-						ja = measure(East)
-						if ja >= v:
-							break
-						swap(East)
-						if not q4:
-							wk.append(4)
-							qn += 1
-							q4 = True
-					break
-				q4 = False
-				move(East)
-				while True:
-					v = measure()
-					ja = measure(South)
-					while ja == None:
-						ja = measure(South)
-					jb = measure(West)
-					while jb == None:
-						jb = measure(West)
-					if not ja <= v >= jb:
-						if jb > ja:
-							swap(West)
-							if not q3:
-								wk.append(3)
-								qn += 1
-								q3 = True
-							v = measure()
-						else:
-							swap(South)
-							v = measure()
-					ja = measure(East)
-					while ja == None:
-						ja = measure(East)
-					if ja >= v:
-						break
-					swap(East)
-					while True:
-						v = measure()
-						ja = measure(South)
-						jb = measure(West)
-						if not ja <= v >= jb:
-							if jb > ja:
-								swap(West)
-								if not q3:
-									wk.append(3)
-									qn += 1
-									q3 = True
-								v = measure()
-							else:
-								swap(South)
-								v = measure()
-						ja = measure(East)
-						if ja >= v:
-							break
-						swap(East)
-					break
-				cur = 4
-				qi = 5
-				while qi < qn:
-					cx = wk[qi]
-					qi += 1
-					if cx == 0:
-						q0 = False
-						if cur == 1:
-							move(East)
-							move(South)
-						elif cur == 2:
-							move(South)
-						elif cur == 3:
-							move(West)
-							move(South)
-						elif cur == 4:
-							move(West)
-							move(West)
-							move(South)
-						cur = 0
-						while True:
-							v = measure()
-							ja = measure(South)
-							jb = measure(West)
-							if not ja <= v >= jb:
-								if jb > ja:
-									swap(West)
-									v = measure()
-								else:
-									swap(South)
-									v = measure()
-							ja = measure(North)
-							if ja >= v:
-								break
-							swap(North)
-							if not q2:
-								wk.append(2)
-								qn += 1
-								q2 = True
-					elif cx == 1:
-						q1 = False
-						if cur == 0:
-							move(West)
-							move(North)
-						elif cur == 2:
-							move(West)
-						elif cur == 3:
-							move(West)
-							move(West)
-						elif cur == 4:
-							move(West)
-							move(West)
-							move(West)
-						cur = 1
-						while True:
-							v = measure()
-							ja = measure(South)
-							jb = measure(West)
-							if not ja <= v >= jb:
-								if jb > ja:
-									swap(West)
-									v = measure()
-								else:
-									swap(South)
-									v = measure()
-							ja = measure(East)
-							if ja >= v:
-								break
-							swap(East)
-							if not q2:
-								wk.append(2)
-								qn += 1
-								q2 = True
-					elif cx == 2:
-						q2 = False
-						if cur == 0:
-							move(North)
-						elif cur == 1:
-							move(East)
-						elif cur == 3:
-							move(West)
-						elif cur == 4:
-							move(West)
-							move(West)
-						cur = 2
-						while True:
-							v = measure()
-							ja = measure(South)
-							jb = measure(West)
-							if not ja <= v >= jb:
-								if jb > ja:
-									swap(West)
-									if not q1:
-										wk.append(1)
-										qn += 1
-										q1 = True
-									v = measure()
-								else:
-									swap(South)
-									if not q0:
-										wk.append(0)
-										qn += 1
-										q0 = True
-									v = measure()
-							ja = measure(East)
-							if ja >= v:
-								break
-							swap(East)
-							if not q3:
-								wk.append(3)
-								qn += 1
-								q3 = True
-					elif cx == 3:
-						q3 = False
-						if cur == 0:
-							move(East)
-							move(North)
-						elif cur == 1:
-							move(East)
-							move(East)
-						elif cur == 2:
-							move(East)
-						elif cur == 4:
-							move(West)
-						cur = 3
-						while True:
-							v = measure()
-							ja = measure(West)
-							if ja > v:
-								swap(West)
-								if not q2:
-									wk.append(2)
-									qn += 1
-									q2 = True
-								v = measure()
-							ja = measure(East)
-							if ja >= v:
-								break
-							swap(East)
-							if not q4:
-								wk.append(4)
-								qn += 1
-								q4 = True
-					else:
-						q4 = False
-						if cur == 0:
-							move(East)
-							move(East)
-							move(North)
-						elif cur == 1:
-							move(East)
-							move(East)
-							move(East)
-						elif cur == 2:
-							move(East)
-							move(East)
-						elif cur == 3:
-							move(East)
-						cur = 4
-						while True:
-							v = measure()
-							ja = measure(South)
-							jb = measure(West)
-							if not ja <= v >= jb:
-								if jb > ja:
-									swap(West)
-									if not q3:
-										wk.append(3)
-										qn += 1
-										q3 = True
-									v = measure()
-								else:
-									swap(South)
-									v = measure()
-							ja = measure(East)
-							if ja >= v:
-								break
-							swap(East)
-				c = cur
-				e = tl + 0.9345
-				P = []
-				if c == 0:
-					if get_time() < e:
-						move(East)
-						if get_time() < e:
-							move(South)
-						else:
-							P.append((South,))
-					else:
-						P.append((East, South,))
-				elif c == 1:
-					if get_time() < e:
-						move(East)
-						if get_time() < e:
-							move(East)
-							if get_time() < e:
-								move(South)
-								if get_time() < e:
-									move(South)
-								else:
-									P.append((South,))
-							else:
-								P.append((South, South,))
-						else:
-							P.append((East, South, South,))
-					else:
-						P.append((East, East, South, South,))
-				elif c == 2:
-					if get_time() < e:
-						move(East)
-						if get_time() < e:
-							move(South)
-							if get_time() < e:
-								move(South)
-							else:
-								P.append((South,))
-						else:
-							P.append((South, South,))
-					else:
-						P.append((East, South, South,))
-				elif c == 3:
-					if get_time() < e:
-						move(South)
-						if get_time() < e:
-							move(South)
-						else:
-							P.append((South,))
-					else:
-						P.append((South, South,))
-				elif c == 4:
-					if get_time() < e:
-						move(West)
-						if get_time() < e:
-							move(South)
-							if get_time() < e:
-								move(South)
-							else:
-								P.append((South,))
-						else:
-							P.append((South, South,))
-					else:
-						P.append((West, South, South,))
-				wuT = tl + 0.9676
-				while get_time() < wuT:
-					pass
-				if (get_time() // WDT) - num_items(Items.Water) >= NSIG:
-					if get_entity_type() == Entities.Cactus:
-						harvest()
-					else:
-						use_item(Items.Water)
-				else:
-					use_item(Items.Water)
-				for q in P:
-					for d in q:
-						move(d)
-				hb = 0
-				while num_items(Items.Cactus) <= 0:
-					hb = get_time()
-				plant(Entities.Cactus)
-				move(South)
-				pkC(None)
-				pkC(West)
-				pkC(West)
-				pkC(West)
-				pkC(West)
-				pkC(West)
-				pkC(West)
-				pkA(West, South)
-				move(East)
-				plant(Entities.Cactus)
-				move(South)
-				if use_item(Items.Water, 4):
+			spawn_drone(w19)
+			def w8():
+				def w23():
+					move(West)
+					move(West)
+					move(West)
+					move(West)
+					move(West)
+					move(West)
+					move(West)
+					move(West)
+					move(West)
+					move(West)
+					move(West)
+					move(South)
+					till()
 					plant(Entities.Cactus)
-					tw = get_time() - 0.0988
-				else:
+					move(South)
+					move(South)
+					move(South)
+					move(South)
+					move(South)
+					move(South)
+					move(South)
+					move(South)
+					move(South)
+					move(South)
+					move(South)
+					move(South)
+					move(South)
+					till()
 					plant(Entities.Cactus)
-					tw = 0
-				tl = get_time()
-				if tw:
-					tl = tw
-				DL = tl + 0.9676
-				if DL < hb + 2.6:
-					DL = hb + 2.6
-				TFS = (fsSW_NE, fsSW_NE, fsSW_NE, fsSW_NE, fsSW_NE, fsSW_NE, fsSW_NE, fsSW_NE, fsS_NE)
-				TMS = ((West, North), (West, North), (West, North), (West, North), (West, North), (West, North), (West, North), (West, North))
-				TRS = ((South, East), (South, East), (South, East), (South, East), (South, East), (South, East), (South, East), (South, East))
-				h = get_time() + 0.8100 > DL and spawn_drone(hlp, TFS, TMS, TRS, 0, 7, 8)
-				if h:
-					own(TFS, TMS, TRS, 0, 6, DL)
-				else:
+					move(East)
+					move(North)
+					till()
+					plant(Entities.Cactus)
+					move(South)
+					till()
+					plant(Entities.Cactus)
+					move(South)
+					till()
+					plant(Entities.Cactus)
+					move(East)
+					move(North)
+					till()
+					plant(Entities.Cactus)
+					move(South)
+					till()
+					plant(Entities.Cactus)
+					move(South)
+					till()
+					plant(Entities.Cactus)
+					move(East)
+					move(North)
+					till()
+					plant(Entities.Cactus)
+					move(South)
+					till()
+					plant(Entities.Cactus)
+					move(South)
+					till()
+					plant(Entities.Cactus)
+					move(East)
+					move(North)
+					till()
+					plant(Entities.Cactus)
+					move(South)
+					till()
+					plant(Entities.Cactus)
+					move(South)
+					till()
+					plant(Entities.Cactus)
+					move(East)
+					move(North)
+					till()
+					plant(Entities.Cactus)
+					move(South)
+					till()
+					plant(Entities.Cactus)
+					move(South)
+					till()
+					plant(Entities.Cactus)
+					move(East)
+					move(North)
+					till()
+					plant(Entities.Cactus)
+					move(South)
+					till()
+					plant(Entities.Cactus)
+					move(South)
+					till()
+					plant(Entities.Cactus)
+					move(East)
+					move(North)
+					till()
+					plant(Entities.Cactus)
+					tl = get_time()
+					move(South)
+					till()
+					use_item(Items.Water, 4)
+					plant(Entities.Cactus)
 					fsSW_NE()
 					move(West)
 					move(North)
-					h = get_time() + 0.7200 > DL and spawn_drone(hlp, TFS, TMS, TRS, 1, 7, 8)
-					if h:
-						own(TFS, TMS, TRS, 1, 6, DL)
+					fSW_NE()
+					move(West)
+					move(North)
+					fSW_NE()
+					move(West)
+					move(North)
+					fSW_NE()
+					move(West)
+					move(North)
+					fSW_NE()
+					move(West)
+					move(North)
+					fSW_NE()
+					move(West)
+					move(North)
+					fsSW_NE()
+					e = tl + 0.9345
+					P = []
+					if get_time() < e:
+						move(East)
 					else:
-						fSW_NE()
+						P.append((East,))
+					wuT = tl + 0.9676
+					while get_time() < wuT:
+						pass
+					if (get_time() // WDT) - num_items(Items.Water) >= NSIG:
+						if get_entity_type() == Entities.Cactus:
+							harvest()
+						else:
+							use_item(Items.Water)
+					else:
+						use_item(Items.Water)
+					for q in P:
+						for d in q:
+							move(d)
+					hb = 0
+					while num_items(Items.Cactus) <= 0:
+						hb = get_time()
+					plant(Entities.Cactus)
+					move(South)
+					pkC(None)
+					pkC(West)
+					pkC(West)
+					pkC(West)
+					pkC(West)
+					pkC(West)
+					pkA(West, South)
+					move(East)
+					plant(Entities.Cactus)
+					move(South)
+					tw = 0
+					if hb == 0:
+						if use_item(Items.Water, 4):
+							tw = 1
+					plant(Entities.Cactus)
+					tl = get_time()
+					if tw:
+						tl = tl - 0.0988
+					DL = tl + 0.9676
+					if DL < hb + 2.56:
+						DL = hb + 2.56
+					TFS = (fsSW_NE, fsSW_NE, fsSW_NE, fsSW_NE, fsSW_NE, fsSW_NE, fsSW_NE, fsSW_NE)
+					TMS = ((West, North), (West, North), (West, North), (West, North), (West, North), (West, North), (West, North))
+					TRS = ((South, East), (South, East), (South, East), (South, East), (South, East), (South, East), (South, East))
+					h = get_time() + 0.7200 > DL and spawn_drone(hlp, TFS, TMS, TRS, 0, 6, 7)
+					if h:
+						own(TFS, TMS, TRS, 0, 5, DL)
+					else:
+						fsSW_NE()
 						move(West)
 						move(North)
-						h = get_time() + 0.6300 > DL and spawn_drone(hlp, TFS, TMS, TRS, 2, 7, 8)
+						h = get_time() + 0.6300 > DL and spawn_drone(hlp, TFS, TMS, TRS, 1, 6, 7)
 						if h:
-							own(TFS, TMS, TRS, 2, 6, DL)
+							own(TFS, TMS, TRS, 1, 5, DL)
 						else:
 							fSW_NE()
 							move(West)
 							move(North)
-							h = get_time() + 0.5400 > DL and spawn_drone(hlp, TFS, TMS, TRS, 3, 7, 8)
+							h = get_time() + 0.5400 > DL and spawn_drone(hlp, TFS, TMS, TRS, 2, 6, 7)
 							if h:
-								own(TFS, TMS, TRS, 3, 6, DL)
+								own(TFS, TMS, TRS, 2, 5, DL)
 							else:
 								fSW_NE()
 								move(West)
 								move(North)
-								h = get_time() + 0.4500 > DL and spawn_drone(hlp, TFS, TMS, TRS, 4, 8, 8)
+								h = get_time() + 0.4500 > DL and spawn_drone(hlp, TFS, TMS, TRS, 3, 7, 7)
 								if h:
-									own(TFS, TMS, TRS, 4, 7, DL)
+									own(TFS, TMS, TRS, 3, 6, DL)
 								else:
 									fSW_NE()
 									move(West)
 									move(North)
-									h = get_time() + 0.3600 > DL and spawn_drone(hlp, TFS, TMS, TRS, 5, 8, 8)
+									h = get_time() + 0.3600 > DL and spawn_drone(hlp, TFS, TMS, TRS, 4, 7, 7)
 									if h:
-										own(TFS, TMS, TRS, 5, 7, DL)
+										own(TFS, TMS, TRS, 4, 6, DL)
 									else:
 										fSW_NE()
 										move(West)
 										move(North)
-										h = get_time() + 0.2700 > DL and spawn_drone(hlp, TFS, TMS, TRS, 6, 8, 8)
+										h = get_time() + 0.2700 > DL and spawn_drone(hlp, TFS, TMS, TRS, 5, 7, 7)
 										if h:
-											own(TFS, TMS, TRS, 6, 7, DL)
+											own(TFS, TMS, TRS, 5, 6, DL)
 										else:
 											fSW_NE()
 											move(West)
@@ -4966,1066 +3349,546 @@ def w0():
 											fSW_NE()
 											move(West)
 											move(North)
-											fsS_NE()
-				if tl + 0.9676 > hb + 2.6:
-					wuT = tl + 0.9676
-					while get_time() < wuT:
-						pass
-			spawn_drone(w18)
-			move(West)
-			move(West)
-			move(West)
-			move(North)
-			move(North)
-			till()
-			plant(Entities.Cactus)
-			xcas(East, 1)
-			move(North)
-			till()
-			plant(Entities.Cactus)
-			move(North)
-			till()
-			plant(Entities.Cactus)
-			move(West)
-			move(South)
-			till()
-			plant(Entities.Cactus)
-			move(North)
-			till()
-			plant(Entities.Cactus)
-			move(North)
-			till()
-			plant(Entities.Cactus)
-			move(West)
-			move(South)
-			till()
-			plant(Entities.Cactus)
-			move(North)
-			till()
-			plant(Entities.Cactus)
-			move(North)
-			till()
-			plant(Entities.Cactus)
-			move(West)
-			move(South)
-			till()
-			plant(Entities.Cactus)
-			move(North)
-			till()
-			plant(Entities.Cactus)
-			move(North)
-			till()
-			plant(Entities.Cactus)
-			move(West)
-			move(South)
-			till()
-			plant(Entities.Cactus)
-			move(North)
-			till()
-			plant(Entities.Cactus)
-			move(North)
-			till()
-			plant(Entities.Cactus)
-			move(West)
-			move(South)
-			till()
-			plant(Entities.Cactus)
-			move(North)
-			till()
-			plant(Entities.Cactus)
-			move(North)
-			till()
-			plant(Entities.Cactus)
-			move(West)
-			move(South)
-			till()
-			plant(Entities.Cactus)
-			move(North)
-			till()
-			plant(Entities.Cactus)
-			move(North)
-			till()
-			plant(Entities.Cactus)
-			move(West)
-			move(South)
-			till()
-			plant(Entities.Cactus)
-			move(North)
-			till()
-			plant(Entities.Cactus)
-			move(North)
-			till()
-			plant(Entities.Cactus)
-			tl = get_time()
-			move(South)
-			fsSW_NE()
-			move(East)
-			move(South)
-			fSW_NE()
-			move(East)
-			move(South)
-			fSW_NE()
-			move(East)
-			move(South)
-			fSW_NE()
-			move(East)
-			move(South)
-			fSW_NE()
-			move(East)
-			move(South)
-			fSW_NE()
-			move(East)
-			move(South)
-			fSW_NE()
-			move(East)
-			move(South)
-			fsSW_N()
-			e = tl + 0.9345
-			P = []
-			if get_time() < e:
-				move(East)
-				if get_time() < e:
+											fsSW_NE()
+					if tl + 0.9676 > hb + 2.56:
+						wuT = tl + 0.9676
+						while get_time() < wuT:
+							pass
+				spawn_drone(w23)
+				def w18():
+					move(East)
+					move(East)
+					move(East)
+					move(East)
+					till()
+					plant(Entities.Cactus)
+					move(East)
+					move(East)
+					move(South)
+					till()
+					plant(Entities.Cactus)
+					move(West)
+					move(South)
+					till()
+					plant(Entities.Cactus)
 					move(North)
-					if get_time() < e:
-						move(North)
-						if get_time() < e:
-							move(North)
-							if get_time() < e:
-								move(North)
-								if get_time() < e:
-									move(North)
-									if get_time() < e:
-										move(North)
-									else:
-										P.append((North,))
-								else:
-									P.append((North, North,))
-							else:
-								P.append((North, North, North,))
-						else:
-							P.append((North, North, North, North,))
-					else:
-						P.append((North, North, North, North, North,))
-				else:
-					P.append((North, North, North, North, North, North,))
-			else:
-				P.append((East, North, North, North, North, North, North,))
-			wuT = tl + 0.9676
-			while get_time() < wuT:
-				pass
-			if (get_time() // WDT) - num_items(Items.Water) >= NSIG:
-				if get_entity_type() == Entities.Cactus:
-					harvest()
-				else:
-					use_item(Items.Water)
-			else:
-				use_item(Items.Water)
-			for q in P:
-				for d in q:
-					move(d)
-			hb = 0
-			while num_items(Items.Cactus) <= 0:
-				hb = get_time()
-			plant(Entities.Cactus)
-			move(East)
-			plant(Entities.Cactus)
-			swap(North)
-			plant(Entities.Cactus)
-			swap(South)
-			plant(Entities.Cactus)
-			move(South)
-			move(South)
-			plant(Entities.Cactus)
-			move(South)
-			plant(Entities.Cactus)
-			swap(South)
-			plant(Entities.Cactus)
-			move(West)
-			plant(Entities.Cactus)
-			move(North)
-			plant(Entities.Cactus)
-			move(West)
-			plant(Entities.Cactus)
-			move(North)
-			plant(Entities.Cactus)
-			if measure() < measure(South):
-				swap(South)
-			move(West)
-			plant(Entities.Cactus)
-			move(North)
-			plant(Entities.Cactus)
-			move(West)
-			plant(Entities.Cactus)
-			swap(South)
-			pkB(None)
-			pkA(East, North)
-			tl = get_time()
-			fsSW_NE()
-			move(East)
-			move(South)
-			fSW_NE()
-			move(East)
-			move(South)
-			fsW_NE()
-			move(East)
-			move(East)
-			move(South)
-			wk = [0, 1, 2, 3, 4]
-			cur = 0
-			qi = 0
-			qn = 5
-			q0 = True
-			q1 = True
-			q2 = True
-			q3 = True
-			q4 = True
-			q0 = False
-			while True:
-				v = measure()
-				ja = measure(South)
-				while ja == None:
-					ja = measure(South)
-				jb = measure(West)
-				while jb == None:
-					jb = measure(West)
-				if not ja <= v >= jb:
-					if jb > ja:
+					till()
+					plant(Entities.Cactus)
+					move(West)
+					till()
+					plant(Entities.Cactus)
+					move(West)
+					till()
+					plant(Entities.Cactus)
+					move(West)
+					move(West)
+					till()
+					plant(Entities.Cactus)
+					move(East)
+					till()
+					plant(Entities.Cactus)
+					move(South)
+					till()
+					plant(Entities.Cactus)
+					move(East)
+					till()
+					plant(Entities.Cactus)
+					move(South)
+					till()
+					plant(Entities.Cactus)
+					move(East)
+					till()
+					plant(Entities.Cactus)
+					if measure() < measure(West):
 						swap(West)
-						v = measure()
-					else:
-						swap(South)
-						v = measure()
-				ja = measure(East)
-				while ja == None:
-					ja = measure(East)
-				if ja >= v:
-					break
-				swap(East)
-				if not q2:
-					wk.append(2)
-					qn += 1
-					q2 = True
-				while True:
-					v = measure()
-					ja = measure(South)
-					jb = measure(West)
-					if not ja <= v >= jb:
-						if jb > ja:
+					move(South)
+					till()
+					plant(Entities.Cactus)
+					move(South)
+					till()
+					plant(Entities.Cactus)
+					move(East)
+					move(North)
+					till()
+					plant(Entities.Cactus)
+					move(South)
+					till()
+					plant(Entities.Cactus)
+					move(South)
+					till()
+					plant(Entities.Cactus)
+					move(East)
+					move(North)
+					till()
+					plant(Entities.Cactus)
+					move(South)
+					till()
+					plant(Entities.Cactus)
+					move(South)
+					till()
+					plant(Entities.Cactus)
+					move(East)
+					move(North)
+					till()
+					plant(Entities.Cactus)
+					move(South)
+					till()
+					plant(Entities.Cactus)
+					move(South)
+					till()
+					plant(Entities.Cactus)
+					tl = get_time()
+					move(North)
+					fsSW_NE()
+					move(West)
+					move(North)
+					fSW_NE()
+					move(West)
+					move(North)
+					fSW_NE()
+					move(West)
+					move(North)
+					fsS_NE()
+					move(West)
+					move(North)
+					move(North)
+					v0 = measure()
+					x5 = measure(South)
+					while x5 == None:
+						x5 = measure(South)
+					x6 = measure(West)
+					while x6 == None:
+						x6 = measure(West)
+					v2 = measure(North)
+					while v2 == None:
+						v2 = measure(North)
+					if not x5 <= v0 >= x6:
+						if x6 > x5:
 							swap(West)
-							v = measure()
+							q = x6
+							x6 = v0
+							v0 = q
 						else:
 							swap(South)
-							v = measure()
-					ja = measure(East)
-					if ja >= v:
-						break
-					swap(East)
-					if not q2:
-						wk.append(2)
-						qn += 1
-						q2 = True
-				break
-			q1 = False
-			move(East)
-			move(South)
-			while True:
-				v = measure()
-				ja = measure(South)
-				while ja == None:
-					ja = measure(South)
-				jb = measure(West)
-				while jb == None:
-					jb = measure(West)
-				if not ja <= v >= jb:
-					if jb > ja:
-						swap(West)
-						v = measure()
-					else:
-						swap(South)
-						v = measure()
-				ja = measure(North)
-				while ja == None:
-					ja = measure(North)
-				if ja >= v:
-					break
-				swap(North)
-				if not q2:
-					wk.append(2)
-					qn += 1
-					q2 = True
-				while True:
-					v = measure()
-					ja = measure(South)
-					jb = measure(West)
-					if not ja <= v >= jb:
-						if jb > ja:
-							swap(West)
-							v = measure()
-						else:
-							swap(South)
-							v = measure()
-					ja = measure(North)
-					if ja >= v:
-						break
-					swap(North)
-					if not q2:
-						wk.append(2)
-						qn += 1
-						q2 = True
-				break
-			q2 = False
-			move(North)
-			while True:
-				v = measure()
-				ja = measure(South)
-				while ja == None:
-					ja = measure(South)
-				jb = measure(West)
-				while jb == None:
-					jb = measure(West)
-				if not ja <= v >= jb:
-					if jb > ja:
-						swap(West)
-						if not q0:
-							wk.append(0)
-							qn += 1
-							q0 = True
-						v = measure()
-					else:
-						swap(South)
-						if not q1:
-							wk.append(1)
-							qn += 1
-							q1 = True
-						v = measure()
-				ja = measure(North)
-				while ja == None:
-					ja = measure(North)
-				if ja >= v:
-					break
-				swap(North)
-				if not q3:
-					wk.append(3)
-					qn += 1
-					q3 = True
-				while True:
-					v = measure()
-					ja = measure(South)
-					jb = measure(West)
-					if not ja <= v >= jb:
-						if jb > ja:
-							swap(West)
-							if not q0:
-								wk.append(0)
-								qn += 1
-								q0 = True
-							v = measure()
-						else:
-							swap(South)
-							if not q1:
-								wk.append(1)
-								qn += 1
-								q1 = True
-							v = measure()
-					ja = measure(North)
-					if ja >= v:
-						break
-					swap(North)
-					if not q3:
-						wk.append(3)
-						qn += 1
-						q3 = True
-				break
-			q3 = False
-			move(North)
-			while True:
-				v = measure()
-				ja = measure(South)
-				while ja == None:
-					ja = measure(South)
-				if ja > v:
-					swap(South)
-					if not q2:
-						wk.append(2)
-						qn += 1
-						q2 = True
-					v = measure()
-				ja = measure(North)
-				while ja == None:
-					ja = measure(North)
-				if ja >= v:
-					break
-				swap(North)
-				if not q4:
-					wk.append(4)
-					qn += 1
-					q4 = True
-				while True:
-					v = measure()
-					ja = measure(South)
-					if ja > v:
-						swap(South)
-						if not q2:
-							wk.append(2)
-							qn += 1
-							q2 = True
-						v = measure()
-					ja = measure(North)
-					if ja >= v:
-						break
-					swap(North)
-					if not q4:
-						wk.append(4)
-						qn += 1
-						q4 = True
-				break
-			q4 = False
-			move(North)
-			while True:
-				v = measure()
-				ja = measure(South)
-				while ja == None:
-					ja = measure(South)
-				jb = measure(West)
-				while jb == None:
-					jb = measure(West)
-				if not ja <= v >= jb:
-					if jb > ja:
-						swap(West)
-						v = measure()
-					else:
-						swap(South)
-						if not q3:
-							wk.append(3)
-							qn += 1
-							q3 = True
-						v = measure()
-				ja = measure(North)
-				while ja == None:
-					ja = measure(North)
-				if ja >= v:
-					break
-				swap(North)
-				while True:
-					v = measure()
-					ja = measure(South)
-					jb = measure(West)
-					if not ja <= v >= jb:
-						if jb > ja:
-							swap(West)
-							v = measure()
-						else:
-							swap(South)
-							if not q3:
-								wk.append(3)
-								qn += 1
-								q3 = True
-							v = measure()
-					ja = measure(North)
-					if ja >= v:
-						break
-					swap(North)
-				break
-			cur = 4
-			qi = 5
-			while qi < qn:
-				cx = wk[qi]
-				qi += 1
-				if cx == 0:
-					q0 = False
-					if cur == 1:
-						move(West)
-						move(North)
-					elif cur == 2:
-						move(West)
-					elif cur == 3:
-						move(West)
-						move(South)
-					elif cur == 4:
-						move(West)
-						move(South)
-						move(South)
-					cur = 0
-					while True:
-						v = measure()
-						ja = measure(South)
-						jb = measure(West)
-						if not ja <= v >= jb:
-							if jb > ja:
+							q = x5
+							x5 = v0
+							v0 = q
+					while v2 < v0:
+						swap(North)
+						q = v2
+						v2 = v0
+						v0 = q
+						if not x5 <= v0 >= x6:
+							if x6 > x5:
 								swap(West)
-								v = measure()
+								q = x6
+								x6 = v0
+								v0 = q
 							else:
 								swap(South)
-								v = measure()
-						ja = measure(East)
-						if ja >= v:
+								q = x5
+								x5 = v0
+								v0 = q
+					move(North)
+					v1 = measure(West)
+					while v1 == None:
+						v1 = measure(West)
+					v3 = measure(East)
+					while v3 == None:
+						v3 = measure(East)
+					while True:
+						if v1 > v2:
+							swap(West)
+							q = v1
+							v1 = v2
+							v2 = q
+						elif v0 > v2 and not (x5 > v2 or x6 > v2):
+							swap(South)
+							q = v0
+							v0 = v2
+							v2 = q
+						elif v3 < v2:
+							swap(East)
+							q = v3
+							v3 = v2
+							v2 = q
+						else:
 							break
+					move(West)
+					x6 = measure(South)
+					x7 = measure(West)
+					while x7 == None:
+						x7 = measure(West)
+					if not x6 <= v1 >= x7:
+						if x7 > x6:
+							swap(West)
+							q = x7
+							x7 = v1
+							v1 = q
+						else:
+							swap(South)
+							q = x6
+							x6 = v1
+							v1 = q
+					while v2 < v1:
 						swap(East)
-						if not q2:
-							wk.append(2)
-							qn += 1
-							q2 = True
-				elif cx == 1:
-					q1 = False
-					if cur == 0:
-						move(East)
-						move(South)
-					elif cur == 2:
-						move(South)
-					elif cur == 3:
-						move(South)
-						move(South)
-					elif cur == 4:
-						move(South)
-						move(South)
-						move(South)
-					cur = 1
-					while True:
-						v = measure()
-						ja = measure(South)
-						jb = measure(West)
-						if not ja <= v >= jb:
-							if jb > ja:
+						q = v2
+						v2 = v1
+						v1 = q
+						if not x6 <= v1 >= x7:
+							if x7 > x6:
 								swap(West)
-								v = measure()
+								q = x7
+								x7 = v1
+								v1 = q
 							else:
 								swap(South)
-								v = measure()
-						ja = measure(North)
-						if ja >= v:
-							break
-						swap(North)
-						if not q2:
-							wk.append(2)
-							qn += 1
-							q2 = True
-				elif cx == 2:
-					q2 = False
-					if cur == 0:
-						move(East)
-					elif cur == 1:
-						move(North)
-					elif cur == 3:
-						move(South)
-					elif cur == 4:
-						move(South)
-						move(South)
-					cur = 2
-					while True:
-						v = measure()
-						ja = measure(South)
-						jb = measure(West)
-						if not ja <= v >= jb:
-							if jb > ja:
-								swap(West)
-								if not q0:
-									wk.append(0)
-									qn += 1
-									q0 = True
-								v = measure()
-							else:
-								swap(South)
-								if not q1:
-									wk.append(1)
-									qn += 1
-									q1 = True
-								v = measure()
-						ja = measure(North)
-						if ja >= v:
-							break
-						swap(North)
-						if not q3:
-							wk.append(3)
-							qn += 1
-							q3 = True
-				elif cx == 3:
-					q3 = False
-					if cur == 0:
-						move(East)
-						move(North)
-					elif cur == 1:
-						move(North)
-						move(North)
-					elif cur == 2:
-						move(North)
-					elif cur == 4:
-						move(South)
-					cur = 3
-					while True:
-						v = measure()
-						ja = measure(South)
-						if ja > v:
+								q = x6
+								x6 = v1
+								v1 = q
+					move(East)
+					if not v0 <= v2 >= v1:
+						if v1 > v0:
+							swap(West)
+							q = v1
+							v1 = v2
+							v2 = q
+						else:
 							swap(South)
-							if not q2:
-								wk.append(2)
-								qn += 1
-								q2 = True
-							v = measure()
-						ja = measure(North)
-						if ja >= v:
-							break
-						swap(North)
-						if not q4:
-							wk.append(4)
-							qn += 1
-							q4 = True
-				else:
-					q4 = False
-					if cur == 0:
-						move(East)
-						move(North)
-						move(North)
-					elif cur == 1:
-						move(North)
-						move(North)
-						move(North)
-					elif cur == 2:
-						move(North)
-						move(North)
-					elif cur == 3:
-						move(North)
+							q = v0
+							v0 = v2
+							v2 = q
+					while v3 < v2:
+						swap(East)
+						q = v3
+						v3 = v2
+						v2 = q
+						if not v0 <= v2 >= v1:
+							if v1 > v0:
+								swap(West)
+								q = v1
+								v1 = v2
+								v2 = q
+							else:
+								swap(South)
+								q = v0
+								v0 = v2
+								v2 = q
+					move(East)
+					v4 = measure(East)
+					while v4 == None:
+						v4 = measure(East)
+					if v2 > v3:
+						swap(West)
+						q = v2
+						v2 = v3
+						v3 = q
+					if v4 < v3:
+						swap(East)
+						q = v4
+						v4 = v3
+						v3 = q
+						if v2 > v3:
+							swap(West)
+							q = v2
+							v2 = v3
+							v3 = q
+					move(East)
+					x8 = measure(South)
+					while x8 == None:
+						x8 = measure(South)
+					x9 = measure(East)
+					while x9 == None:
+						x9 = measure(East)
+					if not x8 <= v4 >= v3:
+						if v3 > x8:
+							swap(West)
+							q = v3
+							v3 = v4
+							v4 = q
+						else:
+							swap(South)
+							q = x8
+							x8 = v4
+							v4 = q
+					while x9 < v4:
+						swap(East)
+						q = x9
+						x9 = v4
+						v4 = q
+						if not x8 <= v4 >= v3:
+							if v3 > x8:
+								swap(West)
+								q = v3
+								v3 = v4
+								v4 = q
+							else:
+								swap(South)
+								q = x8
+								x8 = v4
+								v4 = q
 					cur = 4
 					while True:
-						v = measure()
-						ja = measure(South)
-						jb = measure(West)
-						if not ja <= v >= jb:
-							if jb > ja:
-								swap(West)
-								v = measure()
-							else:
-								swap(South)
-								if not q3:
-									wk.append(3)
-									qn += 1
-									q3 = True
-								v = measure()
-						ja = measure(North)
-						if ja >= v:
-							break
-						swap(North)
-			if tl + 0.9676 > hb + 2.6:
-				wuT = tl + 0.9676
-				while get_time() < wuT:
-					pass
-		spawn_drone(w15)
-		def w13():
-			def w14():
-				move(West)
-				move(West)
-				move(North)
-				move(North)
-				till()
-				plant(Entities.Cactus)
-				move(South)
-				till()
-				plant(Entities.Cactus)
-				move(East)
-				plant(Entities.Cactus)
-				move(South)
-				plant(Entities.Cactus)
-				move(West)
-				plant(Entities.Cactus)
-				move(West)
-				till()
-				plant(Entities.Cactus)
-				move(West)
-				till()
-				plant(Entities.Cactus)
-				move(North)
-				till()
-				plant(Entities.Cactus)
-				if measure() < measure(South):
-					swap(South)
-				move(West)
-				till()
-				plant(Entities.Cactus)
-				move(North)
-				till()
-				plant(Entities.Cactus)
-				move(West)
-				move(South)
-				till()
-				plant(Entities.Cactus)
-				move(North)
-				till()
-				plant(Entities.Cactus)
-				move(North)
-				till()
-				plant(Entities.Cactus)
-				move(West)
-				move(South)
-				till()
-				plant(Entities.Cactus)
-				move(North)
-				till()
-				plant(Entities.Cactus)
-				move(North)
-				till()
-				plant(Entities.Cactus)
-				move(West)
-				move(South)
-				till()
-				plant(Entities.Cactus)
-				move(North)
-				till()
-				plant(Entities.Cactus)
-				move(North)
-				till()
-				plant(Entities.Cactus)
-				move(West)
-				move(South)
-				till()
-				plant(Entities.Cactus)
-				move(North)
-				till()
-				plant(Entities.Cactus)
-				move(North)
-				till()
-				plant(Entities.Cactus)
-				move(West)
-				move(South)
-				till()
-				plant(Entities.Cactus)
-				move(North)
-				till()
-				plant(Entities.Cactus)
-				move(North)
-				till()
-				plant(Entities.Cactus)
-				tl = get_time()
-				move(West)
-				fsSW_NE()
-				move(East)
-				move(South)
-				fsSW_NE()
-				move(East)
-				move(South)
-				fSW_NE()
-				move(East)
-				move(South)
-				fSW_NE()
-				move(East)
-				move(South)
-				fSW_NE()
-				move(East)
-				move(South)
-				fSW_NE()
-				move(East)
-				move(South)
-				fsW_NE()
-				move(East)
-				move(East)
-				move(East)
-				wk = [3, 2, 1, 0]
-				cur = 3
-				qi = 0
-				qn = 4
-				q3 = True
-				q2 = True
-				q1 = True
-				q0 = True
-				q3 = False
-				while True:
-					v = measure()
-					ja = measure(South)
-					while ja == None:
-						ja = measure(South)
-					if ja > v:
-						swap(South)
-						if not q1:
-							wk.append(1)
-							qn += 1
-							q1 = True
-						v = measure()
-					ja = measure(North)
-					while ja == None:
-						ja = measure(North)
-					jb = measure(East)
-					while jb == None:
-						jb = measure(East)
-					if ja >= v <= jb:
-						break
-					if jb < ja:
-						swap(East)
-					else:
-						swap(North)
-					while True:
-						v = measure()
-						ja = measure(South)
-						if ja > v:
-							swap(South)
-							if not q1:
-								wk.append(1)
-								qn += 1
-								q1 = True
-							v = measure()
-						ja = measure(North)
-						jb = measure(East)
-						if ja >= v <= jb:
-							break
-						if jb < ja:
-							swap(East)
-						else:
-							swap(North)
-					break
-				q2 = False
-				move(East)
-				move(South)
-				while True:
-					v = measure()
-					ja = measure(West)
-					while ja == None:
-						ja = measure(West)
-					if ja > v:
-						swap(West)
-						if not q1:
-							wk.append(1)
-							qn += 1
-							q1 = True
-						v = measure()
-					ja = measure(North)
-					while ja == None:
-						ja = measure(North)
-					if ja >= v:
-						break
-					swap(North)
-					while True:
-						v = measure()
-						ja = measure(West)
-						if ja > v:
-							swap(West)
-							if not q1:
-								wk.append(1)
-								qn += 1
-								q1 = True
-							v = measure()
-						ja = measure(North)
-						if ja >= v:
-							break
-						swap(North)
-					break
-				q1 = False
-				move(West)
-				while True:
-					v = measure()
-					ja = measure(West)
-					while ja == None:
-						ja = measure(West)
-					if ja > v:
-						swap(West)
-						if not q0:
-							wk.append(0)
-							qn += 1
-							q0 = True
-						v = measure()
-					ja = measure(North)
-					while ja == None:
-						ja = measure(North)
-					jb = measure(East)
-					while jb == None:
-						jb = measure(East)
-					if ja >= v <= jb:
-						break
-					if jb < ja:
-						swap(East)
-						if not q2:
-							wk.append(2)
-							qn += 1
-							q2 = True
-					else:
-						swap(North)
-						if not q3:
-							wk.append(3)
-							qn += 1
-							q3 = True
-					while True:
-						v = measure()
-						ja = measure(West)
-						if ja > v:
-							swap(West)
-							if not q0:
-								wk.append(0)
-								qn += 1
-								q0 = True
-							v = measure()
-						ja = measure(North)
-						jb = measure(East)
-						if ja >= v <= jb:
-							break
-						if jb < ja:
-							swap(East)
-							if not q2:
-								wk.append(2)
-								qn += 1
-								q2 = True
-						else:
-							swap(North)
-							if not q3:
-								wk.append(3)
-								qn += 1
-								q3 = True
-					break
-				q0 = False
-				move(West)
-				while True:
-					v = measure()
-					ja = measure(West)
-					while ja == None:
-						ja = measure(West)
-					if ja > v:
-						swap(West)
-						v = measure()
-					ja = measure(East)
-					while ja == None:
-						ja = measure(East)
-					if ja >= v:
-						break
-					swap(East)
-					if not q1:
-						wk.append(1)
-						qn += 1
-						q1 = True
-					while True:
-						v = measure()
-						ja = measure(West)
-						if ja > v:
-							swap(West)
-							v = measure()
-						ja = measure(East)
-						if ja >= v:
-							break
-						swap(East)
-						if not q1:
-							wk.append(1)
-							qn += 1
-							q1 = True
-					break
-				cur = 0
-				qi = 4
-				while qi < qn:
-					cx = wk[qi]
-					qi += 1
-					if cx == 0:
-						q0 = False
-						if cur == 1:
-							move(West)
-						elif cur == 2:
-							move(West)
-							move(West)
-						elif cur == 3:
-							move(West)
-							move(South)
-						cur = 0
-						while True:
-							v = measure()
-							ja = measure(West)
-							if ja > v:
-								swap(West)
-								v = measure()
-							ja = measure(East)
-							if ja >= v:
-								break
-							swap(East)
-							if not q1:
-								wk.append(1)
-								qn += 1
-								q1 = True
-					elif cx == 1:
-						q1 = False
+						d0 = x5 > v0 or x6 > v0 or v0 > v2
+						d1 = x6 > v1 or x7 > v1 or v1 > v2
+						d2 = v0 > v2 or v1 > v2 or v2 > v3
+						d3 = v2 > v3 or v3 > v4
+						d4 = x8 > v4 or v3 > v4 or v4 > x9
 						if cur == 0:
-							move(East)
-						elif cur == 2:
-							move(West)
-						elif cur == 3:
-							move(South)
-						cur = 1
-						while True:
-							v = measure()
-							ja = measure(West)
-							if ja > v:
-								swap(West)
-								if not q0:
-									wk.append(0)
-									qn += 1
-									q0 = True
-								v = measure()
-							ja = measure(North)
-							jb = measure(East)
-							if ja >= v <= jb:
-								break
-							if jb < ja:
-								swap(East)
-								if not q2:
-									wk.append(2)
-									qn += 1
-									q2 = True
+							if d2:
+								move(North)
+								cur = 2
+							elif d1:
+								move(West)
+								move(North)
+								cur = 1
+							elif d3:
+								move(East)
+								move(North)
+								cur = 3
+							elif d4:
+								move(East)
+								move(East)
+								move(North)
+								cur = 4
 							else:
-								swap(North)
-								if not q3:
-									wk.append(3)
-									qn += 1
-									q3 = True
-					elif cx == 2:
-						q2 = False
-						if cur == 0:
-							move(East)
-							move(East)
+								break
 						elif cur == 1:
-							move(East)
-						elif cur == 3:
-							move(East)
-							move(South)
-						cur = 2
-						while True:
-							v = measure()
-							ja = measure(West)
-							if ja > v:
-								swap(West)
-								if not q1:
-									wk.append(1)
-									qn += 1
-									q1 = True
-								v = measure()
-							ja = measure(North)
-							if ja >= v:
-								break
-							swap(North)
-					else:
-						q3 = False
-						if cur == 0:
-							move(East)
-							move(North)
-						elif cur == 1:
-							move(North)
-						elif cur == 2:
-							move(West)
-							move(North)
-						cur = 3
-						while True:
-							v = measure()
-							ja = measure(South)
-							if ja > v:
-								swap(South)
-								if not q1:
-									wk.append(1)
-									qn += 1
-									q1 = True
-								v = measure()
-							ja = measure(North)
-							jb = measure(East)
-							if ja >= v <= jb:
-								break
-							if jb < ja:
-								swap(East)
+							if d2:
+								move(East)
+								cur = 2
+							elif d0:
+								move(East)
+								move(South)
+								cur = 0
+							elif d3:
+								move(East)
+								move(East)
+								cur = 3
+							elif d4:
+								move(East)
+								move(East)
+								move(East)
+								cur = 4
 							else:
+								break
+						elif cur == 2:
+							if d0:
+								move(South)
+								cur = 0
+							elif d1:
+								move(West)
+								cur = 1
+							elif d3:
+								move(East)
+								cur = 3
+							elif d4:
+								move(East)
+								move(East)
+								cur = 4
+							else:
+								break
+						elif cur == 3:
+							if d2:
+								move(West)
+								cur = 2
+							elif d4:
+								move(East)
+								cur = 4
+							elif d0:
+								move(West)
+								move(South)
+								cur = 0
+							elif d1:
+								move(West)
+								move(West)
+								cur = 1
+							else:
+								break
+						elif cur == 4:
+							if d3:
+								move(West)
+								cur = 3
+							elif d2:
+								move(West)
+								move(West)
+								cur = 2
+							elif d0:
+								move(West)
+								move(West)
+								move(South)
+								cur = 0
+							elif d1:
+								move(West)
+								move(West)
+								move(West)
+								cur = 1
+							else:
+								break
+						if cur == 0:
+							x5 = measure(South)
+							x6 = measure(West)
+							if not x5 <= v0 >= x6:
+								if x6 > x5:
+									swap(West)
+									q = x6
+									x6 = v0
+									v0 = q
+								else:
+									swap(South)
+									q = x5
+									x5 = v0
+									v0 = q
+							while v2 < v0:
 								swap(North)
-				c = cur
-				e = tl + 0.9345
-				P = []
-				if c == 0:
-					if get_time() < e:
-						move(East)
+								q = v2
+								v2 = v0
+								v0 = q
+								if not x5 <= v0 >= x6:
+									if x6 > x5:
+										swap(West)
+										q = x6
+										x6 = v0
+										v0 = q
+									else:
+										swap(South)
+										q = x5
+										x5 = v0
+										v0 = q
+						elif cur == 1:
+							x6 = measure(South)
+							x7 = measure(West)
+							if not x6 <= v1 >= x7:
+								if x7 > x6:
+									swap(West)
+									q = x7
+									x7 = v1
+									v1 = q
+								else:
+									swap(South)
+									q = x6
+									x6 = v1
+									v1 = q
+							while v2 < v1:
+								swap(East)
+								q = v2
+								v2 = v1
+								v1 = q
+								if not x6 <= v1 >= x7:
+									if x7 > x6:
+										swap(West)
+										q = x7
+										x7 = v1
+										v1 = q
+									else:
+										swap(South)
+										q = x6
+										x6 = v1
+										v1 = q
+						elif cur == 2:
+							if not v0 <= v2 >= v1:
+								if v1 > v0:
+									swap(West)
+									q = v1
+									v1 = v2
+									v2 = q
+								else:
+									swap(South)
+									q = v0
+									v0 = v2
+									v2 = q
+							while v3 < v2:
+								swap(East)
+								q = v3
+								v3 = v2
+								v2 = q
+								if not v0 <= v2 >= v1:
+									if v1 > v0:
+										swap(West)
+										q = v1
+										v1 = v2
+										v2 = q
+									else:
+										swap(South)
+										q = v0
+										v0 = v2
+										v2 = q
+						elif cur == 3:
+							if v2 > v3:
+								swap(West)
+								q = v2
+								v2 = v3
+								v3 = q
+							if v4 < v3:
+								swap(East)
+								q = v4
+								v4 = v3
+								v3 = q
+								if v2 > v3:
+									swap(West)
+									q = v2
+									v2 = v3
+									v3 = q
+						elif cur == 4:
+							x8 = measure(South)
+							x9 = measure(East)
+							if not x8 <= v4 >= v3:
+								if v3 > x8:
+									swap(West)
+									q = v3
+									v3 = v4
+									v4 = q
+								else:
+									swap(South)
+									q = x8
+									x8 = v4
+									v4 = q
+							while x9 < v4:
+								swap(East)
+								q = x9
+								x9 = v4
+								v4 = q
+								if not x8 <= v4 >= v3:
+									if v3 > x8:
+										swap(West)
+										q = v3
+										v3 = v4
+										v4 = q
+									else:
+										swap(South)
+										q = x8
+										x8 = v4
+										v4 = q
+					c = cur
+					e = tl + 0.9345
+					P = []
+					if c == 0:
+						if get_time() < e:
+							move(East)
+							if get_time() < e:
+								move(South)
+							else:
+								P.append((South,))
+						else:
+							P.append((East, South,))
+					elif c == 1:
+						if get_time() < e:
+							move(East)
+							if get_time() < e:
+								move(East)
+								if get_time() < e:
+									move(South)
+									if get_time() < e:
+										move(South)
+									else:
+										P.append((South,))
+								else:
+									P.append((South, South,))
+							else:
+								P.append((East, South, South,))
+						else:
+							P.append((East, East, South, South,))
+					elif c == 2:
 						if get_time() < e:
 							move(East)
 							if get_time() < e:
@@ -6038,11 +3901,7 @@ def w0():
 								P.append((South, South,))
 						else:
 							P.append((East, South, South,))
-					else:
-						P.append((East, East, South, South,))
-				elif c == 1:
-					if get_time() < e:
-						move(East)
+					elif c == 3:
 						if get_time() < e:
 							move(South)
 							if get_time() < e:
@@ -6051,22 +3910,9 @@ def w0():
 								P.append((South,))
 						else:
 							P.append((South, South,))
-					else:
-						P.append((East, South, South,))
-				elif c == 2:
-					if get_time() < e:
-						move(South)
+					elif c == 4:
 						if get_time() < e:
-							move(South)
-						else:
-							P.append((South,))
-					else:
-						P.append((South, South,))
-				elif c == 3:
-					if get_time() < e:
-						move(East)
-						if get_time() < e:
-							move(South)
+							move(West)
 							if get_time() < e:
 								move(South)
 								if get_time() < e:
@@ -6076,411 +3922,514 @@ def w0():
 							else:
 								P.append((South, South,))
 						else:
-							P.append((South, South, South,))
-					else:
-						P.append((East, South, South, South,))
-				wuT = tl + 0.9676
-				while get_time() < wuT:
-					pass
-				if (get_time() // WDT) - num_items(Items.Water) >= NSIG:
-					if get_entity_type() == Entities.Cactus:
-						harvest()
+							P.append((West, South, South,))
+					wuT = tl + 0.9676
+					while get_time() < wuT:
+						pass
+					if (get_time() // WDT) - num_items(Items.Water) >= NSIG:
+						if get_entity_type() == Entities.Cactus:
+							harvest()
+						else:
+							use_item(Items.Water)
 					else:
 						use_item(Items.Water)
-				else:
-					use_item(Items.Water)
-				for q in P:
-					for d in q:
-						move(d)
-				hb = 0
-				while num_items(Items.Cactus) <= 0:
-					hb = get_time()
-				plant(Entities.Cactus)
-				move(North)
-				plant(Entities.Cactus)
-				if measure() < measure(South):
-					swap(South)
-				move(West)
-				plant(Entities.Cactus)
-				move(West)
-				plant(Entities.Cactus)
-				move(West)
-				plant(Entities.Cactus)
-				swap(West)
-				plant(Entities.Cactus)
-				move(South)
-				plant(Entities.Cactus)
-				move(East)
-				plant(Entities.Cactus)
-				move(South)
-				plant(Entities.Cactus)
-				move(East)
-				plant(Entities.Cactus)
-				if measure() < measure(West):
-					swap(West)
-				move(South)
-				plant(Entities.Cactus)
-				if measure() > measure(North):
-					swap(North)
-				move(East)
-				plant(Entities.Cactus)
-				if measure() < measure(West):
-					swap(West)
-				move(South)
-				plant(Entities.Cactus)
-				swap(South)
-				plant(Entities.Cactus)
-				move(South)
-				move(South)
-				plant(Entities.Cactus)
-				swap(South)
-				plant(Entities.Cactus)
-				move(West)
-				plant(Entities.Cactus)
-				move(North)
-				plant(Entities.Cactus)
-				move(West)
-				tw = 0
-				if get_time() > 5.92:
+					for q in P:
+						for d in q:
+							move(d)
+					hb = 0
+					while num_items(Items.Cactus) <= 0:
+						hb = get_time()
+					plant(Entities.Cactus)
+					move(South)
+					pkC(None)
+					pkC(West)
+					pkC(West)
+					pkC(West)
+					pkC(West)
+					pkC(West)
+					pkC(West)
+					pkA(West, South)
+					move(East)
+					plant(Entities.Cactus)
+					move(South)
 					if use_item(Items.Water, 4):
-						tw = 1
+						plant(Entities.Cactus)
+						tw = get_time() - 0.0988
+					else:
+						plant(Entities.Cactus)
+						tw = 0
+					tl = get_time()
+					if tw:
+						tl = tw
+					DL = tl + 0.9676
+					if DL < hb + 2.56:
+						DL = hb + 2.56
+					TFS = (fsSW_NE, fsSW_NE, fsSW_NE, fsSW_NE, fsSW_NE, fsSW_NE, fsSW_NE, fsSW_NE, fsS_NE)
+					TMS = ((West, North), (West, North), (West, North), (West, North), (West, North), (West, North), (West, North), (West, North))
+					TRS = ((South, East), (South, East), (South, East), (South, East), (South, East), (South, East), (South, East), (South, East))
+					h = get_time() + 0.8100 > DL and spawn_drone(hlp, TFS, TMS, TRS, 0, 7, 8)
+					if h:
+						own(TFS, TMS, TRS, 0, 6, DL)
+					else:
+						fsSW_NE()
+						move(West)
+						move(North)
+						h = get_time() + 0.7200 > DL and spawn_drone(hlp, TFS, TMS, TRS, 1, 7, 8)
+						if h:
+							own(TFS, TMS, TRS, 1, 6, DL)
+						else:
+							fSW_NE()
+							move(West)
+							move(North)
+							h = get_time() + 0.6300 > DL and spawn_drone(hlp, TFS, TMS, TRS, 2, 7, 8)
+							if h:
+								own(TFS, TMS, TRS, 2, 6, DL)
+							else:
+								fSW_NE()
+								move(West)
+								move(North)
+								h = get_time() + 0.5400 > DL and spawn_drone(hlp, TFS, TMS, TRS, 3, 7, 8)
+								if h:
+									own(TFS, TMS, TRS, 3, 6, DL)
+								else:
+									fSW_NE()
+									move(West)
+									move(North)
+									h = get_time() + 0.4500 > DL and spawn_drone(hlp, TFS, TMS, TRS, 4, 8, 8)
+									if h:
+										own(TFS, TMS, TRS, 4, 7, DL)
+									else:
+										fSW_NE()
+										move(West)
+										move(North)
+										h = get_time() + 0.3600 > DL and spawn_drone(hlp, TFS, TMS, TRS, 5, 8, 8)
+										if h:
+											own(TFS, TMS, TRS, 5, 7, DL)
+										else:
+											fSW_NE()
+											move(West)
+											move(North)
+											h = get_time() + 0.2700 > DL and spawn_drone(hlp, TFS, TMS, TRS, 6, 8, 8)
+											if h:
+												own(TFS, TMS, TRS, 6, 7, DL)
+											else:
+												fSW_NE()
+												move(West)
+												move(North)
+												fSW_NE()
+												move(West)
+												move(North)
+												fsS_NE()
+					if tl + 0.9676 > hb + 2.56:
+						wuT = tl + 0.9676
+						while get_time() < wuT:
+							pass
+				spawn_drone(w18)
+				move(West)
+				move(West)
+				move(West)
+				move(North)
+				move(North)
+				move(West)
+				move(West)
+				move(West)
+				move(West)
+				move(West)
+				move(West)
+				move(West)
+				move(West)
+				move(West)
+				move(West)
+				move(West)
+				move(West)
+				till()
+				plant(Entities.Cactus)
+				move(North)
+				move(North)
+				move(North)
+				move(North)
+				till()
+				plant(Entities.Cactus)
+				move(East)
+				move(North)
+				till()
+				plant(Entities.Cactus)
+				move(South)
+				till()
+				plant(Entities.Cactus)
+				move(South)
+				till()
+				plant(Entities.Cactus)
+				move(East)
+				move(North)
+				till()
+				plant(Entities.Cactus)
+				move(South)
+				till()
+				plant(Entities.Cactus)
+				move(South)
+				till()
+				plant(Entities.Cactus)
+				move(East)
+				move(North)
+				till()
+				plant(Entities.Cactus)
+				move(South)
+				till()
+				plant(Entities.Cactus)
+				move(South)
+				till()
+				plant(Entities.Cactus)
+				move(East)
+				move(North)
+				till()
+				plant(Entities.Cactus)
+				move(South)
+				till()
+				plant(Entities.Cactus)
+				move(South)
+				till()
+				plant(Entities.Cactus)
+				move(East)
+				till()
+				plant(Entities.Cactus)
+				if measure() < measure(West):
+					swap(West)
+				move(South)
+				till()
+				plant(Entities.Cactus)
+				move(East)
+				till()
+				plant(Entities.Cactus)
+				move(South)
+				till()
+				plant(Entities.Cactus)
+				move(West)
+				till()
+				plant(Entities.Cactus)
+				move(West)
+				till()
+				plant(Entities.Cactus)
+				move(West)
+				till()
 				plant(Entities.Cactus)
 				tl = get_time()
-				if tw:
-					tl = tl - 0.0988
 				xcas(North, 1)
 				move(East)
-				wk = [0, 1, 2, 3]
-				cur = 0
-				qi = 0
-				qn = 4
-				q0 = True
-				q1 = True
-				q2 = True
-				q3 = True
-				q0 = False
-				while True:
-					v = measure()
-					ja = measure(South)
-					while ja == None:
-						ja = measure(South)
-					jb = measure(West)
-					while jb == None:
-						jb = measure(West)
-					if not ja <= v >= jb:
-						if jb > ja:
-							swap(West)
-							v = measure()
-						else:
-							swap(South)
-							v = measure()
-					ja = measure(East)
-					while ja == None:
-						ja = measure(East)
-					if ja >= v:
-						break
-					swap(East)
-					if not q2:
-						wk.append(2)
-						qn += 1
-						q2 = True
-					while True:
-						v = measure()
-						ja = measure(South)
-						jb = measure(West)
-						if not ja <= v >= jb:
-							if jb > ja:
-								swap(West)
-								v = measure()
-							else:
-								swap(South)
-								v = measure()
-						ja = measure(East)
-						if ja >= v:
-							break
-						swap(East)
-						if not q2:
-							wk.append(2)
-							qn += 1
-							q2 = True
-					break
-				q1 = False
 				move(East)
-				move(South)
-				while True:
-					v = measure()
-					ja = measure(South)
-					while ja == None:
-						ja = measure(South)
-					jb = measure(West)
-					while jb == None:
-						jb = measure(West)
-					if not ja <= v >= jb:
-						if jb > ja:
-							swap(West)
-							v = measure()
-						else:
-							swap(South)
-							v = measure()
-					ja = measure(North)
-					while ja == None:
-						ja = measure(North)
-					if ja >= v:
-						break
-					swap(North)
-					if not q2:
-						wk.append(2)
-						qn += 1
-						q2 = True
-					while True:
-						v = measure()
-						ja = measure(South)
-						jb = measure(West)
-						if not ja <= v >= jb:
-							if jb > ja:
-								swap(West)
-								v = measure()
-							else:
-								swap(South)
-								v = measure()
-						ja = measure(North)
-						if ja >= v:
-							break
-						swap(North)
-						if not q2:
-							wk.append(2)
-							qn += 1
-							q2 = True
-					break
-				q2 = False
 				move(North)
-				while True:
-					v = measure()
-					ja = measure(South)
-					while ja == None:
-						ja = measure(South)
-					jb = measure(West)
-					while jb == None:
-						jb = measure(West)
-					if not ja <= v >= jb:
-						if jb > ja:
-							swap(West)
-							if not q0:
-								wk.append(0)
-								qn += 1
-								q0 = True
-							v = measure()
-						else:
-							swap(South)
-							if not q1:
-								wk.append(1)
-								qn += 1
-								q1 = True
-							v = measure()
-					ja = measure(North)
-					while ja == None:
-						ja = measure(North)
-					if ja >= v:
-						break
-					swap(North)
-					if not q3:
-						wk.append(3)
-						qn += 1
-						q3 = True
-					while True:
-						v = measure()
-						ja = measure(South)
-						jb = measure(West)
-						if not ja <= v >= jb:
-							if jb > ja:
-								swap(West)
-								if not q0:
-									wk.append(0)
-									qn += 1
-									q0 = True
-								v = measure()
-							else:
-								swap(South)
-								if not q1:
-									wk.append(1)
-									qn += 1
-									q1 = True
-								v = measure()
-						ja = measure(North)
-						if ja >= v:
-							break
-						swap(North)
-						if not q3:
-							wk.append(3)
-							qn += 1
-							q3 = True
-					break
-				q3 = False
-				move(North)
-				while True:
-					v = measure()
-					ja = measure(South)
-					while ja == None:
-						ja = measure(South)
-					if ja > v:
-						swap(South)
-						if not q2:
-							wk.append(2)
-							qn += 1
-							q2 = True
-						v = measure()
-					ja = measure(North)
-					while ja == None:
-						ja = measure(North)
-					if ja >= v:
-						break
-					swap(North)
-					while True:
-						v = measure()
-						ja = measure(South)
-						if ja > v:
-							swap(South)
-							if not q2:
-								wk.append(2)
-								qn += 1
-								q2 = True
-							v = measure()
-						ja = measure(North)
-						if ja >= v:
-							break
-						swap(North)
-					break
-				cur = 3
-				qi = 4
-				while qi < qn:
-					cx = wk[qi]
-					qi += 1
-					if cx == 0:
-						q0 = False
-						if cur == 1:
-							move(West)
-							move(North)
-						elif cur == 2:
-							move(West)
-						elif cur == 3:
-							move(West)
-							move(South)
-						cur = 0
-						while True:
-							v = measure()
-							ja = measure(South)
-							jb = measure(West)
-							if not ja <= v >= jb:
-								if jb > ja:
-									swap(West)
-									v = measure()
-								else:
-									swap(South)
-									v = measure()
-							ja = measure(East)
-							if ja >= v:
-								break
-							swap(East)
-							if not q2:
-								wk.append(2)
-								qn += 1
-								q2 = True
-					elif cx == 1:
-						q1 = False
-						if cur == 0:
-							move(East)
-							move(South)
-						elif cur == 2:
-							move(South)
-						elif cur == 3:
-							move(South)
-							move(South)
-						cur = 1
-						while True:
-							v = measure()
-							ja = measure(South)
-							jb = measure(West)
-							if not ja <= v >= jb:
-								if jb > ja:
-									swap(West)
-									v = measure()
-								else:
-									swap(South)
-									v = measure()
-							ja = measure(North)
-							if ja >= v:
-								break
-							swap(North)
-							if not q2:
-								wk.append(2)
-								qn += 1
-								q2 = True
-					elif cx == 2:
-						q2 = False
-						if cur == 0:
-							move(East)
-						elif cur == 1:
-							move(North)
-						elif cur == 3:
-							move(South)
-						cur = 2
-						while True:
-							v = measure()
-							ja = measure(South)
-							jb = measure(West)
-							if not ja <= v >= jb:
-								if jb > ja:
-									swap(West)
-									if not q0:
-										wk.append(0)
-										qn += 1
-										q0 = True
-									v = measure()
-								else:
-									swap(South)
-									if not q1:
-										wk.append(1)
-										qn += 1
-										q1 = True
-									v = measure()
-							ja = measure(North)
-							if ja >= v:
-								break
-							swap(North)
-							if not q3:
-								wk.append(3)
-								qn += 1
-								q3 = True
+				v3 = measure()
+				v1 = measure(South)
+				while v1 == None:
+					v1 = measure(South)
+				x7 = measure(North)
+				while x7 == None:
+					x7 = measure(North)
+				x5 = measure(East)
+				while x5 == None:
+					x5 = measure(East)
+				if not x7 >= v3 <= x5:
+					if x5 < x7:
+						swap(East)
+						q = x5
+						x5 = v3
+						v3 = q
 					else:
-						q3 = False
-						if cur == 0:
+						swap(North)
+						q = x7
+						x7 = v3
+						v3 = q
+				while v1 > v3:
+					swap(South)
+					q = v1
+					v1 = v3
+					v3 = q
+					if not x7 >= v3 <= x5:
+						if x5 < x7:
+							swap(East)
+							q = x5
+							x5 = v3
+							v3 = q
+						else:
+							swap(North)
+							q = x7
+							x7 = v3
+							v3 = q
+				move(South)
+				v0 = measure(West)
+				while v0 == None:
+					v0 = measure(West)
+				v2 = measure(East)
+				while v2 == None:
+					v2 = measure(East)
+				while True:
+					if v2 < v1:
+						swap(East)
+						q = v2
+						v2 = v1
+						v1 = q
+					elif v3 < v1 and not (x7 < v1 or x5 < v1):
+						swap(North)
+						q = v3
+						v3 = v1
+						v1 = q
+					elif v0 > v1:
+						swap(West)
+						q = v0
+						v0 = v1
+						v1 = q
+					else:
+						break
+				move(East)
+				x5 = measure(North)
+				x6 = measure(East)
+				while x6 == None:
+					x6 = measure(East)
+				if not x5 >= v2 <= x6:
+					if x6 < x5:
+						swap(East)
+						q = x6
+						x6 = v2
+						v2 = q
+					else:
+						swap(North)
+						q = x5
+						x5 = v2
+						v2 = q
+				while v1 > v2:
+					swap(West)
+					q = v1
+					v1 = v2
+					v2 = q
+					if not x5 >= v2 <= x6:
+						if x6 < x5:
+							swap(East)
+							q = x6
+							x6 = v2
+							v2 = q
+						else:
+							swap(North)
+							q = x5
+							x5 = v2
+							v2 = q
+				move(West)
+				if not v3 >= v1 <= v2:
+					if v2 < v3:
+						swap(East)
+						q = v2
+						v2 = v1
+						v1 = q
+					else:
+						swap(North)
+						q = v3
+						v3 = v1
+						v1 = q
+				while v0 > v1:
+					swap(West)
+					q = v0
+					v0 = v1
+					v1 = q
+					if not v3 >= v1 <= v2:
+						if v2 < v3:
+							swap(East)
+							q = v2
+							v2 = v1
+							v1 = q
+						else:
+							swap(North)
+							q = v3
+							v3 = v1
+							v1 = q
+				move(West)
+				x4 = measure(West)
+				while x4 == None:
+					x4 = measure(West)
+				if x4 > v0:
+					swap(West)
+					q = x4
+					x4 = v0
+					v0 = q
+				if v1 < v0:
+					swap(East)
+					q = v1
+					v1 = v0
+					v0 = q
+					if x4 > v0:
+						swap(West)
+						q = x4
+						x4 = v0
+						v0 = q
+				cur = 0
+				while True:
+					d0 = x4 > v0 or v0 > v1
+					d1 = v0 > v1 or v1 > v3 or v1 > v2
+					d2 = v1 > v2 or v2 > x5 or v2 > x6
+					d3 = v1 > v3 or v3 > x7 or v3 > x5
+					if cur == 0:
+						if d1:
+							move(East)
+							cur = 1
+						elif d2:
+							move(East)
+							move(East)
+							cur = 2
+						elif d3:
 							move(East)
 							move(North)
-						elif cur == 1:
+							cur = 3
+						else:
+							break
+					elif cur == 1:
+						if d2:
+							move(East)
+							cur = 2
+						elif d0:
+							move(West)
+							cur = 0
+						elif d3:
 							move(North)
+							cur = 3
+						else:
+							break
+					elif cur == 2:
+						if d1:
+							move(West)
+							cur = 1
+						elif d0:
+							move(West)
+							move(West)
+							cur = 0
+						elif d3:
+							move(West)
 							move(North)
-						elif cur == 2:
-							move(North)
-						cur = 3
-						while True:
-							v = measure()
-							ja = measure(South)
-							if ja > v:
-								swap(South)
-								if not q2:
-									wk.append(2)
-									qn += 1
-									q2 = True
-								v = measure()
-							ja = measure(North)
-							if ja >= v:
-								break
-							swap(North)
-				if cur == 1:
-					move(West)
-					move(West)
+							cur = 3
+						else:
+							break
+					elif cur == 3:
+						if d1:
+							move(South)
+							cur = 1
+						elif d2:
+							move(East)
+							move(South)
+							cur = 2
+						elif d0:
+							move(West)
+							move(South)
+							cur = 0
+						else:
+							break
+					if cur == 0:
+						x4 = measure(West)
+						if x4 > v0:
+							swap(West)
+							q = x4
+							x4 = v0
+							v0 = q
+						if v1 < v0:
+							swap(East)
+							q = v1
+							v1 = v0
+							v0 = q
+							if x4 > v0:
+								swap(West)
+								q = x4
+								x4 = v0
+								v0 = q
+					elif cur == 1:
+						if not v3 >= v1 <= v2:
+							if v2 < v3:
+								swap(East)
+								q = v2
+								v2 = v1
+								v1 = q
+							else:
+								swap(North)
+								q = v3
+								v3 = v1
+								v1 = q
+						while v0 > v1:
+							swap(West)
+							q = v0
+							v0 = v1
+							v1 = q
+							if not v3 >= v1 <= v2:
+								if v2 < v3:
+									swap(East)
+									q = v2
+									v2 = v1
+									v1 = q
+								else:
+									swap(North)
+									q = v3
+									v3 = v1
+									v1 = q
+					elif cur == 2:
+						x5 = measure(North)
+						x6 = measure(East)
+						if not x5 >= v2 <= x6:
+							if x6 < x5:
+								swap(East)
+								q = x6
+								x6 = v2
+								v2 = q
+							else:
+								swap(North)
+								q = x5
+								x5 = v2
+								v2 = q
+						while v1 > v2:
+							swap(West)
+							q = v1
+							v1 = v2
+							v2 = q
+							if not x5 >= v2 <= x6:
+								if x6 < x5:
+									swap(East)
+									q = x6
+									x6 = v2
+									v2 = q
+								else:
+									swap(North)
+									q = x5
+									x5 = v2
+									v2 = q
+					elif cur == 3:
+						x7 = measure(North)
+						x5 = measure(East)
+						if not x7 >= v3 <= x5:
+							if x5 < x7:
+								swap(East)
+								q = x5
+								x5 = v3
+								v3 = q
+							else:
+								swap(North)
+								q = x7
+								x7 = v3
+								v3 = q
+						while v1 > v3:
+							swap(South)
+							q = v1
+							v1 = v3
+							v3 = q
+							if not x7 >= v3 <= x5:
+								if x5 < x7:
+									swap(East)
+									q = x5
+									x5 = v3
+									v3 = q
+								else:
+									swap(North)
+									q = x7
+									x7 = v3
+									v3 = q
+				if cur == 0:
 					move(North)
 					move(North)
+					move(North)
+				elif cur == 1:
+					move(West)
 					move(North)
 					move(North)
 					move(North)
@@ -6490,8 +4439,396 @@ def w0():
 					move(North)
 					move(North)
 					move(North)
+				else:
+					move(West)
 					move(North)
-				elif cur == 3:
+					move(North)
+				fsSW_N()
+				move(West)
+				move(North)
+				fSW_NE()
+				move(West)
+				move(North)
+				fSW_NE()
+				move(West)
+				move(North)
+				fsSW_NE()
+				e = tl + 0.9345
+				P = []
+				if get_time() < e:
+					move(West)
+				else:
+					P.append((West,))
+				wuT = tl + 0.9676
+				while get_time() < wuT:
+					pass
+				if (get_time() // WDT) - num_items(Items.Water) >= NSIG:
+					if get_entity_type() == Entities.Cactus:
+						harvest()
+					else:
+						use_item(Items.Water)
+				else:
+					use_item(Items.Water)
+				for q in P:
+					for d in q:
+						move(d)
+				hb = 0
+				while num_items(Items.Cactus) <= 0:
+					hb = get_time()
+				plant(Entities.Cactus)
+				move(East)
+				plant(Entities.Cactus)
+				swap(North)
+				pkC(None)
+				pkC(West)
+				pkC(West)
+				pkA(West, South)
+				move(East)
+				move(South)
+				plant(Entities.Cactus)
+				if measure() < measure(West):
+					swap(West)
+				move(South)
+				plant(Entities.Cactus)
+				move(East)
+				plant(Entities.Cactus)
+				move(South)
+				plant(Entities.Cactus)
+				swap(East)
+				plant(Entities.Cactus)
+				move(West)
+				plant(Entities.Cactus)
+				move(West)
+				plant(Entities.Cactus)
+				move(West)
+				tw = 0
+				if hb == 0:
+					if use_item(Items.Water, 4):
+						tw = 1
+				plant(Entities.Cactus)
+				tl = get_time()
+				if tw:
+					tl = tl - 0.0988
+				xcas(North, 1)
+				move(East)
+				move(East)
+				move(North)
+				v3 = measure()
+				v1 = measure(South)
+				while v1 == None:
+					v1 = measure(South)
+				x7 = measure(North)
+				while x7 == None:
+					x7 = measure(North)
+				x5 = measure(East)
+				while x5 == None:
+					x5 = measure(East)
+				if not x7 >= v3 <= x5:
+					if x5 < x7:
+						swap(East)
+						q = x5
+						x5 = v3
+						v3 = q
+					else:
+						swap(North)
+						q = x7
+						x7 = v3
+						v3 = q
+				while v1 > v3:
+					swap(South)
+					q = v1
+					v1 = v3
+					v3 = q
+					if not x7 >= v3 <= x5:
+						if x5 < x7:
+							swap(East)
+							q = x5
+							x5 = v3
+							v3 = q
+						else:
+							swap(North)
+							q = x7
+							x7 = v3
+							v3 = q
+				move(South)
+				v0 = measure(West)
+				while v0 == None:
+					v0 = measure(West)
+				v2 = measure(East)
+				while v2 == None:
+					v2 = measure(East)
+				while True:
+					if v2 < v1:
+						swap(East)
+						q = v2
+						v2 = v1
+						v1 = q
+					elif v3 < v1 and not (x7 < v1 or x5 < v1):
+						swap(North)
+						q = v3
+						v3 = v1
+						v1 = q
+					elif v0 > v1:
+						swap(West)
+						q = v0
+						v0 = v1
+						v1 = q
+					else:
+						break
+				move(East)
+				x5 = measure(North)
+				x6 = measure(East)
+				while x6 == None:
+					x6 = measure(East)
+				if not x5 >= v2 <= x6:
+					if x6 < x5:
+						swap(East)
+						q = x6
+						x6 = v2
+						v2 = q
+					else:
+						swap(North)
+						q = x5
+						x5 = v2
+						v2 = q
+				while v1 > v2:
+					swap(West)
+					q = v1
+					v1 = v2
+					v2 = q
+					if not x5 >= v2 <= x6:
+						if x6 < x5:
+							swap(East)
+							q = x6
+							x6 = v2
+							v2 = q
+						else:
+							swap(North)
+							q = x5
+							x5 = v2
+							v2 = q
+				move(West)
+				if not v3 >= v1 <= v2:
+					if v2 < v3:
+						swap(East)
+						q = v2
+						v2 = v1
+						v1 = q
+					else:
+						swap(North)
+						q = v3
+						v3 = v1
+						v1 = q
+				while v0 > v1:
+					swap(West)
+					q = v0
+					v0 = v1
+					v1 = q
+					if not v3 >= v1 <= v2:
+						if v2 < v3:
+							swap(East)
+							q = v2
+							v2 = v1
+							v1 = q
+						else:
+							swap(North)
+							q = v3
+							v3 = v1
+							v1 = q
+				move(West)
+				x4 = measure(West)
+				while x4 == None:
+					x4 = measure(West)
+				if x4 > v0:
+					swap(West)
+					q = x4
+					x4 = v0
+					v0 = q
+				if v1 < v0:
+					swap(East)
+					q = v1
+					v1 = v0
+					v0 = q
+					if x4 > v0:
+						swap(West)
+						q = x4
+						x4 = v0
+						v0 = q
+				cur = 0
+				while True:
+					d0 = x4 > v0 or v0 > v1
+					d1 = v0 > v1 or v1 > v3 or v1 > v2
+					d2 = v1 > v2 or v2 > x5 or v2 > x6
+					d3 = v1 > v3 or v3 > x7 or v3 > x5
+					if cur == 0:
+						if d1:
+							move(East)
+							cur = 1
+						elif d2:
+							move(East)
+							move(East)
+							cur = 2
+						elif d3:
+							move(East)
+							move(North)
+							cur = 3
+						else:
+							break
+					elif cur == 1:
+						if d2:
+							move(East)
+							cur = 2
+						elif d0:
+							move(West)
+							cur = 0
+						elif d3:
+							move(North)
+							cur = 3
+						else:
+							break
+					elif cur == 2:
+						if d1:
+							move(West)
+							cur = 1
+						elif d0:
+							move(West)
+							move(West)
+							cur = 0
+						elif d3:
+							move(West)
+							move(North)
+							cur = 3
+						else:
+							break
+					elif cur == 3:
+						if d1:
+							move(South)
+							cur = 1
+						elif d2:
+							move(East)
+							move(South)
+							cur = 2
+						elif d0:
+							move(West)
+							move(South)
+							cur = 0
+						else:
+							break
+					if cur == 0:
+						x4 = measure(West)
+						if x4 > v0:
+							swap(West)
+							q = x4
+							x4 = v0
+							v0 = q
+						if v1 < v0:
+							swap(East)
+							q = v1
+							v1 = v0
+							v0 = q
+							if x4 > v0:
+								swap(West)
+								q = x4
+								x4 = v0
+								v0 = q
+					elif cur == 1:
+						if not v3 >= v1 <= v2:
+							if v2 < v3:
+								swap(East)
+								q = v2
+								v2 = v1
+								v1 = q
+							else:
+								swap(North)
+								q = v3
+								v3 = v1
+								v1 = q
+						while v0 > v1:
+							swap(West)
+							q = v0
+							v0 = v1
+							v1 = q
+							if not v3 >= v1 <= v2:
+								if v2 < v3:
+									swap(East)
+									q = v2
+									v2 = v1
+									v1 = q
+								else:
+									swap(North)
+									q = v3
+									v3 = v1
+									v1 = q
+					elif cur == 2:
+						x5 = measure(North)
+						x6 = measure(East)
+						if not x5 >= v2 <= x6:
+							if x6 < x5:
+								swap(East)
+								q = x6
+								x6 = v2
+								v2 = q
+							else:
+								swap(North)
+								q = x5
+								x5 = v2
+								v2 = q
+						while v1 > v2:
+							swap(West)
+							q = v1
+							v1 = v2
+							v2 = q
+							if not x5 >= v2 <= x6:
+								if x6 < x5:
+									swap(East)
+									q = x6
+									x6 = v2
+									v2 = q
+								else:
+									swap(North)
+									q = x5
+									x5 = v2
+									v2 = q
+					elif cur == 3:
+						x7 = measure(North)
+						x5 = measure(East)
+						if not x7 >= v3 <= x5:
+							if x5 < x7:
+								swap(East)
+								q = x5
+								x5 = v3
+								v3 = q
+							else:
+								swap(North)
+								q = x7
+								x7 = v3
+								v3 = q
+						while v1 > v3:
+							swap(South)
+							q = v1
+							v1 = v3
+							v3 = q
+							if not x7 >= v3 <= x5:
+								if x5 < x7:
+									swap(East)
+									q = x5
+									x5 = v3
+									v3 = q
+								else:
+									swap(North)
+									q = x7
+									x7 = v3
+									v3 = q
+				if cur == 0:
+					move(North)
+					move(North)
+					move(North)
+				elif cur == 1:
+					move(West)
+					move(North)
+					move(North)
+					move(North)
+				elif cur == 2:
 					move(West)
 					move(West)
 					move(North)
@@ -6501,350 +4838,38 @@ def w0():
 					move(West)
 					move(North)
 					move(North)
-					move(North)
-					move(North)
-				wk = [0, 1, 2, 3]
-				cur = 0
-				qi = 0
-				qn = 4
-				q0 = True
-				q1 = True
-				q2 = True
-				q3 = True
-				q0 = False
-				while True:
-					v = measure()
-					ja = measure(South)
-					while ja == None:
-						ja = measure(South)
-					jb = measure(West)
-					while jb == None:
-						jb = measure(West)
-					if not ja <= v >= jb:
-						if jb > ja:
-							swap(West)
-							v = measure()
-						else:
-							swap(South)
-							v = measure()
-					ja = measure(North)
-					while ja == None:
-						ja = measure(North)
-					if ja >= v:
-						break
-					swap(North)
-					if not q2:
-						wk.append(2)
-						qn += 1
-						q2 = True
-					while True:
-						v = measure()
-						ja = measure(South)
-						jb = measure(West)
-						if not ja <= v >= jb:
-							if jb > ja:
-								swap(West)
-								v = measure()
-							else:
-								swap(South)
-								v = measure()
-						ja = measure(North)
-						if ja >= v:
-							break
-						swap(North)
-						if not q2:
-							wk.append(2)
-							qn += 1
-							q2 = True
-					break
-				q1 = False
+				fsSW_N()
 				move(West)
 				move(North)
-				while True:
-					v = measure()
-					ja = measure(South)
-					while ja == None:
-						ja = measure(South)
-					jb = measure(West)
-					while jb == None:
-						jb = measure(West)
-					if not ja <= v >= jb:
-						if jb > ja:
-							swap(West)
-							v = measure()
-						else:
-							swap(South)
-							v = measure()
-					ja = measure(East)
-					while ja == None:
-						ja = measure(East)
-					if ja >= v:
-						break
-					swap(East)
-					if not q2:
-						wk.append(2)
-						qn += 1
-						q2 = True
-					while True:
-						v = measure()
-						ja = measure(South)
-						jb = measure(West)
-						if not ja <= v >= jb:
-							if jb > ja:
-								swap(West)
-								v = measure()
-							else:
-								swap(South)
-								v = measure()
-						ja = measure(East)
-						if ja >= v:
-							break
-						swap(East)
-						if not q2:
-							wk.append(2)
-							qn += 1
-							q2 = True
-					break
-				q2 = False
-				move(East)
-				while True:
-					v = measure()
-					ja = measure(South)
-					while ja == None:
-						ja = measure(South)
-					jb = measure(West)
-					while jb == None:
-						jb = measure(West)
-					if not ja <= v >= jb:
-						if jb > ja:
-							swap(West)
-							if not q1:
-								wk.append(1)
-								qn += 1
-								q1 = True
-							v = measure()
-						else:
-							swap(South)
-							if not q0:
-								wk.append(0)
-								qn += 1
-								q0 = True
-							v = measure()
-					ja = measure(East)
-					while ja == None:
-						ja = measure(East)
-					if ja >= v:
-						break
-					swap(East)
-					if not q3:
-						wk.append(3)
-						qn += 1
-						q3 = True
-					while True:
-						v = measure()
-						ja = measure(South)
-						jb = measure(West)
-						if not ja <= v >= jb:
-							if jb > ja:
-								swap(West)
-								if not q1:
-									wk.append(1)
-									qn += 1
-									q1 = True
-								v = measure()
-							else:
-								swap(South)
-								if not q0:
-									wk.append(0)
-									qn += 1
-									q0 = True
-								v = measure()
-						ja = measure(East)
-						if ja >= v:
-							break
-						swap(East)
-						if not q3:
-							wk.append(3)
-							qn += 1
-							q3 = True
-					break
-				q3 = False
-				move(East)
-				while True:
-					v = measure()
-					ja = measure(West)
-					while ja == None:
-						ja = measure(West)
-					if ja > v:
-						swap(West)
-						if not q2:
-							wk.append(2)
-							qn += 1
-							q2 = True
-						v = measure()
-					ja = measure(East)
-					while ja == None:
-						ja = measure(East)
-					if ja >= v:
-						break
-					swap(East)
-					while True:
-						v = measure()
-						ja = measure(West)
-						if ja > v:
-							swap(West)
-							if not q2:
-								wk.append(2)
-								qn += 1
-								q2 = True
-							v = measure()
-						ja = measure(East)
-						if ja >= v:
-							break
-						swap(East)
-					break
-				cur = 3
-				qi = 4
-				while qi < qn:
-					cx = wk[qi]
-					qi += 1
-					if cx == 0:
-						q0 = False
-						if cur == 1:
-							move(East)
-							move(South)
-						elif cur == 2:
-							move(South)
-						elif cur == 3:
-							move(West)
-							move(South)
-						cur = 0
-						while True:
-							v = measure()
-							ja = measure(South)
-							jb = measure(West)
-							if not ja <= v >= jb:
-								if jb > ja:
-									swap(West)
-									v = measure()
-								else:
-									swap(South)
-									v = measure()
-							ja = measure(North)
-							if ja >= v:
-								break
-							swap(North)
-							if not q2:
-								wk.append(2)
-								qn += 1
-								q2 = True
-					elif cx == 1:
-						q1 = False
-						if cur == 0:
-							move(West)
-							move(North)
-						elif cur == 2:
-							move(West)
-						elif cur == 3:
-							move(West)
-							move(West)
-						cur = 1
-						while True:
-							v = measure()
-							ja = measure(South)
-							jb = measure(West)
-							if not ja <= v >= jb:
-								if jb > ja:
-									swap(West)
-									v = measure()
-								else:
-									swap(South)
-									v = measure()
-							ja = measure(East)
-							if ja >= v:
-								break
-							swap(East)
-							if not q2:
-								wk.append(2)
-								qn += 1
-								q2 = True
-					elif cx == 2:
-						q2 = False
-						if cur == 0:
-							move(North)
-						elif cur == 1:
-							move(East)
-						elif cur == 3:
-							move(West)
-						cur = 2
-						while True:
-							v = measure()
-							ja = measure(South)
-							jb = measure(West)
-							if not ja <= v >= jb:
-								if jb > ja:
-									swap(West)
-									if not q1:
-										wk.append(1)
-										qn += 1
-										q1 = True
-									v = measure()
-								else:
-									swap(South)
-									if not q0:
-										wk.append(0)
-										qn += 1
-										q0 = True
-									v = measure()
-							ja = measure(East)
-							if ja >= v:
-								break
-							swap(East)
-							if not q3:
-								wk.append(3)
-								qn += 1
-								q3 = True
-					else:
-						q3 = False
-						if cur == 0:
-							move(East)
-							move(North)
-						elif cur == 1:
-							move(East)
-							move(East)
-						elif cur == 2:
-							move(East)
-						cur = 3
-						while True:
-							v = measure()
-							ja = measure(West)
-							if ja > v:
-								swap(West)
-								if not q2:
-									wk.append(2)
-									qn += 1
-									q2 = True
-								v = measure()
-							ja = measure(East)
-							if ja >= v:
-								break
-							swap(East)
-				if tl + 0.9676 > hb + 2.6:
+				fSW_NE()
+				move(West)
+				move(North)
+				fSW_NE()
+				move(West)
+				move(North)
+				fsSW_NE()
+				if tl + 0.9676 > hb + 2.56:
 					wuT = tl + 0.9676
 					while get_time() < wuT:
 						pass
-			spawn_drone(w14)
-			move(West)
-			move(West)
-			move(West)
-			move(West)
-			move(West)
-			move(West)
-			move(West)
-			move(West)
-			move(West)
-			move(West)
-			move(West)
+			spawn_drone(w8)
+			move(East)
+			move(East)
+			move(East)
+			move(East)
+			move(East)
+			move(East)
+			move(East)
+			move(East)
+			move(East)
+			move(East)
+			move(East)
+			move(North)
+			move(North)
+			move(North)
+			move(North)
+			move(North)
+			move(North)
 			move(North)
 			move(North)
 			move(North)
@@ -6852,23 +4877,13 @@ def w0():
 			move(North)
 			move(North)
 			till()
-			plant(Entities.Cactus)
-			move(North)
-			plant(Entities.Cactus)
-			move(North)
-			plant(Entities.Cactus)
-			move(West)
-			move(South)
+			move(East)
+			till()
+			move(East)
 			till()
 			plant(Entities.Cactus)
 			move(North)
-			till()
-			plant(Entities.Cactus)
 			move(North)
-			till()
-			plant(Entities.Cactus)
-			move(West)
-			move(South)
 			till()
 			plant(Entities.Cactus)
 			move(North)
@@ -6918,21 +4933,27 @@ def w0():
 			till()
 			plant(Entities.Cactus)
 			move(West)
-			move(South)
 			till()
 			plant(Entities.Cactus)
+			swap(South)
+			plant(Entities.Cactus)
 			move(North)
+			till()
+			plant(Entities.Cactus)
+			move(West)
+			move(South)
 			till()
 			plant(Entities.Cactus)
 			move(North)
 			till()
 			plant(Entities.Cactus)
 			tl = get_time()
+			move(North)
+			till()
+			wA = use_item(Items.Water, 4)
+			plant(Entities.Cactus)
 			move(South)
 			fsSW_NE()
-			move(East)
-			move(South)
-			fSW_NE()
 			move(East)
 			move(South)
 			fSW_NE()
@@ -6959,16 +4980,851 @@ def w0():
 					move(East)
 					if get_time() < e:
 						move(South)
-						if get_time() < e:
-							move(South)
-						else:
-							P.append((South,))
 					else:
-						P.append((South, South,))
+						P.append((South,))
 				else:
-					P.append((East, South, South,))
+					P.append((East, South,))
 			else:
-				P.append((East, East, South, South,))
+				P.append((East, East, South,))
+			wuT = tl + 0.9676
+			while get_time() < wuT:
+				pass
+			if (get_time() // WDT) - num_items(Items.Water) >= NSIG:
+				if get_entity_type() == Entities.Cactus:
+					harvest()
+				else:
+					use_item(Items.Water)
+			else:
+				use_item(Items.Water)
+			for q in P:
+				for d in q:
+					move(d)
+			hb = 0
+			while num_items(Items.Cactus) <= 0:
+				hb = get_time()
+			plant(Entities.Cactus)
+			move(West)
+			plant(Entities.Cactus)
+			swap(South)
+			pkB(None)
+			pkB(East)
+			pkB(East)
+			pkB(East)
+			pkB(East)
+			pkB(East)
+			pkB(East)
+			tq = pkq()
+			tl = get_time()
+			if use_item(Items.Water, 4):
+				tl = get_time() - 0.0988
+				if wA:
+					tl = tq
+			DL = tl + 0.9676
+			if DL < hb + 2.56:
+				DL = hb + 2.56
+			TFS = (fsSW_NE, fsSW_NE, fsSW_NE, fsSW_NE, fsSW_NE, fsSW_NE, fsSW_NE, fsSW_NE)
+			TMS = ((East, South), (East, South), (East, South), (East, South), (East, South), (East, South), (East, South))
+			TRS = ((North, West), (North, West), (North, West), (North, West), (North, West), (North, West), (North, West))
+			h = get_time() + 0.7200 > DL and spawn_drone(hlp, TFS, TMS, TRS, 0, 6, 7)
+			if h:
+				own(TFS, TMS, TRS, 0, 5, DL)
+			else:
+				fsSW_NE()
+				move(East)
+				move(South)
+				h = get_time() + 0.6300 > DL and spawn_drone(hlp, TFS, TMS, TRS, 1, 6, 7)
+				if h:
+					own(TFS, TMS, TRS, 1, 5, DL)
+				else:
+					fSW_NE()
+					move(East)
+					move(South)
+					h = get_time() + 0.5400 > DL and spawn_drone(hlp, TFS, TMS, TRS, 2, 6, 7)
+					if h:
+						own(TFS, TMS, TRS, 2, 5, DL)
+					else:
+						fSW_NE()
+						move(East)
+						move(South)
+						h = get_time() + 0.4500 > DL and spawn_drone(hlp, TFS, TMS, TRS, 3, 7, 7)
+						if h:
+							own(TFS, TMS, TRS, 3, 6, DL)
+						else:
+							fSW_NE()
+							move(East)
+							move(South)
+							h = get_time() + 0.3600 > DL and spawn_drone(hlp, TFS, TMS, TRS, 4, 7, 7)
+							if h:
+								own(TFS, TMS, TRS, 4, 6, DL)
+							else:
+								fSW_NE()
+								move(East)
+								move(South)
+								h = get_time() + 0.2700 > DL and spawn_drone(hlp, TFS, TMS, TRS, 5, 7, 7)
+								if h:
+									own(TFS, TMS, TRS, 5, 6, DL)
+								else:
+									fSW_NE()
+									move(East)
+									move(South)
+									fSW_NE()
+									move(East)
+									move(South)
+									fsSW_NE()
+			if tl + 0.9676 > hb + 2.56:
+				wuT = tl + 0.9676
+				while get_time() < wuT:
+					pass
+		spawn_drone(w12)
+		def w16():
+			move(East)
+			move(East)
+			move(East)
+			move(East)
+			move(East)
+			move(East)
+			move(East)
+			move(East)
+			move(South)
+			move(South)
+			move(South)
+			move(South)
+			move(South)
+			move(South)
+			move(South)
+			def w17():
+				till()
+				plant(Entities.Cactus)
+				move(South)
+				till()
+				plant(Entities.Cactus)
+				move(South)
+				till()
+				plant(Entities.Cactus)
+				move(East)
+				move(North)
+				till()
+				plant(Entities.Cactus)
+				move(South)
+				till()
+				plant(Entities.Cactus)
+				move(South)
+				till()
+				plant(Entities.Cactus)
+				move(East)
+				move(North)
+				till()
+				plant(Entities.Cactus)
+				move(South)
+				till()
+				plant(Entities.Cactus)
+				move(South)
+				till()
+				plant(Entities.Cactus)
+				move(East)
+				move(North)
+				till()
+				plant(Entities.Cactus)
+				move(South)
+				till()
+				plant(Entities.Cactus)
+				move(South)
+				till()
+				plant(Entities.Cactus)
+				move(East)
+				move(North)
+				till()
+				plant(Entities.Cactus)
+				move(South)
+				till()
+				plant(Entities.Cactus)
+				move(South)
+				till()
+				plant(Entities.Cactus)
+				move(East)
+				move(North)
+				till()
+				plant(Entities.Cactus)
+				move(South)
+				till()
+				plant(Entities.Cactus)
+				move(South)
+				till()
+				plant(Entities.Cactus)
+				move(East)
+				till()
+				plant(Entities.Cactus)
+				swap(North)
+				plant(Entities.Cactus)
+				move(South)
+				till()
+				plant(Entities.Cactus)
+				move(East)
+				move(North)
+				till()
+				plant(Entities.Cactus)
+				move(South)
+				till()
+				plant(Entities.Cactus)
+				move(South)
+				till()
+				plant(Entities.Cactus)
+				tl = get_time()
+				move(North)
+				fsSW_NE()
+				move(West)
+				move(North)
+				fSW_NE()
+				move(West)
+				move(North)
+				fSW_NE()
+				move(West)
+				move(North)
+				fSW_NE()
+				move(West)
+				move(North)
+				fSW_NE()
+				move(West)
+				move(North)
+				fSW_NE()
+				move(West)
+				move(North)
+				fSW_NE()
+				move(West)
+				move(North)
+				fsSW_NE()
+				e = tl + 0.9345
+				P = []
+				if get_time() < e:
+					move(East)
+					if get_time() < e:
+						move(North)
+						if get_time() < e:
+							move(North)
+							if get_time() < e:
+								move(North)
+								if get_time() < e:
+									move(North)
+								else:
+									P.append((North,))
+							else:
+								P.append((North, North,))
+						else:
+							P.append((North, North, North,))
+					else:
+						P.append((North, North, North, North,))
+				else:
+					P.append((East, North, North, North, North,))
+				wuT = tl + 0.9676
+				while get_time() < wuT:
+					pass
+				if (get_time() // WDT) - num_items(Items.Water) >= NSIG:
+					if get_entity_type() == Entities.Cactus:
+						harvest()
+					else:
+						use_item(Items.Water)
+				else:
+					use_item(Items.Water)
+				for q in P:
+					for d in q:
+						move(d)
+				hb = 0
+				while num_items(Items.Cactus) <= 0:
+					hb = get_time()
+				plant(Entities.Cactus)
+				move(West)
+				plant(Entities.Cactus)
+				swap(South)
+				pkB(None)
+				pkB(East)
+				pkA(East, North)
+				move(West)
+				plant(Entities.Cactus)
+				move(North)
+				plant(Entities.Cactus)
+				move(West)
+				plant(Entities.Cactus)
+				move(West)
+				plant(Entities.Cactus)
+				move(West)
+				plant(Entities.Cactus)
+				swap(West)
+				plant(Entities.Cactus)
+				move(South)
+				plant(Entities.Cactus)
+				move(East)
+				plant(Entities.Cactus)
+				move(South)
+				tw = 0
+				if hb == 0:
+					if use_item(Items.Water, 4):
+						tw = 1
+				plant(Entities.Cactus)
+				tl = get_time()
+				if tw:
+					tl = tl - 0.0988
+				xcas(East, 1)
+				move(North)
+				v0 = measure()
+				x5 = measure(South)
+				while x5 == None:
+					x5 = measure(South)
+				x6 = measure(West)
+				while x6 == None:
+					x6 = measure(West)
+				v2 = measure(North)
+				while v2 == None:
+					v2 = measure(North)
+				if not x5 <= v0 >= x6:
+					if x6 > x5:
+						swap(West)
+						q = x6
+						x6 = v0
+						v0 = q
+					else:
+						swap(South)
+						q = x5
+						x5 = v0
+						v0 = q
+				while v2 < v0:
+					swap(North)
+					q = v2
+					v2 = v0
+					v0 = q
+					if not x5 <= v0 >= x6:
+						if x6 > x5:
+							swap(West)
+							q = x6
+							x6 = v0
+							v0 = q
+						else:
+							swap(South)
+							q = x5
+							x5 = v0
+							v0 = q
+				move(North)
+				v1 = measure(West)
+				while v1 == None:
+					v1 = measure(West)
+				v3 = measure(East)
+				while v3 == None:
+					v3 = measure(East)
+				while True:
+					if v1 > v2:
+						swap(West)
+						q = v1
+						v1 = v2
+						v2 = q
+					elif v0 > v2 and not (x5 > v2 or x6 > v2):
+						swap(South)
+						q = v0
+						v0 = v2
+						v2 = q
+					elif v3 < v2:
+						swap(East)
+						q = v3
+						v3 = v2
+						v2 = q
+					else:
+						break
+				move(West)
+				x6 = measure(South)
+				x7 = measure(West)
+				while x7 == None:
+					x7 = measure(West)
+				if not x6 <= v1 >= x7:
+					if x7 > x6:
+						swap(West)
+						q = x7
+						x7 = v1
+						v1 = q
+					else:
+						swap(South)
+						q = x6
+						x6 = v1
+						v1 = q
+				while v2 < v1:
+					swap(East)
+					q = v2
+					v2 = v1
+					v1 = q
+					if not x6 <= v1 >= x7:
+						if x7 > x6:
+							swap(West)
+							q = x7
+							x7 = v1
+							v1 = q
+						else:
+							swap(South)
+							q = x6
+							x6 = v1
+							v1 = q
+				move(East)
+				if not v0 <= v2 >= v1:
+					if v1 > v0:
+						swap(West)
+						q = v1
+						v1 = v2
+						v2 = q
+					else:
+						swap(South)
+						q = v0
+						v0 = v2
+						v2 = q
+				while v3 < v2:
+					swap(East)
+					q = v3
+					v3 = v2
+					v2 = q
+					if not v0 <= v2 >= v1:
+						if v1 > v0:
+							swap(West)
+							q = v1
+							v1 = v2
+							v2 = q
+						else:
+							swap(South)
+							q = v0
+							v0 = v2
+							v2 = q
+				move(East)
+				v4 = measure(East)
+				while v4 == None:
+					v4 = measure(East)
+				if v2 > v3:
+					swap(West)
+					q = v2
+					v2 = v3
+					v3 = q
+				if v4 < v3:
+					swap(East)
+					q = v4
+					v4 = v3
+					v3 = q
+					if v2 > v3:
+						swap(West)
+						q = v2
+						v2 = v3
+						v3 = q
+				move(East)
+				x8 = measure(South)
+				while x8 == None:
+					x8 = measure(South)
+				x9 = measure(East)
+				while x9 == None:
+					x9 = measure(East)
+				if not x8 <= v4 >= v3:
+					if v3 > x8:
+						swap(West)
+						q = v3
+						v3 = v4
+						v4 = q
+					else:
+						swap(South)
+						q = x8
+						x8 = v4
+						v4 = q
+				while x9 < v4:
+					swap(East)
+					q = x9
+					x9 = v4
+					v4 = q
+					if not x8 <= v4 >= v3:
+						if v3 > x8:
+							swap(West)
+							q = v3
+							v3 = v4
+							v4 = q
+						else:
+							swap(South)
+							q = x8
+							x8 = v4
+							v4 = q
+				cur = 4
+				while True:
+					d0 = x5 > v0 or x6 > v0 or v0 > v2
+					d1 = x6 > v1 or x7 > v1 or v1 > v2
+					d2 = v0 > v2 or v1 > v2 or v2 > v3
+					d3 = v2 > v3 or v3 > v4
+					d4 = x8 > v4 or v3 > v4 or v4 > x9
+					if cur == 0:
+						if d2:
+							move(North)
+							cur = 2
+						elif d1:
+							move(West)
+							move(North)
+							cur = 1
+						elif d3:
+							move(East)
+							move(North)
+							cur = 3
+						elif d4:
+							move(East)
+							move(East)
+							move(North)
+							cur = 4
+						else:
+							break
+					elif cur == 1:
+						if d2:
+							move(East)
+							cur = 2
+						elif d0:
+							move(East)
+							move(South)
+							cur = 0
+						elif d3:
+							move(East)
+							move(East)
+							cur = 3
+						elif d4:
+							move(East)
+							move(East)
+							move(East)
+							cur = 4
+						else:
+							break
+					elif cur == 2:
+						if d1:
+							move(West)
+							cur = 1
+						elif d0:
+							move(South)
+							cur = 0
+						elif d3:
+							move(East)
+							cur = 3
+						elif d4:
+							move(East)
+							move(East)
+							cur = 4
+						else:
+							break
+					elif cur == 3:
+						if d2:
+							move(West)
+							cur = 2
+						elif d4:
+							move(East)
+							cur = 4
+						elif d1:
+							move(West)
+							move(West)
+							cur = 1
+						elif d0:
+							move(West)
+							move(South)
+							cur = 0
+						else:
+							break
+					elif cur == 4:
+						if d3:
+							move(West)
+							cur = 3
+						elif d2:
+							move(West)
+							move(West)
+							cur = 2
+						elif d1:
+							move(West)
+							move(West)
+							move(West)
+							cur = 1
+						elif d0:
+							move(West)
+							move(West)
+							move(South)
+							cur = 0
+						else:
+							break
+					if cur == 0:
+						x5 = measure(South)
+						x6 = measure(West)
+						if not x5 <= v0 >= x6:
+							if x6 > x5:
+								swap(West)
+								q = x6
+								x6 = v0
+								v0 = q
+							else:
+								swap(South)
+								q = x5
+								x5 = v0
+								v0 = q
+						while v2 < v0:
+							swap(North)
+							q = v2
+							v2 = v0
+							v0 = q
+							if not x5 <= v0 >= x6:
+								if x6 > x5:
+									swap(West)
+									q = x6
+									x6 = v0
+									v0 = q
+								else:
+									swap(South)
+									q = x5
+									x5 = v0
+									v0 = q
+					elif cur == 1:
+						x6 = measure(South)
+						x7 = measure(West)
+						if not x6 <= v1 >= x7:
+							if x7 > x6:
+								swap(West)
+								q = x7
+								x7 = v1
+								v1 = q
+							else:
+								swap(South)
+								q = x6
+								x6 = v1
+								v1 = q
+						while v2 < v1:
+							swap(East)
+							q = v2
+							v2 = v1
+							v1 = q
+							if not x6 <= v1 >= x7:
+								if x7 > x6:
+									swap(West)
+									q = x7
+									x7 = v1
+									v1 = q
+								else:
+									swap(South)
+									q = x6
+									x6 = v1
+									v1 = q
+					elif cur == 2:
+						if not v0 <= v2 >= v1:
+							if v1 > v0:
+								swap(West)
+								q = v1
+								v1 = v2
+								v2 = q
+							else:
+								swap(South)
+								q = v0
+								v0 = v2
+								v2 = q
+						while v3 < v2:
+							swap(East)
+							q = v3
+							v3 = v2
+							v2 = q
+							if not v0 <= v2 >= v1:
+								if v1 > v0:
+									swap(West)
+									q = v1
+									v1 = v2
+									v2 = q
+								else:
+									swap(South)
+									q = v0
+									v0 = v2
+									v2 = q
+					elif cur == 3:
+						if v2 > v3:
+							swap(West)
+							q = v2
+							v2 = v3
+							v3 = q
+						if v4 < v3:
+							swap(East)
+							q = v4
+							v4 = v3
+							v3 = q
+							if v2 > v3:
+								swap(West)
+								q = v2
+								v2 = v3
+								v3 = q
+					elif cur == 4:
+						x8 = measure(South)
+						x9 = measure(East)
+						if not x8 <= v4 >= v3:
+							if v3 > x8:
+								swap(West)
+								q = v3
+								v3 = v4
+								v4 = q
+							else:
+								swap(South)
+								q = x8
+								x8 = v4
+								v4 = q
+						while x9 < v4:
+							swap(East)
+							q = x9
+							x9 = v4
+							v4 = q
+							if not x8 <= v4 >= v3:
+								if v3 > x8:
+									swap(West)
+									q = v3
+									v3 = v4
+									v4 = q
+								else:
+									swap(South)
+									q = x8
+									x8 = v4
+									v4 = q
+				if cur == 1:
+					move(East)
+					move(East)
+					move(East)
+					move(East)
+					move(South)
+				elif cur == 2:
+					move(East)
+					move(East)
+					move(East)
+					move(South)
+				elif cur == 3:
+					move(East)
+					move(East)
+					move(South)
+				elif cur == 4:
+					move(East)
+					move(South)
+				else:
+					move(East)
+					move(East)
+					move(East)
+				fsSW_NE()
+				move(East)
+				move(South)
+				fSW_NE()
+				move(East)
+				move(South)
+				fsSW_NE()
+				if tl + 0.9676 > hb + 2.56:
+					wuT = tl + 0.9676
+					while get_time() < wuT:
+						pass
+			spawn_drone(w17)
+			move(South)
+			move(South)
+			move(South)
+			move(South)
+			move(South)
+			move(South)
+			till()
+			move(East)
+			move(East)
+			move(East)
+			move(East)
+			move(East)
+			move(East)
+			till()
+			move(East)
+			move(East)
+			till()
+			plant(Entities.Cactus)
+			move(South)
+			move(South)
+			till()
+			plant(Entities.Cactus)
+			move(South)
+			till()
+			plant(Entities.Cactus)
+			move(South)
+			till()
+			plant(Entities.Cactus)
+			move(East)
+			move(North)
+			till()
+			plant(Entities.Cactus)
+			move(South)
+			till()
+			plant(Entities.Cactus)
+			move(South)
+			till()
+			plant(Entities.Cactus)
+			move(East)
+			move(North)
+			till()
+			plant(Entities.Cactus)
+			move(South)
+			till()
+			plant(Entities.Cactus)
+			move(South)
+			till()
+			plant(Entities.Cactus)
+			move(East)
+			move(North)
+			till()
+			plant(Entities.Cactus)
+			move(South)
+			till()
+			plant(Entities.Cactus)
+			move(South)
+			till()
+			plant(Entities.Cactus)
+			move(East)
+			move(North)
+			till()
+			plant(Entities.Cactus)
+			move(South)
+			till()
+			plant(Entities.Cactus)
+			move(South)
+			till()
+			plant(Entities.Cactus)
+			move(East)
+			move(North)
+			till()
+			plant(Entities.Cactus)
+			move(South)
+			till()
+			plant(Entities.Cactus)
+			move(South)
+			till()
+			plant(Entities.Cactus)
+			tl = get_time()
+			move(East)
+			move(North)
+			till()
+			use_item(Items.Water, 4)
+			plant(Entities.Cactus)
+			move(West)
+			fsSW_NE()
+			move(West)
+			move(North)
+			fSW_NE()
+			move(West)
+			move(North)
+			fSW_NE()
+			move(West)
+			move(North)
+			fSW_NE()
+			move(West)
+			move(North)
+			fSW_NE()
+			move(West)
+			move(North)
+			fsSW_NE()
+			e = tl + 0.9345
+			P = []
+			if get_time() < e:
+				move(East)
+				if get_time() < e:
+					move(North)
+					if get_time() < e:
+						move(North)
+						if get_time() < e:
+							move(North)
+						else:
+							P.append((North,))
+					else:
+						P.append((North, North,))
+				else:
+					P.append((North, North, North,))
+			else:
+				P.append((East, North, North, North,))
 			wuT = tl + 0.9676
 			while get_time() < wuT:
 				pass
@@ -7001,13 +5857,17 @@ def w0():
 			move(West)
 			plant(Entities.Cactus)
 			move(North)
+			tw = 0
+			if hb == 0:
+				if use_item(Items.Water, 4):
+					tw = 1
 			plant(Entities.Cactus)
 			tl = get_time()
-			if use_item(Items.Fertilizer):
-				tl = get_time() - 0.0988
+			if tw:
+				tl = tl - 0.0988
 			DL = tl + 0.9676
-			if DL < hb + 2.6:
-				DL = hb + 2.6
+			if DL < hb + 2.56:
+				DL = hb + 2.56
 			TFS = (fsSW_NE, fsSW_NE, fsSW_NE, fsSW_NE, fsSW_NE, fsSW_NE, fsSW_NE, fsSW_NE, fsSW_NE)
 			TMS = ((East, South), (East, South), (East, South), (East, South), (East, South), (East, South), (East, South), (East, South))
 			TRS = ((North, West), (North, West), (North, West), (North, West), (North, West), (North, West), (North, West), (North, West))
@@ -7064,12 +5924,5238 @@ def w0():
 										move(East)
 										move(South)
 										fsSW_NE()
-			if tl + 0.9676 > hb + 2.6:
+			if tl + 0.9676 > hb + 2.56:
 				wuT = tl + 0.9676
 				while get_time() < wuT:
 					pass
-		spawn_drone(w13)
-		def w9():
+		spawn_drone(w16)
+		move(West)
+		move(West)
+		move(West)
+		move(North)
+		move(North)
+		move(North)
+		move(North)
+		move(North)
+		move(North)
+		move(North)
+		move(North)
+		move(North)
+		move(North)
+		move(North)
+		move(North)
+		move(North)
+		move(North)
+		move(North)
+		till()
+		plant(Entities.Cactus)
+		move(West)
+		till()
+		plant(Entities.Cactus)
+		if measure() > measure(East):
+			swap(East)
+		move(North)
+		till()
+		plant(Entities.Cactus)
+		move(West)
+		till()
+		plant(Entities.Cactus)
+		move(North)
+		till()
+		plant(Entities.Cactus)
+		move(West)
+		till()
+		plant(Entities.Cactus)
+		move(North)
+		till()
+		plant(Entities.Cactus)
+		move(West)
+		till()
+		plant(Entities.Cactus)
+		move(North)
+		till()
+		plant(Entities.Cactus)
+		move(West)
+		till()
+		plant(Entities.Cactus)
+		move(North)
+		till()
+		plant(Entities.Cactus)
+		move(West)
+		till()
+		plant(Entities.Cactus)
+		move(North)
+		till()
+		plant(Entities.Cactus)
+		move(West)
+		till()
+		plant(Entities.Cactus)
+		move(North)
+		till()
+		plant(Entities.Cactus)
+		move(West)
+		till()
+		plant(Entities.Cactus)
+		move(North)
+		till()
+		plant(Entities.Cactus)
+		move(West)
+		till()
+		plant(Entities.Cactus)
+		move(North)
+		till()
+		plant(Entities.Cactus)
+		move(West)
+		till()
+		plant(Entities.Cactus)
+		move(North)
+		till()
+		plant(Entities.Cactus)
+		move(West)
+		till()
+		plant(Entities.Cactus)
+		move(North)
+		till()
+		plant(Entities.Cactus)
+		move(West)
+		till()
+		plant(Entities.Cactus)
+		move(North)
+		till()
+		plant(Entities.Cactus)
+		tl = get_time()
+		if measure() < measure(South):
+			swap(South)
+		xcas(West, 0)
+		move(South)
+		if measure() > measure(East):
+			swap(East)
+		move(East)
+		if measure() < measure(South):
+			swap(South)
+		move(South)
+		if measure() > measure(East):
+			swap(East)
+		move(East)
+		if measure() < measure(South):
+			swap(South)
+		move(South)
+		if measure() > measure(East):
+			swap(East)
+		move(East)
+		if measure() < measure(South):
+			swap(South)
+		move(South)
+		if measure() > measure(East):
+			swap(East)
+		move(East)
+		if measure() < measure(South):
+			swap(South)
+		move(South)
+		if measure() > measure(East):
+			swap(East)
+		move(East)
+		if measure() < measure(South):
+			swap(South)
+		move(South)
+		if measure() > measure(East):
+			swap(East)
+		move(East)
+		if measure() < measure(South):
+			swap(South)
+		move(South)
+		if measure() > measure(East):
+			swap(East)
+		move(East)
+		if measure() < measure(South):
+			swap(South)
+		move(South)
+		if measure() > measure(East):
+			swap(East)
+		move(East)
+		if measure() < measure(South):
+			swap(South)
+		move(South)
+		if measure() > measure(East):
+			swap(East)
+		move(East)
+		if measure() < measure(South):
+			swap(South)
+		move(South)
+		if measure() > measure(East):
+			swap(East)
+		move(East)
+		if measure() < measure(South):
+			swap(South)
+		move(South)
+		if measure() > measure(East):
+			swap(East)
+		move(East)
+		if measure() < measure(South):
+			swap(South)
+		e = tl + 0.9345
+		P = []
+		if get_time() < e:
+			move(East)
+			if get_time() < e:
+				move(North)
+			else:
+				P.append((North,))
+		else:
+			P.append((East, North,))
+		wuT = tl + 0.9676
+		while get_time() < wuT:
+			pass
+		if (get_time() // WDT) - num_items(Items.Water) >= NSIG:
+			if get_entity_type() == Entities.Cactus:
+				harvest()
+			else:
+				use_item(Items.Water)
+		else:
+			use_item(Items.Water)
+		for q in P:
+			for d in q:
+				move(d)
+		hb = 0
+		while num_items(Items.Cactus) <= 0:
+			hb = get_time()
+		plant(Entities.Cactus)
+		move(East)
+		plant(Entities.Cactus)
+		if measure() < measure(West):
+			swap(West)
+		move(South)
+		plant(Entities.Cactus)
+		if measure() > measure(North):
+			swap(North)
+		move(East)
+		plant(Entities.Cactus)
+		if measure() < measure(West):
+			swap(West)
+		move(South)
+		plant(Entities.Cactus)
+		swap(South)
+		plant(Entities.Cactus)
+		move(South)
+		move(South)
+		plant(Entities.Cactus)
+		swap(South)
+		plant(Entities.Cactus)
+		move(West)
+		plant(Entities.Cactus)
+		move(North)
+		plant(Entities.Cactus)
+		move(West)
+		plant(Entities.Cactus)
+		move(North)
+		plant(Entities.Cactus)
+		move(West)
+		plant(Entities.Cactus)
+		move(North)
+		plant(Entities.Cactus)
+		move(West)
+		plant(Entities.Cactus)
+		move(North)
+		plant(Entities.Cactus)
+		move(West)
+		plant(Entities.Cactus)
+		move(North)
+		plant(Entities.Cactus)
+		move(West)
+		tw = 0
+		if hb == 0:
+			if use_item(Items.Water, 4):
+				tw = 1
+		plant(Entities.Cactus)
+		tl = get_time()
+		if tw:
+			tl = tl - 0.0988
+		if measure() > measure(East):
+			swap(East)
+		xcas(North, 1)
+		move(East)
+		if measure() < measure(South):
+			swap(South)
+		move(South)
+		if measure() > measure(East):
+			swap(East)
+		move(East)
+		if measure() < measure(South):
+			swap(South)
+		move(South)
+		if measure() > measure(East):
+			swap(East)
+		move(East)
+		if measure() < measure(South):
+			swap(South)
+		move(South)
+		if measure() > measure(East):
+			swap(East)
+		move(East)
+		if measure() < measure(South):
+			swap(South)
+		move(East)
+		move(South)
+		v0 = measure()
+		x4 = measure(South)
+		while x4 == None:
+			x4 = measure(South)
+		x5 = measure(West)
+		while x5 == None:
+			x5 = measure(West)
+		v2 = measure(East)
+		while v2 == None:
+			v2 = measure(East)
+		if not x4 <= v0 >= x5:
+			if x5 > x4:
+				swap(West)
+				q = x5
+				x5 = v0
+				v0 = q
+			else:
+				swap(South)
+				q = x4
+				x4 = v0
+				v0 = q
+		while v2 < v0:
+			swap(East)
+			q = v2
+			v2 = v0
+			v0 = q
+			if not x4 <= v0 >= x5:
+				if x5 > x4:
+					swap(West)
+					q = x5
+					x5 = v0
+					v0 = q
+				else:
+					swap(South)
+					q = x4
+					x4 = v0
+					v0 = q
+		move(East)
+		v1 = measure(South)
+		while v1 == None:
+			v1 = measure(South)
+		v3 = measure(North)
+		while v3 == None:
+			v3 = measure(North)
+		while True:
+			if v1 > v2:
+				swap(South)
+				q = v1
+				v1 = v2
+				v2 = q
+			elif v0 > v2 and not (x4 > v2 or x5 > v2):
+				swap(West)
+				q = v0
+				v0 = v2
+				v2 = q
+			elif v3 < v2:
+				swap(North)
+				q = v3
+				v3 = v2
+				v2 = q
+			else:
+				break
+		move(South)
+		x6 = measure(South)
+		while x6 == None:
+			x6 = measure(South)
+		x4 = measure(West)
+		if not x6 <= v1 >= x4:
+			if x4 > x6:
+				swap(West)
+				q = x4
+				x4 = v1
+				v1 = q
+			else:
+				swap(South)
+				q = x6
+				x6 = v1
+				v1 = q
+		while v2 < v1:
+			swap(North)
+			q = v2
+			v2 = v1
+			v1 = q
+			if not x6 <= v1 >= x4:
+				if x4 > x6:
+					swap(West)
+					q = x4
+					x4 = v1
+					v1 = q
+				else:
+					swap(South)
+					q = x6
+					x6 = v1
+					v1 = q
+		move(North)
+		if not v1 <= v2 >= v0:
+			if v0 > v1:
+				swap(West)
+				q = v0
+				v0 = v2
+				v2 = q
+			else:
+				swap(South)
+				q = v1
+				v1 = v2
+				v2 = q
+		while v3 < v2:
+			swap(North)
+			q = v3
+			v3 = v2
+			v2 = q
+			if not v1 <= v2 >= v0:
+				if v0 > v1:
+					swap(West)
+					q = v0
+					v0 = v2
+					v2 = q
+				else:
+					swap(South)
+					q = v1
+					v1 = v2
+					v2 = q
+		move(North)
+		x7 = measure(North)
+		while x7 == None:
+			x7 = measure(North)
+		if v2 > v3:
+			swap(South)
+			q = v2
+			v2 = v3
+			v3 = q
+		if x7 < v3:
+			swap(North)
+			q = x7
+			x7 = v3
+			v3 = q
+			if v2 > v3:
+				swap(South)
+				q = v2
+				v2 = v3
+				v3 = q
+		cur = 3
+		while True:
+			d0 = x4 > v0 or x5 > v0 or v0 > v2
+			d1 = x6 > v1 or x4 > v1 or v1 > v2
+			d2 = v1 > v2 or v0 > v2 or v2 > v3
+			d3 = v2 > v3 or v3 > x7
+			if cur == 0:
+				if d2:
+					move(East)
+					cur = 2
+				elif d1:
+					move(East)
+					move(South)
+					cur = 1
+				elif d3:
+					move(East)
+					move(North)
+					cur = 3
+				else:
+					break
+			elif cur == 1:
+				if d2:
+					move(North)
+					cur = 2
+				elif d0:
+					move(West)
+					move(North)
+					cur = 0
+				elif d3:
+					move(North)
+					move(North)
+					cur = 3
+				else:
+					break
+			elif cur == 2:
+				if d0:
+					move(West)
+					cur = 0
+				elif d1:
+					move(South)
+					cur = 1
+				elif d3:
+					move(North)
+					cur = 3
+				else:
+					break
+			elif cur == 3:
+				if d2:
+					move(South)
+					cur = 2
+				elif d0:
+					move(West)
+					move(South)
+					cur = 0
+				elif d1:
+					move(South)
+					move(South)
+					cur = 1
+				else:
+					break
+			if cur == 0:
+				x4 = measure(South)
+				x5 = measure(West)
+				if not x4 <= v0 >= x5:
+					if x5 > x4:
+						swap(West)
+						q = x5
+						x5 = v0
+						v0 = q
+					else:
+						swap(South)
+						q = x4
+						x4 = v0
+						v0 = q
+				while v2 < v0:
+					swap(East)
+					q = v2
+					v2 = v0
+					v0 = q
+					if not x4 <= v0 >= x5:
+						if x5 > x4:
+							swap(West)
+							q = x5
+							x5 = v0
+							v0 = q
+						else:
+							swap(South)
+							q = x4
+							x4 = v0
+							v0 = q
+			elif cur == 1:
+				x6 = measure(South)
+				x4 = measure(West)
+				if not x6 <= v1 >= x4:
+					if x4 > x6:
+						swap(West)
+						q = x4
+						x4 = v1
+						v1 = q
+					else:
+						swap(South)
+						q = x6
+						x6 = v1
+						v1 = q
+				while v2 < v1:
+					swap(North)
+					q = v2
+					v2 = v1
+					v1 = q
+					if not x6 <= v1 >= x4:
+						if x4 > x6:
+							swap(West)
+							q = x4
+							x4 = v1
+							v1 = q
+						else:
+							swap(South)
+							q = x6
+							x6 = v1
+							v1 = q
+			elif cur == 2:
+				if not v1 <= v2 >= v0:
+					if v0 > v1:
+						swap(West)
+						q = v0
+						v0 = v2
+						v2 = q
+					else:
+						swap(South)
+						q = v1
+						v1 = v2
+						v2 = q
+				while v3 < v2:
+					swap(North)
+					q = v3
+					v3 = v2
+					v2 = q
+					if not v1 <= v2 >= v0:
+						if v0 > v1:
+							swap(West)
+							q = v0
+							v0 = v2
+							v2 = q
+						else:
+							swap(South)
+							q = v1
+							v1 = v2
+							v2 = q
+			elif cur == 3:
+				x7 = measure(North)
+				if v2 > v3:
+					swap(South)
+					q = v2
+					v2 = v3
+					v3 = q
+				if x7 < v3:
+					swap(North)
+					q = x7
+					x7 = v3
+					v3 = q
+					if v2 > v3:
+						swap(South)
+						q = v2
+						v2 = v3
+						v3 = q
+		if tl + 0.9676 > hb + 2.56:
+			wuT = tl + 0.9676
+			while get_time() < wuT:
+				pass
+	spawn_drone(w26)
+	def w13():
+		def w24():
+			def w9():
+				def w21():
+					move(West)
+					move(West)
+					move(West)
+					move(West)
+					move(West)
+					move(North)
+					move(North)
+					move(North)
+					move(North)
+					move(North)
+					move(North)
+					move(North)
+					move(North)
+					move(North)
+					till()
+					plant(Entities.Cactus)
+					move(North)
+					till()
+					plant(Entities.Cactus)
+					move(West)
+					till()
+					plant(Entities.Cactus)
+					swap(South)
+					plant(Entities.Cactus)
+					move(North)
+					till()
+					plant(Entities.Cactus)
+					move(West)
+					move(South)
+					till()
+					plant(Entities.Cactus)
+					move(North)
+					till()
+					plant(Entities.Cactus)
+					move(North)
+					till()
+					plant(Entities.Cactus)
+					move(West)
+					move(South)
+					till()
+					plant(Entities.Cactus)
+					move(North)
+					till()
+					plant(Entities.Cactus)
+					move(North)
+					till()
+					plant(Entities.Cactus)
+					move(West)
+					move(South)
+					till()
+					plant(Entities.Cactus)
+					move(North)
+					till()
+					plant(Entities.Cactus)
+					move(North)
+					till()
+					plant(Entities.Cactus)
+					move(West)
+					move(South)
+					till()
+					plant(Entities.Cactus)
+					move(North)
+					till()
+					plant(Entities.Cactus)
+					move(North)
+					till()
+					plant(Entities.Cactus)
+					move(West)
+					move(South)
+					till()
+					plant(Entities.Cactus)
+					move(North)
+					till()
+					plant(Entities.Cactus)
+					move(North)
+					till()
+					plant(Entities.Cactus)
+					move(West)
+					move(South)
+					till()
+					plant(Entities.Cactus)
+					move(North)
+					till()
+					plant(Entities.Cactus)
+					move(North)
+					till()
+					plant(Entities.Cactus)
+					move(West)
+					move(South)
+					till()
+					plant(Entities.Cactus)
+					tl = get_time()
+					move(East)
+					fsSW_NE()
+					move(East)
+					move(South)
+					fSW_NE()
+					move(East)
+					move(South)
+					fSW_NE()
+					move(East)
+					move(South)
+					fSW_NE()
+					move(East)
+					move(South)
+					fSW_NE()
+					move(East)
+					move(South)
+					fSW_NE()
+					move(East)
+					move(South)
+					fSW_NE()
+					move(East)
+					move(South)
+					fsSW_NE()
+					e = tl + 0.9345
+					P = []
+					if get_time() < e:
+						move(East)
+						if get_time() < e:
+							move(East)
+							if get_time() < e:
+								move(East)
+							else:
+								P.append((East,))
+						else:
+							P.append((East, East,))
+					else:
+						P.append((East, East, East,))
+					wuT = tl + 0.9676
+					while get_time() < wuT:
+						pass
+					if (get_time() // WDT) - num_items(Items.Water) >= NSIG:
+						if get_entity_type() == Entities.Cactus:
+							harvest()
+						else:
+							use_item(Items.Water)
+					else:
+						use_item(Items.Water)
+					for q in P:
+						for d in q:
+							move(d)
+					hb = 0
+					while num_items(Items.Cactus) <= 0:
+						hb = get_time()
+					plant(Entities.Cactus)
+					move(East)
+					plant(Entities.Cactus)
+					swap(North)
+					plant(Entities.Cactus)
+					swap(South)
+					plant(Entities.Cactus)
+					move(South)
+					move(South)
+					plant(Entities.Cactus)
+					move(South)
+					plant(Entities.Cactus)
+					swap(South)
+					plant(Entities.Cactus)
+					move(West)
+					plant(Entities.Cactus)
+					move(North)
+					plant(Entities.Cactus)
+					move(West)
+					plant(Entities.Cactus)
+					move(North)
+					plant(Entities.Cactus)
+					if measure() < measure(South):
+						swap(South)
+					move(West)
+					plant(Entities.Cactus)
+					move(North)
+					plant(Entities.Cactus)
+					move(West)
+					plant(Entities.Cactus)
+					swap(South)
+					pkB(None)
+					pkA(East, North)
+					tl = get_time()
+					fsSW_NE()
+					move(East)
+					move(South)
+					fSW_NE()
+					move(East)
+					move(South)
+					fsW_NE()
+					move(East)
+					move(East)
+					move(South)
+					v0 = measure()
+					x5 = measure(South)
+					while x5 == None:
+						x5 = measure(South)
+					x6 = measure(West)
+					while x6 == None:
+						x6 = measure(West)
+					v2 = measure(East)
+					while v2 == None:
+						v2 = measure(East)
+					if not x5 <= v0 >= x6:
+						if x6 > x5:
+							swap(West)
+							q = x6
+							x6 = v0
+							v0 = q
+						else:
+							swap(South)
+							q = x5
+							x5 = v0
+							v0 = q
+					while v2 < v0:
+						swap(East)
+						q = v2
+						v2 = v0
+						v0 = q
+						if not x5 <= v0 >= x6:
+							if x6 > x5:
+								swap(West)
+								q = x6
+								x6 = v0
+								v0 = q
+							else:
+								swap(South)
+								q = x5
+								x5 = v0
+								v0 = q
+					move(East)
+					v1 = measure(South)
+					while v1 == None:
+						v1 = measure(South)
+					v3 = measure(North)
+					while v3 == None:
+						v3 = measure(North)
+					while True:
+						if v1 > v2:
+							swap(South)
+							q = v1
+							v1 = v2
+							v2 = q
+						elif v0 > v2 and not (x5 > v2 or x6 > v2):
+							swap(West)
+							q = v0
+							v0 = v2
+							v2 = q
+						elif v3 < v2:
+							swap(North)
+							q = v3
+							v3 = v2
+							v2 = q
+						else:
+							break
+					move(South)
+					x7 = measure(South)
+					while x7 == None:
+						x7 = measure(South)
+					x5 = measure(West)
+					if not x7 <= v1 >= x5:
+						if x5 > x7:
+							swap(West)
+							q = x5
+							x5 = v1
+							v1 = q
+						else:
+							swap(South)
+							q = x7
+							x7 = v1
+							v1 = q
+					while v2 < v1:
+						swap(North)
+						q = v2
+						v2 = v1
+						v1 = q
+						if not x7 <= v1 >= x5:
+							if x5 > x7:
+								swap(West)
+								q = x5
+								x5 = v1
+								v1 = q
+							else:
+								swap(South)
+								q = x7
+								x7 = v1
+								v1 = q
+					move(North)
+					if not v1 <= v2 >= v0:
+						if v0 > v1:
+							swap(West)
+							q = v0
+							v0 = v2
+							v2 = q
+						else:
+							swap(South)
+							q = v1
+							v1 = v2
+							v2 = q
+					while v3 < v2:
+						swap(North)
+						q = v3
+						v3 = v2
+						v2 = q
+						if not v1 <= v2 >= v0:
+							if v0 > v1:
+								swap(West)
+								q = v0
+								v0 = v2
+								v2 = q
+							else:
+								swap(South)
+								q = v1
+								v1 = v2
+								v2 = q
+					move(North)
+					v4 = measure(North)
+					while v4 == None:
+						v4 = measure(North)
+					if v2 > v3:
+						swap(South)
+						q = v2
+						v2 = v3
+						v3 = q
+					if v4 < v3:
+						swap(North)
+						q = v4
+						v4 = v3
+						v3 = q
+						if v2 > v3:
+							swap(South)
+							q = v2
+							v2 = v3
+							v3 = q
+					move(North)
+					x8 = measure(West)
+					while x8 == None:
+						x8 = measure(West)
+					x9 = measure(North)
+					while x9 == None:
+						x9 = measure(North)
+					if not v3 <= v4 >= x8:
+						if x8 > v3:
+							swap(West)
+							q = x8
+							x8 = v4
+							v4 = q
+						else:
+							swap(South)
+							q = v3
+							v3 = v4
+							v4 = q
+					while x9 < v4:
+						swap(North)
+						q = x9
+						x9 = v4
+						v4 = q
+						if not v3 <= v4 >= x8:
+							if x8 > v3:
+								swap(West)
+								q = x8
+								x8 = v4
+								v4 = q
+							else:
+								swap(South)
+								q = v3
+								v3 = v4
+								v4 = q
+					cur = 4
+					while True:
+						d0 = x5 > v0 or x6 > v0 or v0 > v2
+						d1 = x7 > v1 or x5 > v1 or v1 > v2
+						d2 = v1 > v2 or v0 > v2 or v2 > v3
+						d3 = v2 > v3 or v3 > v4
+						d4 = v3 > v4 or x8 > v4 or v4 > x9
+						if cur == 0:
+							if d2:
+								move(East)
+								cur = 2
+							elif d1:
+								move(East)
+								move(South)
+								cur = 1
+							elif d3:
+								move(East)
+								move(North)
+								cur = 3
+							elif d4:
+								move(East)
+								move(North)
+								move(North)
+								cur = 4
+							else:
+								break
+						elif cur == 1:
+							if d2:
+								move(North)
+								cur = 2
+							elif d0:
+								move(West)
+								move(North)
+								cur = 0
+							elif d3:
+								move(North)
+								move(North)
+								cur = 3
+							elif d4:
+								move(North)
+								move(North)
+								move(North)
+								cur = 4
+							else:
+								break
+						elif cur == 2:
+							if d0:
+								move(West)
+								cur = 0
+							elif d1:
+								move(South)
+								cur = 1
+							elif d3:
+								move(North)
+								cur = 3
+							elif d4:
+								move(North)
+								move(North)
+								cur = 4
+							else:
+								break
+						elif cur == 3:
+							if d2:
+								move(South)
+								cur = 2
+							elif d4:
+								move(North)
+								cur = 4
+							elif d0:
+								move(West)
+								move(South)
+								cur = 0
+							elif d1:
+								move(South)
+								move(South)
+								cur = 1
+							else:
+								break
+						elif cur == 4:
+							if d3:
+								move(South)
+								cur = 3
+							elif d2:
+								move(South)
+								move(South)
+								cur = 2
+							elif d0:
+								move(West)
+								move(South)
+								move(South)
+								cur = 0
+							elif d1:
+								move(South)
+								move(South)
+								move(South)
+								cur = 1
+							else:
+								break
+						if cur == 0:
+							x5 = measure(South)
+							x6 = measure(West)
+							if not x5 <= v0 >= x6:
+								if x6 > x5:
+									swap(West)
+									q = x6
+									x6 = v0
+									v0 = q
+								else:
+									swap(South)
+									q = x5
+									x5 = v0
+									v0 = q
+							while v2 < v0:
+								swap(East)
+								q = v2
+								v2 = v0
+								v0 = q
+								if not x5 <= v0 >= x6:
+									if x6 > x5:
+										swap(West)
+										q = x6
+										x6 = v0
+										v0 = q
+									else:
+										swap(South)
+										q = x5
+										x5 = v0
+										v0 = q
+						elif cur == 1:
+							x7 = measure(South)
+							x5 = measure(West)
+							if not x7 <= v1 >= x5:
+								if x5 > x7:
+									swap(West)
+									q = x5
+									x5 = v1
+									v1 = q
+								else:
+									swap(South)
+									q = x7
+									x7 = v1
+									v1 = q
+							while v2 < v1:
+								swap(North)
+								q = v2
+								v2 = v1
+								v1 = q
+								if not x7 <= v1 >= x5:
+									if x5 > x7:
+										swap(West)
+										q = x5
+										x5 = v1
+										v1 = q
+									else:
+										swap(South)
+										q = x7
+										x7 = v1
+										v1 = q
+						elif cur == 2:
+							if not v1 <= v2 >= v0:
+								if v0 > v1:
+									swap(West)
+									q = v0
+									v0 = v2
+									v2 = q
+								else:
+									swap(South)
+									q = v1
+									v1 = v2
+									v2 = q
+							while v3 < v2:
+								swap(North)
+								q = v3
+								v3 = v2
+								v2 = q
+								if not v1 <= v2 >= v0:
+									if v0 > v1:
+										swap(West)
+										q = v0
+										v0 = v2
+										v2 = q
+									else:
+										swap(South)
+										q = v1
+										v1 = v2
+										v2 = q
+						elif cur == 3:
+							if v2 > v3:
+								swap(South)
+								q = v2
+								v2 = v3
+								v3 = q
+							if v4 < v3:
+								swap(North)
+								q = v4
+								v4 = v3
+								v3 = q
+								if v2 > v3:
+									swap(South)
+									q = v2
+									v2 = v3
+									v3 = q
+						elif cur == 4:
+							x8 = measure(West)
+							x9 = measure(North)
+							if not v3 <= v4 >= x8:
+								if x8 > v3:
+									swap(West)
+									q = x8
+									x8 = v4
+									v4 = q
+								else:
+									swap(South)
+									q = v3
+									v3 = v4
+									v4 = q
+							while x9 < v4:
+								swap(North)
+								q = x9
+								x9 = v4
+								v4 = q
+								if not v3 <= v4 >= x8:
+									if x8 > v3:
+										swap(West)
+										q = x8
+										x8 = v4
+										v4 = q
+									else:
+										swap(South)
+										q = v3
+										v3 = v4
+										v4 = q
+					if tl + 0.9676 > hb + 2.56:
+						wuT = tl + 0.9676
+						while get_time() < wuT:
+							pass
+				spawn_drone(w21)
+				move(East)
+				move(East)
+				move(East)
+				move(East)
+				move(East)
+				move(East)
+				move(East)
+				move(East)
+				move(East)
+				move(North)
+				move(North)
+				move(North)
+				move(North)
+				move(North)
+				move(North)
+				move(North)
+				move(North)
+				move(North)
+				move(North)
+				move(North)
+				move(North)
+				move(North)
+				move(North)
+				till()
+				move(East)
+				till()
+				plant(Entities.Cactus)
+				move(South)
+				till()
+				plant(Entities.Cactus)
+				move(East)
+				move(North)
+				till()
+				plant(Entities.Cactus)
+				move(South)
+				till()
+				plant(Entities.Cactus)
+				move(South)
+				plant(Entities.Cactus)
+				move(East)
+				move(North)
+				till()
+				plant(Entities.Cactus)
+				move(South)
+				plant(Entities.Cactus)
+				move(South)
+				till()
+				plant(Entities.Cactus)
+				move(East)
+				till()
+				plant(Entities.Cactus)
+				move(South)
+				till()
+				plant(Entities.Cactus)
+				move(East)
+				move(North)
+				till()
+				plant(Entities.Cactus)
+				move(South)
+				till()
+				plant(Entities.Cactus)
+				move(South)
+				till()
+				plant(Entities.Cactus)
+				move(East)
+				move(North)
+				till()
+				plant(Entities.Cactus)
+				move(South)
+				till()
+				plant(Entities.Cactus)
+				move(South)
+				till()
+				plant(Entities.Cactus)
+				move(East)
+				move(North)
+				till()
+				plant(Entities.Cactus)
+				move(South)
+				till()
+				plant(Entities.Cactus)
+				move(South)
+				till()
+				plant(Entities.Cactus)
+				move(East)
+				move(North)
+				till()
+				plant(Entities.Cactus)
+				move(South)
+				till()
+				plant(Entities.Cactus)
+				tl = get_time()
+				fsSW_NE()
+				move(West)
+				move(North)
+				fSW_NE()
+				move(West)
+				move(North)
+				fSW_NE()
+				move(West)
+				move(North)
+				fSW_NE()
+				move(West)
+				move(North)
+				fSW_NE()
+				move(West)
+				move(North)
+				fSW_NE()
+				move(West)
+				move(North)
+				fSW_NE()
+				move(West)
+				move(North)
+				fsSW_NE()
+				e = tl + 0.9345
+				P = []
+				if get_time() < e:
+					move(West)
+					if get_time() < e:
+						move(North)
+					else:
+						P.append((North,))
+				else:
+					P.append((West, North,))
+				wuT = tl + 0.9676
+				while get_time() < wuT:
+					pass
+				if (get_time() // WDT) - num_items(Items.Water) >= NSIG:
+					if get_entity_type() == Entities.Cactus:
+						harvest()
+					else:
+						use_item(Items.Water)
+				else:
+					use_item(Items.Water)
+				for q in P:
+					for d in q:
+						move(d)
+				hb = 0
+				while num_items(Items.Cactus) <= 0:
+					hb = get_time()
+				plant(Entities.Cactus)
+				move(South)
+				plant(Entities.Cactus)
+				move(East)
+				plant(Entities.Cactus)
+				swap(North)
+				pkC(None)
+				pkC(West)
+				pkC(West)
+				pkC(West)
+				pkC(West)
+				pkC(West)
+				pkA(West, South)
+				move(East)
+				plant(Entities.Cactus)
+				move(South)
+				tw = 0
+				if hb == 0:
+					if use_item(Items.Water, 4):
+						tw = 1
+				plant(Entities.Cactus)
+				tl = get_time()
+				if tw:
+					tl = tl - 0.0988
+				DL = tl + 0.9676
+				if DL < hb + 2.56:
+					DL = hb + 2.56
+				TFS = (fsSW_NE, fsSW_NE, fsSW_NE, fsSW_NE, fsSW_NE, fsSW_NE, fsSW_NE, fsSW_NE, fsSW_NE)
+				TMS = ((West, North), (West, North), (West, North), (West, North), (West, North), (West, North), (West, North), (West, North))
+				TRS = ((South, East), (South, East), (South, East), (South, East), (South, East), (South, East), (South, East), (South, East))
+				h = get_time() + 0.8100 > DL and spawn_drone(hlp, TFS, TMS, TRS, 0, 7, 8)
+				if h:
+					own(TFS, TMS, TRS, 0, 6, DL)
+				else:
+					fsSW_NE()
+					move(West)
+					move(North)
+					h = get_time() + 0.7200 > DL and spawn_drone(hlp, TFS, TMS, TRS, 1, 7, 8)
+					if h:
+						own(TFS, TMS, TRS, 1, 6, DL)
+					else:
+						fSW_NE()
+						move(West)
+						move(North)
+						h = get_time() + 0.6300 > DL and spawn_drone(hlp, TFS, TMS, TRS, 2, 7, 8)
+						if h:
+							own(TFS, TMS, TRS, 2, 6, DL)
+						else:
+							fSW_NE()
+							move(West)
+							move(North)
+							h = get_time() + 0.5400 > DL and spawn_drone(hlp, TFS, TMS, TRS, 3, 7, 8)
+							if h:
+								own(TFS, TMS, TRS, 3, 6, DL)
+							else:
+								fSW_NE()
+								move(West)
+								move(North)
+								h = get_time() + 0.4500 > DL and spawn_drone(hlp, TFS, TMS, TRS, 4, 8, 8)
+								if h:
+									own(TFS, TMS, TRS, 4, 7, DL)
+								else:
+									fSW_NE()
+									move(West)
+									move(North)
+									h = get_time() + 0.3600 > DL and spawn_drone(hlp, TFS, TMS, TRS, 5, 8, 8)
+									if h:
+										own(TFS, TMS, TRS, 5, 7, DL)
+									else:
+										fSW_NE()
+										move(West)
+										move(North)
+										h = get_time() + 0.2700 > DL and spawn_drone(hlp, TFS, TMS, TRS, 6, 8, 8)
+										if h:
+											own(TFS, TMS, TRS, 6, 7, DL)
+										else:
+											fSW_NE()
+											move(West)
+											move(North)
+											fSW_NE()
+											move(West)
+											move(North)
+											fsSW_NE()
+				if tl + 0.9676 > hb + 2.56:
+					wuT = tl + 0.9676
+					while get_time() < wuT:
+						pass
+			spawn_drone(w9)
+			def w25():
+				def w2():
+					def w1():
+						def w5():
+							move(North)
+							move(North)
+							move(North)
+							move(North)
+							move(North)
+							move(North)
+							move(North)
+							move(North)
+							move(North)
+							move(North)
+							move(North)
+							move(North)
+							move(North)
+							till()
+							plant(Entities.Cactus)
+							move(East)
+							move(East)
+							move(East)
+							move(East)
+							till()
+							plant(Entities.Cactus)
+							move(North)
+							move(North)
+							till()
+							plant(Entities.Cactus)
+							move(North)
+							till()
+							plant(Entities.Cactus)
+							move(North)
+							till()
+							plant(Entities.Cactus)
+							move(West)
+							move(South)
+							till()
+							plant(Entities.Cactus)
+							move(North)
+							till()
+							plant(Entities.Cactus)
+							move(West)
+							till()
+							plant(Entities.Cactus)
+							move(North)
+							till()
+							plant(Entities.Cactus)
+							if measure() < measure(South):
+								swap(South)
+							move(West)
+							till()
+							plant(Entities.Cactus)
+							move(North)
+							till()
+							plant(Entities.Cactus)
+							move(West)
+							till()
+							plant(Entities.Cactus)
+							move(North)
+							till()
+							plant(Entities.Cactus)
+							move(South)
+							move(South)
+							till()
+							plant(Entities.Cactus)
+							move(South)
+							till()
+							plant(Entities.Cactus)
+							move(South)
+							till()
+							plant(Entities.Cactus)
+							move(East)
+							till()
+							plant(Entities.Cactus)
+							if measure() < measure(West):
+								swap(West)
+							move(South)
+							till()
+							plant(Entities.Cactus)
+							move(South)
+							plant(Entities.Cactus)
+							move(East)
+							move(North)
+							till()
+							plant(Entities.Cactus)
+							move(South)
+							plant(Entities.Cactus)
+							move(South)
+							till()
+							plant(Entities.Cactus)
+							tl = get_time()
+							move(North)
+							fsSW_NE()
+							move(West)
+							move(North)
+							i_v = measure()
+							i_s = measure(South)
+							if i_s > i_v:
+								swap(South)
+								i_q = i_s
+								i_s = i_v
+								i_v = i_q
+							i_a = measure(North)
+							i_b = measure(East)
+							while not i_a >= i_v <= i_b:
+								if i_b < i_a:
+									swap(East)
+									i_q = i_b
+									i_b = i_v
+									i_v = i_q
+								else:
+									swap(North)
+									i_q = i_a
+									i_a = i_v
+									i_v = i_q
+								if i_s > i_v:
+									swap(South)
+									i_q = i_s
+									i_s = i_v
+									i_v = i_q
+							move(North)
+							move(North)
+							move(North)
+							v3 = measure()
+							v1 = measure(West)
+							while v1 == None:
+								v1 = measure(West)
+							x6 = measure(North)
+							while x6 == None:
+								x6 = measure(North)
+							x7 = measure(East)
+							while x7 == None:
+								x7 = measure(East)
+							if not x6 >= v3 <= x7:
+								if x7 < x6:
+									swap(East)
+									q = x7
+									x7 = v3
+									v3 = q
+								else:
+									swap(North)
+									q = x6
+									x6 = v3
+									v3 = q
+							while v1 > v3:
+								swap(West)
+								q = v1
+								v1 = v3
+								v3 = q
+								if not x6 >= v3 <= x7:
+									if x7 < x6:
+										swap(East)
+										q = x7
+										x7 = v3
+										v3 = q
+									else:
+										swap(North)
+										q = x6
+										x6 = v3
+										v3 = q
+							move(West)
+							v0 = measure(South)
+							while v0 == None:
+								v0 = measure(South)
+							v2 = measure(North)
+							while v2 == None:
+								v2 = measure(North)
+							while True:
+								if v2 < v1:
+									swap(North)
+									q = v2
+									v2 = v1
+									v1 = q
+								elif v3 < v1 and not (x6 < v1 or x7 < v1):
+									swap(East)
+									q = v3
+									v3 = v1
+									v1 = q
+								elif v0 > v1:
+									swap(South)
+									q = v0
+									v0 = v1
+									v1 = q
+								else:
+									break
+							move(North)
+							x5 = measure(North)
+							while x5 == None:
+								x5 = measure(North)
+							x6 = measure(East)
+							if not x5 >= v2 <= x6:
+								if x6 < x5:
+									swap(East)
+									q = x6
+									x6 = v2
+									v2 = q
+								else:
+									swap(North)
+									q = x5
+									x5 = v2
+									v2 = q
+							while v1 > v2:
+								swap(South)
+								q = v1
+								v1 = v2
+								v2 = q
+								if not x5 >= v2 <= x6:
+									if x6 < x5:
+										swap(East)
+										q = x6
+										x6 = v2
+										v2 = q
+									else:
+										swap(North)
+										q = x5
+										x5 = v2
+										v2 = q
+							move(South)
+							if not v2 >= v1 <= v3:
+								if v3 < v2:
+									swap(East)
+									q = v3
+									v3 = v1
+									v1 = q
+								else:
+									swap(North)
+									q = v2
+									v2 = v1
+									v1 = q
+							while v0 > v1:
+								swap(South)
+								q = v0
+								v0 = v1
+								v1 = q
+								if not v2 >= v1 <= v3:
+									if v3 < v2:
+										swap(East)
+										q = v3
+										v3 = v1
+										v1 = q
+									else:
+										swap(North)
+										q = v2
+										v2 = v1
+										v1 = q
+							move(South)
+							x4 = measure(South)
+							while x4 == None:
+								x4 = measure(South)
+							if x4 > v0:
+								swap(South)
+								q = x4
+								x4 = v0
+								v0 = q
+							if v1 < v0:
+								swap(North)
+								q = v1
+								v1 = v0
+								v0 = q
+								if x4 > v0:
+									swap(South)
+									q = x4
+									x4 = v0
+									v0 = q
+							cur = 0
+							while True:
+								d0 = x4 > v0 or v0 > v1
+								d1 = v0 > v1 or v1 > v2 or v1 > v3
+								d2 = v1 > v2 or v2 > x5 or v2 > x6
+								d3 = v1 > v3 or v3 > x6 or v3 > x7
+								if cur == 0:
+									if d1:
+										move(North)
+										cur = 1
+									elif d2:
+										move(North)
+										move(North)
+										cur = 2
+									elif d3:
+										move(East)
+										move(North)
+										cur = 3
+									else:
+										break
+								elif cur == 1:
+									if d2:
+										move(North)
+										cur = 2
+									elif d0:
+										move(South)
+										cur = 0
+									elif d3:
+										move(East)
+										cur = 3
+									else:
+										break
+								elif cur == 2:
+									if d1:
+										move(South)
+										cur = 1
+									elif d0:
+										move(South)
+										move(South)
+										cur = 0
+									elif d3:
+										move(East)
+										move(South)
+										cur = 3
+									else:
+										break
+								elif cur == 3:
+									if d1:
+										move(West)
+										cur = 1
+									elif d2:
+										move(West)
+										move(North)
+										cur = 2
+									elif d0:
+										move(West)
+										move(South)
+										cur = 0
+									else:
+										break
+								if cur == 0:
+									x4 = measure(South)
+									if x4 > v0:
+										swap(South)
+										q = x4
+										x4 = v0
+										v0 = q
+									if v1 < v0:
+										swap(North)
+										q = v1
+										v1 = v0
+										v0 = q
+										if x4 > v0:
+											swap(South)
+											q = x4
+											x4 = v0
+											v0 = q
+								elif cur == 1:
+									if not v2 >= v1 <= v3:
+										if v3 < v2:
+											swap(East)
+											q = v3
+											v3 = v1
+											v1 = q
+										else:
+											swap(North)
+											q = v2
+											v2 = v1
+											v1 = q
+									while v0 > v1:
+										swap(South)
+										q = v0
+										v0 = v1
+										v1 = q
+										if not v2 >= v1 <= v3:
+											if v3 < v2:
+												swap(East)
+												q = v3
+												v3 = v1
+												v1 = q
+											else:
+												swap(North)
+												q = v2
+												v2 = v1
+												v1 = q
+								elif cur == 2:
+									x5 = measure(North)
+									x6 = measure(East)
+									if not x5 >= v2 <= x6:
+										if x6 < x5:
+											swap(East)
+											q = x6
+											x6 = v2
+											v2 = q
+										else:
+											swap(North)
+											q = x5
+											x5 = v2
+											v2 = q
+									while v1 > v2:
+										swap(South)
+										q = v1
+										v1 = v2
+										v2 = q
+										if not x5 >= v2 <= x6:
+											if x6 < x5:
+												swap(East)
+												q = x6
+												x6 = v2
+												v2 = q
+											else:
+												swap(North)
+												q = x5
+												x5 = v2
+												v2 = q
+								elif cur == 3:
+									x6 = measure(North)
+									x7 = measure(East)
+									if not x6 >= v3 <= x7:
+										if x7 < x6:
+											swap(East)
+											q = x7
+											x7 = v3
+											v3 = q
+										else:
+											swap(North)
+											q = x6
+											x6 = v3
+											v3 = q
+									while v1 > v3:
+										swap(West)
+										q = v1
+										v1 = v3
+										v3 = q
+										if not x6 >= v3 <= x7:
+											if x7 < x6:
+												swap(East)
+												q = x7
+												x7 = v3
+												v3 = q
+											else:
+												swap(North)
+												q = x6
+												x6 = v3
+												v3 = q
+							if cur == 0:
+								move(East)
+								move(East)
+								move(East)
+							elif cur == 1:
+								move(East)
+								move(East)
+								move(East)
+								move(South)
+							elif cur == 2:
+								move(East)
+								move(East)
+								move(East)
+								move(South)
+								move(South)
+							else:
+								move(East)
+								move(East)
+								move(South)
+							i_v = measure()
+							i_s = measure(South)
+							i_w = measure(West)
+							if not i_s <= i_v >= i_w:
+								if i_w > i_s:
+									swap(West)
+									i_q = i_w
+									i_w = i_v
+									i_v = i_q
+								else:
+									swap(South)
+									i_q = i_s
+									i_s = i_v
+									i_v = i_q
+							i_a = measure(East)
+							while i_a < i_v:
+								swap(East)
+								i_q = i_a
+								i_a = i_v
+								i_v = i_q
+								if not i_s <= i_v >= i_w:
+									if i_w > i_s:
+										swap(West)
+										i_q = i_w
+										i_w = i_v
+										i_v = i_q
+									else:
+										swap(South)
+										i_q = i_s
+										i_s = i_v
+										i_v = i_q
+							move(East)
+							move(South)
+							fsSW_NE()
+							e = tl + 0.9345
+							P = []
+							if get_time() < e:
+								move(West)
+								if get_time() < e:
+									move(West)
+									if get_time() < e:
+										move(North)
+									else:
+										P.append((North,))
+								else:
+									P.append((West, North,))
+							else:
+								P.append((West, West, North,))
+							wuT = tl + 0.9676
+							while get_time() < wuT:
+								pass
+							if (get_time() // WDT) - num_items(Items.Water) >= NSIG:
+								if get_entity_type() == Entities.Cactus:
+									harvest()
+								else:
+									use_item(Items.Water)
+							else:
+								use_item(Items.Water)
+							for q in P:
+								for d in q:
+									move(d)
+							hb = 0
+							while num_items(Items.Cactus) <= 0:
+								hb = get_time()
+							plant(Entities.Cactus)
+							move(North)
+							plant(Entities.Cactus)
+							if measure() < measure(South):
+								swap(South)
+							move(West)
+							plant(Entities.Cactus)
+							move(North)
+							plant(Entities.Cactus)
+							move(West)
+							plant(Entities.Cactus)
+							swap(North)
+							plant(Entities.Cactus)
+							move(South)
+							plant(Entities.Cactus)
+							move(South)
+							plant(Entities.Cactus)
+							swap(South)
+							plant(Entities.Cactus)
+							move(East)
+							move(South)
+							plant(Entities.Cactus)
+							if measure() < measure(West):
+								swap(West)
+							move(South)
+							plant(Entities.Cactus)
+							swap(South)
+							plant(Entities.Cactus)
+							move(East)
+							plant(Entities.Cactus)
+							move(South)
+							pkC(None)
+							pkC(West)
+							pkA(West, South)
+							tl = get_time()
+							fsSW_NE()
+							move(West)
+							move(North)
+							fSW_NE()
+							move(West)
+							move(North)
+							fSW_NE()
+							move(West)
+							move(North)
+							fsS_NE()
+							move(North)
+							move(North)
+							move(North)
+							v3 = measure()
+							v1 = measure(West)
+							while v1 == None:
+								v1 = measure(West)
+							x6 = measure(North)
+							while x6 == None:
+								x6 = measure(North)
+							x7 = measure(East)
+							while x7 == None:
+								x7 = measure(East)
+							if not x6 >= v3 <= x7:
+								if x7 < x6:
+									swap(East)
+									q = x7
+									x7 = v3
+									v3 = q
+								else:
+									swap(North)
+									q = x6
+									x6 = v3
+									v3 = q
+							while v1 > v3:
+								swap(West)
+								q = v1
+								v1 = v3
+								v3 = q
+								if not x6 >= v3 <= x7:
+									if x7 < x6:
+										swap(East)
+										q = x7
+										x7 = v3
+										v3 = q
+									else:
+										swap(North)
+										q = x6
+										x6 = v3
+										v3 = q
+							move(West)
+							v0 = measure(South)
+							while v0 == None:
+								v0 = measure(South)
+							v2 = measure(North)
+							while v2 == None:
+								v2 = measure(North)
+							while True:
+								if v2 < v1:
+									swap(North)
+									q = v2
+									v2 = v1
+									v1 = q
+								elif v3 < v1 and not (x6 < v1 or x7 < v1):
+									swap(East)
+									q = v3
+									v3 = v1
+									v1 = q
+								elif v0 > v1:
+									swap(South)
+									q = v0
+									v0 = v1
+									v1 = q
+								else:
+									break
+							move(North)
+							x5 = measure(North)
+							while x5 == None:
+								x5 = measure(North)
+							x6 = measure(East)
+							if not x5 >= v2 <= x6:
+								if x6 < x5:
+									swap(East)
+									q = x6
+									x6 = v2
+									v2 = q
+								else:
+									swap(North)
+									q = x5
+									x5 = v2
+									v2 = q
+							while v1 > v2:
+								swap(South)
+								q = v1
+								v1 = v2
+								v2 = q
+								if not x5 >= v2 <= x6:
+									if x6 < x5:
+										swap(East)
+										q = x6
+										x6 = v2
+										v2 = q
+									else:
+										swap(North)
+										q = x5
+										x5 = v2
+										v2 = q
+							move(South)
+							if not v2 >= v1 <= v3:
+								if v3 < v2:
+									swap(East)
+									q = v3
+									v3 = v1
+									v1 = q
+								else:
+									swap(North)
+									q = v2
+									v2 = v1
+									v1 = q
+							while v0 > v1:
+								swap(South)
+								q = v0
+								v0 = v1
+								v1 = q
+								if not v2 >= v1 <= v3:
+									if v3 < v2:
+										swap(East)
+										q = v3
+										v3 = v1
+										v1 = q
+									else:
+										swap(North)
+										q = v2
+										v2 = v1
+										v1 = q
+							move(South)
+							x4 = measure(South)
+							while x4 == None:
+								x4 = measure(South)
+							if x4 > v0:
+								swap(South)
+								q = x4
+								x4 = v0
+								v0 = q
+							if v1 < v0:
+								swap(North)
+								q = v1
+								v1 = v0
+								v0 = q
+								if x4 > v0:
+									swap(South)
+									q = x4
+									x4 = v0
+									v0 = q
+							cur = 0
+							while True:
+								d0 = x4 > v0 or v0 > v1
+								d1 = v0 > v1 or v1 > v2 or v1 > v3
+								d2 = v1 > v2 or v2 > x5 or v2 > x6
+								d3 = v1 > v3 or v3 > x6 or v3 > x7
+								if cur == 0:
+									if d1:
+										move(North)
+										cur = 1
+									elif d2:
+										move(North)
+										move(North)
+										cur = 2
+									elif d3:
+										move(East)
+										move(North)
+										cur = 3
+									else:
+										break
+								elif cur == 1:
+									if d0:
+										move(South)
+										cur = 0
+									elif d2:
+										move(North)
+										cur = 2
+									elif d3:
+										move(East)
+										cur = 3
+									else:
+										break
+								elif cur == 2:
+									if d1:
+										move(South)
+										cur = 1
+									elif d0:
+										move(South)
+										move(South)
+										cur = 0
+									elif d3:
+										move(East)
+										move(South)
+										cur = 3
+									else:
+										break
+								elif cur == 3:
+									if d1:
+										move(West)
+										cur = 1
+									elif d0:
+										move(West)
+										move(South)
+										cur = 0
+									elif d2:
+										move(West)
+										move(North)
+										cur = 2
+									else:
+										break
+								if cur == 0:
+									x4 = measure(South)
+									if x4 > v0:
+										swap(South)
+										q = x4
+										x4 = v0
+										v0 = q
+									if v1 < v0:
+										swap(North)
+										q = v1
+										v1 = v0
+										v0 = q
+										if x4 > v0:
+											swap(South)
+											q = x4
+											x4 = v0
+											v0 = q
+								elif cur == 1:
+									if not v2 >= v1 <= v3:
+										if v3 < v2:
+											swap(East)
+											q = v3
+											v3 = v1
+											v1 = q
+										else:
+											swap(North)
+											q = v2
+											v2 = v1
+											v1 = q
+									while v0 > v1:
+										swap(South)
+										q = v0
+										v0 = v1
+										v1 = q
+										if not v2 >= v1 <= v3:
+											if v3 < v2:
+												swap(East)
+												q = v3
+												v3 = v1
+												v1 = q
+											else:
+												swap(North)
+												q = v2
+												v2 = v1
+												v1 = q
+								elif cur == 2:
+									x5 = measure(North)
+									x6 = measure(East)
+									if not x5 >= v2 <= x6:
+										if x6 < x5:
+											swap(East)
+											q = x6
+											x6 = v2
+											v2 = q
+										else:
+											swap(North)
+											q = x5
+											x5 = v2
+											v2 = q
+									while v1 > v2:
+										swap(South)
+										q = v1
+										v1 = v2
+										v2 = q
+										if not x5 >= v2 <= x6:
+											if x6 < x5:
+												swap(East)
+												q = x6
+												x6 = v2
+												v2 = q
+											else:
+												swap(North)
+												q = x5
+												x5 = v2
+												v2 = q
+								elif cur == 3:
+									x6 = measure(North)
+									x7 = measure(East)
+									if not x6 >= v3 <= x7:
+										if x7 < x6:
+											swap(East)
+											q = x7
+											x7 = v3
+											v3 = q
+										else:
+											swap(North)
+											q = x6
+											x6 = v3
+											v3 = q
+									while v1 > v3:
+										swap(West)
+										q = v1
+										v1 = v3
+										v3 = q
+										if not x6 >= v3 <= x7:
+											if x7 < x6:
+												swap(East)
+												q = x7
+												x7 = v3
+												v3 = q
+											else:
+												swap(North)
+												q = x6
+												x6 = v3
+												v3 = q
+							if tl + 0.9676 > hb + 2.56:
+								wuT = tl + 0.9676
+								while get_time() < wuT:
+									pass
+						spawn_drone(w5)
+						move(East)
+						move(North)
+						move(North)
+						move(North)
+						move(North)
+						move(North)
+						move(North)
+						move(North)
+						move(North)
+						till()
+						plant(Entities.Cactus)
+						move(East)
+						till()
+						plant(Entities.Cactus)
+						if measure() < measure(West):
+							swap(West)
+						move(South)
+						till()
+						plant(Entities.Cactus)
+						if measure() > measure(North):
+							swap(North)
+						move(East)
+						till()
+						plant(Entities.Cactus)
+						if measure() < measure(West):
+							swap(West)
+						move(South)
+						till()
+						plant(Entities.Cactus)
+						if measure() > measure(North):
+							swap(North)
+						move(East)
+						till()
+						plant(Entities.Cactus)
+						if measure() < measure(West):
+							swap(West)
+						move(South)
+						till()
+						plant(Entities.Cactus)
+						if measure() > measure(North):
+							swap(North)
+						move(East)
+						till()
+						plant(Entities.Cactus)
+						if measure() < measure(West):
+							swap(West)
+						move(South)
+						till()
+						plant(Entities.Cactus)
+						if measure() > measure(North):
+							swap(North)
+						move(East)
+						till()
+						plant(Entities.Cactus)
+						if measure() < measure(West):
+							swap(West)
+						move(South)
+						till()
+						plant(Entities.Cactus)
+						if measure() > measure(North):
+							swap(North)
+						move(East)
+						till()
+						plant(Entities.Cactus)
+						if measure() < measure(West):
+							swap(West)
+						move(South)
+						till()
+						plant(Entities.Cactus)
+						if measure() > measure(North):
+							swap(North)
+						move(East)
+						till()
+						plant(Entities.Cactus)
+						move(South)
+						till()
+						plant(Entities.Cactus)
+						move(East)
+						till()
+						plant(Entities.Cactus)
+						move(South)
+						till()
+						plant(Entities.Cactus)
+						move(West)
+						till()
+						plant(Entities.Cactus)
+						move(West)
+						till()
+						plant(Entities.Cactus)
+						move(West)
+						till()
+						plant(Entities.Cactus)
+						move(North)
+						till()
+						plant(Entities.Cactus)
+						move(West)
+						till()
+						plant(Entities.Cactus)
+						move(North)
+						till()
+						plant(Entities.Cactus)
+						move(West)
+						till()
+						plant(Entities.Cactus)
+						move(North)
+						till()
+						plant(Entities.Cactus)
+						tl = get_time()
+						if measure() < measure(South):
+							swap(South)
+						xcas(West, 0)
+						move(South)
+						if measure() > measure(East):
+							swap(East)
+						move(East)
+						if measure() < measure(South):
+							swap(South)
+						move(South)
+						if measure() > measure(East):
+							swap(East)
+						move(East)
+						if measure() < measure(South):
+							swap(South)
+						move(East)
+						move(East)
+						v3 = measure()
+						v1 = measure(South)
+						while v1 == None:
+							v1 = measure(South)
+						x7 = measure(North)
+						while x7 == None:
+							x7 = measure(North)
+						x5 = measure(East)
+						while x5 == None:
+							x5 = measure(East)
+						if not x7 >= v3 <= x5:
+							if x5 < x7:
+								swap(East)
+								q = x5
+								x5 = v3
+								v3 = q
+							else:
+								swap(North)
+								q = x7
+								x7 = v3
+								v3 = q
+						while v1 > v3:
+							swap(South)
+							q = v1
+							v1 = v3
+							v3 = q
+							if not x7 >= v3 <= x5:
+								if x5 < x7:
+									swap(East)
+									q = x5
+									x5 = v3
+									v3 = q
+								else:
+									swap(North)
+									q = x7
+									x7 = v3
+									v3 = q
+						move(South)
+						v0 = measure(West)
+						while v0 == None:
+							v0 = measure(West)
+						v2 = measure(East)
+						while v2 == None:
+							v2 = measure(East)
+						while True:
+							if v2 < v1:
+								swap(East)
+								q = v2
+								v2 = v1
+								v1 = q
+							elif v3 < v1 and not (x7 < v1 or x5 < v1):
+								swap(North)
+								q = v3
+								v3 = v1
+								v1 = q
+							elif v0 > v1:
+								swap(West)
+								q = v0
+								v0 = v1
+								v1 = q
+							else:
+								break
+						move(East)
+						x5 = measure(North)
+						x6 = measure(East)
+						while x6 == None:
+							x6 = measure(East)
+						if not x5 >= v2 <= x6:
+							if x6 < x5:
+								swap(East)
+								q = x6
+								x6 = v2
+								v2 = q
+							else:
+								swap(North)
+								q = x5
+								x5 = v2
+								v2 = q
+						while v1 > v2:
+							swap(West)
+							q = v1
+							v1 = v2
+							v2 = q
+							if not x5 >= v2 <= x6:
+								if x6 < x5:
+									swap(East)
+									q = x6
+									x6 = v2
+									v2 = q
+								else:
+									swap(North)
+									q = x5
+									x5 = v2
+									v2 = q
+						move(West)
+						if not v3 >= v1 <= v2:
+							if v2 < v3:
+								swap(East)
+								q = v2
+								v2 = v1
+								v1 = q
+							else:
+								swap(North)
+								q = v3
+								v3 = v1
+								v1 = q
+						while v0 > v1:
+							swap(West)
+							q = v0
+							v0 = v1
+							v1 = q
+							if not v3 >= v1 <= v2:
+								if v2 < v3:
+									swap(East)
+									q = v2
+									v2 = v1
+									v1 = q
+								else:
+									swap(North)
+									q = v3
+									v3 = v1
+									v1 = q
+						move(West)
+						x4 = measure(West)
+						while x4 == None:
+							x4 = measure(West)
+						if x4 > v0:
+							swap(West)
+							q = x4
+							x4 = v0
+							v0 = q
+						if v1 < v0:
+							swap(East)
+							q = v1
+							v1 = v0
+							v0 = q
+							if x4 > v0:
+								swap(West)
+								q = x4
+								x4 = v0
+								v0 = q
+						cur = 0
+						while True:
+							d0 = x4 > v0 or v0 > v1
+							d1 = v0 > v1 or v1 > v3 or v1 > v2
+							d2 = v1 > v2 or v2 > x5 or v2 > x6
+							d3 = v1 > v3 or v3 > x7 or v3 > x5
+							if cur == 0:
+								if d1:
+									move(East)
+									cur = 1
+								elif d2:
+									move(East)
+									move(East)
+									cur = 2
+								elif d3:
+									move(East)
+									move(North)
+									cur = 3
+								else:
+									break
+							elif cur == 1:
+								if d0:
+									move(West)
+									cur = 0
+								elif d2:
+									move(East)
+									cur = 2
+								elif d3:
+									move(North)
+									cur = 3
+								else:
+									break
+							elif cur == 2:
+								if d1:
+									move(West)
+									cur = 1
+								elif d0:
+									move(West)
+									move(West)
+									cur = 0
+								elif d3:
+									move(West)
+									move(North)
+									cur = 3
+								else:
+									break
+							elif cur == 3:
+								if d1:
+									move(South)
+									cur = 1
+								elif d0:
+									move(West)
+									move(South)
+									cur = 0
+								elif d2:
+									move(East)
+									move(South)
+									cur = 2
+								else:
+									break
+							if cur == 0:
+								x4 = measure(West)
+								if x4 > v0:
+									swap(West)
+									q = x4
+									x4 = v0
+									v0 = q
+								if v1 < v0:
+									swap(East)
+									q = v1
+									v1 = v0
+									v0 = q
+									if x4 > v0:
+										swap(West)
+										q = x4
+										x4 = v0
+										v0 = q
+							elif cur == 1:
+								if not v3 >= v1 <= v2:
+									if v2 < v3:
+										swap(East)
+										q = v2
+										v2 = v1
+										v1 = q
+									else:
+										swap(North)
+										q = v3
+										v3 = v1
+										v1 = q
+								while v0 > v1:
+									swap(West)
+									q = v0
+									v0 = v1
+									v1 = q
+									if not v3 >= v1 <= v2:
+										if v2 < v3:
+											swap(East)
+											q = v2
+											v2 = v1
+											v1 = q
+										else:
+											swap(North)
+											q = v3
+											v3 = v1
+											v1 = q
+							elif cur == 2:
+								x5 = measure(North)
+								x6 = measure(East)
+								if not x5 >= v2 <= x6:
+									if x6 < x5:
+										swap(East)
+										q = x6
+										x6 = v2
+										v2 = q
+									else:
+										swap(North)
+										q = x5
+										x5 = v2
+										v2 = q
+								while v1 > v2:
+									swap(West)
+									q = v1
+									v1 = v2
+									v2 = q
+									if not x5 >= v2 <= x6:
+										if x6 < x5:
+											swap(East)
+											q = x6
+											x6 = v2
+											v2 = q
+										else:
+											swap(North)
+											q = x5
+											x5 = v2
+											v2 = q
+							elif cur == 3:
+								x7 = measure(North)
+								x5 = measure(East)
+								if not x7 >= v3 <= x5:
+									if x5 < x7:
+										swap(East)
+										q = x5
+										x5 = v3
+										v3 = q
+									else:
+										swap(North)
+										q = x7
+										x7 = v3
+										v3 = q
+								while v1 > v3:
+									swap(South)
+									q = v1
+									v1 = v3
+									v3 = q
+									if not x7 >= v3 <= x5:
+										if x5 < x7:
+											swap(East)
+											q = x5
+											x5 = v3
+											v3 = q
+										else:
+											swap(North)
+											q = x7
+											x7 = v3
+											v3 = q
+						if cur == 0:
+							move(East)
+							move(North)
+						elif cur == 1:
+							move(North)
+						elif cur == 2:
+							move(West)
+							move(North)
+						move(North)
+						if measure() < measure(West):
+							swap(West)
+						e = tl + 0.9345
+						P = []
+						if get_time() < e:
+							move(West)
+							if get_time() < e:
+								move(West)
+								if get_time() < e:
+									move(West)
+									if get_time() < e:
+										move(West)
+										if get_time() < e:
+											move(West)
+											if get_time() < e:
+												move(West)
+												if get_time() < e:
+													move(West)
+													if get_time() < e:
+														move(West)
+														if get_time() < e:
+															move(South)
+														else:
+															P.append((South,))
+													else:
+														P.append((West, South,))
+												else:
+													P.append((West, West, South,))
+											else:
+												P.append((West, West, West, South,))
+										else:
+											P.append((West, West, West, West, South,))
+									else:
+										P.append((West, West, West, West, West, South,))
+								else:
+									P.append((West, West, West, West, West, West, South,))
+							else:
+								P.append((West, West, West, West, West, West, West, South,))
+						else:
+							P.append((West, West, West, West, West, West, West, West, South,))
+						wuT = tl + 0.9676
+						while get_time() < wuT:
+							pass
+						if (get_time() // WDT) - num_items(Items.Water) >= NSIG:
+							if get_entity_type() == Entities.Cactus:
+								harvest()
+							else:
+								use_item(Items.Water)
+						else:
+							use_item(Items.Water)
+						for q in P:
+							for d in q:
+								move(d)
+						hb = 0
+						while num_items(Items.Cactus) <= 0:
+							hb = get_time()
+						plant(Entities.Cactus)
+						move(South)
+						plant(Entities.Cactus)
+						if measure() > measure(North):
+							swap(North)
+						move(East)
+						plant(Entities.Cactus)
+						move(East)
+						plant(Entities.Cactus)
+						move(East)
+						plant(Entities.Cactus)
+						swap(East)
+						plant(Entities.Cactus)
+						move(North)
+						plant(Entities.Cactus)
+						move(West)
+						plant(Entities.Cactus)
+						move(North)
+						plant(Entities.Cactus)
+						move(West)
+						plant(Entities.Cactus)
+						if measure() > measure(East):
+							swap(East)
+						move(North)
+						plant(Entities.Cactus)
+						if measure() < measure(South):
+							swap(South)
+						move(West)
+						plant(Entities.Cactus)
+						if measure() > measure(East):
+							swap(East)
+						move(North)
+						plant(Entities.Cactus)
+						swap(North)
+						plant(Entities.Cactus)
+						move(North)
+						move(North)
+						plant(Entities.Cactus)
+						swap(North)
+						plant(Entities.Cactus)
+						move(East)
+						plant(Entities.Cactus)
+						move(South)
+						plant(Entities.Cactus)
+						move(East)
+						tw = 0
+						if hb == 0:
+							if use_item(Items.Water, 4):
+								tw = 1
+						plant(Entities.Cactus)
+						tl = get_time()
+						if tw:
+							tl = tl - 0.0988
+						xcas(South, 0)
+						move(West)
+						v3 = measure()
+						v1 = measure(West)
+						while v1 == None:
+							v1 = measure(West)
+						x6 = measure(North)
+						while x6 == None:
+							x6 = measure(North)
+						x7 = measure(East)
+						while x7 == None:
+							x7 = measure(East)
+						if not x6 >= v3 <= x7:
+							if x7 < x6:
+								swap(East)
+								q = x7
+								x7 = v3
+								v3 = q
+							else:
+								swap(North)
+								q = x6
+								x6 = v3
+								v3 = q
+						while v1 > v3:
+							swap(West)
+							q = v1
+							v1 = v3
+							v3 = q
+							if not x6 >= v3 <= x7:
+								if x7 < x6:
+									swap(East)
+									q = x7
+									x7 = v3
+									v3 = q
+								else:
+									swap(North)
+									q = x6
+									x6 = v3
+									v3 = q
+						move(West)
+						v0 = measure(South)
+						while v0 == None:
+							v0 = measure(South)
+						v2 = measure(North)
+						while v2 == None:
+							v2 = measure(North)
+						while True:
+							if v2 < v1:
+								swap(North)
+								q = v2
+								v2 = v1
+								v1 = q
+							elif v3 < v1 and not (x6 < v1 or x7 < v1):
+								swap(East)
+								q = v3
+								v3 = v1
+								v1 = q
+							elif v0 > v1:
+								swap(South)
+								q = v0
+								v0 = v1
+								v1 = q
+							else:
+								break
+						move(North)
+						x5 = measure(North)
+						while x5 == None:
+							x5 = measure(North)
+						x6 = measure(East)
+						if not x5 >= v2 <= x6:
+							if x6 < x5:
+								swap(East)
+								q = x6
+								x6 = v2
+								v2 = q
+							else:
+								swap(North)
+								q = x5
+								x5 = v2
+								v2 = q
+						while v1 > v2:
+							swap(South)
+							q = v1
+							v1 = v2
+							v2 = q
+							if not x5 >= v2 <= x6:
+								if x6 < x5:
+									swap(East)
+									q = x6
+									x6 = v2
+									v2 = q
+								else:
+									swap(North)
+									q = x5
+									x5 = v2
+									v2 = q
+						move(South)
+						if not v2 >= v1 <= v3:
+							if v3 < v2:
+								swap(East)
+								q = v3
+								v3 = v1
+								v1 = q
+							else:
+								swap(North)
+								q = v2
+								v2 = v1
+								v1 = q
+						while v0 > v1:
+							swap(South)
+							q = v0
+							v0 = v1
+							v1 = q
+							if not v2 >= v1 <= v3:
+								if v3 < v2:
+									swap(East)
+									q = v3
+									v3 = v1
+									v1 = q
+								else:
+									swap(North)
+									q = v2
+									v2 = v1
+									v1 = q
+						move(South)
+						x4 = measure(South)
+						while x4 == None:
+							x4 = measure(South)
+						if x4 > v0:
+							swap(South)
+							q = x4
+							x4 = v0
+							v0 = q
+						if v1 < v0:
+							swap(North)
+							q = v1
+							v1 = v0
+							v0 = q
+							if x4 > v0:
+								swap(South)
+								q = x4
+								x4 = v0
+								v0 = q
+						cur = 0
+						while True:
+							d0 = x4 > v0 or v0 > v1
+							d1 = v0 > v1 or v1 > v2 or v1 > v3
+							d2 = v1 > v2 or v2 > x5 or v2 > x6
+							d3 = v1 > v3 or v3 > x6 or v3 > x7
+							if cur == 0:
+								if d1:
+									move(North)
+									cur = 1
+								elif d2:
+									move(North)
+									move(North)
+									cur = 2
+								elif d3:
+									move(East)
+									move(North)
+									cur = 3
+								else:
+									break
+							elif cur == 1:
+								if d2:
+									move(North)
+									cur = 2
+								elif d0:
+									move(South)
+									cur = 0
+								elif d3:
+									move(East)
+									cur = 3
+								else:
+									break
+							elif cur == 2:
+								if d1:
+									move(South)
+									cur = 1
+								elif d0:
+									move(South)
+									move(South)
+									cur = 0
+								elif d3:
+									move(East)
+									move(South)
+									cur = 3
+								else:
+									break
+							elif cur == 3:
+								if d1:
+									move(West)
+									cur = 1
+								elif d2:
+									move(West)
+									move(North)
+									cur = 2
+								elif d0:
+									move(West)
+									move(South)
+									cur = 0
+								else:
+									break
+							if cur == 0:
+								x4 = measure(South)
+								if x4 > v0:
+									swap(South)
+									q = x4
+									x4 = v0
+									v0 = q
+								if v1 < v0:
+									swap(North)
+									q = v1
+									v1 = v0
+									v0 = q
+									if x4 > v0:
+										swap(South)
+										q = x4
+										x4 = v0
+										v0 = q
+							elif cur == 1:
+								if not v2 >= v1 <= v3:
+									if v3 < v2:
+										swap(East)
+										q = v3
+										v3 = v1
+										v1 = q
+									else:
+										swap(North)
+										q = v2
+										v2 = v1
+										v1 = q
+								while v0 > v1:
+									swap(South)
+									q = v0
+									v0 = v1
+									v1 = q
+									if not v2 >= v1 <= v3:
+										if v3 < v2:
+											swap(East)
+											q = v3
+											v3 = v1
+											v1 = q
+										else:
+											swap(North)
+											q = v2
+											v2 = v1
+											v1 = q
+							elif cur == 2:
+								x5 = measure(North)
+								x6 = measure(East)
+								if not x5 >= v2 <= x6:
+									if x6 < x5:
+										swap(East)
+										q = x6
+										x6 = v2
+										v2 = q
+									else:
+										swap(North)
+										q = x5
+										x5 = v2
+										v2 = q
+								while v1 > v2:
+									swap(South)
+									q = v1
+									v1 = v2
+									v2 = q
+									if not x5 >= v2 <= x6:
+										if x6 < x5:
+											swap(East)
+											q = x6
+											x6 = v2
+											v2 = q
+										else:
+											swap(North)
+											q = x5
+											x5 = v2
+											v2 = q
+							elif cur == 3:
+								x6 = measure(North)
+								x7 = measure(East)
+								if not x6 >= v3 <= x7:
+									if x7 < x6:
+										swap(East)
+										q = x7
+										x7 = v3
+										v3 = q
+									else:
+										swap(North)
+										q = x6
+										x6 = v3
+										v3 = q
+								while v1 > v3:
+									swap(West)
+									q = v1
+									v1 = v3
+									v3 = q
+									if not x6 >= v3 <= x7:
+										if x7 < x6:
+											swap(East)
+											q = x7
+											x7 = v3
+											v3 = q
+										else:
+											swap(North)
+											q = x6
+											x6 = v3
+											v3 = q
+						if cur == 0:
+							move(East)
+							move(East)
+							move(South)
+							move(South)
+							move(South)
+						elif cur == 1:
+							move(East)
+							move(East)
+							move(South)
+							move(South)
+							move(South)
+							move(South)
+						elif cur == 2:
+							move(East)
+							move(East)
+							move(South)
+							move(South)
+							move(South)
+							move(South)
+							move(South)
+						else:
+							move(East)
+							move(South)
+							move(South)
+							move(South)
+							move(South)
+						v3 = measure()
+						v1 = measure(South)
+						while v1 == None:
+							v1 = measure(South)
+						x7 = measure(North)
+						while x7 == None:
+							x7 = measure(North)
+						x5 = measure(East)
+						while x5 == None:
+							x5 = measure(East)
+						if not x7 >= v3 <= x5:
+							if x5 < x7:
+								swap(East)
+								q = x5
+								x5 = v3
+								v3 = q
+							else:
+								swap(North)
+								q = x7
+								x7 = v3
+								v3 = q
+						while v1 > v3:
+							swap(South)
+							q = v1
+							v1 = v3
+							v3 = q
+							if not x7 >= v3 <= x5:
+								if x5 < x7:
+									swap(East)
+									q = x5
+									x5 = v3
+									v3 = q
+								else:
+									swap(North)
+									q = x7
+									x7 = v3
+									v3 = q
+						move(South)
+						v0 = measure(West)
+						while v0 == None:
+							v0 = measure(West)
+						v2 = measure(East)
+						while v2 == None:
+							v2 = measure(East)
+						while True:
+							if v2 < v1:
+								swap(East)
+								q = v2
+								v2 = v1
+								v1 = q
+							elif v3 < v1 and not (x7 < v1 or x5 < v1):
+								swap(North)
+								q = v3
+								v3 = v1
+								v1 = q
+							elif v0 > v1:
+								swap(West)
+								q = v0
+								v0 = v1
+								v1 = q
+							else:
+								break
+						move(East)
+						x5 = measure(North)
+						x6 = measure(East)
+						while x6 == None:
+							x6 = measure(East)
+						if not x5 >= v2 <= x6:
+							if x6 < x5:
+								swap(East)
+								q = x6
+								x6 = v2
+								v2 = q
+							else:
+								swap(North)
+								q = x5
+								x5 = v2
+								v2 = q
+						while v1 > v2:
+							swap(West)
+							q = v1
+							v1 = v2
+							v2 = q
+							if not x5 >= v2 <= x6:
+								if x6 < x5:
+									swap(East)
+									q = x6
+									x6 = v2
+									v2 = q
+								else:
+									swap(North)
+									q = x5
+									x5 = v2
+									v2 = q
+						move(West)
+						if not v3 >= v1 <= v2:
+							if v2 < v3:
+								swap(East)
+								q = v2
+								v2 = v1
+								v1 = q
+							else:
+								swap(North)
+								q = v3
+								v3 = v1
+								v1 = q
+						while v0 > v1:
+							swap(West)
+							q = v0
+							v0 = v1
+							v1 = q
+							if not v3 >= v1 <= v2:
+								if v2 < v3:
+									swap(East)
+									q = v2
+									v2 = v1
+									v1 = q
+								else:
+									swap(North)
+									q = v3
+									v3 = v1
+									v1 = q
+						move(West)
+						x4 = measure(West)
+						while x4 == None:
+							x4 = measure(West)
+						if x4 > v0:
+							swap(West)
+							q = x4
+							x4 = v0
+							v0 = q
+						if v1 < v0:
+							swap(East)
+							q = v1
+							v1 = v0
+							v0 = q
+							if x4 > v0:
+								swap(West)
+								q = x4
+								x4 = v0
+								v0 = q
+						cur = 0
+						while True:
+							d0 = x4 > v0 or v0 > v1
+							d1 = v0 > v1 or v1 > v3 or v1 > v2
+							d2 = v1 > v2 or v2 > x5 or v2 > x6
+							d3 = v1 > v3 or v3 > x7 or v3 > x5
+							if cur == 0:
+								if d1:
+									move(East)
+									cur = 1
+								elif d2:
+									move(East)
+									move(East)
+									cur = 2
+								elif d3:
+									move(East)
+									move(North)
+									cur = 3
+								else:
+									break
+							elif cur == 1:
+								if d0:
+									move(West)
+									cur = 0
+								elif d2:
+									move(East)
+									cur = 2
+								elif d3:
+									move(North)
+									cur = 3
+								else:
+									break
+							elif cur == 2:
+								if d1:
+									move(West)
+									cur = 1
+								elif d0:
+									move(West)
+									move(West)
+									cur = 0
+								elif d3:
+									move(West)
+									move(North)
+									cur = 3
+								else:
+									break
+							elif cur == 3:
+								if d1:
+									move(South)
+									cur = 1
+								elif d0:
+									move(West)
+									move(South)
+									cur = 0
+								elif d2:
+									move(East)
+									move(South)
+									cur = 2
+								else:
+									break
+							if cur == 0:
+								x4 = measure(West)
+								if x4 > v0:
+									swap(West)
+									q = x4
+									x4 = v0
+									v0 = q
+								if v1 < v0:
+									swap(East)
+									q = v1
+									v1 = v0
+									v0 = q
+									if x4 > v0:
+										swap(West)
+										q = x4
+										x4 = v0
+										v0 = q
+							elif cur == 1:
+								if not v3 >= v1 <= v2:
+									if v2 < v3:
+										swap(East)
+										q = v2
+										v2 = v1
+										v1 = q
+									else:
+										swap(North)
+										q = v3
+										v3 = v1
+										v1 = q
+								while v0 > v1:
+									swap(West)
+									q = v0
+									v0 = v1
+									v1 = q
+									if not v3 >= v1 <= v2:
+										if v2 < v3:
+											swap(East)
+											q = v2
+											v2 = v1
+											v1 = q
+										else:
+											swap(North)
+											q = v3
+											v3 = v1
+											v1 = q
+							elif cur == 2:
+								x5 = measure(North)
+								x6 = measure(East)
+								if not x5 >= v2 <= x6:
+									if x6 < x5:
+										swap(East)
+										q = x6
+										x6 = v2
+										v2 = q
+									else:
+										swap(North)
+										q = x5
+										x5 = v2
+										v2 = q
+								while v1 > v2:
+									swap(West)
+									q = v1
+									v1 = v2
+									v2 = q
+									if not x5 >= v2 <= x6:
+										if x6 < x5:
+											swap(East)
+											q = x6
+											x6 = v2
+											v2 = q
+										else:
+											swap(North)
+											q = x5
+											x5 = v2
+											v2 = q
+							elif cur == 3:
+								x7 = measure(North)
+								x5 = measure(East)
+								if not x7 >= v3 <= x5:
+									if x5 < x7:
+										swap(East)
+										q = x5
+										x5 = v3
+										v3 = q
+									else:
+										swap(North)
+										q = x7
+										x7 = v3
+										v3 = q
+								while v1 > v3:
+									swap(South)
+									q = v1
+									v1 = v3
+									v3 = q
+									if not x7 >= v3 <= x5:
+										if x5 < x7:
+											swap(East)
+											q = x5
+											x5 = v3
+											v3 = q
+										else:
+											swap(North)
+											q = x7
+											x7 = v3
+											v3 = q
+						if tl + 0.9676 > hb + 2.56:
+							wuT = tl + 0.9676
+							while get_time() < wuT:
+								pass
+					spawn_drone(w1)
+					move(East)
+					move(East)
+					move(East)
+					move(East)
+					move(East)
+					move(East)
+					move(East)
+					move(East)
+					move(East)
+					move(East)
+					move(North)
+					move(North)
+					till()
+					plant(Entities.Cactus)
+					move(North)
+					till()
+					plant(Entities.Cactus)
+					if measure() < measure(South):
+						swap(South)
+					move(West)
+					till()
+					plant(Entities.Cactus)
+					if measure() > measure(East):
+						swap(East)
+					move(North)
+					till()
+					plant(Entities.Cactus)
+					if measure() < measure(South):
+						swap(South)
+					move(West)
+					till()
+					plant(Entities.Cactus)
+					if measure() > measure(East):
+						swap(East)
+					move(North)
+					plant(Entities.Cactus)
+					if measure() < measure(South):
+						swap(South)
+					move(West)
+					till()
+					plant(Entities.Cactus)
+					if measure() > measure(East):
+						swap(East)
+					move(North)
+					till()
+					plant(Entities.Cactus)
+					if measure() < measure(South):
+						swap(South)
+					move(West)
+					till()
+					plant(Entities.Cactus)
+					if measure() > measure(East):
+						swap(East)
+					move(North)
+					till()
+					plant(Entities.Cactus)
+					if measure() < measure(South):
+						swap(South)
+					move(West)
+					till()
+					plant(Entities.Cactus)
+					if measure() > measure(East):
+						swap(East)
+					move(North)
+					till()
+					plant(Entities.Cactus)
+					if measure() < measure(South):
+						swap(South)
+					move(West)
+					till()
+					plant(Entities.Cactus)
+					if measure() > measure(East):
+						swap(East)
+					move(North)
+					till()
+					plant(Entities.Cactus)
+					move(West)
+					till()
+					plant(Entities.Cactus)
+					move(North)
+					till()
+					plant(Entities.Cactus)
+					move(West)
+					till()
+					plant(Entities.Cactus)
+					move(North)
+					till()
+					plant(Entities.Cactus)
+					move(West)
+					till()
+					plant(Entities.Cactus)
+					move(North)
+					till()
+					plant(Entities.Cactus)
+					move(West)
+					till()
+					plant(Entities.Cactus)
+					move(South)
+					till()
+					plant(Entities.Cactus)
+					move(South)
+					till()
+					plant(Entities.Cactus)
+					move(South)
+					till()
+					plant(Entities.Cactus)
+					move(East)
+					till()
+					plant(Entities.Cactus)
+					tl = get_time()
+					if measure() < measure(West):
+						swap(West)
+					xcas(South, 0)
+					move(North)
+					move(North)
+					v3 = measure()
+					v1 = measure(West)
+					while v1 == None:
+						v1 = measure(West)
+					x6 = measure(North)
+					while x6 == None:
+						x6 = measure(North)
+					x7 = measure(East)
+					while x7 == None:
+						x7 = measure(East)
+					if not x6 >= v3 <= x7:
+						if x7 < x6:
+							swap(East)
+							q = x7
+							x7 = v3
+							v3 = q
+						else:
+							swap(North)
+							q = x6
+							x6 = v3
+							v3 = q
+					while v1 > v3:
+						swap(West)
+						q = v1
+						v1 = v3
+						v3 = q
+						if not x6 >= v3 <= x7:
+							if x7 < x6:
+								swap(East)
+								q = x7
+								x7 = v3
+								v3 = q
+							else:
+								swap(North)
+								q = x6
+								x6 = v3
+								v3 = q
+					move(West)
+					v0 = measure(South)
+					while v0 == None:
+						v0 = measure(South)
+					v2 = measure(North)
+					while v2 == None:
+						v2 = measure(North)
+					while True:
+						if v2 < v1:
+							swap(North)
+							q = v2
+							v2 = v1
+							v1 = q
+						elif v3 < v1 and not (x6 < v1 or x7 < v1):
+							swap(East)
+							q = v3
+							v3 = v1
+							v1 = q
+						elif v0 > v1:
+							swap(South)
+							q = v0
+							v0 = v1
+							v1 = q
+						else:
+							break
+					move(North)
+					x5 = measure(North)
+					while x5 == None:
+						x5 = measure(North)
+					x6 = measure(East)
+					if not x5 >= v2 <= x6:
+						if x6 < x5:
+							swap(East)
+							q = x6
+							x6 = v2
+							v2 = q
+						else:
+							swap(North)
+							q = x5
+							x5 = v2
+							v2 = q
+					while v1 > v2:
+						swap(South)
+						q = v1
+						v1 = v2
+						v2 = q
+						if not x5 >= v2 <= x6:
+							if x6 < x5:
+								swap(East)
+								q = x6
+								x6 = v2
+								v2 = q
+							else:
+								swap(North)
+								q = x5
+								x5 = v2
+								v2 = q
+					move(South)
+					if not v2 >= v1 <= v3:
+						if v3 < v2:
+							swap(East)
+							q = v3
+							v3 = v1
+							v1 = q
+						else:
+							swap(North)
+							q = v2
+							v2 = v1
+							v1 = q
+					while v0 > v1:
+						swap(South)
+						q = v0
+						v0 = v1
+						v1 = q
+						if not v2 >= v1 <= v3:
+							if v3 < v2:
+								swap(East)
+								q = v3
+								v3 = v1
+								v1 = q
+							else:
+								swap(North)
+								q = v2
+								v2 = v1
+								v1 = q
+					move(South)
+					x4 = measure(South)
+					while x4 == None:
+						x4 = measure(South)
+					if x4 > v0:
+						swap(South)
+						q = x4
+						x4 = v0
+						v0 = q
+					if v1 < v0:
+						swap(North)
+						q = v1
+						v1 = v0
+						v0 = q
+						if x4 > v0:
+							swap(South)
+							q = x4
+							x4 = v0
+							v0 = q
+					cur = 0
+					while True:
+						d0 = x4 > v0 or v0 > v1
+						d1 = v0 > v1 or v1 > v2 or v1 > v3
+						d2 = v1 > v2 or v2 > x5 or v2 > x6
+						d3 = v1 > v3 or v3 > x6 or v3 > x7
+						if cur == 0:
+							if d1:
+								move(North)
+								cur = 1
+							elif d2:
+								move(North)
+								move(North)
+								cur = 2
+							elif d3:
+								move(East)
+								move(North)
+								cur = 3
+							else:
+								break
+						elif cur == 1:
+							if d0:
+								move(South)
+								cur = 0
+							elif d2:
+								move(North)
+								cur = 2
+							elif d3:
+								move(East)
+								cur = 3
+							else:
+								break
+						elif cur == 2:
+							if d1:
+								move(South)
+								cur = 1
+							elif d0:
+								move(South)
+								move(South)
+								cur = 0
+							elif d3:
+								move(East)
+								move(South)
+								cur = 3
+							else:
+								break
+						elif cur == 3:
+							if d1:
+								move(West)
+								cur = 1
+							elif d0:
+								move(West)
+								move(South)
+								cur = 0
+							elif d2:
+								move(West)
+								move(North)
+								cur = 2
+							else:
+								break
+						if cur == 0:
+							x4 = measure(South)
+							if x4 > v0:
+								swap(South)
+								q = x4
+								x4 = v0
+								v0 = q
+							if v1 < v0:
+								swap(North)
+								q = v1
+								v1 = v0
+								v0 = q
+								if x4 > v0:
+									swap(South)
+									q = x4
+									x4 = v0
+									v0 = q
+						elif cur == 1:
+							if not v2 >= v1 <= v3:
+								if v3 < v2:
+									swap(East)
+									q = v3
+									v3 = v1
+									v1 = q
+								else:
+									swap(North)
+									q = v2
+									v2 = v1
+									v1 = q
+							while v0 > v1:
+								swap(South)
+								q = v0
+								v0 = v1
+								v1 = q
+								if not v2 >= v1 <= v3:
+									if v3 < v2:
+										swap(East)
+										q = v3
+										v3 = v1
+										v1 = q
+									else:
+										swap(North)
+										q = v2
+										v2 = v1
+										v1 = q
+						elif cur == 2:
+							x5 = measure(North)
+							x6 = measure(East)
+							if not x5 >= v2 <= x6:
+								if x6 < x5:
+									swap(East)
+									q = x6
+									x6 = v2
+									v2 = q
+								else:
+									swap(North)
+									q = x5
+									x5 = v2
+									v2 = q
+							while v1 > v2:
+								swap(South)
+								q = v1
+								v1 = v2
+								v2 = q
+								if not x5 >= v2 <= x6:
+									if x6 < x5:
+										swap(East)
+										q = x6
+										x6 = v2
+										v2 = q
+									else:
+										swap(North)
+										q = x5
+										x5 = v2
+										v2 = q
+						elif cur == 3:
+							x6 = measure(North)
+							x7 = measure(East)
+							if not x6 >= v3 <= x7:
+								if x7 < x6:
+									swap(East)
+									q = x7
+									x7 = v3
+									v3 = q
+								else:
+									swap(North)
+									q = x6
+									x6 = v3
+									v3 = q
+							while v1 > v3:
+								swap(West)
+								q = v1
+								v1 = v3
+								v3 = q
+								if not x6 >= v3 <= x7:
+									if x7 < x6:
+										swap(East)
+										q = x7
+										x7 = v3
+										v3 = q
+									else:
+										swap(North)
+										q = x6
+										x6 = v3
+										v3 = q
+					if cur == 0:
+						move(East)
+						move(North)
+					elif cur == 1:
+						move(East)
+					elif cur == 2:
+						move(East)
+						move(South)
+					move(East)
+					if measure() < measure(South):
+						swap(South)
+					move(South)
+					if measure() > measure(East):
+						swap(East)
+					move(East)
+					if measure() < measure(South):
+						swap(South)
+					move(South)
+					if measure() > measure(East):
+						swap(East)
+					move(East)
+					if measure() < measure(South):
+						swap(South)
+					e = tl + 0.9345
+					P = []
+					if get_time() < e:
+						move(East)
+						if get_time() < e:
+							move(East)
+							if get_time() < e:
+								move(South)
+								if get_time() < e:
+									move(South)
+								else:
+									P.append((South,))
+							else:
+								P.append((South, South,))
+						else:
+							P.append((East, South, South,))
+					else:
+						P.append((East, East, South, South,))
+					wuT = tl + 0.9676
+					while get_time() < wuT:
+						pass
+					if (get_time() // WDT) - num_items(Items.Water) >= NSIG:
+						if get_entity_type() == Entities.Cactus:
+							harvest()
+						else:
+							use_item(Items.Water)
+					else:
+						use_item(Items.Water)
+					for q in P:
+						for d in q:
+							move(d)
+					hb = 0
+					while num_items(Items.Cactus) <= 0:
+						hb = get_time()
+					plant(Entities.Cactus)
+					move(West)
+					plant(Entities.Cactus)
+					if measure() > measure(East):
+						swap(East)
+					move(North)
+					plant(Entities.Cactus)
+					if measure() < measure(South):
+						swap(South)
+					move(West)
+					plant(Entities.Cactus)
+					if measure() > measure(East):
+						swap(East)
+					move(North)
+					plant(Entities.Cactus)
+					if measure() < measure(South):
+						swap(South)
+					move(West)
+					plant(Entities.Cactus)
+					if measure() > measure(East):
+						swap(East)
+					move(North)
+					plant(Entities.Cactus)
+					if measure() < measure(South):
+						swap(South)
+					move(West)
+					plant(Entities.Cactus)
+					if measure() > measure(East):
+						swap(East)
+					move(North)
+					plant(Entities.Cactus)
+					if measure() < measure(South):
+						swap(South)
+					move(West)
+					plant(Entities.Cactus)
+					move(North)
+					plant(Entities.Cactus)
+					move(West)
+					plant(Entities.Cactus)
+					swap(North)
+					plant(Entities.Cactus)
+					move(South)
+					plant(Entities.Cactus)
+					move(South)
+					plant(Entities.Cactus)
+					swap(South)
+					plant(Entities.Cactus)
+					move(East)
+					move(South)
+					plant(Entities.Cactus)
+					if measure() < measure(West):
+						swap(West)
+					move(South)
+					plant(Entities.Cactus)
+					if measure() > measure(North):
+						swap(North)
+					move(East)
+					plant(Entities.Cactus)
+					move(South)
+					plant(Entities.Cactus)
+					move(East)
+					plant(Entities.Cactus)
+					move(South)
+					plant(Entities.Cactus)
+					move(East)
+					if use_item(Items.Water, 4):
+						plant(Entities.Cactus)
+						tw = get_time() - 0.0988
+					else:
+						plant(Entities.Cactus)
+						tw = 0
+					if measure() < measure(West):
+						swap(West)
+					tl = get_time()
+					if tw:
+						tl = tw
+					move(West)
+					if measure() > measure(North):
+						swap(North)
+					move(North)
+					if measure() < measure(West):
+						swap(West)
+					move(West)
+					if measure() > measure(North):
+						swap(North)
+					move(North)
+					if measure() < measure(West):
+						swap(West)
+					move(West)
+					move(North)
+					move(North)
+					move(North)
+					v3 = measure()
+					v1 = measure(West)
+					while v1 == None:
+						v1 = measure(West)
+					x6 = measure(North)
+					while x6 == None:
+						x6 = measure(North)
+					x7 = measure(East)
+					while x7 == None:
+						x7 = measure(East)
+					if not x6 >= v3 <= x7:
+						if x7 < x6:
+							swap(East)
+							q = x7
+							x7 = v3
+							v3 = q
+						else:
+							swap(North)
+							q = x6
+							x6 = v3
+							v3 = q
+					while v1 > v3:
+						swap(West)
+						q = v1
+						v1 = v3
+						v3 = q
+						if not x6 >= v3 <= x7:
+							if x7 < x6:
+								swap(East)
+								q = x7
+								x7 = v3
+								v3 = q
+							else:
+								swap(North)
+								q = x6
+								x6 = v3
+								v3 = q
+					move(West)
+					v0 = measure(South)
+					while v0 == None:
+						v0 = measure(South)
+					v2 = measure(North)
+					while v2 == None:
+						v2 = measure(North)
+					while True:
+						if v2 < v1:
+							swap(North)
+							q = v2
+							v2 = v1
+							v1 = q
+						elif v3 < v1 and not (x6 < v1 or x7 < v1):
+							swap(East)
+							q = v3
+							v3 = v1
+							v1 = q
+						elif v0 > v1:
+							swap(South)
+							q = v0
+							v0 = v1
+							v1 = q
+						else:
+							break
+					move(North)
+					x5 = measure(North)
+					while x5 == None:
+						x5 = measure(North)
+					x6 = measure(East)
+					if not x5 >= v2 <= x6:
+						if x6 < x5:
+							swap(East)
+							q = x6
+							x6 = v2
+							v2 = q
+						else:
+							swap(North)
+							q = x5
+							x5 = v2
+							v2 = q
+					while v1 > v2:
+						swap(South)
+						q = v1
+						v1 = v2
+						v2 = q
+						if not x5 >= v2 <= x6:
+							if x6 < x5:
+								swap(East)
+								q = x6
+								x6 = v2
+								v2 = q
+							else:
+								swap(North)
+								q = x5
+								x5 = v2
+								v2 = q
+					move(South)
+					if not v2 >= v1 <= v3:
+						if v3 < v2:
+							swap(East)
+							q = v3
+							v3 = v1
+							v1 = q
+						else:
+							swap(North)
+							q = v2
+							v2 = v1
+							v1 = q
+					while v0 > v1:
+						swap(South)
+						q = v0
+						v0 = v1
+						v1 = q
+						if not v2 >= v1 <= v3:
+							if v3 < v2:
+								swap(East)
+								q = v3
+								v3 = v1
+								v1 = q
+							else:
+								swap(North)
+								q = v2
+								v2 = v1
+								v1 = q
+					move(South)
+					x4 = measure(South)
+					while x4 == None:
+						x4 = measure(South)
+					if x4 > v0:
+						swap(South)
+						q = x4
+						x4 = v0
+						v0 = q
+					if v1 < v0:
+						swap(North)
+						q = v1
+						v1 = v0
+						v0 = q
+						if x4 > v0:
+							swap(South)
+							q = x4
+							x4 = v0
+							v0 = q
+					cur = 0
+					while True:
+						d0 = x4 > v0 or v0 > v1
+						d1 = v0 > v1 or v1 > v2 or v1 > v3
+						d2 = v1 > v2 or v2 > x5 or v2 > x6
+						d3 = v1 > v3 or v3 > x6 or v3 > x7
+						if cur == 0:
+							if d1:
+								move(North)
+								cur = 1
+							elif d2:
+								move(North)
+								move(North)
+								cur = 2
+							elif d3:
+								move(East)
+								move(North)
+								cur = 3
+							else:
+								break
+						elif cur == 1:
+							if d0:
+								move(South)
+								cur = 0
+							elif d2:
+								move(North)
+								cur = 2
+							elif d3:
+								move(East)
+								cur = 3
+							else:
+								break
+						elif cur == 2:
+							if d1:
+								move(South)
+								cur = 1
+							elif d0:
+								move(South)
+								move(South)
+								cur = 0
+							elif d3:
+								move(East)
+								move(South)
+								cur = 3
+							else:
+								break
+						elif cur == 3:
+							if d1:
+								move(West)
+								cur = 1
+							elif d0:
+								move(West)
+								move(South)
+								cur = 0
+							elif d2:
+								move(West)
+								move(North)
+								cur = 2
+							else:
+								break
+						if cur == 0:
+							x4 = measure(South)
+							if x4 > v0:
+								swap(South)
+								q = x4
+								x4 = v0
+								v0 = q
+							if v1 < v0:
+								swap(North)
+								q = v1
+								v1 = v0
+								v0 = q
+								if x4 > v0:
+									swap(South)
+									q = x4
+									x4 = v0
+									v0 = q
+						elif cur == 1:
+							if not v2 >= v1 <= v3:
+								if v3 < v2:
+									swap(East)
+									q = v3
+									v3 = v1
+									v1 = q
+								else:
+									swap(North)
+									q = v2
+									v2 = v1
+									v1 = q
+							while v0 > v1:
+								swap(South)
+								q = v0
+								v0 = v1
+								v1 = q
+								if not v2 >= v1 <= v3:
+									if v3 < v2:
+										swap(East)
+										q = v3
+										v3 = v1
+										v1 = q
+									else:
+										swap(North)
+										q = v2
+										v2 = v1
+										v1 = q
+						elif cur == 2:
+							x5 = measure(North)
+							x6 = measure(East)
+							if not x5 >= v2 <= x6:
+								if x6 < x5:
+									swap(East)
+									q = x6
+									x6 = v2
+									v2 = q
+								else:
+									swap(North)
+									q = x5
+									x5 = v2
+									v2 = q
+							while v1 > v2:
+								swap(South)
+								q = v1
+								v1 = v2
+								v2 = q
+								if not x5 >= v2 <= x6:
+									if x6 < x5:
+										swap(East)
+										q = x6
+										x6 = v2
+										v2 = q
+									else:
+										swap(North)
+										q = x5
+										x5 = v2
+										v2 = q
+						elif cur == 3:
+							x6 = measure(North)
+							x7 = measure(East)
+							if not x6 >= v3 <= x7:
+								if x7 < x6:
+									swap(East)
+									q = x7
+									x7 = v3
+									v3 = q
+								else:
+									swap(North)
+									q = x6
+									x6 = v3
+									v3 = q
+							while v1 > v3:
+								swap(West)
+								q = v1
+								v1 = v3
+								v3 = q
+								if not x6 >= v3 <= x7:
+									if x7 < x6:
+										swap(East)
+										q = x7
+										x7 = v3
+										v3 = q
+									else:
+										swap(North)
+										q = x6
+										x6 = v3
+										v3 = q
+					if tl + 0.9676 > hb + 2.56:
+						wuT = tl + 0.9676
+						while get_time() < wuT:
+							pass
+				spawn_drone(w2)
+				move(West)
+				till()
+				move(West)
+				move(West)
+				move(West)
+				move(West)
+				move(West)
+				move(West)
+				move(West)
+				move(West)
+				move(West)
+				move(West)
+				move(West)
+				move(West)
+				move(West)
+				move(West)
+				move(West)
+				till()
+				plant(Entities.Cactus)
+				move(South)
+				move(South)
+				move(South)
+				move(South)
+				move(South)
+				till()
+				plant(Entities.Cactus)
+				move(North)
+				till()
+				plant(Entities.Cactus)
+				if measure() < measure(South):
+					swap(South)
+				move(West)
+				till()
+				plant(Entities.Cactus)
+				if measure() > measure(East):
+					swap(East)
+				move(North)
+				till()
+				plant(Entities.Cactus)
+				if measure() < measure(South):
+					swap(South)
+				move(West)
+				till()
+				plant(Entities.Cactus)
+				if measure() > measure(East):
+					swap(East)
+				move(North)
+				till()
+				plant(Entities.Cactus)
+				if measure() < measure(South):
+					swap(South)
+				move(West)
+				till()
+				plant(Entities.Cactus)
+				if measure() > measure(East):
+					swap(East)
+				move(North)
+				till()
+				plant(Entities.Cactus)
+				if measure() < measure(South):
+					swap(South)
+				move(West)
+				till()
+				plant(Entities.Cactus)
+				move(West)
+				till()
+				plant(Entities.Cactus)
+				move(West)
+				till()
+				plant(Entities.Cactus)
+				move(South)
+				till()
+				plant(Entities.Cactus)
+				move(East)
+				till()
+				plant(Entities.Cactus)
+				move(South)
+				till()
+				plant(Entities.Cactus)
+				move(East)
+				till()
+				plant(Entities.Cactus)
+				move(South)
+				till()
+				plant(Entities.Cactus)
+				move(South)
+				till()
+				plant(Entities.Cactus)
+				move(East)
+				move(North)
+				till()
+				plant(Entities.Cactus)
+				move(South)
+				till()
+				plant(Entities.Cactus)
+				move(South)
+				till()
+				plant(Entities.Cactus)
+				move(East)
+				move(North)
+				till()
+				plant(Entities.Cactus)
+				tl = get_time()
+				move(West)
+				fsSW_NE()
+				move(West)
+				move(North)
+				fsS_NE()
+				move(North)
+				if measure() < measure(West):
+					swap(West)
+				move(West)
+				move(North)
+				v0 = measure()
+				x4 = measure(South)
+				while x4 == None:
+					x4 = measure(South)
+				x5 = measure(West)
+				while x5 == None:
+					x5 = measure(West)
+				v2 = measure(North)
+				while v2 == None:
+					v2 = measure(North)
+				if not x4 <= v0 >= x5:
+					if x5 > x4:
+						swap(West)
+						q = x5
+						x5 = v0
+						v0 = q
+					else:
+						swap(South)
+						q = x4
+						x4 = v0
+						v0 = q
+				while v2 < v0:
+					swap(North)
+					q = v2
+					v2 = v0
+					v0 = q
+					if not x4 <= v0 >= x5:
+						if x5 > x4:
+							swap(West)
+							q = x5
+							x5 = v0
+							v0 = q
+						else:
+							swap(South)
+							q = x4
+							x4 = v0
+							v0 = q
+				move(North)
+				v1 = measure(West)
+				while v1 == None:
+					v1 = measure(West)
+				v3 = measure(East)
+				while v3 == None:
+					v3 = measure(East)
+				while True:
+					if v1 > v2:
+						swap(West)
+						q = v1
+						v1 = v2
+						v2 = q
+					elif v0 > v2 and not (x4 > v2 or x5 > v2):
+						swap(South)
+						q = v0
+						v0 = v2
+						v2 = q
+					elif v3 < v2:
+						swap(East)
+						q = v3
+						v3 = v2
+						v2 = q
+					else:
+						break
+				move(West)
+				x5 = measure(South)
+				x6 = measure(West)
+				while x6 == None:
+					x6 = measure(West)
+				if not x5 <= v1 >= x6:
+					if x6 > x5:
+						swap(West)
+						q = x6
+						x6 = v1
+						v1 = q
+					else:
+						swap(South)
+						q = x5
+						x5 = v1
+						v1 = q
+				while v2 < v1:
+					swap(East)
+					q = v2
+					v2 = v1
+					v1 = q
+					if not x5 <= v1 >= x6:
+						if x6 > x5:
+							swap(West)
+							q = x6
+							x6 = v1
+							v1 = q
+						else:
+							swap(South)
+							q = x5
+							x5 = v1
+							v1 = q
+				move(East)
+				if not v0 <= v2 >= v1:
+					if v1 > v0:
+						swap(West)
+						q = v1
+						v1 = v2
+						v2 = q
+					else:
+						swap(South)
+						q = v0
+						v0 = v2
+						v2 = q
+				while v3 < v2:
+					swap(East)
+					q = v3
+					v3 = v2
+					v2 = q
+					if not v0 <= v2 >= v1:
+						if v1 > v0:
+							swap(West)
+							q = v1
+							v1 = v2
+							v2 = q
+						else:
+							swap(South)
+							q = v0
+							v0 = v2
+							v2 = q
+				move(East)
+				x7 = measure(East)
+				while x7 == None:
+					x7 = measure(East)
+				if v2 > v3:
+					swap(West)
+					q = v2
+					v2 = v3
+					v3 = q
+				if x7 < v3:
+					swap(East)
+					q = x7
+					x7 = v3
+					v3 = q
+					if v2 > v3:
+						swap(West)
+						q = v2
+						v2 = v3
+						v3 = q
+				cur = 3
+				while True:
+					d0 = x4 > v0 or x5 > v0 or v0 > v2
+					d1 = x5 > v1 or x6 > v1 or v1 > v2
+					d2 = v0 > v2 or v1 > v2 or v2 > v3
+					d3 = v2 > v3 or v3 > x7
+					if cur == 0:
+						if d2:
+							move(North)
+							cur = 2
+						elif d1:
+							move(West)
+							move(North)
+							cur = 1
+						elif d3:
+							move(East)
+							move(North)
+							cur = 3
+						else:
+							break
+					elif cur == 1:
+						if d2:
+							move(East)
+							cur = 2
+						elif d0:
+							move(East)
+							move(South)
+							cur = 0
+						elif d3:
+							move(East)
+							move(East)
+							cur = 3
+						else:
+							break
+					elif cur == 2:
+						if d0:
+							move(South)
+							cur = 0
+						elif d1:
+							move(West)
+							cur = 1
+						elif d3:
+							move(East)
+							cur = 3
+						else:
+							break
+					elif cur == 3:
+						if d2:
+							move(West)
+							cur = 2
+						elif d0:
+							move(West)
+							move(South)
+							cur = 0
+						elif d1:
+							move(West)
+							move(West)
+							cur = 1
+						else:
+							break
+					if cur == 0:
+						x4 = measure(South)
+						x5 = measure(West)
+						if not x4 <= v0 >= x5:
+							if x5 > x4:
+								swap(West)
+								q = x5
+								x5 = v0
+								v0 = q
+							else:
+								swap(South)
+								q = x4
+								x4 = v0
+								v0 = q
+						while v2 < v0:
+							swap(North)
+							q = v2
+							v2 = v0
+							v0 = q
+							if not x4 <= v0 >= x5:
+								if x5 > x4:
+									swap(West)
+									q = x5
+									x5 = v0
+									v0 = q
+								else:
+									swap(South)
+									q = x4
+									x4 = v0
+									v0 = q
+					elif cur == 1:
+						x5 = measure(South)
+						x6 = measure(West)
+						if not x5 <= v1 >= x6:
+							if x6 > x5:
+								swap(West)
+								q = x6
+								x6 = v1
+								v1 = q
+							else:
+								swap(South)
+								q = x5
+								x5 = v1
+								v1 = q
+						while v2 < v1:
+							swap(East)
+							q = v2
+							v2 = v1
+							v1 = q
+							if not x5 <= v1 >= x6:
+								if x6 > x5:
+									swap(West)
+									q = x6
+									x6 = v1
+									v1 = q
+								else:
+									swap(South)
+									q = x5
+									x5 = v1
+									v1 = q
+					elif cur == 2:
+						if not v0 <= v2 >= v1:
+							if v1 > v0:
+								swap(West)
+								q = v1
+								v1 = v2
+								v2 = q
+							else:
+								swap(South)
+								q = v0
+								v0 = v2
+								v2 = q
+						while v3 < v2:
+							swap(East)
+							q = v3
+							v3 = v2
+							v2 = q
+							if not v0 <= v2 >= v1:
+								if v1 > v0:
+									swap(West)
+									q = v1
+									v1 = v2
+									v2 = q
+								else:
+									swap(South)
+									q = v0
+									v0 = v2
+									v2 = q
+					elif cur == 3:
+						x7 = measure(East)
+						if v2 > v3:
+							swap(West)
+							q = v2
+							v2 = v3
+							v3 = q
+						if x7 < v3:
+							swap(East)
+							q = x7
+							x7 = v3
+							v3 = q
+							if v2 > v3:
+								swap(West)
+								q = v2
+								v2 = v3
+								v3 = q
+				c = cur
+				e = tl + 0.9345
+				P = []
+				if c == 0:
+					if get_time() < e:
+						move(East)
+						if get_time() < e:
+							move(East)
+							if get_time() < e:
+								move(East)
+							else:
+								P.append((East,))
+						else:
+							P.append((East, East,))
+					else:
+						P.append((East, East, East,))
+				elif c == 1:
+					if get_time() < e:
+						move(East)
+						if get_time() < e:
+							move(East)
+							if get_time() < e:
+								move(East)
+								if get_time() < e:
+									move(East)
+									if get_time() < e:
+										move(South)
+									else:
+										P.append((South,))
+								else:
+									P.append((East, South,))
+							else:
+								P.append((East, East, South,))
+						else:
+							P.append((East, East, East, South,))
+					else:
+						P.append((East, East, East, East, South,))
+				elif c == 2:
+					if get_time() < e:
+						move(East)
+						if get_time() < e:
+							move(East)
+							if get_time() < e:
+								move(East)
+								if get_time() < e:
+									move(South)
+								else:
+									P.append((South,))
+							else:
+								P.append((East, South,))
+						else:
+							P.append((East, East, South,))
+					else:
+						P.append((East, East, East, South,))
+				elif c == 3:
+					if get_time() < e:
+						move(East)
+						if get_time() < e:
+							move(East)
+							if get_time() < e:
+								move(South)
+							else:
+								P.append((South,))
+						else:
+							P.append((East, South,))
+					else:
+						P.append((East, East, South,))
+				wuT = tl + 0.9676
+				while get_time() < wuT:
+					pass
+				if (get_time() // WDT) - num_items(Items.Water) >= NSIG:
+					if get_entity_type() == Entities.Cactus:
+						harvest()
+					else:
+						use_item(Items.Water)
+				else:
+					use_item(Items.Water)
+				for q in P:
+					for d in q:
+						move(d)
+				hb = 0
+				while num_items(Items.Cactus) <= 0:
+					hb = get_time()
+				plant(Entities.Cactus)
+				move(West)
+				plant(Entities.Cactus)
+				if measure() > measure(East):
+					swap(East)
+				move(North)
+				plant(Entities.Cactus)
+				if measure() < measure(South):
+					swap(South)
+				move(West)
+				plant(Entities.Cactus)
+				move(West)
+				plant(Entities.Cactus)
+				move(West)
+				plant(Entities.Cactus)
+				swap(West)
+				plant(Entities.Cactus)
+				move(South)
+				plant(Entities.Cactus)
+				move(East)
+				plant(Entities.Cactus)
+				move(South)
+				plant(Entities.Cactus)
+				move(East)
+				plant(Entities.Cactus)
+				if measure() < measure(West):
+					swap(West)
+				move(South)
+				plant(Entities.Cactus)
+				swap(South)
+				plant(Entities.Cactus)
+				move(East)
+				plant(Entities.Cactus)
+				move(South)
+				pkC(None)
+				pkA(West, South)
+				move(East)
+				plant(Entities.Cactus)
+				tl = get_time()
+				move(West)
+				fsSW_NE()
+				move(West)
+				move(North)
+				fSW_NE()
+				move(West)
+				move(North)
+				fsS_NE()
+				move(West)
+				move(North)
+				move(North)
+				v0 = measure()
+				x4 = measure(South)
+				while x4 == None:
+					x4 = measure(South)
+				x5 = measure(West)
+				while x5 == None:
+					x5 = measure(West)
+				v2 = measure(North)
+				while v2 == None:
+					v2 = measure(North)
+				if not x4 <= v0 >= x5:
+					if x5 > x4:
+						swap(West)
+						q = x5
+						x5 = v0
+						v0 = q
+					else:
+						swap(South)
+						q = x4
+						x4 = v0
+						v0 = q
+				while v2 < v0:
+					swap(North)
+					q = v2
+					v2 = v0
+					v0 = q
+					if not x4 <= v0 >= x5:
+						if x5 > x4:
+							swap(West)
+							q = x5
+							x5 = v0
+							v0 = q
+						else:
+							swap(South)
+							q = x4
+							x4 = v0
+							v0 = q
+				move(North)
+				v1 = measure(West)
+				while v1 == None:
+					v1 = measure(West)
+				v3 = measure(East)
+				while v3 == None:
+					v3 = measure(East)
+				while True:
+					if v1 > v2:
+						swap(West)
+						q = v1
+						v1 = v2
+						v2 = q
+					elif v0 > v2 and not (x4 > v2 or x5 > v2):
+						swap(South)
+						q = v0
+						v0 = v2
+						v2 = q
+					elif v3 < v2:
+						swap(East)
+						q = v3
+						v3 = v2
+						v2 = q
+					else:
+						break
+				move(West)
+				x5 = measure(South)
+				x6 = measure(West)
+				while x6 == None:
+					x6 = measure(West)
+				if not x5 <= v1 >= x6:
+					if x6 > x5:
+						swap(West)
+						q = x6
+						x6 = v1
+						v1 = q
+					else:
+						swap(South)
+						q = x5
+						x5 = v1
+						v1 = q
+				while v2 < v1:
+					swap(East)
+					q = v2
+					v2 = v1
+					v1 = q
+					if not x5 <= v1 >= x6:
+						if x6 > x5:
+							swap(West)
+							q = x6
+							x6 = v1
+							v1 = q
+						else:
+							swap(South)
+							q = x5
+							x5 = v1
+							v1 = q
+				move(East)
+				if not v0 <= v2 >= v1:
+					if v1 > v0:
+						swap(West)
+						q = v1
+						v1 = v2
+						v2 = q
+					else:
+						swap(South)
+						q = v0
+						v0 = v2
+						v2 = q
+				while v3 < v2:
+					swap(East)
+					q = v3
+					v3 = v2
+					v2 = q
+					if not v0 <= v2 >= v1:
+						if v1 > v0:
+							swap(West)
+							q = v1
+							v1 = v2
+							v2 = q
+						else:
+							swap(South)
+							q = v0
+							v0 = v2
+							v2 = q
+				move(East)
+				x7 = measure(East)
+				while x7 == None:
+					x7 = measure(East)
+				if v2 > v3:
+					swap(West)
+					q = v2
+					v2 = v3
+					v3 = q
+				if x7 < v3:
+					swap(East)
+					q = x7
+					x7 = v3
+					v3 = q
+					if v2 > v3:
+						swap(West)
+						q = v2
+						v2 = v3
+						v3 = q
+				cur = 3
+				while True:
+					d0 = x4 > v0 or x5 > v0 or v0 > v2
+					d1 = x5 > v1 or x6 > v1 or v1 > v2
+					d2 = v0 > v2 or v1 > v2 or v2 > v3
+					d3 = v2 > v3 or v3 > x7
+					if cur == 0:
+						if d2:
+							move(North)
+							cur = 2
+						elif d1:
+							move(West)
+							move(North)
+							cur = 1
+						elif d3:
+							move(East)
+							move(North)
+							cur = 3
+						else:
+							break
+					elif cur == 1:
+						if d2:
+							move(East)
+							cur = 2
+						elif d0:
+							move(East)
+							move(South)
+							cur = 0
+						elif d3:
+							move(East)
+							move(East)
+							cur = 3
+						else:
+							break
+					elif cur == 2:
+						if d0:
+							move(South)
+							cur = 0
+						elif d1:
+							move(West)
+							cur = 1
+						elif d3:
+							move(East)
+							cur = 3
+						else:
+							break
+					elif cur == 3:
+						if d2:
+							move(West)
+							cur = 2
+						elif d0:
+							move(West)
+							move(South)
+							cur = 0
+						elif d1:
+							move(West)
+							move(West)
+							cur = 1
+						else:
+							break
+					if cur == 0:
+						x4 = measure(South)
+						x5 = measure(West)
+						if not x4 <= v0 >= x5:
+							if x5 > x4:
+								swap(West)
+								q = x5
+								x5 = v0
+								v0 = q
+							else:
+								swap(South)
+								q = x4
+								x4 = v0
+								v0 = q
+						while v2 < v0:
+							swap(North)
+							q = v2
+							v2 = v0
+							v0 = q
+							if not x4 <= v0 >= x5:
+								if x5 > x4:
+									swap(West)
+									q = x5
+									x5 = v0
+									v0 = q
+								else:
+									swap(South)
+									q = x4
+									x4 = v0
+									v0 = q
+					elif cur == 1:
+						x5 = measure(South)
+						x6 = measure(West)
+						if not x5 <= v1 >= x6:
+							if x6 > x5:
+								swap(West)
+								q = x6
+								x6 = v1
+								v1 = q
+							else:
+								swap(South)
+								q = x5
+								x5 = v1
+								v1 = q
+						while v2 < v1:
+							swap(East)
+							q = v2
+							v2 = v1
+							v1 = q
+							if not x5 <= v1 >= x6:
+								if x6 > x5:
+									swap(West)
+									q = x6
+									x6 = v1
+									v1 = q
+								else:
+									swap(South)
+									q = x5
+									x5 = v1
+									v1 = q
+					elif cur == 2:
+						if not v0 <= v2 >= v1:
+							if v1 > v0:
+								swap(West)
+								q = v1
+								v1 = v2
+								v2 = q
+							else:
+								swap(South)
+								q = v0
+								v0 = v2
+								v2 = q
+						while v3 < v2:
+							swap(East)
+							q = v3
+							v3 = v2
+							v2 = q
+							if not v0 <= v2 >= v1:
+								if v1 > v0:
+									swap(West)
+									q = v1
+									v1 = v2
+									v2 = q
+								else:
+									swap(South)
+									q = v0
+									v0 = v2
+									v2 = q
+					elif cur == 3:
+						x7 = measure(East)
+						if v2 > v3:
+							swap(West)
+							q = v2
+							v2 = v3
+							v3 = q
+						if x7 < v3:
+							swap(East)
+							q = x7
+							x7 = v3
+							v3 = q
+							if v2 > v3:
+								swap(West)
+								q = v2
+								v2 = v3
+								v3 = q
+				if tl + 0.9676 > hb + 2.56:
+					wuT = tl + 0.9676
+					while get_time() < wuT:
+						pass
+			spawn_drone(w25)
+			move(South)
+			move(South)
+			move(South)
+			move(South)
+			till()
 			move(East)
 			move(East)
 			move(East)
@@ -7080,20 +11166,12 @@ def w0():
 			move(East)
 			move(East)
 			move(East)
-			move(North)
-			move(North)
-			move(North)
-			move(North)
-			move(North)
-			move(North)
-			move(North)
-			move(North)
-			move(North)
-			move(North)
-			move(North)
-			move(North)
-			move(North)
-			move(North)
+			move(East)
+			move(East)
+			move(East)
+			move(East)
+			move(South)
+			move(South)
 			till()
 			plant(Entities.Cactus)
 			move(South)
@@ -7120,6 +11198,10 @@ def w0():
 			till()
 			plant(Entities.Cactus)
 			move(East)
+			move(North)
+			till()
+			plant(Entities.Cactus)
+			move(South)
 			till()
 			plant(Entities.Cactus)
 			move(South)
@@ -7188,13 +11270,13 @@ def w0():
 			e = tl + 0.9345
 			P = []
 			if get_time() < e:
-				move(West)
+				move(East)
 				if get_time() < e:
-					move(North)
+					move(South)
 				else:
-					P.append((North,))
+					P.append((South,))
 			else:
-				P.append((West, North,))
+				P.append((East, South,))
 			wuT = tl + 0.9676
 			while get_time() < wuT:
 				pass
@@ -7224,525 +11306,201 @@ def w0():
 			pkC(West)
 			pkC(West)
 			pkA(West, South)
-			move(East)
-			plant(Entities.Cactus)
-			move(South)
-			tw = 0
-			if get_time() > 5.92:
-				if use_item(Items.Water, 4):
-					tw = 1
-			plant(Entities.Cactus)
 			tl = get_time()
-			if tw:
-				tl = tl - 0.0988
 			DL = tl + 0.9676
-			if DL < hb + 2.6:
-				DL = hb + 2.6
-			TFS = (fsSW_NE, fsSW_NE, fsSW_NE, fsSW_NE, fsSW_NE, fsSW_NE, fsSW_NE, fsSW_NE, fsSW_NE)
-			TMS = ((West, North), (West, North), (West, North), (West, North), (West, North), (West, North), (West, North), (West, North))
-			TRS = ((South, East), (South, East), (South, East), (South, East), (South, East), (South, East), (South, East), (South, East))
-			h = get_time() + 0.8100 > DL and spawn_drone(hlp, TFS, TMS, TRS, 0, 7, 8)
+			if DL < hb + 2.56:
+				DL = hb + 2.56
+			TFS = (fsSW_NE, fsSW_NE, fsSW_NE, fsSW_NE, fsSW_NE, fsSW_NE, fsSW_NE, fsSW_NE)
+			TMS = ((West, North), (West, North), (West, North), (West, North), (West, North), (West, North), (West, North))
+			TRS = ((South, East), (South, East), (South, East), (South, East), (South, East), (South, East), (South, East))
+			h = get_time() + 0.7200 > DL and spawn_drone(hlp, TFS, TMS, TRS, 0, 6, 7)
 			if h:
-				own(TFS, TMS, TRS, 0, 6, DL)
+				own(TFS, TMS, TRS, 0, 5, DL)
 			else:
 				fsSW_NE()
 				move(West)
 				move(North)
-				h = get_time() + 0.7200 > DL and spawn_drone(hlp, TFS, TMS, TRS, 1, 7, 8)
+				h = get_time() + 0.6300 > DL and spawn_drone(hlp, TFS, TMS, TRS, 1, 6, 7)
 				if h:
-					own(TFS, TMS, TRS, 1, 6, DL)
+					own(TFS, TMS, TRS, 1, 5, DL)
 				else:
 					fSW_NE()
 					move(West)
 					move(North)
-					h = get_time() + 0.6300 > DL and spawn_drone(hlp, TFS, TMS, TRS, 2, 7, 8)
+					h = get_time() + 0.5400 > DL and spawn_drone(hlp, TFS, TMS, TRS, 2, 6, 7)
 					if h:
-						own(TFS, TMS, TRS, 2, 6, DL)
+						own(TFS, TMS, TRS, 2, 5, DL)
 					else:
 						fSW_NE()
 						move(West)
 						move(North)
-						h = get_time() + 0.5400 > DL and spawn_drone(hlp, TFS, TMS, TRS, 3, 7, 8)
+						h = get_time() + 0.4500 > DL and spawn_drone(hlp, TFS, TMS, TRS, 3, 7, 7)
 						if h:
 							own(TFS, TMS, TRS, 3, 6, DL)
 						else:
 							fSW_NE()
 							move(West)
 							move(North)
-							h = get_time() + 0.4500 > DL and spawn_drone(hlp, TFS, TMS, TRS, 4, 8, 8)
+							h = get_time() + 0.3600 > DL and spawn_drone(hlp, TFS, TMS, TRS, 4, 7, 7)
 							if h:
-								own(TFS, TMS, TRS, 4, 7, DL)
+								own(TFS, TMS, TRS, 4, 6, DL)
 							else:
 								fSW_NE()
 								move(West)
 								move(North)
-								h = get_time() + 0.3600 > DL and spawn_drone(hlp, TFS, TMS, TRS, 5, 8, 8)
+								h = get_time() + 0.2700 > DL and spawn_drone(hlp, TFS, TMS, TRS, 5, 7, 7)
 								if h:
-									own(TFS, TMS, TRS, 5, 7, DL)
+									own(TFS, TMS, TRS, 5, 6, DL)
 								else:
 									fSW_NE()
 									move(West)
 									move(North)
-									h = get_time() + 0.2700 > DL and spawn_drone(hlp, TFS, TMS, TRS, 6, 8, 8)
-									if h:
-										own(TFS, TMS, TRS, 6, 7, DL)
-									else:
-										fSW_NE()
-										move(West)
-										move(North)
-										fSW_NE()
-										move(West)
-										move(North)
-										fsSW_NE()
-			if tl + 0.9676 > hb + 2.6:
+									fSW_NE()
+									move(West)
+									move(North)
+									fsSW_NE()
+			if tl + 0.9676 > hb + 2.56:
 				wuT = tl + 0.9676
 				while get_time() < wuT:
 					pass
-		spawn_drone(w9)
+		spawn_drone(w24)
+		move(West)
+		move(West)
+		move(West)
+		move(West)
+		move(West)
+		move(West)
+		move(West)
+		move(West)
 		move(West)
 		move(West)
 		move(West)
 		move(North)
 		move(North)
-		move(West)
-		move(West)
-		move(West)
-		move(West)
-		move(West)
-		move(West)
-		move(West)
-		move(West)
-		move(West)
-		move(West)
-		move(West)
-		move(West)
-		till()
-		plant(Entities.Cactus)
 		move(North)
 		move(North)
 		move(North)
 		move(North)
 		till()
 		plant(Entities.Cactus)
-		move(East)
 		move(North)
 		till()
 		plant(Entities.Cactus)
-		move(South)
-		till()
-		plant(Entities.Cactus)
-		move(South)
-		till()
-		plant(Entities.Cactus)
-		move(East)
 		move(North)
-		till()
-		plant(Entities.Cactus)
-		move(South)
-		till()
-		plant(Entities.Cactus)
-		move(South)
-		till()
-		plant(Entities.Cactus)
-		move(East)
-		move(North)
-		till()
-		plant(Entities.Cactus)
-		move(South)
-		till()
-		plant(Entities.Cactus)
-		move(South)
-		till()
-		plant(Entities.Cactus)
-		move(East)
-		move(North)
-		till()
-		plant(Entities.Cactus)
-		move(South)
-		till()
-		plant(Entities.Cactus)
-		move(South)
-		till()
-		plant(Entities.Cactus)
-		move(East)
-		till()
-		plant(Entities.Cactus)
-		if measure() < measure(West):
-			swap(West)
-		move(South)
-		till()
-		plant(Entities.Cactus)
-		move(East)
-		plant(Entities.Cactus)
-		move(South)
 		till()
 		plant(Entities.Cactus)
 		move(West)
+		move(South)
+		till()
+		plant(Entities.Cactus)
+		move(North)
+		till()
+		plant(Entities.Cactus)
+		move(North)
 		till()
 		plant(Entities.Cactus)
 		move(West)
+		move(South)
+		till()
+		plant(Entities.Cactus)
+		move(North)
+		till()
+		plant(Entities.Cactus)
+		move(North)
 		till()
 		plant(Entities.Cactus)
 		move(West)
+		move(South)
+		till()
+		plant(Entities.Cactus)
+		move(North)
+		till()
+		plant(Entities.Cactus)
+		move(North)
+		till()
+		plant(Entities.Cactus)
+		move(West)
+		move(South)
+		till()
+		plant(Entities.Cactus)
+		move(North)
+		till()
+		plant(Entities.Cactus)
+		move(North)
+		till()
+		plant(Entities.Cactus)
+		move(West)
+		move(South)
+		till()
+		plant(Entities.Cactus)
+		move(North)
+		till()
+		plant(Entities.Cactus)
+		move(North)
+		till()
+		plant(Entities.Cactus)
+		move(West)
+		move(South)
+		till()
+		plant(Entities.Cactus)
+		move(North)
+		till()
+		plant(Entities.Cactus)
+		move(North)
+		till()
+		plant(Entities.Cactus)
+		move(West)
+		move(South)
+		till()
+		plant(Entities.Cactus)
+		move(North)
+		till()
+		plant(Entities.Cactus)
+		move(North)
 		till()
 		plant(Entities.Cactus)
 		tl = get_time()
-		xcas(North, 1)
-		move(East)
-		move(East)
-		move(North)
-		wk = [3, 2, 1, 0]
-		cur = 3
-		qi = 0
-		qn = 4
-		q3 = True
-		q2 = True
-		q1 = True
-		q0 = True
-		q3 = False
-		while True:
-			v = measure()
-			ja = measure(South)
-			while ja == None:
-				ja = measure(South)
-			if ja > v:
-				swap(South)
-				if not q1:
-					wk.append(1)
-					qn += 1
-					q1 = True
-				v = measure()
-			ja = measure(North)
-			while ja == None:
-				ja = measure(North)
-			jb = measure(East)
-			while jb == None:
-				jb = measure(East)
-			if ja >= v <= jb:
-				break
-			if jb < ja:
-				swap(East)
-			else:
-				swap(North)
-			while True:
-				v = measure()
-				ja = measure(South)
-				if ja > v:
-					swap(South)
-					if not q1:
-						wk.append(1)
-						qn += 1
-						q1 = True
-					v = measure()
-				ja = measure(North)
-				jb = measure(East)
-				if ja >= v <= jb:
-					break
-				if jb < ja:
-					swap(East)
-				else:
-					swap(North)
-			break
-		q2 = False
+		move(South)
+		fsSW_NE()
 		move(East)
 		move(South)
-		while True:
-			v = measure()
-			ja = measure(West)
-			while ja == None:
-				ja = measure(West)
-			if ja > v:
-				swap(West)
-				if not q1:
-					wk.append(1)
-					qn += 1
-					q1 = True
-				v = measure()
-			ja = measure(North)
-			while ja == None:
-				ja = measure(North)
-			jb = measure(East)
-			while jb == None:
-				jb = measure(East)
-			if ja >= v <= jb:
-				break
-			if jb < ja:
-				swap(East)
-			else:
-				swap(North)
-			while True:
-				v = measure()
-				ja = measure(West)
-				if ja > v:
-					swap(West)
-					if not q1:
-						wk.append(1)
-						qn += 1
-						q1 = True
-					v = measure()
-				ja = measure(North)
-				jb = measure(East)
-				if ja >= v <= jb:
-					break
-				if jb < ja:
-					swap(East)
-				else:
-					swap(North)
-			break
-		q1 = False
-		move(West)
-		while True:
-			v = measure()
-			ja = measure(West)
-			while ja == None:
-				ja = measure(West)
-			if ja > v:
-				swap(West)
-				if not q0:
-					wk.append(0)
-					qn += 1
-					q0 = True
-				v = measure()
-			ja = measure(North)
-			while ja == None:
-				ja = measure(North)
-			jb = measure(East)
-			while jb == None:
-				jb = measure(East)
-			if ja >= v <= jb:
-				break
-			if jb < ja:
-				swap(East)
-				if not q2:
-					wk.append(2)
-					qn += 1
-					q2 = True
-			else:
-				swap(North)
-				if not q3:
-					wk.append(3)
-					qn += 1
-					q3 = True
-			while True:
-				v = measure()
-				ja = measure(West)
-				if ja > v:
-					swap(West)
-					if not q0:
-						wk.append(0)
-						qn += 1
-						q0 = True
-					v = measure()
-				ja = measure(North)
-				jb = measure(East)
-				if ja >= v <= jb:
-					break
-				if jb < ja:
-					swap(East)
-					if not q2:
-						wk.append(2)
-						qn += 1
-						q2 = True
-				else:
-					swap(North)
-					if not q3:
-						wk.append(3)
-						qn += 1
-						q3 = True
-			break
-		q0 = False
-		move(West)
-		while True:
-			v = measure()
-			ja = measure(West)
-			while ja == None:
-				ja = measure(West)
-			if ja > v:
-				swap(West)
-				v = measure()
-			ja = measure(East)
-			while ja == None:
-				ja = measure(East)
-			if ja >= v:
-				break
-			swap(East)
-			if not q1:
-				wk.append(1)
-				qn += 1
-				q1 = True
-			while True:
-				v = measure()
-				ja = measure(West)
-				if ja > v:
-					swap(West)
-					v = measure()
-				ja = measure(East)
-				if ja >= v:
-					break
-				swap(East)
-				if not q1:
-					wk.append(1)
-					qn += 1
-					q1 = True
-			break
-		cur = 0
-		qi = 4
-		while qi < qn:
-			cx = wk[qi]
-			qi += 1
-			if cx == 0:
-				q0 = False
-				if cur == 1:
-					move(West)
-				elif cur == 2:
-					move(West)
-					move(West)
-				elif cur == 3:
-					move(West)
-					move(South)
-				cur = 0
-				while True:
-					v = measure()
-					ja = measure(West)
-					if ja > v:
-						swap(West)
-						v = measure()
-					ja = measure(East)
-					if ja >= v:
-						break
-					swap(East)
-					if not q1:
-						wk.append(1)
-						qn += 1
-						q1 = True
-			elif cx == 1:
-				q1 = False
-				if cur == 0:
-					move(East)
-				elif cur == 2:
-					move(West)
-				elif cur == 3:
-					move(South)
-				cur = 1
-				while True:
-					v = measure()
-					ja = measure(West)
-					if ja > v:
-						swap(West)
-						if not q0:
-							wk.append(0)
-							qn += 1
-							q0 = True
-						v = measure()
-					ja = measure(North)
-					jb = measure(East)
-					if ja >= v <= jb:
-						break
-					if jb < ja:
-						swap(East)
-						if not q2:
-							wk.append(2)
-							qn += 1
-							q2 = True
-					else:
-						swap(North)
-						if not q3:
-							wk.append(3)
-							qn += 1
-							q3 = True
-			elif cx == 2:
-				q2 = False
-				if cur == 0:
-					move(East)
-					move(East)
-				elif cur == 1:
-					move(East)
-				elif cur == 3:
-					move(East)
-					move(South)
-				cur = 2
-				while True:
-					v = measure()
-					ja = measure(West)
-					if ja > v:
-						swap(West)
-						if not q1:
-							wk.append(1)
-							qn += 1
-							q1 = True
-						v = measure()
-					ja = measure(North)
-					jb = measure(East)
-					if ja >= v <= jb:
-						break
-					if jb < ja:
-						swap(East)
-					else:
-						swap(North)
-			else:
-				q3 = False
-				if cur == 0:
-					move(East)
-					move(North)
-				elif cur == 1:
-					move(North)
-				elif cur == 2:
-					move(West)
-					move(North)
-				cur = 3
-				while True:
-					v = measure()
-					ja = measure(South)
-					if ja > v:
-						swap(South)
-						if not q1:
-							wk.append(1)
-							qn += 1
-							q1 = True
-						v = measure()
-					ja = measure(North)
-					jb = measure(East)
-					if ja >= v <= jb:
-						break
-					if jb < ja:
-						swap(East)
-					else:
-						swap(North)
-		if cur == 0:
-			move(North)
-			move(North)
-			move(North)
-		elif cur == 1:
-			move(West)
-			move(North)
-			move(North)
-			move(North)
-		elif cur == 2:
-			move(West)
-			move(West)
-			move(North)
-			move(North)
-			move(North)
-		else:
-			move(West)
-			move(North)
-			move(North)
-		fsSW_N()
-		move(West)
-		move(North)
 		fSW_NE()
-		move(West)
-		move(North)
+		move(East)
+		move(South)
 		fSW_NE()
-		move(West)
-		move(North)
+		move(East)
+		move(South)
+		fSW_NE()
+		move(East)
+		move(South)
+		fSW_NE()
+		move(East)
+		move(South)
+		fSW_NE()
+		move(East)
+		move(South)
+		fSW_NE()
+		move(East)
+		move(South)
 		fsSW_NE()
 		e = tl + 0.9345
 		P = []
 		if get_time() < e:
-			move(West)
+			move(East)
+			if get_time() < e:
+				move(East)
+				if get_time() < e:
+					move(South)
+					if get_time() < e:
+						move(South)
+					else:
+						P.append((South,))
+				else:
+					P.append((South, South,))
+			else:
+				P.append((East, South, South,))
 		else:
-			P.append((West,))
+			P.append((East, East, South, South,))
 		wuT = tl + 0.9676
 		while get_time() < wuT:
 			pass
@@ -7760,419 +11518,1114 @@ def w0():
 		while num_items(Items.Cactus) <= 0:
 			hb = get_time()
 		plant(Entities.Cactus)
-		move(East)
-		plant(Entities.Cactus)
-		swap(North)
-		pkC(None)
-		pkC(West)
-		pkC(West)
-		pkA(West, South)
-		move(East)
-		move(South)
-		plant(Entities.Cactus)
-		if measure() < measure(West):
-			swap(West)
-		move(South)
-		plant(Entities.Cactus)
-		move(East)
-		plant(Entities.Cactus)
-		move(South)
-		plant(Entities.Cactus)
-		swap(East)
+		move(North)
 		plant(Entities.Cactus)
 		move(West)
 		plant(Entities.Cactus)
+		swap(South)
+		pkB(None)
+		pkB(East)
+		pkB(East)
+		pkB(East)
+		pkB(East)
+		pkB(East)
+		pkA(East, North)
 		move(West)
 		plant(Entities.Cactus)
-		move(West)
-		tw = 0
-		if get_time() > 5.92:
-			if use_item(Items.Water, 4):
-				tw = 1
+		move(North)
 		plant(Entities.Cactus)
 		tl = get_time()
-		if tw:
-			tl = tl - 0.0988
-		xcas(North, 1)
-		move(East)
-		move(East)
-		move(North)
-		wk = [3, 2, 1, 0]
-		cur = 3
-		qi = 0
-		qn = 4
-		q3 = True
-		q2 = True
-		q1 = True
-		q0 = True
-		q3 = False
-		while True:
-			v = measure()
-			ja = measure(South)
-			while ja == None:
-				ja = measure(South)
-			if ja > v:
-				swap(South)
-				if not q1:
-					wk.append(1)
-					qn += 1
-					q1 = True
-				v = measure()
-			ja = measure(North)
-			while ja == None:
-				ja = measure(North)
-			jb = measure(East)
-			while jb == None:
-				jb = measure(East)
-			if ja >= v <= jb:
-				break
-			if jb < ja:
-				swap(East)
-			else:
-				swap(North)
-			while True:
-				v = measure()
-				ja = measure(South)
-				if ja > v:
-					swap(South)
-					if not q1:
-						wk.append(1)
-						qn += 1
-						q1 = True
-					v = measure()
-				ja = measure(North)
-				jb = measure(East)
-				if ja >= v <= jb:
-					break
-				if jb < ja:
-					swap(East)
-				else:
-					swap(North)
-			break
-		q2 = False
-		move(East)
-		move(South)
-		while True:
-			v = measure()
-			ja = measure(West)
-			while ja == None:
-				ja = measure(West)
-			if ja > v:
-				swap(West)
-				if not q1:
-					wk.append(1)
-					qn += 1
-					q1 = True
-				v = measure()
-			ja = measure(North)
-			while ja == None:
-				ja = measure(North)
-			jb = measure(East)
-			while jb == None:
-				jb = measure(East)
-			if ja >= v <= jb:
-				break
-			if jb < ja:
-				swap(East)
-			else:
-				swap(North)
-			while True:
-				v = measure()
-				ja = measure(West)
-				if ja > v:
-					swap(West)
-					if not q1:
-						wk.append(1)
-						qn += 1
-						q1 = True
-					v = measure()
-				ja = measure(North)
-				jb = measure(East)
-				if ja >= v <= jb:
-					break
-				if jb < ja:
-					swap(East)
-				else:
-					swap(North)
-			break
-		q1 = False
-		move(West)
-		while True:
-			v = measure()
-			ja = measure(West)
-			while ja == None:
-				ja = measure(West)
-			if ja > v:
-				swap(West)
-				if not q0:
-					wk.append(0)
-					qn += 1
-					q0 = True
-				v = measure()
-			ja = measure(North)
-			while ja == None:
-				ja = measure(North)
-			jb = measure(East)
-			while jb == None:
-				jb = measure(East)
-			if ja >= v <= jb:
-				break
-			if jb < ja:
-				swap(East)
-				if not q2:
-					wk.append(2)
-					qn += 1
-					q2 = True
-			else:
-				swap(North)
-				if not q3:
-					wk.append(3)
-					qn += 1
-					q3 = True
-			while True:
-				v = measure()
-				ja = measure(West)
-				if ja > v:
-					swap(West)
-					if not q0:
-						wk.append(0)
-						qn += 1
-						q0 = True
-					v = measure()
-				ja = measure(North)
-				jb = measure(East)
-				if ja >= v <= jb:
-					break
-				if jb < ja:
-					swap(East)
-					if not q2:
-						wk.append(2)
-						qn += 1
-						q2 = True
-				else:
-					swap(North)
-					if not q3:
-						wk.append(3)
-						qn += 1
-						q3 = True
-			break
-		q0 = False
-		move(West)
-		while True:
-			v = measure()
-			ja = measure(West)
-			while ja == None:
-				ja = measure(West)
-			if ja > v:
-				swap(West)
-				v = measure()
-			ja = measure(East)
-			while ja == None:
-				ja = measure(East)
-			if ja >= v:
-				break
-			swap(East)
-			if not q1:
-				wk.append(1)
-				qn += 1
-				q1 = True
-			while True:
-				v = measure()
-				ja = measure(West)
-				if ja > v:
-					swap(West)
-					v = measure()
-				ja = measure(East)
-				if ja >= v:
-					break
-				swap(East)
-				if not q1:
-					wk.append(1)
-					qn += 1
-					q1 = True
-			break
-		cur = 0
-		qi = 4
-		while qi < qn:
-			cx = wk[qi]
-			qi += 1
-			if cx == 0:
-				q0 = False
-				if cur == 1:
-					move(West)
-				elif cur == 2:
-					move(West)
-					move(West)
-				elif cur == 3:
-					move(West)
-					move(South)
-				cur = 0
-				while True:
-					v = measure()
-					ja = measure(West)
-					if ja > v:
-						swap(West)
-						v = measure()
-					ja = measure(East)
-					if ja >= v:
-						break
-					swap(East)
-					if not q1:
-						wk.append(1)
-						qn += 1
-						q1 = True
-			elif cx == 1:
-				q1 = False
-				if cur == 0:
-					move(East)
-				elif cur == 2:
-					move(West)
-				elif cur == 3:
-					move(South)
-				cur = 1
-				while True:
-					v = measure()
-					ja = measure(West)
-					if ja > v:
-						swap(West)
-						if not q0:
-							wk.append(0)
-							qn += 1
-							q0 = True
-						v = measure()
-					ja = measure(North)
-					jb = measure(East)
-					if ja >= v <= jb:
-						break
-					if jb < ja:
-						swap(East)
-						if not q2:
-							wk.append(2)
-							qn += 1
-							q2 = True
-					else:
-						swap(North)
-						if not q3:
-							wk.append(3)
-							qn += 1
-							q3 = True
-			elif cx == 2:
-				q2 = False
-				if cur == 0:
-					move(East)
-					move(East)
-				elif cur == 1:
-					move(East)
-				elif cur == 3:
-					move(East)
-					move(South)
-				cur = 2
-				while True:
-					v = measure()
-					ja = measure(West)
-					if ja > v:
-						swap(West)
-						if not q1:
-							wk.append(1)
-							qn += 1
-							q1 = True
-						v = measure()
-					ja = measure(North)
-					jb = measure(East)
-					if ja >= v <= jb:
-						break
-					if jb < ja:
-						swap(East)
-					else:
-						swap(North)
-			else:
-				q3 = False
-				if cur == 0:
-					move(East)
-					move(North)
-				elif cur == 1:
-					move(North)
-				elif cur == 2:
-					move(West)
-					move(North)
-				cur = 3
-				while True:
-					v = measure()
-					ja = measure(South)
-					if ja > v:
-						swap(South)
-						if not q1:
-							wk.append(1)
-							qn += 1
-							q1 = True
-						v = measure()
-					ja = measure(North)
-					jb = measure(East)
-					if ja >= v <= jb:
-						break
-					if jb < ja:
-						swap(East)
-					else:
-						swap(North)
-		if cur == 0:
-			move(North)
-			move(North)
-			move(North)
-		elif cur == 1:
-			move(West)
-			move(North)
-			move(North)
-			move(North)
-		elif cur == 2:
-			move(West)
-			move(West)
-			move(North)
-			move(North)
-			move(North)
+		if use_item(Items.Fertilizer):
+			tl = get_time() - 0.0988
+		DL = tl + 0.9676
+		if DL < hb + 2.56:
+			DL = hb + 2.56
+		TFS = (fsSW_NE, fsSW_NE, fsSW_NE, fsSW_NE, fsSW_NE, fsSW_NE, fsSW_NE, fsSW_NE, fsSW_NE)
+		TMS = ((East, South), (East, South), (East, South), (East, South), (East, South), (East, South), (East, South), (East, South))
+		TRS = ((North, West), (North, West), (North, West), (North, West), (North, West), (North, West), (North, West), (North, West))
+		h = get_time() + 0.8100 > DL and spawn_drone(hlp, TFS, TMS, TRS, 0, 7, 8)
+		if h:
+			own(TFS, TMS, TRS, 0, 6, DL)
 		else:
-			move(West)
-			move(North)
-			move(North)
-		fsSW_N()
-		move(West)
-		move(North)
-		fSW_NE()
-		move(West)
-		move(North)
-		fSW_NE()
-		move(West)
-		move(North)
-		fsSW_NE()
-		if tl + 0.9676 > hb + 2.6:
+			fsSW_NE()
+			move(East)
+			move(South)
+			h = get_time() + 0.7200 > DL and spawn_drone(hlp, TFS, TMS, TRS, 1, 7, 8)
+			if h:
+				own(TFS, TMS, TRS, 1, 6, DL)
+			else:
+				fSW_NE()
+				move(East)
+				move(South)
+				h = get_time() + 0.6300 > DL and spawn_drone(hlp, TFS, TMS, TRS, 2, 7, 8)
+				if h:
+					own(TFS, TMS, TRS, 2, 6, DL)
+				else:
+					fSW_NE()
+					move(East)
+					move(South)
+					h = get_time() + 0.5400 > DL and spawn_drone(hlp, TFS, TMS, TRS, 3, 7, 8)
+					if h:
+						own(TFS, TMS, TRS, 3, 6, DL)
+					else:
+						fSW_NE()
+						move(East)
+						move(South)
+						h = get_time() + 0.4500 > DL and spawn_drone(hlp, TFS, TMS, TRS, 4, 8, 8)
+						if h:
+							own(TFS, TMS, TRS, 4, 7, DL)
+						else:
+							fSW_NE()
+							move(East)
+							move(South)
+							h = get_time() + 0.3600 > DL and spawn_drone(hlp, TFS, TMS, TRS, 5, 8, 8)
+							if h:
+								own(TFS, TMS, TRS, 5, 7, DL)
+							else:
+								fSW_NE()
+								move(East)
+								move(South)
+								h = get_time() + 0.2700 > DL and spawn_drone(hlp, TFS, TMS, TRS, 6, 8, 8)
+								if h:
+									own(TFS, TMS, TRS, 6, 7, DL)
+								else:
+									fSW_NE()
+									move(East)
+									move(South)
+									fSW_NE()
+									move(East)
+									move(South)
+									fsSW_NE()
+		if tl + 0.9676 > hb + 2.56:
 			wuT = tl + 0.9676
 			while get_time() < wuT:
 				pass
-	spawn_drone(w8)
-	def w25():
-		def w28():
-			def w1():
-				def w4():
+	spawn_drone(w13)
+	def w29():
+		move(West)
+		move(South)
+		move(South)
+		def w27():
+			def w28():
+				def w31():
+					def w30():
+						move(West)
+						move(West)
+						move(West)
+						move(West)
+						move(South)
+						move(South)
+						till()
+						plant(Entities.Cactus)
+						move(North)
+						till()
+						plant(Entities.Cactus)
+						if measure() < measure(South):
+							swap(South)
+						move(West)
+						till()
+						plant(Entities.Cactus)
+						if measure() > measure(East):
+							swap(East)
+						move(North)
+						till()
+						plant(Entities.Cactus)
+						if measure() < measure(South):
+							swap(South)
+						move(West)
+						till()
+						plant(Entities.Cactus)
+						if measure() > measure(East):
+							swap(East)
+						move(North)
+						till()
+						plant(Entities.Cactus)
+						if measure() < measure(South):
+							swap(South)
+						move(West)
+						till()
+						plant(Entities.Cactus)
+						move(West)
+						till()
+						plant(Entities.Cactus)
+						move(West)
+						till()
+						plant(Entities.Cactus)
+						move(South)
+						till()
+						plant(Entities.Cactus)
+						move(East)
+						till()
+						plant(Entities.Cactus)
+						move(South)
+						till()
+						plant(Entities.Cactus)
+						move(East)
+						till()
+						plant(Entities.Cactus)
+						if measure() < measure(West):
+							swap(West)
+						move(South)
+						till()
+						plant(Entities.Cactus)
+						if measure() > measure(North):
+							swap(North)
+						move(East)
+						till()
+						plant(Entities.Cactus)
+						if measure() < measure(West):
+							swap(West)
+						move(South)
+						till()
+						plant(Entities.Cactus)
+						if measure() > measure(North):
+							swap(North)
+						move(East)
+						till()
+						plant(Entities.Cactus)
+						if measure() < measure(West):
+							swap(West)
+						move(South)
+						till()
+						plant(Entities.Cactus)
+						if measure() > measure(North):
+							swap(North)
+						move(East)
+						till()
+						plant(Entities.Cactus)
+						if measure() < measure(West):
+							swap(West)
+						move(South)
+						till()
+						plant(Entities.Cactus)
+						if measure() > measure(North):
+							swap(North)
+						move(East)
+						till()
+						plant(Entities.Cactus)
+						if measure() < measure(West):
+							swap(West)
+						move(South)
+						till()
+						plant(Entities.Cactus)
+						if measure() > measure(North):
+							swap(North)
+						move(East)
+						till()
+						plant(Entities.Cactus)
+						if measure() < measure(West):
+							swap(West)
+						move(South)
+						till()
+						plant(Entities.Cactus)
+						if measure() > measure(North):
+							swap(North)
+						tl = get_time()
+						move(West)
+						move(West)
+						move(West)
+						move(West)
+						move(West)
+						move(West)
+						move(North)
+						move(North)
+						move(North)
+						move(North)
+						move(North)
+						move(North)
+						move(North)
+						v0 = measure()
+						x4 = measure(South)
+						while x4 == None:
+							x4 = measure(South)
+						x5 = measure(West)
+						while x5 == None:
+							x5 = measure(West)
+						v2 = measure(North)
+						while v2 == None:
+							v2 = measure(North)
+						if not x4 <= v0 >= x5:
+							if x5 > x4:
+								swap(West)
+								q = x5
+								x5 = v0
+								v0 = q
+							else:
+								swap(South)
+								q = x4
+								x4 = v0
+								v0 = q
+						while v2 < v0:
+							swap(North)
+							q = v2
+							v2 = v0
+							v0 = q
+							if not x4 <= v0 >= x5:
+								if x5 > x4:
+									swap(West)
+									q = x5
+									x5 = v0
+									v0 = q
+								else:
+									swap(South)
+									q = x4
+									x4 = v0
+									v0 = q
+						move(North)
+						v1 = measure(West)
+						while v1 == None:
+							v1 = measure(West)
+						v3 = measure(East)
+						while v3 == None:
+							v3 = measure(East)
+						while True:
+							if v1 > v2:
+								swap(West)
+								q = v1
+								v1 = v2
+								v2 = q
+							elif v0 > v2 and not (x4 > v2 or x5 > v2):
+								swap(South)
+								q = v0
+								v0 = v2
+								v2 = q
+							elif v3 < v2:
+								swap(East)
+								q = v3
+								v3 = v2
+								v2 = q
+							else:
+								break
+						move(West)
+						x5 = measure(South)
+						x6 = measure(West)
+						while x6 == None:
+							x6 = measure(West)
+						if not x5 <= v1 >= x6:
+							if x6 > x5:
+								swap(West)
+								q = x6
+								x6 = v1
+								v1 = q
+							else:
+								swap(South)
+								q = x5
+								x5 = v1
+								v1 = q
+						while v2 < v1:
+							swap(East)
+							q = v2
+							v2 = v1
+							v1 = q
+							if not x5 <= v1 >= x6:
+								if x6 > x5:
+									swap(West)
+									q = x6
+									x6 = v1
+									v1 = q
+								else:
+									swap(South)
+									q = x5
+									x5 = v1
+									v1 = q
+						move(East)
+						if not v0 <= v2 >= v1:
+							if v1 > v0:
+								swap(West)
+								q = v1
+								v1 = v2
+								v2 = q
+							else:
+								swap(South)
+								q = v0
+								v0 = v2
+								v2 = q
+						while v3 < v2:
+							swap(East)
+							q = v3
+							v3 = v2
+							v2 = q
+							if not v0 <= v2 >= v1:
+								if v1 > v0:
+									swap(West)
+									q = v1
+									v1 = v2
+									v2 = q
+								else:
+									swap(South)
+									q = v0
+									v0 = v2
+									v2 = q
+						move(East)
+						x7 = measure(East)
+						while x7 == None:
+							x7 = measure(East)
+						if v2 > v3:
+							swap(West)
+							q = v2
+							v2 = v3
+							v3 = q
+						if x7 < v3:
+							swap(East)
+							q = x7
+							x7 = v3
+							v3 = q
+							if v2 > v3:
+								swap(West)
+								q = v2
+								v2 = v3
+								v3 = q
+						cur = 3
+						while True:
+							d0 = x4 > v0 or x5 > v0 or v0 > v2
+							d1 = x5 > v1 or x6 > v1 or v1 > v2
+							d2 = v0 > v2 or v1 > v2 or v2 > v3
+							d3 = v2 > v3 or v3 > x7
+							if cur == 0:
+								if d2:
+									move(North)
+									cur = 2
+								elif d1:
+									move(West)
+									move(North)
+									cur = 1
+								elif d3:
+									move(East)
+									move(North)
+									cur = 3
+								else:
+									break
+							elif cur == 1:
+								if d2:
+									move(East)
+									cur = 2
+								elif d0:
+									move(East)
+									move(South)
+									cur = 0
+								elif d3:
+									move(East)
+									move(East)
+									cur = 3
+								else:
+									break
+							elif cur == 2:
+								if d0:
+									move(South)
+									cur = 0
+								elif d1:
+									move(West)
+									cur = 1
+								elif d3:
+									move(East)
+									cur = 3
+								else:
+									break
+							elif cur == 3:
+								if d2:
+									move(West)
+									cur = 2
+								elif d0:
+									move(West)
+									move(South)
+									cur = 0
+								elif d1:
+									move(West)
+									move(West)
+									cur = 1
+								else:
+									break
+							if cur == 0:
+								x4 = measure(South)
+								x5 = measure(West)
+								if not x4 <= v0 >= x5:
+									if x5 > x4:
+										swap(West)
+										q = x5
+										x5 = v0
+										v0 = q
+									else:
+										swap(South)
+										q = x4
+										x4 = v0
+										v0 = q
+								while v2 < v0:
+									swap(North)
+									q = v2
+									v2 = v0
+									v0 = q
+									if not x4 <= v0 >= x5:
+										if x5 > x4:
+											swap(West)
+											q = x5
+											x5 = v0
+											v0 = q
+										else:
+											swap(South)
+											q = x4
+											x4 = v0
+											v0 = q
+							elif cur == 1:
+								x5 = measure(South)
+								x6 = measure(West)
+								if not x5 <= v1 >= x6:
+									if x6 > x5:
+										swap(West)
+										q = x6
+										x6 = v1
+										v1 = q
+									else:
+										swap(South)
+										q = x5
+										x5 = v1
+										v1 = q
+								while v2 < v1:
+									swap(East)
+									q = v2
+									v2 = v1
+									v1 = q
+									if not x5 <= v1 >= x6:
+										if x6 > x5:
+											swap(West)
+											q = x6
+											x6 = v1
+											v1 = q
+										else:
+											swap(South)
+											q = x5
+											x5 = v1
+											v1 = q
+							elif cur == 2:
+								if not v0 <= v2 >= v1:
+									if v1 > v0:
+										swap(West)
+										q = v1
+										v1 = v2
+										v2 = q
+									else:
+										swap(South)
+										q = v0
+										v0 = v2
+										v2 = q
+								while v3 < v2:
+									swap(East)
+									q = v3
+									v3 = v2
+									v2 = q
+									if not v0 <= v2 >= v1:
+										if v1 > v0:
+											swap(West)
+											q = v1
+											v1 = v2
+											v2 = q
+										else:
+											swap(South)
+											q = v0
+											v0 = v2
+											v2 = q
+							elif cur == 3:
+								x7 = measure(East)
+								if v2 > v3:
+									swap(West)
+									q = v2
+									v2 = v3
+									v3 = q
+								if x7 < v3:
+									swap(East)
+									q = x7
+									x7 = v3
+									v3 = q
+									if v2 > v3:
+										swap(West)
+										q = v2
+										v2 = v3
+										v3 = q
+						c = cur
+						e = tl + 0.9345
+						P = []
+						if c == 0:
+							if get_time() < e:
+								move(East)
+								if get_time() < e:
+									move(East)
+									if get_time() < e:
+										move(South)
+										if get_time() < e:
+											move(South)
+											if get_time() < e:
+												move(South)
+												if get_time() < e:
+													move(South)
+													if get_time() < e:
+														move(South)
+														if get_time() < e:
+															move(South)
+														else:
+															P.append((South,))
+													else:
+														P.append((South, South,))
+												else:
+													P.append((South, South, South,))
+											else:
+												P.append((South, South, South, South,))
+										else:
+											P.append((South, South, South, South, South,))
+									else:
+										P.append((South, South, South, South, South, South,))
+								else:
+									P.append((East, South, South, South, South, South, South,))
+							else:
+								P.append((East, East, South, South, South, South, South, South,))
+						elif c == 1:
+							if get_time() < e:
+								move(East)
+								if get_time() < e:
+									move(East)
+									if get_time() < e:
+										move(East)
+										if get_time() < e:
+											move(South)
+											if get_time() < e:
+												move(South)
+												if get_time() < e:
+													move(South)
+													if get_time() < e:
+														move(South)
+														if get_time() < e:
+															move(South)
+															if get_time() < e:
+																move(South)
+																if get_time() < e:
+																	move(South)
+																else:
+																	P.append((South,))
+															else:
+																P.append((South, South,))
+														else:
+															P.append((South, South, South,))
+													else:
+														P.append((South, South, South, South,))
+												else:
+													P.append((South, South, South, South, South,))
+											else:
+												P.append((South, South, South, South, South, South,))
+										else:
+											P.append((South, South, South, South, South, South, South,))
+									else:
+										P.append((East, South, South, South, South, South, South, South,))
+								else:
+									P.append((East, East, South, South, South, South, South, South, South,))
+							else:
+								P.append((East, East, East, South, South, South, South, South, South, South,))
+						elif c == 2:
+							if get_time() < e:
+								move(East)
+								if get_time() < e:
+									move(East)
+									if get_time() < e:
+										move(South)
+										if get_time() < e:
+											move(South)
+											if get_time() < e:
+												move(South)
+												if get_time() < e:
+													move(South)
+													if get_time() < e:
+														move(South)
+														if get_time() < e:
+															move(South)
+															if get_time() < e:
+																move(South)
+															else:
+																P.append((South,))
+														else:
+															P.append((South, South,))
+													else:
+														P.append((South, South, South,))
+												else:
+													P.append((South, South, South, South,))
+											else:
+												P.append((South, South, South, South, South,))
+										else:
+											P.append((South, South, South, South, South, South,))
+									else:
+										P.append((South, South, South, South, South, South, South,))
+								else:
+									P.append((East, South, South, South, South, South, South, South,))
+							else:
+								P.append((East, East, South, South, South, South, South, South, South,))
+						elif c == 3:
+							if get_time() < e:
+								move(East)
+								if get_time() < e:
+									move(South)
+									if get_time() < e:
+										move(South)
+										if get_time() < e:
+											move(South)
+											if get_time() < e:
+												move(South)
+												if get_time() < e:
+													move(South)
+													if get_time() < e:
+														move(South)
+														if get_time() < e:
+															move(South)
+														else:
+															P.append((South,))
+													else:
+														P.append((South, South,))
+												else:
+													P.append((South, South, South,))
+											else:
+												P.append((South, South, South, South,))
+										else:
+											P.append((South, South, South, South, South,))
+									else:
+										P.append((South, South, South, South, South, South,))
+								else:
+									P.append((South, South, South, South, South, South, South,))
+							else:
+								P.append((East, South, South, South, South, South, South, South,))
+						wuT = tl + 0.9676
+						while get_time() < wuT:
+							pass
+						if (get_time() // WDT) - num_items(Items.Water) >= NSIG:
+							if get_entity_type() == Entities.Cactus:
+								harvest()
+							else:
+								use_item(Items.Water)
+						else:
+							use_item(Items.Water)
+						for q in P:
+							for d in q:
+								move(d)
+						hb = 0
+						while num_items(Items.Cactus) <= 0:
+							hb = get_time()
+						plant(Entities.Cactus)
+						move(North)
+						plant(Entities.Cactus)
+						if measure() < measure(South):
+							swap(South)
+						move(West)
+						plant(Entities.Cactus)
+						if measure() > measure(East):
+							swap(East)
+						move(North)
+						plant(Entities.Cactus)
+						if measure() < measure(South):
+							swap(South)
+						move(West)
+						plant(Entities.Cactus)
+						if measure() > measure(East):
+							swap(East)
+						move(North)
+						plant(Entities.Cactus)
+						if measure() < measure(South):
+							swap(South)
+						move(West)
+						plant(Entities.Cactus)
+						if measure() > measure(East):
+							swap(East)
+						move(North)
+						plant(Entities.Cactus)
+						if measure() < measure(South):
+							swap(South)
+						move(West)
+						plant(Entities.Cactus)
+						move(North)
+						plant(Entities.Cactus)
+						move(West)
+						plant(Entities.Cactus)
+						move(North)
+						plant(Entities.Cactus)
+						move(West)
+						plant(Entities.Cactus)
+						move(North)
+						plant(Entities.Cactus)
+						move(West)
+						plant(Entities.Cactus)
+						move(West)
+						plant(Entities.Cactus)
+						move(West)
+						plant(Entities.Cactus)
+						swap(West)
+						plant(Entities.Cactus)
+						move(South)
+						plant(Entities.Cactus)
+						move(East)
+						plant(Entities.Cactus)
+						move(South)
+						tw = 0
+						if hb == 0:
+							if use_item(Items.Water, 4):
+								tw = 1
+						plant(Entities.Cactus)
+						tl = get_time()
+						if tw:
+							tl = tl - 0.0988
+						xcas(East, 1)
+						move(North)
+						v0 = measure()
+						x4 = measure(South)
+						while x4 == None:
+							x4 = measure(South)
+						x5 = measure(West)
+						while x5 == None:
+							x5 = measure(West)
+						v2 = measure(North)
+						while v2 == None:
+							v2 = measure(North)
+						if not x4 <= v0 >= x5:
+							if x5 > x4:
+								swap(West)
+								q = x5
+								x5 = v0
+								v0 = q
+							else:
+								swap(South)
+								q = x4
+								x4 = v0
+								v0 = q
+						while v2 < v0:
+							swap(North)
+							q = v2
+							v2 = v0
+							v0 = q
+							if not x4 <= v0 >= x5:
+								if x5 > x4:
+									swap(West)
+									q = x5
+									x5 = v0
+									v0 = q
+								else:
+									swap(South)
+									q = x4
+									x4 = v0
+									v0 = q
+						move(North)
+						v1 = measure(West)
+						while v1 == None:
+							v1 = measure(West)
+						v3 = measure(East)
+						while v3 == None:
+							v3 = measure(East)
+						while True:
+							if v1 > v2:
+								swap(West)
+								q = v1
+								v1 = v2
+								v2 = q
+							elif v0 > v2 and not (x4 > v2 or x5 > v2):
+								swap(South)
+								q = v0
+								v0 = v2
+								v2 = q
+							elif v3 < v2:
+								swap(East)
+								q = v3
+								v3 = v2
+								v2 = q
+							else:
+								break
+						move(West)
+						x5 = measure(South)
+						x6 = measure(West)
+						while x6 == None:
+							x6 = measure(West)
+						if not x5 <= v1 >= x6:
+							if x6 > x5:
+								swap(West)
+								q = x6
+								x6 = v1
+								v1 = q
+							else:
+								swap(South)
+								q = x5
+								x5 = v1
+								v1 = q
+						while v2 < v1:
+							swap(East)
+							q = v2
+							v2 = v1
+							v1 = q
+							if not x5 <= v1 >= x6:
+								if x6 > x5:
+									swap(West)
+									q = x6
+									x6 = v1
+									v1 = q
+								else:
+									swap(South)
+									q = x5
+									x5 = v1
+									v1 = q
+						move(East)
+						if not v0 <= v2 >= v1:
+							if v1 > v0:
+								swap(West)
+								q = v1
+								v1 = v2
+								v2 = q
+							else:
+								swap(South)
+								q = v0
+								v0 = v2
+								v2 = q
+						while v3 < v2:
+							swap(East)
+							q = v3
+							v3 = v2
+							v2 = q
+							if not v0 <= v2 >= v1:
+								if v1 > v0:
+									swap(West)
+									q = v1
+									v1 = v2
+									v2 = q
+								else:
+									swap(South)
+									q = v0
+									v0 = v2
+									v2 = q
+						move(East)
+						x7 = measure(East)
+						while x7 == None:
+							x7 = measure(East)
+						if v2 > v3:
+							swap(West)
+							q = v2
+							v2 = v3
+							v3 = q
+						if x7 < v3:
+							swap(East)
+							q = x7
+							x7 = v3
+							v3 = q
+							if v2 > v3:
+								swap(West)
+								q = v2
+								v2 = v3
+								v3 = q
+						cur = 3
+						while True:
+							d0 = x4 > v0 or x5 > v0 or v0 > v2
+							d1 = x5 > v1 or x6 > v1 or v1 > v2
+							d2 = v0 > v2 or v1 > v2 or v2 > v3
+							d3 = v2 > v3 or v3 > x7
+							if cur == 0:
+								if d2:
+									move(North)
+									cur = 2
+								elif d1:
+									move(West)
+									move(North)
+									cur = 1
+								elif d3:
+									move(East)
+									move(North)
+									cur = 3
+								else:
+									break
+							elif cur == 1:
+								if d2:
+									move(East)
+									cur = 2
+								elif d0:
+									move(East)
+									move(South)
+									cur = 0
+								elif d3:
+									move(East)
+									move(East)
+									cur = 3
+								else:
+									break
+							elif cur == 2:
+								if d0:
+									move(South)
+									cur = 0
+								elif d1:
+									move(West)
+									cur = 1
+								elif d3:
+									move(East)
+									cur = 3
+								else:
+									break
+							elif cur == 3:
+								if d2:
+									move(West)
+									cur = 2
+								elif d0:
+									move(West)
+									move(South)
+									cur = 0
+								elif d1:
+									move(West)
+									move(West)
+									cur = 1
+								else:
+									break
+							if cur == 0:
+								x4 = measure(South)
+								x5 = measure(West)
+								if not x4 <= v0 >= x5:
+									if x5 > x4:
+										swap(West)
+										q = x5
+										x5 = v0
+										v0 = q
+									else:
+										swap(South)
+										q = x4
+										x4 = v0
+										v0 = q
+								while v2 < v0:
+									swap(North)
+									q = v2
+									v2 = v0
+									v0 = q
+									if not x4 <= v0 >= x5:
+										if x5 > x4:
+											swap(West)
+											q = x5
+											x5 = v0
+											v0 = q
+										else:
+											swap(South)
+											q = x4
+											x4 = v0
+											v0 = q
+							elif cur == 1:
+								x5 = measure(South)
+								x6 = measure(West)
+								if not x5 <= v1 >= x6:
+									if x6 > x5:
+										swap(West)
+										q = x6
+										x6 = v1
+										v1 = q
+									else:
+										swap(South)
+										q = x5
+										x5 = v1
+										v1 = q
+								while v2 < v1:
+									swap(East)
+									q = v2
+									v2 = v1
+									v1 = q
+									if not x5 <= v1 >= x6:
+										if x6 > x5:
+											swap(West)
+											q = x6
+											x6 = v1
+											v1 = q
+										else:
+											swap(South)
+											q = x5
+											x5 = v1
+											v1 = q
+							elif cur == 2:
+								if not v0 <= v2 >= v1:
+									if v1 > v0:
+										swap(West)
+										q = v1
+										v1 = v2
+										v2 = q
+									else:
+										swap(South)
+										q = v0
+										v0 = v2
+										v2 = q
+								while v3 < v2:
+									swap(East)
+									q = v3
+									v3 = v2
+									v2 = q
+									if not v0 <= v2 >= v1:
+										if v1 > v0:
+											swap(West)
+											q = v1
+											v1 = v2
+											v2 = q
+										else:
+											swap(South)
+											q = v0
+											v0 = v2
+											v2 = q
+							elif cur == 3:
+								x7 = measure(East)
+								if v2 > v3:
+									swap(West)
+									q = v2
+									v2 = v3
+									v3 = q
+								if x7 < v3:
+									swap(East)
+									q = x7
+									x7 = v3
+									v3 = q
+									if v2 > v3:
+										swap(West)
+										q = v2
+										v2 = v3
+										v3 = q
+						if cur == 1:
+							move(East)
+							move(East)
+							move(East)
+						elif cur == 2:
+							move(East)
+							move(East)
+						elif cur == 3:
+							move(East)
+						else:
+							move(East)
+							move(East)
+							move(North)
+						if measure() < measure(South):
+							swap(South)
+						move(South)
+						if measure() > measure(East):
+							swap(East)
+						move(East)
+						if measure() < measure(South):
+							swap(South)
+						move(South)
+						if measure() > measure(East):
+							swap(East)
+						move(East)
+						if measure() < measure(South):
+							swap(South)
+						move(South)
+						if measure() > measure(East):
+							swap(East)
+						if tl + 0.9676 > hb + 2.56:
+							wuT = tl + 0.9676
+							while get_time() < wuT:
+								pass
+					spawn_drone(w30)
+					till()
+					plant(Entities.Cactus)
+					move(North)
+					till()
+					plant(Entities.Cactus)
+					if measure() < measure(South):
+						swap(South)
+					move(West)
+					till()
+					plant(Entities.Cactus)
+					move(West)
+					till()
+					plant(Entities.Cactus)
+					move(West)
+					move(West)
+					till()
+					plant(Entities.Cactus)
 					move(East)
-					move(North)
-					move(North)
-					move(North)
-					move(North)
-					move(North)
-					move(North)
-					move(North)
-					move(North)
-					move(North)
-					move(North)
-					move(North)
-					move(North)
-					move(North)
-					move(North)
-					till()
-					move(East)
-					move(East)
-					till()
-					plant(Entities.Cactus)
-					move(South)
 					till()
 					plant(Entities.Cactus)
 					move(South)
@@ -8185,98 +12638,777 @@ def w0():
 					till()
 					plant(Entities.Cactus)
 					move(East)
-					move(North)
 					till()
 					plant(Entities.Cactus)
+					if measure() < measure(West):
+						swap(West)
 					move(South)
 					till()
 					plant(Entities.Cactus)
-					move(South)
-					till()
-					plant(Entities.Cactus)
+					if measure() > measure(North):
+						swap(North)
 					move(East)
+					till()
+					plant(Entities.Cactus)
+					if measure() < measure(West):
+						swap(West)
+					move(South)
+					till()
+					plant(Entities.Cactus)
+					move(South)
+					till()
+					plant(Entities.Cactus)
+					move(South)
+					move(South)
+					till()
+					plant(Entities.Cactus)
 					move(North)
 					till()
 					plant(Entities.Cactus)
-					move(South)
+					move(West)
 					till()
 					plant(Entities.Cactus)
-					move(South)
-					till()
-					plant(Entities.Cactus)
-					move(East)
 					move(North)
 					till()
 					plant(Entities.Cactus)
-					move(South)
+					move(West)
 					till()
 					plant(Entities.Cactus)
-					move(South)
-					plant(Entities.Cactus)
-					move(East)
 					move(North)
 					till()
 					plant(Entities.Cactus)
-					move(South)
+					if measure() < measure(South):
+						swap(South)
+					move(West)
 					till()
 					plant(Entities.Cactus)
-					move(South)
-					till()
-					plant(Entities.Cactus)
-					move(East)
+					if measure() > measure(East):
+						swap(East)
 					move(North)
 					till()
 					plant(Entities.Cactus)
-					move(South)
-					till()
-					plant(Entities.Cactus)
-					move(South)
-					till()
-					plant(Entities.Cactus)
-					move(East)
-					move(North)
-					till()
-					plant(Entities.Cactus)
-					move(South)
-					till()
-					plant(Entities.Cactus)
+					if measure() < measure(South):
+						swap(South)
 					tl = get_time()
-					fsSW_NE()
-					move(West)
+					xcas(West, 0)
+					move(East)
+					move(East)
+					move(South)
+					move(South)
+					v0 = measure()
+					x4 = measure(South)
+					while x4 == None:
+						x4 = measure(South)
+					x5 = measure(West)
+					while x5 == None:
+						x5 = measure(West)
+					v2 = measure(East)
+					while v2 == None:
+						v2 = measure(East)
+					if not x4 <= v0 >= x5:
+						if x5 > x4:
+							swap(West)
+							q = x5
+							x5 = v0
+							v0 = q
+						else:
+							swap(South)
+							q = x4
+							x4 = v0
+							v0 = q
+					while v2 < v0:
+						swap(East)
+						q = v2
+						v2 = v0
+						v0 = q
+						if not x4 <= v0 >= x5:
+							if x5 > x4:
+								swap(West)
+								q = x5
+								x5 = v0
+								v0 = q
+							else:
+								swap(South)
+								q = x4
+								x4 = v0
+								v0 = q
+					move(East)
+					v1 = measure(South)
+					while v1 == None:
+						v1 = measure(South)
+					v3 = measure(North)
+					while v3 == None:
+						v3 = measure(North)
+					while True:
+						if v1 > v2:
+							swap(South)
+							q = v1
+							v1 = v2
+							v2 = q
+						elif v0 > v2 and not (x4 > v2 or x5 > v2):
+							swap(West)
+							q = v0
+							v0 = v2
+							v2 = q
+						elif v3 < v2:
+							swap(North)
+							q = v3
+							v3 = v2
+							v2 = q
+						else:
+							break
+					move(South)
+					x6 = measure(South)
+					while x6 == None:
+						x6 = measure(South)
+					x4 = measure(West)
+					if not x6 <= v1 >= x4:
+						if x4 > x6:
+							swap(West)
+							q = x4
+							x4 = v1
+							v1 = q
+						else:
+							swap(South)
+							q = x6
+							x6 = v1
+							v1 = q
+					while v2 < v1:
+						swap(North)
+						q = v2
+						v2 = v1
+						v1 = q
+						if not x6 <= v1 >= x4:
+							if x4 > x6:
+								swap(West)
+								q = x4
+								x4 = v1
+								v1 = q
+							else:
+								swap(South)
+								q = x6
+								x6 = v1
+								v1 = q
 					move(North)
-					fSW_NE()
-					move(West)
+					if not v1 <= v2 >= v0:
+						if v0 > v1:
+							swap(West)
+							q = v0
+							v0 = v2
+							v2 = q
+						else:
+							swap(South)
+							q = v1
+							v1 = v2
+							v2 = q
+					while v3 < v2:
+						swap(North)
+						q = v3
+						v3 = v2
+						v2 = q
+						if not v1 <= v2 >= v0:
+							if v0 > v1:
+								swap(West)
+								q = v0
+								v0 = v2
+								v2 = q
+							else:
+								swap(South)
+								q = v1
+								v1 = v2
+								v2 = q
 					move(North)
-					fSW_NE()
-					move(West)
+					x7 = measure(North)
+					while x7 == None:
+						x7 = measure(North)
+					if v2 > v3:
+						swap(South)
+						q = v2
+						v2 = v3
+						v3 = q
+					if x7 < v3:
+						swap(North)
+						q = x7
+						x7 = v3
+						v3 = q
+						if v2 > v3:
+							swap(South)
+							q = v2
+							v2 = v3
+							v3 = q
+					cur = 3
+					while True:
+						d0 = x4 > v0 or x5 > v0 or v0 > v2
+						d1 = x6 > v1 or x4 > v1 or v1 > v2
+						d2 = v1 > v2 or v0 > v2 or v2 > v3
+						d3 = v2 > v3 or v3 > x7
+						if cur == 0:
+							if d2:
+								move(East)
+								cur = 2
+							elif d1:
+								move(East)
+								move(South)
+								cur = 1
+							elif d3:
+								move(East)
+								move(North)
+								cur = 3
+							else:
+								break
+						elif cur == 1:
+							if d2:
+								move(North)
+								cur = 2
+							elif d0:
+								move(West)
+								move(North)
+								cur = 0
+							elif d3:
+								move(North)
+								move(North)
+								cur = 3
+							else:
+								break
+						elif cur == 2:
+							if d1:
+								move(South)
+								cur = 1
+							elif d0:
+								move(West)
+								cur = 0
+							elif d3:
+								move(North)
+								cur = 3
+							else:
+								break
+						elif cur == 3:
+							if d2:
+								move(South)
+								cur = 2
+							elif d1:
+								move(South)
+								move(South)
+								cur = 1
+							elif d0:
+								move(West)
+								move(South)
+								cur = 0
+							else:
+								break
+						if cur == 0:
+							x4 = measure(South)
+							x5 = measure(West)
+							if not x4 <= v0 >= x5:
+								if x5 > x4:
+									swap(West)
+									q = x5
+									x5 = v0
+									v0 = q
+								else:
+									swap(South)
+									q = x4
+									x4 = v0
+									v0 = q
+							while v2 < v0:
+								swap(East)
+								q = v2
+								v2 = v0
+								v0 = q
+								if not x4 <= v0 >= x5:
+									if x5 > x4:
+										swap(West)
+										q = x5
+										x5 = v0
+										v0 = q
+									else:
+										swap(South)
+										q = x4
+										x4 = v0
+										v0 = q
+						elif cur == 1:
+							x6 = measure(South)
+							x4 = measure(West)
+							if not x6 <= v1 >= x4:
+								if x4 > x6:
+									swap(West)
+									q = x4
+									x4 = v1
+									v1 = q
+								else:
+									swap(South)
+									q = x6
+									x6 = v1
+									v1 = q
+							while v2 < v1:
+								swap(North)
+								q = v2
+								v2 = v1
+								v1 = q
+								if not x6 <= v1 >= x4:
+									if x4 > x6:
+										swap(West)
+										q = x4
+										x4 = v1
+										v1 = q
+									else:
+										swap(South)
+										q = x6
+										x6 = v1
+										v1 = q
+						elif cur == 2:
+							if not v1 <= v2 >= v0:
+								if v0 > v1:
+									swap(West)
+									q = v0
+									v0 = v2
+									v2 = q
+								else:
+									swap(South)
+									q = v1
+									v1 = v2
+									v2 = q
+							while v3 < v2:
+								swap(North)
+								q = v3
+								v3 = v2
+								v2 = q
+								if not v1 <= v2 >= v0:
+									if v0 > v1:
+										swap(West)
+										q = v0
+										v0 = v2
+										v2 = q
+									else:
+										swap(South)
+										q = v1
+										v1 = v2
+										v2 = q
+						elif cur == 3:
+							x7 = measure(North)
+							if v2 > v3:
+								swap(South)
+								q = v2
+								v2 = v3
+								v3 = q
+							if x7 < v3:
+								swap(North)
+								q = x7
+								x7 = v3
+								v3 = q
+								if v2 > v3:
+									swap(South)
+									q = v2
+									v2 = v3
+									v3 = q
+					if cur == 1:
+						move(West)
+						move(West)
+						move(North)
+						move(North)
+						move(North)
+						move(North)
+						move(North)
+					elif cur == 2:
+						move(West)
+						move(West)
+						move(North)
+						move(North)
+						move(North)
+						move(North)
+					elif cur == 3:
+						move(West)
+						move(West)
+						move(North)
+						move(North)
+						move(North)
+					else:
+						move(West)
+						move(North)
+						move(North)
+						move(North)
+						move(North)
+					v0 = measure()
+					x4 = measure(South)
+					while x4 == None:
+						x4 = measure(South)
+					x5 = measure(West)
+					while x5 == None:
+						x5 = measure(West)
+					v2 = measure(North)
+					while v2 == None:
+						v2 = measure(North)
+					if not x4 <= v0 >= x5:
+						if x5 > x4:
+							swap(West)
+							q = x5
+							x5 = v0
+							v0 = q
+						else:
+							swap(South)
+							q = x4
+							x4 = v0
+							v0 = q
+					while v2 < v0:
+						swap(North)
+						q = v2
+						v2 = v0
+						v0 = q
+						if not x4 <= v0 >= x5:
+							if x5 > x4:
+								swap(West)
+								q = x5
+								x5 = v0
+								v0 = q
+							else:
+								swap(South)
+								q = x4
+								x4 = v0
+								v0 = q
 					move(North)
-					fSW_NE()
+					v1 = measure(West)
+					while v1 == None:
+						v1 = measure(West)
+					v3 = measure(East)
+					while v3 == None:
+						v3 = measure(East)
+					while True:
+						if v1 > v2:
+							swap(West)
+							q = v1
+							v1 = v2
+							v2 = q
+						elif v0 > v2 and not (x4 > v2 or x5 > v2):
+							swap(South)
+							q = v0
+							v0 = v2
+							v2 = q
+						elif v3 < v2:
+							swap(East)
+							q = v3
+							v3 = v2
+							v2 = q
+						else:
+							break
 					move(West)
-					move(North)
-					fSW_NE()
-					move(West)
-					move(North)
-					fSW_NE()
-					move(West)
-					move(North)
-					fSW_NE()
-					move(West)
-					move(North)
-					fsSW_NE()
+					x5 = measure(South)
+					x6 = measure(West)
+					while x6 == None:
+						x6 = measure(West)
+					if not x5 <= v1 >= x6:
+						if x6 > x5:
+							swap(West)
+							q = x6
+							x6 = v1
+							v1 = q
+						else:
+							swap(South)
+							q = x5
+							x5 = v1
+							v1 = q
+					while v2 < v1:
+						swap(East)
+						q = v2
+						v2 = v1
+						v1 = q
+						if not x5 <= v1 >= x6:
+							if x6 > x5:
+								swap(West)
+								q = x6
+								x6 = v1
+								v1 = q
+							else:
+								swap(South)
+								q = x5
+								x5 = v1
+								v1 = q
+					move(East)
+					if not v0 <= v2 >= v1:
+						if v1 > v0:
+							swap(West)
+							q = v1
+							v1 = v2
+							v2 = q
+						else:
+							swap(South)
+							q = v0
+							v0 = v2
+							v2 = q
+					while v3 < v2:
+						swap(East)
+						q = v3
+						v3 = v2
+						v2 = q
+						if not v0 <= v2 >= v1:
+							if v1 > v0:
+								swap(West)
+								q = v1
+								v1 = v2
+								v2 = q
+							else:
+								swap(South)
+								q = v0
+								v0 = v2
+								v2 = q
+					move(East)
+					x7 = measure(East)
+					while x7 == None:
+						x7 = measure(East)
+					if v2 > v3:
+						swap(West)
+						q = v2
+						v2 = v3
+						v3 = q
+					if x7 < v3:
+						swap(East)
+						q = x7
+						x7 = v3
+						v3 = q
+						if v2 > v3:
+							swap(West)
+							q = v2
+							v2 = v3
+							v3 = q
+					cur = 3
+					while True:
+						d0 = x4 > v0 or x5 > v0 or v0 > v2
+						d1 = x5 > v1 or x6 > v1 or v1 > v2
+						d2 = v0 > v2 or v1 > v2 or v2 > v3
+						d3 = v2 > v3 or v3 > x7
+						if cur == 0:
+							if d2:
+								move(North)
+								cur = 2
+							elif d1:
+								move(West)
+								move(North)
+								cur = 1
+							elif d3:
+								move(East)
+								move(North)
+								cur = 3
+							else:
+								break
+						elif cur == 1:
+							if d2:
+								move(East)
+								cur = 2
+							elif d0:
+								move(East)
+								move(South)
+								cur = 0
+							elif d3:
+								move(East)
+								move(East)
+								cur = 3
+							else:
+								break
+						elif cur == 2:
+							if d0:
+								move(South)
+								cur = 0
+							elif d1:
+								move(West)
+								cur = 1
+							elif d3:
+								move(East)
+								cur = 3
+							else:
+								break
+						elif cur == 3:
+							if d2:
+								move(West)
+								cur = 2
+							elif d0:
+								move(West)
+								move(South)
+								cur = 0
+							elif d1:
+								move(West)
+								move(West)
+								cur = 1
+							else:
+								break
+						if cur == 0:
+							x4 = measure(South)
+							x5 = measure(West)
+							if not x4 <= v0 >= x5:
+								if x5 > x4:
+									swap(West)
+									q = x5
+									x5 = v0
+									v0 = q
+								else:
+									swap(South)
+									q = x4
+									x4 = v0
+									v0 = q
+							while v2 < v0:
+								swap(North)
+								q = v2
+								v2 = v0
+								v0 = q
+								if not x4 <= v0 >= x5:
+									if x5 > x4:
+										swap(West)
+										q = x5
+										x5 = v0
+										v0 = q
+									else:
+										swap(South)
+										q = x4
+										x4 = v0
+										v0 = q
+						elif cur == 1:
+							x5 = measure(South)
+							x6 = measure(West)
+							if not x5 <= v1 >= x6:
+								if x6 > x5:
+									swap(West)
+									q = x6
+									x6 = v1
+									v1 = q
+								else:
+									swap(South)
+									q = x5
+									x5 = v1
+									v1 = q
+							while v2 < v1:
+								swap(East)
+								q = v2
+								v2 = v1
+								v1 = q
+								if not x5 <= v1 >= x6:
+									if x6 > x5:
+										swap(West)
+										q = x6
+										x6 = v1
+										v1 = q
+									else:
+										swap(South)
+										q = x5
+										x5 = v1
+										v1 = q
+						elif cur == 2:
+							if not v0 <= v2 >= v1:
+								if v1 > v0:
+									swap(West)
+									q = v1
+									v1 = v2
+									v2 = q
+								else:
+									swap(South)
+									q = v0
+									v0 = v2
+									v2 = q
+							while v3 < v2:
+								swap(East)
+								q = v3
+								v3 = v2
+								v2 = q
+								if not v0 <= v2 >= v1:
+									if v1 > v0:
+										swap(West)
+										q = v1
+										v1 = v2
+										v2 = q
+									else:
+										swap(South)
+										q = v0
+										v0 = v2
+										v2 = q
+						elif cur == 3:
+							x7 = measure(East)
+							if v2 > v3:
+								swap(West)
+								q = v2
+								v2 = v3
+								v3 = q
+							if x7 < v3:
+								swap(East)
+								q = x7
+								x7 = v3
+								v3 = q
+								if v2 > v3:
+									swap(West)
+									q = v2
+									v2 = v3
+									v3 = q
+					c = cur
 					e = tl + 0.9345
 					P = []
-					if get_time() < e:
-						move(East)
+					if c == 0:
+						if get_time() < e:
+							move(South)
+							if get_time() < e:
+								move(South)
+								if get_time() < e:
+									move(South)
+								else:
+									P.append((South,))
+							else:
+								P.append((South, South,))
+						else:
+							P.append((South, South, South,))
+					elif c == 1:
 						if get_time() < e:
 							move(East)
 							if get_time() < e:
 								move(South)
+								if get_time() < e:
+									move(South)
+									if get_time() < e:
+										move(South)
+										if get_time() < e:
+											move(South)
+										else:
+											P.append((South,))
+									else:
+										P.append((South, South,))
+								else:
+									P.append((South, South, South,))
 							else:
-								P.append((South,))
+								P.append((South, South, South, South,))
 						else:
-							P.append((East, South,))
-					else:
-						P.append((East, East, South,))
+							P.append((East, South, South, South, South,))
+					elif c == 2:
+						if get_time() < e:
+							move(South)
+							if get_time() < e:
+								move(South)
+								if get_time() < e:
+									move(South)
+									if get_time() < e:
+										move(South)
+									else:
+										P.append((South,))
+								else:
+									P.append((South, South,))
+							else:
+								P.append((South, South, South,))
+						else:
+							P.append((South, South, South, South,))
+					elif c == 3:
+						if get_time() < e:
+							move(West)
+							if get_time() < e:
+								move(South)
+								if get_time() < e:
+									move(South)
+									if get_time() < e:
+										move(South)
+										if get_time() < e:
+											move(South)
+										else:
+											P.append((South,))
+									else:
+										P.append((South, South,))
+								else:
+									P.append((South, South, South,))
+							else:
+								P.append((South, South, South, South,))
+						else:
+							P.append((West, South, South, South, South,))
 					wuT = tl + 0.9676
 					while get_time() < wuT:
 						pass
@@ -8294,168 +13426,444 @@ def w0():
 					while num_items(Items.Cactus) <= 0:
 						hb = get_time()
 					plant(Entities.Cactus)
+					move(West)
+					plant(Entities.Cactus)
+					if measure() > measure(East):
+						swap(East)
+					move(North)
+					plant(Entities.Cactus)
+					if measure() < measure(South):
+						swap(South)
+					move(West)
+					plant(Entities.Cactus)
+					if measure() > measure(East):
+						swap(East)
+					move(North)
+					plant(Entities.Cactus)
+					if measure() < measure(South):
+						swap(South)
+					move(West)
+					plant(Entities.Cactus)
+					if measure() > measure(East):
+						swap(East)
+					move(North)
+					plant(Entities.Cactus)
+					if measure() < measure(South):
+						swap(South)
+					move(West)
+					plant(Entities.Cactus)
+					if measure() > measure(East):
+						swap(East)
+					move(North)
+					plant(Entities.Cactus)
+					if measure() < measure(South):
+						swap(South)
+					move(West)
+					plant(Entities.Cactus)
+					move(West)
+					plant(Entities.Cactus)
+					move(West)
+					plant(Entities.Cactus)
+					swap(West)
+					plant(Entities.Cactus)
 					move(South)
-					pkC(None)
-					pkC(West)
-					pkC(West)
-					pkC(West)
-					pkC(West)
-					pkC(West)
-					pkC(West)
-					pkA(West, South)
+					plant(Entities.Cactus)
 					move(East)
 					plant(Entities.Cactus)
 					move(South)
 					plant(Entities.Cactus)
+					move(East)
+					plant(Entities.Cactus)
+					move(South)
+					plant(Entities.Cactus)
+					move(East)
+					plant(Entities.Cactus)
+					move(South)
+					plant(Entities.Cactus)
+					move(East)
+					plant(Entities.Cactus)
+					move(South)
+					plant(Entities.Cactus)
+					move(East)
+					plant(Entities.Cactus)
 					tl = get_time()
-					if use_item(Items.Fertilizer):
-						tl = get_time() - 0.0988
-					DL = tl + 0.9676
-					if DL < hb + 2.6:
-						DL = hb + 2.6
-					TFS = (fsSW_N, fsSW_NE, fsSW_NE, fsSW_NE, fsSW_NE, fsSW_NE, fsSW_NE, fsSW_NE, fsSW_NE)
-					TMS = ((West, North), (West, North), (West, North), (West, North), (West, North), (West, North), (West, North), (West, North))
-					TRS = ((South, East), (South, East), (South, East), (South, East), (South, East), (South, East), (South, East), (South, East))
-					h = get_time() + 0.8100 > DL and spawn_drone(hlp, TFS, TMS, TRS, 0, 7, 8)
-					if h:
-						own(TFS, TMS, TRS, 0, 6, DL)
-					else:
-						fsSW_N()
-						move(West)
-						move(North)
-						h = get_time() + 0.7200 > DL and spawn_drone(hlp, TFS, TMS, TRS, 1, 7, 8)
-						if h:
-							own(TFS, TMS, TRS, 1, 6, DL)
+					if measure() < measure(West):
+						swap(West)
+					xcas(South, 0)
+					move(West)
+					if measure() > measure(North):
+						swap(North)
+					move(North)
+					if measure() < measure(West):
+						swap(West)
+					move(West)
+					if measure() > measure(North):
+						swap(North)
+					move(North)
+					if measure() < measure(West):
+						swap(West)
+					move(West)
+					if measure() > measure(North):
+						swap(North)
+					move(North)
+					if measure() < measure(West):
+						swap(West)
+					move(West)
+					move(North)
+					v0 = measure()
+					x4 = measure(South)
+					while x4 == None:
+						x4 = measure(South)
+					x5 = measure(West)
+					while x5 == None:
+						x5 = measure(West)
+					v2 = measure(North)
+					while v2 == None:
+						v2 = measure(North)
+					if not x4 <= v0 >= x5:
+						if x5 > x4:
+							swap(West)
+							q = x5
+							x5 = v0
+							v0 = q
 						else:
-							fSW_NE()
-							move(West)
-							move(North)
-							h = get_time() + 0.6300 > DL and spawn_drone(hlp, TFS, TMS, TRS, 2, 7, 8)
-							if h:
-								own(TFS, TMS, TRS, 2, 6, DL)
+							swap(South)
+							q = x4
+							x4 = v0
+							v0 = q
+					while v2 < v0:
+						swap(North)
+						q = v2
+						v2 = v0
+						v0 = q
+						if not x4 <= v0 >= x5:
+							if x5 > x4:
+								swap(West)
+								q = x5
+								x5 = v0
+								v0 = q
 							else:
-								fSW_NE()
+								swap(South)
+								q = x4
+								x4 = v0
+								v0 = q
+					move(North)
+					v1 = measure(West)
+					while v1 == None:
+						v1 = measure(West)
+					v3 = measure(East)
+					while v3 == None:
+						v3 = measure(East)
+					while True:
+						if v1 > v2:
+							swap(West)
+							q = v1
+							v1 = v2
+							v2 = q
+						elif v0 > v2 and not (x4 > v2 or x5 > v2):
+							swap(South)
+							q = v0
+							v0 = v2
+							v2 = q
+						elif v3 < v2:
+							swap(East)
+							q = v3
+							v3 = v2
+							v2 = q
+						else:
+							break
+					move(West)
+					x5 = measure(South)
+					x6 = measure(West)
+					while x6 == None:
+						x6 = measure(West)
+					if not x5 <= v1 >= x6:
+						if x6 > x5:
+							swap(West)
+							q = x6
+							x6 = v1
+							v1 = q
+						else:
+							swap(South)
+							q = x5
+							x5 = v1
+							v1 = q
+					while v2 < v1:
+						swap(East)
+						q = v2
+						v2 = v1
+						v1 = q
+						if not x5 <= v1 >= x6:
+							if x6 > x5:
+								swap(West)
+								q = x6
+								x6 = v1
+								v1 = q
+							else:
+								swap(South)
+								q = x5
+								x5 = v1
+								v1 = q
+					move(East)
+					if not v0 <= v2 >= v1:
+						if v1 > v0:
+							swap(West)
+							q = v1
+							v1 = v2
+							v2 = q
+						else:
+							swap(South)
+							q = v0
+							v0 = v2
+							v2 = q
+					while v3 < v2:
+						swap(East)
+						q = v3
+						v3 = v2
+						v2 = q
+						if not v0 <= v2 >= v1:
+							if v1 > v0:
+								swap(West)
+								q = v1
+								v1 = v2
+								v2 = q
+							else:
+								swap(South)
+								q = v0
+								v0 = v2
+								v2 = q
+					move(East)
+					x7 = measure(East)
+					while x7 == None:
+						x7 = measure(East)
+					if v2 > v3:
+						swap(West)
+						q = v2
+						v2 = v3
+						v3 = q
+					if x7 < v3:
+						swap(East)
+						q = x7
+						x7 = v3
+						v3 = q
+						if v2 > v3:
+							swap(West)
+							q = v2
+							v2 = v3
+							v3 = q
+					cur = 3
+					while True:
+						d0 = x4 > v0 or x5 > v0 or v0 > v2
+						d1 = x5 > v1 or x6 > v1 or v1 > v2
+						d2 = v0 > v2 or v1 > v2 or v2 > v3
+						d3 = v2 > v3 or v3 > x7
+						if cur == 0:
+							if d2:
+								move(North)
+								cur = 2
+							elif d1:
 								move(West)
 								move(North)
-								h = get_time() + 0.5400 > DL and spawn_drone(hlp, TFS, TMS, TRS, 3, 7, 8)
-								if h:
-									own(TFS, TMS, TRS, 3, 6, DL)
+								cur = 1
+							elif d3:
+								move(East)
+								move(North)
+								cur = 3
+							else:
+								break
+						elif cur == 1:
+							if d2:
+								move(East)
+								cur = 2
+							elif d0:
+								move(East)
+								move(South)
+								cur = 0
+							elif d3:
+								move(East)
+								move(East)
+								cur = 3
+							else:
+								break
+						elif cur == 2:
+							if d0:
+								move(South)
+								cur = 0
+							elif d1:
+								move(West)
+								cur = 1
+							elif d3:
+								move(East)
+								cur = 3
+							else:
+								break
+						elif cur == 3:
+							if d2:
+								move(West)
+								cur = 2
+							elif d0:
+								move(West)
+								move(South)
+								cur = 0
+							elif d1:
+								move(West)
+								move(West)
+								cur = 1
+							else:
+								break
+						if cur == 0:
+							x4 = measure(South)
+							x5 = measure(West)
+							if not x4 <= v0 >= x5:
+								if x5 > x4:
+									swap(West)
+									q = x5
+									x5 = v0
+									v0 = q
 								else:
-									fSW_NE()
-									move(West)
-									move(North)
-									h = get_time() + 0.4500 > DL and spawn_drone(hlp, TFS, TMS, TRS, 4, 8, 8)
-									if h:
-										own(TFS, TMS, TRS, 4, 7, DL)
+									swap(South)
+									q = x4
+									x4 = v0
+									v0 = q
+							while v2 < v0:
+								swap(North)
+								q = v2
+								v2 = v0
+								v0 = q
+								if not x4 <= v0 >= x5:
+									if x5 > x4:
+										swap(West)
+										q = x5
+										x5 = v0
+										v0 = q
 									else:
-										fSW_NE()
-										move(West)
-										move(North)
-										h = get_time() + 0.3600 > DL and spawn_drone(hlp, TFS, TMS, TRS, 5, 8, 8)
-										if h:
-											own(TFS, TMS, TRS, 5, 7, DL)
-										else:
-											fSW_NE()
-											move(West)
-											move(North)
-											h = get_time() + 0.2700 > DL and spawn_drone(hlp, TFS, TMS, TRS, 6, 8, 8)
-											if h:
-												own(TFS, TMS, TRS, 6, 7, DL)
-											else:
-												fSW_NE()
-												move(West)
-												move(North)
-												fSW_NE()
-												move(West)
-												move(North)
-												fsSW_NE()
-					if tl + 0.9676 > hb + 2.6:
+										swap(South)
+										q = x4
+										x4 = v0
+										v0 = q
+						elif cur == 1:
+							x5 = measure(South)
+							x6 = measure(West)
+							if not x5 <= v1 >= x6:
+								if x6 > x5:
+									swap(West)
+									q = x6
+									x6 = v1
+									v1 = q
+								else:
+									swap(South)
+									q = x5
+									x5 = v1
+									v1 = q
+							while v2 < v1:
+								swap(East)
+								q = v2
+								v2 = v1
+								v1 = q
+								if not x5 <= v1 >= x6:
+									if x6 > x5:
+										swap(West)
+										q = x6
+										x6 = v1
+										v1 = q
+									else:
+										swap(South)
+										q = x5
+										x5 = v1
+										v1 = q
+						elif cur == 2:
+							if not v0 <= v2 >= v1:
+								if v1 > v0:
+									swap(West)
+									q = v1
+									v1 = v2
+									v2 = q
+								else:
+									swap(South)
+									q = v0
+									v0 = v2
+									v2 = q
+							while v3 < v2:
+								swap(East)
+								q = v3
+								v3 = v2
+								v2 = q
+								if not v0 <= v2 >= v1:
+									if v1 > v0:
+										swap(West)
+										q = v1
+										v1 = v2
+										v2 = q
+									else:
+										swap(South)
+										q = v0
+										v0 = v2
+										v2 = q
+						elif cur == 3:
+							x7 = measure(East)
+							if v2 > v3:
+								swap(West)
+								q = v2
+								v2 = v3
+								v3 = q
+							if x7 < v3:
+								swap(East)
+								q = x7
+								x7 = v3
+								v3 = q
+								if v2 > v3:
+									swap(West)
+									q = v2
+									v2 = v3
+									v3 = q
+					if tl + 0.9676 > hb + 2.56:
 						wuT = tl + 0.9676
 						while get_time() < wuT:
 							pass
-				spawn_drone(w4)
-				move(East)
-				move(North)
-				move(North)
-				move(North)
-				move(North)
-				move(North)
-				move(North)
-				move(North)
-				move(North)
-				till()
-				plant(Entities.Cactus)
-				move(East)
-				till()
-				plant(Entities.Cactus)
-				if measure() < measure(West):
-					swap(West)
+				spawn_drone(w31)
+				move(West)
+				move(West)
+				move(West)
+				move(West)
+				move(West)
+				move(West)
+				move(West)
+				move(West)
+				move(West)
 				move(South)
-				plant(Entities.Cactus)
-				if measure() > measure(North):
-					swap(North)
-				move(East)
-				till()
-				plant(Entities.Cactus)
-				if measure() < measure(West):
-					swap(West)
 				move(South)
 				till()
 				plant(Entities.Cactus)
-				if measure() > measure(North):
-					swap(North)
-				move(East)
+				move(West)
 				till()
 				plant(Entities.Cactus)
-				if measure() < measure(West):
-					swap(West)
-				move(South)
+				if measure() > measure(East):
+					swap(East)
+				move(North)
 				till()
 				plant(Entities.Cactus)
-				if measure() > measure(North):
-					swap(North)
-				move(East)
+				if measure() < measure(South):
+					swap(South)
+				move(West)
 				till()
 				plant(Entities.Cactus)
-				if measure() < measure(West):
-					swap(West)
-				move(South)
+				if measure() > measure(East):
+					swap(East)
+				move(North)
 				till()
 				plant(Entities.Cactus)
-				if measure() > measure(North):
-					swap(North)
-				move(East)
+				if measure() < measure(South):
+					swap(South)
+				move(West)
 				till()
 				plant(Entities.Cactus)
-				if measure() < measure(West):
-					swap(West)
-				move(South)
+				if measure() > measure(East):
+					swap(East)
+				move(North)
 				till()
 				plant(Entities.Cactus)
-				if measure() > measure(North):
-					swap(North)
-				move(East)
-				till()
-				plant(Entities.Cactus)
-				if measure() < measure(West):
-					swap(West)
-				move(South)
-				till()
-				plant(Entities.Cactus)
-				if measure() > measure(North):
-					swap(North)
-				move(East)
-				till()
-				plant(Entities.Cactus)
-				move(South)
-				till()
-				plant(Entities.Cactus)
-				move(East)
-				till()
-				plant(Entities.Cactus)
-				move(South)
-				till()
-				plant(Entities.Cactus)
+				if measure() < measure(South):
+					swap(South)
 				move(West)
 				till()
 				plant(Entities.Cactus)
@@ -8463,407 +13871,441 @@ def w0():
 				till()
 				plant(Entities.Cactus)
 				move(West)
-				till()
-				plant(Entities.Cactus)
-				move(North)
-				till()
-				plant(Entities.Cactus)
 				move(West)
 				till()
 				plant(Entities.Cactus)
-				move(North)
+				move(East)
 				till()
 				plant(Entities.Cactus)
-				move(West)
+				move(South)
 				till()
 				plant(Entities.Cactus)
-				move(North)
+				move(East)
+				till()
+				plant(Entities.Cactus)
+				move(South)
+				till()
+				plant(Entities.Cactus)
+				move(East)
+				till()
+				plant(Entities.Cactus)
+				if measure() < measure(West):
+					swap(West)
+				move(South)
+				till()
+				plant(Entities.Cactus)
+				if measure() > measure(North):
+					swap(North)
+				move(East)
+				till()
+				plant(Entities.Cactus)
+				if measure() < measure(West):
+					swap(West)
+				move(South)
+				till()
+				plant(Entities.Cactus)
+				if measure() > measure(North):
+					swap(North)
+				move(East)
+				till()
+				plant(Entities.Cactus)
+				if measure() < measure(West):
+					swap(West)
+				move(South)
+				till()
+				plant(Entities.Cactus)
+				if measure() > measure(North):
+					swap(North)
+				move(East)
+				till()
+				plant(Entities.Cactus)
+				if measure() < measure(West):
+					swap(West)
+				move(South)
+				till()
+				plant(Entities.Cactus)
+				if measure() > measure(North):
+					swap(North)
+				move(East)
+				till()
+				plant(Entities.Cactus)
+				move(South)
 				till()
 				plant(Entities.Cactus)
 				tl = get_time()
-				if measure() < measure(South):
-					swap(South)
-				xcas(West, 0)
-				move(South)
-				if measure() > measure(East):
-					swap(East)
-				move(East)
-				if measure() < measure(South):
-					swap(South)
-				move(South)
-				if measure() > measure(East):
-					swap(East)
-				move(East)
-				if measure() < measure(South):
-					swap(South)
-				move(East)
-				move(East)
-				wk = [3, 2, 1, 0]
-				cur = 3
-				qi = 0
-				qn = 4
-				q3 = True
-				q2 = True
-				q1 = True
-				q0 = True
-				q3 = False
-				while True:
-					v = measure()
-					ja = measure(South)
-					while ja == None:
-						ja = measure(South)
-					if ja > v:
-						swap(South)
-						if not q1:
-							wk.append(1)
-							qn += 1
-							q1 = True
-						v = measure()
-					ja = measure(North)
-					while ja == None:
-						ja = measure(North)
-					jb = measure(East)
-					while jb == None:
-						jb = measure(East)
-					if ja >= v <= jb:
-						break
-					if jb < ja:
-						swap(East)
-					else:
-						swap(North)
-					while True:
-						v = measure()
-						ja = measure(South)
-						if ja > v:
-							swap(South)
-							if not q1:
-								wk.append(1)
-								qn += 1
-								q1 = True
-							v = measure()
-						ja = measure(North)
-						jb = measure(East)
-						if ja >= v <= jb:
-							break
-						if jb < ja:
-							swap(East)
-						else:
-							swap(North)
-					break
-				q2 = False
-				move(East)
-				move(South)
-				while True:
-					v = measure()
-					ja = measure(West)
-					while ja == None:
-						ja = measure(West)
-					if ja > v:
-						swap(West)
-						if not q1:
-							wk.append(1)
-							qn += 1
-							q1 = True
-						v = measure()
-					ja = measure(North)
-					while ja == None:
-						ja = measure(North)
-					jb = measure(East)
-					while jb == None:
-						jb = measure(East)
-					if ja >= v <= jb:
-						break
-					if jb < ja:
-						swap(East)
-					else:
-						swap(North)
-					while True:
-						v = measure()
-						ja = measure(West)
-						if ja > v:
-							swap(West)
-							if not q1:
-								wk.append(1)
-								qn += 1
-								q1 = True
-							v = measure()
-						ja = measure(North)
-						jb = measure(East)
-						if ja >= v <= jb:
-							break
-						if jb < ja:
-							swap(East)
-						else:
-							swap(North)
-					break
-				q1 = False
-				move(West)
-				while True:
-					v = measure()
-					ja = measure(West)
-					while ja == None:
-						ja = measure(West)
-					if ja > v:
-						swap(West)
-						if not q0:
-							wk.append(0)
-							qn += 1
-							q0 = True
-						v = measure()
-					ja = measure(North)
-					while ja == None:
-						ja = measure(North)
-					jb = measure(East)
-					while jb == None:
-						jb = measure(East)
-					if ja >= v <= jb:
-						break
-					if jb < ja:
-						swap(East)
-						if not q2:
-							wk.append(2)
-							qn += 1
-							q2 = True
-					else:
-						swap(North)
-						if not q3:
-							wk.append(3)
-							qn += 1
-							q3 = True
-					while True:
-						v = measure()
-						ja = measure(West)
-						if ja > v:
-							swap(West)
-							if not q0:
-								wk.append(0)
-								qn += 1
-								q0 = True
-							v = measure()
-						ja = measure(North)
-						jb = measure(East)
-						if ja >= v <= jb:
-							break
-						if jb < ja:
-							swap(East)
-							if not q2:
-								wk.append(2)
-								qn += 1
-								q2 = True
-						else:
-							swap(North)
-							if not q3:
-								wk.append(3)
-								qn += 1
-								q3 = True
-					break
-				q0 = False
-				move(West)
-				while True:
-					v = measure()
-					ja = measure(West)
-					while ja == None:
-						ja = measure(West)
-					if ja > v:
-						swap(West)
-						v = measure()
-					ja = measure(East)
-					while ja == None:
-						ja = measure(East)
-					if ja >= v:
-						break
-					swap(East)
-					if not q1:
-						wk.append(1)
-						qn += 1
-						q1 = True
-					while True:
-						v = measure()
-						ja = measure(West)
-						if ja > v:
-							swap(West)
-							v = measure()
-						ja = measure(East)
-						if ja >= v:
-							break
-						swap(East)
-						if not q1:
-							wk.append(1)
-							qn += 1
-							q1 = True
-					break
-				cur = 0
-				qi = 4
-				while qi < qn:
-					cx = wk[qi]
-					qi += 1
-					if cx == 0:
-						q0 = False
-						if cur == 1:
-							move(West)
-						elif cur == 2:
-							move(West)
-							move(West)
-						elif cur == 3:
-							move(West)
-							move(South)
-						cur = 0
-						while True:
-							v = measure()
-							ja = measure(West)
-							if ja > v:
-								swap(West)
-								v = measure()
-							ja = measure(East)
-							if ja >= v:
-								break
-							swap(East)
-							if not q1:
-								wk.append(1)
-								qn += 1
-								q1 = True
-					elif cx == 1:
-						q1 = False
-						if cur == 0:
-							move(East)
-						elif cur == 2:
-							move(West)
-						elif cur == 3:
-							move(South)
-						cur = 1
-						while True:
-							v = measure()
-							ja = measure(West)
-							if ja > v:
-								swap(West)
-								if not q0:
-									wk.append(0)
-									qn += 1
-									q0 = True
-								v = measure()
-							ja = measure(North)
-							jb = measure(East)
-							if ja >= v <= jb:
-								break
-							if jb < ja:
-								swap(East)
-								if not q2:
-									wk.append(2)
-									qn += 1
-									q2 = True
-							else:
-								swap(North)
-								if not q3:
-									wk.append(3)
-									qn += 1
-									q3 = True
-					elif cx == 2:
-						q2 = False
-						if cur == 0:
-							move(East)
-							move(East)
-						elif cur == 1:
-							move(East)
-						elif cur == 3:
-							move(East)
-							move(South)
-						cur = 2
-						while True:
-							v = measure()
-							ja = measure(West)
-							if ja > v:
-								swap(West)
-								if not q1:
-									wk.append(1)
-									qn += 1
-									q1 = True
-								v = measure()
-							ja = measure(North)
-							jb = measure(East)
-							if ja >= v <= jb:
-								break
-							if jb < ja:
-								swap(East)
-							else:
-								swap(North)
-					else:
-						q3 = False
-						if cur == 0:
-							move(East)
-							move(North)
-						elif cur == 1:
-							move(North)
-						elif cur == 2:
-							move(West)
-							move(North)
-						cur = 3
-						while True:
-							v = measure()
-							ja = measure(South)
-							if ja > v:
-								swap(South)
-								if not q1:
-									wk.append(1)
-									qn += 1
-									q1 = True
-								v = measure()
-							ja = measure(North)
-							jb = measure(East)
-							if ja >= v <= jb:
-								break
-							if jb < ja:
-								swap(East)
-							else:
-								swap(North)
-				if cur == 0:
-					move(East)
-					move(North)
-				elif cur == 1:
-					move(North)
-				elif cur == 2:
-					move(West)
-					move(North)
+				if measure() > measure(North):
+					swap(North)
+				xcas(East, 1)
 				move(North)
 				if measure() < measure(West):
 					swap(West)
+				move(West)
+				move(West)
+				move(West)
+				move(West)
+				move(West)
+				move(North)
+				move(North)
+				move(North)
+				move(North)
+				move(North)
+				v0 = measure()
+				x4 = measure(South)
+				while x4 == None:
+					x4 = measure(South)
+				x5 = measure(West)
+				while x5 == None:
+					x5 = measure(West)
+				v2 = measure(North)
+				while v2 == None:
+					v2 = measure(North)
+				if not x4 <= v0 >= x5:
+					if x5 > x4:
+						swap(West)
+						q = x5
+						x5 = v0
+						v0 = q
+					else:
+						swap(South)
+						q = x4
+						x4 = v0
+						v0 = q
+				while v2 < v0:
+					swap(North)
+					q = v2
+					v2 = v0
+					v0 = q
+					if not x4 <= v0 >= x5:
+						if x5 > x4:
+							swap(West)
+							q = x5
+							x5 = v0
+							v0 = q
+						else:
+							swap(South)
+							q = x4
+							x4 = v0
+							v0 = q
+				move(North)
+				v1 = measure(West)
+				while v1 == None:
+					v1 = measure(West)
+				v3 = measure(East)
+				while v3 == None:
+					v3 = measure(East)
+				while True:
+					if v1 > v2:
+						swap(West)
+						q = v1
+						v1 = v2
+						v2 = q
+					elif v0 > v2 and not (x4 > v2 or x5 > v2):
+						swap(South)
+						q = v0
+						v0 = v2
+						v2 = q
+					elif v3 < v2:
+						swap(East)
+						q = v3
+						v3 = v2
+						v2 = q
+					else:
+						break
+				move(West)
+				x5 = measure(South)
+				x6 = measure(West)
+				while x6 == None:
+					x6 = measure(West)
+				if not x5 <= v1 >= x6:
+					if x6 > x5:
+						swap(West)
+						q = x6
+						x6 = v1
+						v1 = q
+					else:
+						swap(South)
+						q = x5
+						x5 = v1
+						v1 = q
+				while v2 < v1:
+					swap(East)
+					q = v2
+					v2 = v1
+					v1 = q
+					if not x5 <= v1 >= x6:
+						if x6 > x5:
+							swap(West)
+							q = x6
+							x6 = v1
+							v1 = q
+						else:
+							swap(South)
+							q = x5
+							x5 = v1
+							v1 = q
+				move(East)
+				if not v0 <= v2 >= v1:
+					if v1 > v0:
+						swap(West)
+						q = v1
+						v1 = v2
+						v2 = q
+					else:
+						swap(South)
+						q = v0
+						v0 = v2
+						v2 = q
+				while v3 < v2:
+					swap(East)
+					q = v3
+					v3 = v2
+					v2 = q
+					if not v0 <= v2 >= v1:
+						if v1 > v0:
+							swap(West)
+							q = v1
+							v1 = v2
+							v2 = q
+						else:
+							swap(South)
+							q = v0
+							v0 = v2
+							v2 = q
+				move(East)
+				x7 = measure(East)
+				while x7 == None:
+					x7 = measure(East)
+				if v2 > v3:
+					swap(West)
+					q = v2
+					v2 = v3
+					v3 = q
+				if x7 < v3:
+					swap(East)
+					q = x7
+					x7 = v3
+					v3 = q
+					if v2 > v3:
+						swap(West)
+						q = v2
+						v2 = v3
+						v3 = q
+				cur = 3
+				while True:
+					d0 = x4 > v0 or x5 > v0 or v0 > v2
+					d1 = x5 > v1 or x6 > v1 or v1 > v2
+					d2 = v0 > v2 or v1 > v2 or v2 > v3
+					d3 = v2 > v3 or v3 > x7
+					if cur == 0:
+						if d2:
+							move(North)
+							cur = 2
+						elif d1:
+							move(West)
+							move(North)
+							cur = 1
+						elif d3:
+							move(East)
+							move(North)
+							cur = 3
+						else:
+							break
+					elif cur == 1:
+						if d2:
+							move(East)
+							cur = 2
+						elif d0:
+							move(East)
+							move(South)
+							cur = 0
+						elif d3:
+							move(East)
+							move(East)
+							cur = 3
+						else:
+							break
+					elif cur == 2:
+						if d0:
+							move(South)
+							cur = 0
+						elif d1:
+							move(West)
+							cur = 1
+						elif d3:
+							move(East)
+							cur = 3
+						else:
+							break
+					elif cur == 3:
+						if d2:
+							move(West)
+							cur = 2
+						elif d0:
+							move(West)
+							move(South)
+							cur = 0
+						elif d1:
+							move(West)
+							move(West)
+							cur = 1
+						else:
+							break
+					if cur == 0:
+						x4 = measure(South)
+						x5 = measure(West)
+						if not x4 <= v0 >= x5:
+							if x5 > x4:
+								swap(West)
+								q = x5
+								x5 = v0
+								v0 = q
+							else:
+								swap(South)
+								q = x4
+								x4 = v0
+								v0 = q
+						while v2 < v0:
+							swap(North)
+							q = v2
+							v2 = v0
+							v0 = q
+							if not x4 <= v0 >= x5:
+								if x5 > x4:
+									swap(West)
+									q = x5
+									x5 = v0
+									v0 = q
+								else:
+									swap(South)
+									q = x4
+									x4 = v0
+									v0 = q
+					elif cur == 1:
+						x5 = measure(South)
+						x6 = measure(West)
+						if not x5 <= v1 >= x6:
+							if x6 > x5:
+								swap(West)
+								q = x6
+								x6 = v1
+								v1 = q
+							else:
+								swap(South)
+								q = x5
+								x5 = v1
+								v1 = q
+						while v2 < v1:
+							swap(East)
+							q = v2
+							v2 = v1
+							v1 = q
+							if not x5 <= v1 >= x6:
+								if x6 > x5:
+									swap(West)
+									q = x6
+									x6 = v1
+									v1 = q
+								else:
+									swap(South)
+									q = x5
+									x5 = v1
+									v1 = q
+					elif cur == 2:
+						if not v0 <= v2 >= v1:
+							if v1 > v0:
+								swap(West)
+								q = v1
+								v1 = v2
+								v2 = q
+							else:
+								swap(South)
+								q = v0
+								v0 = v2
+								v2 = q
+						while v3 < v2:
+							swap(East)
+							q = v3
+							v3 = v2
+							v2 = q
+							if not v0 <= v2 >= v1:
+								if v1 > v0:
+									swap(West)
+									q = v1
+									v1 = v2
+									v2 = q
+								else:
+									swap(South)
+									q = v0
+									v0 = v2
+									v2 = q
+					elif cur == 3:
+						x7 = measure(East)
+						if v2 > v3:
+							swap(West)
+							q = v2
+							v2 = v3
+							v3 = q
+						if x7 < v3:
+							swap(East)
+							q = x7
+							x7 = v3
+							v3 = q
+							if v2 > v3:
+								swap(West)
+								q = v2
+								v2 = v3
+								v3 = q
+				c = cur
 				e = tl + 0.9345
 				P = []
-				if get_time() < e:
-					move(West)
+				if c == 0:
 					if get_time() < e:
-						move(West)
+						move(East)
 						if get_time() < e:
-							move(West)
-							if get_time() < e:
-								move(West)
-								if get_time() < e:
-									move(West)
-									if get_time() < e:
-										move(West)
-										if get_time() < e:
-											move(West)
-											if get_time() < e:
-												move(West)
-												if get_time() < e:
-													move(South)
-												else:
-													P.append((South,))
-											else:
-												P.append((West, South,))
-										else:
-											P.append((West, West, South,))
-									else:
-										P.append((West, West, West, South,))
-								else:
-									P.append((West, West, West, West, South,))
-							else:
-								P.append((West, West, West, West, West, South,))
+							move(South)
 						else:
-							P.append((West, West, West, West, West, West, South,))
+							P.append((South,))
 					else:
-						P.append((West, West, West, West, West, West, West, South,))
-				else:
-					P.append((West, West, West, West, West, West, West, West, South,))
+						P.append((East, South,))
+				elif c == 1:
+					if get_time() < e:
+						move(East)
+						if get_time() < e:
+							move(East)
+							if get_time() < e:
+								move(South)
+								if get_time() < e:
+									move(South)
+								else:
+									P.append((South,))
+							else:
+								P.append((South, South,))
+						else:
+							P.append((East, South, South,))
+					else:
+						P.append((East, East, South, South,))
+				elif c == 2:
+					if get_time() < e:
+						move(East)
+						if get_time() < e:
+							move(South)
+							if get_time() < e:
+								move(South)
+							else:
+								P.append((South,))
+						else:
+							P.append((South, South,))
+					else:
+						P.append((East, South, South,))
+				elif c == 3:
+					if get_time() < e:
+						move(South)
+						if get_time() < e:
+							move(South)
+						else:
+							P.append((South,))
+					else:
+						P.append((South, South,))
 				wuT = tl + 0.9676
 				while get_time() < wuT:
 					pass
@@ -8887,38 +14329,39 @@ def w0():
 					swap(North)
 				move(East)
 				plant(Entities.Cactus)
-				move(East)
+				move(South)
 				plant(Entities.Cactus)
 				move(East)
 				plant(Entities.Cactus)
-				swap(East)
+				move(South)
 				plant(Entities.Cactus)
-				move(North)
+				move(East)
 				plant(Entities.Cactus)
-				move(West)
+				move(South)
 				plant(Entities.Cactus)
-				move(North)
+				move(East)
 				plant(Entities.Cactus)
-				move(West)
+				move(South)
 				plant(Entities.Cactus)
-				if measure() > measure(East):
-					swap(East)
-				move(North)
+				move(East)
 				plant(Entities.Cactus)
-				if measure() < measure(South):
-					swap(South)
-				move(West)
+				move(South)
 				plant(Entities.Cactus)
-				if measure() > measure(East):
-					swap(East)
-				move(North)
+				move(East)
 				plant(Entities.Cactus)
-				swap(North)
+				move(South)
 				plant(Entities.Cactus)
-				move(North)
-				move(North)
+				move(East)
 				plant(Entities.Cactus)
-				swap(North)
+				move(South)
+				plant(Entities.Cactus)
+				move(East)
+				plant(Entities.Cactus)
+				move(South)
+				plant(Entities.Cactus)
+				move(East)
+				plant(Entities.Cactus)
+				move(South)
 				plant(Entities.Cactus)
 				move(East)
 				plant(Entities.Cactus)
@@ -8926,681 +14369,81 @@ def w0():
 				plant(Entities.Cactus)
 				move(East)
 				tw = 0
-				if get_time() > 5.92:
+				if hb == 0:
 					if use_item(Items.Water, 4):
 						tw = 1
 				plant(Entities.Cactus)
 				tl = get_time()
 				if tw:
 					tl = tl - 0.0988
+				if measure() < measure(West):
+					swap(West)
 				xcas(South, 0)
 				move(West)
-				wk = [3, 2, 1, 0]
-				cur = 3
-				qi = 0
-				qn = 4
-				q3 = True
-				q2 = True
-				q1 = True
-				q0 = True
-				q3 = False
-				while True:
-					v = measure()
-					ja = measure(West)
-					while ja == None:
-						ja = measure(West)
-					if ja > v:
-						swap(West)
-						if not q1:
-							wk.append(1)
-							qn += 1
-							q1 = True
-						v = measure()
-					ja = measure(North)
-					while ja == None:
-						ja = measure(North)
-					jb = measure(East)
-					while jb == None:
-						jb = measure(East)
-					if ja >= v <= jb:
-						break
-					if jb < ja:
-						swap(East)
-					else:
-						swap(North)
-					while True:
-						v = measure()
-						ja = measure(West)
-						if ja > v:
-							swap(West)
-							if not q1:
-								wk.append(1)
-								qn += 1
-								q1 = True
-							v = measure()
-						ja = measure(North)
-						jb = measure(East)
-						if ja >= v <= jb:
-							break
-						if jb < ja:
-							swap(East)
-						else:
-							swap(North)
-					break
-				q2 = False
-				move(West)
-				move(North)
-				while True:
-					v = measure()
-					ja = measure(South)
-					while ja == None:
-						ja = measure(South)
-					if ja > v:
-						swap(South)
-						if not q1:
-							wk.append(1)
-							qn += 1
-							q1 = True
-						v = measure()
-					ja = measure(North)
-					while ja == None:
-						ja = measure(North)
-					jb = measure(East)
-					while jb == None:
-						jb = measure(East)
-					if ja >= v <= jb:
-						break
-					if jb < ja:
-						swap(East)
-					else:
-						swap(North)
-					while True:
-						v = measure()
-						ja = measure(South)
-						if ja > v:
-							swap(South)
-							if not q1:
-								wk.append(1)
-								qn += 1
-								q1 = True
-							v = measure()
-						ja = measure(North)
-						jb = measure(East)
-						if ja >= v <= jb:
-							break
-						if jb < ja:
-							swap(East)
-						else:
-							swap(North)
-					break
-				q1 = False
-				move(South)
-				while True:
-					v = measure()
-					ja = measure(South)
-					while ja == None:
-						ja = measure(South)
-					if ja > v:
-						swap(South)
-						if not q0:
-							wk.append(0)
-							qn += 1
-							q0 = True
-						v = measure()
-					ja = measure(North)
-					while ja == None:
-						ja = measure(North)
-					jb = measure(East)
-					while jb == None:
-						jb = measure(East)
-					if ja >= v <= jb:
-						break
-					if jb < ja:
-						swap(East)
-						if not q3:
-							wk.append(3)
-							qn += 1
-							q3 = True
-					else:
-						swap(North)
-						if not q2:
-							wk.append(2)
-							qn += 1
-							q2 = True
-					while True:
-						v = measure()
-						ja = measure(South)
-						if ja > v:
-							swap(South)
-							if not q0:
-								wk.append(0)
-								qn += 1
-								q0 = True
-							v = measure()
-						ja = measure(North)
-						jb = measure(East)
-						if ja >= v <= jb:
-							break
-						if jb < ja:
-							swap(East)
-							if not q3:
-								wk.append(3)
-								qn += 1
-								q3 = True
-						else:
-							swap(North)
-							if not q2:
-								wk.append(2)
-								qn += 1
-								q2 = True
-					break
-				q0 = False
-				move(South)
-				while True:
-					v = measure()
-					ja = measure(South)
-					while ja == None:
-						ja = measure(South)
-					if ja > v:
-						swap(South)
-						v = measure()
-					ja = measure(North)
-					while ja == None:
-						ja = measure(North)
-					if ja >= v:
-						break
+				if measure() > measure(North):
 					swap(North)
-					if not q1:
-						wk.append(1)
-						qn += 1
-						q1 = True
-					while True:
-						v = measure()
-						ja = measure(South)
-						if ja > v:
-							swap(South)
-							v = measure()
-						ja = measure(North)
-						if ja >= v:
-							break
-						swap(North)
-						if not q1:
-							wk.append(1)
-							qn += 1
-							q1 = True
-					break
-				cur = 0
-				qi = 4
-				while qi < qn:
-					cx = wk[qi]
-					qi += 1
-					if cx == 0:
-						q0 = False
-						if cur == 1:
-							move(South)
-						elif cur == 2:
-							move(South)
-							move(South)
-						elif cur == 3:
-							move(West)
-							move(South)
-						cur = 0
-						while True:
-							v = measure()
-							ja = measure(South)
-							if ja > v:
-								swap(South)
-								v = measure()
-							ja = measure(North)
-							if ja >= v:
-								break
-							swap(North)
-							if not q1:
-								wk.append(1)
-								qn += 1
-								q1 = True
-					elif cx == 1:
-						q1 = False
-						if cur == 0:
-							move(North)
-						elif cur == 2:
-							move(South)
-						elif cur == 3:
-							move(West)
-						cur = 1
-						while True:
-							v = measure()
-							ja = measure(South)
-							if ja > v:
-								swap(South)
-								if not q0:
-									wk.append(0)
-									qn += 1
-									q0 = True
-								v = measure()
-							ja = measure(North)
-							jb = measure(East)
-							if ja >= v <= jb:
-								break
-							if jb < ja:
-								swap(East)
-								if not q3:
-									wk.append(3)
-									qn += 1
-									q3 = True
-							else:
-								swap(North)
-								if not q2:
-									wk.append(2)
-									qn += 1
-									q2 = True
-					elif cx == 2:
-						q2 = False
-						if cur == 0:
-							move(North)
-							move(North)
-						elif cur == 1:
-							move(North)
-						elif cur == 3:
-							move(West)
-							move(North)
-						cur = 2
-						while True:
-							v = measure()
-							ja = measure(South)
-							if ja > v:
-								swap(South)
-								if not q1:
-									wk.append(1)
-									qn += 1
-									q1 = True
-								v = measure()
-							ja = measure(North)
-							jb = measure(East)
-							if ja >= v <= jb:
-								break
-							if jb < ja:
-								swap(East)
-							else:
-								swap(North)
-					else:
-						q3 = False
-						if cur == 0:
-							move(East)
-							move(North)
-						elif cur == 1:
-							move(East)
-						elif cur == 2:
-							move(East)
-							move(South)
-						cur = 3
-						while True:
-							v = measure()
-							ja = measure(West)
-							if ja > v:
-								swap(West)
-								if not q1:
-									wk.append(1)
-									qn += 1
-									q1 = True
-								v = measure()
-							ja = measure(North)
-							jb = measure(East)
-							if ja >= v <= jb:
-								break
-							if jb < ja:
-								swap(East)
-							else:
-								swap(North)
-				if cur == 0:
-					move(East)
-					move(East)
-					move(South)
-					move(South)
-					move(South)
-				elif cur == 1:
-					move(East)
-					move(East)
-					move(South)
-					move(South)
-					move(South)
-					move(South)
-				elif cur == 2:
-					move(East)
-					move(East)
-					move(South)
-					move(South)
-					move(South)
-					move(South)
-					move(South)
-				else:
-					move(East)
-					move(South)
-					move(South)
-					move(South)
-					move(South)
-				wk = [3, 2, 1, 0]
-				cur = 3
-				qi = 0
-				qn = 4
-				q3 = True
-				q2 = True
-				q1 = True
-				q0 = True
-				q3 = False
-				while True:
-					v = measure()
-					ja = measure(South)
-					while ja == None:
-						ja = measure(South)
-					if ja > v:
-						swap(South)
-						if not q1:
-							wk.append(1)
-							qn += 1
-							q1 = True
-						v = measure()
-					ja = measure(North)
-					while ja == None:
-						ja = measure(North)
-					jb = measure(East)
-					while jb == None:
-						jb = measure(East)
-					if ja >= v <= jb:
-						break
-					if jb < ja:
-						swap(East)
-					else:
-						swap(North)
-					while True:
-						v = measure()
-						ja = measure(South)
-						if ja > v:
-							swap(South)
-							if not q1:
-								wk.append(1)
-								qn += 1
-								q1 = True
-							v = measure()
-						ja = measure(North)
-						jb = measure(East)
-						if ja >= v <= jb:
-							break
-						if jb < ja:
-							swap(East)
-						else:
-							swap(North)
-					break
-				q2 = False
-				move(East)
-				move(South)
-				while True:
-					v = measure()
-					ja = measure(West)
-					while ja == None:
-						ja = measure(West)
-					if ja > v:
-						swap(West)
-						if not q1:
-							wk.append(1)
-							qn += 1
-							q1 = True
-						v = measure()
-					ja = measure(North)
-					while ja == None:
-						ja = measure(North)
-					jb = measure(East)
-					while jb == None:
-						jb = measure(East)
-					if ja >= v <= jb:
-						break
-					if jb < ja:
-						swap(East)
-					else:
-						swap(North)
-					while True:
-						v = measure()
-						ja = measure(West)
-						if ja > v:
-							swap(West)
-							if not q1:
-								wk.append(1)
-								qn += 1
-								q1 = True
-							v = measure()
-						ja = measure(North)
-						jb = measure(East)
-						if ja >= v <= jb:
-							break
-						if jb < ja:
-							swap(East)
-						else:
-							swap(North)
-					break
-				q1 = False
+				move(North)
+				if measure() < measure(West):
+					swap(West)
 				move(West)
-				while True:
-					v = measure()
-					ja = measure(West)
-					while ja == None:
-						ja = measure(West)
-					if ja > v:
-						swap(West)
-						if not q0:
-							wk.append(0)
-							qn += 1
-							q0 = True
-						v = measure()
-					ja = measure(North)
-					while ja == None:
-						ja = measure(North)
-					jb = measure(East)
-					while jb == None:
-						jb = measure(East)
-					if ja >= v <= jb:
-						break
-					if jb < ja:
-						swap(East)
-						if not q2:
-							wk.append(2)
-							qn += 1
-							q2 = True
-					else:
-						swap(North)
-						if not q3:
-							wk.append(3)
-							qn += 1
-							q3 = True
-					while True:
-						v = measure()
-						ja = measure(West)
-						if ja > v:
-							swap(West)
-							if not q0:
-								wk.append(0)
-								qn += 1
-								q0 = True
-							v = measure()
-						ja = measure(North)
-						jb = measure(East)
-						if ja >= v <= jb:
-							break
-						if jb < ja:
-							swap(East)
-							if not q2:
-								wk.append(2)
-								qn += 1
-								q2 = True
-						else:
-							swap(North)
-							if not q3:
-								wk.append(3)
-								qn += 1
-								q3 = True
-					break
-				q0 = False
+				if measure() > measure(North):
+					swap(North)
+				move(North)
+				if measure() < measure(West):
+					swap(West)
 				move(West)
-				while True:
-					v = measure()
-					ja = measure(West)
-					while ja == None:
-						ja = measure(West)
-					if ja > v:
-						swap(West)
-						v = measure()
-					ja = measure(East)
-					while ja == None:
-						ja = measure(East)
-					if ja >= v:
-						break
-					swap(East)
-					if not q1:
-						wk.append(1)
-						qn += 1
-						q1 = True
-					while True:
-						v = measure()
-						ja = measure(West)
-						if ja > v:
-							swap(West)
-							v = measure()
-						ja = measure(East)
-						if ja >= v:
-							break
-						swap(East)
-						if not q1:
-							wk.append(1)
-							qn += 1
-							q1 = True
-					break
-				cur = 0
-				qi = 4
-				while qi < qn:
-					cx = wk[qi]
-					qi += 1
-					if cx == 0:
-						q0 = False
-						if cur == 1:
-							move(West)
-						elif cur == 2:
-							move(West)
-							move(West)
-						elif cur == 3:
-							move(West)
-							move(South)
-						cur = 0
-						while True:
-							v = measure()
-							ja = measure(West)
-							if ja > v:
-								swap(West)
-								v = measure()
-							ja = measure(East)
-							if ja >= v:
-								break
-							swap(East)
-							if not q1:
-								wk.append(1)
-								qn += 1
-								q1 = True
-					elif cx == 1:
-						q1 = False
-						if cur == 0:
-							move(East)
-						elif cur == 2:
-							move(West)
-						elif cur == 3:
-							move(South)
-						cur = 1
-						while True:
-							v = measure()
-							ja = measure(West)
-							if ja > v:
-								swap(West)
-								if not q0:
-									wk.append(0)
-									qn += 1
-									q0 = True
-								v = measure()
-							ja = measure(North)
-							jb = measure(East)
-							if ja >= v <= jb:
-								break
-							if jb < ja:
-								swap(East)
-								if not q2:
-									wk.append(2)
-									qn += 1
-									q2 = True
-							else:
-								swap(North)
-								if not q3:
-									wk.append(3)
-									qn += 1
-									q3 = True
-					elif cx == 2:
-						q2 = False
-						if cur == 0:
-							move(East)
-							move(East)
-						elif cur == 1:
-							move(East)
-						elif cur == 3:
-							move(East)
-							move(South)
-						cur = 2
-						while True:
-							v = measure()
-							ja = measure(West)
-							if ja > v:
-								swap(West)
-								if not q1:
-									wk.append(1)
-									qn += 1
-									q1 = True
-								v = measure()
-							ja = measure(North)
-							jb = measure(East)
-							if ja >= v <= jb:
-								break
-							if jb < ja:
-								swap(East)
-							else:
-								swap(North)
-					else:
-						q3 = False
-						if cur == 0:
-							move(East)
-							move(North)
-						elif cur == 1:
-							move(North)
-						elif cur == 2:
-							move(West)
-							move(North)
-						cur = 3
-						while True:
-							v = measure()
-							ja = measure(South)
-							if ja > v:
-								swap(South)
-								if not q1:
-									wk.append(1)
-									qn += 1
-									q1 = True
-								v = measure()
-							ja = measure(North)
-							jb = measure(East)
-							if ja >= v <= jb:
-								break
-							if jb < ja:
-								swap(East)
-							else:
-								swap(North)
-				if tl + 0.9676 > hb + 2.6:
+				if measure() > measure(North):
+					swap(North)
+				move(North)
+				if measure() < measure(West):
+					swap(West)
+				move(West)
+				if measure() > measure(North):
+					swap(North)
+				move(North)
+				if measure() < measure(West):
+					swap(West)
+				move(West)
+				if measure() > measure(North):
+					swap(North)
+				move(North)
+				if measure() < measure(West):
+					swap(West)
+				move(West)
+				if measure() > measure(North):
+					swap(North)
+				move(North)
+				if measure() < measure(West):
+					swap(West)
+				move(West)
+				if measure() > measure(North):
+					swap(North)
+				move(North)
+				if measure() < measure(West):
+					swap(West)
+				move(West)
+				if measure() > measure(North):
+					swap(North)
+				move(North)
+				if measure() < measure(West):
+					swap(West)
+				move(West)
+				if measure() > measure(North):
+					swap(North)
+				move(North)
+				if measure() < measure(West):
+					swap(West)
+				move(West)
+				if measure() > measure(North):
+					swap(North)
+				move(North)
+				if measure() < measure(West):
+					swap(West)
+				if tl + 0.9676 > hb + 2.56:
 					wuT = tl + 0.9676
 					while get_time() < wuT:
 						pass
-			spawn_drone(w1)
+			spawn_drone(w28)
 			move(West)
 			move(West)
 			move(West)
@@ -9609,656 +14452,6 @@ def w0():
 			move(West)
 			move(West)
 			move(West)
-			move(West)
-			move(West)
-			move(South)
-			move(South)
-			move(South)
-			move(South)
-			till()
-			plant(Entities.Cactus)
-			move(West)
-			till()
-			plant(Entities.Cactus)
-			if measure() > measure(East):
-				swap(East)
-			move(North)
-			till()
-			plant(Entities.Cactus)
-			if measure() < measure(South):
-				swap(South)
-			move(West)
-			till()
-			plant(Entities.Cactus)
-			if measure() > measure(East):
-				swap(East)
-			move(North)
-			till()
-			plant(Entities.Cactus)
-			if measure() < measure(South):
-				swap(South)
-			move(West)
-			till()
-			plant(Entities.Cactus)
-			if measure() > measure(East):
-				swap(East)
-			move(North)
-			till()
-			plant(Entities.Cactus)
-			if measure() < measure(South):
-				swap(South)
-			move(West)
-			till()
-			plant(Entities.Cactus)
-			move(West)
-			till()
-			plant(Entities.Cactus)
-			move(West)
-			move(West)
-			till()
-			plant(Entities.Cactus)
-			move(East)
-			till()
-			plant(Entities.Cactus)
-			move(South)
-			till()
-			plant(Entities.Cactus)
-			move(East)
-			till()
-			plant(Entities.Cactus)
-			move(South)
-			till()
-			plant(Entities.Cactus)
-			move(East)
-			till()
-			plant(Entities.Cactus)
-			if measure() < measure(West):
-				swap(West)
-			move(South)
-			till()
-			plant(Entities.Cactus)
-			if measure() > measure(North):
-				swap(North)
-			move(East)
-			till()
-			plant(Entities.Cactus)
-			if measure() < measure(West):
-				swap(West)
-			move(South)
-			till()
-			plant(Entities.Cactus)
-			if measure() > measure(North):
-				swap(North)
-			move(East)
-			till()
-			plant(Entities.Cactus)
-			if measure() < measure(West):
-				swap(West)
-			move(South)
-			till()
-			plant(Entities.Cactus)
-			if measure() > measure(North):
-				swap(North)
-			move(East)
-			till()
-			plant(Entities.Cactus)
-			if measure() < measure(West):
-				swap(West)
-			move(South)
-			till()
-			plant(Entities.Cactus)
-			if measure() > measure(North):
-				swap(North)
-			move(East)
-			till()
-			plant(Entities.Cactus)
-			move(South)
-			till()
-			plant(Entities.Cactus)
-			tl = get_time()
-			if measure() > measure(North):
-				swap(North)
-			xcas(East, 1)
-			move(North)
-			if measure() < measure(West):
-				swap(West)
-			move(West)
-			move(West)
-			move(West)
-			move(West)
-			move(West)
-			move(North)
-			move(North)
-			move(North)
-			move(North)
-			move(North)
-			wk = [0, 1, 2, 3]
-			cur = 0
-			qi = 0
-			qn = 4
-			q0 = True
-			q1 = True
-			q2 = True
-			q3 = True
-			q0 = False
-			while True:
-				v = measure()
-				ja = measure(South)
-				while ja == None:
-					ja = measure(South)
-				jb = measure(West)
-				while jb == None:
-					jb = measure(West)
-				if not ja <= v >= jb:
-					if jb > ja:
-						swap(West)
-						v = measure()
-					else:
-						swap(South)
-						v = measure()
-				ja = measure(North)
-				while ja == None:
-					ja = measure(North)
-				if ja >= v:
-					break
-				swap(North)
-				if not q2:
-					wk.append(2)
-					qn += 1
-					q2 = True
-				while True:
-					v = measure()
-					ja = measure(South)
-					jb = measure(West)
-					if not ja <= v >= jb:
-						if jb > ja:
-							swap(West)
-							v = measure()
-						else:
-							swap(South)
-							v = measure()
-					ja = measure(North)
-					if ja >= v:
-						break
-					swap(North)
-					if not q2:
-						wk.append(2)
-						qn += 1
-						q2 = True
-				break
-			q1 = False
-			move(West)
-			move(North)
-			while True:
-				v = measure()
-				ja = measure(South)
-				while ja == None:
-					ja = measure(South)
-				jb = measure(West)
-				while jb == None:
-					jb = measure(West)
-				if not ja <= v >= jb:
-					if jb > ja:
-						swap(West)
-						v = measure()
-					else:
-						swap(South)
-						v = measure()
-				ja = measure(East)
-				while ja == None:
-					ja = measure(East)
-				if ja >= v:
-					break
-				swap(East)
-				if not q2:
-					wk.append(2)
-					qn += 1
-					q2 = True
-				while True:
-					v = measure()
-					ja = measure(South)
-					jb = measure(West)
-					if not ja <= v >= jb:
-						if jb > ja:
-							swap(West)
-							v = measure()
-						else:
-							swap(South)
-							v = measure()
-					ja = measure(East)
-					if ja >= v:
-						break
-					swap(East)
-					if not q2:
-						wk.append(2)
-						qn += 1
-						q2 = True
-				break
-			q2 = False
-			move(East)
-			while True:
-				v = measure()
-				ja = measure(South)
-				while ja == None:
-					ja = measure(South)
-				jb = measure(West)
-				while jb == None:
-					jb = measure(West)
-				if not ja <= v >= jb:
-					if jb > ja:
-						swap(West)
-						if not q1:
-							wk.append(1)
-							qn += 1
-							q1 = True
-						v = measure()
-					else:
-						swap(South)
-						if not q0:
-							wk.append(0)
-							qn += 1
-							q0 = True
-						v = measure()
-				ja = measure(East)
-				while ja == None:
-					ja = measure(East)
-				if ja >= v:
-					break
-				swap(East)
-				if not q3:
-					wk.append(3)
-					qn += 1
-					q3 = True
-				while True:
-					v = measure()
-					ja = measure(South)
-					jb = measure(West)
-					if not ja <= v >= jb:
-						if jb > ja:
-							swap(West)
-							if not q1:
-								wk.append(1)
-								qn += 1
-								q1 = True
-							v = measure()
-						else:
-							swap(South)
-							if not q0:
-								wk.append(0)
-								qn += 1
-								q0 = True
-							v = measure()
-					ja = measure(East)
-					if ja >= v:
-						break
-					swap(East)
-					if not q3:
-						wk.append(3)
-						qn += 1
-						q3 = True
-				break
-			q3 = False
-			move(East)
-			while True:
-				v = measure()
-				ja = measure(West)
-				while ja == None:
-					ja = measure(West)
-				if ja > v:
-					swap(West)
-					if not q2:
-						wk.append(2)
-						qn += 1
-						q2 = True
-					v = measure()
-				ja = measure(East)
-				while ja == None:
-					ja = measure(East)
-				if ja >= v:
-					break
-				swap(East)
-				while True:
-					v = measure()
-					ja = measure(West)
-					if ja > v:
-						swap(West)
-						if not q2:
-							wk.append(2)
-							qn += 1
-							q2 = True
-						v = measure()
-					ja = measure(East)
-					if ja >= v:
-						break
-					swap(East)
-				break
-			cur = 3
-			qi = 4
-			while qi < qn:
-				cx = wk[qi]
-				qi += 1
-				if cx == 0:
-					q0 = False
-					if cur == 1:
-						move(East)
-						move(South)
-					elif cur == 2:
-						move(South)
-					elif cur == 3:
-						move(West)
-						move(South)
-					cur = 0
-					while True:
-						v = measure()
-						ja = measure(South)
-						jb = measure(West)
-						if not ja <= v >= jb:
-							if jb > ja:
-								swap(West)
-								v = measure()
-							else:
-								swap(South)
-								v = measure()
-						ja = measure(North)
-						if ja >= v:
-							break
-						swap(North)
-						if not q2:
-							wk.append(2)
-							qn += 1
-							q2 = True
-				elif cx == 1:
-					q1 = False
-					if cur == 0:
-						move(West)
-						move(North)
-					elif cur == 2:
-						move(West)
-					elif cur == 3:
-						move(West)
-						move(West)
-					cur = 1
-					while True:
-						v = measure()
-						ja = measure(South)
-						jb = measure(West)
-						if not ja <= v >= jb:
-							if jb > ja:
-								swap(West)
-								v = measure()
-							else:
-								swap(South)
-								v = measure()
-						ja = measure(East)
-						if ja >= v:
-							break
-						swap(East)
-						if not q2:
-							wk.append(2)
-							qn += 1
-							q2 = True
-				elif cx == 2:
-					q2 = False
-					if cur == 0:
-						move(North)
-					elif cur == 1:
-						move(East)
-					elif cur == 3:
-						move(West)
-					cur = 2
-					while True:
-						v = measure()
-						ja = measure(South)
-						jb = measure(West)
-						if not ja <= v >= jb:
-							if jb > ja:
-								swap(West)
-								if not q1:
-									wk.append(1)
-									qn += 1
-									q1 = True
-								v = measure()
-							else:
-								swap(South)
-								if not q0:
-									wk.append(0)
-									qn += 1
-									q0 = True
-								v = measure()
-						ja = measure(East)
-						if ja >= v:
-							break
-						swap(East)
-						if not q3:
-							wk.append(3)
-							qn += 1
-							q3 = True
-				else:
-					q3 = False
-					if cur == 0:
-						move(East)
-						move(North)
-					elif cur == 1:
-						move(East)
-						move(East)
-					elif cur == 2:
-						move(East)
-					cur = 3
-					while True:
-						v = measure()
-						ja = measure(West)
-						if ja > v:
-							swap(West)
-							if not q2:
-								wk.append(2)
-								qn += 1
-								q2 = True
-							v = measure()
-						ja = measure(East)
-						if ja >= v:
-							break
-						swap(East)
-			c = cur
-			e = tl + 0.9345
-			P = []
-			if c == 0:
-				if get_time() < e:
-					move(East)
-					if get_time() < e:
-						move(South)
-					else:
-						P.append((South,))
-				else:
-					P.append((East, South,))
-			elif c == 1:
-				if get_time() < e:
-					move(East)
-					if get_time() < e:
-						move(East)
-						if get_time() < e:
-							move(South)
-							if get_time() < e:
-								move(South)
-							else:
-								P.append((South,))
-						else:
-							P.append((South, South,))
-					else:
-						P.append((East, South, South,))
-				else:
-					P.append((East, East, South, South,))
-			elif c == 2:
-				if get_time() < e:
-					move(East)
-					if get_time() < e:
-						move(South)
-						if get_time() < e:
-							move(South)
-						else:
-							P.append((South,))
-					else:
-						P.append((South, South,))
-				else:
-					P.append((East, South, South,))
-			elif c == 3:
-				if get_time() < e:
-					move(South)
-					if get_time() < e:
-						move(South)
-					else:
-						P.append((South,))
-				else:
-					P.append((South, South,))
-			wuT = tl + 0.9676
-			while get_time() < wuT:
-				pass
-			if (get_time() // WDT) - num_items(Items.Water) >= NSIG:
-				if get_entity_type() == Entities.Cactus:
-					harvest()
-				else:
-					use_item(Items.Water)
-			else:
-				use_item(Items.Water)
-			for q in P:
-				for d in q:
-					move(d)
-			hb = 0
-			while num_items(Items.Cactus) <= 0:
-				hb = get_time()
-			plant(Entities.Cactus)
-			move(South)
-			plant(Entities.Cactus)
-			if measure() > measure(North):
-				swap(North)
-			move(East)
-			plant(Entities.Cactus)
-			move(South)
-			plant(Entities.Cactus)
-			move(East)
-			plant(Entities.Cactus)
-			move(South)
-			plant(Entities.Cactus)
-			move(East)
-			plant(Entities.Cactus)
-			move(South)
-			plant(Entities.Cactus)
-			move(East)
-			plant(Entities.Cactus)
-			move(South)
-			plant(Entities.Cactus)
-			move(East)
-			plant(Entities.Cactus)
-			move(South)
-			plant(Entities.Cactus)
-			move(East)
-			plant(Entities.Cactus)
-			move(South)
-			plant(Entities.Cactus)
-			move(East)
-			plant(Entities.Cactus)
-			move(South)
-			plant(Entities.Cactus)
-			move(East)
-			plant(Entities.Cactus)
-			move(South)
-			plant(Entities.Cactus)
-			move(East)
-			plant(Entities.Cactus)
-			move(South)
-			plant(Entities.Cactus)
-			move(East)
-			plant(Entities.Cactus)
-			move(South)
-			plant(Entities.Cactus)
-			move(East)
-			tw = 0
-			if get_time() > 5.92:
-				if use_item(Items.Water, 4):
-					tw = 1
-			plant(Entities.Cactus)
-			tl = get_time()
-			if tw:
-				tl = tl - 0.0988
-			if measure() < measure(West):
-				swap(West)
-			xcas(South, 0)
-			move(West)
-			if measure() > measure(North):
-				swap(North)
-			move(North)
-			if measure() < measure(West):
-				swap(West)
-			move(West)
-			if measure() > measure(North):
-				swap(North)
-			move(North)
-			if measure() < measure(West):
-				swap(West)
-			move(West)
-			if measure() > measure(North):
-				swap(North)
-			move(North)
-			if measure() < measure(West):
-				swap(West)
-			move(West)
-			if measure() > measure(North):
-				swap(North)
-			move(North)
-			if measure() < measure(West):
-				swap(West)
-			move(West)
-			if measure() > measure(North):
-				swap(North)
-			move(North)
-			if measure() < measure(West):
-				swap(West)
-			move(West)
-			if measure() > measure(North):
-				swap(North)
-			move(North)
-			if measure() < measure(West):
-				swap(West)
-			move(West)
-			if measure() > measure(North):
-				swap(North)
-			move(North)
-			if measure() < measure(West):
-				swap(West)
-			move(West)
-			if measure() > measure(North):
-				swap(North)
-			move(North)
-			if measure() < measure(West):
-				swap(West)
-			move(West)
-			if measure() > measure(North):
-				swap(North)
-			move(North)
-			if measure() < measure(West):
-				swap(West)
-			move(West)
-			if measure() > measure(North):
-				swap(North)
-			move(North)
-			if measure() < measure(West):
-				swap(West)
-			if tl + 0.9676 > hb + 2.6:
-				wuT = tl + 0.9676
-				while get_time() < wuT:
-					pass
-		spawn_drone(w28)
-		def w27():
-			move(West)
-			move(West)
-			move(West)
-			move(West)
-			move(West)
-			move(West)
-			move(West)
-			move(West)
-			move(West)
-			move(South)
-			move(South)
 			move(South)
 			move(South)
 			move(South)
@@ -10360,332 +14553,312 @@ def w0():
 			tl = get_time()
 			xcas(North, 1)
 			move(East)
-			wk = [0, 1, 2, 3]
-			cur = 0
-			qi = 0
-			qn = 4
-			q0 = True
-			q1 = True
-			q2 = True
-			q3 = True
-			q0 = False
-			while True:
-				v = measure()
-				ja = measure(South)
-				while ja == None:
-					ja = measure(South)
-				jb = measure(West)
-				while jb == None:
-					jb = measure(West)
-				if not ja <= v >= jb:
-					if jb > ja:
-						swap(West)
-						v = measure()
-					else:
-						swap(South)
-						v = measure()
-				ja = measure(East)
-				while ja == None:
-					ja = measure(East)
-				if ja >= v:
-					break
-				swap(East)
-				if not q2:
-					wk.append(2)
-					qn += 1
-					q2 = True
-				while True:
-					v = measure()
-					ja = measure(South)
-					jb = measure(West)
-					if not ja <= v >= jb:
-						if jb > ja:
-							swap(West)
-							v = measure()
-						else:
-							swap(South)
-							v = measure()
-					ja = measure(East)
-					if ja >= v:
-						break
-					swap(East)
-					if not q2:
-						wk.append(2)
-						qn += 1
-						q2 = True
-				break
-			q1 = False
-			move(East)
-			move(South)
-			while True:
-				v = measure()
-				ja = measure(South)
-				while ja == None:
-					ja = measure(South)
-				jb = measure(West)
-				while jb == None:
-					jb = measure(West)
-				if not ja <= v >= jb:
-					if jb > ja:
-						swap(West)
-						v = measure()
-					else:
-						swap(South)
-						v = measure()
-				ja = measure(North)
-				while ja == None:
-					ja = measure(North)
-				if ja >= v:
-					break
-				swap(North)
-				if not q2:
-					wk.append(2)
-					qn += 1
-					q2 = True
-				while True:
-					v = measure()
-					ja = measure(South)
-					jb = measure(West)
-					if not ja <= v >= jb:
-						if jb > ja:
-							swap(West)
-							v = measure()
-						else:
-							swap(South)
-							v = measure()
-					ja = measure(North)
-					if ja >= v:
-						break
-					swap(North)
-					if not q2:
-						wk.append(2)
-						qn += 1
-						q2 = True
-				break
-			q2 = False
-			move(North)
-			while True:
-				v = measure()
-				ja = measure(South)
-				while ja == None:
-					ja = measure(South)
-				jb = measure(West)
-				while jb == None:
-					jb = measure(West)
-				if not ja <= v >= jb:
-					if jb > ja:
-						swap(West)
-						if not q0:
-							wk.append(0)
-							qn += 1
-							q0 = True
-						v = measure()
-					else:
-						swap(South)
-						if not q1:
-							wk.append(1)
-							qn += 1
-							q1 = True
-						v = measure()
-				ja = measure(North)
-				while ja == None:
-					ja = measure(North)
-				if ja >= v:
-					break
-				swap(North)
-				if not q3:
-					wk.append(3)
-					qn += 1
-					q3 = True
-				while True:
-					v = measure()
-					ja = measure(South)
-					jb = measure(West)
-					if not ja <= v >= jb:
-						if jb > ja:
-							swap(West)
-							if not q0:
-								wk.append(0)
-								qn += 1
-								q0 = True
-							v = measure()
-						else:
-							swap(South)
-							if not q1:
-								wk.append(1)
-								qn += 1
-								q1 = True
-							v = measure()
-					ja = measure(North)
-					if ja >= v:
-						break
-					swap(North)
-					if not q3:
-						wk.append(3)
-						qn += 1
-						q3 = True
-				break
-			q3 = False
-			move(North)
-			while True:
-				v = measure()
-				ja = measure(South)
-				while ja == None:
-					ja = measure(South)
-				if ja > v:
-					swap(South)
-					if not q2:
-						wk.append(2)
-						qn += 1
-						q2 = True
-					v = measure()
-				ja = measure(North)
-				while ja == None:
-					ja = measure(North)
-				if ja >= v:
-					break
-				swap(North)
-				while True:
-					v = measure()
-					ja = measure(South)
-					if ja > v:
-						swap(South)
-						if not q2:
-							wk.append(2)
-							qn += 1
-							q2 = True
-						v = measure()
-					ja = measure(North)
-					if ja >= v:
-						break
-					swap(North)
-				break
-			cur = 3
-			qi = 4
-			while qi < qn:
-				cx = wk[qi]
-				qi += 1
-				if cx == 0:
-					q0 = False
-					if cur == 1:
-						move(West)
-						move(North)
-					elif cur == 2:
-						move(West)
-					elif cur == 3:
-						move(West)
-						move(South)
-					cur = 0
-					while True:
-						v = measure()
-						ja = measure(South)
-						jb = measure(West)
-						if not ja <= v >= jb:
-							if jb > ja:
-								swap(West)
-								v = measure()
-							else:
-								swap(South)
-								v = measure()
-						ja = measure(East)
-						if ja >= v:
-							break
-						swap(East)
-						if not q2:
-							wk.append(2)
-							qn += 1
-							q2 = True
-				elif cx == 1:
-					q1 = False
-					if cur == 0:
-						move(East)
-						move(South)
-					elif cur == 2:
-						move(South)
-					elif cur == 3:
-						move(South)
-						move(South)
-					cur = 1
-					while True:
-						v = measure()
-						ja = measure(South)
-						jb = measure(West)
-						if not ja <= v >= jb:
-							if jb > ja:
-								swap(West)
-								v = measure()
-							else:
-								swap(South)
-								v = measure()
-						ja = measure(North)
-						if ja >= v:
-							break
-						swap(North)
-						if not q2:
-							wk.append(2)
-							qn += 1
-							q2 = True
-				elif cx == 2:
-					q2 = False
-					if cur == 0:
-						move(East)
-					elif cur == 1:
-						move(North)
-					elif cur == 3:
-						move(South)
-					cur = 2
-					while True:
-						v = measure()
-						ja = measure(South)
-						jb = measure(West)
-						if not ja <= v >= jb:
-							if jb > ja:
-								swap(West)
-								if not q0:
-									wk.append(0)
-									qn += 1
-									q0 = True
-								v = measure()
-							else:
-								swap(South)
-								if not q1:
-									wk.append(1)
-									qn += 1
-									q1 = True
-								v = measure()
-						ja = measure(North)
-						if ja >= v:
-							break
-						swap(North)
-						if not q3:
-							wk.append(3)
-							qn += 1
-							q3 = True
+			v0 = measure()
+			x4 = measure(South)
+			while x4 == None:
+				x4 = measure(South)
+			x5 = measure(West)
+			while x5 == None:
+				x5 = measure(West)
+			v2 = measure(East)
+			while v2 == None:
+				v2 = measure(East)
+			if not x4 <= v0 >= x5:
+				if x5 > x4:
+					swap(West)
+					q = x5
+					x5 = v0
+					v0 = q
 				else:
-					q3 = False
-					if cur == 0:
+					swap(South)
+					q = x4
+					x4 = v0
+					v0 = q
+			while v2 < v0:
+				swap(East)
+				q = v2
+				v2 = v0
+				v0 = q
+				if not x4 <= v0 >= x5:
+					if x5 > x4:
+						swap(West)
+						q = x5
+						x5 = v0
+						v0 = q
+					else:
+						swap(South)
+						q = x4
+						x4 = v0
+						v0 = q
+			move(East)
+			v1 = measure(South)
+			while v1 == None:
+				v1 = measure(South)
+			v3 = measure(North)
+			while v3 == None:
+				v3 = measure(North)
+			while True:
+				if v1 > v2:
+					swap(South)
+					q = v1
+					v1 = v2
+					v2 = q
+				elif v0 > v2 and not (x4 > v2 or x5 > v2):
+					swap(West)
+					q = v0
+					v0 = v2
+					v2 = q
+				elif v3 < v2:
+					swap(North)
+					q = v3
+					v3 = v2
+					v2 = q
+				else:
+					break
+			move(South)
+			x6 = measure(South)
+			while x6 == None:
+				x6 = measure(South)
+			x4 = measure(West)
+			if not x6 <= v1 >= x4:
+				if x4 > x6:
+					swap(West)
+					q = x4
+					x4 = v1
+					v1 = q
+				else:
+					swap(South)
+					q = x6
+					x6 = v1
+					v1 = q
+			while v2 < v1:
+				swap(North)
+				q = v2
+				v2 = v1
+				v1 = q
+				if not x6 <= v1 >= x4:
+					if x4 > x6:
+						swap(West)
+						q = x4
+						x4 = v1
+						v1 = q
+					else:
+						swap(South)
+						q = x6
+						x6 = v1
+						v1 = q
+			move(North)
+			if not v1 <= v2 >= v0:
+				if v0 > v1:
+					swap(West)
+					q = v0
+					v0 = v2
+					v2 = q
+				else:
+					swap(South)
+					q = v1
+					v1 = v2
+					v2 = q
+			while v3 < v2:
+				swap(North)
+				q = v3
+				v3 = v2
+				v2 = q
+				if not v1 <= v2 >= v0:
+					if v0 > v1:
+						swap(West)
+						q = v0
+						v0 = v2
+						v2 = q
+					else:
+						swap(South)
+						q = v1
+						v1 = v2
+						v2 = q
+			move(North)
+			x7 = measure(North)
+			while x7 == None:
+				x7 = measure(North)
+			if v2 > v3:
+				swap(South)
+				q = v2
+				v2 = v3
+				v3 = q
+			if x7 < v3:
+				swap(North)
+				q = x7
+				x7 = v3
+				v3 = q
+				if v2 > v3:
+					swap(South)
+					q = v2
+					v2 = v3
+					v3 = q
+			cur = 3
+			while True:
+				d0 = x4 > v0 or x5 > v0 or v0 > v2
+				d1 = x6 > v1 or x4 > v1 or v1 > v2
+				d2 = v1 > v2 or v0 > v2 or v2 > v3
+				d3 = v2 > v3 or v3 > x7
+				if cur == 0:
+					if d2:
+						move(East)
+						cur = 2
+					elif d1:
+						move(East)
+						move(South)
+						cur = 1
+					elif d3:
 						move(East)
 						move(North)
-					elif cur == 1:
+						cur = 3
+					else:
+						break
+				elif cur == 1:
+					if d2:
+						move(North)
+						cur = 2
+					elif d0:
+						move(West)
+						move(North)
+						cur = 0
+					elif d3:
 						move(North)
 						move(North)
-					elif cur == 2:
+						cur = 3
+					else:
+						break
+				elif cur == 2:
+					if d0:
+						move(West)
+						cur = 0
+					elif d1:
+						move(South)
+						cur = 1
+					elif d3:
 						move(North)
-					cur = 3
-					while True:
-						v = measure()
-						ja = measure(South)
-						if ja > v:
+						cur = 3
+					else:
+						break
+				elif cur == 3:
+					if d2:
+						move(South)
+						cur = 2
+					elif d0:
+						move(West)
+						move(South)
+						cur = 0
+					elif d1:
+						move(South)
+						move(South)
+						cur = 1
+					else:
+						break
+				if cur == 0:
+					x4 = measure(South)
+					x5 = measure(West)
+					if not x4 <= v0 >= x5:
+						if x5 > x4:
+							swap(West)
+							q = x5
+							x5 = v0
+							v0 = q
+						else:
 							swap(South)
-							if not q2:
-								wk.append(2)
-								qn += 1
-								q2 = True
-							v = measure()
-						ja = measure(North)
-						if ja >= v:
-							break
+							q = x4
+							x4 = v0
+							v0 = q
+					while v2 < v0:
+						swap(East)
+						q = v2
+						v2 = v0
+						v0 = q
+						if not x4 <= v0 >= x5:
+							if x5 > x4:
+								swap(West)
+								q = x5
+								x5 = v0
+								v0 = q
+							else:
+								swap(South)
+								q = x4
+								x4 = v0
+								v0 = q
+				elif cur == 1:
+					x6 = measure(South)
+					x4 = measure(West)
+					if not x6 <= v1 >= x4:
+						if x4 > x6:
+							swap(West)
+							q = x4
+							x4 = v1
+							v1 = q
+						else:
+							swap(South)
+							q = x6
+							x6 = v1
+							v1 = q
+					while v2 < v1:
 						swap(North)
+						q = v2
+						v2 = v1
+						v1 = q
+						if not x6 <= v1 >= x4:
+							if x4 > x6:
+								swap(West)
+								q = x4
+								x4 = v1
+								v1 = q
+							else:
+								swap(South)
+								q = x6
+								x6 = v1
+								v1 = q
+				elif cur == 2:
+					if not v1 <= v2 >= v0:
+						if v0 > v1:
+							swap(West)
+							q = v0
+							v0 = v2
+							v2 = q
+						else:
+							swap(South)
+							q = v1
+							v1 = v2
+							v2 = q
+					while v3 < v2:
+						swap(North)
+						q = v3
+						v3 = v2
+						v2 = q
+						if not v1 <= v2 >= v0:
+							if v0 > v1:
+								swap(West)
+								q = v0
+								v0 = v2
+								v2 = q
+							else:
+								swap(South)
+								q = v1
+								v1 = v2
+								v2 = q
+				elif cur == 3:
+					x7 = measure(North)
+					if v2 > v3:
+						swap(South)
+						q = v2
+						v2 = v3
+						v3 = q
+					if x7 < v3:
+						swap(North)
+						q = x7
+						x7 = v3
+						v3 = q
+						if v2 > v3:
+							swap(South)
+							q = v2
+							v2 = v3
+							v3 = q
 			if cur == 1:
 				move(North)
 				move(North)
@@ -10795,7 +14968,7 @@ def w0():
 			plant(Entities.Cactus)
 			move(West)
 			tw = 0
-			if get_time() > 5.92:
+			if hb == 0:
 				if use_item(Items.Water, 4):
 					tw = 1
 			plant(Entities.Cactus)
@@ -10862,520 +15035,586 @@ def w0():
 			move(East)
 			if measure() < measure(South):
 				swap(South)
-			if tl + 0.9676 > hb + 2.6:
+			if tl + 0.9676 > hb + 2.56:
 				wuT = tl + 0.9676
 				while get_time() < wuT:
 					pass
 		spawn_drone(w27)
-		move(East)
-		move(East)
-		move(East)
-		move(East)
-		move(East)
-		move(East)
-		move(East)
-		move(East)
-		move(East)
-		move(East)
-		move(East)
-		move(East)
-		move(East)
-		move(East)
-		move(East)
-		move(East)
-		till()
-		plant(Entities.Cactus)
-		move(South)
-		move(South)
-		move(South)
-		move(South)
-		move(South)
-		till()
-		plant(Entities.Cactus)
-		move(North)
-		till()
-		plant(Entities.Cactus)
-		if measure() < measure(South):
-			swap(South)
-		move(West)
-		till()
-		plant(Entities.Cactus)
-		if measure() > measure(East):
-			swap(East)
-		move(North)
-		till()
-		plant(Entities.Cactus)
-		if measure() < measure(South):
-			swap(South)
-		move(West)
-		till()
-		plant(Entities.Cactus)
-		if measure() > measure(East):
-			swap(East)
-		move(North)
-		till()
-		plant(Entities.Cactus)
-		if measure() < measure(South):
-			swap(South)
-		move(West)
-		till()
-		plant(Entities.Cactus)
-		if measure() > measure(East):
-			swap(East)
-		move(North)
-		till()
-		plant(Entities.Cactus)
-		if measure() < measure(South):
-			swap(South)
-		move(West)
-		till()
-		plant(Entities.Cactus)
-		move(West)
-		till()
-		plant(Entities.Cactus)
 		move(West)
 		move(West)
-		till()
-		plant(Entities.Cactus)
-		move(East)
-		till()
-		plant(Entities.Cactus)
-		move(South)
-		till()
-		plant(Entities.Cactus)
-		move(East)
-		till()
-		plant(Entities.Cactus)
-		move(South)
-		till()
-		plant(Entities.Cactus)
-		move(East)
-		till()
-		plant(Entities.Cactus)
-		move(South)
-		till()
-		plant(Entities.Cactus)
-		move(South)
-		till()
-		plant(Entities.Cactus)
-		move(East)
-		move(North)
-		till()
-		plant(Entities.Cactus)
-		move(South)
-		till()
-		plant(Entities.Cactus)
-		move(South)
-		till()
-		plant(Entities.Cactus)
-		move(East)
-		move(North)
-		till()
-		plant(Entities.Cactus)
-		tl = get_time()
 		move(West)
-		fsSW_NE()
 		move(West)
-		move(North)
-		fsS_NE()
-		move(North)
+		move(West)
+		move(West)
+		move(West)
+		move(West)
+		move(West)
+		move(South)
+		move(South)
+		move(South)
+		till()
+		plant(Entities.Cactus)
+		xcas(North, 1)
+		move(East)
+		till()
+		plant(Entities.Cactus)
 		if measure() < measure(West):
 			swap(West)
-		move(West)
-		move(North)
-		wk = [0, 1, 2, 3]
-		cur = 0
-		qi = 0
-		qn = 4
-		q0 = True
-		q1 = True
-		q2 = True
-		q3 = True
-		q0 = False
-		while True:
-			v = measure()
-			ja = measure(South)
-			while ja == None:
-				ja = measure(South)
-			jb = measure(West)
-			while jb == None:
-				jb = measure(West)
-			if not ja <= v >= jb:
-				if jb > ja:
-					swap(West)
-					v = measure()
-				else:
-					swap(South)
-					v = measure()
-			ja = measure(North)
-			while ja == None:
-				ja = measure(North)
-			if ja >= v:
-				break
+		move(South)
+		till()
+		plant(Entities.Cactus)
+		if measure() > measure(North):
 			swap(North)
-			if not q2:
-				wk.append(2)
-				qn += 1
-				q2 = True
-			while True:
-				v = measure()
-				ja = measure(South)
-				jb = measure(West)
-				if not ja <= v >= jb:
-					if jb > ja:
-						swap(West)
-						v = measure()
-					else:
-						swap(South)
-						v = measure()
-				ja = measure(North)
-				if ja >= v:
-					break
-				swap(North)
-				if not q2:
-					wk.append(2)
-					qn += 1
-					q2 = True
-			break
-		q1 = False
-		move(West)
+		move(East)
+		till()
+		plant(Entities.Cactus)
+		if measure() < measure(West):
+			swap(West)
+		move(South)
+		till()
+		plant(Entities.Cactus)
+		if measure() > measure(North):
+			swap(North)
+		move(East)
+		till()
+		plant(Entities.Cactus)
+		if measure() < measure(West):
+			swap(West)
+		move(South)
+		till()
+		plant(Entities.Cactus)
+		if measure() > measure(North):
+			swap(North)
+		move(East)
+		till()
+		plant(Entities.Cactus)
+		if measure() < measure(West):
+			swap(West)
+		move(South)
+		till()
+		plant(Entities.Cactus)
+		if measure() > measure(North):
+			swap(North)
+		move(East)
+		till()
+		plant(Entities.Cactus)
+		if measure() < measure(West):
+			swap(West)
+		move(South)
+		till()
+		plant(Entities.Cactus)
+		if measure() > measure(North):
+			swap(North)
+		move(East)
+		till()
+		plant(Entities.Cactus)
+		if measure() < measure(West):
+			swap(West)
+		move(South)
+		till()
+		plant(Entities.Cactus)
+		if measure() > measure(North):
+			swap(North)
+		move(East)
+		till()
+		plant(Entities.Cactus)
+		if measure() < measure(West):
+			swap(West)
+		move(South)
+		till()
+		plant(Entities.Cactus)
+		if measure() > measure(North):
+			swap(North)
+		move(East)
+		till()
+		plant(Entities.Cactus)
+		move(South)
+		till()
+		plant(Entities.Cactus)
+		move(East)
+		till()
+		plant(Entities.Cactus)
+		move(South)
+		till()
+		plant(Entities.Cactus)
 		move(North)
-		while True:
-			v = measure()
-			ja = measure(South)
-			while ja == None:
-				ja = measure(South)
-			jb = measure(West)
-			while jb == None:
-				jb = measure(West)
-			if not ja <= v >= jb:
-				if jb > ja:
-					swap(West)
-					v = measure()
-				else:
-					swap(South)
-					v = measure()
-			ja = measure(East)
-			while ja == None:
-				ja = measure(East)
-			if ja >= v:
-				break
+		move(North)
+		till()
+		plant(Entities.Cactus)
+		move(North)
+		till()
+		plant(Entities.Cactus)
+		move(North)
+		till()
+		plant(Entities.Cactus)
+		move(West)
+		till()
+		plant(Entities.Cactus)
+		if measure() > measure(East):
 			swap(East)
-			if not q2:
-				wk.append(2)
-				qn += 1
-				q2 = True
-			while True:
-				v = measure()
-				ja = measure(South)
-				jb = measure(West)
-				if not ja <= v >= jb:
-					if jb > ja:
-						swap(West)
-						v = measure()
-					else:
-						swap(South)
-						v = measure()
-				ja = measure(East)
-				if ja >= v:
-					break
-				swap(East)
-				if not q2:
-					wk.append(2)
-					qn += 1
-					q2 = True
-			break
-		q2 = False
-		move(East)
-		while True:
-			v = measure()
-			ja = measure(South)
-			while ja == None:
-				ja = measure(South)
-			jb = measure(West)
-			while jb == None:
-				jb = measure(West)
-			if not ja <= v >= jb:
-				if jb > ja:
-					swap(West)
-					if not q1:
-						wk.append(1)
-						qn += 1
-						q1 = True
-					v = measure()
-				else:
-					swap(South)
-					if not q0:
-						wk.append(0)
-						qn += 1
-						q0 = True
-					v = measure()
-			ja = measure(East)
-			while ja == None:
-				ja = measure(East)
-			if ja >= v:
-				break
-			swap(East)
-			if not q3:
-				wk.append(3)
-				qn += 1
-				q3 = True
-			while True:
-				v = measure()
-				ja = measure(South)
-				jb = measure(West)
-				if not ja <= v >= jb:
-					if jb > ja:
-						swap(West)
-						if not q1:
-							wk.append(1)
-							qn += 1
-							q1 = True
-						v = measure()
-					else:
-						swap(South)
-						if not q0:
-							wk.append(0)
-							qn += 1
-							q0 = True
-						v = measure()
-				ja = measure(East)
-				if ja >= v:
-					break
-				swap(East)
-				if not q3:
-					wk.append(3)
-					qn += 1
-					q3 = True
-			break
-		q3 = False
-		move(East)
-		while True:
-			v = measure()
-			ja = measure(West)
-			while ja == None:
-				ja = measure(West)
-			if ja > v:
+		move(North)
+		till()
+		plant(Entities.Cactus)
+		if measure() < measure(South):
+			swap(South)
+		tl = get_time()
+		xcasw(West, 0)
+		move(South)
+		move(South)
+		move(South)
+		v0 = measure()
+		x4 = measure(South)
+		while x4 == None:
+			x4 = measure(South)
+		x5 = measure(West)
+		while x5 == None:
+			x5 = measure(West)
+		v2 = measure(East)
+		while v2 == None:
+			v2 = measure(East)
+		if not x4 <= v0 >= x5:
+			if x5 > x4:
 				swap(West)
-				if not q2:
-					wk.append(2)
-					qn += 1
-					q2 = True
-				v = measure()
-			ja = measure(East)
-			while ja == None:
-				ja = measure(East)
-			if ja >= v:
-				break
-			swap(East)
-			while True:
-				v = measure()
-				ja = measure(West)
-				if ja > v:
-					swap(West)
-					if not q2:
-						wk.append(2)
-						qn += 1
-						q2 = True
-					v = measure()
-				ja = measure(East)
-				if ja >= v:
-					break
-				swap(East)
-			break
-		cur = 3
-		qi = 4
-		while qi < qn:
-			cx = wk[qi]
-			qi += 1
-			if cx == 0:
-				q0 = False
-				if cur == 1:
-					move(East)
-					move(South)
-				elif cur == 2:
-					move(South)
-				elif cur == 3:
-					move(West)
-					move(South)
-				cur = 0
-				while True:
-					v = measure()
-					ja = measure(South)
-					jb = measure(West)
-					if not ja <= v >= jb:
-						if jb > ja:
-							swap(West)
-							v = measure()
-						else:
-							swap(South)
-							v = measure()
-					ja = measure(North)
-					if ja >= v:
-						break
-					swap(North)
-					if not q2:
-						wk.append(2)
-						qn += 1
-						q2 = True
-			elif cx == 1:
-				q1 = False
-				if cur == 0:
-					move(West)
-					move(North)
-				elif cur == 2:
-					move(West)
-				elif cur == 3:
-					move(West)
-					move(West)
-				cur = 1
-				while True:
-					v = measure()
-					ja = measure(South)
-					jb = measure(West)
-					if not ja <= v >= jb:
-						if jb > ja:
-							swap(West)
-							v = measure()
-						else:
-							swap(South)
-							v = measure()
-					ja = measure(East)
-					if ja >= v:
-						break
-					swap(East)
-					if not q2:
-						wk.append(2)
-						qn += 1
-						q2 = True
-			elif cx == 2:
-				q2 = False
-				if cur == 0:
-					move(North)
-				elif cur == 1:
-					move(East)
-				elif cur == 3:
-					move(West)
-				cur = 2
-				while True:
-					v = measure()
-					ja = measure(South)
-					jb = measure(West)
-					if not ja <= v >= jb:
-						if jb > ja:
-							swap(West)
-							if not q1:
-								wk.append(1)
-								qn += 1
-								q1 = True
-							v = measure()
-						else:
-							swap(South)
-							if not q0:
-								wk.append(0)
-								qn += 1
-								q0 = True
-							v = measure()
-					ja = measure(East)
-					if ja >= v:
-						break
-					swap(East)
-					if not q3:
-						wk.append(3)
-						qn += 1
-						q3 = True
+				q = x5
+				x5 = v0
+				v0 = q
 			else:
-				q3 = False
-				if cur == 0:
+				swap(South)
+				q = x4
+				x4 = v0
+				v0 = q
+		while v2 < v0:
+			swap(East)
+			q = v2
+			v2 = v0
+			v0 = q
+			if not x4 <= v0 >= x5:
+				if x5 > x4:
+					swap(West)
+					q = x5
+					x5 = v0
+					v0 = q
+				else:
+					swap(South)
+					q = x4
+					x4 = v0
+					v0 = q
+		move(East)
+		v1 = measure(South)
+		while v1 == None:
+			v1 = measure(South)
+		v3 = measure(North)
+		while v3 == None:
+			v3 = measure(North)
+		while True:
+			if v1 > v2:
+				swap(South)
+				q = v1
+				v1 = v2
+				v2 = q
+			elif v0 > v2 and not (x4 > v2 or x5 > v2):
+				swap(West)
+				q = v0
+				v0 = v2
+				v2 = q
+			elif v3 < v2:
+				swap(North)
+				q = v3
+				v3 = v2
+				v2 = q
+			else:
+				break
+		move(South)
+		x6 = measure(South)
+		while x6 == None:
+			x6 = measure(South)
+		x4 = measure(West)
+		if not x6 <= v1 >= x4:
+			if x4 > x6:
+				swap(West)
+				q = x4
+				x4 = v1
+				v1 = q
+			else:
+				swap(South)
+				q = x6
+				x6 = v1
+				v1 = q
+		while v2 < v1:
+			swap(North)
+			q = v2
+			v2 = v1
+			v1 = q
+			if not x6 <= v1 >= x4:
+				if x4 > x6:
+					swap(West)
+					q = x4
+					x4 = v1
+					v1 = q
+				else:
+					swap(South)
+					q = x6
+					x6 = v1
+					v1 = q
+		move(North)
+		if not v1 <= v2 >= v0:
+			if v0 > v1:
+				swap(West)
+				q = v0
+				v0 = v2
+				v2 = q
+			else:
+				swap(South)
+				q = v1
+				v1 = v2
+				v2 = q
+		while v3 < v2:
+			swap(North)
+			q = v3
+			v3 = v2
+			v2 = q
+			if not v1 <= v2 >= v0:
+				if v0 > v1:
+					swap(West)
+					q = v0
+					v0 = v2
+					v2 = q
+				else:
+					swap(South)
+					q = v1
+					v1 = v2
+					v2 = q
+		move(North)
+		x7 = measure(North)
+		while x7 == None:
+			x7 = measure(North)
+		if v2 > v3:
+			swap(South)
+			q = v2
+			v2 = v3
+			v3 = q
+		if x7 < v3:
+			swap(North)
+			q = x7
+			x7 = v3
+			v3 = q
+			if v2 > v3:
+				swap(South)
+				q = v2
+				v2 = v3
+				v3 = q
+		cur = 3
+		while True:
+			d0 = x4 > v0 or x5 > v0 or v0 > v2
+			d1 = x6 > v1 or x4 > v1 or v1 > v2
+			d2 = v1 > v2 or v0 > v2 or v2 > v3
+			d3 = v2 > v3 or v3 > x7
+			if cur == 0:
+				if d2:
+					move(East)
+					cur = 2
+				elif d1:
+					move(East)
+					move(South)
+					cur = 1
+				elif d3:
 					move(East)
 					move(North)
-				elif cur == 1:
-					move(East)
-					move(East)
-				elif cur == 2:
-					move(East)
-				cur = 3
-				while True:
-					v = measure()
-					ja = measure(West)
-					if ja > v:
+					cur = 3
+				else:
+					break
+			elif cur == 1:
+				if d2:
+					move(North)
+					cur = 2
+				elif d0:
+					move(West)
+					move(North)
+					cur = 0
+				elif d3:
+					move(North)
+					move(North)
+					cur = 3
+				else:
+					break
+			elif cur == 2:
+				if d0:
+					move(West)
+					cur = 0
+				elif d1:
+					move(South)
+					cur = 1
+				elif d3:
+					move(North)
+					cur = 3
+				else:
+					break
+			elif cur == 3:
+				if d2:
+					move(South)
+					cur = 2
+				elif d0:
+					move(West)
+					move(South)
+					cur = 0
+				elif d1:
+					move(South)
+					move(South)
+					cur = 1
+				else:
+					break
+			if cur == 0:
+				x4 = measure(South)
+				x5 = measure(West)
+				if not x4 <= v0 >= x5:
+					if x5 > x4:
 						swap(West)
-						if not q2:
-							wk.append(2)
-							qn += 1
-							q2 = True
-						v = measure()
-					ja = measure(East)
-					if ja >= v:
-						break
+						q = x5
+						x5 = v0
+						v0 = q
+					else:
+						swap(South)
+						q = x4
+						x4 = v0
+						v0 = q
+				while v2 < v0:
 					swap(East)
+					q = v2
+					v2 = v0
+					v0 = q
+					if not x4 <= v0 >= x5:
+						if x5 > x4:
+							swap(West)
+							q = x5
+							x5 = v0
+							v0 = q
+						else:
+							swap(South)
+							q = x4
+							x4 = v0
+							v0 = q
+			elif cur == 1:
+				x6 = measure(South)
+				x4 = measure(West)
+				if not x6 <= v1 >= x4:
+					if x4 > x6:
+						swap(West)
+						q = x4
+						x4 = v1
+						v1 = q
+					else:
+						swap(South)
+						q = x6
+						x6 = v1
+						v1 = q
+				while v2 < v1:
+					swap(North)
+					q = v2
+					v2 = v1
+					v1 = q
+					if not x6 <= v1 >= x4:
+						if x4 > x6:
+							swap(West)
+							q = x4
+							x4 = v1
+							v1 = q
+						else:
+							swap(South)
+							q = x6
+							x6 = v1
+							v1 = q
+			elif cur == 2:
+				if not v1 <= v2 >= v0:
+					if v0 > v1:
+						swap(West)
+						q = v0
+						v0 = v2
+						v2 = q
+					else:
+						swap(South)
+						q = v1
+						v1 = v2
+						v2 = q
+				while v3 < v2:
+					swap(North)
+					q = v3
+					v3 = v2
+					v2 = q
+					if not v1 <= v2 >= v0:
+						if v0 > v1:
+							swap(West)
+							q = v0
+							v0 = v2
+							v2 = q
+						else:
+							swap(South)
+							q = v1
+							v1 = v2
+							v2 = q
+			elif cur == 3:
+				x7 = measure(North)
+				if v2 > v3:
+					swap(South)
+					q = v2
+					v2 = v3
+					v3 = q
+				if x7 < v3:
+					swap(North)
+					q = x7
+					x7 = v3
+					v3 = q
+					if v2 > v3:
+						swap(South)
+						q = v2
+						v2 = v3
+						v3 = q
 		c = cur
 		e = tl + 0.9345
 		P = []
 		if c == 0:
 			if get_time() < e:
-				move(East)
+				move(West)
 				if get_time() < e:
-					move(East)
+					move(West)
 					if get_time() < e:
-						move(East)
+						move(West)
+						if get_time() < e:
+							move(North)
+							if get_time() < e:
+								move(North)
+								if get_time() < e:
+									move(North)
+									if get_time() < e:
+										move(North)
+										if get_time() < e:
+											move(North)
+										else:
+											P.append((North,))
+									else:
+										P.append((North, North,))
+								else:
+									P.append((North, North, North,))
+							else:
+								P.append((North, North, North, North,))
+						else:
+							P.append((North, North, North, North, North,))
 					else:
-						P.append((East,))
+						P.append((West, North, North, North, North, North,))
 				else:
-					P.append((East, East,))
+					P.append((West, West, North, North, North, North, North,))
 			else:
-				P.append((East, East, East,))
+				P.append((West, West, West, North, North, North, North, North,))
 		elif c == 1:
 			if get_time() < e:
-				move(East)
+				move(West)
 				if get_time() < e:
-					move(East)
+					move(West)
 					if get_time() < e:
-						move(East)
+						move(West)
 						if get_time() < e:
-							move(East)
+							move(West)
 							if get_time() < e:
-								move(South)
+								move(North)
+								if get_time() < e:
+									move(North)
+									if get_time() < e:
+										move(North)
+										if get_time() < e:
+											move(North)
+											if get_time() < e:
+												move(North)
+												if get_time() < e:
+													move(North)
+												else:
+													P.append((North,))
+											else:
+												P.append((North, North,))
+										else:
+											P.append((North, North, North,))
+									else:
+										P.append((North, North, North, North,))
+								else:
+									P.append((North, North, North, North, North,))
 							else:
-								P.append((South,))
+								P.append((North, North, North, North, North, North,))
 						else:
-							P.append((East, South,))
+							P.append((West, North, North, North, North, North, North,))
 					else:
-						P.append((East, East, South,))
+						P.append((West, West, North, North, North, North, North, North,))
 				else:
-					P.append((East, East, East, South,))
+					P.append((West, West, West, North, North, North, North, North, North,))
 			else:
-				P.append((East, East, East, East, South,))
+				P.append((West, West, West, West, North, North, North, North, North, North,))
 		elif c == 2:
 			if get_time() < e:
-				move(East)
+				move(West)
 				if get_time() < e:
-					move(East)
+					move(West)
 					if get_time() < e:
-						move(East)
+						move(West)
 						if get_time() < e:
-							move(South)
+							move(West)
+							if get_time() < e:
+								move(North)
+								if get_time() < e:
+									move(North)
+									if get_time() < e:
+										move(North)
+										if get_time() < e:
+											move(North)
+											if get_time() < e:
+												move(North)
+											else:
+												P.append((North,))
+										else:
+											P.append((North, North,))
+									else:
+										P.append((North, North, North,))
+								else:
+									P.append((North, North, North, North,))
+							else:
+								P.append((North, North, North, North, North,))
 						else:
-							P.append((South,))
+							P.append((West, North, North, North, North, North,))
 					else:
-						P.append((East, South,))
+						P.append((West, West, North, North, North, North, North,))
 				else:
-					P.append((East, East, South,))
+					P.append((West, West, West, North, North, North, North, North,))
 			else:
-				P.append((East, East, East, South,))
+				P.append((West, West, West, West, North, North, North, North, North,))
 		elif c == 3:
 			if get_time() < e:
-				move(East)
+				move(West)
 				if get_time() < e:
-					move(East)
+					move(West)
 					if get_time() < e:
-						move(South)
+						move(West)
+						if get_time() < e:
+							move(West)
+							if get_time() < e:
+								move(North)
+								if get_time() < e:
+									move(North)
+									if get_time() < e:
+										move(North)
+										if get_time() < e:
+											move(North)
+										else:
+											P.append((North,))
+									else:
+										P.append((North, North,))
+								else:
+									P.append((North, North, North,))
+							else:
+								P.append((North, North, North, North,))
+						else:
+							P.append((West, North, North, North, North,))
 					else:
-						P.append((South,))
+						P.append((West, West, North, North, North, North,))
 				else:
-					P.append((East, South,))
+					P.append((West, West, West, North, North, North, North,))
 			else:
-				P.append((East, East, South,))
+				P.append((West, West, West, West, North, North, North, North,))
 		wuT = tl + 0.9676
 		while get_time() < wuT:
 			pass
@@ -11393,28 +15632,30 @@ def w0():
 		while num_items(Items.Cactus) <= 0:
 			hb = get_time()
 		plant(Entities.Cactus)
-		move(West)
-		plant(Entities.Cactus)
-		if measure() > measure(East):
-			swap(East)
-		move(North)
-		plant(Entities.Cactus)
-		if measure() < measure(South):
-			swap(South)
-		move(West)
-		plant(Entities.Cactus)
-		move(West)
-		plant(Entities.Cactus)
-		move(West)
-		plant(Entities.Cactus)
-		swap(West)
-		plant(Entities.Cactus)
-		move(South)
-		plant(Entities.Cactus)
 		move(East)
 		plant(Entities.Cactus)
+		if measure() < measure(West):
+			swap(West)
 		move(South)
 		plant(Entities.Cactus)
+		if measure() > measure(North):
+			swap(North)
+		move(East)
+		plant(Entities.Cactus)
+		if measure() < measure(West):
+			swap(West)
+		move(South)
+		plant(Entities.Cactus)
+		if measure() > measure(North):
+			swap(North)
+		move(East)
+		plant(Entities.Cactus)
+		if measure() < measure(West):
+			swap(West)
+		move(South)
+		plant(Entities.Cactus)
+		if measure() > measure(North):
+			swap(North)
 		move(East)
 		plant(Entities.Cactus)
 		if measure() < measure(West):
@@ -11423,487 +15664,501 @@ def w0():
 		plant(Entities.Cactus)
 		swap(South)
 		plant(Entities.Cactus)
-		move(East)
-		plant(Entities.Cactus)
 		move(South)
-		pkC(None)
-		pkA(West, South)
-		move(East)
+		move(South)
 		plant(Entities.Cactus)
+		swap(South)
+		plant(Entities.Cactus)
+		move(West)
+		plant(Entities.Cactus)
+		move(North)
+		plant(Entities.Cactus)
+		move(West)
+		plant(Entities.Cactus)
+		move(North)
+		plant(Entities.Cactus)
+		move(West)
+		plant(Entities.Cactus)
+		move(North)
+		plant(Entities.Cactus)
+		move(West)
+		plant(Entities.Cactus)
+		move(North)
+		plant(Entities.Cactus)
+		move(West)
+		plant(Entities.Cactus)
+		move(North)
+		if use_item(Items.Water, 4):
+			plant(Entities.Cactus)
+			tw = get_time() - 0.0988
+		else:
+			plant(Entities.Cactus)
+			tw = 0
 		tl = get_time()
-		move(West)
-		fsSW_NE()
-		move(West)
-		move(North)
-		fSW_NE()
-		move(West)
-		move(North)
-		fsS_NE()
-		move(West)
-		move(North)
-		move(North)
-		wk = [0, 1, 2, 3]
-		cur = 0
-		qi = 0
-		qn = 4
-		q0 = True
-		q1 = True
-		q2 = True
-		q3 = True
-		q0 = False
-		while True:
-			v = measure()
-			ja = measure(South)
-			while ja == None:
-				ja = measure(South)
-			jb = measure(West)
-			while jb == None:
-				jb = measure(West)
-			if not ja <= v >= jb:
-				if jb > ja:
-					swap(West)
-					v = measure()
-				else:
-					swap(South)
-					v = measure()
-			ja = measure(North)
-			while ja == None:
-				ja = measure(North)
-			if ja >= v:
-				break
-			swap(North)
-			if not q2:
-				wk.append(2)
-				qn += 1
-				q2 = True
-			while True:
-				v = measure()
-				ja = measure(South)
-				jb = measure(West)
-				if not ja <= v >= jb:
-					if jb > ja:
-						swap(West)
-						v = measure()
-					else:
-						swap(South)
-						v = measure()
-				ja = measure(North)
-				if ja >= v:
-					break
-				swap(North)
-				if not q2:
-					wk.append(2)
-					qn += 1
-					q2 = True
-			break
-		q1 = False
-		move(West)
-		move(North)
-		while True:
-			v = measure()
-			ja = measure(South)
-			while ja == None:
-				ja = measure(South)
-			jb = measure(West)
-			while jb == None:
-				jb = measure(West)
-			if not ja <= v >= jb:
-				if jb > ja:
-					swap(West)
-					v = measure()
-				else:
-					swap(South)
-					v = measure()
-			ja = measure(East)
-			while ja == None:
-				ja = measure(East)
-			if ja >= v:
-				break
+		if tw:
+			tl = tw
+		if measure() < measure(South):
+			swap(South)
+		xcas(West, 0)
+		move(South)
+		if measure() > measure(East):
 			swap(East)
-			if not q2:
-				wk.append(2)
-				qn += 1
-				q2 = True
-			while True:
-				v = measure()
-				ja = measure(South)
-				jb = measure(West)
-				if not ja <= v >= jb:
-					if jb > ja:
-						swap(West)
-						v = measure()
-					else:
-						swap(South)
-						v = measure()
-				ja = measure(East)
-				if ja >= v:
-					break
-				swap(East)
-				if not q2:
-					wk.append(2)
-					qn += 1
-					q2 = True
-			break
-		q2 = False
 		move(East)
-		while True:
-			v = measure()
-			ja = measure(South)
-			while ja == None:
-				ja = measure(South)
-			jb = measure(West)
-			while jb == None:
-				jb = measure(West)
-			if not ja <= v >= jb:
-				if jb > ja:
-					swap(West)
-					if not q1:
-						wk.append(1)
-						qn += 1
-						q1 = True
-					v = measure()
-				else:
-					swap(South)
-					if not q0:
-						wk.append(0)
-						qn += 1
-						q0 = True
-					v = measure()
-			ja = measure(East)
-			while ja == None:
-				ja = measure(East)
-			if ja >= v:
-				break
+		if measure() < measure(South):
+			swap(South)
+		move(South)
+		if measure() > measure(East):
 			swap(East)
-			if not q3:
-				wk.append(3)
-				qn += 1
-				q3 = True
-			while True:
-				v = measure()
-				ja = measure(South)
-				jb = measure(West)
-				if not ja <= v >= jb:
-					if jb > ja:
-						swap(West)
-						if not q1:
-							wk.append(1)
-							qn += 1
-							q1 = True
-						v = measure()
-					else:
-						swap(South)
-						if not q0:
-							wk.append(0)
-							qn += 1
-							q0 = True
-						v = measure()
-				ja = measure(East)
-				if ja >= v:
-					break
-				swap(East)
-				if not q3:
-					wk.append(3)
-					qn += 1
-					q3 = True
-			break
-		q3 = False
 		move(East)
-		while True:
-			v = measure()
-			ja = measure(West)
-			while ja == None:
-				ja = measure(West)
-			if ja > v:
+		if measure() < measure(South):
+			swap(South)
+		move(South)
+		if measure() > measure(East):
+			swap(East)
+		move(East)
+		if measure() < measure(South):
+			swap(South)
+		move(East)
+		move(South)
+		v0 = measure()
+		x4 = measure(South)
+		while x4 == None:
+			x4 = measure(South)
+		x5 = measure(West)
+		while x5 == None:
+			x5 = measure(West)
+		v2 = measure(East)
+		while v2 == None:
+			v2 = measure(East)
+		if not x4 <= v0 >= x5:
+			if x5 > x4:
 				swap(West)
-				if not q2:
-					wk.append(2)
-					qn += 1
-					q2 = True
-				v = measure()
-			ja = measure(East)
-			while ja == None:
-				ja = measure(East)
-			if ja >= v:
-				break
-			swap(East)
-			while True:
-				v = measure()
-				ja = measure(West)
-				if ja > v:
-					swap(West)
-					if not q2:
-						wk.append(2)
-						qn += 1
-						q2 = True
-					v = measure()
-				ja = measure(East)
-				if ja >= v:
-					break
-				swap(East)
-			break
-		cur = 3
-		qi = 4
-		while qi < qn:
-			cx = wk[qi]
-			qi += 1
-			if cx == 0:
-				q0 = False
-				if cur == 1:
-					move(East)
-					move(South)
-				elif cur == 2:
-					move(South)
-				elif cur == 3:
-					move(West)
-					move(South)
-				cur = 0
-				while True:
-					v = measure()
-					ja = measure(South)
-					jb = measure(West)
-					if not ja <= v >= jb:
-						if jb > ja:
-							swap(West)
-							v = measure()
-						else:
-							swap(South)
-							v = measure()
-					ja = measure(North)
-					if ja >= v:
-						break
-					swap(North)
-					if not q2:
-						wk.append(2)
-						qn += 1
-						q2 = True
-			elif cx == 1:
-				q1 = False
-				if cur == 0:
-					move(West)
-					move(North)
-				elif cur == 2:
-					move(West)
-				elif cur == 3:
-					move(West)
-					move(West)
-				cur = 1
-				while True:
-					v = measure()
-					ja = measure(South)
-					jb = measure(West)
-					if not ja <= v >= jb:
-						if jb > ja:
-							swap(West)
-							v = measure()
-						else:
-							swap(South)
-							v = measure()
-					ja = measure(East)
-					if ja >= v:
-						break
-					swap(East)
-					if not q2:
-						wk.append(2)
-						qn += 1
-						q2 = True
-			elif cx == 2:
-				q2 = False
-				if cur == 0:
-					move(North)
-				elif cur == 1:
-					move(East)
-				elif cur == 3:
-					move(West)
-				cur = 2
-				while True:
-					v = measure()
-					ja = measure(South)
-					jb = measure(West)
-					if not ja <= v >= jb:
-						if jb > ja:
-							swap(West)
-							if not q1:
-								wk.append(1)
-								qn += 1
-								q1 = True
-							v = measure()
-						else:
-							swap(South)
-							if not q0:
-								wk.append(0)
-								qn += 1
-								q0 = True
-							v = measure()
-					ja = measure(East)
-					if ja >= v:
-						break
-					swap(East)
-					if not q3:
-						wk.append(3)
-						qn += 1
-						q3 = True
+				q = x5
+				x5 = v0
+				v0 = q
 			else:
-				q3 = False
-				if cur == 0:
+				swap(South)
+				q = x4
+				x4 = v0
+				v0 = q
+		while v2 < v0:
+			swap(East)
+			q = v2
+			v2 = v0
+			v0 = q
+			if not x4 <= v0 >= x5:
+				if x5 > x4:
+					swap(West)
+					q = x5
+					x5 = v0
+					v0 = q
+				else:
+					swap(South)
+					q = x4
+					x4 = v0
+					v0 = q
+		move(East)
+		v1 = measure(South)
+		while v1 == None:
+			v1 = measure(South)
+		v3 = measure(North)
+		while v3 == None:
+			v3 = measure(North)
+		while True:
+			if v1 > v2:
+				swap(South)
+				q = v1
+				v1 = v2
+				v2 = q
+			elif v0 > v2 and not (x4 > v2 or x5 > v2):
+				swap(West)
+				q = v0
+				v0 = v2
+				v2 = q
+			elif v3 < v2:
+				swap(North)
+				q = v3
+				v3 = v2
+				v2 = q
+			else:
+				break
+		move(South)
+		x6 = measure(South)
+		while x6 == None:
+			x6 = measure(South)
+		x4 = measure(West)
+		if not x6 <= v1 >= x4:
+			if x4 > x6:
+				swap(West)
+				q = x4
+				x4 = v1
+				v1 = q
+			else:
+				swap(South)
+				q = x6
+				x6 = v1
+				v1 = q
+		while v2 < v1:
+			swap(North)
+			q = v2
+			v2 = v1
+			v1 = q
+			if not x6 <= v1 >= x4:
+				if x4 > x6:
+					swap(West)
+					q = x4
+					x4 = v1
+					v1 = q
+				else:
+					swap(South)
+					q = x6
+					x6 = v1
+					v1 = q
+		move(North)
+		if not v1 <= v2 >= v0:
+			if v0 > v1:
+				swap(West)
+				q = v0
+				v0 = v2
+				v2 = q
+			else:
+				swap(South)
+				q = v1
+				v1 = v2
+				v2 = q
+		while v3 < v2:
+			swap(North)
+			q = v3
+			v3 = v2
+			v2 = q
+			if not v1 <= v2 >= v0:
+				if v0 > v1:
+					swap(West)
+					q = v0
+					v0 = v2
+					v2 = q
+				else:
+					swap(South)
+					q = v1
+					v1 = v2
+					v2 = q
+		move(North)
+		x7 = measure(North)
+		while x7 == None:
+			x7 = measure(North)
+		if v2 > v3:
+			swap(South)
+			q = v2
+			v2 = v3
+			v3 = q
+		if x7 < v3:
+			swap(North)
+			q = x7
+			x7 = v3
+			v3 = q
+			if v2 > v3:
+				swap(South)
+				q = v2
+				v2 = v3
+				v3 = q
+		cur = 3
+		while True:
+			d0 = x4 > v0 or x5 > v0 or v0 > v2
+			d1 = x6 > v1 or x4 > v1 or v1 > v2
+			d2 = v1 > v2 or v0 > v2 or v2 > v3
+			d3 = v2 > v3 or v3 > x7
+			if cur == 0:
+				if d2:
+					move(East)
+					cur = 2
+				elif d1:
+					move(East)
+					move(South)
+					cur = 1
+				elif d3:
 					move(East)
 					move(North)
-				elif cur == 1:
-					move(East)
-					move(East)
-				elif cur == 2:
-					move(East)
-				cur = 3
-				while True:
-					v = measure()
-					ja = measure(West)
-					if ja > v:
+					cur = 3
+				else:
+					break
+			elif cur == 1:
+				if d2:
+					move(North)
+					cur = 2
+				elif d0:
+					move(West)
+					move(North)
+					cur = 0
+				elif d3:
+					move(North)
+					move(North)
+					cur = 3
+				else:
+					break
+			elif cur == 2:
+				if d0:
+					move(West)
+					cur = 0
+				elif d1:
+					move(South)
+					cur = 1
+				elif d3:
+					move(North)
+					cur = 3
+				else:
+					break
+			elif cur == 3:
+				if d2:
+					move(South)
+					cur = 2
+				elif d0:
+					move(West)
+					move(South)
+					cur = 0
+				elif d1:
+					move(South)
+					move(South)
+					cur = 1
+				else:
+					break
+			if cur == 0:
+				x4 = measure(South)
+				x5 = measure(West)
+				if not x4 <= v0 >= x5:
+					if x5 > x4:
 						swap(West)
-						if not q2:
-							wk.append(2)
-							qn += 1
-							q2 = True
-						v = measure()
-					ja = measure(East)
-					if ja >= v:
-						break
+						q = x5
+						x5 = v0
+						v0 = q
+					else:
+						swap(South)
+						q = x4
+						x4 = v0
+						v0 = q
+				while v2 < v0:
 					swap(East)
-		if tl + 0.9676 > hb + 2.6:
+					q = v2
+					v2 = v0
+					v0 = q
+					if not x4 <= v0 >= x5:
+						if x5 > x4:
+							swap(West)
+							q = x5
+							x5 = v0
+							v0 = q
+						else:
+							swap(South)
+							q = x4
+							x4 = v0
+							v0 = q
+			elif cur == 1:
+				x6 = measure(South)
+				x4 = measure(West)
+				if not x6 <= v1 >= x4:
+					if x4 > x6:
+						swap(West)
+						q = x4
+						x4 = v1
+						v1 = q
+					else:
+						swap(South)
+						q = x6
+						x6 = v1
+						v1 = q
+				while v2 < v1:
+					swap(North)
+					q = v2
+					v2 = v1
+					v1 = q
+					if not x6 <= v1 >= x4:
+						if x4 > x6:
+							swap(West)
+							q = x4
+							x4 = v1
+							v1 = q
+						else:
+							swap(South)
+							q = x6
+							x6 = v1
+							v1 = q
+			elif cur == 2:
+				if not v1 <= v2 >= v0:
+					if v0 > v1:
+						swap(West)
+						q = v0
+						v0 = v2
+						v2 = q
+					else:
+						swap(South)
+						q = v1
+						v1 = v2
+						v2 = q
+				while v3 < v2:
+					swap(North)
+					q = v3
+					v3 = v2
+					v2 = q
+					if not v1 <= v2 >= v0:
+						if v0 > v1:
+							swap(West)
+							q = v0
+							v0 = v2
+							v2 = q
+						else:
+							swap(South)
+							q = v1
+							v1 = v2
+							v2 = q
+			elif cur == 3:
+				x7 = measure(North)
+				if v2 > v3:
+					swap(South)
+					q = v2
+					v2 = v3
+					v3 = q
+				if x7 < v3:
+					swap(North)
+					q = x7
+					x7 = v3
+					v3 = q
+					if v2 > v3:
+						swap(South)
+						q = v2
+						v2 = v3
+						v3 = q
+		if tl + 0.9676 > hb + 2.56:
 			wuT = tl + 0.9676
 			while get_time() < wuT:
 				pass
-	spawn_drone(w25)
-	def w5():
-		def w7():
-			def w20():
-				move(West)
+	spawn_drone(w29)
+	def w10():
+		def w22():
+			def w4():
+				move(East)
+				move(North)
+				move(North)
+				move(North)
+				move(North)
+				move(North)
+				move(North)
+				move(North)
+				move(North)
+				move(North)
+				move(North)
+				move(North)
+				move(North)
+				move(North)
+				move(North)
 				till()
-				move(West)
+				move(East)
 				till()
-				move(West)
-				move(West)
-				move(West)
-				move(West)
-				move(West)
-				move(West)
+				move(East)
 				till()
 				plant(Entities.Cactus)
-				move(West)
-				move(West)
-				move(West)
-				move(West)
-				move(West)
-				move(South)
-				move(South)
-				move(South)
-				move(South)
-				move(South)
-				move(South)
-				move(South)
-				move(South)
-				move(South)
-				move(South)
-				move(South)
-				move(South)
-				move(South)
-				move(South)
 				move(South)
 				till()
 				plant(Entities.Cactus)
+				move(South)
+				till()
+				plant(Entities.Cactus)
+				move(East)
+				till()
+				plant(Entities.Cactus)
+				move(South)
+				till()
+				plant(Entities.Cactus)
+				move(East)
 				move(North)
 				till()
 				plant(Entities.Cactus)
-				move(West)
 				move(South)
 				till()
 				plant(Entities.Cactus)
-				move(North)
-				till()
-				plant(Entities.Cactus)
-				move(North)
-				till()
-				plant(Entities.Cactus)
-				move(West)
 				move(South)
 				till()
 				plant(Entities.Cactus)
+				move(East)
 				move(North)
 				till()
 				plant(Entities.Cactus)
-				move(North)
-				till()
-				plant(Entities.Cactus)
-				move(West)
-				till()
-				plant(Entities.Cactus)
-				move(North)
-				till()
-				plant(Entities.Cactus)
-				move(West)
 				move(South)
 				till()
 				plant(Entities.Cactus)
-				move(North)
-				till()
-				plant(Entities.Cactus)
-				move(North)
-				till()
-				plant(Entities.Cactus)
-				move(West)
 				move(South)
 				till()
 				plant(Entities.Cactus)
+				move(East)
 				move(North)
 				till()
 				plant(Entities.Cactus)
-				move(North)
-				till()
-				plant(Entities.Cactus)
-				move(West)
 				move(South)
 				till()
 				plant(Entities.Cactus)
+				move(South)
+				till()
+				plant(Entities.Cactus)
+				move(East)
 				move(North)
+				till()
+				plant(Entities.Cactus)
+				move(South)
+				till()
+				plant(Entities.Cactus)
+				move(South)
+				till()
+				plant(Entities.Cactus)
+				move(East)
+				till()
+				plant(Entities.Cactus)
+				swap(North)
+				plant(Entities.Cactus)
+				move(South)
+				till()
+				plant(Entities.Cactus)
+				move(East)
+				move(North)
+				till()
+				plant(Entities.Cactus)
+				move(South)
 				till()
 				plant(Entities.Cactus)
 				tl = get_time()
 				fsSW_NE()
-				move(East)
-				move(South)
+				move(West)
+				move(North)
 				fSW_NE()
-				move(East)
-				move(South)
+				move(West)
+				move(North)
 				fSW_NE()
-				move(East)
-				move(South)
+				move(West)
+				move(North)
 				fSW_NE()
-				move(East)
-				move(South)
+				move(West)
+				move(North)
 				fSW_NE()
-				move(East)
-				move(South)
+				move(West)
+				move(North)
 				fSW_NE()
-				move(East)
-				move(South)
+				move(West)
+				move(North)
+				fSW_NE()
+				move(West)
+				move(North)
 				fsSW_NE()
 				e = tl + 0.9345
 				P = []
 				if get_time() < e:
-					move(West)
+					move(East)
 					if get_time() < e:
-						move(West)
+						move(East)
 						if get_time() < e:
-							move(North)
-							if get_time() < e:
-								move(North)
-							else:
-								P.append((North,))
+							move(South)
 						else:
-							P.append((North, North,))
+							P.append((South,))
 					else:
-						P.append((West, North, North,))
+						P.append((East, South,))
 				else:
-					P.append((West, West, North, North,))
+					P.append((East, East, South,))
 				wuT = tl + 0.9676
 				while get_time() < wuT:
 					pass
@@ -11921,1985 +16176,1471 @@ def w0():
 				while num_items(Items.Cactus) <= 0:
 					hb = get_time()
 				plant(Entities.Cactus)
-				move(North)
+				move(South)
+				pkC(None)
+				pkC(West)
+				pkC(West)
+				pkC(West)
+				pkC(West)
+				pkC(West)
+				pkC(West)
+				pkA(West, South)
+				move(East)
 				plant(Entities.Cactus)
-				move(West)
-				plant(Entities.Cactus)
-				swap(South)
-				pkB(None)
-				pkB(East)
-				pkB(East)
-				pkB(East)
-				pkB(East)
-				pkB(East)
-				pkA(East, North)
-				move(West)
-				plant(Entities.Cactus)
-				move(North)
-				tw = 0
-				if get_time() > 5.92:
-					if use_item(Items.Water, 4):
-						tw = 1
+				move(South)
 				plant(Entities.Cactus)
 				tl = get_time()
-				if tw:
-					tl = tl - 0.0988
+				if use_item(Items.Fertilizer):
+					tl = get_time() - 0.0988
 				DL = tl + 0.9676
-				if DL < hb + 2.6:
-					DL = hb + 2.6
-				TFS = (fsSW_NE, fsSW_NE, fsSW_NE, fsSW_NE, fsSW_NE, fsSW_NE, fsSW_NE, fsSW_NE, fsSW_NE)
-				TMS = ((East, South), (East, South), (East, South), (East, South), (East, South), (East, South), (East, South), (East, South))
-				TRS = ((North, West), (North, West), (North, West), (North, West), (North, West), (North, West), (North, West), (North, West))
+				if DL < hb + 2.56:
+					DL = hb + 2.56
+				TFS = (fsSW_N, fsSW_NE, fsSW_NE, fsSW_NE, fsSW_NE, fsSW_NE, fsSW_NE, fsSW_NE, fsSW_NE)
+				TMS = ((West, North), (West, North), (West, North), (West, North), (West, North), (West, North), (West, North), (West, North))
+				TRS = ((South, East), (South, East), (South, East), (South, East), (South, East), (South, East), (South, East), (South, East))
 				h = get_time() + 0.8100 > DL and spawn_drone(hlp, TFS, TMS, TRS, 0, 7, 8)
 				if h:
 					own(TFS, TMS, TRS, 0, 6, DL)
 				else:
-					fsSW_NE()
-					move(East)
-					move(South)
+					fsSW_N()
+					move(West)
+					move(North)
 					h = get_time() + 0.7200 > DL and spawn_drone(hlp, TFS, TMS, TRS, 1, 7, 8)
 					if h:
 						own(TFS, TMS, TRS, 1, 6, DL)
 					else:
 						fSW_NE()
-						move(East)
-						move(South)
+						move(West)
+						move(North)
 						h = get_time() + 0.6300 > DL and spawn_drone(hlp, TFS, TMS, TRS, 2, 7, 8)
 						if h:
 							own(TFS, TMS, TRS, 2, 6, DL)
 						else:
 							fSW_NE()
-							move(East)
-							move(South)
+							move(West)
+							move(North)
 							h = get_time() + 0.5400 > DL and spawn_drone(hlp, TFS, TMS, TRS, 3, 7, 8)
 							if h:
 								own(TFS, TMS, TRS, 3, 6, DL)
 							else:
 								fSW_NE()
-								move(East)
-								move(South)
+								move(West)
+								move(North)
 								h = get_time() + 0.4500 > DL and spawn_drone(hlp, TFS, TMS, TRS, 4, 8, 8)
 								if h:
 									own(TFS, TMS, TRS, 4, 7, DL)
 								else:
 									fSW_NE()
-									move(East)
-									move(South)
+									move(West)
+									move(North)
 									h = get_time() + 0.3600 > DL and spawn_drone(hlp, TFS, TMS, TRS, 5, 8, 8)
 									if h:
 										own(TFS, TMS, TRS, 5, 7, DL)
 									else:
 										fSW_NE()
-										move(East)
-										move(South)
+										move(West)
+										move(North)
 										h = get_time() + 0.2700 > DL and spawn_drone(hlp, TFS, TMS, TRS, 6, 8, 8)
 										if h:
 											own(TFS, TMS, TRS, 6, 7, DL)
 										else:
 											fSW_NE()
-											move(East)
-											move(South)
+											move(West)
+											move(North)
 											fSW_NE()
-											move(East)
-											move(South)
+											move(West)
+											move(North)
 											fsSW_NE()
-				if tl + 0.9676 > hb + 2.6:
+				if tl + 0.9676 > hb + 2.56:
 					wuT = tl + 0.9676
 					while get_time() < wuT:
 						pass
-			spawn_drone(w20)
-			move(West)
-			move(North)
-			till()
-			move(West)
-			move(West)
-			move(West)
-			move(West)
-			move(West)
-			move(West)
-			move(West)
-			move(West)
-			till()
-			move(West)
-			move(West)
-			move(West)
-			till()
-			plant(Entities.Cactus)
-			move(West)
-			till()
-			plant(Entities.Cactus)
-			move(North)
-			till()
-			plant(Entities.Cactus)
-			move(West)
-			move(South)
-			till()
-			plant(Entities.Cactus)
-			move(North)
-			till()
-			plant(Entities.Cactus)
-			move(North)
-			till()
-			plant(Entities.Cactus)
-			move(West)
-			till()
-			plant(Entities.Cactus)
-			move(North)
-			till()
-			plant(Entities.Cactus)
-			move(West)
-			move(South)
-			till()
-			plant(Entities.Cactus)
-			move(North)
-			till()
-			plant(Entities.Cactus)
-			move(North)
-			till()
-			plant(Entities.Cactus)
-			move(West)
-			move(South)
-			till()
-			plant(Entities.Cactus)
-			move(North)
-			till()
-			plant(Entities.Cactus)
-			move(North)
-			till()
-			plant(Entities.Cactus)
-			move(West)
-			move(South)
-			till()
-			plant(Entities.Cactus)
-			move(North)
-			till()
-			plant(Entities.Cactus)
-			move(North)
-			till()
-			plant(Entities.Cactus)
-			move(West)
-			move(South)
-			till()
-			plant(Entities.Cactus)
-			move(North)
-			till()
-			plant(Entities.Cactus)
-			move(North)
-			till()
-			plant(Entities.Cactus)
-			move(West)
-			move(South)
-			till()
-			plant(Entities.Cactus)
-			move(North)
-			till()
-			plant(Entities.Cactus)
-			move(North)
-			till()
-			plant(Entities.Cactus)
-			tl = get_time()
-			move(South)
-			fsSW_NE()
-			move(East)
-			move(South)
-			fSW_NE()
-			move(East)
-			move(South)
-			fSW_NE()
-			move(East)
-			move(South)
-			fSW_NE()
-			move(East)
-			move(South)
-			fSW_NE()
-			move(East)
-			move(South)
-			fSW_NE()
-			move(East)
-			move(South)
-			fSW_NE()
-			move(East)
-			move(South)
-			fsW_NE()
-			e = tl + 0.9345
-			P = []
-			if get_time() < e:
-				move(East)
-			else:
-				P.append((East,))
-			wuT = tl + 0.9676
-			while get_time() < wuT:
-				pass
-			if (get_time() // WDT) - num_items(Items.Water) >= NSIG:
-				if get_entity_type() == Entities.Cactus:
-					harvest()
-				else:
-					use_item(Items.Water)
-			else:
-				use_item(Items.Water)
-			for q in P:
-				for d in q:
-					move(d)
-			hb = 0
-			while num_items(Items.Cactus) <= 0:
-				hb = get_time()
-			plant(Entities.Cactus)
-			move(West)
-			plant(Entities.Cactus)
-			move(North)
-			plant(Entities.Cactus)
-			move(West)
-			plant(Entities.Cactus)
-			swap(South)
-			pkB(None)
-			pkB(East)
-			pkB(East)
-			pkB(East)
-			pkB(East)
-			pkB(East)
-			pkA(East, North)
-			move(West)
-			plant(Entities.Cactus)
-			tl = get_time()
-			move(East)
-			DL = tl + 0.9676
-			if DL < hb + 2.6:
-				DL = hb + 2.6
-			TFS = (fsSW_NE, fsSW_NE, fsSW_NE, fsSW_NE, fsSW_NE, fsSW_NE, fsSW_NE, fsW_NE)
-			TMS = ((East, South), (East, South), (East, South), (East, South), (East, South), (East, South), (East, South))
-			TRS = ((North, West), (North, West), (North, West), (North, West), (North, West), (North, West), (North, West))
-			h = get_time() + 0.7200 > DL and spawn_drone(hlp, TFS, TMS, TRS, 0, 6, 7)
-			if h:
-				own(TFS, TMS, TRS, 0, 5, DL)
-			else:
-				fsSW_NE()
-				move(East)
-				move(South)
-				h = get_time() + 0.6300 > DL and spawn_drone(hlp, TFS, TMS, TRS, 1, 6, 7)
-				if h:
-					own(TFS, TMS, TRS, 1, 5, DL)
-				else:
-					fSW_NE()
-					move(East)
-					move(South)
-					h = get_time() + 0.5400 > DL and spawn_drone(hlp, TFS, TMS, TRS, 2, 6, 7)
-					if h:
-						own(TFS, TMS, TRS, 2, 5, DL)
-					else:
-						fSW_NE()
-						move(East)
-						move(South)
-						h = get_time() + 0.4500 > DL and spawn_drone(hlp, TFS, TMS, TRS, 3, 7, 7)
-						if h:
-							own(TFS, TMS, TRS, 3, 6, DL)
-						else:
-							fSW_NE()
-							move(East)
-							move(South)
-							h = get_time() + 0.3600 > DL and spawn_drone(hlp, TFS, TMS, TRS, 4, 7, 7)
-							if h:
-								own(TFS, TMS, TRS, 4, 6, DL)
-							else:
-								fSW_NE()
-								move(East)
-								move(South)
-								h = get_time() + 0.2700 > DL and spawn_drone(hlp, TFS, TMS, TRS, 5, 7, 7)
-								if h:
-									own(TFS, TMS, TRS, 5, 6, DL)
-								else:
-									fSW_NE()
-									move(East)
-									move(South)
-									fSW_NE()
-									move(East)
-									move(South)
-									fsW_NE()
-			if tl + 0.9676 > hb + 2.6:
-				wuT = tl + 0.9676
-				while get_time() < wuT:
-					pass
-		spawn_drone(w7)
-		def w6():
-			move(East)
-			move(East)
-			move(North)
-			move(North)
-			move(North)
-			move(North)
-			move(North)
-			move(North)
-			move(North)
-			till()
-			move(East)
-			move(East)
-			move(North)
-			till()
-			move(East)
-			till()
-			move(East)
-			move(East)
-			till()
-			move(East)
-			move(East)
-			move(East)
-			move(East)
-			till()
-			plant(Entities.Cactus)
-			move(North)
-			till()
-			plant(Entities.Cactus)
-			move(North)
-			till()
-			plant(Entities.Cactus)
-			move(West)
-			move(South)
-			till()
-			plant(Entities.Cactus)
-			move(North)
-			till()
-			plant(Entities.Cactus)
-			move(North)
-			till()
-			plant(Entities.Cactus)
-			move(West)
-			move(South)
-			till()
-			plant(Entities.Cactus)
-			move(North)
-			till()
-			plant(Entities.Cactus)
-			move(North)
-			till()
-			plant(Entities.Cactus)
-			move(West)
-			move(South)
-			till()
-			plant(Entities.Cactus)
-			move(North)
-			till()
-			plant(Entities.Cactus)
-			move(North)
-			till()
-			plant(Entities.Cactus)
-			move(West)
-			move(South)
-			till()
-			plant(Entities.Cactus)
-			move(North)
-			till()
-			plant(Entities.Cactus)
-			move(North)
-			till()
-			plant(Entities.Cactus)
-			move(West)
-			move(South)
-			till()
-			plant(Entities.Cactus)
-			move(North)
-			till()
-			plant(Entities.Cactus)
-			move(North)
-			till()
-			plant(Entities.Cactus)
-			move(West)
-			move(South)
-			till()
-			plant(Entities.Cactus)
-			move(North)
-			till()
-			plant(Entities.Cactus)
-			move(North)
-			till()
-			plant(Entities.Cactus)
-			tl = get_time()
-			move(South)
-			fsSW_NE()
-			move(East)
-			move(South)
-			fSW_NE()
-			move(East)
-			move(South)
-			fSW_NE()
-			move(East)
-			move(South)
-			fSW_NE()
-			move(East)
-			move(South)
-			fSW_NE()
-			move(East)
-			move(South)
-			fSW_NE()
-			move(East)
-			move(South)
-			fsSW_NE()
-			wuT = tl + 0.9676
-			while get_time() < wuT:
-				pass
-			if (get_time() // WDT) - num_items(Items.Water) >= NSIG:
-				if get_entity_type() == Entities.Cactus:
-					harvest()
-				else:
-					use_item(Items.Water)
-			else:
-				use_item(Items.Water)
-			hb = 0
-			while num_items(Items.Cactus) <= 0:
-				hb = get_time()
-			plant(Entities.Cactus)
-			move(North)
-			plant(Entities.Cactus)
-			move(West)
-			plant(Entities.Cactus)
-			swap(South)
-			pkB(None)
-			pkB(East)
-			pkB(East)
-			pkB(East)
-			pkB(East)
-			pkB(East)
-			pkA(East, North)
-			move(West)
-			plant(Entities.Cactus)
-			move(North)
-			tw = 0
-			if get_time() > 5.92:
-				if use_item(Items.Water, 4):
-					tw = 1
-			plant(Entities.Cactus)
-			tl = get_time()
-			if tw:
-				tl = tl - 0.0988
-			DL = tl + 0.9676
-			if DL < hb + 2.6:
-				DL = hb + 2.6
-			TFS = (fsSW_E, fsSW_NE, fsSW_NE, fsSW_NE, fsSW_NE, fsSW_NE, fsSW_NE, fsSW_NE, fsSW_NE)
-			TMS = ((East, South), (East, South), (East, South), (East, South), (East, South), (East, South), (East, South), (East, South))
-			TRS = ((North, West), (North, West), (North, West), (North, West), (North, West), (North, West), (North, West), (North, West))
-			h = get_time() + 0.8100 > DL and spawn_drone(hlp, TFS, TMS, TRS, 0, 7, 8)
-			if h:
-				own(TFS, TMS, TRS, 0, 6, DL)
-			else:
-				fsSW_E()
-				move(East)
-				move(South)
-				h = get_time() + 0.7200 > DL and spawn_drone(hlp, TFS, TMS, TRS, 1, 7, 8)
-				if h:
-					own(TFS, TMS, TRS, 1, 6, DL)
-				else:
-					fSW_NE()
-					move(East)
-					move(South)
-					h = get_time() + 0.6300 > DL and spawn_drone(hlp, TFS, TMS, TRS, 2, 7, 8)
-					if h:
-						own(TFS, TMS, TRS, 2, 6, DL)
-					else:
-						fSW_NE()
-						move(East)
-						move(South)
-						h = get_time() + 0.5400 > DL and spawn_drone(hlp, TFS, TMS, TRS, 3, 7, 8)
-						if h:
-							own(TFS, TMS, TRS, 3, 6, DL)
-						else:
-							fSW_NE()
-							move(East)
-							move(South)
-							h = get_time() + 0.4500 > DL and spawn_drone(hlp, TFS, TMS, TRS, 4, 8, 8)
-							if h:
-								own(TFS, TMS, TRS, 4, 7, DL)
-							else:
-								fSW_NE()
-								move(East)
-								move(South)
-								h = get_time() + 0.3600 > DL and spawn_drone(hlp, TFS, TMS, TRS, 5, 8, 8)
-								if h:
-									own(TFS, TMS, TRS, 5, 7, DL)
-								else:
-									fSW_NE()
-									move(East)
-									move(South)
-									h = get_time() + 0.2700 > DL and spawn_drone(hlp, TFS, TMS, TRS, 6, 8, 8)
-									if h:
-										own(TFS, TMS, TRS, 6, 7, DL)
-									else:
-										fSW_NE()
-										move(East)
-										move(South)
-										fSW_NE()
-										move(East)
-										move(South)
-										fsSW_NE()
-			if tl + 0.9676 > hb + 2.6:
-				wuT = tl + 0.9676
-				while get_time() < wuT:
-					pass
-		spawn_drone(w6)
-		move(North)
-		move(North)
-		move(North)
-		move(North)
-		move(North)
-		move(North)
-		move(North)
-		move(North)
-		move(North)
-		till()
-		move(North)
-		till()
-		move(North)
-		till()
-		move(North)
-		till()
-		move(East)
-		move(East)
-		move(East)
-		move(East)
-		move(North)
-		till()
-		plant(Entities.Cactus)
-		move(North)
-		move(North)
-		till()
-		plant(Entities.Cactus)
-		move(North)
-		till()
-		plant(Entities.Cactus)
-		move(North)
-		till()
-		plant(Entities.Cactus)
-		move(West)
-		move(South)
-		till()
-		plant(Entities.Cactus)
-		move(North)
-		till()
-		plant(Entities.Cactus)
-		move(West)
-		till()
-		plant(Entities.Cactus)
-		move(North)
-		till()
-		plant(Entities.Cactus)
-		if measure() < measure(South):
-			swap(South)
-		move(West)
-		till()
-		plant(Entities.Cactus)
-		move(North)
-		till()
-		plant(Entities.Cactus)
-		move(West)
-		till()
-		plant(Entities.Cactus)
-		move(North)
-		till()
-		plant(Entities.Cactus)
-		move(South)
-		move(South)
-		till()
-		plant(Entities.Cactus)
-		move(South)
-		till()
-		plant(Entities.Cactus)
-		move(South)
-		till()
-		plant(Entities.Cactus)
-		move(East)
-		till()
-		plant(Entities.Cactus)
-		if measure() < measure(West):
-			swap(West)
-		move(South)
-		till()
-		plant(Entities.Cactus)
-		move(South)
-		plant(Entities.Cactus)
-		move(East)
-		move(North)
-		till()
-		plant(Entities.Cactus)
-		move(South)
-		till()
-		plant(Entities.Cactus)
-		move(South)
-		till()
-		plant(Entities.Cactus)
-		tl = get_time()
-		move(North)
-		fsSW_NE()
-		move(West)
-		move(North)
-		i_v = measure()
-		i_s = measure(South)
-		if i_s > i_v:
-			swap(South)
-			i_q = i_s
-			i_s = i_v
-			i_v = i_q
-		i_a = measure(North)
-		i_b = measure(East)
-		while not i_a >= i_v <= i_b:
-			if i_b < i_a:
-				swap(East)
-				i_q = i_b
-				i_b = i_v
-				i_v = i_q
-			else:
-				swap(North)
-				i_q = i_a
-				i_a = i_v
-				i_v = i_q
-			if i_s > i_v:
-				swap(South)
-				i_q = i_s
-				i_s = i_v
-				i_v = i_q
-		move(North)
-		move(North)
-		move(North)
-		wk = [3, 2, 1, 0]
-		cur = 3
-		qi = 0
-		qn = 4
-		q3 = True
-		q2 = True
-		q1 = True
-		q0 = True
-		q3 = False
-		while True:
-			v = measure()
-			ja = measure(West)
-			while ja == None:
-				ja = measure(West)
-			if ja > v:
-				swap(West)
-				if not q1:
-					wk.append(1)
-					qn += 1
-					q1 = True
-				v = measure()
-			ja = measure(North)
-			while ja == None:
-				ja = measure(North)
-			jb = measure(East)
-			while jb == None:
-				jb = measure(East)
-			if ja >= v <= jb:
-				break
-			if jb < ja:
-				swap(East)
-			else:
-				swap(North)
-			while True:
-				v = measure()
-				ja = measure(West)
-				if ja > v:
-					swap(West)
-					if not q1:
-						wk.append(1)
-						qn += 1
-						q1 = True
-					v = measure()
-				ja = measure(North)
-				jb = measure(East)
-				if ja >= v <= jb:
-					break
-				if jb < ja:
-					swap(East)
-				else:
-					swap(North)
-			break
-		q2 = False
-		move(West)
-		move(North)
-		while True:
-			v = measure()
-			ja = measure(South)
-			while ja == None:
-				ja = measure(South)
-			if ja > v:
-				swap(South)
-				if not q1:
-					wk.append(1)
-					qn += 1
-					q1 = True
-				v = measure()
-			ja = measure(North)
-			while ja == None:
-				ja = measure(North)
-			jb = measure(East)
-			while jb == None:
-				jb = measure(East)
-			if ja >= v <= jb:
-				break
-			if jb < ja:
-				swap(East)
-			else:
-				swap(North)
-			while True:
-				v = measure()
-				ja = measure(South)
-				if ja > v:
-					swap(South)
-					if not q1:
-						wk.append(1)
-						qn += 1
-						q1 = True
-					v = measure()
-				ja = measure(North)
-				jb = measure(East)
-				if ja >= v <= jb:
-					break
-				if jb < ja:
-					swap(East)
-				else:
-					swap(North)
-			break
-		q1 = False
-		move(South)
-		while True:
-			v = measure()
-			ja = measure(South)
-			while ja == None:
-				ja = measure(South)
-			if ja > v:
-				swap(South)
-				if not q0:
-					wk.append(0)
-					qn += 1
-					q0 = True
-				v = measure()
-			ja = measure(North)
-			while ja == None:
-				ja = measure(North)
-			jb = measure(East)
-			while jb == None:
-				jb = measure(East)
-			if ja >= v <= jb:
-				break
-			if jb < ja:
-				swap(East)
-				if not q3:
-					wk.append(3)
-					qn += 1
-					q3 = True
-			else:
-				swap(North)
-				if not q2:
-					wk.append(2)
-					qn += 1
-					q2 = True
-			while True:
-				v = measure()
-				ja = measure(South)
-				if ja > v:
-					swap(South)
-					if not q0:
-						wk.append(0)
-						qn += 1
-						q0 = True
-					v = measure()
-				ja = measure(North)
-				jb = measure(East)
-				if ja >= v <= jb:
-					break
-				if jb < ja:
-					swap(East)
-					if not q3:
-						wk.append(3)
-						qn += 1
-						q3 = True
-				else:
-					swap(North)
-					if not q2:
-						wk.append(2)
-						qn += 1
-						q2 = True
-			break
-		q0 = False
-		move(South)
-		while True:
-			v = measure()
-			ja = measure(South)
-			while ja == None:
-				ja = measure(South)
-			if ja > v:
-				swap(South)
-				v = measure()
-			ja = measure(North)
-			while ja == None:
-				ja = measure(North)
-			if ja >= v:
-				break
-			swap(North)
-			if not q1:
-				wk.append(1)
-				qn += 1
-				q1 = True
-			while True:
-				v = measure()
-				ja = measure(South)
-				if ja > v:
-					swap(South)
-					v = measure()
-				ja = measure(North)
-				if ja >= v:
-					break
-				swap(North)
-				if not q1:
-					wk.append(1)
-					qn += 1
-					q1 = True
-			break
-		cur = 0
-		qi = 4
-		while qi < qn:
-			cx = wk[qi]
-			qi += 1
-			if cx == 0:
-				q0 = False
-				if cur == 1:
-					move(South)
-				elif cur == 2:
-					move(South)
-					move(South)
-				elif cur == 3:
-					move(West)
-					move(South)
-				cur = 0
-				while True:
-					v = measure()
-					ja = measure(South)
-					if ja > v:
-						swap(South)
-						v = measure()
-					ja = measure(North)
-					if ja >= v:
-						break
-					swap(North)
-					if not q1:
-						wk.append(1)
-						qn += 1
-						q1 = True
-			elif cx == 1:
-				q1 = False
-				if cur == 0:
-					move(North)
-				elif cur == 2:
-					move(South)
-				elif cur == 3:
-					move(West)
-				cur = 1
-				while True:
-					v = measure()
-					ja = measure(South)
-					if ja > v:
-						swap(South)
-						if not q0:
-							wk.append(0)
-							qn += 1
-							q0 = True
-						v = measure()
-					ja = measure(North)
-					jb = measure(East)
-					if ja >= v <= jb:
-						break
-					if jb < ja:
-						swap(East)
-						if not q3:
-							wk.append(3)
-							qn += 1
-							q3 = True
-					else:
-						swap(North)
-						if not q2:
-							wk.append(2)
-							qn += 1
-							q2 = True
-			elif cx == 2:
-				q2 = False
-				if cur == 0:
-					move(North)
-					move(North)
-				elif cur == 1:
-					move(North)
-				elif cur == 3:
-					move(West)
-					move(North)
-				cur = 2
-				while True:
-					v = measure()
-					ja = measure(South)
-					if ja > v:
-						swap(South)
-						if not q1:
-							wk.append(1)
-							qn += 1
-							q1 = True
-						v = measure()
-					ja = measure(North)
-					jb = measure(East)
-					if ja >= v <= jb:
-						break
-					if jb < ja:
-						swap(East)
-					else:
-						swap(North)
-			else:
-				q3 = False
-				if cur == 0:
-					move(East)
-					move(North)
-				elif cur == 1:
-					move(East)
-				elif cur == 2:
-					move(East)
-					move(South)
-				cur = 3
-				while True:
-					v = measure()
-					ja = measure(West)
-					if ja > v:
-						swap(West)
-						if not q1:
-							wk.append(1)
-							qn += 1
-							q1 = True
-						v = measure()
-					ja = measure(North)
-					jb = measure(East)
-					if ja >= v <= jb:
-						break
-					if jb < ja:
-						swap(East)
-					else:
-						swap(North)
-		if cur == 0:
-			move(East)
-			move(East)
-			move(East)
-		elif cur == 1:
-			move(East)
-			move(East)
-			move(East)
-			move(South)
-		elif cur == 2:
-			move(East)
-			move(East)
-			move(East)
-			move(South)
-			move(South)
-		else:
-			move(East)
-			move(East)
-			move(South)
-		i_v = measure()
-		i_s = measure(South)
-		i_w = measure(West)
-		if not i_s <= i_v >= i_w:
-			if i_w > i_s:
-				swap(West)
-				i_q = i_w
-				i_w = i_v
-				i_v = i_q
-			else:
-				swap(South)
-				i_q = i_s
-				i_s = i_v
-				i_v = i_q
-		i_a = measure(East)
-		while i_a < i_v:
-			swap(East)
-			i_q = i_a
-			i_a = i_v
-			i_v = i_q
-			if not i_s <= i_v >= i_w:
-				if i_w > i_s:
-					swap(West)
-					i_q = i_w
-					i_w = i_v
-					i_v = i_q
-				else:
-					swap(South)
-					i_q = i_s
-					i_s = i_v
-					i_v = i_q
-		move(East)
-		move(South)
-		fsSW_NE()
-		e = tl + 0.9345
-		P = []
-		if get_time() < e:
-			move(West)
-			if get_time() < e:
+			spawn_drone(w4)
+			def w3():
 				move(West)
-				if get_time() < e:
-					move(North)
-				else:
-					P.append((North,))
-			else:
-				P.append((West, North,))
-		else:
-			P.append((West, West, North,))
-		wuT = tl + 0.9676
-		while get_time() < wuT:
-			pass
-		if (get_time() // WDT) - num_items(Items.Water) >= NSIG:
-			if get_entity_type() == Entities.Cactus:
-				harvest()
-			else:
-				use_item(Items.Water)
-		else:
-			use_item(Items.Water)
-		for q in P:
-			for d in q:
-				move(d)
-		hb = 0
-		while num_items(Items.Cactus) <= 0:
-			hb = get_time()
-		plant(Entities.Cactus)
-		move(North)
-		plant(Entities.Cactus)
-		if measure() < measure(South):
-			swap(South)
-		move(West)
-		plant(Entities.Cactus)
-		move(North)
-		plant(Entities.Cactus)
-		move(West)
-		plant(Entities.Cactus)
-		swap(North)
-		plant(Entities.Cactus)
-		move(South)
-		plant(Entities.Cactus)
-		move(South)
-		plant(Entities.Cactus)
-		swap(South)
-		plant(Entities.Cactus)
-		move(East)
-		move(South)
-		plant(Entities.Cactus)
-		if measure() < measure(West):
-			swap(West)
-		move(South)
-		plant(Entities.Cactus)
-		swap(South)
-		plant(Entities.Cactus)
-		move(East)
-		plant(Entities.Cactus)
-		move(South)
-		pkC(None)
-		pkC(West)
-		pkA(West, South)
-		tl = get_time()
-		fsSW_NE()
-		move(West)
-		move(North)
-		fSW_NE()
-		move(West)
-		move(North)
-		fSW_NE()
-		move(West)
-		move(North)
-		fsS_NE()
-		move(North)
-		move(North)
-		move(North)
-		wk = [3, 2, 1, 0]
-		cur = 3
-		qi = 0
-		qn = 4
-		q3 = True
-		q2 = True
-		q1 = True
-		q0 = True
-		q3 = False
-		while True:
-			v = measure()
-			ja = measure(West)
-			while ja == None:
-				ja = measure(West)
-			if ja > v:
-				swap(West)
-				if not q1:
-					wk.append(1)
-					qn += 1
-					q1 = True
-				v = measure()
-			ja = measure(North)
-			while ja == None:
-				ja = measure(North)
-			jb = measure(East)
-			while jb == None:
-				jb = measure(East)
-			if ja >= v <= jb:
-				break
-			if jb < ja:
-				swap(East)
-			else:
-				swap(North)
-			while True:
-				v = measure()
-				ja = measure(West)
-				if ja > v:
+				move(North)
+				move(North)
+				move(North)
+				move(North)
+				move(North)
+				till()
+				plant(Entities.Cactus)
+				move(East)
+				move(East)
+				move(East)
+				move(East)
+				move(East)
+				move(East)
+				move(East)
+				move(East)
+				move(East)
+				till()
+				move(East)
+				move(East)
+				till()
+				plant(Entities.Cactus)
+				move(East)
+				move(North)
+				till()
+				plant(Entities.Cactus)
+				move(South)
+				till()
+				plant(Entities.Cactus)
+				move(South)
+				till()
+				plant(Entities.Cactus)
+				move(East)
+				move(North)
+				till()
+				plant(Entities.Cactus)
+				move(South)
+				till()
+				plant(Entities.Cactus)
+				move(South)
+				till()
+				plant(Entities.Cactus)
+				move(East)
+				move(North)
+				till()
+				plant(Entities.Cactus)
+				move(South)
+				till()
+				plant(Entities.Cactus)
+				move(South)
+				till()
+				plant(Entities.Cactus)
+				move(East)
+				till()
+				plant(Entities.Cactus)
+				if measure() < measure(West):
 					swap(West)
-					if not q1:
-						wk.append(1)
-						qn += 1
-						q1 = True
-					v = measure()
-				ja = measure(North)
-				jb = measure(East)
-				if ja >= v <= jb:
-					break
-				if jb < ja:
-					swap(East)
-				else:
-					swap(North)
-			break
-		q2 = False
-		move(West)
-		move(North)
-		while True:
-			v = measure()
-			ja = measure(South)
-			while ja == None:
-				ja = measure(South)
-			if ja > v:
-				swap(South)
-				if not q1:
-					wk.append(1)
-					qn += 1
-					q1 = True
-				v = measure()
-			ja = measure(North)
-			while ja == None:
-				ja = measure(North)
-			jb = measure(East)
-			while jb == None:
-				jb = measure(East)
-			if ja >= v <= jb:
-				break
-			if jb < ja:
-				swap(East)
-			else:
-				swap(North)
-			while True:
-				v = measure()
-				ja = measure(South)
-				if ja > v:
+				move(South)
+				till()
+				plant(Entities.Cactus)
+				move(East)
+				till()
+				plant(Entities.Cactus)
+				move(South)
+				till()
+				plant(Entities.Cactus)
+				move(West)
+				till()
+				plant(Entities.Cactus)
+				move(West)
+				till()
+				plant(Entities.Cactus)
+				move(West)
+				till()
+				plant(Entities.Cactus)
+				move(North)
+				till()
+				plant(Entities.Cactus)
+				if measure() < measure(South):
 					swap(South)
-					if not q1:
-						wk.append(1)
-						qn += 1
-						q1 = True
-					v = measure()
-				ja = measure(North)
-				jb = measure(East)
-				if ja >= v <= jb:
-					break
-				if jb < ja:
+				move(West)
+				till()
+				plant(Entities.Cactus)
+				if measure() > measure(East):
 					swap(East)
-				else:
-					swap(North)
-			break
-		q1 = False
-		move(South)
-		while True:
-			v = measure()
-			ja = measure(South)
-			while ja == None:
-				ja = measure(South)
-			if ja > v:
-				swap(South)
-				if not q0:
-					wk.append(0)
-					qn += 1
-					q0 = True
-				v = measure()
-			ja = measure(North)
-			while ja == None:
-				ja = measure(North)
-			jb = measure(East)
-			while jb == None:
-				jb = measure(East)
-			if ja >= v <= jb:
-				break
-			if jb < ja:
-				swap(East)
-				if not q3:
-					wk.append(3)
-					qn += 1
-					q3 = True
-			else:
-				swap(North)
-				if not q2:
-					wk.append(2)
-					qn += 1
-					q2 = True
-			while True:
-				v = measure()
-				ja = measure(South)
-				if ja > v:
+				move(North)
+				till()
+				plant(Entities.Cactus)
+				if measure() < measure(South):
 					swap(South)
-					if not q0:
-						wk.append(0)
-						qn += 1
-						q0 = True
-					v = measure()
-				ja = measure(North)
-				jb = measure(East)
-				if ja >= v <= jb:
-					break
-				if jb < ja:
+				tl = get_time()
+				xcas(West, 0)
+				move(East)
+				move(East)
+				move(East)
+				move(South)
+				v3 = measure()
+				v1 = measure(South)
+				while v1 == None:
+					v1 = measure(South)
+				x7 = measure(North)
+				while x7 == None:
+					x7 = measure(North)
+				x5 = measure(East)
+				while x5 == None:
+					x5 = measure(East)
+				if not x7 >= v3 <= x5:
+					if x5 < x7:
+						swap(East)
+						q = x5
+						x5 = v3
+						v3 = q
+					else:
+						swap(North)
+						q = x7
+						x7 = v3
+						v3 = q
+				while v1 > v3:
+					swap(South)
+					q = v1
+					v1 = v3
+					v3 = q
+					if not x7 >= v3 <= x5:
+						if x5 < x7:
+							swap(East)
+							q = x5
+							x5 = v3
+							v3 = q
+						else:
+							swap(North)
+							q = x7
+							x7 = v3
+							v3 = q
+				move(South)
+				v0 = measure(West)
+				while v0 == None:
+					v0 = measure(West)
+				v2 = measure(East)
+				while v2 == None:
+					v2 = measure(East)
+				while True:
+					if v2 < v1:
+						swap(East)
+						q = v2
+						v2 = v1
+						v1 = q
+					elif v3 < v1 and not (x7 < v1 or x5 < v1):
+						swap(North)
+						q = v3
+						v3 = v1
+						v1 = q
+					elif v0 > v1:
+						swap(West)
+						q = v0
+						v0 = v1
+						v1 = q
+					else:
+						break
+				move(East)
+				x5 = measure(North)
+				x6 = measure(East)
+				while x6 == None:
+					x6 = measure(East)
+				if not x5 >= v2 <= x6:
+					if x6 < x5:
+						swap(East)
+						q = x6
+						x6 = v2
+						v2 = q
+					else:
+						swap(North)
+						q = x5
+						x5 = v2
+						v2 = q
+				while v1 > v2:
+					swap(West)
+					q = v1
+					v1 = v2
+					v2 = q
+					if not x5 >= v2 <= x6:
+						if x6 < x5:
+							swap(East)
+							q = x6
+							x6 = v2
+							v2 = q
+						else:
+							swap(North)
+							q = x5
+							x5 = v2
+							v2 = q
+				move(West)
+				if not v3 >= v1 <= v2:
+					if v2 < v3:
+						swap(East)
+						q = v2
+						v2 = v1
+						v1 = q
+					else:
+						swap(North)
+						q = v3
+						v3 = v1
+						v1 = q
+				while v0 > v1:
+					swap(West)
+					q = v0
+					v0 = v1
+					v1 = q
+					if not v3 >= v1 <= v2:
+						if v2 < v3:
+							swap(East)
+							q = v2
+							v2 = v1
+							v1 = q
+						else:
+							swap(North)
+							q = v3
+							v3 = v1
+							v1 = q
+				move(West)
+				x4 = measure(West)
+				while x4 == None:
+					x4 = measure(West)
+				if x4 > v0:
+					swap(West)
+					q = x4
+					x4 = v0
+					v0 = q
+				if v1 < v0:
 					swap(East)
-					if not q3:
-						wk.append(3)
-						qn += 1
-						q3 = True
-				else:
-					swap(North)
-					if not q2:
-						wk.append(2)
-						qn += 1
-						q2 = True
-			break
-		q0 = False
-		move(South)
-		while True:
-			v = measure()
-			ja = measure(South)
-			while ja == None:
-				ja = measure(South)
-			if ja > v:
-				swap(South)
-				v = measure()
-			ja = measure(North)
-			while ja == None:
-				ja = measure(North)
-			if ja >= v:
-				break
-			swap(North)
-			if not q1:
-				wk.append(1)
-				qn += 1
-				q1 = True
-			while True:
-				v = measure()
-				ja = measure(South)
-				if ja > v:
-					swap(South)
-					v = measure()
-				ja = measure(North)
-				if ja >= v:
-					break
-				swap(North)
-				if not q1:
-					wk.append(1)
-					qn += 1
-					q1 = True
-			break
-		cur = 0
-		qi = 4
-		while qi < qn:
-			cx = wk[qi]
-			qi += 1
-			if cx == 0:
-				q0 = False
-				if cur == 1:
-					move(South)
-				elif cur == 2:
-					move(South)
-					move(South)
-				elif cur == 3:
-					move(West)
-					move(South)
+					q = v1
+					v1 = v0
+					v0 = q
+					if x4 > v0:
+						swap(West)
+						q = x4
+						x4 = v0
+						v0 = q
 				cur = 0
 				while True:
-					v = measure()
-					ja = measure(South)
-					if ja > v:
-						swap(South)
-						v = measure()
-					ja = measure(North)
-					if ja >= v:
-						break
-					swap(North)
-					if not q1:
-						wk.append(1)
-						qn += 1
-						q1 = True
-			elif cx == 1:
-				q1 = False
-				if cur == 0:
-					move(North)
-				elif cur == 2:
-					move(South)
-				elif cur == 3:
-					move(West)
-				cur = 1
-				while True:
-					v = measure()
-					ja = measure(South)
-					if ja > v:
-						swap(South)
-						if not q0:
-							wk.append(0)
-							qn += 1
-							q0 = True
-						v = measure()
-					ja = measure(North)
-					jb = measure(East)
-					if ja >= v <= jb:
-						break
-					if jb < ja:
-						swap(East)
-						if not q3:
-							wk.append(3)
-							qn += 1
-							q3 = True
-					else:
-						swap(North)
-						if not q2:
-							wk.append(2)
-							qn += 1
-							q2 = True
-			elif cx == 2:
-				q2 = False
-				if cur == 0:
-					move(North)
-					move(North)
-				elif cur == 1:
-					move(North)
-				elif cur == 3:
-					move(West)
-					move(North)
-				cur = 2
-				while True:
-					v = measure()
-					ja = measure(South)
-					if ja > v:
-						swap(South)
-						if not q1:
-							wk.append(1)
-							qn += 1
-							q1 = True
-						v = measure()
-					ja = measure(North)
-					jb = measure(East)
-					if ja >= v <= jb:
-						break
-					if jb < ja:
-						swap(East)
-					else:
-						swap(North)
-			else:
-				q3 = False
-				if cur == 0:
-					move(East)
-					move(North)
-				elif cur == 1:
-					move(East)
-				elif cur == 2:
-					move(East)
-					move(South)
-				cur = 3
-				while True:
-					v = measure()
-					ja = measure(West)
-					if ja > v:
-						swap(West)
-						if not q1:
-							wk.append(1)
-							qn += 1
-							q1 = True
-						v = measure()
-					ja = measure(North)
-					jb = measure(East)
-					if ja >= v <= jb:
-						break
-					if jb < ja:
-						swap(East)
-					else:
-						swap(North)
-		if tl + 0.9676 > hb + 2.6:
-			wuT = tl + 0.9676
-			while get_time() < wuT:
-				pass
-	spawn_drone(w5)
-	def w22():
-		def w30():
-			move(South)
-			move(South)
-			move(South)
-			move(South)
-			till()
-			move(West)
-			move(West)
-			move(West)
-			move(West)
-			move(West)
-			till()
-			plant(Entities.Cactus)
-			move(North)
-			till()
-			plant(Entities.Cactus)
-			if measure() < measure(South):
-				swap(South)
-			move(West)
-			till()
-			plant(Entities.Cactus)
-			if measure() > measure(East):
-				swap(East)
-			move(North)
-			till()
-			plant(Entities.Cactus)
-			if measure() < measure(South):
-				swap(South)
-			move(West)
-			till()
-			plant(Entities.Cactus)
-			if measure() > measure(East):
-				swap(East)
-			move(North)
-			till()
-			plant(Entities.Cactus)
-			if measure() < measure(South):
-				swap(South)
-			move(West)
-			till()
-			plant(Entities.Cactus)
-			move(West)
-			till()
-			plant(Entities.Cactus)
-			move(West)
-			till()
-			plant(Entities.Cactus)
-			move(South)
-			till()
-			plant(Entities.Cactus)
-			move(East)
-			till()
-			plant(Entities.Cactus)
-			move(South)
-			till()
-			plant(Entities.Cactus)
-			move(East)
-			till()
-			plant(Entities.Cactus)
-			if measure() < measure(West):
-				swap(West)
-			move(South)
-			till()
-			plant(Entities.Cactus)
-			if measure() > measure(North):
-				swap(North)
-			move(East)
-			till()
-			plant(Entities.Cactus)
-			if measure() < measure(West):
-				swap(West)
-			move(South)
-			till()
-			plant(Entities.Cactus)
-			if measure() > measure(North):
-				swap(North)
-			move(East)
-			till()
-			plant(Entities.Cactus)
-			if measure() < measure(West):
-				swap(West)
-			move(South)
-			till()
-			plant(Entities.Cactus)
-			if measure() > measure(North):
-				swap(North)
-			move(East)
-			till()
-			plant(Entities.Cactus)
-			if measure() < measure(West):
-				swap(West)
-			move(South)
-			till()
-			plant(Entities.Cactus)
-			if measure() > measure(North):
-				swap(North)
-			move(East)
-			till()
-			plant(Entities.Cactus)
-			if measure() < measure(West):
-				swap(West)
-			move(South)
-			till()
-			plant(Entities.Cactus)
-			if measure() > measure(North):
-				swap(North)
-			move(East)
-			till()
-			plant(Entities.Cactus)
-			if measure() < measure(West):
-				swap(West)
-			move(South)
-			till()
-			plant(Entities.Cactus)
-			if measure() > measure(North):
-				swap(North)
-			tl = get_time()
-			move(West)
-			move(West)
-			move(West)
-			move(West)
-			move(West)
-			move(West)
-			move(North)
-			move(North)
-			move(North)
-			move(North)
-			move(North)
-			move(North)
-			move(North)
-			wk = [0, 1, 2, 3]
-			cur = 0
-			qi = 0
-			qn = 4
-			q0 = True
-			q1 = True
-			q2 = True
-			q3 = True
-			q0 = False
-			while True:
-				v = measure()
-				ja = measure(South)
-				while ja == None:
-					ja = measure(South)
-				jb = measure(West)
-				while jb == None:
-					jb = measure(West)
-				if not ja <= v >= jb:
-					if jb > ja:
-						swap(West)
-						v = measure()
-					else:
-						swap(South)
-						v = measure()
-				ja = measure(North)
-				while ja == None:
-					ja = measure(North)
-				if ja >= v:
-					break
-				swap(North)
-				if not q2:
-					wk.append(2)
-					qn += 1
-					q2 = True
-				while True:
-					v = measure()
-					ja = measure(South)
-					jb = measure(West)
-					if not ja <= v >= jb:
-						if jb > ja:
-							swap(West)
-							v = measure()
-						else:
-							swap(South)
-							v = measure()
-					ja = measure(North)
-					if ja >= v:
-						break
-					swap(North)
-					if not q2:
-						wk.append(2)
-						qn += 1
-						q2 = True
-				break
-			q1 = False
-			move(West)
-			move(North)
-			while True:
-				v = measure()
-				ja = measure(South)
-				while ja == None:
-					ja = measure(South)
-				jb = measure(West)
-				while jb == None:
-					jb = measure(West)
-				if not ja <= v >= jb:
-					if jb > ja:
-						swap(West)
-						v = measure()
-					else:
-						swap(South)
-						v = measure()
-				ja = measure(East)
-				while ja == None:
-					ja = measure(East)
-				if ja >= v:
-					break
-				swap(East)
-				if not q2:
-					wk.append(2)
-					qn += 1
-					q2 = True
-				while True:
-					v = measure()
-					ja = measure(South)
-					jb = measure(West)
-					if not ja <= v >= jb:
-						if jb > ja:
-							swap(West)
-							v = measure()
-						else:
-							swap(South)
-							v = measure()
-					ja = measure(East)
-					if ja >= v:
-						break
-					swap(East)
-					if not q2:
-						wk.append(2)
-						qn += 1
-						q2 = True
-				break
-			q2 = False
-			move(East)
-			while True:
-				v = measure()
-				ja = measure(South)
-				while ja == None:
-					ja = measure(South)
-				jb = measure(West)
-				while jb == None:
-					jb = measure(West)
-				if not ja <= v >= jb:
-					if jb > ja:
-						swap(West)
-						if not q1:
-							wk.append(1)
-							qn += 1
-							q1 = True
-						v = measure()
-					else:
-						swap(South)
-						if not q0:
-							wk.append(0)
-							qn += 1
-							q0 = True
-						v = measure()
-				ja = measure(East)
-				while ja == None:
-					ja = measure(East)
-				if ja >= v:
-					break
-				swap(East)
-				if not q3:
-					wk.append(3)
-					qn += 1
-					q3 = True
-				while True:
-					v = measure()
-					ja = measure(South)
-					jb = measure(West)
-					if not ja <= v >= jb:
-						if jb > ja:
-							swap(West)
-							if not q1:
-								wk.append(1)
-								qn += 1
-								q1 = True
-							v = measure()
-						else:
-							swap(South)
-							if not q0:
-								wk.append(0)
-								qn += 1
-								q0 = True
-							v = measure()
-					ja = measure(East)
-					if ja >= v:
-						break
-					swap(East)
-					if not q3:
-						wk.append(3)
-						qn += 1
-						q3 = True
-				break
-			q3 = False
-			move(East)
-			while True:
-				v = measure()
-				ja = measure(West)
-				while ja == None:
-					ja = measure(West)
-				if ja > v:
-					swap(West)
-					if not q2:
-						wk.append(2)
-						qn += 1
-						q2 = True
-					v = measure()
-				ja = measure(East)
-				while ja == None:
-					ja = measure(East)
-				if ja >= v:
-					break
-				swap(East)
-				while True:
-					v = measure()
-					ja = measure(West)
-					if ja > v:
-						swap(West)
-						if not q2:
-							wk.append(2)
-							qn += 1
-							q2 = True
-						v = measure()
-					ja = measure(East)
-					if ja >= v:
-						break
-					swap(East)
-				break
-			cur = 3
-			qi = 4
-			while qi < qn:
-				cx = wk[qi]
-				qi += 1
-				if cx == 0:
-					q0 = False
-					if cur == 1:
-						move(East)
-						move(South)
-					elif cur == 2:
-						move(South)
-					elif cur == 3:
-						move(West)
-						move(South)
-					cur = 0
-					while True:
-						v = measure()
-						ja = measure(South)
-						jb = measure(West)
-						if not ja <= v >= jb:
-							if jb > ja:
-								swap(West)
-								v = measure()
-							else:
-								swap(South)
-								v = measure()
-						ja = measure(North)
-						if ja >= v:
-							break
-						swap(North)
-						if not q2:
-							wk.append(2)
-							qn += 1
-							q2 = True
-				elif cx == 1:
-					q1 = False
+					d0 = x4 > v0 or v0 > v1
+					d1 = v0 > v1 or v1 > v3 or v1 > v2
+					d2 = v1 > v2 or v2 > x5 or v2 > x6
+					d3 = v1 > v3 or v3 > x7 or v3 > x5
 					if cur == 0:
-						move(West)
-						move(North)
-					elif cur == 2:
-						move(West)
-					elif cur == 3:
-						move(West)
-						move(West)
-					cur = 1
-					while True:
-						v = measure()
-						ja = measure(South)
-						jb = measure(West)
-						if not ja <= v >= jb:
-							if jb > ja:
-								swap(West)
-								v = measure()
-							else:
-								swap(South)
-								v = measure()
-						ja = measure(East)
-						if ja >= v:
+						if d1:
+							move(East)
+							cur = 1
+						elif d2:
+							move(East)
+							move(East)
+							cur = 2
+						elif d3:
+							move(East)
+							move(North)
+							cur = 3
+						else:
 							break
-						swap(East)
-						if not q2:
-							wk.append(2)
-							qn += 1
-							q2 = True
-				elif cx == 2:
-					q2 = False
-					if cur == 0:
-						move(North)
 					elif cur == 1:
-						move(East)
-					elif cur == 3:
-						move(West)
-					cur = 2
-					while True:
-						v = measure()
-						ja = measure(South)
-						jb = measure(West)
-						if not ja <= v >= jb:
-							if jb > ja:
-								swap(West)
-								if not q1:
-									wk.append(1)
-									qn += 1
-									q1 = True
-								v = measure()
-							else:
-								swap(South)
-								if not q0:
-									wk.append(0)
-									qn += 1
-									q0 = True
-								v = measure()
-						ja = measure(East)
-						if ja >= v:
+						if d2:
+							move(East)
+							cur = 2
+						elif d0:
+							move(West)
+							cur = 0
+						elif d3:
+							move(North)
+							cur = 3
+						else:
 							break
-						swap(East)
-						if not q3:
-							wk.append(3)
-							qn += 1
-							q3 = True
+					elif cur == 2:
+						if d1:
+							move(West)
+							cur = 1
+						elif d0:
+							move(West)
+							move(West)
+							cur = 0
+						elif d3:
+							move(West)
+							move(North)
+							cur = 3
+						else:
+							break
+					elif cur == 3:
+						if d1:
+							move(South)
+							cur = 1
+						elif d2:
+							move(East)
+							move(South)
+							cur = 2
+						elif d0:
+							move(West)
+							move(South)
+							cur = 0
+						else:
+							break
+					if cur == 0:
+						x4 = measure(West)
+						if x4 > v0:
+							swap(West)
+							q = x4
+							x4 = v0
+							v0 = q
+						if v1 < v0:
+							swap(East)
+							q = v1
+							v1 = v0
+							v0 = q
+							if x4 > v0:
+								swap(West)
+								q = x4
+								x4 = v0
+								v0 = q
+					elif cur == 1:
+						if not v3 >= v1 <= v2:
+							if v2 < v3:
+								swap(East)
+								q = v2
+								v2 = v1
+								v1 = q
+							else:
+								swap(North)
+								q = v3
+								v3 = v1
+								v1 = q
+						while v0 > v1:
+							swap(West)
+							q = v0
+							v0 = v1
+							v1 = q
+							if not v3 >= v1 <= v2:
+								if v2 < v3:
+									swap(East)
+									q = v2
+									v2 = v1
+									v1 = q
+								else:
+									swap(North)
+									q = v3
+									v3 = v1
+									v1 = q
+					elif cur == 2:
+						x5 = measure(North)
+						x6 = measure(East)
+						if not x5 >= v2 <= x6:
+							if x6 < x5:
+								swap(East)
+								q = x6
+								x6 = v2
+								v2 = q
+							else:
+								swap(North)
+								q = x5
+								x5 = v2
+								v2 = q
+						while v1 > v2:
+							swap(West)
+							q = v1
+							v1 = v2
+							v2 = q
+							if not x5 >= v2 <= x6:
+								if x6 < x5:
+									swap(East)
+									q = x6
+									x6 = v2
+									v2 = q
+								else:
+									swap(North)
+									q = x5
+									x5 = v2
+									v2 = q
+					elif cur == 3:
+						x7 = measure(North)
+						x5 = measure(East)
+						if not x7 >= v3 <= x5:
+							if x5 < x7:
+								swap(East)
+								q = x5
+								x5 = v3
+								v3 = q
+							else:
+								swap(North)
+								q = x7
+								x7 = v3
+								v3 = q
+						while v1 > v3:
+							swap(South)
+							q = v1
+							v1 = v3
+							v3 = q
+							if not x7 >= v3 <= x5:
+								if x5 < x7:
+									swap(East)
+									q = x5
+									x5 = v3
+									v3 = q
+								else:
+									swap(North)
+									q = x7
+									x7 = v3
+									v3 = q
+				if cur == 0:
+					move(North)
+					move(North)
+					move(North)
+				elif cur == 1:
+					move(West)
+					move(North)
+					move(North)
+					move(North)
+				elif cur == 2:
+					move(West)
+					move(West)
+					move(North)
+					move(North)
+					move(North)
 				else:
-					q3 = False
+					move(West)
+					move(North)
+					move(North)
+				fsSW_N()
+				move(West)
+				move(North)
+				fSW_NE()
+				move(West)
+				move(North)
+				fsSW_NE()
+				e = tl + 0.9345
+				P = []
+				if get_time() < e:
+					move(East)
+					if get_time() < e:
+						move(East)
+						if get_time() < e:
+							move(South)
+							if get_time() < e:
+								move(South)
+								if get_time() < e:
+									move(South)
+								else:
+									P.append((South,))
+							else:
+								P.append((South, South,))
+						else:
+							P.append((South, South, South,))
+					else:
+						P.append((East, South, South, South,))
+				else:
+					P.append((East, East, South, South, South,))
+				wuT = tl + 0.9676
+				while get_time() < wuT:
+					pass
+				if (get_time() // WDT) - num_items(Items.Water) >= NSIG:
+					if get_entity_type() == Entities.Cactus:
+						harvest()
+					else:
+						use_item(Items.Water)
+				else:
+					use_item(Items.Water)
+				for q in P:
+					for d in q:
+						move(d)
+				hb = 0
+				while num_items(Items.Cactus) <= 0:
+					hb = get_time()
+				plant(Entities.Cactus)
+				move(East)
+				plant(Entities.Cactus)
+				if measure() < measure(West):
+					swap(West)
+				move(South)
+				plant(Entities.Cactus)
+				move(East)
+				plant(Entities.Cactus)
+				move(South)
+				plant(Entities.Cactus)
+				swap(East)
+				plant(Entities.Cactus)
+				move(West)
+				plant(Entities.Cactus)
+				move(West)
+				plant(Entities.Cactus)
+				move(West)
+				plant(Entities.Cactus)
+				move(North)
+				plant(Entities.Cactus)
+				if measure() < measure(South):
+					swap(South)
+				move(West)
+				plant(Entities.Cactus)
+				if measure() > measure(East):
+					swap(East)
+				move(North)
+				plant(Entities.Cactus)
+				if measure() < measure(South):
+					swap(South)
+				move(West)
+				plant(Entities.Cactus)
+				if measure() > measure(East):
+					swap(East)
+				move(North)
+				plant(Entities.Cactus)
+				if measure() < measure(South):
+					swap(South)
+				move(West)
+				plant(Entities.Cactus)
+				if measure() > measure(East):
+					swap(East)
+				move(North)
+				plant(Entities.Cactus)
+				if measure() < measure(South):
+					swap(South)
+				move(West)
+				plant(Entities.Cactus)
+				if measure() > measure(East):
+					swap(East)
+				move(North)
+				plant(Entities.Cactus)
+				if measure() < measure(South):
+					swap(South)
+				move(West)
+				plant(Entities.Cactus)
+				if measure() > measure(East):
+					swap(East)
+				move(North)
+				plant(Entities.Cactus)
+				if measure() < measure(South):
+					swap(South)
+				move(West)
+				plant(Entities.Cactus)
+				if measure() > measure(East):
+					swap(East)
+				tl = get_time()
+				xcas(North, 1)
+				move(East)
+				move(East)
+				move(East)
+				move(East)
+				move(East)
+				move(East)
+				move(East)
+				move(East)
+				move(South)
+				move(South)
+				move(South)
+				move(South)
+				move(South)
+				v3 = measure()
+				v1 = measure(South)
+				while v1 == None:
+					v1 = measure(South)
+				x7 = measure(North)
+				while x7 == None:
+					x7 = measure(North)
+				x5 = measure(East)
+				while x5 == None:
+					x5 = measure(East)
+				if not x7 >= v3 <= x5:
+					if x5 < x7:
+						swap(East)
+						q = x5
+						x5 = v3
+						v3 = q
+					else:
+						swap(North)
+						q = x7
+						x7 = v3
+						v3 = q
+				while v1 > v3:
+					swap(South)
+					q = v1
+					v1 = v3
+					v3 = q
+					if not x7 >= v3 <= x5:
+						if x5 < x7:
+							swap(East)
+							q = x5
+							x5 = v3
+							v3 = q
+						else:
+							swap(North)
+							q = x7
+							x7 = v3
+							v3 = q
+				move(South)
+				v0 = measure(West)
+				while v0 == None:
+					v0 = measure(West)
+				v2 = measure(East)
+				while v2 == None:
+					v2 = measure(East)
+				while True:
+					if v2 < v1:
+						swap(East)
+						q = v2
+						v2 = v1
+						v1 = q
+					elif v3 < v1 and not (x7 < v1 or x5 < v1):
+						swap(North)
+						q = v3
+						v3 = v1
+						v1 = q
+					elif v0 > v1:
+						swap(West)
+						q = v0
+						v0 = v1
+						v1 = q
+					else:
+						break
+				move(East)
+				x5 = measure(North)
+				x6 = measure(East)
+				while x6 == None:
+					x6 = measure(East)
+				if not x5 >= v2 <= x6:
+					if x6 < x5:
+						swap(East)
+						q = x6
+						x6 = v2
+						v2 = q
+					else:
+						swap(North)
+						q = x5
+						x5 = v2
+						v2 = q
+				while v1 > v2:
+					swap(West)
+					q = v1
+					v1 = v2
+					v2 = q
+					if not x5 >= v2 <= x6:
+						if x6 < x5:
+							swap(East)
+							q = x6
+							x6 = v2
+							v2 = q
+						else:
+							swap(North)
+							q = x5
+							x5 = v2
+							v2 = q
+				move(West)
+				if not v3 >= v1 <= v2:
+					if v2 < v3:
+						swap(East)
+						q = v2
+						v2 = v1
+						v1 = q
+					else:
+						swap(North)
+						q = v3
+						v3 = v1
+						v1 = q
+				while v0 > v1:
+					swap(West)
+					q = v0
+					v0 = v1
+					v1 = q
+					if not v3 >= v1 <= v2:
+						if v2 < v3:
+							swap(East)
+							q = v2
+							v2 = v1
+							v1 = q
+						else:
+							swap(North)
+							q = v3
+							v3 = v1
+							v1 = q
+				move(West)
+				x4 = measure(West)
+				while x4 == None:
+					x4 = measure(West)
+				if x4 > v0:
+					swap(West)
+					q = x4
+					x4 = v0
+					v0 = q
+				if v1 < v0:
+					swap(East)
+					q = v1
+					v1 = v0
+					v0 = q
+					if x4 > v0:
+						swap(West)
+						q = x4
+						x4 = v0
+						v0 = q
+				cur = 0
+				while True:
+					d0 = x4 > v0 or v0 > v1
+					d1 = v0 > v1 or v1 > v3 or v1 > v2
+					d2 = v1 > v2 or v2 > x5 or v2 > x6
+					d3 = v1 > v3 or v3 > x7 or v3 > x5
 					if cur == 0:
+						if d1:
+							move(East)
+							cur = 1
+						elif d2:
+							move(East)
+							move(East)
+							cur = 2
+						elif d3:
+							move(East)
+							move(North)
+							cur = 3
+						else:
+							break
+					elif cur == 1:
+						if d0:
+							move(West)
+							cur = 0
+						elif d2:
+							move(East)
+							cur = 2
+						elif d3:
+							move(North)
+							cur = 3
+						else:
+							break
+					elif cur == 2:
+						if d1:
+							move(West)
+							cur = 1
+						elif d0:
+							move(West)
+							move(West)
+							cur = 0
+						elif d3:
+							move(West)
+							move(North)
+							cur = 3
+						else:
+							break
+					elif cur == 3:
+						if d1:
+							move(South)
+							cur = 1
+						elif d0:
+							move(West)
+							move(South)
+							cur = 0
+						elif d2:
+							move(East)
+							move(South)
+							cur = 2
+						else:
+							break
+					if cur == 0:
+						x4 = measure(West)
+						if x4 > v0:
+							swap(West)
+							q = x4
+							x4 = v0
+							v0 = q
+						if v1 < v0:
+							swap(East)
+							q = v1
+							v1 = v0
+							v0 = q
+							if x4 > v0:
+								swap(West)
+								q = x4
+								x4 = v0
+								v0 = q
+					elif cur == 1:
+						if not v3 >= v1 <= v2:
+							if v2 < v3:
+								swap(East)
+								q = v2
+								v2 = v1
+								v1 = q
+							else:
+								swap(North)
+								q = v3
+								v3 = v1
+								v1 = q
+						while v0 > v1:
+							swap(West)
+							q = v0
+							v0 = v1
+							v1 = q
+							if not v3 >= v1 <= v2:
+								if v2 < v3:
+									swap(East)
+									q = v2
+									v2 = v1
+									v1 = q
+								else:
+									swap(North)
+									q = v3
+									v3 = v1
+									v1 = q
+					elif cur == 2:
+						x5 = measure(North)
+						x6 = measure(East)
+						if not x5 >= v2 <= x6:
+							if x6 < x5:
+								swap(East)
+								q = x6
+								x6 = v2
+								v2 = q
+							else:
+								swap(North)
+								q = x5
+								x5 = v2
+								v2 = q
+						while v1 > v2:
+							swap(West)
+							q = v1
+							v1 = v2
+							v2 = q
+							if not x5 >= v2 <= x6:
+								if x6 < x5:
+									swap(East)
+									q = x6
+									x6 = v2
+									v2 = q
+								else:
+									swap(North)
+									q = x5
+									x5 = v2
+									v2 = q
+					elif cur == 3:
+						x7 = measure(North)
+						x5 = measure(East)
+						if not x7 >= v3 <= x5:
+							if x5 < x7:
+								swap(East)
+								q = x5
+								x5 = v3
+								v3 = q
+							else:
+								swap(North)
+								q = x7
+								x7 = v3
+								v3 = q
+						while v1 > v3:
+							swap(South)
+							q = v1
+							v1 = v3
+							v3 = q
+							if not x7 >= v3 <= x5:
+								if x5 < x7:
+									swap(East)
+									q = x5
+									x5 = v3
+									v3 = q
+								else:
+									swap(North)
+									q = x7
+									x7 = v3
+									v3 = q
+				if tl + 0.9676 > hb + 2.56:
+					wuT = tl + 0.9676
+					while get_time() < wuT:
+						pass
+			spawn_drone(w3)
+			move(West)
+			move(West)
+			move(West)
+			move(West)
+			move(North)
+			move(North)
+			move(North)
+			move(North)
+			till()
+			move(North)
+			till()
+			plant(Entities.Cactus)
+			move(North)
+			move(North)
+			move(North)
+			move(North)
+			move(North)
+			move(North)
+			till()
+			plant(Entities.Cactus)
+			move(East)
+			move(North)
+			till()
+			plant(Entities.Cactus)
+			move(South)
+			till()
+			plant(Entities.Cactus)
+			move(South)
+			till()
+			plant(Entities.Cactus)
+			move(East)
+			move(North)
+			till()
+			plant(Entities.Cactus)
+			move(South)
+			till()
+			plant(Entities.Cactus)
+			move(South)
+			till()
+			plant(Entities.Cactus)
+			move(East)
+			move(North)
+			till()
+			plant(Entities.Cactus)
+			move(South)
+			till()
+			plant(Entities.Cactus)
+			move(South)
+			till()
+			plant(Entities.Cactus)
+			move(South)
+			till()
+			plant(Entities.Cactus)
+			move(South)
+			till()
+			plant(Entities.Cactus)
+			move(West)
+			till()
+			plant(Entities.Cactus)
+			move(North)
+			till()
+			plant(Entities.Cactus)
+			move(West)
+			till()
+			plant(Entities.Cactus)
+			move(North)
+			till()
+			plant(Entities.Cactus)
+			if measure() < measure(South):
+				swap(South)
+			move(West)
+			till()
+			plant(Entities.Cactus)
+			move(North)
+			till()
+			plant(Entities.Cactus)
+			move(West)
+			move(South)
+			till()
+			plant(Entities.Cactus)
+			tl = get_time()
+			move(East)
+			fsW_NE()
+			move(East)
+			move(East)
+			move(South)
+			v0 = measure()
+			x5 = measure(South)
+			while x5 == None:
+				x5 = measure(South)
+			x6 = measure(West)
+			while x6 == None:
+				x6 = measure(West)
+			v2 = measure(East)
+			while v2 == None:
+				v2 = measure(East)
+			if not x5 <= v0 >= x6:
+				if x6 > x5:
+					swap(West)
+					q = x6
+					x6 = v0
+					v0 = q
+				else:
+					swap(South)
+					q = x5
+					x5 = v0
+					v0 = q
+			while v2 < v0:
+				swap(East)
+				q = v2
+				v2 = v0
+				v0 = q
+				if not x5 <= v0 >= x6:
+					if x6 > x5:
+						swap(West)
+						q = x6
+						x6 = v0
+						v0 = q
+					else:
+						swap(South)
+						q = x5
+						x5 = v0
+						v0 = q
+			move(East)
+			v1 = measure(South)
+			while v1 == None:
+				v1 = measure(South)
+			v3 = measure(North)
+			while v3 == None:
+				v3 = measure(North)
+			while True:
+				if v1 > v2:
+					swap(South)
+					q = v1
+					v1 = v2
+					v2 = q
+				elif v0 > v2 and not (x5 > v2 or x6 > v2):
+					swap(West)
+					q = v0
+					v0 = v2
+					v2 = q
+				elif v3 < v2:
+					swap(North)
+					q = v3
+					v3 = v2
+					v2 = q
+				else:
+					break
+			move(South)
+			x7 = measure(South)
+			while x7 == None:
+				x7 = measure(South)
+			x5 = measure(West)
+			if not x7 <= v1 >= x5:
+				if x5 > x7:
+					swap(West)
+					q = x5
+					x5 = v1
+					v1 = q
+				else:
+					swap(South)
+					q = x7
+					x7 = v1
+					v1 = q
+			while v2 < v1:
+				swap(North)
+				q = v2
+				v2 = v1
+				v1 = q
+				if not x7 <= v1 >= x5:
+					if x5 > x7:
+						swap(West)
+						q = x5
+						x5 = v1
+						v1 = q
+					else:
+						swap(South)
+						q = x7
+						x7 = v1
+						v1 = q
+			move(North)
+			if not v1 <= v2 >= v0:
+				if v0 > v1:
+					swap(West)
+					q = v0
+					v0 = v2
+					v2 = q
+				else:
+					swap(South)
+					q = v1
+					v1 = v2
+					v2 = q
+			while v3 < v2:
+				swap(North)
+				q = v3
+				v3 = v2
+				v2 = q
+				if not v1 <= v2 >= v0:
+					if v0 > v1:
+						swap(West)
+						q = v0
+						v0 = v2
+						v2 = q
+					else:
+						swap(South)
+						q = v1
+						v1 = v2
+						v2 = q
+			move(North)
+			v4 = measure(North)
+			while v4 == None:
+				v4 = measure(North)
+			if v2 > v3:
+				swap(South)
+				q = v2
+				v2 = v3
+				v3 = q
+			if v4 < v3:
+				swap(North)
+				q = v4
+				v4 = v3
+				v3 = q
+				if v2 > v3:
+					swap(South)
+					q = v2
+					v2 = v3
+					v3 = q
+			move(North)
+			x8 = measure(West)
+			while x8 == None:
+				x8 = measure(West)
+			x9 = measure(North)
+			while x9 == None:
+				x9 = measure(North)
+			if not v3 <= v4 >= x8:
+				if x8 > v3:
+					swap(West)
+					q = x8
+					x8 = v4
+					v4 = q
+				else:
+					swap(South)
+					q = v3
+					v3 = v4
+					v4 = q
+			while x9 < v4:
+				swap(North)
+				q = x9
+				x9 = v4
+				v4 = q
+				if not v3 <= v4 >= x8:
+					if x8 > v3:
+						swap(West)
+						q = x8
+						x8 = v4
+						v4 = q
+					else:
+						swap(South)
+						q = v3
+						v3 = v4
+						v4 = q
+			cur = 4
+			while True:
+				d0 = x5 > v0 or x6 > v0 or v0 > v2
+				d1 = x7 > v1 or x5 > v1 or v1 > v2
+				d2 = v1 > v2 or v0 > v2 or v2 > v3
+				d3 = v2 > v3 or v3 > v4
+				d4 = v3 > v4 or x8 > v4 or v4 > x9
+				if cur == 0:
+					if d2:
+						move(East)
+						cur = 2
+					elif d1:
+						move(East)
+						move(South)
+						cur = 1
+					elif d3:
 						move(East)
 						move(North)
-					elif cur == 1:
+						cur = 3
+					elif d4:
 						move(East)
-						move(East)
-					elif cur == 2:
-						move(East)
-					cur = 3
-					while True:
-						v = measure()
-						ja = measure(West)
-						if ja > v:
+						move(North)
+						move(North)
+						cur = 4
+					else:
+						break
+				elif cur == 1:
+					if d2:
+						move(North)
+						cur = 2
+					elif d0:
+						move(West)
+						move(North)
+						cur = 0
+					elif d3:
+						move(North)
+						move(North)
+						cur = 3
+					elif d4:
+						move(North)
+						move(North)
+						move(North)
+						cur = 4
+					else:
+						break
+				elif cur == 2:
+					if d1:
+						move(South)
+						cur = 1
+					elif d0:
+						move(West)
+						cur = 0
+					elif d3:
+						move(North)
+						cur = 3
+					elif d4:
+						move(North)
+						move(North)
+						cur = 4
+					else:
+						break
+				elif cur == 3:
+					if d2:
+						move(South)
+						cur = 2
+					elif d4:
+						move(North)
+						cur = 4
+					elif d1:
+						move(South)
+						move(South)
+						cur = 1
+					elif d0:
+						move(West)
+						move(South)
+						cur = 0
+					else:
+						break
+				elif cur == 4:
+					if d3:
+						move(South)
+						cur = 3
+					elif d2:
+						move(South)
+						move(South)
+						cur = 2
+					elif d1:
+						move(South)
+						move(South)
+						move(South)
+						cur = 1
+					elif d0:
+						move(West)
+						move(South)
+						move(South)
+						cur = 0
+					else:
+						break
+				if cur == 0:
+					x5 = measure(South)
+					x6 = measure(West)
+					if not x5 <= v0 >= x6:
+						if x6 > x5:
 							swap(West)
-							if not q2:
-								wk.append(2)
-								qn += 1
-								q2 = True
-							v = measure()
-						ja = measure(East)
-						if ja >= v:
-							break
+							q = x6
+							x6 = v0
+							v0 = q
+						else:
+							swap(South)
+							q = x5
+							x5 = v0
+							v0 = q
+					while v2 < v0:
 						swap(East)
-			c = cur
+						q = v2
+						v2 = v0
+						v0 = q
+						if not x5 <= v0 >= x6:
+							if x6 > x5:
+								swap(West)
+								q = x6
+								x6 = v0
+								v0 = q
+							else:
+								swap(South)
+								q = x5
+								x5 = v0
+								v0 = q
+				elif cur == 1:
+					x7 = measure(South)
+					x5 = measure(West)
+					if not x7 <= v1 >= x5:
+						if x5 > x7:
+							swap(West)
+							q = x5
+							x5 = v1
+							v1 = q
+						else:
+							swap(South)
+							q = x7
+							x7 = v1
+							v1 = q
+					while v2 < v1:
+						swap(North)
+						q = v2
+						v2 = v1
+						v1 = q
+						if not x7 <= v1 >= x5:
+							if x5 > x7:
+								swap(West)
+								q = x5
+								x5 = v1
+								v1 = q
+							else:
+								swap(South)
+								q = x7
+								x7 = v1
+								v1 = q
+				elif cur == 2:
+					if not v1 <= v2 >= v0:
+						if v0 > v1:
+							swap(West)
+							q = v0
+							v0 = v2
+							v2 = q
+						else:
+							swap(South)
+							q = v1
+							v1 = v2
+							v2 = q
+					while v3 < v2:
+						swap(North)
+						q = v3
+						v3 = v2
+						v2 = q
+						if not v1 <= v2 >= v0:
+							if v0 > v1:
+								swap(West)
+								q = v0
+								v0 = v2
+								v2 = q
+							else:
+								swap(South)
+								q = v1
+								v1 = v2
+								v2 = q
+				elif cur == 3:
+					if v2 > v3:
+						swap(South)
+						q = v2
+						v2 = v3
+						v3 = q
+					if v4 < v3:
+						swap(North)
+						q = v4
+						v4 = v3
+						v3 = q
+						if v2 > v3:
+							swap(South)
+							q = v2
+							v2 = v3
+							v3 = q
+				elif cur == 4:
+					x8 = measure(West)
+					x9 = measure(North)
+					if not v3 <= v4 >= x8:
+						if x8 > v3:
+							swap(West)
+							q = x8
+							x8 = v4
+							v4 = q
+						else:
+							swap(South)
+							q = v3
+							v3 = v4
+							v4 = q
+					while x9 < v4:
+						swap(North)
+						q = x9
+						x9 = v4
+						v4 = q
+						if not v3 <= v4 >= x8:
+							if x8 > v3:
+								swap(West)
+								q = x8
+								x8 = v4
+								v4 = q
+							else:
+								swap(South)
+								q = v3
+								v3 = v4
+								v4 = q
+			if cur == 1:
+				move(North)
+				move(North)
+				move(North)
+				move(North)
+				move(West)
+			elif cur == 2:
+				move(North)
+				move(North)
+				move(North)
+				move(West)
+			elif cur == 3:
+				move(North)
+				move(North)
+				move(West)
+			elif cur == 4:
+				move(North)
+				move(West)
+			else:
+				move(North)
+				move(North)
+				move(North)
+			fSW_NE()
+			move(West)
+			move(North)
+			fsSW_NE()
 			e = tl + 0.9345
 			P = []
-			if c == 0:
+			if get_time() < e:
+				move(South)
 				if get_time() < e:
-					move(East)
-					if get_time() < e:
-						move(East)
-						if get_time() < e:
-							move(South)
-							if get_time() < e:
-								move(South)
-								if get_time() < e:
-									move(South)
-									if get_time() < e:
-										move(South)
-										if get_time() < e:
-											move(South)
-											if get_time() < e:
-												move(South)
-											else:
-												P.append((South,))
-										else:
-											P.append((South, South,))
-									else:
-										P.append((South, South, South,))
-								else:
-									P.append((South, South, South, South,))
-							else:
-								P.append((South, South, South, South, South,))
-						else:
-							P.append((South, South, South, South, South, South,))
-					else:
-						P.append((East, South, South, South, South, South, South,))
-				else:
-					P.append((East, East, South, South, South, South, South, South,))
-			elif c == 1:
-				if get_time() < e:
-					move(East)
-					if get_time() < e:
-						move(East)
-						if get_time() < e:
-							move(East)
-							if get_time() < e:
-								move(South)
-								if get_time() < e:
-									move(South)
-									if get_time() < e:
-										move(South)
-										if get_time() < e:
-											move(South)
-											if get_time() < e:
-												move(South)
-												if get_time() < e:
-													move(South)
-													if get_time() < e:
-														move(South)
-													else:
-														P.append((South,))
-												else:
-													P.append((South, South,))
-											else:
-												P.append((South, South, South,))
-										else:
-											P.append((South, South, South, South,))
-									else:
-										P.append((South, South, South, South, South,))
-								else:
-									P.append((South, South, South, South, South, South,))
-							else:
-								P.append((South, South, South, South, South, South, South,))
-						else:
-							P.append((East, South, South, South, South, South, South, South,))
-					else:
-						P.append((East, East, South, South, South, South, South, South, South,))
-				else:
-					P.append((East, East, East, South, South, South, South, South, South, South,))
-			elif c == 2:
-				if get_time() < e:
-					move(East)
-					if get_time() < e:
-						move(East)
-						if get_time() < e:
-							move(South)
-							if get_time() < e:
-								move(South)
-								if get_time() < e:
-									move(South)
-									if get_time() < e:
-										move(South)
-										if get_time() < e:
-											move(South)
-											if get_time() < e:
-												move(South)
-												if get_time() < e:
-													move(South)
-												else:
-													P.append((South,))
-											else:
-												P.append((South, South,))
-										else:
-											P.append((South, South, South,))
-									else:
-										P.append((South, South, South, South,))
-								else:
-									P.append((South, South, South, South, South,))
-							else:
-								P.append((South, South, South, South, South, South,))
-						else:
-							P.append((South, South, South, South, South, South, South,))
-					else:
-						P.append((East, South, South, South, South, South, South, South,))
-				else:
-					P.append((East, East, South, South, South, South, South, South, South,))
-			elif c == 3:
-				if get_time() < e:
-					move(East)
+					move(South)
 					if get_time() < e:
 						move(South)
 						if get_time() < e:
@@ -13929,7 +17670,9 @@ def w0():
 					else:
 						P.append((South, South, South, South, South, South, South,))
 				else:
-					P.append((East, South, South, South, South, South, South, South,))
+					P.append((South, South, South, South, South, South, South, South,))
+			else:
+				P.append((South, South, South, South, South, South, South, South, South,))
 			wuT = tl + 0.9676
 			while get_time() < wuT:
 				pass
@@ -13947,1535 +17690,29 @@ def w0():
 			while num_items(Items.Cactus) <= 0:
 				hb = get_time()
 			plant(Entities.Cactus)
-			move(North)
-			plant(Entities.Cactus)
-			if measure() < measure(South):
-				swap(South)
-			move(West)
-			plant(Entities.Cactus)
-			if measure() > measure(East):
-				swap(East)
-			move(North)
-			plant(Entities.Cactus)
-			if measure() < measure(South):
-				swap(South)
-			move(West)
-			plant(Entities.Cactus)
-			if measure() > measure(East):
-				swap(East)
-			move(North)
-			plant(Entities.Cactus)
-			if measure() < measure(South):
-				swap(South)
-			move(West)
-			plant(Entities.Cactus)
-			if measure() > measure(East):
-				swap(East)
-			move(North)
-			plant(Entities.Cactus)
-			if measure() < measure(South):
-				swap(South)
-			move(West)
-			plant(Entities.Cactus)
-			move(North)
-			plant(Entities.Cactus)
-			move(West)
-			plant(Entities.Cactus)
-			move(North)
-			plant(Entities.Cactus)
-			move(West)
-			plant(Entities.Cactus)
-			move(North)
-			plant(Entities.Cactus)
-			move(West)
-			plant(Entities.Cactus)
-			move(West)
-			plant(Entities.Cactus)
-			move(West)
-			plant(Entities.Cactus)
-			swap(West)
-			plant(Entities.Cactus)
-			move(South)
-			plant(Entities.Cactus)
 			move(East)
 			plant(Entities.Cactus)
-			move(South)
-			tw = 0
-			if get_time() > 5.92:
-				if use_item(Items.Water, 4):
-					tw = 1
-			plant(Entities.Cactus)
-			tl = get_time()
-			if tw:
-				tl = tl - 0.0988
-			xcas(East, 1)
-			move(North)
-			wk = [0, 1, 2, 3]
-			cur = 0
-			qi = 0
-			qn = 4
-			q0 = True
-			q1 = True
-			q2 = True
-			q3 = True
-			q0 = False
-			while True:
-				v = measure()
-				ja = measure(South)
-				while ja == None:
-					ja = measure(South)
-				jb = measure(West)
-				while jb == None:
-					jb = measure(West)
-				if not ja <= v >= jb:
-					if jb > ja:
-						swap(West)
-						v = measure()
-					else:
-						swap(South)
-						v = measure()
-				ja = measure(North)
-				while ja == None:
-					ja = measure(North)
-				if ja >= v:
-					break
-				swap(North)
-				if not q2:
-					wk.append(2)
-					qn += 1
-					q2 = True
-				while True:
-					v = measure()
-					ja = measure(South)
-					jb = measure(West)
-					if not ja <= v >= jb:
-						if jb > ja:
-							swap(West)
-							v = measure()
-						else:
-							swap(South)
-							v = measure()
-					ja = measure(North)
-					if ja >= v:
-						break
-					swap(North)
-					if not q2:
-						wk.append(2)
-						qn += 1
-						q2 = True
-				break
-			q1 = False
-			move(West)
-			move(North)
-			while True:
-				v = measure()
-				ja = measure(South)
-				while ja == None:
-					ja = measure(South)
-				jb = measure(West)
-				while jb == None:
-					jb = measure(West)
-				if not ja <= v >= jb:
-					if jb > ja:
-						swap(West)
-						v = measure()
-					else:
-						swap(South)
-						v = measure()
-				ja = measure(East)
-				while ja == None:
-					ja = measure(East)
-				if ja >= v:
-					break
-				swap(East)
-				if not q2:
-					wk.append(2)
-					qn += 1
-					q2 = True
-				while True:
-					v = measure()
-					ja = measure(South)
-					jb = measure(West)
-					if not ja <= v >= jb:
-						if jb > ja:
-							swap(West)
-							v = measure()
-						else:
-							swap(South)
-							v = measure()
-					ja = measure(East)
-					if ja >= v:
-						break
-					swap(East)
-					if not q2:
-						wk.append(2)
-						qn += 1
-						q2 = True
-				break
-			q2 = False
-			move(East)
-			while True:
-				v = measure()
-				ja = measure(South)
-				while ja == None:
-					ja = measure(South)
-				jb = measure(West)
-				while jb == None:
-					jb = measure(West)
-				if not ja <= v >= jb:
-					if jb > ja:
-						swap(West)
-						if not q1:
-							wk.append(1)
-							qn += 1
-							q1 = True
-						v = measure()
-					else:
-						swap(South)
-						if not q0:
-							wk.append(0)
-							qn += 1
-							q0 = True
-						v = measure()
-				ja = measure(East)
-				while ja == None:
-					ja = measure(East)
-				if ja >= v:
-					break
-				swap(East)
-				if not q3:
-					wk.append(3)
-					qn += 1
-					q3 = True
-				while True:
-					v = measure()
-					ja = measure(South)
-					jb = measure(West)
-					if not ja <= v >= jb:
-						if jb > ja:
-							swap(West)
-							if not q1:
-								wk.append(1)
-								qn += 1
-								q1 = True
-							v = measure()
-						else:
-							swap(South)
-							if not q0:
-								wk.append(0)
-								qn += 1
-								q0 = True
-							v = measure()
-					ja = measure(East)
-					if ja >= v:
-						break
-					swap(East)
-					if not q3:
-						wk.append(3)
-						qn += 1
-						q3 = True
-				break
-			q3 = False
-			move(East)
-			while True:
-				v = measure()
-				ja = measure(West)
-				while ja == None:
-					ja = measure(West)
-				if ja > v:
-					swap(West)
-					if not q2:
-						wk.append(2)
-						qn += 1
-						q2 = True
-					v = measure()
-				ja = measure(East)
-				while ja == None:
-					ja = measure(East)
-				if ja >= v:
-					break
-				swap(East)
-				while True:
-					v = measure()
-					ja = measure(West)
-					if ja > v:
-						swap(West)
-						if not q2:
-							wk.append(2)
-							qn += 1
-							q2 = True
-						v = measure()
-					ja = measure(East)
-					if ja >= v:
-						break
-					swap(East)
-				break
-			cur = 3
-			qi = 4
-			while qi < qn:
-				cx = wk[qi]
-				qi += 1
-				if cx == 0:
-					q0 = False
-					if cur == 1:
-						move(East)
-						move(South)
-					elif cur == 2:
-						move(South)
-					elif cur == 3:
-						move(West)
-						move(South)
-					cur = 0
-					while True:
-						v = measure()
-						ja = measure(South)
-						jb = measure(West)
-						if not ja <= v >= jb:
-							if jb > ja:
-								swap(West)
-								v = measure()
-							else:
-								swap(South)
-								v = measure()
-						ja = measure(North)
-						if ja >= v:
-							break
-						swap(North)
-						if not q2:
-							wk.append(2)
-							qn += 1
-							q2 = True
-				elif cx == 1:
-					q1 = False
-					if cur == 0:
-						move(West)
-						move(North)
-					elif cur == 2:
-						move(West)
-					elif cur == 3:
-						move(West)
-						move(West)
-					cur = 1
-					while True:
-						v = measure()
-						ja = measure(South)
-						jb = measure(West)
-						if not ja <= v >= jb:
-							if jb > ja:
-								swap(West)
-								v = measure()
-							else:
-								swap(South)
-								v = measure()
-						ja = measure(East)
-						if ja >= v:
-							break
-						swap(East)
-						if not q2:
-							wk.append(2)
-							qn += 1
-							q2 = True
-				elif cx == 2:
-					q2 = False
-					if cur == 0:
-						move(North)
-					elif cur == 1:
-						move(East)
-					elif cur == 3:
-						move(West)
-					cur = 2
-					while True:
-						v = measure()
-						ja = measure(South)
-						jb = measure(West)
-						if not ja <= v >= jb:
-							if jb > ja:
-								swap(West)
-								if not q1:
-									wk.append(1)
-									qn += 1
-									q1 = True
-								v = measure()
-							else:
-								swap(South)
-								if not q0:
-									wk.append(0)
-									qn += 1
-									q0 = True
-								v = measure()
-						ja = measure(East)
-						if ja >= v:
-							break
-						swap(East)
-						if not q3:
-							wk.append(3)
-							qn += 1
-							q3 = True
-				else:
-					q3 = False
-					if cur == 0:
-						move(East)
-						move(North)
-					elif cur == 1:
-						move(East)
-						move(East)
-					elif cur == 2:
-						move(East)
-					cur = 3
-					while True:
-						v = measure()
-						ja = measure(West)
-						if ja > v:
-							swap(West)
-							if not q2:
-								wk.append(2)
-								qn += 1
-								q2 = True
-							v = measure()
-						ja = measure(East)
-						if ja >= v:
-							break
-						swap(East)
-			if cur == 1:
-				move(East)
-				move(East)
-				move(East)
-			elif cur == 2:
-				move(East)
-				move(East)
-			elif cur == 3:
-				move(East)
-			else:
-				move(East)
-				move(East)
-				move(North)
-			if measure() < measure(South):
-				swap(South)
-			move(South)
-			if measure() > measure(East):
-				swap(East)
-			move(East)
-			if measure() < measure(South):
-				swap(South)
-			move(South)
-			if measure() > measure(East):
-				swap(East)
-			move(East)
-			if measure() < measure(South):
-				swap(South)
-			move(South)
-			if measure() > measure(East):
-				swap(East)
-			if tl + 0.9676 > hb + 2.6:
-				wuT = tl + 0.9676
-				while get_time() < wuT:
-					pass
-		spawn_drone(w30)
-		move(West)
-		move(West)
-		move(West)
-		move(West)
-		move(North)
-		move(North)
-		move(North)
-		move(North)
-		move(North)
-		move(North)
-		move(North)
-		move(North)
-		move(North)
-		move(North)
-		move(North)
-		till()
-		plant(Entities.Cactus)
-		move(East)
-		move(North)
-		till()
-		plant(Entities.Cactus)
-		move(South)
-		till()
-		plant(Entities.Cactus)
-		move(South)
-		till()
-		plant(Entities.Cactus)
-		move(East)
-		move(North)
-		till()
-		plant(Entities.Cactus)
-		move(South)
-		till()
-		plant(Entities.Cactus)
-		move(South)
-		till()
-		plant(Entities.Cactus)
-		move(East)
-		move(North)
-		till()
-		plant(Entities.Cactus)
-		move(South)
-		till()
-		plant(Entities.Cactus)
-		move(South)
-		till()
-		plant(Entities.Cactus)
-		move(South)
-		till()
-		plant(Entities.Cactus)
-		move(South)
-		move(South)
-		till()
-		plant(Entities.Cactus)
-		move(North)
-		till()
-		plant(Entities.Cactus)
-		move(West)
-		till()
-		plant(Entities.Cactus)
-		move(North)
-		till()
-		plant(Entities.Cactus)
-		move(West)
-		till()
-		plant(Entities.Cactus)
-		move(North)
-		till()
-		plant(Entities.Cactus)
-		if measure() < measure(South):
-			swap(South)
-		move(West)
-		till()
-		plant(Entities.Cactus)
-		move(North)
-		till()
-		plant(Entities.Cactus)
-		move(West)
-		move(South)
-		till()
-		plant(Entities.Cactus)
-		tl = get_time()
-		move(East)
-		fsW_NE()
-		move(East)
-		move(East)
-		move(South)
-		wk = [0, 1, 2, 3, 4]
-		cur = 0
-		qi = 0
-		qn = 5
-		q0 = True
-		q1 = True
-		q2 = True
-		q3 = True
-		q4 = True
-		q0 = False
-		while True:
-			v = measure()
-			ja = measure(South)
-			while ja == None:
-				ja = measure(South)
-			jb = measure(West)
-			while jb == None:
-				jb = measure(West)
-			if not ja <= v >= jb:
-				if jb > ja:
-					swap(West)
-					v = measure()
-				else:
-					swap(South)
-					v = measure()
-			ja = measure(East)
-			while ja == None:
-				ja = measure(East)
-			if ja >= v:
-				break
-			swap(East)
-			if not q2:
-				wk.append(2)
-				qn += 1
-				q2 = True
-			while True:
-				v = measure()
-				ja = measure(South)
-				jb = measure(West)
-				if not ja <= v >= jb:
-					if jb > ja:
-						swap(West)
-						v = measure()
-					else:
-						swap(South)
-						v = measure()
-				ja = measure(East)
-				if ja >= v:
-					break
-				swap(East)
-				if not q2:
-					wk.append(2)
-					qn += 1
-					q2 = True
-			break
-		q1 = False
-		move(East)
-		move(South)
-		while True:
-			v = measure()
-			ja = measure(South)
-			while ja == None:
-				ja = measure(South)
-			jb = measure(West)
-			while jb == None:
-				jb = measure(West)
-			if not ja <= v >= jb:
-				if jb > ja:
-					swap(West)
-					v = measure()
-				else:
-					swap(South)
-					v = measure()
-			ja = measure(North)
-			while ja == None:
-				ja = measure(North)
-			if ja >= v:
-				break
-			swap(North)
-			if not q2:
-				wk.append(2)
-				qn += 1
-				q2 = True
-			while True:
-				v = measure()
-				ja = measure(South)
-				jb = measure(West)
-				if not ja <= v >= jb:
-					if jb > ja:
-						swap(West)
-						v = measure()
-					else:
-						swap(South)
-						v = measure()
-				ja = measure(North)
-				if ja >= v:
-					break
-				swap(North)
-				if not q2:
-					wk.append(2)
-					qn += 1
-					q2 = True
-			break
-		q2 = False
-		move(North)
-		while True:
-			v = measure()
-			ja = measure(South)
-			while ja == None:
-				ja = measure(South)
-			jb = measure(West)
-			while jb == None:
-				jb = measure(West)
-			if not ja <= v >= jb:
-				if jb > ja:
-					swap(West)
-					if not q0:
-						wk.append(0)
-						qn += 1
-						q0 = True
-					v = measure()
-				else:
-					swap(South)
-					if not q1:
-						wk.append(1)
-						qn += 1
-						q1 = True
-					v = measure()
-			ja = measure(North)
-			while ja == None:
-				ja = measure(North)
-			if ja >= v:
-				break
-			swap(North)
-			if not q3:
-				wk.append(3)
-				qn += 1
-				q3 = True
-			while True:
-				v = measure()
-				ja = measure(South)
-				jb = measure(West)
-				if not ja <= v >= jb:
-					if jb > ja:
-						swap(West)
-						if not q0:
-							wk.append(0)
-							qn += 1
-							q0 = True
-						v = measure()
-					else:
-						swap(South)
-						if not q1:
-							wk.append(1)
-							qn += 1
-							q1 = True
-						v = measure()
-				ja = measure(North)
-				if ja >= v:
-					break
-				swap(North)
-				if not q3:
-					wk.append(3)
-					qn += 1
-					q3 = True
-			break
-		q3 = False
-		move(North)
-		while True:
-			v = measure()
-			ja = measure(South)
-			while ja == None:
-				ja = measure(South)
-			if ja > v:
-				swap(South)
-				if not q2:
-					wk.append(2)
-					qn += 1
-					q2 = True
-				v = measure()
-			ja = measure(North)
-			while ja == None:
-				ja = measure(North)
-			if ja >= v:
-				break
-			swap(North)
-			if not q4:
-				wk.append(4)
-				qn += 1
-				q4 = True
-			while True:
-				v = measure()
-				ja = measure(South)
-				if ja > v:
-					swap(South)
-					if not q2:
-						wk.append(2)
-						qn += 1
-						q2 = True
-					v = measure()
-				ja = measure(North)
-				if ja >= v:
-					break
-				swap(North)
-				if not q4:
-					wk.append(4)
-					qn += 1
-					q4 = True
-			break
-		q4 = False
-		move(North)
-		while True:
-			v = measure()
-			ja = measure(South)
-			while ja == None:
-				ja = measure(South)
-			jb = measure(West)
-			while jb == None:
-				jb = measure(West)
-			if not ja <= v >= jb:
-				if jb > ja:
-					swap(West)
-					v = measure()
-				else:
-					swap(South)
-					if not q3:
-						wk.append(3)
-						qn += 1
-						q3 = True
-					v = measure()
-			ja = measure(North)
-			while ja == None:
-				ja = measure(North)
-			if ja >= v:
-				break
-			swap(North)
-			while True:
-				v = measure()
-				ja = measure(South)
-				jb = measure(West)
-				if not ja <= v >= jb:
-					if jb > ja:
-						swap(West)
-						v = measure()
-					else:
-						swap(South)
-						if not q3:
-							wk.append(3)
-							qn += 1
-							q3 = True
-						v = measure()
-				ja = measure(North)
-				if ja >= v:
-					break
-				swap(North)
-			break
-		cur = 4
-		qi = 5
-		while qi < qn:
-			cx = wk[qi]
-			qi += 1
-			if cx == 0:
-				q0 = False
-				if cur == 1:
-					move(West)
-					move(North)
-				elif cur == 2:
-					move(West)
-				elif cur == 3:
-					move(West)
-					move(South)
-				elif cur == 4:
-					move(West)
-					move(South)
-					move(South)
-				cur = 0
-				while True:
-					v = measure()
-					ja = measure(South)
-					jb = measure(West)
-					if not ja <= v >= jb:
-						if jb > ja:
-							swap(West)
-							v = measure()
-						else:
-							swap(South)
-							v = measure()
-					ja = measure(East)
-					if ja >= v:
-						break
-					swap(East)
-					if not q2:
-						wk.append(2)
-						qn += 1
-						q2 = True
-			elif cx == 1:
-				q1 = False
-				if cur == 0:
-					move(East)
-					move(South)
-				elif cur == 2:
-					move(South)
-				elif cur == 3:
-					move(South)
-					move(South)
-				elif cur == 4:
-					move(South)
-					move(South)
-					move(South)
-				cur = 1
-				while True:
-					v = measure()
-					ja = measure(South)
-					jb = measure(West)
-					if not ja <= v >= jb:
-						if jb > ja:
-							swap(West)
-							v = measure()
-						else:
-							swap(South)
-							v = measure()
-					ja = measure(North)
-					if ja >= v:
-						break
-					swap(North)
-					if not q2:
-						wk.append(2)
-						qn += 1
-						q2 = True
-			elif cx == 2:
-				q2 = False
-				if cur == 0:
-					move(East)
-				elif cur == 1:
-					move(North)
-				elif cur == 3:
-					move(South)
-				elif cur == 4:
-					move(South)
-					move(South)
-				cur = 2
-				while True:
-					v = measure()
-					ja = measure(South)
-					jb = measure(West)
-					if not ja <= v >= jb:
-						if jb > ja:
-							swap(West)
-							if not q0:
-								wk.append(0)
-								qn += 1
-								q0 = True
-							v = measure()
-						else:
-							swap(South)
-							if not q1:
-								wk.append(1)
-								qn += 1
-								q1 = True
-							v = measure()
-					ja = measure(North)
-					if ja >= v:
-						break
-					swap(North)
-					if not q3:
-						wk.append(3)
-						qn += 1
-						q3 = True
-			elif cx == 3:
-				q3 = False
-				if cur == 0:
-					move(East)
-					move(North)
-				elif cur == 1:
-					move(North)
-					move(North)
-				elif cur == 2:
-					move(North)
-				elif cur == 4:
-					move(South)
-				cur = 3
-				while True:
-					v = measure()
-					ja = measure(South)
-					if ja > v:
-						swap(South)
-						if not q2:
-							wk.append(2)
-							qn += 1
-							q2 = True
-						v = measure()
-					ja = measure(North)
-					if ja >= v:
-						break
-					swap(North)
-					if not q4:
-						wk.append(4)
-						qn += 1
-						q4 = True
-			else:
-				q4 = False
-				if cur == 0:
-					move(East)
-					move(North)
-					move(North)
-				elif cur == 1:
-					move(North)
-					move(North)
-					move(North)
-				elif cur == 2:
-					move(North)
-					move(North)
-				elif cur == 3:
-					move(North)
-				cur = 4
-				while True:
-					v = measure()
-					ja = measure(South)
-					jb = measure(West)
-					if not ja <= v >= jb:
-						if jb > ja:
-							swap(West)
-							v = measure()
-						else:
-							swap(South)
-							if not q3:
-								wk.append(3)
-								qn += 1
-								q3 = True
-							v = measure()
-					ja = measure(North)
-					if ja >= v:
-						break
-					swap(North)
-		if cur == 1:
-			move(North)
-			move(North)
-			move(North)
-			move(North)
-			move(West)
-		elif cur == 2:
-			move(North)
-			move(North)
-			move(North)
-			move(West)
-		elif cur == 3:
-			move(North)
-			move(North)
-			move(West)
-		elif cur == 4:
-			move(North)
-			move(West)
-		else:
-			move(North)
-			move(North)
-			move(North)
-		fSW_NE()
-		move(West)
-		move(North)
-		fsSW_NE()
-		e = tl + 0.9345
-		P = []
-		if get_time() < e:
-			move(South)
-			if get_time() < e:
-				move(South)
-				if get_time() < e:
-					move(South)
-					if get_time() < e:
-						move(South)
-						if get_time() < e:
-							move(South)
-							if get_time() < e:
-								move(South)
-								if get_time() < e:
-									move(South)
-									if get_time() < e:
-										move(South)
-										if get_time() < e:
-											move(South)
-										else:
-											P.append((South,))
-									else:
-										P.append((South, South,))
-								else:
-									P.append((South, South, South,))
-							else:
-								P.append((South, South, South, South,))
-						else:
-							P.append((South, South, South, South, South,))
-					else:
-						P.append((South, South, South, South, South, South,))
-				else:
-					P.append((South, South, South, South, South, South, South,))
-			else:
-				P.append((South, South, South, South, South, South, South, South,))
-		else:
-			P.append((South, South, South, South, South, South, South, South, South,))
-		wuT = tl + 0.9676
-		while get_time() < wuT:
-			pass
-		if (get_time() // WDT) - num_items(Items.Water) >= NSIG:
-			if get_entity_type() == Entities.Cactus:
-				harvest()
-			else:
-				use_item(Items.Water)
-		else:
-			use_item(Items.Water)
-		for q in P:
-			for d in q:
-				move(d)
-		hb = 0
-		while num_items(Items.Cactus) <= 0:
-			hb = get_time()
-		plant(Entities.Cactus)
-		move(East)
-		plant(Entities.Cactus)
-		if measure() < measure(West):
-			swap(West)
-		move(South)
-		plant(Entities.Cactus)
-		move(East)
-		plant(Entities.Cactus)
-		move(South)
-		plant(Entities.Cactus)
-		move(West)
-		plant(Entities.Cactus)
-		move(West)
-		plant(Entities.Cactus)
-		move(West)
-		plant(Entities.Cactus)
-		move(North)
-		plant(Entities.Cactus)
-		if measure() < measure(South):
-			swap(South)
-		move(West)
-		plant(Entities.Cactus)
-		move(North)
-		plant(Entities.Cactus)
-		move(West)
-		plant(Entities.Cactus)
-		swap(South)
-		pkB(None)
-		pkB(East)
-		pkA(East, North)
-		move(West)
-		plant(Entities.Cactus)
-		tl = get_time()
-		move(East)
-		fsSW_NE()
-		move(East)
-		move(South)
-		fSW_NE()
-		move(East)
-		move(South)
-		fSW_NE()
-		move(East)
-		move(South)
-		fsW_NE()
-		move(East)
-		move(East)
-		move(East)
-		wk = [3, 2, 1, 0]
-		cur = 3
-		qi = 0
-		qn = 4
-		q3 = True
-		q2 = True
-		q1 = True
-		q0 = True
-		q3 = False
-		while True:
-			v = measure()
-			ja = measure(South)
-			while ja == None:
-				ja = measure(South)
-			if ja > v:
-				swap(South)
-				if not q1:
-					wk.append(1)
-					qn += 1
-					q1 = True
-				v = measure()
-			ja = measure(North)
-			while ja == None:
-				ja = measure(North)
-			jb = measure(East)
-			while jb == None:
-				jb = measure(East)
-			if ja >= v <= jb:
-				break
-			if jb < ja:
-				swap(East)
-			else:
-				swap(North)
-			while True:
-				v = measure()
-				ja = measure(South)
-				if ja > v:
-					swap(South)
-					if not q1:
-						wk.append(1)
-						qn += 1
-						q1 = True
-					v = measure()
-				ja = measure(North)
-				jb = measure(East)
-				if ja >= v <= jb:
-					break
-				if jb < ja:
-					swap(East)
-				else:
-					swap(North)
-			break
-		q2 = False
-		move(East)
-		move(South)
-		while True:
-			v = measure()
-			ja = measure(West)
-			while ja == None:
-				ja = measure(West)
-			if ja > v:
+			if measure() < measure(West):
 				swap(West)
-				if not q1:
-					wk.append(1)
-					qn += 1
-					q1 = True
-				v = measure()
-			ja = measure(North)
-			while ja == None:
-				ja = measure(North)
-			if ja >= v:
-				break
-			swap(North)
-			while True:
-				v = measure()
-				ja = measure(West)
-				if ja > v:
-					swap(West)
-					if not q1:
-						wk.append(1)
-						qn += 1
-						q1 = True
-					v = measure()
-				ja = measure(North)
-				if ja >= v:
-					break
-				swap(North)
-			break
-		q1 = False
-		move(West)
-		while True:
-			v = measure()
-			ja = measure(West)
-			while ja == None:
-				ja = measure(West)
-			if ja > v:
-				swap(West)
-				if not q0:
-					wk.append(0)
-					qn += 1
-					q0 = True
-				v = measure()
-			ja = measure(North)
-			while ja == None:
-				ja = measure(North)
-			jb = measure(East)
-			while jb == None:
-				jb = measure(East)
-			if ja >= v <= jb:
-				break
-			if jb < ja:
-				swap(East)
-				if not q2:
-					wk.append(2)
-					qn += 1
-					q2 = True
-			else:
-				swap(North)
-				if not q3:
-					wk.append(3)
-					qn += 1
-					q3 = True
-			while True:
-				v = measure()
-				ja = measure(West)
-				if ja > v:
-					swap(West)
-					if not q0:
-						wk.append(0)
-						qn += 1
-						q0 = True
-					v = measure()
-				ja = measure(North)
-				jb = measure(East)
-				if ja >= v <= jb:
-					break
-				if jb < ja:
-					swap(East)
-					if not q2:
-						wk.append(2)
-						qn += 1
-						q2 = True
-				else:
-					swap(North)
-					if not q3:
-						wk.append(3)
-						qn += 1
-						q3 = True
-			break
-		q0 = False
-		move(West)
-		while True:
-			v = measure()
-			ja = measure(West)
-			while ja == None:
-				ja = measure(West)
-			if ja > v:
-				swap(West)
-				v = measure()
-			ja = measure(East)
-			while ja == None:
-				ja = measure(East)
-			if ja >= v:
-				break
-			swap(East)
-			if not q1:
-				wk.append(1)
-				qn += 1
-				q1 = True
-			while True:
-				v = measure()
-				ja = measure(West)
-				if ja > v:
-					swap(West)
-					v = measure()
-				ja = measure(East)
-				if ja >= v:
-					break
-				swap(East)
-				if not q1:
-					wk.append(1)
-					qn += 1
-					q1 = True
-			break
-		cur = 0
-		qi = 4
-		while qi < qn:
-			cx = wk[qi]
-			qi += 1
-			if cx == 0:
-				q0 = False
-				if cur == 1:
-					move(West)
-				elif cur == 2:
-					move(West)
-					move(West)
-				elif cur == 3:
-					move(West)
-					move(South)
-				cur = 0
-				while True:
-					v = measure()
-					ja = measure(West)
-					if ja > v:
-						swap(West)
-						v = measure()
-					ja = measure(East)
-					if ja >= v:
-						break
-					swap(East)
-					if not q1:
-						wk.append(1)
-						qn += 1
-						q1 = True
-			elif cx == 1:
-				q1 = False
-				if cur == 0:
-					move(East)
-				elif cur == 2:
-					move(West)
-				elif cur == 3:
-					move(South)
-				cur = 1
-				while True:
-					v = measure()
-					ja = measure(West)
-					if ja > v:
-						swap(West)
-						if not q0:
-							wk.append(0)
-							qn += 1
-							q0 = True
-						v = measure()
-					ja = measure(North)
-					jb = measure(East)
-					if ja >= v <= jb:
-						break
-					if jb < ja:
-						swap(East)
-						if not q2:
-							wk.append(2)
-							qn += 1
-							q2 = True
-					else:
-						swap(North)
-						if not q3:
-							wk.append(3)
-							qn += 1
-							q3 = True
-			elif cx == 2:
-				q2 = False
-				if cur == 0:
-					move(East)
-					move(East)
-				elif cur == 1:
-					move(East)
-				elif cur == 3:
-					move(East)
-					move(South)
-				cur = 2
-				while True:
-					v = measure()
-					ja = measure(West)
-					if ja > v:
-						swap(West)
-						if not q1:
-							wk.append(1)
-							qn += 1
-							q1 = True
-						v = measure()
-					ja = measure(North)
-					if ja >= v:
-						break
-					swap(North)
-			else:
-				q3 = False
-				if cur == 0:
-					move(East)
-					move(North)
-				elif cur == 1:
-					move(North)
-				elif cur == 2:
-					move(West)
-					move(North)
-				cur = 3
-				while True:
-					v = measure()
-					ja = measure(South)
-					if ja > v:
-						swap(South)
-						if not q1:
-							wk.append(1)
-							qn += 1
-							q1 = True
-						v = measure()
-					ja = measure(North)
-					jb = measure(East)
-					if ja >= v <= jb:
-						break
-					if jb < ja:
-						swap(East)
-					else:
-						swap(North)
-		if tl + 0.9676 > hb + 2.6:
-			wuT = tl + 0.9676
-			while get_time() < wuT:
-				pass
-	spawn_drone(w22)
-	def w2():
-		def w17():
-			move(East)
-			move(East)
-			move(East)
-			move(East)
-			move(East)
-			move(East)
 			move(South)
-			move(South)
-			till()
-			move(East)
-			move(South)
-			till()
-			move(East)
-			move(South)
-			till()
-			move(South)
-			till()
-			move(South)
-			move(South)
-			till()
-			plant(Entities.Cactus)
-			move(South)
-			till()
-			plant(Entities.Cactus)
-			move(South)
-			till()
 			plant(Entities.Cactus)
 			move(East)
-			move(North)
-			till()
 			plant(Entities.Cactus)
 			move(South)
-			till()
 			plant(Entities.Cactus)
-			move(South)
-			till()
-			plant(Entities.Cactus)
-			move(East)
-			move(North)
-			till()
-			plant(Entities.Cactus)
-			move(South)
-			till()
-			plant(Entities.Cactus)
-			move(South)
-			till()
-			plant(Entities.Cactus)
-			move(East)
-			move(North)
-			till()
-			plant(Entities.Cactus)
-			move(South)
-			till()
-			plant(Entities.Cactus)
-			move(South)
-			till()
-			plant(Entities.Cactus)
-			move(East)
-			move(North)
-			till()
-			plant(Entities.Cactus)
-			move(South)
-			till()
-			plant(Entities.Cactus)
-			move(South)
-			till()
-			plant(Entities.Cactus)
-			move(East)
-			move(North)
-			till()
-			plant(Entities.Cactus)
-			move(South)
-			till()
-			plant(Entities.Cactus)
-			move(South)
-			till()
-			plant(Entities.Cactus)
-			move(East)
-			move(North)
-			till()
-			plant(Entities.Cactus)
-			move(South)
-			till()
-			plant(Entities.Cactus)
-			move(South)
-			till()
-			plant(Entities.Cactus)
-			tl = get_time()
-			move(North)
-			fsSW_NE()
 			move(West)
-			move(North)
-			fSW_NE()
+			plant(Entities.Cactus)
 			move(West)
-			move(North)
-			fSW_NE()
+			plant(Entities.Cactus)
 			move(West)
+			plant(Entities.Cactus)
 			move(North)
-			fSW_NE()
+			plant(Entities.Cactus)
+			if measure() < measure(South):
+				swap(South)
 			move(West)
+			plant(Entities.Cactus)
 			move(North)
-			fSW_NE()
-			move(West)
-			move(North)
-			fSW_NE()
-			move(West)
-			move(North)
-			fsSW_NE()
-			e = tl + 0.9345
-			P = []
-			if get_time() < e:
-				move(East)
-				if get_time() < e:
-					move(North)
-					if get_time() < e:
-						move(North)
-						if get_time() < e:
-							move(North)
-							if get_time() < e:
-								move(North)
-							else:
-								P.append((North,))
-						else:
-							P.append((North, North,))
-					else:
-						P.append((North, North, North,))
-				else:
-					P.append((North, North, North, North,))
-			else:
-				P.append((East, North, North, North, North,))
-			wuT = tl + 0.9676
-			while get_time() < wuT:
-				pass
-			if (get_time() // WDT) - num_items(Items.Water) >= NSIG:
-				if get_entity_type() == Entities.Cactus:
-					harvest()
-				else:
-					use_item(Items.Water)
-			else:
-				use_item(Items.Water)
-			for q in P:
-				for d in q:
-					move(d)
-			hb = 0
-			while num_items(Items.Cactus) <= 0:
-				hb = get_time()
 			plant(Entities.Cactus)
 			move(West)
 			plant(Entities.Cactus)
@@ -15485,970 +17722,433 @@ def w0():
 			pkA(East, North)
 			move(West)
 			plant(Entities.Cactus)
-			move(North)
-			plant(Entities.Cactus)
-			move(West)
-			plant(Entities.Cactus)
-			move(West)
-			plant(Entities.Cactus)
-			move(West)
-			plant(Entities.Cactus)
-			swap(West)
-			plant(Entities.Cactus)
-			move(South)
-			plant(Entities.Cactus)
-			move(East)
-			plant(Entities.Cactus)
-			move(South)
-			tw = 0
-			if get_time() > 5.92:
-				if use_item(Items.Water, 4):
-					tw = 1
-			plant(Entities.Cactus)
 			tl = get_time()
-			if tw:
-				tl = tl - 0.0988
-			xcas(East, 1)
-			move(North)
-			wk = [0, 1, 2, 3, 4]
-			cur = 0
-			qi = 0
-			qn = 5
-			q0 = True
-			q1 = True
-			q2 = True
-			q3 = True
-			q4 = True
-			q0 = False
-			while True:
-				v = measure()
-				ja = measure(South)
-				while ja == None:
-					ja = measure(South)
-				jb = measure(West)
-				while jb == None:
-					jb = measure(West)
-				if not ja <= v >= jb:
-					if jb > ja:
-						swap(West)
-						v = measure()
-					else:
-						swap(South)
-						v = measure()
-				ja = measure(North)
-				while ja == None:
-					ja = measure(North)
-				if ja >= v:
-					break
-				swap(North)
-				if not q2:
-					wk.append(2)
-					qn += 1
-					q2 = True
-				while True:
-					v = measure()
-					ja = measure(South)
-					jb = measure(West)
-					if not ja <= v >= jb:
-						if jb > ja:
-							swap(West)
-							v = measure()
-						else:
-							swap(South)
-							v = measure()
-					ja = measure(North)
-					if ja >= v:
-						break
-					swap(North)
-					if not q2:
-						wk.append(2)
-						qn += 1
-						q2 = True
-				break
-			q1 = False
-			move(West)
-			move(North)
-			while True:
-				v = measure()
-				ja = measure(South)
-				while ja == None:
-					ja = measure(South)
-				jb = measure(West)
-				while jb == None:
-					jb = measure(West)
-				if not ja <= v >= jb:
-					if jb > ja:
-						swap(West)
-						v = measure()
-					else:
-						swap(South)
-						v = measure()
-				ja = measure(East)
-				while ja == None:
-					ja = measure(East)
-				if ja >= v:
-					break
-				swap(East)
-				if not q2:
-					wk.append(2)
-					qn += 1
-					q2 = True
-				while True:
-					v = measure()
-					ja = measure(South)
-					jb = measure(West)
-					if not ja <= v >= jb:
-						if jb > ja:
-							swap(West)
-							v = measure()
-						else:
-							swap(South)
-							v = measure()
-					ja = measure(East)
-					if ja >= v:
-						break
-					swap(East)
-					if not q2:
-						wk.append(2)
-						qn += 1
-						q2 = True
-				break
-			q2 = False
 			move(East)
-			while True:
-				v = measure()
-				ja = measure(South)
-				while ja == None:
-					ja = measure(South)
-				jb = measure(West)
-				while jb == None:
-					jb = measure(West)
-				if not ja <= v >= jb:
-					if jb > ja:
-						swap(West)
-						if not q1:
-							wk.append(1)
-							qn += 1
-							q1 = True
-						v = measure()
-					else:
-						swap(South)
-						if not q0:
-							wk.append(0)
-							qn += 1
-							q0 = True
-						v = measure()
-				ja = measure(East)
-				while ja == None:
-					ja = measure(East)
-				if ja >= v:
-					break
-				swap(East)
-				if not q3:
-					wk.append(3)
-					qn += 1
-					q3 = True
-				while True:
-					v = measure()
-					ja = measure(South)
-					jb = measure(West)
-					if not ja <= v >= jb:
-						if jb > ja:
-							swap(West)
-							if not q1:
-								wk.append(1)
-								qn += 1
-								q1 = True
-							v = measure()
-						else:
-							swap(South)
-							if not q0:
-								wk.append(0)
-								qn += 1
-								q0 = True
-							v = measure()
-					ja = measure(East)
-					if ja >= v:
-						break
-					swap(East)
-					if not q3:
-						wk.append(3)
-						qn += 1
-						q3 = True
-				break
-			q3 = False
-			move(East)
-			while True:
-				v = measure()
-				ja = measure(West)
-				while ja == None:
-					ja = measure(West)
-				if ja > v:
-					swap(West)
-					if not q2:
-						wk.append(2)
-						qn += 1
-						q2 = True
-					v = measure()
-				ja = measure(East)
-				while ja == None:
-					ja = measure(East)
-				if ja >= v:
-					break
-				swap(East)
-				if not q4:
-					wk.append(4)
-					qn += 1
-					q4 = True
-				while True:
-					v = measure()
-					ja = measure(West)
-					if ja > v:
-						swap(West)
-						if not q2:
-							wk.append(2)
-							qn += 1
-							q2 = True
-						v = measure()
-					ja = measure(East)
-					if ja >= v:
-						break
-					swap(East)
-					if not q4:
-						wk.append(4)
-						qn += 1
-						q4 = True
-				break
-			q4 = False
-			move(East)
-			while True:
-				v = measure()
-				ja = measure(South)
-				while ja == None:
-					ja = measure(South)
-				jb = measure(West)
-				while jb == None:
-					jb = measure(West)
-				if not ja <= v >= jb:
-					if jb > ja:
-						swap(West)
-						if not q3:
-							wk.append(3)
-							qn += 1
-							q3 = True
-						v = measure()
-					else:
-						swap(South)
-						v = measure()
-				ja = measure(East)
-				while ja == None:
-					ja = measure(East)
-				if ja >= v:
-					break
-				swap(East)
-				while True:
-					v = measure()
-					ja = measure(South)
-					jb = measure(West)
-					if not ja <= v >= jb:
-						if jb > ja:
-							swap(West)
-							if not q3:
-								wk.append(3)
-								qn += 1
-								q3 = True
-							v = measure()
-						else:
-							swap(South)
-							v = measure()
-					ja = measure(East)
-					if ja >= v:
-						break
-					swap(East)
-				break
-			cur = 4
-			qi = 5
-			while qi < qn:
-				cx = wk[qi]
-				qi += 1
-				if cx == 0:
-					q0 = False
-					if cur == 1:
-						move(East)
-						move(South)
-					elif cur == 2:
-						move(South)
-					elif cur == 3:
-						move(West)
-						move(South)
-					elif cur == 4:
-						move(West)
-						move(West)
-						move(South)
-					cur = 0
-					while True:
-						v = measure()
-						ja = measure(South)
-						jb = measure(West)
-						if not ja <= v >= jb:
-							if jb > ja:
-								swap(West)
-								v = measure()
-							else:
-								swap(South)
-								v = measure()
-						ja = measure(North)
-						if ja >= v:
-							break
-						swap(North)
-						if not q2:
-							wk.append(2)
-							qn += 1
-							q2 = True
-				elif cx == 1:
-					q1 = False
-					if cur == 0:
-						move(West)
-						move(North)
-					elif cur == 2:
-						move(West)
-					elif cur == 3:
-						move(West)
-						move(West)
-					elif cur == 4:
-						move(West)
-						move(West)
-						move(West)
-					cur = 1
-					while True:
-						v = measure()
-						ja = measure(South)
-						jb = measure(West)
-						if not ja <= v >= jb:
-							if jb > ja:
-								swap(West)
-								v = measure()
-							else:
-								swap(South)
-								v = measure()
-						ja = measure(East)
-						if ja >= v:
-							break
-						swap(East)
-						if not q2:
-							wk.append(2)
-							qn += 1
-							q2 = True
-				elif cx == 2:
-					q2 = False
-					if cur == 0:
-						move(North)
-					elif cur == 1:
-						move(East)
-					elif cur == 3:
-						move(West)
-					elif cur == 4:
-						move(West)
-						move(West)
-					cur = 2
-					while True:
-						v = measure()
-						ja = measure(South)
-						jb = measure(West)
-						if not ja <= v >= jb:
-							if jb > ja:
-								swap(West)
-								if not q1:
-									wk.append(1)
-									qn += 1
-									q1 = True
-								v = measure()
-							else:
-								swap(South)
-								if not q0:
-									wk.append(0)
-									qn += 1
-									q0 = True
-								v = measure()
-						ja = measure(East)
-						if ja >= v:
-							break
-						swap(East)
-						if not q3:
-							wk.append(3)
-							qn += 1
-							q3 = True
-				elif cx == 3:
-					q3 = False
-					if cur == 0:
-						move(East)
-						move(North)
-					elif cur == 1:
-						move(East)
-						move(East)
-					elif cur == 2:
-						move(East)
-					elif cur == 4:
-						move(West)
-					cur = 3
-					while True:
-						v = measure()
-						ja = measure(West)
-						if ja > v:
-							swap(West)
-							if not q2:
-								wk.append(2)
-								qn += 1
-								q2 = True
-							v = measure()
-						ja = measure(East)
-						if ja >= v:
-							break
-						swap(East)
-						if not q4:
-							wk.append(4)
-							qn += 1
-							q4 = True
-				else:
-					q4 = False
-					if cur == 0:
-						move(East)
-						move(East)
-						move(North)
-					elif cur == 1:
-						move(East)
-						move(East)
-						move(East)
-					elif cur == 2:
-						move(East)
-						move(East)
-					elif cur == 3:
-						move(East)
-					cur = 4
-					while True:
-						v = measure()
-						ja = measure(South)
-						jb = measure(West)
-						if not ja <= v >= jb:
-							if jb > ja:
-								swap(West)
-								if not q3:
-									wk.append(3)
-									qn += 1
-									q3 = True
-								v = measure()
-							else:
-								swap(South)
-								v = measure()
-						ja = measure(East)
-						if ja >= v:
-							break
-						swap(East)
-			if cur == 1:
-				move(East)
-				move(East)
-				move(East)
-				move(East)
-				move(South)
-			elif cur == 2:
-				move(East)
-				move(East)
-				move(East)
-				move(South)
-			elif cur == 3:
-				move(East)
-				move(East)
-				move(South)
-			elif cur == 4:
-				move(East)
-				move(South)
-			else:
-				move(East)
-				move(East)
-				move(East)
 			fsSW_NE()
 			move(East)
 			move(South)
 			fSW_NE()
 			move(East)
 			move(South)
-			fsSW_NE()
-			if tl + 0.9676 > hb + 2.6:
+			fSW_NE()
+			move(East)
+			move(South)
+			fsW_NE()
+			move(East)
+			move(East)
+			move(East)
+			v3 = measure()
+			v1 = measure(South)
+			while v1 == None:
+				v1 = measure(South)
+			x6 = measure(North)
+			while x6 == None:
+				x6 = measure(North)
+			x5 = measure(East)
+			while x5 == None:
+				x5 = measure(East)
+			if not x6 >= v3 <= x5:
+				if x5 < x6:
+					swap(East)
+					q = x5
+					x5 = v3
+					v3 = q
+				else:
+					swap(North)
+					q = x6
+					x6 = v3
+					v3 = q
+			while v1 > v3:
+				swap(South)
+				q = v1
+				v1 = v3
+				v3 = q
+				if not x6 >= v3 <= x5:
+					if x5 < x6:
+						swap(East)
+						q = x5
+						x5 = v3
+						v3 = q
+					else:
+						swap(North)
+						q = x6
+						x6 = v3
+						v3 = q
+			move(South)
+			v0 = measure(West)
+			while v0 == None:
+				v0 = measure(West)
+			v2 = measure(East)
+			while v2 == None:
+				v2 = measure(East)
+			while True:
+				if v2 < v1:
+					swap(East)
+					q = v2
+					v2 = v1
+					v1 = q
+				elif v3 < v1 and not (x6 < v1 or x5 < v1):
+					swap(North)
+					q = v3
+					v3 = v1
+					v1 = q
+				elif v0 > v1:
+					swap(West)
+					q = v0
+					v0 = v1
+					v1 = q
+				else:
+					break
+			move(East)
+			x5 = measure(North)
+			if v1 > v2:
+				swap(West)
+				q = v1
+				v1 = v2
+				v2 = q
+			if x5 < v2:
+				swap(North)
+				q = x5
+				x5 = v2
+				v2 = q
+				if v1 > v2:
+					swap(West)
+					q = v1
+					v1 = v2
+					v2 = q
+			move(West)
+			if not v3 >= v1 <= v2:
+				if v2 < v3:
+					swap(East)
+					q = v2
+					v2 = v1
+					v1 = q
+				else:
+					swap(North)
+					q = v3
+					v3 = v1
+					v1 = q
+			while v0 > v1:
+				swap(West)
+				q = v0
+				v0 = v1
+				v1 = q
+				if not v3 >= v1 <= v2:
+					if v2 < v3:
+						swap(East)
+						q = v2
+						v2 = v1
+						v1 = q
+					else:
+						swap(North)
+						q = v3
+						v3 = v1
+						v1 = q
+			move(West)
+			x4 = measure(West)
+			while x4 == None:
+				x4 = measure(West)
+			if x4 > v0:
+				swap(West)
+				q = x4
+				x4 = v0
+				v0 = q
+			if v1 < v0:
+				swap(East)
+				q = v1
+				v1 = v0
+				v0 = q
+				if x4 > v0:
+					swap(West)
+					q = x4
+					x4 = v0
+					v0 = q
+			cur = 0
+			while True:
+				d0 = x4 > v0 or v0 > v1
+				d1 = v0 > v1 or v1 > v3 or v1 > v2
+				d2 = v1 > v2 or v2 > x5
+				d3 = v1 > v3 or v3 > x6 or v3 > x5
+				if cur == 0:
+					if d1:
+						move(East)
+						cur = 1
+					elif d2:
+						move(East)
+						move(East)
+						cur = 2
+					elif d3:
+						move(East)
+						move(North)
+						cur = 3
+					else:
+						break
+				elif cur == 1:
+					if d0:
+						move(West)
+						cur = 0
+					elif d2:
+						move(East)
+						cur = 2
+					elif d3:
+						move(North)
+						cur = 3
+					else:
+						break
+				elif cur == 2:
+					if d1:
+						move(West)
+						cur = 1
+					elif d0:
+						move(West)
+						move(West)
+						cur = 0
+					elif d3:
+						move(West)
+						move(North)
+						cur = 3
+					else:
+						break
+				elif cur == 3:
+					if d1:
+						move(South)
+						cur = 1
+					elif d0:
+						move(West)
+						move(South)
+						cur = 0
+					elif d2:
+						move(East)
+						move(South)
+						cur = 2
+					else:
+						break
+				if cur == 0:
+					x4 = measure(West)
+					if x4 > v0:
+						swap(West)
+						q = x4
+						x4 = v0
+						v0 = q
+					if v1 < v0:
+						swap(East)
+						q = v1
+						v1 = v0
+						v0 = q
+						if x4 > v0:
+							swap(West)
+							q = x4
+							x4 = v0
+							v0 = q
+				elif cur == 1:
+					if not v3 >= v1 <= v2:
+						if v2 < v3:
+							swap(East)
+							q = v2
+							v2 = v1
+							v1 = q
+						else:
+							swap(North)
+							q = v3
+							v3 = v1
+							v1 = q
+					while v0 > v1:
+						swap(West)
+						q = v0
+						v0 = v1
+						v1 = q
+						if not v3 >= v1 <= v2:
+							if v2 < v3:
+								swap(East)
+								q = v2
+								v2 = v1
+								v1 = q
+							else:
+								swap(North)
+								q = v3
+								v3 = v1
+								v1 = q
+				elif cur == 2:
+					x5 = measure(North)
+					if v1 > v2:
+						swap(West)
+						q = v1
+						v1 = v2
+						v2 = q
+					if x5 < v2:
+						swap(North)
+						q = x5
+						x5 = v2
+						v2 = q
+						if v1 > v2:
+							swap(West)
+							q = v1
+							v1 = v2
+							v2 = q
+				elif cur == 3:
+					x6 = measure(North)
+					x5 = measure(East)
+					if not x6 >= v3 <= x5:
+						if x5 < x6:
+							swap(East)
+							q = x5
+							x5 = v3
+							v3 = q
+						else:
+							swap(North)
+							q = x6
+							x6 = v3
+							v3 = q
+					while v1 > v3:
+						swap(South)
+						q = v1
+						v1 = v3
+						v3 = q
+						if not x6 >= v3 <= x5:
+							if x5 < x6:
+								swap(East)
+								q = x5
+								x5 = v3
+								v3 = q
+							else:
+								swap(North)
+								q = x6
+								x6 = v3
+								v3 = q
+			if tl + 0.9676 > hb + 2.56:
 				wuT = tl + 0.9676
 				while get_time() < wuT:
 					pass
-		spawn_drone(w17)
+		spawn_drone(w22)
 		move(East)
+		move(South)
+		move(South)
+		move(South)
+		move(South)
+		move(South)
+		move(South)
+		move(South)
+		move(South)
+		move(South)
+		move(South)
+		till()
+		plant(Entities.Cactus)
 		move(East)
-		move(East)
-		move(East)
-		move(East)
-		move(East)
-		move(East)
-		move(East)
-		move(East)
-		move(East)
-		move(North)
-		move(North)
-		till()
-		plant(Entities.Cactus)
-		move(North)
-		till()
-		plant(Entities.Cactus)
-		if measure() < measure(South):
-			swap(South)
-		move(West)
-		till()
-		plant(Entities.Cactus)
-		if measure() > measure(East):
-			swap(East)
-		move(North)
-		till()
-		plant(Entities.Cactus)
-		if measure() < measure(South):
-			swap(South)
-		move(West)
-		till()
-		plant(Entities.Cactus)
-		if measure() > measure(East):
-			swap(East)
-		move(North)
-		till()
-		plant(Entities.Cactus)
-		if measure() < measure(South):
-			swap(South)
-		move(West)
-		plant(Entities.Cactus)
-		if measure() > measure(East):
-			swap(East)
-		move(North)
-		till()
-		plant(Entities.Cactus)
-		if measure() < measure(South):
-			swap(South)
-		move(West)
-		till()
-		plant(Entities.Cactus)
-		if measure() > measure(East):
-			swap(East)
-		move(North)
-		till()
-		plant(Entities.Cactus)
-		if measure() < measure(South):
-			swap(South)
-		move(West)
-		till()
-		plant(Entities.Cactus)
-		if measure() > measure(East):
-			swap(East)
-		move(North)
-		plant(Entities.Cactus)
-		if measure() < measure(South):
-			swap(South)
-		move(West)
-		plant(Entities.Cactus)
-		if measure() > measure(East):
-			swap(East)
-		move(North)
-		till()
-		plant(Entities.Cactus)
-		move(West)
-		till()
-		plant(Entities.Cactus)
-		move(North)
-		till()
-		plant(Entities.Cactus)
-		move(West)
-		till()
-		plant(Entities.Cactus)
-		move(North)
-		till()
-		plant(Entities.Cactus)
-		move(West)
-		till()
-		plant(Entities.Cactus)
-		move(North)
-		till()
-		plant(Entities.Cactus)
-		move(West)
-		plant(Entities.Cactus)
 		move(North)
 		till()
 		plant(Entities.Cactus)
 		move(South)
-		move(South)
 		plant(Entities.Cactus)
 		move(South)
+		till()
+		plant(Entities.Cactus)
+		move(East)
+		till()
+		plant(Entities.Cactus)
+		move(South)
+		till()
+		plant(Entities.Cactus)
+		move(East)
+		move(North)
+		till()
+		plant(Entities.Cactus)
+		move(South)
+		till()
+		plant(Entities.Cactus)
+		move(South)
+		till()
+		plant(Entities.Cactus)
+		move(East)
+		move(North)
+		till()
+		plant(Entities.Cactus)
+		move(South)
+		till()
+		plant(Entities.Cactus)
+		move(South)
+		till()
+		plant(Entities.Cactus)
+		move(East)
+		move(North)
+		till()
+		plant(Entities.Cactus)
+		move(South)
+		till()
+		plant(Entities.Cactus)
+		move(South)
+		till()
+		plant(Entities.Cactus)
+		move(East)
+		move(North)
+		till()
+		plant(Entities.Cactus)
+		move(South)
+		till()
+		plant(Entities.Cactus)
+		move(South)
+		till()
+		plant(Entities.Cactus)
+		move(East)
+		move(North)
+		till()
+		plant(Entities.Cactus)
+		move(South)
+		till()
+		plant(Entities.Cactus)
+		move(South)
+		till()
+		plant(Entities.Cactus)
+		move(East)
+		move(North)
+		till()
+		plant(Entities.Cactus)
+		move(South)
+		till()
 		plant(Entities.Cactus)
 		move(South)
 		plant(Entities.Cactus)
 		move(East)
+		move(North)
 		till()
 		plant(Entities.Cactus)
 		tl = get_time()
-		if measure() < measure(West):
-			swap(West)
-		xcas(South, 0)
-		move(North)
-		move(North)
-		wk = [3, 2, 1, 0]
-		cur = 3
-		qi = 0
-		qn = 4
-		q3 = True
-		q2 = True
-		q1 = True
-		q0 = True
-		q3 = False
-		while True:
-			v = measure()
-			ja = measure(West)
-			while ja == None:
-				ja = measure(West)
-			if ja > v:
-				swap(West)
-				if not q1:
-					wk.append(1)
-					qn += 1
-					q1 = True
-				v = measure()
-			ja = measure(North)
-			while ja == None:
-				ja = measure(North)
-			jb = measure(East)
-			while jb == None:
-				jb = measure(East)
-			if ja >= v <= jb:
-				break
-			if jb < ja:
-				swap(East)
-			else:
-				swap(North)
-			while True:
-				v = measure()
-				ja = measure(West)
-				if ja > v:
-					swap(West)
-					if not q1:
-						wk.append(1)
-						qn += 1
-						q1 = True
-					v = measure()
-				ja = measure(North)
-				jb = measure(East)
-				if ja >= v <= jb:
-					break
-				if jb < ja:
-					swap(East)
-				else:
-					swap(North)
-			break
-		q2 = False
+		move(West)
+		fsSW_NE()
 		move(West)
 		move(North)
-		while True:
-			v = measure()
-			ja = measure(South)
-			while ja == None:
-				ja = measure(South)
-			if ja > v:
-				swap(South)
-				if not q1:
-					wk.append(1)
-					qn += 1
-					q1 = True
-				v = measure()
-			ja = measure(North)
-			while ja == None:
-				ja = measure(North)
-			jb = measure(East)
-			while jb == None:
-				jb = measure(East)
-			if ja >= v <= jb:
-				break
-			if jb < ja:
-				swap(East)
-			else:
-				swap(North)
-			while True:
-				v = measure()
-				ja = measure(South)
-				if ja > v:
-					swap(South)
-					if not q1:
-						wk.append(1)
-						qn += 1
-						q1 = True
-					v = measure()
-				ja = measure(North)
-				jb = measure(East)
-				if ja >= v <= jb:
-					break
-				if jb < ja:
-					swap(East)
-				else:
-					swap(North)
-			break
-		q1 = False
-		move(South)
-		while True:
-			v = measure()
-			ja = measure(South)
-			while ja == None:
-				ja = measure(South)
-			if ja > v:
-				swap(South)
-				if not q0:
-					wk.append(0)
-					qn += 1
-					q0 = True
-				v = measure()
-			ja = measure(North)
-			while ja == None:
-				ja = measure(North)
-			jb = measure(East)
-			while jb == None:
-				jb = measure(East)
-			if ja >= v <= jb:
-				break
-			if jb < ja:
-				swap(East)
-				if not q3:
-					wk.append(3)
-					qn += 1
-					q3 = True
-			else:
-				swap(North)
-				if not q2:
-					wk.append(2)
-					qn += 1
-					q2 = True
-			while True:
-				v = measure()
-				ja = measure(South)
-				if ja > v:
-					swap(South)
-					if not q0:
-						wk.append(0)
-						qn += 1
-						q0 = True
-					v = measure()
-				ja = measure(North)
-				jb = measure(East)
-				if ja >= v <= jb:
-					break
-				if jb < ja:
-					swap(East)
-					if not q3:
-						wk.append(3)
-						qn += 1
-						q3 = True
-				else:
-					swap(North)
-					if not q2:
-						wk.append(2)
-						qn += 1
-						q2 = True
-			break
-		q0 = False
-		move(South)
-		while True:
-			v = measure()
-			ja = measure(South)
-			while ja == None:
-				ja = measure(South)
-			if ja > v:
-				swap(South)
-				v = measure()
-			ja = measure(North)
-			while ja == None:
-				ja = measure(North)
-			if ja >= v:
-				break
-			swap(North)
-			if not q1:
-				wk.append(1)
-				qn += 1
-				q1 = True
-			while True:
-				v = measure()
-				ja = measure(South)
-				if ja > v:
-					swap(South)
-					v = measure()
-				ja = measure(North)
-				if ja >= v:
-					break
-				swap(North)
-				if not q1:
-					wk.append(1)
-					qn += 1
-					q1 = True
-			break
-		cur = 0
-		qi = 4
-		while qi < qn:
-			cx = wk[qi]
-			qi += 1
-			if cx == 0:
-				q0 = False
-				if cur == 1:
-					move(South)
-				elif cur == 2:
-					move(South)
-					move(South)
-				elif cur == 3:
-					move(West)
-					move(South)
-				cur = 0
-				while True:
-					v = measure()
-					ja = measure(South)
-					if ja > v:
-						swap(South)
-						v = measure()
-					ja = measure(North)
-					if ja >= v:
-						break
-					swap(North)
-					if not q1:
-						wk.append(1)
-						qn += 1
-						q1 = True
-			elif cx == 1:
-				q1 = False
-				if cur == 0:
-					move(North)
-				elif cur == 2:
-					move(South)
-				elif cur == 3:
-					move(West)
-				cur = 1
-				while True:
-					v = measure()
-					ja = measure(South)
-					if ja > v:
-						swap(South)
-						if not q0:
-							wk.append(0)
-							qn += 1
-							q0 = True
-						v = measure()
-					ja = measure(North)
-					jb = measure(East)
-					if ja >= v <= jb:
-						break
-					if jb < ja:
-						swap(East)
-						if not q3:
-							wk.append(3)
-							qn += 1
-							q3 = True
-					else:
-						swap(North)
-						if not q2:
-							wk.append(2)
-							qn += 1
-							q2 = True
-			elif cx == 2:
-				q2 = False
-				if cur == 0:
-					move(North)
-					move(North)
-				elif cur == 1:
-					move(North)
-				elif cur == 3:
-					move(West)
-					move(North)
-				cur = 2
-				while True:
-					v = measure()
-					ja = measure(South)
-					if ja > v:
-						swap(South)
-						if not q1:
-							wk.append(1)
-							qn += 1
-							q1 = True
-						v = measure()
-					ja = measure(North)
-					jb = measure(East)
-					if ja >= v <= jb:
-						break
-					if jb < ja:
-						swap(East)
-					else:
-						swap(North)
-			else:
-				q3 = False
-				if cur == 0:
-					move(East)
-					move(North)
-				elif cur == 1:
-					move(East)
-				elif cur == 2:
-					move(East)
-					move(South)
-				cur = 3
-				while True:
-					v = measure()
-					ja = measure(West)
-					if ja > v:
-						swap(West)
-						if not q1:
-							wk.append(1)
-							qn += 1
-							q1 = True
-						v = measure()
-					ja = measure(North)
-					jb = measure(East)
-					if ja >= v <= jb:
-						break
-					if jb < ja:
-						swap(East)
-					else:
-						swap(North)
-		if cur == 0:
-			move(East)
-			move(North)
-		elif cur == 1:
-			move(East)
-		elif cur == 2:
-			move(East)
-			move(South)
-		move(East)
-		if measure() < measure(South):
-			swap(South)
-		move(South)
-		if measure() > measure(East):
-			swap(East)
-		move(East)
-		if measure() < measure(South):
-			swap(South)
-		move(South)
-		if measure() > measure(East):
-			swap(East)
-		move(East)
-		if measure() < measure(South):
-			swap(South)
+		fSW_NE()
+		move(West)
+		move(North)
+		fSW_NE()
+		move(West)
+		move(North)
+		fSW_NE()
+		move(West)
+		move(North)
+		fSW_NE()
+		move(West)
+		move(North)
+		fSW_NE()
+		move(West)
+		move(North)
+		fSW_NE()
+		move(West)
+		move(North)
+		fsSW_NE()
 		e = tl + 0.9345
 		P = []
 		if get_time() < e:
-			move(East)
+			move(West)
 			if get_time() < e:
-				move(East)
+				move(North)
 				if get_time() < e:
-					move(South)
-					if get_time() < e:
-						move(South)
-					else:
-						P.append((South,))
+					move(North)
 				else:
-					P.append((South, South,))
+					P.append((North,))
 			else:
-				P.append((East, South, South,))
+				P.append((North, North,))
 		else:
-			P.append((East, East, South, South,))
+			P.append((West, North, North,))
 		wuT = tl + 0.9676
 		while get_time() < wuT:
 			pass
@@ -16466,574 +18166,7 @@ def w0():
 		while num_items(Items.Cactus) <= 0:
 			hb = get_time()
 		plant(Entities.Cactus)
-		move(West)
-		plant(Entities.Cactus)
-		if measure() > measure(East):
-			swap(East)
-		move(North)
-		plant(Entities.Cactus)
-		if measure() < measure(South):
-			swap(South)
-		move(West)
-		plant(Entities.Cactus)
-		if measure() > measure(East):
-			swap(East)
-		move(North)
-		plant(Entities.Cactus)
-		if measure() < measure(South):
-			swap(South)
-		move(West)
-		plant(Entities.Cactus)
-		if measure() > measure(East):
-			swap(East)
-		move(North)
-		plant(Entities.Cactus)
-		if measure() < measure(South):
-			swap(South)
-		move(West)
-		plant(Entities.Cactus)
-		if measure() > measure(East):
-			swap(East)
-		move(North)
-		plant(Entities.Cactus)
-		if measure() < measure(South):
-			swap(South)
-		move(West)
-		plant(Entities.Cactus)
-		move(North)
-		plant(Entities.Cactus)
-		move(West)
-		plant(Entities.Cactus)
-		swap(North)
-		plant(Entities.Cactus)
 		move(South)
-		plant(Entities.Cactus)
-		move(South)
-		plant(Entities.Cactus)
-		swap(South)
-		plant(Entities.Cactus)
-		move(East)
-		move(South)
-		plant(Entities.Cactus)
-		if measure() < measure(West):
-			swap(West)
-		move(South)
-		plant(Entities.Cactus)
-		if measure() > measure(North):
-			swap(North)
-		move(East)
-		plant(Entities.Cactus)
-		move(South)
-		plant(Entities.Cactus)
-		move(East)
-		plant(Entities.Cactus)
-		move(South)
-		plant(Entities.Cactus)
-		move(East)
-		if use_item(Items.Water, 4):
-			plant(Entities.Cactus)
-			tw = get_time() - 0.0988
-		else:
-			plant(Entities.Cactus)
-			tw = 0
-		if measure() < measure(West):
-			swap(West)
-		tl = get_time()
-		if tw:
-			tl = tw
-		move(West)
-		if measure() > measure(North):
-			swap(North)
-		move(North)
-		if measure() < measure(West):
-			swap(West)
-		move(West)
-		if measure() > measure(North):
-			swap(North)
-		move(North)
-		if measure() < measure(West):
-			swap(West)
-		move(West)
-		move(North)
-		move(North)
-		move(North)
-		wk = [3, 2, 1, 0]
-		cur = 3
-		qi = 0
-		qn = 4
-		q3 = True
-		q2 = True
-		q1 = True
-		q0 = True
-		q3 = False
-		while True:
-			v = measure()
-			ja = measure(West)
-			while ja == None:
-				ja = measure(West)
-			if ja > v:
-				swap(West)
-				if not q1:
-					wk.append(1)
-					qn += 1
-					q1 = True
-				v = measure()
-			ja = measure(North)
-			while ja == None:
-				ja = measure(North)
-			jb = measure(East)
-			while jb == None:
-				jb = measure(East)
-			if ja >= v <= jb:
-				break
-			if jb < ja:
-				swap(East)
-			else:
-				swap(North)
-			while True:
-				v = measure()
-				ja = measure(West)
-				if ja > v:
-					swap(West)
-					if not q1:
-						wk.append(1)
-						qn += 1
-						q1 = True
-					v = measure()
-				ja = measure(North)
-				jb = measure(East)
-				if ja >= v <= jb:
-					break
-				if jb < ja:
-					swap(East)
-				else:
-					swap(North)
-			break
-		q2 = False
-		move(West)
-		move(North)
-		while True:
-			v = measure()
-			ja = measure(South)
-			while ja == None:
-				ja = measure(South)
-			if ja > v:
-				swap(South)
-				if not q1:
-					wk.append(1)
-					qn += 1
-					q1 = True
-				v = measure()
-			ja = measure(North)
-			while ja == None:
-				ja = measure(North)
-			jb = measure(East)
-			while jb == None:
-				jb = measure(East)
-			if ja >= v <= jb:
-				break
-			if jb < ja:
-				swap(East)
-			else:
-				swap(North)
-			while True:
-				v = measure()
-				ja = measure(South)
-				if ja > v:
-					swap(South)
-					if not q1:
-						wk.append(1)
-						qn += 1
-						q1 = True
-					v = measure()
-				ja = measure(North)
-				jb = measure(East)
-				if ja >= v <= jb:
-					break
-				if jb < ja:
-					swap(East)
-				else:
-					swap(North)
-			break
-		q1 = False
-		move(South)
-		while True:
-			v = measure()
-			ja = measure(South)
-			while ja == None:
-				ja = measure(South)
-			if ja > v:
-				swap(South)
-				if not q0:
-					wk.append(0)
-					qn += 1
-					q0 = True
-				v = measure()
-			ja = measure(North)
-			while ja == None:
-				ja = measure(North)
-			jb = measure(East)
-			while jb == None:
-				jb = measure(East)
-			if ja >= v <= jb:
-				break
-			if jb < ja:
-				swap(East)
-				if not q3:
-					wk.append(3)
-					qn += 1
-					q3 = True
-			else:
-				swap(North)
-				if not q2:
-					wk.append(2)
-					qn += 1
-					q2 = True
-			while True:
-				v = measure()
-				ja = measure(South)
-				if ja > v:
-					swap(South)
-					if not q0:
-						wk.append(0)
-						qn += 1
-						q0 = True
-					v = measure()
-				ja = measure(North)
-				jb = measure(East)
-				if ja >= v <= jb:
-					break
-				if jb < ja:
-					swap(East)
-					if not q3:
-						wk.append(3)
-						qn += 1
-						q3 = True
-				else:
-					swap(North)
-					if not q2:
-						wk.append(2)
-						qn += 1
-						q2 = True
-			break
-		q0 = False
-		move(South)
-		while True:
-			v = measure()
-			ja = measure(South)
-			while ja == None:
-				ja = measure(South)
-			if ja > v:
-				swap(South)
-				v = measure()
-			ja = measure(North)
-			while ja == None:
-				ja = measure(North)
-			if ja >= v:
-				break
-			swap(North)
-			if not q1:
-				wk.append(1)
-				qn += 1
-				q1 = True
-			while True:
-				v = measure()
-				ja = measure(South)
-				if ja > v:
-					swap(South)
-					v = measure()
-				ja = measure(North)
-				if ja >= v:
-					break
-				swap(North)
-				if not q1:
-					wk.append(1)
-					qn += 1
-					q1 = True
-			break
-		cur = 0
-		qi = 4
-		while qi < qn:
-			cx = wk[qi]
-			qi += 1
-			if cx == 0:
-				q0 = False
-				if cur == 1:
-					move(South)
-				elif cur == 2:
-					move(South)
-					move(South)
-				elif cur == 3:
-					move(West)
-					move(South)
-				cur = 0
-				while True:
-					v = measure()
-					ja = measure(South)
-					if ja > v:
-						swap(South)
-						v = measure()
-					ja = measure(North)
-					if ja >= v:
-						break
-					swap(North)
-					if not q1:
-						wk.append(1)
-						qn += 1
-						q1 = True
-			elif cx == 1:
-				q1 = False
-				if cur == 0:
-					move(North)
-				elif cur == 2:
-					move(South)
-				elif cur == 3:
-					move(West)
-				cur = 1
-				while True:
-					v = measure()
-					ja = measure(South)
-					if ja > v:
-						swap(South)
-						if not q0:
-							wk.append(0)
-							qn += 1
-							q0 = True
-						v = measure()
-					ja = measure(North)
-					jb = measure(East)
-					if ja >= v <= jb:
-						break
-					if jb < ja:
-						swap(East)
-						if not q3:
-							wk.append(3)
-							qn += 1
-							q3 = True
-					else:
-						swap(North)
-						if not q2:
-							wk.append(2)
-							qn += 1
-							q2 = True
-			elif cx == 2:
-				q2 = False
-				if cur == 0:
-					move(North)
-					move(North)
-				elif cur == 1:
-					move(North)
-				elif cur == 3:
-					move(West)
-					move(North)
-				cur = 2
-				while True:
-					v = measure()
-					ja = measure(South)
-					if ja > v:
-						swap(South)
-						if not q1:
-							wk.append(1)
-							qn += 1
-							q1 = True
-						v = measure()
-					ja = measure(North)
-					jb = measure(East)
-					if ja >= v <= jb:
-						break
-					if jb < ja:
-						swap(East)
-					else:
-						swap(North)
-			else:
-				q3 = False
-				if cur == 0:
-					move(East)
-					move(North)
-				elif cur == 1:
-					move(East)
-				elif cur == 2:
-					move(East)
-					move(South)
-				cur = 3
-				while True:
-					v = measure()
-					ja = measure(West)
-					if ja > v:
-						swap(West)
-						if not q1:
-							wk.append(1)
-							qn += 1
-							q1 = True
-						v = measure()
-					ja = measure(North)
-					jb = measure(East)
-					if ja >= v <= jb:
-						break
-					if jb < ja:
-						swap(East)
-					else:
-						swap(North)
-		if tl + 0.9676 > hb + 2.6:
-			wuT = tl + 0.9676
-			while get_time() < wuT:
-				pass
-	spawn_drone(w2)
-	def w19():
-		move(East)
-		move(East)
-		move(East)
-		move(East)
-		move(East)
-		move(East)
-		move(East)
-		move(East)
-		move(East)
-		move(East)
-		till()
-		plant(Entities.Cactus)
-		move(East)
-		move(East)
-		move(East)
-		move(South)
-		move(South)
-		move(South)
-		move(South)
-		move(South)
-		move(South)
-		move(South)
-		move(South)
-		till()
-		plant(Entities.Cactus)
-		move(West)
-		move(South)
-		till()
-		plant(Entities.Cactus)
-		move(North)
-		till()
-		plant(Entities.Cactus)
-		move(North)
-		till()
-		plant(Entities.Cactus)
-		move(West)
-		move(South)
-		till()
-		plant(Entities.Cactus)
-		move(North)
-		till()
-		plant(Entities.Cactus)
-		move(North)
-		till()
-		plant(Entities.Cactus)
-		move(West)
-		move(South)
-		till()
-		plant(Entities.Cactus)
-		move(North)
-		till()
-		plant(Entities.Cactus)
-		move(North)
-		till()
-		plant(Entities.Cactus)
-		move(West)
-		move(South)
-		till()
-		plant(Entities.Cactus)
-		move(North)
-		till()
-		plant(Entities.Cactus)
-		move(North)
-		till()
-		plant(Entities.Cactus)
-		move(West)
-		move(South)
-		plant(Entities.Cactus)
-		move(North)
-		plant(Entities.Cactus)
-		move(North)
-		till()
-		plant(Entities.Cactus)
-		move(West)
-		move(South)
-		till()
-		plant(Entities.Cactus)
-		move(North)
-		plant(Entities.Cactus)
-		move(North)
-		till()
-		plant(Entities.Cactus)
-		move(West)
-		move(South)
-		till()
-		plant(Entities.Cactus)
-		move(North)
-		plant(Entities.Cactus)
-		tl = get_time()
-		fsSW_NE()
-		move(East)
-		move(South)
-		fSW_NE()
-		move(East)
-		move(South)
-		fSW_NE()
-		move(East)
-		move(South)
-		fSW_NE()
-		move(East)
-		move(South)
-		fSW_NE()
-		move(East)
-		move(South)
-		fSW_NE()
-		move(East)
-		move(South)
-		fsSW_NE()
-		e = tl + 0.9345
-		P = []
-		if get_time() < e:
-			move(South)
-			if get_time() < e:
-				move(South)
-				if get_time() < e:
-					move(South)
-					if get_time() < e:
-						move(South)
-						if get_time() < e:
-							move(South)
-						else:
-							P.append((South,))
-					else:
-						P.append((South, South,))
-				else:
-					P.append((South, South, South,))
-			else:
-				P.append((South, South, South, South,))
-		else:
-			P.append((South, South, South, South, South,))
-		wuT = tl + 0.9676
-		while get_time() < wuT:
-			pass
-		if (get_time() // WDT) - num_items(Items.Water) >= NSIG:
-			if get_entity_type() == Entities.Cactus:
-				harvest()
-			else:
-				use_item(Items.Water)
-		else:
-			use_item(Items.Water)
-		for q in P:
-			for d in q:
-				move(d)
-		hb = 0
-		while num_items(Items.Cactus) <= 0:
-			hb = get_time()
-			if (get_time() // WDT) - num_items(Items.Water) >= NSIG + 1:
-				harvest()
-		while num_items(Items.Cactus) <= 0:
-			hb = get_time()
-		plant(Entities.Cactus)
-		move(East)
-		plant(Entities.Cactus)
-		swap(North)
 		pkC(None)
 		pkC(West)
 		pkC(West)
@@ -17042,13 +18175,16 @@ def w0():
 		pkC(West)
 		pkC(West)
 		pkA(West, South)
+		move(East)
+		plant(Entities.Cactus)
 		tl = get_time()
-		if use_item(Items.Water, 4):
+		if use_item(Items.Fertilizer):
 			tl = get_time() - 0.0988
+		move(West)
 		DL = tl + 0.9676
-		if DL < hb + 2.6:
-			DL = hb + 2.6
-		TFS = (fsSW_NE, fsSW_NE, fsSW_NE, fsSW_NE, fsSW_NE, fsSW_NE, fsSW_NE, fsSW_NE)
+		if DL < hb + 2.56:
+			DL = hb + 2.56
+		TFS = (fsSW_NE, fsSW_NE, fsSW_NE, fsSW_NE, fsSW_NE, fsSW_NE, fsSW_NE, fsS_NE)
 		TMS = ((West, North), (West, North), (West, North), (West, North), (West, North), (West, North), (West, North))
 		TRS = ((South, East), (South, East), (South, East), (South, East), (South, East), (South, East), (South, East))
 		h = get_time() + 0.7200 > DL and spawn_drone(hlp, TFS, TMS, TRS, 0, 6, 7)
@@ -17096,442 +18232,123 @@ def w0():
 								fSW_NE()
 								move(West)
 								move(North)
-								fsSW_NE()
-		if tl + 0.9676 > hb + 2.6:
+								fsS_NE()
+		if tl + 0.9676 > hb + 2.56:
 			wuT = tl + 0.9676
 			while get_time() < wuT:
 				pass
-	spawn_drone(w19)
-	def w3():
-		move(East)
-		move(East)
-		move(East)
-		move(East)
-		move(East)
-		move(East)
-		move(East)
-		move(North)
-		move(North)
-		move(North)
-		move(North)
-		move(North)
-		till()
-		move(East)
-		move(East)
-		move(East)
-		till()
-		plant(Entities.Cactus)
-		move(East)
-		move(North)
-		till()
-		plant(Entities.Cactus)
-		move(South)
-		till()
-		plant(Entities.Cactus)
-		move(South)
-		till()
-		plant(Entities.Cactus)
-		move(East)
-		move(North)
-		till()
-		plant(Entities.Cactus)
-		move(South)
-		till()
-		plant(Entities.Cactus)
-		move(South)
-		till()
-		plant(Entities.Cactus)
-		move(East)
-		move(North)
-		till()
-		plant(Entities.Cactus)
-		move(South)
-		till()
-		plant(Entities.Cactus)
-		move(South)
-		till()
-		plant(Entities.Cactus)
-		move(East)
-		till()
-		plant(Entities.Cactus)
-		if measure() < measure(West):
-			swap(West)
-		move(South)
-		till()
-		plant(Entities.Cactus)
-		move(East)
-		till()
-		plant(Entities.Cactus)
-		move(South)
-		till()
-		plant(Entities.Cactus)
+	spawn_drone(w10)
+	def w15():
 		move(West)
-		till()
-		plant(Entities.Cactus)
 		move(West)
-		till()
-		plant(Entities.Cactus)
 		move(West)
+		move(West)
+		move(West)
+		move(West)
+		move(North)
+		move(North)
+		move(North)
+		move(North)
+		move(North)
+		move(North)
+		move(North)
+		move(North)
+		move(North)
 		till()
-		plant(Entities.Cactus)
+		move(West)
+		move(West)
+		move(West)
+		move(West)
 		move(North)
 		till()
 		plant(Entities.Cactus)
-		if measure() < measure(South):
-			swap(South)
-		move(West)
+		move(South)
 		till()
 		plant(Entities.Cactus)
-		if measure() > measure(East):
-			swap(East)
+		move(East)
 		move(North)
 		till()
 		plant(Entities.Cactus)
-		if measure() < measure(South):
-			swap(South)
+		move(South)
+		till()
+		plant(Entities.Cactus)
+		move(South)
+		till()
+		plant(Entities.Cactus)
+		move(East)
+		move(North)
+		till()
+		plant(Entities.Cactus)
+		move(South)
+		till()
+		plant(Entities.Cactus)
+		move(South)
+		till()
+		plant(Entities.Cactus)
+		move(East)
+		move(North)
+		till()
+		plant(Entities.Cactus)
+		move(South)
+		till()
+		plant(Entities.Cactus)
+		move(South)
+		till()
+		plant(Entities.Cactus)
+		move(East)
+		move(North)
+		till()
+		plant(Entities.Cactus)
+		move(South)
+		till()
+		plant(Entities.Cactus)
+		move(South)
+		till()
+		plant(Entities.Cactus)
+		move(East)
+		move(North)
+		till()
+		plant(Entities.Cactus)
+		move(South)
+		till()
+		plant(Entities.Cactus)
+		move(South)
+		till()
+		plant(Entities.Cactus)
+		move(East)
+		plant(Entities.Cactus)
+		move(South)
+		till()
+		plant(Entities.Cactus)
+		move(East)
+		move(North)
+		till()
+		plant(Entities.Cactus)
+		move(South)
+		till()
+		plant(Entities.Cactus)
+		move(South)
+		till()
+		plant(Entities.Cactus)
 		tl = get_time()
-		xcas(West, 0)
-		move(East)
-		move(East)
-		move(East)
-		move(South)
-		wk = [3, 2, 1, 0]
-		cur = 3
-		qi = 0
-		qn = 4
-		q3 = True
-		q2 = True
-		q1 = True
-		q0 = True
-		q3 = False
-		while True:
-			v = measure()
-			ja = measure(South)
-			while ja == None:
-				ja = measure(South)
-			if ja > v:
-				swap(South)
-				if not q1:
-					wk.append(1)
-					qn += 1
-					q1 = True
-				v = measure()
-			ja = measure(North)
-			while ja == None:
-				ja = measure(North)
-			jb = measure(East)
-			while jb == None:
-				jb = measure(East)
-			if ja >= v <= jb:
-				break
-			if jb < ja:
-				swap(East)
-			else:
-				swap(North)
-			while True:
-				v = measure()
-				ja = measure(South)
-				if ja > v:
-					swap(South)
-					if not q1:
-						wk.append(1)
-						qn += 1
-						q1 = True
-					v = measure()
-				ja = measure(North)
-				jb = measure(East)
-				if ja >= v <= jb:
-					break
-				if jb < ja:
-					swap(East)
-				else:
-					swap(North)
-			break
-		q2 = False
-		move(East)
-		move(South)
-		while True:
-			v = measure()
-			ja = measure(West)
-			while ja == None:
-				ja = measure(West)
-			if ja > v:
-				swap(West)
-				if not q1:
-					wk.append(1)
-					qn += 1
-					q1 = True
-				v = measure()
-			ja = measure(North)
-			while ja == None:
-				ja = measure(North)
-			jb = measure(East)
-			while jb == None:
-				jb = measure(East)
-			if ja >= v <= jb:
-				break
-			if jb < ja:
-				swap(East)
-			else:
-				swap(North)
-			while True:
-				v = measure()
-				ja = measure(West)
-				if ja > v:
-					swap(West)
-					if not q1:
-						wk.append(1)
-						qn += 1
-						q1 = True
-					v = measure()
-				ja = measure(North)
-				jb = measure(East)
-				if ja >= v <= jb:
-					break
-				if jb < ja:
-					swap(East)
-				else:
-					swap(North)
-			break
-		q1 = False
-		move(West)
-		while True:
-			v = measure()
-			ja = measure(West)
-			while ja == None:
-				ja = measure(West)
-			if ja > v:
-				swap(West)
-				if not q0:
-					wk.append(0)
-					qn += 1
-					q0 = True
-				v = measure()
-			ja = measure(North)
-			while ja == None:
-				ja = measure(North)
-			jb = measure(East)
-			while jb == None:
-				jb = measure(East)
-			if ja >= v <= jb:
-				break
-			if jb < ja:
-				swap(East)
-				if not q2:
-					wk.append(2)
-					qn += 1
-					q2 = True
-			else:
-				swap(North)
-				if not q3:
-					wk.append(3)
-					qn += 1
-					q3 = True
-			while True:
-				v = measure()
-				ja = measure(West)
-				if ja > v:
-					swap(West)
-					if not q0:
-						wk.append(0)
-						qn += 1
-						q0 = True
-					v = measure()
-				ja = measure(North)
-				jb = measure(East)
-				if ja >= v <= jb:
-					break
-				if jb < ja:
-					swap(East)
-					if not q2:
-						wk.append(2)
-						qn += 1
-						q2 = True
-				else:
-					swap(North)
-					if not q3:
-						wk.append(3)
-						qn += 1
-						q3 = True
-			break
-		q0 = False
-		move(West)
-		while True:
-			v = measure()
-			ja = measure(West)
-			while ja == None:
-				ja = measure(West)
-			if ja > v:
-				swap(West)
-				v = measure()
-			ja = measure(East)
-			while ja == None:
-				ja = measure(East)
-			if ja >= v:
-				break
-			swap(East)
-			if not q1:
-				wk.append(1)
-				qn += 1
-				q1 = True
-			while True:
-				v = measure()
-				ja = measure(West)
-				if ja > v:
-					swap(West)
-					v = measure()
-				ja = measure(East)
-				if ja >= v:
-					break
-				swap(East)
-				if not q1:
-					wk.append(1)
-					qn += 1
-					q1 = True
-			break
-		cur = 0
-		qi = 4
-		while qi < qn:
-			cx = wk[qi]
-			qi += 1
-			if cx == 0:
-				q0 = False
-				if cur == 1:
-					move(West)
-				elif cur == 2:
-					move(West)
-					move(West)
-				elif cur == 3:
-					move(West)
-					move(South)
-				cur = 0
-				while True:
-					v = measure()
-					ja = measure(West)
-					if ja > v:
-						swap(West)
-						v = measure()
-					ja = measure(East)
-					if ja >= v:
-						break
-					swap(East)
-					if not q1:
-						wk.append(1)
-						qn += 1
-						q1 = True
-			elif cx == 1:
-				q1 = False
-				if cur == 0:
-					move(East)
-				elif cur == 2:
-					move(West)
-				elif cur == 3:
-					move(South)
-				cur = 1
-				while True:
-					v = measure()
-					ja = measure(West)
-					if ja > v:
-						swap(West)
-						if not q0:
-							wk.append(0)
-							qn += 1
-							q0 = True
-						v = measure()
-					ja = measure(North)
-					jb = measure(East)
-					if ja >= v <= jb:
-						break
-					if jb < ja:
-						swap(East)
-						if not q2:
-							wk.append(2)
-							qn += 1
-							q2 = True
-					else:
-						swap(North)
-						if not q3:
-							wk.append(3)
-							qn += 1
-							q3 = True
-			elif cx == 2:
-				q2 = False
-				if cur == 0:
-					move(East)
-					move(East)
-				elif cur == 1:
-					move(East)
-				elif cur == 3:
-					move(East)
-					move(South)
-				cur = 2
-				while True:
-					v = measure()
-					ja = measure(West)
-					if ja > v:
-						swap(West)
-						if not q1:
-							wk.append(1)
-							qn += 1
-							q1 = True
-						v = measure()
-					ja = measure(North)
-					jb = measure(East)
-					if ja >= v <= jb:
-						break
-					if jb < ja:
-						swap(East)
-					else:
-						swap(North)
-			else:
-				q3 = False
-				if cur == 0:
-					move(East)
-					move(North)
-				elif cur == 1:
-					move(North)
-				elif cur == 2:
-					move(West)
-					move(North)
-				cur = 3
-				while True:
-					v = measure()
-					ja = measure(South)
-					if ja > v:
-						swap(South)
-						if not q1:
-							wk.append(1)
-							qn += 1
-							q1 = True
-						v = measure()
-					ja = measure(North)
-					jb = measure(East)
-					if ja >= v <= jb:
-						break
-					if jb < ja:
-						swap(East)
-					else:
-						swap(North)
-		if cur == 0:
-			move(North)
-			move(North)
-			move(North)
-		elif cur == 1:
-			move(West)
-			move(North)
-			move(North)
-			move(North)
-		elif cur == 2:
-			move(West)
-			move(West)
-			move(North)
-			move(North)
-			move(North)
-		else:
-			move(West)
-			move(North)
-			move(North)
+		xcas(East, 1)
+		move(North)
 		fsSW_N()
+		move(West)
+		move(North)
+		fSW_NE()
+		move(West)
+		move(North)
+		fSW_NE()
+		move(West)
+		move(North)
+		fSW_NE()
+		move(West)
+		move(North)
+		fSW_NE()
+		move(West)
+		move(North)
+		fSW_NE()
 		move(West)
 		move(North)
 		fSW_NE()
@@ -17545,21 +18362,13 @@ def w0():
 			if get_time() < e:
 				move(East)
 				if get_time() < e:
-					move(South)
-					if get_time() < e:
-						move(South)
-						if get_time() < e:
-							move(South)
-						else:
-							P.append((South,))
-					else:
-						P.append((South, South,))
+					move(East)
 				else:
-					P.append((South, South, South,))
+					P.append((East,))
 			else:
-				P.append((East, South, South, South,))
+				P.append((East, East,))
 		else:
-			P.append((East, East, South, South, South,))
+			P.append((East, East, East,))
 		wuT = tl + 0.9676
 		while get_time() < wuT:
 			pass
@@ -17577,465 +18386,112 @@ def w0():
 		while num_items(Items.Cactus) <= 0:
 			hb = get_time()
 		plant(Entities.Cactus)
-		move(East)
-		plant(Entities.Cactus)
-		if measure() < measure(West):
-			swap(West)
-		move(South)
-		plant(Entities.Cactus)
-		move(East)
-		plant(Entities.Cactus)
-		move(South)
-		plant(Entities.Cactus)
-		swap(East)
-		plant(Entities.Cactus)
-		move(West)
-		plant(Entities.Cactus)
-		move(West)
-		plant(Entities.Cactus)
-		move(West)
-		plant(Entities.Cactus)
 		move(North)
-		plant(Entities.Cactus)
-		if measure() < measure(South):
-			swap(South)
+		pkB(None)
+		pkB(East)
+		pkB(East)
+		pkB(East)
+		pkB(East)
+		pkB(East)
+		pkB(East)
+		pkA(East, North)
 		move(West)
-		plant(Entities.Cactus)
-		if measure() > measure(East):
-			swap(East)
-		move(North)
-		plant(Entities.Cactus)
-		if measure() < measure(South):
-			swap(South)
-		move(West)
-		plant(Entities.Cactus)
-		if measure() > measure(East):
-			swap(East)
-		move(North)
-		plant(Entities.Cactus)
-		if measure() < measure(South):
-			swap(South)
-		move(West)
-		plant(Entities.Cactus)
-		if measure() > measure(East):
-			swap(East)
-		move(North)
-		plant(Entities.Cactus)
-		if measure() < measure(South):
-			swap(South)
-		move(West)
-		plant(Entities.Cactus)
-		if measure() > measure(East):
-			swap(East)
-		move(North)
-		plant(Entities.Cactus)
-		if measure() < measure(South):
-			swap(South)
-		move(West)
-		plant(Entities.Cactus)
-		if measure() > measure(East):
-			swap(East)
-		move(North)
-		plant(Entities.Cactus)
-		if measure() < measure(South):
-			swap(South)
-		move(West)
-		plant(Entities.Cactus)
-		if measure() > measure(East):
-			swap(East)
+		if use_item(Items.Water, 4):
+			plant(Entities.Cactus)
+			tw = get_time() - 0.0988
+		else:
+			plant(Entities.Cactus)
+			tw = 0
 		tl = get_time()
-		xcas(North, 1)
+		if tw:
+			tl = tw
 		move(East)
-		move(East)
-		move(East)
-		move(East)
-		move(East)
-		move(East)
-		move(East)
-		move(East)
-		move(South)
-		move(South)
-		move(South)
-		move(South)
-		move(South)
-		wk = [3, 2, 1, 0]
-		cur = 3
-		qi = 0
-		qn = 4
-		q3 = True
-		q2 = True
-		q1 = True
-		q0 = True
-		q3 = False
-		while True:
-			v = measure()
-			ja = measure(South)
-			while ja == None:
-				ja = measure(South)
-			if ja > v:
-				swap(South)
-				if not q1:
-					wk.append(1)
-					qn += 1
-					q1 = True
-				v = measure()
-			ja = measure(North)
-			while ja == None:
-				ja = measure(North)
-			jb = measure(East)
-			while jb == None:
-				jb = measure(East)
-			if ja >= v <= jb:
-				break
-			if jb < ja:
-				swap(East)
+		DL = tl + 0.9676
+		if DL < hb + 2.56:
+			DL = hb + 2.56
+		TFS = (fsSW_NE, fsSW_NE, fsSW_NE, fsSW_NE, fsSW_NE, fsSW_NE, fsSW_NE, fsSW_NE)
+		TMS = ((East, South), (East, South), (East, South), (East, South), (East, South), (East, South), (East, South))
+		TRS = ((North, West), (North, West), (North, West), (North, West), (North, West), (North, West), (North, West))
+		h = get_time() + 0.7200 > DL and spawn_drone(hlp, TFS, TMS, TRS, 0, 6, 7)
+		if h:
+			own(TFS, TMS, TRS, 0, 5, DL)
+		else:
+			fsSW_NE()
+			move(East)
+			move(South)
+			h = get_time() + 0.6300 > DL and spawn_drone(hlp, TFS, TMS, TRS, 1, 6, 7)
+			if h:
+				own(TFS, TMS, TRS, 1, 5, DL)
 			else:
-				swap(North)
-			while True:
-				v = measure()
-				ja = measure(South)
-				if ja > v:
-					swap(South)
-					if not q1:
-						wk.append(1)
-						qn += 1
-						q1 = True
-					v = measure()
-				ja = measure(North)
-				jb = measure(East)
-				if ja >= v <= jb:
-					break
-				if jb < ja:
-					swap(East)
+				fSW_NE()
+				move(East)
+				move(South)
+				h = get_time() + 0.5400 > DL and spawn_drone(hlp, TFS, TMS, TRS, 2, 6, 7)
+				if h:
+					own(TFS, TMS, TRS, 2, 5, DL)
 				else:
-					swap(North)
-			break
-		q2 = False
-		move(East)
-		move(South)
-		while True:
-			v = measure()
-			ja = measure(West)
-			while ja == None:
-				ja = measure(West)
-			if ja > v:
-				swap(West)
-				if not q1:
-					wk.append(1)
-					qn += 1
-					q1 = True
-				v = measure()
-			ja = measure(North)
-			while ja == None:
-				ja = measure(North)
-			jb = measure(East)
-			while jb == None:
-				jb = measure(East)
-			if ja >= v <= jb:
-				break
-			if jb < ja:
-				swap(East)
-			else:
-				swap(North)
-			while True:
-				v = measure()
-				ja = measure(West)
-				if ja > v:
-					swap(West)
-					if not q1:
-						wk.append(1)
-						qn += 1
-						q1 = True
-					v = measure()
-				ja = measure(North)
-				jb = measure(East)
-				if ja >= v <= jb:
-					break
-				if jb < ja:
-					swap(East)
-				else:
-					swap(North)
-			break
-		q1 = False
-		move(West)
-		while True:
-			v = measure()
-			ja = measure(West)
-			while ja == None:
-				ja = measure(West)
-			if ja > v:
-				swap(West)
-				if not q0:
-					wk.append(0)
-					qn += 1
-					q0 = True
-				v = measure()
-			ja = measure(North)
-			while ja == None:
-				ja = measure(North)
-			jb = measure(East)
-			while jb == None:
-				jb = measure(East)
-			if ja >= v <= jb:
-				break
-			if jb < ja:
-				swap(East)
-				if not q2:
-					wk.append(2)
-					qn += 1
-					q2 = True
-			else:
-				swap(North)
-				if not q3:
-					wk.append(3)
-					qn += 1
-					q3 = True
-			while True:
-				v = measure()
-				ja = measure(West)
-				if ja > v:
-					swap(West)
-					if not q0:
-						wk.append(0)
-						qn += 1
-						q0 = True
-					v = measure()
-				ja = measure(North)
-				jb = measure(East)
-				if ja >= v <= jb:
-					break
-				if jb < ja:
-					swap(East)
-					if not q2:
-						wk.append(2)
-						qn += 1
-						q2 = True
-				else:
-					swap(North)
-					if not q3:
-						wk.append(3)
-						qn += 1
-						q3 = True
-			break
-		q0 = False
-		move(West)
-		while True:
-			v = measure()
-			ja = measure(West)
-			while ja == None:
-				ja = measure(West)
-			if ja > v:
-				swap(West)
-				v = measure()
-			ja = measure(East)
-			while ja == None:
-				ja = measure(East)
-			if ja >= v:
-				break
-			swap(East)
-			if not q1:
-				wk.append(1)
-				qn += 1
-				q1 = True
-			while True:
-				v = measure()
-				ja = measure(West)
-				if ja > v:
-					swap(West)
-					v = measure()
-				ja = measure(East)
-				if ja >= v:
-					break
-				swap(East)
-				if not q1:
-					wk.append(1)
-					qn += 1
-					q1 = True
-			break
-		cur = 0
-		qi = 4
-		while qi < qn:
-			cx = wk[qi]
-			qi += 1
-			if cx == 0:
-				q0 = False
-				if cur == 1:
-					move(West)
-				elif cur == 2:
-					move(West)
-					move(West)
-				elif cur == 3:
-					move(West)
-					move(South)
-				cur = 0
-				while True:
-					v = measure()
-					ja = measure(West)
-					if ja > v:
-						swap(West)
-						v = measure()
-					ja = measure(East)
-					if ja >= v:
-						break
-					swap(East)
-					if not q1:
-						wk.append(1)
-						qn += 1
-						q1 = True
-			elif cx == 1:
-				q1 = False
-				if cur == 0:
-					move(East)
-				elif cur == 2:
-					move(West)
-				elif cur == 3:
-					move(South)
-				cur = 1
-				while True:
-					v = measure()
-					ja = measure(West)
-					if ja > v:
-						swap(West)
-						if not q0:
-							wk.append(0)
-							qn += 1
-							q0 = True
-						v = measure()
-					ja = measure(North)
-					jb = measure(East)
-					if ja >= v <= jb:
-						break
-					if jb < ja:
-						swap(East)
-						if not q2:
-							wk.append(2)
-							qn += 1
-							q2 = True
-					else:
-						swap(North)
-						if not q3:
-							wk.append(3)
-							qn += 1
-							q3 = True
-			elif cx == 2:
-				q2 = False
-				if cur == 0:
-					move(East)
-					move(East)
-				elif cur == 1:
-					move(East)
-				elif cur == 3:
+					fSW_NE()
 					move(East)
 					move(South)
-				cur = 2
-				while True:
-					v = measure()
-					ja = measure(West)
-					if ja > v:
-						swap(West)
-						if not q1:
-							wk.append(1)
-							qn += 1
-							q1 = True
-						v = measure()
-					ja = measure(North)
-					jb = measure(East)
-					if ja >= v <= jb:
-						break
-					if jb < ja:
-						swap(East)
+					h = get_time() + 0.4500 > DL and spawn_drone(hlp, TFS, TMS, TRS, 3, 7, 7)
+					if h:
+						own(TFS, TMS, TRS, 3, 6, DL)
 					else:
-						swap(North)
-			else:
-				q3 = False
-				if cur == 0:
-					move(East)
-					move(North)
-				elif cur == 1:
-					move(North)
-				elif cur == 2:
-					move(West)
-					move(North)
-				cur = 3
-				while True:
-					v = measure()
-					ja = measure(South)
-					if ja > v:
-						swap(South)
-						if not q1:
-							wk.append(1)
-							qn += 1
-							q1 = True
-						v = measure()
-					ja = measure(North)
-					jb = measure(East)
-					if ja >= v <= jb:
-						break
-					if jb < ja:
-						swap(East)
-					else:
-						swap(North)
-		if tl + 0.9676 > hb + 2.6:
+						fSW_NE()
+						move(East)
+						move(South)
+						h = get_time() + 0.3600 > DL and spawn_drone(hlp, TFS, TMS, TRS, 4, 7, 7)
+						if h:
+							own(TFS, TMS, TRS, 4, 6, DL)
+						else:
+							fSW_NE()
+							move(East)
+							move(South)
+							h = get_time() + 0.2700 > DL and spawn_drone(hlp, TFS, TMS, TRS, 5, 7, 7)
+							if h:
+								own(TFS, TMS, TRS, 5, 6, DL)
+							else:
+								fSW_NE()
+								move(East)
+								move(South)
+								fSW_NE()
+								move(East)
+								move(South)
+								fsSW_NE()
+		if tl + 0.9676 > hb + 2.56:
 			wuT = tl + 0.9676
 			while get_time() < wuT:
 				pass
-	spawn_drone(w3)
-	def w31():
+	spawn_drone(w15)
+	def w7():
 		move(West)
-		move(South)
-		move(South)
+		move(West)
+		move(West)
+		move(West)
+		move(West)
+		move(West)
+		move(North)
+		till()
+		plant(Entities.Cactus)
+		move(West)
+		move(West)
+		move(West)
+		move(West)
+		move(West)
+		move(West)
+		till()
+		plant(Entities.Cactus)
+		move(West)
 		till()
 		plant(Entities.Cactus)
 		move(North)
 		till()
 		plant(Entities.Cactus)
-		if measure() < measure(South):
-			swap(South)
 		move(West)
-		till()
-		plant(Entities.Cactus)
-		move(West)
-		till()
-		plant(Entities.Cactus)
-		move(West)
-		move(West)
-		till()
-		plant(Entities.Cactus)
-		move(East)
-		till()
-		plant(Entities.Cactus)
 		move(South)
 		till()
 		plant(Entities.Cactus)
-		move(East)
-		till()
-		plant(Entities.Cactus)
-		move(South)
-		till()
-		plant(Entities.Cactus)
-		move(East)
-		till()
-		plant(Entities.Cactus)
-		if measure() < measure(West):
-			swap(West)
-		move(South)
-		till()
-		plant(Entities.Cactus)
-		if measure() > measure(North):
-			swap(North)
-		move(East)
-		till()
-		plant(Entities.Cactus)
-		if measure() < measure(West):
-			swap(West)
-		move(South)
-		till()
-		plant(Entities.Cactus)
-		move(South)
-		till()
-		plant(Entities.Cactus)
-		move(South)
-		move(South)
+		move(North)
 		till()
 		plant(Entities.Cactus)
 		move(North)
@@ -18048,783 +18504,85 @@ def w0():
 		till()
 		plant(Entities.Cactus)
 		move(West)
+		move(South)
 		till()
 		plant(Entities.Cactus)
 		move(North)
 		till()
 		plant(Entities.Cactus)
-		if measure() < measure(South):
-			swap(South)
+		move(North)
+		till()
+		plant(Entities.Cactus)
 		move(West)
+		move(South)
 		till()
 		plant(Entities.Cactus)
-		if measure() > measure(East):
-			swap(East)
 		move(North)
 		till()
 		plant(Entities.Cactus)
-		if measure() < measure(South):
-			swap(South)
+		move(North)
+		till()
+		plant(Entities.Cactus)
+		move(West)
+		move(South)
+		till()
+		plant(Entities.Cactus)
+		move(North)
+		till()
+		plant(Entities.Cactus)
+		move(North)
+		till()
+		plant(Entities.Cactus)
+		move(West)
+		move(South)
+		till()
+		plant(Entities.Cactus)
+		move(North)
+		till()
+		plant(Entities.Cactus)
+		move(North)
+		till()
+		plant(Entities.Cactus)
+		move(West)
+		move(South)
+		till()
+		plant(Entities.Cactus)
+		move(North)
+		till()
+		plant(Entities.Cactus)
+		move(North)
+		till()
+		plant(Entities.Cactus)
 		tl = get_time()
-		xcas(West, 0)
-		move(East)
+		move(South)
+		fsSW_NE()
 		move(East)
 		move(South)
-		move(South)
-		wk = [0, 1, 2, 3]
-		cur = 0
-		qi = 0
-		qn = 4
-		q0 = True
-		q1 = True
-		q2 = True
-		q3 = True
-		q0 = False
-		while True:
-			v = measure()
-			ja = measure(South)
-			while ja == None:
-				ja = measure(South)
-			jb = measure(West)
-			while jb == None:
-				jb = measure(West)
-			if not ja <= v >= jb:
-				if jb > ja:
-					swap(West)
-					v = measure()
-				else:
-					swap(South)
-					v = measure()
-			ja = measure(East)
-			while ja == None:
-				ja = measure(East)
-			if ja >= v:
-				break
-			swap(East)
-			if not q2:
-				wk.append(2)
-				qn += 1
-				q2 = True
-			while True:
-				v = measure()
-				ja = measure(South)
-				jb = measure(West)
-				if not ja <= v >= jb:
-					if jb > ja:
-						swap(West)
-						v = measure()
-					else:
-						swap(South)
-						v = measure()
-				ja = measure(East)
-				if ja >= v:
-					break
-				swap(East)
-				if not q2:
-					wk.append(2)
-					qn += 1
-					q2 = True
-			break
-		q1 = False
+		fSW_NE()
 		move(East)
 		move(South)
-		while True:
-			v = measure()
-			ja = measure(South)
-			while ja == None:
-				ja = measure(South)
-			jb = measure(West)
-			while jb == None:
-				jb = measure(West)
-			if not ja <= v >= jb:
-				if jb > ja:
-					swap(West)
-					v = measure()
-				else:
-					swap(South)
-					v = measure()
-			ja = measure(North)
-			while ja == None:
-				ja = measure(North)
-			if ja >= v:
-				break
-			swap(North)
-			if not q2:
-				wk.append(2)
-				qn += 1
-				q2 = True
-			while True:
-				v = measure()
-				ja = measure(South)
-				jb = measure(West)
-				if not ja <= v >= jb:
-					if jb > ja:
-						swap(West)
-						v = measure()
-					else:
-						swap(South)
-						v = measure()
-				ja = measure(North)
-				if ja >= v:
-					break
-				swap(North)
-				if not q2:
-					wk.append(2)
-					qn += 1
-					q2 = True
-			break
-		q2 = False
-		move(North)
-		while True:
-			v = measure()
-			ja = measure(South)
-			while ja == None:
-				ja = measure(South)
-			jb = measure(West)
-			while jb == None:
-				jb = measure(West)
-			if not ja <= v >= jb:
-				if jb > ja:
-					swap(West)
-					if not q0:
-						wk.append(0)
-						qn += 1
-						q0 = True
-					v = measure()
-				else:
-					swap(South)
-					if not q1:
-						wk.append(1)
-						qn += 1
-						q1 = True
-					v = measure()
-			ja = measure(North)
-			while ja == None:
-				ja = measure(North)
-			if ja >= v:
-				break
-			swap(North)
-			if not q3:
-				wk.append(3)
-				qn += 1
-				q3 = True
-			while True:
-				v = measure()
-				ja = measure(South)
-				jb = measure(West)
-				if not ja <= v >= jb:
-					if jb > ja:
-						swap(West)
-						if not q0:
-							wk.append(0)
-							qn += 1
-							q0 = True
-						v = measure()
-					else:
-						swap(South)
-						if not q1:
-							wk.append(1)
-							qn += 1
-							q1 = True
-						v = measure()
-				ja = measure(North)
-				if ja >= v:
-					break
-				swap(North)
-				if not q3:
-					wk.append(3)
-					qn += 1
-					q3 = True
-			break
-		q3 = False
-		move(North)
-		while True:
-			v = measure()
-			ja = measure(South)
-			while ja == None:
-				ja = measure(South)
-			if ja > v:
-				swap(South)
-				if not q2:
-					wk.append(2)
-					qn += 1
-					q2 = True
-				v = measure()
-			ja = measure(North)
-			while ja == None:
-				ja = measure(North)
-			if ja >= v:
-				break
-			swap(North)
-			while True:
-				v = measure()
-				ja = measure(South)
-				if ja > v:
-					swap(South)
-					if not q2:
-						wk.append(2)
-						qn += 1
-						q2 = True
-					v = measure()
-				ja = measure(North)
-				if ja >= v:
-					break
-				swap(North)
-			break
-		cur = 3
-		qi = 4
-		while qi < qn:
-			cx = wk[qi]
-			qi += 1
-			if cx == 0:
-				q0 = False
-				if cur == 1:
-					move(West)
-					move(North)
-				elif cur == 2:
-					move(West)
-				elif cur == 3:
-					move(West)
-					move(South)
-				cur = 0
-				while True:
-					v = measure()
-					ja = measure(South)
-					jb = measure(West)
-					if not ja <= v >= jb:
-						if jb > ja:
-							swap(West)
-							v = measure()
-						else:
-							swap(South)
-							v = measure()
-					ja = measure(East)
-					if ja >= v:
-						break
-					swap(East)
-					if not q2:
-						wk.append(2)
-						qn += 1
-						q2 = True
-			elif cx == 1:
-				q1 = False
-				if cur == 0:
-					move(East)
-					move(South)
-				elif cur == 2:
-					move(South)
-				elif cur == 3:
-					move(South)
-					move(South)
-				cur = 1
-				while True:
-					v = measure()
-					ja = measure(South)
-					jb = measure(West)
-					if not ja <= v >= jb:
-						if jb > ja:
-							swap(West)
-							v = measure()
-						else:
-							swap(South)
-							v = measure()
-					ja = measure(North)
-					if ja >= v:
-						break
-					swap(North)
-					if not q2:
-						wk.append(2)
-						qn += 1
-						q2 = True
-			elif cx == 2:
-				q2 = False
-				if cur == 0:
-					move(East)
-				elif cur == 1:
-					move(North)
-				elif cur == 3:
-					move(South)
-				cur = 2
-				while True:
-					v = measure()
-					ja = measure(South)
-					jb = measure(West)
-					if not ja <= v >= jb:
-						if jb > ja:
-							swap(West)
-							if not q0:
-								wk.append(0)
-								qn += 1
-								q0 = True
-							v = measure()
-						else:
-							swap(South)
-							if not q1:
-								wk.append(1)
-								qn += 1
-								q1 = True
-							v = measure()
-					ja = measure(North)
-					if ja >= v:
-						break
-					swap(North)
-					if not q3:
-						wk.append(3)
-						qn += 1
-						q3 = True
-			else:
-				q3 = False
-				if cur == 0:
-					move(East)
-					move(North)
-				elif cur == 1:
-					move(North)
-					move(North)
-				elif cur == 2:
-					move(North)
-				cur = 3
-				while True:
-					v = measure()
-					ja = measure(South)
-					if ja > v:
-						swap(South)
-						if not q2:
-							wk.append(2)
-							qn += 1
-							q2 = True
-						v = measure()
-					ja = measure(North)
-					if ja >= v:
-						break
-					swap(North)
-		if cur == 1:
-			move(West)
-			move(West)
-			move(North)
-			move(North)
-			move(North)
-			move(North)
-			move(North)
-		elif cur == 2:
-			move(West)
-			move(West)
-			move(North)
-			move(North)
-			move(North)
-			move(North)
-		elif cur == 3:
-			move(West)
-			move(West)
-			move(North)
-			move(North)
-			move(North)
-		else:
-			move(West)
-			move(North)
-			move(North)
-			move(North)
-			move(North)
-		wk = [0, 1, 2, 3]
-		cur = 0
-		qi = 0
-		qn = 4
-		q0 = True
-		q1 = True
-		q2 = True
-		q3 = True
-		q0 = False
-		while True:
-			v = measure()
-			ja = measure(South)
-			while ja == None:
-				ja = measure(South)
-			jb = measure(West)
-			while jb == None:
-				jb = measure(West)
-			if not ja <= v >= jb:
-				if jb > ja:
-					swap(West)
-					v = measure()
-				else:
-					swap(South)
-					v = measure()
-			ja = measure(North)
-			while ja == None:
-				ja = measure(North)
-			if ja >= v:
-				break
-			swap(North)
-			if not q2:
-				wk.append(2)
-				qn += 1
-				q2 = True
-			while True:
-				v = measure()
-				ja = measure(South)
-				jb = measure(West)
-				if not ja <= v >= jb:
-					if jb > ja:
-						swap(West)
-						v = measure()
-					else:
-						swap(South)
-						v = measure()
-				ja = measure(North)
-				if ja >= v:
-					break
-				swap(North)
-				if not q2:
-					wk.append(2)
-					qn += 1
-					q2 = True
-			break
-		q1 = False
-		move(West)
-		move(North)
-		while True:
-			v = measure()
-			ja = measure(South)
-			while ja == None:
-				ja = measure(South)
-			jb = measure(West)
-			while jb == None:
-				jb = measure(West)
-			if not ja <= v >= jb:
-				if jb > ja:
-					swap(West)
-					v = measure()
-				else:
-					swap(South)
-					v = measure()
-			ja = measure(East)
-			while ja == None:
-				ja = measure(East)
-			if ja >= v:
-				break
-			swap(East)
-			if not q2:
-				wk.append(2)
-				qn += 1
-				q2 = True
-			while True:
-				v = measure()
-				ja = measure(South)
-				jb = measure(West)
-				if not ja <= v >= jb:
-					if jb > ja:
-						swap(West)
-						v = measure()
-					else:
-						swap(South)
-						v = measure()
-				ja = measure(East)
-				if ja >= v:
-					break
-				swap(East)
-				if not q2:
-					wk.append(2)
-					qn += 1
-					q2 = True
-			break
-		q2 = False
+		fSW_NE()
 		move(East)
-		while True:
-			v = measure()
-			ja = measure(South)
-			while ja == None:
-				ja = measure(South)
-			jb = measure(West)
-			while jb == None:
-				jb = measure(West)
-			if not ja <= v >= jb:
-				if jb > ja:
-					swap(West)
-					if not q1:
-						wk.append(1)
-						qn += 1
-						q1 = True
-					v = measure()
-				else:
-					swap(South)
-					if not q0:
-						wk.append(0)
-						qn += 1
-						q0 = True
-					v = measure()
-			ja = measure(East)
-			while ja == None:
-				ja = measure(East)
-			if ja >= v:
-				break
-			swap(East)
-			if not q3:
-				wk.append(3)
-				qn += 1
-				q3 = True
-			while True:
-				v = measure()
-				ja = measure(South)
-				jb = measure(West)
-				if not ja <= v >= jb:
-					if jb > ja:
-						swap(West)
-						if not q1:
-							wk.append(1)
-							qn += 1
-							q1 = True
-						v = measure()
-					else:
-						swap(South)
-						if not q0:
-							wk.append(0)
-							qn += 1
-							q0 = True
-						v = measure()
-				ja = measure(East)
-				if ja >= v:
-					break
-				swap(East)
-				if not q3:
-					wk.append(3)
-					qn += 1
-					q3 = True
-			break
-		q3 = False
+		move(South)
+		fSW_NE()
 		move(East)
-		while True:
-			v = measure()
-			ja = measure(West)
-			while ja == None:
-				ja = measure(West)
-			if ja > v:
-				swap(West)
-				if not q2:
-					wk.append(2)
-					qn += 1
-					q2 = True
-				v = measure()
-			ja = measure(East)
-			while ja == None:
-				ja = measure(East)
-			if ja >= v:
-				break
-			swap(East)
-			while True:
-				v = measure()
-				ja = measure(West)
-				if ja > v:
-					swap(West)
-					if not q2:
-						wk.append(2)
-						qn += 1
-						q2 = True
-					v = measure()
-				ja = measure(East)
-				if ja >= v:
-					break
-				swap(East)
-			break
-		cur = 3
-		qi = 4
-		while qi < qn:
-			cx = wk[qi]
-			qi += 1
-			if cx == 0:
-				q0 = False
-				if cur == 1:
-					move(East)
-					move(South)
-				elif cur == 2:
-					move(South)
-				elif cur == 3:
-					move(West)
-					move(South)
-				cur = 0
-				while True:
-					v = measure()
-					ja = measure(South)
-					jb = measure(West)
-					if not ja <= v >= jb:
-						if jb > ja:
-							swap(West)
-							v = measure()
-						else:
-							swap(South)
-							v = measure()
-					ja = measure(North)
-					if ja >= v:
-						break
-					swap(North)
-					if not q2:
-						wk.append(2)
-						qn += 1
-						q2 = True
-			elif cx == 1:
-				q1 = False
-				if cur == 0:
-					move(West)
-					move(North)
-				elif cur == 2:
-					move(West)
-				elif cur == 3:
-					move(West)
-					move(West)
-				cur = 1
-				while True:
-					v = measure()
-					ja = measure(South)
-					jb = measure(West)
-					if not ja <= v >= jb:
-						if jb > ja:
-							swap(West)
-							v = measure()
-						else:
-							swap(South)
-							v = measure()
-					ja = measure(East)
-					if ja >= v:
-						break
-					swap(East)
-					if not q2:
-						wk.append(2)
-						qn += 1
-						q2 = True
-			elif cx == 2:
-				q2 = False
-				if cur == 0:
-					move(North)
-				elif cur == 1:
-					move(East)
-				elif cur == 3:
-					move(West)
-				cur = 2
-				while True:
-					v = measure()
-					ja = measure(South)
-					jb = measure(West)
-					if not ja <= v >= jb:
-						if jb > ja:
-							swap(West)
-							if not q1:
-								wk.append(1)
-								qn += 1
-								q1 = True
-							v = measure()
-						else:
-							swap(South)
-							if not q0:
-								wk.append(0)
-								qn += 1
-								q0 = True
-							v = measure()
-					ja = measure(East)
-					if ja >= v:
-						break
-					swap(East)
-					if not q3:
-						wk.append(3)
-						qn += 1
-						q3 = True
-			else:
-				q3 = False
-				if cur == 0:
-					move(East)
-					move(North)
-				elif cur == 1:
-					move(East)
-					move(East)
-				elif cur == 2:
-					move(East)
-				cur = 3
-				while True:
-					v = measure()
-					ja = measure(West)
-					if ja > v:
-						swap(West)
-						if not q2:
-							wk.append(2)
-							qn += 1
-							q2 = True
-						v = measure()
-					ja = measure(East)
-					if ja >= v:
-						break
-					swap(East)
-		c = cur
+		move(South)
+		fSW_NE()
+		move(East)
+		move(South)
+		fSW_NE()
+		move(East)
+		move(South)
+		fSW_NE()
+		move(East)
+		move(South)
+		fsW_NE()
 		e = tl + 0.9345
 		P = []
-		if c == 0:
-			if get_time() < e:
-				move(South)
-				if get_time() < e:
-					move(South)
-					if get_time() < e:
-						move(South)
-					else:
-						P.append((South,))
-				else:
-					P.append((South, South,))
-			else:
-				P.append((South, South, South,))
-		elif c == 1:
-			if get_time() < e:
-				move(East)
-				if get_time() < e:
-					move(South)
-					if get_time() < e:
-						move(South)
-						if get_time() < e:
-							move(South)
-							if get_time() < e:
-								move(South)
-							else:
-								P.append((South,))
-						else:
-							P.append((South, South,))
-					else:
-						P.append((South, South, South,))
-				else:
-					P.append((South, South, South, South,))
-			else:
-				P.append((East, South, South, South, South,))
-		elif c == 2:
-			if get_time() < e:
-				move(South)
-				if get_time() < e:
-					move(South)
-					if get_time() < e:
-						move(South)
-						if get_time() < e:
-							move(South)
-						else:
-							P.append((South,))
-					else:
-						P.append((South, South,))
-				else:
-					P.append((South, South, South,))
-			else:
-				P.append((South, South, South, South,))
-		elif c == 3:
-			if get_time() < e:
-				move(West)
-				if get_time() < e:
-					move(South)
-					if get_time() < e:
-						move(South)
-						if get_time() < e:
-							move(South)
-							if get_time() < e:
-								move(South)
-							else:
-								P.append((South,))
-						else:
-							P.append((South, South,))
-					else:
-						P.append((South, South, South,))
-				else:
-					P.append((South, South, South, South,))
-			else:
-				P.append((West, South, South, South, South,))
+		if get_time() < e:
+			move(East)
+		else:
+			P.append((East,))
 		wuT = tl + 0.9676
 		while get_time() < wuT:
 			pass
@@ -18844,419 +18602,79 @@ def w0():
 		plant(Entities.Cactus)
 		move(West)
 		plant(Entities.Cactus)
-		if measure() > measure(East):
-			swap(East)
 		move(North)
 		plant(Entities.Cactus)
-		if measure() < measure(South):
-			swap(South)
 		move(West)
 		plant(Entities.Cactus)
-		if measure() > measure(East):
-			swap(East)
-		move(North)
-		plant(Entities.Cactus)
-		if measure() < measure(South):
-			swap(South)
+		swap(South)
+		pkB(None)
+		pkB(East)
+		pkB(East)
+		pkB(East)
+		pkB(East)
+		pkB(East)
+		pkA(East, North)
 		move(West)
-		plant(Entities.Cactus)
-		if measure() > measure(East):
-			swap(East)
-		move(North)
-		plant(Entities.Cactus)
-		if measure() < measure(South):
-			swap(South)
-		move(West)
-		plant(Entities.Cactus)
-		if measure() > measure(East):
-			swap(East)
-		move(North)
-		plant(Entities.Cactus)
-		if measure() < measure(South):
-			swap(South)
-		move(West)
-		plant(Entities.Cactus)
-		move(West)
-		plant(Entities.Cactus)
-		move(West)
-		plant(Entities.Cactus)
-		swap(West)
-		plant(Entities.Cactus)
-		move(South)
-		plant(Entities.Cactus)
-		move(East)
-		plant(Entities.Cactus)
-		move(South)
-		plant(Entities.Cactus)
-		move(East)
-		plant(Entities.Cactus)
-		move(South)
-		plant(Entities.Cactus)
-		move(East)
-		plant(Entities.Cactus)
-		move(South)
-		plant(Entities.Cactus)
-		move(East)
-		plant(Entities.Cactus)
-		move(South)
-		plant(Entities.Cactus)
-		move(East)
 		plant(Entities.Cactus)
 		tl = get_time()
-		if measure() < measure(West):
-			swap(West)
-		xcas(South, 0)
-		move(West)
-		if measure() > measure(North):
-			swap(North)
-		move(North)
-		if measure() < measure(West):
-			swap(West)
-		move(West)
-		if measure() > measure(North):
-			swap(North)
-		move(North)
-		if measure() < measure(West):
-			swap(West)
-		move(West)
-		if measure() > measure(North):
-			swap(North)
-		move(North)
-		if measure() < measure(West):
-			swap(West)
-		move(West)
-		move(North)
-		wk = [0, 1, 2, 3]
-		cur = 0
-		qi = 0
-		qn = 4
-		q0 = True
-		q1 = True
-		q2 = True
-		q3 = True
-		q0 = False
-		while True:
-			v = measure()
-			ja = measure(South)
-			while ja == None:
-				ja = measure(South)
-			jb = measure(West)
-			while jb == None:
-				jb = measure(West)
-			if not ja <= v >= jb:
-				if jb > ja:
-					swap(West)
-					v = measure()
-				else:
-					swap(South)
-					v = measure()
-			ja = measure(North)
-			while ja == None:
-				ja = measure(North)
-			if ja >= v:
-				break
-			swap(North)
-			if not q2:
-				wk.append(2)
-				qn += 1
-				q2 = True
-			while True:
-				v = measure()
-				ja = measure(South)
-				jb = measure(West)
-				if not ja <= v >= jb:
-					if jb > ja:
-						swap(West)
-						v = measure()
-					else:
-						swap(South)
-						v = measure()
-				ja = measure(North)
-				if ja >= v:
-					break
-				swap(North)
-				if not q2:
-					wk.append(2)
-					qn += 1
-					q2 = True
-			break
-		q1 = False
-		move(West)
-		move(North)
-		while True:
-			v = measure()
-			ja = measure(South)
-			while ja == None:
-				ja = measure(South)
-			jb = measure(West)
-			while jb == None:
-				jb = measure(West)
-			if not ja <= v >= jb:
-				if jb > ja:
-					swap(West)
-					v = measure()
-				else:
-					swap(South)
-					v = measure()
-			ja = measure(East)
-			while ja == None:
-				ja = measure(East)
-			if ja >= v:
-				break
-			swap(East)
-			if not q2:
-				wk.append(2)
-				qn += 1
-				q2 = True
-			while True:
-				v = measure()
-				ja = measure(South)
-				jb = measure(West)
-				if not ja <= v >= jb:
-					if jb > ja:
-						swap(West)
-						v = measure()
-					else:
-						swap(South)
-						v = measure()
-				ja = measure(East)
-				if ja >= v:
-					break
-				swap(East)
-				if not q2:
-					wk.append(2)
-					qn += 1
-					q2 = True
-			break
-		q2 = False
 		move(East)
-		while True:
-			v = measure()
-			ja = measure(South)
-			while ja == None:
-				ja = measure(South)
-			jb = measure(West)
-			while jb == None:
-				jb = measure(West)
-			if not ja <= v >= jb:
-				if jb > ja:
-					swap(West)
-					if not q1:
-						wk.append(1)
-						qn += 1
-						q1 = True
-					v = measure()
-				else:
-					swap(South)
-					if not q0:
-						wk.append(0)
-						qn += 1
-						q0 = True
-					v = measure()
-			ja = measure(East)
-			while ja == None:
-				ja = measure(East)
-			if ja >= v:
-				break
-			swap(East)
-			if not q3:
-				wk.append(3)
-				qn += 1
-				q3 = True
-			while True:
-				v = measure()
-				ja = measure(South)
-				jb = measure(West)
-				if not ja <= v >= jb:
-					if jb > ja:
-						swap(West)
-						if not q1:
-							wk.append(1)
-							qn += 1
-							q1 = True
-						v = measure()
-					else:
-						swap(South)
-						if not q0:
-							wk.append(0)
-							qn += 1
-							q0 = True
-						v = measure()
-				ja = measure(East)
-				if ja >= v:
-					break
-				swap(East)
-				if not q3:
-					wk.append(3)
-					qn += 1
-					q3 = True
-			break
-		q3 = False
-		move(East)
-		while True:
-			v = measure()
-			ja = measure(West)
-			while ja == None:
-				ja = measure(West)
-			if ja > v:
-				swap(West)
-				if not q2:
-					wk.append(2)
-					qn += 1
-					q2 = True
-				v = measure()
-			ja = measure(East)
-			while ja == None:
-				ja = measure(East)
-			if ja >= v:
-				break
-			swap(East)
-			while True:
-				v = measure()
-				ja = measure(West)
-				if ja > v:
-					swap(West)
-					if not q2:
-						wk.append(2)
-						qn += 1
-						q2 = True
-					v = measure()
-				ja = measure(East)
-				if ja >= v:
-					break
-				swap(East)
-			break
-		cur = 3
-		qi = 4
-		while qi < qn:
-			cx = wk[qi]
-			qi += 1
-			if cx == 0:
-				q0 = False
-				if cur == 1:
-					move(East)
-					move(South)
-				elif cur == 2:
-					move(South)
-				elif cur == 3:
-					move(West)
-					move(South)
-				cur = 0
-				while True:
-					v = measure()
-					ja = measure(South)
-					jb = measure(West)
-					if not ja <= v >= jb:
-						if jb > ja:
-							swap(West)
-							v = measure()
-						else:
-							swap(South)
-							v = measure()
-					ja = measure(North)
-					if ja >= v:
-						break
-					swap(North)
-					if not q2:
-						wk.append(2)
-						qn += 1
-						q2 = True
-			elif cx == 1:
-				q1 = False
-				if cur == 0:
-					move(West)
-					move(North)
-				elif cur == 2:
-					move(West)
-				elif cur == 3:
-					move(West)
-					move(West)
-				cur = 1
-				while True:
-					v = measure()
-					ja = measure(South)
-					jb = measure(West)
-					if not ja <= v >= jb:
-						if jb > ja:
-							swap(West)
-							v = measure()
-						else:
-							swap(South)
-							v = measure()
-					ja = measure(East)
-					if ja >= v:
-						break
-					swap(East)
-					if not q2:
-						wk.append(2)
-						qn += 1
-						q2 = True
-			elif cx == 2:
-				q2 = False
-				if cur == 0:
-					move(North)
-				elif cur == 1:
-					move(East)
-				elif cur == 3:
-					move(West)
-				cur = 2
-				while True:
-					v = measure()
-					ja = measure(South)
-					jb = measure(West)
-					if not ja <= v >= jb:
-						if jb > ja:
-							swap(West)
-							if not q1:
-								wk.append(1)
-								qn += 1
-								q1 = True
-							v = measure()
-						else:
-							swap(South)
-							if not q0:
-								wk.append(0)
-								qn += 1
-								q0 = True
-							v = measure()
-					ja = measure(East)
-					if ja >= v:
-						break
-					swap(East)
-					if not q3:
-						wk.append(3)
-						qn += 1
-						q3 = True
+		DL = tl + 0.9676
+		if DL < hb + 2.56:
+			DL = hb + 2.56
+		TFS = (fsSW_NE, fsSW_NE, fsSW_NE, fsSW_NE, fsSW_NE, fsSW_NE, fsSW_NE, fsW_NE)
+		TMS = ((East, South), (East, South), (East, South), (East, South), (East, South), (East, South), (East, South))
+		TRS = ((North, West), (North, West), (North, West), (North, West), (North, West), (North, West), (North, West))
+		h = get_time() + 0.7200 > DL and spawn_drone(hlp, TFS, TMS, TRS, 0, 6, 7)
+		if h:
+			own(TFS, TMS, TRS, 0, 5, DL)
+		else:
+			fsSW_NE()
+			move(East)
+			move(South)
+			h = get_time() + 0.6300 > DL and spawn_drone(hlp, TFS, TMS, TRS, 1, 6, 7)
+			if h:
+				own(TFS, TMS, TRS, 1, 5, DL)
 			else:
-				q3 = False
-				if cur == 0:
+				fSW_NE()
+				move(East)
+				move(South)
+				h = get_time() + 0.5400 > DL and spawn_drone(hlp, TFS, TMS, TRS, 2, 6, 7)
+				if h:
+					own(TFS, TMS, TRS, 2, 5, DL)
+				else:
+					fSW_NE()
 					move(East)
-					move(North)
-				elif cur == 1:
-					move(East)
-					move(East)
-				elif cur == 2:
-					move(East)
-				cur = 3
-				while True:
-					v = measure()
-					ja = measure(West)
-					if ja > v:
-						swap(West)
-						if not q2:
-							wk.append(2)
-							qn += 1
-							q2 = True
-						v = measure()
-					ja = measure(East)
-					if ja >= v:
-						break
-					swap(East)
-		if tl + 0.9676 > hb + 2.6:
+					move(South)
+					h = get_time() + 0.4500 > DL and spawn_drone(hlp, TFS, TMS, TRS, 3, 7, 7)
+					if h:
+						own(TFS, TMS, TRS, 3, 6, DL)
+					else:
+						fSW_NE()
+						move(East)
+						move(South)
+						h = get_time() + 0.3600 > DL and spawn_drone(hlp, TFS, TMS, TRS, 4, 7, 7)
+						if h:
+							own(TFS, TMS, TRS, 4, 6, DL)
+						else:
+							fSW_NE()
+							move(East)
+							move(South)
+							h = get_time() + 0.2700 > DL and spawn_drone(hlp, TFS, TMS, TRS, 5, 7, 7)
+							if h:
+								own(TFS, TMS, TRS, 5, 6, DL)
+							else:
+								fSW_NE()
+								move(East)
+								move(South)
+								fSW_NE()
+								move(East)
+								move(South)
+								fsW_NE()
+		if tl + 0.9676 > hb + 2.56:
 			wuT = tl + 0.9676
 			while get_time() < wuT:
 				pass
-	spawn_drone(w31)
+	spawn_drone(w7)
 	move(East)
 	move(East)
 	move(East)
@@ -19343,323 +18761,312 @@ def w0():
 	tl = get_time()
 	move(East)
 	move(East)
-	wk = [3, 2, 1, 0]
-	cur = 3
-	qi = 0
-	qn = 4
-	q3 = True
-	q2 = True
-	q1 = True
-	q0 = True
-	q3 = False
-	while True:
-		v = measure()
-		ja = measure(South)
-		while ja == None:
-			ja = measure(South)
-		if ja > v:
-			swap(South)
-			if not q1:
-				wk.append(1)
-				qn += 1
-				q1 = True
-			v = measure()
-		ja = measure(North)
-		while ja == None:
-			ja = measure(North)
-		jb = measure(East)
-		while jb == None:
-			jb = measure(East)
-		if ja >= v <= jb:
-			break
-		if jb < ja:
+	v3 = measure()
+	v1 = measure(South)
+	while v1 == None:
+		v1 = measure(South)
+	x7 = measure(North)
+	while x7 == None:
+		x7 = measure(North)
+	x5 = measure(East)
+	while x5 == None:
+		x5 = measure(East)
+	if not x7 >= v3 <= x5:
+		if x5 < x7:
 			swap(East)
+			q = x5
+			x5 = v3
+			v3 = q
 		else:
 			swap(North)
-		while True:
-			v = measure()
-			ja = measure(South)
-			if ja > v:
-				swap(South)
-				if not q1:
-					wk.append(1)
-					qn += 1
-					q1 = True
-				v = measure()
-			ja = measure(North)
-			jb = measure(East)
-			if ja >= v <= jb:
-				break
-			if jb < ja:
+			q = x7
+			x7 = v3
+			v3 = q
+	while v1 > v3:
+		swap(South)
+		q = v1
+		v1 = v3
+		v3 = q
+		if not x7 >= v3 <= x5:
+			if x5 < x7:
 				swap(East)
+				q = x5
+				x5 = v3
+				v3 = q
 			else:
 				swap(North)
-		break
-	q2 = False
-	move(East)
+				q = x7
+				x7 = v3
+				v3 = q
 	move(South)
+	v0 = measure(West)
+	while v0 == None:
+		v0 = measure(West)
+	v2 = measure(East)
+	while v2 == None:
+		v2 = measure(East)
 	while True:
-		v = measure()
-		ja = measure(West)
-		while ja == None:
-			ja = measure(West)
-		if ja > v:
-			swap(West)
-			if not q1:
-				wk.append(1)
-				qn += 1
-				q1 = True
-			v = measure()
-		ja = measure(North)
-		while ja == None:
-			ja = measure(North)
-		jb = measure(East)
-		while jb == None:
-			jb = measure(East)
-		if ja >= v <= jb:
-			break
-		if jb < ja:
+		if v2 < v1:
 			swap(East)
+			q = v2
+			v2 = v1
+			v1 = q
+		elif v3 < v1 and not (x7 < v1 or x5 < v1):
+			swap(North)
+			q = v3
+			v3 = v1
+			v1 = q
+		elif v0 > v1:
+			swap(West)
+			q = v0
+			v0 = v1
+			v1 = q
+		else:
+			break
+	move(East)
+	x5 = measure(North)
+	x6 = measure(East)
+	while x6 == None:
+		x6 = measure(East)
+	if not x5 >= v2 <= x6:
+		if x6 < x5:
+			swap(East)
+			q = x6
+			x6 = v2
+			v2 = q
 		else:
 			swap(North)
-		while True:
-			v = measure()
-			ja = measure(West)
-			if ja > v:
-				swap(West)
-				if not q1:
-					wk.append(1)
-					qn += 1
-					q1 = True
-				v = measure()
-			ja = measure(North)
-			jb = measure(East)
-			if ja >= v <= jb:
-				break
-			if jb < ja:
+			q = x5
+			x5 = v2
+			v2 = q
+	while v1 > v2:
+		swap(West)
+		q = v1
+		v1 = v2
+		v2 = q
+		if not x5 >= v2 <= x6:
+			if x6 < x5:
 				swap(East)
+				q = x6
+				x6 = v2
+				v2 = q
 			else:
 				swap(North)
-		break
-	q1 = False
+				q = x5
+				x5 = v2
+				v2 = q
 	move(West)
-	while True:
-		v = measure()
-		ja = measure(West)
-		while ja == None:
-			ja = measure(West)
-		if ja > v:
-			swap(West)
-			if not q0:
-				wk.append(0)
-				qn += 1
-				q0 = True
-			v = measure()
-		ja = measure(North)
-		while ja == None:
-			ja = measure(North)
-		jb = measure(East)
-		while jb == None:
-			jb = measure(East)
-		if ja >= v <= jb:
-			break
-		if jb < ja:
+	if not v3 >= v1 <= v2:
+		if v2 < v3:
 			swap(East)
-			if not q2:
-				wk.append(2)
-				qn += 1
-				q2 = True
+			q = v2
+			v2 = v1
+			v1 = q
 		else:
 			swap(North)
-			if not q3:
-				wk.append(3)
-				qn += 1
-				q3 = True
-		while True:
-			v = measure()
-			ja = measure(West)
-			if ja > v:
-				swap(West)
-				if not q0:
-					wk.append(0)
-					qn += 1
-					q0 = True
-				v = measure()
-			ja = measure(North)
-			jb = measure(East)
-			if ja >= v <= jb:
-				break
-			if jb < ja:
+			q = v3
+			v3 = v1
+			v1 = q
+	while v0 > v1:
+		swap(West)
+		q = v0
+		v0 = v1
+		v1 = q
+		if not v3 >= v1 <= v2:
+			if v2 < v3:
 				swap(East)
-				if not q2:
-					wk.append(2)
-					qn += 1
-					q2 = True
+				q = v2
+				v2 = v1
+				v1 = q
 			else:
 				swap(North)
-				if not q3:
-					wk.append(3)
-					qn += 1
-					q3 = True
-		break
-	q0 = False
+				q = v3
+				v3 = v1
+				v1 = q
 	move(West)
-	while True:
-		v = measure()
-		ja = measure(West)
-		while ja == None:
-			ja = measure(West)
-		if ja > v:
-			swap(West)
-			v = measure()
-		ja = measure(East)
-		while ja == None:
-			ja = measure(East)
-		if ja >= v:
-			break
+	x4 = measure(West)
+	while x4 == None:
+		x4 = measure(West)
+	if x4 > v0:
+		swap(West)
+		q = x4
+		x4 = v0
+		v0 = q
+	if v1 < v0:
 		swap(East)
-		if not q1:
-			wk.append(1)
-			qn += 1
-			q1 = True
-		while True:
-			v = measure()
-			ja = measure(West)
-			if ja > v:
-				swap(West)
-				v = measure()
-			ja = measure(East)
-			if ja >= v:
-				break
-			swap(East)
-			if not q1:
-				wk.append(1)
-				qn += 1
-				q1 = True
-		break
+		q = v1
+		v1 = v0
+		v0 = q
+		if x4 > v0:
+			swap(West)
+			q = x4
+			x4 = v0
+			v0 = q
 	cur = 0
-	qi = 4
-	while qi < qn:
-		cx = wk[qi]
-		qi += 1
-		if cx == 0:
-			q0 = False
-			if cur == 1:
+	while True:
+		d0 = x4 > v0 or v0 > v1
+		d1 = v0 > v1 or v1 > v3 or v1 > v2
+		d2 = v1 > v2 or v2 > x5 or v2 > x6
+		d3 = v1 > v3 or v3 > x7 or v3 > x5
+		if cur == 0:
+			if d1:
+				move(East)
+				cur = 1
+			elif d2:
+				move(East)
+				move(East)
+				cur = 2
+			elif d3:
+				move(East)
+				move(North)
+				cur = 3
+			else:
+				break
+		elif cur == 1:
+			if d2:
+				move(East)
+				cur = 2
+			elif d0:
 				move(West)
-			elif cur == 2:
+				cur = 0
+			elif d3:
+				move(North)
+				cur = 3
+			else:
+				break
+		elif cur == 2:
+			if d1:
+				move(West)
+				cur = 1
+			elif d0:
 				move(West)
 				move(West)
-			elif cur == 3:
+				cur = 0
+			elif d3:
+				move(West)
+				move(North)
+				cur = 3
+			else:
+				break
+		elif cur == 3:
+			if d1:
+				move(South)
+				cur = 1
+			elif d2:
+				move(East)
+				move(South)
+				cur = 2
+			elif d0:
 				move(West)
 				move(South)
-			cur = 0
-			while True:
-				v = measure()
-				ja = measure(West)
-				if ja > v:
-					swap(West)
-					v = measure()
-				ja = measure(East)
-				if ja >= v:
-					break
+				cur = 0
+			else:
+				break
+		if cur == 0:
+			x4 = measure(West)
+			if x4 > v0:
+				swap(West)
+				q = x4
+				x4 = v0
+				v0 = q
+			if v1 < v0:
 				swap(East)
-				if not q1:
-					wk.append(1)
-					qn += 1
-					q1 = True
-		elif cx == 1:
-			q1 = False
-			if cur == 0:
-				move(East)
-			elif cur == 2:
-				move(West)
-			elif cur == 3:
-				move(South)
-			cur = 1
-			while True:
-				v = measure()
-				ja = measure(West)
-				if ja > v:
+				q = v1
+				v1 = v0
+				v0 = q
+				if x4 > v0:
 					swap(West)
-					if not q0:
-						wk.append(0)
-						qn += 1
-						q0 = True
-					v = measure()
-				ja = measure(North)
-				jb = measure(East)
-				if ja >= v <= jb:
-					break
-				if jb < ja:
+					q = x4
+					x4 = v0
+					v0 = q
+		elif cur == 1:
+			if not v3 >= v1 <= v2:
+				if v2 < v3:
 					swap(East)
-					if not q2:
-						wk.append(2)
-						qn += 1
-						q2 = True
+					q = v2
+					v2 = v1
+					v1 = q
 				else:
 					swap(North)
-					if not q3:
-						wk.append(3)
-						qn += 1
-						q3 = True
-		elif cx == 2:
-			q2 = False
-			if cur == 0:
-				move(East)
-				move(East)
-			elif cur == 1:
-				move(East)
-			elif cur == 3:
-				move(East)
-				move(South)
-			cur = 2
-			while True:
-				v = measure()
-				ja = measure(West)
-				if ja > v:
-					swap(West)
-					if not q1:
-						wk.append(1)
-						qn += 1
-						q1 = True
-					v = measure()
-				ja = measure(North)
-				jb = measure(East)
-				if ja >= v <= jb:
-					break
-				if jb < ja:
+					q = v3
+					v3 = v1
+					v1 = q
+			while v0 > v1:
+				swap(West)
+				q = v0
+				v0 = v1
+				v1 = q
+				if not v3 >= v1 <= v2:
+					if v2 < v3:
+						swap(East)
+						q = v2
+						v2 = v1
+						v1 = q
+					else:
+						swap(North)
+						q = v3
+						v3 = v1
+						v1 = q
+		elif cur == 2:
+			x5 = measure(North)
+			x6 = measure(East)
+			if not x5 >= v2 <= x6:
+				if x6 < x5:
 					swap(East)
+					q = x6
+					x6 = v2
+					v2 = q
 				else:
 					swap(North)
-		else:
-			q3 = False
-			if cur == 0:
-				move(East)
-				move(North)
-			elif cur == 1:
-				move(North)
-			elif cur == 2:
-				move(West)
-				move(North)
-			cur = 3
-			while True:
-				v = measure()
-				ja = measure(South)
-				if ja > v:
-					swap(South)
-					if not q1:
-						wk.append(1)
-						qn += 1
-						q1 = True
-					v = measure()
-				ja = measure(North)
-				jb = measure(East)
-				if ja >= v <= jb:
-					break
-				if jb < ja:
+					q = x5
+					x5 = v2
+					v2 = q
+			while v1 > v2:
+				swap(West)
+				q = v1
+				v1 = v2
+				v2 = q
+				if not x5 >= v2 <= x6:
+					if x6 < x5:
+						swap(East)
+						q = x6
+						x6 = v2
+						v2 = q
+					else:
+						swap(North)
+						q = x5
+						x5 = v2
+						v2 = q
+		elif cur == 3:
+			x7 = measure(North)
+			x5 = measure(East)
+			if not x7 >= v3 <= x5:
+				if x5 < x7:
 					swap(East)
+					q = x5
+					x5 = v3
+					v3 = q
 				else:
 					swap(North)
+					q = x7
+					x7 = v3
+					v3 = q
+			while v1 > v3:
+				swap(South)
+				q = v1
+				v1 = v3
+				v3 = q
+				if not x7 >= v3 <= x5:
+					if x5 < x7:
+						swap(East)
+						q = x5
+						x5 = v3
+						v3 = q
+					else:
+						swap(North)
+						q = x7
+						x7 = v3
+						v3 = q
 	if cur == 0:
 		move(North)
 		move(North)
@@ -19687,323 +19094,312 @@ def w0():
 		move(North)
 		move(North)
 		move(North)
-	wk = [3, 2, 1, 0]
-	cur = 3
-	qi = 0
-	qn = 4
-	q3 = True
-	q2 = True
-	q1 = True
-	q0 = True
-	q3 = False
-	while True:
-		v = measure()
-		ja = measure(West)
-		while ja == None:
-			ja = measure(West)
-		if ja > v:
-			swap(West)
-			if not q1:
-				wk.append(1)
-				qn += 1
-				q1 = True
-			v = measure()
-		ja = measure(North)
-		while ja == None:
-			ja = measure(North)
-		jb = measure(East)
-		while jb == None:
-			jb = measure(East)
-		if ja >= v <= jb:
-			break
-		if jb < ja:
+	v3 = measure()
+	v1 = measure(West)
+	while v1 == None:
+		v1 = measure(West)
+	x6 = measure(North)
+	while x6 == None:
+		x6 = measure(North)
+	x7 = measure(East)
+	while x7 == None:
+		x7 = measure(East)
+	if not x6 >= v3 <= x7:
+		if x7 < x6:
 			swap(East)
+			q = x7
+			x7 = v3
+			v3 = q
 		else:
 			swap(North)
-		while True:
-			v = measure()
-			ja = measure(West)
-			if ja > v:
-				swap(West)
-				if not q1:
-					wk.append(1)
-					qn += 1
-					q1 = True
-				v = measure()
-			ja = measure(North)
-			jb = measure(East)
-			if ja >= v <= jb:
-				break
-			if jb < ja:
+			q = x6
+			x6 = v3
+			v3 = q
+	while v1 > v3:
+		swap(West)
+		q = v1
+		v1 = v3
+		v3 = q
+		if not x6 >= v3 <= x7:
+			if x7 < x6:
 				swap(East)
+				q = x7
+				x7 = v3
+				v3 = q
 			else:
 				swap(North)
-		break
-	q2 = False
+				q = x6
+				x6 = v3
+				v3 = q
 	move(West)
+	v0 = measure(South)
+	while v0 == None:
+		v0 = measure(South)
+	v2 = measure(North)
+	while v2 == None:
+		v2 = measure(North)
+	while True:
+		if v2 < v1:
+			swap(North)
+			q = v2
+			v2 = v1
+			v1 = q
+		elif v3 < v1 and not (x6 < v1 or x7 < v1):
+			swap(East)
+			q = v3
+			v3 = v1
+			v1 = q
+		elif v0 > v1:
+			swap(South)
+			q = v0
+			v0 = v1
+			v1 = q
+		else:
+			break
 	move(North)
-	while True:
-		v = measure()
-		ja = measure(South)
-		while ja == None:
-			ja = measure(South)
-		if ja > v:
-			swap(South)
-			if not q1:
-				wk.append(1)
-				qn += 1
-				q1 = True
-			v = measure()
-		ja = measure(North)
-		while ja == None:
-			ja = measure(North)
-		jb = measure(East)
-		while jb == None:
-			jb = measure(East)
-		if ja >= v <= jb:
-			break
-		if jb < ja:
+	x5 = measure(North)
+	while x5 == None:
+		x5 = measure(North)
+	x6 = measure(East)
+	if not x5 >= v2 <= x6:
+		if x6 < x5:
 			swap(East)
+			q = x6
+			x6 = v2
+			v2 = q
 		else:
 			swap(North)
-		while True:
-			v = measure()
-			ja = measure(South)
-			if ja > v:
-				swap(South)
-				if not q1:
-					wk.append(1)
-					qn += 1
-					q1 = True
-				v = measure()
-			ja = measure(North)
-			jb = measure(East)
-			if ja >= v <= jb:
-				break
-			if jb < ja:
+			q = x5
+			x5 = v2
+			v2 = q
+	while v1 > v2:
+		swap(South)
+		q = v1
+		v1 = v2
+		v2 = q
+		if not x5 >= v2 <= x6:
+			if x6 < x5:
 				swap(East)
+				q = x6
+				x6 = v2
+				v2 = q
 			else:
 				swap(North)
-		break
-	q1 = False
+				q = x5
+				x5 = v2
+				v2 = q
 	move(South)
-	while True:
-		v = measure()
-		ja = measure(South)
-		while ja == None:
-			ja = measure(South)
-		if ja > v:
-			swap(South)
-			if not q0:
-				wk.append(0)
-				qn += 1
-				q0 = True
-			v = measure()
-		ja = measure(North)
-		while ja == None:
-			ja = measure(North)
-		jb = measure(East)
-		while jb == None:
-			jb = measure(East)
-		if ja >= v <= jb:
-			break
-		if jb < ja:
+	if not v2 >= v1 <= v3:
+		if v3 < v2:
 			swap(East)
-			if not q3:
-				wk.append(3)
-				qn += 1
-				q3 = True
+			q = v3
+			v3 = v1
+			v1 = q
 		else:
 			swap(North)
-			if not q2:
-				wk.append(2)
-				qn += 1
-				q2 = True
-		while True:
-			v = measure()
-			ja = measure(South)
-			if ja > v:
-				swap(South)
-				if not q0:
-					wk.append(0)
-					qn += 1
-					q0 = True
-				v = measure()
-			ja = measure(North)
-			jb = measure(East)
-			if ja >= v <= jb:
-				break
-			if jb < ja:
+			q = v2
+			v2 = v1
+			v1 = q
+	while v0 > v1:
+		swap(South)
+		q = v0
+		v0 = v1
+		v1 = q
+		if not v2 >= v1 <= v3:
+			if v3 < v2:
 				swap(East)
-				if not q3:
-					wk.append(3)
-					qn += 1
-					q3 = True
+				q = v3
+				v3 = v1
+				v1 = q
 			else:
 				swap(North)
-				if not q2:
-					wk.append(2)
-					qn += 1
-					q2 = True
-		break
-	q0 = False
+				q = v2
+				v2 = v1
+				v1 = q
 	move(South)
-	while True:
-		v = measure()
-		ja = measure(South)
-		while ja == None:
-			ja = measure(South)
-		if ja > v:
-			swap(South)
-			v = measure()
-		ja = measure(North)
-		while ja == None:
-			ja = measure(North)
-		if ja >= v:
-			break
+	x4 = measure(South)
+	while x4 == None:
+		x4 = measure(South)
+	if x4 > v0:
+		swap(South)
+		q = x4
+		x4 = v0
+		v0 = q
+	if v1 < v0:
 		swap(North)
-		if not q1:
-			wk.append(1)
-			qn += 1
-			q1 = True
-		while True:
-			v = measure()
-			ja = measure(South)
-			if ja > v:
-				swap(South)
-				v = measure()
-			ja = measure(North)
-			if ja >= v:
-				break
-			swap(North)
-			if not q1:
-				wk.append(1)
-				qn += 1
-				q1 = True
-		break
+		q = v1
+		v1 = v0
+		v0 = q
+		if x4 > v0:
+			swap(South)
+			q = x4
+			x4 = v0
+			v0 = q
 	cur = 0
-	qi = 4
-	while qi < qn:
-		cx = wk[qi]
-		qi += 1
-		if cx == 0:
-			q0 = False
-			if cur == 1:
+	while True:
+		d0 = x4 > v0 or v0 > v1
+		d1 = v0 > v1 or v1 > v2 or v1 > v3
+		d2 = v1 > v2 or v2 > x5 or v2 > x6
+		d3 = v1 > v3 or v3 > x6 or v3 > x7
+		if cur == 0:
+			if d1:
+				move(North)
+				cur = 1
+			elif d2:
+				move(North)
+				move(North)
+				cur = 2
+			elif d3:
+				move(East)
+				move(North)
+				cur = 3
+			else:
+				break
+		elif cur == 1:
+			if d0:
 				move(South)
-			elif cur == 2:
+				cur = 0
+			elif d2:
+				move(North)
+				cur = 2
+			elif d3:
+				move(East)
+				cur = 3
+			else:
+				break
+		elif cur == 2:
+			if d1:
+				move(South)
+				cur = 1
+			elif d0:
 				move(South)
 				move(South)
-			elif cur == 3:
+				cur = 0
+			elif d3:
+				move(East)
+				move(South)
+				cur = 3
+			else:
+				break
+		elif cur == 3:
+			if d1:
+				move(West)
+				cur = 1
+			elif d0:
 				move(West)
 				move(South)
-			cur = 0
-			while True:
-				v = measure()
-				ja = measure(South)
-				if ja > v:
-					swap(South)
-					v = measure()
-				ja = measure(North)
-				if ja >= v:
-					break
+				cur = 0
+			elif d2:
+				move(West)
+				move(North)
+				cur = 2
+			else:
+				break
+		if cur == 0:
+			x4 = measure(South)
+			if x4 > v0:
+				swap(South)
+				q = x4
+				x4 = v0
+				v0 = q
+			if v1 < v0:
 				swap(North)
-				if not q1:
-					wk.append(1)
-					qn += 1
-					q1 = True
-		elif cx == 1:
-			q1 = False
-			if cur == 0:
-				move(North)
-			elif cur == 2:
-				move(South)
-			elif cur == 3:
-				move(West)
-			cur = 1
-			while True:
-				v = measure()
-				ja = measure(South)
-				if ja > v:
+				q = v1
+				v1 = v0
+				v0 = q
+				if x4 > v0:
 					swap(South)
-					if not q0:
-						wk.append(0)
-						qn += 1
-						q0 = True
-					v = measure()
-				ja = measure(North)
-				jb = measure(East)
-				if ja >= v <= jb:
-					break
-				if jb < ja:
+					q = x4
+					x4 = v0
+					v0 = q
+		elif cur == 1:
+			if not v2 >= v1 <= v3:
+				if v3 < v2:
 					swap(East)
-					if not q3:
-						wk.append(3)
-						qn += 1
-						q3 = True
+					q = v3
+					v3 = v1
+					v1 = q
 				else:
 					swap(North)
-					if not q2:
-						wk.append(2)
-						qn += 1
-						q2 = True
-		elif cx == 2:
-			q2 = False
-			if cur == 0:
-				move(North)
-				move(North)
-			elif cur == 1:
-				move(North)
-			elif cur == 3:
-				move(West)
-				move(North)
-			cur = 2
-			while True:
-				v = measure()
-				ja = measure(South)
-				if ja > v:
-					swap(South)
-					if not q1:
-						wk.append(1)
-						qn += 1
-						q1 = True
-					v = measure()
-				ja = measure(North)
-				jb = measure(East)
-				if ja >= v <= jb:
-					break
-				if jb < ja:
+					q = v2
+					v2 = v1
+					v1 = q
+			while v0 > v1:
+				swap(South)
+				q = v0
+				v0 = v1
+				v1 = q
+				if not v2 >= v1 <= v3:
+					if v3 < v2:
+						swap(East)
+						q = v3
+						v3 = v1
+						v1 = q
+					else:
+						swap(North)
+						q = v2
+						v2 = v1
+						v1 = q
+		elif cur == 2:
+			x5 = measure(North)
+			x6 = measure(East)
+			if not x5 >= v2 <= x6:
+				if x6 < x5:
 					swap(East)
+					q = x6
+					x6 = v2
+					v2 = q
 				else:
 					swap(North)
-		else:
-			q3 = False
-			if cur == 0:
-				move(East)
-				move(North)
-			elif cur == 1:
-				move(East)
-			elif cur == 2:
-				move(East)
-				move(South)
-			cur = 3
-			while True:
-				v = measure()
-				ja = measure(West)
-				if ja > v:
-					swap(West)
-					if not q1:
-						wk.append(1)
-						qn += 1
-						q1 = True
-					v = measure()
-				ja = measure(North)
-				jb = measure(East)
-				if ja >= v <= jb:
-					break
-				if jb < ja:
+					q = x5
+					x5 = v2
+					v2 = q
+			while v1 > v2:
+				swap(South)
+				q = v1
+				v1 = v2
+				v2 = q
+				if not x5 >= v2 <= x6:
+					if x6 < x5:
+						swap(East)
+						q = x6
+						x6 = v2
+						v2 = q
+					else:
+						swap(North)
+						q = x5
+						x5 = v2
+						v2 = q
+		elif cur == 3:
+			x6 = measure(North)
+			x7 = measure(East)
+			if not x6 >= v3 <= x7:
+				if x7 < x6:
 					swap(East)
+					q = x7
+					x7 = v3
+					v3 = q
 				else:
 					swap(North)
+					q = x6
+					x6 = v3
+					v3 = q
+			while v1 > v3:
+				swap(West)
+				q = v1
+				v1 = v3
+				v3 = q
+				if not x6 >= v3 <= x7:
+					if x7 < x6:
+						swap(East)
+						q = x7
+						x7 = v3
+						v3 = q
+					else:
+						swap(North)
+						q = x6
+						x6 = v3
+						v3 = q
 	c = cur
 	e = tl + 0.9345
 	P = []
@@ -20154,313 +19550,288 @@ def w0():
 		swap(East)
 	move(East)
 	move(South)
-	wk = [3, 2, 1, 0]
-	cur = 3
-	qi = 0
-	qn = 4
-	q3 = True
-	q2 = True
-	q1 = True
-	q0 = True
-	q3 = False
-	while True:
-		v = measure()
-		ja = measure(South)
-		while ja == None:
-			ja = measure(South)
-		if ja > v:
-			swap(South)
-			if not q1:
-				wk.append(1)
-				qn += 1
-				q1 = True
-			v = measure()
-		ja = measure(North)
-		while ja == None:
-			ja = measure(North)
-		jb = measure(East)
-		while jb == None:
-			jb = measure(East)
-		if ja >= v <= jb:
-			break
-		if jb < ja:
+	v3 = measure()
+	v1 = measure(South)
+	while v1 == None:
+		v1 = measure(South)
+	x6 = measure(North)
+	while x6 == None:
+		x6 = measure(North)
+	x5 = measure(East)
+	while x5 == None:
+		x5 = measure(East)
+	if not x6 >= v3 <= x5:
+		if x5 < x6:
 			swap(East)
+			q = x5
+			x5 = v3
+			v3 = q
 		else:
 			swap(North)
-		while True:
-			v = measure()
-			ja = measure(South)
-			if ja > v:
-				swap(South)
-				if not q1:
-					wk.append(1)
-					qn += 1
-					q1 = True
-				v = measure()
-			ja = measure(North)
-			jb = measure(East)
-			if ja >= v <= jb:
-				break
-			if jb < ja:
+			q = x6
+			x6 = v3
+			v3 = q
+	while v1 > v3:
+		swap(South)
+		q = v1
+		v1 = v3
+		v3 = q
+		if not x6 >= v3 <= x5:
+			if x5 < x6:
 				swap(East)
+				q = x5
+				x5 = v3
+				v3 = q
 			else:
 				swap(North)
-		break
-	q2 = False
-	move(East)
+				q = x6
+				x6 = v3
+				v3 = q
 	move(South)
+	v0 = measure(West)
+	while v0 == None:
+		v0 = measure(West)
+	v2 = measure(East)
+	while v2 == None:
+		v2 = measure(East)
 	while True:
-		v = measure()
-		ja = measure(West)
-		while ja == None:
-			ja = measure(West)
-		if ja > v:
-			swap(West)
-			if not q1:
-				wk.append(1)
-				qn += 1
-				q1 = True
-			v = measure()
-		ja = measure(North)
-		while ja == None:
-			ja = measure(North)
-		if ja >= v:
-			break
-		swap(North)
-		while True:
-			v = measure()
-			ja = measure(West)
-			if ja > v:
-				swap(West)
-				if not q1:
-					wk.append(1)
-					qn += 1
-					q1 = True
-				v = measure()
-			ja = measure(North)
-			if ja >= v:
-				break
-			swap(North)
-		break
-	q1 = False
-	move(West)
-	while True:
-		v = measure()
-		ja = measure(West)
-		while ja == None:
-			ja = measure(West)
-		if ja > v:
-			swap(West)
-			if not q0:
-				wk.append(0)
-				qn += 1
-				q0 = True
-			v = measure()
-		ja = measure(North)
-		while ja == None:
-			ja = measure(North)
-		jb = measure(East)
-		while jb == None:
-			jb = measure(East)
-		if ja >= v <= jb:
-			break
-		if jb < ja:
+		if v2 < v1:
 			swap(East)
-			if not q2:
-				wk.append(2)
-				qn += 1
-				q2 = True
+			q = v2
+			v2 = v1
+			v1 = q
+		elif v3 < v1 and not (x6 < v1 or x5 < v1):
+			swap(North)
+			q = v3
+			v3 = v1
+			v1 = q
+		elif v0 > v1:
+			swap(West)
+			q = v0
+			v0 = v1
+			v1 = q
+		else:
+			break
+	move(East)
+	x5 = measure(North)
+	if v1 > v2:
+		swap(West)
+		q = v1
+		v1 = v2
+		v2 = q
+	if x5 < v2:
+		swap(North)
+		q = x5
+		x5 = v2
+		v2 = q
+		if v1 > v2:
+			swap(West)
+			q = v1
+			v1 = v2
+			v2 = q
+	move(West)
+	if not v3 >= v1 <= v2:
+		if v2 < v3:
+			swap(East)
+			q = v2
+			v2 = v1
+			v1 = q
 		else:
 			swap(North)
-			if not q3:
-				wk.append(3)
-				qn += 1
-				q3 = True
-		while True:
-			v = measure()
-			ja = measure(West)
-			if ja > v:
-				swap(West)
-				if not q0:
-					wk.append(0)
-					qn += 1
-					q0 = True
-				v = measure()
-			ja = measure(North)
-			jb = measure(East)
-			if ja >= v <= jb:
-				break
-			if jb < ja:
+			q = v3
+			v3 = v1
+			v1 = q
+	while v0 > v1:
+		swap(West)
+		q = v0
+		v0 = v1
+		v1 = q
+		if not v3 >= v1 <= v2:
+			if v2 < v3:
 				swap(East)
-				if not q2:
-					wk.append(2)
-					qn += 1
-					q2 = True
+				q = v2
+				v2 = v1
+				v1 = q
 			else:
 				swap(North)
-				if not q3:
-					wk.append(3)
-					qn += 1
-					q3 = True
-		break
-	q0 = False
+				q = v3
+				v3 = v1
+				v1 = q
 	move(West)
-	while True:
-		v = measure()
-		ja = measure(West)
-		while ja == None:
-			ja = measure(West)
-		if ja > v:
-			swap(West)
-			v = measure()
-		ja = measure(East)
-		while ja == None:
-			ja = measure(East)
-		if ja >= v:
-			break
+	x4 = measure(West)
+	while x4 == None:
+		x4 = measure(West)
+	if x4 > v0:
+		swap(West)
+		q = x4
+		x4 = v0
+		v0 = q
+	if v1 < v0:
 		swap(East)
-		if not q1:
-			wk.append(1)
-			qn += 1
-			q1 = True
-		while True:
-			v = measure()
-			ja = measure(West)
-			if ja > v:
-				swap(West)
-				v = measure()
-			ja = measure(East)
-			if ja >= v:
-				break
-			swap(East)
-			if not q1:
-				wk.append(1)
-				qn += 1
-				q1 = True
-		break
+		q = v1
+		v1 = v0
+		v0 = q
+		if x4 > v0:
+			swap(West)
+			q = x4
+			x4 = v0
+			v0 = q
 	cur = 0
-	qi = 4
-	while qi < qn:
-		cx = wk[qi]
-		qi += 1
-		if cx == 0:
-			q0 = False
-			if cur == 1:
+	while True:
+		d0 = x4 > v0 or v0 > v1
+		d1 = v0 > v1 or v1 > v3 or v1 > v2
+		d2 = v1 > v2 or v2 > x5
+		d3 = v1 > v3 or v3 > x6 or v3 > x5
+		if cur == 0:
+			if d1:
+				move(East)
+				cur = 1
+			elif d2:
+				move(East)
+				move(East)
+				cur = 2
+			elif d3:
+				move(East)
+				move(North)
+				cur = 3
+			else:
+				break
+		elif cur == 1:
+			if d0:
 				move(West)
-			elif cur == 2:
+				cur = 0
+			elif d2:
+				move(East)
+				cur = 2
+			elif d3:
+				move(North)
+				cur = 3
+			else:
+				break
+		elif cur == 2:
+			if d1:
+				move(West)
+				cur = 1
+			elif d0:
 				move(West)
 				move(West)
-			elif cur == 3:
+				cur = 0
+			elif d3:
+				move(West)
+				move(North)
+				cur = 3
+			else:
+				break
+		elif cur == 3:
+			if d1:
+				move(South)
+				cur = 1
+			elif d0:
 				move(West)
 				move(South)
-			cur = 0
-			while True:
-				v = measure()
-				ja = measure(West)
-				if ja > v:
-					swap(West)
-					v = measure()
-				ja = measure(East)
-				if ja >= v:
-					break
+				cur = 0
+			elif d2:
+				move(East)
+				move(South)
+				cur = 2
+			else:
+				break
+		if cur == 0:
+			x4 = measure(West)
+			if x4 > v0:
+				swap(West)
+				q = x4
+				x4 = v0
+				v0 = q
+			if v1 < v0:
 				swap(East)
-				if not q1:
-					wk.append(1)
-					qn += 1
-					q1 = True
-		elif cx == 1:
-			q1 = False
-			if cur == 0:
-				move(East)
-			elif cur == 2:
-				move(West)
-			elif cur == 3:
-				move(South)
-			cur = 1
-			while True:
-				v = measure()
-				ja = measure(West)
-				if ja > v:
+				q = v1
+				v1 = v0
+				v0 = q
+				if x4 > v0:
 					swap(West)
-					if not q0:
-						wk.append(0)
-						qn += 1
-						q0 = True
-					v = measure()
-				ja = measure(North)
-				jb = measure(East)
-				if ja >= v <= jb:
-					break
-				if jb < ja:
+					q = x4
+					x4 = v0
+					v0 = q
+		elif cur == 1:
+			if not v3 >= v1 <= v2:
+				if v2 < v3:
 					swap(East)
-					if not q2:
-						wk.append(2)
-						qn += 1
-						q2 = True
+					q = v2
+					v2 = v1
+					v1 = q
 				else:
 					swap(North)
-					if not q3:
-						wk.append(3)
-						qn += 1
-						q3 = True
-		elif cx == 2:
-			q2 = False
-			if cur == 0:
-				move(East)
-				move(East)
-			elif cur == 1:
-				move(East)
-			elif cur == 3:
-				move(East)
-				move(South)
-			cur = 2
-			while True:
-				v = measure()
-				ja = measure(West)
-				if ja > v:
-					swap(West)
-					if not q1:
-						wk.append(1)
-						qn += 1
-						q1 = True
-					v = measure()
-				ja = measure(North)
-				if ja >= v:
-					break
+					q = v3
+					v3 = v1
+					v1 = q
+			while v0 > v1:
+				swap(West)
+				q = v0
+				v0 = v1
+				v1 = q
+				if not v3 >= v1 <= v2:
+					if v2 < v3:
+						swap(East)
+						q = v2
+						v2 = v1
+						v1 = q
+					else:
+						swap(North)
+						q = v3
+						v3 = v1
+						v1 = q
+		elif cur == 2:
+			x5 = measure(North)
+			if v1 > v2:
+				swap(West)
+				q = v1
+				v1 = v2
+				v2 = q
+			if x5 < v2:
 				swap(North)
-		else:
-			q3 = False
-			if cur == 0:
-				move(East)
-				move(North)
-			elif cur == 1:
-				move(North)
-			elif cur == 2:
-				move(West)
-				move(North)
-			cur = 3
-			while True:
-				v = measure()
-				ja = measure(South)
-				if ja > v:
-					swap(South)
-					if not q1:
-						wk.append(1)
-						qn += 1
-						q1 = True
-					v = measure()
-				ja = measure(North)
-				jb = measure(East)
-				if ja >= v <= jb:
-					break
-				if jb < ja:
+				q = x5
+				x5 = v2
+				v2 = q
+				if v1 > v2:
+					swap(West)
+					q = v1
+					v1 = v2
+					v2 = q
+		elif cur == 3:
+			x6 = measure(North)
+			x5 = measure(East)
+			if not x6 >= v3 <= x5:
+				if x5 < x6:
 					swap(East)
+					q = x5
+					x5 = v3
+					v3 = q
 				else:
 					swap(North)
+					q = x6
+					x6 = v3
+					v3 = q
+			while v1 > v3:
+				swap(South)
+				q = v1
+				v1 = v3
+				v3 = q
+				if not x6 >= v3 <= x5:
+					if x5 < x6:
+						swap(East)
+						q = x5
+						x5 = v3
+						v3 = q
+					else:
+						swap(North)
+						q = x6
+						x6 = v3
+						v3 = q
 	wuT = tl + 0.9676
 	while get_time() < wuT:
 		pass
-	wuT = hm + 2.6
+	wuT = hm + 2.56
 	while get_time() < wuT:
 		pass
 	while num_drones() > 1:
