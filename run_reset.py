@@ -1,271 +1,239 @@
-# Fastest reset: from a 1x1 farm to unlocking the leaderboard again (1M gold, 2M bone).
-# Run with run_reset_lb.py (leaderboard_run(Leaderboards.Fastest_Reset, "run_reset", 256)).
-#
-# Opening: tight loops for the first unlocks (grass on 1x1, a 1x3 strip, then bushes for wood).
-# Early game: one drone on a mixed farm, pass after pass until the next unlock is affordable.
-# Every column grows the crops the next few unlocks are shortest of, always two types on the
-# two checkerboard colours, since a plant next to the companion it wants gives 5x even before
-# polyculture. Megafarm 1 comes before polyculture: weird substance from a checkerboard of
-# weird trees, then gold from one maze. Once polyculture is bought, crops grow on one
-# checkerboard colour and the other colour holds the companion each crop asks for.
-# After that the script works through PLAN: for each unlock it cannot afford yet it runs a round
-# for the first item it lacks, using every drone (pumpkin field watered for faster growth, cactus
-# on sorted antidiagonal bands, one maze shared by all drones and mapped by drones splitting at its forks, the
-# dinosaur snake), with a sunflower round whenever power runs low.
-
-
-
+def e_o_h10():
+	harvest()
+	harvest()
+	harvest()
+	harvest()
+	harvest()
+	harvest()
+	harvest()
+	harvest()
+	harvest()
+	harvest()
+def e_wh():
+	while not can_harvest():
+		continue
+	harvest()
+def e_o_mw(mv):
+	move(mv)
+	e_wh()
+def e_o_pmw(mv):
+	plant(Entities.Bush)
+	move(mv)
+	e_wh()
+def e_o_b(mv):
+	e_wh()
+	plant(Entities.Bush)
+	move(mv)
 def opening():
 	while not can_harvest():
 		continue
-	for harvest_step in range(50):
-		harvest()
+	e_o_h10()
+	e_o_h10()
+	e_o_h10()
+	e_o_h10()
+	e_o_h10()
 	unlock(Unlocks.Plant)
-	for harvest_step in range(30):
+	e_o_h10()
+	e_o_h10()
+	e_o_h10()
+	u_exp = Unlocks.Expand
+	u_spd = Unlocks.Speed
+	e_bush = Entities.Bush
+	i_hay = Items.Hay
+	i_wood = Items.Wood
+	unlock(u_exp)
+	plant(e_bush)
+	move(North)
+	plant(e_bush)
+	move(North)
+	harvest()
+	harvest()
+	harvest()
+	harvest()
+	while num_items(i_hay) < 20:
 		harvest()
-	expand_unlock = Unlocks.Expand
-	speed_unlock = Unlocks.Speed
-	bush_entity = Entities.Bush
-	hay_item = Items.Hay
-	wood_item = Items.Wood
-	unlock(expand_unlock)
-	plant(bush_entity)
-	move(North)
-	plant(bush_entity)
-	move(North)
-	harvest()
-	harvest()
-	harvest()
-	harvest()
-	while num_items(hay_item) < 20:
-		harvest()
-	unlock(speed_unlock)
-	# 1x3 strip (bush A, bush B, grass G): first 2 bushes give <= 10 wood < 20
-	move(North)
-	while not can_harvest():
-		continue
-	harvest()
-	move(North)
-	while not can_harvest():
-		continue
-	harvest()
-	plant(bush_entity)
-	bush_ready_time = get_time() + 3.0
+	unlock(u_spd)
+	e_o_mw(North)
+	e_o_mw(North)
+	plant(e_bush)
+	due = get_time() + 3.0
 	move(South)
-	plant(bush_entity)
+	plant(e_bush)
 	move(South)
 	while True:
 		harvest()
-		while get_time() < bush_ready_time:
-			while not can_harvest():
-				continue
-			harvest()
-		move(South)
-		while not can_harvest():
-			continue
-		harvest()
-		if unlock(expand_unlock):
+		while get_time() < due:
+			e_wh()
+		e_o_mw(South)
+		if unlock(u_exp):
 			break
-		move(South)
-		while not can_harvest():
-			continue
-		harvest()
-		if unlock(expand_unlock):
+		e_o_mw(South)
+		if unlock(u_exp):
 			break
-		plant(bush_entity)
-		bush_ready_time = get_time() + 3.0
+		plant(e_bush)
+		due = get_time() + 3.0
 		move(North)
-		plant(bush_entity)
+		plant(e_bush)
 		move(North)
 		harvest()
-		while get_time() < bush_ready_time:
-			while not can_harvest():
-				continue
-			harvest()
-		move(North)
-		while not can_harvest():
-			continue
-		harvest()
-		if unlock(expand_unlock):
+		while get_time() < due:
+			e_wh()
+		e_o_mw(North)
+		if unlock(u_exp):
 			break
-		move(North)
-		while not can_harvest():
-			continue
-		harvest()
-		if unlock(expand_unlock):
+		e_o_mw(North)
+		if unlock(u_exp):
 			break
-		plant(bush_entity)
-		bush_ready_time = get_time() + 3.0
+		plant(e_bush)
+		due = get_time() + 3.0
 		move(South)
-		plant(bush_entity)
+		plant(e_bush)
 		move(South)
-	if num_unlocked(Unlocks.Carrots) < 1:
-		watering_unlock = Unlocks.Watering
-		carrots_unlock = Unlocks.Carrots
-		start_y = get_pos_y()
-		if not start_y:
-			bush_loop_dirs = (North, East, North, West, North)
-			bush_reharvest_dirs = (North, East, North, West)
-		elif start_y == 1:
-			bush_loop_dirs = (East, North, West, North, North)
-			bush_reharvest_dirs = (East, North, West)
-		else:
-			bush_loop_dirs = (North, North, East, North, West)
-			bush_reharvest_dirs = None
-		for move_dir in bush_loop_dirs:
-			plant(bush_entity)
-			move(move_dir)
-		if bush_reharvest_dirs:
-			for move_dir in bush_reharvest_dirs:
-				while not can_harvest():
-					continue
-				harvest()
-				plant(bush_entity)
-				move(move_dir)
+	u_wat = Unlocks.Watering
+	u_car = Unlocks.Carrots
+	y = get_pos_y()
+	if not y:
+		for d in (North, East, North, West, North):
+			plant(e_bush)
+			move(d)
+		e_o_b(North)
+		e_o_b(East)
+		e_o_b(North)
+		e_o_b(West)
+	elif y == 1:
+		for d in (East, North, West, North, North):
+			plant(e_bush)
+			move(d)
+		e_o_b(East)
+		e_o_b(North)
+		e_o_b(West)
+	else:
+		for d in (North, North, East, North, West):
+			plant(e_bush)
+			move(d)
+		e_o_b(North)
+		e_o_b(North)
+		e_o_b(East)
+		e_wh()
+		if unlock(u_spd):
+			y = -1
+		e_o_pmw(North)
+		if y >= 0:
+			if unlock(u_spd):
+				y = -1
+		plant(e_bush)
+		move(West)
+	if y >= 0:
 		while True:
-			while not can_harvest():
-				continue
-			harvest()
-			if unlock(speed_unlock):
-				first_post_speed_dir = North
-				remaining_five_loop_dirs = (North, East, North, West)
+			e_wh()
+			if unlock(u_spd):
+				m0 = North
+				rem5 = (North, East, North, West)
 				break
-			plant(bush_entity)
-			move(North)
-			while not can_harvest():
-				continue
-			harvest()
-			if unlock(speed_unlock):
-				first_post_speed_dir = North
-				remaining_five_loop_dirs = (East, North, West)
+			e_o_pmw(North)
+			if unlock(u_spd):
+				m0 = North
+				rem5 = (East, North, West)
 				break
-			plant(bush_entity)
-			move(North)
-			while not can_harvest():
-				continue
-			harvest()
-			if unlock(speed_unlock):
-				first_post_speed_dir = East
-				remaining_five_loop_dirs = (North, West)
+			e_o_pmw(North)
+			if unlock(u_spd):
+				m0 = East
+				rem5 = (North, West)
 				break
-			plant(bush_entity)
-			move(East)
-			while not can_harvest():
-				continue
-			harvest()
-			if unlock(speed_unlock):
-				first_post_speed_dir = North
-				remaining_five_loop_dirs = (West,)
+			e_o_pmw(East)
+			if unlock(u_spd):
+				m0 = North
+				rem5 = (West,)
 				break
-			plant(bush_entity)
-			move(North)
-			while not can_harvest():
-				continue
-			harvest()
-			if unlock(speed_unlock):
-				first_post_speed_dir = West
-				remaining_five_loop_dirs = ()
+			e_o_pmw(North)
+			if unlock(u_spd):
+				m0 = West
+				rem5 = ()
 				break
-			plant(bush_entity)
+			plant(e_bush)
 			move(West)
-		plant(bush_entity)
-		move(first_post_speed_dir)
-		for remaining_move_dir in remaining_five_loop_dirs:
-			while not can_harvest():
-				continue
+		plant(e_bush)
+		move(m0)
+		for mv2 in rem5:
+			e_o_b(mv2)
+	cy6 = (North, North, East, South, South)
+	w1 = True
+	ut = u_wat
+	while True:
+		w = num_items(i_wood)
+		if w < 20:
+			e_o_b(North)
+			e_o_b(North)
+			e_o_b(East)
+			e_o_b(South)
+			e_o_b(South)
+			e_o_b(East)
 			harvest()
-			plant(bush_entity)
-			move(remaining_move_dir)
-		six_tile_loop_dirs = (North, North, East, South, South)
-		watering_pending = True
-		target_unlock = watering_unlock
-		while True:
-			if num_items(wood_item) < 20:
-				for loop_move_dir in six_tile_loop_dirs:
-					while not can_harvest():
-						continue
-					harvest()
-					plant(bush_entity)
-					move(loop_move_dir)
-				while not can_harvest():
-					continue
-				harvest()
-				plant(bush_entity)
-				move(East)
-				harvest()
-				move(East)
+			move(East)
+			continue
+		if w < 30:
+			e_o_b(North)
+			e_o_b(North)
+			e_o_b(East)
+			e_o_b(South)
+			e_wh()
+			if unlock(ut):
+				rem6 = (South,)
 			else:
-				while not can_harvest():
+				e_o_pmw(South)
+				if unlock(ut):
+					rem6 = ()
+				else:
+					plant(e_bush)
+					move(East)
+					harvest()
+					move(East)
 					continue
-				harvest()
-				if unlock(target_unlock):
-					remaining_six_loop_dirs = six_tile_loop_dirs
+		else:
+			e_wh()
+			if unlock(ut):
+				rem6 = cy6
+			else:
+				e_o_pmw(North)
+				if unlock(ut):
+					rem6 = (North, East, South, South)
 				else:
-					plant(bush_entity)
-					move(North)
-					while not can_harvest():
-						continue
-					harvest()
-					if unlock(target_unlock):
-						remaining_six_loop_dirs = (North, East, South, South)
+					e_o_pmw(North)
+					if unlock(ut):
+						rem6 = (East, South, South)
 					else:
-						plant(bush_entity)
-						move(North)
-						while not can_harvest():
-							continue
-						harvest()
-						if unlock(target_unlock):
-							remaining_six_loop_dirs = (East, South, South)
+						e_o_pmw(East)
+						if unlock(ut):
+							rem6 = (South, South)
 						else:
-							plant(bush_entity)
-							move(East)
-							while not can_harvest():
-								continue
-							harvest()
-							if unlock(target_unlock):
-								remaining_six_loop_dirs = (South, South)
+							e_o_pmw(South)
+							if unlock(ut):
+								rem6 = (South,)
 							else:
-								plant(bush_entity)
-								move(South)
-								while not can_harvest():
-									continue
-								harvest()
-								if unlock(target_unlock):
-									remaining_six_loop_dirs = (South,)
+								e_o_pmw(South)
+								if unlock(ut):
+									rem6 = ()
 								else:
-									plant(bush_entity)
-									move(South)
-									while not can_harvest():
-										continue
+									plant(e_bush)
+									move(East)
 									harvest()
-									if unlock(target_unlock):
-										remaining_six_loop_dirs = ()
-									else:
-										plant(bush_entity)
-										move(East)
-										harvest()
-										move(East)
-										continue
-				plant(bush_entity)
-				for remaining_move_dir in remaining_six_loop_dirs:
-					move(remaining_move_dir)
-					while not can_harvest():
-						continue
-					harvest()
-					plant(bush_entity)
-				if watering_pending:
-					watering_pending = False
-					target_unlock = carrots_unlock
-					move(East)
-					harvest()
-					move(East)
-				else:
-					return
-
-
+									move(East)
+									continue
+		plant(e_bush)
+		for mv2 in rem6:
+			move(mv2)
+			e_wh()
+			plant(e_bush)
+		if w1:
+			w1 = False
+			ut = u_car
+			move(East)
+			harvest()
+			move(East)
+		else:
+			return
 if not num_unlocked(Unlocks.Carrots):
 	opening()
-
 ENTITY_GRASS = Entities.Grass
 ENTITY_TREE = Entities.Tree
 ENTITY_BUSH = Entities.Bush
@@ -300,21 +268,15 @@ UNLOCK_EXPAND = Unlocks.Expand
 UNLOCK_POLYCULTURE = Unlocks.Polyculture
 HAT_DINOSAUR = Hats.Dinosaur_Hat
 HAT_STRAW = Hats.Straw_Hat
-
-# 3x3 hay bursts (column 2 grass, after each carrot/bush pass until Grass 2 and 320 hay): stand on
-# one grass cell watered to HB_W (up to HB_WQ tanks, idle before Grass 2) and harvest it as it
-# regrows (0.5 s / (1 + 4 * water)) instead of walking between two dry cells (-9 s whole run).
-# The burst cell is (2, 2), a 5-Tree cycle tree (and 4x4 D0 tree) later, so the burst water feeds
-# those trees too; column 2 is walked bush (2, 0) -> South -> burst cell without backtracking.
 HAY_BURST_MIN_WATER = 0.5
 HAY_BURST_FIRST_HARVESTS = 20
 HAY_BURST_SECOND_HARVESTS = 8
-
-
 EARLY_3X3_COL0_CARROT_COUNT = 0
-
 EARLY_3X3_COL0_ALL_CARROTS = False
-
+EARLY_3X3_COL0_WATER_SKIP = False
+EARLY_3X3_CAR5_NEW = True
+EARLY_3X3_REP19 = (0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
+EARLY_3X3_REP7 = (0, 0, 0, 0, 0, 0, 0)
 def e_3_go(target_x, target_y):
 	delta_x = (target_x - get_pos_x()) % 3
 	if delta_x == 1:
@@ -326,49 +288,53 @@ def e_3_go(target_x, target_y):
 		move(North)
 	elif delta_y == 2:
 		move(South)
-
-def e_3_c1_s3(col_move_dirs):
-	has_speed_3 = False
-	for move_dir in col_move_dirs:
+def e_3_w7():
+	if num_items(ITEM_WATER):
+		if get_water() < 0.7:
+			use_item(ITEM_WATER)
+def e_3_b_unr():
+	e = get_entity_type()
+	if e == ENTITY_BUSH:
+		e_wh()
+		return True
+	if e == ENTITY_GRASS:
+		harvest()
+		plant(ENTITY_BUSH)
+	elif not e:
+		plant(ENTITY_BUSH)
+	return False
+def e_3_c1_s3(m_sse):
+	s3 = False
+	for mv in m_sse:
 		if can_harvest():
 			harvest()
-			if not has_speed_3:
+			if not s3:
 				if unlock(Unlocks.Speed):
-					has_speed_3 = True
+					s3 = True
 			plant(ENTITY_BUSH)
-		else:
-			tile_crop = get_entity_type()
-			if tile_crop == ENTITY_BUSH:
-				while not can_harvest():
-					continue
-				harvest()
-				if not has_speed_3:
-					if unlock(Unlocks.Speed):
-						has_speed_3 = True
-				plant(ENTITY_BUSH)
-			elif tile_crop == ENTITY_GRASS:
-				harvest()
-				plant(ENTITY_BUSH)
-			elif not tile_crop:
-				plant(ENTITY_BUSH)
-		move(move_dir)
-	return has_speed_3
-
-def e_3_c1_g2(col_move_dirs):
-	for move_dir in col_move_dirs:
+		elif e_3_b_unr():
+			if not s3:
+				if unlock(Unlocks.Speed):
+					s3 = True
+			plant(ENTITY_BUSH)
+		move(mv)
+	return s3
+def e_3_g_unr():
+	e = get_entity_type()
+	if e == ENTITY_GRASS:
+		harvest()
+		plant(ENTITY_BUSH)
+	elif not e:
+		plant(ENTITY_BUSH)
+def e_3_c1_g2(m_nne):
+	for mv in m_nne:
 		if can_harvest():
 			harvest()
 			plant(ENTITY_BUSH)
 		else:
-			tile_crop = get_entity_type()
-			if tile_crop == ENTITY_GRASS:
-				harvest()
-				plant(ENTITY_BUSH)
-			elif not tile_crop:
-				plant(ENTITY_BUSH)
-		move(move_dir)
-
-def e_3_pc0(carrot_water_min):
+			e_3_g_unr()
+		move(mv)
+def e_3_pc0(w3):
 	global EARLY_3X3_COL0_CARROT_COUNT
 	global EARLY_3X3_COL0_ALL_CARROTS
 	if not EARLY_3X3_COL0_ALL_CARROTS:
@@ -378,119 +344,87 @@ def e_3_pc0(carrot_water_min):
 		if EARLY_3X3_COL0_CARROT_COUNT >= 3:
 			EARLY_3X3_COL0_ALL_CARROTS = True
 	plant(ENTITY_CARROT)
-	if get_water() < carrot_water_min:
-		use_item(ITEM_WATER)
-
-def e_3_c0_unr(carrot_water_min):
-	tile_crop = get_entity_type()
-	if tile_crop == ENTITY_BUSH:
-		while not can_harvest():
-			continue
-		harvest()
-		plant(ENTITY_CARROT)
-		if get_water() < carrot_water_min:
+	if w3:
+		if get_water() < w3:
 			use_item(ITEM_WATER)
-	elif tile_crop == ENTITY_CARROT:
-		if get_water() > 0.1:
-			while not can_harvest():
-				continue
-			harvest()
-			plant(ENTITY_CARROT)
-		if get_water() < carrot_water_min:
-			use_item(ITEM_WATER)
-	elif not tile_crop or tile_crop == ENTITY_GRASS:
-		if tile_crop:
-			harvest()
-		plant(ENTITY_CARROT)
-		if get_water() < carrot_water_min:
-			use_item(ITEM_WATER)
-
-def e_3_c0_lo_unr(carrot_water_min, carrot_stock_limit):
+def e_3_c0_unr(w3, clim):
 	global EARLY_3X3_COL0_CARROT_COUNT
 	global EARLY_3X3_COL0_ALL_CARROTS
-	tile_crop = get_entity_type()
-	ready_to_replant = False
-	if tile_crop == ENTITY_BUSH:
-		while not can_harvest():
-			continue
-		harvest()
-		ready_to_replant = True
-	elif tile_crop == ENTITY_CARROT:
-		if get_water() > 0.1:
-			while not can_harvest():
-				continue
-			harvest()
-			ready_to_replant = True
+	e = get_entity_type()
+	if e == ENTITY_BUSH:
+		e_wh()
+	elif e == ENTITY_CARROT:
+		w = get_water()
+		if w > 0.1:
+			e_wh()
 		else:
-			if get_water() < carrot_water_min:
-				use_item(ITEM_WATER)
+			if w3:
+				if w < w3:
+					use_item(ITEM_WATER)
 			if not EARLY_3X3_COL0_ALL_CARROTS:
 				EARLY_3X3_COL0_CARROT_COUNT += 1
 				if EARLY_3X3_COL0_CARROT_COUNT >= 3:
 					EARLY_3X3_COL0_ALL_CARROTS = True
-			return
-	elif not tile_crop or tile_crop == ENTITY_GRASS:
-		if tile_crop:
+			return False
+	elif not e or e == ENTITY_GRASS:
+		if e:
 			harvest()
-		ready_to_replant = True
-	elif not EARLY_3X3_COL0_ALL_CARROTS:
-		EARLY_3X3_COL0_CARROT_COUNT = 0
-	if ready_to_replant:
-		if num_items(ITEM_CARROT) >= carrot_stock_limit:
+	else:
+		if not EARLY_3X3_COL0_ALL_CARROTS:
+			EARLY_3X3_COL0_CARROT_COUNT = 0
+		return False
+	if clim:
+		if num_items(ITEM_CARROT) >= clim:
 			plant(ENTITY_BUSH)
 			if not EARLY_3X3_COL0_ALL_CARROTS:
 				EARLY_3X3_COL0_CARROT_COUNT = 0
-		else:
-			e_3_pc0(carrot_water_min)
-
-def e_3_c0_hi_unr(carrot_water_min, carrot_stock_limit):
-	tile_crop = get_entity_type()
-	if tile_crop == ENTITY_BUSH:
+			return True
+	e_3_pc0(w3)
+	return False
+def e_3_c0_hi_unr(clim):
+	e = get_entity_type()
+	if e == ENTITY_BUSH:
 		while not can_harvest():
 			continue
 		return True
-	if tile_crop == ENTITY_CARROT:
+	if e == ENTITY_CARROT:
 		if get_water() > 0.1:
 			while not can_harvest():
 				continue
 			return True
-		if get_water() < carrot_water_min:
-			use_item(ITEM_WATER)
-	elif not tile_crop or tile_crop == ENTITY_GRASS:
-		if tile_crop:
+	elif not e or e == ENTITY_GRASS:
+		if e:
 			harvest()
-		if num_items(ITEM_CARROT) >= carrot_stock_limit and num_items(ITEM_WOOD) < 50:
-			plant(ENTITY_BUSH)
-		else:
-			plant(ENTITY_CARROT)
-			if get_water() < carrot_water_min:
-				use_item(ITEM_WATER)
+		if num_items(ITEM_CARROT) >= clim:
+			if num_items(ITEM_WOOD) < 50:
+				plant(ENTITY_BUSH)
+				return False
+		plant(ENTITY_CARROT)
 	return False
-
-def e_3_c0_g2_unr(carrot_water_min, check_wood_stock):
-	tile_crop = get_entity_type()
-	if tile_crop == ENTITY_CARROT:
-		if get_water() < carrot_water_min:
+def e_3_c0_g2_unr(w3, chk_w):
+	e = get_entity_type()
+	if e == ENTITY_CARROT:
+		if w3 and get_water() < w3:
 			use_item(ITEM_WATER)
-	elif not tile_crop or tile_crop == ENTITY_GRASS:
-		if tile_crop:
+	elif not e or e == ENTITY_GRASS:
+		if e:
 			harvest()
-		plant_bush_instead = False
+		pb = False
 		if num_items(ITEM_CARROT) >= 64:
-			if not check_wood_stock:
-				plant_bush_instead = True
+			if not chk_w:
+				pb = True
 			elif num_items(ITEM_WOOD) < 50:
-				plant_bush_instead = True
-		if plant_bush_instead:
+				pb = True
+		if pb:
 			plant(ENTITY_BUSH)
 		else:
 			if not EARLY_3X3_COL0_ALL_CARROTS:
 				if get_ground_type() != GROUND_SOIL:
 					till()
 			plant(ENTITY_CARROT)
-			if get_water() < carrot_water_min:
-				use_item(ITEM_WATER)
-
+			if w3:
+				if get_water() < w3:
+					use_item(ITEM_WATER)
 def e_3_b20(has_70_carrots, bush_at_2_0_ready):
 	if can_harvest():
 		harvest()
@@ -506,7 +440,11 @@ def e_3_b20(has_70_carrots, bush_at_2_0_ready):
 				harvest()
 			plant(ENTITY_BUSH)
 	return False
-
+def e_3_pl_cw():
+	plant(ENTITY_CARROT)
+	if num_items(ITEM_WATER):
+		if get_water() < 0.25:
+			use_item(ITEM_WATER)
 def e_3_pl_c(should_water):
 	if not EARLY_3X3_COL0_ALL_CARROTS:
 		if get_ground_type() != GROUND_SOIL:
@@ -516,591 +454,710 @@ def e_3_pl_c(should_water):
 		if num_items(ITEM_WATER):
 			if get_water() < 0.25:
 				use_item(ITEM_WATER)
-
-def e_3_c2_car(try_expand_unlock):
+def e_3_c2_c0():
+	global EARLY_3X3_CAR5_NEW
 	if can_harvest():
 		harvest()
-		if try_expand_unlock:
+		EARLY_3X3_CAR5_NEW = True
+		if num_items(ITEM_CARROT) < 20:
+			if num_items(ITEM_HAY) >= 4:
+				if num_items(ITEM_WOOD) >= 4:
+					e_3_pl_cw()
+					EARLY_3X3_CAR5_NEW = False
+	elif EARLY_3X3_CAR5_NEW:
+		if num_items(ITEM_CARROT) < 20:
+			e = get_entity_type()
+			if e == ENTITY_CARROT:
+				EARLY_3X3_CAR5_NEW = False
+			elif num_items(ITEM_HAY) >= 4:
+				if num_items(ITEM_WOOD) >= 4:
+					if e:
+						harvest()
+					plant(ENTITY_CARROT)
+					EARLY_3X3_CAR5_NEW = False
+def e_3_c2_car(e3):
+	if can_harvest():
+		harvest()
+		if e3:
 			if unlock(UNLOCK_EXPAND):
 				return True
 		if num_items(ITEM_CARROT) < 20:
 			if num_items(ITEM_HAY) >= 4:
 				if num_items(ITEM_WOOD) >= 4:
-					e_3_pl_c(True)
+					if EARLY_3X3_COL0_ALL_CARROTS:
+						e_3_pl_cw()
+					else:
+						e_3_pl_c(True)
 	else:
 		if num_items(ITEM_CARROT) < 20:
-			tile_crop = get_entity_type()
-			if tile_crop != ENTITY_CARROT:
+			e = get_entity_type()
+			if e != ENTITY_CARROT:
 				if num_items(ITEM_HAY) >= 4:
 					if num_items(ITEM_WOOD) >= 4:
-						if tile_crop:
+						if e:
 							harvest()
-						e_3_pl_c(False)
+						if EARLY_3X3_COL0_ALL_CARROTS:
+							plant(ENTITY_CARROT)
+						else:
+							e_3_pl_c(False)
 	return False
-
-def e_3_e3_u():
-	tile_crop = get_entity_type()
-	if tile_crop != ENTITY_TREE:
-		if tile_crop:
+def e_3_pt():
+	e = get_entity_type()
+	if e != ENTITY_TREE:
+		if e:
 			harvest()
 		plant(ENTITY_TREE)
-	if num_items(ITEM_WATER):
-		if get_water() < 0.7:
-			use_item(ITEM_WATER)
-
-def e_3_e3_01(should_water_tree):
-	want_carrot = False
-	if num_items(ITEM_CARROT) < 20:
-		if num_items(ITEM_HAY) >= 4:
-			if num_items(ITEM_WOOD) >= 4:
-				want_carrot = True
+def e_3_e3_u():
+	e_3_pt()
+	e_3_w7()
+def e_3_e3_t(mv):
 	if can_harvest():
 		harvest()
 		if unlock(UNLOCK_EXPAND):
 			return True
-		if want_carrot:
-			e_3_pl_c(True)
+		plant(ENTITY_TREE)
+		e_3_w7()
+	else:
+		e_3_e3_u()
+	move(mv)
+	return False
+def e_3_e3_01(wt):
+	want_c = False
+	if num_items(ITEM_CARROT) < 20:
+		if num_items(ITEM_HAY) >= 4:
+			if num_items(ITEM_WOOD) >= 4:
+				want_c = True
+	if can_harvest():
+		harvest()
+		if unlock(UNLOCK_EXPAND):
+			return True
+		if want_c:
+			if EARLY_3X3_COL0_ALL_CARROTS:
+				e_3_pl_cw()
+			else:
+				e_3_pl_c(True)
 		else:
 			plant(ENTITY_TREE)
-			if should_water_tree:
-				if num_items(ITEM_WATER):
-					if get_water() < 0.7:
-						use_item(ITEM_WATER)
+			if wt:
+				e_3_w7()
 	else:
-		tile_crop = get_entity_type()
-		if want_carrot:
-			if tile_crop != ENTITY_CARROT:
-				if tile_crop != ENTITY_TREE:
-					if tile_crop:
+		e = get_entity_type()
+		if want_c:
+			if e != ENTITY_CARROT:
+				if e != ENTITY_TREE:
+					if e:
 						harvest()
 					e_3_pl_c(True)
-		elif tile_crop != ENTITY_TREE:
-			if tile_crop:
+		elif e != ENTITY_TREE:
+			if e:
 				harvest()
 			plant(ENTITY_TREE)
-			if should_water_tree:
-				if num_items(ITEM_WATER):
-					if get_water() < 0.7:
-						use_item(ITEM_WATER)
-		elif should_water_tree:
-			if num_items(ITEM_WATER):
-				if get_water() < 0.7:
-					use_item(ITEM_WATER)
+			if wt:
+				e_3_w7()
+		elif wt:
+			e_3_w7()
 	return False
-
+def e_3_c0f(mv):
+	if can_harvest():
+		harvest()
+		plant(ENTITY_CARROT)
+	else:
+		e_3_c0_unr(0, 0)
+	move(mv)
+def e_3_c1f(mv):
+	e_wh()
+	plant(ENTITY_BUSH)
+	move(mv)
+def e_3_s3_lap():
+	e_3_c0f(North)
+	e_3_c0f(North)
+	e_3_c0f(East)
+	e_3_c1f(South)
+	e_3_c1f(South)
+	e_3_c1f(East)
+	harvest()
+	move(East)
+def e_3_c1g(mv):
+	if can_harvest():
+		harvest()
+		plant(ENTITY_BUSH)
+	move(mv)
+def e_3_c1b20():
+	e_3_c1g(North)
+	e_3_c1g(North)
+	e_3_c1g(East)
+	if can_harvest():
+		harvest()
+		plant(ENTITY_BUSH)
+	move(South)
+def e_3_c0g_nw(mv):
+	if can_harvest():
+		harvest()
+		plant(ENTITY_CARROT)
+	else:
+		e = get_entity_type()
+		if not e or e == ENTITY_GRASS:
+			if e:
+				harvest()
+			plant(ENTITY_CARROT)
+	move(mv)
+def e_3_c0g_w(mv):
+	if can_harvest():
+		harvest()
+		plant(ENTITY_CARROT)
+		w = get_water()
+		if w < 0.2:
+			if use_item(ITEM_WATER):
+				w += 0.25
+	else:
+		e_3_c0_g2_unr(0.2, False)
+		w = get_water()
+	move(mv)
+	return w
+def e_3_pcw(ww):
+	plant(ENTITY_CARROT)
+	if ww:
+		if get_water() < ww:
+			use_item(ITEM_WATER)
+def e_3_t1_c0hi(m_nne, ww):
+	if num_items(ITEM_WOOD) < 35:
+		for mv in m_nne:
+			if can_harvest():
+				harvest()
+				if num_items(ITEM_CARROT) >= 64:
+					plant(ENTITY_BUSH)
+				elif EARLY_3X3_COL0_ALL_CARROTS:
+					e_3_pcw(ww)
+				else:
+					e_3_pc0(ww)
+			else:
+				e_3_c0_g2_unr(ww, False)
+			move(mv)
+		return False
+	for mv in m_nne:
+		if can_harvest():
+			harvest()
+			if num_items(ITEM_WOOD) >= 50:
+				if unlock(UNLOCK_TREES):
+					return True
+				e_3_pcw(ww)
+			elif num_items(ITEM_CARROT) >= 64:
+				plant(ENTITY_BUSH)
+			else:
+				e_3_pcw(ww)
+		else:
+			e_3_c0_g2_unr(ww, True)
+		move(mv)
+	return False
+def e_3_t1_hi(ic, m_nne, ww):
+	if e_3_t1_c0hi(m_nne, ww):
+		return True
+	if ic < 55:
+		e_3_c1b20()
+	elif num_items(ITEM_CARROT) >= 70:
+		if num_items(ITEM_WOOD) >= 35:
+			for mv in m_nne:
+				if can_harvest():
+					harvest()
+					if unlock(UNLOCK_TREES):
+						return True
+					plant(ENTITY_BUSH)
+				move(mv)
+		else:
+			e_3_c1g(North)
+			e_3_c1g(North)
+			e_3_c1g(East)
+		if can_harvest():
+			harvest()
+			if unlock(UNLOCK_TREES):
+				return True
+			plant(ENTITY_BUSH)
+		move(South)
+	else:
+		e_3_c1b20()
+	return False
+def e_3_hb1(hbw2):
+	wv = get_water()
+	if wv < HAY_BURST_MIN_WATER:
+		if use_item(ITEM_WATER):
+			wv += 0.25
+			if wv < HAY_BURST_MIN_WATER:
+				if use_item(ITEM_WATER):
+					wv += 0.25
+	ih = num_items(ITEM_HAY)
+	if ih <= 199:
+		if wv >= 0.67:
+			e_o_h10()
+			if get_water() >= 0.67:
+				e_o_h10()
+				return False
+			for iter_idx in range(10):
+				e_wh()
+			return False
+		harvest()
+		for iter_idx in EARLY_3X3_REP19:
+			e_wh()
+		return False
+	sk = (299 - ih) // 5
+	if sk > 0:
+		for iter_idx in range(sk):
+			e_wh()
+		rem_n = HAY_BURST_FIRST_HARVESTS - sk
+	else:
+		rem_n = HAY_BURST_FIRST_HARVESTS
+	for iter_idx in range(rem_n):
+		e_wh()
+		if unlock(UNLOCK_GRASS):
+			while num_items(ITEM_HAY) < 4:
+				e_wh()
+			return True
+	return False
+def e_3_hb2(hbw2):
+	ih = num_items(ITEM_HAY)
+	if ih < 320:
+		wv = get_water()
+		if wv < HAY_BURST_MIN_WATER:
+			if use_item(ITEM_WATER):
+				wv += 0.25
+				if wv < HAY_BURST_MIN_WATER:
+					if use_item(ITEM_WATER):
+						wv += 0.25
+		if ih <= 239:
+			harvest()
+			if wv >= 0.66:
+				for iter_idx in EARLY_3X3_REP7:
+					harvest()
+			else:
+				for iter_idx in EARLY_3X3_REP7:
+					e_wh()
+		else:
+			sk = (319 - ih) // 10
+			if sk > 0:
+				for iter_idx in range(sk):
+					e_wh()
+				rem_n = HAY_BURST_SECOND_HARVESTS - sk
+			else:
+				rem_n = HAY_BURST_SECOND_HARVESTS
+			for iter_idx in range(rem_n):
+				e_wh()
+				if num_items(ITEM_HAY) >= 320:
+					break
+	elif can_harvest():
+		harvest()
 def _run_3x3():
 	global EARLY_3X3_COL0_CARROT_COUNT
 	global EARLY_3X3_COL0_ALL_CARROTS
-	col_x = get_pos_x()
+	global EARLY_3X3_COL0_WATER_SKIP
+	x = get_pos_x()
 	move(East)
-	col_x = (col_x + 1) % 3
-	has_speed_3 = num_unlocked(Unlocks.Speed) >= 3
-	has_grass_2 = num_unlocked(UNLOCK_GRASS) >= 2
-	carrot_stock_limit = 44
-	carrot_water_min = 0.01
-	if has_speed_3:
-		carrot_stock_limit = 64
-		if has_grass_2:
-			carrot_water_min = 0.2
+	x = (x + 1) % 3
+	s3 = num_unlocked(Unlocks.Speed) >= 3
+	g2 = num_unlocked(UNLOCK_GRASS) >= 2
+	clim = 44
+	w3 = 0.01
+	if s3:
+		clim = 64
+		if g2:
+			w3 = 0.2
+	global EARLY_3X3_CAR5_NEW
 	EARLY_3X3_COL0_CARROT_COUNT = 0
 	EARLY_3X3_COL0_ALL_CARROTS = False
-	north_col_dirs = (North, North, East)
-	south_col_dirs = (South, South, East)
-	if not has_speed_3:
-		if col_x == 1:
-			has_speed_3 = e_3_c1_s3(south_col_dirs)
-			if has_speed_3:
-				carrot_stock_limit = 64
-				carrot_water_min = 0.01
-			col_x = 2
-		if not has_speed_3:
-			if col_x == 2:
-				col2_pos_y = get_pos_y()
-				if col2_pos_y == 1:
+	EARLY_3X3_COL0_WATER_SKIP = False
+	EARLY_3X3_CAR5_NEW = True
+	c0b = False
+	wlim = 50
+	c1_s3b = False
+	m_nne = (North, North, East)
+	m_sse = (South, South, East)
+	if not s3:
+		if x == 1:
+			s3 = e_3_c1_s3(m_sse)
+			c1_s3b = True
+			if s3:
+				clim = 64
+				w3 = 0.01
+			x = 2
+		if not s3:
+			if x == 2:
+				yb = get_pos_y()
+				if yb == 1:
 					if can_harvest():
 						harvest()
 					move(North)
-				elif col2_pos_y == 0:
+				elif yb == 0:
 					if can_harvest():
 						harvest()
 					move(South)
 				if can_harvest():
 					harvest()
 				move(East)
-				col_x = 0
-	while not has_speed_3:
+				x = 0
+	while not s3:
 		if EARLY_3X3_COL0_ALL_CARROTS:
-			carrot_count = num_items(ITEM_CARROT)
-			if carrot_count < 29:
-				for route_move_dir in north_col_dirs:
+			if EARLY_3X3_COL0_WATER_SKIP:
+				if c1_s3b:
+					break
+		wcnt = 0
+		chk_cl = num_items(ITEM_CARROT) >= clim - 15
+		for mv in m_nne:
+			if can_harvest():
+				harvest()
+				if chk_cl and num_items(ITEM_CARROT) >= clim:
+					plant(ENTITY_BUSH)
+					c0b = True
+					wlim = 35
+					if not EARLY_3X3_COL0_ALL_CARROTS:
+						EARLY_3X3_COL0_CARROT_COUNT = 0
+				else:
+					e_3_pc0(w3)
+					if get_water() >= 0.15:
+						wcnt += 1
+			else:
+				if e_3_c0_unr(w3, clim):
+					c0b = True
+					wlim = 35
+				elif get_water() >= 0.15:
+					wcnt += 1
+			move(mv)
+		if wcnt == 3:
+			EARLY_3X3_COL0_WATER_SKIP = True
+		for mv in m_sse:
+			if can_harvest():
+				harvest()
+				plant(ENTITY_BUSH)
+			elif e_3_b_unr():
+				plant(ENTITY_BUSH)
+			move(mv)
+		c1_s3b = True
+		harvest()
+		move(East)
+	while not s3:
+		ic = num_items(ITEM_CARROT)
+		if ic < 29:
+			if ic < 14:
+				e_3_s3_lap()
+			e_3_s3_lap()
+			continue
+		else:
+			iw = num_items(ITEM_WOOD)
+			if iw < wlim:
+				if ic < 39:
+					e_3_c0f(North)
+					if ic < 34:
+						e_3_c0f(North)
+						c0m = (East,)
+					else:
+						c0m = (North, East)
+				else:
+					c0m = m_nne
+				for mv in c0m:
 					if can_harvest():
 						harvest()
-						plant(ENTITY_CARROT)
-						if get_water() < carrot_water_min:
-							use_item(ITEM_WATER)
-					else:
-						e_3_c0_unr(carrot_water_min)
-					move(route_move_dir)
-			else:
-				if num_items(ITEM_WOOD) < 35:
-					for route_move_dir in north_col_dirs:
-						if can_harvest():
-							harvest()
-							if num_items(ITEM_CARROT) >= carrot_stock_limit:
-								plant(ENTITY_BUSH)
-							else:
-								plant(ENTITY_CARROT)
-								if get_water() < carrot_water_min:
-									use_item(ITEM_WATER)
+						if num_items(ITEM_CARROT) >= 44:
+							plant(ENTITY_BUSH)
+							c0b = True
+							wlim = 35
 						else:
-							e_3_c0_lo_unr(carrot_water_min, carrot_stock_limit)
-						move(route_move_dir)
-				else:
-					for route_move_dir in north_col_dirs:
-						if can_harvest() or e_3_c0_hi_unr(carrot_water_min, carrot_stock_limit):
-							harvest()
-							if num_items(ITEM_WOOD) >= 50:
-								if not has_speed_3:
-									if unlock(Unlocks.Speed):
-										has_speed_3 = True
-										carrot_stock_limit = 64
-										carrot_water_min = 0.01
-								plant(ENTITY_CARROT)
-								if get_water() < carrot_water_min:
-									use_item(ITEM_WATER)
-							elif num_items(ITEM_CARROT) >= carrot_stock_limit:
-								plant(ENTITY_BUSH)
-							else:
-								plant(ENTITY_CARROT)
-								if get_water() < carrot_water_min:
-									use_item(ITEM_WATER)
-						move(route_move_dir)
-					if has_speed_3:
-						col_x = 1
-						break
-				if carrot_count >= 35:
+							plant(ENTITY_CARROT)
+					else:
+						if e_3_c0_unr(0, 44):
+							c0b = True
+							wlim = 35
+					move(mv)
+			else:
+				for mv in m_nne:
+					rdy = can_harvest()
+					if not rdy:
+						rdy = e_3_c0_hi_unr(clim)
+					if rdy:
+						harvest()
+						if num_items(ITEM_WOOD) >= 50:
+							if not s3:
+								if unlock(Unlocks.Speed):
+									s3 = True
+									clim = 64
+							plant(ENTITY_CARROT)
+						elif num_items(ITEM_CARROT) >= clim:
+							plant(ENTITY_BUSH)
+							c0b = True
+							wlim = 35
+						else:
+							plant(ENTITY_CARROT)
+					move(mv)
+				if s3:
+					x = 1
+					break
+			if ic >= 35:
+				if iw >= 35 or c0b:
 					if num_items(ITEM_CARROT) >= 50:
 						if num_items(ITEM_WOOD) >= 35:
-							has_speed_3 = e_3_c1_s3(south_col_dirs)
-							if has_speed_3:
-								carrot_stock_limit = 64
-								carrot_water_min = 0.01
-								col_x = 2
+							s3 = e_3_c1_s3(m_sse)
+							if s3:
+								clim = 64
+								x = 2
 								break
 							harvest()
 							move(East)
 							continue
-		else:
-			for route_move_dir in north_col_dirs:
-				if can_harvest():
-					harvest()
-					if num_items(ITEM_CARROT) >= carrot_stock_limit:
-						plant(ENTITY_BUSH)
-						EARLY_3X3_COL0_CARROT_COUNT = 0
-					else:
-						e_3_pc0(carrot_water_min)
-				else:
-					e_3_c0_lo_unr(carrot_water_min, carrot_stock_limit)
-				move(route_move_dir)
-		for route_move_dir in south_col_dirs:
-			if can_harvest():
-				harvest()
-				plant(ENTITY_BUSH)
-			else:
-				tile_crop = get_entity_type()
-				if tile_crop == ENTITY_BUSH:
-					while not can_harvest():
-						continue
-					harvest()
-					plant(ENTITY_BUSH)
-				elif tile_crop == ENTITY_GRASS:
-					harvest()
-					plant(ENTITY_BUSH)
-				elif not tile_crop:
-					plant(ENTITY_BUSH)
-			move(route_move_dir)
+		e_3_c1f(South)
+		e_3_c1f(South)
+		e_3_c1f(East)
 		harvest()
 		move(East)
-	row_plus_two = (2, 0, 1)
-	row_y = get_pos_y()
-	tree_1_ready = num_unlocked(UNLOCK_TREES) >= 1
-	col1_bushes_ready = False
-	bush_at_2_0_ready = False
-	skip_first_two_cols = False
-	if not tree_1_ready:
-		if col_x == 1:
-			check_trees_unlock = False
-			if num_items(ITEM_CARROT) >= 70:
-				if num_items(ITEM_WOOD) >= 35:
-					check_trees_unlock = True
-			for route_move_dir in north_col_dirs:
+	p2 = (2, 0, 1)
+	y = get_pos_y()
+	nt1 = num_unlocked(UNLOCK_TREES) < 1
+	c1b = False
+	b20 = False
+	skip01 = False
+	if nt1:
+		if x == 1:
+			c1_chk = num_items(ITEM_CARROT) >= 70 and num_items(ITEM_WOOD) >= 35
+			for mv in m_nne:
 				if can_harvest():
 					harvest()
-					if check_trees_unlock:
-						if unlock(UNLOCK_TREES):
-							tree_1_ready = True
-							break
+					if c1_chk and unlock(UNLOCK_TREES):
+						nt1 = False
+						break
 					plant(ENTITY_BUSH)
 				else:
-					current_crop = get_entity_type()
-					if current_crop == ENTITY_GRASS:
-						harvest()
-						plant(ENTITY_BUSH)
-					elif not current_crop:
-						plant(ENTITY_BUSH)
-				move(route_move_dir)
-			col1_bushes_ready = True
-			row_y = row_plus_two[row_y]
-			skip_first_two_cols = True
-		elif col_x == 2:
-			skip_first_two_cols = True
-	next_row_map = (1, 2, 0)
-	hay_burst_double_water = HAY_BURST_MIN_WATER - 0.25
-	first_burst_extra_harvests = HAY_BURST_FIRST_HARVESTS - 1
-	second_burst_extra_harvests = HAY_BURST_SECOND_HARVESTS - 1
-	while not tree_1_ready:
-		if skip_first_two_cols:
-			skip_first_two_cols = False
-			has_70_carrots = num_items(ITEM_CARROT) >= 70
+					e_3_g_unr()
+				move(mv)
+			c1b = True
+			y = p2[y]
+			skip01 = True
+		elif x == 2:
+			skip01 = True
+	ym = (1, 2, 0)
+	hbw2 = HAY_BURST_MIN_WATER - 0.25
+	while nt1:
+		if y == 2 and not skip01 and c1b and b20 and EARLY_3X3_COL0_ALL_CARROTS:
+			break
+		if skip01:
+			skip01 = False
+			c70 = num_items(ITEM_CARROT) >= 70
 		else:
-			has_70_carrots = False
-			carrot_count = num_items(ITEM_CARROT)
-			low_carrots_fast_pass = False
-			if EARLY_3X3_COL0_ALL_CARROTS:
-				if carrot_count < 49:
-					low_carrots_fast_pass = True
-					for route_move_dir in north_col_dirs:
-						if can_harvest():
-							harvest()
-							plant(ENTITY_CARROT)
-							if get_water() < carrot_water_min:
-								use_item(ITEM_WATER)
-						else:
-							current_crop = get_entity_type()
-							if current_crop == ENTITY_CARROT:
-								if get_water() < carrot_water_min:
-									use_item(ITEM_WATER)
-							elif not current_crop or current_crop == ENTITY_GRASS:
-								if current_crop:
-									harvest()
-								plant(ENTITY_CARROT)
-								if get_water() < carrot_water_min:
-									use_item(ITEM_WATER)
-						move(route_move_dir)
-			if not low_carrots_fast_pass:
-				unlocked_trees = False
-				if num_items(ITEM_WOOD) < 35:
-					for route_move_dir in north_col_dirs:
-						if can_harvest():
-							harvest()
-							if num_items(ITEM_CARROT) >= 64:
-								plant(ENTITY_BUSH)
-							elif EARLY_3X3_COL0_ALL_CARROTS:
-								plant(ENTITY_CARROT)
-								if get_water() < carrot_water_min:
-									use_item(ITEM_WATER)
-							else:
-								e_3_pc0(carrot_water_min)
-						else:
-							e_3_c0_g2_unr(carrot_water_min, False)
-						move(route_move_dir)
-				else:
-					for route_move_dir in north_col_dirs:
-						if can_harvest():
-							harvest()
-							if num_items(ITEM_WOOD) >= 50:
-								if unlock(UNLOCK_TREES):
-									unlocked_trees = True
-									break
-								plant(ENTITY_CARROT)
-								if get_water() < carrot_water_min:
-									use_item(ITEM_WATER)
-							elif num_items(ITEM_CARROT) >= 64:
-								plant(ENTITY_BUSH)
-							else:
-								plant(ENTITY_CARROT)
-								if get_water() < carrot_water_min:
-									use_item(ITEM_WATER)
-						else:
-							e_3_c0_g2_unr(carrot_water_min, True)
-						move(route_move_dir)
-					if unlocked_trees:
-						break
-				if carrot_count >= 55:
-					has_70_carrots = num_items(ITEM_CARROT) >= 70
-			if has_70_carrots:
-				if num_items(ITEM_WOOD) >= 35:
-					unlocked_trees = False
-					for route_move_dir in north_col_dirs:
-						if can_harvest():
-							harvest()
-							if unlock(UNLOCK_TREES):
-								unlocked_trees = True
-								break
-							plant(ENTITY_BUSH)
-						elif not col1_bushes_ready:
-							current_crop = get_entity_type()
-							if current_crop == ENTITY_GRASS:
-								harvest()
-								plant(ENTITY_BUSH)
-							elif not current_crop:
-								plant(ENTITY_BUSH)
-						move(route_move_dir)
-					if unlocked_trees:
-						break
-				else:
-					for route_move_dir in north_col_dirs:
-						if can_harvest():
-							harvest()
-							plant(ENTITY_BUSH)
-						move(route_move_dir)
-			elif col1_bushes_ready:
-				for route_move_dir in north_col_dirs:
-					if can_harvest():
-						harvest()
-						plant(ENTITY_BUSH)
-					move(route_move_dir)
-			else:
-				e_3_c1_g2(north_col_dirs)
-			col1_bushes_ready = True
-			row_y = next_row_map[row_y]
-		if not row_y:
-			if not has_70_carrots:
-				if bush_at_2_0_ready:
-					if can_harvest():
-						harvest()
-						plant(ENTITY_BUSH)
-				else:
-					e_3_b20(False, False)
-					bush_at_2_0_ready = True
-			elif e_3_b20(True, bush_at_2_0_ready):
+			ww = w3
+			if not g2 and EARLY_3X3_COL0_WATER_SKIP:
+				ww = 0
+			if e_3_t1_c0hi(m_nne, ww):
+				nt1 = False
 				break
+			c70 = num_items(ITEM_CARROT) >= 70
+			if c70 and num_items(ITEM_WOOD) >= 35:
+				for mv in m_nne:
+					if can_harvest():
+						harvest()
+						if unlock(UNLOCK_TREES):
+							nt1 = False
+							break
+						plant(ENTITY_BUSH)
+					elif not c1b:
+						e_3_g_unr()
+					move(mv)
+				if not nt1:
+					break
+			elif c1b:
+				e_3_c1g(North)
+				e_3_c1g(North)
+				e_3_c1g(East)
 			else:
-				bush_at_2_0_ready = True
+				e_3_c1_g2(m_nne)
+			c1b = True
+			y = ym[y]
+		if not y:
+			if e_3_b20(c70, b20):
+				nt1 = False
+				break
+			b20 = True
 			move(South)
-		elif row_y == 1:
+		elif y == 1:
 			harvest()
 			move(South)
-			if e_3_b20(has_70_carrots, bush_at_2_0_ready):
+			if e_3_b20(c70, b20):
+				nt1 = False
 				break
-			bush_at_2_0_ready = True
+			b20 = True
 			move(South)
-			row_y = 0
-		if not has_grass_2:
-			tile_water = get_water()
-			if tile_water < HAY_BURST_MIN_WATER:
-				use_item(ITEM_WATER)
-				if tile_water < hay_burst_double_water:
-					use_item(ITEM_WATER)
-			hay_count = num_items(ITEM_HAY)
-			safe_burst_harvests = (299 - hay_count) // 5
-			if safe_burst_harvests >= HAY_BURST_FIRST_HARVESTS:
-				harvest()
-				for burst_harvest_step in range(first_burst_extra_harvests):
-					while not can_harvest():
-						continue
-					harvest()
-			else:
-				if safe_burst_harvests > 0:
-					for burst_harvest_step in range(safe_burst_harvests):
-						while not can_harvest():
-							continue
-						harvest()
-					remaining_burst_harvests = HAY_BURST_FIRST_HARVESTS - safe_burst_harvests
-				else:
-					remaining_burst_harvests = HAY_BURST_FIRST_HARVESTS
-				for burst_harvest_step in range(remaining_burst_harvests):
-					while not can_harvest():
-						continue
-					harvest()
-					if unlock(UNLOCK_GRASS):
-						has_grass_2 = True
-						carrot_water_min = 0.2
-						while num_items(ITEM_HAY) < 4:
-							while not can_harvest():
-								continue
-							harvest()
-						break
+			y = 0
+		if not g2:
+			if e_3_hb1(hbw2):
+				g2 = True
+				w3 = 0.2
 		else:
-			hay_count = num_items(ITEM_HAY)
-			if hay_count < 320:
-				tile_water = get_water()
-				if tile_water < HAY_BURST_MIN_WATER:
-					use_item(ITEM_WATER)
-					if tile_water < hay_burst_double_water:
-						use_item(ITEM_WATER)
-				safe_burst_harvests = (319 - hay_count) // 10
-				if safe_burst_harvests >= HAY_BURST_SECOND_HARVESTS:
-					harvest()
-					for burst_harvest_step in range(second_burst_extra_harvests):
-						while not can_harvest():
-							continue
-						harvest()
-				else:
-					if safe_burst_harvests > 0:
-						for burst_harvest_step in range(safe_burst_harvests):
-							while not can_harvest():
-								continue
-							harvest()
-						remaining_burst_harvests = HAY_BURST_SECOND_HARVESTS - safe_burst_harvests
-					else:
-						remaining_burst_harvests = HAY_BURST_SECOND_HARVESTS
-					for burst_harvest_step in range(remaining_burst_harvests):
-						while not can_harvest():
-							continue
-						harvest()
-						if num_items(ITEM_HAY) >= 320:
-							break
-			elif can_harvest():
-				harvest()
-		if row_y:
+			e_3_hb2(hbw2)
+		if y:
 			move(North)
-			if e_3_b20(has_70_carrots, bush_at_2_0_ready):
+			if e_3_b20(c70, b20):
+				nt1 = False
 				break
-			bush_at_2_0_ready = True
-			row_y = 0
+			b20 = True
+			y = 0
 		else:
-			row_y = 2
+			y = 2
 		move(East)
-	if not has_grass_2:
-		if unlock(UNLOCK_GRASS):
-			has_grass_2 = True
-	if has_grass_2:
+	ww0 = 0
+	if not EARLY_3X3_COL0_WATER_SKIP:
+		ww0 = 0.01
+	while nt1:
+		if g2:
+			break
+		ic = num_items(ITEM_CARROT)
+		if ic < 49:
+			if not ww0:
+				e_3_c0g_nw(North)
+				e_3_c0g_nw(North)
+				e_3_c0g_nw(East)
+			else:
+				e_3_c0g_w(North)
+				e_3_c0g_w(North)
+				e_3_c0g_w(East)
+			e_3_c1b20()
+		elif e_3_t1_hi(ic, m_nne, ww0):
+			nt1 = False
+			break
+		if e_3_hb1(hbw2):
+			g2 = True
+			w3 = 0.2
+		move(East)
+	w3_dl = 0.0
+	while nt1:
+		ic = num_items(ITEM_CARROT)
+		if ic < 49:
+			t0 = get_time()
+			if t0 < w3_dl:
+				e_3_c0g_nw(North)
+				e_3_c0g_nw(North)
+				e_3_c0g_nw(East)
+			else:
+				w0 = e_3_c0g_w(North)
+				w1 = e_3_c0g_w(North)
+				w2 = e_3_c0g_w(East)
+				if w0 >= 0.28:
+					if w1 >= 0.28:
+						if w2 >= 0.28:
+							w3_dl = t0 + 6.0
+			e_3_c1b20()
+		elif e_3_t1_hi(ic, m_nne, 0.2):
+			break
+		e_3_hb2(hbw2)
+		move(East)
+	if not g2 and unlock(UNLOCK_GRASS):
+		g2 = True
+	if g2:
 		unlock(UNLOCK_TREES)
 	if num_unlocked(UNLOCK_TREES) < 2:
 		e_3_go(2, 2)
 		if get_ground_type() == GROUND_SOIL:
 			till()
+		st_h = 5
+		if g2:
+			st_h = 10
 		while True:
-			hay_needed = 300 - num_items(ITEM_HAY)
-			if hay_needed <= 0:
-				if not has_grass_2:
-					unlock(UNLOCK_GRASS)
-					has_grass_2 = True
-				else:
+			rh = 300 - num_items(ITEM_HAY)
+			if rh <= 0:
+				if g2:
 					unlock(UNLOCK_TREES)
 					break
-			elif not has_grass_2:
-				for burst_harvest_step in range((hay_needed + 4) // 5):
-					while not can_harvest():
-						continue
-					harvest()
+				unlock(UNLOCK_GRASS)
+				g2 = True
+				st_h = 10
+			elif rh <= st_h:
+				e_wh()
 			else:
-				for burst_harvest_step in range((hay_needed + 9) // 10):
-					while not can_harvest():
-						continue
-					harvest()
+				for iter_idx in range((rh + st_h - 1) // st_h):
+					e_wh()
 	e_3_go(0, 0)
-	has_watering_2 = num_unlocked(Unlocks.Watering) >= 2
-	has_carrots_2 = num_unlocked(UNLOCK_CARROTS) >= 2
-	cycle_step = 0
-	if not has_carrots_2:
-		for route_move_dir, should_water_tile in ((South, True), (West, False), (South, True)):
-			tile_crop = get_entity_type()
-			if tile_crop != ENTITY_TREE:
-				if tile_crop:
-					harvest()
-				plant(ENTITY_TREE)
-			if should_water_tile:
-				if num_items(ITEM_WATER):
-					if get_water() < 0.7:
-						use_item(ITEM_WATER)
-			move(route_move_dir)
+	nw2 = num_unlocked(Unlocks.Watering) < 2
+	nc2 = num_unlocked(UNLOCK_CARROTS) < 2
+	st = 0
+	if nc2:
+		for mv, do_w in ((South, True), (West, False), (South, True)):
+			e_3_pt()
+			if do_w:
+				e_3_w7()
+			move(mv)
 		if can_harvest():
 			harvest()
 		move(West)
-		tile_crop = get_entity_type()
-		if tile_crop != ENTITY_TREE:
-			if tile_crop:
-				harvest()
-			plant(ENTITY_TREE)
-		if num_items(ITEM_WATER):
-			if get_water() < 0.7:
-				use_item(ITEM_WATER)
+		e_3_e3_u()
 		move(West)
 		e_3_c2_car(False)
 		move(South)
-	while not has_watering_2:
+	while nw2:
 		if can_harvest():
 			harvest()
 			if unlock(Unlocks.Watering):
-				has_watering_2 = True
+				nw2 = False
 			plant(ENTITY_TREE)
-		if num_items(ITEM_WATER):
-			if get_water() < 0.7:
-				use_item(ITEM_WATER)
+		e_3_w7()
 		move(South)
 		if can_harvest():
 			harvest()
-			if not has_watering_2:
+			if nw2:
 				if unlock(Unlocks.Watering):
-					has_watering_2 = True
+					nw2 = False
 			elif unlock(UNLOCK_CARROTS):
-				has_carrots_2 = True
-				cycle_step = 2
+				nc2 = False
+				st = 2
 				break
 			plant(ENTITY_TREE)
 		move(West)
 		if can_harvest():
 			harvest()
-			if not has_watering_2:
+			if nw2:
 				if unlock(Unlocks.Watering):
-					has_watering_2 = True
+					nw2 = False
 			elif unlock(UNLOCK_CARROTS):
-				has_carrots_2 = True
-				cycle_step = 3
+				nc2 = False
+				st = 3
 				break
 			plant(ENTITY_TREE)
-		if num_items(ITEM_WATER):
-			if get_water() < 0.7:
-				use_item(ITEM_WATER)
+		e_3_w7()
 		move(South)
 		if can_harvest():
 			harvest()
 		move(West)
 		if can_harvest():
 			harvest()
-			if not has_watering_2:
+			if nw2:
 				if unlock(Unlocks.Watering):
-					has_watering_2 = True
+					nw2 = False
 			elif unlock(UNLOCK_CARROTS):
-				has_carrots_2 = True
-				cycle_step = 5
+				nc2 = False
+				st = 5
 				break
 			plant(ENTITY_TREE)
-		if num_items(ITEM_WATER):
-			if get_water() < 0.7:
-				use_item(ITEM_WATER)
+		e_3_w7()
 		move(West)
-		e_3_c2_car(False)
+		if EARLY_3X3_COL0_ALL_CARROTS:
+			e_3_c2_c0()
+		else:
+			e_3_c2_car(False)
 		move(South)
-	while not has_carrots_2:
+	while nc2:
 		if can_harvest():
 			harvest()
 			if unlock(UNLOCK_CARROTS):
-				cycle_step = 1
+				st = 1
 				break
 			plant(ENTITY_TREE)
-		if num_items(ITEM_WATER):
-			if get_water() < 0.7:
-				use_item(ITEM_WATER)
+		e_3_w7()
 		move(South)
 		if can_harvest():
 			harvest()
 			if unlock(UNLOCK_CARROTS):
-				cycle_step = 2
+				st = 2
 				break
 			plant(ENTITY_TREE)
 		move(West)
 		if can_harvest():
 			harvest()
 			if unlock(UNLOCK_CARROTS):
-				cycle_step = 3
+				st = 3
 				break
 			plant(ENTITY_TREE)
-		if num_items(ITEM_WATER):
-			if get_water() < 0.7:
-				use_item(ITEM_WATER)
+		e_3_w7()
 		move(South)
 		if can_harvest():
 			harvest()
@@ -1108,394 +1165,384 @@ def _run_3x3():
 		if can_harvest():
 			harvest()
 			if unlock(UNLOCK_CARROTS):
-				cycle_step = 5
+				st = 5
 				break
 			plant(ENTITY_TREE)
-		if num_items(ITEM_WATER):
-			if get_water() < 0.7:
-				use_item(ITEM_WATER)
+		e_3_w7()
 		move(West)
-		e_3_c2_car(False)
+		if EARLY_3X3_COL0_ALL_CARROTS:
+			e_3_c2_c0()
+		else:
+			e_3_c2_car(False)
 		move(South)
-	if cycle_step:
+	if st:
 		plant(ENTITY_TREE)
-		if cycle_step != 2:
-			if num_items(ITEM_WATER):
-				if get_water() < 0.7:
-					use_item(ITEM_WATER)
-		if cycle_step == 1 or cycle_step == 3:
+		if st != 2:
+			e_3_w7()
+		if st == 1 or st == 3:
 			move(South)
 		else:
 			move(West)
 	while True:
-		if cycle_step <= 0:
+		if st <= 0:
 			if e_3_e3_01(True):
 				return
 			move(South)
-		if cycle_step <= 1:
+		if st <= 1:
 			if e_3_e3_01(False):
 				return
 			move(West)
-		if cycle_step <= 2:
-			if can_harvest():
-				harvest()
-				if unlock(UNLOCK_EXPAND):
-					return
-				plant(ENTITY_TREE)
-				if num_items(ITEM_WATER):
-					if get_water() < 0.7:
-						use_item(ITEM_WATER)
-			else:
-				e_3_e3_u()
-			move(South)
-		if cycle_step <= 3:
+		if st <= 2:
+			if e_3_e3_t(South):
+				return
+		if st <= 3:
 			if can_harvest():
 				harvest()
 			move(West)
-		if cycle_step <= 4:
-			if can_harvest():
-				harvest()
-				if unlock(UNLOCK_EXPAND):
-					return
-				plant(ENTITY_TREE)
-				if num_items(ITEM_WATER):
-					if get_water() < 0.7:
-						use_item(ITEM_WATER)
-			else:
-				e_3_e3_u()
-			move(West)
+		if st <= 4:
+			if e_3_e3_t(West):
+				return
 		if e_3_c2_car(True):
 			return
 		move(South)
-		cycle_step = 0
-
+		st = 0
 if num_unlocked(Unlocks.Expand) < 3:
 	_run_3x3()
-
-def log(message):
-	return
-
-
-def width():
-	return get_world_size()
-
-
-def lacking(target_unlock):
-	unlock_cost = get_cost(target_unlock)
-	for cost_item in unlock_cost:
-		if num_items(cost_item) < unlock_cost[cost_item]:
-			return cost_item
-	return None
-
-
-def buy(target_unlock):
-	return unlock(target_unlock)
-
-
-def lvl_mult(target_unlock):
-	return UNLOCK_LEVEL_MULTIPLIERS[num_unlocked(target_unlock)]
-
-
-def go_n(target_x, target_y, farm_size):
-	delta_x = target_x - get_pos_x()
-	if delta_x:
-		for move_dir in FAST_MOVE_X_STEPS[farm_size][delta_x]:
-			move(move_dir)
-	delta_y = target_y - get_pos_y()
-	if delta_y:
-		for move_dir in FAST_MOVE_Y_STEPS[farm_size][delta_y]:
-			move(move_dir)
-
-
-# ---- running a job on every drone ------------------------------------------------------------
-
-MINI_POWER_4X4_DIST_TABLE = (0, 1, 2, 1, 2, 3, 2, 1, 2, 3, 2, 3, 4, 3, 2, 3, 4, 3, 2, 3, 2, 1, 2, 3, 2, 2, 3, 2, 1, 2, 3, 2, 3, 4, 3, 2, 3, 4, 3, 2, 3, 2, 1, 2, 3, 2, 1, 2, 1)
-
-MINI_POWER_DRONE_X = 0
-
-MINI_POWER_DRONE_Y = 0
-
-MINI_POWER_CURRENT_FLOWERS = 0
-
-def e_pm_step(petal_bucket, dist_table, move_x_table, move_y_table, all_flowers_ready):
-	global MINI_POWER_DRONE_X
-	global MINI_POWER_DRONE_Y
+def e_pm_go(mc, mtab):
 	global MINI_POWER_CURRENT_FLOWERS
-	current_tile_key = MINI_POWER_CURRENT_FLOWERS
-	if len(petal_bucket) == 1:
-		for best_tile_key in petal_bucket:
-			break
-	elif all_flowers_ready:
-		best_distance = 999
-		for tile_key in petal_bucket:
-			tile_distance = dist_table[tile_key - current_tile_key]
-			if tile_distance < best_distance:
-				best_distance = tile_distance
-				best_tile_key = tile_key
-	else:
-		current_time = get_time()
-		best_distance = 999
-		earliest_ready_time = 999999999
-		no_ready_flower = True
-		all_flowers_ready = True
-		for tile_key in petal_bucket:
-			flower_x, flower_y, ready_time = petal_bucket[tile_key]
-			if ready_time <= current_time:
-				tile_distance = dist_table[tile_key - current_tile_key]
-				if tile_distance < best_distance:
-					best_distance = tile_distance
-					best_tile_key = tile_key
-					no_ready_flower = False
-			else:
-				all_flowers_ready = False
-				if no_ready_flower:
-					if ready_time < earliest_ready_time:
-						earliest_ready_time = ready_time
-						best_tile_key = tile_key
-	target_x, target_y, target_ready_time = petal_bucket.pop(best_tile_key)
-	for move_dir in move_x_table[target_x - MINI_POWER_DRONE_X]:
-		move(move_dir)
-	for move_dir in move_y_table[target_y - MINI_POWER_DRONE_Y]:
-		move(move_dir)
-	MINI_POWER_DRONE_X = target_x
-	MINI_POWER_DRONE_Y = target_y
-	MINI_POWER_CURRENT_FLOWERS = best_tile_key
+	for d in mtab[mc - MINI_POWER_CURRENT_FLOWERS]:
+		move(d)
+	MINI_POWER_CURRENT_FLOWERS = mc
 	if not can_harvest():
 		use_item(ITEM_WATER)
 		while not can_harvest():
 			continue
 	harvest()
-	return all_flowers_ready
-
-def power_mini():
-	global MINI_POWER_DRONE_X
-	global MINI_POWER_DRONE_Y
-	global MINI_POWER_CURRENT_FLOWERS
-	farm_size = get_world_size()
-	petal_buckets = (None, None, None, None, None, None, None, {}, {}, {}, {}, {}, {}, {}, {}, {})
-	sunflower_count = 0
-	unplanted_tiles = []
-	total_tiles = farm_size * farm_size
-	MINI_POWER_DRONE_X = get_pos_x()
-	MINI_POWER_DRONE_Y = get_pos_y()
-	if farm_size == 4 and num_items(ITEM_POWER) < 1:
-		next_coord_4 = (1, 2, 3, 0)
-		prev_coord_4 = (3, 0, 1, 2)
-		start_diagonal = (MINI_POWER_DRONE_Y - MINI_POWER_DRONE_X) % 4
-		boost_flower_planted = False
-		if not start_diagonal:
-			first_half_dirs = (North, East, North, East, North, East, North)
-			return_to_boost_dir = East
-			second_half_dirs = (East, South, West, South, West, South, West, South)
+def e_pm_one(b, mtab):
+	for mc in b:
+		break
+	b.pop(mc)
+	e_pm_go(mc, mtab)
+def e_pm_one_d(b, mtab):
+	for mc in b:
+		break
+	e_pm_go(mc, mtab)
+def e_pm_rip(b, dtab, mtab):
+	c = MINI_POWER_CURRENT_FLOWERS
+	bd = 99
+	mc = 0
+	for qc in b:
+		dd = dtab[qc - c]
+		if dd < bd:
+			bd = dd
+			mc = qc
+	b.pop(mc)
+	e_pm_go(mc, mtab)
+def e_pm_chk(b, dtab, mtab):
+	now = get_time()
+	c = MINI_POWER_CURRENT_FLOWERS
+	bd = 99
+	br = 999999999
+	mc = 0
+	nr = True
+	all_r = True
+	for qc in b:
+		r = b[qc]
+		if r <= now:
+			dd = dtab[qc - c]
+			if dd < bd:
+				bd = dd
+				mc = qc
+			nr = False
 		else:
-			first_half_dirs = (East, North, East, North, East, North, East)
-			return_to_boost_dir = North
-			second_half_dirs = (North, West, South, West, South, West, South, West)
+			all_r = False
+			if nr:
+				if r < br:
+					br = r
+					mc = qc
+	b.pop(mc)
+	e_pm_go(mc, mtab)
+	return all_r
+def e_pm_p0(bk, c):
+	harvest()
+	if get_ground_type() != GROUND_SOIL:
+		till()
+	plant(ENTITY_SUNFLOWER)
+	bk[measure()][c] = get_time() + 1.75 / (0.25 + get_water())
+def e_pm4_p1(bk, c):
+	harvest()
+	plant(ENTITY_SUNFLOWER)
+	bk[measure()][c] = get_time() + 1.75 / (0.25 + get_water())
+def e_pm_pf1(bk, c):
+	plant(ENTITY_SUNFLOWER)
+	m = measure()
+	wv = get_water()
+	if wv:
+		if m >= 12:
+			if wv < 0.01:
+				if use_item(ITEM_WATER):
+					wv += 0.25
+		bk[m][c] = get_time() + 1.75 / (0.25 + wv)
+	elif m >= 12:
+		if use_item(ITEM_WATER):
+			bk[m][c] = get_time() + 3.5
+		else:
+			bk[m][c] = get_time() + 7.0
+	else:
+		bk[m][c] = get_time() + 7.0
+def e_pm4_p2(bk, c):
+	till()
+	e_pm_pf1(bk, c)
+def e_pm6_f1(bk, c):
+	harvest()
+	if get_ground_type() != GROUND_SOIL:
+		till()
+	e_pm_pf1(bk, c)
+def e_pm4_walk(bk, c, d1, d2, d3, d4, t1, t2, t3, t4):
+	for iter_idx in (0, 1, 2):
+		move(d1)
+		c = t1[c]
+		e_pm4_p1(bk, c)
+		move(d2)
+		c = t2[c]
+		e_pm4_p1(bk, c)
+	move(d1)
+	c = t1[c]
+	e_pm4_p1(bk, c)
+	move(d2)
+	c = t2[c]
+	e_wh()
+	plant(ENTITY_SUNFLOWER)
+	bk[measure()][c] = get_time() + 1.75 / (0.25 + get_water())
+	move(d2)
+	c = t2[c]
+	e_pm4_p2(bk, c)
+	for iter_idx in (0, 1, 2):
+		move(d3)
+		c = t3[c]
+		e_pm4_p2(bk, c)
+		move(d4)
+		c = t4[c]
+		e_pm4_p2(bk, c)
+	move(d3)
+	c = t3[c]
+	e_pm4_p2(bk, c)
+	return c
+STEPS_EAST_1 = (East,)
+STEPS_EAST_2 = (East, East)
+STEPS_WEST_1 = (West,)
+STEPS_NORTH_1 = (North,)
+STEPS_NORTH_2 = (North, North)
+STEPS_SOUTH_1 = (South,)
+POWER_MINI_6X6_DONE = False
+MINI_POWER_4X4_DIST_TABLE = (0, 1, 2, 1, 2, 3, 2, 1, 2, 3, 2, 3, 4, 3, 2, 3, 4, 3, 2, 3, 2, 1, 2, 3, 2, 2, 3, 2, 1, 2, 3, 2, 3, 4, 3, 2, 3, 4, 3, 2, 3, 2, 1, 2, 3, 2, 1, 2, 1)
+MINI_POWER_CURRENT_FLOWERS = 0
+def power_mini():
+	global MINI_POWER_CURRENT_FLOWERS
+	global POWER_MINI_6X6_DONE
+	n = get_world_size()
+	bk = (None, None, None, None, None, None, None, {}, {}, {}, {}, {}, {}, {}, {}, {})
+	cnt = 0
+	miss = []
+	nw = n * n
+	px = get_pos_x()
+	py = get_pos_y()
+	if n == 4 and EARLY_4X4_PM4_SOIL and num_items(ITEM_POWER) < 1 and num_items(ITEM_CARROT) >= 17:
+		n4c = (1, 2, 3, 0, 0, 0, 0, 8, 9, 10, 7, 0, 0, 0, 15, 16, 17, 14, 0, 0, 0, 22, 23, 24, 21)
+		s4c = (3, 0, 1, 2, 0, 0, 0, 10, 7, 8, 9, 0, 0, 0, 17, 14, 15, 16, 0, 0, 0, 24, 21, 22, 23)
+		e4c = (7, 8, 9, 10, 0, 0, 0, 14, 15, 16, 17, 0, 0, 0, 21, 22, 23, 24, 0, 0, 0, 0, 1, 2, 3)
+		w4c = (21, 22, 23, 24, 0, 0, 0, 0, 1, 2, 3, 0, 0, 0, 7, 8, 9, 10, 0, 0, 0, 14, 15, 16, 17)
 		if get_entity_type():
 			harvest()
 		if get_ground_type() != GROUND_SOIL:
 			till()
-		if num_items(ITEM_CARROT):
-			if plant(ENTITY_SUNFLOWER):
-				sunflower_count += 1
-				boost_flower_planted = True
-				if get_water() < 0.28:
-					use_item(ITEM_WATER)
-		moving_on_y = not start_diagonal
-		col_key_offset = MINI_POWER_DRONE_X * 7
-		for move_dir in first_half_dirs:
-			move(move_dir)
-			if moving_on_y:
-				MINI_POWER_DRONE_Y = next_coord_4[MINI_POWER_DRONE_Y]
-			else:
-				MINI_POWER_DRONE_X = next_coord_4[MINI_POWER_DRONE_X]
-				col_key_offset = MINI_POWER_DRONE_X * 7
-			moving_on_y = not moving_on_y
-			if get_entity_type():
-				harvest()
-			if num_items(ITEM_CARROT):
-				if get_ground_type() != GROUND_SOIL:
-					till()
-				if plant(ENTITY_SUNFLOWER):
-					sunflower_count += 1
-					petal_buckets[measure()][col_key_offset + MINI_POWER_DRONE_Y] = (MINI_POWER_DRONE_X, MINI_POWER_DRONE_Y, get_time() + 1.75 / (0.25 + get_water()))
-			else:
-				unplanted_tiles.append((MINI_POWER_DRONE_X, MINI_POWER_DRONE_Y))
-		move(return_to_boost_dir)
-		if not start_diagonal:
-			MINI_POWER_DRONE_X = next_coord_4[MINI_POWER_DRONE_X]
-			col_key_offset = MINI_POWER_DRONE_X * 7
+		plant(ENTITY_SUNFLOWER)
+		if get_water() < 0.28:
+			use_item(ITEM_WATER)
+		c = px * 7 + py
+		if not (py - px) % 4:
+			MINI_POWER_CURRENT_FLOWERS = e_pm4_walk(bk, c, North, East, South, West, n4c, e4c, s4c, w4c)
 		else:
-			MINI_POWER_DRONE_Y = next_coord_4[MINI_POWER_DRONE_Y]
-		if boost_flower_planted:
-			while not can_harvest():
-				continue
-			harvest()
-			sunflower_count -= 1
-			if num_items(ITEM_CARROT):
-				if plant(ENTITY_SUNFLOWER):
-					sunflower_count += 1
-					petal_buckets[measure()][col_key_offset + MINI_POWER_DRONE_Y] = (MINI_POWER_DRONE_X, MINI_POWER_DRONE_Y, get_time() + 1.75 / (0.25 + get_water()))
-		for move_dir in second_half_dirs:
-			move(move_dir)
-			if move_dir == South:
-				MINI_POWER_DRONE_Y = prev_coord_4[MINI_POWER_DRONE_Y]
-			elif move_dir == West:
-				MINI_POWER_DRONE_X = prev_coord_4[MINI_POWER_DRONE_X]
-				col_key_offset = MINI_POWER_DRONE_X * 7
-			elif move_dir == East:
-				MINI_POWER_DRONE_X = next_coord_4[MINI_POWER_DRONE_X]
-				col_key_offset = MINI_POWER_DRONE_X * 7
-			else:
-				MINI_POWER_DRONE_Y = next_coord_4[MINI_POWER_DRONE_Y]
-			tile_crop = get_entity_type()
-			if num_items(ITEM_CARROT):
-				if get_ground_type() != GROUND_SOIL:
-					till()
-				elif tile_crop:
-					harvest()
-				if plant(ENTITY_SUNFLOWER):
-					petal_count = measure()
-					sunflower_count += 1
-					water_level = get_water()
-					if petal_count >= 12:
-						if water_level < 0.01:
-							if use_item(ITEM_WATER):
-								water_level += 0.25
-					petal_buckets[petal_count][col_key_offset + MINI_POWER_DRONE_Y] = (MINI_POWER_DRONE_X, MINI_POWER_DRONE_Y, get_time() + 1.75 / (0.25 + water_level))
-			else:
-				unplanted_tiles.append((MINI_POWER_DRONE_X, MINI_POWER_DRONE_Y))
-	elif farm_size == 6 and num_items(ITEM_CARROT) >= 36:
-		next_y_table = (1, 2, 3, 4, 5, 0)
-		five_step_range = (0, 1, 2, 3, 4)
-		for loop_step in (0, 1, 2):
-			col_key_base = MINI_POWER_DRONE_X * 11
-			for loop_step in five_step_range:
-				e_pm6_p0(petal_buckets, col_key_base)
+			MINI_POWER_CURRENT_FLOWERS = e_pm4_walk(bk, c, East, North, West, South, e4c, n4c, w4c, s4c)
+		cnt = 16
+	elif n == 6 and not POWER_MINI_6X6_DONE and num_items(ITEM_CARROT) >= 36:
+		POWER_MINI_6X6_DONE = True
+		n6c = (1, 2, 3, 4, 5, 0, 0, 0, 0, 0, 0, 12, 13, 14, 15, 16, 11, 0, 0, 0, 0, 0, 23, 24, 25, 26, 27, 22, 0, 0, 0, 0, 0, 34, 35, 36, 37, 38, 33, 0, 0, 0, 0, 0, 45, 46, 47, 48, 49, 44, 0, 0, 0, 0, 0, 56, 57, 58, 59, 60, 55)
+		c = px * 11 + py
+		r5 = (0, 1, 2, 3, 4)
+		for iter_idx in (0, 1, 2):
+			for iter_idx in r5:
+				e_pm_p0(bk, c)
 				move(North)
-				MINI_POWER_DRONE_Y = next_y_table[MINI_POWER_DRONE_Y]
-			e_pm6_p0(petal_buckets, col_key_base)
+				c = n6c[c]
+			e_pm_p0(bk, c)
 			move(East)
-			MINI_POWER_DRONE_X = next_y_table[MINI_POWER_DRONE_X]
-		col_key_base = MINI_POWER_DRONE_X * 11
-		for loop_step in (0, 1, 2):
-			e_pm6_p0(petal_buckets, col_key_base)
+			c = (c + 11) % 66
+		for iter_idx in (0, 1, 2):
+			e_pm_p0(bk, c)
 			move(North)
-			MINI_POWER_DRONE_Y = next_y_table[MINI_POWER_DRONE_Y]
-		for loop_step in (0, 1):
-			e_pm6_p1(petal_buckets, col_key_base)
+			c = n6c[c]
+		for iter_idx in (0, 1):
+			e_pm6_f1(bk, c)
 			move(North)
-			MINI_POWER_DRONE_Y = next_y_table[MINI_POWER_DRONE_Y]
-		e_pm6_p1(petal_buckets, col_key_base)
+			c = n6c[c]
+		e_pm6_f1(bk, c)
 		move(East)
-		MINI_POWER_DRONE_X = next_y_table[MINI_POWER_DRONE_X]
-		for should_move_east in (1, 0):
-			col_key_base = MINI_POWER_DRONE_X * 11
-			for loop_step in five_step_range:
-				e_pm6_p1(petal_buckets, col_key_base)
+		c = (c + 11) % 66
+		for col in (1, 0):
+			for iter_idx in r5:
+				e_pm6_f1(bk, c)
 				move(North)
-				MINI_POWER_DRONE_Y = next_y_table[MINI_POWER_DRONE_Y]
-			e_pm6_p1(petal_buckets, col_key_base)
-			if should_move_east:
+				c = n6c[c]
+			e_pm6_f1(bk, c)
+			if col:
 				move(East)
-				MINI_POWER_DRONE_X = next_y_table[MINI_POWER_DRONE_X]
-		sunflower_count = 36
+				c = (c + 11) % 66
+		MINI_POWER_CURRENT_FLOWERS = c
+		cnt = 36
 	else:
-		late_plant_cutoff = total_tiles - 14
-		next_y_table = (1, 2, 3, 4, 5, 0)
-		six_tile_step_flags = (1, 1, 1, 1, 1, 0)
-		for should_move_east in six_tile_step_flags:
-			col_key_base = MINI_POWER_DRONE_X * 11
-			for should_move_north in six_tile_step_flags:
-				if num_items(ITEM_CARROT) or get_entity_type() == ENTITY_SUNFLOWER:
-					if sunflower_count >= late_plant_cutoff:
-						e_pm6_p1(petal_buckets, col_key_base)
+		st = 7
+		if n == 6:
+			POWER_MINI_6X6_DONE = True
+			st = 11
+		for ix in range(n):
+			for iy in range(n):
+				cc = px * st + py
+				e = get_entity_type()
+				if e == ENTITY_SUNFLOWER:
+					bk[measure()][cc] = 0
+					cnt += 1
+				elif num_items(ITEM_CARROT):
+					if cnt >= nw - 14:
+						e_pm6_f1(bk, cc)
 					else:
-						e_pm6_p0(petal_buckets, col_key_base)
-					sunflower_count += 1
+						e_pm_p0(bk, cc)
+					cnt += 1
 				else:
-					if get_entity_type():
+					if e:
 						harvest()
-					unplanted_tiles.append((MINI_POWER_DRONE_X, MINI_POWER_DRONE_Y))
-				if should_move_north:
-					move(North)
-					MINI_POWER_DRONE_Y = next_y_table[MINI_POWER_DRONE_Y]
-			if should_move_east:
-				move(East)
-				MINI_POWER_DRONE_X = next_y_table[MINI_POWER_DRONE_X]
-	if farm_size == 4:
-		dist_table = MINI_POWER_4X4_DIST_TABLE
-		tile_key_stride = 7
-		replants_left = 1
-		move_x_table = ((), (East,), (East, East), (West,))
-		move_y_table = ((), (North,), (North, North), (South,))
+					miss.append(cc)
+				move(North)
+				py = (py + 1) % n
+			move(East)
+			px = (px + 1) % n
+		MINI_POWER_CURRENT_FLOWERS = px * st + py
+	t_all = get_time() + 7.0
+	if n == 4:
+		dtab = MINI_POWER_4X4_DIST_TABLE
+		rep = 1
+		m4_11 = (East, North)
+		m4_12 = (East, North, North)
+		m4_13 = (East, South)
+		m4_21 = (East, East, North)
+		m4_22 = (East, East, North, North)
+		m4_23 = (East, East, South)
+		m4_31 = (West, North)
+		m4_32 = (West, North, North)
+		m4_33 = (West, South)
+		mtab = ((), STEPS_NORTH_1, STEPS_NORTH_2, STEPS_SOUTH_1, m4_11, m4_12, m4_13, STEPS_EAST_1, m4_11, m4_12, m4_13, m4_21, m4_22, m4_23, STEPS_EAST_2, m4_21, m4_22, m4_23, m4_31, m4_32, m4_33, STEPS_WEST_1, m4_31, m4_32, m4_33, m4_11, m4_12, m4_13, STEPS_EAST_1, m4_11, m4_12, m4_13, m4_21, m4_22, m4_23, STEPS_EAST_2, m4_21, m4_22, m4_23, m4_31, m4_32, m4_33, STEPS_WEST_1, m4_31, m4_32, m4_33, STEPS_NORTH_1, STEPS_NORTH_2, STEPS_SOUTH_1)
 	else:
-		dist_table = MINI_POWER_6X6_DIST_TABLE
-		tile_key_stride = 11
-		replants_left = 3
-		move_x_table = FAST_MOVE_X_STEPS[6]
-		move_y_table = FAST_MOVE_Y_STEPS[6]
-	if unplanted_tiles:
-		if sunflower_count < total_tiles:
-			for target_x, target_y in unplanted_tiles:
-				if sunflower_count >= total_tiles or not num_items(ITEM_CARROT):
-					break
-				for move_dir in move_x_table[target_x - MINI_POWER_DRONE_X]:
-					move(move_dir)
-				for move_dir in move_y_table[target_y - MINI_POWER_DRONE_Y]:
-					move(move_dir)
-				MINI_POWER_DRONE_X = target_x
-				MINI_POWER_DRONE_Y = target_y
-				if get_ground_type() != GROUND_SOIL:
-					till()
-				if plant(ENTITY_SUNFLOWER):
-					sunflower_count += 1
-					petal_buckets[measure()][target_x * tile_key_stride + target_y] = (target_x, target_y, get_time() + 1.75 / (0.25 + get_water()))
-	MINI_POWER_CURRENT_FLOWERS = MINI_POWER_DRONE_X * tile_key_stride + MINI_POWER_DRONE_Y
-	petal_count = 15
-	while replants_left:
-		if sunflower_count < MINI_POWER_MIN_FLOWERS:
+		dtab = MINI_POWER_6X6_DIST_TABLE
+		rep = 3
+		m6_11 = (East, North)
+		m6_12 = (East, North, North)
+		m6_13 = (East, North, North, North)
+		m6_14 = (East, South, South)
+		m6_15 = (East, South)
+		m6_21 = (East, East, North)
+		m6_22 = (East, East, North, North)
+		m6_23 = (East, East, North, North, North)
+		m6_24 = (East, East, South, South)
+		m6_25 = (East, East, South)
+		m6_31 = (East, East, East, North)
+		m6_32 = (East, East, East, North, North)
+		m6_33 = (East, East, East, North, North, North)
+		m6_34 = (East, East, East, South, South)
+		m6_35 = (East, East, East, South)
+		m6_41 = (West, West, North)
+		m6_42 = (West, West, North, North)
+		m6_43 = (West, West, North, North, North)
+		m6_44 = (West, West, South, South)
+		m6_45 = (West, West, South)
+		m6_51 = (West, North)
+		m6_52 = (West, North, North)
+		m6_53 = (West, North, North, North)
+		m6_54 = (West, South, South)
+		m6_55 = (West, South)
+		mtab = ((), STEPS_NORTH_1, STEPS_NORTH_2, STEPS_NORTH_3, STEPS_SOUTH_2, STEPS_SOUTH_1, m6_11, m6_12, m6_13, m6_14, m6_15, STEPS_EAST_1, m6_11, m6_12, m6_13, m6_14, m6_15, m6_21, m6_22, m6_23, m6_24, m6_25, STEPS_EAST_2, m6_21, m6_22, m6_23, m6_24, m6_25, m6_31, m6_32, m6_33, m6_34, m6_35, STEPS_EAST_3, m6_31, m6_32, m6_33, m6_34, m6_35, m6_41, m6_42, m6_43, m6_44, m6_45, STEPS_WEST_2, m6_41, m6_42, m6_43, m6_44, m6_45, m6_51, m6_52, m6_53, m6_54, m6_55, STEPS_WEST_1, m6_51, m6_52, m6_53, m6_54, m6_55, m6_11, m6_12, m6_13, m6_14, m6_15, STEPS_EAST_1, m6_11, m6_12, m6_13, m6_14, m6_15, m6_21, m6_22, m6_23, m6_24, m6_25, STEPS_EAST_2, m6_21, m6_22, m6_23, m6_24, m6_25, m6_31, m6_32, m6_33, m6_34, m6_35, STEPS_EAST_3, m6_31, m6_32, m6_33, m6_34, m6_35, m6_41, m6_42, m6_43, m6_44, m6_45, STEPS_WEST_2, m6_41, m6_42, m6_43, m6_44, m6_45, m6_51, m6_52, m6_53, m6_54, m6_55, STEPS_WEST_1, m6_51, m6_52, m6_53, m6_54, m6_55, STEPS_NORTH_1, STEPS_NORTH_2, STEPS_NORTH_3, STEPS_SOUTH_2, STEPS_SOUTH_1)
+	for mc in miss:
+		if cnt >= nw or not num_items(ITEM_CARROT):
+			break
+		for d in mtab[mc - MINI_POWER_CURRENT_FLOWERS]:
+			move(d)
+		MINI_POWER_CURRENT_FLOWERS = mc
+		e_pm_p0(bk, mc)
+		cnt += 1
+	m = 15
+	while rep:
+		if cnt < MINI_POWER_MIN_FLOWERS:
 			return
-		top_petal_list = petal_buckets[petal_count]
-		while not top_petal_list:
-			petal_count -= 1
-			top_petal_list = petal_buckets[petal_count]
-		e_pm_step(top_petal_list, dist_table, move_x_table, move_y_table, False)
-		sunflower_count -= 1
-		if num_items(ITEM_CARROT):
-			if plant(ENTITY_SUNFLOWER):
-				replants_left -= 1
-				replant_petals = measure()
-				sunflower_count += 1
-				if replant_petals > petal_count:
-					petal_count = replant_petals
-				replant_water = get_water()
-				if replant_petals >= 12:
-					if replant_water < 0.45:
-						if use_item(ITEM_WATER):
-							replant_water += 0.25
-				petal_buckets[replant_petals][MINI_POWER_CURRENT_FLOWERS] = (MINI_POWER_DRONE_X, MINI_POWER_DRONE_Y, get_time() + 1.75 / (0.25 + replant_water))
-			else:
-				break
+		b = bk[m]
+		while not b:
+			m -= 1
+			b = bk[m]
+		if len(b) == 1:
+			e_pm_one(b, mtab)
+		else:
+			e_pm_chk(b, dtab, mtab)
+		cnt -= 1
+		if num_items(ITEM_CARROT) and plant(ENTITY_SUNFLOWER):
+			rep -= 1
+			m2 = measure()
+			cnt += 1
+			if m2 > m:
+				m = m2
+			wv2 = get_water()
+			if m2 >= 12:
+				if wv2 < 0.45:
+					if use_item(ITEM_WATER):
+						wv2 += 0.25
+			r2 = get_time() + 1.75 / (0.25 + wv2)
+			bk[m2][MINI_POWER_CURRENT_FLOWERS] = r2
+			if r2 > t_all:
+				t_all = r2
 		else:
 			break
-	if sunflower_count >= MINI_POWER_MIN_FLOWERS:
-		all_flowers_ready = False
-		top_petal_list = petal_buckets[petal_count]
-		for loop_step in range(sunflower_count - MINI_POWER_MIN_FLOWERS + 1):
-			while not top_petal_list:
-				petal_count -= 1
-				top_petal_list = petal_buckets[petal_count]
-				all_flowers_ready = False
-			all_flowers_ready = e_pm_step(top_petal_list, dist_table, move_x_table, move_y_table, all_flowers_ready)
-
+	rem = cnt - MINI_POWER_MIN_FLOWERS + 1
+	while rem > 0:
+		b = bk[m]
+		while not b:
+			m -= 1
+			b = bk[m]
+		bn = len(b)
+		if bn == 1:
+			e_pm_one_d(b, mtab)
+			m -= 1
+			rem -= 1
+		else:
+			take = bn - 1
+			last = True
+			if rem < bn:
+				take = rem
+				last = False
+			rem -= bn
+			if get_time() >= t_all:
+				for iter_idx in range(take):
+					e_pm_rip(b, dtab, mtab)
+			else:
+				brp = False
+				for iter_idx in range(take):
+					if brp:
+						e_pm_rip(b, dtab, mtab)
+					else:
+						brp = e_pm_chk(b, dtab, mtab)
+			if last:
+				e_pm_one_d(b, mtab)
+				m -= 1
 MINI_POWER_LOW_THRESHOLD = 10
 MINI_POWER_MIN_FLOWERS = 10
-
-
-
 EARLY_4X4_HAS_SUNFLOWERS = False
-
+EARLY_4X4_PM4_SOIL = False
 def e_4_d3_set():
 	tile_crop = get_entity_type()
 	if tile_crop == ENTITY_GRASS:
@@ -1507,15 +1554,14 @@ def e_4_d3_set():
 			till()
 	elif get_ground_type() == GROUND_SOIL:
 		till()
-
 def e_4_post_g3():
 	global EARLY_4X4_HAS_SUNFLOWERS
-	if num_items(ITEM_CARROT) >= 500:
+	ic = num_items(ITEM_CARROT)
+	if ic >= 500:
 		unlock(UNLOCK_SUNFLOWERS)
 		EARLY_4X4_HAS_SUNFLOWERS = True
 		return True
-	return num_items(ITEM_WOOD) * 10 + num_items(ITEM_CARROT) * 6 >= 4351
-
+	return num_items(ITEM_WOOD) * 10 + ic * 6 >= 4351
 def e_4_m_hay(has_grass_3, hay_diag_cleared):
 	mixed_phase_done = False
 	for diag_step in (0, 1, 2, 3):
@@ -1538,530 +1584,511 @@ def e_4_m_hay(has_grass_3, hay_diag_cleared):
 	if not mixed_phase_done:
 		hay_diag_cleared = True
 	return (has_grass_3, mixed_phase_done, hay_diag_cleared)
-
-def e_4_m_fb(has_grass_3, carrot_diag_all_soil, carrot_diag_all_planted):
+def e_4_m_fb(g3, d1a, d1pa):
 	global EARLY_4X4_HAS_SUNFLOWERS
-	mixed_phase_done = False
-	all_carrots_planted = True
-	for diag_step in (0, 1, 2, 3):
+	done_m = False
+	all1 = True
+	for s4 in (0, 1, 2, 3):
 		if can_harvest():
 			harvest()
-			if not has_grass_3:
+			if not g3:
 				if unlock(UNLOCK_GRASS):
-					has_grass_3 = True
-			if has_grass_3:
+					g3 = True
+			if g3:
 				if e_4_post_g3():
-					mixed_phase_done = True
+					done_m = True
 					break
 			plant(ENTITY_TREE)
 		move(North)
-		if num_items(ITEM_HAY) >= 4 and num_items(ITEM_WOOD) >= 4:
-			if can_harvest():
-				harvest()
-				if has_grass_3:
-					if num_items(ITEM_CARROT) >= 540:
-						unlock(UNLOCK_SUNFLOWERS)
-						EARLY_4X4_HAS_SUNFLOWERS = True
-						mixed_phase_done = True
-						break
-				if not carrot_diag_all_soil:
-					if get_ground_type() != GROUND_SOIL:
-						till()
-				plant(ENTITY_CARROT)
-			elif not carrot_diag_all_planted:
-				tile_crop = get_entity_type()
-				if tile_crop != ENTITY_CARROT:
-					if tile_crop:
-						harvest()
-					if not carrot_diag_all_soil:
-						if get_ground_type() != GROUND_SOIL:
-							till()
-					plant(ENTITY_CARROT)
-			if get_water() < 0.3:
-				use_item(ITEM_WATER)
+		if num_items(ITEM_HAY) >= 4:
+			if num_items(ITEM_WOOD) >= 4:
+				if can_harvest():
+					harvest()
+					if g3:
+						if num_items(ITEM_CARROT) >= 540:
+							unlock(UNLOCK_SUNFLOWERS)
+							EARLY_4X4_HAS_SUNFLOWERS = True
+							done_m = True
+							break
+					e_4_pc(d1a)
+				elif not d1pa:
+					e_4_d1_unr(d1a)
+				if get_water() < 0.3:
+					use_item(ITEM_WATER)
+			else:
+				all1 = False
 		else:
-			all_carrots_planted = False
+			all1 = False
 		move(East)
-	if not mixed_phase_done and all_carrots_planted:
-		carrot_diag_all_soil = True
-		carrot_diag_all_planted = True
-	return (has_grass_3, mixed_phase_done, carrot_diag_all_soil, carrot_diag_all_planted)
-
+	if not done_m and all1:
+		d1a = True
+		d1pa = True
+	return (g3, done_m, d1a, d1pa)
 def e_4_sun_unr():
 	tile_crop = get_entity_type()
 	if tile_crop != ENTITY_CARROT:
 		if tile_crop:
 			harvest()
 		plant(ENTITY_CARROT)
-
-def e_4_sun_d0_u(tree_diag_all_soil, check_hay_stock):
-	tile_crop = get_entity_type()
-	if tile_crop != ENTITY_CARROT:
-		wood_count = num_items(ITEM_WOOD)
-		if tile_crop != ENTITY_TREE or wood_count >= 4:
-			if tile_crop:
+def e_4_sun_d0_u(d0a, chk_h):
+	e = get_entity_type()
+	if e != ENTITY_CARROT:
+		iw = num_items(ITEM_WOOD)
+		if e != ENTITY_TREE or iw >= 4:
+			if e:
 				harvest()
-			if wood_count < 4:
+			if iw < 4:
 				plant(ENTITY_TREE)
 				return False
-			elif not check_hay_stock or num_items(ITEM_HAY) >= 4:
-				if not tree_diag_all_soil:
-					if get_ground_type() != GROUND_SOIL:
-						till()
-				plant(ENTITY_CARROT)
+			elif not chk_h or num_items(ITEM_HAY) >= 4:
+				e_4_pc(d0a)
 				return True
 		return False
 	return True
-
+def e_4_t_w55():
+	if can_harvest():
+		harvest()
+		plant(ENTITY_TREE)
+	if get_water() < 0.55:
+		use_item(ITEM_WATER)
+def e_4_d3_w():
+	e_4_t_w55()
+	move(East)
+	harvest()
+	move(North)
+def e_4_d3_4():
+	e_4_d3_w()
+	e_4_d3_w()
+	e_4_d3_w()
+	e_4_d3_w()
+def e_4_c3_d1w():
+	e_4_t_w55()
+	move(North)
+	if can_harvest():
+		harvest()
+		plant(ENTITY_CARROT)
+	move(East)
+def e_4_c_w3():
+	move(North)
+	if can_harvest():
+		harvest()
+		plant(ENTITY_CARROT)
+	if get_water() < 0.3:
+		use_item(ITEM_WATER)
+	move(East)
+def e_4_g3_d1w():
+	if can_harvest():
+		harvest()
+		plant(ENTITY_TREE)
+	e_4_c_w3()
+def e_4_g3_4():
+	e_4_g3_d1w()
+	e_4_g3_d1w()
+	e_4_g3_d1w()
+	e_4_g3_d1w()
+def e_4_pc(da):
+	if not da:
+		if get_ground_type() != GROUND_SOIL:
+			till()
+	plant(ENTITY_CARROT)
+def e_4_d1_unr(d1a):
+	e = get_entity_type()
+	if e != ENTITY_CARROT:
+		if e:
+			harvest()
+		e_4_pc(d1a)
+def e_4_c3_tail(rem):
+	plant(ENTITY_TREE)
+	for i in range(rem + 1):
+		if i:
+			if can_harvest():
+				harvest()
+				plant(ENTITY_TREE)
+		move(North)
+		if num_items(ITEM_WOOD) >= 4:
+			if can_harvest():
+				harvest()
+				plant(ENTITY_CARROT)
+			if get_water() < 0.3:
+				use_item(ITEM_WATER)
+		move(East)
+def e_4_g3_tail(rem):
+	plant(ENTITY_TREE)
+	for i in range(rem + 1):
+		if i:
+			if can_harvest():
+				harvest()
+				if e_4_post_g3():
+					return True
+				plant(ENTITY_TREE)
+		move(North)
+		if num_items(ITEM_WOOD) >= 4:
+			if can_harvest():
+				harvest()
+				if e_4_try_sun(540):
+					return True
+				plant(ENTITY_CARROT)
+			if get_water() < 0.3:
+				use_item(ITEM_WATER)
+		move(East)
+	return False
+def e_4_c3_t(d0a):
+	if can_harvest():
+		harvest()
+		plant(ENTITY_TREE)
+	elif not d0a:
+		e_3_pt()
+	if get_water() < 0.55:
+		use_item(ITEM_WATER)
+def e_4_sc(mv):
+	if can_harvest():
+		harvest()
+		plant(ENTITY_CARROT)
+	else:
+		e_4_sun_unr()
+	move(mv)
+def e_4_sc540(mv):
+	global EARLY_4X4_HAS_SUNFLOWERS
+	if can_harvest():
+		harvest()
+		if num_items(ITEM_CARROT) >= 540:
+			unlock(UNLOCK_SUNFLOWERS)
+			EARLY_4X4_HAS_SUNFLOWERS = True
+			return True
+		plant(ENTITY_CARROT)
+	else:
+		e_4_sun_unr()
+	move(mv)
+	return False
+def e_4_try_sun(lim):
+	global EARLY_4X4_HAS_SUNFLOWERS
+	if num_items(ITEM_CARROT) >= lim:
+		unlock(UNLOCK_SUNFLOWERS)
+		EARLY_4X4_HAS_SUNFLOWERS = True
+		return True
+	return False
 def _run_4x4():
 	global EARLY_4X4_HAS_SUNFLOWERS
+	global EARLY_4X4_PM4_SOIL
 	if num_unlocked(UNLOCK_SUNFLOWERS) == 0:
-		move_y_table = ((), (North,), (North, North), (South,))
-		for move_dir in move_y_table[(get_pos_x() + 2 - get_pos_y()) % 4]:
-			move(move_dir)
-		for bush_step in (0, 1, 2, 3):
-			tile_crop = get_entity_type()
-			if tile_crop != ENTITY_BUSH:
-				if tile_crop:
+		gy4 = ((), (North,), (North, North), (South,))
+		for d in gy4[(get_pos_x() + 2 - get_pos_y()) % 4]:
+			move(d)
+		for s in (0, 1, 2, 3):
+			e = get_entity_type()
+			if e != ENTITY_BUSH:
+				if e:
 					harvest()
 				plant(ENTITY_BUSH)
-			if bush_step < 3:
+			if s < 3:
 				move(North)
 				move(East)
-		for move_dir in move_y_table[(get_pos_x() - get_pos_y()) % 4]:
-			move(move_dir)
-		has_carrots_3 = num_unlocked(UNLOCK_CARROTS) >= 3
-		has_grass_3 = num_unlocked(UNLOCK_GRASS) >= 3
-		tree_diag_all_ready = False
-		carrot_diag_all_soil = False
-		carrot_diag_all_planted = False
-		hay_diag_cleared = False
-		prev_lap_was_hay = True
-		hay_switch_limit = 10
-		four_tile_steps = (0, 1, 2, 3)
-		while not has_carrots_3:
-			if tree_diag_all_ready:
-				if hay_diag_cleared:
-					if carrot_diag_all_planted:
+		for d in gy4[(get_pos_x() - get_pos_y()) % 4]:
+			move(d)
+		c3 = num_unlocked(UNLOCK_CARROTS) >= 3
+		g3 = num_unlocked(UNLOCK_GRASS) >= 3
+		d0a = False
+		d1a = False
+		d1pa = False
+		d3c = False
+		last_d3 = True
+		lim_h = 10
+		r4s = (0, 1, 2, 3)
+		while not c3:
+			if d0a:
+				if d3c:
+					if d1pa:
 						break
-			if num_items(ITEM_HAY) < hay_switch_limit:
-				hay_switch_limit = 220
-				prev_lap_was_hay = True
-				for diag_step in four_tile_steps:
-					if can_harvest():
-						harvest()
-						if not has_carrots_3:
-							if unlock(UNLOCK_CARROTS):
-								has_carrots_3 = True
-						plant(ENTITY_TREE)
-					elif not tree_diag_all_ready:
-						tile_crop = get_entity_type()
-						if tile_crop != ENTITY_TREE:
-							if tile_crop:
-								harvest()
-							plant(ENTITY_TREE)
-					if not has_carrots_3:
-						if get_water() < 0.55:
-							use_item(ITEM_WATER)
+			if num_items(ITEM_HAY) < lim_h:
+				lim_h = 220
+				last_d3 = True
+				if d0a:
+					if d3c:
+						e_4_d3_4()
+						continue
+				for s4 in r4s:
+					e_4_c3_t(d0a)
 					move(East)
-					if hay_diag_cleared:
+					if d3c:
 						harvest()
 					else:
 						e_4_d3_set()
 					move(North)
-				tree_diag_all_ready = True
-				hay_diag_cleared = True
+				d0a = True
+				d3c = True
 			else:
-				hay_switch_limit = 220
-				prev_lap_was_hay = False
-				all_carrot_diag_planted = True
-				for diag_step in four_tile_steps:
-					if can_harvest():
-						harvest()
-						if not has_carrots_3:
-							if unlock(UNLOCK_CARROTS):
-								has_carrots_3 = True
-						plant(ENTITY_TREE)
-					elif not tree_diag_all_ready:
-						tile_crop = get_entity_type()
-						if tile_crop != ENTITY_TREE:
-							if tile_crop:
-								harvest()
-							plant(ENTITY_TREE)
-					if not has_carrots_3:
-						if get_water() < 0.55:
-							use_item(ITEM_WATER)
+				lim_h = 220
+				last_d3 = False
+				all1 = True
+				for s4 in r4s:
+					e_4_c3_t(d0a)
 					move(North)
-					carrot_seed_cost = 2
-					if has_carrots_3:
-						carrot_seed_cost = 4
-					if num_items(ITEM_HAY) >= carrot_seed_cost:
-						if num_items(ITEM_WOOD) >= carrot_seed_cost:
+					if num_items(ITEM_HAY) >= 2:
+						if num_items(ITEM_WOOD) >= 2:
 							if can_harvest():
 								harvest()
-								if not carrot_diag_all_soil:
-									if get_ground_type() != GROUND_SOIL:
-										till()
-								plant(ENTITY_CARROT)
-							elif not carrot_diag_all_planted:
-								tile_crop = get_entity_type()
-								if tile_crop != ENTITY_CARROT:
-									if tile_crop:
-										harvest()
-									if not carrot_diag_all_soil:
-										if get_ground_type() != GROUND_SOIL:
-											till()
-									plant(ENTITY_CARROT)
-							if has_carrots_3:
-								if get_water() < 0.3:
-									use_item(ITEM_WATER)
+								e_4_pc(d1a)
+							elif not d1pa:
+								e_4_d1_unr(d1a)
 						else:
-							all_carrot_diag_planted = False
+							all1 = False
 					else:
-						all_carrot_diag_planted = False
+						all1 = False
 					move(East)
-				tree_diag_all_ready = True
-				if all_carrot_diag_planted:
-					carrot_diag_all_soil = True
-					carrot_diag_all_planted = True
-		while not has_carrots_3:
-			if num_items(ITEM_HAY) < 220:
-				prev_lap_was_hay = True
-				if num_items(ITEM_WOOD) < 1040:
-					for diag_step in four_tile_steps:
+				d0a = True
+				if all1:
+					d1a = True
+					d1pa = True
+		nc3 = not c3
+		while nc3:
+			ih = num_items(ITEM_HAY)
+			if ih < 220:
+				last_d3 = True
+				iw = num_items(ITEM_WOOD)
+				if iw < 1050:
+					if ih < 180:
+						if iw < 850:
+							e_4_d3_4()
+					e_4_d3_4()
+				else:
+					for s4 in r4s:
 						if can_harvest():
 							harvest()
+							if unlock(UNLOCK_CARROTS):
+								nc3 = False
+								plant(ENTITY_TREE)
+								move(East)
+								harvest()
+								move(North)
+								for iter_idx in range(3 - s4):
+									if can_harvest():
+										harvest()
+										plant(ENTITY_TREE)
+									move(East)
+									harvest()
+									move(North)
+								break
 							plant(ENTITY_TREE)
 						if get_water() < 0.55:
 							use_item(ITEM_WATER)
 						move(East)
 						harvest()
 						move(North)
-				else:
-					for diag_step in four_tile_steps:
-						if can_harvest():
-							harvest()
-							if not has_carrots_3:
-								if unlock(UNLOCK_CARROTS):
-									has_carrots_3 = True
-							plant(ENTITY_TREE)
-						if not has_carrots_3:
-							if get_water() < 0.55:
-								use_item(ITEM_WATER)
-						move(East)
-						harvest()
-						move(North)
 			else:
-				prev_lap_was_hay = False
-				wood_count = num_items(ITEM_WOOD)
-				if wood_count < 1040:
-					if wood_count >= 10:
-						for diag_step in four_tile_steps:
-							if can_harvest():
-								harvest()
-								plant(ENTITY_TREE)
-							if get_water() < 0.55:
-								use_item(ITEM_WATER)
-							move(North)
+				last_d3 = False
+				iw = num_items(ITEM_WOOD)
+				if 10 <= iw < 1050:
+					e_4_c3_d1w()
+					e_4_c3_d1w()
+					e_4_c3_d1w()
+					e_4_c3_d1w()
+				elif iw < 10:
+					for s4 in r4s:
+						e_4_t_w55()
+						move(North)
+						if num_items(ITEM_WOOD) >= 2:
 							if can_harvest():
 								harvest()
 								plant(ENTITY_CARROT)
-							move(East)
-					else:
-						for diag_step in four_tile_steps:
-							if can_harvest():
-								harvest()
-								plant(ENTITY_TREE)
-							if get_water() < 0.55:
-								use_item(ITEM_WATER)
-							move(North)
-							if num_items(ITEM_WOOD) >= 2:
-								if can_harvest():
-									harvest()
-									plant(ENTITY_CARROT)
-							move(East)
+						move(East)
 				else:
-					for diag_step in four_tile_steps:
+					for s4 in r4s:
 						if can_harvest():
 							harvest()
-							if not has_carrots_3:
-								if unlock(UNLOCK_CARROTS):
-									has_carrots_3 = True
+							if unlock(UNLOCK_CARROTS):
+								nc3 = False
+								e_4_c3_tail(3 - s4)
+								break
 							plant(ENTITY_TREE)
-						if not has_carrots_3:
-							if get_water() < 0.55:
-								use_item(ITEM_WATER)
+						if get_water() < 0.55:
+							use_item(ITEM_WATER)
 						move(North)
-						if not has_carrots_3:
-							if can_harvest():
-								harvest()
-								plant(ENTITY_CARROT)
-						elif num_items(ITEM_WOOD) >= 4:
-							if can_harvest():
-								harvest()
-								plant(ENTITY_CARROT)
-							if get_water() < 0.3:
-								use_item(ITEM_WATER)
+						if can_harvest():
+							harvest()
+							plant(ENTITY_CARROT)
 						move(East)
-		mixed_phase_done = False
+		done_m = False
 		EARLY_4X4_HAS_SUNFLOWERS = False
-		while not has_grass_3:
-			hay_count = num_items(ITEM_HAY)
-			if hay_count < 12:
-				prev_lap_was_hay = True
-				has_grass_3, mixed_phase_done, hay_diag_cleared = e_4_m_hay(False, hay_diag_cleared)
-			else:
-				prev_lap_was_hay = False
-				if carrot_diag_all_planted:
-					if hay_count >= 20:
-						wood_count = num_items(ITEM_WOOD)
-						if wood_count >= 20:
-							if wood_count < 290:
-								for diag_step in four_tile_steps:
-									if can_harvest():
-										harvest()
-										plant(ENTITY_TREE)
-									move(North)
-									if can_harvest():
-										harvest()
-										plant(ENTITY_CARROT)
-									if get_water() < 0.3:
-										use_item(ITEM_WATER)
-									move(East)
-							else:
-								for diag_step in four_tile_steps:
-									if can_harvest():
-										harvest()
-										if has_grass_3:
-											if e_4_post_g3():
-												mixed_phase_done = True
-												break
-										elif unlock(UNLOCK_GRASS):
-											has_grass_3 = True
-											if e_4_post_g3():
-												mixed_phase_done = True
-												break
-										plant(ENTITY_TREE)
-									move(North)
-									if has_grass_3:
-										if num_items(ITEM_WOOD) >= 4:
-											if can_harvest():
-												harvest()
-												if num_items(ITEM_CARROT) >= 540:
-													unlock(UNLOCK_SUNFLOWERS)
-													EARLY_4X4_HAS_SUNFLOWERS = True
-													mixed_phase_done = True
-													break
-												plant(ENTITY_CARROT)
-											if get_water() < 0.3:
-												use_item(ITEM_WATER)
+		while not g3:
+			ih = num_items(ITEM_HAY)
+			if ih >= 20:
+				last_d3 = False
+				if d1pa:
+					iw = num_items(ITEM_WOOD)
+					if 20 <= iw < 312:
+						if ih >= 36:
+							if 36 <= iw < 112:
+								e_4_g3_4()
+						e_4_g3_4()
+						continue
+					elif iw >= 312:
+						for s4 in r4s:
+							if can_harvest():
+								harvest()
+								if unlock(UNLOCK_GRASS):
+									g3 = True
+									if e_4_post_g3():
+										done_m = True
 									else:
-										if can_harvest():
-											harvest()
-											plant(ENTITY_CARROT)
-										if get_water() < 0.3:
-											use_item(ITEM_WATER)
-									move(East)
-							continue
-				has_grass_3, mixed_phase_done, carrot_diag_all_soil, carrot_diag_all_planted = e_4_m_fb(False, carrot_diag_all_soil, carrot_diag_all_planted)
-		while not mixed_phase_done:
-			if prev_lap_was_hay:
-				post_grass_hay_limit = 12
+										done_m = e_4_g3_tail(3 - s4)
+									break
+								plant(ENTITY_TREE)
+							e_4_c_w3()
+						continue
+				g3, done_m, d1a, d1pa = e_4_m_fb(False, d1a, d1pa)
+			elif ih < 12:
+				last_d3 = True
+				g3, done_m, d3c = e_4_m_hay(False, d3c)
 			else:
-				post_grass_hay_limit = 80
-			hay_count = num_items(ITEM_HAY)
-			if hay_count < post_grass_hay_limit:
-				prev_lap_was_hay = True
-				has_grass_3, mixed_phase_done, hay_diag_cleared = e_4_m_hay(True, hay_diag_cleared)
+				last_d3 = False
+				g3, done_m, d1a, d1pa = e_4_m_fb(False, d1a, d1pa)
+		while not done_m:
+			if last_d3:
+				hlim = 12
 			else:
-				prev_lap_was_hay = False
-				wood_count = num_items(ITEM_WOOD)
-				if carrot_diag_all_planted:
-					if hay_count >= 20:
-						if wood_count >= 20:
-							carrot_count = num_items(ITEM_CARROT)
-							wood_needed_for_sunflowers = 435.2 - carrot_count * 0.6
-							if carrot_count < 415:
-								if wood_count < wood_needed_for_sunflowers - 250.2:
-									for diag_step in four_tile_steps:
-										if can_harvest():
-											harvest()
-											plant(ENTITY_TREE)
-										move(North)
-										if can_harvest():
-											harvest()
-											plant(ENTITY_CARROT)
-										if get_water() < 0.3:
-											use_item(ITEM_WATER)
-										move(East)
+				hlim = 80
+			ih = num_items(ITEM_HAY)
+			if ih < hlim:
+				last_d3 = True
+				g3, done_m, d3c = e_4_m_hay(True, d3c)
+			else:
+				last_d3 = False
+				iw = num_items(ITEM_WOOD)
+				if d1pa:
+					if ih >= 20:
+						if iw >= 20:
+							ic = num_items(ITEM_CARROT)
+							wneed = 435.2 - ic * 0.6
+							if ic < 420:
+								if iw < wneed - 232.1:
+									e_4_g3_4()
 									continue
-							if carrot_count < 440:
-								for diag_step in four_tile_steps:
+							if ic < 440:
+								for s4 in (1, 1, 1, 0):
 									if can_harvest():
 										harvest()
-										if num_items(ITEM_WOOD) >= wood_needed_for_sunflowers:
-											mixed_phase_done = True
+										if num_items(ITEM_WOOD) >= wneed:
+											done_m = True
 											break
 										plant(ENTITY_TREE)
 									move(North)
 									if can_harvest():
 										harvest()
-										wood_needed_for_sunflowers = 435.2 - num_items(ITEM_CARROT) * 0.6
+										if s4:
+											wneed = 435.2 - num_items(ITEM_CARROT) * 0.6
 										plant(ENTITY_CARROT)
 									if get_water() < 0.3:
 										use_item(ITEM_WATER)
 									move(East)
 								continue
-				has_grass_3, mixed_phase_done, carrot_diag_all_soil, carrot_diag_all_planted = e_4_m_fb(True, carrot_diag_all_soil, carrot_diag_all_planted)
+				g3, done_m, d1a, d1pa = e_4_m_fb(True, d1a, d1pa)
 		if not EARLY_4X4_HAS_SUNFLOWERS:
-			tree_diag_all_ready = False
+			d0a = False
 			while not EARLY_4X4_HAS_SUNFLOWERS:
 				if num_items(ITEM_HAY) < 32:
-					all_tree_diag_carrots = True
-					for diag_step in four_tile_steps:
+					all0 = True
+					chk_s = num_items(ITEM_CARROT) >= 420
+					iw_ok = num_items(ITEM_WOOD) >= 16
+					h_ok = False
+					for s4 in r4s:
 						if can_harvest():
 							harvest()
-							carrot_count = num_items(ITEM_CARROT)
-							wood_count = num_items(ITEM_WOOD)
-							if carrot_count >= 500:
-								if carrot_count >= 540 or wood_count < 4:
-									unlock(UNLOCK_SUNFLOWERS)
-									EARLY_4X4_HAS_SUNFLOWERS = True
-									break
-							if wood_count < 4:
-								plant(ENTITY_TREE)
-								all_tree_diag_carrots = False
-							elif num_items(ITEM_HAY) >= 4:
-								if not tree_diag_all_ready:
-									if get_ground_type() != GROUND_SOIL:
-										till()
-								plant(ENTITY_CARROT)
-							else:
-								all_tree_diag_carrots = False
-						else:
-							if not e_4_sun_d0_u(tree_diag_all_ready, True):
-								all_tree_diag_carrots = False
-						move(East)
-						if hay_diag_cleared:
-							harvest()
-						else:
-							tile_crop = get_entity_type()
-							if tile_crop == ENTITY_GRASS:
-								if can_harvest():
-									harvest()
-							elif tile_crop:
-								if can_harvest():
-									harvest()
-									if get_ground_type() == GROUND_SOIL:
-										till()
-							elif get_ground_type() == GROUND_SOIL:
-								till()
-						move(North)
-					hay_diag_cleared = True
-					if not EARLY_4X4_HAS_SUNFLOWERS and all_tree_diag_carrots:
-						tree_diag_all_ready = True
-				else:
-					if tree_diag_all_ready:
-						if carrot_diag_all_soil:
-							if num_items(ITEM_WOOD) >= 36:
-								for half_lap_index in (0, 1):
-									if num_items(ITEM_CARROT) < 460:
-										for diag_step in (0, 1):
-											if can_harvest():
-												harvest()
-												plant(ENTITY_CARROT)
-											else:
-												e_4_sun_unr()
-											move(North)
-											if can_harvest():
-												harvest()
-												plant(ENTITY_CARROT)
-											else:
-												e_4_sun_unr()
-											move(East)
-									else:
-										for diag_step in (0, 1):
-											if can_harvest():
-												harvest()
-												if num_items(ITEM_CARROT) >= 540:
-													unlock(UNLOCK_SUNFLOWERS)
-													EARLY_4X4_HAS_SUNFLOWERS = True
-													break
-												plant(ENTITY_CARROT)
-											else:
-												e_4_sun_unr()
-											move(North)
-											if can_harvest():
-												harvest()
-												if num_items(ITEM_CARROT) >= 540:
-													unlock(UNLOCK_SUNFLOWERS)
-													EARLY_4X4_HAS_SUNFLOWERS = True
-													break
-												plant(ENTITY_CARROT)
-											else:
-												e_4_sun_unr()
-											move(East)
-										if EARLY_4X4_HAS_SUNFLOWERS:
-											break
-								continue
-					all_tree_diag_carrots = True
-					all_carrot_diag_planted = True
-					for diag_step in four_tile_steps:
-						if can_harvest():
-							harvest()
-							carrot_count = num_items(ITEM_CARROT)
-							wood_count = num_items(ITEM_WOOD)
-							if carrot_count >= 500:
-								if carrot_count >= 540 or wood_count < 4:
-									unlock(UNLOCK_SUNFLOWERS)
-									EARLY_4X4_HAS_SUNFLOWERS = True
-									break
-							if wood_count < 4:
-								plant(ENTITY_TREE)
-								all_tree_diag_carrots = False
-							else:
-								if not tree_diag_all_ready:
-									if get_ground_type() != GROUND_SOIL:
-										till()
-								plant(ENTITY_CARROT)
-						else:
-							if not e_4_sun_d0_u(tree_diag_all_ready, False):
-								all_tree_diag_carrots = False
-						move(North)
-						if can_harvest():
-							harvest()
-							carrot_count = num_items(ITEM_CARROT)
-							wood_count = num_items(ITEM_WOOD)
-							if carrot_count >= 500:
-								if carrot_count >= 540 or wood_count < 4:
-									unlock(UNLOCK_SUNFLOWERS)
-									EARLY_4X4_HAS_SUNFLOWERS = True
-									break
-							if wood_count >= 4:
-								if not carrot_diag_all_soil:
-									if get_ground_type() != GROUND_SOIL:
-										till()
-								plant(ENTITY_CARROT)
-							else:
-								all_carrot_diag_planted = False
-						else:
-							tile_crop = get_entity_type()
-							if tile_crop != ENTITY_CARROT:
-								if num_items(ITEM_WOOD) >= 4:
-									if tile_crop:
-										harvest()
-									if not carrot_diag_all_soil:
+							if iw_ok or num_items(ITEM_WOOD) >= 4:
+								if chk_s:
+									if e_4_try_sun(540):
+										break
+								if h_ok or num_items(ITEM_HAY) >= 4:
+									if not d0a:
 										if get_ground_type() != GROUND_SOIL:
 											till()
 									plant(ENTITY_CARROT)
 								else:
-									all_carrot_diag_planted = False
+									all0 = False
+							else:
+								if chk_s:
+									if e_4_try_sun(500):
+										break
+								plant(ENTITY_TREE)
+								all0 = False
+						else:
+							if not e_4_sun_d0_u(d0a, True):
+								all0 = False
+						move(East)
+						if d3c:
+							harvest()
+							h_ok = True
+						else:
+							e_4_d3_set()
+						move(North)
+					d3c = True
+					if all0:
+						if not EARLY_4X4_HAS_SUNFLOWERS:
+							d0a = True
+				else:
+					if d0a:
+						if d1a:
+							if num_items(ITEM_WOOD) >= 36:
+								for iter_idx in (0, 1):
+									if num_items(ITEM_CARROT) < 460:
+										e_4_sc(North)
+										e_4_sc(East)
+										e_4_sc(North)
+										e_4_sc(East)
+									else:
+										for s4 in (0, 1):
+											if e_4_sc540(North):
+												break
+											if e_4_sc540(East):
+												break
+										if EARLY_4X4_HAS_SUNFLOWERS:
+											break
+								continue
+					all0 = True
+					all1 = True
+					chk_s = num_items(ITEM_CARROT) >= 340
+					iw_ok = num_items(ITEM_WOOD) >= 32
+					for s4 in r4s:
+						if can_harvest():
+							harvest()
+							if iw_ok or num_items(ITEM_WOOD) >= 4:
+								if chk_s:
+									if e_4_try_sun(540):
+										break
+								e_4_pc(d0a)
+							else:
+								if chk_s:
+									if e_4_try_sun(500):
+										break
+								plant(ENTITY_TREE)
+								all0 = False
+						else:
+							if not e_4_sun_d0_u(d0a, False):
+								all0 = False
+						move(North)
+						if can_harvest():
+							harvest()
+							if iw_ok or num_items(ITEM_WOOD) >= 4:
+								if chk_s:
+									if e_4_try_sun(540):
+										break
+								e_4_pc(d1a)
+							else:
+								if chk_s:
+									if e_4_try_sun(500):
+										break
+								all1 = False
+						else:
+							if not e_4_sun_d0_u(d1a, False):
+								all1 = False
 						move(East)
 					if not EARLY_4X4_HAS_SUNFLOWERS:
-						if all_tree_diag_carrots:
-							tree_diag_all_ready = True
-						if all_carrot_diag_planted:
-							carrot_diag_all_soil = True
+						if all0:
+							d0a = True
+						if all1:
+							d1a = True
+			EARLY_4X4_PM4_SOIL = d0a and d1a
+		else:
+			EARLY_4X4_PM4_SOIL = False
 	if num_unlocked(UNLOCK_SUNFLOWERS) > 0:
 		if num_unlocked(UNLOCK_EXPAND) < 4:
 			if num_items(ITEM_POWER) < MINI_POWER_LOW_THRESHOLD:
@@ -2069,31 +2096,42 @@ def _run_4x4():
 if num_unlocked(UNLOCK_EXPAND) == 3:
 	if not num_unlocked(UNLOCK_SUNFLOWERS) or num_items(ITEM_POWER) < MINI_POWER_LOW_THRESHOLD:
 		_run_4x4()
+def log(message):
+	return
+def lacking(target_unlock):
+	unlock_cost = get_cost(target_unlock)
+	for cost_item in unlock_cost:
+		if num_items(cost_item) < unlock_cost[cost_item]:
+			return cost_item
+	return None
+def buy(target_unlock):
+	return unlock(target_unlock)
+def lvl_mult(target_unlock):
+	return UNLOCK_LEVEL_MULTIPLIERS[num_unlocked(target_unlock)]
+def go_n(tx, ty, n):
+	for d in FAST_MOVE_X_STEPS[n][tx - get_pos_x()]:
+		move(d)
+	for d in FAST_MOVE_Y_STEPS[n][ty - get_pos_y()]:
+		move(d)
 UNLOCK_LEVEL_MULTIPLIERS = (1, 1, 2, 4, 8, 16, 32, 64, 128, 256, 512, 1024)
-STEPS_EAST_1 = (East,)
-STEPS_EAST_2 = (East, East)
 STEPS_EAST_3 = (East, East, East)
 STEPS_EAST_4 = (East, East, East, East)
 STEPS_EAST_5 = (East, East, East, East, East)
 STEPS_EAST_6 = (East, East, East, East, East, East)
 STEPS_EAST_7 = (East, East, East, East, East, East, East)
 STEPS_EAST_8 = (East, East, East, East, East, East, East, East)
-STEPS_WEST_1 = (West,)
 STEPS_WEST_2 = (West, West)
 STEPS_WEST_3 = (West, West, West)
 STEPS_WEST_4 = (West, West, West, West)
 STEPS_WEST_5 = (West, West, West, West, West)
 STEPS_WEST_6 = (West, West, West, West, West, West)
 STEPS_WEST_7 = (West, West, West, West, West, West, West)
-STEPS_NORTH_1 = (North,)
-STEPS_NORTH_2 = (North, North)
 STEPS_NORTH_3 = (North, North, North)
 STEPS_NORTH_4 = (North, North, North, North)
 STEPS_NORTH_5 = (North, North, North, North, North)
 STEPS_NORTH_6 = (North, North, North, North, North, North)
 STEPS_NORTH_7 = (North, North, North, North, North, North, North)
 STEPS_NORTH_8 = (North, North, North, North, North, North, North, North)
-STEPS_SOUTH_1 = (South,)
 STEPS_SOUTH_2 = (South, South)
 STEPS_SOUTH_3 = (South, South, South)
 STEPS_SOUTH_4 = (South, South, South, South)
@@ -2102,42 +2140,9 @@ STEPS_SOUTH_6 = (South, South, South, South, South, South)
 STEPS_SOUTH_7 = (South, South, South, South, South, South, South)
 FAST_MOVE_X_STEPS = {1: ((),), 3: ((), STEPS_EAST_1, STEPS_WEST_1), 4: ((), STEPS_EAST_1, STEPS_EAST_2, STEPS_WEST_1), 6: ((), STEPS_EAST_1, STEPS_EAST_2, STEPS_EAST_3, STEPS_WEST_2, STEPS_WEST_1), 8: ((), STEPS_EAST_1, STEPS_EAST_2, STEPS_EAST_3, STEPS_EAST_4, STEPS_WEST_3, STEPS_WEST_2, STEPS_WEST_1), 12: ((), STEPS_EAST_1, STEPS_EAST_2, STEPS_EAST_3, STEPS_EAST_4, STEPS_EAST_5, STEPS_EAST_6, STEPS_WEST_5, STEPS_WEST_4, STEPS_WEST_3, STEPS_WEST_2, STEPS_WEST_1), 16: ((), STEPS_EAST_1, STEPS_EAST_2, STEPS_EAST_3, STEPS_EAST_4, STEPS_EAST_5, STEPS_EAST_6, STEPS_EAST_7, STEPS_EAST_8, STEPS_WEST_7, STEPS_WEST_6, STEPS_WEST_5, STEPS_WEST_4, STEPS_WEST_3, STEPS_WEST_2, STEPS_WEST_1)}
 FAST_MOVE_Y_STEPS = {1: ((),), 3: ((), STEPS_NORTH_1, STEPS_SOUTH_1), 4: ((), STEPS_NORTH_1, STEPS_NORTH_2, STEPS_SOUTH_1), 6: ((), STEPS_NORTH_1, STEPS_NORTH_2, STEPS_NORTH_3, STEPS_SOUTH_2, STEPS_SOUTH_1), 8: ((), STEPS_NORTH_1, STEPS_NORTH_2, STEPS_NORTH_3, STEPS_NORTH_4, STEPS_SOUTH_3, STEPS_SOUTH_2, STEPS_SOUTH_1), 12: ((), STEPS_NORTH_1, STEPS_NORTH_2, STEPS_NORTH_3, STEPS_NORTH_4, STEPS_NORTH_5, STEPS_NORTH_6, STEPS_SOUTH_5, STEPS_SOUTH_4, STEPS_SOUTH_3, STEPS_SOUTH_2, STEPS_SOUTH_1), 16: ((), STEPS_NORTH_1, STEPS_NORTH_2, STEPS_NORTH_3, STEPS_NORTH_4, STEPS_NORTH_5, STEPS_NORTH_6, STEPS_NORTH_7, STEPS_NORTH_8, STEPS_SOUTH_7, STEPS_SOUTH_6, STEPS_SOUTH_5, STEPS_SOUTH_4, STEPS_SOUTH_3, STEPS_SOUTH_2, STEPS_SOUTH_1)}
-
-def e_pm6_p0(petal_buckets, col_key_base):
-	tile_crop = get_entity_type()
-	if tile_crop == ENTITY_SUNFLOWER:
-		petal_buckets[measure()][col_key_base + MINI_POWER_DRONE_Y] = (MINI_POWER_DRONE_X, MINI_POWER_DRONE_Y, 0)
-		return
-	if tile_crop:
-		harvest()
-	if get_ground_type() != GROUND_SOIL:
-		till()
-	plant(ENTITY_SUNFLOWER)
-	petal_buckets[measure()][col_key_base + MINI_POWER_DRONE_Y] = (MINI_POWER_DRONE_X, MINI_POWER_DRONE_Y, get_time() + 1.75 / (0.25 + get_water()))
-
-def e_pm6_p1(petal_buckets, col_key_base):
-	tile_crop = get_entity_type()
-	if tile_crop == ENTITY_SUNFLOWER:
-		petal_buckets[measure()][col_key_base + MINI_POWER_DRONE_Y] = (MINI_POWER_DRONE_X, MINI_POWER_DRONE_Y, 0)
-		return
-	if tile_crop:
-		harvest()
-	if get_ground_type() != GROUND_SOIL:
-		till()
-	plant(ENTITY_SUNFLOWER)
-	petal_count = measure()
-	water_level = get_water()
-	if petal_count >= 12:
-		if water_level < 0.01:
-			if use_item(ITEM_WATER):
-				water_level += 0.25
-	petal_buckets[petal_count][col_key_base + MINI_POWER_DRONE_Y] = (MINI_POWER_DRONE_X, MINI_POWER_DRONE_Y, get_time() + 1.75 / (0.25 + water_level))
 MINI_POWER_6X6_DIST_TABLE = (0, 1, 2, 3, 2, 1, 2, 3, 4, 3, 2, 1, 2, 3, 4, 3, 2, 3, 4, 5, 4, 3, 2, 3, 4, 5, 4, 3, 4, 5, 6, 5, 4, 3, 4, 5, 6, 5, 4, 3, 4, 5, 4, 3, 2, 3, 4, 5, 4, 3, 2, 3, 4, 3, 2, 1, 2, 3, 4, 3, 2, 2, 3, 4, 3, 2, 1, 2, 3, 4, 3, 2, 3, 4, 5, 4, 3, 2, 3, 4, 5, 4, 3, 4, 5, 6, 5, 4, 3, 4, 5, 6, 5, 4, 3, 4, 5, 4, 3, 2, 3, 4, 5, 4, 3, 2, 3, 4, 3, 2, 1, 2, 3, 4, 3, 2, 1, 2, 3, 2, 1)
-
 def drones():
 	return min(max_drones(), get_world_size())
-
-
 def spawn_node(start_drone_index, end_drone_index, total_drones, task_bundle):
 	# drone lo runs job for drones lo..hi-1: it hands the upper half of its range to a new drone,
 	# again and again, so the drones are spawned in a tree (log2(d) spawns before any drone works)
@@ -2156,8 +2161,6 @@ def spawn_node(start_drone_index, end_drone_index, total_drones, task_bundle):
 		results += wait_for(child_drones[wait_index])
 		wait_index -= 1
 	return results
-
-
 def spawn_node_v(start_drone_index, end_drone_index, total_drones, task_bundle):
 	child_drones = []
 	while end_drone_index - start_drone_index > 1:
@@ -2171,29 +2174,19 @@ def spawn_node_v(start_drone_index, end_drone_index, total_drones, task_bundle):
 	worker_func(start_drone_index, total_drones, first_arg, second_arg)
 	for child_drone in child_drones:
 		wait_for(child_drone)
-
-
 def all_drones_v(worker_func, first_arg, second_arg):
 	total_drones = drones()
 	if total_drones == 1:
 		worker_func(0, 1, first_arg, second_arg)
 		return
 	spawn_node_v(0, total_drones, total_drones, (worker_func, first_arg, second_arg))
-
-
 def my_cols(drone_index, total_drones):
 	farm_width = get_world_size()
 	return range(drone_index * farm_width // total_drones, (drone_index + 1) * farm_width // total_drones)
-
-
-# ---- mixed farm (hay, wood, carrots) -----------------------------------------------------------
-
-CURRENT_ITEM_GOALS = ({}, {})
+CURRENT_ITEM_GOALS = None
 COMPANION_REQUESTS = False
 PENDING_WOOD_RESERVE = 0
 PENDING_CARROT_RESERVE = 0
-
-
 def set_yld():
 	polyculture_mult = 1
 	if COMPANION_REQUESTS:
@@ -2205,16 +2198,10 @@ def set_yld():
 	CROP_HARVEST_YIELDS[ENTITY_BUSH] = base_wood_yield
 	CROP_HARVEST_YIELDS[ENTITY_CARROT] = UNLOCK_LEVEL_MULTIPLIERS[num_unlocked(UNLOCK_CARROTS)] * polyculture_mult
 	CROP_HARVEST_YIELDS[ENTITY_GRASS] = 0
-
-
 TREE_MIN_WATER_LEVEL = 0.12
 SAVED_DRONE_LAPS = None
 MIN_POWER_BEFORE_REFILL = 10
-# polyculture farm: a crop (not a companion cell) planted on soil below WM_LO gets one water
 MIXED_CROP_MIN_WATER = 0.25
-# companion checks per planting (a failed check rerolls the plant), fewer while drones own few columns
-
-
 def pk_pl_c(companion_crop, wood_floor, hay_floor):
 	if companion_crop == ENTITY_GRASS:
 		if get_ground_type() == GROUND_SOIL:
@@ -2223,7 +2210,6 @@ def pk_pl_c(companion_crop, wood_floor, hay_floor):
 		if companion_crop == ENTITY_CARROT and get_ground_type() != GROUND_SOIL:
 			till()
 		plant(companion_crop)
-
 def pk_mb_comp(companion_info, farm_size):
 	companion_crop, (companion_x, companion_y) = companion_info
 	go_n(companion_x, companion_y, farm_size)
@@ -2232,7 +2218,6 @@ def pk_mb_comp(companion_info, farm_size):
 		if tile_crop and tile_crop != ENTITY_GRASS:
 			harvest()
 		pk_pl_c(companion_crop, CARROT_SEED_WOOD_COST, CARROT_SEED_HAY_COST)
-
 def _blk_box(drone_index, total_drones, farm_height, farm_width):
 	if total_drones == 16:
 		block_index = drone_index
@@ -2250,156 +2235,154 @@ def _blk_box(drone_index, total_drones, farm_height, farm_width):
 	block_col = drone_index % grid_cols
 	block_row = drone_index // grid_cols
 	return (drone_index, block_col * farm_width // grid_cols, (block_col + 1) * farm_width // grid_cols, block_row * farm_height // grid_rows, (block_row + 1) * farm_height // grid_rows)
-
-def mixed_blk(drone_index, total_drones, farm_size, farm_width, loop_until_done, target_items):
-	block_index, start_x, end_x, start_y, end_y = _blk_box(drone_index, total_drones, farm_size, farm_width)
-	assigned_tiles = []
-	if (end_y - start_y) % 2 == 0 and end_x - start_x >= 2:
-		for tile_y in range(start_y, end_y):
-			if (start_x + tile_y) % 2 == 0:
-				assigned_tiles.append((start_x, tile_y))
-		for row_y in range(end_y - 1, start_y - 1, -1):
-			if (end_y - 1 - row_y) % 2 == 0:
-				row_x_order = range(start_x + 1, end_x)
+def mixed_blk(i, d, n, w, lp, goal):
+	bi, x0, x1, y0, y1 = _blk_box(i, d, n, w)
+	cells = []
+	if (y1 - y0) % 2 == 0 and x1 - x0 >= 2:
+		for y in range(y0, y1):
+			if (x0 + y) % 2 == 0:
+				cells.append((x0, y))
+		for r in range(y1 - 1, y0 - 1, -1):
+			if (y1 - 1 - r) % 2 == 0:
+				xr = range(x0 + 1, x1)
 			else:
-				row_x_order = range(end_x - 1, start_x, -1)
-			for tile_x in row_x_order:
-				if (tile_x + row_y) % 2 == 0:
-					assigned_tiles.append((tile_x, row_y))
+				xr = range(x1 - 1, x0, -1)
+			for x in xr:
+				if (x + r) % 2 == 0:
+					cells.append((x, r))
 	else:
-		for tile_x in range(start_x, end_x):
-			if (tile_x - start_x) % 2 == 0:
-				col_y_order = range(start_y, end_y)
+		for x in range(x0, x1):
+			if (x - x0) % 2 == 0:
+				yr = range(y0, y1)
 			else:
-				col_y_order = range(end_y - 1, start_y - 1, -1)
-			for tile_y in col_y_order:
-				if (tile_x + tile_y) % 2 == 0:
-					assigned_tiles.append((tile_x, tile_y))
-	if total_drones == 4 and farm_size == 8 and len(assigned_tiles) > 3:
-		assigned_tiles = assigned_tiles[:3]
-	carrot_goal = target_items[ITEM_CARROT]
-	carrot_drop_floor = -1
-	while num_items(ITEM_CARROT) < carrot_goal and num_items(ITEM_POWER) >= MIN_POWER_BEFORE_REFILL:
+				yr = range(y1 - 1, y0 - 1, -1)
+			for y in yr:
+				if (x + y) % 2 == 0:
+					cells.append((x, y))
+	if d == 4 and n == 8 and len(cells) > 3:
+		cells = cells[:3]
+	v0 = goal[ITEM_CARROT]
+	cl = -1
+	while num_items(ITEM_CARROT) < v0 and num_items(ITEM_POWER) >= MIN_POWER_BEFORE_REFILL:
 		if num_items(ITEM_WOOD) < CARROT_SEED_WOOD_COST * 20 or num_items(ITEM_HAY) < CARROT_SEED_HAY_COST * 20:
-			if num_items(ITEM_CARROT) < carrot_drop_floor:
+			if num_items(ITEM_CARROT) < cl:
 				return (0, True)
-			needs_hay = num_items(ITEM_HAY) < CARROT_SEED_HAY_COST * 20
-			crop_x, crop_y = assigned_tiles[0]
-			go_n(crop_x, crop_y, farm_size)
-			current_entity = get_entity_type()
-			if current_entity:
+			nh = num_items(ITEM_HAY) < CARROT_SEED_HAY_COST * 20
+			rx, ry = cells[0]
+			go_n(rx, ry, n)
+			e = get_entity_type()
+			if e:
 				harvest()
-			if needs_hay:
+			if nh:
 				if get_ground_type() == GROUND_SOIL:
 					plant(ENTITY_GRASS)
-				refill_companion = None
-				for can_reroll in (1, 1, 1, 1, 0):
-					refill_companion = get_companion()
-					if not refill_companion or ((refill_companion[1][0] + refill_companion[1][1]) % 2 == 1 and refill_companion[0] != ENTITY_TREE):
+				cp = None
+				for loc_r in (1, 1, 1, 1, 0):
+					cp = get_companion()
+					if not cp or ((cp[1][0] + cp[1][1]) % 2 == 1 and cp[0] != ENTITY_TREE):
 						break
-					if can_reroll:
+					if loc_r:
 						plant(ENTITY_GRASS)
 			else:
 				plant(ENTITY_TREE)
 				if num_items(ITEM_WATER) and get_water() < 0.25:
 					use_item(ITEM_WATER)
-				refill_companion = None
-				for can_reroll in (1, 1, 1, 1, 0):
-					refill_companion = get_companion()
-					if not refill_companion or (refill_companion[1][0] + refill_companion[1][1]) % 2 == 1:
+				cp = None
+				for loc_r in (1, 1, 1, 1, 0):
+					cp = get_companion()
+					if not cp or (cp[1][0] + cp[1][1]) % 2 == 1:
 						break
-					if can_reroll:
+					if loc_r:
 						harvest()
 						plant(ENTITY_TREE)
-			if refill_companion:
-				pk_mb_comp(refill_companion, farm_size)
-				go_n(crop_x, crop_y, farm_size)
+			if cp:
+				pk_mb_comp(cp, n)
+				go_n(rx, ry, n)
 			while not can_harvest():
-				if not get_entity_type() or num_items(ITEM_CARROT) >= carrot_goal or num_items(ITEM_CARROT) < carrot_drop_floor:
+				if not get_entity_type() or num_items(ITEM_CARROT) >= v0 or num_items(ITEM_CARROT) < cl:
 					break
 			if can_harvest():
 				harvest()
 			continue
-		harvest_queue = []
-		for crop_x, crop_y in assigned_tiles:
-			current_carrots = num_items(ITEM_CARROT)
-			if current_carrots >= carrot_goal or current_carrots < carrot_drop_floor:
+		todo = []
+		for rx, ry in cells:
+			cn = num_items(ITEM_CARROT)
+			if cn >= v0 or cn < cl:
 				return (0, True)
-			if STOP_MIXED_ON_CARROT_GOAL and current_carrots - 48 > carrot_drop_floor:
-				carrot_drop_floor = current_carrots - 48
-			go_n(crop_x, crop_y, farm_size)
-			current_entity = get_entity_type()
-			if current_entity == ENTITY_CARROT:
-				harvest_queue.append((0.0, crop_x, crop_y, get_companion()))
+			if STOP_MIXED_ON_CARROT_GOAL and cn - 48 > cl:
+				cl = cn - 48
+			go_n(rx, ry, n)
+			e = get_entity_type()
+			if e == ENTITY_CARROT:
+				todo.append((0.0, rx, ry, get_companion()))
 				continue
-			elif current_entity and current_entity != ENTITY_GRASS:
+			elif e and e != ENTITY_GRASS:
 				harvest()
 			if num_items(ITEM_WOOD) < CARROT_SEED_WOOD_COST or num_items(ITEM_HAY) < CARROT_SEED_HAY_COST:
 				break
 			if get_ground_type() != GROUND_SOIL:
 				till()
 			if plant(ENTITY_CARROT):
-				tile_water = get_water()
-				if (tile_water < 0.25 and num_items(ITEM_WATER) >= 1) or (tile_water < 0.65 and num_items(ITEM_WATER) >= 45):
+				wv = get_water()
+				if (wv < 0.25 and num_items(ITEM_WATER) >= 1) or (wv < 0.65 and num_items(ITEM_WATER) >= 45):
 					use_item(ITEM_WATER)
-					tile_water += 0.25
-					if tile_water > 1.0:
-						tile_water = 1.0
-				companion_info = None
-				for can_reroll in (1, 1, 1, 1, 0):
-					companion_info = get_companion()
-					if not companion_info or (companion_info[1][0] + companion_info[1][1]) % 2 == 1:
+					wv += 0.25
+					if wv > 1.0:
+						wv = 1.0
+				comp = None
+				for loc_r in (1, 1, 1, 1, 0):
+					comp = get_companion()
+					if not comp or (comp[1][0] + comp[1][1]) % 2 == 1:
 						break
-					if can_reroll:
+					if loc_r:
 						if num_items(ITEM_WOOD) < CARROT_SEED_WOOD_COST or num_items(ITEM_HAY) < CARROT_SEED_HAY_COST:
 							break
 						harvest()
 						if not plant(ENTITY_CARROT):
-							companion_info = False
+							comp = False
 							break
-				if companion_info != False:
-					harvest_queue.append((get_time() + 6.0 / (1.0 + 4.0 * tile_water), crop_x, crop_y, companion_info))
+				if comp != False:
+					todo.append((get_time() + 6.0 / (1.0 + 4.0 * wv), rx, ry, comp))
 			else:
 				break
-		for sort_index in range(1, len(harvest_queue)):
-			sort_entry = harvest_queue[sort_index]
-			compare_index = sort_index - 1
-			while compare_index >= 0 and harvest_queue[compare_index][0] > sort_entry[0]:
-				harvest_queue[compare_index + 1] = harvest_queue[compare_index]
-				compare_index -= 1
-			harvest_queue[compare_index + 1] = sort_entry
-		for ready_time, crop_x, crop_y, companion_info in harvest_queue:
-			current_carrots = num_items(ITEM_CARROT)
-			if current_carrots >= carrot_goal or current_carrots < carrot_drop_floor:
+		for si in range(1, len(todo)):
+			cur = todo[si]
+			sj = si - 1
+			while sj >= 0 and todo[sj][0] > cur[0]:
+				todo[sj + 1] = todo[sj]
+				sj -= 1
+			todo[sj + 1] = cur
+		for tr, rx, ry, comp in todo:
+			cn = num_items(ITEM_CARROT)
+			if cn >= v0 or cn < cl:
 				return (0, True)
-			if STOP_MIXED_ON_CARROT_GOAL and current_carrots - 48 > carrot_drop_floor:
-				carrot_drop_floor = current_carrots - 48
-			if companion_info:
-				pk_mb_comp(companion_info, farm_size)
-			go_n(crop_x, crop_y, farm_size)
+			if STOP_MIXED_ON_CARROT_GOAL and cn - 48 > cl:
+				cl = cn - 48
+			if comp:
+				pk_mb_comp(comp, n)
+			go_n(rx, ry, n)
 			if get_entity_type() == ENTITY_CARROT:
 				while not can_harvest():
-					if num_items(ITEM_CARROT) >= carrot_goal or num_items(ITEM_CARROT) < carrot_drop_floor:
+					ic = num_items(ITEM_CARROT)
+					if not (cl <= ic < v0):
 						return (0, True)
 				harvest()
-				if STOP_MIXED_ON_CARROT_GOAL and farm_size == 12 and num_items(ITEM_CARROT) >= 16:
+				if STOP_MIXED_ON_CARROT_GOAL and n == 12 and num_items(ITEM_CARROT) >= 16:
 					plant(ENTITY_PUMPKIN)
-				if num_items(ITEM_CARROT) >= carrot_goal:
+				if num_items(ITEM_CARROT) >= v0:
 					return (0, True)
 	return (0, True)
-
 CROP_HARVEST_YIELDS = {}
-
 ACTIVE_UNLOCK_PLAN = None
-
-
-
 MIXED_ALL_CARROT_TILES_TILLED = False
-
+MIXED_JOB_LAP1 = False
+MIXED_JOB_ALL_CARROT = True
+MIXED_JOB_MIN_WATER = 1.0
+MIXED_JOB_HAS_WATER = False
+MIXED_JOB_WATER_FLAG = False
+MIXED_JOB_NO_WATER = False
 MIXED_TILLED_CARROT_COUNT = 0
-
 MIXED_CARROT_TILE_TILLED_FLAGS = None
-
 def e_mj_c(move_dir):
 	if can_harvest():
 		harvest()
@@ -2412,66 +2395,106 @@ def e_mj_c(move_dir):
 					harvest()
 				plant(ENTITY_CARROT)
 	move(move_dir)
-
-def e_mj_till(carrot_slot_index):
-	global MIXED_ALL_CARROT_TILES_TILLED
-	global MIXED_TILLED_CARROT_COUNT
-	if not MIXED_CARROT_TILE_TILLED_FLAGS[carrot_slot_index]:
+def e_mj_c_pl0():
+	if MIXED_JOB_LAP1:
+		till()
+	elif not MIXED_ALL_CARROT_TILES_TILLED:
 		if get_ground_type() != GROUND_SOIL:
 			till()
-		MIXED_CARROT_TILE_TILLED_FLAGS[carrot_slot_index] = True
-		MIXED_TILLED_CARROT_COUNT += 1
-		if MIXED_TILLED_CARROT_COUNT >= 12:
-			MIXED_ALL_CARROT_TILES_TILLED = True
-
-def e_mj_c_pl(carrot_slot_index, has_carrot_seeds):
-	if MIXED_ALL_CARROT_TILES_TILLED:
-		if has_carrot_seeds:
+	plant(ENTITY_CARROT)
+def e_mj_pl():
+	if MIXED_JOB_HAS_WATER:
+		e_mj_c_pl0()
+		return True
+	if num_items(ITEM_HAY) < CARROT_SEED_HAY_COST:
+		return False
+	if not MIXED_JOB_WATER_FLAG:
+		if num_items(ITEM_WOOD) < CARROT_SEED_WOOD_COST:
+			return False
+	e_mj_c_pl0()
+	return True
+def e_mj_l1c(mv):
+	global MIXED_JOB_ALL_CARROT
+	if can_harvest():
+		harvest()
+		if MIXED_JOB_HAS_WATER:
+			e_mj_c_pl0()
+		elif num_items(ITEM_HAY) < CARROT_SEED_HAY_COST:
+			MIXED_JOB_ALL_CARROT = False
+		elif MIXED_JOB_WATER_FLAG:
+			e_mj_c_pl0()
+		elif num_items(ITEM_WOOD) >= CARROT_SEED_WOOD_COST:
+			e_mj_c_pl0()
+		else:
+			MIXED_JOB_ALL_CARROT = False
+	elif not e_mj_c_unr(MIXED_JOB_HAS_WATER):
+		MIXED_JOB_ALL_CARROT = False
+	move(mv)
+def e_mj_l1t(mv):
+	global MIXED_JOB_MIN_WATER
+	if MIXED_JOB_NO_WATER:
+		e_mj_t_nw(mv)
+	else:
+		w = e_mj_t_chk(mv)
+		if w < MIXED_JOB_MIN_WATER:
+			MIXED_JOB_MIN_WATER = w
+def e_mj_st(cc):
+	e = get_entity_type()
+	if e != cc:
+		if e:
+			harvest()
+		plant(cc)
+def e_mj_c_unr(hw_ok):
+	e = get_entity_type()
+	if e == ENTITY_CARROT:
+		return True
+	if not e or e == ENTITY_GRASS:
+		if hw_ok or (num_items(ITEM_HAY) >= CARROT_SEED_HAY_COST and num_items(ITEM_WOOD) >= CARROT_SEED_WOOD_COST):
+			if e:
+				harvest()
+			if not MIXED_ALL_CARROT_TILES_TILLED and get_ground_type() != GROUND_SOIL:
+				till()
 			plant(ENTITY_CARROT)
-		elif num_items(ITEM_HAY) >= CARROT_SEED_HAY_COST:
-			if num_items(ITEM_WOOD) >= CARROT_SEED_WOOD_COST:
-				plant(ENTITY_CARROT)
-	elif has_carrot_seeds:
-		e_mj_till(carrot_slot_index)
-		plant(ENTITY_CARROT)
-	elif num_items(ITEM_HAY) >= CARROT_SEED_HAY_COST:
-		if num_items(ITEM_WOOD) >= CARROT_SEED_WOOD_COST:
-			e_mj_till(carrot_slot_index)
-			plant(ENTITY_CARROT)
-
-def e_mj_c_unr(carrot_slot_index, has_carrot_seeds):
-	tile_crop = get_entity_type()
-	if tile_crop != ENTITY_CARROT:
-		if not tile_crop or tile_crop == ENTITY_GRASS:
-			can_plant_carrot = has_carrot_seeds
-			if not can_plant_carrot:
-				if num_items(ITEM_HAY) >= CARROT_SEED_HAY_COST:
-					if num_items(ITEM_WOOD) >= CARROT_SEED_WOOD_COST:
-						can_plant_carrot = True
-			if can_plant_carrot:
-				if tile_crop:
-					harvest()
-				if not MIXED_ALL_CARROT_TILES_TILLED:
-					e_mj_till(carrot_slot_index)
-				plant(ENTITY_CARROT)
-
-def e_mj_t(move_dir):
+			return True
+	return False
+def e_mj_tu(dw):
+	e = get_entity_type()
+	if e != ENTITY_TREE:
+		if not e or e == ENTITY_GRASS:
+			if e:
+				harvest()
+			if plant(ENTITY_TREE) and dw:
+				if get_water() < TREE_MIN_WATER_LEVEL:
+					use_item(ITEM_WATER)
+def e_mj_t(mv):
 	if can_harvest():
 		harvest()
 		plant(ENTITY_TREE)
 		if get_water() < TREE_MIN_WATER_LEVEL:
 			use_item(ITEM_WATER)
 	else:
-		tile_crop = get_entity_type()
-		if tile_crop != ENTITY_TREE:
-			if not tile_crop or tile_crop == ENTITY_GRASS:
-				if tile_crop:
-					harvest()
-				if plant(ENTITY_TREE):
-					if get_water() < TREE_MIN_WATER_LEVEL:
-						use_item(ITEM_WATER)
-	move(move_dir)
-
+		e_mj_tu(True)
+	move(mv)
+def e_mj_t_chk(mv):
+	if can_harvest():
+		harvest()
+		plant(ENTITY_TREE)
+		w = get_water()
+		if w < TREE_MIN_WATER_LEVEL:
+			if use_item(ITEM_WATER):
+				w += 0.25
+	else:
+		e_mj_tu(True)
+		w = get_water()
+	move(mv)
+	return w
+def e_mj_t_nw(mv):
+	if can_harvest():
+		harvest()
+		plant(ENTITY_TREE)
+	else:
+		e_mj_tu(False)
+	move(mv)
 def e_mj_t_f1():
 	if can_harvest():
 		harvest()
@@ -2481,346 +2504,337 @@ def e_mj_t_f1():
 		if get_water() < TREE_MIN_WATER_LEVEL:
 			use_item(ITEM_WATER)
 	else:
-		tile_crop = get_entity_type()
-		if tile_crop != ENTITY_TREE:
-			if not tile_crop or tile_crop == ENTITY_GRASS:
-				if tile_crop:
-					harvest()
-				if plant(ENTITY_TREE):
-					if get_water() < TREE_MIN_WATER_LEVEL:
-						use_item(ITEM_WATER)
+		e_mj_tu(True)
 	return False
-
 def e_mj_g(move_dir):
 	if can_harvest():
 		harvest()
 	move(move_dir)
-
-def e_mj_f0():
+def e_mj_q0_nw():
+	e_mj_t_nw(North)
+	e_mj_c(North)
+	e_mj_t_nw(North)
+	e_mj_c(East)
+	e_mj_t_nw(South)
+	e_mj_c(South)
+def e_mj_q0_w():
 	e_mj_t(North)
 	e_mj_c(North)
 	e_mj_t(North)
 	e_mj_c(East)
 	e_mj_t(South)
 	e_mj_c(South)
+def e_mj_q1(nw):
 	e_mj_c(South)
 	e_mj_c(East)
 	e_mj_c(North)
 	e_mj_c(North)
-	e_mj_t(North)
+	if nw:
+		e_mj_t_nw(North)
+	else:
+		e_mj_t(North)
 	e_mj_c(East)
-
-def e_mj_f1():
+def e_mj_f1(nw):
 	e_mj_c(South)
 	e_mj_c(South)
-	e_mj_t(South)
+	if nw:
+		e_mj_t_nw(South)
+	else:
+		e_mj_t(South)
 	e_mj_c(East)
 	e_mj_g(North)
 	e_mj_g(North)
 	e_mj_g(North)
 	e_mj_c(East)
-	e_mj_t(South)
+	if nw:
+		e_mj_t_nw(South)
+	else:
+		e_mj_t(South)
 	e_mj_g(South)
 	e_mj_g(South)
 	e_mj_g(East)
-
-def mixed_job(drone_index, total_drones, item_needs, run_flags):
+def mixed_job(i, d, need, flags):
 	global PENDING_WOOD_RESERVE
 	global PENDING_CARROT_RESERVE
 	global CURRENT_ITEM_GOALS
 	global COMPANION_REQUESTS
-	CURRENT_ITEM_GOALS = item_needs
+	CURRENT_ITEM_GOALS = need
 	COMPANION_REQUESTS = num_unlocked(UNLOCK_POLYCULTURE) > 0
-	farm_size = get_world_size()
-	farm_width = farm_size
+	n = get_world_size()
+	w = n
 	PENDING_WOOD_RESERVE = 0
 	PENDING_CARROT_RESERVE = 0
-	loop_until_done = len(CURRENT_ITEM_GOALS) > 2
-	target_items = CURRENT_ITEM_GOALS[0]
-	if loop_until_done:
-		target_items = CURRENT_ITEM_GOALS[2]
+	lp = len(CURRENT_ITEM_GOALS) > 2
+	goal = CURRENT_ITEM_GOALS[0]
+	if lp:
+		goal = CURRENT_ITEM_GOALS[2]
 	need_vars()
 	if COMPANION_REQUESTS:
-		if total_drones >= 16:
-			return mixed_blk(drone_index, total_drones, farm_size, farm_width, loop_until_done, target_items)
-		if total_drones == 4:
-			if farm_size == 8:
-				if loop_until_done:
-					if len(target_items) == 1:
-						if ITEM_CARROT in target_items:
-							return mixed_blk(drone_index, total_drones, farm_size, farm_width, loop_until_done, target_items)
-	if COMPANION_REQUESTS or total_drones > 1:
-		assigned_cols = my_cols(drone_index, total_drones)
-		col_count = len(assigned_cols)
-		if total_drones < 2:
-			loop_until_done = False
+		if d >= 16 or (d == 4 and n == 8 and lp and len(goal) == 1 and ITEM_CARROT in goal):
+			return mixed_blk(i, d, n, w, lp, goal)
+	if COMPANION_REQUESTS or d > 1:
+		cl = my_cols(i, d)
+		m = len(cl)
+		if d < 2:
+			lp = False
 		set_yld()
-		start_segment = 0
-		if loop_until_done:
-			if len(run_flags) > 2:
-				saved_segments = run_flags[2]
-				if saved_segments:
-					if len(saved_segments) == total_drones:
-						if saved_segments[drone_index][1] == COMPANION_REQUESTS:
-							start_segment = saved_segments[drone_index][0]
-		plan_index = -1
-		if loop_until_done:
-			if len(run_flags) > 3:
-				plan_index = run_flags[3]
-		return mixed_ham(assigned_cols, col_count, farm_size, start_segment, loop_until_done, target_items, COMPANION_REQUESTS, plan_index, drone_index, total_drones)
-	if farm_size == 6:
-		if farm_width == 6:
+		k = 0
+		pi = -1
+		if lp:
+			if len(flags) > 2:
+				f2 = flags[2]
+				if f2 and len(f2) == d and f2[i][1] == COMPANION_REQUESTS:
+					k = f2[i][0]
+			if len(flags) > 3:
+				pi = flags[3]
+		return mixed_ham(cl, m, n, k, lp, goal, COMPANION_REQUESTS, pi, i, d)
+	if n == 6:
+		if w == 6:
 			if GOAL_CARROT_NOW == 500:
 				global MIXED_ALL_CARROT_TILES_TILLED
-				global MIXED_TILLED_CARROT_COUNT
-				global MIXED_CARROT_TILE_TILLED_FLAGS
+				global MIXED_JOB_LAP1
+				global MIXED_JOB_ALL_CARROT
+				global MIXED_JOB_MIN_WATER
+				global MIXED_JOB_HAS_WATER
+				global MIXED_JOB_WATER_FLAG
+				global MIXED_JOB_NO_WATER
 				move(East)
 				go_n(0, 0, 6)
-				speed_route = ((0, 1, North, ENTITY_TREE, 0, 1), (1, 0, North, ENTITY_BUSH, 0, 2), (0, 1, North, ENTITY_TREE, 0, 3), (1, 0, East, ENTITY_BUSH, 1, 4), (0, 1, South, ENTITY_TREE, 0, 5), (1, 0, South, ENTITY_BUSH, 2, 6), (1, 0, South, ENTITY_TREE, 3, 7), (1, 0, East, ENTITY_BUSH, 4, 8), (1, 0, North, ENTITY_TREE, 5, 9), (1, 0, North, ENTITY_BUSH, 6, 10), (0, 1, North, ENTITY_TREE, 0, 11), (1, 0, East, ENTITY_BUSH, 7, 12), (1, 0, South, ENTITY_TREE, 8, 13), (1, 0, South, ENTITY_BUSH, 9, 14), (0, 1, South, ENTITY_TREE, 0, 15), (1, 0, East, ENTITY_BUSH, 10, 16), (0, 0, North, ENTITY_TREE, 0, 17), (0, 0, North, ENTITY_BUSH, 0, 18), (0, 0, North, ENTITY_TREE, 0, 19), (1, 0, East, ENTITY_BUSH, 11, 20), (0, 1, South, ENTITY_TREE, 0, 21), (0, 0, South, ENTITY_BUSH, 0, 22), (0, 0, South, ENTITY_TREE, 0, 23), (0, 0, East, ENTITY_BUSH, 0, 24))
-				MIXED_CARROT_TILE_TILLED_FLAGS = [False, False, False, False, False, False, False, False, False, False, False, False]
-				MIXED_TILLED_CARROT_COUNT = 0
+				wk = ((0, 1, North, ENTITY_TREE, 1), (1, 0, North, ENTITY_BUSH, 2), (0, 1, North, ENTITY_TREE, 3), (1, 0, East, ENTITY_BUSH, 4), (0, 1, South, ENTITY_TREE, 5), (1, 0, South, ENTITY_BUSH, 6), (1, 0, South, ENTITY_TREE, 7), (1, 0, East, ENTITY_BUSH, 8), (1, 0, North, ENTITY_TREE, 9), (1, 0, North, ENTITY_BUSH, 10), (0, 1, North, ENTITY_TREE, 11), (1, 0, East, ENTITY_BUSH, 12), (1, 0, South, ENTITY_TREE, 13), (1, 0, South, ENTITY_BUSH, 14), (0, 1, South, ENTITY_TREE, 15), (1, 0, East, ENTITY_BUSH, 16), (0, 0, North, ENTITY_TREE, 17), (0, 0, North, ENTITY_BUSH, 18), (0, 0, North, ENTITY_TREE, 19), (1, 0, East, ENTITY_BUSH, 20), (0, 1, South, ENTITY_TREE, 21), (0, 0, South, ENTITY_BUSH, 22), (0, 0, South, ENTITY_TREE, 23), (0, 0, East, ENTITY_BUSH, 24))
 				MIXED_ALL_CARROT_TILES_TILLED = False
-				speed_upgrade_bought = False
-				fertilizer_bought = False
-				remaining_route = speed_route
-				hay_for_12_carrots = CARROT_SEED_HAY_COST * 12
-				wood_for_12_carrots = CARROT_SEED_WOOD_COST * 12
-				second_half_route = speed_route[12:]
-				while not speed_upgrade_bought:
-					can_afford_12_carrots = False
-					if num_items(ITEM_HAY) >= hay_for_12_carrots:
-						if num_items(ITEM_WOOD) >= wood_for_12_carrots:
-							can_afford_12_carrots = True
-					carrot_count = num_items(ITEM_CARROT)
-					active_route = speed_route
+				MIXED_JOB_LAP1 = not POWER_MINI_6X6_DONE
+				s4d = False
+				f1d = False
+				rem = wk
+				fl5_12 = CARROT_SEED_HAY_COST * 12
+				fl4_12 = CARROT_SEED_WOOD_COST * 12
+				wt_dl = 0.0
+				while not s4d:
+					MIXED_JOB_WATER_FLAG = num_items(ITEM_WOOD) >= fl4_12
+					MIXED_JOB_HAS_WATER = MIXED_JOB_WATER_FLAG and num_items(ITEM_HAY) >= fl5_12
+					ic = num_items(ITEM_CARROT)
+					swk = wk
 					if MIXED_ALL_CARROT_TILES_TILLED:
-						if can_afford_12_carrots:
-							if carrot_count < 340:
-								e_mj_f0()
-								if num_items(ITEM_CARROT) < 420:
-									e_mj_f1()
-									continue
-								active_route = second_half_route
-								carrot_count = 420
-					if carrot_count < 260:
-						for is_carrot_tile, is_tree_tile, step_direction, post_speed_crop, carrot_slot_index, next_route_index in active_route:
-							if is_carrot_tile:
-								if can_harvest():
-									harvest()
-									e_mj_c_pl(carrot_slot_index, can_afford_12_carrots)
+						if MIXED_JOB_HAS_WATER:
+							if ic < 420:
+								nw = get_time() < wt_dl
+								if nw:
+									e_mj_q0_nw()
 								else:
-									e_mj_c_unr(carrot_slot_index, can_afford_12_carrots)
-								move(step_direction)
-							elif is_tree_tile:
-								e_mj_t(step_direction)
-							else:
-								e_mj_g(step_direction)
+									e_mj_q0_w()
+								if num_items(ITEM_CARROT) < 420:
+									e_mj_q1(nw)
+									if num_items(ITEM_CARROT) < 420:
+										e_mj_f1(nw)
+										continue
+									swk = wk[12:]
+								else:
+									swk = wk[6:]
+								ic = 420
+					if ic < 260:
+						MIXED_JOB_ALL_CARROT = True
+						MIXED_JOB_MIN_WATER = 1.0
+						t0 = get_time()
+						MIXED_JOB_NO_WATER = t0 < wt_dl
+						e_mj_l1t(North)
+						e_mj_l1c(North)
+						e_mj_l1t(North)
+						e_mj_l1c(East)
+						e_mj_l1t(South)
+						e_mj_l1c(South)
+						e_mj_l1c(South)
+						e_mj_l1c(East)
+						e_mj_l1c(North)
+						e_mj_l1c(North)
+						e_mj_l1t(North)
+						e_mj_l1c(East)
+						e_mj_l1c(South)
+						e_mj_l1c(South)
+						e_mj_l1t(South)
+						e_mj_l1c(East)
+						e_mj_g(North)
+						e_mj_g(North)
+						e_mj_g(North)
+						e_mj_l1c(East)
+						e_mj_l1t(South)
+						e_mj_g(South)
+						e_mj_g(South)
+						e_mj_g(East)
+						MIXED_JOB_LAP1 = False
+						if MIXED_JOB_ALL_CARROT:
+							MIXED_ALL_CARROT_TILES_TILLED = True
+						if not MIXED_JOB_NO_WATER:
+							if MIXED_JOB_MIN_WATER >= 0.24:
+								wt_dl = t0 + 25.0
+							elif MIXED_JOB_MIN_WATER >= 0.19:
+								wt_dl = t0 + 12.0
 					else:
-						fast_carrot_plant = MIXED_ALL_CARROT_TILES_TILLED and can_afford_12_carrots
-						for is_carrot_tile, is_tree_tile, step_direction, post_speed_crop, carrot_slot_index, next_route_index in active_route:
-							if is_carrot_tile:
+						fp = MIXED_ALL_CARROT_TILES_TILLED and MIXED_JOB_HAS_WATER
+						all_c = True
+						nw = get_time() < wt_dl
+						for is_c, is_t, mv, pl, nx in swk:
+							if is_c:
 								if can_harvest():
 									harvest()
 									if unlock(Unlocks.Speed):
-										speed_upgrade_bought = True
+										s4d = True
 										if unlock(Unlocks.Fertilizer):
-											fertilizer_bought = True
+											f1d = True
 											break
-										move(step_direction)
-										remaining_route = speed_route[next_route_index:]
+										move(mv)
+										rem = wk[nx:]
 										break
-									if fast_carrot_plant:
+									if fp:
 										plant(ENTITY_CARROT)
-									else:
-										e_mj_c_pl(carrot_slot_index, can_afford_12_carrots)
+									elif not e_mj_pl():
+										all_c = False
 								else:
-									e_mj_c_unr(carrot_slot_index, can_afford_12_carrots)
-								move(step_direction)
-							elif is_tree_tile:
-								e_mj_t(step_direction)
+									if not e_mj_c_unr(MIXED_JOB_HAS_WATER):
+										all_c = False
+								move(mv)
+							elif is_t:
+								if nw:
+									e_mj_t_nw(mv)
+								else:
+									e_mj_t(mv)
 							else:
-								e_mj_g(step_direction)
-				while not fertilizer_bought:
-					for is_carrot_tile, is_tree_tile, step_direction, post_speed_crop, carrot_slot_index, next_route_index in remaining_route:
-						if is_carrot_tile:
+								e_mj_g(mv)
+						MIXED_JOB_LAP1 = False
+						if not s4d:
+							if all_c:
+								MIXED_ALL_CARROT_TILES_TILLED = True
+				while not f1d:
+					for is_c, is_t, mv, pl, nx in rem:
+						if is_c:
 							if can_harvest():
 								harvest()
-								plant(post_speed_crop)
-						elif is_tree_tile:
+								plant(pl)
+						elif is_t:
 							if e_mj_t_f1():
-								fertilizer_bought = True
+								f1d = True
 								break
 						else:
 							if can_harvest():
 								harvest()
-						move(step_direction)
-					remaining_route = speed_route
+						move(mv)
+					rem = wk
 				go_n(1, 1, 6)
-				for setup_crop, setup_moves in ((ENTITY_TREE, (East, South)), (ENTITY_TREE, STEPS_EAST_2), (ENTITY_TREE, (East, North)), (ENTITY_TREE, STEPS_NORTH_1), (ENTITY_BUSH, STEPS_WEST_1), (ENTITY_TREE, STEPS_NORTH_2), (ENTITY_TREE, (East, North)), (ENTITY_TREE, STEPS_WEST_2), (ENTITY_TREE, STEPS_WEST_1), (ENTITY_BUSH, STEPS_WEST_1), (ENTITY_TREE, (West, South)), (ENTITY_TREE, STEPS_EAST_1), (ENTITY_BUSH, STEPS_EAST_1), (ENTITY_TREE, STEPS_EAST_1), (ENTITY_BUSH, STEPS_SOUTH_1), (ENTITY_TREE, STEPS_WEST_1)):
-					current_entity = get_entity_type()
-					if current_entity != setup_crop:
-						if current_entity:
-							harvest()
-						plant(setup_crop)
-					for setup_move_dir in setup_moves:
-						move(setup_move_dir)
-				hay_loop_dirs = (West, South, East, North)
-				for hay_loop_dir in hay_loop_dirs:
-					current_entity = get_entity_type()
-					if current_entity:
-						if current_entity != ENTITY_GRASS:
+				e_mj_st(ENTITY_TREE)
+				move(East)
+				move(South)
+				e_mj_st(ENTITY_TREE)
+				move(East)
+				move(East)
+				e_mj_st(ENTITY_TREE)
+				move(East)
+				move(North)
+				e_mj_st(ENTITY_TREE)
+				move(North)
+				e_mj_st(ENTITY_BUSH)
+				move(West)
+				e_mj_st(ENTITY_TREE)
+				move(North)
+				move(North)
+				e_mj_st(ENTITY_TREE)
+				move(East)
+				move(North)
+				e_mj_st(ENTITY_TREE)
+				move(West)
+				move(West)
+				e_mj_st(ENTITY_TREE)
+				move(West)
+				e_mj_st(ENTITY_BUSH)
+				move(West)
+				e_mj_st(ENTITY_TREE)
+				move(West)
+				move(South)
+				e_mj_st(ENTITY_TREE)
+				move(East)
+				e_mj_st(ENTITY_BUSH)
+				move(East)
+				e_mj_st(ENTITY_TREE)
+				move(East)
+				e_mj_st(ENTITY_BUSH)
+				move(South)
+				e_mj_st(ENTITY_TREE)
+				move(West)
+				m22 = (West, South, East, North)
+				w22 = True
+				for d22 in m22:
+					e = get_entity_type()
+					if e:
+						if e != ENTITY_GRASS:
 							harvest()
 					if get_ground_type() == GROUND_SOIL:
 						till()
-					move(hay_loop_dir)
+					if w22:
+						if get_water() < 0.12:
+							w22 = False
+					move(d22)
+				l22_1 = True
 				while True:
-					hay_needed = 1200 - num_items(ITEM_HAY)
-					if hay_needed <= 0:
+					rem_h = 1200 - num_items(ITEM_HAY)
+					if rem_h <= 0:
 						break
-					full_hay_laps = (hay_needed - 1) // 80
-					if full_hay_laps:
-						for hay_lap_index in range(full_hay_laps):
-							if can_harvest():
+					laps = (rem_h - 1) // 80
+					if laps:
+						if w22:
+							if l22_1:
+								l22_1 = False
+								for d22 in m22:
+									e_mj_g(d22)
+								laps -= 1
+							for iter_idx in range(laps):
 								harvest()
-							move(West)
-							if can_harvest():
+								move(West)
 								harvest()
-							move(South)
-							if can_harvest():
+								move(South)
 								harvest()
-							move(East)
-							if can_harvest():
+								move(East)
 								harvest()
-							move(North)
+								move(North)
+						else:
+							for iter_idx in range(laps):
+								for d22 in m22:
+									e_mj_g(d22)
+					elif w22 and not l22_1:
+						for d22 in m22:
+							harvest()
+							rem_h -= 20
+							if rem_h <= 0:
+								if num_items(ITEM_HAY) >= 1200:
+									break
+							move(d22)
 					else:
-						for hay_loop_dir in hay_loop_dirs:
+						for d22 in m22:
 							if can_harvest():
 								harvest()
 								if num_items(ITEM_HAY) >= 1200:
 									break
-							move(hay_loop_dir)
+							move(d22)
 				buy(UNLOCK_TREES)
 				if (get_pos_x() + get_pos_y()) % 2 == 0:
 					if get_entity_type() != ENTITY_TREE:
 						move(North)
 				return 0
-	is_tiny_farm = farm_width * farm_size <= 3
-	tree_level_mult = UNLOCK_LEVEL_MULTIPLIERS[num_unlocked(Unlocks.Trees)]
-	carrot_level_mult = UNLOCK_LEVEL_MULTIPLIERS[num_unlocked(Unlocks.Carrots)]
-	global TREE_COMPANION_YIELD
-	global BUSH_COMPANION_YIELD
-	global CARROT_COMPANION_YIELD
-	TREE_COMPANION_YIELD = 10 * tree_level_mult
-	BUSH_COMPANION_YIELD = 2 * tree_level_mult
-	CARROT_COMPANION_YIELD = 2 * carrot_level_mult
-	can_plant = num_unlocked(Unlocks.Plant) > 0
-	goal_items = []
-	goal_amounts = []
-	for item_type in target_items:
-		goal_items.append(item_type)
-		goal_amounts.append(target_items[item_type])
-	goal_count = len(goal_items)
-	first_goal_item = goal_items[0]
-	first_goal_amount = goal_amounts[0]
-	second_goal_item = None
-	second_goal_amount = 0
-	if goal_count == 2:
-		second_goal_item = goal_items[1]
-		second_goal_amount = goal_amounts[1]
-	pos_x = get_pos_x()
-	pos_y = get_pos_y()
-	if not is_tiny_farm:
-		move(East)
-		pos_x = (pos_x + 1) % farm_width
-	if (farm_size == 4 or farm_size == 6):
-		if farm_width == farm_size:
-			starts_on_even_tile = (pos_x + pos_y) % 2 == 0
-			single_drone_plan_index = -1
-			if len(run_flags) > 3:
-				single_drone_plan_index = run_flags[3]
-			is_4x4_farm = farm_size == 4
-			col_schedule = COL_PATTERN_6X6
-			if is_4x4_farm:
-				col_schedule = COL_PATTERN_4X4
-			is_first_col = True
-			while True:
-				for drone_index, rechoose_crops in col_schedule:
-					if is_first_col:
-						is_first_col = False
-					else:
-						if num_items(first_goal_item) >= first_goal_amount:
-							goal_reached = True
-							if goal_count == 2:
-								goal_reached = num_items(second_goal_item) >= second_goal_amount
-							elif goal_count > 2:
-								for goal_index in range(1, goal_count):
-									if num_items(goal_items[goal_index]) < goal_amounts[goal_index]:
-										goal_reached = False
-							if goal_reached:
-								if single_drone_plan_index < 0:
-									return 0
-								while single_drone_plan_index < len(ACTIVE_UNLOCK_PLAN):
-									next_unlock = ACTIVE_UNLOCK_PLAN[single_drone_plan_index][0]
-									if num_unlocked(next_unlock) >= ACTIVE_UNLOCK_PLAN[single_drone_plan_index][1]:
-										single_drone_plan_index += 1
-										continue
-									if unlock(next_unlock):
-										single_drone_plan_index += 1
-										continue
-									break
-								if single_drone_plan_index >= len(ACTIVE_UNLOCK_PLAN) or get_world_size() != farm_size:
-									return 0
-								if num_unlocked(UNLOCK_SUNFLOWERS) > 0:
-									if num_items(ITEM_POWER) < MINI_POWER_LOW_THRESHOLD:
-										return 0
-								missing_item = lacking(ACTIVE_UNLOCK_PLAN[single_drone_plan_index][0])
-								if missing_item != ITEM_HAY:
-									if missing_item != ITEM_WOOD:
-										if missing_item != ITEM_CARROT:
-											return 0
-								CURRENT_ITEM_GOALS = set_need(ACTIVE_UNLOCK_PLAN, single_drone_plan_index)
-								target_items = CURRENT_ITEM_GOALS[2]
-								need_vars()
-								tree_level_mult = UNLOCK_LEVEL_MULTIPLIERS[num_unlocked(UNLOCK_TREES)]
-								carrot_level_mult = UNLOCK_LEVEL_MULTIPLIERS[num_unlocked(UNLOCK_CARROTS)]
-								TREE_COMPANION_YIELD = 10 * tree_level_mult
-								BUSH_COMPANION_YIELD = 2 * tree_level_mult
-								CARROT_COMPANION_YIELD = 2 * carrot_level_mult
-								goal_items = []
-								goal_amounts = []
-								for item_type in target_items:
-									goal_items.append(item_type)
-									goal_amounts.append(target_items[item_type])
-								goal_count = len(goal_items)
-								first_goal_item = goal_items[0]
-								first_goal_amount = goal_amounts[0]
-								if goal_count == 2:
-									second_goal_item = goal_items[1]
-									second_goal_amount = goal_amounts[1]
-								PENDING_WOOD_RESERVE = 0
-								PENDING_CARROT_RESERVE = 0
-								rechoose_crops = True
-						move(East)
-						if drone_index == 0:
-							PENDING_WOOD_RESERVE = 0
-							PENDING_CARROT_RESERVE = 0
-					if rechoose_crops:
-						even_crop, odd_crop = choose3()
-						if even_crop == odd_crop:
-							if can_plant:
-								if even_crop == ENTITY_GRASS:
-									if HAS_TREES_UNLOCK:
-										even_crop = ENTITY_TREE
-									else:
-										odd_crop = ENTITY_BUSH
-								else:
-									odd_crop = ENTITY_GRASS
-						if starts_on_even_tile:
-							col_handlers = (CROP_TILE_HANDLER[even_crop], CROP_TILE_HANDLER[odd_crop])
-						else:
-							col_handlers = (CROP_TILE_HANDLER[odd_crop], CROP_TILE_HANDLER[even_crop])
-					col_ab(col_handlers[0], col_handlers[1], farm_size)
-
+	if n == 6 and ITEM_CARROT in goal:
+		gc = goal[ITEM_CARROT]
+		while num_items(ITEM_CARROT) < gc:
+			if can_harvest():
+				harvest()
+				if num_items(ITEM_CARROT) >= gc:
+					return 0
+			if not (get_pos_x() + get_pos_y()) % 2:
+				if get_ground_type() != GROUND_SOIL:
+					till()
+				plant(ENTITY_CARROT)
+			move(North)
+			if not get_pos_y():
+				move(East)
+		return 0
+	cl = my_cols(0, 1)
+	set_yld()
+	return mixed_ham(cl, len(cl), n, 0, False, goal, False, -1, 0, 1)
 LOOP_RANGE_9 = (1, 1, 1, 1, 1, 1, 1, 1, 1, 0)
 LOOP_RANGE_10 = (0, 1, 2, 3, 4, 5, 6, 7, 8, 9)
 MIXED_8X8_BLOCK_CACHE = {}
@@ -2835,110 +2849,117 @@ ROW_PARITY_8X8_EVEN = None
 ROW_PARITY_8X8_ODD = None
 ROW_PARITY_12X12_EVEN = None
 ROW_PARITY_12X12_ODD = None
-
-def mh_init_8(drone_index):
+def mh_init_8(di):
 	global NONE_17_TILE_TEMPLATE
 	global ZERO_17_TILE_TEMPLATE
 	global FALSE_17_TILE_TEMPLATE
 	global ROW_PARITY_8X8_EVEN
 	global ROW_PARITY_8X8_ODD
 	if not ROW_PARITY_8X8_EVEN:
-		even_pair_template = ((0, 0), (0, 1))
-		odd_pair_template = ((0, 1), (0, 0))
-		ROW_PARITY_8X8_EVEN = even_pair_template + even_pair_template + even_pair_template + even_pair_template
-		ROW_PARITY_8X8_ODD = odd_pair_template + odd_pair_template + odd_pair_template + odd_pair_template
-		four_nones = (None, None, None, None)
-		NONE_17_TILE_TEMPLATE = (True,) + four_nones + four_nones + four_nones + four_nones
-		four_zeros = (0, 0, 0, 0)
-		ZERO_17_TILE_TEMPLATE = (0,) + four_zeros + four_zeros + four_zeros + four_zeros
-		four_falses = (False, False, False, False)
-		FALSE_17_TILE_TEMPLATE = (False,) + four_falses + four_falses + four_falses + four_falses
-	block_start_x = (drone_index % 2) * 4
-	block_start_y = (drone_index // 2) * 4
-	tile_to_local_index = [ROW_PARITY_8X8_EVEN, ROW_PARITY_8X8_ODD, ROW_PARITY_8X8_EVEN, ROW_PARITY_8X8_ODD, ROW_PARITY_8X8_EVEN, ROW_PARITY_8X8_ODD, ROW_PARITY_8X8_EVEN, ROW_PARITY_8X8_ODD]
-	odd_tile_to_local_index = list(tile_to_local_index)
-	for row_pair_offset in (0, 2):
-		tile_to_local_index[block_start_y + row_pair_offset] = list(ROW_PARITY_8X8_EVEN)
-		tile_to_local_index[block_start_y + row_pair_offset + 1] = list(ROW_PARITY_8X8_ODD)
-		odd_tile_to_local_index[block_start_y + row_pair_offset] = list(ROW_PARITY_8X8_EVEN)
-		odd_tile_to_local_index[block_start_y + row_pair_offset + 1] = list(ROW_PARITY_8X8_ODD)
-	first_half_steps = []
-	second_half_steps = []
-	local_index = 1
-	for target_segment, segment_points in (
-		(first_half_steps, ((0, 0, North, 0), (0, 1, North, 1), (0, 2, North, 0), (0, 3, East, 1), (1, 3, East, 0), (2, 3, East, 1), (3, 3, South, 0), (3, 2, West, 1))),
-		(second_half_steps, ((2, 2, West, 0), (1, 2, South, 1), (1, 1, East, 0), (2, 1, East, 1), (3, 1, South, 0), (3, 0, West, 1), (2, 0, West, 0), (1, 0, West, 1))),
+		ab = ((0, 0), (0, 1))
+		ba = ((0, 1), (0, 0))
+		ROW_PARITY_8X8_EVEN = ab + ab + ab + ab
+		ROW_PARITY_8X8_ODD = ba + ba + ba + ba
+		n4 = (None, None, None, None)
+		NONE_17_TILE_TEMPLATE = (True,) + n4 + n4 + n4 + n4
+		z4 = (0, 0, 0, 0)
+		ZERO_17_TILE_TEMPLATE = (0,) + z4 + z4 + z4 + z4
+		f4 = (False, False, False, False)
+		FALSE_17_TILE_TEMPLATE = (False,) + f4 + f4 + f4 + f4
+	bx0 = (di % 2) * 4
+	by0 = (di // 2) * 4
+	loc = [ROW_PARITY_8X8_EVEN, ROW_PARITY_8X8_ODD, ROW_PARITY_8X8_EVEN, ROW_PARITY_8X8_ODD, ROW_PARITY_8X8_EVEN, ROW_PARITY_8X8_ODD, ROW_PARITY_8X8_EVEN, ROW_PARITY_8X8_ODD]
+	loc_o = list(loc)
+	r1 = by0 + 1
+	r2 = by0 + 2
+	r3 = by0 + 3
+	loc[by0] = list(ROW_PARITY_8X8_EVEN)
+	loc[r1] = list(ROW_PARITY_8X8_ODD)
+	loc[r2] = list(ROW_PARITY_8X8_EVEN)
+	loc[r3] = list(ROW_PARITY_8X8_ODD)
+	loc_o[by0] = list(ROW_PARITY_8X8_EVEN)
+	loc_o[r1] = list(ROW_PARITY_8X8_ODD)
+	loc_o[r2] = list(ROW_PARITY_8X8_EVEN)
+	loc_o[r3] = list(ROW_PARITY_8X8_ODD)
+	s0 = []
+	s1 = []
+	li = 1
+	for dst, pts in (
+	 (s0, ((0, 0, North, 0), (0, 1, North, 1), (0, 2, North, 0), (0, 3, East, 1), (1, 3, East, 0), (2, 3, East, 1), (3, 3, South, 0), (3, 2, West, 1))),
+	 (s1, ((2, 2, West, 0), (1, 2, South, 1), (1, 1, East, 0), (2, 1, East, 1), (3, 1, South, 0), (3, 0, West, 1), (2, 0, West, 0), (1, 0, West, 1))),
 	):
-		for offset_x, offset_y, move_direction, tile_parity in segment_points:
-			tile_x = block_start_x + offset_x
-			tile_y = block_start_y + offset_y
-			tile_entry = (local_index, tile_parity)
-			tile_to_local_index[tile_y][tile_x] = tile_entry
-			if tile_parity:
-				odd_tile_to_local_index[tile_y][tile_x] = tile_entry
-			target_segment.append((local_index, tile_x, tile_y, move_direction, tile_parity))
-			local_index += 1
-	MIXED_8X8_BLOCK_CACHE[drone_index] = ((first_half_steps, second_half_steps), ((block_start_x, block_start_y), (block_start_x + 2, block_start_y + 2)), tile_to_local_index, odd_tile_to_local_index, block_start_x, block_start_y)
-
-def mh_init_12(first_col):
+		for ox, oy, mv, pr in pts:
+			gx = bx0 + ox
+			gy = by0 + oy
+			t = (li, pr)
+			loc[gy][gx] = t
+			if pr:
+				loc_o[gy][gx] = t
+			dst.append((li, gx, gy, mv, pr))
+			li += 1
+	MIXED_8X8_BLOCK_CACHE[di] = ((s0, s1), ((bx0, by0), (bx0 + 2, by0 + 2)), loc, loc_o, bx0, by0)
+def mh_init_12(c0):
 	global NONE_37_TILE_TEMPLATE
 	global ZERO_37_TILE_TEMPLATE
 	global ROW_PARITY_12X12_EVEN
 	global ROW_PARITY_12X12_ODD
 	if not ROW_PARITY_12X12_EVEN:
-		even_pair_template = ((0, 0), (0, 1))
-		odd_pair_template = ((0, 1), (0, 0))
-		even_quad_template = even_pair_template + even_pair_template
-		odd_quad_template = odd_pair_template + odd_pair_template
-		ROW_PARITY_12X12_EVEN = even_quad_template + even_quad_template + even_quad_template
-		ROW_PARITY_12X12_ODD = odd_quad_template + odd_quad_template + odd_quad_template
-		four_nones = (None, None, None, None)
-		sixteen_nones = four_nones + four_nones + four_nones + four_nones
-		NONE_37_TILE_TEMPLATE = (True,) + sixteen_nones + sixteen_nones + four_nones
-		four_zeros = (0, 0, 0, 0)
-		sixteen_zeros = four_zeros + four_zeros + four_zeros + four_zeros
-		ZERO_37_TILE_TEMPLATE = (0,) + sixteen_zeros + sixteen_zeros + four_zeros
-	second_col = first_col + 1
-	third_col = first_col + 2
-	first_col_parity = first_col % 2
-	other_col_parity = 1 - first_col_parity
-	tile_to_local_index = [ROW_PARITY_12X12_EVEN, ROW_PARITY_12X12_ODD, ROW_PARITY_12X12_EVEN, ROW_PARITY_12X12_ODD, ROW_PARITY_12X12_EVEN, ROW_PARITY_12X12_ODD, ROW_PARITY_12X12_EVEN, ROW_PARITY_12X12_ODD, ROW_PARITY_12X12_EVEN, ROW_PARITY_12X12_ODD, ROW_PARITY_12X12_EVEN, ROW_PARITY_12X12_ODD]
-	first_col_map = list(tile_to_local_index[first_col])
-	second_col_map = list(tile_to_local_index[second_col])
-	third_col_map = list(tile_to_local_index[third_col])
-	tile_to_local_index[first_col] = first_col_map
-	tile_to_local_index[second_col] = second_col_map
-	tile_to_local_index[third_col] = third_col_map
-	local_index = 1
-	segment_one_steps = []
-	for row_y in range(11):
-		tile_parity = (row_y + first_col_parity) % 2
-		first_col_map[row_y] = (local_index, tile_parity)
-		segment_one_steps.append((local_index, North, tile_parity))
-		local_index += 1
-	first_col_map[11] = (local_index, other_col_parity)
-	segment_one_steps.append((local_index, East, other_col_parity))
-	local_index += 1
-	return_segments = ([], [])
-	for return_segment_index, segment_rows in ((0, (11, 9, 7)), (1, (5, 3, 1))):
-		active_return_segment = return_segments[return_segment_index]
-		for top_row_y in segment_rows:
-			second_col_map[top_row_y] = (local_index, first_col_parity)
-			active_return_segment.append((local_index, East, first_col_parity))
-			local_index += 1
-			third_col_map[top_row_y] = (local_index, other_col_parity)
-			active_return_segment.append((local_index, South, other_col_parity))
-			local_index += 1
-			lower_row_y = top_row_y - 1
-			third_col_map[lower_row_y] = (local_index, first_col_parity)
-			active_return_segment.append((local_index, West, first_col_parity))
-			local_index += 1
-			second_col_map[lower_row_y] = (local_index, other_col_parity)
-			active_return_segment.append((local_index, South, other_col_parity))
-			local_index += 1
-	return_segments[1][11] = (36, West, other_col_parity)
-	MIXED_12X12_STRIP_CACHE[first_col] = ((segment_one_steps, return_segments[0], return_segments[1]), ((first_col, 0), (second_col, 11), (second_col, 5)), tile_to_local_index)
-
+		ab = ((0, 0), (0, 1))
+		ba = ((0, 1), (0, 0))
+		ab4 = ab + ab
+		ba4 = ba + ba
+		ROW_PARITY_12X12_EVEN = ab4 + ab4 + ab4
+		ROW_PARITY_12X12_ODD = ba4 + ba4 + ba4
+		n4 = (None, None, None, None)
+		n16 = n4 + n4 + n4 + n4
+		NONE_37_TILE_TEMPLATE = (True,) + n16 + n16 + n4
+		z4 = (0, 0, 0, 0)
+		z16 = z4 + z4 + z4 + z4
+		ZERO_37_TILE_TEMPLATE = (0,) + z16 + z16 + z4
+	c1 = c0 + 1
+	c2 = c0 + 2
+	p0 = c0 % 2
+	p1 = 1 - p0
+	loc = [ROW_PARITY_12X12_EVEN, ROW_PARITY_12X12_ODD, ROW_PARITY_12X12_EVEN, ROW_PARITY_12X12_ODD, ROW_PARITY_12X12_EVEN, ROW_PARITY_12X12_ODD, ROW_PARITY_12X12_EVEN, ROW_PARITY_12X12_ODD, ROW_PARITY_12X12_EVEN, ROW_PARITY_12X12_ODD, ROW_PARITY_12X12_EVEN, ROW_PARITY_12X12_ODD]
+	col0 = list(loc[c0])
+	col1 = list(loc[c1])
+	col2 = list(loc[c2])
+	loc[c0] = col0
+	loc[c1] = col1
+	loc[c2] = col2
+	li = 1
+	s0 = []
+	for y in (0, 2, 4, 6, 8):
+		col0[y] = (li, p0)
+		s0.append((li, North, p0))
+		li += 1
+		col0[y + 1] = (li, p1)
+		s0.append((li, North, p1))
+		li += 1
+	col0[10] = (11, p0)
+	s0.append((11, North, p0))
+	col0[11] = (12, p1)
+	s0.append((12, East, p1))
+	li = 13
+	s12 = ([], [])
+	for si, rs in ((0, (11, 9, 7)), (1, (5, 3, 1))):
+		sd = s12[si]
+		for r in rs:
+			col1[r] = (li, p0)
+			sd.append((li, East, p0))
+			li += 1
+			col2[r] = (li, p1)
+			sd.append((li, South, p1))
+			li += 1
+			r1 = r - 1
+			col2[r1] = (li, p0)
+			sd.append((li, West, p0))
+			li += 1
+			col1[r1] = (li, p1)
+			sd.append((li, South, p1))
+			li += 1
+	s12[1][11] = (36, West, p1)
+	MIXED_12X12_STRIP_CACHE[c0] = ((s0, s12[0], s12[1]), ((c0, 0), (c1, 11), (c1, 5)), loc)
 REROLL_TWO_TRIES_TUPLE = (1, 0)
 def mh_wat(water_target):
 	tile_water = get_water()
@@ -2949,7 +2970,6 @@ def mh_wat(water_target):
 				use_item(ITEM_WATER)
 			elif tile_water < TREE_MIN_WATER_LEVEL:
 				use_item(ITEM_WATER)
-
 def mh_pt(tree_yield):
 	global PENDING_WOOD_RESERVE
 	if plant(ENTITY_TREE):
@@ -2957,7 +2977,6 @@ def mh_pt(tree_yield):
 		mh_wat(0.3)
 		return True
 	return False
-
 def mh_pc(carrot_yield, carrot_water_target):
 	global PENDING_CARROT_RESERVE
 	if get_ground_type() != GROUND_SOIL:
@@ -2967,1390 +2986,1431 @@ def mh_pc(carrot_yield, carrot_water_target):
 		mh_wat(carrot_water_target)
 		return True
 	return False
-
-def mh_s2_tc(segment_pairs, ready_segment_count, segment_count, check_single_goal, first_goal_item, first_goal_amount, tree_yield, carrot_yield, carrot_water_target):
+def mh_s2_tc_nc(seg, s2_t, y_tree, y_car, wc_c):
 	global PENDING_WOOD_RESERVE
 	global PENDING_CARROT_RESERVE
-	if ready_segment_count > segment_count:
-		if check_single_goal:
-			for tree_to_carrot_dir, carrot_to_tree_dir in segment_pairs:
+	for m0, m1 in seg:
+		if can_harvest():
+			harvest()
+			plant(ENTITY_TREE)
+			PENDING_WOOD_RESERVE += y_tree
+			mh_wat(0.3)
+		move(m0)
+		if can_harvest():
+			harvest()
+			if plant(ENTITY_CARROT):
+				PENDING_CARROT_RESERVE += y_car
+				mh_wat(wc_c)
+			else:
+				s2_t = 1
+		move(m1)
+	return s2_t
+def mh_s2_tc(seg, s2_t, m, chk1, g0, v0, y_tree, y_car, wc_c):
+	global PENDING_WOOD_RESERVE
+	global PENDING_CARROT_RESERVE
+	if s2_t > m:
+		if chk1:
+			for m0, m1 in seg:
 				if can_harvest():
 					harvest()
 					plant(ENTITY_TREE)
-					PENDING_WOOD_RESERVE += tree_yield
+					PENDING_WOOD_RESERVE += y_tree
 					mh_wat(0.3)
-				move(tree_to_carrot_dir)
+				move(m0)
 				if can_harvest():
 					harvest()
-					if num_items(first_goal_item) >= first_goal_amount:
+					if num_items(g0) >= v0:
 						return 0
 					if plant(ENTITY_CARROT):
-						PENDING_CARROT_RESERVE += carrot_yield
-						mh_wat(carrot_water_target)
+						PENDING_CARROT_RESERVE += y_car
+						mh_wat(wc_c)
 					else:
-						ready_segment_count = 1
-				move(carrot_to_tree_dir)
-		else:
-			for tree_to_carrot_dir, carrot_to_tree_dir in segment_pairs:
-				if can_harvest():
-					harvest()
-					plant(ENTITY_TREE)
-					PENDING_WOOD_RESERVE += tree_yield
-					tile_water = get_water()
-					if tile_water < 0.3:
-						water_stock = num_items(ITEM_WATER)
-						if water_stock:
-							if water_stock >= 4:
-								use_item(ITEM_WATER)
-							elif tile_water < TREE_MIN_WATER_LEVEL:
-								use_item(ITEM_WATER)
-				move(tree_to_carrot_dir)
-				if can_harvest():
-					harvest()
-					if plant(ENTITY_CARROT):
-						PENDING_CARROT_RESERVE += carrot_yield
-						tile_water = get_water()
-						if tile_water < carrot_water_target:
-							water_stock = num_items(ITEM_WATER)
-							if water_stock:
-								if water_stock >= 4:
-									use_item(ITEM_WATER)
-								elif tile_water < TREE_MIN_WATER_LEVEL:
-									use_item(ITEM_WATER)
-					else:
-						ready_segment_count = 1
-				move(carrot_to_tree_dir)
-		return ready_segment_count
-	segment_all_ready = True
-	for tree_to_carrot_dir, carrot_to_tree_dir in segment_pairs:
+						s2_t = 1
+				move(m1)
+			return s2_t
+		return mh_s2_tc_nc(seg, s2_t, y_tree, y_car, wc_c)
+	seg_ok = True
+	for m0, m1 in seg:
 		if can_harvest():
 			harvest()
-			if not mh_pt(tree_yield):
-				segment_all_ready = False
+			if not mh_pt(y_tree):
+				seg_ok = False
 		else:
-			tile_crop = get_entity_type()
-			if tile_crop != ENTITY_TREE:
-				if not tile_crop or tile_crop == ENTITY_GRASS:
-					if not mh_pt(tree_yield):
-						segment_all_ready = False
+			e = get_entity_type()
+			if e != ENTITY_TREE:
+				if not e or e == ENTITY_GRASS:
+					if not mh_pt(y_tree):
+						seg_ok = False
 				else:
-					segment_all_ready = False
-		move(tree_to_carrot_dir)
+					seg_ok = False
+		move(m0)
 		if can_harvest():
 			harvest()
-			if check_single_goal:
-				if num_items(first_goal_item) >= first_goal_amount:
+			if chk1:
+				if num_items(g0) >= v0:
 					return 0
-			if not mh_pc(carrot_yield, carrot_water_target):
-				segment_all_ready = False
+			if not mh_pc(y_car, wc_c):
+				seg_ok = False
 		else:
-			tile_crop = get_entity_type()
-			if tile_crop != ENTITY_CARROT:
-				if not tile_crop or tile_crop == ENTITY_GRASS:
-					if not mh_pc(carrot_yield, carrot_water_target):
-						segment_all_ready = False
+			e = get_entity_type()
+			if e != ENTITY_CARROT:
+				if not e or e == ENTITY_GRASS:
+					if not mh_pc(y_car, wc_c):
+						seg_ok = False
 				else:
-					segment_all_ready = False
-		move(carrot_to_tree_dir)
-	if segment_all_ready:
-		return ready_segment_count + 1
+					seg_ok = False
+		move(m1)
+	if seg_ok:
+		return s2_t + 1
 	return 1
-
-def mh_upd(loop_until_done, goal_count, has_plan_index, first_goal_item, prefarm_carrot_goal, farm_size, polyculture_mode, wood_cutoff_offset, is_12x12_four_drones, current_unlock, current_unlock_level, has_paired_segments):
-	protect_hay_stock = COMPANION_REQUESTS and GOAL_WOOD_NOW >= 100000 and GOAL_CARROT_NOW == 0
-	stop_on_single_goal = loop_until_done and goal_count == 1 and not has_plan_index
-	single_goal_is_carrots = stop_on_single_goal and first_goal_item == ITEM_CARROT
-	carrot_water_threshold = 0.25
-	if first_goal_item == ITEM_WOOD:
-		carrot_water_threshold = 0.15
-	allow_8x8_pumpkin_preplant = prefarm_carrot_goal > 100 and farm_size == 8 and num_unlocked(UNLOCK_PUMPKINS) == 2
-	pumpkin_preplant_carrot_min = prefarm_carrot_goal - 100
-	should_read_hay = NEEDS_ANY_HAY or NEEDS_ANY_CARROTS or protect_hay_stock
-	tree_water_min_stock = 10
-	if num_unlocked(Unlocks.Watering) < 6:
-		tree_water_min_stock = 2
-	hay_lookahead_reciprocal = 0.0
+def mh_upd(lp, gn, has_pi, g0, pf_v, n, fm, wc_off, is12_4, u0, u0_lvl, has_s2):
+	hy_chk = False
+	if COMPANION_REQUESTS:
+		if GOAL_WOOD_NOW >= 100000:
+			if not GOAL_CARROT_NOW:
+				hy_chk = True
+	chk1 = False
+	chk1_c = False
+	if lp:
+		if not has_pi:
+			if gn == 1:
+				chk1 = True
+				chk1_c = g0 == ITEM_CARROT
+	wc_c = 0.25
+	if g0 == ITEM_WOOD:
+		wc_c = 0.15
+	pk8_ok = False
+	if pf_v > 100:
+		if n == 8:
+			if num_unlocked(UNLOCK_PUMPKINS) == 2:
+				pk8_ok = True
+	pf_v_100 = pf_v - 100
+	need_h = NEEDS_ANY_HAY or NEEDS_ANY_CARROTS or hy_chk
+	tw_iw = 10
+	if fm:
+		if num_unlocked(Unlocks.Watering) < 6:
+			tw_iw = 2
+	i1 = 0.0
 	if GOAL_HAY_LOOKAHEAD:
-		hay_lookahead_reciprocal = 1.0 / GOAL_HAY_LOOKAHEAD
-	hay_combined_reciprocal = 0.0
+		i1 = 1.0 / GOAL_HAY_LOOKAHEAD
+	i01 = 0.0
 	if GOAL_HAY_NOW:
-		hay_combined_reciprocal = 1.0 / GOAL_HAY_NOW + hay_lookahead_reciprocal
-	wood_lookahead_reciprocal = 0.0
+		i01 = 1.0 / GOAL_HAY_NOW + i1
+	i3 = 0.0
 	if GOAL_WOOD_LOOKAHEAD:
-		wood_lookahead_reciprocal = 1.0 / GOAL_WOOD_LOOKAHEAD
-	wood_combined_reciprocal = 0.0
+		i3 = 1.0 / GOAL_WOOD_LOOKAHEAD
+	i23 = 0.0
 	if GOAL_WOOD_NOW:
-		wood_combined_reciprocal = 1.0 / GOAL_WOOD_NOW + wood_lookahead_reciprocal
-	carrot_lookahead_reciprocal = 0.0
+		i23 = 1.0 / GOAL_WOOD_NOW + i3
+	i7 = 0.0
 	if GOAL_CARROT_LOOKAHEAD:
-		carrot_lookahead_reciprocal = 1.0 / GOAL_CARROT_LOOKAHEAD
-	carrot_combined_reciprocal = 0.0
+		i7 = 1.0 / GOAL_CARROT_LOOKAHEAD
+	i67 = 0.0
 	if GOAL_CARROT_NOW:
-		carrot_combined_reciprocal = 1.0 / GOAL_CARROT_NOW + carrot_lookahead_reciprocal
-	hay_target_limit = GOAL_HAY_NOW
-	if HAY_EARLY_STOP_LIMIT and HAY_EARLY_STOP_LIMIT < hay_target_limit:
-		hay_target_limit = HAY_EARLY_STOP_LIMIT
-	wood_cutoff_limit = 999999999
-	if polyculture_mode and WOOD_EARLY_STOP_LIMIT:
-		wood_cutoff_limit = WOOD_EARLY_STOP_LIMIT + wood_cutoff_offset
-	preplant_12x12_prefarm = is_12x12_four_drones and prefarm_carrot_goal >= 1000
-	preplant_12x12_pumpkin_5 = is_12x12_four_drones and current_unlock == UNLOCK_PUMPKINS and current_unlock_level == 5
-	allow_12x12_pumpkin_preplant = preplant_12x12_prefarm or preplant_12x12_pumpkin_5
-	companion_skip_carrot_min = prefarm_carrot_goal - 1500
-	needs_carrots_now = GOAL_CARROT_NOW > 0
-	fast_tree_carrot_mode = has_paired_segments and (not single_goal_is_carrots) and (not GOAL_HAY_NOW) and (not GOAL_CARROT_NOW) and GOAL_WOOD_NOW > 0 and GOAL_CARROT_LOOKAHEAD > 0 and (GOAL_WOOD_LOOKAHEAD == 0 or GOAL_WOOD_LOOKAHEAD >= GOAL_WOOD_NOW)
-	min_hay_for_tree_carrot = CARROT_SEED_HAY_COST
-	if GOAL_HAY_LOOKAHEAD > min_hay_for_tree_carrot:
-		min_hay_for_tree_carrot = GOAL_HAY_LOOKAHEAD
-	return (protect_hay_stock, stop_on_single_goal, single_goal_is_carrots, carrot_water_threshold, allow_8x8_pumpkin_preplant, pumpkin_preplant_carrot_min, should_read_hay, tree_water_min_stock, hay_lookahead_reciprocal, hay_combined_reciprocal, wood_lookahead_reciprocal, wood_combined_reciprocal, carrot_lookahead_reciprocal, carrot_combined_reciprocal, hay_target_limit, wood_cutoff_limit, preplant_12x12_prefarm, allow_12x12_pumpkin_preplant, companion_skip_carrot_min, needs_carrots_now, fast_tree_carrot_mode, min_hay_for_tree_carrot)
-
-def mixed_ham(assigned_cols, segment_count, farm_size, segment_index, loop_until_done, target_items, polyculture_mode, plan_index, drone_index=0, total_drones=1):
+		i67 = 1.0 / GOAL_CARROT_NOW + i7
+	h_lim = GOAL_HAY_NOW
+	if HAY_EARLY_STOP_LIMIT:
+		if HAY_EARLY_STOP_LIMIT < h_lim:
+			h_lim = HAY_EARLY_STOP_LIMIT
+	w_cut_lim = 999999999
+	if fm:
+		if WOOD_EARLY_STOP_LIMIT:
+			w_cut_lim = WOOD_EARLY_STOP_LIMIT + wc_off
+	pk12_a = False
+	pk12_any = False
+	if is12_4:
+		if pf_v >= 1000:
+			pk12_a = True
+			pk12_any = True
+		elif u0 == UNLOCK_PUMPKINS:
+			if u0_lvl == 5:
+				pk12_any = True
+	pf_v_m = pf_v - 1500
+	nv6_pos = GOAL_CARROT_NOW > 0
+	f_tc = False
+	if has_s2:
+		if not chk1:
+			if not GOAL_HAY_NOW:
+				if not GOAL_CARROT_NOW:
+					if GOAL_WOOD_NOW > 0:
+						if GOAL_CARROT_LOOKAHEAD > 0:
+							if not GOAL_WOOD_LOOKAHEAD or GOAL_WOOD_LOOKAHEAD >= GOAL_WOOD_NOW:
+								f_tc = True
+	h_min = CARROT_SEED_HAY_COST
+	if GOAL_HAY_LOOKAHEAD > h_min:
+		h_min = GOAL_HAY_LOOKAHEAD
+	return (hy_chk, chk1, chk1_c, wc_c, pk8_ok, pf_v_100, need_h, tw_iw, i1, i01, i3, i23, i7, i67, h_lim, w_cut_lim, pk12_a, pk12_any, pf_v_m, nv6_pos, f_tc, h_min)
+def mh_kp(idx, req, reqc, wt):
+	rc = req[idx]
+	if not wt[rc]:
+		wt[rc] = reqc[idx]
+def mh_wat2(thr, lim):
+	wv = get_water()
+	if wv < thr:
+		iw = num_items(ITEM_WATER)
+		if iw:
+			if iw >= lim:
+				use_item(ITEM_WATER)
+			elif wv < MIXED_CROP_MIN_WATER:
+				use_item(ITEM_WATER)
+def mh_wat1():
+	if get_water() < MIXED_CROP_MIN_WATER:
+		if num_items(ITEM_WATER):
+			use_item(ITEM_WATER)
+def mh_g10():
+	for rr in LOOP_RANGE_10:
+		cmp = get_companion()
+		if not cmp:
+			break
+		cc, (cx, cy) = cmp
+		if cc == ENTITY_TREE:
+			if not (cx + cy) % 2:
+				break
+		plant(ENTITY_GRASS)
+def mh_done(gn, g0, v0, g1, v1, goal):
+	if gn == 1:
+		return num_items(g0) >= v0
+	if gn == 2:
+		return num_items(g0) >= v0 and num_items(g1) >= v1
+	for it in goal:
+		if num_items(it) < goal[it]:
+			return False
+	return True
+def mh_goal(uc):
+	gn = 0
+	g0 = None
+	v0 = 0
+	g1 = None
+	v1 = 0
+	for it in uc:
+		if not gn:
+			g0 = it
+			v0 = uc[it]
+		elif gn == 1:
+			g1 = it
+			v1 = uc[it]
+		gn += 1
+	return (gn, g0, v0, g1, v1)
+def mixed_ham(cl, m, n, k, lp, goal, fm, pi, di=0, dd=1):
 	global PENDING_WOOD_RESERVE
 	global PENDING_CARROT_RESERVE
-	use_4x4_block = polyculture_mode and total_drones == 4 and farm_size == 8
-	paired_route_segments = None
-	flat_paired_segments = None
-	if use_4x4_block:
-		if drone_index not in MIXED_8X8_BLOCK_CACHE:
-			mh_init_8(drone_index)
-		route_segments, segment_starts, tile_to_local_index, odd_tile_to_local_index, block_start_x, block_start_y = MIXED_8X8_BLOCK_CACHE[drone_index]
-		segment_count = 2
-		if segment_index >= 2:
-			segment_index = 0
-	elif not polyculture_mode and segment_count == 3 and farm_size == 6:
-		start_col_or_need = assigned_cols[0]
-		if not start_col_or_need % 2:
-			paired_route_segments = (
-				((North, North), (North, North), (North, East)),
-				((East, South), (West, South), (East, South)),
-				((West, South), (East, South), (West, West)),
+	use_blk = fm and dd == 4 and n == 8
+	segs2 = None
+	segs2_f = None
+	if use_blk:
+		if di not in MIXED_8X8_BLOCK_CACHE:
+			mh_init_8(di)
+		segs, starts, loc, loc_o, bx0, by0 = MIXED_8X8_BLOCK_CACHE[di]
+		m = 2
+		if k >= 2:
+			k = 0
+	elif not fm and m == 3 and n == 6:
+		c0 = cl[0]
+		if not c0 % 2:
+			segs2 = (
+			 ((North, North), (North, North), (North, East)),
+			 ((East, South), (West, South), (East, South)),
+			 ((West, South), (East, South), (West, West)),
 			)
-			segment_starts = ((start_col_or_need, 0), (start_col_or_need + 1, 5), (start_col_or_need + 2, 2))
+			starts = ((c0, 0), (c0 + 1, 5), (c0 + 2, 2))
 		else:
-			paired_route_segments = (
-				((North, North), (North, North), (East, East)),
-				((South, West), (South, East), (South, West)),
-				((South, East), (South, West), (West, North)),
+			segs2 = (
+			 ((North, North), (North, North), (East, East)),
+			 ((South, West), (South, East), (South, West)),
+			 ((South, East), (South, West), (West, North)),
 			)
-			segment_starts = ((start_col_or_need, 1), (start_col_or_need + 2, 5), (start_col_or_need + 1, 2))
-	elif not polyculture_mode and segment_count == 2 and farm_size == 8:
-		start_col_or_need = assigned_cols[0]
-		paired_route_segments = (
-			((North, North), (North, North), (North, North), (North, East)),
-			((South, South), (South, South), (South, South), (South, West)),
+			starts = ((c0, 1), (c0 + 2, 5), (c0 + 1, 2))
+	elif not fm and m == 2 and n == 8:
+		c0 = cl[0]
+		segs2 = (
+		 ((North, North), (North, North), (North, North), (North, East)),
+		 ((South, South), (South, South), (South, South), (South, West)),
 		)
-		segment_starts = ((start_col_or_need, 0), (start_col_or_need + 1, 7))
-	elif polyculture_mode and segment_count == 3 and farm_size == 12:
-		start_col_or_need = assigned_cols[0]
-		if start_col_or_need not in MIXED_12X12_STRIP_CACHE:
-			mh_init_12(start_col_or_need)
-		route_segments, segment_starts, tile_to_local_index = MIXED_12X12_STRIP_CACHE[start_col_or_need]
+		starts = ((c0, 0), (c0 + 1, 7))
+	elif fm and m == 3 and n == 12:
+		c0 = cl[0]
+		if c0 not in MIXED_12X12_STRIP_CACHE:
+			mh_init_12(c0)
+		segs, starts, loc = MIXED_12X12_STRIP_CACHE[c0]
 	else:
-		start_col_or_need = assigned_cols[0]
-		route_cache_key = (farm_size, start_col_or_need, segment_count, polyculture_mode)
-		if route_cache_key in MIXED_GRID_ROUTE_CACHE:
-			route_segments, segment_starts, tile_to_local_index = MIXED_GRID_ROUTE_CACHE[route_cache_key]
+		c0 = cl[0]
+		gk = (n, c0, m, fm)
+		if gk in MIXED_GRID_ROUTE_CACHE:
+			segs, starts, loc = MIXED_GRID_ROUTE_CACHE[gk]
 		else:
-			loop_x_coords = []
-			loop_y_coords = []
-			for row_y in range(farm_size):
-				loop_x_coords.append(start_col_or_need)
-				loop_y_coords.append(row_y)
-			for reverse_row_y in range(farm_size - 1, -1, -1):
-				if (farm_size - 1 - reverse_row_y) % 2 == 0:
-					for col_x in range(start_col_or_need + 1, start_col_or_need + segment_count):
-						loop_x_coords.append(col_x)
-						loop_y_coords.append(reverse_row_y)
+			px = []
+			py = []
+			for y in range(n):
+				px.append(c0)
+				py.append(y)
+			for r in range(n - 1, -1, -1):
+				if (n - 1 - r) % 2 == 0:
+					for x in range(c0 + 1, c0 + m):
+						px.append(x)
+						py.append(r)
 				else:
-					for col_x in range(start_col_or_need + segment_count - 1, start_col_or_need, -1):
-						loop_x_coords.append(col_x)
-						loop_y_coords.append(reverse_row_y)
-			total_loop_tiles = segment_count * farm_size
-			route_segments = []
-			segment_starts = []
-			for build_segment_index in range(segment_count):
-				segment_steps = []
-				segment_start_step = build_segment_index * farm_size
-				segment_starts.append((loop_x_coords[segment_start_step], loop_y_coords[segment_start_step]))
-				for step_index in range(segment_start_step, segment_start_step + farm_size):
-					next_step_index = (step_index + 1) % total_loop_tiles
-					step_x = loop_x_coords[step_index]
-					step_y = loop_y_coords[step_index]
-					if loop_x_coords[next_step_index] > step_x:
-						move_dir = East
-					elif loop_x_coords[next_step_index] < step_x:
-						move_dir = West
-					elif loop_y_coords[next_step_index] > step_y:
-						move_dir = North
+					for x in range(c0 + m - 1, c0, -1):
+						px.append(x)
+						py.append(r)
+			N = m * n
+			segs = []
+			starts = []
+			for kk in range(m):
+				seg = []
+				t0 = kk * n
+				starts.append((px[t0], py[t0]))
+				for q in range(t0, t0 + n):
+					u = (q + 1) % N
+					qx = px[q]
+					qy = py[q]
+					if px[u] > qx:
+						mv = East
+					elif px[u] < qx:
+						mv = West
+					elif py[u] > qy:
+						mv = North
 					else:
-						move_dir = South
-					segment_steps.append((step_x + step_y * farm_size + 1, move_dir, (step_x + step_y) % 2))
-				route_segments.append(segment_steps)
-			tile_to_local_index = None
-			if polyculture_mode:
-				tile_to_local_index = []
-				for grid_x in range(farm_size):
-					tile_col_map = []
-					for grid_y in range(farm_size):
-						if start_col_or_need <= grid_x < start_col_or_need + segment_count:
-							tile_col_map.append((grid_x + grid_y * farm_size + 1, (grid_x + grid_y) % 2))
+						mv = South
+					seg.append((qx + qy * n + 1, mv, (qx + qy) % 2))
+				segs.append(seg)
+			loc = None
+			if fm:
+				loc = []
+				for loc_x in range(n):
+					col = []
+					for loc_y in range(n):
+						if c0 <= loc_x < c0 + m:
+							col.append((loc_x + loc_y * n + 1, (loc_x + loc_y) % 2))
 						else:
-							tile_col_map.append((0, (grid_x + grid_y) % 2))
-					tile_to_local_index.append(tile_col_map)
-			MIXED_GRID_ROUTE_CACHE[route_cache_key] = (route_segments, segment_starts, tile_to_local_index)
-	wood_cutoff_offset = 0
-	if polyculture_mode:
-		has_wide_zone = segment_count == 4 or use_4x4_block
-		if use_4x4_block:
-			wanted_crop_by_tile = list(NONE_17_TILE_TEMPLATE)
-			companion_tile_by_tile = list(ZERO_17_TILE_TEMPLATE)
-			companion_crop_by_tile = list(NONE_17_TILE_TEMPLATE)
-			needs_companion_detour = list(FALSE_17_TILE_TEMPLATE)
-		elif segment_count == 3 and farm_size == 12:
-			wood_cutoff_offset = (1 - drone_index) * 6000
-			wanted_crop_by_tile = list(NONE_37_TILE_TEMPLATE)
-			companion_tile_by_tile = list(ZERO_37_TILE_TEMPLATE)
-			companion_crop_by_tile = list(NONE_37_TILE_TEMPLATE)
+							col.append((0, (loc_x + loc_y) % 2))
+					loc.append(col)
+			MIXED_GRID_ROUTE_CACHE[gk] = (segs, starts, loc)
+	wc_off = 0
+	if fm:
+		m4 = m == 4 or use_blk
+		if use_blk:
+			wt = list(NONE_17_TILE_TEMPLATE)
+			req = list(ZERO_17_TILE_TEMPLATE)
+			reqc = list(NONE_17_TILE_TEMPLATE)
+			det = list(FALSE_17_TILE_TEMPLATE)
+		elif m == 3 and n == 12:
+			wc_off = (1 - di) * 6000
+			wt = list(NONE_37_TILE_TEMPLATE)
+			req = list(ZERO_37_TILE_TEMPLATE)
+			reqc = list(NONE_37_TILE_TEMPLATE)
 		else:
-			if farm_size == 12:
-				wood_cutoff_offset = (1 - drone_index) * 6000
-			total_farm_tiles = farm_size * farm_size + 1
-			wanted_crop_by_tile = [None]
-			companion_tile_by_tile = [0]
-			while len(wanted_crop_by_tile) < total_farm_tiles:
-				wanted_crop_by_tile += wanted_crop_by_tile
-				companion_tile_by_tile += companion_tile_by_tile
-			wanted_crop_by_tile[0] = True
-			companion_crop_by_tile = list(wanted_crop_by_tile)
-	carrot_yield = CROP_HARVEST_YIELDS[ENTITY_CARROT]
-	tree_yield = CROP_HARVEST_YIELDS[ENTITY_TREE]
-	bush_yield = CROP_HARVEST_YIELDS[ENTITY_BUSH]
-	current_unlock = None
-	current_unlock_level = 0
-	goal_count = 0
-	first_goal_item = None
-	first_goal_amount = 0
-	second_goal_item = None
-	second_goal_amount = 0
-	prefarm_carrot_goal = 0
-	plan_length = len(ACTIVE_UNLOCK_PLAN)
-	if plan_index >= 0:
-		while plan_index < plan_length and num_unlocked(ACTIVE_UNLOCK_PLAN[plan_index][0]) >= ACTIVE_UNLOCK_PLAN[plan_index][1]:
-			plan_index += 1
-		if plan_index < plan_length:
-			current_unlock, current_unlock_level = ACTIVE_UNLOCK_PLAN[plan_index]
-			unlock_cost = get_cost(current_unlock)
-			for item_type in unlock_cost:
-				if not goal_count:
-					first_goal_item = item_type
-					first_goal_amount = unlock_cost[item_type]
-				elif goal_count == 1:
-					second_goal_item = item_type
-					second_goal_amount = unlock_cost[item_type]
-				goal_count += 1
+			if n == 12:
+				wc_off = (1 - di) * 6000
+			nn = n * n + 1
+			wt = [None]
+			req = [0]
+			while len(wt) < nn:
+				wt += wt
+				req += req
+			wt[0] = True
+			reqc = list(wt)
+	y_car = CROP_HARVEST_YIELDS[ENTITY_CARROT]
+	y_tree = CROP_HARVEST_YIELDS[ENTITY_TREE]
+	y_bush = CROP_HARVEST_YIELDS[ENTITY_BUSH]
+	u0 = None
+	u0_lvl = 0
+	gn = 0
+	g0 = None
+	v0 = 0
+	g1 = None
+	v1 = 0
+	pf_v = 0
+	len_pp = len(ACTIVE_UNLOCK_PLAN)
+	if pi >= 0:
+		while pi < len_pp and num_unlocked(ACTIVE_UNLOCK_PLAN[pi][0]) >= ACTIVE_UNLOCK_PLAN[pi][1]:
+			pi += 1
+		if pi < len_pp:
+			u0, u0_lvl = ACTIVE_UNLOCK_PLAN[pi]
+			gn, g0, v0, g1, v1 = mh_goal(get_cost(u0))
 	else:
-		for item_type in target_items:
-			if not goal_count:
-				first_goal_item = item_type
-				first_goal_amount = target_items[item_type]
-			elif goal_count == 1:
-				second_goal_item = item_type
-				second_goal_amount = target_items[item_type]
-			goal_count += 1
-		if goal_count == 1 and first_goal_item == ITEM_CARROT and loop_until_done:
-			prefarm_carrot_goal = first_goal_amount
-	has_plan_index = loop_until_done and plan_index >= 0
-	if farm_size == 8 and total_drones == 2 and not polyculture_mode and current_unlock == UNLOCK_TREES:
-		start_col_or_need = assigned_cols[0]
-		grid_x = get_pos_x()
-		start_row_y = 3
-		if not start_col_or_need:
-			start_row_y = 7
-		go_n(grid_x, start_row_y, farm_size)
-		is_even_tile = (grid_x + start_row_y) % 2 == 0
-		for row_pass in (0, 1, 2):
-			for should_step_east in (1, 1, 1, 1, 1, 1, 1, 0):
-				current_entity = get_entity_type()
-				if current_entity:
+		gn, g0, v0, g1, v1 = mh_goal(goal)
+		if gn == 1 and g0 == ITEM_CARROT and lp:
+			pf_v = v0
+	has_pi = lp and pi >= 0
+	if n == 8 and dd == 2 and not fm and u0 == UNLOCK_TREES:
+		c0 = cl[0]
+		loc_x = get_pos_x()
+		y0 = 3
+		if not c0:
+			y0 = 7
+		go_n(loc_x, y0, n)
+		par = (loc_x + y0) % 2 == 0
+		for fc in (0, 1, 2):
+			for loc_s in (1, 1, 1, 1, 1, 1, 1, 0):
+				e = get_entity_type()
+				if e:
 					if can_harvest():
 						harvest()
-						if num_items(first_goal_item) >= first_goal_amount:
+						if num_items(g0) >= v0:
 							return (0, COMPANION_REQUESTS)
-					elif current_entity != ENTITY_GRASS:
+					elif e != ENTITY_GRASS:
 						harvest()
-				if is_even_tile:
+				if par:
 					plant(ENTITY_TREE)
 				else:
 					plant(ENTITY_BUSH)
-				if should_step_east:
+				if loc_s:
 					move(East)
-					is_even_tile = not is_even_tile
+					par = not par
 			move(North)
-			is_even_tile = not is_even_tile
-		if not start_col_or_need:
-			for should_step_east in (1, 1, 1, 1, 1, 1, 1, 1):
-				current_entity = get_entity_type()
-				if current_entity == ENTITY_GRASS:
+			par = not par
+		if not c0:
+			for loc_s in (1, 1, 1, 1, 1, 1, 1, 1):
+				e = get_entity_type()
+				if e == ENTITY_GRASS:
 					if can_harvest():
 						harvest()
-						if num_items(first_goal_item) >= first_goal_amount:
+						if num_items(g0) >= v0:
 							return (0, COMPANION_REQUESTS)
 				else:
-					if current_entity:
+					if e:
 						harvest()
-						if num_items(first_goal_item) >= first_goal_amount:
+						if num_items(g0) >= v0:
 							return (0, COMPANION_REQUESTS)
 					if get_ground_type() == GROUND_SOIL:
 						till()
 				move(East)
-		while num_items(first_goal_item) < first_goal_amount:
+		while num_items(g0) < v0:
 			harvest()
 			move(East)
 		return (0, COMPANION_REQUESTS)
-	go_n(segment_starts[segment_index][0], segment_starts[segment_index][1], farm_size)
-	x_move_table = FAST_MOVE_X_STEPS[farm_size]
-	y_move_table = FAST_MOVE_Y_STEPS[farm_size]
-	has_paired_segments = paired_route_segments != None
-	tree_carrot_ready_segments = 1
-	carrot_grass_ready_segments = 0
-	allow_pumpkin_preplant = 1
-	carrots_left_in_lap = 0
-	pending_speed_5 = farm_size == 6 and num_unlocked(Unlocks.Speed) == 4
-	is_12x12_four_drones = farm_size == 12 and total_drones == 4
-	segment_source = paired_route_segments
-	if not segment_source:
-		segment_source = route_segments
-	all_segment_entries = []
-	for entry_index in range(segment_count):
-		all_segment_entries.append((entry_index, (entry_index + 1) % segment_count, segment_source[entry_index]))
-	remaining_segment_entries = all_segment_entries
-	if segment_index:
-		remaining_segment_entries = all_segment_entries[segment_index:]
-	protect_hay_stock, stop_on_single_goal, single_goal_is_carrots, carrot_water_threshold, allow_8x8_pumpkin_preplant, pumpkin_preplant_carrot_min, should_read_hay, tree_water_min_stock, hay_lookahead_reciprocal, hay_combined_reciprocal, wood_lookahead_reciprocal, wood_combined_reciprocal, carrot_lookahead_reciprocal, carrot_combined_reciprocal, hay_target_limit, wood_cutoff_limit, preplant_12x12_prefarm, allow_12x12_pumpkin_preplant, companion_skip_carrot_min, needs_carrots_now, fast_tree_carrot_mode, min_hay_for_tree_carrot = mh_upd(loop_until_done, goal_count, has_plan_index, first_goal_item, prefarm_carrot_goal, farm_size, polyculture_mode, wood_cutoff_offset, is_12x12_four_drones, current_unlock, current_unlock_level, has_paired_segments)
+	go_n(starts[k][0], starts[k][1], n)
+	gx = FAST_MOVE_X_STEPS[n]
+	gy = FAST_MOVE_Y_STEPS[n]
+	has_s2 = segs2 != None
+	s2_t = 1
+	s2_cg = 0
+	pk_c = 1
+	pk_lap = 0
+	s5 = n == 6 and num_unlocked(Unlocks.Speed) == 4
+	is12_4 = n == 12 and dd == 4
+	ks_src = segs2
+	if not ks_src:
+		ks_src = segs
+	ks_full = []
+	for qi in range(m):
+		ks_full.append((qi, (qi + 1) % m, ks_src[qi]))
+	ks = ks_full
+	at_0 = True
+	if k:
+		ks = ks_full[k:]
+		at_0 = False
+	hy_chk, chk1, chk1_c, wc_c, pk8_ok, pf_v_100, need_h, tw_iw, i1, i01, i3, i23, i7, i67, h_lim, w_cut_lim, pk12_a, pk12_any, pf_v_m, nv6_pos, f_tc, h_min = mh_upd(lp, gn, has_pi, g0, pf_v, n, fm, wc_off, is12_4, u0, u0_lvl, has_s2)
+	f_tc_go = f_tc and has_pi and gn == 1
 	while True:
-		ran_hay_burst = False
-		for segment_index, next_segment_index, current_segment_steps in remaining_segment_entries:
-			if polyculture_mode:
-				even_crop = ENTITY_GRASS
-				odd_crop = ENTITY_GRASS
-				hay_stock = 0
-				if should_read_hay:
-					hay_stock = num_items(ITEM_HAY)
-				wood_stock = num_items(ITEM_WOOD)
-				carrot_seed_demand = 0
-				if needs_carrots_now:
-					effective_carrots = num_items(ITEM_CARROT) + PENDING_CARROT_RESERVE
-					if GOAL_CARROT_NOW > effective_carrots:
-						carrot_seed_demand = (GOAL_CARROT_NOW - effective_carrots) // 16
-				best_even_score = 0
-				if carrot_seed_demand:
-					start_col_or_need = GOAL_HAY_NOW
-					lookahead_need = GOAL_HAY_LOOKAHEAD
-					if HAY_EARLY_STOP_LIMIT:
-						if hay_stock >= HAY_EARLY_STOP_LIMIT:
-							start_col_or_need = 0
-					if hay_stock < CARROT_SEED_HAY_COST_X15:
-						if carrot_seed_demand < CARROT_SEED_HAY_COST_X25:
-							start_col_or_need += carrot_seed_demand
+		trig = False
+		did_b = False
+		if fm:
+			while True:
+				did_b = False
+				for k, nk, seg_k in ks:
+					ce = ENTITY_GRASS
+					co = ENTITY_GRASS
+					hay = 0
+					if need_h:
+						hay = num_items(ITEM_HAY)
+					wood = num_items(ITEM_WOOD)
+					sd = 0
+					if nv6_pos:
+						chv = num_items(ITEM_CARROT) + PENDING_CARROT_RESERVE
+						if GOAL_CARROT_NOW > chv:
+							sd = (GOAL_CARROT_NOW - chv) // 16
+					bs = 0
+					if sd:
+						c0 = GOAL_HAY_NOW
+						l0 = GOAL_HAY_LOOKAHEAD
+						if HAY_EARLY_STOP_LIMIT:
+							if hay >= HAY_EARLY_STOP_LIMIT:
+								c0 = 0
+						if hay < CARROT_SEED_HAY_COST_X15:
+							if sd < CARROT_SEED_HAY_COST_X25:
+								c0 += sd
+							else:
+								c0 += CARROT_SEED_HAY_COST_X25
 						else:
-							start_col_or_need += CARROT_SEED_HAY_COST_X25
+							l0 += sd
+						if c0 > hay:
+							bs = 11 - hay / c0
+						if l0 > hay:
+							bs += (l0 - hay) / l0
+						so = bs
+						hv = wood + PENDING_WOOD_RESERVE
+						c0 = GOAL_WOOD_NOW
+						l0 = GOAL_WOOD_LOOKAHEAD
+						if WOOD_EARLY_STOP_LIMIT:
+							if wood >= WOOD_EARLY_STOP_LIMIT:
+								c0 = 0
+						if wood < CARROT_SEED_WOOD_COST_X15:
+							if sd < CARROT_SEED_WOOD_COST_X25:
+								c0 += sd
+							else:
+								c0 += CARROT_SEED_WOOD_COST_X25
+						else:
+							l0 += sd
+						s = 0
+						if c0 > hv:
+							s = 11 - hv / c0
+						if l0 > hv:
+							s += (l0 - hv) / l0
+						if s > bs:
+							bs = s
+							ce = ENTITY_TREE
 					else:
-						lookahead_need += carrot_seed_demand
-					if start_col_or_need > hay_stock:
-						best_even_score = 11 - hay_stock / start_col_or_need
-					if lookahead_need > hay_stock:
-						best_even_score += (lookahead_need - hay_stock) / lookahead_need
-					best_odd_score = best_even_score
-					effective_stock = wood_stock + PENDING_WOOD_RESERVE
-					start_col_or_need = GOAL_WOOD_NOW
-					lookahead_need = GOAL_WOOD_LOOKAHEAD
-					if WOOD_EARLY_STOP_LIMIT:
-						if wood_stock >= WOOD_EARLY_STOP_LIMIT:
-							start_col_or_need = 0
-					if wood_stock < CARROT_SEED_WOOD_COST_X15:
-						if carrot_seed_demand < CARROT_SEED_WOOD_COST_X25:
-							start_col_or_need += carrot_seed_demand
-						else:
-							start_col_or_need += CARROT_SEED_WOOD_COST_X25
-					else:
-						lookahead_need += carrot_seed_demand
-					crop_score = 0
-					if start_col_or_need > effective_stock:
-						crop_score = 11 - effective_stock / start_col_or_need
-					if lookahead_need > effective_stock:
-						crop_score += (lookahead_need - effective_stock) / lookahead_need
-					if crop_score > best_even_score:
-						best_even_score = crop_score
-						even_crop = ENTITY_TREE
-				else:
-					if hay_stock < hay_target_limit:
-						best_even_score = 12 - hay_stock * hay_combined_reciprocal
-					elif hay_stock < GOAL_HAY_LOOKAHEAD:
-						best_even_score = 1 - hay_stock * hay_lookahead_reciprocal
-					best_odd_score = best_even_score
-					effective_stock = wood_stock + PENDING_WOOD_RESERVE
-					if effective_stock < GOAL_WOOD_NOW:
-						if wood_stock < wood_cutoff_limit:
-							crop_score = 12 - effective_stock * wood_combined_reciprocal
-						elif effective_stock < GOAL_WOOD_LOOKAHEAD:
-							crop_score = 1 - effective_stock * wood_lookahead_reciprocal
-						else:
-							crop_score = 0
-						if crop_score > best_even_score:
-							best_even_score = crop_score
-							even_crop = ENTITY_TREE
-					elif effective_stock < GOAL_WOOD_LOOKAHEAD:
-						crop_score = 1 - effective_stock * wood_lookahead_reciprocal
-						if crop_score > best_even_score:
-							best_even_score = crop_score
-							even_crop = ENTITY_TREE
-				if NEEDS_ANY_CARROTS:
-					if wood_stock >= CARROT_SEED_WOOD_COST:
-						if hay_stock >= CARROT_SEED_HAY_COST:
-							if GOAL_CARROT_NOW:
-								if GOAL_CARROT_NOW > effective_carrots:
-									crop_score = 12 - effective_carrots * carrot_combined_reciprocal
-								elif GOAL_CARROT_LOOKAHEAD > effective_carrots:
-									crop_score = 1 - effective_carrots * carrot_lookahead_reciprocal
+						if hay < h_lim:
+							bs = 12 - hay * i01
+						elif hay < GOAL_HAY_LOOKAHEAD:
+							bs = 1 - hay * i1
+						so = bs
+						hv = wood + PENDING_WOOD_RESERVE
+						if hv < GOAL_WOOD_NOW:
+							if wood < w_cut_lim:
+								s = 12 - hv * i23
+							elif hv < GOAL_WOOD_LOOKAHEAD:
+								s = 1 - hv * i3
+							else:
+								s = 0
+							if s > bs:
+								bs = s
+								ce = ENTITY_TREE
+						elif hv < GOAL_WOOD_LOOKAHEAD:
+							s = 1 - hv * i3
+							if s > bs:
+								bs = s
+								ce = ENTITY_TREE
+					if NEEDS_ANY_CARROTS:
+						if wood >= CARROT_SEED_WOOD_COST:
+							if hay >= CARROT_SEED_HAY_COST:
+								s = 0
+								if nv6_pos:
+									if GOAL_CARROT_NOW > chv:
+										s = 12 - chv * i67
+									elif GOAL_CARROT_LOOKAHEAD > chv:
+										s = 1 - chv * i7
 								else:
-									crop_score = 0
-							else:
-								effective_carrots = num_items(ITEM_CARROT) + PENDING_CARROT_RESERVE
-								if GOAL_CARROT_LOOKAHEAD > effective_carrots:
-									crop_score = 1 - effective_carrots * carrot_lookahead_reciprocal
-								else:
-									crop_score = 0
-							if crop_score > best_even_score:
-								even_crop = ENTITY_CARROT
-							if crop_score > best_odd_score:
-								odd_crop = ENTITY_CARROT
-				if protect_hay_stock:
-					if hay_stock < 3000:
-						odd_crop = ENTITY_GRASS
-				crop_by_parity = (even_crop, odd_crop)
-				odd_tile_wants_grass = odd_crop == ENTITY_GRASS
-				even_crop_is_tree = even_crop == ENTITY_TREE
-				if needs_carrots_now:
-					should_water_carrots = True
-				else:
-					should_water_carrots = not even_crop_is_tree
-				if use_4x4_block:
-					farming_grass_for_hay = False
-					if NEEDS_ANY_HAY:
-						farming_grass_for_hay = even_crop == ENTITY_GRASS
-					if farming_grass_for_hay:
-						if current_unlock == UNLOCK_TREES:
-							hay_square_moves = ((East, East), (North, North), (West, West), (South, South))
-							go_n(block_start_x + 1, block_start_y, 8)
-							for first_step_dir, second_step_dir in hay_square_moves:
-								current_entity = get_entity_type()
-								if current_entity:
-									if current_entity != ENTITY_GRASS:
-										harvest()
-								if get_ground_type() == GROUND_SOIL:
-									till()
-								for reroll_attempt in LOOP_RANGE_10:
-									companion_info = get_companion()
-									if not companion_info:
-										break
-									burst_companion_crop, (burst_companion_x, burst_companion_y) = companion_info
-									if burst_companion_crop == ENTITY_TREE:
-										if not (burst_companion_x + burst_companion_y) % 2:
-											break
-									plant(ENTITY_GRASS)
-								move(first_step_dir)
-								move(second_step_dir)
-							hay_burst_cap = first_goal_amount + 2000
-							while num_items(ITEM_HAY) < hay_burst_cap and num_unlocked(UNLOCK_TREES) < 5:
-								for first_step_dir, second_step_dir in hay_square_moves:
-									while not can_harvest():
-										if num_items(ITEM_HAY) >= hay_burst_cap or num_unlocked(UNLOCK_TREES) >= 5:
-											break
-									if num_items(ITEM_HAY) >= hay_burst_cap or num_unlocked(UNLOCK_TREES) >= 5:
-										break
-									harvest()
-									if num_items(ITEM_HAY) >= first_goal_amount:
-										if buy(UNLOCK_TREES):
-											break
-									if num_items(ITEM_HAY) >= hay_burst_cap:
-										break
-									for reroll_attempt in LOOP_RANGE_10:
-										companion_info = get_companion()
-										if not companion_info:
-											break
-										burst_companion_crop, (burst_companion_x, burst_companion_y) = companion_info
-										if burst_companion_crop == ENTITY_TREE:
-											if not (burst_companion_x + burst_companion_y) % 2:
-												break
-										plant(ENTITY_GRASS)
-									move(first_step_dir)
-									move(second_step_dir)
-							for reset_segment in route_segments:
-								for reset_tile_index, reset_tile_x, reset_tile_y, reset_move_dir, reset_tile_parity in reset_segment:
-									if not reset_tile_parity:
-										reset_companion_tile = companion_tile_by_tile[reset_tile_index]
-										if reset_companion_tile:
-											if companion_crop_by_tile[reset_tile_index] != ENTITY_GRASS:
-												if reset_companion_tile == 6 or reset_companion_tile == 8 or reset_companion_tile == 10 or reset_companion_tile == 14 or reset_companion_tile == 16:
-													needs_companion_detour[reset_tile_index] = True
-													companion_tile_by_tile[reset_tile_index] = 0
-									else:
-										wanted_crop_by_tile[reset_tile_index] = None
-							go_n(segment_starts[segment_index][0], segment_starts[segment_index][1], 8)
-							next_segment_index = segment_index
-							ran_hay_burst = True
-					if not ran_hay_burst:
-						if even_crop == ENTITY_CARROT:
-							planting_carrots = True
-						else:
-							planting_carrots = odd_crop == ENTITY_CARROT
-						for local_tile_index, tile_x, tile_y, move_dir, tile_parity in current_segment_steps:
-							wanted_crop = wanted_crop_by_tile[local_tile_index]
-							if can_harvest():
-								if needs_companion_detour[local_tile_index]:
-									needs_companion_detour[local_tile_index] = False
-									companion_info = get_companion()
-									if companion_info:
-										companion_crop, (companion_x, companion_y) = companion_info
-										delta_x = companion_x - tile_x
-										delta_y = companion_y - tile_y
-										if delta_x:
-											for detour_dir in x_move_table[delta_x]:
-												move(detour_dir)
-										if delta_y:
-											for detour_dir in y_move_table[delta_y]:
-												move(detour_dir)
-										companion_tile_entity = get_entity_type()
-										if companion_tile_entity != companion_crop:
-											can_plant_detour_crop = True
-											if companion_crop == ENTITY_TREE:
-												if (companion_x + companion_y) % 2:
-													can_plant_detour_crop = False
-											if can_plant_detour_crop:
-												if companion_tile_entity:
-													if companion_tile_entity != ENTITY_GRASS:
-														harvest()
-												if companion_crop == ENTITY_GRASS:
-													if get_ground_type() == GROUND_SOIL:
-														plant(ENTITY_GRASS)
-												elif companion_crop == ENTITY_CARROT:
-													if num_items(ITEM_WOOD) >= CARROT_SEED_WOOD_COST:
-														if num_items(ITEM_HAY) >= CARROT_SEED_HAY_COST:
-															if get_ground_type() != GROUND_SOIL:
-																till()
-															plant(ENTITY_CARROT)
-												else:
-													plant(companion_crop)
-										if delta_x:
-											for detour_dir in x_move_table[-delta_x]:
-												move(detour_dir)
-										if delta_y:
-											for detour_dir in y_move_table[-delta_y]:
-												move(detour_dir)
-								harvest()
-								if prefarm_carrot_goal:
-									if num_items(ITEM_CARROT) >= prefarm_carrot_goal:
-										return (segment_index, COMPANION_REQUESTS)
-							else:
-								current_entity = get_entity_type()
-								if current_entity:
-									if current_entity != ENTITY_GRASS:
-										keep_existing_crop = False
-										if not wanted_crop:
-											keep_existing_crop = True
-										elif wanted_crop == current_entity:
-											wanted_crop_by_tile[local_tile_index] = None
-											keep_existing_crop = True
-										elif current_entity == even_crop:
-											keep_existing_crop = True
-										if keep_existing_crop:
-											companion_local_index = companion_tile_by_tile[local_tile_index]
-											if not wanted_crop_by_tile[companion_local_index]:
-												wanted_crop_by_tile[companion_local_index] = companion_crop_by_tile[local_tile_index]
-											move(move_dir)
-											continue
-									harvest()
-									if prefarm_carrot_goal:
-										if num_items(ITEM_CARROT) >= prefarm_carrot_goal:
-											return (segment_index, COMPANION_REQUESTS)
-								if needs_companion_detour[local_tile_index]:
-									needs_companion_detour[local_tile_index] = False
-							if wanted_crop:
-								wanted_crop_by_tile[local_tile_index] = None
-								crop_to_plant = wanted_crop
-							else:
-								crop_to_plant = crop_by_parity[tile_parity]
-							if crop_to_plant == ENTITY_GRASS:
-								if get_ground_type() == GROUND_SOIL:
-									if odd_tile_wants_grass:
+									chv = num_items(ITEM_CARROT) + PENDING_CARROT_RESERVE
+									if GOAL_CARROT_LOOKAHEAD > chv:
+										s = 1 - chv * i7
+								if s > bs:
+									ce = ENTITY_CARROT
+								if s > so:
+									co = ENTITY_CARROT
+					if hy_chk:
+						if hay < 3000:
+							co = ENTITY_GRASS
+					cs = (ce, co)
+					co_g = co == ENTITY_GRASS
+					ce_t = ce == ENTITY_TREE
+					cw_ok = nv6_pos or not ce_t
+					if use_blk:
+						gr_q = False
+						if NEEDS_ANY_HAY:
+							gr_q = ce == ENTITY_GRASS
+						if gr_q:
+							if u0 == UNLOCK_TREES:
+								loc_m4 = ((East, East), (North, North), (West, West), (South, South))
+								go_n(bx0 + 1, by0, 8)
+								for d0, d1 in loc_m4:
+									e = get_entity_type()
+									if e:
+										if e != ENTITY_GRASS:
+											harvest()
+									if get_ground_type() == GROUND_SOIL:
 										till()
-									else:
-										plant(ENTITY_GRASS)
-								if farming_grass_for_hay:
-									for reroll_attempt in LOOP_RANGE_9:
-										companion_info = get_companion()
-										if not companion_info:
-											companion_tile_by_tile[local_tile_index] = 0
+									mh_g10()
+									move(d0)
+									move(d1)
+								v0_2k = v0 + 2000
+								while num_items(ITEM_HAY) < v0_2k and num_unlocked(UNLOCK_TREES) < 5:
+									for d0, d1 in loc_m4:
+										while not can_harvest():
+											if num_items(ITEM_HAY) >= v0_2k or num_unlocked(UNLOCK_TREES) >= 5:
+												break
+										if num_items(ITEM_HAY) >= v0_2k or num_unlocked(UNLOCK_TREES) >= 5:
 											break
-										companion_crop, (companion_x, companion_y) = companion_info
-										companion_slot, companion_parity = tile_to_local_index[companion_y][companion_x]
-										if companion_slot:
-											existing_wanted_crop = wanted_crop_by_tile[companion_slot]
-											if not existing_wanted_crop or existing_wanted_crop == companion_crop:
-												if not companion_parity or companion_crop != ENTITY_TREE:
-													wanted_crop_by_tile[companion_slot] = companion_crop
-													companion_tile_by_tile[local_tile_index] = companion_slot
-													companion_crop_by_tile[local_tile_index] = companion_crop
-													break
-										elif companion_crop == crop_by_parity[companion_parity]:
-											companion_tile_by_tile[local_tile_index] = 0
+										harvest()
+										if num_items(ITEM_HAY) >= v0:
+											if buy(UNLOCK_TREES):
+												break
+										if num_items(ITEM_HAY) >= v0_2k:
 											break
-										if not reroll_attempt:
-											companion_tile_by_tile[local_tile_index] = 0
-											break
-										plant(ENTITY_GRASS)
+										mh_g10()
+										move(d0)
+										move(d1)
+								for seg_s in segs:
+									for si, sx, sy, smv, spr in seg_s:
+										if not spr:
+											rs = req[si]
+											if rs:
+												if reqc[si] != ENTITY_GRASS:
+													if rs == 6 or rs == 8 or rs == 10 or rs == 14 or rs == 16:
+														det[si] = True
+														req[si] = 0
+										else:
+											wt[si] = None
+								go_n(starts[k][0], starts[k][1], 8)
+								nk = k
+								did_b = True
+						if not did_b:
+							car_q_all = ce == ENTITY_CARROT or co == ENTITY_CARROT
+							car_wat = cw_ok and car_q_all
+							for idx, ix, iy, mv, pr in seg_k:
+								wc = wt[idx]
+								if can_harvest():
+									if det[idx]:
+										det[idx] = False
+										cmp = get_companion()
+										if cmp:
+											cc, (cx, cy) = cmp
+											dx = cx - ix
+											dy = cy - iy
+											if dx:
+												for d in gx[dx]:
+													move(d)
+											if dy:
+												for d in gy[dy]:
+													move(d)
+											e2 = get_entity_type()
+											if e2 != cc:
+												if cc != ENTITY_TREE or not (cx + cy) % 2:
+													if e2:
+														if e2 != ENTITY_GRASS:
+															harvest()
+													if cc == ENTITY_GRASS:
+														if get_ground_type() == GROUND_SOIL:
+															plant(ENTITY_GRASS)
+													elif cc == ENTITY_CARROT:
+														if num_items(ITEM_WOOD) >= CARROT_SEED_WOOD_COST:
+															if num_items(ITEM_HAY) >= CARROT_SEED_HAY_COST:
+																if get_ground_type() != GROUND_SOIL:
+																	till()
+																plant(ENTITY_CARROT)
+													else:
+														plant(cc)
+											if dx:
+												for d in gx[-dx]:
+													move(d)
+											if dy:
+												for d in gy[-dy]:
+													move(d)
+									harvest()
+									if pf_v:
+										if num_items(ITEM_CARROT) >= pf_v:
+											return (k, COMPANION_REQUESTS)
 								else:
-									companion_tile_by_tile[local_tile_index] = 0
-							elif crop_to_plant == ENTITY_CARROT:
-								if get_ground_type() != GROUND_SOIL:
-									till()
-								if plant(ENTITY_CARROT):
-									PENDING_CARROT_RESERVE += carrot_yield
-									carrot_companion_matched = False
-									match_carrot_companion = planting_carrots
-									if not match_carrot_companion:
-										if not wanted_crop:
-											match_carrot_companion = True
-									if match_carrot_companion:
-										for reroll_attempt in REROLL_TWO_TRIES_TUPLE:
-											companion_info = get_companion()
-											if not companion_info:
-												companion_tile_by_tile[local_tile_index] = 0
-												break
-											companion_crop, (companion_x, companion_y) = companion_info
-											companion_slot, companion_parity = tile_to_local_index[companion_y][companion_x]
-											if companion_slot:
-												if not (companion_parity and companion_crop == ENTITY_TREE):
-													existing_wanted_crop = wanted_crop_by_tile[companion_slot]
-													if not existing_wanted_crop or existing_wanted_crop == companion_crop:
-														wanted_crop_by_tile[companion_slot] = companion_crop
-														companion_tile_by_tile[local_tile_index] = companion_slot
-														companion_crop_by_tile[local_tile_index] = companion_crop
-														carrot_companion_matched = True
-														break
-											if companion_parity:
-												if companion_crop != ENTITY_TREE:
-													companion_tile_by_tile[local_tile_index] = 0
-													needs_companion_detour[local_tile_index] = True
-													carrot_companion_matched = True
+									e = get_entity_type()
+									if e:
+										if e != ENTITY_GRASS:
+											if not wc:
+												mh_kp(idx, req, reqc, wt)
+												move(mv)
+												continue
+											if wc == e:
+												wt[idx] = None
+												mh_kp(idx, req, reqc, wt)
+												move(mv)
+												continue
+											if e == ce:
+												mh_kp(idx, req, reqc, wt)
+												move(mv)
+												continue
+										harvest()
+										if pf_v:
+											if num_items(ITEM_CARROT) >= pf_v:
+												return (k, COMPANION_REQUESTS)
+									if det[idx]:
+										det[idx] = False
+								if wc:
+									wt[idx] = None
+									c = wc
+								else:
+									c = cs[pr]
+								if c == ENTITY_CARROT:
+									if get_ground_type() != GROUND_SOIL:
+										till()
+									if plant(ENTITY_CARROT):
+										PENDING_CARROT_RESERVE += y_car
+										mc = False
+										if car_q_all or not wc:
+											for rr in REROLL_TWO_TRIES_TUPLE:
+												cmp = get_companion()
+												if not cmp:
+													req[idx] = 0
 													break
-											elif not even_crop_is_tree:
-												companion_tile_by_tile[local_tile_index] = 0
-												needs_companion_detour[local_tile_index] = True
-												carrot_companion_matched = True
+												cc, (cx, cy) = cmp
+												li, pc = loc[cy][cx]
+												if li:
+													if not (pc and cc == ENTITY_TREE):
+														wci = wt[li]
+														if not wci or wci == cc:
+															wt[li] = cc
+															req[idx] = li
+															reqc[idx] = cc
+															mc = True
+															break
+												if pc:
+													if cc != ENTITY_TREE:
+														req[idx] = 0
+														det[idx] = True
+														mc = True
+														break
+												elif not ce_t:
+													req[idx] = 0
+													det[idx] = True
+													mc = True
+													break
+												if cc == cs[pc]:
+													req[idx] = 0
+													mc = True
+													break
+												if not rr:
+													req[idx] = 0
+													break
+												if num_items(ITEM_WOOD) < CARROT_SEED_WOOD_COST_X15:
+													req[idx] = 0
+													break
+												if num_items(ITEM_HAY) < CARROT_SEED_HAY_COST_X15:
+													req[idx] = 0
+													break
+												harvest()
+												if not plant(ENTITY_CARROT):
+													req[idx] = 0
+													break
+										else:
+											req[idx] = 0
+										if mc:
+											if car_wat:
+												mh_wat2(0.5, 10)
+									else:
+										req[idx] = 0
+								elif c == ENTITY_GRASS:
+									if get_ground_type() == GROUND_SOIL:
+										if co_g:
+											till()
+										else:
+											plant(ENTITY_GRASS)
+									if gr_q:
+										for rr in LOOP_RANGE_9:
+											cmp = get_companion()
+											if not cmp:
+												req[idx] = 0
 												break
-											if companion_crop == crop_by_parity[companion_parity]:
-												companion_tile_by_tile[local_tile_index] = 0
-												carrot_companion_matched = True
+											cc, (cx, cy) = cmp
+											li, pc = loc[cy][cx]
+											if li:
+												wci = wt[li]
+												if not wci or wci == cc:
+													if not pc or cc != ENTITY_TREE:
+														wt[li] = cc
+														req[idx] = li
+														reqc[idx] = cc
+														break
+											elif cc == cs[pc]:
+												req[idx] = 0
 												break
-											if not reroll_attempt:
-												companion_tile_by_tile[local_tile_index] = 0
+											if not rr:
+												req[idx] = 0
 												break
-											if num_items(ITEM_WOOD) < CARROT_SEED_WOOD_COST_X15:
-												companion_tile_by_tile[local_tile_index] = 0
+											plant(ENTITY_GRASS)
+									else:
+										req[idx] = 0
+								elif c == ENTITY_TREE:
+									if plant(ENTITY_TREE):
+										PENDING_WOOD_RESERVE += y_tree
+										if ce_t:
+											mh_wat2(0.35, tw_iw)
+										for rr in LOOP_RANGE_9:
+											cmp = get_companion()
+											if not cmp:
+												req[idx] = 0
 												break
-											if num_items(ITEM_HAY) < CARROT_SEED_HAY_COST_X15:
-												companion_tile_by_tile[local_tile_index] = 0
+											cc, (cx, cy) = cmp
+											li, pc = loc_o[cy][cx]
+											if li:
+												wci = wt[li]
+												if not wci or wci == cc:
+													wt[li] = cc
+													req[idx] = li
+													reqc[idx] = cc
+													break
+											elif pc:
+												if cc == co:
+													req[idx] = 0
+													if not NEEDS_ANY_HAY:
+														det[idx] = True
+													break
+											elif cc == ce:
+												req[idx] = 0
+												break
+											if not rr:
+												req[idx] = 0
+												if not li and pc:
+													det[idx] = True
 												break
 											harvest()
-											if not plant(ENTITY_CARROT):
-												companion_tile_by_tile[local_tile_index] = 0
-												break
+											plant(ENTITY_TREE)
 									else:
-										companion_tile_by_tile[local_tile_index] = 0
-									if carrot_companion_matched:
-										if should_water_carrots:
-											if planting_carrots:
-												tile_water = get_water()
-												if tile_water < 0.5:
-													water_stock = num_items(ITEM_WATER)
-													if water_stock:
-														if water_stock >= 10:
-															use_item(ITEM_WATER)
-														elif tile_water < MIXED_CROP_MIN_WATER:
-															use_item(ITEM_WATER)
+										req[idx] = 0
 								else:
-									companion_tile_by_tile[local_tile_index] = 0
-							elif crop_to_plant == ENTITY_TREE:
-								if plant(ENTITY_TREE):
-									PENDING_WOOD_RESERVE += tree_yield
-									if even_crop_is_tree:
-										tile_water = get_water()
-										if tile_water < 0.35:
-											water_stock = num_items(ITEM_WATER)
-											if water_stock:
-												if water_stock >= tree_water_min_stock:
-													use_item(ITEM_WATER)
-												elif tile_water < MIXED_CROP_MIN_WATER:
-													use_item(ITEM_WATER)
-									for reroll_attempt in LOOP_RANGE_9:
-										companion_info = get_companion()
-										if not companion_info:
-											companion_tile_by_tile[local_tile_index] = 0
-											break
-										companion_crop, (companion_x, companion_y) = companion_info
-										companion_slot, companion_parity = odd_tile_to_local_index[companion_y][companion_x]
-										if companion_slot:
-											existing_wanted_crop = wanted_crop_by_tile[companion_slot]
-											if not existing_wanted_crop:
-												wanted_crop_by_tile[companion_slot] = companion_crop
-												companion_tile_by_tile[local_tile_index] = companion_slot
-												companion_crop_by_tile[local_tile_index] = companion_crop
-												break
-											if existing_wanted_crop == companion_crop:
-												companion_tile_by_tile[local_tile_index] = companion_slot
-												companion_crop_by_tile[local_tile_index] = companion_crop
-												break
-										elif companion_parity:
-											if companion_crop == odd_crop:
-												companion_tile_by_tile[local_tile_index] = 0
-												if not NEEDS_ANY_HAY:
-													needs_companion_detour[local_tile_index] = True
-												break
-										elif companion_crop == even_crop:
-											companion_tile_by_tile[local_tile_index] = 0
-											break
-										if not reroll_attempt:
-											companion_tile_by_tile[local_tile_index] = 0
-											if not companion_slot and companion_parity:
-												needs_companion_detour[local_tile_index] = True
-											break
-										harvest()
-										plant(ENTITY_TREE)
-								else:
-									companion_tile_by_tile[local_tile_index] = 0
-							else:
-								companion_tile_by_tile[local_tile_index] = 0
-								if plant(crop_to_plant):
-									PENDING_WOOD_RESERVE += bush_yield
-							move(move_dir)
-				else:
-					run_12x12_pumpkin_pass = False
-					if allow_12x12_pumpkin_preplant:
-						if allow_pumpkin_preplant:
-							if preplant_12x12_prefarm:
-								run_12x12_pumpkin_pass = True
-							elif num_items(ITEM_CARROT) >= 59000:
-								run_12x12_pumpkin_pass = True
-					if run_12x12_pumpkin_pass:
-						if not segment_index:
-							carrots_left_in_lap = 0
-						for local_tile_index, move_dir, tile_parity in current_segment_steps:
-							wanted_crop = wanted_crop_by_tile[local_tile_index]
-							current_entity = get_entity_type()
-							if current_entity == ENTITY_PUMPKIN:
-								move(move_dir)
-								continue
-							if current_entity == ENTITY_CARROT:
-								carrots_left_in_lap += 1
-								if not can_harvest():
-									move(move_dir)
+									req[idx] = 0
+									if plant(c):
+										PENDING_WOOD_RESERVE += y_bush
+								move(mv)
+					else:
+						do_pk12 = False
+						if pk12_any:
+							if pk_c:
+								if pk12_a:
+									do_pk12 = True
+								elif num_items(ITEM_CARROT) >= 59000:
+									do_pk12 = True
+						if do_pk12:
+							if not k:
+								pk_lap = 0
+							for idx, mv, pr in seg_k:
+								wc = wt[idx]
+								e = get_entity_type()
+								if e == ENTITY_PUMPKIN:
+									move(mv)
 									continue
-								harvest()
+								if e == ENTITY_CARROT:
+									pk_lap += 1
+									if not can_harvest():
+										move(mv)
+										continue
+									harvest()
+									if plant(ENTITY_PUMPKIN):
+										if get_water() < PUMPKIN_MIN_WATER_LEVEL:
+											if num_items(ITEM_WATER):
+												use_item(ITEM_WATER)
+									if pf_v:
+										if num_items(ITEM_CARROT) >= pf_v:
+											return (k, COMPANION_REQUESTS)
+									move(mv)
+									continue
+								if e != ENTITY_DEAD_PUMPKIN:
+									if wc:
+										if not pf_v or num_items(ITEM_CARROT) < pf_v_m:
+											if e != wc:
+												if e:
+													if e != ENTITY_GRASS:
+														harvest()
+												if wc == ENTITY_GRASS:
+													if get_ground_type() == GROUND_SOIL:
+														plant(ENTITY_GRASS)
+												else:
+													if wc == ENTITY_CARROT:
+														if get_ground_type() != GROUND_SOIL:
+															till()
+													plant(wc)
+											wt[idx] = None
+											move(mv)
+											continue
+									if e:
+										if e != ENTITY_GRASS:
+											harvest()
+									if get_ground_type() != GROUND_SOIL:
+										till()
 								if plant(ENTITY_PUMPKIN):
 									if get_water() < PUMPKIN_MIN_WATER_LEVEL:
 										if num_items(ITEM_WATER):
 											use_item(ITEM_WATER)
-								if prefarm_carrot_goal:
-									if num_items(ITEM_CARROT) >= prefarm_carrot_goal:
-										return (segment_index, COMPANION_REQUESTS)
-								move(move_dir)
-								continue
-							if current_entity != ENTITY_DEAD_PUMPKIN:
-								if wanted_crop:
-									if not prefarm_carrot_goal or num_items(ITEM_CARROT) < companion_skip_carrot_min:
-										if current_entity != wanted_crop:
-											if current_entity:
-												if current_entity != ENTITY_GRASS:
-													harvest()
-											if wanted_crop == ENTITY_GRASS:
-												if get_ground_type() == GROUND_SOIL:
-													plant(ENTITY_GRASS)
-											else:
-												if wanted_crop == ENTITY_CARROT:
-													if get_ground_type() != GROUND_SOIL:
-														till()
-												plant(wanted_crop)
-										wanted_crop_by_tile[local_tile_index] = None
-										move(move_dir)
-										continue
-								if current_entity:
-									if current_entity != ENTITY_GRASS:
-										harvest()
-								if get_ground_type() != GROUND_SOIL:
-									till()
-							if plant(ENTITY_PUMPKIN):
-								if get_water() < PUMPKIN_MIN_WATER_LEVEL:
-									if num_items(ITEM_WATER):
-										use_item(ITEM_WATER)
-							move(move_dir)
-						if not carrots_left_in_lap:
-							if not next_segment_index:
-								allow_pumpkin_preplant = 0
-					else:
-						if not next_segment_index:
-							allow_pumpkin_preplant = 1
-						all_carrots_fast_pass = False
-						if not has_wide_zone:
-							if even_crop == ENTITY_CARROT:
-								if odd_crop == ENTITY_CARROT:
-									all_carrots_fast_pass = True
-						if all_carrots_fast_pass:
-							for local_tile_index, move_dir, tile_parity in current_segment_steps:
-								wanted_crop = wanted_crop_by_tile[local_tile_index]
-								if can_harvest():
-									harvest()
-									if prefarm_carrot_goal:
-										if num_items(ITEM_CARROT) >= prefarm_carrot_goal:
-											return (segment_index, COMPANION_REQUESTS)
-								else:
-									current_entity = get_entity_type()
-									if current_entity:
-										if current_entity != ENTITY_GRASS:
-											if not wanted_crop:
-												companion_local_index = companion_tile_by_tile[local_tile_index]
-												if not wanted_crop_by_tile[companion_local_index]:
-													wanted_crop_by_tile[companion_local_index] = companion_crop_by_tile[local_tile_index]
-												move(move_dir)
-												continue
-											if wanted_crop == current_entity:
-												wanted_crop_by_tile[local_tile_index] = None
-												companion_local_index = companion_tile_by_tile[local_tile_index]
-												if not wanted_crop_by_tile[companion_local_index]:
-													wanted_crop_by_tile[companion_local_index] = companion_crop_by_tile[local_tile_index]
-												move(move_dir)
-												continue
-										harvest()
-										if prefarm_carrot_goal:
-											if num_items(ITEM_CARROT) >= prefarm_carrot_goal:
-												return (segment_index, COMPANION_REQUESTS)
-								if wanted_crop:
-									wanted_crop_by_tile[local_tile_index] = None
-									if wanted_crop == ENTITY_GRASS:
-										if get_ground_type() == GROUND_SOIL:
-											plant(ENTITY_GRASS)
-										move(move_dir)
-										continue
-									if wanted_crop == ENTITY_TREE:
-										companion_tile_by_tile[local_tile_index] = 0
-										if plant(ENTITY_TREE):
-											PENDING_WOOD_RESERVE += tree_yield
-										move(move_dir)
-										continue
-									if wanted_crop != ENTITY_CARROT:
-										companion_tile_by_tile[local_tile_index] = 0
-										if plant(wanted_crop):
-											PENDING_WOOD_RESERVE += bush_yield
-										move(move_dir)
-										continue
-								if get_ground_type() != GROUND_SOIL:
-									till()
-								if plant(ENTITY_CARROT):
-									PENDING_CARROT_RESERVE += carrot_yield
-									companion_crop, (companion_x, companion_y) = get_companion()
-									companion_slot, companion_parity = tile_to_local_index[companion_x][companion_y]
-									if companion_slot:
-										existing_wanted_crop = wanted_crop_by_tile[companion_slot]
-										if existing_wanted_crop:
-											if existing_wanted_crop != companion_crop:
-												companion_tile_by_tile[local_tile_index] = 0
-												move(move_dir)
-												continue
-										wanted_crop_by_tile[companion_slot] = companion_crop
-										companion_tile_by_tile[local_tile_index] = companion_slot
-										companion_crop_by_tile[local_tile_index] = companion_crop
-										if get_water() < MIXED_CROP_MIN_WATER:
-											if num_items(ITEM_WATER):
-												use_item(ITEM_WATER)
-									else:
-										companion_tile_by_tile[local_tile_index] = 0
-								else:
-									companion_tile_by_tile[local_tile_index] = 0
-								move(move_dir)
+								move(mv)
+							if not pk_lap:
+								if not nk:
+									pk_c = 0
 						else:
-							reroll_tree_companions = even_crop_is_tree or has_wide_zone
-							for local_tile_index, move_dir, tile_parity in current_segment_steps:
-								wanted_crop = wanted_crop_by_tile[local_tile_index]
-								if can_harvest():
-									harvest()
-									if prefarm_carrot_goal:
-										if num_items(ITEM_CARROT) >= prefarm_carrot_goal:
-											return (segment_index, COMPANION_REQUESTS)
-								else:
-									current_entity = get_entity_type()
-									if current_entity:
-										if current_entity != ENTITY_GRASS:
-											keep_existing_crop = False
-											if not wanted_crop:
-												keep_existing_crop = True
-											elif wanted_crop == current_entity:
-												wanted_crop_by_tile[local_tile_index] = None
-												keep_existing_crop = True
-											elif even_crop_is_tree:
-												if current_entity == ENTITY_TREE:
-													keep_existing_crop = True
-											if keep_existing_crop:
-												companion_local_index = companion_tile_by_tile[local_tile_index]
-												if not wanted_crop_by_tile[companion_local_index]:
-													wanted_crop_by_tile[companion_local_index] = companion_crop_by_tile[local_tile_index]
-												move(move_dir)
-												continue
+							if not nk:
+								pk_c = 1
+							cc_f = False
+							if not m4:
+								if ce == ENTITY_CARROT:
+									if co == ENTITY_CARROT:
+										cc_f = True
+							if cc_f:
+								for idx, mv, pr in seg_k:
+									wc = wt[idx]
+									if can_harvest():
 										harvest()
-										if prefarm_carrot_goal:
-											if num_items(ITEM_CARROT) >= prefarm_carrot_goal:
-												return (segment_index, COMPANION_REQUESTS)
-								if wanted_crop:
-									wanted_crop_by_tile[local_tile_index] = None
-									crop_to_plant = wanted_crop
-								else:
-									crop_to_plant = crop_by_parity[tile_parity]
-								if crop_to_plant == ENTITY_CARROT:
+										if pf_v:
+											if num_items(ITEM_CARROT) >= pf_v:
+												return (k, COMPANION_REQUESTS)
+									else:
+										e = get_entity_type()
+										if e:
+											if e != ENTITY_GRASS:
+												if not wc:
+													mh_kp(idx, req, reqc, wt)
+													move(mv)
+													continue
+												if wc == e:
+													wt[idx] = None
+													mh_kp(idx, req, reqc, wt)
+													move(mv)
+													continue
+											harvest()
+											if pf_v:
+												if num_items(ITEM_CARROT) >= pf_v:
+													return (k, COMPANION_REQUESTS)
+									if wc:
+										wt[idx] = None
+										if wc == ENTITY_GRASS:
+											if get_ground_type() == GROUND_SOIL:
+												plant(ENTITY_GRASS)
+											move(mv)
+											continue
+										if wc == ENTITY_TREE:
+											req[idx] = 0
+											if plant(ENTITY_TREE):
+												PENDING_WOOD_RESERVE += y_tree
+											move(mv)
+											continue
+										if wc != ENTITY_CARROT:
+											req[idx] = 0
+											if plant(wc):
+												PENDING_WOOD_RESERVE += y_bush
+											move(mv)
+											continue
 									if get_ground_type() != GROUND_SOIL:
 										till()
 									if plant(ENTITY_CARROT):
-										PENDING_CARROT_RESERVE += carrot_yield
-										companion_crop, (companion_x, companion_y) = get_companion()
-										companion_slot, companion_parity = tile_to_local_index[companion_x][companion_y]
-										if companion_slot:
-											existing_wanted_crop = wanted_crop_by_tile[companion_slot]
-											if existing_wanted_crop:
-												if existing_wanted_crop != companion_crop:
-													companion_tile_by_tile[local_tile_index] = 0
-													move(move_dir)
+										PENDING_CARROT_RESERVE += y_car
+										cc, (cx, cy) = get_companion()
+										li, pc = loc[cx][cy]
+										if li:
+											wci = wt[li]
+											if wci:
+												if wci != cc:
+													req[idx] = 0
+													move(mv)
 													continue
-											if companion_crop == ENTITY_TREE:
-												if companion_parity:
-													if reroll_tree_companions:
-														companion_tile_by_tile[local_tile_index] = 0
-														move(move_dir)
-														continue
-											wanted_crop_by_tile[companion_slot] = companion_crop
-											companion_tile_by_tile[local_tile_index] = companion_slot
-											companion_crop_by_tile[local_tile_index] = companion_crop
-											if should_water_carrots:
-												if get_water() < MIXED_CROP_MIN_WATER:
-													if num_items(ITEM_WATER):
-														use_item(ITEM_WATER)
+											wt[li] = cc
+											req[idx] = li
+											reqc[idx] = cc
+											mh_wat1()
 										else:
-											companion_tile_by_tile[local_tile_index] = 0
+											req[idx] = 0
 									else:
-										companion_tile_by_tile[local_tile_index] = 0
-								elif crop_to_plant == ENTITY_GRASS:
-									if get_ground_type() == GROUND_SOIL:
-										if odd_tile_wants_grass:
-											till()
-										else:
-											plant(ENTITY_GRASS)
-								elif crop_to_plant == ENTITY_TREE:
-									companion_tile_by_tile[local_tile_index] = 0
-									if plant(ENTITY_TREE):
-										PENDING_WOOD_RESERVE += tree_yield
-										if reroll_tree_companions:
-											tree_companion_matched = False
-											for reroll_attempt in LOOP_RANGE_9:
-												companion_crop, (companion_x, companion_y) = get_companion()
-												companion_slot, companion_parity = tile_to_local_index[companion_x][companion_y]
-												if companion_slot:
-													existing_wanted_crop = wanted_crop_by_tile[companion_slot]
-													if not existing_wanted_crop:
-														wanted_crop_by_tile[companion_slot] = companion_crop
-														companion_tile_by_tile[local_tile_index] = companion_slot
-														companion_crop_by_tile[local_tile_index] = companion_crop
-														tree_companion_matched = True
-														break
-													if existing_wanted_crop == companion_crop:
-														companion_tile_by_tile[local_tile_index] = companion_slot
-														companion_crop_by_tile[local_tile_index] = companion_crop
-														tree_companion_matched = True
-														break
-												elif companion_crop == crop_by_parity[companion_parity]:
-													tree_companion_matched = True
-													break
-												if not reroll_attempt:
-													break
-												harvest()
-												plant(ENTITY_TREE)
-											if tree_companion_matched:
-												if get_water() < MIXED_CROP_MIN_WATER:
-													if num_items(ITEM_WATER):
-														use_item(ITEM_WATER)
-								else:
-									companion_tile_by_tile[local_tile_index] = 0
-									if plant(crop_to_plant):
-										PENDING_WOOD_RESERVE += bush_yield
-								move(move_dir)
-			else:
-				ran_fast_tree_carrot = False
-				if fast_tree_carrot_mode:
-					wood_stock = num_items(ITEM_WOOD)
-					if wood_stock >= CARROT_SEED_WOOD_COST:
-						if wood_stock + PENDING_WOOD_RESERVE < GOAL_WOOD_NOW:
-							if num_items(ITEM_HAY) >= min_hay_for_tree_carrot:
-								if num_items(ITEM_CARROT) + PENDING_CARROT_RESERVE < GOAL_CARROT_LOOKAHEAD:
-									carrot_grass_ready_segments = 0
-									tree_carrot_ready_segments = mh_s2_tc(current_segment_steps, tree_carrot_ready_segments, segment_count, stop_on_single_goal, first_goal_item, first_goal_amount, tree_yield, carrot_yield, carrot_water_threshold)
-									if not tree_carrot_ready_segments:
-										return (segment_index, COMPANION_REQUESTS)
-									ran_fast_tree_carrot = True
-				if not ran_fast_tree_carrot:
-					even_crop = None
-					if single_goal_is_carrots:
-						if num_items(ITEM_WOOD) >= CARROT_SEED_WOOD_COST:
-							if num_items(ITEM_HAY) >= CARROT_SEED_HAY_COST:
-								even_crop = ENTITY_CARROT
-								odd_crop = ENTITY_GRASS
-					if not even_crop:
-						even_crop = ENTITY_TREE
-						odd_crop = ENTITY_GRASS
-						best_even_score = 0
-						if NEEDS_ANY_HAY:
-							hay_stock = num_items(ITEM_HAY)
-							if GOAL_HAY_NOW > hay_stock:
-								best_even_score = 12 - hay_stock * hay_combined_reciprocal
-							elif GOAL_HAY_LOOKAHEAD > hay_stock:
-								best_even_score = 1 - hay_stock * hay_lookahead_reciprocal
-						elif NEEDS_ANY_CARROTS:
-							hay_stock = num_items(ITEM_HAY)
-						best_odd_score = best_even_score
-						if NEEDS_ANY_WOOD:
-							wood_stock = num_items(ITEM_WOOD)
-							effective_stock = wood_stock + PENDING_WOOD_RESERVE
-							if GOAL_WOOD_NOW > effective_stock:
-								if needs_carrots_now:
-									crop_score = 12 - effective_stock * wood_combined_reciprocal
-									if crop_score > best_even_score:
-										best_even_score = crop_score
-								else:
-									best_even_score = 12
-							elif GOAL_WOOD_LOOKAHEAD > effective_stock:
-								crop_score = 1 - effective_stock * wood_lookahead_reciprocal
-								if crop_score > best_even_score:
-									best_even_score = crop_score
-						elif NEEDS_ANY_CARROTS:
-							wood_stock = num_items(ITEM_WOOD)
-						if NEEDS_ANY_CARROTS:
-							if wood_stock >= CARROT_SEED_WOOD_COST:
-								if hay_stock >= CARROT_SEED_HAY_COST:
-									effective_carrots = num_items(ITEM_CARROT) + PENDING_CARROT_RESERVE
-									if GOAL_CARROT_NOW > effective_carrots:
-										crop_score = 12 - effective_carrots * carrot_combined_reciprocal
-										if crop_score > best_even_score:
-											even_crop = ENTITY_CARROT
-										elif crop_score > best_odd_score:
-											odd_crop = ENTITY_CARROT
-									elif GOAL_CARROT_LOOKAHEAD > effective_carrots:
-										if best_even_score < 1:
-											crop_score = 1 - effective_carrots * carrot_lookahead_reciprocal
-											if crop_score > best_even_score:
-												even_crop = ENTITY_CARROT
-											elif crop_score > best_odd_score:
-												odd_crop = ENTITY_CARROT
-										elif not best_odd_score:
-											odd_crop = ENTITY_CARROT
-										elif best_odd_score < 1:
-											if 1 - effective_carrots * carrot_lookahead_reciprocal > best_odd_score:
-												odd_crop = ENTITY_CARROT
-					ran_paired_segment = False
-					if paired_route_segments:
-						if even_crop == ENTITY_TREE:
-							if odd_crop == ENTITY_CARROT:
-								ran_paired_segment = True
-								carrot_grass_ready_segments = 0
-								tree_carrot_ready_segments = mh_s2_tc(current_segment_steps, tree_carrot_ready_segments, segment_count, stop_on_single_goal, first_goal_item, first_goal_amount, tree_yield, carrot_yield, carrot_water_threshold)
-								if not tree_carrot_ready_segments:
-									return (segment_index, COMPANION_REQUESTS)
-						elif even_crop == ENTITY_CARROT:
-							if odd_crop == ENTITY_GRASS:
-								ran_paired_segment = True
-								tree_carrot_ready_segments = 1
-								run_8x8_pumpkin_pass = False
-								if allow_8x8_pumpkin_preplant:
-									if allow_pumpkin_preplant:
-										if num_items(ITEM_POWER) >= 180:
-											if num_items(ITEM_CARROT) >= pumpkin_preplant_carrot_min:
-												run_8x8_pumpkin_pass = True
-								if run_8x8_pumpkin_pass:
-									carrot_grass_ready_segments = 0
-									if not segment_index:
-										carrots_left_in_lap = 0
-									for even_step_dir, odd_step_dir in current_segment_steps:
-										current_entity = get_entity_type()
-										if current_entity == ENTITY_CARROT:
-											carrots_left_in_lap += 1
-											if can_harvest():
-												harvest()
-												plant(ENTITY_PUMPKIN)
-												if num_items(first_goal_item) >= first_goal_amount:
-													return (segment_index, COMPANION_REQUESTS)
-										elif current_entity == ENTITY_DEAD_PUMPKIN:
-											plant(ENTITY_PUMPKIN)
-										elif current_entity != ENTITY_PUMPKIN:
-											if current_entity:
-												if can_harvest():
-													harvest()
-											if not current_entity or current_entity == ENTITY_GRASS or not get_entity_type():
-												if get_ground_type() != GROUND_SOIL:
-													till()
-												plant(ENTITY_PUMPKIN)
-										move(even_step_dir)
-										current_entity = get_entity_type()
-										if current_entity != ENTITY_PUMPKIN:
-											if current_entity == ENTITY_DEAD_PUMPKIN:
-												plant(ENTITY_PUMPKIN)
-											elif current_entity == ENTITY_GRASS or not current_entity or can_harvest():
-												if current_entity:
-													if can_harvest():
-														harvest()
-												if get_ground_type() != GROUND_SOIL:
-													till()
-												plant(ENTITY_PUMPKIN)
-										move(odd_step_dir)
-									if not carrots_left_in_lap:
-										if not next_segment_index:
-											allow_pumpkin_preplant = 0
-								elif carrot_grass_ready_segments >= segment_count:
-									for even_step_dir, odd_step_dir in current_segment_steps:
-										if can_harvest():
-											harvest()
-											if stop_on_single_goal:
-												if num_items(first_goal_item) >= first_goal_amount:
-													return (segment_index, COMPANION_REQUESTS)
-											if plant(ENTITY_CARROT):
-												PENDING_CARROT_RESERVE += carrot_yield
-												soil_water = get_water()
-												if soil_water < carrot_water_threshold:
-													water_stock = num_items(ITEM_WATER)
-													if water_stock:
-														if water_stock >= 4:
-															use_item(ITEM_WATER)
-														elif soil_water < TREE_MIN_WATER_LEVEL:
-															use_item(ITEM_WATER)
-											else:
-												carrot_grass_ready_segments = 0
-										move(even_step_dir)
-										if can_harvest():
-											harvest()
-										move(odd_step_dir)
-								else:
-									if not next_segment_index:
-										allow_pumpkin_preplant = 1
-									segment_all_ready = True
-									for even_step_dir, odd_step_dir in current_segment_steps:
-										if can_harvest():
-											harvest()
-											if stop_on_single_goal:
-												if num_items(first_goal_item) >= first_goal_amount:
-													return (segment_index, COMPANION_REQUESTS)
-											if not mh_pc(carrot_yield, carrot_water_threshold):
-												segment_all_ready = False
-										else:
-											current_entity = get_entity_type()
-											if current_entity != ENTITY_CARROT:
-												if not current_entity or current_entity == ENTITY_GRASS:
-													if not mh_pc(carrot_yield, carrot_water_threshold):
-														segment_all_ready = False
-												else:
-													segment_all_ready = False
-										move(even_step_dir)
-										current_entity = get_entity_type()
-										if current_entity == ENTITY_GRASS:
-											if can_harvest():
-												harvest()
-										elif current_entity:
-											if not allow_pumpkin_preplant and current_entity == ENTITY_PUMPKIN:
-												segment_all_ready = False
-											elif can_harvest():
-												harvest()
-												if stop_on_single_goal:
-													if num_items(first_goal_item) >= first_goal_amount:
-														return (segment_index, COMPANION_REQUESTS)
-												if get_ground_type() == GROUND_SOIL:
-													till()
-											else:
-												segment_all_ready = False
-										elif get_ground_type() == GROUND_SOIL:
-											till()
-										move(odd_step_dir)
-									if segment_all_ready:
-										carrot_grass_ready_segments += 1
-									else:
-										carrot_grass_ready_segments = 0
-					if not ran_paired_segment:
-						tree_carrot_ready_segments = 1
-						carrot_grass_ready_segments = 0
-						crop_by_parity = (even_crop, odd_crop)
-						if paired_route_segments:
-							if not flat_paired_segments:
-								flat_paired_segments = []
-								for paired_segment in paired_route_segments:
-									flattened_segment = []
-									for pair_first_dir, pair_second_dir in paired_segment:
-										flattened_segment.append((0, pair_first_dir, 0))
-										flattened_segment.append((0, pair_second_dir, 1))
-									flat_paired_segments.append(flattened_segment)
-							active_segment = flat_paired_segments[segment_index]
-						else:
-							active_segment = current_segment_steps
-						for local_tile_index, move_dir, tile_parity in active_segment:
-							crop_to_plant = crop_by_parity[tile_parity]
-							current_entity = get_entity_type()
-							if current_entity == ENTITY_GRASS:
-								if crop_to_plant == ENTITY_GRASS:
+										req[idx] = 0
+									move(mv)
+							else:
+								tr_q = ce_t or m4
+								for idx, mv, pr in seg_k:
+									wc = wt[idx]
 									if can_harvest():
 										harvest()
-									move(move_dir)
-									continue
-								if can_harvest():
-									harvest()
-							elif current_entity:
-								if not can_harvest():
-									move(move_dir)
-									continue
-								harvest()
-								if stop_on_single_goal:
-									if num_items(first_goal_item) >= first_goal_amount:
-										return (segment_index, COMPANION_REQUESTS)
-							if crop_to_plant == ENTITY_GRASS:
-								if get_ground_type() == GROUND_SOIL:
-									till()
-							else:
-								if crop_to_plant == ENTITY_CARROT:
-									if get_ground_type() != GROUND_SOIL:
-										till()
-								if plant(crop_to_plant):
-									if crop_to_plant == ENTITY_CARROT:
-										PENDING_CARROT_RESERVE += carrot_yield
-										water_threshold = carrot_water_threshold
-									elif crop_to_plant == ENTITY_TREE:
-										PENDING_WOOD_RESERVE += tree_yield
-										water_threshold = 0.3
+										if pf_v:
+											if num_items(ITEM_CARROT) >= pf_v:
+												return (k, COMPANION_REQUESTS)
 									else:
-										PENDING_WOOD_RESERVE += bush_yield
-										water_threshold = carrot_water_threshold
-									mh_wat(water_threshold)
-							move(move_dir)
-			if has_plan_index:
-				if pending_speed_5:
-					if num_items(ITEM_CARROT) >= 1000:
-						unlock(Unlocks.Speed)
-						pending_speed_5 = False
-				if num_items(first_goal_item) < first_goal_amount:
-					should_check_plan = num_unlocked(current_unlock) >= current_unlock_level
-				elif goal_count == 1:
-					should_check_plan = True
-				elif goal_count == 2:
-					should_check_plan = num_items(second_goal_item) >= second_goal_amount or num_unlocked(current_unlock) >= current_unlock_level
-				else:
-					should_check_plan = lacking(current_unlock) == None or num_unlocked(current_unlock) >= current_unlock_level
-				if should_check_plan:
-					plan_advanced = False
-					while plan_index < plan_length:
-						current_unlock, current_unlock_level = ACTIVE_UNLOCK_PLAN[plan_index]
-						if num_unlocked(current_unlock) >= current_unlock_level:
-							plan_index += 1
-							plan_advanced = True
-							continue
-						if unlock(current_unlock):
-							plan_index += 1
-							plan_advanced = True
-							continue
+										e = get_entity_type()
+										if e:
+											if e != ENTITY_GRASS:
+												if not wc:
+													mh_kp(idx, req, reqc, wt)
+													move(mv)
+													continue
+												if wc == e:
+													wt[idx] = None
+													mh_kp(idx, req, reqc, wt)
+													move(mv)
+													continue
+												if ce_t:
+													if e == ENTITY_TREE:
+														mh_kp(idx, req, reqc, wt)
+														move(mv)
+														continue
+											harvest()
+											if pf_v:
+												if num_items(ITEM_CARROT) >= pf_v:
+													return (k, COMPANION_REQUESTS)
+									if wc:
+										wt[idx] = None
+										c = wc
+									else:
+										c = cs[pr]
+									if c == ENTITY_TREE:
+										req[idx] = 0
+										if plant(ENTITY_TREE):
+											PENDING_WOOD_RESERVE += y_tree
+											if tr_q:
+												mt = False
+												for rr in LOOP_RANGE_9:
+													cc, (cx, cy) = get_companion()
+													li, pc = loc[cx][cy]
+													if li:
+														wci = wt[li]
+														if not wci or wci == cc:
+															wt[li] = cc
+															req[idx] = li
+															reqc[idx] = cc
+															mt = True
+															break
+													elif cc == cs[pc]:
+														mt = True
+														break
+													if not rr:
+														break
+													harvest()
+													plant(ENTITY_TREE)
+												if mt:
+													mh_wat1()
+									elif c == ENTITY_CARROT:
+										if get_ground_type() != GROUND_SOIL:
+											till()
+										if plant(ENTITY_CARROT):
+											PENDING_CARROT_RESERVE += y_car
+											cc, (cx, cy) = get_companion()
+											li, pc = loc[cx][cy]
+											if li:
+												wci = wt[li]
+												if wci:
+													if wci != cc:
+														req[idx] = 0
+														move(mv)
+														continue
+												if cc == ENTITY_TREE:
+													if pc:
+														if tr_q:
+															req[idx] = 0
+															move(mv)
+															continue
+												wt[li] = cc
+												req[idx] = li
+												reqc[idx] = cc
+												if cw_ok:
+													mh_wat1()
+											else:
+												req[idx] = 0
+										else:
+											req[idx] = 0
+									elif c == ENTITY_GRASS:
+										if get_ground_type() == GROUND_SOIL:
+											if co_g:
+												till()
+											else:
+												plant(ENTITY_GRASS)
+									else:
+										req[idx] = 0
+										if plant(c):
+											PENDING_WOOD_RESERVE += y_bush
+									move(mv)
+					if has_pi:
+						if num_items(g0) >= v0:
+							if gn == 1 or (gn == 2 and num_items(g1) >= v1) or (gn > 2 and lacking(u0) == None) or num_unlocked(u0) >= u0_lvl:
+								trig = True
+								break
+						elif num_unlocked(u0) >= u0_lvl:
+							trig = True
+							break
+					elif lp:
+						if mh_done(gn, g0, v0, g1, v1, goal):
+							return (nk, COMPANION_REQUESTS)
+					if did_b:
 						break
-					if plan_advanced:
-						if plan_index >= plan_length or get_world_size() != farm_size:
-							return (next_segment_index, COMPANION_REQUESTS)
-						missing_item = lacking(ACTIVE_UNLOCK_PLAN[plan_index][0])
-						if missing_item == ITEM_PUMPKIN and (num_unlocked(UNLOCK_PUMPKINS) == 1 or (num_unlocked(UNLOCK_PUMPKINS) == 4 or num_unlocked(UNLOCK_PUMPKINS) == 2) or (num_unlocked(UNLOCK_PUMPKINS) == 5 and segment_count == 3)):
-							pumpkin_unlock = ACTIVE_UNLOCK_PLAN[plan_index][0]
-							pumpkins_required = get_cost(pumpkin_unlock)[ITEM_PUMPKIN]
-							if not num_unlocked(UNLOCK_CACTUS) and num_unlocked(UNLOCK_PUMPKINS) >= 5:
-								pumpkins_required += 20000
-							pumpkins_shortfall = pumpkins_required - num_items(ITEM_PUMPKIN)
-							pumpkins_per_round = farm_size * farm_size * min(farm_size, 6) * UNLOCK_LEVEL_MULTIPLIERS[num_unlocked(UNLOCK_PUMPKINS)]
-							pumpkin_rounds_needed = (pumpkins_shortfall + pumpkins_per_round - 1) // pumpkins_per_round
-							if pumpkin_rounds_needed >= 2:
-								carrots_needed_for_pumpkins = (pumpkin_rounds_needed * farm_size * farm_size * get_cost(ENTITY_PUMPKIN)[ITEM_CARROT] * PUMPKIN_CARROT_MULTIPLIER) // 1 + 16
-								if farm_size == 8 and num_unlocked(UNLOCK_PUMPKINS) == 2:
-									carrots_needed_for_pumpkins -= 120
-								elif farm_size == 12 and num_unlocked(UNLOCK_PUMPKINS) == 5:
-									carrots_needed_for_pumpkins = 4400
-							else:
-								carrots_needed_for_pumpkins = farm_size * farm_size * 2 * UNLOCK_LEVEL_MULTIPLIERS[num_unlocked(UNLOCK_PUMPKINS)]
-							if num_items(ITEM_CARROT) < carrots_needed_for_pumpkins:
-								plan_index = -1
-								has_plan_index = False
-								target_items = {ITEM_CARROT: carrots_needed_for_pumpkins}
-								goal_count = 1
-								first_goal_item = ITEM_CARROT
-								first_goal_amount = carrots_needed_for_pumpkins
-								prefarm_carrot_goal = carrots_needed_for_pumpkins
-								global CURRENT_ITEM_GOALS
-								CURRENT_ITEM_GOALS = ({ITEM_CARROT: carrots_needed_for_pumpkins * 2}, {ITEM_CARROT: carrots_needed_for_pumpkins * 2}, target_items)
-								need_vars()
+				if trig:
+					break
+				if did_b and nk:
+					ks = ks_full[nk:]
+				elif lp:
+					ks = ks_full
+					if num_items(ITEM_POWER) < MIN_POWER_BEFORE_REFILL:
+						return (0, COMPANION_REQUESTS)
+					PENDING_WOOD_RESERVE = 0
+					PENDING_CARROT_RESERVE = 0
+				else:
+					return (0, COMPANION_REQUESTS)
+		else:
+			while True:
+				if f_tc_go:
+					if at_0:
+						w_f = num_items(ITEM_WOOD)
+						if w_f >= CARROT_SEED_WOOD_COST and w_f + PENDING_WOOD_RESERVE < GOAL_WOOD_NOW and num_items(ITEM_HAY) >= h_min and num_items(ITEM_CARROT) + PENDING_CARROT_RESERVE < GOAL_CARROT_LOOKAHEAD:
+							s2_cg = 0
+							lap_ok = True
+							for k, nk, seg_k in ks_full:
+								if s2_t > m and not chk1:
+									s2_t = mh_s2_tc_nc(seg_k, s2_t, y_tree, y_car, wc_c)
+								else:
+									s2_t = mh_s2_tc(seg_k, s2_t, m, chk1, g0, v0, y_tree, y_car, wc_c)
+									if not s2_t:
+										return (k, COMPANION_REQUESTS)
+								if s5:
+									if num_items(ITEM_CARROT) >= 1000:
+										unlock(Unlocks.Speed)
+										s5 = False
+								if num_items(g0) >= v0 or num_unlocked(u0) >= u0_lvl:
+									trig = True
+									break
+								if nk:
+									w_f = num_items(ITEM_WOOD)
+									if w_f < CARROT_SEED_WOOD_COST or w_f + PENDING_WOOD_RESERVE >= GOAL_WOOD_NOW or num_items(ITEM_HAY) < h_min or num_items(ITEM_CARROT) + PENDING_CARROT_RESERVE >= GOAL_CARROT_LOOKAHEAD:
+										ks = ks_full[nk:]
+										at_0 = False
+										lap_ok = False
+										break
+							if trig:
+								break
+							if lap_ok:
+								if num_items(ITEM_POWER) < MIN_POWER_BEFORE_REFILL:
+									return (0, COMPANION_REQUESTS)
 								PENDING_WOOD_RESERVE = 0
 								PENDING_CARROT_RESERVE = 0
-								protect_hay_stock, stop_on_single_goal, single_goal_is_carrots, carrot_water_threshold, allow_8x8_pumpkin_preplant, pumpkin_preplant_carrot_min, should_read_hay, tree_water_min_stock, hay_lookahead_reciprocal, hay_combined_reciprocal, wood_lookahead_reciprocal, wood_combined_reciprocal, carrot_lookahead_reciprocal, carrot_combined_reciprocal, hay_target_limit, wood_cutoff_limit, preplant_12x12_prefarm, allow_12x12_pumpkin_preplant, companion_skip_carrot_min, needs_carrots_now, fast_tree_carrot_mode, min_hay_for_tree_carrot = mh_upd(loop_until_done, goal_count, has_plan_index, first_goal_item, prefarm_carrot_goal, farm_size, polyculture_mode, wood_cutoff_offset, is_12x12_four_drones, current_unlock, current_unlock_level, has_paired_segments)
+								continue
+				for k, nk, seg_k in ks:
+					did_f = False
+					if f_tc:
+						wood = num_items(ITEM_WOOD)
+						if wood >= CARROT_SEED_WOOD_COST:
+							if wood + PENDING_WOOD_RESERVE < GOAL_WOOD_NOW:
+								if num_items(ITEM_HAY) >= h_min:
+									if num_items(ITEM_CARROT) + PENDING_CARROT_RESERVE < GOAL_CARROT_LOOKAHEAD:
+										s2_cg = 0
+										s2_t = mh_s2_tc(seg_k, s2_t, m, chk1, g0, v0, y_tree, y_car, wc_c)
+										if not s2_t:
+											return (k, COMPANION_REQUESTS)
+										did_f = True
+					if not did_f:
+						ce = None
+						if chk1_c:
+							if num_items(ITEM_WOOD) >= CARROT_SEED_WOOD_COST:
+								if num_items(ITEM_HAY) >= CARROT_SEED_HAY_COST:
+									ce = ENTITY_CARROT
+									co = ENTITY_GRASS
+						if not ce:
+							ce = ENTITY_TREE
+							co = ENTITY_GRASS
+							bs = 0
+							if NEEDS_ANY_HAY:
+								hay = num_items(ITEM_HAY)
+								if GOAL_HAY_NOW > hay:
+									bs = 12 - hay * i01
+								elif GOAL_HAY_LOOKAHEAD > hay:
+									bs = 1 - hay * i1
+							elif NEEDS_ANY_CARROTS:
+								hay = num_items(ITEM_HAY)
+							so = bs
+							if NEEDS_ANY_WOOD:
+								wood = num_items(ITEM_WOOD)
+								hv = wood + PENDING_WOOD_RESERVE
+								if GOAL_WOOD_NOW > hv:
+									if nv6_pos:
+										s = 12 - hv * i23
+										if s > bs:
+											bs = s
+									else:
+										bs = 12
+								elif GOAL_WOOD_LOOKAHEAD > hv:
+									s = 1 - hv * i3
+									if s > bs:
+										bs = s
+							elif NEEDS_ANY_CARROTS:
+								wood = num_items(ITEM_WOOD)
+							if NEEDS_ANY_CARROTS:
+								if wood >= CARROT_SEED_WOOD_COST:
+									if hay >= CARROT_SEED_HAY_COST:
+										chv = num_items(ITEM_CARROT) + PENDING_CARROT_RESERVE
+										if GOAL_CARROT_NOW > chv:
+											s = 12 - chv * i67
+											if s > bs:
+												ce = ENTITY_CARROT
+											elif s > so:
+												co = ENTITY_CARROT
+										elif GOAL_CARROT_LOOKAHEAD > chv:
+											if bs < 1:
+												s = 1 - chv * i7
+												if s > bs:
+													ce = ENTITY_CARROT
+												elif s > so:
+													co = ENTITY_CARROT
+											elif not so:
+												co = ENTITY_CARROT
+											elif so < 1:
+												if 1 - chv * i7 > so:
+													co = ENTITY_CARROT
+						did_s2 = False
+						if segs2:
+							if ce == ENTITY_TREE:
+								if co == ENTITY_CARROT:
+									did_s2 = True
+									s2_cg = 0
+									s2_t = mh_s2_tc(seg_k, s2_t, m, chk1, g0, v0, y_tree, y_car, wc_c)
+									if not s2_t:
+										return (k, COMPANION_REQUESTS)
+							elif ce == ENTITY_CARROT:
+								if co == ENTITY_GRASS:
+									did_s2 = True
+									s2_t = 1
+									do_pk8 = False
+									if pk8_ok:
+										if pk_c:
+											if num_items(ITEM_POWER) >= 180:
+												if num_items(ITEM_CARROT) >= pf_v_100:
+													do_pk8 = True
+									if do_pk8:
+										s2_cg = 0
+										if not k:
+											pk_lap = 0
+										for m0, m1 in seg_k:
+											e = get_entity_type()
+											if e == ENTITY_CARROT:
+												pk_lap += 1
+												if can_harvest():
+													harvest()
+													plant(ENTITY_PUMPKIN)
+													if num_items(g0) >= v0:
+														return (k, COMPANION_REQUESTS)
+											elif e == ENTITY_DEAD_PUMPKIN:
+												plant(ENTITY_PUMPKIN)
+											elif e != ENTITY_PUMPKIN:
+												if e:
+													if can_harvest():
+														harvest()
+												if not e or e == ENTITY_GRASS or not get_entity_type():
+													if get_ground_type() != GROUND_SOIL:
+														till()
+													plant(ENTITY_PUMPKIN)
+											move(m0)
+											e = get_entity_type()
+											if e != ENTITY_PUMPKIN:
+												if e == ENTITY_DEAD_PUMPKIN:
+													plant(ENTITY_PUMPKIN)
+												elif e == ENTITY_GRASS or not e or can_harvest():
+													if e:
+														if can_harvest():
+															harvest()
+													if get_ground_type() != GROUND_SOIL:
+														till()
+													plant(ENTITY_PUMPKIN)
+											move(m1)
+										if not pk_lap:
+											if not nk:
+												pk_c = 0
+									elif s2_cg >= m:
+										for m0, m1 in seg_k:
+											if can_harvest():
+												harvest()
+												if chk1:
+													if num_items(g0) >= v0:
+														return (k, COMPANION_REQUESTS)
+												if plant(ENTITY_CARROT):
+													PENDING_CARROT_RESERVE += y_car
+													mh_wat(wc_c)
+												else:
+													s2_cg = 0
+											move(m0)
+											if can_harvest():
+												harvest()
+											move(m1)
+									else:
+										if not nk:
+											pk_c = 1
+										seg_ok = True
+										for m0, m1 in seg_k:
+											if can_harvest():
+												harvest()
+												if chk1:
+													if num_items(g0) >= v0:
+														return (k, COMPANION_REQUESTS)
+												if not mh_pc(y_car, wc_c):
+													seg_ok = False
+											else:
+												e = get_entity_type()
+												if e != ENTITY_CARROT:
+													if not e or e == ENTITY_GRASS:
+														if not mh_pc(y_car, wc_c):
+															seg_ok = False
+													else:
+														seg_ok = False
+											move(m0)
+											e = get_entity_type()
+											if e == ENTITY_GRASS:
+												if can_harvest():
+													harvest()
+											elif e:
+												if not pk_c and e == ENTITY_PUMPKIN:
+													seg_ok = False
+												elif can_harvest():
+													harvest()
+													if chk1:
+														if num_items(g0) >= v0:
+															return (k, COMPANION_REQUESTS)
+													if get_ground_type() == GROUND_SOIL:
+														till()
+												else:
+													seg_ok = False
+											elif get_ground_type() == GROUND_SOIL:
+												till()
+											move(m1)
+										if seg_ok:
+											s2_cg += 1
+										else:
+											s2_cg = 0
+						if not did_s2:
+							s2_t = 1
+							s2_cg = 0
+							cs = (ce, co)
+							if segs2:
+								if not segs2_f:
+									segs2_f = []
+									for ss in segs2:
+										sf = []
+										for loc_m0, loc_m1 in ss:
+											sf.append((0, loc_m0, 0))
+											sf.append((0, loc_m1, 1))
+										segs2_f.append(sf)
+								loc_seg = segs2_f[k]
 							else:
-								return (next_segment_index, COMPANION_REQUESTS)
-						elif missing_item not in MIXED_FARM_ITEM_SET:
-							return (next_segment_index, COMPANION_REQUESTS)
-						if has_plan_index:
-							global CURRENT_ITEM_GOALS
-							CURRENT_ITEM_GOALS = set_need(ACTIVE_UNLOCK_PLAN, plan_index)
-							target_items = CURRENT_ITEM_GOALS[2]
-							need_vars()
-							set_yld()
-							carrot_yield = CROP_HARVEST_YIELDS[ENTITY_CARROT]
-							tree_yield = CROP_HARVEST_YIELDS[ENTITY_TREE]
-							bush_yield = CROP_HARVEST_YIELDS[ENTITY_BUSH]
-							PENDING_WOOD_RESERVE = 0
-							PENDING_CARROT_RESERVE = 0
-							current_unlock, current_unlock_level = ACTIVE_UNLOCK_PLAN[plan_index]
-							unlock_cost = get_cost(current_unlock)
-							goal_count = 0
-							for item_type in unlock_cost:
-								if not goal_count:
-									first_goal_item = item_type
-									first_goal_amount = unlock_cost[item_type]
-								elif goal_count == 1:
-									second_goal_item = item_type
-									second_goal_amount = unlock_cost[item_type]
-								goal_count += 1
-							protect_hay_stock, stop_on_single_goal, single_goal_is_carrots, carrot_water_threshold, allow_8x8_pumpkin_preplant, pumpkin_preplant_carrot_min, should_read_hay, tree_water_min_stock, hay_lookahead_reciprocal, hay_combined_reciprocal, wood_lookahead_reciprocal, wood_combined_reciprocal, carrot_lookahead_reciprocal, carrot_combined_reciprocal, hay_target_limit, wood_cutoff_limit, preplant_12x12_prefarm, allow_12x12_pumpkin_preplant, companion_skip_carrot_min, needs_carrots_now, fast_tree_carrot_mode, min_hay_for_tree_carrot = mh_upd(loop_until_done, goal_count, has_plan_index, first_goal_item, prefarm_carrot_goal, farm_size, polyculture_mode, wood_cutoff_offset, is_12x12_four_drones, current_unlock, current_unlock_level, has_paired_segments)
-			elif loop_until_done:
-				if goal_count == 1:
-					goal_reached = num_items(first_goal_item) >= first_goal_amount
-				elif goal_count == 2:
-					goal_reached = num_items(first_goal_item) >= first_goal_amount and num_items(second_goal_item) >= second_goal_amount
+								loc_seg = seg_k
+							for idx, mv, pr in loc_seg:
+								c = cs[pr]
+								e = get_entity_type()
+								if e == ENTITY_GRASS:
+									if c == ENTITY_GRASS:
+										if can_harvest():
+											harvest()
+										move(mv)
+										continue
+									if can_harvest():
+										harvest()
+								elif e:
+									if not can_harvest():
+										move(mv)
+										continue
+									harvest()
+									if chk1:
+										if num_items(g0) >= v0:
+											return (k, COMPANION_REQUESTS)
+								if c == ENTITY_GRASS:
+									if get_ground_type() == GROUND_SOIL:
+										till()
+								else:
+									if c == ENTITY_CARROT:
+										if get_ground_type() != GROUND_SOIL:
+											till()
+									if plant(c):
+										if c == ENTITY_CARROT:
+											PENDING_CARROT_RESERVE += y_car
+											loc_wc = wc_c
+										elif c == ENTITY_TREE:
+											PENDING_WOOD_RESERVE += y_tree
+											loc_wc = 0.3
+										else:
+											PENDING_WOOD_RESERVE += y_bush
+											loc_wc = wc_c
+										mh_wat(loc_wc)
+								move(mv)
+					if has_pi:
+						if s5:
+							if num_items(ITEM_CARROT) >= 1000:
+								unlock(Unlocks.Speed)
+								s5 = False
+						if num_items(g0) >= v0:
+							if gn == 1 or (gn == 2 and num_items(g1) >= v1) or (gn > 2 and lacking(u0) == None) or num_unlocked(u0) >= u0_lvl:
+								trig = True
+								break
+						elif num_unlocked(u0) >= u0_lvl:
+							trig = True
+							break
+					elif lp:
+						if mh_done(gn, g0, v0, g1, v1, goal):
+							return (nk, COMPANION_REQUESTS)
+				if trig:
+					break
+				if lp:
+					ks = ks_full
+					at_0 = True
+					if num_items(ITEM_POWER) < MIN_POWER_BEFORE_REFILL:
+						return (0, COMPANION_REQUESTS)
+					PENDING_WOOD_RESERVE = 0
+					PENDING_CARROT_RESERVE = 0
 				else:
-					goal_reached = True
-					for item_type in target_items:
-						if num_items(item_type) < target_items[item_type]:
-							goal_reached = False
-				if goal_reached:
-					return (next_segment_index, COMPANION_REQUESTS)
-			if ran_hay_burst:
-				break
-		remaining_segment_entries = all_segment_entries
-		if ran_hay_burst and next_segment_index:
-			remaining_segment_entries = all_segment_entries[next_segment_index:]
-		elif loop_until_done:
+					return (0, COMPANION_REQUESTS)
+		adv = False
+		while pi < len_pp:
+			u0, u0_lvl = ACTIVE_UNLOCK_PLAN[pi]
+			if num_unlocked(u0) >= u0_lvl:
+				pi += 1
+				adv = True
+				continue
+			if unlock(u0):
+				pi += 1
+				adv = True
+				continue
+			break
+		if adv:
+			if pi >= len_pp or get_world_size() != n:
+				return (nk, COMPANION_REQUESTS)
+			it0 = lacking(ACTIVE_UNLOCK_PLAN[pi][0])
+			if it0 == ITEM_PUMPKIN and (num_unlocked(UNLOCK_PUMPKINS) == 1 or (num_unlocked(UNLOCK_PUMPKINS) == 4 or num_unlocked(UNLOCK_PUMPKINS) == 2) or (num_unlocked(UNLOCK_PUMPKINS) == 5 and m == 3)):
+				u_pk = ACTIVE_UNLOCK_PLAN[pi][0]
+				pk_amt = get_cost(u_pk)[ITEM_PUMPKIN]
+				if not num_unlocked(UNLOCK_CACTUS) and num_unlocked(UNLOCK_PUMPKINS) >= 5:
+					pk_amt += 20000
+				pk_need = pk_amt - num_items(ITEM_PUMPKIN)
+				per_pk = n * n * min(n, 6) * UNLOCK_LEVEL_MULTIPLIERS[num_unlocked(UNLOCK_PUMPKINS)]
+				r_pk = (pk_need + per_pk - 1) // per_pk
+				if r_pk >= 2:
+					pf_c = (r_pk * n * n * get_cost(ENTITY_PUMPKIN)[ITEM_CARROT] * PUMPKIN_CARROT_MULTIPLIER) // 1 + 16
+					if n == 8 and num_unlocked(UNLOCK_PUMPKINS) == 2:
+						pf_c -= 120
+					elif n == 12 and num_unlocked(UNLOCK_PUMPKINS) == 5:
+						pf_c = 4400
+				else:
+					pf_c = n * n * 2 * UNLOCK_LEVEL_MULTIPLIERS[num_unlocked(UNLOCK_PUMPKINS)]
+				if num_items(ITEM_CARROT) < pf_c:
+					pi = -1
+					has_pi = False
+					goal = {ITEM_CARROT: pf_c}
+					gn = 1
+					g0 = ITEM_CARROT
+					v0 = pf_c
+					pf_v = pf_c
+					global CURRENT_ITEM_GOALS
+					CURRENT_ITEM_GOALS = ({ITEM_CARROT: pf_c * 2}, {ITEM_CARROT: pf_c * 2}, goal)
+					need_vars()
+					PENDING_WOOD_RESERVE = 0
+					PENDING_CARROT_RESERVE = 0
+					hy_chk, chk1, chk1_c, wc_c, pk8_ok, pf_v_100, need_h, tw_iw, i1, i01, i3, i23, i7, i67, h_lim, w_cut_lim, pk12_a, pk12_any, pf_v_m, nv6_pos, f_tc, h_min = mh_upd(lp, gn, has_pi, g0, pf_v, n, fm, wc_off, is12_4, u0, u0_lvl, has_s2)
+					f_tc_go = f_tc and has_pi and gn == 1
+				else:
+					return (nk, COMPANION_REQUESTS)
+			elif it0 not in MIXED_FARM_ITEM_SET:
+				return (nk, COMPANION_REQUESTS)
+			if has_pi:
+				global CURRENT_ITEM_GOALS
+				CURRENT_ITEM_GOALS = set_need(ACTIVE_UNLOCK_PLAN, pi)
+				goal = CURRENT_ITEM_GOALS[2]
+				need_vars()
+				set_yld()
+				y_car = CROP_HARVEST_YIELDS[ENTITY_CARROT]
+				y_tree = CROP_HARVEST_YIELDS[ENTITY_TREE]
+				y_bush = CROP_HARVEST_YIELDS[ENTITY_BUSH]
+				PENDING_WOOD_RESERVE = 0
+				PENDING_CARROT_RESERVE = 0
+				u0, u0_lvl = ACTIVE_UNLOCK_PLAN[pi]
+				gn, g0, v0, g1, v1 = mh_goal(get_cost(u0))
+				hy_chk, chk1, chk1_c, wc_c, pk8_ok, pf_v_100, need_h, tw_iw, i1, i01, i3, i23, i7, i67, h_lim, w_cut_lim, pk12_a, pk12_any, pf_v_m, nv6_pos, f_tc, h_min = mh_upd(lp, gn, has_pi, g0, pf_v, n, fm, wc_off, is12_4, u0, u0_lvl, has_s2)
+				f_tc_go = f_tc and has_pi and gn == 1
+		if nk:
+			ks = ks_full[nk:]
+			at_0 = False
+		elif did_b:
+			ks = ks_full
+			at_0 = True
+		elif lp:
+			ks = ks_full
+			at_0 = True
 			if num_items(ITEM_POWER) < MIN_POWER_BEFORE_REFILL:
 				return (0, COMPANION_REQUESTS)
 			PENDING_WOOD_RESERVE = 0
 			PENDING_CARROT_RESERVE = 0
 		else:
 			return (0, COMPANION_REQUESTS)
-
 def need_vars():
 	global GOAL_HAY_NOW
 	global GOAL_HAY_LOOKAHEAD
@@ -4413,61 +4473,9 @@ def need_vars():
 				WOOD_EARLY_STOP_LIMIT = GOAL_WOOD_NOW - 28000
 			else:
 				WOOD_EARLY_STOP_LIMIT = GOAL_WOOD_NOW - 8000
-
-
-
-def choose3():
-	best_even_crop = ENTITY_GRASS
-	best_odd_crop = best_even_crop
-	if COMPANION_REQUESTS:
-		return (best_even_crop, best_odd_crop)
-	best_even_score = 0
-	if NEEDS_ANY_HAY:
-		hay_stock = num_items(ITEM_HAY)
-		if GOAL_HAY_NOW > hay_stock:
-			best_even_score = 11 - hay_stock / GOAL_HAY_NOW
-		if GOAL_HAY_LOOKAHEAD > hay_stock:
-			best_even_score += (GOAL_HAY_LOOKAHEAD - hay_stock) / GOAL_HAY_LOOKAHEAD
-	elif NEEDS_ANY_CARROTS:
-		hay_stock = num_items(ITEM_HAY)
-	best_odd_score = best_even_score
-	crop_score = 0
-	if NEEDS_ANY_WOOD:
-		wood_stock = num_items(ITEM_WOOD)
-		effective_stock = wood_stock + PENDING_WOOD_RESERVE
-		if GOAL_WOOD_NOW > effective_stock:
-			crop_score = 11 - effective_stock / GOAL_WOOD_NOW
-		if GOAL_WOOD_LOOKAHEAD > effective_stock:
-			crop_score += (GOAL_WOOD_LOOKAHEAD - effective_stock) / GOAL_WOOD_LOOKAHEAD
-	elif NEEDS_ANY_CARROTS:
-		wood_stock = num_items(ITEM_WOOD)
-	if crop_score > best_even_score:
-		best_even_score = crop_score
-		if HAS_TREES_UNLOCK:
-			best_even_crop = ENTITY_TREE
-		else:
-			best_odd_score = crop_score
-			best_even_crop = ENTITY_BUSH
-			best_odd_crop = best_even_crop
-	if NEEDS_ANY_CARROTS:
-		if wood_stock >= CARROT_SEED_WOOD_COST:
-			if hay_stock >= CARROT_SEED_HAY_COST:
-				effective_carrots = num_items(ITEM_CARROT) + PENDING_CARROT_RESERVE
-				crop_score = 0
-				if GOAL_CARROT_NOW > effective_carrots:
-					crop_score = 11 - effective_carrots / GOAL_CARROT_NOW
-				if GOAL_CARROT_LOOKAHEAD > effective_carrots:
-					crop_score += (GOAL_CARROT_LOOKAHEAD - effective_carrots) / GOAL_CARROT_LOOKAHEAD
-				if crop_score > best_even_score:
-					best_even_crop = ENTITY_CARROT
-				if crop_score > best_odd_score:
-					best_odd_crop = ENTITY_CARROT
-	return (best_even_crop, best_odd_crop)
 TREE_COMPANION_YIELD = 0
 BUSH_COMPANION_YIELD = 0
 CARROT_COMPANION_YIELD = 0
-
-
 def mz_ph1d(current_tile, treasure_tile, unopened_walls, base_parent_tree, opened_tiles, wall_dir_info):
 	reached_treasure = False
 	opened_dirs = []
@@ -4491,724 +4499,748 @@ def mz_ph1d(current_tile, treasure_tile, unopened_walls, base_parent_tree, opene
 	if reached_treasure:
 		move(treasure_dir)
 	return reached_treasure
-
-def mz_w1d(start_tile, target_tile, start_depth, target_depth, has_shortcut_hubs, shortcut_hubs, base_start_node, base_target_node):
-	walk_start_node = base_start_node
-	walk_target_node = base_target_node
-	base_depth_diff = start_depth - target_depth
-	walk_depth_diff = base_depth_diff
-	if has_shortcut_hubs:
-		best_hub_steps = start_depth + target_depth
-		found_shorter_hub = False
-		if best_hub_steps > 1:
-			for hub_tree in shortcut_hubs:
-				hub_start_node = hub_tree[start_tile]
-				hub_target_node = hub_tree[target_tile]
-				unused_parent_node, unused_up_dir, unused_down_dir, unused_parent_tile, unused_self_tile, unused_parent_walls, unused_self_walls, hub_start_depth, unused_passages = hub_start_node
-				unused_parent_node, unused_up_dir, unused_down_dir, unused_parent_tile, unused_self_tile, unused_parent_walls, unused_self_walls, hub_target_depth, unused_passages = hub_target_node
-				hub_steps = hub_start_depth + hub_target_depth
-				if hub_steps < best_hub_steps:
-					best_hub_steps = hub_steps
-					walk_depth_diff = hub_start_depth - hub_target_depth
-					walk_start_node = hub_start_node
-					walk_target_node = hub_target_node
-					found_shorter_hub = True
-		if found_shorter_hub:
-			if base_depth_diff > 0:
-				step_budget_left = best_hub_steps - base_depth_diff
+def mz_w1d(cur, c, da, db, has_lms, lms, ea0, eb0):
+	ea = ea0
+	eb = eb0
+	dif = da - db
+	dif2 = dif
+	if has_lms:
+		best_d = da + db
+		got_lm = False
+		for d2 in lms:
+			ea2 = d2[cur]
+			eb2 = d2[c]
+			u0, u1, u2, u3, u4, u5, u6, da2, u8 = ea2
+			u0, u1, u2, u3, u4, u5, u6, db2, u8 = eb2
+			dv = da2 + db2
+			if dv < best_d:
+				best_d = dv
+				ea = ea2
+				eb = eb2
+				got_lm = True
+		if got_lm:
+			u0, u1, u2, u3, u4, u5, u6, da2, u8 = ea
+			u0, u1, u2, u3, u4, u5, u6, db2, u8 = eb
+			dif2 = da2 - db2
+			if dif > 0:
+				rem = best_d - dif
 			else:
-				step_budget_left = best_hub_steps + base_depth_diff
-			if step_budget_left >= 0:
-				from_tile = start_tile
-				to_tile = target_tile
-				base_up_node = base_start_node
-				base_down_node = base_target_node
-				steps_up = []
-				steps_down = None
-				if base_depth_diff:
-					if base_depth_diff > 0:
-						for step_counter in range(base_depth_diff):
-							base_up_node, step_to_parent, step_from_parent, from_tile, unused_tile, unused_walls_a, unused_walls_b, unused_depth, unused_passages = base_up_node
-							steps_up.append(step_to_parent)
+				rem = best_d + dif
+			if rem >= 0:
+				a = cur
+				b = c
+				ta = ea0
+				loc_tb = eb0
+				up = []
+				down = None
+				if dif:
+					if dif > 0:
+						for iter_idx in range(dif):
+							ta, rm, fm, a, x, pa, pb, dd, u8 = ta
+							up.append(rm)
 					else:
-						for step_counter in range(-base_depth_diff):
-							base_down_node, step_to_parent, step_from_parent, to_tile, unused_tile, unused_walls_a, unused_walls_b, unused_depth, unused_passages = base_down_node
-							steps_down = (step_from_parent, steps_down)
-				use_base_tree = from_tile == to_tile
-				if not use_base_tree:
-					if step_budget_left >= 2:
-						for step_counter in range(step_budget_left // 2):
-							base_up_node, step_to_parent, step_from_parent, from_tile, unused_tile, unused_walls_a, unused_walls_b, unused_depth, unused_passages = base_up_node
-							steps_up.append(step_to_parent)
-							base_down_node, step_to_parent, step_from_parent, to_tile, unused_tile, unused_walls_a, unused_walls_b, unused_depth, unused_passages = base_down_node
-							steps_down = (step_from_parent, steps_down)
-							if from_tile == to_tile:
-								use_base_tree = True
-								break
-				if use_base_tree:
-					for up_dir in steps_up:
-						move(up_dir)
-					while steps_down:
-						down_dir, steps_down = steps_down
-						move(down_dir)
+						for iter_idx in range(-dif):
+							loc_tb, rm, fm, b, x, pa, pb, dd, u8 = loc_tb
+							down = (fm, down)
+				ok0 = False
+				if a == b:
+					ok0 = True
+				elif rem >= 2:
+					for iter_idx in range(rem // 2):
+						ta, rm, fm, a, x, pa, pb, dd, u8 = ta
+						up.append(rm)
+						loc_tb, rm, fm, b, x, pa, pb, dd, u8 = loc_tb
+						down = (fm, down)
+						if a == b:
+							ok0 = True
+							break
+				if ok0:
+					for d in up:
+						move(d)
+					while down:
+						mv, down = down
+						move(mv)
 					return
-	steps_down = None
-	from_tile = start_tile
-	to_tile = target_tile
-	if walk_depth_diff:
-		if walk_depth_diff > 0:
-			for step_counter in range(walk_depth_diff):
-				walk_start_node, step_to_parent, step_from_parent, from_tile, unused_tile, unused_walls_a, unused_walls_b, unused_depth, unused_passages = walk_start_node
-				move(step_to_parent)
+	down = None
+	a = cur
+	b = c
+	if dif2:
+		if dif2 > 0:
+			for iter_idx in range(dif2):
+				ea, rm, fm, a, x, pa, pb, dd, u8 = ea
+				move(rm)
 		else:
-			for step_counter in range(-walk_depth_diff):
-				walk_target_node, step_to_parent, step_from_parent, to_tile, unused_tile, unused_walls_a, unused_walls_b, unused_depth, unused_passages = walk_target_node
-				steps_down = (step_from_parent, steps_down)
-	while from_tile != to_tile:
-		walk_start_node, step_to_parent, step_from_parent, from_tile, unused_tile, unused_walls_a, unused_walls_b, unused_depth, unused_passages = walk_start_node
-		move(step_to_parent)
-		walk_target_node, step_to_parent, step_from_parent, to_tile, unused_tile, unused_walls_a, unused_walls_b, unused_depth, unused_passages = walk_target_node
-		steps_down = (step_from_parent, steps_down)
-	while steps_down:
-		down_dir, steps_down = steps_down
-		move(down_dir)
-
-def mz_serve_1d(gold_goal, gold_per_treasure, substance_cost, starting_gold):
+			for iter_idx in range(-dif2):
+				eb, rm, fm, b, x, pa, pb, dd, u8 = eb
+				down = (fm, down)
+	while a != b:
+		ea, rm, fm, a, x, pa, pb, dd, u8 = ea
+		move(rm)
+		eb, rm, fm, b, x, pa, pb, dd, u8 = eb
+		down = (fm, down)
+	while down:
+		mv, down = down
+		move(mv)
+def mz_serve_1d(goal, per, cost, g0):
 	global MAZE_CURRENT_TILE
-	maze_size = MAZE_SIZE
-	base_parent_tree = MAZE_PARENT_DIR
-	max_maze_gold = starting_gold + 300 * gold_per_treasure
-	current_tile = MAZE_CURRENT_TILE
-	treasures_remaining = (gold_goal - num_items(ITEM_GOLD) + gold_per_treasure - 1) // gold_per_treasure
-	if treasures_remaining < 1:
-		treasures_remaining = 1
-	base_start_node = base_parent_tree[current_tile]
-	unused_parent_node, unused_up_dir, unused_down_dir, unused_parent_tile, unused_self_tile, unused_parent_walls, unused_self_walls, from_depth, unused_passages = base_start_node
-	shortcut_hubs = []
-	has_shortcut_hubs = False
-	shortcut_hub_count = 0
-	wall_dir_info = {North: (South, maze_size), East: (West, 1), South: (North, -maze_size), West: (East, -1)}
-	wall_check_schedule = (0,0,0,0,0,0,1,0,1,0,1,0,1,0,1,0,1,0,1,0,1,0,1,0,1,0,1,0,1,0,1,0,1,0,1,0,1,0,1,0,1,0,1,0,0,0,0,0,0,0,0,0,0,0)
-	if treasures_remaining < 55:
-		wall_check_schedule = wall_check_schedule[:treasures_remaining - 1]
-	elif treasures_remaining > 55:
-		wall_check_schedule = list(wall_check_schedule)
-		for step_counter in range(treasures_remaining - 55):
-			wall_check_schedule.append(0)
-	for should_check_walls in wall_check_schedule:
-		treasure_coords = measure()
-		if not treasure_coords:
-			MAZE_CURRENT_TILE = current_tile
-			if num_items(ITEM_GOLD) >= gold_goal:
-				return 0
-			return 1
-		treasure_x, treasure_y = treasure_coords
-		treasure_tile = treasure_x + treasure_y * maze_size
-		base_target_node = base_parent_tree[treasure_tile]
-		unused_parent_node, unused_up_dir, unused_down_dir, unused_parent_tile, unused_self_tile, unused_parent_walls, unused_self_walls, to_depth, unused_passages = base_target_node
-		if should_check_walls:
-			use_base_tree = False
-			walk_start_node = base_start_node
-			walk_target_node = base_target_node
-			base_depth_diff = from_depth - to_depth
-			walk_depth_diff = base_depth_diff
-			if has_shortcut_hubs:
-				best_hub_steps = from_depth + to_depth
-				found_shorter_hub = False
-				if best_hub_steps > 1:
-					for hub_depths in shortcut_hubs:
-						hub_start_node = hub_depths[current_tile]
-						hub_target_node = hub_depths[treasure_tile]
-						unused_parent_node, unused_up_dir, unused_down_dir, unused_parent_tile, unused_self_tile, unused_parent_walls, unused_self_walls, hub_start_depth, unused_passages = hub_start_node
-						unused_parent_node, unused_up_dir, unused_down_dir, unused_parent_tile, unused_self_tile, unused_parent_walls, unused_self_walls, hub_target_depth, unused_passages = hub_target_node
-						hub_steps = hub_start_depth + hub_target_depth
-						if hub_steps < best_hub_steps:
-							best_hub_steps = hub_steps
-							walk_depth_diff = hub_start_depth - hub_target_depth
-							walk_start_node = hub_start_node
-							walk_target_node = hub_target_node
-							found_shorter_hub = True
-				if found_shorter_hub:
-					if base_depth_diff > 0:
-						step_budget_left = best_hub_steps - base_depth_diff
+	n = MAZE_SIZE
+	pt = MAZE_PARENT_DIR
+	lim = g0 + 300 * per
+	cur = MAZE_CURRENT_TILE
+	rem_s = max(1, (goal - num_items(ITEM_GOLD) + per - 1) // per)
+	ea0 = pt[cur]
+	u0, u1, u2, u3, u4, u5, u6, da, u8 = ea0
+	lms = []
+	has_lms = False
+	rr_cnt = 0
+	pm = {North: (South, n), East: (West, 1), South: (North, -n), West: (East, -1)}
+	tot = rem_s - 1
+	n1 = min(6, tot)
+	ok_t = True
+	for iter_idx in range(n1):
+		t = measure()
+		if not t:
+			ok_t = False
+			break
+		tx, ty = t
+		c = tx + ty * n
+		eb0 = pt[c]
+		u0, u1, u2, u3, u4, u5, u6, db, u8 = eb0
+		mz_w1d(cur, c, da, db, False, lms, ea0, eb0)
+		cur = c
+		da = db
+		ea0 = eb0
+		if use_item(ITEM_WEIRD_SUBSTANCE, cost):
+			continue
+		if mz_endh(lim, cost):
+			MAZE_CURRENT_TILE = cur
+			return 2
+	rem2 = tot - n1
+	np = min(rem2 // 2, 19)
+	if ok_t:
+		for iter_idx in range(np):
+			t = measure()
+			if not t:
+				ok_t = False
+				break
+			tx, ty = t
+			c = tx + ty * n
+			eb0 = pt[c]
+			u0, u1, u2, u3, u4, u5, u6, db, u8 = eb0
+			use_g0 = False
+			ea = ea0
+			eb = eb0
+			dif = da - db
+			dif2 = dif
+			if has_lms:
+				best_d = da + db
+				got_lm = False
+				for d2 in lms:
+					ea2 = d2[cur]
+					eb2 = d2[c]
+					u0, u1, u2, u3, u4, u5, u6, da2, u8 = ea2
+					u0, u1, u2, u3, u4, u5, u6, db2, u8 = eb2
+					dv = da2 + db2
+					if dv < best_d:
+						best_d = dv
+						ea = ea2
+						eb = eb2
+						got_lm = True
+				if got_lm:
+					u0, u1, u2, u3, u4, u5, u6, da2, u8 = ea
+					u0, u1, u2, u3, u4, u5, u6, db2, u8 = eb
+					dif2 = da2 - db2
+					if dif > 0:
+						rem = best_d - dif
 					else:
-						step_budget_left = best_hub_steps + base_depth_diff
-					if step_budget_left >= 0:
-						from_tile = current_tile
-						to_tile = treasure_tile
-						base_up_node = base_start_node
-						base_down_node = base_target_node
-						steps_up = []
-						steps_down = None
-						if base_depth_diff:
-							if base_depth_diff > 0:
-								for step_counter in range(base_depth_diff):
-									steps_up.append(base_up_node)
-									base_up_node, step_to_parent, step_from_parent, from_tile, unused_tile, parent_walls, child_walls, unused_node_depth, unused_passages = base_up_node
+						rem = best_d + dif
+					if rem >= 0:
+						a = cur
+						b = c
+						ta = ea0
+						loc_tb = eb0
+						up = []
+						down = None
+						if dif:
+							if dif > 0:
+								for iter_idx in range(dif):
+									up.append(ta)
+									ta, rm, fm, a, x, pa, pb, dd, u8 = ta
 							else:
-								for step_counter in range(-base_depth_diff):
-									steps_down = (base_down_node, steps_down)
-									base_down_node, step_to_parent, step_from_parent, to_tile, unused_tile, parent_walls, child_walls, unused_node_depth, unused_passages = base_down_node
-						if from_tile == to_tile:
-							use_base_tree = True
-						elif step_budget_left >= 2:
-							for step_counter in range(step_budget_left // 2):
-								steps_up.append(base_up_node)
-								base_up_node, step_to_parent, step_from_parent, from_tile, unused_tile, parent_walls, child_walls, unused_node_depth, unused_passages = base_up_node
-								steps_down = (base_down_node, steps_down)
-								base_down_node, step_to_parent, step_from_parent, to_tile, unused_tile, parent_walls, child_walls, unused_node_depth, unused_passages = base_down_node
-								if from_tile == to_tile:
-									use_base_tree = True
+								for iter_idx in range(-dif):
+									down = (loc_tb, down)
+									loc_tb, rm, fm, b, x, pa, pb, dd, u8 = loc_tb
+						if a == b:
+							use_g0 = True
+						elif rem >= 2:
+							for iter_idx in range(rem // 2):
+								up.append(ta)
+								ta, rm, fm, a, x, pa, pb, dd, u8 = ta
+								down = (loc_tb, down)
+								loc_tb, rm, fm, b, x, pa, pb, dd, u8 = loc_tb
+								if a == b:
+									use_g0 = True
 									break
-			opened_tiles = []
-			reached_treasure_early = False
-			if not use_base_tree:
-				steps_down = None
-				from_tile = current_tile
-				to_tile = treasure_tile
-				if walk_depth_diff:
-					if walk_depth_diff > 0:
-						for step_counter in range(walk_depth_diff):
-							walk_start_node, step_to_parent, step_from_parent, from_tile, unused_tile, parent_walls, child_walls, unused_node_depth, unused_passages = walk_start_node
-							move(step_to_parent)
-							for wall_dir in parent_walls:
-								if can_move(wall_dir):
-									reached_treasure_early = mz_ph1d(from_tile, treasure_tile, parent_walls, base_parent_tree, opened_tiles, wall_dir_info)
-									break
-							if reached_treasure_early:
-								break
-					else:
-						for step_counter in range(-walk_depth_diff):
-							steps_down = (walk_target_node, steps_down)
-							walk_target_node, step_to_parent, step_from_parent, to_tile, unused_tile, parent_walls, child_walls, unused_node_depth, unused_passages = walk_target_node
-				if not reached_treasure_early:
-					while from_tile != to_tile:
-						walk_start_node, step_to_parent, step_from_parent, from_tile, unused_tile, parent_walls, child_walls, unused_node_depth, unused_passages = walk_start_node
-						move(step_to_parent)
-						steps_down = (walk_target_node, steps_down)
-						walk_target_node, target_up_dir, target_down_dir, to_tile, unused_target_tile, unused_target_parent_walls, unused_target_child_walls, unused_node_depth, unused_passages = walk_target_node
-						for wall_dir in parent_walls:
-							if can_move(wall_dir):
-								if mz_ph1d(from_tile, treasure_tile, parent_walls, base_parent_tree, opened_tiles, wall_dir_info):
-									reached_treasure_early = True
-									from_tile = to_tile
-								break
+			new_us = []
+			go = True
+			if use_g0:
+				for e0, mv, fm, cur, x, pa, pb, dd, u8 in up:
+					move(mv)
+					for d0 in pa:
+						if can_move(d0):
+							if mz_ph1d(cur, c, pa, pt, new_us, pm):
+								go = False
+							break
+					if go:
+						continue
+					break
 			else:
-				for unpacked_parent_node, walk_dir, step_from_parent, current_tile, unused_tile, parent_walls, child_walls, unused_node_depth, unused_passages in steps_up:
-					move(walk_dir)
-					for wall_dir in parent_walls:
-						if can_move(wall_dir):
-							reached_treasure_early = mz_ph1d(current_tile, treasure_tile, parent_walls, base_parent_tree, opened_tiles, wall_dir_info)
+				down = None
+				a = cur
+				b = c
+				if dif2:
+					if dif2 > 0:
+						for iter_idx in range(dif2):
+							ea, rm, fm, a, x, pa, pb, dd, u8 = ea
+							move(rm)
+							for d0 in pa:
+								if can_move(d0):
+									if mz_ph1d(a, c, pa, pt, new_us, pm):
+										go = False
+									break
+							if go:
+								continue
 							break
-					if reached_treasure_early:
-						break
-			if not reached_treasure_early:
-				while steps_down:
-					down_node, steps_down = steps_down
-					unpacked_parent_node, step_to_parent, walk_dir, down_parent_tile, current_tile, parent_walls, down_tile_walls, unused_node_depth, unused_passages = down_node
-					move(walk_dir)
-					for wall_dir in down_tile_walls:
-						if can_move(wall_dir):
-							if mz_ph1d(current_tile, treasure_tile, down_tile_walls, base_parent_tree, opened_tiles, wall_dir_info):
-								steps_down = None
+					else:
+						for iter_idx in range(-dif2):
+							down = (eb, down)
+							eb, rm, fm, b, x, pa, pb, dd, u8 = eb
+				if go:
+					while a != b:
+						ea, rm, fm, a, x, pa, pb, dd, u8 = ea
+						move(rm)
+						down = (eb, down)
+						eb, rm2, fm2, b, x2, pa2, pb2, dd, u8 = eb
+						for d0 in pa:
+							if can_move(d0):
+								if mz_ph1d(a, c, pa, pt, new_us, pm):
+									go = False
+									a = b
+								break
+			if go:
+				while down:
+					e, down = down
+					e0, rm, mv, p0, cur, pa, pc, dd, u8 = e
+					move(mv)
+					for d0 in pc:
+						if can_move(d0):
+							if mz_ph1d(cur, c, pc, pt, new_us, pm):
+								down = None
 							break
-			current_tile = treasure_tile
-			if opened_tiles:
-				for opened_tile in opened_tiles:
-					if shortcut_hub_count < 10:
-						shortcut_hub_count += 1
-						unused_parent_node, unused_up_dir, unused_down_dir, unused_parent_tile, unused_self_tile, unused_parent_walls, hub_root_walls, unused_root_depth, hub_root_passages = base_parent_tree[opened_tile]
-						hub_root_node = (None, North, North, opened_tile, opened_tile, hub_root_walls, hub_root_walls, 0, hub_root_passages)
-						new_hub_depths = {opened_tile: hub_root_node}
-						search_queue = (hub_root_node, hub_root_passages, None)
-						next_depth = 1
-						while search_queue:
-							next_search_queue = None
-							while search_queue:
-								queue_node, queue_passages, search_queue = search_queue
-								unused_parent_node, unused_up_dir, unused_down_dir, unused_parent_tile, queue_tile, unused_parent_walls, unused_self_walls, unused_root_depth, unused_passages = queue_node
-								for passage_back_dir, passage_forward_dir, neighbor_tile, source_walls, neighbor_walls, neighbor_passages in queue_passages:
-									if neighbor_tile not in new_hub_depths:
-										neighbor_node = (queue_node, passage_back_dir, passage_forward_dir, queue_tile, neighbor_tile, source_walls, neighbor_walls, next_depth, neighbor_passages)
-										new_hub_depths[neighbor_tile] = neighbor_node
-										next_search_queue = (neighbor_node, neighbor_passages, next_search_queue)
-							search_queue = next_search_queue
-							next_depth += 1
-						shortcut_hubs.append(new_hub_depths)
-						has_shortcut_hubs = True
-		else:
-			mz_w1d(current_tile, treasure_tile, from_depth, to_depth, has_shortcut_hubs, shortcut_hubs, base_start_node, base_target_node)
-			current_tile = treasure_tile
-		from_depth = to_depth
-		base_start_node = base_target_node
-		if not use_item(ITEM_WEIRD_SUBSTANCE, substance_cost):
-			if mz_endh(max_maze_gold, substance_cost):
-				MAZE_CURRENT_TILE = current_tile
+			cur = c
+			if new_us:
+				for nu in new_us:
+					if rr_cnt < 10:
+						rr_cnt += 1
+						u0, u1, u2, u3, u4, u5, rp0, u7, ac0 = pt[nu]
+						rn = (None, North, North, nu, nu, rp0, rp0, 0, ac0)
+						dp2 = {nu: rn}
+						q = (rn, ac0, None)
+						d1 = 1
+						while q:
+							nq = None
+							while q:
+								xn, ax, q = q
+								u0, u1, u2, u3, xc, u5, u6, u7, u8 = xn
+								for rd, fd, y, px, py, ay in ax:
+									if y not in dp2:
+										yn = (xn, rd, fd, xc, y, px, py, d1, ay)
+										dp2[y] = yn
+										nq = (yn, ay, nq)
+							q = nq
+							d1 += 1
+						lms.append(dp2)
+						has_lms = True
+			da = db
+			ea0 = eb0
+			if not use_item(ITEM_WEIRD_SUBSTANCE, cost):
+				if mz_endh(lim, cost):
+					MAZE_CURRENT_TILE = cur
+					return 2
+			t = measure()
+			if not t:
+				ok_t = False
+				break
+			tx, ty = t
+			c = tx + ty * n
+			eb0 = pt[c]
+			u0, u1, u2, u3, u4, u5, u6, db, u8 = eb0
+			mz_w1d(cur, c, da, db, has_lms, lms, ea0, eb0)
+			cur = c
+			da = db
+			ea0 = eb0
+			if use_item(ITEM_WEIRD_SUBSTANCE, cost):
+				continue
+			if mz_endh(lim, cost):
+				MAZE_CURRENT_TILE = cur
 				return 2
-	treasure_coords = measure()
-	if not treasure_coords:
-		MAZE_CURRENT_TILE = current_tile
-		if num_items(ITEM_GOLD) >= gold_goal:
+	rem3 = tot - n1 - np * 2
+	if ok_t and rem3 > 0:
+		for iter_idx in range(rem3):
+			t = measure()
+			if not t:
+				ok_t = False
+				break
+			tx, ty = t
+			c = tx + ty * n
+			eb0 = pt[c]
+			u0, u1, u2, u3, u4, u5, u6, db, u8 = eb0
+			mz_w1d(cur, c, da, db, has_lms, lms, ea0, eb0)
+			cur = c
+			da = db
+			ea0 = eb0
+			if use_item(ITEM_WEIRD_SUBSTANCE, cost):
+				continue
+			if mz_endh(lim, cost):
+				MAZE_CURRENT_TILE = cur
+				return 2
+	if ok_t:
+		t = measure()
+		if t:
+			tx, ty = t
+			c = tx + ty * n
+			eb0 = pt[c]
+			u0, u1, u2, u3, u4, u5, u6, db, u8 = eb0
+			mz_w1d(cur, c, da, db, has_lms, lms, ea0, eb0)
+			if get_entity_type() == ENTITY_TREASURE:
+				harvest()
 			return 0
-		return 1
-	treasure_x, treasure_y = treasure_coords
-	treasure_tile = treasure_x + treasure_y * maze_size
-	base_target_node = base_parent_tree[treasure_tile]
-	unused_parent_node, unused_up_dir, unused_down_dir, unused_parent_tile, unused_self_tile, unused_parent_walls, unused_self_walls, to_depth, unused_passages = base_target_node
-	mz_w1d(current_tile, treasure_tile, from_depth, to_depth, has_shortcut_hubs, shortcut_hubs, base_start_node, base_target_node)
-	if get_entity_type() == ENTITY_TREASURE:
-		harvest()
-	return 0
-
+	MAZE_CURRENT_TILE = cur
+	if num_items(ITEM_GOLD) >= goal:
+		return 0
+	return 1
 def mz_endh(max_maze_gold, substance_cost):
 	gold_before = num_items(ITEM_GOLD)
 	if (gold_before >= max_maze_gold or num_items(ITEM_WEIRD_SUBSTANCE) < substance_cost) and can_harvest() and get_entity_type() == ENTITY_TREASURE:
 		harvest()
 		return num_items(ITEM_GOLD) > gold_before
 	return False
-
 def mz_hclr():
 	current_entity = get_entity_type()
 	if current_entity == ENTITY_HEDGE or current_entity == ENTITY_TREASURE:
 		harvest()
-
-def mz_open_dirs(tile_index, candidate_dirs, walls_to_check, dir_info_map, open_neighbors, tile_neighbors):
-	found_opening = False
-	closed_walls = []
-	for move_dir in candidate_dirs:
-		if can_move(move_dir):
-			found_opening = True
-			dir_index, tile_offset, opposite_dir = dir_info_map[move_dir]
-			neighbor_tile = tile_index + tile_offset
-			tile_neighbors.append(neighbor_tile)
-			if neighbor_tile in open_neighbors:
-				open_neighbors[neighbor_tile].append(tile_index)
-				if neighbor_tile in walls_to_check:
-					neighbor_walls = walls_to_check[neighbor_tile]
-					if neighbor_walls:
-						if opposite_dir in neighbor_walls:
-							neighbor_walls.remove(opposite_dir)
+def mz_open_dirs(x, cand, prb, tm, adj, ax):
+	got = False
+	keep = []
+	for d in cand:
+		if can_move(d):
+			got = True
+			k, df, bd = tm[d]
+			y = x + df
+			ax.append(y)
+			if y in adj:
+				adj[y].append(x)
+				if y in prb:
+					py = prb[y]
+					if py:
+						if bd in py:
+							py.remove(bd)
 			else:
-				open_neighbors[neighbor_tile] = [tile_index]
-				if neighbor_tile not in MAZE_TILE_DEPTH:
-					MAZE_TILE_DEPTH[neighbor_tile] = MAZE_TILE_DEPTH[tile_index] + 1
-					MAZE_PARENT_DIR[neighbor_tile] = dir_index
-				if tile_index in MAZE_SHORTEST_PATHS:
-					path_forward, path_return, path_steps = MAZE_SHORTEST_PATHS[tile_index]
-					if path_steps < MAZE_RACE_DISTANCE:
-						MAZE_SHORTEST_PATHS[neighbor_tile] = (path_forward + [move_dir], (opposite_dir, tile_index, path_return), path_steps + 1)
+				adj[y] = [x]
+				if y not in MAZE_TILE_DEPTH:
+					MAZE_TILE_DEPTH[y] = MAZE_TILE_DEPTH[x] + 1
+					MAZE_PARENT_DIR[y] = (bd, d, x)
+				if x in MAZE_SHORTEST_PATHS:
+					px, rx, lx = MAZE_SHORTEST_PATHS[x]
+					if lx < MAZE_RACE_DISTANCE:
+						MAZE_SHORTEST_PATHS[y] = (px + [d], (bd, x, rx), lx + 1)
 		else:
-			closed_walls.append(move_dir)
-	walls_to_check[tile_index] = closed_walls
-	return found_opening
-
-def mz_try_cell(tile_index, walls_to_check, dir_info_map, maze_size, max_tile_coord, top_row_start):
-	open_neighbors = MAZE_OPEN_NEIGHBORS
-	tile_neighbors = open_neighbors[tile_index]
-	tile_x = tile_index % maze_size
-	closed_walls = []
-	opened_dirs = None
-	if tile_index < top_row_start:
-		if (tile_index + maze_size) not in tile_neighbors:
+			keep.append(d)
+	prb[x] = keep
+	return got
+def mz_try_cell(x, prb, tm, n, n1, nn_n):
+	adj = MAZE_OPEN_NEIGHBORS
+	ax = adj[x]
+	px = x % n
+	keep = []
+	opened = None
+	if x < nn_n:
+		if (x + n) not in ax:
 			if can_move(North):
-				opened_dirs = [North]
+				opened = [North]
 			else:
-				closed_walls.append(North)
-	if tile_x < max_tile_coord:
-		if (tile_index + 1) not in tile_neighbors:
+				keep.append(North)
+	if px < n1:
+		if (x + 1) not in ax:
 			if can_move(East):
-				if opened_dirs:
-					opened_dirs.append(East)
+				if opened:
+					opened.append(East)
 				else:
-					opened_dirs = [East]
+					opened = [East]
 			else:
-				closed_walls.append(East)
-	if tile_index >= maze_size:
-		if (tile_index - maze_size) not in tile_neighbors:
+				keep.append(East)
+	if x >= n:
+		if (x - n) not in ax:
 			if can_move(South):
-				if opened_dirs:
-					opened_dirs.append(South)
+				if opened:
+					opened.append(South)
 				else:
-					opened_dirs = [South]
+					opened = [South]
 			else:
-				closed_walls.append(South)
-	if tile_x:
-		if (tile_index - 1) not in tile_neighbors:
+				keep.append(South)
+	if px:
+		if (x - 1) not in ax:
 			if can_move(West):
-				if opened_dirs:
-					opened_dirs.append(West)
+				if opened:
+					opened.append(West)
 				else:
-					opened_dirs = [West]
+					opened = [West]
 			else:
-				closed_walls.append(West)
-	if opened_dirs:
-		mz_open_dirs(tile_index, opened_dirs + closed_walls, walls_to_check, dir_info_map, open_neighbors, tile_neighbors)
+				keep.append(West)
+	if opened:
+		mz_open_dirs(x, opened, prb, tm, adj, ax)
+		prb[x] = keep
 		return True
-	walls_to_check[tile_index] = closed_walls
+	prb[x] = keep
 	return False
-
-
-def mz_relax_bfs(changed_tiles, shortest_paths, max_race_steps, my_assigned_tiles, offset_to_dir_pair, my_fast_paths=None, nearby_race_paths=None):
+def mz_relax_bfs(wk, paths, race, own_t, d2mv, fast_p=None, race_p=None):
 	global MAZE_SHORTEST_PATHS
 	global MAZE_HAS_SHORTCUT_WALL
-	open_neighbors = MAZE_OPEN_NEIGHBORS
-	my_tile_set = MAZE_TILE_OWNER
-	maze_size = MAZE_SIZE
-	allow_full_range = not MAZE_MAP_IS_COMPLETE and maze_size != 8
-	race_step_limit = MAZE_RACE_DISTANCE
-	has_fast_paths = my_fast_paths != None
-	has_race_paths = nearby_race_paths != None
-	search_queue = []
-	for tile_index in changed_tiles:
-		if tile_index in shortest_paths:
-			tile_path, tile_return_path, tile_path_len = shortest_paths[tile_index]
-			next_step_count = tile_path_len + 1
-			prev_step_count = tile_path_len - 1
-			for neighbor_tile in open_neighbors[tile_index]:
-				should_update_neighbor = False
-				if neighbor_tile not in shortest_paths:
-					if allow_full_range or tile_path_len < max_race_steps:
-						should_update_neighbor = True
+	adj = MAZE_OPEN_NEIGHBORS
+	own = MAZE_TILE_OWNER
+	n = MAZE_SIZE
+	rlim2 = race
+	if not MAZE_MAP_IS_COMPLETE and n != 8:
+		rlim2 = 9999
+	rlim = MAZE_RACE_DISTANCE
+	has_fp = fast_p != None
+	has_rp = race_p != None
+	q = []
+	for x2 in wk:
+		if x2 in paths:
+			px2, rx2, lx2 = paths[x2]
+			lx1 = lx2 + 1
+			lxm = lx2 - 1
+			for y in adj[x2]:
+				upd = False
+				if y not in paths:
+					if lx2 < rlim2:
+						upd = True
 				else:
-					neighbor_forward_path, neighbor_return_path, neighbor_path_len = shortest_paths[neighbor_tile]
-					if next_step_count < neighbor_path_len:
-						should_update_neighbor = True
-					elif neighbor_path_len < prev_step_count:
-						forward_dir, reverse_dir = offset_to_dir_pair[tile_index - neighbor_tile]
-						tile_path = neighbor_forward_path + [forward_dir]
-						tile_return_path = (reverse_dir, neighbor_tile, neighbor_return_path)
-						tile_path_len = neighbor_path_len + 1
-						shortest_paths[tile_index] = (tile_path, tile_return_path, tile_path_len)
-						next_step_count = tile_path_len + 1
-						prev_step_count = neighbor_path_len
-						if has_fast_paths:
-							if tile_index in my_tile_set:
-								if tile_path_len <= 11:
-									my_fast_paths[(tile_index % maze_size, tile_index // maze_size)] = (tile_index, tile_path, tile_return_path)
-							elif has_race_paths:
-								if tile_path_len <= race_step_limit:
-									nearby_race_paths[(tile_index % maze_size, tile_index // maze_size)] = tile_path
-						search_queue.append(tile_index)
-				if should_update_neighbor:
-					forward_dir, reverse_dir = offset_to_dir_pair[neighbor_tile - tile_index]
-					new_neighbor_path = tile_path + [forward_dir]
-					new_neighbor_return = (reverse_dir, tile_index, tile_return_path)
-					shortest_paths[neighbor_tile] = (new_neighbor_path, new_neighbor_return, next_step_count)
-					if has_fast_paths:
-						if neighbor_tile in my_tile_set:
-							if tile_path_len < 11:
-								my_fast_paths[(neighbor_tile % maze_size, neighbor_tile // maze_size)] = (neighbor_tile, new_neighbor_path, new_neighbor_return)
-						elif has_race_paths:
-							if tile_path_len < race_step_limit:
-								nearby_race_paths[(neighbor_tile % maze_size, neighbor_tile // maze_size)] = new_neighbor_path
-					search_queue.append(neighbor_tile)
-	spotted_treasure = None
-	check_treasure_now = True
-	for tile_index in search_queue:
-		if check_treasure_now:
-			measured_treasure = measure()
-			if measured_treasure in my_assigned_tiles:
-				spotted_treasure = measured_treasure
-				break
-		check_treasure_now = not check_treasure_now
-		current_path, current_return_path, current_path_len = shortest_paths[tile_index]
-		next_path_len = current_path_len + 1
-		for neighbor_tile in open_neighbors[tile_index]:
-			if neighbor_tile not in shortest_paths:
-				is_shorter_path = allow_full_range or next_path_len <= max_race_steps
-			else:
-				existing_forward_path, existing_return_path, existing_path_len = shortest_paths[neighbor_tile]
-				is_shorter_path = next_path_len < existing_path_len
-			if is_shorter_path:
-				forward_dir, reverse_dir = offset_to_dir_pair[neighbor_tile - tile_index]
-				new_neighbor_path = current_path + [forward_dir]
-				new_neighbor_return = (reverse_dir, tile_index, current_return_path)
-				shortest_paths[neighbor_tile] = (new_neighbor_path, new_neighbor_return, next_path_len)
-				if has_fast_paths:
-					if neighbor_tile in my_tile_set:
-						if next_path_len <= 11:
-							my_fast_paths[(neighbor_tile % maze_size, neighbor_tile // maze_size)] = (neighbor_tile, new_neighbor_path, new_neighbor_return)
-					elif has_race_paths:
-						if next_path_len <= race_step_limit:
-							nearby_race_paths[(neighbor_tile % maze_size, neighbor_tile // maze_size)] = new_neighbor_path
-				search_queue.append(neighbor_tile)
-	MAZE_SHORTEST_PATHS = shortest_paths
+					py0, ry0, ly = paths[y]
+					if lx1 < ly:
+						upd = True
+					elif ly < lxm:
+						u_d, rd, fd1 = d2mv[x2 - y]
+						px2 = py0 + fd1
+						rx2 = (rd, y, ry0)
+						lx2 = ly + 1
+						paths[x2] = (px2, rx2, lx2)
+						lx1 = lx2 + 1
+						lxm = ly
+						if has_fp:
+							if x2 in own:
+								if lx2 <= 11:
+									fast_p[(x2 % n, x2 // n)] = (x2, px2, rx2)
+							elif has_rp:
+								if lx2 <= rlim:
+									race_p[(x2 % n, x2 // n)] = px2
+						q.append(x2)
+				if upd:
+					u_d, rd, fd1 = d2mv[y - x2]
+					py = px2 + fd1
+					ry = (rd, x2, rx2)
+					paths[y] = (py, ry, lx1)
+					if has_fp:
+						if y in own:
+							if lx2 < 11:
+								fast_p[(y % n, y // n)] = (y, py, ry)
+						elif has_rp:
+							if lx2 < rlim:
+								race_p[(y % n, y // n)] = py
+					q.append(y)
+	pref = None
+	mi = True
+	if has_fp:
+		for x2 in q:
+			if mi:
+				t3 = measure()
+				if t3 in own_t:
+					pref = t3
+					break
+			mi = not mi
+			px, rx, lpx = paths[x2]
+			L = lpx + 1
+			for y in adj[x2]:
+				if y in paths:
+					p0, r0, loc_ly = paths[y]
+					if L >= loc_ly:
+						continue
+				elif L > rlim2:
+					continue
+				u_d, rd, fd1 = d2mv[y - x2]
+				py = px + fd1
+				ry = (rd, x2, rx)
+				paths[y] = (py, ry, L)
+				if y in own:
+					if L <= 11:
+						fast_p[(y % n, y // n)] = (y, py, ry)
+				elif L <= rlim:
+					race_p[(y % n, y // n)] = py
+				q.append(y)
+	else:
+		for x2 in q:
+			if mi:
+				t3 = measure()
+				if t3 in own_t:
+					pref = t3
+					break
+			mi = not mi
+			px, rx, lpx = paths[x2]
+			L = lpx + 1
+			for y in adj[x2]:
+				if y in paths:
+					p0, r0, loc_ly = paths[y]
+					if L >= loc_ly:
+						continue
+				elif L > rlim2:
+					continue
+				u_d, rd, fd1 = d2mv[y - x2]
+				py = px + fd1
+				ry = (rd, x2, rx)
+				paths[y] = (py, ry, L)
+				q.append(y)
+	MAZE_SHORTEST_PATHS = paths
 	MAZE_HAS_SHORTCUT_WALL = True
-	return spotted_treasure
-
-
-def mz_walk_home(current_tile, waiting_tile, my_assigned_tiles, ignored_treasure):
-	dir_offsets = DIR_TILE_INDEX_OFFSET
-	all_dirs = ALL_DIRECTIONS
-	opposite_dirs = OPPOSITE_DIRECTIONS
-	parent_dirs = MAZE_PARENT_DIR
-	tile_depths = MAZE_TILE_DEPTH
-	from_tile = current_tile
-	to_tile = waiting_tile
-	depth_diff = tile_depths[from_tile] - tile_depths[to_tile]
-	steps_down = None
-	if depth_diff < 0:
-		for step_idx in range(-depth_diff):
-			dir_index = parent_dirs[to_tile]
-			steps_down = (all_dirs[dir_index], to_tile, steps_down)
-			to_tile -= dir_offsets[dir_index]
-	if ignored_treasure == None:
-		if depth_diff > 0:
-			for step_idx in range(depth_diff):
-				dir_index = parent_dirs[from_tile]
-				move(opposite_dirs[dir_index])
-				from_tile -= dir_offsets[dir_index]
-				spotted_treasure = measure()
-				if not spotted_treasure:
-					return (from_tile, None)
-				if spotted_treasure in my_assigned_tiles:
-					return (from_tile, spotted_treasure)
-		while from_tile != to_tile:
-			dir_index = parent_dirs[from_tile]
-			move(opposite_dirs[dir_index])
-			from_tile -= dir_offsets[dir_index]
-			spotted_treasure = measure()
-			if not spotted_treasure:
-				return (from_tile, None)
-			if spotted_treasure in my_assigned_tiles:
-				return (from_tile, spotted_treasure)
-			dir_index = parent_dirs[to_tile]
-			steps_down = (all_dirs[dir_index], to_tile, steps_down)
-			to_tile -= dir_offsets[dir_index]
-		while steps_down:
-			step_dir, from_tile, steps_down = steps_down
-			move(step_dir)
-			spotted_treasure = measure()
-			if not spotted_treasure:
-				return (from_tile, None)
-			if spotted_treasure in my_assigned_tiles:
-				return (from_tile, spotted_treasure)
-	else:
-		ignored_treasure_set = {ignored_treasure: 1}
-		if depth_diff > 0:
-			for step_idx in range(depth_diff):
-				dir_index = parent_dirs[from_tile]
-				move(opposite_dirs[dir_index])
-				from_tile -= dir_offsets[dir_index]
-				spotted_treasure = measure()
-				if spotted_treasure not in ignored_treasure_set:
-					if not spotted_treasure:
-						return (from_tile, None)
-					if spotted_treasure in my_assigned_tiles:
-						return (from_tile, spotted_treasure)
-		while from_tile != to_tile:
-			dir_index = parent_dirs[from_tile]
-			move(opposite_dirs[dir_index])
-			from_tile -= dir_offsets[dir_index]
-			spotted_treasure = measure()
-			if spotted_treasure not in ignored_treasure_set:
-				if not spotted_treasure:
-					return (from_tile, None)
-				if spotted_treasure in my_assigned_tiles:
-					return (from_tile, spotted_treasure)
-			dir_index = parent_dirs[to_tile]
-			steps_down = (all_dirs[dir_index], to_tile, steps_down)
-			to_tile -= dir_offsets[dir_index]
-		while steps_down:
-			step_dir, from_tile, steps_down = steps_down
-			move(step_dir)
-			spotted_treasure = measure()
-			if spotted_treasure not in ignored_treasure_set:
-				if not spotted_treasure:
-					return (from_tile, None)
-				if spotted_treasure in my_assigned_tiles:
-					return (from_tile, spotted_treasure)
-	return (from_tile, None)
-
-
-def mz_gprobe(current_tile, treasure_tile, treasure_coords, grid_steps, delta_x, delta_y, my_assigned_tiles, shortest_paths, dir_info_map, harvest_gold_threshold, gold_goal, max_maze_gold, substance_cost, pending_recalc_tiles):
+	return pref
+def mz_walk_home(cur, home, own_t, skip_t):
+	pd_w = MAZE_PARENT_DIR
+	dp_w = MAZE_TILE_DEPTH
+	a_w = cur
+	b_w = home
+	dif = dp_w[a_w] - dp_w[b_w]
+	dn_w = None
+	if dif < 0:
+		for iter_idx in range(-dif):
+			r0, f0, pb = pd_w[b_w]
+			dn_w = (f0, b_w, dn_w)
+			b_w = pb
+	if dif > 0:
+		for iter_idx in range(dif):
+			r0, f0, a_w = pd_w[a_w]
+			move(r0)
+			t_w = measure()
+			if t_w in own_t:
+				return (a_w, t_w)
+	while a_w != b_w:
+		r0, f0, a_w = pd_w[a_w]
+		move(r0)
+		t_w = measure()
+		if t_w in own_t:
+			return (a_w, t_w)
+		r0, f0, pb = pd_w[b_w]
+		dn_w = (f0, b_w, dn_w)
+		b_w = pb
+	while dn_w:
+		mv, a_w, dn_w = dn_w
+		move(mv)
+		t_w = measure()
+		if t_w in own_t:
+			return (a_w, t_w)
+	return (a_w, None)
+def mz_gprobe(cur, c, t, md, dx, dy, own_t, paths, tm, goal_h, goal, lim, cost, pend_wk):
 	global MAZE_HAS_SHORTCUT_WALL
-	maze_size = MAZE_SIZE
-	dir_offsets = DIR_TILE_INDEX_OFFSET
-	all_dirs = ALL_DIRECTIONS
-	opposite_dirs = OPPOSITE_DIRECTIONS
-	opposite_dir_index = OPPOSITE_DIR_INDEX
-	open_neighbors = MAZE_OPEN_NEIGHBORS
-	tile_depths = MAZE_TILE_DEPTH
-	if delta_x >= 0:
-		horizontal_dir = East
-		reverse_horizontal_dir = West
-		horizontal_tile_offset = 1
-		horizontal_dir_index = 1
+	n = MAZE_SIZE
+	dd = DIR_TILE_INDEX_OFFSET
+	dirs = ALL_DIRECTIONS
+	rdirs = OPPOSITE_DIRECTIONS
+	bk = OPPOSITE_DIR_INDEX
+	adg = MAZE_OPEN_NEIGHBORS
+	known = MAZE_TILE_DEPTH
+	if dx >= 0:
+		hx = East
+		rhx = West
+		dhx = 1
+		khx = 1
 	else:
-		delta_x = -delta_x
-		horizontal_dir = West
-		reverse_horizontal_dir = East
-		horizontal_tile_offset = -1
-		horizontal_dir_index = 3
-	if delta_y >= 0:
-		vertical_dir = North
-		reverse_vertical_dir = South
-		vertical_tile_offset = maze_size
-		vertical_dir_index = 0
+		dx = -dx
+		hx = West
+		rhx = East
+		dhx = -1
+		khx = 3
+	if dy >= 0:
+		hy = North
+		rhy = South
+		dhy = n
+		khy = 0
 	else:
-		delta_y = -delta_y
-		vertical_dir = South
-		reverse_vertical_dir = North
-		vertical_tile_offset = -maze_size
-		vertical_dir_index = 2
-	probe_tile = current_tile
-	taken_dir_indices = None
-	was_aborted = False
-	abort_treasure = None
-	steps_remaining = grid_steps
-	target_treasure_set = {treasure_coords: 1}
-	while steps_remaining:
-		if delta_x >= delta_y:
-			if can_move(horizontal_dir):
-				step_dir = horizontal_dir
-				reverse_step_dir = reverse_horizontal_dir
-				next_tile = probe_tile + horizontal_tile_offset
-				step_dir_index = horizontal_dir_index
-				delta_x -= 1
-			elif delta_y:
-				if can_move(vertical_dir):
-					step_dir = vertical_dir
-					reverse_step_dir = reverse_vertical_dir
-					next_tile = probe_tile + vertical_tile_offset
-					step_dir_index = vertical_dir_index
-					delta_y -= 1
+		dy = -dy
+		hy = South
+		rhy = North
+		dhy = -n
+		khy = 2
+	gx = cur
+	agx = adg[gx]
+	gstk = None
+	gab = False
+	gat = None
+	grem = md
+	t1 = None
+	while grem:
+		if dx >= dy:
+			if can_move(hx):
+				mv = hx
+				rd = rhx
+				gy = gx + dhx
+				gk = khx
+				dx -= 1
+			elif dy:
+				if can_move(hy):
+					mv = hy
+					rd = rhy
+					gy = gx + dhy
+					gk = khy
+					dy -= 1
 				else:
 					break
 			else:
 				break
 		else:
-			if can_move(vertical_dir):
-				step_dir = vertical_dir
-				reverse_step_dir = reverse_vertical_dir
-				next_tile = probe_tile + vertical_tile_offset
-				step_dir_index = vertical_dir_index
-				delta_y -= 1
-			elif delta_x:
-				if can_move(horizontal_dir):
-					step_dir = horizontal_dir
-					reverse_step_dir = reverse_horizontal_dir
-					next_tile = probe_tile + horizontal_tile_offset
-					step_dir_index = horizontal_dir_index
-					delta_x -= 1
+			if can_move(hy):
+				mv = hy
+				rd = rhy
+				gy = gx + dhy
+				gk = khy
+				dy -= 1
+			elif dx:
+				if can_move(hx):
+					mv = hx
+					rd = rhx
+					gy = gx + dhx
+					gk = khx
+					dx -= 1
 				else:
 					break
 			else:
 				break
-		if taken_dir_indices:
-			measured_treasure = measure()
-			if measured_treasure not in target_treasure_set:
-				was_aborted = True
-				abort_treasure = measured_treasure
+		if gstk:
+			if t1 == None:
+				t1 = {t: 1}
+			gt2 = measure()
+			if gt2 not in t1:
+				gab = True
+				gat = gt2
 				break
-		move(step_dir)
-		if probe_tile in open_neighbors:
-			probe_tile_neighbors = open_neighbors[probe_tile]
-			if next_tile not in probe_tile_neighbors:
-				probe_tile_neighbors.append(next_tile)
-				if probe_tile in shortest_paths:
-					probe_path_or_prev, probe_return_path, probe_path_len = shortest_paths[probe_tile]
-					next_probe_path_len = probe_path_len + 1
-					if next_tile in shortest_paths:
-						existing_forward_path, existing_return_path, existing_next_len = shortest_paths[next_tile]
-						if next_probe_path_len < existing_next_len:
-							shortest_paths[next_tile] = (probe_path_or_prev + [step_dir], (reverse_step_dir, probe_tile, probe_return_path), next_probe_path_len)
-					else:
-						shortest_paths[next_tile] = (probe_path_or_prev + [step_dir], (reverse_step_dir, probe_tile, probe_return_path), next_probe_path_len)
-				if next_tile in open_neighbors:
-					open_neighbors[next_tile].append(probe_tile)
+		move(mv)
+		if gy not in agx:
+			agx.append(gy)
+			if gx in paths:
+				pgx, rgx, lgx = paths[gx]
+				lgx1 = lgx + 1
+				if gy in paths:
+					p0, r0, lgy0 = paths[gy]
+					if lgx1 < lgy0:
+						paths[gy] = (pgx + [mv], (rd, gx, rgx), lgx1)
 				else:
-					back_dir_index = opposite_dir_index[step_dir_index]
-					next_tile_neighbors = [probe_tile]
-					open_neighbors[next_tile] = next_tile_neighbors
-					if next_tile not in tile_depths:
-						tile_depths[next_tile] = tile_depths[probe_tile] + 1
-						MAZE_PARENT_DIR[next_tile] = step_dir_index
-					if next_tile in shortest_paths:
-						next_tile_path, next_return_path, next_tile_path_len = shortest_paths[next_tile]
-						branch_path_len = next_tile_path_len + 1
-						if branch_path_len <= MAZE_RACE_DISTANCE:
-							for branch_dir_index in (0, 1, 2, 3):
-								if branch_dir_index != back_dir_index:
-									branch_dir = all_dirs[branch_dir_index]
-									if can_move(branch_dir):
-										branch_tile = next_tile + dir_offsets[branch_dir_index]
-										next_tile_neighbors.append(branch_tile)
-										if branch_tile in open_neighbors:
-											if next_tile not in open_neighbors[branch_tile]:
-												open_neighbors[branch_tile].append(next_tile)
-										else:
-											open_neighbors[branch_tile] = [next_tile]
-											if branch_tile not in tile_depths:
-												tile_depths[branch_tile] = tile_depths[next_tile] + 1
-												MAZE_PARENT_DIR[branch_tile] = branch_dir_index
-										if branch_tile in shortest_paths:
-											existing_forward_path, existing_return_path, existing_branch_len = shortest_paths[branch_tile]
-											if branch_path_len < existing_branch_len:
-												shortest_paths[branch_tile] = (next_tile_path + [branch_dir], (opposite_dirs[branch_dir_index], next_tile, next_return_path), branch_path_len)
-										else:
-											shortest_paths[branch_tile] = (next_tile_path + [branch_dir], (opposite_dirs[branch_dir_index], next_tile, next_return_path), branch_path_len)
-							pending_recalc_tiles.append(next_tile)
-				pending_recalc_tiles.append(probe_tile)
-				MAZE_HAS_SHORTCUT_WALL = True
-		taken_dir_indices = (reverse_step_dir, probe_tile, taken_dir_indices)
-		probe_tile = next_tile
-		steps_remaining -= 1
-	if not steps_remaining:
-		if num_items(ITEM_GOLD) >= harvest_gold_threshold:
+					paths[gy] = (pgx + [mv], (rd, gx, rgx), lgx1)
+			if gy in adg:
+				agy = adg[gy]
+				agy.append(gx)
+			else:
+				bgk = bk[gk]
+				agy = [gx]
+				adg[gy] = agy
+				if gy not in known:
+					known[gy] = known[gx] + 1
+					MAZE_PARENT_DIR[gy] = (rd, mv, gx)
+				if gy in paths:
+					pgy, rgy, lgy = paths[gy]
+					lgy1 = lgy + 1
+					if lgy1 <= MAZE_RACE_DISTANCE:
+						for pk2 in (0, 1, 2, 3):
+							if pk2 != bgk:
+								d2 = dirs[pk2]
+								if can_move(d2):
+									gz = gy + dd[pk2]
+									agy.append(gz)
+									if gz in adg:
+										if gy not in adg[gz]:
+											adg[gz].append(gy)
+									else:
+										adg[gz] = [gy]
+										if gz not in known:
+											known[gz] = known[gy] + 1
+											MAZE_PARENT_DIR[gz] = (rdirs[pk2], d2, gy)
+									if gz in paths:
+										p0, r0, lgz0 = paths[gz]
+										if lgy1 < lgz0:
+											paths[gz] = (pgy + [d2], (rdirs[pk2], gy, rgy), lgy1)
+									else:
+										paths[gz] = (pgy + [d2], (rdirs[pk2], gy, rgy), lgy1)
+						pend_wk.append(gy)
+			pend_wk.append(gx)
+			MAZE_HAS_SHORTCUT_WALL = True
+		else:
+			agy = adg[gy]
+		gstk = (rd, gx, agx, gstk)
+		gx = gy
+		agx = agy
+		grem -= 1
+	if not grem:
+		if num_items(ITEM_GOLD) >= goal_h:
 			if can_harvest() and get_entity_type() == ENTITY_TREASURE:
 				harvest()
-			if num_items(ITEM_GOLD) >= gold_goal:
-				return (treasure_tile, None, 0)
-		if use_item(ITEM_WEIRD_SUBSTANCE, substance_cost):
-			new_treasure = measure()
-			if new_treasure in my_assigned_tiles:
-				return (treasure_tile, new_treasure, 10)
+			if num_items(ITEM_GOLD) >= goal:
+				return (c, None, 0)
+		if use_item(ITEM_WEIRD_SUBSTANCE, cost):
+			nt2 = measure()
+			if nt2:
+				if nt2 in own_t:
+					return (c, nt2, 10)
 		else:
-			gold_before = num_items(ITEM_GOLD)
-			if (gold_before >= max_maze_gold or num_items(ITEM_WEIRD_SUBSTANCE) < substance_cost) and can_harvest() and get_entity_type() == ENTITY_TREASURE:
+			g2 = num_items(ITEM_GOLD)
+			if (g2 >= lim or num_items(ITEM_WEIRD_SUBSTANCE) < cost) and can_harvest() and get_entity_type() == ENTITY_TREASURE:
 				harvest()
-				if num_items(ITEM_GOLD) > gold_before:
-					return (treasure_tile, None, 2)
-		return_status = 10
-	elif taken_dir_indices:
-		if was_aborted:
-			if abort_treasure in my_assigned_tiles:
-				return (probe_tile, abort_treasure, 11)
-		return_status = 11
+				if num_items(ITEM_GOLD) > g2:
+					return (c, None, 2)
+		rc = 10
+	elif gstk:
+		if gab:
+			if gat:
+				if gat in own_t:
+					return (gx, gat, 11)
+		rc = 11
 	else:
-		return (probe_tile, None, -1)
-	walls_to_check = MAZE_WALLS_TO_CHECK
-	max_tile_coord = maze_size - 1
-	top_row_start = maze_size * max_tile_coord
-	while taken_dir_indices:
-		reverse_step_dir, probe_path_or_prev, taken_dir_indices = taken_dir_indices
-		measured_treasure = measure()
-		if not measured_treasure:
+		return (gx, None, -1)
+	gpr = MAZE_WALLS_TO_CHECK
+	gn1 = n - 1
+	gnn = n * gn1
+	while gstk:
+		rd, pgx, pagx, gstk = gstk
+		gt2 = measure()
+		if gt2 in own_t:
+			if gt2:
+				return (gx, gt2, rc)
 			break
-		if measured_treasure in my_assigned_tiles:
-			return (probe_tile, measured_treasure, return_status)
-		if probe_tile in open_neighbors:
-			opened_wall_here = False
-			if probe_tile in walls_to_check:
-				tile_closed_walls = walls_to_check[probe_tile]
-				for wall_dir in tile_closed_walls:
-					if can_move(wall_dir):
-						mz_open_dirs(probe_tile, tile_closed_walls, walls_to_check, dir_info_map, open_neighbors, open_neighbors[probe_tile])
-						opened_wall_here = True
-						break
-			elif mz_try_cell(probe_tile, walls_to_check, dir_info_map, maze_size, max_tile_coord, top_row_start):
-				opened_wall_here = True
-			if opened_wall_here:
-				pending_recalc_tiles.append(probe_tile)
-				MAZE_HAS_SHORTCUT_WALL = True
-		move(reverse_step_dir)
-		probe_tile = probe_path_or_prev
-	if return_status == 10 or was_aborted:
-		return (probe_tile, None, return_status)
-	return (probe_tile, None, -1)
-
-
+		gg = False
+		if gx in gpr:
+			gp = gpr[gx]
+			for gd in gp:
+				if can_move(gd):
+					mz_open_dirs(gx, gp, gpr, tm, adg, agx)
+					gg = True
+					break
+		elif mz_try_cell(gx, gpr, tm, n, gn1, gnn):
+			gg = True
+		if gg:
+			pend_wk.append(gx)
+			MAZE_HAS_SHORTCUT_WALL = True
+		move(rd)
+		gx = pgx
+		agx = pagx
+	if rc == 10 or gab:
+		return (gx, None, rc)
+	return (gx, None, -1)
 def mz_do_race(race_path_dirs, treasure_coords, substance_cost):
 	race_aborted = False
 	new_treasure_coords = None
@@ -5226,7 +5258,6 @@ def mz_do_race(race_path_dirs, treasure_coords, substance_cost):
 	if not race_aborted:
 		return (False, None, use_item(ITEM_WEIRD_SUBSTANCE, substance_cost))
 	return (True, new_treasure_coords, False)
-
 def mz_try_harv(harvest_gold_threshold, gold_goal):
 	if num_items(ITEM_GOLD) >= harvest_gold_threshold:
 		if can_harvest() and get_entity_type() == ENTITY_TREASURE:
@@ -5235,7 +5266,6 @@ def mz_try_harv(harvest_gold_threshold, gold_goal):
 			return 0
 		return 1
 	return 2
-
 def mz_wait_md(watched_treasure_set, wait_deadline, should_buy_megafarm, current_tile):
 	global MAZE_CURRENT_TILE
 	if should_buy_megafarm:
@@ -5252,1581 +5282,1686 @@ def mz_wait_md(watched_treasure_set, wait_deadline, should_buy_megafarm, current
 			MAZE_CURRENT_TILE = current_tile
 			return True
 	return False
-
-def mz_wh_prb(current_tile, return_path_steps, tracked_treasure, my_assigned_tiles, walls_to_check, dir_info_map, maze_size, max_tile_coord, top_row_start):
-	open_neighbors = MAZE_OPEN_NEIGHBORS
-	opened_wall_tiles = None
-	if current_tile in walls_to_check:
-		tile_closed_walls = walls_to_check[current_tile]
-		for wall_dir in tile_closed_walls:
-			if can_move(wall_dir):
-				mz_open_dirs(current_tile, tile_closed_walls, walls_to_check, dir_info_map, open_neighbors, open_neighbors[current_tile])
-				opened_wall_tiles = [current_tile]
+def mz_wh_prb(x, rp, nt, own_s, prb, tm, n, n1, nn_n):
+	adj = MAZE_OPEN_NEIGHBORS
+	wk = None
+	if x in prb:
+		pr = prb[x]
+		for d in pr:
+			if can_move(d):
+				mz_open_dirs(x, pr, prb, tm, adj, adj[x])
+				wk = [x]
 				break
-	elif mz_try_cell(current_tile, walls_to_check, dir_info_map, maze_size, max_tile_coord, top_row_start):
-		opened_wall_tiles = [current_tile]
-	walk_interrupted = False
-	spotted_own_treasure = None
-	tracked_treasure_set = {tracked_treasure: 1}
-	while return_path_steps:
-		reverse_step_dir, current_tile, return_path_steps = return_path_steps
-		move(reverse_step_dir)
-		measured_treasure = measure()
-		if measured_treasure not in tracked_treasure_set:
-			if not measured_treasure:
-				walk_interrupted = True
-				break
-			if measured_treasure in my_assigned_tiles:
-				walk_interrupted = True
-				spotted_own_treasure = measured_treasure
-				break
-			tracked_treasure = measured_treasure
-			tracked_treasure_set = {tracked_treasure: 1}
-		if current_tile in walls_to_check:
-			tile_closed_walls = walls_to_check[current_tile]
-			for wall_dir in tile_closed_walls:
-				if can_move(wall_dir):
-					mz_open_dirs(current_tile, tile_closed_walls, walls_to_check, dir_info_map, open_neighbors, open_neighbors[current_tile])
-					if opened_wall_tiles == None:
-						opened_wall_tiles = [current_tile]
-					else:
-						opened_wall_tiles.append(current_tile)
-					break
-		elif mz_try_cell(current_tile, walls_to_check, dir_info_map, maze_size, max_tile_coord, top_row_start):
-			if opened_wall_tiles == None:
-				opened_wall_tiles = [current_tile]
-			else:
-				opened_wall_tiles.append(current_tile)
-	return (current_tile, opened_wall_tiles, walk_interrupted, spotted_own_treasure)
-
-def mz_wh_ab(current_tile, my_assigned_tiles, walls_to_check, dir_info_map, return_path_steps, maze_size, max_tile_coord, top_row_start):
-	open_neighbors = MAZE_OPEN_NEIGHBORS
-	opened_wall_tiles = None
-	if current_tile in walls_to_check:
-		tile_closed_walls = walls_to_check[current_tile]
-		for wall_dir in tile_closed_walls:
-			if can_move(wall_dir):
-				mz_open_dirs(current_tile, tile_closed_walls, walls_to_check, dir_info_map, open_neighbors, open_neighbors[current_tile])
-				opened_wall_tiles = [current_tile]
-				break
-	elif mz_try_cell(current_tile, walls_to_check, dir_info_map, maze_size, max_tile_coord, top_row_start):
-		opened_wall_tiles = [current_tile]
-	spotted_own_treasure = None
-	while return_path_steps:
-		measured_treasure = measure()
-		if not measured_treasure:
+	elif mz_try_cell(x, prb, tm, n, n1, nn_n):
+		wk = [x]
+	brk = False
+	ow2 = None
+	while rp:
+		rd, x, rp = rp
+		move(rd)
+		t2 = measure()
+		if t2 in own_s:
+			brk = True
+			ow2 = t2
 			break
-		if measured_treasure in my_assigned_tiles:
-			spotted_own_treasure = measured_treasure
-			break
-		reverse_step_dir, current_tile, return_path_steps = return_path_steps
-		move(reverse_step_dir)
-		if current_tile in walls_to_check:
-			tile_closed_walls = walls_to_check[current_tile]
-			for wall_dir in tile_closed_walls:
-				if can_move(wall_dir):
-					mz_open_dirs(current_tile, tile_closed_walls, walls_to_check, dir_info_map, open_neighbors, open_neighbors[current_tile])
-					if opened_wall_tiles == None:
-						opened_wall_tiles = [current_tile]
+		if x in prb:
+			pr = prb[x]
+			for d in pr:
+				if can_move(d):
+					mz_open_dirs(x, pr, prb, tm, adj, adj[x])
+					if wk == None:
+						wk = [x]
 					else:
-						opened_wall_tiles.append(current_tile)
+						wk.append(x)
 					break
-		elif mz_try_cell(current_tile, walls_to_check, dir_info_map, maze_size, max_tile_coord, top_row_start):
-			if opened_wall_tiles == None:
-				opened_wall_tiles = [current_tile]
+		elif mz_try_cell(x, prb, tm, n, n1, nn_n):
+			if wk == None:
+				wk = [x]
 			else:
-				opened_wall_tiles.append(current_tile)
-	return (current_tile, opened_wall_tiles, spotted_own_treasure)
-
-def mz_serve3(gold_goal, gold_per_treasure, substance_cost, starting_gold, use_waiting_tile):
-	# 0: done, 1: the maze's uses are spent, 2: I harvested the spent maze, 3: megafarm split
-	if not use_waiting_tile:
-		return mz_serve_1d(gold_goal, gold_per_treasure, substance_cost, starting_gold)
+				wk.append(x)
+	return (x, wk, brk, ow2)
+def mz_wh_ab(x, own_s, prb, tm, rp, n, n1, nn_n):
+	adj = MAZE_OPEN_NEIGHBORS
+	wk = None
+	if x in prb:
+		pr = prb[x]
+		for d in pr:
+			if can_move(d):
+				mz_open_dirs(x, pr, prb, tm, adj, adj[x])
+				wk = [x]
+				break
+	elif mz_try_cell(x, prb, tm, n, n1, nn_n):
+		wk = [x]
+	ow = None
+	while rp:
+		t2 = measure()
+		if t2 in own_s:
+			ow = t2
+			break
+		rd, x, rp = rp
+		move(rd)
+		if x in prb:
+			pr = prb[x]
+			for d in pr:
+				if can_move(d):
+					mz_open_dirs(x, pr, prb, tm, adj, adj[x])
+					if wk == None:
+						wk = [x]
+					else:
+						wk.append(x)
+					break
+		elif mz_try_cell(x, prb, tm, n, n1, nn_n):
+			if wk == None:
+				wk = [x]
+			else:
+				wk.append(x)
+	return (x, wk, ow)
+def mz_serve3(goal, per, cost, g0, park):
+ # 0: done, 1: the maze's uses are spent, 2: I harvested the spent maze, 3: megafarm split
+	if not park:
+		return mz_serve_1d(goal, per, cost, g0)
 	global MAZE_CURRENT_TILE
 	global MAZE_PATHS_NEED_REBUILD
 	global MAZE_SHORTEST_PATHS
 	global MAZE_HAS_SHORTCUT_WALL
 	global MAZE_WAITING_TILE
-	maze_size = MAZE_SIZE
-	max_tile_coord = maze_size - 1
-	top_row_start = maze_size * max_tile_coord
-	dir_offsets = DIR_TILE_INDEX_OFFSET
-	all_dirs = ALL_DIRECTIONS
-	opposite_dirs = OPPOSITE_DIRECTIONS
-	opposite_dir_index = OPPOSITE_DIR_INDEX
-	offset_to_dir = {maze_size: North, 1: East, -maze_size: South, -1: West}
-	offset_to_dir_pair = {maze_size: (North, South), 1: (East, West), -maze_size: (South, North), -1: (West, East)}
-	dir_info_map = {North: (0, maze_size, South), East: (1, 1, West), South: (2, -maze_size, North), West: (3, -1, East)}
-	early_maze_cutoff = MAZE_START_TIME + MAZE_EARLY_WINDOW_SECS
-	lost_fast_cutoff = MAZE_START_TIME + 3.5
-	adopt_start_time = MAZE_START_TIME + 7.5
-	my_tile_set = MAZE_TILE_OWNER
-	tile_depths = MAZE_TILE_DEPTH
-	shortest_paths = MAZE_SHORTEST_PATHS
-	waiting_tile = MAZE_WAITING_TILE
-	waiting_x = waiting_tile % maze_size
-	waiting_y = waiting_tile // maze_size
-	race_step_limit = MAZE_RACE_DISTANCE
-	walls_to_check = MAZE_WALLS_TO_CHECK
-	max_maze_gold = starting_gold + 300 * gold_per_treasure
-	stop_gold_threshold = gold_goal
-	if max_maze_gold + 1 < stop_gold_threshold:
-		stop_gold_threshold = max_maze_gold + 1
-	stay_gold_cutoff = stop_gold_threshold - 4 * gold_per_treasure
-	current_tile = MAZE_CURRENT_TILE
-	my_assigned_tiles = {}
-	for owned_tile in my_tile_set:
-		my_assigned_tiles[(owned_tile % maze_size, owned_tile // maze_size)] = owned_tile
-	spotted_treasure = None
-	treasure_coords = measure()
-	if treasure_coords == None or not (treasure_coords in my_assigned_tiles):
-		if current_tile != waiting_tile:
-			current_tile, spotted_treasure = mz_walk_home(current_tile, waiting_tile, my_assigned_tiles, None)
-	last_other_tile = -1
-	treasure_seen_time = 0
-	tile_to_adopt = -1
-	probed_tile = -1
-	pending_recalc_tiles = []
-	rebuild_queue = None
-	rebuild_queue_index = 0
-	rebuild_paths = None
-	rebuild_max_steps = race_step_limit
-	is_8x8_maze = maze_size == 8
-	is_16x16_maze = maze_size == 16
-	harvest_gold_threshold = gold_goal - gold_per_treasure
-	near_goal_gold = harvest_gold_threshold - 4 * gold_per_treasure
-	harvest_check_gold = harvest_gold_threshold - 8 * gold_per_treasure
-	current_gold = num_items(ITEM_GOLD)
-	sector_min_x = 99
-	sector_max_x = -1
-	sector_min_y = 99
-	sector_max_y = -1
+	n = MAZE_SIZE
+	n1 = n - 1
+	nn_n = n * n1
+	dd = DIR_TILE_INDEX_OFFSET
+	dirs = ALL_DIRECTIONS
+	rdirs = OPPOSITE_DIRECTIONS
+	bk = OPPOSITE_DIR_INDEX
+	dmv = {n: North, 1: East, -n: South, -1: West}
+	d2mv = {n: (North, South, [North]), 1: (East, West, [East]), -n: (South, North, [South]), -1: (West, East, [West])}
+	tm = {North: (0, n, South), East: (1, 1, West), South: (2, -n, North), West: (3, -1, East)}
+	up_e = MAZE_START_TIME + MAZE_EARLY_WINDOW_SECS
+	up_35 = MAZE_START_TIME + 3.5
+	up_75 = MAZE_START_TIME + 7.5
+	own = MAZE_TILE_OWNER
+	known = MAZE_TILE_DEPTH
+	paths = MAZE_SHORTEST_PATHS
+	home = MAZE_WAITING_TILE
+	hx = home % n
+	hy = home // n
+	race = MAZE_RACE_DISTANCE
+	prb = MAZE_WALLS_TO_CHECK
+	lim = g0 + 300 * per
+	gmin = goal
+	if lim + 1 < gmin:
+		gmin = lim + 1
+	gmin4 = gmin - 4 * per
+	cur = MAZE_CURRENT_TILE
+	own_t = {}
+	own_s = {None: -1}
+	for ox_i in own:
+		otk = (ox_i % n, ox_i // n)
+		own_t[otk] = ox_i
+		own_s[otk] = ox_i
+	pref_t = None
+	t = measure()
+	if t == None or not (t in own_t):
+		if cur != home:
+			cur, pref_t = mz_walk_home(cur, home, own_s, None)
+	last = -1
+	seen = 0
+	adopt = -1
+	w2g_tried = -1
+	pend_wk = []
+	lp_q = None
+	lp_i = 0
+	lp_p = None
+	lp_race = race
+	is_m2 = n == 8
+	is_m4 = n == 16
+	goal_h = goal - per
+	goal_h4 = goal_h - 4 * per
+	goal_h8 = goal_h - 8 * per
+	g_now = num_items(ITEM_GOLD)
+	sx0 = 99
+	sx1 = -1
+	sy0 = 99
+	sy1 = -1
 	if MAZE_GRID_COLS > 0:
-		my_sector_col = MAZE_MY_DRONE_ID % MAZE_GRID_COLS
-		my_sector_row = MAZE_MY_DRONE_ID // MAZE_GRID_COLS
-		sector_min_x = (my_sector_col * maze_size + MAZE_GRID_COLS - 1) // MAZE_GRID_COLS
-		sector_max_x = ((my_sector_col + 1) * maze_size - 1) // MAZE_GRID_COLS
-		sector_min_y = (my_sector_row * maze_size + MAZE_GRID_ROWS - 1) // MAZE_GRID_ROWS
-		sector_max_y = ((my_sector_row + 1) * maze_size - 1) // MAZE_GRID_ROWS
-	if is_8x8_maze:
-		my_fast_paths = None
-		nearby_race_paths = None
+		mex = MAZE_MY_DRONE_ID % MAZE_GRID_COLS
+		mey = MAZE_MY_DRONE_ID // MAZE_GRID_COLS
+		sx0 = (mex * n + MAZE_GRID_COLS - 1) // MAZE_GRID_COLS
+		sx1 = ((mex + 1) * n - 1) // MAZE_GRID_COLS
+		sy0 = (mey * n + MAZE_GRID_ROWS - 1) // MAZE_GRID_ROWS
+		sy1 = ((mey + 1) * n - 1) // MAZE_GRID_ROWS
+	if is_m2:
+		fast_p = None
+		race_p = None
 	else:
-		my_fast_paths = {(waiting_x, waiting_y): (waiting_tile, [], None)}
-		nearby_race_paths = {}
-	race_stop_gold = near_goal_gold
-	if max_maze_gold - 4 * gold_per_treasure < race_stop_gold:
-		race_stop_gold = max_maze_gold - 4 * gold_per_treasure
-	previous_other_treasure = None
-	relax_max_steps = race_step_limit
-	blind_walk_limit = 11
-	if is_8x8_maze:
-		relax_max_steps = 7
-		blind_walk_limit = 9999
-	can_recenter_home = len(my_tile_set) >= 4
-	probe_at_waiting_tile = maze_size == 12 or is_16x16_maze
-	recenter_gold_cutoff = gold_goal - 20 * gold_per_treasure
-	watch_megafarm_upgrade = MAZE_KNOWN_MAX_DRONES > 0
-	should_buy_megafarm = watch_megafarm_upgrade and MAZE_MIDRUN_BUY_GOLD > 0 and MAZE_MY_DRONE_ID == 0
-	check_helper_spawn = False
-	if is_8x8_maze:
-		shortcut_hubs_8x8 = []
-		pending_hub_tiles = []
-		max_hub_count = 12
-		next_hub_slot = 0
-		hub_search_queue = None
-		recenter_count = 0
-		recenter_stage = 0
-		recenter_search_queue = None
-		best_waiting_tile = waiting_tile
-		cached_parent_maps = {}
+		fast_p = {(hx, hy): (home, [], None)}
+		race_p = {}
+	mwake = None
+	lim_h4 = goal_h4
+	if lim - 4 * per < lim_h4:
+		lim_h4 = lim - 4 * per
+	pno = None
+	rbfs = race
+	plim = 11
+	if is_m2:
+		rbfs = 7
+		plim = 9999
+	can_med = len(own) >= 4
+	hp12 = n == 12 or is_m4
+	g20 = goal - 20 * per
+	chk_md = MAZE_KNOWN_MAX_DRONES > 0
+	buy_md = chk_md and MAZE_MIDRUN_BUY_GOLD > 0 and MAZE_MY_DRONE_ID == 0
+	sp_chk = False
+	if is_m2:
+		lm8 = []
+		lm8_pend = []
+		lm_cap = 12
+		lm_rot = 0
+		lm_q = None
+		med_cnt = 0
+		med_st = 0
+		med_q = None
+		med_best_v = home
+		ap_p = {}
 	else:
-		if not watch_megafarm_upgrade and maze_size == 12 and max_drones() == 8 and len(my_tile_set) >= 24:
-			check_helper_spawn = True
-			spawn_check_deadline = get_time() + 0.5 + max(0, 60 - len(my_tile_set)) * 0.02
-		recenter_count = 0
-		recenter_stage = 0
-		if MAZE_HAS_SHORTCUT_WALL and maze_size == 12 and len(my_tile_set) >= 6:
-			recenter_stage = 1
-		recenter_search_queue = None
-		best_waiting_tile = waiting_tile
-		cached_parent_maps = {}
+		if not chk_md and n == 12 and max_drones() == 8 and len(own) >= 24:
+			sp_chk = True
+			sp_t = get_time() + 0.5 + max(0, 60 - len(own)) * 0.02
+		med_cnt = 0
+		med_st = 0
+		if MAZE_HAS_SHORTCUT_WALL and n == 12 and len(own) >= 6:
+			med_st = 1
+		med_q = None
+		med_best_v = home
+		ap_p = {}
 	while True:
-		if watch_megafarm_upgrade:
-			if should_buy_megafarm:
+		if chk_md:
+			if buy_md:
 				if num_items(ITEM_GOLD) >= MAZE_MIDRUN_BUY_GOLD:
 					unlock(UNLOCK_MEGAFARM)
 					log("MZ bought " + str(num_unlocked(UNLOCK_MEGAFARM)))
 			if max_drones() > MAZE_KNOWN_MAX_DRONES:
-				MAZE_CURRENT_TILE = current_tile
+				MAZE_CURRENT_TILE = cur
 				return 3
-		if spotted_treasure:
-			treasure_coords = spotted_treasure
-			spotted_treasure = None
+		if pref_t:
+			t = pref_t
+			pref_t = None
 		else:
-			treasure_coords = measure()
-			if not treasure_coords:
-				MAZE_CURRENT_TILE = current_tile
-				if num_items(ITEM_GOLD) >= gold_goal:
+			t = measure()
+			if not t:
+				MAZE_CURRENT_TILE = cur
+				if num_items(ITEM_GOLD) >= goal:
 					return 0
 				return 1
-		# ULTRA-FAST PATH: t is in my own territory!
-		treasure_x, treasure_y = treasure_coords
-		treasure_tile = treasure_x + treasure_y * maze_size
-		if treasure_tile in my_tile_set:
+  # ULTRA-FAST PATH: t is in my own territory!
+		tx, ty = t
+		c = tx + ty * n
+		if c in own:
 			while True:
-				own_walk_aborted = False
-				own_abort_treasure = None
-				target_return_path = -1
-				if current_tile == waiting_tile and treasure_tile in shortest_paths:
-					path_steps_or_dir, target_return_path, direct_path_len = shortest_paths[treasure_tile]
-					if direct_path_len <= blind_walk_limit:
-						for move_dir in path_steps_or_dir:
-							move(move_dir)
-						current_tile = treasure_tile
+				has_crp = False
+				if cur == home:
+					if c in paths:
+						pk, crp, lpk = paths[c]
+						has_crp = True
+						if lpk <= plim:
+							for d in pk:
+								move(d)
+							cur = c
+						else:
+							st0 = 3
+							t1 = {t: 1}
+							oab = False
+							for d in pk:
+								if not st0:
+									st0 = 3
+									loc_t2 = measure()
+									if loc_t2 not in t1:
+										oab = True
+										oat = loc_t2
+										break
+								move(d)
+								st0 -= 1
+							if oab:
+								cur = get_pos_x() + get_pos_y() * n
+								if oat in own_t:
+									pref_t = oat
+								elif cur != home and cur in paths:
+									loc_x = cur
+									p0, rp, l0 = paths[cur]
+									while rp:
+										loc_t2 = measure()
+										if loc_t2 in own_s:
+											if loc_t2:
+												pref_t = loc_t2
+											break
+										rd, loc_x, rp = rp
+										move(rd)
+									cur = loc_x
+								break
+							cur = c
 					else:
-						steps_until_recheck = 3
-						target_treasure_set = {treasure_coords: 1}
-						for move_dir in path_steps_or_dir:
-							if not steps_until_recheck:
-								steps_until_recheck = 3
-								checked_treasure = measure()
-								if checked_treasure not in target_treasure_set:
-									own_walk_aborted = True
-									own_abort_treasure = checked_treasure
-									break
-							move(move_dir)
-							steps_until_recheck -= 1
-						if own_walk_aborted:
-							current_tile = get_pos_x() + get_pos_y() * maze_size
-						else:
-							current_tile = treasure_tile
+						mz_walk(cur, c, 9999)
+						cur = c
 				else:
-					walked_via_cache = False
-					if cached_parent_maps:
-						if treasure_tile in cached_parent_maps:
-							parent_map = cached_parent_maps[treasure_tile]
-							if current_tile in parent_map:
-								walked_via_cache = True
-								trace_tile = current_tile
-								while trace_tile != treasure_tile:
-									parent_or_spotted = parent_map[trace_tile]
-									move(offset_to_dir[parent_or_spotted - trace_tile])
-									trace_tile = parent_or_spotted
-								current_tile = treasure_tile
-						if not walked_via_cache:
-							if current_tile in cached_parent_maps:
-								parent_map = cached_parent_maps[current_tile]
-								if treasure_tile in parent_map:
-									walked_via_cache = True
-									reverse_steps = None
-									trace_tile = treasure_tile
-									while trace_tile != current_tile:
-										parent_or_spotted = parent_map[trace_tile]
-										reverse_steps = (offset_to_dir[trace_tile - parent_or_spotted], reverse_steps)
-										trace_tile = parent_or_spotted
-									while reverse_steps:
-										popped_move_dir, reverse_steps = reverse_steps
-										move(popped_move_dir)
-									current_tile = treasure_tile
-					if not walked_via_cache:
-						if current_tile in shortest_paths and treasure_tile in shortest_paths:
-							walk_path, current_return_path, walk_path_len = shortest_paths[current_tile]
-							treasure_path, target_return_path, treasure_path_len = shortest_paths[treasure_tile]
-							shared_prefix_len = 0
-							if walk_path_len <= treasure_path_len:
-								for move_dir in walk_path:
-									if move_dir != treasure_path[shared_prefix_len]:
+					need_w = True
+					if ap_p:
+						if c in ap_p:
+							ap = ap_p[c]
+							if cur in ap:
+								need_w = False
+								z = cur
+								while z != c:
+									loc_p = ap[z]
+									move(dmv[loc_p - z])
+									z = loc_p
+								cur = c
+						if need_w:
+							if cur in ap_p:
+								ap = ap_p[cur]
+								if c in ap:
+									need_w = False
+									st = None
+									z = c
+									while z != cur:
+										loc_p = ap[z]
+										st = (dmv[z - loc_p], st)
+										z = loc_p
+									while st:
+										mv, st = st
+										move(mv)
+									cur = c
+					if need_w:
+						if cur in paths and c in paths:
+							p, rp_cur, lp = paths[cur]
+							q, crp, lq = paths[c]
+							has_crp = True
+							j = 0
+							if lp <= lq:
+								for d in p:
+									if d != q[j]:
 										break
-									shared_prefix_len += 1
+									j += 1
 							else:
-								for move_dir in treasure_path:
-									if move_dir != walk_path[shared_prefix_len]:
+								for d in q:
+									if d != p[j]:
 										break
-									shared_prefix_len += 1
-							if shared_prefix_len:
-								steps_via_waiting_tile = walk_path_len + treasure_path_len - shared_prefix_len - shared_prefix_len
+									j += 1
+							if j:
+								via_d = lp + lq - j - j
 							else:
-								steps_via_waiting_tile = walk_path_len + treasure_path_len
-							best_hub_depths = None
-							if is_8x8_maze:
-								if steps_via_waiting_tile > 3:
-									if shortcut_hubs_8x8:
-										best_hub_steps = steps_via_waiting_tile
-										if current_tile in my_tile_set:
-											for hub_depths, hub_parents in shortcut_hubs_8x8:
-												hub_steps_from_cur = hub_depths[current_tile]
-												hub_steps_to_target = hub_depths[treasure_tile]
-												hub_steps = hub_steps_from_cur + hub_steps_to_target
-												if hub_steps < best_hub_steps:
-													best_hub_steps = hub_steps
-													hub_depth_diff = hub_steps_from_cur - hub_steps_to_target
-													best_hub_depths = hub_depths
-													best_hub_parents = hub_parents
+								via_d = lp + lq
+							best_ea8 = None
+							if is_m2:
+								if via_d > 3:
+									if lm8:
+										bd8 = via_d
+										if cur in own:
+											for d8 in lm8:
+												ea8 = d8[cur]
+												eb8 = d8[c]
+												u0, u1, u2, u3, da8 = ea8
+												u0, u1, u2, u3, db8 = eb8
+												dv8 = da8 + db8
+												if dv8 < bd8:
+													bd8 = dv8
+													best_ea8 = ea8
+													best_eb8 = eb8
 										else:
-											for hub_depths, hub_parents in shortcut_hubs_8x8:
-												if current_tile in hub_depths:
-													hub_steps_from_cur = hub_depths[current_tile]
-													hub_steps_to_target = hub_depths[treasure_tile]
-													hub_steps = hub_steps_from_cur + hub_steps_to_target
-													if hub_steps < best_hub_steps:
-														best_hub_steps = hub_steps
-														hub_depth_diff = hub_steps_from_cur - hub_steps_to_target
-														best_hub_depths = hub_depths
-														best_hub_parents = hub_parents
-							if best_hub_depths:
-								hub_from_tile = current_tile
-								hub_to_tile = treasure_tile
-								hub_steps_down = None
-								if hub_depth_diff > 0:
-									for step_idx in range(hub_depth_diff):
-										parent_or_spotted = best_hub_parents[hub_from_tile]
-										move(offset_to_dir[parent_or_spotted - hub_from_tile])
-										hub_from_tile = parent_or_spotted
-								elif hub_depth_diff < 0:
-									for step_idx in range(-hub_depth_diff):
-										parent_or_spotted = best_hub_parents[hub_to_tile]
-										hub_steps_down = (offset_to_dir[hub_to_tile - parent_or_spotted], hub_steps_down)
-										hub_to_tile = parent_or_spotted
-								while hub_from_tile != hub_to_tile:
-									parent_or_spotted = best_hub_parents[hub_from_tile]
-									move(offset_to_dir[parent_or_spotted - hub_from_tile])
-									hub_from_tile = parent_or_spotted
-									parent_or_spotted = best_hub_parents[hub_to_tile]
-									hub_steps_down = (offset_to_dir[hub_to_tile - parent_or_spotted], hub_steps_down)
-									hub_to_tile = parent_or_spotted
-								while hub_steps_down:
-									popped_move_dir, hub_steps_down = hub_steps_down
-									move(popped_move_dir)
-								current_tile = treasure_tile
-							else:
-								if steps_via_waiting_tile <= blind_walk_limit:
-									if shared_prefix_len < walk_path_len:
-										return_path_cursor = current_return_path
-										if shared_prefix_len:
-											for step_idx in range(walk_path_len - shared_prefix_len):
-												rescue_steps_capped, return_next_tile, return_path_cursor = return_path_cursor
-												move(rescue_steps_capped)
-										else:
-											while return_path_cursor:
-												rescue_steps_capped, return_next_tile, return_path_cursor = return_path_cursor
-												move(rescue_steps_capped)
-									if shared_prefix_len:
-										for move_dir in treasure_path[shared_prefix_len:]:
-											move(move_dir)
+											for d8 in lm8:
+												if cur in d8:
+													ea8 = d8[cur]
+													eb8 = d8[c]
+													u0, u1, u2, u3, da8 = ea8
+													u0, u1, u2, u3, db8 = eb8
+													dv8 = da8 + db8
+													if dv8 < bd8:
+														bd8 = dv8
+														best_ea8 = ea8
+														best_eb8 = eb8
+							if best_ea8:
+								a8 = cur
+								b8 = c
+								dw8 = None
+								u0, u1, u2, u3, da8 = best_ea8
+								u0, u1, u2, u3, db8 = best_eb8
+								dif8 = da8 - db8
+								if dif8:
+									if dif8 > 0:
+										for iter_idx in range(dif8):
+											best_ea8, rm, fm, a8, loc_dd = best_ea8
+											move(rm)
 									else:
-										for move_dir in treasure_path:
-											move(move_dir)
-									current_tile = treasure_tile
+										for iter_idx in range(-dif8):
+											best_eb8, rm, fm, b8, loc_dd = best_eb8
+											dw8 = (fm, dw8)
+								while a8 != b8:
+									best_ea8, rm, fm, a8, loc_dd = best_ea8
+									move(rm)
+									best_eb8, rm, fm, b8, loc_dd = best_eb8
+									dw8 = (fm, dw8)
+								while dw8:
+									mv, dw8 = dw8
+									move(mv)
+								cur = c
+							else:
+								if via_d <= plim:
+									if j < lp:
+										rp = rp_cur
+										if j:
+											for iter_idx in range(lp - j):
+												rd, nx, rp = rp
+												move(rd)
+										else:
+											while rp:
+												rd, nx, rp = rp
+												move(rd)
+									if j:
+										for d in q[j:]:
+											move(d)
+									else:
+										for d in q:
+											move(d)
+									cur = c
 								else:
-									steps_until_recheck = 3
-									target_treasure_set = {treasure_coords: 1}
-									return_path_cursor = current_return_path
-									for step_idx in range(walk_path_len - shared_prefix_len):
-										if not steps_until_recheck:
-											steps_until_recheck = 3
-											checked_treasure = measure()
-											if checked_treasure not in target_treasure_set:
-												own_walk_aborted = True
-												own_abort_treasure = checked_treasure
+									oab = False
+									st0 = 3
+									t1 = {t: 1}
+									rp = rp_cur
+									for iter_idx in range(lp - j):
+										if not st0:
+											st0 = 3
+											loc_t2 = measure()
+											if loc_t2 not in t1:
+												oab = True
+												oat = loc_t2
 												break
-										rescue_steps_capped, return_next_tile, return_path_cursor = return_path_cursor
-										move(rescue_steps_capped)
-										steps_until_recheck -= 1
-									if not own_walk_aborted:
-										for move_dir in treasure_path[shared_prefix_len:]:
-											if not steps_until_recheck:
-												steps_until_recheck = 3
-												checked_treasure = measure()
-												if checked_treasure not in target_treasure_set:
-													own_walk_aborted = True
-													own_abort_treasure = checked_treasure
+										rd, nx, rp = rp
+										move(rd)
+										st0 -= 1
+									if not oab:
+										for d in q[j:]:
+											if not st0:
+												st0 = 3
+												loc_t2 = measure()
+												if loc_t2 not in t1:
+													oab = True
+													oat = loc_t2
 													break
-											move(move_dir)
-											steps_until_recheck -= 1
-									if own_walk_aborted:
-										current_tile = get_pos_x() + get_pos_y() * maze_size
-									else:
-										current_tile = treasure_tile
+											move(d)
+											st0 -= 1
+									if oab:
+										cur = get_pos_x() + get_pos_y() * n
+										if oat in own_t:
+											pref_t = oat
+										elif cur != home and cur in paths:
+											loc_x = cur
+											p0, rp, l0 = paths[cur]
+											while rp:
+												loc_t2 = measure()
+												if loc_t2 in own_s:
+													if loc_t2:
+														pref_t = loc_t2
+													break
+												rd, loc_x, rp = rp
+												move(rd)
+											cur = loc_x
+										break
+									cur = c
 						else:
-							mz_walk(current_tile, treasure_tile, 9999)
-							current_tile = treasure_tile
-				if own_walk_aborted:
-					if own_abort_treasure in my_assigned_tiles:
-						spotted_treasure = own_abort_treasure
-					elif current_tile != waiting_tile and current_tile in shortest_paths:
-						cursor_tile = current_tile
-						unused_forward_path, return_path_cursor, unused_path_len = shortest_paths[current_tile]
-						while return_path_cursor:
-							checked_treasure = measure()
-							if not checked_treasure:
-								break
-							if checked_treasure in my_assigned_tiles:
-								spotted_treasure = checked_treasure
-								break
-							rescue_steps_capped, cursor_tile, return_path_cursor = return_path_cursor
-							move(rescue_steps_capped)
-						current_tile = cursor_tile
-					break
-				if current_gold >= harvest_check_gold:
-					harvest_status = mz_try_harv(harvest_gold_threshold, gold_goal)
-					if harvest_status < 2:
-						if not harvest_status:
+							mz_walk(cur, c, 9999)
+							cur = c
+				if g_now >= goal_h8:
+					hr = mz_try_harv(goal_h, goal)
+					if hr < 2:
+						if not hr:
 							return 0
 						break
-				if use_item(ITEM_WEIRD_SUBSTANCE, substance_cost):
-					current_gold += gold_per_treasure
-					previous_other_treasure = None
-					last_other_tile = -1
-					if watch_megafarm_upgrade:
-						if should_buy_megafarm:
+				if use_item(ITEM_WEIRD_SUBSTANCE, cost):
+					g_now += per
+					pno = None
+					last = -1
+					if chk_md:
+						if buy_md:
 							if num_items(ITEM_GOLD) >= MAZE_MIDRUN_BUY_GOLD:
 								unlock(UNLOCK_MEGAFARM)
-								MAZE_CURRENT_TILE = current_tile
+								MAZE_CURRENT_TILE = cur
 								return 3
 						if max_drones() > MAZE_KNOWN_MAX_DRONES:
-							MAZE_CURRENT_TILE = current_tile
+							MAZE_CURRENT_TILE = cur
 							return 3
-					next_treasure = measure()
-					if next_treasure in my_assigned_tiles:
-						opened_wall_here = False
-						if treasure_tile in walls_to_check:
-							target_closed_walls = walls_to_check[treasure_tile]
-							for target_wall_dir in target_closed_walls:
-								if can_move(target_wall_dir):
-									mz_open_dirs(treasure_tile, target_closed_walls, walls_to_check, dir_info_map, MAZE_OPEN_NEIGHBORS, MAZE_OPEN_NEIGHBORS[treasure_tile])
-									opened_wall_here = True
+					nt = measure()
+					if nt in own_t:
+						cg = False
+						if c in prb:
+							cpr = prb[c]
+							for cd in cpr:
+								if can_move(cd):
+									mz_open_dirs(c, cpr, prb, tm, MAZE_OPEN_NEIGHBORS, MAZE_OPEN_NEIGHBORS[c])
+									cg = True
 									break
-						elif mz_try_cell(treasure_tile, walls_to_check, dir_info_map, maze_size, max_tile_coord, top_row_start):
-							opened_wall_here = True
-						if opened_wall_here:
-							pending_recalc_tiles.append(treasure_tile)
-							if not recenter_stage and can_recenter_home:
-								recenter_stage = 1
-							if is_8x8_maze:
-								pending_hub_tiles.append(treasure_tile)
+						elif mz_try_cell(c, prb, tm, n, n1, nn_n):
+							cg = True
+						if cg:
+							pend_wk.append(c)
+							if not med_st and can_med:
+								med_st = 1
+							if is_m2:
+								lm8_pend.append(c)
 							MAZE_HAS_SHORTCUT_WALL = True
-						treasure_coords = next_treasure
-						treasure_tile = my_assigned_tiles[next_treasure]
+						t = nt
+						c = own_t[nt]
 						continue
 				else:
-					next_treasure = -1
-					if mz_endh(max_maze_gold, substance_cost):
-						MAZE_CURRENT_TILE = current_tile
+					nt = -1
+					if mz_endh(lim, cost):
+						MAZE_CURRENT_TILE = cur
 						return 2
-				if target_return_path == -1 and treasure_tile in shortest_paths:
-					unused_forward_path, target_return_path, unused_path_len = shortest_paths[treasure_tile]
-				if target_return_path != -1:
-					step_tile, opened_wall_tiles, walk_interrupted, walk_home_treasure = mz_wh_prb(treasure_tile, target_return_path, next_treasure, my_assigned_tiles, walls_to_check, dir_info_map, maze_size, max_tile_coord, top_row_start)
-					if opened_wall_tiles:
-						if not recenter_stage and can_recenter_home:
-							recenter_stage = 1
-						if is_8x8_maze:
-							pending_hub_tiles.append(opened_wall_tiles[-1])
-						if walk_interrupted or (measure() in my_assigned_tiles):
-							pending_recalc_tiles += opened_wall_tiles
+				if not has_crp:
+					if c in paths:
+						p0, crp, l0 = paths[c]
+						has_crp = True
+				if has_crp:
+					x, wk, brk, ow2 = mz_wh_prb(c, crp, nt, own_s, prb, tm, n, n1, nn_n)
+					if wk:
+						if not med_st and can_med:
+							med_st = 1
+						if is_m2:
+							lm8_pend.append(wk[-1])
+						if brk or (measure() in own_t):
+							pend_wk += wk
 							MAZE_HAS_SHORTCUT_WALL = True
 						else:
-							walls_or_spotted = mz_relax_bfs(opened_wall_tiles, shortest_paths, relax_max_steps, my_assigned_tiles, offset_to_dir_pair, my_fast_paths, nearby_race_paths)
-							if walls_or_spotted:
-								pending_recalc_tiles += opened_wall_tiles
-								spotted_treasure = walls_or_spotted
-					current_tile = step_tile
-					if walk_home_treasure:
-						if not watch_megafarm_upgrade:
-							treasure_coords = walk_home_treasure
-							treasure_tile = my_assigned_tiles[walk_home_treasure]
+							pr = mz_relax_bfs(wk, paths, rbfs, own_t, d2mv, fast_p, race_p)
+							mwake = None
+							if pr:
+								pend_wk += wk
+								pref_t = pr
+					cur = x
+					if ow2:
+						if not chk_md:
+							t = ow2
+							c = own_t[ow2]
 							continue
-						spotted_treasure = walk_home_treasure
+						pref_t = ow2
 				else:
-					current_tile, parent_or_spotted = mz_walk_home(current_tile, waiting_tile, my_assigned_tiles, next_treasure)
-					if parent_or_spotted != None:
-						spotted_treasure = parent_or_spotted
+					cur, loc_p = mz_walk_home(cur, home, own_s, nt)
+					if loc_p != None:
+						pref_t = loc_p
 				break
 			continue
-		# NON-OWN TREASURE PATH
-		should_chase_treasure = False
-		adjacent_dir_index = -1
-		ran_fast_path = False
-		ran_race_path = False
-		check_fast_or_race = False
-		if treasure_tile != last_other_tile:
-			last_other_tile = treasure_tile
-			probed_tile = -1
-			last_other_coords = previous_other_treasure
-			previous_other_treasure = treasure_coords
-			current_gold = num_items(ITEM_GOLD)
-			if current_gold >= stop_gold_threshold:
-				if current_gold >= gold_goal:
+  # NON-OWN TREASURE PATH
+		go_for = False
+		adj_k = -1
+		did_f = False
+		did_r = False
+		cfr = False
+		if c != last:
+			last = c
+			w2g_tried = -1
+			old_pno = pno
+			pno = t
+			g_now = num_items(ITEM_GOLD)
+			if g_now >= gmin:
+				if g_now >= goal:
 					return 0
-				if current_gold > max_maze_gold:
-					MAZE_CURRENT_TILE = current_tile
+				if g_now > lim:
+					MAZE_CURRENT_TILE = cur
 					return 1
-			treasure_seen_time = get_time()
-			tile_offset = treasure_tile - current_tile
-			if tile_offset in offset_to_dir:
-				if tile_offset == maze_size:
+			seen = get_time()
+			df = c - cur
+			if df in dmv:
+				if df == n:
 					if can_move(North):
-						adjacent_dir_index = 0
-						should_chase_treasure = True
-				elif tile_offset == -maze_size:
+						adj_k = 0
+						go_for = True
+				elif df == -n:
 					if can_move(South):
-						adjacent_dir_index = 2
-						should_chase_treasure = True
-				elif tile_offset == 1:
-					if treasure_x > 0 and can_move(East):
-						adjacent_dir_index = 1
-						should_chase_treasure = True
-				elif tile_offset == -1:
-					if treasure_x < max_tile_coord and can_move(West):
-						adjacent_dir_index = 3
-						should_chase_treasure = True
-			if not should_chase_treasure:
+						adj_k = 2
+						go_for = True
+				elif df == 1:
+					if tx > 0 and can_move(East):
+						adj_k = 1
+						go_for = True
+				elif df == -1:
+					if tx < n1 and can_move(West):
+						adj_k = 3
+						go_for = True
+			if not go_for:
 				if MAZE_PATHS_NEED_REBUILD:
-					open_neighbors = MAZE_OPEN_NEIGHBORS
-					if rebuild_queue == None:
-						rebuild_max_steps = relax_max_steps
-						if not MAZE_MAP_IS_COMPLETE and (not is_8x8_maze or len(my_tile_set) < MAZE_PRUNE_PATHS_MIN_TILES):
-							rebuild_max_steps = 999
-						rebuild_paths = {waiting_tile: ([], None, 0)}
-						if not is_8x8_maze:
-							rebuild_fast_paths = {(waiting_x, waiting_y): (waiting_tile, [], None)}
-							rebuild_race_paths = {}
-						rebuild_queue = [waiting_tile]
-						rebuild_queue_index = 0
-					rebuild_interrupted = False
-					if rebuild_queue_index > 0:
-						rebuild_queue = rebuild_queue[rebuild_queue_index:]
-						rebuild_queue_index = 0
-					poll_rebuild_now = True
-					for step_tile in rebuild_queue:
-						if poll_rebuild_now:
-							rebuild_polled_treasure = measure()
-							if rebuild_polled_treasure in my_assigned_tiles:
-								spotted_treasure = rebuild_polled_treasure
-								rebuild_interrupted = True
+					adj = MAZE_OPEN_NEIGHBORS
+					if lp_q == None:
+						lp_race = rbfs
+						if not MAZE_MAP_IS_COMPLETE and (not is_m2 or len(own) < MAZE_PRUNE_PATHS_MIN_TILES):
+							lp_race = 999
+						lp_p = {home: ([], None, 0)}
+						if not is_m2:
+							lp_fp = {(hx, hy): (home, [], None)}
+							lp_rp = {}
+						lp_q = [home]
+						lp_i = 0
+					intr_p = False
+					if lp_i > 0:
+						lp_q = lp_q[lp_i:]
+						lp_i = 0
+					lmi = True
+					for x in lp_q:
+						if lmi:
+							t3 = measure()
+							if t3 in own_t:
+								pref_t = t3
+								intr_p = True
 								break
-						poll_rebuild_now = not poll_rebuild_now
-						rebuild_queue_index += 1
-						rebuild_tile_path, rebuild_return_path, rebuild_path_len = rebuild_paths[step_tile]
-						rebuild_tile_neighbors = open_neighbors[step_tile]
-						if step_tile in my_tile_set:
-							if step_tile not in walls_to_check:
-								if len(rebuild_tile_neighbors) == 4:
-									walls_to_check[step_tile] = ()
+						lmi = not lmi
+						lp_i += 1
+						px, rx, lpx = lp_p[x]
+						axl = adj[x]
+						if x in own:
+							if x not in prb:
+								if len(axl) == 4:
+									prb[x] = ()
 								else:
-									home_walls_to_check = []
-									tile_x_or_path = step_tile % maze_size
-									if step_tile < top_row_start:
-										if (step_tile + maze_size) not in rebuild_tile_neighbors:
-											home_walls_to_check.append(North)
-									if tile_x_or_path < max_tile_coord:
-										if (step_tile + 1) not in rebuild_tile_neighbors:
-											home_walls_to_check.append(East)
-									if step_tile >= maze_size:
-										if (step_tile - maze_size) not in rebuild_tile_neighbors:
-											home_walls_to_check.append(South)
-									if tile_x_or_path:
-										if (step_tile - 1) not in rebuild_tile_neighbors:
-											home_walls_to_check.append(West)
-									if home_walls_to_check:
-										walls_to_check[step_tile] = home_walls_to_check
+									pr0 = []
+									px0 = x % n
+									if x < nn_n:
+										if (x + n) not in axl:
+											pr0.append(North)
+									if px0 < n1:
+										if (x + 1) not in axl:
+											pr0.append(East)
+									if x >= n:
+										if (x - n) not in axl:
+											pr0.append(South)
+									if px0:
+										if (x - 1) not in axl:
+											pr0.append(West)
+									if pr0:
+										prb[x] = pr0
 									else:
-										walls_to_check[step_tile] = ()
-								poll_rebuild_now = True
-						elif rebuild_path_len >= rebuild_max_steps:
+										prb[x] = ()
+								lmi = True
+						elif lpx >= lp_race:
 							continue
-						next_search_path_len = rebuild_path_len + 1
-						for neighbor_tile in rebuild_tile_neighbors:
-							if neighbor_tile not in rebuild_paths:
-								forward_step_dir, rescue_steps_capped = offset_to_dir_pair[neighbor_tile - step_tile]
-								extended_path = rebuild_tile_path + [forward_step_dir]
-								next_return_path = (rescue_steps_capped, step_tile, rebuild_return_path)
-								rebuild_paths[neighbor_tile] = (extended_path, next_return_path, next_search_path_len)
-								if not is_8x8_maze:
-									if neighbor_tile in my_tile_set:
-										if rebuild_path_len < 11:
-											rebuild_fast_paths[(neighbor_tile % maze_size, neighbor_tile // maze_size)] = (neighbor_tile, extended_path, next_return_path)
-									elif rebuild_path_len < race_step_limit:
-										rebuild_race_paths[(neighbor_tile % maze_size, neighbor_tile // maze_size)] = extended_path
-								rebuild_queue.append(neighbor_tile)
-					if rebuild_interrupted:
+						lpx1 = lpx + 1
+						if is_m2:
+							for y in axl:
+								if y not in lp_p:
+									u_d, rd, fd1 = d2mv[y - x]
+									py = px + fd1
+									ry = (rd, x, rx)
+									lp_p[y] = (py, ry, lpx1)
+									lp_q.append(y)
+						else:
+							for y in axl:
+								if y not in lp_p:
+									u_d, rd, fd1 = d2mv[y - x]
+									py = px + fd1
+									ry = (rd, x, rx)
+									lp_p[y] = (py, ry, lpx1)
+									if y in own:
+										if lpx < 11:
+											lp_fp[(y % n, y // n)] = (y, py, ry)
+									elif lpx < race:
+										lp_rp[(y % n, y // n)] = py
+									lp_q.append(y)
+					if intr_p:
 						continue
 					MAZE_PATHS_NEED_REBUILD = False
-					MAZE_SHORTEST_PATHS = rebuild_paths
-					shortest_paths = rebuild_paths
-					if not is_8x8_maze:
-						my_fast_paths = rebuild_fast_paths
-						nearby_race_paths = rebuild_race_paths
-					rebuild_queue = None
-				if pending_recalc_tiles:
-					walls_or_spotted = mz_relax_bfs(pending_recalc_tiles, shortest_paths, relax_max_steps, my_assigned_tiles, offset_to_dir_pair, my_fast_paths, nearby_race_paths)
-					if walls_or_spotted != None:
-						spotted_treasure = walls_or_spotted
+					MAZE_SHORTEST_PATHS = lp_p
+					paths = lp_p
+					if not is_m2:
+						fast_p = lp_fp
+						race_p = lp_rp
+						mwake = None
+					lp_q = None
+				if pend_wk:
+					pr = mz_relax_bfs(pend_wk, paths, rbfs, own_t, d2mv, fast_p, race_p)
+					mwake = None
+					if pr != None:
+						pref_t = pr
 						continue
-					pending_recalc_tiles = []
-				if current_tile == waiting_tile:
-					if treasure_tile in shortest_paths:
-						unused_forward_path, unused_return_path, path_len_to_treasure = shortest_paths[treasure_tile]
-						if path_len_to_treasure <= race_step_limit:
-							should_chase_treasure = True
-						elif is_8x8_maze:
-							if last_other_coords:
-								if path_len_to_treasure <= 7:
-									prev_treasure_x, prev_treasure_y = last_other_coords
-									if path_len_to_treasure < abs(treasure_x - prev_treasure_x) + abs(treasure_y - prev_treasure_y):
-										should_chase_treasure = True
+					pend_wk = []
+				if cur == home:
+					if c in paths:
+						p0, r0, loc_lp = paths[c]
+						if loc_lp <= race:
+							go_for = True
+						elif is_m2:
+							if old_pno:
+								if loc_lp <= 7:
+									ox, oy = old_pno
+									if loc_lp < abs(tx - ox) + abs(ty - oy):
+										go_for = True
 					elif not MAZE_MAP_IS_COMPLETE:
-						if not is_8x8_maze:
-							probe_delta_x = treasure_x - waiting_x
-							if probe_delta_x <= 4:
-								if probe_delta_x >= -4:
-									probe_delta_y = treasure_y - waiting_y
-									if probe_delta_y <= 4:
-										if probe_delta_y >= -4:
-											probe_steps_x = probe_delta_x
-											if probe_steps_x < 0:
-												probe_steps_x = -probe_steps_x
-											probe_steps_y = probe_delta_y
-											if probe_steps_y < 0:
-												probe_steps_y = -probe_steps_y
-											probe_grid_steps = probe_steps_x + probe_steps_y
-											if probe_grid_steps >= 2:
-												if probe_grid_steps <= 4:
-													probed_tile = treasure_tile
-													current_tile, probe_spotted_treasure, probe_status = mz_gprobe(current_tile, treasure_tile, treasure_coords, probe_grid_steps, probe_delta_x, probe_delta_y, my_assigned_tiles, shortest_paths, dir_info_map, harvest_gold_threshold, gold_goal, max_maze_gold, substance_cost, pending_recalc_tiles)
-													if probe_status == 0:
+						if not is_m2:
+							gdx = tx - hx
+							if gdx <= 4:
+								if gdx >= -4:
+									gdy = ty - hy
+									if gdy <= 4:
+										if gdy >= -4:
+											gmd = abs(gdx) + abs(gdy)
+											if gmd >= 2:
+												if gmd <= 4:
+													w2g_tried = c
+													cur, gpt, gr = mz_gprobe(cur, c, t, gmd, gdx, gdy, own_s, paths, tm, goal_h, goal, lim, cost, pend_wk)
+													if gr == 0:
 														return 0
-													if probe_status == 2:
-														MAZE_CURRENT_TILE = current_tile
+													if gr == 2:
+														MAZE_CURRENT_TILE = cur
 														return 2
-													if probe_status >= 10:
-														if probe_status == 10:
-															last_other_tile = -1
-														spotted_treasure = probe_spotted_treasure
+													if gr >= 10:
+														if gr == 10:
+															last = -1
+														pref_t = gpt
 														continue
-				if not should_chase_treasure:
-					should_run_recenter = True
-					if is_8x8_maze:
-						if hub_search_queue or pending_hub_tiles:
-							hub_open_neighbors = MAZE_OPEN_NEIGHBORS
-							if not hub_search_queue:
-								hub_seed_tile = pending_hub_tiles.pop()
-								if hub_seed_tile in hub_open_neighbors:
-									hub_root_tile = hub_seed_tile
-									hub_search_depths = {hub_seed_tile: 0}
-									hub_search_parents = {hub_seed_tile: -1}
-									hub_search_queue = (hub_seed_tile, None)
-									hub_search_index = 1
-									hub_own_remaining = len(my_tile_set)
-									if hub_seed_tile in my_tile_set:
-										hub_own_remaining -= 1
-							if hub_search_queue:
-								hub_search_interrupted = False
-								hub_watched_treasure = {treasure_coords: 1}
-								while hub_search_queue:
-									hub_polled_treasure = measure()
-									if hub_polled_treasure not in hub_watched_treasure:
-										spotted_treasure = hub_polled_treasure
-										hub_search_interrupted = True
+				if not go_for:
+					do_med = True
+					if is_m2:
+						if lm_q or lm8_pend:
+							adj8 = MAZE_OPEN_NEIGHBORS
+							if not lm_q:
+								src8 = lm8_pend.pop()
+								if src8 in adj8:
+									lm_src = src8
+									r8 = (None, North, North, src8, 0)
+									lm_d = {src8: r8}
+									lm_q = (src8, r8, None)
+									lm_i = 1
+									lm_rem = len(own)
+									if src8 in own:
+										lm_rem -= 1
+							if lm_q:
+								intr8 = False
+								t8_1 = {t: 1}
+								while lm_q:
+									t8 = measure()
+									if t8 not in t8_1:
+										pref_t = t8
+										intr8 = True
 										break
-									hub_next_frontier = None
-									while hub_search_queue:
-										hub_search_tile, hub_search_queue = hub_search_queue
-										for hub_neighbor_tile in hub_open_neighbors[hub_search_tile]:
-											if hub_neighbor_tile not in hub_search_depths:
-												hub_search_depths[hub_neighbor_tile] = hub_search_index
-												hub_search_parents[hub_neighbor_tile] = hub_search_tile
-												hub_next_frontier = (hub_neighbor_tile, hub_next_frontier)
-												if hub_neighbor_tile in my_tile_set:
-													hub_own_remaining -= 1
-									if not hub_own_remaining:
+									ln8 = None
+									while lm_q:
+										x8, xn8, lm_q = lm_q
+										for y8 in adj8[x8]:
+											if y8 not in lm_d:
+												fm8, rm8, u8 = d2mv[y8 - x8]
+												yn8 = (xn8, rm8, fm8, x8, lm_i)
+												lm_d[y8] = yn8
+												ln8 = (y8, yn8, ln8)
+												if y8 in own:
+													lm_rem -= 1
+													if not lm_rem:
+														lm_q = None
+														break
+									if lm_rem:
+										lm_q = ln8
+										lm_i += 1
+									else:
 										break
-									hub_search_queue = hub_next_frontier
-									hub_search_index += 1
-								if hub_search_interrupted:
+								if intr8:
 									continue
 								else:
-									cached_parent_maps[hub_root_tile] = hub_search_parents
-									if not hub_own_remaining:
-										if len(shortcut_hubs_8x8) < max_hub_count:
-											shortcut_hubs_8x8.append((hub_search_depths, hub_search_parents))
+									if not lm_rem:
+										if len(lm8) < lm_cap:
+											lm8.append(lm_d)
 										else:
-											shortcut_hubs_8x8[next_hub_slot] = (hub_search_depths, hub_search_parents)
-											next_hub_slot = (next_hub_slot + 1) % max_hub_count
-									hub_search_queue = None
-						if hub_search_queue or pending_hub_tiles:
-							should_run_recenter = False
-					if should_run_recenter:
-						if check_helper_spawn:
-							if num_drones() >= 8:
-								check_helper_spawn = False
-							elif get_time() >= spawn_check_deadline:
-								MAZE_CURRENT_TILE = current_tile
-								return 4
-						if recenter_stage:
-							if current_tile == waiting_tile:
-								if recenter_stage < 2:
-									if current_gold >= recenter_gold_cutoff:
-										recenter_stage = 0
-								if recenter_stage == 1:
-									recenter_neighbors = MAZE_OPEN_NEIGHBORS
-									current_home_steps_sum = 0
-									all_own_have_paths = True
-									recenter_candidates = []
-									two_way_candidates = []
-									for candidate_tile in my_tile_set:
-										if candidate_tile in shortest_paths:
-											unused_forward_path, unused_return_path, owned_tile_steps = shortest_paths[candidate_tile]
-											current_home_steps_sum += owned_tile_steps
-											if candidate_tile != waiting_tile:
-												neighbor_count = len(recenter_neighbors[candidate_tile])
-												if neighbor_count >= 3:
-													recenter_candidates.append(candidate_tile)
-												elif neighbor_count == 2:
-													two_way_candidates.append(candidate_tile)
-										else:
-											all_own_have_paths = False
-											break
-									if all_own_have_paths:
-										if two_way_candidates:
-											recenter_candidates += two_way_candidates
-										candidate_index = 0
-										recenter_search_queue = None
-										best_waiting_tile = waiting_tile
-										best_steps_sum = current_home_steps_sum
-										recenter_stage = 2
-									else:
-										recenter_stage = 0
-								if recenter_stage == 2:
-									recenter_neighbors = MAZE_OPEN_NEIGHBORS
-									recenter_interrupted = False
-									recenter_treasure_moved = False
-									other_owned_count = len(my_tile_set) - 1
-									recenter_candidate_count = len(recenter_candidates)
-									target_treasure_set = {treasure_coords: 1}
-									can_continue_recenter = not is_8x8_maze and MAZE_MAP_IS_COMPLETE and not watch_megafarm_upgrade and not check_helper_spawn
-									while candidate_index < recenter_candidate_count:
-										candidate_pruned = False
-										if not recenter_search_queue:
-											eval_home_tile = recenter_candidates[candidate_index]
-											eval_parents = {eval_home_tile: 0}
-											eval_steps_lower_bound = other_owned_count
-											eval_own_remaining = other_owned_count
-											if eval_steps_lower_bound >= best_steps_sum:
-												candidate_pruned = True
-											elif is_8x8_maze:
-												recenter_search_queue = None
-												for recenter_neighbor in recenter_neighbors[eval_home_tile]:
-													eval_parents[recenter_neighbor] = eval_home_tile
-													recenter_search_queue = (recenter_neighbor, recenter_search_queue)
-													if recenter_neighbor in my_tile_set:
-														eval_own_remaining -= 1
-												if eval_own_remaining:
-													eval_steps_lower_bound += eval_own_remaining
-													if eval_steps_lower_bound >= best_steps_sum:
-														candidate_pruned = True
-												else:
-													recenter_search_queue = None
-												eval_next_frontier = None
-											else:
-												recenter_search_queue = (eval_home_tile, None)
-												eval_next_frontier = None
-										if not candidate_pruned:
-											if is_8x8_maze:
-												while recenter_search_queue:
-													recenter_polled_treasure = measure()
-													if recenter_polled_treasure not in target_treasure_set:
-														spotted_treasure = recenter_polled_treasure
-														recenter_interrupted = True
-														break
-													while recenter_search_queue:
-														cursor_tile, recenter_search_queue = recenter_search_queue
-														for recenter_neighbor in recenter_neighbors[cursor_tile]:
-															if recenter_neighbor not in eval_parents:
-																eval_parents[recenter_neighbor] = cursor_tile
-																eval_next_frontier = (recenter_neighbor, eval_next_frontier)
-																if recenter_neighbor in my_tile_set:
-																	eval_own_remaining -= 1
-																	if not eval_own_remaining:
-																		recenter_search_queue = None
-																		break
-													if not eval_own_remaining:
-														break
-													eval_steps_lower_bound += eval_own_remaining
-													if eval_steps_lower_bound >= best_steps_sum:
-														candidate_pruned = True
-														break
-													recenter_search_queue = eval_next_frontier
-													eval_next_frontier = None
-											else:
-												while recenter_search_queue:
-													while recenter_search_queue:
-														recenter_polled_treasure = measure()
-														if recenter_polled_treasure not in target_treasure_set:
-															if can_continue_recenter and recenter_polled_treasure and recenter_polled_treasure not in my_assigned_tiles and recenter_polled_treasure not in nearby_race_paths:
-																treasure_coords = recenter_polled_treasure
-																target_treasure_set = {recenter_polled_treasure: 1}
-																recenter_treasure_moved = True
-															else:
-																spotted_treasure = recenter_polled_treasure
-																recenter_interrupted = True
-																break
-														cursor_tile, recenter_search_queue = recenter_search_queue
-														for recenter_neighbor in recenter_neighbors[cursor_tile]:
-															if recenter_neighbor not in eval_parents:
-																eval_parents[recenter_neighbor] = cursor_tile
-																eval_next_frontier = (recenter_neighbor, eval_next_frontier)
-																if recenter_neighbor in my_tile_set:
-																	eval_own_remaining -= 1
-													if recenter_interrupted:
-														break
-													if not eval_own_remaining:
-														break
-													eval_steps_lower_bound += eval_own_remaining
-													if eval_steps_lower_bound >= best_steps_sum:
-														candidate_pruned = True
-														break
-													recenter_search_queue = eval_next_frontier
-													eval_next_frontier = None
-											if recenter_interrupted:
-												break
-										cached_parent_maps[eval_home_tile] = eval_parents
-										if not candidate_pruned:
-											if not eval_own_remaining:
-												if eval_steps_lower_bound < best_steps_sum:
-													best_steps_sum = eval_steps_lower_bound
-													best_waiting_tile = eval_home_tile
-										recenter_search_queue = None
-										candidate_index += 1
-									if recenter_interrupted:
-										continue
-									if recenter_treasure_moved:
-										spotted_treasure = treasure_coords
-										continue
-									min_recenter_gain = len(my_tile_set) // 5
-									if not is_8x8_maze:
-										min_recenter_gain = len(my_tile_set) // 10
-									if min_recenter_gain < 1:
-										min_recenter_gain = 1
-									if best_waiting_tile != waiting_tile and best_waiting_tile in shortest_paths and current_home_steps_sum - best_steps_sum >= min_recenter_gain:
-										new_home_paths = {best_waiting_tile: ([], None, 0)}
-										if not is_8x8_maze:
-											new_home_fast_paths = {(best_waiting_tile % maze_size, best_waiting_tile // maze_size): (best_waiting_tile, [], None)}
-											new_home_race_paths = {}
-										new_home_search_queue = [best_waiting_tile]
-										new_home_search_index = 0
-										recenter_stage = 3
-									else:
-										recenter_stage = 0
-								if recenter_stage == 3:
-									recenter_neighbors = MAZE_OPEN_NEIGHBORS
-									new_home_max_steps = relax_max_steps
-									if not MAZE_MAP_IS_COMPLETE and (not is_8x8_maze or len(my_tile_set) < MAZE_PRUNE_PATHS_MIN_TILES):
-										new_home_max_steps = 999
-									recenter_interrupted = False
-									recenter_treasure_moved = False
-									if new_home_search_index:
-										new_home_search_queue = new_home_search_queue[new_home_search_index:]
-										new_home_search_index = 0
-									poll_new_home_now = True
-									target_treasure_set = {treasure_coords: 1}
-									for cursor_tile in new_home_search_queue:
-										if poll_new_home_now:
-											recenter_polled_treasure = measure()
-											if recenter_polled_treasure not in target_treasure_set:
-												spotted_treasure = recenter_polled_treasure
-												recenter_interrupted = True
-												break
-										poll_new_home_now = not poll_new_home_now
-										new_home_search_index += 1
-										new_home_tile_path, race_return_tile, rebuild_path_len = new_home_paths[cursor_tile]
-										if rebuild_path_len >= new_home_max_steps:
-											if cursor_tile not in my_tile_set:
+											lm8[lm_rot] = lm_d
+											lm_rot = (lm_rot + 1) % lm_cap
+									lm_q = None
+						if lm_q or lm8_pend:
+							do_med = False
+					if do_med:
+						if hp12:
+							if cur == home:
+								if not MAZE_PATHS_NEED_REBUILD:
+									if not pend_wk:
+										hgot = False
+										if home in prb:
+											hpr = prb[home]
+											for hd in hpr:
+												if can_move(hd):
+													mz_open_dirs(home, hpr, prb, tm, MAZE_OPEN_NEIGHBORS, MAZE_OPEN_NEIGHBORS[home])
+													hgot = True
+													break
+										elif mz_try_cell(home, prb, tm, n, n1, nn_n):
+											hgot = True
+										if hgot:
+											if not med_st and can_med:
+												med_st = 1
+											pr = mz_relax_bfs([home], paths, race, own_t, d2mv, fast_p, race_p)
+											mwake = None
+											if pr != None:
+												pend_wk.append(home)
+												pref_t = pr
 												continue
-										next_search_path_len = rebuild_path_len + 1
-										for recenter_neighbor in recenter_neighbors[cursor_tile]:
-											if recenter_neighbor not in new_home_paths:
-												forward_step_dir, rescue_steps_capped = offset_to_dir_pair[recenter_neighbor - cursor_tile]
-												extended_path = new_home_tile_path + [forward_step_dir]
-												next_return_path = (rescue_steps_capped, cursor_tile, race_return_tile)
-												new_home_paths[recenter_neighbor] = (extended_path, next_return_path, next_search_path_len)
-												if not is_8x8_maze:
-													if recenter_neighbor in my_tile_set:
-														if rebuild_path_len < 11:
-															new_home_fast_paths[(recenter_neighbor % maze_size, recenter_neighbor // maze_size)] = (recenter_neighbor, extended_path, next_return_path)
-													elif rebuild_path_len < race_step_limit:
-														new_home_race_paths[(recenter_neighbor % maze_size, recenter_neighbor // maze_size)] = extended_path
-												new_home_search_queue.append(recenter_neighbor)
-									if recenter_interrupted:
-										continue
-									if recenter_treasure_moved:
-										spotted_treasure = treasure_coords
-										continue
-									recenter_stage = 4
-								if recenter_stage == 4:
-									if best_waiting_tile in shortest_paths and measure() == treasure_coords:
-										walk_to_new_home, new_home_return_path, new_home_walk_len = shortest_paths[best_waiting_tile]
-										move_home_aborted = False
-										for move_dir in walk_to_new_home:
-											move(move_dir)
-											checked_treasure = measure()
-											if checked_treasure == None or checked_treasure in my_assigned_tiles:
-												if checked_treasure in my_assigned_tiles:
-													spotted_treasure = checked_treasure
-												move_home_aborted = True
-												break
-											if watch_megafarm_upgrade and max_drones() > MAZE_KNOWN_MAX_DRONES:
-												move_home_aborted = True
-												break
-										if move_home_aborted:
-											current_tile = get_pos_x() + get_pos_y() * maze_size
+						if sp_chk:
+							if num_drones() >= 8:
+								sp_chk = False
+							elif get_time() >= sp_t:
+								MAZE_CURRENT_TILE = cur
+								return 4
+						if med_st:
+							if cur == home:
+								if med_st < 2:
+									if g_now >= g20:
+										med_st = 0
+								if med_st == 1:
+									ad = MAZE_OPEN_NEIGHBORS
+									med_home_s = 0
+									ok_h = True
+									mc_hi = []
+									med_cands = []
+									mc2 = []
+									for v in own:
+										if v in paths:
+											p0, r0, lv = paths[v]
+											med_home_s += lv
+											if v != home:
+												dv = len(ad[v])
+												if dv >= 3:
+													if lv <= 2:
+														mc_hi.append(v)
+													else:
+														med_cands.append(v)
+												elif not mc_hi:
+													if not med_cands:
+														if dv == 2:
+															mc2.append(v)
 										else:
-											current_tile = best_waiting_tile
-										waiting_tile = best_waiting_tile
-										waiting_x = waiting_tile % maze_size
-										waiting_y = waiting_tile // maze_size
-										MAZE_WAITING_TILE = waiting_tile
-										shortest_paths = new_home_paths
-										MAZE_SHORTEST_PATHS = shortest_paths
-										if not is_8x8_maze:
-											my_fast_paths = new_home_fast_paths
-											nearby_race_paths = new_home_race_paths
-										recenter_stage = 0
-										recenter_count += 1
-										if recenter_count >= 12:
-											can_recenter_home = False
-										continue
-									elif not (best_waiting_tile in shortest_paths):
-										recenter_stage = 0
-
-					if probe_at_waiting_tile:
-						if current_tile == waiting_tile:
-							if not MAZE_PATHS_NEED_REBUILD:
-								if not pending_recalc_tiles:
-									home_wall_opened = False
-									if waiting_tile in walls_to_check:
-										home_closed_walls = walls_to_check[waiting_tile]
-										for home_wall_dir in home_closed_walls:
-											if can_move(home_wall_dir):
-												mz_open_dirs(waiting_tile, home_closed_walls, walls_to_check, dir_info_map, MAZE_OPEN_NEIGHBORS, MAZE_OPEN_NEIGHBORS[waiting_tile])
-												home_wall_opened = True
+											ok_h = False
+											break
+									if ok_h:
+										if mc_hi:
+											med_cands = mc_hi + med_cands
+										elif not med_cands:
+											med_cands = mc2
+										min_g = len(own) // 5
+										if not is_m2:
+											min_g = len(own) // 10
+										if min_g < 1:
+											min_g = 1
+										med_ci = 0
+										med_q = None
+										med_best_v = home
+										med_best_s = med_home_s - min_g + 1
+										med_st = 2
+									else:
+										med_st = 0
+								if med_st == 2:
+									ad = MAZE_OPEN_NEIGHBORS
+									intr = False
+									med_chg = False
+									own_m1 = len(own) - 1
+									mc_n = len(med_cands)
+									t1 = {t: 1}
+									m_cont = not is_m2 and MAZE_MAP_IS_COMPLETE and not chk_md and not sp_chk
+									if m_cont:
+										if not mwake:
+											mwake = {None: 1}
+											for wk0 in own_t:
+												mwake[wk0] = 1
+											for wk0 in race_p:
+												mwake[wk0] = 1
+									while med_ci < mc_n:
+										pruned = False
+										if not med_q:
+											med_v0 = med_cands[med_ci]
+											med_lb = own_m1
+											med_rem = own_m1
+											med_par = {med_v0: -1}
+											if med_lb >= med_best_s:
+												pruned = True
+											else:
+												med_q = None
+												for loc_y in ad[med_v0]:
+													med_par[loc_y] = med_v0
+													med_q = (loc_y, med_q)
+													if loc_y in own:
+														med_rem -= 1
+												if med_rem:
+													med_lb += med_rem
+													if med_lb >= med_best_s:
+														pruned = True
+												else:
+													med_q = None
+												med_nq2 = None
+										if not pruned:
+											if is_m2:
+												while med_q:
+													loc_t3 = measure()
+													if loc_t3 not in t1:
+														pref_t = loc_t3
+														intr = True
+														break
+													while med_q:
+														loc_x, med_q = med_q
+														for loc_y in ad[loc_x]:
+															if loc_y not in med_par:
+																med_par[loc_y] = loc_x
+																med_nq2 = (loc_y, med_nq2)
+																if loc_y in own:
+																	med_rem -= 1
+																	if not med_rem:
+																		med_q = None
+																		break
+													if not med_rem:
+														break
+													med_lb += med_rem
+													if med_lb >= med_best_s:
+														pruned = True
+														break
+													med_q = med_nq2
+													med_nq2 = None
+											elif m_cont:
+												while med_q:
+													while med_q:
+														loc_t3 = measure()
+														if loc_t3 in mwake:
+															pref_t = loc_t3
+															intr = True
+															break
+														loc_x, med_q = med_q
+														for loc_y in ad[loc_x]:
+															if loc_y not in med_par:
+																med_par[loc_y] = loc_x
+																med_nq2 = (loc_y, med_nq2)
+																if loc_y in own:
+																	med_rem -= 1
+																	if not med_rem:
+																		med_q = None
+																		break
+													if intr:
+														break
+													if not med_rem:
+														break
+													med_lb += med_rem
+													if med_lb >= med_best_s:
+														pruned = True
+														break
+													med_q = med_nq2
+													med_nq2 = None
+											else:
+												while med_q:
+													while med_q:
+														loc_t3 = measure()
+														if loc_t3 not in t1:
+															pref_t = loc_t3
+															intr = True
+															break
+														loc_x, med_q = med_q
+														for loc_y in ad[loc_x]:
+															if loc_y not in med_par:
+																med_par[loc_y] = loc_x
+																med_nq2 = (loc_y, med_nq2)
+																if loc_y in own:
+																	med_rem -= 1
+																	if not med_rem:
+																		med_q = None
+																		break
+													if intr:
+														break
+													if not med_rem:
+														break
+													med_lb += med_rem
+													if med_lb >= med_best_s:
+														pruned = True
+														break
+													med_q = med_nq2
+													med_nq2 = None
+											if intr:
 												break
-									elif mz_try_cell(waiting_tile, walls_to_check, dir_info_map, maze_size, max_tile_coord, top_row_start):
-										home_wall_opened = True
-									if home_wall_opened:
-										if not recenter_stage and can_recenter_home:
-											recenter_stage = 1
-										walls_or_spotted = mz_relax_bfs([waiting_tile], shortest_paths, race_step_limit, my_assigned_tiles, offset_to_dir_pair, my_fast_paths, nearby_race_paths)
-										if walls_or_spotted != None:
-											pending_recalc_tiles.append(waiting_tile)
-											spotted_treasure = walls_or_spotted
+										ap_p[med_v0] = med_par
+										if not pruned:
+											if not med_rem:
+												if med_lb < med_best_s:
+													med_best_s = med_lb
+													med_best_v = med_v0
+										med_q = None
+										med_ci += 1
+									if intr:
+										if m_cont:
+											t = pref_t
+											pref_t = None
+											cfr = True
+											go_for = True
+										else:
 											continue
-		if not should_chase_treasure:
+									else:
+										if med_best_v != home and med_best_v in paths:
+											med_np = {med_best_v: ([], None, 0)}
+											if not is_m2:
+												med_fp = {(med_best_v % n, med_best_v // n): (med_best_v, [], None)}
+												med_rp = {}
+											med_nq = (med_best_v, [], None, None)
+											med_nq2 = None
+											med_ni = 0
+											med_st = 3
+										else:
+											med_st = 0
+										if m_cont:
+											loc_t3 = measure()
+											if loc_t3 not in t1:
+												pref_t = loc_t3
+												continue
+								if med_st == 3:
+									ad = MAZE_OPEN_NEIGHBORS
+									mr = rbfs
+									if not MAZE_MAP_IS_COMPLETE and (not is_m2 or len(own) < MAZE_PRUNE_PATHS_MIN_TILES):
+										mr = 999
+									intr = False
+									t1 = {t: 1}
+									m_cont = not is_m2 and MAZE_MAP_IS_COMPLETE and not chk_md and not sp_chk
+									if m_cont:
+										if not mwake:
+											mwake = {None: 1}
+											for wk0 in own_t:
+												mwake[wk0] = 1
+											for wk0 in race_p:
+												mwake[wk0] = 1
+									while med_nq:
+										lpx1 = med_ni + 1
+										past_mr = med_ni >= mr
+										if is_m2:
+											while med_nq:
+												loc_t3 = measure()
+												if loc_t3 not in t1:
+													pref_t = loc_t3
+													intr = True
+													break
+												loc_x, loc_px, loc_rx, med_nq = med_nq
+												if past_mr:
+													if loc_x not in own:
+														continue
+												for loc_y in ad[loc_x]:
+													if loc_y not in med_np:
+														u_d, rd, fd1 = d2mv[loc_y - loc_x]
+														py = loc_px + fd1
+														ry = (rd, loc_x, loc_rx)
+														med_np[loc_y] = (py, ry, lpx1)
+														med_nq2 = (loc_y, py, ry, med_nq2)
+										else:
+											do_fp = med_ni < 11
+											do_rp = med_ni < race
+											mchk = t1
+											while med_nq:
+												loc_t3 = measure()
+												if m_cont:
+													if loc_t3 in mwake:
+														pref_t = loc_t3
+														intr = True
+														break
+												elif loc_t3 not in mchk:
+													pref_t = loc_t3
+													intr = True
+													break
+												loc_x, loc_px, loc_rx, med_nq = med_nq
+												if past_mr:
+													if loc_x not in own:
+														continue
+												for loc_y in ad[loc_x]:
+													if loc_y not in med_np:
+														u_d, rd, fd1 = d2mv[loc_y - loc_x]
+														py = loc_px + fd1
+														ry = (rd, loc_x, loc_rx)
+														med_np[loc_y] = (py, ry, lpx1)
+														if loc_y in own:
+															if do_fp:
+																med_fp[(loc_y % n, loc_y // n)] = (loc_y, py, ry)
+														elif do_rp:
+															med_rp[(loc_y % n, loc_y // n)] = py
+														med_nq2 = (loc_y, py, ry, med_nq2)
+										if intr:
+											break
+										med_nq = med_nq2
+										med_nq2 = None
+										med_ni = lpx1
+									if intr:
+										if m_cont:
+											t = pref_t
+											pref_t = None
+											cfr = True
+											go_for = True
+										else:
+											continue
+									else:
+										med_st = 4
+										if m_cont:
+											loc_t3 = measure()
+											if loc_t3 not in t1:
+												pref_t = loc_t3
+												continue
+								if med_st == 4:
+									if med_best_v in paths and measure() == t:
+										wp, wr0, wl0 = paths[med_best_v]
+										ab = False
+										for d in wp:
+											move(d)
+											loc_t2 = measure()
+											if loc_t2 == None or loc_t2 in own_t:
+												if loc_t2 in own_t:
+													pref_t = loc_t2
+												ab = True
+												break
+											if chk_md and max_drones() > MAZE_KNOWN_MAX_DRONES:
+												ab = True
+												break
+										if ab:
+											cur = get_pos_x() + get_pos_y() * n
+										else:
+											cur = med_best_v
+										home = med_best_v
+										hx = home % n
+										hy = home // n
+										MAZE_WAITING_TILE = home
+										paths = med_np
+										MAZE_SHORTEST_PATHS = paths
+										if not is_m2:
+											fast_p = med_fp
+											race_p = med_rp
+											mwake = None
+										med_st = 0
+										med_cnt += 1
+										if med_cnt >= 12:
+											can_med = False
+										continue
+									elif not (med_best_v in paths):
+										med_st = 0
+
+		if not go_for:
 			if MAZE_MAP_IS_COMPLETE:
-				waited_treasure = treasure_coords
-				watched_treasure_set = {waited_treasure: 1}
-				if watch_megafarm_upgrade:
-					treasure_coords = measure()
-					if should_buy_megafarm:
+				lt_p = t
+				lt1 = {lt_p: 1}
+				if chk_md:
+					t = measure()
+					if buy_md:
 						while num_items(ITEM_GOLD) < MAZE_MIDRUN_BUY_GOLD:
-							if treasure_coords not in watched_treasure_set:
+							if t not in lt1:
 								break
-							treasure_coords = measure()
-							if treasure_coords not in watched_treasure_set:
+							t = measure()
+							if t not in lt1:
 								break
-							treasure_coords = measure()
+							t = measure()
 						if num_items(ITEM_GOLD) >= MAZE_MIDRUN_BUY_GOLD:
 							unlock(UNLOCK_MEGAFARM)
-							MAZE_CURRENT_TILE = current_tile
+							MAZE_CURRENT_TILE = cur
 							return 3
 					else:
 						while max_drones() <= MAZE_KNOWN_MAX_DRONES:
-							if treasure_coords not in watched_treasure_set:
+							if t not in lt1:
 								break
-							treasure_coords = measure()
-							if treasure_coords not in watched_treasure_set:
+							t = measure()
+							if t not in lt1:
 								break
-							treasure_coords = measure()
+							t = measure()
 						if max_drones() > MAZE_KNOWN_MAX_DRONES:
-							MAZE_CURRENT_TILE = current_tile
+							MAZE_CURRENT_TILE = cur
 							return 3
-					if current_tile == waiting_tile:
-						check_fast_or_race = True
+					if cur == home:
+						cfr = True
 					else:
-						spotted_treasure = treasure_coords
+						pref_t = t
 						continue
-				elif current_tile == waiting_tile:
-					if is_8x8_maze:
-						treasure_coords = measure()
-						while treasure_coords in watched_treasure_set:
-							treasure_coords = measure()
-						if treasure_coords in my_assigned_tiles:
-							own_treasure_tile = my_assigned_tiles[treasure_coords]
-							if own_treasure_tile in shortest_paths:
-								treasure_tile = own_treasure_tile
-								fast_path_dirs, fast_return_path, fast_path_len = shortest_paths[own_treasure_tile]
-								for move_dir in fast_path_dirs:
-									move(move_dir)
-								if current_gold >= near_goal_gold:
-									harvest_status = mz_try_harv(harvest_gold_threshold, gold_goal)
-									if harvest_status < 2:
-										current_tile = treasure_tile
-										if not harvest_status:
+				elif cur == home:
+					if is_m2:
+						t = measure()
+						while t in lt1:
+							t = measure()
+						if t in own_t:
+							c0 = own_t[t]
+							if c0 in paths:
+								c = c0
+								fpk, frp, fl0 = paths[c0]
+								for d in fpk:
+									move(d)
+								if g_now >= goal_h4:
+									hr = mz_try_harv(goal_h, goal)
+									if hr < 2:
+										cur = c
+										if not hr:
 											return 0
 										continue
-								fast_used_substance = use_item(ITEM_WEIRD_SUBSTANCE, substance_cost)
-								ran_fast_path = True
+								fok = use_item(ITEM_WEIRD_SUBSTANCE, cost)
+								did_f = True
 							else:
-								spotted_treasure = treasure_coords
+								pref_t = t
 								continue
 						else:
-							spotted_treasure = treasure_coords
+							pref_t = t
 							continue
 					else:
-						can_stay_polling = False
-						if not check_helper_spawn:
+						can_stay = False
+						if not sp_chk:
 							if not MAZE_PATHS_NEED_REBUILD:
-								if not pending_recalc_tiles:
-									if not recenter_stage:
-										if waiting_tile in walls_to_check:
-											home_watch_walls = walls_to_check[waiting_tile]
-											can_stay_polling = True
-						treasure_coords = measure()
+								if not pend_wk:
+									if not med_st:
+										if home in prb:
+											hp0 = prb[home]
+											all_fp = len(fast_p) == len(own)
+											can_stay = True
+						t = measure()
 						while True:
-							while treasure_coords in watched_treasure_set:
-								treasure_coords = measure()
-							if treasure_coords in my_fast_paths:
-								treasure_tile, fast_path_dirs, fast_return_path = my_fast_paths[treasure_coords]
-								for move_dir in fast_path_dirs:
-									move(move_dir)
-								if current_gold >= near_goal_gold:
-									harvest_status = mz_try_harv(harvest_gold_threshold, gold_goal)
-									if harvest_status < 2:
-										current_tile = treasure_tile
-										if not harvest_status:
+							while t in lt1:
+								t = measure()
+							if t in fast_p:
+								c, fpk, frp = fast_p[t]
+								for d in fpk:
+									move(d)
+								if g_now >= goal_h4:
+									hr = mz_try_harv(goal_h, goal)
+									if hr < 2:
+										cur = c
+										if not hr:
 											return 0
 										break
-								fast_used_substance = use_item(ITEM_WEIRD_SUBSTANCE, substance_cost)
-								ran_fast_path = True
+								fok = use_item(ITEM_WEIRD_SUBSTANCE, cost)
+								did_f = True
 								break
-							if treasure_coords in nearby_race_paths:
-								if current_gold < race_stop_gold:
-									race_aborted, race_new_treasure, race_used_substance = mz_do_race(nearby_race_paths[treasure_coords], treasure_coords, substance_cost)
-									ran_race_path = True
+							if t in race_p:
+								if g_now < lim_h4:
+									rab, rat, rok = mz_do_race(race_p[t], t, cost)
+									did_r = True
 									break
-							if can_stay_polling:
-								if treasure_coords:
-									if treasure_coords not in my_assigned_tiles:
-										current_gold += gold_per_treasure
-										if current_gold < stay_gold_cutoff:
-											home_wall_broke = False
-											for wall_dir in home_watch_walls:
-												if can_move(wall_dir):
-													home_wall_broke = True
+							if can_stay:
+								if t:
+									if all_fp or t not in own_t:
+										g_now += per
+										if g_now < gmin4:
+											stay = True
+											for d0 in hp0:
+												if can_move(d0):
+													stay = False
 													break
-											if not home_wall_broke:
-												watched_treasure_set = {treasure_coords: 1}
-												treasure_coords = measure()
+											if stay:
+												lt1 = {t: 1}
+												t = measure()
 												continue
-							spotted_treasure = treasure_coords
+							pref_t = t
 							break
-						if not ran_fast_path:
-							if not ran_race_path:
+						if not did_f:
+							if not did_r:
 								continue
 				else:
-					treasure_coords = measure()
-					while treasure_coords in watched_treasure_set:
-						treasure_coords = measure()
-					spotted_treasure = treasure_coords
+					t = measure()
+					while t in lt1:
+						t = measure()
+					pref_t = t
 					continue
-			elif treasure_tile in tile_depths:
-				wait_deadline = treasure_seen_time + MAZE_RESCUE_WAIT_SECS
-				is_early_maze = treasure_seen_time < early_maze_cutoff
-				is_quick_rescue = False
-				if not is_8x8_maze and current_tile == waiting_tile and treasure_tile in shortest_paths and probed_tile != treasure_tile:
-					unused_forward_path, unused_return_path, rescue_path_len = shortest_paths[treasure_tile]
-					if rescue_path_len <= race_step_limit + 7:
-						quick_rescue_base_secs = 0.18
-						if is_16x16_maze:
-							quick_rescue_base_secs = 0.16
-						elif watch_megafarm_upgrade:
-							quick_rescue_base_secs = 0.28
-						quick_rescue_deadline = treasure_seen_time + quick_rescue_base_secs + 0.03 * (rescue_path_len - race_step_limit)
-						if quick_rescue_deadline < wait_deadline:
-							wait_deadline = quick_rescue_deadline
-							is_quick_rescue = True
-				if is_early_maze:
-					wait_deadline = treasure_seen_time + MAZE_EARLY_RESCUE_SECS
-				elif is_16x16_maze and not is_quick_rescue:
-					if treasure_tile in shortest_paths:
-						unused_forward_path, unused_return_path, rescue_steps_capped = shortest_paths[treasure_tile]
+			elif c in known:
+				deadline = seen + MAZE_RESCUE_WAIT_SECS
+				is_early = seen < up_e
+				is_w2 = False
+				if not is_m2 and cur == home and c in paths and w2g_tried != c:
+					p0, r0, lp2 = paths[c]
+					if lp2 <= race + 7:
+						wd0 = 0.18
+						if is_m4:
+							wd0 = 0.16
+						elif chk_md:
+							wd0 = 0.28
+						w2d = seen + wd0 + 0.03 * (lp2 - race)
+						if w2d < deadline:
+							deadline = w2d
+							is_w2 = True
+				if is_early:
+					deadline = seen + MAZE_EARLY_RESCUE_SECS
+				elif is_m4 and not is_w2:
+					if c in paths:
+						p0, r0, rd = paths[c]
 					else:
-						rescue_steps_capped = abs(current_tile % maze_size - treasure_x) + abs(current_tile // maze_size - treasure_y)
-					if rescue_steps_capped > 12:
-						rescue_steps_capped = 12
-					wait_deadline = treasure_seen_time + 0.55 + 0.04 * rescue_steps_capped
-				waited_treasure = treasure_coords
-				watched_treasure_set = {waited_treasure: 1}
-				if watch_megafarm_upgrade:
-					if mz_wait_md(watched_treasure_set, wait_deadline, should_buy_megafarm, current_tile):
+						rd = abs(cur % n - tx) + abs(cur // n - ty)
+					if rd > 12:
+						rd = 12
+					deadline = seen + 0.55 + 0.04 * rd
+				lt_p = t
+				lt1 = {lt_p: 1}
+				if chk_md:
+					if mz_wait_md(lt1, deadline, buy_md, cur):
 						return 3
-					should_chase_treasure = measure() in watched_treasure_set
-					if should_chase_treasure and not is_quick_rescue and MAZE_ADOPT_NEIGHBOR_STEPS > 0 and not is_early_maze and (not is_16x16_maze or treasure_seen_time >= adopt_start_time) and treasure_tile in MAZE_OPEN_NEIGHBORS:
-						tile_to_adopt = treasure_tile
-				elif current_tile == waiting_tile:
-					treasure_changed = False
-					treasure_coords = measure()
+					go_for = measure() in lt1
+					if go_for and not is_w2 and MAZE_ADOPT_NEIGHBOR_STEPS > 0 and not is_early and (not is_m4 or seen >= up_75) and c in MAZE_OPEN_NEIGHBORS:
+						adopt = c
+				elif cur == home:
+					chg = False
+					t = measure()
 					while True:
-						if treasure_coords not in watched_treasure_set:
-							treasure_changed = True
+						if t not in lt1:
+							chg = True
 							break
-						treasure_coords = measure()
-						if treasure_coords not in watched_treasure_set:
-							treasure_changed = True
+						t = measure()
+						if t not in lt1:
+							chg = True
 							break
-						treasure_coords = measure()
-						if treasure_coords not in watched_treasure_set:
-							treasure_changed = True
+						if get_time() >= deadline:
 							break
-						treasure_coords = measure()
-						if treasure_coords not in watched_treasure_set:
-							treasure_changed = True
-							break
-						if get_time() >= wait_deadline:
-							break
-						treasure_coords = measure()
-					if treasure_changed:
-						if not is_8x8_maze:
-							check_fast_or_race = True
+						t = measure()
+					if chg:
+						if not is_m2:
+							cfr = True
 						else:
-							spotted_treasure = treasure_coords
+							pref_t = t
 							continue
 					else:
-						should_chase_treasure = True
-						if not is_quick_rescue and MAZE_ADOPT_NEIGHBOR_STEPS > 0 and not is_early_maze and (not is_16x16_maze or treasure_seen_time >= adopt_start_time) and treasure_tile in MAZE_OPEN_NEIGHBORS:
-							tile_to_adopt = treasure_tile
+						go_for = True
+						if not is_w2 and MAZE_ADOPT_NEIGHBOR_STEPS > 0 and not is_early and (not is_m4 or seen >= up_75) and c in MAZE_OPEN_NEIGHBORS:
+							adopt = c
 				else:
-					while measure() in watched_treasure_set and get_time() < wait_deadline:
+					while measure() in lt1 and get_time() < deadline:
 						continue
-					should_chase_treasure = measure() in watched_treasure_set
-					if should_chase_treasure and not is_quick_rescue and MAZE_ADOPT_NEIGHBOR_STEPS > 0 and not is_early_maze and (not is_16x16_maze or treasure_seen_time >= adopt_start_time) and treasure_tile in MAZE_OPEN_NEIGHBORS:
-						tile_to_adopt = treasure_tile
+					go_for = measure() in lt1
+					if go_for and not is_w2 and MAZE_ADOPT_NEIGHBOR_STEPS > 0 and not is_early and (not is_m4 or seen >= up_75) and c in MAZE_OPEN_NEIGHBORS:
+						adopt = c
 			else:
-				should_seek_lost = False
-				treasure_in_sector = False
+				do_lost = False
+				in_sec = False
 				if MAZE_LOST_WAIT_SECS > 0:
-					if sector_min_x <= treasure_x <= sector_max_x:
-						if sector_min_y <= treasure_y <= sector_max_y:
-							treasure_in_sector = True
-							should_seek_lost = True
-					if not should_seek_lost:
-						if is_16x16_maze:
-							if treasure_seen_time >= lost_fast_cutoff:
-								if (treasure_tile + maze_size) in tile_depths:
-									should_seek_lost = True
-								elif (treasure_tile - maze_size) in tile_depths:
-									should_seek_lost = True
-								elif treasure_x < max_tile_coord:
-									if (treasure_tile + 1) in tile_depths:
-										should_seek_lost = True
-								if not should_seek_lost:
-									if treasure_x:
-										if (treasure_tile - 1) in tile_depths:
-											should_seek_lost = True
-				if should_seek_lost:
-					lost_wait_secs = MAZE_LOST_WAIT_SECS
-					if is_16x16_maze and treasure_seen_time >= lost_fast_cutoff:
-						if treasure_in_sector:
-							lost_wait_secs = 0.65
+					if sx0 <= tx <= sx1:
+						if sy0 <= ty <= sy1:
+							in_sec = True
+							do_lost = True
+					if not do_lost:
+						if is_m4:
+							if seen >= up_35:
+								if (c + n) in known:
+									do_lost = True
+								elif (c - n) in known:
+									do_lost = True
+								elif tx < n1:
+									if (c + 1) in known:
+										do_lost = True
+								if not do_lost:
+									if tx:
+										if (c - 1) in known:
+											do_lost = True
+				if do_lost:
+					lw = MAZE_LOST_WAIT_SECS
+					if is_m4 and seen >= up_35:
+						if in_sec:
+							lw = 0.65
 						else:
-							lost_wait_secs = 1.1
-					wait_deadline = treasure_seen_time + lost_wait_secs
-					waited_treasure = treasure_coords
-					watched_treasure_set = {waited_treasure: 1}
-					start_lost_seek = False
-					if watch_megafarm_upgrade:
-						if mz_wait_md(watched_treasure_set, wait_deadline, should_buy_megafarm, current_tile):
+							lw = 1.1
+					deadline = seen + lw
+					lt_p = t
+					lt1 = {lt_p: 1}
+					lgo = False
+					if chk_md:
+						if mz_wait_md(lt1, deadline, buy_md, cur):
 							return 3
-						start_lost_seek = measure() in watched_treasure_set
-					elif current_tile == waiting_tile:
-						treasure_changed = False
-						treasure_coords = measure()
+						lgo = measure() in lt1
+					elif cur == home:
+						chg = False
+						t = measure()
 						while True:
-							if treasure_coords not in watched_treasure_set:
-								treasure_changed = True
+							if t not in lt1:
+								chg = True
 								break
-							treasure_coords = measure()
-							if treasure_coords not in watched_treasure_set:
-								treasure_changed = True
+							t = measure()
+							if t not in lt1:
+								chg = True
 								break
-							treasure_coords = measure()
-							if treasure_coords not in watched_treasure_set:
-								treasure_changed = True
+							if get_time() >= deadline:
 								break
-							treasure_coords = measure()
-							if treasure_coords not in watched_treasure_set:
-								treasure_changed = True
-								break
-							if get_time() >= wait_deadline:
-								break
-							treasure_coords = measure()
-						if treasure_changed:
-							if not is_8x8_maze:
-								check_fast_or_race = True
+							t = measure()
+						if chg:
+							if not is_m2:
+								cfr = True
 							else:
-								spotted_treasure = treasure_coords
+								pref_t = t
 								continue
 						else:
-							start_lost_seek = True
+							lgo = True
 					else:
-						while measure() in watched_treasure_set and get_time() < wait_deadline:
+						while measure() in lt1 and get_time() < deadline:
 							continue
-						start_lost_seek = measure() in watched_treasure_set
-					if start_lost_seek:
-						approach_steps = None
-						used_tree_walk = False
-						nearest_known_tile = current_tile
-						if is_16x16_maze:
-							nearest_known_steps = abs(current_tile % maze_size - treasure_x) + abs(current_tile // maze_size - treasure_y)
-							for known_tile in tile_depths:
-								known_tile_steps = abs(known_tile % maze_size - treasure_x) + abs(known_tile // maze_size - treasure_y)
-								if known_tile_steps < nearest_known_steps:
-									nearest_known_steps = known_tile_steps
-									nearest_known_tile = known_tile
-									if nearest_known_steps == 1:
+						lgo = measure() in lt1
+					if lgo:
+						pre = None
+						used_w = False
+						bv = cur
+						if is_m4:
+							bd = abs(cur % n - tx) + abs(cur // n - ty)
+							for kv in known:
+								kd = abs(kv % n - tx) + abs(kv // n - ty)
+								if kd < bd:
+									bd = kd
+									bv = kv
+									if bd == 1:
 										break
-							if nearest_known_tile != current_tile:
-								if current_tile == waiting_tile and nearest_known_tile in shortest_paths:
-									approach_steps = None
-									reverse_dir_map = {North: South, East: West, South: North, West: East}
-									nearest_forward_path, nearest_return_path, nearest_path_len = shortest_paths[nearest_known_tile]
-									for path_steps_or_dir in nearest_forward_path:
-										if measure() not in watched_treasure_set:
+							if bv != cur:
+								if cur == home and bv in paths:
+									pre = None
+									rp_m = {North: South, East: West, South: North, West: East}
+									pbv, rbv, lbv = paths[bv]
+									for pk in pbv:
+										if measure() not in lt1:
 											break
-										move(path_steps_or_dir)
-										approach_steps = (reverse_dir_map[path_steps_or_dir], approach_steps)
+										move(pk)
+										pre = (rp_m[pk], pre)
 								else:
-									mz_walk(current_tile, nearest_known_tile, 9999)
-									used_tree_walk = True
-						step_tile = get_pos_x() + get_pos_y() * maze_size
-						walk_path = mz_seek(treasure_tile, True)
-						if get_pos_x() + get_pos_y() * maze_size == treasure_tile:
-							use_item(ITEM_WEIRD_SUBSTANCE, substance_cost)
-							if step_tile in tile_depths:
-								parent_dirs = MAZE_PARENT_DIR
-								open_neighbors = MAZE_OPEN_NEIGHBORS
-								if not (step_tile in open_neighbors):
-									open_neighbors[step_tile] = []
-								for dir_index in walk_path:
-									neighbor_tile = step_tile + dir_offsets[dir_index]
-									if not (neighbor_tile in tile_depths):
-										parent_dirs[neighbor_tile] = dir_index
-										tile_depths[neighbor_tile] = tile_depths[step_tile] + 1
-									if not (neighbor_tile in open_neighbors):
-										open_neighbors[neighbor_tile] = []
-									if neighbor_tile not in open_neighbors[step_tile]:
-										open_neighbors[step_tile].append(neighbor_tile)
-										open_neighbors[neighbor_tile].append(step_tile)
-									my_tile_set[neighbor_tile] = True
-									my_assigned_tiles[(neighbor_tile % maze_size, neighbor_tile // maze_size)] = neighbor_tile
-									if step_tile in shortest_paths:
-										tile_x_or_path, heal_return_path, heal_path_len = shortest_paths[step_tile]
-										heal_next_len = heal_path_len + 1
-										should_update_path = neighbor_tile not in shortest_paths
-										if not should_update_path:
-											unused_forward_path, unused_return_path, existing_heal_len = shortest_paths[neighbor_tile]
-											should_update_path = heal_next_len < existing_heal_len
-										if should_update_path:
-											shortest_paths[neighbor_tile] = (tile_x_or_path + [all_dirs[dir_index]], (opposite_dirs[dir_index], step_tile, heal_return_path), heal_next_len)
-									step_tile = neighbor_tile
-								heal_dir_stack = []
-								heal_todo_stack = [[]]
-								for dir_index in range(4):
-									if can_move(all_dirs[dir_index]) and not ((step_tile + dir_offsets[dir_index]) in tile_depths):
-										heal_todo_stack[0].append(dir_index)
-								heal_steps_left = MAZE_MAX_REPAIR_STEPS
-								while len(heal_todo_stack) > 0:
-									if len(heal_todo_stack[-1]) > 0 and heal_steps_left > 0:
-										dir_index = heal_todo_stack[-1].pop()
-										neighbor_tile = step_tile + dir_offsets[dir_index]
-										if neighbor_tile in tile_depths or not move(all_dirs[dir_index]):
+									mz_walk(cur, bv, 9999)
+									used_w = True
+						x = get_pos_x() + get_pos_y() * n
+						p = mz_seek(c, True)
+						if get_pos_x() + get_pos_y() * n == c:
+							use_item(ITEM_WEIRD_SUBSTANCE, cost)
+							if x in known:
+								pd = MAZE_PARENT_DIR
+								adj = MAZE_OPEN_NEIGHBORS
+								if not (x in adj):
+									adj[x] = []
+								for k in p:
+									y = x + dd[k]
+									if not (y in known):
+										pd[y] = (rdirs[k], dirs[k], x)
+										known[y] = known[x] + 1
+									if not (y in adj):
+										adj[y] = []
+									if y not in adj[x]:
+										adj[x].append(y)
+										adj[y].append(x)
+									own[y] = True
+									otk = (y % n, y // n)
+									own_t[otk] = y
+									own_s[otk] = y
+									if x in paths:
+										px0, rx0, lx0 = paths[x]
+										lx1 = lx0 + 1
+										su = y not in paths
+										if not su:
+											p0, r0, ly0 = paths[y]
+											su = lx1 < ly0
+										if su:
+											paths[y] = (px0 + [dirs[k]], (rdirs[k], x, rx0), lx1)
+									x = y
+								st2 = []
+								todo = [[]]
+								for k in range(4):
+									if can_move(dirs[k]) and not ((x + dd[k]) in known):
+										todo[0].append(k)
+								left = MAZE_MAX_REPAIR_STEPS
+								while len(todo) > 0:
+									if len(todo[-1]) > 0 and left > 0:
+										k = todo[-1].pop()
+										y = x + dd[k]
+										if y in known or not move(dirs[k]):
 											continue
-										heal_steps_left -= 1
-										parent_dirs[neighbor_tile] = dir_index
-										tile_depths[neighbor_tile] = tile_depths[step_tile] + 1
-										open_neighbors[step_tile].append(neighbor_tile)
-										open_neighbors[neighbor_tile] = [step_tile]
-										my_tile_set[neighbor_tile] = True
-										my_assigned_tiles[(neighbor_tile % maze_size, neighbor_tile // maze_size)] = neighbor_tile
-										if step_tile in shortest_paths:
-											tile_x_or_path, heal_return_path, heal_path_len = shortest_paths[step_tile]
-											shortest_paths[neighbor_tile] = (tile_x_or_path + [all_dirs[dir_index]], (opposite_dirs[dir_index], step_tile, heal_return_path), heal_path_len + 1)
-										heal_dir_stack.append(dir_index)
-										step_tile = neighbor_tile
-										unmapped_dirs = []
-										for scan_dir_index in range(4):
-											if scan_dir_index != opposite_dir_index[dir_index] and can_move(all_dirs[scan_dir_index]) and not ((step_tile + dir_offsets[scan_dir_index]) in tile_depths):
-												unmapped_dirs.append(scan_dir_index)
-										heal_todo_stack.append(unmapped_dirs)
+										left -= 1
+										pd[y] = (rdirs[k], dirs[k], x)
+										known[y] = known[x] + 1
+										adj[x].append(y)
+										adj[y] = [x]
+										own[y] = True
+										otk = (y % n, y // n)
+										own_t[otk] = y
+										own_s[otk] = y
+										if x in paths:
+											px0, rx0, lx0 = paths[x]
+											paths[y] = (px0 + [dirs[k]], (rdirs[k], x, rx0), lx0 + 1)
+										st2.append(k)
+										x = y
+										ks = []
+										for k2 in range(4):
+											if k2 != bk[k] and can_move(dirs[k2]) and not ((x + dd[k2]) in known):
+												ks.append(k2)
+										todo.append(ks)
 									else:
-										heal_todo_stack.pop()
-										if len(heal_dir_stack) > 0 and len(heal_todo_stack) > 0:
-											dir_index = heal_dir_stack.pop()
-											move(opposite_dirs[dir_index])
-											step_tile -= dir_offsets[dir_index]
+										todo.pop()
+										if len(st2) > 0 and len(todo) > 0:
+											k = st2.pop()
+											move(rdirs[k])
+											x -= dd[k]
 								MAZE_PATHS_NEED_REBUILD = True
-								rebuild_queue = None
-								if not is_8x8_maze:
-									nearby_race_paths = {}
-								if not recenter_stage and can_recenter_home:
-									recenter_stage = 1
-						for step_dir_or_index in walk_path[::-1]:
-							move(opposite_dirs[step_dir_or_index])
-						if is_16x16_maze:
-							if approach_steps != None:
-								while approach_steps:
-									popped_move_dir, approach_steps = approach_steps
-									move(popped_move_dir)
-							elif used_tree_walk:
-								mz_walk(nearest_known_tile, current_tile, 9999)
+								lp_q = None
+								if not is_m2:
+									race_p = {}
+									mwake = None
+								if not med_st and can_med:
+									med_st = 1
+						for loc_k in p[::-1]:
+							move(rdirs[loc_k])
+						if is_m4:
+							if pre != None:
+								while pre:
+									mv, pre = pre
+									move(mv)
+							elif used_w:
+								mz_walk(bv, cur, 9999)
 				else:
-					waited_treasure = treasure_coords
-					watched_treasure_set = {waited_treasure: 1}
-					if watch_megafarm_upgrade:
-						if should_buy_megafarm:
-							while measure() in watched_treasure_set and num_items(ITEM_GOLD) < MAZE_MIDRUN_BUY_GOLD:
+					lt_p = t
+					lt1 = {lt_p: 1}
+					if chk_md:
+						if buy_md:
+							while measure() in lt1 and num_items(ITEM_GOLD) < MAZE_MIDRUN_BUY_GOLD:
 								continue
 						else:
-							while measure() in watched_treasure_set and max_drones() <= MAZE_KNOWN_MAX_DRONES:
+							while measure() in lt1 and max_drones() <= MAZE_KNOWN_MAX_DRONES:
 								continue
 						continue
-					elif current_tile == waiting_tile:
-						treasure_coords = measure()
-						while treasure_coords in watched_treasure_set:
-							treasure_coords = measure()
-						if not is_8x8_maze:
-							check_fast_or_race = True
+					elif cur == home:
+						t = measure()
+						while t in lt1:
+							t = measure()
+						if not is_m2:
+							cfr = True
 						else:
-							spotted_treasure = treasure_coords
+							pref_t = t
 							continue
 					else:
-						treasure_coords = measure()
-						while treasure_coords in watched_treasure_set:
-							treasure_coords = measure()
-						spotted_treasure = treasure_coords
+						t = measure()
+						while t in lt1:
+							t = measure()
+						pref_t = t
 						continue
-		if check_fast_or_race:
-			if treasure_coords in my_fast_paths:
-				treasure_tile, fast_path_dirs, fast_return_path = my_fast_paths[treasure_coords]
-				for move_dir in fast_path_dirs:
-					move(move_dir)
-				if current_gold >= near_goal_gold:
-					harvest_status = mz_try_harv(harvest_gold_threshold, gold_goal)
-					if harvest_status < 2:
-						current_tile = treasure_tile
-						if not harvest_status:
+		if cfr:
+			if t in fast_p:
+				c, fpk, frp = fast_p[t]
+				for d in fpk:
+					move(d)
+				if g_now >= goal_h4:
+					hr = mz_try_harv(goal_h, goal)
+					if hr < 2:
+						cur = c
+						if not hr:
 							return 0
 						continue
-				fast_used_substance = use_item(ITEM_WEIRD_SUBSTANCE, substance_cost)
-				ran_fast_path = True
-			elif treasure_coords in nearby_race_paths:
-				if current_gold < race_stop_gold:
-					race_aborted, race_new_treasure, race_used_substance = mz_do_race(nearby_race_paths[treasure_coords], treasure_coords, substance_cost)
-					ran_race_path = True
+				fok = use_item(ITEM_WEIRD_SUBSTANCE, cost)
+				did_f = True
+			elif t in race_p:
+				if g_now < lim_h4:
+					rab, rat, rok = mz_do_race(race_p[t], t, cost)
+					did_r = True
 				else:
-					spotted_treasure = treasure_coords
+					pref_t = t
 					continue
 			else:
-				spotted_treasure = treasure_coords
+				pref_t = t
 				continue
-		if ran_race_path:
-			current_tile = get_pos_x() + get_pos_y() * maze_size
-			if not race_aborted:
-				if race_used_substance:
-					current_gold += gold_per_treasure
-					previous_other_treasure = None
-					last_other_tile = -1
-					race_next_treasure = measure()
-					if race_next_treasure in my_assigned_tiles:
-						spotted_treasure = race_next_treasure
+		if did_r:
+			cur = get_pos_x() + get_pos_y() * n
+			if not rab:
+				if rok:
+					g_now += per
+					pno = None
+					last = -1
+					rnt = measure()
+					if rnt in own_t:
+						pref_t = rnt
 						continue
-					race_new_treasure = race_next_treasure
-			if race_new_treasure in my_assigned_tiles:
-				spotted_treasure = race_new_treasure
-			elif current_tile != waiting_tile and current_tile in shortest_paths:
-				unused_forward_path, abort_return_path, unused_path_len = shortest_paths[current_tile]
-				current_tile, race_visited_tiles, abort_walk_treasure = mz_wh_ab(current_tile, my_assigned_tiles, walls_to_check, dir_info_map, abort_return_path, maze_size, max_tile_coord, top_row_start)
-				if abort_walk_treasure:
-					spotted_treasure = abort_walk_treasure
-				if race_visited_tiles:
-					if not recenter_stage and can_recenter_home:
-						recenter_stage = 1
-					pending_recalc_tiles += race_visited_tiles
+					rat = rnt
+			if rat in own_t:
+				pref_t = rat
+			elif cur != home and cur in paths:
+				p0, rrp, l0 = paths[cur]
+				cur, rwk, ow0 = mz_wh_ab(cur, own_s, prb, tm, rrp, n, n1, nn_n)
+				if ow0:
+					pref_t = ow0
+				if rwk:
+					if not med_st and can_med:
+						med_st = 1
+					pend_wk += rwk
 					MAZE_HAS_SHORTCUT_WALL = True
 			continue
-		if ran_fast_path or should_chase_treasure:
-			walk_home_return = None
-			has_walk_home_path = False
-			if ran_fast_path:
-				current_tile = treasure_tile
-				if fast_used_substance:
-					current_gold += gold_per_treasure
-					previous_other_treasure = None
-					last_other_tile = -1
-					if watch_megafarm_upgrade:
-						if should_buy_megafarm and num_items(ITEM_GOLD) >= MAZE_MIDRUN_BUY_GOLD:
+		if did_f or go_for:
+			wh_r = None
+			has_wh = False
+			if did_f:
+				cur = c
+				if fok:
+					g_now += per
+					pno = None
+					last = -1
+					if chk_md:
+						if buy_md and num_items(ITEM_GOLD) >= MAZE_MIDRUN_BUY_GOLD:
 							unlock(UNLOCK_MEGAFARM)
-							MAZE_CURRENT_TILE = current_tile
+							MAZE_CURRENT_TILE = cur
 							return 3
 						if max_drones() > MAZE_KNOWN_MAX_DRONES:
-							MAZE_CURRENT_TILE = current_tile
+							MAZE_CURRENT_TILE = cur
 							return 3
-					next_treasure = measure()
-					if next_treasure in my_assigned_tiles:
-						opened_wall_here = False
-						if treasure_tile in walls_to_check:
-							target_closed_walls = walls_to_check[treasure_tile]
-							for target_wall_dir in target_closed_walls:
-								if can_move(target_wall_dir):
-									mz_open_dirs(treasure_tile, target_closed_walls, walls_to_check, dir_info_map, MAZE_OPEN_NEIGHBORS, MAZE_OPEN_NEIGHBORS[treasure_tile])
-									opened_wall_here = True
+					nt = measure()
+					if nt in own_t:
+						cg = False
+						if c in prb:
+							cpr = prb[c]
+							for cd in cpr:
+								if can_move(cd):
+									mz_open_dirs(c, cpr, prb, tm, MAZE_OPEN_NEIGHBORS, MAZE_OPEN_NEIGHBORS[c])
+									cg = True
 									break
-						elif mz_try_cell(treasure_tile, walls_to_check, dir_info_map, maze_size, max_tile_coord, top_row_start):
-							opened_wall_here = True
-						if opened_wall_here:
-							pending_recalc_tiles.append(treasure_tile)
-							if not recenter_stage and can_recenter_home:
-								recenter_stage = 1
+						elif mz_try_cell(c, prb, tm, n, n1, nn_n):
+							cg = True
+						if cg:
+							pend_wk.append(c)
+							if not med_st and can_med:
+								med_st = 1
 							MAZE_HAS_SHORTCUT_WALL = True
-						spotted_treasure = next_treasure
+						pref_t = nt
 						continue
 				else:
-					next_treasure = -1
-					if mz_endh(max_maze_gold, substance_cost):
-						MAZE_CURRENT_TILE = current_tile
+					nt = -1
+					if mz_endh(lim, cost):
+						MAZE_CURRENT_TILE = cur
 						return 2
-				walk_home_return = fast_return_path
-				has_walk_home_path = True
+				wh_r = frp
+				has_wh = True
 			else:
-				chase_aborted = False
-				chase_abort_treasure = None
-				if adjacent_dir_index >= 0:
-					move(all_dirs[adjacent_dir_index])
-					open_neighbors = MAZE_OPEN_NEIGHBORS
-					if not (treasure_tile in tile_depths):
-						tile_depths[treasure_tile] = tile_depths[current_tile] + 1
-						MAZE_PARENT_DIR[treasure_tile] = adjacent_dir_index
-					if current_tile in open_neighbors and treasure_tile not in open_neighbors[current_tile]:
-						open_neighbors[current_tile].append(treasure_tile)
-						if treasure_tile in open_neighbors:
-							open_neighbors[treasure_tile].append(current_tile)
+				aborted = False
+				abt_t = None
+				if adj_k >= 0:
+					move(dirs[adj_k])
+					adj = MAZE_OPEN_NEIGHBORS
+					if not (c in known):
+						known[c] = known[cur] + 1
+						MAZE_PARENT_DIR[c] = (rdirs[adj_k], dirs[adj_k], cur)
+					if cur in adj and c not in adj[cur]:
+						adj[cur].append(c)
+						if c in adj:
+							adj[c].append(cur)
 						else:
-							open_neighbors[treasure_tile] = [current_tile]
-						if current_tile in shortest_paths and not (treasure_tile in shortest_paths):
-							adjacent_forward_path, adjacent_return_path, adjacent_path_len = shortest_paths[current_tile]
-							if adjacent_path_len < race_step_limit:
-								shortest_paths[treasure_tile] = (adjacent_forward_path + [all_dirs[adjacent_dir_index]], (opposite_dirs[adjacent_dir_index], current_tile, adjacent_return_path), adjacent_path_len + 1)
-					previous_tile = current_tile
-					current_tile = treasure_tile
-				elif current_tile == waiting_tile and treasure_tile in shortest_paths:
-					chase_has_stepped = False
-					target_treasure_set = {treasure_coords: 1}
-					chase_forward_path, chase_return_path, chase_path_len = shortest_paths[treasure_tile]
-					for move_dir in chase_forward_path:
-						if chase_has_stepped:
-							polled_treasure = measure()
-							if polled_treasure not in target_treasure_set:
-								chase_aborted = True
-								chase_abort_treasure = polled_treasure
+							adj[c] = [cur]
+						if cur in paths and not (c in paths):
+							pc0, rc0, lc0 = paths[cur]
+							if lc0 < race:
+								paths[c] = (pc0 + [dirs[adj_k]], (rdirs[adj_k], cur, rc0), lc0 + 1)
+					prev_cur = cur
+					cur = c
+				elif cur == home and c in paths:
+					gms = False
+					t1 = {t: 1}
+					pc1, rc1, lc1 = paths[c]
+					for d in pc1:
+						if gms:
+							t2 = measure()
+							if t2 not in t1:
+								aborted = True
+								abt_t = t2
 								break
-						move(move_dir)
-						chase_has_stepped = True
-					if chase_aborted:
-						current_tile = get_pos_x() + get_pos_y() * maze_size
+						move(d)
+						gms = True
+					if aborted:
+						cur = get_pos_x() + get_pos_y() * n
 					else:
-						current_tile = treasure_tile
+						cur = c
 				else:
-					mz_walk(current_tile, treasure_tile, 9999)
-					current_tile = treasure_tile
-				if chase_aborted:
-					if chase_abort_treasure in my_assigned_tiles:
-						spotted_treasure = chase_abort_treasure
-					elif current_tile != waiting_tile and current_tile in shortest_paths:
-						unused_forward_path, abort_return_path, unused_path_len = shortest_paths[current_tile]
-						current_tile, opened_wall_tiles, abort_walk_treasure = mz_wh_ab(current_tile, my_assigned_tiles, walls_to_check, dir_info_map, abort_return_path, maze_size, max_tile_coord, top_row_start)
-						if abort_walk_treasure:
-							spotted_treasure = abort_walk_treasure
-						if opened_wall_tiles:
-							if not recenter_stage and can_recenter_home:
-								recenter_stage = 1
-							pending_recalc_tiles += opened_wall_tiles
+					mz_walk(cur, c, 9999)
+					cur = c
+				if aborted:
+					if abt_t in own_t:
+						pref_t = abt_t
+					elif cur != home and cur in paths:
+						p0, rrp, l0 = paths[cur]
+						cur, wk, ow0 = mz_wh_ab(cur, own_s, prb, tm, rrp, n, n1, nn_n)
+						if ow0:
+							pref_t = ow0
+						if wk:
+							if not med_st and can_med:
+								med_st = 1
+							pend_wk += wk
 							MAZE_HAS_SHORTCUT_WALL = True
 					continue
-				if current_gold >= harvest_check_gold:
-					harvest_status = mz_try_harv(harvest_gold_threshold, gold_goal)
-					if harvest_status < 2:
-						if not harvest_status:
+				if g_now >= goal_h8:
+					hr = mz_try_harv(goal_h, goal)
+					if hr < 2:
+						if not hr:
 							return 0
 						continue
-				used_substance = use_item(ITEM_WEIRD_SUBSTANCE, substance_cost)
-				if used_substance:
-					current_gold += gold_per_treasure
-					previous_other_treasure = None
-					last_other_tile = -1
-				if used_substance and tile_to_adopt >= 0:
-					mz_adopt(tile_to_adopt)
-					can_recenter_home = len(my_tile_set) >= 4 and recenter_count < 12
+				ok = use_item(ITEM_WEIRD_SUBSTANCE, cost)
+				if ok:
+					g_now += per
+					pno = None
+					last = -1
+				if ok and adopt >= 0:
+					mz_adopt(adopt)
+					can_med = len(own) >= 4 and med_cnt < 12
 					MAZE_PATHS_NEED_REBUILD = True
-					rebuild_queue = None
-					if not is_8x8_maze:
-						nearby_race_paths = {}
-					if not recenter_stage and can_recenter_home:
-						recenter_stage = 1
-					for owned_tile in my_tile_set:
-						owned_coords = (owned_tile % maze_size, owned_tile // maze_size)
-						if not (owned_coords in my_assigned_tiles):
-							my_assigned_tiles[owned_coords] = owned_tile
-					tile_to_adopt = -1
-				if not used_substance:
-					if mz_endh(max_maze_gold, substance_cost):
-						MAZE_CURRENT_TILE = current_tile
+					lp_q = None
+					if not is_m2:
+						race_p = {}
+						mwake = None
+					if not med_st and can_med:
+						med_st = 1
+					for ox_i in own:
+						ot_k = (ox_i % n, ox_i // n)
+						if not (ot_k in own_t):
+							own_t[ot_k] = ox_i
+							own_s[ot_k] = ox_i
+					adopt = -1
+				if not ok:
+					if mz_endh(lim, cost):
+						MAZE_CURRENT_TILE = cur
 						return 2
-				next_treasure = -1
-				if used_substance:
-					next_treasure = measure()
-					if next_treasure in my_assigned_tiles:
-						spotted_treasure = next_treasure
+				nt = -1
+				if ok:
+					nt = measure()
+					if nt in own_t:
+						pref_t = nt
 						continue
-				if adjacent_dir_index >= 0 and not (treasure_tile in shortest_paths):
-					move(opposite_dirs[adjacent_dir_index])
-					current_tile = previous_tile
-				elif treasure_tile in shortest_paths:
-					unused_forward_path, walk_home_return, unused_path_len = shortest_paths[treasure_tile]
-					has_walk_home_path = True
+				if adj_k >= 0 and not (c in paths):
+					move(rdirs[adj_k])
+					cur = prev_cur
+				elif c in paths:
+					p0, wh_r, l0 = paths[c]
+					has_wh = True
 				else:
-					mz_walk(current_tile, waiting_tile, 9999)
-					current_tile = waiting_tile
-			if has_walk_home_path:
-				step_tile, opened_wall_tiles, walk_interrupted, walk_home_treasure = mz_wh_prb(treasure_tile, walk_home_return, next_treasure, my_assigned_tiles, walls_to_check, dir_info_map, maze_size, max_tile_coord, top_row_start)
-				if walk_home_treasure:
-					spotted_treasure = walk_home_treasure
-				if opened_wall_tiles:
-					if not recenter_stage and can_recenter_home:
-						recenter_stage = 1
-					if is_8x8_maze:
-						pending_hub_tiles.append(opened_wall_tiles[-1])
-					if walk_interrupted or (measure() in my_assigned_tiles):
-						pending_recalc_tiles += opened_wall_tiles
+					mz_walk(cur, home, 9999)
+					cur = home
+			if has_wh:
+				x, wk, brk, ow2 = mz_wh_prb(c, wh_r, nt, own_s, prb, tm, n, n1, nn_n)
+				if ow2:
+					pref_t = ow2
+				if wk:
+					if not med_st and can_med:
+						med_st = 1
+					if is_m2:
+						lm8_pend.append(wk[-1])
+					if brk or (measure() in own_t):
+						pend_wk += wk
 						MAZE_HAS_SHORTCUT_WALL = True
 					else:
-						walls_or_spotted = mz_relax_bfs(opened_wall_tiles, shortest_paths, relax_max_steps, my_assigned_tiles, offset_to_dir_pair, my_fast_paths, nearby_race_paths)
-						if walls_or_spotted:
-							pending_recalc_tiles += opened_wall_tiles
-							spotted_treasure = walls_or_spotted
-				current_tile = step_tile
-
-
+						pr = mz_relax_bfs(wk, paths, rbfs, own_t, d2mv, fast_p, race_p)
+						mwake = None
+						if pr:
+							pend_wk += wk
+							pref_t = pr
+				cur = x
 def tg():
 	current_entity = get_entity_type()
 	if current_entity == ENTITY_GRASS:
@@ -6840,8 +6975,6 @@ def tg():
 			return
 	if get_ground_type() == GROUND_SOIL:
 		till()
-
-
 def tt():
 	global PENDING_WOOD_RESERVE
 	if can_harvest():
@@ -6857,8 +6990,6 @@ def tt():
 		if get_water() < TREE_MIN_WATER_LEVEL:
 			if num_items(ITEM_WATER) >= 1:
 				use_item(ITEM_WATER)
-
-
 def tb():
 	global PENDING_WOOD_RESERVE
 	if can_harvest():
@@ -6871,8 +7002,6 @@ def tb():
 			harvest()
 	if plant(ENTITY_BUSH):
 		PENDING_WOOD_RESERVE += BUSH_COMPANION_YIELD
-
-
 def tc():
 	global PENDING_CARROT_RESERVE
 	if can_harvest():
@@ -6887,8 +7016,6 @@ def tc():
 		till()
 	if plant(ENTITY_CARROT):
 		PENDING_CARROT_RESERVE += CARROT_COMPANION_YIELD
-
-
 def col_ab(even_tile_action, odd_tile_action, column_height):
 	even_tile_action()
 	move(North)
@@ -6902,12 +7029,6 @@ def col_ab(even_tile_action, odd_tile_action, column_height):
 		even_tile_action()
 		move(North)
 		odd_tile_action()
-
-CROP_TILE_HANDLER = {ENTITY_GRASS: tg, ENTITY_TREE: tt, ENTITY_BUSH: tb, ENTITY_CARROT: tc}
-COL_PATTERN_4X4 = ((0, True), (1, False), (2, False), (3, False))
-COL_PATTERN_6X6 = ((0, True), (1, False), (2, True), (3, False), (4, True), (5, False))
-
-
 def mixed_round(item_goals, plan_index=-1):
 	global SAVED_DRONE_LAPS
 	drone_count = drones()
@@ -6920,341 +7041,310 @@ def mixed_round(item_goals, plan_index=-1):
 			SUNFLOWER_CHAIN_MIXED_DONE = False
 			return
 		SAVED_DRONE_LAPS = spawn_node(0, drone_count, drone_count, (mixed_job, item_goals, (False, False, SAVED_DRONE_LAPS, plan_index)))
-
-
-# ---- polyculture farm ----------------------------------------------------------------------------
-# Crops grow on the cells where (x + y) is even, servants on the odd cells. A crop's companion
-# wish is claimed when it is planted: an odd cell in the drone's own columns that nobody else has
-# claimed for another type. A wish that cannot be claimed is rerolled (cut and replant). Servant
-# cells are made into the wished type when the drone passes them, which is always before the crop
-# is cut again. Free servant cells stay grass and give hay.
-
-
-
-
-
 def mz_park():
 	global MAZE_WAITING_TILE
 	global MAZE_SHORTEST_PATHS
 	global MAZE_PATHS_NEED_REBUILD
-	owned_cells = MAZE_TILE_OWNER
-	root_cell = MAZE_ROOT_TILE
-	subtree_counts = MAZE_BRANCH_SIZES
-	best_park_cell = root_cell
-	owned_cell_count = len(owned_cells)
-	if subtree_counts:
-		if root_cell in subtree_counts:
-			if subtree_counts[root_cell] == owned_cell_count:
-				half_owned_count = owned_cell_count // 2
-				ordered_cells = MAZE_TILE_VISIT_ORDER
-				if len(ordered_cells) == owned_cell_count:
-					for cell_index in ordered_cells:
-						if subtree_counts[cell_index] > half_owned_count:
-							best_park_cell = cell_index
+	own = MAZE_TILE_OWNER
+	root = MAZE_ROOT_TILE
+	cn = MAZE_BRANCH_SIZES
+	pb = root
+	no = len(own)
+	if cn:
+		if root in cn:
+			if cn[root] == no:
+				half = no // 2
+				ord_l = MAZE_TILE_VISIT_ORDER
+				if len(ord_l) == no:
+					for x, px in ord_l:
+						if cn[x] > half:
+							pb = x
 				else:
-					cell_depths = MAZE_TILE_DEPTH
-					best_park_depth = cell_depths[root_cell]
-					for cell_index in owned_cells:
-						if subtree_counts[cell_index] > half_owned_count:
-							cell_depth = cell_depths[cell_index]
-							if cell_depth > best_park_depth:
-								best_park_depth = cell_depth
-								best_park_cell = cell_index
-	MAZE_WAITING_TILE = best_park_cell
+					dp = MAZE_TILE_DEPTH
+					pdp = dp[root]
+					for x in own:
+						if cn[x] > half:
+							dx = dp[x]
+							if dx > pdp:
+								pdp = dx
+								pb = x
+	MAZE_WAITING_TILE = pb
 	MAZE_PATHS_NEED_REBUILD = True
 	MAZE_SHORTEST_PATHS = {}
-
-
-
-
-
-# ---- weird substance before cactus ------------------------------------------------------------
-# Trees on one checkerboard colour, grass on the other. Plus shapes centred where (x + 2y) % 5 == 0
-# tile the field, so one weird substance per centre turns every plant weird once a pass; a weird
-# plant gives half its yield as weird substance. Fertilizer starts it off (it only marks its own
-# cell).
-
-def e_ws_g0(is_tile_weird, plus_neighbors, has_four_neighbors):
-	if has_four_neighbors:
-		neighbor_tile_0, neighbor_tile_1, neighbor_tile_2, neighbor_tile_3 = plus_neighbors
-		should_apply_weird = is_tile_weird[neighbor_tile_0] + is_tile_weird[neighbor_tile_1] + is_tile_weird[neighbor_tile_2] + is_tile_weird[neighbor_tile_3] <= 1
+def e_ws_th(wst, idx):
+	if wst[idx]:
+		wst[idx] = 0
+	elif not use_item(ITEM_WEIRD_SUBSTANCE):
+		use_item(ITEM_FERTILIZER)
+	harvest()
+def e_ws_pt():
+	plant(ENTITY_TREE)
+	if get_water() < 0.01:
+		use_item(ITEM_WATER)
+def e_ws_g0(wst, gc):
+	gnb, gn4 = gc
+	if gn4:
+		t0, t1, t2, t3 = gnb
+		ok = wst[t0] + wst[t1] + wst[t2] + wst[t3] <= 1
 	else:
-		neighbor_tile_0, neighbor_tile_1, neighbor_tile_2 = plus_neighbors
-		should_apply_weird = not (is_tile_weird[neighbor_tile_0] + is_tile_weird[neighbor_tile_1] + is_tile_weird[neighbor_tile_2])
-	if should_apply_weird:
-		if not get_entity_type():
+		t0, t1, t2 = gnb
+		ok = not (wst[t0] + wst[t1] + wst[t2])
+	if ok:
+		e = get_entity_type()
+		if not e:
 			if get_ground_type() == GROUND_SOIL:
 				till()
-		if get_entity_type():
+			e = get_entity_type()
+		if e:
 			if use_item(ITEM_WEIRD_SUBSTANCE):
-				for neighbor_tile in plus_neighbors:
-					is_tile_weird[neighbor_tile] = not is_tile_weird[neighbor_tile]
-
-def e_ws_gtog(is_tile_weird, plus_neighbors, has_four_neighbors):
-	if has_four_neighbors:
-		neighbor_tile_0, neighbor_tile_1, neighbor_tile_2, neighbor_tile_3 = plus_neighbors
-		if is_tile_weird[neighbor_tile_0] + is_tile_weird[neighbor_tile_1] + is_tile_weird[neighbor_tile_2] + is_tile_weird[neighbor_tile_3] <= 1:
+				for t in gnb:
+					wst[t] = not wst[t]
+def e_ws_gtog(wst, gc):
+	gnb, gn4 = gc
+	if gn4:
+		t0, t1, t2, t3 = gnb
+		a = wst[t0]
+		b = wst[t1]
+		c = wst[t2]
+		d = wst[t3]
+		if a + b + c + d <= 1:
 			if use_item(ITEM_WEIRD_SUBSTANCE):
-				is_tile_weird[neighbor_tile_0] = not is_tile_weird[neighbor_tile_0]
-				is_tile_weird[neighbor_tile_1] = not is_tile_weird[neighbor_tile_1]
-				is_tile_weird[neighbor_tile_2] = not is_tile_weird[neighbor_tile_2]
-				is_tile_weird[neighbor_tile_3] = not is_tile_weird[neighbor_tile_3]
+				wst[t0] = not a
+				wst[t1] = not b
+				wst[t2] = not c
+				wst[t3] = not d
 	else:
-		neighbor_tile_0, neighbor_tile_1, neighbor_tile_2 = plus_neighbors
-		if not (is_tile_weird[neighbor_tile_0] + is_tile_weird[neighbor_tile_1] + is_tile_weird[neighbor_tile_2]):
-			if use_item(ITEM_WEIRD_SUBSTANCE):
-				is_tile_weird[neighbor_tile_0] = not is_tile_weird[neighbor_tile_0]
-				is_tile_weird[neighbor_tile_1] = not is_tile_weird[neighbor_tile_1]
-				is_tile_weird[neighbor_tile_2] = not is_tile_weird[neighbor_tile_2]
-
-def wsub_job(drone_index, total_drones, weird_goal, unused_arg):
-	farm_size = get_world_size()
-	if total_drones == 1:
-		if num_items(ITEM_WEIRD_SUBSTANCE) >= weird_goal:
+		t0, t1, t2 = gnb
+		if wst[t0]:
+			return
+		if wst[t1]:
+			return
+		if wst[t2]:
+			return
+		if use_item(ITEM_WEIRD_SUBSTANCE):
+			wst[t0] = 1
+			wst[t1] = 1
+			wst[t2] = 1
+def e_ws_run_nw(wst, hf):
+	for idx, mv, gmv, gc in hf:
+		if can_harvest():
+			e_ws_th(wst, idx)
+			plant(ENTITY_TREE)
+		move(mv)
+		if gc:
+			e_ws_gtog(wst, gc)
+		harvest()
+		move(gmv)
+def e_ws_run_w3(wst, hf):
+	w3 = True
+	for idx, mv, gmv, gc in hf:
+		if can_harvest():
+			e_ws_th(wst, idx)
+			if w3:
+				if unlock(Unlocks.Watering):
+					w3 = False
+			plant(ENTITY_TREE)
+		move(mv)
+		if gc:
+			e_ws_gtog(wst, gc)
+		harvest()
+		move(gmv)
+	return w3
+def wsub_job(i, d, goal, b):
+	n = get_world_size()
+	if d == 1:
+		if num_items(ITEM_WEIRD_SUBSTANCE) >= goal:
 			return 0
-		tile_x = get_pos_x()
-		tile_y = get_pos_y()
-		tree_parity = (tile_x + tile_y) % 2
-		starts_on_tree = get_entity_type() == ENTITY_TREE
-		if not starts_on_tree:
-			tree_parity = 1 - tree_parity
-		if not tree_parity:
-			grass_plus_centers = {8: ((7, 9, 2, 14), 1), 17: ((16, 11, 23), 0), 25: ((24, 26, 19, 31), 1), 34: ((33, 35, 28), 0)}
+		x = get_pos_x()
+		y = get_pos_y()
+		tp = (x + y) % 2
+		st_t = get_entity_type() == ENTITY_TREE
+		if not st_t:
+			tp = 1 - tp
+		if not tp:
+			gctrs = (None, None, None, None, None, None, None, None, ((3, 4, 1, 7), 1), None, None, None, None, None, None, None, None, ((8, 5, 11), 0), None, None, None, None, None, None, None, ((12, 13, 9, 15), 1), None, None, None, None, None, None, None, None, ((16, 17, 14), 0), None)
 		else:
-			grass_plus_centers = {9: ((8, 10, 3, 15), 1), 12: ((13, 6, 18), 0), 28: ((27, 29, 22, 34), 1), 31: ((30, 32, 25), 0)}
-		is_tile_weird = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
-		next_coord_mod6 = (1, 2, 3, 4, 5, 0)
-		row_offsets_6x6 = (0, 6, 12, 18, 24, 30)
-		needs_watering_lvl3 = num_unlocked(Unlocks.Watering) < 3
-		first_half_steps = []
-		second_half_steps = []
-		route_halves = (first_half_steps, second_half_steps)
-		first_grass_info = None
-		if not starts_on_tree:
-			start_grass_tile = tile_x + row_offsets_6x6[tile_y]
-			if start_grass_tile in grass_plus_centers:
-				first_grass_info = grass_plus_centers[start_grass_tile]
-			else:
-				first_grass_info = (None, 0)
-			tile_y = next_coord_mod6[tile_y]
-		col_step_pattern = (1, 1, 0, 1, 1, 0, 1, 1, 0)
-		for half_steps in route_halves:
-			for step_north in col_step_pattern:
-				tree_tile_index = tile_x + row_offsets_6x6[tile_y]
-				if step_north:
-					tree_step_dir = North
-					tile_y = next_coord_mod6[tile_y]
-					grass_tile_index = tile_x + row_offsets_6x6[tile_y]
-					grass_step_dir = North
-					tile_y = next_coord_mod6[tile_y]
-				elif starts_on_tree:
-					tree_step_dir = North
-					tile_y = next_coord_mod6[tile_y]
-					grass_tile_index = tile_x + row_offsets_6x6[tile_y]
-					grass_step_dir = East
-					tile_x = next_coord_mod6[tile_x]
-				else:
-					tree_step_dir = East
-					tile_x = next_coord_mod6[tile_x]
-					grass_tile_index = tile_x + row_offsets_6x6[tile_y]
-					grass_step_dir = North
-					tile_y = next_coord_mod6[tile_y]
-				if grass_tile_index in grass_plus_centers:
-					plus_neighbors, has_four_neighbors = grass_plus_centers[grass_tile_index]
-				else:
-					plus_neighbors = None
-					has_four_neighbors = 0
-				half_steps.append((tree_tile_index, tree_step_dir, grass_step_dir, plus_neighbors, has_four_neighbors))
-		weird_per_grass = (5 * UNLOCK_LEVEL_MULTIPLIERS[num_unlocked(UNLOCK_GRASS)]) // 2
-		weird_per_tree = (25 * UNLOCK_LEVEL_MULTIPLIERS[num_unlocked(UNLOCK_TREES)]) // 2
-		near_goal_weird = weird_goal - weird_per_grass
-		half_pass_goal_cutoff = weird_goal - 9 * (weird_per_tree + weird_per_grass)
-		check_goal_lap1 = num_items(ITEM_WEIRD_SUBSTANCE) >= weird_goal - 18 * (weird_per_tree + weird_per_grass)
-		if first_grass_info:
-			grass_neighbors, grass_has_four = first_grass_info
-			if grass_neighbors:
-				e_ws_g0(is_tile_weird, grass_neighbors, grass_has_four)
+			gctrs = (None, None, None, None, None, None, None, None, None, ((4, 5, 1, 7), 1), None, None, ((6, 3, 9), 0), None, None, None, None, None, None, None, None, None, None, None, None, None, None, None, ((13, 14, 11, 17), 1), None, None, ((15, 16, 12), 0), None, None, None, None)
+		wst = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+		wn = (6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 0, 1, 2, 3, 4, 5)
+		we = (1, 2, 3, 4, 5, 0, 7, 8, 9, 10, 11, 6, 13, 14, 15, 16, 17, 12, 19, 20, 21, 22, 23, 18, 25, 26, 27, 28, 29, 24, 31, 32, 33, 34, 35, 30)
+		w3_need = num_unlocked(Unlocks.Watering) < 3
+		h0 = []
+		h1 = []
+		halves = (h0, h1)
+		c = x + y * 6
+		g0 = None
+		if not st_t:
+			g0 = gctrs[c]
+			c = wn[c]
+		if st_t:
+			tm3 = North
+			gm3 = East
+			t3a = wn
+			t3b = we
+		else:
+			tm3 = East
+			gm3 = North
+			t3a = we
+			t3b = wn
+		for hf in halves:
+			for iter_idx in (0, 1, 2):
+				g1 = wn[c]
+				hf.append((c // 2, North, North, gctrs[g1]))
+				c = wn[g1]
+				g2 = wn[c]
+				hf.append((c // 2, North, North, gctrs[g2]))
+				c = wn[g2]
+				g3 = t3a[c]
+				hf.append((c // 2, tm3, gm3, gctrs[g3]))
+				c = t3b[g3]
+		mg = (5 * UNLOCK_LEVEL_MULTIPLIERS[num_unlocked(UNLOCK_GRASS)]) // 2
+		mt = (25 * UNLOCK_LEVEL_MULTIPLIERS[num_unlocked(UNLOCK_TREES)]) // 2
+		step_m = mt + mg
+		g_g = goal - mg
+		g_half = goal - 9 * step_m
+		chk_l1 = num_items(ITEM_WEIRD_SUBSTANCE) >= goal - 18 * step_m
+		if not st_t:
+			if g0:
+				e_ws_g0(wst, g0)
 			if can_harvest():
 				harvest()
-				if check_goal_lap1:
-					if num_items(ITEM_WEIRD_SUBSTANCE) >= weird_goal:
+				if chk_l1:
+					if num_items(ITEM_WEIRD_SUBSTANCE) >= goal:
 						return 0
 			if get_ground_type() == GROUND_SOIL:
 				till()
 			move(North)
-		for half_steps in route_halves:
-			for tile_index, next_move, grass_next_move, grass_neighbors, grass_has_four in half_steps:
+		for hf in halves:
+			for idx, mv, gmv, gc in hf:
 				if can_harvest():
 					if get_entity_type() == ENTITY_TREE:
-						if is_tile_weird[tile_index]:
-							is_tile_weird[tile_index] = 0
-						else:
-							if not use_item(ITEM_WEIRD_SUBSTANCE):
-								use_item(ITEM_FERTILIZER)
-						harvest()
-						if needs_watering_lvl3:
+						e_ws_th(wst, idx)
+						if w3_need:
 							if unlock(Unlocks.Watering):
-								needs_watering_lvl3 = False
-						if check_goal_lap1:
-							if num_items(ITEM_WEIRD_SUBSTANCE) >= weird_goal:
+								w3_need = False
+						if chk_l1:
+							if num_items(ITEM_WEIRD_SUBSTANCE) >= goal:
 								return 0
 					else:
 						harvest()
-						is_tile_weird[tile_index] = 0
-					plant(ENTITY_TREE)
-					if get_water() < 0.01:
-						use_item(ITEM_WATER)
+						wst[idx] = 0
+					e_ws_pt()
 				else:
-					current_crop = get_entity_type()
-					if current_crop != ENTITY_TREE:
-						if current_crop:
+					e = get_entity_type()
+					if e != ENTITY_TREE:
+						if e:
 							harvest()
-						plant(ENTITY_TREE)
-						if get_water() < 0.01:
-							use_item(ITEM_WATER)
-						is_tile_weird[tile_index] = 0
-				move(next_move)
-				if grass_neighbors:
-					e_ws_g0(is_tile_weird, grass_neighbors, grass_has_four)
+						wst[idx] = 0
+						e_ws_pt()
+				move(mv)
+				if gc:
+					e_ws_g0(wst, gc)
 				if can_harvest():
 					harvest()
-					if check_goal_lap1:
-						if num_items(ITEM_WEIRD_SUBSTANCE) >= weird_goal:
+					if chk_l1:
+						if num_items(ITEM_WEIRD_SUBSTANCE) >= goal:
 							return 0
 				if get_ground_type() == GROUND_SOIL:
 					till()
-				move(grass_next_move)
+				move(gmv)
 		while True:
-			for half_steps in route_halves:
-				weird_stock = num_items(ITEM_WEIRD_SUBSTANCE)
-				if weird_stock < half_pass_goal_cutoff:
-					for tile_index, next_move, grass_next_move, grass_neighbors, grass_has_four in half_steps:
-						if can_harvest():
-							if is_tile_weird[tile_index]:
-								is_tile_weird[tile_index] = 0
-							else:
-								if not use_item(ITEM_WEIRD_SUBSTANCE):
-									use_item(ITEM_FERTILIZER)
-							harvest()
-							if needs_watering_lvl3:
-								if unlock(Unlocks.Watering):
-									needs_watering_lvl3 = False
-							plant(ENTITY_TREE)
-						move(next_move)
-						if grass_neighbors:
-							e_ws_gtog(is_tile_weird, grass_neighbors, grass_has_four)
-						harvest()
-						move(grass_next_move)
+			for hf in halves:
+				loc_ws = num_items(ITEM_WEIRD_SUBSTANCE)
+				if loc_ws < g_half:
+					if w3_need:
+						w3_need = e_ws_run_w3(wst, hf)
+					else:
+						e_ws_run_nw(wst, hf)
 				else:
-					check_after_grass = weird_stock >= near_goal_weird
-					for tile_index, next_move, grass_next_move, grass_neighbors, grass_has_four in half_steps:
+					sk = (goal - 1 - loc_ws) // step_m
+					if sk > 0:
+						if w3_need:
+							w3_need = e_ws_run_w3(wst, hf[:sk])
+						else:
+							e_ws_run_nw(wst, hf[:sk])
+						rem_hf = hf[sk:]
+						loc_ws = num_items(ITEM_WEIRD_SUBSTANCE)
+					else:
+						rem_hf = hf
+					chk_g = loc_ws >= g_g
+					for idx, mv, gmv, gc in rem_hf:
 						if can_harvest():
-							if is_tile_weird[tile_index]:
-								is_tile_weird[tile_index] = 0
-							else:
-								if not use_item(ITEM_WEIRD_SUBSTANCE):
-									use_item(ITEM_FERTILIZER)
-							harvest()
-							if needs_watering_lvl3:
+							e_ws_th(wst, idx)
+							if w3_need:
 								if unlock(Unlocks.Watering):
-									needs_watering_lvl3 = False
-							weird_stock = num_items(ITEM_WEIRD_SUBSTANCE)
-							if weird_stock >= near_goal_weird:
-								if weird_stock >= weird_goal:
+									w3_need = False
+							loc_ws = num_items(ITEM_WEIRD_SUBSTANCE)
+							if loc_ws >= g_g:
+								if loc_ws >= goal:
 									return 0
-								check_after_grass = True
+								chk_g = True
 							plant(ENTITY_TREE)
-						move(next_move)
-						if grass_neighbors:
-							e_ws_gtog(is_tile_weird, grass_neighbors, grass_has_four)
+						move(mv)
+						if gc:
+							e_ws_gtog(wst, gc)
 						harvest()
-						if check_after_grass:
-							if num_items(ITEM_WEIRD_SUBSTANCE) >= weird_goal:
+						if chk_g:
+							if num_items(ITEM_WEIRD_SUBSTANCE) >= goal:
 								return 0
-						move(grass_next_move)
-	assigned_cols = list(my_cols(drone_index, total_drones))
-	start_x = get_pos_x()
-	if total_drones == 2 and drone_index == 1:
-		assigned_cols = [4, 5, 6, 7]
-	elif start_x in assigned_cols:
-		start_col_offset = start_x - assigned_cols[0]
-		assigned_cols = assigned_cols[start_col_offset:] + assigned_cols[:start_col_offset]
-	elif min((assigned_cols[-1] - start_x) % farm_size, (start_x - assigned_cols[-1]) % farm_size) < min((assigned_cols[0] - start_x) % farm_size, (start_x - assigned_cols[0]) % farm_size):
-		assigned_cols = range(assigned_cols[-1], assigned_cols[0] - 1, -1)
-	if farm_size == 8:
-		col_north_steps = (1, 1, 1, 1, 1, 1, 1, 0)
-	elif farm_size == 6:
-		col_north_steps = (1, 1, 1, 1, 1, 0)
-	else:
-		col_north_steps = []
-		for center_tile in range(farm_size - 1):
-			col_north_steps.append(1)
-		col_north_steps.append(0)
-	lap_count = 0
-	harvest_any_cutoff = weird_goal - 16
-	while num_items(ITEM_WEIRD_SUBSTANCE) < weird_goal:
-		if WEIRD_FARM_ONE_LAP_ONLY and lap_count:
+						move(gmv)
+	cols = list(my_cols(i, d))
+	sx = get_pos_x()
+	if d == 2 and i == 1:
+		cols = [4, 5, 6, 7]
+	elif sx in cols:
+		ci = sx - cols[0]
+		cols = cols[ci:] + cols[:ci]
+	elif min((cols[-1] - sx) % n, (sx - cols[-1]) % n) < min((cols[0] - sx) % n, (sx - cols[0]) % n):
+		cols = range(cols[-1], cols[0] - 1, -1)
+	mn = []
+	for q in range(n - 1):
+		mn.append(1)
+	mn.append(0)
+	lap = 0
+	g16 = goal - 16
+	while num_items(ITEM_WEIRD_SUBSTANCE) < goal:
+		if WEIRD_FARM_ONE_LAP_ONLY and lap:
 			return 0
-		for tile_x in assigned_cols:
-			if num_items(ITEM_WEIRD_SUBSTANCE) >= weird_goal:
+		for x in cols:
+			if num_items(ITEM_WEIRD_SUBSTANCE) >= goal:
 				return 0
-			if get_pos_x() != tile_x:
-				go_n(tile_x, get_pos_y(), farm_size)
-			is_tree_tile = (tile_x + get_pos_y()) % 2 == 0
-			for next_move in col_north_steps:
-				current_weird = num_items(ITEM_WEIRD_SUBSTANCE)
-				if current_weird >= weird_goal:
+			if get_pos_x() != x:
+				go_n(x, get_pos_y(), n)
+			par = (x + get_pos_y()) % 2 == 0
+			for mv in mn:
+				ws = num_items(ITEM_WEIRD_SUBSTANCE)
+				if ws >= goal:
 					return 0
-				current_crop = get_entity_type()
-				if current_crop:
+				e = get_entity_type()
+				pl = lap and par
+				if e:
 					if can_harvest():
-						if current_crop == ENTITY_TREE or current_weird >= harvest_any_cutoff:
-							if current_weird:
+						if e == ENTITY_TREE or ws >= g16:
+							if ws:
 								use_item(ITEM_WEIRD_SUBSTANCE)
 							elif num_items(ITEM_FERTILIZER):
 								use_item(ITEM_FERTILIZER)
 							harvest()
-							if num_items(ITEM_WEIRD_SUBSTANCE) >= weird_goal:
+							if num_items(ITEM_WEIRD_SUBSTANCE) >= goal:
 								return 0
-							if lap_count:
-								if is_tree_tile:
-									plant(ENTITY_TREE)
-						elif current_crop == ENTITY_CARROT or current_crop == ENTITY_GRASS or current_crop == ENTITY_BUSH:
+						elif e == ENTITY_CARROT or e == ENTITY_GRASS or e == ENTITY_BUSH or pl:
 							harvest()
-							if lap_count:
-								if is_tree_tile:
-									plant(ENTITY_TREE)
-						elif lap_count:
-							if is_tree_tile:
-								harvest()
-								plant(ENTITY_TREE)
-					elif lap_count:
-						if is_tree_tile:
-							if current_crop != ENTITY_TREE:
-								harvest()
-								plant(ENTITY_TREE)
-				elif lap_count:
-					if is_tree_tile:
-						plant(ENTITY_TREE)
-				if next_move:
+						else:
+							pl = False
+					elif pl and e != ENTITY_TREE:
+						harvest()
+					else:
+						pl = False
+				if pl:
+					plant(ENTITY_TREE)
+				if mv:
 					move(North)
-					is_tree_tile = not is_tree_tile
-		lap_count += 1
+					par = not par
+		lap += 1
 	return 0
-
-
 def weird_round(weird_goal):
 	all_drones_v(wsub_job, weird_goal, 0)
-
-
-# ---- power -------------------------------------------------------------------------------------
-
-
-
-
-
-
-
 def power_round():
 	farm_size = get_world_size()
 	total_tiles = farm_size * farm_size
@@ -7273,413 +7363,406 @@ def power_round():
 		if num_items(ITEM_CARROT) < total_tiles:
 			return
 	power_round2(total_tiles)
-
-
+def sun_get_dxt2(m):
+	if m not in SUNFLOWER_DIST_TABLE_2D:
+		dt = WRAP_DISTANCE_BY_SIZE[m]
+		d2 = dt + dt
+		tab = []
+		for c in range(m):
+			s = m - c
+			tab.append(d2[s:s + m])
+		SUNFLOWER_DIST_TABLE_2D[m] = tab
+	return SUNFLOWER_DIST_TABLE_2D[m]
+SUNFLOWER_DIST_TABLE_2D = {}
 WEIRD_FARM_ONE_LAP_ONLY = False
 SUNFLOWER_PREPLANT_TREES = None
-# Megafarm 2's weird trees left short after one weird lap: fresh weird trees on these lattice tree
-# cells (wet ones first), planted before the power round's sunflowers and cut in their growth wait
 SUNFLOWER_PREPLANT_TREE_SPOTS = (((1, 1), (1, 3), (1, 5), (3, 1), (3, 3), (3, 5), (0, 0), (0, 4), (2, 0), (2, 4), (1, 7), (3, 7)), ((5, 1), (5, 3), (5, 5), (4, 0), (4, 4), (7, 1), (7, 3), (7, 5), (6, 0), (6, 4), (5, 7), (7, 7)))
-# the last power round (nothing else needs water after it): water by petal count, see sun_water
-# the snake's neighbour tables are built during a power round's wait for its flowers
-# the cut drones' schedule counts actions at their exact length (-3.4 s ± 0.9 on 64 seeds against
-# 1.04, faster on 44 of 64; 0.96 and 1.02 both slower)
-# a sunflower's petals are drawn anew at every planting: in the last power round (carrots to
-# spare) one planted with fewer than SUN_MINP is cut at once (not grown: nothing lost but its
-# seed) and planted again, so the round has fewer petal levels and fewer passes of its drones.
-# Earlier rounds do not: the extra plantings cost them what the passes save.
-# carrots a round leaves alone when it plants again
-
-
-
-
 WRAP_DISTANCE_BY_SIZE = {4: (0, 1, 2, 1), 6: (0, 1, 2, 3, 2, 1), 8: (0, 1, 2, 3, 4, 3, 2, 1), 12: (0, 1, 2, 3, 4, 5, 6, 5, 4, 3, 2, 1), 16: (0, 1, 2, 3, 4, 5, 6, 7, 8, 7, 6, 5, 4, 3, 2, 1)}
 def sun_near(first_pos, second_pos, start_pos, farm_size):
 	return min((first_pos - start_pos) % farm_size, (start_pos - first_pos) % farm_size) < min((second_pos - start_pos) % farm_size, (start_pos - second_pos) % farm_size)
-
-def sun_plant2(drone_index, total_drones, water_config, flower_budget):
-	farm_size = get_world_size()
-	farm_width = farm_size
-	flowers_by_petals = (None, None, None, None, None, None, None, [], [], [], [], [], [], [], [], [])
-	max_ready_by_petals = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
-	latest_ready_time = 0
-	needs_ready_time = SUNFLOWER_POWER_TARGET > 0
-	base_growth_time = 8.1
-	is_pre_carrot4_round = farm_size == 8 and total_drones == 4 and num_unlocked(Unlocks.Carrots) < 4
-	is_pre_cactus3_round = farm_size == 16 and total_drones == 16 and num_unlocked(UNLOCK_CACTUS) < 3
-	actions_per_cut = 1
-	if is_pre_carrot4_round or is_pre_cactus3_round:
-		actions_per_cut = 2
-		base_growth_time = 8.4
+def sun_plant2(i, d, wet, b):
+	n = get_world_size()
+	w = n
+	by = (None, None, None, None, None, None, None, [], [], [], [], [], [], [], [], [])
+	by_mt = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+	ready = 0
+	need_rd = SUNFLOWER_POWER_TARGET > 0
+	gm = 8.1
+	c4 = n == 8 and d == 4 and num_unlocked(Unlocks.Carrots) < 4
+	c3 = n == 16 and d == 16 and num_unlocked(UNLOCK_CACTUS) < 3
+	pa = 1
+	if c4 or c3:
+		pa = 2
+		gm = 8.4
 	elif num_unlocked(Unlocks.Mazes) >= 4:
-		base_growth_time = 8.4
-	use_block_split = total_drones >= 16 or PUMPKIN_CHAIN_ROUNDS_LEFT > 0
-	assigned_tiles = []
-	if use_block_split:
-		block_index, min_x, max_x, min_y, max_y = _blk_box(drone_index, total_drones, farm_size, farm_width)
-		start_x = get_pos_x()
-		start_y = get_pos_y()
-		reverse_x = drone_index > 0 and sun_near(max_x - 1, min_x, start_x, farm_width)
-		reverse_y = drone_index > 0 and sun_near(max_y - 1, min_y, start_y, farm_size)
-		x_range = range(min_x, max_x)
-		col_move_dir = East
-		if reverse_x:
-			x_range = range(max_x - 1, min_x - 1, -1)
-			col_move_dir = West
-		col_step = 0
-		pending_move_dir = None
-		for tile_x in x_range:
-			if (col_step % 2 == 0) != reverse_y:
-				for tile_y in range(min_y, max_y):
-					assigned_tiles.append((tile_x, tile_y, pending_move_dir))
-					pending_move_dir = North
+		gm = 8.4
+	is_blk = d >= 16 or PUMPKIN_CHAIN_ROUNDS_LEFT > 0
+	cl = []
+	if is_blk:
+		bi, x0, x1, y0, y1 = _blk_box(i, d, n, w)
+		sx = get_pos_x()
+		sy = get_pos_y()
+		fx = i > 0 and sun_near(x1 - 1, x0, sx, w)
+		fy = i > 0 and sun_near(y1 - 1, y0, sy, n)
+		xr = range(x0, x1)
+		dxm = East
+		if fx:
+			xr = range(x1 - 1, x0 - 1, -1)
+			dxm = West
+		k_col = 0
+		loc_mv = None
+		for x in xr:
+			if (k_col % 2 == 0) != fy:
+				for y in range(y0, y1):
+					cl.append((x, y, loc_mv))
+					loc_mv = North
 			else:
-				for tile_y in range(max_y - 1, min_y - 1, -1):
-					assigned_tiles.append((tile_x, tile_y, pending_move_dir))
-					pending_move_dir = South
-			pending_move_dir = col_move_dir
-			col_step += 1
-		if flower_budget > 0 and len(assigned_tiles) > flower_budget:
-			assigned_tiles = assigned_tiles[:flower_budget]
-		if water_config[0] == 3 and water_config[4] and flower_budget <= 5:
-			# fertilized flowers on a plus inside the block: one weird substance at its centre
-			# turns them all back (a weird flower gives half its power)
-			assigned_tiles = []
-			plus_offsets = ((1, 0), (1, 1), (1, 2), (2, 1), (0, 1))[:flower_budget]
-			if flower_budget == 1:
-				plus_offsets = ((1, 1),)
-			for flower_x, flower_y in plus_offsets:
-				if reverse_x:
-					flower_x = max_x - min_x - 1 - flower_x
-				if reverse_y:
-					flower_y = max_y - min_y - 1 - flower_y
-				assigned_tiles.append((min_x + flower_x, min_y + flower_y, None))
-			fertilized_center_entry = assigned_tiles[1 % len(assigned_tiles)]
-			fert_center_tile = (fertilized_center_entry[0], fertilized_center_entry[1])
-	elif total_drones <= farm_width:
-		strip_cols = my_cols(drone_index, total_drones)
-		min_x = strip_cols[0]
-		max_x = strip_cols[-1]
-		start_x = get_pos_x()
-		start_y = get_pos_y()
-		reverse_x = (total_drones == 2 and farm_size == 8 and drone_index == 1) or (drone_index > 0 and min((max_x - start_x) % farm_width, (start_x - max_x) % farm_width) < min((min_x - start_x) % farm_width, (start_x - min_x) % farm_width))
-		x_range = range(min_x, max_x + 1)
-		col_move_dir = East
-		if reverse_x:
-			x_range = range(max_x, min_x - 1, -1)
-			col_move_dir = West
-		col_step = 0
-		pending_move_dir = None
-		if drone_index > 0:
-			for tile_x in x_range:
-				if col_step % 2 == 0:
-					for delta_y in range(farm_size):
-						assigned_tiles.append((tile_x, (start_y + delta_y) % farm_size, pending_move_dir))
-						pending_move_dir = North
+				for y in range(y1 - 1, y0 - 1, -1):
+					cl.append((x, y, loc_mv))
+					loc_mv = South
+			loc_mv = dxm
+			k_col += 1
+		if b > 0 and len(cl) > b:
+			cl = cl[:b]
+		if wet[0] == 3 and wet[4] and b <= 5:
+		 # fertilized flowers on a plus inside the block: one weird substance at its centre
+		 # turns them all back (a weird flower gives half its power)
+			cl = []
+			pc = ((1, 0), (1, 1), (1, 2), (2, 1), (0, 1))[:b]
+			if b == 1:
+				pc = ((1, 1),)
+			for lx, ly in pc:
+				if fx:
+					lx = x1 - x0 - 1 - lx
+				if fy:
+					ly = y1 - y0 - 1 - ly
+				cl.append((x0 + lx, y0 + ly, None))
+			fc = cl[1 % len(cl)]
+			fz_c = (fc[0], fc[1])
+	elif d <= w:
+		cs = my_cols(i, d)
+		x0 = cs[0]
+		x1 = cs[-1]
+		sx = get_pos_x()
+		sy = get_pos_y()
+		fx = (d == 2 and n == 8 and i == 1) or (i > 0 and min((x1 - sx) % w, (sx - x1) % w) < min((x0 - sx) % w, (sx - x0) % w))
+		xr = range(x0, x1 + 1)
+		dxm = East
+		if fx:
+			xr = range(x1, x0 - 1, -1)
+			dxm = West
+		k_col = 0
+		loc_mv = None
+		if i > 0:
+			for x in xr:
+				if k_col % 2 == 0:
+					for dy in range(n):
+						cl.append((x, (sy + dy) % n, loc_mv))
+						loc_mv = North
 				else:
-					for delta_y in range(farm_size - 1, -1, -1):
-						assigned_tiles.append((tile_x, (start_y + delta_y) % farm_size, pending_move_dir))
-						pending_move_dir = South
-				pending_move_dir = col_move_dir
-				col_step += 1
-		elif total_drones == 2 and farm_size == 8:
-			for tile_y in range(7, -1, -1):
-				if tile_y % 2 == 1:
-					for tile_x in range(min_x, max_x + 1):
-						assigned_tiles.append((tile_x, tile_y, pending_move_dir))
-						pending_move_dir = East
+					for dy in range(n - 1, -1, -1):
+						cl.append((x, (sy + dy) % n, loc_mv))
+						loc_mv = South
+				loc_mv = dxm
+				k_col += 1
+		elif d == 2 and n == 8:
+			for y in range(7, -1, -1):
+				if y % 2 == 1:
+					for x in range(x0, x1 + 1):
+						cl.append((x, y, loc_mv))
+						loc_mv = East
 				else:
-					for tile_x in range(max_x, min_x - 1, -1):
-						assigned_tiles.append((tile_x, tile_y, pending_move_dir))
-						pending_move_dir = West
-				pending_move_dir = South
+					for x in range(x1, x0 - 1, -1):
+						cl.append((x, y, loc_mv))
+						loc_mv = West
+				loc_mv = South
 		else:
-			for tile_x in x_range:
-				if (tile_x - min_x) % 2 == 0:
-					for tile_y in range(farm_size):
-						assigned_tiles.append((tile_x, tile_y, pending_move_dir))
-						pending_move_dir = North
+			for x in xr:
+				if (x - x0) % 2 == 0:
+					for y in range(n):
+						cl.append((x, y, loc_mv))
+						loc_mv = North
 				else:
-					for tile_y in range(farm_size - 1, -1, -1):
-						assigned_tiles.append((tile_x, tile_y, pending_move_dir))
-						pending_move_dir = South
-				pending_move_dir = col_move_dir
-		if flower_budget > 0 and len(assigned_tiles) > flower_budget:
-			assigned_tiles = assigned_tiles[:flower_budget]
-	action_time = 200 / (400 * 1.5 ** num_unlocked(Unlocks.Speed))
-	cut_action_time = (action_time / 2) * 1.03
+					for y in range(n - 1, -1, -1):
+						cl.append((x, y, loc_mv))
+						loc_mv = South
+				loc_mv = dxm
+		if b > 0 and len(cl) > b:
+			cl = cl[:b]
+	act_p = 200 / (400 * 1.5 ** num_unlocked(Unlocks.Speed))
+	act_c = (act_p / 2) * 1.03
 	if num_items(ITEM_POWER) > 0:
-		action_time = action_time / 2
-	safe_action_time = action_time * 1.03
-	plant_cut_time = actions_per_cut * safe_action_time
-	tiles_left = len(assigned_tiles)
-	if total_drones >= 16:
-		level_step_time = action_time * (tiles_left * 2 / 9 + 7)
-		plant_step_time = action_time * 5.0
+		act_p = act_p / 2
+	act_pm = act_p * 1.03
+	pa_t = pa * act_pm
+	ci = len(cl)
+	if d >= 16:
+		step_p = act_p * (ci * 2 / 9 + 7)
+		pl_per = act_p * 5.0
 	else:
-		level_step_time = action_time * (tiles_left * 2 / 9 + 3)
-		plant_step_time = action_time * 2.6
-	water_mode = water_config[0]
-	fert_mode = False
-	if water_mode == 3:
-		base_growth_budget = water_config[1] + 15 * level_step_time
-		min_water_level = water_config[3]
-		remaining_growth_time = base_growth_budget + tiles_left * plant_step_time
-		fert_mode = 0
-		if use_block_split and flower_budget <= 5:
-			fert_mode = water_config[4]
-	seen_petals = []
-	weird_tree_set = {}
-	weird_tree_tiles = []
-	if SUNFLOWER_PREPLANT_TREES != None and total_drones == 2:
-		weird_tree_tiles = SUNFLOWER_PREPLANT_TREES[drone_index]
-		for tree_x, tree_y in weird_tree_tiles:
-			weird_tree_set[(tree_x, tree_y)] = True
-			go_n(tree_x, tree_y, farm_size)
-			current_crop = get_entity_type()
-			if current_crop:
-				if current_crop == ENTITY_TREE and can_harvest():
+		step_p = act_p * (ci * 2 / 9 + 3)
+		pl_per = act_p * 2.6
+	w0 = wet[0]
+	fz = False
+	if w0 == 3:
+		w1_15 = wet[1] + 15 * step_p
+		w3 = wet[3]
+		ci_t = w1_15 + ci * pl_per
+		fz = 0
+		if is_blk and b <= 5:
+			fz = wet[4]
+	mine = []
+	rs = {}
+	rl = []
+	if SUNFLOWER_PREPLANT_TREES != None and d == 2:
+		rl = SUNFLOWER_PREPLANT_TREES[i]
+		for rx, ry in rl:
+			rs[(rx, ry)] = True
+			go_n(rx, ry, n)
+			e = get_entity_type()
+			if e:
+				if e == ENTITY_TREE and can_harvest():
 					use_item(ITEM_WEIRD_SUBSTANCE)
 				harvest()
 			plant(ENTITY_TREE)
 			use_item(ITEM_WEIRD_SUBSTANCE)
-			water_stock = num_items(ITEM_WATER)
-			if water_stock and get_water() < 0.2:
-				use_item(ITEM_WATER, min(water_stock, 2))
-	is_petal_water_mode = water_mode == 3
-	if is_petal_water_mode:
-		min_water_target = min_water_level + 0.25
-	quarter_growth_time = base_growth_time * 0.25
-	if tiles_left > 0:
-		go_n(assigned_tiles[0][0], assigned_tiles[0][1], farm_size)
-	for tile_x, tile_y, step_dir in assigned_tiles:
-		if step_dir:
-			move(step_dir)
-		elif fert_mode:
-			go_n(tile_x, tile_y, farm_size)
-		if weird_tree_set:
-			if (tile_x, tile_y) in weird_tree_set:
+			iw = num_items(ITEM_WATER)
+			if iw and get_water() < 0.2:
+				use_item(ITEM_WATER, min(iw, 2))
+	is_w3 = w0 == 3
+	if is_w3:
+		w3_p = w3 + 0.25
+	gm4 = gm * 0.25
+	if ci > 0:
+		go_n(cl[0][0], cl[0][1], n)
+	for x, y, mv in cl:
+		if mv:
+			move(mv)
+		elif fz:
+			go_n(x, y, n)
+		if rs:
+			if (x, y) in rs:
 				continue
-		current_crop = get_entity_type()
-		if current_crop != ENTITY_SUNFLOWER:
+		e = get_entity_type()
+		if e != ENTITY_SUNFLOWER:
 			if get_ground_type() != GROUND_SOIL:
-				if current_crop:
-					if is_pre_carrot4_round:
-						if current_crop != ENTITY_GRASS or num_items(ITEM_HAY) < 350:
+				if e:
+					if c4:
+						if e != ENTITY_GRASS or num_items(ITEM_HAY) < 350:
 							harvest()
 					else:
 						harvest()
 				till()
-			elif current_crop:
+			elif e:
 				harvest()
 			plant(ENTITY_SUNFLOWER)
-		petal_count = measure()
-		tile_water = get_water()
-		if petal_count:
-			if is_petal_water_mode:
-				remaining_growth_time -= plant_step_time
-				desired_water_level = 2.025 / (remaining_growth_time - petal_count * level_step_time)
-				if min_water_level:
-					if desired_water_level < min_water_target:
-						desired_water_level = min_water_target
-				if desired_water_level > tile_water + 0.27:
-					if tile_water < 0.98:
-						if desired_water_level > 1.25:
-							desired_water_level = 1.25
-						water_doses = (desired_water_level - tile_water - 0.01) // 0.25
-						if num_items(ITEM_WATER) >= water_doses:
-							use_item(ITEM_WATER, water_doses)
-							tile_water = get_water()
-			elif water_mode == 2:
-				tiles_left -= 1
-				if tiles_left < 17:
-					if petal_count >= 11:
-						if tile_water < 0.2:
+		m = measure()
+		w_cur = get_water()
+		if m:
+			if is_w3:
+				ci_t -= pl_per
+				w_raw = 2.025 / (ci_t - m * step_p)
+				if w3:
+					if w_raw < w3_p:
+						w_raw = w3_p
+				if w_raw > w_cur + 0.27:
+					if w_cur < 0.98:
+						if w_raw > 1.25:
+							w_raw = 1.25
+						k = (w_raw - w_cur - 0.01) // 0.25
+						if num_items(ITEM_WATER) >= k:
+							use_item(ITEM_WATER, k)
+							w_cur = get_water()
+			elif w0 == 2:
+				ci -= 1
+				if ci < 17:
+					if m >= 11:
+						if w_cur < 0.2:
 							if num_items(ITEM_WATER):
 								use_item(ITEM_WATER, 1)
-								tile_water = get_water()
-			if fert_mode:
-				if fert_mode == 2:
-					while petal_count != None and petal_count > 7 and petal_count in seen_petals:
+								w_cur = get_water()
+			if fz:
+				if fz == 2:
+					while m != None and m > 7 and m in mine:
 						harvest()
 						plant(ENTITY_SUNFLOWER)
-						petal_count = measure()
-					seen_petals.append(petal_count)
-				if petal_count:
+						m = measure()
+					mine.append(m)
+				if m:
 					use_item(ITEM_FERTILIZER)
-					flowers_by_petals[petal_count].append((tile_x, tile_y, 0))
+					by[m].append((x, y, 0))
 			else:
-				ready_time = get_time() + quarter_growth_time / (0.25 + tile_water)
-				if needs_ready_time:
-					if ready_time > latest_ready_time:
-						latest_ready_time = ready_time
-				flowers_by_petals[petal_count].append((tile_x, tile_y, ready_time))
-				if ready_time > max_ready_by_petals[petal_count]:
-					max_ready_by_petals[petal_count] = ready_time
+				t = get_time() + gm4 / (0.25 + w_cur)
+				if need_rd:
+					if t > ready:
+						ready = t
+				by[m].append((x, y, t))
+				if t > by_mt[m]:
+					by_mt[m] = t
 		else:
-			if fert_mode == 2:
-				seen_petals.append(petal_count)
-			ready_time = get_time() + quarter_growth_time / (0.25 + tile_water)
-			if ready_time > latest_ready_time:
-				latest_ready_time = ready_time
-	if fert_mode:
-		go_n(fert_center_tile[0], fert_center_tile[1], farm_size)
+			if fz == 2:
+				mine.append(m)
+			t = get_time() + gm4 / (0.25 + w_cur)
+			if t > ready:
+				ready = t
+	if fz:
+		go_n(fz_c[0], fz_c[1], n)
 		use_item(ITEM_WEIRD_SUBSTANCE)
-		ready_time = get_time()
-		latest_ready_time = ready_time
-		for petal_level in range(7, 16):
-			level_flowers = flowers_by_petals[petal_level]
-			max_ready_by_petals[petal_level] = ready_time
-			for flower_idx in range(len(level_flowers)):
-				entry_x, entry_y, entry_ready = level_flowers[flower_idx]
-				level_flowers[flower_idx] = (entry_x, entry_y, ready_time)
-		assigned_tiles.append((fert_center_tile[0], fert_center_tile[1], None))
-		if fert_mode == 2:
-			# every drone cuts its own flowers, one petal level per slot after the last toggle
-			# (no plan, no new drones), then goes straight on to its start of the maze
-			cut_sequence = []
-			for petal_level in range(15, 7, -1):
-				for entry_x, entry_y, entry_ready in flowers_by_petals[petal_level]:
-					cut_sequence.append((petal_level, entry_x, entry_y))
-			if cut_sequence:
-				go_n(cut_sequence[0][1], cut_sequence[0][2], farm_size)
-			sync_deadline = get_time() + 1.5
-			while num_items(ITEM_WEIRD_SUBSTANCE) > SUNFLOWER_WEIRD_START_STOCK - total_drones and get_time() < sync_deadline:
+		t = get_time()
+		ready = t
+		for v in range(7, 16):
+			bv = by[v]
+			by_mt[v] = t
+			for j in range(len(bv)):
+				bx, loc_by, bt = bv[j]
+				bv[j] = (bx, loc_by, t)
+		cl.append((fz_c[0], fz_c[1], None))
+		if fz == 2:
+		 # every drone cuts its own flowers, one petal level per slot after the last toggle
+		 # (no plan, no new drones), then goes straight on to its start of the maze
+			seq = []
+			for v in range(15, 7, -1):
+				for bx, loc_by, bt in by[v]:
+					seq.append((v, bx, loc_by))
+			if seq:
+				go_n(seq[0][1], seq[0][2], n)
+			tw = get_time() + 1.5
+			while num_items(ITEM_WEIRD_SUBSTANCE) > SUNFLOWER_WEIRD_START_STOCK - d and get_time() < tw:
 				continue
-			cut_start_time = get_time() + action_time * 1.5
-			slot_duration = action_time * 2.7
-			for petal_level, entry_x, entry_y in cut_sequence:
-				if petal_level < 9:
+			t0 = get_time() + act_p * 1.5
+			fd = act_p * 2.7
+			for v, bx, loc_by in seq:
+				if v < 9:
 					break
-				go_n(entry_x, entry_y, farm_size)
-				slot_time = cut_start_time + (15 - petal_level) * slot_duration
-				if get_time() > slot_time + slot_duration - action_time * 0.6:
-					# too late for this level's slot: cutting it now could come after a lower level
+				go_n(bx, loc_by, n)
+				tv = t0 + (15 - v) * fd
+				if get_time() > tv + fd - act_p * 0.6:
+				 # too late for this level's slot: cutting it now could come after a lower level
 					continue
-				while get_time() < slot_time:
+				while get_time() < tv:
 					continue
 				harvest()
-			mz_life(block_index, SUNFLOWER_CHAIN_MAZE_DATA[0], SUNFLOWER_CHAIN_MAZE_DATA[1], SUNFLOWER_CHAIN_MAZE_DATA[2], cut_start_time + 6 * slot_duration + action_time * 5, SUNFLOWER_CHAIN_MAZE_DATA[3])
+			mz_life(bi, SUNFLOWER_CHAIN_MAZE_DATA[0], SUNFLOWER_CHAIN_MAZE_DATA[1], SUNFLOWER_CHAIN_MAZE_DATA[2], t0 + 6 * fd + act_p * 5, SUNFLOWER_CHAIN_MAZE_DATA[3])
 			return None
-	route_x, route_y, unused_last_dir = assigned_tiles[-1]
-	for tree_x, tree_y in weird_tree_tiles:
-		go_n(tree_x, tree_y, farm_size)
+	cx, cy, mv0 = cl[-1]
+	for rx, ry in rl:
+		go_n(rx, ry, n)
 		while get_entity_type() == ENTITY_TREE and not can_harvest():
 			continue
 		harvest()
-		route_x = tree_x
-		route_y = tree_y
-	x_dist_table = WRAP_DISTANCE_BY_SIZE[farm_width]
-	y_dist_table = WRAP_DISTANCE_BY_SIZE[farm_size]
-	cut_plan = []
-	level_summaries = []
-	total_flowers = 0
-	last_flower_pos = (0, 0)
-	est_time = get_time() + 0.1
-	level_index = 0
-	cut_actions_time = actions_per_cut * cut_action_time
-	for petal_level in (15, 14, 13, 12, 11, 10, 9, 8, 7):
-		unrouted_flowers = flowers_by_petals[petal_level]
-		level_flower_count = len(unrouted_flowers)
-		if not level_flower_count:
-			cut_plan.append(None)
-		elif level_flower_count == 1:
-			flower_x, flower_y, flower_ready_time = unrouted_flowers[0]
-			step_dist = x_dist_table[flower_x - route_x] + y_dist_table[flower_y - route_y]
-			arrival_time = est_time + step_dist * safe_action_time
-			if flower_ready_time > arrival_time:
-				arrival_time = flower_ready_time
-			est_time = arrival_time + plant_cut_time
-			route_x = flower_x
-			route_y = flower_y
-			last_flower_pos = (flower_x, flower_y)
-			cut_plan.append((last_flower_pos,))
-			level_summaries.append((level_index, 1, (drone_index, step_dist * cut_action_time + cut_actions_time, cut_actions_time, flower_ready_time + plant_cut_time)))
-			total_flowers += 1
+		cx = rx
+		cy = ry
+	dxt2 = sun_get_dxt2(w)
+	dyt2 = sun_get_dxt2(n)
+	plan = []
+	nz = []
+	tot_i = 0
+	last_xy = (0, 0)
+	cur_est = get_time() + 0.1
+	li = 0
+	pa_c = pa * act_c
+	for v in (15, 14, 13, 12, 11, 10, 9, 8, 7):
+		left = by[v]
+		nl = len(left)
+		if not nl:
+			plan.append(None)
+		elif nl == 1:
+			lx, ly, lt = left[0]
+			dd = dxt2[cx][lx] + dyt2[cy][ly]
+			arr = cur_est + dd * act_pm
+			if lt > arr:
+				arr = lt
+			cur_est = arr + pa_t
+			cx = lx
+			cy = ly
+			last_xy = (lx, ly)
+			plan.append((last_xy,))
+			nz.append((li, 1, (i, dd * act_c + pa_c, pa_c, lt + pa_t)))
+			tot_i += 1
 		else:
-			level_route = []
-			entry_walk = 0
-			level_work = level_flower_count * actions_per_cut
-			growth_finish_time = 0
-			total_flowers += level_flower_count
-			level_max_ready = max_ready_by_petals[petal_level]
-			remaining_in_level = level_flower_count - 1
-			while remaining_in_level:
-				if est_time >= level_max_ready:
-					block_row_or_best_idx = 0
-					best_dist = 999
-					flower_idx = 0
-					for flower_x, flower_y, cand_ready_time in unrouted_flowers:
-						step_dist = x_dist_table[flower_x - route_x] + y_dist_table[flower_y - route_y]
-						if step_dist < best_dist:
-							best_dist = step_dist
-							block_row_or_best_idx = flower_idx
-							if step_dist == 1:
-								if level_route:
+			route = []
+			walk = 0
+			work = nl * pa
+			rend = 0
+			tot_i += nl
+			mt = by_mt[v]
+			rem_l = nl - 1
+			while rem_l:
+				dxr = dxt2[cx]
+				dyr = dyt2[cy]
+				if cur_est >= mt:
+					bj = 0
+					bd = 999
+					j = 0
+					for lx, ly, loc_lt in left:
+						dd = dxr[lx] + dyr[ly]
+						if dd < bd:
+							bd = dd
+							bj = j
+							if dd == 1:
+								if route:
 									break
-						flower_idx += 1
-					flower_x, flower_y, flower_ready_time = unrouted_flowers.pop(block_row_or_best_idx)
-					best_walk_time = best_dist * safe_action_time
-					best_arrival = est_time + best_walk_time
+						j += 1
+					lx, ly, lt = left.pop(bj)
+					bdt = bd * act_pm
+					bf = cur_est + bdt
 				else:
-					block_row_or_best_idx = 0
-					best_dist = 999
-					best_arrival = 999999999
-					best_arrival_low = 999999998
-					best_arrival_high = 999999999
-					flower_idx = 0
-					for flower_x, flower_y, cand_ready_time in unrouted_flowers:
-						step_dist = x_dist_table[flower_x - route_x] + y_dist_table[flower_y - route_y]
-						arrival_time = est_time + step_dist * safe_action_time
-						if cand_ready_time > arrival_time:
-							arrival_time = cand_ready_time
-						if arrival_time < best_arrival_high:
-							if arrival_time < best_arrival_low or step_dist < best_dist:
-								best_arrival = arrival_time
-								best_arrival_low = arrival_time - 0.001
-								best_arrival_high = arrival_time + 0.001
-								best_dist = step_dist
-								block_row_or_best_idx = flower_idx
-						flower_idx += 1
-					flower_x, flower_y, flower_ready_time = unrouted_flowers.pop(block_row_or_best_idx)
-					best_walk_time = best_dist * safe_action_time
-				est_time = best_arrival + plant_cut_time
-				flower_finish_time = flower_ready_time + plant_cut_time
-				if level_route:
-					level_work += best_dist
-					growth_finish_time = growth_finish_time + best_walk_time + plant_cut_time
-					if flower_finish_time > growth_finish_time:
-						growth_finish_time = flower_finish_time
+					bj = 0
+					bd = 999
+					bf = 999999999
+					bf_lo = 999999998
+					bf_hi = 999999999
+					j = 0
+					for lx, ly, loc_lt in left:
+						dd = dxr[lx] + dyr[ly]
+						arr = cur_est + dd * act_pm
+						if loc_lt > arr:
+							arr = loc_lt
+						if arr < bf_hi:
+							if arr < bf_lo or dd < bd:
+								bf = arr
+								bf_lo = arr - 0.001
+								bf_hi = arr + 0.001
+								bd = dd
+								bj = j
+						j += 1
+					lx, ly, lt = left.pop(bj)
+					bdt = bd * act_pm
+				cur_est = bf + pa_t
+				lt_p = lt + pa_t
+				if route:
+					work += bd
+					rend = rend + bdt + pa_t
+					if lt_p > rend:
+						rend = lt_p
 				else:
-					entry_walk = best_dist
-					growth_finish_time = flower_finish_time
-				level_route.append((flower_x, flower_y))
-				route_x = flower_x
-				route_y = flower_y
-				remaining_in_level -= 1
-			flower_x, flower_y, flower_ready_time = unrouted_flowers[0]
-			best_dist = x_dist_table[flower_x - route_x] + y_dist_table[flower_y - route_y]
-			best_walk_time = best_dist * safe_action_time
-			best_arrival = est_time + best_walk_time
-			if flower_ready_time > best_arrival:
-				best_arrival = flower_ready_time
-			est_time = best_arrival + plant_cut_time
-			level_work += best_dist
-			growth_finish_time = growth_finish_time + best_walk_time + plant_cut_time
-			flower_finish_time = flower_ready_time + plant_cut_time
-			if flower_finish_time > growth_finish_time:
-				growth_finish_time = flower_finish_time
-			last_flower_pos = (flower_x, flower_y)
-			level_route.append(last_flower_pos)
-			route_x = flower_x
-			route_y = flower_y
-			cut_plan.append(level_route)
-			level_work_time = level_work * cut_action_time
-			level_summaries.append((level_index, level_flower_count, (drone_index, entry_walk * cut_action_time + level_work_time, level_work_time, growth_finish_time)))
-		level_index += 1
-	return (cut_plan, latest_ready_time, level_summaries, total_flowers, last_flower_pos)
-
-
+					walk = bd
+					rend = lt_p
+				route.append((lx, ly))
+				cx = lx
+				cy = ly
+				rem_l -= 1
+			lx, ly, lt = left[0]
+			bd = dxt2[cx][lx] + dyt2[cy][ly]
+			bdt = bd * act_pm
+			bf = cur_est + bdt
+			if lt > bf:
+				bf = lt
+			cur_est = bf + pa_t
+			work += bd
+			rend = rend + bdt + pa_t
+			lt_p = lt + pa_t
+			if lt_p > rend:
+				rend = lt_p
+			last_xy = (lx, ly)
+			route.append(last_xy)
+			cx = lx
+			cy = ly
+			plan.append(route)
+			c2 = work * act_c
+			nz.append((li, nl, (i, walk * act_c + c2, c2, rend)))
+		li += 1
+	return (plan, ready, nz, tot_i, last_xy)
 def sun_wait(wait_deadline, power_threshold, power_burn_rate):
 	now_time = get_time()
 	while now_time < wait_deadline:
@@ -7687,7 +7770,6 @@ def sun_wait(wait_deadline, power_threshold, power_burn_rate):
 			break
 		now_time = get_time()
 	return now_time
-
 def sun_wc(tile_states, companion_crop, companion_x, companion_y, farm_size):
 	companion_pos = (companion_x, companion_y)
 	if tile_states[companion_pos] != 2:
@@ -7698,7 +7780,6 @@ def sun_wc(tile_states, companion_crop, companion_x, companion_y, farm_size):
 	if get_entity_type() == None and plant(companion_crop):
 		tile_states[companion_pos] = companion_crop
 	return True
-
 def sun_wt_e():
 	current_crop = get_entity_type()
 	while current_crop == ENTITY_SUNFLOWER:
@@ -7706,7 +7787,6 @@ def sun_wt_e():
 			return True
 		current_crop = get_entity_type()
 	return False
-
 def sun_cut2(drone_index, total_drones, cut_args):
 	farm_size = get_world_size()
 	all_cut_plans, level_start_times, levels_to_cut, maze_handoff, level_power_targets, burn_ref_time, power_burn_rate = cut_args
@@ -7986,8 +8066,6 @@ def sun_cut2(drone_index, total_drones, cut_args):
 			return mz_sun_exp(maze_handoff[0][drone_index], maze_handoff[1], maze_handoff[2], maze_handoff[3], maze_handoff[4], maze_handoff[5])
 		mz_life(maze_handoff[0][drone_index], maze_handoff[1], maze_handoff[2], maze_handoff[3], maze_handoff[4], maze_handoff[5])
 	return None
-
-
 def sun_wet(total_tiles, total_drones, farm_size):
 	flower_budget = 0
 	planned_flowers = total_tiles
@@ -8035,244 +8113,218 @@ def sun_wet(total_tiles, total_drones, farm_size):
 				fert_mode = 2
 		water_config = [3, target_grow_time, 0, min_water_level, fert_mode]
 	return (water_config, flower_budget)
-
-
-def sun_spawn(start_drone_idx, end_drone_idx, total_drones, water_config, flower_budget):
-	child_handles = []
-	while end_drone_idx - start_drone_idx > 1:
-		mid_drone_idx = (start_drone_idx + end_drone_idx + 1) // 2
-		drone_handle = spawn_drone(sun_spawn, mid_drone_idx, end_drone_idx, total_drones, water_config, flower_budget)
-		if not drone_handle:
+def sun_spawn(lo, hi, d, wb0, wb1):
+	hs = []
+	while hi - lo > 1:
+		mid = (lo + hi + 1) // 2
+		h = spawn_drone(sun_spawn, mid, hi, d, wb0, wb1)
+		if not h:
 			break
-		child_handles.append(drone_handle)
-		end_drone_idx = mid_drone_idx
-	my_plant_result = sun_plant2(start_drone_idx, total_drones, water_config, flower_budget)
-	if my_plant_result == None:
-		for drone_handle in child_handles:
-			wait_for(drone_handle)
+		hs.append(h)
+		hi = mid
+	r0 = sun_plant2(lo, d, wb0, wb1)
+	if r0 == None:
+		for h in hs:
+			wait_for(h)
 		return None
-	my_cut_plan, latest_ready_time, my_level_summaries, total_flowers, my_last_pos = my_plant_result
-	all_cut_plans = [my_cut_plan]
-	all_last_positions = [my_last_pos]
-	flowers_per_level = [0, 0, 0, 0, 0, 0, 0, 0, 0]
-	level_0_entries, level_1_entries, level_2_entries, level_3_entries, level_4_entries, level_5_entries, level_6_entries, level_7_entries, level_8_entries = [], [], [], [], [], [], [], [], []
-	entries_by_level = (level_0_entries, level_1_entries, level_2_entries, level_3_entries, level_4_entries, level_5_entries, level_6_entries, level_7_entries, level_8_entries)
-	for level_index, level_flower_count, level_entry in my_level_summaries:
-		flowers_per_level[level_index] = level_flower_count
-		entries_by_level[level_index].append(level_entry)
-	level_0_count, level_1_count, level_2_count, level_3_count, level_4_count, level_5_count, level_6_count, level_7_count, level_8_count = flowers_per_level
-	child_idx = len(child_handles) - 1
-	while child_idx >= 0:
-		child_cut_plans, child_ready_time, (child_count_0, child_count_1, child_count_2, child_count_3, child_count_4, child_count_5, child_count_6, child_count_7, child_count_8), (child_entries_0, child_entries_1, child_entries_2, child_entries_3, child_entries_4, child_entries_5, child_entries_6, child_entries_7, child_entries_8), child_flower_total, child_last_positions = wait_for(child_handles[child_idx])
-		all_cut_plans += child_cut_plans
-		all_last_positions += child_last_positions
-		if child_ready_time > latest_ready_time:
-			latest_ready_time = child_ready_time
-		total_flowers += child_flower_total
-		level_0_count += child_count_0
-		level_1_count += child_count_1
-		level_2_count += child_count_2
-		level_3_count += child_count_3
-		level_4_count += child_count_4
-		level_5_count += child_count_5
-		level_6_count += child_count_6
-		level_7_count += child_count_7
-		level_8_count += child_count_8
-		level_0_entries += child_entries_0
-		level_1_entries += child_entries_1
-		level_2_entries += child_entries_2
-		level_3_entries += child_entries_3
-		level_4_entries += child_entries_4
-		level_5_entries += child_entries_5
-		level_6_entries += child_entries_6
-		level_7_entries += child_entries_7
-		level_8_entries += child_entries_8
-		child_idx -= 1
-	return (all_cut_plans, latest_ready_time, (level_0_count, level_1_count, level_2_count, level_3_count, level_4_count, level_5_count, level_6_count, level_7_count, level_8_count), entries_by_level, total_flowers, all_last_positions)
-
-def power_round2(total_tiles):
-	farm_size = get_world_size()
-	farm_width = farm_size
-	total_drones = min(max_drones(), farm_size * farm_size)
-	power_per_flower = 8 * UNLOCK_LEVEL_MULTIPLIERS[num_unlocked(UNLOCK_SUNFLOWERS)]
+	pl, ready, nz, tot, lx = r0
+	plans = [pl]
+	lxs = [lx]
+	cnt = [0, 0, 0, 0, 0, 0, 0, 0, 0]
+	by_l = [[], [], [], [], [], [], [], [], []]
+	for li, lc, rec in nz:
+		cnt[li] = lc
+		by_l[li].append(rec)
+	k = len(hs) - 1
+	while k >= 0:
+		rp, rr, rc, qb, rt, rlx = wait_for(hs[k])
+		plans += rp
+		lxs += rlx
+		if rr > ready:
+			ready = rr
+		tot += rt
+		for loc_li in (0, 1, 2, 3, 4, 5, 6, 7, 8):
+			cnt[loc_li] += rc[loc_li]
+			by_l[loc_li] += qb[loc_li]
+		k -= 1
+	return (plans, ready, cnt, by_l, tot, lxs)
+def power_round2(n):
+	ws = get_world_size()
+	w_cur = ws
+	d = min(max_drones(), ws * ws)
+	per_pw = 8 * UNLOCK_LEVEL_MULTIPLIERS[num_unlocked(UNLOCK_SUNFLOWERS)]
 	global SUNFLOWER_PREBUILT_ROUND
 	if SUNFLOWER_PREBUILT_ROUND != None:
-		plant_results = SUNFLOWER_PREBUILT_ROUND
+		res = SUNFLOWER_PREBUILT_ROUND
 		SUNFLOWER_PREBUILT_ROUND = None
-		all_cut_plans = []
-		all_last_positions = []
-		latest_ready_time = 0
-		flowers_per_level = [0, 0, 0, 0, 0, 0, 0, 0, 0]
-		drones_per_level = ([], [], [], [], [], [], [], [], [])
-		total_flowers = 0
-		for drone_plan, drone_ready_time, drone_summaries, drone_flower_count, drone_last_pos in plant_results:
-			all_cut_plans.append(drone_plan)
-			all_last_positions.append(drone_last_pos)
-			if drone_ready_time > latest_ready_time:
-				latest_ready_time = drone_ready_time
-			total_flowers += drone_flower_count
-			for level_index, level_count, level_entry in drone_summaries:
-				flowers_per_level[level_index] += level_count
-				drones_per_level[level_index].append(level_entry)
+		plans = []
+		lxs = []
+		ready = 0
+		cnt = [0, 0, 0, 0, 0, 0, 0, 0, 0]
+		by_l = ([], [], [], [], [], [], [], [], [])
+		tot = 0
+		for pl, rd, nz, ti, loc_lx in res:
+			plans.append(pl)
+			lxs.append(loc_lx)
+			if rd > ready:
+				ready = rd
+			tot += ti
+			for li, lc, rec in nz:
+				cnt[li] += lc
+				by_l[li].append(rec)
 	else:
-		water_and_budget = sun_wet(total_tiles, total_drones, farm_size)
-		spawn_result = sun_spawn(0, total_drones, total_drones, water_and_budget[0], water_and_budget[1])
-		if water_and_budget[0][0] == 3 and water_and_budget[0][4] == 2:
+		sun_get_dxt2(ws)
+		wb = sun_wet(n, d, ws)
+		agg = sun_spawn(0, d, d, wb[0], wb[1])
+		if wb[0][0] == 3 and wb[0][4] == 2:
 			global SUNFLOWER_CHAIN_MAZE_DONE
 			SUNFLOWER_CHAIN_MAZE_DONE = True
 			return
-		all_cut_plans, latest_ready_time, flowers_per_level, drones_per_level, total_flowers, all_last_positions = spawn_result
-	if SUNFLOWER_POWER_TARGET == 0 and farm_size >= 16 and SNAKE_BOARD_SIZE != farm_size:
+		plans, ready, cnt, by_l, tot, lxs = agg
+	if SUNFLOWER_POWER_TARGET == 0 and ws >= 16 and SNAKE_BOARD_SIZE != ws:
 		dino_setup()
-	total_drones = len(all_cut_plans)
-	drone_speed = 400 * 1.5 ** num_unlocked(Unlocks.Speed)
-	base_action_time = 200 / drone_speed
-	starts_unpowered = num_items(ITEM_POWER) < 1.0
-	safe_action_time = (base_action_time / 2) * 1.03
-	levels_to_cut = 9
+	d = len(plans)
+	spd_r = 400 * 1.5 ** num_unlocked(Unlocks.Speed)
+	act0_b = 200 / spd_r
+	p0_zero = num_items(ITEM_POWER) < 1.0
+	act = (act0_b / 2) * 1.03
+	L = 9
 	if SUNFLOWER_POWER_TARGET > 0:
-		projected_power = num_items(ITEM_POWER) - total_drones * 0.5 * (latest_ready_time - get_time() + 3)
-		levels_to_cut = 0
-		while levels_to_cut < 9 and projected_power < SUNFLOWER_POWER_TARGET:
-			projected_power += power_per_flower * flowers_per_level[levels_to_cut]
-			levels_to_cut += 1
+		gain = num_items(ITEM_POWER) - d * 0.5 * (ready - get_time() + 3)
+		L = 0
+		while L < 9 and gain < SUNFLOWER_POWER_TARGET:
+			gain += per_pw * cnt[L]
+			L += 1
 	else:
-		flowers_to_cut = total_flowers
-		while levels_to_cut > 0 and total_flowers - flowers_to_cut < 9:
-			levels_to_cut -= 1
-			flowers_to_cut -= flowers_per_level[levels_to_cut]
-	maze_assignments = None
-	maze_end_positions = None
-	if SUNFLOWER_CHAIN_MAZE_DATA != None and total_drones == len(SUNFLOWER_CHAIN_MAZE_DATA[2]) and (total_drones == MAZE_EXPECTED_GRID_SIDE * MAZE_EXPECTED_GRID_SIDE or total_drones == 4):
+		cut_tot = tot
+		while L > 0 and tot - cut_tot < 9:
+			L -= 1
+			cut_tot -= cnt[L]
+	mz_asg = None
+	mz_last = None
+	if SUNFLOWER_CHAIN_MAZE_DATA != None and d == len(SUNFLOWER_CHAIN_MAZE_DATA[2]) and (d == MAZE_EXPECTED_GRID_SIDE * MAZE_EXPECTED_GRID_SIDE or d == 4):
 		global SUNFLOWER_CHAIN_MAZE_DONE
 		SUNFLOWER_CHAIN_MAZE_DONE = True
-		maze_start_cells = SUNFLOWER_CHAIN_MAZE_DATA[2]
-		if levels_to_cut == 9:
-			maze_end_positions = all_last_positions
+		st = SUNFLOWER_CHAIN_MAZE_DATA[2]
+		if L == 9:
+			mz_last = lxs
 		else:
-			maze_end_positions = []
-			for drone_index in range(total_drones):
-				last_tile_pos = (0, 0)
-				drone_plan = all_cut_plans[drone_index]
-				level_index = levels_to_cut - 1
-				while level_index >= 0:
-					level_route = drone_plan[level_index]
-					if level_route != None:
-						last_tile_pos = level_route[-1]
+			mz_last = []
+			for i in range(d):
+				c = (0, 0)
+				pl = plans[i]
+				li = L - 1
+				while li >= 0:
+					r = pl[li]
+					if r != None:
+						c = r[-1]
 						break
-					level_index -= 1
-				maze_end_positions.append(last_tile_pos)
-		maze_grid_cols = MAZE_EXPECTED_GRID_SIDE
-		if total_drones == 4:
-			maze_grid_cols = 2
-		maze_grid_rows = total_drones // maze_grid_cols
-		maze_assignments = []
-		used_maze_slots = {}
-		for drone_index in range(total_drones):
-			last_x, last_y = maze_end_positions[drone_index]
-			maze_slot = (last_x * maze_grid_cols // farm_size) + (last_y * maze_grid_rows // farm_size) * maze_grid_cols
-			if maze_slot < total_drones and maze_slot not in used_maze_slots:
-				maze_assignments.append(maze_slot)
-				used_maze_slots[maze_slot] = True
+					li -= 1
+				mz_last.append(c)
+		gx = MAZE_EXPECTED_GRID_SIDE
+		if d == 4:
+			gx = 2
+		gy = d // gx
+		mz_asg = []
+		used = {}
+		for i in range(d):
+			lx, ly = mz_last[i]
+			j = (lx * gx // ws) + (ly * gy // ws) * gx
+			if j < d and j not in used:
+				mz_asg.append(j)
+				used[j] = True
 			else:
-				maze_assignments.append(-1)
-		maze_slot = 0
-		for drone_index in range(total_drones):
-			if maze_assignments[drone_index] < 0:
-				while maze_slot in used_maze_slots:
-					maze_slot += 1
-				maze_assignments[drone_index] = maze_slot
-				used_maze_slots[maze_slot] = True
-		for drone_index in range(total_drones):
-			if maze_assignments[drone_index] == 0:
-				maze_assignments[drone_index] = maze_assignments[0]
-				maze_assignments[0] = 0
+				mz_asg.append(-1)
+		j = 0
+		for i in range(d):
+			if mz_asg[i] < 0:
+				while j in used:
+					j += 1
+				mz_asg[i] = j
+				used[j] = True
+		for i in range(d):
+			if mz_asg[i] == 0:
+				mz_asg[i] = mz_asg[0]
+				mz_asg[0] = 0
 				break
-	setup_overhead = 0.015 + total_drones * 0.010
-	if maze_assignments != None:
-		setup_overhead += 0.03
-	if total_drones >= 16 and SUNFLOWER_POWER_TARGET > 0:
-		setup_overhead = 0.14
+	est = 0.015 + d * 0.010
+	if mz_asg != None:
+		est += 0.03
+	if d >= 16 and SUNFLOWER_POWER_TARGET > 0:
+		est = 0.14
 	if SNAKE_SETUP_WORKER_DRONES != None:
 		dino_wait_setup()
-	sched_ref_time = get_time()
-	level_start_times = [0]
-	spawn_pad_actions = 4
-	if total_drones <= 4:
-		spawn_pad_actions = 2
-	cut_ready_time = sched_ref_time + setup_overhead + spawn_pad_actions * safe_action_time
-	drone_finish_times = []
-	for slot_idx in range(total_drones):
-		drone_finish_times.append(cut_ready_time)
-	level_barrier_time = 0
-	if levels_to_cut > 0:
-		top_level_entries = drones_per_level[0]
-		if top_level_entries:
-			for drone_index, level_walk_and_cut, level_work, growth_finish in top_level_entries:
-				drone_finish_times[drone_index] = max(cut_ready_time + level_walk_and_cut, growth_finish)
-			level_barrier_time = max(drone_finish_times)
-		level_start_times.append(level_barrier_time)
-		for level_index in range(1, levels_to_cut):
-			level_entries = drones_per_level[level_index]
-			if level_entries:
-				for drone_index, level_walk_and_cut, level_work, growth_finish in level_entries:
-					drone_finish_times[drone_index] = max(drone_finish_times[drone_index] + level_walk_and_cut, level_barrier_time + level_work, growth_finish)
-				level_barrier_time = max(drone_finish_times)
-			level_start_times.append(level_barrier_time)
-	maze_handoff = None
-	if maze_assignments != None:
-		maze_start_time = 0
-		powered_action_time = base_action_time / 2
-		x_dist_table = WRAP_DISTANCE_BY_SIZE[farm_width]
-		y_dist_table = WRAP_DISTANCE_BY_SIZE[farm_size]
-		for drone_index in range(total_drones):
-			maze_start_cell = maze_start_cells[maze_assignments[drone_index]]
-			last_x, last_y = maze_end_positions[drone_index]
-			maze_arrival_time = drone_finish_times[drone_index] + powered_action_time * (x_dist_table[maze_start_cell % farm_size - last_x] + y_dist_table[maze_start_cell // farm_size - last_y])
-			if maze_arrival_time > maze_start_time:
-				maze_start_time = maze_arrival_time
-	schedule_overrun = get_time() - (sched_ref_time + setup_overhead)
-	if schedule_overrun > 0:
-		for level_index in range(1, len(level_start_times)):
-			level_start_times[level_index] = level_start_times[level_index] + schedule_overrun
-		if maze_assignments != None:
-			maze_start_time = maze_start_time + schedule_overrun
-	if maze_assignments != None:
-		maze_handoff = (maze_assignments, SUNFLOWER_CHAIN_MAZE_DATA[0], SUNFLOWER_CHAIN_MAZE_DATA[1], maze_start_cells, maze_start_time, SUNFLOWER_CHAIN_MAZE_DATA[3])
-	level_power_targets = [0]
-	burn_ref_time = get_time()
-	cumulative_power = num_items(ITEM_POWER) - 2.0
-	if starts_unpowered and drones_per_level[0]:
-		first_harvest_time = drones_per_level[0][0][3]
-		for first_level_entry in drones_per_level[0]:
-			if first_level_entry[3] < first_harvest_time:
-				first_harvest_time = first_level_entry[3]
-		if first_harvest_time > burn_ref_time:
-			burn_ref_time = first_harvest_time
-	power_burn_rate = total_drones * drone_speed / 3000.0
-	for level_index in range(levels_to_cut):
-		cumulative_power += flowers_per_level[level_index] * power_per_flower
-		level_power_targets.append(cumulative_power)
-	if maze_handoff != None and total_drones <= 4:
-		cut_args = (all_cut_plans, level_start_times, levels_to_cut, maze_handoff, level_power_targets, burn_ref_time, power_burn_rate)
-		cut_drone_handles = []
-		for spawn_idx in range(1, total_drones):
-			drone_handle = spawn_drone(sun_cut2, spawn_idx, total_drones, cut_args)
-			if drone_handle != None:
-				cut_drone_handles.append((drone_handle, False))
-		main_cut_result = sun_cut2(0, total_drones, cut_args)
-		mz_after_exp_live(main_cut_result, cut_drone_handles, maze_handoff[1], maze_handoff[2], total_drones, maze_handoff[5])
+	t_ref = get_time()
+	T = [0]
+	d_pad = 4
+	if d <= 4:
+		d_pad = 2
+	now = t_ref + est + d_pad * act
+	ts = []
+	for iter_idx in range(d):
+		ts.append(now)
+	tv = 0
+	if L > 0:
+		bl0 = by_l[0]
+		if bl0:
+			for i, c12, c2, c3 in bl0:
+				ts[i] = max(now + c12, c3)
+			tv = max(ts)
+		T.append(tv)
+		for li in range(1, L):
+			bl = by_l[li]
+			if bl:
+				for i, c12, c2, c3 in bl:
+					ts[i] = max(ts[i] + c12, tv + c2, c3)
+				tv = max(ts)
+			T.append(tv)
+	mz = None
+	if mz_asg != None:
+		start_at = 0
+		act0 = act0_b / 2
+		dxt = WRAP_DISTANCE_BY_SIZE[w_cur]
+		dyt = WRAP_DISTANCE_BY_SIZE[ws]
+		for i in range(d):
+			x = st[mz_asg[i]]
+			lx, ly = mz_last[i]
+			t = ts[i] + act0 * (dxt[x % ws - lx] + dyt[x // ws - ly])
+			if t > start_at:
+				start_at = t
+	rem = get_time() - (t_ref + est)
+	if rem > 0:
+		for li in range(1, len(T)):
+			T[li] = T[li] + rem
+		if mz_asg != None:
+			start_at = start_at + rem
+	if mz_asg != None:
+		mz = (mz_asg, SUNFLOWER_CHAIN_MAZE_DATA[0], SUNFLOWER_CHAIN_MAZE_DATA[1], st, start_at, SUNFLOWER_CHAIN_MAZE_DATA[3])
+	P = [0]
+	t0_b = get_time()
+	p_acc = num_items(ITEM_POWER) - 2.0
+	if p0_zero and by_l[0]:
+		m0 = by_l[0][0][3]
+		for b0 in by_l[0]:
+			if b0[3] < m0:
+				m0 = b0[3]
+		if m0 > t0_b:
+			t0_b = m0
+	br_b = d * spd_r / 3000.0
+	for li in range(L):
+		p_acc += cnt[li] * per_pw
+		P.append(p_acc)
+	if mz != None and d <= 4:
+		a_sc = (plans, T, L, mz, P, t0_b, br_b)
+		hs_sc = []
+		for si in range(1, d):
+			h = spawn_drone(sun_cut2, si, d, a_sc)
+			if h != None:
+				hs_sc.append((h, False))
+		r0 = sun_cut2(0, d, a_sc)
+		mz_after_exp_live(r0, hs_sc, mz[1], mz[2], d, mz[5])
 	else:
-		fan(sun_cut2, 0, total_drones, total_drones, (all_cut_plans, level_start_times, levels_to_cut, maze_handoff, level_power_targets, burn_ref_time, power_burn_rate))
-
-
-
-
-
+		fan(sun_cut2, 0, d, d, (plans, T, L, mz, P, t0_b, br_b))
 SUNFLOWER_POWER_TARGET = 0
 SUNFLOWER_WEIRD_START_STOCK = 0
-
-
 CARROTS_4_PLAN_INDEX = -1
 def power_check():
 	if not num_unlocked(UNLOCK_SUNFLOWERS):
@@ -8353,12 +8405,6 @@ def power_check():
 		SUNFLOWER_POWER_TARGET = 0
 		SUNFLOWER_CHAIN_MIXED_GOAL = None
 		SUNFLOWER_CHAIN_PLAN_INDEX = -1
-
-
-# ---- pumpkins ----------------------------------------------------------------------------------
-# Entry points: pumpkin_round() (one whole-field pumpkin, harvested), pumpkin_until(goal).
-# Helpers shared with the cactus section: fan, snake, step_dir.
-
 def fan(worker_fn, start_drone, end_drone, total_drones, job_arg):
 	# job(i, d, a) on drones lo..hi-1: each drone hands the upper half of its range to a new drone,
 	# so the last one starts after log2(d) spawns instead of d - 1
@@ -8377,27 +8423,9 @@ def fan(worker_fn, start_drone, end_drone, total_drones, job_arg):
 		fan(worker_fn, fallback_range[0], fallback_range[1], total_drones, job_arg)
 	for drone_handle in worker_handles:
 		wait_for(drone_handle)
-
-
-
-
-
-
-# One pumpkin over the whole field. Every drone plants its columns, then walks over just the cells
-# of its columns that have not grown yet, replanting the dead ones, and is done once all of them
-# have grown (a grown pumpkin cannot die any more). Once column
-# 0: measure() there equals measure(North), which wraps round to (0, 0), only once one pumpkin
-# spans the whole height, so it harvests the moment the field has merged.
-# Water: a cell below PK_WLO gets one water whenever there is any. Water stays in the soil (it
-# loses about 1% a second), so it is spread thin over many cells rather than poured on a few.
-
 PUMPKIN_MIN_WATER_LEVEL = 0.2
 PUMPKIN_CARROT_MULTIPLIER = 1.4
 PUMPKIN_EXTRA_CARROT_CREDIT = 0
-
-
-
-
 PUMPKIN_SHORT_MOVE_TABLE = None
 PUMPKIN_SLICE_CACHE = {}
 def pk_tab(table_kind):
@@ -8456,7 +8484,6 @@ def pk_tab(table_kind):
 			)
 	PUMPKIN_SHORT_MOVE_TABLE[table_kind] = table_entry
 	return table_entry
-
 def pk_wait(merge_check_dir, pumpkin_carrot_cost, wait_seconds, harvest_on_timeout):
 	wait_deadline = get_time() + wait_seconds
 	hard_deadline = wait_deadline + 25.0
@@ -8472,7 +8499,6 @@ def pk_wait(merge_check_dir, pumpkin_carrot_cost, wait_seconds, harvest_on_timeo
 				return False
 			if get_time() > hard_deadline:
 				return False
-
 def pk_replant(current_crop, still_unripe, tile_entry, is_multi_round, initial_pumpkins, max_expected_pumpkins, replant_water_limit, is_small_farm, min_water_stock, use_fertilizer):
 	if current_crop != ENTITY_DEAD_PUMPKIN:
 		if is_multi_round:
@@ -8507,7 +8533,6 @@ def pk_replant(current_crop, still_unripe, tile_entry, is_multi_round, initial_p
 			still_unripe.append(tile_entry)
 		return 1
 	return -1
-
 def pk_job(drone_index, total_drones, rounds_left):
 	global PUMPKIN_TO_CACTUS_ARGS
 	global PUMPKIN_TO_CACTUS_12X12_ARGS
@@ -8666,34 +8691,44 @@ def pk_job(drone_index, total_drones, rounds_left):
 				if get_time() > wait_deadline:
 					if num_items(ITEM_CARROT) < pumpkin_seed_cost or get_time() > hard_deadline:
 						return 0
-
-
-def pk_pass(patch_tile_count, last_step_count, min_water_stock, pumpkin_seed_cost, drone_index, farm_size, rounds_left, is_first_round, cycle_step_dirs, cycle_tile_entries, cycle_start_idx, local_move_table, skip_route_slice):
-	initial_pumpkins = num_items(ITEM_PUMPKIN)
-	if skip_route_slice:
-		sliced_tile_entries = cycle_tile_entries
-		sliced_step_dirs = cycle_step_dirs
+def pk_mv(gxy, tc, ax, ay, gx, gy):
+	if gxy != None:
+		for d in gxy[tc - ax]:
+			move(d)
+		return (tc, ay)
+	tx = tc // 8
+	ty = tc % 8
+	for d in gx[tx - ax]:
+		move(d)
+	for d in gy[ty - ay]:
+		move(d)
+	return (tx, ty)
+def pk_pass(L, Lm1, wwg, seed, i, n, a, first, pdir_init, all_t2, start_at, gxy, nosl):
+	p0 = num_items(ITEM_PUMPKIN)
+	if nosl:
+		ts = all_t2
+		ps = pdir_init
 	else:
-		slice_cache_key = patch_tile_count * 64 + cycle_start_idx
-		if slice_cache_key in PUMPKIN_SLICE_CACHE:
-			sliced_tile_entries, sliced_step_dirs = PUMPKIN_SLICE_CACHE[slice_cache_key]
+		sk = L * 64 + start_at
+		if sk in PUMPKIN_SLICE_CACHE:
+			ts, ps = PUMPKIN_SLICE_CACHE[sk]
 		else:
-			sliced_tile_entries = cycle_tile_entries[cycle_start_idx:cycle_start_idx + patch_tile_count]
-			sliced_step_dirs = cycle_step_dirs[cycle_start_idx:cycle_start_idx + last_step_count]
-			PUMPKIN_SLICE_CACHE[slice_cache_key] = (sliced_tile_entries, sliced_step_dirs)
-	if is_first_round:
-		unripe_pumpkins = []
-		moves_remaining = last_step_count
-		for tile_entry in sliced_tile_entries:
-			current_crop = get_entity_type()
-			if current_crop != ENTITY_PUMPKIN:
-				if current_crop == ENTITY_DEAD_PUMPKIN:
+			ts = all_t2[start_at:start_at + L]
+			ps = pdir_init[start_at:start_at + Lm1]
+			PUMPKIN_SLICE_CACHE[sk] = (ts, ps)
+	if first:
+		todo = []
+		rem = Lm1
+		for item in ts:
+			e = get_entity_type()
+			if e != ENTITY_PUMPKIN:
+				if e == ENTITY_DEAD_PUMPKIN:
 					if not plant(ENTITY_PUMPKIN):
 						return -1
 				else:
-					if current_crop and (not COMPANION_REQUESTS or current_crop != ENTITY_GRASS):
+					if e and (not COMPANION_REQUESTS or e != ENTITY_GRASS):
 						harvest()
-					if num_items(ITEM_CARROT) < pumpkin_seed_cost:
+					if num_items(ITEM_CARROT) < seed:
 						return -1
 					if get_ground_type() != GROUND_SOIL:
 						till()
@@ -8701,192 +8736,169 @@ def pk_pass(patch_tile_count, last_step_count, min_water_stock, pumpkin_seed_cos
 						harvest()
 						plant(ENTITY_PUMPKIN)
 				if get_water() < PUMPKIN_MIN_WATER_LEVEL:
-					if num_items(ITEM_WATER) >= min_water_stock:
+					if num_items(ITEM_WATER) >= wwg:
 						use_item(ITEM_WATER)
-				unripe_pumpkins.append(tile_entry)
+				todo.append(item)
 			elif not can_harvest():
-				unripe_pumpkins.append(tile_entry)
-			if moves_remaining:
-				unused_tile_idx, unused_tile_coord, first_pass_dir = tile_entry
-				move(first_pass_dir)
-				moves_remaining -= 1
+				todo.append(item)
+			if rem:
+				loc_a, b, dm = item
+				move(dm)
+				rem -= 1
 	else:
-		for step_move_dir in sliced_step_dirs:
+		for d_m in ps:
 			if not plant(ENTITY_PUMPKIN):
 				return -1
 			if get_water() < PUMPKIN_MIN_WATER_LEVEL:
-				if num_items(ITEM_WATER) >= min_water_stock:
+				if num_items(ITEM_WATER) >= wwg:
 					use_item(ITEM_WATER)
-			move(step_move_dir)
+			move(d_m)
 		if not plant(ENTITY_PUMPKIN):
 			return -1
 		if get_water() < PUMPKIN_MIN_WATER_LEVEL:
-			if num_items(ITEM_WATER) >= min_water_stock:
+			if num_items(ITEM_WATER) >= wwg:
 				use_item(ITEM_WATER)
-		unripe_pumpkins = sliced_tile_entries
-	cur_cycle_idx, cur_local_x, next_step_dir = sliced_tile_entries[last_step_count]
-	if local_move_table == None:
-		cur_local_y = cur_local_x % 8
-		cur_local_x = cur_local_x // 8
-		x_step_table = FAST_MOVE_X_STEPS[farm_size]
-		y_step_table = FAST_MOVE_Y_STEPS[farm_size]
-	sweep_done_time = get_time()
-	replant_water_limit = 0.42
-	if farm_size >= 16:
-		if rounds_left <= 1:
-			fert_delay = 2.8
+		todo = ts
+	at, ax, d_at = ts[Lm1]
+	ay = 0
+	gx = None
+	gy = None
+	if gxy == None:
+		ay = ax % 8
+		ax = ax // 8
+		gx = FAST_MOVE_X_STEPS[n]
+		gy = FAST_MOVE_Y_STEPS[n]
+	t0 = get_time()
+	w_rep = 0.42
+	if n >= 16:
+		if a <= 1:
+			ft = 2.8
 		else:
-			fert_delay = 3.6 - min(1.0, num_items(ITEM_FERTILIZER) / (rounds_left * 5.0))
-	elif farm_size == 12:
-		if patch_tile_count > 16:
-			fert_delay = 3.0
-			replant_water_limit = 0.25
+			ft = 3.6 - min(1.0, num_items(ITEM_FERTILIZER) / (a * 5.0))
+	elif n == 12:
+		if L > 16:
+			ft = 3.0
+			w_rep = 0.25
 		else:
-			effective_rounds = rounds_left
-			if effective_rounds < 1:
-				effective_rounds = 1
-			fert_delay = 2.95 - min(1.1, max(0, num_items(ITEM_FERTILIZER) - 24) / (effective_rounds * 4.0))
-	elif farm_size == 8:
-		fert_delay = 1.8
-		if patch_tile_count == 16:
-			fert_delay = 2.2
+			r = a
+			if r < 1:
+				r = 1
+			ft = 2.95 - min(1.1, max(0, num_items(ITEM_FERTILIZER) - 24) / (r * 4.0))
+	elif n == 8:
+		ft = 1.8
+		if L == 16:
+			ft = 2.2
 	else:
-		fert_delay = 2.0
-	fert_start_time = sweep_done_time + fert_delay
-	is_small_farm = farm_size < 16
-	is_multi_round = rounds_left > 0
-	max_expected_pumpkins = initial_pumpkins + farm_size * farm_size * pumpkin_seed_cost
-	if not is_first_round:
-		if next_step_dir:
-			still_unripe = []
-			for tile_entry in unripe_pumpkins:
-				move(next_step_dir)
-				unused_recheck_idx, unused_recheck_coord, next_step_dir = tile_entry
+		ft = 2.0
+	tf = t0 + ft
+	w_lt16 = n < 16
+	a_pos = a > 0
+	pk_hi = p0 + n * n * seed
+	if not first:
+		if d_at:
+			nt = []
+			for item in todo:
+				move(d_at)
+				a0, c0, d_at = item
 				if can_harvest():
 					continue
-				current_crop = get_entity_type()
-				if current_crop == ENTITY_PUMPKIN:
-					still_unripe.append(tile_entry)
-				elif pk_replant(current_crop, still_unripe, tile_entry, is_multi_round, initial_pumpkins, max_expected_pumpkins, replant_water_limit, is_small_farm, min_water_stock, False) < 0:
+				e = get_entity_type()
+				if e == ENTITY_PUMPKIN:
+					nt.append(item)
+				elif pk_replant(e, nt, item, a_pos, p0, pk_hi, w_rep, w_lt16, wwg, False) < 0:
 					return -1
-			unripe_pumpkins = still_unripe
-	unripe_count = len(unripe_pumpkins)
-	if local_move_table != None:
-		while unripe_count > 1:
-			if unripe_count <= 3:
-				if get_time() >= fert_start_time:
+			todo = nt
+	lt = len(todo)
+	if gxy != None:
+		while lt > 1:
+			if lt <= 3:
+				if get_time() >= tf:
 					break
-			still_unripe = []
-			for tile_entry in unripe_pumpkins:
-				cur_cycle_idx, target_tile_code, next_step_dir = tile_entry
-				for move_dir in local_move_table[target_tile_code - cur_local_x]:
-					move(move_dir)
-				cur_local_x = target_tile_code
+			nt = []
+			for item in todo:
+				at, tc, d_at = item
+				for d in gxy[tc - ax]:
+					move(d)
+				ax = tc
 				if can_harvest():
 					continue
-				current_crop = get_entity_type()
-				if current_crop == ENTITY_PUMPKIN:
-					still_unripe.append(tile_entry)
-				elif pk_replant(current_crop, still_unripe, tile_entry, is_multi_round, initial_pumpkins, max_expected_pumpkins, replant_water_limit, is_small_farm, min_water_stock, False) < 0:
+				e = get_entity_type()
+				if e == ENTITY_PUMPKIN:
+					nt.append(item)
+				elif pk_replant(e, nt, item, a_pos, p0, pk_hi, w_rep, w_lt16, wwg, False) < 0:
 					return -1
-			unripe_pumpkins = still_unripe
-			unripe_count = len(unripe_pumpkins)
+			todo = nt
+			lt = len(todo)
 	else:
-		while unripe_count > 1:
-			if unripe_count <= 3:
-				if get_time() >= fert_start_time:
+		while lt > 1:
+			if lt <= 3:
+				if get_time() >= tf:
 					break
-			still_unripe = []
-			for tile_entry in unripe_pumpkins:
-				cur_cycle_idx, packed_target_coord, next_step_dir = tile_entry
-				target_local_x = packed_target_coord // 8
-				target_local_y = packed_target_coord % 8
-				for move_dir in x_step_table[target_local_x - cur_local_x]:
-					move(move_dir)
-				for move_dir in y_step_table[target_local_y - cur_local_y]:
-					move(move_dir)
-				cur_local_x = target_local_x
-				cur_local_y = target_local_y
+			nt = []
+			for item in todo:
+				at, loc_tc, d_at = item
+				tx = loc_tc // 8
+				ty = loc_tc % 8
+				for d in gx[tx - ax]:
+					move(d)
+				for d in gy[ty - ay]:
+					move(d)
+				ax = tx
+				ay = ty
 				if can_harvest():
 					continue
-				current_crop = get_entity_type()
-				if current_crop == ENTITY_PUMPKIN:
-					still_unripe.append(tile_entry)
-				elif pk_replant(current_crop, still_unripe, tile_entry, is_multi_round, initial_pumpkins, max_expected_pumpkins, replant_water_limit, is_small_farm, min_water_stock, False) < 0:
+				e = get_entity_type()
+				if e == ENTITY_PUMPKIN:
+					nt.append(item)
+				elif pk_replant(e, nt, item, a_pos, p0, pk_hi, w_rep, w_lt16, wwg, False) < 0:
 					return -1
-			unripe_pumpkins = still_unripe
-			unripe_count = len(unripe_pumpkins)
-	while unripe_count > 1:
-		still_unripe = []
-		for tile_entry in unripe_pumpkins:
-			if local_move_table != None:
-				cur_cycle_idx, target_tile_code, next_step_dir = tile_entry
-				for move_dir in local_move_table[target_tile_code - cur_local_x]:
-					move(move_dir)
-				cur_local_x = target_tile_code
-			else:
-				cur_cycle_idx, packed_target_coord, next_step_dir = tile_entry
-				target_local_x = packed_target_coord // 8
-				target_local_y = packed_target_coord % 8
-				for move_dir in x_step_table[target_local_x - cur_local_x]:
-					move(move_dir)
-				for move_dir in y_step_table[target_local_y - cur_local_y]:
-					move(move_dir)
-				cur_local_x = target_local_x
-				cur_local_y = target_local_y
+			todo = nt
+			lt = len(todo)
+	while lt > 1:
+		nt = []
+		for item in todo:
+			at, tc, d_at = item
+			ax, ay = pk_mv(gxy, tc, ax, ay, gx, gy)
 			while True:
 				if can_harvest():
 					break
-				current_crop = get_entity_type()
-				if current_crop == ENTITY_PUMPKIN:
+				e = get_entity_type()
+				if e == ENTITY_PUMPKIN:
 					if num_items(ITEM_FERTILIZER):
 						if get_water() < 0.225:
-							if num_items(ITEM_WATER) >= min_water_stock:
+							if num_items(ITEM_WATER) >= wwg:
 								use_item(ITEM_WATER)
 						use_item(ITEM_FERTILIZER)
 						continue
-					still_unripe.append(tile_entry)
+					nt.append(item)
 					break
-				replant_status = pk_replant(current_crop, still_unripe, tile_entry, is_multi_round, initial_pumpkins, max_expected_pumpkins, replant_water_limit, is_small_farm, min_water_stock, True)
-				if replant_status == 2:
+				rc = pk_replant(e, nt, item, a_pos, p0, pk_hi, w_rep, w_lt16, wwg, True)
+				if rc == 2:
 					continue
-				if replant_status < 0:
+				if rc < 0:
 					return -1
 				break
-		unripe_pumpkins = still_unripe
-		unripe_count = len(unripe_pumpkins)
-	if unripe_count == 1:
-		tile_entry = unripe_pumpkins[0]
-		if local_move_table != None:
-			cur_cycle_idx, target_tile_code, next_step_dir = tile_entry
-			for move_dir in local_move_table[target_tile_code - cur_local_x]:
-				move(move_dir)
-		else:
-			cur_cycle_idx, packed_target_coord, next_step_dir = tile_entry
-			target_local_x = packed_target_coord // 8
-			target_local_y = packed_target_coord % 8
-			for move_dir in x_step_table[target_local_x - cur_local_x]:
-				move(move_dir)
-			for move_dir in y_step_table[target_local_y - cur_local_y]:
-				move(move_dir)
+		todo = nt
+		lt = len(todo)
+	if lt == 1:
+		at, tc, d_at = todo[0]
+		pk_mv(gxy, tc, ax, ay, gx, gy)
 		while True:
 			if can_harvest():
-				return cur_cycle_idx
-			current_crop = get_entity_type()
-			if current_crop == ENTITY_PUMPKIN:
-				if get_time() >= fert_start_time:
+				return at
+			e = get_entity_type()
+			if e == ENTITY_PUMPKIN:
+				if get_time() >= tf:
 					if num_items(ITEM_FERTILIZER):
 						use_item(ITEM_FERTILIZER)
 			else:
-				replant_status = pk_replant(current_crop, None, None, is_multi_round, initial_pumpkins, max_expected_pumpkins, replant_water_limit, is_small_farm, min_water_stock, get_time() >= fert_start_time)
-				if replant_status < 0:
+				rc = pk_replant(e, None, None, a_pos, p0, pk_hi, w_rep, w_lt16, wwg, get_time() >= tf)
+				if rc < 0:
 					return -1
-				if replant_status == 0:
-					return cur_cycle_idx
-	return cur_cycle_idx
-
-
-def pumpkin_round(pumpkin_goal):
+				if rc == 0:
+					return at
+	return at
+def pumpkin_round(goal):
 	global PUMPKIN_TO_CACTUS_ARGS
 	global PUMPKIN_TO_CACTUS_12X12_ARGS
 	global SUNFLOWER_PREBUILT_ROUND
@@ -8894,104 +8906,66 @@ def pumpkin_round(pumpkin_goal):
 	global LAST_CACTUS_16X16_TIME
 	# every drone returns once its columns have grown, so the field is one pumpkin by then
 	mz_hclr()
-	farm_size = get_world_size()
-	total_drones = min(max_drones(), farm_size * farm_size)
-	if total_drones == 2:
+	n = get_world_size()
+	d = min(max_drones(), n * n)
+	if d == 2:
 		pk_tab(0)
-	elif total_drones == 4:
-		if farm_size == 8:
+	elif d == 4:
+		if n == 8:
 			pk_tab(1)
 		else:
 			pk_tab(2)
-	elif farm_size == 16:
+	elif n == 16:
+		sun_get_dxt2(16)
 		pk_tab(1)
 	else:
 		pk_tab(3)
-	chained_rounds = 0
-	if total_drones >= 2 and farm_size >= 6:
-		# several rounds with the same drones: drone 0 harvests once the field has merged and
-		# the others replant as soon as their cells are cut
-		yield_per_round = farm_size * farm_size * 6 * lvl_mult(UNLOCK_PUMPKINS)
-		replant_factor = PUMPKIN_CARROT_MULTIPLIER
-		if farm_size >= 16:
-			replant_factor = 0.92
-		elif farm_size == 8 and total_drones == 4:
-			replant_factor = 1.26
-		elif farm_size == 8 and total_drones == 2:
-			replant_factor = 1.26
-		elif farm_size == 6:
-			replant_factor = 1.50
-		chained_rounds = (pumpkin_goal - num_items(ITEM_PUMPKIN) + yield_per_round - 1) // yield_per_round
-		affordable_rounds = (num_items(ITEM_CARROT) + PUMPKIN_EXTRA_CARROT_CREDIT) // (farm_size * farm_size * get_cost(ENTITY_PUMPKIN)[ITEM_CARROT] * replant_factor)
-		if affordable_rounds < chained_rounds:
-			chained_rounds = affordable_rounds
+	r = 0
+	if d >= 2 and n >= 6:
+	 # several rounds with the same drones: drone 0 harvests once the field has merged and
+	 # the others replant as soon as their cells are cut
+		per = n * n * 6 * lvl_mult(UNLOCK_PUMPKINS)
+		pc = PUMPKIN_CARROT_MULTIPLIER
+		if n >= 16:
+			pc = 0.92
+		elif n == 8 and d == 4:
+			pc = 1.26
+		elif n == 8 and d == 2:
+			pc = 1.26
+		elif n == 6:
+			pc = 1.50
+		r = (goal - num_items(ITEM_PUMPKIN) + per - 1) // per
+		rc = (num_items(ITEM_CARROT) + PUMPKIN_EXTRA_CARROT_CREDIT) // (n * n * get_cost(ENTITY_PUMPKIN)[ITEM_CARROT] * pc)
+		if rc < r:
+			r = rc
 			PUMPKIN_TO_CACTUS_ARGS = None
 			PUMPKIN_TO_CACTUS_12X12_ARGS = None
-	if chained_rounds < 2:
+	if r < 2:
 		PUMPKIN_TO_CACTUS_ARGS = None
 		PUMPKIN_TO_CACTUS_12X12_ARGS = None
-	if chained_rounds >= 2:
-		fan(pk_job, 0, total_drones, total_drones, chained_rounds)
+	if r >= 2:
+		fan(pk_job, 0, d, d, r)
 	else:
-		fan(pk_job, 0, total_drones, total_drones, 0)
+		fan(pk_job, 0, d, d, 0)
 	if PUMPKIN_TO_CACTUS_12X12_ARGS == 0:
 		if get_entity_type() != ENTITY_CACTUS:
-			go_n(0, 0, farm_size)
+			go_n(0, 0, n)
 		harvest()
 		LAST_CACTUS_12X12_TIME = get_time()
 	elif PUMPKIN_TO_CACTUS_ARGS == 0:
-		# the cactus rounds ran on in pk_job: their last harvest, once every drone is back
+	 # the cactus rounds ran on in pk_job: their last harvest, once every drone is back
 		if get_entity_type() != ENTITY_CACTUS:
-			go_n(0, 0, farm_size)
+			go_n(0, 0, n)
 		harvest()
 		LAST_CACTUS_16X16_TIME = get_time()
 	elif get_entity_type() == ENTITY_PUMPKIN:
-		pumpkins_before_harvest = num_items(ITEM_PUMPKIN)
+		p0 = num_items(ITEM_PUMPKIN)
 		harvest()
-		if farm_size == 16 and num_items(ITEM_PUMPKIN) - pumpkins_before_harvest >= 10000:
+		if n == 16 and num_items(ITEM_PUMPKIN) - p0 >= 10000:
 			LAST_CACTUS_16X16_TIME = get_time()
-		elif farm_size == 12 and num_items(ITEM_PUMPKIN) - pumpkins_before_harvest >= 5000:
+		elif n == 12 and num_items(ITEM_PUMPKIN) - p0 >= 5000:
 			global LAST_CACTUS_12X12_TIME
 			LAST_CACTUS_12X12_TIME = get_time()
-
-
-
-
-# ---- cactus ------------------------------------------------------------------------------------
-# Entry point: cactus_round(weird). weird=True makes the cactus weird as they are planted (each
-# drone tracks its cactus' weird flags through its swaps, see bd_job).
-# The field is not sorted whole. Cactus go on 2-wide antidiagonal bands (cells with x + y = s or
-# s + 1) separated by an empty diagonal, the bands joined into one snake by a connector cell in
-# each empty diagonal, at the field edge. A band cell's band neighbours all lie on the other
-# diagonal of its band, so a cell on s is "pure low" (it only has to be no bigger than its
-# neighbours) and one on s + 1 "pure high": swapping an out-of-order pair of pure cells moves both
-# values the safe way and never breaks another pair, so each edge is fixed once, by one
-# compare-and-swap. Only the connectors and the cells next to them are "mixed" (smaller and bigger
-# neighbours both), a chain over five diagonals that is settled with a short work list. The harvest
-# pops the whole snake: about 45% of the cells (97 on 12x12, 172 on 16x16) for 45% of a full
-# field's yield, in a quarter of the time a full sort takes.
-# Every drone takes a stretch of the snake: it walks there, plants it forwards fixing each cell
-# against the ones before it, then walks back over the last part of the stretch fixing it while
-# the cactus grow (the 1 s growth wait is otherwise idle). Where two stretches meet, the earlier
-# drone fixes the shared edge once it has planted its last cell. BD_CUTS holds stretches and walk
-# backs planned offline for the field sizes and drone counts the run uses (a cost model of
-# travel, planting, fixes and connectors, fitted to the simulator, in bd_cuts); any other size cuts the snake
-# evenly, away from the connectors, and fixes everything while planting.
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 def bd_cells_n():
 	if get_world_size() == 12 and drones() == 4:
 		return CACTUS_12X12_TILE_COUNT
@@ -9010,18 +8984,10 @@ def bd_cells_n():
 			cactus_tile_count -= 1
 		empty_diagonal_sum += 4
 	return cactus_tile_count
-
-
-
-
-
-
-# ---- m3 unified 3-wide cactus engine v22 (m3_v22_orig.py) ----
 ENTITY_CACTUS = Entities.Cactus
 CACTUS_12X12_TILE_COUNT = 111
 LAST_CACTUS_12X12_TIME = -99.0
 LAST_CACTUS_16X16_TIME = -99.0
-
 def b3_mk_fj(tile_count, encoded_layout, world_size):
 	hex_to_int = HEX_CHAR_TO_INT
 	char_to_dir = DIR_CHAR_TO_DIRECTION
@@ -9080,58 +9046,57 @@ def b3_mk_fj(tile_count, encoded_layout, world_size):
 		step_distances.append(dist_row)
 		step_paths.append(path_row)
 	return (smaller_neighbor_1, smaller_neighbor_2, dir_to_smaller_1, dir_to_smaller_2, smaller_neighbor_count, larger_neighbor_1, larger_neighbor_2, dir_to_larger_1, dir_to_larger_2, larger_neighbor_count, step_distances, has_external_neighbor, step_paths)
-
-def b3_d12(drone_index, field_already_tilled):
-	steps_west_south = (West, South)
-	steps_west_south_2 = (West, South, South)
-	steps_west_south_3 = (West, South, South, South)
-	steps_west_2_south = (West, West, South)
-	steps_west_2_south_2 = (West, West, South, South)
-	steps_west_3_south = (West, West, West, South)
-	steps_west_north = (West, North)
-	steps_west_north_2 = (West, North, North)
-	steps_west_2_north = (West, West, North)
-	steps_west_2_north_2 = (West, West, North, North)
-	steps_east_north = (East, North)
-	steps_east_north_2 = (East, North, North)
-	steps_east_north_3 = (East, North, North, North)
-	steps_east_2_north = (East, East, North)
-	steps_east_2_north_2 = (East, East, North, North)
-	steps_east_3_north = (East, East, East, North)
-	steps_east_south = (East, South)
-	steps_east_south_2 = (East, South, South)
-	steps_east_2_south = (East, East, South)
-	steps_east_2_south_2 = (East, East, South, South)
-	zone6_dist_matrix = ((0, 1, 2, 3, 4, 4), (1, 0, 1, 2, 3, 3), (2, 1, 0, 1, 2, 2), (3, 2, 1, 0, 1, 1), (4, 3, 2, 1, 0, 2), (4, 3, 2, 1, 2, 0))
-	zone6_boundary_flags = (True, False, False, False, True, True)
-	eight_south_dirs = (South, South, South, South, South, South, South, South)
-	eight_north_dirs = (North, North, North, North, North, North, North, North)
-	if drone_index == 0:
-		sort_zones = (((6, 2, 3, 4, 8), (1, 2, 3, 4, 8), (South, West, South, South, South), (West, West, South, South, South), (2, 1, 1, 1, 1), (5, 0, 1, 2, 3), (5, 0, 1, 2, 7), (East, East, East, North, North), (East, East, East, North, East), (1, 1, 1, 1, 2), ((0, 1, 2, 3, 4), (1, 0, 1, 2, 3), (2, 1, 0, 1, 2), (3, 2, 1, 0, 1), (4, 3, 2, 1, 0)), (True, False, False, False, True), (((), STEPS_WEST_1, STEPS_WEST_2, steps_west_2_south, steps_west_2_south_2), (STEPS_EAST_1, (), STEPS_WEST_1, steps_west_south, steps_west_south_2), (STEPS_EAST_2, STEPS_EAST_1, (), STEPS_SOUTH_1, STEPS_SOUTH_2), (steps_east_2_north, steps_east_north, STEPS_NORTH_1, (), STEPS_SOUTH_1), (steps_east_2_north_2, steps_east_north_2, STEPS_NORTH_2, STEPS_NORTH_1, ()))), ((7, 2, 3, 5, 8, 10), (1, 2, 3, 4, 9, 8), (South, West, West, South, South, South), (West, West, West, West, West, West), (2, 1, 1, 2, 2, 2), (6, 0, 1, 2, 3, 3), (6, 0, 1, 2, 3, 3), (East, East, East, East, East, North), (East, East, East, East, East, North), (1, 1, 1, 1, 1, 1), zone6_dist_matrix, zone6_boundary_flags, (((), STEPS_WEST_1, STEPS_WEST_2, STEPS_WEST_3, STEPS_WEST_4, steps_west_3_south), (STEPS_EAST_1, (), STEPS_WEST_1, STEPS_WEST_2, STEPS_WEST_3, steps_west_2_south), (STEPS_EAST_2, STEPS_EAST_1, (), STEPS_WEST_1, STEPS_WEST_2, steps_west_south), (STEPS_EAST_3, STEPS_EAST_2, STEPS_EAST_1, (), STEPS_WEST_1, STEPS_SOUTH_1), (STEPS_EAST_4, STEPS_EAST_3, STEPS_EAST_2, STEPS_EAST_1, (), steps_east_south), (steps_east_3_north, steps_east_2_north, steps_east_north, STEPS_NORTH_1, steps_west_north, ()))))
-		full_weird_route = (1, 11, (STEPS_NORTH_1,))
-		safe_cactus_x = 7
-		safe_cactus_y = 10
-	elif drone_index == 1:
-		sort_zones = (((7, 0, 1, 2, 3, 3), (7, 0, 1, 2, 3, 3), (West, West, West, West, South, West), (West, West, West, West, South, West), (1, 1, 1, 1, 1, 1), (6, 2, 3, 4, 8, 9), (1, 2, 3, 5, 9, 10), (North, East, East, North, North, North), (East, East, East, East, East, East), (2, 1, 1, 2, 2, 2), zone6_dist_matrix, zone6_boundary_flags, (((), STEPS_EAST_1, STEPS_EAST_2, STEPS_EAST_3, steps_east_3_north, STEPS_EAST_4), (STEPS_WEST_1, (), STEPS_EAST_1, STEPS_EAST_2, steps_east_2_north, STEPS_EAST_3), (STEPS_WEST_2, STEPS_WEST_1, (), STEPS_EAST_1, steps_east_north, STEPS_EAST_2), (STEPS_WEST_3, STEPS_WEST_2, STEPS_WEST_1, (), STEPS_NORTH_1, STEPS_EAST_1), (steps_west_3_south, steps_west_2_south, steps_west_south, STEPS_SOUTH_1, (), steps_east_south), (STEPS_WEST_4, STEPS_WEST_3, STEPS_WEST_2, STEPS_WEST_1, steps_west_north, ()))),)
-		full_weird_route = (3, 2, ())
-		safe_cactus_x = 9
-		safe_cactus_y = 0
-	elif drone_index == 2:
-		sort_zones = (((4, 12, 3, 5, 5, 6, 7, 14), (4, 3, 4, 5, 5, 6, 7, 14), (South, South, South, West, South, South, South, South), (South, West, West, West, South, South, South, South), (1, 2, 2, 1, 1, 1, 1, 1), (8, 10, 9, 2, 0, 4, 5, 6), (9, 11, 10, 1, 2, 3, 5, 13), eight_north_dirs, (East, East, East, East, East, East, North, East), (2, 2, 2, 2, 2, 2, 1, 2), ((0, 4, 2, 3, 1, 2, 3, 4), (4, 0, 2, 1, 3, 2, 3, 4), (2, 2, 0, 1, 1, 2, 3, 4), (3, 1, 1, 0, 2, 1, 2, 3), (1, 3, 1, 2, 0, 1, 2, 3), (2, 2, 2, 1, 1, 0, 1, 2), (3, 3, 3, 2, 2, 1, 0, 1), (4, 4, 4, 3, 3, 2, 1, 0)), (True, True, True, False, False, False, False, True), (((), steps_east_2_south_2, steps_east_south, steps_east_south_2, STEPS_SOUTH_1, STEPS_SOUTH_2, STEPS_SOUTH_3, STEPS_SOUTH_4), (steps_west_2_north_2, (), steps_west_north, STEPS_WEST_1, steps_west_2_north, STEPS_WEST_2, steps_west_2_south, steps_west_2_south_2), (steps_west_north, steps_east_south, (), STEPS_SOUTH_1, STEPS_WEST_1, steps_west_south, steps_west_south_2, steps_west_south_3), (steps_west_north_2, STEPS_EAST_1, STEPS_NORTH_1, (), steps_west_north, STEPS_WEST_1, steps_west_south, steps_west_south_2), (STEPS_NORTH_1, steps_east_2_south, STEPS_EAST_1, steps_east_south, (), STEPS_SOUTH_1, STEPS_SOUTH_2, STEPS_SOUTH_3), (STEPS_NORTH_2, STEPS_EAST_2, steps_east_north, STEPS_EAST_1, STEPS_NORTH_1, (), STEPS_SOUTH_1, STEPS_SOUTH_2), (STEPS_NORTH_3, steps_east_2_north, steps_east_north_2, steps_east_north, STEPS_NORTH_2, STEPS_NORTH_1, (), STEPS_SOUTH_1), (STEPS_NORTH_4, steps_east_2_north_2, steps_east_north_3, steps_east_north_2, STEPS_NORTH_3, STEPS_NORTH_2, STEPS_NORTH_1, ()))),)
-		full_weird_route = (1, 4, (STEPS_NORTH_4, steps_east_2_north_2))
-		safe_cactus_x = 0
-		safe_cactus_y = 1
+def b3_d12(i, cl0):
+	if i == 1:
+		fjs = None
+		if not cl0:
+			fjs = (b3_mk_fj(6, '701233701233WWWWSWWWWWSW11111162348912359aNEENNNEEEEEE211222445464747584100011', 12),)
+		wf = (3, 2, ())
+		sx = 9
+		sy = 0
 	else:
-		sort_zones = (((1, 2, 5, 11, 7, 6, 13, 14), (9, 2, 4, 12, 3, 7, 14, 11), eight_south_dirs, (West, South, West, West, West, West, West, West), (2, 1, 2, 2, 2, 2, 2, 2), (8, 0, 1, 10, 2, 2, 5, 4), (8, 0, 1, 4, 2, 2, 5, 5), (North, North, North, North, East, North, North, North), (North, North, North, East, East, North, North, East), (1, 1, 1, 2, 1, 1, 1, 2), ((0, 1, 2, 4, 3, 3, 4, 4), (1, 0, 1, 3, 2, 2, 3, 3), (2, 1, 0, 2, 1, 1, 2, 2), (4, 3, 2, 0, 1, 3, 4, 2), (3, 2, 1, 1, 0, 2, 3, 1), (3, 2, 1, 3, 2, 0, 1, 1), (4, 3, 2, 4, 3, 1, 0, 2), (4, 3, 2, 2, 1, 1, 2, 0)), (True, False, False, True, False, False, True, True), (((), STEPS_SOUTH_1, STEPS_SOUTH_2, steps_west_2_south_2, steps_west_south_2, STEPS_SOUTH_3, STEPS_SOUTH_4, steps_west_south_3), (STEPS_NORTH_1, (), STEPS_SOUTH_1, steps_west_2_south, steps_west_south, STEPS_SOUTH_2, STEPS_SOUTH_3, steps_west_south_2), (STEPS_NORTH_2, STEPS_NORTH_1, (), STEPS_WEST_2, STEPS_WEST_1, STEPS_SOUTH_1, STEPS_SOUTH_2, steps_west_south), (steps_east_2_north_2, steps_east_2_north, STEPS_EAST_2, (), STEPS_EAST_1, steps_east_2_south, steps_east_2_south_2, steps_east_south), (steps_east_north_2, steps_east_north, STEPS_EAST_1, STEPS_WEST_1, (), steps_east_south, steps_east_south_2, STEPS_SOUTH_1), (STEPS_NORTH_3, STEPS_NORTH_2, STEPS_NORTH_1, steps_west_2_north, steps_west_north, (), STEPS_SOUTH_1, STEPS_WEST_1), (STEPS_NORTH_4, STEPS_NORTH_3, STEPS_NORTH_2, steps_west_2_north_2, steps_west_north_2, STEPS_NORTH_1, (), steps_west_north), (steps_east_north_3, steps_east_north_2, steps_east_north, steps_west_north, STEPS_NORTH_1, STEPS_EAST_1, steps_east_south, ()))),)
-		full_weird_route = (8, 5, ())
-		safe_cactus_x = 10
-		safe_cactus_y = 3
-	if field_already_tilled:
-		return (None, None, None, sort_zones, safe_cactus_x, safe_cactus_y, full_weird_route, full_weird_route)
-	plant_start_x, plant_start_y, encoded_plant_moves, encoded_mid_stops, zone_headers = ((1, 1, 'SS,E,N,W,W,S,W,S,E,S,W,WN,N,W,W,W,WW,E,S,E,S,E,E,WS', '891011;981111ES;ba0111EENN;101110EENN', ((2, 11, 9, 5), (10, 11, 11, 6))), (7, 3, 'W,S,E,E,S,E,S,E,WW,W,W,WW,E,N,W,W,N,E,NN,ES,N,E,WN,W,W,N,E,WW,EN', '451111;541111ES;631111ES;721110ES;321111WWWW;411111ES', ((5, 0, 11, 6),)), (0, 1, 'N,EE,EN,W,N,WW,S,E,N,N,W,N,EN,E,N,WW,E,N,EN,EN,S,E,SS,EN,W,W', '491111;3a1111WN;181111WWSS;271111ES;361111ES', ((0, 5, 15, 8),)), (11, 1, 'WN,E,N,W,W,N,N,W,N,W,N,W,W,N,E,SS,ES,ES,EE,E,N,N,W,N,W,N,E,ES', 'a71111;671111WWWW;581111WN;761111EESS;851111ES', ((11, 6, 15, 8),)))[drone_index]
-	plant_move_groups, mid_sort_stops = b3_dec(encoded_plant_moves, encoded_mid_stops)
-	return ((plant_start_x, plant_start_y, plant_move_groups), mid_sort_stops, zone_headers, sort_zones, safe_cactus_x, safe_cactus_y, full_weird_route, full_weird_route)
-# a cactus pre-round route: moves between plant stops (',') and the mid stops (6 chars + moves, ';')
+		ws1 = (West, South)
+		ws2 = (West, South, South)
+		ws3 = (West, South, South, South)
+		w2s = (West, West, South)
+		w2s2 = (West, West, South, South)
+		wn1 = (West, North)
+		wn2 = (West, North, North)
+		w2n = (West, West, North)
+		w2n2 = (West, West, North, North)
+		en1 = (East, North)
+		en2 = (East, North, North)
+		en3 = (East, North, North, North)
+		e2n = (East, East, North)
+		e2n2 = (East, East, North, North)
+		es1 = (East, South)
+		es2 = (East, South, South)
+		e2s = (East, East, South)
+		e2s2 = (East, East, South, South)
+		if i == 0:
+			fj0 = ((6, 2, 3, 4, 8), (1, 2, 3, 4, 8), (South, West, South, South, South), (West, West, South, South, South), (2, 1, 1, 1, 1), (5, 0, 1, 2, 3), (5, 0, 1, 2, 7), (East, East, East, North, North), (East, East, East, North, East), (1, 1, 1, 1, 2), ((0, 1, 2, 3, 4), (1, 0, 1, 2, 3), (2, 1, 0, 1, 2), (3, 2, 1, 0, 1), (4, 3, 2, 1, 0)), (True, False, False, False, True), (((), STEPS_WEST_1, STEPS_WEST_2, w2s, w2s2), (STEPS_EAST_1, (), STEPS_WEST_1, ws1, ws2), (STEPS_EAST_2, STEPS_EAST_1, (), STEPS_SOUTH_1, STEPS_SOUTH_2), (e2n, en1, STEPS_NORTH_1, (), STEPS_SOUTH_1), (e2n2, en2, STEPS_NORTH_2, STEPS_NORTH_1, ())))
+			if cl0:
+				fjs = (fj0,)
+			else:
+				fjs = (fj0, b3_mk_fj(6, '72358a123498SWWSSSWWWWWW211222601233601233EEEEENEEEEEN111111443424140413100011', 12))
+			wf = (1, 11, (STEPS_NORTH_1,))
+			sx = 7
+			sy = 10
+		elif i == 2:
+			fjs = (((4, 12, 3, 5, 5, 6, 7, 14), (4, 3, 4, 5, 5, 6, 7, 14), (South, South, South, West, South, South, South, South), (South, West, West, West, South, South, South, South), (1, 2, 2, 1, 1, 1, 1, 1), (8, 10, 9, 2, 0, 4, 5, 6), (9, 11, 10, 1, 2, 3, 5, 13), (North, North, North, North, North, North, North, North), (East, East, East, East, East, East, North, East), (2, 2, 2, 2, 2, 2, 1, 2), ((0, 4, 2, 3, 1, 2, 3, 4), (4, 0, 2, 1, 3, 2, 3, 4), (2, 2, 0, 1, 1, 2, 3, 4), (3, 1, 1, 0, 2, 1, 2, 3), (1, 3, 1, 2, 0, 1, 2, 3), (2, 2, 2, 1, 1, 0, 1, 2), (3, 3, 3, 2, 2, 1, 0, 1), (4, 4, 4, 3, 3, 2, 1, 0)), (True, True, True, False, False, False, False, True), (((), e2s2, es1, es2, STEPS_SOUTH_1, STEPS_SOUTH_2, STEPS_SOUTH_3, STEPS_SOUTH_4), (w2n2, (), wn1, STEPS_WEST_1, w2n, STEPS_WEST_2, w2s, w2s2), (wn1, es1, (), STEPS_SOUTH_1, STEPS_WEST_1, ws1, ws2, ws3), (wn2, STEPS_EAST_1, STEPS_NORTH_1, (), wn1, STEPS_WEST_1, ws1, ws2), (STEPS_NORTH_1, e2s, STEPS_EAST_1, es1, (), STEPS_SOUTH_1, STEPS_SOUTH_2, STEPS_SOUTH_3), (STEPS_NORTH_2, STEPS_EAST_2, en1, STEPS_EAST_1, STEPS_NORTH_1, (), STEPS_SOUTH_1, STEPS_SOUTH_2), (STEPS_NORTH_3, e2n, en2, en1, STEPS_NORTH_2, STEPS_NORTH_1, (), STEPS_SOUTH_1), (STEPS_NORTH_4, e2n2, en3, en2, STEPS_NORTH_3, STEPS_NORTH_2, STEPS_NORTH_1, ()))),)
+			wf = (1, 4, (STEPS_NORTH_4, e2n2))
+			sx = 0
+			sy = 1
+		else:
+			fjs = (((1, 2, 5, 11, 7, 6, 13, 14), (9, 2, 4, 12, 3, 7, 14, 11), (South, South, South, South, South, South, South, South), (West, South, West, West, West, West, West, West), (2, 1, 2, 2, 2, 2, 2, 2), (8, 0, 1, 10, 2, 2, 5, 4), (8, 0, 1, 4, 2, 2, 5, 5), (North, North, North, North, East, North, North, North), (North, North, North, East, East, North, North, East), (1, 1, 1, 2, 1, 1, 1, 2), ((0, 1, 2, 4, 3, 3, 4, 4), (1, 0, 1, 3, 2, 2, 3, 3), (2, 1, 0, 2, 1, 1, 2, 2), (4, 3, 2, 0, 1, 3, 4, 2), (3, 2, 1, 1, 0, 2, 3, 1), (3, 2, 1, 3, 2, 0, 1, 1), (4, 3, 2, 4, 3, 1, 0, 2), (4, 3, 2, 2, 1, 1, 2, 0)), (True, False, False, True, False, False, True, True), (((), STEPS_SOUTH_1, STEPS_SOUTH_2, w2s2, ws2, STEPS_SOUTH_3, STEPS_SOUTH_4, ws3), (STEPS_NORTH_1, (), STEPS_SOUTH_1, w2s, ws1, STEPS_SOUTH_2, STEPS_SOUTH_3, ws2), (STEPS_NORTH_2, STEPS_NORTH_1, (), STEPS_WEST_2, STEPS_WEST_1, STEPS_SOUTH_1, STEPS_SOUTH_2, ws1), (e2n2, e2n, STEPS_EAST_2, (), STEPS_EAST_1, e2s, e2s2, es1), (en2, en1, STEPS_EAST_1, STEPS_WEST_1, (), es1, es2, STEPS_SOUTH_1), (STEPS_NORTH_3, STEPS_NORTH_2, STEPS_NORTH_1, w2n, wn1, (), STEPS_SOUTH_1, STEPS_WEST_1), (STEPS_NORTH_4, STEPS_NORTH_3, STEPS_NORTH_2, w2n2, wn2, STEPS_NORTH_1, (), wn1), (en3, en2, en1, wn1, STEPS_NORTH_1, STEPS_EAST_1, es1, ()))),)
+			wf = (8, 5, ())
+			sx = 10
+			sy = 3
+	if cl0:
+		return (None, None, None, fjs, sx, sy, wf, wf)
+	ax, ay, acs, ms, jm = ((1, 1, 'SS,E,N,W,W,S,W,S,E,S,W,WN,N,W,W,W,WW,E,S,E,S,E,E,WS', '891011;981111ES;ba0111EENN;101110EENN', ((2, 11, 9, 5), (10, 11, 11, 6))), (7, 3, 'W,S,E,E,S,E,S,E,WW,W,W,WW,E,N,W,W,N,E,NN,ES,N,E,WN,W,W,N,E,WW,EN', '451111;541111ES;631111ES;721110ES;321111WWWW;411111ES', ((5, 0, 11, 6),)), (0, 1, 'N,EE,EN,W,N,WW,S,E,N,N,W,N,EN,E,N,WW,E,N,EN,EN,S,E,SS,EN,W,W', '491111;3a1111WN;181111WWSS;271111ES;361111ES', ((0, 5, 15, 8),)), (11, 1, 'WN,E,N,W,W,N,N,W,N,W,N,W,W,N,E,SS,ES,ES,EE,E,N,N,W,N,W,N,E,ES', 'a71111;671111WWWW;581111WN;761111EESS;851111ES', ((11, 6, 15, 8),)))[i]
+	ac_l, mids = b3_dec(acs, ms)
+	return ((ax, ay, ac_l), mids, jm, fjs, sx, sy, wf, wf)
 def b3_dec(encoded_plant_moves, encoded_mid_stops):
 	char_to_dir = DIR_CHAR_TO_DIRECTION
 	hex_to_int = HEX_CHAR_TO_INT
@@ -9166,7 +9131,6 @@ def b3_r0_16(drone_index):
 	plant_start_x, plant_start_y, encoded_plant_moves, encoded_mid_stops, zone_header = ((14, 10, 'N,E,NN,N,N,WS,WS,W,S,E,E,WS', 'dc1111;cd1011WN;eb1111EESS;fe0111ENNN', None), (4, 1, 'E,WS,WW,W,W,EN,ENN,E,WS,E,E,WS', '321111;231101WN;411111EESS;101110WWWS;c11111WWWWWN', None), (1, 9, 'WS,E,E,WS,E,E,WS,E,E,WS,E,E,WS,E', '541111;451111WN;361111WN;271111WN;181111WN', None), (2, 11, 'E,WS,E,E,WS,E,E,WS,E,E,WS,E,E,WS', '671111;581111WN;491111WN;3a1111WN;2b1101WN', None), (11, 1, 'NE,W,W,NE,W,W,NE,W,W,NE,W,W,NE,W', '761111;851111ES;941111ES;a31111ES;b21111ES', None), (4, 13, 'E,WS,E,E,WS,E,E,WS,E,E,WS,E,E,WS', '891111;7a1111WN;6b1111WN;5c1111WN;4d1011WN', None), (13, 3, 'NE,WW,E,N,WW,E,N,WW,E,N,WW,E,N,W', '981111;a71111ES;b61111ES;c51111ES;d41111ES', None), (9, 13, 'WS,E,E,WS,E,E,WS,E,E,WS,E,E,WS,E', 'd80111;c91111WN;ba1111WN;ab1111WN;9c1111WN', None), (8, 13, 'W,EN,W,W,EN,NNN,W,EN,W,W,EN', '631111;721110ES;7e1111SSSS;8d1111ES', None), (0, 6, 'S,E,S,E,WW,S,S,S', '', (0, 1, 11, 6)), (10, 0, 'W,N,W,N,SS,W,W,W', '', (5, 0, 11, 6)), (0, 14, 'S,E,S,E,WW,S,S,S', '', (0, 9, 11, 6)), (14, 3, 'E,S,W,ES,S,W,W,WN,E,WS', 'e31111', (15, 2, 9, 5)), (1, 15, 'E,S,E,S,NN,E,E,E', '', (6, 15, 11, 6)), (15, 5, 'N,W,N,W,EE,N,N,N', '', (15, 10, 11, 6)), (9, 15, 'E,S,E,S,NN,E,E,E', '', (14, 15, 11, 6)))[drone_index]
 	plant_move_groups, mid_sort_stops = b3_dec(encoded_plant_moves, encoded_mid_stops)
 	return ((plant_start_x, plant_start_y, plant_move_groups), mid_sort_stops, zone_header)
-
 def b3_wc_16(drone_index):
 	hex_to_int = HEX_CHAR_TO_INT
 	encoded_coords = ('dcfd', '3220', '183644', '3a58', '7694a2', '5c7a', '98b6c4', '9cbac8', '637e', '01042415', '50808291', '0c0a2c1d', 'c1e3e0f1', '2f3d5f', 'e7faf5', 'afefbd')[drone_index]
@@ -9176,7 +9140,6 @@ def b3_wc_16(drone_index):
 		weird_tiles.append((hex_to_int[encoded_coords[char_idx]], hex_to_int[encoded_coords[char_idx + 1]]))
 		char_idx += 2
 	return weird_tiles
-
 def b3_fj16(zone_type):
 	tile_count, encoded_layout = ((6, '701233701233SSSSWSSSSSWS11111112358a623498NNNNNNENNEEE211222444546475748'), (6, '701233701233WWWWSWWWWWSW11111162348912359aNEENNNEEEEEE211222445464747584'), (5, '1234862348SSWWWWSWWW211115012750123NNNENNNNEE111124443423222'), (6, '72358a123498SWWSSSWWWWWW211222601233601233EEEEENEEEEEN111111443424140413'), (6, '12348972359aSSSSSSWSSWWW211222601233601233NNNNNENNNNNE111111444342414031'))[zone_type]
 	return b3_mk_fj(tile_count, encoded_layout, 16)
@@ -9185,13 +9148,11 @@ def b3_gtc(grow_seconds, latest_ready_time):
 	if ready_time > latest_ready_time:
 		return ready_time
 	return latest_ready_time
-
 def b3_gt1(water_level, latest_ready_time):
 	ready_time = get_time() + 0.2631578947368421 / (0.2631578947368421 + water_level)
 	if ready_time > latest_ready_time:
 		return ready_time
 	return latest_ready_time
-
 def b3_gt(water_level, min_water_level, latest_ready_time):
 	if water_level < min_water_level:
 		min_water_level = water_level
@@ -9199,7 +9160,6 @@ def b3_gt(water_level, min_water_level, latest_ready_time):
 	if ready_time > latest_ready_time:
 		return ready_time
 	return latest_ready_time
-
 def b3_pk_gt(should_track_water, target_water, min_water_level, latest_ready_time):
 	if should_track_water:
 		water_level = get_water()
@@ -9215,140 +9175,120 @@ def b3_pk_gt(should_track_water, target_water, min_water_level, latest_ready_tim
 	if ready_time > latest_ready_time:
 		return ready_time
 	return latest_ready_time
-
-def b3_pk(step_count, latest_ready_time, can_water, is_first_round, dir_toward_larger, dir_toward_smaller, step_back_dir):
-	cactus_entity = ENTITY_CACTUS
-	water_item = ITEM_WATER
-	finish_step_mode = 0
-	if step_count > 20:
-		step_count -= 20
-		finish_step_mode = 2
-	elif step_count > 10:
-		step_count -= 10
-		finish_step_mode = 1
-		if dir_toward_larger == East:
-			reverse_larger_dir = West
+def b3_pk_wm(need_w, wm):
+	if need_w:
+		w = get_water()
+		if w < wm:
+			return w
+	return wm
+def b3_pk_mv(last, end_m, d1, d2):
+	if not last or end_m == 2:
+		move(d1)
+	elif end_m == 1:
+		move(d2)
+def b3_pk(cnt, gt, can_wat, is_r0, d_hi, d_lo, d_bk):
+	e_cac = ENTITY_CACTUS
+	i_wat = ITEM_WATER
+	end_m = 0
+	d_hb = d_lo
+	if cnt > 20:
+		cnt -= 20
+		end_m = 2
+	elif cnt > 10:
+		cnt -= 10
+		end_m = 1
+		if d_hi == East:
+			d_hb = West
 		else:
-			reverse_larger_dir = South
-	has_pending_mid = False
-	min_water_level = 0.0
-	base_water_target = 0.0
-	if is_first_round:
-		if can_water:
-			base_water_target = 0.14
-	last_step_idx = step_count - 1
-	second_last_idx = step_count - 2
-	third_last_idx = step_count - 3
-	for step_idx in range(step_count):
-		is_last_step = step_idx == last_step_idx
-		should_track_water = is_first_round or step_count > 5 or step_idx >= third_last_idx
-		target_water = base_water_target
-		if should_track_water:
-			if can_water:
-				if is_last_step or (step_count <= 5 and step_idx >= second_last_idx):
-					water_stock = num_items(water_item)
-					if is_last_step:
-						if water_stock >= 15:
-							target_water = 0.55
-						elif step_count == 2 and water_stock >= 4:
-							target_water = 0.55
-						elif water_stock >= 3:
-							target_water = 0.25
-					elif step_count == 2:
-						if water_stock >= 3:
-							target_water = 0.35
-					elif water_stock >= 20:
-						target_water = 0.28
-		plant(cactus_entity)
-		if should_track_water:
-			water_level = get_water()
-			if target_water > 0.0:
-				if water_level < target_water:
-					if num_items(water_item) >= 1:
-						use_item(water_item)
-						water_level = get_water()
-			min_water_level = water_level
-		cactus_size = measure()
-		if has_pending_mid:
-			if cactus_size <= 3:
-				swap(dir_toward_smaller)
-				plant(cactus_entity)
-				if should_track_water:
-					water_level = get_water()
-					if water_level < min_water_level:
-						min_water_level = water_level
-				swap(step_back_dir)
-				plant(cactus_entity)
-				if should_track_water:
-					water_level = get_water()
-					if water_level < min_water_level:
-						min_water_level = water_level
-				has_pending_mid = False
-				move(dir_toward_larger)
-				plant(cactus_entity)
-				latest_ready_time = b3_pk_gt(should_track_water, target_water, min_water_level, latest_ready_time)
-				if not is_last_step:
-					move(dir_toward_smaller)
-				elif finish_step_mode == 1:
-					move(reverse_larger_dir)
-				elif finish_step_mode == 2:
-					move(dir_toward_smaller)
+			d_hb = South
+	pd = False
+	wm = 0.0
+	wt0 = 0.0
+	if is_r0:
+		if can_wat:
+			wt0 = 0.14
+	cm1 = cnt - 1
+	cm2 = cnt - 2
+	cm3 = cnt - 3
+	for s in range(cnt):
+		last = s == cm1
+		need_w = is_r0 or cnt > 5 or s >= cm3
+		wt = wt0
+		if need_w:
+			if can_wat:
+				if last or (cnt <= 5 and s >= cm2):
+					st = num_items(i_wat)
+					if last:
+						if st >= 15:
+							wt = 0.55
+						elif cnt == 2 and st >= 4:
+							wt = 0.55
+						elif st >= 3:
+							wt = 0.25
+					elif cnt == 2:
+						if st >= 3:
+							wt = 0.35
+					elif st >= 20:
+						wt = 0.28
+		plant(e_cac)
+		if need_w:
+			w = get_water()
+			if wt > 0.0:
+				if w < wt:
+					if num_items(i_wat) >= 1:
+						use_item(i_wat)
+						w = get_water()
+			wm = w
+		v = measure()
+		if pd:
+			if v <= 3:
+				swap(d_lo)
+				plant(e_cac)
+				wm = b3_pk_wm(need_w, wm)
+				swap(d_bk)
+				plant(e_cac)
+				wm = b3_pk_wm(need_w, wm)
+				pd = False
+				move(d_hi)
+				plant(e_cac)
+				gt = b3_pk_gt(need_w, wt, wm, gt)
+				b3_pk_mv(last, end_m, d_lo, d_hb)
 				continue
 			else:
-				swap(step_back_dir)
-				plant(cactus_entity)
-				if should_track_water:
-					water_level = get_water()
-					if water_level < min_water_level:
-						min_water_level = water_level
-				cactus_size = measure()
-				has_pending_mid = False
-		if is_last_step:
-			large_threshold = 5
-			small_threshold = 9
+				swap(d_bk)
+				plant(e_cac)
+				wm = b3_pk_wm(need_w, wm)
+				v = measure()
+				pd = False
+		if last:
+			hi_t = 5
+			lo_t = 9
 		else:
-			large_threshold = 6
-			small_threshold = 3
-		if cactus_size >= large_threshold:
-			swap(dir_toward_larger)
-			plant(cactus_entity)
-			if should_track_water:
-				water_level = get_water()
-				if water_level < min_water_level:
-					min_water_level = water_level
-			move(dir_toward_smaller)
-			plant(cactus_entity)
-			latest_ready_time = b3_pk_gt(should_track_water, target_water, min_water_level, latest_ready_time)
-			if not is_last_step:
-				move(dir_toward_larger)
-			elif finish_step_mode == 1:
-				move(step_back_dir)
-			elif finish_step_mode == 2:
-				move(dir_toward_larger)
-		elif cactus_size <= small_threshold:
-			swap(dir_toward_smaller)
-			plant(cactus_entity)
-			if should_track_water:
-				water_level = get_water()
-				if water_level < min_water_level:
-					min_water_level = water_level
-			move(dir_toward_larger)
-			plant(cactus_entity)
-			latest_ready_time = b3_pk_gt(should_track_water, target_water, min_water_level, latest_ready_time)
-			if not is_last_step:
-				move(dir_toward_smaller)
-			elif finish_step_mode == 1:
-				move(reverse_larger_dir)
-			elif finish_step_mode == 2:
-				move(dir_toward_smaller)
+			hi_t = 6
+			lo_t = 3
+		if v >= hi_t:
+			swap(d_hi)
+			plant(e_cac)
+			wm = b3_pk_wm(need_w, wm)
+			move(d_lo)
+			plant(e_cac)
+			gt = b3_pk_gt(need_w, wt, wm, gt)
+			b3_pk_mv(last, end_m, d_hi, d_bk)
+		elif v <= lo_t:
+			swap(d_lo)
+			plant(e_cac)
+			wm = b3_pk_wm(need_w, wm)
+			move(d_hi)
+			plant(e_cac)
+			gt = b3_pk_gt(need_w, wt, wm, gt)
+			b3_pk_mv(last, end_m, d_lo, d_hb)
 		else:
-			move(dir_toward_smaller)
-			plant(cactus_entity)
-			latest_ready_time = b3_pk_gt(should_track_water, target_water, min_water_level, latest_ready_time)
-			move(dir_toward_larger)
-			has_pending_mid = True
-	return latest_ready_time
-
+			move(d_lo)
+			plant(e_cac)
+			gt = b3_pk_gt(need_w, wt, wm, gt)
+			move(d_hi)
+			pd = True
+	return gt
 def b3_pk_f5(dir_toward_larger, dir_toward_smaller, step_back_dir):
 	cactus_entity = ENTITY_CACTUS
 	plant(cactus_entity)
@@ -9398,70 +9338,66 @@ def b3_pk_f5(dir_toward_larger, dir_toward_smaller, step_back_dir):
 			plant(cactus_entity)
 			swap(dir_toward_larger)
 			plant(cactus_entity)
-
-def b3_f3_u2(signal_ready_time, move_home_after, home_x, home_y):
-	while get_time() < signal_ready_time:
-		pass
-	cactus_before_harvest = num_items(ITEM_CACTUS)
+def b3_f3_u2(t2, go_after, x0, y0):
+	while get_time() < t2:
+		continue
+	c_pre = num_items(ITEM_CACTUS)
 	use_item(ITEM_WEIRD_SUBSTANCE, 2)
-	if move_home_after:
-		go_n(home_x, home_y, 16)
-	return cactus_before_harvest
-
-def b3_pk_f3(round_idx, last_round_idx, latest_ready_time, round_start_weird, has_weird_reserve, drone_role, should_return_home, home_x, home_y):
-	if round_idx < last_round_idx:
-		move_home_after = should_return_home
-		if should_return_home:
-			if latest_ready_time - get_time() >= 0.018:
-				go_n(home_x, home_y, 16)
-				move_home_after = False
-		current_weird_count = num_items(ITEM_WEIRD_SUBSTANCE)
-		first_signal_time = latest_ready_time + 0.015
-		if current_weird_count < 102000:
-			if get_time() > first_signal_time:
-				weird_spent_so_far = round_start_weird - current_weird_count
-				if weird_spent_so_far >= 28:
-					return b3_f3_u2(latest_ready_time + 0.048, move_home_after, home_x, home_y)
-				if current_weird_count < 95000:
-					if weird_spent_so_far >= 27:
-						return b3_f3_u2(latest_ready_time + 0.048, move_home_after, home_x, home_y)
-					if weird_spent_so_far >= 25:
-						if current_weird_count < 85000:
-							if current_weird_count < 2500 * round_idx + 12000:
-								return b3_f3_u2(latest_ready_time + 0.048, move_home_after, home_x, home_y)
-			if current_weird_count < 95000:
-				if drone_role < 2:
-					if round_idx < 9:
-						if not has_weird_reserve:
-							return b3_f3_u2(latest_ready_time + 0.048, move_home_after, home_x, home_y)
-					elif round_idx >= 34:
-						if current_weird_count < 73000:
-							return b3_f3_u2(latest_ready_time + 0.048, move_home_after, home_x, home_y)
-				elif round_idx >= 37:
-					if current_weird_count < 73000:
-						return b3_f3_u2(latest_ready_time + 0.048, move_home_after, home_x, home_y)
-		while get_time() < first_signal_time:
-			pass
+	if go_after:
+		go_n(x0, y0, 16)
+	return c_pre
+def b3_pk_f3(r, rm1, gt, w0_r, wf_sh, rl, need_go, x0, y0):
+	if r < rm1:
+		go_after = need_go
+		if need_go:
+			if gt - get_time() >= 0.018:
+				go_n(x0, y0, 16)
+				go_after = False
+		ws_now = num_items(ITEM_WEIRD_SUBSTANCE)
+		t1 = gt + 0.015
+		if ws_now < 102000:
+			if get_time() > t1:
+				dw = w0_r - ws_now
+				if dw >= 28:
+					return b3_f3_u2(gt + 0.048, go_after, x0, y0)
+				if ws_now < 95000:
+					if dw >= 27:
+						return b3_f3_u2(gt + 0.048, go_after, x0, y0)
+					if dw >= 25:
+						if ws_now < 85000:
+							if ws_now < 2500 * r + 12000:
+								return b3_f3_u2(gt + 0.048, go_after, x0, y0)
+			if ws_now < 95000:
+				if rl < 2:
+					if r < 9:
+						if not wf_sh:
+							return b3_f3_u2(gt + 0.048, go_after, x0, y0)
+					elif r >= 34:
+						if ws_now < 73000:
+							return b3_f3_u2(gt + 0.048, go_after, x0, y0)
+				elif r >= 37:
+					if ws_now < 73000:
+						return b3_f3_u2(gt + 0.048, go_after, x0, y0)
+		while get_time() < t1:
+			continue
 		use_item(ITEM_WEIRD_SUBSTANCE)
-		second_signal_time = latest_ready_time + 0.048
-		while get_time() < second_signal_time:
-			pass
-		cactus_before_harvest = num_items(ITEM_CACTUS)
+		t2 = gt + 0.048
+		while get_time() < t2:
+			continue
+		c_pre = num_items(ITEM_CACTUS)
 		use_item(ITEM_WEIRD_SUBSTANCE)
-		if move_home_after:
-			go_n(home_x, home_y, 16)
-		return cactus_before_harvest
-	final_round_wait_time = latest_ready_time + 0.062
-	while get_time() < final_round_wait_time:
-		pass
+		if go_after:
+			go_n(x0, y0, 16)
+		return c_pre
+	t3 = gt + 0.062
+	while get_time() < t3:
+		continue
 	return 0
-
 def b3_f2w(target_water):
 	water_level = get_water()
 	if water_level < target_water:
 		return b3_wt(water_level)
 	return water_level
-
 def b3_pk_f2(latest_ready_time, dir_toward_larger, dir_toward_smaller, step_back_dir, reverse_larger_dir):
 	has_pending_mid = False
 	target_water = 0.0
@@ -9527,7 +9463,6 @@ def b3_pk_f2(latest_ready_time, dir_toward_larger, dir_toward_smaller, step_back
 	latest_ready_time = b3_gt(b3_f2w(target_water), min_water_level, latest_ready_time)
 	move(exit_move_dir)
 	return latest_ready_time
-
 def b3_fix_mid(check_east, check_north, check_west, check_south):
 	while True:
 		center_size = measure()
@@ -9571,7 +9506,6 @@ def b3_fix_mid(check_east, check_north, check_west, check_south):
 			swap(North)
 			continue
 		break
-
 def b3_srt(center_size, west_size, south_size, east_size, north_size):
 	if west_size > south_size:
 		if west_size > center_size:
@@ -9658,7 +9592,6 @@ def b3_srt(center_size, west_size, south_size, east_size, north_size):
 					center_size = west_size
 					west_size = swap_temp
 	return (center_size, west_size, south_size, east_size, north_size)
-
 def b3_fm2():
 	center_size = measure()
 	west_size = measure(West)
@@ -9674,7 +9607,6 @@ def b3_fm2():
 	while north_size == None:
 		north_size = measure(North)
 	b3_srt(center_size, west_size, south_size, east_size, north_size)
-
 def b3_fm3():
 	while True:
 		center_size = measure()
@@ -9705,7 +9637,6 @@ def b3_fm3():
 			swap(North)
 			continue
 		break
-
 def b3_fm_nw():
 	while True:
 		center_size = measure()
@@ -9729,7 +9660,6 @@ def b3_fm_nw():
 			swap(North)
 			continue
 		break
-
 def b3_fm_nn():
 	while True:
 		center_size = measure()
@@ -9753,7 +9683,6 @@ def b3_fm_nn():
 			swap(East)
 			continue
 		break
-
 def b3_fm_ne():
 	while True:
 		center_size = measure()
@@ -9777,7 +9706,6 @@ def b3_fm_ne():
 			swap(North)
 			continue
 		break
-
 def b3_fm_ns():
 	while True:
 		center_size = measure()
@@ -9801,496 +9729,384 @@ def b3_fm_ns():
 			swap(North)
 			continue
 		break
-
-def b3_cj_fix_r0(tile_idx, smaller_neighbor_1, smaller_neighbor_2, dir_to_smaller_1, dir_to_smaller_2, smaller_neighbor_count, larger_neighbor_1, larger_neighbor_2, dir_to_larger_1, dir_to_larger_2, larger_neighbor_count, sortable_count, cactus_sizes, needs_recheck):
-	small_count = smaller_neighbor_count[tile_idx]
-	small_idx_1 = smaller_neighbor_1[tile_idx]
-	small_dir_1 = dir_to_smaller_1[tile_idx]
-	if small_count > 1:
-		small_idx_2 = smaller_neighbor_2[tile_idx]
-		small_dir_2 = dir_to_smaller_2[tile_idx]
-	large_count = larger_neighbor_count[tile_idx]
-	large_idx_1 = larger_neighbor_1[tile_idx]
-	large_dir_1 = dir_to_larger_1[tile_idx]
-	if large_count > 1:
-		large_idx_2 = larger_neighbor_2[tile_idx]
-		large_dir_2 = dir_to_larger_2[tile_idx]
-	center_size = measure()
+def b3_rm(d):
+	v = measure(d)
+	while v == None or v > 9:
+		v = measure(d)
+	return v
+def b3_cj_fix_r0(k, L0, L1, LD0, LD1, NL, U0, U1, UD0, UD1, NU, m, V, wl):
+	nl2 = NL[k] > 1
+	jl0 = L0[k]
+	dl0 = LD0[k]
+	if nl2:
+		jl1 = L1[k]
+		dl1 = LD1[k]
+	nu2 = NU[k] > 1
+	ju0 = U0[k]
+	du0 = UD0[k]
+	if nu2:
+		ju1 = U1[k]
+		du1 = UD1[k]
+	h = measure()
 	while True:
-		if small_count == 1:
-			small_size_1 = measure(small_dir_1)
-			while small_size_1 == None or small_size_1 > 9:
-				small_size_1 = measure(small_dir_1)
-			cactus_sizes[small_idx_1] = small_size_1
-			if small_size_1 > center_size:
-				swap(small_dir_1)
-				cactus_sizes[small_idx_1] = center_size
-				center_size = small_size_1
-				if small_idx_1 < sortable_count:
-					needs_recheck[small_idx_1] = True
+		z0 = b3_rm(dl0)
+		V[jl0] = z0
+		z1 = -1
+		if nl2:
+			z1 = b3_rm(dl1)
+			V[jl1] = z1
+		if z0 >= z1:
+			if z0 > h:
+				swap(dl0)
+				V[jl0] = h
+				h = z0
+				if jl0 < m:
+					wl[jl0] = True
 				continue
-		else:
-			small_size_1 = measure(small_dir_1)
-			while small_size_1 == None or small_size_1 > 9:
-				small_size_1 = measure(small_dir_1)
-			small_size_2 = measure(small_dir_2)
-			while small_size_2 == None or small_size_2 > 9:
-				small_size_2 = measure(small_dir_2)
-			cactus_sizes[small_idx_1] = small_size_1
-			cactus_sizes[small_idx_2] = small_size_2
-			if small_size_1 >= small_size_2:
-				if small_size_1 > center_size:
-					swap(small_dir_1)
-					cactus_sizes[small_idx_1] = center_size
-					center_size = small_size_1
-					if small_idx_1 < sortable_count:
-						needs_recheck[small_idx_1] = True
-					continue
-			elif small_size_2 > center_size:
-				swap(small_dir_2)
-				cactus_sizes[small_idx_2] = center_size
-				center_size = small_size_2
-				if small_idx_2 < sortable_count:
-					needs_recheck[small_idx_2] = True
+		elif z1 > h:
+			swap(dl1)
+			V[jl1] = h
+			h = z1
+			if jl1 < m:
+				wl[jl1] = True
+			continue
+		v0 = b3_rm(du0)
+		V[ju0] = v0
+		v1 = 10
+		if nu2:
+			v1 = b3_rm(du1)
+			V[ju1] = v1
+		if v0 <= v1:
+			if v0 < h:
+				swap(du0)
+				V[ju0] = h
+				h = v0
+				if ju0 < m:
+					wl[ju0] = True
 				continue
-		if large_count == 1:
-			large_size_1 = measure(large_dir_1)
-			while large_size_1 == None or large_size_1 > 9:
-				large_size_1 = measure(large_dir_1)
-			cactus_sizes[large_idx_1] = large_size_1
-			if large_size_1 < center_size:
-				swap(large_dir_1)
-				cactus_sizes[large_idx_1] = center_size
-				center_size = large_size_1
-				if large_idx_1 < sortable_count:
-					needs_recheck[large_idx_1] = True
-				continue
-		else:
-			large_size_1 = measure(large_dir_1)
-			while large_size_1 == None or large_size_1 > 9:
-				large_size_1 = measure(large_dir_1)
-			large_size_2 = measure(large_dir_2)
-			while large_size_2 == None or large_size_2 > 9:
-				large_size_2 = measure(large_dir_2)
-			cactus_sizes[large_idx_1] = large_size_1
-			cactus_sizes[large_idx_2] = large_size_2
-			if large_size_1 <= large_size_2:
-				if large_size_1 < center_size:
-					swap(large_dir_1)
-					cactus_sizes[large_idx_1] = center_size
-					center_size = large_size_1
-					if large_idx_1 < sortable_count:
-						needs_recheck[large_idx_1] = True
-					continue
-			elif large_size_2 < center_size:
-				swap(large_dir_2)
-				cactus_sizes[large_idx_2] = center_size
-				center_size = large_size_2
-				if large_idx_2 < sortable_count:
-					needs_recheck[large_idx_2] = True
-				continue
+		elif v1 < h:
+			swap(du1)
+			V[ju1] = h
+			h = v1
+			if ju1 < m:
+				wl[ju1] = True
+			continue
 		break
-	cactus_sizes[tile_idx] = center_size
-
-
-def b3_1l2u_hi(dir_smaller, dir_larger_1, dir_larger_2, center_size, smaller_size, larger_size_1, larger_size_2):
-	if smaller_size > center_size:
-		swap(dir_smaller)
-		swap_temp = center_size
-		center_size = smaller_size
-		smaller_size = swap_temp
-	if larger_size_1 <= larger_size_2:
-		if larger_size_1 < center_size:
-			swap(dir_larger_1)
-			swap_temp = center_size
-			center_size = larger_size_1
-			larger_size_1 = swap_temp
-			if smaller_size > center_size:
-				swap(dir_smaller)
-				swap_temp = center_size
-				center_size = smaller_size
-				smaller_size = swap_temp
-				if larger_size_2 < center_size:
-					swap(dir_larger_2)
-					swap_temp = center_size
-					center_size = larger_size_2
-					larger_size_2 = swap_temp
-					if smaller_size > center_size:
-						swap(dir_smaller)
-						swap_temp = center_size
-						center_size = smaller_size
-						smaller_size = swap_temp
-	elif larger_size_2 < center_size:
-		swap(dir_larger_2)
-		swap_temp = center_size
-		center_size = larger_size_2
-		larger_size_2 = swap_temp
-		if smaller_size > center_size:
-			swap(dir_smaller)
-			swap_temp = center_size
-			center_size = smaller_size
-			smaller_size = swap_temp
-			if larger_size_1 < center_size:
-				swap(dir_larger_1)
-				swap_temp = center_size
-				center_size = larger_size_1
-				larger_size_1 = swap_temp
-				if smaller_size > center_size:
-					swap(dir_smaller)
-					swap_temp = center_size
-					center_size = smaller_size
-					smaller_size = swap_temp
-	return (center_size, smaller_size, larger_size_1, larger_size_2)
-
-def b3_1l2u_lo(dir_larger, dir_smaller_1, dir_smaller_2, center_size, larger_size, smaller_size_1, smaller_size_2):
-	if larger_size < center_size:
-		swap(dir_larger)
-		swap_temp = center_size
-		center_size = larger_size
-		larger_size = swap_temp
-	if smaller_size_1 >= smaller_size_2:
-		if smaller_size_1 > center_size:
-			swap(dir_smaller_1)
-			swap_temp = center_size
-			center_size = smaller_size_1
-			smaller_size_1 = swap_temp
-			if larger_size < center_size:
-				swap(dir_larger)
-				swap_temp = center_size
-				center_size = larger_size
-				larger_size = swap_temp
-				if smaller_size_2 > center_size:
-					swap(dir_smaller_2)
-					swap_temp = center_size
-					center_size = smaller_size_2
-					smaller_size_2 = swap_temp
-					if larger_size < center_size:
-						swap(dir_larger)
-						swap_temp = center_size
-						center_size = larger_size
-						larger_size = swap_temp
-	elif smaller_size_2 > center_size:
-		swap(dir_smaller_2)
-		swap_temp = center_size
-		center_size = smaller_size_2
-		smaller_size_2 = swap_temp
-		if larger_size < center_size:
-			swap(dir_larger)
-			swap_temp = center_size
-			center_size = larger_size
-			larger_size = swap_temp
-			if smaller_size_1 > center_size:
-				swap(dir_smaller_1)
-				swap_temp = center_size
-				center_size = smaller_size_1
-				smaller_size_1 = swap_temp
-				if larger_size < center_size:
-					swap(dir_larger)
-					swap_temp = center_size
-					center_size = larger_size
-					larger_size = swap_temp
-	return (center_size, larger_size, smaller_size_1, smaller_size_2)
-
-def b3_jc_rep(dir_toward_larger, dir_toward_smaller, dir_into_band, dir_out_of_band, must_recheck_end, size_slot_a, size_slot_b, size_slot_c, size_slot_d, size_slot_e, size_slot_f, size_slot_g, size_slot_h, size_inner_neighbor, size_end_in_neighbor, size_end_lo_neighbor, negate_sizes):
-	if not (size_slot_h <= size_slot_g <= size_slot_f):
-		move(dir_toward_larger)
-		current_slot = 1
-	elif size_slot_e < size_slot_f:
-		move(dir_toward_larger)
-		move(dir_toward_larger)
-		current_slot = 2
-	elif not (size_slot_b >= size_slot_e <= size_slot_d):
-		move(dir_toward_larger)
-		move(dir_toward_larger)
-		move(dir_toward_larger)
-		current_slot = 0
-	elif not (size_slot_c >= size_slot_d <= size_inner_neighbor):
-		move(dir_toward_larger)
-		move(dir_toward_larger)
-		move(dir_toward_larger)
-		move(dir_into_band)
-		current_slot = 3
-	elif not (size_slot_a >= size_slot_b <= size_slot_c):
-		move(dir_toward_larger)
-		move(dir_toward_larger)
-		move(dir_toward_larger)
-		move(dir_toward_larger)
-		current_slot = 4
-	elif must_recheck_end:
-		current_slot = 5
+	V[k] = h
+def b3_1l2u_hi(dl, du1, du2, c, l, u1, u2):
+	if l > c:
+		swap(dl)
+		t = c
+		c = l
+		l = t
+	if u1 <= u2:
+		if u1 < c:
+			swap(du1)
+			t = c
+			c = u1
+			u1 = t
+			if l > c:
+				swap(dl)
+				t = c
+				c = l
+				l = t
+				if u2 < c:
+					swap(du2)
+					t = c
+					c = u2
+					u2 = t
+	elif u2 < c:
+		swap(du2)
+		t = c
+		c = u2
+		u2 = t
+		if l > c:
+			swap(dl)
+			t = c
+			c = l
+			l = t
+			if u1 < c:
+				swap(du1)
+				t = c
+				c = u1
+				u1 = t
+	return (c, l, u1, u2)
+def b3_1l2u_lo(dl, du1, du2, c, l, u1, u2):
+	if l < c:
+		swap(dl)
+		t = c
+		c = l
+		l = t
+	if u1 >= u2:
+		if u1 > c:
+			swap(du1)
+			t = c
+			c = u1
+			u1 = t
+			if l < c:
+				swap(dl)
+				t = c
+				c = l
+				l = t
+				if u2 > c:
+					swap(du2)
+					t = c
+					c = u2
+					u2 = t
+	elif u2 > c:
+		swap(du2)
+		t = c
+		c = u2
+		u2 = t
+		if l < c:
+			swap(dl)
+			t = c
+			c = l
+			l = t
+			if u1 > c:
+				swap(du1)
+				t = c
+				c = u1
+				u1 = t
+	return (c, l, u1, u2)
+def b3_jcr_j5(d_hi, d_in, va, vb, vc, vd, ve, vf, zdx, mv0):
+	if ve < vf:
+		b3_mv2(d_hi)
+		return 2
+	if not (vb >= ve <= vd):
+		b3_mv3(d_hi)
+		return 0
+	if not (vc >= vd <= zdx):
+		b3_mv3(d_hi)
+		move(d_in)
+		return 3
+	if not (va >= vb <= vc):
+		b3_mv4(d_hi)
+		return 4
+	if mv0:
+		return 5
+	return -1
+def b3_mv2(d):
+	move(d)
+	move(d)
+def b3_mv3(d):
+	move(d)
+	move(d)
+	move(d)
+def b3_mv4(d):
+	move(d)
+	move(d)
+	move(d)
+	move(d)
+def b3_jc_rep(d_hi, d_lo, d_in, d_out, mv0, va, vb, vc, vd, ve, vf, vg, vh, zdx, v6, v7, neg):
+	if not (vh <= vg <= vf):
+		move(d_hi)
+		cur = 1
 	else:
-		return
+		cur = b3_jcr_j5(d_hi, d_in, va, vb, vc, vd, ve, vf, zdx, mv0)
+		if cur < 0:
+			return
 	while True:
-		if current_slot <= 1:
-			if current_slot:
-				if size_slot_h > size_slot_g:
-					swap(dir_toward_smaller)
-					swap_temp = size_slot_g
-					size_slot_g = size_slot_h
-					size_slot_h = swap_temp
-				if size_slot_f < size_slot_g:
-					swap(dir_toward_larger)
-					swap_temp = size_slot_g
-					size_slot_g = size_slot_f
-					size_slot_f = swap_temp
-					if size_slot_h > size_slot_g:
-						swap(dir_toward_smaller)
-						swap_temp = size_slot_g
-						size_slot_g = size_slot_h
-						size_slot_h = swap_temp
-				if not (size_end_lo_neighbor <= size_slot_h <= size_end_in_neighbor):
-					move(dir_toward_smaller)
-					current_slot = 5
-				elif size_slot_e < size_slot_f:
-					move(dir_toward_larger)
-					current_slot = 2
-				elif not (size_slot_b >= size_slot_e <= size_slot_d):
-					move(dir_toward_larger)
-					move(dir_toward_larger)
-					current_slot = 0
-				elif not (size_slot_c >= size_slot_d <= size_inner_neighbor):
-					move(dir_toward_larger)
-					move(dir_toward_larger)
-					move(dir_into_band)
-					current_slot = 3
-				elif not (size_slot_a >= size_slot_b <= size_slot_c):
-					move(dir_toward_larger)
-					move(dir_toward_larger)
-					move(dir_toward_larger)
-					current_slot = 4
-				elif must_recheck_end:
-					move(dir_toward_smaller)
-					current_slot = 5
+		if cur <= 1:
+			if cur:
+				if vh > vg:
+					swap(d_lo)
+					tmp = vg
+					vg = vh
+					vh = tmp
+				if vf < vg:
+					swap(d_hi)
+					tmp = vg
+					vg = vf
+					vf = tmp
+					if vh > vg:
+						swap(d_lo)
+						tmp = vg
+						vg = vh
+						vh = tmp
+				if v7 > vh:
+					move(d_lo)
+					cur = 5
+				elif ve < vf:
+					move(d_hi)
+					cur = 2
+				elif not (vb >= ve <= vd):
+					b3_mv2(d_hi)
+					cur = 0
+				elif not (vc >= vd <= zdx):
+					b3_mv2(d_hi)
+					move(d_in)
+					cur = 3
+				elif not (va >= vb <= vc):
+					b3_mv3(d_hi)
+					cur = 4
+				elif mv0:
+					move(d_lo)
+					cur = 5
 				else:
 					return
 			else:
-				size_slot_e, size_slot_f, size_slot_b, size_slot_d = b3_1l2u_hi(dir_toward_smaller, dir_toward_larger, dir_into_band, size_slot_e, size_slot_f, size_slot_b, size_slot_d)
-				if size_slot_g > size_slot_f:
-					move(dir_toward_smaller)
-					current_slot = 2
-				elif not (size_slot_c >= size_slot_d <= size_inner_neighbor):
-					move(dir_into_band)
-					current_slot = 3
-				elif not (size_slot_a >= size_slot_b <= size_slot_c):
-					move(dir_toward_larger)
-					current_slot = 4
-				elif size_slot_h > size_slot_g:
-					move(dir_toward_smaller)
-					move(dir_toward_smaller)
-					current_slot = 1
-				elif not (size_end_lo_neighbor <= size_slot_h <= size_end_in_neighbor):
-					move(dir_toward_smaller)
-					move(dir_toward_smaller)
-					move(dir_toward_smaller)
-					current_slot = 5
-				elif must_recheck_end:
-					move(dir_toward_smaller)
-					move(dir_toward_smaller)
-					move(dir_toward_smaller)
-					current_slot = 5
+				ve, vf, vb, vd = b3_1l2u_hi(d_lo, d_hi, d_in, ve, vf, vb, vd)
+				if vg > vf:
+					move(d_lo)
+					cur = 2
+				elif not (vc >= vd <= zdx):
+					move(d_in)
+					cur = 3
+				elif not (va >= vb <= vc):
+					move(d_hi)
+					cur = 4
+				elif vh > vg:
+					b3_mv2(d_lo)
+					cur = 1
+				elif mv0:
+					b3_mv3(d_lo)
+					cur = 5
 				else:
 					return
-		elif current_slot <= 3:
-			if current_slot == 2:
-				if size_slot_g > size_slot_f:
-					swap(dir_toward_smaller)
-					swap_temp = size_slot_f
-					size_slot_f = size_slot_g
-					size_slot_g = swap_temp
-				if size_slot_e < size_slot_f:
-					swap(dir_toward_larger)
-					swap_temp = size_slot_f
-					size_slot_f = size_slot_e
-					size_slot_e = swap_temp
-					if size_slot_g > size_slot_f:
-						swap(dir_toward_smaller)
-						swap_temp = size_slot_f
-						size_slot_f = size_slot_g
-						size_slot_g = swap_temp
-				if size_slot_h > size_slot_g:
-					move(dir_toward_smaller)
-					current_slot = 1
-				elif not (size_slot_b >= size_slot_e <= size_slot_d):
-					move(dir_toward_larger)
-					current_slot = 0
-				elif not (size_end_lo_neighbor <= size_slot_h <= size_end_in_neighbor):
-					move(dir_toward_smaller)
-					move(dir_toward_smaller)
-					current_slot = 5
-				elif not (size_slot_c >= size_slot_d <= size_inner_neighbor):
-					move(dir_toward_larger)
-					move(dir_into_band)
-					current_slot = 3
-				elif not (size_slot_a >= size_slot_b <= size_slot_c):
-					move(dir_toward_larger)
-					move(dir_toward_larger)
-					current_slot = 4
-				elif must_recheck_end:
-					move(dir_toward_smaller)
-					move(dir_toward_smaller)
-					current_slot = 5
+		elif cur <= 3:
+			if cur == 2:
+				if vg > vf:
+					swap(d_lo)
+					tmp = vf
+					vf = vg
+					vg = tmp
+				if ve < vf:
+					swap(d_hi)
+					tmp = vf
+					vf = ve
+					ve = tmp
+					if vg > vf:
+						swap(d_lo)
+						tmp = vf
+						vf = vg
+						vg = tmp
+				if vh > vg:
+					move(d_lo)
+					cur = 1
+				elif not (vb >= ve <= vd):
+					move(d_hi)
+					cur = 0
+				elif not (vc >= vd <= zdx):
+					move(d_hi)
+					move(d_in)
+					cur = 3
+				elif not (va >= vb <= vc):
+					b3_mv2(d_hi)
+					cur = 4
+				elif mv0:
+					b3_mv2(d_lo)
+					cur = 5
 				else:
 					return
 			else:
 				while True:
-					if size_slot_e > size_slot_d:
-						swap(dir_out_of_band)
-						swap_temp = size_slot_d
-						size_slot_d = size_slot_e
-						size_slot_e = swap_temp
-					size_slot_c = measure(dir_toward_larger)
-					size_inner_neighbor = measure(dir_into_band)
-					if negate_sizes:
-						size_slot_c = -size_slot_c
-						size_inner_neighbor = -size_inner_neighbor
-					if size_slot_c <= size_inner_neighbor:
-						if size_slot_c < size_slot_d:
-							swap(dir_toward_larger)
-							swap_temp = size_slot_d
-							size_slot_d = size_slot_c
-							size_slot_c = swap_temp
+					if ve > vd:
+						swap(d_out)
+						tmp = vd
+						vd = ve
+						ve = tmp
+					vc = measure(d_hi)
+					zdx = measure(d_in)
+					if neg:
+						vc = -vc
+						zdx = -zdx
+					if vc <= zdx:
+						if vc < vd:
+							swap(d_hi)
+							tmp = vd
+							vd = vc
+							vc = tmp
 							continue
-					elif size_inner_neighbor < size_slot_d:
-						swap(dir_into_band)
-						swap_temp = size_slot_d
-						size_slot_d = size_inner_neighbor
-						size_inner_neighbor = swap_temp
+					elif zdx < vd:
+						swap(d_in)
+						tmp = vd
+						vd = zdx
+						zdx = tmp
 						continue
 					break
-				if not (size_slot_f <= size_slot_e <= size_slot_b):
-					move(dir_out_of_band)
-					current_slot = 0
-				elif size_slot_g > size_slot_f:
-					move(dir_out_of_band)
-					move(dir_toward_smaller)
-					current_slot = 2
-				elif not (size_slot_a >= size_slot_b <= size_slot_c):
-					move(dir_out_of_band)
-					move(dir_toward_larger)
-					current_slot = 4
-				elif size_slot_h > size_slot_g:
-					move(dir_out_of_band)
-					move(dir_toward_smaller)
-					move(dir_toward_smaller)
-					current_slot = 1
-				elif not (size_end_lo_neighbor <= size_slot_h <= size_end_in_neighbor):
-					move(dir_out_of_band)
-					move(dir_toward_smaller)
-					move(dir_toward_smaller)
-					move(dir_toward_smaller)
-					current_slot = 5
-				elif must_recheck_end:
-					move(dir_out_of_band)
-					move(dir_toward_smaller)
-					move(dir_toward_smaller)
-					move(dir_toward_smaller)
-					current_slot = 5
+				if not (vf <= ve <= vb):
+					move(d_out)
+					cur = 0
+				elif vg > vf:
+					move(d_out)
+					move(d_lo)
+					cur = 2
+				elif not (va >= vb <= vc):
+					move(d_out)
+					move(d_hi)
+					cur = 4
+				elif vh > vg:
+					move(d_out)
+					b3_mv2(d_lo)
+					cur = 1
+				elif mv0:
+					move(d_out)
+					b3_mv3(d_lo)
+					cur = 5
 				else:
 					return
 		else:
-			if current_slot == 4:
-				size_slot_b, size_slot_e, size_slot_a, size_slot_c = b3_1l2u_hi(dir_toward_smaller, dir_toward_larger, dir_into_band, size_slot_b, size_slot_e, size_slot_a, size_slot_c)
-				if not (size_slot_f <= size_slot_e <= size_slot_d):
-					move(dir_toward_smaller)
-					current_slot = 0
-				elif size_slot_g > size_slot_f:
-					move(dir_toward_smaller)
-					move(dir_toward_smaller)
-					current_slot = 2
-				elif not (size_slot_c >= size_slot_d <= size_inner_neighbor):
-					move(dir_toward_smaller)
-					move(dir_into_band)
-					current_slot = 3
-				elif size_slot_h > size_slot_g:
-					move(dir_toward_smaller)
-					move(dir_toward_smaller)
-					move(dir_toward_smaller)
-					current_slot = 1
-				elif not (size_end_lo_neighbor <= size_slot_h <= size_end_in_neighbor):
-					move(dir_toward_smaller)
-					move(dir_toward_smaller)
-					move(dir_toward_smaller)
-					move(dir_toward_smaller)
-					current_slot = 5
-				elif must_recheck_end:
-					move(dir_toward_smaller)
-					move(dir_toward_smaller)
-					move(dir_toward_smaller)
-					move(dir_toward_smaller)
-					current_slot = 5
+			if cur == 4:
+				vb, ve, va, vc = b3_1l2u_hi(d_lo, d_hi, d_in, vb, ve, va, vc)
+				if not (vf <= ve <= vd):
+					move(d_lo)
+					cur = 0
+				elif vg > vf:
+					b3_mv2(d_lo)
+					cur = 2
+				elif not (vc >= vd <= zdx):
+					move(d_lo)
+					move(d_in)
+					cur = 3
+				elif vh > vg:
+					b3_mv3(d_lo)
+					cur = 1
+				elif mv0:
+					b3_mv4(d_lo)
+					cur = 5
 				else:
 					return
 			else:
-				must_recheck_end = False
-				size_end_lo_neighbor = measure(dir_toward_smaller)
-				while size_end_lo_neighbor == None:
-					size_end_lo_neighbor = measure(dir_toward_smaller)
-				size_end_in_neighbor = measure(dir_into_band)
-				while size_end_in_neighbor == None:
-					size_end_in_neighbor = measure(dir_into_band)
-				if negate_sizes:
-					size_end_lo_neighbor = -size_end_lo_neighbor
-					size_end_in_neighbor = -size_end_in_neighbor
+				mv0 = False
+				v7 = measure(d_lo)
+				while v7 == None:
+					v7 = measure(d_lo)
+				v6 = measure(d_in)
+				while v6 == None:
+					v6 = measure(d_in)
+				if neg:
+					v7 = -v7
+					v6 = -v6
 				while True:
-					if size_end_lo_neighbor > size_slot_h:
-						swap(dir_toward_smaller)
-						size_slot_h = size_end_lo_neighbor
-						size_end_lo_neighbor = measure(dir_toward_smaller)
-						size_end_in_neighbor = measure(dir_into_band)
-						if negate_sizes:
-							size_end_lo_neighbor = -size_end_lo_neighbor
-							size_end_in_neighbor = -size_end_in_neighbor
-						continue
-					if size_slot_g <= size_end_in_neighbor:
-						if size_slot_g < size_slot_h:
-							swap(dir_toward_larger)
-							swap_temp = size_slot_h
-							size_slot_h = size_slot_g
-							size_slot_g = swap_temp
-							size_end_lo_neighbor = measure(dir_toward_smaller)
-							size_end_in_neighbor = measure(dir_into_band)
-							if negate_sizes:
-								size_end_lo_neighbor = -size_end_lo_neighbor
-								size_end_in_neighbor = -size_end_in_neighbor
-							continue
-					elif size_end_in_neighbor < size_slot_h:
-						swap(dir_into_band)
-						size_slot_h = size_end_in_neighbor
-						size_end_lo_neighbor = measure(dir_toward_smaller)
-						size_end_in_neighbor = measure(dir_into_band)
-						if negate_sizes:
-							size_end_lo_neighbor = -size_end_lo_neighbor
-							size_end_in_neighbor = -size_end_in_neighbor
-						continue
-					break
-				if size_slot_f < size_slot_g:
-					move(dir_toward_larger)
-					current_slot = 1
-				elif size_slot_e < size_slot_f:
-					move(dir_toward_larger)
-					move(dir_toward_larger)
-					current_slot = 2
-				elif not (size_slot_b >= size_slot_e <= size_slot_d):
-					move(dir_toward_larger)
-					move(dir_toward_larger)
-					move(dir_toward_larger)
-					current_slot = 0
-				elif not (size_slot_c >= size_slot_d <= size_inner_neighbor):
-					move(dir_toward_larger)
-					move(dir_toward_larger)
-					move(dir_toward_larger)
-					move(dir_into_band)
-					current_slot = 3
-				elif not (size_slot_a >= size_slot_b <= size_slot_c):
-					move(dir_toward_larger)
-					move(dir_toward_larger)
-					move(dir_toward_larger)
-					move(dir_toward_larger)
-					current_slot = 4
+					if v7 > vh:
+						swap(d_lo)
+						vh = v7
+					elif vg <= v6:
+						if vg < vh:
+							swap(d_hi)
+							tmp = vh
+							vh = vg
+							vg = tmp
+						else:
+							break
+					elif v6 < vh:
+						swap(d_in)
+						vh = v6
+					else:
+						break
+					v7 = measure(d_lo)
+					v6 = measure(d_in)
+					if neg:
+						v7 = -v7
+						v6 = -v6
+				if vf < vg:
+					move(d_hi)
+					cur = 1
 				else:
-					return
-
-
+					cur = b3_jcr_j5(d_hi, d_in, va, vb, vc, vd, ve, vf, zdx, False)
+					if cur < 0:
+						return
 def b3_jw1(can_water, latest_ready_time):
 	water_level = get_water()
 	if water_level < 0.12:
@@ -10302,7 +10118,6 @@ def b3_jw1(can_water, latest_ready_time):
 	if ready_time > latest_ready_time:
 		return ready_time
 	return latest_ready_time
-
 def b3_jw2(can_water, latest_ready_time):
 	water_level = get_water()
 	if water_level < 0.20:
@@ -10317,7 +10132,6 @@ def b3_jw2(can_water, latest_ready_time):
 	if ready_time > latest_ready_time:
 		return ready_time
 	return latest_ready_time
-
 def b3_jw3(can_water, latest_ready_time):
 	water_level = get_water()
 	if water_level < 0.28:
@@ -10336,299 +10150,269 @@ def b3_jw3(can_water, latest_ready_time):
 	if ready_time > latest_ready_time:
 		return ready_time
 	return latest_ready_time
-
-def b3_jc_fast_hi(dir_toward_larger, dir_toward_smaller, dir_into_band, dir_out_of_band, latest_ready_time, can_water):
-	slot_f_planted = False
-	slot_g_planted = False
+def b3_jc_fast_hi(d_hi, d_lo, d_in, d_out, gt, can_wat):
+	f_done = False
+	g_done = False
 	plant(ENTITY_CACTUS)
-	measured_size = measure()
-	if measured_size <= 4:
-		size_slot_e = measured_size
-		swap(dir_out_of_band)
+	v1 = measure()
+	if v1 <= 4:
+		ve = v1
+		swap(d_out)
 		plant(ENTITY_CACTUS)
-		measured_size = measure()
-		if measured_size >= 5:
-			size_inner_neighbor = measured_size
-			swap(dir_into_band)
+		v1 = measure()
+		if v1 >= 5:
+			zdx = v1
+			swap(d_in)
 			plant(ENTITY_CACTUS)
-			size_slot_c = measure()
-			swap(dir_toward_larger)
+			vc = measure()
+			swap(d_hi)
 		else:
-			size_slot_c = measured_size
-			swap(dir_toward_larger)
+			vc = v1
+			swap(d_hi)
 			plant(ENTITY_CACTUS)
-			size_inner_neighbor = measure()
-			swap(dir_into_band)
+			zdx = measure()
+			swap(d_in)
 	else:
-		size_inner_neighbor = measured_size
-		swap(dir_into_band)
+		zdx = v1
+		swap(d_in)
 		plant(ENTITY_CACTUS)
-		measured_size = measure()
-		if measured_size <= 4:
-			size_slot_e = measured_size
-			swap(dir_out_of_band)
+		v1 = measure()
+		if v1 <= 4:
+			ve = v1
+			swap(d_out)
 			plant(ENTITY_CACTUS)
-			size_slot_c = measure()
-			swap(dir_toward_larger)
+			vc = measure()
+			swap(d_hi)
 		else:
-			size_slot_c = measured_size
-			swap(dir_toward_larger)
+			vc = v1
+			swap(d_hi)
 			plant(ENTITY_CACTUS)
-			size_slot_e = measure()
-			swap(dir_out_of_band)
-	ready_time = get_time() + 1.0
-	if ready_time > latest_ready_time:
-		latest_ready_time = ready_time
+			ve = measure()
+			swap(d_out)
+	t = get_time() + 1.0
+	if t > gt:
+		gt = t
 	plant(ENTITY_CACTUS)
-	size_slot_d = measure()
-	size_slot_d, size_slot_e, size_slot_c, size_inner_neighbor = b3_1l2u_hi(dir_out_of_band, dir_toward_larger, dir_into_band, size_slot_d, size_slot_e, size_slot_c, size_inner_neighbor)
-	move(dir_out_of_band)
-	if size_slot_e <= 3:
-		size_slot_f = size_slot_e
-		swap(dir_toward_smaller)
-		slot_f_planted = True
+	vd = measure()
+	vd, ve, vc, zdx = b3_1l2u_hi(d_out, d_hi, d_in, vd, ve, vc, zdx)
+	move(d_out)
+	if ve <= 3:
+		vf = ve
+		swap(d_lo)
+		f_done = True
 		plant(ENTITY_CACTUS)
-		size_slot_e = measure()
-	move(dir_toward_larger)
+		ve = measure()
+	move(d_hi)
 	plant(ENTITY_CACTUS)
-	size_slot_a = measure()
-	swap(dir_toward_larger)
+	va = measure()
+	swap(d_hi)
 	plant(ENTITY_CACTUS)
-	size_slot_b = measure()
-	size_slot_b, size_slot_e, size_slot_a, size_slot_c = b3_1l2u_hi(dir_toward_smaller, dir_toward_larger, dir_into_band, size_slot_b, size_slot_e, size_slot_a, size_slot_c)
-	move(dir_toward_smaller)
-	if slot_f_planted:
-		size_slot_e, size_slot_f, size_slot_b, size_slot_d = b3_1l2u_hi(dir_toward_smaller, dir_toward_larger, dir_into_band, size_slot_e, size_slot_f, size_slot_b, size_slot_d)
-	elif size_slot_b <= size_slot_d:
-		if size_slot_b < size_slot_e:
-			swap(dir_toward_larger)
-			swap_temp = size_slot_b
-			size_slot_b = size_slot_e
-			size_slot_e = swap_temp
-	elif size_slot_d < size_slot_e:
-		swap(dir_into_band)
-		swap_temp = size_slot_d
-		size_slot_d = size_slot_e
-		size_slot_e = swap_temp
-	move(dir_toward_smaller)
-	if not slot_f_planted:
+	vb = measure()
+	vb, ve, va, vc = b3_1l2u_hi(d_lo, d_hi, d_in, vb, ve, va, vc)
+	move(d_lo)
+	if f_done:
+		ve, vf, vb, vd = b3_1l2u_hi(d_lo, d_hi, d_in, ve, vf, vb, vd)
+	move(d_lo)
+	if not f_done:
 		plant(ENTITY_CACTUS)
-		measured_size = measure()
-		if measured_size <= 2:
-			size_slot_g = measured_size
-			swap(dir_toward_smaller)
-			slot_g_planted = True
+		v1 = measure()
+		if v1 <= 2:
+			vg = v1
+			swap(d_lo)
+			g_done = True
 			plant(ENTITY_CACTUS)
-			size_slot_f = measure()
+			vf = measure()
 		else:
-			size_slot_f = measured_size
-	elif size_slot_f <= 2:
-		size_slot_g = size_slot_f
-		swap(dir_toward_smaller)
-		slot_g_planted = True
+			vf = v1
+	elif vf <= 2:
+		vg = vf
+		swap(d_lo)
+		g_done = True
 		plant(ENTITY_CACTUS)
-		size_slot_f = measure()
-	latest_ready_time = b3_jw1(can_water, latest_ready_time)
-	if size_slot_f > size_slot_e:
-		swap(dir_toward_larger)
-		swap_temp = size_slot_e
-		size_slot_e = size_slot_f
-		size_slot_f = swap_temp
-	move(dir_toward_smaller)
-	if not slot_g_planted:
+		vf = measure()
+	gt = b3_jw1(can_wat, gt)
+	if vf > ve:
+		swap(d_hi)
+		tmp = ve
+		ve = vf
+		vf = tmp
+	move(d_lo)
+	if not g_done:
 		plant(ENTITY_CACTUS)
-		size_slot_g = measure()
-	latest_ready_time = b3_jw2(can_water, latest_ready_time)
-	if size_slot_g > size_slot_f:
-		swap(dir_toward_larger)
-		swap_temp = size_slot_f
-		size_slot_f = size_slot_g
-		size_slot_g = swap_temp
-	move(dir_toward_smaller)
+		vg = measure()
+	gt = b3_jw2(can_wat, gt)
+	if vg > vf:
+		swap(d_hi)
+		tmp = vf
+		vf = vg
+		vg = tmp
+	move(d_lo)
 	plant(ENTITY_CACTUS)
-	size_slot_h = measure()
-	latest_ready_time = b3_jw3(can_water, latest_ready_time)
-	size_end_lo_neighbor = measure(dir_toward_smaller)
-	size_end_in_neighbor = measure(dir_into_band)
-	must_recheck_end = True
-	if size_end_lo_neighbor != None:
-		if size_end_in_neighbor != None:
-			must_recheck_end = False
+	vh = measure()
+	gt = b3_jw3(can_wat, gt)
+	v7 = measure(d_lo)
+	v6 = measure(d_in)
+	mv0 = True
+	if v7 != None:
+		if v6 != None:
+			mv0 = False
 			while True:
-				if size_end_lo_neighbor > size_slot_h:
-					swap(dir_toward_smaller)
-					size_slot_h = size_end_lo_neighbor
-					size_end_lo_neighbor = measure(dir_toward_smaller)
-					size_end_in_neighbor = measure(dir_into_band)
-					continue
-				if size_slot_g <= size_end_in_neighbor:
-					if size_slot_g < size_slot_h:
-						swap(dir_toward_larger)
-						swap_temp = size_slot_h
-						size_slot_h = size_slot_g
-						size_slot_g = swap_temp
-						size_end_lo_neighbor = measure(dir_toward_smaller)
-						size_end_in_neighbor = measure(dir_into_band)
-						continue
-				elif size_end_in_neighbor < size_slot_h:
-					swap(dir_into_band)
-					size_slot_h = size_end_in_neighbor
-					size_end_lo_neighbor = measure(dir_toward_smaller)
-					size_end_in_neighbor = measure(dir_into_band)
-					continue
-				break
-	if must_recheck_end:
-		size_end_lo_neighbor = -1
-		size_end_in_neighbor = 10
-	b3_jc_rep(dir_toward_larger, dir_toward_smaller, dir_into_band, dir_out_of_band, must_recheck_end, size_slot_a, size_slot_b, size_slot_c, size_slot_d, size_slot_e, size_slot_f, size_slot_g, size_slot_h, size_inner_neighbor, size_end_in_neighbor, size_end_lo_neighbor, False)
-	return latest_ready_time
-
-def b3_jc_fast_lo(dir_toward_larger, dir_toward_smaller, dir_into_band, dir_out_of_band, latest_ready_time, can_water):
-	slot_f_planted = False
-	slot_g_planted = False
+				if v7 > vh:
+					swap(d_lo)
+					vh = v7
+				elif vg <= v6:
+					if vg < vh:
+						swap(d_hi)
+						tmp = vh
+						vh = vg
+						vg = tmp
+					else:
+						break
+				elif v6 < vh:
+					swap(d_in)
+					vh = v6
+				else:
+					break
+				v7 = measure(d_lo)
+				v6 = measure(d_in)
+	if mv0:
+		v7 = -1
+		v6 = 10
+	b3_jc_rep(d_hi, d_lo, d_in, d_out, mv0, va, vb, vc, vd, ve, vf, vg, vh, zdx, v6, v7, False)
+	return gt
+def b3_jc_fast_lo(d_hi, d_lo, d_in, d_out, gt, can_wat):
+	f_done = False
+	g_done = False
 	plant(ENTITY_CACTUS)
-	measured_size = measure()
-	if measured_size >= 5:
-		size_slot_e = measured_size
-		swap(dir_out_of_band)
+	v1 = measure()
+	if v1 >= 5:
+		ve = v1
+		swap(d_out)
 		plant(ENTITY_CACTUS)
-		measured_size = measure()
-		if measured_size <= 4:
-			size_inner_neighbor = measured_size
-			swap(dir_into_band)
+		v1 = measure()
+		if v1 <= 4:
+			zdx = v1
+			swap(d_in)
 			plant(ENTITY_CACTUS)
-			size_slot_c = measure()
-			swap(dir_toward_smaller)
+			vc = measure()
+			swap(d_lo)
 		else:
-			size_slot_c = measured_size
-			swap(dir_toward_smaller)
+			vc = v1
+			swap(d_lo)
 			plant(ENTITY_CACTUS)
-			size_inner_neighbor = measure()
-			swap(dir_into_band)
+			zdx = measure()
+			swap(d_in)
 	else:
-		size_inner_neighbor = measured_size
-		swap(dir_into_band)
+		zdx = v1
+		swap(d_in)
 		plant(ENTITY_CACTUS)
-		measured_size = measure()
-		if measured_size >= 5:
-			size_slot_e = measured_size
-			swap(dir_out_of_band)
+		v1 = measure()
+		if v1 >= 5:
+			ve = v1
+			swap(d_out)
 			plant(ENTITY_CACTUS)
-			size_slot_c = measure()
-			swap(dir_toward_smaller)
+			vc = measure()
+			swap(d_lo)
 		else:
-			size_slot_c = measured_size
-			swap(dir_toward_smaller)
+			vc = v1
+			swap(d_lo)
 			plant(ENTITY_CACTUS)
-			size_slot_e = measure()
-			swap(dir_out_of_band)
-	ready_time = get_time() + 1.0
-	if ready_time > latest_ready_time:
-		latest_ready_time = ready_time
+			ve = measure()
+			swap(d_out)
+	t = get_time() + 1.0
+	if t > gt:
+		gt = t
 	plant(ENTITY_CACTUS)
-	size_slot_d = measure()
-	size_slot_d, size_slot_e, size_slot_c, size_inner_neighbor = b3_1l2u_lo(dir_out_of_band, dir_toward_smaller, dir_into_band, size_slot_d, size_slot_e, size_slot_c, size_inner_neighbor)
-	move(dir_out_of_band)
-	if size_slot_e >= 6:
-		size_slot_f = size_slot_e
-		swap(dir_toward_larger)
-		slot_f_planted = True
+	vd = measure()
+	vd, ve, vc, zdx = b3_1l2u_lo(d_out, d_lo, d_in, vd, ve, vc, zdx)
+	move(d_out)
+	if ve >= 6:
+		vf = ve
+		swap(d_hi)
+		f_done = True
 		plant(ENTITY_CACTUS)
-		size_slot_e = measure()
-	move(dir_toward_smaller)
+		ve = measure()
+	move(d_lo)
 	plant(ENTITY_CACTUS)
-	size_slot_a = measure()
-	swap(dir_toward_smaller)
+	va = measure()
+	swap(d_lo)
 	plant(ENTITY_CACTUS)
-	size_slot_b = measure()
-	size_slot_b, size_slot_e, size_slot_a, size_slot_c = b3_1l2u_lo(dir_toward_larger, dir_toward_smaller, dir_into_band, size_slot_b, size_slot_e, size_slot_a, size_slot_c)
-	move(dir_toward_larger)
-	if slot_f_planted:
-		size_slot_e, size_slot_f, size_slot_b, size_slot_d = b3_1l2u_lo(dir_toward_larger, dir_toward_smaller, dir_into_band, size_slot_e, size_slot_f, size_slot_b, size_slot_d)
-	elif size_slot_b >= size_slot_d:
-		if size_slot_b > size_slot_e:
-			swap(dir_toward_smaller)
-			swap_temp = size_slot_b
-			size_slot_b = size_slot_e
-			size_slot_e = swap_temp
-	elif size_slot_d > size_slot_e:
-		swap(dir_into_band)
-		swap_temp = size_slot_d
-		size_slot_d = size_slot_e
-		size_slot_e = swap_temp
-	move(dir_toward_larger)
-	if not slot_f_planted:
+	vb = measure()
+	vb, ve, va, vc = b3_1l2u_lo(d_hi, d_lo, d_in, vb, ve, va, vc)
+	move(d_hi)
+	if f_done:
+		ve, vf, vb, vd = b3_1l2u_lo(d_hi, d_lo, d_in, ve, vf, vb, vd)
+	move(d_hi)
+	if not f_done:
 		plant(ENTITY_CACTUS)
-		measured_size = measure()
-		if measured_size >= 7:
-			size_slot_g = measured_size
-			swap(dir_toward_larger)
-			slot_g_planted = True
+		v1 = measure()
+		if v1 >= 7:
+			vg = v1
+			swap(d_hi)
+			g_done = True
 			plant(ENTITY_CACTUS)
-			size_slot_f = measure()
+			vf = measure()
 		else:
-			size_slot_f = measured_size
-	elif size_slot_f >= 7:
-		size_slot_g = size_slot_f
-		swap(dir_toward_larger)
-		slot_g_planted = True
+			vf = v1
+	elif vf >= 7:
+		vg = vf
+		swap(d_hi)
+		g_done = True
 		plant(ENTITY_CACTUS)
-		size_slot_f = measure()
-	latest_ready_time = b3_jw1(can_water, latest_ready_time)
-	if size_slot_f < size_slot_e:
-		swap(dir_toward_smaller)
-		swap_temp = size_slot_e
-		size_slot_e = size_slot_f
-		size_slot_f = swap_temp
-	move(dir_toward_larger)
-	if not slot_g_planted:
+		vf = measure()
+	gt = b3_jw1(can_wat, gt)
+	if vf < ve:
+		swap(d_lo)
+		tmp = ve
+		ve = vf
+		vf = tmp
+	move(d_hi)
+	if not g_done:
 		plant(ENTITY_CACTUS)
-		size_slot_g = measure()
-	latest_ready_time = b3_jw2(can_water, latest_ready_time)
-	if size_slot_g < size_slot_f:
-		swap(dir_toward_smaller)
-		swap_temp = size_slot_f
-		size_slot_f = size_slot_g
-		size_slot_g = swap_temp
-	move(dir_toward_larger)
+		vg = measure()
+	gt = b3_jw2(can_wat, gt)
+	if vg < vf:
+		swap(d_lo)
+		tmp = vf
+		vf = vg
+		vg = tmp
+	move(d_hi)
 	plant(ENTITY_CACTUS)
-	size_slot_h = measure()
-	latest_ready_time = b3_jw3(can_water, latest_ready_time)
-	size_end_in_neighbor = measure(dir_into_band)
-	size_end_hi_neighbor = measure(dir_toward_larger)
-	must_recheck_end = True
-	if size_end_in_neighbor != None:
-		if size_end_hi_neighbor != None:
-			must_recheck_end = False
+	vh = measure()
+	gt = b3_jw3(can_wat, gt)
+	v7 = measure(d_in)
+	v6 = measure(d_hi)
+	mv0 = True
+	if v7 != None:
+		if v6 != None:
+			mv0 = False
 			while True:
-				if size_end_in_neighbor >= size_slot_g:
-					if size_end_in_neighbor > size_slot_h:
-						swap(dir_into_band)
-						size_slot_h = size_end_in_neighbor
-						size_end_in_neighbor = measure(dir_into_band)
-						size_end_hi_neighbor = measure(dir_toward_larger)
-						continue
-				elif size_slot_g > size_slot_h:
-					swap(dir_toward_smaller)
-					swap_temp = size_slot_h
-					size_slot_h = size_slot_g
-					size_slot_g = swap_temp
-					size_end_in_neighbor = measure(dir_into_band)
-					size_end_hi_neighbor = measure(dir_toward_larger)
-					continue
-				if size_end_hi_neighbor < size_slot_h:
-					swap(dir_toward_larger)
-					size_slot_h = size_end_hi_neighbor
-					size_end_in_neighbor = measure(dir_into_band)
-					size_end_hi_neighbor = measure(dir_toward_larger)
-					continue
-				break
-	if must_recheck_end:
-		size_end_in_neighbor = -1
-		size_end_hi_neighbor = 10
-	b3_jc_rep(dir_toward_smaller, dir_toward_larger, dir_into_band, dir_out_of_band, must_recheck_end, -size_slot_a, -size_slot_b, -size_slot_c, -size_slot_d, -size_slot_e, -size_slot_f, -size_slot_g, -size_slot_h, -size_inner_neighbor, -size_end_in_neighbor, -size_end_hi_neighbor, True)
-	return latest_ready_time
-
+				if v7 >= vg:
+					if v7 > vh:
+						swap(d_in)
+						vh = v7
+					elif v6 < vh:
+						swap(d_hi)
+						vh = v6
+					else:
+						break
+				elif vg > vh:
+					swap(d_lo)
+					tmp = vh
+					vh = vg
+					vg = tmp
+				elif v6 < vh:
+					swap(d_hi)
+					vh = v6
+				else:
+					break
+				v7 = measure(d_in)
+				v6 = measure(d_hi)
+	if mv0:
+		v7 = -1
+		v6 = 10
+	b3_jc_rep(d_lo, d_hi, d_in, d_out, mv0, -va, -vb, -vc, -vd, -ve, -vf, -vg, -vh, -zdx, -v7, -v6, True)
+	return gt
 def b3_cj_sort_fj(zone_header, sort_zone_data, world_size):
 	start_x, start_y, total_tracked_tiles, sortable_count = zone_header
 	smaller_neighbor_1, smaller_neighbor_2, dir_to_smaller_1, dir_to_smaller_2, smaller_neighbor_count, larger_neighbor_1, larger_neighbor_2, dir_to_larger_1, dir_to_larger_2, larger_neighbor_count, step_distances, unused_external_flags, step_paths = sort_zone_data
@@ -10676,13 +10460,11 @@ def b3_cj_sort_fj(zone_header, sort_zone_data, world_size):
 			move(move_dir)
 		current_idx = next_tile_idx
 		b3_cj_fix_r0(next_tile_idx, smaller_neighbor_1, smaller_neighbor_2, dir_to_smaller_1, dir_to_smaller_2, smaller_neighbor_count, larger_neighbor_1, larger_neighbor_2, dir_to_larger_1, dir_to_larger_2, larger_neighbor_count, sortable_count, cactus_sizes, needs_recheck)
-
 def b3_wg0(latest_ready_time):
 	ready_time = get_time() + 0.2564102564102564 / (0.2564102564102564 + get_water())
 	if ready_time > latest_ready_time:
 		return ready_time
 	return latest_ready_time
-
 def b3_wgw(latest_ready_time, water_threshold):
 	water_level = get_water()
 	if water_level < water_threshold:
@@ -10693,7 +10475,6 @@ def b3_wgw(latest_ready_time, water_threshold):
 	if ready_time > latest_ready_time:
 		return ready_time
 	return latest_ready_time
-
 def b3_s3_12(center_size, south_size, west_size, north_size):
 	if south_size > west_size:
 		if south_size > center_size:
@@ -10723,7 +10504,6 @@ def b3_s3_12(center_size, south_size, west_size, north_size):
 			center_size = west_size
 			west_size = swap_temp
 	return (center_size, south_size, west_size, north_size)
-
 def b3_p2_12(dir_toward_larger, dir_toward_smaller):
 	plant(ENTITY_CACTUS)
 	if measure() >= 5:
@@ -10734,131 +10514,153 @@ def b3_p2_12(dir_toward_larger, dir_toward_smaller):
 		swap(dir_toward_smaller)
 		plant(ENTITY_CACTUS)
 		swap(dir_toward_larger)
-
-def b3_wl12_fn(zone_tile_count, zone_layout, tile_neighbor_tuples, tile_sizes, needs_check_flags, current_slot, check_external_neighbors):
-	lower_neighbor_0, lower_neighbor_1, lower_dir_0, lower_dir_1, lower_neighbor_count, upper_neighbor_0, upper_neighbor_1, upper_dir_0, upper_dir_1, upper_neighbor_count, slot_dist_table, is_boundary_slot, slot_move_table = zone_layout
-	prefer_higher_slot = False
+def b3_wl12_fn(m, fj, ks, V, wl, cur, use_ext):
+	L0, L1, LD0, LD1, NL, U0, U1, UD0, UD1, NU, JLEN, EXT, JMOVD = fj
+	wdir = False
 	while True:
-		best_slot = -1
-		best_dist = 999
-		dists_from_current = slot_dist_table[current_slot]
-		if prefer_higher_slot:
-			for slot_idx, slot_lower_0, slot_lower_1, slot_upper_0, slot_upper_1 in tile_neighbor_tuples:
-				if needs_check_flags[slot_idx]:
-					candidate_dist = dists_from_current[slot_idx]
-					if candidate_dist < best_dist:
-						if slot_idx < current_slot:
-							candidate_dist += 20
-							if candidate_dist >= best_dist:
-								continue
-						cactus_size = tile_sizes[slot_idx]
-						if tile_sizes[slot_lower_0] <= cactus_size <= tile_sizes[slot_upper_0]:
-							if tile_sizes[slot_lower_1] <= cactus_size <= tile_sizes[slot_upper_1]:
-								needs_check_flags[slot_idx] = False
-								continue
-						best_dist = candidate_dist
-						best_slot = slot_idx
-		else:
-			for slot_idx, slot_lower_0, slot_lower_1, slot_upper_0, slot_upper_1 in tile_neighbor_tuples:
-				if needs_check_flags[slot_idx]:
-					candidate_dist = dists_from_current[slot_idx]
-					if candidate_dist < best_dist:
-						if slot_idx > current_slot:
-							candidate_dist += 20
-							if candidate_dist >= best_dist:
-								continue
-						cactus_size = tile_sizes[slot_idx]
-						if tile_sizes[slot_lower_0] <= cactus_size <= tile_sizes[slot_upper_0]:
-							if tile_sizes[slot_lower_1] <= cactus_size <= tile_sizes[slot_upper_1]:
-								needs_check_flags[slot_idx] = False
-								continue
-						best_dist = candidate_dist
-						best_slot = slot_idx
-		if best_slot < 0:
-			break
-		if best_slot > current_slot:
-			prefer_higher_slot = True
-		elif best_slot < current_slot:
-			prefer_higher_slot = False
-		for step_dir in slot_move_table[current_slot][best_slot]:
-			move(step_dir)
-		current_slot = best_slot
-		needs_check_flags[current_slot] = False
-		should_check_external = False
-		if check_external_neighbors:
-			if is_boundary_slot[current_slot]:
-				should_check_external = True
-		if should_check_external:
-			b3_cj_fix_r0(current_slot, lower_neighbor_0, lower_neighbor_1, lower_dir_0, lower_dir_1, lower_neighbor_count, upper_neighbor_0, upper_neighbor_1, upper_dir_0, upper_dir_1, upper_neighbor_count, zone_tile_count, tile_sizes, needs_check_flags)
-		else:
-			cactus_size = tile_sizes[current_slot]
-			has_two_lower = lower_neighbor_count[current_slot] > 1
-			lower_slot_0 = lower_neighbor_0[current_slot]
-			lower_swap_dir_0 = lower_dir_0[current_slot]
-			if has_two_lower:
-				lower_slot_1 = lower_neighbor_1[current_slot]
-				lower_swap_dir_1 = lower_dir_1[current_slot]
-			has_two_upper = upper_neighbor_count[current_slot] > 1
-			upper_slot_0 = upper_neighbor_0[current_slot]
-			upper_swap_dir_0 = upper_dir_0[current_slot]
-			if has_two_upper:
-				upper_slot_1 = upper_neighbor_1[current_slot]
-				upper_swap_dir_1 = upper_dir_1[current_slot]
-			while True:
-				if has_two_lower:
-					lower_size_0 = tile_sizes[lower_slot_0]
-					lower_size_1 = tile_sizes[lower_slot_1]
-					if lower_size_0 >= lower_size_1:
-						if lower_size_0 > cactus_size:
-							swap(lower_swap_dir_0)
-							tile_sizes[lower_slot_0] = cactus_size
-							cactus_size = lower_size_0
-							if lower_slot_0 < zone_tile_count:
-								needs_check_flags[lower_slot_0] = True
-					elif lower_size_1 > cactus_size:
-						swap(lower_swap_dir_1)
-						tile_sizes[lower_slot_1] = cactus_size
-						cactus_size = lower_size_1
-						if lower_slot_1 < zone_tile_count:
-							needs_check_flags[lower_slot_1] = True
-				else:
-					lower_size_0 = tile_sizes[lower_slot_0]
-					if lower_size_0 > cactus_size:
-						swap(lower_swap_dir_0)
-						tile_sizes[lower_slot_0] = cactus_size
-						cactus_size = lower_size_0
-						if lower_slot_0 < zone_tile_count:
-							needs_check_flags[lower_slot_0] = True
-				if has_two_upper:
-					upper_size_0 = tile_sizes[upper_slot_0]
-					upper_size_1 = tile_sizes[upper_slot_1]
-					if upper_size_0 <= upper_size_1:
-						if upper_size_0 < cactus_size:
-							swap(upper_swap_dir_0)
-							tile_sizes[upper_slot_0] = cactus_size
-							cactus_size = upper_size_0
-							if upper_slot_0 < zone_tile_count:
-								needs_check_flags[upper_slot_0] = True
+		best = -1
+		bd = 999
+		row_l = JLEN[cur]
+		for k, l0k, l1k, u0k, u1k in ks:
+			if wl[k]:
+				dd = row_l[k]
+				if dd < bd:
+					if wdir:
+						pn = k < cur
+					else:
+						pn = k > cur
+					if pn:
+						dd += 20
+						if dd >= bd:
 							continue
-					elif upper_size_1 < cactus_size:
-						swap(upper_swap_dir_1)
-						tile_sizes[upper_slot_1] = cactus_size
-						cactus_size = upper_size_1
-						if upper_slot_1 < zone_tile_count:
-							needs_check_flags[upper_slot_1] = True
+					h = V[k]
+					if V[l0k] <= h <= V[u0k]:
+						if V[l1k] <= h <= V[u1k]:
+							wl[k] = False
+							continue
+					bd = dd
+					best = k
+		if best < 0:
+			break
+		if best > cur:
+			wdir = True
+		elif best < cur:
+			wdir = False
+		for md in JMOVD[cur][best]:
+			move(md)
+		cur = best
+		wl[cur] = False
+		do_ext = False
+		if use_ext:
+			if EXT[cur]:
+				do_ext = True
+		if do_ext:
+			b3_cj_fix_r0(cur, L0, L1, LD0, LD1, NL, U0, U1, UD0, UD1, NU, m, V, wl)
+		else:
+			h = V[cur]
+			lj0 = L0[cur]
+			dl0 = LD0[cur]
+			lj1 = L1[cur]
+			dl1 = LD1[cur]
+			uj0 = U0[cur]
+			du0 = UD0[cur]
+			uj1 = U1[cur]
+			du1 = UD1[cur]
+			while True:
+				z0 = V[lj0]
+				z1 = V[lj1]
+				if z0 >= z1:
+					if z0 > h:
+						swap(dl0)
+						V[lj0] = h
+						h = z0
+						if lj0 < m:
+							wl[lj0] = True
+				elif z1 > h:
+					swap(dl1)
+					V[lj1] = h
+					h = z1
+					if lj1 < m:
+						wl[lj1] = True
+				v0 = V[uj0]
+				v1 = V[uj1]
+				if v0 <= v1:
+					if v0 < h:
+						swap(du0)
+						V[uj0] = h
+						h = v0
+						if uj0 < m:
+							wl[uj0] = True
 						continue
-				else:
-					upper_size_0 = tile_sizes[upper_slot_0]
-					if upper_size_0 < cactus_size:
-						swap(upper_swap_dir_0)
-						tile_sizes[upper_slot_0] = cactus_size
-						cactus_size = upper_size_0
-						if upper_slot_0 < zone_tile_count:
-							needs_check_flags[upper_slot_0] = True
-						continue
+				elif v1 < h:
+					swap(du1)
+					V[uj1] = h
+					h = v1
+					if uj1 < m:
+						wl[uj1] = True
+					continue
 				break
-			tile_sizes[current_slot] = cactus_size
-
+			V[cur] = h
+def b3_run_mids(mids, n):
+	m0 = mids[0]
+	go_n(m0[0], m0[1], n)
+	b3_fix_mid(m0[2], m0[3], m0[4], m0[5])
+	for km in range(1, len(mids)):
+		m = mids[km]
+		for md in m[6]:
+			move(md)
+		b3_fix_mid(m[2], m[3], m[4], m[5])
+def b3_do_wc16(i, n):
+	for cx, cy in b3_wc_16(i):
+		go_n(cx, cy, n)
+		if num_items(ITEM_WEIRD_SUBSTANCE) >= 1:
+			if get_entity_type() == ENTITY_CACTUS:
+				use_item(ITEM_WEIRD_SUBSTANCE)
+def b3_w75(da, db):
+	move(da)
+	wx = get_water()
+	if wx < 0.75:
+		use_item(ITEM_WATER, (0.75 - wx) // 0.25 + 1)
+	move(db)
+def b3_w14(x0, y0, n):
+	go_n(x0, y0, n)
+	move(West)
+	ws_d14 = get_water()
+	if ws_d14 < 0.85:
+		if num_items(ITEM_WATER) >= 4:
+			nw = (0.85 - ws_d14) // 0.25 + 1
+			if nw > 3:
+				nw = 3
+			use_item(ITEM_WATER, nw)
+def b3_r4_mid(is_i0):
+	if is_i0:
+		b3_fm_ne()
+		b3_mv3(West)
+		move(South)
+	else:
+		b3_fm_ns()
+		move(East)
+		b3_mv3(North)
+def b3_r4_end(is_i0):
+	move(West)
+	move(North)
+	if is_i0:
+		b3_fm_nn()
+	else:
+		b3_fm_nw()
+	b3_mv2(East)
+	b3_mv2(South)
+	b3_fm3()
+def b3_r5_tail():
+	b3_fm3()
+	move(East)
+	move(South)
+	b3_fm_ns()
+	b3_mv4(South)
+	b3_fm3()
+	move(East)
+	move(South)
+	b3_fm3()
 def b3_pl_cac():
 	current_crop = get_entity_type()
 	if current_crop != ENTITY_CACTUS:
@@ -10868,13 +10670,11 @@ def b3_pl_cac():
 			till()
 			till()
 		plant(ENTITY_CACTUS)
-
 def b3_12_sw(smaller_side_size, larger_side_size, swap_dir):
 	if smaller_side_size > larger_side_size:
 		swap(swap_dir)
 		return (larger_side_size, smaller_side_size)
 	return (smaller_side_size, larger_side_size)
-
 def b3_12_mn(center_size, neighbor_a_size, neighbor_b_size, neighbor_a_dir, neighbor_b_dir):
 	if neighbor_a_size < neighbor_b_size:
 		if neighbor_a_size < center_size:
@@ -10884,7 +10684,6 @@ def b3_12_mn(center_size, neighbor_a_size, neighbor_b_size, neighbor_a_dir, neig
 		swap(neighbor_b_dir)
 		return (neighbor_b_size, neighbor_a_size, center_size)
 	return (center_size, neighbor_a_size, neighbor_b_size)
-
 def b3_12_c3(dir_slot_a, dir_slot_b, dir_slot_c, prefer_large_for_a):
 	slot_a_filled = False
 	slot_b_filled = False
@@ -10911,151 +10710,132 @@ def b3_12_c3(dir_slot_a, dir_slot_b, dir_slot_c, prefer_large_for_a):
 			swap(dir_slot_a)
 			slot_a_filled = True
 	plant(ENTITY_CACTUS)
-
-def b3_job12(drone_index, total_drones, round_args):
-	world_size = 12
-	if len(round_args) == 4:
-		weird_modes, field_already_tilled, should_unlock_mazes, precomputed_plan = round_args
-		plant_route, mid_sort_stops, zone_headers, sort_zones, safe_cactus_x, safe_cactus_y, full_weird_route, partial_weird_route = precomputed_plan
+def b3_12_g0(d_mv, prev, d_sw, gt):
+	move(d_mv)
+	plant(ENTITY_CACTUS)
+	gt = b3_wg0(gt)
+	v = measure()
+	prev, v = b3_12_sw(prev, v, d_sw)
+	return (prev, v, gt)
+def b3_12_gw(d_mv, prev, d_sw, thr, gt):
+	move(d_mv)
+	plant(ENTITY_CACTUS)
+	gt = b3_wgw(gt, thr)
+	v = measure()
+	prev, v = b3_12_sw(prev, v, d_sw)
+	return (prev, v, gt)
+def b3_12_pf2(dh, dl):
+	b3_p2_12(dh, dl)
+	plant(ENTITY_CACTUS)
+	b3_fm2()
+def b3_12_pf3(dh, dl):
+	b3_p2_12(dh, dl)
+	plant(ENTITY_CACTUS)
+	b3_fm3()
+def b3_job12(i, d, a):
+	n = 12
+	if len(a) == 4:
+		wmodes, cl0, buy_m2, pre12 = a
+		ac, mids, jmeta, fjs, sx, sy, wf, wp = pre12
 	else:
-		weird_modes, field_already_tilled, should_unlock_mazes = round_args
-		plant_route, mid_sort_stops, zone_headers, sort_zones, safe_cactus_x, safe_cactus_y, full_weird_route, partial_weird_route = b3_d12(drone_index, field_already_tilled)
-	zone_neighbor_tuples = None
-	if sort_zones:
-		primary_sort_zone = sort_zones[0]
-		zone_lower_0, zone_lower_1, zone_lower_dir_0, zone_lower_dir_1, zone_lower_count, zone_upper_0, zone_upper_1, zone_upper_dir_0, zone_upper_dir_1, zone_upper_count = primary_sort_zone[0], primary_sort_zone[1], primary_sort_zone[2], primary_sort_zone[3], primary_sort_zone[4], primary_sort_zone[5], primary_sort_zone[6], primary_sort_zone[7], primary_sort_zone[8], primary_sort_zone[9]
-		zone_neighbor_tuples = []
-		for slot_idx in range(len(zone_lower_0)):
-			zone_neighbor_tuples.append((slot_idx, zone_lower_0[slot_idx], zone_lower_1[slot_idx], zone_upper_0[slot_idx], zone_upper_1[slot_idx]))
-	total_rounds = len(weird_modes)
-	cactus_entity = ENTITY_CACTUS
-	water_item = ITEM_WATER
-	weird_substance_item = ITEM_WEIRD_SUBSTANCE
-	cactus_item = ITEM_CACTUS
-	round_start_weird = num_items(weird_substance_item)
-	if drone_index == 0:
-		home_x = 1
-		home_y = 0
-	elif drone_index == 1:
-		home_x = 3
-		home_y = 2
-	elif drone_index == 2:
-		home_x = 3
-		home_y = 10
-	else:
-		home_x = 8
-		home_y = 5
-	cactus_before_harvest = 0
-	last_round_idx = total_rounds - 1
-	for round_idx in range(total_rounds):
-		if round_idx > 0:
-			if drone_index != 0:
-				while num_items(cactus_item) == cactus_before_harvest:
+		wmodes, cl0, buy_m2 = a
+		ac, mids, jmeta, fjs, sx, sy, wf, wp = b3_d12(i, cl0)
+	ks0 = None
+	if fjs:
+		f0 = fjs[0]
+		f0_0, f0_1, f0_2, f0_3, f0_4, f0_5, f0_6, f0_7, f0_8, f0_9 = f0[0], f0[1], f0[2], f0[3], f0[4], f0[5], f0[6], f0[7], f0[8], f0[9]
+		ks0 = []
+		for k in range(len(f0_0)):
+			ks0.append((k, f0_0[k], f0_1[k], f0_5[k], f0_6[k]))
+	R = len(wmodes)
+	e_cac = ENTITY_CACTUS
+	i_wat = ITEM_WATER
+	i_ws = ITEM_WEIRD_SUBSTANCE
+	i_cac = ITEM_CACTUS
+	w0 = num_items(i_ws)
+	x0, y0 = ((1, 0), (3, 2), (3, 10), (8, 5))[i]
+	c_pre = 0
+	rm1 = R - 1
+	for r in range(R):
+		if r > 0:
+			if i != 0:
+				while num_items(i_cac) == c_pre:
 					continue
-		weird_mode = weird_modes[round_idx]
-		latest_ready_time = 0.0
-		if field_already_tilled or round_idx > 0:
-			if drone_index == 0:
-				if round_idx == 0:
-					go_n(1, 0, world_size)
+		wm = wmodes[r]
+		gt = 0.0
+		if cl0 or r > 0:
+			if i == 0:
+				if r == 0:
+					go_n(1, 0, n)
 				b3_12_c3(West, East, North, False)
 				b3_fm_ns()
-				move(West)
-				move(West)
-				move(South)
-				move(South)
+				b3_mv2(West)
+				b3_mv2(South)
 				b3_12_c3(North, West, South, True)
 				b3_fm_ne()
-				move(West)
-				move(West)
-				move(West)
+				b3_mv3(West)
 				move(South)
 				b3_p2_12(East, South)
-				plant(cactus_entity)
+				plant(e_cac)
 				move(West)
 				move(North)
-				latest_ready_time = b3_jc_fast_lo(East, West, South, North, latest_ready_time, False)
-				go_n(8, 9, world_size)
+				gt = b3_jc_fast_lo(East, West, South, North, gt, False)
+				go_n(8, 9, n)
 				b3_fm_nn()
-				move(East)
-				move(East)
-				move(East)
-				move(East)
-				plant(cactus_entity)
-				latest_ready_time = b3_wg0(latest_ready_time)
-				tile_size_4 = measure()
-				move(North)
-				plant(cactus_entity)
-				latest_ready_time = b3_wg0(latest_ready_time)
-				tile_size_3 = measure()
-				tile_size_4, tile_size_3 = b3_12_sw(tile_size_4, tile_size_3, South)
-				move(North)
-				plant(cactus_entity)
-				latest_ready_time = b3_wg0(latest_ready_time)
-				tile_size_2 = measure()
-				tile_size_3, tile_size_2 = b3_12_sw(tile_size_3, tile_size_2, South)
-				move(East)
-				plant(cactus_entity)
-				latest_ready_time = b3_wgw(latest_ready_time, 0.15)
-				tile_size_1 = measure()
-				tile_size_2, tile_size_1 = b3_12_sw(tile_size_2, tile_size_1, West)
-				move(East)
-				plant(cactus_entity)
-				latest_ready_time = b3_wgw(latest_ready_time, 0.22)
-				tile_size_0 = measure()
-				tile_size_1, tile_size_0 = b3_12_sw(tile_size_1, tile_size_0, West)
-				cactus_sizes = [tile_size_0, tile_size_1, tile_size_2, tile_size_3, tile_size_4, -1, 10, -1, 10]
-				needs_recheck = [False, True, True, True, True]
-				b3_cj_fix_r0(0, zone_lower_0, zone_lower_1, zone_lower_dir_0, zone_lower_dir_1, zone_lower_count, zone_upper_0, zone_upper_1, zone_upper_dir_0, zone_upper_dir_1, zone_upper_count, 5, cactus_sizes, needs_recheck)
-				b3_wl12_fn(5, primary_sort_zone, zone_neighbor_tuples, cactus_sizes, needs_recheck, 0, True)
-			elif drone_index == 1:
-				if round_idx == 0:
-					go_n(3, 2, world_size)
+				b3_mv4(East)
+				plant(e_cac)
+				gt = b3_wg0(gt)
+				v4 = measure()
+				v4, v3, gt = b3_12_g0(North, v4, South, gt)
+				v3, v2, gt = b3_12_g0(North, v3, South, gt)
+				v2, v1, gt = b3_12_gw(East, v2, West, 0.15, gt)
+				v1, v0, gt = b3_12_gw(East, v1, West, 0.22, gt)
+				V = [v0, v1, v2, v3, v4, -1, 10, -1, 10]
+				wl = [False, True, True, True, True]
+				b3_cj_fix_r0(0, f0_0, f0_1, f0_2, f0_3, f0_4, f0_5, f0_6, f0_7, f0_8, f0_9, 5, V, wl)
+				b3_wl12_fn(5, f0, ks0, V, wl, 0, True)
+			elif i == 1:
+				if r == 0:
+					go_n(3, 2, n)
 				b3_pk_f5(East, South, North)
 				b3_fm2()
 				move(West)
-				move(North)
-				move(North)
-				move(North)
-				move(North)
+				b3_mv4(North)
 				move(North)
 				b3_p2_12(North, West)
 				b3_p2_12(East, South)
-				plant(cactus_entity)
-				center_size = measure()
-				west_or_water = measure(West)
-				south_size = measure(South)
-				east_or_entity = measure(East)
-				north_size = measure(North)
-				center_size, west_or_water, south_size, east_or_entity, north_size = b3_srt(center_size, west_or_water, south_size, east_or_entity, north_size)
-				for repeat_idx in range(3):
+				plant(e_cac)
+				h = measure()
+				w = measure(West)
+				s = measure(South)
+				e = measure(East)
+				nn = measure(North)
+				h, w, s, e, nn = b3_srt(h, w, s, e, nn)
+				for iter_idx in range(3):
 					move(East)
 					move(South)
 					b3_p2_12(East, South)
-					plant(cactus_entity)
-					west_or_water = south_size
-					north_size = east_or_entity
-					center_size = measure()
-					south_size = measure(South)
-					east_or_entity = measure(East)
-					center_size, west_or_water, south_size, east_or_entity, north_size = b3_srt(center_size, west_or_water, south_size, east_or_entity, north_size)
+					plant(e_cac)
+					w = s
+					nn = e
+					h = measure()
+					s = measure(South)
+					e = measure(East)
+					h, w, s, e, nn = b3_srt(h, w, s, e, nn)
 				move(East)
 				move(South)
-				plant(cactus_entity)
-				latest_ready_time = get_time() + 1.0
+				plant(e_cac)
+				gt = get_time() + 1.0
 				move(East)
 				move(South)
-				latest_ready_time = b3_jc_fast_hi(East, West, North, South, latest_ready_time, False)
-				go_n(7, 2, world_size)
+				gt = b3_jc_fast_hi(East, West, North, South, gt, False)
+				go_n(7, 2, n)
 				b3_fm_ns()
-				move(West)
-				move(West)
-				move(West)
-				move(West)
+				b3_mv4(West)
 				b3_fm3()
-			elif drone_index == 2:
-				if round_idx == 0:
-					go_n(3, 10, world_size)
+			elif i == 2:
+				if r == 0:
+					go_n(3, 10, n)
 				b3_p2_12(North, West)
 				b3_pk_f5(East, South, North)
 				b3_fm3()
@@ -11063,312 +10843,261 @@ def b3_job12(drone_index, total_drones, round_args):
 				move(North)
 				b3_fm3()
 				move(West)
-				move(South)
-				move(South)
-				move(South)
+				b3_mv3(South)
 				b3_pk_f5(North, West, East)
 				b3_fm3()
 				move(East)
 				move(South)
 				b3_fm3()
-				move(West)
-				move(West)
-				move(South)
-				move(South)
-				plant(cactus_entity)
-				tile_size_8 = measure()
+				b3_mv2(West)
+				b3_mv2(South)
+				plant(e_cac)
+				v8 = measure()
 				swap(North)
-				plant(cactus_entity)
-				tile_size_9 = measure()
+				plant(e_cac)
+				v9 = measure()
 				swap(East)
-				plant(cactus_entity)
-				tile_size_0 = measure()
-				tile_size_0, tile_size_8, tile_size_9 = b3_12_mn(tile_size_0, tile_size_8, tile_size_9, North, East)
+				plant(e_cac)
+				v0 = measure()
+				v0, v8, v9 = b3_12_mn(v0, v8, v9, North, East)
 				move(South)
-				plant(cactus_entity)
-				tile_size_4 = measure()
-				tile_size_4, tile_size_0 = b3_12_sw(tile_size_4, tile_size_0, North)
+				plant(e_cac)
+				v4 = measure()
+				v4, v0 = b3_12_sw(v4, v0, North)
 				move(East)
-				plant(cactus_entity)
-				tile_size_10 = measure()
+				plant(e_cac)
+				v10 = measure()
 				swap(East)
-				plant(cactus_entity)
-				tile_size_2 = measure()
-				tile_size_4, tile_size_2 = b3_12_sw(tile_size_4, tile_size_2, West)
-				tile_size_2, tile_size_9, tile_size_10 = b3_12_mn(tile_size_2, tile_size_9, tile_size_10, North, East)
+				plant(e_cac)
+				v2 = measure()
+				v4, v2 = b3_12_sw(v4, v2, West)
+				v2, v9, v10 = b3_12_mn(v2, v9, v10, North, East)
 				move(South)
 				move(East)
-				plant(cactus_entity)
-				tile_size_1 = measure()
-				if tile_size_1 >= 5:
-					tile_size_11 = tile_size_1
+				plant(e_cac)
+				v1 = measure()
+				if v1 >= 5:
+					v11 = v1
 					swap(East)
-					plant(cactus_entity)
-					tile_size_12 = measure()
+					plant(e_cac)
+					v12 = measure()
 					swap(South)
 				else:
-					tile_size_12 = tile_size_1
+					v12 = v1
 					swap(South)
-					plant(cactus_entity)
-					tile_size_11 = measure()
+					plant(e_cac)
+					v11 = measure()
 					swap(East)
-				plant(cactus_entity)
-				tile_size_1 = measure()
-				latest_ready_time = get_time() + 1.0
-				while True:
-					if tile_size_12 > tile_size_1:
-						swap(South)
-						temp_value = tile_size_1
-						tile_size_1 = tile_size_12
-						tile_size_12 = temp_value
-						continue
-					if tile_size_10 < tile_size_11:
-						if tile_size_10 < tile_size_1:
-							swap(North)
-							temp_value = tile_size_1
-							tile_size_1 = tile_size_10
-							tile_size_10 = temp_value
-							continue
-					elif tile_size_11 < tile_size_1:
-						swap(East)
-						temp_value = tile_size_1
-						tile_size_1 = tile_size_11
-						tile_size_11 = temp_value
-						continue
-					break
+				plant(e_cac)
+				v1 = measure()
+				gt = get_time() + 1.0
+				v1, v12, v10, v11 = b3_1l2u_hi(South, North, East, v1, v12, v10, v11)
 				move(West)
-				plant(cactus_entity)
-				latest_ready_time = b3_wg0(latest_ready_time)
-				tile_size_3 = measure()
-				tile_size_3, tile_size_2, tile_size_1 = b3_12_mn(tile_size_3, tile_size_2, tile_size_1, North, East)
+				plant(e_cac)
+				gt = b3_wg0(gt)
+				v3 = measure()
+				v3, v2, v1 = b3_12_mn(v3, v2, v1, North, East)
 				move(West)
-				plant(cactus_entity)
-				latest_ready_time = b3_wg0(latest_ready_time)
-				tile_size_5 = measure()
-				tile_size_5, tile_size_4, tile_size_3 = b3_12_mn(tile_size_5, tile_size_4, tile_size_3, North, East)
+				plant(e_cac)
+				gt = b3_wg0(gt)
+				v5 = measure()
+				v5, v4, v3 = b3_12_mn(v5, v4, v3, North, East)
 				move(South)
-				plant(cactus_entity)
-				latest_ready_time = b3_wg0(latest_ready_time)
-				tile_size_6 = measure()
-				tile_size_6, tile_size_5 = b3_12_sw(tile_size_6, tile_size_5, North)
+				plant(e_cac)
+				gt = b3_wg0(gt)
+				v6 = measure()
+				v6, v5 = b3_12_sw(v6, v5, North)
 				move(South)
-				plant(cactus_entity)
-				latest_ready_time = b3_wg0(latest_ready_time)
-				tile_size_7 = measure()
-				cactus_sizes = [tile_size_0, tile_size_1, tile_size_2, tile_size_3, tile_size_4, tile_size_5, tile_size_6, tile_size_7, tile_size_8, tile_size_9, tile_size_10, tile_size_11, tile_size_12, -1, -1]
-				needs_recheck = [True, True, True, True, True, True, True, False]
-				b3_cj_fix_r0(7, zone_lower_0, zone_lower_1, zone_lower_dir_0, zone_lower_dir_1, zone_lower_count, zone_upper_0, zone_upper_1, zone_upper_dir_0, zone_upper_dir_1, zone_upper_count, 8, cactus_sizes, needs_recheck)
-				b3_wl12_fn(8, primary_sort_zone, zone_neighbor_tuples, cactus_sizes, needs_recheck, 7, True)
+				plant(e_cac)
+				gt = b3_wg0(gt)
+				v7 = measure()
+				V = [v0, v1, v2, v3, v4, v5, v6, v7, v8, v9, v10, v11, v12, -1, -1]
+				wl = [True, True, True, True, True, True, True, False]
+				b3_cj_fix_r0(7, f0_0, f0_1, f0_2, f0_3, f0_4, f0_5, f0_6, f0_7, f0_8, f0_9, 8, V, wl)
+				b3_wl12_fn(8, f0, ks0, V, wl, 7, True)
 			else:
-				if round_idx == 0:
-					go_n(8, 5, world_size)
+				if r == 0:
+					go_n(8, 5, n)
 				b3_p2_12(East, South)
 				b3_p2_12(North, West)
-				plant(cactus_entity)
+				plant(e_cac)
 				b3_fm3()
 				move(West)
 				move(North)
-				b3_p2_12(North, West)
-				plant(cactus_entity)
-				b3_fm2()
+				b3_12_pf2(North, West)
 				move(West)
 				move(North)
-				b3_p2_12(North, West)
-				plant(cactus_entity)
-				b3_fm2()
+				b3_12_pf2(North, West)
 				move(West)
 				move(North)
-				plant(cactus_entity)
+				plant(e_cac)
 				b3_fm3()
-				move(East)
-				move(East)
-				move(East)
-				move(East)
-				b3_p2_12(East, South)
-				plant(cactus_entity)
-				b3_fm3()
+				b3_mv4(East)
+				b3_12_pf3(East, South)
 				move(East)
 				move(South)
 				b3_p2_12(East, South)
-				plant(cactus_entity)
-				temp_value = get_time() + 0.99
-				if temp_value > latest_ready_time:
-					latest_ready_time = temp_value
+				plant(e_cac)
+				t = get_time() + 0.99
+				if t > gt:
+					gt = t
 				b3_fm2()
 				move(West)
-				move(South)
-				move(South)
-				move(South)
-				tile_size_10 = measure(North)
-				tile_size_12 = measure(West)
-				plant(cactus_entity)
-				tile_size_11 = measure()
+				b3_mv3(South)
+				v10 = measure(North)
+				v12 = measure(West)
+				plant(e_cac)
+				v11 = measure()
 				swap(South)
-				plant(cactus_entity)
-				tile_size_3 = measure()
-				tile_size_3, tile_size_11, tile_size_12, tile_size_10 = b3_s3_12(tile_size_3, tile_size_11, tile_size_12, tile_size_10)
+				plant(e_cac)
+				v3 = measure()
+				v3, v11, v12, v10 = b3_s3_12(v3, v11, v12, v10)
 				move(East)
-				plant(cactus_entity)
-				tile_size_4 = measure()
-				tile_size_3, tile_size_4 = b3_12_sw(tile_size_3, tile_size_4, West)
+				plant(e_cac)
+				v4 = measure()
+				v3, v4 = b3_12_sw(v3, v4, West)
 				move(South)
-				plant(cactus_entity)
-				tile_size_14 = measure()
+				plant(e_cac)
+				v14 = measure()
 				swap(South)
-				plant(cactus_entity)
-				tile_size_7 = measure()
-				tile_size_7, tile_size_14, tile_size_11, tile_size_4 = b3_s3_12(tile_size_7, tile_size_14, tile_size_11, tile_size_4)
+				plant(e_cac)
+				v7 = measure()
+				v7, v14, v11, v4 = b3_s3_12(v7, v14, v11, v4)
 				move(East)
-				plant(cactus_entity)
-				tile_size_5 = measure()
-				tile_size_7, tile_size_5 = b3_12_sw(tile_size_7, tile_size_5, West)
-				latest_ready_time = get_time() + 1.0
+				plant(e_cac)
+				v5 = measure()
+				v7, v5 = b3_12_sw(v7, v5, West)
+				gt = get_time() + 1.0
 				move(South)
-				west_or_water = get_water()
-				plant(cactus_entity)
-				tile_size_13 = measure()
+				w = get_water()
+				plant(e_cac)
+				v13 = measure()
 				swap(South)
-				plant(cactus_entity)
-				latest_ready_time = b3_gt1(west_or_water, latest_ready_time)
-				tile_size_6 = measure()
-				tile_size_6, tile_size_13, tile_size_14, tile_size_5 = b3_s3_12(tile_size_6, tile_size_13, tile_size_14, tile_size_5)
-				move(North)
-				move(North)
-				plant(cactus_entity)
-				latest_ready_time = b3_wg0(latest_ready_time)
-				tile_size_2 = measure()
-				if tile_size_5 > tile_size_4:
-					if tile_size_5 > tile_size_2:
+				plant(e_cac)
+				gt = b3_gt1(w, gt)
+				v6 = measure()
+				v6, v13, v14, v5 = b3_s3_12(v6, v13, v14, v5)
+				b3_mv2(North)
+				plant(e_cac)
+				gt = b3_wg0(gt)
+				v2 = measure()
+				if v5 > v4:
+					if v5 > v2:
 						swap(South)
-						temp_value = tile_size_2
-						tile_size_2 = tile_size_5
-						tile_size_5 = temp_value
-				elif tile_size_4 > tile_size_2:
+						t = v2
+						v2 = v5
+						v5 = t
+				elif v4 > v2:
 					swap(West)
-					temp_value = tile_size_2
-					tile_size_2 = tile_size_4
-					tile_size_4 = temp_value
+					t = v2
+					v2 = v4
+					v4 = t
+				v2, v1, gt = b3_12_g0(North, v2, South, gt)
 				move(North)
-				plant(cactus_entity)
-				latest_ready_time = b3_wg0(latest_ready_time)
-				tile_size_1 = measure()
-				tile_size_2, tile_size_1 = b3_12_sw(tile_size_2, tile_size_1, South)
-				move(North)
-				tile_size_8 = measure(North)
-				tile_size_9 = measure(West)
-				plant(cactus_entity)
-				latest_ready_time = b3_wgw(latest_ready_time, 0.15)
-				tile_size_0 = measure()
-				tile_size_0, tile_size_1, tile_size_9, tile_size_8 = b3_s3_12(tile_size_0, tile_size_1, tile_size_9, tile_size_8)
-				cactus_sizes = [tile_size_0, tile_size_1, tile_size_2, tile_size_3, tile_size_4, tile_size_5, tile_size_6, tile_size_7, tile_size_8, tile_size_9, tile_size_10, tile_size_11, tile_size_12, tile_size_13, tile_size_14]
-				needs_recheck = [False, True, True, True, True, True, True, True]
-				b3_wl12_fn(8, sort_zones[0], zone_neighbor_tuples, cactus_sizes, needs_recheck, 0, False)
+				v8 = measure(North)
+				v9 = measure(West)
+				plant(e_cac)
+				gt = b3_wgw(gt, 0.15)
+				v0 = measure()
+				v0, v1, v9, v8 = b3_s3_12(v0, v1, v9, v8)
+				V = [v0, v1, v2, v3, v4, v5, v6, v7, v8, v9, v10, v11, v12, v13, v14]
+				wl = [False, True, True, True, True, True, True, True]
+				b3_wl12_fn(8, fjs[0], ks0, V, wl, 0, False)
 		else:
-			go_n(plant_route[0], plant_route[1], world_size)
+			go_n(ac[0], ac[1], n)
 			b3_pl_cac()
-			for move_group in plant_route[2]:
-				for move_dir in move_group:
-					move(move_dir)
+			for mvs in ac[2]:
+				for md in mvs:
+					move(md)
 				b3_pl_cac()
-			latest_ready_time = get_time() + 1.0
-			first_mid_stop = mid_sort_stops[0]
-			go_n(first_mid_stop[0], first_mid_stop[1], world_size)
-			b3_fix_mid(first_mid_stop[2], first_mid_stop[3], first_mid_stop[4], first_mid_stop[5])
-			for mid_stop_idx in range(1, len(mid_sort_stops)):
-				mid_stop = mid_sort_stops[mid_stop_idx]
-				for move_dir in mid_stop[6]:
-					move(move_dir)
-				b3_fix_mid(mid_stop[2], mid_stop[3], mid_stop[4], mid_stop[5])
-			for zone_idx in range(len(sort_zones)):
-				b3_cj_sort_fj(zone_headers[zone_idx], sort_zones[zone_idx], world_size)
-		latest_ready_time += 0.025
-		weird_route = None
-		if weird_mode == 2:
-			weird_route = full_weird_route
-		elif weird_mode == 1 and not (round_idx == last_round_idx and drone_index == 1):
-			weird_route = partial_weird_route
-		if weird_route != None:
-			go_n(weird_route[0], weird_route[1], world_size)
-			while get_entity_type() != cactus_entity:
+			gt = get_time() + 1.0
+			b3_run_mids(mids, n)
+			for kj in range(len(fjs)):
+				b3_cj_sort_fj(jmeta[kj], fjs[kj], n)
+		gt += 0.025
+		wh = None
+		if wm == 2:
+			wh = wf
+		elif wm == 1 and not (r == rm1 and i == 1):
+			wh = wp
+		if wh != None:
+			go_n(wh[0], wh[1], n)
+			while get_entity_type() != e_cac:
 				continue
-			weird_move_groups = weird_route[2]
-			weird_move_count = len(weird_move_groups)
-			if weird_move_count == 0 and round_idx < last_round_idx and drone_index != 0:
-				while get_time() < latest_ready_time:
+			mv_l = wh[2]
+			n_mv = len(mv_l)
+			if n_mv == 0 and r < rm1 and i != 0:
+				while get_time() < gt:
 					continue
-				cactus_before_harvest = num_items(cactus_item)
-			if num_items(weird_substance_item) >= 1:
-				use_item(weird_substance_item)
-			for weird_move_idx in range(weird_move_count):
-				for move_dir in weird_move_groups[weird_move_idx]:
-					move(move_dir)
-				while get_entity_type() != cactus_entity:
+				c_pre = num_items(i_cac)
+			if num_items(i_ws) >= 1:
+				use_item(i_ws)
+			for ki in range(n_mv):
+				for md in mv_l[ki]:
+					move(md)
+				while get_entity_type() != e_cac:
 					continue
-				if weird_move_idx == weird_move_count - 1 and round_idx < last_round_idx and drone_index != 0:
-					while get_time() < latest_ready_time:
+				if ki == n_mv - 1 and r < rm1 and i != 0:
+					while get_time() < gt:
 						continue
-					cactus_before_harvest = num_items(cactus_item)
-				if num_items(weird_substance_item) >= 1:
-					use_item(weird_substance_item)
-		if round_idx < last_round_idx:
-			if drone_index == 0:
-				go_n(home_x, home_y, world_size)
-				while get_time() < latest_ready_time:
+					c_pre = num_items(i_cac)
+				if num_items(i_ws) >= 1:
+					use_item(i_ws)
+		if r < rm1:
+			if i == 0:
+				go_n(x0, y0, n)
+				while get_time() < gt:
 					continue
-				expected_weird_spent = 6
-				if weird_mode:
-					expected_weird_spent = 7
-				weird_sync_target = round_start_weird - expected_weird_spent
-				while num_items(weird_substance_item) > weird_sync_target:
+				ws_drop = 6
+				if wm:
+					ws_drop = 7
+				w_lim = w0 - ws_drop
+				while num_items(i_ws) > w_lim:
 					continue
 				while not can_harvest():
 					continue
 				harvest()
-				if should_unlock_mazes:
-					if round_idx == 0:
+				if buy_m2:
+					if r == 0:
 						unlock(Unlocks.Mazes)
-				round_start_weird = num_items(weird_substance_item)
+				w0 = num_items(i_ws)
 			else:
-				if weird_route != None:
-					go_n(home_x, home_y, world_size)
-				elif get_time() < latest_ready_time + 0.002:
-					go_n(home_x, home_y, world_size)
-					while get_time() < latest_ready_time:
+				if wh != None:
+					go_n(x0, y0, n)
+				elif get_time() < gt + 0.002:
+					go_n(x0, y0, n)
+					while get_time() < gt:
 						continue
-					cactus_before_harvest = num_items(cactus_item)
-					use_item(weird_substance_item)
-					use_item(weird_substance_item)
+					c_pre = num_items(i_cac)
+					use_item(i_ws)
+					use_item(i_ws)
 				else:
-					while get_time() < latest_ready_time:
+					while get_time() < gt:
 						continue
-					cactus_before_harvest = num_items(cactus_item)
-					if get_entity_type() != cactus_entity:
-						go_n(safe_cactus_x, safe_cactus_y, world_size)
-					use_item(weird_substance_item)
-					use_item(weird_substance_item)
-					go_n(home_x, home_y, world_size)
+					c_pre = num_items(i_cac)
+					if get_entity_type() != e_cac:
+						go_n(sx, sy, n)
+					use_item(i_ws)
+					use_item(i_ws)
+					go_n(x0, y0, n)
 		else:
-			final_wait_deadline = latest_ready_time + 0.062
-			while get_time() < final_wait_deadline:
+			gt3 = gt + 0.062
+			while get_time() < gt3:
 				continue
 	return 0
-
 CACTUS_JUNCTION_DRONE_CONFIG = {
-	9: (1, North, South, East, West, 8, 4),
-	10: (1, East, West, North, South, 9, 4),
-	11: (1, North, South, East, West, 8, 4),
-	13: (0, East, West, South, North, 8, 5),
-	14: (0, North, South, West, East, 9, 5),
-	15: (0, East, West, South, North, 8, 5),
+ 9: (1, North, South, East, West, 8, 4),
+ 10: (1, East, West, North, South, 9, 4),
+ 11: (1, North, South, East, West, 8, 4),
+ 13: (0, East, West, South, North, 8, 5),
+ 14: (0, North, South, West, East, 9, 5),
+ 15: (0, East, West, South, North, 8, 5),
 }
-
-
 def b3_jc_plant_sort(junction_config, sort_zone_data, latest_ready_time, can_water):
 	is_high_side, dir_toward_larger, dir_toward_smaller, dir_inward, dir_outward, unused_cell_count, unused_node_count = junction_config
 	if is_high_side:
 		return b3_jc_fast_hi(dir_toward_larger, dir_toward_smaller, dir_inward, dir_outward, latest_ready_time, can_water)
 	return b3_jc_fast_lo(dir_toward_larger, dir_toward_smaller, dir_inward, dir_outward, latest_ready_time, can_water)
-
 def b3_cw(can_water, target_water_level, min_water_stock):
 	water_level = get_water()
 	if can_water:
@@ -11379,323 +11108,308 @@ def b3_cw(can_water, target_water_level, min_water_stock):
 			use_item(ITEM_WATER)
 			water_level = get_water()
 	return water_level
-
-def b3_d12_run2(can_water, is_first_round, is_fast_mode):
+def b3_d12_run2(can_wat, is_r0, is_f):
 	b3_p2_12(East, South)
 	plant(ENTITY_CACTUS)
-	latest_ready_time = get_time() + 1.0
+	gt = get_time() + 1.0
 	b3_fm3()
 	move(South)
 	move(East)
-	tile_8_size = measure(West)
-	tile_7_size = measure(North)
-	tile_3_preplanted = False
-	tile_2_preplanted = False
-	tile_1_preplanted = False
+	v8 = measure(West)
+	v7 = measure(North)
+	n3_done = False
+	n2_done = False
+	n1_done = False
 	plant(ENTITY_CACTUS)
-	tile_4_size = measure()
-	if tile_4_size >= 8:
-		tile_3_size = tile_4_size
+	v4 = measure()
+	if v4 >= 8:
+		v3 = v4
 		swap(East)
-		tile_3_preplanted = True
+		n3_done = True
 		plant(ENTITY_CACTUS)
-		tile_4_size = measure()
+		v4 = measure()
 	while True:
-		if tile_8_size > tile_4_size:
+		if v8 > v4:
 			swap(West)
-			swap_temp_size = tile_8_size
-			tile_8_size = tile_4_size
-			tile_4_size = swap_temp_size
+			tmp = v8
+			v8 = v4
+			v4 = tmp
 			continue
-		if tile_7_size < tile_4_size:
+		if v7 < v4:
 			swap(North)
-			swap_temp_size = tile_7_size
-			tile_7_size = tile_4_size
-			tile_4_size = swap_temp_size
+			tmp = v7
+			v7 = v4
+			v4 = tmp
 			continue
 		break
-	latest_ready_time = get_time() + 1.0
+	gt = get_time() + 1.0
 	move(East)
-	if not tile_3_preplanted:
+	if not n3_done:
 		plant(ENTITY_CACTUS)
-		tile_3_size = measure()
-	if tile_3_size >= 8:
-		tile_2_size = tile_3_size
+		v3 = measure()
+	if v3 >= 8:
+		v2 = v3
 		swap(East)
-		tile_2_preplanted = True
+		n2_done = True
 		plant(ENTITY_CACTUS)
-		tile_3_size = measure()
-	if tile_4_size > tile_3_size:
+		v3 = measure()
+	if v4 > v3:
 		swap(West)
-		swap_temp_size = tile_4_size
-		tile_4_size = tile_3_size
-		tile_3_size = swap_temp_size
+		tmp = v4
+		v4 = v3
+		v3 = tmp
 	move(East)
-	if not tile_2_preplanted:
+	if not n2_done:
 		plant(ENTITY_CACTUS)
-		tile_2_size = measure()
-	if tile_2_size >= 8:
-		tile_1_size = tile_2_size
+		v2 = measure()
+	if v2 >= 8:
+		v1 = v2
 		swap(North)
-		tile_1_preplanted = True
+		n1_done = True
 		plant(ENTITY_CACTUS)
-		tile_2_size = measure()
-	latest_ready_time = b3_gt1(get_water(), latest_ready_time)
-	if tile_3_size > tile_2_size:
+		v2 = measure()
+	gt = b3_gt1(get_water(), gt)
+	if v3 > v2:
 		swap(West)
-		swap_temp_size = tile_3_size
-		tile_3_size = tile_2_size
-		tile_2_size = swap_temp_size
+		tmp = v3
+		v3 = v2
+		v2 = tmp
 	move(North)
-	if not tile_1_preplanted:
+	if not n1_done:
 		plant(ENTITY_CACTUS)
-		tile_1_size = measure()
-	latest_ready_time = b3_gt1(get_water(), latest_ready_time)
-	if tile_2_size > tile_1_size:
+		v1 = measure()
+	gt = b3_gt1(get_water(), gt)
+	if v2 > v1:
 		swap(South)
-		swap_temp_size = tile_2_size
-		tile_2_size = tile_1_size
-		tile_1_size = swap_temp_size
+		tmp = v2
+		v2 = v1
+		v1 = tmp
 	move(North)
 	plant(ENTITY_CACTUS)
-	tile_0_size = measure()
-	if is_fast_mode:
-		water_level = get_water()
-		if water_level < 0.30:
-			if water_level < 0.25:
+	v0 = measure()
+	if is_f:
+		w = get_water()
+		if w < 0.30:
+			if w < 0.25:
 				if num_items(ITEM_WATER) >= 3:
 					use_item(ITEM_WATER)
-					water_level = get_water()
+					w = get_water()
 			elif num_items(ITEM_WATER) >= 14:
 				use_item(ITEM_WATER, 2)
-				water_level = get_water()
+				w = get_water()
 	else:
-		water_level = b3_cw(can_water, 0.50, 15)
-	latest_ready_time = b3_gt1(water_level, latest_ready_time)
-	if tile_1_size > tile_0_size:
+		w = b3_cw(can_wat, 0.50, 15)
+	gt = b3_gt1(w, gt)
+	if v1 > v0:
 		swap(South)
-		swap_temp_size = tile_1_size
-		tile_1_size = tile_0_size
-		tile_0_size = swap_temp_size
+		tmp = v1
+		v1 = v0
+		v0 = tmp
 	move(West)
 	plant(ENTITY_CACTUS)
-	if is_fast_mode:
-		tile_6_water = b3_w34()
+	if is_f:
+		w6 = b3_w34()
 	else:
-		tile_6_water = b3_cw(can_water, 0.55, 15)
-	latest_ready_time = b3_gt1(tile_6_water, latest_ready_time)
+		w6 = b3_cw(can_wat, 0.55, 15)
+	gt = b3_gt1(w6, gt)
 	move(North)
 	plant(ENTITY_CACTUS)
-	if is_fast_mode:
-		water_level = b3_w34()
+	if is_f:
+		w = b3_w34()
 	else:
-		water_level = b3_cw(can_water, 0.55, 15)
+		w = b3_cw(can_wat, 0.55, 15)
 	swap(East)
 	plant(ENTITY_CACTUS)
-	plant_time = get_time()
-	capped_water = water_level
-	if tile_6_water < capped_water:
-		capped_water = tile_6_water
-	if is_fast_mode:
-		if capped_water > 0.4:
-			ready_time = plant_time + 0.3968253968253968
+	t_p = get_time()
+	wc = w
+	if w6 < wc:
+		wc = w6
+	if is_f:
+		if wc > 0.4:
+			t = t_p + 0.3968253968253968
 		else:
-			ready_time = plant_time + 0.2631578947368421 / (0.2631578947368421 + capped_water)
+			t = t_p + 0.2631578947368421 / (0.2631578947368421 + wc)
 	else:
-		if is_first_round:
-			if capped_water > 0.28:
-				capped_water = 0.28
-		elif capped_water > 0.4:
-			capped_water = 0.4
-		ready_time = plant_time + 0.2631578947368421 / (0.2631578947368421 + capped_water)
-	if ready_time > latest_ready_time:
-		latest_ready_time = ready_time
+		if is_r0:
+			if wc > 0.28:
+				wc = 0.28
+		elif wc > 0.4:
+			wc = 0.4
+		t = t_p + 0.2631578947368421 / (0.2631578947368421 + wc)
+	if t > gt:
+		gt = t
 	b3_fm3()
-	tile_6_size = measure(South)
+	v6 = measure(South)
 	move(East)
-	if is_fast_mode:
-		water_level = b3_w34()
+	if is_f:
+		w = b3_w34()
 	else:
-		water_level = b3_cw(can_water, 0.55, 15)
-	ready_time = plant_time + 0.2631578947368421 / (0.2631578947368421 + water_level)
-	if ready_time > latest_ready_time:
-		latest_ready_time = ready_time
-	tile_5_size = measure()
+		w = b3_cw(can_wat, 0.55, 15)
+	t = t_p + 0.2631578947368421 / (0.2631578947368421 + w)
+	if t > gt:
+		gt = t
+	v5 = measure()
 	move(South)
-	current_tile = 0
+	cur = 0
 	while True:
-		if current_tile == 0:
-			if tile_1_size >= tile_6_size:
-				if tile_1_size > tile_0_size:
+		if cur == 0:
+			if v1 >= v6:
+				if v1 > v0:
 					swap(South)
-					swap_temp_size = tile_0_size
-					tile_0_size = tile_1_size
-					tile_1_size = swap_temp_size
-			elif tile_6_size > tile_0_size:
+					tmp = v0
+					v0 = v1
+					v1 = tmp
+			elif v6 > v0:
 				swap(West)
-				swap_temp_size = tile_0_size
-				tile_0_size = tile_6_size
-				tile_6_size = swap_temp_size
-			if tile_5_size < tile_0_size:
+				tmp = v0
+				v0 = v6
+				v6 = tmp
+			if v5 < v0:
 				swap(North)
-				swap_temp_size = tile_0_size
-				tile_0_size = tile_5_size
-				tile_5_size = swap_temp_size
-				if tile_1_size >= tile_6_size:
-					if tile_1_size > tile_0_size:
+				tmp = v0
+				v0 = v5
+				v5 = tmp
+				if v1 >= v6:
+					if v1 > v0:
 						swap(South)
-						swap_temp_size = tile_0_size
-						tile_0_size = tile_1_size
-						tile_1_size = swap_temp_size
-				elif tile_6_size > tile_0_size:
+						tmp = v0
+						v0 = v1
+						v1 = tmp
+				elif v6 > v0:
 					swap(West)
-					swap_temp_size = tile_0_size
-					tile_0_size = tile_6_size
-					tile_6_size = swap_temp_size
-			if tile_2_size > tile_1_size:
+					tmp = v0
+					v0 = v6
+					v6 = tmp
+			if v2 > v1:
 				move(South)
-				current_tile = 1
-			elif tile_3_size > tile_2_size:
-				move(South)
-				move(South)
-				current_tile = 2
-			elif tile_4_size > tile_3_size:
-				move(South)
-				move(South)
+				cur = 1
+			elif v3 > v2:
+				b3_mv2(South)
+				cur = 2
+			elif v4 > v3:
+				b3_mv2(South)
 				move(West)
-				current_tile = 3
-			elif not (tile_8_size <= tile_4_size <= tile_7_size):
-				move(South)
-				move(South)
-				move(West)
-				move(West)
-				current_tile = 4
+				cur = 3
+			elif not (v8 <= v4 <= v7):
+				b3_mv2(South)
+				b3_mv2(West)
+				cur = 4
 			else:
-				return latest_ready_time
-		elif current_tile == 1:
-			if tile_2_size > tile_1_size:
+				return gt
+		elif cur == 1:
+			if v2 > v1:
 				swap(South)
-				swap_temp_size = tile_1_size
-				tile_1_size = tile_2_size
-				tile_2_size = swap_temp_size
-			if tile_0_size < tile_1_size:
+				tmp = v1
+				v1 = v2
+				v2 = tmp
+			if v0 < v1:
 				swap(North)
-				swap_temp_size = tile_1_size
-				tile_1_size = tile_0_size
-				tile_0_size = swap_temp_size
-				if tile_2_size > tile_1_size:
+				tmp = v1
+				v1 = v0
+				v0 = tmp
+				if v2 > v1:
 					swap(South)
-					swap_temp_size = tile_1_size
-					tile_1_size = tile_2_size
-					tile_2_size = swap_temp_size
-			if not (tile_6_size <= tile_0_size <= tile_5_size):
+					tmp = v1
+					v1 = v2
+					v2 = tmp
+			if not (v6 <= v0 <= v5):
 				move(North)
-				current_tile = 0
-			elif tile_3_size > tile_2_size:
+				cur = 0
+			elif v3 > v2:
 				move(South)
-				current_tile = 2
-			elif tile_4_size > tile_3_size:
-				move(South)
-				move(West)
-				current_tile = 3
-			elif not (tile_8_size <= tile_4_size <= tile_7_size):
+				cur = 2
+			elif v4 > v3:
 				move(South)
 				move(West)
-				move(West)
-				current_tile = 4
+				cur = 3
+			elif not (v8 <= v4 <= v7):
+				move(South)
+				b3_mv2(West)
+				cur = 4
 			else:
-				return latest_ready_time
-		elif current_tile == 2:
-			if tile_3_size > tile_2_size:
+				return gt
+		elif cur == 2:
+			if v3 > v2:
 				swap(West)
-				swap_temp_size = tile_2_size
-				tile_2_size = tile_3_size
-				tile_3_size = swap_temp_size
-			if tile_1_size < tile_2_size:
+				tmp = v2
+				v2 = v3
+				v3 = tmp
+			if v1 < v2:
 				swap(North)
-				swap_temp_size = tile_2_size
-				tile_2_size = tile_1_size
-				tile_1_size = swap_temp_size
-				if tile_3_size > tile_2_size:
+				tmp = v2
+				v2 = v1
+				v1 = tmp
+				if v3 > v2:
 					swap(West)
-					swap_temp_size = tile_2_size
-					tile_2_size = tile_3_size
-					tile_3_size = swap_temp_size
-			if tile_0_size < tile_1_size:
+					tmp = v2
+					v2 = v3
+					v3 = tmp
+			if v0 < v1:
 				move(North)
-				current_tile = 1
-			elif tile_4_size > tile_3_size:
+				cur = 1
+			elif v4 > v3:
 				move(West)
-				current_tile = 3
-			elif not (tile_6_size <= tile_0_size <= tile_5_size):
-				move(North)
-				move(North)
-				current_tile = 0
-			elif not (tile_8_size <= tile_4_size <= tile_7_size):
-				move(West)
-				move(West)
-				current_tile = 4
+				cur = 3
+			elif not (v6 <= v0 <= v5):
+				b3_mv2(North)
+				cur = 0
+			elif not (v8 <= v4 <= v7):
+				b3_mv2(West)
+				cur = 4
 			else:
-				return latest_ready_time
-		elif current_tile == 3:
-			if tile_4_size > tile_3_size:
+				return gt
+		elif cur == 3:
+			if v4 > v3:
 				swap(West)
-				swap_temp_size = tile_3_size
-				tile_3_size = tile_4_size
-				tile_4_size = swap_temp_size
-			if tile_2_size < tile_3_size:
+				tmp = v3
+				v3 = v4
+				v4 = tmp
+			if v2 < v3:
 				swap(East)
-				swap_temp_size = tile_3_size
-				tile_3_size = tile_2_size
-				tile_2_size = swap_temp_size
-				if tile_4_size > tile_3_size:
+				tmp = v3
+				v3 = v2
+				v2 = tmp
+				if v4 > v3:
 					swap(West)
-					swap_temp_size = tile_3_size
-					tile_3_size = tile_4_size
-					tile_4_size = swap_temp_size
-			if tile_1_size < tile_2_size:
+					tmp = v3
+					v3 = v4
+					v4 = tmp
+			if v1 < v2:
 				move(East)
-				current_tile = 2
-			elif not (tile_8_size <= tile_4_size <= tile_7_size):
+				cur = 2
+			elif not (v8 <= v4 <= v7):
 				move(West)
-				current_tile = 4
-			elif tile_0_size < tile_1_size:
+				cur = 4
+			elif v0 < v1:
 				move(East)
 				move(North)
-				current_tile = 1
-			elif not (tile_6_size <= tile_0_size <= tile_5_size):
+				cur = 1
+			elif not (v6 <= v0 <= v5):
 				move(East)
-				move(North)
-				move(North)
-				current_tile = 0
+				b3_mv2(North)
+				cur = 0
 			else:
-				return latest_ready_time
-		elif current_tile == 4:
-			tile_4_size, tile_8_size, tile_7_size, tile_3_size = b3_1l2u_hi(West, North, East, tile_4_size, tile_8_size, tile_7_size, tile_3_size)
-			if tile_2_size < tile_3_size:
+				return gt
+		elif cur == 4:
+			v4, v8, v7, v3 = b3_1l2u_hi(West, North, East, v4, v8, v7, v3)
+			if v2 < v3:
 				move(East)
-				current_tile = 3
-			elif tile_1_size < tile_2_size:
-				move(East)
-				move(East)
-				current_tile = 2
-			elif tile_0_size < tile_1_size:
-				move(East)
-				move(East)
+				cur = 3
+			elif v1 < v2:
+				b3_mv2(East)
+				cur = 2
+			elif v0 < v1:
+				b3_mv2(East)
 				move(North)
-				current_tile = 1
-			elif not (tile_6_size <= tile_0_size <= tile_5_size):
-				move(East)
-				move(East)
-				move(North)
-				move(North)
-				current_tile = 0
+				cur = 1
+			elif not (v6 <= v0 <= v5):
+				b3_mv2(East)
+				b3_mv2(North)
+				cur = 0
 			else:
-				return latest_ready_time
-
+				return gt
 def b3_wt(water_level):
 	return b3_wt2(water_level, num_items(ITEM_WATER))
-
 def b3_wt2(water_level, water_stock):
 	if water_level < 0.24:
 		if water_stock >= 18:
@@ -11708,7 +11422,6 @@ def b3_wt2(water_level, water_stock):
 		use_item(ITEM_WATER)
 		return get_water()
 	return water_level
-
 def b3_w34():
 	water_level = get_water()
 	if water_level < 0.34:
@@ -11720,142 +11433,98 @@ def b3_w34():
 			use_item(ITEM_WATER, 2)
 			return get_water()
 	return water_level
-
-def b3_s3(has_deferred_cactus, latest_ready_time, dir_toward_larger, dir_toward_smaller, step_back_dir, exit_dir_after_larger, exit_dir_after_smaller):
+def b3_s3_w34():
+	w = get_water()
+	if w < 0.34:
+		st = num_items(ITEM_WATER)
+		if st >= 12:
+			return b3_wt2(w, st)
+		elif w < 0.22:
+			if st >= 3:
+				return b3_wt2(w, st)
+	return w
+def b3_s3_st(pd, v, d_hi, d_lo, d_bk):
+	if pd:
+		if v <= 3:
+			swap(d_lo)
+			plant(ENTITY_CACTUS)
+			swap(d_bk)
+			plant(ENTITY_CACTUS)
+			move(d_hi)
+			plant(ENTITY_CACTUS)
+			return (d_lo, False)
+		swap(d_bk)
+		plant(ENTITY_CACTUS)
+		v = measure()
+	if v >= 6:
+		swap(d_hi)
+		plant(ENTITY_CACTUS)
+		move(d_lo)
+		plant(ENTITY_CACTUS)
+		return (d_hi, False)
+	if v <= 3:
+		swap(d_lo)
+		plant(ENTITY_CACTUS)
+		move(d_hi)
+		plant(ENTITY_CACTUS)
+		return (d_lo, False)
+	move(d_lo)
 	plant(ENTITY_CACTUS)
-	center_water_level = get_water()
-	cactus_size = measure()
-	exit_move_dir = None
-	if has_deferred_cactus:
-		has_deferred_cactus = False
-		if cactus_size <= 3:
-			swap(dir_toward_smaller)
-			plant(ENTITY_CACTUS)
-			swap(step_back_dir)
-			plant(ENTITY_CACTUS)
-			move(dir_toward_larger)
-			plant(ENTITY_CACTUS)
-			exit_move_dir = dir_toward_smaller
-		else:
-			swap(step_back_dir)
-			plant(ENTITY_CACTUS)
-			cactus_size = measure()
-	if not exit_move_dir:
-		if cactus_size >= 6:
-			swap(dir_toward_larger)
-			plant(ENTITY_CACTUS)
-			move(dir_toward_smaller)
-			plant(ENTITY_CACTUS)
-			exit_move_dir = dir_toward_larger
-		elif cactus_size <= 3:
-			swap(dir_toward_smaller)
-			plant(ENTITY_CACTUS)
-			move(dir_toward_larger)
-			plant(ENTITY_CACTUS)
-			exit_move_dir = dir_toward_smaller
-		else:
-			move(dir_toward_smaller)
-			plant(ENTITY_CACTUS)
-			exit_move_dir = dir_toward_larger
-			has_deferred_cactus = True
-	latest_ready_time = b3_gt(get_water(), center_water_level, latest_ready_time)
-	move(exit_move_dir)
+	return (d_hi, True)
+def b3_s3(pd, gt, d_hi, d_lo, d_bk, d_e0, d_e1):
 	plant(ENTITY_CACTUS)
-	center_water_level = get_water()
-	if center_water_level < 0.14:
-		water_stock = num_items(ITEM_WATER)
-		if water_stock >= 16:
-			center_water_level = b3_wt2(center_water_level, water_stock)
-	cactus_size = measure()
-	exit_move_dir = None
-	if has_deferred_cactus:
-		has_deferred_cactus = False
-		if cactus_size <= 3:
-			swap(dir_toward_smaller)
-			plant(ENTITY_CACTUS)
-			swap(step_back_dir)
-			plant(ENTITY_CACTUS)
-			move(dir_toward_larger)
-			plant(ENTITY_CACTUS)
-			exit_move_dir = dir_toward_smaller
-		else:
-			swap(step_back_dir)
-			plant(ENTITY_CACTUS)
-			cactus_size = measure()
-	if not exit_move_dir:
-		if cactus_size >= 6:
-			swap(dir_toward_larger)
-			plant(ENTITY_CACTUS)
-			move(dir_toward_smaller)
-			plant(ENTITY_CACTUS)
-			exit_move_dir = dir_toward_larger
-		elif cactus_size <= 3:
-			swap(dir_toward_smaller)
-			plant(ENTITY_CACTUS)
-			move(dir_toward_larger)
-			plant(ENTITY_CACTUS)
-			exit_move_dir = dir_toward_smaller
-		else:
-			move(dir_toward_smaller)
-			plant(ENTITY_CACTUS)
-			exit_move_dir = dir_toward_larger
-			has_deferred_cactus = True
-	water_level = get_water()
-	if water_level < 0.14:
-		water_stock = num_items(ITEM_WATER)
-		if water_stock >= 16:
-			water_level = b3_wt2(water_level, water_stock)
-	latest_ready_time = b3_gt(water_level, center_water_level, latest_ready_time)
-	move(exit_move_dir)
+	wm = get_water()
+	end, pd = b3_s3_st(pd, measure(), d_hi, d_lo, d_bk)
+	gt = b3_gt(get_water(), wm, gt)
+	move(end)
 	plant(ENTITY_CACTUS)
-	center_water_level = get_water()
-	if center_water_level < 0.34:
-		water_stock = num_items(ITEM_WATER)
-		if water_stock >= 12:
-			center_water_level = b3_wt2(center_water_level, water_stock)
-		elif center_water_level < 0.22:
-			if water_stock >= 3:
-				center_water_level = b3_wt2(center_water_level, water_stock)
-	cactus_size = measure()
-	exit_move_dir = None
-	if has_deferred_cactus:
-		if cactus_size <= 3:
-			swap(dir_toward_smaller)
+	wm = get_water()
+	if wm < 0.14:
+		st = num_items(ITEM_WATER)
+		if st >= 16:
+			wm = b3_wt2(wm, st)
+	end, pd = b3_s3_st(pd, measure(), d_hi, d_lo, d_bk)
+	w = get_water()
+	if w < 0.14:
+		st = num_items(ITEM_WATER)
+		if st >= 16:
+			w = b3_wt2(w, st)
+	gt = b3_gt(w, wm, gt)
+	move(end)
+	plant(ENTITY_CACTUS)
+	wm = b3_s3_w34()
+	v = measure()
+	end = None
+	if pd:
+		if v <= 3:
+			swap(d_lo)
 			plant(ENTITY_CACTUS)
-			swap(step_back_dir)
+			swap(d_bk)
 			plant(ENTITY_CACTUS)
-			move(dir_toward_larger)
+			move(d_hi)
 			plant(ENTITY_CACTUS)
-			exit_move_dir = exit_dir_after_larger
+			end = d_e0
 		else:
-			swap(step_back_dir)
+			swap(d_bk)
 			plant(ENTITY_CACTUS)
-			cactus_size = measure()
-	if not exit_move_dir:
-		if cactus_size >= 5:
-			swap(dir_toward_larger)
+			v = measure()
+	if not end:
+		if v >= 5:
+			swap(d_hi)
 			plant(ENTITY_CACTUS)
-			move(dir_toward_smaller)
+			move(d_lo)
 			plant(ENTITY_CACTUS)
-			exit_move_dir = exit_dir_after_smaller
+			end = d_e1
 		else:
-			swap(dir_toward_smaller)
+			swap(d_lo)
 			plant(ENTITY_CACTUS)
-			move(dir_toward_larger)
+			move(d_hi)
 			plant(ENTITY_CACTUS)
-			exit_move_dir = exit_dir_after_larger
-	water_level = get_water()
-	if water_level < 0.34:
-		water_stock = num_items(ITEM_WATER)
-		if water_stock >= 12:
-			water_level = b3_wt2(water_level, water_stock)
-		elif water_level < 0.22:
-			if water_stock >= 3:
-				water_level = b3_wt2(water_level, water_stock)
-	latest_ready_time = b3_gt(water_level, center_water_level, latest_ready_time)
-	move(exit_move_dir)
-	return latest_ready_time
-
+			end = d_e0
+	w = b3_s3_w34()
+	gt = b3_gt(w, wm, gt)
+	move(end)
+	return gt
 def b3_rl0_step(cactus_size):
 	if cactus_size >= 6:
 		swap(East)
@@ -11875,7 +11544,6 @@ def b3_rl0_step(cactus_size):
 	plant(ENTITY_CACTUS)
 	move(East)
 	return True
-
 def b3_rl1_cross(first_larger_dir, first_smaller_dir, second_larger_dir, second_smaller_dir):
 	plant(ENTITY_CACTUS)
 	if measure() >= 5:
@@ -11922,729 +11590,581 @@ def b3_rl1_cross(first_larger_dir, first_smaller_dir, second_larger_dir, second_
 		ready_time = get_time() + 1.0
 		move(second_smaller_dir)
 	return ready_time
-
-def b3_job16(drone_index, total_drones, round_args):
-	farm_size = 16
-	make_weird_harvest, total_rounds, can_water, was_recent_round, has_ample_weird_stock, unused_start_time = round_args
-	weird_stock_before = num_items(ITEM_WEIRD_SUBSTANCE)
-	use_fast_weird_sync = make_weird_harvest and total_rounds >= 7
-	must_return_home = drone_index > 8
-	sort_zone_data = None
-	if drone_index == 3 or drone_index == 5:
-		drone_role = 0
-		if drone_index == 3:
-			start_x, start_y = 2, 11
+def b3_srt3_wn(d1, d2):
+	move(d1)
+	move(d2)
+	h = measure()
+	w = measure(West)
+	s = measure(South)
+	e = measure(East)
+	nn = measure(North)
+	h, w, s, e, nn = b3_srt(h, w, s, e, nn)
+	move(d1)
+	move(d2)
+	s = w
+	e = nn
+	h = measure()
+	w = measure(West)
+	nn = measure(North)
+	h, w, s, e, nn = b3_srt(h, w, s, e, nn)
+	move(d1)
+	move(d2)
+	s = w
+	e = nn
+	h = measure()
+	w = measure(West)
+	nn = measure(North)
+	b3_srt(h, w, s, e, nn)
+	move(d1)
+	move(d2)
+def b3_srt3_se(d1, d2):
+	move(d1)
+	move(d2)
+	h = measure()
+	w = measure(West)
+	s = measure(South)
+	e = measure(East)
+	nn = measure(North)
+	h, w, s, e, nn = b3_srt(h, w, s, e, nn)
+	move(d1)
+	move(d2)
+	w = s
+	nn = e
+	h = measure()
+	s = measure(South)
+	e = measure(East)
+	h, w, s, e, nn = b3_srt(h, w, s, e, nn)
+	move(d1)
+	move(d2)
+	w = s
+	nn = e
+	h = measure()
+	s = measure(South)
+	e = measure(East)
+	b3_srt(h, w, s, e, nn)
+	move(d1)
+	move(d2)
+def b3_job16(i, d, a):
+	n = 16
+	wd, R, can_wat, cl0, wf_sh, t_r0 = a
+	w0 = num_items(ITEM_WEIRD_SUBSTANCE)
+	w_fast = wd and R >= 7
+	need_go = i > 8
+	fj = None
+	if i == 3 or i == 5:
+		rl = 0
+		if i == 3:
+			x0, y0 = 2, 11
 		else:
-			start_x, start_y = 4, 13
-		safe_cactus_x, safe_cactus_y = start_x, start_y
-		dir_toward_larger, dir_toward_smaller, step_back_dir, step_back_from_larger_dir, diagonal_step_dir_1, diagonal_step_dir_2 = East, South, North, West, West, North
-	elif drone_index == 7 or drone_index == 2 or drone_index == 4 or drone_index == 6:
-		drone_role = 1
-		if drone_index == 7 or drone_index == 2:
-			if drone_index == 7:
-				start_x, start_y = 9, 12
+			x0, y0 = 4, 13
+		sx, sy = x0, y0
+		d_hi, d_lo, d_bk, d_hb, d1, d2 = East, South, North, West, West, North
+	elif i == 7 or i == 2 or i == 4 or i == 6:
+		rl = 1
+		if i == 7 or i == 2:
+			if i == 7:
+				x0, y0 = 9, 12
 			else:
-				start_x, start_y = 1, 8
-			first_larger_dir, first_smaller_dir, second_larger_dir, second_smaller_dir = North, West, East, South
-			dir_toward_larger, dir_toward_smaller, step_back_dir, diagonal_step_dir_1, diagonal_step_dir_2 = East, South, North, West, North
+				x0, y0 = 1, 8
+			dh0, dl0, dh1, dl1 = North, West, East, South
+			d_hi, d_lo, d_bk, d1, d2 = East, South, North, West, North
 		else:
-			if drone_index == 4:
-				start_x, start_y = 11, 2
+			if i == 4:
+				x0, y0 = 11, 2
 			else:
-				start_x, start_y = 13, 4
-			first_larger_dir, first_smaller_dir, second_larger_dir, second_smaller_dir = East, South, North, West
-			dir_toward_larger, dir_toward_smaller, step_back_dir, diagonal_step_dir_1, diagonal_step_dir_2 = North, West, East, East, South
-		safe_cactus_x, safe_cactus_y = start_x, start_y
-	elif drone_index in CACTUS_JUNCTION_DRONE_CONFIG:
-		drone_role = 2
-		start_x, start_y, safe_cactus_x, safe_cactus_y, zone_table_index = {9: (1, 4, 0, 5, 0), 10: (8, 1, 9, 0, 1), 11: (1, 12, 0, 13, 0), 13: (3, 14, 3, 14, 3), 14: (14, 7, 14, 7, 4), 15: (11, 14, 11, 14, 3)}[drone_index]
-		junction_config = CACTUS_JUNCTION_DRONE_CONFIG[drone_index]
-		if not was_recent_round:
-			sort_zone_data = b3_fj16(zone_table_index)
-	elif drone_index == 12:
-		drone_role = 3
-		start_x, start_y, safe_cactus_x, safe_cactus_y = 12, 1, 13, 0
-		if not was_recent_round:
-			sort_zone_data = b3_fj16(2)
-	elif drone_index == 0 or drone_index == 1:
-		drone_role = 4
-		if drone_index == 0:
-			start_x, start_y, second_spot_x, second_spot_y, third_spot_dir = 14, 11, 15, 13, North
+				x0, y0 = 13, 4
+			dh0, dl0, dh1, dl1 = East, South, North, West
+			d_hi, d_lo, d_bk, d1, d2 = North, West, East, East, South
+		sx, sy = x0, y0
+	elif i in CACTUS_JUNCTION_DRONE_CONFIG:
+		rl = 2
+		x0, y0, sx, sy, loc_fj = {9: (1, 4, 0, 5, 0), 10: (8, 1, 9, 0, 1), 11: (1, 12, 0, 13, 0), 13: (3, 14, 3, 14, 3), 14: (14, 7, 14, 7, 4), 15: (11, 14, 11, 14, 3)}[i]
+		jc_cfg = CACTUS_JUNCTION_DRONE_CONFIG[i]
+		if not cl0:
+			fj = b3_fj16(loc_fj)
+	elif i == 12:
+		rl = 3
+		x0, y0, sx, sy = 12, 1, 13, 0
+		if not cl0:
+			fj = b3_fj16(2)
+	elif i == 0 or i == 1:
+		rl = 4
+		if i == 0:
+			x0, y0, op1_x, op1_y, op2_d = 14, 11, 15, 13, North
 		else:
-			start_x, start_y, second_spot_x, second_spot_y, third_spot_dir = 4, 1, 2, 0, West
-		safe_cactus_x, safe_cactus_y = start_x, start_y
+			x0, y0, op1_x, op1_y, op2_d = 4, 1, 2, 0, West
+		sx, sy = x0, y0
 	else:
-		drone_role = 5
-		start_x, start_y, safe_cactus_x, safe_cactus_y = 8, 13, 8, 13
-	cactus_stock_before_harvest = 0
-	last_round_index = total_rounds - 1
-	first_loop_round = 0
-	if not was_recent_round:
-		plant_route_info, midpoint_fixes, junction_metadata = b3_r0_16(drone_index)
-		latest_ready_time = 0.0
-		round_zero_start_time = get_time()
-		go_n(plant_route_info[0], plant_route_info[1], farm_size)
-		route_step_groups = plant_route_info[2]
-		route_tile_count = len(route_step_groups) + 1
-		for route_tile_index in range(route_tile_count):
-			if route_tile_index > 0:
-				for move_dir in route_step_groups[route_tile_index - 1]:
-					move(move_dir)
-			entity_or_east_size = get_entity_type()
-			if entity_or_east_size != ENTITY_CACTUS:
-				if get_ground_type() != GROUND_SOIL:
-					till()
-				elif entity_or_east_size != None:
-					till()
-					till()
-				plant(ENTITY_CACTUS)
-			water_or_west_size = get_water()
-			if can_water:
-				water_stock = num_items(ITEM_WATER)
-				if drone_index == 4 and route_tile_index < 3 and water_or_west_size < 0.72 and water_stock >= 2:
-					water_doses = (0.72 - water_or_west_size) // 0.25 + 1
-					if water_doses > water_stock - 1:
-						water_doses = water_stock - 1
-					if water_doses >= 1:
-						use_item(ITEM_WATER, water_doses)
-						water_or_west_size = get_water()
-				elif ((drone_index == 0 or drone_index == 1) and route_tile_index >= 7 and water_or_west_size < 0.50 and water_stock >= 2) or ((drone_index == 2 or drone_index == 4 or drone_index == 6 or drone_index == 7) and route_tile_index >= route_tile_count - 3 and water_or_west_size < 0.50 and water_stock >= 2) or ((drone_index == 3 or drone_index == 5 or drone_index == 8) and route_tile_index >= route_tile_count - 2 and water_or_west_size < 0.50 and water_stock >= 2):
-					water_doses = (0.50 - water_or_west_size) // 0.25 + 1
-					if water_doses > water_stock - 1:
-						water_doses = water_stock - 1
-					if water_doses >= 1:
-						use_item(ITEM_WATER, water_doses)
-						water_or_west_size = get_water()
-				elif water_or_west_size < 0.12 and water_stock >= 1:
+		rl = 5
+		x0, y0, sx, sy = 8, 13, 8, 13
+	c_pre = 0
+	rm1 = R - 1
+	r_start = 0
+	if not cl0:
+		ac, mids, jmeta = b3_r0_16(i)
+		gt = 0.0
+		t0_r0 = get_time()
+		go_n(ac[0], ac[1], n)
+		amvs = ac[2]
+		nac = len(amvs) + 1
+		for ci in range(nac):
+			if ci > 0:
+				for md in amvs[ci - 1]:
+					move(md)
+			b3_pl_cac()
+			w = get_water()
+			if can_wat:
+				st = num_items(ITEM_WATER)
+				wt0 = 0.0
+				if i == 4 and ci < 3:
+					wt0 = 0.72
+				elif (rl == 4 and ci >= 7) or (rl == 1 and ci >= nac - 3) or ((rl == 0 or i == 8) and ci >= nac - 2):
+					wt0 = 0.50
+				if w < wt0 and st >= 2:
+					nw = (wt0 - w) // 0.25 + 1
+					if nw > st - 1:
+						nw = st - 1
+					if nw >= 1:
+						use_item(ITEM_WATER, nw)
+						w = get_water()
+				elif w < 0.12 and st >= 1:
 					use_item(ITEM_WATER)
-					water_or_west_size = get_water()
-				elif water_or_west_size < 0.25 and water_stock > 18:
+					w = get_water()
+				elif w < 0.25 and st > 18:
 					use_item(ITEM_WATER)
-					water_or_west_size = get_water()
-			latest_ready_time = b3_gt1(water_or_west_size, latest_ready_time)
-		if junction_metadata != None:
-			if not make_weird_harvest:
-				while get_time() < round_zero_start_time + 0.85:
-					pass
-		if len(midpoint_fixes) > 0:
-			first_midpoint = midpoint_fixes[0]
-			go_n(first_midpoint[0], first_midpoint[1], farm_size)
-			b3_fix_mid(first_midpoint[2], first_midpoint[3], first_midpoint[4], first_midpoint[5])
-			for midpoint_index in range(1, len(midpoint_fixes)):
-				midpoint_fix = midpoint_fixes[midpoint_index]
-				for move_dir in midpoint_fix[6]:
-					move(move_dir)
-				b3_fix_mid(midpoint_fix[2], midpoint_fix[3], midpoint_fix[4], midpoint_fix[5])
-		if junction_metadata != None:
-			if make_weird_harvest:
-				while get_time() < round_zero_start_time + 0.85:
-					pass
-			b3_cj_sort_fj(junction_metadata, sort_zone_data, farm_size)
-		latest_ready_time += 0.132
-		if make_weird_harvest:
-			if not use_fast_weird_sync:
-				for weird_tile_x, weird_tile_y in b3_wc_16(drone_index):
-					go_n(weird_tile_x, weird_tile_y, farm_size)
-					if num_items(ITEM_WEIRD_SUBSTANCE) >= 1:
-						if get_entity_type() == ENTITY_CACTUS:
-							use_item(ITEM_WEIRD_SUBSTANCE)
-		if last_round_index > 0:
-			if drone_index == 0:
-				go_n(start_x, start_y, farm_size)
-				while get_time() < latest_ready_time:
-					pass
-				expected_weird_spent = 30
-				if not use_fast_weird_sync and make_weird_harvest:
-					expected_weird_spent = 77
-				weird_sync_target = weird_stock_before - expected_weird_spent
-				while num_items(ITEM_WEIRD_SUBSTANCE) > weird_sync_target:
-					pass
+					w = get_water()
+			gt = b3_gt1(w, gt)
+		if jmeta != None:
+			if not wd:
+				while get_time() < t0_r0 + 0.85:
+					continue
+		if len(mids) > 0:
+			b3_run_mids(mids, n)
+		if jmeta != None:
+			if wd:
+				while get_time() < t0_r0 + 0.85:
+					continue
+			b3_cj_sort_fj(jmeta, fj, n)
+		gt += 0.132
+		if wd:
+			if not w_fast:
+				b3_do_wc16(i, n)
+		if rm1 > 0:
+			if i == 0:
+				go_n(x0, y0, n)
+				while get_time() < gt:
+					continue
+				w_drop = 30
+				if not w_fast and wd:
+					w_drop = 77
+				w_lim = w0 - w_drop
+				while num_items(ITEM_WEIRD_SUBSTANCE) > w_lim:
+					continue
 				while not can_harvest():
-					pass
+					continue
 				harvest()
-				weird_stock_before = num_items(ITEM_WEIRD_SUBSTANCE)
+				w0 = num_items(ITEM_WEIRD_SUBSTANCE)
 			else:
-				return_home_after_signal = True
-				if get_time() < latest_ready_time + 0.002:
-					go_n(start_x, start_y, farm_size)
-					return_home_after_signal = False
+				go_after = True
+				if get_time() < gt + 0.002:
+					go_n(x0, y0, n)
+					go_after = False
 				elif get_entity_type() != ENTITY_CACTUS:
-					go_n(safe_cactus_x, safe_cactus_y, farm_size)
-				while get_time() < latest_ready_time + 0.007:
-					pass
-				if use_fast_weird_sync and (not has_ample_weird_stock and drone_role <= 1 or num_items(ITEM_WEIRD_SUBSTANCE) <= weird_stock_before - 26):
-					while get_time() < latest_ready_time:
-						pass
-					cactus_stock_before_harvest = num_items(ITEM_CACTUS)
+					go_n(sx, sy, n)
+				while get_time() < gt + 0.007:
+					continue
+				wf1 = w_fast and (not wf_sh and rl <= 1 or num_items(ITEM_WEIRD_SUBSTANCE) <= w0 - 26)
+				if not wf1:
+					use_item(ITEM_WEIRD_SUBSTANCE)
+				while get_time() < gt:
+					continue
+				c_pre = num_items(ITEM_CACTUS)
+				if wf1:
 					use_item(ITEM_WEIRD_SUBSTANCE, 2)
 				else:
 					use_item(ITEM_WEIRD_SUBSTANCE)
-					while get_time() < latest_ready_time:
-						pass
-					cactus_stock_before_harvest = num_items(ITEM_CACTUS)
-					use_item(ITEM_WEIRD_SUBSTANCE)
-				if return_home_after_signal:
-					go_n(start_x, start_y, farm_size)
+				if go_after:
+					go_n(x0, y0, n)
 		else:
-			while get_time() < latest_ready_time:
-				pass
-		first_loop_round = 1
-	main_loop_end_round = total_rounds
-	if can_water and use_fast_weird_sync:
-		main_loop_end_round = 1
-	for round_index in range(first_loop_round, main_loop_end_round):
-		if round_index > 0:
-			if drone_index != 0:
-				while num_items(ITEM_CACTUS) == cactus_stock_before_harvest:
-					pass
-				round_weird_stock = num_items(ITEM_WEIRD_SUBSTANCE)
+			while get_time() < gt:
+				continue
+		r_start = 1
+	r_end = R
+	if can_wat and w_fast:
+		r_end = 1
+	for r in range(r_start, r_end):
+		if r > 0:
+			if i != 0:
+				while num_items(ITEM_CACTUS) == c_pre:
+					continue
+				w0_r = num_items(ITEM_WEIRD_SUBSTANCE)
 		else:
-			go_n(start_x, start_y, farm_size)
+			go_n(x0, y0, n)
 			if PUMPKIN_TO_CACTUS_ARGS != None:
-				unlock_wait_deadline = get_time() + 30.0
+				tw = get_time() + 30.0
 				# (out of carrots: the harvester has given up on the last pumpkin)
-				carrot_giveup_deadline = get_time() + 6.0
-				pumpkin_carrot_cost = get_cost(ENTITY_PUMPKIN)[ITEM_CARROT]
+				tc = get_time() + 6.0
+				sc = get_cost(ENTITY_PUMPKIN)[ITEM_CARROT]
 				while num_unlocked(UNLOCK_CACTUS) < 3:
-					current_time = get_time()
-					if current_time > unlock_wait_deadline or (current_time > carrot_giveup_deadline and num_items(ITEM_CARROT) < pumpkin_carrot_cost):
+					tq = get_time()
+					if tq > tw or (tq > tc and num_items(ITEM_CARROT) < sc):
 						return -1
-				weird_stock_before = num_items(ITEM_WEIRD_SUBSTANCE)
-			round_weird_stock = num_items(ITEM_WEIRD_SUBSTANCE)
-		if drone_role == 0:
-			if round_index == 0:
-				latest_ready_time = b3_pk(15, 0.0, can_water, True, dir_toward_larger, dir_toward_smaller, step_back_dir)
-			else:
-				latest_ready_time = b3_pk(15, 0.0, can_water, False, dir_toward_larger, dir_toward_smaller, step_back_dir)
+				w0 = num_items(ITEM_WEIRD_SUBSTANCE)
+			w0_r = num_items(ITEM_WEIRD_SUBSTANCE)
+		if rl == 0:
+			gt = b3_pk(15, 0.0, can_wat, r == 0, d_hi, d_lo, d_bk)
 			b3_fm3()
-			for loop_step in range(3):
-				move(diagonal_step_dir_1)
-				move(diagonal_step_dir_2)
+			for iter_idx in range(3):
+				move(d1)
+				move(d2)
 				b3_fm2()
-			move(diagonal_step_dir_1)
-			move(diagonal_step_dir_2)
-			if drone_index == 3:
+			move(d1)
+			move(d2)
+			if i == 3:
 				b3_fm_nw()
 			else:
 				b3_fm_nn()
-		elif drone_role == 1:
-			latest_ready_time = b3_rl1_cross(first_larger_dir, first_smaller_dir, second_larger_dir, second_smaller_dir)
-			if round_index == 0:
-				latest_ready_time = b3_pk(23, latest_ready_time, can_water, True, dir_toward_larger, dir_toward_smaller, step_back_dir)
-			else:
-				latest_ready_time = b3_pk(23, latest_ready_time, can_water, False, dir_toward_larger, dir_toward_smaller, step_back_dir)
+		elif rl == 1:
+			gt = b3_rl1_cross(dh0, dl0, dh1, dl1)
+			gt = b3_pk(23, gt, can_wat, r == 0, d_hi, d_lo, d_bk)
 			plant(ENTITY_CACTUS)
-			water_or_west_size = b3_cw(can_water, 0.55, 12)
-			capped_water = water_or_west_size
-			if round_index >= 2:
+			w = b3_cw(can_wat, 0.55, 12)
+			wc = w
+			if r >= 2:
 				if num_items(ITEM_WATER) >= 8:
-					if capped_water > 0.42:
-						capped_water = 0.42
-				elif capped_water > 0.36:
-					capped_water = 0.36
-			elif capped_water > 0.28:
-				capped_water = 0.28
-			ready_time = get_time() + 0.2631578947368421 / (0.2631578947368421 + capped_water)
-			if ready_time > latest_ready_time:
-				latest_ready_time = ready_time
-			if drone_index == 7:
+					if wc > 0.42:
+						wc = 0.42
+				elif wc > 0.36:
+					wc = 0.36
+			elif wc > 0.28:
+				wc = 0.28
+			t = get_time() + 0.2631578947368421 / (0.2631578947368421 + wc)
+			if t > gt:
+				gt = t
+			if i == 7:
 				b3_fm_ne()
 			else:
 				b3_fm3()
-			for loop_step in range(3):
-				move(diagonal_step_dir_1)
-				move(diagonal_step_dir_2)
+			for iter_idx in range(3):
+				move(d1)
+				move(d2)
 				b3_fm2()
-			move(diagonal_step_dir_1)
-			move(diagonal_step_dir_2)
+			move(d1)
+			move(d2)
 			b3_fm3()
-			if can_water and drone_index == 6 and num_items(ITEM_WATER) >= 5:
-				if round_index == 1 or round_index == 14 or round_index == 28:
-					move(first_larger_dir)
-					side_tile_water = get_water()
-					if side_tile_water < 0.75:
-						use_item(ITEM_WATER, (0.75 - side_tile_water) // 0.25 + 1)
-					move(second_smaller_dir)
-				elif round_index == 2 or round_index == 15 or round_index == 29:
-					move(first_smaller_dir)
-					side_tile_water = get_water()
-					if side_tile_water < 0.75:
-						use_item(ITEM_WATER, (0.75 - side_tile_water) // 0.25 + 1)
-					move(second_larger_dir)
-		elif drone_role == 2:
-			latest_ready_time = b3_jc_plant_sort(junction_config, sort_zone_data, 0.0, can_water)
-			if can_water and drone_index == 14 and round_index % 10 == 1:
-				go_n(start_x, start_y, farm_size)
-				move(West)
-				drone_14_west_water = get_water()
-				if drone_14_west_water < 0.85 and num_items(ITEM_WATER) >= 4:
-					water_doses = (0.85 - drone_14_west_water) // 0.25 + 1
-					if water_doses > 3:
-						water_doses = 3
-					use_item(ITEM_WATER, water_doses)
-		elif drone_role == 3:
-			latest_ready_time = b3_d12_run2(can_water, round_index == 0, False)
-		elif drone_role == 4:
-			if round_index == 0:
-				latest_ready_time = b3_pk(1, 0.0, can_water, True, East, South, North)
-			elif round_index % 12 == 0:
-				latest_ready_time = b3_pk(1, 0.0, can_water, False, East, South, North)
+			if can_wat and i == 6 and num_items(ITEM_WATER) >= 5:
+				if r == 1 or r == 14 or r == 28:
+					b3_w75(dh0, dl1)
+				elif r == 2 or r == 15 or r == 29:
+					b3_w75(dl0, dh1)
+		elif rl == 2:
+			gt = b3_jc_plant_sort(jc_cfg, fj, 0.0, can_wat)
+			if can_wat and i == 14 and r % 10 == 1:
+				b3_w14(x0, y0, n)
+		elif rl == 3:
+			gt = b3_d12_run2(can_wat, r == 0, False)
+		elif rl == 4:
+			if r == 0:
+				gt = b3_pk(1, 0.0, can_wat, True, East, South, North)
+			elif r % 12 == 0:
+				gt = b3_pk(1, 0.0, can_wat, False, East, South, North)
 			else:
 				b3_p2_12(East, South)
 				plant(ENTITY_CACTUS)
-				latest_ready_time = get_time() + 1.0
-			go_n(second_spot_x, second_spot_y, farm_size)
+				gt = get_time() + 1.0
+			go_n(op1_x, op1_y, n)
 			plant(ENTITY_CACTUS)
-			water_or_west_size = get_water()
-			latest_ready_time = b3_gt1(water_or_west_size, latest_ready_time)
-			move(third_spot_dir)
+			w = get_water()
+			gt = b3_gt1(w, gt)
+			move(op2_d)
 			b3_p2_12(North, West)
 			plant(ENTITY_CACTUS)
-			water_or_west_size = get_water()
-			if water_or_west_size > 0.18:
-				water_or_west_size = 0.18
-			latest_ready_time = b3_gt1(water_or_west_size, latest_ready_time)
-			if drone_index == 0:
-				b3_fm_ne()
-				move(West)
-				move(West)
-				move(West)
-				move(South)
+			w = get_water()
+			if w > 0.18:
+				w = 0.18
+			gt = b3_gt1(w, gt)
+			b3_r4_mid(i == 0)
+			if r > 0 and can_wat:
+				gt = b3_pk_f2(gt, East, South, North, West)
 			else:
-				b3_fm_ns()
-				move(East)
-				move(North)
-				move(North)
-				move(North)
-			if round_index == 0:
-				latest_ready_time = b3_pk(12, latest_ready_time, can_water, True, East, South, North)
-			elif can_water:
-				latest_ready_time = b3_pk_f2(latest_ready_time, East, South, North, West)
-			else:
-				latest_ready_time = b3_pk(12, latest_ready_time, False, False, East, South, North)
+				gt = b3_pk(12, gt, can_wat, r == 0, East, South, North)
 			b3_fm2()
-			move(West)
-			move(North)
-			if drone_index == 0:
-				b3_fm_nn()
-			else:
-				b3_fm_nw()
-			move(East)
-			move(East)
-			move(South)
-			move(South)
-			b3_fm3()
+			b3_r4_end(i == 0)
 		else:
-			latest_ready_time = b3_pk(2, 0.0, False, round_index == 0, North, West, East)
-			go_n(7, 2, farm_size)
-			if round_index == 0:
-				latest_ready_time = b3_pk(12, latest_ready_time, can_water, True, North, West, East)
-			elif can_water:
-				latest_ready_time = b3_pk_f2(latest_ready_time, North, West, East, South)
+			gt = b3_pk(2, 0.0, False, r == 0, North, West, East)
+			go_n(7, 2, n)
+			if r > 0 and can_wat:
+				gt = b3_pk_f2(gt, North, West, East, South)
 			else:
-				latest_ready_time = b3_pk(12, latest_ready_time, False, False, North, West, East)
-			b3_fm3()
-			move(East)
-			move(South)
-			b3_fm_ns()
-			move(South)
-			move(South)
-			move(South)
-			move(South)
-			b3_fm3()
-			move(East)
-			move(South)
-			b3_fm3()
-		if round_index == 0:
-			if make_weird_harvest:
-				if not use_fast_weird_sync:
-					for weird_tile_x, weird_tile_y in b3_wc_16(drone_index):
-						go_n(weird_tile_x, weird_tile_y, farm_size)
-						if num_items(ITEM_WEIRD_SUBSTANCE) >= 1:
-							if get_entity_type() == ENTITY_CACTUS:
-								use_item(ITEM_WEIRD_SUBSTANCE)
-		if round_index < last_round_index:
-			if drone_index == 0:
-				harvest_wait_deadline = latest_ready_time + 0.048
-				while get_time() < harvest_wait_deadline:
-					pass
-				expected_weird_spent = 30
-				if not use_fast_weird_sync and make_weird_harvest and round_index == 0:
-					expected_weird_spent = 77
-				weird_sync_target = weird_stock_before - expected_weird_spent
-				while num_items(ITEM_WEIRD_SUBSTANCE) > weird_sync_target:
-					pass
+				gt = b3_pk(12, gt, can_wat, r == 0, North, West, East)
+			b3_r5_tail()
+		if r == 0:
+			if wd:
+				if not w_fast:
+					b3_do_wc16(i, n)
+		if r < rm1:
+			if i == 0:
+				gt16 = gt + 0.048
+				while get_time() < gt16:
+					continue
+				w_drop = 30
+				if not w_fast and wd and r == 0:
+					w_drop = 77
+				w_lim = w0 - w_drop
+				while num_items(ITEM_WEIRD_SUBSTANCE) > w_lim:
+					continue
 				while not can_harvest():
-					pass
-				if round_index == 0:
-					total_rounds = min(total_rounds, 1 + num_items(ITEM_PUMPKIN) // 1544)
-					last_round_index = total_rounds - 1
+					continue
+				if r == 0:
+					R = min(R, 1 + num_items(ITEM_PUMPKIN) // 1544)
+					rm1 = R - 1
 				harvest()
-				weird_stock_before = num_items(ITEM_WEIRD_SUBSTANCE)
+				w0 = num_items(ITEM_WEIRD_SUBSTANCE)
 			else:
-				return_home_after_signal = must_return_home
-				if must_return_home and latest_ready_time - get_time() >= 0.05:
-					go_n(start_x, start_y, farm_size)
-					return_home_after_signal = False
-				weird_stock_now = num_items(ITEM_WEIRD_SUBSTANCE)
-				use_single_weird_burst = False
-				if use_fast_weird_sync and weird_stock_now < 95000:
-					if get_time() > latest_ready_time + 0.015:
-						if weird_stock_now <= round_weird_stock - 28 or (weird_stock_now <= round_weird_stock - 26 and weird_stock_now < 2500 * round_index + 12000):
-							use_single_weird_burst = True
-					if (not has_ample_weird_stock and round_index < 9 and drone_role <= 1) or (round_index >= 34 and weird_stock_now < 73000 and drone_role <= 1) or (round_index >= 37 and weird_stock_now < 73000):
-						use_single_weird_burst = True
-				if use_single_weird_burst:
-					harvest_wait_deadline = latest_ready_time + 0.048
-					while get_time() < harvest_wait_deadline:
-						pass
-					if round_index == 0:
-						total_rounds = min(total_rounds, 1 + num_items(ITEM_PUMPKIN) // 1544)
-						last_round_index = total_rounds - 1
-					cactus_stock_before_harvest = num_items(ITEM_CACTUS)
+				go_after = need_go
+				if need_go and gt - get_time() >= 0.05:
+					go_n(x0, y0, n)
+					go_after = False
+				ws_now = num_items(ITEM_WEIRD_SUBSTANCE)
+				want_1 = False
+				if w_fast and ws_now < 95000:
+					if (get_time() > gt + 0.015 and (ws_now <= w0_r - 28 or (ws_now <= w0_r - 26 and ws_now < 2500 * r + 12000))) or (not wf_sh and r < 9 and rl <= 1) or (r >= 34 and ws_now < 73000 and rl <= 1) or (r >= 37 and ws_now < 73000):
+						want_1 = True
+				if not want_1:
+					gt17 = gt + 0.015
+					while get_time() < gt17:
+						continue
+					use_item(ITEM_WEIRD_SUBSTANCE)
+				gt16 = gt + 0.048
+				while get_time() < gt16:
+					continue
+				if r == 0:
+					R = min(R, 1 + num_items(ITEM_PUMPKIN) // 1544)
+					rm1 = R - 1
+				c_pre = num_items(ITEM_CACTUS)
+				if want_1:
 					use_item(ITEM_WEIRD_SUBSTANCE, 2)
 				else:
-					first_signal_deadline = latest_ready_time + 0.015
-					while get_time() < first_signal_deadline:
-						pass
 					use_item(ITEM_WEIRD_SUBSTANCE)
-					harvest_wait_deadline = latest_ready_time + 0.048
-					while get_time() < harvest_wait_deadline:
-						pass
-					if round_index == 0:
-						total_rounds = min(total_rounds, 1 + num_items(ITEM_PUMPKIN) // 1544)
-						last_round_index = total_rounds - 1
-					cactus_stock_before_harvest = num_items(ITEM_CACTUS)
-					use_item(ITEM_WEIRD_SUBSTANCE)
-				if return_home_after_signal:
-					go_n(start_x, start_y, farm_size)
+				if go_after:
+					go_n(x0, y0, n)
 		else:
-			final_round_deadline = latest_ready_time + 0.062
-			while get_time() < final_round_deadline:
-				pass
-	if can_water and use_fast_weird_sync and total_rounds > 1:
-		if drone_role == 0:
-			is_drone_3 = drone_index == 3
-			for round_index in range(1, total_rounds):
-				while num_items(ITEM_CACTUS) == cactus_stock_before_harvest:
-					pass
-				round_weird_stock = num_items(ITEM_WEIRD_SUBSTANCE)
-				has_deferred_cactus = False
+			gt3 = gt + 0.062
+			while get_time() < gt3:
+				continue
+	if can_wat and w_fast and R > 1:
+		if rl == 0:
+			is_i3 = i == 3
+			for r in range(1, R):
+				while num_items(ITEM_CACTUS) == c_pre:
+					continue
+				w0_r = num_items(ITEM_WEIRD_SUBSTANCE)
 				plant(ENTITY_CACTUS)
-				cactus_size = measure()
-				has_deferred_cactus = b3_rl0_step(cactus_size)
+				pd = b3_rl0_step(measure())
 				plant(ENTITY_CACTUS)
-				cactus_size = measure()
-				if has_deferred_cactus:
-					if cactus_size <= 3:
+				v = measure()
+				if pd:
+					if v <= 3:
 						swap(South)
 						plant(ENTITY_CACTUS)
 						swap(North)
 						plant(ENTITY_CACTUS)
-						has_deferred_cactus = False
+						pd = False
 						move(East)
 						plant(ENTITY_CACTUS)
 						move(South)
 					else:
 						swap(North)
 						plant(ENTITY_CACTUS)
-						cactus_size = measure()
-						has_deferred_cactus = False
-						has_deferred_cactus = b3_rl0_step(cactus_size)
+						pd = b3_rl0_step(measure())
 				else:
-					has_deferred_cactus = b3_rl0_step(cactus_size)
-				latest_ready_time = get_time() + 0.99
-				latest_ready_time = b3_s3(has_deferred_cactus, latest_ready_time, dir_toward_larger, dir_toward_smaller, step_back_dir, step_back_from_larger_dir, step_back_dir)
+					pd = b3_rl0_step(v)
+				gt = get_time() + 0.99
+				gt = b3_s3(pd, gt, d_hi, d_lo, d_bk, d_hb, d_bk)
 				b3_fm3()
-				move(diagonal_step_dir_1)
-				move(diagonal_step_dir_2)
-				center_cactus_size = measure()
-				water_or_west_size = measure(West)
-				south_cactus_size = measure(South)
-				entity_or_east_size = measure(East)
-				north_cactus_size = measure(North)
-				center_cactus_size, water_or_west_size, south_cactus_size, entity_or_east_size, north_cactus_size = b3_srt(center_cactus_size, water_or_west_size, south_cactus_size, entity_or_east_size, north_cactus_size)
-				move(diagonal_step_dir_1)
-				move(diagonal_step_dir_2)
-				south_cactus_size = water_or_west_size
-				entity_or_east_size = north_cactus_size
-				center_cactus_size = measure()
-				water_or_west_size = measure(West)
-				north_cactus_size = measure(North)
-				center_cactus_size, water_or_west_size, south_cactus_size, entity_or_east_size, north_cactus_size = b3_srt(center_cactus_size, water_or_west_size, south_cactus_size, entity_or_east_size, north_cactus_size)
-				move(diagonal_step_dir_1)
-				move(diagonal_step_dir_2)
-				south_cactus_size = water_or_west_size
-				entity_or_east_size = north_cactus_size
-				center_cactus_size = measure()
-				water_or_west_size = measure(West)
-				north_cactus_size = measure(North)
-				b3_srt(center_cactus_size, water_or_west_size, south_cactus_size, entity_or_east_size, north_cactus_size)
-				move(diagonal_step_dir_1)
-				move(diagonal_step_dir_2)
-				if is_drone_3:
+				b3_srt3_wn(d1, d2)
+				if is_i3:
 					b3_fm_nw()
 				else:
 					b3_fm_nn()
-				cactus_stock_before_harvest = b3_pk_f3(round_index, last_round_index, latest_ready_time, round_weird_stock, has_ample_weird_stock, 0, False, start_x, start_y)
-		elif drone_role == 1:
-			is_drone_7 = drone_index == 7
-			is_drone_6 = drone_index == 6
-			moves_west_then_north = diagonal_step_dir_1 == West
-			drone_6_water_schedule = (0, 1, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
-			for round_index in range(1, total_rounds):
-				while num_items(ITEM_CACTUS) == cactus_stock_before_harvest:
-					pass
-				round_weird_stock = num_items(ITEM_WEIRD_SUBSTANCE)
-				latest_ready_time = b3_rl1_cross(first_larger_dir, first_smaller_dir, second_larger_dir, second_smaller_dir)
-				latest_ready_time = b3_s3(False, latest_ready_time, dir_toward_larger, dir_toward_smaller, step_back_dir, dir_toward_smaller, dir_toward_larger)
+				c_pre = b3_pk_f3(r, rm1, gt, w0_r, wf_sh, 0, False, x0, y0)
+		elif rl == 1:
+			is_i7 = i == 7
+			is_i6 = i == 6
+			is_wn = d1 == West
+			i6w = (0, 1, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
+			for r in range(1, R):
+				while num_items(ITEM_CACTUS) == c_pre:
+					continue
+				w0_r = num_items(ITEM_WEIRD_SUBSTANCE)
+				gt = b3_rl1_cross(dh0, dl0, dh1, dl1)
+				gt = b3_s3(False, gt, d_hi, d_lo, d_bk, d_lo, d_hi)
 				plant(ENTITY_CACTUS)
-				water_or_west_size = get_water()
-				if water_or_west_size < 0.36:
-					water_stock_now = num_items(ITEM_WATER)
-					if water_or_west_size < 0.24:
-						if water_stock_now >= 18:
+				w = get_water()
+				if w < 0.36:
+					st_w = num_items(ITEM_WATER)
+					if w < 0.24:
+						if st_w >= 18:
 							use_item(ITEM_WATER, 3)
-							water_or_west_size = get_water()
-						elif water_stock_now >= 12:
+							w = get_water()
+						elif st_w >= 12:
 							use_item(ITEM_WATER, 2)
-							water_or_west_size = get_water()
-						elif water_or_west_size < 0.22:
-							if water_stock_now >= 3:
+							w = get_water()
+						elif w < 0.22:
+							if st_w >= 3:
 								use_item(ITEM_WATER)
-								water_or_west_size = get_water()
-					elif water_stock_now >= 12:
+								w = get_water()
+					elif st_w >= 12:
 						use_item(ITEM_WATER, 2)
-						water_or_west_size = get_water()
-				if water_or_west_size <= 0.28:
-					latest_ready_time = b3_gt1(water_or_west_size, latest_ready_time)
-				elif round_index >= 2:
-					if water_or_west_size <= 0.36:
-						latest_ready_time = b3_gt1(water_or_west_size, latest_ready_time)
-					elif num_items(ITEM_WATER) >= 8:
-						if water_or_west_size > 0.42:
-							latest_ready_time = b3_gtc(0.3852080123266564, latest_ready_time)
+						w = get_water()
+				if w > 0.42:
+					if r >= 2:
+						if num_items(ITEM_WATER) >= 8:
+							gt = b3_gtc(0.3852080123266564, gt)
 						else:
-							latest_ready_time = b3_gt1(water_or_west_size, latest_ready_time)
+							gt = b3_gtc(0.4222972972972973, gt)
 					else:
-						latest_ready_time = b3_gtc(0.4222972972972973, latest_ready_time)
+						gt = b3_gtc(0.4844961240310078, gt)
+				elif w <= 0.28:
+					gt = b3_gt1(w, gt)
+				elif r >= 2:
+					if w <= 0.36:
+						gt = b3_gt1(w, gt)
+					elif num_items(ITEM_WATER) >= 8:
+						gt = b3_gt1(w, gt)
+					else:
+						gt = b3_gtc(0.4222972972972973, gt)
 				else:
-					latest_ready_time = b3_gtc(0.4844961240310078, latest_ready_time)
-				if is_drone_7:
+					gt = b3_gtc(0.4844961240310078, gt)
+				if is_i7:
 					b3_fm_ne()
 				else:
 					b3_fm3()
-				move(diagonal_step_dir_1)
-				move(diagonal_step_dir_2)
-				center_cactus_size = measure()
-				water_or_west_size = measure(West)
-				south_cactus_size = measure(South)
-				entity_or_east_size = measure(East)
-				north_cactus_size = measure(North)
-				center_cactus_size, water_or_west_size, south_cactus_size, entity_or_east_size, north_cactus_size = b3_srt(center_cactus_size, water_or_west_size, south_cactus_size, entity_or_east_size, north_cactus_size)
-				move(diagonal_step_dir_1)
-				move(diagonal_step_dir_2)
-				center_cactus_size = measure()
-				if moves_west_then_north:
-					south_cactus_size = water_or_west_size
-					entity_or_east_size = north_cactus_size
-					water_or_west_size = measure(West)
-					north_cactus_size = measure(North)
+				if is_wn:
+					b3_srt3_wn(d1, d2)
 				else:
-					water_or_west_size = south_cactus_size
-					north_cactus_size = entity_or_east_size
-					south_cactus_size = measure(South)
-					entity_or_east_size = measure(East)
-				center_cactus_size, water_or_west_size, south_cactus_size, entity_or_east_size, north_cactus_size = b3_srt(center_cactus_size, water_or_west_size, south_cactus_size, entity_or_east_size, north_cactus_size)
-				move(diagonal_step_dir_1)
-				move(diagonal_step_dir_2)
-				center_cactus_size = measure()
-				if moves_west_then_north:
-					south_cactus_size = water_or_west_size
-					entity_or_east_size = north_cactus_size
-					water_or_west_size = measure(West)
-					north_cactus_size = measure(North)
-				else:
-					water_or_west_size = south_cactus_size
-					north_cactus_size = entity_or_east_size
-					south_cactus_size = measure(South)
-					entity_or_east_size = measure(East)
-				b3_srt(center_cactus_size, water_or_west_size, south_cactus_size, entity_or_east_size, north_cactus_size)
-				move(diagonal_step_dir_1)
-				move(diagonal_step_dir_2)
+					b3_srt3_se(d1, d2)
 				b3_fm3()
-				if is_drone_6:
-					drone_6_water_mode = drone_6_water_schedule[round_index]
-					if drone_6_water_mode:
+				if is_i6:
+					iw6 = i6w[r]
+					if iw6:
 						if num_items(ITEM_WATER) >= 5:
-							if drone_6_water_mode == 1:
-								move(first_larger_dir)
-								side_tile_water = get_water()
-								if side_tile_water < 0.75:
-									use_item(ITEM_WATER, (0.75 - side_tile_water) // 0.25 + 1)
-								move(second_smaller_dir)
+							if iw6 == 1:
+								b3_w75(dh0, dl1)
 							else:
-								move(first_smaller_dir)
-								side_tile_water = get_water()
-								if side_tile_water < 0.75:
-									use_item(ITEM_WATER, (0.75 - side_tile_water) // 0.25 + 1)
-								move(second_larger_dir)
-				cactus_stock_before_harvest = b3_pk_f3(round_index, last_round_index, latest_ready_time, round_weird_stock, has_ample_weird_stock, 0, False, start_x, start_y)
-		elif drone_role == 2:
-			is_drone_14 = drone_index == 14
-			is_high_side, dir_toward_larger, dir_toward_smaller, dir_inward, dir_outward, unused_cell_count, unused_node_count = junction_config
-			if is_high_side:
-				for round_index in range(1, total_rounds):
-					while num_items(ITEM_CACTUS) == cactus_stock_before_harvest:
-						pass
-					round_weird_stock = num_items(ITEM_WEIRD_SUBSTANCE)
-					latest_ready_time = b3_jc_fast_hi(dir_toward_larger, dir_toward_smaller, dir_inward, dir_outward, 0.0, True)
-					cactus_stock_before_harvest = b3_pk_f3(round_index, last_round_index, latest_ready_time, round_weird_stock, has_ample_weird_stock, 5, True, start_x, start_y)
+								b3_w75(dl0, dh1)
+				c_pre = b3_pk_f3(r, rm1, gt, w0_r, wf_sh, 0, False, x0, y0)
+		elif rl == 2:
+			is_i14 = i == 14
+			hi_mode, d_hi, d_lo, d_in, d_out, ic, loc_id = jc_cfg
+			if hi_mode:
+				for r in range(1, R):
+					while num_items(ITEM_CACTUS) == c_pre:
+						continue
+					w0_r = num_items(ITEM_WEIRD_SUBSTANCE)
+					gt = b3_jc_fast_hi(d_hi, d_lo, d_in, d_out, 0.0, True)
+					c_pre = b3_pk_f3(r, rm1, gt, w0_r, wf_sh, 5, True, x0, y0)
 			else:
-				for round_index in range(1, total_rounds):
-					while num_items(ITEM_CACTUS) == cactus_stock_before_harvest:
-						pass
-					round_weird_stock = num_items(ITEM_WEIRD_SUBSTANCE)
-					latest_ready_time = b3_jc_fast_lo(dir_toward_larger, dir_toward_smaller, dir_inward, dir_outward, 0.0, True)
-					if is_drone_14:
-						if round_index == 1 or round_index == 21:
-							go_n(start_x, start_y, farm_size)
-							move(West)
-							drone_14_west_water = get_water()
-							if drone_14_west_water < 0.85:
-								if num_items(ITEM_WATER) >= 4:
-									water_doses = (0.85 - drone_14_west_water) // 0.25 + 1
-									if water_doses > 3:
-										water_doses = 3
-									use_item(ITEM_WATER, water_doses)
-					cactus_stock_before_harvest = b3_pk_f3(round_index, last_round_index, latest_ready_time, round_weird_stock, has_ample_weird_stock, 5, True, start_x, start_y)
-		elif drone_role == 3:
-			for round_index in range(1, total_rounds):
-				while num_items(ITEM_CACTUS) == cactus_stock_before_harvest:
-					pass
-				round_weird_stock = num_items(ITEM_WEIRD_SUBSTANCE)
-				latest_ready_time = b3_d12_run2(True, False, True)
-				cactus_stock_before_harvest = b3_pk_f3(round_index, last_round_index, latest_ready_time, round_weird_stock, has_ample_weird_stock, 5, True, start_x, start_y)
-		elif drone_role == 4:
-			is_drone_0 = drone_index == 0
-			midbatch_unlock_idx = 0
-			midbatch_unlock_count = len(CACTUS_MIDBATCH_UNLOCKS)
-			for round_index in range(1, total_rounds):
-				if not is_drone_0:
-					while num_items(ITEM_CACTUS) == cactus_stock_before_harvest:
-						pass
-					round_weird_stock = num_items(ITEM_WEIRD_SUBSTANCE)
-					while midbatch_unlock_idx < midbatch_unlock_count:
-						midbatch_unlock, midbatch_target_level = CACTUS_MIDBATCH_UNLOCKS[midbatch_unlock_idx]
-						if num_unlocked(midbatch_unlock) < midbatch_target_level:
-							if buy(midbatch_unlock):
-								if num_unlocked(midbatch_unlock) >= midbatch_target_level:
-									midbatch_unlock_idx += 1
+				for r in range(1, R):
+					while num_items(ITEM_CACTUS) == c_pre:
+						continue
+					w0_r = num_items(ITEM_WEIRD_SUBSTANCE)
+					gt = b3_jc_fast_lo(d_hi, d_lo, d_in, d_out, 0.0, True)
+					if is_i14:
+						if r == 1 or r == 21:
+							b3_w14(x0, y0, n)
+					c_pre = b3_pk_f3(r, rm1, gt, w0_r, wf_sh, 5, True, x0, y0)
+		elif rl == 3:
+			for r in range(1, R):
+				while num_items(ITEM_CACTUS) == c_pre:
+					continue
+				w0_r = num_items(ITEM_WEIRD_SUBSTANCE)
+				gt = b3_d12_run2(True, False, True)
+				c_pre = b3_pk_f3(r, rm1, gt, w0_r, wf_sh, 5, True, x0, y0)
+		elif rl == 4:
+			is_i0 = i == 0
+			bi = 0
+			bn = len(CACTUS_MIDBATCH_UNLOCKS)
+			for r in range(1, R):
+				if not is_i0:
+					while num_items(ITEM_CACTUS) == c_pre:
+						continue
+					w0_r = num_items(ITEM_WEIRD_SUBSTANCE)
+					while bi < bn:
+						bu, bl = CACTUS_MIDBATCH_UNLOCKS[bi]
+						if num_unlocked(bu) < bl:
+							if buy(bu):
+								if num_unlocked(bu) >= bl:
+									bi += 1
 							break
-						midbatch_unlock_idx += 1
-				if round_index % 12 == 0:
-					latest_ready_time = b3_pk(1, 0.0, True, False, East, South, North)
-					go_n(second_spot_x, second_spot_y, 16)
+						bi += 1
+				if r % 12 == 0:
+					gt = b3_pk(1, 0.0, True, False, East, South, North)
+					go_n(op1_x, op1_y, 16)
 				else:
 					b3_p2_12(East, South)
 					plant(ENTITY_CACTUS)
-					latest_ready_time = get_time() + 1.0
-					if is_drone_0:
+					gt = get_time() + 1.0
+					if is_i0:
 						move(East)
-						move(North)
-						move(North)
+						b3_mv2(North)
 					else:
-						move(West)
-						move(West)
+						b3_mv2(West)
 						move(South)
 				plant(ENTITY_CACTUS)
-				water_or_west_size = get_water()
-				latest_ready_time = b3_gt1(water_or_west_size, latest_ready_time)
-				move(third_spot_dir)
+				w = get_water()
+				gt = b3_gt1(w, gt)
+				move(op2_d)
 				b3_p2_12(North, West)
 				plant(ENTITY_CACTUS)
-				water_or_west_size = get_water()
-				if water_or_west_size > 0.18:
-					latest_ready_time = b3_gtc(0.5938242280285036, latest_ready_time)
+				w = get_water()
+				if w > 0.18:
+					gt = b3_gtc(0.5938242280285036, gt)
 				else:
-					latest_ready_time = b3_gt1(water_or_west_size, latest_ready_time)
-				if is_drone_0:
-					b3_fm_ne()
-					move(West)
-					move(West)
-					move(West)
-					move(South)
-				else:
-					b3_fm_ns()
-					move(East)
-					move(North)
-					move(North)
-					move(North)
-				latest_ready_time = b3_pk_f2(latest_ready_time, East, South, North, West)
-				center_cactus_size = measure()
-				water_or_west_size = measure(West)
-				south_cactus_size = measure(South)
-				entity_or_east_size = measure(East)
-				north_cactus_size = measure(North)
-				b3_srt(center_cactus_size, water_or_west_size, south_cactus_size, entity_or_east_size, north_cactus_size)
-				move(West)
-				move(North)
-				if is_drone_0:
-					b3_fm_nn()
-				else:
-					b3_fm_nw()
-				move(East)
-				move(East)
-				move(South)
-				move(South)
-				b3_fm3()
-				if is_drone_0:
-					if round_index < last_round_index:
-						harvest_wait_deadline = latest_ready_time + 0.048
-						while get_time() < harvest_wait_deadline:
-							pass
-						fast_weird_sync_target = weird_stock_before - 30
-						while num_items(ITEM_WEIRD_SUBSTANCE) > fast_weird_sync_target:
-							pass
+					gt = b3_gt1(w, gt)
+				b3_r4_mid(is_i0)
+				gt = b3_pk_f2(gt, East, South, North, West)
+				h = measure()
+				w = measure(West)
+				s = measure(South)
+				e = measure(East)
+				nn = measure(North)
+				b3_srt(h, w, s, e, nn)
+				b3_r4_end(is_i0)
+				if is_i0:
+					if r < rm1:
+						gt16 = gt + 0.072
+						while get_time() < gt16:
+							continue
+						w30 = w0 - 30
+						while num_items(ITEM_WEIRD_SUBSTANCE) > w30:
+							continue
 						while not can_harvest():
-							pass
+							continue
 						harvest()
-						weird_stock_before = num_items(ITEM_WEIRD_SUBSTANCE)
+						w0 = num_items(ITEM_WEIRD_SUBSTANCE)
 					else:
-						final_round_deadline = latest_ready_time + 0.062
-						while get_time() < final_round_deadline:
-							pass
+						gt3 = gt + 0.062
+						while get_time() < gt3:
+							continue
 				else:
-					cactus_stock_before_harvest = b3_pk_f3(round_index, last_round_index, latest_ready_time, round_weird_stock, has_ample_weird_stock, 5, False, start_x, start_y)
+					c_pre = b3_pk_f3(r, rm1, gt, w0_r, wf_sh, 5, False, x0, y0)
 		else:
-			for round_index in range(1, total_rounds):
-				while num_items(ITEM_CACTUS) == cactus_stock_before_harvest:
-					pass
-				round_weird_stock = num_items(ITEM_WEIRD_SUBSTANCE)
-				latest_ready_time = b3_pk(2, 0.0, False, False, North, West, East)
-				go_n(7, 2, farm_size)
-				latest_ready_time = b3_pk_f2(latest_ready_time, North, West, East, South)
-				b3_fm3()
-				move(East)
-				move(South)
-				b3_fm_ns()
-				move(South)
-				move(South)
-				move(South)
-				move(South)
-				b3_fm3()
-				move(East)
-				move(South)
-				b3_fm3()
-				cactus_stock_before_harvest = b3_pk_f3(round_index, last_round_index, latest_ready_time, round_weird_stock, has_ample_weird_stock, 5, False, start_x, start_y)
+			for r in range(1, R):
+				while num_items(ITEM_CACTUS) == c_pre:
+					continue
+				w0_r = num_items(ITEM_WEIRD_SUBSTANCE)
+				gt = b3_pk(2, 0.0, False, False, North, West, East)
+				go_n(7, 2, n)
+				gt = b3_pk_f2(gt, North, West, East, South)
+				b3_r5_tail()
+				c_pre = b3_pk_f3(r, rm1, gt, w0_r, wf_sh, 5, False, x0, y0)
 	return 0
-
 def b3_init():
 	global HEX_CHAR_TO_INT
 	global DIR_CHAR_TO_DIRECTION
 	HEX_CHAR_TO_INT = {'0':0,'1':1,'2':2,'3':3,'4':4,'5':5,'6':6,'7':7,'8':8,'9':9,'a':10,'b':11,'c':12,'d':13,'e':14,'f':15}
 	DIR_CHAR_TO_DIRECTION = {'N':North,'E':East,'S':South,'W':West}
-
 def cactus_round(make_weird_harvest, total_rounds):
 	b3_init()
 	global LAST_CACTUS_12X12_TIME
@@ -12671,34 +12191,13 @@ def cactus_round(make_weird_harvest, total_rounds):
 		harvest()
 		LAST_CACTUS_16X16_TIME = get_time()
 		return
-
-
-# ---- mazes -------------------------------------------------------------------------------------
-
 ALL_DIRECTIONS = [North, East, South, West]
 DIR_STEP_X = [0, 1, 0, -1]
 DIR_STEP_Y = [1, 0, -1, 0]
 OPPOSITE_DIR_INDEX = [2, 3, 0, 1]
 OPPOSITE_DIRECTIONS = [South, West, North, East]
-# a step's change of cell index (set for the maze's size in mz_explore)
 DIR_TILE_INDEX_OFFSET = [0, 1, 0, -1]
 MAZE_MAX_SECONDS = 90
-
-# ---- shared mazes --------------------------------------------------------------------------
-# One maze over the whole field and one drone per start cell (the centres of a grid of blocks).
-# Every drone stands on its start before the maze is made, then maps only its own part: a depth
-# first walk from its start that stops at other drones' starts and drops whatever hangs off a
-# path past the middle between two starts. A fresh maze is a tree, so the cells nearest a start
-# along the maze follow from that walk alone and no drone needs anybody else's map: nothing is
-# merged, nobody walks out from a leader, and each drone serves as soon as its own walk is done.
-# A drone parks at the middle of its cells, goes for the treasure when it lands there (or close
-# to its park, racing the owner), and on the way back tries the walls next to its path, since
-# every use knocks a few out, then re-plans its shortest ways. A treasure left lying (a cell no
-# map covers, from walls knocked out during the walks) is fetched by a drone that knows the cell
-# after MZ_RESCUE s, or found by search by the drone of its block after MZ_LOST s. The gold
-# count tells everybody when the 300 uses are spent: the owner of the last spot harvests, walks
-# to its start and makes the next maze there once the others are back on theirs.
-
 MAZE_SIZE = 0
 MAZE_MY_DRONE_ID = 0
 MAZE_PARENT_DIR = {}
@@ -12725,21 +12224,13 @@ MAZE_ADOPT_NEIGHBOR_STEPS = 4
 SUNFLOWER_CHAIN_MAZE_DATA = None
 SUNFLOWER_CHAIN_MAZE_DONE = False
 MAZE_EXPECTED_GRID_SIDE = 4
-# a maze that pays for two Megafarm levels: the main drone buys the first one mid-maze (MZ_BUY gold),
-# then every drone hands half of its cells to a new drone instead of a new maze being made
 MAZE_MIDRUN_BUY_GOLD = 0
 MAZE_MIDRUN_SPENT_GOLD = 0
 MAZE_KNOWN_MAX_DRONES = 0
 MAZE_SPAWNED_HELPER_DRONE = None
-# a wall on my map has come down: its shortest ways may leave the tree
 MAZE_HAS_SHORTCUT_WALL = False
 MAZE_MAX_REPAIR_STEPS = 24
-# with at least this many cells of my own, ways only to my cells and those a race takes me to
 MAZE_PRUNE_PATHS_MIN_TILES = 24
-# for these drone counts (bits: 2, 4, 8, 16) half the drones map the maze, then each hands half
-# of its cells (cut at one tree edge, so the halves are even) to a new drone
-
-
 def mz_starts(maze_size, drone_count):
 	grid_rows = 1
 	while (grid_rows + 1) * (grid_rows + 1) <= drone_count:
@@ -12752,39 +12243,29 @@ def mz_starts(maze_size, drone_count):
 		for col_index in range(grid_cols):
 			start_tiles.append((2 * col_index + 1) * maze_size // (2 * grid_cols) + ((2 * row_index + 1) * maze_size // (2 * grid_rows)) * maze_size)
 	return start_tiles
-
-
-def mz_walk(start_tile, target_tile, max_steps):
-	dir_offsets = DIR_TILE_INDEX_OFFSET
-	parent_dir = MAZE_PARENT_DIR
-	tile_depth = MAZE_TILE_DEPTH
-	directions = ALL_DIRECTIONS
-	reverse_directions = OPPOSITE_DIRECTIONS
-	steps_down = None
-	depth_diff = tile_depth[start_tile] - tile_depth[target_tile]
-	if depth_diff > 0:
-		for step_idx in range(depth_diff):
-			dir_index = parent_dir[start_tile]
-			move(reverse_directions[dir_index])
-			start_tile -= dir_offsets[dir_index]
-	elif depth_diff < 0:
-		for step_idx in range(-depth_diff):
-			dir_index = parent_dir[target_tile]
-			steps_down = (directions[dir_index], steps_down)
-			target_tile -= dir_offsets[dir_index]
-	while start_tile != target_tile:
-		dir_index = parent_dir[start_tile]
-		move(reverse_directions[dir_index])
-		start_tile -= dir_offsets[dir_index]
-		dir_index = parent_dir[target_tile]
-		steps_down = (directions[dir_index], steps_down)
-		target_tile -= dir_offsets[dir_index]
-	while steps_down:
-		step_direction, steps_down = steps_down
-		move(step_direction)
+def mz_walk(a, b, lim):
+	pd = MAZE_PARENT_DIR
+	dp = MAZE_TILE_DEPTH
+	down = None
+	dif = dp[a] - dp[b]
+	if dif:
+		if dif > 0:
+			for iter_idx in range(dif):
+				rd, fd, a = pd[a]
+				move(rd)
+		else:
+			for iter_idx in range(-dif):
+				rd, fd, b = pd[b]
+				down = (fd, down)
+	while a != b:
+		rd, fd, a = pd[a]
+		move(rd)
+		rd, fd, b = pd[b]
+		down = (fd, down)
+	while down:
+		d, down = down
+		move(d)
 	return True
-
-
 def mz_seek(target_tile, stop_if_treasure_moves):
 	# depth first toward cell tc, closer steps first; gives up once the treasure leaves tc.
 	# Returns the moves made, a simple path from where it started.
@@ -12822,10 +12303,6 @@ def mz_seek(target_tile, stop_if_treasure_moves):
 			move(OPPOSITE_DIRECTIONS[dir_index])
 			current_tile = current_tile - DIR_STEP_X[dir_index] - DIR_STEP_Y[dir_index] * maze_size
 	return path_dirs
-
-
-
-
 def mz_adopt(tile):
 	# nobody came for spot c on my map: the maps disagree there (a wall that came down while
 	# the drones mapped gives two of them different ways round), so c and up to MZ_ADOPT cells
@@ -12843,15 +12320,11 @@ def mz_adopt(tile):
 			if neighbor_tile not in owned_tiles and neighbor_tile in open_neighbors and (maze_size != 16 or neighbor_tile not in MAZE_DRONE_START_TILES):
 				owned_tiles[neighbor_tile] = True
 				tile_queue.append(neighbor_tile)
-
-
 def mz_life(drone_id, gold_goal, stop_time, start_tiles, maze_start_time, should_park):
 	result = mz_life2(drone_id, gold_goal, stop_time, start_tiles, maze_start_time, should_park)
 	if MAZE_SPAWNED_HELPER_DRONE != None:
 		wait_for(MAZE_SPAWNED_HELPER_DRONE)
 	return result
-
-
 def mz_life2(drone_id, gold_goal, stop_time, start_tiles, maze_start_time, should_park):
 	global MAZE_MAP_IS_COMPLETE
 	global MAZE_LOST_WAIT_SECS
@@ -12926,8 +12399,6 @@ def mz_life2(drone_id, gold_goal, stop_time, start_tiles, maze_start_time, shoul
 		mz_explore3(start_tile_owners)
 		mz_serve3(gold_goal, gold_per_treasure, substance_cost, starting_gold, should_park)
 		return 0
-
-
 def mz_prep(gold_goal):
 	# what maze_round sets up, for a maze run by the drones of the power round before it
 	global MAZE_KNOWN_MAX_DRONES
@@ -12941,445 +12412,438 @@ def mz_prep(gold_goal):
 	start_tiles = mz_starts(maze_size, drone_count)
 	should_park = drone_count >= MAZE_MIN_TILES_TO_REPARK
 	return (gold_goal, stop_time, start_tiles, should_park)
-
-
 MAZE_STARTING_GOLD = 0
 MAZE_MAP_IS_COMPLETE = False
 MAZE_FETCH_WHILE_MAPPING_DIST = 8
-
-
 MAZE_UNMAPPED_DOORS = []
-
-
-def mz_explore_edges4(drone_id, start_tile_owners, maze_size, substance_cost, gold_goal, return_full_map):
+def mz_explore_edges4(me, si, n, cost, goal, ret_state):
 	global DIR_TILE_INDEX_OFFSET
-	dir_offsets = [maze_size, 1, -maze_size, -1]
-	DIR_TILE_INDEX_OFFSET = dir_offsets
-	current_x = get_pos_x()
-	current_y = get_pos_y()
-	current_tile = current_x + current_y * maze_size
+	dd = [n, 1, -n, -1]
+	DIR_TILE_INDEX_OFFSET = dd
+	cx = get_pos_x()
+	cy = get_pos_y()
+	c = cx + cy * n
 	if get_entity_type() == ENTITY_TREASURE:
-		if num_items(ITEM_GOLD) < gold_goal:
-			use_item(ITEM_WEIRD_SUBSTANCE, substance_cost)
-	explore_deadline = get_time() + 3.4
-	half_size = maze_size // 2
-	quadrant_min_x = (drone_id % 2) * half_size
-	quadrant_min_y = (drone_id // 2) * half_size
-	quadrant_max_y = quadrant_min_y + half_size
-	in_my_quadrant = {}
-	for row_start_tile in range(quadrant_min_y * maze_size + quadrant_min_x, quadrant_max_y * maze_size + quadrant_min_x, maze_size):
-		for quadrant_tile in range(row_start_tile, row_start_tile + half_size):
-			in_my_quadrant[quadrant_tile] = True
-	tile_depth = {current_tile: 0}
-	other_starts = []
-	for start_tile in start_tile_owners:
-		if start_tile_owners[start_tile] != drone_id:
-			other_starts.append((start_tile % maze_size, start_tile // maze_size, start_tile))
-			tile_depth[start_tile] = -1
-	reached_starts = {}
-	nearest_start_max_x = -1
-	nearest_start_min_x = 99
-	nearest_start_max_y = -1
-	nearest_start_min_y = 99
-	best_start_dist = 999
-	for other_x, other_y, other_tile in other_starts:
-		dist_to_start = abs(current_x - other_x) + abs(current_y - other_y)
-		if dist_to_start < best_start_dist:
-			best_start_dist = dist_to_start
-			nearest_start_max_x = other_x
-			nearest_start_min_x = other_x
-			nearest_start_max_y = other_y
-			nearest_start_min_y = other_y
-	dir_info_north = (0, maze_size, North, South, 2)
-	dir_info_east = (1, 1, East, West, 3)
-	dir_info_south = (2, -maze_size, South, North, 0)
-	dir_info_west = (3, -1, West, East, 1)
-	other_dir_infos = ((dir_info_east, dir_info_south, dir_info_west), (dir_info_north, dir_info_south, dir_info_west), (dir_info_north, dir_info_east, dir_info_west), (dir_info_north, dir_info_east, dir_info_south))
-	if return_full_map:
-		parent_dir = {current_tile: -1}
-		parent_tile = {current_tile: current_tile}
-		visit_order = [current_tile]
-		current_neighbors = []
-		open_neighbors = {current_tile: current_neighbors}
+		if num_items(ITEM_GOLD) < goal:
+			use_item(ITEM_WEIRD_SUBSTANCE, cost)
+	exp_dl = get_time() + 3.4
+	h2 = n // 2
+	x0 = (me % 2) * h2
+	y0 = (me // 2) * h2
+	y1 = y0 + h2
+	in_q = {}
+	for r in range(y0 * n + x0, y1 * n + x0, n):
+		for loc_c in range(r, r + h2):
+			in_q[loc_c] = True
+	dp = {c: 0}
+	ost = []
+	for sc in si:
+		if si[sc] != me:
+			ost.append((sc % n, sc // n, sc))
+			dp[sc] = -1
+	hit_s = {}
+	tx_hi = -1
+	tx_lo = 99
+	ty_hi = -1
+	ty_lo = 99
+	bd = 999
+	for ox, oy, osc in ost:
+		d = abs(cx - ox) + abs(cy - oy)
+		if d < bd:
+			bd = d
+			tx_hi = ox
+			tx_lo = ox
+			ty_hi = oy
+			ty_lo = oy
+	o0 = []
+	o1 = []
+	o2 = []
+	o3 = []
+	d0 = (0, n, North, South, 2, o2)
+	d1 = (1, 1, East, West, 3, o3)
+	d2 = (2, -n, South, North, 0, o0)
+	d3 = (3, -1, West, East, 1, o1)
+	o0 += [d1, d2, d3]
+	o1 += [d0, d2, d3]
+	o2 += [d0, d1, d3]
+	o3 += [d0, d1, d2]
+	if ret_state:
+		pd = {c: (North, North, c)}
+		order = [(c, c)]
+		ac = []
+		adj = {c: ac}
 	else:
-		discovered_edges = []
-	backtrack_stack = None
-	walk_tile_stack = [current_tile]
-	other_dirs = None
-	toward_start_dirs = None
-	in_quadrant_dirs = None
-	pending_dir_count = 0
-	for dir_info in (dir_info_north, dir_info_east, dir_info_south, dir_info_west):
-		dir_index, tile_offset, forward_dir, reverse_dir, back_dir_index = dir_info
-		if can_move(forward_dir):
-			neighbor_tile = current_tile + tile_offset
-			if neighbor_tile in start_tile_owners:
-				tile_depth[neighbor_tile] = 1
-				reached_starts[neighbor_tile] = True
-				if return_full_map:
-					parent_dir[neighbor_tile] = dir_index
-					parent_tile[neighbor_tile] = current_tile
-					visit_order.append(neighbor_tile)
-					current_neighbors.append(neighbor_tile)
-					open_neighbors[neighbor_tile] = [current_tile]
+		edges = []
+	stk = None
+	nodes = [c]
+	ks = None
+	ks2 = None
+	ks3 = None
+	pending = 0
+	for dt in (d0, d1, d2, d3):
+		k, dk, fd, rd, b, on = dt
+		if can_move(fd):
+			nc = c + dk
+			if nc in si:
+				dp[nc] = 1
+				hit_s[nc] = True
+				if ret_state:
+					pd[nc] = (rd, fd, c)
+					order.append((nc, c))
+					ac.append(nc)
+					adj[nc] = [c]
 				else:
-					discovered_edges.append((current_tile, dir_index, neighbor_tile, back_dir_index))
+					edges.append((c, nc, rd, fd))
 			else:
-				pending_dir_count += 1
-				if neighbor_tile in in_my_quadrant:
-					in_quadrant_dirs = (dir_info, in_quadrant_dirs)
-				elif (dir_index == 0 and current_y < nearest_start_max_y) or (dir_index == 1 and current_x < nearest_start_max_x) or (dir_index == 2 and current_y > nearest_start_min_y) or (dir_index == 3 and current_x > nearest_start_min_x):
-					toward_start_dirs = (dir_info, toward_start_dirs)
+				pending += 1
+				if nc in in_q:
+					ks3 = (dt, ks3)
+				elif (k == 0 and cy < ty_hi) or (k == 1 and cx < tx_hi) or (k == 2 and cy > ty_lo) or (k == 3 and cx > tx_lo):
+					ks2 = (dt, ks2)
 				else:
-					other_dirs = (dir_info, other_dirs)
-	saved_branch_dirs = None
-	current_depth = 0
-	single_next_dir_info = None
-	single_next_tile = 0
-	unmapped_doors = []
+					ks = (dt, ks)
+	kids_prev = None
+	nd = 0
+	cur_di = None
+	cur_nc = 0
+	doors = []
 	while True:
-		if single_next_dir_info:
-			if get_time() >= explore_deadline:
-				door_dir, door_tile_offset, forward_dir, reverse_dir, door_back_dir = single_next_dir_info
-				if single_next_tile not in tile_depth:
-					unmapped_doors.append((current_tile, door_dir, single_next_tile, door_back_dir))
+		if cur_di:
+			if get_time() >= exp_dl:
+				loc_k, loc_dk, fd, rd, loc_b, on = cur_di
+				if cur_nc not in dp:
+					doors.append((c, loc_k, cur_nc, loc_b))
 				break
-			dir_index, tile_offset, forward_dir, reverse_dir, back_dir_index = single_next_dir_info
-			neighbor_tile = single_next_tile
-			single_next_dir_info = None
+			k, dk, fd, rd, b, on = cur_di
+			nc = cur_nc
+			cur_di = None
 		else:
-			if not pending_dir_count:
+			if not pending:
 				break
-			if get_time() >= explore_deadline:
+			if get_time() >= exp_dl:
 				break
-			if in_quadrant_dirs:
-				popped_dir_info, in_quadrant_dirs = in_quadrant_dirs
-			elif toward_start_dirs:
-				popped_dir_info, toward_start_dirs = toward_start_dirs
-			elif other_dirs:
-				popped_dir_info, other_dirs = other_dirs
+			if ks3:
+				di, ks3 = ks3
+			elif ks2:
+				di, ks2 = ks2
+			elif ks:
+				di, ks = ks
 			else:
-				in_quadrant_dirs, toward_start_dirs, other_dirs, saved_branch_dirs = saved_branch_dirs
-				walk_tile_stack.pop()
-				backtrack_target_tile = walk_tile_stack[-1]
-				while current_tile != backtrack_target_tile:
-					if get_time() >= explore_deadline:
+				ks3, ks2, ks, kids_prev = kids_prev
+				nodes.pop()
+				u_t = nodes[-1]
+				while c != u_t:
+					if get_time() >= exp_dl:
 						break
-					reverse_dir, current_tile, backtrack_stack = backtrack_stack
-					move(reverse_dir)
-					if return_full_map:
-						current_depth -= 1
-				if return_full_map:
-					current_neighbors = open_neighbors[current_tile]
+					rd, c, ac, stk = stk
+					move(rd)
+					if ret_state:
+						nd -= 1
 				continue
-			pending_dir_count -= 1
-			dir_index, tile_offset, forward_dir, reverse_dir, back_dir_index = popped_dir_info
-			neighbor_tile = current_tile + tile_offset
-			if neighbor_tile in tile_depth:
+			pending -= 1
+			k, dk, fd, rd, b, on = di
+			nc = c + dk
+			if nc in dp:
 				continue
-		move(forward_dir)
+		move(fd)
 		if get_entity_type() == ENTITY_TREASURE:
-			if num_items(ITEM_GOLD) < gold_goal:
-				use_item(ITEM_WEIRD_SUBSTANCE, substance_cost)
-		if return_full_map:
-			current_neighbors.append(neighbor_tile)
-			current_neighbors = [current_tile]
-			open_neighbors[neighbor_tile] = current_neighbors
-			parent_dir[neighbor_tile] = dir_index
-			parent_tile[neighbor_tile] = current_tile
-			visit_order.append(neighbor_tile)
-			current_depth += 1
-			tile_depth[neighbor_tile] = current_depth
+			if num_items(ITEM_GOLD) < goal:
+				use_item(ITEM_WEIRD_SUBSTANCE, cost)
+		if ret_state:
+			oac = ac
+			ac.append(nc)
+			ac = [c]
+			adj[nc] = ac
+			pd[nc] = (rd, fd, c)
+			order.append((nc, c))
+			nd += 1
+			dp[nc] = nd
+			stk = (rd, c, oac, stk)
 		else:
-			discovered_edges.append((current_tile, dir_index, neighbor_tile, back_dir_index))
-			tile_depth[neighbor_tile] = 1
-		backtrack_stack = (reverse_dir, current_tile, backtrack_stack)
-		current_tile = neighbor_tile
-		open_dir_1 = None
-		open_dir_2 = None
-		open_dir_3 = None
-		for dir_info in other_dir_infos[back_dir_index]:
-			check_dir_idx, check_tile_offset, check_forward_dir, check_reverse_dir, check_back_dir = dir_info
-			if can_move(check_forward_dir):
-				check_neighbor_tile = current_tile + check_tile_offset
-				if check_neighbor_tile not in tile_depth:
-					if open_dir_1:
-						if open_dir_2:
-							open_dir_3 = dir_info
-							open_neighbor_3 = check_neighbor_tile
+			edges.append((c, nc, rd, fd))
+			dp[nc] = 1
+			stk = (rd, c, None, stk)
+		c = nc
+		k1 = None
+		k2 = None
+		k3 = None
+		for dt in on:
+			k0, dk0, f0, r0, b0, on0 = dt
+			if can_move(f0):
+				nc0 = c + dk0
+				if nc0 not in dp:
+					if k1:
+						if k2:
+							k3 = dt
+							nc3 = nc0
 						else:
-							open_dir_2 = dir_info
-							open_neighbor_2 = check_neighbor_tile
+							k2 = dt
+							nc2 = nc0
 					else:
-						open_dir_1 = dir_info
-						open_neighbor_1 = check_neighbor_tile
-				elif tile_depth[check_neighbor_tile] < 0:
-					if return_full_map:
-						tile_depth[check_neighbor_tile] = current_depth + 1
-						parent_dir[check_neighbor_tile] = check_dir_idx
-						parent_tile[check_neighbor_tile] = current_tile
-						visit_order.append(check_neighbor_tile)
-						current_neighbors.append(check_neighbor_tile)
-						open_neighbors[check_neighbor_tile] = [current_tile]
+						k1 = dt
+						nc1 = nc0
+				elif dp[nc0] < 0:
+					if ret_state:
+						dp[nc0] = nd + 1
+						pd[nc0] = (r0, f0, c)
+						order.append((nc0, c))
+						ac.append(nc0)
+						adj[nc0] = [c]
 					else:
-						tile_depth[check_neighbor_tile] = 1
-						discovered_edges.append((current_tile, check_dir_idx, check_neighbor_tile, check_back_dir))
-					reached_starts[check_neighbor_tile] = True
-					current_x = current_tile % maze_size
-					current_y = current_tile // maze_size
-					nearest_start_max_x = -1
-					nearest_start_min_x = 99
-					nearest_start_max_y = -1
-					nearest_start_min_y = 99
-					best_start_dist = 999
-					for other_x, other_y, other_tile in other_starts:
-						if other_tile not in reached_starts:
-							dist_to_start = abs(current_x - other_x) + abs(current_y - other_y)
-							if dist_to_start < best_start_dist:
-								best_start_dist = dist_to_start
-								nearest_start_max_x = other_x
-								nearest_start_min_x = other_x
-								nearest_start_max_y = other_y
-								nearest_start_min_y = other_y
-		if open_dir_1:
-			if open_dir_2:
-				current_x = current_tile % maze_size
-				current_y = current_tile // maze_size
-				next_other_dirs = None
-				next_toward_start_dirs = None
-				next_quadrant_dirs = None
-				if open_dir_3:
-					open_branches = ((open_dir_1, open_neighbor_1), (open_dir_2, open_neighbor_2), (open_dir_3, open_neighbor_3))
-					pending_dir_count += 3
+						dp[nc0] = 1
+						edges.append((c, nc0, r0, f0))
+					hit_s[nc0] = True
+					cx = c % n
+					cy = c // n
+					tx_hi = -1
+					tx_lo = 99
+					ty_hi = -1
+					ty_lo = 99
+					bd = 999
+					for ox, oy, osc in ost:
+						if osc not in hit_s:
+							d = abs(cx - ox) + abs(cy - oy)
+							if d < bd:
+								bd = d
+								tx_hi = ox
+								tx_lo = ox
+								ty_hi = oy
+								ty_lo = oy
+		if k1:
+			if k2:
+				cx = c % n
+				cy = c // n
+				nks = None
+				nks2 = None
+				nks3 = None
+				if k3:
+					cl = ((k1, nc1), (k2, nc2), (k3, nc3))
+					pending += 3
 				else:
-					open_branches = ((open_dir_1, open_neighbor_1), (open_dir_2, open_neighbor_2))
-					pending_dir_count += 2
-				for dir_info, branch_neighbor_tile in open_branches:
-					check_dir_idx, check_tile_offset, check_forward_dir, check_reverse_dir, check_back_dir = dir_info
-					if branch_neighbor_tile in in_my_quadrant:
-						next_quadrant_dirs = (dir_info, next_quadrant_dirs)
-					elif check_dir_idx < 2:
-						if (check_dir_idx == 0 and current_y < nearest_start_max_y) or (check_dir_idx == 1 and current_x < nearest_start_max_x):
-							next_toward_start_dirs = (dir_info, next_toward_start_dirs)
+					cl = ((k1, nc1), (k2, nc2))
+					pending += 2
+				for dt, ncx in cl:
+					k0, dk0, f0, r0, b0, on0 = dt
+					if ncx in in_q:
+						nks3 = (dt, nks3)
+					elif k0 < 2:
+						if (k0 == 0 and cy < ty_hi) or (k0 == 1 and cx < tx_hi):
+							nks2 = (dt, nks2)
 						else:
-							next_other_dirs = (dir_info, next_other_dirs)
-					elif (check_dir_idx == 2 and current_y > nearest_start_min_y) or (check_dir_idx == 3 and current_x > nearest_start_min_x):
-						next_toward_start_dirs = (dir_info, next_toward_start_dirs)
+							nks = (dt, nks)
+					elif (k0 == 2 and cy > ty_lo) or (k0 == 3 and cx > tx_lo):
+						nks2 = (dt, nks2)
 					else:
-						next_other_dirs = (dir_info, next_other_dirs)
-				saved_branch_dirs = (in_quadrant_dirs, toward_start_dirs, other_dirs, saved_branch_dirs)
-				walk_tile_stack.append(current_tile)
-				in_quadrant_dirs = next_quadrant_dirs
-				toward_start_dirs = next_toward_start_dirs
-				other_dirs = next_other_dirs
+						nks = (dt, nks)
+				kids_prev = (ks3, ks2, ks, kids_prev)
+				nodes.append(c)
+				ks3 = nks3
+				ks2 = nks2
+				ks = nks
 			else:
-				single_next_dir_info = open_dir_1
-				single_next_tile = open_neighbor_1
-		elif pending_dir_count:
-			backtrack_target_tile = walk_tile_stack[-1]
-			while current_tile != backtrack_target_tile:
-				if get_time() >= explore_deadline:
+				cur_di = k1
+				cur_nc = nc1
+		elif pending:
+			u_t = nodes[-1]
+			while c != u_t:
+				if get_time() >= exp_dl:
 					break
-				reverse_dir, current_tile, backtrack_stack = backtrack_stack
-				move(reverse_dir)
-				if return_full_map:
-					current_depth -= 1
-			if return_full_map:
-				current_neighbors = open_neighbors[current_tile]
-	if return_full_map:
-		for other_x, other_y, other_tile in other_starts:
-			if other_tile not in reached_starts:
-				tile_depth.pop(other_tile)
-	if pending_dir_count:
-		unexplored_branch_list = [(walk_tile_stack[-1], in_quadrant_dirs, toward_start_dirs, other_dirs)]
-		while saved_branch_dirs:
-			open_dir_3, open_dir_2, open_dir_1, saved_branch_dirs = saved_branch_dirs
-			walk_tile_stack.pop()
-			door_tile = walk_tile_stack[-1]
-			if open_dir_3 or open_dir_2 or open_dir_1:
-				unexplored_branch_list.append((door_tile, open_dir_3, open_dir_2, open_dir_1))
-		for door_tile, open_dir_3, open_dir_2, open_dir_1 in unexplored_branch_list:
-			for branch_dir_list in (open_dir_1, open_dir_2, open_dir_3):
-				while branch_dir_list:
-					popped_dir_info, branch_dir_list = branch_dir_list
-					door_dir, door_tile_offset, forward_dir, reverse_dir, door_back_dir = popped_dir_info
-					door_neighbor = door_tile + door_tile_offset
-					if door_neighbor not in tile_depth or tile_depth[door_neighbor] < 0:
-						unmapped_doors.append((door_tile, door_dir, door_neighbor, door_back_dir))
-	if return_full_map:
-		return (open_neighbors, tile_depth, parent_dir, parent_tile, visit_order, current_tile, unmapped_doors)
-	return (discovered_edges, unmapped_doors)
-
-
-def mz_explore_edges(drone_id, start_tile_owners, maze_size, substance_cost, gold_goal, return_full_map):
-	if len(start_tile_owners) == 4:
-		return mz_explore_edges4(drone_id, start_tile_owners, maze_size, substance_cost, gold_goal, return_full_map)
+				rd, c, ac, stk = stk
+				move(rd)
+				if ret_state:
+					nd -= 1
+	if ret_state:
+		for ox, oy, osc in ost:
+			if osc not in hit_s:
+				dp.pop(osc)
+	if pending:
+		dl_stk = [(nodes[-1], ks3, ks2, ks)]
+		while kids_prev:
+			k3, k2, k1, kids_prev = kids_prev
+			nodes.pop()
+			u = nodes[-1]
+			if k3 or k2 or k1:
+				dl_stk.append((u, k3, k2, k1))
+		for u, k3, k2, k1 in dl_stk:
+			for kl in (k1, k2, k3):
+				while kl:
+					di, kl = kl
+					loc_k, loc_dk, fd, rd, loc_b, on0 = di
+					y = u + loc_dk
+					if y not in dp or dp[y] < 0:
+						doors.append((u, loc_k, y, loc_b))
+	if ret_state:
+		return (adj, dp, pd, order, c, doors)
+	return (edges, doors)
+def mz_explore_edges(me, si, n, cost, goal, ret_state):
+	if len(si) == 4:
+		return mz_explore_edges4(me, si, n, cost, goal, ret_state)
 	global DIR_TILE_INDEX_OFFSET
-	dir_offsets = [maze_size, 1, -maze_size, -1]
-	DIR_TILE_INDEX_OFFSET = dir_offsets
-	current_tile = get_pos_x() + get_pos_y() * maze_size
+	dd = [n, 1, -n, -1]
+	DIR_TILE_INDEX_OFFSET = dd
+	c = get_pos_x() + get_pos_y() * n
 	if get_entity_type() == ENTITY_TREASURE:
-		if num_items(ITEM_GOLD) < gold_goal:
-			use_item(ITEM_WEIRD_SUBSTANCE, substance_cost)
-	tile_depth = {}
-	for start_tile in start_tile_owners:
-		tile_depth[start_tile] = -1
-	tile_depth[current_tile] = 0
-	if return_full_map:
-		parent_dir = {current_tile: -1}
-		parent_tile = {current_tile: current_tile}
-		visit_order = [current_tile]
-		current_neighbors = []
-		open_neighbors = {current_tile: current_neighbors}
+		if num_items(ITEM_GOLD) < goal:
+			use_item(ITEM_WEIRD_SUBSTANCE, cost)
+	dp = {}
+	for sc in si:
+		dp[sc] = -1
+	dp[c] = 0
+	if ret_state:
+		pd = {c: (North, North, c)}
+		order = [(c, c)]
+		ac = []
+		adj = {c: ac}
 	else:
-		discovered_edges = []
-	backtrack_stack = None
-	pending_dirs_stack = []
-	dir_info_north = (0, maze_size, North, South, 2)
-	dir_info_east = (1, 1, East, West, 3)
-	dir_info_south = (2, -maze_size, South, North, 0)
-	dir_info_west = (3, -1, West, East, 1)
-	other_dir_infos = ((dir_info_east, dir_info_south, dir_info_west), (dir_info_north, dir_info_south, dir_info_west), (dir_info_north, dir_info_east, dir_info_west), (dir_info_north, dir_info_east, dir_info_south))
-	open_dirs = None
-	pending_dir_count = 0
-	for dir_info in (dir_info_north, dir_info_east, dir_info_south, dir_info_west):
-		dir_index, tile_offset, forward_dir, reverse_dir, back_dir_index = dir_info
-		if can_move(forward_dir):
-			neighbor_tile = current_tile + tile_offset
-			if neighbor_tile in start_tile_owners:
-				tile_depth[neighbor_tile] = 1
-				if return_full_map:
-					parent_dir[neighbor_tile] = dir_index
-					parent_tile[neighbor_tile] = current_tile
-					visit_order.append(neighbor_tile)
-					current_neighbors.append(neighbor_tile)
-					open_neighbors[neighbor_tile] = [current_tile]
+		edges = []
+	stk = None
+	kids = []
+	o0 = []
+	o1 = []
+	o2 = []
+	o3 = []
+	d0 = (0, n, North, South, 2, o2)
+	d1 = (1, 1, East, West, 3, o3)
+	d2 = (2, -n, South, North, 0, o0)
+	d3 = (3, -1, West, East, 1, o1)
+	o0 += [d1, d2, d3]
+	o1 += [d0, d2, d3]
+	o2 += [d0, d1, d3]
+	o3 += [d0, d1, d2]
+	ks = None
+	pending = 0
+	for dt in (d0, d1, d2, d3):
+		k, dk, fd, rd, b, on = dt
+		if can_move(fd):
+			nc = c + dk
+			if nc in si:
+				dp[nc] = 1
+				if ret_state:
+					pd[nc] = (rd, fd, c)
+					order.append((nc, c))
+					ac.append(nc)
+					adj[nc] = [c]
 				else:
-					discovered_edges.append((current_tile, dir_index, neighbor_tile, back_dir_index))
+					edges.append((c, nc, rd, fd))
 			else:
-				open_dirs = (dir_info, open_dirs)
-				pending_dir_count += 1
-	pending_dirs_stack.append(open_dirs)
-	current_depth = 0
-	single_next_dir_info = None
-	single_next_tile = 0
+				ks = (dt, ks)
+				pending += 1
+	kids.append(ks)
+	nd = 0
+	cur_di = None
+	cur_nc = 0
 	while True:
-		if single_next_dir_info:
-			dir_index, tile_offset, forward_dir, reverse_dir, back_dir_index = single_next_dir_info
-			neighbor_tile = single_next_tile
-			single_next_dir_info = None
+		if cur_di:
+			k, dk, fd, rd, b, on = cur_di
+			nc = cur_nc
+			cur_di = None
 		else:
-			if not pending_dir_count:
+			if not pending:
 				break
-			if open_dirs:
-				popped_dir_info, open_dirs = open_dirs
-				pending_dir_count -= 1
-				dir_index, tile_offset, forward_dir, reverse_dir, back_dir_index = popped_dir_info
-				neighbor_tile = current_tile + tile_offset
-				if neighbor_tile in tile_depth:
+			if ks:
+				di, ks = ks
+				pending -= 1
+				k, dk, fd, rd, b, on = di
+				nc = c + dk
+				if nc in dp:
 					continue
 			else:
-				pending_dirs_stack.pop()
-				open_dirs = pending_dirs_stack[-1]
-				reverse_dir, current_tile, backtrack_stack = backtrack_stack
-				move(reverse_dir)
-				current_depth -= 1
-				if return_full_map:
-					current_neighbors = open_neighbors[current_tile]
+				kids.pop()
+				ks = kids[-1]
+				rd, c, ac, stk = stk
+				move(rd)
+				nd -= 1
 				continue
-		move(forward_dir)
+		move(fd)
 		if get_entity_type() == ENTITY_TREASURE:
-			if num_items(ITEM_GOLD) < gold_goal:
-				use_item(ITEM_WEIRD_SUBSTANCE, substance_cost)
-		if return_full_map:
-			current_neighbors.append(neighbor_tile)
-			current_neighbors = [current_tile]
-			open_neighbors[neighbor_tile] = current_neighbors
-			parent_dir[neighbor_tile] = dir_index
-			parent_tile[neighbor_tile] = current_tile
-			visit_order.append(neighbor_tile)
+			if num_items(ITEM_GOLD) < goal:
+				use_item(ITEM_WEIRD_SUBSTANCE, cost)
+		if ret_state:
+			oac = ac
+			ac.append(nc)
+			ac = [c]
+			adj[nc] = ac
+			pd[nc] = (rd, fd, c)
+			order.append((nc, c))
+			stk = (rd, c, oac, stk)
 		else:
-			discovered_edges.append((current_tile, dir_index, neighbor_tile, back_dir_index))
-		backtrack_stack = (reverse_dir, current_tile, backtrack_stack)
-		prev_depth = current_depth
-		current_depth += 1
-		current_tile = neighbor_tile
-		tile_depth[current_tile] = current_depth
-		open_dir_1 = None
-		open_dir_2 = None
-		open_dir_3 = None
-		for dir_info in other_dir_infos[back_dir_index]:
-			check_dir_idx, check_tile_offset, check_forward_dir, check_reverse_dir, check_back_dir = dir_info
-			if can_move(check_forward_dir):
-				check_neighbor_tile = current_tile + check_tile_offset
-				if check_neighbor_tile not in tile_depth:
-					if open_dir_1:
-						if open_dir_2:
-							open_dir_3 = dir_info
+			edges.append((c, nc, rd, fd))
+			stk = (rd, c, None, stk)
+		nd0 = nd
+		nd += 1
+		c = nc
+		dp[c] = nd
+		k1 = None
+		k2 = None
+		k3 = None
+		for dt in on:
+			loc_k, loc_dk, f2, r2, b2, on2 = dt
+			if can_move(f2):
+				nc0 = c + loc_dk
+				if nc0 not in dp:
+					if k1:
+						if k2:
+							k3 = dt
 						else:
-							open_dir_2 = dir_info
+							k2 = dt
 					else:
-						open_dir_1 = dir_info
-						open_neighbor_1 = check_neighbor_tile
-				elif tile_depth[check_neighbor_tile] < 0:
-					tile_depth[check_neighbor_tile] = current_depth + 1
-					if return_full_map:
-						parent_dir[check_neighbor_tile] = check_dir_idx
-						parent_tile[check_neighbor_tile] = current_tile
-						visit_order.append(check_neighbor_tile)
-						current_neighbors.append(check_neighbor_tile)
-						open_neighbors[check_neighbor_tile] = [current_tile]
+						k1 = dt
+						nc1 = nc0
+				elif dp[nc0] < 0:
+					dp[nc0] = nd + 1
+					if ret_state:
+						pd[nc0] = (r2, f2, c)
+						order.append((nc0, c))
+						ac.append(nc0)
+						adj[nc0] = [c]
 					else:
-						discovered_edges.append((current_tile, check_dir_idx, check_neighbor_tile, check_back_dir))
-					if start_tile_owners[check_neighbor_tile] < drone_id:
-						halfway_depth = current_depth // 2
+						edges.append((c, nc0, r2, f2))
+					if si[nc0] < me:
+						ls = nd // 2
 					else:
-						halfway_depth = (current_depth + 1) // 2
-					pending_dirs_stack[prev_depth] = open_dirs
-					prune_depth = prev_depth
-					while prune_depth > halfway_depth:
-						pruned_dir_list = pending_dirs_stack[prune_depth]
-						if pruned_dir_list:
-							while pruned_dir_list:
-								pruned_dir_info, pruned_dir_list = pruned_dir_list
-								pending_dir_count -= 1
-							pending_dirs_stack[prune_depth] = None
-						prune_depth -= 1
-					open_dirs = pending_dirs_stack[prev_depth]
-					if current_depth > halfway_depth:
-						open_dir_1 = None
-						open_dir_2 = None
+						ls = (nd + 1) // 2
+					kids[nd0] = ks
+					L = nd0
+					while L > ls:
+						kl = kids[L]
+						if kl:
+							while kl:
+								x0, kl = kl
+								pending -= 1
+							kids[L] = None
+						L -= 1
+					ks = kids[nd0]
+					if nd > ls:
+						k1 = None
+						k2 = None
 						break
-		if open_dir_1:
-			if open_dir_2:
-				if open_dir_3:
-					next_open_dirs = (open_dir_3, (open_dir_2, (open_dir_1, None)))
-					pending_dir_count += 3
+		if k1:
+			if k2:
+				if k3:
+					nks = (k3, (k2, (k1, None)))
+					pending += 3
 				else:
-					next_open_dirs = (open_dir_2, (open_dir_1, None))
-					pending_dir_count += 2
-				pending_dirs_stack[prev_depth] = open_dirs
-				pending_dirs_stack.append(next_open_dirs)
-				open_dirs = next_open_dirs
+					nks = (k2, (k1, None))
+					pending += 2
+				kids[nd0] = ks
+				kids.append(nks)
+				ks = nks
 			else:
-				pending_dirs_stack[prev_depth] = open_dirs
-				pending_dirs_stack.append(None)
-				open_dirs = None
-				single_next_dir_info = open_dir_1
-				single_next_tile = open_neighbor_1
-		elif pending_dir_count:
-			reverse_dir, current_tile, backtrack_stack = backtrack_stack
-			move(reverse_dir)
-			current_depth -= 1
-			if return_full_map:
-				current_neighbors = open_neighbors[current_tile]
-	if return_full_map:
-		for start_tile in start_tile_owners:
-			if tile_depth[start_tile] < 0:
-				tile_depth.pop(start_tile)
-		return (open_neighbors, tile_depth, parent_dir, parent_tile, visit_order, current_tile, [])
-	return (discovered_edges, [])
-
+				kids[nd0] = ks
+				kids.append(None)
+				ks = None
+				cur_di = k1
+				cur_nc = nc1
+		elif pending:
+			rd, c, ac, stk = stk
+			move(rd)
+			nd -= 1
+	if ret_state:
+		for sc in si:
+			if dp[sc] < 0:
+				dp.pop(sc)
+		return (adj, dp, pd, order, c, [])
+	return (edges, [])
 def mz_sun_exp(drone_id, gold_goal, stop_time, start_tiles, maze_start_time, should_park):
 	global MAZE_STARTING_GOLD
 	global MAZE_START_TIME
@@ -13409,8 +12873,6 @@ def mz_sun_exp(drone_id, gold_goal, stop_time, start_tiles, maze_start_time, sho
 	if get_pos_x() + get_pos_y() * maze_size != root_tile:
 		mz_seek(root_tile, False)
 	return mz_explore_edges(drone_id, start_tile_owners, maze_size, substance_cost, gold_goal, drone_id == 0)
-
-
 def mz_exp_worker(drone_id, start_tiles, maze_size, substance_cost, gold_goal):
 	start_tile_owners = {}
 	for start_index in range(len(start_tiles)):
@@ -13421,339 +12883,295 @@ def mz_exp_worker(drone_id, start_tiles, maze_size, substance_cost, gold_goal):
 	while entity_type != Entities.Hedge and entity_type != Entities.Treasure:
 		entity_type = get_entity_type()
 	return mz_explore_edges(drone_id, start_tile_owners, maze_size, substance_cost, gold_goal, False)
-
-
-def mz_merge_ext(open_neighbors, tile_depth, parent_dir, parent_tile, visit_order, worker_edges, dir_offsets):
-	if not worker_edges:
+def mz_merge_ext(adj, dp, pd, order, el, dd):
+	if not el:
 		return False
-	first_edge_tile = worker_edges[0][0]
-	if first_edge_tile not in open_neighbors:
-		open_neighbors[first_edge_tile] = []
-	found_shortcut = False
-	tile_queue = []
-	for from_tile, dir_index, to_tile, back_dir_index in worker_edges:
-		from_neighbors = open_neighbors[from_tile]
-		if to_tile not in open_neighbors:
-			open_neighbors[to_tile] = [from_tile]
-			from_neighbors.append(to_tile)
-			if from_tile in tile_depth:
-				tile_depth[to_tile] = tile_depth[from_tile] + 1
-				parent_dir[to_tile] = dir_index
-				parent_tile[to_tile] = from_tile
-				visit_order.append(to_tile)
-		elif to_tile not in from_neighbors:
-			from_neighbors.append(to_tile)
-			open_neighbors[to_tile].append(from_tile)
-			found_shortcut = True
-			if from_tile in tile_depth:
-				if to_tile not in tile_depth:
-					tile_depth[to_tile] = tile_depth[from_tile] + 1
-					parent_dir[to_tile] = dir_index
-					parent_tile[to_tile] = from_tile
-					visit_order.append(to_tile)
-					tile_queue.append(to_tile)
-			elif to_tile in tile_depth:
-				tile_depth[from_tile] = tile_depth[to_tile] + 1
-				parent_dir[from_tile] = back_dir_index
-				parent_tile[from_tile] = to_tile
-				visit_order.append(from_tile)
-				if len(from_neighbors) > 1:
-					tile_queue.append(from_tile)
-	if tile_queue:
-		north_offset = dir_offsets[0]
-		offset_to_dir = {north_offset: 0, 1: 1, -north_offset: 2, -1: 3}
-		for queue_tile in tile_queue:
-			next_depth = tile_depth[queue_tile] + 1
-			for neighbor_tile in open_neighbors[queue_tile]:
-				if neighbor_tile not in tile_depth:
-					tile_depth[neighbor_tile] = next_depth
-					parent_dir[neighbor_tile] = offset_to_dir[neighbor_tile - queue_tile]
-					parent_tile[neighbor_tile] = queue_tile
-					visit_order.append(neighbor_tile)
-					tile_queue.append(neighbor_tile)
-	return found_shortcut
-
-
-def mz_dfs_pocket(current_tile, entry_tile, entry_dir_index, open_neighbors, tile_depth, parent_dir, parent_tile, visit_order, owned_tiles, subtree_sizes, substance_cost, gold_goal, flood_known_links):
-	dir_offsets = DIR_TILE_INDEX_OFFSET
-	directions = ALL_DIRECTIONS
-	reverse_directions = OPPOSITE_DIRECTIONS
-	opposite_dir_index = OPPOSITE_DIR_INDEX
-	mz_walk(current_tile, entry_tile, 9999)
-	walk_dir_stack = []
-	if entry_dir_index >= 0:
-		pending_dirs_stack = [[entry_dir_index]]
+	c0 = el[0][0]
+	if c0 not in adj:
+		adj[c0] = []
+	has_sc = False
+	q = []
+	for c, nc, rd, fd in el:
+		ac = adj[c]
+		if nc not in adj:
+			adj[nc] = [c]
+			ac.append(nc)
+			if c in dp:
+				dp[nc] = dp[c] + 1
+				pd[nc] = (rd, fd, c)
+				order.append((nc, c))
+		elif nc not in ac:
+			ac.append(nc)
+			adj[nc].append(c)
+			has_sc = True
+			if c in dp:
+				if nc not in dp:
+					dp[nc] = dp[c] + 1
+					pd[nc] = (rd, fd, c)
+					order.append((nc, c))
+					q.append(nc)
+			elif nc in dp:
+				dp[c] = dp[nc] + 1
+				pd[c] = (fd, rd, nc)
+				order.append((c, nc))
+				if len(ac) > 1:
+					q.append(c)
+	if q:
+		n0 = dd[0]
+		dk = {n0: (South, North), 1: (West, East), -n0: (North, South), -1: (East, West)}
+		for x in q:
+			dx = dp[x] + 1
+			for y in adj[x]:
+				if y not in dp:
+					dp[y] = dx
+					ry, fy = dk[y - x]
+					pd[y] = (ry, fy, x)
+					order.append((y, x))
+					q.append(y)
+	return has_sc
+def mz_dfs_pocket(cur, u, k0, adj, dp, pd, order, own, cnt, cost, goal, flood):
+	dd = DIR_TILE_INDEX_OFFSET
+	dirs = ALL_DIRECTIONS
+	rdirs = OPPOSITE_DIRECTIONS
+	bk = OPPOSITE_DIR_INDEX
+	mz_walk(cur, u, 9999)
+	stk = []
+	if k0 >= 0:
+		todo = [[k0]]
 	else:
-		initial_dirs = []
-		for dir_index in (0, 1, 2, 3):
-			if can_move(directions[dir_index]):
-				if (entry_tile + dir_offsets[dir_index]) not in tile_depth:
-					initial_dirs.append(dir_index)
-		pending_dirs_stack = [initial_dirs]
-	pending_dir_count = len(pending_dirs_stack[0])
-	walk_tile = entry_tile
-	added_tile_count = 0
-	north_offset = dir_offsets[0]
-	offset_to_dir = None
-	while pending_dir_count:
-		top_pending_dirs = pending_dirs_stack[-1]
-		if top_pending_dirs:
-			dir_index = top_pending_dirs.pop()
-			pending_dir_count -= 1
-			next_tile = walk_tile + dir_offsets[dir_index]
-			if next_tile in tile_depth:
+		ks0 = []
+		for k in (0, 1, 2, 3):
+			if can_move(dirs[k]):
+				if (u + dd[k]) not in dp:
+					ks0.append(k)
+		todo = [ks0]
+	pend_n = len(todo[0])
+	x = u
+	added = 0
+	n0 = dd[0]
+	dts = ((0, n0, North), (1, 1, East), (2, -n0, South), (3, -1, West))
+	dk_p = None
+	while pend_n:
+		tk = todo[-1]
+		if tk:
+			k = tk.pop()
+			pend_n -= 1
+			y = x + dd[k]
+			if y in dp:
 				continue
-			if not move(directions[dir_index]):
+			if not move(dirs[k]):
 				continue
 			if get_entity_type() == ENTITY_TREASURE:
-				if num_items(ITEM_GOLD) < gold_goal:
-					use_item(ITEM_WEIRD_SUBSTANCE, substance_cost)
-			if walk_tile in open_neighbors:
-				walk_tile_neighbors = open_neighbors[walk_tile]
+				if num_items(ITEM_GOLD) < goal:
+					use_item(ITEM_WEIRD_SUBSTANCE, cost)
+			if x in adj:
+				ax = adj[x]
 			else:
-				walk_tile_neighbors = []
-				open_neighbors[walk_tile] = walk_tile_neighbors
-			if next_tile in open_neighbors:
-				next_tile_neighbors = open_neighbors[next_tile]
-				if next_tile not in walk_tile_neighbors:
-					walk_tile_neighbors.append(next_tile)
-					next_tile_neighbors.append(walk_tile)
+				ax = []
+				adj[x] = ax
+			if y in adj:
+				ay = adj[y]
+				if y not in ax:
+					ax.append(y)
+					ay.append(x)
 			else:
-				walk_tile_neighbors.append(next_tile)
-				next_tile_neighbors = [walk_tile]
-				open_neighbors[next_tile] = next_tile_neighbors
-			tile_depth[next_tile] = tile_depth[walk_tile] + 1
-			parent_dir[next_tile] = dir_index
-			parent_tile[next_tile] = walk_tile
-			visit_order.append(next_tile)
-			if owned_tiles:
-				owned_tiles[next_tile] = True
-			if subtree_sizes:
-				subtree_sizes[next_tile] = 1
-			added_tile_count += 1
-			if flood_known_links:
-				if len(next_tile_neighbors) > 1:
-					if not offset_to_dir:
-						offset_to_dir = {north_offset: 0, 1: 1, -north_offset: 2, -1: 3}
-					flood_queue = [next_tile]
-					for flood_tile in flood_queue:
-						flood_next_depth = tile_depth[flood_tile] + 1
-						for flood_neighbor in open_neighbors[flood_tile]:
-							if flood_neighbor not in tile_depth:
-								tile_depth[flood_neighbor] = flood_next_depth
-								parent_dir[flood_neighbor] = offset_to_dir[flood_neighbor - flood_tile]
-								parent_tile[flood_neighbor] = flood_tile
-								visit_order.append(flood_neighbor)
-								flood_queue.append(flood_neighbor)
-			walk_dir_stack.append(dir_index)
-			walk_tile = next_tile
-			came_from_dir = opposite_dir_index[dir_index]
-			open_dirs = []
-			for check_dir_index in (0, 1, 2, 3):
-				if check_dir_index != came_from_dir:
-					if can_move(directions[check_dir_index]):
-						if (walk_tile + dir_offsets[check_dir_index]) not in tile_depth:
-							open_dirs.append(check_dir_index)
-			if open_dirs:
-				pending_dirs_stack.append(open_dirs)
-				pending_dir_count += len(open_dirs)
-			elif pending_dir_count:
-				dir_index = walk_dir_stack.pop()
-				move(reverse_directions[dir_index])
-				walk_tile -= dir_offsets[dir_index]
+				ax.append(y)
+				ay = [x]
+				adj[y] = ay
+			dp[y] = dp[x] + 1
+			pd[y] = (rdirs[k], dirs[k], x)
+			order.append((y, x))
+			if own:
+				own[y] = True
+			if cnt:
+				cnt[y] = 1
+			added += 1
+			if flood:
+				if len(ay) > 1:
+					if not dk_p:
+						dk_p = {n0: (South, North), 1: (West, East), -n0: (North, South), -1: (East, West)}
+					q = [y]
+					for qx in q:
+						qdx = dp[qx] + 1
+						for qy in adj[qx]:
+							if qy not in dp:
+								dp[qy] = qdx
+								rq, fq = dk_p[qy - qx]
+								pd[qy] = (rq, fq, qx)
+								order.append((qy, qx))
+								q.append(qy)
+			stk.append(k)
+			x = y
+			loc_bk = bk[k]
+			ks = []
+			for k2, dk2, fd2 in dts:
+				if k2 != loc_bk:
+					if can_move(fd2):
+						if (x + dk2) not in dp:
+							ks.append(k2)
+			if ks:
+				todo.append(ks)
+				pend_n += len(ks)
+			elif pend_n:
+				k = stk.pop()
+				move(rdirs[k])
+				x -= dd[k]
 		else:
-			pending_dirs_stack.pop()
-			dir_index = walk_dir_stack.pop()
-			move(reverse_directions[dir_index])
-			walk_tile -= dir_offsets[dir_index]
-	return (walk_tile, added_tile_count)
-
-
-def mz_finish_my_doors(substance_cost, gold_goal):
+			todo.pop()
+			k = stk.pop()
+			move(rdirs[k])
+			x -= dd[k]
+	return (x, added)
+def mz_finish_my_doors(cost, goal):
 	global MAZE_CURRENT_TILE
 	global MAZE_UNMAPPED_DOORS
 	if not MAZE_UNMAPPED_DOORS:
 		return
-	owned_tiles = MAZE_TILE_OWNER
-	tile_depth = MAZE_TILE_DEPTH
-	my_unmapped_doors = []
-	for door_tile, dir_index, neighbor_tile, back_dir_index in MAZE_UNMAPPED_DOORS:
-		if door_tile in owned_tiles:
-			if neighbor_tile not in tile_depth:
-				my_unmapped_doors.append((door_tile, dir_index, neighbor_tile))
+	own = MAZE_TILE_OWNER
+	dp = MAZE_TILE_DEPTH
+	my_d = []
+	for u, k, y, b in MAZE_UNMAPPED_DOORS:
+		if u in own:
+			if y not in dp:
+				my_d.append((u, k, y))
 	MAZE_UNMAPPED_DOORS = []
-	if not my_unmapped_doors:
+	if not my_d:
 		return
-	maze_size = MAZE_SIZE
-	visit_order = MAZE_TILE_VISIT_ORDER
-	subtree_sizes = MAZE_BRANCH_SIZES
-	parent_tile = MAZE_PARENT_TILE
-	current_tile = MAZE_CURRENT_TILE
-	total_added_tiles = 0
-	while my_unmapped_doors:
-		best_door_index = -1
-		best_door_dist = 999999
-		current_x = current_tile % maze_size
-		current_y = current_tile // maze_size
-		for door_index in range(len(my_unmapped_doors)):
-			door_tile, dir_index, neighbor_tile = my_unmapped_doors[door_index]
-			if neighbor_tile not in tile_depth:
-				door_dist = abs(door_tile % maze_size - current_x) + abs(door_tile // maze_size - current_y)
-				if door_dist < best_door_dist:
-					best_door_dist = door_dist
-					best_door_index = door_index
-		if best_door_index < 0:
+	n = MAZE_SIZE
+	ord_l = MAZE_TILE_VISIT_ORDER
+	cnt = MAZE_BRANCH_SIZES
+	cur = MAZE_CURRENT_TILE
+	added_any = 0
+	while my_d:
+		best_i = -1
+		best_dist = 999999
+		cx0 = cur % n
+		cy0 = cur // n
+		for i in range(len(my_d)):
+			u, k, y = my_d[i]
+			if y not in dp:
+				d = abs(u % n - cx0) + abs(u // n - cy0)
+				if d < best_dist:
+					best_dist = d
+					best_i = i
+		if best_i < 0:
 			break
-		door_tile, entry_dir_index, entry_neighbor = my_unmapped_doors.pop(best_door_index)
-		if entry_neighbor in tile_depth:
+		u, k0, y0 = my_d.pop(best_i)
+		if y0 in dp:
 			continue
-		current_tile, pocket_added_count = mz_dfs_pocket(current_tile, door_tile, entry_dir_index, MAZE_OPEN_NEIGHBORS, tile_depth, MAZE_PARENT_DIR, parent_tile, visit_order, owned_tiles, subtree_sizes, substance_cost, gold_goal, False)
-		total_added_tiles += pocket_added_count
-	MAZE_CURRENT_TILE = current_tile
-	if total_added_tiles:
-		for order_tile in visit_order:
-			subtree_sizes[order_tile] = 1
-		for order_tile in visit_order[:0:-1]:
-			parent_of_tile = parent_tile[order_tile]
-			if parent_of_tile in subtree_sizes:
-				subtree_sizes[parent_of_tile] += subtree_sizes[order_tile]
+		cur, a = mz_dfs_pocket(cur, u, k0, MAZE_OPEN_NEIGHBORS, dp, MAZE_PARENT_DIR, ord_l, own, cnt, cost, goal, False)
+		added_any += a
+	MAZE_CURRENT_TILE = cur
+	if added_any:
+		for cx, px in ord_l:
+			cnt[cx] = 1
+		for cx, px in ord_l[:0:-1]:
+			if px in cnt:
+				cnt[px] += cnt[cx]
 		mz_park()
-
-
-def mz_wait_and_solve(main_explore_result, worker_handles, maze_size, substance_cost, gold_goal):
-	open_neighbors, tile_depth, parent_dir, parent_tile, visit_order, current_tile, main_doors = main_explore_result
-	dir_offsets = DIR_TILE_INDEX_OFFSET
-	directions = ALL_DIRECTIONS
-	reverse_directions = OPPOSITE_DIRECTIONS
-	found_shortcut = False
-	all_doors = main_doors[:]
-	pending_workers = []
-	for worker_entry in worker_handles:
-		pending_workers.append(worker_entry[0])
-	last_treasure_seen = {}
-	while pending_workers:
-		any_worker_done = False
-		for worker_handle in pending_workers:
-			if has_finished(worker_handle):
-				any_worker_done = True
+def mz_wait_and_solve(r0, hs_sc, n, cost, goal):
+	adj, dp, pd, order, cur, doors = r0
+	dd = DIR_TILE_INDEX_OFFSET
+	has_sc = False
+	all_doors = doors[:]
+	pend = []
+	for hp in hs_sc:
+		pend.append(hp[0])
+	lt1 = {}
+	while pend:
+		for h in pend:
+			if has_finished(h):
+				next_p = []
+				for h2 in pend:
+					if has_finished(h2):
+						res = wait_for(h2)
+						if res:
+							el, drs = res
+							if mz_merge_ext(adj, dp, pd, order, el, dd):
+								has_sc = True
+							if drs:
+								all_doors += drs
+					else:
+						next_p.append(h2)
+				pend = next_p
+				lt1 = {}
 				break
-		if any_worker_done:
-			still_running_workers = []
-			for worker_handle in pending_workers:
-				if has_finished(worker_handle):
-					worker_result = wait_for(worker_handle)
-					if worker_result:
-						worker_edges, worker_doors = worker_result
-						if mz_merge_ext(open_neighbors, tile_depth, parent_dir, parent_tile, visit_order, worker_edges, dir_offsets):
-							found_shortcut = True
-						if worker_doors:
-							all_doors += worker_doors
-				else:
-					still_running_workers.append(worker_handle)
-			pending_workers = still_running_workers
-			if not pending_workers:
-				break
-			last_treasure_seen = {}
-		treasure_pos = measure()
-		if not treasure_pos:
-			for worker_handle in pending_workers:
-				worker_result = wait_for(worker_handle)
-				if worker_result:
-					worker_edges, worker_doors = worker_result
-					if mz_merge_ext(open_neighbors, tile_depth, parent_dir, parent_tile, visit_order, worker_edges, dir_offsets):
-							found_shortcut = True
-					if worker_doors:
-						all_doors += worker_doors
+		if not pend:
 			break
-		if treasure_pos in last_treasure_seen:
+		t = measure()
+		if not t:
+			for h in pend:
+				res = wait_for(h)
+				if res:
+					el, drs = res
+					if mz_merge_ext(adj, dp, pd, order, el, dd):
+							has_sc = True
+					if drs:
+						all_doors += drs
+			break
+		if t in lt1:
 			continue
-		last_treasure_seen = {treasure_pos: 1}
-		treasure_x, treasure_y = treasure_pos
-		treasure_tile = treasure_x + treasure_y * maze_size
-		if treasure_tile in tile_depth:
-			walk_from_tile = current_tile
-			target_tile = treasure_tile
-			depth_diff = tile_depth[walk_from_tile] - tile_depth[target_tile]
-			steps_up = []
-			steps_down = None
-			down_step_count = 0
-			if depth_diff > 0:
-				for step_idx in range(depth_diff):
-					dir_index = parent_dir[walk_from_tile]
-					steps_up.append(dir_index)
-					walk_from_tile -= dir_offsets[dir_index]
-			elif depth_diff < 0:
-				for step_idx in range(-depth_diff):
-					dir_index = parent_dir[target_tile]
-					step_tile_offset = dir_offsets[dir_index]
-					steps_down = (directions[dir_index], step_tile_offset, steps_down)
-					down_step_count += 1
-					target_tile -= step_tile_offset
-			while walk_from_tile != target_tile:
-				dir_index = parent_dir[walk_from_tile]
-				steps_up.append(dir_index)
-				walk_from_tile -= dir_offsets[dir_index]
-				dir_index = parent_dir[target_tile]
-				step_tile_offset = dir_offsets[dir_index]
-				steps_down = (directions[dir_index], step_tile_offset, steps_down)
-				down_step_count += 1
-				target_tile -= step_tile_offset
-			aborted_walk = False
-			remaining_steps = len(steps_up) + down_step_count
-			for dir_index in steps_up:
-				if measure() not in last_treasure_seen:
-					aborted_walk = True
+		lt1 = {t: 1}
+		tx, ty = t
+		tc = tx + ty * n
+		if tc in dp:
+			a = cur
+			b = tc
+			df = dp[a] - dp[b]
+			up = []
+			dn = None
+			if df > 0:
+				for iter_idx in range(df):
+					rd, fd, a = pd[a]
+					up.append((rd, a))
+			elif df < 0:
+				for iter_idx in range(-df):
+					rd, fd, pb = pd[b]
+					dn = (fd, b, dn)
+					b = pb
+			while a != b:
+				rd, fd, a = pd[a]
+				up.append((rd, a))
+				rd, fd, pb = pd[b]
+				dn = (fd, b, dn)
+				b = pb
+			while dn:
+				mv, nc, dn = dn
+				up.append((mv, nc))
+			rem_st = len(up)
+			for mv, nc in up:
+				if measure() not in lt1:
 					break
-				if remaining_steps > 3:
-					aborted_walk = True
-					for check_handle in pending_workers:
-						if not has_finished(check_handle):
-							aborted_walk = False
+				if rem_st > 3:
+					abt = True
+					for h0 in pend:
+						if not has_finished(h0):
+							abt = False
 							break
-					if aborted_walk:
+					if abt:
 						break
-				remaining_steps -= 1
-				move(reverse_directions[dir_index])
-				current_tile -= dir_offsets[dir_index]
-			if not aborted_walk:
-				while steps_down:
-					if measure() not in last_treasure_seen:
-						aborted_walk = True
-						break
-					if remaining_steps > 3:
-						aborted_walk = True
-						for check_handle in pending_workers:
-							if not has_finished(check_handle):
-								aborted_walk = False
-								break
-						if aborted_walk:
-							break
-					remaining_steps -= 1
-					step_dir, step_tile_offset, steps_down = steps_down
-					move(step_dir)
-					current_tile += step_tile_offset
-			if current_tile == treasure_tile:
-				if measure() in last_treasure_seen:
-					if num_items(ITEM_GOLD) < gold_goal:
-						use_item(ITEM_WEIRD_SUBSTANCE, substance_cost)
-	bridge_edges = []
-	open_doors = []
-	for door_entry in all_doors:
-		door_tile, dir_index, neighbor_tile, target_tile = door_entry
-		if door_tile in open_neighbors:
-			if neighbor_tile in open_neighbors:
-				bridge_edges.append(door_entry)
-			else:
-				open_doors.append(door_entry)
+				rem_st -= 1
+				move(mv)
+				cur = nc
+			if cur == tc:
+				if measure() in lt1:
+					if num_items(ITEM_GOLD) < goal:
+						use_item(ITEM_WEIRD_SUBSTANCE, cost)
+	bridges = []
+	open_d = []
+	dirs = ALL_DIRECTIONS
+	rdirs = OPPOSITE_DIRECTIONS
+	for dr in all_doors:
+		u, k, y, b = dr
+		if u in adj and y in adj:
+			bridges.append((u, y, rdirs[k], dirs[k]))
 		else:
-			open_doors.append(door_entry)
-	if bridge_edges:
-		if mz_merge_ext(open_neighbors, tile_depth, parent_dir, parent_tile, visit_order, bridge_edges, dir_offsets):
-			found_shortcut = True
-	return (open_neighbors, tile_depth, parent_dir, parent_tile, visit_order, current_tile, found_shortcut, open_doors)
-
-
-def mz_finalize_merged(merged_map_state, maze_size, substance_cost, gold_goal):
+			open_d.append(dr)
+	if bridges:
+		if mz_merge_ext(adj, dp, pd, order, bridges, dd):
+			has_sc = True
+	return (adj, dp, pd, order, cur, has_sc, open_d)
+def mz_finalize_merged(st_m, n, cost, goal):
 	global MAZE_SIZE
 	global DIR_TILE_INDEX_OFFSET
 	global MAZE_OPEN_NEIGHBORS
@@ -13773,108 +13191,105 @@ def mz_finalize_merged(merged_map_state, maze_size, substance_cost, gold_goal):
 	global MAZE_LOST_WAIT_SECS
 	global MAZE_MAP_IS_COMPLETE
 	global MAZE_UNMAPPED_DOORS
-	open_neighbors, tile_depth, parent_dir, parent_tile, visit_order, current_tile, found_shortcut, open_doors = merged_map_state
-	MAZE_SIZE = maze_size
-	DIR_TILE_INDEX_OFFSET = [maze_size, 1, -maze_size, -1]
-	total_tiles = maze_size * maze_size
-	root_tile = visit_order[0]
-	target_mapped_tiles = len(open_neighbors)
-	remaining_doors = None
-	if maze_size == 8:
-		target_mapped_tiles = total_tiles
+	adj, dp, pd, order, cur, has_sc, open_d = st_m
+	MAZE_SIZE = n
+	DIR_TILE_INDEX_OFFSET = [n, 1, -n, -1]
+	nn = n * n
+	root = order[0][0]
+	tlen = len(adj)
+	rem_d = None
+	if n == 8:
+		tlen = nn
 	else:
-		remaining_doors = []
-		seen_door_targets = {}
-		for door_entry in open_doors:
-			check_door_tile, check_door_dir, check_door_target, check_back_dir = door_entry
-			if check_door_target not in tile_depth:
-				if check_door_tile in tile_depth:
-					if check_door_target not in seen_door_targets:
-						seen_door_targets[check_door_target] = True
-						remaining_doors.append(door_entry)
-		distinct_door_count = len(remaining_doors)
-		if distinct_door_count < 1:
-			distinct_door_count = 1
-		min_mapped_tiles = total_tiles - 14 * distinct_door_count
-		if min_mapped_tiles > 128:
-			min_mapped_tiles = 128
-		if target_mapped_tiles < min_mapped_tiles:
-			target_mapped_tiles = min_mapped_tiles
-	if len(visit_order) < target_mapped_tiles:
-		remaining_doors = None
-		MAZE_PARENT_DIR = parent_dir
-		MAZE_TILE_DEPTH = tile_depth
-		while len(visit_order) < target_mapped_tiles:
-			best_door_tile = -1
-			best_door_dir = -1
-			best_door_dist = 999999
-			current_x = current_tile % maze_size
-			current_y = current_tile // maze_size
-			for door_tile, dir_index, neighbor_tile, back_dir_index in open_doors:
-				if neighbor_tile not in tile_depth:
-					if door_tile in tile_depth:
-						door_dist = abs(door_tile % maze_size - current_x) + abs(door_tile // maze_size - current_y)
-						if door_dist < best_door_dist:
-							best_door_dist = door_dist
-							best_door_tile = door_tile
-							best_door_dir = dir_index
-			if best_door_tile < 0:
+		rem_d = []
+		sd0 = {}
+		for dr in open_d:
+			u0, k0, y0, b0 = dr
+			if y0 not in dp:
+				if u0 in dp:
+					if y0 not in sd0:
+						sd0[y0] = True
+						rem_d.append(dr)
+		dc = len(rem_d)
+		if dc < 1:
+			dc = 1
+		need_t = nn - 14 * dc
+		if need_t > 128:
+			need_t = 128
+		if tlen < need_t:
+			tlen = need_t
+	if len(order) < tlen:
+		rem_d = None
+		MAZE_PARENT_DIR = pd
+		MAZE_TILE_DEPTH = dp
+		while len(order) < tlen:
+			best_u = -1
+			best_k = -1
+			best_d = 999999
+			cx0 = cur % n
+			cy0 = cur // n
+			for u, k, y, b in open_d:
+				if y not in dp:
+					if u in dp:
+						d = abs(u % n - cx0) + abs(u // n - cy0)
+						if d < best_d:
+							best_d = d
+							best_u = u
+							best_k = k
+			if best_u < 0:
 				break
-			current_tile, pocket_added_count = mz_dfs_pocket(current_tile, best_door_tile, best_door_dir, open_neighbors, tile_depth, parent_dir, parent_tile, visit_order, None, None, substance_cost, gold_goal, True)
-		if len(visit_order) < target_mapped_tiles:
-			checked_tiles = {}
-			found_new_tiles = True
-			while found_new_tiles:
-				if len(visit_order) >= target_mapped_tiles:
+			cur, a = mz_dfs_pocket(cur, best_u, best_k, adj, dp, pd, order, None, None, cost, goal, True)
+		if len(order) < tlen:
+			tried = {}
+			repaired = True
+			while repaired:
+				if len(order) >= tlen:
 					break
-				found_new_tiles = False
-				for door_tile in visit_order:
-					if door_tile in checked_tiles:
+				repaired = False
+				for u, pu in order:
+					if u in tried:
 						continue
-					tile_x = door_tile % maze_size
-					tile_y = door_tile // maze_size
-					if (tile_y < maze_size - 1 and (door_tile + maze_size) not in tile_depth) or (tile_x < maze_size - 1 and (door_tile + 1) not in tile_depth) or (tile_y > 0 and (door_tile - maze_size) not in tile_depth) or (tile_x > 0 and (door_tile - 1) not in tile_depth):
-						checked_tiles[door_tile] = True
-						current_tile, pocket_added_count = mz_dfs_pocket(current_tile, door_tile, -1, open_neighbors, tile_depth, parent_dir, parent_tile, visit_order, None, None, substance_cost, gold_goal, True)
-						if pocket_added_count > 0:
-											found_new_tiles = True
-						if len(visit_order) >= target_mapped_tiles:
+					ux = u % n
+					uy = u // n
+					if (uy < n - 1 and (u + n) not in dp) or (ux < n - 1 and (u + 1) not in dp) or (uy > 0 and (u - n) not in dp) or (ux > 0 and (u - 1) not in dp):
+						tried[u] = True
+						cur, a = mz_dfs_pocket(cur, u, -1, adj, dp, pd, order, None, None, cost, goal, True)
+						if a > 0:
+											repaired = True
+						if len(order) >= tlen:
 							break
-	if remaining_doors == None:
-		remaining_doors = []
-		seen_remaining_targets = {}
-		for door_entry in open_doors:
-			door_tile, dir_index, neighbor_tile, back_dir_index = door_entry
-			if neighbor_tile not in tile_depth:
-				if door_tile in tile_depth:
-					if neighbor_tile not in seen_remaining_targets:
-						seen_remaining_targets[neighbor_tile] = True
-						remaining_doors.append(door_entry)
-	subtree_sizes = {}
-	for order_tile in visit_order:
-		subtree_sizes[order_tile] = 1
-	for order_tile in visit_order[:0:-1]:
-		subtree_sizes[parent_tile[order_tile]] += subtree_sizes[order_tile]
-	MAZE_UNMAPPED_DOORS = remaining_doors
-	MAZE_OPEN_NEIGHBORS = open_neighbors
-	MAZE_TILE_OWNER = tile_depth
-	MAZE_HAS_SHORTCUT_WALL = found_shortcut
+	if rem_d == None:
+		rem_d = []
+		seen_d = {}
+		for dr in open_d:
+			u, k, y, b = dr
+			if y not in dp:
+				if u in dp:
+					if y not in seen_d:
+						seen_d[y] = True
+						rem_d.append(dr)
+	cnt = {}
+	for x, px in order:
+		cnt[x] = 1
+	for x, px in order[:0:-1]:
+		cnt[px] += cnt[x]
+	MAZE_UNMAPPED_DOORS = rem_d
+	MAZE_OPEN_NEIGHBORS = adj
+	MAZE_TILE_OWNER = dp
+	MAZE_HAS_SHORTCUT_WALL = has_sc
 	MAZE_WALLS_TO_CHECK = {}
 	MAZE_PATHS_NEED_REBUILD = True
 	MAZE_SHORTEST_PATHS = {}
-	MAZE_PARENT_DIR = parent_dir
-	MAZE_TILE_DEPTH = tile_depth
-	MAZE_ROOT_TILE = root_tile
-	MAZE_WAITING_TILE = root_tile
-	MAZE_CURRENT_TILE = current_tile
-	MAZE_BRANCH_SIZES = subtree_sizes
-	MAZE_PARENT_TILE = parent_tile
-	MAZE_TILE_VISIT_ORDER = visit_order
+	MAZE_PARENT_DIR = pd
+	MAZE_TILE_DEPTH = dp
+	MAZE_ROOT_TILE = root
+	MAZE_WAITING_TILE = root
+	MAZE_CURRENT_TILE = cur
+	MAZE_BRANCH_SIZES = cnt
+	MAZE_TILE_VISIT_ORDER = order
 	MAZE_LOST_WAIT_SECS = 0
 	MAZE_MAP_IS_COMPLETE = True
-
-
-def mz_splitq_m(gold_goal, gold_per_treasure, substance_cost, starting_gold, should_park, remaining_drones, keep_max_drones):
+def mz_splitq_m(goal, per, cost, g0, park, q, keep_md):
 	global MAZE_TILE_OWNER
 	global MAZE_SPAWNED_HELPER_DRONE
 	global MAZE_MIDRUN_BUY_GOLD
@@ -13884,167 +13299,173 @@ def mz_splitq_m(gold_goal, gold_per_treasure, substance_cost, starting_gold, sho
 	global MAZE_ROOT_TILE
 	global MAZE_BRANCH_SIZES
 	global MAZE_TILE_VISIT_ORDER
-	maze_size = MAZE_SIZE
-	parent_tile = MAZE_PARENT_TILE
-	root_tile = MAZE_ROOT_TILE
-	visit_order = MAZE_TILE_VISIT_ORDER
-	owned_map_is_current = True
-	while remaining_drones > 1:
-		available_drones = max_drones() - num_drones() + 1
-		if remaining_drones > available_drones:
-			remaining_drones = available_drones
-			if remaining_drones <= 1:
+	n = MAZE_SIZE
+	pd = MAZE_PARENT_DIR
+	root = MAZE_ROOT_TILE
+	ord_l = MAZE_TILE_VISIT_ORDER
+	own_ok = True
+	while q > 1:
+		f = max_drones() - num_drones() + 1
+		if q > f:
+			q = f
+			if q <= 1:
 				break
-		subtree_sizes = MAZE_BRANCH_SIZES
-		total_tiles = len(visit_order)
-		if total_tiles < 2:
+		cn = MAZE_BRANCH_SIZES
+		tot = len(ord_l)
+		if tot < 2:
 			break
-		half_drones = remaining_drones // 2
-		target_subtree_size = half_drones * total_tiles // remaining_drones
-		best_cut_tile = visit_order[1]
-		best_cut_index = 1
-		best_cut_size = subtree_sizes[best_cut_tile]
-		best_cut_error = abs(best_cut_size - target_subtree_size)
-		if best_cut_error:
-			min_better_size = target_subtree_size - best_cut_error
-			max_better_size = target_subtree_size + best_cut_error
-			for order_index in range(2, total_tiles):
-				tile = visit_order[order_index]
-				candidate_subtree_size = subtree_sizes[tile]
-				if min_better_size < candidate_subtree_size < max_better_size:
-					best_cut_tile = tile
-					best_cut_index = order_index
-					best_cut_size = candidate_subtree_size
-					best_cut_error = abs(candidate_subtree_size - target_subtree_size)
-					if not best_cut_error:
-						break
-					min_better_size = target_subtree_size - best_cut_error
-					max_better_size = target_subtree_size + best_cut_error
-		best_cut_drones = half_drones
-		if remaining_drones > 2:
-			if best_cut_error * 10 > total_tiles:
-				double_drones = 2 * remaining_drones
-				double_tiles = 2 * total_tiles
-				max_cut_drones = remaining_drones - 1
-				best_weighted_error = abs(remaining_drones * best_cut_size - half_drones * total_tiles) * 32 + abs(2 * half_drones - remaining_drones) + 1
-				min_viable_size = (total_tiles - best_weighted_error // 32) // remaining_drones
-				for order_index in range(1, total_tiles):
-					tile = visit_order[order_index]
-					subtree_size = subtree_sizes[tile]
-					if subtree_size >= min_viable_size:
-						candidate_drones = (double_drones * subtree_size + total_tiles) // double_tiles
-						if candidate_drones < 1:
-							candidate_drones = 1
-						elif candidate_drones > max_cut_drones:
-							candidate_drones = max_cut_drones
-						size_error = abs(remaining_drones * subtree_size - candidate_drones * total_tiles) * 32 + abs(2 * candidate_drones - remaining_drones)
-						if size_error < best_weighted_error:
-							best_weighted_error = size_error
-							best_cut_tile = tile
-							best_cut_index = order_index
-							best_cut_size = subtree_size
-							best_cut_drones = candidate_drones
-							min_viable_size = (total_tiles - best_weighted_error // 32) // remaining_drones
-		child_tile_count = best_cut_size
-		rest_order = visit_order[:best_cut_index]
-		if child_tile_count == 1:
-			child_tiles = {best_cut_tile: True}
-			child_order = [best_cut_tile]
-			rest_order += visit_order[best_cut_index + 1:]
-		elif best_cut_index + child_tile_count == total_tiles:
-			child_order = visit_order[best_cut_index:]
-			child_tiles = {}
-			for tile in child_order:
-				child_tiles[tile] = True
+		j0 = q // 2
+		targ = j0 * tot // q
+		if n == 12:
+			bi = tot // 2
+			s0 = 1
 		else:
-			child_tiles = {best_cut_tile: True}
-			child_order = [best_cut_tile]
-			remaining_child_tiles = child_tile_count - 1
-			for order_index in range(best_cut_index + 1, total_tiles):
-				tile = visit_order[order_index]
-				if parent_tile[tile] in child_tiles:
-					child_tiles[tile] = True
-					child_order.append(tile)
-					remaining_child_tiles -= 1
-					if not remaining_child_tiles:
-						rest_order += visit_order[order_index + 1:]
+			bi = 1
+			s0 = 2
+		best = ord_l[bi][0]
+		bc = cn[best]
+		bv = abs(bc - targ)
+		if bv:
+			lo = targ - bv
+			hi = targ + bv
+			for oi in range(s0, tot):
+				x, loc_px = ord_l[oi]
+				cx = cn[x]
+				if lo < cx < hi:
+					best = x
+					bi = oi
+					bc = cx
+					bv = abs(cx - targ)
+					if bv:
+						lo = targ - bv
+						hi = targ + bv
+					else:
 						break
+		bj = j0
+		if q > 2:
+			if bv * 10 > tot:
+				q2 = 2 * q
+				t2 = 2 * tot
+				qm = q - 1
+				bv2 = abs(q * bc - j0 * tot) * 32 + abs(2 * j0 - q) + 1
+				c_min = (tot - bv2 // 32) // q
+				for oi in range(1, tot):
+					x, loc_px = ord_l[oi]
+					c = cn[x]
+					if c >= c_min:
+						jc = (q2 * c + tot) // t2
+						if jc < 1:
+							jc = 1
+						elif jc > qm:
+							jc = qm
+						v = abs(q * c - jc * tot) * 32 + abs(2 * jc - q)
+						if v < bv2:
+							bv2 = v
+							best = x
+							bi = oi
+							bc = c
+							bj = jc
+							c_min = (tot - bv2 // 32) // q
+		ts = bc
+		rest_ord = ord_l[:bi]
+		if ts == 1:
+			sub = {best: True}
+			sub_ord = [ord_l[bi]]
+			rest_ord += ord_l[bi + 1:]
+		elif bi + ts == tot:
+			sub_ord = ord_l[bi:]
+			sub = {}
+			for x, loc_px in sub_ord:
+				sub[x] = True
+		else:
+			sub = {best: True}
+			sub_ord = [ord_l[bi]]
+			rem_s = ts - 1
+			for oi in range(bi + 1, tot):
+				e = ord_l[oi]
+				x, px = e
+				if px in sub:
+					sub[x] = True
+					sub_ord.append(e)
+					rem_s -= 1
+					if rem_s:
+						continue
+					rest_ord += ord_l[oi + 1:]
+					break
 				else:
-					rest_order.append(tile)
-		ancestor_tile = parent_tile[best_cut_tile]
-		while ancestor_tile != root_tile:
-			subtree_sizes[ancestor_tile] -= child_tile_count
-			ancestor_tile = parent_tile[ancestor_tile]
-		subtree_sizes[root_tile] -= child_tile_count
-		give_child_subtree = True
-		if remaining_drones == 2:
-			treasure_pos = measure()
-			if treasure_pos:
-				treasure_x, treasure_y = treasure_pos
-				if (treasure_x + treasure_y * maze_size) in child_tiles:
-					give_child_subtree = False
-		elif MAZE_CURRENT_TILE in child_tiles:
-			give_child_subtree = False
-		if give_child_subtree:
-			if best_cut_drones == 1:
-				MAZE_TILE_OWNER = child_tiles
+					rest_ord.append(e)
+		u0, u1, y = pd[best]
+		while y != root:
+			cn[y] -= ts
+			u0, u1, y = pd[y]
+		cn[root] -= ts
+		side = True
+		if q == 2:
+			ts2 = measure()
+			if ts2:
+				t2x, t2y = ts2
+				if (t2x + t2y * n) in sub:
+					side = False
+		elif MAZE_CURRENT_TILE in sub:
+			side = False
+		if side:
+			if bj == 1:
+				MAZE_TILE_OWNER = sub
 			else:
 				MAZE_TILE_OWNER = None
-			MAZE_TILE_VISIT_ORDER = child_order
-			MAZE_ROOT_TILE = best_cut_tile
-			helper_drone_share = best_cut_drones
+			MAZE_TILE_VISIT_ORDER = sub_ord
+			MAZE_ROOT_TILE = best
+			j_kid = bj
 		else:
-			if remaining_drones - best_cut_drones == 1:
-				rest_tiles = {}
-				for rest_tile in rest_order:
-					rest_tiles[rest_tile] = True
-				MAZE_TILE_OWNER = rest_tiles
+			if q - bj == 1:
+				rest = {}
+				for rx, loc_px in rest_ord:
+					rest[rx] = True
+				MAZE_TILE_OWNER = rest
 			else:
 				MAZE_TILE_OWNER = None
-			MAZE_TILE_VISIT_ORDER = rest_order
-			helper_drone_share = remaining_drones - best_cut_drones
-		saved_buy_gold = MAZE_MIDRUN_BUY_GOLD
-		saved_drone_id = MAZE_MY_DRONE_ID
-		saved_max_drones = MAZE_KNOWN_MAX_DRONES
+			MAZE_TILE_VISIT_ORDER = rest_ord
+			j_kid = q - bj
+		k_buy = MAZE_MIDRUN_BUY_GOLD
+		k_me = MAZE_MY_DRONE_ID
+		k_md = MAZE_KNOWN_MAX_DRONES
 		MAZE_MIDRUN_BUY_GOLD = 0
 		MAZE_MY_DRONE_ID = 1
 		MAZE_LOST_WAIT_SECS = 0
-		if not keep_max_drones:
+		if not keep_md:
 			MAZE_KNOWN_MAX_DRONES = 0
-		prev_helper_handle = MAZE_SPAWNED_HELPER_DRONE
+		w = MAZE_SPAWNED_HELPER_DRONE
 		MAZE_SPAWNED_HELPER_DRONE = None
-		new_helper_handle = spawn_drone(mz_kidq_m, gold_goal, gold_per_treasure, substance_cost, starting_gold, should_park, helper_drone_share, prev_helper_handle, keep_max_drones)
-		MAZE_MIDRUN_BUY_GOLD = saved_buy_gold
-		MAZE_MY_DRONE_ID = saved_drone_id
-		MAZE_KNOWN_MAX_DRONES = saved_max_drones
-		MAZE_ROOT_TILE = root_tile
-		if not new_helper_handle:
-			MAZE_SPAWNED_HELPER_DRONE = prev_helper_handle
-			MAZE_TILE_VISIT_ORDER = visit_order
-			owned_map_is_current = False
+		h = spawn_drone(mz_kidq_m, goal, per, cost, g0, park, j_kid, w, keep_md)
+		MAZE_MIDRUN_BUY_GOLD = k_buy
+		MAZE_MY_DRONE_ID = k_me
+		MAZE_KNOWN_MAX_DRONES = k_md
+		MAZE_ROOT_TILE = root
+		if not h:
+			MAZE_SPAWNED_HELPER_DRONE = w
+			MAZE_TILE_VISIT_ORDER = ord_l
+			own_ok = False
 			break
-		MAZE_SPAWNED_HELPER_DRONE = new_helper_handle
-		if give_child_subtree:
-			visit_order = rest_order
-			MAZE_TILE_VISIT_ORDER = rest_order
-			remaining_drones -= best_cut_drones
-			owned_map_is_current = False
+		MAZE_SPAWNED_HELPER_DRONE = h
+		if side:
+			ord_l = rest_ord
+			MAZE_TILE_VISIT_ORDER = rest_ord
+			q -= bj
+			own_ok = False
 		else:
-			MAZE_TILE_OWNER = child_tiles
-			visit_order = child_order
-			MAZE_TILE_VISIT_ORDER = child_order
-			MAZE_ROOT_TILE = best_cut_tile
-			root_tile = best_cut_tile
-			remaining_drones = best_cut_drones
-			owned_map_is_current = True
-	if not owned_map_is_current:
-		final_owned_tiles = {}
-		for final_tile in visit_order:
-			final_owned_tiles[final_tile] = True
-		MAZE_TILE_OWNER = final_owned_tiles
+			MAZE_TILE_OWNER = sub
+			ord_l = sub_ord
+			MAZE_TILE_VISIT_ORDER = sub_ord
+			MAZE_ROOT_TILE = best
+			root = best
+			q = bj
+			own_ok = True
+	if not own_ok:
+		fo = {}
+		for fx, loc_px in ord_l:
+			fo[fx] = True
+		MAZE_TILE_OWNER = fo
 	mz_park()
-
-
 def mz_serve_r(gold_goal, gold_per_treasure, substance_cost, starting_gold, should_park):
 	global MAZE_KNOWN_MAX_DRONES
 	global MAZE_RACE_DISTANCE
@@ -14060,7 +13481,6 @@ def mz_serve_r(gold_goal, gold_per_treasure, substance_cost, starting_gold, shou
 		mz_splitq_m(gold_goal, gold_per_treasure, substance_cost, starting_gold, should_park, 2, False)
 		serve_status = mz_serve3(gold_goal, gold_per_treasure, substance_cost, starting_gold, should_park)
 	return (serve_status, gold_goal)
-
 def mz_kidq_m(gold_goal, gold_per_treasure, substance_cost, starting_gold, should_park, remaining_drones, prev_helper_handle, keep_max_drones):
 	global MAZE_KNOWN_MAX_DRONES
 	if not keep_max_drones:
@@ -14075,8 +13495,6 @@ def mz_kidq_m(gold_goal, gold_per_treasure, substance_cost, starting_gold, shoul
 	if prev_helper_handle:
 		wait_for(prev_helper_handle)
 	return serve_status
-
-
 def mz_after_exp_live(main_explore_result, worker_handles, gold_goal, stop_time, drone_count, should_park):
 	global MAZE_MAP_IS_COMPLETE
 	global MAZE_LOST_WAIT_SECS
@@ -14136,8 +13554,6 @@ def mz_after_exp_live(main_explore_result, worker_handles, gold_goal, stop_time,
 				if num_items(ITEM_WEIRD_SUBSTANCE) >= substance_cost * (min(treasures_needed, 300) + 1):
 					maze_round(maze_size, gold_goal)
 	return serve_status
-
-
 def maze_round(requested_size, gold_goal):
 	global MAZE_KNOWN_MAX_DRONES
 	global MAZE_STARTING_GOLD
@@ -14217,12 +13633,8 @@ def maze_round(requested_size, gold_goal):
 	MAZE_START_TIME = get_time()
 	main_explore_result = mz_explore_edges(0, start_tile_owners, maze_size, substance_cost, gold_goal, True)
 	mz_after_exp_live(main_explore_result, worker_handles, gold_goal, stop_time, drone_count, should_park)
-
-# ---- dinosaur snake (dinosaurs.py, whole field) ------------------------------------------------
-
 SNAKE_FREE_PATH_MAX_LEN = 30
 SNAKE_LINEAR_CHECK_STEP = 32
-
 SNAKE_EXTRA_SAFE_TILES = 1
 SNAKE_BOARD_SIZE = 0
 SNAKE_TOTAL_TILES = 0
@@ -14242,15 +13654,7 @@ SNAKE_FLOOD_VISITED_STAMP = []
 SNAKE_BLOCKED_TILE_STAMP = []
 LAST_SNAKE_CACTUS_STOCK = 0
 LAST_SNAKE_POWER_STOCK = 0
-
-
-
-
-
-
-
-
-def mz_explore3(start_tile_owners):
+def mz_explore3(si):
 	global MAZE_PARENT_DIR
 	global MAZE_TILE_DEPTH
 	global MAZE_TILE_OWNER
@@ -14262,473 +13666,438 @@ def mz_explore3(start_tile_owners):
 	global MAZE_WALLS_TO_CHECK
 	global MAZE_HAS_SHORTCUT_WALL
 	global MAZE_PATHS_NEED_REBUILD
-	maze_size = MAZE_SIZE
+	n = MAZE_SIZE
 	global DIR_TILE_INDEX_OFFSET
-	dir_offsets = [maze_size, 1, -maze_size, -1]
-	DIR_TILE_INDEX_OFFSET = dir_offsets
-	directions = ALL_DIRECTIONS
-	reverse_directions = OPPOSITE_DIRECTIONS
-	drone_id = MAZE_MY_DRONE_ID
-	current_tile = get_pos_x() + get_pos_y() * maze_size
-	root_tile = current_tile
-	if len(start_tile_owners) == 1:
+	dd = [n, 1, -n, -1]
+	DIR_TILE_INDEX_OFFSET = dd
+	dirs = ALL_DIRECTIONS
+	rdirs = OPPOSITE_DIRECTIONS
+	me = MAZE_MY_DRONE_ID
+	c = get_pos_x() + get_pos_y() * n
+	root = c
+	if len(si) == 1:
 		if max_drones() == 1:
-			total_tiles = maze_size * maze_size
-			top_row_start = total_tiles - maze_size
-			max_coord = maze_size - 1
-			current_neighbors = []
-			tile_walls = []
-			current_node_record = (None, North, North, current_tile, current_tile, tile_walls, tile_walls, 0, current_neighbors)
-			parent_dir = {current_tile: current_node_record}
-			dir_info_north = (maze_size, North, South, (1, 1, 0, 1))
-			dir_info_east = (1, East, West, (1, 1, 1, 0))
-			dir_info_south = (-maze_size, South, North, (0, 1, 1, 1))
-			dir_info_west = (-1, West, East, (1, 0, 1, 1))
-			treasure_pos = measure()
-			treasure_tile = -1
-			treasure_x = -1
-			treasure_y = -1
-			used_substance = False
-			if treasure_pos:
-				treasure_x, treasure_y = treasure_pos
-				treasure_tile = treasure_x + treasure_y * maze_size
-				if current_tile == treasure_tile:
+			nn = n * n
+			nn_n = nn - n
+			n1 = n - 1
+			ac = []
+			pr = []
+			pnd = (None, North, North, c, c, pr, pr, 0, ac)
+			pd = {c: pnd}
+			d0 = (n, North, South, nn_n, n1, 0, 1)
+			d1 = (1, East, West, nn_n, n1, 1, 0)
+			d2 = (-n, South, North, -1, n1, 1, 1)
+			d3 = (-1, West, East, nn_n, -1, 1, 1)
+			t0 = measure()
+			tc0 = -1
+			tx0 = -1
+			ty0 = -1
+			used = False
+			if t0:
+				tx0, ty0 = t0
+				tc0 = tx0 + ty0 * n
+				if c == tc0:
 					use_item(ITEM_WEIRD_SUBSTANCE, MAZE_SUBSTANCE_COST)
-					used_substance = True
-					treasure_pos = measure()
-					if treasure_pos:
-						treasure_x, treasure_y = treasure_pos
-						treasure_tile = treasure_x + treasure_y * maze_size
+					used = True
+					t0 = measure()
+					if t0:
+						tx0, ty0 = t0
+						tc0 = tx0 + ty0 * n
 					else:
-						treasure_tile = -1
-			other_dirs = None
-			priority_dirs = None
-			current_x = current_tile % maze_size
-			current_y = current_tile // maze_size
-			if current_tile < top_row_start:
-				if can_move(North):
-					if current_y < treasure_y:
-						priority_dirs = (dir_info_north, priority_dirs)
+						tc0 = -1
+			ks = None
+			ks2 = None
+			cx = c % n
+			cy = c // n
+			for ok0, f0, loc_d0, p0 in ((c < nn_n, North, d0, cy < ty0), (cx < n1, East, d1, cx < tx0), (cy, South, d2, cy > ty0), (cx, West, d3, cx > tx0)):
+				if ok0:
+					if can_move(f0):
+						if p0:
+							ks2 = (loc_d0, ks2)
+						else:
+							ks = (loc_d0, ks)
 					else:
-						other_dirs = (dir_info_north, other_dirs)
-				else:
-					tile_walls.append(North)
-			if current_x < max_coord:
-				if can_move(East):
-					if current_x < treasure_x:
-						priority_dirs = (dir_info_east, priority_dirs)
-					else:
-						other_dirs = (dir_info_east, other_dirs)
-				else:
-					tile_walls.append(East)
-			if current_y:
-				if can_move(South):
-					if current_y > treasure_y:
-						priority_dirs = (dir_info_south, priority_dirs)
-					else:
-						other_dirs = (dir_info_south, other_dirs)
-				else:
-					tile_walls.append(South)
-			if current_x:
-				if can_move(West):
-					if current_x > treasure_x:
-						priority_dirs = (dir_info_west, priority_dirs)
-					else:
-						other_dirs = (dir_info_west, other_dirs)
-				else:
-					tile_walls.append(West)
-			unvisited_tiles_left = total_tiles - 1
-			current_depth = 0
-			solo_backtrack_stack = None
+						pr.append(f0)
+			rem = nn - 1
+			nd = 0
+			loc_stk = None
 			while True:
-				if priority_dirs:
-					popped_dir_info, priority_dirs = priority_dirs
-				elif other_dirs:
-					popped_dir_info, other_dirs = other_dirs
+				if ks2:
+					di, ks2 = ks2
+				elif ks:
+					di, ks = ks
 				else:
-					priority_dirs, other_dirs, current_tile, reverse_dir, current_neighbors, tile_walls, current_node_record, solo_backtrack_stack = solo_backtrack_stack
-					move(reverse_dir)
-					current_depth -= 1
+					ks2, ks, c, rd, ac, pr, pnd, loc_stk = loc_stk
+					move(rd)
+					nd -= 1
 					continue
-				tile_offset, forward_dir, reverse_dir, allowed_dir_mask = popped_dir_info
-				neighbor_tile = current_tile + tile_offset
-				if used_substance:
-					if neighbor_tile in parent_dir:
+				dk, fd, rd, bn, be, bs, bw = di
+				nc = c + dk
+				if used:
+					if nc in pd:
 						continue
-				move(forward_dir)
-				if neighbor_tile == treasure_tile:
+				move(fd)
+				if nc == tc0:
 					use_item(ITEM_WEIRD_SUBSTANCE, MAZE_SUBSTANCE_COST)
-					used_substance = True
-					treasure_pos = measure()
-					if treasure_pos:
-						treasure_x, treasure_y = treasure_pos
-						treasure_tile = treasure_x + treasure_y * maze_size
+					used = True
+					t0 = measure()
+					if t0:
+						tx0, ty0 = t0
+						tc0 = tx0 + ty0 * n
 					else:
-						treasure_tile = -1
-						treasure_x = -1
-				current_depth += 1
-				next_tile_walls = []
-				prev_neighbors = current_neighbors
-				prev_tile = current_tile
-				prev_tile_walls = tile_walls
-				prev_node_record = current_node_record
-				current_neighbors = [(forward_dir, reverse_dir, current_tile, next_tile_walls, tile_walls, prev_neighbors)]
-				prev_neighbors.append((reverse_dir, forward_dir, neighbor_tile, tile_walls, next_tile_walls, current_neighbors))
-				current_node_record = (prev_node_record, reverse_dir, forward_dir, current_tile, neighbor_tile, tile_walls, next_tile_walls, current_depth, current_neighbors)
-				parent_dir[neighbor_tile] = current_node_record
-				current_tile = neighbor_tile
-				tile_walls = next_tile_walls
-				unvisited_tiles_left -= 1
-				if not unvisited_tiles_left:
+						tc0 = -1
+						tx0 = -1
+				nd += 1
+				npr = []
+				oac = ac
+				oc = c
+				opr = pr
+				opnd = pnd
+				ac = [(fd, rd, c, npr, pr, oac)]
+				oac.append((rd, fd, nc, pr, npr, ac))
+				pnd = (opnd, rd, fd, c, nc, pr, npr, nd, ac)
+				pd[nc] = pnd
+				c = nc
+				pr = npr
+				rem -= 1
+				if not rem:
 					break
-				next_other_dirs = None
-				next_priority_dirs = None
-				current_x = current_tile % maze_size
-				current_y = current_tile // maze_size
-				check_north, check_east, check_south, check_west = allowed_dir_mask
-				if check_north:
-					if current_tile < top_row_start:
-						if can_move(North):
-							if used_substance and current_tile + maze_size in parent_dir:
-								tile_walls.append(North)
-							elif current_y < treasure_y:
-								next_priority_dirs = (dir_info_north, next_priority_dirs)
-							else:
-								next_other_dirs = (dir_info_north, next_other_dirs)
+				nks = None
+				nks2 = None
+				cx = c % n
+				cy = c // n
+				if c < bn:
+					if can_move(North):
+						if used and (c + n) in pd:
+							pr.append(North)
+						elif cy < ty0:
+							nks2 = (d0, nks2)
 						else:
-							tile_walls.append(North)
-				if check_east:
-					if current_x < max_coord:
-						if can_move(East):
-							if used_substance and current_tile + 1 in parent_dir:
-								tile_walls.append(East)
-							elif current_x < treasure_x:
-								next_priority_dirs = (dir_info_east, next_priority_dirs)
-							else:
-								next_other_dirs = (dir_info_east, next_other_dirs)
+							nks = (d0, nks)
+					else:
+						pr.append(North)
+				if cx < be:
+					if can_move(East):
+						if used and (c + 1) in pd:
+							pr.append(East)
+						elif cx < tx0:
+							nks2 = (d1, nks2)
 						else:
-							tile_walls.append(East)
-				if check_south:
-					if current_y:
+							nks = (d1, nks)
+					else:
+						pr.append(East)
+				if bs:
+					if cy:
 						if can_move(South):
-							if used_substance and current_tile - maze_size in parent_dir:
-								tile_walls.append(South)
-							elif current_y > treasure_y:
-								next_priority_dirs = (dir_info_south, next_priority_dirs)
+							if used and c - n in pd:
+								pr.append(South)
+							elif cy > ty0:
+								nks2 = (d2, nks2)
 							else:
-								next_other_dirs = (dir_info_south, next_other_dirs)
+								nks = (d2, nks)
 						else:
-							tile_walls.append(South)
-				if check_west:
-					if current_x:
+							pr.append(South)
+				if bw:
+					if cx:
 						if can_move(West):
-							if used_substance and current_tile - 1 in parent_dir:
-								tile_walls.append(West)
-							elif current_x > treasure_x:
-								next_priority_dirs = (dir_info_west, next_priority_dirs)
+							if used and c - 1 in pd:
+								pr.append(West)
+							elif cx > tx0:
+								nks2 = (d3, nks2)
 							else:
-								next_other_dirs = (dir_info_west, next_other_dirs)
+								nks = (d3, nks)
 						else:
-							tile_walls.append(West)
-				if next_priority_dirs:
-					solo_backtrack_stack = (priority_dirs, other_dirs, prev_tile, reverse_dir, prev_neighbors, prev_tile_walls, prev_node_record, solo_backtrack_stack)
-					priority_dirs = next_priority_dirs
-					other_dirs = next_other_dirs
-				elif next_other_dirs:
-					solo_backtrack_stack = (priority_dirs, other_dirs, prev_tile, reverse_dir, prev_neighbors, prev_tile_walls, prev_node_record, solo_backtrack_stack)
-					priority_dirs = None
-					other_dirs = next_other_dirs
+							pr.append(West)
+				if nks2:
+					loc_stk = (ks2, ks, oc, rd, oac, opr, opnd, loc_stk)
+					ks2 = nks2
+					ks = nks
+				elif nks:
+					loc_stk = (ks2, ks, oc, rd, oac, opr, opnd, loc_stk)
+					ks2 = None
+					ks = nks
 				else:
-					move(reverse_dir)
-					current_tile = prev_tile
-					current_neighbors = prev_neighbors
-					tile_walls = prev_tile_walls
-					current_node_record = prev_node_record
-					current_depth -= 1
-			MAZE_PARENT_DIR = parent_dir
-			MAZE_CURRENT_TILE = current_tile
-			MAZE_ROOT_TILE = root_tile
-			MAZE_WAITING_TILE = root_tile
+					move(rd)
+					c = oc
+					ac = oac
+					pr = opr
+					pnd = opnd
+					nd -= 1
+			MAZE_PARENT_DIR = pd
+			MAZE_CURRENT_TILE = c
+			MAZE_ROOT_TILE = root
+			MAZE_WAITING_TILE = root
 			return
-	root_x = current_tile % maze_size
-	root_row_start = current_tile - root_x
-	root_row_end = root_row_start + maze_size
-	parent_dir = {current_tile: -1}
-	tile_depth = {}
-	for start_tile in start_tile_owners:
-		tile_depth[start_tile] = -1
-	tile_depth[current_tile] = 0
-	parent_tile = {current_tile: current_tile}
-	current_neighbors = []
-	open_neighbors = {current_tile: current_neighbors}
-	visit_order = [current_tile]
-	reached_starts = []
-	multi_backtrack_stack = None
-	pending_dirs_stack = []
-	dir_info_north = (0, maze_size, North, South, 2)
-	dir_info_east = (1, 1, East, West, 3)
-	dir_info_south = (2, -maze_size, South, North, 0)
-	dir_info_west = (3, -1, West, East, 1)
-	other_dir_infos = ((dir_info_east, dir_info_south, dir_info_west), (dir_info_north, dir_info_south, dir_info_west), (dir_info_north, dir_info_east, dir_info_west), (dir_info_north, dir_info_east, dir_info_south))
-	other_dirs = None
-	pending_dir_count = 0
-	for dir_info in (dir_info_north, dir_info_east, dir_info_south, dir_info_west):
-		dir_index, tile_offset, forward_dir, reverse_dir, initial_back_dir = dir_info
-		if can_move(forward_dir):
-			neighbor_tile = current_tile + tile_offset
-			if neighbor_tile in start_tile_owners:
-				parent_dir[neighbor_tile] = dir_index
-				tile_depth[neighbor_tile] = 1
-				parent_tile[neighbor_tile] = current_tile
-				current_neighbors.append(neighbor_tile)
-				open_neighbors[neighbor_tile] = [current_tile]
-				reached_starts.append(neighbor_tile)
+	rx0 = c % n
+	rlo = c - rx0
+	rhi = rlo + n
+	pd = {c: (North, North, c)}
+	dp = {}
+	for sc in si:
+		dp[sc] = -1
+	dp[c] = 0
+	ac = []
+	adj = {c: ac}
+	order = []
+	found = []
+	stk = None
+	kids = []
+	o0 = []
+	o1 = []
+	o2 = []
+	o3 = []
+	d0 = (0, n, North, South, o2)
+	d1 = (1, 1, East, West, o3)
+	d2 = (2, -n, South, North, o0)
+	d3 = (3, -1, West, East, o1)
+	o0 += [d1, d2, d3]
+	o1 += [d0, d2, d3]
+	o2 += [d0, d1, d3]
+	o3 += [d0, d1, d2]
+	ks = None
+	pending = 0
+	for dt in (d0, d1, d2, d3):
+		k, dk, fd, rd, loc_b = dt
+		if can_move(fd):
+			nc = c + dk
+			if nc in si:
+				pd[nc] = (rd, fd, c)
+				dp[nc] = 1
+				ac.append(nc)
+				adj[nc] = [c]
+				found.append(nc)
 			else:
-				other_dirs = (dir_info, other_dirs)
-				pending_dir_count += 1
-	pending_dirs_stack.append(other_dirs)
-	current_depth = 0
-	fetch_distance_limit = 0
-	if len(start_tile_owners) == 16:
-		fetch_distance_limit = MAZE_FETCH_WHILE_MAPPING_DIST
-	last_treasure_seen = {}
-	cached_treasure_tile = -1
-	single_next_dir_info = None
-	single_next_tile = 0
+				ks = (dt, ks)
+				pending += 1
+	kids.append(ks)
+	nd = 0
+	fk = 0
+	if len(si) == 16:
+		fk = MAZE_FETCH_WHILE_MAPPING_DIST
+	sk1 = {}
+	loc_tc = -1
+	cur_di = None
+	cur_nc = 0
 	while True:
-		if single_next_dir_info:
-			dir_index, tile_offset, forward_dir, reverse_dir, back_dir_index = single_next_dir_info
-			neighbor_tile = single_next_tile
-			single_next_dir_info = None
+		if cur_di:
+			k, dk, fd, rd, b = cur_di
+			nc = cur_nc
+			cur_di = None
 		else:
-			if not pending_dir_count:
+			if not pending:
 				break
-			if other_dirs:
-				popped_dir_info, other_dirs = other_dirs
-				pending_dir_count -= 1
-				dir_index, tile_offset, forward_dir, reverse_dir, back_dir_index = popped_dir_info
-				neighbor_tile = current_tile + tile_offset
-				if neighbor_tile in tile_depth:
+			if ks:
+				di, ks = ks
+				pending -= 1
+				k, dk, fd, rd, b = di
+				nc = c + dk
+				if nc in dp:
 					continue
 			else:
-				pending_dirs_stack.pop()
-				other_dirs = pending_dirs_stack[-1]
-				reverse_dir, current_tile, current_neighbors, multi_backtrack_stack = multi_backtrack_stack
-				move(reverse_dir)
-				current_depth -= 1
+				kids.pop()
+				ks = kids[-1]
+				rd, c, ac, stk = stk
+				move(rd)
+				nd -= 1
 				continue
-		if fetch_distance_limit:
-			measured_treasure = measure()
-			if measured_treasure not in last_treasure_seen:
-				last_treasure_seen = {measured_treasure: 1}
-				if measured_treasure:
-					measured_treasure_x, measured_treasure_y = measured_treasure
-					measured_tile = measured_treasure_x + measured_treasure_y * maze_size
-					cached_treasure_tile = measured_tile
-					if measured_tile in parent_tile:
-						walk_tile = current_tile
-						target_walk_tile = measured_tile
-						walk_depth = tile_depth[walk_tile]
-						target_walk_depth = tile_depth[target_walk_tile]
-						steps_up = []
-						steps_down = []
-						depth_diff = walk_depth - target_walk_depth
-						if depth_diff > 0:
-							for step_idx in range(depth_diff):
-								steps_up.append(parent_dir[walk_tile])
-								walk_tile = parent_tile[walk_tile]
-						elif depth_diff < 0:
-							for step_idx in range(-depth_diff):
-								steps_down.append(parent_dir[target_walk_tile])
-								target_walk_tile = parent_tile[target_walk_tile]
-						remaining_fetch_budget = fetch_distance_limit - len(steps_up) - len(steps_down)
-						if walk_tile != target_walk_tile and remaining_fetch_budget >= 2:
-							for step_idx in range(remaining_fetch_budget // 2):
-								steps_up.append(parent_dir[walk_tile])
-								walk_tile = parent_tile[walk_tile]
-								steps_down.append(parent_dir[target_walk_tile])
-								target_walk_tile = parent_tile[target_walk_tile]
-								if walk_tile == target_walk_tile:
-									break
-						if walk_tile == target_walk_tile and len(steps_up) + len(steps_down) <= fetch_distance_limit:
-							for fetch_dir_index in steps_up:
-								move(reverse_directions[fetch_dir_index])
-							for fetch_dir_index in steps_down[::-1]:
-								move(directions[fetch_dir_index])
-							if get_entity_type() == ENTITY_TREASURE:
-								if num_items(ITEM_GOLD) < MAZE_GOLD_GOAL:
-									use_item(ITEM_WEIRD_SUBSTANCE, MAZE_SUBSTANCE_COST)
-							for fetch_dir_index in steps_down:
-								move(reverse_directions[fetch_dir_index])
-							for fetch_dir_index in steps_up[::-1]:
-								move(directions[fetch_dir_index])
-				else:
-					cached_treasure_tile = -1
-		move(forward_dir)
-		if neighbor_tile == cached_treasure_tile:
+		tm = measure()
+		if tm not in sk1:
+			sk1 = {tm: 1}
+			if tm:
+				tmx, tmy = tm
+				tc = tmx + tmy * n
+				loc_tc = tc
+				if tc in pd:
+					x = c
+					y = tc
+					dxx = dp[x]
+					dyy = dp[y]
+					up = []
+					down = []
+					df = dxx - dyy
+					if df > 0:
+						for iter_idx in range(df):
+							rx, fx, x = pd[x]
+							up.append((rx, fx))
+					elif df < 0:
+						for iter_idx in range(-df):
+							ry, fy, y = pd[y]
+							down.append((ry, fy))
+					rem_f = fk - len(up) - len(down)
+					if x != y and rem_f >= 2:
+						for iter_idx in range(rem_f // 2):
+							rx, fx, x = pd[x]
+							up.append((rx, fx))
+							ry, fy, y = pd[y]
+							down.append((ry, fy))
+							if x == y:
+								break
+					if x == y and len(up) + len(down) <= fk:
+						for rx, fx in up:
+							move(rx)
+						for ry, fy in down[::-1]:
+							move(fy)
+						if get_entity_type() == ENTITY_TREASURE:
+							if num_items(ITEM_GOLD) < MAZE_GOLD_GOAL:
+								use_item(ITEM_WEIRD_SUBSTANCE, MAZE_SUBSTANCE_COST)
+						for ry, fy in down:
+							move(ry)
+						for rx, fx in up[::-1]:
+							move(fx)
+			else:
+				loc_tc = -1
+		move(fd)
+		if nc == loc_tc:
 			if get_entity_type() == ENTITY_TREASURE:
 				if num_items(ITEM_GOLD) < MAZE_GOLD_GOAL:
 					use_item(ITEM_WEIRD_SUBSTANCE, MAZE_SUBSTANCE_COST)
-		multi_backtrack_stack = (reverse_dir, current_tile, current_neighbors, multi_backtrack_stack)
-		prev_depth = current_depth
-		current_depth += 1
-		current_neighbors.append(neighbor_tile)
-		current_neighbors = [current_tile]
-		open_neighbors[neighbor_tile] = current_neighbors
-		parent_tile[neighbor_tile] = current_tile
-		current_tile = neighbor_tile
-		parent_dir[current_tile] = dir_index
-		tile_depth[current_tile] = current_depth
-		visit_order.append(current_tile)
-		open_dir_1 = None
-		open_dir_2 = None
-		open_dir_3 = None
-		for dir_info in other_dir_infos[back_dir_index]:
-			check_dir_idx, check_tile_offset, check_forward_dir, check_reverse_dir, check_back_dir = dir_info
-			if can_move(check_forward_dir):
-				check_neighbor_tile = current_tile + check_tile_offset
-				if check_neighbor_tile not in tile_depth:
-					if open_dir_1:
-						if open_dir_2:
-							open_dir_3 = dir_info
+		stk = (rd, c, ac, stk)
+		nd0 = nd
+		nd += 1
+		ac.append(nc)
+		ac = [c]
+		adj[nc] = ac
+		order.append((nc, c))
+		pd[nc] = (rd, fd, c)
+		c = nc
+		dp[c] = nd
+		k1 = None
+		k2 = None
+		k3 = None
+		for dt in b:
+			k0, dk0, f0, r0, b0 = dt
+			if can_move(f0):
+				nc0 = c + dk0
+				if nc0 not in dp:
+					if k1:
+						if k2:
+							k3 = dt
 						else:
-							open_dir_2 = dir_info
+							k2 = dt
 					else:
-						open_dir_1 = dir_info
-						open_neighbor_1 = check_neighbor_tile
-				elif tile_depth[check_neighbor_tile] < 0:
-					parent_dir[check_neighbor_tile] = check_dir_idx
-					tile_depth[check_neighbor_tile] = current_depth + 1
-					parent_tile[check_neighbor_tile] = current_tile
-					current_neighbors.append(check_neighbor_tile)
-					open_neighbors[check_neighbor_tile] = [current_tile]
-					reached_starts.append(check_neighbor_tile)
-					if start_tile_owners[check_neighbor_tile] < drone_id:
-						halfway_depth = current_depth // 2
+						k1 = dt
+						nc1 = nc0
+				elif dp[nc0] < 0:
+					pd[nc0] = (r0, f0, c)
+					dp[nc0] = nd + 1
+					ac.append(nc0)
+					adj[nc0] = [c]
+					found.append(nc0)
+					if si[nc0] < me:
+						ls = nd // 2
 					else:
-						halfway_depth = (current_depth + 1) // 2
-					pending_dirs_stack[prev_depth] = other_dirs
-					prune_depth = prev_depth
-					while prune_depth > halfway_depth:
-						pruned_dir_list = pending_dirs_stack[prune_depth]
-						if pruned_dir_list:
-							while pruned_dir_list:
-								popped_branch_item, pruned_dir_list = pruned_dir_list
-								pending_dir_count -= 1
-							pending_dirs_stack[prune_depth] = None
-						prune_depth -= 1
-					other_dirs = pending_dirs_stack[prev_depth]
-					if current_depth > halfway_depth:
-						open_dir_1 = None
-						open_dir_2 = None
+						ls = (nd + 1) // 2
+					kids[nd0] = ks
+					L = nd0
+					while L > ls:
+						kl = kids[L]
+						if kl:
+							while kl:
+								x0, kl = kl
+								pending -= 1
+							kids[L] = None
+						L -= 1
+					ks = kids[nd0]
+					if nd > ls:
+						k1 = None
+						k2 = None
 						break
-		if open_dir_1:
-			if open_dir_2:
-				current_x = current_tile % maze_size
-				next_other_dirs = None
-				next_priority_dirs = None
-				if open_dir_3:
-					open_branches = (open_dir_1, open_dir_2, open_dir_3)
-					pending_dir_count += 3
+		if k1:
+			if k2:
+				cx = c % n
+				nks = None
+				nks2 = None
+				if k3:
+					cl = (k1, k2, k3)
+					pending += 3
 				else:
-					open_branches = (open_dir_1, open_dir_2)
-					pending_dir_count += 2
-				for dir_info in open_branches:
-					check_dir_idx, check_tile_offset, check_forward_dir, check_reverse_dir, check_back_dir = dir_info
-					if check_dir_idx < 2:
-						if (check_dir_idx == 0 and current_tile < root_row_start) or (check_dir_idx == 1 and current_x < root_x):
-							next_priority_dirs = (dir_info, next_priority_dirs)
+					cl = (k1, k2)
+					pending += 2
+				for dt in cl:
+					k0, dk0, f0, r0, b0 = dt
+					if k0 < 2:
+						if (k0 == 0 and c < rlo) or (k0 == 1 and cx < rx0):
+							nks2 = (dt, nks2)
 						else:
-							next_other_dirs = (dir_info, next_other_dirs)
-					elif (check_dir_idx == 2 and current_tile >= root_row_end) or (check_dir_idx == 3 and current_x > root_x):
-						next_priority_dirs = (dir_info, next_priority_dirs)
+							nks = (dt, nks)
+					elif (k0 == 2 and c >= rhi) or (k0 == 3 and cx > rx0):
+						nks2 = (dt, nks2)
 					else:
-						next_other_dirs = (dir_info, next_other_dirs)
-				if next_priority_dirs:
-					if not next_other_dirs:
-						next_other_dirs = next_priority_dirs
+						nks = (dt, nks)
+				if nks2:
+					if not nks:
+						nks = nks2
 					else:
-						popped_branch_item, priority_tail_1 = next_priority_dirs
-						if priority_tail_1:
-							second_priority_dir, priority_tail_2 = priority_tail_1
-							next_other_dirs = (popped_branch_item, (second_priority_dir, next_other_dirs))
+						x0, r1 = nks2
+						if r1:
+							x1, r2 = r1
+							nks = (x0, (x1, nks))
 						else:
-							next_other_dirs = (popped_branch_item, next_other_dirs)
-				pending_dirs_stack[prev_depth] = other_dirs
-				pending_dirs_stack.append(next_other_dirs)
-				other_dirs = next_other_dirs
+							nks = (x0, nks)
+				kids[nd0] = ks
+				kids.append(nks)
+				ks = nks
 			else:
-				pending_dirs_stack[prev_depth] = other_dirs
-				pending_dirs_stack.append(None)
-				other_dirs = None
-				single_next_dir_info = open_dir_1
-				single_next_tile = open_neighbor_1
-		elif pending_dir_count:
-			reverse_dir, current_tile, current_neighbors, multi_backtrack_stack = multi_backtrack_stack
-			move(reverse_dir)
-			current_depth -= 1
-	for start_tile in start_tile_owners:
-		if tile_depth[start_tile] < 0:
-			tile_depth.pop(start_tile)
-	trimmed_tiles = {}
-	for other_start_tile in reached_starts:
-		trimmed_tiles[other_start_tile] = True
-		other_drone_id = start_tile_owners[other_start_tile]
-		start_distance = tile_depth[other_start_tile]
-		if other_drone_id < drone_id:
-			owned_half_depth = (start_distance - 1) // 2
+				kids[nd0] = ks
+				kids.append(None)
+				ks = None
+				cur_di = k1
+				cur_nc = nc1
+		elif pending:
+			rd, c, ac, stk = stk
+			move(rd)
+			nd -= 1
+	for sc in si:
+		if dp[sc] < 0:
+			dp.pop(sc)
+	cut = {}
+	for f in found:
+		cut[f] = True
+		j = si[f]
+		h = dp[f]
+		if j < me:
+			hl = (h - 1) // 2
 		else:
-			owned_half_depth = start_distance // 2
-		walk_tile = parent_tile[other_start_tile]
-		trimmed_step_count = start_distance - 1 - owned_half_depth
-		if trimmed_step_count > 0:
-			for step_idx in range(trimmed_step_count):
-				trimmed_tiles[walk_tile] = True
-				walk_tile = parent_tile[walk_tile]
-	trimmed_tiles[root_tile] = True
-	owned_tiles = {root_tile: True}
-	subtree_sizes = {root_tile: 1}
-	reverse_owned_stack = None
-	for walk_tile in visit_order:
-		parent_of_tile = parent_tile[walk_tile]
-		if parent_of_tile in owned_tiles:
-			if walk_tile not in trimmed_tiles:
-				owned_tiles[walk_tile] = True
-				subtree_sizes[walk_tile] = 1
-				reverse_owned_stack = (walk_tile, parent_of_tile, reverse_owned_stack)
-	half_owned_count = len(owned_tiles) // 2
-	waiting_tile = root_tile
-	while reverse_owned_stack:
-		walk_tile, parent_of_tile, reverse_owned_stack = reverse_owned_stack
-		current_x = subtree_sizes[walk_tile]
-		if current_x > half_owned_count:
-			waiting_tile = walk_tile
+			hl = h // 2
+		u0, u1, x = pd[f]
+		cn = h - 1 - hl
+		if cn > 0:
+			for iter_idx in range(cn):
+				cut[x] = True
+				u0, u1, x = pd[x]
+	cut[root] = True
+	own = {root: True}
+	cnt = {root: 1}
+	ro = None
+	for x, px in order:
+		if px in own:
+			if x not in cut:
+				own[x] = True
+				cnt[x] = 1
+				ro = (x, px, ro)
+	half = len(own) // 2
+	park = root
+	while ro:
+		x, px, ro = ro
+		cx = cnt[x]
+		if cx > half:
+			park = x
 			break
-		subtree_sizes[parent_of_tile] += current_x
-	MAZE_OPEN_NEIGHBORS = open_neighbors
-	MAZE_TILE_OWNER = owned_tiles
+		cnt[px] += cx
+	MAZE_OPEN_NEIGHBORS = adj
+	MAZE_TILE_OWNER = own
 	MAZE_HAS_SHORTCUT_WALL = False
 	MAZE_WALLS_TO_CHECK = {}
 	MAZE_PATHS_NEED_REBUILD = True
 	MAZE_SHORTEST_PATHS = {}
-	MAZE_PARENT_DIR = parent_dir
-	MAZE_TILE_DEPTH = tile_depth
-	MAZE_ROOT_TILE = root_tile
-	MAZE_WAITING_TILE = waiting_tile
-	MAZE_CURRENT_TILE = current_tile
-
-
-
-
-
-
-
-
+	MAZE_PARENT_DIR = pd
+	MAZE_TILE_DEPTH = dp
+	MAZE_ROOT_TILE = root
+	MAZE_WAITING_TILE = park
+	MAZE_CURRENT_TILE = c
 SNAKE_SHORTCUT_JUMP_TABLE = None
 SNAKE_SHORTCUT_DIR_TABLE = None
 SNAKE_BACKGROUND_TABLES_DRONE = None
-
-
 def cyc_rep(base_list):
 	repeated_list = base_list + base_list
 	repeated_list += repeated_list
@@ -14736,7 +14105,6 @@ def cyc_rep(base_list):
 	repeated_list += repeated_list
 	repeated_list += repeated_list
 	return repeated_list
-
 def cyc_chunk(start_tile, end_tile):
 	total_tiles = SNAKE_TOTAL_TILES
 	neighbor_table = SNAKE_NEIGHBORS_PADDED
@@ -14790,158 +14158,205 @@ def cyc_chunk(start_tile, end_tile):
 		shortest_jump_dists.append(min_jump_dist)
 		shortest_jump_dirs.append(min_jump_dir)
 	return [next_loop_dirs, longest_jump_dists, longest_jump_dirs, shortest_jump_dists, shortest_jump_dirs, edges_per_tile]
-
-
-def cyc_tables(build_mode, unused_param):
-	if build_mode >= 5:
-		dino_table_variant = build_mode - 5
-		table_half_drone = spawn_drone(dino_mk_tbl, 1, dino_table_variant)
-		coord_table_drone = None
-		if not dino_table_variant:
-			coord_table_drone = spawn_drone(dino_mk_pxy)
-		dino_table = dino_mk_tbl(0, dino_table_variant)
-		if table_half_drone != None:
-			dino_table += wait_for(table_half_drone)
+def cyc_tables(a, b):
+	if a >= 5:
+		dg = a - 5
+		hp = None
+		if not dg:
+			hp = spawn_drone(dino_mk_pxy, 0)
+		h1 = spawn_drone(dino_mk_tbl, 1, dg, 1)
+		h0b = spawn_drone(dino_mk_tbl, 0, dg, 2)
+		t0 = dino_mk_tbl(0, dg, 0)
+		if h0b != None:
+			t0 += wait_for(h0b)
 		else:
-			dino_table += dino_mk_tbl(1, dino_table_variant)
-		if not dino_table_variant:
-			if coord_table_drone != None:
-				return (dino_table, wait_for(coord_table_drone))
-			return (dino_table, dino_mk_pxy())
-		return dino_table
-	if build_mode >= 3:
-		start_lap, lap_count, base_tile_rows = unused_param
-		end_lap = start_lap + lap_count
-		base_step_offset = start_lap * 256
-		blank_256_block = [None]
-		for repeat_idx in range(8):
-			blank_256_block += blank_256_block
-		unrolled_entries = blank_256_block + blank_256_block
-		for repeat_idx in range(lap_count):
-			unrolled_entries += blank_256_block
-		unrolled_entries.append(None)
-		empty_dir_list = SNAKE_EMPTY_DIR_LIST
-		delay_offset = 2 * (build_mode - 3)
-		next_tile_entry = None
-		for lap_idx in range(end_lap, start_lap - 1, -1):
-			range_end = lap_idx * 256
-			delayed_lap_base = range_end + delay_offset
-			lap_table_offset = range_end - base_step_offset
-			for tile_in_lap, next_cycle_dir, next_tile_pos, long_jump_prev_pos, switch_jumps, long_jump_dir, long_jump_target, short_jump_prev_pos, short_jump_dir, short_jump_target, min_jump_target, switch_jump_target, long_jump_lookup_idx, short_jump_lookup_idx in base_tile_rows:
-				next_tile_entry = (empty_dir_list, next_cycle_dir, next_tile_pos + range_end, long_jump_prev_pos + delayed_lap_base, switch_jumps + delayed_lap_base, long_jump_dir, long_jump_target + range_end, short_jump_prev_pos + delayed_lap_base, short_jump_dir, short_jump_target + range_end, min_jump_target + range_end, switch_jump_target + range_end, next_tile_entry, unrolled_entries[lap_table_offset + long_jump_lookup_idx], unrolled_entries[lap_table_offset + short_jump_lookup_idx])
-				unrolled_entries[lap_table_offset + tile_in_lap] = next_tile_entry
-		return unrolled_entries[:lap_count * 256]
-	if build_mode == 2:
-		neighbors_by_dir = ([], [], [], [])
-		valid_neighbors = []
-		append_valid = valid_neighbors.append
-		north_or_start, append_east, append_south, append_west = neighbors_by_dir[0].append, neighbors_by_dir[1].append, neighbors_by_dir[2].append, neighbors_by_dir[3].append
-		for north_tile, east_tile, south_tile, west_tile in SNAKE_NEIGHBORS_PADDED:
-			north_or_start(north_tile)
-			append_east(east_tile)
-			append_south(south_tile)
-			append_west(west_tile)
-			onboard_neighbors = []
-			if north_tile < 256:
-				onboard_neighbors.append(north_tile)
-			if east_tile < 256:
-				onboard_neighbors.append(east_tile)
-			if south_tile < 256:
-				onboard_neighbors.append(south_tile)
-			if west_tile < 256:
-				onboard_neighbors.append(west_tile)
-			append_valid(onboard_neighbors)
-		tile_coords = []
-		append_coord = tile_coords.append
-		tile_x_table = SNAKE_TILE_X_LIST
-		tile_y_table = SNAKE_TILE_Y_LIST
-		for coord_index in range(256):
-			append_coord((tile_x_table[coord_index], tile_y_table[coord_index]))
-		return (valid_neighbors, neighbors_by_dir, tile_coords)
-	total_tiles = SNAKE_TOTAL_TILES
-	chunk_step = total_tiles // 8
-	chunk_handles = []
-	for north_or_start, range_end in ((chunk_step, 2 * chunk_step), (2 * chunk_step, 3 * chunk_step), (3 * chunk_step, 4 * chunk_step), (4 * chunk_step, 5 * chunk_step), (5 * chunk_step, 6 * chunk_step), (6 * chunk_step, 7 * chunk_step), (7 * chunk_step, total_tiles)):
-		chunk_handles.append((spawn_drone(cyc_chunk, north_or_start, range_end), north_or_start, range_end))
-	chunk_results = [cyc_chunk(0, chunk_step)]
-	for chunk_handle, north_or_start, range_end in chunk_handles:
-		if chunk_handle != None:
-			chunk_results.append(wait_for(chunk_handle))
+			t0 += dino_mk_tbl(0, dg, 2)
+		if h1 != None:
+			t0 += wait_for(h1)
 		else:
-			chunk_results.append(cyc_chunk(north_or_start, range_end))
-	next_loop_dirs, longest_jump_dists, longest_jump_dirs, shortest_jump_dists, shortest_jump_dirs, edges_per_tile = [], [], [], [], [], []
-	for chunk_data in chunk_results:
-		next_loop_dirs += chunk_data[0]
-		longest_jump_dists += chunk_data[1]
-		longest_jump_dirs += chunk_data[2]
-		shortest_jump_dists += chunk_data[3]
-		shortest_jump_dirs += chunk_data[4]
-		edges_per_tile += chunk_data[5]
-	min_ahead_jump = [0]
-	for repeat_idx in range(8):
-		min_ahead_jump += min_ahead_jump
-	best_ahead_dist = 1000000
-	for chunk_step in range(2 * total_tiles - 1, -1, -1):
-		tile_index = chunk_step % total_tiles
-		best_ahead_dist += 1
-		if shortest_jump_dists[tile_index] < best_ahead_dist:
-			best_ahead_dist = shortest_jump_dists[tile_index]
-		min_ahead_jump[tile_index] = best_ahead_dist
-	no_switch_row = [256]
-	for repeat_idx in range(3):
-		no_switch_row += no_switch_row
-	half_switch_jumps = no_switch_row + []
-	for band_index in range(7):
-		range_end = 231 - 32 * band_index
-		half_switch_jumps += (range_end, range_end - 1, range_end - 2, range_end - 3, range_end - 4, range_end - 5, range_end - 6, 241, range_end - 8, 247, 246, 245, 244, 243, 242, 256)
-	half_switch_jumps += no_switch_row
-	switch_jumps = half_switch_jumps + half_switch_jumps
-	base_tile_rows = []
-	append_base_row = base_tile_rows.append
-	for coord_index in range(255, -1, -1):
-		long_jump_target = coord_index + shortest_jump_dists[coord_index]
-		long_jump_lookup_idx = long_jump_target
-		if long_jump_lookup_idx >= 512:
-			long_jump_lookup_idx = 512
-		short_jump_target = coord_index + longest_jump_dists[coord_index]
-		short_jump_lookup_idx = short_jump_target
-		if short_jump_lookup_idx >= 512:
-			short_jump_lookup_idx = 512
-		switch_target_pos = coord_index + switch_jumps[coord_index]
-		append_base_row((coord_index, next_loop_dirs[coord_index], coord_index + 1, long_jump_target - 256, switch_target_pos - 256, shortest_jump_dirs[coord_index], long_jump_target, short_jump_target - 256, longest_jump_dirs[coord_index], short_jump_target, coord_index + min_ahead_jump[coord_index], switch_target_pos, long_jump_lookup_idx, short_jump_lookup_idx))
-	first_lap_padding = [None]
-	for repeat_idx in range(8):
-		first_lap_padding += first_lap_padding
-	unrolled_tables_pair = [first_lap_padding, first_lap_padding + []]
-	unroll_worker_jobs = []
-	for unroll_mode in (3, 4):
-		for north_or_start, job_lap_count in ((1, 4), (5, 4), (9, 3)):
-			if unroll_mode == 3 and north_or_start == 1:
+			t0 += dino_mk_tbl(1, dg, 1)
+		if not dg:
+			if hp != None:
+				return (t0, wait_for(hp))
+			return (t0, dino_mk_pxy(0))
+		return t0
+	if a >= 3:
+		lo_lp, n_lp, base_r = b
+		hi_lp = lo_lp + n_lp
+		base_u = lo_lp * 256
+		n = [None]
+		for iter_idx in range(8):
+			n += n
+		out = n + n
+		for iter_idx in range(n_lp):
+			out += n
+		out.append(None)
+		nm = SNAKE_EMPTY_DIR_LIST
+		d_off = 2 * (a - 3)
+		nxt_e = None
+		if a == 3:
+			for lp in range(hi_lp, lo_lp - 1, -1):
+				b0 = lp * 256
+				off = b0 - base_u
+				for ii, d_nx, u1, sd2, swm, d_sw2, st2, sd1, d_sw1, st1, kg2, ksw2, i2, i3 in base_r:
+					nxt_e = (nm, d_nx, u1 + b0, sd2 + b0, swm + b0, d_sw2, st2 + b0, sd1 + b0, d_sw1, st1 + b0, kg2 + b0, ksw2 + b0, nxt_e, out[off + i2], out[off + i3])
+					out[off + ii] = nxt_e
+		else:
+			for lp in range(hi_lp, lo_lp - 1, -1):
+				b0 = lp * 256
+				b2 = b0 + 2
+				off = b0 - base_u
+				for ii, d_nx, u1, sd2, swm, d_sw2, st2, sd1, d_sw1, st1, kg2, ksw2, i2, i3 in base_r:
+					nxt_e = (nm, d_nx, u1 + b0, sd2 + b2, swm + b2, d_sw2, st2 + b0, sd1 + b2, d_sw1, st1 + b0, 0, 0, nxt_e, out[off + i2], out[off + i3])
+					out[off + ii] = nxt_e
+		return out[:n_lp * 256]
+	if a == 2:
+		nbd = ([], [], [], [])
+		nv = []
+		anv = nv.append
+		a0, a1, a2, a3 = nbd[0].append, nbd[1].append, nbd[2].append, nbd[3].append
+		for e0, e1, e2, e3 in SNAKE_NEIGHBORS_PADDED:
+			a0(e0)
+			a1(e1)
+			a2(e2)
+			a3(e3)
+			loc_r = []
+			if e0 < 256:
+				loc_r.append(e0)
+			if e1 < 256:
+				loc_r.append(e1)
+			if e2 < 256:
+				loc_r.append(e2)
+			if e3 < 256:
+				loc_r.append(e3)
+			anv(loc_r)
+		pxy = []
+		apxy = pxy.append
+		px = SNAKE_TILE_X_LIST
+		py = SNAKE_TILE_Y_LIST
+		for loc_i in range(256):
+			apxy((px[loc_i], py[loc_i]))
+		return (nv, nbd, pxy)
+	S = SNAKE_TOTAL_TILES
+	q = S // 8
+	hcs = []
+	for a0, b0 in ((q, 2 * q), (2 * q, 3 * q), (3 * q, 4 * q), (4 * q, 5 * q), (5 * q, 6 * q), (6 * q, 7 * q), (7 * q, S)):
+		hcs.append((spawn_drone(cyc_chunk, a0, b0), a0, b0))
+	cs = [cyc_chunk(0, q)]
+	for hc, a0, b0 in hcs:
+		if hc != None:
+			cs.append(wait_for(hc))
+		else:
+			cs.append(cyc_chunk(a0, b0))
+	nx, d1, w1, d2, w2, ed = [], [], [], [], [], []
+	for c in cs:
+		nx += c[0]
+		d1 += c[1]
+		w1 += c[2]
+		d2 += c[3]
+		w2 += c[4]
+		ed += c[5]
+	g = [0]
+	for iter_idx in range(8):
+		g += g
+	m = 1000000
+	for q in range(2 * S - 1, -1, -1):
+		i = q % S
+		m += 1
+		if d2[i] < m:
+			m = d2[i]
+		g[i] = m
+	s8 = [256]
+	for iter_idx in range(3):
+		s8 += s8
+	sw = s8 + []
+	for r in range(7):
+		b0 = 231 - 32 * r
+		sw += (b0, b0 - 1, b0 - 2, b0 - 3, b0 - 4, b0 - 5, b0 - 6, 241, b0 - 8, 247, 246, 245, 244, 243, 242, 256)
+	sw += s8
+	swm = sw + sw
+	base_r = []
+	br_a = base_r.append
+	for loc_i in range(255, -1, -1):
+		st2 = loc_i + d2[loc_i]
+		i2 = st2
+		if i2 >= 512:
+			i2 = 512
+		st1 = loc_i + d1[loc_i]
+		i3 = st1
+		if i3 >= 512:
+			i3 = 512
+		swi = loc_i + swm[loc_i]
+		br_a((loc_i, nx[loc_i], loc_i + 1, st2 - 256, swi - 256, w2[loc_i], st2, st1 - 256, w1[loc_i], st1, loc_i + g[loc_i], swi, i2, i3))
+	z0 = [None]
+	for iter_idx in range(8):
+		z0 += z0
+	ut = [z0, z0 + []]
+	hs = []
+	for k in (3, 4):
+		for a0, nl in ((1, 4), (5, 4), (9, 3)):
+			if k == 3 and a0 == 1:
 				continue
-			unroll_worker_jobs.append((unroll_mode, north_or_start, job_lap_count, spawn_drone(cyc_tables, unroll_mode, (north_or_start, job_lap_count, base_tile_rows))))
-	unrolled_tables_pair[0] += cyc_tables(3, (1, 4, base_tile_rows))
-	shifted_next_dirs = cyc_rep([next_loop_dirs[255]] + next_loop_dirs[:255])
-	shifted_next_dirs.append(next_loop_dirs[255])
-	for unroll_mode, north_or_start, job_lap_count, unroll_handle in unroll_worker_jobs:
-		if unroll_handle:
-			unrolled_tables_pair[unroll_mode - 3] += wait_for(unroll_handle)
+			hs.append((k, a0, nl, spawn_drone(cyc_tables, k, (a0, nl, base_r))))
+	ut[0] += cyc_tables(3, (1, 4, base_r))
+	nx_m = cyc_rep([nx[255]] + nx[:255])
+	nx_m.append(nx[255])
+	for k, a0, nl, h in hs:
+		if h:
+			ut[k - 3] += wait_for(h)
 		else:
-			unrolled_tables_pair[unroll_mode - 3] += cyc_tables(unroll_mode, (north_or_start, job_lap_count, base_tile_rows))
-	unrolled_table, unrolled_delay_table = unrolled_tables_pair
-	empty_seen_template = [-1]
-	empty_body_template = [-258]
-	empty_bad_template = [-5]
-	for repeat_idx in range(8):
-		empty_seen_template += empty_seen_template
-		empty_body_template += empty_body_template
-		empty_bad_template += empty_bad_template
-	empty_body_template_2 = empty_seen_template + [1000000000]
-	empty_seen_template.append(1000000000)
-	empty_body_template.append(1000000000)
-	empty_bad_template.append(-5)
-	return [unrolled_table, shifted_next_dirs, None, None, edges_per_tile, unrolled_delay_table, [[empty_seen_template, empty_body_template_2], [empty_body_template, empty_bad_template]]]
-
-
+			ut[k - 3] += cyc_tables(k, (a0, nl, base_r))
+	u_tab, u_tab_d = ut
+	o = [-1]
+	s = [-258]
+	loc_b = [-5]
+	for iter_idx in range(8):
+		o += o
+		s += s
+		loc_b += loc_b
+	o2 = o + [1000000000]
+	o.append(1000000000)
+	s.append(1000000000)
+	loc_b.append(-5)
+	dre = []
+	idx = SNAKE_LOOP_INDEX_GRID
+	for y in range(16):
+		loc_r = []
+		for x in range(16):
+			loc_r.append(idx[x][y])
+		dre.append(loc_r)
+	dch = []
+	dca = []
+	ach = dch.append
+	aca = dca.append
+	loc_px = SNAKE_TILE_X_LIST
+	loc_py = SNAKE_TILE_Y_LIST
+	nb2 = SNAKE_NEIGHBORS_PADDED
+	for loc_i in range(256):
+		x = loc_px[loc_i]
+		y = loc_py[loc_i]
+		dhy = dre[y]
+		if loc_i < 128:
+			ry = y + 1
+			ryo = ry <= 15
+			dry = None
+			ihr = 0
+			if ryo:
+				dry = dre[ry]
+				ihr = dry[x]
+			ach((x, y, 0, ry, ryo, 2, 0, 0, 7, ihr, nb2[loc_i], loc_i + 8, dhy, dry))
+			aca((x, y, 0, 8 * y, y > 0))
+		else:
+			ry = y - 1
+			ryo = ry >= 0
+			dry = None
+			ihr = 0
+			if ryo:
+				dry = dre[ry]
+				ihr = dry[x]
+			ach((x, y, 1, ry, ryo, 0, 2, 8, 15, ihr, nb2[loc_i], loc_i + 8, dhy, dry))
+			aca((x, y, 1, 248 - 8 * y, y < 15))
+	return [u_tab, nx_m, None, None, ed, u_tab_d, [[o, o2], [s, loc_b], dch, dca]]
 def get_tables():
 	global SNAKE_BACKGROUND_TABLES_DRONE
 	global SNAKE_SHORTCUT_JUMP_TABLE
@@ -14967,19 +14382,13 @@ def get_tables():
 		if SNAKE_BLOCK_ROW_MODES == None and SNAKE_BLOCK_BUILD_DRONE == None:
 			global SNAKE_BLOCK_BUILD_DRONE
 			SNAKE_BLOCK_BUILD_DRONE = spawn_drone(m6_blk_setup)
-
-
 SNAKE_BACKGROUND_STARTED_FLAG = [False]
-
-
-
 SNAKE_BLOCK_BUILD_DRONE = None
 SNAKE_BLOCK_ROW_MODES = None
 SNAKE_BLOCK_ROW_POSITIONS = None
 SNAKE_BLOCK_COL_MODES = None
 SNAKE_BLOCK_COL_POSITIONS = None
 SNAKE_TILE_TO_BLOCK_INFO = None
-
 def m6_path_to_dirs(dir_list):
 	path_length = len(dir_list)
 	suffix_slices = []
@@ -14990,7 +14399,6 @@ def m6_path_to_dirs(dir_list):
 		step_offset += 16
 	append_suffix(SNAKE_EMPTY_DIR_LIST)
 	return suffix_slices
-
 def m6_mk_pf(encoded_specs):
 	pos_chars = '!#$%&()*+,-./0123456789:<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[]^_`abcdefghijklmnopqrstuvwxyz{|}~¡¢£¤¥¦§¨©ª«¬®¯°±²³´µ¶·¸¹º»¼½¾¿ÀÁÂÃÄÅÆÇ'
 	val_chars = 'ÈÉÊËÌÍÎÏÐÑÒÓÔÕÖ×ØÙÚÛÜÝÞßàáâãäåæçèéêëìíîïðñòóô'
@@ -15031,7 +14439,6 @@ def m6_mk_pf(encoded_specs):
 		append_row(current_row)
 		decoded_tables.append((table_kind, size_tier, table_rows))
 	return decoded_tables
-
 def m6_mk_exact_sf(dir_list):
 	path_length = len(dir_list)
 	suffix_list = [dir_list]
@@ -15040,7 +14447,6 @@ def m6_mk_exact_sf(dir_list):
 		append_suffix(dir_list[start_step:])
 	append_suffix(SNAKE_EMPTY_DIR_LIST)
 	return suffix_list
-
 def m6_mk_exact_pf(dir_list):
 	path_length = len(dir_list)
 	prefix_list = [SNAKE_EMPTY_DIR_LIST]
@@ -15049,7 +14455,6 @@ def m6_mk_exact_pf(dir_list):
 		append_prefix(dir_list[:end_step])
 	append_prefix(dir_list)
 	return prefix_list
-
 def m6_mk_str(move_string, tile_step_map, local_tile, char_dir_map):
 	primary_dirs = []
 	mirror_dirs = []
@@ -15064,7 +14469,6 @@ def m6_mk_str(move_string, tile_step_map, local_tile, char_dir_map):
 		append_mirror(mirror_dir)
 		tile_step_map[local_tile] = step_index
 	return [primary_dirs, mirror_dirs, tile_step_map]
-
 def m6_blk_worker(worker_tasks):
 	row_dir_maps = []
 	corner_dir_maps = []
@@ -15128,7 +14532,6 @@ def m6_blk_worker(worker_tasks):
 		else:
 			append_result((2, m6_mk_pf(task_item[1])))
 	return worker_results
-
 def m6_blk_setup():
 	global SNAKE_BEST_BLOCK_MODES
 	global SNAKE_BLOCK_SINGLE_DIRS
@@ -15140,278 +14543,281 @@ def m6_blk_setup():
 	global SNAKE_BLOCK_PAIR_LOOKUP
 	SNAKE_BLOCK_WRAP_8_TABLE = (0,1,2,3,4,5,6,7,0,1,2,3,4,5,6,7)
 	SNAKE_BLOCK_PAIR_LOOKUP = ((0,-1,-1,-1,-1,-1,13,11),(1,0,-1,-1,-1,-1,-1,15),(2,1,0,-1,-1,-1,-1,-1),(-1,2,1,0,-1,-1,-1,-1),(-1,-1,12,10,0,-1,-1,-1),(-1,-1,-1,14,1,0,-1,-1),(-1,-1,-1,-1,2,1,0,-1),(-1,-1,-1,-1,-1,2,1,0))
-	worker_tasks = [
-		[2, [(0, 0, 32, 'öË#$)-159>Ò(Ê*.26:?BCÕ,à0Ì4Ð8â=;ĢÝ#$()-å159>;ģÕ#$()á-;Ĥà#$(),;ĢÌ#$(),-0Ï159Ð>;ĦÑ#$(),-01Ð459;öÊ*.26:?BCÖ-Ø1Í5Û9Ô>;÷Ô#$(,048=>Ö-Ø1Í5Û9;ĩÛ#$(,048=>;ĩÍ#$(,0489=>;ĩØ#$(,04589=>;ĩÖ#$(,014589=>;øÒ&(*+.0Î,×/37<@Aæ26:?BCÓ4Ù8;ĮÚ&(+/37<@AË*.Ü0ã26:?BC;øÎ&(+,/37<@AÜ0Ó4Ù8;İÜ&(+,/37<@A;İÓ&(+,/037<@A;İÙ&(+,/0347<@A;üÌ!#$%&()+,-/034;ħÐ!%&+/37â*.26:<?@ABC;ýÑ#$(),-01;ĮÒ!#$%),48>×-1=Þ59;ÿÞ579<=@A;āß.12569:;đÕ!#$%&()+,-1;Ąæ26:?BC;ćã269:>?BC;Ēà!#$%&()+,/0á-347<@A;Ďà!#$%&()+,/0'), (0, 1, 64, 'ĂÉ!#$%&*,-./Ï()1ã08Ê4567Ð9Ë=>?@æAÑBÚEFÌGHåIÒJàMUVYâNÍOP×QÓRÎWXÔZ;ĢÉ+3<DLT]^Ú2:èCKSê[_`abcd;ģæ()0189BÚCKS[cdåJRZëNÉ_`ab;ĤÊ!#$%&*+,-./3<DLT]^_`ab;ĤË!#$%&*+,-./34567<DLT]^_`ab;ùì()0189ABÚ2:=CEFKS[cdåIJRZàMUVYóNÍOP×QÎWX;ú×()0189ABIJQRZÚ2:=CEFKS[cdàMUVYóNÎWX;ûÚ+,234:<=>CDEFKLST[]^cd;üã028:Ð49è5>CEKSí6=ê7[_`abcdÑ?Bé@òAIâFGHNÒJÞMUVÙOPWXÓQRÔYZ;ĪÏ02:Ð68é7ð=ÑAÒIß[_`abcd;īè4=FMNUVé6?GHIJOPQRWXYZß89AB;Ĭé89ABè[abcdÏ_`;ĭÏ6789?@AGHIOPQWXYèBJRZ;ýð=>Ñ?ABÝ@KS[abcdÙEOPWXâFGHNÒIJÞMUVÓQRÔYZ;ýÝ=>?@EFGHJKRSZ[abcd;þä+,3ð4=>ÙEOPSWX[cdâFGHNÒIJÞMUVÓQRÔYZ;þÙEFGHIMNOPQSUVWXZ[cd;ÿä+,-.3ð45<=>?@DâFGHNOPÞMUVWXÓQRÔYZ;ÿâFGHMNOPQRUVWXYZ;Āä+,-.3ð456<=>?@DÞEFMNOUVWXÔYZ;Āð+,3456<=>?@D;āä+,-.3456<DLT]^Þ=>EFGMNOPUVWX;ķä=Ô>EFGMNOPUVWX;Ăç#$%&(),4=EMUVWXYÜ-./0Ø5678>?ABñ@áFGHINOPQÖJRïZ;Ĺï#$%&(),4=EMUVWXY;ĹÖ#$%&(),4=EMUVWXYZ;Ĺî#$%&(),4=EJMRUVWXYZñFØGHNOPÕIQ;ĂÛ#$%&,4=EMUVWXÜ-./05678ñ>?@AFGHN;ĽÛ-.5Õ/0678;ľÛ>FNÕ?@AGH;ăá6789:>?@ABCFGHINOPQ;č×!#$%&()*/01789@ABHIJPQRZó+,-.3456<?DGLNO;ąî#$%&(),-./014=EJMRUVWXYZ;čó()+,-.034568<?ADGIJLNO;Đê+,-./37<CDKLT[]^_`abcdí456=EMSUòAGIJORVWXYZ;Ēì()+,01389<ABDLT]^;Ęæ!#$%&()*/01789@ABJPQRXYZ;ėí456=>?@AEFGHIMSU'), (0, 2, 96, 'ĂÉ!#$%&()*+.01234567IUÏ,-89Ê=?@ABCDô>JéEQ^ÐFËKLMNOPÑRáVWXÙYZÌ[]Ò_æbnvÜcopqrsídefgÍhi×jÓkÎtuÔw;ĢÉ/<HTamyzì:GSë`lx{|}~¡¢£¤¥¦;ģ×,-89Ê>îFRËJíVWXÌYZé_kw;öëPQ]^_`ijklstuvwx{|}~¡¢£¤¥¦;ĤÊ!#$%&()*+.1234567ì/0<HT`almxyz{|}~¡¢£¤¥¦ËIÜU;÷ß9:FGRS[]^_`hijkltuvwx{|}~¡¢£¤¥¦;ĦË!#$%&()*+.567=>?@ABCDì1234×EFQR^_kwÜVdeÌWXÍfïg;ĨÌ!#$%&()*+.567=>?@ABCDJKLMNOPÜI;ĩÌ,-8EIQUV^bcdefghijnopqì9FR_krstuvw;ú×,-89EFQR^_jkwï/0<HTagmyzÜ:GIJSUVWX`cdelopqrsx¥¦æbnvÎtu;ûÜ/0:<=GHIJKSTUVWX`acdefklopqrswx¥¦;üÐ=?@ABCEFô>JKåDâLÑMQRÙNOPYZfqrÛS`lx{|}~¡¢£¤¥¦áVWX[]cÒ^_èbnoÞdipstuãeghÓjkÔvw;ĭÏ=bnpô?@ABCLMVWXcdåEFNOPQRYZ[]^_fghijkrstuvwÛeoq;ĮôDEFNOPQRYZ[]^_jkÛfghirstuvw;įÏ>?@ABCDEFJKLMNOWXYZ[dÛPQRV]^_cjk;ýÙIJNOPUYZfqrÑKMQRâLáVWX[]cÒ^_èbnoÞdipstuãeghlÓjkÔvwäx}~¡¢£¤¥¦;ýâLMNOPQRXYZ[]^_efghijkqrstuvw;ıÑ!#$%&()*+,-.56789:>?@ABCDEFGLS`ä/01234<HTamyz{|Ý=;þÙIJNOPUVWYZcdfopqrvwx¡¢£¤¥¦ãX[]^eghijl;ĳÒ!#$%&()*+,-.789:@BDEFGLMNOQRS`lä56CPÝ>Að?IJKUáYZÞefgqrÓh;ĵä=IUbnÒ>?AJKádefghijkopqrstuvw;ĀÝ/0123456<=>ABCHTamyz{|}~¡¢ð?@IJKLUVWXèbcnoÞdefgipqrstuÔvw;ķÞ/01234<=>Ó56ABCHTamvwyz{|}~¡¢ðbcno;āÝ/0123456<=>?@ABCHIJKLTamyz{|}~¡¢èUVWXYbcdefgnopqrstu;ĹÝUVWbcdnoÔXYefgpqrstu;ąÕ!./9:<EGHST`ajlmxyz{|}~¡¢£¤¥¦ê123>?@Ú45678ABCDçFR_kàJKLMNOPQòY^fñZ[]ghi;Ļç#$%&()*+,-0=IUbnopqrstuvwàVWòXZ[]egÖcdhi;ļÖ#$%&()*+0=IUbefgnopqrstuÕ,-FR]^_kvwàXYZ[;ĽÖ12>?Õ345678@ABCD;ľÖJKVWÕLMNOPQXYZ[;Ĝ×!#$%&()*+,-.789DEFPQR]^_ijkwæ>IJUVWX`bcdeflnopqrstuvx~¡¢£¤¥¦;ąñ9:ABCDEFGMNOPQRSYZ[]^_`fghijkl;ćê123>?@JV^_jkvw;ċð?@ABIJKLMNOUVWXYZbcno;Ķá!#$%&()*+,-.9:?@ABFGJKLMNORS^_`lä78>DEQ;ŀæ!#$%&()*+,-.78DEPQR]^_ijkwï9F;ĔòXYZ[]^efghij;Ėî/0123456<=CFHIORTUabmnoxyz{|}~¡¢£¤¥¦ó>?@ABíJKLMNPVWXYZ]cdefghi;Ňí/0<=HITUabmyz{|}~¡¢£¤ó123456COnoéFRx¥¦;ňó/0<=HIJLMPTUV]abcmyz{|}~¡¢éKNWXYZdefghi£¤'), (2, 0, 32, 'õÉ!Ê#Ë$Ì%Í&Î(Ï)*+;ĢÐ,-.Ñ/Ò0Ó1Ô2;õÉ!Õ#Ö$%×&Ø(Ù)Ú*;ĢÛ()È*+;ģÈ12;ĤÈ()*;ĥ;ĢÜ)Ý*È+;ĩ;ĤÞ$%&ß()*+;ĤÈ*;Ħà/01;õÉ!Ê#Ë$á%;ģ;īâ()*+,-;ģÈ2;Ĥ;Ĥã&()*+,-./;ĦÈ0;ħØ(;õÉ!Ê#;ī;ĭ;ĥä&å(È);Ĺ;ĩÈ*;ĳ;Į;ĹÈ(;İ'), (2, 1, 64, 'õÉ!Ê#$%&Ë(;ĢÌ);ģÍ*;ĤÎ+;ĥÏ,;ĦÐ-./0;ĢÑ(Ò)*Ó+Ô,Õ-.;ĨÖ+×,-./;ĨÖ+Ø,Ù-È.;ĪÚ-Û.;īÜ.Ý/01;ĬÞ/0ß123456;Ģà#$%&()*+,-./á012â34ã5ä678å9:æ<=>?;Įç5È6789:<=>?;Ħè-;įã5é6;Ī;ħ;Į;ıä678;ĩ;īÜ.Þ/0;ĨÈ,-.;İê./01;į;ī;ĢÑ(ë)*;ĭ;ĥì,;Ĥí+;įÈ012345;Ĩ;ĸÔ,;ļî+,-;Ŀ;ľ;Ń;ı;įÈ345;Ĭ;ĵå9:;ļ;Ĺ'), (2, 2, 96, 'õÉ!Ê#$%&()*+Ë,Ì-./0123456789:<;ĢÍ-Î./0123456789:<=>?@ABCD;õÉ!Ê#$%&()*+Ë,Í-Ï.;ĤÐ/Ñ01234;ĤÐ/Ò0;ĦÓ12;ĢÔ,-.Õ/0Ö123456×789:<=>?@ABC;ĢÔ,-.Ø/Ù0123456789:<;ĤÔ,-.Ø/Ú0Û1;ĪÜ1Ý2;īÞ2ß3;Ĭà34á56789:<;Ģâ#$%&()*+,-./0123456ã789:ä<=å>?æ@ABCD;Į;Ħç1;Įè789È:<=>?@ABCD;Ī;Įé>?@ABÈCD;Ĩ;ħ;ĭ;Ĭê456789:<;ģ;ĮÈ@ABCD;īë3;ĩ;Ī;ĺ;ĪÕ/0È1;İì2345;Ĺí<=>È?;Ĭà34;Ĥî.ï/ð0123456;ĳ;Ģ;ĥ;Ĥî.ï/;Ĥî.;Ŀ;ķ;ı;ŀ;ł;ľÖ123456')]],
-		[2, [(1, 0, 64, 'öÊIJËMNÌQRÍUVÎYZÏ^_;÷Ð!#$%&*+./2367<=ËMNÌQRÍUVÎYZÏ^_;øÐ!#$%&*+./2367<=ÌQRÍUVÎYZÏ^_;ùÐ!#$%&*+./2367<=ÍUVÎYZÏ^_;úÐ!#$%&*+./2367<=ÎYZÏ^_;ûÐ!#$%&*+./2367<=Ï^_;ħÎ^_'), (1, 1, 128, 'öÔ!#$%&()*+23<£«´¼ÄÅÓ,4=>DEFLMNTUVWXYÕ-5Ñ:CKÊrsËz{Ì¤¥Í¬®Îµ¶Ï½¾;÷Ô!#$%&()*+23<£«´¼ÄÅÓ,4=>DEFLMNTUVWXYÕ-5Ñ:CKËz{Ì¤¥Í¬®Îµ¶Ï½¾;ģÓ-5:Cz{¤¥¬®µÊK¶½¾;øÑ!#$%&()*+23:<CDKLTUVWXYÕ,-45=>FNÒEMÌ¤¥Í¬®Îµ¶Ï½¾;ùÑ!#$%&()*+23:<CDKLTUVWXYÕ,-45=>FNÒEMÍ¬®Îµ¶Ï½¾;ĦÌ,-45=>EFMN¬®µ¶½¾;úÐ!#$%&()*+23<DLTUVWXYÕ,-45=>FNÒ:CEKMÎµ¶Ï½¾;ûÐ!#$%&()*+23<DLTUVWXYÕ,-45=>FNÒ:CEKMÏ½¾;ĩÐ,-4=EMÎ5:>CFKN½¾;üÒ!#$%&()*+23:<CDEKLMTUVWXYÕ,-45=>FN;ÿÕ,-./4567=>?@FGHNOPQR;ĀÔ!#$%&()*+./0123<IJQR£¦«¯´·¼¿ÄÅÆÇ'), (1, 2, 128, 'öÏ&()*/2:@hipx¢ª³´»¼Ö7CHIKPQSXY[muy£«Þo¥×vw~¨±¹ÐzÊ{Ó}§°¸ÀÁÂÃÄÅÛ¡Õ¤¬®µ¶½¾Ô©²Üº;öÊvwxy{ÐzÓ}§°¸ÀÁÂÃÄÅË~¡£¤¥Ñ¢»Ì¨©ª«¬Ù®³´µ¶¼½¾Í±²Î¹º;ģÐvwxy{~¡¢£¤¥¨©ª«¬®±²³´µ¶¹º»¼½¾;öÓ}~¡§¨©°±²¸¹ºÀÁÂÃÄÅ;÷Ò&()*/27:@CHKPXYË~¡£¤¥Ñ¢§°¸»ÀÁÌ¨©ª«¬Ù®³´µ¶¼½¾Í±²Î¹º;÷Ñ¡¢£¤§©ª«¬°²³´µ¸º»¼½ÀÁ;øÒ&()*/27:@CHKPXYØ0189ABIJQRSZ[cdklst|¦¯·¿ÆÇÌ¨©ª«¬Ù®³´µ¶»¼½¾Í±²Î¹º;øÙ¨©ª«¬®±²³´µ¶¹º»¼½¾;ùÒ&()*/27:@CHKPXYØ0189ABIJQRSZ[cdklqrst|¦¯·¿ÆÇÍ±²³´µ¶Î¹º»¼½¾;úÒ&()*/27:@CHKPXYØ0189ABIJQRSZ[cdklqrst|¦¯·¿ÆÇÎ¹º»¼½¾;īØ&()*/27:@CHKPXY»¼¾Í¹º½;ûÒ&()*/012789:@ABCHIJKPQSXYZ[cdklqrst|¦¯·¿ÆÇ;üÖ0179ABCHIJKPQRSXY[bdjlmqrtuy|}£¦§«¯°·¸¿ÀÁÂÃÄÅÆÇÜZcksºÞfgno{¥×vw~¨±¹Õz¤¬®µ¶½¾Û¡Ô©²;ĮÔfgnovw~¡¨±¹Õ{¥;üÜ9BJRZcksºÔfgnovw~¡¨©±²¹Õmuz{}¤¥§¬®°µ¶¸½¾ÀÁ;İÏ9Bfgnovw~¡¨©±²¹ºÕJRZcks;āÜ&(/01789@ABHIJPQRSXYZ[bcdjklmqrstuy|}£¦§«¯°´·¸º»¼¿ÀÁÂÃÄÅÆÇß)*2:CK;āß&()*/012789:@ABCHJKPSXY[bdjlt|¦¯·¿ÆÇ;ăÝfgnovwz{~¡¤¥¨©¬®±²³´µ¶¹º»¼½¾;ĄÛ&()*/012789:@ABCHIJKPQRSXY[bdjlqrty|¡¢£¦¯°·¸¿ÀÁÂÃÄÅÆÇÞZcfgknosz{¤¥;ĵ×Zcfgknosz{¤¥;ĄÚ&()*/012789:@ABCHIJKPQRSXY[bdjlqrty|£¦¯·¿ÄÅÆÇ'), (3, 0, 64, 'õÉ!#$;ĢÊ%;ģË&;ĤÌ(;ĥÍ);ĦÎ*Ï+,-./012;ĦÎ*;ħ'), (3, 1, 96, 'õÉ!#$%&();ĢÊ*Ë+,-.;ĢÊ*Ì+;ĤÍ,Î-./012;ĤÍ,Ï-;ĦÐ.Ñ/0123456;ħÒ/012345678;ħ;ĥ;ĨÓ9:<=;ģÔ/0123456;Ĭ;ī'), (3, 2, 96, 'õÉ!Ê#$%&()*Ë+,-.Ì/0123456789:<=>?@ABCDEFGHIJKLMNOPQRSTUVWX;õÉ!Ê#$%&()*Í+Î,-./;ģÏ,Ð-È./;ĤÑ-;ĥÒ.Ó/01234;ĦÔ/0123456;ģÕ#$%&Ö()×*Ø+,-./012;ĤË+,-.;ģ;ħ;Ģ;ĨÙ+Ú,-./0123456789:<=>?@A;Ĩ;ĨÛ*+,-./0123456789:<=>?@ABCDEFGHIJKLMNOPQRST;ĨÜ(Ý)*Þ+,-./012;Ħ;Ĥ;İ;õÉ!Õ#$%&Ü(Ý)*;ĴÖ()×*Ù+;į;ĴÈ)*;ĭ'), (4, 0, 32, 'öË#$)-159>Ò(Ê*.26:?BCÕ,à0Ì4Ð8â='), (4, 1, 64, 'ĂÉ!#$%&*,-./Ï()1ã08Ê4567Ð9Ë=>?@æAÑBÚEFÌGHåIÒJàMUVYâNÍOP×QÓRÎWXÔZ'), (4, 2, 96, 'ĂÉ!#$%&()*+.01234567IUÏ,-89Ê=?@ABCDô>JéEQ^ÐFËKLMNOPÑRáVWXÙYZÌ[]Ò_æbnvÜcopqrsídefgÍhi×jÓkÎtuÔw'), (5, 0, 64, 'õÉEFÊIJËMNÌQRÍUVÎYZÏ^_'), (5, 1, 128, 'õÉjkÊrsËz{Ì¤¥Í¬®Îµ¶Ï½¾'), (5, 2, 128, 'õÉfgnÏhpx¢ª³»Þo×vw~¨±¹Û¡Ô©²Üº')]],
+	tasks = [
+	 [2, [(0, 0, 32, 'öË#$)-159>Ò(Ê*.26:?BCÕ,à0Ì4Ð8â=;ĢÝ#$()-å159>;ģÕ#$()á-;Ĥà#$(),;ĢÌ#$(),-0Ï159Ð>;ĦÑ#$(),-01Ð459;öÊ*.26:?BCÖ-Ø1Í5Û9Ô>;÷Ô#$(,048=>Ö-Ø1Í5Û9;ĩÛ#$(,048=>;ĩÍ#$(,0489=>;ĩØ#$(,04589=>;ĩÖ#$(,014589=>;øÒ&(*+.0Î,×/37<@Aæ26:?BCÓ4Ù8;ĮÚ&(+/37<@AË*.Ü0ã26:?BC;øÎ&(+,/37<@AÜ0Ó4Ù8;İÜ&(+,/37<@A;İÓ&(+,/037<@A;İÙ&(+,/0347<@A;üÌ!#$%&()+,-/034;ħÐ!%&+/37â*.26:<?@ABC;ýÑ#$(),-01;ĮÒ!#$%),48>×-1=Þ59;ÿÞ579<=@A;āß.12569:;đÕ!#$%&()+,-1;Ąæ26:?BC;ćã269:>?BC;Ēà!#$%&()+,/0á-347<@A;Ďà!#$%&()+,/0'), (0, 1, 64, 'ĂÉ!#$%&*,-./Ï()1ã08Ê4567Ð9Ë=>?@æAÑBÚEFÌGHåIÒJàMUVYâNÍOP×QÓRÎWXÔZ;ĢÉ+3<DLT]^Ú2:èCKSê[_`abcd;ģæ()0189BÚCKS[cdåJRZëNÉ_`ab;ĤÊ!#$%&*+,-./3<DLT]^_`ab;ĤË!#$%&*+,-./34567<DLT]^_`ab;ùì()0189ABÚ2:=CEFKS[cdåIJRZàMUVYóNÍOP×QÎWX;ú×()0189ABIJQRZÚ2:=CEFKS[cdàMUVYóNÎWX;ûÚ+,234:<=>CDEFKLST[]^cd;üã028:Ð49è5>CEKSí6=ê7[_`abcdÑ?Bé@òAIâFGHNÒJÞMUVÙOPWXÓQRÔYZ;ĪÏ02:Ð68é7ð=ÑAÒIß[_`abcd;īè4=FMNUVé6?GHIJOPQRWXYZß89AB;Ĭé89ABè[abcdÏ_`;ĭÏ6789?@AGHIOPQWXYèBJRZ;ýð=>Ñ?ABÝ@KS[abcdÙEOPWXâFGHNÒIJÞMUVÓQRÔYZ;ýÝ=>?@EFGHJKRSZ[abcd;þä+,3ð4=>ÙEOPSWX[cdâFGHNÒIJÞMUVÓQRÔYZ;þÙEFGHIMNOPQSUVWXZ[cd;ÿä+,-.3ð45<=>?@DâFGHNOPÞMUVWXÓQRÔYZ;ÿâFGHMNOPQRUVWXYZ;Āä+,-.3ð456<=>?@DÞEFMNOUVWXÔYZ;Āð+,3456<=>?@D;āä+,-.3456<DLT]^Þ=>EFGMNOPUVWX;ķä=Ô>EFGMNOPUVWX;Ăç#$%&(),4=EMUVWXYÜ-./0Ø5678>?ABñ@áFGHINOPQÖJRïZ;Ĺï#$%&(),4=EMUVWXY;ĹÖ#$%&(),4=EMUVWXYZ;Ĺî#$%&(),4=EJMRUVWXYZñFØGHNOPÕIQ;ĂÛ#$%&,4=EMUVWXÜ-./05678ñ>?@AFGHN;ĽÛ-.5Õ/0678;ľÛ>FNÕ?@AGH;ăá6789:>?@ABCFGHINOPQ;č×!#$%&()*/01789@ABHIJPQRZó+,-.3456<?DGLNO;ąî#$%&(),-./014=EJMRUVWXYZ;čó()+,-.034568<?ADGIJLNO;Đê+,-./37<CDKLT[]^_`abcdí456=EMSUòAGIJORVWXYZ;Ēì()+,01389<ABDLT]^;Ęæ!#$%&()*/01789@ABJPQRXYZ;ėí456=>?@AEFGHIMSU'), (0, 2, 96, 'ĂÉ!#$%&()*+.01234567IUÏ,-89Ê=?@ABCDô>JéEQ^ÐFËKLMNOPÑRáVWXÙYZÌ[]Ò_æbnvÜcopqrsídefgÍhi×jÓkÎtuÔw;ĢÉ/<HTamyzì:GSë`lx{|}~¡¢£¤¥¦;ģ×,-89Ê>îFRËJíVWXÌYZé_kw;öëPQ]^_`ijklstuvwx{|}~¡¢£¤¥¦;ĤÊ!#$%&()*+.1234567ì/0<HT`almxyz{|}~¡¢£¤¥¦ËIÜU;÷ß9:FGRS[]^_`hijkltuvwx{|}~¡¢£¤¥¦;ĦË!#$%&()*+.567=>?@ABCDì1234×EFQR^_kwÜVdeÌWXÍfïg;ĨÌ!#$%&()*+.567=>?@ABCDJKLMNOPÜI;ĩÌ,-8EIQUV^bcdefghijnopqì9FR_krstuvw;ú×,-89EFQR^_jkwï/0<HTagmyzÜ:GIJSUVWX`cdelopqrsx¥¦æbnvÎtu;ûÜ/0:<=GHIJKSTUVWX`acdefklopqrswx¥¦;üÐ=?@ABCEFô>JKåDâLÑMQRÙNOPYZfqrÛS`lx{|}~¡¢£¤¥¦áVWX[]cÒ^_èbnoÞdipstuãeghÓjkÔvw;ĭÏ=bnpô?@ABCLMVWXcdåEFNOPQRYZ[]^_fghijkrstuvwÛeoq;ĮôDEFNOPQRYZ[]^_jkÛfghirstuvw;įÏ>?@ABCDEFJKLMNOWXYZ[dÛPQRV]^_cjk;ýÙIJNOPUYZfqrÑKMQRâLáVWX[]cÒ^_èbnoÞdipstuãeghlÓjkÔvwäx}~¡¢£¤¥¦;ýâLMNOPQRXYZ[]^_efghijkqrstuvw;ıÑ!#$%&()*+,-.56789:>?@ABCDEFGLS`ä/01234<HTamyz{|Ý=;þÙIJNOPUVWYZcdfopqrvwx¡¢£¤¥¦ãX[]^eghijl;ĳÒ!#$%&()*+,-.789:@BDEFGLMNOQRS`lä56CPÝ>Að?IJKUáYZÞefgqrÓh;ĵä=IUbnÒ>?AJKádefghijkopqrstuvw;ĀÝ/0123456<=>ABCHTamyz{|}~¡¢ð?@IJKLUVWXèbcnoÞdefgipqrstuÔvw;ķÞ/01234<=>Ó56ABCHTamvwyz{|}~¡¢ðbcno;āÝ/0123456<=>?@ABCHIJKLTamyz{|}~¡¢èUVWXYbcdefgnopqrstu;ĹÝUVWbcdnoÔXYefgpqrstu;ąÕ!./9:<EGHST`ajlmxyz{|}~¡¢£¤¥¦ê123>?@Ú45678ABCDçFR_kàJKLMNOPQòY^fñZ[]ghi;Ļç#$%&()*+,-0=IUbnopqrstuvwàVWòXZ[]egÖcdhi;ļÖ#$%&()*+0=IUbefgnopqrstuÕ,-FR]^_kvwàXYZ[;ĽÖ12>?Õ345678@ABCD;ľÖJKVWÕLMNOPQXYZ[;Ĝ×!#$%&()*+,-.789DEFPQR]^_ijkwæ>IJUVWX`bcdeflnopqrstuvx~¡¢£¤¥¦;ąñ9:ABCDEFGMNOPQRSYZ[]^_`fghijkl;ćê123>?@JV^_jkvw;ċð?@ABIJKLMNOUVWXYZbcno;Ķá!#$%&()*+,-.9:?@ABFGJKLMNORS^_`lä78>DEQ;ŀæ!#$%&()*+,-.78DEPQR]^_ijkwï9F;ĔòXYZ[]^efghij;Ėî/0123456<=CFHIORTUabmnoxyz{|}~¡¢£¤¥¦ó>?@ABíJKLMNPVWXYZ]cdefghi;Ňí/0<=HITUabmyz{|}~¡¢£¤ó123456COnoéFRx¥¦;ňó/0<=HIJLMPTUV]abcmyz{|}~¡¢éKNWXYZdefghi£¤'), (2, 0, 32, 'õÉ!Ê#Ë$Ì%Í&Î(Ï)*+;ĢÐ,-.Ñ/Ò0Ó1Ô2;õÉ!Õ#Ö$%×&Ø(Ù)Ú*;ĢÛ()È*+;ģÈ12;ĤÈ()*;ĥ;ĢÜ)Ý*È+;ĩ;ĤÞ$%&ß()*+;ĤÈ*;Ħà/01;õÉ!Ê#Ë$á%;ģ;īâ()*+,-;ģÈ2;Ĥ;Ĥã&()*+,-./;ĦÈ0;ħØ(;õÉ!Ê#;ī;ĭ;ĥä&å(È);Ĺ;ĩÈ*;ĳ;Į;ĹÈ(;İ'), (2, 1, 64, 'õÉ!Ê#$%&Ë(;ĢÌ);ģÍ*;ĤÎ+;ĥÏ,;ĦÐ-./0;ĢÑ(Ò)*Ó+Ô,Õ-.;ĨÖ+×,-./;ĨÖ+Ø,Ù-È.;ĪÚ-Û.;īÜ.Ý/01;ĬÞ/0ß123456;Ģà#$%&()*+,-./á012â34ã5ä678å9:æ<=>?;Įç5È6789:<=>?;Ħè-;įã5é6;Ī;ħ;Į;ıä678;ĩ;īÜ.Þ/0;ĨÈ,-.;İê./01;į;ī;ĢÑ(ë)*;ĭ;ĥì,;Ĥí+;įÈ012345;Ĩ;ĸÔ,;ļî+,-;Ŀ;ľ;Ń;ı;įÈ345;Ĭ;ĵå9:;ļ;Ĺ'), (2, 2, 96, 'õÉ!Ê#$%&()*+Ë,Ì-./0123456789:<;ĢÍ-Î./0123456789:<=>?@ABCD;õÉ!Ê#$%&()*+Ë,Í-Ï.;ĤÐ/Ñ01234;ĤÐ/Ò0;ĦÓ12;ĢÔ,-.Õ/0Ö123456×789:<=>?@ABC;ĢÔ,-.Ø/Ù0123456789:<;ĤÔ,-.Ø/Ú0Û1;ĪÜ1Ý2;īÞ2ß3;Ĭà34á56789:<;Ģâ#$%&()*+,-./0123456ã789:ä<=å>?æ@ABCD;Į;Ħç1;Įè789È:<=>?@ABCD;Ī;Įé>?@ABÈCD;Ĩ;ħ;ĭ;Ĭê456789:<;ģ;ĮÈ@ABCD;īë3;ĩ;Ī;ĺ;ĪÕ/0È1;İì2345;Ĺí<=>È?;Ĭà34;Ĥî.ï/ð0123456;ĳ;Ģ;ĥ;Ĥî.ï/;Ĥî.;Ŀ;ķ;ı;ŀ;ł;ľÖ123456')]],
+	 [2, [(1, 0, 64, 'öÊIJËMNÌQRÍUVÎYZÏ^_;÷Ð!#$%&*+./2367<=ËMNÌQRÍUVÎYZÏ^_;øÐ!#$%&*+./2367<=ÌQRÍUVÎYZÏ^_;ùÐ!#$%&*+./2367<=ÍUVÎYZÏ^_;úÐ!#$%&*+./2367<=ÎYZÏ^_;ûÐ!#$%&*+./2367<=Ï^_;ħÎ^_'), (1, 1, 128, 'öÔ!#$%&()*+23<£«´¼ÄÅÓ,4=>DEFLMNTUVWXYÕ-5Ñ:CKÊrsËz{Ì¤¥Í¬®Îµ¶Ï½¾;÷Ô!#$%&()*+23<£«´¼ÄÅÓ,4=>DEFLMNTUVWXYÕ-5Ñ:CKËz{Ì¤¥Í¬®Îµ¶Ï½¾;ģÓ-5:Cz{¤¥¬®µÊK¶½¾;øÑ!#$%&()*+23:<CDKLTUVWXYÕ,-45=>FNÒEMÌ¤¥Í¬®Îµ¶Ï½¾;ùÑ!#$%&()*+23:<CDKLTUVWXYÕ,-45=>FNÒEMÍ¬®Îµ¶Ï½¾;ĦÌ,-45=>EFMN¬®µ¶½¾;úÐ!#$%&()*+23<DLTUVWXYÕ,-45=>FNÒ:CEKMÎµ¶Ï½¾;ûÐ!#$%&()*+23<DLTUVWXYÕ,-45=>FNÒ:CEKMÏ½¾;ĩÐ,-4=EMÎ5:>CFKN½¾;üÒ!#$%&()*+23:<CDEKLMTUVWXYÕ,-45=>FN;ÿÕ,-./4567=>?@FGHNOPQR;ĀÔ!#$%&()*+./0123<IJQR£¦«¯´·¼¿ÄÅÆÇ'), (1, 2, 128, 'öÏ&()*/2:@hipx¢ª³´»¼Ö7CHIKPQSXY[muy£«Þo¥×vw~¨±¹ÐzÊ{Ó}§°¸ÀÁÂÃÄÅÛ¡Õ¤¬®µ¶½¾Ô©²Üº;öÊvwxy{ÐzÓ}§°¸ÀÁÂÃÄÅË~¡£¤¥Ñ¢»Ì¨©ª«¬Ù®³´µ¶¼½¾Í±²Î¹º;ģÐvwxy{~¡¢£¤¥¨©ª«¬®±²³´µ¶¹º»¼½¾;öÓ}~¡§¨©°±²¸¹ºÀÁÂÃÄÅ;÷Ò&()*/27:@CHKPXYË~¡£¤¥Ñ¢§°¸»ÀÁÌ¨©ª«¬Ù®³´µ¶¼½¾Í±²Î¹º;÷Ñ¡¢£¤§©ª«¬°²³´µ¸º»¼½ÀÁ;øÒ&()*/27:@CHKPXYØ0189ABIJQRSZ[cdklst|¦¯·¿ÆÇÌ¨©ª«¬Ù®³´µ¶»¼½¾Í±²Î¹º;øÙ¨©ª«¬®±²³´µ¶¹º»¼½¾;ùÒ&()*/27:@CHKPXYØ0189ABIJQRSZ[cdklqrst|¦¯·¿ÆÇÍ±²³´µ¶Î¹º»¼½¾;úÒ&()*/27:@CHKPXYØ0189ABIJQRSZ[cdklqrst|¦¯·¿ÆÇÎ¹º»¼½¾;īØ&()*/27:@CHKPXY»¼¾Í¹º½;ûÒ&()*/012789:@ABCHIJKPQSXYZ[cdklqrst|¦¯·¿ÆÇ;üÖ0179ABCHIJKPQRSXY[bdjlmqrtuy|}£¦§«¯°·¸¿ÀÁÂÃÄÅÆÇÜZcksºÞfgno{¥×vw~¨±¹Õz¤¬®µ¶½¾Û¡Ô©²;ĮÔfgnovw~¡¨±¹Õ{¥;üÜ9BJRZcksºÔfgnovw~¡¨©±²¹Õmuz{}¤¥§¬®°µ¶¸½¾ÀÁ;İÏ9Bfgnovw~¡¨©±²¹ºÕJRZcks;āÜ&(/01789@ABHIJPQRSXYZ[bcdjklmqrstuy|}£¦§«¯°´·¸º»¼¿ÀÁÂÃÄÅÆÇß)*2:CK;āß&()*/012789:@ABCHJKPSXY[bdjlt|¦¯·¿ÆÇ;ăÝfgnovwz{~¡¤¥¨©¬®±²³´µ¶¹º»¼½¾;ĄÛ&()*/012789:@ABCHIJKPQRSXY[bdjlqrty|¡¢£¦¯°·¸¿ÀÁÂÃÄÅÆÇÞZcfgknosz{¤¥;ĵ×Zcfgknosz{¤¥;ĄÚ&()*/012789:@ABCHIJKPQRSXY[bdjlqrty|£¦¯·¿ÄÅÆÇ'), (3, 0, 64, 'õÉ!#$;ĢÊ%;ģË&;ĤÌ(;ĥÍ);ĦÎ*Ï+,-./012;ĦÎ*;ħ'), (3, 1, 96, 'õÉ!#$%&();ĢÊ*Ë+,-.;ĢÊ*Ì+;ĤÍ,Î-./012;ĤÍ,Ï-;ĦÐ.Ñ/0123456;ħÒ/012345678;ħ;ĥ;ĨÓ9:<=;ģÔ/0123456;Ĭ;ī'), (3, 2, 96, 'õÉ!Ê#$%&()*Ë+,-.Ì/0123456789:<=>?@ABCDEFGHIJKLMNOPQRSTUVWX;õÉ!Ê#$%&()*Í+Î,-./;ģÏ,Ð-È./;ĤÑ-;ĥÒ.Ó/01234;ĦÔ/0123456;ģÕ#$%&Ö()×*Ø+,-./012;ĤË+,-.;ģ;ħ;Ģ;ĨÙ+Ú,-./0123456789:<=>?@A;Ĩ;ĨÛ*+,-./0123456789:<=>?@ABCDEFGHIJKLMNOPQRST;ĨÜ(Ý)*Þ+,-./012;Ħ;Ĥ;İ;õÉ!Õ#$%&Ü(Ý)*;ĴÖ()×*Ù+;į;ĴÈ)*;ĭ'), (4, 0, 32, 'öË#$)-159>Ò(Ê*.26:?BCÕ,à0Ì4Ð8â='), (4, 1, 64, 'ĂÉ!#$%&*,-./Ï()1ã08Ê4567Ð9Ë=>?@æAÑBÚEFÌGHåIÒJàMUVYâNÍOP×QÓRÎWXÔZ'), (4, 2, 96, 'ĂÉ!#$%&()*+.01234567IUÏ,-89Ê=?@ABCDô>JéEQ^ÐFËKLMNOPÑRáVWXÙYZÌ[]Ò_æbnvÜcopqrsídefgÍhi×jÓkÎtuÔw'), (5, 0, 64, 'õÉEFÊIJËMNÌQRÍUVÎYZÏ^_'), (5, 1, 128, 'õÉjkÊrsËz{Ì¤¥Í¬®Îµ¶Ï½¾'), (5, 2, 128, 'õÉfgnÏhpx¢ª³»Þo×vw~¨±¹Û¡Ô©²Üº')]],
 	]
-	row_mode_strings = (('EEEEEEENWWWWWWWNEEEEEEENWWWWWWW', 'EEEEEEENNNWWWWWWSEEEEESWWWWWWNN', 'NNEEEEEESWWWWWSEEEEEENNNWWWWWWW', 'EEEENWWWWNEEEEESSEENWNENWWWWWWW', 'EEEEEEENNNWWWSEESWWWWWWNEEENWWW', 'NNEESWSEEEEEENWWWWNEEEENWWWWWWW', 'EEEENWNEESSEENWNENWWWWWWSESWWNN', 'EEEEENWNEESSENNNWWWWWWSEESWWWNN', 'EEEEENWWWWWNEEEEEESSENNNWWWWWWW', 'NESENESENESEENWNENWWSWNWSWNWSWN', 'NNEEEESWWWSEEEEEENWWNEENWWWWWWW', 'EEEEEEENNNWSSWWWWWWNEEEEENWWWWW', 'EENWWNEEESSEEEENWWWNEEENWWWWWWW', 'EEEEEEENNNWWWWWSEEEESWWWWWWNENW', 'NESEEEEEENWWWWWNEEEEENWWWWWWSWN', 'EEEEEEENNNWWWWSEEESWWWWWWNEENWW', 'NNEEEEESWWWWSEEEEEENWNENWWWWWWW', 'NNESSEEEEEENWWWWWNEEEEENWWWWWWW', 'EEEEEEENNNWWSESWWWWWWNEEEENWWWW', 'NNEEESWWSEEEEEENWWWNEEENWWWWWWW', 'ENWNEESSEEEEENWWWWNEEEENWWWWWWW', 'NESENESEEEENWWWNEEENWWWWSWNWSWN', 'EEEEEEENNNWSSWNNWSSWNNWSSWWNENW', 'EEENWWWNEEEESSEEENWWNEENWWWWWWW', 'EEENWNEESSEEENWWNEENWWWWWWSSWNN', 'EEEEENESENNNWSWNWWWWSEEESWWWWNN', 'NNESSEEEEEENNNWSSWNNWWSESWWNNWW', 'EENESEEEENNNWSSWWNENWWSWNWSSWNN', 'EEENNEEESWWSEEENNNWWWWWWSESWWNN', 'NESEEEEEENNNWWWWSEEESWWWWNNWSWN'), ('NNNNESSSSEEEEEENWWWWWNEEEEENWWWWWNEEEEENWWWWWWWNEEEEEEENWWWWWWW', 'NNNNEESWSESWSEEEEEENWWWWNEEEENWWWWNEEEENWWWWWWWNEEEEEEENWWWWWWW', 'NNNNEEESWWSEESWWSEEEEEENWWWNEEENWWWNEEENWWWWWWWNEEEEEEENWWWWWWW', 'NNNNEEEESWWWSEEESWWWSEEEEEENWWNEENWWNEENWWWWWWWNEEEEEEENWWWWWWW', 'NNNNEEEEESWWWWSEEEESWWWWSEEEEEENWNENWNENWWWWWWWNEEEEEEENWWWWWWW', 'NNNNEEEEEESWWWWWSEEEEESWWWWWSEEEEEENNNNNWWWWWWWNEEEEEEENWWWWWWW', 'NNNNNNESSSSSSEEEEEENWWWWWNEEEEENWWWWWNEEEEENWWWWWNEEEEENWWWWWWW', 'NNNNNNEESWSESWSESWSEEEEEENWWWWNEEEENWWWWNEEEENWWWWNEEEENWWWWWWW', 'NNNNNNEEESWWSEESWWSEESWWSEEEEEENWWWNEEENWWWNEEENWWWNEEENWWWWWWW', 'NNNNNNEEEESWWWSEEESWWWSEEESWWWSEEEEEENWWNEENWWNEENWWNEENWWWWWWW', 'NNNNNNEEEEESWWWWSEEEESWWWWSEEEESWWWWSEEEEEENWNENWNENWNENWWWWWWW', 'NNNNNNEEEEEESWWWWWSEEEEESWWWWWSEEEEESWWWWWSEEEEEENNNNNNNWWWWWWW', 'EEEEEEENNNNNNNWWWWWWSEEEEESWWWWWSEEEEESWWWWWSEEEEESWWWWWWNNNNNN', 'EEEEEEENNNNNNNWWWSEESSSSSWWWWWWNNNNNESSSSEEEENNNWSSWWNENWNENWWW', 'NNNNEEEEENWWWWWNEEEEEESSSWWWWWSEEEEESWWWWWSEEEEEENNNNNNNWWWWWWW', 'EEEEEEENNNNNNNWWWWSSWSSSENNESSENNNWNEESSSSSWWWWWWNENWNENWNEENWW', 'NNNNNNEEESEESESWSESWWNNNWSSSWNNNNWSSSSSEEEEEENNNNNWNENWWSWNWWWW', 'NNNNEEEEEESWWSSWNNWWSESWSEEEEEENWWNEENNNNNWWWWWWSEEEEESWWWWWWNN', 'EEEEEEENNNNNNNWWWWWWSEEEEESSSSSWWWWWWNNNESSEEEENNNWWSESWWNNWWNN', 'EEEEEEENNNNNNNWWWWWWSSSSSENNNNESSSSENNNNEESWSESWSESWWWWWWNNNNNN', 'NNNNNNEESWSEEESWWWSEEESWWWSEEEEEENWWNEENNNNNWWWSEESSSWNNWWNNWWW', 'NNNNNNEEEEEESSSSSWNNNNWSSSSWNNNNWWSESWSESWSEEEEEENNNNNNNWWWWWWW', 'NNNNNNESENESSWWSSSSEEEEEENNNNNNNWSSSSSSWWWWNNESEENWNENWNENWWWWW', 'NNNNEEEEENESSSSWNNWSSWNNWWSESWSEEEEEENNNNNNNWSWNWWWWSEEESWWWWNN', 'EEEEEEENNNNNNNWWWSSSSSENNNNESSSSSWWWNNNNNNWSSSSSSWWNENWNENWNENW', 'NNNNNNEEEESSSSENNNNESSSSSWWWNNNNWWSESWSESWSEEEEEENNNNNNNWWWWWWW', 'NNNNNEENESENESSWWWWSEEEESWWWWSSENESENESEENWNENWNENWNENWWWWWWSWN', 'NNNNNNEEEEEESWWWWWSSSSSENNNNEEEESWWWSSSEEEENWWWNEEENNNNNWWWWWWW', 'NNNNEEEENNEESWSESWWWWWSEEEEESWWWWWSEEEEEENNNNNNNWWWWSSWNNWSSWNN', 'NNNNEEENWWWNEEEESSENNESSSWWWWWSSSENNESSENNESSEENWNENNNNNWWWWWWW', 'EEEEEEENNNNNWSSSSWWWWWWNNNNNESSSSENNNNESSSSEENWNENWNEEENWWWWWWW', 'NNNNNNESSSSEEEEESWWWWWSEEEEEENNNNNNNWWWWSEEESSSWNNWWSESWWNNNNWW', 'NNNNNNESSEEEENWWWNEEEESSSWWWWWSEEEEESWWWWWSEEEEEENNNNNNNWWWWWWW', 'NNNNNEESWSSSSEEEEEENNNNNNNWSSWSESWSESWWNWSWNNEENWNENENWWSWNWSWN', 'NNNNEEENESSEESWWWNWWSESWSEENESENESENNNNWWNEENNWSWNWSWNWWSESWWNN', 'NNNNEEEENWWWWNEEEEESSSWWWWSSSEEEEEENWWWWWNEEEEENWNENWNENWWWWWWW', 'NNNNNEESWSESWSSENESEEEENWWWNWNNNEESWSESEENWNENWNENWWSWNWSWNWSWN', 'EEEEEEENNNNNNNWWWWSEEESSSSSWWWWWWNNNNNESSSSENNESSEENWNENWWWNNWW', 'EEEEEEENNNNNNNWSSSSSSWWWWWWNNNNNESSSSENNNNESSSSEENWNENWNENWWWWW', 'NNNNNNEEEEESWWSSSSWNNNNWSSSSSEEENNNNESSSSEENWNENWNENWNENWWWWWWW', 'EEEEEEENNNNNNNWWWWWWSEESSSSENNNNEESWSESWSESWWWWWWNEENWWNEENWWNN', 'NNNNNEEEENEESWSESWWNWWWSEESEEESWWWWNWSSEEEEEENNNNNNNWWWWSWNWSWN', 'NNNNEEEEENESSSWNWWWWSEEESWWWSEEEENESENNNNNNNWSWNWSSWWWWNEEENWWW'), ('NNNNNNNNESSSSSSSSEEEEEENWWWWWNEEEEENWWWWWNEEEEENWWWWWNEEEEENWWWWWNEEEEENWWWWWWWNEEEEEEENWWWWWWW', 'NNNNNNNNEESWSESWSESWSESWSEEEEEENWWWWNEEEENWWWWNEEEENWWWWNEEEENWWWWNEEEENWWWWWWWNEEEEEEENWWWWWWW', 'NNNNNNNNEEESWWSEESWWSEESWWSEESWWSEEEEEENWWWNEEENWWWNEEENWWWNEEENWWWNEEENWWWWWWWNEEEEEEENWWWWWWW', 'NNNNNNNNEEEESWWWSEEESWWWSEEESWWWSEEESWWWSEEEEEENWWNEENWWNEENWWNEENWWNEENWWWWWWWNEEEEEEENWWWWWWW', 'NNNNNNNNEEEEESWWWWSEEEESWWWWSEEEESWWWWSEEEESWWWWSEEEEEENWNENWNENWNENWNENWWWWWWWNEEEEEEENWWWWWWW', 'NNNNNNNNEEEEEESWWWWWSEEEEESWWWWWSEEEEESWWWWWSEEEEESWWWWWSEEEEEENNNNNNNNNWWWWWWWNEEEEEEENWWWWWWW', 'NNNNNNNNNNESSSSSSSSSSEEEEEENWWWWWNEEEEENWWWWWNEEEEENWWWWWNEEEEENWWWWWNEEEEENWWWWWNEEEEENWWWWWWW', 'NNNNNNNNNNEESWSESWSESWSESWSESWSEEEEEENWWWWNEEEENWWWWNEEEENWWWWNEEEENWWWWNEEEENWWWWNEEEENWWWWWWW', 'NNNNNNNNNNEEESWWSEESWWSEESWWSEESWWSEESWWSEEEEEENWWWNEEENWWWNEEENWWWNEEENWWWNEEENWWWNEEENWWWWWWW', 'NNNNNNNNNNEEEESWWWSEEESWWWSEEESWWWSEEESWWWSEEESWWWSEEEEEENWWNEENWWNEENWWNEENWWNEENWWNEENWWWWWWW', 'NNNNNNNNNNEEEEESWWWWSEEEESWWWWSEEEESWWWWSEEEESWWWWSEEEESWWWWSEEEEEENWNENWNENWNENWNENWNENWWWWWWW', 'NNNNNNNNNNEEEEEESWWWWWSEEEEESWWWWWSEEEEESWWWWWSEEEEESWWWWWSEEEEESWWWWWSEEEEEENNNNNNNNNNNWWWWWWW', 'EEEEEEENNNNNNNNNNNWWWWWWSEEEEESWWWWWSEEEEESWWWWWSEEEEESWWWWWSEEEEESWWWWWSEEEEESWWWWWWNNNNNNNNNN', 'EEEEEEENNNNNNNNNNNWWWWWWSEEEEESWSESWSESWSESSSWNNWSSWNNWSSWWNENWNEEEENWWWWNNNESSEEENWWNEENWWWWNN', 'NNNNNNNNEEEEENWWWWWNEEEEEESSSWWWWWSEEEEESWWWWWSEEEEESWWWWWSEEEEESWWWWWSEEEEEENNNNNNNNNNNWWWWWWW', 'EEEEEEENNNNNNNNNNNWSSSSSSSWWSEESSWNWSWWWWNNNNNNNNNESSSSSSSSEENWNENWNNNNNESSSSESENNWNENWNENWWWWW', 'NNNNNNNNNNEEESSSSESEESWWSEESWWSWNNNNWNNNNWSSSSSESWSESWSEEEENESENNNNNNNNNNNWSSSSSWNWNENWNENWWWWW', 'EEEEEEENNNNNNNNNNNWWWWWWSSSSSSENNNNNESSSSSSWWSEEENNNNNNNEESWSESWSESWSESWSESWWNWSWNWSWNNNNNNNNNN', 'NNNNNNNNNNESSSSSSSSSSEEEEEENWWWNEEENNNNNWSSSSWNNNNNEENNNWWWWSEEESWWWSESSSSSWSSWNNNENWNENWNNNNWW', 'NNNNNNNNEEEEEESSSSSSWNNNNNWSSSSSSWNNNNNNWWSESWSESWSESWSEEEENESENNNNNNNNNNNWSSWNNWWWWSEEESWWWWNN', 'NNNNNNNNNNEEEEEESWWWWWSESWSESWSSSSSENNNNESSSSENNNNESSSSEENWNENWNENWWWWNEEEENWWWWNEEEENNNWWWWWWW', 'NNNNNNNNNNEEEEESSESSSSSWNNNNWNNWWWSSSSSSSSSENNNNNNNNESSESWSESWSSSEEEENWWWNEEENNNNNNNWNENWWWWWWW', 'NNNNNNNNEESWSESWSESWSESWSEEEEEENNNNNNNNNNNWWWWWWSEEEEESWWSEESWWSEESWWSEESWWSEESWWWNNNNNNNNWWWNN', 'EEEEEEENNNNNNNNNNNWWWWWWSEESSSSSSSSENNNNNNNNEESWSESWSESWSESWSESWWWWWWNNNNNNNESSSSSSENNNNNNNWWNN', 'NNNNNNNNNNEEEESSSSSSSSENNNNNNNNESSSSSSSSSWWWNNNNNNNNWWSESWSESWSESWSESWSEEEEEENNNNNNNNNNNWWWWWWW', 'NNNNNNNNNNEESWSESWSESWSEENNNNNNESSSSSSENNNNNNESSSSSSSWWWWWSEEEEESWWWWWSEEEEEENNNNNNNNNNNWWWWWWW', 'NNNNNNNNNNEEESEESSSSSWNNNNWSSSSWNNNNNWSSSSSSEEEESWWWWSSENESENESEENWNENWNENWNENWNENWNENWWSWNWWWW', 'NNNNNNNNNNEEEESSWNWWSESWSSSSSSSEEEEEENWWWWWNEEEEENNNNNNNNNWSSSSSSSSWWWWNEEENWWWNENESENNNNNWWWWW', 'NNNNNNNNNNESSEENWNEESSENNESSSWWWWWSEEEEESWWWWWSSSSSEEEEEENWWWWWNNNESSEEEENWWWNEEENNNNNNNWWWWWWW', 'NNNNNNNNEEEEENESSSSSSSSWNNNNNNWSSSSSSWNNNNNNWWSESWSESWSESWSEEEEEENNNNNNNNNNNWSWNWSSWNNWSSWWNENW', 'EEEEEEENNNNNNNNNNNWWWWWSEEEESSSSSSSSSWWWWWWNEEEEENWWWWWNNNNNESSSSENNNNESSSSEENWNENWNENWWWWWNENW', 'NNNNNNNNNNEEEEEESSSSSSSSSWNNNNNNNNWSSSSSSSSWNNNNNNNNWWSESWSESWSESWSESWSEEEEEENNNNNNNNNNNWWWWWWW', 'NNNNNNNNEENEENEESWSESWWNWSWWSEEEEESWWWWWSEEEEESWWWWWSEEEEESWWWWWSEEEEEENNNNNNNNNNNWWWWSWNWSSWNN', 'EEEEEEENNNNNNNNNNNWWWWWWSSSSSSSSSENNNNNNNNEEEESWWWSSSSSSSENNNNNNEESWSESWSESWSESWWWWWWNNNNNNNNNN', 'NNNNNNNNESSSSSSSSEEEEEENNNNNNNNNWWNEENWWWSSWSEEESSSSSSSWWWWNEEENWWWNEEENNNWSSWWNENWNNWWNEEENWWW', 'NNNNNNNNEEEESWWWSSSSSSSEEEEEENNNNNNNNNNNWWWWWWSEEEEESSSSSSSSSWNNNNWSSSSWWNENWNENWNEEENNNWWWWWNN', 'NNNNNNNNEENESEESSSSSSWNNNNNWSSSSSWNNNNNWSSSSSSSENESENESEENWNENWNENWNENWNENWWWNEEENWWWWSWNWSSWNN', 'NNNNNNNNEENNESSSWWSSSSSSSEEEEEENWWWWWNEEEEENNNNNNNNNWSSSSSSSSWNNWSSWWNENWNEEENWNENWNENWWWWSSWNN', 'NNNNNNNNEEEEENESSSWNWWWWSEEESWWWSEEESWWWSSSEEEEEENWWWWWNEEEEENNWSWNNEENNNNNNWSWNWWWWSEEESWWWWNN', 'NNNNNNNNNNEEEEESSESSSSSWWSEESWWWNNWNEEENWWWNEEENWWWNEENWWWSSSSSSSESWSEEEEEENNNNNNNNNWNENWWWWWWW', 'EEEEEEENNNNNNNNNNNWSSSWWSEESWWWNNNEENNWSWNWWSESSSSSEEEESSSSWNNNWWWSEESSWNWSWWNENWNENWNENWNENWNN', 'EEEEEEENNNNNNNNNNNWWWWWSEESSSSSSENNNNNNESSSSSSSSSWWWWWWNEEEEENWWWWWNNNNNESSSSEENWNENWNENWWWNENW', 'NNNNNNNNEENEENEESWSWWSWWSESWSSSENNENNENESESWWSEESWWWSEEESWWWWWSEEEEEENNNNNNNWNENNNWWWWSWNWSSWNN', 'NNNNNNNNNNESSSSSSSSEEEENWWWNNNNNNNESSSSSSENNNNNNESSSSSSESSSWWWWWSEEEEEENNNNNWNENWNENWNENWWWWWWW'))
-	corner_mode_strings = (('NENWWWWWWWSEEEEESWWWWWWNNNEEEEEEEEEEEEEEESWWWWWWSEEEEEESWWWWWWW', 'NEENWWWWWWWWSEEEEESWWWWWWNNNEEEEEEEEEEEEEEESWWWWWSEEEEESWWWWWWW', 'NEEENWWWWWWWWWSEEEEESWWWWWWNNNEEEEEEEEEEEEEEESWWWWSEEEESWWWWWWW', 'NEEEENWWWWWWWWWWSEEEEESWWWWWWNNNEEEEEEEEEEEEEEESWWWSEEESWWWWWWW', 'NEEEEENWWWWWWWWWWWSEEEEESWWWWWWNNNEEEEEEEEEEEEEEESWWSEESWWWWWWW', 'NEEEEEENWWWWWWWWWWWWSEEEEESWWWWWWNNNEEEEEEEEEEEEEEESWSESWWWWWWW', 'NEEEEEEENWWWWWWWWWWWWWSEEEEESWWWWWWNNNEEEEEEEEEEEEEEESSSWWWWWWW', 'NEEEEEENWWWWWWWSSWWWWWWNNNEEEESWWWSEEEENNEEEEEEEEEESWSESWWWWWWW'), ('NNNNNENWWWWWWWSEEEEESWWWWWSEEEEESWWWWWSEEEEESWWWWWWNNNNNNNEEEEEEEEEEEEEEESWWWWWWSEEEEEESWWWWWWW', 'NNNNNEENWWWWWWWWSEEEEESWWWWWSEEEEESWWWWWSEEEEESWWWWWWNNNNNNNEEEEEEEEEEEEEEESWWWWWSEEEEESWWWWWWW', 'NNNNNEEENWWWWWWWWWSEEEEESWWWWWSEEEEESWWWWWSEEEEESWWWWWWNNNNNNNEEEEEEEEEEEEEEESWWWWSEEEESWWWWWWW', 'NNNNNEEEENWWWWWWWWWWSEEEEESWWWWWSEEEEESWWWWWSEEEEESWWWWWWNNNNNNNEEEEEEEEEEEEEEESWWWSEEESWWWWWWW', 'NNNNNEEEEENWWWWWWWWWWWSEEEEESWWWWWSEEEEESWWWWWSEEEEESWWWWWWNNNNNNNEEEEEEEEEEEEEEESWWSEESWWWWWWW', 'NNNNNEEEEEENWWWWWWWWWWWWSEEEEESWWWWWSEEEEESWWWWWSEEEEESWWWWWWNNNNNNNEEEEEEEEEEEEEEESWSESWWWWWWW', 'NNNNNEEEEEEENWWWWWWWWWWWWWSEEEEESWWWWWSEEEEESWWWWWSEEEEESWWWWWWNNNNNNNEEEEEEEEEEEEEEESSSWWWWWWW', 'NNNNNEEEEEENWWWWWWWSSSSSSWWWWWWNNNNNNNESSSSSSEEEENNNNNWSSSSWWNENWNENWNEEEEEEEEEEEEESWSESWWWWWWW', 'NNNNNEEEENWWWWWSSSSSSWWWWWWNNNNNNNEEEESWWWSEEESWWWSSSENNESSEENWNENNNNEEEEEEEEEESWWWSEEESWWWWWWW', 'NNNNNEEEEEEENWWWWWWWWSSSSSSWNWSWWWWNNNNNNNEEEESWWWSEEESWWWSESWSEENNESENNNNNEEEEEEEEEESSSWWWWWWW', 'NNNNNEENWWWSSSSSSWWNENWWSSWWWNEENWWNEEEEENWWWWWNNNESSENNESSEENWNEEEEEESSENNESSENNEESWSESWWWWWWW', 'NNNNNEENWWWSSSSSSWWWWWWNNNNNNNESSSSSSEEEENNNNNWSSSSWWNENWNENWNEEEEEEEEEEEEESSSWWWWNEEENWWWWSSWW', 'NNNNNEEEEEEENWWWWWWWWSSSSWWWWWSEEEEESWWWWWWNNNEEEEENWWWWWNNNESSENNESSEENWNEEEEEEEEEEESSSWWWWWWW'), ('NESSSSENNNNNWWWWWWWWSEEEEESWWWWWWNNNEEEEEEEEEEEEEEESWWWWWSEEEEESWWWWWSEEEEESWWWWWSEEEEESWWWWWWW', 'NESSSSEENWNENWNENWWWWWWWWWSEEEEESWWWWWWNNNEEEEEEEEEEEEEEESWWWWSEEEESWWWWSEEEESWWWWSEEEESWWWWWWW', 'NESSSSEEENWWNEENWWNEENWWWWWWWWWWSEEEEESWWWWWWNNNEEEEEEEEEEEEEEESWWWSEEESWWWSEEESWWWSEEESWWWWWWW', 'NESSSSEEEENWWWNEEENWWWNEEENWWWWWWWWWWWSEEEEESWWWWWWNNNEEEEEEEEEEEEEEESWWSEESWWSEESWWSEESWWWWWWW', 'NESSSSEEEEENWWWWNEEEENWWWWNEEEENWWWWWWWWWWWWSEEEEESWWWWWWNNNEEEEEEEEEEEEEEESWSESWSESWSESWWWWWWW', 'NESSSSEEEEEENWWWWWNEEEEENWWWWWNEEEEENWWWWWWWWWWWWWSEEEEESWWWWWWNNNEEEEEEEEEEEEEEESSSSSSSWWWWWWW', 'ESEEEEEENWWWWWNWWWSWNWSWNWSWWNENWNEESENESENESENESENEEEEEESWWWWWSEEEEESSSWWWWWWWSEEEEEEESWWWWWWW', 'NESSSSENNNNESSSSEEEENWWWNEEENWWWNEEENWWWWWWWWSSWWWWWWNEEEEENWWWWWNEEEEEEEEEEEEEEESSSSSSSWWWWWWW', 'NESSSSEENWNEESEEENWWNEENWWWSWWNENWWWWSSWNNWSSWNNWSSWWNENWNEEEEEEEEEEESENESENESSSSSSSWNWSWNWSWWW', 'NESSSSEEEEEENWWWWWNNNNWWWSSWWWWWWNNNEEEESWWWSEEEENNEEEEESSSSEEEENWWWNNNEEEESWWWSEEESSSSSWWWWWWW', 'NESSSSENNNNNWWWWWWWWSEEEEESWWWWWWNNNEEEEEEEEEEEEEEESSSSSSSWWWWNEEENWWWNEEENNNWWWWSEEESWWWSSSSWW', 'ESEEEEESWWWWWSEEEEEENNNWWWWWNEEEEENWWWWWWSWNWSSWNNWSSWNNWSSWWNENWNEEEEEEEEEEEEEEESSSSSSSWWWWWWW', 'ESEEEEEENWWWWWNEEEEENWWWWWWSWNWSSWNNWSSWWWWNEEENWWWNEEEEEEEEEEEEEEESSSSSSSWWWWWWNEEEEENWWWWWWSS', 'ESEEEENWWWNWWWSWWNENWWSSWNNWSSWNNNEEEEEESENESENEEEEEESSSSSSSWWWWWWNEEEEENNNNNWWWWSEEESSSWWWWWSS', 'ESEESSEEEENWWWNEEENWWWWWNEEEEENWWWWWWSWNWSSWWWWWWNNNESSENNESSEENWNEEEEEEEEEEESSSSSSSWWWWWWNNWSS', 'NESSSSEEEEENWWWWNNNNWWWWWWWWSEEEEESWWWWWWNNNEEEEEEEEEEEEEEESWWWWWSSSEEEENWWWNEEEESSSWSESWWWWWWW', 'NESSSSEEENESEENWNENWNENWWSSSWNNNWSSSSWNNNNWWWSSWNNWSSWNNWSSWWNENWNEEEEEEEEEEEEEEESSSSSSSWWWWWWW', 'ESEESSEEEENWWWNNWWNWWWSWNWSWNWSWWNENWNEESENESENESENESENEEEEEESWWWWWSEEEEESWWWSEEESSSWWWWWWNNWSS', 'ESEESSENNNWWNWWWSWNNWSSWNNWSSWWNENWNEEEEEESENESENEEEEEESSSSSSSWWNENWNENNNWWWWSEEESWSSSSWWWNNWSS', 'ESEEEEESENNWWWWWNNWSWNWSSWNNWSSWNNWSSWWNENWNEEEEEEEEEESSEEEENWWWNEEEESSSSSSSWNWSWNNWSSWWNENWWSS', 'ESEEEENWWWNWWWSWWNENWWSSWNNWSSWNNNEEEEEESENESENESSEEESSSWWWWWSEEEEEENNNNNWWWNEEEESSSSSSSWWWWWWW', 'ESEESWWSEEENNNWWNEENWWWSWNWSSWWWWWWNEEEEENWWWWWNEEEEEEEEEEEESSSSSSENNNNNNEESWSESWSESWSESWWWWWWW', 'ESEEEEESWWWWWSEEEEEENNNWWWWWNWWWSWWWWWWNNNEEEESWWWSEEEENNESENESENESSENNESSENNEESWSESSSSSWWWWWWW'))
-	for span_tier in range(3):
-		tier_row_strings = row_mode_strings[span_tier]
-		for mode_index in range(len(tier_row_strings)):
-			worker_tasks.append([0, span_tier, mode_index, tier_row_strings[mode_index]])
-	for corner_tier in range(3):
-		tier_corner_strings = corner_mode_strings[corner_tier]
-		for mode_index in range(len(tier_corner_strings)):
-			worker_tasks.append([1, corner_tier, mode_index, tier_corner_strings[mode_index]])
-	worker_count = 14
-	worker_queues = []
-	for queue_init_index in range(worker_count):
-		worker_queues.append([])
-	for task_index in range(len(worker_tasks)):
-		worker_queues[task_index % worker_count].append(worker_tasks[task_index])
-	worker_handles = []
-	overflow_queues = []
-	for worker_index in range(1, worker_count):
-		worker_handle = spawn_drone(m6_blk_worker, worker_queues[worker_index])
-		if worker_handle != None:
-			worker_handles.append(worker_handle)
+	m6_rstr = (('EEEEEEENWWWWWWWNEEEEEEENWWWWWWW', 'EEEEEEENNNWWWWWWSEEEEESWWWWWWNN', 'NNEEEEEESWWWWWSEEEEEENNNWWWWWWW', 'EEEENWWWWNEEEEESSEENWNENWWWWWWW', 'EEEEEEENNNWWWSEESWWWWWWNEEENWWW', 'NNEESWSEEEEEENWWWWNEEEENWWWWWWW', 'EEEENWNEESSEENWNENWWWWWWSESWWNN', 'EEEEENWNEESSENNNWWWWWWSEESWWWNN', 'EEEEENWWWWWNEEEEEESSENNNWWWWWWW', 'NESENESENESEENWNENWWSWNWSWNWSWN', 'NNEEEESWWWSEEEEEENWWNEENWWWWWWW', 'EEEEEEENNNWSSWWWWWWNEEEEENWWWWW', 'EENWWNEEESSEEEENWWWNEEENWWWWWWW', 'EEEEEEENNNWWWWWSEEEESWWWWWWNENW', 'NESEEEEEENWWWWWNEEEEENWWWWWWSWN', 'EEEEEEENNNWWWWSEEESWWWWWWNEENWW', 'NNEEEEESWWWWSEEEEEENWNENWWWWWWW', 'NNESSEEEEEENWWWWWNEEEEENWWWWWWW', 'EEEEEEENNNWWSESWWWWWWNEEEENWWWW', 'NNEEESWWSEEEEEENWWWNEEENWWWWWWW', 'ENWNEESSEEEEENWWWWNEEEENWWWWWWW', 'NESENESEEEENWWWNEEENWWWWSWNWSWN', 'EEEEEEENNNWSSWNNWSSWNNWSSWWNENW', 'EEENWWWNEEEESSEEENWWNEENWWWWWWW', 'EEENWNEESSEEENWWNEENWWWWWWSSWNN', 'EEEEENESENNNWSWNWWWWSEEESWWWWNN', 'NNESSEEEEEENNNWSSWNNWWSESWWNNWW', 'EENESEEEENNNWSSWWNENWWSWNWSSWNN', 'EEENNEEESWWSEEENNNWWWWWWSESWWNN', 'NESEEEEEENNNWWWWSEEESWWWWNNWSWN'), ('NNNNESSSSEEEEEENWWWWWNEEEEENWWWWWNEEEEENWWWWWWWNEEEEEEENWWWWWWW', 'NNNNEESWSESWSEEEEEENWWWWNEEEENWWWWNEEEENWWWWWWWNEEEEEEENWWWWWWW', 'NNNNEEESWWSEESWWSEEEEEENWWWNEEENWWWNEEENWWWWWWWNEEEEEEENWWWWWWW', 'NNNNEEEESWWWSEEESWWWSEEEEEENWWNEENWWNEENWWWWWWWNEEEEEEENWWWWWWW', 'NNNNEEEEESWWWWSEEEESWWWWSEEEEEENWNENWNENWWWWWWWNEEEEEEENWWWWWWW', 'NNNNEEEEEESWWWWWSEEEEESWWWWWSEEEEEENNNNNWWWWWWWNEEEEEEENWWWWWWW', 'NNNNNNESSSSSSEEEEEENWWWWWNEEEEENWWWWWNEEEEENWWWWWNEEEEENWWWWWWW', 'NNNNNNEESWSESWSESWSEEEEEENWWWWNEEEENWWWWNEEEENWWWWNEEEENWWWWWWW', 'NNNNNNEEESWWSEESWWSEESWWSEEEEEENWWWNEEENWWWNEEENWWWNEEENWWWWWWW', 'NNNNNNEEEESWWWSEEESWWWSEEESWWWSEEEEEENWWNEENWWNEENWWNEENWWWWWWW', 'NNNNNNEEEEESWWWWSEEEESWWWWSEEEESWWWWSEEEEEENWNENWNENWNENWWWWWWW', 'NNNNNNEEEEEESWWWWWSEEEEESWWWWWSEEEEESWWWWWSEEEEEENNNNNNNWWWWWWW', 'EEEEEEENNNNNNNWWWWWWSEEEEESWWWWWSEEEEESWWWWWSEEEEESWWWWWWNNNNNN', 'EEEEEEENNNNNNNWWWSEESSSSSWWWWWWNNNNNESSSSEEEENNNWSSWWNENWNENWWW', 'NNNNEEEEENWWWWWNEEEEEESSSWWWWWSEEEEESWWWWWSEEEEEENNNNNNNWWWWWWW', 'EEEEEEENNNNNNNWWWWSSWSSSENNESSENNNWNEESSSSSWWWWWWNENWNENWNEENWW', 'NNNNNNEEESEESESWSESWWNNNWSSSWNNNNWSSSSSEEEEEENNNNNWNENWWSWNWWWW', 'NNNNEEEEEESWWSSWNNWWSESWSEEEEEENWWNEENNNNNWWWWWWSEEEEESWWWWWWNN', 'EEEEEEENNNNNNNWWWWWWSEEEEESSSSSWWWWWWNNNESSEEEENNNWWSESWWNNWWNN', 'EEEEEEENNNNNNNWWWWWWSSSSSENNNNESSSSENNNNEESWSESWSESWWWWWWNNNNNN', 'NNNNNNEESWSEEESWWWSEEESWWWSEEEEEENWWNEENNNNNWWWSEESSSWNNWWNNWWW', 'NNNNNNEEEEEESSSSSWNNNNWSSSSWNNNNWWSESWSESWSEEEEEENNNNNNNWWWWWWW', 'NNNNNNESENESSWWSSSSEEEEEENNNNNNNWSSSSSSWWWWNNESEENWNENWNENWWWWW', 'NNNNEEEEENESSSSWNNWSSWNNWWSESWSEEEEEENNNNNNNWSWNWWWWSEEESWWWWNN', 'EEEEEEENNNNNNNWWWSSSSSENNNNESSSSSWWWNNNNNNWSSSSSSWWNENWNENWNENW', 'NNNNNNEEEESSSSENNNNESSSSSWWWNNNNWWSESWSESWSEEEEEENNNNNNNWWWWWWW', 'NNNNNEENESENESSWWWWSEEEESWWWWSSENESENESEENWNENWNENWNENWWWWWWSWN', 'NNNNNNEEEEEESWWWWWSSSSSENNNNEEEESWWWSSSEEEENWWWNEEENNNNNWWWWWWW', 'NNNNEEEENNEESWSESWWWWWSEEEEESWWWWWSEEEEEENNNNNNNWWWWSSWNNWSSWNN', 'NNNNEEENWWWNEEEESSENNESSSWWWWWSSSENNESSENNESSEENWNENNNNNWWWWWWW', 'EEEEEEENNNNNWSSSSWWWWWWNNNNNESSSSENNNNESSSSEENWNENWNEEENWWWWWWW', 'NNNNNNESSSSEEEEESWWWWWSEEEEEENNNNNNNWWWWSEEESSSWNNWWSESWWNNNNWW', 'NNNNNNESSEEEENWWWNEEEESSSWWWWWSEEEEESWWWWWSEEEEEENNNNNNNWWWWWWW', 'NNNNNEESWSSSSEEEEEENNNNNNNWSSWSESWSESWWNWSWNNEENWNENENWWSWNWSWN', 'NNNNEEENESSEESWWWNWWSESWSEENESENESENNNNWWNEENNWSWNWSWNWWSESWWNN', 'NNNNEEEENWWWWNEEEEESSSWWWWSSSEEEEEENWWWWWNEEEEENWNENWNENWWWWWWW', 'NNNNNEESWSESWSSENESEEEENWWWNWNNNEESWSESEENWNENWNENWWSWNWSWNWSWN', 'EEEEEEENNNNNNNWWWWSEEESSSSSWWWWWWNNNNNESSSSENNESSEENWNENWWWNNWW', 'EEEEEEENNNNNNNWSSSSSSWWWWWWNNNNNESSSSENNNNESSSSEENWNENWNENWWWWW', 'NNNNNNEEEEESWWSSSSWNNNNWSSSSSEEENNNNESSSSEENWNENWNENWNENWWWWWWW', 'EEEEEEENNNNNNNWWWWWWSEESSSSENNNNEESWSESWSESWWWWWWNEENWWNEENWWNN', 'NNNNNEEEENEESWSESWWNWWWSEESEEESWWWWNWSSEEEEEENNNNNNNWWWWSWNWSWN', 'NNNNEEEEENESSSWNWWWWSEEESWWWSEEEENESENNNNNNNWSWNWSSWWWWNEEENWWW'), ('NNNNNNNNESSSSSSSSEEEEEENWWWWWNEEEEENWWWWWNEEEEENWWWWWNEEEEENWWWWWNEEEEENWWWWWWWNEEEEEEENWWWWWWW', 'NNNNNNNNEESWSESWSESWSESWSEEEEEENWWWWNEEEENWWWWNEEEENWWWWNEEEENWWWWNEEEENWWWWWWWNEEEEEEENWWWWWWW', 'NNNNNNNNEEESWWSEESWWSEESWWSEESWWSEEEEEENWWWNEEENWWWNEEENWWWNEEENWWWNEEENWWWWWWWNEEEEEEENWWWWWWW', 'NNNNNNNNEEEESWWWSEEESWWWSEEESWWWSEEESWWWSEEEEEENWWNEENWWNEENWWNEENWWNEENWWWWWWWNEEEEEEENWWWWWWW', 'NNNNNNNNEEEEESWWWWSEEEESWWWWSEEEESWWWWSEEEESWWWWSEEEEEENWNENWNENWNENWNENWWWWWWWNEEEEEEENWWWWWWW', 'NNNNNNNNEEEEEESWWWWWSEEEEESWWWWWSEEEEESWWWWWSEEEEESWWWWWSEEEEEENNNNNNNNNWWWWWWWNEEEEEEENWWWWWWW', 'NNNNNNNNNNESSSSSSSSSSEEEEEENWWWWWNEEEEENWWWWWNEEEEENWWWWWNEEEEENWWWWWNEEEEENWWWWWNEEEEENWWWWWWW', 'NNNNNNNNNNEESWSESWSESWSESWSESWSEEEEEENWWWWNEEEENWWWWNEEEENWWWWNEEEENWWWWNEEEENWWWWNEEEENWWWWWWW', 'NNNNNNNNNNEEESWWSEESWWSEESWWSEESWWSEESWWSEEEEEENWWWNEEENWWWNEEENWWWNEEENWWWNEEENWWWNEEENWWWWWWW', 'NNNNNNNNNNEEEESWWWSEEESWWWSEEESWWWSEEESWWWSEEESWWWSEEEEEENWWNEENWWNEENWWNEENWWNEENWWNEENWWWWWWW', 'NNNNNNNNNNEEEEESWWWWSEEEESWWWWSEEEESWWWWSEEEESWWWWSEEEESWWWWSEEEEEENWNENWNENWNENWNENWNENWWWWWWW', 'NNNNNNNNNNEEEEEESWWWWWSEEEEESWWWWWSEEEEESWWWWWSEEEEESWWWWWSEEEEESWWWWWSEEEEEENNNNNNNNNNNWWWWWWW', 'EEEEEEENNNNNNNNNNNWWWWWWSEEEEESWWWWWSEEEEESWWWWWSEEEEESWWWWWSEEEEESWWWWWSEEEEESWWWWWWNNNNNNNNNN', 'EEEEEEENNNNNNNNNNNWWWWWWSEEEEESWSESWSESWSESSSWNNWSSWNNWSSWWNENWNEEEENWWWWNNNESSEEENWWNEENWWWWNN', 'NNNNNNNNEEEEENWWWWWNEEEEEESSSWWWWWSEEEEESWWWWWSEEEEESWWWWWSEEEEESWWWWWSEEEEEENNNNNNNNNNNWWWWWWW', 'EEEEEEENNNNNNNNNNNWSSSSSSSWWSEESSWNWSWWWWNNNNNNNNNESSSSSSSSEENWNENWNNNNNESSSSESENNWNENWNENWWWWW', 'NNNNNNNNNNEEESSSSESEESWWSEESWWSWNNNNWNNNNWSSSSSESWSESWSEEEENESENNNNNNNNNNNWSSSSSWNWNENWNENWWWWW', 'EEEEEEENNNNNNNNNNNWWWWWWSSSSSSENNNNNESSSSSSWWSEEENNNNNNNEESWSESWSESWSESWSESWWNWSWNWSWNNNNNNNNNN', 'NNNNNNNNNNESSSSSSSSSSEEEEEENWWWNEEENNNNNWSSSSWNNNNNEENNNWWWWSEEESWWWSESSSSSWSSWNNNENWNENWNNNNWW', 'NNNNNNNNEEEEEESSSSSSWNNNNNWSSSSSSWNNNNNNWWSESWSESWSESWSEEEENESENNNNNNNNNNNWSSWNNWWWWSEEESWWWWNN', 'NNNNNNNNNNEEEEEESWWWWWSESWSESWSSSSSENNNNESSSSENNNNESSSSEENWNENWNENWWWWNEEEENWWWWNEEEENNNWWWWWWW', 'NNNNNNNNNNEEEEESSESSSSSWNNNNWNNWWWSSSSSSSSSENNNNNNNNESSESWSESWSSSEEEENWWWNEEENNNNNNNWNENWWWWWWW', 'NNNNNNNNEESWSESWSESWSESWSEEEEEENNNNNNNNNNNWWWWWWSEEEEESWWSEESWWSEESWWSEESWWSEESWWWNNNNNNNNWWWNN', 'EEEEEEENNNNNNNNNNNWWWWWWSEESSSSSSSSENNNNNNNNEESWSESWSESWSESWSESWWWWWWNNNNNNNESSSSSSENNNNNNNWWNN', 'NNNNNNNNNNEEEESSSSSSSSENNNNNNNNESSSSSSSSSWWWNNNNNNNNWWSESWSESWSESWSESWSEEEEEENNNNNNNNNNNWWWWWWW', 'NNNNNNNNNNEESWSESWSESWSEENNNNNNESSSSSSENNNNNNESSSSSSSWWWWWSEEEEESWWWWWSEEEEEENNNNNNNNNNNWWWWWWW', 'NNNNNNNNNNEEESEESSSSSWNNNNWSSSSWNNNNNWSSSSSSEEEESWWWWSSENESENESEENWNENWNENWNENWNENWNENWWSWNWWWW', 'NNNNNNNNNNEEEESSWNWWSESWSSSSSSSEEEEEENWWWWWNEEEEENNNNNNNNNWSSSSSSSSWWWWNEEENWWWNENESENNNNNWWWWW', 'NNNNNNNNNNESSEENWNEESSENNESSSWWWWWSEEEEESWWWWWSSSSSEEEEEENWWWWWNNNESSEEEENWWWNEEENNNNNNNWWWWWWW', 'NNNNNNNNEEEEENESSSSSSSSWNNNNNNWSSSSSSWNNNNNNWWSESWSESWSESWSEEEEEENNNNNNNNNNNWSWNWSSWNNWSSWWNENW', 'EEEEEEENNNNNNNNNNNWWWWWSEEEESSSSSSSSSWWWWWWNEEEEENWWWWWNNNNNESSSSENNNNESSSSEENWNENWNENWWWWWNENW', 'NNNNNNNNNNEEEEEESSSSSSSSSWNNNNNNNNWSSSSSSSSWNNNNNNNNWWSESWSESWSESWSESWSEEEEEENNNNNNNNNNNWWWWWWW', 'NNNNNNNNEENEENEESWSESWWNWSWWSEEEEESWWWWWSEEEEESWWWWWSEEEEESWWWWWSEEEEEENNNNNNNNNNNWWWWSWNWSSWNN', 'EEEEEEENNNNNNNNNNNWWWWWWSSSSSSSSSENNNNNNNNEEEESWWWSSSSSSSENNNNNNEESWSESWSESWSESWWWWWWNNNNNNNNNN', 'NNNNNNNNESSSSSSSSEEEEEENNNNNNNNNWWNEENWWWSSWSEEESSSSSSSWWWWNEEENWWWNEEENNNWSSWWNENWNNWWNEEENWWW', 'NNNNNNNNEEEESWWWSSSSSSSEEEEEENNNNNNNNNNNWWWWWWSEEEEESSSSSSSSSWNNNNWSSSSWWNENWNENWNEEENNNWWWWWNN', 'NNNNNNNNEENESEESSSSSSWNNNNNWSSSSSWNNNNNWSSSSSSSENESENESEENWNENWNENWNENWNENWWWNEEENWWWWSWNWSSWNN', 'NNNNNNNNEENNESSSWWSSSSSSSEEEEEENWWWWWNEEEEENNNNNNNNNWSSSSSSSSWNNWSSWWNENWNEEENWNENWNENWWWWSSWNN', 'NNNNNNNNEEEEENESSSWNWWWWSEEESWWWSEEESWWWSSSEEEEEENWWWWWNEEEEENNWSWNNEENNNNNNWSWNWWWWSEEESWWWWNN', 'NNNNNNNNNNEEEEESSESSSSSWWSEESWWWNNWNEEENWWWNEEENWWWNEENWWWSSSSSSSESWSEEEEEENNNNNNNNNWNENWWWWWWW', 'EEEEEEENNNNNNNNNNNWSSSWWSEESWWWNNNEENNWSWNWWSESSSSSEEEESSSSWNNNWWWSEESSWNWSWWNENWNENWNENWNENWNN', 'EEEEEEENNNNNNNNNNNWWWWWSEESSSSSSENNNNNNESSSSSSSSSWWWWWWNEEEEENWWWWWNNNNNESSSSEENWNENWNENWWWNENW', 'NNNNNNNNEENEENEESWSWWSWWSESWSSSENNENNENESESWWSEESWWWSEEESWWWWWSEEEEEENNNNNNNWNENNNWWWWSWNWSSWNN', 'NNNNNNNNNNESSSSSSSSEEEENWWWNNNNNNNESSSSSSENNNNNNESSSSSSESSSWWWWWSEEEEEENNNNNWNENWNENWNENWWWWWWW'))
+	m6_cstr = (('NENWWWWWWWSEEEEESWWWWWWNNNEEEEEEEEEEEEEEESWWWWWWSEEEEEESWWWWWWW', 'NEENWWWWWWWWSEEEEESWWWWWWNNNEEEEEEEEEEEEEEESWWWWWSEEEEESWWWWWWW', 'NEEENWWWWWWWWWSEEEEESWWWWWWNNNEEEEEEEEEEEEEEESWWWWSEEEESWWWWWWW', 'NEEEENWWWWWWWWWWSEEEEESWWWWWWNNNEEEEEEEEEEEEEEESWWWSEEESWWWWWWW', 'NEEEEENWWWWWWWWWWWSEEEEESWWWWWWNNNEEEEEEEEEEEEEEESWWSEESWWWWWWW', 'NEEEEEENWWWWWWWWWWWWSEEEEESWWWWWWNNNEEEEEEEEEEEEEEESWSESWWWWWWW', 'NEEEEEEENWWWWWWWWWWWWWSEEEEESWWWWWWNNNEEEEEEEEEEEEEEESSSWWWWWWW', 'NEEEEEENWWWWWWWSSWWWWWWNNNEEEESWWWSEEEENNEEEEEEEEEESWSESWWWWWWW'), ('NNNNNENWWWWWWWSEEEEESWWWWWSEEEEESWWWWWSEEEEESWWWWWWNNNNNNNEEEEEEEEEEEEEEESWWWWWWSEEEEEESWWWWWWW', 'NNNNNEENWWWWWWWWSEEEEESWWWWWSEEEEESWWWWWSEEEEESWWWWWWNNNNNNNEEEEEEEEEEEEEEESWWWWWSEEEEESWWWWWWW', 'NNNNNEEENWWWWWWWWWSEEEEESWWWWWSEEEEESWWWWWSEEEEESWWWWWWNNNNNNNEEEEEEEEEEEEEEESWWWWSEEEESWWWWWWW', 'NNNNNEEEENWWWWWWWWWWSEEEEESWWWWWSEEEEESWWWWWSEEEEESWWWWWWNNNNNNNEEEEEEEEEEEEEEESWWWSEEESWWWWWWW', 'NNNNNEEEEENWWWWWWWWWWWSEEEEESWWWWWSEEEEESWWWWWSEEEEESWWWWWWNNNNNNNEEEEEEEEEEEEEEESWWSEESWWWWWWW', 'NNNNNEEEEEENWWWWWWWWWWWWSEEEEESWWWWWSEEEEESWWWWWSEEEEESWWWWWWNNNNNNNEEEEEEEEEEEEEEESWSESWWWWWWW', 'NNNNNEEEEEEENWWWWWWWWWWWWWSEEEEESWWWWWSEEEEESWWWWWSEEEEESWWWWWWNNNNNNNEEEEEEEEEEEEEEESSSWWWWWWW', 'NNNNNEEEEEENWWWWWWWSSSSSSWWWWWWNNNNNNNESSSSSSEEEENNNNNWSSSSWWNENWNENWNEEEEEEEEEEEEESWSESWWWWWWW', 'NNNNNEEEENWWWWWSSSSSSWWWWWWNNNNNNNEEEESWWWSEEESWWWSSSENNESSEENWNENNNNEEEEEEEEEESWWWSEEESWWWWWWW', 'NNNNNEEEEEEENWWWWWWWWSSSSSSWNWSWWWWNNNNNNNEEEESWWWSEEESWWWSESWSEENNESENNNNNEEEEEEEEEESSSWWWWWWW', 'NNNNNEENWWWSSSSSSWWNENWWSSWWWNEENWWNEEEEENWWWWWNNNESSENNESSEENWNEEEEEESSENNESSENNEESWSESWWWWWWW', 'NNNNNEENWWWSSSSSSWWWWWWNNNNNNNESSSSSSEEEENNNNNWSSSSWWNENWNENWNEEEEEEEEEEEEESSSWWWWNEEENWWWWSSWW', 'NNNNNEEEEEEENWWWWWWWWSSSSWWWWWSEEEEESWWWWWWNNNEEEEENWWWWWNNNESSENNESSEENWNEEEEEEEEEEESSSWWWWWWW'), ('NESSSSENNNNNWWWWWWWWSEEEEESWWWWWWNNNEEEEEEEEEEEEEEESWWWWWSEEEEESWWWWWSEEEEESWWWWWSEEEEESWWWWWWW', 'NESSSSEENWNENWNENWWWWWWWWWSEEEEESWWWWWWNNNEEEEEEEEEEEEEEESWWWWSEEEESWWWWSEEEESWWWWSEEEESWWWWWWW', 'NESSSSEEENWWNEENWWNEENWWWWWWWWWWSEEEEESWWWWWWNNNEEEEEEEEEEEEEEESWWWSEEESWWWSEEESWWWSEEESWWWWWWW', 'NESSSSEEEENWWWNEEENWWWNEEENWWWWWWWWWWWSEEEEESWWWWWWNNNEEEEEEEEEEEEEEESWWSEESWWSEESWWSEESWWWWWWW', 'NESSSSEEEEENWWWWNEEEENWWWWNEEEENWWWWWWWWWWWWSEEEEESWWWWWWNNNEEEEEEEEEEEEEEESWSESWSESWSESWWWWWWW', 'NESSSSEEEEEENWWWWWNEEEEENWWWWWNEEEEENWWWWWWWWWWWWWSEEEEESWWWWWWNNNEEEEEEEEEEEEEEESSSSSSSWWWWWWW', 'ESEEEEEENWWWWWNWWWSWNWSWNWSWWNENWNEESENESENESENESENEEEEEESWWWWWSEEEEESSSWWWWWWWSEEEEEEESWWWWWWW', 'NESSSSENNNNESSSSEEEENWWWNEEENWWWNEEENWWWWWWWWSSWWWWWWNEEEEENWWWWWNEEEEEEEEEEEEEEESSSSSSSWWWWWWW', 'NESSSSEENWNEESEEENWWNEENWWWSWWNENWWWWSSWNNWSSWNNWSSWWNENWNEEEEEEEEEEESENESENESSSSSSSWNWSWNWSWWW', 'NESSSSEEEEEENWWWWWNNNNWWWSSWWWWWWNNNEEEESWWWSEEEENNEEEEESSSSEEEENWWWNNNEEEESWWWSEEESSSSSWWWWWWW', 'NESSSSENNNNNWWWWWWWWSEEEEESWWWWWWNNNEEEEEEEEEEEEEEESSSSSSSWWWWNEEENWWWNEEENNNWWWWSEEESWWWSSSSWW', 'ESEEEEESWWWWWSEEEEEENNNWWWWWNEEEEENWWWWWWSWNWSSWNNWSSWNNWSSWWNENWNEEEEEEEEEEEEEEESSSSSSSWWWWWWW', 'ESEEEEEENWWWWWNEEEEENWWWWWWSWNWSSWNNWSSWWWWNEEENWWWNEEEEEEEEEEEEEEESSSSSSSWWWWWWNEEEEENWWWWWWSS', 'ESEEEENWWWNWWWSWWNENWWSSWNNWSSWNNNEEEEEESENESENEEEEEESSSSSSSWWWWWWNEEEEENNNNNWWWWSEEESSSWWWWWSS', 'ESEESSEEEENWWWNEEENWWWWWNEEEEENWWWWWWSWNWSSWWWWWWNNNESSENNESSEENWNEEEEEEEEEEESSSSSSSWWWWWWNNWSS', 'NESSSSEEEEENWWWWNNNNWWWWWWWWSEEEEESWWWWWWNNNEEEEEEEEEEEEEEESWWWWWSSSEEEENWWWNEEEESSSWSESWWWWWWW', 'NESSSSEEENESEENWNENWNENWWSSSWNNNWSSSSWNNNNWWWSSWNNWSSWNNWSSWWNENWNEEEEEEEEEEEEEEESSSSSSSWWWWWWW', 'ESEESSEEEENWWWNNWWNWWWSWNWSWNWSWWNENWNEESENESENESENESENEEEEEESWWWWWSEEEEESWWWSEEESSSWWWWWWNNWSS', 'ESEESSENNNWWNWWWSWNNWSSWNNWSSWWNENWNEEEEEESENESENEEEEEESSSSSSSWWNENWNENNNWWWWSEEESWSSSSWWWNNWSS', 'ESEEEEESENNWWWWWNNWSWNWSSWNNWSSWNNWSSWWNENWNEEEEEEEEEESSEEEENWWWNEEEESSSSSSSWNWSWNNWSSWWNENWWSS', 'ESEEEENWWWNWWWSWWNENWWSSWNNWSSWNNNEEEEEESENESENESSEEESSSWWWWWSEEEEEENNNNNWWWNEEEESSSSSSSWWWWWWW', 'ESEESWWSEEENNNWWNEENWWWSWNWSSWWWWWWNEEEEENWWWWWNEEEEEEEEEEEESSSSSSENNNNNNEESWSESWSESWSESWWWWWWW', 'ESEEEEESWWWWWSEEEEEENNNWWWWWNWWWSWWWWWWNNNEEEESWWWSEEEENNESENESENESSENNESSENNEESWSESSSSSWWWWWWW'))
+	for j in range(3):
+		rsj = m6_rstr[j]
+		for m in range(len(rsj)):
+			tasks.append([0, j, m, rsj[m]])
+	for ct in range(3):
+		csj = m6_cstr[ct]
+		for m in range(len(csj)):
+			tasks.append([1, ct, m, csj[m]])
+	nw = 14
+	qs = []
+	for loc_w in range(nw):
+		qs.append([])
+	for i in range(len(tasks)):
+		qs[i % nw].append(tasks[i])
+	hs = []
+	inline_q = []
+	for w in range(1, nw):
+		hw = spawn_drone(m6_blk_worker, qs[w])
+		if hw != None:
+			hs.append(hw)
 		else:
-			overflow_queues.append(worker_queues[worker_index])
-	worker_outputs = [m6_blk_worker(worker_queues[0])]
-	for overflow_queue in overflow_queues:
-		worker_handle = spawn_drone(m6_blk_worker, overflow_queue)
-		if worker_handle != None:
-			worker_handles.append(worker_handle)
+			inline_q.append(qs[w])
+	rs = [m6_blk_worker(qs[0])]
+	for iq in inline_q:
+		hw = spawn_drone(m6_blk_worker, iq)
+		if hw != None:
+			hs.append(hw)
 		else:
-			worker_outputs.append(m6_blk_worker(overflow_queue))
-	for pending_handle in worker_handles:
-		worker_outputs.append(wait_for(pending_handle))
-	zero_slots_64 = [0]
-	for double_step in range(6):
-		zero_slots_64 += zero_slots_64
-	left_north_modes, left_east_modes, right_south_modes, right_west_modes, row_step_maps = [], [], [], [], []
-	for span_tier in range(3):
-		row_mode_count = len(row_mode_strings[span_tier])
-		for target_list in (left_north_modes, left_east_modes, right_south_modes, right_west_modes, row_step_maps):
-			target_list.append(zero_slots_64[:row_mode_count])
-	corner_modes = []
-	corner_step_maps = []
-	for corner_tier in range(3):
-		corner_mode_count = len(corner_mode_strings[corner_tier])
-		corner_modes.append(zero_slots_64[:corner_mode_count])
-		corner_modes.append(zero_slots_64[:corner_mode_count])
-		corner_step_maps.append(zero_slots_64[:corner_mode_count])
+			rs.append(m6_blk_worker(iq))
+	for h in hs:
+		rs.append(wait_for(h))
+	z64 = [0]
+	for iter_idx in range(6):
+		z64 += z64
+	r_ln, r_le, r_rs, r_rw, rpos = [], [], [], [], []
+	for j in range(3):
+		lj = len(m6_rstr[j])
+		for a in (r_ln, r_le, r_rs, r_rw, rpos):
+			a.append(z64[:lj])
+	cby = []
+	cpos = []
+	for ct in range(3):
+		lc = len(m6_cstr[ct])
+		cby.append(z64[:lc])
+		cby.append(z64[:lc])
+		cpos.append(z64[:lc])
 	SNAKE_BLOCK_SINGLE_DIRS = [0, 0, 0]
 	SNAKE_BLOCK_COMBO_DIRS = [0, 0, 0]
 	SNAKE_BLOCK_SINGLE_POS = [0, 0, 0]
 	SNAKE_BLOCK_COMBO_POS = [0, 0, 0]
 	SNAKE_BEST_BLOCK_MODES = [0, 0, 0]
 	SNAKE_BEST_COMBO_MODES = [0, 0, 0]
-	for worker_batch in worker_outputs:
-		for result_entry in worker_batch:
-			if result_entry[0] == 0:
-				entry_span_tier = result_entry[1]
-				entry_mode_index = result_entry[2]
-				left_north_modes[entry_span_tier][entry_mode_index] = result_entry[3]
-				left_east_modes[entry_span_tier][entry_mode_index] = result_entry[4]
-				right_south_modes[entry_span_tier][entry_mode_index] = result_entry[5]
-				right_west_modes[entry_span_tier][entry_mode_index] = result_entry[6]
-				row_step_maps[entry_span_tier][entry_mode_index] = result_entry[7]
-			elif result_entry[0] == 1:
-				corner_tier = result_entry[1]
-				entry_mode_index = result_entry[2]
-				corner_modes[2 * corner_tier][entry_mode_index] = result_entry[3]
-				corner_modes[2 * corner_tier + 1][entry_mode_index] = result_entry[4]
-				corner_step_maps[corner_tier][entry_mode_index] = result_entry[5]
+	for r in rs:
+		for e in r:
+			if e[0] == 0:
+				j1 = e[1]
+				m1 = e[2]
+				r_ln[j1][m1] = e[3]
+				r_le[j1][m1] = e[4]
+				r_rs[j1][m1] = e[5]
+				r_rw[j1][m1] = e[6]
+				rpos[j1][m1] = e[7]
+			elif e[0] == 1:
+				ct = e[1]
+				m1 = e[2]
+				cby[2 * ct][m1] = e[3]
+				cby[2 * ct + 1][m1] = e[4]
+				cpos[ct][m1] = e[5]
 			else:
-				decoded_table_slots = (SNAKE_BLOCK_SINGLE_POS, SNAKE_BLOCK_COMBO_POS, SNAKE_BLOCK_SINGLE_DIRS, SNAKE_BLOCK_COMBO_DIRS)
-				for table_kind, table_tier, decoded_table in result_entry[1]:
-					if table_kind < 4:
-						decoded_table_slots[table_kind][table_tier] = decoded_table
-					elif table_kind == 4:
-						SNAKE_BEST_BLOCK_MODES[table_tier] = decoded_table[0]
+				mt = (SNAKE_BLOCK_SINGLE_POS, SNAKE_BLOCK_COMBO_POS, SNAKE_BLOCK_SINGLE_DIRS, SNAKE_BLOCK_COMBO_DIRS)
+				for k2, i2, v2 in e[1]:
+					if k2 < 4:
+						mt[k2][i2] = v2
+					elif k2 == 4:
+						SNAKE_BEST_BLOCK_MODES[i2] = v2[0]
 					else:
-						SNAKE_BEST_COMBO_MODES[table_tier] = decoded_table[0]
-	segment_row_modes = []
-	for segment_index in range(8):
-		segment_tiers = []
-		for tier_index in range(3):
-			if segment_index < 4:
-				if segment_index + tier_index == 3:
-					segment_tiers.append(left_east_modes[tier_index])
+						SNAKE_BEST_COMBO_MODES[i2] = v2[0]
+	rby = []
+	for sg in range(8):
+		row = []
+		for p in range(3):
+			if sg < 4:
+				if sg + p == 3:
+					row.append(r_le[p])
 				else:
-					segment_tiers.append(left_north_modes[tier_index])
+					row.append(r_ln[p])
 			else:
-				if segment_index + tier_index == 7:
-					segment_tiers.append(right_west_modes[tier_index])
+				if sg + p == 7:
+					row.append(r_rw[p])
 				else:
-					segment_tiers.append(right_south_modes[tier_index])
-		segment_row_modes.append(segment_tiers)
-	tile_to_segment = []
-	for loop_tile in range(256):
-		if SNAKE_TILE_X_LIST[loop_tile] < 8:
-			tile_to_segment.append(SNAKE_TILE_Y_LIST[loop_tile] // 4)
+					row.append(r_rs[p])
+		rby.append(row)
+	m6s = []
+	for loc_i in range(256):
+		if SNAKE_TILE_X_LIST[loc_i] < 8:
+			m6s.append(SNAKE_TILE_Y_LIST[loc_i] // 4)
 		else:
-			tile_to_segment.append(7 - SNAKE_TILE_Y_LIST[loop_tile] // 4)
-	single_block_steps = row_step_maps[0]
-	diversion_mode_pairs = []
-	for diversion_mode_row in SNAKE_BLOCK_SINGLE_POS[0]:
-		paired_row = []
-		for local_tile_index in range(len(diversion_mode_row)):
-			diversion_mode = diversion_mode_row[local_tile_index]
-			paired_row.append((diversion_mode, single_block_steps[diversion_mode][local_tile_index]))
-		diversion_mode_pairs.append(paired_row)
-	diversion_lookup = []
-	for diversion_id_row in SNAKE_BLOCK_SINGLE_DIRS[0]:
-		resolved_row = []
-		for diversion_table_id in diversion_id_row:
-			if diversion_table_id >= 0:
-				resolved_row.append(diversion_mode_pairs[diversion_table_id])
+			m6s.append(7 - SNAKE_TILE_Y_LIST[loc_i] // 4)
+	rp0_l = rpos[0]
+	tb0_pr = []
+	for row_t in SNAKE_BLOCK_SINGLE_POS[0]:
+		tr = []
+		for la in range(len(row_t)):
+			m2 = row_t[la]
+			tr.append((m2, rp0_l[m2][la]))
+		tb0_pr.append(tr)
+	dv0_m = []
+	for row_d in SNAKE_BLOCK_SINGLE_DIRS[0]:
+		dr = []
+		for bid in row_d:
+			if bid >= 0:
+				dr.append(tb0_pr[bid])
 			else:
-				resolved_row.append(None)
-		diversion_lookup.append(resolved_row)
-	SNAKE_BLOCK_SINGLE_DIRS[0] = diversion_lookup
-	tail_segment_lists = []
-	span_segment_lists = []
-	reset_segment_table = []
-	for start_segment in range(8):
-		full_span_rows = []
-		tail_span_rows = []
-		for span_length in range(8):
-			covered_segments = []
-			for segment_offset in range(span_length):
-				covered_segments.append((start_segment + segment_offset) % 8)
-			full_span_rows.append(covered_segments)
-			tail_span_rows.append(covered_segments[1:])
-		tail_span_rows += (None, None, None)
-		start_reset_lists = [None]
-		for block_span_size in (1, 2, 3):
-			span_reset_lists = []
-			for span_length in range(8):
-				span_reset_lists.append(full_span_rows[span_length][block_span_size:])
-			start_reset_lists.append(span_reset_lists)
-		span_segment_lists.append(full_span_rows)
-		tail_segment_lists.append(tail_span_rows)
-		reset_segment_table.append(start_reset_lists)
-	next_block_transitions = [None]
-	for block_span_size in (1, 2, 3):
-		span_transitions = []
-		for start_segment in range(8):
-			span_transitions.append(((start_segment + block_span_size) % 8, span_segment_lists[start_segment][block_span_size]))
-		next_block_transitions.append(span_transitions)
-	for row_span_tier in (0, 1, 2):
-		row_diversion_table = SNAKE_BLOCK_SINGLE_DIRS[row_span_tier]
-		row_next_blocks = next_block_transitions[row_span_tier + 1]
-		for mode_route_list in (left_north_modes[row_span_tier], left_east_modes[row_span_tier], right_south_modes[row_span_tier], right_west_modes[row_span_tier]):
-			for route_mode_index in range(len(mode_route_list)):
-				mode_route_list[route_mode_index] = mode_route_list[route_mode_index] + (row_diversion_table[route_mode_index], row_next_blocks)
-	for corner_type in (0, 1, 2):
-		corner_diversion_table = SNAKE_BLOCK_COMBO_DIRS[corner_type]
-		corner_next_blocks = next_block_transitions[2]
-		if corner_type > 0:
-			corner_next_blocks = next_block_transitions[3]
-		for mode_route_list in (corner_modes[2 * corner_type], corner_modes[2 * corner_type + 1]):
-			for route_mode_index in range(len(mode_route_list)):
-				mode_route_list[route_mode_index] = mode_route_list[route_mode_index] + (corner_diversion_table[route_mode_index], corner_next_blocks)
-	single_block_modes = []
-	span2_block_modes = []
-	span3_block_modes = []
-	default_block_modes = []
-	for segment_entry in segment_row_modes:
-		single_block_modes.append(segment_entry[0])
-		span2_block_modes.append(segment_entry[1])
-		span3_block_modes.append(segment_entry[2])
-		default_block_modes.append(segment_entry[0][0])
-	best_span1_modes = SNAKE_BEST_BLOCK_MODES[0]
-	best_span2_modes = SNAKE_BEST_BLOCK_MODES[1]
-	best_span3_modes = SNAKE_BEST_BLOCK_MODES[2]
-	single_block_steps = row_step_maps[0]
-	span2_step_maps = row_step_maps[1]
-	span3_step_maps = row_step_maps[2]
-	cell_mode_table = []
-	for tile_x in range(16):
-		col_entries = []
-		append_col_entry = col_entries.append
-		is_left_half = tile_x < 8
-		if is_left_half:
-			local_x = 7 - tile_x
+				dr.append(None)
+		dv0_m.append(dr)
+	SNAKE_BLOCK_SINGLE_DIRS[0] = dv0_m
+	g8t = []
+	m8s = []
+	m8s_rst = []
+	for loc_sg in range(8):
+		loc_row = []
+		loc_r2 = []
+		for sp in range(8):
+			bs = []
+			for of in range(sp):
+				bs.append((loc_sg + of) % 8)
+			loc_row.append(bs)
+			loc_r2.append(bs[1:])
+		loc_r2 += (None, None, None)
+		rst = [None]
+		for sl in (1, 2, 3):
+			loc_rs = []
+			for sp in range(8):
+				loc_rs.append(loc_row[sp][sl:])
+			rst.append(loc_rs)
+		m8s.append(loc_row)
+		g8t.append(loc_r2)
+		m8s_rst.append(rst)
+	c_nxt_bl = [None]
+	for sl in (1, 2, 3):
+		rbl = []
+		for loc_sg in range(8):
+			rbl.append(((loc_sg + sl) % 8, m8s[loc_sg][sl]))
+		c_nxt_bl.append(rbl)
+	for loc_p in (0, 1, 2):
+		dvp = SNAKE_BLOCK_SINGLE_DIRS[loc_p]
+		nbp = c_nxt_bl[loc_p + 1]
+		tbp = SNAKE_BLOCK_SINGLE_POS[loc_p]
+		rpp = rpos[loc_p]
+		for arr in (r_ln[loc_p], r_le[loc_p], r_rs[loc_p], r_rw[loc_p]):
+			for loc_m in range(len(arr)):
+				arr[loc_m] = arr[loc_m] + (dvp[loc_m], nbp, tbp, rpp)
+	for loc_ct in (0, 1, 2):
+		dvc = SNAKE_BLOCK_COMBO_DIRS[loc_ct]
+		nbc = c_nxt_bl[2]
+		if loc_ct > 0:
+			nbc = c_nxt_bl[3]
+		tbc = SNAKE_BLOCK_COMBO_POS[loc_ct]
+		cpp = cpos[loc_ct]
+		for arr in (cby[2 * loc_ct], cby[2 * loc_ct + 1]):
+			for loc_m in range(len(arr)):
+				arr[loc_m] = arr[loc_m] + (dvc[loc_m], nbc, tbc, cpp)
+	r0 = []
+	r1 = []
+	r2 = []
+	base_t = []
+	for q in rby:
+		r0.append(q[0])
+		r1.append(q[1])
+		r2.append(q[2])
+		base_t.append(q[0][0])
+	bm0_l = SNAKE_BEST_BLOCK_MODES[0]
+	bm1_l = SNAKE_BEST_BLOCK_MODES[1]
+	bm2_l = SNAKE_BEST_BLOCK_MODES[2]
+	rp0_l = rpos[0]
+	rp1_l = rpos[1]
+	rp2_l = rpos[2]
+	cellt = []
+	for x in range(16):
+		r_c = []
+		rc_a = r_c.append
+		x_lt8 = x < 8
+		if x_lt8:
+			cx = 7 - x
 		else:
-			local_x = tile_x - 8
-		local_x_span1 = local_x * 4
-		span2_x_base = local_x * 8
-		local_x_span2 = span2_x_base + 4
-		span3_x_base = local_x * 12
-		local_x_span3 = span3_x_base + 8
-		corner_x_span2 = tile_x * 4
-		corner_x_span3 = tile_x * 8
-		mirror_x_span2 = (15 - tile_x) * 4 + 3
-		mirror_x_span3 = (15 - tile_x) * 8 + 7
-		for tile_y in range(16):
-			y_band = tile_y // 4
-			if is_left_half:
-				apple_segment = y_band
-				local_y = tile_y - 4 * y_band
+			cx = x - 8
+		cx4 = cx * 4
+		cx8_0 = cx * 8
+		cx8 = cx8_0 + 4
+		cx12_0 = cx * 12
+		cx12 = cx12_0 + 8
+		x4 = x * 4
+		x8 = x * 8
+		r4b = (15 - x) * 4 + 3
+		r8b = (15 - x) * 8 + 7
+		for y in range(16):
+			sb = y // 4
+			if x_lt8:
+				ab = sb
+				cy = y - 4 * sb
 			else:
-				apple_segment = 7 - y_band
-				local_y = 4 * y_band + 3 - tile_y
-			span1_local_tile = local_x_span1 + local_y
-			best_span1_mode = best_span1_modes[span1_local_tile]
-			if tile_y >= 8:
-				corner_tile_span2 = corner_x_span2 + tile_y - 12
-				corner_tile_span3 = corner_x_span3 + tile_y - 8
+				ab = 7 - sb
+				cy = 4 * sb + 3 - y
+			l0 = cx4 + cy
+			bm = bm0_l[l0]
+			if y >= 8:
+				c4 = x4 + y - 12
+				c8 = x8 + y - 8
 			else:
-				corner_tile_span2 = mirror_x_span2 - tile_y
-				corner_tile_span3 = mirror_x_span3 - tile_y
-			span2_local_tile = local_x_span2 + local_y
-			span3_local_tile = local_x_span3 + local_y
-			pair_code_row = SNAKE_BLOCK_PAIR_LOOKUP[apple_segment]
-			per_start_segment = []
-			append_segment_plan = per_start_segment.append
-			for start_segment in range(8):
-				pair_code = pair_code_row[start_segment]
-				if pair_code < 0:
-					append_segment_plan(None)
-				elif pair_code == 0:
-					selected_route = single_block_modes[start_segment][best_span1_mode]
-					apple_step_index = single_block_steps[best_span1_mode][span1_local_tile]
-					append_segment_plan((0, selected_route, apple_step_index, selected_route[2][apple_step_index], SNAKE_EMPTY_DIR_LIST))
-				elif pair_code == 1:
-					best_span2_mode = best_span2_modes[span2_local_tile]
-					selected_route = segment_row_modes[start_segment][1][best_span2_mode]
-					apple_step_index = span2_step_maps[best_span2_mode][span2_local_tile]
-					append_segment_plan((1, selected_route, apple_step_index, selected_route[0][:apple_step_index], tail_segment_lists[start_segment][2]))
-				elif pair_code == 2:
-					best_span3_mode = best_span3_modes[span3_local_tile]
-					selected_route = segment_row_modes[start_segment][2][best_span3_mode]
-					apple_step_index = span3_step_maps[best_span3_mode][span3_local_tile]
-					append_segment_plan((2, selected_route, apple_step_index, selected_route[0][:apple_step_index], tail_segment_lists[start_segment][3]))
+				c4 = r4b - y
+				c8 = r8b - y
+			la1 = cx8 + cy
+			la2 = cx12 + cy
+			p_row = SNAKE_BLOCK_PAIR_LOOKUP[ab]
+			pt = []
+			pt_a = pt.append
+			for loc_sg in range(8):
+				pv = p_row[loc_sg]
+				if pv < 0:
+					pt_a(None)
+				elif pv == 0:
+					dt = r0[loc_sg][bm]
+					ia = rp0_l[bm][l0]
+					pt_a((0, dt, ia, dt[2][ia], SNAKE_EMPTY_DIR_LIST))
+				elif pv == 1:
+					b1 = bm1_l[la1]
+					dt = rby[loc_sg][1][b1]
+					ia = rp1_l[b1][la1]
+					pt_a((1, dt, ia, dt[0][:ia], g8t[loc_sg][2]))
+				elif pv == 2:
+					b2 = bm2_l[la2]
+					dt = rby[loc_sg][2][b2]
+					ia = rp2_l[b2][la2]
+					pt_a((2, dt, ia, dt[0][:ia], g8t[loc_sg][3]))
 				else:
-					corner_slot = pair_code - 9
-					corner_type = (corner_slot - 1) // 2
-					corner_local_tile = corner_tile_span2
-					if corner_slot > 2:
-						corner_local_tile = corner_tile_span3
-					best_corner_mode = SNAKE_BEST_COMBO_MODES[corner_type][corner_local_tile]
-					if best_corner_mode >= 0:
-						corner_block_span = 2
-						if corner_slot > 2:
-							corner_block_span = 3
-						selected_route = corner_modes[corner_slot - 1][best_corner_mode]
-						apple_step_index = corner_step_maps[corner_type][best_corner_mode][corner_local_tile]
-						append_segment_plan((pair_code, selected_route, apple_step_index, selected_route[0][:apple_step_index], tail_segment_lists[start_segment][corner_block_span]))
+					ck = pv - 9
+					loc_ct = (ck - 1) // 2
+					cla = c4
+					if ck > 2:
+						cla = c8
+					bc = SNAKE_BEST_COMBO_MODES[loc_ct][cla]
+					if bc >= 0:
+						cln = 2
+						if ck > 2:
+							cln = 3
+						dt = cby[ck - 1][bc]
+						ia = cpos[loc_ct][bc][cla]
+						pt_a((pv, dt, ia, dt[0][:ia], g8t[loc_sg][cln]))
 					else:
-						append_segment_plan((-1, None, 0, SNAKE_EMPTY_DIR_LIST, SNAKE_EMPTY_DIR_LIST))
-			apple_band_offset = 4 * apple_segment + local_y
-			append_col_entry((apple_segment, span1_local_tile, corner_tile_span2, corner_tile_span3, span2_x_base + apple_band_offset, span3_x_base + apple_band_offset, per_start_segment))
-		cell_mode_table.append(col_entries)
-	tail_chunk_table = [(0, 0, 0)]
-	chunk_ceil_table = [(0, 0)]
-	chunk_floor_table = [(0, 0)]
-	for step_number in range(1, 96):
-		chunk_group = (step_number - 1) // 16
-		chunk16_end = (chunk_group + 1) * 16
-		chunk16_mid = chunk16_end - 8
-		if step_number <= chunk16_mid:
-			tail_chunk_table.append((chunk16_mid, 2 * chunk_group + 1, chunk_group))
+						pt_a((-1, None, 0, SNAKE_EMPTY_DIR_LIST, SNAKE_EMPTY_DIR_LIST))
+			ab4 = 4 * ab + cy
+			rc_a((ab, l0, c4, c8, cx8_0 + ab4, cx12_0 + ab4, pt))
+		cellt.append(r_c)
+	btei = [(0, 0, 0)]
+	bhi = [(0, 0)]
+	blo = [(0, 0)]
+	for loc_q in range(1, 96):
+		g_q = (loc_q - 1) // 16
+		e16 = (g_q + 1) * 16
+		m8 = e16 - 8
+		if loc_q <= m8:
+			btei.append((m8, 2 * g_q + 1, g_q))
 		else:
-			tail_chunk_table.append((chunk16_end, 0, chunk_group))
-		ceil_chunk_index = (step_number + 7) // 8
-		chunk_ceil_table.append((ceil_chunk_index * 8, ceil_chunk_index))
-		floor_chunk_index = step_number // 8
-		chunk_floor_table.append((floor_chunk_index * 8, floor_chunk_index))
-	return [[span2_block_modes, span3_block_modes], row_step_maps, [None] + corner_modes, corner_step_maps, tile_to_segment, single_block_modes, default_block_modes, (tail_chunk_table, chunk_ceil_table, chunk_floor_table), tail_segment_lists, reset_segment_table, cell_mode_table, SNAKE_BEST_BLOCK_MODES, SNAKE_BLOCK_SINGLE_DIRS, SNAKE_BLOCK_SINGLE_POS, SNAKE_BLOCK_COMBO_DIRS, SNAKE_BLOCK_COMBO_POS, SNAKE_BEST_COMBO_MODES, SNAKE_BLOCK_WRAP_8_TABLE, SNAKE_BLOCK_PAIR_LOOKUP]
-
+			btei.append((e16, 0, g_q))
+		g_h = (loc_q + 7) // 8
+		bhi.append((g_h * 8, g_h))
+		g_l = loc_q // 8
+		blo.append((g_l * 8, g_l))
+	return [[r1, r2], rpos, [None] + cby, cpos, m6s, r0, base_t, (btei, bhi, blo), g8t, m8s_rst, cellt, SNAKE_BEST_BLOCK_MODES, SNAKE_BLOCK_SINGLE_DIRS, SNAKE_BLOCK_SINGLE_POS, SNAKE_BLOCK_COMBO_DIRS, SNAKE_BLOCK_COMBO_POS, SNAKE_BEST_COMBO_MODES, SNAKE_BLOCK_WRAP_8_TABLE, SNAKE_BLOCK_PAIR_LOOKUP]
 def m6_get_4x8():
 	global SNAKE_BLOCK_BUILD_DRONE
 	global SNAKE_BLOCK_ROW_MODES
@@ -15453,7 +14859,6 @@ def m6_get_4x8():
 		SNAKE_BEST_COMBO_MODES = block_tables[16]
 		SNAKE_BLOCK_WRAP_8_TABLE = block_tables[17]
 		SNAKE_BLOCK_PAIR_LOOKUP = block_tables[18]
-
 def dino_bg():
 	global SNAKE_BACKGROUND_TABLES_DRONE
 	global SNAKE_NEIGHBOR_BUILD_DRONE
@@ -15466,67 +14871,84 @@ def dino_bg():
 	SNAKE_WRAP_256_TABLE = None
 	SNAKE_NEIGHBOR_BUILD_DRONE = spawn_drone(cyc_tables, 2, 0)
 	SNAKE_BACKGROUND_TABLES_DRONE = spawn_drone(cyc_tables, 0, 0)
-
-
 SNAKE_SETUP_WORKER_DRONES = None
-
-def dino_mk_tbl(is_right_half, is_diagonal):
-	padded_index_grid = [None, None, None, None]
-	padded_index_grid += padded_index_grid
-	padded_index_grid += padded_index_grid
-	padded_index_grid.append((256, 256, 256, 256, 256, 256, 256, 256, 256, 256, 256, 256, 256, 256, 256, 256, 256))
-	start_col = 0
-	end_col = 9
-	if is_right_half:
-		start_col = 7
-		end_col = 16
-	for col_x in range(start_col, end_col):
-		padded_index_grid[col_x] = SNAKE_LOOP_INDEX_GRID[col_x] + (256,)
-	neighbor_table = []
-	append_neighbors = neighbor_table.append
-	even_row_xs = (7, 6, 5, 4, 3, 2, 1, 0)
-	odd_row_xs = (0, 1, 2, 3, 4, 5, 6, 7)
-	row_order = range(16)
-	if is_right_half:
-		even_row_xs = (15, 14, 13, 12, 11, 10, 9, 8)
-		odd_row_xs = (8, 9, 10, 11, 12, 13, 14, 15)
-		row_order = range(15, -1, -1)
-	for row_y in row_order:
-		row_xs = even_row_xs
-		if row_y % 2:
-			row_xs = odd_row_xs
-		if is_diagonal:
-			for tile_x in row_xs:
-				append_neighbors((padded_index_grid[tile_x + 1][row_y + 1], padded_index_grid[tile_x + 1][row_y - 1], padded_index_grid[tile_x - 1][row_y - 1], padded_index_grid[tile_x - 1][row_y + 1]))
+def dino_mk_tbl(half, diag, part):
+	h2 = None
+	if part == 1:
+		h2 = spawn_drone(dino_mk_tbl, half, diag, 2)
+	p = SNAKE_LOOP_INDEX_GRID
+	c0 = []
+	if half:
+		for x in (15, 14, 13, 12, 11, 10, 9, 8):
+			c0.append((p[x], p[x + 1], p[x - 1]))
+		if part == 2:
+			ys = range(7, -1, -1)
 		else:
-			for tile_x in row_xs:
-				append_neighbors((padded_index_grid[tile_x][row_y + 1], padded_index_grid[tile_x + 1][row_y], padded_index_grid[tile_x][row_y - 1], padded_index_grid[tile_x - 1][row_y]))
-	return neighbor_table
-
-def dino_mk_pxy():
-	left_half_xs = [7, 6, 5, 4, 3, 2, 1, 0, 0, 1, 2, 3, 4, 5, 6, 7]
-	right_half_xs = [8, 9, 10, 11, 12, 13, 14, 15, 15, 14, 13, 12, 11, 10, 9, 8]
-	for double_step in range(3):
-		left_half_xs += left_half_xs
-		right_half_xs += right_half_xs
-	left_half_xs += right_half_xs
-	tile_y_list = []
-	for row_y in range(16):
-		tile_y_list += (row_y, row_y, row_y, row_y, row_y, row_y, row_y, row_y)
-	for row_y in range(15, -1, -1):
-		tile_y_list += (row_y, row_y, row_y, row_y, row_y, row_y, row_y, row_y)
-	zero_tiles = [0, 0, 0, 0, 0, 0, 0, 0]
-	init_body_steps = [-258, -258, -258, -258, -258, -258, -258, -258]
-	init_bad_tiles = [-5, -5, -5, -5, -5, -5, -5, -5]
-	for double_step in range(5):
-		zero_tiles += zero_tiles
-		init_body_steps += init_body_steps
-		init_bad_tiles += init_bad_tiles
-	init_body_steps.append(1000000000)
-	zero_tiles.append(0)
-	init_bad_tiles.append(-5)
-	return (left_half_xs, tile_y_list, init_body_steps, SNAKE_EMPTY_DIR_LIST, zero_tiles, init_bad_tiles)
-
+			ys = range(15, 7, -1)
+	else:
+		for x in (7, 6, 5, 4, 3, 2, 1, 0):
+			c0.append((p[x], p[x + 1], p[x - 1]))
+		if part == 2:
+			ys = range(8, 16)
+		else:
+			ys = range(8)
+	c1 = (c0[7], c0[6], c0[5], c0[4], c0[3], c0[2], c0[1], c0[0])
+	out = []
+	ap = out.append
+	if diag:
+		for y in ys:
+			cs = c0
+			if y % 2:
+				cs = c1
+			yp = y + 1
+			ym = y - 1
+			for px, pp, pm in cs:
+				ap((pp[yp], pp[ym], pm[ym], pm[yp]))
+	else:
+		for y in ys:
+			cs = c0
+			if y % 2:
+				cs = c1
+			yp = y + 1
+			ym = y - 1
+			for px, pp, pm in cs:
+				ap((px[yp], pp[y], px[ym], pm[y]))
+	if part == 1:
+		if h2 != None:
+			out += wait_for(h2)
+		else:
+			out += dino_mk_tbl(half, diag, 2)
+	return out
+def dino_mk_pxy(mode=0):
+	if mode == 0:
+		hz = spawn_drone(dino_mk_pxy, 1)
+		a = [7, 6, 5, 4, 3, 2, 1, 0, 0, 1, 2, 3, 4, 5, 6, 7]
+		c = [8, 9, 10, 11, 12, 13, 14, 15, 15, 14, 13, 12, 11, 10, 9, 8]
+		for iter_idx in range(3):
+			a += a
+			c += c
+		a += c
+		PY = []
+		for y in range(16):
+			PY += (y, y, y, y, y, y, y, y)
+		for y in range(15, -1, -1):
+			PY += (y, y, y, y, y, y, y, y)
+		if hz != None:
+			o, z, b = wait_for(hz)
+		else:
+			o, z, b = dino_mk_pxy(1)
+		return (a, PY, o, SNAKE_EMPTY_DIR_LIST, z, b)
+	z = [0, 0, 0, 0, 0, 0, 0, 0]
+	o = [-258, -258, -258, -258, -258, -258, -258, -258]
+	b = [-5, -5, -5, -5, -5, -5, -5, -5]
+	for iter_idx in range(5):
+		z += z
+		o += o
+		b += b
+	o.append(1000000000)
+	z.append(0)
+	b.append(-5)
+	return (o, z, b)
 def dino_wait_setup():
 	global SNAKE_SETUP_WORKER_DRONES
 	global SNAKE_NEIGHBORS_PADDED
@@ -15549,7 +14971,6 @@ def dino_wait_setup():
 			SNAKE_CORNER_NEIGHBORS = wait_for(corner_setup_drone)
 		else:
 			SNAKE_CORNER_NEIGHBORS = cyc_tables(6, 0)
-
 def dino_setup():
 	global SNAKE_BOARD_SIZE
 	global SNAKE_TOTAL_TILES
@@ -15568,24 +14989,17 @@ def dino_setup():
 	SNAKE_TOTAL_TILES = SNAKE_BOARD_SIZE * SNAKE_BOARD_SIZE
 	# the tables below for 16x16, written out (the loops cost ~1.4 s of the main drone)
 	global SNAKE_SETUP_WORKER_DRONES
-	SNAKE_LOOP_INDEX_GRID = ((7,8,23,24,39,40,55,56,71,72,87,88,103,104,119,120),(6,9,22,25,38,41,54,57,70,73,86,89,102,105,118,121),(5,10,21,26,37,42,53,58,69,74,85,90,101,106,117,122),(4,11,20,27,36,43,52,59,68,75,84,91,100,107,116,123),(3,12,19,28,35,44,51,60,67,76,83,92,99,108,115,124),(2,13,18,29,34,45,50,61,66,77,82,93,98,109,114,125),(1,14,17,30,33,46,49,62,65,78,81,94,97,110,113,126),(0,15,16,31,32,47,48,63,64,79,80,95,96,111,112,127),(255,240,239,224,223,208,207,192,191,176,175,160,159,144,143,128),(254,241,238,225,222,209,206,193,190,177,174,161,158,145,142,129),(253,242,237,226,221,210,205,194,189,178,173,162,157,146,141,130),(252,243,236,227,220,211,204,195,188,179,172,163,156,147,140,131),(251,244,235,228,219,212,203,196,187,180,171,164,155,148,139,132),(250,245,234,229,218,213,202,197,186,181,170,165,154,149,138,133),(249,246,233,230,217,214,201,198,185,182,169,166,153,150,137,134),(248,247,232,231,216,215,200,199,184,183,168,167,152,151,136,135))
+	SNAKE_LOOP_INDEX_GRID = ((7,8,23,24,39,40,55,56,71,72,87,88,103,104,119,120,256),(6,9,22,25,38,41,54,57,70,73,86,89,102,105,118,121,256),(5,10,21,26,37,42,53,58,69,74,85,90,101,106,117,122,256),(4,11,20,27,36,43,52,59,68,75,84,91,100,107,116,123,256),(3,12,19,28,35,44,51,60,67,76,83,92,99,108,115,124,256),(2,13,18,29,34,45,50,61,66,77,82,93,98,109,114,125,256),(1,14,17,30,33,46,49,62,65,78,81,94,97,110,113,126,256),(0,15,16,31,32,47,48,63,64,79,80,95,96,111,112,127,256),(255,240,239,224,223,208,207,192,191,176,175,160,159,144,143,128,256),(254,241,238,225,222,209,206,193,190,177,174,161,158,145,142,129,256),(253,242,237,226,221,210,205,194,189,178,173,162,157,146,141,130,256),(252,243,236,227,220,211,204,195,188,179,172,163,156,147,140,131,256),(251,244,235,228,219,212,203,196,187,180,171,164,155,148,139,132,256),(250,245,234,229,218,213,202,197,186,181,170,165,154,149,138,133,256),(249,246,233,230,217,214,201,198,185,182,169,166,153,150,137,134,256),(248,247,232,231,216,215,200,199,184,183,168,167,152,151,136,135,256),(256,256,256,256,256,256,256,256,256,256,256,256,256,256,256,256,256))
 	SNAKE_SETUP_WORKER_DRONES = (spawn_drone(cyc_tables, 5, 0), spawn_drone(cyc_tables, 6, 0))
 	SNAKE_DIR_PRIORITY_ORDERS = ((1,0,2,3),(0,1,3,2),(1,2,0,3),(2,1,3,0),(1,0,2,3),(1,0,2,3),(3,0,2,1),(0,3,1,2),(3,2,0,1),(2,3,1,0),(3,0,2,1),(3,0,2,1),(0,1,3,2),(0,1,3,2),(2,1,3,0),(2,1,3,0),(0,1,2,3),(0,1,2,3))
 	SNAKE_BACKGROUND_STARTED_FLAG[0] = False
-
-
 SNAKE_EMPTY_DIR_LIST = []
-
-
 def a1(head_tile, first_open_tile, tail_free_step, needed_free_tiles):
 	return alive_f({head_tile, first_open_tile}, [first_open_tile], tail_free_step, needed_free_tiles, 1)
-
 def a2(head_tile, first_open_tile, second_open_tile, tail_free_step, needed_free_tiles):
 	return alive_f({head_tile, first_open_tile, second_open_tile}, [first_open_tile, second_open_tile], tail_free_step, needed_free_tiles, 2)
-
 def a3(head_tile, first_open_tile, second_open_tile, third_open_tile, tail_free_step, needed_free_tiles):
 	return alive_f({head_tile, first_open_tile, second_open_tile, third_open_tile}, [first_open_tile, second_open_tile, third_open_tile], tail_free_step, needed_free_tiles, 3)
-
 def chk(head_tile, tail_free_step, needed_free_tiles):
 	head_neighbors = SNAKE_NEIGHBORS_PADDED[head_tile]
 	north_tile, east_tile, south_tile, west_tile = head_neighbors
@@ -15646,7 +15060,6 @@ def chk(head_tile, tail_free_step, needed_free_tiles):
 			if body_step_table[southeast_tile] < tail_free_step:
 				return SNAKE_EMPTY_DIR_LIST
 	return sides(head_tile, head_neighbors, tail_free_step, needed_free_tiles)
-
 def chk_plan(head_tile, tail_free_step, needed_free_tiles):
 	head_neighbors = SNAKE_NEIGHBORS_PADDED[head_tile]
 	north_tile, east_tile, south_tile, west_tile = head_neighbors
@@ -15707,10 +15120,7 @@ def chk_plan(head_tile, tail_free_step, needed_free_tiles):
 			if body_step_table[southeast_tile] < tail_free_step:
 				return a3(head_tile, north_tile, east_tile, south_tile, tail_free_step, needed_free_tiles)
 	return sides(head_tile, head_neighbors, tail_free_step, needed_free_tiles)
-
-
 SNAKE_FLOOD_STAMP_STEP = 0
-
 def alive_f(visited_tiles, search_frontier, tail_free_step, needed_free_tiles, initial_open_count):
 	is_narrow_check = needed_free_tiles < 0
 	if is_narrow_check:
@@ -15745,20 +15155,6 @@ def alive_f(visited_tiles, search_frontier, tail_free_step, needed_free_tiles, i
 						return SNAKE_EMPTY_DIR_LIST
 		search_frontier = next_frontier
 	return None
-
-def alive(head_tile, tail_free_step, needed_free_tiles):
-	neighbor_lists = SNAKE_TILE_NEIGHBORS
-	body_step_table = SNAKE_TILE_OCCUPIED_UNTIL
-	visited_tiles = {head_tile}
-	mark_visited = visited_tiles.add
-	search_frontier = []
-	append_frontier = search_frontier.append
-	for neighbor_tile in neighbor_lists[head_tile]:
-		if body_step_table[neighbor_tile] < tail_free_step:
-			mark_visited(neighbor_tile)
-			append_frontier(neighbor_tile)
-	return alive_f(visited_tiles, search_frontier, tail_free_step, needed_free_tiles, len(search_frontier))
-
 def sides2(head_tile, first_side_tile, second_side_tile, tail_free_step, needed_free_tiles):
 	is_narrow_check = needed_free_tiles < 0
 	if is_narrow_check:
@@ -15896,7 +15292,6 @@ def sides2(head_tile, first_side_tile, second_side_tile, tail_free_step, needed_
 									if side0_state == 1:
 										return SNAKE_EMPTY_DIR_LIST
 									return (first_side_tile,)
-
 def sides(head_tile, head_neighbors, tail_free_step, needed_free_tiles):
 	neighbor_lists = SNAKE_TILE_NEIGHBORS
 	body_step_table = SNAKE_TILE_OCCUPIED_UNTIL
@@ -16022,10 +15417,6 @@ def sides(head_tile, head_neighbors, tail_free_step, needed_free_tiles):
 	if has_safe_side:
 		return dead_end_tiles
 	return None
-
-
-
-
 def plan(head_tile, apple_x, apple_y, step_count, tail_free_step, needed_free_tiles, is_fast_mode=False):
 	delta_x = apple_x - SNAKE_TILE_X_LIST[head_tile]
 	delta_y = apple_y - SNAKE_TILE_Y_LIST[head_tile]
@@ -16249,8 +15640,6 @@ def plan(head_tile, apple_x, apple_y, step_count, tail_free_step, needed_free_ti
 			for detour_steps in (1, 2):
 				append_route((1, detour_steps, vert_dir_index, delta_y, 3, detour_steps))
 				append_route((3, detour_steps, vert_dir_index, delta_y, 1, detour_steps))
-
-
 def free_step(head_tile, apple_x, apple_y, tail_free_step, needed_free_tiles, step_count):
 	head_x, head_y = SNAKE_TILE_COORDS_PAIR[head_tile]
 	delta_x = apple_x - head_x
@@ -16331,11 +15720,7 @@ def free_step(head_tile, apple_x, apple_y, tail_free_step, needed_free_tiles, st
 					best_move_score = move_score
 					best_dir_index = dir_index
 	return (best_dir_index, SNAKE_EMPTY_DIR_LIST)
-
-
 SNAKE_HELPER_MAX_LEN = 25
-
-
 def leg(head_tile, apple_tile, step_count, snake_length):
 	apple_x = SNAKE_TILE_X_LIST[apple_tile]
 	apple_y = SNAKE_TILE_Y_LIST[apple_tile]
@@ -16413,126 +15798,122 @@ def leg(head_tile, apple_tile, step_count, snake_length):
 		append_dir(all_dirs[chosen_dir_index])
 		check_step_budget -= 1
 	return (path_tiles, path_dirs, True)
-
-
-def fly(target_x, target_y):
-	board_size = SNAKE_BOARD_SIZE
-	fast_x_moves = FAST_MOVE_X_STEPS[board_size]
-	fast_y_moves = FAST_MOVE_Y_STEPS[board_size]
-	delta_x = target_x - get_pos_x()
-	path_clear = True
-	if delta_x:
-		for fly_dir in fast_x_moves[delta_x]:
-			if not move(fly_dir):
-				path_clear = False
+def fly(tx, ty):
+	n = SNAKE_BOARD_SIZE
+	gx = FAST_MOVE_X_STEPS[n]
+	gy = FAST_MOVE_Y_STEPS[n]
+	dx = tx - get_pos_x()
+	ok_f = True
+	if dx:
+		for loc_d in gx[dx]:
+			if not move(loc_d):
+				ok_f = False
 				break
-	if path_clear:
-		delta_y = target_y - get_pos_y()
-		if delta_y:
-			for fly_dir in fast_y_moves[delta_y]:
-				if not move(fly_dir):
-					path_clear = False
+	if ok_f:
+		dy = ty - get_pos_y()
+		if dy:
+			for loc_d in gy[dy]:
+				if not move(loc_d):
+					ok_f = False
 					break
-		if path_clear:
+		if ok_f:
 			return True
 	else:
-		path_clear = True
-		delta_y = target_y - get_pos_y()
-		if delta_y:
-			for fly_dir in fast_y_moves[delta_y]:
-				if not move(fly_dir):
-					path_clear = False
+		ok_f = True
+		dy = ty - get_pos_y()
+		if dy:
+			for loc_d in gy[dy]:
+				if not move(loc_d):
+					ok_f = False
 					break
-		if path_clear:
-			delta_x = target_x - get_pos_x()
-			if delta_x:
-				for fly_dir in fast_x_moves[delta_x]:
-					if not move(fly_dir):
-						path_clear = False
+		if ok_f:
+			dx = tx - get_pos_x()
+			if dx:
+				for loc_d in gx[dx]:
+					if not move(loc_d):
+						ok_f = False
 						break
-				if path_clear:
+				if ok_f:
 					return True
-	half_board = SNAKE_BOARD_SIZE // 2
-	drone_x = get_pos_x()
-	drone_y = get_pos_y()
-	opposite_last_dir = None
-	was_detour_step = False
-	for attempt_index in range(20):
-		if drone_x == target_x:
-			if drone_y == target_y:
+	h = SNAKE_BOARD_SIZE // 2
+	x = get_pos_x()
+	y = get_pos_y()
+	last_opp = None
+	last_fb = False
+	for i in range(12):
+		if x == tx:
+			if y == ty:
 				return True
-		delta_x = (target_x - drone_x) % SNAKE_BOARD_SIZE
-		delta_y = (target_y - drone_y) % SNAKE_BOARD_SIZE
-		if delta_x > half_board:
-			delta_x -= SNAKE_BOARD_SIZE
-			abs_delta_x = -delta_x
+		dx = (tx - x) % SNAKE_BOARD_SIZE
+		dy = (ty - y) % SNAKE_BOARD_SIZE
+		if dx > h:
+			dx -= SNAKE_BOARD_SIZE
+			adx = -dx
 		else:
-			abs_delta_x = delta_x
-		if delta_y > half_board:
-			delta_y -= SNAKE_BOARD_SIZE
-			abs_delta_y = -delta_y
+			adx = dx
+		if dy > h:
+			dy -= SNAKE_BOARD_SIZE
+			ady = -dy
 		else:
-			abs_delta_y = delta_y
-		horiz_step_choice = None
-		if delta_x > 0:
-			horiz_step_choice = (East, 1, 0, West)
-		elif delta_x < 0:
-			horiz_step_choice = (West, -1, 0, East)
-		vert_step_choice = None
-		if delta_y > 0:
-			vert_step_choice = (North, 0, 1, South)
-		elif delta_y < 0:
-			vert_step_choice = (South, 0, -1, North)
-		if abs_delta_x >= abs_delta_y:
-			step_choices = (horiz_step_choice, vert_step_choice)
+			ady = dy
+		cx = None
+		if dx > 0:
+			cx = (East, 1, 0, West)
+		elif dx < 0:
+			cx = (West, -1, 0, East)
+		cy = None
+		if dy > 0:
+			cy = (North, 0, 1, South)
+		elif dy < 0:
+			cy = (South, 0, -1, North)
+		if adx >= ady:
+			cs = (cx, cy)
 		else:
-			step_choices = (vert_step_choice, horiz_step_choice)
-		did_detour = False
-		for step_choice in step_choices:
-			if step_choice:
-				step_dir, step_dx, step_dy, step_opposite_dir = step_choice
-				if not was_detour_step or opposite_last_dir != step_dir:
-					if move(step_dir):
-						drone_x = (drone_x + step_dx) % SNAKE_BOARD_SIZE
-						drone_y = (drone_y + step_dy) % SNAKE_BOARD_SIZE
-						opposite_last_dir = step_opposite_dir
-						was_detour_step = False
-						did_detour = True
+			cs = (cy, cx)
+		moved = False
+		for c0 in cs:
+			if c0:
+				d0, sx0, sy0, op0 = c0
+				if not last_fb or last_opp != d0:
+					if move(d0):
+						x = (x + sx0) % SNAKE_BOARD_SIZE
+						y = (y + sy0) % SNAKE_BOARD_SIZE
+						last_opp = op0
+						last_fb = False
+						moved = True
 						break
-		if did_detour:
+		if moved:
 			continue
-		for detour_dir in ALL_DIRECTIONS:
-			if detour_dir != opposite_last_dir:
-				if move(detour_dir):
-					if detour_dir == North:
-						drone_y = (drone_y + 1) % SNAKE_BOARD_SIZE
-						opposite_last_dir = South
-					elif detour_dir == South:
-						drone_y = (drone_y - 1) % SNAKE_BOARD_SIZE
-						opposite_last_dir = North
-					elif detour_dir == East:
-						drone_x = (drone_x + 1) % SNAKE_BOARD_SIZE
-						opposite_last_dir = West
+		for d in ALL_DIRECTIONS:
+			if d != last_opp:
+				if move(d):
+					if d == North:
+						y = (y + 1) % SNAKE_BOARD_SIZE
+						last_opp = South
+					elif d == South:
+						y = (y - 1) % SNAKE_BOARD_SIZE
+						last_opp = North
+					elif d == East:
+						x = (x + 1) % SNAKE_BOARD_SIZE
+						last_opp = West
 					else:
-						drone_x = (drone_x - 1) % SNAKE_BOARD_SIZE
-						opposite_last_dir = East
-					did_detour = True
-					was_detour_step = True
+						x = (x - 1) % SNAKE_BOARD_SIZE
+						last_opp = East
+					moved = True
+					last_fb = True
 					break
-		if not did_detour:
-			if opposite_last_dir:
-				if move(opposite_last_dir):
-					drone_x = get_pos_x()
-					drone_y = get_pos_y()
-					opposite_last_dir = None
-					was_detour_step = False
+		if not moved:
+			if last_opp:
+				if move(last_opp):
+					x = get_pos_x()
+					y = get_pos_y()
+					last_opp = None
+					last_fb = False
 				else:
 					return False
 			else:
 				return False
-	return drone_x == target_x and drone_y == target_y
-
-
+	return x == tx and y == ty
 def helper(start_tile, apple_tile, step_count, snake_length, incoming_path):
 	# flies to apple x, works out the snake's moves to it (as the drone that sent it did),
 	# sends the next helper off from x (it waits there with this drone), reads the next apple
@@ -16607,12 +15988,7 @@ def helper(start_tile, apple_tile, step_count, snake_length, incoming_path):
 			return (None, None, None, None, None, SNAKE_BLOCKED_TILE_STAMP)
 	next_leg_tiles, next_leg_dirs, next_leg_result = leg(apple_tile, next_apple_tile, step_count, snake_length + 1)
 	return (next_leg_tiles, next_leg_dirs, next_leg_result, next_helper_drone, next_apple_tile, SNAKE_BLOCKED_TILE_STAMP)
-
-
-
-
 SNAKE_DETOUR_MAX_LEN = 85
-
 def dino_geo_z(head_tile, leg1_dir, leg1_steps, leg2_dir, leg2_steps, return_dir, return_steps, tail_clear_step):
 	neighbors_by_dir = SNAKE_NEIGHBOR_DIRS
 	body_step_table = SNAKE_TILE_OCCUPIED_UNTIL
@@ -16643,7 +16019,6 @@ def dino_geo_z(head_tile, leg1_dir, leg1_steps, leg2_dir, leg2_steps, return_dir
 		if body_step_table[sim_tile] >= step_clear_limit:
 			return False
 	return True
-
 def dino_geo_l(head_tile, leg1_dir, leg1_steps, leg2_dir, leg2_steps, turn_dir, return_dir, return_steps, tail_clear_step):
 	neighbors_by_dir = SNAKE_NEIGHBOR_DIRS
 	body_step_table = SNAKE_TILE_OCCUPIED_UNTIL
@@ -16675,7 +16050,6 @@ def dino_geo_l(head_tile, leg1_dir, leg1_steps, leg2_dir, leg2_steps, turn_dir, 
 		if body_step_table[sim_tile] >= step_clear_limit:
 			return False
 	return True
-
 def dino_geo_chk4(head_tile, leg1_dir, leg1_steps, leg2_dir, leg2_steps, leg3_dir, leg3_steps, turn_dir, turn_steps, return_dir, return_steps, tail_clear_step, final_dir=0, final_steps=0):
 	neighbor_by_dir = SNAKE_NEIGHBOR_DIRS
 	occupied_steps = SNAKE_TILE_OCCUPIED_UNTIL
@@ -16740,9 +16114,7 @@ def dino_geo_chk4(head_tile, leg1_dir, leg1_steps, leg2_dir, leg2_steps, leg3_di
 			if occupied_steps[current_tile] >= step_limit:
 				return False
 	return True
-
 SNAKE_OCCUPIED_SYNC_INDEX = 0
-
 def dino_sync_occ(tail_history_index, history_len, loop_history):
 	global SNAKE_OCCUPIED_SYNC_INDEX
 	start_index = SNAKE_OCCUPIED_SYNC_INDEX
@@ -16752,438 +16124,401 @@ def dino_sync_occ(tail_history_index, history_len, loop_history):
 	for step_index in range(start_index, history_len):
 		occupied_steps[loop_history[step_index] % 256] = step_index
 	SNAKE_OCCUPIED_SYNC_INDEX = history_len
-
-def dino_dip_t(head_tile, apple_prev_lap_pos, min_safe_tail_pos, tail_history_index, history_len, loop_history, snake_length, lap_base_pos, min_detour_loop_pos, rejoin_row, leg1_dir, leg1_steps, leg2_dir, leg2_steps, turn_dir, turn_steps, return_dir, return_steps, rejoin_col_x, apple_y, alt_leg1_dir, alt_leg2_dir, alt_turn_dir, alt_return_dir, is_left_half):
-	total_detour_steps = leg1_steps + leg2_steps + turn_steps + return_steps
-	apple_clear_index = tail_history_index + total_detour_steps + 1
-	if apple_clear_index >= history_len:
+def dino_dip_t(ch, ca_m, tail1, tt, n_ch, ch_h, k, ub, umin, ry, d0, n0, d1, n1, ld, ln, rd, st, col, ay, e0, e1, e2, e3, left, nbch):
+	tot = n0 + n1 + ln + st
+	ck = tt + tot + 1
+	if ck >= n_ch:
 		return None
-	if loop_history[apple_clear_index] > apple_prev_lap_pos:
+	if ch_h[ck] > ca_m:
 		return None
-	rejoin_col_tiles = SNAKE_LOOP_INDEX_GRID[rejoin_col_x]
-	rejoin_loop_pos = lap_base_pos + rejoin_col_tiles[rejoin_row]
-	if rejoin_loop_pos > min_detour_loop_pos - snake_length + 253:
+	reju = ub + col[ry]
+	if reju > umin - k + 253:
 		return None
-	arrival_tail_index = apple_clear_index - 2
-	if rejoin_loop_pos - 252 > loop_history[arrival_tail_index]:
+	tta = ck - 2
+	if reju - 252 > ch_h[tta]:
 		return None
-	head_neighbors = SNAKE_NEIGHBORS_PADDED[head_tile]
-	body_steps_need_sync = SNAKE_OCCUPIED_SYNC_INDEX < history_len
-	if body_steps_need_sync:
-		neck_tile = loop_history[history_len - 2] % 256
+	uns = SNAKE_OCCUPIED_SYNC_INDEX < n_ch
+	if uns:
+		nk = ch_h[-2] % 256
 	else:
-		neck_tile = -1
-	if head_neighbors[leg1_dir] != neck_tile:
-		if body_steps_need_sync:
-			dino_sync_occ(tail_history_index, history_len, loop_history)
-			body_steps_need_sync = False
-		if dino_geo_chk4(head_tile, leg1_dir, leg1_steps, leg2_dir, leg2_steps, 0, 0, turn_dir, turn_steps, return_dir, return_steps, tail_history_index):
-			return (((leg1_dir, leg1_steps), (leg2_dir, leg2_steps), (turn_dir, turn_steps), (return_dir, return_steps)), rejoin_loop_pos, min_detour_loop_pos)
-	if turn_steps:
+		nk = -1
+	if nbch[d0] != nk:
+		if uns:
+			dino_sync_occ(tt, n_ch, ch_h)
+			uns = False
+		if dino_geo_chk4(ch, d0, n0, d1, n1, 0, 0, ld, ln, rd, st, tt):
+			return (((d0, n0), (d1, n1), (ld, ln), (rd, st)), reju, umin)
+	if ln:
 		return None
-	if is_left_half:
-		can_try_extra_row = apple_y <= 14
-		extra_rejoin_row = apple_y + 1
+	if left:
+		ok_x = ay <= 14
+		ay2 = ay + 1
 	else:
-		can_try_extra_row = apple_y >= 1
-		extra_rejoin_row = apple_y - 1
-	if can_try_extra_row:
-		extra_apple_clear_index = apple_clear_index + 1
-		if extra_apple_clear_index < history_len:
-			if loop_history[extra_apple_clear_index] <= apple_prev_lap_pos:
-				extra_min_loop_pos = min_detour_loop_pos - 8
-				if extra_min_loop_pos > min_safe_tail_pos:
-					extra_rejoin_loop_pos = lap_base_pos + rejoin_col_tiles[extra_rejoin_row]
-					if extra_rejoin_loop_pos <= extra_min_loop_pos - snake_length + 253:
-						if extra_rejoin_loop_pos - 252 <= loop_history[arrival_tail_index + 1]:
-							alt_first_dir = alt_leg1_dir
-							if not leg2_steps:
-								alt_first_dir = alt_leg2_dir
-							if head_neighbors[alt_first_dir] != neck_tile:
-								if body_steps_need_sync:
-									dino_sync_occ(tail_history_index, history_len, loop_history)
-								if dino_geo_l(head_tile, alt_leg1_dir, leg2_steps, alt_leg2_dir, leg1_steps, alt_turn_dir, alt_return_dir, return_steps, tail_history_index):
-									return (((alt_leg1_dir, leg2_steps), (alt_leg2_dir, leg1_steps), (alt_turn_dir, 1), (alt_return_dir, return_steps)), extra_rejoin_loop_pos, extra_min_loop_pos)
+		ok_x = ay >= 1
+		ay2 = ay - 1
+	if ok_x:
+		ck_x = ck + 1
+		if ck_x < n_ch:
+			if ch_h[ck_x] <= ca_m:
+				umin_x = umin - 8
+				if umin_x > tail1:
+					reju_x = ub + col[ay2]
+					if reju_x <= umin_x - k + 253:
+						if reju_x - 252 <= ch_h[tta + 1]:
+							fd = e0
+							if not n1:
+								fd = e1
+							if nbch[fd] != nk:
+								if uns:
+									dino_sync_occ(tt, n_ch, ch_h)
+								if dino_geo_l(ch, e0, n1, e1, n0, e2, e3, st, tt):
+									return (((e0, n1), (e1, n0), (e2, 1), (e3, st)), reju_x, umin_x)
 	return None
-
-def dino_find_dip(head_tile, apple_tile, apple_x, apple_y, apple_prev_lap_pos, lap_base_pos, tail_loop_pos, tail_history_index, history_len, loop_history, snake_length):
-	if head_tile < 128:
-		if apple_tile >= 128:
-			if head_tile >= 72:
+def dino_find_dip(ch, ca, ca_m, ub, tail, tt, n_ch, ch_h, k, dch, dca):
+	hx, hy, chh, ry, ry_ok, vdir, rdir, xlo, xhi, ihr, nbch, ch8, dhy, dry = dch[ch]
+	ax, ay, cah, uo, ay2_ok = dca[ca]
+	if chh != cah:
+		if not chh:
+			if ch >= 72:
 				return None
-			if apple_tile < 184:
+			if ca < 184:
 				return None
-			head_x, head_y = SNAKE_TILE_COORDS_PAIR[head_tile]
-			leg1_steps = apple_x - head_x
-			leg1_dir = 1
-			leg2_dir = 0
-			turn_dir = 0
-			if apple_y > head_y:
-				rejoin_row = apple_y
-				leg2_steps = apple_y - head_y
-				turn_steps = 0
-			elif apple_y == head_y:
-				rejoin_row = apple_y + 1
-				leg2_steps = 0
-				turn_steps = 1
+			n0 = ax - hx
+			d0 = 1
+			d1 = 0
+			ld = 0
+			if ay > hy:
+				ry = ay
+				n1 = ay - hy
+				ln = 0
+			elif ay == hy:
+				ry = ay + 1
+				n1 = 0
+				ln = 1
 			else:
-				rejoin_row = head_y + 1
-				leg2_steps = leg1_steps
-				leg1_steps = head_y - apple_y
-				turn_steps = rejoin_row - apple_y
-				leg1_dir = 2
-				leg2_dir = 1
-			min_detour_loop_pos = lap_base_pos - 8 - 8 * rejoin_row
-			min_safe_tail_pos = tail_loop_pos + 1
-			if min_detour_loop_pos <= min_safe_tail_pos:
+				n1 = n0
+				n0 = hy - ay
+				ln = ry - ay
+				d0 = 2
+				d1 = 1
+			umin = ub - 8 - 8 * ry
+			tail1 = tail + 1
+			if umin <= tail1:
 				return None
-			return dino_dip_t(head_tile, apple_prev_lap_pos, min_safe_tail_pos, tail_history_index, history_len, loop_history, snake_length, lap_base_pos, min_detour_loop_pos, rejoin_row, leg1_dir, leg1_steps, leg2_dir, leg2_steps, turn_dir, turn_steps, 3, apple_x - 7, 7, apple_y, 0, 1, 0, 3, True)
-		if apple_tile >= head_tile + 8:
+			return dino_dip_t(ch, ca_m, tail1, tt, n_ch, ch_h, k, ub, umin, ry, d0, n0, d1, n1, ld, ln, 3, ax - 7, SNAKE_LOOP_INDEX_GRID[7], ay, 0, 1, 0, 3, True, nbch)
+		if ch >= 200:
 			return None
-		head_x, head_y = SNAKE_TILE_COORDS_PAIR[head_tile]
-		if apple_y > head_y:
+		if ca < 56:
 			return None
-		apple_row_loop_offset = 8 * apple_y
-		min_detour_loop_pos = lap_base_pos + apple_row_loop_offset
-		min_safe_tail_pos = tail_loop_pos + 1
-		if min_detour_loop_pos <= min_safe_tail_pos:
-			return None
-		dip_dir = 2
-		climb_dir = 0
-		row_dist = head_y - apple_y
-		rejoin_row = head_y + 1
-		rejoin_row_in_bounds = rejoin_row <= 15
-		half_min_x = 0
-		half_max_x = 7
-	else:
-		if apple_tile < 128:
-			if head_tile >= 200:
-				return None
-			if apple_tile < 56:
-				return None
-			head_x, head_y = SNAKE_TILE_COORDS_PAIR[head_tile]
-			leg1_steps = head_x - apple_x
-			leg1_dir = 3
-			leg2_dir = 2
-			turn_dir = 2
-			if apple_y < head_y:
-				rejoin_row = apple_y
-				leg2_steps = head_y - apple_y
-				turn_steps = 0
-			elif apple_y == head_y:
-				rejoin_row = apple_y - 1
-				leg2_steps = 0
-				turn_steps = 1
-			else:
-				rejoin_row = head_y - 1
-				leg2_steps = leg1_steps
-				leg1_steps = apple_y - head_y
-				turn_steps = apple_y - rejoin_row
-				leg1_dir = 0
-				leg2_dir = 3
-			min_detour_loop_pos = lap_base_pos + 8 * rejoin_row
-			min_safe_tail_pos = tail_loop_pos + 1
-			if min_detour_loop_pos <= min_safe_tail_pos:
-				return None
-			return dino_dip_t(head_tile, apple_prev_lap_pos, min_safe_tail_pos, tail_history_index, history_len, loop_history, snake_length, lap_base_pos, min_detour_loop_pos, rejoin_row, leg1_dir, leg1_steps, leg2_dir, leg2_steps, turn_dir, turn_steps, 1, 8 - apple_x, 8, apple_y, 2, 3, 2, 1, False)
-		if apple_tile >= head_tile + 8:
-			return None
-		head_x, head_y = SNAKE_TILE_COORDS_PAIR[head_tile]
-		if apple_y < head_y:
-			return None
-		apple_row_loop_offset = 248 - 8 * apple_y
-		min_detour_loop_pos = lap_base_pos + apple_row_loop_offset
-		min_safe_tail_pos = tail_loop_pos + 1
-		if min_detour_loop_pos <= min_safe_tail_pos:
-			return None
-		dip_dir = 0
-		climb_dir = 2
-		row_dist = apple_y - head_y
-		rejoin_row = head_y - 1
-		rejoin_row_in_bounds = rejoin_row >= 0
-		half_min_x = 8
-		half_max_x = 15
-	delta_x = apple_x - head_x
-	if delta_x < 0:
-		horiz_dir = 3
-		col_dist = -delta_x
-	else:
-		horiz_dir = 1
-		col_dist = delta_x
-	base_detour_steps = 2 * row_dist + col_dist
-	base_clear_index = tail_history_index + base_detour_steps + 1
-	if base_clear_index >= history_len:
-		return None
-	base_clear_loop_pos = loop_history[base_clear_index]
-	if base_clear_loop_pos > apple_prev_lap_pos:
-		return None
-	loop_index_grid = SNAKE_LOOP_INDEX_GRID
-	head_neighbors = SNAKE_NEIGHBORS_PADDED[head_tile]
-	body_steps_need_sync = SNAKE_OCCUPIED_SYNC_INDEX < history_len
-	if body_steps_need_sync:
-		neck_tile = loop_history[history_len - 2] % 256
-		dip_dir_clear = head_neighbors[dip_dir] != neck_tile
-	else:
-		neck_tile = -1
-		body_step_table = SNAKE_TILE_OCCUPIED_UNTIL
-		dip_dir_clear = body_step_table[head_neighbors[dip_dir]] < tail_history_index
-	max_rejoin_tile = apple_row_loop_offset - snake_length + 253
-	prev_lap_margin = lap_base_pos - 252
-	if col_dist:
-		if body_steps_need_sync:
-			horiz_dir_clear = head_neighbors[horiz_dir] != neck_tile
+		n0 = hx - ax
+		d0 = 3
+		d1 = 2
+		ld = 2
+		if ay < hy:
+			ry = ay
+			n1 = hy - ay
+			ln = 0
+		elif ay == hy:
+			ry = ay - 1
+			n1 = 0
+			ln = 1
 		else:
-			horiz_dir_clear = body_step_table[head_neighbors[horiz_dir]] < tail_history_index
-		apple_col_tiles = loop_index_grid[apple_x]
-		direct_dip_blocked = False
-		col_dist_minus_one = col_dist - 1
-		z_start_clear = horiz_dir_clear
-		if col_dist == 1:
-			if row_dist:
-				z_start_clear = dip_dir_clear
-		if row_dist:
-			if z_start_clear:
-				rejoin_tile_head_row = apple_col_tiles[head_y]
-				if head_tile < rejoin_tile_head_row <= max_rejoin_tile:
-					if prev_lap_margin + rejoin_tile_head_row <= loop_history[base_clear_index - 2]:
-						if body_steps_need_sync:
-							dino_sync_occ(tail_history_index, history_len, loop_history)
-							body_steps_need_sync = False
-						if dino_geo_z(head_tile, horiz_dir, col_dist_minus_one, dip_dir, row_dist, climb_dir, row_dist, tail_history_index):
-							return (((horiz_dir, col_dist_minus_one), (dip_dir, row_dist), (horiz_dir, 1), (climb_dir, row_dist)), lap_base_pos + rejoin_tile_head_row, min_detour_loop_pos)
-						direct_dip_blocked = True
-		if rejoin_row_in_bounds:
-			one_extra_clear_index = base_clear_index + 1
-			if one_extra_clear_index >= history_len:
-				return None
-			one_extra_clear_loop_pos = loop_history[one_extra_clear_index]
-			if one_extra_clear_loop_pos > apple_prev_lap_pos:
-				return None
-			if z_start_clear:
-				if not direct_dip_blocked:
-					rejoin_tile_next_row = apple_col_tiles[rejoin_row]
-					if rejoin_tile_next_row <= max_rejoin_tile:
-						if prev_lap_margin + rejoin_tile_next_row <= loop_history[base_clear_index - 1]:
-							if body_steps_need_sync:
-								dino_sync_occ(tail_history_index, history_len, loop_history)
-								body_steps_need_sync = False
-							if dino_geo_z(head_tile, horiz_dir, col_dist_minus_one, dip_dir, row_dist, climb_dir, row_dist + 1, tail_history_index):
-								return (((horiz_dir, col_dist_minus_one), (dip_dir, row_dist), (horiz_dir, 1), (climb_dir, row_dist + 1)), lap_base_pos + rejoin_tile_next_row, min_detour_loop_pos)
-	if not rejoin_row_in_bounds:
+			n1 = n0
+			n0 = ay - hy
+			ln = ay - ry
+			d0 = 0
+			d1 = 3
+		umin = ub + 8 * ry
+		tail1 = tail + 1
+		if umin <= tail1:
+			return None
+		return dino_dip_t(ch, ca_m, tail1, tt, n_ch, ch_h, k, ub, umin, ry, d0, n0, d1, n1, ld, ln, 1, 8 - ax, SNAKE_LOOP_INDEX_GRID[8], ay, 2, 3, 2, 1, False, nbch)
+	if ca >= ch8:
 		return None
-	two_extra_clear_index = base_clear_index + 2
-	if two_extra_clear_index < history_len:
-		two_extra_clear_loop_pos = loop_history[two_extra_clear_index]
-		if two_extra_clear_loop_pos <= apple_prev_lap_pos:
-			rejoin_loop_limit = base_clear_loop_pos - prev_lap_margin
-			if max_rejoin_tile < rejoin_loop_limit:
-				rejoin_loop_limit = max_rejoin_tile
-			if col_dist:
-				if delta_x > 0:
-					side_col_x = apple_x + 1
-					side_step_dir = 1
-					side_col_in_bounds = side_col_x <= half_max_x
+	if not chh:
+		ady = hy - ay
+	else:
+		ady = ay - hy
+	if ady < 0:
+		return None
+	umin = ub + uo
+	tail1 = tail + 1
+	if umin <= tail1:
+		return None
+	dx = ax - hx
+	if dx < 0:
+		hd = 3
+		adx = -dx
+	else:
+		hd = 1
+		adx = dx
+	tot0 = 2 * ady + adx
+	ck0 = tt + tot0 + 1
+	if ck0 >= n_ch:
+		return None
+	h_ck0 = ch_h[ck0]
+	if h_ck0 > ca_m:
+		return None
+	uns = SNAKE_OCCUPIED_SYNC_INDEX < n_ch
+	if uns:
+		nk = ch_h[-2] % 256
+		vd_ok = nbch[vdir] != nk
+	else:
+		nk = -1
+		oc_l = SNAKE_TILE_OCCUPIED_UNTIL
+		vd_ok = oc_l[nbch[vdir]] < tt
+	tn_u = uo - k + 253
+	ub252 = ub - 252
+	if adx:
+		if uns:
+			hd_ok = nbch[hd] != nk
+		else:
+			hd_ok = oc_l[nbch[hd]] < tt
+		f1 = False
+		adxm = adx - 1
+		h1_ok = hd_ok
+		if adx == 1:
+			if ady:
+				h1_ok = vd_ok
+		if ady:
+			if h1_ok:
+				ixh = dhy[ax]
+				if ch < ixh <= tn_u:
+					if ub252 + ixh <= ch_h[ck0 - 2]:
+						if uns:
+							dino_sync_occ(tt, n_ch, ch_h)
+							uns = False
+						if dino_geo_z(ch, hd, adxm, vdir, ady, rdir, ady, tt):
+							return (((hd, adxm), (vdir, ady), (hd, 1), (rdir, ady)), ub + ixh, umin)
+						f1 = True
+		if ry_ok:
+			ck1 = ck0 + 1
+			if ck1 >= n_ch:
+				return None
+			h_ck1 = ch_h[ck1]
+			if h_ck1 > ca_m:
+				return None
+			if h1_ok:
+				if not f1:
+					ix2 = dry[ax]
+					if ix2 <= tn_u:
+						if ub252 + ix2 <= ch_h[ck0 - 1]:
+							if uns:
+								dino_sync_occ(tt, n_ch, ch_h)
+								uns = False
+							if dino_geo_z(ch, hd, adxm, vdir, ady, rdir, ady + 1, tt):
+								return (((hd, adxm), (vdir, ady), (hd, 1), (rdir, ady + 1)), ub + ix2, umin)
+	if not ry_ok:
+		return None
+	ck2 = ck0 + 2
+	if ck2 < n_ch:
+		h_ck2 = ch_h[ck2]
+		if h_ck2 <= ca_m:
+			tn = h_ck0 - ub252
+			if tn_u < tn:
+				tn = tn_u
+			if adx:
+				if dx > 0:
+					ax2 = ax + 1
+					ld2 = 1
+					ax2_ok = ax2 <= xhi
 				else:
-					side_col_x = apple_x - 1
-					side_step_dir = 3
-					side_col_in_bounds = side_col_x >= half_min_x
-				if horiz_dir_clear:
-					if side_col_in_bounds:
-						side_rejoin_tile = loop_index_grid[side_col_x][rejoin_row]
-						if side_rejoin_tile <= rejoin_loop_limit:
-							if body_steps_need_sync:
-								dino_sync_occ(tail_history_index, history_len, loop_history)
-								body_steps_need_sync = False
-							if dino_geo_l(head_tile, horiz_dir, col_dist, dip_dir, row_dist, side_step_dir, climb_dir, row_dist + 1, tail_history_index):
-								return (((horiz_dir, col_dist), (dip_dir, row_dist), (side_step_dir, 1), (climb_dir, row_dist + 1)), lap_base_pos + side_rejoin_tile, min_detour_loop_pos)
-				first_step_tile = head_neighbors[climb_dir]
-				if body_steps_need_sync:
-					climb_dir_clear = first_step_tile != neck_tile
+					ax2 = ax - 1
+					ld2 = 3
+					ax2_ok = ax2 >= xlo
+				if hd_ok:
+					if ax2_ok:
+						ix3 = dry[ax2]
+						if ix3 <= tn:
+							if uns:
+								dino_sync_occ(tt, n_ch, ch_h)
+								uns = False
+							if dino_geo_l(ch, hd, adx, vdir, ady, ld2, rdir, ady + 1, tt):
+								return (((hd, adx), (vdir, ady), (ld2, 1), (rdir, ady + 1)), ub + ix3, umin)
+				c1 = nbch[rdir]
+				if uns:
+					rd_ok = c1 != nk
 				else:
-					climb_dir_clear = SNAKE_TILE_OCCUPIED_UNTIL[first_step_tile] < tail_history_index
-				if climb_dir_clear:
-					three_extra_clear_index = base_clear_index + 3
-					if three_extra_clear_index < history_len:
-						if loop_history[three_extra_clear_index] <= apple_prev_lap_pos:
-							rejoin_col_or_tile = apple_col_tiles[rejoin_row]
-							if rejoin_col_or_tile > loop_index_grid[head_x][rejoin_row]:
-								if col_dist >= 2:
-									if rejoin_col_or_tile <= max_rejoin_tile:
-										if prev_lap_margin + rejoin_col_or_tile <= one_extra_clear_loop_pos:
-											if body_steps_need_sync:
-												dino_sync_occ(tail_history_index, history_len, loop_history)
-												body_steps_need_sync = False
-											if SNAKE_TILE_OCCUPIED_UNTIL[first_step_tile] < tail_history_index:
-												if dino_geo_z(first_step_tile, horiz_dir, col_dist_minus_one, dip_dir, row_dist + 1, climb_dir, row_dist + 1, tail_history_index + 1):
-													return (((climb_dir, 1), (horiz_dir, col_dist_minus_one), (dip_dir, row_dist + 1), (horiz_dir, 1), (climb_dir, row_dist + 1)), lap_base_pos + rejoin_col_or_tile, min_detour_loop_pos)
-								if side_col_in_bounds:
-									four_extra_clear_index = base_clear_index + 4
-									if four_extra_clear_index < history_len:
-										if loop_history[four_extra_clear_index] <= apple_prev_lap_pos:
-											climb_side_rejoin_tile = loop_index_grid[side_col_x][rejoin_row]
-											if climb_side_rejoin_tile <= max_rejoin_tile:
-												if prev_lap_margin + climb_side_rejoin_tile <= two_extra_clear_loop_pos:
-													if body_steps_need_sync:
-														dino_sync_occ(tail_history_index, history_len, loop_history)
-														body_steps_need_sync = False
-													if SNAKE_TILE_OCCUPIED_UNTIL[first_step_tile] < tail_history_index:
-														if dino_geo_l(first_step_tile, horiz_dir, col_dist, dip_dir, row_dist + 1, side_step_dir, climb_dir, row_dist + 1, tail_history_index + 1):
-															return (((climb_dir, 1), (horiz_dir, col_dist), (dip_dir, row_dist + 1), (side_step_dir, 1), (climb_dir, row_dist + 1)), lap_base_pos + climb_side_rejoin_tile, min_detour_loop_pos)
+					rd_ok = SNAKE_TILE_OCCUPIED_UNTIL[c1] < tt
+				if rd_ok:
+					ck3 = ck0 + 3
+					if ck3 < n_ch:
+						if ch_h[ck3] <= ca_m:
+							ixr = dry[ax]
+							if ixr > ihr:
+								if adx >= 2:
+									if ixr <= tn_u:
+										if ub252 + ixr <= h_ck1:
+											if uns:
+												dino_sync_occ(tt, n_ch, ch_h)
+												uns = False
+											if SNAKE_TILE_OCCUPIED_UNTIL[c1] < tt:
+												if dino_geo_z(c1, hd, adxm, vdir, ady + 1, rdir, ady + 1, tt + 1):
+													return (((rdir, 1), (hd, adxm), (vdir, ady + 1), (hd, 1), (rdir, ady + 1)), ub + ixr, umin)
+								if ax2_ok:
+									ck4 = ck0 + 4
+									if ck4 < n_ch:
+										if ch_h[ck4] <= ca_m:
+											ix4 = dry[ax2]
+											if ix4 <= tn_u:
+												if ub252 + ix4 <= h_ck2:
+													if uns:
+														dino_sync_occ(tt, n_ch, ch_h)
+														uns = False
+													if SNAKE_TILE_OCCUPIED_UNTIL[c1] < tt:
+														if dino_geo_l(c1, hd, adx, vdir, ady + 1, ld2, rdir, ady + 1, tt + 1):
+															return (((rdir, 1), (hd, adx), (vdir, ady + 1), (ld2, 1), (rdir, ady + 1)), ub + ix4, umin)
 			else:
-				if dip_dir_clear or not row_dist:
-					if apple_x < half_max_x:
-						side_rejoin_tile = loop_index_grid[apple_x + 1][rejoin_row]
-						if side_rejoin_tile <= rejoin_loop_limit:
-							if body_steps_need_sync:
-								dino_sync_occ(tail_history_index, history_len, loop_history)
-								body_steps_need_sync = False
-							if dino_geo_l(head_tile, dip_dir, row_dist, 0, 0, 1, climb_dir, row_dist + 1, tail_history_index):
-								return (((dip_dir, row_dist), (1, 1), (climb_dir, row_dist + 1)), lap_base_pos + side_rejoin_tile, min_detour_loop_pos)
-					if apple_x > half_min_x:
-						side_rejoin_tile = loop_index_grid[apple_x - 1][rejoin_row]
-						if side_rejoin_tile <= rejoin_loop_limit:
-							if body_steps_need_sync:
-								dino_sync_occ(tail_history_index, history_len, loop_history)
-								body_steps_need_sync = False
-							if dino_geo_l(head_tile, dip_dir, row_dist, 0, 0, 3, climb_dir, row_dist + 1, tail_history_index):
-								return (((dip_dir, row_dist), (3, 1), (climb_dir, row_dist + 1)), lap_base_pos + side_rejoin_tile, min_detour_loop_pos)
-	if row_dist:
-		if (half_min_x and apple_y < 15) or (not half_min_x and apple_y > 0):
-			deeper_min_loop_pos = min_detour_loop_pos - 8
-			if deeper_min_loop_pos > min_safe_tail_pos:
-				deeper_max_rejoin_tile = max_rejoin_tile - 8
-				if col_dist:
-					if dip_dir_clear:
-						if delta_x > 0:
-							back_col_x = head_x - 1
-							back_horiz_dir = 3
-							back_col_in_bounds = back_col_x >= half_min_x
+				if vd_ok or not ady:
+					if ax < xhi:
+						ix3 = dry[ax + 1]
+						if ix3 <= tn:
+							if uns:
+								dino_sync_occ(tt, n_ch, ch_h)
+								uns = False
+							if dino_geo_l(ch, vdir, ady, 0, 0, 1, rdir, ady + 1, tt):
+								return (((vdir, ady), (1, 1), (rdir, ady + 1)), ub + ix3, umin)
+					if ax > xlo:
+						ix3 = dry[ax - 1]
+						if ix3 <= tn:
+							if uns:
+								dino_sync_occ(tt, n_ch, ch_h)
+								uns = False
+							if dino_geo_l(ch, vdir, ady, 0, 0, 3, rdir, ady + 1, tt):
+								return (((vdir, ady), (3, 1), (rdir, ady + 1)), ub + ix3, umin)
+	if ady:
+		if ay2_ok:
+			umin_v = umin - 8
+			if umin_v > tail1:
+				tn_vu = tn_u - 8
+				if adx:
+					if vd_ok:
+						if dx > 0:
+							bx = hx - 1
+							bd = 3
+							bx_ok = bx >= xlo
 						else:
-							back_col_x = head_x + 1
-							back_horiz_dir = 1
-							back_col_in_bounds = back_col_x <= half_max_x
-						if back_col_in_bounds:
-							loop_around_clear_index = base_clear_index + col_dist + 3
-							if loop_around_clear_index < history_len:
-								if loop_history[loop_around_clear_index] <= apple_prev_lap_pos:
-									back_rejoin_tile = loop_index_grid[back_col_x][head_y]
-									if head_tile < back_rejoin_tile <= deeper_max_rejoin_tile:
-										if prev_lap_margin + back_rejoin_tile <= loop_history[loop_around_clear_index - 2]:
-											if body_steps_need_sync:
-												dino_sync_occ(tail_history_index, history_len, loop_history)
-												body_steps_need_sync = False
-											if SNAKE_TILE_OCCUPIED_UNTIL[SNAKE_NEIGHBOR_DIRS[dip_dir][apple_tile]] < tail_history_index + row_dist + col_dist - 2:
-												if dino_geo_chk4(head_tile, dip_dir, row_dist, horiz_dir, col_dist, dip_dir, 1, back_horiz_dir, col_dist + 1, climb_dir, row_dist + 1, tail_history_index):
-													return (((dip_dir, row_dist), (horiz_dir, col_dist), (dip_dir, 1), (back_horiz_dir, col_dist + 1), (climb_dir, row_dist + 1)), lap_base_pos + back_rejoin_tile, deeper_min_loop_pos)
-				wall_detour_min_clear_index = base_clear_index + 11
-				if wall_detour_min_clear_index < history_len:
-					if loop_history[wall_detour_min_clear_index] <= apple_prev_lap_pos:
-						wall_vertical_steps = 2 * row_dist + 2
-						if half_min_x:
-							wall_col_pairs = ((14, 15, 1, 3, 1), (9, 8, 3, 1, 3))
+							bx = hx + 1
+							bd = 1
+							bx_ok = bx <= xhi
+						if bx_ok:
+							ck_s = ck0 + adx + 3
+							if ck_s < n_ch:
+								if ch_h[ck_s] <= ca_m:
+									ibh = dhy[bx]
+									if ch < ibh <= tn_vu:
+										if ub252 + ibh <= ch_h[ck_s - 2]:
+											if uns:
+												dino_sync_occ(tt, n_ch, ch_h)
+												uns = False
+											if SNAKE_TILE_OCCUPIED_UNTIL[SNAKE_NEIGHBOR_DIRS[vdir][ca]] < tt + ady + adx - 2:
+												if dino_geo_chk4(ch, vdir, ady, hd, adx, vdir, 1, bd, adx + 1, rdir, ady + 1, tt):
+													return (((vdir, ady), (hd, adx), (vdir, 1), (bd, adx + 1), (rdir, ady + 1)), ub + ibh, umin_v)
+				ck_g = ck0 + 11
+				if ck_g < n_ch:
+					if ch_h[ck_g] <= ca_m:
+						a22 = 2 * ady + 2
+						if xlo:
+							pairs = ((14, 15, 1, 3, 1), (9, 8, 3, 1, 3))
 						else:
-							wall_col_pairs = ((1, 0, 3, 1, 3), (6, 7, 1, 3, 1))
-						for out_col_x, return_col_x, to_out_col_dir, to_apple_col_dir, to_return_col_dir in wall_col_pairs:
-							if return_col_x < out_col_x:
-								if head_x < out_col_x:
+							pairs = ((1, 0, 3, 1, 3), (6, 7, 1, 3, 1))
+						for xo, xr, loc_d1, d3, d5 in pairs:
+							if xr < xo:
+								if hx < xo:
 									continue
-								if apple_x < out_col_x:
+								if ax < xo:
 									continue
-								to_out_col_steps = head_x - out_col_x
-								to_apple_col_steps = apple_x - out_col_x
-								to_return_col_steps = apple_x - return_col_x
+								loc_n1 = hx - xo
+								n3 = ax - xo
+								n5 = ax - xr
 							else:
-								if head_x > out_col_x:
+								if hx > xo:
 									continue
-								if apple_x > out_col_x:
+								if ax > xo:
 									continue
-								to_out_col_steps = out_col_x - head_x
-								to_apple_col_steps = out_col_x - apple_x
-								to_return_col_steps = return_col_x - apple_x
-							if to_out_col_steps:
-								if head_neighbors[to_out_col_dir] == neck_tile:
+								loc_n1 = xo - hx
+								n3 = xo - ax
+								n5 = xr - ax
+							if loc_n1:
+								if nbch[loc_d1] == nk:
 									continue
-							elif not dip_dir_clear:
+							elif not vd_ok:
 								continue
-							wall_detour_steps = to_out_col_steps + to_apple_col_steps + to_return_col_steps + wall_vertical_steps
-							wall_clear_index = tail_history_index + wall_detour_steps + 9
-							if wall_clear_index >= history_len:
+							tot_c = loc_n1 + n3 + n5 + a22
+							ck_c = tt + tot_c + 9
+							if ck_c >= n_ch:
 								continue
-							if loop_history[wall_clear_index] > apple_prev_lap_pos:
+							if ch_h[ck_c] > ca_m:
 								continue
-							wall_same_row_blocked = False
-							rejoin_col_or_tile = loop_index_grid[return_col_x]
-							return_tile_same_row = rejoin_col_or_tile[head_y]
-							if head_tile < return_tile_same_row <= deeper_max_rejoin_tile:
-								if prev_lap_margin + return_tile_same_row <= loop_history[wall_clear_index - 10]:
-									if body_steps_need_sync:
-										dino_sync_occ(tail_history_index, history_len, loop_history)
-										body_steps_need_sync = False
-									if dino_geo_chk4(head_tile, to_out_col_dir, to_out_col_steps, dip_dir, row_dist, to_apple_col_dir, to_apple_col_steps, dip_dir, 1, to_return_col_dir, to_return_col_steps, tail_history_index, climb_dir, row_dist + 1):
-										return (((to_out_col_dir, to_out_col_steps), (dip_dir, row_dist), (to_apple_col_dir, to_apple_col_steps), (dip_dir, 1), (to_return_col_dir, to_return_col_steps), (climb_dir, row_dist + 1)), lap_base_pos + return_tile_same_row, deeper_min_loop_pos)
-									wall_same_row_blocked = True
-							if not wall_same_row_blocked:
-								wall_clear_index += 1
-								if wall_clear_index < history_len:
-									if loop_history[wall_clear_index] <= apple_prev_lap_pos:
-										return_tile_next_row = rejoin_col_or_tile[rejoin_row]
-										if return_tile_next_row <= deeper_max_rejoin_tile:
-											if prev_lap_margin + return_tile_next_row <= loop_history[wall_clear_index - 10]:
-												if body_steps_need_sync:
-													dino_sync_occ(tail_history_index, history_len, loop_history)
-													body_steps_need_sync = False
-												if dino_geo_chk4(head_tile, to_out_col_dir, to_out_col_steps, dip_dir, row_dist, to_apple_col_dir, to_apple_col_steps, dip_dir, 1, to_return_col_dir, to_return_col_steps, tail_history_index, climb_dir, row_dist + 2):
-													return (((to_out_col_dir, to_out_col_steps), (dip_dir, row_dist), (to_apple_col_dir, to_apple_col_steps), (dip_dir, 1), (to_return_col_dir, to_return_col_steps), (climb_dir, row_dist + 2)), lap_base_pos + return_tile_next_row, deeper_min_loop_pos)
+							fc = False
+							c_hy = dhy[xr]
+							if ch < c_hy <= tn_vu:
+								if ub252 + c_hy <= ch_h[ck_c - 10]:
+									if uns:
+										dino_sync_occ(tt, n_ch, ch_h)
+										uns = False
+									if dino_geo_chk4(ch, loc_d1, loc_n1, vdir, ady, d3, n3, vdir, 1, d5, n5, tt, rdir, ady + 1):
+										return (((loc_d1, loc_n1), (vdir, ady), (d3, n3), (vdir, 1), (d5, n5), (rdir, ady + 1)), ub + c_hy, umin_v)
+									fc = True
+							if not fc:
+								ck_c += 1
+								if ck_c < n_ch:
+									if ch_h[ck_c] <= ca_m:
+										c_ry = dry[xr]
+										if c_ry <= tn_vu:
+											if ub252 + c_ry <= ch_h[ck_c - 10]:
+												if uns:
+													dino_sync_occ(tt, n_ch, ch_h)
+													uns = False
+												if dino_geo_chk4(ch, loc_d1, loc_n1, vdir, ady, d3, n3, vdir, 1, d5, n5, tt, rdir, ady + 2):
+													return (((loc_d1, loc_n1), (vdir, ady), (d3, n3), (vdir, 1), (d5, n5), (rdir, ady + 2)), ub + c_ry, umin_v)
 	return None
-
-
-
 def play():
-	total_tiles = SNAKE_TOTAL_TILES
-	apple_entity = ENTITY_APPLE
+	S = SNAKE_TOTAL_TILES
+	e_apple = ENTITY_APPLE
 	change_hat(HAT_DINOSAUR)
-	start_x = get_pos_x()
-	start_y = get_pos_y()
-	head_tile = SNAKE_LOOP_INDEX_GRID[start_x][start_y]
-	if get_entity_type() != apple_entity:
+	x0 = get_pos_x()
+	y0 = get_pos_y()
+	ch = SNAKE_LOOP_INDEX_GRID[x0][y0]
+	if get_entity_type() != e_apple:
 		change_hat(HAT_STRAW)
 		return 0
-	next_apple_pos = measure()
-	max_jump_dist = 6 + (abs(2 * start_x + 1 - SNAKE_BOARD_SIZE) // 2 + abs(2 * start_y + 1 - SNAKE_BOARD_SIZE) // 2) // 3
-	move_step = 0
-	while next_apple_pos != None and abs(next_apple_pos[0] - start_x) + abs(next_apple_pos[1] - start_y) > max_jump_dist and move_step < 40:
+	nxt = measure()
+	lim = 6 + (abs(2 * x0 + 1 - SNAKE_BOARD_SIZE) // 2 + abs(2 * y0 + 1 - SNAKE_BOARD_SIZE) // 2) // 3
+	q = 0
+	while nxt != None and abs(nxt[0] - x0) + abs(nxt[1] - y0) > lim and q < 40:
 		change_hat(HAT_STRAW)
 		change_hat(HAT_DINOSAUR)
-		next_apple_pos = measure()
-		move_step += 1
+		nxt = measure()
+		q += 1
 	global SNAKE_BLOCKED_TILE_STAMP
-	opening_walk_tiles = None
+	pw = None
 	if SNAKE_SETUP_WORKER_DRONES != None:
-		# a 1-cell snake cannot block itself: walk the first leg while the setup drones finish
-		opening_walk_tiles = []
-		append_opening_tile = opening_walk_tiles.append
-		opening_apple_x, opening_apple_y = next_apple_pos
-		opening_index_grid = SNAKE_LOOP_INDEX_GRID
-		walk_x = start_x
-		walk_y = start_y
-		while walk_x != opening_apple_x:
-			if walk_x < opening_apple_x:
+	 # a 1-cell snake cannot block itself: walk the first leg while the setup drones finish
+		pw = []
+		pwa = pw.append
+		nx0, ny0 = nxt
+		idx0 = SNAKE_LOOP_INDEX_GRID
+		px0 = x0
+		py0 = y0
+		while px0 != nx0:
+			if px0 < nx0:
 				move(East)
-				walk_x += 1
+				px0 += 1
 			else:
 				move(West)
-				walk_x -= 1
-			append_opening_tile(opening_index_grid[walk_x][walk_y])
-		opening_col_tiles = opening_index_grid[walk_x]
-		while walk_y != opening_apple_y:
-			if walk_y < opening_apple_y:
+				px0 -= 1
+			pwa(idx0[px0][py0])
+		col0 = idx0[px0]
+		while py0 != ny0:
+			if py0 < ny0:
 				move(North)
-				walk_y += 1
+				py0 += 1
 			else:
 				move(South)
-				walk_y -= 1
-			append_opening_tile(opening_col_tiles[walk_y])
-		next_apple_pos = measure()
+				py0 -= 1
+			pwa(col0[py0])
+		nxt = measure()
 		dino_wait_setup()
 		if not SNAKE_BACKGROUND_STARTED_FLAG[0]:
 			dino_bg()
@@ -17195,1095 +16530,1047 @@ def play():
 			SNAKE_BLOCKED_TILE_STAMP = SNAKE_WRAP_256_TABLE[1].pop()
 			SNAKE_TILE_OCCUPIED_UNTIL = SNAKE_WRAP_256_TABLE[1].pop()
 		else:
-			clear_stamp = -total_tiles - 2
-			for current_block_step in range(total_tiles):
-				SNAKE_TILE_OCCUPIED_UNTIL[current_block_step] = clear_stamp
-				SNAKE_BLOCKED_TILE_STAMP[current_block_step] = -5
-	step_count = 0
-	SNAKE_TILE_OCCUPIED_UNTIL[head_tile] = 0
+			v = -S - 2
+			for i in range(S):
+				SNAKE_TILE_OCCUPIED_UNTIL[i] = v
+				SNAKE_BLOCKED_TILE_STAMP[i] = -5
+	t = 0
+	SNAKE_TILE_OCCUPIED_UNTIL[ch] = 0
 	global SNAKE_VISITED_HISTORY
-	history_segments = [[head_tile]]
-	append_history_segment = history_segments.append
-	snake_length = 0
-	if opening_walk_tiles:
-		for candidate_tile in opening_walk_tiles:
-			step_count += 1
-			SNAKE_TILE_OCCUPIED_UNTIL[candidate_tile] = step_count
-		append_history_segment(opening_walk_tiles)
-		head_tile = opening_walk_tiles[-1]
-		snake_length = 1
-	apple_tile = head_tile
-	apple_x = 0
-	apple_y = 0
-	is_final_apple = False
-	game_over = False
+	h_segs = [[ch]]
+	h_ap = h_segs.append
+	k = 0
+	if pw:
+		for c in pw:
+			t += 1
+			SNAKE_TILE_OCCUPIED_UNTIL[c] = t
+		h_ap(pw)
+		ch = pw[-1]
+		k = 1
+	ca = ch
+	ax = 0
+	ay = 0
+	last = False
+	done = False
 	global LAST_SNAKE_CACTUS_STOCK
 	global LAST_SNAKE_POWER_STOCK
 	LAST_SNAKE_CACTUS_STOCK = 0
 	LAST_SNAKE_POWER_STOCK = 0
 	global SNAKE_BLOCKED_TILE_STAMP
 	if SNAKE_HELPER_MAX_LEN >= 2:
-		snake_length += 1
-		next_apple_x, next_apple_y = next_apple_pos
-		apple_tile = SNAKE_LOOP_INDEX_GRID[next_apple_x][next_apple_y]
-		helper_drone = spawn_drone(helper, head_tile, apple_tile, step_count, snake_length, None)
-		path_tiles, path_dirs, leg_succeeded = leg(head_tile, apple_tile, step_count, snake_length)
+		k += 1
+		nx, ny = nxt
+		ca = SNAKE_LOOP_INDEX_GRID[nx][ny]
+		h = spawn_drone(helper, ch, ca, t, k, None)
+		cells, ds, rok = leg(ch, ca, t, k)
 		global SNAKE_NEIGHBOR_BUILD_DRONE
 		global SNAKE_NEIGHBOR_DIRS
 		global SNAKE_TILE_NEIGHBORS
 		global SNAKE_TILE_COORDS_PAIR
-		phase1_index_grid = SNAKE_LOOP_INDEX_GRID
-		phase1_occupied_steps = SNAKE_TILE_OCCUPIED_UNTIL
+		p1_idx = SNAKE_LOOP_INDEX_GRID
+		p1_oc = SNAKE_TILE_OCCUPIED_UNTIL
 		while True:
 			if SNAKE_NEIGHBOR_BUILD_DRONE:
 				if has_finished(SNAKE_NEIGHBOR_BUILD_DRONE):
 					SNAKE_TILE_NEIGHBORS, SNAKE_NEIGHBOR_DIRS, SNAKE_TILE_COORDS_PAIR = wait_for(SNAKE_NEIGHBOR_BUILD_DRONE)
 					SNAKE_NEIGHBOR_BUILD_DRONE = None
-			if leg_succeeded:
-				for walk_dir in path_dirs:
-					move(walk_dir)
-				step_count += len(path_dirs)
-				append_history_segment(path_tiles)
+			if rok:
+				for d_j in ds:
+					move(d_j)
+				t += len(ds)
+				h_ap(cells)
 			else:
-				for walk_dir in path_dirs:
-					if not move(walk_dir):
+				for d_j in ds:
+					if not move(d_j):
 						break
-					step_count += 1
-				game_over = True
+					t += 1
+				done = True
 				break
-			head_tile = apple_tile
-			if get_entity_type() != apple_entity:
-				game_over = True
+			ch = ca
+			if get_entity_type() != e_apple:
+				done = True
 				break
-			if helper_drone:
-				path_tiles, path_dirs, leg_succeeded, helper_drone, apple_tile, helper_blocked_stamps = wait_for(helper_drone)
-				if helper_blocked_stamps:
-					SNAKE_BLOCKED_TILE_STAMP = helper_blocked_stamps
-				if path_tiles:
-					snake_length += 1
+			if h:
+				cells, ds, rok, h, ca, r5 = wait_for(h)
+				if r5:
+					SNAKE_BLOCKED_TILE_STAMP = r5
+				if cells:
+					k += 1
 					continue
-			next_apple_pos = measure()
-			if snake_length >= SNAKE_HELPER_MAX_LEN:
+			nxt = measure()
+			if k >= SNAKE_HELPER_MAX_LEN:
 				break
-			tail_start_step = max(0, step_count - snake_length)
-			segment_end_step = step_count + 1
-			segment_cursor = len(history_segments) - 1
-			while segment_end_step > tail_start_step:
-				tile_block_index = history_segments[segment_cursor]
-				segment_cursor -= 1
-				body_block_step = segment_end_step - len(tile_block_index)
-				if body_block_step < tail_start_step:
-					tile_block_index = tile_block_index[tail_start_step - body_block_step:]
-					body_block_step = tail_start_step
-				write_index = body_block_step
-				for check_tile in tile_block_index:
-					phase1_occupied_steps[check_tile] = write_index
-					write_index += 1
-				segment_end_step = body_block_step
-			snake_length += 1
-			next_apple_x, next_apple_y = next_apple_pos
-			apple_tile = phase1_index_grid[next_apple_x][next_apple_y]
-			helper_drone = spawn_drone(helper, head_tile, apple_tile, step_count, snake_length, None)
-			path_tiles, path_dirs, leg_succeeded = leg(head_tile, apple_tile, step_count, snake_length)
-	if game_over:
+			q0 = max(0, t - k)
+			qt = t + 1
+			si = len(h_segs) - 1
+			while qt > q0:
+				sg = h_segs[si]
+				si -= 1
+				qb = qt - len(sg)
+				if qb < q0:
+					sg = sg[q0 - qb:]
+					qb = q0
+				qi = qb
+				for loc_cc in sg:
+					p1_oc[loc_cc] = qi
+					qi += 1
+				qt = qb
+			k += 1
+			nx, ny = nxt
+			ca = p1_idx[nx][ny]
+			h = spawn_drone(helper, ch, ca, t, k, None)
+			cells, ds, rok = leg(ch, ca, t, k)
+	if done:
 		get_tables()
 		change_hat(HAT_STRAW)
 		LAST_SNAKE_POWER_STOCK = num_items(ITEM_POWER)
 		LAST_SNAKE_CACTUS_STOCK = num_items(ITEM_CACTUS)
-		return snake_length
+		return k
 	SNAKE_VISITED_HISTORY = []
-	history_base_step = 0
-	if step_count > 0:
-		tail_start_step = max(0, step_count - snake_length)
-		segment_end_step = step_count + 1
-		segment_cursor = len(history_segments) - 1
-		recent_segments = []
-		while segment_end_step > tail_start_step:
-			tile_block_index = history_segments[segment_cursor]
-			segment_cursor -= 1
-			recent_segments.append(tile_block_index)
-			segment_end_step -= len(tile_block_index)
-		history_base_step = segment_end_step
-		for segment_cursor in range(len(recent_segments) - 1, -1, -1):
-			SNAKE_VISITED_HISTORY += recent_segments[segment_cursor]
-		write_index = tail_start_step
-		for check_tile in SNAKE_VISITED_HISTORY[tail_start_step - history_base_step:]:
-			SNAKE_TILE_OCCUPIED_UNTIL[check_tile] = write_index
-			write_index += 1
+	h_base = 0
+	if t > 0:
+		q0 = max(0, t - k)
+		qt = t + 1
+		si = len(h_segs) - 1
+		ps = []
+		while qt > q0:
+			sg = h_segs[si]
+			si -= 1
+			ps.append(sg)
+			qt -= len(sg)
+		h_base = qt
+		for si in range(len(ps) - 1, -1, -1):
+			SNAKE_VISITED_HISTORY += ps[si]
+		qi = q0
+		for loc_cc in SNAKE_VISITED_HISTORY[q0 - h_base:]:
+			SNAKE_TILE_OCCUPIED_UNTIL[loc_cc] = qi
+			qi += 1
 	else:
-		SNAKE_VISITED_HISTORY = [head_tile]
-	tile_index_grid = SNAKE_LOOP_INDEX_GRID
-	if not game_over:
-		while snake_length < SNAKE_FREE_PATH_MAX_LEN:
-			snake_length += 1
-			apple_x, apple_y = next_apple_pos
-			apple_tile = tile_index_grid[apple_x][apple_y]
-			tail_clear_step = step_count + 1 - snake_length
-			min_open_tiles = snake_length + SNAKE_EXTRA_SAFE_TILES
-			planned_path = plan(head_tile, apple_x, apple_y, step_count, tail_clear_step, min_open_tiles, True)
-			if planned_path:
-				path_tiles, plan_dir1, plan_steps1, plan_dir2, plan_steps2, plan_dir3, plan_steps3 = planned_path
-				for step_repeat in range(plan_steps1):
-					move(plan_dir1)
-				if plan_steps2:
-					for step_repeat in range(plan_steps2):
-						move(plan_dir2)
-				if plan_steps3:
-					for step_repeat in range(plan_steps3):
-						move(plan_dir3)
-				step_count += len(path_tiles)
-				SNAKE_VISITED_HISTORY += path_tiles
-				head_tile = apple_tile
-				next_apple_pos = measure()
-				if next_apple_pos:
+		SNAKE_VISITED_HISTORY = [ch]
+	f_idx = SNAKE_LOOP_INDEX_GRID
+	if not done:
+		while k < SNAKE_FREE_PATH_MAX_LEN:
+			k += 1
+			ax, ay = nxt
+			ca = f_idx[ax][ay]
+			low = t + 1 - k
+			need = k + SNAKE_EXTRA_SAFE_TILES
+			pl = plan(ch, ax, ay, t, low, need, True)
+			if pl:
+				cells, w0, n1, w1, n2, w2, n3 = pl
+				for iter_idx in range(n1):
+					move(w0)
+				if n2:
+					for iter_idx in range(n2):
+						move(w1)
+				if n3:
+					for iter_idx in range(n3):
+						move(w2)
+				t += len(cells)
+				SNAKE_VISITED_HISTORY += cells
+				ch = ca
+				nxt = measure()
+				if nxt:
 					continue
-				game_over = True
+				done = True
 			break
 	get_tables()
 	# from here on the move history is kept by move count: the last k moves copied over
 
-	aligned_body_count = 0
-	aligned_loop_span = 0
-	prev_body_tile = head_tile
-	history_head_index = step_count - history_base_step
-	scan_step = history_head_index - 1
-	tail_step = history_head_index - snake_length
-	max_body_span = total_tiles - 2
-	max_aligned_span = max_body_span - snake_length + 1
-	while scan_step >= tail_step:
-		body_tile = SNAKE_VISITED_HISTORY[scan_step]
-		loop_gap = prev_body_tile - body_tile
-		if loop_gap < 0:
-			loop_gap += total_tiles
-		if loop_gap:
-			if aligned_loop_span + loop_gap - aligned_body_count <= max_aligned_span:
-				aligned_body_count += 1
-				aligned_loop_span += loop_gap
-				prev_body_tile = body_tile
-				scan_step -= 1
+	m = 0
+	cum = 0
+	cur_c = ch
+	t_hs = t - h_base
+	qq = t_hs - 1
+	qmin = t_hs - k
+	sm2 = S - 2
+	lim_c = sm2 - k + 1
+	while qq >= qmin:
+		cc = SNAKE_VISITED_HISTORY[qq]
+		dd = cur_c - cc
+		if dd < 0:
+			dd += S
+		if dd:
+			if cum + dd - m <= lim_c:
+				m += 1
+				cum += dd
+				cur_c = cc
+				qq -= 1
 				continue
 		break
-	loop_index_grid = SNAKE_LOOP_INDEX_GRID
-	shortcut_edges = SNAKE_LOOP_NEXT_DIRS
-	occupied_steps = SNAKE_TILE_OCCUPIED_UNTIL
-	blocked_stamps = SNAKE_BLOCKED_TILE_STAMP
-	four_dir_neighbors = SNAKE_NEIGHBORS_PADDED
-	tile_neighbors = SNAKE_TILE_NEIGHBORS
-	all_dirs = ALL_DIRECTIONS
-	max_shortcut_step = SNAKE_LINEAR_CHECK_STEP
-	free_loop_span = max_body_span - snake_length
-	remaining_loop_room = free_loop_span - aligned_loop_span + aligned_body_count
-	tail_clear_step = step_count + 1 - snake_length
-	history_tail_index = history_head_index + 1 - snake_length
-	visit_history = SNAKE_VISITED_HISTORY
-	append_history = visit_history.append
-	can_enter_loop_early = False
-	blocker_next_index = -1
-	if not game_over and aligned_body_count < snake_length:
-		can_enter_loop_early = True
-		for history_step in range(history_head_index - 1, history_head_index - snake_length - 1, -1):
-			blocker_body_tile = visit_history[history_step]
-			if (blocker_body_tile - head_tile) % 256 < history_step - history_tail_index + 12:
-				can_enter_loop_early = False
-				blocker_next_index = history_step + 1
-				blocker_margin_index = history_step + 12
+	l_idx = SNAKE_LOOP_INDEX_GRID
+	l_ed = SNAKE_LOOP_NEXT_DIRS
+	l_oc = SNAKE_TILE_OCCUPIED_UNTIL
+	l_bd = SNAKE_BLOCKED_TILE_STAMP
+	l_nb2 = SNAKE_NEIGHBORS_PADDED
+	l_nb = SNAKE_TILE_NEIGHBORS
+	l_dr = ALL_DIRECTIONS
+	l_st = SNAKE_LINEAR_CHECK_STEP
+	sm2_k = sm2 - k
+	room = sm2_k - cum + m
+	low = t + 1 - k
+	low_hs = t_hs + 1 - k
+	l_hs = SNAKE_VISITED_HISTORY
+	hs_ap = l_hs.append
+	p3f = False
+	qb1 = -1
+	if not done and m < k:
+		p3f = True
+		for loc_q in range(t_hs - 1, t_hs - k - 1, -1):
+			qbc = l_hs[loc_q]
+			if (qbc - ch) % 256 < loc_q - low_hs + 12:
+				p3f = False
+				qb1 = loc_q + 1
+				qb12 = loc_q + 12
 				break
-	if not game_over:
-		if not can_enter_loop_early:
+	if not done:
+		if not p3f:
 			while True:
-				if head_tile == apple_tile:
-					snake_length += 1
-					free_loop_span -= 1
-					remaining_loop_room -= 1
-					tail_clear_step -= 1
-					history_tail_index -= 1
-					apple_x, apple_y = next_apple_pos
-					apple_tile = loop_index_grid[apple_x][apple_y]
-				chosen_jump_dist = 0
-				blocked_tiles = None
-				max_jump_dist = apple_tile - head_tile
-				if max_jump_dist < 0:
-					max_jump_dist += total_tiles
-				if remaining_loop_room < max_jump_dist:
-					max_jump_dist = remaining_loop_room
-				if max_jump_dist > max_shortcut_step:
-					max_jump_dist = max_shortcut_step
-				for edge_jump_dist, candidate_tile, edge_dir, check_tile_1, check_tile_2, check_tile_3, side_tile_1, side_tile_2 in shortcut_edges[head_tile]:
-					if edge_jump_dist <= max_jump_dist:
-						if occupied_steps[candidate_tile] < tail_clear_step:
-							if blocked_stamps[candidate_tile] != step_count:
-								if occupied_steps[check_tile_2] < tail_clear_step:
-									if occupied_steps[check_tile_1] < tail_clear_step:
-										if occupied_steps[check_tile_3] < tail_clear_step:
-											if occupied_steps[side_tile_1] < tail_clear_step:
-												if occupied_steps[side_tile_2] < tail_clear_step:
-													chosen_jump_dist = edge_jump_dist
-													chosen_dir = edge_dir
-													head_tile = candidate_tile
+				if ch == ca:
+					k += 1
+					sm2_k -= 1
+					room -= 1
+					low -= 1
+					low_hs -= 1
+					ax, ay = nxt
+					ca = l_idx[ax][ay]
+				d = 0
+				mk = None
+				lim = ca - ch
+				if lim < 0:
+					lim += S
+				if room < lim:
+					lim = room
+				if lim > l_st:
+					lim = l_st
+				for dj, c, wj, u1, u2, u3, q1, q2 in l_ed[ch]:
+					if dj <= lim:
+						if l_oc[c] < low:
+							if l_bd[c] != t:
+								if l_oc[u2] < low:
+									if l_oc[u1] < low:
+										if l_oc[u3] < low:
+											if l_oc[q1] < low:
+												if l_oc[q2] < low:
+													d = dj
+													way = wj
+													ch = c
 													break
 										else:
-											if occupied_steps[side_tile_1] < tail_clear_step:
-												chosen_jump_dist = edge_jump_dist
-												chosen_dir = edge_dir
-												head_tile = candidate_tile
+											if l_oc[q1] < low:
+												d = dj
+												way = wj
+												ch = c
 												break
-									elif occupied_steps[check_tile_3] < tail_clear_step:
-										if occupied_steps[side_tile_2] < tail_clear_step:
-											chosen_jump_dist = edge_jump_dist
-											chosen_dir = edge_dir
-											head_tile = candidate_tile
+									elif l_oc[u3] < low:
+										if l_oc[q2] < low:
+											d = dj
+											way = wj
+											ch = c
 											break
 									else:
-										leg_result = a1(candidate_tile, check_tile_2, tail_clear_step, -12)
-										if leg_result != None:
-											chosen_jump_dist = edge_jump_dist
-											chosen_dir = edge_dir
-											head_tile = candidate_tile
-											blocked_tiles = leg_result
+										r = a1(c, u2, low, -12)
+										if r != None:
+											d = dj
+											way = wj
+											ch = c
+											mk = r
 											break
 										continue
-									leg_result = sides(candidate_tile, tile_neighbors[candidate_tile], tail_clear_step, -12)
-									if leg_result != None:
-										chosen_jump_dist = edge_jump_dist
-										chosen_dir = edge_dir
-										head_tile = candidate_tile
-										blocked_tiles = leg_result
+									r = sides(c, l_nb[c], low, -12)
+									if r != None:
+										d = dj
+										way = wj
+										ch = c
+										mk = r
 										break
 								else:
-									if occupied_steps[check_tile_1] < tail_clear_step:
-										if occupied_steps[check_tile_3] < tail_clear_step:
-											leg_result = sides2(candidate_tile, check_tile_1, check_tile_3, tail_clear_step, -12)
+									if l_oc[u1] < low:
+										if l_oc[u3] < low:
+											r = sides2(c, u1, u3, low, -12)
 										else:
-											leg_result = a1(candidate_tile, check_tile_1, tail_clear_step, -12)
-									elif occupied_steps[check_tile_3] < tail_clear_step:
-										leg_result = a1(candidate_tile, check_tile_3, tail_clear_step, -12)
+											r = a1(c, u1, low, -12)
+									elif l_oc[u3] < low:
+										r = a1(c, u3, low, -12)
 									else:
-										leg_result = sides(candidate_tile, tile_neighbors[candidate_tile], tail_clear_step, -12)
-									if leg_result != None:
-										chosen_jump_dist = edge_jump_dist
-										chosen_dir = edge_dir
-										head_tile = candidate_tile
-										blocked_tiles = leg_result
+										r = sides(c, l_nb[c], low, -12)
+									if r != None:
+										d = dj
+										way = wj
+										ch = c
+										mk = r
 										break
-				if chosen_jump_dist:
-					aligned_body_count += 1
-					remaining_loop_room += 1 - chosen_jump_dist
+				if d:
+					m += 1
+					room += 1 - d
 				else:
-					aligned_body_count = 0
-					remaining_loop_room = free_loop_span
-					free_dir_index, blocked_tiles = free_step(head_tile, apple_x, apple_y, tail_clear_step, -14, step_count)
-					if free_dir_index < 0:
-						game_over = True
+					m = 0
+					room = sm2_k
+					e, mk = free_step(ch, ax, ay, low, -14, t)
+					if e < 0:
+						done = True
 						break
-					chosen_dir = all_dirs[free_dir_index]
-					head_tile = four_dir_neighbors[head_tile][free_dir_index]
-				if not move(chosen_dir):
-					game_over = True
+					way = l_dr[e]
+					ch = l_nb2[ch][e]
+				if not move(way):
+					done = True
 					break
-				step_count += 1
-				history_head_index += 1
-				tail_clear_step += 1
-				history_tail_index += 1
-				append_history(head_tile)
-				occupied_steps[head_tile] = step_count
-				if blocked_tiles:
-					for blocked_tile in blocked_tiles:
-						blocked_stamps[blocked_tile] = step_count
-				if head_tile == apple_tile:
-					next_apple_pos = measure()
-					if not next_apple_pos:
-						game_over = True
+				t += 1
+				t_hs += 1
+				low += 1
+				low_hs += 1
+				hs_ap(ch)
+				l_oc[ch] = t
+				if mk:
+					for x in mk:
+						l_bd[x] = t
+				if ch == ca:
+					nxt = measure()
+					if not nxt:
+						done = True
 						break
-				if aligned_body_count >= snake_length:
+				if m >= k:
 					break
-				if blocker_next_index >= history_tail_index:
-					if (blocker_body_tile - head_tile) % 256 < blocker_margin_index - history_tail_index:
+				if qb1 >= low_hs:
+					if (qbc - ch) % 256 < qb12 - low_hs:
 						continue
-				early_window_end = head_tile + 11
-				check_tile = visit_history[history_tail_index - 1]
-				if not (head_tile <= check_tile < early_window_end):
-					check_window_end = early_window_end + snake_length
-					can_enter_loop_early = True
-					if check_window_end <= 256:
-						for history_step in range(history_head_index - 1, history_tail_index - 1, -1):
-							check_window_end -= 1
-							check_tile = visit_history[history_step]
-							if head_tile <= check_tile < check_window_end:
-								can_enter_loop_early = False
-								body_block_step = history_step
+				lu = ch + 11
+				loc_cc = l_hs[low_hs - 1]
+				if not (ch <= loc_cc < lu):
+					loc_lim = lu + k
+					p3f = True
+					if loc_lim <= 256:
+						for loc_q in range(t_hs - 1, low_hs - 1, -1):
+							loc_lim -= 1
+							loc_cc = l_hs[loc_q]
+							if ch <= loc_cc < loc_lim:
+								p3f = False
+								qb = loc_q
 								break
 					else:
-						wrapped_window_end = check_window_end - 256
-						wrap_split_index = history_head_index - wrapped_window_end
-						if wrap_split_index < history_tail_index - 2:
-							wrap_split_index = history_tail_index - 2
-						for history_step in range(history_head_index - 1, wrap_split_index, -1):
-							wrapped_window_end -= 1
-							check_tile = visit_history[history_step]
-							if not (wrapped_window_end <= check_tile < head_tile):
-								can_enter_loop_early = False
-								body_block_step = history_step
+						lim2 = loc_lim - 256
+						qs = t_hs - lim2
+						if qs < low_hs - 2:
+							qs = low_hs - 2
+						for loc_q in range(t_hs - 1, qs, -1):
+							lim2 -= 1
+							loc_cc = l_hs[loc_q]
+							if not (lim2 <= loc_cc < ch):
+								p3f = False
+								qb = loc_q
 								break
-						if can_enter_loop_early:
-							if wrap_split_index >= history_tail_index - 1:
-								check_window_end = 256
-								for history_step in range(wrap_split_index, history_tail_index - 2, -1):
-									check_window_end -= 1
-									check_tile = visit_history[history_step]
-									if head_tile <= check_tile < check_window_end:
-										can_enter_loop_early = False
-										body_block_step = history_step
+						if p3f:
+							if qs >= low_hs - 1:
+								loc_lim = 256
+								for loc_q in range(qs, low_hs - 2, -1):
+									loc_lim -= 1
+									loc_cc = l_hs[loc_q]
+									if ch <= loc_cc < loc_lim:
+										p3f = False
+										qb = loc_q
 										break
-					if can_enter_loop_early:
+					if p3f:
 						break
 				else:
-					body_block_step = history_tail_index - 1
-				blocker_next_index = body_block_step + 1
-				blocker_margin_index = body_block_step + 12
-				blocker_body_tile = check_tile
-	shortcut_table = SNAKE_SHORTCUT_JUMP_TABLE
-	safe_shortcut_table = SNAKE_SHORTCUT_DIR_TABLE
-	loop_occupied_steps = SNAKE_TILE_OCCUPIED_UNTIL
-	neighbor_by_dir = SNAKE_NEIGHBOR_DIRS
-	loop_next_dirs = SNAKE_NEXT_LOOP_DIR
-	coord_to_tile = SNAKE_LOOP_INDEX_GRID
-	head_loop_pos = head_tile + 512
-	trace_loop_pos = head_loop_pos
-	loop_history_zeros = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
-	loop_history_zeros += loop_history_zeros
-	while len(loop_history_zeros) <= snake_length:
-		loop_history_zeros += loop_history_zeros
-	loop_history = loop_history_zeros[:snake_length + 1]
-	loop_history[snake_length] = trace_loop_pos
+					qb = low_hs - 1
+				qb1 = qb + 1
+				qb12 = qb + 12
+				qbc = loc_cc
+	tu = SNAKE_SHORTCUT_JUMP_TABLE
+	tu_d = SNAKE_SHORTCUT_DIR_TABLE
+	p4_oc = SNAKE_TILE_OCCUPIED_UNTIL
+	p4_nbd = SNAKE_NEIGHBOR_DIRS
+	nxm = SNAKE_NEXT_LOOP_DIR
+	c_idx = SNAKE_LOOP_INDEX_GRID
+	u = ch + 512
+	cur_u = u
+	z = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+	z += z
+	while len(z) <= k:
+		z += z
+	ch_h = z[:k + 1]
+	ch_h[k] = cur_u
 	global SNAKE_TILE_OCCUPIED_UNTIL
 	if SNAKE_WRAP_256_TABLE[0]:
 		SNAKE_TILE_OCCUPIED_UNTIL = SNAKE_WRAP_256_TABLE[0].pop()
-		loop_occupied_steps = SNAKE_TILE_OCCUPIED_UNTIL
+		p4_oc = SNAKE_TILE_OCCUPIED_UNTIL
 	else:
-		for history_step in range(256):
-			loop_occupied_steps[history_step] = -1
-	loop_occupied_steps[head_tile] = snake_length
-	history_step_offset = step_count - snake_length
-	history_tail_start = history_head_index - snake_length
-	if can_enter_loop_early:
-		write_index = snake_length - 1
-		for history_step in range(history_head_index - 1, history_tail_start - 1, -1):
-			check_tile = visit_history[history_step]
-			loop_occupied_steps[check_tile] = write_index
-			if check_tile < head_tile:
-				wrapped_loop_pos = 512 + check_tile
+		for loc_q in range(256):
+			p4_oc[loc_q] = -1
+	p4_oc[ch] = k
+	ht_off = t - k
+	ht_hs = t_hs - k
+	if p3f:
+		qi = k - 1
+		for loc_q in range(t_hs - 1, ht_hs - 1, -1):
+			loc_cc = l_hs[loc_q]
+			p4_oc[loc_cc] = qi
+			if loc_cc < ch:
+				uj = 512 + loc_cc
 			else:
-				wrapped_loop_pos = 256 + check_tile
-			if wrapped_loop_pos < trace_loop_pos:
-				trace_loop_pos = wrapped_loop_pos
+				uj = 256 + loc_cc
+			if uj < cur_u:
+				cur_u = uj
 			else:
-				trace_loop_pos -= 1
-			loop_history[write_index] = trace_loop_pos
-			write_index -= 1
-		dip_cooldown_step = snake_length + snake_length + 6
+				cur_u -= 1
+			ch_h[qi] = cur_u
+			qi -= 1
+		dip_exp = k + k + 6
 	else:
-		write_index = snake_length - 1
-		for history_step in range(history_head_index - 1, history_tail_start - 1, -1):
-			history_tile = visit_history[history_step]
-			loop_occupied_steps[history_tile] = write_index
-			loop_delta = (trace_loop_pos - history_tile) % 256
-			if loop_delta == 0:
-				loop_delta = 256
-			trace_loop_pos -= loop_delta
-			loop_history[write_index] = trace_loop_pos
-			write_index -= 1
-		dip_cooldown_step = 0
-	append_loop_pos = loop_history.append
+		qi = k - 1
+		for loc_q in range(t_hs - 1, ht_hs - 1, -1):
+			loc_c = l_hs[loc_q]
+			p4_oc[loc_c] = qi
+			loc_d = (cur_u - loc_c) % 256
+			if loc_d == 0:
+				loc_d = 256
+			cur_u -= loc_d
+			ch_h[qi] = cur_u
+			qi -= 1
+		dip_exp = 0
+	ap = ch_h.append
 	global SNAKE_OCCUPIED_SYNC_INDEX
-	SNAKE_OCCUPIED_SYNC_INDEX = len(loop_history)
-	dip_dir_tables = ((ALL_DIRECTIONS[0], neighbor_by_dir[0], SNAKE_TILE_X_LIST), (ALL_DIRECTIONS[1], neighbor_by_dir[1], SNAKE_TILE_Y_LIST), (ALL_DIRECTIONS[2], neighbor_by_dir[2], SNAKE_TILE_X_LIST), (ALL_DIRECTIONS[3], neighbor_by_dir[3], SNAKE_TILE_Y_LIST))
-	if not game_over and snake_length < SNAKE_BLOCK_MODE_MIN_LEN:
-		if head_tile == apple_tile:
-			snake_length += 1
-			loop_apple_x, loop_apple_y = next_apple_pos
-			apple_tile = coord_to_tile[loop_apple_x][loop_apple_y]
+	SNAKE_OCCUPIED_SYNC_INDEX = len(ch_h)
+	p4_di = ((ALL_DIRECTIONS[0], p4_nbd[0], SNAKE_TILE_X_LIST), (ALL_DIRECTIONS[1], p4_nbd[1], SNAKE_TILE_Y_LIST), (ALL_DIRECTIONS[2], p4_nbd[2], SNAKE_TILE_X_LIST), (ALL_DIRECTIONS[3], p4_nbd[3], SNAKE_TILE_Y_LIST))
+	dch = SNAKE_WRAP_256_TABLE[2]
+	dca = SNAKE_WRAP_256_TABLE[3]
+	if not done and k < SNAKE_BLOCK_MODE_MIN_LEN:
+		if ch == ca:
+			k += 1
+			loc_ax, loc_ay = nxt
+			ca = c_idx[loc_ax][loc_ay]
 		else:
-			loop_apple_x, loop_apple_y = SNAKE_TILE_COORDS_PAIR[apple_tile]
+			loc_ax, loc_ay = SNAKE_TILE_COORDS_PAIR[ca]
 		while True:
-			history_len = len(loop_history)
-			if head_loop_pos >= 2816:
-				head_loop_pos -= 2560
-				for history_step in range(history_len - snake_length - 1, history_len):
-					loop_history[history_step] -= 2560
-			lap_base_pos = head_loop_pos - head_tile
-			if apple_tile < head_tile:
-				apple_prev_lap_pos = lap_base_pos + apple_tile
-				apple_loop_pos = apple_prev_lap_pos + 256
+			n_ch = len(ch_h)
+			if u >= 2816:
+				u -= 2560
+				for loc_q in range(n_ch - k - 1, n_ch):
+					ch_h[loc_q] -= 2560
+			ub = u - ch
+			if ca < ch:
+				ca_m = ub + ca
+				ca_u = ca_m + 256
 			else:
-				apple_loop_pos = lap_base_pos + apple_tile
-				apple_prev_lap_pos = apple_loop_pos - 256
-			tail_history_index = history_len - snake_length
-			tail_loop_pos = loop_history[tail_history_index]
-			if apple_prev_lap_pos >= tail_loop_pos:
-				if head_loop_pos - tail_loop_pos >= 255:
+				ca_u = ub + ca
+				ca_m = ca_u - 256
+			tt = n_ch - k
+			tail = ch_h[tt]
+			if ca_m >= tail:
+				if u - tail >= 255:
 					break
-				if apple_prev_lap_pos >= loop_history[tail_history_index + 3]:
-					if snake_length <= SNAKE_DETOUR_MAX_LEN:
-						dip_result = dino_find_dip(head_tile, apple_tile, loop_apple_x, loop_apple_y, apple_prev_lap_pos, lap_base_pos, tail_loop_pos, tail_history_index, history_len, loop_history, snake_length)
-						if dip_result:
-							dip_legs, rejoin_loop_pos, min_detour_loop_pos = dip_result
-							dip_step = history_len
-							for leg_dir_index, leg_steps in dip_legs:
-								if leg_steps:
-									leg_move_dir, leg_neighbors, leg_axis_coords = dip_dir_tables[leg_dir_index]
-									leg_end_step = dip_step + leg_steps
-									if leg_axis_coords[head_tile] != leg_axis_coords[apple_tile]:
-										for leg_step_index in range(dip_step, leg_end_step):
-											move(leg_move_dir)
-											head_tile = leg_neighbors[head_tile]
-											loop_occupied_steps[head_tile] = leg_step_index
-									else:
-										for leg_step_index in range(dip_step, leg_end_step):
-											move(leg_move_dir)
-											head_tile = leg_neighbors[head_tile]
-											loop_occupied_steps[head_tile] = leg_step_index
-											if head_tile == apple_tile:
-												next_apple_pos = measure()
-												if next_apple_pos:
-													loop_apple_x, loop_apple_y = next_apple_pos
-													apple_tile = coord_to_tile[loop_apple_x][loop_apple_y]
-													snake_length += 1
-												else:
-													is_final_apple = True
-													game_over = True
-													break
-										if game_over:
-											break
-									dip_step = leg_end_step
-							if game_over:
-								break
-							total_dip_steps = dip_step - history_len
-							dip_history_start = min_detour_loop_pos - total_dip_steps + 2
-							clamp_pos_offset = dip_history_start - history_len
-							if head_loop_pos >= dip_history_start:
-								clamp_low_index = dip_step - snake_length - 2
-								if clamp_low_index < 0:
-									clamp_low_index = 0
-								if loop_history[clamp_low_index] <= clamp_low_index + clamp_pos_offset:
-									clamp_high_index = history_len - 1
-									while clamp_low_index < clamp_high_index:
-										clamp_mid_index = (clamp_low_index + clamp_high_index) // 2
-										if loop_history[clamp_mid_index] <= clamp_mid_index + clamp_pos_offset:
-											clamp_low_index = clamp_mid_index + 1
-										else:
-											clamp_high_index = clamp_mid_index
-								for clamp_index in range(clamp_low_index, history_len):
-									loop_history[clamp_index] = clamp_index + clamp_pos_offset
-							loop_history += range(dip_history_start, min_detour_loop_pos + 1)
-							append_loop_pos(rejoin_loop_pos)
-							SNAKE_OCCUPIED_SYNC_INDEX = dip_step
-							head_loop_pos = rejoin_loop_pos
-							dip_cooldown_step = dip_step + snake_length + 5
-							if snake_length >= SNAKE_BLOCK_MODE_MIN_LEN:
-								break
-							continue
-					in_dip_cooldown = history_len < dip_cooldown_step
-					if in_dip_cooldown:
-						free_dir_index = safe_shortcut_table[head_loop_pos]
-					else:
-						free_dir_index = shortcut_table[head_loop_pos]
-					did_batch_steps = False
-					batch16_end = tail_history_index + 16
-					while apple_prev_lap_pos >= loop_history[batch16_end]:
-						did_batch_steps = True
-						for tail_loop_pos in loop_history[tail_history_index:batch16_end]:
-							shortcut_node_id, next_loop_dir, next_loop_pos, big_jump_min_tail, big_jump_max_tail, big_jump_dir, big_jump_loop_pos, small_jump_min_tail, small_jump_dir, small_jump_loop_pos, next_big_jump_pos, big_jump_max_apple, next_entry_normal, next_entry_big_jump, next_entry_small_jump = free_dir_index
-							if big_jump_min_tail >= tail_loop_pos:
-								move(next_loop_dir)
-								head_loop_pos = next_loop_pos
-								free_dir_index = next_entry_normal
-							elif tail_loop_pos <= big_jump_max_tail:
-								move(big_jump_dir)
-								head_loop_pos = big_jump_loop_pos
-								free_dir_index = next_entry_big_jump
-							elif small_jump_min_tail < tail_loop_pos:
-								move(small_jump_dir)
-								head_loop_pos = small_jump_loop_pos
-								free_dir_index = next_entry_small_jump
-							else:
-								move(next_loop_dir)
-								head_loop_pos = next_loop_pos
-								free_dir_index = next_entry_normal
-							append_loop_pos(head_loop_pos)
-						tail_history_index = batch16_end
-						batch16_end += 16
-					if apple_prev_lap_pos >= loop_history[tail_history_index + 7]:
-						did_batch_steps = True
-						batch8_end = tail_history_index + 8
-						for tail_loop_pos in loop_history[tail_history_index:batch8_end]:
-							shortcut_node_id, next_loop_dir, next_loop_pos, big_jump_min_tail, big_jump_max_tail, big_jump_dir, big_jump_loop_pos, small_jump_min_tail, small_jump_dir, small_jump_loop_pos, next_big_jump_pos, big_jump_max_apple, next_entry_normal, next_entry_big_jump, next_entry_small_jump = free_dir_index
-							if big_jump_min_tail >= tail_loop_pos:
-								move(next_loop_dir)
-								head_loop_pos = next_loop_pos
-								free_dir_index = next_entry_normal
-							elif tail_loop_pos <= big_jump_max_tail:
-								move(big_jump_dir)
-								head_loop_pos = big_jump_loop_pos
-								free_dir_index = next_entry_big_jump
-							elif small_jump_min_tail < tail_loop_pos:
-								move(small_jump_dir)
-								head_loop_pos = small_jump_loop_pos
-								free_dir_index = next_entry_small_jump
-							else:
-								move(next_loop_dir)
-								head_loop_pos = next_loop_pos
-								free_dir_index = next_entry_normal
-							append_loop_pos(head_loop_pos)
-						tail_history_index = batch8_end
-					if not did_batch_steps or apple_prev_lap_pos >= loop_history[tail_history_index + 3]:
-						batch4_end = tail_history_index + 4
-						for tail_loop_pos in loop_history[tail_history_index:batch4_end]:
-							shortcut_node_id, next_loop_dir, next_loop_pos, big_jump_min_tail, big_jump_max_tail, big_jump_dir, big_jump_loop_pos, small_jump_min_tail, small_jump_dir, small_jump_loop_pos, next_big_jump_pos, big_jump_max_apple, next_entry_normal, next_entry_big_jump, next_entry_small_jump = free_dir_index
-							if big_jump_min_tail >= tail_loop_pos:
-								move(next_loop_dir)
-								head_loop_pos = next_loop_pos
-								free_dir_index = next_entry_normal
-							elif tail_loop_pos <= big_jump_max_tail:
-								move(big_jump_dir)
-								head_loop_pos = big_jump_loop_pos
-								free_dir_index = next_entry_big_jump
-							elif small_jump_min_tail < tail_loop_pos:
-								move(small_jump_dir)
-								head_loop_pos = small_jump_loop_pos
-								free_dir_index = next_entry_small_jump
-							else:
-								move(next_loop_dir)
-								head_loop_pos = next_loop_pos
-								free_dir_index = next_entry_normal
-							append_loop_pos(head_loop_pos)
-						tail_history_index = batch4_end
-					tail_loop_pos = loop_history[tail_history_index]
-				else:
-					in_dip_cooldown = history_len < dip_cooldown_step
-					if in_dip_cooldown:
-						free_dir_index = safe_shortcut_table[head_loop_pos]
-					else:
-						free_dir_index = shortcut_table[head_loop_pos]
-				while apple_prev_lap_pos >= tail_loop_pos:
-					shortcut_node_id, next_loop_dir, next_loop_pos, big_jump_min_tail, big_jump_max_tail, big_jump_dir, big_jump_loop_pos, small_jump_min_tail, small_jump_dir, small_jump_loop_pos, next_big_jump_pos, big_jump_max_apple, next_entry_normal, next_entry_big_jump, next_entry_small_jump = free_dir_index
-					if big_jump_min_tail >= tail_loop_pos:
-						move(next_loop_dir)
-						head_loop_pos = next_loop_pos
-						free_dir_index = next_entry_normal
-					elif tail_loop_pos <= big_jump_max_tail:
-						move(big_jump_dir)
-						head_loop_pos = big_jump_loop_pos
-						free_dir_index = next_entry_big_jump
-					elif small_jump_min_tail < tail_loop_pos:
-						move(small_jump_dir)
-						head_loop_pos = small_jump_loop_pos
-						free_dir_index = next_entry_small_jump
-					else:
-						move(next_loop_dir)
-						head_loop_pos = next_loop_pos
-						free_dir_index = next_entry_normal
-					append_loop_pos(head_loop_pos)
-					tail_history_index += 1
-					tail_loop_pos = loop_history[tail_history_index]
-			else:
-				in_dip_cooldown = history_len < dip_cooldown_step
-				if not in_dip_cooldown:
-					free_dir_index = shortcut_table[head_loop_pos]
-			if in_dip_cooldown:
-				cooldown_tail_limit = apple_loop_pos - 250
-				if tail_loop_pos <= cooldown_tail_limit:
-					pre_apple_loop_pos = apple_loop_pos - 1
-					while head_loop_pos < pre_apple_loop_pos:
-						head_loop_pos += 1
-						move(loop_next_dirs[head_loop_pos])
-						append_loop_pos(head_loop_pos)
-						tail_history_index += 1
-						tail_loop_pos = loop_history[tail_history_index]
-						if tail_loop_pos > cooldown_tail_limit:
-							break
-				free_dir_index = shortcut_table[head_loop_pos]
-			shortcut_node_id, next_loop_dir, next_loop_pos, big_jump_min_tail, big_jump_max_tail, big_jump_dir, big_jump_loop_pos, small_jump_min_tail, small_jump_dir, small_jump_loop_pos, next_big_jump_pos, big_jump_max_apple, next_entry_normal, next_entry_big_jump, next_entry_small_jump = free_dir_index
-			if big_jump_loop_pos > apple_loop_pos:
-				if apple_loop_pos < next_big_jump_pos:
-					for move_step in range(next_loop_pos, apple_loop_pos + 1):
-						move(loop_next_dirs[move_step])
-						append_loop_pos(move_step)
-					head_loop_pos = apple_loop_pos
-					head_tile = apple_tile
-					next_apple_pos = measure()
-					if not next_apple_pos:
-						game_over = True
-						break
-					if snake_length >= SNAKE_BLOCK_MODE_MIN_LEN:
-						break
-					snake_length += 1
-					loop_apple_x, loop_apple_y = next_apple_pos
-					apple_tile = coord_to_tile[loop_apple_x][loop_apple_y]
-					continue
-				move(next_loop_dir)
-				head_loop_pos = next_loop_pos
-				free_dir_index = next_entry_normal
-			elif apple_loop_pos < big_jump_max_apple:
-				move(big_jump_dir)
-				head_loop_pos = big_jump_loop_pos
-				free_dir_index = next_entry_big_jump
-			elif small_jump_loop_pos <= apple_loop_pos:
-				move(small_jump_dir)
-				head_loop_pos = small_jump_loop_pos
-				free_dir_index = next_entry_small_jump
-			else:
-				move(next_loop_dir)
-				head_loop_pos = next_loop_pos
-				free_dir_index = next_entry_normal
-			append_loop_pos(head_loop_pos)
-			while head_loop_pos < apple_loop_pos:
-				shortcut_node_id, next_loop_dir, next_loop_pos, big_jump_min_tail, big_jump_max_tail, big_jump_dir, big_jump_loop_pos, small_jump_min_tail, small_jump_dir, small_jump_loop_pos, next_big_jump_pos, big_jump_max_apple, next_entry_normal, next_entry_big_jump, next_entry_small_jump = free_dir_index
-				if big_jump_loop_pos > apple_loop_pos:
-					if apple_loop_pos < next_big_jump_pos:
-						for move_step in range(next_loop_pos, apple_loop_pos + 1):
-							move(loop_next_dirs[move_step])
-							append_loop_pos(move_step)
-						head_loop_pos = apple_loop_pos
-						break
-					move(next_loop_dir)
-					head_loop_pos = next_loop_pos
-					free_dir_index = next_entry_normal
-				elif apple_loop_pos < big_jump_max_apple:
-					move(big_jump_dir)
-					head_loop_pos = big_jump_loop_pos
-					free_dir_index = next_entry_big_jump
-				elif small_jump_loop_pos <= apple_loop_pos:
-					move(small_jump_dir)
-					head_loop_pos = small_jump_loop_pos
-					free_dir_index = next_entry_small_jump
-				else:
-					move(next_loop_dir)
-					head_loop_pos = next_loop_pos
-					free_dir_index = next_entry_normal
-				append_loop_pos(head_loop_pos)
-			head_tile = apple_tile
-			next_apple_pos = measure()
-			if not next_apple_pos:
-				game_over = True
-				break
-			if snake_length >= SNAKE_BLOCK_MODE_MIN_LEN:
-				break
-			snake_length += 1
-			loop_apple_x, loop_apple_y = next_apple_pos
-			apple_tile = coord_to_tile[loop_apple_x][loop_apple_y]
-	step_count = history_step_offset + len(loop_history) - 1
-	if not game_over:
-		m6_get_4x8()
-		single_block_routes = SNAKE_BLOCK_ROW_ENTRY_DIRS
-		two_block_routes, three_block_routes = SNAKE_BLOCK_ROW_MODES
-		combo_block_routes = SNAKE_BLOCK_COL_MODES
-		default_block_data = SNAKE_BLOCK_BASE_TYPES
-		block_suffix_jump, chunk_ceil_table, chunk_floor_table = SNAKE_BLOCK_EXIT_INDEX
-		span_other_blocks = SNAKE_BLOCK_GROUP_TABLE
-		block_reset_lists = SNAKE_BLOCK_MASK_TABLE
-		two_block_switch_targets = SNAKE_BLOCK_SINGLE_POS[1]
-		three_block_switch_targets = SNAKE_BLOCK_SINGLE_POS[2]
-		two_block_positions = SNAKE_BLOCK_ROW_POSITIONS[1]
-		three_block_positions = SNAKE_BLOCK_ROW_POSITIONS[2]
-		default_block_positions = SNAKE_BLOCK_ROW_POSITIONS[0][0]
-		combo_switch_targets = SNAKE_BLOCK_COMBO_POS
-		combo_mode_positions = SNAKE_BLOCK_COL_POSITIONS
-		mod_eight_table = SNAKE_BLOCK_WRAP_8_TABLE
-		tile_block_info = SNAKE_TILE_TO_BLOCK_INFO
-		next_block_1 = (1, 2, 3, 4, 5, 6, 7, 0)
-		next_block_2 = (2, 3, 4, 5, 6, 7, 0, 1)
-		block_tile_offsets = (0, 4, 8, 12, 16, 20, 24, 28)
-		block_last_occupied = [-257, -257, -257, -257, -257, -257, -257, -257]
-		block_group_start = [0, 1, 2, 3, 4, 5, 6, 7]
-		block_span_lengths = [1, 1, 1, 1, 1, 1, 1, 1]
-		block_route_data = default_block_data + []
-		history_len = len(loop_history)
-		if history_len < dip_cooldown_step:
-			body_min_step = history_len - 1 - snake_length
-			dino_sync_occ(body_min_step, history_len, loop_history)
-			sync_occupied_steps = SNAKE_TILE_OCCUPIED_UNTIL
-			sync_occupied_steps[head_tile] = -1
-			global_step_offset = history_step_offset + 1
-			scan_low_index = 0
-			for tile_block_index in range(8):
-				scan_high_index = scan_low_index + 32
-				tile_occupied_step = max(sync_occupied_steps[scan_low_index:scan_high_index])
-				if tile_occupied_step >= body_min_step:
-					block_last_occupied[tile_block_index] = tile_occupied_step + global_step_offset
-				scan_low_index = scan_high_index
-		else:
-			clamp_min_index = history_len - 1 - snake_length
-			history_scan_pos = history_len - 2
-			global_step_offset = history_step_offset + 1
-			while history_scan_pos >= clamp_min_index:
-				scan_loop_pos = loop_history[history_scan_pos]
-				tile_block_index = (scan_loop_pos // 32) % 8
-				if block_last_occupied[tile_block_index] < 0:
-					block_last_occupied[tile_block_index] = global_step_offset + history_scan_pos
-				block_start_loop_pos = scan_loop_pos - (scan_loop_pos % 32)
-				if loop_history[clamp_min_index] >= block_start_loop_pos:
-					break
-				scan_low_index = history_scan_pos - 32
-				if scan_low_index < clamp_min_index:
-					scan_low_index = clamp_min_index
-				scan_high_index = history_scan_pos
-				while scan_low_index < scan_high_index:
-					scan_mid_index = (scan_low_index + scan_high_index) // 2
-					if loop_history[scan_mid_index] < block_start_loop_pos:
-						scan_low_index = scan_mid_index + 1
-					else:
-						scan_high_index = scan_mid_index
-				history_scan_pos = scan_low_index - 1
-		head_x, head_y = SNAKE_TILE_COORDS_PAIR[head_tile]
-		if head_x < 8:
-			block_index = head_y // 4
-			current_block_step = default_block_positions[(7 - head_x) * 4 + (head_y - 4 * block_index)]
-		else:
-			row_band = head_y // 4
-			block_index = 7 - row_band
-			current_block_step = default_block_positions[(head_x - 8) * 4 + (4 * row_band + 3 - head_y)]
-		step_count -= current_block_step
-		block_dirs, block_suffix_dirs, block_prefix_dirs, block_tile_positions, block_exit_dir, block_total_steps, block_span_count, block_route_kind, block_route_mode, block_diversion_table, block_next_transitions = block_route_data[block_index]
-		block_row_offset = block_tile_offsets[block_index]
-		can_switch_route = False
-		stop_length_limit = SNAKE_TARGET_LENGTH - 2
-		snake_length -= 1
-		if head_tile != apple_tile:
-			next_apple_pos = SNAKE_TILE_COORDS_PAIR[apple_tile]
-			snake_length -= 1
-		if not is_final_apple:
-			for snake_length in range(snake_length + 1, stop_length_limit + 1):
-				apple_x, apple_y = next_apple_pos
-				apple_base_block, apple_single_tile_index, apple_combo2_index, apple_combo3_index, apple_two_block_index, apple_three_block_index, apple_entry_plans = tile_block_info[apple_x][apple_y]
-				apple_group_start = block_group_start[apple_base_block]
-				if apple_group_start == block_index:
-					if not block_route_kind:
-						apple_pos_in_block = block_tile_positions[apple_single_tile_index]
-						if apple_pos_in_block > current_block_step:
-							if can_switch_route:
-								switch_lookup = block_diversion_table[current_block_step]
-								if switch_lookup:
-									alt_route_mode, alt_apple_pos = switch_lookup[apple_single_tile_index]
-									if alt_apple_pos < apple_pos_in_block:
-										new_route_data = single_block_routes[block_index][alt_route_mode]
-										block_route_data[block_index] = new_route_data
-										block_dirs, block_suffix_dirs, block_prefix_dirs, block_tile_positions, block_exit_dir, block_total_steps, block_span_count, block_route_kind, block_route_mode, block_diversion_table, block_next_transitions = new_route_data
-										apple_pos_in_block = alt_apple_pos
-							for move_step in block_dirs[current_block_step:apple_pos_in_block]:
-								move(move_step)
-							current_block_step = apple_pos_in_block
-							next_apple_pos = measure()
-							if not next_apple_pos:
-								is_final_apple = True
-								break
-							continue
-					else:
-						if block_route_kind == -1:
-							apple_local_index = apple_two_block_index - block_row_offset
-							apple_pos_in_block = block_tile_positions[apple_local_index]
-							if apple_pos_in_block > current_block_step:
-								if can_switch_route:
-									switch_group_id = block_diversion_table[current_block_step]
-									if switch_group_id >= 0:
-										alt_route_mode = two_block_switch_targets[switch_group_id][apple_local_index]
-										if alt_route_mode != block_route_mode:
-											alt_apple_pos = two_block_positions[alt_route_mode][apple_local_index]
-											if alt_apple_pos < apple_pos_in_block:
-												new_route_data = two_block_routes[block_index][alt_route_mode]
-												block_route_data[block_index] = new_route_data
-												block_dirs, block_suffix_dirs, block_prefix_dirs, block_tile_positions, block_exit_dir, block_total_steps, block_span_count, block_route_kind, block_route_mode, block_diversion_table, block_next_transitions = new_route_data
-												apple_pos_in_block = alt_apple_pos
-								if apple_pos_in_block - current_block_step > 14:
-									chunk_end_step, suffix_chunk_index = chunk_ceil_table[current_block_step]
-									apple_chunk_start, apple_chunk_index = chunk_floor_table[apple_pos_in_block]
-									for move_step in block_dirs[current_block_step:chunk_end_step]:
-										move(move_step)
-									for dir_chunk in block_prefix_dirs[suffix_chunk_index:apple_chunk_index]:
-										for move_step in dir_chunk:
-											move(move_step)
-									for move_step in block_dirs[apple_chunk_start:apple_pos_in_block]:
-										move(move_step)
+				if ca_m >= ch_h[tt + 3]:
+					found = dino_find_dip(ch, ca, ca_m, ub, tail, tt, n_ch, ch_h, k, dch, dca)
+					if found:
+						legs, rejoin_u, u_min = found
+						ti = n_ch
+						for loc_dd, nn in legs:
+							if nn:
+								ww, nb, ax_c = p4_di[loc_dd]
+								te = ti + nn
+								if ax_c[ch] != ax_c[ca]:
+									for tq in range(ti, te):
+										move(ww)
+										ch = nb[ch]
+										p4_oc[ch] = tq
 								else:
-									for move_step in block_dirs[current_block_step:apple_pos_in_block]:
-										move(move_step)
-								current_block_step = apple_pos_in_block
-								next_apple_pos = measure()
-								if not next_apple_pos:
-									is_final_apple = True
-									break
-								continue
-							apple_pos_in_block = 0
-						elif block_route_kind == -2:
-							apple_local_index = apple_three_block_index - block_row_offset
-							apple_pos_in_block = block_tile_positions[apple_local_index]
-							if apple_pos_in_block <= current_block_step:
-								apple_pos_in_block = 0
-							elif can_switch_route:
-								switch_group_id = block_diversion_table[current_block_step]
-								if switch_group_id >= 0:
-									alt_route_mode = three_block_switch_targets[switch_group_id][apple_local_index]
-									if alt_route_mode != block_route_mode:
-										alt_apple_pos = three_block_positions[alt_route_mode][apple_local_index]
-										if alt_apple_pos < apple_pos_in_block:
-											new_route_data = three_block_routes[block_index][alt_route_mode]
-											block_route_data[block_index] = new_route_data
-											block_dirs, block_suffix_dirs, block_prefix_dirs, block_tile_positions, block_exit_dir, block_total_steps, block_span_count, block_route_kind, block_route_mode, block_diversion_table, block_next_transitions = new_route_data
-											apple_pos_in_block = alt_apple_pos
+									for tq in range(ti, te):
+										move(ww)
+										ch = nb[ch]
+										p4_oc[ch] = tq
+										if ch == ca:
+											nxt = measure()
+											if nxt:
+												loc_ax, loc_ay = nxt
+												ca = c_idx[loc_ax][loc_ay]
+												k += 1
+											else:
+												last = True
+												done = True
+												break
+									if done:
+										break
+								ti = te
+						if done:
+							break
+						dt = ti - n_ch
+						v0 = u_min - dt + 2
+						off = v0 - n_ch
+						if u >= v0:
+							bh = n_ch - 1
+							if ch_h[bh - 1] <= v0 - 2:
+								ch_h[bh] = v0 - 1
+							else:
+								bl = ti - k - 2
+								if bl < 0:
+									bl = 0
+								if ch_h[bl] <= bl + off:
+									while bl < bh:
+										bm = (bl + bh) // 2
+										if ch_h[bm] <= bm + off:
+											bl = bm + 1
+										else:
+											bh = bm
+								for ib in range(bl, n_ch):
+									ch_h[ib] = ib + off
+						ch_h += range(v0, u_min + 1)
+						ap(rejoin_u)
+						SNAKE_OCCUPIED_SYNC_INDEX = ti
+						u = rejoin_u
+						dip_exp = ti + k + 5
+						if k >= SNAKE_BLOCK_MODE_MIN_LEN:
+							break
+						continue
+					nd = n_ch < dip_exp
+					if nd:
+						e = tu_d[u]
+					else:
+						e = tu[u]
+					t15 = tt + 15
+					while ca_m >= ch_h[t15]:
+						t16 = t15 + 1
+						for tail in ch_h[tt:t16]:
+							nm, d_nx, k_u1, k_sd2, k_sw2m, d_sw2, k_st2, k_sd1, d_sw1, k_st1, k_g2, k_sw2u, e1, e2, e3 = e
+							if k_sd2 >= tail:
+								move(d_nx)
+								u = k_u1
+								e = e1
+							elif tail <= k_sw2m:
+								move(d_sw2)
+								u = k_st2
+								e = e2
+							elif k_sd1 < tail:
+								move(d_sw1)
+								u = k_st1
+								e = e3
+							else:
+								move(d_nx)
+								u = k_u1
+								e = e1
+							ap(u)
+						tt = t16
+						t15 += 16
+					if ca_m >= ch_h[tt + 7]:
+						t8 = tt + 8
+						for tail in ch_h[tt:t8]:
+							nm, d_nx, k_u1, k_sd2, k_sw2m, d_sw2, k_st2, k_sd1, d_sw1, k_st1, k_g2, k_sw2u, e1, e2, e3 = e
+							if k_sd2 >= tail:
+								move(d_nx)
+								u = k_u1
+								e = e1
+							elif tail <= k_sw2m:
+								move(d_sw2)
+								u = k_st2
+								e = e2
+							elif k_sd1 < tail:
+								move(d_sw1)
+								u = k_st1
+								e = e3
+							else:
+								move(d_nx)
+								u = k_u1
+								e = e1
+							ap(u)
+						tt = t8
+					if ca_m >= ch_h[tt + 3]:
+						t4 = tt + 4
+						for tail in ch_h[tt:t4]:
+							nm, d_nx, k_u1, k_sd2, k_sw2m, d_sw2, k_st2, k_sd1, d_sw1, k_st1, k_g2, k_sw2u, e1, e2, e3 = e
+							if k_sd2 >= tail:
+								move(d_nx)
+								u = k_u1
+								e = e1
+							elif tail <= k_sw2m:
+								move(d_sw2)
+								u = k_st2
+								e = e2
+							elif k_sd1 < tail:
+								move(d_sw1)
+								u = k_st1
+								e = e3
+							else:
+								move(d_nx)
+								u = k_u1
+								e = e1
+							ap(u)
+						tt = t4
+					tail = ch_h[tt]
+				else:
+					nd = n_ch < dip_exp
+					if nd:
+						e = tu_d[u]
+					else:
+						e = tu[u]
+				while ca_m >= tail:
+					nm, d_nx, k_u1, k_sd2, k_sw2m, d_sw2, k_st2, k_sd1, d_sw1, k_st1, k_g2, k_sw2u, e1, e2, e3 = e
+					if k_sd2 >= tail:
+						move(d_nx)
+						u = k_u1
+						e = e1
+					elif tail <= k_sw2m:
+						move(d_sw2)
+						u = k_st2
+						e = e2
+					elif k_sd1 < tail:
+						move(d_sw1)
+						u = k_st1
+						e = e3
+					else:
+						move(d_nx)
+						u = k_u1
+						e = e1
+					ap(u)
+					tt += 1
+					tail = ch_h[tt]
+			else:
+				nd = n_ch < dip_exp
+				if not nd:
+					e = tu[u]
+			if nd:
+				ca250 = ca_u - 250
+				if tail <= ca250:
+					ca1 = ca_u - 1
+					while u < ca1:
+						u += 1
+						move(nxm[u])
+						ap(u)
+						tt += 1
+						tail = ch_h[tt]
+						if tail > ca250:
+							break
+				e = tu[u]
+			nm, d_nx, k_u1, k_sd2, k_sw2m, d_sw2, k_st2, k_sd1, d_sw1, k_st1, k_g2, k_sw2u, e1, e2, e3 = e
+			if k_st2 > ca_u:
+				if ca_u < k_g2:
+					for q in range(k_u1, ca_u + 1):
+						move(nxm[q])
+						ap(q)
+					u = ca_u
+					ch = ca
+					nxt = measure()
+					if not nxt:
+						done = True
+						break
+					if k >= SNAKE_BLOCK_MODE_MIN_LEN:
+						break
+					k += 1
+					loc_ax, loc_ay = nxt
+					ca = c_idx[loc_ax][loc_ay]
+					continue
+				move(d_nx)
+				u = k_u1
+				e = e1
+			elif ca_u < k_sw2u:
+				move(d_sw2)
+				u = k_st2
+				e = e2
+			elif k_st1 <= ca_u:
+				move(d_sw1)
+				u = k_st1
+				e = e3
+			else:
+				move(d_nx)
+				u = k_u1
+				e = e1
+			ap(u)
+			while u < ca_u:
+				nm, d_nx, k_u1, k_sd2, k_sw2m, d_sw2, k_st2, k_sd1, d_sw1, k_st1, k_g2, k_sw2u, e1, e2, e3 = e
+				if k_st2 > ca_u:
+					if ca_u < k_g2:
+						for q in range(k_u1, ca_u + 1):
+							move(nxm[q])
+							ap(q)
+						u = ca_u
+						break
+					move(d_nx)
+					u = k_u1
+					e = e1
+				elif ca_u < k_sw2u:
+					move(d_sw2)
+					u = k_st2
+					e = e2
+				elif k_st1 <= ca_u:
+					move(d_sw1)
+					u = k_st1
+					e = e3
+				else:
+					move(d_nx)
+					u = k_u1
+					e = e1
+				ap(u)
+			ch = ca
+			nxt = measure()
+			if not nxt:
+				done = True
+				break
+			if k >= SNAKE_BLOCK_MODE_MIN_LEN:
+				break
+			k += 1
+			loc_ax, loc_ay = nxt
+			ca = c_idx[loc_ax][loc_ay]
+	t = ht_off + len(ch_h) - 1
+	if not done:
+		m6_get_4x8()
+		r0 = SNAKE_BLOCK_ROW_ENTRY_DIRS
+		r1, r2 = SNAKE_BLOCK_ROW_MODES
+		cby = SNAKE_BLOCK_COL_MODES
+		base_t = SNAKE_BLOCK_BASE_TYPES
+		btei, bhi, blo = SNAKE_BLOCK_EXIT_INDEX
+		m8s2 = SNAKE_BLOCK_GROUP_TABLE
+		m8s_rst = SNAKE_BLOCK_MASK_TABLE
+		base_p0 = SNAKE_BLOCK_ROW_POSITIONS[0][0]
+		mod8 = SNAKE_BLOCK_WRAP_8_TABLE
+		cellt = SNAKE_TILE_TO_BLOCK_INFO
+		c_nxt1 = (1, 2, 3, 4, 5, 6, 7, 0)
+		c_nxt2 = (2, 3, 4, 5, 6, 7, 0, 1)
+		s4 = (0, 4, 8, 12, 16, 20, 24, 28)
+		blast = [-257, -257, -257, -257, -257, -257, -257, -257]
+		sst = [0, 1, 2, 3, 4, 5, 6, 7]
+		ssl = [1, 1, 1, 1, 1, 1, 1, 1]
+		sdat = base_t + []
+		n_ch = len(ch_h)
+		if n_ch < dip_exp:
+			min_t = n_ch - 1 - k
+			dino_sync_occ(min_t, n_ch, ch_h)
+			oc5 = SNAKE_TILE_OCCUPIED_UNTIL
+			oc5[ch] = -1
+			hv = ht_off + 1
+			a = 0
+			for sg in range(8):
+				loc_b = a + 32
+				ot = max(oc5[a:loc_b])
+				if ot >= min_t:
+					blast[sg] = ot + hv
+				a = loc_b
+		else:
+			lo = n_ch - 1 - k
+			hi = n_ch - 2
+			hv = ht_off + 1
+			while hi >= lo:
+				uh = ch_h[hi]
+				sg = (uh // 32) % 8
+				if blast[sg] < 0:
+					blast[sg] = hv + hi
+				r32 = uh % 32
+				bu = uh - r32
+				if ch_h[lo] >= bu:
+					break
+				a = hi - r32
+				if a < lo:
+					a = lo
+				if ch_h[a] < bu:
+					loc_b = hi
+					while a < loc_b:
+						loc_m = (a + loc_b) // 2
+						if ch_h[loc_m] < bu:
+							a = loc_m + 1
 						else:
-							if block_route_kind <= 2:
-								apple_combo_index = apple_combo2_index
+							loc_b = loc_m
+				hi = a - 1
+		hx, hy = SNAKE_TILE_COORDS_PAIR[ch]
+		if hx < 8:
+			seg = hy // 4
+			i = base_p0[(7 - hx) * 4 + (hy - 4 * seg)]
+		else:
+			sb = hy // 4
+			seg = 7 - sb
+			i = base_p0[(hx - 8) * 4 + (4 * sb + 3 - hy)]
+		t -= i
+		c_dir, c_suf, c_pref, c_pos, c_ex, c_s32, c_sl, c_sk, c_sm, c_dv, c_nb, c_tb, c_rp = sdat[seg]
+		seg4 = s4[seg]
+		fr = False
+		ktm1 = SNAKE_TARGET_LENGTH - 2
+		k -= 1
+		if ch != ca:
+			nxt = SNAKE_TILE_COORDS_PAIR[ca]
+			k -= 1
+		if not last:
+			for k in range(k + 1, ktm1 + 1):
+				ax, ay = nxt
+				ab, la0, cla0, cla1, c_l10, c_l20, p_tbl = cellt[ax][ay]
+				sa = sst[ab]
+				if sa == seg:
+					if not c_sk:
+						ia = c_pos[la0]
+						if ia > i:
+							if fr:
+								tb = c_dv[i]
+								if tb:
+									m2, ia2 = tb[la0]
+									if ia2 < ia:
+										dt_n = r0[seg][m2]
+										sdat[seg] = dt_n
+										c_dir, c_suf, c_pref, c_pos, c_ex, c_s32, c_sl, c_sk, c_sm, c_dv, c_nb, c_tb, c_rp = dt_n
+										ia = ia2
+							for q in c_dir[i:ia]:
+								move(q)
+							i = ia
+							nxt = measure()
+							if not nxt:
+								last = True
+								break
+							continue
+					else:
+						if c_sk == -1:
+							la = c_l10 - seg4
+						elif c_sk == -2:
+							la = c_l20 - seg4
+						elif c_sk <= 2:
+							la = cla0
+						else:
+							la = cla1
+						ia = c_pos[la]
+						if ia > i:
+							if fr:
+								bid = c_dv[i]
+								if bid >= 0:
+									m2 = c_tb[bid][la]
+									if m2 != c_sm:
+										ia2 = c_rp[m2][la]
+										if ia2 < ia:
+											if c_sk == -1:
+												dt_n = r1[seg][m2]
+											elif c_sk == -2:
+												dt_n = r2[seg][m2]
+											else:
+												dt_n = cby[c_sk][m2]
+											sdat[seg] = dt_n
+											c_dir, c_suf, c_pref, c_pos, c_ex, c_s32, c_sl, c_sk, c_sm, c_dv, c_nb, c_tb, c_rp = dt_n
+											ia = ia2
+							if ia - i > 14:
+								be_i, bi_i = bhi[i]
+								bs_a, bi_a = blo[ia]
+								for q in c_dir[i:be_i]:
+									move(q)
+								for ck in c_pref[bi_i:bi_a]:
+									for q in ck:
+										move(q)
+								for q in c_dir[bs_a:ia]:
+									move(q)
 							else:
-								apple_combo_index = apple_combo3_index
-							apple_pos_in_block = block_tile_positions[apple_combo_index]
-							if apple_pos_in_block <= current_block_step:
-								apple_pos_in_block = 0
-							elif can_switch_route:
-								switch_group_id = block_diversion_table[current_block_step]
-								if switch_group_id >= 0:
-									combo_type_index = (block_route_kind - 1) // 2
-									alt_route_mode = combo_switch_targets[combo_type_index][switch_group_id][apple_combo_index]
-									if alt_route_mode != block_route_mode:
-										alt_apple_pos = combo_mode_positions[combo_type_index][alt_route_mode][apple_combo_index]
-										if alt_apple_pos < apple_pos_in_block:
-											new_route_data = combo_block_routes[block_route_kind][alt_route_mode]
-											block_route_data[block_index] = new_route_data
-											block_dirs, block_suffix_dirs, block_prefix_dirs, block_tile_positions, block_exit_dir, block_total_steps, block_span_count, block_route_kind, block_route_mode, block_diversion_table, block_next_transitions = new_route_data
-											apple_pos_in_block = alt_apple_pos
-						if apple_pos_in_block:
-							if apple_pos_in_block - current_block_step > 14:
-								chunk_end_step, suffix_chunk_index = chunk_ceil_table[current_block_step]
-								apple_chunk_start, apple_chunk_index = chunk_floor_table[apple_pos_in_block]
-								for move_step in block_dirs[current_block_step:chunk_end_step]:
-									move(move_step)
-								for dir_chunk in block_prefix_dirs[suffix_chunk_index:apple_chunk_index]:
-									for move_step in dir_chunk:
-										move(move_step)
-								for move_step in block_dirs[apple_chunk_start:apple_pos_in_block]:
-									move(move_step)
-							else:
-								for move_step in block_dirs[current_block_step:apple_pos_in_block]:
-									move(move_step)
-							current_block_step = apple_pos_in_block
-							next_apple_pos = measure()
-							if not next_apple_pos:
-								is_final_apple = True
+								for q in c_dir[i:ia]:
+									move(q)
+							i = ia
+							nxt = measure()
+							if not nxt:
+								last = True
 								break
 							continue
 				while True:
-					if not block_route_kind:
-						for move_step in block_suffix_dirs[current_block_step]:
-							move(move_step)
-						move(block_exit_dir)
-						step_count += 32
-						block_last_occupied[block_index] = step_count
-						block_index = next_block_1[block_index]
+					if not c_sk:
+						for q in c_suf[i]:
+							move(q)
+						move(c_ex)
+						t += 32
+						blast[seg] = t
+						seg = c_nxt1[seg]
 					else:
-						if current_block_step:
-							chunk_end_step, mid_chunk_index, suffix_chunk_index = block_suffix_jump[current_block_step]
-							for move_step in block_dirs[current_block_step:chunk_end_step]:
-								move(move_step)
-							if mid_chunk_index:
-								for move_step in block_prefix_dirs[mid_chunk_index]:
-									move(move_step)
-							for move_step in block_suffix_dirs[suffix_chunk_index]:
-								move(move_step)
+						if i:
+							be_i, mid_ck, bi_i = btei[i]
+							for q in c_dir[i:be_i]:
+								move(q)
+							if mid_ck:
+								for q in c_pref[mid_ck]:
+									move(q)
+							for q in c_suf[bi_i]:
+								move(q)
 						else:
-							for move_step in block_dirs:
-								move(move_step)
-						move(block_exit_dir)
-						step_count += block_total_steps
-						next_block_index, exited_block_indices = block_next_transitions[block_index]
-						for check_block_index in exited_block_indices:
-							block_last_occupied[check_block_index] = step_count
-						block_index = next_block_index
-					current_block_step = 0
-					can_switch_route = False
-					entry_plan = apple_entry_plans[block_index]
-					if not entry_plan:
-						block_dirs, block_suffix_dirs, block_prefix_dirs, block_tile_positions, block_exit_dir, block_total_steps, block_span_count, block_route_kind, block_route_mode, block_diversion_table, block_next_transitions = block_route_data[block_index]
-						while not block_route_kind:
-							for move_step in block_dirs:
-								move(move_step)
-							move(block_exit_dir)
-							step_count += 32
-							block_last_occupied[block_index] = step_count
-							block_index = next_block_1[block_index]
-							entry_plan = apple_entry_plans[block_index]
-							if entry_plan:
+							for q in c_dir:
+								move(q)
+						move(c_ex)
+						t += c_s32
+						c_nxt, c_bl = c_nb[seg]
+						for b in c_bl:
+							blast[b] = t
+						seg = c_nxt
+					i = 0
+					fr = False
+					pe = p_tbl[seg]
+					if not pe:
+						c_dir, c_suf, c_pref, c_pos, c_ex, c_s32, c_sl, c_sk, c_sm, c_dv, c_nb, c_tb, c_rp = sdat[seg]
+						while not c_sk:
+							for q in c_dir:
+								move(q)
+							move(c_ex)
+							t += 32
+							blast[seg] = t
+							seg = c_nxt1[seg]
+							pe = p_tbl[seg]
+							if pe:
 								break
-							block_dirs, block_suffix_dirs, block_prefix_dirs, block_tile_positions, block_exit_dir, block_total_steps, block_span_count, block_route_kind, block_route_mode, block_diversion_table, block_next_transitions = block_route_data[block_index]
-						if not entry_plan:
-							tail_clear_step = step_count - snake_length
-							if block_last_occupied[block_index] <= tail_clear_step:
-								second_block_index = next_block_1[block_index]
-								if block_last_occupied[second_block_index] <= tail_clear_step:
-									third_block_index = -1
-									if block_span_count != 2:
-										third_block_index = next_block_2[block_index]
-									if third_block_index < 0 or block_last_occupied[third_block_index] <= tail_clear_step:
-										default_segment_route = default_block_data[block_index]
-										block_group_start[block_index] = block_index
-										block_span_lengths[block_index] = 1
-										block_route_data[block_index] = default_segment_route
-										block_group_start[second_block_index] = second_block_index
-										block_span_lengths[second_block_index] = 1
-										block_route_data[second_block_index] = default_block_data[second_block_index]
-										if third_block_index >= 0:
-											block_group_start[third_block_index] = third_block_index
-											block_span_lengths[third_block_index] = 1
-											block_route_data[third_block_index] = default_block_data[third_block_index]
-										block_dirs, block_suffix_dirs, block_prefix_dirs, block_tile_positions, block_exit_dir, block_total_steps, block_span_count, block_route_kind, block_route_mode, block_diversion_table, block_next_transitions = default_segment_route
+							c_dir, c_suf, c_pref, c_pos, c_ex, c_s32, c_sl, c_sk, c_sm, c_dv, c_nb, c_tb, c_rp = sdat[seg]
+						if not pe:
+							low = t - k
+							if blast[seg] <= low:
+								s2 = c_nxt1[seg]
+								if blast[s2] <= low:
+									s3 = -1
+									ok3 = True
+									if c_sl != 2:
+										s3 = c_nxt2[seg]
+										ok3 = blast[s3] <= low
+									if ok3:
+										bt = base_t[seg]
+										sst[seg] = seg
+										ssl[seg] = 1
+										sdat[seg] = bt
+										sst[s2] = s2
+										ssl[s2] = 1
+										sdat[s2] = base_t[s2]
+										if s3 >= 0:
+											sst[s3] = s3
+											ssl[s3] = 1
+											sdat[s3] = base_t[s3]
+										c_dir, c_suf, c_pref, c_pos, c_ex, c_s32, c_sl, c_sk, c_sm, c_dv, c_nb, c_tb, c_rp = bt
 							continue
-					entry_plan_type, entry_route_data, entry_apple_pos, entry_prefix_dirs, entry_owned_blocks = entry_plan
-					if not entry_plan_type:
-						tail_clear_step = step_count - snake_length
-						block_dirs, block_suffix_dirs, block_prefix_dirs, block_tile_positions, block_exit_dir, block_total_steps, block_span_count, block_route_kind, block_route_mode, block_diversion_table, block_next_transitions = block_route_data[block_index]
-						if not block_route_kind:
-							if block_last_occupied[block_index] <= tail_clear_step:
-								block_route_data[block_index] = entry_route_data
-								block_dirs, block_suffix_dirs, block_prefix_dirs, block_tile_positions, block_exit_dir, block_total_steps, block_span_count, block_route_kind, block_route_mode, block_diversion_table, block_next_transitions = entry_route_data
-								for move_step in entry_prefix_dirs:
-									move(move_step)
-								current_block_step = entry_apple_pos
-								can_switch_route = True
+					p, dt_p, ia_p, pf_p, sst_bs = pe
+					if not p:
+						low = t - k
+						c_dir, c_suf, c_pref, c_pos, c_ex, c_s32, c_sl, c_sk, c_sm, c_dv, c_nb, c_tb, c_rp = sdat[seg]
+						if not c_sk:
+							if blast[seg] <= low:
+								sdat[seg] = dt_p
+								c_dir, c_suf, c_pref, c_pos, c_ex, c_s32, c_sl, c_sk, c_sm, c_dv, c_nb, c_tb, c_rp = dt_p
+								for q in pf_p:
+									move(q)
+								i = ia_p
+								fr = True
 							else:
-								apple_pos_in_block = block_tile_positions[apple_single_tile_index]
-								for move_step in block_prefix_dirs[apple_pos_in_block]:
-									move(move_step)
-								current_block_step = apple_pos_in_block
+								ia = c_pos[la0]
+								for q in c_pref[ia]:
+									move(q)
+								i = ia
 							break
-						if block_last_occupied[block_index] <= tail_clear_step:
-							next_span_block1 = next_block_1[block_index]
-							if block_last_occupied[next_span_block1] <= tail_clear_step:
-								next_span_block2 = -1
-								if block_span_count != 2:
-									next_span_block2 = next_block_2[block_index]
-								if next_span_block2 < 0 or block_last_occupied[next_span_block2] <= tail_clear_step:
-									block_route_data[block_index] = entry_route_data
-									block_span_lengths[block_index] = 1
-									block_dirs, block_suffix_dirs, block_prefix_dirs, block_tile_positions, block_exit_dir, block_total_steps, block_span_count, block_route_kind, block_route_mode, block_diversion_table, block_next_transitions = entry_route_data
-									block_group_start[next_span_block1] = next_span_block1
-									block_span_lengths[next_span_block1] = 1
-									block_route_data[next_span_block1] = default_block_data[next_span_block1]
-									if next_span_block2 >= 0:
-										block_group_start[next_span_block2] = next_span_block2
-										block_span_lengths[next_span_block2] = 1
-										block_route_data[next_span_block2] = default_block_data[next_span_block2]
-									can_switch_route = True
-									for move_step in entry_prefix_dirs:
-										move(move_step)
-									current_block_step = entry_apple_pos
+						if blast[seg] <= low:
+							b1 = c_nxt1[seg]
+							if blast[b1] <= low:
+								b2 = -1
+								ok2 = True
+								if c_sl != 2:
+									b2 = c_nxt2[seg]
+									ok2 = blast[b2] <= low
+								if ok2:
+									sdat[seg] = dt_p
+									ssl[seg] = 1
+									c_dir, c_suf, c_pref, c_pos, c_ex, c_s32, c_sl, c_sk, c_sm, c_dv, c_nb, c_tb, c_rp = dt_p
+									sst[b1] = b1
+									ssl[b1] = 1
+									sdat[b1] = base_t[b1]
+									if b2 >= 0:
+										sst[b2] = b2
+										ssl[b2] = 1
+										sdat[b2] = base_t[b2]
+									fr = True
+									for q in pf_p:
+										move(q)
+									i = ia_p
 									break
 					else:
-						if entry_route_data:
-							tail_clear_step = step_count - snake_length
-							if block_last_occupied[block_index] <= tail_clear_step:
-								blocks_to_clear = mod_eight_table[apple_group_start - block_index] + block_span_lengths[apple_group_start]
-								if blocks_to_clear == 2:
-									next_span_block1 = next_block_1[block_index]
-									if block_last_occupied[next_span_block1] <= tail_clear_step:
-										block_route_data[block_index] = entry_route_data
-										block_dirs, block_suffix_dirs, block_prefix_dirs, block_tile_positions, block_exit_dir, block_total_steps, block_span_count, block_route_kind, block_route_mode, block_diversion_table, block_next_transitions = entry_route_data
-										block_span_lengths[block_index] = 2
-										block_group_start[next_span_block1] = block_index
-										can_switch_route = True
-										for move_step in entry_prefix_dirs:
-											move(move_step)
-										current_block_step = entry_apple_pos
-										block_row_offset = block_tile_offsets[block_index]
+						if dt_p:
+							low = t - k
+							if blast[seg] <= low:
+								end_span = mod8[sa - seg] + ssl[sa]
+								if end_span == 2:
+									b1 = c_nxt1[seg]
+									if blast[b1] <= low:
+										sdat[seg] = dt_p
+										c_dir, c_suf, c_pref, c_pos, c_ex, c_s32, c_sl, c_sk, c_sm, c_dv, c_nb, c_tb, c_rp = dt_p
+										ssl[seg] = 2
+										sst[b1] = seg
+										fr = True
+										for q in pf_p:
+											move(q)
+										i = ia_p
+										seg4 = s4[seg]
 										break
-								elif blocks_to_clear == 3:
-									next_span_block1 = next_block_1[block_index]
-									if block_last_occupied[next_span_block1] <= tail_clear_step:
-										next_span_block2 = next_block_2[block_index]
-										if block_last_occupied[next_span_block2] <= tail_clear_step:
-											block_route_data[block_index] = entry_route_data
-											block_dirs, block_suffix_dirs, block_prefix_dirs, block_tile_positions, block_exit_dir, block_total_steps, block_span_count, block_route_kind, block_route_mode, block_diversion_table, block_next_transitions = entry_route_data
-											block_span_lengths[block_index] = block_span_count
-											block_group_start[next_span_block1] = block_index
-											if block_span_count == 3:
-												block_group_start[next_span_block2] = block_index
+								elif end_span == 3:
+									b1 = c_nxt1[seg]
+									if blast[b1] <= low:
+										b2 = c_nxt2[seg]
+										if blast[b2] <= low:
+											sdat[seg] = dt_p
+											c_dir, c_suf, c_pref, c_pos, c_ex, c_s32, c_sl, c_sk, c_sm, c_dv, c_nb, c_tb, c_rp = dt_p
+											ssl[seg] = c_sl
+											sst[b1] = seg
+											if c_sl == 3:
+												sst[b2] = seg
 											else:
-												block_group_start[next_span_block2] = next_span_block2
-												block_span_lengths[next_span_block2] = 1
-												block_route_data[next_span_block2] = default_block_data[next_span_block2]
-											can_switch_route = True
-											for move_step in entry_prefix_dirs:
-												move(move_step)
-											current_block_step = entry_apple_pos
-											block_row_offset = block_tile_offsets[block_index]
+												sst[b2] = b2
+												ssl[b2] = 1
+												sdat[b2] = base_t[b2]
+											fr = True
+											for q in pf_p:
+												move(q)
+											i = ia_p
+											seg4 = s4[seg]
 											break
 								else:
-									blocks_to_check = span_other_blocks[block_index][blocks_to_clear]
-									if blocks_to_check:
-										blocks_are_free = True
-										for check_block_index in blocks_to_check:
-											if block_last_occupied[check_block_index] > tail_clear_step:
-												blocks_are_free = False
+									bs2 = m8s2[seg][end_span]
+									if bs2:
+										free = True
+										for b in bs2:
+											if blast[b] > low:
+												free = False
 												break
-										if blocks_are_free:
-											block_route_data[block_index] = entry_route_data
-											block_dirs, block_suffix_dirs, block_prefix_dirs, block_tile_positions, block_exit_dir, block_total_steps, block_span_count, block_route_kind, block_route_mode, block_diversion_table, block_next_transitions = entry_route_data
-											block_span_lengths[block_index] = block_span_count
-											if blocks_to_clear > block_span_count:
-												for check_block_index in block_reset_lists[block_index][block_span_count][blocks_to_clear]:
-													block_group_start[check_block_index] = check_block_index
-													block_span_lengths[check_block_index] = 1
-													block_route_data[check_block_index] = default_block_data[check_block_index]
-											can_switch_route = True
-											for check_block_index in entry_owned_blocks:
-												block_group_start[check_block_index] = block_index
-											for move_step in entry_prefix_dirs:
-												move(move_step)
-											current_block_step = entry_apple_pos
-											block_row_offset = block_tile_offsets[block_index]
+										if free:
+											sdat[seg] = dt_p
+											c_dir, c_suf, c_pref, c_pos, c_ex, c_s32, c_sl, c_sk, c_sm, c_dv, c_nb, c_tb, c_rp = dt_p
+											ssl[seg] = c_sl
+											if end_span > c_sl:
+												for b in m8s_rst[seg][c_sl][end_span]:
+													sst[b] = b
+													ssl[b] = 1
+													sdat[b] = base_t[b]
+											fr = True
+											for b in sst_bs:
+												sst[b] = seg
+											for q in pf_p:
+												move(q)
+											i = ia_p
+											seg4 = s4[seg]
 											break
-						block_dirs, block_suffix_dirs, block_prefix_dirs, block_tile_positions, block_exit_dir, block_total_steps, block_span_count, block_route_kind, block_route_mode, block_diversion_table, block_next_transitions = block_route_data[block_index]
-					if block_index == apple_group_start:
-						if block_route_kind < 0:
-							block_row_offset = block_tile_offsets[block_index]
-							if block_route_kind == -1:
-								apple_local_index = apple_two_block_index - block_row_offset
+						c_dir, c_suf, c_pref, c_pos, c_ex, c_s32, c_sl, c_sk, c_sm, c_dv, c_nb, c_tb, c_rp = sdat[seg]
+					if seg == sa:
+						if c_sk < 0:
+							seg4 = s4[seg]
+							if c_sk == -1:
+								la = c_l10 - seg4
 							else:
-								apple_local_index = apple_three_block_index - block_row_offset
-							apple_pos_in_block = block_tile_positions[apple_local_index]
+								la = c_l20 - seg4
+							ia = c_pos[la]
 						else:
-							if block_route_kind <= 2:
-								apple_combo_index = apple_combo2_index
+							if c_sk <= 2:
+								cla = cla0
 							else:
-								apple_combo_index = apple_combo3_index
-							apple_pos_in_block = block_tile_positions[apple_combo_index]
-						if apple_pos_in_block:
-							apple_chunk_start, apple_chunk_index = chunk_floor_table[apple_pos_in_block]
-							for dir_chunk in block_prefix_dirs[:apple_chunk_index]:
-								for move_step in dir_chunk:
-									move(move_step)
-							for move_step in block_dirs[apple_chunk_start:apple_pos_in_block]:
-								move(move_step)
-							current_block_step = apple_pos_in_block
+								cla = cla1
+							ia = c_pos[cla]
+						if ia:
+							bs_a, bi_a = blo[ia]
+							for ck in c_pref[:bi_a]:
+								for q in ck:
+									move(q)
+							for q in c_dir[bs_a:ia]:
+								move(q)
+							i = ia
 						break
-				next_apple_pos = measure()
-				if not next_apple_pos:
-					is_final_apple = True
+				nxt = measure()
+				if not nxt:
+					last = True
 					break
-			if not next_apple_pos:
-				is_final_apple = True
-		snake_length += 1
-		if is_final_apple or snake_length >= stop_length_limit + 1:
-			if current_block_step < len(block_dirs):
-				move(block_dirs[current_block_step])
+			if not nxt:
+				last = True
+		k += 1
+		if last or k >= ktm1 + 1:
+			if i < len(c_dir):
+				move(c_dir[i])
 			else:
-				move(block_exit_dir)
+				move(c_ex)
 	change_hat(HAT_STRAW)
 	LAST_SNAKE_POWER_STOCK = num_items(ITEM_POWER)
 	LAST_SNAKE_CACTUS_STOCK = num_items(ITEM_CACTUS)
-	return snake_length
-
-
+	return k
 SNAKE_BONE_GOAL = 0
 SNAKE_TARGET_LENGTH = 1000000000
-
-
 def dino_round():
 	# a snake of k cells pays k * k * 2 ** (Dinosaurs - 1) bones: it stops at the length that
 	# covers what the purchase still needs (DINO_GOAL, set by farm), when that is under a full field
@@ -18299,10 +17586,6 @@ def dino_round():
 	if bones_needed > 0:
 		SNAKE_TARGET_LENGTH = (bones_needed / UNLOCK_LEVEL_MULTIPLIERS[num_unlocked(Unlocks.Dinosaurs)]) ** 0.5 + 0.000001
 	snake_length = play()
-
-
-# ---- what to do for a missing item -------------------------------------------------------------
-
 def carrots_for(carrot_goal):
 	# make sure n carrots are on hand (seeds for pumpkins / sunflowers)
 	while num_items(ITEM_CARROT) < carrot_goal:
@@ -18321,8 +17604,6 @@ def carrots_for(carrot_goal):
 				power_check()
 		else:
 			mixed_round((crop_goals, crop_goals, {ITEM_CARROT: carrot_goal}, 0))
-
-
 PUMPKIN_TO_CACTUS_ARGS = None
 PUMPKIN_TO_CACTUS_12X12_ARGS = None
 PUMPKIN_CHAIN_ROUNDS_LEFT = 0
@@ -18336,8 +17617,6 @@ SUNFLOWER_CHAIN_PLAN_INDEX = -1
 SUNFLOWER_CHAIN_MIXED_DONE = False
 CACTUS_MIDBATCH_UNLOCKS = [(Unlocks.Dinosaurs, 1), (Unlocks.Dinosaurs, 2), (Unlocks.Dinosaurs, 3), (Unlocks.Dinosaurs, 4), (Unlocks.Mazes, 4), (Unlocks.Dinosaurs, 5)]
 PUMPKIN_16_DRONE_TILE_ORDER = [15, 0, 11, 9, 2, 5, 6, 10, 13, 4, 1, 8, 3, 12, 7, 14]
-
-
 def pk_chain_setup(pumpkin_rounds):
 	global PUMPKIN_TO_CACTUS_ARGS
 	global PUMPKIN_CHAIN_ROUNDS_LEFT
@@ -18352,8 +17631,6 @@ def pk_chain_setup(pumpkin_rounds):
 		SUNFLOWER_DRONE_ORDER = PUMPKIN_16_DRONE_TILE_ORDER
 		global STOP_MIXED_ON_CARROT_GOAL
 		STOP_MIXED_ON_CARROT_GOAL = True
-
-
 def mixed_pk(drone_index, total_drones, needed_items, pumpkin_rounds):
 	mixed_job(drone_index, total_drones, needed_items, (False, False))
 	pk_job(drone_index, total_drones, pumpkin_rounds)
@@ -18374,19 +17651,17 @@ def mixed_pk(drone_index, total_drones, needed_items, pumpkin_rounds):
 	world_size = get_world_size()
 	sunflower_water_plan = sun_wet(world_size * world_size, total_drones, world_size)
 	return sun_plant2(drone_index, total_drones, sunflower_water_plan[0], sunflower_water_plan[1])
-
-
-def pk_chain12(carrot_goal, pumpkin_rounds):
-	# Expand 7's 12x12 batch: the carrot drones go straight on to their pumpkin blocks (the
-	# same 3x3 blocks, in PK_T16's order like everything up to the cactus rounds), and after
-	# the last round the drone on block 0 cuts the field and buys Expand 7, and every drone
-	# plants its block of the power round's flowers (power_round2 takes their plans,
-	# SUN_RES). A carrot drone stops once the stock falls (CAR_STOP: the others have started
-	# planting pumpkins). 2: Expand 7 bought, 1: batch done, False: not chained
+def pk_chain12(c, r):
+ # Expand 7's 12x12 batch: the carrot drones go straight on to their pumpkin blocks (the
+ # same 3x3 blocks, in PK_T16's order like everything up to the cactus rounds), and after
+ # the last round the drone on block 0 cuts the field and buys Expand 7, and every drone
+ # plants its block of the power round's flowers (power_round2 takes their plans,
+ # SUN_RES). A carrot drone stops once the stock falls (CAR_STOP: the others have started
+ # planting pumpkins). 2: Expand 7 bought, 1: batch done, False: not chained
 	global PUMPKIN_TO_CACTUS_ARGS
 	global LAST_CACTUS_12X12_TIME
-	world_size = get_world_size()
-	if pumpkin_rounds < 2 or world_size != 12 or max_drones() < 16:
+	n = get_world_size()
+	if r < 2 or n != 12 or max_drones() < 16:
 		return False
 	PUMPKIN_TO_CACTUS_ARGS = None
 	global SUNFLOWER_DRONE_ORDER
@@ -18394,26 +17669,25 @@ def pk_chain12(carrot_goal, pumpkin_rounds):
 	global STOP_MIXED_ON_CARROT_GOAL
 	SUNFLOWER_DRONE_ORDER = PUMPKIN_16_DRONE_TILE_ORDER
 	STOP_MIXED_ON_CARROT_GOAL = True
-	total_drones = min(max_drones(), world_size * world_size)
-	carrot_goal = carrot_goal * 1.15
+	d = min(max_drones(), n * n)
+	c = c * 1.15
+	sun_get_dxt2(16)
 	pk_tab(3)
-	drone_results = spawn_node(0, total_drones, total_drones, (mixed_pk, ({ITEM_CARROT: carrot_goal * 1.4}, {ITEM_CARROT: carrot_goal * 1.4}, {ITEM_CARROT: carrot_goal}), pumpkin_rounds))
+	res = spawn_node(0, d, d, (mixed_pk, ({ITEM_CARROT: c * 1.4}, {ITEM_CARROT: c * 1.4}, {ITEM_CARROT: c}), r))
 	if num_unlocked(UNLOCK_EXPAND) >= 7:
-		all_drones_ok = len(drone_results) == total_drones
-		for drone_plan in drone_results:
-			if drone_plan == None:
-				all_drones_ok = False
-		if all_drones_ok:
-			SUNFLOWER_PREBUILT_ROUND = drone_results
+		ok = len(res) == d
+		for q in res:
+			if q == None:
+				ok = False
+		if ok:
+			SUNFLOWER_PREBUILT_ROUND = res
 		return 2
 	if get_entity_type() == ENTITY_PUMPKIN:
-		pumpkins_before = num_items(ITEM_PUMPKIN)
+		p0 = num_items(ITEM_PUMPKIN)
 		harvest()
-		if num_items(ITEM_PUMPKIN) - pumpkins_before >= 5000:
+		if num_items(ITEM_PUMPKIN) - p0 >= 5000:
 			LAST_CACTUS_12X12_TIME = get_time()
 	return 1
-
-
 MIXED_FARM_ITEM_SET = {ITEM_HAY, ITEM_WOOD, ITEM_CARROT}
 def farm(target_item, target_amount):
 	global SNAKE_BONE_GOAL
@@ -18604,8 +17878,6 @@ def farm(target_item, target_amount):
 			dino_round()
 	else:
 		mixed_round(({ITEM_HAY: 100}, {}))
-
-
 def cac_need(target_amount, make_weird_cactus):
 	# cactus for every Dinosaurs and Mazes level up to 5, the snake's apples and (w) the weird
 	# substance the rounds make
@@ -18625,8 +17897,6 @@ def cac_need(target_amount, make_weird_cactus):
 	if make_weird_cactus:
 		total_cactus_needed += 68000
 	return max(target_amount, total_cactus_needed)
-
-
 def add_cost(needed_items, unlock_item):
 	unlock_cost = get_cost(unlock_item)
 	for cost_item in unlock_cost:
@@ -18634,8 +17904,6 @@ def add_cost(needed_items, unlock_item):
 			needed_items[cost_item] += unlock_cost[cost_item]
 		else:
 			needed_items[cost_item] = unlock_cost[cost_item]
-
-
 def set_need(unlock_plan, step_index):
 	next_unlock_cost = get_cost(unlock_plan[step_index][0])
 	lookahead_need = {}
@@ -18652,8 +17920,6 @@ def set_need(unlock_plan, step_index):
 	for cost_item in next_unlock_cost:
 		current_need[cost_item] = next_unlock_cost[cost_item]
 	return (with_seeds(current_need), with_seeds(lookahead_need), next_unlock_cost)
-
-
 def with_seeds(needed_items):
 	if num_unlocked(UNLOCK_POLYCULTURE):
 		return needed_items
@@ -18668,8 +17934,6 @@ def with_seeds(needed_items):
 		else:
 			needed_items[ITEM_HAY] = seed_cost
 	return needed_items
-
-
 def run_plan(unlock_plan):
 	global ACTIVE_UNLOCK_PLAN
 	ACTIVE_UNLOCK_PLAN = unlock_plan
@@ -18733,69 +17997,66 @@ def run_plan(unlock_plan):
 					farm(target_item, missing_amount)
 			else:
 				farm(target_item, missing_amount)
-
-
 UNLOCK_PLAN = (
-	(Unlocks.Speed, 1),
-	(Unlocks.Plant, 1),
-	(Unlocks.Expand, 1),
-	(Unlocks.Speed, 2),
-	(Unlocks.Expand, 2),
-	(Unlocks.Carrots, 1),
-	(Unlocks.Speed, 3),
-	(Unlocks.Grass, 2),
-	(Unlocks.Trees, 1),
-	(Unlocks.Trees, 2),
-	(Unlocks.Watering, 2),
-	(Unlocks.Carrots, 2),
-	(Unlocks.Expand, 3),
-	(Unlocks.Carrots, 3),
-	(Unlocks.Grass, 3),
-	(Unlocks.Sunflowers, 1),
-	(Unlocks.Expand, 4),
-	(Unlocks.Speed, 4),
-	(Unlocks.Fertilizer, 1),
-	(Unlocks.Trees, 3),
-	(Unlocks.Mazes, 1),
-	(Unlocks.Watering, 3),
-	(Unlocks.Megafarm, 1),
-	(Unlocks.Watering, 4),
-	(Unlocks.Grass, 4),
-	(Unlocks.Speed, 5),
-	(Unlocks.Pumpkins, 1),
-	(Unlocks.Expand, 5),
-	(Unlocks.Trees, 4),
-	(Unlocks.Megafarm, 2),
-	(Unlocks.Carrots, 4),
-	(Unlocks.Pumpkins, 2),
-	(Unlocks.Polyculture, 1),
-	(Unlocks.Grass, 5),
-	(Unlocks.Trees, 5),
-	(Unlocks.Watering, 5),
-	(Unlocks.Carrots, 5),
-	(Unlocks.Watering, 6),
-	(Unlocks.Pumpkins, 3),
-	(Unlocks.Pumpkins, 4),
-	(Unlocks.Fertilizer, 3),
-	(Unlocks.Expand, 6),
-	(Unlocks.Carrots, 6),
-	(Unlocks.Pumpkins, 5),
-	(Unlocks.Cactus, 1),
-	(Unlocks.Cactus, 2),
-	(Unlocks.Mazes, 2),
-	(Unlocks.Mazes, 3),
-	(Unlocks.Megafarm, 3),
-	(Unlocks.Megafarm, 4),
-	(Unlocks.Expand, 7),
-	(Unlocks.Cactus, 3),
-	(Unlocks.Dinosaurs, 1),
-	(Unlocks.Dinosaurs, 2),
-	(Unlocks.Dinosaurs, 3),
-	(Unlocks.Dinosaurs, 4),
-	(Unlocks.Mazes, 4),
-	(Unlocks.Dinosaurs, 5),
-	(Unlocks.Mazes, 5),
-	(Unlocks.Leaderboard, 1),
+ (Unlocks.Speed, 1),
+ (Unlocks.Plant, 1),
+ (Unlocks.Expand, 1),
+ (Unlocks.Speed, 2),
+ (Unlocks.Expand, 2),
+ (Unlocks.Carrots, 1),
+ (Unlocks.Speed, 3),
+ (Unlocks.Grass, 2),
+ (Unlocks.Trees, 1),
+ (Unlocks.Trees, 2),
+ (Unlocks.Watering, 2),
+ (Unlocks.Carrots, 2),
+ (Unlocks.Expand, 3),
+ (Unlocks.Carrots, 3),
+ (Unlocks.Grass, 3),
+ (Unlocks.Sunflowers, 1),
+ (Unlocks.Expand, 4),
+ (Unlocks.Speed, 4),
+ (Unlocks.Fertilizer, 1),
+ (Unlocks.Trees, 3),
+ (Unlocks.Mazes, 1),
+ (Unlocks.Watering, 3),
+ (Unlocks.Megafarm, 1),
+ (Unlocks.Watering, 4),
+ (Unlocks.Grass, 4),
+ (Unlocks.Speed, 5),
+ (Unlocks.Pumpkins, 1),
+ (Unlocks.Expand, 5),
+ (Unlocks.Trees, 4),
+ (Unlocks.Megafarm, 2),
+ (Unlocks.Carrots, 4),
+ (Unlocks.Pumpkins, 2),
+ (Unlocks.Polyculture, 1),
+ (Unlocks.Grass, 5),
+ (Unlocks.Trees, 5),
+ (Unlocks.Watering, 5),
+ (Unlocks.Carrots, 5),
+ (Unlocks.Watering, 6),
+ (Unlocks.Pumpkins, 3),
+ (Unlocks.Pumpkins, 4),
+ (Unlocks.Fertilizer, 3),
+ (Unlocks.Expand, 6),
+ (Unlocks.Carrots, 6),
+ (Unlocks.Pumpkins, 5),
+ (Unlocks.Cactus, 1),
+ (Unlocks.Cactus, 2),
+ (Unlocks.Mazes, 2),
+ (Unlocks.Mazes, 3),
+ (Unlocks.Megafarm, 3),
+ (Unlocks.Megafarm, 4),
+ (Unlocks.Expand, 7),
+ (Unlocks.Cactus, 3),
+ (Unlocks.Dinosaurs, 1),
+ (Unlocks.Dinosaurs, 2),
+ (Unlocks.Dinosaurs, 3),
+ (Unlocks.Dinosaurs, 4),
+ (Unlocks.Mazes, 4),
+ (Unlocks.Dinosaurs, 5),
+ (Unlocks.Mazes, 5),
+ (Unlocks.Leaderboard, 1),
 )
-
 run_plan(UNLOCK_PLAN)
