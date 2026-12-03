@@ -4436,7 +4436,7 @@ fn check_inc(st: &StRef, ops: f64) -> bool {
     } else {
         ops
     };
-    if tick_on() && ops > 0.0 {
+    if (tick_on() || crit_tick_on()) && ops > 0.0 {
         tick_record(s, ops);
     }
     (*s.op()) += ops;
@@ -5591,9 +5591,55 @@ fn cov_on() -> bool {
 // TICK_TSV=<path>: exact per-(line, AST-node-kind) VM ticks and game-seconds charged in check_inc
 // (excluding 200-tick actions, which charge via Execute, so this isolates pure VM compute + 1t reads).
 static TICK_ON: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static CRIT_TICK_ON: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 #[inline(always)]
 fn tick_on() -> bool {
     TICK_ON.load(std::sync::atomic::Ordering::Relaxed)
+}
+#[inline(always)]
+fn crit_tick_on() -> bool {
+    CRIT_TICK_ON.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+#[derive(Default)]
+struct CritTickAgg {
+    runs: u64,
+    // (line, nk_tag) -> [main_act_ticks, main_act_sec, main_poll_sec, all_act_sec, all_poll_sec]
+    entries: HashMap<(u32, &'static str), [f64; 5]>,
+    path: String,
+}
+
+static CRIT_TICK_AGG: std::sync::Mutex<Option<CritTickAgg>> = std::sync::Mutex::new(None);
+
+thread_local! {
+    static CRIT_PEND: RefCell<Vec<Vec<(u32, &'static str, f64, f64)>>> = RefCell::new(Vec::new());
+    static CRIT_LOCAL: RefCell<HashMap<(u32, &'static str), [f64; 5]>> = RefCell::new(HashMap::new());
+}
+
+fn crit_flush(di: usize, is_main: bool, is_poll: bool) {
+    CRIT_PEND.with(|p| {
+        let mut pv = p.borrow_mut();
+        if di >= pv.len() || pv[di].is_empty() {
+            return;
+        }
+        let items = std::mem::take(&mut pv[di]);
+        CRIT_LOCAL.with(|m| {
+            let mut map = m.borrow_mut();
+            for (ln, tag, ops, dt) in items {
+                let e = map.entry((ln, tag)).or_insert([0.0; 5]);
+                if is_poll {
+                    if is_main { e[2] += dt; }
+                    e[4] += dt;
+                } else {
+                    if is_main {
+                        e[0] += ops;
+                        e[1] += dt;
+                    }
+                    e[3] += dt;
+                }
+            }
+        });
+    });
 }
 
 #[derive(Default)]
@@ -5653,38 +5699,86 @@ fn tick_record(s: &PState, ops: f64) {
     };
     let dt = ops * (s.sh.op_duration_ns.get() as f64) * 1e-9;
     let is_main = s.drone_id == 0;
-    TICK_LOCAL.with(|m| {
-        let mut map = m.borrow_mut();
-        let e = map.entry((ln, tag)).or_insert([0.0; 4]);
-        if is_main {
-            e[0] += ops;
-            e[1] += dt;
-        }
-        e[2] += ops;
-        e[3] += dt;
-    });
+    if tick_on() {
+        TICK_LOCAL.with(|m| {
+            let mut map = m.borrow_mut();
+            let e = map.entry((ln, tag)).or_insert([0.0; 4]);
+            if is_main {
+                e[0] += ops;
+                e[1] += dt;
+            }
+            e[2] += ops;
+            e[3] += dt;
+        });
+    }
+    if crit_tick_on() {
+        let di = s.drone_id as usize;
+        CRIT_PEND.with(|p| {
+            let mut pv = p.borrow_mut();
+            if pv.len() <= di {
+                pv.resize_with(di + 1, Vec::new);
+            }
+            pv[di].push((ln, tag, ops, dt));
+        });
+    }
 }
 
 fn tick_harvest() {
-    if !tick_on() {
-        return;
+    if tick_on() {
+        let local = TICK_LOCAL.with(|m| std::mem::take(&mut *m.borrow_mut()));
+        let mut g = TICK_AGG.lock().unwrap();
+        if let Some(agg) = g.as_mut() {
+            agg.runs += 1;
+            for (k, v) in local {
+                let e = agg.entries.entry(k).or_insert([0.0; 4]);
+                for i in 0..4 { e[i] += v[i]; }
+            }
+            let r = agg.runs as f64;
+            let mut rows: Vec<_> = agg.entries.iter().map(|(&(ln, tag), &v)| (ln, tag, v)).collect();
+            rows.sort_by(|a, b| b.2[1].partial_cmp(&a.2[1]).unwrap_or(std::cmp::Ordering::Equal));
+            let mut o = String::from("line\top\tmain_ticks\tmain_sec\tall_ticks\tall_sec\n");
+            for (ln, tag, v) in rows {
+                o.push_str(&format!("{}\t{}\t{:.1}\t{:.5}\t{:.1}\t{:.5}\n", ln, tag, v[0]/r, v[1]/r, v[2]/r, v[3]/r));
+            }
+            let _ = std::fs::write(&agg.path, o);
+        }
     }
-    let local = TICK_LOCAL.with(|m| std::mem::take(&mut *m.borrow_mut()));
-    let mut g = TICK_AGG.lock().unwrap();
-    let Some(agg) = g.as_mut() else { return; };
-    agg.runs += 1;
-    for (k, v) in local {
-        let e = agg.entries.entry(k).or_insert([0.0; 4]);
-        for i in 0..4 { e[i] += v[i]; }
+    if crit_tick_on() {
+        let pend = CRIT_PEND.with(|p| std::mem::take(&mut *p.borrow_mut()));
+        for (di, items) in pend.into_iter().enumerate() {
+            if !items.is_empty() {
+                CRIT_LOCAL.with(|m| {
+                    let mut map = m.borrow_mut();
+                    let is_main = di == 0;
+                    for (ln, tag, ops, dt) in items {
+                        let e = map.entry((ln, tag)).or_insert([0.0; 5]);
+                        if is_main {
+                            e[0] += ops;
+                            e[1] += dt;
+                        }
+                        e[3] += dt;
+                    }
+                });
+            }
+        }
+        let local = CRIT_LOCAL.with(|m| std::mem::take(&mut *m.borrow_mut()));
+        let mut g = CRIT_TICK_AGG.lock().unwrap();
+        if let Some(agg) = g.as_mut() {
+            agg.runs += 1;
+            for (k, v) in local {
+                let e = agg.entries.entry(k).or_insert([0.0; 5]);
+                for i in 0..5 { e[i] += v[i]; }
+            }
+            let r = agg.runs as f64;
+            let mut rows: Vec<_> = agg.entries.iter().map(|(&(ln, tag), &v)| (ln, tag, v)).collect();
+            rows.sort_by(|a, b| b.2[1].partial_cmp(&a.2[1]).unwrap_or(std::cmp::Ordering::Equal));
+            let mut o = String::from("line\top\tmain_act_ticks\tmain_act_sec\tmain_poll_sec\tall_act_sec\tall_poll_sec\n");
+            for (ln, tag, v) in rows {
+                o.push_str(&format!("{}\t{}\t{:.1}\t{:.5}\t{:.5}\t{:.5}\t{:.5}\n", ln, tag, v[0]/r, v[1]/r, v[2]/r, v[3]/r, v[4]/r));
+            }
+            let _ = std::fs::write(&agg.path, o);
+        }
     }
-    let r = agg.runs as f64;
-    let mut rows: Vec<_> = agg.entries.iter().map(|(&(ln, tag), &v)| (ln, tag, v)).collect();
-    rows.sort_by(|a, b| b.2[1].partial_cmp(&a.2[1]).unwrap_or(std::cmp::Ordering::Equal));
-    let mut o = String::from("line\top\tmain_ticks\tmain_sec\tall_ticks\tall_sec\n");
-    for (ln, tag, v) in rows {
-        o.push_str(&format!("{}\t{}\t{:.1}\t{:.5}\t{:.1}\t{:.5}\n", ln, tag, v[0]/r, v[1]/r, v[2]/r, v[3]/r));
-    }
-    let _ = std::fs::write(&agg.path, o);
 }
 
 struct CovRec {
@@ -12085,6 +12179,49 @@ impl Sim {
                 eprint!("{}", s);
             }
         }
+        // CACTUS_SHORT_DIAG=1: print exact ungrown/unsorted cell causes on short 12x12 (<111) or 16x16 (<193) harvests
+        static CSHORT: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        if *CSHORT.get_or_init(|| std::env::var("CACTUS_SHORT_DIAG").ok().as_deref() == Some("1")) {
+            let exp_cells = if self.wx == 16 { 193usize } else if self.wx == 12 { 111usize } else { 0usize };
+            if exp_cells > 0 && list.len() >= 10 && list.len() < exp_cells {
+                let mut tot_cac = 0usize;
+                let mut issues = Vec::new();
+                for yy in 0..self.wy {
+                    for xx in 0..self.wx {
+                        if let Some(e) = self.cactus_at(xx, yy) {
+                            tot_cac += 1;
+                            let (num, gr, pop) = {
+                                let b = e.borrow();
+                                (b.number, b.is_grown, b.is_popped)
+                            };
+                            if !pop || !self.cactus_is_sorted(&e) {
+                                let mut bad = String::new();
+                                if !gr { bad.push('U'); }
+                                let me = Some(e.clone());
+                                if !Sim::cactus_are_sorted(&me, &self.cactus_at(xx, yy + 1)) { bad.push('N'); }
+                                if !Sim::cactus_are_sorted(&me, &self.cactus_at(xx + 1, yy)) { bad.push('E'); }
+                                if !Sim::cactus_are_sorted(&self.cactus_at(xx, yy - 1), &me) { bad.push('S'); }
+                                if !Sim::cactus_are_sorted(&self.cactus_at(xx - 1, yy), &me) { bad.push('W'); }
+                                if !bad.is_empty() && issues.len() < 16 {
+                                    issues.push(format!("({},{})={}{}[{}]", xx, yy, num, if pop { "p" } else { "u" }, bad));
+                                }
+                            }
+                        }
+                    }
+                }
+                eprintln!(
+                    "CSHORT t={:.3} wx={} popped={}/{} tot={} at=({},{}) issues=[{}]",
+                    dur_seconds(self.current_time),
+                    self.wx,
+                    list.len(),
+                    exp_cells,
+                    tot_cac,
+                    x,
+                    y,
+                    issues.join(" ")
+                );
+            }
+        }
         for item in list.iter() {
             let (ix, iy) = {
                 let b = item.borrow();
@@ -14726,6 +14863,7 @@ struct PPend {
     unlock: Option<(&'static str, i32, Items)>,
     terminated: bool,
     await_on: Option<i32>,
+    poll: bool,
 }
 
 /// a read's arguments, as one number (see DProf::reads)
@@ -15151,15 +15289,25 @@ impl Sim {
             prof.wd_track(t, gap, pw_cat, cat, stack, line);
         }
         let d = prof.drones[di].as_mut().unwrap();
+        let mut is_poll_se = false;
         if waited.is_some() {
+            is_poll_se = true;
             if main {
                 *prof.wait_on.entry(waited.unwrap()).or_insert(0.0) += gap;
+                if let Some(a) = self.audit.as_mut() {
+                    if let Some(ad) = a.active_dino.as_mut() {
+                        let bi = dino_bucket_idx(ad.apples);
+                        ad.buckets[bi].wait_time += gap;
+                        ad.buckets[bi].waits += 1;
+                    }
+                }
             }
             prof.add(stack, line, PC_WAIT, main, gap);
             if !main { prof.add_drone(stack, di, PC_WAIT, gap); }
         } else if is_read {
             let key = (node as usize, prof_read_args(&b.current_side_effect));
             let poll = d.reads.contains(&key);
+            is_poll_se = poll;
             if !poll && d.reads.len() < 32 {
                 d.reads.push(key);
             }
@@ -15171,6 +15319,9 @@ impl Sim {
             prof.add(stack, line, PC_COMPUTE, main, gap);
             if !main { prof.add_drone(stack, di, PC_COMPUTE, gap); }
         }
+        if crit_tick_on() {
+            crit_flush(di, main, is_poll_se);
+        }
         let mut unlock = None;
         let mut await_on = None;
         let mut terminated = false;
@@ -15181,6 +15332,16 @@ impl Sim {
                 }
                 prof.inv.push((t, self.items.clone()));
             }
+            SE::SpawnDrone(_) => {
+                if main {
+                    if let Some(a) = self.audit.as_mut() {
+                        if let Some(ad) = a.active_dino.as_mut() {
+                            let bi = dino_bucket_idx(ad.apples);
+                            ad.buckets[bi].spawns += 1;
+                        }
+                    }
+                }
+            }
             SE::Await(h) => await_on = Some(h.id),
             SE::Terminated => terminated = true,
             _ => {}
@@ -15188,7 +15349,7 @@ impl Sim {
         if prof.inv.last().map_or(true, |s| t - s.0 >= 0.1) {
             prof.inv.push((t, self.items.clone()));
         }
-        prof.pend = Some(PPend { op, stack, line, cat, main, tsec, unlock, terminated, await_on });
+        prof.pend = Some(PPend { op, stack, line, cat, main, tsec, unlock, terminated, await_on, poll: is_poll_se });
         drop(b);
         self.prof = Some(prof);
     }
@@ -15209,7 +15370,11 @@ impl Sim {
             (*b.op(), b.h().awaited_drone_id)
         };
         let cost_ops = op_now - p.op;
-        let cat = if p.cat < PC_READ && cost_ops <= OPERATION_OPS { PC_READ } else { p.cat };
+        static CLEAN_PR: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        let mut cat = if p.cat < PC_READ && cost_ops <= OPERATION_OPS { PC_READ } else { p.cat };
+        if p.poll && cat == PC_READ && *CLEAN_PR.get_or_init(|| std::env::var("CLEAN_POLL_READ").ok().as_deref() == Some("1")) {
+            cat = PC_POLL;
+        }
         let dt = cost_ops * p.tsec;
         prof.add(p.stack, p.line, cat, p.main, dt);
         if prof.pwd && self.items[item_id("power")] > 0.0 {
@@ -16262,6 +16427,9 @@ struct DinoBucket {
     sum_actual: u64,
     time: f64,
     move_time: f64,
+    wait_time: f64,
+    waits: u64,
+    spawns: u64,
 }
 
 impl DinoBucket {
@@ -16273,6 +16441,9 @@ impl DinoBucket {
         self.sum_actual += o.sum_actual;
         self.time += o.time;
         self.move_time += o.move_time;
+        self.wait_time += o.wait_time;
+        self.waits += o.waits;
+        self.spawns += o.spawns;
     }
 }
 
@@ -18392,6 +18563,22 @@ fn audit_report(script: &std::path::Path, outs: &[&AuditOut]) {
         );
     }
     println!("    [total move-time above lower bound: {:.1}s vs manh, {:.1}s vs body-aware BFS]", tot_ceil, tot_bfs_ceil);
+    if std::env::var("DINO_WAIT_DIAG").ok().as_deref() == Some("1") {
+        println!("    DINO_WAIT_DIAG (needs --profile + --audit; splits non-move time into pure compute vs wait_for stalls):");
+        for (bi, lbl) in blabels.iter().enumerate() {
+            let b = &dino.buckets[bi];
+            let bap = b.apples as f64 / n;
+            if bap < 0.1 { continue; }
+            let bt = b.time / n;
+            let bmt = b.move_time / n;
+            let bwt = b.wait_time / n;
+            let bct = (bt - bmt - bwt).max(0.0);
+            println!(
+                "      {:<9}: total {:>5.2}s = mv {:>5.2}s + wait {:>5.2}s ({:>4.1} waits, {:>4.1} spawns) + comp {:>5.2}s",
+                lbl, bt, bmt, bwt, b.waits as f64 / n, b.spawns as f64 / n, bct
+            );
+        }
+    }
 
     // 7. Pumpkins & Cactus
     let pk_dead: f64 = outs.iter().map(|o| o.pumpkin_dead as f64).sum::<f64>() / n;
@@ -20122,6 +20309,12 @@ fn main() {
         if !p.is_empty() {
             TICK_ON.store(true, std::sync::atomic::Ordering::Relaxed);
             *TICK_AGG.lock().unwrap() = Some(TickAgg { path: p, ..Default::default() });
+        }
+    }
+    if let Ok(p) = std::env::var("CRIT_TICK_TSV") {
+        if !p.is_empty() {
+            CRIT_TICK_ON.store(true, std::sync::atomic::Ordering::Relaxed);
+            *CRIT_TICK_AGG.lock().unwrap() = Some(CritTickAgg { path: p, ..Default::default() });
         }
     }
     let args: Vec<String> = std::env::args().skip(1).collect();
