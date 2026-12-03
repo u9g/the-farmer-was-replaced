@@ -5937,9 +5937,11 @@ fn act_waste_print() {
         println!("    {:<16} {:>9.1} {:>8.3}s {:>9.1} {:>8.3}s", k, v[0]/r, v[1]/r, v[2]/r, v[3]/r);
     }
     rows.sort_by(|a, b| (b.2[1] * 4.0 + b.2[3]).partial_cmp(&(a.2[1] * 4.0 + a.2[3])).unwrap_or(std::cmp::Ordering::Equal));
-    println!("  Top 35 (kind, line) waste sites:");
+    // ACT_WASTE_TOP=<n>: print n rows instead of 35 (unset: unchanged)
+    let top: usize = std::env::var("ACT_WASTE_TOP").ok().and_then(|v| v.parse().ok()).unwrap_or(35);
+    println!("  Top {} (kind, line) waste sites:", top);
     println!("    {:<16} {:>6} {:>9} {:>9} {:>9} {:>9}", "kind", "line", "main_cnt", "main_s", "all_cnt", "all_s");
-    for (k, ln, v) in rows.into_iter().take(35) {
+    for (k, ln, v) in rows.into_iter().take(top) {
         println!("    {:<16} {:>6} {:>9.1} {:>8.3}s {:>9.1} {:>8.3}s", k, ln, v[0]/r, v[1]/r, v[2]/r, v[3]/r);
     }
     if act_waste_ph_on() {
