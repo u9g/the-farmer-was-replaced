@@ -20701,6 +20701,15 @@ const LEADERBOARD_TOTAL_SECONDS: f64 = 7200.0;
 const LEADERBOARD_MAX_RUN_SECONDS: f64 = 7200.0;
 /// Real seconds one leaderboard run may take (it simulates far more than the usual minute).
 const LEADERBOARD_WALL_LIMIT_SECONDS: f64 = 120.0;
+/// LEADERBOARD_MAX_RUN_SECONDS, or TFWR_MAX_RUN_S game seconds when set (a search aid, not the
+/// game: mutation searches cap hung variants at a little over the baseline's time instead of
+/// simulating two hours of a stuck farm). Not part of the run-cache key: use TFWR_RUN_CACHE=0.
+fn lb_max_run_seconds() -> f64 {
+    static V: std::sync::OnceLock<f64> = std::sync::OnceLock::new();
+    *V.get_or_init(|| {
+        std::env::var("TFWR_MAX_RUN_S").ok().and_then(|v| v.parse::<f64>().ok()).filter(|v| *v > 0.0).unwrap_or(LEADERBOARD_MAX_RUN_SECONDS)
+    })
+}
 
 fn leaderboard(name: &str) -> Option<&'static Lb> {
     let n = name.trim().to_lowercase();
@@ -21346,8 +21355,8 @@ fn run_once_inner(cfg: &Config, seed: i32) -> R<RunResult> {
     let item_id = cfg.item.as_deref().map(item_id);
     let (mut limit, max_limit, wall_limit) = match lb {
         Some(_) => (
-            dur_from_seconds(LEADERBOARD_MAX_RUN_SECONDS),
-            dur_from_seconds(LEADERBOARD_MAX_RUN_SECONDS),
+            dur_from_seconds(lb_max_run_seconds()),
+            dur_from_seconds(lb_max_run_seconds()),
             LEADERBOARD_WALL_LIMIT_SECONDS,
         ),
         None => (dur_from_seconds(RUN_SECONDS), dur_from_seconds(MAX_RUN_SECONDS), WALL_LIMIT_SECONDS),
@@ -21452,7 +21461,7 @@ fn run_once_inner(cfg: &Config, seed: i32) -> R<RunResult> {
             if !sim.finished && sim.error.is_none() {
                 sim.error = Some(format!(
                     "the script had not ended after {:.0}s of game time; a leaderboard run only ends when every drone has returned{}",
-                    LEADERBOARD_MAX_RUN_SECONDS,
+                    lb_max_run_seconds(),
                     sim.drone_report()
                 ));
             }
