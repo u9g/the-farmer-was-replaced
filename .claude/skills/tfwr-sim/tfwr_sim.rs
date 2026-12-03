@@ -20898,6 +20898,17 @@ fn run_once_inner(cfg: &Config, seed: i32) -> R<RunResult> {
                 // --until: the run ends the moment that unlock is bought
                 sim.stop_program_execution();
                 sim.set_time(t);
+                if fork_tree.is_some() && sim.error.is_none() {
+                    // the measured script never ran: its result would be the base script's,
+                    // a silent +0.000 in a paired screen
+                    let (fu, fl) = sim.fork_at.unwrap_or(("?", 0));
+                    let (uu, ul) = cfg.tweak.until.unwrap_or(("?", 0));
+                    sim.error = Some(if sim.fork_hit {
+                        format!("--fork-at {}={}: bought at {:.1}s, but --until {}={} ended the run at {:.1}s before only the main drone was left, so the measured script never ran", fu, fl, sim.fork_hit_t, uu, ul, dur_seconds(t))
+                    } else {
+                        format!("--fork-at {}={}: --until {}={} ended the run at {:.1}s before the fork unlock was bought, so the measured script never ran (pick a fork point the base script buys earlier)", fu, fl, uu, ul, dur_seconds(t))
+                    });
+                }
                 break;
             }
             if let Some(lb) = lb {
