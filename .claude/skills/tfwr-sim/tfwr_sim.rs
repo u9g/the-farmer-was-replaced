@@ -5784,6 +5784,13 @@ fn tick_harvest() {
 // ACT_WASTE=1: per-(kind, line) detector for wasted/failed/equal-swap/water-on-ripe/overflow actions.
 // Zero overhead and byte-identical output when unset.
 static ACT_WASTE_ON: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+// GOLD_DIAG=1: stderr GDB (unlock bought: gold/ws left), GDF (gold from a treasure find: R reposition,
+// H harvest), GDM (maze made) lines per run, for the gold budget. Off: output unchanged.
+static GOLD_DIAG_ON: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+fn gold_diag_on() -> bool {
+    GOLD_DIAG_ON.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 #[inline(always)]
 fn act_waste_on() -> bool {
     ACT_WASTE_ON.load(std::sync::atomic::Ordering::Relaxed)
@@ -10610,6 +10617,8 @@ struct Sim {
     grid_version: u64,
     /// the cells holding a treasure, in (x, y) order, as of grid_version (see entity_measure)
     treasure_cells: RefCell<(u64, Vec<(i32, i32)>)>,
+    /// the run's seed, for GOLD_DIAG lines
+    gd_seed: i32,
     // PumpkinController
     pumpkins: FxMap<(i32, i32), E>,
     groups: FxMap<usize, RectInt>,
@@ -10709,6 +10718,7 @@ impl Sim {
             flood_size: (0, 0),
             grid_version: 0,
             treasure_cells: RefCell::new((u64::MAX, Vec::new())),
+            gd_seed: seed,
             pumpkins: FxMap::default(),
             groups: FxMap::default(),
             collected: Vec::new(),
@@ -10931,6 +10941,9 @@ impl Sim {
         }
         self.unlocks.insert(text.clone(), level);
         self.last_unlock = format!("{}{}", text, level);
+        if gold_diag_on() {
+            eprintln!("GDB {} {:.3} {} {} gold={} ws={} drones={}", self.gd_seed, dur_seconds(self.current_time), text, level, self.items[item_id("gold")], self.items[item_id("weird_substance")], self.drones.len());
+        }
         if route_trace_on() {
             eprintln!("RT {:.3} U {} {}", dur_seconds(self.current_time), text, level);
         }
@@ -12014,6 +12027,9 @@ impl Sim {
                 self.remove_maze(e);
                 let size = e.borrow().maze_size as f64;
                 let n = e.borrow().so.drop_amount * size * size * self.yield_factor(e);
+                if gold_diag_on() {
+                    eprintln!("GDF {} {:.3} H size={} n={} stock={} tf={}", self.gd_seed, dur_seconds(self.current_time), size, n, self.items[item_id("gold")] + n, e.borrow().treasure_factor);
+                }
                 Some(one_item("gold", n))
             }
             EC::Cactus => Some(self.cactus_harvest(e)),
@@ -12643,6 +12659,9 @@ impl Sim {
     }
 
     fn generate_hedge_maze(&mut self, bush: &E, desired_size: i32) {
+        if gold_diag_on() {
+            eprintln!("GDM {} {:.3} size={} ws={}", self.gd_seed, dur_seconds(self.current_time), desired_size, self.items[item_id("weird_substance")]);
+        }
         self.orc_seen = vec![0u8; (self.wx * self.wy) as usize];
         self.orc_home.clear();
         self.orc_owner = vec![-1i64; (self.wx * self.wy) as usize];
@@ -12805,6 +12824,9 @@ impl Sim {
         let size = t.borrow().maze_size as f64;
         let n = t.borrow().so.drop_amount * size * size * self.yield_factor(t);
         self.collect_items(Some(one_item("gold", n)), 0);
+        if gold_diag_on() {
+            eprintln!("GDF {} {:.3} R size={} n={} stock={} tf={} ndr={}", self.gd_seed, dur_seconds(self.current_time), size, n, self.items[item_id("gold")], t.borrow().treasure_factor, self.drones.len());
+        }
         // a game timer of 200 ticks: --tweak compute keeps it at its real time, like an action
         let d = dur_mul(self.op_duration, 200.0 * self.tweak.action_scale());
         self.start_timer(TimerFn::CompleteRepositioning(t.clone()), d);
@@ -20623,6 +20645,9 @@ fn main() {
             CRIT_TICK_ON.store(true, std::sync::atomic::Ordering::Relaxed);
             *CRIT_TICK_AGG.lock().unwrap() = Some(CritTickAgg { path: p, ..Default::default() });
         }
+    }
+    if std::env::var("GOLD_DIAG").map_or(false, |v| !v.is_empty() && v != "0") {
+        GOLD_DIAG_ON.store(true, std::sync::atomic::Ordering::Relaxed);
     }
     if std::env::var("ACT_WASTE").map_or(false, |v| !v.is_empty() && v != "0") {
         ACT_WASTE_ON.store(true, std::sync::atomic::Ordering::Relaxed);

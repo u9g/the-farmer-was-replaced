@@ -123,6 +123,8 @@ The report lists never-called functions, dead blocks in called functions, rare (
 - `SUN_GROW=[mod@]size:factor[;...]`: oracle, scales sunflower grow time by factor while the world is that size (e.g. `4:0.01` instant 4x4 power_mini flowers: -2.12s ceiling at Expand 4).
 - `ROUTE_TRACE=1` also prints a `C` line at every purchase (cost + stock left), the stock after every main-drone harvest/plant/water, and `T` (till) events; `scratchpad`-style `surplus.py` analyses (actions per crop, units never needed before a checkpoint) can be built on it.
 
+- `GOLD_DIAG=1`: stderr lines per unlock bought (gold / weird substance left, drones), per treasure (time, maze size, gold, stock, reuse count) and per maze created; `gold_agg.py` (next to this file) aggregates them (gold overshoot per buy, finds per maze, pace per tenth of treasures). Showed (2026-12-03) every maze stops within one treasure of its goal (leftover 16/16/144/3,664 at MF1/MF2/MF4/Leaderboard), reuse limit never binds (max 278), gold dearest at MF1 (13 ms/gold) vs final maze 0.037 ms. Off: byte-identical.
+
 ## Gotchas
 
 - **`--fork-at` resets script globals:** a fork restarts the script from the checkpoint's farm/items, so module globals go back to their initial values. Timing globals such as `B3_LT_12`/`B3_LT_16` (last cactus harvest) then send the first round down a slow path that never runs in whole runs: forcing the 12x12 fast path screened -0.96s +/-0.07 from `cactus=1` but -0.0003s from `pumpkins=5`. Fork at least one stretch before any code that reads state set by the previous stretch, and confirm on whole runs.
