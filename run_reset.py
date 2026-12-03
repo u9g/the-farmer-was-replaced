@@ -12245,49 +12245,30 @@ def mz_explore_edges4(me, si, n, cost, goal, ret_state):
 	global DIR_TILE_INDEX_OFFSET
 	dd = [n, 1, -n, -1]
 	DIR_TILE_INDEX_OFFSET = dd
-	cx = get_pos_x()
-	cy = get_pos_y()
-	c = cx + cy * n
+	c = get_pos_x() + get_pos_y() * n
+	till()
 	if get_entity_type() == ENTITY_TREASURE:
 		if num_items(ITEM_GOLD) < goal:
 			use_item(ITEM_WEIRD_SUBSTANCE, cost)
-	exp_dl = get_time() + 3.4
 	h2 = n // 2
 	x0 = (me % 2) * h2
 	y0 = (me // 2) * h2
-	y1 = y0 + h2
 	in_q = {}
-	for r in range(y0 * n + x0, y1 * n + x0, n):
+	for r in range(y0 * n + x0, (y0 + h2) * n + x0, n):
 		for loc_c in range(r, r + h2):
 			in_q[loc_c] = True
-	dp = {c: 0}
-	ost = []
+	dp = {}
 	for sc in si:
-		if si[sc] != me:
-			ost.append((sc % n, sc // n, sc))
-			dp[sc] = -1
-	hit_s = {}
-	tx_hi = -1
-	tx_lo = 99
-	ty_hi = -1
-	ty_lo = 99
-	bd = 999
-	for ox, oy, osc in ost:
-		d = abs(cx - ox) + abs(cy - oy)
-		if d < bd:
-			bd = d
-			tx_hi = ox
-			tx_lo = ox
-			ty_hi = oy
-			ty_lo = oy
+		dp[sc] = -1
+	dp[c] = 0
 	o0 = []
 	o1 = []
 	o2 = []
 	o3 = []
-	d0 = (0, n, North, South, 2, o2)
-	d1 = (1, 1, East, West, 3, o3)
-	d2 = (2, -n, South, North, 0, o0)
-	d3 = (3, -1, West, East, 1, o1)
+	d0 = (0, n, North, South, o2)
+	d1 = (1, 1, East, West, o3)
+	d2 = (2, -n, South, North, o0)
+	d3 = (3, -1, West, East, o1)
 	o0 += [d1, d2, d3]
 	o1 += [d0, d2, d3]
 	o2 += [d0, d1, d3]
@@ -12302,16 +12283,14 @@ def mz_explore_edges4(me, si, n, cost, goal, ret_state):
 	stk = None
 	nodes = [c]
 	ks = None
-	ks2 = None
 	ks3 = None
 	pending = 0
 	for dt in (d0, d1, d2, d3):
-		k, dk, fd, rd, b, on = dt
+		k, dk, fd, rd, on = dt
 		if can_move(fd):
 			nc = c + dk
-			if nc in si:
+			if nc in si or get_ground_type(fd) == GROUND_SOIL:
 				dp[nc] = 1
-				hit_s[nc] = True
 				if ret_state:
 					pd[nc] = (rd, fd, c)
 					order.append((nc, c))
@@ -12323,52 +12302,66 @@ def mz_explore_edges4(me, si, n, cost, goal, ret_state):
 				pending += 1
 				if nc in in_q:
 					ks3 = (dt, ks3)
-				elif (k == 0 and cy < ty_hi) or (k == 1 and cx < tx_hi) or (k == 2 and cy > ty_lo) or (k == 3 and cx > tx_lo):
-					ks2 = (dt, ks2)
 				else:
 					ks = (dt, ks)
 	kids_prev = None
 	nd = 0
 	cur_di = None
 	cur_nc = 0
-	doors = []
 	while True:
 		if cur_di:
-			if get_time() >= exp_dl:
-				loc_k, loc_dk, fd, rd, loc_b, on = cur_di
-				if cur_nc not in dp:
-					doors.append((c, loc_k, cur_nc, loc_b))
-				break
-			k, dk, fd, rd, b, on = cur_di
+			k, dk, fd, rd, on = cur_di
 			nc = cur_nc
 			cur_di = None
+			if nc in dp or get_ground_type(fd) == GROUND_SOIL:
+				if nc not in dp:
+					if ret_state:
+						dp[nc] = nd + 1
+						pd[nc] = (rd, fd, c)
+						order.append((nc, c))
+						ac.append(nc)
+						adj[nc] = [c]
+					else:
+						dp[nc] = 1
+						edges.append((c, nc, rd, fd))
+				if pending:
+					u_t = nodes[-1]
+					while c != u_t:
+						rd, c, ac, stk = stk
+						move(rd)
+						nd -= 1
+				continue
 		else:
 			if not pending:
 				break
-			if get_time() >= exp_dl:
-				break
 			if ks3:
 				di, ks3 = ks3
-			elif ks2:
-				di, ks2 = ks2
 			elif ks:
 				di, ks = ks
 			else:
-				ks3, ks2, ks, kids_prev = kids_prev
+				ks3, ks, kids_prev = kids_prev
 				nodes.pop()
 				u_t = nodes[-1]
 				while c != u_t:
-					if get_time() >= exp_dl:
-						break
 					rd, c, ac, stk = stk
 					move(rd)
-					if ret_state:
-						nd -= 1
+					nd -= 1
 				continue
 			pending -= 1
-			k, dk, fd, rd, b, on = di
+			k, dk, fd, rd, on = di
 			nc = c + dk
 			if nc in dp:
+				continue
+			if get_ground_type(fd) == GROUND_SOIL:
+				if ret_state:
+					dp[nc] = nd + 1
+					pd[nc] = (rd, fd, c)
+					order.append((nc, c))
+					ac.append(nc)
+					adj[nc] = [c]
+				else:
+					dp[nc] = 1
+					edges.append((c, nc, rd, fd))
 				continue
 		move(fd)
 		if get_entity_type() == ENTITY_TREASURE:
@@ -12386,18 +12379,37 @@ def mz_explore_edges4(me, si, n, cost, goal, ret_state):
 			stk = (rd, c, oac, stk)
 		else:
 			edges.append((c, nc, rd, fd))
+			nd += 1
 			dp[nc] = 1
 			stk = (rd, c, None, stk)
 		c = nc
+		if get_ground_type() == GROUND_SOIL:
+			if pending:
+				u_t = nodes[-1]
+				while c != u_t:
+					rd, c, ac, stk = stk
+					move(rd)
+					nd -= 1
+			continue
 		k1 = None
 		k2 = None
 		k3 = None
 		for dt in on:
-			k0, dk0, f0, r0, b0, on0 = dt
+			k0, dk0, f0, r0, on0 = dt
 			if can_move(f0):
 				nc0 = c + dk0
 				if nc0 not in dp:
-					if k1:
+					if get_ground_type(f0) == GROUND_SOIL:
+						if ret_state:
+							dp[nc0] = nd + 1
+							pd[nc0] = (r0, f0, c)
+							order.append((nc0, c))
+							ac.append(nc0)
+							adj[nc0] = [c]
+						else:
+							dp[nc0] = 1
+							edges.append((c, nc0, r0, f0))
+					elif k1:
 						if k2:
 							k3 = dt
 							nc3 = nc0
@@ -12417,29 +12429,12 @@ def mz_explore_edges4(me, si, n, cost, goal, ret_state):
 					else:
 						dp[nc0] = 1
 						edges.append((c, nc0, r0, f0))
-					hit_s[nc0] = True
-					cx = c % n
-					cy = c // n
-					tx_hi = -1
-					tx_lo = 99
-					ty_hi = -1
-					ty_lo = 99
-					bd = 999
-					for ox, oy, osc in ost:
-						if osc not in hit_s:
-							d = abs(cx - ox) + abs(cy - oy)
-							if d < bd:
-								bd = d
-								tx_hi = ox
-								tx_lo = ox
-								ty_hi = oy
-								ty_lo = oy
+		if k1 and (k2 or nd % 4 == 0):
+			if get_ground_type() != GROUND_SOIL:
+				till()
 		if k1:
 			if k2:
-				cx = c % n
-				cy = c // n
 				nks = None
-				nks2 = None
 				nks3 = None
 				if k3:
 					cl = ((k1, nc1), (k2, nc2), (k3, nc3))
@@ -12448,22 +12443,13 @@ def mz_explore_edges4(me, si, n, cost, goal, ret_state):
 					cl = ((k1, nc1), (k2, nc2))
 					pending += 2
 				for dt, ncx in cl:
-					k0, dk0, f0, r0, b0, on0 = dt
 					if ncx in in_q:
 						nks3 = (dt, nks3)
-					elif k0 < 2:
-						if (k0 == 0 and cy < ty_hi) or (k0 == 1 and cx < tx_hi):
-							nks2 = (dt, nks2)
-						else:
-							nks = (dt, nks)
-					elif (k0 == 2 and cy > ty_lo) or (k0 == 3 and cx > tx_lo):
-						nks2 = (dt, nks2)
 					else:
 						nks = (dt, nks)
-				kids_prev = (ks3, ks2, ks, kids_prev)
+				kids_prev = (ks3, ks, kids_prev)
 				nodes.append(c)
 				ks3 = nks3
-				ks2 = nks2
 				ks = nks
 			else:
 				cur_di = k1
@@ -12471,35 +12457,15 @@ def mz_explore_edges4(me, si, n, cost, goal, ret_state):
 		elif pending:
 			u_t = nodes[-1]
 			while c != u_t:
-				if get_time() >= exp_dl:
-					break
 				rd, c, ac, stk = stk
 				move(rd)
-				if ret_state:
-					nd -= 1
+				nd -= 1
 	if ret_state:
-		for ox, oy, osc in ost:
-			if osc not in hit_s:
-				dp.pop(osc)
-	if pending:
-		dl_stk = [(nodes[-1], ks3, ks2, ks)]
-		while kids_prev:
-			k3, k2, k1, kids_prev = kids_prev
-			nodes.pop()
-			u = nodes[-1]
-			if k3 or k2 or k1:
-				dl_stk.append((u, k3, k2, k1))
-		for u, k3, k2, k1 in dl_stk:
-			for kl in (k1, k2, k3):
-				while kl:
-					di, kl = kl
-					loc_k, loc_dk, fd, rd, loc_b, on0 = di
-					y = u + loc_dk
-					if y not in dp or dp[y] < 0:
-						doors.append((u, loc_k, y, loc_b))
-	if ret_state:
-		return (adj, dp, pd, order, c, doors)
-	return (edges, doors)
+		for sc in si:
+			if dp[sc] < 0:
+				dp.pop(sc)
+		return (adj, dp, pd, order, c, [])
+	return (edges, [])
 def mz_explore_edges(me, si, n, cost, goal, ret_state):
 	if len(si) == 4:
 		return mz_explore_edges4(me, si, n, cost, goal, ret_state)
@@ -12507,6 +12473,7 @@ def mz_explore_edges(me, si, n, cost, goal, ret_state):
 	dd = [n, 1, -n, -1]
 	DIR_TILE_INDEX_OFFSET = dd
 	c = get_pos_x() + get_pos_y() * n
+	till()
 	if get_entity_type() == ENTITY_TREASURE:
 		if num_items(ITEM_GOLD) < goal:
 			use_item(ITEM_WEIRD_SUBSTANCE, cost)
@@ -12541,7 +12508,7 @@ def mz_explore_edges(me, si, n, cost, goal, ret_state):
 		k, dk, fd, rd, b, on = dt
 		if can_move(fd):
 			nc = c + dk
-			if nc in si:
+			if nc in si or get_ground_type(fd) == GROUND_SOIL:
 				dp[nc] = 1
 				if ret_state:
 					pd[nc] = (rd, fd, c)
@@ -12562,6 +12529,20 @@ def mz_explore_edges(me, si, n, cost, goal, ret_state):
 			k, dk, fd, rd, b, on = cur_di
 			nc = cur_nc
 			cur_di = None
+			if nc in dp:
+				continue
+			if get_ground_type(fd) == GROUND_SOIL:
+				if ret_state:
+					if nc not in adj:
+						dp[nc] = nd + 1
+						pd[nc] = (rd, fd, c)
+						order.append((nc, c))
+						ac.append(nc)
+						adj[nc] = [c]
+				else:
+					dp[nc] = 1
+					edges.append((c, nc, rd, fd))
+				continue
 		else:
 			if not pending:
 				break
@@ -12571,6 +12552,18 @@ def mz_explore_edges(me, si, n, cost, goal, ret_state):
 				k, dk, fd, rd, b, on = di
 				nc = c + dk
 				if nc in dp:
+					continue
+				if get_ground_type(fd) == GROUND_SOIL:
+					if ret_state:
+						if nc not in adj:
+							dp[nc] = nd + 1
+							pd[nc] = (rd, fd, c)
+							order.append((nc, c))
+							ac.append(nc)
+							adj[nc] = [c]
+					else:
+						dp[nc] = 1
+						edges.append((c, nc, rd, fd))
 					continue
 			else:
 				kids.pop()
@@ -12598,6 +12591,12 @@ def mz_explore_edges(me, si, n, cost, goal, ret_state):
 		nd += 1
 		c = nc
 		dp[c] = nd
+		if get_ground_type() == GROUND_SOIL:
+			if pending:
+				rd, c, ac, stk = stk
+				move(rd)
+				nd -= 1
+			continue
 		k1 = None
 		k2 = None
 		k3 = None
@@ -12606,7 +12605,17 @@ def mz_explore_edges(me, si, n, cost, goal, ret_state):
 			if can_move(f2):
 				nc0 = c + loc_dk
 				if nc0 not in dp:
-					if k1:
+					if get_ground_type(f2) == GROUND_SOIL:
+						if ret_state:
+							dp[nc0] = nd + 1
+							pd[nc0] = (r2, f2, c)
+							order.append((nc0, c))
+							ac.append(nc0)
+							adj[nc0] = [c]
+						else:
+							dp[nc0] = 1
+							edges.append((c, nc0, r2, f2))
+					elif k1:
 						if k2:
 							k3 = dt
 						else:
@@ -12623,25 +12632,9 @@ def mz_explore_edges(me, si, n, cost, goal, ret_state):
 						adj[nc0] = [c]
 					else:
 						edges.append((c, nc0, r2, f2))
-					if si[nc0] < me:
-						ls = nd // 2
-					else:
-						ls = (nd + 1) // 2
-					kids[nd0] = ks
-					L = nd0
-					while L > ls:
-						kl = kids[L]
-						if kl:
-							while kl:
-								x0, kl = kl
-								pending -= 1
-							kids[L] = None
-						L -= 1
-					ks = kids[nd0]
-					if nd > ls:
-						k1 = None
-						k2 = None
-						break
+		if k2:
+			if get_ground_type() != GROUND_SOIL:
+				till()
 		if k1:
 			if k2:
 				if k3:
@@ -13037,10 +13030,11 @@ def mz_finalize_merged(st_m, n, cost, goal):
 						rem_d.append(dr)
 		dc = len(rem_d)
 		if dc < 1:
-			dc = 1
-		need_t = nn - 14 * dc
-		if need_t > 128:
-			need_t = 128
+			need_t = nn
+		else:
+			need_t = nn - 14 * dc
+			if need_t > 128:
+				need_t = 128
 		if tlen < need_t:
 			tlen = need_t
 	if len(order) < tlen:
@@ -13656,15 +13650,19 @@ def mz_explore3(si):
 	rx0 = c % n
 	rlo = c - rx0
 	rhi = rlo + n
+	till()
+	if get_entity_type() == ENTITY_TREASURE:
+		if num_items(ITEM_GOLD) < MAZE_GOLD_GOAL:
+			use_item(ITEM_WEIRD_SUBSTANCE, MAZE_SUBSTANCE_COST)
 	pd = {c: (North, North, c)}
 	dp = {}
 	for sc in si:
 		dp[sc] = -1
 	dp[c] = 0
+	own = {c: True}
 	ac = []
 	adj = {c: ac}
 	order = []
-	found = []
 	stk = None
 	kids = []
 	o0 = []
@@ -13685,12 +13683,11 @@ def mz_explore3(si):
 		k, dk, fd, rd, loc_b = dt
 		if can_move(fd):
 			nc = c + dk
-			if nc in si:
+			if nc in si or get_ground_type(fd) == GROUND_SOIL:
 				pd[nc] = (rd, fd, c)
 				dp[nc] = 1
 				ac.append(nc)
 				adj[nc] = [c]
-				found.append(nc)
 			else:
 				ks = (dt, ks)
 				pending += 1
@@ -13708,6 +13705,18 @@ def mz_explore3(si):
 			k, dk, fd, rd, b = cur_di
 			nc = cur_nc
 			cur_di = None
+			if nc in dp:
+				continue
+			if get_ground_type(fd) == GROUND_SOIL:
+				if nc not in adj:
+					pd[nc] = (rd, fd, c)
+					dp[nc] = nd + 1
+					ac.append(nc)
+					adj[nc] = [c]
+				elif nc not in ac:
+					ac.append(nc)
+					adj[nc].append(c)
+				continue
 		else:
 			if not pending:
 				break
@@ -13717,6 +13726,16 @@ def mz_explore3(si):
 				k, dk, fd, rd, b = di
 				nc = c + dk
 				if nc in dp:
+					continue
+				if get_ground_type(fd) == GROUND_SOIL:
+					if nc not in adj:
+						pd[nc] = (rd, fd, c)
+						dp[nc] = nd + 1
+						ac.append(nc)
+						adj[nc] = [c]
+					elif nc not in ac:
+						ac.append(nc)
+						adj[nc].append(c)
 					continue
 			else:
 				kids.pop()
@@ -13732,7 +13751,7 @@ def mz_explore3(si):
 				tmx, tmy = tm
 				tc = tmx + tmy * n
 				loc_tc = tc
-				if tc in pd:
+				if tc in own:
 					x = c
 					y = tc
 					dxx = dp[x]
@@ -13776,12 +13795,24 @@ def mz_explore3(si):
 			if get_entity_type() == ENTITY_TREASURE:
 				if num_items(ITEM_GOLD) < MAZE_GOLD_GOAL:
 					use_item(ITEM_WEIRD_SUBSTANCE, MAZE_SUBSTANCE_COST)
+		if get_ground_type() == GROUND_SOIL:
+			if nc not in adj:
+				pd[nc] = (rd, fd, c)
+				dp[nc] = nd + 1
+				ac.append(nc)
+				adj[nc] = [c]
+			elif nc not in ac:
+				ac.append(nc)
+				adj[nc].append(c)
+			move(rd)
+			continue
 		stk = (rd, c, ac, stk)
 		nd0 = nd
 		nd += 1
 		ac.append(nc)
 		ac = [c]
 		adj[nc] = ac
+		own[nc] = True
 		order.append((nc, c))
 		pd[nc] = (rd, fd, c)
 		c = nc
@@ -13794,7 +13825,12 @@ def mz_explore3(si):
 			if can_move(f0):
 				nc0 = c + dk0
 				if nc0 not in dp:
-					if k1:
+					if get_ground_type(f0) == GROUND_SOIL:
+						pd[nc0] = (r0, f0, c)
+						dp[nc0] = nd + 1
+						ac.append(nc0)
+						adj[nc0] = [c]
+					elif k1:
 						if k2:
 							k3 = dt
 						else:
@@ -13807,26 +13843,9 @@ def mz_explore3(si):
 					dp[nc0] = nd + 1
 					ac.append(nc0)
 					adj[nc0] = [c]
-					found.append(nc0)
-					if si[nc0] < me:
-						ls = nd // 2
-					else:
-						ls = (nd + 1) // 2
-					kids[nd0] = ks
-					L = nd0
-					while L > ls:
-						kl = kids[L]
-						if kl:
-							while kl:
-								x0, kl = kl
-								pending -= 1
-							kids[L] = None
-						L -= 1
-					ks = kids[nd0]
-					if nd > ls:
-						k1 = None
-						k2 = None
-						break
+		if k1 and (c % n + c // n) % 2 == 0:
+			if get_ground_type() != GROUND_SOIL:
+				till()
 		if k1:
 			if k2:
 				cx = c % n
@@ -13875,31 +13894,11 @@ def mz_explore3(si):
 	for sc in si:
 		if dp[sc] < 0:
 			dp.pop(sc)
-	cut = {}
-	for f in found:
-		cut[f] = True
-		j = si[f]
-		h = dp[f]
-		if j < me:
-			hl = (h - 1) // 2
-		else:
-			hl = h // 2
-		u0, u1, x = pd[f]
-		cn = h - 1 - hl
-		if cn > 0:
-			for iter_idx in range(cn):
-				cut[x] = True
-				u0, u1, x = pd[x]
-	cut[root] = True
-	own = {root: True}
 	cnt = {root: 1}
 	ro = None
 	for x, px in order:
-		if px in own:
-			if x not in cut:
-				own[x] = True
-				cnt[x] = 1
-				ro = (x, px, ro)
+		cnt[x] = 1
+		ro = (x, px, ro)
 	half = len(own) // 2
 	park = root
 	while ro:
@@ -17592,7 +17591,7 @@ def farm(target_item, target_amount):
 		elif get_world_size() == 12 and drones() == 4 and num_unlocked(UNLOCK_PUMPKINS) == 5:
 			carrots_for(4400)
 			PUMPKIN_EXTRA_CARROT_CREDIT = 5000
-			if num_unlocked(UNLOCK_CACTUS) == 0 and num_items(ITEM_WEIRD_SUBSTANCE) >= 60:
+			if num_unlocked(UNLOCK_CACTUS) == 0 and num_items(ITEM_WEIRD_SUBSTANCE) >= 10:
 				b3_init()
 				global PUMPKIN_TO_CACTUS_12X12_ARGS
 				PUMPKIN_TO_CACTUS_12X12_ARGS = ((2, 1, 1, 1), True, True)
