@@ -11311,6 +11311,7 @@ struct Sim {
     fork_hit_t: f64,
     /// GIVE_AT: not in the game, items added (or removed) right after buying an unlock
     give: Vec<(String, i32, Vec<(usize, f64)>)>,
+    pcu_on: bool,
     sun_grow: Vec<(i32, f64)>,
     /// --profile: where each drone's time goes (see Prof)
     prof: Option<Box<Prof>>,
@@ -11402,6 +11403,7 @@ impl Sim {
             fork_hit: false,
             fork_hit_t: 0.0,
             give: Vec::new(),
+            pcu_on: false,
             sun_grow: Vec::new(),
             prof: None,
             audit: None,
@@ -12614,6 +12616,21 @@ impl Sim {
         if self.tweak.pre_comp && self.num_unlocked("polyculture") == 0 {
             return true;
         }
+        // diagnostic ceiling: PRE_COMP_U=unlock1,unlock2 (last unlock names, e.g. expand4,fertilizer1) [+ PRE_COMP_CROP=carrot,tree]: pre-polyculture companions always met only in those stretches
+        {
+            static PCU: std::sync::OnceLock<Option<(Vec<String>, Vec<String>)>> = std::sync::OnceLock::new();
+            let pcu = PCU.get_or_init(|| {
+                std::env::var("PRE_COMP_U").ok().map(|v| {
+                    let c = std::env::var("PRE_COMP_CROP").unwrap_or_default();
+                    (v.split(',').map(|t| t.to_string()).collect(), c.split(',').filter(|t| !t.is_empty()).map(|t| t.to_string()).collect())
+                })
+            });
+            if let Some((us, cs)) = pcu {
+                if self.pcu_on && self.num_unlocked("polyculture") == 0 && us.iter().any(|t| *t == self.last_unlock) && (cs.is_empty() || cs.iter().any(|t| t == b.so.name)) {
+                    return true;
+                }
+            }
+        }
         // diagnostic ceiling: POLY_COMP_ONLY=crop:size:drones (each part may be * ), post-polyculture only
         {
             static PCO: std::sync::OnceLock<Option<(String, i32, i32)>> = std::sync::OnceLock::new();
@@ -12632,6 +12649,21 @@ impl Sim {
                     && std::env::var("PCO_U").map_or(true, |u| u.split(',').any(|t| t == self.last_unlock))
                 {
                     return true;
+                }
+            }
+        }
+        if let Ok(v) = std::env::var("NONC_CEIL") {
+            if self.num_unlocked("polyculture") == 0 && (v == "*" || v.split(',').any(|t| t == self.last_unlock)) {
+                let all = std::env::var("CEIL_ALL").is_ok();
+                let crop_ok = std::env::var("CEIL_CROP").map_or(true, |c| c.split(',').any(|t| t == b.so.name));
+                let bad = crop_ok && match self.entity_or_null(b.companion_pos.0, b.companion_pos.1) {
+                    Some(o) => { if same(&o, e) { all } else { let nm = o.borrow().so.name; if nm == b.so.name { all } else { !(nm == "grass" || nm == "bush" || nm == "tree" || nm == "carrot") } } }
+                    None => true,
+                };
+                if bad {
+                    let h = (b.x as u64).wrapping_mul(0x9E3779B97F4A7C15) ^ (b.y as u64).wrapping_mul(0xC2B2AE3D27D4EB4F) ^ (b.plant_time as u64).wrapping_mul(0x165667B19E3779F9);
+                    let h = (h ^ (h >> 29)).wrapping_mul(0xBF58476D1CE4E5B9);
+                    return (h >> 33) % 3 == 0;
                 }
             }
         }
@@ -14055,6 +14087,30 @@ impl Sim {
             None
         };
         let rt_comp = if rt_pre.is_some() { self.has_companion(&entity) } else { false };
+        if std::env::var("LAYOUT_DIAG").is_ok() {
+            let (comp_ok, grown, ex, ey, own) = { let b = entity.borrow(); (b.so.companion, b.is_grown, b.x, b.y, b.so.name) };
+            if comp_ok && grown {
+                let hit = self.has_companion(&entity);
+                let (mut n_own, mut n_val, mut n_nc, mut n_emp, mut n_tot) = (0, 0, 0, 0, 0);
+                let mut ncn = String::new();
+                for dx in -3i32..=3 { for dy in -3i32..=3 {
+                    if dx.abs() + dy.abs() > 3 || (dx == 0 && dy == 0) { continue; }
+                    let w = self.wrap(ex + dx, ey + dy);
+                    if w == (ex, ey) && self.wy != 1 { continue; }
+                    n_tot += 1;
+                    match self.entity_or_null(w.0, w.1) {
+                        Some(o) => {
+                            let nm = o.borrow().so.name;
+                            if nm == own { n_own += 1; }
+                            else if nm == "grass" || nm == "bush" || nm == "tree" || nm == "carrot" { n_val += 1; }
+                            else { n_nc += 1; if ncn.is_empty() { ncn = nm.to_string(); } }
+                        }
+                        None => { n_emp += 1; }
+                    }
+                }}
+                eprintln!("LD {} {} {} {} {} {} {} {} {} {} {} {} {}", self.last_unlock, self.num_unlocked(&self.last_unlock), self.wx, self.drones.len(), self.num_unlocked("polyculture"), own, di, n_tot, n_own, n_val, n_nc, n_emp, hit as u8);
+            }
+        }
         let unripe = self.audit.is_some() && !entity.borrow().is_grown;
         if unripe {
             self.kill_cause("unripe_harvest");
@@ -20704,6 +20760,7 @@ fn run_once_inner(cfg: &Config, seed: i32) -> R<RunResult> {
         sim.enable_crn(seed);
     }
     sim.give = give_parse(&name);
+    sim.pcu_on = std::env::var("PRE_COMP_MODULE").map_or(true, |m| m.is_empty() || m == name);
     // SUN_GROW=[mod@]size:factor[;...]: diagnostic, sunflower grow time x factor while world size == size
     if let Ok(g) = std::env::var("SUN_GROW") {
         for part in g.split(';').filter(|p| !p.is_empty()) {
