@@ -118,6 +118,10 @@ The report lists never-called functions, dead blocks in called functions, rare (
 - `CACTUS_SHORT_DIAG=1`: prints a `CSHORT` stderr line on any `12x12` (`<111`) or `16x16` (`<193`) cactus harvest (`>=10` cells) listing every ungrown (`U`) or unsorted (`N`/`E`/`S`/`W`) cactus cell `(x,y)=size[flags]` so cross-drone races and premature-growth shorts are pinpointed immediately. Off: zero overhead, byte-identical output.
 - `DINO_WAIT_DIAG=1` (with `--profile --audit`): prints per-`k`-bucket breakdown of Dinosaur Snake non-move time into `wait_for` stalls (`wait_s`, `waits`, `spawns`) vs pure main-drone compute (`comp_s`). Off: byte-identical output.
 - `ACT_WASTE=1`: per-`(kind, line)` wasted-action detector aggregating mean main-drone and all-drone counts & game-seconds for `reroll_harvest` (unripe harvest `<0.1s` old), `zero_harvest` (unripe harvest `>=0.1s` old), `fail_harvest`, `eq_swap` (swapping two equal-size cacti), `fail_swap`, `fail_plant`, `fail_move`, `water_over`, `water_ripe`, `water_empty`, `fert_ripe`, `fail_use`, and `fail_use_stock`. Off: zero overhead, byte-identical output.
+- `POLL_RIPE=mod:a-b,c-d;mod2:e-f` (mod `*` = any): oracle, not in the game. When the MAIN drone's `can_harvest()` on those source lines finds an unripe crop, the crop ripens instantly. Ceiling for removing busy-wait polling at chosen call sites (opening `e_wh` sites: all -8.4s whole run, see reset-opt).
+- `OVH_MIN=<s>` / `OVH_ROWS=<n>` (`--profile`): show every function in the "Top main-drone overhead" table above OVH_MIN seconds (default 0.5) / up to n rows. Give each call site its own copy of a wait helper to get per-call-site polling.
+- `SUN_GROW=[mod@]size:factor[;...]`: oracle, scales sunflower grow time by factor while the world is that size (e.g. `4:0.01` instant 4x4 power_mini flowers: -2.12s ceiling at Expand 4).
+- `ROUTE_TRACE=1` also prints a `C` line at every purchase (cost + stock left), the stock after every main-drone harvest/plant/water, and `T` (till) events; `scratchpad`-style `surplus.py` analyses (actions per crop, units never needed before a checkpoint) can be built on it.
 
 ## Gotchas
 

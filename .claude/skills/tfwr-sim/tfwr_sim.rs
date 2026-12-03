@@ -5803,6 +5803,34 @@ thread_local! {
 }
 
 #[inline(never)]
+/// POLL_RIPE=a-b[,c-d...] (+POLL_RIPE_MODULE=mod): diagnostic oracle, not in the game. A main-drone
+/// can_harvest() on an unripe growable whose current node is on one of these lines (of mod.py) ripens it at once.
+fn poll_ripe_hit(st: &StRef) -> bool {
+    // POLL_RIPE=mod:a-b,c-d;mod2:e-f  (mod "*" = any module)
+    static PR: std::sync::OnceLock<Vec<(String, Vec<(u32, u32)>)>> = std::sync::OnceLock::new();
+    let cfg = PR.get_or_init(|| {
+        let mut out = Vec::new();
+        let Ok(v) = std::env::var("POLL_RIPE") else { return out };
+        for grp in v.split(';').filter(|g| !g.is_empty()) {
+            let (m, ls) = grp.split_once(':').unwrap();
+            let mut r = Vec::new();
+            for p in ls.split(',') {
+                let mut it = p.split('-');
+                let a: u32 = it.next().unwrap().trim().parse().unwrap();
+                let b: u32 = it.next().map(|x| x.trim().parse().unwrap()).unwrap_or(a);
+                r.push((a, b));
+            }
+            out.push((m.to_string(), r));
+        }
+        out
+    });
+    if cfg.is_empty() { return false; }
+    let b = st.borrow();
+    let Some(nd) = (unsafe { b.current_executing_node.as_ref() }) else { return false };
+    let ln = nd.file.line_of(nd.word_start) as u32;
+    cfg.iter().any(|(m, rs)| (m == "*" || &*nd.file.name == m.as_str()) && rs.iter().any(|(a, bb)| ln >= *a && ln <= *bb))
+}
+
 fn act_waste_record(st: &StRef, is_main: bool, kind: &'static str, ops: f64) {
     let b = st.borrow();
     let ln = if let Some(nd) = unsafe { b.current_executing_node.as_ref() } {
@@ -10605,6 +10633,7 @@ struct Sim {
     fork_hit_t: f64,
     /// GIVE_AT: not in the game, items added (or removed) right after buying an unlock
     give: Vec<(String, i32, Vec<(usize, f64)>)>,
+    sun_grow: Vec<(i32, f64)>,
     /// --profile: where each drone's time goes (see Prof)
     prof: Option<Box<Prof>>,
     /// --audit: deep efficiency diagnostics (see Audit)
@@ -10694,6 +10723,7 @@ impl Sim {
             fork_hit: false,
             fork_hit_t: 0.0,
             give: Vec::new(),
+            sun_grow: Vec::new(),
             prof: None,
             audit: None,
             cact_prof: std::env::var("CACTUS_PROF").ok().filter(|p| !p.is_empty()).map(|p| Box::new(CactProf::new(seed, Some(p)))),
@@ -10885,6 +10915,15 @@ impl Sim {
         }
     }
 
+    fn rt_stock(&self) -> String {
+        let ks = ["hay", "wood", "carrot", "water", "power", "fertilizer", "weird_substance"];
+        let mut st = String::new();
+        for k in ks.iter() {
+            st.push_str(&format!(" {}", self.items[item_id(k)].floor()));
+        }
+        st
+    }
+
     fn unlock(&mut self, s: &str, level: i32) {
         let text = s.to_lowercase();
         if self.num_unlocked(&text) == level {
@@ -10977,6 +11016,17 @@ impl Sim {
             return false;
         }
         let t_now = dur_seconds(self.current_time);
+        if route_trace_on() {
+            let ks = ["hay", "wood", "carrot", "water", "power", "fertilizer", "weird_substance", "pumpkin", "gold"];
+            let mut c = String::new();
+            let mut st = String::new();
+            for k in ks.iter() {
+                let i = item_id(k);
+                c.push_str(&format!(" {}", cost[i]));
+                st.push_str(&format!(" {}", self.items[i]));
+            }
+            eprintln!("RT {:.3} C {} {} cost{} stock{}", t_now, so.name, self.num_unlocked(so.name) + 1, c, st);
+        }
         if let Some(a) = &mut self.audit {
             for (s, c) in a.unlock_spent.iter_mut().zip(cost.iter()) {
                 *s += *c;
@@ -11670,7 +11720,10 @@ impl Sim {
 
     fn get_grow_time(&mut self, e: &E) -> i64 {
         let f = self.grow_time_factor(e);
-        let g = self.tweak.grow;
+        let mut g = self.tweak.grow;
+        if !self.sun_grow.is_empty() && e.borrow().so.name == "sunflower" {
+            for &(sz, fac) in &self.sun_grow { if sz == self.wy { g *= fac; } }
+        }
         let mut b = e.borrow_mut();
         b.prev_grow_time_factor = f;
         if g != 1.0 {
@@ -13308,7 +13361,7 @@ impl Sim {
                 }
             }
             let w = self.cells[self.idx(x, y)].water_volume;
-            eprintln!("RT {:.3} H ({},{}) {} ripe={} comp={} w={:.2} {}", dur_seconds(self.current_time), x, y, nm, gr as u8, rt_comp as u8, w, got);
+            eprintln!("RT {:.3} H ({},{}) {} ripe={} comp={} w={:.2} {} |{}", dur_seconds(self.current_time), x, y, nm, gr as u8, rt_comp as u8, w, got, self.rt_stock());
         }
         if is_cac {
             if let Some(it) = &items {
@@ -13404,7 +13457,7 @@ impl Sim {
             self.audit_on_plant(di, name, &cost, &e);
         }
         if route_trace_on() && di == 0 {
-            eprintln!("RT {:.3} P ({},{}) {} w={:.2}", dur_seconds(self.current_time), x, y, name, self.cells[self.idx(x, y)].water_volume);
+            eprintln!("RT {:.3} P ({},{}) {} w={:.2} |{}", dur_seconds(self.current_time), x, y, name, self.cells[self.idx(x, y)].water_volume, self.rt_stock());
         }
         self.drones[di].as_mut().unwrap().flight_height = 1;
         Ok(true)
@@ -14099,6 +14152,15 @@ impl Sim {
         // the reads (each as the match below would do it), noted for a recorded loop pass
         let read = pure_read_code(&st.borrow().current_side_effect);
         if let Some((kind, arg)) = read {
+            if kind == 0 && drone_id == 0 && poll_ripe_hit(&st) {
+                if let Some(e) = self.entity_under_drone(drone_id) {
+                    let gr = { let b = e.borrow(); !b.is_grown && matches!(b.class, EC::Growable | EC::Bush | EC::Tree | EC::Sunflower) };
+                    if gr {
+                        self.stop_growing(&e);
+                        self.grow(&e);
+                    }
+                }
+            }
             let v = self.read_now(drone_id, kind, arg);
             let mut b = st.borrow_mut();
             if b.pass_rec {
@@ -14218,10 +14280,20 @@ impl Sim {
                 }
             }
             SE::CanHarvest => {
-                let r = match self.entity_under_drone(drone_id) {
+                let mut r = match self.entity_under_drone(drone_id) {
                     Some(e) => self.harvestable(&e),
                     None => false,
                 };
+                if !r && drone_id == 0 && poll_ripe_hit(&st) {
+                    if let Some(e) = self.entity_under_drone(drone_id) {
+                        let gr = { let b = e.borrow(); matches!(b.class, EC::Growable | EC::Bush | EC::Tree | EC::Sunflower) };
+                        if gr {
+                            self.stop_growing(&e);
+                            self.grow(&e);
+                            r = self.harvestable(&e);
+                        }
+                    }
+                }
                 ret = Some(V::Bool(r));
                 ops = OPERATION_OPS;
             }
@@ -14303,6 +14375,10 @@ impl Sim {
             }
             SE::Till => {
                 self.drone_till(drone_id);
+                if route_trace_on() && drone_id == 0 {
+                    let (tx, ty) = self.dpos(drone_id);
+                    eprintln!("RT {:.3} T ({},{}) |{}", dur_seconds(self.current_time), tx, ty, self.rt_stock());
+                }
                 if self.cact_prof.is_some() {
                     let t = dur_seconds(self.current_time);
                     let dt_act = ACTION_OPS * self.tweak.action_scale() * dur_seconds(self.op_duration);
@@ -14360,6 +14436,9 @@ impl Sim {
                     match item {
                         "water" => {
                             let w = self.cells[self.idx(x, y)].water_volume;
+                            if route_trace_on() && drone_id == 0 {
+                                eprintln!("RT {:.3} W ({},{}) {} w={:.2} |{}", dur_seconds(self.current_time), x, y, num3, w, self.rt_stock());
+                            }
                             if act_waste_on() {
                                 if w + 0.25 * num3 as f64 > 1.0 + 1e-9 {
                                     aw_u = Some("water_over");
@@ -16293,13 +16372,13 @@ fn prof_report(script: &std::path::Path, outs: &[&ProfOut]) {
     }
     let zero = ([0.0; NPC], [0.0; NPC]);
     let non_act = |c: &[f64; NPC]| c[PC_COMPUTE as usize] + c[PC_POLL as usize] + c[PC_WAIT as usize];
-    let mut fo: Vec<(&String, &[f64; NPC])> = fs.iter().map(|(k, (m, _))| (k, m)).filter(|(_, m)| non_act(m) >= 0.5).collect();
+    let mut fo: Vec<(&String, &[f64; NPC])> = fs.iter().map(|(k, (m, _))| (k, m)).filter(|(_, m)| non_act(m) >= std::env::var("OVH_MIN").ok().and_then(|v| v.parse().ok()).unwrap_or(0.5f64)).collect();
     fo.sort_by(|a, b| non_act(b.1).partial_cmp(&non_act(a.1)).unwrap());
     if !fo.is_empty() {
         println!();
         println!("Top main-drone overhead (polling + wait_for + compute) by function (self).");
         println!("  {:<24} {:>8} {:>5}   {:>7} {:>7} {:>7}   {}", "function", "overhead", "", "poll", "wait", "comp", "of self");
-        for (k, m) in fo.iter().take(15) {
+        for (k, m) in fo.iter().take(std::env::var("OVH_ROWS").ok().and_then(|v| v.parse().ok()).unwrap_or(15usize)) {
             let ov = non_act(m);
             let st = sum(m);
             println!(
@@ -19250,6 +19329,15 @@ fn run_once_inner(cfg: &Config, seed: i32) -> R<RunResult> {
         sim.enable_crn(seed);
     }
     sim.give = give_parse(&name);
+    // SUN_GROW=[mod@]size:factor[;...]: diagnostic, sunflower grow time x factor while world size == size
+    if let Ok(g) = std::env::var("SUN_GROW") {
+        for part in g.split(';').filter(|p| !p.is_empty()) {
+            let (m, rest) = match part.split_once('@') { Some((m, r)) => (Some(m), r), None => (None, part) };
+            if m.is_some_and(|m| m != name) { continue; }
+            let (a, b) = rest.split_once(':').unwrap();
+            sim.sun_grow.push((a.parse().unwrap(), b.parse().unwrap()));
+        }
+    }
     if cfg.tweak.speed != 1.0 || cfg.tweak.compute != 1.0 || cfg.tweak.grow != 1.0 || cfg.tweak.power != 1.0 || cfg.tweak.yields || cfg.tweak.costs || cfg.tweak.until.is_some() || cfg.tweak.poly_comp || cfg.tweak.pre_comp || cfg.tweak.full_water || cfg.tweak.free_water || cfg.tweak.water_crop_mask != 0 || cfg.tweak.water_pre || cfg.tweak.water_post || cfg.tweak.free_fert || cfg.tweak.water_rate != 1.0 {
         sim.tweak = cfg.tweak.clone();
         let sf = sim.speed_factor;
