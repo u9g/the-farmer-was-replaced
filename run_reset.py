@@ -2478,37 +2478,37 @@ def e_mj_q0_w():
 	e_mj_t(South)
 	e_mj_c(South)
 def e_mj_q1(nw):
-	e_mj_c(South)
+	if nw:
+		e_mj_t_nw(South)
+	else:
+		e_mj_t(South)
 	e_mj_c(East)
-	e_mj_c(North)
-	e_mj_c(North)
 	if nw:
 		e_mj_t_nw(North)
 	else:
 		e_mj_t(North)
+	e_mj_c(North)
+	e_mj_g(North)
 	e_mj_c(East)
 def e_mj_f1(nw):
-	e_mj_c(South)
-	e_mj_c(South)
 	if nw:
 		e_mj_t_nw(South)
 	else:
 		e_mj_t(South)
+	e_mj_c(South)
+	e_mj_g(South)
 	e_mj_c(East)
 	if nw:
 		e_mj_t_nw(North)
 	else:
 		e_mj_t(North)
-	e_mj_g(North)
+	e_mj_c(North)
 	e_mj_g(North)
 	e_mj_c(East)
-	if nw:
-		e_mj_t_nw(South)
-	else:
-		e_mj_t(South)
 	e_mj_g(South)
+	e_mj_c(South)
 	e_mj_g(South)
-	e_mj_g(East)
+	e_mj_c(East)
 def mixed_job(i, d, need, flags):
 	global PENDING_WOOD_RESERVE
 	global PENDING_CARROT_RESERVE
@@ -2556,7 +2556,7 @@ def mixed_job(i, d, need, flags):
 				global MIXED_JOB_NO_WATER
 				move(East)
 				go_n(0, 0, 6)
-				wk = ((0, 1, North, ENTITY_TREE, 1), (1, 0, North, ENTITY_BUSH, 2), (0, 1, North, ENTITY_TREE, 3), (1, 0, East, ENTITY_BUSH, 4), (0, 1, South, ENTITY_TREE, 5), (1, 0, South, ENTITY_BUSH, 6), (1, 0, South, ENTITY_TREE, 7), (1, 0, East, ENTITY_BUSH, 8), (1, 0, North, ENTITY_TREE, 9), (1, 0, North, ENTITY_BUSH, 10), (0, 1, North, ENTITY_TREE, 11), (1, 0, East, ENTITY_BUSH, 12), (1, 0, South, ENTITY_TREE, 13), (1, 0, South, ENTITY_BUSH, 14), (0, 1, South, ENTITY_TREE, 15), (1, 0, East, ENTITY_BUSH, 16), (0, 1, North, ENTITY_TREE, 17), (0, 0, North, ENTITY_BUSH, 18), (0, 0, North, ENTITY_TREE, 19), (1, 0, East, ENTITY_BUSH, 20), (0, 1, South, ENTITY_TREE, 21), (0, 0, South, ENTITY_BUSH, 22), (0, 0, South, ENTITY_TREE, 23), (0, 0, East, ENTITY_BUSH, 24))
+				wk = ((0, 1, North, ENTITY_TREE, 1), (1, 0, North, ENTITY_BUSH, 2), (0, 1, North, ENTITY_TREE, 3), (1, 0, East, ENTITY_BUSH, 4), (0, 1, South, ENTITY_TREE, 5), (1, 0, South, ENTITY_BUSH, 6), (0, 1, South, ENTITY_TREE, 7), (1, 0, East, ENTITY_BUSH, 8), (0, 1, North, ENTITY_TREE, 9), (1, 0, North, ENTITY_BUSH, 10), (0, 0, North, ENTITY_TREE, 11), (1, 0, East, ENTITY_BUSH, 12), (0, 1, South, ENTITY_TREE, 13), (1, 0, South, ENTITY_BUSH, 14), (0, 0, South, ENTITY_TREE, 15), (1, 0, East, ENTITY_BUSH, 16), (0, 1, North, ENTITY_TREE, 17), (1, 0, North, ENTITY_BUSH, 18), (0, 0, North, ENTITY_TREE, 19), (1, 0, East, ENTITY_BUSH, 20), (0, 0, South, ENTITY_TREE, 21), (1, 0, South, ENTITY_BUSH, 22), (0, 0, South, ENTITY_TREE, 23), (1, 0, East, ENTITY_BUSH, 24))
 				f1d = num_unlocked(Unlocks.Fertilizer) >= 1
 				MIXED_ALL_CARROT_TILES_TILLED = False
 				MIXED_JOB_LAP1 = not POWER_MINI_6X6_DONE
@@ -2605,24 +2605,24 @@ def mixed_job(i, d, need, flags):
 						e_mj_l1c(East)
 						e_mj_l1t(South)
 						e_mj_l1c(South)
-						e_mj_l1c(South)
-						e_mj_l1c(East)
-						e_mj_l1c(North)
-						e_mj_l1c(North)
-						e_mj_l1t(North)
-						e_mj_l1c(East)
-						e_mj_l1c(South)
-						e_mj_l1c(South)
 						e_mj_l1t(South)
 						e_mj_l1c(East)
 						e_mj_l1t(North)
-						e_mj_g(North)
+						e_mj_l1c(North)
 						e_mj_g(North)
 						e_mj_l1c(East)
 						e_mj_l1t(South)
+						e_mj_l1c(South)
 						e_mj_g(South)
+						e_mj_l1c(East)
+						e_mj_l1t(North)
+						e_mj_l1c(North)
+						e_mj_g(North)
+						e_mj_l1c(East)
 						e_mj_g(South)
-						e_mj_g(East)
+						e_mj_l1c(South)
+						e_mj_g(South)
+						e_mj_l1c(East)
 						MIXED_JOB_LAP1 = False
 						if MIXED_JOB_ALL_CARROT:
 							MIXED_ALL_CARROT_TILES_TILLED = True
