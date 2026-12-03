@@ -7603,6 +7603,8 @@ enum AcRule {
     Fn(String, bool, u8, f64),      // (pattern, prefix_wildcard, kind_mask, factor)
     Lines(usize, usize, u8, f64),   // (start, end, kind_mask, factor)
     Idiom(u8, f64),                 // (idiom bit, factor): action classes by game state, see ac_idiom_bit
+    FnIdiom(String, bool, u8, f64),
+    LinesIdiom(usize, usize, u8, f64),
 }
 /// ACT_COST idiom classes (`idiom:<name>:<factor>`): reroll (unripe harvest < 0.1 s after planting),
 /// zero (unripe harvest >= 0.1 s), upass / rpass / tpass (a move off a cell the drone did not
@@ -7652,6 +7654,22 @@ fn ac_init() {
                 None => (None, part0),
             };
             AC_RMODS.with(|v| v.borrow_mut().push(rmod));
+            if part.starts_with("lines:") && part.contains(":idiom:") {
+                let f: Vec<&str> = part.split(':').collect();
+                let bit = ac_idiom_bit(f[3]).unwrap();
+                let fac: f64 = f[4].parse().unwrap();
+                let (a, b) = f[1].split_once('-').unwrap_or((f[1], f[1]));
+                v.push(AcRule::LinesIdiom(a.parse().unwrap(), b.parse().unwrap(), bit, fac));
+                continue;
+            }
+            if part.starts_with("fn:") && part.contains(":idiom:") {
+                let f: Vec<&str> = part.split(':').collect();
+                let bit = ac_idiom_bit(f[3]).unwrap();
+                let fac: f64 = f[4].parse().unwrap();
+                let (pat, wild) = match f[1].strip_suffix('*') { Some(p) => (p.to_string(), true), None => (f[1].to_string(), false) };
+                v.push(AcRule::FnIdiom(pat, wild, bit, fac));
+                continue;
+            }
             if let Some(rest) = part.strip_prefix("idiom:") {
                 let (nm, fac) = rest.split_once(':').unwrap_or((rest, "0.005"));
                 let bit = ac_idiom_bit(nm).unwrap_or_else(|| {
@@ -7735,6 +7753,21 @@ fn ac_scaled(s: &PState, act_kind: u8, idiom: u8, ops: f64) -> f64 {
             AcRule::Idiom(ib, fac) => {
                 if idiom != 0 && *ib == idiom {
                     return (ops * fac).round().max(1.0);
+                }
+            }
+            AcRule::LinesIdiom(a, b, ib, fac) => {
+                if idiom != 0 && *ib == idiom && line >= *a && line <= *b {
+                    return (ops * fac).round().max(1.0);
+                }
+            }
+            AcRule::FnIdiom(pat, wild, ib, fac) => {
+                if idiom != 0 && *ib == idiom {
+                    if let Some(fnm) = &fname {
+                        let ok = if *wild { fnm.starts_with(pat.as_str()) } else { &**fnm == pat.as_str() };
+                        if ok {
+                            return (ops * fac).round().max(1.0);
+                        }
+                    }
                 }
             }
             AcRule::Fn(pat, wild, mask, fac) => {
