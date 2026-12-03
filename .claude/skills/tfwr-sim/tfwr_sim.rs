@@ -13493,32 +13493,27 @@ impl Sim {
         let n = (y * y) as usize;
         // array[i].x is the size of the largest full square whose low-left corner is cell i
         let mut array = vec![0i32; n];
-        for i in 0..n {
-            if self.pumpkins.contains_key(&((i as i32) % y, (i as i32) / y)) {
-                array[i] = 1;
+        for &(px, py) in self.pumpkins.keys() {
+            if px >= 0 && px < y && py >= 0 && py < y {
+                array[(px + y * py) as usize] = 1;
             }
         }
-        let mut flag = true;
+        // The game grows every square one size per sweep until a sweep changes nothing; that
+        // ends with each cell at 1 + the smallest of its three upper/right neighbours (a pumpkin
+        // off the last row and column), the size of its largest square, and `num` at the largest
+        // of those (at least 1): computed here in one sweep from the top right.
         let mut num = 1;
-        while flag {
-            num += 1;
-            flag = false;
-            for j in 0..n {
-                let num2 = j as i32 % y;
-                let num3 = j as i32 / y;
-                if num2 + 1 < y && num3 + 1 < y {
-                    let a = array[j];
-                    let b = array[(num2 + 1 + y * num3) as usize];
-                    let c = array[(num2 + y * (num3 + 1)) as usize];
-                    let d = array[(num2 + 1 + y * (num3 + 1)) as usize];
-                    if a == num - 1 && b == num - 1 && c == num - 1 && d == num - 1 {
-                        array[j] = num;
-                        flag = true;
-                    }
+        let yu = y as usize;
+        for r in (0..yu.saturating_sub(1)).rev() {
+            for c in (0..yu - 1).rev() {
+                let j = c + yu * r;
+                if array[j] != 0 {
+                    let m = array[j + 1].min(array[j + yu]).min(array[j + yu + 1]);
+                    array[j] = m + 1;
+                    num = num.max(m + 1);
                 }
             }
         }
-        num -= 1;
         let rect = self.largest_square(&array, y, num, pos);
         let positions = rect.positions();
         let first = self.pumpkins[&positions[0]].clone();
@@ -13532,11 +13527,16 @@ impl Sim {
 
     fn largest_square(&self, dp: &[i32], n: i32, mut square_size: i32, pos: (i32, i32)) -> RectInt {
         while square_size > 1 {
-            for i in 0..dp.len() {
-                let r = RectInt { x: i as i32 % n, y: i as i32 / n, w: square_size - 1, h: square_size - 1 };
-                let in_rect = pos.0 >= r.x && pos.1 >= r.y && pos.0 <= r.x_max() && pos.1 <= r.y_max();
-                if dp[i] >= square_size && in_rect && !self.has_overlaps(&r) {
-                    return r;
+            // (only the corners whose square holds pos, in the same order)
+            let (x0, x1) = ((pos.0 - square_size + 1).max(0), pos.0.min(n - 1));
+            let (y0, y1) = ((pos.1 - square_size + 1).max(0), pos.1.min(n - 1));
+            for ry in y0..=y1 {
+                for rx in x0..=x1 {
+                    let i = (rx + n * ry) as usize;
+                    let r = RectInt { x: rx, y: ry, w: square_size - 1, h: square_size - 1 };
+                    if dp[i] >= square_size && !self.has_overlaps(&r) {
+                        return r;
+                    }
                 }
             }
             square_size -= 1;
