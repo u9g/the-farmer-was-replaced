@@ -294,8 +294,8 @@ mod stacks {
 
 /// Small-block allocator: the interpreter makes millions of short-lived allocations per run (one
 /// boxed coroutine per node it evaluates), and the Windows heap spends about half of all run time
-/// on them. Blocks up to 8 KiB come from per-thread free lists of size classes, carved from 256 KiB
-/// chunks that are never handed back; anything bigger goes to the system allocator.
+/// on them. Blocks up to 8 KiB come from per-thread free lists of size classes, carved from 4 MiB
+/// regions that are never handed back; anything bigger goes to the system allocator.
 /// A block freed on another thread joins that thread's list, which is fine: memory is memory.
 mod pool {
     use std::alloc::{GlobalAlloc, Layout, System};
@@ -304,12 +304,14 @@ mod pool {
     // several hundred bytes to a few KiB).
     const CLASSES: usize = 62;
     const MAX: usize = 8192;
-    const CHUNK: usize = 256 * 1024;
     struct Lists {
         free: [*mut u8; CLASSES],
+        /// the part of the current region no block has been carved from yet
+        cur: *mut u8,
+        end: *mut u8,
     }
     thread_local! {
-        static LISTS: UnsafeCell<Lists> = const { UnsafeCell::new(Lists { free: [std::ptr::null_mut(); CLASSES] }) };
+        static LISTS: UnsafeCell<Lists> = const { UnsafeCell::new(Lists { free: [std::ptr::null_mut(); CLASSES], cur: std::ptr::null_mut(), end: std::ptr::null_mut() }) };
     }
     pub struct Pool;
     #[inline(always)]
@@ -323,19 +325,46 @@ mod pool {
             Some(30 + ((n - 1) >> 8))
         }
     }
+    /// Blocks are carved one at a time, as they are first needed, from regions that every size
+    /// class shares, so a page is touched only once a block on it is used (carving a whole chunk
+    /// per class touched megabytes for classes that hold a handful of blocks). On Linux a region
+    /// is 2 MiB-aligned and asks for transparent huge pages: a worker thread's first run (its
+    /// syntax trees, compiled code, the farm) faults in ~100 MB, one 4 KiB page at a time before.
     #[cold]
-    unsafe fn refill(lists: &mut Lists, c: usize) {
+    unsafe fn refill(lists: &mut Lists, c: usize) -> *mut u8 {
         let size = if c < 32 { (c + 1) * 16 } else { (c - 29) << 8 };
-        let chunk = System.alloc(Layout::from_size_align_unchecked(CHUNK, 16));
-        if chunk.is_null() {
-            return;
+        if (lists.end as usize) - (lists.cur as usize) < size {
+            let r = region();
+            if r.is_null() {
+                return r;
+            }
+            lists.cur = r;
+            lists.end = r.add(REGION);
         }
-        let n = CHUNK / size;
-        for i in (0..n).rev() {
-            let p = chunk.add(i * size);
-            *(p as *mut *mut u8) = lists.free[c];
-            lists.free[c] = p;
+        let p = lists.cur;
+        lists.cur = p.add(size);
+        p
+    }
+    const REGION: usize = 4 << 20;
+    #[cfg(target_os = "linux")]
+    unsafe fn region() -> *mut u8 {
+        extern "C" {
+            fn mmap(addr: *mut u8, len: usize, prot: i32, flags: i32, fd: i32, off: i64) -> *mut u8;
+            fn madvise(addr: *mut u8, len: usize, advice: i32) -> i32;
         }
+        const HUGE: usize = 2 << 20;
+        // PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS; never unmapped (nor were chunks)
+        let m = mmap(std::ptr::null_mut(), REGION + HUGE, 3, 0x22, -1, 0);
+        if m as isize == -1 {
+            return std::ptr::null_mut();
+        }
+        let p = ((m as usize + HUGE - 1) & !(HUGE - 1)) as *mut u8;
+        madvise(p, REGION, 14); // MADV_HUGEPAGE
+        p
+    }
+    #[cfg(not(target_os = "linux"))]
+    unsafe fn region() -> *mut u8 {
+        System.alloc(Layout::from_size_align_unchecked(REGION, 16))
     }
     unsafe impl GlobalAlloc for Pool {
         #[inline(always)]
@@ -345,10 +374,7 @@ mod pool {
                     .try_with(|cell| {
                         let lists = &mut *cell.get();
                         if lists.free[c].is_null() {
-                            refill(lists, c);
-                            if lists.free[c].is_null() {
-                                return std::ptr::null_mut();
-                            }
+                            return refill(lists, c);
                         }
                         let p = lists.free[c];
                         lists.free[c] = *(p as *mut *mut u8);
