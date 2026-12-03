@@ -3766,6 +3766,7 @@ thread_local! {
 /// A variant path `file.py@NAME=value@NAME2=value` reads file.py with those top-level
 /// assignments' values replaced (see split_variant / apply_defines).
 fn read_source(path: &std::path::Path) -> Option<Rc<String>> {
+    run_cache::note_dep(path);
     if let Some(c) = SOURCES.with(|s| s.borrow().get(path).cloned()) {
         return c;
     }
@@ -5090,6 +5091,7 @@ fn exec(node: &Rc<Node>, st: &StRef, depth: i32) -> Ev {
                         let cached = st.borrow().module_cache.contains_key(name);
                         if !cached {
                             let path = st.borrow().sh.dir.join(format!("{}.py", name));
+                            run_cache::note_dep(&path);
                             let code = match std::fs::read_to_string(&path) {
                                 Ok(c) => c,
                                 Err(_) => return Err(Ctrl::Err("error_module_not_found".into())),
@@ -15781,7 +15783,7 @@ impl Sim {
 
 /// --tweak: changes to the game's rules, to measure what an improvement would be worth before
 /// working on it. Tweak::none() changes nothing (every factor is exactly 1).
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 struct Tweak {
     /// every tick this many times faster (actions and interpreter alike)
     speed: f64,
@@ -20189,13 +20191,440 @@ thread_local! {
 }
 
 fn run_once(cfg: &Config, seed: i32) -> R<RunResult> {
+    let key = run_cache::key(cfg, seed);
+    if let Some(k) = key {
+        if let Some(r) = run_cache::load(cfg, k) {
+            return Ok(r);
+        }
+        run_cache::DEPS.with(|d| *d.borrow_mut() = Some(Vec::new()));
+    }
     let r = run_once_inner(cfg, seed);
+    if let Some(k) = key {
+        let deps = run_cache::DEPS.with(|d| d.borrow_mut().take()).unwrap_or_default();
+        if let Ok(r) = &r {
+            run_cache::store(cfg, k, &deps, r);
+        }
+    }
     cov_harvest();
     tick_harvest();
     act_waste_harvest();
     rf_harvest_run();
     tr_harvest_run();
     r
+}
+
+/// Run cache: a finished run's result, by everything that decides it (this simulator's own source,
+/// the config, the seed, the text of every script file the run read), so a script that has not
+/// changed since an earlier command (the base of an A/B comparison, re-run for every candidate) is
+/// not simulated again. Shared by every command on the machine under $TFWR_RUN_CACHE_DIR (default
+/// ~/.cache/tfwr_sim_runs). Runs with --profile/--audit, COVERAGE/TICK_TSV, live echo, or any
+/// environment variable this file reads set are never cached. TFWR_RUN_CACHE=0 turns it off.
+mod run_cache {
+    use super::*;
+    use std::hash::Hasher;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    static SIM_SOURCE: &[u8] = include_bytes!(file!());
+    pub static HITS: AtomicUsize = AtomicUsize::new(0);
+    pub static LOOKUPS: AtomicUsize = AtomicUsize::new(0);
+    const MAGIC: &[u8] = b"TFWRRC3\n";
+
+    thread_local! {
+        /// the script files (as read_source was asked for them) the run under way has read
+        pub static DEPS: RefCell<Option<Vec<std::path::PathBuf>>> = const { RefCell::new(None) };
+    }
+
+    pub fn note_dep(path: &std::path::Path) {
+        DEPS.with(|d| {
+            if let Some(v) = d.borrow_mut().as_mut() {
+                if !v.iter().any(|p| p == path) {
+                    v.push(path.to_path_buf());
+                }
+            }
+        });
+    }
+
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    pub struct Key(u64, u64);
+
+    struct H(std::hash::DefaultHasher, std::hash::DefaultHasher);
+    impl H {
+        fn new() -> H {
+            let mut b = std::hash::DefaultHasher::new();
+            b.write_u64(0x9e37_79b9_7f4a_7c15);
+            H(std::hash::DefaultHasher::new(), b)
+        }
+        fn bytes(&mut self, x: &[u8]) {
+            self.0.write_usize(x.len());
+            self.0.write(x);
+            self.1.write_usize(x.len());
+            self.1.write(x);
+        }
+        fn u64(&mut self, x: u64) {
+            self.bytes(&x.to_le_bytes());
+        }
+        fn str(&mut self, x: &str) {
+            self.bytes(x.as_bytes());
+        }
+        fn done(&self) -> Key {
+            Key(self.0.finish(), self.1.finish())
+        }
+    }
+
+    fn hash_bytes(x: &[u8]) -> Key {
+        let mut h = H::new();
+        h.bytes(x);
+        h.done()
+    }
+
+    struct Global {
+        on: bool,
+        dir: std::path::PathBuf,
+        source: Key,
+    }
+
+    fn global() -> &'static Global {
+        static G: std::sync::OnceLock<Global> = std::sync::OnceLock::new();
+        G.get_or_init(|| {
+            let mut on = std::env::var("TFWR_RUN_CACHE").map_or(true, |v| v != "0" && !v.is_empty());
+            // any variable this simulator reads (diagnostics, ceilings): its side output or effect
+            // is not in the cached result, so such commands simulate every run
+            let src = String::from_utf8_lossy(SIM_SOURCE);
+            for pat in ["env::var(\"", "env::var_os(\""] {
+                for (i, _) in src.match_indices(pat) {
+                    let rest = &src[i + pat.len()..];
+                    if let Some(end) = rest.find('"') {
+                        let name = &rest[..end];
+                        if !name.is_empty() && !["TFWR_RUN_CACHE", "TFWR_RUN_CACHE_DIR", "HOME", "USERPROFILE"].contains(&name) && std::env::var_os(name).map_or(false, |v| !v.is_empty()) {
+                            on = false;
+                        }
+                    }
+                }
+            }
+            let dir = match std::env::var_os("TFWR_RUN_CACHE_DIR") {
+                Some(d) if !d.is_empty() => std::path::PathBuf::from(d),
+                _ => {
+                    let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"));
+                    match home {
+                        Some(h) => std::path::PathBuf::from(h).join(".cache").join("tfwr_sim_runs"),
+                        None => {
+                            on = false;
+                            std::path::PathBuf::new()
+                        }
+                    }
+                }
+            };
+            if on && std::fs::create_dir_all(&dir).is_err() {
+                on = false;
+            }
+            if on {
+                extern "C" {
+                    fn atexit(cb: extern "C" fn()) -> i32;
+                }
+                extern "C" fn summary() {
+                    let h = HITS.load(Ordering::Relaxed);
+                    if h > 0 {
+                        eprintln!("note: {} of {} runs came from the run cache (identical sim source, scripts, config and seed); TFWR_RUN_CACHE=0 simulates them all", h, LOOKUPS.load(Ordering::Relaxed));
+                    }
+                }
+                unsafe {
+                    atexit(summary);
+                }
+            }
+            Global { on, dir, source: hash_bytes(SIM_SOURCE) }
+        })
+    }
+
+    fn variant_name(p: &std::path::Path) -> String {
+        let (real, defines) = split_variant(p);
+        let mut s = real.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        for (k, v) in defines {
+            s.push('@');
+            s.push_str(&k);
+            s.push('=');
+            s.push_str(&v);
+        }
+        s
+    }
+
+    fn parent_of(p: &std::path::Path) -> std::path::PathBuf {
+        split_variant(p).0.parent().map(|p| p.to_path_buf()).unwrap_or_default()
+    }
+
+    pub fn key(cfg: &Config, seed: i32) -> Option<Key> {
+        let g = global();
+        if !g.on || cfg.profile || cfg.audit || cfg.echo == Echo::Live {
+            return None;
+        }
+        if COV_ON.load(Ordering::Relaxed) || TICK_ON.load(Ordering::Relaxed) {
+            return None;
+        }
+        let mut h = H::new();
+        h.u64(g.source.0);
+        h.u64(g.source.1);
+        h.u64(seed as i64 as u64);
+        h.str(&variant_name(&cfg.script));
+        h.str(cfg.item.as_deref().unwrap_or("\u{0}"));
+        h.u64(cfg.unlocks.len() as u64);
+        for u in &cfg.unlocks {
+            h.str(u);
+        }
+        h.u64(cfg.items.len() as u64);
+        for x in &cfg.items {
+            h.u64(x.to_bits());
+        }
+        h.u64(cfg.world_size.map_or(u64::MAX, |x| x as u64));
+        h.u64(cfg.max_drones.map_or(u64::MAX, |x| x as u64));
+        h.u64(cfg.fps.to_bits());
+        h.u64(match cfg.echo {
+            Echo::Live => 0,
+            Echo::Buffered => 1,
+            Echo::Off => 2,
+        });
+        h.str(cfg.leaderboard.map_or("\u{0}", |l| l.name));
+        h.str(&format!("{:?}", cfg.tweak));
+        match &cfg.fork {
+            Some((b, u, l)) => {
+                h.str(&variant_name(b));
+                h.str(u);
+                h.u64(*l as u64);
+                h.u64((parent_of(b) == parent_of(&cfg.script)) as u64);
+            }
+            None => h.str("\u{0}"),
+        }
+        Some(h.done())
+    }
+
+    /// a dependency as stored: relative to the script's folder (S), the fork base's folder (F) or
+    /// absolute (A), so the same files in another folder (another session's copy) match too
+    fn dep_name(cfg: &Config, p: &std::path::Path) -> String {
+        let parent = parent_of(p);
+        let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        if parent == parent_of(&cfg.script) {
+            format!("S{}", name)
+        } else if cfg.fork.as_ref().map_or(false, |(b, _, _)| parent == parent_of(b)) {
+            format!("F{}", name)
+        } else {
+            format!("A{}", p.to_string_lossy())
+        }
+    }
+
+    fn dep_path(cfg: &Config, name: &str) -> Option<std::path::PathBuf> {
+        let rest = name.get(1..)?;
+        match name.as_bytes()[0] {
+            b'S' => Some(parent_of(&cfg.script).join(rest)),
+            b'F' => Some(parent_of(&cfg.fork.as_ref()?.0).join(rest)),
+            b'A' => Some(std::path::PathBuf::from(rest)),
+            _ => None,
+        }
+    }
+
+    fn dep_hash(p: &std::path::Path) -> Key {
+        match read_source(p) {
+            Some(t) => hash_bytes(t.as_bytes()),
+            None => Key(0, 0),
+        }
+    }
+
+    fn file_of(k: Key) -> std::path::PathBuf {
+        global().dir.join(format!("{:016x}{:016x}", k.0, k.1))
+    }
+
+    struct W(Vec<u8>);
+    impl W {
+        fn u64(&mut self, x: u64) {
+            self.0.extend_from_slice(&x.to_le_bytes());
+        }
+        fn f64(&mut self, x: f64) {
+            self.u64(x.to_bits());
+        }
+        fn str(&mut self, x: &str) {
+            self.u64(x.len() as u64);
+            self.0.extend_from_slice(x.as_bytes());
+        }
+        /// length, then (index, value) for the non-zero entries only (harvests touch one or two)
+        fn items(&mut self, x: &Items) {
+            self.u32(x.len() as u32);
+            self.u32(x.iter().filter(|v| v.to_bits() != 0).count() as u32);
+            for (i, v) in x.iter().enumerate() {
+                if v.to_bits() != 0 {
+                    self.u32(i as u32);
+                    self.f64(*v);
+                }
+            }
+        }
+        fn u32(&mut self, x: u32) {
+            self.0.extend_from_slice(&x.to_le_bytes());
+        }
+    }
+    struct Rd<'a>(&'a [u8]);
+    impl<'a> Rd<'a> {
+        fn u64(&mut self) -> Option<u64> {
+            let (a, b) = self.0.split_at_checked(8)?;
+            self.0 = b;
+            Some(u64::from_le_bytes(a.try_into().ok()?))
+        }
+        fn f64(&mut self) -> Option<f64> {
+            Some(f64::from_bits(self.u64()?))
+        }
+        fn len(&mut self) -> Option<usize> {
+            let n = self.u64()? as usize;
+            if n > self.0.len() {
+                return None;
+            }
+            Some(n)
+        }
+        fn str(&mut self) -> Option<String> {
+            let n = self.len()?;
+            let (a, b) = self.0.split_at_checked(n)?;
+            self.0 = b;
+            String::from_utf8(a.to_vec()).ok()
+        }
+        fn u32(&mut self) -> Option<u32> {
+            let (a, b) = self.0.split_at_checked(4)?;
+            self.0 = b;
+            Some(u32::from_le_bytes(a.try_into().ok()?))
+        }
+        fn items(&mut self) -> Option<Items> {
+            let n = self.u32()? as usize;
+            let nz = self.u32()? as usize;
+            if n > 4096 || nz > n {
+                return None;
+            }
+            let mut x = vec![0.0; n];
+            for _ in 0..nz {
+                let i = self.u32()? as usize;
+                *x.get_mut(i)? = self.f64()?;
+            }
+            Some(x)
+        }
+    }
+
+    pub fn store(cfg: &Config, k: Key, deps: &[std::path::PathBuf], r: &RunResult) {
+        if r.error.is_some() || r.prof.is_some() || r.audit.is_some() || r.cactus_lb.is_some() {
+            return;
+        }
+        let mut w = W(MAGIC.to_vec());
+        w.u64(k.0);
+        w.u64(k.1);
+        w.u64(deps.len() as u64);
+        for d in deps {
+            w.str(&dep_name(cfg, d));
+            let h = dep_hash(d);
+            w.u64(h.0);
+            w.u64(h.1);
+        }
+        w.f64(r.elapsed);
+        w.items(&r.start_items);
+        w.items(&r.end_items);
+        w.u64(r.collected.len() as u64);
+        for (t, it) in &r.collected {
+            w.u64(*t as u64);
+            w.items(it);
+        }
+        w.u64(r.finished as u64);
+        w.u64(r.warnings.len() as u64);
+        for (s, n) in &r.warnings {
+            w.str(s);
+            w.u64(*n);
+        }
+        w.u64(r.output.len() as u64);
+        for s in &r.output {
+            w.str(s);
+        }
+        w.items(&r.stat_best);
+        w.u64(r.world.0 as i64 as u64);
+        w.u64(r.world.1 as i64 as u64);
+        w.u64(r.max_drones as i64 as u64);
+        w.f64(r.ticks_per_second);
+        w.u64(r.lb_success as u64);
+        match r.goal_at {
+            Some(t) => {
+                w.u64(1);
+                w.f64(t);
+            }
+            None => w.u64(0),
+        }
+        w.0.extend_from_slice(b"END");
+        let path = file_of(k);
+        let tmp = path.with_extension(format!("tmp{}_{:?}", std::process::id(), std::thread::current().id()).replace(|c: char| !c.is_ascii_alphanumeric(), "_"));
+        if std::fs::write(&tmp, &w.0).is_ok() && std::fs::rename(&tmp, &path).is_err() {
+            let _ = std::fs::remove_file(&tmp);
+        }
+        // now and then, forget entries nobody has used for three days
+        if k.0 % 512 == 0 {
+            if let Ok(rd) = std::fs::read_dir(&global().dir) {
+                let old = std::time::SystemTime::now() - std::time::Duration::from_secs(3 * 86400);
+                for e in rd.flatten() {
+                    if e.metadata().ok().and_then(|m| m.modified().ok()).map_or(false, |t| t < old) {
+                        let _ = std::fs::remove_file(e.path());
+                    }
+                }
+            }
+        }
+    }
+
+    pub fn load(cfg: &Config, k: Key) -> Option<RunResult> {
+        LOOKUPS.fetch_add(1, Ordering::Relaxed);
+        let path = file_of(k);
+        let data = std::fs::read(&path).ok()?;
+        let r = parse(cfg, k, &data)?;
+        HITS.fetch_add(1, Ordering::Relaxed);
+        // mark it used (for the three-day sweep)
+        if let Ok(f) = std::fs::File::options().append(true).open(&path) {
+            let _ = f.set_modified(std::time::SystemTime::now());
+        }
+        Some(r)
+    }
+
+    fn parse(cfg: &Config, k: Key, data: &[u8]) -> Option<RunResult> {
+        let rest = data.strip_prefix(MAGIC)?.strip_suffix(b"END")?;
+        let mut r = Rd(rest);
+        if (r.u64()?, r.u64()?) != (k.0, k.1) {
+            return None;
+        }
+        let ndeps = r.len()?;
+        for _ in 0..ndeps {
+            let name = r.str()?;
+            let want = Key(r.u64()?, r.u64()?);
+            let p = dep_path(cfg, &name)?;
+            if dep_hash(&p) != want {
+                return None;
+            }
+        }
+        let elapsed = r.f64()?;
+        let start_items = r.items()?;
+        let end_items = r.items()?;
+        let n = r.len()?;
+        let mut collected = Vec::with_capacity(n);
+        for _ in 0..n {
+            collected.push((r.u64()? as i64, r.items()?));
+        }
+        let finished = r.u64()? != 0;
+        let n = r.len()?;
+        let mut warnings = Vec::with_capacity(n);
+        for _ in 0..n {
+            warnings.push((r.str()?, r.u64()?));
+        }
+        let n = r.len()?;
+        let mut output = Vec::with_capacity(n);
+        for _ in 0..n {
+            output.push(r.str()?);
+        }
+        let stat_best = r.items()?;
+        let world = (r.u64()? as i64 as i32, r.u64()? as i64 as i32);
+        let max_drones = r.u64()? as i64 as i32;
+        let ticks_per_second = r.f64()?;
+        let lb_success = r.u64()? != 0;
+        let goal_at = match r.u64()? {
+            0 => None,
+            _ => Some(r.f64()?),
+        };
+        if !r.0.is_empty() {
+            return None;
+        }
+        Some(RunResult { elapsed, start_items, end_items, collected, finished, error: None, warnings, output, stat_best, world, max_drones, ticks_per_second, lb_success, goal_at, prof: None, audit: None, cactus_lb: None })
+    }
 }
 
 fn run_once_inner(cfg: &Config, seed: i32) -> R<RunResult> {
