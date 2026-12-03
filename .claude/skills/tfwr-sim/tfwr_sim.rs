@@ -4494,9 +4494,27 @@ fn set_static(st: &StRef, b: bool) {
     stm(st).module_state.is_expression_static = b;
 }
 
+/// Set (with the flag itself) whenever COMPUTE_FN, COMPUTE_LINES, TICK_TSV or CRIT_TICK_TSV is on:
+/// only then does check_inc do more than add the ops (cfn_scale stays 1 without COMPUTE_FN).
+static CHARGE_SLOW: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+fn set_charge_slow() {
+    CHARGE_SLOW.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
 /// Node.CheckIncrementOpCount
 #[inline]
 fn check_inc(st: &StRef, ops: f64) -> bool {
+    if CHARGE_SLOW.load(std::sync::atomic::Ordering::Relaxed) {
+        return check_inc_slow(st, ops);
+    }
+    let s = stm(st);
+    (*s.op()) += ops;
+    (*s.op()) >= s.h().target_op_count || s.has_side_effect()
+}
+
+/// check_inc with a what-if scale or a tick log on
+#[inline(never)]
+fn check_inc_slow(st: &StRef, ops: f64) -> bool {
     let s = stm(st);
     let ops = if cln_on() {
         cln_scaled(s, ops)
@@ -7833,6 +7851,7 @@ fn cfn_init() {
     if !v.is_empty() {
         eprintln!("COMPUTE_FN what-if: {:?}", v);
         CFN_ON.store(true, std::sync::atomic::Ordering::Relaxed);
+        set_charge_slow();
     }
     let _ = CFN.set(v);
     let _ = CFN_MOD.set(std::env::var("COMPUTE_FN_MODULE").ok().filter(|m| !m.is_empty()));
@@ -7912,6 +7931,7 @@ fn cln_init() {
     if !v.is_empty() {
         eprintln!("COMPUTE_LINES what-if: {:?}", v);
         CLN_ON.store(true, std::sync::atomic::Ordering::Relaxed);
+        set_charge_slow();
     }
     let _ = CLN.set(v);
 }
@@ -8359,14 +8379,17 @@ fn vm_loop(st: &StRef, vm: &mut Vm) -> Res {
                     vm.stack.push(V::Bool(is_static));
             }};
         }
+        let cov = code.cov.as_ref();
         loop {
-            let op = ops[pc];
-            if let Some(c) = &code.cov {
+            // matched in place (the code never changes while it runs): no copy of the
+            // instruction to the stack before the dispatch
+            let op: &Op = &ops[pc];
+            if let Some(c) = cov {
                 let x = &c.counts[pc];
                 x.set(x.get() + 1);
             }
             pc += 1;
-            match op {
+            match *op {
                 Op::Eb(n, d) => eb!(n, d),
                 Op::SetNode(n) => stm(st).current_executing_node = n,
                 Op::Load(n, d) => {
@@ -22698,12 +22721,14 @@ fn main() {
     if let Ok(p) = std::env::var("TICK_TSV") {
         if !p.is_empty() {
             TICK_ON.store(true, std::sync::atomic::Ordering::Relaxed);
+            set_charge_slow();
             *TICK_AGG.lock().unwrap() = Some(TickAgg { path: p, ..Default::default() });
         }
     }
     if let Ok(p) = std::env::var("CRIT_TICK_TSV") {
         if !p.is_empty() {
             CRIT_TICK_ON.store(true, std::sync::atomic::Ordering::Relaxed);
+            set_charge_slow();
             *CRIT_TICK_AGG.lock().unwrap() = Some(CritTickAgg { path: p, ..Default::default() });
         }
     }
