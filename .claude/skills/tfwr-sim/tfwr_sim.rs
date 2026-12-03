@@ -5906,6 +5906,403 @@ fn act_waste_print() {
     }
 }
 
+
+// RES_FLOW=1: single-drone-era resource-flow diagnostic (main drone, until Megafarm 1).
+// Per unlock stretch: main-drone action seconds attributed to the items they produced (moves,
+// plants, pours and the harvest at a cell are charged to that cell's next harvest), transit moves,
+// each cost item's slack at the buy (how long the stock had covered the cost; 0 = last item),
+// and FIFO aging of every produced unit until it is spent (seed or unlock), so actions spent on
+// units that sit unused for several unlocks show up as `late_s`. Zero overhead and byte-identical
+// output when unset.
+static RF_ON: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+#[inline(always)]
+fn rf_on() -> bool {
+    RF_ON.load(std::sync::atomic::Ordering::Relaxed)
+}
+const RF_NI: usize = 20;
+const RF_NB: usize = 7; // consumption buckets: seed same stretch, buy ending it, lag1, lag2, lag3-5, lag>=6, never
+#[derive(Default, Clone)]
+struct RfStretch {
+    n: f64,
+    t_start: f64,
+    t_end: f64,
+    act_s: [f64; 10],
+    act_n: [f64; 10],
+    transit_s: f64,
+    prod: [f64; RF_NI],
+    attr_s: [f64; RF_NI],
+    harv: [f64; RF_NI],
+    slack: [f64; RF_NI],
+    slack_n: [f64; RF_NI],
+    last: [f64; RF_NI],
+    // FIFO of units produced in this stretch: units per bucket, act-seconds per bucket, idle unit-seconds
+    cons_u: [[f64; RF_NB]; RF_NI],
+    cons_s: [[f64; RF_NB]; RF_NI],
+    idle: [f64; RF_NI],
+    stock_end: [f64; RF_NI],
+}
+struct RfRun {
+    over: bool,
+    si: usize,
+    labels: Vec<String>,
+    st: Vec<RfStretch>,
+    t0: f64,
+    cell_pend: HashMap<(i32, i32), f64>,
+    pend_move: Option<(f64, (i32, i32))>,
+    fifo: Vec<std::collections::VecDeque<(f64, f64, usize, f64)>>,
+    hist: Vec<Vec<(f64, f64)>>,
+    in_buy: bool,
+    cells: HashMap<(usize, i32, i32, &'static str), [f64; 4]>,
+}
+impl RfRun {
+    fn new() -> Self {
+        RfRun {
+            over: false,
+            si: 0,
+            labels: vec![],
+            st: vec![RfStretch::default()],
+            t0: 0.0,
+            cell_pend: HashMap::new(),
+            pend_move: None,
+            fifo: (0..RF_NI).map(|_| std::collections::VecDeque::new()).collect(),
+            hist: vec![Vec::new(); RF_NI],
+            in_buy: false,
+            cells: HashMap::new(),
+        }
+    }
+}
+thread_local! {
+    static RF_RUN: RefCell<Option<RfRun>> = RefCell::new(None);
+}
+#[derive(Default)]
+struct RfAgg {
+    runs: u64,
+    st: HashMap<String, RfStretch>,
+    cells: HashMap<(String, i32, i32, &'static str), [f64; 4]>,
+}
+static RF_AGG: std::sync::Mutex<Option<RfAgg>> = std::sync::Mutex::new(None);
+
+fn rf_with<F: FnOnce(&mut RfRun)>(f: F) {
+    RF_RUN.with(|r| {
+        let mut b = r.borrow_mut();
+        if b.is_none() {
+            *b = Some(RfRun::new());
+        }
+        f(b.as_mut().unwrap());
+    });
+}
+/// kind: 0 move 1 harvest 2 plant 3 till 4 water 5 fert 6 weird 7 other use 8 swap 9 other
+fn rf_action(kind: usize, pos: (i32, i32), secs: f64) {
+    rf_with(|r| {
+        if r.over {
+            return;
+        }
+        let si = r.si;
+        r.st[si].act_s[kind] += secs;
+        r.st[si].act_n[kind] += 1.0;
+        if kind == 0 {
+            if let Some((s, _)) = r.pend_move.take() {
+                r.st[si].transit_s += s;
+            }
+            r.pend_move = Some((secs, pos));
+            return;
+        }
+        if let Some((s, p)) = r.pend_move {
+            if p == pos {
+                *r.cell_pend.entry(pos).or_insert(0.0) += s;
+                r.pend_move = None;
+            }
+        }
+        if kind != 1 {
+            *r.cell_pend.entry(pos).or_insert(0.0) += secs;
+        }
+    });
+}
+fn rf_produce(main: bool, pos: (i32, i32), ent: &'static str, items: &[f64], stock: &[f64], t: f64, harv_s: f64) {
+    rf_with(|r| {
+        let si = if r.over { usize::MAX } else { r.si };
+        let mut prim = usize::MAX;
+        let mut best = 0.0;
+        for i in 0..RF_NI {
+            if items[i] > best {
+                best = items[i];
+                prim = i;
+            }
+        }
+        // weird substance is the point of harvesting a weird plant: charge the actions to it
+        let wsi = item_id("weird_substance");
+        if items[wsi] > 0.0 {
+            prim = wsi;
+            best = items[wsi];
+        }
+        let mut attr = 0.0;
+        if main && !r.over {
+            // a move onto this cell counts toward it
+            if let Some((s, p)) = r.pend_move {
+                if p == pos {
+                    attr += s;
+                    r.pend_move = None;
+                }
+            }
+            attr += r.cell_pend.remove(&pos).unwrap_or(0.0) + harv_s;
+        }
+        for i in 0..RF_NI {
+            let a = items[i];
+            if a <= 0.0 {
+                continue;
+            }
+            let spu = if i == prim && main && !r.over { attr / a } else { 0.0 };
+            r.fifo[i].push_back((t, a, si, spu));
+            if !r.over {
+                r.hist[i].push((t, stock[i] + a));
+                if main {
+                    let s = &mut r.st[r.si];
+                    s.prod[i] += a;
+                    s.harv[i] += 1.0;
+                    if i == prim {
+                        s.attr_s[i] += attr;
+                    }
+                }
+            }
+        }
+        if main && !r.over && prim != usize::MAX {
+            let c = r.cells.entry((r.si, pos.0, pos.1, ent)).or_insert([0.0; 4]);
+            c[0] += 1.0;
+            c[1] += best;
+            c[2] += attr;
+        }
+    });
+}
+fn rf_consume(cost: &[f64], stock: &[f64], t: f64) {
+    rf_with(|r| {
+        let cur = r.si;
+        let over = r.over;
+        let in_buy = r.in_buy;
+        for i in 0..RF_NI {
+            let mut need = cost[i];
+            if need <= 0.0 {
+                continue;
+            }
+            if !over {
+                r.hist[i].push((t, stock[i]));
+            }
+            while need > 1e-9 {
+                let Some(front) = r.fifo[i].front_mut() else { break };
+                let take = need.min(front.1);
+                let (tp, psi, spu) = (front.0, front.2, front.3);
+                front.1 -= take;
+                need -= take;
+                if front.1 <= 1e-9 {
+                    r.fifo[i].pop_front();
+                }
+                if psi == usize::MAX || psi >= r.st.len() {
+                    continue;
+                }
+                let lag = if over { 99 } else { cur - psi };
+                let b = if lag == 0 { if in_buy { 1 } else { 0 } } else if lag == 1 { 2 } else if lag == 2 { 3 } else if lag <= 5 { 4 } else { 5 };
+                let s = &mut r.st[psi];
+                s.cons_u[i][b] += take;
+                s.cons_s[i][b] += take * spu;
+                s.idle[i] += take * (t - tp);
+            }
+        }
+    });
+}
+fn rf_pre_buy(cost: &[f64], stock: &[f64], t: f64) {
+    rf_with(|r| {
+        if r.over {
+            return;
+        }
+        let si = r.si;
+        let mut best = (f64::INFINITY, usize::MAX);
+        for i in 0..RF_NI {
+            if cost[i] <= 0.0 {
+                continue;
+            }
+            // last time the stock was below the cost -> it covered the cost from the next event on
+            let h = &r.hist[i];
+            let mut ready = r.t0;
+            let mut k = h.len();
+            while k > 0 {
+                k -= 1;
+                if h[k].1 < cost[i] {
+                    ready = if k + 1 < h.len() { h[k + 1].0 } else { t };
+                    break;
+                }
+            }
+            let slack = (t - ready).max(0.0);
+            r.st[si].slack[i] += slack;
+            r.st[si].slack_n[i] += 1.0;
+            if slack < best.0 {
+                best = (slack, i);
+            }
+            let _ = stock;
+        }
+        if best.1 != usize::MAX {
+            r.st[si].last[best.1] += 1.0;
+        }
+        r.in_buy = true;
+    });
+}
+fn rf_boundary(label: String, stock: &[f64], t: f64, megafarm: bool) {
+    rf_with(|r| {
+        r.in_buy = false;
+        if r.over {
+            return;
+        }
+        let si = r.si;
+        r.st[si].n = 1.0;
+        r.st[si].t_start = r.t0;
+        r.st[si].t_end = t;
+        for i in 0..RF_NI {
+            r.st[si].stock_end[i] = stock[i];
+        }
+        r.labels.push(label);
+        r.t0 = t;
+        if megafarm {
+            r.over = true;
+            if let Some((s, _)) = r.pend_move.take() {
+                r.st[si].transit_s += s;
+            }
+            r.hist = vec![Vec::new(); RF_NI];
+            return;
+        }
+        r.si += 1;
+        r.st.push(RfStretch::default());
+    });
+}
+fn rf_harvest_run() {
+    if !rf_on() {
+        return;
+    }
+    let run = RF_RUN.with(|r| r.borrow_mut().take());
+    let Some(mut run) = run else { return };
+    // units never spent
+    for i in 0..RF_NI {
+        for &(_, a, psi, spu) in run.fifo[i].iter() {
+            if psi < run.st.len() {
+                run.st[psi].cons_u[i][6] += a;
+                run.st[psi].cons_s[i][6] += a * spu;
+            }
+        }
+    }
+    let mut g = RF_AGG.lock().unwrap();
+    let Some(agg) = g.as_mut() else { return };
+    agg.runs += 1;
+    for (k, lab) in run.labels.iter().enumerate() {
+        let s = &run.st[k];
+        let e = agg.st.entry(lab.clone()).or_default();
+        e.n += 1.0;
+        e.t_start += s.t_start;
+        e.t_end += s.t_end;
+        for j in 0..10 {
+            e.act_s[j] += s.act_s[j];
+            e.act_n[j] += s.act_n[j];
+        }
+        e.transit_s += s.transit_s;
+        for i in 0..RF_NI {
+            e.prod[i] += s.prod[i];
+            e.attr_s[i] += s.attr_s[i];
+            e.harv[i] += s.harv[i];
+            e.slack[i] += s.slack[i];
+            e.slack_n[i] += s.slack_n[i];
+            e.last[i] += s.last[i];
+            e.idle[i] += s.idle[i];
+            e.stock_end[i] += s.stock_end[i];
+            for b in 0..RF_NB {
+                e.cons_u[i][b] += s.cons_u[i][b];
+                e.cons_s[i][b] += s.cons_s[i][b];
+            }
+        }
+    }
+    for (&(si, x, y, ent), v) in run.cells.iter() {
+        if si < run.labels.len() {
+            let e = agg.cells.entry((run.labels[si].clone(), x, y, ent)).or_insert([0.0; 4]);
+            for j in 0..3 {
+                e[j] += v[j];
+            }
+        }
+    }
+}
+fn rf_print() {
+    if !rf_on() {
+        return;
+    }
+    let g = RF_AGG.lock().unwrap();
+    let Some(agg) = g.as_ref() else { return };
+    if agg.runs == 0 {
+        return;
+    }
+    let r = agg.runs as f64;
+    let mut rows: Vec<(&String, &RfStretch)> = agg.st.iter().collect();
+    rows.sort_by(|a, b| (a.1.t_end / a.1.n).partial_cmp(&(b.1.t_end / b.1.n)).unwrap());
+    let items = [("hay", item_id("hay")), ("wood", item_id("wood")), ("carrot", item_id("carrot")), ("power", item_id("power")), ("weird", item_id("weird_substance"))];
+    println!("\nRES_FLOW: main-drone resource flow by unlock stretch (mean over {} runs; stretch named by the unlock that ends it)", agg.runs);
+    println!("  A. time & actions: took, act = action s (mv/hv/pl/wa/oth), trn = transit moves (no action at the destination), per item: units / attributed act-s");
+    println!("    {:<14} {:>4} {:>7} {:>6} {:>5} {:>5} {:>5} {:>5} {:>5} {:>5} | {:>15} {:>15} {:>15} {:>13} {:>13}", "stretch", "n", "end", "took", "act", "mv", "hv", "pl", "wa", "trn", "hay u/s", "wood u/s", "carrot u/s", "power u/s", "weird u/s");
+    for (lab, s) in &rows {
+        let n = s.n;
+        let oth = s.act_s[3] + s.act_s[5] + s.act_s[6] + s.act_s[7] + s.act_s[8] + s.act_s[9];
+        let _ = oth;
+        let act: f64 = s.act_s.iter().sum::<f64>() / n;
+        let mut line = format!("    {:<14} {:>4} {:>7.1} {:>6.1} {:>5.1} {:>5.1} {:>5.1} {:>5.1} {:>5.1} {:>5.1} |", lab, n, s.t_end / n, (s.t_end - s.t_start) / n, act, s.act_s[0] / n, s.act_s[1] / n, s.act_s[2] / n, s.act_s[4] / n, s.transit_s / n);
+        for (nm, i) in items.iter() {
+            let w = if *nm == "power" || *nm == "weird" { 13 } else { 15 };
+            let txt = format!("{:.0}/{:.1}", s.prod[*i] / n, s.attr_s[*i] / n);
+            line += &format!(" {:>w$}", txt, w = w);
+        }
+        println!("{}", line);
+    }
+    println!("  B. at the buy: per cost item mean slack s (how long the stock had covered it) and % of runs it was the last item; stock at the buy");
+    for (lab, s) in &rows {
+        let n = s.n;
+        let mut line = format!("    {:<14}", lab);
+        for i in 0..RF_NI {
+            if s.slack_n[i] > 0.0 {
+                line += &format!(" {}: slack {:.1}s last {:.0}%;", ITEM_NAMES[i], s.slack[i] / s.slack_n[i], 100.0 * s.last[i] / n);
+            }
+        }
+        line += "  stock";
+        for (nm, i) in items.iter() {
+            line += &format!(" {}={:.0}", nm, s.stock_end[*i] / n);
+        }
+        println!("{}", line);
+    }
+    println!("  C. FIFO fate of units produced in the stretch (main drone): % spent as seed in-stretch / by the buy ending it / next stretch / +2 / +3..5 / +6.. or after MF1 / never;");
+    println!("     idle = mean s from harvest to spend; late_s = attributed action s of units spent >= 2 stretches later or never (per run)");
+    for (lab, s) in &rows {
+        let n = s.n;
+        for (nm, i) in items.iter() {
+            let tot: f64 = s.cons_u[*i].iter().sum();
+            if tot < 1.0 * n || s.attr_s[*i] < 0.05 * n {
+                continue;
+            }
+            let p: Vec<String> = (0..RF_NB).map(|b| format!("{:>3.0}", 100.0 * s.cons_u[*i][b] / tot)).collect();
+            let late = s.cons_s[*i][3] + s.cons_s[*i][4] + s.cons_s[*i][5] + s.cons_s[*i][6];
+            let spent: f64 = tot - s.cons_u[*i][6];
+            println!("    {:<14} {:<7} u {:>6.0} act {:>5.1}s  s/100u {:>5.2}  fate% {}  idle {:>6.1}s  late_s {:>5.2}", lab, nm, tot / n, s.attr_s[*i] / n, 100.0 * s.attr_s[*i] / s.prod[*i].max(1e-9), p.join(" "), s.idle[*i] / spent.max(1e-9), late / n);
+        }
+    }
+    println!("  D. top producing cells per stretch (harvests/run, units/run, attributed s/run, s per unit)");
+    let mut cr: Vec<(&(String, i32, i32, &'static str), &[f64; 4])> = agg.cells.iter().collect();
+    let order: HashMap<&String, f64> = rows.iter().map(|(l, s)| (*l, s.t_end / s.n)).collect();
+    cr.sort_by(|a, b| {
+        let oa = order.get(&a.0 .0).copied().unwrap_or(0.0);
+        let ob = order.get(&b.0 .0).copied().unwrap_or(0.0);
+        oa.partial_cmp(&ob).unwrap().then(b.1[2].partial_cmp(&a.1[2]).unwrap())
+    });
+    let lim: usize = std::env::var("RES_FLOW_CELLS").ok().and_then(|v| v.parse().ok()).unwrap_or(8);
+    let mut cnt: HashMap<&String, usize> = HashMap::new();
+    for (k, v) in cr {
+        let c = cnt.entry(&k.0).or_insert(0);
+        *c += 1;
+        if *c > lim || v[0] / r < 0.5 {
+            continue;
+        }
+        println!("    {:<14} ({},{}) {:<10} harv {:>6.1} units {:>7.1} act {:>6.2}s  s/u {:>6.3}", k.0, k.1, k.2, k.3, v[0] / r, v[1] / r, v[2] / r, v[2] / v[1].max(1e-9));
+    }
+}
+
 struct CovRec {
     file: String,
     /// source line of each op (0: none)
@@ -11078,8 +11475,15 @@ impl Sim {
             return false;
         }
         let cost = self.get_unlock_cost(so, -1);
+        if rf_on() && self.items_contains(&cost) {
+            rf_pre_buy(&cost[..], &self.items[..], dur_seconds(self.current_time));
+        }
         if !self.items_remove(&cost) {
             return false;
+        }
+        if rf_on() {
+            let lv = self.num_unlocked(so.name) + 1;
+            rf_boundary(format!("{} {}", so.name, lv), &self.items[..], dur_seconds(self.current_time), so.name == "megafarm");
         }
         let t_now = dur_seconds(self.current_time);
         if route_trace_on() {
@@ -11164,6 +11568,9 @@ impl Sim {
         }
         for (a, b) in self.items.iter_mut().zip(other.iter()) {
             *a = (*a - *b).max(0.0);
+        }
+        if rf_on() {
+            rf_consume(&other[..], &self.items[..], dur_seconds(self.current_time));
         }
         true
     }
@@ -13456,6 +13863,13 @@ impl Sim {
         if self.audit.is_some() {
             self.audit_after_harvest(di, &entity, &items);
         }
+        if rf_on() {
+            if let Some(it) = &items {
+                let (nm, x, y) = { let b = entity.borrow(); (b.so.name, b.x, b.y) };
+                let hs = ACTION_OPS * dur_seconds(self.op_duration);
+                rf_produce(di == 0, (x, y), nm, &it[..], &self.items[..], dur_seconds(self.current_time), hs);
+            }
+        }
         self.collect_items(items, collection_duration);
         self.drones[di].as_mut().unwrap().flight_height = 1;
         true
@@ -14334,6 +14748,19 @@ impl Sim {
             return Ok(OPERATION_OPS);
         }
         let se = st.borrow().current_side_effect.clone();
+        let rf_k: usize = if rf_on() && drone_id == 0 {
+            match &se {
+                SE::Move(_) => 0,
+                SE::Harvest => 1,
+                SE::Plant(_) => 2,
+                SE::Till => 3,
+                SE::UseItem(it, _) => match *it { "water" => 4, "fertilizer" => 5, "weird_substance" => 6, _ => 7 },
+                SE::Swap(_) => 8,
+                _ => 9,
+            }
+        } else {
+            usize::MAX
+        };
         let act_kind: u8 = if ac_on() || act_waste_on() {
             match &se {
                 SE::Move(_) => 1,
@@ -15096,6 +15523,10 @@ impl Sim {
             // --tweak compute=f: an action keeps its time while the clock runs 1/f times faster
             // (whole ticks: the scheduler counts in whole numbers)
             ops = (ops * self.tweak.action_scale()).round();
+        }
+        if rf_k != usize::MAX && flag && ops > OPERATION_OPS {
+            let p = self.dpos(drone_id);
+            rf_action(rf_k, p, ops * dur_seconds(self.op_duration));
         }
         let mut b = st.borrow_mut();
         if flag && ops <= OPERATION_OPS && cln_on() {
@@ -19492,6 +19923,7 @@ fn run_once(cfg: &Config, seed: i32) -> R<RunResult> {
     cov_harvest();
     tick_harvest();
     act_waste_harvest();
+    rf_harvest_run();
     r
 }
 
@@ -20825,6 +21257,10 @@ fn main() {
     if std::env::var("GOLD_DIAG").map_or(false, |v| !v.is_empty() && v != "0") {
         GOLD_DIAG_ON.store(true, std::sync::atomic::Ordering::Relaxed);
     }
+    if std::env::var("RES_FLOW").map_or(false, |v| !v.is_empty() && v != "0") {
+        RF_ON.store(true, std::sync::atomic::Ordering::Relaxed);
+        *RF_AGG.lock().unwrap() = Some(RfAgg::default());
+    }
     if std::env::var("ACT_WASTE").map_or(false, |v| !v.is_empty() && v != "0") {
         ACT_WASTE_ON.store(true, std::sync::atomic::Ordering::Relaxed);
         *ACT_WASTE_AGG.lock().unwrap() = Some(ActWasteAgg::default());
@@ -21112,6 +21548,7 @@ fn main() {
         let runs = if seeds_given { seeds as usize } else { 4 };
         let ok = run_profile(&cfgs[0], first_seed, runs, jobs.unwrap_or(cores).max(1), profile, audit, whatif, whatif_step);
         act_waste_print();
+        rf_print();
         if !ok {
             std::process::exit(1);
         }
@@ -21124,6 +21561,7 @@ fn main() {
         let fixed_runs = if seeds_given { Some(seeds) } else { None };
         let ok = run_leaderboards(&cfgs, first_seed, fixed_runs, jobs.unwrap_or(cores).max(1), brief);
         act_waste_print();
+        rf_print();
         if !ok {
             std::process::exit(1);
         }
