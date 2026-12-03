@@ -2077,15 +2077,26 @@ impl Drop for ScopeSweep {
 /// whether a value holds no user function or module, so nothing in it leads to a scope (None
 /// when it nests too deep to tell, e.g. a list that holds itself)
 fn holds_no_code(v: &V, depth: u32) -> Option<bool> {
-    if depth > 64 {
+    let mut budget = HOLDS_NO_CODE_BUDGET;
+    holds_no_code_in(v, depth, &mut budget)
+}
+
+/// How many values release_spawn_scopes looks at before giving up. A drone returning a big value
+/// then keeps its copied scopes until the run ends (ScopeSweep frees them); nothing observable
+/// changes. Scanning every returned value in full was 4.7% of a fastest_reset run's CPU.
+const HOLDS_NO_CODE_BUDGET: u32 = 256;
+
+fn holds_no_code_in(v: &V, depth: u32, budget: &mut u32) -> Option<bool> {
+    if depth > 64 || *budget == 0 {
         return None;
     }
+    *budget -= 1;
     match v {
         V::Func(f) => Some(f.syntax_tree.is_none() && f.parent_scope.is_none() && f.method_object.is_none()),
         V::Module(_) => Some(false),
         V::List(l) => {
             for e in l.borrow().iter() {
-                if holds_no_code(e, depth + 1)? == false {
+                if holds_no_code_in(e, depth + 1, budget)? == false {
                     return Some(false);
                 }
             }
@@ -2093,7 +2104,7 @@ fn holds_no_code(v: &V, depth: u32) -> Option<bool> {
         }
         V::Tuple(t) | V::Seq(t) => {
             for e in t.iter() {
-                if holds_no_code(e, depth + 1)? == false {
+                if holds_no_code_in(e, depth + 1, budget)? == false {
                     return Some(false);
                 }
             }
@@ -2101,7 +2112,7 @@ fn holds_no_code(v: &V, depth: u32) -> Option<bool> {
         }
         V::Dict(d) | V::Set(d) => {
             for (k, val) in d.borrow().entries().iter() {
-                if holds_no_code(k, depth + 1)? == false || holds_no_code(val, depth + 1)? == false {
+                if holds_no_code_in(k, depth + 1, budget)? == false || holds_no_code_in(val, depth + 1, budget)? == false {
                     return Some(false);
                 }
             }
