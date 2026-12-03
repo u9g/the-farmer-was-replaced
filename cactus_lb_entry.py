@@ -330,6 +330,77 @@ def fSW_NE():
 				v = q
 
 
+def fsSW_NE_t(td):
+	h = 0
+	f = 1
+	while True:
+		v = measure()
+		s = measure(South)
+		w = measure(West)
+		a = measure(North)
+		b = measure(East)
+		if not (s != None != w and a != None != b):
+			continue
+		if not s <= v >= w:
+			if not a < v > b:
+				while not s <= v >= w:
+					if w > s:
+						swap(West)
+						if (td == West and f) or td == None:
+							h = 1
+					else:
+						swap(South)
+						if (td == South and f) or td == None:
+							h = 1
+					f = 0
+					v = measure()
+					s = measure(South)
+					w = measure(West)
+				a = measure(North)
+				b = measure(East)
+		if a >= v <= b:
+			return h
+		if b < a:
+			swap(East)
+			if (td == East and f) or td == None:
+				h = 1
+		else:
+			swap(North)
+			if (td == North and f) or td == None:
+				h = 1
+		f = 0
+		break
+	while True:
+		v = measure()
+		s = measure(South)
+		w = measure(West)
+		if not s <= v >= w:
+			while not s <= v >= w:
+				if w > s:
+					swap(West)
+					if td == None:
+						h = 1
+				else:
+					swap(South)
+					if td == None:
+						h = 1
+				v = measure()
+				s = measure(South)
+				w = measure(West)
+		a = measure(North)
+		b = measure(East)
+		if a >= v <= b:
+			return h
+		if b < a:
+			swap(East)
+			if td == None:
+				h = 1
+		else:
+			swap(North)
+			if td == None:
+				h = 1
+
+
 def fsSW_NE():
 	while True:
 		v = measure()
@@ -6870,9 +6941,8 @@ def w0():
 					plant(Entities.Cactus)
 					move(South)
 					tw = 0
-					if hb == 0:
-						if use_item(Items.Water, 4):
-							tw = 1
+					if hb == 0 or get_time() > hb + 1.50:
+						tw = use_item(Items.Water, 4)
 					plant(Entities.Cactus)
 					tl = get_time()
 					if tw:
@@ -8424,16 +8494,23 @@ def w0():
 			pkB(East)
 			pkA(East, North)
 			tl = get_time()
+			tw = 0
 			if use_item(Items.Water, 4):
 				tl = get_time() - 0.0988
+				tw = 1
 			DL = tl + 0.9676
 			if DL < hb + 2.58:
 				DL = hb + 2.58
 			TFS = (fsSW_NE, fsSW_NE, fsSW_NE, fsSW_NE, fsSW_NE, fsSW_NE, fsSW_NE, fsSW_NE, fsW_NE)
 			if get_time() + 0.8100 > DL and spawn_drone(hlp, TFS, East, South, 0, 7, 8):
-				own(TFS, East, South, 0, 6, DL)
+				if fsSW_NE_t(North) and tw:
+					tl = tl - 0.0320
+				move(East)
+				move(South)
+				own(TFS, East, South, 1, 6, DL)
 			else:
-				fsSW_NE()
+				if fsSW_NE_t(North) and tw:
+					tl = tl - 0.0320
 				move(East)
 				move(South)
 				if get_time() + 0.7200 > DL and spawn_drone(hlp, TFS, East, South, 1, 7, 8):
@@ -9066,11 +9143,13 @@ def w0():
 				if use_item(Items.Water, 4):
 					tw = 1
 			plant(Entities.Cactus)
-			if measure() < measure(South):
-				swap(South)
 			tl = get_time()
 			if tw:
-				tl = tl - 0.0950
+				tl = tl - 0.0988
+			if measure() < measure(South):
+				swap(South)
+				if tw:
+					tl = tl - 0.0320
 			move(East)
 			move(East)
 			v3 = measure()
@@ -12065,16 +12144,23 @@ def w0():
 				pkB(East)
 				pkA(East, North)
 				tl = get_time()
+				tw = 0
 				if use_item(Items.Water, 4):
 					tl = get_time() - 0.0988
+					tw = 1
 				DL = tl + 0.9676
 				if DL < hb + 2.58:
 					DL = hb + 2.58
 				TFS = (fsSW_NE, fsSW_NE, fsSW_NE, fsSW_NE, fsSW_NE, fsSW_NE, fsSW_NE, fsSW_NE)
 				if get_time() + 0.7200 > DL and spawn_drone(hlp, TFS, East, South, 0, 6, 7):
-					own(TFS, East, South, 0, 5, DL)
+					if fsSW_NE_t(North) and tw:
+						tl = tl - 0.0320
+					move(East)
+					move(South)
+					own(TFS, East, South, 1, 5, DL)
 				else:
-					fsSW_NE()
+					if fsSW_NE_t(North) and tw:
+						tl = tl - 0.0320
 					move(East)
 					move(South)
 					if get_time() + 0.6300 > DL and spawn_drone(hlp, TFS, East, South, 1, 6, 7):
@@ -13709,15 +13795,16 @@ def w0():
 			plant(Entities.Cactus)
 			move(East)
 			tw = 0
-			if hb == 0:
-				if use_item(Items.Water, 4):
-					tw = 1
+			if hb == 0 or get_time() > hb + 1.55:
+				tw = use_item(Items.Water, 4)
 			plant(Entities.Cactus)
-			if measure() < measure(West):
-				swap(West)
 			tl = get_time()
 			if tw:
-				tl = tl - 0.0950
+				tl = tl - 0.0988
+			if measure() < measure(West):
+				swap(West)
+				if tw:
+					tl = tl - 0.0320
 			move(West)
 			if measure() > measure(North):
 				swap(North)
@@ -15742,11 +15829,13 @@ def w0():
 				if use_item(Items.Water, 4):
 					tw = 1
 			plant(Entities.Cactus)
-			if measure() > measure(East):
-				swap(East)
 			tl = get_time()
 			if tw:
-				tl = tl - 0.0950
+				tl = tl - 0.0988
+			if measure() > measure(East):
+				swap(East)
+				if tw:
+					tl = tl - 0.0320
 			xcas(North, 1)
 			move(East)
 			move(East)
@@ -16708,16 +16797,23 @@ def w0():
 			pkC(West)
 			pkA(West, South)
 			tl = get_time()
+			tw = 0
 			if use_item(Items.Water, 4):
 				tl = get_time() - 0.0988
+				tw = 1
 			DL = tl + 0.9676
 			if DL < hb + 2.58:
 				DL = hb + 2.58
 			TFS = (fsSW_NE, fsSW_NE, fsSW_NE, fsSW_NE, fsSW_NE, fsSW_NE, fsSW_NE, fsSW_NE)
 			if get_time() + 0.7200 > DL and spawn_drone(hlp, TFS, West, North, 0, 6, 7):
-				own(TFS, West, North, 0, 5, DL)
+				if fsSW_NE_t(South) and tw:
+					tl = tl - 0.0320
+				move(West)
+				move(North)
+				own(TFS, West, North, 1, 5, DL)
 			else:
-				fsSW_NE()
+				if fsSW_NE_t(South) and tw:
+					tl = tl - 0.0320
 				move(West)
 				move(North)
 				if get_time() + 0.6300 > DL and spawn_drone(hlp, TFS, West, North, 1, 6, 7):
@@ -16916,9 +17012,14 @@ def w0():
 			DL = hb + 2.58
 		TFS = (fsSW_NE, fsSW_NE, fsSW_NE, fsSW_NE, fsSW_NE, fsSW_NE, fsSW_NE, fsSW_NE)
 		if get_time() + 0.7200 > DL and spawn_drone(hlp, TFS, East, South, 0, 6, 7):
-			own(TFS, East, South, 0, 5, DL)
+			if fsSW_NE_t(West) and tw:
+				tl = tl - 0.0320
+			move(East)
+			move(South)
+			own(TFS, East, South, 1, 5, DL)
 		else:
-			fsSW_NE()
+			if fsSW_NE_t(West) and tw:
+				tl = tl - 0.0320
 			move(East)
 			move(South)
 			if get_time() + 0.6300 > DL and spawn_drone(hlp, TFS, East, South, 1, 6, 7):
@@ -18528,10 +18629,17 @@ def w0():
 	move(North)
 	plant(Entities.Cactus)
 	move(West)
+	tw = 0
+	if get_time() > hm + 1.48:
+		tw = use_item(Items.Water, 4)
 	plant(Entities.Cactus)
 	tl = get_time()
+	if tw:
+		tl = tl - 0.0988
 	if measure() > measure(East):
 		swap(East)
+		if tw:
+			tl = tl - 0.0320
 	xcasq(North, 1)
 	move(East)
 	if measure() < measure(South):
