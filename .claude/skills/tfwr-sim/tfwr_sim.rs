@@ -7019,10 +7019,34 @@ fn cfn_scaled(s: &mut PState, ops: f64) -> f64 {
 enum AcRule {
     Fn(String, bool, u8, f64),      // (pattern, prefix_wildcard, kind_mask, factor)
     Lines(usize, usize, u8, f64),   // (start, end, kind_mask, factor)
+    Idiom(u8, f64),                 // (idiom bit, factor): action classes by game state, see ac_idiom_bit
+}
+/// ACT_COST idiom classes (`idiom:<name>:<factor>`): reroll (unripe harvest < 0.1 s after planting),
+/// zero (unripe harvest >= 0.1 s), upass / rpass / tpass (a move off a cell the drone did not
+/// harvest/plant/till/use/swap on since arriving, whose entity is an unripe growable / a ripe
+/// growable / anything else), till, pour (use_item water), fert (use_item fertilizer)
+fn ac_idiom_bit(n: &str) -> Option<u8> {
+    Some(match n {
+        "reroll" => 1,
+        "zero" => 2,
+        "upass" => 3,
+        "rpass" => 4,
+        "tpass" => 5,
+        "till" => 6,
+        "pour" => 7,
+        "fert" => 8,
+        "plant" => 9,
+        "rharv" => 10,
+        _ => return None,
+    })
 }
 static AC_RULES: std::sync::OnceLock<Vec<AcRule>> = std::sync::OnceLock::new();
 static AC_MOD: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
 static AC_ON: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static AC_RMOD: std::sync::OnceLock<Vec<Option<String>>> = std::sync::OnceLock::new();
+thread_local! {
+    static AC_RMODS: RefCell<Vec<Option<String>>> = RefCell::new(Vec::new());
+}
 fn ac_kind_mask(k: &str) -> Option<u8> {
     match k {
         "move" => Some(1 << 1),
@@ -7039,7 +7063,22 @@ fn ac_kind_mask(k: &str) -> Option<u8> {
 fn ac_init() {
     let mut v = Vec::new();
     if let Ok(e) = std::env::var("ACT_COST") {
-        for part in e.split(',').filter(|p| !p.is_empty()) {
+        for part0 in e.split(',').filter(|p| !p.is_empty()) {
+            let (rmod, part) = match part0.split_once('@') {
+                Some((m, r)) => (Some(m.to_string()), r),
+                None => (None, part0),
+            };
+            AC_RMODS.with(|v| v.borrow_mut().push(rmod));
+            if let Some(rest) = part.strip_prefix("idiom:") {
+                let (nm, fac) = rest.split_once(':').unwrap_or((rest, "0.005"));
+                let bit = ac_idiom_bit(nm).unwrap_or_else(|| {
+                    eprintln!("ACT_COST: unknown idiom {}", nm);
+                    std::process::exit(2)
+                });
+                let fac: f64 = fac.parse().unwrap_or(0.005);
+                v.push(AcRule::Idiom(bit, fac));
+                continue;
+            }
             let bad = || -> ! {
                 eprintln!("ACT_COST: expected fn:<name[*]>&:<kind>:<factor> or lines:a-b:<kind>:<factor>, got {}", part);
                 std::process::exit(2)
@@ -7073,6 +7112,7 @@ fn ac_init() {
         AC_ON.store(true, std::sync::atomic::Ordering::Relaxed);
     }
     let _ = AC_RULES.set(v);
+    let _ = AC_RMOD.set(AC_RMODS.with(|m| m.borrow().clone()));
     let _ = AC_MOD.set(std::env::var("ACT_COST_MODULE").ok().filter(|m| !m.is_empty()));
 }
 #[inline(always)]
@@ -7080,7 +7120,7 @@ fn ac_on() -> bool {
     AC_ON.load(std::sync::atomic::Ordering::Relaxed)
 }
 #[inline(never)]
-fn ac_scaled(s: &PState, act_kind: u8, ops: f64) -> f64 {
+fn ac_scaled(s: &PState, act_kind: u8, idiom: u8, ops: f64) -> f64 {
     let nd = match unsafe { s.current_executing_node.as_ref() } {
         Some(n) => n,
         None => return ops,
@@ -7101,8 +7141,19 @@ fn ac_scaled(s: &PState, act_kind: u8, ops: f64) -> f64 {
             }
         }
     }
-    for rule in AC_RULES.get().unwrap().iter() {
+    let rmods = AC_RMOD.get().unwrap();
+    for (ri, rule) in AC_RULES.get().unwrap().iter().enumerate() {
+        if let Some(Some(m)) = rmods.get(ri) {
+            if nd.file.name != m.as_str() {
+                continue;
+            }
+        }
         match rule {
+            AcRule::Idiom(ib, fac) => {
+                if idiom != 0 && *ib == idiom {
+                    return (ops * fac).round().max(1.0);
+                }
+            }
             AcRule::Fn(pat, wild, mask, fac) => {
                 if (mask & bit) != 0 {
                     if let Some(fnm) = &fname {
@@ -9918,6 +9969,8 @@ struct Drone {
     uid: u64,
     flight_height: i32,
     hat: Hat,
+    /// ACT_COST idiom rules: the drone mutated its cell since it last moved
+    ac_mut: bool,
 }
 
 /// bit i set where !(ops[i] > x) (at most 64 slots)
@@ -11265,7 +11318,7 @@ impl Sim {
 
     fn new_drone(&mut self, x: i32, y: i32, drone_id: i32) -> Drone {
         self.next_uid += 1;
-        Drone { x, y, drone_id, uid: self.next_uid, flight_height: 1, hat: create_hat("straw_hat", true) }
+        Drone { x, y, drone_id, uid: self.next_uid, flight_height: 1, hat: create_hat("straw_hat", true), ac_mut: false }
     }
 
     fn add_drone(&mut self, drone_id: usize) -> R<usize> {
@@ -14161,6 +14214,53 @@ impl Sim {
     }
 
     /// Execution.ApplySideEffect
+    /// ACT_COST idiom class of the action about to run (see ac_idiom_bit), from the state before it
+    #[inline(never)]
+    fn ac_idiom_of(&self, drone_id: usize, se: &SE) -> u8 {
+        let e = self.entity_under_drone(drone_id);
+        match se {
+            SE::Harvest => match &e {
+                Some(e) => {
+                    let b = e.borrow();
+                    if is_growable(b.class) && !b.is_grown {
+                        if dur_seconds(self.current_time - b.grow_start) < 0.1 { 1 } else { 2 }
+                    } else if is_growable(b.class) {
+                        10
+                    } else {
+                        0
+                    }
+                }
+                None => 0,
+            },
+            SE::Move(_) => {
+                let d = match self.drones.get(drone_id) {
+                    Some(Some(d)) => d,
+                    _ => return 0,
+                };
+                if d.ac_mut || d.hat.dino.is_some() {
+                    return 0;
+                }
+                match &e {
+                    Some(e) => {
+                        let b = e.borrow();
+                        if is_growable(b.class) && b.so.name != "grass" {
+                            if b.is_grown { 4 } else { 3 }
+                        } else {
+                            5
+                        }
+                    }
+                    None => 5,
+                }
+            }
+            SE::Till => 6,
+            SE::UseItem(it, _) => {
+                if *it == "water" { 7 } else if *it == "fertilizer" { 8 } else { 0 }
+            }
+            SE::Plant(_) => 9,
+            _ => 0,
+        }
+    }
+
     fn apply_side_effect(&mut self, drone_id: usize) -> R<f64> {
         let st = self.state(drone_id);
         if self.audit.is_some() {
@@ -14199,7 +14299,7 @@ impl Sim {
             return Ok(OPERATION_OPS);
         }
         let se = st.borrow().current_side_effect.clone();
-        let act_kind: u8 = if ac_on() {
+        let act_kind: u8 = if ac_on() || act_waste_on() {
             match &se {
                 SE::Move(_) => 1,
                 SE::Swap(_) => 2,
@@ -14213,6 +14313,7 @@ impl Sim {
         } else {
             0
         };
+        let ac_idiom: u8 = if act_kind != 0 { self.ac_idiom_of(drone_id, &se) } else { 0 };
         if self.audit.is_some() && waste_diag_on() {
             let a = self.audit.as_mut().unwrap();
             a.kill_fn = a.leaf_fn(&st);
@@ -14957,7 +15058,17 @@ impl Sim {
             // COMPUTE_FN: a 1-tick read in the matched function
             ops = cfn_scaled(&mut *b, ops);
         } else if flag && ops > OPERATION_OPS && act_kind != 0 {
-            ops = ac_scaled(&*b, act_kind, ops);
+            if let Some(Some(d)) = self.drones.get_mut(drone_id) {
+                d.ac_mut = act_kind != 1;
+            }
+            if act_waste_on() && (3..=5).contains(&ac_idiom) {
+                drop(b);
+                act_waste_record(&st, drone_id == 0, ["upass", "rpass", "tpass"][(ac_idiom - 3) as usize], ops);
+                b = st.borrow_mut();
+            }
+            if ac_on() {
+                ops = ac_scaled(&*b, act_kind, ac_idiom, ops);
+            }
         }
         if let Some(v) = ret {
             b.module_state.return_value = v;
