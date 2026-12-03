@@ -457,13 +457,17 @@ def e_3_pl_c(should_water):
 def e_3_c2_c0():
 	global EARLY_3X3_CAR5_NEW
 	if can_harvest():
-		harvest()
-		EARLY_3X3_CAR5_NEW = True
 		if num_items(ITEM_CARROT) < 20:
-			if num_items(ITEM_HAY) >= 4:
-				if num_items(ITEM_WOOD) >= 4:
-					e_3_pl_cw()
-					EARLY_3X3_CAR5_NEW = False
+			harvest()
+			EARLY_3X3_CAR5_NEW = True
+			if num_items(ITEM_CARROT) < 20:
+				if num_items(ITEM_HAY) >= 4:
+					if num_items(ITEM_WOOD) >= 4:
+						e_3_pl_cw()
+						EARLY_3X3_CAR5_NEW = False
+			else:
+				plant(ENTITY_BUSH)
+				EARLY_3X3_CAR5_NEW = False
 	elif EARLY_3X3_CAR5_NEW:
 		if num_items(ITEM_CARROT) < 20:
 			e = get_entity_type()
@@ -477,17 +481,20 @@ def e_3_c2_c0():
 					EARLY_3X3_CAR5_NEW = False
 def e_3_c2_car(e3):
 	if can_harvest():
-		harvest()
-		if e3:
-			if unlock(UNLOCK_EXPAND):
-				return True
-		if num_items(ITEM_CARROT) < 20:
-			if num_items(ITEM_HAY) >= 4:
-				if num_items(ITEM_WOOD) >= 4:
-					if EARLY_3X3_COL0_ALL_CARROTS:
-						e_3_pl_cw()
-					else:
-						e_3_pl_c(True)
+		if e3 or num_items(ITEM_CARROT) < 20:
+			harvest()
+			if e3:
+				if unlock(UNLOCK_EXPAND):
+					return True
+			if num_items(ITEM_CARROT) < 20:
+				if num_items(ITEM_HAY) >= 4:
+					if num_items(ITEM_WOOD) >= 4:
+						if EARLY_3X3_COL0_ALL_CARROTS:
+							e_3_pl_cw()
+						else:
+							e_3_pl_c(True)
+			else:
+				plant(ENTITY_BUSH)
 	else:
 		if num_items(ITEM_CARROT) < 20:
 			e = get_entity_type()
@@ -748,61 +755,59 @@ def _run_3x3():
 	global EARLY_3X3_COL0_CARROT_COUNT
 	global EARLY_3X3_COL0_ALL_CARROTS
 	global EARLY_3X3_COL0_WATER_SKIP
+	global EARLY_3X3_CAR5_NEW
 	x = get_pos_x()
 	move(East)
 	x = (x + 1) % 3
-	s3 = num_unlocked(Unlocks.Speed) >= 3
-	g2 = num_unlocked(UNLOCK_GRASS) >= 2
-	clim = 44
-	w3 = 0.01
-	if s3:
-		clim = 64
-		if g2:
-			w3 = 0.2
-	global EARLY_3X3_CAR5_NEW
 	EARLY_3X3_COL0_CARROT_COUNT = 0
 	EARLY_3X3_COL0_ALL_CARROTS = False
 	EARLY_3X3_COL0_WATER_SKIP = False
 	EARLY_3X3_CAR5_NEW = True
+	m_nne = (North, North, East)
+	m_sse = (South, South, East)
+	t1 = num_unlocked(UNLOCK_TREES) >= 1
+	if not t1:
+		if x == 1:
+			for mv in m_sse:
+				if can_harvest():
+					harvest()
+					if not t1 and unlock(UNLOCK_TREES):
+						t1 = True
+					plant(ENTITY_BUSH)
+				elif e_3_b_unr():
+					if not t1 and unlock(UNLOCK_TREES):
+						t1 = True
+					plant(ENTITY_BUSH)
+				move(mv)
+			x = 2
+		if not t1 and x == 2:
+			yb = get_pos_y()
+			if yb == 1:
+				if can_harvest():
+					harvest()
+				move(North)
+			elif yb == 0:
+				if can_harvest():
+					harvest()
+				move(South)
+			if can_harvest():
+				harvest()
+			move(East)
+			x = 0
+	clim = 64
+	w3 = 0.01
 	c0b = False
 	wlim = 50
 	c1_s3b = False
-	m_nne = (North, North, East)
-	m_sse = (South, South, East)
-	if not s3:
-		if x == 1:
-			s3 = e_3_c1_s3(m_sse)
-			c1_s3b = True
-			if s3:
-				clim = 64
-				w3 = 0.01
-			x = 2
-		if not s3:
-			if x == 2:
-				yb = get_pos_y()
-				if yb == 1:
-					if can_harvest():
-						harvest()
-					move(North)
-				elif yb == 0:
-					if can_harvest():
-						harvest()
-					move(South)
-				if can_harvest():
-					harvest()
-				move(East)
-				x = 0
-	while not s3:
-		if EARLY_3X3_COL0_ALL_CARROTS:
-			if EARLY_3X3_COL0_WATER_SKIP:
-				if c1_s3b:
-					break
+	while not t1:
+		if EARLY_3X3_COL0_ALL_CARROTS and EARLY_3X3_COL0_WATER_SKIP and c1_s3b:
+			break
 		wcnt = 0
 		chk_cl = num_items(ITEM_CARROT) >= clim - 15
 		for mv in m_nne:
 			if can_harvest():
 				harvest()
-				if chk_cl and num_items(ITEM_CARROT) >= clim:
+				if chk_cl and num_items(ITEM_CARROT) >= clim and num_items(ITEM_WOOD) < 50:
 					plant(ENTITY_BUSH)
 					c0b = True
 					wlim = 35
@@ -831,259 +836,216 @@ def _run_3x3():
 		c1_s3b = True
 		harvest()
 		move(East)
-	while not s3:
+	while not t1:
 		ic = num_items(ITEM_CARROT)
-		if ic < 29:
-			if ic < 14:
+		if ic < 49:
+			if ic < 34:
 				e_3_s3_lap()
 			e_3_s3_lap()
 			continue
-		else:
-			iw = num_items(ITEM_WOOD)
-			if iw < wlim:
-				if ic < 39:
-					e_3_c0f(North)
-					if ic < 34:
-						e_3_c0f(North)
-						c0m = (East,)
-					else:
-						c0m = (North, East)
+		for mv in m_nne:
+			rdy = can_harvest()
+			if not rdy:
+				rdy = e_3_c0_hi_unr(clim)
+			if rdy:
+				harvest()
+				if num_items(ITEM_WOOD) >= 50:
+					if unlock(UNLOCK_TREES):
+						t1 = True
+						break
+				if num_items(ITEM_CARROT) >= clim and num_items(ITEM_WOOD) < 50:
+					plant(ENTITY_BUSH)
+					c0b = True
+					wlim = 35
 				else:
-					c0m = m_nne
-				for mv in c0m:
-					if can_harvest():
-						harvest()
-						if num_items(ITEM_CARROT) >= 44:
-							plant(ENTITY_BUSH)
-							c0b = True
-							wlim = 35
-						else:
-							plant(ENTITY_CARROT)
-					else:
-						if e_3_c0_unr(0, 44):
-							c0b = True
-							wlim = 35
-					move(mv)
-			else:
-				for mv in m_nne:
-					rdy = can_harvest()
-					if not rdy:
-						rdy = e_3_c0_hi_unr(clim)
-					if rdy:
-						harvest()
-						if num_items(ITEM_WOOD) >= 50:
-							if not s3:
-								if unlock(Unlocks.Speed):
-									s3 = True
-									clim = 64
-							plant(ENTITY_CARROT)
-						elif num_items(ITEM_CARROT) >= clim:
-							plant(ENTITY_BUSH)
-							c0b = True
-							wlim = 35
-						else:
-							plant(ENTITY_CARROT)
-					move(mv)
-				if s3:
-					x = 1
+					plant(ENTITY_CARROT)
+			move(mv)
+		if t1:
+			break
+		chk_c1 = num_items(ITEM_CARROT) >= 70 and num_items(ITEM_WOOD) >= 35
+		for mv in m_sse:
+			if can_harvest():
+				harvest()
+				if chk_c1 and unlock(UNLOCK_TREES):
+					t1 = True
 					break
-			if ic >= 35:
-				if iw >= 35 or c0b:
-					if num_items(ITEM_CARROT) >= 50:
-						if num_items(ITEM_WOOD) >= 35:
-							s3 = e_3_c1_s3(m_sse)
-							if s3:
-								clim = 64
-								x = 2
-								break
-							harvest()
-							move(East)
-							continue
-		e_3_c1f(South)
-		e_3_c1f(South)
-		e_3_c1f(East)
-		harvest()
+				plant(ENTITY_BUSH)
+			elif e_3_b_unr():
+				if chk_c1 and unlock(UNLOCK_TREES):
+					t1 = True
+					break
+				plant(ENTITY_BUSH)
+			move(mv)
+		if t1:
+			break
+		if num_items(ITEM_HAY) < 55:
+			harvest()
 		move(East)
-	p2 = (2, 0, 1)
-	y = get_pos_y()
-	nt1 = num_unlocked(UNLOCK_TREES) < 1
-	c1b = False
-	b20 = False
-	skip01 = False
-	if nt1:
-		if x == 1:
-			c1_chk = num_items(ITEM_CARROT) >= 70 and num_items(ITEM_WOOD) >= 35
-			for mv in m_nne:
+	# Phase 2: Trees 1 -> Speed 3 (50w + 50c) on 5-move 3C + 1T cycle:
+	# (0,0)[C] -> N -> (0,1)[C] -> N -> (0,2)[C] -> W -> (2,2)[T] -> N -> (2,0)[B] -> E -> (0,0)
+	s3 = num_unlocked(Unlocks.Speed) >= 3
+	if not s3:
+		e_3_go(2, 2)
+		if get_entity_type() != ENTITY_TREE:
+			if can_harvest():
+				harvest()
+			plant(ENTITY_TREE)
+		if get_water() < 0.55:
+			if use_item(ITEM_WATER):
+				if get_water() < 0.55:
+					use_item(ITEM_WATER)
+		move(North)
+		if get_entity_type() != ENTITY_BUSH:
+			if can_harvest():
+				harvest()
+			plant(ENTITY_BUSH)
+		move(East)
+	while not s3:
+		for mv in (North, North, West):
+			e = get_entity_type()
+			if e == ENTITY_CARROT:
+				e_wh()
+				if unlock(Unlocks.Speed):
+					plant(ENTITY_BUSH)
+					s3 = True
+					break
+				if num_items(ITEM_WOOD) >= 1 and num_items(ITEM_HAY) >= 1:
+					plant(ENTITY_CARROT)
+					if get_water() < 0.2:
+						use_item(ITEM_WATER)
+				elif num_items(ITEM_HAY) < 1:
+					plant(ENTITY_GRASS)
+				else:
+					plant(ENTITY_BUSH)
+			else:
 				if can_harvest():
 					harvest()
-					if c1_chk and unlock(UNLOCK_TREES):
-						nt1 = False
-						break
-					plant(ENTITY_BUSH)
-				else:
-					e_3_g_unr()
-				move(mv)
-			c1b = True
-			y = p2[y]
-			skip01 = True
-		elif x == 2:
-			skip01 = True
-	ym = (1, 2, 0)
-	hbw2 = HAY_BURST_MIN_WATER - 0.25
-	while nt1:
-		if y == 2 and not skip01 and c1b and b20 and EARLY_3X3_COL0_ALL_CARROTS:
-			break
-		if skip01:
-			skip01 = False
-			c70 = num_items(ITEM_CARROT) >= 70
-		else:
-			ww = w3
-			if not g2 and EARLY_3X3_COL0_WATER_SKIP:
-				ww = 0
-			if e_3_t1_c0hi(m_nne, ww):
-				nt1 = False
-				break
-			c70 = num_items(ITEM_CARROT) >= 70
-			if c70 and num_items(ITEM_WOOD) >= 35:
-				for mv in m_nne:
-					if can_harvest():
-						harvest()
-						if unlock(UNLOCK_TREES):
-							nt1 = False
-							break
+					if unlock(Unlocks.Speed):
 						plant(ENTITY_BUSH)
-					elif not c1b:
-						e_3_g_unr()
-					move(mv)
-				if not nt1:
-					break
-			elif c1b:
-				e_3_c1g(North)
-				e_3_c1g(North)
-				e_3_c1g(East)
-			else:
-				e_3_c1_g2(m_nne)
-			c1b = True
-			y = ym[y]
-		if not y:
-			if e_3_b20(c70, b20):
-				nt1 = False
-				break
-			b20 = True
-			move(South)
-		elif y == 1:
+						s3 = True
+						break
+				elif e:
+					e_wh()
+					if unlock(Unlocks.Speed):
+						plant(ENTITY_BUSH)
+						s3 = True
+						break
+				if get_ground_type() != GROUND_SOIL:
+					till()
+				if num_items(ITEM_WOOD) >= 1 and num_items(ITEM_HAY) >= 1:
+					plant(ENTITY_CARROT)
+					if get_water() < 0.2:
+						use_item(ITEM_WATER)
+				elif num_items(ITEM_HAY) < 1:
+					plant(ENTITY_GRASS)
+				else:
+					plant(ENTITY_BUSH)
+			move(mv)
+		if s3:
+			break
+		e_wh()
+		if unlock(Unlocks.Speed):
+			s3 = True
+			break
+		plant(ENTITY_TREE)
+		if get_water() < 0.55:
+			use_item(ITEM_WATER)
+		move(North)
+		move(East)
+	# Phase 3: Grass 2 (300h) + Trees 2 (300h) burst on (2,2)!
+	g2 = num_unlocked(UNLOCK_GRASS) >= 2
+	if not g2 or num_unlocked(UNLOCK_TREES) < 2:
+		e_3_go(2, 1)
+		if get_entity_type() != ENTITY_BUSH:
+			if can_harvest():
+				harvest()
+			plant(ENTITY_BUSH)
+		move(North)
+		if get_entity_type() != ENTITY_GRASS:
 			harvest()
-			move(South)
-			if e_3_b20(c70, b20):
-				nt1 = False
-				break
-			b20 = True
-			move(South)
-			y = 0
-		if not g2:
-			if e_3_hb1(hbw2):
-				g2 = True
-				w3 = 0.2
-		else:
-			e_3_hb2(hbw2)
-		if y:
-			move(North)
-			if e_3_b20(c70, b20):
-				nt1 = False
-				break
-			b20 = True
-			y = 0
-		else:
-			y = 2
-		move(East)
-	ww0 = 0
-	if not EARLY_3X3_COL0_WATER_SKIP:
-		ww0 = 0.01
-	while nt1:
-		if g2:
-			break
-		ic = num_items(ITEM_CARROT)
-		if ic < 49:
-			if not ww0:
-				e_3_c0g_nw(North)
-				e_3_c0g_nw(North)
-				e_3_c0g_nw(East)
-			else:
-				e_3_c0g_w(North)
-				e_3_c0g_w(North)
-				e_3_c0g_w(East)
-			e_3_c1b20()
-		elif e_3_t1_hi(ic, m_nne, ww0):
-			nt1 = False
-			break
-		if e_3_hb1(hbw2):
-			g2 = True
-			w3 = 0.2
-		move(East)
-	w3_dl = 0.0
-	while nt1:
-		ic = num_items(ITEM_CARROT)
-		if ic < 49:
-			t0 = get_time()
-			if t0 < w3_dl:
-				e_3_c0g_nw(North)
-				e_3_c0g_nw(North)
-				e_3_c0g_nw(East)
-			else:
-				w0 = e_3_c0g_w(North)
-				w1 = e_3_c0g_w(North)
-				w2 = e_3_c0g_w(East)
-				if w0 >= 0.28:
-					if w1 >= 0.28:
-						if w2 >= 0.28:
-							w3_dl = t0 + 6.0
-			e_3_c1b20()
-		elif e_3_t1_hi(ic, m_nne, 0.2):
-			break
-		e_3_hb2(hbw2)
-		move(East)
-	if not g2 and unlock(UNLOCK_GRASS):
-		g2 = True
-	if g2:
-		unlock(UNLOCK_TREES)
-	if num_unlocked(UNLOCK_TREES) < 2:
-		e_3_go(2, 2)
 		if get_ground_type() == GROUND_SOIL:
 			till()
-		st_h = 5
-		if g2:
-			st_h = 10
-		while True:
-			rh = 300 - num_items(ITEM_HAY)
-			if rh <= 0:
-				if g2:
+		if not g2:
+			while True:
+				ih = num_items(ITEM_HAY)
+				if ih >= 300:
+					unlock(UNLOCK_GRASS)
+					g2 = True
+					break
+				wv = get_water()
+				if wv < 0.65:
+					if use_item(ITEM_WATER):
+						wv += 0.25
+						if wv < 0.65:
+							if use_item(ITEM_WATER):
+								wv += 0.25
+				if ih <= 250 and wv >= 0.65:
+					e_o_h10()
+				else:
+					sk = (299 - ih) // 5
+					if sk > 0:
+						if wv >= 0.65:
+							for iter_idx in range(sk):
+								harvest()
+						else:
+							for iter_idx in range(sk):
+								e_wh()
+					else:
+						e_wh()
+		if num_unlocked(UNLOCK_TREES) < 2:
+			while True:
+				ih = num_items(ITEM_HAY)
+				if ih >= 300:
 					unlock(UNLOCK_TREES)
 					break
-				unlock(UNLOCK_GRASS)
-				g2 = True
-				st_h = 10
-			elif rh <= st_h:
-				e_wh()
-			else:
-				for iter_idx in range((rh + st_h - 1) // st_h):
-					e_wh()
-	e_3_go(0, 0)
+				wv = get_water()
+				if wv < 0.65:
+					if use_item(ITEM_WATER):
+						wv += 0.25
+				if ih <= 200 and wv >= 0.65:
+					e_o_h10()
+				else:
+					sk = (299 - ih) // 10
+					if sk > 0:
+						if wv >= 0.65:
+							for iter_idx in range(sk):
+								harvest()
+						else:
+							for iter_idx in range(sk):
+								e_wh()
+					else:
+						e_wh()
+	plant(ENTITY_TREE)
+	e_3_w7()
+	move(South)
+	if can_harvest():
+		harvest()
+	move(West)
 	nw2 = num_unlocked(Unlocks.Watering) < 2
 	nc2 = num_unlocked(UNLOCK_CARROTS) < 2
 	st = 0
-	if nc2:
-		for mv, do_w in ((South, True), (West, False), (South, True)):
-			e_3_pt()
-			if do_w:
-				e_3_w7()
-			move(mv)
-		if can_harvest():
-			harvest()
-		move(West)
-		e_3_e3_u()
-		move(West)
-		e_3_c2_car(False)
-		move(South)
+	e_3_e3_u()
+	move(West)
+	e_3_c2_car(False)
+	move(South)
+	for mv, do_w in ((South, True), (West, False)):
+		e_3_pt()
+		if do_w:
+			e_3_w7()
+		move(mv)
+	move(South)
+	if can_harvest():
+		harvest()
+	move(West)
+	if can_harvest():
+		harvest()
+		if nw2 and unlock(Unlocks.Watering):
+			nw2 = False
+		plant(ENTITY_TREE)
+		e_3_w7()
+	move(West)
+	e_3_c2_car(False)
+	move(South)
 	ng3 = num_unlocked(UNLOCK_GRASS) < 3
 	while ng3:
 		if can_harvest():
@@ -1116,7 +1078,6 @@ def _run_3x3():
 					nw2 = False
 			elif unlock(UNLOCK_GRASS):
 				ng3 = False
-				plant(ENTITY_TREE)
 				break
 			plant(ENTITY_TREE)
 		e_3_w7()
@@ -1145,69 +1106,49 @@ def _run_3x3():
 		e_3_go(2, 1)
 		plant(ENTITY_BUSH)
 		move(North)
-		if can_harvest():
+		if get_entity_type() != ENTITY_GRASS:
 			harvest()
 		if get_ground_type() == GROUND_SOIL:
 			till()
-		while num_items(ITEM_HAY) < 1200:
-			if get_water() < 0.56:
-				if num_items(ITEM_WATER):
-					use_item(ITEM_WATER)
-			e_wh()
+		while True:
+			ih = num_items(ITEM_HAY)
+			if ih >= 1200:
+				break
+			wv = get_water()
+			if wv < 0.65:
+				if use_item(ITEM_WATER):
+					wv += 0.25
+			if ih <= 1000 and wv >= 0.65:
+				e_o_h10()
+			else:
+				sk = (1199 - ih) // 20
+				if sk > 0:
+					if wv >= 0.65:
+						for iter_idx in range(sk):
+							harvest()
+					else:
+						for iter_idx in range(sk):
+							e_wh()
+				else:
+					e_wh()
 		unlock(UNLOCK_TREES)
-		plant(ENTITY_TREE)
+		if unlock(UNLOCK_EXPAND):
+			return
+		# Standing at (2,2): (0,2) is 1 East (ripe Tree), (0,1) is 1 South of (0,2) (ripe Carrot)!
+		move(East)
+		if num_items(ITEM_WOOD) < 30 and can_harvest():
+			harvest()
+			if unlock(UNLOCK_EXPAND):
+				return
 		move(South)
 		if can_harvest():
 			harvest()
-	e_3_go(0, 0)
-	while nc2:
-		if can_harvest():
-			harvest()
-			if unlock(UNLOCK_CARROTS):
-				st = 1
-				break
-			plant(ENTITY_TREE)
-		e_3_w7()
+			if unlock(UNLOCK_EXPAND):
+				return
+			if num_items(ITEM_CARROT) < 20 and num_items(ITEM_HAY) >= 4 and num_items(ITEM_WOOD) >= 4:
+				e_3_pl_cw()
 		move(South)
-		if can_harvest():
-			harvest()
-			if unlock(UNLOCK_CARROTS):
-				st = 2
-				break
-			plant(ENTITY_TREE)
-		move(West)
-		if can_harvest():
-			harvest()
-			if unlock(UNLOCK_CARROTS):
-				st = 3
-				break
-			plant(ENTITY_TREE)
-		e_3_w7()
-		move(South)
-		if can_harvest():
-			harvest()
-		move(West)
-		if can_harvest():
-			harvest()
-			if unlock(UNLOCK_CARROTS):
-				st = 5
-				break
-			plant(ENTITY_TREE)
-		e_3_w7()
-		move(West)
-		if EARLY_3X3_COL0_ALL_CARROTS:
-			e_3_c2_c0()
-		else:
-			e_3_c2_car(False)
-		move(South)
-	if st:
-		plant(ENTITY_TREE)
-		if st != 2:
-			e_3_w7()
-		if st == 1 or st == 3:
-			move(South)
-		else:
-			move(West)
+		st = 0
 	while True:
 		if st <= 0:
 			if e_3_e3_01(True):
@@ -1673,6 +1614,8 @@ def e_4_sun_d0_u(d0a, chk_h):
 def e_4_t_w55():
 	if can_harvest():
 		harvest()
+		if num_unlocked(UNLOCK_CARROTS) < 2:
+			unlock(UNLOCK_CARROTS)
 		plant(ENTITY_TREE)
 	if get_water() < 0.55:
 		use_item(ITEM_WATER)
@@ -1740,6 +1683,8 @@ def e_4_c3_tail(rem):
 def e_4_c3_t(d0a):
 	if can_harvest():
 		harvest()
+		if num_unlocked(UNLOCK_CARROTS) < 2:
+			unlock(UNLOCK_CARROTS)
 		plant(ENTITY_TREE)
 	elif not d0a:
 		e_3_pt()
@@ -1800,6 +1745,9 @@ def _run_4x4():
 		lim_h = 10
 		r4s = (0, 1, 2, 3)
 		while not c3:
+			if num_unlocked(UNLOCK_CARROTS) < 2:
+				if num_items(ITEM_WOOD) >= 250:
+					unlock(UNLOCK_CARROTS)
 			if d0a:
 				if d3c:
 					if d1pa:
@@ -1846,6 +1794,9 @@ def _run_4x4():
 					d1pa = True
 		nc3 = not c3
 		while nc3:
+			if num_unlocked(UNLOCK_CARROTS) < 2:
+				if num_items(ITEM_WOOD) >= 250:
+					unlock(UNLOCK_CARROTS)
 			ih = num_items(ITEM_HAY)
 			if ih < 220:
 				last_d3 = True
