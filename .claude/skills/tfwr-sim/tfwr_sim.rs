@@ -6348,6 +6348,140 @@ fn rf_print() {
     }
 }
 
+// TRANSIT=1: per (stretch, move line, destination class) transit moves for ALL drones, whole run.
+// A move is transit when the drone's next action is another move (no harvest/plant/water/... at the
+// cell it moved onto). Class at arrival: U = growable crop not yet harvestable, R = harvestable crop
+// skipped, N = empty/other. Zero overhead when unset.
+static TR_ON: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+#[inline(always)]
+fn tr_on() -> bool {
+    TR_ON.load(std::sync::atomic::Ordering::Relaxed)
+}
+#[derive(Default)]
+struct TrRun {
+    si: usize,
+    labels: Vec<String>,
+    tb: Vec<f64>,
+    pend: HashMap<usize, (u32, f64, (i32, i32), u8, &'static str, usize)>,
+    ent: HashMap<(usize, u32, u8, &'static str), [f64; 4]>,
+    act: HashMap<usize, [f64; 4]>,
+}
+thread_local! {
+    static TR_RUN: RefCell<TrRun> = RefCell::new(TrRun::default());
+}
+#[derive(Default)]
+struct TrAgg {
+    runs: u64,
+    ent: HashMap<(String, u32, u8, &'static str), [f64; 4]>,
+    act: HashMap<String, [f64; 6]>,
+}
+static TR_AGG: std::sync::Mutex<Option<TrAgg>> = std::sync::Mutex::new(None);
+fn tr_action(di: usize, is_move: bool, line: u32, pos: (i32, i32), secs: f64, cls: u8, ent: &'static str) {
+    TR_RUN.with(|r| {
+        let mut r = r.borrow_mut();
+        let si = r.si;
+        let main = di == 0;
+        if let Some((ln, s, p, c, en, psi)) = r.pend.remove(&di) {
+            if is_move || p != pos {
+                let e = r.ent.entry((psi, ln, c, en)).or_insert([0.0; 4]);
+                if main {
+                    e[0] += 1.0;
+                    e[1] += s;
+                }
+                e[2] += 1.0;
+                e[3] += s;
+                let a = r.act.entry(psi).or_insert([0.0; 4]);
+                if main {
+                    a[1] += s;
+                }
+                a[3] += s;
+            }
+        }
+        {
+            let a = r.act.entry(si).or_insert([0.0; 4]);
+            if main {
+                a[0] += secs;
+            }
+            a[2] += secs;
+        }
+        if is_move {
+            r.pend.insert(di, (line, secs, pos, cls, ent, si));
+        }
+    });
+}
+fn tr_boundary(label: String, t: f64) {
+    TR_RUN.with(|r| {
+        let mut r = r.borrow_mut();
+        r.labels.push(label);
+        r.tb.push(t);
+        r.si += 1;
+    });
+}
+fn tr_harvest_run() {
+    if !tr_on() {
+        return;
+    }
+    let run = TR_RUN.with(|r| std::mem::take(&mut *r.borrow_mut()));
+    let lab = |i: usize| -> String { if i < run.labels.len() { run.labels[i].clone() } else { "end".to_string() } };
+    let mut g = TR_AGG.lock().unwrap();
+    let Some(agg) = g.as_mut() else { return };
+    agg.runs += 1;
+    for (&(si, ln, c, en), v) in run.ent.iter() {
+        let e = agg.ent.entry((lab(si), ln, c, en)).or_insert([0.0; 4]);
+        for j in 0..4 {
+            e[j] += v[j];
+        }
+    }
+    for i in 0..=run.labels.len() {
+        let e = agg.act.entry(lab(i)).or_insert([0.0; 6]);
+        if let Some(v) = run.act.get(&i) {
+            for j in 0..4 {
+                e[j] += v[j];
+            }
+        }
+        if i < run.tb.len() {
+            let t0 = if i == 0 { 0.0 } else { run.tb[i - 1] };
+            e[4] += run.tb[i] - t0;
+            e[5] += run.tb[i];
+        }
+    }
+}
+fn tr_print() {
+    if !tr_on() {
+        return;
+    }
+    let g = TR_AGG.lock().unwrap();
+    let Some(agg) = g.as_ref() else { return };
+    if agg.runs == 0 {
+        return;
+    }
+    let r = agg.runs as f64;
+    let mut rows: Vec<(&String, &[f64; 6])> = agg.act.iter().collect();
+    rows.sort_by(|a, b| a.1[5].partial_cmp(&b.1[5]).unwrap());
+    let minsec: f64 = std::env::var("TRANSIT_MIN").ok().and_then(|v| v.parse().ok()).unwrap_or(0.15);
+    println!("\nTRANSIT (mean per run over {} runs): stretch named by the unlock that ends it; U unripe-crop, R ripe-skipped, N empty/other", agg.runs);
+    println!("  {:<16} {:>7} {:>6} {:>7} {:>7} {:>8} {:>8}", "stretch", "end", "took", "mainAct", "mainTrn", "allAct", "allTrn");
+    for (lab, v) in &rows {
+        println!("  {:<16} {:>7.1} {:>6.1} {:>7.2} {:>7.2} {:>8.2} {:>8.2}", lab, v[5] / r, v[4] / r, v[0] / r, v[1] / r, v[2] / r, v[3] / r);
+    }
+    let order: HashMap<&String, f64> = rows.iter().map(|(l, v)| (*l, v[5])).collect();
+    let mut er: Vec<(&(String, u32, u8, &'static str), &[f64; 4])> = agg.ent.iter().collect();
+    er.sort_by(|a, b| {
+        let oa = order.get(&a.0 .0).copied().unwrap_or(f64::MAX);
+        let ob = order.get(&b.0 .0).copied().unwrap_or(f64::MAX);
+        oa.partial_cmp(&ob).unwrap().then(b.1[3].partial_cmp(&a.1[3]).unwrap())
+    });
+    println!("  per (stretch, move line, class, entity) with all-drone transit >= {}s/run:", minsec);
+    println!("  {:<16} {:>6} {:>2} {:<10} {:>7} {:>7} {:>7} {:>7}", "stretch", "line", "c", "entity", "mainN", "main_s", "allN", "all_s");
+    for (k, v) in er {
+        if v[3] / r < minsec {
+            continue;
+        }
+        let c = match k.2 { 0 => "U", 1 => "R", _ => "N" };
+        println!("  {:<16} {:>6} {:>2} {:<10} {:>7.1} {:>7.2} {:>7.1} {:>7.2}", k.0, k.1, c, k.3, v[0] / r, v[1] / r, v[2] / r, v[3] / r);
+    }
+}
+
 struct CovRec {
     file: String,
     /// source line of each op (0: none)
@@ -11526,6 +11660,10 @@ impl Sim {
         if !self.items_remove(&cost) {
             return false;
         }
+        if tr_on() {
+            let lv = self.num_unlocked(so.name) + 1;
+            tr_boundary(format!("{} {}", so.name, lv), dur_seconds(self.current_time));
+        }
         if rf_on() {
             let lv = self.num_unlocked(so.name) + 1;
             rf_boundary(format!("{} {}", so.name, lv), &self.items[..], dur_seconds(self.current_time), so.name == "megafarm");
@@ -14793,6 +14931,7 @@ impl Sim {
             return Ok(OPERATION_OPS);
         }
         let se = st.borrow().current_side_effect.clone();
+        let tr_mv = tr_on() && matches!(se, SE::Move(_));
         let rf_k: usize = if rf_on() && drone_id == 0 {
             match &se {
                 SE::Move(_) => 0,
@@ -15578,6 +15717,27 @@ impl Sim {
             // --tweak compute=f: an action keeps its time while the clock runs 1/f times faster
             // (whole ticks: the scheduler counts in whole numbers)
             ops = (ops * self.tweak.action_scale()).round();
+        }
+        if tr_on() && flag && ops > OPERATION_OPS {
+            let p = self.dpos(drone_id);
+            let is_move = tr_mv;
+            let line = {
+                let b = st.borrow();
+                if let Some(nd) = unsafe { b.current_executing_node.as_ref() } { nd.file.line_of(nd.word_start) as u32 } else { 0u32 }
+            };
+            let (cls, en) = if is_move {
+                match self.entity_at(p.0, p.1) {
+                    Some(e) => {
+                        let h = self.harvestable(&e);
+                        let b = e.borrow();
+                        (if h { 1u8 } else if matches!(b.class, EC::Hedge | EC::Treasure | EC::Apple | EC::Dinosaur | EC::DeadPumpkin) { 2u8 } else { 0u8 }, b.so.name)
+                    }
+                    None => (2u8, "none"),
+                }
+            } else {
+                (2u8, "")
+            };
+            tr_action(drone_id, is_move, line, p, ops * dur_seconds(self.op_duration), cls, en);
         }
         if rf_k != usize::MAX && flag && ops > OPERATION_OPS {
             let p = self.dpos(drone_id);
@@ -20018,6 +20178,7 @@ fn run_once(cfg: &Config, seed: i32) -> R<RunResult> {
     tick_harvest();
     act_waste_harvest();
     rf_harvest_run();
+    tr_harvest_run();
     r
 }
 
@@ -21351,6 +21512,10 @@ fn main() {
     if std::env::var("GOLD_DIAG").map_or(false, |v| !v.is_empty() && v != "0") {
         GOLD_DIAG_ON.store(true, std::sync::atomic::Ordering::Relaxed);
     }
+    if std::env::var("TRANSIT").map_or(false, |v| !v.is_empty() && v != "0") {
+        TR_ON.store(true, std::sync::atomic::Ordering::Relaxed);
+        *TR_AGG.lock().unwrap() = Some(TrAgg::default());
+    }
     if std::env::var("RES_FLOW").map_or(false, |v| !v.is_empty() && v != "0") {
         RF_ON.store(true, std::sync::atomic::Ordering::Relaxed);
         *RF_AGG.lock().unwrap() = Some(RfAgg::default());
@@ -21643,6 +21808,7 @@ fn main() {
         let ok = run_profile(&cfgs[0], first_seed, runs, jobs.unwrap_or(cores).max(1), profile, audit, whatif, whatif_step);
         act_waste_print();
         rf_print();
+        tr_print();
         if !ok {
             std::process::exit(1);
         }
@@ -21656,6 +21822,7 @@ fn main() {
         let ok = run_leaderboards(&cfgs, first_seed, fixed_runs, jobs.unwrap_or(cores).max(1), brief);
         act_waste_print();
         rf_print();
+        tr_print();
         if !ok {
             std::process::exit(1);
         }
