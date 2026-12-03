@@ -5781,6 +5781,96 @@ fn tick_harvest() {
     }
 }
 
+// ACT_WASTE=1: per-(kind, line) detector for wasted/failed/equal-swap/water-on-ripe/overflow actions.
+// Zero overhead and byte-identical output when unset.
+static ACT_WASTE_ON: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+#[inline(always)]
+fn act_waste_on() -> bool {
+    ACT_WASTE_ON.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+#[derive(Default)]
+struct ActWasteAgg {
+    runs: u64,
+    // (kind, line) -> [main_cnt, main_sec, all_cnt, all_sec]
+    entries: HashMap<(&'static str, u32), [f64; 4]>,
+}
+
+static ACT_WASTE_AGG: std::sync::Mutex<Option<ActWasteAgg>> = std::sync::Mutex::new(None);
+
+thread_local! {
+    static ACT_WASTE_LOCAL: RefCell<HashMap<(&'static str, u32), [f64; 4]>> = RefCell::new(HashMap::new());
+}
+
+#[inline(never)]
+fn act_waste_record(st: &StRef, is_main: bool, kind: &'static str, ops: f64) {
+    let b = st.borrow();
+    let ln = if let Some(nd) = unsafe { b.current_executing_node.as_ref() } {
+        nd.file.line_of(nd.word_start) as u32
+    } else {
+        0u32
+    };
+    let dt = ops * (b.sh.op_duration_ns.get() as f64) * 1e-9;
+    drop(b);
+    ACT_WASTE_LOCAL.with(|m| {
+        let mut map = m.borrow_mut();
+        let e = map.entry((kind, ln)).or_insert([0.0; 4]);
+        if is_main {
+            e[0] += 1.0;
+            e[1] += dt;
+        }
+        e[2] += 1.0;
+        e[3] += dt;
+    });
+}
+
+fn act_waste_harvest() {
+    if !act_waste_on() {
+        return;
+    }
+    let local = ACT_WASTE_LOCAL.with(|m| std::mem::take(&mut *m.borrow_mut()));
+    let mut g = ACT_WASTE_AGG.lock().unwrap();
+    let Some(agg) = g.as_mut() else { return; };
+    agg.runs += 1;
+    for (k, v) in local {
+        let e = agg.entries.entry(k).or_insert([0.0; 4]);
+        for i in 0..4 { e[i] += v[i]; }
+    }
+}
+
+fn act_waste_print() {
+    if !act_waste_on() {
+        return;
+    }
+    let g = ACT_WASTE_AGG.lock().unwrap();
+    let Some(agg) = g.as_ref() else { return; };
+    if agg.runs == 0 {
+        return;
+    }
+    let r = agg.runs as f64;
+    let mut by_kind: HashMap<&'static str, [f64; 4]> = HashMap::new();
+    let mut rows: Vec<(&'static str, u32, [f64; 4])> = Vec::new();
+    for (&(kind, ln), &v) in &agg.entries {
+        let e = by_kind.entry(kind).or_insert([0.0; 4]);
+        for i in 0..4 { e[i] += v[i]; }
+        rows.push((kind, ln, v));
+    }
+    let mut krows: Vec<(&'static str, [f64; 4])> = by_kind.into_iter().collect();
+    krows.sort_by(|a, b| b.1[3].partial_cmp(&a.1[3]).unwrap_or(std::cmp::Ordering::Equal));
+    println!("\nACT_WASTE (mean per run over {} runs):", agg.runs);
+    println!("  Summary by waste kind:");
+    println!("    {:<16} {:>9} {:>9} {:>9} {:>9}", "kind", "main_cnt", "main_s", "all_cnt", "all_s");
+    for (k, v) in &krows {
+        println!("    {:<16} {:>9.1} {:>8.3}s {:>9.1} {:>8.3}s", k, v[0]/r, v[1]/r, v[2]/r, v[3]/r);
+    }
+    rows.sort_by(|a, b| (b.2[1] * 4.0 + b.2[3]).partial_cmp(&(a.2[1] * 4.0 + a.2[3])).unwrap_or(std::cmp::Ordering::Equal));
+    println!("  Top 35 (kind, line) waste sites:");
+    println!("    {:<16} {:>6} {:>9} {:>9} {:>9} {:>9}", "kind", "line", "main_cnt", "main_s", "all_cnt", "all_s");
+    for (k, ln, v) in rows.into_iter().take(35) {
+        println!("    {:<16} {:>6} {:>9.1} {:>8.3}s {:>9.1} {:>8.3}s", k, ln, v[0]/r, v[1]/r, v[2]/r, v[3]/r);
+    }
+}
+
 struct CovRec {
     file: String,
     /// source line of each op (0: none)
@@ -14103,9 +14193,29 @@ impl Sim {
                         }
                     }
                 }
+                let aw_kind = if act_waste_on() {
+                    let (x, y) = self.dpos(drone_id);
+                    match self.entity_at(x, y) {
+                        None => Some("fail_harvest"),
+                        Some(e) => {
+                            let b = e.borrow();
+                            if is_growable(b.class) && !b.is_grown {
+                                let age = dur_seconds(self.current_time - b.grow_start);
+                                Some(if age < 0.1 { "reroll_harvest" } else { "zero_harvest" })
+                            } else {
+                                None
+                            }
+                        }
+                    }
+                } else {
+                    None
+                };
                 let r = self.drone_harvest(drone_id);
                 ret = Some(V::Bool(r));
                 ops = if r { ACTION_OPS } else { OPERATION_OPS };
+                if let Some(k) = aw_kind {
+                    act_waste_record(&st, drone_id == 0, k, ops);
+                }
             }
             SE::CanHarvest => {
                 let r = match self.entity_under_drone(drone_id) {
@@ -14117,6 +14227,22 @@ impl Sim {
             }
             SE::Swap(dir) => {
                 let (x, y) = self.dpos(drone_id);
+                let aw_eq = if act_waste_on() {
+                    let (x2, y2) = (x + DIRS[dir as usize].0, y + DIRS[dir as usize].1);
+                    if self.in_bounds(x2, y2) {
+                        match (self.entity_at(x, y), self.entity_at(x2, y2)) {
+                            (Some(e1), Some(e2)) => {
+                                let (b1, b2) = (e1.borrow(), e2.borrow());
+                                b1.class == EC::Cactus && b2.class == EC::Cactus && b1.number == b2.number
+                            }
+                            _ => false,
+                        }
+                    } else {
+                        false
+                    }
+                } else {
+                    false
+                };
                 let r = self.swap(x, y, dir);
                 if r {
                     if self.cact_prof.is_some() {
@@ -14136,11 +14262,21 @@ impl Sim {
                 }
                 ret = Some(V::Bool(r));
                 ops = if r { ACTION_OPS } else { OPERATION_OPS };
+                if act_waste_on() {
+                    if !r {
+                        act_waste_record(&st, drone_id == 0, "fail_swap", ops);
+                    } else if aw_eq {
+                        act_waste_record(&st, drone_id == 0, "eq_swap", ops);
+                    }
+                }
             }
             SE::Plant(name) => {
                 let r = entity_so(name).can_be_planted && self.drone_plant(drone_id, name)?;
                 ret = Some(V::Bool(r));
                 ops = if r { ACTION_OPS } else { OPERATION_OPS };
+                if !r && act_waste_on() {
+                    act_waste_record(&st, drone_id == 0, "fail_plant", ops);
+                }
             }
             SE::Move(dir) => {
                 let (r, o) = self.drone_move(drone_id, dir);
@@ -14152,6 +14288,9 @@ impl Sim {
                 }
                 ret = Some(V::Bool(r));
                 ops = o;
+                if !r && act_waste_on() {
+                    act_waste_record(&st, drone_id == 0, "fail_move", ops);
+                }
             }
             SE::CanMove(dir) => {
                 let cm = self.drone_can_move(drone_id, dir);
@@ -14209,14 +14348,30 @@ impl Sim {
                     self.sh.warn(format!("warning_no_item_to_use [Items.{}]", to_upper_snake(item)));
                     ret = Some(V::Bool(false));
                     ops = OPERATION_OPS;
+                    if act_waste_on() {
+                        act_waste_record(&st, drone_id == 0, "fail_use_stock", ops);
+                    }
                 } else {
                     let mut flag4 = false;
                     let mut use_action_ticks = false;
                     let (x, y) = self.dpos(drone_id);
                     let entity = self.entity_at(x, y);
+                    let mut aw_u: Option<&'static str> = None;
                     match item {
                         "water" => {
                             let w = self.cells[self.idx(x, y)].water_volume;
+                            if act_waste_on() {
+                                if w + 0.25 * num3 as f64 > 1.0 + 1e-9 {
+                                    aw_u = Some("water_over");
+                                } else if let Some(e) = &entity {
+                                    let b = e.borrow();
+                                    if is_growable(b.class) && b.is_grown {
+                                        aw_u = Some("water_ripe");
+                                    }
+                                } else {
+                                    aw_u = Some("water_empty");
+                                }
+                            }
                             if self.audit.is_some() {
                                 let cname: &'static str = match &entity {
                                     Some(e) => e.borrow().so.name,
@@ -14249,11 +14404,14 @@ impl Sim {
                         }
                         "fertilizer" => {
                             if let Some(e) = &entity {
-                                let ok = {
+                                let (ok, grown) = {
                                     let b = e.borrow();
-                                    is_growable(b.class) && b.so.can_be_weird
+                                    (is_growable(b.class) && b.so.can_be_weird, b.is_grown)
                                 };
                                 if ok {
+                                    if act_waste_on() && grown {
+                                        aw_u = Some("fert_ripe");
+                                    }
                                     self.fertilize(e, num3);
                                     flag4 = true;
                                 }
@@ -14334,6 +14492,13 @@ impl Sim {
                         }
                     }
                     ops = if use_action_ticks { ACTION_OPS } else { OPERATION_OPS };
+                    if act_waste_on() {
+                        if !flag4 {
+                            act_waste_record(&st, drone_id == 0, "fail_use", ops);
+                        } else if let Some(k) = aw_u {
+                            act_waste_record(&st, drone_id == 0, k, ops);
+                        }
+                    }
                 }
             }
             SE::GetWater => {
@@ -18996,6 +19161,7 @@ fn run_once(cfg: &Config, seed: i32) -> R<RunResult> {
     let r = run_once_inner(cfg, seed);
     cov_harvest();
     tick_harvest();
+    act_waste_harvest();
     r
 }
 
@@ -20317,6 +20483,10 @@ fn main() {
             *CRIT_TICK_AGG.lock().unwrap() = Some(CritTickAgg { path: p, ..Default::default() });
         }
     }
+    if std::env::var("ACT_WASTE").map_or(false, |v| !v.is_empty() && v != "0") {
+        ACT_WASTE_ON.store(true, std::sync::atomic::Ordering::Relaxed);
+        *ACT_WASTE_AGG.lock().unwrap() = Some(ActWasteAgg::default());
+    }
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mut scripts: Vec<String> = Vec::new();
     let mut seed: Option<i32> = None;
@@ -20599,6 +20769,7 @@ fn main() {
         }
         let runs = if seeds_given { seeds as usize } else { 4 };
         let ok = run_profile(&cfgs[0], first_seed, runs, jobs.unwrap_or(cores).max(1), profile, audit, whatif, whatif_step);
+        act_waste_print();
         if !ok {
             std::process::exit(1);
         }
@@ -20610,6 +20781,7 @@ fn main() {
         }
         let fixed_runs = if seeds_given { Some(seeds) } else { None };
         let ok = run_leaderboards(&cfgs, first_seed, fixed_runs, jobs.unwrap_or(cores).max(1), brief);
+        act_waste_print();
         if !ok {
             std::process::exit(1);
         }
