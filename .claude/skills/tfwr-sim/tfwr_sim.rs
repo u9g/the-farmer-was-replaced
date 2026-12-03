@@ -3896,6 +3896,9 @@ fn register_leaderboard_code(sh: &Shared, module_name: &str, tree: &Rc<Node>) ->
 impl Shared {
     fn log(&self, msg: &str) {
         let line = format!("[{:10.3}s] {}", dur_seconds(self.current_time.get()), msg);
+        if std::env::var("QP_STDERR").is_ok() {
+            eprintln!("QP {}", line);
+        }
         match self.echo {
             Echo::Live => println!("{}", line),
             Echo::Buffered => self.output.borrow_mut().push(line),
@@ -13211,6 +13214,12 @@ impl Sim {
         if self.orc_seen.len() != (n * self.wy) as usize {
             return;
         }
+        if std::env::var("MZ_ORACLE_FREEZE").is_ok() {
+            let smin: usize = std::env::var("MZ_ORACLE_SPLIT_MIN").ok().and_then(|v| v.parse().ok()).unwrap_or(16);
+            if self.orc_home.iter().filter(|&&h| h >= 0).count() >= smin {
+                return;
+            }
+        }
         let (vx, vy) = (x + DIRS[dir as usize].0, y + DIRS[dir as usize].1);
         if vx < 0 || vy < 0 || vx >= n || vy >= self.wy {
             return;
@@ -13270,7 +13279,8 @@ impl Sim {
         let split = std::env::var("MZ_ORACLE_SPLIT").map_or(false, |v| v == "1");
         let live = self.drones.iter().filter(|d| d.is_some()).count();
         let reg = self.orc_home.iter().filter(|&&h| h >= 0).count();
-        if split && reg >= live && live >= 16 {
+        let smin: usize = std::env::var("MZ_ORACLE_SPLIT_MIN").ok().and_then(|v| v.parse().ok()).unwrap_or(16);
+        if split && reg >= live && live >= smin {
             // multi-source BFS, ties to the lower drone id (sources pushed in id order)
             let mut owner = vec![usize::MAX; nn];
             let mut q = std::collections::VecDeque::new();

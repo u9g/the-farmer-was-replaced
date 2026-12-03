@@ -1,104 +1,134 @@
---- run_reset.py	2026-12-01 17:20:29.553404259 +0000
-+++ rr_orc.py	2026-12-01 17:41:59.067898379 +0000
-@@ -4169,6 +4169,80 @@
- 	return (gx, None, -1)
- 
- 
-+
-+MZ_ORC_NOMED = False
+--- base.py	2026-12-03 16:34:41.822458351 +0000
++++ orc.py	2026-12-03 17:18:24.729241831 +0000
+@@ -5213,6 +5213,91 @@
+ 			else:
+ 				wk.append(x)
+ 	return (x, wk, ow)
++MZ_ORC = False
++MZ_ORC_MINN = 12
++MZ_ORC_UNION = False
 +MZ_ORC_KEEP = False
-+
-+
-+def mz_orc(home, own, race):
-+	global MZ_ADJ
-+	global MZ_DP
-+	global MZ_PD
-+	global MZ_PATH
-+	global MZ_OWN
-+	global MZ_PROBE
-+	global MZ_LAZY
-+	n = MZ_N
++def mz_orc(home, own, n):
++	global MAZE_OPEN_NEIGHBORS
++	global MAZE_TILE_DEPTH
++	global MAZE_PARENT_DIR
++	global MAZE_SHORTEST_PATHS
++	global MAZE_TILE_OWNER
++	global MAZE_WALLS_TO_CHECK
 +	m = measure(North)
 +	if m == None:
 +		return None
 +	nn = n * n
-+	dd = DD
-+	dirs = DIRS
++	dd = [n, 1, -n, -1]
++	dirs = [North, East, South, West]
++	rdirs = [South, West, North, East]
 +	adj = {}
 +	for c in range(nn):
 +		b = m[c]
 +		ks = []
-+		for k in range(4):
-+			if (b // (2 ** k)) % 2 == 1:
-+				ks.append(k)
++		if b % 2 == 1:
++			ks.append(c + n)
++		if (b // 2) % 2 == 1:
++			ks.append(c + 1)
++		if (b // 4) % 2 == 1:
++			ks.append(c - n)
++		if (b // 8) % 2 == 1:
++			ks.append(c - 1)
 +		adj[c] = ks
++	if MZ_ORC_UNION:
++		oa = MAZE_OPEN_NEIGHBORS
++		for c in oa:
++			if c in adj:
++				ak = adj[c]
++				for y in oa[c]:
++					if y not in ak:
++						ak.append(y)
++	chg = False
 +	if m[0] >= 32:
-+		own = {}
++		own2 = {}
 +		for c in range(nn):
 +			if (m[c] // 16) % 2 == 1:
-+				own[c] = True
-+	paths = {home: []}
-+	dp = {home: 0}
-+	pd = {home: -1}
++				own2[c] = True
++		if len(own2) != len(own):
++			chg = True
++		else:
++			for c in own2:
++				if c not in own:
++					chg = True
++					break
++		if chg:
++			own = own2
++			MAZE_TILE_OWNER = own
++	paths = {home: ([], None, 0)}
 +	q = [home]
 +	for x in q:
-+		px = paths[x]
-+		for k in adj[x]:
++		px, rx, lx = paths[x]
++		for k in range(4):
 +			y = x + dd[k]
-+			if not (y in paths):
-+				paths[y] = px + [dirs[k]]
-+				dp[y] = dp[x] + 1
-+				pd[y] = k
-+				q.append(y)
-+	own_t = {}
++			if y in adj[x]:
++				if y not in paths:
++					paths[y] = (px + [dirs[k]], (rdirs[k], x, rx), lx + 1)
++					q.append(y)
 +	fast_p = {}
 +	race_p = {}
-+	for c in own:
-+		own_t[(c % n, c // n)] = c
++	race = MAZE_RACE_DISTANCE
 +	for c in paths:
-+		L = len(paths[c])
++		pc, rc, L = paths[c]
 +		if c in own:
 +			if L <= 11:
-+				fast_p[(c % n, c // n)] = paths[c]
++				fast_p[(c % n, c // n)] = (c, pc, rc)
 +		elif L <= race:
-+			race_p[(c % n, c // n)] = paths[c]
++			race_p[(c % n, c // n)] = pc
 +	if MZ_ORC_KEEP:
-+		prb = MZ_PROBE
++		prb = MAZE_WALLS_TO_CHECK
 +	else:
 +		prb = {}
 +		for c in range(nn):
-+			prb[c] = None
-+	MZ_ADJ = adj
-+	MZ_DP = dp
-+	MZ_PD = pd
-+	MZ_PATH = paths
-+	MZ_OWN = own
-+	MZ_PROBE = prb
-+	MZ_LAZY = False
-+	return (own, own_t, paths, dp, fast_p, race_p, prb)
-+
-+
++			prb[c] = ()
++	MAZE_OPEN_NEIGHBORS = adj
++	MAZE_SHORTEST_PATHS = paths
++	MAZE_WALLS_TO_CHECK = prb
++	return (chg, own, paths, fast_p, race_p, prb)
  def mz_serve3(goal, per, cost, g0, park):
- 	# 0: done, 1: the maze's uses are spent, 2: I harvested the spent maze, 3: megafarm split
+  # 0: done, 1: the maze's uses are spent, 2: I harvested the spent maze, 3: megafarm split
  	if not park:
-@@ -4265,6 +4339,13 @@
+@@ -5331,6 +5416,30 @@
  		med_best_v = home
  		ap_p = {}
  	while True:
-+		if is_m4 and cur == home:
-+			_orr = mz_orc(home, own, race)
++		if MZ_ORC and cur == home and n >= MZ_ORC_MINN:
++			_orr = mz_orc(home, own, n)
 +			if _orr != None:
-+				own, own_t, paths, known, fast_p, race_p, prb = _orr
++				_chg, own, paths, fast_p, race_p, prb = _orr
++				known = MAZE_TILE_DEPTH
 +				lp_q = None
-+				if MZ_ORC_NOMED:
-+					med_cnt = 99
++				pend_wk = []
++				MAZE_PATHS_NEED_REBUILD = False
++				MAZE_HAS_SHORTCUT_WALL = True
++				mwake = None
++				ap_p = {}
++				if _chg:
++					own_t = {}
++					own_s = {None: -1}
++					for ox_i in own:
++						otk = (ox_i % n, ox_i // n)
++						own_t[otk] = ox_i
++						own_s[otk] = ox_i
++					can_med = len(own) >= 4
++					med_cnt = 0
++					med_q = None
++					med_best_v = home
++					if can_med:
++						med_st = 1
  		if chk_md:
  			if buy_md:
- 				if num_items(I_GOLD) >= MZ_BUY:
-@@ -17009,4 +17090,4 @@
- ]
- 
- run_plan(PLAN)
--log("done")
-\ No newline at end of file
-+log("done")
+ 				if num_items(ITEM_GOLD) >= MAZE_MIDRUN_BUY_GOLD:
+@@ -6286,7 +6395,7 @@
+ 							continue
+ 					else:
+ 						can_stay = False
+-						if not sp_chk:
++						if not sp_chk and not MZ_ORC:
+ 							if not MAZE_PATHS_NEED_REBUILD:
+ 								if not pend_wk:
+ 									if not med_st:
