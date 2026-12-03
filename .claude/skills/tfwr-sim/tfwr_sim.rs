@@ -5959,6 +5959,303 @@ fn act_waste_print() {
 }
 
 
+// LAP_FLOW=1: RES_FLOW's transit view for every drone and every stretch. Each drone's time is cut
+// into visits (arrival on a cell by a move -> the next move off it). A visit is productive when the
+// drone does any non-move action there other than an unripe harvest; empty visits are split into
+// unripe passes (with the crop's remaining grow time in move-durations), ripe passes and transit.
+// Dry streaks = consecutive non-productive visits (closed by the next productive visit); a streak
+// at least the world width long is a "long" streak (an empty lap or long walk). Wait = idle time
+// (dwell minus action time) on visits that end in a ripe harvest; stale = how long that crop was
+// already ripe when the drone arrived. Keyed by (stretch, routine, main/worker, live drones, width).
+// Not in the game; off: byte-identical.
+static LAP_ON: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+#[inline(always)]
+fn lap_on() -> bool {
+    LAP_ON.load(std::sync::atomic::Ordering::Relaxed)
+}
+const LAP_N: usize = 28;
+// 0 visits, 1 productive, 2 ripe-harvest visits, 3 empty, 4 empty-unripe, 5 empty-ripe, 6 empty-transit,
+// 7 move s, 8 move s leaving empty visits, 9 idle s, 10 idle s on ripe-harvest visits, 11 stale s,
+// 12 stale n, 13..17 unripe-pass remaining (<1,<2,<4,<8,>=8 moves), 18 streaks closed, 19 streak visits,
+// 20 long streaks, 21 move s in long streaks, 22 zero-harvest visits, 23 dwell s total, 24 act s (non-move),
+// 25 empty laps (a dry streak re-entering a cell it already left), 26 their move s, 27 their visits
+#[derive(Default, Clone)]
+struct LapDr {
+    live: bool,
+    arrived: f64,
+    act_s: f64,
+    prod: bool,
+    rharv: bool,
+    zharv: bool,
+    stale: f64,
+    streak: f64,
+    streak_s: f64,
+    rkey: String,
+    seen: Vec<(i32, i32)>,
+    lap_s: f64,
+    lap_v: f64,
+}
+thread_local! {
+    static LAP_DR: RefCell<Vec<LapDr>> = RefCell::new(Vec::new());
+    static LAP_LOCAL: RefCell<HashMap<(String, String, bool, usize, i32), [f64; LAP_N]>> = RefCell::new(HashMap::new());
+    static LAP_LN: RefCell<HashMap<(String, bool, u32), [f64; 6]>> = RefCell::new(HashMap::new());
+}
+static LAP_LN_AGG: std::sync::Mutex<Option<HashMap<(String, bool, u32), [f64; 6]>>> = std::sync::Mutex::new(None);
+static LAP_AGG: std::sync::Mutex<Option<(u64, HashMap<(String, String, bool, usize, i32), [f64; LAP_N]>)>> = std::sync::Mutex::new(None);
+
+fn lap_routine(st: &StRef) -> String {
+    // the first three frames below the plan/spawn wrappers ("routine>callee>callee")
+    const SKIP: [&str; 9] = ["run_plan", "farm", "mixed_round", "weird_round", "with_seeds", "all_drones_v", "spawn_node", "spawn_node_v", "fan"];
+    let b = st.borrow();
+    let mut out: Vec<String> = Vec::new();
+    if let Some(vm) = &b.program {
+        for f in vm.frames.iter() {
+            if let Some(n) = f.code.root.upgrade() {
+                if let NK::Function { name, .. } = &n.kind {
+                    if !SKIP.contains(&&**name) && out.last().map_or(true, |l| l != &**name) {
+                        out.push(name.to_string());
+                        if out.len() == 3 {
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if out.is_empty() { "?".to_string() } else { out.join(">") }
+}
+
+/// pre: 0 other action, 1 ripe harvest, 2 unripe harvest, 3 move;
+/// cell: for a move, 0 unripe (rem = remaining s), 1 ripe, 2 other
+#[allow(clippy::too_many_arguments)]
+fn lap_record(di: usize, key: (String, String, bool, usize, i32), ln: u32, pos: (i32, i32), pre: u8, cell: u8, rem: f64, stale: f64, t: f64, secs: f64) {
+    LAP_DR.with(|v| {
+        let mut v = v.borrow_mut();
+        if v.len() <= di {
+            v.resize(di + 1, LapDr::default());
+        }
+        let d = &mut v[di];
+        if !d.live {
+            *d = LapDr { live: true, arrived: t, stale: -1.0, ..Default::default() };
+        }
+        if d.rkey != key.1 {
+            // a dry streak does not carry over into another routine
+            d.rkey = key.1.clone();
+            d.streak = 0.0;
+            d.streak_s = 0.0;
+            d.seen.clear();
+            d.lap_s = 0.0;
+            d.lap_v = 0.0;
+        }
+        LAP_LOCAL.with(|m| {
+            let mut m = m.borrow_mut();
+            let wy = key.4 as f64;
+            let lkey = (key.1.clone(), key.2, ln);
+            let e = m.entry(key).or_insert([0.0; LAP_N]);
+            match pre {
+                3 => {
+                    let dwell = (t - d.arrived).max(0.0);
+                    let idle = (dwell - d.act_s).max(0.0);
+                    e[0] += 1.0;
+                    e[7] += secs;
+                    e[9] += idle;
+                    e[23] += dwell + secs;
+                    if d.rharv {
+                        e[2] += 1.0;
+                        e[10] += idle;
+                        if d.stale >= 0.0 {
+                            e[11] += d.stale;
+                            e[12] += 1.0;
+                        }
+                    }
+                    if d.zharv {
+                        e[22] += 1.0;
+                    }
+                    if d.prod {
+                        e[1] += 1.0;
+                        e[18] += 1.0;
+                        e[19] += d.streak;
+                        if d.streak >= wy {
+                            e[20] += 1.0;
+                            e[21] += d.streak_s;
+                        }
+                        d.streak = 0.0;
+                        d.streak_s = 0.0;
+                        d.seen.clear();
+                        d.lap_s = 0.0;
+                        d.lap_v = 0.0;
+                    } else {
+                        LAP_LN.with(|l| {
+                            let mut l = l.borrow_mut();
+                            // moves leaving empty visits: n, s, unripe, ripe, unripe < 2 moves, streak >= width
+                            let f = l.entry(lkey).or_insert([0.0; 6]);
+                            f[0] += 1.0;
+                            f[1] += secs;
+                            if cell == 0 { f[2] += 1.0; if rem < 2.0 * secs { f[4] += 1.0; } }
+                            if cell == 1 { f[3] += 1.0; }
+                            if d.streak + 1.0 >= wy { f[5] += secs; }
+                        });
+                        e[3] += 1.0;
+                        e[8] += secs;
+                        e[4 + cell as usize] += 1.0;
+                        if cell == 0 {
+                            let r = rem / secs.max(1e-9);
+                            let b = if r < 1.0 { 0 } else if r < 2.0 { 1 } else if r < 4.0 { 2 } else if r < 8.0 { 3 } else { 4 };
+                            e[13 + b] += 1.0;
+                        }
+                        d.streak += 1.0;
+                        d.streak_s += secs;
+                        d.lap_s += secs;
+                        d.lap_v += 1.0;
+                        if d.seen.contains(&pos) {
+                            // back on a cell this dry streak already left: an empty lap
+                            e[25] += 1.0;
+                            e[26] += d.lap_s;
+                            e[27] += d.lap_v;
+                            d.seen.clear();
+                            d.lap_s = 0.0;
+                            d.lap_v = 0.0;
+                        }
+                        d.seen.push(pos);
+                    }
+                    d.arrived = t + secs;
+                    d.act_s = 0.0;
+                    d.prod = false;
+                    d.rharv = false;
+                    d.zharv = false;
+                    d.stale = -1.0;
+                }
+                _ => {
+                    d.act_s += secs;
+                    e[24] += secs;
+                    if pre == 2 {
+                        d.zharv = true;
+                    } else {
+                        d.prod = true;
+                        if pre == 1 && !d.rharv {
+                            d.rharv = true;
+                            d.stale = (d.arrived - stale).max(0.0);
+                        }
+                    }
+                }
+            }
+        });
+    });
+}
+fn lap_drone_gone(di: usize) {
+    LAP_DR.with(|v| {
+        if let Some(d) = v.borrow_mut().get_mut(di) {
+            d.live = false;
+        }
+    });
+}
+fn lap_harvest_run() {
+    if !lap_on() {
+        return;
+    }
+    LAP_DR.with(|v| v.borrow_mut().clear());
+    let ll = LAP_LN.with(|m| std::mem::take(&mut *m.borrow_mut()));
+    {
+        let mut g = LAP_LN_AGG.lock().unwrap();
+        let agg = g.get_or_insert_with(HashMap::new);
+        for (k, v) in ll {
+            let e = agg.entry(k).or_insert([0.0; 6]);
+            for i in 0..6 {
+                e[i] += v[i];
+            }
+        }
+    }
+    let local = LAP_LOCAL.with(|m| std::mem::take(&mut *m.borrow_mut()));
+    let mut g = LAP_AGG.lock().unwrap();
+    let agg = g.get_or_insert_with(|| (0, HashMap::new()));
+    agg.0 += 1;
+    for (k, v) in local {
+        let e = agg.1.entry(k).or_insert([0.0; LAP_N]);
+        for i in 0..LAP_N {
+            e[i] += v[i];
+        }
+    }
+}
+fn lap_print() {
+    if !lap_on() {
+        return;
+    }
+    let g = LAP_AGG.lock().unwrap();
+    let Some((runs, map)) = g.as_ref() else { return; };
+    let n = (*runs).max(1) as f64;
+    let hdr = " visits prod% unr% rps% trn% mv/pr r<1m r<2m |  long  long_s  emp_s  idle_s  dwl_s wait/h stal/h | elaps elap_s elen";
+    let row = |e: &[f64; LAP_N]| -> String {
+        let v = e[0].max(1.0);
+        let ur = e[4].max(1.0);
+        format!(
+            "{:>7.0} {:>4.0}% {:>3.0}% {:>3.0}% {:>3.0}% {:>5.1} {:>3.0}% {:>3.0}% | {:>5.1} {:>7.2} {:>6.2} {:>7.2} {:>6.1} {:>6.3} {:>6.2} | {:>5.1} {:>6.2} {:>4.1}",
+            e[0] / n,
+            100.0 * e[1] / v,
+            100.0 * e[4] / v,
+            100.0 * e[5] / v,
+            100.0 * e[6] / v,
+            e[0] / e[1].max(1.0),
+            100.0 * e[13] / ur,
+            100.0 * (e[13] + e[14]) / ur,
+            e[20] / n,
+            e[21] / n,
+            e[8] / n,
+            e[9] / n,
+            e[23] / n,
+            e[10] / e[2].max(1.0),
+            e[11] / e[12].max(1.0),
+            e[25] / n,
+            e[26] / n,
+            e[27] / e[25].max(1.0),
+        )
+    };
+    let filt: Option<String> = std::env::var("LAP_FILTER").ok().filter(|v| !v.is_empty());
+    let keep = |r: &str| filt.as_ref().map_or(true, |f| f.split(',').any(|x| r.contains(x)));
+    println!("\nLAP_FLOW: visits (arrive by move -> next move) per drone, mean over {} runs. prod = any non-move action except an unripe harvest; harv = ripe harvest;", runs);
+    println!("unr/rps/trn = empty visits (no productive action) on an unripe crop / ripe crop / anything else; mv/pr = visits per productive visit; r<1m/r<2m = unripe passes ripening within 1/2 move-durations;");
+    println!("long = dry streaks >= world width per run (empty laps / long walks), long_s their move s; emp_s = move s leaving empty visits; idle_s = dwell minus actions; dwl_s = all time;");
+    println!("elaps = empty laps per run (a dry streak moving back onto a cell it already left; elap_s their move s, elen visits per lap);");
+    println!("wait/h = mean idle s on ripe-harvest visits (waiting on arrival); stal/h = mean s the harvested crop had been ripe before arrival. s = drone-seconds per run. LAP_FILTER=a,b keeps routines containing a or b.");
+    // A: by routine x main/worker x drones x width
+    let mut a: HashMap<(String, bool, usize, i32), [f64; LAP_N]> = HashMap::new();
+    for ((_, r, m, l, w), v) in map.iter() {
+        let e = a.entry((r.clone(), *m, *l, *w)).or_insert([0.0; LAP_N]);
+        for i in 0..LAP_N {
+            e[i] += v[i];
+        }
+    }
+    let mut ak: Vec<_> = a.iter().collect();
+    ak.sort_by(|x, y| y.1[8].partial_cmp(&x.1[8]).unwrap());
+    println!("\nA. by routine x drone (M main / W worker) x live drones x width, by empty-visit move s (top 45)");
+    println!("{:<40} {} {:>2} {:>2} {}", "routine", "d", "dr", "w", hdr);
+    for ((r, m, l, w), e) in ak.iter().filter(|x| x.1[0] > 0.0 && keep(&x.0 .0)).take(45) {
+        println!("{:<40.40} {} {:>2} {:>2} {}", r, if *m { "M" } else { "W" }, l, w, row(e));
+    }
+    // B: by stretch x routine x main/worker
+    let mut b: HashMap<(String, String, bool), [f64; LAP_N]> = HashMap::new();
+    for ((s, r, m, _, _), v) in map.iter() {
+        let e = b.entry((s.clone(), r.clone(), *m)).or_insert([0.0; LAP_N]);
+        for i in 0..LAP_N {
+            e[i] += v[i];
+        }
+    }
+    let mut bk: Vec<_> = b.iter().collect();
+    bk.sort_by(|x, y| y.1[21].partial_cmp(&x.1[21]).unwrap());
+    let lim: usize = std::env::var("LAP_ROWS").ok().and_then(|v| v.parse().ok()).unwrap_or(40);
+    println!("\nB. by stretch (last unlock bought) x routine x drone, by long-streak move s (top {})", lim);
+    println!("{:<12} {:<40} {} {}", "after", "routine", "d", hdr);
+    for ((s, r, m), e) in bk.iter().filter(|x| x.1[0] > 0.0 && keep(&x.0 .1)).take(lim) {
+        println!("{:<12.12} {:<40.40} {} {}", s, r, if *m { "M" } else { "W" }, row(e));
+    }
+    if let Some(ln) = LAP_LN_AGG.lock().unwrap().as_ref() {
+        let mut lk: Vec<_> = ln.iter().filter(|x| keep(&x.0 .0)).collect();
+        lk.sort_by(|x, y| y.1[1].partial_cmp(&x.1[1]).unwrap());
+        println!("\nC. moves leaving empty visits by routine x drone x move line (top {}): n/run, drone-s/run, unripe%, ripe%, unripe ripening < 2 moves %, s/run inside streaks >= width", lim);
+        for ((r, m, l), e) in lk.iter().take(lim) {
+            println!("{:<40.40} {} L{:<6} {:>8.1} {:>7.2}s {:>4.0}% {:>4.0}% {:>4.0}% {:>7.2}s", r, if *m { "M" } else { "W" }, l, e[0] / n, e[1] / n, 100.0 * e[2] / e[0].max(1.0), 100.0 * e[3] / e[0].max(1.0), 100.0 * e[4] / e[0].max(1.0), e[5] / n);
+        }
+    }
+}
 // RES_FLOW=1: single-drone-era resource-flow diagnostic (main drone, until Megafarm 1).
 // Per unlock stretch: main-drone action seconds attributed to the items they produced (moves,
 // plants, pours and the harvest at a cell are charged to that cell's next harvest), transit moves,
@@ -11998,6 +12295,9 @@ impl Sim {
     }
 
     fn remove_drone(&mut self, drone_id: usize) {
+        if lap_on() {
+            lap_drone_gone(drone_id);
+        }
         if drone_id == self.main_drone_id {
             for i in 0..self.drones.len() {
                 if self.drones[i].is_some() && i != self.main_drone_id {
@@ -15048,6 +15348,43 @@ impl Sim {
         } else {
             usize::MAX
         };
+        let lap_pre: Option<(u8, u8, f64, f64, (i32, i32))> = if lap_on() {
+            let lpos = self.dpos(drone_id);
+            let (pk, ck, rem, gt) = match &se {
+                SE::Move(_) | SE::Harvest => {
+                    let now = self.current_time;
+                    match self.entity_under_drone(drone_id) {
+                        Some(e) => {
+                            let b = e.borrow();
+                            if is_growable(b.class) || b.so.name == "grass" {
+                                if b.is_grown {
+                                    (1u8, 1u8, 0.0, dur_seconds(b.grown_time))
+                                } else {
+                                    let rem = if b.grow_timer.is_some() && b.grow_time > 0 {
+                                        dur_seconds(b.grow_start + (b.grow_time as f64 * (1.0 - b.grown_percent)) as i64 - now).max(0.0)
+                                    } else {
+                                        1e9
+                                    };
+                                    (2u8, 0u8, rem, 0.0)
+                                }
+                            } else {
+                                (0u8, 2u8, 0.0, 0.0)
+                            }
+                        }
+                        None => (0u8, 2u8, 0.0, 0.0),
+                    }
+                }
+                _ => (0u8, 2u8, 0.0, 0.0),
+            };
+            match &se {
+                SE::Move(_) => Some((3, ck, rem, gt, lpos)),
+                SE::Harvest => Some((if pk == 1 { 1 } else if pk == 2 { 2 } else { 0 }, 2, 0.0, gt, lpos)),
+                SE::SpawnDrone(_) => None,
+                _ => Some((0, 2, 0.0, 0.0, lpos)),
+            }
+        } else {
+            None
+        };
         let act_kind: u8 = if ac_on() || act_waste_on() {
             match &se {
                 SE::Move(_) => 1,
@@ -15845,6 +16182,15 @@ impl Sim {
         if rf_k != usize::MAX && flag && ops > OPERATION_OPS {
             let p = self.dpos(drone_id);
             rf_action(rf_k, p, ops * dur_seconds(self.op_duration));
+        }
+        if let Some((pk, ck, rem, gt, lpos)) = lap_pre {
+            if flag && ops > OPERATION_OPS && self.drones.get(drone_id).map_or(false, |d| d.is_some()) {
+                let live = self.drones.iter().filter(|d| d.is_some()).count();
+                let key = (self.last_unlock.clone(), lap_routine(&st), drone_id == 0, live, self.wy);
+                let t = dur_seconds(self.current_time);
+                let ln = match unsafe { st.borrow().current_executing_node.as_ref() } { Some(nd) => nd.file.line_of(nd.word_start) as u32, None => 0 };
+                lap_record(drone_id, key, ln, lpos, pk, ck, rem, gt, t, ops * dur_seconds(self.op_duration));
+            }
         }
         let mut b = st.borrow_mut();
         if flag && ops <= OPERATION_OPS && cln_on() {
@@ -20311,6 +20657,7 @@ fn run_once(cfg: &Config, seed: i32) -> R<RunResult> {
     act_waste_harvest();
     rf_harvest_run();
     tr_harvest_run();
+    lap_harvest_run();
     r
 }
 
@@ -22078,6 +22425,9 @@ fn main() {
         RF_ON.store(true, std::sync::atomic::Ordering::Relaxed);
         *RF_AGG.lock().unwrap() = Some(RfAgg::default());
     }
+    if std::env::var("LAP_FLOW").map_or(false, |v| !v.is_empty() && v != "0") {
+        LAP_ON.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
     if std::env::var("ACT_WASTE").map_or(false, |v| !v.is_empty() && v != "0") {
         ACT_WASTE_ON.store(true, std::sync::atomic::Ordering::Relaxed);
         *ACT_WASTE_AGG.lock().unwrap() = Some(ActWasteAgg::default());
@@ -22367,6 +22717,7 @@ fn main() {
         act_waste_print();
         rf_print();
         tr_print();
+        lap_print();
         if !ok {
             std::process::exit(1);
         }
@@ -22381,6 +22732,7 @@ fn main() {
         act_waste_print();
         rf_print();
         tr_print();
+        lap_print();
         if !ok {
             std::process::exit(1);
         }
