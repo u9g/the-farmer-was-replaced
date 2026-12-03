@@ -751,6 +751,11 @@ def e_3_hb2(hbw2):
 					break
 	elif can_harvest():
 		harvest()
+def e_3_wt():
+	if get_water() >= 0.45:
+		if get_entity_type() == ENTITY_TREE:
+			while not can_harvest():
+				pass
 def _run_3x3():
 	global EARLY_3X3_COL0_CARROT_COUNT
 	global EARLY_3X3_COL0_ALL_CARROTS
@@ -1048,6 +1053,7 @@ def _run_3x3():
 	move(South)
 	ng3 = num_unlocked(UNLOCK_GRASS) < 3
 	while ng3:
+		e_3_wt()
 		if can_harvest():
 			harvest()
 			if nw2:
@@ -1071,6 +1077,7 @@ def _run_3x3():
 				break
 			plant(ENTITY_TREE)
 		move(West)
+		e_3_wt()
 		if can_harvest():
 			harvest()
 			if nw2:
@@ -1085,6 +1092,7 @@ def _run_3x3():
 		if can_harvest():
 			harvest()
 		move(West)
+		e_3_wt()
 		if can_harvest():
 			harvest()
 			if nw2:
