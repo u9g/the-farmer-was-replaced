@@ -15057,6 +15057,8 @@ struct SegInfo {
     bottleneck: Option<String>,
     ready: f64,
     drones: i32,
+    /// SLACK_DIAG: main-drone seconds in [ready, t] by its call stack's innermost two frames
+    slack_fns: Vec<(String, f64)>,
 }
 
 struct Prof {
@@ -15114,6 +15116,9 @@ struct Prof {
     wd_win: Vec<(f64, String)>,
     wd_rt: (u32, f64),
     wd_gaps: Vec<(f64, f64, bool)>,
+    /// SLACK_DIAG: the main drone's booked time since the last unlock: (end time, stack, seconds)
+    sl_on: bool,
+    sl_tl: Vec<(f64, u32, f64)>,
 }
 
 /// what a profiled run hands back (plain data, so it can leave the run's thread)
@@ -15221,6 +15226,8 @@ impl Prof {
             wd_win: Vec::new(),
             wd_rt: (u32::MAX, 0.0),
             wd_gaps: Vec::new(),
+            sl_on: std::env::var("SLACK_DIAG").ok().as_deref() == Some("1"),
+            sl_tl: Vec::new(),
         }
     }
     /// POWER_DIAG: books `ops` of drone `di` (power demand) to a stack and category
@@ -15542,6 +15549,9 @@ impl Sim {
         }
         let dt = cost_ops * p.tsec;
         prof.add(p.stack, p.line, cat, p.main, dt);
+        if prof.sl_on && p.main && dt > 0.0 {
+            prof.sl_tl.push((dur_seconds(self.current_time), p.stack, dt));
+        }
         if prof.pwd && self.items[item_id("power")] > 0.0 {
             prof.pw_add(p.stack, cat, p.main, cost_ops.max(0.0) / (200.0 * self.tweak.action_scale() * 30.0));
         }
@@ -15571,7 +15581,21 @@ impl Sim {
                 if prof.wd_on {
                     prof.wd_open(t, format!("U {}", label));
                 }
-                prof.segs.push(SegInfo { label, t, bottleneck: bn.map(|i| ITEM_NAMES[i].to_string()), ready, drones });
+                let mut slack_fns: Vec<(String, f64)> = Vec::new();
+                if prof.sl_on {
+                    let mut m: HashMap<String, f64> = HashMap::new();
+                    for &(te, st, dt) in &prof.sl_tl {
+                        let o = (te.min(t) - (te - dt).max(ready)).max(0.0);
+                        if o > 0.0 {
+                            let fs = &prof.stacks[st as usize];
+                            let k: Vec<&str> = fs.iter().rev().take(3).rev().map(|f| prof.fn_names[*f as usize].as_str()).collect();
+                            *m.entry(k.join(">")).or_insert(0.0) += o;
+                        }
+                    }
+                    slack_fns = m.into_iter().collect();
+                    prof.sl_tl.clear();
+                }
+                prof.segs.push(SegInfo { label, t, bottleneck: bn.map(|i| ITEM_NAMES[i].to_string()), ready, drones, slack_fns });
                 prof.seg_cap.push(0.0);
                 prof.cap_n = self.max_drones();
                 prof.inv.clear();
@@ -15643,7 +15667,7 @@ impl Sim {
         let none = self.num_unlocked("sunflowers") > 0 && self.items[item_id("power")] <= 0.0;
         prof.power_time(t, none);
         let drones = prof.cap_n;
-        prof.segs.push(SegInfo { label: "(script ends)".into(), t, bottleneck: None, ready: t, drones });
+        prof.segs.push(SegInfo { label: "(script ends)".into(), t, bottleneck: None, ready: t, drones, slack_fns: Vec::new() });
         Some(Box::new(ProfOut {
             total: t - prof.start,
             fn_names: prof.fn_names,
@@ -16194,6 +16218,35 @@ fn prof_report(script: &std::path::Path, outs: &[&ProfOut]) {
         pdur(nopower_total),
         pct(nopower_total, total)
     );
+    if std::env::var("SLACK_DIAG").ok().as_deref() == Some("1") {
+        // per unlock: mean slack and the main drone's functions during it
+        let mut order: Vec<String> = Vec::new();
+        let mut agg: HashMap<String, (f64, f64, HashMap<String, f64>)> = HashMap::new();
+        for o in outs {
+            let mut seen: HashMap<String, usize> = HashMap::new();
+            for s in &o.segs {
+                let k = seen.entry(s.label.clone()).or_insert(0);
+                *k += 1;
+                let l = if *k > 1 { format!("{} #{}", s.label, k) } else { s.label.clone() };
+                if !agg.contains_key(&l) { order.push(l.clone()); }
+                let e = agg.entry(l).or_insert((0.0, 0.0, HashMap::new()));
+                e.0 += 1.0;
+                e.1 += (s.t - s.ready).max(0.0);
+                for (f, v) in &s.slack_fns { *e.2.entry(f.clone()).or_insert(0.0) += v; }
+            }
+        }
+        println!();
+        println!("Unlock Slack by main-drone function (SLACK_DIAG=1; seconds per run between 'whole cost on hand' and the buy, >= 0.3 s):");
+        for l in &order {
+            let (r, sl, m) = &agg[l];
+            let sl = sl / n;
+            if sl < 0.3 { continue; }
+            let mut v: Vec<(&String, &f64)> = m.iter().collect();
+            v.sort_by(|a, b| b.1.partial_cmp(a.1).unwrap());
+            let top: Vec<String> = v.iter().take(5).map(|(f, s)| format!("{} {:.2}", f, *s / n)).collect();
+            println!("  {:<16} slack {:>6.2}s (in {:.0}/{:.0} runs)  {}", l, sl, r, n, top.join(", "));
+        }
+    }
     if std::env::var_os("STRETCH_DIAG").is_some() {
         println!();
         println!("Stretch Action & Overhead Breakdown (main drone, seconds per run; STRETCH_DIAG=1):");
@@ -19303,7 +19356,7 @@ fn run_once_inner(cfg: &Config, seed: i32) -> R<RunResult> {
                         p.start = t;
                         p.cap_t = t;
                         p.pw_t = t;
-                        p.segs.push(SegInfo { label: "(before the fork)".into(), t, bottleneck: None, ready: t, drones: 0 });
+                        p.segs.push(SegInfo { label: "(before the fork)".into(), t, bottleneck: None, ready: t, drones: 0, slack_fns: Vec::new() });
                         p.seg_cap.push(0.0);
                         p.nopower.push(0.0);
                         p.inv.push((t, sim.items.clone()));
