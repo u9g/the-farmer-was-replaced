@@ -5859,9 +5859,42 @@ fn act_waste_record(st: &StRef, is_main: bool, kind: &'static str, ops: f64) {
     });
 }
 
+// ACT_WASTE_PH=1 (with ACT_WASTE=1): break unripe harvests down by (kind, line, last unlock, live drones, world size, crop, grow fraction bin).
+fn act_waste_ph_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("ACT_WASTE_PH").map_or(false, |v| !v.is_empty() && v != "0"))
+}
+static ACT_WASTE_PH_AGG: std::sync::Mutex<Option<HashMap<(&'static str, u32, String), [f64; 4]>>> = std::sync::Mutex::new(None);
+thread_local! {
+    static ACT_WASTE_PH_LOCAL: RefCell<HashMap<(&'static str, u32, String), [f64; 4]>> = RefCell::new(HashMap::new());
+}
+#[inline(never)]
+fn act_waste_ph_record(st: &StRef, is_main: bool, kind: &'static str, ctx: String, ops: f64) {
+    let b = st.borrow();
+    let ln = if let Some(nd) = unsafe { b.current_executing_node.as_ref() } { nd.file.line_of(nd.word_start) as u32 } else { 0u32 };
+    let dt = ops * (b.sh.op_duration_ns.get() as f64) * 1e-9;
+    drop(b);
+    ACT_WASTE_PH_LOCAL.with(|m| {
+        let mut map = m.borrow_mut();
+        let e = map.entry((kind, ln, ctx)).or_insert([0.0; 4]);
+        if is_main { e[0] += 1.0; e[1] += dt; }
+        e[2] += 1.0;
+        e[3] += dt;
+    });
+}
+
 fn act_waste_harvest() {
     if !act_waste_on() {
         return;
+    }
+    if act_waste_ph_on() {
+        let local = ACT_WASTE_PH_LOCAL.with(|m| std::mem::take(&mut *m.borrow_mut()));
+        let mut g = ACT_WASTE_PH_AGG.lock().unwrap();
+        let agg = g.get_or_insert_with(HashMap::new);
+        for (k, v) in local {
+            let e = agg.entry(k).or_insert([0.0; 4]);
+            for i in 0..4 { e[i] += v[i]; }
+        }
     }
     let local = ACT_WASTE_LOCAL.with(|m| std::mem::take(&mut *m.borrow_mut()));
     let mut g = ACT_WASTE_AGG.lock().unwrap();
@@ -5903,6 +5936,18 @@ fn act_waste_print() {
     println!("    {:<16} {:>6} {:>9} {:>9} {:>9} {:>9}", "kind", "line", "main_cnt", "main_s", "all_cnt", "all_s");
     for (k, ln, v) in rows.into_iter().take(35) {
         println!("    {:<16} {:>6} {:>9.1} {:>8.3}s {:>9.1} {:>8.3}s", k, ln, v[0]/r, v[1]/r, v[2]/r, v[3]/r);
+    }
+    if act_waste_ph_on() {
+        let g = ACT_WASTE_PH_AGG.lock().unwrap();
+        if let Some(m) = g.as_ref() {
+            let mut rows: Vec<(&(&'static str, u32, String), &[f64; 4])> = m.iter().collect();
+            rows.sort_by(|a, b| (b.1[1] * 4.0 + b.1[3]).partial_cmp(&(a.1[1] * 4.0 + a.1[3])).unwrap_or(std::cmp::Ordering::Equal));
+            println!("  ACT_WASTE_PH: unripe harvests by (kind, line, after-unlock, live drones, world size, crop, grow%) (top 80):");
+            println!("    {:<15} {:>6} {:<14} {:>3} {:>3} {:<9} {:<5} {:>9} {:>9} {:>9} {:>9}", "kind", "line", "after", "dr", "w", "crop", "grow", "main_cnt", "main_s", "all_cnt", "all_s");
+            for ((k, ln, c), v) in rows.into_iter().take(80) {
+                println!("    {:<15} {:>6} {} {:>9.1} {:>8.3}s {:>9.1} {:>8.3}s", k, ln, c, v[0]/r, v[1]/r, v[2]/r, v[3]/r);
+            }
+        }
     }
 }
 
@@ -14852,6 +14897,7 @@ impl Sim {
                         }
                     }
                 }
+                let mut aw_ctx: Option<String> = None;
                 let aw_kind = if act_waste_on() {
                     let (x, y) = self.dpos(drone_id);
                     match self.entity_at(x, y) {
@@ -14860,6 +14906,12 @@ impl Sim {
                             let b = e.borrow();
                             if is_growable(b.class) && !b.is_grown {
                                 let age = dur_seconds(self.current_time - b.grow_start);
+                                if act_waste_ph_on() {
+                                    let live = self.drones.iter().filter(|d| d.is_some()).count();
+                                    let fr = b.grown_percent + if b.grow_time > 0 { (self.current_time - b.grow_start) as f64 / b.grow_time as f64 } else { 0.0 };
+                                    let bin = if age < 0.1 { "-" } else if fr < 0.25 { "<25" } else if fr < 0.5 { "<50" } else if fr < 0.75 { "<75" } else if fr < 0.9 { "<90" } else { ">=90" };
+                                    aw_ctx = Some(format!("{:<14} {:>2}d {:>2}w {:<9} {}", self.last_unlock, live, self.wy, b.so.name, bin));
+                                }
                                 Some(if age < 0.1 { "reroll_harvest" } else { "zero_harvest" })
                             } else {
                                 None
@@ -14874,6 +14926,9 @@ impl Sim {
                 ops = if r { ACTION_OPS } else { OPERATION_OPS };
                 if let Some(k) = aw_kind {
                     act_waste_record(&st, drone_id == 0, k, ops);
+                    if let Some(c) = aw_ctx {
+                        act_waste_ph_record(&st, drone_id == 0, k, c, ops);
+                    }
                 }
             }
             SE::CanHarvest => {
