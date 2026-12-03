@@ -3949,11 +3949,19 @@ const F_AWAIT: u8 = 2;
 const F_SE: u8 = 0b1100;
 /// in Sim::sleepers (an item-count spinner asleep to the end of the Execute call)
 const F_SLEEP: u8 = 16;
+/// skip_busy_waits found its pending get_time / num_items / pure read in no wait it could skip,
+/// for reasons that stay while the side effect is pending (no deadline, no item spin, not at a
+/// steady pass's first read): it only bounds the limit. Cleared with every set_se.
+const F_LONLY: u8 = 32;
+/// skip_busy_waits found it asleep at its cell anchor (a pure read pending at op count
+/// cell_anchor; see Sim::cell_sleepers): skipped. Cleared with every set_se and wherever its op
+/// count or cell_anchor changes while the read is pending.
+const F_ANCHOR: u8 = 64;
 
-/// Execution::fbits: flag bits 0-3 (present, await, the side effect kind's two bits) of drones
-/// 0..64 as one bit per drone, kept with every write of those bits, so the scheduler's masks are a
-/// few logic operations
-type FBits = [u64; 4];
+/// Execution::fbits: flag bits 0-3 (present, await, the side effect kind's two bits) and, in words
+/// 4 and 5, F_LONLY and F_ANCHOR of drones 0..64 as one bit per drone, kept with every write of
+/// those bits, so the scheduler's masks are a few logic operations
+type FBits = [u64; 6];
 /// writes flags byte `f` of drone `i` and, below 64, its bits
 #[inline(always)]
 fn write_flags(fp: *mut u8, bits: *mut FBits, i: usize, f: u8) {
@@ -3969,6 +3977,8 @@ fn write_flags(fp: *mut u8, bits: *mut FBits, i: usize, f: u8) {
                     b[k] &= !m;
                 }
             }
+            b[4] = (b[4] & !m) | (((f >> 5) & 1) as u64) << i;
+            b[5] = (b[5] & !m) | (((f >> 6) & 1) as u64) << i;
         }
     }
 }
@@ -4452,7 +4462,21 @@ impl PState {
                 SE_OTHER
             }
         };
-        let f = (*self.flg() & !F_SE) | (k << 2);
+        // Side effects skip_busy_waits can tell now only bound its limit while pending (the program,
+        // which sets the wait and pass markers before asking, runs again only after it is applied):
+        // a get_time outside a clock wait, a num_items outside an item spin, a pure read that is not
+        // at a steady pass's first read. (Its op count only grows from here until it is applied,
+        // so it cannot stand at its cell anchor, which only a steady pass's first read gets.)
+        let lonly = match k {
+            SE_GET_TIME => self.wait_deadline.is_none(),
+            SE_NUM_ITEMS => match &se {
+                SE::NumItems(_) => !self.spin_loop,
+                _ => self.cell_cur.n != 0 || self.cell_cur.bad || self.cell_prev.bad || self.cell_prev.n == 0,
+            },
+            _ => false,
+        };
+        let lonly = if lonly { F_LONLY } else { 0 };
+        let f = (*self.flg() & !(F_SE | F_LONLY | F_ANCHOR)) | (k << 2) | lonly;
         write_flags(self.flagp, self.fbitp, self.drone_id as usize, f);
         self.current_side_effect = se;
     }
@@ -14707,7 +14731,7 @@ impl Sim {
             ops: vec![0.0; MAX_DRONE_SLOTS],
             lasts: vec![0.0; MAX_DRONE_SLOTS],
             flags: vec![0; MAX_DRONE_SLOTS],
-            fbits: Box::new([0; 4]),
+            fbits: Box::new([0; 6]),
             main_state: None,
             global_op_count: 0.0,
             next_execution_time: self.current_time,
@@ -14842,7 +14866,12 @@ impl Sim {
                 continue;
             }
             self.cell_sleepers.swap_remove(k);
-            st.borrow_mut().cell_anchor = f64::NAN;
+            {
+                let mut b = st.borrow_mut();
+                b.cell_anchor = f64::NAN;
+                let f = *b.flg() & !F_ANCHOR;
+                write_flags(b.flagp, b.fbitp, si, f);
+            }
             // reads at c0 + j * p + o[i] for j >= 0; the pending one is at anchor
             let base = prev.reads[0].op;
             let p = anchor - base;
@@ -14898,6 +14927,13 @@ impl Sim {
         }
         self.cell_sleepers.clear();
         if let Some(ex) = self.execution.as_mut() {
+            // no drone is asleep at its anchor now
+            if ex.fbits[5] != 0 || ex.states.len() > 64 {
+                ex.fbits[5] = 0;
+                for f in ex.flags.iter_mut() {
+                    *f &= !F_ANCHOR;
+                }
+            }
             for &(si, _, _) in self.sleepers.iter() {
                 if let Some(f) = ex.flags.get_mut(si) {
                     *f &= !F_SLEEP;
@@ -14941,14 +14977,16 @@ impl Sim {
             // (kinds 1 and 2: exactly one of the two bits)
             let b = &*ex.fbits;
             let running = b[0] & !b[1];
-            let waits = b[2] ^ b[3];
-            special = running & waits;
-            let m = masked_min(&ex.ops[..n], running & !waits);
+            // (those known to only bound the limit count as plain running drones)
+            let waits = (b[2] ^ b[3]) & !b[4];
+            // (and those known to be asleep at their cell anchor neither bound it nor move)
+            special = running & waits & !b[5];
             if special == 0 {
                 // nothing to skip (min_op_count: num when no drone is running)
                 self.waiting_scratch = waiting;
-                return Some(if running != 0 { m } else { num });
+                return Some(if running != 0 { masked_min(&ex.ops[..n], running) } else { num });
             }
+            let m = masked_min(&ex.ops[..n], running & !waits);
             limit = limit.min(m);
         }
         for si in 0..n {
@@ -14965,7 +15003,7 @@ impl Sim {
                 continue;
             }
             let k = (f & F_SE) >> 2;
-            if k != SE_GET_TIME && k != SE_NUM_ITEMS {
+            if k != SE_GET_TIME && k != SE_NUM_ITEMS || f & F_LONLY != 0 {
                 limit = limit.min(ex.ops[si]);
                 continue;
             }
@@ -15005,6 +15043,7 @@ impl Sim {
             if read.is_some() && *b.op() == b.cell_anchor {
                 // asleep since an earlier pass of this call (see Sim::cell_sleepers): the apply
                 // loop has woken it if a read of it changed, so it still reads what it read
+                write_flags(b.flagp, b.fbitp, si, f | F_ANCHOR);
                 continue;
             }
             if let (Some((kind, arg)), true) = (read, b.pass_rec && b.cell_cur.n == 0 && !b.cell_cur.bad && !b.cell_prev.bad && b.cell_prev.n > 0) {
@@ -15039,6 +15078,18 @@ impl Sim {
                 (SE::GetTime, Some(d)) => d,
                 _ => {
                     limit = limit.min((*b.op()));
+                    // Nothing that decided this changes while the side effect is pending (the
+                    // program, which sets the wait and pass markers, runs again only after it
+                    // is applied): a get_time with no deadline, a num_items outside an item
+                    // spin, or a pure read that is not at a steady pass's first read.
+                    let fixed = match &b.current_side_effect {
+                        SE::GetTime => true,
+                        SE::NumItems(_) => !(b.spin_loop && b.spin_read.is_some() && matches!(b.spin_period, Some(p) if p > 0.0)),
+                        _ => !b.pass_rec || b.cell_cur.n != 0 || b.cell_cur.bad || b.cell_prev.bad || b.cell_prev.n == 0,
+                    };
+                    if fixed {
+                        write_flags(b.flagp, b.fbitp, si, f | F_LONLY);
+                    }
                     continue;
                 }
             };
