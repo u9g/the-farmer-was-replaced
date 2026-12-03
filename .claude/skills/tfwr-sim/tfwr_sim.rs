@@ -1678,6 +1678,7 @@ fn spawn_reach(copies: &mut Copies) {
                         let b = orig.borrow();
                         deep_copy_el(&b.vars.items[slot].1, copies)
                     };
+                    pass_note_bulk(copy.as_ptr() as usize);
                     copy.borrow_mut().vars.items[slot].1 = v;
                 }
                 i += 1;
@@ -1802,6 +1803,7 @@ fn deep_copy(v: &V, copies: &mut Copies) -> V {
             for (k, val, st) in entries.iter() {
                 items.push((k.clone(), deep_copy(val, copies), *st));
             }
+            pass_note_bulk(scope.as_ptr() as usize);
             scope.borrow_mut().vars = Vars { map, bloom, items };
             V::Module(nm)
         }
@@ -2028,6 +2030,7 @@ fn release_scope(sc: ScopeRef) {
             let ok = {
                 let mut b = sc.borrow_mut();
                 if b.vars.items.len() == e.0 {
+                    pass_note_bulk(&*b as *const Scope as usize);
                     for it in b.vars.items.iter_mut() {
                         vdrop(std::mem::replace(&mut it.1, V::Unassigned));
                         it.2 = false;
@@ -2135,6 +2138,7 @@ fn release_spawn_scopes(st: &StRef, value: &V) {
     for sc in scopes {
         let (vars, parent, f) = {
             let mut b = sc.borrow_mut();
+            pass_note_bulk(&*b as *const Scope as usize);
             (std::mem::replace(&mut b.vars, Vars::new()), b.parent_scope.take(), b.function_node.take())
         };
         drop((vars, parent, f));
@@ -2153,6 +2157,7 @@ fn scope_set_var(scope: &ScopeRef, name: &str, value: V, is_static: bool) {
         }
         outer = true;
         if let Some(i) = s.vars.find(key) {
+            pass_note_store(s, i);
             let it = &mut s.vars.items[i];
             vdrop(std::mem::replace(&mut it.1, value));
             it.2 = is_static;
@@ -2172,6 +2177,7 @@ fn scope_set_var(scope: &ScopeRef, name: &str, value: V, is_static: bool) {
 /// (kept out of line: the interpreter loop stays small)
 #[inline(never)]
 fn scope_import_var(scope: &ScopeRef, name: &str, value: V, mut is_static: bool) {
+    pass_note_bulk(scope.as_ptr() as usize);
     let mut s = scope.borrow_mut();
     if let Some(e) = s.vars.get(name) {
         if !matches!(e.1, V::Unassigned) {
@@ -2360,6 +2366,7 @@ fn scope_deep_copy(s: &ScopeRef, copies: &mut Copies) -> ScopeRef {
         }
         Vars { map: b.vars.map.clone(), bloom: b.vars.bloom, items }
     };
+    pass_note_bulk(ns.as_ptr() as usize);
     ns.borrow_mut().vars = vars;
     ns
 }
@@ -4007,11 +4014,19 @@ struct PState {
     spin_period: Option<f64>,
     /// Steady loop passes (see Op::PassMark): the while loop being recorded and its frame depth,
     /// whether a pass of it is under way, the reads of that pass and of the last whole pass (bad
-    /// unless it was steady), and the innermost scope's values when the pass under way began.
+    /// unless it was steady), and an undo log of the innermost scope's values: the scope
+    /// (`pass_scope`, 0 while not logging) and its length when the pass under way began, and the
+    /// value each slot written since held then (once per slot: `pass_marks[i] == pass_epoch`);
+    /// `pass_dirty` if the scope may have changed in a way not logged.
     pass_node: *const Node,
     pass_depth: usize,
     pass_rec: bool,
-    pass_snap: Vec<V>,
+    pass_scope: usize,
+    pass_len: usize,
+    pass_log: Vec<(u32, V)>,
+    pass_marks: Vec<u32>,
+    pass_epoch: u32,
+    pass_dirty: bool,
     pass_snap_ok: bool,
     pass_stack: (usize, usize),
     cell_cur: CellPass,
@@ -4153,6 +4168,39 @@ fn same_state(a: &V, b: &V) -> bool {
 thread_local! {
     /// set by a store to a variable of a scope further out than the innermost (see PassMark)
     static OUTER_STORE: Cell<bool> = const { Cell::new(false) };
+    /// while a drone runs (vm_run) and logs its pass (see PassMark): the scope whose stores are
+    /// logged (its address, Scope inside the RefCell) and the drone's state holding the log
+    static PASS_CUR: Cell<(usize, *mut PState)> = const { Cell::new((0, std::ptr::null_mut())) };
+}
+
+/// A store to slot `i` of scope `s` (see PassMark): logs the value it held if `s` is the scope
+/// of the pass being logged and the slot was not written yet this pass.
+#[inline(always)]
+fn pass_note_store(s: &Scope, i: usize) {
+    let (sp, ps) = PASS_CUR.with(|c| c.get());
+    if sp == s as *const Scope as usize {
+        pass_log_slot(ps, s, i);
+    }
+}
+#[inline(never)]
+#[cold]
+fn pass_log_slot(ps: *mut PState, s: &Scope, i: usize) {
+    let p = unsafe { &mut *ps };
+    // (a slot past the scope's length at the pass's start: the length differs, not steady)
+    if let Some(m) = p.pass_marks.get_mut(i) {
+        if *m != p.pass_epoch {
+            *m = p.pass_epoch;
+            p.pass_log.push((i as u32, s.vars.items[i].1.clone()));
+        }
+    }
+}
+/// The scope at this address changes other than by a logged store (see PassMark).
+#[inline]
+fn pass_note_bulk(addr: usize) {
+    let (sp, ps) = PASS_CUR.with(|c| c.get());
+    if sp == addr && sp != 0 {
+        unsafe { (*ps).pass_dirty = true };
+    }
 }
 type StRef = Rc<RefCell<PState>>;
 
@@ -4279,6 +4327,7 @@ fn register_builtins(scope: &ScopeRef) {
     if only_name {
         BUILTIN_GLOBALS.with(|t| {
             let mut b = scope.borrow_mut();
+            pass_note_bulk(&*b as *const Scope as usize);
             let mut vars = t.clone();
             vars.items[0] = b.vars.items[0].clone();
             b.vars = vars;
@@ -4340,7 +4389,12 @@ impl PState {
             pass_node: std::ptr::null(),
             pass_depth: 0,
             pass_rec: false,
-            pass_snap: Vec::new(),
+            pass_scope: 0,
+            pass_len: 0,
+            pass_log: Vec::new(),
+            pass_marks: Vec::new(),
+            pass_epoch: 0,
+            pass_dirty: false,
             pass_snap_ok: false,
             pass_stack: (0, 0),
             cell_cur: CELL_PASS_EMPTY,
@@ -8188,7 +8242,12 @@ fn store_assign(st: &StRef, an: *const Node, ln: *const Node, rhs: V) -> R<f64> 
 }
 
 fn vm_run(st: &StRef, vm: &mut Vm) {
+    {
+        let s = stm(st);
+        PASS_CUR.with(|c| c.set((s.pass_scope, s as *mut PState)));
+    }
     let r = vm_loop(st, vm);
+    PASS_CUR.with(|c| c.set((0, std::ptr::null_mut())));
     match r {
         Ok(()) => {}
         Err(c) => {
@@ -9304,19 +9363,26 @@ fn vm_cold(op: Op, st: &StRef, vm: &mut Vm, fi: usize, code: &Code, depth_off: u
                             // (at module level the innermost scope is every global)
                             s.pass_rec = false;
                             s.pass_node = std::ptr::null();
+                            s.pass_scope = 0;
+                            s.pass_log.clear();
+                            PASS_CUR.with(|c| c.set((0, std::ptr::null_mut())));
                             return Ok((Flow::Next, *pc));
                         }
                     };
                     let stacks = (vm.stack.len(), vm.iters.len());
                     let sc = scope.borrow();
                     let items = &sc.vars.items;
+                    let addr = &*sc as *const Scope as usize;
                     if s.pass_rec && s.pass_node == n && s.pass_depth == depth {
                         let pure = !s.cell_cur.bad && s.cell_cur.n > 0;
+                        // (the slots not written this pass hold what they did at its start)
                         let steady = pure
                             && s.pass_snap_ok
+                            && s.pass_scope == addr
+                            && !s.pass_dirty
                             && s.pass_stack == stacks
-                            && s.pass_snap.len() == items.len()
-                            && s.pass_snap.iter().zip(items.iter()).all(|(a, b)| same_state(a, &b.1));
+                            && s.pass_len == items.len()
+                            && s.pass_log.iter().all(|(i, a)| same_state(a, &items[*i as usize].1));
                         s.cell_prev = if steady { s.cell_cur } else { CELL_PASS_BAD };
                         s.pass_snap_ok = pure;
                     } else {
@@ -9328,11 +9394,25 @@ fn vm_cold(op: Op, st: &StRef, vm: &mut Vm, fi: usize, code: &Code, depth_off: u
                         s.cell_prev = CELL_PASS_BAD;
                         s.pass_snap_ok = false;
                     }
+                    s.pass_log.clear();
                     if s.pass_snap_ok {
-                        s.pass_snap.clear();
-                        s.pass_snap.extend(items.iter().map(|e| e.1.clone()));
+                        // log this pass's stores to the scope instead of copying all of it
+                        s.pass_scope = addr;
+                        s.pass_len = items.len();
+                        s.pass_dirty = false;
                         s.pass_stack = stacks;
+                        s.pass_epoch = s.pass_epoch.wrapping_add(1);
+                        if s.pass_epoch == 0 {
+                            s.pass_marks.iter_mut().for_each(|m| *m = 0);
+                            s.pass_epoch = 1;
+                        }
+                        if s.pass_marks.len() < items.len() {
+                            s.pass_marks.resize(items.len(), 0);
+                        }
+                    } else {
+                        s.pass_scope = 0;
                     }
+                    PASS_CUR.with(|c| c.set((s.pass_scope, s as *mut PState)));
                     s.cell_cur = CELL_PASS_EMPTY;
                     s.pass_rec = true;
                 }
@@ -9767,8 +9847,11 @@ fn scope_slot_store_cached(scope: &ScopeRef, key: usize, c: u64) -> *mut (Rc<str
             None => return std::ptr::null_mut(),
         }
     }
-    match s.vars.items.get_mut(idx) {
-        Some(e) if name_key(&e.0) == key => e as *mut _,
+    match s.vars.items.get(idx) {
+        Some(e) if name_key(&e.0) == key => {
+            pass_note_store(s, idx);
+            &mut s.vars.items[idx] as *mut _
+        }
         _ => std::ptr::null_mut(),
     }
 }
