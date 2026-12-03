@@ -141,10 +141,10 @@ The report lists never-called functions, dead blocks in called functions, rare (
 
 ## Mutation search (mutsearch.py)
 
-`mutsearch.py` (next to this file) screens every single-edit variant of a line range instead of hand-picked theories: each numeric literal perturbed (+-1, x0.8/x1.25, x0.5/x1.6 for big ones), comparisons flipped (`<` <-> `<=`), simple call statements / `if` blocks / `while` loops replaced by `pass`, `if` conditions forced True/False, adjacent statements swapped (`swap`), calls duplicated (`dup`), and adjacent entries of a multi-line tuple swapped or moved by 2 (`tuple`, e.g. `UNLOCK_PLAN`). It writes each mutant as a file in a work dir, runs them in batches paired by seed against the untouched script and appends `id, kind, line, delta s, se, seeds faster, seeds, description` (or `FAIL`) to a TSV; `run` is resumable.
+`mutsearch.py` (next to this file) screens every single-edit variant of a line range instead of hand-picked theories: each numeric literal perturbed (+-1, x0.8/x1.25, x0.5/x1.6 for big ones), comparisons flipped (`<` <-> `<=`), simple call statements / `if` blocks / `while` loops replaced by `pass`, `if` conditions forced True/False, adjacent statements swapped (`swap`), calls duplicated (`dup`), and adjacent entries of a multi-line tuple swapped or moved by 2 (`tuple`, e.g. `UNLOCK_PLAN`), moved 3-8 places (`tfar`) or dropped (`tdel`). It writes each mutant as a file in a work dir, runs them in batches paired by seed against the untouched script and appends `id, kind, line, delta s, se, seeds faster, seeds, description` (or `FAIL`) to a TSV; `run` is resumable, and when the sim process itself dies on a batch (no line for the base) it halves the batch until the mutant that kills it is alone. A cheap first pass with `--seeds 4` sorts out the mutants that fail or change nothing (about two thirds); screen only the rest with 32.
 
 ```
-python3 mutsearch.py gen run_reset.py m.jsonl --lines 1-2037,2325-2716 [--kinds num,cmp,del,ifdel,iftf,swap,dup,tuple]
+python3 mutsearch.py gen run_reset.py m.jsonl --lines 1-2037,2325-2716 [--kinds num,cmp,del,ifdel,iftf,swap,dup,tuple,tfar,tdel]
 TFWR_MAX_RUN_S=650 python3 mutsearch.py run run_reset.py m.jsonl r.tsv --sim "cargo +nightly -Zscript <skill folder>/tfwr_sim.rs" \
     --args "--leaderboard fastest_reset --until megafarm=1 --seed 1000 --seeds 32 --crn --jobs 8 --brief" --batch 64 --work /tmp/mw
 python3 mutsearch.py top r.tsv 40          # best mutants; then re-run the top ids on other seeds: ... run ... r2.tsv --only-ids ids.txt

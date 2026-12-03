@@ -3,7 +3,7 @@
 simple statements / if-blocks in a line range, and screen every mutant with tfwr_sim (paired by
 seed against the untouched script).
 
-  mutsearch.py gen  BASE.py OUT.jsonl --lines A-B[,C-D...] [--kinds num,cmp,del,ifdel,iftf]
+  mutsearch.py gen  BASE.py OUT.jsonl --lines A-B[,C-D...] [--kinds num,cmp,del,ifdel,iftf,swap,dup,tuple,tfar,tdel]
   mutsearch.py run  BASE.py OUT.jsonl RESULTS.tsv --sim "<sim command prefix>" --args "<sim args>"
                     [--batch 64] [--work DIR] [--only-ids file]
   mutsearch.py top  RESULTS.tsv [N]
@@ -146,6 +146,29 @@ def gen(base, out, ranges, kinds):
                         if t2.strip().startswith('(') and t2.rstrip().endswith('),'):
                             add('tmove', r, 'move %s down 2' % t0.strip(), r, r + 2, [t1, t2, t0])
                             add('tmove', r, 'move %s up 2' % t2.strip(), r, r + 2, [t2, t0, t1])
+    if 'tfar' in kinds or 'tdel' in kinds:
+        # runs of consecutive single-line tuple entries: move one entry up to 8 places, or delete it
+        def is_ent(t):
+            return t.strip().startswith('(') and t.rstrip().endswith('),')
+        r = 1
+        while r <= len(lines):
+            if in_ranges(r, ranges) and is_ent(lines[r - 1]):
+                e = r
+                while e + 1 <= len(lines) and in_ranges(e + 1, ranges) and is_ent(lines[e]):
+                    e += 1
+                ent = lines[r - 1:e]
+                for i in range(len(ent)):
+                    if 'tdel' in kinds:
+                        add('tdel', r + i, 'drop %s' % ent[i].strip(), r, e, ent[:i] + ent[i + 1:])
+                    if 'tfar' in kinds:
+                        for j in range(max(0, i - 8), min(len(ent), i + 9)):
+                            if abs(j - i) < 3:
+                                continue
+                            rest = ent[:i] + ent[i + 1:]
+                            add('tfar', r + i, 'move %s %+d' % (ent[i].strip(), j - i), r, e, rest[:j] + [ent[i]] + rest[j:])
+                r = e + 1
+            else:
+                r += 1
     with open(out, 'w') as f:
         for m in muts:
             f.write(json.dumps(m) + '\n')
@@ -185,34 +208,55 @@ def run(base, mutfile, results, sim, args, batch, work, only):
     os.makedirs(work, exist_ok=True)
     basecopy = os.path.join(work, 'base0.py')
     open(basecopy, 'w', encoding='utf-8').write('\n'.join(src_lines))
+    env = dict(os.environ, TFWR_RUN_CACHE='0')
+
+    def sim_run(chunk):
+        """-> {id: (d, se, fa, n)} for scored mutants, or None when the sim process itself died
+        (one mutant can take the whole process down: OOM kill, stack overflow, abort)"""
+        paths = {}
+        for m in chunk:
+            p = os.path.join(work, 'm%06d.py' % m['id'])
+            open(p, 'w', encoding='utf-8').write('\n'.join(apply(src_lines, [m])))
+            paths[p] = m
+        cmd = '%s %s %s %s' % (sim, basecopy, ' '.join(paths), args)
+        pr = subprocess.run(cmd, shell=True, capture_output=True, text=True, env=env)
+        got = {}
+        nruns = {}
+        for line in (pr.stdout + '\n' + pr.stderr).split('\n'):
+            mm = PAIR_RE.match(line)
+            if mm:
+                got[mm.group(5)] = (float(mm.group(1)), float(mm.group(2)), int(mm.group(3)), int(mm.group(4)))
+            ms = SCORE_RE.match(line)
+            if ms:
+                nruns[ms.group(3)] = (float(ms.group(1)), int(ms.group(2)))
+        for p in paths:
+            os.remove(p)
+        if basecopy not in nruns:
+            return None
+        base_n = nruns[basecopy][1]
+        return {m['id']: got[p] for p, m in paths.items() if p in got and p in nruns and nruns[p][1] == base_n}
+
+    def solve(chunk):
+        r = sim_run(chunk)
+        if r is not None:
+            return r
+        if len(chunk) == 1:
+            return {}
+        h = len(chunk) // 2
+        out = solve(chunk[:h])
+        out.update(solve(chunk[h:]))
+        return out
+
     with open(results, 'a') as rf:
         for b in range(0, len(todo), batch):
             chunk = todo[b:b + batch]
-            paths = {}
+            got = solve(chunk)
             for m in chunk:
-                p = os.path.join(work, 'm%06d.py' % m['id'])
-                open(p, 'w', encoding='utf-8').write('\n'.join(apply(src_lines, [m])))
-                paths[p] = m
-            cmd = '%s %s %s %s' % (sim, basecopy, ' '.join(paths), args)
-            env = dict(os.environ, TFWR_RUN_CACHE='0')
-            pr = subprocess.run(cmd, shell=True, capture_output=True, text=True, env=env)
-            got = {}
-            nruns = {}
-            for line in (pr.stdout + '\n' + pr.stderr).split('\n'):
-                mm = PAIR_RE.match(line)
-                if mm:
-                    got[mm.group(5)] = (float(mm.group(1)), float(mm.group(2)), int(mm.group(3)), int(mm.group(4)))
-                ms = SCORE_RE.match(line)
-                if ms:
-                    nruns[ms.group(3)] = (float(ms.group(1)), int(ms.group(2)))
-            base_n = nruns.get(basecopy, (0, 0))[1]
-            for p, m in paths.items():
-                if p in got and p in nruns and nruns[p][1] == base_n:
-                    d, se, fa, n = got[p]
+                if m['id'] in got:
+                    d, se, fa, n = got[m['id']]
                     rf.write('%d\t%s\t%d\t%.4f\t%.4f\t%d\t%d\t%s\n' % (m['id'], m['kind'], m['line'], d, se, fa, n, m['desc']))
                 else:
-                    rf.write('%d\t%s\t%d\tFAIL\t-\t0\t%d\t%s\n' % (m['id'], m['kind'], m['line'], nruns.get(p, (0, 0))[1], m['desc']))
-                os.remove(p)
+                    rf.write('%d\t%s\t%d\tFAIL\t-\t0\t0\t%s\n' % (m['id'], m['kind'], m['line'], m['desc']))
             rf.flush()
             print('batch %d/%d done (%d mutants)' % (b // batch + 1, (len(todo) + batch - 1) // batch, len(chunk)), flush=True)
 

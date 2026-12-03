@@ -309,9 +309,85 @@ mod pool {
         /// the part of the current region no block has been carved from yet
         cur: *mut u8,
         end: *mut u8,
+        /// set once this thread has looked for an ended thread's lists to take over (see Heir)
+        adopted: bool,
     }
     thread_local! {
-        static LISTS: UnsafeCell<Lists> = const { UnsafeCell::new(Lists { free: [std::ptr::null_mut(); CLASSES], cur: std::ptr::null_mut(), end: std::ptr::null_mut() }) };
+        static LISTS: UnsafeCell<Lists> = const { UnsafeCell::new(Lists { free: [std::ptr::null_mut(); CLASSES], cur: std::ptr::null_mut(), end: std::ptr::null_mut(), adopted: false }) };
+        static HEIR: Heir = const { Heir };
+    }
+    /// The lists of threads that have ended, for the next new thread to take over. Every script of
+    /// a comparison runs on worker threads of its own, and a thread's lists hold everything it
+    /// ever carved (its syntax trees and compiled code included: ~50 MB after one reset run), so
+    /// without this each compared script left that much per worker behind for good: 25 scripts x
+    /// 4 seeds peaked at 4.9 GB, 50 at 9.5 GB, and a batch of mutants got the process killed.
+    /// A fixed table, so that stashing allocates nothing; lists that do not fit are left behind
+    /// as before.
+    const STASH: usize = 256;
+    struct Stash {
+        n: usize,
+        lists: [[usize; CLASSES + 2]; STASH],
+    }
+    static STASHED: std::sync::Mutex<Stash> = std::sync::Mutex::new(Stash { n: 0, lists: [[0; CLASSES + 2]; STASH] });
+    /// Its destructor hands the thread's lists on. A thread registers it at its first small
+    /// allocation, so before any other thread-local with a destructor, and destructors run in
+    /// reverse order: the thread's caches have been freed into the lists by then.
+    struct Heir;
+    impl Drop for Heir {
+        fn drop(&mut self) {
+            let _ = LISTS.try_with(|cell| {
+                let lists = unsafe { &mut *cell.get() };
+                if lists.cur.is_null() && lists.free.iter().all(|p| p.is_null()) {
+                    return;
+                }
+                if let Ok(mut s) = STASHED.lock() {
+                    if s.n < STASH {
+                        let n = s.n;
+                        for c in 0..CLASSES {
+                            s.lists[n][c] = lists.free[c] as usize;
+                            lists.free[c] = std::ptr::null_mut();
+                        }
+                        s.lists[n][CLASSES] = lists.cur as usize;
+                        s.lists[n][CLASSES + 1] = lists.end as usize;
+                        lists.cur = std::ptr::null_mut();
+                        lists.end = std::ptr::null_mut();
+                        s.n = n + 1;
+                    }
+                }
+            });
+        }
+    }
+    /// A thread's first refill: take over an ended thread's lists if there are any.
+    #[cold]
+    unsafe fn adopt(lists: &mut Lists) {
+        lists.adopted = true;
+        let _ = HEIR.try_with(|_| ());
+        if let Ok(mut s) = STASHED.lock() {
+            if s.n > 0 {
+                let n = s.n - 1;
+                s.n = n;
+                for c in 0..CLASSES {
+                    let theirs = s.lists[n][c] as *mut u8;
+                    if lists.free[c].is_null() {
+                        lists.free[c] = theirs;
+                    } else if !theirs.is_null() {
+                        // (a block freed here before this thread's first refill) keep both: the
+                        // stashed list goes after the end of this thread's short one
+                        let mut p = lists.free[c];
+                        loop {
+                            let next = *(p as *mut *mut u8);
+                            if next.is_null() {
+                                break;
+                            }
+                            p = next;
+                        }
+                        *(p as *mut *mut u8) = theirs;
+                    }
+                }
+                lists.cur = s.lists[n][CLASSES] as *mut u8;
+                lists.end = s.lists[n][CLASSES + 1] as *mut u8;
+            }
+        }
     }
     pub struct Pool;
     #[inline(always)]
@@ -332,6 +408,14 @@ mod pool {
     /// syntax trees, compiled code, the farm) faults in ~100 MB, one 4 KiB page at a time before.
     #[cold]
     unsafe fn refill(lists: &mut Lists, c: usize) -> *mut u8 {
+        if !lists.adopted {
+            adopt(lists);
+            if !lists.free[c].is_null() {
+                let p = lists.free[c];
+                lists.free[c] = *(p as *mut *mut u8);
+                return p;
+            }
+        }
         let size = if c < 32 { (c + 1) * 16 } else { (c - 29) << 8 };
         if (lists.end as usize) - (lists.cur as usize) < size {
             let r = region();
