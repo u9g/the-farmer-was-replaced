@@ -22115,7 +22115,20 @@ fn run_profile(base: &Config, first_seed: i32, runs: usize, workers: usize, prof
     let whatif_phase = std::env::var("WHATIF_PHASE").ok().as_deref() == Some("1");
     let whatif_ceil = std::env::var("WHATIF_CEIL").ok().as_deref() == Some("1");
     let mut variants: Vec<(String, Config)> = vec![("as it is".to_string(), with(base.tweak.clone(), profile || whatif_phase, audit))];
-    if whatif {
+    let whatif_set = std::env::var("WHATIF_SET").ok().filter(|s| !s.is_empty());
+    let gapmap = std::env::var("WHATIF_GAPMAP").ok().as_deref() == Some("1");
+    if whatif && whatif_set.is_some() {
+        // WHATIF_SET="label:tweak,tweak;label2:tweak": custom variants (each parsed like --tweak) instead of the defaults
+        for part in whatif_set.as_deref().unwrap().split(';').filter(|x| !x.trim().is_empty()) {
+            let (label, tw) = part.split_once(':').unwrap_or((part, part));
+            let mut t = base.tweak.clone();
+            if let Err(e) = t.parse(tw.trim()) {
+                eprintln!("WHATIF_SET {}: {}", part, e);
+                std::process::exit(2);
+            }
+            variants.push((label.trim().to_string(), with(t, whatif_phase, false)));
+        }
+    } else if whatif {
         let wp = whatif_phase;
         let mut t = base.tweak.clone();
         t.speed *= f;
@@ -22283,6 +22296,55 @@ fn run_profile(base: &Config, first_seed: i32, runs: usize, workers: usize, prof
         println!("  {:<38} {:>8} {:>6}  {:<9} {}", "as it is", "", "", "", pdur(mean_base));
         for (_, l) in rows {
             println!("{}", l);
+        }
+        if whatif_phase && gapmap {
+            // stretch x variant matrix: mean seconds saved per unlock stretch (paired by seed), whole-run row last
+            let mut order: Vec<String> = Vec::new();
+            let mut cols: Vec<HashMap<String, (f64, f64)>> = Vec::new();
+            let mut tots: Vec<(f64, f64, f64)> = Vec::new();
+            for (v, _) in variants.iter().enumerate().skip(1) {
+                let mut per: HashMap<String, (f64, f64)> = HashMap::new();
+                let (mut ts, mut ts2, mut n) = (0.0, 0.0, 0.0);
+                for &(i, tb) in &ok_base {
+                    let (Ok(rb), Ok(rv)) = (&results[i], &results[v * runs + i]) else { continue };
+                    let (Some(pb), Some(pv)) = (&rb.prof, &rv.prof) else { continue };
+                    let Ok(tv) = time_of(&results[v * runs + i]) else { continue };
+                    ts += tb - tv; ts2 += (tb - tv) * (tb - tv); n += 1.0;
+                    // cumulative: base time at which the stretch ends minus the variant's (robust to reorders)
+                    let mut b_map: HashMap<String, f64> = HashMap::new();
+                    for s in &pb.segs {
+                        if v == 1 && !order.contains(&s.label) { order.push(s.label.clone()); }
+                        b_map.insert(s.label.clone(), s.t);
+                    }
+                    for s in &pv.segs {
+                        if let Some(&db) = b_map.get(&s.label) {
+                            let e = per.entry(s.label.clone()).or_insert((0.0, 0.0));
+                            e.0 += db - s.t; e.1 += 1.0;
+                        }
+                    }
+                }
+                cols.push(per);
+                tots.push((ts, ts2, n));
+            }
+            println!();
+            println!("GAPMAP (CUMULATIVE s saved by the end of each stretch, mean over paired seeds; + = faster). Columns:");
+            for (v, (label, _)) in variants.iter().enumerate().skip(1) { println!("  c{} = {}", v, label); }
+            let mut hdr = format!("{:<24}", "stretch");
+            for v in 1..variants.len() { hdr.push_str(&format!(" {:>6}", format!("c{}", v))); }
+            println!("{}", hdr);
+            for k in &order {
+                let mut line = format!("{:<24}", k.chars().take(24).collect::<String>());
+                for c in &cols {
+                    match c.get(k) { Some(&(s, n)) if n > 0.0 => line.push_str(&format!(" {:>6.2}", s / n)), _ => line.push_str(&format!(" {:>6}", "-")) }
+                }
+                println!("{}", line);
+            }
+            let mut line = format!("{:<24}", "WHOLE RUN");
+            for &(s, _, n) in &tots { line.push_str(&format!(" {:>6.2}", if n > 0.0 { s / n } else { f64::NAN })); }
+            println!("{}", line);
+            let mut line = format!("{:<24}", "  +/- se");
+            for &(s, s2, n) in &tots { let m = s / n; line.push_str(&format!(" {:>6.2}", if n > 1.0 { ((s2 / n - m * m).max(0.0) * n / (n - 1.0) / n).sqrt() } else { f64::NAN })); }
+            println!("{}", line);
         }
         if whatif_phase {
             println!();
