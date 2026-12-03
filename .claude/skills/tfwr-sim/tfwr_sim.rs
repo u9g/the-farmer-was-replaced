@@ -14213,6 +14213,41 @@ impl Sim {
         pass.reads[..pass.n as usize].iter().all(|r| encode_read(&self.read_now(drone_id, r.kind, r.arg)) == Some(r.val))
     }
 
+    fn ho_event(&mut self, di: usize, st: &StRef, code: String) {
+        let (x, y) = self.dpos(di);
+        let idx = self.idx(x, y);
+        let water = self.cells[idx].water_volume;
+        let (crop, ripe) = match &self.cells[idx].entity {
+            Some(e) => {
+                let b = e.borrow();
+                (if b.planted_by == usize::MAX && b.so.name != "grass" { "wild" } else { b.so.name }, b.is_grown)
+            }
+            None => ("none", false),
+        };
+        let t = dur_seconds(self.current_time);
+        let ws = self.wx;
+        let a = self.audit.as_mut().unwrap();
+        let rt = a.routine_fn(st);
+        let un = a.boundaries.last().map(|b| format!("{}{}", b.unlock, b.level)).unwrap_or("start".into());
+        let lab = format!("{}@{}", rt, un);
+        let c = a.ho_cells.entry((x, y)).or_insert((String::new(), None));
+        let mut emit = None;
+        if c.0 != lab {
+            emit = c.1.take();
+            c.1 = Some((c.0.clone(), lab.clone(), crop, ripe, water, code.clone(), t, di));
+            c.0 = lab;
+        } else if let Some(o) = &mut c.1 {
+            o.5.push('>');
+            o.5 += &code;
+        }
+        let close = match &c.1 { Some(o) => code.starts_with('P') || o.5.matches('>').count() >= 3, None => false };
+        let mut emit2 = None;
+        if close { emit2 = c.1.take(); }
+        for o in [emit, emit2].into_iter().flatten() {
+            eprintln!("HO\t{:.3}\t{}\t{}\t{}\t{},{}\t{}\t{}\t{}\t{:.2}\t{}", o.6, o.7, ws, o.0, x, y, o.1, o.2, o.3 as u8, o.4, o.5);
+        }
+    }
+
     /// Execution.ApplySideEffect
     /// ACT_COST idiom class of the action about to run (see ac_idiom_bit), from the state before it
     #[inline(never)]
@@ -14317,6 +14352,18 @@ impl Sim {
         if self.audit.is_some() && waste_diag_on() {
             let a = self.audit.as_mut().unwrap();
             a.kill_fn = a.leaf_fn(&st);
+        }
+        if self.audit.is_some() && ho_diag_on() {
+            let code = match &se {
+                SE::Harvest => Some("H".to_string()),
+                SE::Plant(n) => Some(format!("P{}", n)),
+                SE::Till => Some("T".to_string()),
+                SE::UseItem(n, _) => Some(format!("U{}", n)),
+                _ => None,
+            };
+            if let Some(code) = code {
+                self.ho_event(drone_id, &st, code);
+            }
         }
         let mut ops = 0.0;
         let mut flag = true;
@@ -17019,6 +17066,7 @@ struct Audit {
     cell_last_drone: Vec<usize>,
     cell_last_phase: (i32, bool, i32, i32),
     fn_cache: FxMap<usize, String>,
+    ho_cells: HashMap<(i32, i32), (String, Option<(String, String, &'static str, bool, f64, String, f64, usize)>)>,
     move_main: HashMap<String, MoveFnAudit>,
     move_all: HashMap<String, MoveFnAudit>,
     active_maze: Option<ActiveMaze>,
@@ -17135,6 +17183,7 @@ impl Audit {
             cell_last_drone: Vec::new(),
             cell_last_phase: (0, false, 0, 0),
             fn_cache: FxMap::default(),
+            ho_cells: HashMap::new(),
             move_main: HashMap::new(),
             move_all: HashMap::new(),
             active_maze: None,
@@ -17181,6 +17230,22 @@ impl Audit {
             self.acted_on_cell.resize(di + 1, false);
         }
         self.acted_on_cell[di] = true;
+    }
+    fn routine_fn(&mut self, st: &StRef) -> String {
+        const SKIP: [&str; 8] = ["run_plan", "farm", "mixed_round", "weird_round", "with_seeds", "all_drones_v", "spawn_node", "spawn_node_v"];
+        let b = st.borrow();
+        if let Some(vm) = &b.program {
+            for f in vm.frames.iter() {
+                if let Some(n) = f.code.root.upgrade() {
+                    if let NK::Function { name, .. } = &n.kind {
+                        if !SKIP.contains(&&**name) {
+                            return name.to_string();
+                        }
+                    }
+                }
+            }
+        }
+        "?".to_string()
     }
     fn leaf_fn(&mut self, st: &StRef) -> String {
         let b = st.borrow();
@@ -21243,6 +21308,10 @@ fn main() {
 }
 
 /// ROUTE_TRACE=1 (--jobs 1): every main-drone move / harvest (ripe, companion hit, water, yield) / plant on stderr
+fn ho_diag_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("HANDOFF_DIAG").map_or(false, |v| !v.is_empty() && v != "0"))
+}
 fn waste_diag_on() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var("WASTE_DIAG").map_or(false, |v| !v.is_empty() && v != "0"))
