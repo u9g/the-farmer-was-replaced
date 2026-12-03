@@ -1,0 +1,48 @@
+--- base.py	2026-12-03 21:50:41.334485383 +0000
++++ vc.py	2026-12-03 22:01:50.598037687 +0000
+@@ -2948,7 +2948,8 @@
+ 	if pf_v > 100:
+ 		if n == 8:
+ 			if num_unlocked(UNLOCK_PUMPKINS) == 2:
+-				pk8_ok = True
++				if num_unlocked(UNLOCK_CARROTS) >= 4:
++					pk8_ok = True
+ 	pf_v_100 = pf_v - 100
+ 	need_h = NEEDS_ANY_HAY or NEEDS_ANY_CARROTS or hy_chk
+ 	tw_iw = 10
+@@ -8193,6 +8194,7 @@
+ SUNFLOWER_POWER_TARGET = 0
+ SUNFLOWER_WEIRD_START_STOCK = 0
+ CARROTS_4_PLAN_INDEX = -1
++PLAN_STEP = -1
+ def power_check():
+ 	if not num_unlocked(UNLOCK_SUNFLOWERS):
+ 		return
+@@ -8252,15 +8254,9 @@
+ 				SUNFLOWER_POWER_TARGET = 1160
+ 		elif active_drones == 4 and farm_size == 8:
+ 			if num_unlocked(UNLOCK_CARROTS) < 4 and ACTIVE_UNLOCK_PLAN != None:
+-				global CARROTS_4_PLAN_INDEX
+-				if CARROTS_4_PLAN_INDEX < 0:
+-					for plan_step_idx in range(len(ACTIVE_UNLOCK_PLAN)):
+-						if ACTIVE_UNLOCK_PLAN[plan_step_idx][0] == UNLOCK_CARROTS and ACTIVE_UNLOCK_PLAN[plan_step_idx][1] == 4:
+-							CARROTS_4_PLAN_INDEX = plan_step_idx
+-							break
+-				if CARROTS_4_PLAN_INDEX >= 0:
+-					SUNFLOWER_CHAIN_PLAN_INDEX = CARROTS_4_PLAN_INDEX
+-					SUNFLOWER_CHAIN_MIXED_GOAL = set_need(ACTIVE_UNLOCK_PLAN, CARROTS_4_PLAN_INDEX)
++				if PLAN_STEP >= 0 and lacking(ACTIVE_UNLOCK_PLAN[PLAN_STEP][0]) in MIXED_FARM_ITEM_SET:
++					SUNFLOWER_CHAIN_PLAN_INDEX = PLAN_STEP
++					SUNFLOWER_CHAIN_MIXED_GOAL = set_need(ACTIVE_UNLOCK_PLAN, PLAN_STEP)
+ 			elif num_unlocked(UNLOCK_PUMPKINS) == 4 and num_unlocked(UNLOCK_EXPAND) == 5 and PUMPKIN_CHAIN_ROUNDS_LEFT == 0:
+ 				pumpkin_mult = UNLOCK_LEVEL_MULTIPLIERS[4]
+ 				expand_pumpkin_cost = get_cost(Unlocks.Expand)[Items.Pumpkin]
+@@ -17808,6 +17804,8 @@
+ 		start_step_index = 16
+ 	for step_index in range(start_step_index, len(unlock_plan)):
+ 		unlock_item, target_level = unlock_plan[step_index]
++		global PLAN_STEP
++		PLAN_STEP = step_index
+ 		while num_unlocked(unlock_item) < target_level:
+ 			if unlock(unlock_item):
+ 				continue
