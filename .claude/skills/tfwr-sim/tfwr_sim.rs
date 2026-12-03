@@ -5826,6 +5826,15 @@ thread_local! {
 }
 
 #[inline(never)]
+/// MAZE_END_SOIL=all|<size>[,<size>]: diagnostic oracle, not in the game. When a maze of that size is
+/// removed (treasure harvested), every one of its cells is left as soil (ceiling for pre-tilling under hedges).
+fn maze_end_soil(size: i32) -> bool {
+    match std::env::var("MAZE_END_SOIL") {
+        Ok(v) => v == "all" || v.split(',').any(|t| t.trim().parse::<i32>().ok() == Some(size)),
+        Err(_) => false,
+    }
+}
+
 /// POLL_RIPE=a-b[,c-d...] (+POLL_RIPE_MODULE=mod): diagnostic oracle, not in the game. A main-drone
 /// can_harvest() on an unripe growable whose current node is on one of these lines (of mod.py) ripens it at once.
 fn poll_ripe_hit(st: &StRef) -> bool {
@@ -13582,6 +13591,10 @@ impl Sim {
                     };
                     if hit {
                         h.borrow_mut().removed = true;
+                        if maze_end_soil(size) {
+                            // MAZE_END_SOIL oracle: the maze leaves soil everywhere (as if every cell was tilled under its hedge)
+                            self.set_ground(x, y, "soil");
+                        }
                         self.remove_entity(x, y, true);
                     }
                 }
