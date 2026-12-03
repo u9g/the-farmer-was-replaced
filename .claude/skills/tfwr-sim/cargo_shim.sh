@@ -1,0 +1,143 @@
+#!/usr/bin/env bash
+# Content-addressed build cache for single-file cargo scripts (tfwr_sim.rs and its copies).
+#
+#   cargo [+toolchain] -Zscript [-q|--quiet] FILE.rs ARGS...
+#
+# Every session copies the simulator to its own worktree or scratchpad, and cargo keys its
+# script build cache by path, so each identical copy was compiled again (~60 CPU-s and 5+ min of
+# wall time under load, fat LTO). This wrapper keys the built binary by the script's content and
+# toolchain instead, builds a content once (other sessions wanting the same content wait on a
+# lock instead of compiling it in parallel), then runs the cached binary with ARGS.
+# Anything else, and any doubt, goes straight to the real cargo. TFWR_CARGO_SHIM_OFF=1 bypasses it.
+REAL=/data/.cargo/bin/cargo
+# The whole script is one function, read in full before it runs, so replacing this file (always via
+# a new file and mv) cannot change an instance that is waiting on a build lock.
+main() {
+  [ -n "$TFWR_CARGO_SHIM_OFF" ] && exec "$REAL" "$@"
+
+  args=("$@")
+  n=${#args[@]}
+  i=0
+  tc=""
+  zs=0
+  quiet=()
+  while [ "$i" -lt "$n" ]; do
+    a=${args[$i]}
+    case "$a" in
+      +*) [ "$i" -eq 0 ] || exec "$REAL" "$@"; tc=${a#+} ;;
+      -Zscript) zs=1 ;;
+      -q|--quiet) quiet=(-q) ;;
+      *.rs) break ;;
+      *) exec "$REAL" "$@" ;;
+    esac
+    i=$((i + 1))
+  done
+  [ "$zs" = 1 ] && [ -n "$tc" ] && [ "$i" -lt "$n" ] || exec "$REAL" "$@"
+  script=${args[$i]}
+  rest=("${args[@]:$((i + 1))}")
+  [ -f "$script" ] || exec "$REAL" "$@"
+  [ "${rest[0]-}" = "--" ] && exec "$REAL" "$@"
+  # build-affecting environment, or a script that pulls in other files: not content-addressable here
+  [ -n "${RUSTFLAGS-}${CARGO_ENCODED_RUSTFLAGS-}${RUSTC-}${RUSTC_WRAPPER-}${CARGO_TARGET_DIR-}${CARGO_BUILD_TARGET-}${RUSTUP_TOOLCHAIN-}" ] && exec "$REAL" "$@"
+  env | grep -q '^CARGO_PROFILE_' && exec "$REAL" "$@"
+  grep -q 'include_str!\|#\[path\|include!(' "$script" && exec "$REAL" "$@"
+  grep 'include_bytes!' "$script" | grep -vq 'include_bytes!(file!())' && exec "$REAL" "$@"
+
+  tcdir=${RUSTUP_HOME:-/data/.rustup}/toolchains/$tc-x86_64-unknown-linux-gnu
+  # the compiler itself (not the channel manifest, which a `rustup component add` also rewrites)
+  drivers=("$tcdir"/lib/librustc_driver-*.so)
+  [ -f "${drivers[0]}" ] || exec "$REAL" "$@"
+  tcid=$(stat -c '%n:%Y:%s' "$tcdir/bin/rustc" "${drivers[@]}" | tr '\n' ' ') || exec "$REAL" "$@"
+  sum=$(sha256sum < "$script") || exec "$REAL" "$@"
+  key=$(printf '%s\n%s\n%s\n' "${sum%% *}" "$tc" "$tcid" | sha256sum)
+  key=${key:0:32}
+
+  cache=${TFWR_BIN_CACHE_DIR:-/data/.cache/tfwr_bin}
+  bin=$cache/$key.bin
+  mkdir -p "$cache" 2>/dev/null || exec "$REAL" "$@"
+
+  # Profile-guided build: -18% CPU per run on run_reset, identical output. Built with rustc directly
+  # (crate name tfwr_sim, no -C metadata) so symbol names match the shared profile, which is trained
+  # on main's simulator; functions a copy has changed just go unprofiled. Only for scripts whose cargo
+  # frontmatter is main's (the flags below are what cargo passes for it).
+  prof=${TFWR_PGO_PROFILE:-/data/.cache/tfwr_pgo/tfwr_sim.profdata}
+  FRONT=4270fc65b0fa54b669b44508c2be960eca7568af21dbcb33ea95889d51a8ac86
+  pgo_ok=0
+  if [ -f "$prof" ] && [ -z "$TFWR_PGO_OFF" ]; then
+    front=$(awk 'NR==1{next} {print} /^---$/ && NR>2 {exit}' "$script" | sha256sum)
+    [ "${front%% *}" = "$FRONT" ] && pgo_ok=1
+  fi
+  # pgo_build OUT [nice]: builds the script into OUT, true on success
+  pgo_build() {
+    local d
+    d=$(mktemp -d "$cache/pgo_build.XXXXXX") || return 1
+    cp "$script" "$d/tfwr_sim.rs" || { rm -rf "$d"; return 1; }
+    if (cd "$d" && nice -n "${2:-0}" "${RUSTUP_HOME:-/data/.rustup}/toolchains/$tc-x86_64-unknown-linux-gnu/bin/rustc" \
+        --edition=2021 tfwr_sim.rs --crate-name tfwr_sim --crate-type bin -C opt-level=3 -C panic=abort -C lto=fat \
+        -C codegen-units=1 -C debuginfo=line-tables-only -Z crate-attr='feature(frontmatter)' -Z crate-attr='allow(unused_features)' \
+        -Cprofile-use="$prof" -Cllvm-args=-no-pgo-warn-mismatch -o out >/dev/null 2>&1) \
+        && [ -x "$d/out" ] && cmp -s "$script" "$d/tfwr_sim.rs" && [ "$(sha256sum < "$script")" = "$sum" ]; then
+      chmod +x "$d/out" && mv -f "$d/out" "$1"
+      local ok=$?
+      rm -rf "$d"
+      return $ok
+    fi
+    rm -rf "$d"
+    return 1
+  }
+
+  hit=1
+  if [ ! -x "$bin" ]; then
+    hit=0
+    exec 9>"$cache/$key.lock" || exec "$REAL" "$@"
+    flock 9
+    if [ ! -x "$bin" ]; then
+      if [ "$pgo_ok" = 1 ] && pgo_build "$cache/$key.tmp.$$"; then
+        [ ${#quiet[@]} -eq 0 ] && echo "    Finished tfwr_sim (profile-guided build, shared by content: $bin)" >&2
+        mv -f "$cache/$key.tmp.$$" "$bin" && : > "$cache/$key.pgo"
+      fi
+    fi
+    if [ ! -x "$bin" ]; then
+      exe=$(cd "$(dirname "$script")" && "$REAL" "+$tc" -Zscript build "${quiet[@]}" --manifest-path "$(basename "$script")" \
+        --message-format=json-render-diagnostics | sed -n 's/.*"executable":"\([^"]*\)".*/\1/p' | tail -n 1)
+      if [ -z "$exe" ] || [ ! -x "$exe" ] || [ "$(sha256sum < "$script")" != "$sum" ]; then
+        flock -u 9
+        exec "$REAL" "$@"
+      fi
+      tmp=$cache/$key.tmp.$$
+      cp "$exe" "$tmp" && chmod +x "$tmp" && mv -f "$tmp" "$bin" || { rm -f "$tmp"; flock -u 9; exec "$REAL" "$@"; }
+    fi
+    # now and then, drop binaries nobody has run for a week (and builds that were killed)
+    if [ $((RANDOM % 32)) -eq 0 ]; then
+      find "$cache" -maxdepth 1 -type f -mtime +7 -delete 2>/dev/null
+      find "$cache" -maxdepth 1 -type d -name 'pgo_build.*' -mmin +60 -exec rm -rf {} + 2>/dev/null
+    fi
+    flock -u 9
+    exec 9>&-
+  fi
+  touch -c "$bin" 2>/dev/null
+  # a plain build (frontmatter changed later, or built before the profile existed): from its second
+  # run on, rebuild it once in the background against the profile and swap it in
+  if [ "$hit" = 1 ] && [ "$pgo_ok" = 1 ] && [ ! -e "$cache/$key.pgo" ]; then
+    (
+      exec 8>"$cache/$key.pgo.lock"
+      flock -n 8 || exit 0
+      [ -e "$cache/$key.pgo" ] && exit 0
+      # at most two background builds machine-wide (fat LTO needs ~1.5 GB each); a later run retries
+      exec 7>"$cache/pgo_slot.0"
+      if ! flock -n 7; then
+        exec 7>"$cache/pgo_slot.1"
+        flock -n 7 || exit 0
+      fi
+      pgo_build "$cache/$key.tmp.pgo.$$" 5 && mv -f "$cache/$key.tmp.pgo.$$" "$bin"
+      rm -f "$cache/$key.tmp.pgo.$$"
+      # a failed profile build is not retried for this content
+      : > "$cache/$key.pgo"
+    ) </dev/null >/dev/null 2>&1 &
+    disown 2>/dev/null
+  fi
+  # simulations are throughput work: let builds (which block a whole session) and the agents go first
+  [ "$(nice)" -lt 3 ] && exec nice -n "$((3 - $(nice)))" "$bin" "${rest[@]}"
+  exec "$bin" "${rest[@]}"
+}
+main "$@"
