@@ -9311,10 +9311,13 @@ fn vm_cold(op: Op, st: &StRef, vm: &mut Vm, fi: usize, code: &Code, depth_off: u
                         s.cell_prev = if steady { s.cell_cur } else { CELL_PASS_BAD };
                         s.pass_snap_ok = pure;
                     } else {
+                        // a loop's first pass: no snapshot until a pass has turned out pure (most
+                        // passes are not, and copying all ~60 variables at every loop entry was ~5%
+                        // of a fastest_reset run); a busy wait is then recognised one pass later
                         s.pass_node = n;
                         s.pass_depth = depth;
                         s.cell_prev = CELL_PASS_BAD;
-                        s.pass_snap_ok = true;
+                        s.pass_snap_ok = false;
                     }
                     if s.pass_snap_ok {
                         s.pass_snap.clear();
@@ -22403,7 +22406,128 @@ after each script (repeat it to scan several names, one at a time), paired again
 their own cell and kind, so versions of a script see the same luck for the same plants and their
 paired differences are less noisy; confirm a winner without it.";
 
+/// SAMPLE_PROF=out.txt: in-process CPU sampler (SIGPROF every 0.5 ms of process CPU time): each
+/// sample is the instruction pointer plus up to 31 return addresses from the frame-pointer chain
+/// (build with -C force-frame-pointers=yes), written as binary-relative hex offsets at exit.
+/// For machines where perf_event_paranoid forbids perf/samply.
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+mod sampler {
+    use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+    const DEPTH: usize = 32;
+    const CAP: usize = 1 << 21;
+    static BUF: [AtomicU64; CAP] = [const { AtomicU64::new(0) }; CAP];
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    static mut OUT: Option<String> = None;
+    #[repr(C)]
+    struct SigAction {
+        handler: usize,
+        mask: [u64; 16],
+        flags: i32,
+        restorer: usize,
+    }
+    #[repr(C)]
+    struct TimeVal {
+        sec: i64,
+        usec: i64,
+    }
+    #[repr(C)]
+    struct ITimerVal {
+        interval: TimeVal,
+        value: TimeVal,
+    }
+    extern "C" {
+        fn sigaction(sig: i32, act: *const SigAction, old: *mut SigAction) -> i32;
+        fn setitimer(which: i32, new: *const ITimerVal, old: *mut ITimerVal) -> i32;
+        fn atexit(cb: extern "C" fn()) -> i32;
+    }
+    extern "C" fn on_prof(_sig: i32, _info: *mut u8, ctx: *mut u8) {
+        unsafe {
+            let gregs = ctx.add(40) as *const u64;
+            let rip = *gregs.add(16);
+            let rsp = *gregs.add(15);
+            let mut rbp = *gregs.add(10);
+            let at = NEXT.fetch_add(DEPTH, Ordering::Relaxed);
+            if at + DEPTH > CAP {
+                return;
+            }
+            BUF[at].store(rip, Ordering::Relaxed);
+            let mut k = 1;
+            while k < DEPTH {
+                if rbp & 7 != 0 || rbp < rsp || rbp > rsp + (64 << 20) {
+                    break;
+                }
+                let ret = *((rbp + 8) as *const u64);
+                let nb = *(rbp as *const u64);
+                if ret == 0 {
+                    break;
+                }
+                BUF[at + k].store(ret, Ordering::Relaxed);
+                k += 1;
+                if nb <= rbp {
+                    break;
+                }
+                rbp = nb;
+            }
+        }
+    }
+    extern "C" fn dump() {
+        unsafe {
+            setitimer(2, &ITimerVal { interval: TimeVal { sec: 0, usec: 0 }, value: TimeVal { sec: 0, usec: 0 } }, std::ptr::null_mut());
+        }
+        let exe = std::fs::read_link("/proc/self/exe").unwrap_or_default();
+        let maps = std::fs::read_to_string("/proc/self/maps").unwrap_or_default();
+        let mut base = 0u64;
+        for l in maps.lines() {
+            if l.ends_with(exe.to_string_lossy().as_ref()) {
+                let f: Vec<&str> = l.split_whitespace().collect();
+                if f.len() > 2 && u64::from_str_radix(f[2], 16) == Ok(0) {
+                    base = u64::from_str_radix(f[0].split('-').next().unwrap(), 16).unwrap_or(0);
+                    break;
+                }
+            }
+        }
+        let n = NEXT.load(Ordering::Relaxed).min(CAP);
+        let mut out = String::new();
+        let mut i = 0;
+        while i + DEPTH <= n {
+            for k in 0..DEPTH {
+                let v = BUF[i + k].load(Ordering::Relaxed);
+                if v == 0 {
+                    break;
+                }
+                out.push_str(&format!("{:x} ", v.wrapping_sub(base)));
+            }
+            out.push('\n');
+            i += DEPTH;
+        }
+        #[allow(static_mut_refs)]
+        if let Some(p) = unsafe { OUT.as_ref() } {
+            let _ = std::fs::write(p, out);
+            eprintln!("note: SAMPLE_PROF wrote {} samples to {}", n / DEPTH, p);
+        }
+    }
+    pub fn start() {
+        let p = match std::env::var("SAMPLE_PROF") {
+            Ok(p) if !p.is_empty() => p,
+            _ => return,
+        };
+        unsafe {
+            OUT = Some(p);
+            let act = SigAction { handler: on_prof as usize, mask: [0; 16], flags: 4 | 0x10000000, restorer: 0 };
+            sigaction(27, &act, std::ptr::null_mut());
+            atexit(dump);
+            let t = ITimerVal { interval: TimeVal { sec: 0, usec: 500 }, value: TimeVal { sec: 0, usec: 500 } };
+            setitimer(2, &t, std::ptr::null_mut());
+        }
+    }
+}
+#[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
+mod sampler {
+    pub fn start() {}
+}
+
 fn main() {
+    sampler::start();
     cfn_init();
     cln_init();
     ac_init();
