@@ -9836,6 +9836,49 @@ fn reverse_dir(d: u8) -> u8 {
     (d + 2) % 4
 }
 
+fn cactus_lb_diag_level() -> usize {
+    static L: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *L.get_or_init(|| {
+        std::env::var("CACTUS_LB_DIAG")
+            .ok()
+            .and_then(|v| v.parse::<usize>().ok())
+            .unwrap_or(0)
+    })
+}
+
+#[derive(Clone, Default)]
+struct CactLbDroneSnap {
+    di: usize,
+    first_plant_pos: (i32, i32),
+    arr: f64,
+    last_plant: f64,
+    last_grow: f64,
+    work_end: f64,
+    done: f64,
+    moves_pre: u32,
+    moves_plant: u32,
+    moves_tail: u32,
+    plants: u32,
+    tills: u32,
+    swaps_plant: u32,
+    swaps_tail: u32,
+    waters: u32,
+    ferts: u32,
+}
+
+#[derive(Clone, Default)]
+struct CactLbRoundSnap {
+    round_idx: usize,
+    r0: f64,
+    t_harv: f64,
+    dt: f64,
+    cells: i32,
+    weird: i32,
+    harvester_di: usize,
+    water_stk: f64,
+    drones: Vec<CactLbDroneSnap>,
+}
+
 #[derive(Clone, Default)]
 struct CactDroneRound {
     first_plant_pos: (i32, i32),
@@ -9847,12 +9890,19 @@ struct CactDroneRound {
     t_sig_first: f64,
     t_sig_last: f64,
     t_post_sig_end: f64,
+    t_last_nonmove: f64,
+    t_last_water1: f64,
+    moves_at_last_plant: u32,
+    swaps_at_last_plant: u32,
+    moves_at_water1: u32,
     moves: u32,
     pre_plant_moves: u32,
     post_sig_moves: u32,
     plants: u32,
+    tills: u32,
     swaps: u32,
     waters: u32,
+    ferts: u32,
     ws_uses: u32,
 }
 
@@ -9903,6 +9953,7 @@ struct CactProf {
     drones: Vec<CactDroneRound>,
     lines: Vec<String>,
     by_size: HashMap<i32, CactRoundAgg>,
+    lb_rounds: Vec<CactLbRoundSnap>,
 }
 
 impl CactProf {
@@ -9916,6 +9967,7 @@ impl CactProf {
             drones: Vec::new(),
             lines: Vec::new(),
             by_size: HashMap::new(),
+            lb_rounds: Vec::new(),
         }
     }
     fn reset(&mut self) {
@@ -9925,6 +9977,7 @@ impl CactProf {
         self.drones.clear();
         self.lines.clear();
         self.by_size.clear();
+        self.lb_rounds.clear();
     }
     fn d(&mut self, di: usize) -> &mut CactDroneRound {
         if self.drones.len() <= di {
@@ -9957,12 +10010,16 @@ impl CactProf {
                 }
                 d.plants += 1;
                 d.t_last_plant = t;
+                d.moves_at_last_plant = d.moves;
+                d.swaps_at_last_plant = d.swaps;
+                d.t_last_nonmove = end_t;
                 if d.ws_uses == 0 {
                     d.t_work_done = end_t;
                 }
             }
             2 => {
                 d.swaps += 1;
+                d.t_last_nonmove = end_t;
                 if d.ws_uses == 0 {
                     d.t_work_done = end_t;
                 }
@@ -9982,6 +10039,24 @@ impl CactProf {
                 d.t_post_sig_end = end_t;
             }
             5 => {
+                d.tills += 1;
+                d.t_last_nonmove = end_t;
+                if d.ws_uses == 0 {
+                    d.t_work_done = end_t;
+                }
+            }
+            6 => {
+                d.ferts += 1;
+                d.t_last_nonmove = end_t;
+                if d.ws_uses == 0 {
+                    d.t_work_done = end_t;
+                }
+            }
+            7 => {
+                // 1-tank water pour (may be Round-A done signal if after last_plant)
+                d.waters += 1;
+                d.t_last_water1 = t;
+                d.moves_at_water1 = d.moves;
                 if d.ws_uses == 0 {
                     d.t_work_done = end_t;
                 }
@@ -9997,18 +10072,89 @@ impl CactProf {
             }
         }
     }
-    fn on_harvest(&mut self, wx: i32, t_harv: f64, cac_got: f64, ws_got: f64, lvl_mult: f64, water_stk: f64) {
+    fn on_harvest(&mut self, wx: i32, harvester_di: usize, t_harv: f64, cac_got: f64, ws_got: f64, lvl_mult: f64, water_stk: f64) {
         let active: Vec<(usize, &CactDroneRound)> = self.drones.iter().enumerate().filter(|(_, d)| d.plants > 0).collect();
         if active.is_empty() {
             return;
         }
         let r0 = if self.round_start_t < 0.0 {
-            active.iter().map(|(_, d)| d.t_first_act).fold(f64::INFINITY, f64::min)
+            if cactus_lb_diag_level() > 0 { 0.0 } else { active.iter().map(|(_, d)| d.t_first_act).fold(f64::INFINITY, f64::min) }
         } else {
             self.round_start_t
         };
         let dt = t_harv - r0;
         let cells = ((cac_got + ws_got) / lvl_mult).sqrt().round() as i32;
+        if cactus_lb_diag_level() > 0 {
+            let weird = if cells > 0 {
+                (2.0 * ws_got / (lvl_mult * cells as f64)).round() as i32
+            } else {
+                0
+            };
+            let is_round_a = self.round_idx == 0;
+            let mut snaps = Vec::with_capacity(active.len());
+            for &(di, d) in &active {
+                let rel = |v: f64| if v > 0.0 { (v - r0).max(0.0) } else { 0.0 };
+                let arr = rel(d.t_first_plant);
+                let last_plant = rel(d.t_last_plant);
+                let last_grow = rel(d.t_last_grow);
+                let has_w1_sig = is_round_a && d.t_last_water1 > d.t_last_plant + 0.05 && d.t_last_nonmove <= d.t_last_water1 + 1e-6;
+                let work_end = if is_round_a {
+                    if di == harvester_di || has_w1_sig {
+                        rel(d.t_last_nonmove.max(d.t_last_plant))
+                    } else {
+                        rel(d.t_last_nonmove.max(d.t_work_done))
+                    }
+                } else {
+                    rel(d.t_work_done)
+                };
+                let done = if is_round_a {
+                    if di == harvester_di {
+                        (t_harv - r0).max(0.0)
+                    } else if has_w1_sig {
+                        rel(d.t_last_water1).max(last_grow)
+                    } else {
+                        work_end.max(last_grow)
+                    }
+                } else {
+                    work_end.max(last_grow)
+                };
+                let moves_plant = d.moves_at_last_plant.saturating_sub(d.pre_plant_moves);
+                let moves_tail = if has_w1_sig {
+                    d.moves_at_water1.saturating_sub(d.moves_at_last_plant)
+                } else {
+                    d.moves.saturating_sub(d.moves_at_last_plant)
+                };
+                snaps.push(CactLbDroneSnap {
+                    di,
+                    first_plant_pos: d.first_plant_pos,
+                    arr,
+                    last_plant,
+                    last_grow,
+                    work_end,
+                    done,
+                    moves_pre: d.pre_plant_moves,
+                    moves_plant,
+                    moves_tail,
+                    plants: d.plants,
+                    tills: d.tills,
+                    swaps_plant: d.swaps_at_last_plant,
+                    swaps_tail: d.swaps.saturating_sub(d.swaps_at_last_plant),
+                    waters: d.waters,
+                    ferts: d.ferts,
+                });
+            }
+            self.lb_rounds.push(CactLbRoundSnap {
+                round_idx: self.round_idx,
+                r0,
+                t_harv,
+                dt,
+                cells,
+                weird,
+                harvester_di,
+                water_stk,
+                drones: snaps,
+            });
+        }
         let agg = self.by_size.entry(wx).or_default();
         agg.add_cells(cells);
         if self.prev_wx == wx && dt < 10.0 {
@@ -12834,7 +12980,7 @@ impl Sim {
                     let lvl = (1i32 << (self.num_unlocked("cactus") - 1).max(0)) as f64;
                     let wstk = self.items[item_id("water")];
                     if let Some(cp) = &mut self.cact_prof {
-                        cp.on_harvest(wx, t, cg, wg, lvl, wstk);
+                        cp.on_harvest(wx, di, t, cg, wg, lvl, wstk);
                     }
                 }
             }
@@ -13896,9 +14042,11 @@ impl Sim {
                     if flag4 {
                         if self.cact_prof.is_some() && use_action_ticks {
                             let kind = if item == "water" {
-                                Some(3u8)
+                                Some(if num3 == 1 && cactus_lb_diag_level() > 0 { 7u8 } else { 3u8 })
                             } else if item == "weird_substance" {
                                 Some(4u8)
+                            } else if item == "fertilizer" && cactus_lb_diag_level() > 0 {
+                                Some(6u8)
                             } else {
                                 None
                             };
@@ -18511,6 +18659,8 @@ struct RunResult {
     prof: Option<Box<ProfOut>>,
     /// --audit
     audit: Option<Box<AuditOut>>,
+    /// CACTUS_LB_DIAG=1|2
+    cactus_lb: Option<Vec<CactLbRoundSnap>>,
 }
 
 /// Set by run_stream once it needs no more results: runs still under way stop at their next frame.
@@ -18578,6 +18728,8 @@ fn run_once_inner(cfg: &Config, seed: i32) -> R<RunResult> {
         if sim.cact_prof.is_none() {
             sim.cact_prof = Some(Box::new(CactProf::new(seed, None)));
         }
+    } else if cactus_lb_diag_level() > 0 && sim.cact_prof.is_none() {
+        sim.cact_prof = Some(Box::new(CactProf::new(seed, None)));
     }
     let start_items = sim.items.clone();
     let world = (sim.wx, sim.wy);
@@ -18725,6 +18877,11 @@ fn run_once_inner(cfg: &Config, seed: i32) -> R<RunResult> {
         Some(lb) => sim.finished && sim.error.is_none() && (sim.until_at.is_some() || leaderboard_success(&sim, lb)),
         None => false,
     };
+    let cactus_lb = if cactus_lb_diag_level() > 0 {
+        sim.cact_prof.as_mut().map(|cp| std::mem::take(&mut cp.lb_rounds))
+    } else {
+        None
+    };
     if let Some(cp) = &mut sim.cact_prof {
         cp.flush();
     }
@@ -18745,6 +18902,7 @@ fn run_once_inner(cfg: &Config, seed: i32) -> R<RunResult> {
         goal_at,
         prof: sim.prof_finish(),
         audit: sim.audit_finish(sh.lb_nodes.get()),
+        cactus_lb,
     })
 }
 
@@ -19055,6 +19213,204 @@ fn clock(seconds: f64) -> String {
     if h > 0 { format!("{}:{:02}:{:02}.{:03}", h, m, s, ms) } else { format!("{}:{:02}.{:03}", m, s, ms) }
 }
 
+fn print_cactus_lb_diag(label: &str, runs: &[(i32, Vec<CactLbRoundSnap>)], level: usize) {
+    if runs.is_empty() {
+        return;
+    }
+    let max_rounds = runs.iter().map(|(_, rs)| rs.len()).max().unwrap_or(0);
+    println!();
+    println!("CACTUS_LB_DIAG ({}, {} successful runs):", label, runs.len());
+    for ri in 0..max_rounds {
+        let mut dts = Vec::new();
+        let mut cells_sum = 0.0;
+        let mut weird_sum = 0.0;
+        let mut wstk_sum = 0.0;
+        let mut avg_done_sum = 0.0;
+        let mut max_done_sum = 0.0;
+        let mut max_work_sum = 0.0;
+        let mut max_grow_sum = 0.0;
+        let mut max_lastp_sum = 0.0;
+        let mut grow_bound = 0usize;
+        let mut zero_lag_b_sum = 0.0;
+        let mut cascade_hits = 0usize;
+        let mut harv_lag_sum = 0.0;
+        let mut harv_lag_cnt = 0usize;
+        let mut other_lag_sum = 0.0;
+        let mut other_lag_cnt = 0usize;
+        let mut mv_pre_sum = 0.0;
+        let mut mv_plt_sum = 0.0;
+        let mut mv_tail_sum = 0.0;
+        let mut sw_plt_sum = 0.0;
+        let mut sw_tail_sum = 0.0;
+        // Per-drone stats keyed by drone id (stable across runs in cactus_lb_entry)
+        #[derive(Default)]
+        struct DAcc {
+            pos: (i32, i32),
+            n: usize,
+            arr: f64,
+            lastp: f64,
+            grow: f64,
+            work: f64,
+            done: f64,
+            done_sq: f64,
+            hol: usize,
+            over_g: f64,
+            mv_pre: f64,
+            mv_plt: f64,
+            mv_tail: f64,
+            sw_plt: f64,
+            sw_tail: f64,
+            plt: f64,
+            wat: f64,
+        }
+        let mut by_d: std::collections::BTreeMap<usize, DAcc> = std::collections::BTreeMap::new();
+        for (_, rs) in runs {
+            let Some(r) = rs.get(ri) else { continue };
+            if r.drones.is_empty() {
+                continue;
+            }
+            dts.push(r.dt);
+            cells_sum += r.cells as f64;
+            weird_sum += r.weird as f64;
+            wstk_sum += r.water_stk;
+            let mut sum_done = 0.0;
+            let mut max_done = 0.0f64;
+            let mut max_work = 0.0f64;
+            let mut max_grow = 0.0f64;
+            let mut max_lastp = 0.0f64;
+            let mut max_zero_lag = 0.0f64;
+            let mut hol_di = 0usize;
+            let prev_harv = if ri > 0 { rs.get(ri - 1).map(|p| p.harvester_di) } else { None };
+            for d in &r.drones {
+                sum_done += d.done;
+                if d.done > max_done {
+                    max_done = d.done;
+                    hol_di = d.di;
+                }
+                if d.work_end > max_work { max_work = d.work_end; }
+                if d.last_grow > max_grow { max_grow = d.last_grow; }
+                if d.last_plant > max_lastp { max_lastp = d.last_plant; }
+                let zl = (d.done - d.arr).max(0.0);
+                if zl > max_zero_lag { max_zero_lag = zl; }
+                if let Some(ph) = prev_harv {
+                    if d.di == ph {
+                        harv_lag_sum += d.arr;
+                        harv_lag_cnt += 1;
+                    } else {
+                        other_lag_sum += d.arr;
+                        other_lag_cnt += 1;
+                    }
+                }
+                mv_pre_sum += d.moves_pre as f64;
+                mv_plt_sum += d.moves_plant as f64;
+                mv_tail_sum += d.moves_tail as f64;
+                sw_plt_sum += d.swaps_plant as f64;
+                sw_tail_sum += d.swaps_tail as f64;
+                let a = by_d.entry(d.di).or_default();
+                a.pos = d.first_plant_pos;
+                a.n += 1;
+                a.arr += d.arr;
+                a.lastp += d.last_plant;
+                a.grow += d.last_grow;
+                a.work += d.work_end;
+                a.done += d.done;
+                a.done_sq += d.done * d.done;
+                a.over_g += (d.work_end - d.last_grow).max(0.0);
+                a.mv_pre += d.moves_pre as f64;
+                a.mv_plt += d.moves_plant as f64;
+                a.mv_tail += d.moves_tail as f64;
+                a.sw_plt += d.swaps_plant as f64;
+                a.sw_tail += d.swaps_tail as f64;
+                a.plt += d.plants as f64;
+                a.wat += d.waters as f64;
+            }
+            if let Some(a) = by_d.get_mut(&hol_di) {
+                a.hol += 1;
+            }
+            if let Some(ph) = prev_harv {
+                if hol_di == ph {
+                    cascade_hits += 1;
+                }
+            }
+            avg_done_sum += sum_done / r.drones.len() as f64;
+            max_done_sum += max_done;
+            max_work_sum += max_work;
+            max_grow_sum += max_grow;
+            max_lastp_sum += max_lastp;
+            zero_lag_b_sum += max_zero_lag;
+            if max_grow >= max_work {
+                grow_bound += 1;
+            }
+        }
+        let m = dts.len() as f64;
+        if m == 0.0 {
+            continue;
+        }
+        let mean_dt = dts.iter().sum::<f64>() / m;
+        let sd_dt = if dts.len() > 1 {
+            (dts.iter().map(|x| (x - mean_dt) * (x - mean_dt)).sum::<f64>() / (m - 1.0)).sqrt()
+        } else {
+            0.0
+        };
+        let avg_done = avg_done_sum / m;
+        let max_done = max_done_sum / m;
+        let max_work = max_work_sum / m;
+        let max_grow = max_grow_sum / m;
+        let max_lastp = max_lastp_sum / m;
+        let mut drone_means: Vec<f64> = by_d.values().filter(|a| a.n > 0).map(|a| a.done / a.n as f64).collect();
+        let max_d_mean = drone_means.iter().cloned().fold(0.0f64, f64::max);
+        let avg_d_mean = if drone_means.is_empty() { 0.0 } else { drone_means.iter().sum::<f64>() / drone_means.len() as f64 };
+        let static_imb = (max_d_mean - avg_d_mean) * 1000.0;
+        let stoch_imb = (max_done - max_d_mean) * 1000.0;
+        let total_imb = (max_done - avg_done) * 1000.0;
+        let rname = if ri == 0 { "Round A" } else if ri == 1 { "Round B" } else { "Round +" };
+        println!(
+            "  {} (n={}): harv {:.4}s ± {:.4}s | cells {:.1} (weird {:.1}) | water_stk {:.1} | grow-bnd {}/{} ({:.0}%)",
+            rname, dts.len(), mean_dt, sd_dt, cells_sum / m, weird_sum / m, wstk_sum / m, grow_bound, dts.len(), 100.0 * grow_bound as f64 / m
+        );
+        println!(
+            "    balance: avg_done {:.4}s, max_done {:.4}s, bar_lag {:+.1}ms | imb {:.1}ms (static {:.1}ms + stoch {:.1}ms)",
+            avg_done, max_done, (mean_dt - max_done) * 1000.0, total_imb, static_imb, stoch_imb
+        );
+        println!(
+            "    oracles: grow=0 {:+.1}ms ({:.4}s) | tail=0 {:+.1}ms ({:.4}s) | plant_only {:.4}s | moves pre/plt/tail {:.0}/{:.0}/{:.0} | swaps plt/tail {:.0}/{:.0}",
+            (max_work - max_done) * 1000.0, max_work,
+            (max_grow - max_done) * 1000.0, max_grow,
+            max_lastp,
+            mv_pre_sum / m, mv_plt_sum / m, mv_tail_sum / m,
+            sw_plt_sum / m, sw_tail_sum / m
+        );
+        if ri > 0 && harv_lag_cnt > 0 {
+            let hl = harv_lag_sum / harv_lag_cnt as f64 * 1000.0;
+            let ol = if other_lag_cnt > 0 { other_lag_sum / other_lag_cnt as f64 * 1000.0 } else { 0.0 };
+            println!(
+                "    cascade: prev-harvester HOL {}/{} ({:.1}%) | start_lag prev_harv {:.1}ms vs others {:.1}ms | zero-lag oracle {:+.1}ms",
+                cascade_hits, dts.len(), 100.0 * cascade_hits as f64 / m, hl, ol, (zero_lag_b_sum / m - max_done) * 1000.0
+            );
+        }
+        let mut rows_d: Vec<(usize, &DAcc)> = by_d.iter().map(|(&di, a)| (di, a)).collect();
+        rows_d.sort_by(|a, b| (b.1.done / b.1.n as f64).partial_cmp(&(a.1.done / a.1.n as f64)).unwrap_or(std::cmp::Ordering::Equal));
+        let show = if level >= 2 { rows_d.len() } else { rows_d.len().min(12) };
+        println!("    {:>4} {:>7} {:>6} {:>6} {:>6} {:>6} {:>5} {:>5} {:>6} {:>11} {:>9} {:>4}",
+            "di", "pos0", "arr", "lastP", "grow", "done", "sd", "HOL%", "overG", "mv(p/c/t)", "sw(c/t)", "plt");
+        for &(di, a) in rows_d.iter().take(show) {
+            let an = a.n as f64;
+            let dm = a.done / an;
+            let sd = if a.n > 1 { ((a.done_sq - an * dm * dm).max(0.0) / (an - 1.0)).sqrt() } else { 0.0 };
+            println!(
+                "    {:>4} {:>2},{:<4} {:>6.3} {:>6.3} {:>6.3} {:>6.3} {:>5.3} {:>4.0}% {:>5.0}m {:>3.0}/{:>3.0}/{:>3.0} {:>4.1}/{:>4.1} {:>4.1}",
+                di, a.pos.0, a.pos.1,
+                a.arr / an, a.lastp / an, a.grow / an, dm, sd,
+                100.0 * a.hol as f64 / m,
+                a.over_g / an * 1000.0,
+                a.mv_pre / an, a.mv_plt / an, a.mv_tail / an,
+                a.sw_plt / an, a.sw_tail / an, a.plt / an
+            );
+        }
+        let _ = &mut drone_means;
+    }
+}
+
 /// MainSim.LeaderboardExecutionFinished: each run lasts until the script ends; the runs repeat
 /// (with fresh seeds) until they add up to two hours of game time, and the score is their mean time,
 /// uploaded in whole milliseconds. A run that ends without meeting the goal ends the attempt with
@@ -19063,8 +19419,10 @@ fn run_leaderboards(cfgs: &[Config], first_seed: i32, fixed_runs: Option<i32>, w
     let mut all_ok = true;
     let mut rows: Vec<(f64, String)> = Vec::new();
     let phase_diff = std::env::var("PHASE_DIFF").is_ok();
+    let cdiag_lvl = cactus_lb_diag_level();
     // each script's time by seed, for the paired comparison at the end
     let mut by_seed: Vec<std::collections::HashMap<i32, f64>> = Vec::new();
+    let mut cdiag_by_script: Vec<Vec<(i32, Vec<CactLbRoundSnap>)>> = Vec::new();
     let mut segs_by_seed: Vec<std::collections::BTreeMap<i32, Vec<(String, f64, f64)>>> = Vec::new();
     let mut warn_totals: Vec<std::collections::BTreeMap<String, u64>> = Vec::new();
     for (ci, cfg_in) in cfgs.iter().enumerate() {
@@ -19121,6 +19479,14 @@ fn run_leaderboards(cfgs: &[Config], first_seed: i32, fixed_runs: Option<i32>, w
         });
         let n = runs.iter().filter(|(_, r)| r.lb_success).count();
         by_seed.push(runs.iter().filter(|(_, r)| r.lb_success).map(|(s, r)| (*s, r.elapsed)).collect());
+        if cdiag_lvl > 0 {
+            cdiag_by_script.push(
+                runs.iter()
+                    .filter(|(_, r)| r.lb_success)
+                    .filter_map(|(s, r)| r.cactus_lb.as_ref().map(|v| (*s, v.clone())))
+                    .collect(),
+            );
+        }
         if phase_diff {
             let mut smap = std::collections::BTreeMap::new();
             let mut wmap: std::collections::BTreeMap<String, u64> = std::collections::BTreeMap::new();
@@ -19231,6 +19597,25 @@ fn run_leaderboards(cfgs: &[Config], first_seed: i32, fixed_runs: Option<i32>, w
             let faster = d.iter().filter(|x| **x < 0.0).count();
             let five_seconds = d.iter().filter(|delta| **delta <= -5.0).count();
             println!("  {:+.4}s ± {:.4}s  (faster on {} of {} seeds, saved >=5s on {})  {}", mean, (var / k).sqrt(), faster, d.len(), five_seconds, cfgs[ci].script.display());
+            if cdiag_lvl > 0 {
+                let bmap: std::collections::HashMap<i32, &[CactLbRoundSnap]> = cdiag_by_script[0].iter().map(|(s, v)| (*s, v.as_slice())).collect();
+                let mut da = Vec::new();
+                let mut db = Vec::new();
+                for (s, v) in &cdiag_by_script[ci] {
+                    if let Some(b) = bmap.get(s) {
+                        if b.len() >= 1 && v.len() >= 1 { da.push(v[0].dt - b[0].dt); }
+                        if b.len() >= 2 && v.len() >= 2 { db.push(v[1].dt - b[1].dt); }
+                    }
+                }
+                let fmt_p = |xs: &[f64]| -> String {
+                    if xs.len() < 2 { return "n/a".into(); }
+                    let fk = xs.len() as f64;
+                    let fm = xs.iter().sum::<f64>() / fk;
+                    let fv = xs.iter().map(|x| (x - fm) * (x - fm)).sum::<f64>() / (fk - 1.0);
+                    format!("{:+.4}s ± {:.4}s", fm, (fv / fk).sqrt())
+                };
+                println!("    Round A: {} | Round B: {}", fmt_p(&da), fmt_p(&db));
+            }
             if phase_diff {
                 let mut labels: Vec<String> = Vec::new();
                 for phases in segs_by_seed[0].values() {
@@ -19267,6 +19652,13 @@ fn run_leaderboards(cfgs: &[Config], first_seed: i32, fixed_runs: Option<i32>, w
                 if warn_totals[ci] != warn_totals[0] {
                     println!("  Warnings base={:?} vs cand={:?}", warn_totals[0], warn_totals[ci]);
                 }
+            }
+        }
+    }
+    if cdiag_lvl > 0 {
+        for (ci, cfg) in cfgs.iter().enumerate() {
+            if let Some(rs) = cdiag_by_script.get(ci) {
+                print_cactus_lb_diag(&cfg.script.display().to_string(), rs, cdiag_lvl);
             }
         }
     }
