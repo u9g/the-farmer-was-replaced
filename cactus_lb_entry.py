@@ -7,7 +7,7 @@ def xcasw(d, up):
 		w = measure(d)
 	t = get_time() + 0.05
 	while get_time() < t:
-		pass
+		q = 0
 	w = measure(d)
 	if up:
 		if measure() > w:
@@ -27,7 +27,7 @@ def xcasq(d, up):
 		return
 	t = get_time() + 0.05
 	while get_time() < t:
-		pass
+		q = 0
 	w = measure(d)
 	if up:
 		if measure() > w:
@@ -152,32 +152,37 @@ def pkC(x):
 		PD = True
 
 
-def hlp(FS, MS, RS, j, lo, e):
+SP = (0, 0, 0, 2, 3, 4, 4, 5, 6, 7, 7, 8, 9, 10, 10, 11, 12, 13, 13, 14, 15, 16, 16, 17, 18, 19, 20, 20, 21, 22)
+
+
+def hlp(FS, d1, d2, j, lo, e):
 	while j < lo:
-		for d in MS[j]:
-			move(d)
+		move(d1)
+		move(d2)
 		j += 1
 	while j < e:
 		FS[j]()
-		for d in MS[j]:
-			move(d)
+		move(d1)
+		move(d2)
 		j += 1
 	FS[e]()
 
 
-def own(FS, MS, RS, j, e, DL):
-	SP = (0, 0, 0, 2, 3, 4, 4, 5, 6, 7, 7, 8, 9, 10, 10, 11, 12, 13, 13, 14, 15, 16, 16, 17, 18, 19, 20, 20, 21, 22)
+def own(FS, d1, d2, j, e, DL):
+	DL -= 0.09
 	while j < e:
-		if e - j >= 2 and get_time() + 0.09 * (e - j + 1) > DL:
-			a = SP[e - j + 1]
-			h = spawn_drone(hlp, FS, MS, RS, j, j + a, e)
+		r = e - j
+		if r >= 2 and get_time() + 0.09 * r > DL:
+			a = SP[r + 1]
+			h = spawn_drone(hlp, FS, d1, d2, j, j + a, e)
 			if h:
 				e = j + a - 1
 		FS[j]()
-		for d in MS[j]:
-			move(d)
+		move(d1)
+		move(d2)
 		j += 1
 	FS[e]()
+
 
 
 def fsS_NE():
@@ -435,9 +440,9 @@ def fsW_NE():
 
 def xcas_s(d, up):
 	while measure() == None:
-		pass
+		q = 0
 	while measure(d) == None:
-		pass
+		q = 0
 	if up:
 		if measure() > measure(d):
 			swap(d)
@@ -446,12 +451,12 @@ def xcas_s(d, up):
 
 def xcasw_s(d, up):
 	while measure() == None:
-		pass
+		q = 0
 	while measure(d) == None:
-		pass
+		q = 0
 	t = get_time() + 0.05
 	while get_time() < t:
-		pass
+		q = 0
 	if up:
 		if measure() > measure(d):
 			swap(d)
@@ -459,29 +464,126 @@ def xcasw_s(d, up):
 		swap(d)
 
 def fsaSW_NE():
-	while measure() == None:
-		pass
-	fsSW_NE()
+	while True:
+		v = measure()
+		s = measure(South)
+		w = measure(West)
+		a = measure(North)
+		b = measure(East)
+		if v == None or not (s != None != w and a != None != b):
+			continue
+		if not s <= v >= w:
+			if not a < v > b:
+				while not s <= v >= w:
+					if w > s:
+						swap(West)
+					else:
+						swap(South)
+					v = measure()
+					s = measure(South)
+					w = measure(West)
+				a = measure(North)
+				b = measure(East)
+		if a >= v <= b:
+			return
+		if b < a:
+			swap(East)
+		else:
+			swap(North)
+		break
+	while True:
+		v = measure()
+		a = measure(South)
+		b = measure(West)
+		while not a <= v >= b:
+			if b > a:
+				swap(West)
+			else:
+				swap(South)
+			v = measure()
+			a = measure(South)
+			b = measure(West)
+		a = measure(North)
+		b = measure(East)
+		if a >= v <= b:
+			return
+		if b < a:
+			swap(East)
+		else:
+			swap(North)
+
 
 def fsaS_NE():
 	while measure() == None:
-		pass
+		q = 0
 	fsS_NE()
 
 def fsaSW_E():
 	while measure() == None:
-		pass
+		q = 0
 	fsSW_E()
 
 def fsaSW_N():
 	while measure() == None:
-		pass
+		q = 0
 	fsSW_N()
 
 def fsaW_NE():
 	while measure() == None:
-		pass
+		q = 0
 	fsW_NE()
+
+
+def faSW_NE():
+	v = measure()
+	while v == None:
+		v = measure()
+	s = measure(South)
+	while s == None:
+		s = measure(South)
+	w = measure(West)
+	while w == None:
+		w = measure(West)
+	a = measure(North)
+	while a == None:
+		a = measure(North)
+	b = measure(East)
+	while b == None:
+		b = measure(East)
+	if not s <= v >= w:
+		if not a < v > b:
+			if w > s:
+				swap(West)
+				q = w
+				w = v
+				v = q
+			else:
+				swap(South)
+				q = s
+				s = v
+				v = q
+	while not a >= v <= b:
+		if b < a:
+			swap(East)
+			q = b
+			b = v
+			v = q
+		else:
+			swap(North)
+			q = a
+			a = v
+			v = q
+		if not s <= v >= w:
+			if w > s:
+				swap(West)
+				q = w
+				w = v
+				v = q
+			else:
+				swap(South)
+				q = s
+				s = v
+				v = q
 
 def w0():
 	def w13():
@@ -577,25 +679,25 @@ def w0():
 						fsaSW_NE()
 						move(West)
 						move(North)
-						fsaSW_NE()
+						faSW_NE()
 						move(West)
 						move(North)
-						fsaSW_NE()
+						faSW_NE()
 						move(West)
 						move(North)
-						fsaSW_NE()
+						fSW_NE()
 						move(West)
 						move(North)
-						fsaSW_NE()
+						fSW_NE()
 						move(West)
 						move(North)
-						fsaSW_NE()
+						fSW_NE()
 						move(West)
 						move(North)
-						fsaSW_NE()
+						fSW_NE()
 						move(West)
 						move(North)
-						fsaSW_NE()
+						fsSW_NE()
 						e = tl + 0.9345
 						P = []
 						if get_time() < e:
@@ -608,7 +710,7 @@ def w0():
 							P.append((East, South,))
 						wuT = tl + 0.9676
 						while get_time() < wuT:
-							pass
+							q = 0
 						if (get_time() // WDT) - num_items(Items.Water) >= NSIG:
 							if get_entity_type() == Entities.Cactus:
 								harvest()
@@ -640,46 +742,38 @@ def w0():
 						if DL < hb + 2.58:
 							DL = hb + 2.58
 						TFS = (fsSW_NE, fsSW_NE, fsSW_NE, fsSW_NE, fsSW_NE, fsSW_NE, fsSW_NE, fsSW_NE)
-						TMS = ((West, North), (West, North), (West, North), (West, North), (West, North), (West, North), (West, North))
-						TRS = ((South, East), (South, East), (South, East), (South, East), (South, East), (South, East), (South, East))
-						h = get_time() + 0.7200 > DL and spawn_drone(hlp, TFS, TMS, TRS, 0, 6, 7)
-						if h:
-							own(TFS, TMS, TRS, 0, 5, DL)
+						if get_time() + 0.7200 > DL and spawn_drone(hlp, TFS, West, North, 0, 6, 7):
+							own(TFS, West, North, 0, 5, DL)
 						else:
 							fsSW_NE()
 							move(West)
 							move(North)
-							h = get_time() + 0.6300 > DL and spawn_drone(hlp, TFS, TMS, TRS, 1, 6, 7)
-							if h:
-								own(TFS, TMS, TRS, 1, 5, DL)
+							if get_time() + 0.6300 > DL and spawn_drone(hlp, TFS, West, North, 1, 6, 7):
+								own(TFS, West, North, 1, 5, DL)
 							else:
 								fSW_NE()
 								move(West)
 								move(North)
-								h = get_time() + 0.5400 > DL and spawn_drone(hlp, TFS, TMS, TRS, 2, 6, 7)
-								if h:
-									own(TFS, TMS, TRS, 2, 5, DL)
+								if get_time() + 0.5400 > DL and spawn_drone(hlp, TFS, West, North, 2, 6, 7):
+									own(TFS, West, North, 2, 5, DL)
 								else:
 									fSW_NE()
 									move(West)
 									move(North)
-									h = get_time() + 0.4500 > DL and spawn_drone(hlp, TFS, TMS, TRS, 3, 7, 7)
-									if h:
-										own(TFS, TMS, TRS, 3, 6, DL)
+									if get_time() + 0.4500 > DL and spawn_drone(hlp, TFS, West, North, 3, 7, 7):
+										own(TFS, West, North, 3, 6, DL)
 									else:
 										fSW_NE()
 										move(West)
 										move(North)
-										h = get_time() + 0.3600 > DL and spawn_drone(hlp, TFS, TMS, TRS, 4, 7, 7)
-										if h:
-											own(TFS, TMS, TRS, 4, 6, DL)
+										if get_time() + 0.3600 > DL and spawn_drone(hlp, TFS, West, North, 4, 7, 7):
+											own(TFS, West, North, 4, 6, DL)
 										else:
 											fSW_NE()
 											move(West)
 											move(North)
-											h = get_time() + 0.2700 > DL and spawn_drone(hlp, TFS, TMS, TRS, 5, 7, 7)
-											if h:
-												own(TFS, TMS, TRS, 5, 6, DL)
+											if get_time() + 0.2700 > DL and spawn_drone(hlp, TFS, West, North, 5, 7, 7):
+												own(TFS, West, North, 5, 6, DL)
 											else:
 												fSW_NE()
 												move(West)
@@ -691,7 +785,7 @@ def w0():
 						if tl + 0.9676 > hb + 2.50:
 							wuT = tl + 0.9676
 							while get_time() < wuT:
-								pass
+								q = 0
 					spawn_drone(w24)
 					till()
 					plant(Entities.Cactus)
@@ -1152,13 +1246,13 @@ def w0():
 								i_v = i_q
 					move(East)
 					move(South)
-					fsaSW_NE()
+					fSW_NE()
 					move(East)
 					move(South)
-					fsaSW_NE()
+					fSW_NE()
 					move(East)
 					move(South)
-					fsaSW_NE()
+					fsSW_NE()
 					e = tl + 0.9345
 					P = []
 					if get_time() < e:
@@ -1167,7 +1261,7 @@ def w0():
 						P.append((South,))
 					wuT = tl + 0.9676
 					while get_time() < wuT:
-						pass
+						q = 0
 					if (get_time() // WDT) - num_items(Items.Water) >= NSIG:
 						if get_entity_type() == Entities.Cactus:
 							harvest()
@@ -1557,7 +1651,7 @@ def w0():
 					if tl + 0.9676 > hb + 2.50:
 						wuT = tl + 0.9676
 						while get_time() < wuT:
-							pass
+							q = 0
 				spawn_drone(w11)
 				move(East)
 				move(East)
@@ -1645,28 +1739,28 @@ def w0():
 				plant(Entities.Cactus)
 				tl = get_time() - 0.0940
 				move(North)
-				fsaSW_NE()
+				fsSW_NE()
 				move(East)
 				move(South)
-				fsaSW_NE()
+				fSW_NE()
 				move(East)
 				move(South)
-				fsaSW_NE()
+				fSW_NE()
 				move(East)
 				move(South)
-				fsaSW_NE()
+				fSW_NE()
 				move(East)
 				move(South)
-				fsaSW_NE()
+				fSW_NE()
 				move(East)
 				move(South)
-				fsaSW_NE()
+				fSW_NE()
 				move(East)
 				move(South)
-				fsaSW_NE()
+				fsSW_NE()
 				wuT = tl + 0.9676
 				while get_time() < wuT:
-					pass
+					q = 0
 				if (get_time() // WDT) - num_items(Items.Water) >= NSIG:
 					if get_entity_type() == Entities.Cactus:
 						harvest()
@@ -1705,53 +1799,44 @@ def w0():
 				if DL < hb + 2.58:
 					DL = hb + 2.58
 				TFS = (fsSW_E, fsSW_NE, fsSW_NE, fsSW_NE, fsSW_NE, fsSW_NE, fsSW_NE, fsSW_NE, fsSW_NE)
-				TMS = ((East, South), (East, South), (East, South), (East, South), (East, South), (East, South), (East, South), (East, South))
-				TRS = ((North, West), (North, West), (North, West), (North, West), (North, West), (North, West), (North, West), (North, West))
-				h = get_time() + 0.8100 > DL and spawn_drone(hlp, TFS, TMS, TRS, 0, 7, 8)
-				if h:
-					own(TFS, TMS, TRS, 0, 6, DL)
+				if get_time() + 0.8100 > DL and spawn_drone(hlp, TFS, East, South, 0, 7, 8):
+					own(TFS, East, South, 0, 6, DL)
 				else:
 					fsSW_E()
 					move(East)
 					move(South)
-					h = get_time() + 0.7200 > DL and spawn_drone(hlp, TFS, TMS, TRS, 1, 7, 8)
-					if h:
-						own(TFS, TMS, TRS, 1, 6, DL)
+					if get_time() + 0.7200 > DL and spawn_drone(hlp, TFS, East, South, 1, 7, 8):
+						own(TFS, East, South, 1, 6, DL)
 					else:
 						fSW_NE()
 						move(East)
 						move(South)
-						h = get_time() + 0.6300 > DL and spawn_drone(hlp, TFS, TMS, TRS, 2, 7, 8)
-						if h:
-							own(TFS, TMS, TRS, 2, 6, DL)
+						if get_time() + 0.6300 > DL and spawn_drone(hlp, TFS, East, South, 2, 7, 8):
+							own(TFS, East, South, 2, 6, DL)
 						else:
 							fSW_NE()
 							move(East)
 							move(South)
-							h = get_time() + 0.5400 > DL and spawn_drone(hlp, TFS, TMS, TRS, 3, 7, 8)
-							if h:
-								own(TFS, TMS, TRS, 3, 6, DL)
+							if get_time() + 0.5400 > DL and spawn_drone(hlp, TFS, East, South, 3, 7, 8):
+								own(TFS, East, South, 3, 6, DL)
 							else:
 								fSW_NE()
 								move(East)
 								move(South)
-								h = get_time() + 0.4500 > DL and spawn_drone(hlp, TFS, TMS, TRS, 4, 8, 8)
-								if h:
-									own(TFS, TMS, TRS, 4, 7, DL)
+								if get_time() + 0.4500 > DL and spawn_drone(hlp, TFS, East, South, 4, 8, 8):
+									own(TFS, East, South, 4, 7, DL)
 								else:
 									fSW_NE()
 									move(East)
 									move(South)
-									h = get_time() + 0.3600 > DL and spawn_drone(hlp, TFS, TMS, TRS, 5, 8, 8)
-									if h:
-										own(TFS, TMS, TRS, 5, 7, DL)
+									if get_time() + 0.3600 > DL and spawn_drone(hlp, TFS, East, South, 5, 8, 8):
+										own(TFS, East, South, 5, 7, DL)
 									else:
 										fSW_NE()
 										move(East)
 										move(South)
-										h = get_time() + 0.2700 > DL and spawn_drone(hlp, TFS, TMS, TRS, 6, 8, 8)
-										if h:
-											own(TFS, TMS, TRS, 6, 7, DL)
+										if get_time() + 0.2700 > DL and spawn_drone(hlp, TFS, East, South, 6, 8, 8):
+											own(TFS, East, South, 6, 7, DL)
 										else:
 											fSW_NE()
 											move(East)
@@ -1763,7 +1848,7 @@ def w0():
 				if tl + 0.9676 > hb + 2.50:
 					wuT = tl + 0.9676
 					while get_time() < wuT:
-						pass
+						q = 0
 			spawn_drone(w6)
 			def w27():
 				move(South)
@@ -2250,7 +2335,7 @@ def w0():
 					P.append((West, North, North, North, North, North, North, North,))
 				wuT = tl + 0.9676
 				while get_time() < wuT:
-					pass
+					q = 0
 				if (get_time() // WDT) - num_items(Items.Water) >= NSIG:
 					if get_entity_type() == Entities.Cactus:
 						harvest()
@@ -2662,7 +2747,7 @@ def w0():
 				if tl + 0.9676 > hb + 2.50:
 					wuT = tl + 0.9676
 					while get_time() < wuT:
-						pass
+						q = 0
 			spawn_drone(w27)
 			move(South)
 			move(South)
@@ -2754,7 +2839,7 @@ def w0():
 				plant(Entities.Cactus)
 				tl = get_time()
 				move(West)
-				fsaSW_NE()
+				fsSW_NE()
 				move(West)
 				move(North)
 				i_v = measure()
@@ -3173,7 +3258,7 @@ def w0():
 							i_v = i_q
 				move(East)
 				move(South)
-				fsaSW_NE()
+				fsSW_NE()
 				e = tl + 0.9345
 				P = []
 				if get_time() < e:
@@ -3190,7 +3275,7 @@ def w0():
 					P.append((West, West, North,))
 				wuT = tl + 0.9676
 				while get_time() < wuT:
-					pass
+					q = 0
 				if (get_time() // WDT) - num_items(Items.Water) >= NSIG:
 					if get_entity_type() == Entities.Cactus:
 						harvest()
@@ -3561,7 +3646,7 @@ def w0():
 				if tl + 0.9676 > hb + 2.50:
 					wuT = tl + 0.9676
 					while get_time() < wuT:
-						pass
+						q = 0
 			spawn_drone(w5)
 			till()
 			plant(Entities.Cactus)
@@ -4374,7 +4459,7 @@ def w0():
 					P.append((East, South,))
 			wuT = tl + 0.9676
 			while get_time() < wuT:
-				pass
+				q = 0
 			if (get_time() // WDT) - num_items(Items.Water) >= NSIG:
 				if get_entity_type() == Entities.Cactus:
 					harvest()
@@ -5085,7 +5170,7 @@ def w0():
 			if tl + 0.9676 > hb + 2.50:
 				wuT = tl + 0.9676
 				while get_time() < wuT:
-					pass
+					q = 0
 		spawn_drone(w31)
 		def w28():
 			def w15():
@@ -5185,25 +5270,25 @@ def w0():
 					plant(Entities.Cactus)
 					tl = get_time() - 0.0940
 					move(North)
-					fsaSW_NE()
+					fsSW_NE()
 					move(East)
 					move(South)
-					fsaSW_NE()
+					fSW_NE()
 					move(East)
 					move(South)
-					fsaSW_NE()
+					fSW_NE()
 					move(East)
 					move(South)
-					fsaSW_NE()
+					fSW_NE()
 					move(East)
 					move(South)
-					fsaSW_NE()
+					fSW_NE()
 					move(East)
 					move(South)
-					fsaSW_NE()
+					fSW_NE()
 					move(East)
 					move(South)
-					fsaSW_NE()
+					fsSW_NE()
 					e = tl + 0.9345
 					P = []
 					if get_time() < e:
@@ -5228,7 +5313,7 @@ def w0():
 						P.append((East, East, East, East, North,))
 					wuT = tl + 0.9676
 					while get_time() < wuT:
-						pass
+						q = 0
 					if (get_time() // WDT) - num_items(Items.Water) >= NSIG:
 						if get_entity_type() == Entities.Cactus:
 							harvest()
@@ -5266,46 +5351,38 @@ def w0():
 					if DL < hb + 2.58:
 						DL = hb + 2.58
 					TFS = (fsSW_NE, fsSW_NE, fsSW_NE, fsSW_NE, fsSW_NE, fsSW_NE, fsSW_NE, fsSW_NE)
-					TMS = ((West, North), (West, North), (West, North), (West, North), (West, North), (West, North), (West, North))
-					TRS = ((South, East), (South, East), (South, East), (South, East), (South, East), (South, East), (South, East))
-					h = get_time() + 0.7200 > DL and spawn_drone(hlp, TFS, TMS, TRS, 0, 6, 7)
-					if h:
-						own(TFS, TMS, TRS, 0, 5, DL)
+					if get_time() + 0.7200 > DL and spawn_drone(hlp, TFS, West, North, 0, 6, 7):
+						own(TFS, West, North, 0, 5, DL)
 					else:
 						fsSW_NE()
 						move(West)
 						move(North)
-						h = get_time() + 0.6300 > DL and spawn_drone(hlp, TFS, TMS, TRS, 1, 6, 7)
-						if h:
-							own(TFS, TMS, TRS, 1, 5, DL)
+						if get_time() + 0.6300 > DL and spawn_drone(hlp, TFS, West, North, 1, 6, 7):
+							own(TFS, West, North, 1, 5, DL)
 						else:
 							fSW_NE()
 							move(West)
 							move(North)
-							h = get_time() + 0.5400 > DL and spawn_drone(hlp, TFS, TMS, TRS, 2, 6, 7)
-							if h:
-								own(TFS, TMS, TRS, 2, 5, DL)
+							if get_time() + 0.5400 > DL and spawn_drone(hlp, TFS, West, North, 2, 6, 7):
+								own(TFS, West, North, 2, 5, DL)
 							else:
 								fSW_NE()
 								move(West)
 								move(North)
-								h = get_time() + 0.4500 > DL and spawn_drone(hlp, TFS, TMS, TRS, 3, 7, 7)
-								if h:
-									own(TFS, TMS, TRS, 3, 6, DL)
+								if get_time() + 0.4500 > DL and spawn_drone(hlp, TFS, West, North, 3, 7, 7):
+									own(TFS, West, North, 3, 6, DL)
 								else:
 									fSW_NE()
 									move(West)
 									move(North)
-									h = get_time() + 0.3600 > DL and spawn_drone(hlp, TFS, TMS, TRS, 4, 7, 7)
-									if h:
-										own(TFS, TMS, TRS, 4, 6, DL)
+									if get_time() + 0.3600 > DL and spawn_drone(hlp, TFS, West, North, 4, 7, 7):
+										own(TFS, West, North, 4, 6, DL)
 									else:
 										fSW_NE()
 										move(West)
 										move(North)
-										h = get_time() + 0.2700 > DL and spawn_drone(hlp, TFS, TMS, TRS, 5, 7, 7)
-										if h:
-											own(TFS, TMS, TRS, 5, 6, DL)
+										if get_time() + 0.2700 > DL and spawn_drone(hlp, TFS, West, North, 5, 7, 7):
+											own(TFS, West, North, 5, 6, DL)
 										else:
 											fSW_NE()
 											move(West)
@@ -5317,7 +5394,7 @@ def w0():
 					if tl + 0.9676 > hb + 2.50:
 						wuT = tl + 0.9676
 						while get_time() < wuT:
-							pass
+							q = 0
 				spawn_drone(w20)
 				move(West)
 				move(South)
@@ -5422,22 +5499,22 @@ def w0():
 				fsaSW_N()
 				move(West)
 				move(North)
-				fsaSW_NE()
+				fSW_NE()
 				move(West)
 				move(North)
-				fsaSW_NE()
+				fSW_NE()
 				move(West)
 				move(North)
-				fsaSW_NE()
+				fSW_NE()
 				move(West)
 				move(North)
-				fsaSW_NE()
+				fSW_NE()
 				move(West)
 				move(North)
-				fsaSW_NE()
+				fSW_NE()
 				move(West)
 				move(North)
-				fsaSW_NE()
+				fSW_NE()
 				move(West)
 				move(North)
 				fsaSW_NE()
@@ -5457,7 +5534,7 @@ def w0():
 					P.append((West, North, North,))
 				wuT = tl + 0.9676
 				while get_time() < wuT:
-					pass
+					q = 0
 				if (get_time() // WDT) - num_items(Items.Water) >= NSIG:
 					if get_entity_type() == Entities.Cactus:
 						harvest()
@@ -5497,53 +5574,44 @@ def w0():
 				if DL < hb + 2.58:
 					DL = hb + 2.58
 				TFS = (fsSW_N, fsSW_NE, fsSW_NE, fsSW_NE, fsSW_NE, fsSW_NE, fsSW_NE, fsSW_NE, fsSW_NE)
-				TMS = ((West, North), (West, North), (West, North), (West, North), (West, North), (West, North), (West, North), (West, North))
-				TRS = ((South, East), (South, East), (South, East), (South, East), (South, East), (South, East), (South, East), (South, East))
-				h = get_time() + 0.8100 > DL and spawn_drone(hlp, TFS, TMS, TRS, 0, 7, 8)
-				if h:
-					own(TFS, TMS, TRS, 0, 6, DL)
+				if get_time() + 0.8100 > DL and spawn_drone(hlp, TFS, West, North, 0, 7, 8):
+					own(TFS, West, North, 0, 6, DL)
 				else:
 					fsSW_N()
 					move(West)
 					move(North)
-					h = get_time() + 0.7200 > DL and spawn_drone(hlp, TFS, TMS, TRS, 1, 7, 8)
-					if h:
-						own(TFS, TMS, TRS, 1, 6, DL)
+					if get_time() + 0.7200 > DL and spawn_drone(hlp, TFS, West, North, 1, 7, 8):
+						own(TFS, West, North, 1, 6, DL)
 					else:
 						fSW_NE()
 						move(West)
 						move(North)
-						h = get_time() + 0.6300 > DL and spawn_drone(hlp, TFS, TMS, TRS, 2, 7, 8)
-						if h:
-							own(TFS, TMS, TRS, 2, 6, DL)
+						if get_time() + 0.6300 > DL and spawn_drone(hlp, TFS, West, North, 2, 7, 8):
+							own(TFS, West, North, 2, 6, DL)
 						else:
 							fSW_NE()
 							move(West)
 							move(North)
-							h = get_time() + 0.5400 > DL and spawn_drone(hlp, TFS, TMS, TRS, 3, 7, 8)
-							if h:
-								own(TFS, TMS, TRS, 3, 6, DL)
+							if get_time() + 0.5400 > DL and spawn_drone(hlp, TFS, West, North, 3, 7, 8):
+								own(TFS, West, North, 3, 6, DL)
 							else:
 								fSW_NE()
 								move(West)
 								move(North)
-								h = get_time() + 0.4500 > DL and spawn_drone(hlp, TFS, TMS, TRS, 4, 8, 8)
-								if h:
-									own(TFS, TMS, TRS, 4, 7, DL)
+								if get_time() + 0.4500 > DL and spawn_drone(hlp, TFS, West, North, 4, 8, 8):
+									own(TFS, West, North, 4, 7, DL)
 								else:
 									fSW_NE()
 									move(West)
 									move(North)
-									h = get_time() + 0.3600 > DL and spawn_drone(hlp, TFS, TMS, TRS, 5, 8, 8)
-									if h:
-										own(TFS, TMS, TRS, 5, 7, DL)
+									if get_time() + 0.3600 > DL and spawn_drone(hlp, TFS, West, North, 5, 8, 8):
+										own(TFS, West, North, 5, 7, DL)
 									else:
 										fSW_NE()
 										move(West)
 										move(North)
-										h = get_time() + 0.2700 > DL and spawn_drone(hlp, TFS, TMS, TRS, 6, 8, 8)
-										if h:
-											own(TFS, TMS, TRS, 6, 7, DL)
+										if get_time() + 0.2700 > DL and spawn_drone(hlp, TFS, West, North, 6, 8, 8):
+											own(TFS, West, North, 6, 7, DL)
 										else:
 											fSW_NE()
 											move(West)
@@ -5555,7 +5623,7 @@ def w0():
 				if tl + 0.9676 > hb + 2.50:
 					wuT = tl + 0.9676
 					while get_time() < wuT:
-						pass
+						q = 0
 			spawn_drone(w15)
 			move(West)
 			move(West)
@@ -6062,7 +6130,7 @@ def w0():
 					P.append((South, South,))
 			wuT = tl + 0.9676
 			while get_time() < wuT:
-				pass
+				q = 0
 			if (get_time() // WDT) - num_items(Items.Water) >= NSIG:
 				if get_entity_type() == Entities.Cactus:
 					harvest()
@@ -6196,7 +6264,7 @@ def w0():
 			if tl + 0.9676 > hb + 2.50:
 				wuT = tl + 0.9676
 				while get_time() < wuT:
-					pass
+					q = 0
 		spawn_drone(w28)
 		def w7():
 			move(West)
@@ -6630,13 +6698,13 @@ def w0():
 					fsaSW_N()
 					move(West)
 					move(North)
-					fsaSW_NE()
+					fSW_NE()
 					move(West)
 					move(North)
-					fsaSW_NE()
+					fSW_NE()
 					move(West)
 					move(North)
-					fsaSW_NE()
+					fsSW_NE()
 					e = tl + 0.9345
 					P = []
 					if get_time() < e:
@@ -6645,7 +6713,7 @@ def w0():
 						P.append((West,))
 					wuT = tl + 0.9676
 					while get_time() < wuT:
-						pass
+						q = 0
 					if (get_time() // WDT) - num_items(Items.Water) >= NSIG:
 						if get_entity_type() == Entities.Cactus:
 							harvest()
@@ -7035,7 +7103,7 @@ def w0():
 					if tl + 0.9676 > hb + 2.50:
 						wuT = tl + 0.9676
 						while get_time() < wuT:
-							pass
+							q = 0
 				spawn_drone(w8)
 				till()
 				plant(Entities.Cactus)
@@ -7149,7 +7217,7 @@ def w0():
 				tl = get_time() - 0.0940
 				xcas_s(South, 0)
 				while measure() == None:
-					pass
+					q = 0
 				xcasw(West, 0)
 				move(South)
 				move(South)
@@ -7623,7 +7691,7 @@ def w0():
 						P.append((West, West, North, North, North, North, North, North,))
 				wuT = tl + 0.9676
 				while get_time() < wuT:
-					pass
+					q = 0
 				if (get_time() // WDT) - num_items(Items.Water) >= NSIG:
 					if get_entity_type() == Entities.Cactus:
 						harvest()
@@ -8035,7 +8103,7 @@ def w0():
 				if tl + 0.9676 > hb + 2.50:
 					wuT = tl + 0.9676
 					while get_time() < wuT:
-						pass
+						q = 0
 			spawn_drone(w29)
 			move(West)
 			move(West)
@@ -8125,25 +8193,25 @@ def w0():
 			till()
 			plant(Entities.Cactus)
 			tl = get_time()
-			fsaSW_NE()
+			fsSW_NE()
 			move(East)
 			move(South)
-			fsaSW_NE()
+			fSW_NE()
 			move(East)
 			move(South)
-			fsaSW_NE()
+			fSW_NE()
 			move(East)
 			move(South)
-			fsaSW_NE()
+			fSW_NE()
 			move(East)
 			move(South)
-			fsaSW_NE()
+			fSW_NE()
 			move(East)
 			move(South)
-			fsaSW_NE()
+			fSW_NE()
 			move(East)
 			move(South)
-			fsaSW_NE()
+			fSW_NE()
 			move(East)
 			move(South)
 			fsaW_NE()
@@ -8155,7 +8223,7 @@ def w0():
 				P.append((East,))
 			wuT = tl + 0.9676
 			while get_time() < wuT:
-				pass
+				q = 0
 			if (get_time() // WDT) - num_items(Items.Water) >= NSIG:
 				if get_entity_type() == Entities.Cactus:
 					harvest()
@@ -8198,46 +8266,38 @@ def w0():
 			if DL < hb + 2.58:
 				DL = hb + 2.58
 			TFS = (fsSW_NE, fsSW_NE, fsSW_NE, fsSW_NE, fsSW_NE, fsSW_NE, fsSW_NE, fsW_NE)
-			TMS = ((East, South), (East, South), (East, South), (East, South), (East, South), (East, South), (East, South))
-			TRS = ((North, West), (North, West), (North, West), (North, West), (North, West), (North, West), (North, West))
-			h = get_time() + 0.7200 > DL and spawn_drone(hlp, TFS, TMS, TRS, 0, 6, 7)
-			if h:
-				own(TFS, TMS, TRS, 0, 5, DL)
+			if get_time() + 0.7200 > DL and spawn_drone(hlp, TFS, East, South, 0, 6, 7):
+				own(TFS, East, South, 0, 5, DL)
 			else:
 				fsSW_NE()
 				move(East)
 				move(South)
-				h = get_time() + 0.6300 > DL and spawn_drone(hlp, TFS, TMS, TRS, 1, 6, 7)
-				if h:
-					own(TFS, TMS, TRS, 1, 5, DL)
+				if get_time() + 0.6300 > DL and spawn_drone(hlp, TFS, East, South, 1, 6, 7):
+					own(TFS, East, South, 1, 5, DL)
 				else:
 					fSW_NE()
 					move(East)
 					move(South)
-					h = get_time() + 0.5400 > DL and spawn_drone(hlp, TFS, TMS, TRS, 2, 6, 7)
-					if h:
-						own(TFS, TMS, TRS, 2, 5, DL)
+					if get_time() + 0.5400 > DL and spawn_drone(hlp, TFS, East, South, 2, 6, 7):
+						own(TFS, East, South, 2, 5, DL)
 					else:
 						fSW_NE()
 						move(East)
 						move(South)
-						h = get_time() + 0.4500 > DL and spawn_drone(hlp, TFS, TMS, TRS, 3, 7, 7)
-						if h:
-							own(TFS, TMS, TRS, 3, 6, DL)
+						if get_time() + 0.4500 > DL and spawn_drone(hlp, TFS, East, South, 3, 7, 7):
+							own(TFS, East, South, 3, 6, DL)
 						else:
 							fSW_NE()
 							move(East)
 							move(South)
-							h = get_time() + 0.3600 > DL and spawn_drone(hlp, TFS, TMS, TRS, 4, 7, 7)
-							if h:
-								own(TFS, TMS, TRS, 4, 6, DL)
+							if get_time() + 0.3600 > DL and spawn_drone(hlp, TFS, East, South, 4, 7, 7):
+								own(TFS, East, South, 4, 6, DL)
 							else:
 								fSW_NE()
 								move(East)
 								move(South)
-								h = get_time() + 0.2700 > DL and spawn_drone(hlp, TFS, TMS, TRS, 5, 7, 7)
-								if h:
-									own(TFS, TMS, TRS, 5, 6, DL)
+								if get_time() + 0.2700 > DL and spawn_drone(hlp, TFS, East, South, 5, 7, 7):
+									own(TFS, East, South, 5, 6, DL)
 								else:
 									fSW_NE()
 									move(East)
@@ -8249,7 +8309,7 @@ def w0():
 			if tl + 0.9676 > hb + 2.50:
 				wuT = tl + 0.9676
 				while get_time() < wuT:
-					pass
+					q = 0
 		spawn_drone(w7)
 		move(West)
 		move(West)
@@ -8340,28 +8400,28 @@ def w0():
 		plant(Entities.Cactus)
 		tl = get_time()
 		move(South)
-		fsaSW_NE()
+		fsSW_NE()
 		move(East)
 		move(South)
-		fsaSW_NE()
+		fSW_NE()
 		move(East)
 		move(South)
-		fsaSW_NE()
+		fSW_NE()
 		move(East)
 		move(South)
-		fsaSW_NE()
+		fSW_NE()
 		move(East)
 		move(South)
-		fsaSW_NE()
+		fSW_NE()
 		move(East)
 		move(South)
-		fsaSW_NE()
+		fSW_NE()
 		move(East)
 		move(South)
-		fsaSW_NE()
+		fSW_NE()
 		move(East)
 		move(South)
-		fsaSW_NE()
+		fsSW_NE()
 		e = tl + 0.9345
 		P = []
 		if get_time() < e:
@@ -8382,7 +8442,7 @@ def w0():
 			P.append((East, East, South, South,))
 		wuT = tl + 0.9676
 		while get_time() < wuT:
-			pass
+			q = 0
 		if (get_time() // WDT) - num_items(Items.Water) >= NSIG:
 			if get_entity_type() == Entities.Cactus:
 				harvest()
@@ -8426,53 +8486,44 @@ def w0():
 		if DL < hb + 2.58:
 			DL = hb + 2.58
 		TFS = (fsSW_NE, fsSW_NE, fsSW_NE, fsSW_NE, fsSW_NE, fsSW_NE, fsSW_NE, fsSW_NE, fsSW_NE)
-		TMS = ((East, South), (East, South), (East, South), (East, South), (East, South), (East, South), (East, South), (East, South))
-		TRS = ((North, West), (North, West), (North, West), (North, West), (North, West), (North, West), (North, West), (North, West))
-		h = get_time() + 0.8100 > DL and spawn_drone(hlp, TFS, TMS, TRS, 0, 7, 8)
-		if h:
-			own(TFS, TMS, TRS, 0, 6, DL)
+		if get_time() + 0.8100 > DL and spawn_drone(hlp, TFS, East, South, 0, 7, 8):
+			own(TFS, East, South, 0, 6, DL)
 		else:
 			fsSW_NE()
 			move(East)
 			move(South)
-			h = get_time() + 0.7200 > DL and spawn_drone(hlp, TFS, TMS, TRS, 1, 7, 8)
-			if h:
-				own(TFS, TMS, TRS, 1, 6, DL)
+			if get_time() + 0.7200 > DL and spawn_drone(hlp, TFS, East, South, 1, 7, 8):
+				own(TFS, East, South, 1, 6, DL)
 			else:
 				fSW_NE()
 				move(East)
 				move(South)
-				h = get_time() + 0.6300 > DL and spawn_drone(hlp, TFS, TMS, TRS, 2, 7, 8)
-				if h:
-					own(TFS, TMS, TRS, 2, 6, DL)
+				if get_time() + 0.6300 > DL and spawn_drone(hlp, TFS, East, South, 2, 7, 8):
+					own(TFS, East, South, 2, 6, DL)
 				else:
 					fSW_NE()
 					move(East)
 					move(South)
-					h = get_time() + 0.5400 > DL and spawn_drone(hlp, TFS, TMS, TRS, 3, 7, 8)
-					if h:
-						own(TFS, TMS, TRS, 3, 6, DL)
+					if get_time() + 0.5400 > DL and spawn_drone(hlp, TFS, East, South, 3, 7, 8):
+						own(TFS, East, South, 3, 6, DL)
 					else:
 						fSW_NE()
 						move(East)
 						move(South)
-						h = get_time() + 0.4500 > DL and spawn_drone(hlp, TFS, TMS, TRS, 4, 8, 8)
-						if h:
-							own(TFS, TMS, TRS, 4, 7, DL)
+						if get_time() + 0.4500 > DL and spawn_drone(hlp, TFS, East, South, 4, 8, 8):
+							own(TFS, East, South, 4, 7, DL)
 						else:
 							fSW_NE()
 							move(East)
 							move(South)
-							h = get_time() + 0.3600 > DL and spawn_drone(hlp, TFS, TMS, TRS, 5, 8, 8)
-							if h:
-								own(TFS, TMS, TRS, 5, 7, DL)
+							if get_time() + 0.3600 > DL and spawn_drone(hlp, TFS, East, South, 5, 8, 8):
+								own(TFS, East, South, 5, 7, DL)
 							else:
 								fSW_NE()
 								move(East)
 								move(South)
-								h = get_time() + 0.2700 > DL and spawn_drone(hlp, TFS, TMS, TRS, 6, 8, 8)
-								if h:
-									own(TFS, TMS, TRS, 6, 7, DL)
+								if get_time() + 0.2700 > DL and spawn_drone(hlp, TFS, East, South, 6, 8, 8):
+									own(TFS, East, South, 6, 7, DL)
 								else:
 									fSW_NE()
 									move(East)
@@ -8484,7 +8535,7 @@ def w0():
 		if tl + 0.9676 > hb + 2.50:
 			wuT = tl + 0.9676
 			while get_time() < wuT:
-				pass
+				q = 0
 	spawn_drone(w13)
 	def w4():
 		def w21():
@@ -8577,28 +8628,28 @@ def w0():
 					plant(Entities.Cactus)
 					tl = get_time()
 					move(South)
-					fsaSW_NE()
+					fsSW_NE()
 					move(West)
 					move(North)
-					fsaSW_NE()
+					fSW_NE()
 					move(West)
 					move(North)
-					fsaSW_NE()
+					fSW_NE()
 					move(West)
 					move(North)
-					fsaSW_NE()
+					fSW_NE()
 					move(West)
 					move(North)
-					fsaSW_NE()
+					fSW_NE()
 					move(West)
 					move(North)
-					fsaSW_NE()
+					fSW_NE()
 					move(West)
 					move(North)
-					fsaSW_NE()
+					fSW_NE()
 					move(West)
 					move(North)
-					fsaSW_NE()
+					fsSW_NE()
 					e = tl + 0.9345
 					P = []
 					if get_time() < e:
@@ -8611,7 +8662,7 @@ def w0():
 						P.append((West, North,))
 					wuT = tl + 0.9676
 					while get_time() < wuT:
-						pass
+						q = 0
 					if (get_time() // WDT) - num_items(Items.Water) >= NSIG:
 						if get_entity_type() == Entities.Cactus:
 							harvest()
@@ -8653,53 +8704,44 @@ def w0():
 					if DL < hb + 2.58:
 						DL = hb + 2.58
 					TFS = (fsSW_NE, fsSW_NE, fsSW_NE, fsSW_NE, fsSW_NE, fsSW_NE, fsSW_NE, fsSW_NE, fsSW_NE)
-					TMS = ((West, North), (West, North), (West, North), (West, North), (West, North), (West, North), (West, North), (West, North))
-					TRS = ((South, East), (South, East), (South, East), (South, East), (South, East), (South, East), (South, East), (South, East))
-					h = get_time() + 0.8100 > DL and spawn_drone(hlp, TFS, TMS, TRS, 0, 7, 8)
-					if h:
-						own(TFS, TMS, TRS, 0, 6, DL)
+					if get_time() + 0.8100 > DL and spawn_drone(hlp, TFS, West, North, 0, 7, 8):
+						own(TFS, West, North, 0, 6, DL)
 					else:
 						fsSW_NE()
 						move(West)
 						move(North)
-						h = get_time() + 0.7200 > DL and spawn_drone(hlp, TFS, TMS, TRS, 1, 7, 8)
-						if h:
-							own(TFS, TMS, TRS, 1, 6, DL)
+						if get_time() + 0.7200 > DL and spawn_drone(hlp, TFS, West, North, 1, 7, 8):
+							own(TFS, West, North, 1, 6, DL)
 						else:
 							fSW_NE()
 							move(West)
 							move(North)
-							h = get_time() + 0.6300 > DL and spawn_drone(hlp, TFS, TMS, TRS, 2, 7, 8)
-							if h:
-								own(TFS, TMS, TRS, 2, 6, DL)
+							if get_time() + 0.6300 > DL and spawn_drone(hlp, TFS, West, North, 2, 7, 8):
+								own(TFS, West, North, 2, 6, DL)
 							else:
 								fSW_NE()
 								move(West)
 								move(North)
-								h = get_time() + 0.5400 > DL and spawn_drone(hlp, TFS, TMS, TRS, 3, 7, 8)
-								if h:
-									own(TFS, TMS, TRS, 3, 6, DL)
+								if get_time() + 0.5400 > DL and spawn_drone(hlp, TFS, West, North, 3, 7, 8):
+									own(TFS, West, North, 3, 6, DL)
 								else:
 									fSW_NE()
 									move(West)
 									move(North)
-									h = get_time() + 0.4500 > DL and spawn_drone(hlp, TFS, TMS, TRS, 4, 8, 8)
-									if h:
-										own(TFS, TMS, TRS, 4, 7, DL)
+									if get_time() + 0.4500 > DL and spawn_drone(hlp, TFS, West, North, 4, 8, 8):
+										own(TFS, West, North, 4, 7, DL)
 									else:
 										fSW_NE()
 										move(West)
 										move(North)
-										h = get_time() + 0.3600 > DL and spawn_drone(hlp, TFS, TMS, TRS, 5, 8, 8)
-										if h:
-											own(TFS, TMS, TRS, 5, 7, DL)
+										if get_time() + 0.3600 > DL and spawn_drone(hlp, TFS, West, North, 5, 8, 8):
+											own(TFS, West, North, 5, 7, DL)
 										else:
 											fSW_NE()
 											move(West)
 											move(North)
-											h = get_time() + 0.2700 > DL and spawn_drone(hlp, TFS, TMS, TRS, 6, 8, 8)
-											if h:
-												own(TFS, TMS, TRS, 6, 7, DL)
+											if get_time() + 0.2700 > DL and spawn_drone(hlp, TFS, West, North, 6, 8, 8):
+												own(TFS, West, North, 6, 7, DL)
 											else:
 												fSW_NE()
 												move(West)
@@ -8711,7 +8753,7 @@ def w0():
 					if tl + 0.9676 > hb + 2.50:
 						wuT = tl + 0.9676
 						while get_time() < wuT:
-							pass
+							q = 0
 				spawn_drone(w9)
 				move(West)
 				move(West)
@@ -8798,25 +8840,25 @@ def w0():
 				fsaSW_NE()
 				move(West)
 				move(North)
-				fsaSW_NE()
+				fSW_NE()
 				move(West)
 				move(North)
-				fsaSW_NE()
+				fSW_NE()
 				move(West)
 				move(North)
-				fsaSW_NE()
+				fSW_NE()
 				move(West)
 				move(North)
-				fsaSW_NE()
+				fSW_NE()
 				move(West)
 				move(North)
-				fsaSW_NE()
+				fSW_NE()
 				move(West)
 				move(North)
-				fsaSW_NE()
+				fSW_NE()
 				move(West)
 				move(North)
-				fsaSW_NE()
+				fsSW_NE()
 				e = tl + 0.9345
 				P = []
 				if get_time() < e:
@@ -8841,7 +8883,7 @@ def w0():
 					P.append((East, North, North, North, North,))
 				wuT = tl + 0.9676
 				while get_time() < wuT:
-					pass
+					q = 0
 				if (get_time() // WDT) - num_items(Items.Water) >= NSIG:
 					if get_entity_type() == Entities.Cactus:
 						harvest()
@@ -9328,7 +9370,7 @@ def w0():
 				if tl + 0.9676 > hb + 2.50:
 					wuT = tl + 0.9676
 					while get_time() < wuT:
-						pass
+						q = 0
 			spawn_drone(w17)
 			move(West)
 			move(North)
@@ -9405,22 +9447,22 @@ def w0():
 					till()
 					plant(Entities.Cactus)
 					tl = get_time()
-					fsaSW_NE()
+					fsSW_NE()
 					move(East)
 					move(South)
-					fsaSW_NE()
+					fsSW_NE()
 					move(East)
 					move(South)
-					fsaSW_NE()
+					fSW_NE()
 					move(East)
 					move(South)
-					fsaSW_NE()
+					fSW_NE()
 					move(East)
 					move(South)
-					fsaSW_NE()
+					fSW_NE()
 					move(East)
 					move(South)
-					fsaSW_NE()
+					fSW_NE()
 					move(East)
 					move(South)
 					fsaW_NE()
@@ -9770,7 +9812,7 @@ def w0():
 							P.append((West, North,))
 					wuT = tl + 0.9676
 					while get_time() < wuT:
-						pass
+						q = 0
 					if (get_time() // WDT) - num_items(Items.Water) >= NSIG:
 						if get_entity_type() == Entities.Cactus:
 							harvest()
@@ -10119,7 +10161,7 @@ def w0():
 					if tl + 0.9676 > hb + 2.50:
 						wuT = tl + 0.9676
 						while get_time() < wuT:
-							pass
+							q = 0
 				spawn_drone(w14)
 				till()
 				plant(Entities.Cactus)
@@ -10209,22 +10251,22 @@ def w0():
 				plant(Entities.Cactus)
 				tl = get_time() - 0.0940
 				move(North)
-				fsaSW_NE()
+				fsSW_NE()
 				move(West)
 				move(North)
-				fsaSW_NE()
+				fSW_NE()
 				move(West)
 				move(North)
-				fsaSW_NE()
+				fSW_NE()
 				move(West)
 				move(North)
-				fsaSW_NE()
+				fSW_NE()
 				move(West)
 				move(North)
-				fsaSW_NE()
+				fSW_NE()
 				move(West)
 				move(North)
-				fsaSW_NE()
+				fsSW_NE()
 				e = tl + 0.9345
 				P = []
 				if get_time() < e:
@@ -10245,7 +10287,7 @@ def w0():
 					P.append((East, North, North, North,))
 				wuT = tl + 0.9676
 				while get_time() < wuT:
-					pass
+					q = 0
 				if (get_time() // WDT) - num_items(Items.Water) >= NSIG:
 					if get_entity_type() == Entities.Cactus:
 						harvest()
@@ -10287,53 +10329,44 @@ def w0():
 				if DL < hb + 2.58:
 					DL = hb + 2.58
 				TFS = (fsSW_NE, fsSW_NE, fsSW_NE, fsSW_NE, fsSW_NE, fsSW_NE, fsSW_NE, fsSW_NE, fsSW_NE)
-				TMS = ((East, South), (East, South), (East, South), (East, South), (East, South), (East, South), (East, South), (East, South))
-				TRS = ((North, West), (North, West), (North, West), (North, West), (North, West), (North, West), (North, West), (North, West))
-				h = get_time() + 0.8100 > DL and spawn_drone(hlp, TFS, TMS, TRS, 0, 7, 8)
-				if h:
-					own(TFS, TMS, TRS, 0, 6, DL)
+				if get_time() + 0.8100 > DL and spawn_drone(hlp, TFS, East, South, 0, 7, 8):
+					own(TFS, East, South, 0, 6, DL)
 				else:
 					fsSW_NE()
 					move(East)
 					move(South)
-					h = get_time() + 0.7200 > DL and spawn_drone(hlp, TFS, TMS, TRS, 1, 7, 8)
-					if h:
-						own(TFS, TMS, TRS, 1, 6, DL)
+					if get_time() + 0.7200 > DL and spawn_drone(hlp, TFS, East, South, 1, 7, 8):
+						own(TFS, East, South, 1, 6, DL)
 					else:
 						fSW_NE()
 						move(East)
 						move(South)
-						h = get_time() + 0.6300 > DL and spawn_drone(hlp, TFS, TMS, TRS, 2, 7, 8)
-						if h:
-							own(TFS, TMS, TRS, 2, 6, DL)
+						if get_time() + 0.6300 > DL and spawn_drone(hlp, TFS, East, South, 2, 7, 8):
+							own(TFS, East, South, 2, 6, DL)
 						else:
 							fSW_NE()
 							move(East)
 							move(South)
-							h = get_time() + 0.5400 > DL and spawn_drone(hlp, TFS, TMS, TRS, 3, 7, 8)
-							if h:
-								own(TFS, TMS, TRS, 3, 6, DL)
+							if get_time() + 0.5400 > DL and spawn_drone(hlp, TFS, East, South, 3, 7, 8):
+								own(TFS, East, South, 3, 6, DL)
 							else:
 								fSW_NE()
 								move(East)
 								move(South)
-								h = get_time() + 0.4500 > DL and spawn_drone(hlp, TFS, TMS, TRS, 4, 8, 8)
-								if h:
-									own(TFS, TMS, TRS, 4, 7, DL)
+								if get_time() + 0.4500 > DL and spawn_drone(hlp, TFS, East, South, 4, 8, 8):
+									own(TFS, East, South, 4, 7, DL)
 								else:
 									fSW_NE()
 									move(East)
 									move(South)
-									h = get_time() + 0.3600 > DL and spawn_drone(hlp, TFS, TMS, TRS, 5, 8, 8)
-									if h:
-										own(TFS, TMS, TRS, 5, 7, DL)
+									if get_time() + 0.3600 > DL and spawn_drone(hlp, TFS, East, South, 5, 8, 8):
+										own(TFS, East, South, 5, 7, DL)
 									else:
 										fSW_NE()
 										move(East)
 										move(South)
-										h = get_time() + 0.2700 > DL and spawn_drone(hlp, TFS, TMS, TRS, 6, 8, 8)
-										if h:
-											own(TFS, TMS, TRS, 6, 7, DL)
+										if get_time() + 0.2700 > DL and spawn_drone(hlp, TFS, East, South, 6, 8, 8):
+											own(TFS, East, South, 6, 7, DL)
 										else:
 											fSW_NE()
 											move(East)
@@ -10345,7 +10378,7 @@ def w0():
 				if tl + 0.9676 > hb + 2.50:
 					wuT = tl + 0.9676
 					while get_time() < wuT:
-						pass
+						q = 0
 			spawn_drone(w16)
 			move(North)
 			move(North)
@@ -10435,25 +10468,25 @@ def w0():
 			fsaSW_NE()
 			move(East)
 			move(South)
-			fsaSW_NE()
+			fSW_NE()
 			move(East)
 			move(South)
-			fsaSW_NE()
+			fSW_NE()
 			move(East)
 			move(South)
-			fsaSW_NE()
+			fSW_NE()
 			move(East)
 			move(South)
-			fsaSW_NE()
+			fSW_NE()
 			move(East)
 			move(South)
-			fsaSW_NE()
+			fSW_NE()
 			move(East)
 			move(South)
-			fsaSW_NE()
+			fSW_NE()
 			move(East)
 			move(South)
-			fsaSW_NE()
+			fsSW_NE()
 			e = tl + 0.9345
 			P = []
 			if get_time() < e:
@@ -10470,7 +10503,7 @@ def w0():
 				P.append((West, West, North,))
 			wuT = tl + 0.9676
 			while get_time() < wuT:
-				pass
+				q = 0
 			if (get_time() // WDT) - num_items(Items.Water) >= NSIG:
 				if get_entity_type() == Entities.Cactus:
 					harvest()
@@ -10509,46 +10542,38 @@ def w0():
 			if DL < hb + 2.58:
 				DL = hb + 2.58
 			TFS = (fsSW_NE, fsSW_NE, fsSW_NE, fsSW_NE, fsSW_NE, fsSW_NE, fsSW_NE, fsSW_NE)
-			TMS = ((East, South), (East, South), (East, South), (East, South), (East, South), (East, South), (East, South))
-			TRS = ((North, West), (North, West), (North, West), (North, West), (North, West), (North, West), (North, West))
-			h = get_time() + 0.7200 > DL and spawn_drone(hlp, TFS, TMS, TRS, 0, 6, 7)
-			if h:
-				own(TFS, TMS, TRS, 0, 5, DL)
+			if get_time() + 0.7200 > DL and spawn_drone(hlp, TFS, East, South, 0, 6, 7):
+				own(TFS, East, South, 0, 5, DL)
 			else:
 				fsSW_NE()
 				move(East)
 				move(South)
-				h = get_time() + 0.6300 > DL and spawn_drone(hlp, TFS, TMS, TRS, 1, 6, 7)
-				if h:
-					own(TFS, TMS, TRS, 1, 5, DL)
+				if get_time() + 0.6300 > DL and spawn_drone(hlp, TFS, East, South, 1, 6, 7):
+					own(TFS, East, South, 1, 5, DL)
 				else:
 					fSW_NE()
 					move(East)
 					move(South)
-					h = get_time() + 0.5400 > DL and spawn_drone(hlp, TFS, TMS, TRS, 2, 6, 7)
-					if h:
-						own(TFS, TMS, TRS, 2, 5, DL)
+					if get_time() + 0.5400 > DL and spawn_drone(hlp, TFS, East, South, 2, 6, 7):
+						own(TFS, East, South, 2, 5, DL)
 					else:
 						fSW_NE()
 						move(East)
 						move(South)
-						h = get_time() + 0.4500 > DL and spawn_drone(hlp, TFS, TMS, TRS, 3, 7, 7)
-						if h:
-							own(TFS, TMS, TRS, 3, 6, DL)
+						if get_time() + 0.4500 > DL and spawn_drone(hlp, TFS, East, South, 3, 7, 7):
+							own(TFS, East, South, 3, 6, DL)
 						else:
 							fSW_NE()
 							move(East)
 							move(South)
-							h = get_time() + 0.3600 > DL and spawn_drone(hlp, TFS, TMS, TRS, 4, 7, 7)
-							if h:
-								own(TFS, TMS, TRS, 4, 6, DL)
+							if get_time() + 0.3600 > DL and spawn_drone(hlp, TFS, East, South, 4, 7, 7):
+								own(TFS, East, South, 4, 6, DL)
 							else:
 								fSW_NE()
 								move(East)
 								move(South)
-								h = get_time() + 0.2700 > DL and spawn_drone(hlp, TFS, TMS, TRS, 5, 7, 7)
-								if h:
-									own(TFS, TMS, TRS, 5, 6, DL)
+								if get_time() + 0.2700 > DL and spawn_drone(hlp, TFS, East, South, 5, 7, 7):
+									own(TFS, East, South, 5, 6, DL)
 								else:
 									fSW_NE()
 									move(East)
@@ -10560,7 +10585,7 @@ def w0():
 			if tl + 0.9676 > hb + 2.50:
 				wuT = tl + 0.9676
 				while get_time() < wuT:
-					pass
+					q = 0
 		spawn_drone(w21)
 		move(North)
 		def w23():
@@ -10711,7 +10736,7 @@ def w0():
 					P.append((East, North,))
 				wuT = tl + 0.9676
 				while get_time() < wuT:
-					pass
+					q = 0
 				if (get_time() // WDT) - num_items(Items.Water) >= NSIG:
 					if get_entity_type() == Entities.Cactus:
 						harvest()
@@ -11111,7 +11136,7 @@ def w0():
 				if tl + 0.9676 > hb + 2.50:
 					wuT = tl + 0.9676
 					while get_time() < wuT:
-						pass
+						q = 0
 			spawn_drone(w26)
 			till()
 			plant(Entities.Cactus)
@@ -11195,25 +11220,25 @@ def w0():
 			plant(Entities.Cactus)
 			tl = get_time()
 			move(South)
-			fsaSW_NE()
+			fsSW_NE()
 			move(West)
 			move(North)
-			fsaSW_NE()
+			fSW_NE()
 			move(West)
 			move(North)
-			fsaSW_NE()
+			fSW_NE()
 			move(West)
 			move(North)
-			fsaSW_NE()
+			fSW_NE()
 			move(West)
 			move(North)
-			fsaSW_NE()
+			fSW_NE()
 			move(West)
 			move(North)
-			fsaSW_NE()
+			fSW_NE()
 			move(West)
 			move(North)
-			fsaSW_NE()
+			fsSW_NE()
 			e = tl + 0.9345
 			P = []
 			if get_time() < e:
@@ -11234,7 +11259,7 @@ def w0():
 				P.append((East, East, East, North,))
 			wuT = tl + 0.9676
 			while get_time() < wuT:
-				pass
+				q = 0
 			if (get_time() // WDT) - num_items(Items.Water) >= NSIG:
 				if get_entity_type() == Entities.Cactus:
 					harvest()
@@ -11363,7 +11388,7 @@ def w0():
 			if tl + 0.9676 > hb + 2.50:
 				wuT = tl + 0.9676
 				while get_time() < wuT:
-					pass
+					q = 0
 		spawn_drone(w23)
 		def w22():
 			till()
@@ -11897,10 +11922,10 @@ def w0():
 				move(North)
 				move(North)
 				move(North)
-			fsaSW_NE()
+			fSW_NE()
 			move(West)
 			move(North)
-			fsaSW_NE()
+			fsSW_NE()
 			e = tl + 0.9345
 			P = []
 			if get_time() < e:
@@ -11917,7 +11942,7 @@ def w0():
 				P.append((East, South, South,))
 			wuT = tl + 0.9676
 			while get_time() < wuT:
-				pass
+				q = 0
 			if (get_time() // WDT) - num_items(Items.Water) >= NSIG:
 				if get_entity_type() == Entities.Cactus:
 					harvest()
@@ -12385,7 +12410,7 @@ def w0():
 			if tl + 0.9676 > hb + 2.50:
 				wuT = tl + 0.9676
 				while get_time() < wuT:
-					pass
+					q = 0
 		spawn_drone(w22)
 		move(East)
 		move(North)
@@ -12471,28 +12496,28 @@ def w0():
 		till()
 		plant(Entities.Cactus)
 		tl = get_time()
-		fsaSW_NE()
+		fsSW_NE()
 		move(West)
 		move(North)
-		fsaSW_NE()
+		fSW_NE()
 		move(West)
 		move(North)
-		fsaSW_NE()
+		fSW_NE()
 		move(West)
 		move(North)
-		fsaSW_NE()
+		fSW_NE()
 		move(West)
 		move(North)
-		fsaSW_NE()
+		faSW_NE()
 		move(West)
 		move(North)
-		fsaSW_NE()
+		fSW_NE()
 		move(West)
 		move(North)
-		fsaSW_NE()
+		fSW_NE()
 		move(West)
 		move(North)
-		fsaSW_NE()
+		fsSW_NE()
 		e = tl + 0.9345
 		P = []
 		if get_time() < e:
@@ -12509,7 +12534,7 @@ def w0():
 			P.append((East, East, South,))
 		wuT = tl + 0.9676
 		while get_time() < wuT:
-			pass
+			q = 0
 		if (get_time() // WDT) - num_items(Items.Water) >= NSIG:
 			if get_entity_type() == Entities.Cactus:
 				harvest()
@@ -12550,53 +12575,44 @@ def w0():
 		if DL < hb + 2.58:
 			DL = hb + 2.58
 		TFS = (fsSW_N, fsSW_NE, fsSW_NE, fsSW_NE, fsSW_NE, fsSW_NE, fsSW_NE, fsSW_NE, fsSW_NE)
-		TMS = ((West, North), (West, North), (West, North), (West, North), (West, North), (West, North), (West, North), (West, North))
-		TRS = ((South, East), (South, East), (South, East), (South, East), (South, East), (South, East), (South, East), (South, East))
-		h = get_time() + 0.8100 > DL and spawn_drone(hlp, TFS, TMS, TRS, 0, 7, 8)
-		if h:
-			own(TFS, TMS, TRS, 0, 6, DL)
+		if get_time() + 0.8100 > DL and spawn_drone(hlp, TFS, West, North, 0, 7, 8):
+			own(TFS, West, North, 0, 6, DL)
 		else:
 			fsSW_N()
 			move(West)
 			move(North)
-			h = get_time() + 0.7200 > DL and spawn_drone(hlp, TFS, TMS, TRS, 1, 7, 8)
-			if h:
-				own(TFS, TMS, TRS, 1, 6, DL)
+			if get_time() + 0.7200 > DL and spawn_drone(hlp, TFS, West, North, 1, 7, 8):
+				own(TFS, West, North, 1, 6, DL)
 			else:
 				fSW_NE()
 				move(West)
 				move(North)
-				h = get_time() + 0.6300 > DL and spawn_drone(hlp, TFS, TMS, TRS, 2, 7, 8)
-				if h:
-					own(TFS, TMS, TRS, 2, 6, DL)
+				if get_time() + 0.6300 > DL and spawn_drone(hlp, TFS, West, North, 2, 7, 8):
+					own(TFS, West, North, 2, 6, DL)
 				else:
 					fSW_NE()
 					move(West)
 					move(North)
-					h = get_time() + 0.5400 > DL and spawn_drone(hlp, TFS, TMS, TRS, 3, 7, 8)
-					if h:
-						own(TFS, TMS, TRS, 3, 6, DL)
+					if get_time() + 0.5400 > DL and spawn_drone(hlp, TFS, West, North, 3, 7, 8):
+						own(TFS, West, North, 3, 6, DL)
 					else:
 						fSW_NE()
 						move(West)
 						move(North)
-						h = get_time() + 0.4500 > DL and spawn_drone(hlp, TFS, TMS, TRS, 4, 8, 8)
-						if h:
-							own(TFS, TMS, TRS, 4, 7, DL)
+						if get_time() + 0.4500 > DL and spawn_drone(hlp, TFS, West, North, 4, 8, 8):
+							own(TFS, West, North, 4, 7, DL)
 						else:
 							fSW_NE()
 							move(West)
 							move(North)
-							h = get_time() + 0.3600 > DL and spawn_drone(hlp, TFS, TMS, TRS, 5, 8, 8)
-							if h:
-								own(TFS, TMS, TRS, 5, 7, DL)
+							if get_time() + 0.3600 > DL and spawn_drone(hlp, TFS, West, North, 5, 8, 8):
+								own(TFS, West, North, 5, 7, DL)
 							else:
 								fSW_NE()
 								move(West)
 								move(North)
-								h = get_time() + 0.2700 > DL and spawn_drone(hlp, TFS, TMS, TRS, 6, 8, 8)
-								if h:
-									own(TFS, TMS, TRS, 6, 7, DL)
+								if get_time() + 0.2700 > DL and spawn_drone(hlp, TFS, West, North, 6, 8, 8):
+									own(TFS, West, North, 6, 7, DL)
 								else:
 									fSW_NE()
 									move(West)
@@ -12608,7 +12624,7 @@ def w0():
 		if tl + 0.9676 > hb + 2.50:
 			wuT = tl + 0.9676
 			while get_time() < wuT:
-				pass
+				q = 0
 	spawn_drone(w4)
 	def w1():
 		def w10():
@@ -12705,25 +12721,25 @@ def w0():
 				move(West)
 				move(North)
 				wA = False
-				fsaSW_NE()
+				fsSW_NE()
 				move(East)
 				move(South)
-				fsaSW_NE()
+				fSW_NE()
 				move(East)
 				move(South)
-				fsaSW_NE()
+				fSW_NE()
 				move(East)
 				move(South)
-				fsaSW_NE()
+				fSW_NE()
 				move(East)
 				move(South)
-				fsaSW_NE()
+				fSW_NE()
 				move(East)
 				move(South)
-				fsaSW_NE()
+				fSW_NE()
 				move(East)
 				move(South)
-				fsaSW_NE()
+				fsSW_NE()
 				e = tl + 0.9345
 				P = []
 				if get_time() < e:
@@ -12740,7 +12756,7 @@ def w0():
 					P.append((East, East, South,))
 				wuT = tl + 0.9676
 				while get_time() < wuT:
-					pass
+					q = 0
 				if (get_time() // WDT) - num_items(Items.Water) >= NSIG:
 					if get_entity_type() == Entities.Cactus:
 						harvest()
@@ -12775,46 +12791,38 @@ def w0():
 				if DL < hb + 2.58:
 					DL = hb + 2.58
 				TFS = (fsSW_NE, fsSW_NE, fsSW_NE, fsSW_NE, fsSW_NE, fsSW_NE, fsSW_NE, fsSW_NE)
-				TMS = ((East, South), (East, South), (East, South), (East, South), (East, South), (East, South), (East, South))
-				TRS = ((North, West), (North, West), (North, West), (North, West), (North, West), (North, West), (North, West))
-				h = get_time() + 0.7200 > DL and spawn_drone(hlp, TFS, TMS, TRS, 0, 6, 7)
-				if h:
-					own(TFS, TMS, TRS, 0, 5, DL)
+				if get_time() + 0.7200 > DL and spawn_drone(hlp, TFS, East, South, 0, 6, 7):
+					own(TFS, East, South, 0, 5, DL)
 				else:
 					fsSW_NE()
 					move(East)
 					move(South)
-					h = get_time() + 0.6300 > DL and spawn_drone(hlp, TFS, TMS, TRS, 1, 6, 7)
-					if h:
-						own(TFS, TMS, TRS, 1, 5, DL)
+					if get_time() + 0.6300 > DL and spawn_drone(hlp, TFS, East, South, 1, 6, 7):
+						own(TFS, East, South, 1, 5, DL)
 					else:
 						fSW_NE()
 						move(East)
 						move(South)
-						h = get_time() + 0.5400 > DL and spawn_drone(hlp, TFS, TMS, TRS, 2, 6, 7)
-						if h:
-							own(TFS, TMS, TRS, 2, 5, DL)
+						if get_time() + 0.5400 > DL and spawn_drone(hlp, TFS, East, South, 2, 6, 7):
+							own(TFS, East, South, 2, 5, DL)
 						else:
 							fSW_NE()
 							move(East)
 							move(South)
-							h = get_time() + 0.4500 > DL and spawn_drone(hlp, TFS, TMS, TRS, 3, 7, 7)
-							if h:
-								own(TFS, TMS, TRS, 3, 6, DL)
+							if get_time() + 0.4500 > DL and spawn_drone(hlp, TFS, East, South, 3, 7, 7):
+								own(TFS, East, South, 3, 6, DL)
 							else:
 								fSW_NE()
 								move(East)
 								move(South)
-								h = get_time() + 0.3600 > DL and spawn_drone(hlp, TFS, TMS, TRS, 4, 7, 7)
-								if h:
-									own(TFS, TMS, TRS, 4, 6, DL)
+								if get_time() + 0.3600 > DL and spawn_drone(hlp, TFS, East, South, 4, 7, 7):
+									own(TFS, East, South, 4, 6, DL)
 								else:
 									fSW_NE()
 									move(East)
 									move(South)
-									h = get_time() + 0.2700 > DL and spawn_drone(hlp, TFS, TMS, TRS, 5, 7, 7)
-									if h:
-										own(TFS, TMS, TRS, 5, 6, DL)
+									if get_time() + 0.2700 > DL and spawn_drone(hlp, TFS, East, South, 5, 7, 7):
+										own(TFS, East, South, 5, 6, DL)
 									else:
 										fSW_NE()
 										move(East)
@@ -12826,7 +12834,7 @@ def w0():
 				if tl + 0.9676 > hb + 2.50:
 					wuT = tl + 0.9676
 					while get_time() < wuT:
-						pass
+						q = 0
 			spawn_drone(w12)
 			move(East)
 			move(East)
@@ -12902,28 +12910,28 @@ def w0():
 			plant(Entities.Cactus)
 			tl = get_time()
 			move(West)
-			fsaSW_NE()
+			fsSW_NE()
 			move(West)
 			move(North)
-			fsaSW_NE()
+			fSW_NE()
 			move(West)
 			move(North)
-			fsaSW_NE()
+			fSW_NE()
 			move(West)
 			move(North)
-			fsaSW_NE()
+			fSW_NE()
 			move(West)
 			move(North)
-			fsaSW_NE()
+			fSW_NE()
 			move(West)
 			move(North)
-			fsaSW_NE()
+			fSW_NE()
 			move(West)
 			move(North)
-			fsaSW_NE()
+			fSW_NE()
 			move(West)
 			move(North)
-			fsaSW_NE()
+			fsSW_NE()
 			e = tl + 0.9345
 			P = []
 			if get_time() < e:
@@ -12940,7 +12948,7 @@ def w0():
 				P.append((West, North, North,))
 			wuT = tl + 0.9676
 			while get_time() < wuT:
-				pass
+				q = 0
 			if (get_time() // WDT) - num_items(Items.Water) >= NSIG:
 				if get_entity_type() == Entities.Cactus:
 					harvest()
@@ -12974,46 +12982,38 @@ def w0():
 			if DL < hb + 2.58:
 				DL = hb + 2.58
 			TFS = (fsSW_NE, fsSW_NE, fsSW_NE, fsSW_NE, fsSW_NE, fsSW_NE, fsSW_NE, fsS_NE)
-			TMS = ((West, North), (West, North), (West, North), (West, North), (West, North), (West, North), (West, North))
-			TRS = ((South, East), (South, East), (South, East), (South, East), (South, East), (South, East), (South, East))
-			h = get_time() + 0.7200 > DL and spawn_drone(hlp, TFS, TMS, TRS, 0, 6, 7)
-			if h:
-				own(TFS, TMS, TRS, 0, 5, DL)
+			if get_time() + 0.7200 > DL and spawn_drone(hlp, TFS, West, North, 0, 6, 7):
+				own(TFS, West, North, 0, 5, DL)
 			else:
 				fsSW_NE()
 				move(West)
 				move(North)
-				h = get_time() + 0.6300 > DL and spawn_drone(hlp, TFS, TMS, TRS, 1, 6, 7)
-				if h:
-					own(TFS, TMS, TRS, 1, 5, DL)
+				if get_time() + 0.6300 > DL and spawn_drone(hlp, TFS, West, North, 1, 6, 7):
+					own(TFS, West, North, 1, 5, DL)
 				else:
 					fSW_NE()
 					move(West)
 					move(North)
-					h = get_time() + 0.5400 > DL and spawn_drone(hlp, TFS, TMS, TRS, 2, 6, 7)
-					if h:
-						own(TFS, TMS, TRS, 2, 5, DL)
+					if get_time() + 0.5400 > DL and spawn_drone(hlp, TFS, West, North, 2, 6, 7):
+						own(TFS, West, North, 2, 5, DL)
 					else:
 						fSW_NE()
 						move(West)
 						move(North)
-						h = get_time() + 0.4500 > DL and spawn_drone(hlp, TFS, TMS, TRS, 3, 7, 7)
-						if h:
-							own(TFS, TMS, TRS, 3, 6, DL)
+						if get_time() + 0.4500 > DL and spawn_drone(hlp, TFS, West, North, 3, 7, 7):
+							own(TFS, West, North, 3, 6, DL)
 						else:
 							fSW_NE()
 							move(West)
 							move(North)
-							h = get_time() + 0.3600 > DL and spawn_drone(hlp, TFS, TMS, TRS, 4, 7, 7)
-							if h:
-								own(TFS, TMS, TRS, 4, 6, DL)
+							if get_time() + 0.3600 > DL and spawn_drone(hlp, TFS, West, North, 4, 7, 7):
+								own(TFS, West, North, 4, 6, DL)
 							else:
 								fSW_NE()
 								move(West)
 								move(North)
-								h = get_time() + 0.2700 > DL and spawn_drone(hlp, TFS, TMS, TRS, 5, 7, 7)
-								if h:
-									own(TFS, TMS, TRS, 5, 6, DL)
+								if get_time() + 0.2700 > DL and spawn_drone(hlp, TFS, West, North, 5, 7, 7):
+									own(TFS, West, North, 5, 6, DL)
 								else:
 									fSW_NE()
 									move(West)
@@ -13025,7 +13025,7 @@ def w0():
 			if tl + 0.9676 > hb + 2.50:
 				wuT = tl + 0.9676
 				while get_time() < wuT:
-					pass
+					q = 0
 		spawn_drone(w10)
 		def w25():
 			move(East)
@@ -13135,7 +13135,7 @@ def w0():
 			plant(Entities.Cactus)
 			tl = get_time() - 0.0940
 			move(South)
-			fsaSW_NE()
+			fsSW_NE()
 			move(West)
 			move(North)
 			fsaS_NE()
@@ -13532,7 +13532,7 @@ def w0():
 					P.append((East, East, South,))
 			wuT = tl + 0.9676
 			while get_time() < wuT:
-				pass
+				q = 0
 			if (get_time() // WDT) - num_items(Items.Water) >= NSIG:
 				if get_entity_type() == Entities.Cactus:
 					harvest()
@@ -13911,7 +13911,7 @@ def w0():
 			if tl + 0.9676 > hb + 2.50:
 				wuT = tl + 0.9676
 				while get_time() < wuT:
-					pass
+					q = 0
 		spawn_drone(w25)
 		till()
 		plant(Entities.Cactus)
@@ -14398,7 +14398,7 @@ def w0():
 			P.append((West, West, West, West, West, West, West, West, South,))
 		wuT = tl + 0.9676
 		while get_time() < wuT:
-			pass
+			q = 0
 		if (get_time() // WDT) - num_items(Items.Water) >= NSIG:
 			if get_entity_type() == Entities.Cactus:
 				harvest()
@@ -15109,7 +15109,7 @@ def w0():
 		if tl + 0.9676 > hb + 2.50:
 			wuT = tl + 0.9676
 			while get_time() < wuT:
-				pass
+				q = 0
 	spawn_drone(w1)
 	def w30():
 		def w2():
@@ -15585,7 +15585,7 @@ def w0():
 				P.append((East, East, South, South,))
 			wuT = tl + 0.9676
 			while get_time() < wuT:
-				pass
+				q = 0
 			if (get_time() // WDT) - num_items(Items.Water) >= NSIG:
 				if get_entity_type() == Entities.Cactus:
 					harvest()
@@ -16000,7 +16000,7 @@ def w0():
 			if tl + 0.9676 > hb + 2.50:
 				wuT = tl + 0.9676
 				while get_time() < wuT:
-					pass
+					q = 0
 		spawn_drone(w2)
 		move(East)
 		move(East)
@@ -16437,10 +16437,10 @@ def w0():
 			fsaSW_N()
 			move(West)
 			move(North)
-			fsaSW_NE()
+			fSW_NE()
 			move(West)
 			move(North)
-			fsaSW_NE()
+			fsSW_NE()
 			e = tl + 0.9345
 			P = []
 			if get_time() < e:
@@ -16465,7 +16465,7 @@ def w0():
 				P.append((East, East, South, South, South,))
 			wuT = tl + 0.9676
 			while get_time() < wuT:
-				pass
+				q = 0
 			if (get_time() // WDT) - num_items(Items.Water) >= NSIG:
 				if get_entity_type() == Entities.Cactus:
 					harvest()
@@ -16870,7 +16870,7 @@ def w0():
 			if tl + 0.9676 > hb + 2.50:
 				wuT = tl + 0.9676
 				while get_time() < wuT:
-					pass
+					q = 0
 		spawn_drone(w3)
 		move(South)
 		till()
@@ -17431,7 +17431,7 @@ def w0():
 				P.append((East, South, South, South, South, South, South, South,))
 		wuT = tl + 0.9676
 		while get_time() < wuT:
-			pass
+			q = 0
 		if (get_time() // WDT) - num_items(Items.Water) >= NSIG:
 			if get_entity_type() == Entities.Cactus:
 				harvest()
@@ -17848,7 +17848,7 @@ def w0():
 		if tl + 0.9676 > hb + 2.50:
 			wuT = tl + 0.9676
 			while get_time() < wuT:
-				pass
+				q = 0
 	spawn_drone(w30)
 	move(East)
 	move(South)
@@ -17942,25 +17942,25 @@ def w0():
 		move(West)
 		move(North)
 		move(North)
-		fsaSW_NE()
+		fsSW_NE()
 		move(East)
 		move(South)
-		fsaSW_NE()
+		fSW_NE()
 		move(East)
 		move(South)
-		fsaSW_NE()
+		fSW_NE()
 		move(East)
 		move(South)
-		fsaSW_NE()
+		fSW_NE()
 		move(East)
 		move(South)
-		fsaSW_NE()
+		fSW_NE()
 		move(East)
 		move(South)
-		fsaSW_NE()
+		fSW_NE()
 		move(East)
 		move(South)
-		fsaSW_NE()
+		fsSW_NE()
 		e = tl + 0.9345
 		P = []
 		if get_time() < e:
@@ -17985,7 +17985,7 @@ def w0():
 			P.append((South, South, South, South, South,))
 		wuT = tl + 0.9676
 		while get_time() < wuT:
-			pass
+			q = 0
 		if (get_time() // WDT) - num_items(Items.Water) >= NSIG:
 			if get_entity_type() == Entities.Cactus:
 				harvest()
@@ -18022,46 +18022,38 @@ def w0():
 		if DL < hb + 2.58:
 			DL = hb + 2.58
 		TFS = (fsSW_NE, fsSW_NE, fsSW_NE, fsSW_NE, fsSW_NE, fsSW_NE, fsSW_NE, fsSW_NE)
-		TMS = ((West, North), (West, North), (West, North), (West, North), (West, North), (West, North), (West, North))
-		TRS = ((South, East), (South, East), (South, East), (South, East), (South, East), (South, East), (South, East))
-		h = get_time() + 0.7200 > DL and spawn_drone(hlp, TFS, TMS, TRS, 0, 6, 7)
-		if h:
-			own(TFS, TMS, TRS, 0, 5, DL)
+		if get_time() + 0.7200 > DL and spawn_drone(hlp, TFS, West, North, 0, 6, 7):
+			own(TFS, West, North, 0, 5, DL)
 		else:
 			fsSW_NE()
 			move(West)
 			move(North)
-			h = get_time() + 0.6300 > DL and spawn_drone(hlp, TFS, TMS, TRS, 1, 6, 7)
-			if h:
-				own(TFS, TMS, TRS, 1, 5, DL)
+			if get_time() + 0.6300 > DL and spawn_drone(hlp, TFS, West, North, 1, 6, 7):
+				own(TFS, West, North, 1, 5, DL)
 			else:
 				fSW_NE()
 				move(West)
 				move(North)
-				h = get_time() + 0.5400 > DL and spawn_drone(hlp, TFS, TMS, TRS, 2, 6, 7)
-				if h:
-					own(TFS, TMS, TRS, 2, 5, DL)
+				if get_time() + 0.5400 > DL and spawn_drone(hlp, TFS, West, North, 2, 6, 7):
+					own(TFS, West, North, 2, 5, DL)
 				else:
 					fSW_NE()
 					move(West)
 					move(North)
-					h = get_time() + 0.4500 > DL and spawn_drone(hlp, TFS, TMS, TRS, 3, 7, 7)
-					if h:
-						own(TFS, TMS, TRS, 3, 6, DL)
+					if get_time() + 0.4500 > DL and spawn_drone(hlp, TFS, West, North, 3, 7, 7):
+						own(TFS, West, North, 3, 6, DL)
 					else:
 						fSW_NE()
 						move(West)
 						move(North)
-						h = get_time() + 0.3600 > DL and spawn_drone(hlp, TFS, TMS, TRS, 4, 7, 7)
-						if h:
-							own(TFS, TMS, TRS, 4, 6, DL)
+						if get_time() + 0.3600 > DL and spawn_drone(hlp, TFS, West, North, 4, 7, 7):
+							own(TFS, West, North, 4, 6, DL)
 						else:
 							fSW_NE()
 							move(West)
 							move(North)
-							h = get_time() + 0.2700 > DL and spawn_drone(hlp, TFS, TMS, TRS, 5, 7, 7)
-							if h:
-								own(TFS, TMS, TRS, 5, 6, DL)
+							if get_time() + 0.2700 > DL and spawn_drone(hlp, TFS, West, North, 5, 7, 7):
+								own(TFS, West, North, 5, 6, DL)
 							else:
 								fSW_NE()
 								move(West)
@@ -18073,7 +18065,7 @@ def w0():
 		if tl + 0.9676 > hb + 2.50:
 			wuT = tl + 0.9676
 			while get_time() < wuT:
-				pass
+				q = 0
 	spawn_drone(w19)
 	def w18():
 		move(East)
@@ -18153,13 +18145,13 @@ def w0():
 		till()
 		plant(Entities.Cactus)
 		tl = get_time()
-		fsaSW_NE()
+		fsSW_NE()
 		move(West)
 		move(North)
-		fsaSW_NE()
+		fSW_NE()
 		move(West)
 		move(North)
-		fsaSW_NE()
+		fSW_NE()
 		move(West)
 		move(North)
 		fsaS_NE()
@@ -18655,7 +18647,7 @@ def w0():
 				P.append((West, South, South,))
 		wuT = tl + 0.9676
 		while get_time() < wuT:
-			pass
+			q = 0
 		if (get_time() // WDT) - num_items(Items.Water) >= NSIG:
 			if get_entity_type() == Entities.Cactus:
 				harvest()
@@ -18695,53 +18687,44 @@ def w0():
 		if DL < hb + 2.58:
 			DL = hb + 2.58
 		TFS = (fsSW_NE, fsSW_NE, fsSW_NE, fsSW_NE, fsSW_NE, fsSW_NE, fsSW_NE, fsSW_NE, fsS_NE)
-		TMS = ((West, North), (West, North), (West, North), (West, North), (West, North), (West, North), (West, North), (West, North))
-		TRS = ((South, East), (South, East), (South, East), (South, East), (South, East), (South, East), (South, East), (South, East))
-		h = get_time() + 0.8100 > DL and spawn_drone(hlp, TFS, TMS, TRS, 0, 7, 8)
-		if h:
-			own(TFS, TMS, TRS, 0, 6, DL)
+		if get_time() + 0.8100 > DL and spawn_drone(hlp, TFS, West, North, 0, 7, 8):
+			own(TFS, West, North, 0, 6, DL)
 		else:
 			fsSW_NE()
 			move(West)
 			move(North)
-			h = get_time() + 0.7200 > DL and spawn_drone(hlp, TFS, TMS, TRS, 1, 7, 8)
-			if h:
-				own(TFS, TMS, TRS, 1, 6, DL)
+			if get_time() + 0.7200 > DL and spawn_drone(hlp, TFS, West, North, 1, 7, 8):
+				own(TFS, West, North, 1, 6, DL)
 			else:
 				fSW_NE()
 				move(West)
 				move(North)
-				h = get_time() + 0.6300 > DL and spawn_drone(hlp, TFS, TMS, TRS, 2, 7, 8)
-				if h:
-					own(TFS, TMS, TRS, 2, 6, DL)
+				if get_time() + 0.6300 > DL and spawn_drone(hlp, TFS, West, North, 2, 7, 8):
+					own(TFS, West, North, 2, 6, DL)
 				else:
 					fSW_NE()
 					move(West)
 					move(North)
-					h = get_time() + 0.5400 > DL and spawn_drone(hlp, TFS, TMS, TRS, 3, 7, 8)
-					if h:
-						own(TFS, TMS, TRS, 3, 6, DL)
+					if get_time() + 0.5400 > DL and spawn_drone(hlp, TFS, West, North, 3, 7, 8):
+						own(TFS, West, North, 3, 6, DL)
 					else:
 						fSW_NE()
 						move(West)
 						move(North)
-						h = get_time() + 0.4500 > DL and spawn_drone(hlp, TFS, TMS, TRS, 4, 8, 8)
-						if h:
-							own(TFS, TMS, TRS, 4, 7, DL)
+						if get_time() + 0.4500 > DL and spawn_drone(hlp, TFS, West, North, 4, 8, 8):
+							own(TFS, West, North, 4, 7, DL)
 						else:
 							fSW_NE()
 							move(West)
 							move(North)
-							h = get_time() + 0.3600 > DL and spawn_drone(hlp, TFS, TMS, TRS, 5, 8, 8)
-							if h:
-								own(TFS, TMS, TRS, 5, 7, DL)
+							if get_time() + 0.3600 > DL and spawn_drone(hlp, TFS, West, North, 5, 8, 8):
+								own(TFS, West, North, 5, 7, DL)
 							else:
 								fSW_NE()
 								move(West)
 								move(North)
-								h = get_time() + 0.2700 > DL and spawn_drone(hlp, TFS, TMS, TRS, 6, 8, 8)
-								if h:
-									own(TFS, TMS, TRS, 6, 7, DL)
+								if get_time() + 0.2700 > DL and spawn_drone(hlp, TFS, West, North, 6, 8, 8):
+									own(TFS, West, North, 6, 7, DL)
 								else:
 									fSW_NE()
 									move(West)
@@ -18753,7 +18736,7 @@ def w0():
 		if tl + 0.9676 > hb + 2.50:
 			wuT = tl + 0.9676
 			while get_time() < wuT:
-				pass
+				q = 0
 	spawn_drone(w18)
 	till()
 	plant(Entities.Cactus)
@@ -19561,7 +19544,7 @@ def w0():
 			P.append((East, South,))
 	wuT = tl + 0.9676
 	while get_time() < wuT:
-		pass
+		q = 0
 	if (get_time() // WDT) - num_items(Items.Water) >= NSIG:
 		if get_entity_type() == Entities.Cactus:
 			harvest()
@@ -19573,7 +19556,7 @@ def w0():
 		for d in q:
 			move(d)
 	while num_items(Items.Cactus) <= 0:
-		pass
+		q = 0
 	hm = get_time()
 	plant(Entities.Cactus)
 	move(East)
@@ -19938,10 +19921,10 @@ def w0():
 						v3 = q
 	wuT = tl + 0.9676
 	while get_time() < wuT:
-		pass
+		q = 0
 	wuT = hm + 2.50
 	while get_time() < wuT:
-		pass
+		q = 0
 	while num_drones() > 1:
 		q = 0
 	harvest()
