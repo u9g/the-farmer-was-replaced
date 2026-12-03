@@ -1404,7 +1404,7 @@ def power_mini():
 	t_all = get_time() + 7.0
 	if n == 4:
 		dtab = MINI_POWER_4X4_DIST_TABLE
-		rep = 1
+		rep = 2
 		m4_11 = (East, North)
 		m4_12 = (East, North, North)
 		m4_13 = (East, South)
@@ -7940,7 +7940,7 @@ def sun_wet(total_tiles, total_drones, farm_size):
 		flower_budget = (flowers_needed + total_drones - 1) // total_drones
 		planned_flowers = min(total_tiles, flower_budget * total_drones)
 	water_stock = num_items(ITEM_WATER)
-	if water_stock <= 32 and total_drones == 2:
+	if water_stock <= 32 and total_drones == 2 and farm_size != 6:
 		water_config = [2]
 	else:
 		spendable_water = water_stock
@@ -7963,6 +7963,8 @@ def sun_wet(total_tiles, total_drones, farm_size):
 			target_grow_time = 2.9
 		else:
 			target_grow_time = 3.8
+		if farm_size == 6 and total_drones == 2:
+			target_grow_time = 2.9
 		min_water_level = 0.0
 		dino_level = num_unlocked(Unlocks.Dinosaurs)
 		if dino_level >= 5 and spendable_water >= planned_flowers * 3.5:
@@ -17684,7 +17686,7 @@ def farm(target_item, target_amount):
 		if max_drones() > 1:
 			treasures_needed += 1
 		weird_needed = min(treasures_needed, 300) * maze_weird_cost
-		if max_drones() == 1 and num_unlocked(UNLOCK_SUNFLOWERS) > 0 and num_items(ITEM_POWER) < 60:
+		if max_drones() == 1 and num_unlocked(UNLOCK_SUNFLOWERS) > 0 and num_items(ITEM_POWER) < 25:
 			power_round()
 		if num_items(ITEM_WEIRD_SUBSTANCE) < weird_needed:
 			if goal_or_size == 8 and max_drones() == 2 and num_unlocked(UNLOCK_SUNFLOWERS) > 0 and num_items(ITEM_POWER) < 2 * (min(treasures_needed, 600) * 0.22 + 12):
@@ -17709,7 +17711,7 @@ def farm(target_item, target_amount):
 				pre_buy_treasures = (MAZE_MIDRUN_BUY_GOLD - num_items(ITEM_GOLD)) // (goal_or_size * goal_or_size * unlock_multiplier) + 1
 				power_needed = min(max_drones(), goal_or_size * goal_or_size) * (pre_buy_treasures * 0.22 + 12) + 2 * min(max_drones(), goal_or_size * goal_or_size) * ((treasures_needed - pre_buy_treasures) * 0.22 + 12)
 			if max_drones() == 1:
-				power_needed = max(power_needed, 60)
+				power_needed = max(power_needed, 25)
 			min_power_threshold = power_needed
 			if num_unlocked(Unlocks.Mazes) >= 4:
 				global MAZE_RACE_DISTANCE
@@ -17830,7 +17832,7 @@ def run_plan(unlock_plan):
 							if step_index + 2 < len(unlock_plan):
 								if UNLOCK_MEGAFARM in (unlock_plan[step_index + 1][0], unlock_plan[step_index + 2][0]):
 									world_size = get_world_size()
-									weird_goal += ((get_cost(UNLOCK_MEGAFARM)[ITEM_GOLD] - num_items(ITEM_GOLD) + world_size * world_size - 1) // (world_size * world_size)) * world_size - 58
+									weird_goal += ((get_cost(UNLOCK_MEGAFARM)[ITEM_GOLD] - num_items(ITEM_GOLD) + world_size * world_size - 1) // (world_size * world_size)) * world_size + 0
 					weird_round(weird_goal)
 				else:
 					farm(target_item, missing_amount)
