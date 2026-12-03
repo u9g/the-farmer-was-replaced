@@ -16628,6 +16628,8 @@ struct SegAgg {
     all: [f64; NPC],
     main_incl: HashMap<String, f64>,
     roots: HashMap<String, f64>,
+    /// STRETCH_POLL: main-drone poll/wait seconds by "caller>leaf:line"
+    idle_at: HashMap<String, (f64, f64)>,
 }
 
 /// --profile's report, averaged over the runs given
@@ -16661,6 +16663,7 @@ fn prof_report(script: &std::path::Path, outs: &[&ProfOut]) {
         }
         "other"
     };
+    let stretch_poll = std::env::var_os("STRETCH_POLL").is_some();
     for o in outs {
         total += o.total;
         cap_total += o.seg_cap.iter().sum::<f64>();
@@ -16757,6 +16760,14 @@ fn prof_report(script: &std::path::Path, outs: &[&ProfOut]) {
             a.all[cat] += dt;
             if *main {
                 a.main[cat] += dt;
+                if stretch_poll && (cat == PC_POLL as usize || cat == PC_WAIT as usize) {
+                    let nl = st.len();
+                    let leaf = &o.fn_names[st[nl - 1] as usize];
+                    let par = if nl >= 2 { o.fn_names[st[nl - 2] as usize].as_str() } else { "" };
+                    let key = format!("{}>{}:{}", par, leaf, o.line_names[*line as usize].1);
+                    let e = a.idle_at.entry(key).or_insert((0.0, 0.0));
+                    if cat == PC_POLL as usize { e.0 += dt; } else { e.1 += dt; }
+                }
             } else {
                 *a.roots.entry(job_of(*stack)).or_insert(0.0) += dt;
             }
@@ -16935,6 +16946,34 @@ fn prof_report(script: &std::path::Path, outs: &[&ProfOut]) {
             v.sort_by(|a, b| b.1.partial_cmp(a.1).unwrap());
             let top: Vec<String> = v.iter().take(5).map(|(f, s)| format!("{} {:.2}", f, *s / n)).collect();
             println!("  {:<16} slack {:>6.2}s (in {:.0}/{:.0} runs)  {}", l, sl, r, n, top.join(", "));
+        }
+    }
+    if stretch_poll {
+        println!();
+        println!("Stretch Idle Sites (main drone poll+wait, seconds per run; STRETCH_POLL=1; caller>leaf:line poll/wait):");
+        let mut tot_rows: HashMap<String, (f64, f64)> = HashMap::new();
+        for l in &seg_order {
+            let a = &segs[l];
+            let r = a.runs;
+            let idle = (a.main[PC_POLL as usize] + a.main[PC_WAIT as usize]) / r;
+            if idle < 0.3 { continue; }
+            let mut v: Vec<(&String, &(f64, f64))> = a.idle_at.iter().collect();
+            v.sort_by(|x, y| (y.1 .0 + y.1 .1).partial_cmp(&(x.1 .0 + x.1 .1)).unwrap());
+            let parts: Vec<String> = v.iter().take(4).filter(|x| (x.1 .0 + x.1 .1) / r >= 0.1).map(|(k, (p, w))| {
+                if *w / r >= 0.05 { format!("{} {:.2}/{:.2}", k, p / r, w / r) } else { format!("{} {:.2}", k, p / r) }
+            }).collect();
+            println!("  {:<18} {:>6.2}  {}", l, idle, parts.join(", "));
+            for (k, (p, w)) in &a.idle_at {
+                let e = tot_rows.entry(k.clone()).or_insert((0.0, 0.0));
+                e.0 += p / n;
+                e.1 += w / n;
+            }
+        }
+        let mut v: Vec<(String, (f64, f64))> = tot_rows.into_iter().collect();
+        v.sort_by(|x, y| (y.1 .0 + y.1 .1).partial_cmp(&(x.1 .0 + x.1 .1)).unwrap());
+        println!("  -- whole run, top sites:");
+        for (k, (p, w)) in v.iter().take(25) {
+            println!("    {:<50} poll {:>6.2}  wait {:>5.2}", k, p, w);
         }
     }
     if std::env::var_os("STRETCH_DIAG").is_some() {
