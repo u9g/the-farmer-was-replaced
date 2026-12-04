@@ -76,6 +76,18 @@ PHASE_DIFF=1 GIVE_AT="$G" cargo +nightly -Zscript <skill folder>/tfwr_sim.rs run
 
 The pseudo-item `drones=N` sets `max_drones()` to N from that unlock on (stock is untouched), so `GIVE_AT='mf5@mazes=5:drones=32'` prices Megafarm 5 without its 512k gold (2026-12-01, run_reset: 32 drones from Mazes 5 `-8.3s ± 0.65` (16 crn from `cactus=3`), final 16x16 maze 40.6s -> 27.3s but the final power round, sized by `max_drones()`, starts it ~5s later; from Cactus 3/Dinosaurs 1/Mazes 4 the 16x16 cactus code crashes, `px` unassigned at line ~6699, drone 31).
 
+### Counting the stock a window ends with (STOCK_PRICE)
+
+A `--until unlock=level` window rewards whatever reaches the unlock with emptier pockets. `STOCK_PRICE='water=0.24,carrot=0.015'` (seconds one unit of an item in stock at the end of the run is worth, from a `GIVE_AT` pricing at that unlock) adds a line under each paired line: the difference with each script's end stock counted at those prices, and the mean end-stock differences.
+
+```
+STOCK_PRICE='water=0.24,carrot=0.015' cargo +nightly -Zscript <skill folder>/tfwr_sim.rs run_reset.py variant.py --leaderboard fastest_reset --until megafarm=1 --seed 3000 --seeds 64 --crn --brief
+  -0.4103s ± 0.0649s  (faster on 52 of 64 seeds, saved >=5s on 0)  variant.py
+    stock-adjusted +0.6667s ± 0.0744s  (end stock vs base: water -0.19, carrot -67.94)
+```
+
+Prices are first-order only (that variant, 6 carrots left at Megafarm 1 instead of 74, is +4.7 s on whole runs, not +0.67), so this sorts candidates; whole runs decide. `mutsearch.py run` under `STOCK_PRICE` stores the adjusted delta and `top` ranks by it. run_reset prices on f744274 (whole-run seconds, 256 crn seeds): at Megafarm 1 water 0.20-0.24/tank (+10 tanks -2.41 +/-0.30, +20 -4.08 +/-0.28), carrots 0.015 each (+100 -1.48, +300 -4.75), weird substance 0.003, wood and hay 0 (+/-100, +300: within +/-0.45); +10 water tanks at Watering 2 -4.30 +/-0.40, anywhere from Sunflowers to Megafarm 1 -2.41, at Watering 4 -1.96, Speed 5 -1.66, Megafarm 2 -1.85, Polyculture -1.49; +300 carrots at Speed 5 -4.73, Megafarm 2 -1.36, Polyculture -0.03.
+
 ## Per-seed variance (which stretch makes slow seeds slow)
 
 `UNLOCK_TSV=<out.tsv>` with `--audit` writes every run's unlock times; `unlock_var.py` (next to this file) prints, per unlock stretch, mean, sd, its share of the run-time variance and how much longer it is in the slowest quarter of seeds:

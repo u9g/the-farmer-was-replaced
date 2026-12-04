@@ -3,10 +3,12 @@
 simple statements / if-blocks in a line range, and screen every mutant with tfwr_sim (paired by
 seed against the untouched script).
 
-  mutsearch.py gen  BASE.py OUT.jsonl --lines A-B[,C-D...] [--kinds num,cmp,del,ifdel,iftf,swap,dup,tuple,tfar,tdel]
+  mutsearch.py gen  BASE.py OUT.jsonl --lines A-B[,C-D...] [--kinds num,cmp,del,ifdel,iftf]
   mutsearch.py run  BASE.py OUT.jsonl RESULTS.tsv --sim "<sim command prefix>" --args "<sim args>"
                     [--batch 64] [--work DIR] [--only-ids file]
   mutsearch.py top  RESULTS.tsv [N]
+With STOCK_PRICE='item=seconds,...' in the environment of `run` (see tfwr_sim's SKILL.md) the TSV
+also gets the stock-adjusted delta, its se and the end-stock differences, and `top` ranks by it.
   mutsearch.py emit BASE.py OUT.jsonl ID[,ID...] DEST.py      (apply mutants -> one file)
 
 A mutant is one text edit: {"id", "kind", "line", "desc", "l0", "l1", "new": [lines]} replacing
@@ -193,6 +195,8 @@ def load(path):
 PAIR_RE = re.compile(r'^\s*([+-]\d+\.\d+)s ± (\d+\.\d+)s\s+\(faster on (\d+) of (\d+) seeds.*\)\s+(\S+)\s*$')
 SCORE_RE = re.compile(r'^\S+\s+score \S+ \((\d+\.\d+)s\) = mean of (\d+) runs.*\s(\S+)\s*$')
 FAIL_RE = re.compile(r'FAILED')
+# with STOCK_PRICE set the sim adds a line under each paired line (see tfwr_sim.rs)
+ADJ_RE = re.compile(r'^\s*stock-adjusted ([+-]\d+\.\d+)s ± (\d+\.\d+)s\s+\(end stock vs base: (.*)\)\s*$')
 
 
 def run(base, mutfile, results, sim, args, batch, work, only):
@@ -222,10 +226,15 @@ def run(base, mutfile, results, sim, args, batch, work, only):
         pr = subprocess.run(cmd, shell=True, capture_output=True, text=True, env=env)
         got = {}
         nruns = {}
+        last = None
         for line in (pr.stdout + '\n' + pr.stderr).split('\n'):
             mm = PAIR_RE.match(line)
             if mm:
-                got[mm.group(5)] = (float(mm.group(1)), float(mm.group(2)), int(mm.group(3)), int(mm.group(4)))
+                last = mm.group(5)
+                got[last] = (float(mm.group(1)), float(mm.group(2)), int(mm.group(3)), int(mm.group(4)), None)
+            ma = ADJ_RE.match(line)
+            if ma and last in got:
+                got[last] = got[last][:4] + ((float(ma.group(1)), float(ma.group(2)), ma.group(3)),)
             ms = SCORE_RE.match(line)
             if ms:
                 nruns[ms.group(3)] = (float(ms.group(1)), int(ms.group(2)))
@@ -253,8 +262,9 @@ def run(base, mutfile, results, sim, args, batch, work, only):
             got = solve(chunk)
             for m in chunk:
                 if m['id'] in got:
-                    d, se, fa, n = got[m['id']]
-                    rf.write('%d\t%s\t%d\t%.4f\t%.4f\t%d\t%d\t%s\n' % (m['id'], m['kind'], m['line'], d, se, fa, n, m['desc']))
+                    d, se, fa, n, adj = got[m['id']]
+                    extra = '\t%.4f\t%.4f\t%s' % adj if adj else ''
+                    rf.write('%d\t%s\t%d\t%.4f\t%.4f\t%d\t%d\t%s%s\n' % (m['id'], m['kind'], m['line'], d, se, fa, n, m['desc'], extra))
                 else:
                     rf.write('%d\t%s\t%d\tFAIL\t-\t0\t0\t%s\n' % (m['id'], m['kind'], m['line'], m['desc']))
             rf.flush()
@@ -273,6 +283,10 @@ def top(results, n):
         d = float(p[3])
         if d == 0.0:
             zero += 1
+        if len(p) >= 11:
+            # stock-adjusted columns (STOCK_PRICE): rank by them, show the raw delta after
+            rows.append((float(p[8]), float(p[9]), p[:7] + [p[7] + '   [raw %+.3f; %s]' % (d, p[10])]))
+            continue
         rows.append((d, float(p[4]), p))
     rows.sort(key=lambda r: r[0])
     print('%d scored, %d failed, %d exactly 0' % (len(rows), fails, zero))

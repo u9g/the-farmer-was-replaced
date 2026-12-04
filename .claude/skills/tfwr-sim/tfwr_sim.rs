@@ -22138,6 +22138,36 @@ fn run_leaderboards(cfgs: &[Config], first_seed: i32, fixed_runs: Option<i32>, w
     let cdiag_lvl = cactus_lb_diag_level();
     // each script's time by seed, for the paired comparison at the end
     let mut by_seed: Vec<std::collections::HashMap<i32, f64>> = Vec::new();
+    // STOCK_PRICE='water=0.2,carrot=0.015': seconds each unit of an item in stock at the end of a run
+    // is worth (priced with GIVE_AT at the --until unlock). The paired comparison then also prints
+    // each script's difference with its end stock counted at those prices: a window that ends at
+    // an unlock otherwise rewards whatever reaches it with emptier pockets.
+    let stock_price: Vec<(usize, f64)> = match std::env::var("STOCK_PRICE") {
+        Ok(v) => v
+            .split(',')
+            .filter(|p| !p.trim().is_empty())
+            .map(|p| {
+                let bad = |why: &str| -> ! {
+                    eprintln!("STOCK_PRICE: `{}` {}", p, why);
+                    std::process::exit(2)
+                };
+                let (name, price) = match p.split_once('=') {
+                    Some(np) => np,
+                    None => bad("is not item=seconds"),
+                };
+                let name = name.trim();
+                if !ITEM_NAMES.contains(&name) {
+                    bad("names no item");
+                }
+                match price.trim().parse::<f64>() {
+                    Ok(x) => (item_id(name), x),
+                    Err(_) => bad("has no number"),
+                }
+            })
+            .collect(),
+        Err(_) => Vec::new(),
+    };
+    let mut stock_by_seed: Vec<std::collections::HashMap<i32, Vec<f64>>> = Vec::new();
     let mut cdiag_by_script: Vec<Vec<(i32, Vec<CactLbRoundSnap>)>> = Vec::new();
     let mut segs_by_seed: Vec<std::collections::BTreeMap<i32, Vec<(String, f64, f64)>>> = Vec::new();
     let mut warn_totals: Vec<std::collections::BTreeMap<String, u64>> = Vec::new();
@@ -22195,6 +22225,9 @@ fn run_leaderboards(cfgs: &[Config], first_seed: i32, fixed_runs: Option<i32>, w
         });
         let n = runs.iter().filter(|(_, r)| r.lb_success).count();
         by_seed.push(runs.iter().filter(|(_, r)| r.lb_success).map(|(s, r)| (*s, r.elapsed)).collect());
+        if !stock_price.is_empty() {
+            stock_by_seed.push(runs.iter().filter(|(_, r)| r.lb_success).map(|(s, r)| (*s, stock_price.iter().map(|(id, _)| r.end_items[*id]).collect())).collect());
+        }
         if cdiag_lvl > 0 {
             cdiag_by_script.push(
                 runs.iter()
@@ -22313,6 +22346,25 @@ fn run_leaderboards(cfgs: &[Config], first_seed: i32, fixed_runs: Option<i32>, w
             let faster = d.iter().filter(|x| **x < 0.0).count();
             let five_seconds = d.iter().filter(|delta| **delta <= -5.0).count();
             println!("  {:+.4}s ± {:.4}s  (faster on {} of {} seeds, saved >=5s on {})  {}", mean, (var / k).sqrt(), faster, d.len(), five_seconds, cfgs[ci].script.display());
+            if !stock_price.is_empty() {
+                let mut adj: Vec<f64> = Vec::new();
+                let mut more = vec![0.0; stock_price.len()];
+                for (seed, t0) in by_seed[0].iter() {
+                    if let (Some(t), Some(s0), Some(s1)) = (by_seed[ci].get(seed), stock_by_seed[0].get(seed), stock_by_seed[ci].get(seed)) {
+                        let mut a = t - t0;
+                        for (k, (_, price)) in stock_price.iter().enumerate() {
+                            a -= price * (s1[k] - s0[k]);
+                            more[k] += s1[k] - s0[k];
+                        }
+                        adj.push(a);
+                    }
+                }
+                let k = adj.len() as f64;
+                let mean = adj.iter().sum::<f64>() / k;
+                let var = adj.iter().map(|x| (x - mean) * (x - mean)).sum::<f64>() / (k - 1.0);
+                let stock: Vec<String> = stock_price.iter().zip(more.iter()).map(|((id, _), m)| format!("{} {:+.2}", ITEM_NAMES[*id], m / k)).collect();
+                println!("    stock-adjusted {:+.4}s ± {:.4}s  (end stock vs base: {})", mean, (var / k).sqrt(), stock.join(", "));
+            }
             if cdiag_lvl > 0 {
                 let bmap: std::collections::HashMap<i32, &[CactLbRoundSnap]> = cdiag_by_script[0].iter().map(|(s, v)| (*s, v.as_slice())).collect();
                 let mut da = Vec::new();
