@@ -683,74 +683,69 @@ def e_3_t1_hi(ic, m_nne, ww):
 	else:
 		e_3_c1b20()
 	return False
-def e_3_hb1(hbw2):
-	wv = get_water()
-	if wv < HAY_BURST_MIN_WATER:
-		if use_item(ITEM_WATER):
-			wv += 0.25
-			if wv < HAY_BURST_MIN_WATER:
-				if use_item(ITEM_WATER):
-					wv += 0.25
-	ih = num_items(ITEM_HAY)
-	if ih <= 199:
-		if wv >= 0.67:
-			e_o_h10()
-			if get_water() >= 0.67:
-				e_o_h10()
-				return False
-			for iter_idx in range(10):
-				e_wh()
-			return False
-		harvest()
-		for iter_idx in EARLY_3X3_REP19:
-			e_wh()
-		return False
-	sk = (299 - ih) // 5
-	if sk > 0:
-		for iter_idx in range(sk):
-			e_wh()
-		rem_n = HAY_BURST_FIRST_HARVESTS - sk
-	else:
-		rem_n = HAY_BURST_FIRST_HARVESTS
-	for iter_idx in range(rem_n):
-		e_wh()
-		if unlock(UNLOCK_GRASS):
-			while num_items(ITEM_HAY) < 4:
-				e_wh()
-			return True
-	return False
-def e_3_hb2(hbw2):
-	ih = num_items(ITEM_HAY)
-	if ih < 320:
-		wv = get_water()
-		if wv < HAY_BURST_MIN_WATER:
-			if use_item(ITEM_WATER):
-				wv += 0.25
-				if wv < HAY_BURST_MIN_WATER:
-					if use_item(ITEM_WATER):
-						wv += 0.25
-		if ih <= 239:
-			harvest()
-			if wv >= 0.66:
-				for iter_idx in EARLY_3X3_REP7:
+def e_pm_hvc():
+	# stands in for harvest() in e_pm_go once power_mini sees that the 4x4 round will end short of Expand 4's
+	# 50 carrots: a carrot goes on each of the next cut cells that get no replant, and the round's last cut
+	# walks back to harvest them
+	global MINI_POWER_HARVEST
+	global MINI_POWER_4X4_CARROTS
+	global MINI_POWER_CARROT_SKIP
+	global MINI_POWER_CARROT_NEED
+	global MINI_POWER_CARROT_LEFT
+	harvest()
+	MINI_POWER_CARROT_LEFT -= 1
+	if MINI_POWER_CARROT_SKIP:
+		MINI_POWER_CARROT_SKIP -= 1
+	elif MINI_POWER_CARROT_NEED > 0:
+		MINI_POWER_CARROT_NEED -= 1
+		if plant(ENTITY_CARROT):
+			if get_water() < 0.5:
+				use_item(ITEM_WATER)
+			MINI_POWER_4X4_CARROTS = (MINI_POWER_CURRENT_FLOWERS, MINI_POWER_4X4_CARROTS)
+	elif MINI_POWER_CARROT_LEFT < 1:
+		MINI_POWER_HARVEST = harvest
+		pc = MINI_POWER_4X4_CARROTS
+		MINI_POWER_4X4_CARROTS = None
+		if get_world_size() == 4:
+			while pc:
+				dx = (pc[0] // 7 - get_pos_x()) % 4
+				if dx == 3:
+					move(West)
+				else:
+					for iter_idx in range(dx):
+						move(East)
+				dy = (pc[0] % 7 - get_pos_y()) % 4
+				if dy == 3:
+					move(South)
+				else:
+					for iter_idx in range(dy):
+						move(North)
+				if get_entity_type() == ENTITY_CARROT:
+					while not can_harvest():
+						pass
 					harvest()
-			else:
-				for iter_idx in EARLY_3X3_REP7:
-					e_wh()
-		else:
-			sk = (319 - ih) // 10
-			if sk > 0:
-				for iter_idx in range(sk):
-					e_wh()
-				rem_n = HAY_BURST_SECOND_HARVESTS - sk
-			else:
-				rem_n = HAY_BURST_SECOND_HARVESTS
-			for iter_idx in range(rem_n):
-				e_wh()
-				if num_items(ITEM_HAY) >= 320:
-					break
-	elif can_harvest():
-		harvest()
+				pc = pc[1]
+def wsub_dry(i, goal):
+	if i:
+		left = [(7, 5), (6, 4), (7, 3), (7, 1), (6, 0)]
+	elif get_pos_x() < 2:
+		left = [(1, 7), (3, 7), (5, 7), (7, 7)]
+	else:
+		left = [(3, 7), (1, 7), (7, 7), (5, 7)]
+	while left:
+		nxt = []
+		for c in left:
+			if num_items(ITEM_WEIRD_SUBSTANCE) >= goal:
+				return
+			x, y = c
+			go_n(x, y, 8)
+			if get_entity_type() == ENTITY_TREE:
+				if can_harvest():
+					use_item(ITEM_WEIRD_SUBSTANCE)
+					harvest()
+				else:
+					nxt.insert(0, c)
+		left = nxt
 def e_3_wt():
 	if get_water() >= 0.45:
 		if get_entity_type() == ENTITY_TREE:
@@ -1199,7 +1194,7 @@ def e_pm_go(mc, mtab):
 		use_item(ITEM_WATER)
 		while not can_harvest():
 			continue
-	harvest()
+	MINI_POWER_HARVEST()
 def e_pm_one(b, mtab):
 	for mc in b:
 		break
@@ -1319,8 +1314,17 @@ STEPS_SOUTH_1 = (South,)
 POWER_MINI_6X6_DONE = False
 MINI_POWER_4X4_DIST_TABLE = (0, 1, 2, 1, 2, 3, 2, 1, 2, 3, 2, 3, 4, 3, 2, 3, 4, 3, 2, 3, 2, 1, 2, 3, 2, 2, 3, 2, 1, 2, 3, 2, 3, 4, 3, 2, 3, 4, 3, 2, 3, 2, 1, 2, 3, 2, 1, 2, 1)
 MINI_POWER_CURRENT_FLOWERS = 0
+MINI_POWER_4X4_CARROTS = None
+MINI_POWER_HARVEST = harvest
+MINI_POWER_CARROT_SKIP = 0
+MINI_POWER_CARROT_NEED = 0
+MINI_POWER_CARROT_LEFT = 0
 def power_mini():
 	global MINI_POWER_CURRENT_FLOWERS
+	global MINI_POWER_HARVEST
+	global MINI_POWER_CARROT_SKIP
+	global MINI_POWER_CARROT_NEED
+	global MINI_POWER_CARROT_LEFT
 	global POWER_MINI_6X6_DONE
 	n = get_world_size()
 	bk = (None, None, None, None, None, None, None, {}, {}, {}, {}, {}, {}, {}, {}, {})
@@ -1413,6 +1417,7 @@ def power_mini():
 	if n == 4:
 		dtab = MINI_POWER_4X4_DIST_TABLE
 		rep = 2
+		lim = 51
 		m4_11 = (East, North)
 		m4_12 = (East, North, North)
 		m4_13 = (East, South)
@@ -1426,6 +1431,7 @@ def power_mini():
 	else:
 		dtab = MINI_POWER_6X6_DIST_TABLE
 		rep = 3
+		lim = 0
 		m6_11 = (East, North)
 		m6_12 = (East, North, North)
 		m6_13 = (East, North, North, North)
@@ -1472,24 +1478,40 @@ def power_mini():
 			e_pm_one(b, mtab)
 		else:
 			e_pm_chk(b, dtab, mtab)
-		cnt -= 1
-		if num_items(ITEM_CARROT) and plant(ENTITY_SUNFLOWER):
+		if num_items(ITEM_CARROT) > lim and plant(ENTITY_SUNFLOWER):
+			rep -= 1
+			m2 = measure()
+			lim -= 1
+		else:
+			cnt -= 1
+			if lim < 1:
+				break
+			# 4x4 round that will end short of Expand 4's 50 carrots (one short when Sunflowers was bought at
+			# exactly 540 and the planting walk had no companion hit): e_pm_hvc grows the missing carrots on
+			# cut cells during the round. Every other round takes the branch above, tick for tick as before
+			k = (51 + 4 - num_items(ITEM_CARROT)) // 4
+			if k < 4 and num_items(ITEM_WOOD) >= 100 + 4 * k and num_items(ITEM_HAY) >= 4 * k:
+				MINI_POWER_CARROT_NEED = k
+				MINI_POWER_CARROT_SKIP = rep - 1
+				MINI_POWER_CARROT_LEFT = rep + cnt + 1 - MINI_POWER_MIN_FLOWERS
+				MINI_POWER_HARVEST = e_pm_hvc
+			lim = -1
+			if not plant(ENTITY_SUNFLOWER):
+				break
 			rep -= 1
 			m2 = measure()
 			cnt += 1
-			if m2 > m:
-				m = m2
-			wv2 = get_water()
-			if m2 >= 12:
-				if wv2 < 0.45:
-					if use_item(ITEM_WATER):
-						wv2 += 0.25
-			r2 = get_time() + 1.75 / (0.25 + wv2)
-			bk[m2][MINI_POWER_CURRENT_FLOWERS] = r2
-			if r2 > t_all:
-				t_all = r2
-		else:
-			break
+		if m2 > m:
+			m = m2
+		wv2 = get_water()
+		if m2 >= 12:
+			if wv2 < 0.45:
+				if use_item(ITEM_WATER):
+					wv2 += 0.25
+		r2 = get_time() + 1.75 / (0.25 + wv2)
+		bk[m2][MINI_POWER_CURRENT_FLOWERS] = r2
+		if r2 > t_all:
+			t_all = r2
 	rem = cnt - MINI_POWER_MIN_FLOWERS + 1
 	while rem > 0:
 		b = bk[m]
@@ -7186,6 +7208,12 @@ def wsub_job(i, d, goal, b):
 					move(North)
 					par = not par
 		lap += 1
+		if lap == 1:
+			if n == 8:
+				if d == 2:
+					if not WEIRD_FARM_ONE_LAP_ONLY:
+						if goal - num_items(ITEM_WEIRD_SUBSTANCE) <= 300:
+							wsub_dry(i, goal)
 	return 0
 def weird_round(weird_goal):
 	all_drones_v(wsub_job, weird_goal, 0)
