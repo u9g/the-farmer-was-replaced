@@ -82,7 +82,7 @@ A `--until unlock=level` window rewards whatever reaches the unlock with emptier
 
 ```
 STOCK_PRICE='water=0.24,carrot=0.015' cargo +nightly -Zscript <skill folder>/tfwr_sim.rs run_reset.py variant.py --leaderboard fastest_reset --until megafarm=1 --seed 3000 --seeds 64 --crn --brief
-  -0.4103s ± 0.0649s  (faster on 52 of 64 seeds, saved >=5s on 0)  variant.py
+  -0.4103s ± 0.0649s  (faster on 52 of 64 seeds, saved >=5s on 0, changed 64, slower 12)  variant.py
     stock-adjusted +0.6667s ± 0.0744s  (end stock vs base: water -0.19, carrot -67.94)
 ```
 
@@ -105,6 +105,8 @@ Found with them (2026-12-04): run_reset's rare cactus hang. `b3_job16` entered f
 UNLOCK_TSV=/tmp/unl.tsv cargo +nightly -Zscript <skill folder>/tfwr_sim.rs run_reset.py --leaderboard fastest_reset --seed 2000 --seeds 96 --audit > /dev/null
 python <skill folder>/unlock_var.py /tmp/unl.tsv
 ```
+
+`unlock_dist.py /tmp/unl.tsv` lists every stretch with mean, median, p10, p90, max and `tail3sd` (seconds per average run lost by seeds more than 3 robust sd above the stretch median); `unlock_dist.py /tmp/unl.tsv megafarm2 mazes5` prints a histogram and the slowest and fastest seeds of those stretches (replay one with `EVT_TRACE`); `unlock_dist.py /tmp/unl.tsv trees3:carrots2 start:megafarm1` gives the same statistics over a span of several unlocks. Check a span before chasing a two-moded stretch: neighbours that share a stock (Trees 3 -> Expand 3 -> Carrots 2, Grass 4 / Speed 5) trade time between each other and the span has no tail. `changed N` on the paired line counts the seeds whose time moved at all: a rare-event fix built to cost no ops on other seeds shows a small N, and its mean can be trusted with few seeds.
 
 A stretch with a large var% and a big slow-rest gap is a failure-mode candidate; a quantized spread (e.g. run_reset's Expand 2 at 16/21/25/29/35/45 s = bush regrowth cycles on the 1x3 strip) is companion/growth luck the script cannot see.
 

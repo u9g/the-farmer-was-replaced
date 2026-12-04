@@ -22387,7 +22387,8 @@ fn run_leaderboards(cfgs: &[Config], first_seed: i32, fixed_runs: Option<i32>, w
             let var = d.iter().map(|x| (x - mean) * (x - mean)).sum::<f64>() / (k - 1.0);
             let faster = d.iter().filter(|x| **x < 0.0).count();
             let five_seconds = d.iter().filter(|delta| **delta <= -5.0).count();
-            println!("  {:+.4}s ± {:.4}s  (faster on {} of {} seeds, saved >=5s on {})  {}", mean, (var / k).sqrt(), faster, d.len(), five_seconds, cfgs[ci].script.display());
+            let changed = d.iter().filter(|x| x.abs() > 1e-9).count();
+            println!("  {:+.4}s ± {:.4}s  (faster on {} of {} seeds, saved >=5s on {}, changed {}, slower {})  {}", mean, (var / k).sqrt(), faster, d.len(), five_seconds, changed, changed - faster, cfgs[ci].script.display());
             if !stock_price.is_empty() {
                 let mut adj: Vec<f64> = Vec::new();
                 let mut more = vec![0.0; stock_price.len()];
