@@ -15567,7 +15567,9 @@ def free_step(head_tile, apple_x, apple_y, tail_free_step, needed_free_tiles, st
 					best_dir_index = dir_index
 	return (best_dir_index, SNAKE_EMPTY_DIR_LIST)
 SNAKE_HELPER_MAX_LEN = 25
+SNAKE_HELPER_CHAIN_LEN = 25
 def leg(head_tile, apple_tile, step_count, snake_length):
+	global SNAKE_HELPER_CHAIN_LEN
 	apple_x = SNAKE_TILE_X_LIST[apple_tile]
 	apple_y = SNAKE_TILE_Y_LIST[apple_tile]
 	tail_free_step = step_count + 1 - snake_length
@@ -15632,6 +15634,9 @@ def leg(head_tile, apple_tile, step_count, snake_length):
 		if chosen_dir_index < 0:
 			chosen_dir_index = fallback_dir_index
 			if chosen_dir_index < 0:
+				# the snake cannot go on from here and will end: the helper that gets this
+				# leg must not send a next helper off (it would have no apple to plan to)
+				SNAKE_HELPER_CHAIN_LEN = 0
 				return (path_tiles, path_dirs, False)
 		head_tile = head_neighbors[chosen_dir_index]
 		step_count += 1
@@ -15772,9 +15777,11 @@ def helper(start_tile, apple_tile, step_count, snake_length, incoming_path):
 	# (the snake may be waiting on x), and when the snake has ended (its bones came in)
 	# before x was an apple.
 	global SNAKE_BLOCKED_TILE_STAMP
+	global SNAKE_HELPER_CHAIN_LEN
+	SNAKE_HELPER_CHAIN_LEN = 25
 	if incoming_path == 0:
 		next_leg_tiles, next_leg_dirs, next_leg_result = leg(start_tile, apple_tile, step_count, snake_length)
-		return (next_leg_tiles, next_leg_dirs, next_leg_result, None, None, SNAKE_BLOCKED_TILE_STAMP)
+		return (next_leg_tiles, next_leg_dirs, next_leg_result, None, SNAKE_HELPER_CHAIN_LEN, SNAKE_BLOCKED_TILE_STAMP)
 	plan_drone = None
 	if incoming_path:
 		initial_bones = num_items(ITEM_BONE)
@@ -15801,7 +15808,7 @@ def helper(start_tile, apple_tile, step_count, snake_length, incoming_path):
 	if not fly(SNAKE_TILE_X_LIST[apple_tile], SNAKE_TILE_Y_LIST[apple_tile]):
 		return (None, None, None, None, None, None)
 	if plan_drone:
-		arrival_leg_tiles, arrival_leg_dirs, arrival_leg_ok, unused_next_drone, unused_next_apple, SNAKE_BLOCKED_TILE_STAMP = wait_for(plan_drone)
+		arrival_leg_tiles, arrival_leg_dirs, arrival_leg_ok, unused_next_drone, SNAKE_HELPER_CHAIN_LEN, SNAKE_BLOCKED_TILE_STAMP = wait_for(plan_drone)
 		body_step_table = SNAKE_TILE_OCCUPIED_UNTIL
 		for path_tile in arrival_leg_tiles:
 			step_count += 1
@@ -15810,7 +15817,7 @@ def helper(start_tile, apple_tile, step_count, snake_length, incoming_path):
 		arrival_leg_tiles, arrival_leg_dirs, arrival_leg_ok = leg(start_tile, apple_tile, step_count, snake_length)
 		step_count += len(arrival_leg_tiles)
 	next_helper_drone = None
-	if snake_length + 2 <= SNAKE_HELPER_MAX_LEN:
+	if snake_length + 2 <= SNAKE_HELPER_CHAIN_LEN:
 		next_helper_drone = spawn_drone(helper, apple_tile, -1, step_count, snake_length + 1, arrival_leg_tiles)
 	initial_bones = num_items(ITEM_BONE)
 	tile_entity = get_entity_type()
