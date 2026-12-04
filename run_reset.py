@@ -11692,6 +11692,8 @@ def b3_job16(i, d, a):
 			if wd:
 				if not w_fast:
 					b3_do_wc16(i, n)
+					if R > 1:
+						go_n(x0, y0, n)
 		if r < rm1:
 			if i == 0:
 				gt16 = gt + 0.048
