@@ -3657,6 +3657,15 @@ def mixed_ham(cl, m, n, k, lp, goal, fm, pi, di=0, dd=1):
 							if not pk_lap:
 								if not nk:
 									pk_c = 0
+									if pf_v:
+										if num_items(ITEM_CARROT) >= PK12_CARROT_FLOOR:
+											# after Pumpkins 5 every carrot of this drone is cut and its cells
+											# stand in pumpkins: on to the pumpkin rounds with the carrots there
+											# are (two rounds use ~2,850), instead of cutting the pumpkins again
+											# for carrots. farm() asks for the same floor
+											global PK_CAN_HARVEST
+											PK_CAN_HARVEST = pk_hold
+											return (nk, COMPANION_REQUESTS)
 						else:
 							if not nk:
 								pk_c = 1
@@ -6796,19 +6805,18 @@ def mz_serve3(goal, per, cost, g0, park):
 							pend_wk += wk
 							pref_t = pr
 				cur = x
-def tg():
-	current_entity = get_entity_type()
-	if current_entity == ENTITY_GRASS:
-		if can_harvest():
-			harvest()
-		return
-	if current_entity:
-		if can_harvest():
-			harvest()
-		else:
-			return
-	if get_ground_type() == GROUND_SOIL:
-		till()
+def pk_hold():
+	# stands in for can_harvest in pk_wait after the pre-planted start in mixed_ham: the field may
+	# be one ripe pumpkin before the other drones have walked their first pass, and a harvest
+	# then leaves them a round behind. Hold the first harvest back, then hand back to can_harvest
+	global PK_CAN_HARVEST
+	global PK_HOLD_UNTIL
+	if not PK_HOLD_UNTIL:
+		PK_HOLD_UNTIL = get_time() + 1.5
+	if get_time() < PK_HOLD_UNTIL:
+		return False
+	PK_CAN_HARVEST = can_harvest
+	return can_harvest()
 def tt():
 	global PENDING_WOOD_RESERVE
 	if can_harvest():
@@ -8326,7 +8334,7 @@ def pk_wait(merge_check_dir, pumpkin_carrot_cost, wait_seconds, harvest_on_timeo
 	wait_deadline = get_time() + wait_seconds
 	hard_deadline = wait_deadline + 25.0
 	while True:
-		if can_harvest():
+		if PK_CAN_HARVEST():
 			if measure() == measure(merge_check_dir):
 				harvest()
 				return True
@@ -12034,6 +12042,11 @@ def cactus_round(make_weird_harvest, total_rounds):
 				# lacks a little weird substance): only the rounds still needed, not four again
 				weird_modes = weird_modes[:total_rounds]
 			fan(b3_job12, 0, total_drones, total_drones, (weird_modes, was_recent_round, True))
+		elif num_unlocked(Unlocks.Mazes) >= 2 and num_items(ITEM_PUMPKIN) >= 4 * CACTUS_12X12_TILE_COUNT * total_rounds and num_items(ITEM_WEIRD_SUBSTANCE) >= 60:
+			# a further round after the batch has pumpkins for under four rounds: it still needs
+			# seeds only for the rounds asked for, and it must make weird substance, or a batch
+			# left short of weird substance repeats plain rounds until the pumpkins are gone
+			fan(b3_job12, 0, total_drones, total_drones, ((2, 1, 1, 1)[:total_rounds], was_recent_round, True))
 		else:
 			fan(b3_job12, 0, total_drones, total_drones, ((0,), was_recent_round, False))
 		if get_entity_type() != ENTITY_CACTUS:
@@ -17520,6 +17533,9 @@ def carrots_for(carrot_goal):
 			mixed_round((crop_goals, crop_goals, {ITEM_CARROT: carrot_goal}, 0))
 PUMPKIN_TO_CACTUS_ARGS = None
 PUMPKIN_TO_CACTUS_12X12_ARGS = None
+PK12_CARROT_FLOOR = 3400
+PK_CAN_HARVEST = can_harvest
+PK_HOLD_UNTIL = 0
 PUMPKIN_CHAIN_ROUNDS_LEFT = 0
 PUMPKIN_ALREADY_CHAINED = False
 SUNFLOWER_DRONE_ORDER = None
@@ -17679,7 +17695,7 @@ def farm(target_item, target_amount):
 			carrots_for(carrot_goal)
 			PUMPKIN_EXTRA_CARROT_CREDIT = 220
 		elif get_world_size() == 12 and drones() == 4 and num_unlocked(UNLOCK_PUMPKINS) == 5:
-			carrots_for(4400)
+			carrots_for(PK12_CARROT_FLOOR)
 			PUMPKIN_EXTRA_CARROT_CREDIT = 5000
 			if num_unlocked(UNLOCK_CACTUS) == 0 and num_items(ITEM_WEIRD_SUBSTANCE) >= 10:
 				b3_init()
@@ -17689,6 +17705,8 @@ def farm(target_item, target_amount):
 			carrots_for(carrot_goal)
 		if not chain_status:
 			pumpkin_round(target_amount)
+		global PK_CAN_HARVEST
+		PK_CAN_HARVEST = can_harvest
 		PUMPKIN_TO_CACTUS_ARGS = None
 		PUMPKIN_TO_CACTUS_12X12_ARGS = None
 		PUMPKIN_EXTRA_CARROT_CREDIT = 0
