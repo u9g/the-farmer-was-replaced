@@ -10491,13 +10491,15 @@ def b3_r4_end(is_i0):
 	b3_mv2(East)
 	b3_mv2(South)
 	b3_fm3()
-def b3_r5_tail():
+def b3_r5_tail(w5):
 	b3_fm3()
 	move(East)
 	move(South)
 	b3_fm_ns()
 	b3_mv4(South)
 	b3_fm3()
+	if w5:
+		b3_w75(West, East)
 	move(East)
 	move(South)
 	b3_fm3()
@@ -11737,7 +11739,7 @@ def b3_job16(i, d, a):
 				gt = b3_pk_f2(gt, North, West, East, South)
 			else:
 				gt = b3_pk(12, gt, can_wat, r == 0, North, West, East)
-			b3_r5_tail()
+			b3_r5_tail(False)
 		if r == 0:
 			if wd:
 				if not w_fast:
@@ -11832,9 +11834,12 @@ def b3_job16(i, d, a):
 				c_pre = b3_pk_f3(r, rm1, gt, w0_r, wf_sh, 0, False, x0, y0)
 		elif rl == 1:
 			is_i7 = i == 7
-			is_i6 = i == 6
+			is_i6 = i == 6 or i == 2
 			is_wn = d1 == West
-			i6w = (0, 1, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
+			i6w = (0, 0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
+			if i == 2:
+				# drone 2: (0,8), West of its start, at round 26
+				i6w = (0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
 			for r in range(1, R):
 				while num_items(ITEM_CACTUS) == c_pre:
 					continue
@@ -11913,7 +11918,7 @@ def b3_job16(i, d, a):
 					w0_r = num_items(ITEM_WEIRD_SUBSTANCE)
 					gt = b3_jc_fast_lo(d_hi, d_lo, d_in, d_out, 0.0, True)
 					if is_i14:
-						if r == 1 or r == 21:
+						if r == 4 or r == 21:
 							b3_w14(x0, y0, n)
 					c_pre = b3_pk_f3(r, rm1, gt, w0_r, wf_sh, 5, True, x0, y0)
 		elif rl == 3:
@@ -11997,9 +12002,16 @@ def b3_job16(i, d, a):
 					continue
 				w0_r = num_items(ITEM_WEIRD_SUBSTANCE)
 				gt = b3_pk(2, 0.0, False, False, North, West, East)
+				w5 = False
+				if r == 26:
+					if num_items(ITEM_WATER) >= 8:
+						w5 = True
+						wx = get_water()
+						if wx < 0.75:
+							use_item(ITEM_WATER, (0.75 - wx) // 0.25 + 1)
 				go_n(7, 2, n)
 				gt = b3_pk_f2(gt, North, West, East, South)
-				b3_r5_tail()
+				b3_r5_tail(w5)
 				c_pre = b3_pk_f3(r, rm1, gt, w0_r, wf_sh, 5, False, x0, y0)
 	return 0
 def b3_init():
@@ -14967,6 +14979,7 @@ def chk_plan(head_tile, tail_free_step, needed_free_tiles):
 				return a3(head_tile, north_tile, east_tile, south_tile, tail_free_step, needed_free_tiles)
 	return sides(head_tile, head_neighbors, tail_free_step, needed_free_tiles)
 SNAKE_FLOOD_STAMP_STEP = 0
+SNAKE_APPLE_TILE = -1
 def alive_f(visited_tiles, search_frontier, tail_free_step, needed_free_tiles, initial_open_count):
 	is_narrow_check = needed_free_tiles < 0
 	if is_narrow_check:
@@ -15148,6 +15161,9 @@ def sides(head_tile, head_neighbors, tail_free_step, needed_free_tiles):
 			append_open_side(neighbor_tile)
 	open_side_count = len(open_sides)
 	if not open_side_count:
+		if head_tile == SNAKE_APPLE_TILE:
+			# on the apple the next step grows the snake: the tail's last cell stays
+			return None
 		for neighbor_tile in head_neighbors:
 			if body_step_table[neighbor_tile] < tail_free_step + 1:
 				return SNAKE_EMPTY_DIR_LIST
@@ -15570,6 +15586,8 @@ SNAKE_HELPER_MAX_LEN = 25
 SNAKE_HELPER_CHAIN_LEN = 25
 def leg(head_tile, apple_tile, step_count, snake_length):
 	global SNAKE_HELPER_CHAIN_LEN
+	global SNAKE_APPLE_TILE
+	SNAKE_APPLE_TILE = apple_tile
 	apple_x = SNAKE_TILE_X_LIST[apple_tile]
 	apple_y = SNAKE_TILE_Y_LIST[apple_tile]
 	tail_free_step = step_count + 1 - snake_length
@@ -15788,15 +15806,21 @@ def helper(start_tile, apple_tile, step_count, snake_length, incoming_path):
 		while get_entity_type() != ENTITY_APPLE:
 			if num_items(ITEM_BONE) != initial_bones:
 				return (None, None, None, None, None, None)
-		measured_x, measured_y = measure()
+		next_xy = measure()
+		if next_xy == None:
+			return (None, None, None, None, None, None)
+		measured_x, measured_y = next_xy
 		apple_tile = SNAKE_LOOP_INDEX_GRID[measured_x][measured_y]
 		if apple_tile in incoming_path:
 			first_apple_tile = apple_tile
 			retry_deadline = get_time() + len(incoming_path) * 0.038
 			while apple_tile == first_apple_tile and get_time() < retry_deadline:
-				if num_items(ITEM_BONE) != initial_bones or get_entity_type() != ENTITY_APPLE:
+				if num_items(ITEM_BONE) != initial_bones:
 					return (None, None, None, None, None, None)
-				measured_x, measured_y = measure()
+				next_xy = measure()
+				if next_xy == None:
+					return (None, None, None, None, None, None)
+				measured_x, measured_y = next_xy
 				apple_tile = SNAKE_LOOP_INDEX_GRID[measured_x][measured_y]
 			if apple_tile in incoming_path:
 				return (None, None, None, None, None, None)
@@ -15827,15 +15851,21 @@ def helper(start_tile, apple_tile, step_count, snake_length, incoming_path):
 		if num_items(ITEM_BONE) != initial_bones:
 			return (None, None, None, None, None, None)
 		tile_entity = get_entity_type()
-	measured_x, measured_y = measure()
+	next_xy = measure()
+	if next_xy == None:
+		return (None, None, None, None, None, None)
+	measured_x, measured_y = next_xy
 	next_apple_tile = SNAKE_LOOP_INDEX_GRID[measured_x][measured_y]
 	if next_apple_tile in arrival_leg_tiles:
 		first_next_tile = next_apple_tile
 		retry_deadline = get_time() + len(arrival_leg_tiles) * 0.038
 		while next_apple_tile == first_next_tile and get_time() < retry_deadline:
-			if num_items(ITEM_BONE) != initial_bones or get_entity_type() != ENTITY_APPLE:
+			if num_items(ITEM_BONE) != initial_bones:
 				return (None, None, None, None, None, SNAKE_BLOCKED_TILE_STAMP)
-			measured_x, measured_y = measure()
+			next_xy = measure()
+			if next_xy == None:
+				return (None, None, None, None, None, SNAKE_BLOCKED_TILE_STAMP)
+			measured_x, measured_y = next_xy
 			next_apple_tile = SNAKE_LOOP_INDEX_GRID[measured_x][measured_y]
 		if next_apple_tile in arrival_leg_tiles:
 			return (None, None, None, None, None, SNAKE_BLOCKED_TILE_STAMP)
@@ -16501,11 +16531,13 @@ def play():
 	else:
 		SNAKE_VISITED_HISTORY = [ch]
 	f_idx = SNAKE_LOOP_INDEX_GRID
+	global SNAKE_APPLE_TILE
 	if not done:
 		while k < SNAKE_FREE_PATH_MAX_LEN:
 			k += 1
 			ax, ay = nxt
 			ca = f_idx[ax][ay]
+			SNAKE_APPLE_TILE = ca
 			low = t + 1 - k
 			need = k + SNAKE_EXTRA_SAFE_TILES
 			pl = plan(ch, ax, ay, t, low, need, True)
@@ -16589,6 +16621,7 @@ def play():
 						low_hs -= 1
 						ax, ay = nxt
 						ca = l_idx[ax][ay]
+						SNAKE_APPLE_TILE = ca
 					d = 0
 					mk = None
 					lim = ca - ch
@@ -17717,6 +17750,8 @@ def farm(target_item, target_amount):
 					SUNFLOWER_PREPLANT_TREES = (SUNFLOWER_PREPLANT_TREE_SPOTS[0][:min(12, (rounds_needed + 1) // 2)], SUNFLOWER_PREPLANT_TREE_SPOTS[1][:min(12, rounds_needed // 2)])
 					power_round()
 					SUNFLOWER_PREPLANT_TREES = None
+				elif num_items(ITEM_POWER) < 68:
+					power_round()
 			else:
 				farm(ITEM_WEIRD_SUBSTANCE, weird_needed)
 		else:
