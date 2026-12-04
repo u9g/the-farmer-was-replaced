@@ -867,7 +867,7 @@ def _run_3x3():
 			move(mv)
 		if t1:
 			break
-		chk_c1 = num_items(ITEM_CARROT) >= 70 and num_items(ITEM_WOOD) >= 35
+		chk_c1 = num_items(ITEM_CARROT) >= 88 and num_items(ITEM_WOOD) >= 35
 		for mv in m_sse:
 			if can_harvest():
 				harvest()
@@ -1812,7 +1812,7 @@ def _run_4x4():
 				if num_items(ITEM_WOOD) >= 250:
 					unlock(UNLOCK_CARROTS)
 			ih = num_items(ITEM_HAY)
-			if ih < 220:
+			if ih < 275:
 				last_d3 = True
 				iw = num_items(ITEM_WOOD)
 				if iw < 850:
@@ -2316,10 +2316,8 @@ ACTIVE_UNLOCK_PLAN = None
 MIXED_ALL_CARROT_TILES_TILLED = False
 MIXED_JOB_LAP1 = False
 MIXED_JOB_ALL_CARROT = True
-MIXED_JOB_MIN_WATER = 1.0
 MIXED_JOB_HAS_WATER = False
 MIXED_JOB_WATER_FLAG = False
-MIXED_JOB_NO_WATER = False
 MIXED_TILLED_CARROT_COUNT = 0
 MIXED_CARROT_TILE_TILLED_FLAGS = None
 def e_mj_c(move_dir):
@@ -2371,14 +2369,6 @@ def e_mj_l1c(mv):
 	elif not e_mj_c_unr(MIXED_JOB_HAS_WATER):
 		MIXED_JOB_ALL_CARROT = False
 	move(mv)
-def e_mj_l1t(mv):
-	global MIXED_JOB_MIN_WATER
-	if MIXED_JOB_NO_WATER:
-		e_mj_t_nw(mv)
-	else:
-		w = e_mj_t_chk(mv)
-		if w < MIXED_JOB_MIN_WATER:
-			MIXED_JOB_MIN_WATER = w
 def e_mj_c_unr(hw_ok):
 	e = get_entity_type()
 	if e == ENTITY_CARROT:
@@ -2401,41 +2391,10 @@ def e_mj_tu(dw):
 			if plant(ENTITY_TREE) and dw:
 				if get_water() < TREE_MIN_WATER_LEVEL:
 					use_item(ITEM_WATER)
-def e_mj_t(mv):
-	if can_harvest():
-		harvest()
-		if not num_unlocked(Unlocks.Fertilizer):
-			if num_items(ITEM_WOOD) >= 500:
-				unlock(Unlocks.Fertilizer)
-		elif num_unlocked(Unlocks.Watering) < 3:
-			if num_items(ITEM_WOOD) >= 800:
-				unlock(Unlocks.Watering)
-		plant(ENTITY_TREE)
-		if get_water() < TREE_MIN_WATER_LEVEL:
-			use_item(ITEM_WATER)
-	else:
-		e_mj_tu(True)
-	move(mv)
-def e_mj_t_chk(mv):
-	if can_harvest():
-		harvest()
-		if not num_unlocked(Unlocks.Fertilizer):
-			if num_items(ITEM_WOOD) >= 500:
-				unlock(Unlocks.Fertilizer)
-		elif num_unlocked(Unlocks.Watering) < 3:
-			if num_items(ITEM_WOOD) >= 800:
-				unlock(Unlocks.Watering)
-		plant(ENTITY_TREE)
-		w = get_water()
-		if w < TREE_MIN_WATER_LEVEL:
-			if use_item(ITEM_WATER):
-				w += 0.25
-	else:
-		e_mj_tu(True)
-		w = get_water()
-	move(mv)
-	return w
 def e_mj_t_nw(mv):
+	if num_items(ITEM_WOOD) >= 400 and num_unlocked(Unlocks.Fertilizer):
+		move(mv)
+		return
 	if can_harvest():
 		harvest()
 		if not num_unlocked(Unlocks.Fertilizer):
@@ -2470,38 +2429,19 @@ def e_mj_q0_nw():
 	e_mj_c(East)
 	e_mj_t_nw(South)
 	e_mj_c(South)
-def e_mj_q0_w():
-	e_mj_t(North)
-	e_mj_c(North)
-	e_mj_t(North)
+def e_mj_q1():
+	e_mj_t_nw(South)
 	e_mj_c(East)
-	e_mj_t(South)
-	e_mj_c(South)
-def e_mj_q1(nw):
-	if nw:
-		e_mj_t_nw(South)
-	else:
-		e_mj_t(South)
-	e_mj_c(East)
-	if nw:
-		e_mj_t_nw(North)
-	else:
-		e_mj_t(North)
+	e_mj_t_nw(North)
 	e_mj_c(North)
 	e_mj_g(North)
 	e_mj_c(East)
-def e_mj_f1(nw):
-	if nw:
-		e_mj_t_nw(South)
-	else:
-		e_mj_t(South)
+def e_mj_f1():
+	e_mj_t_nw(South)
 	e_mj_c(South)
 	e_mj_g(South)
 	e_mj_c(East)
-	if nw:
-		e_mj_t_nw(North)
-	else:
-		e_mj_t(North)
+	e_mj_t_nw(North)
 	e_mj_c(North)
 	e_mj_g(North)
 	e_mj_c(East)
@@ -2550,10 +2490,8 @@ def mixed_job(i, d, need, flags):
 				global MIXED_ALL_CARROT_TILES_TILLED
 				global MIXED_JOB_LAP1
 				global MIXED_JOB_ALL_CARROT
-				global MIXED_JOB_MIN_WATER
 				global MIXED_JOB_HAS_WATER
 				global MIXED_JOB_WATER_FLAG
-				global MIXED_JOB_NO_WATER
 				move(East)
 				go_n(0, 0, 6)
 				wk = ((0, 1, North, ENTITY_TREE, 1), (1, 0, North, ENTITY_BUSH, 2), (0, 1, North, ENTITY_TREE, 3), (1, 0, East, ENTITY_BUSH, 4), (0, 1, South, ENTITY_TREE, 5), (1, 0, South, ENTITY_BUSH, 6), (0, 1, South, ENTITY_TREE, 7), (1, 0, East, ENTITY_BUSH, 8), (0, 1, North, ENTITY_TREE, 9), (1, 0, North, ENTITY_BUSH, 10), (0, 0, North, ENTITY_TREE, 11), (1, 0, East, ENTITY_BUSH, 12), (0, 1, South, ENTITY_TREE, 13), (1, 0, South, ENTITY_BUSH, 14), (0, 0, South, ENTITY_TREE, 15), (1, 0, East, ENTITY_BUSH, 16), (0, 1, North, ENTITY_TREE, 17), (1, 0, North, ENTITY_BUSH, 18), (0, 0, North, ENTITY_TREE, 19), (1, 0, East, ENTITY_BUSH, 20), (0, 0, South, ENTITY_TREE, 21), (1, 0, South, ENTITY_BUSH, 22), (0, 0, South, ENTITY_TREE, 23), (1, 0, East, ENTITY_BUSH, 24))
@@ -2564,7 +2502,6 @@ def mixed_job(i, d, need, flags):
 				rem = wk
 				fl5_12 = CARROT_SEED_HAY_COST * 12
 				fl4_12 = CARROT_SEED_WOOD_COST * 12
-				wt_dl = 0.0
 				while not s4d:
 					if not f1d:
 						f1d = num_unlocked(Unlocks.Fertilizer) >= 1
@@ -2580,15 +2517,11 @@ def mixed_job(i, d, need, flags):
 					if MIXED_ALL_CARROT_TILES_TILLED:
 						if MIXED_JOB_HAS_WATER:
 							if ic < 420:
-								nw = get_time() < wt_dl
-								if nw:
-									e_mj_q0_nw()
-								else:
-									e_mj_q0_w()
+								e_mj_q0_nw()
 								if num_items(ITEM_CARROT) < 420:
-									e_mj_q1(nw)
+									e_mj_q1()
 									if num_items(ITEM_CARROT) < 420:
-										e_mj_f1(nw)
+										e_mj_f1()
 										continue
 									swk = wk[12:]
 								else:
@@ -2596,26 +2529,23 @@ def mixed_job(i, d, need, flags):
 								ic = 420
 					if ic < 260:
 						MIXED_JOB_ALL_CARROT = True
-						MIXED_JOB_MIN_WATER = 1.0
-						t0 = get_time()
-						MIXED_JOB_NO_WATER = t0 < wt_dl
-						e_mj_l1t(North)
+						e_mj_t_nw(North)
 						e_mj_l1c(North)
-						e_mj_l1t(North)
+						e_mj_t_nw(North)
 						e_mj_l1c(East)
-						e_mj_l1t(South)
+						e_mj_t_nw(South)
 						e_mj_l1c(South)
-						e_mj_l1t(South)
+						e_mj_t_nw(South)
 						e_mj_l1c(East)
-						e_mj_l1t(North)
+						e_mj_t_nw(North)
 						e_mj_l1c(North)
 						e_mj_g(North)
 						e_mj_l1c(East)
-						e_mj_l1t(South)
+						e_mj_t_nw(South)
 						e_mj_l1c(South)
 						e_mj_g(South)
 						e_mj_l1c(East)
-						e_mj_l1t(North)
+						e_mj_t_nw(North)
 						e_mj_l1c(North)
 						e_mj_g(North)
 						e_mj_l1c(East)
@@ -2626,15 +2556,9 @@ def mixed_job(i, d, need, flags):
 						MIXED_JOB_LAP1 = False
 						if MIXED_JOB_ALL_CARROT:
 							MIXED_ALL_CARROT_TILES_TILLED = True
-						if not MIXED_JOB_NO_WATER:
-							if MIXED_JOB_MIN_WATER >= 0.24:
-								wt_dl = t0 + 25.0
-							elif MIXED_JOB_MIN_WATER >= 0.19:
-								wt_dl = t0 + 12.0
 					else:
 						fp = MIXED_ALL_CARROT_TILES_TILLED and MIXED_JOB_HAS_WATER
 						all_c = True
-						nw = get_time() < wt_dl
 						for is_c, is_t, mv, pl, nx in swk:
 							if is_c:
 								if can_harvest():
@@ -2656,10 +2580,7 @@ def mixed_job(i, d, need, flags):
 										all_c = False
 								move(mv)
 							elif is_t:
-								if nw:
-									e_mj_t_nw(mv)
-								else:
-									e_mj_t(mv)
+								e_mj_t_nw(mv)
 							else:
 								e_mj_g(mv)
 						MIXED_JOB_LAP1 = False
@@ -7102,6 +7023,8 @@ def wsub_job(i, d, goal, b):
 							harvest()
 						wst[idx] = 0
 						e_ws_pt()
+					elif get_water() < 0.01:
+						use_item(ITEM_WATER)
 				move(mv)
 				if gc:
 					e_ws_g0(wst, gc)
