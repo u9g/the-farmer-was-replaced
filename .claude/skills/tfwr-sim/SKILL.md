@@ -125,6 +125,18 @@ python <skill folder>/cov_report.py /tmp/cov.tsv run_reset.py --top 40 --rare 0.
 
 The report lists never-called functions, dead blocks in called functions, rare (seed-dependent) blocks, names stored but never read (or read only on dead lines), cold small functions, **low-hit live blocks** (`--low C`: code that runs <= C times per run), **one-shot functions**, and **repeated code** (runs of >= 3 lines that recur with numbers/directions abstracted; section 8b keeps only the ones that run <= 20 times per run, the cheap ones to fold into a loop or helper), each with exact AST counts; `--module NAME` reads a copy saved under another name; `--annotate` writes the source with a `runs-hit avg/run` gutter (`##DEAD##` for never run). Only ops that name a node count toward a line (jumps/pops are not tied to a line). `COV_DUMP=<line>` prints the ops and counts around one line to stderr. Dead in 256 sim runs is not dead: a 1-in-200 path is invisible at 256 seeds (cutting run_reset's 16x16 cactus `cl0` pre-round, never hit in 256 runs, hung 2 of ~700 runs), so confirm every cut on 512+ fresh seeds with zero `FAILED`. Low-hit code is often unrolled on purpose (early-game compute at Speed 0-2 is expensive per op, e.g. `opening`/`_run_3x3`/`_run_4x4`, the written-out dino tables): fold it only where the rolled form costs no more ticks (e.g. `a += b` in a loop is ~3x cheaper than a balanced `+` tree of list copies). Dead in the sim is also not always dead in the game: tell structural dead code (constant flags, plan-fixed branches) apart from rare safety fallbacks (`buy_md`, `can_move` repairs) before cutting.
 
+## Which branches go with slow runs (COV_SEEDS, cov_time.py, cov_set.py)
+
+`COV_SEEDS=<out.tsv>` (with `COVERAGE=<any path>`; one script per command) appends one row per run: seed, run time, then `line:count` for every line that ran. Add `--audit` and `UNLOCK_TSV` to get the stretch times of the same runs:
+
+```
+COVERAGE=/tmp/cov.tsv COV_SEEDS=/tmp/seeds.tsv UNLOCK_TSV=/tmp/unl.tsv cargo +nightly -Zscript <skill folder>/tfwr_sim.rs run_reset.py --leaderboard fastest_reset --seed 940000 --seeds 1536 --audit > /dev/null
+python <skill folder>/cov_time.py /tmp/seeds.tsv run_reset.py /tmp/unl.tsv --top 60 --z 4.2
+python <skill folder>/cov_set.py /tmp/seeds.tsv /tmp/unl.tsv 8201 run
+```
+
+`cov_time.py` groups lines into blocks that ran on exactly the same seeds and, for every block that ran on some seeds but not all, reports the rarer side (`run` or `skip`): its share of runs, how much slower or faster those runs are (delta, se, z), `cost` = share x delta in seconds per average run, the unlock stretch that differs most, and three example seeds. `cov_set.py` then shows, stretch by stretch, where the runs on one side of a line lose their time. Reading the output: a block is a cause or a symptom. Blocks that run on 30-70% of seeds are nearly always symptoms of earlier luck (a lucky Expand 2 leaves less hay, so `if hay < 55: harvest()` runs 80 s later and "saves 7 s"); the useful rows are rare sides of 1-15% whose time is lost in the stretch the block itself belongs to (on 65ddce2: the 12x12 cactus batch coming up short, 1.4% of runs, +13 s between Cactus 2 and Megafarm 3). Confirm by replaying an example seed with `EVT_TRACE`, then by a fix that leaves the other seeds unchanged. With ~1,300 blocks, |z| < 4 is noise.
+
 ## Diagnostic env switches (off = byte-identical output)
 
 - `MAZE_TRACE=1` + `--audit` (`--jobs 1`): one `MZT` stderr line per 16x16 treasure find (time since maze start, finder, nearest/finder distance, moves, latency vs ideal). Showed the final 1M-gold maze loses ~4s in start-up (first 40 finds 9.96s vs 5.84s steady) and serves at ~nearD+1 actions after.

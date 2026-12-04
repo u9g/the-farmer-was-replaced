@@ -7125,7 +7125,7 @@ fn cov_tree(tree: &Rc<Node>) {
 }
 
 /// after a run: fold this thread's counts into the totals, reset them, write the TSV
-fn cov_harvest() {
+fn cov_harvest(seed: i32, elapsed: f64) {
     if !cov_on() {
         return;
     }
@@ -7163,6 +7163,23 @@ fn cov_harvest() {
         }
     }
     let mut g = COV_AGG.lock().unwrap();
+    // COV_SEEDS=<path>: one appended line per run: seed, run time, then line:count for every line
+    // that ran (count = how often its busiest op ran). cov_time.py relates these to run times.
+    if let Ok(sp) = std::env::var("COV_SEEDS") {
+        if !sp.is_empty() {
+            use std::io::Write;
+            let mut ks: Vec<(u32, u64)> = lines.iter().filter(|(_, v)| **v > 0).map(|(k, v)| (k.1, *v)).collect();
+            ks.sort();
+            let mut row = format!("{}\t{:.3}", seed, elapsed);
+            for (l, v) in ks {
+                row.push_str(&format!("\t{}:{}", l, v));
+            }
+            row.push('\n');
+            if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&sp) {
+                let _ = f.write_all(row.as_bytes());
+            }
+        }
+    }
     let agg = g.get_or_insert_with(CovAgg::default);
     agg.runs += 1;
     for (k, v) in lines {
@@ -20997,7 +21014,7 @@ fn run_once(cfg: &Config, seed: i32) -> R<RunResult> {
             run_cache::store(cfg, k, &deps, r);
         }
     }
-    cov_harvest();
+    cov_harvest(seed, r.as_ref().map_or(-1.0, |x| x.elapsed));
     tick_harvest();
     act_waste_harvest();
     rf_harvest_run();
