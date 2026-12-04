@@ -57,6 +57,28 @@ def num_variants(tok):
         return []
 
 
+def num_variants_wide(tok):
+    """the bigger steps num_variants leaves out: +-2, +-3, x0.25 .. x4"""
+    near = set(num_variants(tok))
+    try:
+        if re.fullmatch(r'\d+', tok):
+            n = int(tok)
+            vs = {n - 3, n - 2, n + 2, n + 3, int(round(n * 0.25)), int(round(n * 0.5)), n * 2, n * 4}
+            vs = {v for v in vs if v >= 0 and v != n}
+            return [str(v) for v in sorted(vs) if str(v) not in near]
+        f = float(tok)
+        out = []
+        for v in sorted({f * 0.25, f * 0.4, f * 2.5, f * 4.0}):
+            t = ('%.4f' % v).rstrip('0')
+            if t.endswith('.'):
+                t += '0'
+            if t not in near and v != f:
+                out.append(t)
+        return out
+    except ValueError:
+        return []
+
+
 CMP_FLIP = {'<': '<=', '<=': '<', '>': '>=', '>=': '>'}
 
 
@@ -68,13 +90,16 @@ def gen(base, out, ranges, kinds):
     def add(kind, line, desc, l0, l1, new):
         muts.append({'id': len(muts), 'kind': kind, 'line': line, 'desc': desc, 'l0': l0, 'l1': l1, 'new': new})
 
-    if 'num' in kinds or 'cmp' in kinds:
+    if 'num' in kinds or 'cmp' in kinds or 'numw' in kinds:
         toks = list(tokenize.generate_tokens(io.StringIO(src).readline))
         for i, tk in enumerate(toks):
             (r, c0), (r1, c1) = tk.start, tk.end
             if r != r1 or not in_ranges(r, ranges):
                 continue
             text = lines[r - 1]
+            if tk.type == tokenize.NUMBER and 'numw' in kinds:
+                for v in num_variants_wide(tk.string):
+                    add('numw', r, '%s -> %s @col%d' % (tk.string, v, c0), r, r, [text[:c0] + v + text[c1:]])
             if tk.type == tokenize.NUMBER and 'num' in kinds:
                 # a unary minus in front: perturb the magnitude only
                 for v in num_variants(tk.string):
