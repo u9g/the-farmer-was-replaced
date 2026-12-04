@@ -914,7 +914,11 @@ def _run_3x3():
 					plant(ENTITY_BUSH)
 					s3 = True
 					break
-				if num_items(ITEM_WOOD) >= 1 and num_items(ITEM_HAY) >= 1:
+				if num_items(ITEM_CARROT) >= 50:
+					# Speed 3's carrots are in hand and only its wood is missing: a bush (wood)
+					# instead of another carrot (which costs wood)
+					plant(ENTITY_BUSH)
+				elif num_items(ITEM_WOOD) >= 1 and num_items(ITEM_HAY) >= 1:
 					plant(ENTITY_CARROT)
 					if get_water() < 0.2:
 						use_item(ITEM_WATER)
@@ -937,7 +941,11 @@ def _run_3x3():
 						break
 				if get_ground_type() != GROUND_SOIL:
 					till()
-				if num_items(ITEM_WOOD) >= 1 and num_items(ITEM_HAY) >= 1:
+				if num_items(ITEM_CARROT) >= 50:
+					# Speed 3's carrots are in hand and only its wood is missing: a bush (wood)
+					# instead of another carrot (which costs wood)
+					plant(ENTITY_BUSH)
+				elif num_items(ITEM_WOOD) >= 1 and num_items(ITEM_HAY) >= 1:
 					plant(ENTITY_CARROT)
 					if get_water() < 0.2:
 						use_item(ITEM_WATER)
@@ -1144,7 +1152,7 @@ def _run_3x3():
 			return
 		# Standing at (2,2): (0,2) is 1 East (ripe Tree), (0,1) is 1 South of (0,2) (ripe Carrot)!
 		move(East)
-		if num_items(ITEM_WOOD) < 30 and can_harvest():
+		if True:
 			harvest()
 			if unlock(UNLOCK_EXPAND):
 				return
@@ -1253,11 +1261,11 @@ def e_pm_pf1(bk, c):
 	wv = get_water()
 	if wv:
 		if m >= 12:
-			if wv < 0.01:
+			if True:
 				if use_item(ITEM_WATER):
 					wv += 0.25
 		bk[m][c] = get_time() + 1.75 / (0.25 + wv)
-	elif m >= 12:
+	elif m >= 10:
 		if use_item(ITEM_WATER):
 			bk[m][c] = get_time() + 3.5
 		else:
@@ -2204,8 +2212,13 @@ def mixed_blk(i, d, n, w, lp, goal):
 	cl = -1
 	while num_items(ITEM_CARROT) < v0 and num_items(ITEM_POWER) >= MIN_POWER_BEFORE_REFILL:
 		if num_items(ITEM_WOOD) < CARROT_SEED_WOOD_COST * 20 or num_items(ITEM_HAY) < CARROT_SEED_HAY_COST * 20:
-			if num_items(ITEM_CARROT) < cl:
+			cn = num_items(ITEM_CARROT)
+			if cn < cl:
 				return (0, True)
+			if STOP_MIXED_ON_CARROT_GOAL and cn - 48 > cl:
+				# keep the floor here too: a drone that starts in this branch must also see the stock
+				# fall when the others begin their pumpkins, or it farms on alone while they wait
+				cl = cn - 48
 			nh = num_items(ITEM_HAY) < CARROT_SEED_HAY_COST * 20
 			rx, ry = cells[0]
 			go_n(rx, ry, n)
@@ -2492,7 +2505,7 @@ def mixed_job(i, d, need, flags):
 				global MIXED_JOB_ALL_CARROT
 				global MIXED_JOB_HAS_WATER
 				global MIXED_JOB_WATER_FLAG
-				move(East)
+				pass
 				go_n(0, 0, 6)
 				wk = ((0, 1, North, ENTITY_TREE, 1), (1, 0, North, ENTITY_BUSH, 2), (0, 1, North, ENTITY_TREE, 3), (1, 0, East, ENTITY_BUSH, 4), (0, 1, South, ENTITY_TREE, 5), (1, 0, South, ENTITY_BUSH, 6), (0, 1, South, ENTITY_TREE, 7), (1, 0, East, ENTITY_BUSH, 8), (0, 1, North, ENTITY_TREE, 9), (1, 0, North, ENTITY_BUSH, 10), (0, 0, North, ENTITY_TREE, 11), (1, 0, East, ENTITY_BUSH, 12), (0, 1, South, ENTITY_TREE, 13), (1, 0, South, ENTITY_BUSH, 14), (0, 0, South, ENTITY_TREE, 15), (1, 0, East, ENTITY_BUSH, 16), (0, 1, North, ENTITY_TREE, 17), (1, 0, North, ENTITY_BUSH, 18), (0, 0, North, ENTITY_TREE, 19), (1, 0, East, ENTITY_BUSH, 20), (0, 0, South, ENTITY_TREE, 21), (1, 0, South, ENTITY_BUSH, 22), (0, 0, South, ENTITY_TREE, 23), (1, 0, East, ENTITY_BUSH, 24))
 				f1d = num_unlocked(Unlocks.Fertilizer) >= 1
@@ -2603,7 +2616,42 @@ def mixed_job(i, d, need, flags):
 						move(mv)
 					rem = wk
 				return 0
-	if n == 6 and ITEM_CARROT in goal:
+	if n != 6:
+		# Expand 4 is still short of wood or carrots after the 4x4 sunflower round: grow only the
+		# missing trees and carrots, well watered (trees on every other cell, so no two touch),
+		# and buy the moment a harvest makes it affordable
+		nc = (53 - num_items(ITEM_CARROT)) // 4
+		if nc < 0:
+			nc = 0
+		nt = (119 + 4 * nc - num_items(ITEM_WOOD)) // 20
+		for step in range(48):
+			e = get_entity_type()
+			if e == ENTITY_TREE or e == ENTITY_CARROT:
+				if can_harvest():
+					harvest()
+					if unlock(UNLOCK_EXPAND):
+						return 0
+			else:
+				c = None
+				if step % 2:
+					if nc > 0:
+						nc -= 1
+						c = ENTITY_CARROT
+				elif nt > 0:
+					nt -= 1
+					c = ENTITY_TREE
+				if c:
+					if e:
+						harvest()
+					plant(c)
+					for iter_idx in (0, 1, 2):
+						if get_water() < 0.75:
+							use_item(ITEM_WATER)
+			if step % 2:
+				move(East)
+			else:
+				move(North)
+	elif ITEM_CARROT in goal:
 		gc = goal[ITEM_CARROT]
 		while num_items(ITEM_CARROT) < gc:
 			if can_harvest():
@@ -7067,7 +7115,7 @@ def wsub_job(i, d, goal, b):
 								if loc_ws >= goal:
 									return 0
 								chk_g = True
-							plant(ENTITY_TREE)
+							pass
 						move(mv)
 						if gc:
 							e_ws_gtog(wst, gc)
@@ -8560,6 +8608,8 @@ def pk_pass(L, Lm1, wwg, seed, i, n, a, first, pdir_init, all_t2, start_at, gxy,
 		gy = FAST_MOVE_Y_STEPS[n]
 	t0 = get_time()
 	w_rep = 0.42
+	if n == 6:
+		w_rep = 0.25
 	if n >= 16:
 		if a <= 1:
 			ft = 2.8
@@ -8568,7 +8618,7 @@ def pk_pass(L, Lm1, wwg, seed, i, n, a, first, pdir_init, all_t2, start_at, gxy,
 	elif n == 12:
 		if L > 16:
 			ft = 3.0
-			w_rep = 0.25
+			w_rep = 0.0
 		else:
 			r = a
 			if r < 1:
@@ -11966,7 +12016,12 @@ def cactus_round(make_weird_harvest, total_rounds):
 	if farm_size == 12 and total_drones == 4:
 		was_recent_round = get_time() - LAST_CACTUS_12X12_TIME < 1.0
 		if num_unlocked(UNLOCK_CACTUS) == 2 and num_items(ITEM_PUMPKIN) >= 4 * CACTUS_12X12_TILE_COUNT * 4 and num_items(ITEM_WEIRD_SUBSTANCE) >= 60:
-			fan(b3_job12, 0, total_drones, total_drones, ((2, 1, 1, 1), was_recent_round, True))
+			weird_modes = (2, 1, 1, 1)
+			if num_unlocked(Unlocks.Mazes) >= 2:
+				# a second batch between Mazes 2 and Megafarm 3 (a round came up short, or the maze
+				# lacks a little weird substance): only the rounds still needed, not four again
+				weird_modes = weird_modes[:total_rounds]
+			fan(b3_job12, 0, total_drones, total_drones, (weird_modes, was_recent_round, True))
 		else:
 			fan(b3_job12, 0, total_drones, total_drones, ((0,), was_recent_round, False))
 		if get_entity_type() != ENTITY_CACTUS:
@@ -16514,457 +16569,447 @@ def play():
 				qb1 = loc_q + 1
 				qb12 = loc_q + 12
 				break
-	if not done:
-		if not p3f:
-			while True:
-				if ch == ca:
-					k += 1
-					sm2_k -= 1
-					room -= 1
-					low -= 1
-					low_hs -= 1
-					ax, ay = nxt
-					ca = l_idx[ax][ay]
-				d = 0
-				mk = None
-				lim = ca - ch
-				if lim < 0:
-					lim += S
-				if room < lim:
-					lim = room
-				if lim > l_st:
-					lim = l_st
-				for dj, c, wj, u1, u2, u3, q1, q2 in l_ed[ch]:
-					if dj <= lim:
-						if l_oc[c] < low:
-							if l_bd[c] != t:
-								if l_oc[u2] < low:
-									if l_oc[u1] < low:
-										if l_oc[u3] < low:
-											if l_oc[q1] < low:
-												if l_oc[q2] < low:
+	rs = 0
+	while True:
+		if not done:
+			if not p3f:
+				while True:
+					if ch == ca:
+						k += 1
+						sm2_k -= 1
+						room -= 1
+						low -= 1
+						low_hs -= 1
+						ax, ay = nxt
+						ca = l_idx[ax][ay]
+					d = 0
+					mk = None
+					lim = ca - ch
+					if lim < 0:
+						lim += S
+					if room < lim:
+						lim = room
+					if lim > l_st:
+						lim = l_st
+					for dj, c, wj, u1, u2, u3, q1, q2 in l_ed[ch]:
+						if dj <= lim:
+							if l_oc[c] < low:
+								if l_bd[c] != t:
+									if l_oc[u2] < low:
+										if l_oc[u1] < low:
+											if l_oc[u3] < low:
+												if l_oc[q1] < low:
+													if l_oc[q2] < low:
+														d = dj
+														way = wj
+														ch = c
+														break
+											else:
+												if l_oc[q1] < low:
 													d = dj
 													way = wj
 													ch = c
 													break
-										else:
-											if l_oc[q1] < low:
+										elif l_oc[u3] < low:
+											if l_oc[q2] < low:
 												d = dj
 												way = wj
 												ch = c
 												break
-									elif l_oc[u3] < low:
-										if l_oc[q2] < low:
-											d = dj
-											way = wj
-											ch = c
-											break
-									else:
-										r = a1(c, u2, low, -12)
+										else:
+											r = a1(c, u2, low, -12)
+											if r != None:
+												d = dj
+												way = wj
+												ch = c
+												mk = r
+												break
+											continue
+										r = sides(c, l_nb[c], low, -12)
 										if r != None:
 											d = dj
 											way = wj
 											ch = c
 											mk = r
 											break
-										continue
-									r = sides(c, l_nb[c], low, -12)
-									if r != None:
-										d = dj
-										way = wj
-										ch = c
-										mk = r
-										break
-								else:
-									if l_oc[u1] < low:
-										if l_oc[u3] < low:
-											r = sides2(c, u1, u3, low, -12)
-										else:
-											r = a1(c, u1, low, -12)
-									elif l_oc[u3] < low:
-										r = a1(c, u3, low, -12)
 									else:
-										r = sides(c, l_nb[c], low, -12)
-									if r != None:
-										d = dj
-										way = wj
-										ch = c
-										mk = r
-										break
-				if d:
-					m += 1
-					room += 1 - d
-				else:
-					m = 0
-					room = sm2_k
-					e, mk = free_step(ch, ax, ay, low, -14, t)
-					if e < 0:
-						done = True
-						break
-					way = l_dr[e]
-					ch = l_nb2[ch][e]
-				if not move(way):
-					done = True
-					break
-				t += 1
-				t_hs += 1
-				low += 1
-				low_hs += 1
-				hs_ap(ch)
-				l_oc[ch] = t
-				if mk:
-					for x in mk:
-						l_bd[x] = t
-				if ch == ca:
-					nxt = measure()
-					if not nxt:
-						done = True
-						break
-				if m >= k:
-					break
-				if qb1 >= low_hs:
-					if (qbc - ch) % 256 < qb12 - low_hs:
-						continue
-				lu = ch + 11
-				loc_cc = l_hs[low_hs - 1]
-				if not (ch <= loc_cc < lu):
-					loc_lim = lu + k
-					p3f = True
-					if loc_lim <= 256:
-						for loc_q in range(t_hs - 1, low_hs - 1, -1):
-							loc_lim -= 1
-							loc_cc = l_hs[loc_q]
-							if ch <= loc_cc < loc_lim:
-								p3f = False
-								qb = loc_q
-								break
-					else:
-						lim2 = loc_lim - 256
-						qs = t_hs - lim2
-						if qs < low_hs - 2:
-							qs = low_hs - 2
-						for loc_q in range(t_hs - 1, qs, -1):
-							lim2 -= 1
-							loc_cc = l_hs[loc_q]
-							if not (lim2 <= loc_cc < ch):
-								p3f = False
-								qb = loc_q
-								break
-						if p3f:
-							if qs >= low_hs - 1:
-								loc_lim = 256
-								for loc_q in range(qs, low_hs - 2, -1):
-									loc_lim -= 1
-									loc_cc = l_hs[loc_q]
-									if ch <= loc_cc < loc_lim:
-										p3f = False
-										qb = loc_q
-										break
-					if p3f:
-						break
-				else:
-					qb = low_hs - 1
-				qb1 = qb + 1
-				qb12 = qb + 12
-				qbc = loc_cc
-	tu = SNAKE_SHORTCUT_JUMP_TABLE
-	tu_d = SNAKE_SHORTCUT_DIR_TABLE
-	p4_oc = SNAKE_TILE_OCCUPIED_UNTIL
-	p4_nbd = SNAKE_NEIGHBOR_DIRS
-	nxm = SNAKE_NEXT_LOOP_DIR
-	c_idx = SNAKE_LOOP_INDEX_GRID
-	u = ch + 512
-	cur_u = u
-	z = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
-	z += z
-	while len(z) <= k:
-		z += z
-	ch_h = z[:k + 1]
-	ch_h[k] = cur_u
-	global SNAKE_TILE_OCCUPIED_UNTIL
-	if SNAKE_WRAP_256_TABLE[0]:
-		SNAKE_TILE_OCCUPIED_UNTIL = SNAKE_WRAP_256_TABLE[0].pop()
-		p4_oc = SNAKE_TILE_OCCUPIED_UNTIL
-	else:
-		for loc_q in range(256):
-			p4_oc[loc_q] = -1
-	p4_oc[ch] = k
-	ht_off = t - k
-	ht_hs = t_hs - k
-	if p3f:
-		qi = k - 1
-		for loc_q in range(t_hs - 1, ht_hs - 1, -1):
-			loc_cc = l_hs[loc_q]
-			p4_oc[loc_cc] = qi
-			if loc_cc < ch:
-				uj = 512 + loc_cc
-			else:
-				uj = 256 + loc_cc
-			if uj < cur_u:
-				cur_u = uj
-			else:
-				cur_u -= 1
-			ch_h[qi] = cur_u
-			qi -= 1
-		dip_exp = k + k + 6
-	else:
-		qi = k - 1
-		for loc_q in range(t_hs - 1, ht_hs - 1, -1):
-			loc_c = l_hs[loc_q]
-			p4_oc[loc_c] = qi
-			loc_d = (cur_u - loc_c) % 256
-			if loc_d == 0:
-				loc_d = 256
-			cur_u -= loc_d
-			ch_h[qi] = cur_u
-			qi -= 1
-		dip_exp = 0
-	ap = ch_h.append
-	global SNAKE_OCCUPIED_SYNC_INDEX
-	SNAKE_OCCUPIED_SYNC_INDEX = len(ch_h)
-	p4_di = ((ALL_DIRECTIONS[0], p4_nbd[0], SNAKE_TILE_X_LIST), (ALL_DIRECTIONS[1], p4_nbd[1], SNAKE_TILE_Y_LIST), (ALL_DIRECTIONS[2], p4_nbd[2], SNAKE_TILE_X_LIST), (ALL_DIRECTIONS[3], p4_nbd[3], SNAKE_TILE_Y_LIST))
-	dch = SNAKE_WRAP_256_TABLE[2]
-	dca = SNAKE_WRAP_256_TABLE[3]
-	if not done and k < SNAKE_BLOCK_MODE_MIN_LEN:
-		if ch == ca:
-			k += 1
-			loc_ax, loc_ay = nxt
-			ca = c_idx[loc_ax][loc_ay]
-		else:
-			loc_ax, loc_ay = SNAKE_TILE_COORDS_PAIR[ca]
-		while True:
-			n_ch = len(ch_h)
-			if u >= 2816:
-				u -= 2560
-				for loc_q in range(n_ch - k - 1, n_ch):
-					ch_h[loc_q] -= 2560
-			ub = u - ch
-			if ca < ch:
-				ca_m = ub + ca
-				ca_u = ca_m + 256
-			else:
-				ca_u = ub + ca
-				ca_m = ca_u - 256
-			tt = n_ch - k
-			tail = ch_h[tt]
-			if ca_m >= tail:
-				if u - tail >= 255:
-					break
-				if ca_m >= ch_h[tt + 3]:
-					found = dino_find_dip(ch, ca, ca_m, ub, tail, tt, n_ch, ch_h, k, dch, dca)
-					if found:
-						legs, rejoin_u, u_min = found
-						ti = n_ch
-						for loc_dd, nn in legs:
-							if nn:
-								ww, nb, ax_c = p4_di[loc_dd]
-								te = ti + nn
-								if ax_c[ch] != ax_c[ca]:
-									for tq in range(ti, te):
-										move(ww)
-										ch = nb[ch]
-										p4_oc[ch] = tq
-								else:
-									for tq in range(ti, te):
-										move(ww)
-										ch = nb[ch]
-										p4_oc[ch] = tq
-										if ch == ca:
-											nxt = measure()
-											if nxt:
-												loc_ax, loc_ay = nxt
-												ca = c_idx[loc_ax][loc_ay]
-												k += 1
+										if l_oc[u1] < low:
+											if l_oc[u3] < low:
+												r = sides2(c, u1, u3, low, -12)
 											else:
-												last = True
-												done = True
-												break
-									if done:
-										break
-								ti = te
-						if done:
-							break
-						dt = ti - n_ch
-						v0 = u_min - dt + 2
-						off = v0 - n_ch
-						if u >= v0:
-							bh = n_ch - 1
-							if ch_h[bh - 1] <= v0 - 2:
-								ch_h[bh] = v0 - 1
-							else:
-								bl = ti - k - 2
-								if bl < 0:
-									bl = 0
-								if ch_h[bl] <= bl + off:
-									while bl < bh:
-										bm = (bl + bh) // 2
-										if ch_h[bm] <= bm + off:
-											bl = bm + 1
+												r = a1(c, u1, low, -12)
+										elif l_oc[u3] < low:
+											r = a1(c, u3, low, -12)
 										else:
-											bh = bm
-								for ib in range(bl, n_ch):
-									ch_h[ib] = ib + off
-						ch_h += range(v0, u_min + 1)
-						ap(rejoin_u)
-						SNAKE_OCCUPIED_SYNC_INDEX = ti
-						u = rejoin_u
-						dip_exp = ti + k + 5
-						if k >= SNAKE_BLOCK_MODE_MIN_LEN:
+											r = sides(c, l_nb[c], low, -12)
+										if r != None:
+											d = dj
+											way = wj
+											ch = c
+											mk = r
+											break
+					if d:
+						m += 1
+						room += 1 - d
+					else:
+						m = 0
+						room = sm2_k
+						e, mk = free_step(ch, ax, ay, low, -14, t)
+						if e < 0:
+							done = True
 							break
-						continue
-					nd = n_ch < dip_exp
-					if nd:
-						e = tu_d[u]
+						way = l_dr[e]
+						ch = l_nb2[ch][e]
+					if not move(way):
+						done = True
+						break
+					t += 1
+					t_hs += 1
+					low += 1
+					low_hs += 1
+					hs_ap(ch)
+					l_oc[ch] = t
+					if mk:
+						for x in mk:
+							l_bd[x] = t
+					if ch == ca:
+						nxt = measure()
+						if not nxt:
+							done = True
+							break
+					if m >= k:
+						break
+					if qb1 >= low_hs:
+						if (qbc - ch) % 256 < qb12 - low_hs:
+							continue
+					lu = ch + 11
+					loc_cc = l_hs[low_hs - 1]
+					if not (ch <= loc_cc < lu):
+						loc_lim = lu + k
+						p3f = True
+						if loc_lim <= 256:
+							for loc_q in range(t_hs - 1, low_hs - 1, -1):
+								loc_lim -= 1
+								loc_cc = l_hs[loc_q]
+								if ch <= loc_cc < loc_lim:
+									p3f = False
+									qb = loc_q
+									break
+						else:
+							lim2 = loc_lim - 256
+							qs = t_hs - lim2
+							if qs < low_hs - 2:
+								qs = low_hs - 2
+							for loc_q in range(t_hs - 1, qs, -1):
+								lim2 -= 1
+								loc_cc = l_hs[loc_q]
+								if not (lim2 <= loc_cc < ch):
+									p3f = False
+									qb = loc_q
+									break
+							if p3f:
+								if qs >= low_hs - 1:
+									loc_lim = 256
+									for loc_q in range(qs, low_hs - 2, -1):
+										loc_lim -= 1
+										loc_cc = l_hs[loc_q]
+										if ch <= loc_cc < loc_lim:
+											p3f = False
+											qb = loc_q
+											break
+						if p3f:
+							break
 					else:
-						e = tu[u]
-					t15 = tt + 15
-					while ca_m >= ch_h[t15]:
-						t16 = t15 + 1
-						for tail in ch_h[tt:t16]:
-							nm, d_nx, k_u1, k_sd2, k_sw2m, d_sw2, k_st2, k_sd1, d_sw1, k_st1, k_g2, k_sw2u, e1, e2, e3 = e
-							if k_sd2 >= tail:
-								move(d_nx)
-								u = k_u1
-								e = e1
-							elif tail <= k_sw2m:
-								move(d_sw2)
-								u = k_st2
-								e = e2
-							elif k_sd1 < tail:
-								move(d_sw1)
-								u = k_st1
-								e = e3
-							else:
-								move(d_nx)
-								u = k_u1
-								e = e1
-							ap(u)
-						tt = t16
-						t15 += 16
-					if ca_m >= ch_h[tt + 7]:
-						t8 = tt + 8
-						for tail in ch_h[tt:t8]:
-							nm, d_nx, k_u1, k_sd2, k_sw2m, d_sw2, k_st2, k_sd1, d_sw1, k_st1, k_g2, k_sw2u, e1, e2, e3 = e
-							if k_sd2 >= tail:
-								move(d_nx)
-								u = k_u1
-								e = e1
-							elif tail <= k_sw2m:
-								move(d_sw2)
-								u = k_st2
-								e = e2
-							elif k_sd1 < tail:
-								move(d_sw1)
-								u = k_st1
-								e = e3
-							else:
-								move(d_nx)
-								u = k_u1
-								e = e1
-							ap(u)
-						tt = t8
-					if ca_m >= ch_h[tt + 3]:
-						t4 = tt + 4
-						for tail in ch_h[tt:t4]:
-							nm, d_nx, k_u1, k_sd2, k_sw2m, d_sw2, k_st2, k_sd1, d_sw1, k_st1, k_g2, k_sw2u, e1, e2, e3 = e
-							if k_sd2 >= tail:
-								move(d_nx)
-								u = k_u1
-								e = e1
-							elif tail <= k_sw2m:
-								move(d_sw2)
-								u = k_st2
-								e = e2
-							elif k_sd1 < tail:
-								move(d_sw1)
-								u = k_st1
-								e = e3
-							else:
-								move(d_nx)
-								u = k_u1
-								e = e1
-							ap(u)
-						tt = t4
-					tail = ch_h[tt]
+						qb = low_hs - 1
+					qb1 = qb + 1
+					qb12 = qb + 12
+					qbc = loc_cc
+		tu = SNAKE_SHORTCUT_JUMP_TABLE
+		tu_d = SNAKE_SHORTCUT_DIR_TABLE
+		p4_oc = SNAKE_TILE_OCCUPIED_UNTIL
+		p4_nbd = SNAKE_NEIGHBOR_DIRS
+		nxm = SNAKE_NEXT_LOOP_DIR
+		c_idx = SNAKE_LOOP_INDEX_GRID
+		u = ch + 512
+		cur_u = u
+		z = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+		z += z
+		while len(z) <= k:
+			z += z
+		ch_h = z[:k + 1]
+		ch_h[k] = cur_u
+		global SNAKE_TILE_OCCUPIED_UNTIL
+		if SNAKE_WRAP_256_TABLE[0]:
+			SNAKE_TILE_OCCUPIED_UNTIL = SNAKE_WRAP_256_TABLE[0].pop()
+			p4_oc = SNAKE_TILE_OCCUPIED_UNTIL
+		else:
+			for loc_q in range(256):
+				p4_oc[loc_q] = -1
+		p4_oc[ch] = k
+		ht_off = t - k
+		ht_hs = t_hs - k
+		if p3f:
+			qi = k - 1
+			for loc_q in range(t_hs - 1, ht_hs - 1, -1):
+				loc_cc = l_hs[loc_q]
+				p4_oc[loc_cc] = qi
+				if loc_cc < ch:
+					uj = 512 + loc_cc
 				else:
-					nd = n_ch < dip_exp
-					if nd:
-						e = tu_d[u]
-					else:
-						e = tu[u]
-				while ca_m >= tail:
-					nm, d_nx, k_u1, k_sd2, k_sw2m, d_sw2, k_st2, k_sd1, d_sw1, k_st1, k_g2, k_sw2u, e1, e2, e3 = e
-					if k_sd2 >= tail:
-						move(d_nx)
-						u = k_u1
-						e = e1
-					elif tail <= k_sw2m:
-						move(d_sw2)
-						u = k_st2
-						e = e2
-					elif k_sd1 < tail:
-						move(d_sw1)
-						u = k_st1
-						e = e3
-					else:
-						move(d_nx)
-						u = k_u1
-						e = e1
-					ap(u)
-					tt += 1
-					tail = ch_h[tt]
+					uj = 256 + loc_cc
+				if uj < cur_u:
+					cur_u = uj
+				else:
+					cur_u -= 1
+				ch_h[qi] = cur_u
+				qi -= 1
+			dip_exp = k + k + 6
+		else:
+			qi = k - 1
+			for loc_q in range(t_hs - 1, ht_hs - 1, -1):
+				loc_c = l_hs[loc_q]
+				p4_oc[loc_c] = qi
+				loc_d = (cur_u - loc_c) % 256
+				if loc_d == 0:
+					loc_d = 256
+				cur_u -= loc_d
+				ch_h[qi] = cur_u
+				qi -= 1
+			dip_exp = 0
+		ap = ch_h.append
+		global SNAKE_OCCUPIED_SYNC_INDEX
+		SNAKE_OCCUPIED_SYNC_INDEX = len(ch_h)
+		p4_di = ((ALL_DIRECTIONS[0], p4_nbd[0], SNAKE_TILE_X_LIST), (ALL_DIRECTIONS[1], p4_nbd[1], SNAKE_TILE_Y_LIST), (ALL_DIRECTIONS[2], p4_nbd[2], SNAKE_TILE_X_LIST), (ALL_DIRECTIONS[3], p4_nbd[3], SNAKE_TILE_Y_LIST))
+		dch = SNAKE_WRAP_256_TABLE[2]
+		dca = SNAKE_WRAP_256_TABLE[3]
+		if not done and k < SNAKE_BLOCK_MODE_MIN_LEN:
+			if ch == ca:
+				k += 1
+				loc_ax, loc_ay = nxt
+				ca = c_idx[loc_ax][loc_ay]
 			else:
-				nd = n_ch < dip_exp
-				if not nd:
-					e = tu[u]
-			if nd:
-				ca250 = ca_u - 250
-				if tail <= ca250:
-					ca1 = ca_u - 1
-					while u < ca1:
-						u += 1
-						move(nxm[u])
+				loc_ax, loc_ay = SNAKE_TILE_COORDS_PAIR[ca]
+			while True:
+				n_ch = len(ch_h)
+				if u >= 2816:
+					u -= 2560
+					for loc_q in range(n_ch - k - 1, n_ch):
+						ch_h[loc_q] -= 2560
+				ub = u - ch
+				if ca < ch:
+					ca_m = ub + ca
+					ca_u = ca_m + 256
+				else:
+					ca_u = ub + ca
+					ca_m = ca_u - 256
+				tt = n_ch - k
+				tail = ch_h[tt]
+				if ca_m >= tail:
+					if u - tail >= 255:
+						if not rs:
+							rs = 1
+							dino_sync_occ(tt - 1, n_ch, ch_h)
+							l_hs = [-1] + ch_h[tt:]
+							t = ht_off + n_ch - 1
+							tt -= 1
+							for q in range(256):
+								qi = p4_oc[q]
+								if qi >= tt:
+									l_hs[qi - tt] = q
+								p4_oc[q] = qi + ht_off
+							t_hs = k
+							low = t + 1 - k
+							low_hs = 1
+							hs_ap = l_hs.append
+							l_oc = p4_oc
+							m = 0
+							sm2_k = sm2 - k
+							room = sm2_k
+							p3f = False
+							qb1 = -1
+							ax = loc_ax
+							ay = loc_ay
+						break
+					if ca_m >= ch_h[tt + 3]:
+						found = dino_find_dip(ch, ca, ca_m, ub, tail, tt, n_ch, ch_h, k, dch, dca)
+						if found:
+							legs, rejoin_u, u_min = found
+							ti = n_ch
+							for loc_dd, nn in legs:
+								if nn:
+									ww, nb, ax_c = p4_di[loc_dd]
+									te = ti + nn
+									if ax_c[ch] != ax_c[ca]:
+										for tq in range(ti, te):
+											move(ww)
+											ch = nb[ch]
+											p4_oc[ch] = tq
+									else:
+										for tq in range(ti, te):
+											move(ww)
+											ch = nb[ch]
+											p4_oc[ch] = tq
+											if ch == ca:
+												nxt = measure()
+												if nxt:
+													loc_ax, loc_ay = nxt
+													ca = c_idx[loc_ax][loc_ay]
+													k += 1
+												else:
+													last = True
+													done = True
+													break
+										if done:
+											break
+									ti = te
+							if done:
+								break
+							dt = ti - n_ch
+							v0 = u_min - dt + 2
+							off = v0 - n_ch
+							if u >= v0:
+								bh = n_ch - 1
+								if ch_h[bh - 1] <= v0 - 2:
+									ch_h[bh] = v0 - 1
+								else:
+									bl = ti - k - 2
+									if bl < 0:
+										bl = 0
+									if ch_h[bl] <= bl + off:
+										while bl < bh:
+											bm = (bl + bh) // 2
+											if ch_h[bm] <= bm + off:
+												bl = bm + 1
+											else:
+												bh = bm
+									for ib in range(bl, n_ch):
+										ch_h[ib] = ib + off
+							ch_h += range(v0, u_min + 1)
+							ap(rejoin_u)
+							SNAKE_OCCUPIED_SYNC_INDEX = ti
+							u = rejoin_u
+							dip_exp = ti + k + 5
+							if k >= SNAKE_BLOCK_MODE_MIN_LEN:
+								break
+							continue
+						nd = n_ch < dip_exp
+						if nd:
+							e = tu_d[u]
+						else:
+							e = tu[u]
+						t15 = tt + 15
+						while ca_m >= ch_h[t15]:
+							t16 = t15 + 1
+							for tail in ch_h[tt:t16]:
+								nm, d_nx, k_u1, k_sd2, k_sw2m, d_sw2, k_st2, k_sd1, d_sw1, k_st1, k_g2, k_sw2u, e1, e2, e3 = e
+								if k_sd2 >= tail:
+									move(d_nx)
+									u = k_u1
+									e = e1
+								elif tail <= k_sw2m:
+									move(d_sw2)
+									u = k_st2
+									e = e2
+								elif k_sd1 < tail:
+									move(d_sw1)
+									u = k_st1
+									e = e3
+								else:
+									move(d_nx)
+									u = k_u1
+									e = e1
+								ap(u)
+							tt = t16
+							t15 += 16
+						if ca_m >= ch_h[tt + 7]:
+							t8 = tt + 8
+							for tail in ch_h[tt:t8]:
+								nm, d_nx, k_u1, k_sd2, k_sw2m, d_sw2, k_st2, k_sd1, d_sw1, k_st1, k_g2, k_sw2u, e1, e2, e3 = e
+								if k_sd2 >= tail:
+									move(d_nx)
+									u = k_u1
+									e = e1
+								elif tail <= k_sw2m:
+									move(d_sw2)
+									u = k_st2
+									e = e2
+								elif k_sd1 < tail:
+									move(d_sw1)
+									u = k_st1
+									e = e3
+								else:
+									move(d_nx)
+									u = k_u1
+									e = e1
+								ap(u)
+							tt = t8
+						if ca_m >= ch_h[tt + 3]:
+							t4 = tt + 4
+							for tail in ch_h[tt:t4]:
+								nm, d_nx, k_u1, k_sd2, k_sw2m, d_sw2, k_st2, k_sd1, d_sw1, k_st1, k_g2, k_sw2u, e1, e2, e3 = e
+								if k_sd2 >= tail:
+									move(d_nx)
+									u = k_u1
+									e = e1
+								elif tail <= k_sw2m:
+									move(d_sw2)
+									u = k_st2
+									e = e2
+								elif k_sd1 < tail:
+									move(d_sw1)
+									u = k_st1
+									e = e3
+								else:
+									move(d_nx)
+									u = k_u1
+									e = e1
+								ap(u)
+							tt = t4
+						tail = ch_h[tt]
+					else:
+						nd = n_ch < dip_exp
+						if nd:
+							e = tu_d[u]
+						else:
+							e = tu[u]
+					while ca_m >= tail:
+						nm, d_nx, k_u1, k_sd2, k_sw2m, d_sw2, k_st2, k_sd1, d_sw1, k_st1, k_g2, k_sw2u, e1, e2, e3 = e
+						if k_sd2 >= tail:
+							move(d_nx)
+							u = k_u1
+							e = e1
+						elif tail <= k_sw2m:
+							move(d_sw2)
+							u = k_st2
+							e = e2
+						elif k_sd1 < tail:
+							move(d_sw1)
+							u = k_st1
+							e = e3
+						else:
+							move(d_nx)
+							u = k_u1
+							e = e1
 						ap(u)
 						tt += 1
 						tail = ch_h[tt]
-						if tail > ca250:
-							break
-				e = tu[u]
-			nm, d_nx, k_u1, k_sd2, k_sw2m, d_sw2, k_st2, k_sd1, d_sw1, k_st1, k_g2, k_sw2u, e1, e2, e3 = e
-			if k_st2 > ca_u:
-				if ca_u < k_g2:
-					for q in range(k_u1, ca_u + 1):
-						move(nxm[q])
-						ap(q)
-					u = ca_u
-					ch = ca
-					nxt = measure()
-					if not nxt:
-						done = True
-						break
-					if k >= SNAKE_BLOCK_MODE_MIN_LEN:
-						break
-					k += 1
-					loc_ax, loc_ay = nxt
-					ca = c_idx[loc_ax][loc_ay]
-					continue
-				move(d_nx)
-				u = k_u1
-				e = e1
-			elif ca_u < k_sw2u:
-				move(d_sw2)
-				u = k_st2
-				e = e2
-			elif k_st1 <= ca_u:
-				move(d_sw1)
-				u = k_st1
-				e = e3
-			else:
-				move(d_nx)
-				u = k_u1
-				e = e1
-			ap(u)
-			while u < ca_u:
+				else:
+					nd = n_ch < dip_exp
+					if not nd:
+						e = tu[u]
+				if nd:
+					ca250 = ca_u - 250
+					if tail <= ca250:
+						ca1 = ca_u - 1
+						while u < ca1:
+							u += 1
+							move(nxm[u])
+							ap(u)
+							tt += 1
+							tail = ch_h[tt]
+							if tail > ca250:
+								break
+					e = tu[u]
 				nm, d_nx, k_u1, k_sd2, k_sw2m, d_sw2, k_st2, k_sd1, d_sw1, k_st1, k_g2, k_sw2u, e1, e2, e3 = e
 				if k_st2 > ca_u:
 					if ca_u < k_g2:
@@ -16972,7 +17017,17 @@ def play():
 							move(nxm[q])
 							ap(q)
 						u = ca_u
-						break
+						ch = ca
+						nxt = measure()
+						if not nxt:
+							done = True
+							break
+						if k >= SNAKE_BLOCK_MODE_MIN_LEN:
+							break
+						k += 1
+						loc_ax, loc_ay = nxt
+						ca = c_idx[loc_ax][loc_ay]
+						continue
 					move(d_nx)
 					u = k_u1
 					e = e1
@@ -16989,16 +17044,44 @@ def play():
 					u = k_u1
 					e = e1
 				ap(u)
-			ch = ca
-			nxt = measure()
-			if not nxt:
-				done = True
-				break
-			if k >= SNAKE_BLOCK_MODE_MIN_LEN:
-				break
-			k += 1
-			loc_ax, loc_ay = nxt
-			ca = c_idx[loc_ax][loc_ay]
+				while u < ca_u:
+					nm, d_nx, k_u1, k_sd2, k_sw2m, d_sw2, k_st2, k_sd1, d_sw1, k_st1, k_g2, k_sw2u, e1, e2, e3 = e
+					if k_st2 > ca_u:
+						if ca_u < k_g2:
+							for q in range(k_u1, ca_u + 1):
+								move(nxm[q])
+								ap(q)
+							u = ca_u
+							break
+						move(d_nx)
+						u = k_u1
+						e = e1
+					elif ca_u < k_sw2u:
+						move(d_sw2)
+						u = k_st2
+						e = e2
+					elif k_st1 <= ca_u:
+						move(d_sw1)
+						u = k_st1
+						e = e3
+					else:
+						move(d_nx)
+						u = k_u1
+						e = e1
+					ap(u)
+				ch = ca
+				nxt = measure()
+				if not nxt:
+					done = True
+					break
+				if k >= SNAKE_BLOCK_MODE_MIN_LEN:
+					break
+				k += 1
+				loc_ax, loc_ay = nxt
+				ca = c_idx[loc_ax][loc_ay]
+		if rs != 1:
+			break
+		rs = 2
 	t = ht_off + len(ch_h) - 1
 	if not done:
 		m6_get_4x8()
