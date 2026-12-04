@@ -88,6 +88,15 @@ STOCK_PRICE='water=0.24,carrot=0.015' cargo +nightly -Zscript <skill folder>/tfw
 
 Prices are first-order only (that variant, 6 carrots left at Megafarm 1 instead of 74, is +4.7 s on whole runs, not +0.67), so this sorts candidates; whole runs decide. `mutsearch.py run` under `STOCK_PRICE` stores the adjusted delta and `top` ranks by it. run_reset prices on f744274 (whole-run seconds, 256 crn seeds): at Megafarm 1 water 0.20-0.24/tank (+10 tanks -2.41 +/-0.30, +20 -4.08 +/-0.28), carrots 0.015 each (+100 -1.48, +300 -4.75), weird substance 0.003, wood and hay 0 (+/-100, +300: within +/-0.45); +10 water tanks at Watering 2 -4.30 +/-0.40, anywhere from Sunflowers to Megafarm 1 -2.41, at Watering 4 -1.96, Speed 5 -1.66, Megafarm 2 -1.85, Polyculture -1.49; +300 carrots at Speed 5 -4.73, Megafarm 2 -1.36, Polyculture -0.03.
 
+## A run that never ends (HANG_BOARD, EVT_TRACE)
+
+A leaderboard run that has not ended after `TFWR_MAX_RUN_S` (default 7200) game seconds is reported FAILED with each drone's source line and call stack. Two more views for finding out why:
+
+- `HANG_BOARD=1` appends the field at that moment to the report (top row = highest y; two letters of the entity, upper case when grown, `..` empty; `g`/`s` ground).
+- `EVT_TRACE=t0:t1` prints one stderr line per harvest / plant / use_item / swap / unlock of every drone in that window of game seconds: `EVT <time> d<drone> (x,y) <action> L<source line> cactus=<stock> weird=<stock>` (stock before the action). Run the failing seed alone with `TFWR_RUN_CACHE=0 TFWR_MAX_RUN_S=<a little past the stall>`.
+
+Found with them (2026-12-04): run_reset's rare cactus hang. `b3_job16` entered from the pumpkin hand-over (`cl0`) in weird-substance mode with 2-6 rounds (`wd and not w_fast and R > 1`, i.e. under 60,000 weird substance at Mazes 3 with a small cactus need) walked `b3_do_wc16` and then started round 2 with nine drones away from their home cells: the sorters waited forever on cells nobody planted. Seen on 3 of ~12,000 variant runs, never on the committed script's ~12,000, but the path is the same code.
+
 ## Per-seed variance (which stretch makes slow seeds slow)
 
 `UNLOCK_TSV=<out.tsv>` with `--audit` writes every run's unlock times; `unlock_var.py` (next to this file) prints, per unlock stretch, mean, sd, its share of the run-time variance and how much longer it is in the slowest quarter of seeds:

@@ -15628,6 +15628,27 @@ impl Sim {
             return Ok(OPERATION_OPS);
         }
         let se = st.borrow().current_side_effect.clone();
+        // EVT_TRACE=t0:t1 (game seconds): one stderr line per harvest / plant / use_item / swap /
+        // unlock of any drone in that window: time, drone, cell, action, source line, cactus and
+        // weird_substance stock before the action
+        if let Some((t0, t1)) = evt_trace() {
+            let t = dur_seconds(self.current_time);
+            if t >= t0 && t <= t1 {
+                let what = match &se {
+                    SE::Harvest => Some("harvest".to_string()),
+                    SE::Plant(n) => Some(format!("plant {}", n)),
+                    SE::UseItem(n, k) => Some(format!("use {} x{}", n, k)),
+                    SE::Swap(d) => Some(format!("swap {}", d)),
+                    SE::Unlock(n) => Some(format!("unlock {}", n)),
+                    _ => None,
+                };
+                if let Some(w) = what {
+                    let (x, y) = self.drones.get(drone_id).and_then(|d| d.as_ref()).map(|d| (d.x, d.y)).unwrap_or((-1, -1));
+                    let ln = { let b = st.borrow(); match unsafe { b.current_executing_node.as_ref() } { Some(n) => n.file.line_of(n.word_start), None => 0 } };
+                    eprintln!("EVT {:.4} d{} ({},{}) {} L{} cactus={} weird={}", t, drone_id, x, y, w, ln, self.items[item_id("cactus")], self.items[item_id("weird_substance")]);
+                }
+            }
+        }
         let tr_mv = tr_on() && matches!(se, SE::Move(_));
         let rf_k: usize = if rf_on() && drone_id == 0 {
             match &se {
@@ -17320,6 +17341,27 @@ impl Sim {
                 format!("drones {}", ids.iter().map(|i| i.to_string()).collect::<Vec<_>>().join(","))
             };
             out.push_str(&format!("\n      {}: {}", who, line))
+        }
+        // HANG_BOARD=1: the field at the moment the run was given up (top row = highest y;
+        // two letters of the entity name, upper case when grown, `..` empty; then g/s ground)
+        if std::env::var("HANG_BOARD").is_ok() {
+            out.push_str(&format!("\n      board {}x{} at {:.1}s:", self.wx, self.wy, dur_seconds(self.current_time)));
+            for y in (0..self.wy).rev() {
+                out.push_str(&format!("\n      y={:<2} ", y));
+                for x in 0..self.wx {
+                    let c = &self.cells[self.idx(x, y)];
+                    let g = if c.ground == "Soil" || c.ground == "soil" { 's' } else { 'g' };
+                    match &c.entity {
+                        Some(e) => {
+                            let b = e.borrow();
+                            let n: String = b.so.name.chars().take(2).collect();
+                            let n = if b.is_grown { n.to_uppercase() } else { n.to_lowercase() };
+                            out.push_str(&format!("{}{} ", n, g));
+                        }
+                        None => out.push_str(&format!("..{} ", g)),
+                    }
+                }
+            }
         }
         out
     }
@@ -23499,6 +23541,16 @@ fn drone_tl_t(di: usize, t: Option<f64>) -> f64 {
         if c.0.len() <= di { c.0.resize(di + 1, 0.0); }
         if let Some(v) = t { c.0[di] = v; }
         c.0[di]
+    })
+}
+fn evt_trace() -> Option<(f64, f64)> {
+    static ON: std::sync::OnceLock<Option<(f64, f64)>> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        let v = std::env::var("EVT_TRACE").ok()?;
+        let mut it = v.split(':');
+        let a = it.next()?.parse().ok()?;
+        let b = it.next().and_then(|x| x.parse().ok()).unwrap_or(f64::INFINITY);
+        Some((a, b))
     })
 }
 fn route_trace_on() -> bool {
