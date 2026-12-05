@@ -17819,7 +17819,7 @@ def farm(target_item, target_amount):
 				global SUNFLOWER_POWER_TARGET
 				global SUNFLOWER_CHAIN_MAZE_DATA
 				if num_unlocked(Unlocks.Mazes) >= 4:
-					SUNFLOWER_POWER_TARGET = power_needed * 0.7
+					SUNFLOWER_POWER_TARGET = power_needed * 0.6
 					if not MAZE_MIDRUN_BUY_GOLD:
 						SUNFLOWER_CHAIN_MAZE_DATA = mz_prep(target_amount)
 				elif goal_or_size == 12 and max_drones() == 4:
