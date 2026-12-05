@@ -14243,7 +14243,7 @@ def cyc_tables(a, b):
 			if ryo:
 				dry = dre[ry]
 				ihr = dry[x]
-			ach((x, y, 0, ry, ryo, 2, 0, 0, 7, ihr, nb2[loc_i], loc_i + 8, dhy, dry))
+			ach((x, y, 0, ry, ryo, 2, 0, 0, 7, ihr, nb2[loc_i], loc_i + 8, dhy, dry, (184, 1000000)[loc_i >= 72]))
 			aca((x, y, 0, 8 * y, y > 0))
 		else:
 			ry = y - 1
@@ -14253,7 +14253,7 @@ def cyc_tables(a, b):
 			if ryo:
 				dry = dre[ry]
 				ihr = dry[x]
-			ach((x, y, 1, ry, ryo, 0, 2, 8, 15, ihr, nb2[loc_i], loc_i + 8, dhy, dry))
+			ach((x, y, 1, ry, ryo, 0, 2, 8, 15, ihr, nb2[loc_i], loc_i + 8, dhy, dry, (56, 1000000)[loc_i >= 200]))
 			aca((x, y, 1, 248 - 8 * y, y < 15))
 	return [u_tab, nx_m, None, None, ed, u_tab_d, [[o, o2], [s, loc_b], dch, dca]]
 def get_tables():
@@ -16062,11 +16062,7 @@ def dino_dip_t(ch, ca_m, tail1, tt, n_ch, ch_h, k, ub, umin, ry, d0, n0, d1, n1,
 	if reju - 252 > ch_h[tta]:
 		return None
 	uns = SNAKE_OCCUPIED_SYNC_INDEX < n_ch
-	if uns:
-		nk = ch_h[-2] % 256
-	else:
-		nk = -1
-	if nbch[d0] != nk:
+	if can_move(ALL_DIRECTIONS[d0]):
 		if uns:
 			dino_sync_occ(tt, n_ch, ch_h)
 			uns = False
@@ -16092,21 +16088,19 @@ def dino_dip_t(ch, ca_m, tail1, tt, n_ch, ch_h, k, ub, umin, ry, d0, n0, d1, n1,
 							fd = e0
 							if not n1:
 								fd = e1
-							if nbch[fd] != nk:
+							if can_move(ALL_DIRECTIONS[fd]):
 								if uns:
 									dino_sync_occ(tt, n_ch, ch_h)
 								if dino_geo_l(ch, e0, n1, e1, n0, e2, e3, st, tt):
 									return (((e0, n1), (e1, n0), (e2, 1), (e3, st)), reju_x, umin_x)
 	return None
 def dino_find_dip(ch, ca, ca_m, ub, tail, tt, n_ch, ch_h, k, dch, dca):
-	hx, hy, chh, ry, ry_ok, vdir, rdir, xlo, xhi, ihr, nbch, ch8, dhy, dry = dch[ch]
+	hx, hy, chh, ry, ry_ok, vdir, rdir, xlo, xhi, ihr, nbch, ch8, dhy, dry, cmin = dch[ch]
 	ax, ay, cah, uo, ay2_ok = dca[ca]
 	if chh != cah:
+		if ca < cmin:
+			return None
 		if not chh:
-			if ch >= 72:
-				return None
-			if ca < 184:
-				return None
 			n0 = ax - hx
 			d0 = 1
 			d1 = 0
@@ -16130,10 +16124,6 @@ def dino_find_dip(ch, ca, ca_m, ub, tail, tt, n_ch, ch_h, k, dch, dca):
 			if umin <= tail1:
 				return None
 			return dino_dip_t(ch, ca_m, tail1, tt, n_ch, ch_h, k, ub, umin, ry, d0, n0, d1, n1, ld, ln, 3, ax - 7, SNAKE_LOOP_INDEX_GRID[7], ay, 0, 1, 0, 3, True, nbch)
-		if ch >= 200:
-			return None
-		if ca < 56:
-			return None
 		n0 = hx - ax
 		d0 = 3
 		d1 = 2
@@ -16184,20 +16174,12 @@ def dino_find_dip(ch, ca, ca_m, ub, tail, tt, n_ch, ch_h, k, dch, dca):
 	if h_ck0 > ca_m:
 		return None
 	uns = SNAKE_OCCUPIED_SYNC_INDEX < n_ch
-	if uns:
-		nk = ch_h[-2] % 256
-		vd_ok = nbch[vdir] != nk
-	else:
-		nk = -1
-		oc_l = SNAKE_TILE_OCCUPIED_UNTIL
-		vd_ok = oc_l[nbch[vdir]] < tt
+	dirs = ALL_DIRECTIONS
+	vd_ok = can_move(dirs[vdir])
 	tn_u = uo - k + 253
 	ub252 = ub - 252
 	if adx:
-		if uns:
-			hd_ok = nbch[hd] != nk
-		else:
-			hd_ok = oc_l[nbch[hd]] < tt
+		hd_ok = can_move(dirs[hd])
 		f1 = False
 		adxm = adx - 1
 		h1_ok = hd_ok
@@ -16260,11 +16242,7 @@ def dino_find_dip(ch, ca, ca_m, ub, tail, tt, n_ch, ch_h, k, dch, dca):
 							if dino_geo_l(ch, hd, adx, vdir, ady, ld2, rdir, ady + 1, tt):
 								return (((hd, adx), (vdir, ady), (ld2, 1), (rdir, ady + 1)), ub + ix3, umin)
 				c1 = nbch[rdir]
-				if uns:
-					rd_ok = c1 != nk
-				else:
-					rd_ok = SNAKE_TILE_OCCUPIED_UNTIL[c1] < tt
-				if rd_ok:
+				if can_move(dirs[rdir]):
 					ck3 = ck0 + 3
 					if ck3 < n_ch:
 						if ch_h[ck3] <= ca_m:
@@ -16364,7 +16342,7 @@ def dino_find_dip(ch, ca, ca_m, ub, tail, tt, n_ch, ch_h, k, dch, dca):
 								n3 = xo - ax
 								n5 = xr - ax
 							if loc_n1:
-								if nbch[loc_d1] == nk:
+								if not can_move(dirs[loc_d1]):
 									continue
 							elif not vd_ok:
 								continue
@@ -17081,75 +17059,45 @@ def play():
 				if nd:
 					ca250 = ca_u - 250
 					if tail <= ca250:
-						ca1 = ca_u - 1
-						while u < ca1:
-							u += 1
-							move(nxm[u])
-							ap(u)
-							tt += 1
-							tail = ch_h[tt]
-							if tail > ca250:
-								break
-					e = tu[u]
-				nm, d_nx, k_u1, k_sd2, k_sw2m, d_sw2, k_st2, k_sd1, d_sw1, k_st1, k_g2, k_sw2u, e1, e2, e3 = e
-				if k_st2 > ca_u:
-					if ca_u < k_g2:
-						for q in range(k_u1, ca_u + 1):
+						q = u
+						for q in range(u + 1, ca_u):
 							move(nxm[q])
 							ap(q)
-						u = ca_u
-						ch = ca
-						nxt = measure()
-						if not nxt:
-							done = True
-							break
-						if k >= SNAKE_BLOCK_MODE_MIN_LEN:
-							break
-						k += 1
-						loc_ax, loc_ay = nxt
-						ca = c_idx[loc_ax][loc_ay]
-						continue
-					move(d_nx)
-					u = k_u1
-					e = e1
-				elif ca_u < k_sw2u:
-					move(d_sw2)
-					u = k_st2
-					e = e2
-				elif k_st1 <= ca_u:
-					move(d_sw1)
-					u = k_st1
-					e = e3
-				else:
-					move(d_nx)
-					u = k_u1
-					e = e1
-				ap(u)
-				while u < ca_u:
+							tt += 1
+							if ch_h[tt] > ca250:
+								break
+						u = q
+					e = tu[u]
+				for _ in range(1024):
 					nm, d_nx, k_u1, k_sd2, k_sw2m, d_sw2, k_st2, k_sd1, d_sw1, k_st1, k_g2, k_sw2u, e1, e2, e3 = e
 					if k_st2 > ca_u:
 						if ca_u < k_g2:
 							for q in range(k_u1, ca_u + 1):
 								move(nxm[q])
 								ap(q)
-							u = ca_u
 							break
 						move(d_nx)
-						u = k_u1
+						ap(k_u1)
 						e = e1
-					elif ca_u < k_sw2u:
+						nm, d_nx, k_u1, k_sd2, k_sw2m, d_sw2, k_st2, k_sd1, d_sw1, k_st1, k_g2, k_sw2u, e1, e2, e3 = e
+						while k_st2 > ca_u:
+							move(d_nx)
+							ap(k_u1)
+							e = e1
+							nm, d_nx, k_u1, k_sd2, k_sw2m, d_sw2, k_st2, k_sd1, d_sw1, k_st1, k_g2, k_sw2u, e1, e2, e3 = e
+					if ca_u < k_sw2u:
 						move(d_sw2)
-						u = k_st2
+						ap(k_st2)
 						e = e2
 					elif k_st1 <= ca_u:
 						move(d_sw1)
-						u = k_st1
+						ap(k_st1)
 						e = e3
 					else:
 						move(d_nx)
-						u = k_u1
+						ap(k_u1)
 						e = e1
-					ap(u)
+				u = ca_u
 				ch = ca
 				nxt = measure()
 				if not nxt:
