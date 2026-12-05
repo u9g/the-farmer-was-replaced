@@ -18194,8 +18194,51 @@ struct SegAgg {
     idle_at: HashMap<String, (f64, f64)>,
 }
 
+/// PROF_FOLDED=path (with --profile): game seconds by stretch and call stack, averaged over the
+/// runs, as folded stacks ("NN Unlock;fn;fn;line N;category seconds", one line each) for a
+/// flamegraph: `path` holds the main drone (the run's time), `path.all` every drone
+/// (drone-seconds). A stretch is named by the unlock that ends it and numbered in run order.
+fn prof_folded(outs: &[&ProfOut]) {
+    let Ok(path) = std::env::var("PROF_FOLDED") else { return };
+    let n = outs.len().max(1) as f64;
+    let mut main_m: HashMap<String, f64> = HashMap::new();
+    let mut all_m: HashMap<String, f64> = HashMap::new();
+    for o in outs {
+        let mut labels: Vec<String> = Vec::new();
+        let mut seen: HashMap<String, usize> = HashMap::new();
+        for (i, s) in o.segs.iter().enumerate() {
+            let k = seen.entry(s.label.clone()).or_insert(0);
+            *k += 1;
+            let l = if *k > 1 { format!("{} #{}", s.label, k) } else { s.label.clone() };
+            labels.push(format!("{:02} {}", i + 1, l));
+        }
+        for ((seg, stack, line, cat, main), dt) in &o.acc {
+            let st = &o.stacks[*stack as usize];
+            let mut k = labels.get(*seg as usize).cloned().unwrap_or_else(|| format!("{:02} end", *seg as usize + 1));
+            for &f in st.iter() {
+                k.push(';');
+                k.push_str(&o.fn_names[f as usize].replace(';', ":"));
+            }
+            k.push_str(&format!(";line {};{}", o.line_names[*line as usize].1, PCAT_NAMES[*cat as usize]));
+            *all_m.entry(k.clone()).or_insert(0.0) += dt / n;
+            if *main {
+                *main_m.entry(k).or_insert(0.0) += dt / n;
+            }
+        }
+    }
+    for (p, m) in [(path.clone(), &main_m), (format!("{}.all", path), &all_m)] {
+        let mut v: Vec<_> = m.iter().filter(|(_, x)| **x > 0.0).collect();
+        v.sort_by(|a, b| a.0.cmp(b.0));
+        let body: String = v.iter().map(|(k, x)| format!("{} {:.6}\n", k, x)).collect();
+        if let Err(e) = std::fs::write(&p, body) {
+            eprintln!("PROF_FOLDED: cannot write {}: {}", p, e);
+        }
+    }
+}
+
 /// --profile's report, averaged over the runs given
 fn prof_report(script: &std::path::Path, outs: &[&ProfOut]) {
+    prof_folded(outs);
     let n = outs.len().max(1) as f64;
     let mut main_cat = [0f64; NPC];
     let mut all_cat = [0f64; NPC];
