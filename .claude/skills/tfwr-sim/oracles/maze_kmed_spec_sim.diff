@@ -1,0 +1,123 @@
+--- tfwr_sim.rs
++++ tfwr_sim.rs
+@@ -17806,31 +17806,6 @@
+                 prof.nopower.push(0.0);
+                 let t_prev = prof.segs.last().map_or(0.0, |s| s.t);
+                 let (bn, ready) = prof_bottleneck(&prof.inv, t_prev, &cost);
+-                // READY_DIAG=1: per cost item of each buy, when its stock last reached the cost
+-                // (RDY label t_buy item cost ready_item stock_at_buy t_prev)
+-                if std::env::var("READY_DIAG").ok().as_deref() == Some("1") {
+-                    let lab = format!("{} {}", name, lv);
+-                    // stock trace of the stretch (hay wood carrot pumpkin), one point per >= 0.5 s
+-                    let (ih, iw, ic, ip) = (item_id("hay"), item_id("wood"), item_id("carrot"), item_id("pumpkin"));
+-                    let mut tr = String::new();
+-                    let mut last = -1.0f64;
+-                    for s in prof.inv.iter() {
+-                        if s.0 - last >= 0.5 {
+-                            last = s.0;
+-                            tr.push_str(&format!(" {:.1},{},{},{},{}", s.0, s.1[ih], s.1[iw], s.1[ic], s.1[ip]));
+-                        }
+-                    }
+-                    eprintln!("STK\t{}\t{:.3}\t{}\t{}", lab, t, self.max_drones(), tr);
+-                    for i in 0..cost.len() {
+-                        if cost[i] <= 0.0 { continue; }
+-                        let mut r = t_prev;
+-                        for s in prof.inv.iter().rev() {
+-                            if s.1[i] < cost[i] { break; }
+-                            r = s.0;
+-                        }
+-                        eprintln!("RDY\t{}\t{:.3}\t{}\t{}\t{:.3}\t{}\t{:.3}", lab, t, ITEM_NAMES[i], cost[i], r.max(t_prev), prof.inv.last().map_or(0.0, |s| s.1[i]), t_prev);
+-                    }
+-                }
+                 let multi = unlock_so(name).map_or(false, |s| s.max_level > 1);
+                 let label = if multi { format!("{} {}", to_upper_snake(name), lv) } else { to_upper_snake(name) };
+                 let drones = prof.cap_n;
+@@ -19504,7 +19479,7 @@
+         dist
+     }
+ 
+-    fn audit_kmed(&self, corner: (i32, i32), size: i32, prev: (i32, i32), homes: &Vec<usize>) -> Option<(usize, f64, f64, f64, f64)> {
++    fn audit_kmed(&self, corner: (i32, i32), size: i32, prev: (i32, i32), homes: &Vec<usize>, modes: &Vec<usize>, goal: (i32, i32)) -> Option<(usize, f64, f64, f64, f64)> {
+         let n = (size * size) as usize;
+         let mut dm = vec![0i32; n * n];
+         for s in 0..n {
+@@ -19574,6 +19549,43 @@
+         res[pass] = bc;
+         }
+         let eh = if homes.len() == k { cost(homes) } else { ec };
++        // SPEC: each non-server drone may move <= R steps (true-wall distance) from its current cell
++        if std::env::var("MAZE_KMED_R").is_ok() && fixed.is_some() && modes.len() == k {
++            let fi = fixed.unwrap();
++            // local search over non-server drones within radius rr of their current cell, server at `sp`
++            let ls = |sp: usize, rr: i32| -> Vec<usize> {
++                let mut best = pos.clone();
++                best[fi] = sp;
++                let mut bc = cost(&best);
++                loop {
++                    let mut imp = false;
++                    for i in 0..k {
++                        if i == fi { continue; }
++                        for cand in 0..n {
++                            let old = best[i];
++                            if cand == old || dm[pos[i] * n + cand] > rr { continue; }
++                            best[i] = cand;
++                            let c = cost(&best);
++                            if c < bc - 1e-9 { bc = c; imp = true; } else { best[i] = old; }
++                        }
++                    }
++                    if !imp { break; }
++                }
++                best
++            };
++            let shome = modes[fi];
++            let mut outs = String::new();
++            for rr in [1i32, 2, 3, 5, 99] {
++                let spec = ls(pi, rr);
++                let mut stat = ls(shome, rr);
++                stat[fi] = pi;
++                let gi = ((goal.0 - corner.0) + (goal.1 - corner.1) * size) as usize;
++                let nd = |p: &Vec<usize>| -> i32 { let mut b = i32::MAX; for &q in p.iter() { let v = dm[q * n + gi]; if v < b { b = v; } } b };
++                outs += &format!(" r{}={:.4}/{:.4} g{}={}/{}/{}", rr, cost(&spec), cost(&stat), rr, nd(&pos), nd(&spec), nd(&stat));
++            }
++            let mut ph = pos.clone(); ph[fi] = shome;
++            eprintln!("KMR size={} k={} cur={:.4} srvhome={:.4} dsrv={}{}", size, k, ec, cost(&ph), dm[pi * n + shome], outs);
++        }
+         Some((k, ec, res[0], res[1], eh))
+     }
+ 
+@@ -19660,8 +19672,17 @@
+             }
+             let pi = ((prev.0 - corner.0) + (prev.1 - corner.1) * size) as usize;
+             let mut homes: Vec<usize> = vec![];
++            let mut modes: Vec<usize> = vec![];
+             if let Some(m) = self.audit.as_mut().and_then(|a| a.active_maze.as_mut()) {
+                 for &(si, p) in slots.iter() {
++                    let mut best = p;
++                    let mut bc = 0u32;
++                    for (&(s2, q), &c) in m.km_hist.iter() {
++                        if s2 == si && c > bc { bc = c; best = q; }
++                    }
++                    modes.push(best);
++                }
++                for &(si, p) in slots.iter() {
+                     if p == pi {
+                         homes.push(p);
+                     } else {
+@@ -19680,7 +19701,7 @@
+                     *m.km_hist.entry((si, p)).or_insert(0) += 1;
+                 }
+             }
+-            if let Some((k, ec, eo, ef, eh)) = self.audit_kmed(corner, size, prev, &homes) {
++            if let Some((k, ec, eo, ef, eh)) = self.audit_kmed(corner, size, prev, &homes, &modes, goal) {
+                 if let Some(m) = self.audit.as_mut().and_then(|a| a.active_maze.as_mut()) {
+                     let k = if k >= 8 { 8 + ((m.treasures / 40) as usize).min(8) } else { k };
+                     m.km_cnt[k] += 1.0;
+@@ -22123,7 +22144,7 @@
+         Some(_) => (
+             dur_from_seconds(lb_max_run_seconds()),
+             dur_from_seconds(lb_max_run_seconds()),
+-            LEADERBOARD_WALL_LIMIT_SECONDS,
++            3000.0,
+         ),
+         None => (dur_from_seconds(RUN_SECONDS), dur_from_seconds(MAX_RUN_SECONDS), WALL_LIMIT_SECONDS),
+     };
