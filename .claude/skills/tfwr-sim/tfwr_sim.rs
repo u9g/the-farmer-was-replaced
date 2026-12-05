@@ -4109,8 +4109,8 @@ struct PState {
     /// the program; None until the drone's state is set up (and while it runs)
     program: Option<Box<Vm>>,
     /// skip_busy_waits' last answer for this drone: (deadline bits, clock origin, op duration,
-    /// first op count that reads the deadline)
-    wait_cache: (u64, i64, i64, f64),
+    /// first op count that reads the deadline, the wait's period)
+    wait_cache: (u64, i64, i64, f64, f64),
     /// ProgramState's execution stack, as a count: 1 for the program, +1 per user function call
     /// still running; 0 once the program has ended
     frames: usize,
@@ -4124,6 +4124,8 @@ struct PState {
     /// Set while this drone is asking for the time in the condition of `while get_time() < x: pass`
     /// (second pass onwards): the value of x. Execute uses it to skip the passes that cannot end.
     wait_deadline: Option<f64>,
+    /// that loop's wait_period (2 for `pass`, 1 for `continue`)
+    wait_period: f64,
     /// Set while this drone reads the count in the condition of `while num_items(i) < x: pass`
     /// (any one comparison, second pass onwards). Execute uses it, with `spin_read` and
     /// `spin_period`, to skip the passes that read an unchanged count.
@@ -4495,7 +4497,7 @@ impl PState {
             current_execute_exception: None,
             random_random: SysRandom::new(random.next()),
             program: None,
-            wait_cache: (0, 0, 0, f64::NAN),
+            wait_cache: (0, 0, 0, f64::NAN, 0.0),
             frames: 1,
             module_cache: HashMap::new(),
             start_op_count: op_count,
@@ -4503,6 +4505,7 @@ impl PState {
             drone_handle: None,
             current_executing_node: std::ptr::null(),
             wait_deadline: None,
+            wait_period: 2.0,
             spin_loop: false,
             spin_read: None,
             spin_period: None,
@@ -4794,13 +4797,26 @@ fn busy_wait_name(node: &Rc<Node>) -> Option<Rc<str>> {
     }
 }
 
+/// The body is a lone `pass` or a lone `continue` (`continue` costs no op, `pass` one: see
+/// wait_period).
 fn body_only_pass(node: &Rc<Node>) -> bool {
     let body = &node.slots[1];
     match &body.kind {
-        NK::Pass => true,
-        NK::Seq => body.slots.len() == 1 && matches!(&body.slots[0].kind, NK::Pass),
+        NK::Pass | NK::Continue => true,
+        NK::Seq => body.slots.len() == 1 && matches!(&body.slots[0].kind, NK::Pass | NK::Continue),
         _ => false,
     }
+}
+
+/// Ops from one read of a busy wait's condition to the next (body_only_pass): the read's one op,
+/// plus one for a `pass` body (a `continue` costs none).
+fn wait_period(node: &Node) -> f64 {
+    let body = &node.slots[1];
+    let b = match &body.kind {
+        NK::Seq if body.slots.len() == 1 => &body.slots[0].kind,
+        k => k,
+    };
+    if matches!(b, NK::Continue) { 1.0 } else { 2.0 }
 }
 
 fn has_call(node: &Rc<Node>) -> bool {
@@ -5150,7 +5166,9 @@ fn exec(node: &Rc<Node>, st: &StRef, depth: i32) -> Ev {
                                     Ok((V::Num(n), _)) => Some(n),
                                     _ => None,
                                 };
-                                st.borrow_mut().wait_deadline = deadline;
+                                let mut b = st.borrow_mut();
+                                b.wait_deadline = deadline;
+                                b.wait_period = wait_period(&node);
                             }
                             if items_spin && !first_loop {
                                 st.borrow_mut().spin_loop = true;
@@ -9516,7 +9534,9 @@ fn vm_cold(op: Op, st: &StRef, vm: &mut Vm, fi: usize, code: &Code, depth_off: u
                                 Ok((V::Num(x), _)) => Some(x),
                                 _ => None,
                             };
-                            stm(st).wait_deadline = deadline;
+                            let s = stm(st);
+                            s.wait_deadline = deadline;
+                            s.wait_period = wait_period(node);
                         }
                     } else {
                         stm(st).spin_loop = true;
@@ -15223,34 +15243,35 @@ impl Sim {
             // the first pass of this drone that reads a time at or past its deadline
             let reads = |ops: f64| dur_seconds(self.current_time + dur_mul(self.op_duration, ops - base));
             let c = (*b.op());
+            let p = b.wait_period;
             // The clock reads origin + op_duration * ops exactly (whole nanoseconds times whole op
             // counts), so that first pass stays the same while the deadline, the origin and the op
             // duration do: the passes before it at this drone's parity all read too early.
             let origin = self.current_time - dur_mul(self.op_duration, base);
             let key = (deadline.to_bits(), origin, self.op_duration);
             let wc = b.wait_cache;
-            if (wc.0, wc.1, wc.2) == key && c <= wc.3 && ((wc.3 - c) * 0.5).fract() == 0.0 {
+            if (wc.0, wc.1, wc.2) == key && wc.4 == p && c <= wc.3 && ((wc.3 - c) / p).fract() == 0.0 {
                 limit = limit.min(wc.3);
                 drop(b);
-                waiting.push((si, 2.0, wc.3, 0.0));
+                waiting.push((si, p, wc.3, 0.0));
                 continue;
             }
             let estimate = (deadline * 1e9 - self.current_time as f64) / self.op_duration as f64 + base - c;
-            let mut j = (estimate / 2.0).ceil().max(0.0);
+            let mut j = (estimate / p).ceil().max(0.0);
             if !j.is_finite() {
                 limit = limit.min(c);
                 continue;
             }
-            while j > 0.0 && !(reads(c + 2.0 * (j - 1.0)) < deadline) {
+            while j > 0.0 && !(reads(c + p * (j - 1.0)) < deadline) {
                 j -= 1.0;
             }
-            while reads(c + 2.0 * j) < deadline {
+            while reads(c + p * j) < deadline {
                 j += 1.0;
             }
-            limit = limit.min(c + 2.0 * j);
+            limit = limit.min(c + p * j);
             drop(b);
-            ex.states[si].as_ref().unwrap().borrow_mut().wait_cache = (key.0, key.1, key.2, c + 2.0 * j);
-            waiting.push((si, 2.0, c + 2.0 * j, 0.0));
+            ex.states[si].as_ref().unwrap().borrow_mut().wait_cache = (key.0, key.1, key.2, c + p * j, p);
+            waiting.push((si, p, c + p * j, 0.0));
         }
         for (si, p, own, lead) in waiting.iter() {
             let target = if own.is_nan() {
