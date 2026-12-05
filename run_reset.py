@@ -7266,6 +7266,8 @@ def sun_plant2(i, d, wet, b):
 	if c4 or c3:
 		pa = 2
 		gm = 8.4
+	elif n == 6 and d == 2:
+		pa = 2
 	elif num_unlocked(Unlocks.Mazes) >= 4:
 		gm = 8.4
 	is_blk = d >= 16 or PUMPKIN_CHAIN_ROUNDS_LEFT > 0
@@ -7669,7 +7671,8 @@ def sun_cut2(drone_index, total_drones, cut_args):
 	is_plain_cut_mode = maze_handoff == None and SUNFLOWER_NEXT_CARROT_GOAL == None
 	is_pre_carrot4_mode = is_plain_cut_mode and farm_size == 8 and total_drones == 4 and num_unlocked(Unlocks.Carrots) < 4
 	is_pre_pumpkin_mode = is_plain_cut_mode and farm_size == 8 and total_drones == 4 and num_unlocked(UNLOCK_PUMPKINS) == 4 and num_unlocked(UNLOCK_EXPAND) == 5
-	if is_pre_carrot4_mode:
+	is_w4_mode = is_plain_cut_mode and farm_size == 6 and total_drones == 2
+	if is_pre_carrot4_mode or is_w4_mode:
 		carrot_seed_cost = get_cost(ENTITY_CARROT)[ITEM_HAY]
 	elif is_pre_pumpkin_mode:
 		pumpkin_seed_cost = get_cost(ENTITY_PUMPKIN)[ITEM_CARROT]
@@ -7724,7 +7727,7 @@ def sun_cut2(drone_index, total_drones, cut_args):
 					while not can_harvest():
 						continue
 					harvest()
-					if is_pre_carrot4_mode:
+					if is_pre_carrot4_mode or is_w4_mode:
 						if (target_x + target_y) % 2 == 0:
 							plant(ENTITY_TREE)
 						elif num_items(ITEM_HAY) >= carrot_seed_cost and num_items(ITEM_WOOD) >= carrot_seed_cost:
