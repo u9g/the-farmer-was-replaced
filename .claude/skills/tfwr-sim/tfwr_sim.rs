@@ -97,6 +97,26 @@ type FxMap<K, V> = HashMap<K, V, FxBuild>;
 
 thread_local! {
     static NAMES: RefCell<HashSet<Rc<str>, FxBuild>> = RefCell::new(HashSet::default());
+    /// `get_time() <op> x` (op one of < <= > >=, x a literal or a plain variable): the get_time
+    /// call's callee and call nodes -> (op: 0 <, 1 <=, 2 >, 3 >=; x). Such a read is used only by
+    /// its comparison, so a steady loop pass may hold it as the comparison's outcome (see
+    /// clock_gate_of and skip_busy_waits).
+    static CLOCK_GATES: RefCell<HashMap<usize, (u8, ClockRhs), FxBuild>> = RefCell::new(HashMap::default());
+}
+#[derive(Clone)]
+enum ClockRhs {
+    Lit(f64),
+    Name(Rc<str>),
+}
+/// a gated clock read's outcome: the comparison `t <op> d`
+#[inline]
+fn clock_outcome(op: u8, t: f64, d: f64) -> bool {
+    match op {
+        0 => t < d,
+        1 => t <= d,
+        2 => t > d,
+        _ => t >= d,
+    }
 }
 /// The one shared copy of a name. Every name that reaches a variable table is interned (the parser
 /// interns identifiers; builtins and `__name__` are interned where they are registered), so the
@@ -4157,6 +4177,11 @@ struct PState {
     spawn_scopes: Vec<ScopeRef>,
     /// the op count a cell sleeper (Sim::cell_sleepers) was left at, NaN when it is not one
     cell_anchor: f64,
+    /// the pending get_time's gate (clock_gate_of), while a loop pass is recorded
+    clock_gate: Option<(u8, f64)>,
+    /// op duration when this drone last went to sleep in a pass with a gated clock read: a slower
+    /// clock since then can end the pass's wait sooner, so it wakes (pass_reads_same)
+    clock_od: i64,
     /// COMPUTE_FN what-if: interpreter ops (not actions) cost this many times their ticks while
     /// the frame matches (1 otherwise), and the fraction of a tick carried to the next op
     cfn_scale: f64,
@@ -4220,6 +4245,9 @@ fn pure_read_code(se: &SE) -> Option<(u8, u8)> {
         SE::Measure(dir) => (6, d(dir)),
         SE::CanMove(dir) => (7, *dir),
         SE::GetWater => (8, 0),
+        // (scheduling only: applied by apply_side_effect's general path, which notes it in a
+        // recorded pass; read_now gives the same)
+        SE::MaxDrones => (11, 0),
         _ => return None,
     })
 }
@@ -4250,6 +4278,8 @@ fn decode_read(e: &[u64; 3]) -> V {
             };
             V::Const((e[1] >> 32) as u8, name)
         }
+        // a gated clock read (kind 9): the time it read
+        x if x & 0xff == 9 => V::Num(f64::from_bits(e[1])),
         _ => tuple2(f64::from_bits(e[1]), f64::from_bits(e[2])),
     }
 }
@@ -4524,6 +4554,8 @@ impl PState {
             cell_prev: CELL_PASS_EMPTY,
             spawn_scopes: Vec::new(),
             cell_anchor: f64::NAN,
+            clock_gate: None,
+            clock_od: 0,
             cfn_scale: 1.0,
             cfn_carry: 0.0,
             cln_node: std::ptr::null(),
@@ -4561,11 +4593,12 @@ impl PState {
         let k = match &se {
             SE::None => SE_NONE,
             SE::GetTime => {
-                self.cell_cur.bad |= self.pass_rec;
+                self.cell_cur.bad |= self.pass_rec && self.clock_gate.is_none();
                 SE_GET_TIME
             }
             SE::NumItems(_) => {
-                self.cell_cur.bad |= self.pass_rec;
+                // (a count read in a recorded pass is noted when applied, except in an item spin)
+                self.cell_cur.bad |= self.pass_rec && self.spin_loop;
                 SE_NUM_ITEMS
             }
             // a pure read in a recorded loop pass: skip_busy_waits looks at it with the item counts
@@ -4799,6 +4832,56 @@ fn busy_wait_name(node: &Rc<Node>) -> Option<Rc<str>> {
 
 /// The body is a lone `pass` or a lone `continue` (`continue` costs no op, `pass` one: see
 /// wait_period).
+/// Notes `get_time() <op> x` in CLOCK_GATES (see there).
+fn register_clock_gate(node: &Rc<Node>, ops: &[Rc<str>]) {
+    if ops.len() != 1 || node.slots.len() != 2 {
+        return;
+    }
+    let op = match ops[0].as_ref() {
+        "<" => 0u8,
+        "<=" => 1,
+        ">" => 2,
+        ">=" => 3,
+        _ => return,
+    };
+    let call = &node.slots[0];
+    let is_get_time = matches!(&call.kind, NK::Call)
+        && call.slots.len() == 2
+        && matches!(&call.slots[0].kind, NK::Value(v) if v.as_ref() == "get_time")
+        && call.slots[1].slots.is_empty();
+    if !is_get_time {
+        return;
+    }
+    let rhs = match (is_literal_node(&node.slots[1]), &node.slots[1].kind) {
+        (Some(V::Num(x)), _) => ClockRhs::Lit(x),
+        (None, NK::Value(name)) if !is_builtin_name(name) => ClockRhs::Name(name.clone()),
+        _ => return,
+    };
+    CLOCK_GATES.with(|g| {
+        let mut g = g.borrow_mut();
+        g.insert(Rc::as_ptr(call) as usize, (op, rhs.clone()));
+        g.insert(Rc::as_ptr(&call.slots[0]) as usize, (op, rhs));
+    });
+}
+
+/// For a get_time asked for in a recorded loop pass: the comparison it feeds and the value it is
+/// compared with now, if it is a gated read (CLOCK_GATES) of a number.
+fn clock_gate_of(st: &StRef) -> Option<(u8, f64)> {
+    let node = st.borrow().current_executing_node as usize;
+    let (op, rhs) = CLOCK_GATES.with(|g| g.borrow().get(&node).cloned())?;
+    let d = match rhs {
+        ClockRhs::Lit(x) => x,
+        ClockRhs::Name(name) => {
+            let scope = st.borrow().current_scope();
+            match scope_evaluate(&scope, &name) {
+                Ok((V::Num(x), _)) => x,
+                _ => return None,
+            }
+        }
+    };
+    Some((op, d))
+}
+
 fn body_only_pass(node: &Rc<Node>) -> bool {
     let body = &node.slots[1];
     match &body.kind {
@@ -7784,9 +7867,10 @@ impl Compiler {
                     }
                 }
             }
-            NK::Comparison(..) => {
+            NK::Comparison(ops, _) => {
                 self.eb(np, depth);
                 if node.slots.len() == 2 {
+                    register_clock_gate(node, ops);
                     self.binop(np, &node.slots[0], &node.slots[1], depth, true);
                     return;
                 }
@@ -10538,6 +10622,8 @@ fn call_builtin(bidx: u8, parameters: &[V], st: &StRef) -> R<f64> {
                 bidx,
                 B_LEN | B_ABS | B_MIN | B_MAX | B_STR | B_RANGE | B_LIST | B_SET | B_DICT | B_CAN_HARVEST | B_GET_ENTITY_TYPE
                     | B_GET_GROUND_TYPE | B_GET_POS_X | B_GET_POS_Y | B_GET_WORLD_SIZE | B_MEASURE | B_CAN_MOVE | B_GET_WATER
+                    // (a get_time is judged below: only a gated one keeps the pass, see set_se)
+                    | B_GET_TIME | B_NUM_ITEMS | B_MAX_DRONES
             )
         {
             s.cell_cur.bad = true;
@@ -10666,6 +10752,8 @@ fn call_builtin(bidx: u8, parameters: &[V], st: &StRef) -> R<f64> {
         }
         B_GET_TIME => {
             no_params(p, name)?;
+            let gate = if st.borrow().pass_rec { clock_gate_of(st) } else { None };
+            st.borrow_mut().clock_gate = gate;
             side(SE::GetTime)
         }
         B_GET_TICK_COUNT => {
@@ -15008,7 +15096,7 @@ impl Sim {
                 b.cell_prev
             };
             let n = prev.n as usize;
-            if self.pass_reads_same(si, &prev) {
+            if self.pass_reads_same(si, &prev, true) {
                 k += 1;
                 continue;
             }
@@ -15049,14 +15137,23 @@ impl Sim {
                     let (c, pos) = (*b.op(), vm_pos(&b));
                     b.module_state.return_value = decode_read(&rd.val);
                     b.cell_cur.push(rd.kind, rd.arg, c, rd.val, pos);
-                    *b.op() += OPERATION_OPS;
+                    // (a get_time is applied at no op cost)
+                    if rd.kind != 9 {
+                        *b.op() += OPERATION_OPS;
+                    }
                     b.set_se(SE::None);
                     drop(b);
                     perform_execution_step(&st, f64::INFINITY);
                     b = st.borrow_mut();
                 }
                 let want = aj + (prev.reads[i].op - base);
-                let kind_ok = pure_read_code(&b.current_side_effect) == Some((prev.reads[i].kind, prev.reads[i].arg));
+                let kind_ok = if prev.reads[i].kind == 9 {
+                    matches!(b.current_side_effect, SE::GetTime)
+                } else if prev.reads[i].kind == 10 {
+                    matches!(&b.current_side_effect, SE::NumItems(it) if item_id(it) == prev.reads[i].arg as usize)
+                } else {
+                    pure_read_code(&b.current_side_effect) == Some((prev.reads[i].kind, prev.reads[i].arg))
+                };
                 if *b.op() != want || !kind_ok {
                     panic!("steady pass replay ended at op {} (wanted {}) on {:?}", *b.op(), want, std::mem::discriminant(&b.current_side_effect));
                 }
@@ -15199,8 +15296,23 @@ impl Sim {
                 let first = prev.reads[0];
                 let p = c - first.op;
                 let at_first = vm_pos(&b) == prev.pos && b.program.as_ref().map_or(false, |vm| vm.frames.len() == b.pass_depth);
-                if at_first && first.kind == kind && first.arg == arg && p > 0.0 && self.pass_reads_same(si, &prev) {
-                    let lead = prev.reads[prev.n as usize - 1].op - first.op;
+                let lead = prev.reads[prev.n as usize - 1].op - first.op;
+                // A pass with gated clock reads sleeps only to an anchor past this call whose
+                // passes before it all read the outcomes it read: the clock only moves on, so
+                // checking the last of them is enough. (Within the call the op duration only
+                // shortens, which reads earlier times; a longer one wakes it, see pass_reads_same.)
+                let has_clock = prev.reads[..prev.n as usize].iter().any(|r| r.kind == 9);
+                let clock_ok = !has_clock || (persist && {
+                    let target = num + 1.0 - lead;
+                    c < target && {
+                        let anchor = c + p * ((target - c) / p).ceil();
+                        prev.reads[..prev.n as usize].iter().filter(|r| r.kind == 9).all(|r| {
+                            let t = dur_seconds(self.current_time + dur_mul(self.op_duration, anchor - p + (r.op - first.op) - base));
+                            clock_outcome(r.arg, t, f64::from_bits(r.val[2])) == ((r.val[0] >> 8) & 1 != 0)
+                        })
+                    }
+                });
+                if at_first && first.kind == kind && first.arg == arg && p > 0.0 && clock_ok && self.pass_reads_same(si, &prev, false) {
                     drop(b);
                     if persist {
                         // Sleeps to its first pass whose reads are not all in this call (op counts
@@ -15211,7 +15323,11 @@ impl Sim {
                             let rc = ex.states[si].as_ref().unwrap().clone();
                             self.cell_sleepers.retain(|e| e.0 != si);
                             let anchor = c + p * ((target - c) / p).ceil();
-                            rc.borrow_mut().cell_anchor = anchor;
+                            {
+                                let mut rb = rc.borrow_mut();
+                                rb.cell_anchor = anchor;
+                                rb.clock_od = self.op_duration;
+                            }
                             self.cell_sleepers.push((si, rc, c, anchor));
                         }
                         waiting.push((si, p, -1.0, lead));
@@ -15533,6 +15649,9 @@ impl Sim {
                 v.unwrap_or(V::None)
             }
             7 => V::Bool(self.drone_can_move(drone_id, arg)),
+            // num_items(item `arg`) and max_drones() in a recorded pass (apply_side_effect notes them)
+            10 => V::Num(self.items[arg as usize]),
+            11 => V::Num(self.max_drones() as f64),
             _ => {
                 let (x, y) = self.dpos(drone_id);
                 V::Num(self.cells[self.idx(x, y)].water_volume)
@@ -15541,8 +15660,16 @@ impl Sim {
     }
 
     /// whether every read of a loop pass would read now what it read then
-    fn pass_reads_same(&self, drone_id: usize, pass: &CellPass) -> bool {
-        pass.reads[..pass.n as usize].iter().all(|r| encode_read(&self.read_now(drone_id, r.kind, r.arg)) == Some(r.val))
+    /// Gated clock reads (kind 9) are checked by skip_busy_waits when the drone goes to sleep; once
+    /// asleep (`wake`), they still read the same unless the clock has slowed down since.
+    fn pass_reads_same(&self, drone_id: usize, pass: &CellPass, wake: bool) -> bool {
+        pass.reads[..pass.n as usize].iter().all(|r| {
+            if r.kind == 9 {
+                !wake || self.op_duration <= self.state(drone_id).borrow().clock_od
+            } else {
+                encode_read(&self.read_now(drone_id, r.kind, r.arg)) == Some(r.val)
+            }
+        })
     }
 
     fn ho_event(&mut self, di: usize, st: &StRef, code: String) {
@@ -15639,7 +15766,7 @@ impl Sim {
             }
         }
         // the reads (each as the match below would do it), noted for a recorded loop pass
-        let read = pure_read_code(&st.borrow().current_side_effect);
+        let read = pure_read_code(&st.borrow().current_side_effect).filter(|r| r.0 != 11);
         if let Some((kind, arg)) = read {
             if kind == 0 && drone_id == 0 && poll_ripe_hit(&st) {
                 if let Some(e) = self.entity_under_drone(drone_id) {
@@ -16187,6 +16314,11 @@ impl Sim {
                 ret = Some(V::Num(v));
                 ops = OPERATION_OPS;
                 let mut b = st.borrow_mut();
+                if b.pass_rec && !b.spin_loop {
+                    // a count read in a recorded loop pass (kind 10, see read_now)
+                    let (c, pos) = (*b.op(), vm_pos(&b));
+                    b.cell_cur.push(10, item_id(item) as u8, c, [2, v.to_bits(), 0], pos);
+                }
                 if b.spin_loop {
                     let c = (*b.op());
                     if let Some((prev, _)) = b.spin_read {
@@ -16348,7 +16480,19 @@ impl Sim {
                 ops = ACTION_OPS;
             }
             SE::GetTime => {
-                ret = Some(V::Num(dur_seconds(self.current_time)));
+                let t = dur_seconds(self.current_time);
+                {
+                    // a gated read in a recorded loop pass: noted as its comparison's outcome
+                    let mut b = st.borrow_mut();
+                    if b.pass_rec {
+                        if let Some((op, d)) = b.clock_gate {
+                            let (c, pos) = (*b.op(), vm_pos(&b));
+                            let o = clock_outcome(op, t, d) as u64;
+                            b.cell_cur.push(9, op, c, [9 | (o << 8), t.to_bits(), d.to_bits()], pos);
+                        }
+                    }
+                }
+                ret = Some(V::Num(t));
                 ops = 0.0;
             }
             SE::SpawnDrone(obj) => {
@@ -16417,7 +16561,15 @@ impl Sim {
                 ops = OPERATION_OPS;
             }
             SE::MaxDrones => {
-                ret = Some(V::Num(self.max_drones() as f64));
+                let v = self.max_drones() as f64;
+                {
+                    let mut b = st.borrow_mut();
+                    if b.pass_rec {
+                        let (c, pos) = (*b.op(), vm_pos(&b));
+                        b.cell_cur.push(11, 0, c, [2, v.to_bits(), 0], pos);
+                    }
+                }
+                ret = Some(V::Num(v));
                 ops = OPERATION_OPS;
             }
             SE::Await(handle) => {
