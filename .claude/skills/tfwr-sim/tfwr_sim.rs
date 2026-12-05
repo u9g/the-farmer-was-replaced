@@ -17806,6 +17806,31 @@ impl Sim {
                 prof.nopower.push(0.0);
                 let t_prev = prof.segs.last().map_or(0.0, |s| s.t);
                 let (bn, ready) = prof_bottleneck(&prof.inv, t_prev, &cost);
+                // READY_DIAG=1: per cost item of each buy, when its stock last reached the cost
+                // (RDY label t_buy item cost ready_item stock_at_buy t_prev)
+                if std::env::var("READY_DIAG").ok().as_deref() == Some("1") {
+                    let lab = format!("{} {}", name, lv);
+                    // stock trace of the stretch (hay wood carrot pumpkin), one point per >= 0.5 s
+                    let (ih, iw, ic, ip) = (item_id("hay"), item_id("wood"), item_id("carrot"), item_id("pumpkin"));
+                    let mut tr = String::new();
+                    let mut last = -1.0f64;
+                    for s in prof.inv.iter() {
+                        if s.0 - last >= 0.5 {
+                            last = s.0;
+                            tr.push_str(&format!(" {:.1},{},{},{},{}", s.0, s.1[ih], s.1[iw], s.1[ic], s.1[ip]));
+                        }
+                    }
+                    eprintln!("STK\t{}\t{:.3}\t{}\t{}", lab, t, self.max_drones(), tr);
+                    for i in 0..cost.len() {
+                        if cost[i] <= 0.0 { continue; }
+                        let mut r = t_prev;
+                        for s in prof.inv.iter().rev() {
+                            if s.1[i] < cost[i] { break; }
+                            r = s.0;
+                        }
+                        eprintln!("RDY\t{}\t{:.3}\t{}\t{}\t{:.3}\t{}\t{:.3}", lab, t, ITEM_NAMES[i], cost[i], r.max(t_prev), prof.inv.last().map_or(0.0, |s| s.1[i]), t_prev);
+                    }
+                }
                 let multi = unlock_so(name).map_or(false, |s| s.max_level > 1);
                 let label = if multi { format!("{} {}", to_upper_snake(name), lv) } else { to_upper_snake(name) };
                 let drones = prof.cap_n;
