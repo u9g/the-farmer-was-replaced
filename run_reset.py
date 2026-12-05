@@ -901,18 +901,27 @@ def _run_3x3():
 			plant(ENTITY_BUSH)
 		move(East)
 	while not s3:
-		for mv in (North, North, West):
+		# tc: (0,0)/(0,2) are trees in the five-tree cycle after the Grass 2 burst, so once Speed 3's
+		# carrots are in hand (and on the cell where Speed 3 is bought) they get a tree instead of a
+		# bush: it grows through the burst and is harvested ripe on the first visit after it
+		for mv, tc in ((North, True), (North, False), (West, True)):
 			e = get_entity_type()
 			if e == ENTITY_CARROT:
 				e_wh()
 				if unlock(Unlocks.Speed):
-					plant(ENTITY_BUSH)
+					if tc:
+						plant(ENTITY_TREE)
+					else:
+						plant(ENTITY_BUSH)
 					s3 = True
 					break
 				if num_items(ITEM_CARROT) >= 50:
 					# Speed 3's carrots are in hand and only its wood is missing: a bush (wood)
 					# instead of another carrot (which costs wood)
-					plant(ENTITY_BUSH)
+					if tc:
+						plant(ENTITY_TREE)
+					else:
+						plant(ENTITY_BUSH)
 				elif num_items(ITEM_WOOD) >= 1 and num_items(ITEM_HAY) >= 1:
 					plant(ENTITY_CARROT)
 					if get_water() < 0.2:
@@ -925,13 +934,19 @@ def _run_3x3():
 				if can_harvest():
 					harvest()
 					if unlock(Unlocks.Speed):
-						plant(ENTITY_BUSH)
+						if tc:
+							plant(ENTITY_TREE)
+						else:
+							plant(ENTITY_BUSH)
 						s3 = True
 						break
 				elif e:
 					e_wh()
 					if unlock(Unlocks.Speed):
-						plant(ENTITY_BUSH)
+						if tc:
+							plant(ENTITY_TREE)
+						else:
+							plant(ENTITY_BUSH)
 						s3 = True
 						break
 				if get_ground_type() != GROUND_SOIL:
@@ -939,7 +954,10 @@ def _run_3x3():
 				if num_items(ITEM_CARROT) >= 50:
 					# Speed 3's carrots are in hand and only its wood is missing: a bush (wood)
 					# instead of another carrot (which costs wood)
-					plant(ENTITY_BUSH)
+					if tc:
+						plant(ENTITY_TREE)
+					else:
+						plant(ENTITY_BUSH)
 				elif num_items(ITEM_WOOD) >= 1 and num_items(ITEM_HAY) >= 1:
 					plant(ENTITY_CARROT)
 					if get_water() < 0.2:
@@ -1037,7 +1055,11 @@ def _run_3x3():
 	e_3_c2_car(False)
 	move(South)
 	for mv, do_w in ((South, True), (West, False)):
-		e_3_pt()
+		if can_harvest():
+			harvest()
+			plant(ENTITY_TREE)
+		else:
+			e_3_pt()
 		if do_w:
 			e_3_w7()
 		move(mv)
