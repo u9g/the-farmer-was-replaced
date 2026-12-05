@@ -12780,7 +12780,13 @@ impl Sim {
                     e.0 += actual;
                     e.1 += gained;
                     e.2 = e.2.min(stock - actual);
-                    if stock < 25.0 {
+                    // POW_LOW_TH=<x>: count seconds whose stock was below x before the refill
+                    // (POW_LOW_TH=0.5 gives seconds at zero power, booked to the stretch that refills)
+                    let low = match std::env::var("POW_LOW_TH").ok().and_then(|v| v.parse::<f64>().ok()) {
+                        Some(th) => (if pr.pw_last_stock.is_nan() { stock } else { pr.pw_last_stock }) < th,
+                        None => stock < 25.0,
+                    };
+                    if low {
                         e.3 += dt;
                     }
                     e.4 = stock - actual;

@@ -8099,6 +8099,10 @@ def power_round2(n):
 		while L > 0 and tot - cut_tot < 9:
 			L -= 1
 			cut_tot -= cnt[L]
+		# post-Megafarm-1 6x6 round: stock + boosted cuts predicts whether power lasts to the
+		# Carrots 4 round (the 8x8 maze runs dry otherwise); if not, cut one more petal level
+		if ws == 6 and L < 9 and num_items(ITEM_POWER) + per_pw * cut_tot < 208:
+			L += 1
 	mz_asg = None
 	mz_last = None
 	if SUNFLOWER_CHAIN_MAZE_DATA != None and d == len(SUNFLOWER_CHAIN_MAZE_DATA[2]) and (d == MAZE_EXPECTED_GRID_SIDE * MAZE_EXPECTED_GRID_SIDE or d == 4):
