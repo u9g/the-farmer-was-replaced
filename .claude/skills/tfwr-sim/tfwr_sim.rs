@@ -11530,6 +11530,116 @@ fn hat_prevents_wrapping(name: &str) -> bool {
     name == "dinosaur_hat"
 }
 
+/// REPLAY=path[.gz] (one seed; `{seed}` in the path is replaced): records the board for the
+/// browser replay viewer. File: the bytes `TFWR1`, a LEB128 length, a JSON header (seed, script,
+/// entity / item names, cell-code layout), then a LEB128 record stream, each record an opcode:
+/// 1 time +dt ms | 2 world size wx wy (grid resets) | 3 cells n x (index y*wx+x, code) |
+/// 4 drones n x (slot, x, y, hat id) | 5 drones gone n x slot | 6 items n x (item index, floor) |
+/// 7 unlock "name level" (len + utf8) | 8 new hat name (ids from 0 in order) | 0 end.
+/// REPLAY_DT (game seconds, default 0.02) spaces frames; a `.gz` path pipes through `gzip -9`.
+struct Replay {
+    path: String,
+    seed: i32,
+    script: String,
+    dt: i64,
+    next_t: i64,
+    next_items: i64,
+    last_ms: u64,
+    wx: i32,
+    wy: i32,
+    prev: Vec<u32>,
+    scratch: Vec<(u32, u32)>,
+    drones: Vec<Option<(i32, i32, u32)>>,
+    hats: Vec<&'static str>,
+    items: Vec<u64>,
+    unlocks: Vec<String>,
+    buf: Vec<u8>,
+    frames: u64,
+    done: bool,
+}
+impl Replay {
+    fn from_env(seed: i32, script: &str) -> Option<Box<Replay>> {
+        let p = std::env::var("REPLAY").ok().filter(|p| !p.is_empty())?;
+        let dt = std::env::var("REPLAY_DT").ok().and_then(|v| v.parse::<f64>().ok()).unwrap_or(0.02).max(0.001);
+        Some(Box::new(Replay {
+            path: p.replace("{seed}", &seed.to_string()),
+            seed,
+            script: script.to_string(),
+            dt: dur_from_seconds(dt),
+            next_t: 0,
+            next_items: 0,
+            last_ms: 0,
+            wx: -1,
+            wy: -1,
+            prev: Vec::new(),
+            scratch: Vec::new(),
+            drones: Vec::new(),
+            hats: Vec::new(),
+            items: vec![u64::MAX; ITEM_NAMES.len()],
+            unlocks: Vec::new(),
+            buf: Vec::with_capacity(1 << 20),
+            frames: 0,
+            done: false,
+        }))
+    }
+    fn op(&mut self, o: u8) {
+        self.buf.push(o);
+    }
+    fn var(&mut self, mut v: u64) {
+        loop {
+            let b = (v & 0x7f) as u8;
+            v >>= 7;
+            if v == 0 {
+                self.buf.push(b);
+                return;
+            }
+            self.buf.push(b | 0x80);
+        }
+    }
+    fn text(&mut self, s: &str) {
+        self.var(s.len() as u64);
+        self.buf.extend_from_slice(s.as_bytes());
+    }
+}
+impl Drop for Replay {
+    fn drop(&mut self) {
+        let q = |s: &str| format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\""));
+        let ents: Vec<String> = ENTITIES.iter().map(|e| q(e.name)).collect();
+        let items: Vec<String> = ITEM_NAMES.iter().map(|e| q(e)).collect();
+        let header = format!(
+            "{{\"v\":1,\"seed\":{},\"script\":{},\"dt\":{},\"entities\":[{}],\"items\":[{}],\"grounds\":[\"grassland\",\"soil\",\"other\"],\"dirs\":\"NESW\",\"cell\":{{\"ground\":[0,2],\"entity\":[2,5],\"grow\":[7,3],\"water\":[10,3],\"weird\":[13,1],\"extra\":[14,4]}}}}",
+            self.seed, q(&self.script), dur_seconds(self.dt), ents.join(","), items.join(",")
+        );
+        let mut out: Vec<u8> = b"TFWR1".to_vec();
+        let mut n = header.len() as u64;
+        loop {
+            let b = (n & 0x7f) as u8;
+            n >>= 7;
+            if n == 0 {
+                out.push(b);
+                break;
+            }
+            out.push(b | 0x80);
+        }
+        out.extend_from_slice(header.as_bytes());
+        out.extend_from_slice(&self.buf);
+        let res = if self.path.ends_with(".gz") {
+            std::fs::File::create(&self.path).and_then(|f| {
+                let mut c = std::process::Command::new("gzip").arg("-9").arg("-c").stdin(std::process::Stdio::piped()).stdout(f).spawn()?;
+                use std::io::Write;
+                c.stdin.take().unwrap().write_all(&out)?;
+                c.wait().map(|_| ())
+            })
+        } else {
+            std::fs::write(&self.path, &out)
+        };
+        match res {
+            Ok(()) => eprintln!("replay: wrote {} ({} frames, {} bytes before compression)", self.path, self.frames, out.len()),
+            Err(e) => eprintln!("replay: could not write {}: {}", self.path, e),
+        }
+    }
+}
+
 struct Drone {
     x: i32,
     y: i32,
@@ -12277,6 +12387,8 @@ struct Sim {
     orc_home: Vec<i64>,
     /// MZ_ORACLE=3: first drone to stand on each maze cell (-1 none)
     orc_owner: Vec<i64>,
+    /// REPLAY=path: board/drone recording for the replay viewer (see Replay)
+    replay: Option<Box<Replay>>,
 }
 
 static START_UNLOCKS: &[&str] = &[
@@ -12363,6 +12475,7 @@ impl Sim {
             orc_seen: Vec::new(),
             orc_home: Vec::new(),
             orc_owner: Vec::new(),
+            replay: None,
         };
         // GridManager constructor
         sim.start_timer(TimerFn::WaterDecay, dur_from_seconds(0.1));
@@ -12395,6 +12508,166 @@ impl Sim {
         let m = sim.max_speed_factor();
         sim.change_execution_speed(m);
         sim
+    }
+
+    /// REPLAY: one cell as a replay code (layout in Replay's header): ground 0..2, entity 2..7
+    /// (ENTITIES index + 1, 0 none), growth 7..10 (quarters grown 0-3, 4 grown or not growable),
+    /// water 10..13 (eighths, rounded), weird 13, extra 14..18 (cactus size + 1, sunflower petals,
+    /// hedge/treasure walls N E S W as bits 0-3)
+    fn replay_code(&self, i: usize, now: i64) -> u32 {
+        let c = &self.cells[i];
+        let g: u32 = match c.ground {
+            "grassland" => 0,
+            "soil" => 1,
+            _ => 2,
+        };
+        let w = ((c.water_volume * 7.0).round() as i64).clamp(0, 7) as u32;
+        let mut code = g | (w << 10);
+        if let Some(e) = &c.entity {
+            let b = e.borrow();
+            let ei = ENTITIES.iter().position(|s| std::ptr::eq(s, b.so)).or_else(|| ENTITIES.iter().position(|s| s.name == b.so.name)).map_or(31, |p| p + 1) as u32;
+            let grow = if b.is_grown || !is_growable(b.class) {
+                4
+            } else {
+                let run = b.grow_time > 0 && b.grow_timer.as_ref().is_some_and(|t| !t.stopped.get());
+                let f = b.grown_percent + if run { (now - b.grow_start) as f64 / b.grow_time as f64 } else { 0.0 };
+                ((f * 4.0).floor() as i64).clamp(0, 3) as u32
+            };
+            let extra: u32 = match b.class {
+                EC::Cactus => (b.number + 1).clamp(0, 15) as u32,
+                EC::Sunflower => b.number.clamp(0, 15) as u32,
+                EC::Hedge | EC::Treasure => {
+                    let wl = b.walls.borrow();
+                    (0..4).fold(0, |a, k| a | ((wl[k] as u32) << k))
+                }
+                _ => 0,
+            };
+            code |= (ei << 2) | (grow << 7) | ((b.weird as u32) << 13) | (extra << 14);
+        }
+        code
+    }
+
+    /// REPLAY: writes what changed since the last frame (called after every simulation step;
+    /// frames are at least REPLAY_DT game seconds apart, plus one at every unlock and at the end)
+    fn replay_tick(&mut self) {
+        let now = self.current_time;
+        let fin = self.finished || self.error.is_some();
+        match &self.replay {
+            Some(r) if !r.done && (now >= r.next_t || fin || !r.unlocks.is_empty()) => {}
+            _ => return,
+        }
+        let mut r = self.replay.take().unwrap();
+        r.next_t = now + r.dt;
+        r.frames += 1;
+        let ms = (dur_seconds(now) * 1000.0).round().max(0.0) as u64;
+        if ms > r.last_ms {
+            r.op(1);
+            r.var(ms - r.last_ms);
+            r.last_ms = ms;
+        }
+        for u in std::mem::take(&mut r.unlocks) {
+            r.op(7);
+            r.text(&u);
+        }
+        if self.wx != r.wx || self.wy != r.wy {
+            r.wx = self.wx;
+            r.wy = self.wy;
+            r.op(2);
+            r.var(self.wx as u64);
+            r.var(self.wy as u64);
+            r.prev = vec![u32::MAX; (self.wx * self.wy) as usize];
+        }
+        let mut ch = std::mem::take(&mut r.scratch);
+        ch.clear();
+        for i in 0..self.cells.len().min(r.prev.len()) {
+            let c = self.replay_code(i, now);
+            if c != r.prev[i] {
+                r.prev[i] = c;
+                ch.push((i as u32, c));
+            }
+        }
+        if !ch.is_empty() {
+            r.op(3);
+            r.var(ch.len() as u64);
+            for &(i, c) in &ch {
+                r.var(i as u64);
+                r.var(c as u64);
+            }
+        }
+        r.scratch = ch;
+        // drones: (slot, x, y, hat id) when any of it changed; slots that went away
+        if r.drones.len() < self.drones.len() {
+            r.drones.resize(self.drones.len(), None);
+        }
+        let mut moved: Vec<(usize, (i32, i32, u32))> = Vec::new();
+        let mut gone: Vec<usize> = Vec::new();
+        for slot in 0..r.drones.len() {
+            let cur = self.drones.get(slot).and_then(|d| d.as_ref()).map(|d| (d.x, d.y, d.hat.name));
+            match cur {
+                Some((x, y, hat)) => {
+                    let hid = match r.hats.iter().position(|h| *h == hat) {
+                        Some(k) => k as u32,
+                        None => {
+                            r.hats.push(hat);
+                            r.op(8);
+                            r.text(hat);
+                            (r.hats.len() - 1) as u32
+                        }
+                    };
+                    let st = (x, y, hid);
+                    if r.drones[slot] != Some(st) {
+                        r.drones[slot] = Some(st);
+                        moved.push((slot, st));
+                    }
+                }
+                None => {
+                    if r.drones[slot].take().is_some() {
+                        gone.push(slot);
+                    }
+                }
+            }
+        }
+        if !moved.is_empty() {
+            r.op(4);
+            r.var(moved.len() as u64);
+            for (slot, (x, y, h)) in moved {
+                r.var(slot as u64);
+                r.var(x.max(0) as u64);
+                r.var(y.max(0) as u64);
+                r.var(h as u64);
+            }
+        }
+        if !gone.is_empty() {
+            r.op(5);
+            r.var(gone.len() as u64);
+            for slot in gone {
+                r.var(slot as u64);
+            }
+        }
+        if now >= r.next_items || fin {
+            r.next_items = now + dur_from_seconds(0.25);
+            let mut ich: Vec<(usize, u64)> = Vec::new();
+            for k in 0..self.items.len().min(r.items.len()) {
+                let v = self.items[k].max(0.0).floor() as u64;
+                if v != r.items[k] {
+                    r.items[k] = v;
+                    ich.push((k, v));
+                }
+            }
+            if !ich.is_empty() {
+                r.op(6);
+                r.var(ich.len() as u64);
+                for (k, v) in ich {
+                    r.var(k as u64);
+                    r.var(v);
+                }
+            }
+        }
+        if fin {
+            r.op(0);
+            r.done = true;
+        }
+        self.replay = Some(r);
     }
 
     fn set_time(&mut self, t: i64) {
@@ -12706,6 +12979,9 @@ impl Sim {
             });
             a.decayed_at_boundary = a.water_decayed;
             a.last_boundary_time = t_now;
+        }
+        if let Some(r) = &mut self.replay {
+            r.unlocks.push(format!("{} {}", so.name, level));
         }
         self.unlock(so.name, level);
         self.unlock_all_in(so);
@@ -22072,6 +22348,7 @@ fn run_once_inner(cfg: &Config, seed: i32) -> R<RunResult> {
         sim.enable_crn(seed);
     }
     sim.give = give_parse(&name);
+    sim.replay = Replay::from_env(seed, &name);
     sim.pcu_on = std::env::var("PRE_COMP_MODULE").map_or(true, |m| m.is_empty() || m == name);
     // SUN_GROW=[mod@]size:factor[;...]: diagnostic, sunflower grow time x factor while world size == size
     if let Ok(g) = std::env::var("SUN_GROW") {
@@ -22159,9 +22436,15 @@ fn run_once_inner(cfg: &Config, seed: i32) -> R<RunResult> {
             }
             let goal_time = (sim.current_time + frame).min(limit);
             while !sim.run_next_step(goal_time) {
+                if sim.replay.is_some() {
+                    sim.replay_tick();
+                }
                 if sim.error.is_some() || sim.finished || sim.until_at.is_some() || (sim.fork_hit && fork_tree.is_some() && sim.main_alone()) {
                     break;
                 }
+            }
+            if sim.replay.is_some() {
+                sim.replay_tick();
             }
             if fork_tree.is_some() && sim.error.is_none() {
                 if sim.fork_hit && sim.main_alone() {
