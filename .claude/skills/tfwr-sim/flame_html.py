@@ -1,19 +1,31 @@
 #!/usr/bin/env python3
 """Interactive flamegraph of a --profile run's folded stacks (PROF_FOLDED=path).
 
-usage: flame_html.py path [out.html] [--title T] [--min SECONDS] [--embed]
+usage: flame_html.py path [out.html] [--title T] [--min SECONDS] [--embed] [--view td|bf|bk]
 reads `path` (main drone = the run's time) and `path.all` (every drone, drone-seconds) if present,
 writes one self-contained HTML page: click a frame to zoom, search highlights matches, a toggle
-switches between the main drone and all drones. Frames: stretch (named by the unlock that ends
+switches between the main drone and all drones. Top down: stretch (named by the unlock that ends
 it, numbered in run order) -> call stack -> source line -> what the time went on (move, harvest,
-compute, polling, wait_for, ...).
+compute, polling, wait_for, ...). Bottom up (drawn as an icicle, root on top): the innermost
+function (its self time) -> its callers outward -> stretch; or what the time went on -> source
+line -> innermost function -> callers -> stretch.
 """
 import json
 import os
 import sys
 
 
-def load(path):
+def bu_fn(p):
+    # bottom up from the innermost function: fn, caller, ..., top level, stretch
+    return p[-3:0:-1] + [p[0]]
+
+
+def bu_kind(p):
+    # bottom up from what the time went on: category, line, fn, caller, ..., stretch
+    return [p[-1], p[-2]] + p[-3:0:-1] + [p[0]]
+
+
+def load(path, order=None):
     root = {"n": "run", "v": 0.0, "c": {}}
     with open(path) as f:
         for ln in f:
@@ -24,7 +36,10 @@ def load(path):
             v = float(x)
             node = root
             node["v"] += v
-            for part in k.split(";"):
+            parts = k.split(";")
+            if order:
+                parts = order(parts)
+            for part in parts:
                 ch = node["c"].get(part)
                 if ch is None:
                     ch = node["c"][part] = {"n": part, "v": 0.0, "c": {}}
@@ -33,20 +48,20 @@ def load(path):
     return root
 
 
-def pack(node, mn=0.0):
+def pack(node, mn=0.0, td=True):
     # children as a list, stretches in run order, everything else largest first; children under
     # `mn` seconds are merged into one "(smaller frames)" leaf
     kids = list(node["c"].values())
     small = [c for c in kids if c["v"] < mn]
     if len(small) > 1:
         kids = [c for c in kids if c["v"] >= mn] + [{"n": "(smaller frames)", "v": sum(c["v"] for c in small), "c": {}}]
-    if node["n"] == "run":
+    if td and node["n"] == "run":
         kids.sort(key=lambda c: c["n"])
     else:
         kids.sort(key=lambda c: -c["v"])
     out = [node["n"], round(node["v"], 4)]
     if kids:
-        out.append([pack(c, mn) for c in kids])
+        out.append([pack(c, mn, td) for c in kids])
     return out
 
 
@@ -61,16 +76,24 @@ def main():
         i = args.index("--min")
         mn = float(args[i + 1])
         del args[i:i + 2]
+    view = "td"
+    if "--view" in args:
+        i = args.index("--view")
+        view = args[i + 1]
+        del args[i:i + 2]
     if "--title" in args:
         i = args.index("--title")
         title = args[i + 1]
         del args[i:i + 2]
     src = args[0]
     out = args[1] if len(args) > 1 else src + ".html"
-    data = {"main": pack(load(src), mn)}
-    if os.path.exists(src + ".all"):
-        data["all"] = pack(load(src + ".all"), mn)
-    html = TEMPLATE.replace("__EMBED__", " class=\"embed\"" if embed else "").replace("__TITLE__", title).replace("__DATA__", json.dumps(data, separators=(",", ":")))
+    data = {}
+    for key, path in (("main", src), ("all", src + ".all")):
+        if os.path.exists(path):
+            data[key] = pack(load(path), mn)
+            data[key + "_bf"] = pack(load(path, bu_fn), mn, False)
+            data[key + "_bk"] = pack(load(path, bu_kind), mn, False)
+    html = TEMPLATE.replace("__EMBED__", " class=\"embed\"" if embed else "").replace("__TITLE__", title).replace("__VIEW__", view).replace("__DATA__", json.dumps(data, separators=(",", ":")))
     with open(out, "w") as f:
         f.write(html)
     print(out)
@@ -107,9 +130,10 @@ canvas{display:block;width:100%;border:1px solid var(--bd);border-radius:6px;bac
 .embed body{background:transparent}.embed header h1{display:none}.embed header,.embed .bar,.embed #crumbs,.embed #wrap{padding-left:0;padding-right:0}
 </style></head><body>
 <header><h1>__TITLE__</h1>
-<p class="sub">Simulated game time averaged over the profiled runs. By stretch: the bottom row is the stretch ending at each unlock, in run order; Merged adds the same call stacks up over the whole run. Above that: the call stack, then the source line, then what the time went on. Width is seconds. Click a frame to zoom; click the bottom bar to zoom out.</p></header>
+<p class="sub" id="sub"></p></header>
 <div class="bar">
  <div class="seg" id="mode"><button data-m="main" class="on">Main drone (run time)</button><button data-m="all">All drones (drone-seconds)</button></div>
+ <div class="seg" id="view"><button data-v="td" class="on">Top down</button><button data-v="bf">Bottom up: functions</button><button data-v="bk">Bottom up: kind of time</button></div>
  <div class="seg" id="grp"><button data-g="st" class="on">By stretch</button><button data-g="fn">Merged</button></div>
  <input type="search" id="q" placeholder="Search functions, lines..." aria-label="Search">
  <span id="match"></span>
@@ -128,7 +152,13 @@ canvas{display:block;width:100%;border:1px solid var(--bd);border-radius:6px;bac
 const DATA=__DATA__;
 const CATS={"move":"--c-move","harvest":"--c-act","plant":"--c-act","till":"--c-act","swap":"--c-act","use_item":"--c-act","spawn_drone":"--c-act","other actions":"--c-act","print/flip":"--c-act","reads":"--c-read","compute":"--c-cmp","polling":"--c-poll","wait_for":"--c-wait"};
 const cv=document.getElementById('cv'),ctx=cv.getContext('2d'),tip=document.getElementById('tip');
-const RH=18;let mode='main',grp='st',root,zoom,frames=[],q='',W=0,depth=0;
+const RH=18;let mode='main',grp='st',view='__VIEW__',root,zoom,frames=[],q='',W=0,depth=0;
+const ST=/^\d\d /;
+const SUB={td:'Simulated game time averaged over the profiled runs. By stretch: the bottom row is the stretch ending at each unlock, in run order; Merged adds the same call stacks up over the whole run. Above that: the call stack, then the source line, then what the time went on. Width is seconds. Click a frame to zoom; click the bottom bar to zoom out.',
+ bf:'Bottom up (root on top): the first row is each function\'s self time (time spent with it innermost on the stack), largest first; below it, the functions that called it, outward to the top level, then (By stretch) the stretch it happened in. Width is seconds. Click a frame to zoom; click the top bar to zoom out.',
+ bk:'Bottom up (root on top): the first row is what the time went on (move, harvest, polling, compute, ...), then the source line, then the function holding that line, then its callers outward, then (By stretch) the stretch. Width is seconds. Click a frame to zoom; click the top bar to zoom out.'};
+// bottom-up "Merged": the stretch is always the last frame, so drop it (parent totals are unchanged)
+function stripSt(a){const k=a[2];if(!k||k.some(c=>ST.test(c[0])))return [a[0],a[1]];return [a[0],a[1],k.map(stripSt)]}
 // "Merged": the stretch level dropped, the same call stacks across the whole run added up
 function mergeInto(dst,a){dst[1]+=a[1];if(!a[2])return;dst[2]=dst[2]||[];for(const c of a[2]){let t=dst[2].find(x=>x[0]===c[0]);if(!t){t=[c[0],0];dst[2].push(t)}mergeInto(t,c)}}
 function sortT(a){if(a[2]){a[2].sort((x,y)=>y[1]-x[1]);a[2].forEach(sortT)}}
@@ -139,13 +169,16 @@ function css(v){return getComputedStyle(document.documentElement).getPropertyVal
 const pc=document.createElement('canvas').getContext('2d',{willReadFrequently:true});
 function isDark(){pc.clearRect(0,0,1,1);pc.fillStyle='#fff';pc.fillStyle=css('--bg')||'#fff';pc.fillRect(0,0,1,1);const d=pc.getImageData(0,0,1,1).data;return d[0]*.3+d[1]*.59+d[2]*.11<110}
 function hash(s){let h=2166136261;for(let i=0;i<s.length;i++){h^=s.charCodeAt(i);h=Math.imul(h,16777619)}return h>>>0}
-function color(n){if(CATS[n.name]&&!n.k.length)return css(CATS[n.name]);
+function color(n){if(CATS[n.name]&&(view==='bk'||!n.k.length))return css(CATS[n.name]);
  const dark=DARK;const h=hash(n.name);
- if(n.d===1&&grp==='st'){return `hsl(${(h%40)+190},${dark?30:35}%,${dark?32:80}%)`}
+ if(ST.test(n.name)){return `hsl(${(h%40)+190},${dark?30:35}%,${dark?32:80}%)`}
  if(n.name.startsWith('line '))return `hsl(${(h%30)+30},${dark?35:55}%,${dark?36:78}%)`;
  return `hsl(${h%45},${dark?55:70}%,${dark?40+(h>>8)%10:62+(h>>8)%12}%)`}
 function fmt(s){return s>=60?(Math.floor(s/60)+':'+(s%60).toFixed(1).padStart(4,'0')):s>=1?s.toFixed(2)+' s':(s*1000).toFixed(1)+' ms'}
-function setMode(m){mode=m;root=build(grp==='st'?DATA[m]:merged(DATA[m]),null,0);zoom=root;depth=maxd(root);
+function setMode(m){mode=m;const a=DATA[view==='td'?m:m+'_'+view];
+ root=build(grp==='st'?a:(view==='td'?merged(a):stripSt(a)),null,0);zoom=root;depth=maxd(root);
+ document.getElementById('sub').textContent=SUB[view];
+ document.querySelectorAll('#view button').forEach(b=>b.classList.toggle('on',b.dataset.v===view));
  document.querySelectorAll('#mode button').forEach(b=>b.classList.toggle('on',b.dataset.m===m));
  document.querySelectorAll('#grp button').forEach(b=>b.classList.toggle('on',b.dataset.g===grp));draw()}
 function isAnc(a,n){for(let x=n;x;x=x.p)if(x===a)return true;return false}
@@ -158,7 +191,7 @@ function draw(){DARK=isDark();const dpr=window.devicePixelRatio||1;W=cv.clientWi
  // ancestors of the zoomed frame span the full width
  const anc=[];for(let x=zoom;x;x=x.p)anc.unshift(x);
  anc.forEach(n=>rect(n,0,W,n));
- function rect(n,x,w,_){const y=H-(n.d+1)*RH-1;const m=q&&n.name.toLowerCase().includes(q);
+ function rect(n,x,w,_){const y=view==='td'?H-(n.d+1)*RH-1:n.d*RH+1;const m=q&&n.name.toLowerCase().includes(q);
   if(m&&n===zoom||m&&!anc.includes(n))mt+=0;
   ctx.fillStyle=m?hl:color(n);ctx.fillRect(x,y,Math.max(w-1,0.5),RH-1);
   if(n!==zoom&&anc.includes(n)){ctx.globalAlpha=.55;ctx.fillStyle=bg;ctx.fillRect(x,y,w-1,RH-1);ctx.globalAlpha=1}
@@ -183,6 +216,8 @@ cv.addEventListener('mouseleave',()=>tip.style.display='none');
 cv.addEventListener('click',e=>{const n=hit(e);if(!n)return;zoom=(n===zoom&&n.p)?n.p:n;draw()});
 document.querySelectorAll('#mode button').forEach(b=>{if(!DATA[b.dataset.m])b.disabled=true;b.onclick=()=>setMode(b.dataset.m)});
 document.querySelectorAll('#grp button').forEach(b=>b.onclick=()=>{grp=b.dataset.g;setMode(mode)});
+document.querySelectorAll('#view button').forEach(b=>b.onclick=()=>{view=b.dataset.v;setMode(mode)});
+{const v=new URLSearchParams(location.search).get('view');if(SUB[v])view=v}
 document.getElementById('reset').onclick=()=>{zoom=root;draw()};
 document.getElementById('q').addEventListener('input',e=>{q=e.target.value.trim().toLowerCase();draw()});
 window.addEventListener('resize',()=>draw());
