@@ -329,22 +329,23 @@ def ls_go():
 	global SUNFLOWER_CHAIN_MAZE_DATA
 	global MAZE_RACE_DISTANCE
 	global LS_WS
+	global LS_PW
 	LS_ARM = False
 	LS_WS = num_items(ITEM_WEIRD_SUBSTANCE)
-	SUNFLOWER_POWER_TARGET = LS_PW - 80
+	fn = (LS_PW - 80 - num_items(ITEM_POWER) + 64) // (8 * UNLOCK_LEVEL_MULTIPLIERS[num_unlocked(UNLOCK_SUNFLOWERS)]) + 10
+	fb = (fn + 15) // 16
+	if fb < 1 or fb > 5 or num_items(ITEM_WATER) < fb * 60 or num_items(ITEM_FERTILIZER) < fb * 16 or num_items(ITEM_WEIRD_SUBSTANCE) < 16:
+		LS_PW = 0
+		return
+	LS_PW = fb
 	SUNFLOWER_CHAIN_MAZE_DATA = LS_MZ
 	MAZE_RACE_DISTANCE = 9
 	LS_H = spawn_drone(ls_orch)
-	SUNFLOWER_POWER_TARGET = 0
 	SUNFLOWER_CHAIN_MAZE_DATA = None
 def ls_orch():
 	global SUNFLOWER_WEIRD_START_STOCK
-	fn = (SUNFLOWER_POWER_TARGET - num_items(ITEM_POWER) + 64) // (8 * UNLOCK_LEVEL_MULTIPLIERS[num_unlocked(UNLOCK_SUNFLOWERS)]) + 10
-	fb = (fn + 14) // 15
-	if fb < 1 or fb > 5 or num_items(ITEM_WATER) < fb * 56 or num_items(ITEM_FERTILIZER) < fb * 16 or num_items(ITEM_WEIRD_SUBSTANCE) < 16:
-		return False
-	SUNFLOWER_WEIRD_START_STOCK = LS_WS + 1
-	ls_spawn(1, 16, [3, 1.62, 0, 1.0, 2], fb)
+	SUNFLOWER_WEIRD_START_STOCK = LS_WS
+	ls_spawn(1, 16, [3, 1.62, 0, 1.0, 2], LS_PW)
 	return True
 def e_3_pc0(w3):
 	global EARLY_3X3_COL0_CARROT_COUNT
@@ -590,104 +591,87 @@ def e_3_s3_lap():
 	e_3_c1f(East)
 	harvest()
 	move(East)
-def e_3_c1g(mv):
-	if can_harvest():
-		harvest()
-		plant(ENTITY_BUSH)
-	move(mv)
+def e_3_c1g():
+	pass
 def e_3_c1b20():
-	e_3_c1g(North)
-	e_3_c1g(North)
-	e_3_c1g(East)
-	if can_harvest():
-		harvest()
-		plant(ENTITY_BUSH)
-	move(South)
+	pass
 def ls_main():
-	st = LS_MZ[2]
-	go_n(st[0] % 16, st[0] // 16, 16)
-	act_p = 200 / (400 * 1.5 ** num_unlocked(Unlocks.Speed))
-	if num_items(ITEM_POWER) > 0:
-		act_p = act_p / 2
-	tw = get_time() + 4.0
-	while num_items(ITEM_WEIRD_SUBSTANCE) > LS_WS - 15 and get_time() < tw:
-		continue
-	mz_life(0, LS_MZ[0], LS_MZ[1], st, get_time() + act_p * 25.7, LS_MZ[3])
-def e_3_c0g_w(mv):
-	if can_harvest():
-		harvest()
-		plant(ENTITY_CARROT)
-		w = get_water()
-		if w < 0.2:
-			if use_item(ITEM_WATER):
-				w += 0.25
-	else:
-		e_3_c0_g2_unr(0.2, False)
-		w = get_water()
-	move(mv)
-	return w
-def e_3_pcw(ww):
-	plant(ENTITY_CARROT)
-	if ww:
-		if get_water() < ww:
-			use_item(ITEM_WATER)
-def e_3_t1_c0hi(m_nne, ww):
-	if num_items(ITEM_WOOD) < 35:
-		for mv in m_nne:
-			if can_harvest():
-				harvest()
-				if num_items(ITEM_CARROT) >= 64:
-					plant(ENTITY_BUSH)
-				elif EARLY_3X3_COL0_ALL_CARROTS:
-					e_3_pcw(ww)
-				else:
-					e_3_pc0(ww)
-			else:
-				e_3_c0_g2_unr(ww, False)
-			move(mv)
-		return False
-	for mv in m_nne:
-		if can_harvest():
-			harvest()
-			if num_items(ITEM_WOOD) >= 50:
-				if unlock(UNLOCK_TREES):
-					return True
-				e_3_pcw(ww)
-			elif num_items(ITEM_CARROT) >= 64:
-				plant(ENTITY_BUSH)
-			else:
-				e_3_pcw(ww)
+	global SUNFLOWER_WEIRD_START_STOCK
+	global SUNFLOWER_CHAIN_MAZE_DATA
+	SUNFLOWER_WEIRD_START_STOCK = LS_WS
+	SUNFLOWER_CHAIN_MAZE_DATA = LS_MZ
+	sun_plant2(0, 16, [3, 1.62, 0, 1.0, 2], LS_PW)
+	SUNFLOWER_CHAIN_MAZE_DATA = None
+def e_3_c0g_w():
+	pass
+def e_3_pcw():
+	pass
+def mz1d_fch(pnd, c, pd, n, dc, do_f):
+	if num_items(ITEM_GOLD) >= MAZE_GOLD_GOAL or not use_item(ITEM_WEIRD_SUBSTANCE, MAZE_SUBSTANCE_COST):
+		return (-1, -1, -1)
+	t0 = measure()
+	if not t0:
+		return (-1, -1, -1)
+	tx0, ty0 = t0
+	tc0 = tx0 + ty0 * n
+	if not do_f or tc0 not in pd:
+		return (tc0, tx0, ty0)
+	cur_p = pnd
+	while tc0 in pd:
+		a = cur_p
+		b = pd[tc0]
+		up = []
+		dn = []
+		while a[7] > b[7]:
+			up.append(a[1])
+			a = a[0]
+		while b[7] > a[7]:
+			dn.append(b[2])
+			b = b[0]
+		while a[4] != b[4]:
+			up.append(a[1])
+			a = a[0]
+			dn.append(b[2])
+			b = b[0]
+		if len(up) + len(dn) > dc:
+			break
+		for m_f in up:
+			move(m_f)
+		for m_f in dn[::-1]:
+			move(m_f)
+		cur_p = pd[tc0]
+		if num_items(ITEM_GOLD) >= MAZE_GOLD_GOAL or not use_item(ITEM_WEIRD_SUBSTANCE, MAZE_SUBSTANCE_COST):
+			tc0 = -1
+			tx0 = -1
+			break
+		t0 = measure()
+		if t0:
+			tx0, ty0 = t0
+			tc0 = tx0 + ty0 * n
 		else:
-			e_3_c0_g2_unr(ww, True)
-		move(mv)
-	return False
-def e_3_t1_hi(ic, m_nne, ww):
-	if e_3_t1_c0hi(m_nne, ww):
-		return True
-	if ic < 55:
-		e_3_c1b20()
-	elif num_items(ITEM_CARROT) >= 70:
-		if num_items(ITEM_WOOD) >= 35:
-			for mv in m_nne:
-				if can_harvest():
-					harvest()
-					if unlock(UNLOCK_TREES):
-						return True
-					plant(ENTITY_BUSH)
-				move(mv)
-		else:
-			e_3_c1g(North)
-			e_3_c1g(North)
-			e_3_c1g(East)
-		if can_harvest():
-			harvest()
-			if unlock(UNLOCK_TREES):
-				return True
-			plant(ENTITY_BUSH)
-		move(South)
-	else:
-		e_3_c1b20()
-	return False
+			tc0 = -1
+			tx0 = -1
+			break
+	if cur_p[4] != c:
+		a = cur_p
+		b = pnd
+		dn = []
+		while a[7] > b[7]:
+			move(a[1])
+			a = a[0]
+		while b[7] > a[7]:
+			dn.append(b[2])
+			b = b[0]
+		while a[4] != b[4]:
+			move(a[1])
+			a = a[0]
+			dn.append(b[2])
+			b = b[0]
+		for m_f in dn[::-1]:
+			move(m_f)
+	return (tc0, tx0, ty0)
+def e_3_t1_hi():
+	pass
 def e_pm_hvc():
 	# stands in for harvest() in e_pm_go once power_mini sees that the 4x4 round will end short of Expand 4's
 	# 50 carrots: a carrot goes on each of the next cut cells that get no replant, and the round's last cut
@@ -7312,8 +7296,8 @@ def sun_plant2(i, d, wet, b):
 		bi, x0, x1, y0, y1 = _blk_box(i, d, n, w)
 		sx = get_pos_x()
 		sy = get_pos_y()
-		fx = i > 0 and sun_near(x1 - 1, x0, sx, w)
-		fy = i > 0 and sun_near(y1 - 1, y0, sy, n)
+		fx = (i > 0 or (wet[0] == 3 and wet[4])) and sun_near(x1 - 1, x0, sx, w)
+		fy = (i > 0 or (wet[0] == 3 and wet[4])) and sun_near(y1 - 1, y0, sy, n)
 		xr = range(x0, x1)
 		dxm = East
 		if fx:
@@ -7493,7 +7477,7 @@ def sun_plant2(i, d, wet, b):
 								w_cur = get_water()
 			if fz:
 				if fz == 2:
-					while m != None and m > 7 and m in mine:
+					while m != None and m > 8 and m in mine:
 						harvest()
 						plant(ENTITY_SUNFLOWER)
 						m = measure()
@@ -7534,13 +7518,11 @@ def sun_plant2(i, d, wet, b):
 			for v in range(15, 7, -1):
 				for bx, loc_by, bt in by[v]:
 					seq.append((v, bx, loc_by))
-			if seq:
-				go_n(seq[0][1], seq[0][2], n)
 			tw = get_time() + 1.5
 			while num_items(ITEM_WEIRD_SUBSTANCE) > SUNFLOWER_WEIRD_START_STOCK - d and get_time() < tw:
 				continue
-			t0 = get_time() + act_p * 1.5
-			fd = act_p * 2.7
+			t0 = get_time() + act_p * 1.2
+			fd = act_p * 2.0
 			for v, bx, loc_by in seq:
 				if v < 9:
 					break
@@ -12449,6 +12431,9 @@ def mz_explore_edges4(me, si, n, cost, goal, ret_state):
 					while c != u_t:
 						rd, c, ac, stk = stk
 						move(rd)
+						if get_entity_type() == ENTITY_TREASURE:
+							if num_items(ITEM_GOLD) < goal:
+								use_item(ITEM_WEIRD_SUBSTANCE, cost)
 						nd -= 1
 				continue
 		else:
@@ -12465,6 +12450,9 @@ def mz_explore_edges4(me, si, n, cost, goal, ret_state):
 				while c != u_t:
 					rd, c, ac, stk = stk
 					move(rd)
+					if get_entity_type() == ENTITY_TREASURE:
+						if num_items(ITEM_GOLD) < goal:
+							use_item(ITEM_WEIRD_SUBSTANCE, cost)
 					nd -= 1
 				continue
 			pending -= 1
@@ -12509,6 +12497,9 @@ def mz_explore_edges4(me, si, n, cost, goal, ret_state):
 				while c != u_t:
 					rd, c, ac, stk = stk
 					move(rd)
+					if get_entity_type() == ENTITY_TREASURE:
+						if num_items(ITEM_GOLD) < goal:
+							use_item(ITEM_WEIRD_SUBSTANCE, cost)
 					nd -= 1
 			continue
 		k1 = None
@@ -12579,6 +12570,9 @@ def mz_explore_edges4(me, si, n, cost, goal, ret_state):
 			while c != u_t:
 				rd, c, ac, stk = stk
 				move(rd)
+				if get_entity_type() == ENTITY_TREASURE:
+					if num_items(ITEM_GOLD) < goal:
+						use_item(ITEM_WEIRD_SUBSTANCE, cost)
 				nd -= 1
 	if ret_state:
 		for sc in si:
@@ -12690,6 +12684,9 @@ def mz_explore_edges(me, si, n, cost, goal, ret_state):
 				ks = kids[-1]
 				rd, c, ac, stk = stk
 				move(rd)
+				if get_entity_type() == ENTITY_TREASURE:
+					if num_items(ITEM_GOLD) < goal:
+						use_item(ITEM_WEIRD_SUBSTANCE, cost)
 				nd -= 1
 				continue
 		move(fd)
@@ -12715,6 +12712,9 @@ def mz_explore_edges(me, si, n, cost, goal, ret_state):
 			if pending:
 				rd, c, ac, stk = stk
 				move(rd)
+				if get_entity_type() == ENTITY_TREASURE:
+					if num_items(ITEM_GOLD) < goal:
+						use_item(ITEM_WEIRD_SUBSTANCE, cost)
 				nd -= 1
 			continue
 		k1 = None
@@ -12775,6 +12775,9 @@ def mz_explore_edges(me, si, n, cost, goal, ret_state):
 		elif pending:
 			rd, c, ac, stk = stk
 			move(rd)
+			if get_entity_type() == ENTITY_TREASURE:
+				if num_items(ITEM_GOLD) < goal:
+					use_item(ITEM_WEIRD_SUBSTANCE, cost)
 			nd -= 1
 	if ret_state:
 		for sc in si:
@@ -13669,6 +13672,9 @@ def mz_explore3(si):
 					ks2, ks, c, rd, ac, pr, pnd, loc_stk = loc_stk
 					move(rd)
 					nd -= 1
+					if c == tc0:
+						used = True
+						tc0, tx0, ty0 = mz1d_fch(pnd, c, pd, n, 2, True)
 					continue
 				dk, fd, rd, bn, be, bs, bw = di
 				nc = c + dk
@@ -13677,15 +13683,8 @@ def mz_explore3(si):
 						continue
 				move(fd)
 				if nc == tc0:
-					use_item(ITEM_WEIRD_SUBSTANCE, MAZE_SUBSTANCE_COST)
 					used = True
-					t0 = measure()
-					if t0:
-						tx0, ty0 = t0
-						tc0 = tx0 + ty0 * n
-					else:
-						tc0 = -1
-						tx0 = -1
+					tc0, tx0, ty0 = mz1d_fch((pnd, rd, fd, c, nc, None, None, nd + 1, None), nc, pd, n, 2, rem > 1)
 				nd += 1
 				npr = []
 				oac = ac
