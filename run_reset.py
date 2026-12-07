@@ -16687,6 +16687,7 @@ def play():
 		SNAKE_VISITED_HISTORY = [ch]
 	f_idx = SNAKE_LOOP_INDEX_GRID
 	global SNAKE_APPLE_TILE
+	get_tables()
 	if not done:
 		while k < SNAKE_FREE_PATH_MAX_LEN:
 			k += 1
@@ -16714,7 +16715,6 @@ def play():
 					continue
 				done = True
 			break
-	get_tables()
 	# from here on the move history is kept by move count: the last k moves copied over
 
 	m = 0
@@ -17204,35 +17204,34 @@ def play():
 								break
 						u = q
 					e = tu[u]
-				for _ in range(1024):
-					nm, d_nx, k_u1, k_sd2, k_sw2m, d_sw2, k_st2, k_sd1, d_sw1, k_st1, k_g2, k_sw2u, e1, e2, e3 = e
-					if k_st2 > ca_u:
-						if ca_u < k_g2:
-							for q in range(k_u1, ca_u + 1):
-								move(nxm[q])
-								ap(q)
-							break
-						move(d_nx)
-						ap(k_u1)
-						e = e1
-						nm, d_nx, k_u1, k_sd2, k_sw2m, d_sw2, k_st2, k_sd1, d_sw1, k_st1, k_g2, k_sw2u, e1, e2, e3 = e
-						while k_st2 > ca_u:
+				nm, d_nx, k_u1, k_sd2, k_sw2m, d_sw2, k_st2, k_sd1, d_sw1, k_st1, k_g2, k_sw2u, e1, e2, e3 = e
+				while True:
+					while k_st2 <= ca_u:
+						if ca_u < k_sw2u:
+							move(d_sw2)
+							ap(k_st2)
+							e = e2
+						elif k_st1 <= ca_u:
+							move(d_sw1)
+							ap(k_st1)
+							e = e3
+						else:
 							move(d_nx)
 							ap(k_u1)
 							e = e1
-							nm, d_nx, k_u1, k_sd2, k_sw2m, d_sw2, k_st2, k_sd1, d_sw1, k_st1, k_g2, k_sw2u, e1, e2, e3 = e
-					if ca_u < k_sw2u:
-						move(d_sw2)
-						ap(k_st2)
-						e = e2
-					elif k_st1 <= ca_u:
-						move(d_sw1)
-						ap(k_st1)
-						e = e3
-					else:
+						nm, d_nx, k_u1, k_sd2, k_sw2m, d_sw2, k_st2, k_sd1, d_sw1, k_st1, k_g2, k_sw2u, e1, e2, e3 = e
+					if ca_u < k_g2:
+						for q in range(k_u1, ca_u + 1):
+							move(nxm[q])
+							ap(q)
+						break
+					move(d_nx)
+					ap(k_u1)
+					nm, d_nx, k_u1, k_sd2, k_sw2m, d_sw2, k_st2, k_sd1, d_sw1, k_st1, k_g2, k_sw2u, e1, e2, e3 = e1
+					while k_st2 > ca_u:
 						move(d_nx)
 						ap(k_u1)
-						e = e1
+						nm, d_nx, k_u1, k_sd2, k_sw2m, d_sw2, k_st2, k_sd1, d_sw1, k_st1, k_g2, k_sw2u, e1, e2, e3 = e1
 				u = ca_u
 				ch = ca
 				nxt = measure()
