@@ -7210,7 +7210,7 @@ def sun_plant2(i, d, wet, b):
 		gm = 8.4
 	elif n == 6 and d == 2:
 		pa = 2
-	elif num_unlocked(Unlocks.Mazes) >= 4:
+	elif d == 4 or num_unlocked(Unlocks.Mazes) >= 4:
 		gm = 8.4
 	is_blk = d >= 16 or PUMPKIN_CHAIN_ROUNDS_LEFT > 0
 	cl = []
@@ -7423,6 +7423,35 @@ def sun_plant2(i, d, wet, b):
 				ready = t
 	if fz:
 		go_n(fz_c[0], fz_c[1], n)
+		if fz == 2:
+			seq = []
+			for v in range(15, 8, -1):
+				for bx, loc_by, bt in by[v]:
+					seq.append((v, bx, loc_by))
+			tgt_ws = SUNFLOWER_WEIRD_START_STOCK - d
+			ws0 = num_items(ITEM_WEIRD_SUBSTANCE)
+			t_pre = get_time()
+			use_item(ITEM_WEIRD_SUBSTANCE)
+			tw = t_pre + 3.0
+			waited = False
+			while num_items(ITEM_WEIRD_SUBSTANCE) > tgt_ws and get_time() < tw:
+				waited = True
+			if waited:
+				t_bar = get_time()
+			elif ws0 == tgt_ws + 1:
+				t_bar = t_pre
+			else:
+				t_bar = (t_pre + get_time()) * 0.5
+			t0 = t_bar + act_p * 1.5
+			fd = act_p * 1.8
+			for v, bx, loc_by in seq:
+				go_n(bx, loc_by, n)
+				tv = t0 + (15 - v) * fd
+				while get_time() < tv:
+					continue
+				harvest()
+			mz_life(bi, SUNFLOWER_CHAIN_MAZE_DATA[0], SUNFLOWER_CHAIN_MAZE_DATA[1], SUNFLOWER_CHAIN_MAZE_DATA[2], t0 + 6 * fd + act_p * 5, SUNFLOWER_CHAIN_MAZE_DATA[3])
+			return None
 		use_item(ITEM_WEIRD_SUBSTANCE)
 		t = get_time()
 		ready = t
@@ -7433,31 +7462,6 @@ def sun_plant2(i, d, wet, b):
 				bx, loc_by, bt = bv[j]
 				bv[j] = (bx, loc_by, t)
 		cl.append((fz_c[0], fz_c[1], None))
-		if fz == 2:
-		 # every drone cuts its own flowers, one petal level per slot after the last toggle
-		 # (no plan, no new drones), then goes straight on to its start of the maze
-			seq = []
-			for v in range(15, 7, -1):
-				for bx, loc_by, bt in by[v]:
-					seq.append((v, bx, loc_by))
-			tw = get_time() + 1.5
-			while num_items(ITEM_WEIRD_SUBSTANCE) > SUNFLOWER_WEIRD_START_STOCK - d and get_time() < tw:
-				continue
-			t0 = get_time() + act_p * 1.2
-			fd = act_p * 2.0
-			for v, bx, loc_by in seq:
-				if v < 9:
-					break
-				go_n(bx, loc_by, n)
-				tv = t0 + (15 - v) * fd
-				if get_time() > tv + fd - act_p * 0.6:
-				 # too late for this level's slot: cutting it now could come after a lower level
-					continue
-				while get_time() < tv:
-					continue
-				harvest()
-			mz_life(bi, SUNFLOWER_CHAIN_MAZE_DATA[0], SUNFLOWER_CHAIN_MAZE_DATA[1], SUNFLOWER_CHAIN_MAZE_DATA[2], t0 + 6 * fd + act_p * 5, SUNFLOWER_CHAIN_MAZE_DATA[3])
-			return None
 	cx, cy, mv0 = cl[-1]
 	for rx, ry in rl:
 		go_n(rx, ry, n)
@@ -7475,6 +7479,9 @@ def sun_plant2(i, d, wet, b):
 	cur_est = get_time() + 0.1
 	li = 0
 	pa_c = pa * act_c
+	pk_x = 0.0
+	if n == 8 and d == 4 and not c4:
+		pk_x = act_c
 	for v in (15, 14, 13, 12, 11, 10, 9, 8, 7):
 		left = by[v]
 		nl = len(left)
@@ -7491,7 +7498,7 @@ def sun_plant2(i, d, wet, b):
 			cy = ly
 			last_xy = (lx, ly)
 			plan.append((last_xy,))
-			nz.append((li, 1, (i, dd * act_c + pa_c, pa_c, lt + pa_t)))
+			nz.append((li, 1, (i, dd * act_c + pa_c + pk_x, pa_c + pk_x, lt + pa_t + pk_x)))
 			tot_i += 1
 		else:
 			route = []
@@ -7573,8 +7580,8 @@ def sun_plant2(i, d, wet, b):
 			cx = lx
 			cy = ly
 			plan.append(route)
-			c2 = work * act_c
-			nz.append((li, nl, (i, walk * act_c + c2, c2, rend)))
+			c2 = work * act_c + pk_x
+			nz.append((li, nl, (i, walk * act_c + c2, c2, rend + pk_x)))
 		li += 1
 	return (plan, ready, nz, tot_i, last_xy)
 def sun_wait(wait_deadline, power_threshold, power_burn_rate):
@@ -8121,19 +8128,26 @@ def power_round2(n):
 		mz = (mz_asg, SUNFLOWER_CHAIN_MAZE_DATA[0], SUNFLOWER_CHAIN_MAZE_DATA[1], st, start_at, SUNFLOWER_CHAIN_MAZE_DATA[3])
 	P = [0]
 	t0_b = get_time()
-	p_acc = num_items(ITEM_POWER) - 2.0
-	if p0_zero and by_l[0]:
+	p_off = 2.0
+	if d == 4:
+		p_off = 8.5
+	p_now = num_items(ITEM_POWER)
+	br_b = d * spd_r / 3000.0
+	p_acc = p_now - p_off
+	if by_l[0]:
 		m0 = by_l[0][0][3]
 		for b0 in by_l[0]:
 			if b0[3] < m0:
 				m0 = b0[3]
-		if m0 > t0_b:
+		if m0 > t0_b and (p0_zero or p_now < (m0 - t0_b) * br_b):
 			t0_b = m0
-	br_b = d * spd_r / 3000.0
+			p_acc = -p_off
 	for li in range(L):
 		p_acc += cnt[li] * per_pw
 		P.append(p_acc)
 	if mz != None and d <= 4:
+		global SUNFLOWER_WEIRD_START_STOCK
+		SUNFLOWER_WEIRD_START_STOCK = num_items(ITEM_WEIRD_SUBSTANCE)
 		a_sc = (plans, T, L, mz, P, t0_b, br_b)
 		hs_sc = []
 		for si in range(1, d):
@@ -12797,12 +12811,29 @@ def mz_sun_exp(drone_id, gold_goal, stop_time, start_tiles, maze_start_time, sho
 	root_tile = start_tiles[drone_id]
 	go_n(root_tile % maze_size, root_tile // maze_size, maze_size)
 	if drone_id == 0:
-		if get_entity_type() != Entities.Grass:
-			harvest()
-		plant(Entities.Bush)
-		while get_time() < maze_start_time:
-			pass
+		tgt_ws = SUNFLOWER_WEIRD_START_STOCK - (len(start_tiles) - 1)
+		et = get_entity_type()
+		if et != Entities.Sunflower:
+			if et and et != Entities.Grass:
+				harvest()
+			plant(Entities.Bush)
+		tw = maze_start_time + 2.0
+		while num_items(Items.Weird_Substance) > tgt_ws and get_time() < tw:
+			continue
+		et = get_entity_type()
+		if et != Entities.Bush:
+			if et == Entities.Sunflower:
+				till()
+			elif et and et != Entities.Grass:
+				harvest()
+			plant(Entities.Bush)
 		use_item(Items.Weird_Substance, substance_cost)
+	else:
+		et = get_entity_type()
+		if et != Entities.Hedge and et != Entities.Treasure:
+			if not et:
+				plant(Entities.Grass)
+			use_item(Items.Weird_Substance)
 	entity_type = get_entity_type()
 	while entity_type != Entities.Hedge and entity_type != Entities.Treasure:
 		entity_type = get_entity_type()
