@@ -268,9 +268,9 @@ UNLOCK_EXPAND = Unlocks.Expand
 UNLOCK_POLYCULTURE = Unlocks.Polyculture
 HAT_DINOSAUR = Hats.Dinosaur_Hat
 HAT_STRAW = Hats.Straw_Hat
-HAY_BURST_MIN_WATER = 0.5
-HAY_BURST_FIRST_HARVESTS = 20
-HAY_BURST_SECOND_HARVESTS = 8
+LS_ARM = False
+LS_H = None
+LS_WS = 0
 EARLY_3X3_COL0_CARROT_COUNT = 0
 EARLY_3X3_COL0_ALL_CARROTS = False
 EARLY_3X3_COL0_WATER_SKIP = False
@@ -303,37 +303,49 @@ def e_3_b_unr():
 	elif not e:
 		plant(ENTITY_BUSH)
 	return False
-def e_3_c1_s3(m_sse):
-	s3 = False
-	for mv in m_sse:
-		if can_harvest():
-			harvest()
-			if not s3:
-				if unlock(Unlocks.Speed):
-					s3 = True
-			plant(ENTITY_BUSH)
-		elif e_3_b_unr():
-			if not s3:
-				if unlock(Unlocks.Speed):
-					s3 = True
-			plant(ENTITY_BUSH)
-		move(mv)
-	return s3
-def e_3_g_unr():
-	e = get_entity_type()
-	if e == ENTITY_GRASS:
-		harvest()
-		plant(ENTITY_BUSH)
-	elif not e:
-		plant(ENTITY_BUSH)
-def e_3_c1_g2(m_nne):
-	for mv in m_nne:
-		if can_harvest():
-			harvest()
-			plant(ENTITY_BUSH)
-		else:
-			e_3_g_unr()
-		move(mv)
+def ls_arm():
+	global LS_MZ
+	global LS_PW
+	if max_drones() < 16 or get_world_size() != 16 or num_unlocked(Unlocks.Mazes) < 5 or SNAKE_TARGET_LENGTH > 250 or MAZE_MIDRUN_BUY_GOLD:
+		return False
+	c = get_cost(Unlocks.Leaderboard)
+	if ITEM_BONE not in c or ITEM_GOLD not in c or c[ITEM_BONE] != SNAKE_BONE_GOAL:
+		return False
+	g = c[ITEM_GOLD]
+	m = UNLOCK_LEVEL_MULTIPLIERS[num_unlocked(Unlocks.Mazes)]
+	tn = (g - num_items(ITEM_GOLD) + 256 * m - 1) // (256 * m) + 1
+	if num_items(ITEM_WEIRD_SUBSTANCE) < min(tn, 300) * 16 * m or num_items(ITEM_CARROT) < 256:
+		return False
+	pn = 16 * (min(tn, 600) * 0.22 + 12) * 0.7
+	if num_items(ITEM_POWER) >= pn:
+		return False
+	LS_PW = pn
+	LS_MZ = mz_prep(g)
+	return True
+def ls_go():
+	global LS_H
+	global LS_ARM
+	global SUNFLOWER_POWER_TARGET
+	global SUNFLOWER_CHAIN_MAZE_DATA
+	global MAZE_RACE_DISTANCE
+	global LS_WS
+	LS_ARM = False
+	LS_WS = num_items(ITEM_WEIRD_SUBSTANCE)
+	SUNFLOWER_POWER_TARGET = LS_PW - 80
+	SUNFLOWER_CHAIN_MAZE_DATA = LS_MZ
+	MAZE_RACE_DISTANCE = 9
+	LS_H = spawn_drone(ls_orch)
+	SUNFLOWER_POWER_TARGET = 0
+	SUNFLOWER_CHAIN_MAZE_DATA = None
+def ls_orch():
+	global SUNFLOWER_WEIRD_START_STOCK
+	fn = (SUNFLOWER_POWER_TARGET - num_items(ITEM_POWER) + 64) // (8 * UNLOCK_LEVEL_MULTIPLIERS[num_unlocked(UNLOCK_SUNFLOWERS)]) + 10
+	fb = (fn + 14) // 15
+	if fb < 1 or fb > 5 or num_items(ITEM_WATER) < fb * 56 or num_items(ITEM_FERTILIZER) < fb * 16 or num_items(ITEM_WEIRD_SUBSTANCE) < 16:
+		return False
+	SUNFLOWER_WEIRD_START_STOCK = LS_WS + 1
+	ls_spawn(1, 16, [3, 1.62, 0, 1.0, 2], fb)
+	return True
 def e_3_pc0(w3):
 	global EARLY_3X3_COL0_CARROT_COUNT
 	global EARLY_3X3_COL0_ALL_CARROTS
@@ -425,21 +437,15 @@ def e_3_c0_g2_unr(w3, chk_w):
 			if w3:
 				if get_water() < w3:
 					use_item(ITEM_WATER)
-def e_3_b20(has_70_carrots, bush_at_2_0_ready):
-	if can_harvest():
-		harvest()
-		if has_70_carrots:
-			if unlock(UNLOCK_TREES):
-				return True
-		plant(ENTITY_BUSH)
-		return False
-	if not bush_at_2_0_ready:
-		tile_crop = get_entity_type()
-		if tile_crop != ENTITY_BUSH:
-			if tile_crop:
-				harvest()
-			plant(ENTITY_BUSH)
-	return False
+def ls_spawn(lo, hi, wet, b):
+	while hi - lo > 1:
+		mid = (lo + hi + 1) // 2
+		if not spawn_drone(ls_spawn, mid, hi, wet, b):
+			break
+		hi = mid
+	while num_items(ITEM_BONE) < SNAKE_BONE_GOAL:
+		continue
+	sun_plant2(lo, 16, wet, b)
 def e_3_pl_cw():
 	plant(ENTITY_CARROT)
 	if num_items(ITEM_WATER):
@@ -597,17 +603,16 @@ def e_3_c1b20():
 		harvest()
 		plant(ENTITY_BUSH)
 	move(South)
-def e_3_c0g_nw(mv):
-	if can_harvest():
-		harvest()
-		plant(ENTITY_CARROT)
-	else:
-		e = get_entity_type()
-		if not e or e == ENTITY_GRASS:
-			if e:
-				harvest()
-			plant(ENTITY_CARROT)
-	move(mv)
+def ls_main():
+	st = LS_MZ[2]
+	go_n(st[0] % 16, st[0] // 16, 16)
+	act_p = 200 / (400 * 1.5 ** num_unlocked(Unlocks.Speed))
+	if num_items(ITEM_POWER) > 0:
+		act_p = act_p / 2
+	tw = get_time() + 4.0
+	while num_items(ITEM_WEIRD_SUBSTANCE) > LS_WS - 15 and get_time() < tw:
+		continue
+	mz_life(0, LS_MZ[0], LS_MZ[1], st, get_time() + act_p * 25.7, LS_MZ[3])
 def e_3_c0g_w(mv):
 	if can_harvest():
 		harvest()
@@ -2375,7 +2380,7 @@ MIXED_JOB_LAP1 = False
 MIXED_JOB_ALL_CARROT = True
 MIXED_JOB_HAS_WATER = False
 MIXED_JOB_WATER_FLAG = False
-MIXED_TILLED_CARROT_COUNT = 0
+LS_MZ = None
 MIXED_CARROT_TILE_TILLED_FLAGS = None
 def e_mj_c(move_dir):
 	if can_harvest():
@@ -2573,11 +2578,11 @@ def mixed_job(i, d, need, flags):
 					swk = wk
 					if MIXED_ALL_CARROT_TILES_TILLED:
 						if MIXED_JOB_HAS_WATER:
-							if ic < 420:
+							if ic < 360:
 								e_mj_q0_nw()
-								if num_items(ITEM_CARROT) < 420:
+								if num_items(ITEM_CARROT) < 360:
 									e_mj_q1()
-									if num_items(ITEM_CARROT) < 420:
+									if num_items(ITEM_CARROT) < 360:
 										e_mj_f1()
 										continue
 									swk = wk[12:]
@@ -2639,7 +2644,16 @@ def mixed_job(i, d, need, flags):
 							elif is_t:
 								e_mj_t_nw(mv)
 							else:
-								e_mj_g(mv)
+								if f1d and num_items(ITEM_CARROT) >= 360 and num_items(ITEM_HAY) >= 48:
+									if get_entity_type() != ENTITY_TREE:
+										if can_harvest():
+											harvest()
+										plant(ENTITY_TREE)
+										if get_water() < 0.01 and num_items(ITEM_WATER):
+											use_item(ITEM_WATER)
+									move(mv)
+								else:
+									e_mj_g(mv)
 						MIXED_JOB_LAP1 = False
 						if not s4d:
 							if all_c:
@@ -12327,6 +12341,8 @@ def mz_life2(drone_id, gold_goal, stop_time, start_tiles, maze_start_time, shoul
 			mz_seek(root_tile, False)
 		mz_explore3(start_tile_owners)
 		mz_serve3(gold_goal, gold_per_treasure, substance_cost, starting_gold, should_park)
+		if len(start_tiles) == 16 and num_items(ITEM_GOLD) >= gold_goal:
+			mz_hclr()
 		return 0
 def mz_prep(gold_goal):
 	# what maze_round sets up, for a maze run by the drones of the power round before it
@@ -13798,18 +13814,27 @@ def mz_explore3(si):
 	kids.append(ks)
 	nd = 0
 	fk = 0
+	cap16 = False
+	t_wave = 0.0
+	def_e = []
 	if len(si) == 16:
 		fk = MAZE_FETCH_WHILE_MAPPING_DIST
+		cap16 = True
+		t_wave = get_time() + 0.36
 	sk1 = {}
 	loc_tc = -1
 	cur_di = None
 	cur_nc = 0
 	while True:
 		if cur_di:
-			k, dk, fd, rd, b = cur_di
+			di = cur_di
+			k, dk, fd, rd, b = di
 			nc = cur_nc
 			cur_di = None
 			if nc in dp:
+				continue
+			if cap16 and nd >= 4 and get_time() < t_wave:
+				def_e.append((c, di))
 				continue
 			if get_ground_type(fd) == GROUND_SOIL:
 				if nc not in adj:
@@ -13823,6 +13848,51 @@ def mz_explore3(si):
 				continue
 		else:
 			if not pending:
+				if not def_e:
+					break
+				if cap16:
+					while get_time() < t_wave:
+						continue
+					cap16 = False
+				fnd_d = False
+				while def_e:
+					du, ddi = def_e.pop()
+					dnc = du + ddi[1]
+					if dnc in dp:
+						continue
+					if c != du:
+						xx = c
+						yy = du
+						dxx = dp[xx]
+						dyy = dp[yy]
+						ddn = []
+						while dxx > dyy:
+							rx, fx, xx = pd[xx]
+							move(rx)
+							dxx -= 1
+						while dyy > dxx:
+							ry_, fy, yy = pd[yy]
+							ddn.append(fy)
+							dyy -= 1
+						while xx != yy:
+							rx, fx, xx = pd[xx]
+							move(rx)
+							ry_, fy, yy = pd[yy]
+							ddn.append(fy)
+						for mv_d in ddn[::-1]:
+							move(mv_d)
+						c = du
+						ac = adj[c]
+						nd = dp[c]
+					stk = None
+					kids = [None]
+					ks = None
+					cur_di = ddi
+					cur_nc = dnc
+					fnd_d = True
+					break
+				if fnd_d:
+					continue
 				break
 			if ks:
 				di, ks = ks
@@ -13830,6 +13900,9 @@ def mz_explore3(si):
 				k, dk, fd, rd, b = di
 				nc = c + dk
 				if nc in dp:
+					continue
+				if cap16 and nd >= 4 and get_time() < t_wave:
+					def_e.append((c, di))
 					continue
 				if get_ground_type(fd) == GROUND_SOIL:
 					if nc not in adj:
@@ -13982,11 +14055,11 @@ def mz_explore3(si):
 							nks = (x0, (x1, nks))
 						else:
 							nks = (x0, nks)
-				kids[nd0] = ks
+				kids[-1] = ks
 				kids.append(nks)
 				ks = nks
 			else:
-				kids[nd0] = ks
+				kids[-1] = ks
 				kids.append(None)
 				ks = None
 				cur_di = k1
@@ -15941,7 +16014,7 @@ def helper(start_tile, apple_tile, step_count, snake_length, incoming_path):
 			return (None, None, None, None, None, SNAKE_BLOCKED_TILE_STAMP)
 	next_leg_tiles, next_leg_dirs, next_leg_result = leg(apple_tile, next_apple_tile, step_count, snake_length + 1)
 	return (next_leg_tiles, next_leg_dirs, next_leg_result, next_helper_drone, next_apple_tile, SNAKE_BLOCKED_TILE_STAMP)
-SNAKE_DETOUR_MAX_LEN = 85
+LS_PW = 0
 def dino_geo_z(head_tile, leg1_dir, leg1_steps, leg2_dir, leg2_steps, return_dir, return_steps, tail_clear_step):
 	neighbors_by_dir = SNAKE_NEIGHBOR_DIRS
 	body_step_table = SNAKE_TILE_OCCUPIED_UNTIL
@@ -17217,278 +17290,286 @@ def play():
 			nxt = SNAKE_TILE_COORDS_PAIR[ca]
 			k -= 1
 		if not last:
-			for k in range(k + 1, ktm1 + 1):
-				ax, ay = nxt
-				ab, la0, cla0, cla1, c_l10, c_l20, p_tbl = cellt[ax][ay]
-				sa = sst[ab]
-				if sa == seg:
-					if not c_sk:
-						ia = c_pos[la0]
-						if ia > i:
-							if fr:
-								tb = c_dv[i]
-								if tb:
-									m2, ia2 = tb[la0]
-									if ia2 < ia:
-										dt_n = r0[seg][m2]
-										sdat[seg] = dt_n
-										c_dir, c_suf, c_pref, c_pos, c_ex, c_s32, c_sl, c_sk, c_sm, c_dv, c_nb, c_tb, c_rp = dt_n
-										ia = ia2
-							for q in c_dir[i:ia]:
-								move(q)
-							i = ia
-							nxt = measure()
-							if not nxt:
-								last = True
-								break
-							continue
-					else:
-						if c_sk == -1:
-							la = c_l10 - seg4
-						elif c_sk == -2:
-							la = c_l20 - seg4
-						elif c_sk <= 2:
-							la = cla0
-						else:
-							la = cla1
-						ia = c_pos[la]
-						if ia > i:
-							if fr:
-								bid = c_dv[i]
-								if bid >= 0:
-									m2 = c_tb[bid][la]
-									if m2 != c_sm:
-										ia2 = c_rp[m2][la]
+			k_hi = ktm1
+			if LS_ARM:
+				k_hi = ktm1 - 4
+			while True:
+				for k in range(k + 1, k_hi + 1):
+					ax, ay = nxt
+					ab, la0, cla0, cla1, c_l10, c_l20, p_tbl = cellt[ax][ay]
+					sa = sst[ab]
+					if sa == seg:
+						if not c_sk:
+							ia = c_pos[la0]
+							if ia > i:
+								if fr:
+									tb = c_dv[i]
+									if tb:
+										m2, ia2 = tb[la0]
 										if ia2 < ia:
-											if c_sk == -1:
-												dt_n = r1[seg][m2]
-											elif c_sk == -2:
-												dt_n = r2[seg][m2]
-											else:
-												dt_n = cby[c_sk][m2]
+											dt_n = r0[seg][m2]
 											sdat[seg] = dt_n
 											c_dir, c_suf, c_pref, c_pos, c_ex, c_s32, c_sl, c_sk, c_sm, c_dv, c_nb, c_tb, c_rp = dt_n
 											ia = ia2
-							if ia - i > 14:
-								be_i, bi_i = bhi[i]
-								bs_a, bi_a = blo[ia]
-								for q in c_dir[i:be_i]:
-									move(q)
-								for ck in c_pref[bi_i:bi_a]:
-									for q in ck:
-										move(q)
-								for q in c_dir[bs_a:ia]:
-									move(q)
-							else:
 								for q in c_dir[i:ia]:
 									move(q)
-							i = ia
-							nxt = measure()
-							if not nxt:
-								last = True
-								break
-							continue
-				while True:
-					if not c_sk:
-						for q in c_suf[i]:
-							move(q)
-						move(c_ex)
-						t += 32
-						blast[seg] = t
-						seg = c_nxt1[seg]
-					else:
-						if i:
-							be_i, mid_ck, bi_i = btei[i]
-							for q in c_dir[i:be_i]:
-								move(q)
-							if mid_ck:
-								for q in c_pref[mid_ck]:
-									move(q)
-							for q in c_suf[bi_i]:
-								move(q)
+								i = ia
+								nxt = measure()
+								if not nxt:
+									last = True
+									break
+								continue
 						else:
-							for q in c_dir:
-								move(q)
-						move(c_ex)
-						t += c_s32
-						c_nxt, c_bl = c_nb[seg]
-						for b in c_bl:
-							blast[b] = t
-						seg = c_nxt
-					i = 0
-					fr = False
-					pe = p_tbl[seg]
-					if not pe:
-						c_dir, c_suf, c_pref, c_pos, c_ex, c_s32, c_sl, c_sk, c_sm, c_dv, c_nb, c_tb, c_rp = sdat[seg]
-						while not c_sk:
-							for q in c_dir:
+							if c_sk == -1:
+								la = c_l10 - seg4
+							elif c_sk == -2:
+								la = c_l20 - seg4
+							elif c_sk <= 2:
+								la = cla0
+							else:
+								la = cla1
+							ia = c_pos[la]
+							if ia > i:
+								if fr:
+									bid = c_dv[i]
+									if bid >= 0:
+										m2 = c_tb[bid][la]
+										if m2 != c_sm:
+											ia2 = c_rp[m2][la]
+											if ia2 < ia:
+												if c_sk == -1:
+													dt_n = r1[seg][m2]
+												elif c_sk == -2:
+													dt_n = r2[seg][m2]
+												else:
+													dt_n = cby[c_sk][m2]
+												sdat[seg] = dt_n
+												c_dir, c_suf, c_pref, c_pos, c_ex, c_s32, c_sl, c_sk, c_sm, c_dv, c_nb, c_tb, c_rp = dt_n
+												ia = ia2
+								if ia - i > 14:
+									be_i, bi_i = bhi[i]
+									bs_a, bi_a = blo[ia]
+									for q in c_dir[i:be_i]:
+										move(q)
+									for ck in c_pref[bi_i:bi_a]:
+										for q in ck:
+											move(q)
+									for q in c_dir[bs_a:ia]:
+										move(q)
+								else:
+									for q in c_dir[i:ia]:
+										move(q)
+								i = ia
+								nxt = measure()
+								if not nxt:
+									last = True
+									break
+								continue
+					while True:
+						if not c_sk:
+							for q in c_suf[i]:
 								move(q)
 							move(c_ex)
 							t += 32
 							blast[seg] = t
 							seg = c_nxt1[seg]
-							pe = p_tbl[seg]
-							if pe:
-								break
-							c_dir, c_suf, c_pref, c_pos, c_ex, c_s32, c_sl, c_sk, c_sm, c_dv, c_nb, c_tb, c_rp = sdat[seg]
-						if not pe:
-							low = t - k
-							if blast[seg] <= low:
-								s2 = c_nxt1[seg]
-								if blast[s2] <= low:
-									s3 = -1
-									ok3 = True
-									if c_sl != 2:
-										s3 = c_nxt2[seg]
-										ok3 = blast[s3] <= low
-									if ok3:
-										bt = base_t[seg]
-										sst[seg] = seg
-										ssl[seg] = 1
-										sdat[seg] = bt
-										sst[s2] = s2
-										ssl[s2] = 1
-										sdat[s2] = base_t[s2]
-										if s3 >= 0:
-											sst[s3] = s3
-											ssl[s3] = 1
-											sdat[s3] = base_t[s3]
-										c_dir, c_suf, c_pref, c_pos, c_ex, c_s32, c_sl, c_sk, c_sm, c_dv, c_nb, c_tb, c_rp = bt
-							continue
-					p, dt_p, ia_p, pf_p, sst_bs = pe
-					if not p:
-						low = t - k
-						c_dir, c_suf, c_pref, c_pos, c_ex, c_s32, c_sl, c_sk, c_sm, c_dv, c_nb, c_tb, c_rp = sdat[seg]
-						if not c_sk:
-							if blast[seg] <= low:
-								sdat[seg] = dt_p
-								c_dir, c_suf, c_pref, c_pos, c_ex, c_s32, c_sl, c_sk, c_sm, c_dv, c_nb, c_tb, c_rp = dt_p
-								for q in pf_p:
+						else:
+							if i:
+								be_i, mid_ck, bi_i = btei[i]
+								for q in c_dir[i:be_i]:
 									move(q)
-								i = ia_p
-								fr = True
+								if mid_ck:
+									for q in c_pref[mid_ck]:
+										move(q)
+								for q in c_suf[bi_i]:
+									move(q)
 							else:
-								ia = c_pos[la0]
-								for q in c_pref[ia]:
+								for q in c_dir:
 									move(q)
-								i = ia
-							break
-						if blast[seg] <= low:
-							b1 = c_nxt1[seg]
-							if blast[b1] <= low:
-								b2 = -1
-								ok2 = True
-								if c_sl != 2:
-									b2 = c_nxt2[seg]
-									ok2 = blast[b2] <= low
-								if ok2:
+							move(c_ex)
+							t += c_s32
+							c_nxt, c_bl = c_nb[seg]
+							for b in c_bl:
+								blast[b] = t
+							seg = c_nxt
+						i = 0
+						fr = False
+						pe = p_tbl[seg]
+						if not pe:
+							c_dir, c_suf, c_pref, c_pos, c_ex, c_s32, c_sl, c_sk, c_sm, c_dv, c_nb, c_tb, c_rp = sdat[seg]
+							while not c_sk:
+								for q in c_dir:
+									move(q)
+								move(c_ex)
+								t += 32
+								blast[seg] = t
+								seg = c_nxt1[seg]
+								pe = p_tbl[seg]
+								if pe:
+									break
+								c_dir, c_suf, c_pref, c_pos, c_ex, c_s32, c_sl, c_sk, c_sm, c_dv, c_nb, c_tb, c_rp = sdat[seg]
+							if not pe:
+								low = t - k
+								if blast[seg] <= low:
+									s2 = c_nxt1[seg]
+									if blast[s2] <= low:
+										s3 = -1
+										ok3 = True
+										if c_sl != 2:
+											s3 = c_nxt2[seg]
+											ok3 = blast[s3] <= low
+										if ok3:
+											bt = base_t[seg]
+											sst[seg] = seg
+											ssl[seg] = 1
+											sdat[seg] = bt
+											sst[s2] = s2
+											ssl[s2] = 1
+											sdat[s2] = base_t[s2]
+											if s3 >= 0:
+												sst[s3] = s3
+												ssl[s3] = 1
+												sdat[s3] = base_t[s3]
+											c_dir, c_suf, c_pref, c_pos, c_ex, c_s32, c_sl, c_sk, c_sm, c_dv, c_nb, c_tb, c_rp = bt
+								continue
+						p, dt_p, ia_p, pf_p, sst_bs = pe
+						if not p:
+							low = t - k
+							c_dir, c_suf, c_pref, c_pos, c_ex, c_s32, c_sl, c_sk, c_sm, c_dv, c_nb, c_tb, c_rp = sdat[seg]
+							if not c_sk:
+								if blast[seg] <= low:
 									sdat[seg] = dt_p
-									ssl[seg] = 1
 									c_dir, c_suf, c_pref, c_pos, c_ex, c_s32, c_sl, c_sk, c_sm, c_dv, c_nb, c_tb, c_rp = dt_p
-									sst[b1] = b1
-									ssl[b1] = 1
-									sdat[b1] = base_t[b1]
-									if b2 >= 0:
-										sst[b2] = b2
-										ssl[b2] = 1
-										sdat[b2] = base_t[b2]
-									fr = True
 									for q in pf_p:
 										move(q)
 									i = ia_p
-									break
-					else:
-						if dt_p:
-							low = t - k
+									fr = True
+								else:
+									ia = c_pos[la0]
+									for q in c_pref[ia]:
+										move(q)
+									i = ia
+								break
 							if blast[seg] <= low:
-								end_span = mod8[sa - seg] + ssl[sa]
-								if end_span == 2:
-									b1 = c_nxt1[seg]
-									if blast[b1] <= low:
+								b1 = c_nxt1[seg]
+								if blast[b1] <= low:
+									b2 = -1
+									ok2 = True
+									if c_sl != 2:
+										b2 = c_nxt2[seg]
+										ok2 = blast[b2] <= low
+									if ok2:
 										sdat[seg] = dt_p
+										ssl[seg] = 1
 										c_dir, c_suf, c_pref, c_pos, c_ex, c_s32, c_sl, c_sk, c_sm, c_dv, c_nb, c_tb, c_rp = dt_p
-										ssl[seg] = 2
-										sst[b1] = seg
+										sst[b1] = b1
+										ssl[b1] = 1
+										sdat[b1] = base_t[b1]
+										if b2 >= 0:
+											sst[b2] = b2
+											ssl[b2] = 1
+											sdat[b2] = base_t[b2]
 										fr = True
 										for q in pf_p:
 											move(q)
 										i = ia_p
-										seg4 = s4[seg]
 										break
-								elif end_span == 3:
-									b1 = c_nxt1[seg]
-									if blast[b1] <= low:
-										b2 = c_nxt2[seg]
-										if blast[b2] <= low:
-											sdat[seg] = dt_p
-											c_dir, c_suf, c_pref, c_pos, c_ex, c_s32, c_sl, c_sk, c_sm, c_dv, c_nb, c_tb, c_rp = dt_p
-											ssl[seg] = c_sl
-											sst[b1] = seg
-											if c_sl == 3:
-												sst[b2] = seg
-											else:
-												sst[b2] = b2
-												ssl[b2] = 1
-												sdat[b2] = base_t[b2]
-											fr = True
-											for q in pf_p:
-												move(q)
-											i = ia_p
-											seg4 = s4[seg]
-											break
-								else:
-									bs2 = m8s2[seg][end_span]
-									if bs2:
-										free = True
-										for b in bs2:
-											if blast[b] > low:
-												free = False
-												break
-										if free:
-											sdat[seg] = dt_p
-											c_dir, c_suf, c_pref, c_pos, c_ex, c_s32, c_sl, c_sk, c_sm, c_dv, c_nb, c_tb, c_rp = dt_p
-											ssl[seg] = c_sl
-											if end_span > c_sl:
-												for b in m8s_rst[seg][c_sl][end_span]:
-													sst[b] = b
-													ssl[b] = 1
-													sdat[b] = base_t[b]
-											fr = True
-											for b in sst_bs:
-												sst[b] = seg
-											for q in pf_p:
-												move(q)
-											i = ia_p
-											seg4 = s4[seg]
-											break
-						c_dir, c_suf, c_pref, c_pos, c_ex, c_s32, c_sl, c_sk, c_sm, c_dv, c_nb, c_tb, c_rp = sdat[seg]
-					if seg == sa:
-						if c_sk < 0:
-							seg4 = s4[seg]
-							if c_sk == -1:
-								la = c_l10 - seg4
-							else:
-								la = c_l20 - seg4
-							ia = c_pos[la]
 						else:
-							if c_sk <= 2:
-								cla = cla0
+							if dt_p:
+								low = t - k
+								if blast[seg] <= low:
+									end_span = mod8[sa - seg] + ssl[sa]
+									if end_span == 2:
+										b1 = c_nxt1[seg]
+										if blast[b1] <= low:
+											sdat[seg] = dt_p
+											c_dir, c_suf, c_pref, c_pos, c_ex, c_s32, c_sl, c_sk, c_sm, c_dv, c_nb, c_tb, c_rp = dt_p
+											ssl[seg] = 2
+											sst[b1] = seg
+											fr = True
+											for q in pf_p:
+												move(q)
+											i = ia_p
+											seg4 = s4[seg]
+											break
+									elif end_span == 3:
+										b1 = c_nxt1[seg]
+										if blast[b1] <= low:
+											b2 = c_nxt2[seg]
+											if blast[b2] <= low:
+												sdat[seg] = dt_p
+												c_dir, c_suf, c_pref, c_pos, c_ex, c_s32, c_sl, c_sk, c_sm, c_dv, c_nb, c_tb, c_rp = dt_p
+												ssl[seg] = c_sl
+												sst[b1] = seg
+												if c_sl == 3:
+													sst[b2] = seg
+												else:
+													sst[b2] = b2
+													ssl[b2] = 1
+													sdat[b2] = base_t[b2]
+												fr = True
+												for q in pf_p:
+													move(q)
+												i = ia_p
+												seg4 = s4[seg]
+												break
+									else:
+										bs2 = m8s2[seg][end_span]
+										if bs2:
+											free = True
+											for b in bs2:
+												if blast[b] > low:
+													free = False
+													break
+											if free:
+												sdat[seg] = dt_p
+												c_dir, c_suf, c_pref, c_pos, c_ex, c_s32, c_sl, c_sk, c_sm, c_dv, c_nb, c_tb, c_rp = dt_p
+												ssl[seg] = c_sl
+												if end_span > c_sl:
+													for b in m8s_rst[seg][c_sl][end_span]:
+														sst[b] = b
+														ssl[b] = 1
+														sdat[b] = base_t[b]
+												fr = True
+												for b in sst_bs:
+													sst[b] = seg
+												for q in pf_p:
+													move(q)
+												i = ia_p
+												seg4 = s4[seg]
+												break
+							c_dir, c_suf, c_pref, c_pos, c_ex, c_s32, c_sl, c_sk, c_sm, c_dv, c_nb, c_tb, c_rp = sdat[seg]
+						if seg == sa:
+							if c_sk < 0:
+								seg4 = s4[seg]
+								if c_sk == -1:
+									la = c_l10 - seg4
+								else:
+									la = c_l20 - seg4
+								ia = c_pos[la]
 							else:
-								cla = cla1
-							ia = c_pos[cla]
-						if ia:
-							bs_a, bi_a = blo[ia]
-							for ck in c_pref[:bi_a]:
-								for q in ck:
+								if c_sk <= 2:
+									cla = cla0
+								else:
+									cla = cla1
+								ia = c_pos[cla]
+							if ia:
+								bs_a, bi_a = blo[ia]
+								for ck in c_pref[:bi_a]:
+									for q in ck:
+										move(q)
+								for q in c_dir[bs_a:ia]:
 									move(q)
-							for q in c_dir[bs_a:ia]:
-								move(q)
-							i = ia
+								i = ia
+							break
+					nxt = measure()
+					if not nxt:
+						last = True
 						break
-				nxt = measure()
-				if not nxt:
-					last = True
+				if last or k_hi == ktm1:
 					break
+				ls_go()
+				k_hi = ktm1
 			if not nxt:
 				last = True
 		k += 1
@@ -17517,6 +17598,8 @@ def dino_round():
 	bones_needed = SNAKE_BONE_GOAL - num_items(Items.Bone)
 	if bones_needed > 0:
 		SNAKE_TARGET_LENGTH = (bones_needed / UNLOCK_LEVEL_MULTIPLIERS[num_unlocked(Unlocks.Dinosaurs)]) ** 0.5 + 0.000001
+	global LS_ARM
+	LS_ARM = LS_H == None and ls_arm()
 	snake_length = play()
 def carrots_for(carrot_goal):
 	# make sure n carrots are on hand (seeds for pumpkins / sunflowers)
@@ -17787,6 +17870,13 @@ def farm(target_item, target_amount):
 				power_needed = max(power_needed, 25)
 			min_power_threshold = power_needed
 			if num_unlocked(Unlocks.Mazes) >= 4:
+				global LS_H
+				if LS_H != None:
+					if not has_finished(LS_H):
+						LS_H = None
+						ls_main()
+						return
+					LS_H = None
 				global MAZE_RACE_DISTANCE
 				MAZE_RACE_DISTANCE = 9
 				min_power_threshold = power_needed * 0.7
