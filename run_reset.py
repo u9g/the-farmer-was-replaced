@@ -13818,7 +13818,7 @@ def mz_explore3(si):
 	t_wave = 0.0
 	def_e = []
 	if len(si) == 16:
-		fk = MAZE_FETCH_WHILE_MAPPING_DIST
+		fk = 1
 		cap16 = True
 		t_wave = get_time() + 0.36
 	sk1 = {}
@@ -13925,46 +13925,81 @@ def mz_explore3(si):
 		if tm not in sk1:
 			sk1 = {tm: 1}
 			if tm:
-				tmx, tmy = tm
-				tc = tmx + tmy * n
+				tc = tm[0] + tm[1] * n
 				loc_tc = tc
 				if tc in own:
-					x = c
-					y = tc
-					dxx = dp[x]
-					dyy = dp[y]
-					up = []
-					down = []
-					df = dxx - dyy
-					if df > 0:
-						for iter_idx in range(df):
-							rx, fx, x = pd[x]
-							up.append((rx, fx))
-					elif df < 0:
-						for iter_idx in range(-df):
-							ry, fy, y = pd[y]
-							down.append((ry, fy))
-					rem_f = fk - len(up) - len(down)
-					if x != y and rem_f >= 2:
-						for iter_idx in range(rem_f // 2):
-							rx, fx, x = pd[x]
-							up.append((rx, fx))
-							ry, fy, y = pd[y]
-							down.append((ry, fy))
-							if x == y:
+					if fk:
+						cur_f = c
+						while tc in own:
+							x = cur_f
+							y = tc
+							up = []
+							down = []
+							df = dp[x] - dp[y]
+							if df > 0:
+								for iter_idx in range(df):
+									rx, fx, x = pd[x]
+									up.append((rx, x))
+							elif df < 0:
+								for iter_idx in range(-df):
+									ny = y
+									ry, fy, y = pd[y]
+									down.append((fy, ny))
+							while x != y:
+								rx, fx, x = pd[x]
+								up.append((rx, x))
+								ny = y
+								ry, fy, y = pd[y]
+								down.append((fy, ny))
+							abt_f = False
+							for mv_f, nx_f in up:
+								move(mv_f)
+								cur_f = nx_f
+								if measure() != tm:
+									abt_f = True
+									break
+							if not abt_f:
+								for mv_f, nx_f in down[::-1]:
+									move(mv_f)
+									cur_f = nx_f
+									if measure() != tm:
+										abt_f = True
+										break
+							if not abt_f and get_entity_type() == ENTITY_TREASURE:
+								if num_items(ITEM_GOLD) < MAZE_GOLD_GOAL:
+									use_item(ITEM_WEIRD_SUBSTANCE, MAZE_SUBSTANCE_COST)
+							tm = measure()
+							sk1 = {tm: 1}
+							if not tm:
+								loc_tc = -1
 								break
-					if x == y and len(up) + len(down) <= fk:
-						for rx, fx in up:
-							move(rx)
-						for ry, fy in down[::-1]:
-							move(fy)
+							tc = tm[0] + tm[1] * n
+							loc_tc = tc
+						if cur_f != c:
+							xx = cur_f
+							yy = c
+							dxx = dp[xx]
+							dyy = dp[yy]
+							ddn = []
+							while dxx > dyy:
+								rx, fx, xx = pd[xx]
+								move(rx)
+								dxx -= 1
+							while dyy > dxx:
+								ry_, fy, yy = pd[yy]
+								ddn.append(fy)
+								dyy -= 1
+							while xx != yy:
+								rx, fx, xx = pd[xx]
+								move(rx)
+								ry_, fy, yy = pd[yy]
+								ddn.append(fy)
+							for mv_d in ddn[::-1]:
+								move(mv_d)
+					elif tc == c:
 						if get_entity_type() == ENTITY_TREASURE:
 							if num_items(ITEM_GOLD) < MAZE_GOLD_GOAL:
 								use_item(ITEM_WEIRD_SUBSTANCE, MAZE_SUBSTANCE_COST)
-						for ry, fy in down:
-							move(ry)
-						for rx, fx in up[::-1]:
-							move(fx)
 			else:
 				loc_tc = -1
 		move(fd)
