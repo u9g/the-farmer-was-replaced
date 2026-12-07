@@ -6828,46 +6828,11 @@ def pk_hold():
 	PK_CAN_HARVEST = can_harvest
 	return can_harvest()
 def tt():
-	global PENDING_WOOD_RESERVE
-	if can_harvest():
-		harvest()
-	else:
-		current_entity = get_entity_type()
-		if current_entity:
-			if current_entity != ENTITY_GRASS:
-				return
-			harvest()
-	if plant(ENTITY_TREE):
-		PENDING_WOOD_RESERVE += TREE_COMPANION_YIELD
-		if get_water() < TREE_MIN_WATER_LEVEL:
-			if num_items(ITEM_WATER) >= 1:
-				use_item(ITEM_WATER)
+	pass
 def tb():
-	global PENDING_WOOD_RESERVE
-	if can_harvest():
-		harvest()
-	else:
-		current_entity = get_entity_type()
-		if current_entity:
-			if current_entity != ENTITY_GRASS:
-				return
-			harvest()
-	if plant(ENTITY_BUSH):
-		PENDING_WOOD_RESERVE += BUSH_COMPANION_YIELD
+	pass
 def tc():
-	global PENDING_CARROT_RESERVE
-	if can_harvest():
-		harvest()
-	else:
-		current_entity = get_entity_type()
-		if current_entity:
-			if current_entity != ENTITY_GRASS:
-				return
-			harvest()
-	if get_ground_type() != GROUND_SOIL:
-		till()
-	if plant(ENTITY_CARROT):
-		PENDING_CARROT_RESERVE += CARROT_COMPANION_YIELD
+	pass
 def col_ab():
 	pass
 def mixed_round(item_goals, plan_index=-1):
@@ -12304,20 +12269,6 @@ def mz_explore_edges4(me, si, n, cost, goal, ret_state):
 	global DIR_TILE_INDEX_OFFSET
 	dd = [n, 1, -n, -1]
 	DIR_TILE_INDEX_OFFSET = dd
-	c = get_pos_x() + get_pos_y() * n
-	till()
-	if get_entity_type() == ENTITY_TREASURE:
-		if num_items(ITEM_GOLD) < goal:
-			use_item(ITEM_WEIRD_SUBSTANCE, cost)
-	h2 = n // 2
-	x0 = (me % 2) * h2
-	x1 = x0 + h2
-	y0n = (me // 2) * h2 * n
-	y1n = y0n + h2 * n
-	dp = {}
-	for sc in si:
-		dp[sc] = -1
-	dp[c] = 0
 	o0 = []
 	o1 = []
 	o2 = []
@@ -12330,19 +12281,55 @@ def mz_explore_edges4(me, si, n, cost, goal, ret_state):
 	o1 += [d0, d2, d3]
 	o2 += [d0, d1, d3]
 	o3 += [d0, d1, d2]
-	if ret_state:
-		pd = {c: (North, North, c)}
-		order = [(c, c)]
-		ac = []
-		adj = {c: ac}
+	dp = {}
+	for sc in si:
+		dp[sc] = -1
+	if me < 0:
+		c0 = -1 - me
+		k0_, dk0_, fd0_, rd0_, init_on = (d0, d1, d2, d3)[ret_state]
+		ret_state = False
+		c = c0 + dk0_
+		if get_ground_type(fd0_) == GROUND_SOIL:
+			return ([(c0, c, rd0_, fd0_)], [])
+		move(fd0_)
+		if get_entity_type() == ENTITY_TREASURE:
+			if num_items(ITEM_GOLD) < goal:
+				use_item(ITEM_WEIRD_SUBSTANCE, cost)
+		x0 = 0
+		x1 = 0
+		y0n = 0
+		y1n = 0
+		dp[c0] = 0
+		dp[c] = 1
+		edges = [(c0, c, rd0_, fd0_)]
 	else:
-		edges = []
+		c = get_pos_x() + get_pos_y() * n
+		till()
+		if get_entity_type() == ENTITY_TREASURE:
+			if num_items(ITEM_GOLD) < goal:
+				use_item(ITEM_WEIRD_SUBSTANCE, cost)
+		h2 = n // 2
+		x0 = (me % 2) * h2
+		x1 = x0 + h2
+		y0n = (me // 2) * h2 * n
+		y1n = y0n + h2 * n
+		dp[c] = 0
+		if ret_state:
+			pd = {c: (North, North, c)}
+			order = [(c, c)]
+			ac = []
+			adj = {c: ac}
+		else:
+			edges = []
+		init_on = (d0, d1, d2, d3)
 	stk = None
 	nodes = [c]
 	ks = None
 	ks3 = None
 	pending = 0
-	for dt in (d0, d1, d2, d3):
+	help_hs = []
+	sp_c = []
+	for dt in init_on:
 		k, dk, fd, rd, on = dt
 		if can_move(fd):
 			nc = c + dk
@@ -12499,6 +12486,17 @@ def mz_explore_edges4(me, si, n, cost, goal, ret_state):
 			if get_ground_type() != GROUND_SOIL:
 				till()
 		if k1:
+			while k2 and num_drones() < max_drones():
+				h = spawn_drone(mz_explore_edges4, -1 - c, si, n, cost, goal, k2[0])
+				if not h:
+					break
+				help_hs.append(h)
+				dp[nc2] = 1
+				sp_c.append(nc2)
+				k2 = k3
+				if k2:
+					nc2 = nc3
+				k3 = None
 			if k2:
 				nks = None
 				nks3 = None
@@ -12533,32 +12531,17 @@ def mz_explore_edges4(me, si, n, cost, goal, ret_state):
 		for sc in si:
 			if dp[sc] < 0:
 				dp.pop(sc)
-		return (adj, dp, pd, order, c, [])
-	return (edges, [])
+		for sc in sp_c:
+			if sc not in adj:
+				dp.pop(sc)
+		return (adj, dp, pd, order, c, help_hs)
+	return (edges, help_hs)
 def mz_explore_edges(me, si, n, cost, goal, ret_state):
 	if len(si) == 4:
 		return mz_explore_edges4(me, si, n, cost, goal, ret_state)
 	global DIR_TILE_INDEX_OFFSET
 	dd = [n, 1, -n, -1]
 	DIR_TILE_INDEX_OFFSET = dd
-	c = get_pos_x() + get_pos_y() * n
-	till()
-	if get_entity_type() == ENTITY_TREASURE:
-		if num_items(ITEM_GOLD) < goal:
-			use_item(ITEM_WEIRD_SUBSTANCE, cost)
-	dp = {}
-	for sc in si:
-		dp[sc] = -1
-	dp[c] = 0
-	if ret_state:
-		pd = {c: (North, North, c)}
-		order = [(c, c)]
-		ac = []
-		adj = {c: ac}
-	else:
-		edges = []
-	stk = None
-	kids = []
 	o0 = []
 	o1 = []
 	o2 = []
@@ -12571,9 +12554,45 @@ def mz_explore_edges(me, si, n, cost, goal, ret_state):
 	o1 += [d0, d2, d3]
 	o2 += [d0, d1, d3]
 	o3 += [d0, d1, d2]
+	dp = {}
+	for sc in si:
+		dp[sc] = -1
+	if me < 0:
+		c0 = -1 - me
+		k0_, dk0_, fd0_, rd0_, b0_, init_on = (d0, d1, d2, d3)[ret_state]
+		ret_state = False
+		c = c0 + dk0_
+		if get_ground_type(fd0_) == GROUND_SOIL:
+			return ([(c0, c, rd0_, fd0_)], [])
+		move(fd0_)
+		if get_entity_type() == ENTITY_TREASURE:
+			if num_items(ITEM_GOLD) < goal:
+				use_item(ITEM_WEIRD_SUBSTANCE, cost)
+		dp[c0] = 0
+		dp[c] = 1
+		edges = [(c0, c, rd0_, fd0_)]
+	else:
+		c = get_pos_x() + get_pos_y() * n
+		till()
+		if get_entity_type() == ENTITY_TREASURE:
+			if num_items(ITEM_GOLD) < goal:
+				use_item(ITEM_WEIRD_SUBSTANCE, cost)
+		dp[c] = 0
+		if ret_state:
+			pd = {c: (North, North, c)}
+			order = [(c, c)]
+			ac = []
+			adj = {c: ac}
+		else:
+			edges = []
+		init_on = (d0, d1, d2, d3)
+	stk = None
+	kids = []
 	ks = None
 	pending = 0
-	for dt in (d0, d1, d2, d3):
+	help_hs = []
+	sp_c = []
+	for dt in init_on:
 		k, dk, fd, rd, b, on = dt
 		if can_move(fd):
 			nc = c + dk
@@ -12618,6 +12637,17 @@ def mz_explore_edges(me, si, n, cost, goal, ret_state):
 			if ks:
 				di, ks = ks
 				pending -= 1
+				if ks and num_drones() < max_drones():
+					di2, k_r = ks
+					nc2_ = c + di2[1]
+					if nc2_ not in dp and get_ground_type(di2[2]) != GROUND_SOIL:
+						h = spawn_drone(mz_explore_edges, -1 - c, si, n, cost, goal, di2[0])
+						if h:
+							help_hs.append(h)
+							dp[nc2_] = 1
+							sp_c.append(nc2_)
+							ks = k_r
+							pending -= 1
 				k, dk, fd, rd, b, on = di
 				nc = c + dk
 				if nc in dp:
@@ -12711,6 +12741,16 @@ def mz_explore_edges(me, si, n, cost, goal, ret_state):
 			if get_ground_type() != GROUND_SOIL:
 				till()
 		if k1:
+			while k2 and num_drones() < max_drones():
+				h = spawn_drone(mz_explore_edges, -1 - c, si, n, cost, goal, k2[0])
+				if not h:
+					break
+				help_hs.append(h)
+				nc2_ = c + k2[1]
+				dp[nc2_] = 1
+				sp_c.append(nc2_)
+				k2 = k3
+				k3 = None
 			if k2:
 				if k3:
 					nks = (k3, (k2, (k1, None)))
@@ -12738,8 +12778,11 @@ def mz_explore_edges(me, si, n, cost, goal, ret_state):
 		for sc in si:
 			if dp[sc] < 0:
 				dp.pop(sc)
-		return (adj, dp, pd, order, c, [])
-	return (edges, [])
+		for sc in sp_c:
+			if sc not in adj:
+				dp.pop(sc)
+		return (adj, dp, pd, order, c, help_hs)
+	return (edges, help_hs)
 def mz_sun_exp(drone_id, gold_goal, stop_time, start_tiles, maze_start_time, should_park):
 	global MAZE_STARTING_GOLD
 	global MAZE_START_TIME
@@ -12825,99 +12868,8 @@ def mz_merge_ext(adj, dp, pd, order, el, dd):
 					order.append((y, x))
 					q.append(y)
 	return has_sc
-def mz_dfs_pocket(cur, u, k0, adj, dp, pd, order, own, cnt, cost, goal, flood):
-	dd = DIR_TILE_INDEX_OFFSET
-	dirs = ALL_DIRECTIONS
-	rdirs = OPPOSITE_DIRECTIONS
-	bk = OPPOSITE_DIR_INDEX
-	mz_walk(cur, u, 9999)
-	stk = []
-	if k0 >= 0:
-		todo = [[k0]]
-	else:
-		ks0 = []
-		for k in (0, 1, 2, 3):
-			if can_move(dirs[k]):
-				if (u + dd[k]) not in dp:
-					ks0.append(k)
-		todo = [ks0]
-	pend_n = len(todo[0])
-	x = u
-	added = 0
-	n0 = dd[0]
-	dts = ((0, n0, North), (1, 1, East), (2, -n0, South), (3, -1, West))
-	dk_p = None
-	while pend_n:
-		tk = todo[-1]
-		if tk:
-			k = tk.pop()
-			pend_n -= 1
-			y = x + dd[k]
-			if y in dp:
-				continue
-			if not move(dirs[k]):
-				continue
-			if get_entity_type() == ENTITY_TREASURE:
-				if num_items(ITEM_GOLD) < goal:
-					use_item(ITEM_WEIRD_SUBSTANCE, cost)
-			if x in adj:
-				ax = adj[x]
-			else:
-				ax = []
-				adj[x] = ax
-			if y in adj:
-				ay = adj[y]
-				if y not in ax:
-					ax.append(y)
-					ay.append(x)
-			else:
-				ax.append(y)
-				ay = [x]
-				adj[y] = ay
-			dp[y] = dp[x] + 1
-			pd[y] = (rdirs[k], dirs[k], x)
-			order.append((y, x))
-			if own:
-				own[y] = True
-			if cnt:
-				cnt[y] = 1
-			added += 1
-			if flood:
-				if len(ay) > 1:
-					if not dk_p:
-						dk_p = {n0: (South, North), 1: (West, East), -n0: (North, South), -1: (East, West)}
-					q = [y]
-					for qx in q:
-						qdx = dp[qx] + 1
-						for qy in adj[qx]:
-							if qy not in dp:
-								dp[qy] = qdx
-								rq, fq = dk_p[qy - qx]
-								pd[qy] = (rq, fq, qx)
-								order.append((qy, qx))
-								q.append(qy)
-			stk.append(k)
-			x = y
-			loc_bk = bk[k]
-			ks = []
-			for k2, dk2, fd2 in dts:
-				if k2 != loc_bk:
-					if can_move(fd2):
-						if (x + dk2) not in dp:
-							ks.append(k2)
-			if ks:
-				todo.append(ks)
-				pend_n += len(ks)
-			elif pend_n:
-				k = stk.pop()
-				move(rdirs[k])
-				x -= dd[k]
-		else:
-			todo.pop()
-			k = stk.pop()
-			move(rdirs[k])
-			x -= dd[k]
-	return (x, added)
+def mz_dfs_pocket():
+	pass
 def mz_pre_sp():
 	global MAZE_PRE_SPLIT
 	p_ord = MAZE_TILE_VISIT_ORDER
@@ -13000,12 +12952,14 @@ def mz_pre_sp():
 			pk_rest = px0
 	MAZE_PRE_SPLIT = (p_best, p_bc, p_sub, p_sub_ord, p_rest, p_rest_ord, pk_sub, pk_rest)
 def mz_wait_and_solve(r0, hs_sc, n, cost, goal):
-	adj, dp, pd, order, cur, doors = r0
+	adj, dp, pd, order, cur, mh0 = r0
 	dd = DIR_TILE_INDEX_OFFSET
 	has_sc = False
 	pend = []
 	for hp in hs_sc:
 		pend.append(hp[0])
+	for h in mh0:
+		pend.append(h)
 	lt1 = {}
 	while pend:
 		for h in pend:
@@ -13015,9 +12969,11 @@ def mz_wait_and_solve(r0, hs_sc, n, cost, goal):
 					if has_finished(h2):
 						res = wait_for(h2)
 						if res:
-							el, drs = res
+							el, mh = res
 							if mz_merge_ext(adj, dp, pd, order, el, dd):
 								has_sc = True
+							if mh:
+								next_p += mh
 					else:
 						next_p.append(h2)
 				pend = next_p
@@ -13027,12 +12983,15 @@ def mz_wait_and_solve(r0, hs_sc, n, cost, goal):
 			break
 		t = measure()
 		if not t:
-			for h in pend:
+			while pend:
+				h = pend.pop()
 				res = wait_for(h)
 				if res:
-					el, drs = res
+					el, mh = res
 					if mz_merge_ext(adj, dp, pd, order, el, dd):
 						has_sc = True
+					if mh:
+						pend += mh
 			break
 		if t in lt1:
 			continue
@@ -13106,29 +13065,7 @@ def mz_finalize_merged(st_m, n, cost, goal):
 	adj, dp, pd, order, cur, has_sc = st_m
 	MAZE_SIZE = n
 	DIR_TILE_INDEX_OFFSET = [n, 1, -n, -1]
-	nn = n * n
 	root = order[0][0]
-	if len(order) < nn:
-		MAZE_PARENT_DIR = pd
-		MAZE_TILE_DEPTH = dp
-		tried = {}
-		repaired = True
-		while repaired:
-			if len(order) >= nn:
-				break
-			repaired = False
-			for u, pu in order:
-				if u in tried:
-					continue
-				ux = u % n
-				uy = u // n
-				if (uy < n - 1 and (u + n) not in dp) or (ux < n - 1 and (u + 1) not in dp) or (uy > 0 and (u - n) not in dp) or (ux > 0 and (u - 1) not in dp):
-					tried[u] = True
-					cur, a = mz_dfs_pocket(cur, u, -1, adj, dp, pd, order, None, None, cost, goal, True)
-					if a > 0:
-						repaired = True
-					if len(order) >= nn:
-						break
 	cnt = {}
 	for x, px in order:
 		cnt[x] = 1
