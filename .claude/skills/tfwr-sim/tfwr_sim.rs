@@ -19544,6 +19544,8 @@ struct PPend {
     terminated: bool,
     await_on: Option<i32>,
     poll: bool,
+    is_clear: bool,
+    no_power: bool,
 }
 
 /// a read's arguments, as one number (see DProf::reads)
@@ -20045,7 +20047,9 @@ impl Sim {
         if prof.inv.last().map_or(true, |s| t - s.0 >= 0.1) {
             prof.inv.push((t, self.items.clone()));
         }
-        prof.pend = Some(PPend { op, stack, line, cat, main, tsec, unlock, terminated, await_on, poll: is_poll_se });
+        let is_clear = matches!(b.current_side_effect, SE::Clear);
+        let no_power = matches!(b.current_side_effect, SE::DoAFlip | SE::PetThePiggy | SE::Print(_));
+        prof.pend = Some(PPend { op, stack, line, cat, main, tsec, unlock, terminated, await_on, poll: is_poll_se, is_clear, no_power });
         drop(b);
         self.prof = Some(prof);
     }
@@ -20061,9 +20065,9 @@ impl Sim {
             self.prof = Some(prof);
             return;
         }
-        let (op_now, awaiting) = {
+        let (op_now, awaiting, new_di) = {
             let b = st.borrow();
-            (*b.op(), b.h().awaited_drone_id)
+            (*b.op(), b.h().awaited_drone_id, b.drone_id as usize)
         };
         let cost_ops = op_now - p.op;
         static CLEAN_PR: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
@@ -20082,16 +20086,33 @@ impl Sim {
         if prof.sl_on && p.main && dt > 0.0 {
             prof.sl_tl.push((dur_seconds(self.current_time), p.stack, dt));
         }
-        if prof.pwd && self.items[item_id("power")] > 0.0 {
+        if prof.pwd && !p.no_power && self.items[item_id("power")] > 0.0 {
             prof.pw_add(p.stack, cat, p.main, cost_ops.max(0.0) / (200.0 * self.tweak.action_scale() * 30.0));
         }
         if !p.main { prof.add_drone(p.stack, di, cat, dt); }
+        if p.is_clear {
+            if new_di == 0 && di != 0 {
+                if di < prof.drones.len() {
+                    prof.drones[0] = prof.drones[di].take();
+                }
+                if di < prof.pw_streak.len() {
+                    prof.pw_streak[0] = prof.pw_streak[di].take();
+                }
+                if di < prof.pw_pend.len() {
+                    prof.pw_pend[0] = prof.pw_pend[di];
+                }
+            }
+            prof.drones.truncate(1);
+            if prof.pw_streak.len() > 1 { prof.pw_streak.truncate(1); }
+            if prof.pw_pend.len() > 1 { prof.pw_pend.truncate(1); }
+        }
+        let eff_di = if p.is_clear { new_di } else { di };
         let wait_root = match p.await_on {
             // the awaited drone's call stack as of its last side effect (named in the report)
             Some(id) if awaiting >= 0 => Some(prof.drones.get(id as usize).and_then(|d| d.as_ref()).map_or(0, |d| d.last.0)),
             _ => None,
         };
-        if let Some(d) = prof.drones[di].as_mut() {
+        if let Some(d) = prof.drones.get_mut(eff_di).and_then(|x| x.as_mut()) {
             d.prev_end = op_now;
             if wait_root.is_some() {
                 d.waiting_on = wait_root;
@@ -46324,12 +46345,15 @@ mod fast_exec {
                 }
             }
             d.op += ops_i;
+            if !flag {
+                d.last = d.op;
+            }
             d.ctx_dirty = true;
             fe.sync_bits(di);
         } else if let Some(rv) = ret {
             val_dec(rv);
         }
-        Ok((ops_i, false))
+        Ok((if flag { ops_i } else { 0 }, false))
     }
 
     #[inline(never)]
