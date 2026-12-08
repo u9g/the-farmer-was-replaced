@@ -9218,34 +9218,34 @@ def b3_pk_f3(r, rm1, gt, w0_r, wf_sh, rl, need_go, x0, y0):
 				go_n(x0, y0, 16)
 				go_after = False
 		ws_now = num_items(ITEM_WEIRD_SUBSTANCE)
-		t1 = gt + 0.015
+		t1 = gt - 0.008
 		if ws_now < 102000:
 			if get_time() > t1:
 				dw = w0_r - ws_now
 				if dw >= 28:
-					return b3_f3_u2(gt + 0.048, go_after, x0, y0)
+					return b3_f3_u2(gt + 0.025, go_after, x0, y0)
 				if ws_now < 95000:
 					if dw >= 27:
-						return b3_f3_u2(gt + 0.048, go_after, x0, y0)
+						return b3_f3_u2(gt + 0.025, go_after, x0, y0)
 					if dw >= 25:
 						if ws_now < 85000:
 							if ws_now < 2500 * r + 12000:
-								return b3_f3_u2(gt + 0.048, go_after, x0, y0)
+								return b3_f3_u2(gt + 0.025, go_after, x0, y0)
 			if ws_now < 95000:
 				if rl < 2:
 					if r < 9:
 						if not wf_sh:
-							return b3_f3_u2(gt + 0.048, go_after, x0, y0)
+							return b3_f3_u2(gt + 0.025, go_after, x0, y0)
 					elif r >= 34:
 						if ws_now < 73000:
-							return b3_f3_u2(gt + 0.048, go_after, x0, y0)
+							return b3_f3_u2(gt + 0.025, go_after, x0, y0)
 				elif r >= 37:
 					if ws_now < 73000:
-						return b3_f3_u2(gt + 0.048, go_after, x0, y0)
+						return b3_f3_u2(gt + 0.025, go_after, x0, y0)
 		while get_time() < t1:
 			continue
 		use_item(ITEM_WEIRD_SUBSTANCE)
-		t2 = gt + 0.048
+		t2 = gt + 0.025
 		while get_time() < t2:
 			continue
 		c_pre = num_items(ITEM_CACTUS)
@@ -9984,13 +9984,13 @@ def b3_jw1(can_water, latest_ready_time):
 	return latest_ready_time
 def b3_jw2(can_water, latest_ready_time):
 	water_level = get_water()
-	if water_level < 0.20:
+	if water_level < 0.26:
 		if can_water:
 			if num_items(ITEM_WATER) >= 14:
 				use_item(ITEM_WATER, 2)
 				water_level = get_water()
-	if water_level > 0.30:
-		ready_time = get_time() + 0.4672897196261682
+	if water_level > 0.45:
+		ready_time = get_time() + 0.36900369003690037
 	else:
 		ready_time = get_time() + 0.2631578947368421 / (0.2631578947368421 + water_level)
 	if ready_time > latest_ready_time:
@@ -9998,7 +9998,7 @@ def b3_jw2(can_water, latest_ready_time):
 	return latest_ready_time
 def b3_jw3(can_water, latest_ready_time):
 	water_level = get_water()
-	if water_level < 0.28:
+	if water_level < 0.34:
 		if can_water:
 			if num_items(ITEM_WATER) >= 14:
 				use_item(ITEM_WATER, 2)
@@ -10007,8 +10007,8 @@ def b3_jw3(can_water, latest_ready_time):
 				if num_items(ITEM_WATER) >= 3:
 					use_item(ITEM_WATER)
 					water_level = get_water()
-	if water_level > 0.22:
-		ready_time = get_time() + 0.5446623093681917
+	if water_level > 0.40:
+		ready_time = get_time() + 0.3968253968253968
 	else:
 		ready_time = get_time() + 0.2631578947368421 / (0.2631578947368421 + water_level)
 	if ready_time > latest_ready_time:
@@ -10053,9 +10053,7 @@ def b3_jc_fast_hi(d_hi, d_lo, d_in, d_out, gt, can_wat):
 			plant(ENTITY_CACTUS)
 			ve = measure()
 			swap(d_out)
-	t = get_time() + 1.0
-	if t > gt:
-		gt = t
+	gt = b3_gt1(get_water(), gt)
 	plant(ENTITY_CACTUS)
 	vd = measure()
 	vd, ve, vc, zdx = b3_1l2u_hi(d_out, d_hi, d_in, vd, ve, vc, zdx)
@@ -10183,9 +10181,7 @@ def b3_jc_fast_lo(d_hi, d_lo, d_in, d_out, gt, can_wat):
 			plant(ENTITY_CACTUS)
 			ve = measure()
 			swap(d_out)
-	t = get_time() + 1.0
-	if t > gt:
-		gt = t
+	gt = b3_gt1(get_water(), gt)
 	plant(ENTITY_CACTUS)
 	vd = measure()
 	vd, ve, vc, zdx = b3_1l2u_lo(d_out, d_lo, d_in, vd, ve, vc, zdx)
@@ -11008,7 +11004,7 @@ def b3_d12_run2(can_wat, is_r0, is_f):
 			v4 = tmp
 			continue
 		break
-	gt = get_time() + 1.0
+	gt = b3_gt1(get_water(), gt)
 	move(East)
 	if not n3_done:
 		plant(ENTITY_CACTUS)
@@ -11091,10 +11087,7 @@ def b3_d12_run2(can_wat, is_r0, is_f):
 	if w6 < wc:
 		wc = w6
 	if is_f:
-		if wc > 0.4:
-			t = t_p + 0.3968253968253968
-		else:
-			t = t_p + 0.2631578947368421 / (0.2631578947368421 + wc)
+		t = t_p + 0.2631578947368421 / (0.2631578947368421 + wc)
 	else:
 		if is_r0:
 			if wc > 0.28:
@@ -11772,7 +11765,7 @@ def b3_job16(i, d, a):
 						go_n(x0, y0, n)
 		if r < rm1:
 			if i == 0:
-				gt16 = gt + 0.048
+				gt16 = gt + 0.025
 				while get_time() < gt16:
 					continue
 				w_drop = 30
@@ -11803,7 +11796,7 @@ def b3_job16(i, d, a):
 					while get_time() < gt17:
 						continue
 					use_item(ITEM_WEIRD_SUBSTANCE)
-				gt16 = gt + 0.048
+				gt16 = gt + 0.025
 				while get_time() < gt16:
 					continue
 				if r == 0:
@@ -11888,25 +11881,7 @@ def b3_job16(i, d, a):
 					elif st_w >= 12:
 						use_item(ITEM_WATER, 2)
 						w = get_water()
-				if w > 0.42:
-					if r >= 2:
-						if num_items(ITEM_WATER) >= 8:
-							gt = b3_gtc(0.3852080123266564, gt)
-						else:
-							gt = b3_gtc(0.4222972972972973, gt)
-					else:
-						gt = b3_gtc(0.4844961240310078, gt)
-				elif w <= 0.28:
-					gt = b3_gt1(w, gt)
-				elif r >= 2:
-					if w <= 0.36:
-						gt = b3_gt1(w, gt)
-					elif num_items(ITEM_WATER) >= 8:
-						gt = b3_gt1(w, gt)
-					else:
-						gt = b3_gtc(0.4222972972972973, gt)
-				else:
-					gt = b3_gtc(0.4844961240310078, gt)
+				gt = b3_gt1(w, gt)
 				if is_i7:
 					b3_fm_ne()
 				else:
@@ -11989,10 +11964,7 @@ def b3_job16(i, d, a):
 				b3_p2_12(North, West)
 				plant(ENTITY_CACTUS)
 				w = get_water()
-				if w > 0.18:
-					gt = b3_gtc(0.5938242280285036, gt)
-				else:
-					gt = b3_gt1(w, gt)
+				gt = b3_gt1(w, gt)
 				b3_r4_mid(is_i0)
 				gt = b3_pk_f2(gt, East, South, North, West)
 				h = measure()
@@ -12004,7 +11976,7 @@ def b3_job16(i, d, a):
 				b3_r4_end(is_i0)
 				if is_i0:
 					if r < rm1:
-						gt16 = gt + 0.072
+						gt16 = gt + 0.044
 						while get_time() < gt16:
 							continue
 						w30 = w0 - 30
