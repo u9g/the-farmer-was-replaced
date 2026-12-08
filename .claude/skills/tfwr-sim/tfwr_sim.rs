@@ -878,8 +878,41 @@ fn just_sha256_it(random: &mut SysRandom) -> i32 {
 fn dur_from_seconds(seconds: f64) -> i64 {
     (seconds * 1000000000.0) as i64
 }
+#[inline(always)]
 fn dur_mul(a: i64, b: f64) -> i64 {
     (a as f64 * b) as i64
+}
+#[inline(always)]
+fn dur_mul_i64(a: i64, n: i64) -> i64 {
+    // Bit-identical to (a as f64 * n as f64) as i64 whenever |a * n| < 2^53 (~9e15).
+    // For op_duration <= 2.5e6 and |n| <= 1e6, |a * n| <= 2.5e12 << 2^53.
+    if n >= -1_000_000 && n <= 1_000_000 && a >= -1_000_000_000 && a <= 1_000_000_000 {
+        a * n
+    } else {
+        (a as f64 * n as f64) as i64
+    }
+}
+/// Exact bit-identical lookup table for `(k as f64) / 200.0 / 30.0` (0 ULP diff, eliminates 2 hardware `divsd`s!).
+static POW_LUT: [f64; 257] = {
+    let mut t = [0.0f64; 257];
+    let mut i = 0usize;
+    while i < 257 {
+        t[i] = (i as f64) / 200.0 / 30.0;
+        i += 1;
+    }
+    t
+};
+#[inline(always)]
+fn add_power_ops(sim: &mut Sim, ops: i64) {
+    if ops == 0 {
+        return;
+    }
+    let sc = sim.tweak.action_scale();
+    if sc == 1.0 && ops > 0 && ops <= 256 {
+        sim.used_power += unsafe { *POW_LUT.get_unchecked(ops as usize) };
+    } else {
+        sim.used_power += ops as f64 / (200.0 * sc) / 30.0;
+    }
 }
 fn dur_seconds(a: i64) -> f64 {
     a as f64 / 1000000000.0
@@ -13453,6 +13486,11 @@ impl Sim {
         let t = self.current_time + dur_mul(self.op_duration, ops);
         self.set_time(t);
     }
+    #[inline(always)]
+    fn add_ops_i64(&mut self, ops: i64) {
+        let t = self.current_time + dur_mul_i64(self.op_duration, ops);
+        self.set_time(t);
+    }
 
     fn is_executing(&self) -> bool {
         self.execution.is_some() || self.fast_exec.is_some()
@@ -18003,19 +18041,36 @@ impl Sim {
                     d.x = 0;
                     d.y = 0;
                 }
-                let g = {
+                let (g, old_op, old_last, old_hot) = {
+                    let b = st.borrow();
+                    let ex = self.execution.as_ref().unwrap();
+                    (ex.global_op_count, *b.op(), ex.lasts[drone_id], *b.h())
+                };
+                {
                     let ex = self.execution.as_mut().unwrap();
                     ex.main_state = Some(st.clone());
                     ex.states = vec![Some(st.clone())];
-                    ex.global_op_count
-                };
-                let mut b = st.borrow_mut();
-                b.drone_id = 0;
-                if b.h().awaited_drone_id >= 0 {
-                    b.set_awaited(-1);
-                    (*b.op()) = g;
+                    ex.fbits.fill(0);
+                    for f in ex.flags.iter_mut() {
+                        *f = 0;
+                    }
+                    ex.hot[0] = old_hot;
+                    ex.ops[0] = old_op;
+                    ex.lasts[0] = old_last;
+                    let fbitp: *mut FBits = &mut *ex.fbits;
+                    write_flags(&mut ex.flags[0], fbitp, 0, F_PRESENT);
+                    let mut b = st.borrow_mut();
+                    b.drone_id = 0;
+                    b.hot = &mut ex.hot[0] as *mut Hot;
+                    b.opp = &mut ex.ops[0] as *mut f64;
+                    b.lastp = &mut ex.lasts[0] as *mut f64;
+                    b.flagp = &mut ex.flags[0] as *mut u8;
+                    b.fbitp = fbitp;
+                    if b.h().awaited_drone_id >= 0 {
+                        b.set_awaited(-1);
+                        (*b.op()) = g;
+                    }
                 }
-                drop(b);
                 ops = ACTION_OPS;
                 ret = Some(V::None);
             }
@@ -24741,7 +24796,23 @@ mod fast_exec {
         pub cow: *mut FCowHist<FVec>, // +40
     }
     impl FList {
+        #[inline(always)]
         pub fn new_val(ctx: &FCowCtx, data: FVec) -> u64 {
+            if let Some(p) = tls_pop_list() {
+                unsafe {
+                    (*p).rc = 1;
+                    (*p).owner = ctx.uid;
+                    (*p).gen = ctx.fork_gen;
+                    (*p).cow = ptr::null_mut();
+                    if data.cap == 0 && data.len == 0 {
+                        // Keep pooled FVec capacity warm!
+                        std::mem::forget(data);
+                    } else {
+                        (*p).data = data;
+                    }
+                    return TAG_LIST | (p as u64);
+                }
+            }
             let b = Box::new(FList {
                 rc: 1,
                 _pad: 0,
@@ -24751,6 +24822,22 @@ mod fast_exec {
                 cow: ptr::null_mut(),
             });
             TAG_LIST | (Box::into_raw(b) as u64)
+        }
+        #[inline(always)]
+        pub fn new_from_slice_inc(ctx: &FCowCtx, sl: &[u64]) -> u64 {
+            if let Some(p) = tls_pop_list() {
+                unsafe {
+                    (*p).rc = 1;
+                    (*p).owner = ctx.uid;
+                    (*p).gen = ctx.fork_gen;
+                    (*p).cow = ptr::null_mut();
+                    if !sl.is_empty() {
+                        (*p).data.extend_slice_inc(sl);
+                    }
+                    return TAG_LIST | (p as u64);
+                }
+            }
+            FList::new_val(ctx, FVec::from_slice_inc(sl))
         }
         #[inline(always)]
         pub fn read(&self, ctx: &FCowCtx) -> &FVec {
@@ -24822,8 +24909,98 @@ mod fast_exec {
             }
         }
     }
+    struct TlsPools {
+        tup2: [*mut u8; 128],
+        n_tup2: usize,
+        tup3: [*mut u8; 64],
+        n_tup3: usize,
+        tup4: [*mut u8; 32],
+        n_tup4: usize,
+        lists: [*mut FList; 128],
+        n_lists: usize,
+        maps: [*mut FMap; 128],
+        n_maps: usize,
+    }
+    impl TlsPools {
+        const fn new() -> Self {
+            TlsPools {
+                tup2: [ptr::null_mut(); 128],
+                n_tup2: 0,
+                tup3: [ptr::null_mut(); 64],
+                n_tup3: 0,
+                tup4: [ptr::null_mut(); 32],
+                n_tup4: 0,
+                lists: [ptr::null_mut(); 128],
+                n_lists: 0,
+                maps: [ptr::null_mut(); 128],
+                n_maps: 0,
+            }
+        }
+    }
+    impl Drop for TlsPools {
+        fn drop(&mut self) {
+            unsafe {
+                for i in 0..self.n_tup2 { dealloc(self.tup2[i], Layout::from_size_align_unchecked(24, 8)); }
+                for i in 0..self.n_tup3 { dealloc(self.tup3[i], Layout::from_size_align_unchecked(32, 8)); }
+                for i in 0..self.n_tup4 { dealloc(self.tup4[i], Layout::from_size_align_unchecked(40, 8)); }
+                for i in 0..self.n_lists { drop(Box::from_raw(self.lists[i])); }
+                for i in 0..self.n_maps { drop(Box::from_raw(self.maps[i])); }
+                self.n_tup2 = 0; self.n_tup3 = 0; self.n_tup4 = 0; self.n_lists = 0; self.n_maps = 0;
+            }
+        }
+    }
     thread_local! {
-        static TUPLE2_POOL: RefCell<Vec<*mut u8>> = RefCell::new(Vec::with_capacity(128));
+        static POOLS: std::cell::UnsafeCell<TlsPools> = const { std::cell::UnsafeCell::new(TlsPools::new()) };
+    }
+    #[inline(always)]
+    fn tls_pop_list() -> Option<*mut FList> {
+        POOLS.with(|p| unsafe {
+            let pool = &mut *p.get();
+            if pool.n_lists > 0 {
+                pool.n_lists -= 1;
+                Some(*pool.lists.get_unchecked(pool.n_lists))
+            } else {
+                None
+            }
+        })
+    }
+    #[inline(always)]
+    fn tls_push_list(ptr_l: *mut FList) -> bool {
+        POOLS.with(|p| unsafe {
+            let pool = &mut *p.get();
+            if pool.n_lists < 128 {
+                *pool.lists.get_unchecked_mut(pool.n_lists) = ptr_l;
+                pool.n_lists += 1;
+                true
+            } else {
+                false
+            }
+        })
+    }
+    #[inline(always)]
+    fn tls_pop_map() -> Option<*mut FMap> {
+        POOLS.with(|p| unsafe {
+            let pool = &mut *p.get();
+            if pool.n_maps > 0 {
+                pool.n_maps -= 1;
+                Some(*pool.maps.get_unchecked(pool.n_maps))
+            } else {
+                None
+            }
+        })
+    }
+    #[inline(always)]
+    fn tls_push_map(ptr_m: *mut FMap) -> bool {
+        POOLS.with(|p| unsafe {
+            let pool = &mut *p.get();
+            if pool.n_maps < 128 {
+                *pool.maps.get_unchecked_mut(pool.n_maps) = ptr_m;
+                pool.n_maps += 1;
+                true
+            } else {
+                false
+            }
+        })
     }
 
     pub fn new_tuple_owned(elems: &[u64]) -> u64 {
@@ -24831,9 +25008,31 @@ mod fast_exec {
         if len == 2 {
             return new_tuple2(elems[0], elems[1]);
         }
-        let layout = Layout::from_size_align(8 + len * 8, 8).unwrap();
+        let raw = if len == 3 {
+            POOLS.with(|p| unsafe {
+                let pool = &mut *p.get();
+                if pool.n_tup3 > 0 {
+                    pool.n_tup3 -= 1;
+                    Some(*pool.tup3.get_unchecked(pool.n_tup3))
+                } else { None }
+            }).unwrap_or_else(|| unsafe {
+                alloc(Layout::from_size_align_unchecked(32, 8))
+            })
+        } else if len == 4 {
+            POOLS.with(|p| unsafe {
+                let pool = &mut *p.get();
+                if pool.n_tup4 > 0 {
+                    pool.n_tup4 -= 1;
+                    Some(*pool.tup4.get_unchecked(pool.n_tup4))
+                } else { None }
+            }).unwrap_or_else(|| unsafe {
+                alloc(Layout::from_size_align_unchecked(40, 8))
+            })
+        } else {
+            let layout = Layout::from_size_align(8 + len * 8, 8).unwrap();
+            unsafe { alloc(layout) }
+        };
         unsafe {
-            let raw = alloc(layout);
             let t = raw as *mut FTuple;
             (*t).rc = 1;
             (*t).len = len as u32;
@@ -24851,7 +25050,13 @@ mod fast_exec {
     }
     #[inline(always)]
     pub fn new_tuple2(a: u64, b: u64) -> u64 {
-        let raw = TUPLE2_POOL.with(|p| p.borrow_mut().pop()).unwrap_or_else(|| unsafe {
+        let raw = POOLS.with(|p| unsafe {
+            let pool = &mut *p.get();
+            if pool.n_tup2 > 0 {
+                pool.n_tup2 -= 1;
+                Some(*pool.tup2.get_unchecked(pool.n_tup2))
+            } else { None }
+        }).unwrap_or_else(|| unsafe {
             alloc(Layout::from_size_align_unchecked(24, 8))
         });
         unsafe {
@@ -24925,10 +25130,248 @@ mod fast_exec {
         None
     }
 
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    pub struct FlatEntry64 {
+        key: u64,
+        val: u32, // 0 = empty, u32::MAX = tombstone, else (slot + 1)
+        _pad: u32,
+    }
+
+    /// Hybrid inline-4 + flat open-addressed power-of-2 u64->usize map.
+    /// Zero heap allocations for dicts/sets with <= 4 keys, and single-cache-line linear probe above.
+    pub struct FlatIdx64 {
+        small_k: [u64; 4],
+        small_v: [u32; 4],
+        heap: *mut FlatEntry64,
+        pub cap: u32, // 0 when inline, else power of 2 >= 8
+        live: u32,
+        used: u32,
+    }
+    impl FlatIdx64 {
+        #[inline(always)]
+        pub fn new() -> Self {
+            FlatIdx64 {
+                small_k: [0; 4],
+                small_v: [0; 4],
+                heap: ptr::null_mut(),
+                cap: 0,
+                live: 0,
+                used: 0,
+            }
+        }
+        #[inline(always)]
+        fn hash(key: u64) -> usize {
+            // Mix top 32 bits (IEEE-754 exponent/mantissa of f64 integers!) into low bits before multiply.
+            let mut x = key ^ (key >> 32);
+            x = x.wrapping_mul(0xbf58_476d_1ce4_e5b9);
+            (x ^ (x >> 31)) as usize
+        }
+        #[inline(always)]
+        pub fn get(&self, key: u64) -> Option<usize> {
+            if self.cap == 0 {
+                let n = self.live as usize;
+                for i in 0..n {
+                    if unsafe { *self.small_k.get_unchecked(i) } == key {
+                        return Some(unsafe { *self.small_v.get_unchecked(i) } as usize);
+                    }
+                }
+                return None;
+            }
+            let mask = (self.cap - 1) as usize;
+            let mut idx = Self::hash(key) & mask;
+            loop {
+                let e = unsafe { *self.heap.add(idx) };
+                if e.val == 0 {
+                    return None;
+                }
+                if e.key == key && e.val != u32::MAX {
+                    return Some((e.val - 1) as usize);
+                }
+                idx = (idx + 1) & mask;
+            }
+        }
+        #[inline(always)]
+        pub fn contains_key(&self, key: u64) -> bool {
+            self.get(key).is_some()
+        }
+        #[cold]
+        #[inline(never)]
+        fn grow_to(&mut self, new_cap: u32) {
+            let layout = Layout::array::<FlatEntry64>(new_cap as usize).unwrap();
+            let new_heap = unsafe { std::alloc::alloc_zeroed(layout) as *mut FlatEntry64 };
+            let mask = (new_cap - 1) as usize;
+            if self.cap == 0 {
+                let n = self.live as usize;
+                for i in 0..n {
+                    let k = self.small_k[i];
+                    let v = self.small_v[i] + 1;
+                    let mut idx = Self::hash(k) & mask;
+                    unsafe {
+                        while (*new_heap.add(idx)).val != 0 {
+                            idx = (idx + 1) & mask;
+                        }
+                        *new_heap.add(idx) = FlatEntry64 { key: k, val: v, _pad: 0 };
+                    }
+                }
+            } else {
+                let old_cap = self.cap as usize;
+                for i in 0..old_cap {
+                    let e = unsafe { *self.heap.add(i) };
+                    if e.val != 0 && e.val != u32::MAX {
+                        let mut idx = Self::hash(e.key) & mask;
+                        unsafe {
+                            while (*new_heap.add(idx)).val != 0 {
+                                idx = (idx + 1) & mask;
+                            }
+                            *new_heap.add(idx) = e;
+                        }
+                    }
+                }
+                unsafe {
+                    dealloc(self.heap as *mut u8, Layout::array::<FlatEntry64>(old_cap).unwrap());
+                }
+            }
+            self.heap = new_heap;
+            self.cap = new_cap;
+            self.used = self.live;
+        }
+        #[inline(always)]
+        pub fn insert(&mut self, key: u64, slot: usize) -> Option<usize> {
+            if self.cap == 0 {
+                let n = self.live as usize;
+                for i in 0..n {
+                    if self.small_k[i] == key {
+                        let old = self.small_v[i] as usize;
+                        self.small_v[i] = slot as u32;
+                        return Some(old);
+                    }
+                }
+                if n < 4 {
+                    self.small_k[n] = key;
+                    self.small_v[n] = slot as u32;
+                    self.live = (n + 1) as u32;
+                    return None;
+                }
+                self.grow_to(8);
+            }
+            if (self.used + 1) * 8 >= self.cap * 5 {
+                let nc = if self.live * 2 >= self.cap { self.cap * 2 } else { self.cap };
+                self.grow_to(nc);
+            }
+            let mask = (self.cap - 1) as usize;
+            let mut idx = Self::hash(key) & mask;
+            let mut first_tomb: usize = usize::MAX;
+            loop {
+                let e = unsafe { &mut *self.heap.add(idx) };
+                if e.val == 0 {
+                    let dst = if first_tomb != usize::MAX {
+                        first_tomb
+                    } else {
+                        self.used += 1;
+                        idx
+                    };
+                    unsafe {
+                        *self.heap.add(dst) = FlatEntry64 { key, val: (slot as u32) + 1, _pad: 0 };
+                    }
+                    self.live += 1;
+                    return None;
+                }
+                if e.val == u32::MAX {
+                    if first_tomb == usize::MAX {
+                        first_tomb = idx;
+                    }
+                } else if e.key == key {
+                    let old = (e.val - 1) as usize;
+                    e.val = (slot as u32) + 1;
+                    return Some(old);
+                }
+                idx = (idx + 1) & mask;
+            }
+        }
+        #[inline(always)]
+        pub fn remove(&mut self, key: u64) -> Option<usize> {
+            if self.cap == 0 {
+                let n = self.live as usize;
+                for i in 0..n {
+                    if self.small_k[i] == key {
+                        let old = self.small_v[i] as usize;
+                        let last = n - 1;
+                        self.small_k[i] = self.small_k[last];
+                        self.small_v[i] = self.small_v[last];
+                        self.live = last as u32;
+                        return Some(old);
+                    }
+                }
+                return None;
+            }
+            let mask = (self.cap - 1) as usize;
+            let mut idx = Self::hash(key) & mask;
+            loop {
+                let e = unsafe { &mut *self.heap.add(idx) };
+                if e.val == 0 {
+                    return None;
+                }
+                if e.key == key && e.val != u32::MAX {
+                    let old = (e.val - 1) as usize;
+                    e.val = u32::MAX;
+                    self.live -= 1;
+                    return Some(old);
+                }
+                idx = (idx + 1) & mask;
+            }
+        }
+        #[inline(always)]
+        pub fn clear(&mut self) {
+            if self.cap != 0 && self.used != 0 {
+                unsafe {
+                    ptr::write_bytes(self.heap, 0, self.cap as usize);
+                }
+            }
+            self.live = 0;
+            self.used = 0;
+        }
+    }
+    impl Clone for FlatIdx64 {
+        fn clone(&self) -> Self {
+            if self.cap == 0 {
+                return FlatIdx64 {
+                    small_k: self.small_k,
+                    small_v: self.small_v,
+                    heap: ptr::null_mut(),
+                    cap: 0,
+                    live: self.live,
+                    used: 0,
+                };
+            }
+            let cap = self.cap as usize;
+            let layout = Layout::array::<FlatEntry64>(cap).unwrap();
+            let new_heap = unsafe { alloc(layout) as *mut FlatEntry64 };
+            unsafe { ptr::copy_nonoverlapping(self.heap, new_heap, cap); }
+            FlatIdx64 {
+                small_k: [0; 4],
+                small_v: [0; 4],
+                heap: new_heap,
+                cap: self.cap,
+                live: self.live,
+                used: self.used,
+            }
+        }
+    }
+    impl Drop for FlatIdx64 {
+        fn drop(&mut self) {
+            if self.cap != 0 && !self.heap.is_null() {
+                unsafe {
+                    dealloc(self.heap as *mut u8, Layout::array::<FlatEntry64>(self.cap as usize).unwrap());
+                }
+            }
+        }
+    }
+
     pub struct FMapData {
         pub slots: Vec<Option<(u64, u64)>>,
         pub free: Vec<usize>,
-        pub index64: FxMap<u64, usize>,
+        pub index64: FlatIdx64,
         pub index_slow: Option<Box<FxMap<FKey, usize>>>,
         pub version: u64,
         pub live_len: usize,
@@ -24939,7 +25382,7 @@ mod fast_exec {
             FMapData {
                 slots: Vec::new(),
                 free: Vec::new(),
-                index64: FxMap::default(),
+                index64: FlatIdx64::new(),
                 index_slow: None,
                 version: 0,
                 live_len: 0,
@@ -24952,7 +25395,7 @@ mod fast_exec {
         }
         #[inline(always)]
         pub fn contains64(&self, k: u64) -> bool {
-            self.index64.contains_key(&k)
+            self.index64.contains_key(k)
         }
         #[inline(always)]
         pub fn contains_slow(&self, k: &FKey) -> bool {
@@ -24960,7 +25403,7 @@ mod fast_exec {
         }
         #[inline(always)]
         pub fn get64(&self, k: u64) -> Option<u64> {
-            let &i = self.index64.get(&k)?;
+            let i = self.index64.get(k)?;
             let v = unsafe { self.slots.get_unchecked(i).unwrap_unchecked().1 };
             val_inc(v);
             Some(v)
@@ -25004,36 +25447,32 @@ mod fast_exec {
         }
         #[inline(always)]
         pub fn put64(&mut self, key: u64, k: u64, v: u64) {
-            match self.index64.entry(key) {
-                std::collections::hash_map::Entry::Occupied(e) => {
-                    let i = *e.get();
-                    val_inc(v);
-                    let slot = unsafe { self.slots.get_unchecked_mut(i).as_mut().unwrap_unchecked() };
-                    let old = slot.1;
-                    slot.1 = v;
-                    val_dec(old);
-                    if self.is_set {
-                        self.version += 1;
-                    }
-                }
-                std::collections::hash_map::Entry::Vacant(e) => {
-                    val_inc(k);
-                    val_inc(v);
-                    let i = match self.free.pop() {
-                        Some(i) => {
-                            self.slots[i] = Some((k, v));
-                            i
-                        }
-                        None => {
-                            self.slots.push(Some((k, v)));
-                            self.slots.len() - 1
-                        }
-                    };
-                    e.insert(i);
-                    self.live_len += 1;
+            if let Some(i) = self.index64.get(key) {
+                val_inc(v);
+                let slot = unsafe { self.slots.get_unchecked_mut(i).as_mut().unwrap_unchecked() };
+                let old = slot.1;
+                slot.1 = v;
+                val_dec(old);
+                if self.is_set {
                     self.version += 1;
                 }
+                return;
             }
+            val_inc(k);
+            val_inc(v);
+            let i = match self.free.pop() {
+                Some(i) => {
+                    self.slots[i] = Some((k, v));
+                    i
+                }
+                None => {
+                    self.slots.push(Some((k, v)));
+                    self.slots.len() - 1
+                }
+            };
+            self.index64.insert(key, i);
+            self.live_len += 1;
+            self.version += 1;
         }
         pub fn put_slow(&mut self, key: FKey, k: u64, v: u64) {
             let slow = self.index_slow.get_or_insert_with(|| Box::new(FxMap::default()));
@@ -25070,7 +25509,7 @@ mod fast_exec {
         }
         #[inline(always)]
         pub fn remove64(&mut self, key: u64) -> Option<u64> {
-            let i = self.index64.remove(&key)?;
+            let i = self.index64.remove(key)?;
             self.live_len -= 1;
             self.free.push(i);
             let (k, v) = self.slots[i].take().unwrap();
@@ -25133,9 +25572,38 @@ mod fast_exec {
         pub cow: *mut FCowHist<FMapData>,
     }
     impl FMap {
+        #[inline(always)]
+        pub fn new_empty(ctx: &FCowCtx, is_set: bool) -> u64 {
+            let tag = if is_set { TAG_SET } else { TAG_DICT };
+            if let Some(p) = tls_pop_map() {
+                unsafe {
+                    (*p).rc = 1;
+                    (*p).is_set = is_set as u8;
+                    (*p).owner = ctx.uid;
+                    (*p).gen = ctx.fork_gen;
+                    (*p).data.is_set = is_set;
+                    (*p).cow = ptr::null_mut();
+                    return tag | (p as u64);
+                }
+            }
+            let b = Box::new(FMap {
+                rc: 1,
+                is_set: is_set as u8,
+                _pad: [0; 3],
+                owner: ctx.uid,
+                gen: ctx.fork_gen,
+                data: FMapData::new(is_set),
+                cow: ptr::null_mut(),
+            });
+            tag | (Box::into_raw(b) as u64)
+        }
         pub fn new_val(ctx: &FCowCtx, data: FMapData) -> u64 {
             let tag = if data.is_set { TAG_SET } else { TAG_DICT };
             let is_set = data.is_set as u8;
+            if data.slots.capacity() == 0 && data.index64.cap == 0 && data.index_slow.is_none() {
+                std::mem::forget(data);
+                return FMap::new_empty(ctx, is_set != 0);
+            }
             let b = Box::new(FMap {
                 rc: 1,
                 is_set,
@@ -25344,7 +25812,19 @@ mod fast_exec {
         unsafe {
             match v & TAG_MASK {
                 TAG_LIST => {
-                    let l = Box::from_raw(p as *mut FList);
+                    let lp = p as *mut FList;
+                    if (*lp).cow.is_null() && (*lp).data.cap <= 64 {
+                        let len = (*lp).data.len;
+                        let ptr_e = (*lp).data.ptr;
+                        (*lp).data.len = 0;
+                        for i in 0..len {
+                            val_dec(*ptr_e.add(i));
+                        }
+                        if tls_push_list(lp) {
+                            return;
+                        }
+                    }
+                    let l = Box::from_raw(lp);
                     if !l.cow.is_null() {
                         drop(Box::from_raw(l.cow));
                     }
@@ -25357,25 +25837,47 @@ mod fast_exec {
                     for i in 0..len {
                         val_dec(*elems.add(i));
                     }
-                    if len == 2 {
-                        let recycled = TUPLE2_POOL.with(|pool| {
-                            let mut pool = pool.borrow_mut();
-                            if pool.len() < 128 {
-                                pool.push(p);
-                                true
-                            } else {
-                                false
-                            }
-                        });
-                        if !recycled {
-                            dealloc(p, Layout::from_size_align_unchecked(24, 8));
-                        }
-                    } else {
+                    let recycled = match len {
+                        2 => POOLS.with(|pool| { let pl = &mut *pool.get(); if pl.n_tup2 < 128 { *pl.tup2.get_unchecked_mut(pl.n_tup2) = p; pl.n_tup2 += 1; true } else { false } }),
+                        3 => POOLS.with(|pool| { let pl = &mut *pool.get(); if pl.n_tup3 < 64 { *pl.tup3.get_unchecked_mut(pl.n_tup3) = p; pl.n_tup3 += 1; true } else { false } }),
+                        4 => POOLS.with(|pool| { let pl = &mut *pool.get(); if pl.n_tup4 < 32 { *pl.tup4.get_unchecked_mut(pl.n_tup4) = p; pl.n_tup4 += 1; true } else { false } }),
+                        _ => false,
+                    };
+                    if !recycled {
                         dealloc(p, Layout::from_size_align_unchecked(8 + len * 8, 8));
                     }
                 }
                 TAG_DICT | TAG_SET => {
-                    let m = Box::from_raw(p as *mut FMap);
+                    let mp = p as *mut FMap;
+                    let can_pool = {
+                        let m = &mut *mp;
+                        if m.cow.is_null()
+                            && m.data.index_slow.is_none()
+                            && m.data.index64.cap == 0
+                            && m.data.slots.capacity() <= 16
+                        {
+                            let n = m.data.slots.len();
+                            for i in 0..n {
+                                if let Some((k, val)) = m.data.slots[i].take() {
+                                    val_dec(k);
+                                    val_dec(val);
+                                }
+                            }
+                            m.data.slots.clear();
+                            m.data.free.clear();
+                            m.data.index64.live = 0;
+                            m.data.index64.used = 0;
+                            m.data.version = 0;
+                            m.data.live_len = 0;
+                            true
+                        } else {
+                            false
+                        }
+                    };
+                    if can_pool && tls_push_map(mp) {
+                        return;
+                    }
+                    let m = Box::from_raw(mp);
                     if !m.cow.is_null() {
                         drop(Box::from_raw(m.cow));
                     }
@@ -26221,7 +26723,7 @@ mod fast_exec {
         do_detach64(v, &mut seen);
         true
     }
-    pub fn deep_copy64(prog: &FProgram, v: u64, src_ctx: &FCowCtx, dst_ctx: &FCowCtx, memo: &mut FxMap<usize, u64>, exclusive: bool) -> u64 {
+    pub fn deep_copy64(prog: &FProgram, v: u64, src_ctx: &FCowCtx, dst_ctx: &FCowCtx, memo: &mut Option<FxMap<usize, u64>>, exclusive: bool) -> u64 {
         if v < HEAP_BASE {
             return v;
         }
@@ -26238,11 +26740,115 @@ mod fast_exec {
                 return v;
             }
         }
-        if let Some(&existing) = memo.get(&ptr) {
-            val_inc(existing);
-            return existing;
-        }
         let dst_detached = dst_ctx.uid == 0 && dst_ctx.fork_gen == 0;
+        // Fast zero-memo path for exclusive (rc == 1) containers: guaranteed acyclic & unshared!
+        if dst_detached && exclusive {
+            match tag {
+                TAG_LIST => {
+                    let l = as_list(v);
+                    if l.rc == 1 && l.cow.is_null() {
+                        let lm = as_list_mut(v);
+                        lm.owner = 0;
+                        lm.gen = 0;
+                        val_inc(v);
+                        let len = lm.data.len;
+                        for i in 0..len {
+                            let e = unsafe { *lm.data.ptr.add(i) };
+                            if e >= HEAP_BASE {
+                                let ne = deep_copy64(prog, e, src_ctx, dst_ctx, memo, true);
+                                if ne != e {
+                                    unsafe { *lm.data.ptr.add(i) = ne; }
+                                    val_dec(e);
+                                } else {
+                                    val_dec(ne);
+                                }
+                            }
+                        }
+                        return v;
+                    }
+                }
+                TAG_DICT | TAG_SET => {
+                    let m = as_map(v);
+                    if m.rc == 1 && m.cow.is_null() {
+                        let mm = as_map_mut(v);
+                        mm.owner = 0;
+                        mm.gen = 0;
+                        val_inc(v);
+                        let nslots = mm.data.slots.len();
+                        let mut keys_changed = false;
+                        for i in 0..nslots {
+                            if let Some((k, val)) = mm.data.slots[i] {
+                                if k < HEAP_BASE && val < HEAP_BASE {
+                                    continue;
+                                }
+                                let nk = if k < HEAP_BASE { k } else { deep_copy64(prog, k, src_ctx, dst_ctx, memo, true) };
+                                let nv = if val < HEAP_BASE { val } else { deep_copy64(prog, val, src_ctx, dst_ctx, memo, true) };
+                                if nk != k {
+                                    keys_changed = true;
+                                    val_dec(k);
+                                } else if k >= HEAP_BASE {
+                                    val_dec(nk);
+                                }
+                                if nv != val {
+                                    val_dec(val);
+                                } else if val >= HEAP_BASE {
+                                    val_dec(nv);
+                                }
+                                mm.data.slots[i] = Some((nk, nv));
+                            }
+                        }
+                        if keys_changed {
+                            mm.data.index64.clear();
+                            mm.data.index_slow = None;
+                            for (i, s) in mm.data.slots.iter().enumerate() {
+                                if let Some((nk, _)) = *s {
+                                    if let Some(k64) = to_fkey64(nk) {
+                                        mm.data.index64.insert(k64, i);
+                                    } else {
+                                        let fk = to_fkey(prog, nk, dst_ctx).unwrap_or(FKey::None);
+                                        mm.data.index_slow.get_or_insert_with(|| Box::new(FxMap::default())).insert(fk, i);
+                                    }
+                                }
+                            }
+                        }
+                        return v;
+                    }
+                }
+                TAG_TUPLE => {
+                    let t = ptr as *const FTuple;
+                    if unsafe { (*t).rc == 1 } {
+                        let sl = tuple_elems(t);
+                        let mut out = [0u64; 8];
+                        let mut changed = false;
+                        if sl.len() <= 8 {
+                            for (i, &e) in sl.iter().enumerate() {
+                                let ne = if e < HEAP_BASE { e } else { deep_copy64(prog, e, src_ctx, dst_ctx, memo, true) };
+                                if ne != e { changed = true; }
+                                out[i] = ne;
+                            }
+                            if !changed {
+                                for &ne in &out[..sl.len()] { val_dec(ne); }
+                                val_inc(v);
+                                return v;
+                            }
+                            return new_tuple_owned(&out[..sl.len()]);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        if let Some(m) = memo.as_ref() {
+            if let Some(&existing) = m.get(&ptr) {
+                val_inc(existing);
+                return existing;
+            }
+        }
+        macro_rules! memo_put {
+            ($k:expr, $v:expr) => {{
+                memo.get_or_insert_with(FxMap::default).insert($k, $v);
+            }};
+        }
         match tag {
             TAG_TUPLE => {
                 let t = ptr as *const FTuple;
@@ -26258,11 +26864,11 @@ mod fast_exec {
                 if !changed {
                     for &ne in &out { val_dec(ne); }
                     val_inc(v);
-                    memo.insert(ptr, v);
+                    memo_put!(ptr, v);
                     return v;
                 }
                 let nv = new_tuple_owned(&out);
-                memo.insert(ptr, nv);
+                memo_put!(ptr, nv);
                 nv
             }
             TAG_LIST => {
@@ -26273,7 +26879,7 @@ mod fast_exec {
                     lm.owner = 0;
                     lm.gen = 0;
                     val_inc(v);
-                    memo.insert(ptr, v);
+                    memo_put!(ptr, v);
                     let len = lm.data.len;
                     for i in 0..len {
                         let e = unsafe { *lm.data.ptr.add(i) };
@@ -26297,11 +26903,11 @@ mod fast_exec {
                         fv.len = sl.len();
                     }
                     let nl = FList::new_val(dst_ctx, fv);
-                    memo.insert(ptr, nl);
+                    memo_put!(ptr, nl);
                     return nl;
                 }
                 let nl = FList::new_val(dst_ctx, FVec::new());
-                memo.insert(ptr, nl);
+                memo_put!(ptr, nl);
                 let mut tmp = Vec::with_capacity(sl.len());
                 for &e in sl {
                     let ne = if e < HEAP_BASE { e } else { deep_copy64(prog, e, src_ctx, dst_ctx, memo, false) };
@@ -26319,11 +26925,14 @@ mod fast_exec {
                     mm.owner = 0;
                     mm.gen = 0;
                     val_inc(v);
-                    memo.insert(ptr, v);
+                    memo_put!(ptr, v);
                     let nslots = mm.data.slots.len();
                     let mut keys_changed = false;
                     for i in 0..nslots {
                         if let Some((k, val)) = mm.data.slots[i] {
+                            if k < HEAP_BASE && val < HEAP_BASE {
+                                continue;
+                            }
                             let nk = if k < HEAP_BASE { k } else { deep_copy64(prog, k, src_ctx, dst_ctx, memo, excl_here) };
                             let nv = if val < HEAP_BASE { val } else { deep_copy64(prog, val, src_ctx, dst_ctx, memo, excl_here) };
                             if nk != k {
@@ -26368,11 +26977,11 @@ mod fast_exec {
                     d.version = src.version;
                     d.live_len = src.live_len;
                     let nm = FMap::new_val(dst_ctx, d);
-                    memo.insert(ptr, nm);
+                    memo_put!(ptr, nm);
                     return nm;
                 }
-                let nm = FMap::new_val(dst_ctx, FMapData::new(is_set));
-                memo.insert(ptr, nm);
+                let nm = FMap::new_empty(dst_ctx, is_set);
+                memo_put!(ptr, nm);
                 let mut entries = Vec::with_capacity(src.slots.len());
                 for s in &src.slots {
                     if let Some((k, val)) = *s {
@@ -26417,7 +27026,7 @@ mod fast_exec {
                 FOtherKind::BoundMethod { bidx, is_free, obj } => {
                     let nobj = deep_copy64(prog, *obj, src_ctx, dst_ctx, memo, false);
                     let nv = new_other(FOtherKind::BoundMethod { bidx: *bidx, is_free: *is_free, obj: nobj });
-                    memo.insert(ptr, nv);
+                    memo_put!(ptr, nv);
                     nv
                 }
                 FOtherKind::Closure { fid, caps } => {
@@ -26426,13 +27035,13 @@ mod fast_exec {
                         ncaps.push(deep_copy64(prog, c, src_ctx, dst_ctx, memo, false));
                     }
                     let nv = new_other(FOtherKind::Closure { fid: *fid, caps: ncaps.into_boxed_slice() });
-                    memo.insert(ptr, nv);
+                    memo_put!(ptr, nv);
                     nv
                 }
                 FOtherKind::Cell(cell) => {
                     let inner = cell.get(src_ctx);
                     let nc = new_other(FOtherKind::Cell(FCell::new(dst_ctx, VAL_UNASSIGNED)));
-                    memo.insert(ptr, nc);
+                    memo_put!(ptr, nc);
                     let ninner = deep_copy64(prog, inner, src_ctx, dst_ctx, memo, false);
                     if let FOtherKind::Cell(dc) = &mut as_other_mut(nc).kind {
                         dc.set(dst_ctx, ninner);
@@ -26569,6 +27178,64 @@ mod fast_exec {
         } else {
             val = val.max(-1.0);
             num = num.min(count - 1.0);
+        }
+        // Fast zero-Vec slice path for TAG_LIST / TAG_TUPLE with unit step (+/-1.0)
+        let tag = target & TAG_MASK;
+        if (tag == TAG_LIST || tag == TAG_TUPLE) && (step == 1.0 || step == -1.0) && num.fract() == 0.0 && val.fract() == 0.0 {
+            let sl: &[u64] = if tag == TAG_LIST {
+                as_list(target).read(ctx).as_slice()
+            } else {
+                tuple_elems((target & PTR_MASK) as *const FTuple)
+            };
+            let cnt = sl.len() as i64;
+            let lo = num as i64;
+            let hi = val as i64;
+            if step == 1.0 {
+                let s0 = lo.max(0).min(cnt) as usize;
+                let s1 = hi.max(0).min(cnt) as usize;
+                let sub = if s0 < s1 { &sl[s0..s1] } else { &[] };
+                *steps = (sub.len() as i32).max(1);
+                return Ok(if tag == TAG_LIST {
+                    FList::new_from_slice_inc(ctx, sub)
+                } else {
+                    new_tuple_inc(sub)
+                });
+            } else {
+                // step == -1.0: i starts at lo, goes down while i > hi && i >= 0 && i < cnt
+                let start = lo.min(cnt - 1);
+                let end_ex = hi.max(-1);
+                if start > end_ex && start >= 0 {
+                    let n = (start - end_ex) as usize;
+                    *steps = (n as i32).max(1);
+                    if tag == TAG_LIST {
+                        let lv = FList::new_val(ctx, FVec::new());
+                        let w = &mut as_list_mut(lv).data;
+                        if w.cap < n { w.grow(n); }
+                        for k in 0..n {
+                            let x = unsafe { *sl.get_unchecked((start as usize) - k) };
+                            val_inc(x);
+                            unsafe { *w.ptr.add(k) = x; }
+                        }
+                        w.len = n;
+                        return Ok(lv);
+                    } else {
+                        let mut tmp = Vec::with_capacity(n);
+                        for k in 0..n {
+                            let x = unsafe { *sl.get_unchecked((start as usize) - k) };
+                            val_inc(x);
+                            tmp.push(x);
+                        }
+                        return Ok(new_tuple_owned(&tmp));
+                    }
+                } else {
+                    *steps = 1;
+                    return Ok(if tag == TAG_LIST {
+                        FList::new_val(ctx, FVec::new())
+                    } else {
+                        new_tuple_owned(&[])
+                    });
+                }
+            }
         }
         let mut out = Vec::new();
         let mut i = num;
@@ -26710,7 +27377,7 @@ mod fast_exec {
                 }
                 if aug_op == AUG_ADD && rhs < QNAN_BASE {
                     let m = as_map_mut(target);
-                    if let Some(&slot_i) = m.read(ctx).index64.get(&k64) {
+                    if let Some(slot_i) = m.read(ctx).index64.get(k64) {
                         let cur = unsafe { m.read(ctx).slots.get_unchecked(slot_i).unwrap_unchecked().1 };
                         if cur < QNAN_BASE {
                             let w = m.write(ctx);
@@ -31043,15 +31710,18 @@ mod fast_exec {
                 let drone = &*c.drone;
                 let regs = c.regs_base.add(start as usize);
                 let n = npairs as usize;
-                let mut d = FMapData::new(false);
+                let mv = FMap::new_empty(&drone.cow_ctx, false);
+                let d = &mut as_map_mut(mv).data;
                 for i in 0..n {
                     let k = *regs.add(i * 2);
                     let v = *regs.add(i * 2 + 1);
-                    let Some(k64) = to_fkey64(k) else { return 0; };
+                    let Some(k64) = to_fkey64(k) else {
+                        val_dec(mv);
+                        return 0;
+                    };
                     d.put64(k64, k, v);
                 }
                 let cnt = d.len() as i64;
-                let mv = FMap::new_val(&drone.cow_ctx, d);
                 c.last_static = 0;
                 val_set(&mut *c.regs_base.add(dst as usize), mv);
                 1 + cnt
@@ -31192,7 +31862,7 @@ mod fast_exec {
                     FList::new_val(&drone.cow_ctx, FVec::new())
                 } else {
                     let sl = std::slice::from_raw_parts(c.regs_base.add(start as usize), n);
-                    FList::new_val(&drone.cow_ctx, FVec::from_slice_inc(sl))
+                    FList::new_from_slice_inc(&drone.cow_ctx, sl)
                 }
             }
         }
@@ -31200,7 +31870,7 @@ mod fast_exec {
         extern "C" fn jit_mk_map_empty(ctx: *mut JitCtx, is_set: u32) -> u64 {
             unsafe {
                 let drone = &*(*ctx).drone;
-                FMap::new_val(&drone.cow_ctx, FMapData::new(is_set != 0))
+                FMap::new_empty(&drone.cow_ctx, is_set != 0)
             }
         }
 
@@ -31231,7 +31901,7 @@ mod fast_exec {
                 let Some(k64) = to_fkey64(idx) else { return 0; };
                 let drone = &*(*ctx).drone;
                 let m = as_map_mut(target);
-                let Some(&slot_i) = m.read(&drone.cow_ctx).index64.get(&k64) else { return 0; };
+                let Some(slot_i) = m.read(&drone.cow_ctx).index64.get(k64) else { return 0; };
                 let cur = m.read(&drone.cow_ctx).slots.get_unchecked(slot_i).unwrap_unchecked().1;
                 if cur >= QNAN_BASE { return 0; }
                 let w = m.write(&drone.cow_ctx);
@@ -31518,7 +32188,7 @@ mod fast_exec {
                 if c.can_inline != 0 && !drone.in_skippable_wait() && !sim.paused && op < c.peer_min && op + se_ops <= c.num {
                     let g_cur = &mut *c.g_cur;
                     if op != *g_cur {
-                        sim.add_ops_to_current_time((op - *g_cur) as f64);
+                        sim.add_ops_i64(op - *g_cur);
                     }
                     let di = drone.drone_id;
                     let pos_after = ((c.fid as u64) << 32) | (next_pc as u64);
@@ -31674,11 +32344,10 @@ mod fast_exec {
                         _ => unreachable!(),
                     };
                     let new_op = op + se_ops;
-                    let num2 = (new_op - drone.last) as f64;
+                    add_power_ops(sim, new_op - drone.last);
                     drone.last = new_op;
-                    sim.used_power += num2 / (200.0 * sim.tweak.action_scale()) / 30.0;
                     if se_ops != 0 {
-                        sim.add_ops_to_current_time(se_ops as f64);
+                        sim.add_ops_i64(se_ops);
                     }
                     *g_cur = new_op;
                     val_set(&mut *c.regs_base.add(dst as usize), ret_val);
@@ -31781,7 +32450,7 @@ mod fast_exec {
                 if c.can_inline != 0 && !sim.paused && op < c.peer_min && sleepers_ok {
                     let g_cur = &mut *c.g_cur;
                     if op != *g_cur {
-                        sim.add_ops_to_current_time((op - *g_cur) as f64);
+                        sim.add_ops_i64(op - *g_cur);
                         *g_cur = op;
                     }
                     if drone.pass_rec {
@@ -31851,15 +32520,14 @@ mod fast_exec {
                     }
                     let ops_i = ops as i64;
                     let new_op = op + ops_i;
-                    let num2 = (new_op - drone.last) as f64;
+                    add_power_ops(sim, new_op - drone.last);
                     drone.last = new_op;
-                    sim.used_power += num2 / (200.0 * sim.tweak.action_scale()) / 30.0;
                     val_set(&mut *c.regs_base.add(dst as usize), ret_val);
                     c.op = new_op;
                     c.resumes = 0;
                     if new_op <= c.num && new_op < c.peer_min && !sim.paused && sim.op_duration == old_od {
                         if ops_i != 0 {
-                            sim.add_ops_to_current_time(ops_i as f64);
+                            sim.add_ops_i64(ops_i);
                         }
                         *g_cur = new_op;
                         return 0;
@@ -37478,7 +38146,7 @@ mod fast_exec {
                     let out = if handle.taken.replace(true) {
                         let dctx = &fe.drones[di].as_ref().unwrap().cow_ctx;
                         let det = FCowCtx::detached();
-                        let mut memo = FxMap::default();
+                        let mut memo = None;
                         deep_copy64(&fe.prog, done, &det, dctx, &mut memo, false)
                     } else {
                         val_inc(done);
@@ -37519,11 +38187,11 @@ mod fast_exec {
                 if handle.is_none() && !any_awaiting {
                     val_dec(value);
                 } else {
-                    let materialized = if try_detach_return64(value, dead_uid, dead_gen) {
+                    let materialized = if value < HEAP_BASE {
                         value
                     } else {
                         let det = FCowCtx::detached();
-                        let mut memo = FxMap::default();
+                        let mut memo = None;
                         let m = deep_copy64(&fe.prog, value, &dead_ctx, &det, &mut memo, true);
                         val_dec(value);
                         m
@@ -37811,7 +38479,7 @@ mod fast_exec {
 
                     let num3 = num.min(g);
                     if num3 != global_op_count {
-                        sim.add_ops_to_current_time((num3 - global_op_count) as f64);
+                        sim.add_ops_i64(num3 - global_op_count);
                     }
 
                     if !sim.paused {
@@ -37892,10 +38560,10 @@ mod fast_exec {
 
                     let g_after = fe.drones[di].as_ref().unwrap().op;
                     fe.global_op_count = g_after;
-                    fe.next_execution_time = sim.current_time + dur_mul(sim.op_duration, (g_after - num3) as f64);
+                    fe.next_execution_time = sim.current_time + dur_mul_i64(sim.op_duration, g_after - num3);
                     let adv = g_after.min(num) - num3;
                     if adv != 0 {
-                        sim.add_ops_to_current_time(adv as f64);
+                        sim.add_ops_i64(adv);
                     }
                     if g_after > num || sim.paused {
                         fe.sync_bits(di);
@@ -37949,7 +38617,7 @@ mod fast_exec {
                                 sim.used_power += num2 as f64 / (200.0 * sim.tweak.action_scale()) / 30.0;
                             }
                         }
-                        fe.next_execution_time = sim.current_time + dur_mul(sim.op_duration, (g - num3) as f64);
+                        fe.next_execution_time = sim.current_time + dur_mul_i64(sim.op_duration, g - num3);
                         if g > num {
                             return false;
                         }
@@ -38072,7 +38740,7 @@ mod fast_exec {
                 let mut num2: i64 = 0;
                 let num3 = num.min(g);
                 if num3 != global_op_count {
-                    sim.add_ops_to_current_time((num3 - global_op_count) as f64);
+                    sim.add_ops_i64(num3 - global_op_count);
                 }
 
                 if !sim.paused {
@@ -38119,14 +38787,18 @@ mod fast_exec {
                                     }
                                     return true;
                                 }
-                                if let Some(d) = fe.drones.get_mut(di).and_then(|x| x.as_mut()) {
+                                let di_eff = if di >= fe.drones.len() && fe.drones.len() == 1 { 0 } else { di };
+                                if let Some(d) = fe.drones.get_mut(di_eff).and_then(|x| x.as_mut()) {
                                     num2 += d.op - d.last;
                                     d.last = d.op;
-                                    if di < 64 {
-                                        fe.ops[di] = d.op;
-                                        fe.lasts[di] = d.op;
-                                        fe.m_dirty &= !(1u64 << di);
+                                    if di_eff < 64 {
+                                        fe.ops[di_eff] = d.op;
+                                        fe.lasts[di_eff] = d.op;
+                                        fe.m_dirty &= !(1u64 << di_eff);
                                     }
+                                }
+                                if di_eff != di {
+                                    break;
                                 }
                                 if !fe.sleepers.is_empty() {
                                     let cur_g = fe.global_op_count;
@@ -38180,14 +38852,18 @@ mod fast_exec {
                                     }
                                     return true;
                                 }
-                                if let Some(d) = fe.drones.get_mut(di).and_then(|x| x.as_mut()) {
+                                let di_eff = if di >= fe.drones.len() && fe.drones.len() == 1 { 0 } else { di };
+                                if let Some(d) = fe.drones.get_mut(di_eff).and_then(|x| x.as_mut()) {
                                     num2 += d.op - d.last;
                                     d.last = d.op;
-                                    if di < 64 {
-                                        fe.ops[di] = d.op;
-                                        fe.lasts[di] = d.op;
-                                        fe.m_dirty &= !(1u64 << di);
+                                    if di_eff < 64 {
+                                        fe.ops[di_eff] = d.op;
+                                        fe.lasts[di_eff] = d.op;
+                                        fe.m_dirty &= !(1u64 << di_eff);
                                     }
+                                }
+                                if di_eff != di {
+                                    break;
                                 }
                                 if !fe.sleepers.is_empty() {
                                     let cur_g = fe.global_op_count;
@@ -38202,7 +38878,7 @@ mod fast_exec {
                         }
                     }
                     if num2 != 0 {
-                        sim.used_power += num2 as f64 / (200.0 * sim.tweak.action_scale()) / 30.0;
+                        add_power_ops(sim, num2);
                     }
                 }
 
@@ -38220,10 +38896,10 @@ mod fast_exec {
                     if m < i64::MAX { m } else { num }
                 };
                 fe.global_op_count = g_after;
-                fe.next_execution_time = sim.current_time + dur_mul(sim.op_duration, (g_after - num3) as f64);
+                fe.next_execution_time = sim.current_time + dur_mul_i64(sim.op_duration, g_after - num3);
                 let adv = g_after.min(num) - num3;
                 if adv != 0 {
-                    sim.add_ops_to_current_time(adv as f64);
+                    sim.add_ops_i64(adv);
                 }
                 if g_after > num || sim.paused {
                     break;
