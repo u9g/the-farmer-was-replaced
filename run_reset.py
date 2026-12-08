@@ -7512,6 +7512,18 @@ def sun_plant2(i, d, wet, b):
 	for v in (15, 14, 13, 12, 11, 10, 9, 8, 7):
 		left = by[v]
 		nl = len(left)
+		pe_i = None
+		if not li and nl and d == 4:
+			m1 = -1.0
+			m2 = -1.0
+			for fx, fy, ft in left:
+				if ft > m1:
+					m2 = m1
+					m1 = ft
+					pxy = (fx, fy)
+				elif ft > m2:
+					m2 = ft
+			pe_i = (pxy, m2 + pa_t + pk_x)
 		if not nl:
 			plan.append(None)
 		elif nl == 1:
@@ -7525,7 +7537,7 @@ def sun_plant2(i, d, wet, b):
 			cy = ly
 			last_xy = (lx, ly)
 			plan.append((last_xy,))
-			nz.append((li, 1, (i, dd * act_c + pa_c + pk_x, pa_c + pk_x, lt + pa_t + pk_x)))
+			nz.append((li, 1, (i, dd * act_c + pa_c + pk_x, pa_c + pk_x, lt + pa_t + pk_x, pe_i)))
 			tot_i += 1
 		else:
 			route = []
@@ -7608,7 +7620,7 @@ def sun_plant2(i, d, wet, b):
 			cy = ly
 			plan.append(route)
 			c2 = work * act_c + pk_x
-			nz.append((li, nl, (i, walk * act_c + c2, c2, rend + pk_x)))
+			nz.append((li, nl, (i, walk * act_c + c2, c2, rend + pk_x, pe_i)))
 		li += 1
 	return (plan, ready, nz, tot_i, last_xy)
 def sun_wait(wait_deadline, power_threshold, power_burn_rate):
@@ -7637,7 +7649,7 @@ def sun_wt_e():
 	return False
 def sun_cut2(drone_index, total_drones, cut_args):
 	farm_size = get_world_size()
-	all_cut_plans, level_start_times, levels_to_cut, maze_handoff, level_power_targets, burn_ref_time, power_burn_rate = cut_args
+	all_cut_plans, level_start_times, levels_to_cut, maze_handoff, level_power_targets, burn_ref_time, power_burn_rate, pe_d, pe_xy = cut_args
 	drone_cut_plan = all_cut_plans[drone_index]
 	burn_ref_offset = burn_ref_time * power_burn_rate
 	power_deficit_offset = 0.0
@@ -7665,6 +7677,18 @@ def sun_cut2(drone_index, total_drones, cut_args):
 	y_step_table = FAST_MOVE_Y_STEPS[farm_size]
 	cur_x = get_pos_x()
 	cur_y = get_pos_y()
+	if drone_index == pe_d:
+		cur_x, cur_y = pe_xy
+		go_n(cur_x, cur_y, farm_size)
+		harvest()
+		if is_pre_pumpkin_mode:
+			if num_items(ITEM_CARROT) >= pumpkin_seed_cost:
+				plant(ENTITY_PUMPKIN)
+		elif is_pre_carrot4_mode:
+			if (cur_x + cur_y) % 2 == 0:
+				plant(ENTITY_TREE)
+			elif num_items(ITEM_HAY) >= carrot_seed_cost and num_items(ITEM_WOOD) >= carrot_seed_cost:
+				plant(ENTITY_CARROT)
 	for level_index in range(levels_to_cut):
 		level_route = drone_cut_plan[level_index]
 		if not level_route:
@@ -8118,18 +8142,43 @@ def power_round2(n):
 	ts = []
 	for iter_idx in range(d):
 		ts.append(now)
+	pe_d = -1
+	pe_xy = None
 	tv = 0
 	if L > 0:
 		bl0 = by_l[0]
 		if bl0:
-			for i, c12, c2, c3 in bl0:
-				ts[i] = max(now + c12, c3)
+			t_b0 = now
+			if d == 4:
+				bc3 = -1.0
+				for i, c12, c2, c3, pi0 in bl0:
+					if c3 > bc3:
+						bc3 = c3
+						pe_d = i
+						pe_xy, pe_alt = pi0
+				dp = WRAP_DISTANCE_BY_SIZE[ws]
+				t_b0 = now + (dp[get_pos_x() - pe_xy[0]] + dp[get_pos_y() - pe_xy[1]] + 5) * act
+				T[0] = t_b0
+				_npl0 = []
+				for _q in plans[pe_d][0]:
+					if _q != pe_xy:
+						_npl0.append(_q)
+				plans[pe_d][0] = _npl0
+				cnt[0] -= 1
+			for i, c12, c2, c3, pi0 in bl0:
+				if i == pe_d:
+					if _npl0:
+						ts[i] = max(t_b0 + c12, pe_alt)
+					else:
+						ts[i] = t_b0
+				else:
+					ts[i] = max(t_b0 + c12, c3)
 			tv = max(ts)
 		T.append(tv)
 		for li in range(1, L):
 			bl = by_l[li]
 			if bl:
-				for i, c12, c2, c3 in bl:
+				for i, c12, c2, c3, pi0 in bl:
 					ts[i] = max(ts[i] + c12, tv + c2, c3)
 				tv = max(ts)
 			T.append(tv)
@@ -8147,21 +8196,23 @@ def power_round2(n):
 				start_at = t
 	rem = get_time() - (t_ref + est)
 	if rem > 0:
+		if pe_d >= 0:
+			T[0] += rem
 		for li in range(1, len(T)):
-			T[li] = T[li] + rem
+			T[li] += rem
 		if mz_asg != None:
-			start_at = start_at + rem
+			start_at += rem
 	if mz_asg != None:
 		mz = (mz_asg, SUNFLOWER_CHAIN_MAZE_DATA[0], SUNFLOWER_CHAIN_MAZE_DATA[1], st, start_at, SUNFLOWER_CHAIN_MAZE_DATA[3])
 	P = [0]
 	t0_b = get_time()
 	p_off = 2.0
-	if d == 4:
+	if d == 4 and pe_d < 0:
 		p_off = 8.5
 	p_now = num_items(ITEM_POWER)
 	br_b = d * spd_r / 3000.0
 	p_acc = p_now - p_off
-	if by_l[0]:
+	if by_l[0] and cnt[0]:
 		m0 = by_l[0][0][3]
 		for b0 in by_l[0]:
 			if b0[3] < m0:
@@ -8172,10 +8223,12 @@ def power_round2(n):
 	for li in range(L):
 		p_acc += cnt[li] * per_pw
 		P.append(p_acc)
+	if pe_d >= 0 and not cnt[0]:
+		P[1] = 9999999.0
 	if mz != None and d <= 4:
 		global SUNFLOWER_WEIRD_START_STOCK
 		SUNFLOWER_WEIRD_START_STOCK = num_items(ITEM_WEIRD_SUBSTANCE)
-		a_sc = (plans, T, L, mz, P, t0_b, br_b)
+		a_sc = (plans, T, L, mz, P, t0_b, br_b, pe_d, pe_xy)
 		hs_sc = []
 		for si in range(1, d):
 			h = spawn_drone(sun_cut2, si, d, a_sc)
@@ -8184,7 +8237,7 @@ def power_round2(n):
 		r0 = sun_cut2(0, d, a_sc)
 		mz_after_exp_live(r0, hs_sc, mz[1], mz[2], d, mz[5])
 	else:
-		fan(sun_cut2, 0, d, d, (plans, T, L, mz, P, t0_b, br_b))
+		fan(sun_cut2, 0, d, d, (plans, T, L, mz, P, t0_b, br_b, pe_d, pe_xy))
 SUNFLOWER_POWER_TARGET = 0
 SUNFLOWER_WEIRD_START_STOCK = 0
 CARROTS_4_PLAN_INDEX = -1
@@ -9008,10 +9061,7 @@ def b3_fj16(zone_type):
 	tile_count, encoded_layout = ((6, '701233701233SSSSWSSSSSWS11111112358a623498NNNNNNENNEEE211222444546475748'), (6, '701233701233WWWWSWWWWWSW11111162348912359aNEENNNEEEEEE211222445464747584'), (5, '1234862348SSWWWWSWWW211115012750123NNNENNNNEE111124443423222'), (6, '72358a123498SWWSSSWWWWWW211222601233601233EEEEENEEEEEN111111443424140413'), (6, '12348972359aSSSSSSWSSWWW211222601233601233NNNNNENNNNNE111111444342414031'))[zone_type]
 	return b3_mk_fj(tile_count, encoded_layout, 16)
 def b3_gtc(grow_seconds, latest_ready_time):
-	ready_time = get_time() + grow_seconds
-	if ready_time > latest_ready_time:
-		return ready_time
-	return latest_ready_time
+	pass
 def b3_gt1(water_level, latest_ready_time):
 	ready_time = get_time() + 0.2631578947368421 / (0.2631578947368421 + water_level)
 	if ready_time > latest_ready_time:
