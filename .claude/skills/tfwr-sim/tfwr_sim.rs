@@ -14287,7 +14287,13 @@ impl Sim {
                             self.max_drones_override = Some(v as i32);
                             continue;
                         }
+                        let was_zero = self.items[id] <= 0.0;
                         self.items[id] = (self.items[id] + v).max(0.0);
+                        // a power gift at zero stock switches the boost on, as a harvest would
+                        if id == item_id("power") && was_zero && self.items[id] > 0.0 {
+                            let m = self.max_speed_factor();
+                            self.change_execution_speed(m);
+                        }
                     }
                 }
             }
