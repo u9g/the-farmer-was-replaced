@@ -8150,48 +8150,29 @@ def b3_d12(i, cl0):
 		wf = (3, 2, ())
 		sx = 9
 		sy = 0
-	else:
-		ws1 = (West, South)
-		ws2 = (West, South, South)
-		ws3 = (West, South, South, South)
-		w2s = (West, West, South)
-		w2s2 = (West, West, South, South)
-		wn1 = (West, North)
-		wn2 = (West, North, North)
-		w2n = (West, West, North)
-		w2n2 = (West, West, North, North)
-		en1 = (East, North)
-		en2 = (East, North, North)
-		en3 = (East, North, North, North)
-		e2n = (East, East, North)
-		e2n2 = (East, East, North, North)
-		es1 = (East, South)
-		es2 = (East, South, South)
-		e2s = (East, East, South)
-		e2s2 = (East, East, South, South)
-		if i == 0:
-			fj0 = ((6, 2, 3, 4, 8), (1, 2, 3, 4, 8), (South, West, South, South, South), (West, West, South, South, South), (2, 1, 1, 1, 1), (5, 0, 1, 2, 3), (5, 0, 1, 2, 7), (East, East, East, North, North), (East, East, East, North, East), (1, 1, 1, 1, 2), ((0, 1, 2, 3, 4), (1, 0, 1, 2, 3), (2, 1, 0, 1, 2), (3, 2, 1, 0, 1), (4, 3, 2, 1, 0)), (True, False, False, False, True), (((), STEPS_WEST_1, STEPS_WEST_2, w2s, w2s2), (STEPS_EAST_1, (), STEPS_WEST_1, ws1, ws2), (STEPS_EAST_2, STEPS_EAST_1, (), STEPS_SOUTH_1, STEPS_SOUTH_2), (e2n, en1, STEPS_NORTH_1, (), STEPS_SOUTH_1), (e2n2, en2, STEPS_NORTH_2, STEPS_NORTH_1, ())))
-			if cl0:
-				fjs = (fj0,)
-			else:
-				fjs = (fj0, b3_mk_fj(6, '72358a123498SWWSSSWWWWWW211222601233601233EEEEENEEEEEN111111443424140413100011', 12))
-			wf = (1, 8, (STEPS_NORTH_4,))
-			sx = 7
-			sy = 10
-		elif i == 2:
-			fjs = (((4, 12, 3, 5, 5, 6, 7, 14), (4, 3, 4, 5, 5, 6, 7, 14), (South, South, South, West, South, South, South, South), (South, West, West, West, South, South, South, South), (1, 2, 2, 1, 1, 1, 1, 1), (8, 10, 9, 2, 0, 4, 5, 6), (9, 11, 10, 1, 2, 3, 5, 13), (North, North, North, North, North, North, North, North), (East, East, East, East, East, East, North, East), (2, 2, 2, 2, 2, 2, 1, 2), ((0, 4, 2, 3, 1, 2, 3, 4), (4, 0, 2, 1, 3, 2, 3, 4), (2, 2, 0, 1, 1, 2, 3, 4), (3, 1, 1, 0, 2, 1, 2, 3), (1, 3, 1, 2, 0, 1, 2, 3), (2, 2, 2, 1, 1, 0, 1, 2), (3, 3, 3, 2, 2, 1, 0, 1), (4, 4, 4, 3, 3, 2, 1, 0)), (True, True, True, False, False, False, False, True), (((), e2s2, es1, es2, STEPS_SOUTH_1, STEPS_SOUTH_2, STEPS_SOUTH_3, STEPS_SOUTH_4), (w2n2, (), wn1, STEPS_WEST_1, w2n, STEPS_WEST_2, w2s, w2s2), (wn1, es1, (), STEPS_SOUTH_1, STEPS_WEST_1, ws1, ws2, ws3), (wn2, STEPS_EAST_1, STEPS_NORTH_1, (), wn1, STEPS_WEST_1, ws1, ws2), (STEPS_NORTH_1, e2s, STEPS_EAST_1, es1, (), STEPS_SOUTH_1, STEPS_SOUTH_2, STEPS_SOUTH_3), (STEPS_NORTH_2, STEPS_EAST_2, en1, STEPS_EAST_1, STEPS_NORTH_1, (), STEPS_SOUTH_1, STEPS_SOUTH_2), (STEPS_NORTH_3, e2n, en2, en1, STEPS_NORTH_2, STEPS_NORTH_1, (), STEPS_SOUTH_1), (STEPS_NORTH_4, e2n2, en3, en2, STEPS_NORTH_3, STEPS_NORTH_2, STEPS_NORTH_1, ()))),)
-			wf = (1, 4, ())
-			sx = 0
-			sy = 1
+	elif i == 0:
+		fj0 = b3_mk_fj(5, '6234812348SWSSSWWSSS211115012350127EEENNEEENE11112665646454410001', 12)
+		if cl0:
+			fjs = (fj0,)
 		else:
-			fjs = (((1, 2, 5, 11, 7, 6, 13, 14), (9, 2, 4, 12, 3, 7, 14, 11), (South, South, South, South, South, South, South, South), (West, South, West, West, West, West, West, West), (2, 1, 2, 2, 2, 2, 2, 2), (8, 0, 1, 10, 2, 2, 5, 4), (8, 0, 1, 4, 2, 2, 5, 5), (North, North, North, North, East, North, North, North), (North, North, North, East, East, North, North, East), (1, 1, 1, 2, 1, 1, 1, 2), ((0, 1, 2, 4, 3, 3, 4, 4), (1, 0, 1, 3, 2, 2, 3, 3), (2, 1, 0, 2, 1, 1, 2, 2), (4, 3, 2, 0, 1, 3, 4, 2), (3, 2, 1, 1, 0, 2, 3, 1), (3, 2, 1, 3, 2, 0, 1, 1), (4, 3, 2, 4, 3, 1, 0, 2), (4, 3, 2, 2, 1, 1, 2, 0)), (True, False, False, True, False, False, True, True), (((), STEPS_SOUTH_1, STEPS_SOUTH_2, w2s2, ws2, STEPS_SOUTH_3, STEPS_SOUTH_4, ws3), (STEPS_NORTH_1, (), STEPS_SOUTH_1, w2s, ws1, STEPS_SOUTH_2, STEPS_SOUTH_3, ws2), (STEPS_NORTH_2, STEPS_NORTH_1, (), STEPS_WEST_2, STEPS_WEST_1, STEPS_SOUTH_1, STEPS_SOUTH_2, ws1), (e2n2, e2n, STEPS_EAST_2, (), STEPS_EAST_1, e2s, e2s2, es1), (en2, en1, STEPS_EAST_1, STEPS_WEST_1, (), es1, es2, STEPS_SOUTH_1), (STEPS_NORTH_3, STEPS_NORTH_2, STEPS_NORTH_1, w2n, wn1, (), STEPS_SOUTH_1, STEPS_WEST_1), (STEPS_NORTH_4, STEPS_NORTH_3, STEPS_NORTH_2, w2n2, wn2, STEPS_NORTH_1, (), wn1), (en3, en2, en1, wn1, STEPS_NORTH_1, STEPS_EAST_1, es1, ()))),)
-			wf = (9, 4, ())
-			sx = 10
-			sy = 3
+			fjs = (fj0, b3_mk_fj(6, '72358a123498SWWSSSWWWWWW211222601233601233EEEEENEEEEEN111111443424140413100011', 12))
+		wf = (1, 8, (STEPS_NORTH_4,))
+		sx = 7
+		sy = 10
+	elif i == 2:
+		fjs = (b3_mk_fj(8, '4c35567e4345567eSSSWSSSSSWWWSSSS122111118a9204569ba1235dNNNNNNNNEEEEEENE22222212486657564746454411100001', 12),)
+		wf = (1, 4, ())
+		sx = 0
+		sy = 1
+	else:
+		fjs = (b3_mk_fj(8, '125b76de924c37ebSSSSSSSSWSWWWWWW21222222801a225480142255NNNNENNNNNNEENNE11121112686766465665645510010011', 12),)
+		wf = (9, 4, ())
+		sx = 10
+		sy = 3
 	if cl0:
 		return (None, None, None, fjs, sx, sy, wf, wf)
 	if i == 2:
-		wf = (1, 4, (STEPS_NORTH_4, e2n2))
+		wf = (1, 4, (STEPS_NORTH_4, (East, East, North, North)))
 	ax, ay, acs, ms, jm = ((1, 1, 'SS,E,N,W,W,S,W,S,E,S,W,WN,N,W,W,W,WW,E,S,E,S,E,E,WS', '891011;981111ES;ba0111EENN;101110EENN', ((2, 11, 9, 5), (10, 11, 11, 6))), (7, 3, 'W,S,E,E,S,E,S,E,WW,W,W,WW,E,N,W,W,N,E,NN,ES,N,E,WN,W,W,N,E,WW,EN', '451111;541111ES;631111ES;721110ES;321111WWWW;411111ES', ((5, 0, 11, 6),)), (0, 1, 'N,EE,EN,W,N,WW,S,E,N,N,W,N,EN,E,N,WW,E,N,EN,EN,S,E,SS,EN,W,W', '491111;3a1111WN;181111WWSS;271111ES;361111ES', ((0, 5, 15, 8),)), (11, 1, 'WN,E,N,W,W,N,N,W,N,W,N,W,W,N,E,SS,ES,ES,EE,E,N,N,W,N,W,N,E,ES', 'a71111;671111WWWW;581111WN;761111EESS;851111ES', ((11, 6, 15, 8),)))[i]
 	ac_l, mids = b3_dec(acs, ms)
 	return ((ax, ay, ac_l), mids, jm, fjs, sx, sy, wf, wf)
