@@ -32772,6 +32772,10 @@ mod fast_exec {
 
         fn clear_sleepers(&mut self) {
             self.clear_cell_sleepers();
+            self.clear_item_sleepers();
+        }
+
+        fn clear_item_sleepers(&mut self) {
             for &(si, _, _) in &self.sleepers {
                 if let Some(Some(d)) = self.drones.get_mut(si) {
                     d.sleep_flag = false;
@@ -32779,6 +32783,48 @@ mod fast_exec {
             }
             self.sleepers.clear();
             self.m_sleep = 0;
+        }
+
+        /// After a timer changed the world between chunks: keep each cell sleeper whose recorded reads all
+        /// still return the same values (its passes go on unchanged), un-anchor the others. Every read a
+        /// sleeper has skipped lies at or before the last window end, so nothing is rewound.
+        #[inline(never)]
+        fn recheck_cell_sleepers(&mut self, sim: &Sim) {
+            let mut k = 0;
+            while k < self.cell_sleepers.len() {
+                let (si, _c0, anchor) = self.cell_sleepers[k];
+                let same = match self.drones.get(si) {
+                    Some(Some(d)) => {
+                        d.op == anchor
+                            && d.pass_rec
+                            && d.cell_cur.n == 0
+                            && !d.cell_prev.bad
+                            && d.cell_prev.n > 0
+                            && d.se_pure_read_code().is_some()
+                            && pass_reads_same_fast(sim, d, &d.cell_prev, true)
+                    }
+                    _ => false,
+                };
+                if same {
+                    k += 1;
+                    continue;
+                }
+                if let Some(Some(d)) = self.drones.get_mut(si) {
+                    d.cell_anchor = i64::MIN;
+                    d.anchor_flag = false;
+                    if d.virt_i != 0 {
+                        self.settle_q.push(si);
+                    }
+                }
+                self.cell_sleepers.swap_remove(k);
+                self.sync_bits(si);
+            }
+            if self.cell_sleepers.is_empty() {
+                self.m_anchor = 0;
+                self.cell_sleepers_has_water = false;
+                self.cell_sleepers_has_items = false;
+                self.cell_sleepers_has_clock = false;
+            }
         }
 
         /// Selectively un-anchor only cell sleepers within Manhattan distance <= 1 (torus) of `(gx, gy)`.
@@ -47802,7 +47848,7 @@ mod fast_exec {
                             match timer.tag() {
                                 Timer::TAG_WATER_DECAY => {
                                     if fe.cell_sleepers_has_water {
-                                        fe.clear_cell_sleepers();
+                                        fe.recheck_cell_sleepers(sim);
                                     }
                                 }
                                 Timer::TAG_USE_POWER => {
@@ -47810,22 +47856,25 @@ mod fast_exec {
                                         fe.clear_sleepers();
                                     } else {
                                         if fe.cell_sleepers_has_items {
-                                            fe.clear_cell_sleepers();
+                                            fe.recheck_cell_sleepers(sim);
                                         }
                                         if !fe.sleepers.is_empty() {
-                                            fe.clear_sleepers();
+                                            fe.clear_item_sleepers();
                                         }
                                     }
                                 }
                                 Timer::TAG_RECV_WATER | Timer::TAG_RECV_FERT => {
-                                    if fe.cell_sleepers_has_items || !fe.sleepers.is_empty() {
-                                        fe.clear_sleepers();
+                                    if fe.cell_sleepers_has_items {
+                                        fe.recheck_cell_sleepers(sim);
+                                    }
+                                    if !fe.sleepers.is_empty() {
+                                        fe.clear_item_sleepers();
                                     }
                                 }
                                 Timer::TAG_GROW => {
                                     if let Some((gx, gy, gclass)) = grow_info {
                                         if matches!(gclass, EC::Pumpkin | EC::Apple | EC::Dinosaur) {
-                                            fe.clear_cell_sleepers();
+                                            fe.recheck_cell_sleepers(sim);
                                         } else {
                                             fe.wake_cell_sleepers_at_grow(sim, gx, gy);
                                         }
@@ -47833,7 +47882,7 @@ mod fast_exec {
                                 }
                                 Timer::TAG_COMPLETE_REPOS => {
                                     if !fe.cell_sleepers.is_empty() {
-                                        fe.clear_cell_sleepers();
+                                        fe.recheck_cell_sleepers(sim);
                                     }
                                 }
                                 _ => {}
