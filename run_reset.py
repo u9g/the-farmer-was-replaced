@@ -850,70 +850,7 @@ def e_3_c0g_w(goal, per, cost, g0):
 						mz_walk(cur, c, 9999)
 						cur = c
 				else:
-					need_w = True
-					if c in ap_p:
-						ap = ap_p[c]
-						if cur in ap:
-							need_w = False
-							z = cur
-							while z != c:
-								loc_p = ap[z]
-								move(dmv[loc_p - z])
-								z = loc_p
-							cur = c
-					if need_w:
-						if cur in ap_p:
-							ap = ap_p[cur]
-							if c in ap:
-								need_w = False
-								st = None
-								z = c
-								while z != cur:
-									loc_p = ap[z]
-									st = (dmv[z - loc_p], st)
-									z = loc_p
-								while st:
-									mv, st = st
-									move(mv)
-								cur = c
-					if need_w:
-						if cur in paths:
-							if c in paths:
-								p, rp_cur, lp = paths[cur]
-								q, crp, lq = paths[c]
-								has_crp = True
-								j = 0
-								if lp <= lq:
-									for d in p:
-										if d != q[j]:
-											break
-										j += 1
-								else:
-									for d in q:
-										if d != p[j]:
-											break
-										j += 1
-								if j < lp:
-									rp = rp_cur
-									if j:
-										for iter_idx in range(lp - j):
-											rd, nx, rp = rp
-											move(rd)
-									else:
-										while rp:
-											rd, nx, rp = rp
-											move(rd)
-								if j:
-									for d in q[j:]:
-										move(d)
-								else:
-									for d in q:
-										move(d)
-								cur = c
-								need_w = False
-						if need_w:
-							mz_walk(cur, c, 9999)
-							cur = c
+					cur, has_crp, crp, _oab, _oat = mz_walk_off(cur, c, t, 999, ap_p, dmv, paths)
 				if g_now >= goal_h8:
 					hr = mz_try_harv(goal_h, goal)
 					if hr < 2:
@@ -1242,53 +1179,7 @@ def e_3_c0g_w(goal, per, cost, g0):
 			cur = x
 			continue
 		if go_for:
-			aborted = False
-			abt_t = None
-			if adj_k >= 0:
-				move(dirs[adj_k])
-				adj = MAZE_OPEN_NEIGHBORS
-				if c not in known:
-					known[c] = known[cur] + 1
-					MAZE_PARENT_DIR[c] = (rdirs[adj_k], dirs[adj_k], cur)
-				if cur in adj:
-					if c not in adj[cur]:
-						adj[cur].append(c)
-						if c in adj:
-							adj[c].append(cur)
-						else:
-							adj[c] = [cur]
-						if cur in paths:
-							if c not in paths:
-								pc0, rc0, lc0 = paths[cur]
-								if lc0 < 4:
-									paths[c] = (pc0 + [dirs[adj_k]], (rdirs[adj_k], cur, rc0), lc0 + 1)
-				prev_cur = cur
-				cur = c
-			elif cur == home and c in paths:
-				gms = False
-				g0_r = g_now
-				t1 = {t: 1}
-				pc1, rc1, lc1 = paths[c]
-				for d in pc1:
-					if gms:
-						if num_items(ITEM_GOLD) != g0_r:
-							aborted = True
-							abt_t = measure()
-							break
-						t2 = measure()
-						if t2 not in t1:
-							aborted = True
-							abt_t = t2
-							break
-					move(d)
-					gms = True
-				if aborted:
-					cur = get_pos_x() + get_pos_y() * 8
-				else:
-					cur = c
-			else:
-				mz_walk(cur, c, 9999)
-				cur = c
+			cur, prev_cur, aborted, abt_t = mz_step_tgt(cur, c, home, t, adj_k, dirs, rdirs, known, paths, 4, g_now, 8)
 			if aborted:
 				cur, ow0, med_st = e_4_d3_w(cur, home, abt_t, own_t, own_s, prb, tm, paths, pend_wk, med_st, can_med, 8, 7, 56)
 				if ow0:
@@ -3054,8 +2945,85 @@ def lacking(target_unlock):
 	return None
 def buy(target_unlock):
 	return unlock(target_unlock)
-def lvl_mult(target_unlock):
-	return UNLOCK_LEVEL_MULTIPLIERS[num_unlocked(target_unlock)]
+def mz_walk_off(cur, c, t, via_lim, ap_p, dmv, paths):
+	if ap_p:
+		if c in ap_p:
+			ap = ap_p[c]
+			if cur in ap:
+				z = cur
+				while z != c:
+					loc_p = ap[z]
+					move(dmv[loc_p - z])
+					z = loc_p
+				return (c, False, None, False, None)
+		if cur in ap_p:
+			ap = ap_p[cur]
+			if c in ap:
+				st = None
+				z = c
+				while z != cur:
+					loc_p = ap[z]
+					st = (dmv[z - loc_p], st)
+					z = loc_p
+				while st:
+					mv, st = st
+					move(mv)
+				return (c, False, None, False, None)
+	if cur in paths and c in paths:
+		p, rp_cur, lp = paths[cur]
+		q, crp, lq = paths[c]
+		j = 0
+		if lp <= lq:
+			for d in p:
+				if d != q[j]:
+					break
+				j += 1
+		else:
+			for d in q:
+				if d != p[j]:
+					break
+				j += 1
+		if lp + lq - j - j <= via_lim:
+			if j < lp:
+				rp = rp_cur
+				if j:
+					for iter_idx in range(lp - j):
+						rd, nx, rp = rp
+						move(rd)
+				else:
+					while rp:
+						rd, nx, rp = rp
+						move(rd)
+			if j:
+				for d in q[j:]:
+					move(d)
+			else:
+				for d in q:
+					move(d)
+			return (c, True, crp, False, None)
+		st0 = 3
+		t1 = {t: 1}
+		rp = rp_cur
+		for iter_idx in range(lp - j):
+			if not st0:
+				st0 = 3
+				loc_t2 = measure()
+				if loc_t2 not in t1:
+					return (cur, True, crp, True, loc_t2)
+			rd, nx, rp = rp
+			move(rd)
+			st0 -= 1
+		for d in q[j:]:
+			if not st0:
+				st0 = 3
+				loc_t2 = measure()
+				if loc_t2 not in t1:
+					return (cur, True, crp, True, loc_t2)
+			move(d)
+			st0 -= 1
+		return (c, True, crp, False, None)
+	mz_walk(cur, c, 9999)
+	return (c, False, None, False, None)
 def go_n(tx, ty, n):
 	for d in FAST_MOVE_X_STEPS[n][tx - get_pos_x()]:
 		move(d)
@@ -5838,107 +5806,12 @@ def mz_wait_md(goal, per, cost, g0):
 						mz_walk(cur, c, 9999)
 						cur = c
 				else:
-					need_w = True
-					if ap_p:
-						if c in ap_p:
-							ap = ap_p[c]
-							if cur in ap:
-								need_w = False
-								z = cur
-								while z != c:
-									loc_p = ap[z]
-									move(dmv[loc_p - z])
-									z = loc_p
-								cur = c
-						if need_w:
-							if cur in ap_p:
-								ap = ap_p[cur]
-								if c in ap:
-									need_w = False
-									st = None
-									z = c
-									while z != cur:
-										loc_p = ap[z]
-										st = (dmv[z - loc_p], st)
-										z = loc_p
-									while st:
-										mv, st = st
-										move(mv)
-									cur = c
-					if need_w:
-						if cur in paths and c in paths:
-							p, rp_cur, lp = paths[cur]
-							q, crp, lq = paths[c]
-							has_crp = True
-							j = 0
-							if lp <= lq:
-								for d in p:
-									if d != q[j]:
-										break
-									j += 1
-							else:
-								for d in q:
-									if d != p[j]:
-										break
-									j += 1
-							if j:
-								via_d = lp + lq - j - j
-							else:
-								via_d = lp + lq
-							if via_d <= 7:
-								if j < lp:
-									rp = rp_cur
-									if j:
-										for iter_idx in range(lp - j):
-											rd, nx, rp = rp
-											move(rd)
-									else:
-										while rp:
-											rd, nx, rp = rp
-											move(rd)
-								if j:
-									for d in q[j:]:
-										move(d)
-								else:
-									for d in q:
-										move(d)
-								cur = c
-							else:
-								oab = False
-								st0 = 3
-								t1 = {t: 1}
-								rp = rp_cur
-								for iter_idx in range(lp - j):
-									if not st0:
-										st0 = 3
-										loc_t2 = measure()
-										if loc_t2 not in t1:
-											oab = True
-											oat = loc_t2
-											break
-									rd, nx, rp = rp
-									move(rd)
-									st0 -= 1
-								if not oab:
-									for d in q[j:]:
-										if not st0:
-											st0 = 3
-											loc_t2 = measure()
-											if loc_t2 not in t1:
-												oab = True
-												oat = loc_t2
-												break
-										move(d)
-										st0 -= 1
-								if oab:
-									cur, ow0, med_st = e_4_d3_w(get_pos_x() + get_pos_y() * 16, home, oat, own_t, own_s, prb, tm, paths, pend_wk, med_st, can_med, 16, 15, 240)
-									if ow0:
-										pref_t = ow0
-									break
-								cur = c
-						else:
-							mz_walk(cur, c, 9999)
-							cur = c
+					cur, has_crp, crp, oab, oat = mz_walk_off(cur, c, t, 7, ap_p, dmv, paths)
+					if oab:
+						cur, ow0, med_st = e_4_d3_w(get_pos_x() + get_pos_y() * 16, home, oat, own_t, own_s, prb, tm, paths, pend_wk, med_st, can_med, 16, 15, 240)
+						if ow0:
+							pref_t = ow0
+						break
 				if g_now >= goal_h8:
 					hr = mz_try_harv(goal_h, goal)
 					if hr < 2:
@@ -6485,51 +6358,7 @@ def mz_wait_md(goal, per, cost, g0):
 		if go_for:
 			wh_r = None
 			has_wh = False
-			aborted = False
-			abt_t = None
-			if adj_k >= 0:
-				move(dirs[adj_k])
-				adj = MAZE_OPEN_NEIGHBORS
-				if not (c in known):
-					known[c] = known[cur] + 1
-					MAZE_PARENT_DIR[c] = (rdirs[adj_k], dirs[adj_k], cur)
-				if cur in adj and c not in adj[cur]:
-					adj[cur].append(c)
-					if c in adj:
-						adj[c].append(cur)
-					else:
-						adj[c] = [cur]
-					if cur in paths and not (c in paths):
-						pc0, rc0, lc0 = paths[cur]
-						if lc0 < 7:
-							paths[c] = (pc0 + [dirs[adj_k]], (rdirs[adj_k], cur, rc0), lc0 + 1)
-				prev_cur = cur
-				cur = c
-			elif cur == home and c in paths:
-				gms = False
-				g0_r = g_now
-				t1 = {t: 1}
-				pc1, rc1, lc1 = paths[c]
-				for d in pc1:
-					if gms:
-						if num_items(ITEM_GOLD) != g0_r:
-							aborted = True
-							abt_t = measure()
-							break
-						t2 = measure()
-						if t2 not in t1:
-							aborted = True
-							abt_t = t2
-							break
-					move(d)
-					gms = True
-				if aborted:
-					cur = get_pos_x() + get_pos_y() * 16
-				else:
-					cur = c
-			else:
-				mz_walk(cur, c, 9999)
-				cur = c
+			cur, prev_cur, aborted, abt_t = mz_step_tgt(cur, c, home, t, adj_k, dirs, rdirs, known, paths, 7, g_now, 16)
 			if aborted:
 				cur, ow0, med_st = e_4_d3_w(cur, home, abt_t, own_t, own_s, prb, tm, paths, pend_wk, med_st, can_med, 16, 15, 240)
 				if ow0:
@@ -6835,107 +6664,12 @@ def mz_serve3(goal, per, cost, g0, park):
 						mz_walk(cur, c, 9999)
 						cur = c
 				else:
-					need_w = True
-					if ap_p:
-						if c in ap_p:
-							ap = ap_p[c]
-							if cur in ap:
-								need_w = False
-								z = cur
-								while z != c:
-									loc_p = ap[z]
-									move(dmv[loc_p - z])
-									z = loc_p
-								cur = c
-						if need_w:
-							if cur in ap_p:
-								ap = ap_p[cur]
-								if c in ap:
-									need_w = False
-									st = None
-									z = c
-									while z != cur:
-										loc_p = ap[z]
-										st = (dmv[z - loc_p], st)
-										z = loc_p
-									while st:
-										mv, st = st
-										move(mv)
-									cur = c
-					if need_w:
-						if cur in paths and c in paths:
-							p, rp_cur, lp = paths[cur]
-							q, crp, lq = paths[c]
-							has_crp = True
-							j = 0
-							if lp <= lq:
-								for d in p:
-									if d != q[j]:
-										break
-									j += 1
-							else:
-								for d in q:
-									if d != p[j]:
-										break
-									j += 1
-							if j:
-								via_d = lp + lq - j - j
-							else:
-								via_d = lp + lq
-							if via_d <= 7:
-								if j < lp:
-									rp = rp_cur
-									if j:
-										for iter_idx in range(lp - j):
-											rd, nx, rp = rp
-											move(rd)
-									else:
-										while rp:
-											rd, nx, rp = rp
-											move(rd)
-								if j:
-									for d in q[j:]:
-										move(d)
-								else:
-									for d in q:
-										move(d)
-								cur = c
-							else:
-								oab = False
-								st0 = 3
-								t1 = {t: 1}
-								rp = rp_cur
-								for iter_idx in range(lp - j):
-									if not st0:
-										st0 = 3
-										loc_t2 = measure()
-										if loc_t2 not in t1:
-											oab = True
-											oat = loc_t2
-											break
-									rd, nx, rp = rp
-									move(rd)
-									st0 -= 1
-								if not oab:
-									for d in q[j:]:
-										if not st0:
-											st0 = 3
-											loc_t2 = measure()
-											if loc_t2 not in t1:
-												oab = True
-												oat = loc_t2
-												break
-										move(d)
-										st0 -= 1
-								if oab:
-									cur, ow0, med_st = e_4_d3_w(get_pos_x() + get_pos_y() * n, home, oat, own_t, own_s, prb, tm, paths, pend_wk, med_st, can_med, n, n1, nn_n)
-									if ow0:
-										pref_t = ow0
-									break
-								cur = c
-						else:
-							mz_walk(cur, c, 9999)
-							cur = c
+					cur, has_crp, crp, oab, oat = mz_walk_off(cur, c, t, 7, ap_p, dmv, paths)
+					if oab:
+						cur, ow0, med_st = e_4_d3_w(get_pos_x() + get_pos_y() * n, home, oat, own_t, own_s, prb, tm, paths, pend_wk, med_st, can_med, n, n1, nn_n)
+						if ow0:
+							pref_t = ow0
+						break
 				if g_now >= goal_h8:
 					hr = mz_try_harv(goal_h, goal)
 					if hr < 2:
@@ -7539,51 +7273,7 @@ def mz_serve3(goal, per, cost, g0, park):
 		if go_for:
 			wh_r = None
 			has_wh = False
-			aborted = False
-			abt_t = None
-			if adj_k >= 0:
-				move(dirs[adj_k])
-				adj = MAZE_OPEN_NEIGHBORS
-				if not (c in known):
-					known[c] = known[cur] + 1
-					MAZE_PARENT_DIR[c] = (rdirs[adj_k], dirs[adj_k], cur)
-				if cur in adj and c not in adj[cur]:
-					adj[cur].append(c)
-					if c in adj:
-						adj[c].append(cur)
-					else:
-						adj[c] = [cur]
-					if cur in paths and not (c in paths):
-						pc0, rc0, lc0 = paths[cur]
-						if lc0 < race:
-							paths[c] = (pc0 + [dirs[adj_k]], (rdirs[adj_k], cur, rc0), lc0 + 1)
-				prev_cur = cur
-				cur = c
-			elif cur == home and c in paths:
-				gms = False
-				g0_r = g_now
-				t1 = {t: 1}
-				pc1, rc1, lc1 = paths[c]
-				for d in pc1:
-					if gms:
-						if num_items(ITEM_GOLD) != g0_r:
-							aborted = True
-							abt_t = measure()
-							break
-						t2 = measure()
-						if t2 not in t1:
-							aborted = True
-							abt_t = t2
-							break
-					move(d)
-					gms = True
-				if aborted:
-					cur = get_pos_x() + get_pos_y() * n
-				else:
-					cur = c
-			else:
-				mz_walk(cur, c, 9999)
-				cur = c
+			cur, prev_cur, aborted, abt_t = mz_step_tgt(cur, c, home, t, adj_k, dirs, rdirs, known, paths, race, g_now, n)
 			if aborted:
 				cur, ow0, med_st = e_4_d3_w(cur, home, abt_t, own_t, own_s, prb, tm, paths, pend_wk, med_st, can_med, n, n1, nn_n)
 				if ow0:
@@ -8356,7 +8046,7 @@ def sun_plant2(i, d, wet, b):
 			cx = lx
 			cy = ly
 			last_xy = (lx, ly)
-			plan.append((last_xy,))
+			plan.append([(lx, ly, lt)])
 			nz.append((li, 1, (i, dd * act_c + pa_c + pk_x, pa_c + pk_x, lt + pa_t + pk_x, pe_i)))
 			tot_i += 1
 		else:
@@ -8418,7 +8108,7 @@ def sun_plant2(i, d, wet, b):
 				else:
 					walk = bd
 					rend = lt_p
-				route.append((lx, ly))
+				route.append((lx, ly, lt))
 				cx = lx
 				cy = ly
 				rem_l -= 1
@@ -8435,7 +8125,7 @@ def sun_plant2(i, d, wet, b):
 			if lt_p > rend:
 				rend = lt_p
 			last_xy = (lx, ly)
-			route.append(last_xy)
+			route.append((lx, ly, lt))
 			cx = lx
 			cy = ly
 			plan.append(route)
@@ -8496,8 +8186,8 @@ def sun_cut2(drone_index, total_drones, cut_args):
 		for scan_level_idx in range(levels_to_cut):
 			scan_route = drone_cut_plan[scan_level_idx]
 			if scan_route != None:
-				for scan_tile in scan_route:
-					tile_states[scan_tile] = 1
+				for _sx, _sy, _ft in scan_route:
+					tile_states[(_sx, _sy)] = 1
 	x_step_table = FAST_MOVE_X_STEPS[farm_size]
 	y_step_table = FAST_MOVE_Y_STEPS[farm_size]
 	cur_x = get_pos_x()
@@ -8521,7 +8211,7 @@ def sun_cut2(drone_index, total_drones, cut_args):
 		level_start_time = level_start_times[level_index]
 		level_power_target = level_power_targets[level_index]
 		is_first_in_level = True
-		for target_x, target_y in level_route:
+		for target_x, target_y, _ft in level_route:
 			for move_dir in x_step_table[target_x - cur_x]:
 				move(move_dir)
 			cur_x = target_x
@@ -8904,27 +8594,162 @@ def power_round2(n):
 		# Carrots 4 round (the 8x8 maze runs dry otherwise); if not, cut one more petal level
 		if ws == 6 and L < 9 and num_items(ITEM_POWER) + per_pw * cut_tot < 208:
 			L += 1
-	mz_asg = None
+	mz_ok = SUNFLOWER_CHAIN_MAZE_DATA != None and d == len(SUNFLOWER_CHAIN_MAZE_DATA[2]) and (d == MAZE_EXPECTED_GRID_SIDE * MAZE_EXPECTED_GRID_SIDE or d == 4)
+	est = 0.015 + d * 0.010
+	if mz_ok:
+		est += 0.03
+	if d >= 16 and SUNFLOWER_POWER_TARGET > 0:
+		est = 0.14
+	if SNAKE_SETUP_WORKER_DRONES != None:
+		dino_wait_setup()
+	pe_d = -1
+	pe_xy = None
+	pe_done = False
+	m0 = 999999999.0
+	comp_est = 0.0
 	mz_last = None
-	if SUNFLOWER_CHAIN_MAZE_DATA != None and d == len(SUNFLOWER_CHAIN_MAZE_DATA[2]) and (d == MAZE_EXPECTED_GRID_SIDE * MAZE_EXPECTED_GRID_SIDE or d == 4):
+	if L > 0 and d <= 4:
+		c4 = ws == 8 and d == 4 and num_unlocked(Unlocks.Carrots) < 4
+		pa2 = c4 or (ws == 6 and d == 2)
+		pa_t = act
+		if pa2:
+			pa_t = 2 * act
+		pk_x = 0.0
+		pe_mode = 0
+		pe_cost = 0
+		if ws == 8 and d == 4:
+			if c4:
+				pe_mode = 1
+				pe_cost = get_cost(ENTITY_CARROT)[ITEM_HAY]
+			else:
+				pk_x = act
+				if not mz_ok and SUNFLOWER_NEXT_CARROT_GOAL == None and num_unlocked(UNLOCK_PUMPKINS) == 4 and num_unlocked(UNLOCK_EXPAND) == 5:
+					pe_mode = 2
+					pe_cost = get_cost(ENTITY_PUMPKIN)[ITEM_CARROT]
+		h_pe = None
+		if cnt[0] and d >= 4:
+			bm_ft = -1.0
+			pe0_d = -1
+			for i in range(d):
+				pl0 = plans[i][0]
+				if pl0:
+					for fx, fy, ft in pl0:
+						if ft > bm_ft:
+							bm_ft = ft
+							pe0_d = i
+							pe_xy = (fx, fy)
+			if pe0_d >= 0:
+				h_pe = spawn_drone(sun_pe, pe_xy[0], pe_xy[1], ws, pe_mode, pe_cost)
+				if h_pe != None:
+					_npl0 = []
+					for _q in plans[pe0_d][0]:
+						if _q[0] != pe_xy[0] or _q[1] != pe_xy[1]:
+							_npl0.append(_q)
+					if _npl0:
+						plans[pe0_d][0] = _npl0
+					else:
+						plans[pe0_d][0] = None
+					cnt[0] -= 1
+					pe_done = True
+				pe_xy = None
+		if ws >= 12:
+			comp_est = 0.45
+		elif ws >= 8:
+			comp_est = 0.25
+		else:
+			comp_est = 0.12
+		t_ref = get_time()
+		T, m0, ts, pos_x, pos_y = sun_rebal(plans, d, ws, L, get_pos_x(), get_pos_y(), t_ref + est + comp_est + 2 * act, act, pa_t, pk_x, pa2)
+		if h_pe != None:
+			wait_for(h_pe)
+		if mz_ok:
+			mz_last = []
+			for i in range(d):
+				mz_last.append((pos_x[i], pos_y[i]))
+	else:
+		t_ref = get_time()
+		T = [0]
+		d_pad = 4
+		pe_pad = 10
+		d_pe = 4
+		if SUNFLOWER_NEXT_CARROT_GOAL == None or mz_ok:
+			d_pe = 99
+		now = t_ref + est + d_pad * act
+		ts = []
+		for iter_idx in range(d):
+			ts.append(now)
+		tv = 0
+		if L > 0:
+			bl0 = by_l[0]
+			if bl0:
+				t_b0 = now
+				if d >= d_pe:
+					bc3 = -1.0
+					for i, c12, c2, c3, pi0 in bl0:
+						if c3 > bc3:
+							bc3 = c3
+							pe_d = i
+							pe_xy, pe_alt = pi0
+					dp = WRAP_DISTANCE_BY_SIZE[ws]
+					t_b0 = now + (dp[get_pos_x() - pe_xy[0]] + dp[get_pos_y() - pe_xy[1]] + pe_pad) * act
+					T[0] = t_b0
+					_npl0 = []
+					for _q in plans[pe_d][0]:
+						if _q[0] != pe_xy[0] or _q[1] != pe_xy[1]:
+							_npl0.append(_q)
+					plans[pe_d][0] = _npl0
+					cnt[0] -= 1
+				for i, c12, c2, c3, pi0 in bl0:
+					if c3 < m0:
+						m0 = c3
+					if i == pe_d:
+						if _npl0:
+							ts[i] = max(t_b0 + c12, pe_alt)
+						else:
+							ts[i] = t_b0
+					else:
+						ts[i] = max(t_b0 + c12, c3)
+				tv = max(ts)
+			T.append(tv)
+			for li in range(1, L):
+				bl = by_l[li]
+				if bl:
+					ntv = tv
+					for i, c12, c2, c3, pi0 in bl:
+						v = ts[i] + c12
+						v2 = tv + c2
+						if v2 > v:
+							v = v2
+						if c3 > v:
+							v = c3
+						ts[i] = v
+						if v > ntv:
+							ntv = v
+					tv = ntv
+				T.append(tv)
+		if mz_ok:
+			if L == 9:
+				mz_last = lxs
+			else:
+				mz_last = []
+				for i in range(d):
+					c = (0, 0)
+					pl = plans[i]
+					li = L - 1
+					while li >= 0:
+						r = pl[li]
+						if r != None:
+							_rx, _ry, _rt = r[-1]
+							c = (_rx, _ry)
+							break
+						li -= 1
+					mz_last.append(c)
+	mz_asg = None
+	mz = None
+	if mz_ok:
 		global SUNFLOWER_CHAIN_MAZE_DONE
 		SUNFLOWER_CHAIN_MAZE_DONE = True
 		st = SUNFLOWER_CHAIN_MAZE_DATA[2]
-		if L == 9:
-			mz_last = lxs
-		else:
-			mz_last = []
-			for i in range(d):
-				c = (0, 0)
-				pl = plans[i]
-				li = L - 1
-				while li >= 0:
-					r = pl[li]
-					if r != None:
-						c = r[-1]
-						break
-					li -= 1
-				mz_last.append(c)
 		gx = MAZE_EXPECTED_GRID_SIDE
 		if d == 4:
 			gx = 2
@@ -8951,78 +8776,6 @@ def power_round2(n):
 				mz_asg[i] = mz_asg[0]
 				mz_asg[0] = 0
 				break
-	est = 0.015 + d * 0.010
-	if mz_asg != None:
-		est += 0.03
-	if d >= 16 and SUNFLOWER_POWER_TARGET > 0:
-		est = 0.14
-	if SNAKE_SETUP_WORKER_DRONES != None:
-		dino_wait_setup()
-	t_ref = get_time()
-	T = [0]
-	d_pad = 4
-	pe_pad = 10
-	d_pe = 4
-	if d <= 4:
-		d_pad = 2
-		pe_pad = 5
-	elif SUNFLOWER_NEXT_CARROT_GOAL == None or mz_asg != None:
-		d_pe = 99
-	now = t_ref + est + d_pad * act
-	ts = []
-	for iter_idx in range(d):
-		ts.append(now)
-	pe_d = -1
-	pe_xy = None
-	tv = 0
-	if L > 0:
-		bl0 = by_l[0]
-		if bl0:
-			t_b0 = now
-			if d >= d_pe:
-				bc3 = -1.0
-				for i, c12, c2, c3, pi0 in bl0:
-					if c3 > bc3:
-						bc3 = c3
-						pe_d = i
-						pe_xy, pe_alt = pi0
-				dp = WRAP_DISTANCE_BY_SIZE[ws]
-				t_b0 = now + (dp[get_pos_x() - pe_xy[0]] + dp[get_pos_y() - pe_xy[1]] + pe_pad) * act
-				T[0] = t_b0
-				_npl0 = []
-				for _q in plans[pe_d][0]:
-					if _q != pe_xy:
-						_npl0.append(_q)
-				plans[pe_d][0] = _npl0
-				cnt[0] -= 1
-			for i, c12, c2, c3, pi0 in bl0:
-				if i == pe_d:
-					if _npl0:
-						ts[i] = max(t_b0 + c12, pe_alt)
-					else:
-						ts[i] = t_b0
-				else:
-					ts[i] = max(t_b0 + c12, c3)
-			tv = max(ts)
-		T.append(tv)
-		for li in range(1, L):
-			bl = by_l[li]
-			if bl:
-				ntv = tv
-				for i, c12, c2, c3, pi0 in bl:
-					v = ts[i] + c12
-					v2 = tv + c2
-					if v2 > v:
-						v = v2
-					if c3 > v:
-						v = c3
-					ts[i] = v
-					if v > ntv:
-						ntv = v
-				tv = ntv
-			T.append(tv)
-	mz = None
-	if mz_asg != None:
 		start_at = 0
 		act0 = act0_b / 2
 		dxt = WRAP_DISTANCE_BY_SIZE[w_cur]
@@ -9033,7 +8786,7 @@ def power_round2(n):
 			t = ts[i] + act0 * (dxt[x % ws - lx] + dyt[x // ws - ly])
 			if t > start_at:
 				start_at = t
-	rem = get_time() - (t_ref + est)
+	rem = get_time() - (t_ref + est + comp_est)
 	if rem > 0:
 		if pe_d >= 0:
 			T[0] += rem
@@ -9046,23 +8799,19 @@ def power_round2(n):
 	P = [0]
 	t0_b = get_time()
 	p_off = 2.0
-	if d == 4 and pe_d < 0:
+	if d == 4 and pe_d < 0 and not pe_done:
 		p_off = 8.5
 	p_now = num_items(ITEM_POWER)
 	br_b = d * spd_r / 3000.0
 	p_acc = p_now - p_off
-	if by_l[0] and cnt[0]:
-		m0 = by_l[0][0][3]
-		for b0 in by_l[0]:
-			if b0[3] < m0:
-				m0 = b0[3]
+	if cnt[0] and m0 < 99999999.0:
 		if m0 > t0_b and (p0_zero or p_now < (m0 - t0_b) * br_b):
 			t0_b = m0
 			p_acc = -p_off
 	for li in range(L):
 		p_acc += cnt[li] * per_pw
 		P.append(p_acc)
-	if pe_d >= 0 and not cnt[0]:
+	if (pe_d >= 0 or pe_done) and not cnt[0]:
 		P[1] = 9999999.0
 	if mz != None and d <= 4:
 		global SUNFLOWER_WEIRD_START_STOCK
@@ -9724,7 +9473,7 @@ def pumpkin_round(goal):
 	if d >= 2 and n >= 6:
 	 # several rounds with the same drones: drone 0 harvests once the field has merged and
 	 # the others replant as soon as their cells are cut
-		per = n * n * 6 * lvl_mult(UNLOCK_PUMPKINS)
+		per = n * n * 6 * UNLOCK_LEVEL_MULTIPLIERS[num_unlocked(UNLOCK_PUMPKINS)]
 		pc = PUMPKIN_CARROT_MULTIPLIER
 		if n >= 16:
 			pc = 0.92
@@ -9899,18 +9648,60 @@ def b3_dec(encoded_plant_moves, encoded_mid_stops):
 		mid_sort_stops.append((stop_x, stop_y, check_east, check_north, check_west, check_south, moves_from_prev))
 	return (plant_move_groups, mid_sort_stops)
 def b3_r0_16(drone_index):
-	plant_start_x, plant_start_y, encoded_plant_moves, encoded_mid_stops, zone_header = ((14, 10, 'N,E,NN,N,N,WS,WS,W,S,E,E,WS', 'dc1111;cd1011WN;eb1111EESS;fe0111ENNN', None), (4, 1, 'E,WS,WW,W,W,EN,ENN,E,WS,E,E,WS', '321111;231101WN;411111EESS;101110WWWS;c11111WWWWWN', None), (1, 9, 'WS,E,E,WS,E,E,WS,E,E,WS,E,E,WS,E', '541111;451111WN;361111WN;271111WN;181111WN', None), (2, 11, 'E,WS,E,E,WS,E,E,WS,E,E,WS,E,E,WS', '671111;581111WN;491111WN;3a1111WN;2b1101WN', None), (11, 1, 'NE,W,W,NE,W,W,NE,W,W,NE,W,W,NE,W', '761111;851111ES;941111ES;a31111ES;b21111ES', None), (4, 13, 'E,WS,E,E,WS,E,E,WS,E,E,WS,E,E,WS', '891111;7a1111WN;6b1111WN;5c1111WN;4d1011WN', None), (13, 3, 'NE,WW,E,N,WW,E,N,WW,E,N,WW,E,N,W', '981111;a71111ES;b61111ES;c51111ES;d41111ES', None), (9, 13, 'WS,E,E,WS,E,E,WS,E,E,WS,E,E,WS,E', 'd80111;c91111WN;ba1111WN;ab1111WN;9c1111WN', None), (8, 13, 'W,EN,W,W,EN,NNN,W,EN,W,W,EN', '631111;721110ES;7e1111SSSS;8d1111ES', None), (0, 6, 'S,E,S,E,WW,S,S,S', '', (0, 1, 11, 6)), (10, 0, 'W,N,W,N,SS,W,W,W', '', (5, 0, 11, 6)), (0, 14, 'S,E,S,E,WW,S,S,S', '', (0, 9, 11, 6)), (14, 3, 'E,S,W,ES,S,W,W,WN,E,WS', 'e31111', (15, 2, 9, 5)), (1, 15, 'E,S,E,S,NN,E,E,E', '', (6, 15, 11, 6)), (15, 5, 'N,W,N,W,EE,N,N,N', '', (15, 10, 11, 6)), (9, 15, 'E,S,E,S,NN,E,E,E', '', (14, 15, 11, 6)))[drone_index]
+	_h = HEX_CHAR_TO_INT
+	_raw = ('ea|N,E,NN,N,N,WS,WS,W,S,E,E,WS|dc1111;cd1011WN;eb1111EESS;fe0111ENNN|', '41|E,WS,WW,W,W,EN,ENN,E,WS,E,E,WS|321111;231101WN;411111EESS;101110WWWS;c11111WWWWWN|', '19|WS,E,E,WS,E,E,WS,E,E,WS,E,E,WS,E|541111;451111WN;361111WN;271111WN;181111WN|', '2b|E,WS,E,E,WS,E,E,WS,E,E,WS,E,E,WS|671111;581111WN;491111WN;3a1111WN;2b1101WN|', 'b1|NE,W,W,NE,W,W,NE,W,W,NE,W,W,NE,W|761111;851111ES;941111ES;a31111ES;b21111ES|', '4d|E,WS,E,E,WS,E,E,WS,E,E,WS,E,E,WS|891111;7a1111WN;6b1111WN;5c1111WN;4d1011WN|', 'd3|NE,WW,E,N,WW,E,N,WW,E,N,WW,E,N,W|981111;a71111ES;b61111ES;c51111ES;d41111ES|', '9d|WS,E,E,WS,E,E,WS,E,E,WS,E,E,WS,E|d80111;c91111WN;ba1111WN;ab1111WN;9c1111WN|', '8d|W,EN,W,W,EN,NNN,W,EN,W,W,EN|631111;721110ES;7e1111SSSS;8d1111ES|', '06|S,E,S,E,WW,S,S,S||01b6', 'a0|W,N,W,N,SS,W,W,W||50b6', '0e|S,E,S,E,WW,S,S,S||09b6', 'e3|E,S,W,ES,S,W,W,WN,E,WS|e31111|f295', '1f|E,S,E,S,NN,E,E,E||6fb6', 'f5|N,W,N,W,EE,N,N,N||fab6', '9f|E,S,E,S,NN,E,E,E||efb6')[drone_index]
+	_ps = []
+	_cs = ''
+	for _ch in _raw:
+		if _ch == '|':
+			_ps.append(_cs)
+			_cs = ''
+		else:
+			_cs += _ch
+	_ps.append(_cs)
+	plant_start_x = _h[_ps[0][0]]
+	plant_start_y = _h[_ps[0][1]]
+	encoded_plant_moves = _ps[1]
+	encoded_mid_stops = _ps[2]
+	zone_header = None
+	if _ps[3]:
+		zone_header = (_h[_ps[3][0]], _h[_ps[3][1]], _h[_ps[3][2]], _h[_ps[3][3]])
 	plant_move_groups, mid_sort_stops = b3_dec(encoded_plant_moves, encoded_mid_stops)
 	return ((plant_start_x, plant_start_y, plant_move_groups), mid_sort_stops, zone_header)
-def b3_wc_16(drone_index):
-	hex_to_int = HEX_CHAR_TO_INT
-	encoded_coords = ('dcfd', '3220', '183644', '3a58', '7694a2', '5c7a', '98b6c4', '9cbac8', '637e', '01042415', '50808291', '0c0a2c1d', 'c1e3e0f1', '2f3d5f', 'e7faf5', 'afefbd')[drone_index]
-	weird_tiles = []
-	char_idx = 0
-	while char_idx < len(encoded_coords):
-		weird_tiles.append((hex_to_int[encoded_coords[char_idx]], hex_to_int[encoded_coords[char_idx + 1]]))
-		char_idx += 2
-	return weird_tiles
+def mz_step_tgt(cur, c, home, t, adj_k, dirs, rdirs, known, paths, race_lim, g_now, n):
+	if adj_k >= 0:
+		move(dirs[adj_k])
+		adj = MAZE_OPEN_NEIGHBORS
+		if c not in known:
+			known[c] = known[cur] + 1
+			MAZE_PARENT_DIR[c] = (rdirs[adj_k], dirs[adj_k], cur)
+		if cur in adj and c not in adj[cur]:
+			adj[cur].append(c)
+			if c in adj:
+				adj[c].append(cur)
+			else:
+				adj[c] = [cur]
+			if cur in paths and c not in paths:
+				pc0, rc0, lc0 = paths[cur]
+				if lc0 < race_lim:
+					paths[c] = (pc0 + [dirs[adj_k]], (rdirs[adj_k], cur, rc0), lc0 + 1)
+		return (c, cur, False, None)
+	if cur == home and c in paths:
+		gms = False
+		t1 = {t: 1}
+		pc1, rc1, lc1 = paths[c]
+		for d in pc1:
+			if gms:
+				if num_items(ITEM_GOLD) != g_now:
+					return (get_pos_x() + get_pos_y() * n, cur, True, measure())
+				t2 = measure()
+				if t2 not in t1:
+					return (get_pos_x() + get_pos_y() * n, cur, True, t2)
+			move(d)
+			gms = True
+		return (c, cur, False, None)
+	mz_walk(cur, c, 9999)
+	return (c, cur, False, None)
 def b3_fj16(zone_type):
 	tile_count, encoded_layout = ((6, '701233701233SSSSWSSSSSWS11111112358a623498NNNNNNENNEEE211222444546475748'), (6, '701233701233WWWWSWWWWWSW11111162348912359aNEENNNEEEEEE211222445464747584'), (5, '1234862348SSWWWWSWWW211115012750123NNNENNNNEE111124443423222'), (6, '72358a123498SWWSSSWWWWWW211222601233601233EEEEENEEEEEN111111443424140413'), (6, '12348972359aSSSSSSWSSWWW211222601233601233NNNNNENNNNNE111111444342414031'))[zone_type]
 	return b3_mk_fj(tile_count, encoded_layout, 16)
@@ -10162,7 +9953,7 @@ def b3_pk_f3(r, rm1, gt, w0_r, wf_sh, rl, need_go, x0, y0):
 def b3_f2w(target_water):
 	water_level = get_water()
 	if water_level < target_water:
-		return b3_wt(water_level)
+		return b3_wt2(water_level, num_items(ITEM_WATER))
 	return water_level
 def b3_pk_f2(latest_ready_time, dir_toward_larger, dir_toward_smaller, step_back_dir, reverse_larger_dir):
 	has_pending_mid = False
@@ -11373,7 +11164,11 @@ def b3_run_mids(mids, n):
 			move(md)
 		b3_fix_mid(m[2], m[3], m[4], m[5])
 def b3_do_wc16(i, n):
-	for cx, cy in b3_wc_16(i):
+	hex_to_int = HEX_CHAR_TO_INT
+	encoded_coords = ('dcfd', '3220', '183644', '3a58', '7694a2', '5c7a', '98b6c4', '9cbac8', '637e', '01042415', '50808291', '0c0a2c1d', 'c1e3e0f1', '2f3d5f', 'e7faf5', 'afefbd')[i]
+	for char_idx in range(0, len(encoded_coords), 2):
+		cx = hex_to_int[encoded_coords[char_idx]]
+		cy = hex_to_int[encoded_coords[char_idx + 1]]
 		go_n(cx, cy, n)
 		if num_items(ITEM_WEIRD_SUBSTANCE) >= 1:
 			if get_entity_type() == ENTITY_CACTUS:
@@ -12202,8 +11997,17 @@ def b3_d12_run2(can_wat, is_r0, is_f):
 				cur = 0
 			else:
 				return gt
-def b3_wt(water_level):
-	return b3_wt2(water_level, num_items(ITEM_WATER))
+def sun_pe(px, py, ws, mode, cost):
+	go_n(px, py, ws)
+	harvest()
+	if mode == 2:
+		if num_items(ITEM_CARROT) >= cost:
+			plant(ENTITY_PUMPKIN)
+	elif mode == 1:
+		if (px + py) % 2 == 0:
+			plant(ENTITY_TREE)
+		elif num_items(ITEM_HAY) >= cost and num_items(ITEM_WOOD) >= cost:
+			plant(ENTITY_CARROT)
 def b3_wt2(water_level, water_stock):
 	if water_level < 0.24:
 		if water_stock >= 18:
@@ -14673,13 +14477,18 @@ def mz_explore3(si):
 SNAKE_SHORTCUT_JUMP_TABLE = None
 SNAKE_SHORTCUT_DIR_TABLE = None
 SNAKE_BACKGROUND_TABLES_DRONE = None
-def cyc_rep(base_list):
-	repeated_list = base_list + base_list
-	repeated_list += repeated_list
-	repeated_list += repeated_list
-	repeated_list += repeated_list
-	repeated_list += repeated_list
-	return repeated_list
+def sun_ev(cx, cy, cur, lbar, seq, dpt, pa_t):
+	for fx, fy, ft in seq:
+		arr = cur + dpt[fx - cx] + dpt[fy - cy]
+		if arr < lbar:
+			arr = lbar
+		if ft > arr:
+			cur = ft + pa_t
+		else:
+			cur = arr + pa_t
+		cx = fx
+		cy = fy
+	return (cur, cx, cy)
 def cyc_chunk(start_tile, end_tile):
 	total_tiles = SNAKE_TOTAL_TILES
 	neighbor_table = SNAKE_NEIGHBORS_PADDED
@@ -14814,7 +14623,11 @@ def cyc_tables(a, b):
 	S = SNAKE_TOTAL_TILES
 	q = S // 8
 	hcs = []
-	for a0, b0 in ((q, 2 * q), (2 * q, 3 * q), (3 * q, 4 * q), (4 * q, 5 * q), (5 * q, 6 * q), (6 * q, 7 * q), (7 * q, S)):
+	for _k in range(1, 8):
+		a0 = _k * q
+		b0 = a0 + q
+		if _k == 7:
+			b0 = S
 		hcs.append((spawn_drone(cyc_chunk, a0, b0), a0, b0))
 	cs = [cyc_chunk(0, q)]
 	for hc, a0, b0 in hcs:
@@ -14869,7 +14682,9 @@ def cyc_tables(a, b):
 				continue
 			hs.append((k, a0, nl, spawn_drone(cyc_tables, k, (a0, nl, base_r))))
 	c3_9 = cyc_tables(3, (9, 3, base_r))
-	nx_m = cyc_rep([nx[255]] + nx[:255])
+	nx_m = [nx[255]] + nx[:255]
+	for _ri in range(5):
+		nx_m += nx_m
 	nx_m.append(nx[255])
 	o = [-1]
 	s = [-258]
@@ -14900,26 +14715,22 @@ def cyc_tables(a, b):
 		x = loc_px[loc_i]
 		y = loc_py[loc_i]
 		dhy = dre[y]
+		nbi = nb2[loc_i]
 		if loc_i < 128:
 			ry = y + 1
 			ryo = ry <= 15
-			dry = None
-			ihr = 0
-			if ryo:
-				dry = dre[ry]
-				ihr = dry[x]
-			ach((x, y, 0, ry, ryo, 2, 0, 0, 7, ihr, nb2[loc_i], loc_i + 8, dhy, dry, (184, 1000000)[loc_i >= 72], South, North, nb2[loc_i][0]))
-			aca((x, y, 0, 8 * y, y > 0))
+			s0, a0, a1, a2, a3, lim0, d0, d1, nbd0, ca0, cb0 = 0, 2, 0, 0, 7, (184, 1000000)[loc_i >= 72], South, North, nbi[0], 8 * y, y > 0
 		else:
 			ry = y - 1
 			ryo = ry >= 0
-			dry = None
-			ihr = 0
-			if ryo:
-				dry = dre[ry]
-				ihr = dry[x]
-			ach((x, y, 1, ry, ryo, 0, 2, 8, 15, ihr, nb2[loc_i], loc_i + 8, dhy, dry, (56, 1000000)[loc_i >= 200], North, South, nb2[loc_i][2]))
-			aca((x, y, 1, 248 - 8 * y, y < 15))
+			s0, a0, a1, a2, a3, lim0, d0, d1, nbd0, ca0, cb0 = 1, 0, 2, 8, 15, (56, 1000000)[loc_i >= 200], North, South, nbi[2], 248 - 8 * y, y < 15
+		dry = None
+		ihr = 0
+		if ryo:
+			dry = dre[ry]
+			ihr = dry[x]
+		ach((x, y, s0, ry, ryo, a0, a1, a2, a3, ihr, nbi, loc_i + 8, dhy, dry, lim0, d0, d1, nbd0))
+		aca((x, y, s0, ca0, cb0))
 	z0 = [None]
 	for iter_idx in range(8):
 		z0 += z0
@@ -15117,21 +14928,28 @@ def m6_blk_setup():
 	global SNAKE_BLOCK_WRAP_8_TABLE
 	global SNAKE_BLOCK_PAIR_LOOKUP
 	SNAKE_BLOCK_WRAP_8_TABLE = (0,1,2,3,4,5,6,7,0,1,2,3,4,5,6,7)
-	SNAKE_BLOCK_PAIR_LOOKUP = ((0,-1,-1,-1,-1,-1,13,11),(1,0,-1,-1,-1,-1,-1,15),(2,1,0,-1,-1,-1,-1,-1),(-1,2,1,0,-1,-1,-1,-1),(-1,-1,12,10,0,-1,-1,-1),(-1,-1,-1,14,1,0,-1,-1),(-1,-1,-1,-1,2,1,0,-1),(-1,-1,-1,-1,-1,2,1,0))
+	_pm = {'.': -1, '0': 0, '1': 1, '2': 2, 'a': 10, 'b': 11, 'c': 12, 'd': 13, 'e': 14, 'f': 15}
+	_ps = '0.....db10.....f210......210......ca0......e10......210......210'
+	SNAKE_BLOCK_PAIR_LOOKUP = []
+	for _r in range(8):
+		_row = []
+		for _c in range(8):
+			_row.append(_pm[_ps[_r * 8 + _c]])
+		SNAKE_BLOCK_PAIR_LOOKUP.append(_row)
 	tasks = [
 	 [2, [(0, 0, 32, 'öË#$)-159>Ò(Ê*.26:?BCÕ,à0Ì4Ð8â=;ĢÝ#$()-å159>;ģÕ#$()á-;Ĥà#$(),;ĢÌ#$(),-0Ï159Ð>;ĦÑ#$(),-01Ð459;öÊ*.26:?BCÖ-Ø1Í5Û9Ô>;÷Ô#$(,048=>Ö-Ø1Í5Û9;ĩÛ#$(,048=>;ĩÍ#$(,0489=>;ĩØ#$(,04589=>;ĩÖ#$(,014589=>;øÒ&(*+.0Î,×/37<@Aæ26:?BCÓ4Ù8;ĮÚ&(+/37<@AË*.Ü0ã26:?BC;øÎ&(+,/37<@AÜ0Ó4Ù8;İÜ&(+,/37<@A;İÓ&(+,/037<@A;İÙ&(+,/0347<@A;üÌ!#$%&()+,-/034;ħÐ!%&+/37â*.26:<?@ABC;ýÑ#$(),-01;ĮÒ!#$%),48>×-1=Þ59;ÿÞ579<=@A;āß.12569:;đÕ!#$%&()+,-1;Ąæ26:?BC;ćã269:>?BC;Ēà!#$%&()+,/0á-347<@A;Ďà!#$%&()+,/0'), (0, 1, 64, 'ĂÉ!#$%&*,-./Ï()1ã08Ê4567Ð9Ë=>?@æAÑBÚEFÌGHåIÒJàMUVYâNÍOP×QÓRÎWXÔZ;ĢÉ+3<DLT]^Ú2:èCKSê[_`abcd;ģæ()0189BÚCKS[cdåJRZëNÉ_`ab;ĤÊ!#$%&*+,-./3<DLT]^_`ab;ĤË!#$%&*+,-./34567<DLT]^_`ab;ùì()0189ABÚ2:=CEFKS[cdåIJRZàMUVYóNÍOP×QÎWX;ú×()0189ABIJQRZÚ2:=CEFKS[cdàMUVYóNÎWX;ûÚ+,234:<=>CDEFKLST[]^cd;üã028:Ð49è5>CEKSí6=ê7[_`abcdÑ?Bé@òAIâFGHNÒJÞMUVÙOPWXÓQRÔYZ;ĪÏ02:Ð68é7ð=ÑAÒIß[_`abcd;īè4=FMNUVé6?GHIJOPQRWXYZß89AB;Ĭé89ABè[abcdÏ_`;ĭÏ6789?@AGHIOPQWXYèBJRZ;ýð=>Ñ?ABÝ@KS[abcdÙEOPWXâFGHNÒIJÞMUVÓQRÔYZ;ýÝ=>?@EFGHJKRSZ[abcd;þä+,3ð4=>ÙEOPSWX[cdâFGHNÒIJÞMUVÓQRÔYZ;þÙEFGHIMNOPQSUVWXZ[cd;ÿä+,-.3ð45<=>?@DâFGHNOPÞMUVWXÓQRÔYZ;ÿâFGHMNOPQRUVWXYZ;Āä+,-.3ð456<=>?@DÞEFMNOUVWXÔYZ;Āð+,3456<=>?@D;āä+,-.3456<DLT]^Þ=>EFGMNOPUVWX;ķä=Ô>EFGMNOPUVWX;Ăç#$%&(),4=EMUVWXYÜ-./0Ø5678>?ABñ@áFGHINOPQÖJRïZ;Ĺï#$%&(),4=EMUVWXY;ĹÖ#$%&(),4=EMUVWXYZ;Ĺî#$%&(),4=EJMRUVWXYZñFØGHNOPÕIQ;ĂÛ#$%&,4=EMUVWXÜ-./05678ñ>?@AFGHN;ĽÛ-.5Õ/0678;ľÛ>FNÕ?@AGH;ăá6789:>?@ABCFGHINOPQ;č×!#$%&()*/01789@ABHIJPQRZó+,-.3456<?DGLNO;ąî#$%&(),-./014=EJMRUVWXYZ;čó()+,-.034568<?ADGIJLNO;Đê+,-./37<CDKLT[]^_`abcdí456=EMSUòAGIJORVWXYZ;Ēì()+,01389<ABDLT]^;Ęæ!#$%&()*/01789@ABJPQRXYZ;ėí456=>?@AEFGHIMSU'), (0, 2, 96, 'ĂÉ!#$%&()*+.01234567IUÏ,-89Ê=?@ABCDô>JéEQ^ÐFËKLMNOPÑRáVWXÙYZÌ[]Ò_æbnvÜcopqrsídefgÍhi×jÓkÎtuÔw;ĢÉ/<HTamyzì:GSë`lx{|}~¡¢£¤¥¦;ģ×,-89Ê>îFRËJíVWXÌYZé_kw;öëPQ]^_`ijklstuvwx{|}~¡¢£¤¥¦;ĤÊ!#$%&()*+.1234567ì/0<HT`almxyz{|}~¡¢£¤¥¦ËIÜU;÷ß9:FGRS[]^_`hijkltuvwx{|}~¡¢£¤¥¦;ĦË!#$%&()*+.567=>?@ABCDì1234×EFQR^_kwÜVdeÌWXÍfïg;ĨÌ!#$%&()*+.567=>?@ABCDJKLMNOPÜI;ĩÌ,-8EIQUV^bcdefghijnopqì9FR_krstuvw;ú×,-89EFQR^_jkwï/0<HTagmyzÜ:GIJSUVWX`cdelopqrsx¥¦æbnvÎtu;ûÜ/0:<=GHIJKSTUVWX`acdefklopqrswx¥¦;üÐ=?@ABCEFô>JKåDâLÑMQRÙNOPYZfqrÛS`lx{|}~¡¢£¤¥¦áVWX[]cÒ^_èbnoÞdipstuãeghÓjkÔvw;ĭÏ=bnpô?@ABCLMVWXcdåEFNOPQRYZ[]^_fghijkrstuvwÛeoq;ĮôDEFNOPQRYZ[]^_jkÛfghirstuvw;įÏ>?@ABCDEFJKLMNOWXYZ[dÛPQRV]^_cjk;ýÙIJNOPUYZfqrÑKMQRâLáVWX[]cÒ^_èbnoÞdipstuãeghlÓjkÔvwäx}~¡¢£¤¥¦;ýâLMNOPQRXYZ[]^_efghijkqrstuvw;ıÑ!#$%&()*+,-.56789:>?@ABCDEFGLS`ä/01234<HTamyz{|Ý=;þÙIJNOPUVWYZcdfopqrvwx¡¢£¤¥¦ãX[]^eghijl;ĳÒ!#$%&()*+,-.789:@BDEFGLMNOQRS`lä56CPÝ>Að?IJKUáYZÞefgqrÓh;ĵä=IUbnÒ>?AJKádefghijkopqrstuvw;ĀÝ/0123456<=>ABCHTamyz{|}~¡¢ð?@IJKLUVWXèbcnoÞdefgipqrstuÔvw;ķÞ/01234<=>Ó56ABCHTamvwyz{|}~¡¢ðbcno;āÝ/0123456<=>?@ABCHIJKLTamyz{|}~¡¢èUVWXYbcdefgnopqrstu;ĹÝUVWbcdnoÔXYefgpqrstu;ąÕ!./9:<EGHST`ajlmxyz{|}~¡¢£¤¥¦ê123>?@Ú45678ABCDçFR_kàJKLMNOPQòY^fñZ[]ghi;Ļç#$%&()*+,-0=IUbnopqrstuvwàVWòXZ[]egÖcdhi;ļÖ#$%&()*+0=IUbefgnopqrstuÕ,-FR]^_kvwàXYZ[;ĽÖ12>?Õ345678@ABCD;ľÖJKVWÕLMNOPQXYZ[;Ĝ×!#$%&()*+,-.789DEFPQR]^_ijkwæ>IJUVWX`bcdeflnopqrstuvx~¡¢£¤¥¦;ąñ9:ABCDEFGMNOPQRSYZ[]^_`fghijkl;ćê123>?@JV^_jkvw;ċð?@ABIJKLMNOUVWXYZbcno;Ķá!#$%&()*+,-.9:?@ABFGJKLMNORS^_`lä78>DEQ;ŀæ!#$%&()*+,-.78DEPQR]^_ijkwï9F;ĔòXYZ[]^efghij;Ėî/0123456<=CFHIORTUabmnoxyz{|}~¡¢£¤¥¦ó>?@ABíJKLMNPVWXYZ]cdefghi;Ňí/0<=HITUabmyz{|}~¡¢£¤ó123456COnoéFRx¥¦;ňó/0<=HIJLMPTUV]abcmyz{|}~¡¢éKNWXYZdefghi£¤'), (2, 0, 32, 'õÉ!Ê#Ë$Ì%Í&Î(Ï)*+;ĢÐ,-.Ñ/Ò0Ó1Ô2;õÉ!Õ#Ö$%×&Ø(Ù)Ú*;ĢÛ()È*+;ģÈ12;ĤÈ()*;ĥ;ĢÜ)Ý*È+;ĩ;ĤÞ$%&ß()*+;ĤÈ*;Ħà/01;õÉ!Ê#Ë$á%;ģ;īâ()*+,-;ģÈ2;Ĥ;Ĥã&()*+,-./;ĦÈ0;ħØ(;õÉ!Ê#;ī;ĭ;ĥä&å(È);Ĺ;ĩÈ*;ĳ;Į;ĹÈ(;İ'), (2, 1, 64, 'õÉ!Ê#$%&Ë(;ĢÌ);ģÍ*;ĤÎ+;ĥÏ,;ĦÐ-./0;ĢÑ(Ò)*Ó+Ô,Õ-.;ĨÖ+×,-./;ĨÖ+Ø,Ù-È.;ĪÚ-Û.;īÜ.Ý/01;ĬÞ/0ß123456;Ģà#$%&()*+,-./á012â34ã5ä678å9:æ<=>?;Įç5È6789:<=>?;Ħè-;įã5é6;Ī;ħ;Į;ıä678;ĩ;īÜ.Þ/0;ĨÈ,-.;İê./01;į;ī;ĢÑ(ë)*;ĭ;ĥì,;Ĥí+;įÈ012345;Ĩ;ĸÔ,;ļî+,-;Ŀ;ľ;Ń;ı;įÈ345;Ĭ;ĵå9:;ļ;Ĺ'), (2, 2, 96, 'õÉ!Ê#$%&()*+Ë,Ì-./0123456789:<;ĢÍ-Î./0123456789:<=>?@ABCD;õÉ!Ê#$%&()*+Ë,Í-Ï.;ĤÐ/Ñ01234;ĤÐ/Ò0;ĦÓ12;ĢÔ,-.Õ/0Ö123456×789:<=>?@ABC;ĢÔ,-.Ø/Ù0123456789:<;ĤÔ,-.Ø/Ú0Û1;ĪÜ1Ý2;īÞ2ß3;Ĭà34á56789:<;Ģâ#$%&()*+,-./0123456ã789:ä<=å>?æ@ABCD;Į;Ħç1;Įè789È:<=>?@ABCD;Ī;Įé>?@ABÈCD;Ĩ;ħ;ĭ;Ĭê456789:<;ģ;ĮÈ@ABCD;īë3;ĩ;Ī;ĺ;ĪÕ/0È1;İì2345;Ĺí<=>È?;Ĭà34;Ĥî.ï/ð0123456;ĳ;Ģ;ĥ;Ĥî.ï/;Ĥî.;Ŀ;ķ;ı;ŀ;ł;ľÖ123456')]],
 	 [2, [(1, 0, 64, 'öÊIJËMNÌQRÍUVÎYZÏ^_;÷Ð!#$%&*+./2367<=ËMNÌQRÍUVÎYZÏ^_;øÐ!#$%&*+./2367<=ÌQRÍUVÎYZÏ^_;ùÐ!#$%&*+./2367<=ÍUVÎYZÏ^_;úÐ!#$%&*+./2367<=ÎYZÏ^_;ûÐ!#$%&*+./2367<=Ï^_;ħÎ^_'), (1, 1, 128, 'öÔ!#$%&()*+23<£«´¼ÄÅÓ,4=>DEFLMNTUVWXYÕ-5Ñ:CKÊrsËz{Ì¤¥Í¬®Îµ¶Ï½¾;÷Ô!#$%&()*+23<£«´¼ÄÅÓ,4=>DEFLMNTUVWXYÕ-5Ñ:CKËz{Ì¤¥Í¬®Îµ¶Ï½¾;ģÓ-5:Cz{¤¥¬®µÊK¶½¾;øÑ!#$%&()*+23:<CDKLTUVWXYÕ,-45=>FNÒEMÌ¤¥Í¬®Îµ¶Ï½¾;ùÑ!#$%&()*+23:<CDKLTUVWXYÕ,-45=>FNÒEMÍ¬®Îµ¶Ï½¾;ĦÌ,-45=>EFMN¬®µ¶½¾;úÐ!#$%&()*+23<DLTUVWXYÕ,-45=>FNÒ:CEKMÎµ¶Ï½¾;ûÐ!#$%&()*+23<DLTUVWXYÕ,-45=>FNÒ:CEKMÏ½¾;ĩÐ,-4=EMÎ5:>CFKN½¾;üÒ!#$%&()*+23:<CDEKLMTUVWXYÕ,-45=>FN;ÿÕ,-./4567=>?@FGHNOPQR;ĀÔ!#$%&()*+./0123<IJQR£¦«¯´·¼¿ÄÅÆÇ'), (1, 2, 128, 'öÏ&()*/2:@hipx¢ª³´»¼Ö7CHIKPQSXY[muy£«Þo¥×vw~¨±¹ÐzÊ{Ó}§°¸ÀÁÂÃÄÅÛ¡Õ¤¬®µ¶½¾Ô©²Üº;öÊvwxy{ÐzÓ}§°¸ÀÁÂÃÄÅË~¡£¤¥Ñ¢»Ì¨©ª«¬Ù®³´µ¶¼½¾Í±²Î¹º;ģÐvwxy{~¡¢£¤¥¨©ª«¬®±²³´µ¶¹º»¼½¾;öÓ}~¡§¨©°±²¸¹ºÀÁÂÃÄÅ;÷Ò&()*/27:@CHKPXYË~¡£¤¥Ñ¢§°¸»ÀÁÌ¨©ª«¬Ù®³´µ¶¼½¾Í±²Î¹º;÷Ñ¡¢£¤§©ª«¬°²³´µ¸º»¼½ÀÁ;øÒ&()*/27:@CHKPXYØ0189ABIJQRSZ[cdklst|¦¯·¿ÆÇÌ¨©ª«¬Ù®³´µ¶»¼½¾Í±²Î¹º;øÙ¨©ª«¬®±²³´µ¶¹º»¼½¾;ùÒ&()*/27:@CHKPXYØ0189ABIJQRSZ[cdklqrst|¦¯·¿ÆÇÍ±²³´µ¶Î¹º»¼½¾;úÒ&()*/27:@CHKPXYØ0189ABIJQRSZ[cdklqrst|¦¯·¿ÆÇÎ¹º»¼½¾;īØ&()*/27:@CHKPXY»¼¾Í¹º½;ûÒ&()*/012789:@ABCHIJKPQSXYZ[cdklqrst|¦¯·¿ÆÇ;üÖ0179ABCHIJKPQRSXY[bdjlmqrtuy|}£¦§«¯°·¸¿ÀÁÂÃÄÅÆÇÜZcksºÞfgno{¥×vw~¨±¹Õz¤¬®µ¶½¾Û¡Ô©²;ĮÔfgnovw~¡¨±¹Õ{¥;üÜ9BJRZcksºÔfgnovw~¡¨©±²¹Õmuz{}¤¥§¬®°µ¶¸½¾ÀÁ;İÏ9Bfgnovw~¡¨©±²¹ºÕJRZcks;āÜ&(/01789@ABHIJPQRSXYZ[bcdjklmqrstuy|}£¦§«¯°´·¸º»¼¿ÀÁÂÃÄÅÆÇß)*2:CK;āß&()*/012789:@ABCHJKPSXY[bdjlt|¦¯·¿ÆÇ;ăÝfgnovwz{~¡¤¥¨©¬®±²³´µ¶¹º»¼½¾;ĄÛ&()*/012789:@ABCHIJKPQRSXY[bdjlqrty|¡¢£¦¯°·¸¿ÀÁÂÃÄÅÆÇÞZcfgknosz{¤¥;ĵ×Zcfgknosz{¤¥;ĄÚ&()*/012789:@ABCHIJKPQRSXY[bdjlqrty|£¦¯·¿ÄÅÆÇ'), (3, 0, 64, 'õÉ!#$;ĢÊ%;ģË&;ĤÌ(;ĥÍ);ĦÎ*Ï+,-./012;ĦÎ*;ħ'), (3, 1, 96, 'õÉ!#$%&();ĢÊ*Ë+,-.;ĢÊ*Ì+;ĤÍ,Î-./012;ĤÍ,Ï-;ĦÐ.Ñ/0123456;ħÒ/012345678;ħ;ĥ;ĨÓ9:<=;ģÔ/0123456;Ĭ;ī'), (3, 2, 96, 'õÉ!Ê#$%&()*Ë+,-.Ì/0123456789:<=>?@ABCDEFGHIJKLMNOPQRSTUVWX;õÉ!Ê#$%&()*Í+Î,-./;ģÏ,Ð-È./;ĤÑ-;ĥÒ.Ó/01234;ĦÔ/0123456;ģÕ#$%&Ö()×*Ø+,-./012;ĤË+,-.;ģ;ħ;Ģ;ĨÙ+Ú,-./0123456789:<=>?@A;Ĩ;ĨÛ*+,-./0123456789:<=>?@ABCDEFGHIJKLMNOPQRST;ĨÜ(Ý)*Þ+,-./012;Ħ;Ĥ;İ;õÉ!Õ#$%&Ü(Ý)*;ĴÖ()×*Ù+;į;ĴÈ)*;ĭ'), (4, 0, 32, 'öË#$)-159>Ò(Ê*.26:?BCÕ,à0Ì4Ð8â='), (4, 1, 64, 'ĂÉ!#$%&*,-./Ï()1ã08Ê4567Ð9Ë=>?@æAÑBÚEFÌGHåIÒJàMUVYâNÍOP×QÓRÎWXÔZ'), (4, 2, 96, 'ĂÉ!#$%&()*+.01234567IUÏ,-89Ê=?@ABCDô>JéEQ^ÐFËKLMNOPÑRáVWXÙYZÌ[]Ò_æbnvÜcopqrsídefgÍhi×jÓkÎtuÔw'), (5, 0, 64, 'õÉEFÊIJËMNÌQRÍUVÎYZÏ^_'), (5, 1, 128, 'õÉjkÊrsËz{Ì¤¥Í¬®Îµ¶Ï½¾'), (5, 2, 128, 'õÉfgnÏhpx¢ª³»Þo×vw~¨±¹Û¡Ô©²Üº')]],
 	]
-	m6_rstr = (('EEEEEEENWWWWWWWNEEEEEEENWWWWWWW', 'EEEEEEENNNWWWWWWSEEEEESWWWWWWNN', 'NNEEEEEESWWWWWSEEEEEENNNWWWWWWW', 'EEEENWWWWNEEEEESSEENWNENWWWWWWW', 'EEEEEEENNNWWWSEESWWWWWWNEEENWWW', 'NNEESWSEEEEEENWWWWNEEEENWWWWWWW', 'EEEENWNEESSEENWNENWWWWWWSESWWNN', 'EEEEENWNEESSENNNWWWWWWSEESWWWNN', 'EEEEENWWWWWNEEEEEESSENNNWWWWWWW', 'NESENESENESEENWNENWWSWNWSWNWSWN', 'NNEEEESWWWSEEEEEENWWNEENWWWWWWW', 'EEEEEEENNNWSSWWWWWWNEEEEENWWWWW', 'EENWWNEEESSEEEENWWWNEEENWWWWWWW', 'EEEEEEENNNWWWWWSEEEESWWWWWWNENW', 'NESEEEEEENWWWWWNEEEEENWWWWWWSWN', 'EEEEEEENNNWWWWSEEESWWWWWWNEENWW', 'NNEEEEESWWWWSEEEEEENWNENWWWWWWW', 'NNESSEEEEEENWWWWWNEEEEENWWWWWWW', 'EEEEEEENNNWWSESWWWWWWNEEEENWWWW', 'NNEEESWWSEEEEEENWWWNEEENWWWWWWW', 'ENWNEESSEEEEENWWWWNEEEENWWWWWWW', 'NESENESEEEENWWWNEEENWWWWSWNWSWN', 'EEEEEEENNNWSSWNNWSSWNNWSSWWNENW', 'EEENWWWNEEEESSEEENWWNEENWWWWWWW', 'EEENWNEESSEEENWWNEENWWWWWWSSWNN', 'EEEEENESENNNWSWNWWWWSEEESWWWWNN', 'NNESSEEEEEENNNWSSWNNWWSESWWNNWW', 'EENESEEEENNNWSSWWNENWWSWNWSSWNN', 'EEENNEEESWWSEEENNNWWWWWWSESWWNN', 'NESEEEEEENNNWWWWSEEESWWWWNNWSWN'), ('NNNNESSSSEEEEEENWWWWWNEEEEENWWWWWNEEEEENWWWWWWWNEEEEEEENWWWWWWW', 'NNNNEESWSESWSEEEEEENWWWWNEEEENWWWWNEEEENWWWWWWWNEEEEEEENWWWWWWW', 'NNNNEEESWWSEESWWSEEEEEENWWWNEEENWWWNEEENWWWWWWWNEEEEEEENWWWWWWW', 'NNNNEEEESWWWSEEESWWWSEEEEEENWWNEENWWNEENWWWWWWWNEEEEEEENWWWWWWW', 'NNNNEEEEESWWWWSEEEESWWWWSEEEEEENWNENWNENWWWWWWWNEEEEEEENWWWWWWW', 'NNNNEEEEEESWWWWWSEEEEESWWWWWSEEEEEENNNNNWWWWWWWNEEEEEEENWWWWWWW', 'NNNNNNESSSSSSEEEEEENWWWWWNEEEEENWWWWWNEEEEENWWWWWNEEEEENWWWWWWW', 'NNNNNNEESWSESWSESWSEEEEEENWWWWNEEEENWWWWNEEEENWWWWNEEEENWWWWWWW', 'NNNNNNEEESWWSEESWWSEESWWSEEEEEENWWWNEEENWWWNEEENWWWNEEENWWWWWWW', 'NNNNNNEEEESWWWSEEESWWWSEEESWWWSEEEEEENWWNEENWWNEENWWNEENWWWWWWW', 'NNNNNNEEEEESWWWWSEEEESWWWWSEEEESWWWWSEEEEEENWNENWNENWNENWWWWWWW', 'NNNNNNEEEEEESWWWWWSEEEEESWWWWWSEEEEESWWWWWSEEEEEENNNNNNNWWWWWWW', 'EEEEEEENNNNNNNWWWWWWSEEEEESWWWWWSEEEEESWWWWWSEEEEESWWWWWWNNNNNN', 'EEEEEEENNNNNNNWWWSEESSSSSWWWWWWNNNNNESSSSEEEENNNWSSWWNENWNENWWW', 'NNNNEEEEENWWWWWNEEEEEESSSWWWWWSEEEEESWWWWWSEEEEEENNNNNNNWWWWWWW', 'EEEEEEENNNNNNNWWWWSSWSSSENNESSENNNWNEESSSSSWWWWWWNENWNENWNEENWW', 'NNNNNNEEESEESESWSESWWNNNWSSSWNNNNWSSSSSEEEEEENNNNNWNENWWSWNWWWW', 'NNNNEEEEEESWWSSWNNWWSESWSEEEEEENWWNEENNNNNWWWWWWSEEEEESWWWWWWNN', 'EEEEEEENNNNNNNWWWWWWSEEEEESSSSSWWWWWWNNNESSEEEENNNWWSESWWNNWWNN', 'EEEEEEENNNNNNNWWWWWWSSSSSENNNNESSSSENNNNEESWSESWSESWWWWWWNNNNNN', 'NNNNNNEESWSEEESWWWSEEESWWWSEEEEEENWWNEENNNNNWWWSEESSSWNNWWNNWWW', 'NNNNNNEEEEEESSSSSWNNNNWSSSSWNNNNWWSESWSESWSEEEEEENNNNNNNWWWWWWW', 'NNNNNNESENESSWWSSSSEEEEEENNNNNNNWSSSSSSWWWWNNESEENWNENWNENWWWWW', 'NNNNEEEEENESSSSWNNWSSWNNWWSESWSEEEEEENNNNNNNWSWNWWWWSEEESWWWWNN', 'EEEEEEENNNNNNNWWWSSSSSENNNNESSSSSWWWNNNNNNWSSSSSSWWNENWNENWNENW', 'NNNNNNEEEESSSSENNNNESSSSSWWWNNNNWWSESWSESWSEEEEEENNNNNNNWWWWWWW', 'NNNNNEENESENESSWWWWSEEEESWWWWSSENESENESEENWNENWNENWNENWWWWWWSWN', 'NNNNNNEEEEEESWWWWWSSSSSENNNNEEEESWWWSSSEEEENWWWNEEENNNNNWWWWWWW', 'NNNNEEEENNEESWSESWWWWWSEEEEESWWWWWSEEEEEENNNNNNNWWWWSSWNNWSSWNN', 'NNNNEEENWWWNEEEESSENNESSSWWWWWSSSENNESSENNESSEENWNENNNNNWWWWWWW', 'EEEEEEENNNNNWSSSSWWWWWWNNNNNESSSSENNNNESSSSEENWNENWNEEENWWWWWWW', 'NNNNNNESSSSEEEEESWWWWWSEEEEEENNNNNNNWWWWSEEESSSWNNWWSESWWNNNNWW', 'NNNNNNESSEEEENWWWNEEEESSSWWWWWSEEEEESWWWWWSEEEEEENNNNNNNWWWWWWW', 'NNNNNEESWSSSSEEEEEENNNNNNNWSSWSESWSESWWNWSWNNEENWNENENWWSWNWSWN', 'NNNNEEENESSEESWWWNWWSESWSEENESENESENNNNWWNEENNWSWNWSWNWWSESWWNN', 'NNNNEEEENWWWWNEEEEESSSWWWWSSSEEEEEENWWWWWNEEEEENWNENWNENWWWWWWW', 'NNNNNEESWSESWSSENESEEEENWWWNWNNNEESWSESEENWNENWNENWWSWNWSWNWSWN', 'EEEEEEENNNNNNNWWWWSEEESSSSSWWWWWWNNNNNESSSSENNESSEENWNENWWWNNWW', 'EEEEEEENNNNNNNWSSSSSSWWWWWWNNNNNESSSSENNNNESSSSEENWNENWNENWWWWW', 'NNNNNNEEEEESWWSSSSWNNNNWSSSSSEEENNNNESSSSEENWNENWNENWNENWWWWWWW', 'EEEEEEENNNNNNNWWWWWWSEESSSSENNNNEESWSESWSESWWWWWWNEENWWNEENWWNN', 'NNNNNEEEENEESWSESWWNWWWSEESEEESWWWWNWSSEEEEEENNNNNNNWWWWSWNWSWN', 'NNNNEEEEENESSSWNWWWWSEEESWWWSEEEENESENNNNNNNWSWNWSSWWWWNEEENWWW'), ('NNNNNNNNESSSSSSSSEEEEEENWWWWWNEEEEENWWWWWNEEEEENWWWWWNEEEEENWWWWWNEEEEENWWWWWWWNEEEEEEENWWWWWWW', 'NNNNNNNNEESWSESWSESWSESWSEEEEEENWWWWNEEEENWWWWNEEEENWWWWNEEEENWWWWNEEEENWWWWWWWNEEEEEEENWWWWWWW', 'NNNNNNNNEEESWWSEESWWSEESWWSEESWWSEEEEEENWWWNEEENWWWNEEENWWWNEEENWWWNEEENWWWWWWWNEEEEEEENWWWWWWW', 'NNNNNNNNEEEESWWWSEEESWWWSEEESWWWSEEESWWWSEEEEEENWWNEENWWNEENWWNEENWWNEENWWWWWWWNEEEEEEENWWWWWWW', 'NNNNNNNNEEEEESWWWWSEEEESWWWWSEEEESWWWWSEEEESWWWWSEEEEEENWNENWNENWNENWNENWWWWWWWNEEEEEEENWWWWWWW', 'NNNNNNNNEEEEEESWWWWWSEEEEESWWWWWSEEEEESWWWWWSEEEEESWWWWWSEEEEEENNNNNNNNNWWWWWWWNEEEEEEENWWWWWWW', 'NNNNNNNNNNESSSSSSSSSSEEEEEENWWWWWNEEEEENWWWWWNEEEEENWWWWWNEEEEENWWWWWNEEEEENWWWWWNEEEEENWWWWWWW', 'NNNNNNNNNNEESWSESWSESWSESWSESWSEEEEEENWWWWNEEEENWWWWNEEEENWWWWNEEEENWWWWNEEEENWWWWNEEEENWWWWWWW', 'NNNNNNNNNNEEESWWSEESWWSEESWWSEESWWSEESWWSEEEEEENWWWNEEENWWWNEEENWWWNEEENWWWNEEENWWWNEEENWWWWWWW', 'NNNNNNNNNNEEEESWWWSEEESWWWSEEESWWWSEEESWWWSEEESWWWSEEEEEENWWNEENWWNEENWWNEENWWNEENWWNEENWWWWWWW', 'NNNNNNNNNNEEEEESWWWWSEEEESWWWWSEEEESWWWWSEEEESWWWWSEEEESWWWWSEEEEEENWNENWNENWNENWNENWNENWWWWWWW', 'NNNNNNNNNNEEEEEESWWWWWSEEEEESWWWWWSEEEEESWWWWWSEEEEESWWWWWSEEEEESWWWWWSEEEEEENNNNNNNNNNNWWWWWWW', 'EEEEEEENNNNNNNNNNNWWWWWWSEEEEESWWWWWSEEEEESWWWWWSEEEEESWWWWWSEEEEESWWWWWSEEEEESWWWWWWNNNNNNNNNN', 'EEEEEEENNNNNNNNNNNWWWWWWSEEEEESWSESWSESWSESSSWNNWSSWNNWSSWWNENWNEEEENWWWWNNNESSEEENWWNEENWWWWNN', 'NNNNNNNNEEEEENWWWWWNEEEEEESSSWWWWWSEEEEESWWWWWSEEEEESWWWWWSEEEEESWWWWWSEEEEEENNNNNNNNNNNWWWWWWW', 'EEEEEEENNNNNNNNNNNWSSSSSSSWWSEESSWNWSWWWWNNNNNNNNNESSSSSSSSEENWNENWNNNNNESSSSESENNWNENWNENWWWWW', 'NNNNNNNNNNEEESSSSESEESWWSEESWWSWNNNNWNNNNWSSSSSESWSESWSEEEENESENNNNNNNNNNNWSSSSSWNWNENWNENWWWWW', 'EEEEEEENNNNNNNNNNNWWWWWWSSSSSSENNNNNESSSSSSWWSEEENNNNNNNEESWSESWSESWSESWSESWWNWSWNWSWNNNNNNNNNN', 'NNNNNNNNNNESSSSSSSSSSEEEEEENWWWNEEENNNNNWSSSSWNNNNNEENNNWWWWSEEESWWWSESSSSSWSSWNNNENWNENWNNNNWW', 'NNNNNNNNEEEEEESSSSSSWNNNNNWSSSSSSWNNNNNNWWSESWSESWSESWSEEEENESENNNNNNNNNNNWSSWNNWWWWSEEESWWWWNN', 'NNNNNNNNNNEEEEEESWWWWWSESWSESWSSSSSENNNNESSSSENNNNESSSSEENWNENWNENWWWWNEEEENWWWWNEEEENNNWWWWWWW', 'NNNNNNNNNNEEEEESSESSSSSWNNNNWNNWWWSSSSSSSSSENNNNNNNNESSESWSESWSSSEEEENWWWNEEENNNNNNNWNENWWWWWWW', 'NNNNNNNNEESWSESWSESWSESWSEEEEEENNNNNNNNNNNWWWWWWSEEEEESWWSEESWWSEESWWSEESWWSEESWWWNNNNNNNNWWWNN', 'EEEEEEENNNNNNNNNNNWWWWWWSEESSSSSSSSENNNNNNNNEESWSESWSESWSESWSESWWWWWWNNNNNNNESSSSSSENNNNNNNWWNN', 'NNNNNNNNNNEEEESSSSSSSSENNNNNNNNESSSSSSSSSWWWNNNNNNNNWWSESWSESWSESWSESWSEEEEEENNNNNNNNNNNWWWWWWW', 'NNNNNNNNNNEESWSESWSESWSEENNNNNNESSSSSSENNNNNNESSSSSSSWWWWWSEEEEESWWWWWSEEEEEENNNNNNNNNNNWWWWWWW', 'NNNNNNNNNNEEESEESSSSSWNNNNWSSSSWNNNNNWSSSSSSEEEESWWWWSSENESENESEENWNENWNENWNENWNENWNENWWSWNWWWW', 'NNNNNNNNNNEEEESSWNWWSESWSSSSSSSEEEEEENWWWWWNEEEEENNNNNNNNNWSSSSSSSSWWWWNEEENWWWNENESENNNNNWWWWW', 'NNNNNNNNNNESSEENWNEESSENNESSSWWWWWSEEEEESWWWWWSSSSSEEEEEENWWWWWNNNESSEEEENWWWNEEENNNNNNNWWWWWWW', 'NNNNNNNNEEEEENESSSSSSSSWNNNNNNWSSSSSSWNNNNNNWWSESWSESWSESWSEEEEEENNNNNNNNNNNWSWNWSSWNNWSSWWNENW', 'EEEEEEENNNNNNNNNNNWWWWWSEEEESSSSSSSSSWWWWWWNEEEEENWWWWWNNNNNESSSSENNNNESSSSEENWNENWNENWWWWWNENW', 'NNNNNNNNNNEEEEEESSSSSSSSSWNNNNNNNNWSSSSSSSSWNNNNNNNNWWSESWSESWSESWSESWSEEEEEENNNNNNNNNNNWWWWWWW', 'NNNNNNNNEENEENEESWSESWWNWSWWSEEEEESWWWWWSEEEEESWWWWWSEEEEESWWWWWSEEEEEENNNNNNNNNNNWWWWSWNWSSWNN', 'EEEEEEENNNNNNNNNNNWWWWWWSSSSSSSSSENNNNNNNNEEEESWWWSSSSSSSENNNNNNEESWSESWSESWSESWWWWWWNNNNNNNNNN', 'NNNNNNNNESSSSSSSSEEEEEENNNNNNNNNWWNEENWWWSSWSEEESSSSSSSWWWWNEEENWWWNEEENNNWSSWWNENWNNWWNEEENWWW', 'NNNNNNNNEEEESWWWSSSSSSSEEEEEENNNNNNNNNNNWWWWWWSEEEEESSSSSSSSSWNNNNWSSSSWWNENWNENWNEEENNNWWWWWNN', 'NNNNNNNNEENESEESSSSSSWNNNNNWSSSSSWNNNNNWSSSSSSSENESENESEENWNENWNENWNENWNENWWWNEEENWWWWSWNWSSWNN', 'NNNNNNNNEENNESSSWWSSSSSSSEEEEEENWWWWWNEEEEENNNNNNNNNWSSSSSSSSWNNWSSWWNENWNEEENWNENWNENWWWWSSWNN', 'NNNNNNNNEEEEENESSSWNWWWWSEEESWWWSEEESWWWSSSEEEEEENWWWWWNEEEEENNWSWNNEENNNNNNWSWNWWWWSEEESWWWWNN', 'NNNNNNNNNNEEEEESSESSSSSWWSEESWWWNNWNEEENWWWNEEENWWWNEENWWWSSSSSSSESWSEEEEEENNNNNNNNNWNENWWWWWWW', 'EEEEEEENNNNNNNNNNNWSSSWWSEESWWWNNNEENNWSWNWWSESSSSSEEEESSSSWNNNWWWSEESSWNWSWWNENWNENWNENWNENWNN', 'EEEEEEENNNNNNNNNNNWWWWWSEESSSSSSENNNNNNESSSSSSSSSWWWWWWNEEEEENWWWWWNNNNNESSSSEENWNENWNENWWWNENW', 'NNNNNNNNEENEENEESWSWWSWWSESWSSSENNENNENESESWWSEESWWWSEEESWWWWWSEEEEEENNNNNNNWNENNNWWWWSWNWSSWNN', 'NNNNNNNNNNESSSSSSSSEEEENWWWNNNNNNNESSSSSSENNNNNNESSSSSSESSSWWWWWSEEEEEENNNNNWNENWNENWNENWWWWWWW'))
-	m6_cstr = (('NENWWWWWWWSEEEEESWWWWWWNNNEEEEEEEEEEEEEEESWWWWWWSEEEEEESWWWWWWW', 'NEENWWWWWWWWSEEEEESWWWWWWNNNEEEEEEEEEEEEEEESWWWWWSEEEEESWWWWWWW', 'NEEENWWWWWWWWWSEEEEESWWWWWWNNNEEEEEEEEEEEEEEESWWWWSEEEESWWWWWWW', 'NEEEENWWWWWWWWWWSEEEEESWWWWWWNNNEEEEEEEEEEEEEEESWWWSEEESWWWWWWW', 'NEEEEENWWWWWWWWWWWSEEEEESWWWWWWNNNEEEEEEEEEEEEEEESWWSEESWWWWWWW', 'NEEEEEENWWWWWWWWWWWWSEEEEESWWWWWWNNNEEEEEEEEEEEEEEESWSESWWWWWWW', 'NEEEEEEENWWWWWWWWWWWWWSEEEEESWWWWWWNNNEEEEEEEEEEEEEEESSSWWWWWWW', 'NEEEEEENWWWWWWWSSWWWWWWNNNEEEESWWWSEEEENNEEEEEEEEEESWSESWWWWWWW'), ('NNNNNENWWWWWWWSEEEEESWWWWWSEEEEESWWWWWSEEEEESWWWWWWNNNNNNNEEEEEEEEEEEEEEESWWWWWWSEEEEEESWWWWWWW', 'NNNNNEENWWWWWWWWSEEEEESWWWWWSEEEEESWWWWWSEEEEESWWWWWWNNNNNNNEEEEEEEEEEEEEEESWWWWWSEEEEESWWWWWWW', 'NNNNNEEENWWWWWWWWWSEEEEESWWWWWSEEEEESWWWWWSEEEEESWWWWWWNNNNNNNEEEEEEEEEEEEEEESWWWWSEEEESWWWWWWW', 'NNNNNEEEENWWWWWWWWWWSEEEEESWWWWWSEEEEESWWWWWSEEEEESWWWWWWNNNNNNNEEEEEEEEEEEEEEESWWWSEEESWWWWWWW', 'NNNNNEEEEENWWWWWWWWWWWSEEEEESWWWWWSEEEEESWWWWWSEEEEESWWWWWWNNNNNNNEEEEEEEEEEEEEEESWWSEESWWWWWWW', 'NNNNNEEEEEENWWWWWWWWWWWWSEEEEESWWWWWSEEEEESWWWWWSEEEEESWWWWWWNNNNNNNEEEEEEEEEEEEEEESWSESWWWWWWW', 'NNNNNEEEEEEENWWWWWWWWWWWWWSEEEEESWWWWWSEEEEESWWWWWSEEEEESWWWWWWNNNNNNNEEEEEEEEEEEEEEESSSWWWWWWW', 'NNNNNEEEEEENWWWWWWWSSSSSSWWWWWWNNNNNNNESSSSSSEEEENNNNNWSSSSWWNENWNENWNEEEEEEEEEEEEESWSESWWWWWWW', 'NNNNNEEEENWWWWWSSSSSSWWWWWWNNNNNNNEEEESWWWSEEESWWWSSSENNESSEENWNENNNNEEEEEEEEEESWWWSEEESWWWWWWW', 'NNNNNEEEEEEENWWWWWWWWSSSSSSWNWSWWWWNNNNNNNEEEESWWWSEEESWWWSESWSEENNESENNNNNEEEEEEEEEESSSWWWWWWW', 'NNNNNEENWWWSSSSSSWWNENWWSSWWWNEENWWNEEEEENWWWWWNNNESSENNESSEENWNEEEEEESSENNESSENNEESWSESWWWWWWW', 'NNNNNEENWWWSSSSSSWWWWWWNNNNNNNESSSSSSEEEENNNNNWSSSSWWNENWNENWNEEEEEEEEEEEEESSSWWWWNEEENWWWWSSWW', 'NNNNNEEEEEEENWWWWWWWWSSSSWWWWWSEEEEESWWWWWWNNNEEEEENWWWWWNNNESSENNESSEENWNEEEEEEEEEEESSSWWWWWWW'), ('NESSSSENNNNNWWWWWWWWSEEEEESWWWWWWNNNEEEEEEEEEEEEEEESWWWWWSEEEEESWWWWWSEEEEESWWWWWSEEEEESWWWWWWW', 'NESSSSEENWNENWNENWWWWWWWWWSEEEEESWWWWWWNNNEEEEEEEEEEEEEEESWWWWSEEEESWWWWSEEEESWWWWSEEEESWWWWWWW', 'NESSSSEEENWWNEENWWNEENWWWWWWWWWWSEEEEESWWWWWWNNNEEEEEEEEEEEEEEESWWWSEEESWWWSEEESWWWSEEESWWWWWWW', 'NESSSSEEEENWWWNEEENWWWNEEENWWWWWWWWWWWSEEEEESWWWWWWNNNEEEEEEEEEEEEEEESWWSEESWWSEESWWSEESWWWWWWW', 'NESSSSEEEEENWWWWNEEEENWWWWNEEEENWWWWWWWWWWWWSEEEEESWWWWWWNNNEEEEEEEEEEEEEEESWSESWSESWSESWWWWWWW', 'NESSSSEEEEEENWWWWWNEEEEENWWWWWNEEEEENWWWWWWWWWWWWWSEEEEESWWWWWWNNNEEEEEEEEEEEEEEESSSSSSSWWWWWWW', 'ESEEEEEENWWWWWNWWWSWNWSWNWSWWNENWNEESENESENESENESENEEEEEESWWWWWSEEEEESSSWWWWWWWSEEEEEEESWWWWWWW', 'NESSSSENNNNESSSSEEEENWWWNEEENWWWNEEENWWWWWWWWSSWWWWWWNEEEEENWWWWWNEEEEEEEEEEEEEEESSSSSSSWWWWWWW', 'NESSSSEENWNEESEEENWWNEENWWWSWWNENWWWWSSWNNWSSWNNWSSWWNENWNEEEEEEEEEEESENESENESSSSSSSWNWSWNWSWWW', 'NESSSSEEEEEENWWWWWNNNNWWWSSWWWWWWNNNEEEESWWWSEEEENNEEEEESSSSEEEENWWWNNNEEEESWWWSEEESSSSSWWWWWWW', 'NESSSSENNNNNWWWWWWWWSEEEEESWWWWWWNNNEEEEEEEEEEEEEEESSSSSSSWWWWNEEENWWWNEEENNNWWWWSEEESWWWSSSSWW', 'ESEEEEESWWWWWSEEEEEENNNWWWWWNEEEEENWWWWWWSWNWSSWNNWSSWNNWSSWWNENWNEEEEEEEEEEEEEEESSSSSSSWWWWWWW', 'ESEEEEEENWWWWWNEEEEENWWWWWWSWNWSSWNNWSSWWWWNEEENWWWNEEEEEEEEEEEEEEESSSSSSSWWWWWWNEEEEENWWWWWWSS', 'ESEEEENWWWNWWWSWWNENWWSSWNNWSSWNNNEEEEEESENESENEEEEEESSSSSSSWWWWWWNEEEEENNNNNWWWWSEEESSSWWWWWSS', 'ESEESSEEEENWWWNEEENWWWWWNEEEEENWWWWWWSWNWSSWWWWWWNNNESSENNESSEENWNEEEEEEEEEEESSSSSSSWWWWWWNNWSS', 'NESSSSEEEEENWWWWNNNNWWWWWWWWSEEEEESWWWWWWNNNEEEEEEEEEEEEEEESWWWWWSSSEEEENWWWNEEEESSSWSESWWWWWWW', 'NESSSSEEENESEENWNENWNENWWSSSWNNNWSSSSWNNNNWWWSSWNNWSSWNNWSSWWNENWNEEEEEEEEEEEEEEESSSSSSSWWWWWWW', 'ESEESSEEEENWWWNNWWNWWWSWNWSWNWSWWNENWNEESENESENESENESENEEEEEESWWWWWSEEEEESWWWSEEESSSWWWWWWNNWSS', 'ESEESSENNNWWNWWWSWNNWSSWNNWSSWWNENWNEEEEEESENESENEEEEEESSSSSSSWWNENWNENNNWWWWSEEESWSSSSWWWNNWSS', 'ESEEEEESENNWWWWWNNWSWNWSSWNNWSSWNNWSSWWNENWNEEEEEEEEEESSEEEENWWWNEEEESSSSSSSWNWSWNNWSSWWNENWWSS', 'ESEEEENWWWNWWWSWWNENWWSSWNNWSSWNNNEEEEEESENESENESSEEESSSWWWWWSEEEEEENNNNNWWWNEEEESSSSSSSWWWWWWW', 'ESEESWWSEEENNNWWNEENWWWSWNWSSWWWWWWNEEEEENWWWWWNEEEEEEEEEEEESSSSSSENNNNNNEESWSESWSESWSESWWWWWWW', 'ESEEEEESWWWWWSEEEEEENNNWWWWWNWWWSWWWWWWNNNEEEESWWWSEEEENNESENESENESSENNESSENNEESWSESSSSSWWWWWWW'))
+	m6_rstr = ((31, 'EEEEEEENWWWWWWWNEEEEEEENWWWWWWWEEEEEEENNNWWWWWWSEEEEESWWWWWWNNNNEEEEEESWWWWWSEEEEEENNNWWWWWWWEEEENWWWWNEEEEESSEENWNENWWWWWWWEEEEEEENNNWWWSEESWWWWWWNEEENWWWNNEESWSEEEEEENWWWWNEEEENWWWWWWWEEEENWNEESSEENWNENWWWWWWSESWWNNEEEEENWNEESSENNNWWWWWWSEESWWWNNEEEEENWWWWWNEEEEEESSENNNWWWWWWWNESENESENESEENWNENWWSWNWSWNWSWNNNEEEESWWWSEEEEEENWWNEENWWWWWWWEEEEEEENNNWSSWWWWWWNEEEEENWWWWWEENWWNEEESSEEEENWWWNEEENWWWWWWWEEEEEEENNNWWWWWSEEEESWWWWWWNENWNESEEEEEENWWWWWNEEEEENWWWWWWSWNEEEEEEENNNWWWWSEEESWWWWWWNEENWWNNEEEEESWWWWSEEEEEENWNENWWWWWWWNNESSEEEEEENWWWWWNEEEEENWWWWWWWEEEEEEENNNWWSESWWWWWWNEEEENWWWWNNEEESWWSEEEEEENWWWNEEENWWWWWWWENWNEESSEEEEENWWWWNEEEENWWWWWWWNESENESEEEENWWWNEEENWWWWSWNWSWNEEEEEEENNNWSSWNNWSSWNNWSSWWNENWEEENWWWNEEEESSEEENWWNEENWWWWWWWEEENWNEESSEEENWWNEENWWWWWWSSWNNEEEEENESENNNWSWNWWWWSEEESWWWWNNNNESSEEEEEENNNWSSWNNWWSESWWNNWWEENESEEEENNNWSSWWNENWWSWNWSSWNNEEENNEEESWWSEEENNNWWWWWWSESWWNNNESEEEEEENNNWWWWSEEESWWWWNNWSWN'), (63, 'NNNNESSSSEEEEEENWWWWWNEEEEENWWWWWNEEEEENWWWWWWWNEEEEEEENWWWWWWWNNNNEESWSESWSEEEEEENWWWWNEEEENWWWWNEEEENWWWWWWWNEEEEEEENWWWWWWWNNNNEEESWWSEESWWSEEEEEENWWWNEEENWWWNEEENWWWWWWWNEEEEEEENWWWWWWWNNNNEEEESWWWSEEESWWWSEEEEEENWWNEENWWNEENWWWWWWWNEEEEEEENWWWWWWWNNNNEEEEESWWWWSEEEESWWWWSEEEEEENWNENWNENWWWWWWWNEEEEEEENWWWWWWWNNNNEEEEEESWWWWWSEEEEESWWWWWSEEEEEENNNNNWWWWWWWNEEEEEEENWWWWWWWNNNNNNESSSSSSEEEEEENWWWWWNEEEEENWWWWWNEEEEENWWWWWNEEEEENWWWWWWWNNNNNNEESWSESWSESWSEEEEEENWWWWNEEEENWWWWNEEEENWWWWNEEEENWWWWWWWNNNNNNEEESWWSEESWWSEESWWSEEEEEENWWWNEEENWWWNEEENWWWNEEENWWWWWWWNNNNNNEEEESWWWSEEESWWWSEEESWWWSEEEEEENWWNEENWWNEENWWNEENWWWWWWWNNNNNNEEEEESWWWWSEEEESWWWWSEEEESWWWWSEEEEEENWNENWNENWNENWWWWWWWNNNNNNEEEEEESWWWWWSEEEEESWWWWWSEEEEESWWWWWSEEEEEENNNNNNNWWWWWWWEEEEEEENNNNNNNWWWWWWSEEEEESWWWWWSEEEEESWWWWWSEEEEESWWWWWWNNNNNNEEEEEEENNNNNNNWWWSEESSSSSWWWWWWNNNNNESSSSEEEENNNWSSWWNENWNENWWWNNNNEEEEENWWWWWNEEEEEESSSWWWWWSEEEEESWWWWWSEEEEEENNNNNNNWWWWWWWEEEEEEENNNNNNNWWWWSSWSSSENNESSENNNWNEESSSSSWWWWWWNENWNENWNEENWWNNNNNNEEESEESESWSESWWNNNWSSSWNNNNWSSSSSEEEEEENNNNNWNENWWSWNWWWWNNNNEEEEEESWWSSWNNWWSESWSEEEEEENWWNEENNNNNWWWWWWSEEEEESWWWWWWNNEEEEEEENNNNNNNWWWWWWSEEEEESSSSSWWWWWWNNNESSEEEENNNWWSESWWNNWWNNEEEEEEENNNNNNNWWWWWWSSSSSENNNNESSSSENNNNEESWSESWSESWWWWWWNNNNNNNNNNNNEESWSEEESWWWSEEESWWWSEEEEEENWWNEENNNNNWWWSEESSSWNNWWNNWWWNNNNNNEEEEEESSSSSWNNNNWSSSSWNNNNWWSESWSESWSEEEEEENNNNNNNWWWWWWWNNNNNNESENESSWWSSSSEEEEEENNNNNNNWSSSSSSWWWWNNESEENWNENWNENWWWWWNNNNEEEEENESSSSWNNWSSWNNWWSESWSEEEEEENNNNNNNWSWNWWWWSEEESWWWWNNEEEEEEENNNNNNNWWWSSSSSENNNNESSSSSWWWNNNNNNWSSSSSSWWNENWNENWNENWNNNNNNEEEESSSSENNNNESSSSSWWWNNNNWWSESWSESWSEEEEEENNNNNNNWWWWWWWNNNNNEENESENESSWWWWSEEEESWWWWSSENESENESEENWNENWNENWNENWWWWWWSWNNNNNNNEEEEEESWWWWWSSSSSENNNNEEEESWWWSSSEEEENWWWNEEENNNNNWWWWWWWNNNNEEEENNEESWSESWWWWWSEEEEESWWWWWSEEEEEENNNNNNNWWWWSSWNNWSSWNNNNNNEEENWWWNEEEESSENNESSSWWWWWSSSENNESSENNESSEENWNENNNNNWWWWWWWEEEEEEENNNNNWSSSSWWWWWWNNNNNESSSSENNNNESSSSEENWNENWNEEENWWWWWWWNNNNNNESSSSEEEEESWWWWWSEEEEEENNNNNNNWWWWSEEESSSWNNWWSESWWNNNNWWNNNNNNESSEEEENWWWNEEEESSSWWWWWSEEEEESWWWWWSEEEEEENNNNNNNWWWWWWWNNNNNEESWSSSSEEEEEENNNNNNNWSSWSESWSESWWNWSWNNEENWNENENWWSWNWSWNNNNNEEENESSEESWWWNWWSESWSEENESENESENNNNWWNEENNWSWNWSWNWWSESWWNNNNNNEEEENWWWWNEEEEESSSWWWWSSSEEEEEENWWWWWNEEEEENWNENWNENWWWWWWWNNNNNEESWSESWSSENESEEEENWWWNWNNNEESWSESEENWNENWNENWWSWNWSWNWSWNEEEEEEENNNNNNNWWWWSEEESSSSSWWWWWWNNNNNESSSSENNESSEENWNENWWWNNWWEEEEEEENNNNNNNWSSSSSSWWWWWWNNNNNESSSSENNNNESSSSEENWNENWNENWWWWWNNNNNNEEEEESWWSSSSWNNNNWSSSSSEEENNNNESSSSEENWNENWNENWNENWWWWWWWEEEEEEENNNNNNNWWWWWWSEESSSSENNNNEESWSESWSESWWWWWWNEENWWNEENWWNNNNNNNEEEENEESWSESWWNWWWSEESEEESWWWWNWSSEEEEEENNNNNNNWWWWSWNWSWNNNNNEEEEENESSSWNWWWWSEEESWWWSEEEENESENNNNNNNWSWNWSSWWWWNEEENWWW'), (95, 'NNNNNNNNESSSSSSSSEEEEEENWWWWWNEEEEENWWWWWNEEEEENWWWWWNEEEEENWWWWWNEEEEENWWWWWWWNEEEEEEENWWWWWWWNNNNNNNNEESWSESWSESWSESWSEEEEEENWWWWNEEEENWWWWNEEEENWWWWNEEEENWWWWNEEEENWWWWWWWNEEEEEEENWWWWWWWNNNNNNNNEEESWWSEESWWSEESWWSEESWWSEEEEEENWWWNEEENWWWNEEENWWWNEEENWWWNEEENWWWWWWWNEEEEEEENWWWWWWWNNNNNNNNEEEESWWWSEEESWWWSEEESWWWSEEESWWWSEEEEEENWWNEENWWNEENWWNEENWWNEENWWWWWWWNEEEEEEENWWWWWWWNNNNNNNNEEEEESWWWWSEEEESWWWWSEEEESWWWWSEEEESWWWWSEEEEEENWNENWNENWNENWNENWWWWWWWNEEEEEEENWWWWWWWNNNNNNNNEEEEEESWWWWWSEEEEESWWWWWSEEEEESWWWWWSEEEEESWWWWWSEEEEEENNNNNNNNNWWWWWWWNEEEEEEENWWWWWWWNNNNNNNNNNESSSSSSSSSSEEEEEENWWWWWNEEEEENWWWWWNEEEEENWWWWWNEEEEENWWWWWNEEEEENWWWWWNEEEEENWWWWWWWNNNNNNNNNNEESWSESWSESWSESWSESWSEEEEEENWWWWNEEEENWWWWNEEEENWWWWNEEEENWWWWNEEEENWWWWNEEEENWWWWWWWNNNNNNNNNNEEESWWSEESWWSEESWWSEESWWSEESWWSEEEEEENWWWNEEENWWWNEEENWWWNEEENWWWNEEENWWWNEEENWWWWWWWNNNNNNNNNNEEEESWWWSEEESWWWSEEESWWWSEEESWWWSEEESWWWSEEEEEENWWNEENWWNEENWWNEENWWNEENWWNEENWWWWWWWNNNNNNNNNNEEEEESWWWWSEEEESWWWWSEEEESWWWWSEEEESWWWWSEEEESWWWWSEEEEEENWNENWNENWNENWNENWNENWWWWWWWNNNNNNNNNNEEEEEESWWWWWSEEEEESWWWWWSEEEEESWWWWWSEEEEESWWWWWSEEEEESWWWWWSEEEEEENNNNNNNNNNNWWWWWWWEEEEEEENNNNNNNNNNNWWWWWWSEEEEESWWWWWSEEEEESWWWWWSEEEEESWWWWWSEEEEESWWWWWSEEEEESWWWWWWNNNNNNNNNNEEEEEEENNNNNNNNNNNWWWWWWSEEEEESWSESWSESWSESSSWNNWSSWNNWSSWWNENWNEEEENWWWWNNNESSEEENWWNEENWWWWNNNNNNNNNNEEEEENWWWWWNEEEEEESSSWWWWWSEEEEESWWWWWSEEEEESWWWWWSEEEEESWWWWWSEEEEEENNNNNNNNNNNWWWWWWWEEEEEEENNNNNNNNNNNWSSSSSSSWWSEESSWNWSWWWWNNNNNNNNNESSSSSSSSEENWNENWNNNNNESSSSESENNWNENWNENWWWWWNNNNNNNNNNEEESSSSESEESWWSEESWWSWNNNNWNNNNWSSSSSESWSESWSEEEENESENNNNNNNNNNNWSSSSSWNWNENWNENWWWWWEEEEEEENNNNNNNNNNNWWWWWWSSSSSSENNNNNESSSSSSWWSEEENNNNNNNEESWSESWSESWSESWSESWWNWSWNWSWNNNNNNNNNNNNNNNNNNNNESSSSSSSSSSEEEEEENWWWNEEENNNNNWSSSSWNNNNNEENNNWWWWSEEESWWWSESSSSSWSSWNNNENWNENWNNNNWWNNNNNNNNEEEEEESSSSSSWNNNNNWSSSSSSWNNNNNNWWSESWSESWSESWSEEEENESENNNNNNNNNNNWSSWNNWWWWSEEESWWWWNNNNNNNNNNNNEEEEEESWWWWWSESWSESWSSSSSENNNNESSSSENNNNESSSSEENWNENWNENWWWWNEEEENWWWWNEEEENNNWWWWWWWNNNNNNNNNNEEEEESSESSSSSWNNNNWNNWWWSSSSSSSSSENNNNNNNNESSESWSESWSSSEEEENWWWNEEENNNNNNNWNENWWWWWWWNNNNNNNNEESWSESWSESWSESWSEEEEEENNNNNNNNNNNWWWWWWSEEEEESWWSEESWWSEESWWSEESWWSEESWWWNNNNNNNNWWWNNEEEEEEENNNNNNNNNNNWWWWWWSEESSSSSSSSENNNNNNNNEESWSESWSESWSESWSESWWWWWWNNNNNNNESSSSSSENNNNNNNWWNNNNNNNNNNNNEEEESSSSSSSSENNNNNNNNESSSSSSSSSWWWNNNNNNNNWWSESWSESWSESWSESWSEEEEEENNNNNNNNNNNWWWWWWWNNNNNNNNNNEESWSESWSESWSEENNNNNNESSSSSSENNNNNNESSSSSSSWWWWWSEEEEESWWWWWSEEEEEENNNNNNNNNNNWWWWWWWNNNNNNNNNNEEESEESSSSSWNNNNWSSSSWNNNNNWSSSSSSEEEESWWWWSSENESENESEENWNENWNENWNENWNENWNENWWSWNWWWWNNNNNNNNNNEEEESSWNWWSESWSSSSSSSEEEEEENWWWWWNEEEEENNNNNNNNNWSSSSSSSSWWWWNEEENWWWNENESENNNNNWWWWWNNNNNNNNNNESSEENWNEESSENNESSSWWWWWSEEEEESWWWWWSSSSSEEEEEENWWWWWNNNESSEEEENWWWNEEENNNNNNNWWWWWWWNNNNNNNNEEEEENESSSSSSSSWNNNNNNWSSSSSSWNNNNNNWWSESWSESWSESWSEEEEEENNNNNNNNNNNWSWNWSSWNNWSSWWNENWEEEEEEENNNNNNNNNNNWWWWWSEEEESSSSSSSSSWWWWWWNEEEEENWWWWWNNNNNESSSSENNNNESSSSEENWNENWNENWWWWWNENWNNNNNNNNNNEEEEEESSSSSSSSSWNNNNNNNNWSSSSSSSSWNNNNNNNNWWSESWSESWSESWSESWSEEEEEENNNNNNNNNNNWWWWWWWNNNNNNNNEENEENEESWSESWWNWSWWSEEEEESWWWWWSEEEEESWWWWWSEEEEESWWWWWSEEEEEENNNNNNNNNNNWWWWSWNWSSWNNEEEEEEENNNNNNNNNNNWWWWWWSSSSSSSSSENNNNNNNNEEEESWWWSSSSSSSENNNNNNEESWSESWSESWSESWWWWWWNNNNNNNNNNNNNNNNNNESSSSSSSSEEEEEENNNNNNNNNWWNEENWWWSSWSEEESSSSSSSWWWWNEEENWWWNEEENNNWSSWWNENWNNWWNEEENWWWNNNNNNNNEEEESWWWSSSSSSSEEEEEENNNNNNNNNNNWWWWWWSEEEEESSSSSSSSSWNNNNWSSSSWWNENWNENWNEEENNNWWWWWNNNNNNNNNNEENESEESSSSSSWNNNNNWSSSSSWNNNNNWSSSSSSSENESENESEENWNENWNENWNENWNENWWWNEEENWWWWSWNWSSWNNNNNNNNNNEENNESSSWWSSSSSSSEEEEEENWWWWWNEEEEENNNNNNNNNWSSSSSSSSWNNWSSWWNENWNEEENWNENWNENWWWWSSWNNNNNNNNNNEEEEENESSSWNWWWWSEEESWWWSEEESWWWSSSEEEEEENWWWWWNEEEEENNWSWNNEENNNNNNWSWNWWWWSEEESWWWWNNNNNNNNNNNNEEEEESSESSSSSWWSEESWWWNNWNEEENWWWNEEENWWWNEENWWWSSSSSSSESWSEEEEEENNNNNNNNNWNENWWWWWWWEEEEEEENNNNNNNNNNNWSSSWWSEESWWWNNNEENNWSWNWWSESSSSSEEEESSSSWNNNWWWSEESSWNWSWWNENWNENWNENWNENWNNEEEEEEENNNNNNNNNNNWWWWWSEESSSSSSENNNNNNESSSSSSSSSWWWWWWNEEEEENWWWWWNNNNNESSSSEENWNENWNENWWWNENWNNNNNNNNEENEENEESWSWWSWWSESWSSSENNENNENESESWWSEESWWWSEEESWWWWWSEEEEEENNNNNNNWNENNNWWWWSWNWSSWNNNNNNNNNNNNESSSSSSSSEEEENWWWNNNNNNNESSSSSSENNNNNNESSSSSSESSSWWWWWSEEEEEENNNNNWNENWNENWNENWWWWWWW'))
+	m6_cstr = ((63, 'NENWWWWWWWSEEEEESWWWWWWNNNEEEEEEEEEEEEEEESWWWWWWSEEEEEESWWWWWWWNEENWWWWWWWWSEEEEESWWWWWWNNNEEEEEEEEEEEEEEESWWWWWSEEEEESWWWWWWWNEEENWWWWWWWWWSEEEEESWWWWWWNNNEEEEEEEEEEEEEEESWWWWSEEEESWWWWWWWNEEEENWWWWWWWWWWSEEEEESWWWWWWNNNEEEEEEEEEEEEEEESWWWSEEESWWWWWWWNEEEEENWWWWWWWWWWWSEEEEESWWWWWWNNNEEEEEEEEEEEEEEESWWSEESWWWWWWWNEEEEEENWWWWWWWWWWWWSEEEEESWWWWWWNNNEEEEEEEEEEEEEEESWSESWWWWWWWNEEEEEEENWWWWWWWWWWWWWSEEEEESWWWWWWNNNEEEEEEEEEEEEEEESSSWWWWWWWNEEEEEENWWWWWWWSSWWWWWWNNNEEEESWWWSEEEENNEEEEEEEEEESWSESWWWWWWW'), (95, 'NNNNNENWWWWWWWSEEEEESWWWWWSEEEEESWWWWWSEEEEESWWWWWWNNNNNNNEEEEEEEEEEEEEEESWWWWWWSEEEEEESWWWWWWWNNNNNEENWWWWWWWWSEEEEESWWWWWSEEEEESWWWWWSEEEEESWWWWWWNNNNNNNEEEEEEEEEEEEEEESWWWWWSEEEEESWWWWWWWNNNNNEEENWWWWWWWWWSEEEEESWWWWWSEEEEESWWWWWSEEEEESWWWWWWNNNNNNNEEEEEEEEEEEEEEESWWWWSEEEESWWWWWWWNNNNNEEEENWWWWWWWWWWSEEEEESWWWWWSEEEEESWWWWWSEEEEESWWWWWWNNNNNNNEEEEEEEEEEEEEEESWWWSEEESWWWWWWWNNNNNEEEEENWWWWWWWWWWWSEEEEESWWWWWSEEEEESWWWWWSEEEEESWWWWWWNNNNNNNEEEEEEEEEEEEEEESWWSEESWWWWWWWNNNNNEEEEEENWWWWWWWWWWWWSEEEEESWWWWWSEEEEESWWWWWSEEEEESWWWWWWNNNNNNNEEEEEEEEEEEEEEESWSESWWWWWWWNNNNNEEEEEEENWWWWWWWWWWWWWSEEEEESWWWWWSEEEEESWWWWWSEEEEESWWWWWWNNNNNNNEEEEEEEEEEEEEEESSSWWWWWWWNNNNNEEEEEENWWWWWWWSSSSSSWWWWWWNNNNNNNESSSSSSEEEENNNNNWSSSSWWNENWNENWNEEEEEEEEEEEEESWSESWWWWWWWNNNNNEEEENWWWWWSSSSSSWWWWWWNNNNNNNEEEESWWWSEEESWWWSSSENNESSEENWNENNNNEEEEEEEEEESWWWSEEESWWWWWWWNNNNNEEEEEEENWWWWWWWWSSSSSSWNWSWWWWNNNNNNNEEEESWWWSEEESWWWSESWSEENNESENNNNNEEEEEEEEEESSSWWWWWWWNNNNNEENWWWSSSSSSWWNENWWSSWWWNEENWWNEEEEENWWWWWNNNESSENNESSEENWNEEEEEESSENNESSENNEESWSESWWWWWWWNNNNNEENWWWSSSSSSWWWWWWNNNNNNNESSSSSSEEEENNNNNWSSSSWWNENWNENWNEEEEEEEEEEEEESSSWWWWNEEENWWWWSSWWNNNNNEEEEEEENWWWWWWWWSSSSWWWWWSEEEEESWWWWWWNNNEEEEENWWWWWNNNESSENNESSEENWNEEEEEEEEEEESSSWWWWWWW'), (95, 'NESSSSENNNNNWWWWWWWWSEEEEESWWWWWWNNNEEEEEEEEEEEEEEESWWWWWSEEEEESWWWWWSEEEEESWWWWWSEEEEESWWWWWWWNESSSSEENWNENWNENWWWWWWWWWSEEEEESWWWWWWNNNEEEEEEEEEEEEEEESWWWWSEEEESWWWWSEEEESWWWWSEEEESWWWWWWWNESSSSEEENWWNEENWWNEENWWWWWWWWWWSEEEEESWWWWWWNNNEEEEEEEEEEEEEEESWWWSEEESWWWSEEESWWWSEEESWWWWWWWNESSSSEEEENWWWNEEENWWWNEEENWWWWWWWWWWWSEEEEESWWWWWWNNNEEEEEEEEEEEEEEESWWSEESWWSEESWWSEESWWWWWWWNESSSSEEEEENWWWWNEEEENWWWWNEEEENWWWWWWWWWWWWSEEEEESWWWWWWNNNEEEEEEEEEEEEEEESWSESWSESWSESWWWWWWWNESSSSEEEEEENWWWWWNEEEEENWWWWWNEEEEENWWWWWWWWWWWWWSEEEEESWWWWWWNNNEEEEEEEEEEEEEEESSSSSSSWWWWWWWESEEEEEENWWWWWNWWWSWNWSWNWSWWNENWNEESENESENESENESENEEEEEESWWWWWSEEEEESSSWWWWWWWSEEEEEEESWWWWWWWNESSSSENNNNESSSSEEEENWWWNEEENWWWNEEENWWWWWWWWSSWWWWWWNEEEEENWWWWWNEEEEEEEEEEEEEEESSSSSSSWWWWWWWNESSSSEENWNEESEEENWWNEENWWWSWWNENWWWWSSWNNWSSWNNWSSWWNENWNEEEEEEEEEEESENESENESSSSSSSWNWSWNWSWWWNESSSSEEEEEENWWWWWNNNNWWWSSWWWWWWNNNEEEESWWWSEEEENNEEEEESSSSEEEENWWWNNNEEEESWWWSEEESSSSSWWWWWWWNESSSSENNNNNWWWWWWWWSEEEEESWWWWWWNNNEEEEEEEEEEEEEEESSSSSSSWWWWNEEENWWWNEEENNNWWWWSEEESWWWSSSSWWESEEEEESWWWWWSEEEEEENNNWWWWWNEEEEENWWWWWWSWNWSSWNNWSSWNNWSSWWNENWNEEEEEEEEEEEEEEESSSSSSSWWWWWWWESEEEEEENWWWWWNEEEEENWWWWWWSWNWSSWNNWSSWWWWNEEENWWWNEEEEEEEEEEEEEEESSSSSSSWWWWWWNEEEEENWWWWWWSSESEEEENWWWNWWWSWWNENWWSSWNNWSSWNNNEEEEEESENESENEEEEEESSSSSSSWWWWWWNEEEEENNNNNWWWWSEEESSSWWWWWSSESEESSEEEENWWWNEEENWWWWWNEEEEENWWWWWWSWNWSSWWWWWWNNNESSENNESSEENWNEEEEEEEEEEESSSSSSSWWWWWWNNWSSNESSSSEEEEENWWWWNNNNWWWWWWWWSEEEEESWWWWWWNNNEEEEEEEEEEEEEEESWWWWWSSSEEEENWWWNEEEESSSWSESWWWWWWWNESSSSEEENESEENWNENWNENWWSSSWNNNWSSSSWNNNNWWWSSWNNWSSWNNWSSWWNENWNEEEEEEEEEEEEEEESSSSSSSWWWWWWWESEESSEEEENWWWNNWWNWWWSWNWSWNWSWWNENWNEESENESENESENESENEEEEEESWWWWWSEEEEESWWWSEEESSSWWWWWWNNWSSESEESSENNNWWNWWWSWNNWSSWNNWSSWWNENWNEEEEEESENESENEEEEEESSSSSSSWWNENWNENNNWWWWSEEESWSSSSWWWNNWSSESEEEEESENNWWWWWNNWSWNWSSWNNWSSWNNWSSWWNENWNEEEEEEEEEESSEEEENWWWNEEEESSSSSSSWNWSWNNWSSWWNENWWSSESEEEENWWWNWWWSWWNENWWSSWNNWSSWNNNEEEEEESENESENESSEEESSSWWWWWSEEEEEENNNNNWWWNEEEESSSSSSSWWWWWWWESEESWWSEEENNNWWNEENWWWSWNWSSWWWWWWNEEEEENWWWWWNEEEEEEEEEEEESSSSSSENNNNNNEESWSESWSESWSESWWWWWWWESEEEEESWWWWWSEEEEEENNNWWWWWNWWWSWWWWWWNNNEEEESWWWSEEEENNESENESENESSENNESSENNEESWSESSSSSWWWWWWW'))
 	for j in range(3):
-		rsj = m6_rstr[j]
-		for m in range(len(rsj)):
-			tasks.append([0, j, m, rsj[m]])
+		_w, _s = m6_rstr[j]
+		for m in range(len(_s) // _w):
+			tasks.append([0, j, m, _s[m * _w:m * _w + _w]])
 	for ct in range(3):
-		csj = m6_cstr[ct]
-		for m in range(len(csj)):
-			tasks.append([1, ct, m, csj[m]])
+		_w, _s = m6_cstr[ct]
+		for m in range(len(_s) // _w):
+			tasks.append([1, ct, m, _s[m * _w:m * _w + _w]])
 	nw = 14
 	qs = []
 	for loc_w in range(nw):
@@ -15160,13 +14978,13 @@ def m6_blk_setup():
 		z64 += z64
 	r_ln, r_le, r_rs, r_rw, rpos = [], [], [], [], []
 	for j in range(3):
-		lj = len(m6_rstr[j])
+		lj = len(m6_rstr[j][1]) // m6_rstr[j][0]
 		for a in (r_ln, r_le, r_rs, r_rw, rpos):
 			a.append(z64[:lj])
 	cby = []
 	cpos = []
 	for ct in range(3):
-		lc = len(m6_cstr[ct])
+		lc = len(m6_cstr[ct][1]) // m6_cstr[ct][0]
 		cby.append(z64[:lc])
 		cby.append(z64[:lc])
 		cpos.append(z64[:lc])
@@ -15390,18 +15208,170 @@ def m6_blk_setup():
 		g_l = loc_q // 8
 		blo.append((g_l * 8, g_l))
 	return (rpos[0][0], base_t, (btei, bhi, blo), g8t, m8s_rst, cellt, SNAKE_BLOCK_WRAP_8_TABLE)
-def m6_get_4x8():
-	global SNAKE_BLOCK_BUILD_DRONE
-	global SNAKE_BLOCK_ROW_POSITIONS
-	global SNAKE_BLOCK_BASE_TYPES
-	global SNAKE_BLOCK_EXIT_INDEX
-	global SNAKE_BLOCK_GROUP_TABLE
-	global SNAKE_BLOCK_MASK_TABLE
-	global SNAKE_TILE_TO_BLOCK_INFO
-	global SNAKE_BLOCK_WRAP_8_TABLE
-	if SNAKE_BLOCK_BUILD_DRONE != None:
-		SNAKE_BLOCK_ROW_POSITIONS, SNAKE_BLOCK_BASE_TYPES, SNAKE_BLOCK_EXIT_INDEX, SNAKE_BLOCK_GROUP_TABLE, SNAKE_BLOCK_MASK_TABLE, SNAKE_TILE_TO_BLOCK_INFO, SNAKE_BLOCK_WRAP_8_TABLE = wait_for(SNAKE_BLOCK_BUILD_DRONE)
-		SNAKE_BLOCK_BUILD_DRONE = None
+def sun_rebal(plans, d, ws, L, sx, sy, now, act, pa_t, pk_x, pa2):
+	dp = WRAP_DISTANCE_BY_SIZE[ws]
+	dpt = []
+	for dv in dp:
+		dpt.append(dv * act)
+	pos_x = []
+	pos_y = []
+	ts = []
+	for _i in range(d):
+		pos_x.append(sx)
+		pos_y.append(sy)
+		ts.append(now)
+	T = [0]
+	lbar = now
+	m0 = 999999999.0
+	for li in range(L):
+		seqs = []
+		fins = []
+		exs = []
+		eys = []
+		for i in range(d):
+			pl_i = plans[i][li]
+			if pl_i:
+				f, ex, ey = sun_ev(pos_x[i], pos_y[i], ts[i], lbar, pl_i, dpt, pa_t)
+				seqs.append(pl_i)
+			else:
+				f = lbar
+				ex = pos_x[i]
+				ey = pos_y[i]
+				seqs.append([])
+			fins.append(f)
+			exs.append(ex)
+			eys.append(ey)
+		for _it in range(5):
+			b = 0
+			bm = fins[0]
+			mn = bm
+			for i in range(1, d):
+				fi = fins[i]
+				if fi > bm:
+					bm = fi
+					b = i
+				elif fi < mn:
+					mn = fi
+			if bm - mn <= pa_t:
+				break
+			sb = seqs[b]
+			nsb = len(sb)
+			if nsb <= 1:
+				break
+			lim = bm - pa_t
+			cands = []
+			for j in range(d):
+				if j != b and fins[j] < lim:
+					cands.append(j)
+			if not cands:
+				break
+			best_sc = bm - 0.002
+			best_p = -1
+			best_j = -1
+			if pa2:
+				idxs = range(nsb)
+			else:
+				idxs = (0, nsb - 1)
+			px0 = pos_x[b]
+			py0 = pos_y[b]
+			tsb_lt = ts[b] < lbar
+			nsb1 = nsb - 1
+			for fi_idx in idxs:
+				fx, fy, ft = sb[fi_idx]
+				if fi_idx == nsb1:
+					px_b, py_b, _pt = sb[fi_idx - 1]
+					est_fb = bm - pa_t - dpt[fx - px_b] - dpt[fy - py_b]
+				elif not fi_idx and tsb_lt:
+					est_fb = bm - pa_t
+				else:
+					if fi_idx:
+						px_b, py_b, _pt = sb[fi_idx - 1]
+					else:
+						px_b = px0
+						py_b = py0
+					nx_b, ny_b, _nt = sb[fi_idx + 1]
+					est_fb = bm - pa_t - (dpt[fx - px_b] + dpt[fy - py_b] + dpt[nx_b - fx] + dpt[ny_b - fy] - dpt[nx_b - px_b] - dpt[ny_b - py_b])
+				if est_fb >= best_sc:
+					continue
+				for j in cands:
+					fj = fins[j]
+					if fj >= best_sc:
+						continue
+					if not seqs[j]:
+						arr_j = ts[j] + dpt[fx - pos_x[j]] + dpt[fy - pos_y[j]]
+						if arr_j < lbar:
+							arr_j = lbar
+					else:
+						arr_j = fj + dpt[fx - exs[j]] + dpt[fy - eys[j]]
+					if ft > arr_j:
+						est_fj = ft + pa_t
+					else:
+						est_fj = arr_j + pa_t
+					sc = est_fb
+					if est_fj > sc:
+						sc = est_fj
+					if sc < best_sc:
+						best_sc = sc
+						best_p = fi_idx
+						best_j = j
+			if best_j < 0:
+				break
+			item = sb.pop(best_p)
+			fb_r, ex_b, ey_b = sun_ev(px0, py0, ts[b], lbar, sb, dpt, pa_t)
+			sj = seqs[best_j]
+			if pa2 and sj:
+				fx, fy, _ft = item
+				bg = len(sj)
+				bgd = dp[fx - exs[best_j]] + dp[fy - eys[best_j]]
+				cx = pos_x[best_j]
+				cy = pos_y[best_j]
+				p = 0
+				for nx, ny, _nt in sj:
+					gd = dp[fx - cx] + dp[fy - cy] + dp[nx - fx] + dp[ny - fy] - dp[nx - cx] - dp[ny - cy]
+					if gd < bgd:
+						bgd = gd
+						bg = p
+					cx = nx
+					cy = ny
+					p += 1
+				sj.insert(bg, item)
+				ins_idx = bg
+			else:
+				sj.append(item)
+				ins_idx = len(sj) - 1
+			fj_r, ex_j, ey_j = sun_ev(pos_x[best_j], pos_y[best_j], ts[best_j], lbar, sj, dpt, pa_t)
+			pm_r = fb_r
+			if fj_r > pm_r:
+				pm_r = fj_r
+			if pm_r < bm - 0.0001:
+				fins[b] = fb_r
+				exs[b] = ex_b
+				eys[b] = ey_b
+				fins[best_j] = fj_r
+				exs[best_j] = ex_j
+				eys[best_j] = ey_j
+			else:
+				sj.pop(ins_idx)
+				sb.insert(best_p, item)
+				break
+		next_bar = lbar
+		for i in range(d):
+			sq = seqs[i]
+			if sq:
+				f = fins[i] + pk_x
+				pos_x[i] = exs[i]
+				pos_y[i] = eys[i]
+				ts[i] = f
+				if f > next_bar:
+					next_bar = f
+				if not li and f < m0:
+					m0 = f
+				plans[i][li] = sq
+			else:
+				plans[i][li] = None
+		T.append(next_bar)
+		lbar = next_bar
+	return (T, m0, ts, pos_x, pos_y)
 def dino_bg():
 	global SNAKE_BACKGROUND_TABLES_DRONE
 	global SNAKE_NEIGHBOR_BUILD_DRONE
@@ -15556,7 +15526,11 @@ def dino_setup():
 	p256.append(256)
 	SNAKE_LOOP_INDEX_GRID = g_l + g_r + [p256]
 	SNAKE_SETUP_WORKER_DRONES = (spawn_drone(cyc_tables, 5, 0), spawn_drone(cyc_tables, 6, 0))
-	SNAKE_DIR_PRIORITY_ORDERS = ((1,0,2,3),(0,1,3,2),(1,2,0,3),(2,1,3,0),(1,0,2,3),(1,0,2,3),(3,0,2,1),(0,3,1,2),(3,2,0,1),(2,3,1,0),(3,0,2,1),(3,0,2,1),(0,1,3,2),(0,1,3,2),(2,1,3,0),(2,1,3,0),(0,1,2,3),(0,1,2,3))
+	_d4 = {'0': 0, '1': 1, '2': 2, '3': 3}
+	_ds = '102301321203213010231023302103123201231030213021013201322130213001230123'
+	SNAKE_DIR_PRIORITY_ORDERS = []
+	for _i in range(0, 72, 4):
+		SNAKE_DIR_PRIORITY_ORDERS.append((_d4[_ds[_i]], _d4[_ds[_i + 1]], _d4[_ds[_i + 2]], _d4[_ds[_i + 3]]))
 	SNAKE_BACKGROUND_STARTED_FLAG[0] = False
 SNAKE_EMPTY_DIR_LIST = []
 def a1(head_tile, first_open_tile, tail_free_step, needed_free_tiles):
@@ -17750,7 +17724,17 @@ def play():
 		rs = 2
 	t = ht_off + len(ch_h) - 1
 	if not done:
-		m6_get_4x8()
+		global SNAKE_BLOCK_BUILD_DRONE
+		global SNAKE_BLOCK_ROW_POSITIONS
+		global SNAKE_BLOCK_BASE_TYPES
+		global SNAKE_BLOCK_EXIT_INDEX
+		global SNAKE_BLOCK_GROUP_TABLE
+		global SNAKE_BLOCK_MASK_TABLE
+		global SNAKE_TILE_TO_BLOCK_INFO
+		global SNAKE_BLOCK_WRAP_8_TABLE
+		if SNAKE_BLOCK_BUILD_DRONE != None:
+			SNAKE_BLOCK_ROW_POSITIONS, SNAKE_BLOCK_BASE_TYPES, SNAKE_BLOCK_EXIT_INDEX, SNAKE_BLOCK_GROUP_TABLE, SNAKE_BLOCK_MASK_TABLE, SNAKE_TILE_TO_BLOCK_INFO, SNAKE_BLOCK_WRAP_8_TABLE = wait_for(SNAKE_BLOCK_BUILD_DRONE)
+			SNAKE_BLOCK_BUILD_DRONE = None
 		base_t = SNAKE_BLOCK_BASE_TYPES
 		btei, bhi, blo = SNAKE_BLOCK_EXIT_INDEX
 		m8s2 = SNAKE_BLOCK_GROUP_TABLE
