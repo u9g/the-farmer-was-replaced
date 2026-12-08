@@ -681,14 +681,31 @@ impl SysRandom {
         self.inextp = if b == 1 { 55 } else { b - 1 };
     }
     #[cfg(target_arch = "x86_64")]
-    #[target_feature(enable = "avx2")]
+    #[target_feature(enable = "avx2,popcnt")]
     unsafe fn collect_lt_thresh_avx2(&mut self, n: usize, thresh: i32, hits: &mut Vec<u16>) {
         use std::arch::x86_64::*;
+        const LUT: [[u16; 8]; 256] = {
+            let mut t = [[0u16; 8]; 256];
+            let mut m = 0usize;
+            while m < 256 {
+                let mut k = 0usize;
+                let mut b = 0usize;
+                while b < 8 {
+                    if (m & (1 << b)) != 0 {
+                        t[m][k] = b as u16;
+                        k += 1;
+                    }
+                    b += 1;
+                }
+                m += 1;
+            }
+            t
+        };
         hits.clear();
         if n == 0 {
             return;
         }
-        hits.reserve(n);
+        hits.reserve(n + 8);
         let base_hp = hits.as_mut_ptr();
         let mut hp = base_hp;
         let mut a = if self.inext + 1 >= 56 { 1 } else { self.inext + 1 };
@@ -713,14 +730,11 @@ impl SysRandom {
                 vr = _mm256_add_epi32(vr, _mm256_and_si256(is_neg, v_max));
                 _mm256_storeu_si256(sa.add(a + j) as *mut __m256i, vr);
                 let lt = _mm256_cmpgt_epi32(v_thresh, vr);
-                let mut mask = _mm256_movemask_ps(_mm256_castsi256_ps(lt)) as u32;
-                let base_ci = ci + j;
-                while mask != 0 {
-                    let bit = mask.trailing_zeros() as usize;
-                    mask &= mask - 1;
-                    *hp = (base_ci + bit) as u16;
-                    hp = hp.add(1);
-                }
+                let mask = _mm256_movemask_ps(_mm256_castsi256_ps(lt)) as u32;
+                let base_v = _mm_set1_epi16((ci + j) as i16);
+                let offs = _mm_loadu_si128(LUT.get_unchecked(mask as usize).as_ptr() as *const __m128i);
+                _mm_storeu_si128(hp as *mut __m128i, _mm_add_epi16(base_v, offs));
+                hp = hp.add(mask.count_ones() as usize);
                 j += 8;
             }
             if j + 4 <= k {
@@ -733,14 +747,11 @@ impl SysRandom {
                 vr = _mm_add_epi32(vr, _mm_and_si128(is_neg, v_max4));
                 _mm_storeu_si128(sa.add(a + j) as *mut __m128i, vr);
                 let lt = _mm_cmpgt_epi32(v_thresh4, vr);
-                let mut mask = _mm_movemask_ps(_mm_castsi128_ps(lt)) as u32;
-                let base_ci = ci + j;
-                while mask != 0 {
-                    let bit = mask.trailing_zeros() as usize;
-                    mask &= mask - 1;
-                    *hp = (base_ci + bit) as u16;
-                    hp = hp.add(1);
-                }
+                let mask = _mm_movemask_ps(_mm_castsi128_ps(lt)) as u32;
+                let base_v = _mm_set1_epi16((ci + j) as i16);
+                let offs = _mm_loadu_si128(LUT.get_unchecked(mask as usize).as_ptr() as *const __m128i);
+                _mm_storeu_si128(hp as *mut __m128i, _mm_add_epi16(base_v, offs));
+                hp = hp.add(mask.count_ones() as usize);
                 j += 4;
             }
             while j < k {
@@ -844,7 +855,7 @@ fn sha256(data: &[u8]) -> [u8; 32] {
 }
 
 /// Helper.JustSha256It — zero-alloc single-block SHA-256 for 16-byte input
-fn just_sha256_it(random: &mut SysRandom) -> i32 {
+fn sha256_16bytes(buffer: [u8; 16]) -> i32 {
     const K: [u32; 64] = [
         0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5, 0xd807aa98,
         0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174, 0xe49b69c1, 0xefbe4786,
@@ -855,8 +866,6 @@ fn just_sha256_it(random: &mut SysRandom) -> i32 {
         0x5b9cca4f, 0x682e6ff3, 0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7,
         0xc67178f2,
     ];
-    let mut buffer = [0u8; 16];
-    random.next_bytes(&mut buffer);
     let mut w = [0u32; 64];
     w[0] = u32::from_be_bytes([buffer[0], buffer[1], buffer[2], buffer[3]]);
     w[1] = u32::from_be_bytes([buffer[4], buffer[5], buffer[6], buffer[7]]);
@@ -900,6 +909,11 @@ fn just_sha256_it(random: &mut SysRandom) -> i32 {
     }
     let h0 = 0x6a09e667u32.wrapping_add(a);
     (h0.swap_bytes() as i32) & 0x7FFFFFFF
+}
+fn just_sha256_it(random: &mut SysRandom) -> i32 {
+    let mut buffer = [0u8; 16];
+    random.next_bytes(&mut buffer);
+    sha256_16bytes(buffer)
 }
 
 // Duration: nanoseconds as i64, with the same truncating arithmetic as the C# struct.
@@ -12175,6 +12189,20 @@ fn entity_class(so: &EntSO) -> Option<EC> {
     })
 }
 
+struct SyncF64(std::sync::atomic::AtomicU64);
+impl SyncF64 {
+    #[inline(always)]
+    fn new(v: f64) -> Self { Self(std::sync::atomic::AtomicU64::new(v.to_bits())) }
+    #[inline(always)]
+    fn get(&self) -> f64 { f64::from_bits(self.0.load(std::sync::atomic::Ordering::Relaxed)) }
+    #[inline(always)]
+    fn set(&self, v: f64) { self.0.store(v.to_bits(), std::sync::atomic::Ordering::Relaxed); }
+}
+impl Clone for SyncF64 {
+    #[inline(always)]
+    fn clone(&self) -> Self { Self(std::sync::atomic::AtomicU64::new(self.0.load(std::sync::atomic::Ordering::Relaxed))) }
+}
+
 #[derive(Clone)]
 struct Ent {
     gen: u32,
@@ -12204,8 +12232,9 @@ struct Ent {
     plant_time: i64,
     grown_time: i64,
     get_boost: bool,
-    // Pumpkin
-    mysterious_number: f64,
+    // Pumpkin (mysterious_number < 0.0 => lazy SHA-256 of pumpkin_seed, cached on first read)
+    mysterious_number: SyncF64,
+    pumpkin_seed: [u8; 16],
     // HedgePlant / Treasure
     walls: [bool; 4],
     maze_size: i32,
@@ -12229,6 +12258,37 @@ struct Ent {
     aw_w0: f32,
     aw_w1: f32,
 }
+impl Ent {
+    #[inline(always)]
+    fn pumpkin_mysterious(&self) -> f64 {
+        let m = self.mysterious_number.get();
+        if m >= 0.0 {
+            m
+        } else {
+            let v = sha256_16bytes(self.pumpkin_seed) as f64;
+            self.mysterious_number.set(v);
+            v
+        }
+    }
+}
+const ENT_CLASS: [Option<EC>; 16] = [
+    Some(EC::Apple),        // 0: apple
+    None,                   // 1: bamboo
+    Some(EC::Bush),         // 2: bush
+    Some(EC::Cactus),       // 3: cactus
+    Some(EC::Growable),     // 4: carrot
+    Some(EC::DeadPumpkin),  // 5: dead_pumpkin
+    Some(EC::Dinosaur),     // 6: dinosaur
+    None,                   // 7: dynamite
+    Some(EC::Growable),     // 8: grass
+    Some(EC::Hedge),        // 9: hedge
+    Some(EC::Pumpkin),      // 10: pumpkin
+    None,                   // 11: rice
+    Some(EC::Sunflower),    // 12: sunflower
+    Some(EC::Treasure),     // 13: treasure
+    Some(EC::Tree),         // 14: tree
+    None,                   // 15: underground_treasure
+];
 /// Arena entity handle: (index into Sim::ents, non-zero generation). 8 bytes, Option<E> is 8 bytes.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 struct E(u32, std::num::NonZeroU32);
@@ -13790,9 +13850,12 @@ impl Sim {
         }
         *self.unlocks.get(unlock).unwrap_or(&0)
     }
+    #[inline(always)]
     fn is_unlocked(&self, s: &str) -> bool {
+        if let Some(i) = fast_unlock_id(s) {
+            return self.unlock_fast[i] > 0;
+        }
         if s.bytes().all(|b| b.is_ascii() && !b.is_ascii_uppercase()) {
-            // already lower case (the names in the game's data all are)
             return self.num_unlocked(s) > 0;
         }
         self.num_unlocked(&s.to_lowercase()) > 0
@@ -14265,8 +14328,21 @@ impl Sim {
     fn idx(&self, x: i32, y: i32) -> usize {
         (y * self.wx + x) as usize
     }
+    #[inline(always)]
+    fn wrap_axis(v: i32, n: i32) -> i32 {
+        if (v as u32) < (n as u32) {
+            v
+        } else if v == n {
+            0
+        } else if v == -1 {
+            n - 1
+        } else {
+            (v + n) % n
+        }
+    }
+    #[inline(always)]
     fn wrap(&self, x: i32, y: i32) -> (i32, i32) {
-        ((x + self.wx) % self.wx, (y + self.wy) % self.wy)
+        (Self::wrap_axis(x, self.wx), Self::wrap_axis(y, self.wy))
     }
     #[inline(always)]
     fn entity_at(&self, x: i32, y: i32) -> Option<E> {
@@ -14450,7 +14526,10 @@ impl Sim {
         let wx = self.wx as usize;
         let audit_on = self.audit.is_some();
         #[cfg(target_arch = "x86_64")]
-        if pk_oracle(self.wx) == 0 && std::arch::is_x86_feature_detected!("avx2") {
+        if pk_oracle(self.wx) == 0
+            && std::arch::is_x86_feature_detected!("avx2")
+            && std::arch::is_x86_feature_detected!("popcnt")
+        {
             let mut hits = std::mem::take(&mut self.wd_hits);
             unsafe {
                 if crn {
@@ -14597,14 +14676,17 @@ impl Sim {
     }
 
     fn set_entity(&mut self, x: i32, y: i32, name: &str) -> E {
+        self.set_entity_idx(x, y, entity_so_idx(name))
+    }
+
+    fn set_entity_idx(&mut self, x: i32, y: i32, so_idx: usize) -> E {
         let ci = self.idx(x, y);
         if let Some(old) = self.cells[ci].entity {
             self.free(old);
         }
-        let so_idx = entity_so_idx(name);
         let so = &ENTITIES[so_idx];
-        let class = entity_class(so).expect("entity class is not ported");
-        let (idx, gen) = if self.free_ents.len() > 2048 {
+        let class = ENT_CLASS.get(so_idx).copied().flatten().expect("entity class is not ported");
+        let (idx, gen) = if self.free_ents.len() > 64 {
             let idx = self.free_ents.pop_front().unwrap();
             let g = self.ents[idx as usize].gen.wrapping_add(1);
             let gen = if g == 0 { 1 } else { g };
@@ -14639,7 +14721,8 @@ impl Sim {
             plant_time: 0,
             grown_time: 0,
             get_boost: false,
-            mysterious_number: 0.0,
+            mysterious_number: SyncF64::new(0.0),
+            pumpkin_seed: [0; 16],
             walls: [false; 4],
             maze_size: 0,
             low_left_corner: (0, 0),
@@ -15185,21 +15268,26 @@ impl Sim {
                 None
             }
             EC::Treasure => {
-                if self.ent(e).repositioning {
+                let (repos, size, drop_amt, tf) = {
+                    let b = self.ent(e);
+                    (b.repositioning, b.maze_size as f64, b.so.drop_amount, b.treasure_factor)
+                };
+                if repos {
                     return Some(empty_items());
                 }
+                let yf = self.yield_factor(e);
                 self.remove_maze(e);
-                let size = self.ent(e).maze_size as f64;
-                let n = self.ent(e).so.drop_amount * size * size * self.yield_factor(e);
+                let n = drop_amt * size * size * yf;
                 if gold_diag_on() {
-                    eprintln!("GDF {} {:.3} H size={} n={} stock={} tf={}", self.gd_seed, dur_seconds(self.current_time), size, n, self.items[item_id("gold")] + n, self.ent(e).treasure_factor);
+                    eprintln!("GDF {} {:.3} H size={} n={} stock={} tf={}", self.gd_seed, dur_seconds(self.current_time), size, n, self.items[item_id("gold")] + n, tf);
                 }
                 Some(one_item("gold", n))
             }
             EC::Cactus => Some(self.cactus_harvest(e)),
             EC::Pumpkin => {
+                let yf = self.yield_factor(e);
                 let (size, num_weird) = self.remove_pumpkin(e);
-                Some(self.pumpkin_drops(e, size, num_weird))
+                Some(self.pumpkin_drops_yf(yf, size, num_weird))
             }
             EC::Sunflower => {
                 let mut max = i32::MIN;
@@ -15266,8 +15354,11 @@ impl Sim {
             }
             EC::Tree => self.update_neighbors(x, y),
             EC::Pumpkin => {
-                let n = just_sha256_it(&mut self.random_pumpkin) as f64;
-                self.ent_mut(e).mysterious_number = n;
+                let mut buf = [0u8; 16];
+                self.random_pumpkin.next_bytes(&mut buf);
+                let b = self.ent_mut(e);
+                b.pumpkin_seed = buf;
+                b.mysterious_number.set(-1.0);
             }
             EC::Sunflower => {
                 let n = self.plant_rng(3, x, y).next_range(7, 16);
@@ -15345,7 +15436,7 @@ impl Sim {
         let b = self.ent(e);
         match b.class {
             EC::Cactus | EC::Sunflower => Some(V::Num(b.number as f64)),
-            EC::Pumpkin => Some(V::Num(b.mysterious_number)),
+            EC::Pumpkin => Some(V::Num(b.pumpkin_mysterious())),
             EC::Treasure => Some(tuple2(b.x as f64, b.y as f64)),
             EC::Hedge => {
                 // The scan over the maze's square, x then y, stops at the first treasure: the
@@ -15556,6 +15647,7 @@ impl Sim {
                 );
             }
         }
+        let yf = self.yield_factor(c);
         for item in list.iter() {
             let (ix, iy) = {
                 let b = self.ent(*item);
@@ -15564,7 +15656,7 @@ impl Sim {
             self.remove_entity(ix, iy, true);
         }
         // GetDrops
-        let num = self.yield_factor(c) * count;
+        let num = yf * count;
         let num2 = (0.5 * num_weird as f64 * num).floor();
         let mut block = one_item("cactus", count * num - num2);
         if num2 > 0.0 {
@@ -15636,8 +15728,8 @@ impl Sim {
         (rect.w + 1, num_weird)
     }
 
-    fn pumpkin_drops(&self, p: E, size: i32, num_weird: i32) -> Items {
-        let num = size.min(6) as f64 * self.yield_factor(p);
+    fn pumpkin_drops_yf(&self, yf: f64, size: i32, num_weird: i32) -> Items {
+        let num = size.min(6) as f64 * yf;
         let num2 = (num_weird as f64 * 0.5 * num).floor();
         let n = (size * size) as f64 * num - num2;
         let mut block = one_item("pumpkin", n);
@@ -15704,14 +15796,19 @@ impl Sim {
         }
         let rect = self.largest_square(dp, y, num as i32, pos);
         let first = self.pumpkin_at[(rect.x + wx * rect.y) as usize].unwrap();
-        let mysterious = self.ent(first).mysterious_number;
+        let (mysterious, seed) = {
+            let fb = self.ent(first);
+            (fb.mysterious_number.get(), fb.pumpkin_seed)
+        };
         for gy in rect.y..=rect.y + rect.h {
             let row = (wx * gy) as usize;
             for gx in rect.x..=rect.x + rect.w {
                 let j = row + gx as usize;
                 self.pumpkin_group[j] = Some(rect);
                 if let Some(q) = self.pumpkin_at[j] {
-                    self.ent_mut(q).mysterious_number = mysterious;
+                    let qb = self.ent_mut(q);
+                    qb.mysterious_number.set(mysterious);
+                    qb.pumpkin_seed = seed;
                 }
             }
         }
@@ -16823,9 +16920,14 @@ impl Sim {
     }
 
     fn drone_plant(&mut self, di: usize, name: &'static str) -> R<bool> {
+        self.drone_plant_idx(di, entity_so_idx(name))
+    }
+
+    fn drone_plant_idx(&mut self, di: usize, so_idx: usize) -> R<bool> {
         let (x, y) = self.dpos(di);
         let ci = self.idx(x, y);
-        let so = entity_so(name);
+        let so = &ENTITIES[so_idx];
+        let name = so.name;
         {
             let c = &self.cells[ci];
             if c.ent_so_idx != 0 && (c.ent_flags & CELL_OVERPLANT) == 0 {
@@ -16847,7 +16949,7 @@ impl Sim {
         if !self.is_unlocked(name) {
             return Err(err("error_missing_x_unlock", &[format!("Entities.{}", to_upper_snake(name))]));
         }
-        if entity_class(so).is_none() {
+        if ENT_CLASS.get(so_idx).copied().flatten().is_none() {
             return Err(format!("Entities.{} belongs to the mining DLC, which is not ported", to_upper_snake(name)));
         }
         let num = (self.num_unlocked(so.yield_upgrade) - 1).max(0);
@@ -16864,7 +16966,7 @@ impl Sim {
                     self.items[item_id(item)] -= amt * scale;
                 }
             }
-            let e = self.set_entity(x, y, name);
+            let e = self.set_entity_idx(x, y, so_idx);
             if self.cact_prof.is_some() && name == "cactus" {
                 self.ent_mut(e).planted_by = di;
                 let t = dur_seconds(self.current_time);
@@ -24461,7 +24563,7 @@ mod fork_cache {
                 w.u64(e.plant_time as u64);
                 w.u64(e.grown_time as u64);
                 w.u8(e.get_boost as u8);
-                w.f64(e.mysterious_number);
+                w.f64(e.pumpkin_mysterious());
                 let wmask = (e.walls[0] as u8) | ((e.walls[1] as u8) << 1) | ((e.walls[2] as u8) << 2) | ((e.walls[3] as u8) << 3);
                 w.u8(wmask);
                 w.u32(e.maze_size as u32);
@@ -24661,7 +24763,7 @@ mod fork_cache {
                         comp_queried: false, planted_by: usize::MAX, comp_ever_matched: false,
                         comp_visited_by_owner: false, weird: false, grow_timer_id: 0, number: 0,
                         is_popped: false, plant_time: 0, grown_time: 0, get_boost: false,
-                        mysterious_number: 0.0, walls: [false; 4], maze_size: 0, low_left_corner: (0, 0),
+                        mysterious_number: SyncF64::new(0.0), pumpkin_seed: [0; 16], walls: [false; 4], maze_size: 0, low_left_corner: (0, 0),
                         removed: true, treasure_factor: 1, next_pos: (0, 0), start_time: 0,
                         repositioning: false, is_in_snake: false, can_move_to: false, drone_uid: 0,
                         apple_next_pos: (0, 0), has_next_pos: false, aw_t: 0, aw_w: 0.0, aw_p: 0,
@@ -24711,7 +24813,7 @@ mod fork_cache {
                         grow_start, grown_percent, random_factor, companion_type, companion_pos,
                         comp_queried: false, planted_by: usize::MAX, comp_ever_matched: false,
                         comp_visited_by_owner: false, weird, grow_timer_id, number, is_popped,
-                        plant_time, grown_time, get_boost, mysterious_number, walls, maze_size,
+                        plant_time, grown_time, get_boost, mysterious_number: SyncF64::new(mysterious_number), pumpkin_seed: [0; 16], walls, maze_size,
                         low_left_corner, removed, treasure_factor, next_pos, start_time, repositioning,
                         is_in_snake, can_move_to, drone_uid, apple_next_pos, has_next_pos, aw_t: 0,
                         aw_w: 0.0, aw_p: 0, aw_w0: -1.0, aw_w1: 0.0,
@@ -27353,13 +27455,15 @@ mod fast_exec {
     }
 
     // ---- Detach & Deep Copy for wait_for / Terminated ---------------------------------------
-    fn can_detach64(v: u64, dead_uid: u32, dead_gen: u32, exclusive: bool, seen: &mut Vec<usize>) -> bool {
+    fn can_detach64(v: u64, dead_uid: u32, dead_gen: u32, exclusive: bool, seen: &mut Option<FxMap<usize, ()>>) -> bool {
         if v < HEAP_BASE {
             return true;
         }
         let ptr = (v & PTR_MASK) as usize;
-        if seen.contains(&ptr) {
-            return true;
+        if let Some(s) = seen.as_ref() {
+            if s.contains_key(&ptr) {
+                return true;
+            }
         }
         match v & TAG_MASK {
             TAG_STR | TAG_RANGE => true,
@@ -27368,7 +27472,11 @@ mod fast_exec {
                 if (unsafe { (*t).len } & TUP_HAS_HEAP) == 0 {
                     return true;
                 }
-                let child_excl = exclusive && unsafe { (*t).rc == 1 };
+                let rc1 = unsafe { (*t).rc == 1 };
+                if !rc1 {
+                    seen.get_or_insert_with(FxMap::default).insert(ptr, ());
+                }
+                let child_excl = exclusive && rc1;
                 tuple_elems(t).iter().all(|&e| e < HEAP_BASE || can_detach64(e, dead_uid, dead_gen, child_excl, seen))
             }
             TAG_LIST => {
@@ -27376,15 +27484,18 @@ mod fast_exec {
                 if !l.cow.is_null() {
                     return false;
                 }
-                let excl_here = exclusive && l.rc == 1;
+                let rc1 = l.rc == 1;
+                let excl_here = exclusive && rc1;
                 if !excl_here && (l.owner != dead_uid || l.gen != dead_gen) {
                     return false;
                 }
                 if (l.flags & LIST_HAS_HEAP) == 0 {
                     return true;
                 }
+                if !rc1 {
+                    seen.get_or_insert_with(FxMap::default).insert(ptr, ());
+                }
                 let sl = l.data.as_slice();
-                seen.push(ptr);
                 sl.iter().all(|&e| e < HEAP_BASE || can_detach64(e, dead_uid, dead_gen, excl_here, seen))
             }
             TAG_DICT | TAG_SET => {
@@ -27392,11 +27503,14 @@ mod fast_exec {
                 if !m.cow.is_null() {
                     return false;
                 }
-                let excl_here = exclusive && m.rc == 1;
+                let rc1 = m.rc == 1;
+                let excl_here = exclusive && rc1;
                 if !excl_here && (m.owner != dead_uid || m.gen != dead_gen) {
                     return false;
                 }
-                seen.push(ptr);
+                if !rc1 {
+                    seen.get_or_insert_with(FxMap::default).insert(ptr, ());
+                }
                 m.data.slots.as_slice().iter().filter(|s| s.is_live()).all(|s| {
                     can_detach64(s.k, dead_uid, dead_gen, excl_here, seen)
                         && can_detach64(s.v, dead_uid, dead_gen, excl_here, seen)
@@ -27409,13 +27523,15 @@ mod fast_exec {
             _ => false,
         }
     }
-    fn do_detach64(v: u64, seen: &mut Vec<usize>) {
+    fn do_detach64(v: u64, seen: &mut Option<FxMap<usize, ()>>) {
         if v < HEAP_BASE {
             return;
         }
         let ptr = (v & PTR_MASK) as usize;
-        if seen.contains(&ptr) {
-            return;
+        if let Some(s) = seen.as_ref() {
+            if s.contains_key(&ptr) {
+                return;
+            }
         }
         match v & TAG_MASK {
             TAG_TUPLE => {
@@ -27423,7 +27539,9 @@ mod fast_exec {
                 if (unsafe { (*t).len } & TUP_HAS_HEAP) == 0 {
                     return;
                 }
-                seen.push(ptr);
+                if unsafe { (*t).rc > 1 } {
+                    seen.get_or_insert_with(FxMap::default).insert(ptr, ());
+                }
                 for &e in tuple_elems(t) {
                     do_detach64(e, seen);
                 }
@@ -27435,16 +27553,20 @@ mod fast_exec {
                 if (l.flags & LIST_HAS_HEAP) == 0 {
                     return;
                 }
-                seen.push(ptr);
+                if l.rc > 1 {
+                    seen.get_or_insert_with(FxMap::default).insert(ptr, ());
+                }
                 for &e in l.data.as_slice() {
                     do_detach64(e, seen);
                 }
             }
             TAG_DICT | TAG_SET => {
-                seen.push(ptr);
                 let m = as_map_mut(v);
                 m.owner = 0;
                 m.gen = 0;
+                if m.rc > 1 {
+                    seen.get_or_insert_with(FxMap::default).insert(ptr, ());
+                }
                 for s in m.data.slots.as_slice() {
                     if s.is_live() {
                         do_detach64(s.k, seen);
@@ -27459,11 +27581,13 @@ mod fast_exec {
         if v < HEAP_BASE {
             return true;
         }
-        let mut seen = Vec::new();
+        let mut seen: Option<FxMap<usize, ()>> = None;
         if !can_detach64(v, dead_uid, dead_gen, true, &mut seen) {
             return false;
         }
-        seen.clear();
+        if let Some(s) = seen.as_mut() {
+            s.clear();
+        }
         do_detach64(v, &mut seen);
         true
     }
@@ -27483,15 +27607,6 @@ mod fast_exec {
                 val_inc(v);
                 return v;
             }
-            let sl = tuple_elems(t);
-            if sl.iter().all(|&e| {
-                e < HEAP_BASE
-                    || (e & TAG_MASK) == TAG_STR
-                    || ((e & TAG_MASK) == TAG_TUPLE && (unsafe { (*((e & PTR_MASK) as *const FTuple)).len } & TUP_HAS_HEAP) == 0)
-            }) {
-                val_inc(v);
-                return v;
-            }
         }
         let dst_detached = dst_ctx.uid == 0 && dst_ctx.fork_gen == 0;
         // Fast zero-memo path for exclusive (rc == 1) containers: guaranteed acyclic & unshared!
@@ -27506,7 +27621,9 @@ mod fast_exec {
                         val_inc(v);
                         if (lm.flags & LIST_HAS_HEAP) != 0 {
                             let len = lm.data.len;
-                            for i in 0..len {
+                            // Traverse in reverse so linked-tuple tables (out[i] -> out[i+1])
+                            // hit memo at O(1) recursion depth instead of recursing O(len) deep.
+                            for i in (0..len).rev() {
                                 let e = unsafe { *lm.data.ptr.add(i) };
                                 if e >= HEAP_BASE {
                                     let ne = deep_copy64(prog, e, src_ctx, dst_ctx, memo, true);
@@ -27576,9 +27693,9 @@ mod fast_exec {
                     let t = ptr as *const FTuple;
                     if unsafe { (*t).rc == 1 } {
                         let sl = tuple_elems(t);
-                        let mut out = [0u64; 8];
+                        let mut out = [0u64; 32];
                         let mut changed = false;
-                        if sl.len() <= 8 {
+                        if sl.len() <= 32 {
                             for (i, &e) in sl.iter().enumerate() {
                                 let ne = if e < HEAP_BASE { e } else { deep_copy64(prog, e, src_ctx, dst_ctx, memo, true) };
                                 if ne != e { changed = true; }
@@ -27612,6 +27729,24 @@ mod fast_exec {
                 let t = ptr as *const FTuple;
                 let sl = tuple_elems(t);
                 let child_excl = exclusive && unsafe { (*t).rc == 1 };
+                if sl.len() <= 32 {
+                    let mut out = [0u64; 32];
+                    let mut changed = false;
+                    for (i, &e) in sl.iter().enumerate() {
+                        let ne = if e < HEAP_BASE { e } else { deep_copy64(prog, e, src_ctx, dst_ctx, memo, child_excl) };
+                        if ne != e { changed = true; }
+                        out[i] = ne;
+                    }
+                    if !changed {
+                        for &ne in &out[..sl.len()] { val_dec(ne); }
+                        val_inc(v);
+                        memo_put!(ptr, v);
+                        return v;
+                    }
+                    let nv = new_tuple_owned(&out[..sl.len()]);
+                    memo_put!(ptr, nv);
+                    return nv;
+                }
                 let mut out = Vec::with_capacity(sl.len());
                 let mut changed = false;
                 for &e in sl {
@@ -27645,7 +27780,7 @@ mod fast_exec {
                     }
                     memo_put!(ptr, v);
                     let len = lm.data.len;
-                    for i in 0..len {
+                    for i in (0..len).rev() {
                         let e = unsafe { *lm.data.ptr.add(i) };
                         if e >= HEAP_BASE {
                             let ne = deep_copy64(prog, e, src_ctx, dst_ctx, memo, excl_here);
@@ -30651,8 +30786,9 @@ mod fast_exec {
         pub regs: Vec<u64>,
         pub frames: Vec<FastFrame>,
         pub iters: Vec<FIter>,
-        pub globals: Vec<u64>,
-        pub global_static: Vec<u8>,
+        pub globals: Rc<SharedGlobals>,
+        pub global_static: Rc<Vec<u8>>,
+        pub resume_ptr: *const u8,
         pub cow_ctx: FCowCtx,
         pub random_random: SysRandom,
         pub handle: Option<Rc<FHandle>>,
@@ -30684,12 +30820,35 @@ mod fast_exec {
         pub anchor_flag: bool,
     }
 
+    pub struct SharedGlobals {
+        pub vals: Vec<u64>,
+    }
+    impl std::ops::Deref for SharedGlobals {
+        type Target = [u64];
+        #[inline(always)]
+        fn deref(&self) -> &[u64] {
+            &self.vals
+        }
+    }
+    impl Clone for SharedGlobals {
+        fn clone(&self) -> Self {
+            for &v in &self.vals {
+                val_inc(v);
+            }
+            SharedGlobals { vals: self.vals.clone() }
+        }
+    }
+    impl Drop for SharedGlobals {
+        fn drop(&mut self) {
+            for &v in &self.vals {
+                val_dec(v);
+            }
+        }
+    }
+
     impl Drop for FastDrone {
         fn drop(&mut self) {
             for &v in &self.regs {
-                val_dec(v);
-            }
-            for &v in &self.globals {
                 val_dec(v);
             }
             for &v in &self.pass_snap {
@@ -30708,6 +30867,14 @@ mod fast_exec {
     }
 
     impl FastDrone {
+        #[inline(always)]
+        pub fn globals_mut(&mut self) -> &mut [u64] {
+            &mut Rc::make_mut(&mut self.globals).vals
+        }
+        #[inline(always)]
+        pub fn global_static_mut(&mut self) -> &mut [u8] {
+            Rc::make_mut(&mut self.global_static).as_mut_slice()
+        }
         fn new_main(prog: &FProgram, const_strs: &[u64], cow_uid: u32, rng: &mut SysRandom) -> FastDrone {
             let mut globals = prog.init_globals.clone();
             if !globals.is_empty() && !const_strs.is_empty() {
@@ -30748,8 +30915,9 @@ mod fast_exec {
                 regs,
                 frames,
                 iters: Vec::with_capacity(8),
-                globals,
-                global_static,
+                globals: Rc::new(SharedGlobals { vals: globals }),
+                global_static: Rc::new(global_static),
+                resume_ptr: ptr::null(),
                 cow_ctx: FCowCtx { uid: cow_uid, fork_gen: 0, ancestors: Rc::new(Vec::new()) },
                 random_random: SysRandom::new(rng.next()),
                 handle: None,
@@ -30787,8 +30955,8 @@ mod fast_exec {
             fid: u32,
             caps: Box<[u64]>,
             args: Vec<u64>,
-            globals: Vec<u64>,
-            global_static: Vec<u8>,
+            globals: Rc<SharedGlobals>,
+            global_static: Rc<Vec<u8>>,
             start_op: i64,
             cow_ctx: FCowCtx,
             handle: Rc<FHandle>,
@@ -30814,6 +30982,7 @@ mod fast_exec {
                 iters: Vec::with_capacity(8),
                 globals,
                 global_static,
+                resume_ptr: ptr::null(),
                 cow_ctx,
                 random_random: SysRandom::new(rng.next()),
                 handle: Some(handle),
@@ -30948,6 +31117,7 @@ mod fast_exec {
         fn set_se(&mut self, se: FastSE) {
             self.lonly_flag = false;
             self.anchor_flag = false;
+            self.resume_ptr = ptr::null();
             let (tag, a, b, cold) = match se {
                 FastSE::None => (SE_NONE, 0, 0, None),
                 FastSE::CanHarvest => (SE_CAN_HARVEST, 0, 0, None),
@@ -31468,7 +31638,7 @@ mod fast_exec {
         let b = sim.ent(e);
         match b.class {
             EC::Cactus | EC::Sunflower => val_num(b.number as f64),
-            EC::Pumpkin => val_num(b.mysterious_number),
+            EC::Pumpkin => val_num(b.pumpkin_mysterious()),
             EC::Treasure => val_pair2_i16(b.x as i16, b.y as i16),
             EC::Hedge => {
                 let (ver, stx, sty) = sim.single_treasure.get();
@@ -32761,6 +32931,8 @@ mod fast_exec {
             cell_cur_bad_ptr: *mut u8,   // +160
             out_se_pack: u32,            // +168 (se_tag | (se_a << 8) | (se_b << 16))
             out_ret_reg: u32,            // +172 (pending_ret_reg for STOP_SE)
+            out_resume_ptr: *const u8,   // +176 (exact next_pc JIT code ptr on STOP_SE / STOP_YIELD)
+            globals_shared: u8,          // +184 (non-zero when Rc<SharedGlobals> has strong_count > 1)
             // Cold state pointers
             sim: *mut Sim,
             prog: *const FProgram,
@@ -32811,6 +32983,8 @@ mod fast_exec {
                     cell_cur_bad_ptr: ptr::null_mut(),
                     out_se_pack: 0,
                     out_ret_reg: 0,
+                    out_resume_ptr: ptr::null(),
+                    globals_shared: 0,
                     sim: ptr::null_mut(),
                     prog: ptr::null(),
                     jit: ptr::null(),
@@ -32866,6 +33040,8 @@ mod fast_exec {
         const OFF_CELL_BAD_PTR: i32 = std::mem::offset_of!(JitCtx, cell_cur_bad_ptr) as i32;
         const OFF_OUT_SE: i32 = std::mem::offset_of!(JitCtx, out_se_pack) as i32;
         const OFF_OUT_RET: i32 = std::mem::offset_of!(JitCtx, out_ret_reg) as i32;
+        const OFF_OUT_RESUME: i32 = std::mem::offset_of!(JitCtx, out_resume_ptr) as i32;
+        const OFF_GLOBALS_SHARED: i32 = std::mem::offset_of!(JitCtx, globals_shared) as i32;
 
         // ---- Runtime Leaf C Helpers Called From Native Code ---------------------------------
         #[inline(always)]
@@ -34674,8 +34850,11 @@ mod fast_exec {
                             finish_err!(err("error_var_not_assigned", &["?".into()]));
                         }
                         val_inc(v);
-                        val_set(&mut drone.globals[gid as usize], v);
-                        drone.global_static[gid as usize] = 0;
+                        val_set(&mut drone.globals_mut()[gid as usize], v);
+                        drone.global_static_mut()[gid as usize] = 0;
+                        c.globals_ptr = drone.globals.vals.as_ptr() as *mut u64;
+                        c.global_static_ptr = drone.global_static.as_ptr() as *mut u8;
+                        c.globals_shared = 0;
                         jcharge!(0);
                     }
                     FInst::AugGlobal(gid, rhs, aug) => {
@@ -34693,8 +34872,11 @@ mod fast_exec {
                                 AUG_MOD => py_modulo(a, b),
                                 _ => b,
                             };
-                            drone.globals[gid as usize] = val_num(res);
-                            drone.global_static[gid as usize] = 0;
+                            drone.globals_mut()[gid as usize] = val_num(res);
+                            drone.global_static_mut()[gid as usize] = 0;
+                            c.globals_ptr = drone.globals.vals.as_ptr() as *mut u64;
+                            c.global_static_ptr = drone.global_static.as_ptr() as *mut u8;
+                            c.globals_shared = 0;
                             jcharge!(1);
                         } else {
                             if before == VAL_UNASSIGNED {
@@ -34704,8 +34886,11 @@ mod fast_exec {
                                 Ok(x) => x,
                                 Err(e) => finish_err!(e),
                             };
-                            val_set(&mut drone.globals[gid as usize], nv);
-                            drone.global_static[gid as usize] = 0;
+                            val_set(&mut drone.globals_mut()[gid as usize], nv);
+                            drone.global_static_mut()[gid as usize] = 0;
+                            c.globals_ptr = drone.globals.vals.as_ptr() as *mut u64;
+                            c.global_static_ptr = drone.global_static.as_ptr() as *mut u8;
+                            c.globals_shared = 0;
                             jcharge!(cost);
                         }
                     }
@@ -35110,6 +35295,9 @@ mod fast_exec {
                 c.local_static = drone.frames[fi].local_static;
                 c.can_inline = can_in as u8;
                 c.regs_base = drone.regs.as_mut_ptr().add(fp);
+                c.globals_ptr = drone.globals.vals.as_ptr() as *mut u64;
+                c.global_static_ptr = drone.global_static.as_ptr() as *mut u8;
+                c.globals_shared = (Rc::strong_count(&drone.globals) > 1 || Rc::strong_count(&drone.global_static) > 1) as u8;
                 jit.pc_ptr(fid, pc as u32)
             }
         }
@@ -35680,6 +35868,14 @@ mod fast_exec {
                 self.b(0x8D);
                 self.modrm_disp(dst, base, disp);
             }
+            fn lea_r_lbl(&mut self, dst: u8, lbl: usize) {
+                self.rex(true, dst, 0, 0);
+                self.b(0x8D);
+                self.b(((dst & 7) << 3) | 5);
+                let p = self.pos();
+                self.u32(0);
+                self.fixups.push((p, lbl));
+            }
         }
 
         // ---- Program JIT Compiler -----------------------------------------------------------
@@ -35777,6 +35973,7 @@ mod fast_exec {
             let lbl_dict_get_stub = a.new_label();
             let lbl_mk_tuple2_stub = a.new_label();
             let lbl_eq_fast_stub = a.new_label();
+            let lbl_charge_slow = a.new_label();
 
             // 1. Trampoline entry: extern "C" fn(ctx: *mut JitCtx, entry: *const u8)
             let trampoline_off = a.pos();
@@ -35840,7 +36037,27 @@ mod fast_exec {
             a.jcc(CC_E, lbl_epilogue_nosave);
             a.mov_rm(RBX, R15, OFF_OP);
             a.mov_rm(R13, R15, OFF_REGS_BASE);
+            a.mov_rm(R14, R15, OFF_GLOBALS_PTR);
             a.jmp_r(RAX);
+
+            // 4b. Shared charge_slow_stub:
+            //     Input: EAX = dest_pc, RDX = dest_ptr (RIP-relative), RSP has return addr to cold_c
+            a.bind(lbl_charge_slow);
+            {
+                let lbl_cs_y = a.new_label();
+                a.inc_m32(R15, OFF_RESUMES);
+                a.cmp_rr(RBX, R12);
+                a.jcc(CC_G, lbl_cs_y);
+                a.cmp32_m_i32(R15, OFF_RESUMES, 1000);
+                a.jcc(CC_AE, lbl_cs_y);
+                a.ret();
+                a.bind(lbl_cs_y);
+                a.add_ri(RSP, 8);
+                a.mov_m32_r32(R15, OFF_OUT_PC, RAX);
+                a.mov_mr(R15, OFF_OUT_RESUME, RDX);
+                a.mov_m32_i32(R15, OFF_STOP_REASON, STOP_YIELD);
+                a.jmp(lbl_epilogue_save_op);
+            }
 
             // 5. Shared flat_get64_stub:
             //    Input:  R8 = *const FMap (untagged), RSI = k64, R15 = *mut JitCtx
@@ -36187,6 +36404,8 @@ mod fast_exec {
             let mut fn_base: Vec<u32> = Vec::with_capacity(prog.funcs.len());
             let mut all_pc_offs: Vec<u32> = Vec::with_capacity(prog.funcs.iter().map(|f| f.insts.len() + 1).sum());
             let mut heap_regs_all: Vec<Box<[u16]>> = Vec::with_capacity(prog.funcs.len());
+            let mut all_cold_slow: Vec<(usize, u32)> = Vec::new();
+            let mut all_cold_charge: Vec<(usize, usize, usize, u32)> = Vec::new();
 
             for func in &prog.funcs {
                 let n = func.insts.len();
@@ -36398,14 +36617,12 @@ mod fast_exec {
 
                 let mut pc_labels: Vec<usize> = (0..=n).map(|_| a.new_label()).collect();
                 let mut pc_offs: Vec<u32> = vec![0; n + 1];
-                let mut cold_slow: Vec<(usize, u32)> = Vec::new();
-                let mut cold_charge: Vec<(usize, usize, u32)> = Vec::new();
                 let has_static_local = func.has_static_local;
 
                 macro_rules! mk_slow {
                     ($ipc:expr) => {{
                         let l = a.new_label();
-                        cold_slow.push((l, $ipc as u32));
+                        all_cold_slow.push((l, $ipc as u32));
                         l
                     }};
                 }
@@ -36437,7 +36654,7 @@ mod fast_exec {
                         a.cmp_rr(RBX, R12);
                         a.jcc(CC_GE, c_lbl);
                         a.bind(r_lbl);
-                        cold_charge.push((c_lbl, r_lbl, $dest_pc as u32));
+                        all_cold_charge.push((c_lbl, r_lbl, pc_labels[$dest_pc as usize], $dest_pc as u32));
                     }};
                 }
 
@@ -36631,6 +36848,8 @@ mod fast_exec {
                         }
                         FInst::StoreGlobal(gid, src) => {
                             let slow = mk_slow!(ipc);
+                            a.cmp8_m_i8(R15, OFF_GLOBALS_SHARED, 0);
+                            a.jcc(CC_NE, slow);
                             a.mov_rm(RAX, R13, (src as i32) * 8);
                             if (src as usize) >= nregs || !always_num[src as usize] {
                                 a.cmp_rm(RAX, R15, OFF_UNASSIGNED);
@@ -36645,6 +36864,8 @@ mod fast_exec {
                         }
                         FInst::AugGlobal(gid, rhs, aug) if aug <= AUG_FDIV && (aug != AUG_FDIV || has_sse41) => {
                             let slow = mk_slow!(ipc);
+                            a.cmp8_m_i8(R15, OFF_GLOBALS_SHARED, 0);
+                            a.jcc(CC_NE, slow);
                             a.mov_rm(RAX, R14, (gid as i32) * 8);
                             a.mov_rm(RCX, R13, (rhs as i32) * 8);
                             a.cmp_rm(RAX, R15, OFF_QNAN);
@@ -37475,6 +37696,8 @@ mod fast_exec {
                             a.jmp(lbl_cont);
                             a.bind(lbl_yield);
                             a.mov_m32_i32(R15, OFF_OUT_PC, next_pc as u32);
+                            a.lea_r_lbl(RAX, pc_labels[next_pc]);
+                            a.mov_mr(R15, OFF_OUT_RESUME, RAX);
                             a.mov_m32_i32(R15, OFF_STOP_REASON, STOP_YIELD);
                             a.jmp(lbl_epilogue_save_op);
                             a.bind(lbl_cont);
@@ -38135,6 +38358,8 @@ mod fast_exec {
                                 }
                                 a.mov_m32_i32(R15, OFF_OUT_PC, next_pc as u32);
                                 a.mov_m32_i32(R15, OFF_OUT_RET, dst as u32);
+                                a.lea_r_lbl(RAX, pc_labels[next_pc]);
+                                a.mov_mr(R15, OFF_OUT_RESUME, RAX);
                                 a.jmp(lbl_epilogue_se);
                                 a.bind(lbl_helper);
                             }
@@ -38197,6 +38422,8 @@ mod fast_exec {
                                 }
                                 a.mov_m32_i32(R15, OFF_OUT_PC, next_pc as u32);
                                 a.mov_m32_i32(R15, OFF_OUT_RET, dst as u32);
+                                a.lea_r_lbl(RAX, pc_labels[next_pc]);
+                                a.mov_mr(R15, OFF_OUT_RESUME, RAX);
                                 a.jmp(lbl_epilogue_se);
                                 a.bind(lbl_helper);
                             }
@@ -38297,29 +38524,22 @@ mod fast_exec {
                 a.bind(pc_labels[n]);
                 pc_offs[n] = a.pos() as u32;
 
-                // Emit cold stubs at the tail of this function (keeps hot loop I-cache tight!)
-                for &(c_lbl, r_lbl, dest_pc) in &cold_charge {
-                    a.bind(c_lbl);
-                    let lbl_y = a.new_label();
-                    a.inc_m32(R15, OFF_RESUMES);
-                    a.cmp_rr(RBX, R12);
-                    a.jcc(CC_G, lbl_y);
-                    a.cmp32_m_i32(R15, OFF_RESUMES, 1000);
-                    a.jcc(CC_AE, lbl_y);
-                    a.jmp(r_lbl);
-                    a.bind(lbl_y);
-                    a.mov_m32_i32(R15, OFF_OUT_PC, dest_pc);
-                    a.mov_m32_i32(R15, OFF_STOP_REASON, STOP_YIELD);
-                    a.jmp(lbl_epilogue_save_op);
-                }
-                for &(s_lbl, ipc) in &cold_slow {
-                    a.bind(s_lbl);
-                    a.mov32_ri(RSI, ipc);
-                    a.jmp(lbl_slow_dispatch);
-                }
-
                 fn_base.push(all_pc_offs.len() as u32);
                 all_pc_offs.extend_from_slice(&pc_offs);
+            }
+
+            // Separate cold section AFTER all hot functions (keeps all hot code tightly packed in L1i/L2/iTLB!)
+            for &(c_lbl, r_lbl, dest_lbl, dest_pc) in &all_cold_charge {
+                a.bind(c_lbl);
+                a.mov32_ri(RAX, dest_pc);
+                a.lea_r_lbl(RDX, dest_lbl);
+                a.call_lbl(lbl_charge_slow);
+                a.jmp(r_lbl);
+            }
+            for &(s_lbl, ipc) in &all_cold_slow {
+                a.bind(s_lbl);
+                a.mov32_ri(RSI, ipc);
+                a.jmp(lbl_slow_dispatch);
             }
 
             a.resolve_fixups();
@@ -38385,7 +38605,12 @@ mod fast_exec {
             let fid = fr.fid;
             let fp = fr.fp;
             let pc = fr.pc;
-            let entry = jm.pc_ptr(fid, pc);
+            let entry = if !drone.resume_ptr.is_null() {
+                drone.resume_ptr
+            } else {
+                jm.pc_ptr(fid, pc)
+            };
+            drone.resume_ptr = ptr::null();
             let top_iter = match drone.iters.last_mut() {
                 Some(it) => it as *mut FIter as *mut u8,
                 None => ptr::null_mut(),
@@ -38394,6 +38619,7 @@ mod fast_exec {
             ctx.op = drone.op;
             ctx.resumes = 0;
             ctx.stop_reason = STOP_OK;
+            ctx.out_resume_ptr = ptr::null();
             ctx.can_inline = can_inline as u8;
             ctx.last_static = drone.last_static as u8;
             ctx.pass_rec = drone.pass_rec as u8;
@@ -38401,10 +38627,11 @@ mod fast_exec {
             ctx.cow_uid = drone.cow_ctx.uid;
             ctx.cow_gen = drone.cow_ctx.fork_gen;
             ctx.top_iter = top_iter;
-            ctx.global_static_ptr = drone.global_static.as_mut_ptr();
+            ctx.global_static_ptr = drone.global_static.as_ptr() as *mut u8;
             ctx.local_static = fr.local_static;
             ctx.start_op = drone.start_op;
-            ctx.globals_ptr = drone.globals.as_mut_ptr();
+            ctx.globals_ptr = drone.globals.vals.as_ptr() as *mut u64;
+            ctx.globals_shared = (Rc::strong_count(&drone.globals) > 1 || Rc::strong_count(&drone.global_static) > 1) as u8;
             ctx.cell_cur_bad_ptr = &mut drone.cell_cur.bad as *mut bool as *mut u8;
             ctx.drone = drone as *mut FastDrone;
             ctx.fi = fi;
@@ -38424,6 +38651,7 @@ mod fast_exec {
                 let f = unsafe { drone.frames.get_unchecked_mut(ctx.fi) };
                 f.pc = ctx.out_pc;
                 f.local_static = ctx.local_static;
+                drone.resume_ptr = ctx.out_resume_ptr;
                 drone.set_fast_se(ctx.out_se_pack);
                 drone.pending_ret_reg = ctx.out_ret_reg as u16;
                 drone.has_pending_ret = true;
@@ -38431,6 +38659,7 @@ mod fast_exec {
                 let f = unsafe { drone.frames.get_unchecked_mut(ctx.fi) };
                 f.pc = ctx.out_pc;
                 f.local_static = ctx.local_static;
+                drone.resume_ptr = ctx.out_resume_ptr;
             } else if sr == STOP_ERR {
                 return Err(ctx.err.take().unwrap_or_else(|| "jit error".into()));
             }
@@ -38459,7 +38688,12 @@ mod fast_exec {
             let fp = fr.fp;
             let pc = fr.pc;
             let local_static = fr.local_static;
-            let entry = jm.pc_ptr(fid, pc);
+            let entry = if !drone.resume_ptr.is_null() {
+                drone.resume_ptr
+            } else {
+                jm.pc_ptr(fid, pc)
+            };
+            drone.resume_ptr = ptr::null();
             let top_iter = match drone.iters.last_mut() {
                 Some(it) => it as *mut FIter as *mut u8,
                 None => ptr::null_mut(),
@@ -38469,6 +38703,7 @@ mod fast_exec {
             ctx.resumes = drone.resumes;
             ctx.stop_reason = STOP_OK;
             ctx.out_pc = pc;
+            ctx.out_resume_ptr = ptr::null();
             ctx.can_inline = can_inline as u8;
             ctx.last_static = drone.last_static as u8;
             ctx.pass_rec = drone.pass_rec as u8;
@@ -38477,11 +38712,12 @@ mod fast_exec {
             ctx.cow_gen = drone.cow_ctx.fork_gen;
             ctx.top_iter = top_iter;
             ctx.const_strs_ptr = const_strs.as_ptr();
-            ctx.global_static_ptr = drone.global_static.as_mut_ptr();
+            ctx.global_static_ptr = drone.global_static.as_ptr() as *mut u8;
             ctx.local_static = local_static;
             ctx.start_op = drone.start_op;
             ctx.target = target;
-            ctx.globals_ptr = drone.globals.as_mut_ptr();
+            ctx.globals_ptr = drone.globals.vals.as_ptr() as *mut u64;
+            ctx.globals_shared = (Rc::strong_count(&drone.globals) > 1 || Rc::strong_count(&drone.global_static) > 1) as u8;
             ctx.cell_cur_bad_ptr = &mut drone.cell_cur.bad as *mut bool as *mut u8;
             ctx.sim = sim as *mut Sim;
             ctx.prog = prog as *const FProgram;
@@ -38519,6 +38755,8 @@ mod fast_exec {
     }
 
     // ---- Tight Register VM Loop -------------------------------------------------------------
+    #[cold]
+    #[inline(never)]
     #[allow(clippy::too_many_arguments)]
     fn run_drone_vm(
         sim: &mut Sim,
@@ -38721,8 +38959,8 @@ mod fast_exec {
                             return Err(err("error_var_not_assigned", &["?".into()]));
                         }
                         val_inc(v);
-                        val_set(&mut drone.globals[gid as usize], v);
-                        drone.global_static[gid as usize] = 0;
+                        val_set(&mut drone.globals_mut()[gid as usize], v);
+                        drone.global_static_mut()[gid as usize] = 0;
                         charge!(fi, pc, 0);
                     }
                     FInst::AugGlobal(gid, rhs, aug) => {
@@ -38742,8 +38980,8 @@ mod fast_exec {
                                 AUG_MOD => py_modulo(a, b),
                                 _ => b,
                             };
-                            drone.globals[gid as usize] = val_num(res);
-                            drone.global_static[gid as usize] = 0;
+                            drone.globals_mut()[gid as usize] = val_num(res);
+                            drone.global_static_mut()[gid as usize] = 0;
                             charge!(fi, pc, 1);
                         } else {
                             if before == VAL_UNASSIGNED {
@@ -38754,8 +38992,8 @@ mod fast_exec {
                                 Ok(x) => x,
                                 Err(e) => { save_state!(fi, pc); return Err(e); }
                             };
-                            val_set(&mut drone.globals[gid as usize], nv);
-                            drone.global_static[gid as usize] = 0;
+                            val_set(&mut drone.globals_mut()[gid as usize], nv);
+                            drone.global_static_mut()[gid as usize] = 0;
                             charge!(fi, pc, cost);
                         }
                     }
@@ -40049,8 +40287,8 @@ mod fast_exec {
             }
             FInst::DefGlobal(gid, cfid, is_static) => {
                 if drone.pass_rec { drone.cell_cur.bad = true; }
-                val_set(&mut drone.globals[gid as usize], val_func(cfid));
-                drone.global_static[gid as usize] = is_static as u8;
+                val_set(&mut drone.globals_mut()[gid as usize], val_func(cfid));
+                drone.global_static_mut()[gid as usize] = is_static as u8;
                 ccharge!(1);
             }
             FInst::DefLocal(lid, cfid, is_static, is_cell) => {
@@ -40217,6 +40455,8 @@ mod fast_exec {
         true
     }
 
+    #[cold]
+    #[inline(never)]
     fn wake_sleepers_fast(sim: &Sim, fe: &mut FastExec, g: i64, at: usize) {
         let mut k = 0;
         while k < fe.sleepers.len() {
@@ -40257,6 +40497,8 @@ mod fast_exec {
         }
     }
 
+    #[cold]
+    #[inline(never)]
     fn wake_cell_sleepers_fast(sim: &mut Sim, fe: &mut FastExec, const_strs: &[u64], g: i64, at: usize) {
         let mut k = 0;
         while k < fe.cell_sleepers.len() {
@@ -40904,9 +41146,8 @@ mod fast_exec {
                         let cuid = sim.next_cow_uid;
                         sim.next_cow_uid += 1;
                         let cctx = FCowCtx { uid: cuid, fork_gen: 0, ancestors: Rc::new(ancs) };
-                        let mut cg = parent.globals.clone();
-                        for &v in &cg { val_inc(v); }
-                        let cgs = parent.global_static.clone();
+                        let cg = Rc::clone(&parent.globals);
+                        let cgs = Rc::clone(&parent.global_static);
                         let cl = parent.current_line(&fe.prog);
                         (cctx, cg, cgs, cl)
                     };
@@ -41003,10 +41244,11 @@ mod fast_exec {
                         }
                     }
                 }
-                if handle.is_none() && !any_awaiting {
+                let need_ret = any_awaiting || handle.as_ref().map_or(false, |h| Rc::strong_count(h) > 1);
+                if !need_ret {
                     val_dec(value);
                 } else {
-                    let materialized = if value < HEAP_BASE {
+                    let materialized = if value < HEAP_BASE || try_detach_return64(value, dead_uid, dead_gen) {
                         value
                     } else {
                         let det = FCowCtx::detached();
@@ -41110,10 +41352,10 @@ mod fast_exec {
         Ok((ops_i, false))
     }
 
-    /// Inline hot-path executor for the 20 compact Copy SEs (`SE_CAN_HARVEST..=SE_SWAP`).
+    /// Hot-path executor for the 20 compact Copy SEs (`SE_CAN_HARVEST..=SE_SWAP`).
     /// Clears `d.se_tag`, writes return register, advances `d.op`, and returns `Ok(ops_i)`.
     #[inline(always)]
-    fn apply_hot_se(sim: &mut Sim, d: &mut FastDrone, di: usize, active_count: usize) -> R<i64> {
+    fn apply_hot_se_body(sim: &mut Sim, d: &mut FastDrone, di: usize, active_count: usize) -> R<i64> {
         let tag = d.se_tag;
         let a = d.se_a;
         let b = d.se_b;
@@ -41194,7 +41436,7 @@ mod fast_exec {
             }
             SE_PLANT => {
                 let so = &ENTITIES[b as usize];
-                let r = so.can_be_planted && sim.drone_plant(di, so.name)?;
+                let r = so.can_be_planted && sim.drone_plant_idx(di, b as usize)?;
                 (val_bool(r), if r { ACTION_OPS } else { OPERATION_OPS })
             }
             SE_TILL => {
@@ -41268,7 +41510,31 @@ mod fast_exec {
         Ok(ops_i)
     }
 
+    #[cfg(target_arch = "x86_64")]
+    #[target_feature(enable = "avx2,bmi1,bmi2,popcnt")]
+    #[inline(never)]
+    unsafe fn apply_hot_se_avx2(sim: &mut Sim, d: &mut FastDrone, di: usize, active_count: usize) -> R<i64> {
+        apply_hot_se_body(sim, d, di, active_count)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn apply_hot_se_scalar(sim: &mut Sim, d: &mut FastDrone, di: usize, active_count: usize) -> R<i64> {
+        apply_hot_se_body(sim, d, di, active_count)
+    }
+
+    #[inline(always)]
+    fn apply_hot_se<const AVX2: bool>(sim: &mut Sim, d: &mut FastDrone, di: usize, active_count: usize) -> R<i64> {
+        if AVX2 {
+            #[cfg(target_arch = "x86_64")]
+            return unsafe { apply_hot_se_avx2(sim, d, di, active_count) };
+        }
+        apply_hot_se_scalar(sim, d, di, active_count)
+    }
+
     /// Applies drone `di`'s pending side effect. Returns Ok((ops, all_done)).
+    #[cold]
+    #[inline(never)]
     fn apply_side_effect_fast(sim: &mut Sim, fe: &mut FastExec, di: usize) -> R<(i64, bool)> {
         let tag = fe.drones[di].as_ref().unwrap().se_tag;
         if tag == SE_NONE {
@@ -41286,10 +41552,335 @@ mod fast_exec {
         let active = fe.active_count;
         let ops_i = {
             let d = fe.drones[di].as_mut().unwrap();
-            apply_hot_se(sim, d, di, active)?
+            apply_hot_se_scalar(sim, d, di, active)?
         };
         fe.sync_bits(di);
         Ok((ops_i, false))
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn apply_hot_se_err(sim: &mut Sim, fe: &mut FastExec, di: usize, e: String, num2: &mut i64) {
+        if let Some(d) = fe.drones.get_mut(di).and_then(|x| x.as_mut()) {
+            d.set_se(FastSE::Error(Box::new(e)));
+        }
+        fe.sync_bits(di);
+        let _ = apply_side_effect_fast(sim, fe, di);
+        if let Some(d2) = fe.drones.get_mut(di).and_then(|x| x.as_mut()) {
+            *num2 += d2.op - d2.last;
+            d2.last = d2.op;
+            if di < 64 {
+                fe.ops[di] = d2.op;
+                fe.lasts[di] = d2.op;
+                fe.m_dirty &= !(1u64 << di);
+            }
+        }
+    }
+
+    /// Cold handler for `SE_COLD` inside the `<= 64` multi-drone SE loop.
+    /// Returns `Ok(true)` if `all_done`, `Ok(false)` to continue, `Err(())` to break out of the SE loop.
+    #[cold]
+    #[inline(never)]
+    fn apply_cold_se_multi(
+        sim: &mut Sim,
+        fe: &mut FastExec,
+        const_strs: &[u64],
+        di: usize,
+        cur_g: i64,
+        changes_cells: bool,
+        num2: &mut i64,
+        di_mask: &mut u64,
+    ) -> Result<bool, ()> {
+        let applied = apply_side_effect_fast(sim, fe, di);
+        let all_done = match applied {
+            Ok((_, done)) => done,
+            Err(e) => {
+                if let Some(d) = fe.drones.get_mut(di).and_then(|x| x.as_mut()) {
+                    d.set_se(FastSE::Error(Box::new(e)));
+                }
+                fe.sync_bits(di);
+                let _ = apply_side_effect_fast(sim, fe, di);
+                false
+            }
+        };
+        if all_done {
+            if *num2 != 0 {
+                add_power_ops(sim, *num2);
+            }
+            return Ok(true);
+        }
+        let di_eff = if di >= fe.drones.len() && fe.drones.len() == 1 { 0 } else { di };
+        if let Some(d) = fe.drones.get_mut(di_eff).and_then(|x| x.as_mut()) {
+            *num2 += d.op - d.last;
+            d.last = d.op;
+            if di_eff < 64 {
+                fe.ops[di_eff] = d.op;
+                fe.lasts[di_eff] = d.op;
+                fe.m_dirty &= !(1u64 << di_eff);
+            }
+        }
+        if di_eff != di {
+            return Err(());
+        }
+        if !fe.sleepers.is_empty() {
+            wake_sleepers_fast(sim, fe, cur_g, di);
+        }
+        if changes_cells && !fe.cell_sleepers.is_empty() {
+            wake_cell_sleepers_fast(sim, fe, const_strs, cur_g, di);
+        }
+        if fe.drones.len() > 64 {
+            return Err(());
+        }
+        let after_di = if di < 63 { !0u64 << (di + 1) } else { 0u64 };
+        *di_mask = (fe.m_present & !fe.m_await & fe.m_se & fe.m_in_win) & after_di;
+        Ok(false)
+    }
+
+    /// Cold handler for `SE_COLD` inside the dedicated single-drone loop.
+    /// Returns `Ok(Some(true))` if `all_done`, `Ok(Some(false))` to exit single-drone loop with `chunk_done = true`,
+    /// `Ok(None)` to exit single-drone loop with `chunk_done = false`, `Err(())` to keep looping in single-drone mode.
+    #[cold]
+    #[inline(never)]
+    fn apply_cold_se_single(
+        sim: &mut Sim,
+        fe: &mut FastExec,
+        const_strs: &[u64],
+        di: usize,
+        num: i64,
+        num3: i64,
+        changes_cells: bool,
+        mut num2: i64,
+    ) -> Result<Option<bool>, ()> {
+        let applied = apply_side_effect_fast(sim, fe, di);
+        let all_done = match applied {
+            Ok((_, done)) => done,
+            Err(e) => {
+                if let Some(d) = fe.drones.get_mut(di).and_then(|x| x.as_mut()) {
+                    d.set_se(FastSE::Error(Box::new(e)));
+                }
+                fe.sync_bits(di);
+                let _ = apply_side_effect_fast(sim, fe, di);
+                false
+            }
+        };
+        if all_done {
+            if num2 != 0 {
+                add_power_ops(sim, num2);
+            }
+            return Ok(Some(true));
+        }
+        if let Some(d) = fe.drones.get_mut(di).and_then(|x| x.as_mut()) {
+            num2 += d.op - d.last;
+            d.last = d.op;
+        }
+        if !fe.sleepers.is_empty() {
+            let cur_g = fe.global_op_count;
+            wake_sleepers_fast(sim, fe, cur_g, di);
+        }
+        if changes_cells && !fe.cell_sleepers.is_empty() {
+            let cur_g = fe.global_op_count;
+            wake_cell_sleepers_fast(sim, fe, const_strs, cur_g, di);
+        }
+        if num2 != 0 {
+            add_power_ops(sim, num2);
+        }
+        if fe.active_count != 1 || fe.drones.len() > 64 || fe.drone_ptrs[di].is_null() {
+            if fe.drones.len() <= 64 {
+                for i in 0..fe.drones.len() {
+                    fe.sync_bits(i);
+                }
+            }
+            let g_after = if fe.drones.len() <= 64 {
+                let running = fe.m_present & !fe.m_await;
+                masked_min_i64(&fe.ops, running, num)
+            } else {
+                let mut m = i64::MAX;
+                for d in fe.drones.iter().flatten() {
+                    if d.awaited_drone_id < 0 && d.op < m { m = d.op; }
+                }
+                if m < i64::MAX { m } else { num }
+            };
+            fe.global_op_count = g_after;
+            fe.next_execution_time = sim.current_time + dur_mul_i64(sim.op_duration, g_after - num3);
+            let adv = g_after.min(num) - num3;
+            if adv != 0 {
+                sim.add_ops_i64(adv);
+            }
+            return Ok(if g_after > num || sim.paused { Some(false) } else { None });
+        }
+        Err(())
+    }
+
+    /// Cold fallback loop when `fe.drones.len() > 64` (never reached in standard <=32-drone leaderboards).
+    #[cold]
+    #[inline(never)]
+    fn execute_one_chunk_large(
+        sim: &mut Sim,
+        fe: &mut FastExec,
+        prog: &FProgram,
+        #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+        jm: Option<&jit::JitModule>,
+        const_strs: &[u64],
+        num: i64,
+    ) -> bool {
+        loop {
+            let mut global_op_count = fe.global_op_count;
+            let n = fe.drones.len();
+            let mut runnable_count = 0usize;
+            let mut only_di = 0usize;
+            let mut peer_min = num + 1;
+            let mut other_unflushed = false;
+            for i in 0..n {
+                let Some(d) = fe.drones[i].as_ref() else { continue };
+                if d.awaited_drone_id >= 0 {
+                    if d.op != d.last { other_unflushed = true; }
+                    continue;
+                }
+                if d.se_tag == SE_NONE && d.op <= num {
+                    runnable_count += 1;
+                    only_di = i;
+                } else {
+                    if d.op < peer_min { peer_min = d.op; }
+                    if d.op != d.last { other_unflushed = true; }
+                }
+            }
+            if runnable_count == 1 && !other_unflushed && fe.drones[only_di].as_ref().unwrap().op < peer_min {
+                let active = fe.active_count;
+                let d = fe.drones[only_di].as_mut().unwrap();
+                resume_drone_fast(
+                    sim, prog,
+                    #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+                    jm,
+                    const_strs, d, &mut fe.jit_ctx, num, true, peer_min, &mut global_op_count, active,
+                );
+                fe.global_op_count = global_op_count;
+                fe.sync_bits(only_di);
+            } else if runnable_count > 0 {
+                let active = fe.active_count;
+                for i in 0..n {
+                    let runnable = match fe.drones[i].as_ref() {
+                        Some(d) => d.awaited_drone_id < 0 && d.se_tag == SE_NONE && d.op <= num,
+                        None => false,
+                    };
+                    if runnable {
+                        let d = fe.drones[i].as_mut().unwrap();
+                        let mut dummy = global_op_count;
+                        resume_drone_fast(
+                            sim, prog,
+                            #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+                            jm,
+                            const_strs, d, &mut fe.jit_ctx, num, false, num + 1, &mut dummy, active,
+                        );
+                        fe.sync_bits(i);
+                    }
+                }
+            }
+            let g = match skip_busy_waits_fast(sim, fe, num, global_op_count) {
+                Some(g) => g,
+                None => {
+                    let mut m = i64::MAX;
+                    for d in fe.drones.iter().flatten() {
+                        if d.awaited_drone_id < 0 && d.op < m { m = d.op; }
+                    }
+                    if m < i64::MAX { m } else { num }
+                }
+            };
+            fe.global_op_count = g;
+            let mut num2: i64 = 0;
+            let num3 = num.min(g);
+            if num3 != global_op_count {
+                sim.add_ops_i64(num3 - global_op_count);
+            }
+            if !sim.paused {
+                for (i, slot) in fe.drones.iter_mut().enumerate() {
+                    if let Some(d) = slot.as_mut() {
+                        let diff = d.op - d.last;
+                        d.last = d.op;
+                        num2 += diff;
+                        if i < 64 {
+                            fe.ops[i] = d.op;
+                            fe.lasts[i] = d.op;
+                            fe.m_dirty &= !(1u64 << i);
+                        }
+                    }
+                }
+                let mut di = 0usize;
+                while di < fe.drones.len() && fe.global_op_count <= num {
+                    let due = match fe.drones[di].as_ref() {
+                        Some(d) => d.awaited_drone_id < 0 && d.se_tag != SE_NONE && d.op <= fe.global_op_count,
+                        None => false,
+                    };
+                    if due {
+                        let changes_cells = !fe.cell_sleepers.is_empty()
+                            && se_may_change_cells(sim, di, fe.drones[di].as_ref().unwrap());
+                        let applied = apply_side_effect_fast(sim, fe, di);
+                        let all_done = match applied {
+                            Ok((_, done)) => done,
+                            Err(e) => {
+                                if let Some(d) = fe.drones.get_mut(di).and_then(|x| x.as_mut()) {
+                                    d.set_se(FastSE::Error(Box::new(e)));
+                                }
+                                fe.sync_bits(di);
+                                let _ = apply_side_effect_fast(sim, fe, di);
+                                false
+                            }
+                        };
+                        if all_done {
+                            if num2 != 0 { add_power_ops(sim, num2); }
+                            return true;
+                        }
+                        let di_eff = if di >= fe.drones.len() && fe.drones.len() == 1 { 0 } else { di };
+                        if let Some(d) = fe.drones.get_mut(di_eff).and_then(|x| x.as_mut()) {
+                            num2 += d.op - d.last;
+                            d.last = d.op;
+                            if di_eff < 64 {
+                                fe.ops[di_eff] = d.op;
+                                fe.lasts[di_eff] = d.op;
+                                fe.m_dirty &= !(1u64 << di_eff);
+                            }
+                        }
+                        if di_eff != di { break; }
+                        if !fe.sleepers.is_empty() {
+                            let cur_g = fe.global_op_count;
+                            wake_sleepers_fast(sim, fe, cur_g, di);
+                        }
+                        if changes_cells && !fe.cell_sleepers.is_empty() {
+                            let cur_g = fe.global_op_count;
+                            wake_cell_sleepers_fast(sim, fe, const_strs, cur_g, di);
+                        }
+                    }
+                    di += 1;
+                }
+                if num2 != 0 { add_power_ops(sim, num2); }
+            }
+            let mut m = i64::MAX;
+            for d in fe.drones.iter().flatten() {
+                if d.awaited_drone_id < 0 && d.op < m { m = d.op; }
+            }
+            let g_after = if m < i64::MAX { m } else { num };
+            fe.global_op_count = g_after;
+            fe.next_execution_time = sim.current_time + dur_mul_i64(sim.op_duration, g_after - num3);
+            let adv = g_after.min(num) - num3;
+            if adv != 0 { sim.add_ops_i64(adv); }
+            if g_after > num || sim.paused {
+                break;
+            }
+        }
+        false
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn set_jit_err(prog: &FProgram, d: &mut FastDrone, e: String) {
+        let ln = d.current_line(prog);
+        let msg = if e.contains(" line ") {
+            e
+        } else if ln > 0 {
+            format!("{} line {} (drone {}): {}", prog.file_name, ln, d.drone_id, e)
+        } else {
+            format!("{} (drone {}): {}", prog.file_name, d.drone_id, e)
+        };
+        d.set_se(FastSE::Error(Box::new(msg)));
     }
 
     #[inline(always)]
@@ -41313,25 +41904,37 @@ mod fast_exec {
             if d.spawn_init.is_none() && !d.frames.is_empty() {
                 d.resumes = 0;
                 if let Err(e) = jit::run_drone_jit_prepared(jm, d, jit_ctx, can_inline, peer_min, g_cur as *mut i64, active_count) {
-                    let ln = d.current_line(prog);
-                    let msg = if e.contains(" line ") {
-                        e
-                    } else if ln > 0 {
-                        format!("{} line {} (drone {}): {}", prog.file_name, ln, d.drone_id, e)
-                    } else {
-                        format!("{} (drone {}): {}", prog.file_name, d.drone_id, e)
-                    };
-                    d.set_se(FastSE::Error(Box::new(msg)));
+                    set_jit_err(prog, d, e);
                 }
                 return;
             }
         }
+        d.resume_ptr = ptr::null();
         run_drone_vm(sim, prog, const_strs, d, jit_ctx, num, can_inline, num, peer_min, g_cur, active_count);
     }
 
     // ---- Single-Chunk Executor + Persistent Full-Run Fast Loop ------------------------------
     /// Runs one <= 199-op chunk on `fe` (keeping persistent sleepers alive when valid).
     /// Returns `true` if all drones terminated (`stop_program_execution` needed).
+    #[cold]
+    #[inline(never)]
+    fn execute_one_chunk_scalar(
+        sim: &mut Sim,
+        fe: &mut FastExec,
+        prog: &FProgram,
+        #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+        jm: Option<&jit::JitModule>,
+        const_strs: &[u64],
+        target_run_time: i64,
+    ) -> bool {
+        execute_one_chunk_impl::<false>(
+            sim, fe, prog,
+            #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+            jm,
+            const_strs, target_run_time,
+        )
+    }
+
     #[inline(always)]
     fn execute_one_chunk(
         sim: &mut Sim,
@@ -41353,7 +41956,7 @@ mod fast_exec {
                 )
             };
         }
-        execute_one_chunk_impl::<false>(
+        execute_one_chunk_scalar(
             sim, fe, prog,
             #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
             jm,
@@ -41397,10 +42000,18 @@ mod fast_exec {
         if let Some(jm_ref) = jm {
             jit::init_ctx_chunk(&mut fe.jit_ctx, sim as *mut Sim, prog as *const FProgram, jm_ref as *const jit::JitModule, const_strs, num);
         }
+        if fe.drones.len() > 64 {
+            return execute_one_chunk_large(
+                sim, fe, prog,
+                #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+                jm,
+                const_strs, num,
+            );
+        }
         let mut chunk_done = false;
 
         // Dedicated single-drone fast loop (skips bitmasks & skip_busy_waits unless needed)
-        if fe.active_count == 1 && fe.drones.len() <= 64 {
+        if fe.active_count == 1 {
             let di = fe.m_present.trailing_zeros() as usize;
             let dp = fe.drone_ptrs[di];
             if !dp.is_null() && unsafe { (*dp).awaited_drone_id < 0 } {
@@ -41451,19 +42062,13 @@ mod fast_exec {
                                 && se_may_change_cells(sim, di, unsafe { &*dp });
                             if se_tag != SE_COLD {
                                 let d = unsafe { &mut *dp };
-                                match apply_hot_se(sim, d, di, 1) {
+                                match apply_hot_se::<AVX2>(sim, d, di, 1) {
                                     Ok(_) => {
                                         num2 += d.op - d.last;
                                         d.last = d.op;
                                     }
                                     Err(e) => {
-                                        d.set_se(FastSE::Error(Box::new(e)));
-                                        fe.sync_bits(di);
-                                        let _ = apply_side_effect_fast(sim, fe, di);
-                                        if let Some(d) = fe.drones.get_mut(di).and_then(|x| x.as_mut()) {
-                                            num2 += d.op - d.last;
-                                            d.last = d.op;
-                                        }
+                                        apply_hot_se_err(sim, fe, di, e, &mut num2);
                                     }
                                 }
                                 if !fe.sleepers.is_empty() {
@@ -41478,66 +42083,11 @@ mod fast_exec {
                                     add_power_ops(sim, num2);
                                 }
                             } else {
-                                let applied = apply_side_effect_fast(sim, fe, di);
-                                let all_done = match applied {
-                                    Ok((_, done)) => done,
-                                    Err(e) => {
-                                        if let Some(d) = fe.drones.get_mut(di).and_then(|x| x.as_mut()) {
-                                            d.set_se(FastSE::Error(Box::new(e)));
-                                        }
-                                        fe.sync_bits(di);
-                                        let _ = apply_side_effect_fast(sim, fe, di);
-                                        false
-                                    }
-                                };
-                                if all_done {
-                                    if num2 != 0 {
-                                        add_power_ops(sim, num2);
-                                    }
-                                    return true;
-                                }
-                                if let Some(d) = fe.drones.get_mut(di).and_then(|x| x.as_mut()) {
-                                    num2 += d.op - d.last;
-                                    d.last = d.op;
-                                }
-                                if !fe.sleepers.is_empty() {
-                                    let cur_g = fe.global_op_count;
-                                    wake_sleepers_fast(sim, fe, cur_g, di);
-                                }
-                                if changes_cells && !fe.cell_sleepers.is_empty() {
-                                    let cur_g = fe.global_op_count;
-                                    wake_cell_sleepers_fast(sim, fe, const_strs, cur_g, di);
-                                }
-                                if num2 != 0 {
-                                    add_power_ops(sim, num2);
-                                }
-                                if fe.active_count != 1
-                                    || fe.drones.len() > 64
-                                    || fe.drone_ptrs[di].is_null()
-                                {
-                                    if fe.drones.len() <= 64 {
-                                        for i in 0..fe.drones.len() {
-                                            fe.sync_bits(i);
-                                        }
-                                    }
-                                    let g_after = if fe.drones.len() <= 64 {
-                                        let running = fe.m_present & !fe.m_await;
-                                        masked_min_i64(&fe.ops, running, num)
-                                    } else {
-                                        let mut m = i64::MAX;
-                                        for d in fe.drones.iter().flatten() {
-                                            if d.awaited_drone_id < 0 && d.op < m { m = d.op; }
-                                        }
-                                        if m < i64::MAX { m } else { num }
-                                    };
-                                    fe.global_op_count = g_after;
-                                    fe.next_execution_time = sim.current_time + dur_mul_i64(sim.op_duration, g_after - num3);
-                                    let adv = g_after.min(num) - num3;
-                                    if adv != 0 {
-                                        sim.add_ops_i64(adv);
-                                    }
-                                    chunk_done = g_after > num || sim.paused;
-                                    break;
+                                match apply_cold_se_single(sim, fe, const_strs, di, num, num3, changes_cells, num2) {
+                                    Ok(Some(true)) => return true,
+                                    Ok(Some(false)) => { chunk_done = true; break; }
+                                    Ok(None) => { chunk_done = false; break; }
+                                    Err(()) => {}
                                 }
                             }
                         } else if num2 != 0 {
@@ -41562,7 +42112,15 @@ mod fast_exec {
         }
 
         if !chunk_done {
-            if fe.drones.len() <= 64 {
+            if fe.drones.len() > 64 {
+                return execute_one_chunk_large(
+                    sim, fe, prog,
+                    #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+                    jm,
+                    const_strs, num,
+                );
+            }
+            {
                 let running = fe.m_present & !fe.m_await;
                 let n = fe.drones.len();
                 let (in_win, min_op) = unsafe { scan_in_win_and_min_fast::<AVX2>(&fe.ops_run, running, n, num) };
@@ -41608,38 +42166,17 @@ mod fast_exec {
 
             let mut known_g: Option<i64> = None;
             loop {
+                if fe.drones.len() > 64 {
+                    return execute_one_chunk_large(
+                        sim, fe, prog,
+                        #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+                        jm,
+                        const_strs, num,
+                    );
+                }
                 let mut global_op_count = fe.global_op_count;
-                let n = fe.drones.len();
                 let mut any_ran = false;
-                if fe.active_count == 1 && n <= 64 {
-                    let di = fe.m_present.trailing_zeros() as usize;
-                    let bit = 1u64 << di;
-                    if (fe.m_in_win & !fe.m_se & bit) != 0 {
-                        any_ran = true;
-                        fe.jit_ctx.has_sleepers = (!fe.cell_sleepers.is_empty() as u8) | ((!fe.sleepers.is_empty() as u8) << 1);
-                        let d = unsafe { &mut *fe.drone_ptrs[di] };
-                        resume_drone_fast(
-                            sim, prog,
-                            #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
-                            jm,
-                            const_strs, d, &mut fe.jit_ctx, num, true, num + 1, &mut global_op_count, 1,
-                        );
-                        fe.global_op_count = global_op_count;
-                        let nb = !bit;
-                        let op_i = d.op;
-                        fe.ops[di] = op_i;
-                        fe.ops_run[di] = op_i;
-                        fe.lasts[di] = d.last;
-                        if op_i > num { fe.m_in_win &= nb; }
-                        if op_i != d.last { fe.m_dirty |= bit; } else { fe.m_dirty &= nb; }
-                        if d.se_tag != SE_NONE {
-                            fe.m_se |= bit;
-                            fe.m_lonly &= nb;
-                            fe.m_anchor &= nb;
-                            if d.is_special_now() { fe.m_special |= bit; } else { fe.m_special &= nb; }
-                        }
-                    }
-                } else if n <= 64 {
+                {
                     let running = fe.m_present & !fe.m_await;
                     let runnable_mask = running & !fe.m_se & fe.m_in_win;
                     if runnable_mask != 0 {
@@ -41717,61 +42254,10 @@ mod fast_exec {
                             }
                         }
                     }
-                } else {
-                    any_ran = true;
-                    let mut runnable_count = 0usize;
-                    let mut only_di = 0usize;
-                    let mut peer_min = num + 1;
-                    let mut other_unflushed = false;
-                    for i in 0..n {
-                        let Some(d) = fe.drones[i].as_ref() else { continue };
-                        if d.awaited_drone_id >= 0 {
-                            if d.op != d.last { other_unflushed = true; }
-                            continue;
-                        }
-                        if d.se_tag == SE_NONE && d.op <= num {
-                            runnable_count += 1;
-                            only_di = i;
-                        } else {
-                            if d.op < peer_min { peer_min = d.op; }
-                            if d.op != d.last { other_unflushed = true; }
-                        }
-                    }
-                    if runnable_count == 1 && !other_unflushed && fe.drones[only_di].as_ref().unwrap().op < peer_min {
-                        let active = fe.active_count;
-                        let d = fe.drones[only_di].as_mut().unwrap();
-                        resume_drone_fast(
-                            sim, prog,
-                            #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
-                            jm,
-                            const_strs, d, &mut fe.jit_ctx, num, true, peer_min, &mut global_op_count, active,
-                        );
-                        fe.global_op_count = global_op_count;
-                        fe.sync_bits(only_di);
-                    } else if runnable_count > 0 {
-                        let active = fe.active_count;
-                        for i in 0..n {
-                            let runnable = match fe.drones[i].as_ref() {
-                                Some(d) => d.awaited_drone_id < 0 && d.se_tag == SE_NONE && d.op <= num,
-                                None => false,
-                            };
-                            if runnable {
-                                let d = fe.drones[i].as_mut().unwrap();
-                                let mut dummy = global_op_count;
-                                resume_drone_fast(
-                                    sim, prog,
-                                    #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
-                                    jm,
-                                    const_strs, d, &mut fe.jit_ctx, num, false, num + 1, &mut dummy, active,
-                                );
-                                fe.sync_bits(i);
-                            }
-                        }
-                    }
                 }
 
                 // Inline zero-cost guard + hybrid scalar/AVX2 min_ops_fast (reusing known_g when runnable_mask == 0!)
-                let g = if fe.drones.len() <= 64 {
+                let g = {
                     let running = fe.m_present & !fe.m_await;
                     let special = running & fe.m_special & !fe.m_lonly & !fe.m_anchor;
                     if !sim.paused && (special & !fe.m_sleep) != 0 {
@@ -41787,19 +42273,6 @@ mod fast_exec {
                     } else {
                         unsafe { min_ops_fast::<AVX2>(&fe.ops, &fe.ops_run, running, fe.m_in_win, fe.drones.len(), num) }
                     }
-                } else {
-                    match skip_busy_waits_fast(sim, fe, num, global_op_count) {
-                        Some(g) => g,
-                        None => {
-                            let mut m = i64::MAX;
-                            for d in fe.drones.iter().flatten() {
-                                if d.awaited_drone_id < 0 && d.op < m {
-                                    m = d.op;
-                                }
-                            }
-                            if m < i64::MAX { m } else { num }
-                        }
-                    }
                 };
                 fe.global_op_count = g;
 
@@ -41810,196 +42283,87 @@ mod fast_exec {
                 }
 
                 if !sim.paused {
-                    if fe.drones.len() <= 64 {
-                        if fe.m_dirty != 0 {
-                            let mut dm = fe.m_dirty;
-                            while dm != 0 {
-                                let i = dm.trailing_zeros() as usize;
-                                dm &= dm - 1;
-                                let op_i = unsafe { *fe.ops.get_unchecked(i) };
-                                let last_i = unsafe { *fe.lasts.get_unchecked(i) };
-                                num2 += op_i - last_i;
-                                unsafe { *fe.lasts.get_unchecked_mut(i) = op_i; }
-                                let dp = unsafe { *fe.drone_ptrs.get_unchecked(i) };
-                                if !dp.is_null() {
-                                    unsafe { (*dp).last = op_i; }
-                                }
+                    if fe.m_dirty != 0 {
+                        let mut dm = fe.m_dirty;
+                        while dm != 0 {
+                            let i = dm.trailing_zeros() as usize;
+                            dm &= dm - 1;
+                            let op_i = unsafe { *fe.ops.get_unchecked(i) };
+                            let last_i = unsafe { *fe.lasts.get_unchecked(i) };
+                            num2 += op_i - last_i;
+                            unsafe { *fe.lasts.get_unchecked_mut(i) = op_i; }
+                            let dp = unsafe { *fe.drone_ptrs.get_unchecked(i) };
+                            if !dp.is_null() {
+                                unsafe { (*dp).last = op_i; }
                             }
-                            fe.m_dirty = 0;
                         }
+                        fe.m_dirty = 0;
+                    }
 
-                        if fe.global_op_count <= num {
-                            let cur_g = fe.global_op_count;
-                            let cand = fe.m_present & !fe.m_await & fe.m_se & fe.m_in_win;
-                            let mut di_mask = if cand != 0 {
-                                unsafe { le_mask_fast::<AVX2>(&fe.ops_run, cand, fe.drones.len(), cur_g) }
-                            } else {
-                                0
-                            };
-                            while di_mask != 0 && fe.global_op_count <= num {
-                                let di = di_mask.trailing_zeros() as usize;
-                                di_mask &= di_mask - 1;
-                                if unsafe { *fe.ops.get_unchecked(di) } > cur_g {
-                                    continue;
+                    if fe.global_op_count <= num {
+                        let cur_g = fe.global_op_count;
+                        let cand = fe.m_present & !fe.m_await & fe.m_se & fe.m_in_win;
+                        let mut di_mask = if cand != 0 {
+                            unsafe { le_mask_fast::<AVX2>(&fe.ops_run, cand, fe.drones.len(), cur_g) }
+                        } else {
+                            0
+                        };
+                        while di_mask != 0 && fe.global_op_count <= num {
+                            let di = di_mask.trailing_zeros() as usize;
+                            di_mask &= di_mask - 1;
+                            if unsafe { *fe.ops.get_unchecked(di) } > cur_g {
+                                continue;
+                            }
+                            let dp = unsafe { *fe.drone_ptrs.get_unchecked(di) };
+                            let tag = unsafe { (*dp).se_tag };
+                            let has_cs = !fe.cell_sleepers.is_empty();
+                            let changes_cells = has_cs && se_may_change_cells(sim, di, unsafe { &*dp });
+                            if tag != SE_COLD && tag != SE_NONE {
+                                let d = unsafe { &mut *dp };
+                                let active = fe.active_count;
+                                match apply_hot_se::<AVX2>(sim, d, di, active) {
+                                    Ok(_) => {
+                                        let op_new = d.op;
+                                        num2 += op_new - d.last;
+                                        d.last = op_new;
+                                        let bit = 1u64 << di;
+                                        let nb = !bit;
+                                        fe.m_se &= nb;
+                                        fe.m_special &= nb;
+                                        fe.m_lonly &= nb;
+                                        fe.m_anchor &= nb;
+                                        fe.m_dirty &= nb;
+                                        unsafe {
+                                            *fe.ops.get_unchecked_mut(di) = op_new;
+                                            *fe.ops_run.get_unchecked_mut(di) = op_new;
+                                            *fe.lasts.get_unchecked_mut(di) = op_new;
+                                        }
+                                        if op_new > num { fe.m_in_win &= nb; }
+                                    }
+                                    Err(e) => {
+                                        apply_hot_se_err(sim, fe, di, e, &mut num2);
+                                    }
                                 }
-                                let dp = unsafe { *fe.drone_ptrs.get_unchecked(di) };
-                                let tag = unsafe { (*dp).se_tag };
-                                let has_cs = !fe.cell_sleepers.is_empty();
-                                let changes_cells = has_cs && se_may_change_cells(sim, di, unsafe { &*dp });
-                                if tag != SE_COLD && tag != SE_NONE {
-                                    let d = unsafe { &mut *dp };
-                                    let active = fe.active_count;
-                                    match apply_hot_se(sim, d, di, active) {
-                                        Ok(_) => {
-                                            let op_new = d.op;
-                                            num2 += op_new - d.last;
-                                            d.last = op_new;
-                                            let bit = 1u64 << di;
-                                            let nb = !bit;
-                                            fe.m_se &= nb;
-                                            fe.m_special &= nb;
-                                            fe.m_lonly &= nb;
-                                            fe.m_anchor &= nb;
-                                            fe.m_dirty &= nb;
-                                            unsafe {
-                                                *fe.ops.get_unchecked_mut(di) = op_new;
-                                                *fe.ops_run.get_unchecked_mut(di) = op_new;
-                                                *fe.lasts.get_unchecked_mut(di) = op_new;
-                                            }
-                                            if op_new > num { fe.m_in_win &= nb; }
-                                        }
-                                        Err(e) => {
-                                            d.set_se(FastSE::Error(Box::new(e)));
-                                            fe.sync_bits(di);
-                                            let _ = apply_side_effect_fast(sim, fe, di);
-                                            if let Some(d2) = fe.drones.get_mut(di).and_then(|x| x.as_mut()) {
-                                                num2 += d2.op - d2.last;
-                                                d2.last = d2.op;
-                                                fe.ops[di] = d2.op;
-                                                fe.lasts[di] = d2.op;
-                                                fe.m_dirty &= !(1u64 << di);
-                                            }
-                                        }
-                                    }
-                                    let mut need_remask = false;
-                                    if !fe.sleepers.is_empty() {
-                                        wake_sleepers_fast(sim, fe, cur_g, di);
-                                        need_remask = true;
-                                    }
-                                    if changes_cells && !fe.cell_sleepers.is_empty() {
-                                        wake_cell_sleepers_fast(sim, fe, const_strs, cur_g, di);
-                                        need_remask = true;
-                                    }
-                                    if need_remask {
-                                        let after_di = if di < 63 { !0u64 << (di + 1) } else { 0u64 };
-                                        di_mask = (fe.m_present & !fe.m_await & fe.m_se & fe.m_in_win) & after_di;
-                                    }
-                                } else {
-                                    let applied = apply_side_effect_fast(sim, fe, di);
-                                    let all_done = match applied {
-                                        Ok((_, done)) => done,
-                                        Err(e) => {
-                                            if let Some(d) = fe.drones.get_mut(di).and_then(|x| x.as_mut()) {
-                                                d.set_se(FastSE::Error(Box::new(e)));
-                                            }
-                                            fe.sync_bits(di);
-                                            let _ = apply_side_effect_fast(sim, fe, di);
-                                            false
-                                        }
-                                    };
-                                    if all_done {
-                                        if num2 != 0 {
-                                            add_power_ops(sim, num2);
-                                        }
-                                        return true;
-                                    }
-                                    let di_eff = if di >= fe.drones.len() && fe.drones.len() == 1 { 0 } else { di };
-                                    if let Some(d) = fe.drones.get_mut(di_eff).and_then(|x| x.as_mut()) {
-                                        num2 += d.op - d.last;
-                                        d.last = d.op;
-                                        if di_eff < 64 {
-                                            fe.ops[di_eff] = d.op;
-                                            fe.lasts[di_eff] = d.op;
-                                            fe.m_dirty &= !(1u64 << di_eff);
-                                        }
-                                    }
-                                    if di_eff != di {
-                                        break;
-                                    }
-                                    if !fe.sleepers.is_empty() {
-                                        wake_sleepers_fast(sim, fe, cur_g, di);
-                                    }
-                                    if changes_cells && !fe.cell_sleepers.is_empty() {
-                                        wake_cell_sleepers_fast(sim, fe, const_strs, cur_g, di);
-                                    }
+                                let mut need_remask = false;
+                                if !fe.sleepers.is_empty() {
+                                    wake_sleepers_fast(sim, fe, cur_g, di);
+                                    need_remask = true;
+                                }
+                                if changes_cells && !fe.cell_sleepers.is_empty() {
+                                    wake_cell_sleepers_fast(sim, fe, const_strs, cur_g, di);
+                                    need_remask = true;
+                                }
+                                if need_remask {
                                     let after_di = if di < 63 { !0u64 << (di + 1) } else { 0u64 };
                                     di_mask = (fe.m_present & !fe.m_await & fe.m_se & fe.m_in_win) & after_di;
                                 }
-                            }
-                        }
-                    } else {
-                        for (i, slot) in fe.drones.iter_mut().enumerate() {
-                            if let Some(d) = slot.as_mut() {
-                                let diff = d.op - d.last;
-                                d.last = d.op;
-                                num2 += diff;
-                                if i < 64 {
-                                    fe.ops[i] = d.op;
-                                    fe.lasts[i] = d.op;
-                                    fe.m_dirty &= !(1u64 << i);
+                            } else {
+                                match apply_cold_se_multi(sim, fe, const_strs, di, cur_g, changes_cells, &mut num2, &mut di_mask) {
+                                    Ok(true) => return true,
+                                    Ok(false) => {}
+                                    Err(()) => break,
                                 }
                             }
-                        }
-                        let mut di = 0usize;
-                        while di < fe.drones.len() && fe.global_op_count <= num {
-                            let due = match fe.drones[di].as_ref() {
-                                Some(d) => d.awaited_drone_id < 0 && d.se_tag != SE_NONE && d.op <= fe.global_op_count,
-                                None => false,
-                            };
-                            if due {
-                                let changes_cells = !fe.cell_sleepers.is_empty()
-                                    && se_may_change_cells(sim, di, fe.drones[di].as_ref().unwrap());
-                                let applied = apply_side_effect_fast(sim, fe, di);
-                                let all_done = match applied {
-                                    Ok((_, done)) => done,
-                                    Err(e) => {
-                                        if let Some(d) = fe.drones.get_mut(di).and_then(|x| x.as_mut()) {
-                                            d.set_se(FastSE::Error(Box::new(e)));
-                                        }
-                                        fe.sync_bits(di);
-                                        let _ = apply_side_effect_fast(sim, fe, di);
-                                        false
-                                    }
-                                };
-                                if all_done {
-                                    if num2 != 0 {
-                                        add_power_ops(sim, num2);
-                                    }
-                                    return true;
-                                }
-                                let di_eff = if di >= fe.drones.len() && fe.drones.len() == 1 { 0 } else { di };
-                                if let Some(d) = fe.drones.get_mut(di_eff).and_then(|x| x.as_mut()) {
-                                    num2 += d.op - d.last;
-                                    d.last = d.op;
-                                    if di_eff < 64 {
-                                        fe.ops[di_eff] = d.op;
-                                        fe.lasts[di_eff] = d.op;
-                                        fe.m_dirty &= !(1u64 << di_eff);
-                                    }
-                                }
-                                if di_eff != di {
-                                    break;
-                                }
-                                if !fe.sleepers.is_empty() {
-                                    let cur_g = fe.global_op_count;
-                                    wake_sleepers_fast(sim, fe, cur_g, di);
-                                }
-                                if changes_cells && !fe.cell_sleepers.is_empty() {
-                                    let cur_g = fe.global_op_count;
-                                    wake_cell_sleepers_fast(sim, fe, const_strs, cur_g, di);
-                                }
-                            }
-                            di += 1;
                         }
                     }
                     if num2 != 0 {
@@ -42016,9 +42380,7 @@ mod fast_exec {
                     known_g = None;
                     let mut m = i64::MAX;
                     for d in fe.drones.iter().flatten() {
-                        if d.awaited_drone_id < 0 && d.op < m {
-                            m = d.op;
-                        }
+                        if d.awaited_drone_id < 0 && d.op < m { m = d.op; }
                     }
                     if m < i64::MAX { m } else { num }
                 };
@@ -42100,6 +42462,62 @@ mod fast_exec {
     /// non-invalidating timers (`WaterDecay`, `UsePower`, `ReceiveWater`, `ReceiveFertilizer`).
     #[allow(clippy::too_many_arguments)]
     pub fn run_fast_loop(
+        sim: &mut Sim,
+        limit: i64,
+        frame: i64,
+        lb: Option<&'static Lb>,
+        goal_at: &mut Option<f64>,
+        has_fork_prog: bool,
+        frame_ctr: &mut u32,
+        wall_start: std::time::Instant,
+        wall_limit: f64,
+    ) -> R<()> {
+        #[cfg(target_arch = "x86_64")]
+        if fe_has_avx2_bmi() {
+            return unsafe {
+                run_fast_loop_avx2(sim, limit, frame, lb, goal_at, has_fork_prog, frame_ctr, wall_start, wall_limit)
+            };
+        }
+        run_fast_loop_scalar(sim, limit, frame, lb, goal_at, has_fork_prog, frame_ctr, wall_start, wall_limit)
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    #[target_feature(enable = "avx2,bmi1,bmi2,popcnt")]
+    #[allow(clippy::too_many_arguments)]
+    unsafe fn run_fast_loop_avx2(
+        sim: &mut Sim,
+        limit: i64,
+        frame: i64,
+        lb: Option<&'static Lb>,
+        goal_at: &mut Option<f64>,
+        has_fork_prog: bool,
+        frame_ctr: &mut u32,
+        wall_start: std::time::Instant,
+        wall_limit: f64,
+    ) -> R<()> {
+        run_fast_loop_impl(sim, limit, frame, lb, goal_at, has_fork_prog, frame_ctr, wall_start, wall_limit)
+    }
+
+    #[cold]
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    fn run_fast_loop_scalar(
+        sim: &mut Sim,
+        limit: i64,
+        frame: i64,
+        lb: Option<&'static Lb>,
+        goal_at: &mut Option<f64>,
+        has_fork_prog: bool,
+        frame_ctr: &mut u32,
+        wall_start: std::time::Instant,
+        wall_limit: f64,
+    ) -> R<()> {
+        run_fast_loop_impl(sim, limit, frame, lb, goal_at, has_fork_prog, frame_ctr, wall_start, wall_limit)
+    }
+
+    #[inline(always)]
+    #[allow(clippy::too_many_arguments)]
+    fn run_fast_loop_impl(
         sim: &mut Sim,
         limit: i64,
         frame: i64,
