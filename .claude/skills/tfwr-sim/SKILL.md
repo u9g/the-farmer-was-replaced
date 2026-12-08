@@ -195,6 +195,21 @@ python3 mutsearch.py emit run_reset.py m.jsonl 193,605 cand.py    # several (non
 
 A run to Megafarm 1 costs ~0.02 CPU-s and a whole fastest_reset run ~0.9 CPU-s, so ~5,000 early-game mutants x 32 seeds take ~50 min on 8 cores. `TFWR_MAX_RUN_S=<game seconds>` caps a leaderboard run (default 7200) so hung mutants die at ~1.3x the baseline's time (not part of the run-cache key; the harness turns the cache off). First-pass winners are mostly noise (thousands of comparisons): re-screen the top few percent on a second seed base with 256 seeds, then whole runs, then fresh blocks without `--crn`.
 
+## Early-game unlock-order Pareto-DP (`unlock_order_dp.py`)
+
+`unlock_order_dp.py` (next to this file) is a physics-based layered topological Pareto-frontier dynamic program over all ~22,000 reachable early-game unlock subsets (`Start -> Megafarm 1`, 24 unlocks). Unlike the older linear-rate LP in `old/reset_planner_lp/`, it conserves water tanks (accrual `2^W/20`, soil evaporation `0.04*m*w`, strict soil-water conservation across expands), power rounds (`4x4`/`6x6 power_mini`), fertilizer accrual, exact pre-Polyculture Manhattan-3 companion probabilities per layout, `grow_dev = 0.2` Jensen waits, and interleaved mixed-lap co-production, scoring arrival states at `Megafarm 1` with live `GIVE_AT` shadow prices (`water 0.238 s/tank`, `carrot 0.0158 s`, `wood 0.00237 s`, `hay 0.00086 s`, `ws 0.0020 s`, concave water-deficit penalty).
+
+```
+python3 .claude/skills/tfwr-sim/unlock_order_dp.py eval                        # stretch-by-stretch calibration vs. 64-seed baseline (-2.4% total err)
+python3 .claude/skills/tfwr-sim/unlock_order_dp.py search --top 10 --detail    # global Pareto-DP over all legal orders (~40s, ~1.7M transitions)
+python3 .claude/skills/tfwr-sim/unlock_order_dp.py search --allow-defer        # also test deferring optional unlocks past Megafarm 1
+python3 .claude/skills/tfwr-sim/unlock_order_dp.py sensitivity                 # single-upgrade shifts, deferrals, and pairwise bundle synergies
+python3 .claude/skills/tfwr-sim/unlock_order_dp.py sim-calibrate --seeds 64    # live tfwr_sim.rs --until megafarm=1 residual check
+python3 .claude/skills/tfwr-sim/unlock_order_dp.py sim-prices --seeds 128      # re-measure GIVE_AT shadow prices at Megafarm 1
+```
+
+Calibrated against `run_reset.py` (2026-12-08, `475.9s` pred vs `487.5s` actual, `wat 26.3` vs `24.2`, `pwr 16` vs `14`), global DP confirms the baseline unlock set is optimal (every deferral loses `+19..+178s`) and the order sits within `1.7s` (`0.36%`) of the global physics optimum, independently recovering `Watering 1 < Carrots 1`, `Trees 1 < Speed 3`, `Grass 3 + Trees 3` coupled bundle (`-20.4s` pairwise synergy), and `Sunflowers 1` + `4x4 power_mini` before `Speed 4`.
+
 ## Gotchas
 
 - **`--fork-at` resets script globals:** a fork restarts the script from the checkpoint's farm/items, so module globals go back to their initial values. Timing globals such as `B3_LT_12`/`B3_LT_16` (last cactus harvest) then send the first round down a slow path that never runs in whole runs: forcing the 12x12 fast path screened -0.96s +/-0.07 from `cactus=1` but -0.0003s from `pumpkins=5`. Fork at least one stretch before any code that reads state set by the previous stretch, and confirm on whole runs.
