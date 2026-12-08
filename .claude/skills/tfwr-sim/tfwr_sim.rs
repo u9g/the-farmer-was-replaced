@@ -31857,6 +31857,10 @@ mod fast_exec {
         /// stand at read `virt_i` of the pass while frames/regs still stand at the pass start. Whoever
         /// un-anchors the drone replays those reads from `cell_prev` first (`materialize_virtual_reads`).
         pub virt_i: u8,
+        /// Ops of `op` not yet counted as run: a virtual sleeper stands at its next read beyond the
+        /// window end, while a running drone stops right past the end and runs the rest in later chunks
+        /// (see `settle_virtual_overshoot`), which is when the power they use is charged.
+        pub virt_over: i64,
         pub cv_prev: f64,
         pub cv_sleep: Option<(u16, f64, i64, i64, i64, i64, i64, i64)>, // (local_idx, v_now, c0, t0, base, od, off, p)
         pub cell_cur: FCellPass,
@@ -31993,6 +31997,7 @@ mod fast_exec {
                 item_gate: None,
                 clock_od: 0,
                 virt_i: 0,
+                virt_over: 0,
                 cv_prev: f64::NAN,
                 cv_sleep: None,
                 sleep_flag: false,
@@ -32066,6 +32071,7 @@ mod fast_exec {
                 item_gate: None,
                 clock_od: 0,
                 virt_i: 0,
+                virt_over: 0,
                 cv_prev: f64::NAN,
                 cv_sleep: None,
                 sleep_flag: false,
@@ -32661,6 +32667,7 @@ mod fast_exec {
         pub next_execution_time: i64,
         pub sleepers: Vec<(usize, usize, i64)>,       // (drone_idx, item_id, period)
         pub cell_sleepers: Vec<(usize, i64, i64)>,    // (drone_idx, c0, anchor)
+        pub over_list: Vec<usize>,                    // drones with virt_over != 0
         pub settle_q: Vec<usize>,                     // un-anchored drones whose virtual reads await replay
         pub sleepers_od: i64,
         pub cell_sleepers_has_water: bool,
@@ -32715,6 +32722,7 @@ mod fast_exec {
                 cell_sleepers_has_water: false,
                 cell_sleepers_has_items: false,
                 cell_sleepers_has_clock: false,
+                over_list: Vec::new(),
                 settle_q: Vec::new(),
                 waiting_scratch: Vec::new(),
                 jit_ctx: Box::new(jit::JitCtx::new_empty()),
@@ -32891,6 +32899,7 @@ mod fast_exec {
                 return;
             }
             let base = self.global_op_count;
+            let mut over_adj = 0i64;
             let mut k = 0;
             while k < self.cell_sleepers.len() {
                 let (si, _c0, old_anchor) = self.cell_sleepers[k];
@@ -32931,6 +32940,12 @@ mod fast_exec {
                                 d.virt_i = i as u8;
                                 d.cell_anchor = q;
                                 d.anchor_flag = true;
+                                let over = (q - (num + 1)).max(0);
+                                over_adj += d.virt_over - over;
+                                if over != 0 && d.virt_over == 0 {
+                                    self.over_list.push(si);
+                                }
+                                d.virt_over = over;
                                 Some(q)
                             }
                         } else {
@@ -33027,6 +33042,7 @@ mod fast_exec {
                     }
                 }
             }
+            self.unflushed_ops += over_adj;
             self.cell_sleepers_has_clock = false;
             if self.cell_sleepers.is_empty() {
                 self.cell_sleepers_has_water = false;
@@ -45200,6 +45216,26 @@ mod fast_exec {
         fe.sync_bits(si);
     }
 
+    /// Chunk start: the ops a (former) virtual sleeper stands beyond the last window end are run in this
+    /// window as far as it reaches, as by a running drone, and count from now on.
+    #[cold]
+    #[inline(never)]
+    fn settle_virtual_overshoot(fe: &mut FastExec, num: i64) {
+        let mut list = std::mem::take(&mut fe.over_list);
+        let mut run = 0i64;
+        list.retain(|&si| match fe.drones.get_mut(si) {
+            Some(Some(d)) if d.virt_over != 0 => {
+                let over = (d.op - (num + 1)).max(0).min(d.virt_over);
+                run += d.virt_over - over;
+                d.virt_over = over;
+                over != 0
+            }
+            _ => false,
+        });
+        fe.unflushed_ops += run;
+        fe.over_list = list;
+    }
+
     #[cold]
     #[inline(never)]
     fn settle_virtual_sleepers(sim: &mut Sim, fe: &mut FastExec, const_strs: &[u64]) {
@@ -45335,7 +45371,10 @@ mod fast_exec {
                         }
                     }
                 }
-                d.op - old_op
+                let over = if d.virt_over != 0 { (d.op - (fe.win_num + 1)).max(0) } else { 0 };
+                let was = d.virt_over;
+                d.virt_over = over;
+                d.op - old_op + was - over
             };
             fe.unflushed_ops += op_delta;
             fe.sync_bits(si);
@@ -45591,7 +45630,12 @@ mod fast_exec {
                                 if let Some((at, _)) = dm.spin_read.as_mut() {
                                     *at = q - p;
                                 }
-                                fe.unflushed_ops += q - c;
+                                let over = (q - (num + 1)).max(0);
+                                fe.unflushed_ops += q - c - over + dm.virt_over;
+                                if over != 0 && dm.virt_over == 0 {
+                                    fe.over_list.push(si);
+                                }
+                                dm.virt_over = over;
                                 if let Some(slot) = fe.cell_sleepers.iter_mut().find(|e| e.0 == si) {
                                     *slot = (si, c, q);
                                 } else {
@@ -47094,6 +47138,9 @@ mod fast_exec {
         }
         if !fe.settle_q.is_empty() {
             settle_virtual_sleepers(sim, fe, const_strs);
+        }
+        if !fe.over_list.is_empty() {
+            settle_virtual_overshoot(fe, num);
         }
         if fe.drones.len() > 64 {
             return execute_one_chunk_large(
