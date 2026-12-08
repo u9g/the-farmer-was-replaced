@@ -6205,8 +6205,6 @@ def mz_serve3(goal, per, cost, g0, park):
 				lt_p = t
 				lt1 = {lt_p: 1}
 				if chk_md:
-					if MAZE_PRE_SPLIT == []:
-						mz_pre_sp()
 					t = measure()
 					if buy_md:
 						while num_items(ITEM_GOLD) < MAZE_MIDRUN_BUY_GOLD:
@@ -12307,7 +12305,6 @@ def mz_prep(gold_goal):
 MAZE_STARTING_GOLD = 0
 MAZE_MAP_IS_COMPLETE = False
 MAZE_FETCH_WHILE_MAPPING_DIST = 8
-MAZE_PRE_SPLIT = []
 def mz_explore_edges4(me, si, n, cost, goal, ret_state):
 	global DIR_TILE_INDEX_OFFSET
 	dd = [n, 1, -n, -1]
@@ -12930,87 +12927,6 @@ def mz_merge_ext(adj, dp, pd, order, el, dd):
 	return has_sc
 def mz_dfs_pocket():
 	pass
-def mz_pre_sp():
-	global MAZE_PRE_SPLIT
-	p_ord = MAZE_TILE_VISIT_ORDER
-	p_tot = len(p_ord)
-	if p_tot < 2:
-		MAZE_PRE_SPLIT = False
-		return
-	p_cn = MAZE_BRANCH_SIZES
-	p_targ = p_tot // 2
-	p_bi = p_tot // 2
-	p_best = p_ord[p_bi][0]
-	p_bc = p_cn[p_best]
-	p_bv = abs(p_bc - p_targ)
-	if p_bv:
-		p_lo = p_targ - p_bv
-		p_hi = p_targ + p_bv
-		for p_oi in range(1, p_tot):
-			p_x, p_px = p_ord[p_oi]
-			p_cx = p_cn[p_x]
-			if p_lo < p_cx < p_hi:
-				p_best = p_x
-				p_bi = p_oi
-				p_bc = p_cx
-				p_bv = abs(p_cx - p_targ)
-				if p_bv:
-					p_lo = p_targ - p_bv
-					p_hi = p_targ + p_bv
-				else:
-					break
-	p_rest_ord = p_ord[:p_bi]
-	if p_bc == 1:
-		p_sub = {p_best: True}
-		p_sub_ord = [p_ord[p_bi]]
-		p_rest_ord += p_ord[p_bi + 1:]
-	elif p_bi + p_bc == p_tot:
-		p_sub_ord = p_ord[p_bi:]
-		p_sub = {}
-		for p_x, p_px in p_sub_ord:
-			p_sub[p_x] = True
-	else:
-		p_sub = {p_best: True}
-		p_sub_ord = [p_ord[p_bi]]
-		p_rem = p_bc - 1
-		for p_oi in range(p_bi + 1, p_tot):
-			p_e = p_ord[p_oi]
-			p_x, p_px = p_e
-			if p_px in p_sub:
-				p_sub[p_x] = True
-				p_sub_ord.append(p_e)
-				p_rem -= 1
-				if p_rem:
-					continue
-				p_rest_ord += p_ord[p_oi + 1:]
-				break
-			else:
-				p_rest_ord.append(p_e)
-	p_rest = {}
-	for p_x, p_px in p_rest_ord:
-		p_rest[p_x] = True
-	half_s = p_bc // 2
-	pk_sub = p_best
-	for px0, ppx0 in p_sub_ord:
-		if p_cn[px0] > half_s:
-			pk_sub = px0
-	pd0 = MAZE_PARENT_DIR
-	root0 = MAZE_ROOT_TILE
-	anc0 = {}
-	y0 = pd0[p_best][2]
-	while y0 != root0:
-		anc0[y0] = True
-		y0 = pd0[y0][2]
-	anc0[root0] = True
-	half_r = (p_tot - p_bc) // 2
-	pk_rest = root0
-	for px0, ppx0 in p_rest_ord:
-		cx0 = p_cn[px0]
-		if px0 in anc0:
-			cx0 -= p_bc
-		if cx0 > half_r:
-			pk_rest = px0
-	MAZE_PRE_SPLIT = (p_best, p_bc, p_sub, p_sub_ord, p_rest, p_rest_ord, pk_sub, pk_rest)
 def mz_wait_and_solve(r0, hs_sc, n, cost, goal):
 	adj, dp, pd, order, cur, mh0 = r0
 	dd = DIR_TILE_INDEX_OFFSET
@@ -13121,7 +13037,6 @@ def mz_finalize_merged(st_m, n, cost, goal):
 	global MAZE_TILE_VISIT_ORDER
 	global MAZE_LOST_WAIT_SECS
 	global MAZE_MAP_IS_COMPLETE
-	global MAZE_PRE_SPLIT
 	adj, dp, pd, order, cur, has_sc = st_m
 	MAZE_SIZE = n
 	DIR_TILE_INDEX_OFFSET = [n, 1, -n, -1]
@@ -13131,7 +13046,6 @@ def mz_finalize_merged(st_m, n, cost, goal):
 		cnt[x] = 1
 	for x, px in order[:0:-1]:
 		cnt[px] += cnt[x]
-	MAZE_PRE_SPLIT = []
 	MAZE_OPEN_NEIGHBORS = adj
 	MAZE_TILE_OWNER = dp
 	MAZE_HAS_SHORTCUT_WALL = has_sc
@@ -13162,68 +13076,6 @@ def mz_splitq_m(goal, per, cost, g0, park, q, keep_md):
 	root = MAZE_ROOT_TILE
 	ord_l = MAZE_TILE_VISIT_ORDER
 	own_ok = True
-	if q == 2 and MAZE_PRE_SPLIT:
-		global MAZE_PRE_SPLIT
-		global MAZE_WAITING_TILE
-		global MAZE_SHORTEST_PATHS
-		global MAZE_PATHS_NEED_REBUILD
-		f = max_drones() - num_drones() + 1
-		if f >= 2:
-			best, ts, sub, sub_ord, rest, rest_ord, pk_sub, pk_rest = MAZE_PRE_SPLIT
-			MAZE_PRE_SPLIT = None
-			cn = MAZE_BRANCH_SIZES
-			u0, u1, y = pd[best]
-			while y != root:
-				cn[y] -= ts
-				u0, u1, y = pd[y]
-			cn[root] -= ts
-			side = True
-			ts2 = measure()
-			if ts2:
-				t2x, t2y = ts2
-				if (t2x + t2y * n) in sub:
-					side = False
-			if side:
-				MAZE_TILE_OWNER = sub
-				MAZE_TILE_VISIT_ORDER = sub_ord
-				MAZE_ROOT_TILE = best
-				MAZE_WAITING_TILE = pk_sub
-			else:
-				MAZE_TILE_OWNER = rest
-				MAZE_TILE_VISIT_ORDER = rest_ord
-				MAZE_WAITING_TILE = pk_rest
-			MAZE_PATHS_NEED_REBUILD = True
-			MAZE_SHORTEST_PATHS = {}
-			k_buy = MAZE_MIDRUN_BUY_GOLD
-			k_me = MAZE_MY_DRONE_ID
-			k_md = MAZE_KNOWN_MAX_DRONES
-			MAZE_MIDRUN_BUY_GOLD = 0
-			MAZE_MY_DRONE_ID = 1
-			MAZE_LOST_WAIT_SECS = 0
-			if not keep_md:
-				MAZE_KNOWN_MAX_DRONES = 0
-			w = MAZE_SPAWNED_HELPER_DRONE
-			MAZE_SPAWNED_HELPER_DRONE = None
-			h = spawn_drone(mz_kidq_m, goal, per, cost, g0, park, 0, w, keep_md)
-			MAZE_MIDRUN_BUY_GOLD = k_buy
-			MAZE_MY_DRONE_ID = k_me
-			MAZE_KNOWN_MAX_DRONES = k_md
-			MAZE_ROOT_TILE = root
-			if h:
-				MAZE_SPAWNED_HELPER_DRONE = h
-				if side:
-					MAZE_TILE_OWNER = rest
-					MAZE_TILE_VISIT_ORDER = rest_ord
-					MAZE_WAITING_TILE = pk_rest
-				else:
-					MAZE_TILE_OWNER = sub
-					MAZE_TILE_VISIT_ORDER = sub_ord
-					MAZE_ROOT_TILE = best
-					MAZE_WAITING_TILE = pk_sub
-				return
-			MAZE_SPAWNED_HELPER_DRONE = w
-			MAZE_TILE_VISIT_ORDER = ord_l
-		MAZE_PRE_SPLIT = None
 	while q > 1:
 		f = max_drones() - num_drones() + 1
 		if q > f:
