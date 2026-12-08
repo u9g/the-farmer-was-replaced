@@ -7500,60 +7500,82 @@ PUMPKIN_CARROT_MULTIPLIER = 1.4
 PUMPKIN_EXTRA_CARROT_CREDIT = 0
 PUMPKIN_SHORT_MOVE_TABLE = None
 PUMPKIN_SLICE_CACHE = {}
+def pk_mk_loop(w, h, st, ds, x0, y0, has_g):
+	dmap = {'N': (North, 0, 1), 'E': (East, 1, 0), 'S': (South, 0, -1), 'W': (West, -1, 0)}
+	g = None
+	if has_g:
+		g = []
+		for ix in range(w):
+			col = []
+			for iy in range(h):
+				col.append(0)
+			g.append(col)
+	dirs = []
+	steps = []
+	x = x0
+	y = y0
+	i = 0
+	for ch in ds:
+		d, dx, dy = dmap[ch]
+		if has_g:
+			g[x][y] = i
+		dirs.append(d)
+		steps.append((i, x * st + y, d))
+		x += dx
+		y += dy
+		i += 1
+	if not has_g:
+		steps.append((i, x * st + y, None))
+	return (g, dirs, steps)
 def pk_tab(table_kind):
 	global PUMPKIN_SHORT_MOVE_TABLE
 	if PUMPKIN_SHORT_MOVE_TABLE == None:
-		PUMPKIN_SHORT_MOVE_TABLE = [None, None, None, None, None]
+		PUMPKIN_SHORT_MOVE_TABLE = [None, None, None, None, None, None]
 	table_entry = PUMPKIN_SHORT_MOVE_TABLE[table_kind]
 	if table_entry != None:
 		return table_entry
 	if table_kind == 2:
-		loop_dirs = (North, North, North, North, North, East, East, East, East, East, South, West, West, West, West, South, East, East, East, East, South, West, West, West, West, South, East, East, East, East, South, West, West, West, West, West)
-		loop_steps = ((0, 0, North), (1, 1, North), (2, 2, North), (3, 3, North), (4, 4, North), (5, 5, East), (6, 13, East), (7, 21, East), (8, 29, East), (9, 37, East), (10, 45, South), (11, 44, West), (12, 36, West), (13, 28, West), (14, 20, West), (15, 12, South), (16, 11, East), (17, 19, East), (18, 27, East), (19, 35, East), (20, 43, South), (21, 42, West), (22, 34, West), (23, 26, West), (24, 18, West), (25, 10, South), (26, 9, East), (27, 17, East), (28, 25, East), (29, 33, East), (30, 41, South), (31, 40, West), (32, 32, West), (33, 24, West), (34, 16, West), (35, 8, West))
-		table_entry = (36, 8, ((0, 1, 2, 3, 4, 5), (35, 26, 25, 16, 15, 6), (34, 27, 24, 17, 14, 7), (33, 28, 23, 18, 13, 8), (32, 29, 22, 19, 12, 9), (31, 30, 21, 20, 11, 10)), loop_dirs + loop_dirs, loop_steps + loop_steps, None, False)
+		g, ld, ls = pk_mk_loop(6, 6, 8, 'NNNNNEEEEESWWWWSEEEESWWWWSEEEESWWWWW', 0, 0, True)
+		table_entry = (36, 8, g, ld + ld, ls + ls, None, False)
+	elif table_kind == 0:
+		gp55 = PUMPKIN_SHORT_MOVE_TABLE[5]
+		if gp55 == None:
+			x6 = FAST_MOVE_X_STEPS[6]
+			y6 = FAST_MOVE_Y_STEPS[6]
+			gp55 = []
+			for k in range(55):
+				dx = (k + 5) // 11
+				if dx > 2:
+					dx -= 5
+				dy = ((k + 5) % 11 - 5) % 6
+				if dy > 3:
+					dy -= 6
+				gp55.append(x6[dx] + y6[dy])
+			PUMPKIN_SHORT_MOVE_TABLE[5] = gp55
+		g, ld, ls = pk_mk_loop(3, 6, 11, 'NNNNNEESWSESWSESWW', 0, 0, True)
+		table_entry = (18, 11, g, ld + ld, ls + ls, gp55, False)
 	else:
-		goto_tables = PUMPKIN_SHORT_MOVE_TABLE[4]
-		if goto_tables == None:
-			move_east_south2 = (East, South, South)
-			move_east_south = (East, South)
-			move_east_north = (East, North)
-			move_east_north2 = (East, North, North)
-			move_east_north3 = (East, North, North, North)
-			move_east2_south2 = (East, East, South, South)
-			move_east2_south = (East, East, South)
-			move_east2_north = (East, East, North)
-			move_east2_north2 = (East, East, North, North)
-			move_east2_north3 = (East, East, North, North, North)
-			move_west2_south2 = (West, West, South, South)
-			move_west2_south = (West, West, South)
-			move_west2_north = (West, West, North)
-			move_west2_north2 = (West, West, North, North)
-			move_west2_north3 = (West, West, North, North, North)
-			move_west_south2 = (West, South, South)
-			move_west_south = (West, South)
-			move_west_north = (West, North)
-			move_west_north2 = (West, North, North)
-			move_west_north3 = (West, North, North, North)
-			goto_paths_49 = ((), STEPS_NORTH_1, STEPS_NORTH_2, STEPS_NORTH_3, (East, South, South, South), move_east_south2, move_east_south, STEPS_EAST_1, move_east_north, move_east_north2, move_east_north3, (East, East, South, South, South), move_east2_south2, move_east2_south, STEPS_EAST_2, move_east2_north, move_east2_north2, move_east2_north3, (East, East, East, South, South, South), (East, East, East, South, South), (East, East, East, South), STEPS_EAST_3, (East, East, East, North), (East, East, East, North, North), (East, East, East, North, North, North), (West, West, West, South, South, South), (West, West, West, South, South), (West, West, West, South), STEPS_WEST_3, (West, West, West, North), (West, West, West, North, North), (West, West, West, North, North, North), (West, West, South, South, South), move_west2_south2, move_west2_south, STEPS_WEST_2, move_west2_north, move_west2_north2, move_west2_north3, (West, South, South, South), move_west_south2, move_west_south, STEPS_WEST_1, move_west_north, move_west_north2, move_west_north3, STEPS_SOUTH_3, STEPS_SOUTH_2, STEPS_SOUTH_1)
-			goto_paths_55 = ((), STEPS_NORTH_1, STEPS_NORTH_2, STEPS_NORTH_3, STEPS_SOUTH_2, STEPS_SOUTH_1, move_east_north, move_east_north2, move_east_north3, move_east_south2, move_east_south, STEPS_EAST_1, move_east_north, move_east_north2, move_east_north3, move_east_south2, move_east_south, move_east2_north, move_east2_north2, move_east2_north3, move_east2_south2, move_east2_south, STEPS_EAST_2, move_east2_north, move_east2_north2, move_east2_north3, move_east2_south2, move_east2_south, move_west2_north, move_west2_north2, move_west2_north3, move_west2_south2, move_west2_south, STEPS_WEST_2, move_west2_north, move_west2_north2, move_west2_north3, move_west2_south2, move_west2_south, move_west_north, move_west_north2, move_west_north3, move_west_south2, move_west_south, STEPS_WEST_1, move_west_north, move_west_north2, move_west_north3, move_west_south2, move_west_south, STEPS_NORTH_1, STEPS_NORTH_2, STEPS_NORTH_3, STEPS_SOUTH_2, STEPS_SOUTH_1)
-			goto_tables = (goto_paths_49, goto_paths_55)
-			PUMPKIN_SHORT_MOVE_TABLE[4] = goto_tables
-		goto_paths_49, goto_paths_55 = goto_tables
-		if table_kind == 0:
-			loop_dirs = (North, North, North, North, North, East, East, South, West, South, East, South, West, South, East, South, West, West)
-			loop_steps = ((0, 0, North), (1, 1, North), (2, 2, North), (3, 3, North), (4, 4, North), (5, 5, East), (6, 16, East), (7, 27, South), (8, 26, West), (9, 15, South), (10, 14, East), (11, 25, South), (12, 24, West), (13, 13, South), (14, 12, East), (15, 23, South), (16, 22, West), (17, 11, West))
-			table_entry = (18, 11, ((0, 1, 2, 3, 4, 5), (17, 14, 13, 10, 9, 6), (16, 15, 12, 11, 8, 7)), loop_dirs + loop_dirs, loop_steps + loop_steps, goto_paths_55, False)
-		elif table_kind == 1:
-			loop_dirs = (North, North, North, East, East, East, South, West, West, South, East, East, South, West, West, West)
-			loop_steps = ((0, 0, North), (1, 1, North), (2, 2, North), (3, 3, East), (4, 10, East), (5, 17, East), (6, 24, South), (7, 23, West), (8, 16, West), (9, 9, South), (10, 8, East), (11, 15, East), (12, 22, South), (13, 21, West), (14, 14, West), (15, 7, West))
-			table_entry = (16, 7, ((0, 1, 2, 3), (15, 10, 9, 4), (14, 11, 8, 5), (13, 12, 7, 6)), loop_dirs + loop_dirs, loop_steps + loop_steps, goto_paths_49, False)
+		gp49 = PUMPKIN_SHORT_MOVE_TABLE[4]
+		if gp49 == None:
+			x8 = FAST_MOVE_X_STEPS[8]
+			y8 = FAST_MOVE_Y_STEPS[8]
+			gp49 = []
+			for k in range(49):
+				dx = (k + 3) // 7
+				if dx > 3:
+					dx -= 7
+				dy = (k + 3) % 7 - 3
+				gp49.append(x8[dx] + y8[dy])
+			PUMPKIN_SHORT_MOVE_TABLE[4] = gp49
+		if table_kind == 1:
+			g, ld, ls = pk_mk_loop(4, 4, 7, 'NNNEEESWWSEESWWW', 0, 0, True)
+			table_entry = (16, 7, g, ld + ld, ls + ls, gp49, False)
 		else:
-			table_entry = (
-				(9, 7, None, (North, North, East, East, South, South, West, North), ((0, 0, North), (1, 1, North), (2, 2, East), (3, 9, East), (4, 16, South), (5, 15, South), (6, 14, West), (7, 7, North), (8, 8, None)), goto_paths_49, True),
-				(9, 7, None, (South, South, East, East, North, North, West, South), ((0, 2, South), (1, 1, South), (2, 0, East), (3, 7, East), (4, 14, North), (5, 15, North), (6, 16, West), (7, 9, South), (8, 8, None)), goto_paths_49, True),
-				(9, 7, None, (North, North, West, West, South, South, East, North), ((0, 14, North), (1, 15, North), (2, 16, West), (3, 9, West), (4, 2, South), (5, 1, South), (6, 0, East), (7, 7, North), (8, 8, None)), goto_paths_49, True),
-				(9, 7, None, (South, South, West, West, North, North, East, South), ((0, 16, South), (1, 15, South), (2, 14, West), (3, 7, West), (4, 0, North), (5, 1, North), (6, 2, East), (7, 9, South), (8, 8, None)), goto_paths_49, True),
-			)
+			res = []
+			for x0, y0, ds in ((0, 0, 'NNEESSWN'), (0, 2, 'SSEENNWS'), (2, 0, 'NNWWSSEN'), (2, 2, 'SSWWNNES')):
+				u0, ld, ls = pk_mk_loop(3, 3, 7, ds, x0, y0, False)
+				res.append((9, 7, None, ld, ls, gp49, True))
+			table_entry = res
 	PUMPKIN_SHORT_MOVE_TABLE[table_kind] = table_entry
 	return table_entry
 def pk_wait(merge_check_dir, pumpkin_carrot_cost, wait_seconds, harvest_on_timeout):
