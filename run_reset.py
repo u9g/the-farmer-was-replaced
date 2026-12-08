@@ -5072,9 +5072,14 @@ def mz_do_race(race_path_dirs, treasure_coords, substance_cost):
 	race_aborted = False
 	new_treasure_coords = None
 	has_stepped = False
+	g0 = num_items(ITEM_GOLD)
 	target_treasure_set = {treasure_coords: 1}
 	for step_dir in race_path_dirs:
 		if has_stepped:
+			if num_items(ITEM_GOLD) != g0:
+				race_aborted = True
+				new_treasure_coords = measure()
+				break
 			measured_treasure = measure()
 			if measured_treasure not in target_treasure_set:
 				race_aborted = True
@@ -5083,6 +5088,8 @@ def mz_do_race(race_path_dirs, treasure_coords, substance_cost):
 		move(step_dir)
 		has_stepped = True
 	if not race_aborted:
+		if num_items(ITEM_GOLD) != g0 or not can_harvest():
+			return (True, measure(), False)
 		return (False, None, use_item(ITEM_WEIRD_SUBSTANCE, substance_cost))
 	return (True, new_treasure_coords, False)
 def mz_try_harv(harvest_gold_threshold, gold_goal):
@@ -7426,14 +7433,6 @@ def sun_plant2(i, d, wet, b):
 						if num_items(ITEM_WATER) >= k:
 							use_item(ITEM_WATER, k)
 							w_cur = get_water()
-			elif w0 == 2:
-				ci -= 1
-				if ci < 17:
-					if m >= 11:
-						if w_cur < 0.2:
-							if num_items(ITEM_WATER):
-								use_item(ITEM_WATER, 1)
-								w_cur = get_water()
 			if fz:
 				use_item(ITEM_FERTILIZER)
 				by[m].append((x, y, 0))
@@ -12210,7 +12209,8 @@ def mz_adopt(tile):
 def mz_life(drone_id, gold_goal, stop_time, start_tiles, maze_start_time, should_park):
 	result = mz_life2(drone_id, gold_goal, stop_time, start_tiles, maze_start_time, should_park)
 	if MAZE_SPAWNED_HELPER_DRONE != None:
-		wait_for(MAZE_SPAWNED_HELPER_DRONE)
+		if not num_unlocked(Unlocks.Leaderboard):
+			wait_for(MAZE_SPAWNED_HELPER_DRONE)
 	return result
 def mz_life2(drone_id, gold_goal, stop_time, start_tiles, maze_start_time, should_park):
 	global MAZE_MAP_IS_COMPLETE
@@ -12286,6 +12286,9 @@ def mz_life2(drone_id, gold_goal, stop_time, start_tiles, maze_start_time, shoul
 		mz_explore3(start_tile_owners)
 		mz_serve3(gold_goal, gold_per_treasure, substance_cost, starting_gold, should_park)
 		if len(start_tiles) == 16 and num_items(ITEM_GOLD) >= gold_goal:
+			if gold_goal >= 1000000 and not SUNFLOWER_POWER_TARGET and unlock(Unlocks.Leaderboard):
+				clear()
+				return 0
 			mz_hclr()
 		return 0
 def mz_prep(gold_goal):
@@ -13518,6 +13521,8 @@ def maze_round(requested_size, gold_goal):
 		maze_ready_time = max(maze_ready_time, get_time() + step_seconds * (start_distances[0] + 2))
 		mz_life(0, gold_goal, stop_time, start_tiles, maze_ready_time, should_park)
 		for worker_handle in worker_handles:
+			if num_unlocked(Unlocks.Leaderboard):
+				return
 			wait_for(worker_handle)
 		mz_hclr()
 		return
@@ -16499,7 +16504,6 @@ def play():
 	lim = 6 + (abs(2 * x0 + 1 - SNAKE_BOARD_SIZE) // 2 + abs(2 * y0 + 1 - SNAKE_BOARD_SIZE) // 2) // 3
 	q = 0
 	while nxt != None and abs(nxt[0] - x0) + abs(nxt[1] - y0) > lim and q < 40:
-		change_hat(HAT_STRAW)
 		change_hat(HAT_DINOSAUR)
 		nxt = measure()
 		q += 1
