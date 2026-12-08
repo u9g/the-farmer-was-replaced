@@ -1047,68 +1047,63 @@ def _run_3x3():
 							e_wh()
 					else:
 						e_wh()
+	# Phase 4: Polished 3x3 3-Tree 5-Move Loop: (2,2)[T]->S->(2,1)[G]->E->(0,1)[C]->S->(0,0)[T]->S->(0,2)[T]->W->(2,2)
 	plant(ENTITY_TREE)
-	e_3_w7()
-	move(South)
-	if can_harvest():
-		harvest()
-	move(West)
+	if get_water() < 0.7:
+		use_item(ITEM_WATER)
 	nw2 = num_unlocked(Unlocks.Watering) < 2
-	nc2 = num_unlocked(UNLOCK_CARROTS) < 2
-	st = 0
-	e_3_e3_u()
-	move(West)
-	e_3_c2_car(False)
+	# Setup Lap 0: harvest (2,1) bush -> Grass (+2-4 hay immediately!), plant (0,1) Carrot (needs only 1h+1w!), harvest ripe (0,0) & (0,2) Trees!
 	move(South)
-	for mv, do_w in ((South, True), (West, False)):
-		if can_harvest():
+	if can_harvest():
+		harvest()
+	move(East)
+	if can_harvest():
+		if num_items(ITEM_CARROT) < 22:
 			harvest()
-			plant(ENTITY_TREE)
-		else:
-			e_3_pt()
-		if do_w:
-			e_3_w7()
-		move(mv)
+			if num_items(ITEM_CARROT) < 22 and num_items(ITEM_HAY) >= 1 and num_items(ITEM_WOOD) >= 1:
+				if not EARLY_3X3_COL0_ALL_CARROTS and get_ground_type() != GROUND_SOIL:
+					till()
+				plant(ENTITY_CARROT)
+				if get_water() < 0.25:
+					use_item(ITEM_WATER)
+			else:
+				plant(ENTITY_BUSH)
+	else:
+		_ec = get_entity_type()
+		if _ec != ENTITY_CARROT and num_items(ITEM_CARROT) < 22 and num_items(ITEM_HAY) >= 1 and num_items(ITEM_WOOD) >= 1:
+			if _ec:
+				harvest()
+			if not EARLY_3X3_COL0_ALL_CARROTS and get_ground_type() != GROUND_SOIL:
+				till()
+			plant(ENTITY_CARROT)
+			if get_water() < 0.25:
+				use_item(ITEM_WATER)
 	move(South)
 	if can_harvest():
 		harvest()
-	move(West)
-	if can_harvest():
-		harvest()
-		if nw2 and unlock(Unlocks.Watering):
-			nw2 = False
+		if nw2:
+			if unlock(Unlocks.Watering):
+				nw2 = False
 		plant(ENTITY_TREE)
-		if get_water() < 0.7:
-			use_item(ITEM_WATER)
-	move(West)
-	e_3_c2_car(False)
+	else:
+		e_3_pt()
+	if get_water() < 0.7:
+		use_item(ITEM_WATER)
 	move(South)
+	if can_harvest():
+		harvest()
+		if nw2:
+			if unlock(Unlocks.Watering):
+				nw2 = False
+		plant(ENTITY_TREE)
+	else:
+		e_3_pt()
+	if get_water() < 0.7:
+		use_item(ITEM_WATER)
+	move(West)
 	ng3 = num_unlocked(UNLOCK_GRASS) < 3
 	while ng3:
-		if can_harvest() or e_3_wt():
-			harvest()
-			if nw2:
-				if unlock(Unlocks.Watering):
-					nw2 = False
-			elif unlock(UNLOCK_GRASS):
-				ng3 = False
-				plant(ENTITY_TREE)
-				break
-			plant(ENTITY_TREE)
-		if get_water() < 0.7:
-			use_item(ITEM_WATER)
-		move(South)
-		if can_harvest():
-			harvest()
-			if nw2:
-				if unlock(Unlocks.Watering):
-					nw2 = False
-			elif unlock(UNLOCK_GRASS):
-				ng3 = False
-				plant(ENTITY_TREE)
-				break
-			plant(ENTITY_TREE)
-		move(West)
+		# (2,2) Tree (reused as Trees 3 wet Grass burst & 4x4 D0 Tree!)
 		if can_harvest() or e_3_wt():
 			harvest()
 			if nw2:
@@ -1121,27 +1116,59 @@ def _run_3x3():
 		if get_water() < 0.7:
 			use_item(ITEM_WATER)
 		move(South)
+		# (2,1) Grass
 		if can_harvest():
 			harvest()
-		move(West)
-		if can_harvest() or e_3_wt():
-			harvest()
-			if nw2:
-				if unlock(Unlocks.Watering):
-					nw2 = False
-			elif unlock(UNLOCK_GRASS):
-				ng3 = False
-				plant(ENTITY_TREE)
-				break
-			plant(ENTITY_TREE)
-		if get_water() < 0.7:
-			use_item(ITEM_WATER)
-		move(West)
-		if EARLY_3X3_COL0_ALL_CARROTS:
-			e_3_c2_c0()
+		move(East)
+		# (0,1) Carrot (1h + 1w seed cost at Carrots 1!)
+		if can_harvest():
+			if num_items(ITEM_CARROT) < 22:
+				harvest()
+				if num_items(ITEM_CARROT) < 22 and num_items(ITEM_HAY) >= 1 and num_items(ITEM_WOOD) >= 1:
+					plant(ENTITY_CARROT)
+					if get_water() < 0.25:
+						use_item(ITEM_WATER)
+				else:
+					plant(ENTITY_BUSH)
 		else:
-			e_3_c2_car(False)
+			if num_items(ITEM_CARROT) < 22:
+				_ec = get_entity_type()
+				if _ec != ENTITY_CARROT and num_items(ITEM_HAY) >= 1 and num_items(ITEM_WOOD) >= 1:
+					if _ec:
+						harvest()
+					plant(ENTITY_CARROT)
+					if get_water() < 0.25:
+						use_item(ITEM_WATER)
 		move(South)
+		# (0,0) Tree (reused as 4x4 D0 Tree!)
+		if can_harvest() or e_3_wt():
+			harvest()
+			if nw2:
+				if unlock(Unlocks.Watering):
+					nw2 = False
+			elif unlock(UNLOCK_GRASS):
+				ng3 = False
+				plant(ENTITY_TREE)
+				break
+			plant(ENTITY_TREE)
+		if get_water() < 0.7:
+			use_item(ITEM_WATER)
+		move(South)
+		# (0,2) Tree (becomes 4x4 D2 Bush!)
+		if can_harvest() or e_3_wt():
+			harvest()
+			if nw2:
+				if unlock(Unlocks.Watering):
+					nw2 = False
+			elif unlock(UNLOCK_GRASS):
+				ng3 = False
+				plant(ENTITY_TREE)
+				break
+			plant(ENTITY_TREE)
+		if nw2 or num_items(ITEM_WOOD) < 380:
+			if get_water() < 0.7:
+				use_item(ITEM_WATER)
+		move(West)
 	if num_unlocked(UNLOCK_TREES) < 3:
 		e_3_go(2, 1)
 		plant(ENTITY_BUSH)
