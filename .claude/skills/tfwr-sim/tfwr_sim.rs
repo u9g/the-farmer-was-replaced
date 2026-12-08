@@ -682,7 +682,7 @@ impl SysRandom {
     }
     #[cfg(target_arch = "x86_64")]
     #[target_feature(enable = "avx2,popcnt")]
-    unsafe fn collect_lt_thresh_avx2(&mut self, n: usize, thresh: i32, hits: &mut Vec<u16>) {
+    unsafe fn collect_lt_thresh_avx2(&mut self, n: usize, thresh: i32, wet_bits: &[u64; 17], hits: &mut Vec<u16>) {
         use std::arch::x86_64::*;
         const LUT: [[u16; 8]; 256] = {
             let mut t = [[0u16; 8]; 256];
@@ -708,6 +708,7 @@ impl SysRandom {
         hits.reserve(n + 8);
         let base_hp = hits.as_mut_ptr();
         let mut hp = base_hp;
+        let wb_ptr = wet_bits.as_ptr() as *const u8;
         let mut a = if self.inext + 1 >= 56 { 1 } else { self.inext + 1 };
         let mut b = if self.inextp + 1 >= 56 { 1 } else { self.inextp + 1 };
         let sa = self.seed_array.as_mut_ptr();
@@ -717,6 +718,18 @@ impl SysRandom {
         let v_thresh4 = _mm_set1_epi32(thresh);
         let mut ci = 0usize;
         let mut rem = n;
+        #[inline(always)]
+        unsafe fn wet_mask8(wb_ptr: *const u8, pos: usize) -> u32 {
+            let byte = pos >> 3;
+            let sh = pos & 7;
+            if sh == 0 {
+                *wb_ptr.add(byte) as u32
+            } else {
+                let lo = *wb_ptr.add(byte) as u32;
+                let hi = *wb_ptr.add(byte + 1) as u32;
+                ((lo | (hi << 8)) >> sh) & 0xff
+            }
+        }
         while rem > 0 {
             let k = (56 - a).min(56 - b).min(rem).min(21);
             let mut j = 0usize;
@@ -730,11 +743,13 @@ impl SysRandom {
                 vr = _mm256_add_epi32(vr, _mm256_and_si256(is_neg, v_max));
                 _mm256_storeu_si256(sa.add(a + j) as *mut __m256i, vr);
                 let lt = _mm256_cmpgt_epi32(v_thresh, vr);
-                let mask = _mm256_movemask_ps(_mm256_castsi256_ps(lt)) as u32;
-                let base_v = _mm_set1_epi16((ci + j) as i16);
-                let offs = _mm_loadu_si128(LUT.get_unchecked(mask as usize).as_ptr() as *const __m128i);
-                _mm_storeu_si128(hp as *mut __m128i, _mm_add_epi16(base_v, offs));
-                hp = hp.add(mask.count_ones() as usize);
+                let mask = (_mm256_movemask_ps(_mm256_castsi256_ps(lt)) as u32) & wet_mask8(wb_ptr, ci + j);
+                if mask != 0 {
+                    let base_v = _mm_set1_epi16((ci + j) as i16);
+                    let offs = _mm_loadu_si128(LUT.get_unchecked(mask as usize).as_ptr() as *const __m128i);
+                    _mm_storeu_si128(hp as *mut __m128i, _mm_add_epi16(base_v, offs));
+                    hp = hp.add(mask.count_ones() as usize);
+                }
                 j += 8;
             }
             if j + 4 <= k {
@@ -747,11 +762,13 @@ impl SysRandom {
                 vr = _mm_add_epi32(vr, _mm_and_si128(is_neg, v_max4));
                 _mm_storeu_si128(sa.add(a + j) as *mut __m128i, vr);
                 let lt = _mm_cmpgt_epi32(v_thresh4, vr);
-                let mask = _mm_movemask_ps(_mm_castsi128_ps(lt)) as u32;
-                let base_v = _mm_set1_epi16((ci + j) as i16);
-                let offs = _mm_loadu_si128(LUT.get_unchecked(mask as usize).as_ptr() as *const __m128i);
-                _mm_storeu_si128(hp as *mut __m128i, _mm_add_epi16(base_v, offs));
-                hp = hp.add(mask.count_ones() as usize);
+                let mask = (_mm_movemask_ps(_mm_castsi128_ps(lt)) as u32) & wet_mask8(wb_ptr, ci + j);
+                if mask != 0 {
+                    let base_v = _mm_set1_epi16((ci + j) as i16);
+                    let offs = _mm_loadu_si128(LUT.get_unchecked(mask as usize).as_ptr() as *const __m128i);
+                    _mm_storeu_si128(hp as *mut __m128i, _mm_add_epi16(base_v, offs));
+                    hp = hp.add(mask.count_ones() as usize);
+                }
                 j += 4;
             }
             while j < k {
@@ -759,10 +776,11 @@ impl SysRandom {
                 if r == i32::MAX { r -= 1; }
                 if r < 0 { r = r.wrapping_add(i32::MAX); }
                 *sa.add(a + j) = r;
-                if r < thresh {
-                    *hp = (ci + j) as u16;
-                    hp = hp.add(1);
-                }
+                let pos = ci + j;
+                let wet = ((*wet_bits.get_unchecked(pos >> 6) >> (pos & 63)) & 1) != 0;
+                let hit = (r < thresh) & wet;
+                *hp = pos as u16;
+                hp = hp.add(hit as usize);
                 j += 1;
             }
             ci += k;
@@ -12346,7 +12364,9 @@ fn wall_bits_from_arr(w: [bool; 4]) -> u8 {
 struct GridCell {
     entity: Option<E>,  // +0 (8B)
     water_volume: f64,  // +8 (8B)
-    cactus_number: i32, // +16 (4B)
+    cactus_number: i16, // +16 (2B, -1 or 0..=9 while unripe)
+    ent_num: i8,        // +18 (1B, cached cactus size 0..=9 or sunflower petals 7..=15)
+    _pad: u8,           // +19 (1B)
     ground: u8,         // +20 (1B, index into GROUND_NAMES)
     wall_bits: u8,      // +21 (1B, bits 0..3 = walls[0..4] for Hedge/Treasure)
     ent_so_idx: u8,     // +22 (1B, 0 = None, else 1 + entity_so_idx)
@@ -13313,6 +13333,7 @@ struct Sim {
     cells: Vec<GridCell>,
     /// cells whose water_volume is not 0 (water_decay skips a dry farm)
     wet_cells: usize,
+    wet_bits: [u64; 17],
     /// cells holding EC::Dinosaur or EC::Apple (O(1) any_free_cell in dino_on_move)
     dino_or_apple: i32,
     /// bitset of cells holding EC::Dinosaur or EC::Apple (fast L1 find_free_cells)
@@ -13441,6 +13462,7 @@ impl Sim {
             free_ents: VecDeque::new(),
             cells: Vec::new(),
             wet_cells: 0,
+            wet_bits: [0u64; 17],
             dino_or_apple: 0,
             da_bits: Vec::new(),
             wd_hits: Vec::with_capacity(128),
@@ -14420,7 +14442,7 @@ impl Sim {
         self.update_world_size();
         let old = std::mem::take(&mut self.cells);
         let n = (self.wx * self.wy) as usize;
-        self.cells = vec![GridCell { entity: None, water_volume: 0.0, cactus_number: -1, ground: GROUND_GRASSLAND, wall_bits: 0, ent_so_idx: 0, ent_flags: 0 }; n];
+        self.cells = vec![GridCell { entity: None, water_volume: 0.0, cactus_number: -1, ent_num: -1, _pad: 0, ground: GROUND_GRASSLAND, wall_bits: 0, ent_so_idx: 0, ent_flags: 0 }; n];
         self.pumpkin_at = vec![None; n];
         self.pumpkin_group = vec![None; n];
         self.da_bits = vec![0u64; (n + 63) >> 6];
@@ -14436,7 +14458,17 @@ impl Sim {
                 }
             }
         }
-        self.wet_cells = self.cells.iter().filter(|c| c.water_volume != 0.0).count();
+        self.wet_bits = [0u64; 17];
+        let mut wc = 0usize;
+        for (i, c) in self.cells.iter().enumerate() {
+            if c.water_volume != 0.0 {
+                wc += 1;
+                if i < 1024 {
+                    self.wet_bits[i >> 6] |= 1u64 << (i & 63);
+                }
+            }
+        }
+        self.wet_cells = wc;
         self.clear_grid();
     }
 
@@ -14460,8 +14492,14 @@ impl Sim {
         if (before != 0.0) != (after != 0.0) {
             if after != 0.0 {
                 self.wet_cells += 1;
+                if i < 1024 {
+                    self.wet_bits[i >> 6] |= 1u64 << (i & 63);
+                }
             } else {
                 self.wet_cells -= 1;
+                if i < 1024 {
+                    self.wet_bits[i >> 6] &= !(1u64 << (i & 63));
+                }
             }
         }
         if self.cells[i].water_volume != before {
@@ -14528,16 +14566,17 @@ impl Sim {
         let wx = self.wx as usize;
         let audit_on = self.audit.is_some();
         #[cfg(target_arch = "x86_64")]
-        if pk_oracle(self.wx) == 0
+        if n <= 1024
+            && pk_oracle(self.wx) == 0
             && std::arch::is_x86_feature_detected!("avx2")
             && std::arch::is_x86_feature_detected!("popcnt")
         {
             let mut hits = std::mem::take(&mut self.wd_hits);
             unsafe {
                 if crn {
-                    self.random_water.collect_lt_thresh_avx2(n, THRESH, &mut hits);
+                    self.random_water.collect_lt_thresh_avx2(n, THRESH, &self.wet_bits, &mut hits);
                 } else {
-                    self.random_various.collect_lt_thresh_avx2(n, THRESH, &mut hits);
+                    self.random_various.collect_lt_thresh_avx2(n, THRESH, &self.wet_bits, &mut hits);
                 }
             }
             for &ci16 in &hits {
@@ -14549,6 +14588,7 @@ impl Sim {
                         self.cells[ci].water_volume = nw;
                         if nw == 0.0 {
                             self.wet_cells -= 1;
+                            self.wet_bits[ci >> 6] &= !(1u64 << (ci & 63));
                         }
                         if nw != w {
                             if (self.cells[ci].ent_flags & CELL_GROWING) != 0 {
@@ -14817,6 +14857,9 @@ impl Sim {
         let n = self.cells[i].cactus_number;
         self.cells[i].cactus_number = self.cells[i2].cactus_number;
         self.cells[i2].cactus_number = n;
+        let en = self.cells[i].ent_num;
+        self.cells[i].ent_num = self.cells[i2].ent_num;
+        self.cells[i2].ent_num = en;
         let wb1 = self.cells[i].wall_bits;
         let so1 = self.cells[i].ent_so_idx;
         let fl1 = self.cells[i].ent_flags;
@@ -15346,9 +15389,10 @@ impl Sim {
             EC::Cactus => {
                 let i = self.idx(x, y);
                 if self.cells[i].cactus_number == -1 {
-                    self.cells[i].cactus_number = self.plant_rng(2, x, y).next_max(10);
+                    self.cells[i].cactus_number = self.plant_rng(2, x, y).next_max(10) as i16;
                 }
-                let num = self.cells[i].cactus_number;
+                let num = self.cells[i].cactus_number as i32;
+                self.cells[i].ent_num = num as i8;
                 let now = self.current_time;
                 let b = self.ent_mut(e);
                 b.number = num;
@@ -15365,6 +15409,8 @@ impl Sim {
             }
             EC::Sunflower => {
                 let n = self.plant_rng(3, x, y).next_range(7, 16);
+                let ci = self.idx(x, y);
+                self.cells[ci].ent_num = n as i8;
                 self.ent_mut(e).number = n;
                 if (n as usize) < 16 {
                     self.sunflower_petals[n as usize] += 1;
@@ -15531,12 +15577,33 @@ impl Sim {
         if !b.is_grown {
             return false;
         }
-        let (x, y) = (b.x, b.y);
-        let me = Some(c);
-        self.cactus_are_sorted(me, self.cactus_at(x, y + 1))
-            && self.cactus_are_sorted(me, self.cactus_at(x + 1, y))
-            && self.cactus_are_sorted(self.cactus_at(x, y - 1), me)
-            && self.cactus_are_sorted(self.cactus_at(x - 1, y), me)
+        let (x, y, me_num) = (b.x, b.y, b.number as i8);
+        let (wx, wy) = (self.wx, self.wy);
+        if y + 1 < wy {
+            let nc = unsafe { self.cells.get_unchecked((x + wx * (y + 1)) as usize) };
+            if nc.ent_so_idx == 4 && ((nc.ent_flags & CELL_HARVESTABLE) == 0 || me_num > nc.ent_num) {
+                return false;
+            }
+        }
+        if x + 1 < wx {
+            let nc = unsafe { self.cells.get_unchecked((x + 1 + wx * y) as usize) };
+            if nc.ent_so_idx == 4 && ((nc.ent_flags & CELL_HARVESTABLE) == 0 || me_num > nc.ent_num) {
+                return false;
+            }
+        }
+        if y > 0 {
+            let nc = unsafe { self.cells.get_unchecked((x + wx * (y - 1)) as usize) };
+            if nc.ent_so_idx == 4 && ((nc.ent_flags & CELL_HARVESTABLE) == 0 || nc.ent_num > me_num) {
+                return false;
+            }
+        }
+        if x > 0 {
+            let nc = unsafe { self.cells.get_unchecked((x - 1 + wx * y) as usize) };
+            if nc.ent_so_idx == 4 && ((nc.ent_flags & CELL_HARVESTABLE) == 0 || nc.ent_num > me_num) {
+                return false;
+            }
+        }
+        true
     }
 
     fn cactus_pop(&mut self, c: E, popped: &mut Vec<E>, num_weird: &mut i32) {
@@ -24286,10 +24353,14 @@ mod fork_cache {
             sim.free_ents = self.free_ents.clone();
             sim.cells = self.cells.clone();
             sim.wet_cells = self.wet_cells;
+            sim.wet_bits = [0u64; 17];
             let n_cells = (self.wx * self.wy).max(0) as usize;
             sim.da_bits = vec![0u64; (n_cells + 63) >> 6];
             let mut da_cnt = 0i32;
             for (i, c) in sim.cells.iter().enumerate() {
+                if c.water_volume != 0.0 && i < 1024 {
+                    sim.wet_bits[i >> 6] |= 1u64 << (i & 63);
+                }
                 if matches!(c.entity, Some(e) if matches!(sim.ent(e).class, EC::Dinosaur | EC::Apple)) {
                     da_cnt += 1;
                     sim.da_bits[i >> 6] |= 1u64 << (i & 63);
@@ -24595,7 +24666,7 @@ mod fork_cache {
         for c in &s.cells {
             w_opt_e(&mut w, c.entity);
             w.f64(c.water_volume);
-            w.u32(c.cactus_number as u32);
+            w.u32((c.cactus_number as i32) as u32);
             w.u8(c.ground);
         }
         w.u64(s.wet_cells as u64);
@@ -24836,21 +24907,22 @@ mod fork_cache {
         for _ in 0..nc {
             let entity = r_opt_e(&mut r)?;
             let water_volume = r.f64()?;
-            let cactus_number = r.u32()? as i32;
+            let cactus_number = (r.u32()? as i32) as i16;
             let ground = r.u8()?;
             let _ = GROUND_NAMES.get(ground as usize)?;
-            let (wall_bits, ent_so_idx, ent_flags) = match entity {
+            let (ent_num, wall_bits, ent_so_idx, ent_flags) = match entity {
                 Some(e) => {
                     let b = &ents[e.0 as usize];
                     (
+                        b.number as i8,
                         if is_hedge(b.class) { wall_bits_from_arr(b.walls) } else { 0 },
                         ent_so_idx_fast(b.so) + 1,
                         cell_flags_from_ent(b),
                     )
                 }
-                None => (0, 0, 0),
+                None => (-1, 0, 0, 0),
             };
-            cells.push(GridCell { entity, water_volume, cactus_number, ground, wall_bits, ent_so_idx, ent_flags });
+            cells.push(GridCell { entity, water_volume, cactus_number, ent_num, _pad: 0, ground, wall_bits, ent_so_idx, ent_flags });
         }
         let wet_cells = r.u64()? as usize;
         let wx = r.u32()? as i32;
@@ -25541,14 +25613,18 @@ mod fast_exec {
         }
     }
 
-    // ---- FTuple (single allocation: [rc: u32, len|has_heap: u32, elems: [u64; len]]) --------
-    pub const TUP_LEN_MASK: u32 = 0x7fff_ffff;
+    // ---- FTuple (single allocation: [rc: u32, len|owner|has_heap: u32, elems: [u64; len]]) --
+    pub const TUP_LEN_MASK: u32 = 0x0007_ffff;
     pub const TUP_HAS_HEAP: u32 = 0x8000_0000;
+    pub const TUP_OWNER_SHIFT: u32 = 19;
+    pub const TUP_OWNER_MASK: u32 = 0x0fff;
+    pub const TUP_OWNER_VISITING: u32 = 0x0fff;
+    pub const TUP_OWNER_MAX: u32 = 4094;
 
     #[repr(C)]
     pub struct FTuple {
         pub rc: u32,  // +0
-        pub len: u32, // +4 (low 31 bits = len, bit 31 = TUP_HAS_HEAP)
+        pub len: u32, // +4 (bits 0..19 = len, bits 19..31 = owner_uid when HAS_HEAP, bit 31 = TUP_HAS_HEAP)
     }
     #[inline(always)]
     pub fn tuple_elems(p: *const FTuple) -> &'static [u64] {
@@ -25568,6 +25644,10 @@ mod fast_exec {
         n_tup3: usize,
         tup4: [*mut u8; 128],
         n_tup4: usize,
+        tup8: [*mut u8; 128],
+        n_tup8: usize,
+        tup16: [*mut u8; 128],
+        n_tup16: usize,
         lists: [*mut FList; 256],
         n_lists: usize,
         maps: [*mut FMap; 256],
@@ -25582,6 +25662,10 @@ mod fast_exec {
                 n_tup3: 0,
                 tup4: [ptr::null_mut(); 128],
                 n_tup4: 0,
+                tup8: [ptr::null_mut(); 128],
+                n_tup8: 0,
+                tup16: [ptr::null_mut(); 128],
+                n_tup16: 0,
                 lists: [ptr::null_mut(); 256],
                 n_lists: 0,
                 maps: [ptr::null_mut(); 256],
@@ -25595,9 +25679,11 @@ mod fast_exec {
                 for i in 0..self.n_tup2 { dealloc(self.tup2[i], Layout::from_size_align_unchecked(24, 8)); }
                 for i in 0..self.n_tup3 { dealloc(self.tup3[i], Layout::from_size_align_unchecked(32, 8)); }
                 for i in 0..self.n_tup4 { dealloc(self.tup4[i], Layout::from_size_align_unchecked(40, 8)); }
+                for i in 0..self.n_tup8 { dealloc(self.tup8[i], Layout::from_size_align_unchecked(72, 8)); }
+                for i in 0..self.n_tup16 { dealloc(self.tup16[i], Layout::from_size_align_unchecked(136, 8)); }
                 for i in 0..self.n_lists { drop(Box::from_raw(self.lists[i])); }
                 for i in 0..self.n_maps { drop(Box::from_raw(self.maps[i])); }
-                self.n_tup2 = 0; self.n_tup3 = 0; self.n_tup4 = 0; self.n_lists = 0; self.n_maps = 0;
+                self.n_tup2 = 0; self.n_tup3 = 0; self.n_tup4 = 0; self.n_tup8 = 0; self.n_tup16 = 0; self.n_lists = 0; self.n_maps = 0;
             }
         }
     }
@@ -25656,9 +25742,12 @@ mod fast_exec {
     }
 
     pub fn new_tuple_owned(elems: &[u64]) -> u64 {
+        new_tuple_owned_with_owner(elems, 0)
+    }
+    pub fn new_tuple_owned_with_owner(elems: &[u64], owner_uid: u32) -> u64 {
         let len = elems.len();
         if len == 2 {
-            return new_tuple2(elems[0], elems[1]);
+            return new_tuple2_with_owner(elems[0], elems[1], owner_uid);
         }
         let raw = if len == 3 {
             POOLS.with(|p| unsafe {
@@ -25680,6 +25769,26 @@ mod fast_exec {
             }).unwrap_or_else(|| unsafe {
                 alloc(Layout::from_size_align_unchecked(40, 8))
             })
+        } else if (5..=8).contains(&len) {
+            POOLS.with(|p| unsafe {
+                let pool = &mut *p.get();
+                if pool.n_tup8 > 0 {
+                    pool.n_tup8 -= 1;
+                    Some(*pool.tup8.get_unchecked(pool.n_tup8))
+                } else { None }
+            }).unwrap_or_else(|| unsafe {
+                alloc(Layout::from_size_align_unchecked(72, 8))
+            })
+        } else if (9..=16).contains(&len) {
+            POOLS.with(|p| unsafe {
+                let pool = &mut *p.get();
+                if pool.n_tup16 > 0 {
+                    pool.n_tup16 -= 1;
+                    Some(*pool.tup16.get_unchecked(pool.n_tup16))
+                } else { None }
+            }).unwrap_or_else(|| unsafe {
+                alloc(Layout::from_size_align_unchecked(136, 8))
+            })
         } else {
             let layout = Layout::from_size_align(8 + len * 8, 8).unwrap();
             unsafe { alloc(layout) }
@@ -25694,7 +25803,12 @@ mod fast_exec {
                     break;
                 }
             }
-            (*t).len = (len as u32) | has_heap;
+            let own_bits = if has_heap != 0 && owner_uid > 0 && owner_uid <= TUP_OWNER_MAX {
+                owner_uid << TUP_OWNER_SHIFT
+            } else {
+                0
+            };
+            (*t).len = (len as u32) | has_heap | own_bits;
             if len > 0 {
                 ptr::copy_nonoverlapping(elems.as_ptr(), raw.add(8) as *mut u64, len);
             }
@@ -25705,10 +25819,20 @@ mod fast_exec {
         for &e in elems {
             val_inc(e);
         }
-        new_tuple_owned(elems)
+        new_tuple_owned_with_owner(elems, 0)
+    }
+    pub fn new_tuple_inc_with_owner(elems: &[u64], owner_uid: u32) -> u64 {
+        for &e in elems {
+            val_inc(e);
+        }
+        new_tuple_owned_with_owner(elems, owner_uid)
     }
     #[inline(always)]
     pub fn new_tuple2(a: u64, b: u64) -> u64 {
+        new_tuple2_with_owner(a, b, 0)
+    }
+    #[inline(always)]
+    pub fn new_tuple2_with_owner(a: u64, b: u64, owner_uid: u32) -> u64 {
         if let Some(p) = try_pack_pair2(a, b) {
             return p;
         }
@@ -25725,7 +25849,12 @@ mod fast_exec {
             let t = raw as *mut FTuple;
             (*t).rc = 1;
             let has_heap = if a >= HEAP_BASE || b >= HEAP_BASE { TUP_HAS_HEAP } else { 0 };
-            (*t).len = 2 | has_heap;
+            let own_bits = if has_heap != 0 && owner_uid > 0 && owner_uid <= TUP_OWNER_MAX {
+                owner_uid << TUP_OWNER_SHIFT
+            } else {
+                0
+            };
+            (*t).len = 2 | has_heap | own_bits;
             let p = raw.add(8) as *mut u64;
             *p = a;
             *p.add(1) = b;
@@ -26620,10 +26749,17 @@ mod fast_exec {
                         2 => POOLS.with(|pool| { let pl = &mut *pool.get(); if pl.n_tup2 < 1024 { *pl.tup2.get_unchecked_mut(pl.n_tup2) = p; pl.n_tup2 += 1; true } else { false } }),
                         3 => POOLS.with(|pool| { let pl = &mut *pool.get(); if pl.n_tup3 < 256 { *pl.tup3.get_unchecked_mut(pl.n_tup3) = p; pl.n_tup3 += 1; true } else { false } }),
                         4 => POOLS.with(|pool| { let pl = &mut *pool.get(); if pl.n_tup4 < 128 { *pl.tup4.get_unchecked_mut(pl.n_tup4) = p; pl.n_tup4 += 1; true } else { false } }),
+                        5..=8 => POOLS.with(|pool| { let pl = &mut *pool.get(); if pl.n_tup8 < 128 { *pl.tup8.get_unchecked_mut(pl.n_tup8) = p; pl.n_tup8 += 1; true } else { false } }),
+                        9..=16 => POOLS.with(|pool| { let pl = &mut *pool.get(); if pl.n_tup16 < 128 { *pl.tup16.get_unchecked_mut(pl.n_tup16) = p; pl.n_tup16 += 1; true } else { false } }),
                         _ => false,
                     };
                     if !recycled {
-                        dealloc(p, Layout::from_size_align_unchecked(8 + len * 8, 8));
+                        let bytes = match len {
+                            5..=8 => 72,
+                            9..=16 => 136,
+                            _ => 8 + len * 8,
+                        };
+                        dealloc(p, Layout::from_size_align_unchecked(bytes, 8));
                     }
                 }
                 TAG_DICT | TAG_SET => {
@@ -27596,6 +27732,175 @@ mod fast_exec {
         }
         do_detach64(v, &mut seen);
         true
+    }
+    /// In-place rewrite of a terminating drone's private DAG (`dead_ctx.fork_gen == 0`):
+    /// mutates `FTuple`s with `owner == dead_uid` and `FList`/`FMap`s owned by `dead_uid` in place,
+    /// copying ONLY inherited/shared descendants (e.g. `SNAKE_EMPTY_DIR_LIST`) via a tiny `memo`.
+    /// Returns `None` if `v` was handled/rewritten in place, or `Some(nv)` (owned ref) to replace `v`.
+    fn rewrite_owned_return64(
+        prog: &FProgram,
+        v: u64,
+        dead_uid: u32,
+        src_ctx: &FCowCtx,
+        dst_ctx: &FCowCtx,
+        memo: &mut Option<FxMap<usize, u64>>,
+        touched: &mut Vec<*mut FTuple>,
+    ) -> Option<u64> {
+        if v < HEAP_BASE {
+            return None;
+        }
+        let tag = v & TAG_MASK;
+        if tag == TAG_STR || tag == TAG_RANGE {
+            return None;
+        }
+        let ptr = (v & PTR_MASK) as usize;
+        match tag {
+            TAG_TUPLE => {
+                let t = ptr as *mut FTuple;
+                let hdr = unsafe { (*t).len };
+                if (hdr & TUP_HAS_HEAP) == 0 {
+                    return None;
+                }
+                let own = (hdr >> TUP_OWNER_SHIFT) & TUP_OWNER_MASK;
+                if own == TUP_OWNER_VISITING {
+                    return None;
+                }
+                if own == dead_uid {
+                    let len = (hdr & TUP_LEN_MASK) as usize;
+                    unsafe {
+                        (*t).len = TUP_HAS_HEAP | (TUP_OWNER_VISITING << TUP_OWNER_SHIFT) | (len as u32);
+                    }
+                    touched.push(t);
+                    let elems = unsafe { (ptr as *mut u8).add(8) as *mut u64 };
+                    for i in 0..len {
+                        let e = unsafe { *elems.add(i) };
+                        if e >= HEAP_BASE {
+                            if let Some(ne) = rewrite_owned_return64(prog, e, dead_uid, src_ctx, dst_ctx, memo, touched) {
+                                unsafe { *elems.add(i) = ne; }
+                                val_dec(e);
+                            }
+                        }
+                    }
+                    return None;
+                }
+            }
+            TAG_LIST => {
+                let l = as_list(v);
+                if l.owner == dead_uid && l.gen == 0 && l.cow.is_null() {
+                    let lm = as_list_mut(v);
+                    lm.owner = 0;
+                    lm.gen = 0;
+                    if lm.rc > 1 {
+                        memo.get_or_insert_with(FxMap::default).insert(ptr, v);
+                    }
+                    if (lm.flags & LIST_HAS_HEAP) != 0 {
+                        let len = lm.data.len;
+                        for i in (0..len).rev() {
+                            let e = unsafe { *lm.data.ptr.add(i) };
+                            if e >= HEAP_BASE {
+                                if let Some(ne) = rewrite_owned_return64(prog, e, dead_uid, src_ctx, dst_ctx, memo, touched) {
+                                    unsafe { *lm.data.ptr.add(i) = ne; }
+                                    val_dec(e);
+                                }
+                            }
+                        }
+                    }
+                    return None;
+                }
+            }
+            TAG_DICT | TAG_SET => {
+                let m = as_map(v);
+                if m.owner == dead_uid && m.gen == 0 && m.cow.is_null() {
+                    let mm = as_map_mut(v);
+                    mm.owner = 0;
+                    mm.gen = 0;
+                    if mm.rc > 1 {
+                        memo.get_or_insert_with(FxMap::default).insert(ptr, v);
+                    }
+                    let nslots = mm.data.slots.len();
+                    let mut keys_changed = false;
+                    for i in 0..nslots {
+                        let s = unsafe { mm.data.slots.get_unchecked(i) };
+                        if s.is_live() {
+                            let (k, val) = (s.k, s.v);
+                            let mut nk = k;
+                            let mut nv = val;
+                            if k >= HEAP_BASE {
+                                if let Some(k2) = rewrite_owned_return64(prog, k, dead_uid, src_ctx, dst_ctx, memo, touched) {
+                                    nk = k2;
+                                    keys_changed = true;
+                                    val_dec(k);
+                                }
+                            }
+                            if val >= HEAP_BASE {
+                                if let Some(v2) = rewrite_owned_return64(prog, val, dead_uid, src_ctx, dst_ctx, memo, touched) {
+                                    nv = v2;
+                                    val_dec(val);
+                                }
+                            }
+                            if nk != k || nv != val {
+                                unsafe { *mm.data.slots.get_unchecked_mut(i) = FMapSlot { k: nk, v: nv }; }
+                            }
+                        }
+                    }
+                    if keys_changed {
+                        mm.data.index64.clear();
+                        mm.data.index_slow = None;
+                        for (i, s) in mm.data.slots.as_slice().iter().enumerate() {
+                            if s.is_live() {
+                                let nk = s.k;
+                                if let Some(k64) = to_fkey64(nk) {
+                                    mm.data.index64.insert(k64, i);
+                                } else {
+                                    let fk = to_fkey(prog, nk, dst_ctx).unwrap_or(FKey::None);
+                                    mm.data.index_slow.get_or_insert_with(|| Box::new(FxMap::default())).insert(fk, i);
+                                }
+                            }
+                        }
+                    }
+                    return None;
+                }
+            }
+            _ => {}
+        }
+        if let Some(m) = memo.as_ref() {
+            if let Some(&existing) = m.get(&ptr) {
+                if existing == v {
+                    return None;
+                }
+                val_inc(existing);
+                return Some(existing);
+            }
+        }
+        let nv = deep_copy64(prog, v, src_ctx, dst_ctx, memo, false);
+        if nv == v {
+            val_dec(nv);
+            None
+        } else {
+            Some(nv)
+        }
+    }
+    pub fn materialize_terminated_return64(prog: &FProgram, value: u64, dead_ctx: &FCowCtx) -> u64 {
+        let det = FCowCtx::detached();
+        let mut memo = None;
+        if dead_ctx.fork_gen == 0 && dead_ctx.uid > 0 && dead_ctx.uid <= TUP_OWNER_MAX {
+            let mut touched: Vec<*mut FTuple> = Vec::new();
+            let res = rewrite_owned_return64(prog, value, dead_ctx.uid, dead_ctx, &det, &mut memo, &mut touched);
+            for t in touched {
+                unsafe { (*t).len &= TUP_HAS_HEAP | TUP_LEN_MASK; }
+            }
+            match res {
+                None => value,
+                Some(nv) => {
+                    val_dec(value);
+                    nv
+                }
+            }
+        } else {
+            let m = deep_copy64(prog, value, dead_ctx, &det, &mut memo, true);
+            val_dec(value);
+            m
+        }
     }
     pub fn deep_copy64(prog: &FProgram, v: u64, src_ctx: &FCowCtx, dst_ctx: &FCowCtx, memo: &mut Option<FxMap<usize, u64>>, exclusive: bool) -> u64 {
         if v < HEAP_BASE {
@@ -31901,13 +32206,7 @@ mod fast_exec {
                 let c = unsafe { sim.cells.get_unchecked((x + sim.wx * y) as usize) };
                 match c.ent_so_idx {
                     0 | 3 | 5 | 6 | 9 | 15 => VAL_NONE,
-                    4 => if c.cactus_number >= 0 {
-                        val_num(c.cactus_number as f64)
-                    } else if let Some(e) = c.entity {
-                        val_num(sim.ent(e).number as f64)
-                    } else {
-                        VAL_NONE
-                    },
+                    4 | 13 => val_num(c.ent_num as f64),
                     14 => val_pair2_i16(x as i16, y as i16),
                     _ => match c.entity {
                         Some(e) => entity_measure64(sim, e),
@@ -33268,17 +33567,17 @@ mod fast_exec {
             }
         }
 
-        extern "C" fn jit_mk_tuple2(a: u64, b: u64) -> u64 {
+        extern "C" fn jit_mk_tuple2(a: u64, b: u64, owner_uid: u32) -> u64 {
             val_inc(a);
             val_inc(b);
-            new_tuple2(a, b)
+            new_tuple2_with_owner(a, b, owner_uid)
         }
 
         extern "C" fn jit_mk_tuple_n(ctx: *mut JitCtx, start: u32, count: u32) -> u64 {
             unsafe {
                 let c = &*ctx;
                 let sl = std::slice::from_raw_parts(c.regs_base.add(start as usize), count as usize);
-                new_tuple_inc(sl)
+                new_tuple_inc_with_owner(sl, c.cow_uid)
             }
         }
 
@@ -36828,6 +37127,7 @@ mod fast_exec {
                 a.or_rr(RAX, RCX);
                 a.ret();
                 a.bind(lbl_fb);
+                a.mov32_rm(RDX, R15, OFF_COW_UID);
                 a.mov64_ri(RAX, jit_mk_tuple2 as *const () as usize as u64);
                 a.jmp_r(RAX);
             }
@@ -37166,6 +37466,7 @@ mod fast_exec {
                 a.xor32_rr(RAX, RAX);
                 a.ret();
                 a.bind(lbl_t2_heap);
+                a.and32_ri(RCX, TUP_LEN_MASK | TUP_HAS_HEAP);
                 a.cmp32_ri(RCX, (2 | TUP_HAS_HEAP) as i32);
                 a.jcc(CC_NE, lbl_fail);
                 a.mov_rm(R9, R8, 8);
@@ -39023,6 +39324,7 @@ mod fast_exec {
                                 emit_val_set_r!(dst_start + 1, R10);
                                 a.jmp(pc_labels[next_pc]);
                                 a.bind(lbl_t2_heap);
+                                a.and32_ri(RCX, TUP_LEN_MASK | TUP_HAS_HEAP);
                                 a.cmp32_ri(RCX, (2 | TUP_HAS_HEAP) as i32);
                                 a.jcc(CC_NE, slow);
                                 a.mov_rm(R9, R8, 8);
@@ -41182,7 +41484,7 @@ mod fast_exec {
             FInst::MkTuple(dst, start, count) => {
                 let a0 = fp + start as usize;
                 let sl = &drone.regs[a0..a0 + count as usize];
-                let v = new_tuple_inc(sl);
+                let v = new_tuple_inc_with_owner(sl, drone.cow_ctx.uid);
                 drone.last_static = false;
                 val_set(&mut drone.regs[fp + dst as usize], v);
                 ccharge!(1);
@@ -41537,16 +41839,7 @@ mod fast_exec {
                 let c = unsafe { sim.cells.get_unchecked((x + wx * y) as usize) };
                 match c.ent_so_idx {
                     0 | 3 | 5 | 6 | 9 | 15 => want[0] == 0 && want[1] == VAL_NONE,
-                    4 => {
-                        let v = if c.cactus_number >= 0 {
-                            val_num(c.cactus_number as f64)
-                        } else if let Some(e) = c.entity {
-                            val_num(sim.ent(e).number as f64)
-                        } else {
-                            VAL_NONE
-                        };
-                        want[0] == 0 && want[1] == v
-                    }
+                    4 | 13 => want[0] == 0 && want[1] == val_num(c.ent_num as f64),
                     14 => want[0] == 0 && want[1] == val_pair2_i16(x as i16, y as i16),
                     10 => {
                         // EC::Hedge: zero-alloc single_treasure check!
@@ -42023,6 +42316,10 @@ mod fast_exec {
             let wc = d.wait_cache;
             if (wc.0, wc.1, wc.2) == key && wc.4 == p && c <= wc.3 && ceil_div_mul(wc.3 - c, p) == wc.3 - c {
                 limit = limit.min(wc.3);
+                if c >= wc.3 && c > num {
+                    if si < 64 { fe.m_lonly_world |= 1u64 << si; }
+                    continue;
+                }
                 waiting.push((si, p, wc.3, 0, 2));
                 continue;
             }
@@ -42042,6 +42339,10 @@ mod fast_exec {
             let target_op = c + p * j;
             limit = limit.min(target_op);
             fe.drones[si].as_mut().unwrap().wait_cache = (key.0, key.1, key.2, target_op, p);
+            if c >= target_op && c > num {
+                if si < 64 { fe.m_lonly_world |= 1u64 << si; }
+                continue;
+            }
             waiting.push((si, p, target_op, 0, 2));
         }
         for &(si, p, own, lead, mode) in waiting.iter() {
@@ -42074,8 +42375,12 @@ mod fast_exec {
                         d.anchor_flag = true;
                         fe.m_anchor |= bit;
                         fe.m_special |= bit;
+                    } else if mode == 2 && own > num && c >= own {
+                        fe.m_lonly_world |= bit;
                     }
                 }
+            } else if si < 64 && mode == 2 && own > num && d.op >= own {
+                fe.m_lonly_world |= 1u64 << si;
             }
         }
         fe.waiting_scratch = waiting;
@@ -42455,11 +42760,7 @@ mod fast_exec {
                     let materialized = if value < HEAP_BASE || try_detach_return64(value, dead_uid, dead_gen) {
                         value
                     } else {
-                        let det = FCowCtx::detached();
-                        let mut memo = None;
-                        let m = deep_copy64(&fe.prog, value, &dead_ctx, &det, &mut memo, true);
-                        val_dec(value);
-                        m
+                        materialize_terminated_return64(&fe.prog, value, &dead_ctx)
                     };
                     if any_awaiting {
                         let g = fe.global_op_count;
