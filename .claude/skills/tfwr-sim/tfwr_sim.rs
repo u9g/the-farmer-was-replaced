@@ -31836,6 +31836,10 @@ mod fast_exec {
         pub clock_gate: Option<(u8, i8, f64, f64)>,
         pub item_gate: Option<(u8, f64)>,
         pub clock_od: i64,
+        /// Reads of the steady pass this sleeping drone has consumed only on paper: `op` (and `cell_anchor`)
+        /// stand at read `virt_i` of the pass while frames/regs still stand at the pass start. Whoever
+        /// un-anchors the drone replays those reads from `cell_prev` first (`materialize_virtual_reads`).
+        pub virt_i: u8,
         pub cv_prev: f64,
         pub cv_sleep: Option<(u16, f64, i64, i64, i64, i64, i64, i64)>, // (local_idx, v_now, c0, t0, base, od, off, p)
         pub cell_cur: FCellPass,
@@ -31971,6 +31975,7 @@ mod fast_exec {
                 clock_store: false,
                 item_gate: None,
                 clock_od: 0,
+                virt_i: 0,
                 cv_prev: f64::NAN,
                 cv_sleep: None,
                 sleep_flag: false,
@@ -32043,6 +32048,7 @@ mod fast_exec {
                 clock_store: false,
                 item_gate: None,
                 clock_od: 0,
+                virt_i: 0,
                 cv_prev: f64::NAN,
                 cv_sleep: None,
                 sleep_flag: false,
@@ -32638,6 +32644,7 @@ mod fast_exec {
         pub next_execution_time: i64,
         pub sleepers: Vec<(usize, usize, i64)>,       // (drone_idx, item_id, period)
         pub cell_sleepers: Vec<(usize, i64, i64)>,    // (drone_idx, c0, anchor)
+        pub settle_q: Vec<usize>,                     // un-anchored drones whose virtual reads await replay
         pub sleepers_od: i64,
         pub cell_sleepers_has_water: bool,
         pub cell_sleepers_has_items: bool,
@@ -32691,6 +32698,7 @@ mod fast_exec {
                 cell_sleepers_has_water: false,
                 cell_sleepers_has_items: false,
                 cell_sleepers_has_clock: false,
+                settle_q: Vec::new(),
                 waiting_scratch: Vec::new(),
                 jit_ctx: Box::new(jit::JitCtx::new_empty()),
                 ctxs: Box::new(std::array::from_fn(|_| jit::JitCtx::new_empty())),
@@ -32750,6 +32758,9 @@ mod fast_exec {
                 if let Some(Some(d)) = self.drones.get_mut(si) {
                     d.cell_anchor = i64::MIN;
                     d.anchor_flag = false;
+                    if d.virt_i != 0 {
+                        self.settle_q.push(si);
+                    }
                 }
             }
             self.cell_sleepers.clear();
@@ -32786,6 +32797,9 @@ mod fast_exec {
                     if let Some(Some(d)) = self.drones.get_mut(si) {
                         d.cell_anchor = i64::MIN;
                         d.anchor_flag = false;
+                        if d.virt_i != 0 {
+                            self.settle_q.push(si);
+                        }
                     }
                     self.cell_sleepers.swap_remove(k);
                     self.sync_bits(si);
@@ -32813,32 +32827,48 @@ mod fast_exec {
                 self.clear_sleepers();
                 return;
             }
+            let base = self.global_op_count;
             let mut k = 0;
             while k < self.cell_sleepers.len() {
                 let (si, _c0, old_anchor) = self.cell_sleepers[k];
                 let action = match self.drones.get_mut(si).and_then(|x| x.as_mut()) {
-                    Some(d) if (d.cell_prev.flags & PASS_HAS_CLOCK) == 0 && d.op == old_anchor && d.pass_rec && d.cell_cur.n == 0 && !d.cell_prev.bad && d.cell_prev.n > 0 => {
+                    // A clock-gated steady pass (no clock variable) stays asleep across chunks when every gated
+                    // clock read still has its recorded outcome at the last pass this window skips, which is the
+                    // check skip_busy_waits_body makes when it first anchors the pass.
+                    Some(d) if ((d.cell_prev.flags & PASS_HAS_CLOCK) == 0 || d.cell_prev.n13 == 0) && d.op == old_anchor && d.pass_rec && d.cell_cur.n == 0 && !d.cell_prev.bad && d.cell_prev.n > 0 && (d.virt_i as usize) < d.cell_prev.n as usize => {
                         if d.op <= num {
                             let pn = d.cell_prev.n as usize;
                             let first_op = d.cell_prev.reads[0].op;
-                            let p = old_anchor - first_op;
+                            // the pass the machine state stands at the start of
+                            let a0 = old_anchor - (d.cell_prev.reads[d.virt_i as usize].op - first_op);
+                            let p = a0 - first_op;
                             let lead = d.cell_prev.reads[pn - 1].op - first_op;
-                            let tgt = num + 1 - lead;
-                            if p > 0 && d.op < tgt {
-                                let skip = ceil_div_mul(tgt - d.op, p);
-                                d.op += skip;
-                                for r in d.cell_prev.reads[..pn].iter_mut() {
-                                    r.op += skip;
-                                }
-                                let new_anchor = d.op;
-                                d.cell_anchor = new_anchor;
-                                d.anchor_flag = true;
-                                Some(new_anchor)
-                            } else {
-                                // Pass straddles `num`: un-anchor so this drone runs normally
+                            let placed = if p > 0 { place_sleeper(&d.cell_prev, a0, p, lead, num) } else { None };
+                            let ok = match placed {
+                                Some((a, i, _q)) => (d.cell_prev.flags & PASS_HAS_CLOCK) == 0
+                                    || sleeper_clock_ok(sim, &d.cell_prev, a, i, a > a0, p, base),
+                                None => false,
+                            };
+                            if !ok {
                                 d.cell_anchor = i64::MIN;
                                 d.anchor_flag = false;
+                                if d.virt_i != 0 {
+                                    self.settle_q.push(si);
+                                }
                                 None
+                            } else {
+                                let (a, i, q) = placed.unwrap();
+                                let shift = a - a0;
+                                if shift != 0 {
+                                    for r in d.cell_prev.reads[..pn].iter_mut() {
+                                        r.op += shift;
+                                    }
+                                }
+                                d.op = q;
+                                d.virt_i = i as u8;
+                                d.cell_anchor = q;
+                                d.anchor_flag = true;
+                                Some(q)
                             }
                         } else {
                             // Still beyond `num`: keep anchor as-is
@@ -32849,6 +32879,9 @@ mod fast_exec {
                     Some(d) => {
                         d.cell_anchor = i64::MIN;
                         d.anchor_flag = false;
+                        if d.virt_i != 0 {
+                            self.settle_q.push(si);
+                        }
                         None
                     }
                     None => None,
@@ -44944,6 +44977,118 @@ mod fast_exec {
         }
     }
 
+    /// Where a sleeping steady pass stands for the window ending at `num`: the machine state is at the
+    /// start `a0` of a pass (period `p`, last read `lead` ops after the first). Returns `(a, i, q)`: the
+    /// first pass start `a = a0 + k*p` whose last read lies beyond `num`, the index `i` of its first read
+    /// beyond `num`, and that read's op `q`, which is the drone's next real event. `i == 0` is a drone
+    /// standing at a pass start; `i > 0` means reads `0..i` of pass `a` are consumed on paper only.
+    #[inline]
+    fn place_sleeper(prev: &FCellPass, a0: i64, p: i64, lead: i64, num: i64) -> Option<(i64, usize, i64)> {
+        let pn = prev.n as usize;
+        let first_op = prev.reads[0].op;
+        let tgt = num + 1 - lead;
+        let a = if a0 < tgt { a0 + ceil_div_mul(tgt - a0, p) } else { a0 };
+        let i = (0..pn).find(|&i| a + (prev.reads[i].op - first_op) > num)?;
+        Some((a, i, a + (prev.reads[i].op - first_op)))
+    }
+
+    /// Every gated clock read of the steady pass keeps its recorded outcome at its last skipped instance:
+    /// in pass `a` for reads before `i`, else in the pass before it (when that pass is skipped too).
+    fn sleeper_clock_ok(sim: &Sim, prev: &FCellPass, a: i64, i: usize, prev_pass_skipped: bool, p: i64, base: i64) -> bool {
+        let pn = prev.n as usize;
+        let first_op = prev.reads[0].op;
+        for ri in 0..pn {
+            let r = &prev.reads[ri];
+            if r.kind != 9 {
+                continue;
+            }
+            let at = if ri < i {
+                a + (r.op - first_op)
+            } else if prev_pass_skipped {
+                a - p + (r.op - first_op)
+            } else {
+                continue;
+            };
+            let t = dur_seconds(sim.current_time + dur_mul_i64(sim.op_duration, at - base));
+            let sign = (r.val[0] >> 16) as i8;
+            if clock_outcome_adj(r.arg, sign, t, r.adj, f64::from_bits(r.val[2])) != (((r.val[0] >> 8) & 1) != 0) {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// Replays the reads a just un-anchored drone had consumed only on paper (`virt_i`), feeding each the
+    /// value recorded for the steady pass, so frames/regs catch up with `op`. The drone's op is unchanged.
+    #[cold]
+    #[inline(never)]
+    fn materialize_virtual_reads(sim: &mut Sim, fe: &mut FastExec, const_strs: &[u64], si: usize) {
+        let (prev, i) = match fe.drones.get(si) {
+            Some(Some(d)) if d.virt_i != 0 => (d.cell_prev, d.virt_i as usize),
+            _ => return,
+        };
+        let n = prev.n as usize;
+        let prog = fe.prog.clone();
+        let active_count = fe.active_count;
+        {
+            let d = fe.drones[si].as_mut().unwrap();
+            d.virt_i = 0;
+            if i >= n {
+                panic!("virtual steady pass read {} of {}", i, n);
+            }
+            let base = prev.reads[0].op;
+            let want = d.op;
+            d.op = want - (prev.reads[i].op - base);
+            d.ctx_dirty = true;
+            for r in 0..i {
+                let rd = prev.reads[r];
+                let c = d.op;
+                let pos = d.pos();
+                d.cell_cur.push(rd.kind, rd.arg, c, rd.val, pos);
+                let ret_v = decode_read64(&rd.val);
+                if d.has_pending_ret {
+                    let fp = d.frames.last().unwrap().fp;
+                    let rreg = d.pending_ret_reg as usize;
+                    val_set(&mut d.regs[fp + rreg], ret_v);
+                    d.has_pending_ret = false;
+                } else {
+                    val_dec(ret_v);
+                }
+                if rd.kind != 9 && rd.kind != 13 {
+                    d.op += 1;
+                }
+                d.clear_se();
+                let mut dummy_g = 0i64;
+                let saved_b = fe.jit_ctx.save_bounds();
+                run_drone_vm(sim, &prog, const_strs, d, &mut fe.jit_ctx, i64::MAX / 2, false, i64::MAX / 2, i64::MAX / 2, &mut dummy_g, active_count);
+                fe.jit_ctx.restore_bounds(saved_b);
+            }
+            let kind_ok = if prev.reads[i].kind == 9 || prev.reads[i].kind == 13 {
+                d.se_tag == SE_GET_TIME
+            } else if prev.reads[i].kind == 10 || prev.reads[i].kind == 14 {
+                d.se_tag == SE_NUM_ITEMS && d.se_a == prev.reads[i].arg
+            } else {
+                d.se_pure_read_code() == Some((prev.reads[i].kind, prev.reads[i].arg))
+            };
+            if d.op != want || !kind_ok {
+                panic!("virtual steady pass replay ended at op {} (wanted {})", d.op, want);
+            }
+        }
+        fe.sync_bits(si);
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn settle_virtual_sleepers(sim: &mut Sim, fe: &mut FastExec, const_strs: &[u64]) {
+        let q = std::mem::take(&mut fe.settle_q);
+        for &si in &q {
+            let lagging = matches!(fe.drones.get(si), Some(Some(d)) if d.virt_i != 0 && d.cell_anchor == i64::MIN);
+            if lagging {
+                materialize_virtual_reads(sim, fe, const_strs, si);
+            }
+        }
+    }
+
     #[cold]
     #[inline(never)]
     fn wake_cell_sleepers_fast(sim: &mut Sim, fe: &mut FastExec, const_strs: &[u64], g: i64, at: usize) {
@@ -44970,6 +45115,7 @@ mod fast_exec {
                     d.cell_anchor = i64::MIN;
                     d.anchor_flag = false;
                 }
+                materialize_virtual_reads(sim, fe, const_strs, si);
                 fe.sync_bits(si);
                 fe.cell_sleepers.swap_remove(k);
                 continue;
@@ -44989,7 +45135,11 @@ mod fast_exec {
                 d.cell_anchor = i64::MIN;
                 d.anchor_flag = false;
                 let base = prev.reads[0].op;
-                let p = anchor - base;
+                // the pass the machine state stands at the start of (the key `anchor` is its read `vi`)
+                let vi = d.virt_i as usize;
+                d.virt_i = 0;
+                let a0 = anchor - (prev.reads[vi].op - base);
+                let p = a0 - base;
                 let lead = prev.reads[n - 1].op - base;
                 let sees = |q: i64| q > g || (q == g && si > at);
                 let mut j = (((g - c0 - lead) as f64) / (p as f64)).floor().max(0.0) as i64;
@@ -45000,9 +45150,11 @@ mod fast_exec {
                     }
                     j += 1;
                 };
-                if aj < anchor {
+                // a key beyond `g` puts the first read that sees `g` at or before it; otherwise just replay
+                let (aj, i) = if aj > a0 { (a0, vi) } else { (aj, i) };
+                if aj < a0 || vi > 0 {
                     d.ctx_dirty = true;
-                    let shift = aj - anchor;
+                    let shift = aj - a0;
                     d.op = aj;
                     for r in d.cell_prev.reads[..n].iter_mut() {
                         r.op += shift;
@@ -45232,6 +45384,7 @@ mod fast_exec {
                 wstack_n += 1;
             }};
         }
+        let mut virt_moved = false;
         let mut sm = special_mask;
         while sm != 0 {
             let si = sm.trailing_zeros() as usize;
@@ -45289,6 +45442,52 @@ mod fast_exec {
                     let idx13 = prev.idx13 as usize;
                     let has_w = (pflags & PASS_HAS_WATER) != 0;
                     let has_it = (pflags & PASS_HAS_ITEMS) != 0;
+                    // A pass whose reads straddle the window end sleeps too: the drone's op moves to its
+                    // first read beyond `num` (its next real event, so the chunk boundary and the op
+                    // accounting are the ones a running drone gives), the reads before it are consumed on
+                    // paper, and whoever un-anchors the drone replays them (materialize_virtual_reads).
+                    if sleep_ok && n13 == 0 && pn <= u8::MAX as usize {
+                        if let Some((a, i, q)) = place_sleeper(prev, c, p, lead, num) {
+                            if i > 0
+                                && (!has_clock || sleeper_clock_ok(sim, prev, a, i, a > c, p, base))
+                                && pass_reads_same_fast(sim, d, prev, false)
+                            {
+                                let dm = unsafe { &mut *dp };
+                                let shift = a - c;
+                                if shift != 0 {
+                                    for r in dm.cell_prev.reads[..pn].iter_mut() {
+                                        r.op += shift;
+                                    }
+                                }
+                                dm.op = q;
+                                dm.virt_i = i as u8;
+                                dm.cell_anchor = q;
+                                dm.anchor_flag = true;
+                                dm.clock_od = sim.op_duration;
+                                dm.cv_sleep = None;
+                                if let Some((at, _)) = dm.spin_read.as_mut() {
+                                    *at = q - p;
+                                }
+                                fe.unflushed_ops += q - c;
+                                if let Some(slot) = fe.cell_sleepers.iter_mut().find(|e| e.0 == si) {
+                                    *slot = (si, c, q);
+                                } else {
+                                    fe.cell_sleepers.push((si, c, q));
+                                }
+                                fe.sleepers_od = sim.op_duration;
+                                if has_w { fe.cell_sleepers_has_water = true; }
+                                if has_it { fe.cell_sleepers_has_items = true; }
+                                if has_clock { fe.cell_sleepers_has_clock = true; }
+                                let bit = 1u64 << si;
+                                unsafe { *fe.ops_run.get_unchecked_mut(si) = q; }
+                                fe.m_in_win &= !bit;
+                                fe.m_anchor |= bit;
+                                fe.m_special |= bit;
+                                virt_moved = true;
+                                continue;
+                            }
+                        }
+                    }
                     let mut clock_ok = true;
                     if has_clock {
                         clock_ok = false;
@@ -45442,7 +45641,7 @@ mod fast_exec {
         let wslice: &[(usize, i64, i64, i64, u8)] = unsafe {
             std::slice::from_raw_parts(wstack.as_ptr() as *const (usize, i64, i64, i64, u8), wstack_n)
         };
-        let mut any_moved = false;
+        let mut any_moved = virt_moved;
         for &(si, p, own, lead, mode) in wslice.iter() {
             let tgt = match mode {
                 0 => limit - lead,
@@ -46769,6 +46968,9 @@ mod fast_exec {
         fe.m_lonly_world = 0;
         if !fe.cell_sleepers.is_empty() || !fe.sleepers.is_empty() {
             fe.extend_sleepers_for_chunk(sim, num);
+        }
+        if !fe.settle_q.is_empty() {
+            settle_virtual_sleepers(sim, fe, const_strs);
         }
         if fe.drones.len() > 64 {
             return execute_one_chunk_large(
