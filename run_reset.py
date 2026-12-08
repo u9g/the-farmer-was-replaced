@@ -2576,12 +2576,116 @@ def e_4_c3_d1w():
 		harvest()
 		plant(ENTITY_CARROT)
 	move(East)
-def e_4_c_w3():
-	pass
-def e_4_g3_d1w():
-	pass
-def e_4_g3_4():
-	pass
+def mz_greedy_step_dir(cx, cy, tx, ty):
+	d1 = None
+	d2 = None
+	if tx > cx:
+		d1 = East
+	elif tx < cx:
+		d1 = West
+	if ty > cy:
+		d2 = North
+	elif ty < cy:
+		d2 = South
+	if abs(ty - cy) > abs(tx - cx):
+		d1, d2 = d2, d1
+	if d1 != None and can_move(d1):
+		return d1
+	if d2 != None and can_move(d2):
+		return d2
+	return None
+def mz_greedy_sprint(cur, c, tx, ty, t, cost, n, n1, nn_n, tm, prb, own_t, own_s, chain_md, lim_h4):
+	adj = MAZE_OPEN_NEIGHBORS
+	known = MAZE_TILE_DEPTH
+	pd = MAZE_PARENT_DIR
+	step_d = mz_greedy_step_dir(cur % n, cur // n, tx, ty)
+	if step_d == None:
+		return (cur, 0, None, None, False)
+	g0 = num_items(ITEM_GOLD)
+	if g0 >= lim_h4:
+		return (cur, 0, None, None, False)
+	t1 = {t: 1}
+	wk = None
+	bk = None
+	pref = None
+	got = 0
+	while True:
+		k_i, off_d, rev_d = tm[step_d]
+		nxt = cur + off_d
+		move(step_d)
+		if cur not in adj:
+			adj[cur] = []
+		ac = adj[cur]
+		if nxt not in ac:
+			ac.append(nxt)
+			if nxt in adj:
+				adj[nxt].append(cur)
+			else:
+				adj[nxt] = [cur]
+			if wk == None:
+				wk = [cur]
+			else:
+				wk.append(cur)
+		if nxt not in known and cur in known:
+			known[nxt] = known[cur] + 1
+			pd[nxt] = (rev_d, step_d, cur)
+		bk = (rev_d, cur, bk)
+		cur = nxt
+		if cur == c:
+			if num_items(ITEM_GOLD) == g0 and can_harvest():
+				if use_item(ITEM_WEIRD_SUBSTANCE, cost):
+					got += 1
+					nt = measure()
+					if nt in own_t:
+						return (cur, got, wk, nt, True)
+					if chain_md > 0 and nt != None:
+						ntx, nty = nt
+						if abs(ntx - tx) + abs(nty - ty) <= chain_md:
+							g0 = num_items(ITEM_GOLD)
+							if g0 < lim_h4:
+								nsd = mz_greedy_step_dir(tx, ty, ntx, nty)
+								if nsd != None:
+									t = nt
+									tx = ntx
+									ty = nty
+									c = tx + ty * n
+									t1 = {t: 1}
+									step_d = nsd
+									continue
+					break
+			nt = measure()
+			if nt in own_t:
+				return (cur, got, wk, nt, True)
+			break
+		if num_items(ITEM_GOLD) != g0:
+			pref = measure()
+			break
+		t2 = measure()
+		if t2 not in t1:
+			pref = t2
+			break
+		step_d = mz_greedy_step_dir(cur % n, cur // n, tx, ty)
+		if step_d == None:
+			break
+	if pref in own_t:
+		return (cur, got, wk, pref, True)
+	cur, wk2, ow0 = mz_wh_ab(cur, own_s, prb, tm, bk, n, n1, nn_n)
+	if wk2:
+		if wk == None:
+			wk = wk2
+		else:
+			wk += wk2
+	return (cur, got, wk, ow0, True)
+def mz_gs_post(cur, nt, cost, n, n1, nn_n, tm, prb, own_t, own_s, pend_wk, med_st, can_med, chain_md, lim_h4):
+	global MAZE_HAS_SHORTCUT_WALL
+	_ntx, _nty = nt
+	cur, got, wk, pt, mv = mz_greedy_sprint(cur, _ntx + _nty * n, _ntx, _nty, nt, cost, n, n1, nn_n, tm, prb, own_t, own_s, chain_md, lim_h4)
+	if wk:
+		if not med_st and can_med:
+			med_st = 1
+		pend_wk += wk
+		MAZE_HAS_SHORTCUT_WALL = True
+	return (cur, got, pt, med_st)
 def e_4_pc(da):
 	if not da:
 		if get_ground_type() != GROUND_SOIL:
@@ -6351,6 +6455,18 @@ def mz_serve3(goal, per, cost, g0, park):
 						t = nt
 						c = own_t[nt]
 						continue
+					if is_m4 and g_now < lim_h4 and nt != None and abs(nt[0] - cur % n) + abs(nt[1] - cur // n) <= 3:
+						cur, _gs_got, _gs_pt, med_st = mz_gs_post(cur, nt, cost, n, n1, nn_n, tm, prb, own_t, own_s, pend_wk, med_st, can_med, 3, lim_h4)
+						if _gs_got:
+							g_now += per * _gs_got
+							pno = None
+							last = -1
+						if _gs_pt:
+							t = _gs_pt
+							c = own_t[_gs_pt]
+							continue
+						if cur != c:
+							break
 				else:
 					nt = -1
 					if mz_endh(lim, cost):
@@ -6512,6 +6628,30 @@ def mz_serve3(goal, per, cost, g0, park):
 						if loc_lp <= race:
 							go_for = True
 				if not go_for:
+					if is_m4 and cur == home and g_now < lim_h4:
+						if 1 < abs(tx - hx) + abs(ty - hy) <= 4:
+							cur, _gs_got, _gs_wk, _gs_pt, _gs_mv = mz_greedy_sprint(cur, c, tx, ty, t, cost, n, n1, nn_n, tm, prb, own_t, own_s, 3, lim_h4)
+							if _gs_wk:
+								if not med_st and can_med:
+									med_st = 1
+								if _gs_pt or (measure() in own_t):
+									pend_wk += _gs_wk
+									MAZE_HAS_SHORTCUT_WALL = True
+								else:
+									_pr = mz_relax_bfs(_gs_wk, paths, rbfs, own_t, d2mv, fast_p, race_p)
+									mwake = None
+									if _pr:
+										pend_wk += _gs_wk
+										_gs_pt = _pr
+							if _gs_got:
+								g_now += per * _gs_got
+								pno = None
+								last = -1
+							if _gs_pt:
+								pref_t = _gs_pt
+								continue
+							if _gs_mv:
+								continue
 					if cur == home:
 						if not MAZE_PATHS_NEED_REBUILD:
 							if not pend_wk:
@@ -7225,6 +7365,17 @@ def mz_serve3(goal, per, cost, g0, park):
 				if nt in own_t:
 					pref_t = nt
 					continue
+				if is_m4 and g_now < lim_h4 and nt != None and abs(nt[0] - cur % n) + abs(nt[1] - cur // n) <= 3:
+					cur, _gs_got, _gs_pt, med_st = mz_gs_post(cur, nt, cost, n, n1, nn_n, tm, prb, own_t, own_s, pend_wk, med_st, can_med, 3, lim_h4)
+					if _gs_got:
+						g_now += per * _gs_got
+						pno = None
+						last = -1
+					if _gs_pt:
+						pref_t = _gs_pt
+						continue
+					if cur != c:
+						continue
 			else:
 				nt = -1
 				if mz_endh(lim, cost):
@@ -7258,6 +7409,16 @@ def mz_serve3(goal, per, cost, g0, park):
 					if rnt in own_t:
 						pref_t = rnt
 						continue
+					if is_m4 and g_now < lim_h4 and rnt != None and abs(rnt[0] - cur % n) + abs(rnt[1] - cur // n) <= 3:
+						cur, _gs_got, _gs_pt, med_st = mz_gs_post(cur, rnt, cost, n, n1, nn_n, tm, prb, own_t, own_s, pend_wk, med_st, can_med, 3, lim_h4)
+						if _gs_got:
+							g_now += per * _gs_got
+							pno = None
+							last = -1
+						if _gs_pt:
+							pref_t = _gs_pt
+							continue
+						rnt = measure()
 					rat = rnt
 			if rat in own_t:
 				pref_t = rat
@@ -7373,6 +7534,17 @@ def mz_serve3(goal, per, cost, g0, park):
 				if nt in own_t:
 					pref_t = nt
 					continue
+				if is_m4 and g_now < lim_h4 and nt != None and abs(nt[0] - cur % n) + abs(nt[1] - cur // n) <= 3:
+					cur, _gs_got, _gs_pt, med_st = mz_gs_post(cur, nt, cost, n, n1, nn_n, tm, prb, own_t, own_s, pend_wk, med_st, can_med, 3, lim_h4)
+					if _gs_got:
+						g_now += per * _gs_got
+						pno = None
+						last = -1
+					if _gs_pt:
+						pref_t = _gs_pt
+						continue
+					if cur != c:
+						continue
 			if adj_k >= 0 and not (c in paths):
 				move(rdirs[adj_k])
 				cur = prev_cur
