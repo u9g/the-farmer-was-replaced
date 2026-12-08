@@ -4407,199 +4407,6 @@ def mz_walk_home(cur, home, own_t, skip_t):
 		if t_w in own_t:
 			return (a_w, t_w)
 	return (a_w, None)
-def mz_gprobe(cur, c, t, md, dx, dy, own_t, paths, tm, goal_h, goal, lim, cost, pend_wk):
-	global MAZE_HAS_SHORTCUT_WALL
-	n = MAZE_SIZE
-	dd = DIR_TILE_INDEX_OFFSET
-	dirs = ALL_DIRECTIONS
-	rdirs = OPPOSITE_DIRECTIONS
-	bk = OPPOSITE_DIR_INDEX
-	adg = MAZE_OPEN_NEIGHBORS
-	known = MAZE_TILE_DEPTH
-	if dx >= 0:
-		hx = East
-		rhx = West
-		dhx = 1
-		khx = 1
-	else:
-		dx = -dx
-		hx = West
-		rhx = East
-		dhx = -1
-		khx = 3
-	if dy >= 0:
-		hy = North
-		rhy = South
-		dhy = n
-		khy = 0
-	else:
-		dy = -dy
-		hy = South
-		rhy = North
-		dhy = -n
-		khy = 2
-	gx = cur
-	agx = adg[gx]
-	gstk = None
-	gab = False
-	gat = None
-	grem = md
-	t1 = None
-	while grem:
-		if dx >= dy:
-			if can_move(hx):
-				mv = hx
-				rd = rhx
-				gy = gx + dhx
-				gk = khx
-				dx -= 1
-			elif dy:
-				if can_move(hy):
-					mv = hy
-					rd = rhy
-					gy = gx + dhy
-					gk = khy
-					dy -= 1
-				else:
-					break
-			else:
-				break
-		else:
-			if can_move(hy):
-				mv = hy
-				rd = rhy
-				gy = gx + dhy
-				gk = khy
-				dy -= 1
-			elif dx:
-				if can_move(hx):
-					mv = hx
-					rd = rhx
-					gy = gx + dhx
-					gk = khx
-					dx -= 1
-				else:
-					break
-			else:
-				break
-		if gstk:
-			if t1 == None:
-				t1 = {t: 1}
-			gt2 = measure()
-			if gt2 not in t1:
-				gab = True
-				gat = gt2
-				break
-		move(mv)
-		if gy not in agx:
-			agx.append(gy)
-			if gx in paths:
-				pgx, rgx, lgx = paths[gx]
-				lgx1 = lgx + 1
-				if gy in paths:
-					p0, r0, lgy0 = paths[gy]
-					if lgx1 < lgy0:
-						paths[gy] = (pgx + [mv], (rd, gx, rgx), lgx1)
-				else:
-					paths[gy] = (pgx + [mv], (rd, gx, rgx), lgx1)
-			if gy in adg:
-				agy = adg[gy]
-				agy.append(gx)
-			else:
-				bgk = bk[gk]
-				agy = [gx]
-				adg[gy] = agy
-				if gy not in known:
-					known[gy] = known[gx] + 1
-					MAZE_PARENT_DIR[gy] = (rd, mv, gx)
-				if gy in paths:
-					pgy, rgy, lgy = paths[gy]
-					lgy1 = lgy + 1
-					if lgy1 <= MAZE_RACE_DISTANCE:
-						for pk2 in (0, 1, 2, 3):
-							if pk2 != bgk:
-								d2 = dirs[pk2]
-								if can_move(d2):
-									gz = gy + dd[pk2]
-									agy.append(gz)
-									if gz in adg:
-										if gy not in adg[gz]:
-											adg[gz].append(gy)
-									else:
-										adg[gz] = [gy]
-										if gz not in known:
-											known[gz] = known[gy] + 1
-											MAZE_PARENT_DIR[gz] = (rdirs[pk2], d2, gy)
-									if gz in paths:
-										p0, r0, lgz0 = paths[gz]
-										if lgy1 < lgz0:
-											paths[gz] = (pgy + [d2], (rdirs[pk2], gy, rgy), lgy1)
-									else:
-										paths[gz] = (pgy + [d2], (rdirs[pk2], gy, rgy), lgy1)
-						pend_wk.append(gy)
-			pend_wk.append(gx)
-			MAZE_HAS_SHORTCUT_WALL = True
-		else:
-			agy = adg[gy]
-		gstk = (rd, gx, agx, gstk)
-		gx = gy
-		agx = agy
-		grem -= 1
-	if not grem:
-		if num_items(ITEM_GOLD) >= goal_h:
-			if can_harvest() and get_entity_type() == ENTITY_TREASURE:
-				harvest()
-			if num_items(ITEM_GOLD) >= goal:
-				return (c, None, 0)
-		if use_item(ITEM_WEIRD_SUBSTANCE, cost):
-			nt2 = measure()
-			if nt2:
-				if nt2 in own_t:
-					return (c, nt2, 10)
-		else:
-			g2 = num_items(ITEM_GOLD)
-			if (g2 >= lim or num_items(ITEM_WEIRD_SUBSTANCE) < cost) and can_harvest() and get_entity_type() == ENTITY_TREASURE:
-				harvest()
-				if num_items(ITEM_GOLD) > g2:
-					return (c, None, 2)
-		rc = 10
-	elif gstk:
-		if gab:
-			if gat:
-				if gat in own_t:
-					return (gx, gat, 11)
-		rc = 11
-	else:
-		return (gx, None, -1)
-	gpr = MAZE_WALLS_TO_CHECK
-	gn1 = n - 1
-	gnn = n * gn1
-	while gstk:
-		rd, pgx, pagx, gstk = gstk
-		gt2 = measure()
-		if gt2 in own_t:
-			if gt2:
-				return (gx, gt2, rc)
-			break
-		gg = False
-		if gx in gpr:
-			gp = gpr[gx]
-			for gd in gp:
-				if can_move(gd):
-					mz_open_dirs(gx, gp, gpr, tm, adg, agx)
-					gg = True
-					break
-		elif mz_try_cell(gx, gpr, tm, n, gn1, gnn):
-			gg = True
-		if gg:
-			pend_wk.append(gx)
-			MAZE_HAS_SHORTCUT_WALL = True
-		move(rd)
-		gx = pgx
-		agx = pagx
-	if rc == 10 or gab:
-		return (gx, None, rc)
-	return (gx, None, -1)
 def mz_do_race(race_path_dirs, treasure_coords, substance_cost):
 	race_aborted = False
 	new_treasure_coords = None
@@ -4772,7 +4579,6 @@ def mz_serve3(goal, per, cost, g0, park):
 	last = -1
 	seen = 0
 	adopt = -1
-	w2g_tried = -1
 	pend_wk = []
 	lp_q = None
 	lp_i = 0
@@ -5099,7 +4905,6 @@ def mz_serve3(goal, per, cost, g0, park):
 		cfr = False
 		if c != last:
 			last = c
-			w2g_tried = -1
 			old_pno = pno
 			pno = t
 			g_now = num_items(ITEM_GOLD)
@@ -5233,29 +5038,6 @@ def mz_serve3(goal, per, cost, g0, park):
 									ox, oy = old_pno
 									if loc_lp < abs(tx - ox) + abs(ty - oy):
 										go_for = True
-					elif not MAZE_MAP_IS_COMPLETE:
-						if not is_m2:
-							gdx = tx - hx
-							if gdx <= 4:
-								if gdx >= -4:
-									gdy = ty - hy
-									if gdy <= 4:
-										if gdy >= -4:
-											gmd = abs(gdx) + abs(gdy)
-											if gmd >= 2:
-												if gmd <= 4:
-													w2g_tried = c
-													cur, gpt, gr = mz_gprobe(cur, c, t, gmd, gdx, gdy, own_s, paths, tm, goal_h, goal, lim, cost, pend_wk)
-													if gr == 0:
-														return 0
-													if gr == 2:
-														MAZE_CURRENT_TILE = cur
-														return 2
-													if gr >= 10:
-														if gr == 10:
-															last = -1
-														pref_t = gpt
-														continue
 				if not go_for:
 					if hp12:
 						if cur == home:
@@ -5735,7 +5517,7 @@ def mz_serve3(goal, per, cost, g0, park):
 				deadline = seen + MAZE_RESCUE_WAIT_SECS
 				is_early = seen < up_e
 				is_w2 = False
-				if not is_m2 and cur == home and c in paths and w2g_tried != c:
+				if not is_m2 and cur == home and c in paths:
 					p0, r0, lp2 = paths[c]
 					if lp2 <= race + 7:
 						wd0 = 0.18
