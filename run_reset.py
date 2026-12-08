@@ -1318,6 +1318,7 @@ def power_mini():
 	n = get_world_size()
 	bk = (None, None, None, None, None, None, None, {}, {}, {}, {}, {}, {}, {}, {}, {})
 	cnt = 0
+	poisoned = False
 	miss = []
 	nw = n * n
 	px = get_pos_x()
@@ -1340,6 +1341,7 @@ def power_mini():
 		else:
 			MINI_POWER_CURRENT_FLOWERS = e_pm4_walk(bk, c, East, North, West, South, e4c, n4c, w4c, s4c)
 		cnt = 16
+		poisoned = True
 	elif n == 6 and not POWER_MINI_6X6_DONE and num_items(ITEM_CARROT) >= 36:
 		POWER_MINI_6X6_DONE = True
 		n6c = (1, 2, 3, 4, 5, 0, 0, 0, 0, 0, 0, 12, 13, 14, 15, 16, 11, 0, 0, 0, 0, 0, 23, 24, 25, 26, 27, 22, 0, 0, 0, 0, 0, 34, 35, 36, 37, 38, 33, 0, 0, 0, 0, 0, 45, 46, 47, 48, 49, 44, 0, 0, 0, 0, 0, 56, 57, 58, 59, 60, 55)
@@ -1463,7 +1465,32 @@ def power_mini():
 		while not b:
 			m -= 1
 			b = bk[m]
-		if len(b) == 1:
+		if poisoned:
+			poisoned = False
+			now = get_time()
+			c_cur = MINI_POWER_CURRENT_FLOWERS
+			mc = -1
+			br = now
+			bd = 99
+			rc = 0
+			for qc in b:
+				rq = b[qc]
+				if rq > br:
+					br = rq
+					mc = qc
+				elif mc < 0:
+					dd = dtab[qc - c_cur]
+					if dd < bd:
+						bd = dd
+						rc = qc
+			if mc < 0:
+				mc = rc
+			b.pop(mc)
+			for d in mtab[mc - c_cur]:
+				move(d)
+			MINI_POWER_CURRENT_FLOWERS = mc
+			MINI_POWER_HARVEST()
+		elif len(b) == 1:
 			e_pm_one(b, mtab)
 		else:
 			e_pm_chk(b, dtab, mtab)
