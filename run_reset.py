@@ -2060,8 +2060,25 @@ STEPS_SOUTH_4 = (South, South, South, South)
 STEPS_SOUTH_5 = (South, South, South, South, South)
 STEPS_SOUTH_6 = (South, South, South, South, South, South)
 STEPS_SOUTH_7 = (South, South, South, South, South, South, South)
-FAST_MOVE_X_STEPS = {1: ((),), 3: ((), STEPS_EAST_1, STEPS_WEST_1), 4: ((), STEPS_EAST_1, STEPS_EAST_2, STEPS_WEST_1), 6: ((), STEPS_EAST_1, STEPS_EAST_2, STEPS_EAST_3, STEPS_WEST_2, STEPS_WEST_1), 8: ((), STEPS_EAST_1, STEPS_EAST_2, STEPS_EAST_3, STEPS_EAST_4, STEPS_WEST_3, STEPS_WEST_2, STEPS_WEST_1), 12: ((), STEPS_EAST_1, STEPS_EAST_2, STEPS_EAST_3, STEPS_EAST_4, STEPS_EAST_5, STEPS_EAST_6, STEPS_WEST_5, STEPS_WEST_4, STEPS_WEST_3, STEPS_WEST_2, STEPS_WEST_1), 16: ((), STEPS_EAST_1, STEPS_EAST_2, STEPS_EAST_3, STEPS_EAST_4, STEPS_EAST_5, STEPS_EAST_6, STEPS_EAST_7, STEPS_EAST_8, STEPS_WEST_7, STEPS_WEST_6, STEPS_WEST_5, STEPS_WEST_4, STEPS_WEST_3, STEPS_WEST_2, STEPS_WEST_1)}
-FAST_MOVE_Y_STEPS = {1: ((),), 3: ((), STEPS_NORTH_1, STEPS_SOUTH_1), 4: ((), STEPS_NORTH_1, STEPS_NORTH_2, STEPS_SOUTH_1), 6: ((), STEPS_NORTH_1, STEPS_NORTH_2, STEPS_NORTH_3, STEPS_SOUTH_2, STEPS_SOUTH_1), 8: ((), STEPS_NORTH_1, STEPS_NORTH_2, STEPS_NORTH_3, STEPS_NORTH_4, STEPS_SOUTH_3, STEPS_SOUTH_2, STEPS_SOUTH_1), 12: ((), STEPS_NORTH_1, STEPS_NORTH_2, STEPS_NORTH_3, STEPS_NORTH_4, STEPS_NORTH_5, STEPS_NORTH_6, STEPS_SOUTH_5, STEPS_SOUTH_4, STEPS_SOUTH_3, STEPS_SOUTH_2, STEPS_SOUTH_1), 16: ((), STEPS_NORTH_1, STEPS_NORTH_2, STEPS_NORTH_3, STEPS_NORTH_4, STEPS_NORTH_5, STEPS_NORTH_6, STEPS_NORTH_7, STEPS_NORTH_8, STEPS_SOUTH_7, STEPS_SOUTH_6, STEPS_SOUTH_5, STEPS_SOUTH_4, STEPS_SOUTH_3, STEPS_SOUTH_2, STEPS_SOUTH_1)}
+FAST_MOVE_X_STEPS = {}
+FAST_MOVE_Y_STEPS = {}
+_EX = ((), STEPS_EAST_1, STEPS_EAST_2, STEPS_EAST_3, STEPS_EAST_4, STEPS_EAST_5, STEPS_EAST_6, STEPS_EAST_7, STEPS_EAST_8)
+_WX = ((), STEPS_WEST_1, STEPS_WEST_2, STEPS_WEST_3, STEPS_WEST_4, STEPS_WEST_5, STEPS_WEST_6, STEPS_WEST_7)
+_NY = ((), STEPS_NORTH_1, STEPS_NORTH_2, STEPS_NORTH_3, STEPS_NORTH_4, STEPS_NORTH_5, STEPS_NORTH_6, STEPS_NORTH_7, STEPS_NORTH_8)
+_SY = ((), STEPS_SOUTH_1, STEPS_SOUTH_2, STEPS_SOUTH_3, STEPS_SOUTH_4, STEPS_SOUTH_5, STEPS_SOUTH_6, STEPS_SOUTH_7)
+for _n in (1, 3, 4, 6, 8, 12, 16):
+	_h = _n // 2
+	_rx = []
+	_ry = []
+	for _d in range(_n):
+		if _d <= _h:
+			_rx.append(_EX[_d])
+			_ry.append(_NY[_d])
+		else:
+			_rx.append(_WX[_n - _d])
+			_ry.append(_SY[_n - _d])
+	FAST_MOVE_X_STEPS[_n] = _rx
+	FAST_MOVE_Y_STEPS[_n] = _ry
 MINI_POWER_6X6_DIST_TABLE = (0, 1, 2, 3, 2, 1, 2, 3, 4, 3, 2, 1, 2, 3, 4, 3, 2, 3, 4, 5, 4, 3, 2, 3, 4, 5, 4, 3, 4, 5, 6, 5, 4, 3, 4, 5, 6, 5, 4, 3, 4, 5, 4, 3, 2, 3, 4, 5, 4, 3, 2, 3, 4, 3, 2, 1, 2, 3, 4, 3, 2, 2, 3, 4, 3, 2, 1, 2, 3, 4, 3, 2, 3, 4, 5, 4, 3, 2, 3, 4, 5, 4, 3, 4, 5, 6, 5, 4, 3, 4, 5, 6, 5, 4, 3, 4, 5, 4, 3, 2, 3, 4, 5, 4, 3, 2, 3, 4, 3, 2, 1, 2, 3, 4, 3, 2, 1, 2, 3, 2, 1)
 def drones():
 	return min(max_drones(), get_world_size())
@@ -2482,7 +2499,19 @@ def mixed_job(i, d, need, flags):
 				global MIXED_JOB_WATER_FLAG
 				pass
 				go_n(0, 0, 6)
-				wk = ((0, 1, North, ENTITY_TREE, 1), (1, 0, North, ENTITY_BUSH, 2), (0, 1, North, ENTITY_TREE, 3), (1, 0, East, ENTITY_BUSH, 4), (0, 1, South, ENTITY_TREE, 5), (1, 0, South, ENTITY_BUSH, 6), (0, 1, South, ENTITY_TREE, 7), (1, 0, East, ENTITY_BUSH, 8), (0, 1, North, ENTITY_TREE, 9), (1, 0, North, ENTITY_BUSH, 10), (0, 0, North, ENTITY_TREE, 11), (1, 0, East, ENTITY_BUSH, 12), (0, 1, South, ENTITY_TREE, 13), (1, 0, South, ENTITY_BUSH, 14), (0, 0, South, ENTITY_TREE, 15), (1, 0, East, ENTITY_BUSH, 16), (0, 1, North, ENTITY_TREE, 17), (1, 0, North, ENTITY_BUSH, 18), (0, 0, North, ENTITY_TREE, 19), (1, 0, East, ENTITY_BUSH, 20), (0, 0, South, ENTITY_TREE, 21), (1, 0, South, ENTITY_BUSH, 22), (0, 0, South, ENTITY_TREE, 23), (1, 0, East, ENTITY_BUSH, 24))
+				wk = []
+				for ix in range(24):
+					col = ix // 4
+					st = ix % 4
+					mv = East
+					if st < 3:
+						mv = North
+						if col % 2:
+							mv = South
+					if ix % 2:
+						wk.append((1, 0, mv, ENTITY_BUSH, ix + 1))
+					else:
+						wk.append((0, (1, 0)[ix >= 20 or ix == 10 or ix == 14 or ix == 18], mv, ENTITY_TREE, ix + 1))
 				f1d = num_unlocked(Unlocks.Fertilizer) >= 1
 				MIXED_ALL_CARROT_TILES_TILLED = False
 				MIXED_JOB_LAP1 = not POWER_MINI_6X6_DONE
@@ -2686,35 +2715,40 @@ def mh_init_8(di):
 		FALSE_17_TILE_TEMPLATE = (False,) + f4 + f4 + f4 + f4
 	bx0 = (di % 2) * 4
 	by0 = (di // 2) * 4
-	loc = [ROW_PARITY_8X8_EVEN, ROW_PARITY_8X8_ODD, ROW_PARITY_8X8_EVEN, ROW_PARITY_8X8_ODD, ROW_PARITY_8X8_EVEN, ROW_PARITY_8X8_ODD, ROW_PARITY_8X8_EVEN, ROW_PARITY_8X8_ODD]
-	loc_o = list(loc)
-	r1 = by0 + 1
-	r2 = by0 + 2
-	r3 = by0 + 3
-	loc[by0] = list(ROW_PARITY_8X8_EVEN)
-	loc[r1] = list(ROW_PARITY_8X8_ODD)
-	loc[r2] = list(ROW_PARITY_8X8_EVEN)
-	loc[r3] = list(ROW_PARITY_8X8_ODD)
-	loc_o[by0] = list(ROW_PARITY_8X8_EVEN)
-	loc_o[r1] = list(ROW_PARITY_8X8_ODD)
-	loc_o[r2] = list(ROW_PARITY_8X8_EVEN)
-	loc_o[r3] = list(ROW_PARITY_8X8_ODD)
+	loc = []
+	loc_o = []
+	for ry in range(8):
+		rw = ROW_PARITY_8X8_EVEN
+		if ry % 2:
+			rw = ROW_PARITY_8X8_ODD
+		if ry >= by0 and ry < by0 + 4:
+			loc.append(list(rw))
+			loc_o.append(list(rw))
+		else:
+			loc.append(rw)
+			loc_o.append(rw)
 	s0 = []
 	s1 = []
+	dmap = {'N': (North, 0, 1), 'E': (East, 1, 0), 'S': (South, 0, -1), 'W': (West, -1, 0)}
+	ox = 0
+	oy = 0
 	li = 1
-	for dst, pts in (
-	 (s0, ((0, 0, North, 0), (0, 1, North, 1), (0, 2, North, 0), (0, 3, East, 1), (1, 3, East, 0), (2, 3, East, 1), (3, 3, South, 0), (3, 2, West, 1))),
-	 (s1, ((2, 2, West, 0), (1, 2, South, 1), (1, 1, East, 0), (2, 1, East, 1), (3, 1, South, 0), (3, 0, West, 1), (2, 0, West, 0), (1, 0, West, 1))),
-	):
-		for ox, oy, mv, pr in pts:
-			gx = bx0 + ox
-			gy = by0 + oy
-			t = (li, pr)
-			loc[gy][gx] = t
-			if pr:
-				loc_o[gy][gx] = t
-			dst.append((li, gx, gy, mv, pr))
-			li += 1
+	for ch in 'NNNEEESWWSEESWWW':
+		mv, dx, dy = dmap[ch]
+		gx = bx0 + ox
+		gy = by0 + oy
+		pr = (li - 1) % 2
+		t = (li, pr)
+		loc[gy][gx] = t
+		if pr:
+			loc_o[gy][gx] = t
+		if li <= 8:
+			s0.append((li, gx, gy, mv, pr))
+		else:
+			s1.append((li, gx, gy, mv, pr))
+		ox += dx
+		oy += dy
+		li += 1
 	MIXED_8X8_BLOCK_CACHE[di] = ((s0, s1), ((bx0, by0), (bx0 + 2, by0 + 2)), loc, loc_o, bx0, by0)
 def mh_init_12(c0):
 	global NONE_37_TILE_TEMPLATE
@@ -2788,22 +2822,6 @@ def mh_wat(water_target):
 				use_item(ITEM_WATER)
 			elif tile_water < TREE_MIN_WATER_LEVEL:
 				use_item(ITEM_WATER)
-def mh_pt(tree_yield):
-	global PENDING_WOOD_RESERVE
-	if plant(ENTITY_TREE):
-		PENDING_WOOD_RESERVE += tree_yield
-		mh_wat(0.3)
-		return True
-	return False
-def mh_pc(carrot_yield, carrot_water_target):
-	global PENDING_CARROT_RESERVE
-	if get_ground_type() != GROUND_SOIL:
-		till()
-	if plant(ENTITY_CARROT):
-		PENDING_CARROT_RESERVE += carrot_yield
-		mh_wat(carrot_water_target)
-		return True
-	return False
 def mh_upd(lp, gn, has_pi, g0, pf_v, n, fm, wc_off):
 	hy_chk = False
 	if COMPANION_REQUESTS:
@@ -5996,14 +6014,6 @@ def mz_serve3(goal, per, cost, g0, park):
 							pend_wk += wk
 							pref_t = pr
 				cur = x
-def tt():
-	pass
-def tb():
-	pass
-def tc():
-	pass
-def col_ab():
-	pass
 def mixed_round(item_goals, plan_index=-1):
 	global SAVED_DRONE_LAPS
 	drone_count = drones()
@@ -8222,8 +8232,6 @@ def b3_wc_16(drone_index):
 def b3_fj16(zone_type):
 	tile_count, encoded_layout = ((6, '701233701233SSSSWSSSSSWS11111112358a623498NNNNNNENNEEE211222444546475748'), (6, '701233701233WWWWSWWWWWSW11111162348912359aNEENNNEEEEEE211222445464747584'), (5, '1234862348SSWWWWSWWW211115012750123NNNENNNNEE111124443423222'), (6, '72358a123498SWWSSSWWWWWW211222601233601233EEEEENEEEEEN111111443424140413'), (6, '12348972359aSSSSSSWSSWWW211222601233601233NNNNNENNNNNE111111444342414031'))[zone_type]
 	return b3_mk_fj(tile_count, encoded_layout, 16)
-def b3_gtc(grow_seconds, latest_ready_time):
-	pass
 def b3_gt1(water_level, latest_ready_time):
 	ready_time = get_time() + 0.2631578947368421 / (0.2631578947368421 + water_level)
 	if ready_time > latest_ready_time:
@@ -11843,8 +11851,6 @@ def mz_merge_ext(adj, dp, pd, order, el, dd):
 					order.append((y, x))
 					q.append(y)
 	return has_sc
-def mz_dfs_pocket():
-	pass
 def mz_wait_and_solve(r0, hs_sc, n, cost, goal):
 	adj, dp, pd, order, cur, mh0 = r0
 	dd = DIR_TILE_INDEX_OFFSET
