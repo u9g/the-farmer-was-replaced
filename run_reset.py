@@ -5893,10 +5893,15 @@ def mz_serve3(goal, per, cost, g0, park):
 					cur = c
 				elif cur == home and c in paths:
 					gms = False
+					g0_r = num_items(ITEM_GOLD)
 					t1 = {t: 1}
 					pc1, rc1, lc1 = paths[c]
 					for d in pc1:
 						if gms:
+							if num_items(ITEM_GOLD) != g0_r:
+								aborted = True
+								abt_t = measure()
+								break
 							t2 = measure()
 							if t2 not in t1:
 								aborted = True
@@ -5931,7 +5936,10 @@ def mz_serve3(goal, per, cost, g0, park):
 						if not hr:
 							return 0
 						continue
-				ok = use_item(ITEM_WEIRD_SUBSTANCE, cost)
+				if can_harvest():
+					ok = use_item(ITEM_WEIRD_SUBSTANCE, cost)
+				else:
+					ok = False
 				if ok:
 					g_now += per
 					pno = None
