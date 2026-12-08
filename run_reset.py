@@ -5286,11 +5286,6 @@ def mz_serve3(goal, per, cost, g0, park):
 	buy_md = chk_md and MAZE_MIDRUN_BUY_GOLD > 0 and MAZE_MY_DRONE_ID == 0
 	sp_chk = False
 	if is_m2:
-		lm8 = []
-		lm8_pend = []
-		lm_cap = 12
-		lm_rot = 0
-		lm_q = None
 		med_cnt = 0
 		med_st = 0
 		med_q = None
@@ -5423,84 +5418,42 @@ def mz_serve3(goal, per, cost, g0, park):
 								via_d = lp + lq - j - j
 							else:
 								via_d = lp + lq
-							best_ea8 = None
-							if is_m2:
-								if via_d > 3:
-									if lm8:
-										bd8 = via_d
-										if cur in own:
-											for d8 in lm8:
-												ea8 = d8[cur]
-												eb8 = d8[c]
-												u0, u1, u2, u3, da8 = ea8
-												u0, u1, u2, u3, db8 = eb8
-												dv8 = da8 + db8
-												if dv8 < bd8:
-													bd8 = dv8
-													best_ea8 = ea8
-													best_eb8 = eb8
-										else:
-											for d8 in lm8:
-												if cur in d8:
-													ea8 = d8[cur]
-													eb8 = d8[c]
-													u0, u1, u2, u3, da8 = ea8
-													u0, u1, u2, u3, db8 = eb8
-													dv8 = da8 + db8
-													if dv8 < bd8:
-														bd8 = dv8
-														best_ea8 = ea8
-														best_eb8 = eb8
-							if best_ea8:
-								a8 = cur
-								b8 = c
-								dw8 = None
-								u0, u1, u2, u3, da8 = best_ea8
-								u0, u1, u2, u3, db8 = best_eb8
-								dif8 = da8 - db8
-								if dif8:
-									if dif8 > 0:
-										for iter_idx in range(dif8):
-											best_ea8, rm, fm, a8, loc_dd = best_ea8
-											move(rm)
+							if via_d <= plim:
+								if j < lp:
+									rp = rp_cur
+									if j:
+										for iter_idx in range(lp - j):
+											rd, nx, rp = rp
+											move(rd)
 									else:
-										for iter_idx in range(-dif8):
-											best_eb8, rm, fm, b8, loc_dd = best_eb8
-											dw8 = (fm, dw8)
-								while a8 != b8:
-									best_ea8, rm, fm, a8, loc_dd = best_ea8
-									move(rm)
-									best_eb8, rm, fm, b8, loc_dd = best_eb8
-									dw8 = (fm, dw8)
-								while dw8:
-									mv, dw8 = dw8
-									move(mv)
+										while rp:
+											rd, nx, rp = rp
+											move(rd)
+								if j:
+									for d in q[j:]:
+										move(d)
+								else:
+									for d in q:
+										move(d)
 								cur = c
 							else:
-								if via_d <= plim:
-									if j < lp:
-										rp = rp_cur
-										if j:
-											for iter_idx in range(lp - j):
-												rd, nx, rp = rp
-												move(rd)
-										else:
-											while rp:
-												rd, nx, rp = rp
-												move(rd)
-									if j:
-										for d in q[j:]:
-											move(d)
-									else:
-										for d in q:
-											move(d)
-									cur = c
-								else:
-									oab = False
-									st0 = 3
-									t1 = {t: 1}
-									rp = rp_cur
-									for iter_idx in range(lp - j):
+								oab = False
+								st0 = 3
+								t1 = {t: 1}
+								rp = rp_cur
+								for iter_idx in range(lp - j):
+									if not st0:
+										st0 = 3
+										loc_t2 = measure()
+										if loc_t2 not in t1:
+											oab = True
+											oat = loc_t2
+											break
+									rd, nx, rp = rp
+									move(rd)
+									st0 -= 1
+								if not oab:
+									for d in q[j:]:
 										if not st0:
 											st0 = 3
 											loc_t2 = measure()
@@ -5508,38 +5461,26 @@ def mz_serve3(goal, per, cost, g0, park):
 												oab = True
 												oat = loc_t2
 												break
-										rd, nx, rp = rp
-										move(rd)
+										move(d)
 										st0 -= 1
-									if not oab:
-										for d in q[j:]:
-											if not st0:
-												st0 = 3
-												loc_t2 = measure()
-												if loc_t2 not in t1:
-													oab = True
-													oat = loc_t2
-													break
-											move(d)
-											st0 -= 1
-									if oab:
-										cur = get_pos_x() + get_pos_y() * n
-										if oat in own_t:
-											pref_t = oat
-										elif cur != home and cur in paths:
-											loc_x = cur
-											p0, rp, l0 = paths[cur]
-											while rp:
-												loc_t2 = measure()
-												if loc_t2 in own_s:
-													if loc_t2:
-														pref_t = loc_t2
-													break
-												rd, loc_x, rp = rp
-												move(rd)
-											cur = loc_x
-										break
-									cur = c
+								if oab:
+									cur = get_pos_x() + get_pos_y() * n
+									if oat in own_t:
+										pref_t = oat
+									elif cur != home and cur in paths:
+										loc_x = cur
+										p0, rp, l0 = paths[cur]
+										while rp:
+											loc_t2 = measure()
+											if loc_t2 in own_s:
+												if loc_t2:
+													pref_t = loc_t2
+												break
+											rd, loc_x, rp = rp
+											move(rd)
+										cur = loc_x
+									break
+								cur = c
 						else:
 							mz_walk(cur, c, 9999)
 							cur = c
@@ -5578,8 +5519,6 @@ def mz_serve3(goal, per, cost, g0, park):
 							pend_wk.append(c)
 							if not med_st and can_med:
 								med_st = 1
-							if is_m2:
-								lm8_pend.append(c)
 							MAZE_HAS_SHORTCUT_WALL = True
 						t = nt
 						c = own_t[nt]
@@ -5598,8 +5537,6 @@ def mz_serve3(goal, per, cost, g0, park):
 					if wk:
 						if not med_st and can_med:
 							med_st = 1
-						if is_m2:
-							lm8_pend.append(wk[-1])
 						if brk or (measure() in own_t):
 							pend_wk += wk
 							MAZE_HAS_SHORTCUT_WALL = True
@@ -5788,418 +5725,361 @@ def mz_serve3(goal, per, cost, g0, park):
 														pref_t = gpt
 														continue
 				if not go_for:
-					do_med = True
-					if is_m2:
-						if lm_q or lm8_pend:
-							adj8 = MAZE_OPEN_NEIGHBORS
-							if not lm_q:
-								src8 = lm8_pend.pop()
-								if src8 in adj8:
-									lm_src = src8
-									r8 = (None, North, North, src8, 0)
-									lm_d = {src8: r8}
-									lm_q = (src8, r8, None)
-									lm_i = 1
-									lm_rem = len(own)
-									if src8 in own:
-										lm_rem -= 1
-							if lm_q:
-								intr8 = False
-								t8_1 = {t: 1}
-								while lm_q:
-									t8 = measure()
-									if t8 not in t8_1:
-										pref_t = t8
-										intr8 = True
-										break
-									ln8 = None
-									while lm_q:
-										x8, xn8, lm_q = lm_q
-										for y8 in adj8[x8]:
-											if y8 not in lm_d:
-												fm8, rm8, u8 = d2mv[y8 - x8]
-												yn8 = (xn8, rm8, fm8, x8, lm_i)
-												lm_d[y8] = yn8
-												ln8 = (y8, yn8, ln8)
-												if y8 in own:
-													lm_rem -= 1
-													if not lm_rem:
-														lm_q = None
-														break
-									if lm_rem:
-										lm_q = ln8
-										lm_i += 1
+					if hp12:
+						if cur == home:
+							if not MAZE_PATHS_NEED_REBUILD:
+								if not pend_wk:
+									hgot = False
+									if home in prb:
+										hpr = prb[home]
+										for hd in hpr:
+											if can_move(hd):
+												mz_open_dirs(home, hpr, prb, tm, MAZE_OPEN_NEIGHBORS, MAZE_OPEN_NEIGHBORS[home])
+												hgot = True
+												break
+									elif mz_try_cell(home, prb, tm, n, n1, nn_n):
+										hgot = True
+									if hgot:
+										if not med_st and can_med:
+											med_st = 1
+										pr = mz_relax_bfs([home], paths, race, own_t, d2mv, fast_p, race_p)
+										mwake = None
+										if pr != None:
+											pend_wk.append(home)
+											pref_t = pr
+											continue
+					if sp_chk:
+						if num_drones() >= 8:
+							sp_chk = False
+						elif get_time() >= sp_t:
+							MAZE_CURRENT_TILE = cur
+							return 4
+					if med_st:
+						if cur == home:
+							if med_st < 2:
+								if g_now >= g20:
+									med_st = 0
+							if med_st == 1:
+								ad = MAZE_OPEN_NEIGHBORS
+								med_home_s = 0
+								ok_h = True
+								mc_hi = []
+								med_cands = []
+								mc2 = []
+								for v in own:
+									if v in paths:
+										p0, r0, lv = paths[v]
+										med_home_s += lv
+										if v != home:
+											dv = len(ad[v])
+											if dv >= 3:
+												if lv <= 2:
+													mc_hi.append(v)
+												else:
+													med_cands.append(v)
+											elif not mc_hi:
+												if not med_cands:
+													if dv == 2:
+														mc2.append(v)
 									else:
+										ok_h = False
 										break
-								if intr8:
-									continue
+								if ok_h:
+									if mc_hi:
+										med_cands = mc_hi + med_cands
+									elif not med_cands:
+										med_cands = mc2
+									min_g = len(own) // 5
+									if not is_m2:
+										min_g = len(own) // 10
+									if min_g < 1:
+										min_g = 1
+									med_ci = 0
+									med_q = None
+									med_best_v = home
+									med_best_s = med_home_s - min_g + 1
+									med_st = 2
 								else:
-									if not lm_rem:
-										if len(lm8) < lm_cap:
-											lm8.append(lm_d)
+									med_st = 0
+							if med_st == 2:
+								ad = MAZE_OPEN_NEIGHBORS
+								intr = False
+								med_chg = False
+								own_m1 = len(own) - 1
+								mc_n = len(med_cands)
+								t1 = {t: 1}
+								m_cont = not is_m2 and MAZE_MAP_IS_COMPLETE and not chk_md and not sp_chk
+								if m_cont:
+									if not mwake:
+										mwake = {None: 1}
+										for wk0 in own_t:
+											mwake[wk0] = 1
+										for wk0 in race_p:
+											mwake[wk0] = 1
+								while med_ci < mc_n:
+									pruned = False
+									if not med_q:
+										med_v0 = med_cands[med_ci]
+										med_lb = own_m1
+										med_rem = own_m1
+										med_par = {med_v0: -1}
+										if med_lb >= med_best_s:
+											pruned = True
 										else:
-											lm8[lm_rot] = lm_d
-											lm_rot = (lm_rot + 1) % lm_cap
-									lm_q = None
-						if lm_q or lm8_pend:
-							do_med = False
-					if do_med:
-						if hp12:
-							if cur == home:
-								if not MAZE_PATHS_NEED_REBUILD:
-									if not pend_wk:
-										hgot = False
-										if home in prb:
-											hpr = prb[home]
-											for hd in hpr:
-												if can_move(hd):
-													mz_open_dirs(home, hpr, prb, tm, MAZE_OPEN_NEIGHBORS, MAZE_OPEN_NEIGHBORS[home])
-													hgot = True
-													break
-										elif mz_try_cell(home, prb, tm, n, n1, nn_n):
-											hgot = True
-										if hgot:
-											if not med_st and can_med:
-												med_st = 1
-											pr = mz_relax_bfs([home], paths, race, own_t, d2mv, fast_p, race_p)
-											mwake = None
-											if pr != None:
-												pend_wk.append(home)
-												pref_t = pr
-												continue
-						if sp_chk:
-							if num_drones() >= 8:
-								sp_chk = False
-							elif get_time() >= sp_t:
-								MAZE_CURRENT_TILE = cur
-								return 4
-						if med_st:
-							if cur == home:
-								if med_st < 2:
-									if g_now >= g20:
-										med_st = 0
-								if med_st == 1:
-									ad = MAZE_OPEN_NEIGHBORS
-									med_home_s = 0
-									ok_h = True
-									mc_hi = []
-									med_cands = []
-									mc2 = []
-									for v in own:
-										if v in paths:
-											p0, r0, lv = paths[v]
-											med_home_s += lv
-											if v != home:
-												dv = len(ad[v])
-												if dv >= 3:
-													if lv <= 2:
-														mc_hi.append(v)
-													else:
-														med_cands.append(v)
-												elif not mc_hi:
-													if not med_cands:
-														if dv == 2:
-															mc2.append(v)
-										else:
-											ok_h = False
-											break
-									if ok_h:
-										if mc_hi:
-											med_cands = mc_hi + med_cands
-										elif not med_cands:
-											med_cands = mc2
-										min_g = len(own) // 5
-										if not is_m2:
-											min_g = len(own) // 10
-										if min_g < 1:
-											min_g = 1
-										med_ci = 0
-										med_q = None
-										med_best_v = home
-										med_best_s = med_home_s - min_g + 1
-										med_st = 2
-									else:
-										med_st = 0
-								if med_st == 2:
-									ad = MAZE_OPEN_NEIGHBORS
-									intr = False
-									med_chg = False
-									own_m1 = len(own) - 1
-									mc_n = len(med_cands)
-									t1 = {t: 1}
-									m_cont = not is_m2 and MAZE_MAP_IS_COMPLETE and not chk_md and not sp_chk
-									if m_cont:
-										if not mwake:
-											mwake = {None: 1}
-											for wk0 in own_t:
-												mwake[wk0] = 1
-											for wk0 in race_p:
-												mwake[wk0] = 1
-									while med_ci < mc_n:
-										pruned = False
-										if not med_q:
-											med_v0 = med_cands[med_ci]
-											med_lb = own_m1
-											med_rem = own_m1
-											med_par = {med_v0: -1}
-											if med_lb >= med_best_s:
-												pruned = True
+											med_q = None
+											for loc_y in ad[med_v0]:
+												med_par[loc_y] = med_v0
+												med_q = (loc_y, med_q)
+												if loc_y in own:
+													med_rem -= 1
+											if med_rem:
+												med_lb += med_rem
+												if med_lb >= med_best_s:
+													pruned = True
 											else:
 												med_q = None
-												for loc_y in ad[med_v0]:
-													med_par[loc_y] = med_v0
-													med_q = (loc_y, med_q)
-													if loc_y in own:
-														med_rem -= 1
-												if med_rem:
-													med_lb += med_rem
-													if med_lb >= med_best_s:
-														pruned = True
-												else:
-													med_q = None
+											med_nq2 = None
+									if not pruned:
+										if is_m2:
+											while med_q:
+												loc_t3 = measure()
+												if loc_t3 not in t1:
+													pref_t = loc_t3
+													intr = True
+													break
+												while med_q:
+													loc_x, med_q = med_q
+													for loc_y in ad[loc_x]:
+														if loc_y not in med_par:
+															med_par[loc_y] = loc_x
+															med_nq2 = (loc_y, med_nq2)
+															if loc_y in own:
+																med_rem -= 1
+																if not med_rem:
+																	med_q = None
+																	break
+												if not med_rem:
+													break
+												med_lb += med_rem
+												if med_lb >= med_best_s:
+													pruned = True
+													break
+												med_q = med_nq2
 												med_nq2 = None
-										if not pruned:
-											if is_m2:
+										elif m_cont:
+											while med_q:
+												while med_q:
+													loc_t3 = measure()
+													if loc_t3 in mwake:
+														pref_t = loc_t3
+														intr = True
+														break
+													loc_x, med_q = med_q
+													for loc_y in ad[loc_x]:
+														if loc_y not in med_par:
+															med_par[loc_y] = loc_x
+															med_nq2 = (loc_y, med_nq2)
+															if loc_y in own:
+																med_rem -= 1
+																if not med_rem:
+																	med_q = None
+																	break
+												if intr:
+													break
+												if not med_rem:
+													break
+												med_lb += med_rem
+												if med_lb >= med_best_s:
+													pruned = True
+													break
+												med_q = med_nq2
+												med_nq2 = None
+										else:
+											while med_q:
 												while med_q:
 													loc_t3 = measure()
 													if loc_t3 not in t1:
 														pref_t = loc_t3
 														intr = True
 														break
-													while med_q:
-														loc_x, med_q = med_q
-														for loc_y in ad[loc_x]:
-															if loc_y not in med_par:
-																med_par[loc_y] = loc_x
-																med_nq2 = (loc_y, med_nq2)
-																if loc_y in own:
-																	med_rem -= 1
-																	if not med_rem:
-																		med_q = None
-																		break
-													if not med_rem:
-														break
-													med_lb += med_rem
-													if med_lb >= med_best_s:
-														pruned = True
-														break
-													med_q = med_nq2
-													med_nq2 = None
-											elif m_cont:
-												while med_q:
-													while med_q:
-														loc_t3 = measure()
-														if loc_t3 in mwake:
-															pref_t = loc_t3
-															intr = True
-															break
-														loc_x, med_q = med_q
-														for loc_y in ad[loc_x]:
-															if loc_y not in med_par:
-																med_par[loc_y] = loc_x
-																med_nq2 = (loc_y, med_nq2)
-																if loc_y in own:
-																	med_rem -= 1
-																	if not med_rem:
-																		med_q = None
-																		break
-													if intr:
-														break
-													if not med_rem:
-														break
-													med_lb += med_rem
-													if med_lb >= med_best_s:
-														pruned = True
-														break
-													med_q = med_nq2
-													med_nq2 = None
-											else:
-												while med_q:
-													while med_q:
-														loc_t3 = measure()
-														if loc_t3 not in t1:
-															pref_t = loc_t3
-															intr = True
-															break
-														loc_x, med_q = med_q
-														for loc_y in ad[loc_x]:
-															if loc_y not in med_par:
-																med_par[loc_y] = loc_x
-																med_nq2 = (loc_y, med_nq2)
-																if loc_y in own:
-																	med_rem -= 1
-																	if not med_rem:
-																		med_q = None
-																		break
-													if intr:
-														break
-													if not med_rem:
-														break
-													med_lb += med_rem
-													if med_lb >= med_best_s:
-														pruned = True
-														break
-													med_q = med_nq2
-													med_nq2 = None
-											if intr:
-												break
-										ap_p[med_v0] = med_par
-										if not pruned:
-											if not med_rem:
-												if med_lb < med_best_s:
-													med_best_s = med_lb
-													med_best_v = med_v0
-										med_q = None
-										med_ci += 1
-									if intr:
-										if m_cont:
-											t = pref_t
-											pref_t = None
-											cfr = True
-											go_for = True
-										else:
-											continue
-									else:
-										if med_best_v != home and med_best_v in paths:
-											med_np = {med_best_v: ([], None, 0)}
-											if not is_m2:
-												med_fp = {(med_best_v % n, med_best_v // n): (med_best_v, [], None)}
-												med_rp = {}
-											med_nq = (med_best_v, [], None, None)
-											med_nq2 = None
-											med_ni = 0
-											med_st = 3
-										else:
-											med_st = 0
-										if m_cont:
-											loc_t3 = measure()
-											if loc_t3 not in t1:
-												pref_t = loc_t3
-												continue
-								if med_st == 3:
-									ad = MAZE_OPEN_NEIGHBORS
-									mr = rbfs
-									if not MAZE_MAP_IS_COMPLETE and (not is_m2 or len(own) < MAZE_PRUNE_PATHS_MIN_TILES):
-										mr = 999
-									intr = False
-									t1 = {t: 1}
-									m_cont = not is_m2 and MAZE_MAP_IS_COMPLETE and not chk_md and not sp_chk
-									if m_cont:
-										if not mwake:
-											mwake = {None: 1}
-											for wk0 in own_t:
-												mwake[wk0] = 1
-											for wk0 in race_p:
-												mwake[wk0] = 1
-									while med_nq:
-										lpx1 = med_ni + 1
-										past_mr = med_ni >= mr
-										if is_m2:
-											while med_nq:
-												loc_t3 = measure()
-												if loc_t3 not in t1:
-													pref_t = loc_t3
-													intr = True
+													loc_x, med_q = med_q
+													for loc_y in ad[loc_x]:
+														if loc_y not in med_par:
+															med_par[loc_y] = loc_x
+															med_nq2 = (loc_y, med_nq2)
+															if loc_y in own:
+																med_rem -= 1
+																if not med_rem:
+																	med_q = None
+																	break
+												if intr:
 													break
-												loc_x, loc_px, loc_rx, med_nq = med_nq
-												if past_mr:
-													if loc_x not in own:
-														continue
-												for loc_y in ad[loc_x]:
-													if loc_y not in med_np:
-														u_d, rd, fd1 = d2mv[loc_y - loc_x]
-														py = loc_px + fd1
-														ry = (rd, loc_x, loc_rx)
-														med_np[loc_y] = (py, ry, lpx1)
-														med_nq2 = (loc_y, py, ry, med_nq2)
-										else:
-											do_fp = med_ni < 11
-											do_rp = med_ni < race
-											mchk = t1
-											while med_nq:
-												loc_t3 = measure()
-												if m_cont:
-													if loc_t3 in mwake:
-														pref_t = loc_t3
-														intr = True
-														break
-												elif loc_t3 not in mchk:
-													pref_t = loc_t3
-													intr = True
+												if not med_rem:
 													break
-												loc_x, loc_px, loc_rx, med_nq = med_nq
-												if past_mr:
-													if loc_x not in own:
-														continue
-												for loc_y in ad[loc_x]:
-													if loc_y not in med_np:
-														u_d, rd, fd1 = d2mv[loc_y - loc_x]
-														py = loc_px + fd1
-														ry = (rd, loc_x, loc_rx)
-														med_np[loc_y] = (py, ry, lpx1)
-														if loc_y in own:
-															if do_fp:
-																med_fp[(loc_y % n, loc_y // n)] = (loc_y, py, ry)
-														elif do_rp:
-															med_rp[(loc_y % n, loc_y // n)] = py
-														med_nq2 = (loc_y, py, ry, med_nq2)
+												med_lb += med_rem
+												if med_lb >= med_best_s:
+													pruned = True
+													break
+												med_q = med_nq2
+												med_nq2 = None
 										if intr:
 											break
-										med_nq = med_nq2
-										med_nq2 = None
-										med_ni = lpx1
-									if intr:
-										if m_cont:
-											t = pref_t
-											pref_t = None
-											cfr = True
-											go_for = True
-										else:
-											continue
+									ap_p[med_v0] = med_par
+									if not pruned:
+										if not med_rem:
+											if med_lb < med_best_s:
+												med_best_s = med_lb
+												med_best_v = med_v0
+									med_q = None
+									med_ci += 1
+								if intr:
+									if m_cont:
+										t = pref_t
+										pref_t = None
+										cfr = True
+										go_for = True
 									else:
-										med_st = 4
-										if m_cont:
+										continue
+								else:
+									if med_best_v != home and med_best_v in paths:
+										med_np = {med_best_v: ([], None, 0)}
+										if not is_m2:
+											med_fp = {(med_best_v % n, med_best_v // n): (med_best_v, [], None)}
+											med_rp = {}
+										med_nq = (med_best_v, [], None, None)
+										med_nq2 = None
+										med_ni = 0
+										med_st = 3
+									else:
+										med_st = 0
+									if m_cont:
+										loc_t3 = measure()
+										if loc_t3 not in t1:
+											pref_t = loc_t3
+											continue
+							if med_st == 3:
+								ad = MAZE_OPEN_NEIGHBORS
+								mr = rbfs
+								if not MAZE_MAP_IS_COMPLETE and (not is_m2 or len(own) < MAZE_PRUNE_PATHS_MIN_TILES):
+									mr = 999
+								intr = False
+								t1 = {t: 1}
+								m_cont = not is_m2 and MAZE_MAP_IS_COMPLETE and not chk_md and not sp_chk
+								if m_cont:
+									if not mwake:
+										mwake = {None: 1}
+										for wk0 in own_t:
+											mwake[wk0] = 1
+										for wk0 in race_p:
+											mwake[wk0] = 1
+								while med_nq:
+									lpx1 = med_ni + 1
+									past_mr = med_ni >= mr
+									if is_m2:
+										while med_nq:
 											loc_t3 = measure()
 											if loc_t3 not in t1:
 												pref_t = loc_t3
-												continue
-								if med_st == 4:
-									if med_best_v in paths and measure() == t:
-										wp, wr0, wl0 = paths[med_best_v]
-										ab = False
-										for d in wp:
-											move(d)
-											loc_t2 = measure()
-											if loc_t2 == None or loc_t2 in own_t:
-												if loc_t2 in own_t:
-													pref_t = loc_t2
-												ab = True
+												intr = True
 												break
-											if chk_md and max_drones() > MAZE_KNOWN_MAX_DRONES:
-												ab = True
+											loc_x, loc_px, loc_rx, med_nq = med_nq
+											if past_mr:
+												if loc_x not in own:
+													continue
+											for loc_y in ad[loc_x]:
+												if loc_y not in med_np:
+													u_d, rd, fd1 = d2mv[loc_y - loc_x]
+													py = loc_px + fd1
+													ry = (rd, loc_x, loc_rx)
+													med_np[loc_y] = (py, ry, lpx1)
+													med_nq2 = (loc_y, py, ry, med_nq2)
+									else:
+										do_fp = med_ni < 11
+										do_rp = med_ni < race
+										mchk = t1
+										while med_nq:
+											loc_t3 = measure()
+											if m_cont:
+												if loc_t3 in mwake:
+													pref_t = loc_t3
+													intr = True
+													break
+											elif loc_t3 not in mchk:
+												pref_t = loc_t3
+												intr = True
 												break
-										if ab:
-											cur = get_pos_x() + get_pos_y() * n
-										else:
-											cur = med_best_v
-										home = med_best_v
-										hx = home % n
-										hy = home // n
-										MAZE_WAITING_TILE = home
-										paths = med_np
-										MAZE_SHORTEST_PATHS = paths
-										if not is_m2:
-											fast_p = med_fp
-											race_p = med_rp
-											mwake = None
-										med_st = 0
-										med_cnt += 1
-										if med_cnt >= 12:
-											can_med = False
+											loc_x, loc_px, loc_rx, med_nq = med_nq
+											if past_mr:
+												if loc_x not in own:
+													continue
+											for loc_y in ad[loc_x]:
+												if loc_y not in med_np:
+													u_d, rd, fd1 = d2mv[loc_y - loc_x]
+													py = loc_px + fd1
+													ry = (rd, loc_x, loc_rx)
+													med_np[loc_y] = (py, ry, lpx1)
+													if loc_y in own:
+														if do_fp:
+															med_fp[(loc_y % n, loc_y // n)] = (loc_y, py, ry)
+													elif do_rp:
+														med_rp[(loc_y % n, loc_y // n)] = py
+													med_nq2 = (loc_y, py, ry, med_nq2)
+									if intr:
+										break
+									med_nq = med_nq2
+									med_nq2 = None
+									med_ni = lpx1
+								if intr:
+									if m_cont:
+										t = pref_t
+										pref_t = None
+										cfr = True
+										go_for = True
+									else:
 										continue
-									elif not (med_best_v in paths):
-										med_st = 0
-
+								else:
+									med_st = 4
+									if m_cont:
+										loc_t3 = measure()
+										if loc_t3 not in t1:
+											pref_t = loc_t3
+											continue
+							if med_st == 4:
+								if med_best_v in paths and measure() == t:
+									wp, wr0, wl0 = paths[med_best_v]
+									ab = False
+									for d in wp:
+										move(d)
+										loc_t2 = measure()
+										if loc_t2 == None or loc_t2 in own_t:
+											if loc_t2 in own_t:
+												pref_t = loc_t2
+											ab = True
+											break
+										if chk_md and max_drones() > MAZE_KNOWN_MAX_DRONES:
+											ab = True
+											break
+									if ab:
+										cur = get_pos_x() + get_pos_y() * n
+									else:
+										cur = med_best_v
+									home = med_best_v
+									hx = home % n
+									hy = home // n
+									MAZE_WAITING_TILE = home
+									paths = med_np
+									MAZE_SHORTEST_PATHS = paths
+									if not is_m2:
+										fast_p = med_fp
+										race_p = med_rp
+										mwake = None
+									med_st = 0
+									med_cnt += 1
+									if med_cnt >= 12:
+										can_med = False
+									continue
+								elif not (med_best_v in paths):
+									med_st = 0
 		if not go_for:
 			if MAZE_MAP_IS_COMPLETE:
 				lt_p = t
@@ -6784,8 +6664,6 @@ def mz_serve3(goal, per, cost, g0, park):
 				if wk:
 					if not med_st and can_med:
 						med_st = 1
-					if is_m2:
-						lm8_pend.append(wk[-1])
 					if brk or (measure() in own_t):
 						pend_wk += wk
 						MAZE_HAS_SHORTCUT_WALL = True
