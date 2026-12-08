@@ -24939,6 +24939,41 @@ mod fast_exec {
     pub const IMM_CONST: u64 = 0xfff8_0005_0000_0000;
     pub const IMM_BUILTIN: u64 = 0xfff8_0006_0000_0000;
     pub const IMM_FUNC: u64 = 0xfff8_0007_0000_0000;
+    /// Unboxed immediate 2-tuple of i16 integers: (a: i16, b: i16) packed in low 32 bits!
+    /// Strictly < HEAP_BASE (zero heap alloc, zero refcounting, already its own fkey64!).
+    pub const IMM_PAIR2: u64 = 0xfff8_0008_0000_0000;
+
+    #[inline(always)]
+    pub fn val_pair2_i16(a: i16, b: i16) -> u64 {
+        IMM_PAIR2 | (((a as u16) as u64) << 16) | ((b as u16) as u64)
+    }
+    #[inline(always)]
+    pub fn is_pair2(v: u64) -> bool {
+        (v & IMM_TAG_MASK) == IMM_PAIR2
+    }
+    #[inline(always)]
+    pub fn pair2_ab(v: u64) -> (f64, f64) {
+        let a = ((v >> 16) as u16) as i16 as f64;
+        let b = (v as u16) as i16 as f64;
+        (a, b)
+    }
+    #[inline(always)]
+    pub fn try_pack_pair2(a: u64, b: u64) -> Option<u64> {
+        if a < QNAN_BASE && b < QNAN_BASE && a != 0x8000_0000_0000_0000 && b != 0x8000_0000_0000_0000 {
+            let fa = f64::from_bits(a);
+            let fb = f64::from_bits(b);
+            let ia = fa as i32;
+            let ib = fb as i32;
+            if (ia as f64) == fa
+                && (ib as f64) == fb
+                && ((ia + 32768) as u32) < 65536
+                && ((ib + 32768) as u32) < 65536
+            {
+                return Some(IMM_PAIR2 | (((ia as u16) as u64) << 16) | ((ib as u16) as u64));
+            }
+        }
+        None
+    }
 
     #[inline(always)]
     pub fn val_num(f: f64) -> u64 {
@@ -25566,6 +25601,9 @@ mod fast_exec {
     }
     #[inline(always)]
     pub fn new_tuple2(a: u64, b: u64) -> u64 {
+        if let Some(p) = try_pack_pair2(a, b) {
+            return p;
+        }
         let raw = POOLS.with(|p| unsafe {
             let pool = &mut *p.get();
             if pool.n_tup2 > 0 {
@@ -25605,7 +25643,7 @@ mod fast_exec {
         Ref(usize),
     }
 
-    pub const FKEY64_PAIR_TAG: u64 = 0xfff9_0000_0000_0000;
+    pub const FKEY64_PAIR_TAG: u64 = IMM_PAIR2;
 
     #[inline(always)]
     pub fn to_fkey64(v: u64) -> Option<u64> {
@@ -25657,13 +25695,14 @@ mod fast_exec {
 
     /// Hybrid inline-4 + flat open-addressed power-of-2 u64->usize map.
     /// Zero heap allocations for dicts/sets with <= 4 keys, and single-cache-line linear probe above.
+    #[repr(C)]
     pub struct FlatIdx64 {
-        small_k: [u64; 4],
-        small_v: [u32; 4],
-        heap: *mut FlatEntry64,
+        pub small_k: [u64; 4],
+        pub small_v: [u32; 4],
+        pub heap: *mut FlatEntry64,
         pub cap: u32, // 0 when inline, else power of 2 >= 8
-        live: u32,
-        used: u32,
+        pub live: u32,
+        pub used: u32,
     }
     impl FlatIdx64 {
         #[inline(always)]
@@ -25885,24 +25924,128 @@ mod fast_exec {
         }
     }
 
+    /// 16-byte compact map slot (`k == VAL_UNASSIGNED` denotes empty/deleted slot).
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    pub struct FMapSlot {
+        pub k: u64,
+        pub v: u64,
+    }
+    impl FMapSlot {
+        pub const EMPTY: FMapSlot = FMapSlot { k: VAL_UNASSIGNED, v: VAL_NONE };
+        #[inline(always)]
+        pub fn is_live(self) -> bool {
+            self.k != VAL_UNASSIGNED
+        }
+    }
+
+    /// #[repr(C)] flat slot buffer for `FMapData` (stable ptr/len/cap offsets for JIT!).
+    #[repr(C)]
+    pub struct FSlotVec {
+        pub ptr: *mut FMapSlot,
+        pub len: usize,
+        pub cap: usize,
+    }
+    impl FSlotVec {
+        #[inline(always)]
+        pub fn new() -> Self {
+            FSlotVec { ptr: ptr::null_mut(), len: 0, cap: 0 }
+        }
+        #[inline(always)]
+        pub fn with_capacity(cap: usize) -> Self {
+            if cap == 0 {
+                return Self::new();
+            }
+            let ptr = unsafe { alloc(Layout::array::<FMapSlot>(cap).unwrap()) as *mut FMapSlot };
+            FSlotVec { ptr, len: 0, cap }
+        }
+        #[inline(always)]
+        pub fn len(&self) -> usize { self.len }
+        #[inline(always)]
+        pub fn capacity(&self) -> usize { self.cap }
+        #[inline(always)]
+        pub fn clear(&mut self) { self.len = 0; }
+        #[inline(always)]
+        pub fn as_slice(&self) -> &[FMapSlot] {
+            if self.len == 0 { &[] } else { unsafe { std::slice::from_raw_parts(self.ptr, self.len) } }
+        }
+        #[inline(always)]
+        pub fn as_mut_slice(&mut self) -> &mut [FMapSlot] {
+            if self.len == 0 { &mut [] } else { unsafe { std::slice::from_raw_parts_mut(self.ptr, self.len) } }
+        }
+        #[cold]
+        #[inline(never)]
+        fn grow(&mut self, min_cap: usize) {
+            let new_cap = (self.cap * 2).max(4).max(min_cap);
+            let new_ptr = if self.cap == 0 {
+                unsafe { alloc(Layout::array::<FMapSlot>(new_cap).unwrap()) as *mut FMapSlot }
+            } else {
+                unsafe {
+                    realloc(
+                        self.ptr as *mut u8,
+                        Layout::array::<FMapSlot>(self.cap).unwrap(),
+                        new_cap * std::mem::size_of::<FMapSlot>(),
+                    ) as *mut FMapSlot
+                }
+            };
+            self.ptr = new_ptr;
+            self.cap = new_cap;
+        }
+        #[inline(always)]
+        pub fn push(&mut self, s: FMapSlot) {
+            if self.len == self.cap {
+                self.grow(self.len + 1);
+            }
+            unsafe { *self.ptr.add(self.len) = s; }
+            self.len += 1;
+        }
+        #[inline(always)]
+        pub unsafe fn get_unchecked(&self, i: usize) -> FMapSlot {
+            *self.ptr.add(i)
+        }
+        #[inline(always)]
+        pub unsafe fn get_unchecked_mut(&mut self, i: usize) -> &mut FMapSlot {
+            &mut *self.ptr.add(i)
+        }
+        #[inline(always)]
+        pub fn clone_raw(&self) -> Self {
+            let n = self.len;
+            if n == 0 {
+                return Self::new();
+            }
+            let mut out = Self::with_capacity(n);
+            unsafe { ptr::copy_nonoverlapping(self.ptr, out.ptr, n); }
+            out.len = n;
+            out
+        }
+    }
+    impl Drop for FSlotVec {
+        fn drop(&mut self) {
+            if self.cap > 0 {
+                unsafe { dealloc(self.ptr as *mut u8, Layout::array::<FMapSlot>(self.cap).unwrap()); }
+            }
+        }
+    }
+
+    #[repr(C)]
     pub struct FMapData {
-        pub slots: Vec<Option<(u64, u64)>>,
-        pub free: Vec<usize>,
+        pub slots: FSlotVec,
         pub index64: FlatIdx64,
-        pub index_slow: Option<Box<FxMap<FKey, usize>>>,
-        pub version: u64,
         pub live_len: usize,
+        pub version: u64,
+        pub free: Vec<usize>,
+        pub index_slow: Option<Box<FxMap<FKey, usize>>>,
         pub is_set: bool,
     }
     impl FMapData {
         pub fn new(is_set: bool) -> FMapData {
             FMapData {
-                slots: Vec::new(),
-                free: Vec::new(),
+                slots: FSlotVec::new(),
                 index64: FlatIdx64::new(),
-                index_slow: None,
-                version: 0,
                 live_len: 0,
+                version: 0,
+                free: Vec::new(),
+                index_slow: None,
                 is_set,
             }
         }
@@ -25921,14 +26064,14 @@ mod fast_exec {
         #[inline(always)]
         pub fn get64(&self, k: u64) -> Option<u64> {
             let i = self.index64.get(k)?;
-            let v = unsafe { self.slots.get_unchecked(i).unwrap_unchecked().1 };
+            let v = unsafe { self.slots.get_unchecked(i).v };
             val_inc(v);
             Some(v)
         }
         #[inline(always)]
         pub fn get_slow(&self, k: &FKey) -> Option<u64> {
             let &i = self.index_slow.as_ref()?.get(k)?;
-            let v = unsafe { self.slots.get_unchecked(i).unwrap_unchecked().1 };
+            let v = unsafe { self.slots.get_unchecked(i).v };
             val_inc(v);
             Some(v)
         }
@@ -25938,11 +26081,11 @@ mod fast_exec {
             val_inc(v);
             match self.free.pop() {
                 Some(i) => {
-                    self.slots[i] = Some((k, v));
+                    unsafe { *self.slots.get_unchecked_mut(i) = FMapSlot { k, v }; }
                     i
                 }
                 None => {
-                    self.slots.push(Some((k, v)));
+                    self.slots.push(FMapSlot { k, v });
                     self.slots.len() - 1
                 }
             }
@@ -25966,9 +26109,9 @@ mod fast_exec {
         pub fn put64(&mut self, key: u64, k: u64, v: u64) {
             if let Some(i) = self.index64.get(key) {
                 val_inc(v);
-                let slot = unsafe { self.slots.get_unchecked_mut(i).as_mut().unwrap_unchecked() };
-                let old = slot.1;
-                slot.1 = v;
+                let slot = unsafe { self.slots.get_unchecked_mut(i) };
+                let old = slot.v;
+                slot.v = v;
                 val_dec(old);
                 if self.is_set {
                     self.version += 1;
@@ -25979,11 +26122,11 @@ mod fast_exec {
             val_inc(v);
             let i = match self.free.pop() {
                 Some(i) => {
-                    self.slots[i] = Some((k, v));
+                    unsafe { *self.slots.get_unchecked_mut(i) = FMapSlot { k, v }; }
                     i
                 }
                 None => {
-                    self.slots.push(Some((k, v)));
+                    self.slots.push(FMapSlot { k, v });
                     self.slots.len() - 1
                 }
             };
@@ -25997,9 +26140,9 @@ mod fast_exec {
                 std::collections::hash_map::Entry::Occupied(e) => {
                     let i = *e.get();
                     val_inc(v);
-                    let slot = self.slots[i].as_mut().unwrap();
-                    let old = slot.1;
-                    slot.1 = v;
+                    let slot = unsafe { self.slots.get_unchecked_mut(i) };
+                    let old = slot.v;
+                    slot.v = v;
                     val_dec(old);
                     if self.is_set {
                         self.version += 1;
@@ -26010,11 +26153,11 @@ mod fast_exec {
                     val_inc(v);
                     let i = match self.free.pop() {
                         Some(i) => {
-                            self.slots[i] = Some((k, v));
+                            unsafe { *self.slots.get_unchecked_mut(i) = FMapSlot { k, v }; }
                             i
                         }
                         None => {
-                            self.slots.push(Some((k, v)));
+                            self.slots.push(FMapSlot { k, v });
                             self.slots.len() - 1
                         }
                     };
@@ -26029,7 +26172,9 @@ mod fast_exec {
             let i = self.index64.remove(key)?;
             self.live_len -= 1;
             self.free.push(i);
-            let (k, v) = self.slots[i].take().unwrap();
+            let slot = unsafe { self.slots.get_unchecked_mut(i) };
+            let (k, v) = (slot.k, slot.v);
+            *slot = FMapSlot::EMPTY;
             val_dec(k);
             self.version += 1;
             Some(v)
@@ -26038,7 +26183,9 @@ mod fast_exec {
             let i = self.index_slow.as_mut()?.remove(key)?;
             self.live_len -= 1;
             self.free.push(i);
-            let (k, v) = self.slots[i].take().unwrap();
+            let slot = unsafe { self.slots.get_unchecked_mut(i) };
+            let (k, v) = (slot.k, slot.v);
+            *slot = FMapSlot::EMPTY;
             val_dec(k);
             self.version += 1;
             Some(v)
@@ -26046,33 +26193,30 @@ mod fast_exec {
     }
     impl Clone for FMapData {
         fn clone(&self) -> FMapData {
-            let mut slots = Vec::with_capacity(self.slots.len());
-            for s in &self.slots {
-                if let Some((k, v)) = *s {
-                    val_inc(k);
-                    val_inc(v);
-                    slots.push(Some((k, v)));
-                } else {
-                    slots.push(None);
+            let slots = self.slots.clone_raw();
+            for s in slots.as_slice() {
+                if s.is_live() {
+                    val_inc(s.k);
+                    val_inc(s.v);
                 }
             }
             FMapData {
                 slots,
-                free: self.free.clone(),
                 index64: self.index64.clone(),
-                index_slow: self.index_slow.clone(),
-                version: self.version,
                 live_len: self.live_len,
+                version: self.version,
+                free: self.free.clone(),
+                index_slow: self.index_slow.clone(),
                 is_set: self.is_set,
             }
         }
     }
     impl Drop for FMapData {
         fn drop(&mut self) {
-            for s in &self.slots {
-                if let Some((k, v)) = *s {
-                    val_dec(k);
-                    val_dec(v);
+            for s in self.slots.as_slice() {
+                if s.is_live() {
+                    val_dec(s.k);
+                    val_dec(s.v);
                 }
             }
         }
@@ -26385,9 +26529,10 @@ mod fast_exec {
                         {
                             let n = m.data.slots.len();
                             for i in 0..n {
-                                if let Some((k, val)) = m.data.slots[i].take() {
-                                    val_dec(k);
-                                    val_dec(val);
+                                let s = m.data.slots.get_unchecked(i);
+                                if s.is_live() {
+                                    val_dec(s.k);
+                                    val_dec(s.v);
                                 }
                             }
                             m.data.slots.clear();
@@ -26497,14 +26642,18 @@ mod fast_exec {
     }
     #[inline(always)]
     pub fn is_seq64(v: u64) -> bool {
-        matches!(v & TAG_MASK, TAG_LIST | TAG_TUPLE | TAG_STR | TAG_RANGE)
+        matches!(v & TAG_MASK, TAG_LIST | TAG_TUPLE | TAG_STR | TAG_RANGE) || is_pair2(v)
     }
     #[inline(always)]
     pub fn is_enumerable64(v: u64) -> bool {
         matches!(v & TAG_MASK, TAG_LIST | TAG_TUPLE | TAG_STR | TAG_RANGE | TAG_DICT | TAG_SET)
+            || is_pair2(v)
             || (v & IMM_TAG_MASK) == IMM_BAG
     }
     pub fn seq_len64(v: u64, ctx: &FCowCtx) -> usize {
+        if is_pair2(v) {
+            return 2;
+        }
         match v & TAG_MASK {
             TAG_LIST => as_list(v).read(ctx).len,
             TAG_TUPLE => unsafe { ((*((v & PTR_MASK) as *const FTuple)).len & TUP_LEN_MASK) as usize },
@@ -26517,6 +26666,10 @@ mod fast_exec {
         }
     }
     pub fn seq_get64(v: u64, i: usize, ctx: &FCowCtx) -> u64 {
+        if is_pair2(v) {
+            let (a, b) = pair2_ab(v);
+            return val_num(if i == 0 { a } else { b });
+        }
         match v & TAG_MASK {
             TAG_LIST => {
                 let x = as_list(v).read(ctx).as_slice()[i];
@@ -26541,6 +26694,10 @@ mod fast_exec {
         }
     }
     pub fn seq_items64(v: u64, ctx: &FCowCtx) -> Vec<u64> {
+        if is_pair2(v) {
+            let (a, b) = pair2_ab(v);
+            return vec![val_num(a), val_num(b)];
+        }
         match v & TAG_MASK {
             TAG_LIST => {
                 let sl = as_list(v).read(ctx).as_slice();
@@ -26576,10 +26733,10 @@ mod fast_exec {
             TAG_DICT | TAG_SET => {
                 let m = as_map(v).read(ctx);
                 let mut out = Vec::with_capacity(m.len());
-                for s in &m.slots {
-                    if let Some((k, _)) = *s {
-                        val_inc(k);
-                        out.push(k);
+                for s in m.slots.as_slice() {
+                    if s.is_live() {
+                        val_inc(s.k);
+                        out.push(s.k);
                     }
                 }
                 out
@@ -26635,6 +26792,12 @@ mod fast_exec {
         if im == IMM_BUILTIN {
             return Ok(FKey::Builtin((v & 0xff) as u8));
         }
+        if im == IMM_PAIR2 {
+            let (a, b) = pair2_ab(v);
+            let ka = if a == 0.0 { 0 } else { a.to_bits() };
+            let kb = if b == 0.0 { 0 } else { b.to_bits() };
+            return Ok(FKey::Pair(ka, kb));
+        }
         match v & TAG_MASK {
             TAG_STR => Ok(FKey::Str(as_str(v).s.clone())),
             TAG_TUPLE => {
@@ -26673,8 +26836,11 @@ mod fast_exec {
     }
 
     pub fn val_size(v: u64, ctx: &FCowCtx) -> i32 {
-        if v < HEAP_BASE {
+        if v < IMM_PAIR2 {
             return 1;
+        }
+        if is_pair2(v) {
+            return 2;
         }
         match v & TAG_MASK {
             TAG_STR => (as_str(v).char_len as i32 / 8).max(1),
@@ -26682,7 +26848,7 @@ mod fast_exec {
             TAG_TUPLE => tuple_elems((v & PTR_MASK) as *const FTuple).iter().map(|&e| val_size(e, ctx)).sum(),
             TAG_DICT | TAG_SET => {
                 let m = as_map(v).read(ctx);
-                m.slots.iter().flatten().map(|&(k, _)| val_size(k, ctx)).sum()
+                m.slots.as_slice().iter().filter(|s| s.is_live()).map(|s| val_size(s.k, ctx)).sum()
             }
             _ => 1,
         }
@@ -26759,11 +26925,30 @@ mod fast_exec {
                 None => false,
             });
         }
-        if a < HEAP_BASE {
+        if a < IMM_PAIR2 {
             if a == VAL_UNASSIGNED {
                 return Ok(false);
             }
             return Ok(a == b);
+        }
+        if is_pair2(a) {
+            if is_pair2(b) {
+                if a == b {
+                    assert_max_comparison_depth(steps)?;
+                    assert_max_comparison_depth(steps)?;
+                    return Ok(true);
+                }
+                assert_max_comparison_depth(steps)?;
+                if (a >> 16) != (b >> 16) {
+                    return Ok(false);
+                }
+                assert_max_comparison_depth(steps)?;
+                return Ok(false);
+            }
+            if (b & TAG_MASK) == TAG_TUPLE {
+                return seq_deep_equals64(prog, a, b, ctx, steps);
+            }
+            return Ok(false);
         }
         Ok(match a & TAG_MASK {
             TAG_STR => match b & TAG_MASK {
@@ -26779,7 +26964,7 @@ mod fast_exec {
                 }
             }
             TAG_TUPLE => {
-                if (b & TAG_MASK) == TAG_TUPLE {
+                if (b & TAG_MASK) == TAG_TUPLE || is_pair2(b) {
                     seq_deep_equals64(prog, a, b, ctx, steps)?
                 } else {
                     false
@@ -26810,8 +26995,9 @@ mod fast_exec {
                         false
                     } else {
                         let mut same = true;
-                        for s in &m1.slots {
-                            if let Some((k, v)) = *s {
+                        for s in m1.slots.as_slice() {
+                            if s.is_live() {
+                                let (k, v) = (s.k, s.v);
                                 let found = if let Some(k64) = to_fkey64(k) {
                                     m2.get64(k64)
                                 } else {
@@ -26841,8 +27027,9 @@ mod fast_exec {
                         false
                     } else {
                         let mut same = true;
-                        for s in &m1.slots {
-                            if let Some((k, _)) = *s {
+                        for s in m1.slots.as_slice() {
+                            if s.is_live() {
+                                let k = s.k;
                                 let has = if let Some(k64) = to_fkey64(k) {
                                     m2.contains64(k64)
                                 } else {
@@ -26957,7 +27144,7 @@ mod fast_exec {
                     TAG_DICT | TAG_SET => {
                         if let Some(k64) = to_fkey64(a) {
                             let r = as_map(b).read(ctx).contains64(k64);
-                            *steps += if a < HEAP_BASE { 1 } else { 2 };
+                            *steps += if a < IMM_PAIR2 { 1 } else { 2 };
                             r
                         } else {
                             let key = to_fkey(prog, a, ctx)?;
@@ -26989,10 +27176,15 @@ mod fast_exec {
                         }
                     }
                     _ => {
+                        let pair_buf: [u64; 2];
                         let sl: &[u64] = if (b & TAG_MASK) == TAG_LIST {
                             as_list(b).read(ctx).as_slice()
                         } else if (b & TAG_MASK) == TAG_TUPLE {
                             tuple_elems((b & PTR_MASK) as *const FTuple)
+                        } else if is_pair2(b) {
+                            let (pa, pb) = pair2_ab(b);
+                            pair_buf = [val_num(pa), val_num(pb)];
+                            &pair_buf
                         } else {
                             &[]
                         };
@@ -27011,7 +27203,7 @@ mod fast_exec {
                                     break;
                                 }
                             }
-                        } else if a >= QNAN_BASE && a < HEAP_BASE && (a & !1) != VAL_FALSE && a != VAL_UNASSIGNED {
+                        } else if a >= QNAN_BASE && a < IMM_PAIR2 && (a & !1) != VAL_FALSE && a != VAL_UNASSIGNED {
                             for &el in sl {
                                 assert_max_comparison_depth(steps)?;
                                 if a == el {
@@ -27078,6 +27270,10 @@ mod fast_exec {
         if im == IMM_BUILTIN || im == IMM_FUNC {
             return func_val_name(prog, v);
         }
+        if im == IMM_PAIR2 {
+            let (a, b) = pair2_ab(v);
+            return format!("({},{})", fmt_num(a), fmt_num(b));
+        }
         let ptr_id = (v & PTR_MASK) as usize;
         if matches!(v & TAG_MASK, TAG_LIST | TAG_DICT) && seen.contains(&ptr_id) {
             return "...".into();
@@ -27114,11 +27310,13 @@ mod fast_exec {
                 seen.push(ptr_id);
                 let m = as_map(v).read(ctx);
                 let mut s = String::from("{");
-                for &(k, val) in m.slots.iter().flatten() {
-                    s += &val_fmt(prog, k, ctx, true, depth + 1, seen);
-                    s.push(':');
-                    s += &val_fmt(prog, val, ctx, true, depth + 1, seen);
-                    s.push(',');
+                for sl in m.slots.as_slice() {
+                    if sl.is_live() {
+                        s += &val_fmt(prog, sl.k, ctx, true, depth + 1, seen);
+                        s.push(':');
+                        s += &val_fmt(prog, sl.v, ctx, true, depth + 1, seen);
+                        s.push(',');
+                    }
                 }
                 if s.len() > 1 { s.pop(); }
                 s.push('}');
@@ -27127,9 +27325,11 @@ mod fast_exec {
             TAG_SET => {
                 let m = as_map(v).read(ctx);
                 let mut s = String::from("{");
-                for &(k, _) in m.slots.iter().flatten() {
-                    s += &val_fmt(prog, k, ctx, true, depth + 1, seen);
-                    s.push(',');
+                for sl in m.slots.as_slice() {
+                    if sl.is_live() {
+                        s += &val_fmt(prog, sl.k, ctx, true, depth + 1, seen);
+                        s.push(',');
+                    }
                 }
                 if s.len() > 1 { s.pop(); }
                 s.push('}');
@@ -27197,9 +27397,9 @@ mod fast_exec {
                     return false;
                 }
                 seen.push(ptr);
-                m.data.slots.iter().flatten().all(|&(k, val)| {
-                    can_detach64(k, dead_uid, dead_gen, excl_here, seen)
-                        && can_detach64(val, dead_uid, dead_gen, excl_here, seen)
+                m.data.slots.as_slice().iter().filter(|s| s.is_live()).all(|s| {
+                    can_detach64(s.k, dead_uid, dead_gen, excl_here, seen)
+                        && can_detach64(s.v, dead_uid, dead_gen, excl_here, seen)
                 })
             }
             TAG_OTHER => match &as_other(v).kind {
@@ -27245,10 +27445,10 @@ mod fast_exec {
                 let m = as_map_mut(v);
                 m.owner = 0;
                 m.gen = 0;
-                for s in &m.data.slots {
-                    if let Some((k, val)) = *s {
-                        do_detach64(k, seen);
-                        do_detach64(val, seen);
+                for s in m.data.slots.as_slice() {
+                    if s.is_live() {
+                        do_detach64(s.k, seen);
+                        do_detach64(s.v, seen);
                     }
                 }
             }
@@ -27332,7 +27532,9 @@ mod fast_exec {
                         let nslots = mm.data.slots.len();
                         let mut keys_changed = false;
                         for i in 0..nslots {
-                            if let Some((k, val)) = mm.data.slots[i] {
+                            let s = unsafe { mm.data.slots.get_unchecked(i) };
+                            if s.is_live() {
+                                let (k, val) = (s.k, s.v);
                                 if k < HEAP_BASE && val < HEAP_BASE {
                                     continue;
                                 }
@@ -27349,14 +27551,15 @@ mod fast_exec {
                                 } else if val >= HEAP_BASE {
                                     val_dec(nv);
                                 }
-                                mm.data.slots[i] = Some((nk, nv));
+                                unsafe { *mm.data.slots.get_unchecked_mut(i) = FMapSlot { k: nk, v: nv }; }
                             }
                         }
                         if keys_changed {
                             mm.data.index64.clear();
                             mm.data.index_slow = None;
-                            for (i, s) in mm.data.slots.iter().enumerate() {
-                                if let Some((nk, _)) = *s {
+                            for (i, s) in mm.data.slots.as_slice().iter().enumerate() {
+                                if s.is_live() {
+                                    let nk = s.k;
                                     if let Some(k64) = to_fkey64(nk) {
                                         mm.data.index64.insert(k64, i);
                                     } else {
@@ -27504,7 +27707,9 @@ mod fast_exec {
                     let nslots = mm.data.slots.len();
                     let mut keys_changed = false;
                     for i in 0..nslots {
-                        if let Some((k, val)) = mm.data.slots[i] {
+                        let s = unsafe { mm.data.slots.get_unchecked(i) };
+                        if s.is_live() {
+                            let (k, val) = (s.k, s.v);
                             if k < HEAP_BASE && val < HEAP_BASE {
                                 continue;
                             }
@@ -27521,14 +27726,15 @@ mod fast_exec {
                             } else if val >= HEAP_BASE {
                                 val_dec(nv);
                             }
-                            mm.data.slots[i] = Some((nk, nv));
+                            unsafe { *mm.data.slots.get_unchecked_mut(i) = FMapSlot { k: nk, v: nv }; }
                         }
                     }
                     if keys_changed {
                         mm.data.index64.clear();
                         mm.data.index_slow = None;
-                        for (i, s) in mm.data.slots.iter().enumerate() {
-                            if let Some((nk, _)) = *s {
+                        for (i, s) in mm.data.slots.as_slice().iter().enumerate() {
+                            if s.is_live() {
+                                let nk = s.k;
                                 if let Some(k64) = to_fkey64(nk) {
                                     mm.data.index64.insert(k64, i);
                                 } else {
@@ -27543,10 +27749,10 @@ mod fast_exec {
                 let is_set = (v & TAG_MASK) == TAG_SET;
                 let src = m.read(src_ctx);
                 if src.index_slow.is_none()
-                    && src.slots.iter().all(|s| match *s { None => true, Some((k, val)) => k < HEAP_BASE && val < HEAP_BASE })
+                    && src.slots.as_slice().iter().all(|s| !s.is_live() || (s.k < HEAP_BASE && s.v < HEAP_BASE))
                 {
                     let mut d = FMapData::new(is_set);
-                    d.slots = src.slots.clone();
+                    d.slots = src.slots.clone_raw();
                     d.free = src.free.clone();
                     d.index64 = src.index64.clone();
                     d.version = src.version;
@@ -27557,14 +27763,14 @@ mod fast_exec {
                 }
                 let nm = FMap::new_empty(dst_ctx, is_set);
                 memo_put!(ptr, nm);
-                let mut entries = Vec::with_capacity(src.slots.len());
-                for s in &src.slots {
-                    if let Some((k, val)) = *s {
-                        let nk = if k < HEAP_BASE { k } else { deep_copy64(prog, k, src_ctx, dst_ctx, memo, false) };
-                        let nv = if val < HEAP_BASE { val } else { deep_copy64(prog, val, src_ctx, dst_ctx, memo, false) };
-                        entries.push(Some((nk, nv)));
+                let mut entries = FSlotVec::with_capacity(src.slots.len());
+                for s in src.slots.as_slice() {
+                    if s.is_live() {
+                        let nk = if s.k < HEAP_BASE { s.k } else { deep_copy64(prog, s.k, src_ctx, dst_ctx, memo, false) };
+                        let nv = if s.v < HEAP_BASE { s.v } else { deep_copy64(prog, s.v, src_ctx, dst_ctx, memo, false) };
+                        entries.push(FMapSlot { k: nk, v: nv });
                     } else {
-                        entries.push(None);
+                        entries.push(FMapSlot::EMPTY);
                     }
                 }
                 let dst = &mut as_map_mut(nm).data;
@@ -27572,21 +27778,19 @@ mod fast_exec {
                     dst.slots = entries;
                     dst.index64 = src.index64.clone();
                 } else {
-                    for (i, e) in entries.into_iter().enumerate() {
-                        if let Some((nk, nv)) = e {
-                            dst.slots.push(Some((nk, nv)));
-                            if let Some(k64) = to_fkey64(nk) {
+                    for (i, s) in entries.as_slice().iter().enumerate() {
+                        if s.is_live() {
+                            if let Some(k64) = to_fkey64(s.k) {
                                 dst.index64.insert(k64, i);
                             } else {
-                                let fk = to_fkey(prog, nk, dst_ctx).unwrap_or(FKey::None);
+                                let fk = to_fkey(prog, s.k, dst_ctx).unwrap_or(FKey::None);
                                 dst.index_slow
                                     .get_or_insert_with(|| Box::new(FxMap::default()))
                                     .insert(fk, i);
                             }
-                        } else {
-                            dst.slots.push(None);
                         }
                     }
+                    dst.slots = entries;
                 }
                 dst.free = src.free.clone();
                 dst.version = src.version;
@@ -27646,9 +27850,17 @@ mod fast_exec {
         } else if ttag == TAG_DICT {
             if let Some(k64) = to_fkey64(idx) {
                 if let Some(v) = as_map(target).read(ctx).get64(k64) {
-                    *steps = if idx < HEAP_BASE { 1 } else { 2 };
+                    *steps = if idx < IMM_PAIR2 { 1 } else { 2 };
                     return Ok(v);
                 }
+            }
+        } else if is_pair2(target) && idx < QNAN_BASE {
+            let mut num = f64::from_bits(idx);
+            if num < 0.0 { num += 2.0; }
+            if num >= 0.0 && num < 2.0 && !num.is_nan() {
+                *steps = 1;
+                let (a, b) = pair2_ab(target);
+                return Ok(val_num(if (num as i32) == 0 { a } else { b }));
             }
         } else if ttag == TAG_TUPLE && idx < QNAN_BASE {
             let sl = tuple_elems((target & PTR_MASK) as *const FTuple);
@@ -27826,6 +28038,9 @@ mod fast_exec {
             i += step;
         }
         *steps = (out.len() as i32).max(1);
+        if is_pair2(target) {
+            return Ok(new_tuple_owned(&out));
+        }
         Ok(match target & TAG_MASK {
             TAG_TUPLE => new_tuple_owned(&out),
             TAG_STR => {
@@ -27901,9 +28116,23 @@ mod fast_exec {
                 let n = s.chars().count() as i64;
                 return Ok((new_fstr(&s), n));
             }
-            if (before & TAG_MASK) == TAG_TUPLE && (rhs & TAG_MASK) == TAG_TUPLE {
-                let a = tuple_elems((before & PTR_MASK) as *const FTuple);
-                let b = tuple_elems((rhs & PTR_MASK) as *const FTuple);
+            if ((before & TAG_MASK) == TAG_TUPLE || is_pair2(before)) && ((rhs & TAG_MASK) == TAG_TUPLE || is_pair2(rhs)) {
+                let abuf: [u64; 2];
+                let bbuf: [u64; 2];
+                let a: &[u64] = if is_pair2(before) {
+                    let (x, y) = pair2_ab(before);
+                    abuf = [val_num(x), val_num(y)];
+                    &abuf
+                } else {
+                    tuple_elems((before & PTR_MASK) as *const FTuple)
+                };
+                let b: &[u64] = if is_pair2(rhs) {
+                    let (x, y) = pair2_ab(rhs);
+                    bbuf = [val_num(x), val_num(y)];
+                    &bbuf
+                } else {
+                    tuple_elems((rhs & PTR_MASK) as *const FTuple)
+                };
                 let mut out = Vec::with_capacity(a.len() + b.len());
                 for &x in a { val_inc(x); out.push(x); }
                 for &x in b { val_inc(x); out.push(x); }
@@ -27957,7 +28186,7 @@ mod fast_exec {
             }
         } else if ttag == TAG_DICT && rhs != VAL_UNASSIGNED {
             if let Some(k64) = to_fkey64(idx) {
-                let n = if idx < HEAP_BASE { 1i64 } else { 2i64 };
+                let n = if idx < IMM_PAIR2 { 1i64 } else { 2i64 };
                 if aug_op == AUG_EQ {
                     as_map_mut(target).write(ctx).put64(k64, idx, rhs);
                     return Ok(n);
@@ -27965,11 +28194,11 @@ mod fast_exec {
                 if aug_op == AUG_ADD && rhs < QNAN_BASE {
                     let m = as_map_mut(target);
                     if let Some(slot_i) = m.read(ctx).index64.get(k64) {
-                        let cur = unsafe { m.read(ctx).slots.get_unchecked(slot_i).unwrap_unchecked().1 };
+                        let cur = unsafe { m.read(ctx).slots.get_unchecked(slot_i).v };
                         if cur < QNAN_BASE {
                             let w = m.write(ctx);
                             unsafe {
-                                w.slots.get_unchecked_mut(slot_i).as_mut().unwrap_unchecked().1 =
+                                w.slots.get_unchecked_mut(slot_i).v =
                                     val_num(f64::from_bits(cur) + f64::from_bits(rhs));
                             }
                             return Ok(n + 1);
@@ -27991,7 +28220,7 @@ mod fast_exec {
                 return Err(err("error_bad_key", &[val_nice_el(prog, idx, ctx)]));
             }
             if let Some(k64) = to_fkey64(idx) {
-                let n = if idx < HEAP_BASE { 1i64 } else { 2i64 };
+                let n = if idx < IMM_PAIR2 { 1i64 } else { 2i64 };
                 if aug_op == AUG_EQ {
                     as_map_mut(target).write(ctx).put64(k64, idx, rhs);
                     return Ok(n);
@@ -28060,6 +28289,10 @@ mod fast_exec {
                 val_dec(nv);
                 Err("error_index_on_tuple".into())
             }
+            _ if is_pair2(target) => {
+                val_dec(nv);
+                Err("error_index_on_tuple".into())
+            }
             _ => {
                 val_dec(nv);
                 Err(err("error_index", &[val_nice_el(prog, idx, ctx), val_nice_el(prog, target, ctx)]))
@@ -28087,9 +28320,23 @@ mod fast_exec {
             let steps = (out.len as i64).max(1);
             return Ok((FList::new_val(ctx, out), steps));
         }
-        if (a & TAG_MASK) == TAG_TUPLE && (b & TAG_MASK) == TAG_TUPLE {
-            let sa = tuple_elems((a & PTR_MASK) as *const FTuple);
-            let sb = tuple_elems((b & PTR_MASK) as *const FTuple);
+        if ((a & TAG_MASK) == TAG_TUPLE || is_pair2(a)) && ((b & TAG_MASK) == TAG_TUPLE || is_pair2(b)) {
+            let abuf: [u64; 2];
+            let bbuf: [u64; 2];
+            let sa: &[u64] = if is_pair2(a) {
+                let (x, y) = pair2_ab(a);
+                abuf = [val_num(x), val_num(y)];
+                &abuf
+            } else {
+                tuple_elems((a & PTR_MASK) as *const FTuple)
+            };
+            let sb: &[u64] = if is_pair2(b) {
+                let (x, y) = pair2_ab(b);
+                bbuf = [val_num(x), val_num(y)];
+                &bbuf
+            } else {
+                tuple_elems((b & PTR_MASK) as *const FTuple)
+            };
             let mut out = Vec::with_capacity(sa.len() + sb.len());
             for &x in sa { val_inc(x); out.push(x); }
             for &x in sb { val_inc(x); out.push(x); }
@@ -28310,6 +28557,7 @@ mod fast_exec {
         MkDict(u16, u16, u16),           // dst, start, num_pairs
         MkSet(u16, u16, u16),            // dst, start, count
         Unpack(u16, u16, u16),           // src, dst_start, count
+        Unpack2(u16, u16, u16),          // src, dst_a, dst_b (direct to two plain locals)
         Jump(u32),
         JumpIfFalseCharge(u16, u32),     // and: if !truth(r) { pc = t; charge(1); }
         JumpIfTrueCharge(u16, u32),      // or: if truth(r) { pc = t; charge(1); }
@@ -29619,6 +29867,18 @@ mod fast_exec {
                         self.pb.unsupported = true;
                         return;
                     }
+                    if aug == AUG_EQ && els.len() == 2 {
+                        let e0 = unwrap_bracket(&els[0]);
+                        let e1 = unwrap_bracket(&els[1]);
+                        if let (NK::Value(n0), NK::Value(n1)) = (&e0.kind, &e1.kind) {
+                            if let (VarLoc::Local(la), VarLoc::Local(lb)) = (self.resolve_var(n0), self.resolve_var(n1)) {
+                                self.note_node(lp);
+                                self.emit(FInst::Unpack2(r_rhs, la, lb));
+                                self.temp_top = mark;
+                                return;
+                            }
+                        }
+                    }
                     let base = self.alloc_temps(els.len() as u16);
                     self.note_node(lp);
                     self.emit(FInst::Unpack(r_rhs, base, els.len() as u16));
@@ -30161,6 +30421,7 @@ mod fast_exec {
         Tuple { tup_val: u64, idx: usize },
         Str { chars: Vec<char>, idx: usize },
         Map { map_val: u64, version: u64, idx: usize },
+        Pair2 { val: u64, idx: usize },
     }
     impl Drop for FIter {
         fn drop(&mut self) {
@@ -30168,12 +30429,15 @@ mod fast_exec {
                 FIter::List { list_val, .. } => val_dec(list_val),
                 FIter::Tuple { tup_val, .. } => val_dec(tup_val),
                 FIter::Map { map_val, .. } => val_dec(map_val),
-                FIter::Range { .. } | FIter::Str { .. } => {}
+                FIter::Range { .. } | FIter::Str { .. } | FIter::Pair2 { .. } => {}
             }
         }
     }
     impl FIter {
         fn new(iterable: u64, ctx: &FCowCtx) -> FIter {
+            if is_pair2(iterable) {
+                return FIter::Pair2 { val: iterable, idx: 0 };
+            }
             match iterable & TAG_MASK {
                 TAG_RANGE => {
                     let r = as_range(iterable);
@@ -30244,12 +30508,23 @@ mod fast_exec {
                     while *idx < m.slots.len() {
                         let i = *idx;
                         *idx += 1;
-                        if let Some((k, _)) = m.slots[i] {
-                            val_inc(k);
-                            return Ok(Some(k));
+                        let s = unsafe { m.slots.get_unchecked(i) };
+                        if s.is_live() {
+                            val_inc(s.k);
+                            return Ok(Some(s.k));
                         }
                     }
                     Ok(None)
+                }
+                FIter::Pair2 { val, idx } => {
+                    if *idx < 2 {
+                        let (a, b) = pair2_ab(*val);
+                        let res = val_num(if *idx == 0 { a } else { b });
+                        *idx += 1;
+                        Ok(Some(res))
+                    } else {
+                        Ok(None)
+                    }
                 }
             }
         }
@@ -31194,13 +31469,13 @@ mod fast_exec {
         match b.class {
             EC::Cactus | EC::Sunflower => val_num(b.number as f64),
             EC::Pumpkin => val_num(b.mysterious_number),
-            EC::Treasure => new_tuple2(val_num(b.x as f64), val_num(b.y as f64)),
+            EC::Treasure => val_pair2_i16(b.x as i16, b.y as i16),
             EC::Hedge => {
                 let (ver, stx, sty) = sim.single_treasure.get();
                 let (lx, ly, n) = (b.low_left_corner.0, b.low_left_corner.1, b.maze_size);
                 if ver == sim.grid_version && stx >= 0 {
                     if stx >= lx && stx < lx + n && sty >= ly && sty < ly + n {
-                        return new_tuple2(val_num(stx as f64), val_num(sty as f64));
+                        return val_pair2_i16(stx as i16, sty as i16);
                     }
                     return VAL_NONE;
                 }
@@ -31225,7 +31500,7 @@ mod fast_exec {
                         if i >= lx && i < lx + n && j >= ly && j < ly + n {
                             if let Some(t) = sim.entity_or_null(i, j) {
                                 if !same(t, e) && sim.ent(t).class == EC::Treasure {
-                                    return new_tuple2(val_num(i as f64), val_num(j as f64));
+                                    return val_pair2_i16(i as i16, j as i16);
                                 }
                             }
                         }
@@ -31251,7 +31526,7 @@ mod fast_exec {
                             }
                             None => {
                                 if empty.is_some() {
-                                    return new_tuple2(val_num(np.0 as f64), val_num(np.1 as f64));
+                                    return val_pair2_i16(np.0 as i16, np.1 as i16);
                                 }
                                 empty = Some((i as i32 % sim.wx, i as i32 / sim.wx));
                             }
@@ -31259,10 +31534,10 @@ mod fast_exec {
                     }
                     let num2 = sim.wx * sim.wy - 2;
                     if let (true, Some(p)) = (num == num2, empty) {
-                        return new_tuple2(val_num(p.0 as f64), val_num(p.1 as f64));
+                        return val_pair2_i16(p.0 as i16, p.1 as i16);
                     }
                 }
-                new_tuple2(val_num(np.0 as f64), val_num(np.1 as f64))
+                val_pair2_i16(np.0 as i16, np.1 as i16)
             }
             _ => VAL_NONE,
         }
@@ -31302,7 +31577,7 @@ mod fast_exec {
                     } else {
                         VAL_NONE
                     },
-                    14 => new_tuple2(val_num(x as f64), val_num(y as f64)),
+                    14 => val_pair2_i16(x as i16, y as i16),
                     _ => match c.entity {
                         Some(e) => entity_measure64(sim, e),
                         None => VAL_NONE,
@@ -31625,13 +31900,17 @@ mod fast_exec {
             B_LEN => {
                 if args.len() != 1 { return Err(wrong_count64(prog, args, 1, "len", ctx)); }
                 let v = args[0];
-                let n = match v & TAG_MASK {
-                    TAG_LIST => as_list(v).read(ctx).len,
-                    TAG_TUPLE => unsafe { ((*((v & PTR_MASK) as *const FTuple)).len & TUP_LEN_MASK) as usize },
-                    TAG_DICT | TAG_SET => as_map(v).read(ctx).len(),
-                    TAG_STR => as_str(v).char_len as usize,
-                    TAG_RANGE => seq_len64(v, ctx),
-                    _ => return Err(wrong_args64(prog, 0, "len", v, ctx)),
+                let n = if is_pair2(v) {
+                    2
+                } else {
+                    match v & TAG_MASK {
+                        TAG_LIST => as_list(v).read(ctx).len,
+                        TAG_TUPLE => unsafe { ((*((v & PTR_MASK) as *const FTuple)).len & TUP_LEN_MASK) as usize },
+                        TAG_DICT | TAG_SET => as_map(v).read(ctx).len(),
+                        TAG_STR => as_str(v).char_len as usize,
+                        TAG_RANGE => seq_len64(v, ctx),
+                        _ => return Err(wrong_args64(prog, 0, "len", v, ctx)),
+                    }
                 };
                 Ok(BuiltinOut::Val(val_num(n as f64), 1))
             }
@@ -31672,7 +31951,7 @@ mod fast_exec {
                 }
                 let x = args[1];
                 if let Some(k64) = to_fkey64(x) {
-                    let ops = if x < HEAP_BASE { 1i64 } else { 2i64 };
+                    let ops = if x < IMM_PAIR2 { 1i64 } else { 2i64 };
                     let m = as_map_mut(s);
                     if !m.read(ctx).contains64(k64) {
                         m.write(ctx).insert_new64(k64, x, VAL_NONE);
@@ -31718,7 +31997,7 @@ mod fast_exec {
                         if !as_map(target).read(ctx).contains64(k64) {
                             return Err(err("error_set_element_not_found", &[val_nice_el(prog, x, ctx)]));
                         }
-                        let ops = if x < HEAP_BASE { 1i64 } else { 2i64 };
+                        let ops = if x < IMM_PAIR2 { 1i64 } else { 2i64 };
                         let value = as_map_mut(target).write(ctx).remove64(k64).unwrap();
                         return Ok(BuiltinOut::Val(value, ops));
                     }
@@ -31867,8 +32146,9 @@ mod fast_exec {
                     src.clone()
                 } else {
                     let mut c = FMapData::new(false);
-                    for slot in &src.slots {
-                        if let Some((k, v)) = *slot {
+                    for slot in src.slots.as_slice() {
+                        if slot.is_live() {
+                            let (k, v) = (slot.k, slot.v);
                             if let Some(k64) = to_fkey64(k) {
                                 c.put64(k64, k, v);
                             } else {
@@ -31917,7 +32197,7 @@ mod fast_exec {
                         if !as_map(target).read(ctx).contains64(k64) {
                             return Err(err("error_set_element_not_found", &[val_nice_el(prog, x, ctx)]));
                         }
-                        let ops = if x < HEAP_BASE { 1i64 } else { 2i64 };
+                        let ops = if x < IMM_PAIR2 { 1i64 } else { 2i64 };
                         if let Some(old_v) = as_map_mut(target).write(ctx).remove64(k64) {
                             val_dec(old_v);
                         }
@@ -32458,6 +32738,7 @@ mod fast_exec {
             val_false: u64,              // +40
             imm_dir: u64,                // +48
             imm_builtin: u64,            // +56
+            imm_pair2: u64,              // +64
             // Hot mutable state (disp8 from r15!)
             regs_base: *mut u64,         // +64
             op: i64,                     // +72
@@ -32508,6 +32789,7 @@ mod fast_exec {
                     val_false: VAL_FALSE,
                     imm_dir: IMM_DIR,
                     imm_builtin: IMM_BUILTIN,
+                    imm_pair2: IMM_PAIR2,
                     regs_base: ptr::null_mut(),
                     op: 0,
                     resumes: 0,
@@ -32563,6 +32845,7 @@ mod fast_exec {
         const OFF_FALSE: i32 = std::mem::offset_of!(JitCtx, val_false) as i32;
         const OFF_IMM_DIR: i32 = std::mem::offset_of!(JitCtx, imm_dir) as i32;
         const OFF_IMM_BUILTIN: i32 = std::mem::offset_of!(JitCtx, imm_builtin) as i32;
+        const OFF_IMM_PAIR2: i32 = std::mem::offset_of!(JitCtx, imm_pair2) as i32;
         const OFF_REGS_BASE: i32 = std::mem::offset_of!(JitCtx, regs_base) as i32;
         const OFF_OP: i32 = std::mem::offset_of!(JitCtx, op) as i32;
         const OFF_RESUMES: i32 = std::mem::offset_of!(JitCtx, resumes) as i32;
@@ -32684,9 +32967,10 @@ mod fast_exec {
                 while *idx < m.slots.len() {
                     let i = *idx;
                     *idx = i + 1;
-                    if let Some((k, _)) = *m.slots.get_unchecked(i) {
-                        val_inc(k);
-                        val_set(&mut *c.regs_base.add(dst as usize), k);
+                    let s = m.slots.get_unchecked(i);
+                    if s.is_live() {
+                        val_inc(s.k);
+                        val_set(&mut *c.regs_base.add(dst as usize), s.k);
                         return 0;
                     }
                 }
@@ -32708,6 +32992,12 @@ mod fast_exec {
                     return VAL_UNASSIGNED;
                 }
                 let mut i = x.floor() as i64;
+                if is_pair2(target) {
+                    if i < 0 { i += 2; }
+                    if i < 0 || i >= 2 { return VAL_UNASSIGNED; }
+                    let (a, b) = pair2_ab(target);
+                    return val_num(if i == 0 { a } else { b });
+                }
                 let drone = &*(*ctx).drone;
                 match target & TAG_MASK {
                     TAG_LIST => {
@@ -32830,7 +33120,7 @@ mod fast_exec {
                 let Some(k64) = to_fkey64(idx) else { return 0; };
                 let drone = &*(*ctx).drone;
                 as_map_mut(target).write(&drone.cow_ctx).put64(k64, idx, rhs);
-                if idx < HEAP_BASE { 1 } else { 2 }
+                if idx < IMM_PAIR2 { 1 } else { 2 }
             }
         }
 
@@ -32841,12 +33131,12 @@ mod fast_exec {
                 let drone = &*(*ctx).drone;
                 let m = as_map_mut(target);
                 let Some(slot_i) = m.read(&drone.cow_ctx).index64.get(k64) else { return 0; };
-                let cur = m.read(&drone.cow_ctx).slots.get_unchecked(slot_i).unwrap_unchecked().1;
+                let cur = m.read(&drone.cow_ctx).slots.get_unchecked(slot_i).v;
                 if cur >= QNAN_BASE { return 0; }
                 let w = m.write(&drone.cow_ctx);
-                w.slots.get_unchecked_mut(slot_i).as_mut().unwrap_unchecked().1 =
+                w.slots.get_unchecked_mut(slot_i).v =
                     val_num(f64::from_bits(cur) + f64::from_bits(rhs));
-                if idx < HEAP_BASE { 2 } else { 3 }
+                if idx < IMM_PAIR2 { 2 } else { 3 }
             }
         }
 
@@ -32856,9 +33146,11 @@ mod fast_exec {
             unsafe {
                 let btag = b & TAG_MASK;
                 if btag == TAG_DICT || btag == TAG_SET {
-                    // Fast inline key conversion skips is_func_val(a)/is_func_val(b) on hot num/2-tuple keys!
+                    // Fast inline key conversion skips is_func_val(a)/is_func_val(b) on hot num/pair2/2-tuple keys!
                     let k64 = if a < QNAN_BASE {
                         if (a << 1) == 0 { 0 } else { a }
+                    } else if is_pair2(a) {
+                        a
                     } else if (a & TAG_MASK) == TAG_TUPLE {
                         let t = (a & PTR_MASK) as *const FTuple;
                         if ((*t).len & TUP_LEN_MASK) != 2 { return -1; }
@@ -32888,12 +33180,17 @@ mod fast_exec {
                     };
                     let drone = &*(*ctx).drone;
                     let found = as_map(b).read(&drone.cow_ctx).contains64(k64);
-                    let steps: i64 = if a < HEAP_BASE { 1 } else { 2 };
+                    let steps: i64 = if a < IMM_PAIR2 { 1 } else { 2 };
                     return (steps << 1) | (found as i64);
                 }
-                if btag == TAG_LIST || btag == TAG_TUPLE {
-                    let drone = &*(*ctx).drone;
-                    let sl: &[u64] = if btag == TAG_LIST {
+                if btag == TAG_LIST || btag == TAG_TUPLE || is_pair2(b) {
+                    let pair_buf: [u64; 2];
+                    let sl: &[u64] = if is_pair2(b) {
+                        let (pa, pb) = pair2_ab(b);
+                        pair_buf = [val_num(pa), val_num(pb)];
+                        &pair_buf
+                    } else if btag == TAG_LIST {
+                        let drone = &*(*ctx).drone;
                         as_list(b).read(&drone.cow_ctx).as_slice()
                     } else {
                         tuple_elems((b & PTR_MASK) as *const FTuple)
@@ -32911,7 +33208,7 @@ mod fast_exec {
                         }
                         return (sl.len() as i64) << 1;
                     }
-                    if a < HEAP_BASE && a != VAL_UNASSIGNED && (a & !1) != VAL_FALSE && !is_func_val(a) {
+                    if a < IMM_PAIR2 && a != VAL_UNASSIGNED && (a & !1) != VAL_FALSE && !is_func_val(a) {
                         for (i, &el) in sl.iter().enumerate() {
                             if el == a {
                                 return (((i + 1) as i64) << 1) | 1;
@@ -33042,7 +33339,7 @@ mod fast_exec {
                     }
                     let value = m.write(&drone.cow_ctx).remove64(k64).unwrap_unchecked();
                     val_set(&mut *c.regs_base.add(dst), value);
-                    return if idx_val < HEAP_BASE { 1 } else { 2 };
+                    return if idx_val < IMM_PAIR2 { 1 } else { 2 };
                 }
                 0
             }
@@ -33062,7 +33359,7 @@ mod fast_exec {
                     if let Some(old_v) = m.write(&drone.cow_ctx).remove64(k64) {
                         val_dec(old_v);
                     }
-                    return if x < HEAP_BASE { 1 } else { 2 };
+                    return if x < IMM_PAIR2 { 1 } else { 2 };
                 }
                 if tag == TAG_LIST {
                     let l = as_list_mut(obj);
@@ -33085,7 +33382,7 @@ mod fast_exec {
                         val_dec(removed);
                         return n as i64;
                     }
-                    if x < HEAP_BASE && x != VAL_UNASSIGNED && (x & !1) != VAL_FALSE {
+                    if x < IMM_PAIR2 && x != VAL_UNASSIGNED && (x & !1) != VAL_FALSE {
                         let mut found = usize::MAX;
                         for i in 0..n {
                             let el = *sl.get_unchecked(i);
@@ -33105,11 +33402,29 @@ mod fast_exec {
             }
         }
 
-        /// Fast leaf helper for non-numeric equality (`TAG_TUPLE`, `TAG_STR`, cross-tag).
+        /// Fast leaf helper for non-numeric equality (`IMM_PAIR2`, `TAG_TUPLE`, `TAG_STR`, cross-tag).
         /// Returns `(steps << 1) | (eq as i64)` with exact `val_equals` op-cost, or `-1` on slow fallback.
         extern "C" fn jit_eq_fast(a: u64, b: u64) -> i64 {
             unsafe {
                 if a == VAL_UNASSIGNED || b == VAL_UNASSIGNED { return -1; }
+                if is_pair2(a) {
+                    if is_pair2(b) {
+                        if a == b {
+                            return (3i64 << 1) | 1;
+                        }
+                        return if (a >> 16) != (b >> 16) { 2i64 << 1 } else { 3i64 << 1 };
+                    }
+                    if (b & TAG_MASK) == TAG_TUPLE {
+                        return -1;
+                    }
+                    return 1i64 << 1;
+                }
+                if is_pair2(b) {
+                    if a < IMM_PAIR2 {
+                        return 1i64 << 1;
+                    }
+                    return -1;
+                }
                 let ta = a & TAG_MASK;
                 let tb = b & TAG_MASK;
                 if ta == TAG_TUPLE && tb == TAG_TUPLE {
@@ -33124,7 +33439,7 @@ mod fast_exec {
                         let y = *sb.get_unchecked(i);
                         if x < QNAN_BASE && y < QNAN_BASE {
                             if f64::from_bits(x) != f64::from_bits(y) { return steps << 1; }
-                        } else if x >= QNAN_BASE && y >= QNAN_BASE && x < HEAP_BASE && y < HEAP_BASE
+                        } else if x >= QNAN_BASE && y >= QNAN_BASE && x < IMM_PAIR2 && y < IMM_PAIR2
                             && x != VAL_UNASSIGNED && y != VAL_UNASSIGNED
                             && (x & !1) != VAL_FALSE && (y & !1) != VAL_FALSE
                         {
@@ -33138,7 +33453,7 @@ mod fast_exec {
                 if ta == TAG_STR && tb == TAG_STR {
                     return (1i64 << 1) | ((as_str(a).s == as_str(b).s) as i64);
                 }
-                if (a >= HEAP_BASE && b < HEAP_BASE) || (b >= HEAP_BASE && a < HEAP_BASE) {
+                if (a >= HEAP_BASE && b < IMM_PAIR2) || (b >= HEAP_BASE && a < IMM_PAIR2) {
                     return 1i64 << 1;
                 }
                 -1
@@ -33156,7 +33471,7 @@ mod fast_exec {
                 if !m.read(&drone.cow_ctx).contains64(k64) {
                     m.write(&drone.cow_ctx).insert_new64(k64, x, VAL_NONE);
                 }
-                if x < HEAP_BASE { 1 } else { 2 }
+                if x < IMM_PAIR2 { 1 } else { 2 }
             }
         }
 
@@ -35318,6 +35633,53 @@ mod fast_exec {
                 self.b(0xF2); self.rex_opt(xmm, 0, base); self.b(0x0F); self.b(0x5E);
                 self.modrm_disp(xmm, base, disp);
             }
+            fn sar32_ri(&mut self, dst: u8, cnt: u8) {
+                self.rex_opt(0, 0, dst);
+                self.b(0xC1); self.b(0xF8 | (dst & 7)); self.b(cnt);
+            }
+            fn shl32_ri(&mut self, dst: u8, cnt: u8) {
+                self.rex_opt(0, 0, dst);
+                self.b(0xC1); self.b(0xE0 | (dst & 7)); self.b(cnt);
+            }
+            fn movsx32_r16(&mut self, dst: u8, src: u8) {
+                self.rex_opt(dst, 0, src);
+                self.b(0x0F); self.b(0xBF);
+                self.b(0xC0 | ((dst & 7) << 3) | (src & 7));
+            }
+            fn cvtsi2sd_xr32(&mut self, xmm: u8, r32: u8) {
+                self.b(0xF2); self.rex_opt(xmm, 0, r32); self.b(0x0F); self.b(0x2A);
+                self.b(0xC0 | (xmm << 3) | (r32 & 7));
+            }
+            fn imul_rr(&mut self, dst: u8, src: u8) {
+                self.rex(true, dst, 0, src);
+                self.b(0x0F); self.b(0xAF);
+                self.b(0xC0 | ((dst & 7) << 3) | (src & 7));
+            }
+            fn xor_rr(&mut self, dst: u8, src: u8) {
+                self.rex(true, src, 0, dst);
+                self.b(0x31);
+                self.b(0xC0 | ((src & 7) << 3) | (dst & 7));
+            }
+            fn and32_rr(&mut self, dst: u8, src: u8) {
+                self.rex_opt(src, 0, dst);
+                self.b(0x21);
+                self.b(0xC0 | ((src & 7) << 3) | (dst & 7));
+            }
+            fn or32_rr(&mut self, dst: u8, src: u8) {
+                self.rex_opt(src, 0, dst);
+                self.b(0x09);
+                self.b(0xC0 | ((src & 7) << 3) | (dst & 7));
+            }
+            fn mov32_rr(&mut self, dst: u8, src: u8) {
+                self.rex_opt(src, 0, dst);
+                self.b(0x89);
+                self.b(0xC0 | ((src & 7) << 3) | (dst & 7));
+            }
+            fn lea32_r_disp(&mut self, dst: u8, base: u8, disp: i32) {
+                self.rex_opt(dst, 0, base);
+                self.b(0x8D);
+                self.modrm_disp(dst, base, disp);
+            }
         }
 
         // ---- Program JIT Compiler -----------------------------------------------------------
@@ -35339,6 +35701,12 @@ mod fast_exec {
                 || std::mem::offset_of!(GridCell, ent_flags) != 23
                 || std::mem::offset_of!(Drone, x) != 0
                 || std::mem::offset_of!(Drone, y) != 4
+                || std::mem::size_of::<FlatEntry64>() != 16
+                || std::mem::offset_of!(FlatEntry64, key) != 0
+                || std::mem::offset_of!(FlatEntry64, val) != 8
+                || std::mem::size_of::<FMapSlot>() != 16
+                || std::mem::offset_of!(FMapSlot, k) != 0
+                || std::mem::offset_of!(FMapSlot, v) != 8
             {
                 return None;
             }
@@ -35385,7 +35753,15 @@ mod fast_exec {
             drop((sample_range, sample_list, sample_tup, sample_map));
             let off_fmap_owner = std::mem::offset_of!(FMap, owner) as i32;
             let off_fmap_cow = std::mem::offset_of!(FMap, cow) as i32;
-            let off_fmap_len = (std::mem::offset_of!(FMap, data) + std::mem::offset_of!(FMapData, live_len)) as i32;
+            let off_fmap_data = std::mem::offset_of!(FMap, data) as i32;
+            let off_fmap_len = off_fmap_data + std::mem::offset_of!(FMapData, live_len) as i32;
+            let off_fmap_slots_ptr = off_fmap_data + std::mem::offset_of!(FMapData, slots) as i32 + std::mem::offset_of!(FSlotVec, ptr) as i32;
+            let off_fmap_idx64 = off_fmap_data + std::mem::offset_of!(FMapData, index64) as i32;
+            let off_idx_small_k = off_fmap_idx64 + std::mem::offset_of!(FlatIdx64, small_k) as i32;
+            let off_idx_small_v = off_fmap_idx64 + std::mem::offset_of!(FlatIdx64, small_v) as i32;
+            let off_idx_heap = off_fmap_idx64 + std::mem::offset_of!(FlatIdx64, heap) as i32;
+            let off_idx_cap = off_fmap_idx64 + std::mem::offset_of!(FlatIdx64, cap) as i32;
+            let off_idx_live = off_fmap_idx64 + std::mem::offset_of!(FlatIdx64, live) as i32;
             let has_sse41 = std::arch::is_x86_feature_detected!("sse4.1");
 
             let mut a = Asm::new();
@@ -35396,6 +35772,11 @@ mod fast_exec {
             let lbl_epilogue_nosave = a.new_label();
             let lbl_dec_rdx = a.new_label();
             let lbl_slow_dispatch = a.new_label();
+            let lbl_flat_get64 = a.new_label();
+            let lbl_in_fast_stub = a.new_label();
+            let lbl_dict_get_stub = a.new_label();
+            let lbl_mk_tuple2_stub = a.new_label();
+            let lbl_eq_fast_stub = a.new_label();
 
             // 1. Trampoline entry: extern "C" fn(ctx: *mut JitCtx, entry: *const u8)
             let trampoline_off = a.pos();
@@ -35460,6 +35841,310 @@ mod fast_exec {
             a.mov_rm(RBX, R15, OFF_OP);
             a.mov_rm(R13, R15, OFF_REGS_BASE);
             a.jmp_r(RAX);
+
+            // 5. Shared flat_get64_stub:
+            //    Input:  R8 = *const FMap (untagged), RSI = k64, R15 = *mut JitCtx
+            //    Output: RAX = slot_i (>=0), -1 (not found), or -2 (CoW read -> punt to C)
+            //    Preserves: R8, RSI, RDI, RBX, R12..R15. Clobbers: RAX, RCX, RDX, R9, R10, R11.
+            a.bind(lbl_flat_get64);
+            {
+                let lbl_direct = a.new_label();
+                let lbl_cow = a.new_label();
+                let lbl_heap_probe = a.new_label();
+                let lbl_probe = a.new_label();
+                let lbl_next = a.new_label();
+                let lbl_nf = a.new_label();
+                let lbl_hit0 = a.new_label();
+                let lbl_hit1 = a.new_label();
+                let lbl_hit2 = a.new_label();
+                let lbl_hit3 = a.new_label();
+                a.cmp64_m_i8(R8, off_fmap_cow, 0);
+                a.jcc(CC_E, lbl_direct);
+                a.mov32_rm(RDX, R8, off_fmap_owner);
+                a.cmp32_rm(RDX, R15, OFF_COW_UID);
+                a.jcc(CC_NE, lbl_cow);
+                a.bind(lbl_direct);
+                a.mov32_rm(RCX, R8, off_idx_cap);
+                a.test32_rr(RCX, RCX);
+                a.jcc(CC_NE, lbl_heap_probe);
+                // Inline-4 unrolled lookup (cap == 0)
+                a.mov32_rm(RDX, R8, off_idx_live);
+                a.test32_rr(RDX, RDX);
+                a.jcc(CC_E, lbl_nf);
+                a.cmp_rm(RSI, R8, off_idx_small_k);
+                a.jcc(CC_E, lbl_hit0);
+                a.cmp32_ri(RDX, 1);
+                a.jcc(CC_E, lbl_nf);
+                a.cmp_rm(RSI, R8, off_idx_small_k + 8);
+                a.jcc(CC_E, lbl_hit1);
+                a.cmp32_ri(RDX, 2);
+                a.jcc(CC_E, lbl_nf);
+                a.cmp_rm(RSI, R8, off_idx_small_k + 16);
+                a.jcc(CC_E, lbl_hit2);
+                a.cmp32_ri(RDX, 3);
+                a.jcc(CC_E, lbl_nf);
+                a.cmp_rm(RSI, R8, off_idx_small_k + 24);
+                a.jcc(CC_E, lbl_hit3);
+                a.bind(lbl_nf);
+                a.mov64_ri(RAX, u64::MAX);
+                a.ret();
+                a.bind(lbl_hit0);
+                a.mov32_rm(RAX, R8, off_idx_small_v);
+                a.ret();
+                a.bind(lbl_hit1);
+                a.mov32_rm(RAX, R8, off_idx_small_v + 4);
+                a.ret();
+                a.bind(lbl_hit2);
+                a.mov32_rm(RAX, R8, off_idx_small_v + 8);
+                a.ret();
+                a.bind(lbl_hit3);
+                a.mov32_rm(RAX, R8, off_idx_small_v + 12);
+                a.ret();
+                a.bind(lbl_cow);
+                a.mov64_ri(RAX, (-2i64) as u64);
+                a.ret();
+                // Open-addressed FlatEntry64 hash table probe (cap > 0, power of 2)
+                a.bind(lbl_heap_probe);
+                a.mov_rr(RAX, RSI);
+                a.shr_ri(RAX, 32);
+                a.xor_rr(RAX, RSI);
+                a.mov64_ri(R9, 0xbf58_476d_1ce4_e5b9);
+                a.imul_rr(RAX, R9);
+                a.mov_rr(R9, RAX);
+                a.shr_ri(R9, 31);
+                a.xor_rr(RAX, R9);
+                a.sub32_ri(RCX, 1); // mask = cap - 1
+                a.and32_rr(RAX, RCX); // idx = hash & mask
+                a.mov_rm(R11, R8, off_idx_heap);
+                a.bind(lbl_probe);
+                a.mov_rr(R10, RAX);
+                a.shl_ri(R10, 4);
+                a.add_rr(R10, R11);
+                a.mov32_rm(RDX, R10, 8); // e.val
+                a.test32_rr(RDX, RDX);
+                a.jcc(CC_E, lbl_nf);
+                a.cmp_rm(RSI, R10, 0); // e.key == k64?
+                a.jcc(CC_NE, lbl_next);
+                a.cmp32_ri(RDX, -1); // tombstone?
+                a.jcc(CC_E, lbl_next);
+                a.sub32_ri(RDX, 1);
+                a.mov32_rr(RAX, RDX);
+                a.ret();
+                a.bind(lbl_next);
+                a.add32_ri(RAX, 1);
+                a.and32_rr(RAX, RCX);
+                a.jmp(lbl_probe);
+            }
+
+            // 6. Shared in_fast_stub:
+            //    Input:  RSI = a, RDX = b, R15 = *mut JitCtx
+            //    Output: RAX = ((steps << 1) | found) (>=0) or -1 on slow/error
+            a.bind(lbl_in_fast_stub);
+            {
+                let lbl_is_map = a.new_label();
+                let lbl_key_num = a.new_label();
+                let lbl_chk_imm = a.new_label();
+                let lbl_have_k64 = a.new_label();
+                let lbl_s1 = a.new_label();
+                let lbl_cow_fb = a.new_label();
+                let lbl_c_in = a.new_label();
+                a.mov_rr(RAX, RDX);
+                a.shr_ri(RAX, 48);
+                a.cmp32_ri(RAX, 0xfffb); // TAG_DICT
+                a.jcc(CC_E, lbl_is_map);
+                a.cmp32_ri(RAX, 0xfffc); // TAG_SET
+                a.jcc(CC_NE, lbl_c_in);
+                a.bind(lbl_is_map);
+                a.cmp_rm(RSI, R15, OFF_QNAN);
+                a.jcc(CC_B, lbl_key_num);
+                a.cmp_rm(RSI, R15, OFF_IMM_PAIR2);
+                a.jcc(CC_B, lbl_chk_imm);
+                a.cmp_rm(RSI, R15, OFF_HEAP);
+                a.jcc(CC_B, lbl_have_k64); // IMM_PAIR2: already k64!
+                a.jmp(lbl_c_in);
+                a.bind(lbl_chk_imm);
+                a.cmp_rm(RSI, R15, OFF_NONE);
+                a.jcc(CC_E, lbl_have_k64);
+                a.cmp_rm(RSI, R15, OFF_IMM_DIR);
+                a.jcc(CC_B, lbl_c_in);
+                a.cmp_rm(RSI, R15, OFF_IMM_BUILTIN);
+                a.jcc(CC_B, lbl_have_k64);
+                a.jmp(lbl_c_in);
+                a.bind(lbl_key_num);
+                a.mov_rr(RAX, RSI);
+                a.add_rr(RAX, RAX);
+                a.jcc(CC_NE, lbl_have_k64);
+                a.xor32_rr(RSI, RSI); // -0.0 -> +0.0
+                a.bind(lbl_have_k64);
+                a.mov_rr(RDI, RDX); // save b
+                a.mov_rr(R8, RDX);
+                a.and_rm(R8, R15, OFF_PTR_MASK);
+                a.call_lbl(lbl_flat_get64);
+                a.cmp_ri(RAX, -2);
+                a.jcc(CC_E, lbl_cow_fb);
+                a.xor32_rr(RCX, RCX);
+                a.test_rr(RAX, RAX);
+                a.setcc_r8(CC_GE, RCX); // 1 if found (>=0), 0 if -1
+                a.mov32_ri(RAX, 2); // steps = 1 -> 1<<1
+                a.cmp_rm(RSI, R15, OFF_IMM_PAIR2);
+                a.jcc(CC_B, lbl_s1);
+                a.mov32_ri(RAX, 4); // steps = 2 -> 2<<1
+                a.bind(lbl_s1);
+                a.or32_rr(RAX, RCX);
+                a.ret();
+                a.bind(lbl_cow_fb);
+                a.mov_rr(RDX, RDI); // restore b
+                a.bind(lbl_c_in);
+                a.mov_rr(RDI, R15);
+                a.mov64_ri(RAX, jit_in_fast as *const () as usize as u64);
+                a.jmp_r(RAX);
+            }
+
+            // 7. Shared dict_get_stub:
+            //    Input:  RSI = target (verified TAG_DICT), RDX = idx, R15 = *mut JitCtx
+            //    Output: RAX = val (already val_inc'd) or VAL_UNASSIGNED
+            a.bind(lbl_dict_get_stub);
+            {
+                let lbl_dk_num = a.new_label();
+                let lbl_dk_imm = a.new_label();
+                let lbl_dk_have = a.new_label();
+                let lbl_dg_ret = a.new_label();
+                let lbl_dg_miss = a.new_label();
+                let lbl_dg_cow = a.new_label();
+                let lbl_c_dget = a.new_label();
+                a.cmp_rm(RDX, R15, OFF_QNAN);
+                a.jcc(CC_B, lbl_dk_num);
+                a.cmp_rm(RDX, R15, OFF_IMM_PAIR2);
+                a.jcc(CC_B, lbl_dk_imm);
+                a.cmp_rm(RDX, R15, OFF_HEAP);
+                a.jcc(CC_B, lbl_dk_have); // IMM_PAIR2
+                a.jmp(lbl_c_dget);
+                a.bind(lbl_dk_imm);
+                a.cmp_rm(RDX, R15, OFF_NONE);
+                a.jcc(CC_E, lbl_dk_have);
+                a.cmp_rm(RDX, R15, OFF_IMM_DIR);
+                a.jcc(CC_B, lbl_c_dget);
+                a.cmp_rm(RDX, R15, OFF_IMM_BUILTIN);
+                a.jcc(CC_B, lbl_dk_have);
+                a.jmp(lbl_c_dget);
+                a.bind(lbl_dk_num);
+                a.mov_rr(RAX, RDX);
+                a.add_rr(RAX, RAX);
+                a.jcc(CC_NE, lbl_dk_have);
+                a.xor32_rr(RDX, RDX);
+                a.bind(lbl_dk_have);
+                a.mov_rr(RDI, RSI); // save target
+                a.mov_rr(R8, RSI);
+                a.and_rm(R8, R15, OFF_PTR_MASK);
+                a.mov_rr(RSI, RDX); // k64
+                a.call_lbl(lbl_flat_get64);
+                a.cmp_ri(RAX, -2);
+                a.jcc(CC_E, lbl_dg_cow);
+                a.test_rr(RAX, RAX);
+                a.jcc(CC_S, lbl_dg_miss);
+                a.mov_rm(R11, R8, off_fmap_slots_ptr);
+                a.shl_ri(RAX, 4);
+                a.mov_rm_sib(RAX, R11, RAX, 0, 8); // slots[slot_i].v
+                a.cmp_rm(RAX, R15, OFF_HEAP);
+                a.jcc(CC_B, lbl_dg_ret);
+                a.mov_rr(RDX, RAX);
+                a.and_rm(RDX, R15, OFF_PTR_MASK);
+                a.inc_m32(RDX, 0);
+                a.bind(lbl_dg_ret);
+                a.ret();
+                a.bind(lbl_dg_miss);
+                a.mov_rm(RAX, R15, OFF_UNASSIGNED);
+                a.ret();
+                a.bind(lbl_dg_cow);
+                a.mov_rr(RDX, RSI);
+                a.mov_rr(RSI, RDI);
+                a.bind(lbl_c_dget);
+                a.mov_rr(RDI, R15);
+                a.mov64_ri(RAX, jit_dict_get as *const () as usize as u64);
+                a.jmp_r(RAX);
+            }
+
+            // 8. Shared mk_tuple2_stub:
+            //    Input:  RDI = a, RSI = b, R15 = *mut JitCtx
+            //    Output: RAX = IMM_PAIR2(a, b) or heap FTuple via jit_mk_tuple2
+            a.bind(lbl_mk_tuple2_stub);
+            {
+                let lbl_fb = a.new_label();
+                a.cmp_rm(RDI, R15, OFF_QNAN);
+                a.jcc(CC_AE, lbl_fb);
+                a.cmp_rm(RSI, R15, OFF_QNAN);
+                a.jcc(CC_AE, lbl_fb);
+                a.mov64_ri(R8, 0x8000_0000_0000_0000);
+                a.cmp_rr(RDI, R8);
+                a.jcc(CC_E, lbl_fb);
+                a.cmp_rr(RSI, R8);
+                a.jcc(CC_E, lbl_fb);
+                a.movq_xr(0, RDI);
+                a.cvttsd2si_r32x(RCX, 0);
+                a.cvtsi2sd_xr32(1, RCX);
+                a.ucomisd(0, 1);
+                a.jcc(CC_P, lbl_fb);
+                a.jcc(CC_NE, lbl_fb);
+                a.lea32_r_disp(RDX, RCX, 32768);
+                a.cmp32_ri(RDX, 65536);
+                a.jcc(CC_AE, lbl_fb);
+                a.movq_xr(0, RSI);
+                a.cvttsd2si_r32x(R9, 0);
+                a.cvtsi2sd_xr32(1, R9);
+                a.ucomisd(0, 1);
+                a.jcc(CC_P, lbl_fb);
+                a.jcc(CC_NE, lbl_fb);
+                a.lea32_r_disp(RDX, R9, 32768);
+                a.cmp32_ri(RDX, 65536);
+                a.jcc(CC_AE, lbl_fb);
+                a.shl32_ri(RCX, 16);
+                a.and32_ri(R9, 0xffff);
+                a.or32_rr(RCX, R9);
+                a.mov_rm(RAX, R15, OFF_IMM_PAIR2);
+                a.or_rr(RAX, RCX);
+                a.ret();
+                a.bind(lbl_fb);
+                a.mov64_ri(RAX, jit_mk_tuple2 as *const () as usize as u64);
+                a.jmp_r(RAX);
+            }
+
+            // 9. Shared eq_fast_stub:
+            //    Input:  RAX = a, RCX = b, R15 = *mut JitCtx
+            //    Output: RAX = (steps << 1) | eq (>=0) or -1 on slow fallback
+            a.bind(lbl_eq_fast_stub);
+            {
+                let lbl_pair_ne = a.new_label();
+                let lbl_pair_ne1 = a.new_label();
+                let lbl_c_eq = a.new_label();
+                a.mov_rr(RDX, RAX);
+                a.shr_ri(RDX, 32);
+                a.cmp32_ri(RDX, 0xfff8_0008u32 as i32);
+                a.jcc(CC_NE, lbl_c_eq);
+                a.mov_rr(RDX, RCX);
+                a.shr_ri(RDX, 32);
+                a.cmp32_ri(RDX, 0xfff8_0008u32 as i32);
+                a.jcc(CC_NE, lbl_c_eq);
+                a.cmp_rr(RAX, RCX);
+                a.jcc(CC_NE, lbl_pair_ne);
+                a.mov32_ri(RAX, 7); // (3 << 1) | 1
+                a.ret();
+                a.bind(lbl_pair_ne);
+                a.mov_rr(RDX, RAX);
+                a.xor_rr(RDX, RCX);
+                a.shr_ri(RDX, 16);
+                a.test32_rr(RDX, RDX);
+                a.jcc(CC_NE, lbl_pair_ne1);
+                a.mov32_ri(RAX, 6); // (3 << 1) | 0
+                a.ret();
+                a.bind(lbl_pair_ne1);
+                a.mov32_ri(RAX, 4); // (2 << 1) | 0
+                a.ret();
+                a.bind(lbl_c_eq);
+                a.mov_rr(RDI, RAX);
+                a.mov_rr(RSI, RCX);
+                a.mov64_ri(RAX, jit_eq_fast as *const () as usize as u64);
+                a.jmp_r(RAX);
+            }
 
             // Helper closures for common codegen sequences
             // Inline pass_rec taint (uses R11 only; never punts to slow_inst!)
@@ -35568,7 +36253,7 @@ mod fast_exec {
                                         | B_UNLOCK | B_CHANGE_HAT | B_SET_EXECUTION_SPEED
                                         | B_SET_WORLD_SIZE | B_DO_A_FLIP | B_PET_THE_PIGGY
                                         | B_PRINT | B_QUICK_PRINT | B_HAS_FINISHED
-                                        | B_GET_TICK_COUNT | B_LEN | B_ABS | B_RANDOM
+                                        | B_GET_TICK_COUNT | B_LEN | B_ABS | B_RANDOM | B_MEASURE
                                 ) || (matches!(bidx, B_MIN | B_MAX)
                                     && (0..argc as usize).all(|k| {
                                         let ri = arg_start as usize + k;
@@ -35607,6 +36292,12 @@ mod fast_exec {
                             FInst::Unpack(_, ds, cnt) => {
                                 for k in 0..cnt {
                                     mark(&mut may_heap, &mut changed, ds + k);
+                                }
+                            }
+                            FInst::Unpack2(src, da, db) => {
+                                if (src as usize) >= nregs || may_heap[src as usize] {
+                                    mark(&mut may_heap, &mut changed, da);
+                                    mark(&mut may_heap, &mut changed, db);
                                 }
                             }
                             _ => {}
@@ -35690,6 +36381,10 @@ mod fast_exec {
                             }
                             FInst::Unpack(_, ds, cnt) => {
                                 for k in 0..cnt { clear(&mut always_num, &mut changed_n, ds + k); }
+                            }
+                            FInst::Unpack2(_, da, db) => {
+                                clear(&mut always_num, &mut changed_n, da);
+                                clear(&mut always_num, &mut changed_n, db);
                             }
                             _ => {}
                         }
@@ -36157,12 +36852,12 @@ mod fast_exec {
                                     a.jcc(CC_E, do_cmp);
                                     a.cmp_rm(RAX, R15, OFF_IMM_DIR);
                                     a.jcc(CC_B, chk_rcx);
-                                    a.cmp_rm(RAX, R15, OFF_HEAP);
+                                    a.cmp_rm(RAX, R15, OFF_IMM_BUILTIN);
                                     a.jcc(CC_B, do_cmp);
                                     a.bind(chk_rcx);
                                     a.cmp_rm(RCX, R15, OFF_IMM_DIR);
                                     a.jcc(CC_B, chk_bool);
-                                    a.cmp_rm(RCX, R15, OFF_HEAP);
+                                    a.cmp_rm(RCX, R15, OFF_IMM_BUILTIN);
                                     a.jcc(CC_B, do_cmp);
                                     a.bind(chk_bool);
                                     a.mov_rr(RDX, RAX);
@@ -36179,9 +36874,7 @@ mod fast_exec {
                                     a.setcc_r8(if cop == COP_EQ { CC_E } else { CC_NE }, RAX);
                                     a.jmp(lbl_store);
                                     a.bind(try_eq_helper);
-                                    a.mov_rr(RDI, RAX);
-                                    a.mov_rr(RSI, RCX);
-                                    a.call_abs(jit_eq_fast as *const () as usize);
+                                    a.call_lbl(lbl_eq_fast_stub);
                                     a.test_rr(RAX, RAX);
                                     a.jcc(CC_S, slow);
                                     a.mov_rr(RCX, RAX);
@@ -36242,12 +36935,12 @@ mod fast_exec {
                                     a.jcc(CC_E, do_cmp);
                                     a.cmp_rm(RAX, R15, OFF_IMM_DIR);
                                     a.jcc(CC_B, chk_rcx);
-                                    a.cmp_rm(RAX, R15, OFF_HEAP);
+                                    a.cmp_rm(RAX, R15, OFF_IMM_BUILTIN);
                                     a.jcc(CC_B, do_cmp);
                                     a.bind(chk_rcx);
                                     a.cmp_rm(RCX, R15, OFF_IMM_DIR);
                                     a.jcc(CC_B, chk_bool);
-                                    a.cmp_rm(RCX, R15, OFF_HEAP);
+                                    a.cmp_rm(RCX, R15, OFF_IMM_BUILTIN);
                                     a.jcc(CC_B, do_cmp);
                                     a.bind(chk_bool);
                                     a.mov_rr(RDX, RAX);
@@ -36263,9 +36956,7 @@ mod fast_exec {
                                     if cop == COP_EQ { a.jcc(CC_E, lbl_true); a.jmp(lbl_false); }
                                     else { a.jcc(CC_NE, lbl_true); a.jmp(lbl_false); }
                                     a.bind(try_eq_helper);
-                                    a.mov_rr(RDI, RAX);
-                                    a.mov_rr(RSI, RCX);
-                                    a.call_abs(jit_eq_fast as *const () as usize);
+                                    a.call_lbl(lbl_eq_fast_stub);
                                     a.test_rr(RAX, RAX);
                                     a.jcc(CC_S, slow);
                                     a.mov_rr(RCX, RAX);
@@ -36343,12 +37034,12 @@ mod fast_exec {
                                     a.jcc(CC_E, do_cmp);
                                     a.cmp_rm(RAX, R15, OFF_IMM_DIR);
                                     a.jcc(CC_B, chk_rcx);
-                                    a.cmp_rm(RAX, R15, OFF_HEAP);
+                                    a.cmp_rm(RAX, R15, OFF_IMM_BUILTIN);
                                     a.jcc(CC_B, do_cmp);
                                     a.bind(chk_rcx);
                                     a.cmp_rm(RCX, R15, OFF_IMM_DIR);
                                     a.jcc(CC_B, chk_bool);
-                                    a.cmp_rm(RCX, R15, OFF_HEAP);
+                                    a.cmp_rm(RCX, R15, OFF_IMM_BUILTIN);
                                     a.jcc(CC_B, do_cmp);
                                     a.bind(chk_bool);
                                     a.mov_rr(RDX, RAX);
@@ -36364,9 +37055,7 @@ mod fast_exec {
                                     if cop == COP_EQ { a.jcc(CC_E, lbl_true); a.jmp(lbl_false); }
                                     else { a.jcc(CC_NE, lbl_true); a.jmp(lbl_false); }
                                     a.bind(try_eq_helper);
-                                    a.mov_rr(RDI, RAX);
-                                    a.mov_rr(RSI, RCX);
-                                    a.call_abs(jit_eq_fast as *const () as usize);
+                                    a.call_lbl(lbl_eq_fast_stub);
                                     a.test_rr(RAX, RAX);
                                     a.jcc(CC_S, slow);
                                     a.mov_rr(RCX, RAX);
@@ -36403,10 +37092,9 @@ mod fast_exec {
                         }
                         FInst::Cmp2(dst, ra, rb, cop) if cop == COP_IN || cop == COP_NOT_IN => {
                             let slow = mk_slow!(ipc);
-                            a.mov_rr(RDI, R15);
                             a.mov_rm(RSI, R13, (ra as i32) * 8);
                             a.mov_rm(RDX, R13, (rb as i32) * 8);
-                            a.call_abs(jit_in_fast as *const () as usize);
+                            a.call_lbl(lbl_in_fast_stub);
                             a.test_rr(RAX, RAX);
                             a.jcc(CC_S, slow);
                             a.mov_rr(RCX, RAX);
@@ -36426,10 +37114,9 @@ mod fast_exec {
                             let slow = mk_slow!(ipc);
                             a.cmp8_m_i8(R15, OFF_HAS_WAIT, 0);
                             a.jcc(CC_NE, slow);
-                            a.mov_rr(RDI, R15);
                             a.mov_rm(RSI, R13, (ra as i32) * 8);
                             a.mov_rm(RDX, R13, (rb as i32) * 8);
-                            a.call_abs(jit_in_fast as *const () as usize);
+                            a.call_lbl(lbl_in_fast_stub);
                             a.test_rr(RAX, RAX);
                             a.jcc(CC_S, slow);
                             a.mov_rr(RCX, RAX);
@@ -36461,10 +37148,9 @@ mod fast_exec {
                             let slow = mk_slow!(ipc);
                             a.cmp8_m_i8(R15, OFF_HAS_WAIT, 0);
                             a.jcc(CC_NE, slow);
-                            a.mov_rr(RDI, R15);
                             a.mov_rm(RSI, R13, (ra as i32) * 8);
                             a.mov_rm(RDX, R13, (rb as i32) * 8);
-                            a.call_abs(jit_in_fast as *const () as usize);
+                            a.call_lbl(lbl_in_fast_stub);
                             a.test_rr(RAX, RAX);
                             a.jcc(CC_S, slow);
                             a.mov_rr(RCX, RAX);
@@ -36530,8 +37216,11 @@ mod fast_exec {
                             a.jmp(lbl_got);
 
                             a.bind(lbl_tuple);
+                            let lbl_pair2 = a.new_label();
+                            let lbl_p2_b = a.new_label();
+                            let lbl_p2_cv = a.new_label();
                             a.cmp32_ri(RDX, 0xfffa); // TAG_TUPLE
-                            a.jcc(CC_NE, slow);
+                            a.jcc(CC_NE, lbl_pair2);
                             a.mov_rr(R8, RAX);
                             a.and_rm(R8, R15, OFF_PTR_MASK);
                             a.mov32_rm(R9, R8, 4);
@@ -36555,7 +37244,35 @@ mod fast_exec {
                             emit_charge!(ipc, 1, next_pc);
                             a.jmp(pc_labels[next_pc]);
 
-                            // Leaf helper for CoW-read lists & negative list/tuple indices
+                            // IMM_PAIR2 fast path
+                            a.bind(lbl_pair2);
+                            a.mov_rr(RDX, RAX);
+                            a.shr_ri(RDX, 32);
+                            a.cmp32_ri(RDX, 0xfff8_0008u32 as i32);
+                            a.jcc(CC_NE, slow);
+                            a.movq_xr(0, RCX);
+                            a.ucomisd(0, 0);
+                            a.jcc(CC_P, slow);
+                            a.xorpd(1, 1);
+                            a.ucomisd(0, 1);
+                            a.jcc(CC_B, lbl_seq_helper);
+                            a.mov32_ri(R9, 2);
+                            a.cvtsi2sd_xr32(2, R9);
+                            a.ucomisd(0, 2);
+                            a.jcc(CC_AE, slow);
+                            a.cvttsd2si_r32x(R10, 0);
+                            a.test32_rr(R10, R10);
+                            a.jcc(CC_NE, lbl_p2_b);
+                            a.sar32_ri(RAX, 16);
+                            a.jmp(lbl_p2_cv);
+                            a.bind(lbl_p2_b);
+                            a.movsx32_r16(RAX, RAX);
+                            a.bind(lbl_p2_cv);
+                            a.cvtsi2sd_xr32(0, RAX);
+                            a.movq_rx(RAX, 0);
+                            a.jmp(lbl_got_owned);
+
+                            // Leaf helper for CoW-read lists & negative list/tuple/pair2 indices
                             a.bind(lbl_seq_helper);
                             a.mov_rr(RDI, R15);
                             a.mov_rr(RSI, RAX);
@@ -36565,20 +37282,19 @@ mod fast_exec {
                             a.jcc(CC_E, slow);
                             a.jmp(lbl_got_owned);
 
-                            // TAG_DICT fast path via leaf helper
+                            // TAG_DICT fast path via shared native FlatIdx64 stub
                             a.bind(lbl_dict);
-                            a.mov_rr(RDI, R15);
                             a.mov_rr(RSI, RAX);
                             a.mov_rr(RDX, RCX);
-                            a.call_abs(jit_dict_get as *const () as usize);
+                            a.call_lbl(lbl_dict_get_stub);
                             a.cmp_rm(RAX, R15, OFF_UNASSIGNED);
                             a.jcc(CC_E, slow);
                             // Compute cost from idx BEFORE writing dst (in case dst == ri)
-                            a.mov_rm(RCX, R13, (ri as i32) * 8);
                             a.add_ri(RBX, 1);
-                            if (ri as usize) >= nregs || may_heap[ri as usize] {
+                            if (ri as usize) >= nregs || !always_num[ri as usize] {
                                 let lbl_d1 = a.new_label();
-                                a.cmp_rm(RCX, R15, OFF_HEAP);
+                                a.mov_rm(RCX, R13, (ri as i32) * 8);
+                                a.cmp_rm(RCX, R15, OFF_IMM_PAIR2);
                                 a.jcc(CC_B, lbl_d1);
                                 a.add_ri(RBX, 1);
                                 a.bind(lbl_d1);
@@ -36590,12 +37306,16 @@ mod fast_exec {
                             let slow = mk_slow!(ipc);
                             let ok = a.new_label();
                             a.mov_rm(RAX, R13, (rt as i32) * 8);
+                            a.mov_rr(RDX, RAX);
                             a.shr_ri(RAX, 48);
                             a.cmp32_ri(RAX, 0xfff9);
                             a.jcc(CC_E, ok);
                             a.cmp32_ri(RAX, 0xfffa);
                             a.jcc(CC_E, ok);
                             a.cmp32_ri(RAX, 0xfffb);
+                            a.jcc(CC_E, ok);
+                            a.shr_ri(RDX, 32);
+                            a.cmp32_ri(RDX, 0xfff8_0008u32 as i32);
                             a.jcc(CC_NE, slow);
                             a.bind(ok);
                         }
@@ -36792,7 +37512,7 @@ mod fast_exec {
                             if count == 2 {
                                 a.mov_rm(RDI, R13, (start as i32) * 8);
                                 a.mov_rm(RSI, R13, ((start + 1) as i32) * 8);
-                                a.call_abs(jit_mk_tuple2 as *const () as usize);
+                                a.call_lbl(lbl_mk_tuple2_stub);
                             } else {
                                 a.mov_rr(RDI, R15);
                                 a.mov32_ri(RSI, start as u32);
@@ -36847,7 +37567,26 @@ mod fast_exec {
                             let lbl_ldir = a.new_label();
                             a.mov_rm(RAX, R13, (src as i32) * 8);
                             a.mov_rr(RDX, RAX);
-                            a.shr_ri(RDX, 48);
+                            if count == 2 {
+                                let lbl_not_p2 = a.new_label();
+                                a.shr_ri(RDX, 32);
+                                a.cmp32_ri(RDX, 0xfff8_0008u32 as i32);
+                                a.jcc(CC_NE, lbl_not_p2);
+                                a.mov32_rr(RCX, RAX);
+                                a.sar32_ri(RCX, 16);
+                                a.cvtsi2sd_xr32(0, RCX);
+                                a.movq_rx(R9, 0);
+                                a.movsx32_r16(RCX, RAX);
+                                a.cvtsi2sd_xr32(1, RCX);
+                                a.movq_rx(R10, 1);
+                                emit_val_set_r!(dst_start, R9);
+                                emit_val_set_r!(dst_start + 1, R10);
+                                a.jmp(pc_labels[next_pc]);
+                                a.bind(lbl_not_p2);
+                                a.shr_ri(RDX, 16);
+                            } else {
+                                a.shr_ri(RDX, 48);
+                            }
                             a.cmp32_ri(RDX, 0xfffa); // TAG_TUPLE
                             a.jcc(CC_NE, lbl_list);
                             a.mov_rr(R8, RAX);
@@ -36913,6 +37652,60 @@ mod fast_exec {
                             a.mov_rr(RDX, R9);
                             a.call_lbl(lbl_dec_rdx);
                             emit_charge!(ipc, 1, next_pc);
+                        }
+                        FInst::Unpack2(src, dst_a, dst_b) => {
+                            let slow = mk_slow!(ipc);
+                            let lbl_not_p2 = a.new_label();
+                            let lbl_t2_heap = a.new_label();
+                            let lbl_done = a.new_label();
+                            a.mov_rm(RAX, R13, (src as i32) * 8);
+                            a.mov_rr(RDX, RAX);
+                            a.shr_ri(RDX, 32);
+                            a.cmp32_ri(RDX, 0xfff8_0008u32 as i32);
+                            a.jcc(CC_NE, lbl_not_p2);
+                            // IMM_PAIR2 -> two f64 numbers directly into locals!
+                            a.mov32_rr(RCX, RAX);
+                            a.sar32_ri(RCX, 16);
+                            a.cvtsi2sd_xr32(0, RCX);
+                            a.movq_rx(R9, 0);
+                            a.movsx32_r16(RCX, RAX);
+                            a.cvtsi2sd_xr32(1, RCX);
+                            a.movq_rx(R10, 1);
+                            emit_val_set_r!(dst_a, R9);
+                            emit_val_set_r!(dst_b, R10);
+                            a.jmp(lbl_done);
+
+                            a.bind(lbl_not_p2);
+                            a.shr_ri(RDX, 16);
+                            a.cmp32_ri(RDX, 0xfffa); // TAG_TUPLE
+                            a.jcc(CC_NE, slow);
+                            a.mov_rr(R8, RAX);
+                            a.and_rm(R8, R15, OFF_PTR_MASK);
+                            a.mov32_rm(RCX, R8, 4);
+                            a.cmp32_ri(RCX, 2);
+                            a.jcc(CC_NE, lbl_t2_heap);
+                            a.mov_rm(R9, R8, 8);
+                            a.mov_rm(R10, R8, 16);
+                            emit_val_set_r!(dst_a, R9);
+                            emit_val_set_r!(dst_b, R10);
+                            a.jmp(lbl_done);
+
+                            a.bind(lbl_t2_heap);
+                            a.cmp32_ri(RCX, (2 | TUP_HAS_HEAP) as i32);
+                            a.jcc(CC_NE, slow);
+                            a.mov_rm(R9, R8, 8);
+                            a.mov_rm(R10, R8, 16);
+                            emit_val_inc(&mut a, R9);
+                            emit_val_inc(&mut a, R10);
+                            emit_val_set_r!(dst_a, R9);
+                            emit_val_set_r!(dst_b, R10);
+
+                            a.bind(lbl_done);
+                            if has_static_local {
+                                if dst_a < 64 { a.btr_m64_i8(R15, OFF_LOCAL_STATIC, dst_a as u8); }
+                                if dst_b < 64 { a.btr_m64_i8(R15, OFF_LOCAL_STATIC, dst_b as u8); }
+                            }
+                            emit_charge!(ipc, 0, next_pc);
                         }
                         FInst::RangeForPrep(arg_start, nargs) => {
                             let slow = mk_slow!(ipc);
@@ -37187,8 +37980,9 @@ mod fast_exec {
                             a.and32_ri(RCX, TUP_LEN_MASK);
                             a.jmp(lbl_done);
                             a.bind(lbl_map);
+                            let lbl_p2 = a.new_label();
                             a.cmp32_ri(RDX, 0xfffb);
-                            a.jcc(CC_B, slow);
+                            a.jcc(CC_B, lbl_p2);
                             a.cmp32_ri(RDX, 0xfffc);
                             a.jcc(CC_A, slow);
                             a.mov_rr(R8, RAX);
@@ -37200,6 +37994,13 @@ mod fast_exec {
                             a.jcc(CC_NE, slow);
                             a.bind(lbl_mdir);
                             a.mov_rm(RCX, R8, off_fmap_len);
+                            a.jmp(lbl_done);
+                            a.bind(lbl_p2);
+                            a.mov_rr(RDX, RAX);
+                            a.shr_ri(RDX, 32);
+                            a.cmp32_ri(RDX, 0xfff8_0008u32 as i32);
+                            a.jcc(CC_NE, slow);
+                            a.mov32_ri(RCX, 2);
                             a.bind(lbl_done);
                             a.cvtsi2sd_xr64(0, RCX);
                             a.movq_rx(RAX, 0);
@@ -39052,6 +39853,18 @@ mod fast_exec {
                 let rhs = drone.regs[fp + src as usize];
                 let left = count as usize;
                 let base = fp + dst_start as usize;
+                if is_pair2(rhs) {
+                    if left != 2 {
+                        return Err(if left < 2 {
+                            "error_too_many_values_to_unpack"
+                        } else {
+                            "error_not_enough_values"
+                        }.into());
+                    }
+                    let (a, b) = pair2_ab(rhs);
+                    val_set(&mut drone.regs[base], val_num(a));
+                    val_set(&mut drone.regs[base + 1], val_num(b));
+                } else {
                 match rhs & TAG_MASK {
                     TAG_TUPLE => {
                         let sl = tuple_elems((rhs & PTR_MASK) as *const FTuple);
@@ -39101,6 +39914,76 @@ mod fast_exec {
                             val_set(&mut drone.regs[base + i], v);
                         }
                     }
+                }
+                }
+            }
+            FInst::Unpack2(src, dst_a, dst_b) => {
+                let rhs = drone.regs[fp + src as usize];
+                let mut is_list = false;
+                if is_pair2(rhs) {
+                    let (a, b) = pair2_ab(rhs);
+                    val_set(&mut drone.regs[fp + dst_a as usize], val_num(a));
+                    val_set(&mut drone.regs[fp + dst_b as usize], val_num(b));
+                } else {
+                    match rhs & TAG_MASK {
+                        TAG_TUPLE => {
+                            let sl = tuple_elems((rhs & PTR_MASK) as *const FTuple);
+                            if sl.len() != 2 {
+                                return Err(if 2 < sl.len() {
+                                    "error_too_many_values_to_unpack"
+                                } else {
+                                    "error_not_enough_values"
+                                }.into());
+                            }
+                            let v0 = unsafe { *sl.get_unchecked(0) };
+                            let v1 = unsafe { *sl.get_unchecked(1) };
+                            val_inc(v0);
+                            val_inc(v1);
+                            val_set(&mut drone.regs[fp + dst_a as usize], v0);
+                            val_set(&mut drone.regs[fp + dst_b as usize], v1);
+                        }
+                        TAG_LIST => {
+                            let fv = as_list(rhs).read(&drone.cow_ctx);
+                            if fv.len != 2 {
+                                return Err(if 2 < fv.len {
+                                    "error_too_many_values_to_unpack"
+                                } else {
+                                    "error_not_enough_values"
+                                }.into());
+                            }
+                            let lptr = fv.ptr;
+                            let v0 = unsafe { *lptr };
+                            let v1 = unsafe { *lptr.add(1) };
+                            val_inc(v0);
+                            val_inc(v1);
+                            val_set(&mut drone.regs[fp + dst_a as usize], v0);
+                            val_set(&mut drone.regs[fp + dst_b as usize], v1);
+                            is_list = true;
+                        }
+                        _ => {
+                            if !is_seq64(rhs) {
+                                return Err("error_assign_type_mismatch".into());
+                            }
+                            let n = seq_len64(rhs, &drone.cow_ctx);
+                            if 2 < n { return Err("error_too_many_values_to_unpack".into()); }
+                            if 2 > n { return Err("error_not_enough_values".into()); }
+                            let items = seq_items64(rhs, &drone.cow_ctx);
+                            let mut it = items.into_iter();
+                            val_set(&mut drone.regs[fp + dst_a as usize], it.next().unwrap());
+                            val_set(&mut drone.regs[fp + dst_b as usize], it.next().unwrap());
+                        }
+                    }
+                }
+                if dst_a < 64 {
+                    drone.frames[fi].local_static &= !(1u64 << dst_a);
+                }
+                if dst_b < 64 {
+                    drone.frames[fi].local_static &= !(1u64 << dst_b);
+                }
+                if is_list {
+                    ccharge!(1);
+                } else {
+                    ccharge!(0);
                 }
             }
             FInst::WaitPreTime(widx) => {
@@ -39269,7 +40152,7 @@ mod fast_exec {
                         };
                         want[0] == 0 && want[1] == v
                     }
-                    14 => want[0] == 4 && want[1] == val_num(x as f64) && want[2] == val_num(y as f64),
+                    14 => want[0] == 0 && want[1] == val_pair2_i16(x as i16, y as i16),
                     10 => {
                         // EC::Hedge: zero-alloc single_treasure check!
                         if let Some(e) = c.entity {
@@ -39278,7 +40161,7 @@ mod fast_exec {
                             let (lx, ly, n) = (b.low_left_corner.0, b.low_left_corner.1, b.maze_size);
                             if ver == sim.grid_version && stx >= 0 {
                                 if stx >= lx && stx < lx + n && sty >= ly && sty < ly + n {
-                                    return want[0] == 4 && want[1] == val_num(stx as f64) && want[2] == val_num(sty as f64);
+                                    return want[0] == 0 && want[1] == val_pair2_i16(stx as i16, sty as i16);
                                 }
                                 return want[0] == 0 && want[1] == VAL_NONE;
                             }
