@@ -1013,12 +1013,19 @@ impl<T: Copy> PriorityQueue<T> {
                     let mut min_child = first;
                     let mut min_p = *pp.add(first);
                     if first + 3 < size {
+                        let p0 = min_p;
                         let p1 = *pp.add(first + 1);
-                        if p1 < min_p { min_p = p1; min_child = first + 1; }
                         let p2 = *pp.add(first + 2);
-                        if p2 < min_p { min_p = p2; min_child = first + 2; }
                         let p3 = *pp.add(first + 3);
-                        if p3 < min_p { min_p = p3; min_child = first + 3; }
+                        let (m01, c01) = if p1 < p0 { (p1, first + 1) } else { (p0, first) };
+                        let (m23, c23) = if p3 < p2 { (p3, first + 3) } else { (p2, first + 2) };
+                        if m23 < m01 {
+                            min_p = m23;
+                            min_child = c23;
+                        } else {
+                            min_p = m01;
+                            min_child = c01;
+                        }
                     } else {
                         let mut i = first + 1;
                         while i < size {
@@ -1057,6 +1064,13 @@ static ITEM_NAMES: &[&str] = &[
     "bamboo", "block", "bone", "cactus", "carrot", "coal", "dynamite", "fertilizer", "gold", "hay", "iron",
     "mushroom", "piggy", "power", "pumpkin", "quartz", "rice", "water", "weird_substance", "wood",
 ];
+const ITEM_FERTILIZER: usize = 7;
+const ITEM_POWER: usize = 13;
+const ITEM_WATER: usize = 17;
+const ITEM_WEIRD: usize = 18;
+const UNLOCK_WATERING: usize = 2;
+const UNLOCK_FERTILIZER: usize = 3;
+const UNLOCK_SUNFLOWERS: usize = 4;
 /// Guesses the item a script farms from the start of its file name, so `maze1.py`,
 /// `pumpkins2drones.py` and `cactus_v2.py` report gold, pumpkin and cactus.
 fn item_from_stem(stem: &str) -> Option<String> {
@@ -12288,9 +12302,35 @@ enum TimerFn {
     UsePower,
     CompleteRepositioning(E),
 }
+/// 8-byte bit-packed Timer (tag in bits 60..64):
+///   0 = WaterDecay, 1 = Grow(e_idx:u28, tid:u32), 2 = ReceiveWater,
+///   3 = ReceiveFertilizer, 4 = UsePower, 5 = CompleteRepositioning(e_idx:u28, gen:u32).
 #[derive(Clone, Copy)]
-struct Timer {
-    func: TimerFn,
+struct Timer(u64);
+impl Timer {
+    const TAG_WATER_DECAY: u64 = 0;
+    const TAG_GROW: u64 = 1;
+    const TAG_RECV_WATER: u64 = 2;
+    const TAG_RECV_FERT: u64 = 3;
+    const TAG_USE_POWER: u64 = 4;
+    const TAG_COMPLETE_REPOS: u64 = 5;
+    #[inline(always)]
+    fn pack(func: TimerFn) -> Timer {
+        match func {
+            TimerFn::WaterDecay => Timer(Self::TAG_WATER_DECAY << 60),
+            TimerFn::Grow(e, tid) => Timer((Self::TAG_GROW << 60) | (((e.0 as u64) & 0x0fff_ffff) << 32) | (tid as u64)),
+            TimerFn::ReceiveWater => Timer(Self::TAG_RECV_WATER << 60),
+            TimerFn::ReceiveFertilizer => Timer(Self::TAG_RECV_FERT << 60),
+            TimerFn::UsePower => Timer(Self::TAG_USE_POWER << 60),
+            TimerFn::CompleteRepositioning(e) => Timer((Self::TAG_COMPLETE_REPOS << 60) | (((e.0 as u64) & 0x0fff_ffff) << 32) | (e.1.get() as u64)),
+        }
+    }
+    #[inline(always)]
+    fn tag(self) -> u64 { self.0 >> 60 }
+    #[inline(always)]
+    fn e_idx(self) -> usize { ((self.0 >> 32) & 0x0fff_ffff) as usize }
+    #[inline(always)]
+    fn lo32(self) -> u32 { self.0 as u32 }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -13234,6 +13274,8 @@ struct Sim {
     grid_version: u64,
     /// the cells holding a treasure, in (x, y) order, as of grid_version (see entity_measure)
     treasure_cells: RefCell<(u64, Vec<(i32, i32)>)>,
+    /// RefCell-free single-treasure fast cache: (grid_version, tx, ty) where tx == -1 if count != 1
+    single_treasure: Cell<(u64, i32, i32)>,
     /// the run's seed, for GOLD_DIAG lines
     gd_seed: i32,
     // PumpkinController (flat grid arrays — zero HashMap/Vec allocs!)
@@ -13354,6 +13396,7 @@ impl Sim {
             flood_size: (0, 0),
             grid_version: 0,
             treasure_cells: RefCell::new((u64::MAX, Vec::new())),
+            single_treasure: Cell::new((u64::MAX, -1, -1)),
             gd_seed: seed,
             pumpkin_at: Vec::new(),
             pumpkin_group: Vec::new(),
@@ -13589,16 +13632,17 @@ impl Sim {
     }
     #[inline(always)]
     fn timer_stopped(&self, timer: Timer) -> bool {
-        match timer.func {
-            TimerFn::Grow(e, tid) => self.ents[e.0 as usize].grow_timer_id != tid,
-            _ => false,
+        if timer.tag() == Timer::TAG_GROW {
+            unsafe { self.ents.get_unchecked(timer.e_idx()).grow_timer_id != timer.lo32() }
+        } else {
+            false
         }
     }
 
     // ---- Simulation -------------------------------------------------------------------------
-    #[inline]
+    #[inline(always)]
     fn start_timer(&mut self, func: TimerFn, time: i64) {
-        self.timers.enqueue(Timer { func }, self.current_time + time);
+        self.timers.enqueue(Timer::pack(func), self.current_time + time);
     }
 
     fn change_execution_speed(&mut self, speed_factor: f64) {
@@ -13639,40 +13683,49 @@ impl Sim {
     }
 
     fn run_timer(&mut self, timer: Timer) {
-        match timer.func {
-            TimerFn::Grow(e, _tid) => {
-                if self.ents[e.0 as usize].gen == e.1.get() {
-                    self.grow(e);
-                }
-            }
-            TimerFn::WaterDecay => self.water_decay(),
-            TimerFn::ReceiveWater => {
-                if self.num_unlocked("watering") > 0 {
-                    self.items[item_id("water")] += 1.0;
-                    if let Some(a) = &mut self.audit {
-                        a.produced[item_id("water")] += 1.0;
+        match timer.tag() {
+            Timer::TAG_GROW => {
+                let idx = timer.e_idx();
+                let ent = unsafe { self.ents.get_unchecked(idx) };
+                if ent.grow_timer_id == timer.lo32() {
+                    if let Some(g) = std::num::NonZeroU32::new(ent.gen) {
+                        self.grow(E(idx as u32, g));
                     }
                 }
-                let w = self.num_unlocked("watering");
+            }
+            Timer::TAG_WATER_DECAY => self.water_decay(),
+            Timer::TAG_RECV_WATER => {
+                let w = self.unlock_fast[UNLOCK_WATERING];
+                if w > 0 {
+                    self.items[ITEM_WATER] += 1.0;
+                    if let Some(a) = &mut self.audit {
+                        a.produced[ITEM_WATER] += 1.0;
+                    }
+                }
                 let rate = self.tweak.water_rate.max(1e-6);
                 self.start_timer(TimerFn::ReceiveWater, dur_from_seconds(20.0 / ((1i64 << w) as f64 * rate)));
             }
-            TimerFn::ReceiveFertilizer => {
-                if self.num_unlocked("fertilizer") > 0 {
-                    self.items[item_id("fertilizer")] += 1.0;
+            Timer::TAG_RECV_FERT => {
+                let f = self.unlock_fast[UNLOCK_FERTILIZER];
+                if f > 0 {
+                    self.items[ITEM_FERTILIZER] += 1.0;
                     if let Some(a) = &mut self.audit {
-                        a.produced[item_id("fertilizer")] += 1.0;
+                        a.produced[ITEM_FERTILIZER] += 1.0;
                     }
                 }
-                let f = self.num_unlocked("fertilizer");
                 self.start_timer(TimerFn::ReceiveFertilizer, dur_from_seconds(20.0 / (1i64 << f) as f64));
             }
-            TimerFn::UsePower => self.use_power(),
-            TimerFn::CompleteRepositioning(e) => {
-                if self.ents[e.0 as usize].gen == e.1.get() {
-                    self.complete_repositioning(e);
+            Timer::TAG_USE_POWER => self.use_power(),
+            Timer::TAG_COMPLETE_REPOS => {
+                let idx = timer.e_idx();
+                let gen = timer.lo32();
+                if self.ents[idx].gen == gen {
+                    if let Some(g) = std::num::NonZeroU32::new(gen) {
+                        self.complete_repositioning(E(idx as u32, g));
+                    }
                 }
             }
+            _ => unreachable!(),
         }
     }
 
@@ -24143,6 +24196,7 @@ mod fork_cache {
             sim.last_unlock = self.last_unlock.clone();
             sim.grid_version = self.grid_version;
             sim.treasure_cells.borrow_mut().0 = u64::MAX;
+            sim.single_treasure.set((u64::MAX, -1, -1));
             sim.flood_table = None;
             sim.flood_size = (0, 0);
             sim.sunflower_petals = [0u16; 16];
@@ -24282,13 +24336,25 @@ mod fork_cache {
         w.u64(s.timers.prios.len() as u64);
         for (&t, &prio) in s.timers.elems.iter().zip(s.timers.prios.iter()) {
             w.u64(prio as u64);
-            match t.func {
-                TimerFn::Grow(e, tid) => { w.u8(0); w_e(&mut w, e); w.u32(tid); }
-                TimerFn::WaterDecay => w.u8(1),
-                TimerFn::ReceiveWater => w.u8(2),
-                TimerFn::ReceiveFertilizer => w.u8(3),
-                TimerFn::UsePower => w.u8(4),
-                TimerFn::CompleteRepositioning(e) => { w.u8(5); w_e(&mut w, e); }
+            match t.tag() {
+                Timer::TAG_GROW => {
+                    let idx = t.e_idx();
+                    let gen = s.ents.get(idx).map(|x| x.gen).unwrap_or(1).max(1);
+                    w.u8(0);
+                    w_e(&mut w, E(idx as u32, std::num::NonZeroU32::new(gen).unwrap()));
+                    w.u32(t.lo32());
+                }
+                Timer::TAG_WATER_DECAY => w.u8(1),
+                Timer::TAG_RECV_WATER => w.u8(2),
+                Timer::TAG_RECV_FERT => w.u8(3),
+                Timer::TAG_USE_POWER => w.u8(4),
+                Timer::TAG_COMPLETE_REPOS => {
+                    let idx = t.e_idx();
+                    let gen = t.lo32().max(1);
+                    w.u8(5);
+                    w_e(&mut w, E(idx as u32, std::num::NonZeroU32::new(gen).unwrap()));
+                }
+                _ => unreachable!(),
             }
         }
         w.u32(s.next_timer_id);
@@ -24503,7 +24569,7 @@ mod fork_cache {
                 _ => return None,
             };
             tprios.push(prio);
-            telems.push(Timer { func });
+            telems.push(Timer::pack(func));
         }
         let next_timer_id = r.u32()?;
         let current_time = r.u64()? as i64;
@@ -30520,9 +30586,109 @@ mod fast_exec {
     }
 
     #[inline(always)]
+    fn ceil_div_mul(rem: i64, p: i64) -> i64 {
+        if rem <= p {
+            p
+        } else if (rem as u64) <= (u32::MAX as u64) && (p as u64) <= (u32::MAX as u64) {
+            let r = rem as u32;
+            let pu = p as u32;
+            (((r + pu - 1) / pu) as i64) * p
+        } else {
+            p * ((rem + p - 1) / p)
+        }
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    #[inline(always)]
+    fn fe_has_avx2_bmi() -> bool {
+        static HAS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        *HAS.get_or_init(|| {
+            std::arch::is_x86_feature_detected!("avx2")
+                && std::arch::is_x86_feature_detected!("bmi1")
+                && std::arch::is_x86_feature_detected!("bmi2")
+                && std::arch::is_x86_feature_detected!("popcnt")
+        })
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    #[inline(always)]
+    #[target_feature(enable = "avx2")]
+    unsafe fn min_ops_run_avx2(ops_run: &[i64; 64], n: usize, default: i64) -> i64 {
+        use std::arch::x86_64::*;
+        let ptr = ops_run.as_ptr();
+        let mut vmin = _mm256_set1_epi64x(i64::MAX);
+        let mut i = 0usize;
+        while i < n {
+            let v = _mm256_loadu_si256(ptr.add(i) as *const __m256i);
+            let gt = _mm256_cmpgt_epi64(vmin, v);
+            vmin = _mm256_blendv_epi8(vmin, v, gt);
+            i += 4;
+        }
+        let lo = _mm256_castsi256_si128(vmin);
+        let hi = _mm256_extracti128_si256::<1>(vmin);
+        let gt1 = _mm_cmpgt_epi64(lo, hi);
+        let m2 = _mm_blendv_epi8(lo, hi, gt1);
+        let a = _mm_cvtsi128_si64(m2);
+        let b = _mm_extract_epi64::<1>(m2);
+        let m = if a < b { a } else { b };
+        if m < i64::MAX { m } else { default }
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    #[inline(always)]
+    #[target_feature(enable = "avx2")]
+    unsafe fn scan_in_win_and_min_avx2(ops_run: &[i64; 64], n: usize, num: i64) -> (u64, i64) {
+        use std::arch::x86_64::*;
+        let ptr = ops_run.as_ptr();
+        let vnum = _mm256_set1_epi64x(num);
+        let mut vmin = _mm256_set1_epi64x(i64::MAX);
+        let mut in_win = 0u64;
+        let mut i = 0usize;
+        while i < n {
+            let v = _mm256_loadu_si256(ptr.add(i) as *const __m256i);
+            let gt_num = _mm256_cmpgt_epi64(v, vnum);
+            let le_bits = (!(_mm256_movemask_pd(_mm256_castsi256_pd(gt_num)) as u32) & 0xf) as u64;
+            in_win |= le_bits << i;
+            let gt_min = _mm256_cmpgt_epi64(vmin, v);
+            vmin = _mm256_blendv_epi8(vmin, v, gt_min);
+            i += 4;
+        }
+        let lo = _mm256_castsi256_si128(vmin);
+        let hi = _mm256_extracti128_si256::<1>(vmin);
+        let gt1 = _mm_cmpgt_epi64(lo, hi);
+        let m2 = _mm_blendv_epi8(lo, hi, gt1);
+        let a = _mm_cvtsi128_si64(m2);
+        let b = _mm_extract_epi64::<1>(m2);
+        let m = if a < b { a } else { b };
+        (in_win, m)
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    #[inline(always)]
+    #[target_feature(enable = "avx2")]
+    unsafe fn le_mask_avx2(ops_run: &[i64; 64], n: usize, bound: i64) -> u64 {
+        use std::arch::x86_64::*;
+        let ptr = ops_run.as_ptr();
+        let vb = _mm256_set1_epi64x(bound);
+        let mut mask = 0u64;
+        let mut i = 0usize;
+        while i < n {
+            let v = _mm256_loadu_si256(ptr.add(i) as *const __m256i);
+            let gt = _mm256_cmpgt_epi64(v, vb);
+            let le_bits = (!(_mm256_movemask_pd(_mm256_castsi256_pd(gt)) as u32) & 0xf) as u64;
+            mask |= le_bits << i;
+            i += 4;
+        }
+        mask
+    }
+
+    #[inline(always)]
     fn masked_min_i64(ops: &[i64], mut mask: u64, default: i64) -> i64 {
         if mask == 0 {
             return default;
+        }
+        if mask.is_power_of_two() {
+            return unsafe { *ops.get_unchecked(mask.trailing_zeros() as usize) };
         }
         let mut m = i64::MAX;
         while mask != 0 {
@@ -30546,6 +30712,73 @@ mod fast_exec {
             }
         }
         if m < i64::MAX { m } else { default }
+    }
+
+    #[inline(always)]
+    unsafe fn min_ops_fast<const AVX2: bool>(
+        ops: &[i64; 64],
+        ops_run: &[i64; 64],
+        running: u64,
+        in_win: u64,
+        n: usize,
+        default: i64,
+    ) -> i64 {
+        let rw = running & in_win;
+        let msk = if rw != 0 { rw } else { running };
+        if msk == 0 {
+            return default;
+        }
+        if msk.is_power_of_two() {
+            return *ops.get_unchecked(msk.trailing_zeros() as usize);
+        }
+        #[cfg(target_arch = "x86_64")]
+        if AVX2 && n > 4 && msk.count_ones() > 4 {
+            return min_ops_run_avx2(ops_run, n, default);
+        }
+        masked_min_i64(ops, msk, default)
+    }
+
+    #[inline(always)]
+    unsafe fn scan_in_win_and_min_fast<const AVX2: bool>(
+        ops_run: &[i64; 64],
+        running: u64,
+        n: usize,
+        num: i64,
+    ) -> (u64, i64) {
+        #[cfg(target_arch = "x86_64")]
+        if AVX2 && n > 4 && running.count_ones() > 4 {
+            let (raw_win, m) = scan_in_win_and_min_avx2(ops_run, n, num);
+            return (raw_win & running, m);
+        }
+        let mut in_win = 0u64;
+        let mut min_op = i64::MAX;
+        let mut pm = running;
+        while pm != 0 {
+            let i = pm.trailing_zeros() as usize;
+            pm &= pm - 1;
+            let oi = *ops_run.get_unchecked(i);
+            if oi <= num {
+                in_win |= 1u64 << i;
+            }
+            if oi < min_op {
+                min_op = oi;
+            }
+        }
+        (in_win, min_op)
+    }
+
+    #[inline(always)]
+    unsafe fn le_mask_fast<const AVX2: bool>(
+        ops_run: &[i64; 64],
+        cand_mask: u64,
+        n: usize,
+        bound: i64,
+    ) -> u64 {
+        #[cfg(target_arch = "x86_64")]
+        if AVX2 && n > 4 && cand_mask.count_ones() > 4 {
+            return le_mask_avx2(ops_run, n, bound) & cand_mask;
+        }
+        cand_mask
     }
 
     pub struct FastExec {
@@ -30707,7 +30940,7 @@ mod fast_exec {
                 return;
             }
             let sleep_ok = self.drones.len() <= 64
-                && (sim.items[item_id("power")] != 0.0 || sim.num_unlocked("sunflowers") == 0);
+                && (sim.items[ITEM_POWER] != 0.0 || sim.unlock_fast[UNLOCK_SUNFLOWERS] == 0);
             if !sleep_ok || self.cell_sleepers_has_clock || sim.op_duration != self.sleepers_od {
                 self.clear_sleepers();
                 return;
@@ -30724,7 +30957,7 @@ mod fast_exec {
                             let lead = d.cell_prev.reads[pn - 1].op - first_op;
                             let tgt = num + 1 - lead;
                             if p > 0 && d.op < tgt {
-                                let skip = p * ((tgt - d.op + p - 1) / p);
+                                let skip = ceil_div_mul(tgt - d.op, p);
                                 d.op += skip;
                                 for r in d.cell_prev.reads[..pn].iter_mut() {
                                     r.op += skip;
@@ -30777,7 +31010,7 @@ mod fast_exec {
                         if d.op <= num {
                             let tgt = num + 1;
                             if d.op < tgt {
-                                let skip = p * ((tgt - d.op + p - 1) / p);
+                                let skip = ceil_div_mul(tgt - d.op, p);
                                 d.op += skip;
                                 if let Some((at, _)) = d.spin_read.as_mut() {
                                     *at = d.op - p;
@@ -30809,6 +31042,14 @@ mod fast_exec {
             EC::Pumpkin => val_num(b.mysterious_number),
             EC::Treasure => new_tuple2(val_num(b.x as f64), val_num(b.y as f64)),
             EC::Hedge => {
+                let (ver, stx, sty) = sim.single_treasure.get();
+                let (lx, ly, n) = (b.low_left_corner.0, b.low_left_corner.1, b.maze_size);
+                if ver == sim.grid_version && stx >= 0 {
+                    if stx >= lx && stx < lx + n && sty >= ly && sty < ly + n {
+                        return new_tuple2(val_num(stx as f64), val_num(sty as f64));
+                    }
+                    return VAL_NONE;
+                }
                 {
                     let mut tc = sim.treasure_cells.borrow_mut();
                     if tc.0 != sim.grid_version {
@@ -30820,14 +31061,18 @@ mod fast_exec {
                         }
                         tc.1.sort_unstable();
                         tc.0 = sim.grid_version;
+                        if tc.1.len() == 1 {
+                            sim.single_treasure.set((sim.grid_version, tc.1[0].0, tc.1[0].1));
+                        } else {
+                            sim.single_treasure.set((sim.grid_version, -1, -1));
+                        }
                     }
-                }
-                let (lx, ly, n) = (b.low_left_corner.0, b.low_left_corner.1, b.maze_size);
-                for &(i, j) in sim.treasure_cells.borrow().1.iter() {
-                    if i >= lx && i < lx + n && j >= ly && j < ly + n {
-                        if let Some(t) = sim.entity_or_null(i, j) {
-                            if !same(t, e) && sim.ent(t).class == EC::Treasure {
-                                return new_tuple2(val_num(i as f64), val_num(j as f64));
+                    for &(i, j) in tc.1.iter() {
+                        if i >= lx && i < lx + n && j >= ly && j < ly + n {
+                            if let Some(t) = sim.entity_or_null(i, j) {
+                                if !same(t, e) && sim.ent(t).class == EC::Treasure {
+                                    return new_tuple2(val_num(i as f64), val_num(j as f64));
+                                }
                             }
                         }
                     }
@@ -30871,7 +31116,6 @@ mod fast_exec {
 
     #[inline(always)]
     fn read_now64(sim: &Sim, drone_id: usize, kind: u8, arg: u8) -> u64 {
-        let dir = if arg == 255 { None } else { Some(arg) };
         match kind {
             0 => {
                 let (x, y) = sim.dpos(drone_id);
@@ -30879,13 +31123,13 @@ mod fast_exec {
                 val_bool((unsafe { sim.cells.get_unchecked(ci) }.ent_flags & CELL_HARVESTABLE) != 0)
             }
             1 => {
-                let (x, y) = sim.target_pos(drone_id, dir);
+                let (x, y) = if arg == 255 { sim.dpos(drone_id) } else { sim.target_pos(drone_id, Some(arg)) };
                 let ci = (x + sim.wx * y) as usize;
                 let idx = unsafe { sim.cells.get_unchecked(ci) }.ent_so_idx;
                 if idx != 0 { val_const_id(NS_ENTITIES, (idx - 1) as u16) } else { VAL_NONE }
             }
             2 => {
-                let (x, y) = sim.target_pos(drone_id, dir);
+                let (x, y) = if arg == 255 { sim.dpos(drone_id) } else { sim.target_pos(drone_id, Some(arg)) };
                 let ci = (x + sim.wx * y) as usize;
                 val_const_id(NS_GROUNDS, unsafe { sim.cells.get_unchecked(ci) }.ground as u16)
             }
@@ -30893,10 +31137,22 @@ mod fast_exec {
             4 => val_num(sim.dpos(drone_id).1 as f64),
             5 => val_num(sim.wy as f64),
             6 => {
-                let (x, y) = sim.target_pos(drone_id, dir);
-                match sim.entity_at(x, y) {
-                    Some(e) => entity_measure64(sim, e),
-                    None => VAL_NONE,
+                let (x, y) = if arg == 255 { sim.dpos(drone_id) } else { sim.target_pos(drone_id, Some(arg)) };
+                let c = unsafe { sim.cells.get_unchecked((x + sim.wx * y) as usize) };
+                match c.ent_so_idx {
+                    0 | 3 | 5 | 6 | 9 | 15 => VAL_NONE,
+                    4 => if c.cactus_number >= 0 {
+                        val_num(c.cactus_number as f64)
+                    } else if let Some(e) = c.entity {
+                        val_num(sim.ent(e).number as f64)
+                    } else {
+                        VAL_NONE
+                    },
+                    14 => new_tuple2(val_num(x as f64), val_num(y as f64)),
+                    _ => match c.entity {
+                        Some(e) => entity_measure64(sim, e),
+                        None => VAL_NONE,
+                    },
                 }
             }
             7 => val_bool(sim.drone_can_move(drone_id, arg)),
@@ -37000,8 +37256,10 @@ mod fast_exec {
             ctx.fi = fi;
             ctx.fp = fp;
             ctx.fid = fid;
-            ctx.peer_min = peer_min;
-            ctx.g_cur = g_cur;
+            if can_inline {
+                ctx.peer_min = peer_min;
+                ctx.g_cur = g_cur;
+            }
             ctx.active_count = active_count;
             let tramp = jm.trampoline();
             tramp(ctx as *mut JitCtx, entry);
@@ -38808,12 +39066,7 @@ mod fast_exec {
             let running = fe.m_present & !fe.m_await;
             let special = running & fe.m_special & !fe.m_lonly & !fe.m_anchor;
             if (special & !fe.m_sleep) == 0 {
-                let rw = running & fe.m_in_win;
-                return Some(if rw != 0 {
-                    masked_min_i64(&fe.ops, rw, num)
-                } else {
-                    min_ops_run(&fe.ops_run, n, num)
-                });
+                return Some(min_ops_run(&fe.ops_run, n, num));
             }
             let non_special_unanchored = (running & !fe.m_anchor & !special) & fe.m_in_win;
             if non_special_unanchored != 0 {
@@ -38843,7 +39096,7 @@ mod fast_exec {
             }
             special_mask = 0;
         }
-        let sleep_ok = persist && (sim.items[item_id("power")] != 0.0 || sim.num_unlocked("sunflowers") == 0);
+        let sleep_ok = persist && (sim.items[ITEM_POWER] != 0.0 || sim.unlock_fast[UNLOCK_SUNFLOWERS] == 0);
         let mut waiting = std::mem::take(&mut fe.waiting_scratch);
         waiting.clear();
         let mut sm = special_mask;
@@ -38908,9 +39161,9 @@ mod fast_exec {
                     let clock_ok = !has_clock || (sleep_ok && {
                         let tgt = num + 1 - lead;
                         c < tgt && {
-                            let anchor = c + p * ((tgt - c + p - 1) / p);
+                            let anchor = c + ceil_div_mul(tgt - c, p);
                             prev.reads[..prev.n as usize].iter().filter(|r| r.kind == 9).all(|r| {
-                                let t = dur_seconds(sim.current_time + dur_mul(sim.op_duration, (anchor - p + (r.op - first.op) - base) as f64));
+                                let t = dur_seconds(sim.current_time + dur_mul_i64(sim.op_duration, anchor - p + (r.op - first.op) - base));
                                 let sign = (r.val[0] >> 16) as i8;
                                 clock_outcome_adj(r.arg, sign, t, r.adj, f64::from_bits(r.val[2])) == (((r.val[0] >> 8) & 1) != 0)
                             })
@@ -38922,8 +39175,8 @@ mod fast_exec {
                         let r = prev.reads[..prev.n as usize].iter().find(|r| r.kind == 13).unwrap();
                         let off = r.op - first.op;
                         let tgt = num + 1 - lead;
-                        let anchor = c + p * ((tgt - c + p - 1) / p);
-                        let t_last = dur_seconds(sim.current_time + dur_mul(sim.op_duration, (anchor - p + off - base) as f64));
+                        let anchor = c + ceil_div_mul(tgt - c, p);
+                        let t_last = dur_seconds(sim.current_time + dur_mul_i64(sim.op_duration, anchor - p + off - base));
                         let (pfid, plid) = d.pass_loop;
                         let cl = fe.prog.funcs[pfid as usize].clock_loops.iter().find(|x| x.loop_id == plid);
                         let fp = d.frames.last().unwrap().fp;
@@ -38950,7 +39203,7 @@ mod fast_exec {
                             let tgt = num + 1 - lead;
                             if c < tgt {
                                 fe.cell_sleepers.retain(|e| e.0 != si);
-                                let anchor = c + p * ((tgt - c + p - 1) / p);
+                                let anchor = c + ceil_div_mul(tgt - c, p);
                                 let dm = fe.drones[si].as_mut().unwrap();
                                 dm.cell_anchor = anchor;
                                 dm.clock_od = sim.op_duration;
@@ -39003,10 +39256,10 @@ mod fast_exec {
                     continue;
                 }
             };
-            let reads = |ops: i64| dur_seconds(sim.current_time + dur_mul(sim.op_duration, (ops - base) as f64));
+            let reads = |ops: i64| dur_seconds(sim.current_time + dur_mul_i64(sim.op_duration, ops - base));
             let c = d.op;
             let p = d.wait_period;
-            let origin = sim.current_time - dur_mul(sim.op_duration, base as f64);
+            let origin = sim.current_time - dur_mul_i64(sim.op_duration, base);
             let key = (deadline.to_bits(), origin, sim.op_duration);
             let wc = d.wait_cache;
             if (wc.0, wc.1, wc.2) == key && wc.4 == p && c <= wc.3 && (wc.3 - c) % p == 0 {
@@ -39038,25 +39291,33 @@ mod fast_exec {
                 1 => num + 1 - lead,
                 _ => if own > num { own } else { own.min(num - 1) },
             };
-            let mut changed = false;
-            {
-                let d = fe.drones[si].as_mut().unwrap();
-                if d.op < tgt {
-                    let skip = p * ((tgt - d.op + p - 1) / p);
-                    d.op += skip;
-                    let pn = d.cell_prev.n as usize;
-                    for r in d.cell_prev.reads[..pn].iter_mut() {
-                        r.op += skip;
-                    }
-                    let c = d.op;
-                    if let Some((at, _)) = d.spin_read.as_mut() {
-                        *at = c - p;
-                    }
-                    changed = true;
+            let d = fe.drones[si].as_mut().unwrap();
+            if d.op < tgt {
+                let skip = ceil_div_mul(tgt - d.op, p);
+                d.op += skip;
+                let pn = d.cell_prev.n as usize;
+                for r in d.cell_prev.reads[..pn].iter_mut() {
+                    r.op += skip;
                 }
-            }
-            if changed {
-                fe.sync_bits(si);
+                let c = d.op;
+                if let Some((at, _)) = d.spin_read.as_mut() {
+                    *at = c - p;
+                }
+                if si < 64 {
+                    let bit = 1u64 << si;
+                    let nb = !bit;
+                    unsafe {
+                        *fe.ops.get_unchecked_mut(si) = c;
+                        *fe.ops_run.get_unchecked_mut(si) = c;
+                    }
+                    if c > num { fe.m_in_win &= nb; } else { fe.m_in_win |= bit; }
+                    if c != d.last { fe.m_dirty |= bit; } else { fe.m_dirty &= nb; }
+                    if c == d.cell_anchor {
+                        d.anchor_flag = true;
+                        fe.m_anchor |= bit;
+                        fe.m_special |= bit;
+                    }
+                }
             }
         }
         fe.waiting_scratch = waiting;
@@ -39756,7 +40017,56 @@ mod fast_exec {
     // ---- Single-Chunk Executor + Persistent Full-Run Fast Loop ------------------------------
     /// Runs one <= 199-op chunk on `fe` (keeping persistent sleepers alive when valid).
     /// Returns `true` if all drones terminated (`stop_program_execution` needed).
+    #[inline(always)]
     fn execute_one_chunk(
+        sim: &mut Sim,
+        fe: &mut FastExec,
+        prog: &FProgram,
+        #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+        jm: Option<&jit::JitModule>,
+        const_strs: &[u64],
+        target_run_time: i64,
+    ) -> bool {
+        #[cfg(target_arch = "x86_64")]
+        if fe_has_avx2_bmi() {
+            return unsafe {
+                execute_one_chunk_avx2(
+                    sim, fe, prog,
+                    #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+                    jm,
+                    const_strs, target_run_time,
+                )
+            };
+        }
+        execute_one_chunk_impl::<false>(
+            sim, fe, prog,
+            #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+            jm,
+            const_strs, target_run_time,
+        )
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    #[target_feature(enable = "avx2,bmi1,bmi2,popcnt")]
+    unsafe fn execute_one_chunk_avx2(
+        sim: &mut Sim,
+        fe: &mut FastExec,
+        prog: &FProgram,
+        #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+        jm: Option<&jit::JitModule>,
+        const_strs: &[u64],
+        target_run_time: i64,
+    ) -> bool {
+        execute_one_chunk_impl::<true>(
+            sim, fe, prog,
+            #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+            jm,
+            const_strs, target_run_time,
+        )
+    }
+
+    #[inline(always)]
+    fn execute_one_chunk_impl<const AVX2: bool>(
         sim: &mut Sim,
         fe: &mut FastExec,
         prog: &FProgram,
@@ -39939,20 +40249,8 @@ mod fast_exec {
         if !chunk_done {
             if fe.drones.len() <= 64 {
                 let running = fe.m_present & !fe.m_await;
-                let mut in_win = 0u64;
-                let mut min_op = i64::MAX;
-                let mut pm = running;
-                while pm != 0 {
-                    let i = pm.trailing_zeros() as usize;
-                    pm &= pm - 1;
-                    let oi = unsafe { *fe.ops_run.get_unchecked(i) };
-                    if oi <= num {
-                        in_win |= 1u64 << i;
-                    }
-                    if oi < min_op {
-                        min_op = oi;
-                    }
-                }
+                let n = fe.drones.len();
+                let (in_win, min_op) = unsafe { scan_in_win_and_min_fast::<AVX2>(&fe.ops_run, running, n, num) };
                 fe.m_in_win = in_win;
                 // Ultra-fast skip when every active drone is mid-action or anchored beyond `num`!
                 if in_win == 0 && !sim.paused {
@@ -39993,13 +40291,16 @@ mod fast_exec {
                 }
             }
 
+            let mut known_g: Option<i64> = None;
             loop {
                 let mut global_op_count = fe.global_op_count;
                 let n = fe.drones.len();
+                let mut any_ran = false;
                 if fe.active_count == 1 && n <= 64 {
                     let di = fe.m_present.trailing_zeros() as usize;
                     let bit = 1u64 << di;
                     if (fe.m_in_win & !fe.m_se & bit) != 0 {
+                        any_ran = true;
                         fe.jit_ctx.has_sleepers = (!fe.cell_sleepers.is_empty() as u8) | ((!fe.sleepers.is_empty() as u8) << 1);
                         let d = unsafe { &mut *fe.drone_ptrs[di] };
                         resume_drone_fast(
@@ -40027,6 +40328,7 @@ mod fast_exec {
                     let running = fe.m_present & !fe.m_await;
                     let runnable_mask = running & !fe.m_se & fe.m_in_win;
                     if runnable_mask != 0 {
+                        any_ran = true;
                         let active = fe.active_count;
                         fe.jit_ctx.has_sleepers = (!fe.cell_sleepers.is_empty() as u8) | ((!fe.sleepers.is_empty() as u8) << 1);
                         if runnable_mask.is_power_of_two() {
@@ -40101,6 +40403,7 @@ mod fast_exec {
                         }
                     }
                 } else {
+                    any_ran = true;
                     let mut runnable_count = 0usize;
                     let mut only_di = 0usize;
                     let mut peer_min = num + 1;
@@ -40152,21 +40455,22 @@ mod fast_exec {
                     }
                 }
 
-                // Inline zero-cost guard: skip calling skip_busy_waits_fast whenever no drone is skippable!
+                // Inline zero-cost guard + hybrid scalar/AVX2 min_ops_fast (reusing known_g when runnable_mask == 0!)
                 let g = if fe.drones.len() <= 64 {
                     let running = fe.m_present & !fe.m_await;
                     let special = running & fe.m_special & !fe.m_lonly & !fe.m_anchor;
                     if !sim.paused && (special & !fe.m_sleep) != 0 {
                         match skip_busy_waits_fast(sim, fe, num, global_op_count) {
                             Some(g) => g,
-                            None => {
-                                let rw = running & fe.m_in_win;
-                                masked_min_i64(&fe.ops, if rw != 0 { rw } else { running }, num)
-                            }
+                            None => unsafe { min_ops_fast::<AVX2>(&fe.ops, &fe.ops_run, running, fe.m_in_win, fe.drones.len(), num) },
+                        }
+                    } else if !any_ran {
+                        match known_g {
+                            Some(kg) => kg,
+                            None => unsafe { min_ops_fast::<AVX2>(&fe.ops, &fe.ops_run, running, fe.m_in_win, fe.drones.len(), num) },
                         }
                     } else {
-                        let rw = running & fe.m_in_win;
-                        masked_min_i64(&fe.ops, if rw != 0 { rw } else { running }, num)
+                        unsafe { min_ops_fast::<AVX2>(&fe.ops, &fe.ops_run, running, fe.m_in_win, fe.drones.len(), num) }
                     }
                 } else {
                     match skip_busy_waits_fast(sim, fe, num, global_op_count) {
@@ -40211,7 +40515,12 @@ mod fast_exec {
 
                         if fe.global_op_count <= num {
                             let cur_g = fe.global_op_count;
-                            let mut di_mask = fe.m_present & !fe.m_await & fe.m_se & fe.m_in_win;
+                            let cand = fe.m_present & !fe.m_await & fe.m_se & fe.m_in_win;
+                            let mut di_mask = if cand != 0 {
+                                unsafe { le_mask_fast::<AVX2>(&fe.ops_run, cand, fe.drones.len(), cur_g) }
+                            } else {
+                                0
+                            };
                             while di_mask != 0 && fe.global_op_count <= num {
                                 let di = di_mask.trailing_zeros() as usize;
                                 di_mask &= di_mask - 1;
@@ -40385,9 +40694,11 @@ mod fast_exec {
 
                 let g_after = if fe.drones.len() <= 64 {
                     let running = fe.m_present & !fe.m_await;
-                    let rw = running & fe.m_in_win;
-                    masked_min_i64(&fe.ops, if rw != 0 { rw } else { running }, num)
+                    let ga = unsafe { min_ops_fast::<AVX2>(&fe.ops, &fe.ops_run, running, fe.m_in_win, fe.drones.len(), num) };
+                    known_g = Some(ga);
+                    ga
                 } else {
+                    known_g = None;
                     let mut m = i64::MAX;
                     for d in fe.drones.iter().flatten() {
                         if d.awaited_drone_id < 0 && d.op < m {
@@ -40572,31 +40883,32 @@ mod fast_exec {
                         sim.run_timer(timer);
                         // Selective sleeper invalidation based on exact timer effect!
                         if !fe.cell_sleepers.is_empty() || !fe.sleepers.is_empty() {
-                            match timer.func {
-                                TimerFn::WaterDecay => {
+                            match timer.tag() {
+                                Timer::TAG_WATER_DECAY => {
                                     if fe.cell_sleepers_has_water {
                                         fe.clear_sleepers();
                                     }
                                 }
-                                TimerFn::UsePower => {
+                                Timer::TAG_USE_POWER => {
                                     if sim.op_duration != old_od
-                                        || sim.items[item_id("power")] == 0.0
+                                        || sim.items[ITEM_POWER] == 0.0
                                         || fe.cell_sleepers_has_items
                                         || !fe.sleepers.is_empty()
                                     {
                                         fe.clear_sleepers();
                                     }
                                 }
-                                TimerFn::ReceiveWater | TimerFn::ReceiveFertilizer => {
+                                Timer::TAG_RECV_WATER | Timer::TAG_RECV_FERT => {
                                     if fe.cell_sleepers_has_items || !fe.sleepers.is_empty() {
                                         fe.clear_sleepers();
                                     }
                                 }
-                                TimerFn::Grow(_, _) | TimerFn::CompleteRepositioning(_) => {
+                                Timer::TAG_GROW | Timer::TAG_COMPLETE_REPOS => {
                                     if !fe.cell_sleepers.is_empty() {
                                         fe.clear_sleepers();
                                     }
                                 }
+                                _ => {}
                             }
                         }
                         if sim.error.is_some()
