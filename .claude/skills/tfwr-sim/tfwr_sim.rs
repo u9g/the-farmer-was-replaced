@@ -25129,12 +25129,11 @@ mod fast_exec {
             v
         }
         pub fn from_vec_owned(src: Vec<u64>) -> FVec {
-            let mut v = FVec::with_capacity(src.len());
-            if !src.is_empty() {
-                unsafe { ptr::copy_nonoverlapping(src.as_ptr(), v.ptr, src.len()); }
-                v.len = src.len();
+            if src.capacity() == 0 {
+                return FVec::new();
             }
-            v
+            let mut v = std::mem::ManuallyDrop::new(src);
+            FVec { ptr: v.as_mut_ptr(), len: v.len(), cap: v.capacity() }
         }
         #[inline(always)]
         pub fn as_slice(&self) -> &[u64] {
@@ -25192,16 +25191,45 @@ mod fast_exec {
                 v
             }
         }
-        pub fn extend_slice_inc(&mut self, s: &[u64]) {
+        pub fn extend_slice_inc(&mut self, s: &[u64]) -> bool {
             let need = self.len + s.len();
             if need > self.cap {
                 self.grow(need);
             }
+            let mut has_heap = false;
             for &x in s {
-                val_inc(x);
+                if x >= HEAP_BASE {
+                    has_heap = true;
+                    val_inc(x);
+                }
                 unsafe { *self.ptr.add(self.len) = x; }
                 self.len += 1;
             }
+            has_heap
+        }
+        #[inline(always)]
+        pub fn copy_slice_imm(&mut self, s: &[u64]) {
+            let n = s.len();
+            if n == 0 {
+                return;
+            }
+            let need = self.len + n;
+            if need > self.cap {
+                self.grow(need);
+            }
+            unsafe { ptr::copy_nonoverlapping(s.as_ptr(), self.ptr.add(self.len), n); }
+            self.len = need;
+        }
+        #[inline(always)]
+        pub fn clone_imm(&self) -> FVec {
+            let n = self.len;
+            if n == 0 {
+                return FVec::new();
+            }
+            let mut v = FVec::with_capacity(n);
+            unsafe { ptr::copy_nonoverlapping(self.ptr, v.ptr, n); }
+            v.len = n;
+            v
         }
     }
     impl Clone for FVec {
@@ -25220,11 +25248,13 @@ mod fast_exec {
         }
     }
 
-    // ---- FList (#[repr(C)] with owner/gen at offset 8, data at 16, cow at 40) ---------------
+    pub const LIST_HAS_HEAP: u32 = 1;
+
+    // ---- FList (#[repr(C)] with flags at +4, owner/gen at +8, data at +16, cow at +40) ------
     #[repr(C)]
     pub struct FList {
         pub rc: u32,                // +0
-        pub _pad: u32,              // +4
+        pub flags: u32,             // +4 (bit 0 = LIST_HAS_HEAP: conservative sticky bit)
         pub owner: u32,             // +8
         pub gen: u32,               // +12
         pub data: FVec,             // +16 (ptr: +16, len: +24, cap: +32)
@@ -25233,9 +25263,17 @@ mod fast_exec {
     impl FList {
         #[inline(always)]
         pub fn new_val(ctx: &FCowCtx, data: FVec) -> u64 {
+            let flags = if data.len == 0 {
+                0
+            } else if data.as_slice().iter().any(|&e| e >= HEAP_BASE) {
+                LIST_HAS_HEAP
+            } else {
+                0
+            };
             if let Some(p) = tls_pop_list() {
                 unsafe {
                     (*p).rc = 1;
+                    (*p).flags = flags;
                     (*p).owner = ctx.uid;
                     (*p).gen = ctx.fork_gen;
                     (*p).cow = ptr::null_mut();
@@ -25250,7 +25288,7 @@ mod fast_exec {
             }
             let b = Box::new(FList {
                 rc: 1,
-                _pad: 0,
+                flags,
                 owner: ctx.uid,
                 gen: ctx.fork_gen,
                 data,
@@ -25259,20 +25297,49 @@ mod fast_exec {
             TAG_LIST | (Box::into_raw(b) as u64)
         }
         #[inline(always)]
-        pub fn new_from_slice_inc(ctx: &FCowCtx, sl: &[u64]) -> u64 {
+        pub fn new_with_cap(ctx: &FCowCtx, cap: usize) -> *mut FList {
             if let Some(p) = tls_pop_list() {
                 unsafe {
                     (*p).rc = 1;
+                    (*p).flags = 0;
                     (*p).owner = ctx.uid;
                     (*p).gen = ctx.fork_gen;
                     (*p).cow = ptr::null_mut();
-                    if !sl.is_empty() {
-                        (*p).data.extend_slice_inc(sl);
+                    if cap > (*p).data.cap {
+                        (*p).data.grow(cap);
                     }
-                    return TAG_LIST | (p as u64);
+                    return p;
                 }
             }
-            FList::new_val(ctx, FVec::from_slice_inc(sl))
+            Box::into_raw(Box::new(FList {
+                rc: 1,
+                flags: 0,
+                owner: ctx.uid,
+                gen: ctx.fork_gen,
+                data: FVec::with_capacity(cap),
+                cow: ptr::null_mut(),
+            }))
+        }
+        #[inline(always)]
+        pub fn new_from_slice_imm(ctx: &FCowCtx, sl: &[u64]) -> u64 {
+            let p = FList::new_with_cap(ctx, sl.len());
+            unsafe {
+                (*p).data.copy_slice_imm(sl);
+                TAG_LIST | (p as u64)
+            }
+        }
+        #[inline(always)]
+        pub fn new_from_slice_inc(ctx: &FCowCtx, sl: &[u64]) -> u64 {
+            let p = FList::new_with_cap(ctx, sl.len());
+            unsafe {
+                if !sl.is_empty() {
+                    let has_heap = (*p).data.extend_slice_inc(sl);
+                    if has_heap {
+                        (*p).flags = LIST_HAS_HEAP;
+                    }
+                }
+                TAG_LIST | (p as u64)
+            }
         }
         #[inline(always)]
         pub fn read(&self, ctx: &FCowCtx) -> &FVec {
@@ -25304,22 +25371,26 @@ mod fast_exec {
                 self.cow = Box::into_raw(Box::new(FCowHist::new()));
             }
             let h = unsafe { &mut *self.cow };
+            let imm = (self.flags & LIST_HAS_HEAP) == 0;
             if self.owner == uid {
-                h.snaps.push((uid, gen, self.data.clone()));
+                let snap = if imm { self.data.clone_imm() } else { self.data.clone() };
+                h.snaps.push((uid, gen, snap));
                 self.gen = gen;
                 return &mut self.data;
             }
             if let Some(pos) = h.views.iter().position(|v| v.0 == uid) {
                 if h.views[pos].1 < gen {
-                    let snap = h.views[pos].2.clone();
+                    let snap = if imm { h.views[pos].2.clone_imm() } else { h.views[pos].2.clone() };
                     h.snaps.push((uid, gen, snap));
                     h.views[pos].1 = gen;
                 }
                 return &mut h.views[pos].2;
             }
-            let init = h.resolve(ctx, self.owner, &self.data).clone();
+            let src_ref = h.resolve(ctx, self.owner, &self.data);
+            let init = if imm { src_ref.clone_imm() } else { src_ref.clone() };
             if gen > 0 {
-                h.snaps.push((uid, gen, init.clone()));
+                let snap = if imm { init.clone_imm() } else { init.clone() };
+                h.snaps.push((uid, gen, snap));
             }
             h.views.push((uid, gen, init));
             let last = h.views.len() - 1;
@@ -25327,16 +25398,19 @@ mod fast_exec {
         }
     }
 
-    // ---- FTuple (single allocation: [rc: u32, len: u32, elems: [u64; len]]) ------------------
+    // ---- FTuple (single allocation: [rc: u32, len|has_heap: u32, elems: [u64; len]]) --------
+    pub const TUP_LEN_MASK: u32 = 0x7fff_ffff;
+    pub const TUP_HAS_HEAP: u32 = 0x8000_0000;
+
     #[repr(C)]
     pub struct FTuple {
         pub rc: u32,  // +0
-        pub len: u32, // +4
+        pub len: u32, // +4 (low 31 bits = len, bit 31 = TUP_HAS_HEAP)
     }
     #[inline(always)]
     pub fn tuple_elems(p: *const FTuple) -> &'static [u64] {
         unsafe {
-            let len = (*p).len as usize;
+            let len = ((*p).len & TUP_LEN_MASK) as usize;
             if len == 0 {
                 &[]
             } else {
@@ -25345,29 +25419,29 @@ mod fast_exec {
         }
     }
     struct TlsPools {
-        tup2: [*mut u8; 128],
+        tup2: [*mut u8; 1024],
         n_tup2: usize,
-        tup3: [*mut u8; 64],
+        tup3: [*mut u8; 256],
         n_tup3: usize,
-        tup4: [*mut u8; 32],
+        tup4: [*mut u8; 128],
         n_tup4: usize,
-        lists: [*mut FList; 128],
+        lists: [*mut FList; 256],
         n_lists: usize,
-        maps: [*mut FMap; 128],
+        maps: [*mut FMap; 256],
         n_maps: usize,
     }
     impl TlsPools {
         const fn new() -> Self {
             TlsPools {
-                tup2: [ptr::null_mut(); 128],
+                tup2: [ptr::null_mut(); 1024],
                 n_tup2: 0,
-                tup3: [ptr::null_mut(); 64],
+                tup3: [ptr::null_mut(); 256],
                 n_tup3: 0,
-                tup4: [ptr::null_mut(); 32],
+                tup4: [ptr::null_mut(); 128],
                 n_tup4: 0,
-                lists: [ptr::null_mut(); 128],
+                lists: [ptr::null_mut(); 256],
                 n_lists: 0,
-                maps: [ptr::null_mut(); 128],
+                maps: [ptr::null_mut(); 256],
                 n_maps: 0,
             }
         }
@@ -25403,7 +25477,7 @@ mod fast_exec {
     fn tls_push_list(ptr_l: *mut FList) -> bool {
         POOLS.with(|p| unsafe {
             let pool = &mut *p.get();
-            if pool.n_lists < 128 {
+            if pool.n_lists < 256 {
                 *pool.lists.get_unchecked_mut(pool.n_lists) = ptr_l;
                 pool.n_lists += 1;
                 true
@@ -25428,7 +25502,7 @@ mod fast_exec {
     fn tls_push_map(ptr_m: *mut FMap) -> bool {
         POOLS.with(|p| unsafe {
             let pool = &mut *p.get();
-            if pool.n_maps < 128 {
+            if pool.n_maps < 256 {
                 *pool.maps.get_unchecked_mut(pool.n_maps) = ptr_m;
                 pool.n_maps += 1;
                 true
@@ -25470,7 +25544,14 @@ mod fast_exec {
         unsafe {
             let t = raw as *mut FTuple;
             (*t).rc = 1;
-            (*t).len = len as u32;
+            let mut has_heap = 0u32;
+            for &e in elems {
+                if e >= HEAP_BASE {
+                    has_heap = TUP_HAS_HEAP;
+                    break;
+                }
+            }
+            (*t).len = (len as u32) | has_heap;
             if len > 0 {
                 ptr::copy_nonoverlapping(elems.as_ptr(), raw.add(8) as *mut u64, len);
             }
@@ -25497,7 +25578,8 @@ mod fast_exec {
         unsafe {
             let t = raw as *mut FTuple;
             (*t).rc = 1;
-            (*t).len = 2;
+            let has_heap = if a >= HEAP_BASE || b >= HEAP_BASE { TUP_HAS_HEAP } else { 0 };
+            (*t).len = 2 | has_heap;
             let p = raw.add(8) as *mut u64;
             *p = a;
             *p.add(1) = b;
@@ -26248,18 +26330,25 @@ mod fast_exec {
             match v & TAG_MASK {
                 TAG_LIST => {
                     let lp = p as *mut FList;
-                    if (*lp).cow.is_null() && (*lp).data.cap <= 64 {
+                    let has_heap = ((*lp).flags & LIST_HAS_HEAP) != 0;
+                    if (*lp).cow.is_null() && (*lp).data.cap <= 512 {
                         let len = (*lp).data.len;
-                        let ptr_e = (*lp).data.ptr;
                         (*lp).data.len = 0;
-                        for i in 0..len {
-                            val_dec(*ptr_e.add(i));
+                        (*lp).flags = 0;
+                        if has_heap {
+                            let ptr_e = (*lp).data.ptr;
+                            for i in 0..len {
+                                val_dec(*ptr_e.add(i));
+                            }
                         }
                         if tls_push_list(lp) {
                             return;
                         }
                     }
-                    let l = Box::from_raw(lp);
+                    let mut l = Box::from_raw(lp);
+                    if !has_heap {
+                        l.data.len = 0;
+                    }
                     if !l.cow.is_null() {
                         drop(Box::from_raw(l.cow));
                     }
@@ -26267,15 +26356,18 @@ mod fast_exec {
                 }
                 TAG_TUPLE => {
                     let t = p as *mut FTuple;
-                    let len = (*t).len as usize;
-                    let elems = p.add(8) as *const u64;
-                    for i in 0..len {
-                        val_dec(*elems.add(i));
+                    let len_raw = (*t).len;
+                    let len = (len_raw & TUP_LEN_MASK) as usize;
+                    if (len_raw & TUP_HAS_HEAP) != 0 {
+                        let elems = p.add(8) as *const u64;
+                        for i in 0..len {
+                            val_dec(*elems.add(i));
+                        }
                     }
                     let recycled = match len {
-                        2 => POOLS.with(|pool| { let pl = &mut *pool.get(); if pl.n_tup2 < 128 { *pl.tup2.get_unchecked_mut(pl.n_tup2) = p; pl.n_tup2 += 1; true } else { false } }),
-                        3 => POOLS.with(|pool| { let pl = &mut *pool.get(); if pl.n_tup3 < 64 { *pl.tup3.get_unchecked_mut(pl.n_tup3) = p; pl.n_tup3 += 1; true } else { false } }),
-                        4 => POOLS.with(|pool| { let pl = &mut *pool.get(); if pl.n_tup4 < 32 { *pl.tup4.get_unchecked_mut(pl.n_tup4) = p; pl.n_tup4 += 1; true } else { false } }),
+                        2 => POOLS.with(|pool| { let pl = &mut *pool.get(); if pl.n_tup2 < 1024 { *pl.tup2.get_unchecked_mut(pl.n_tup2) = p; pl.n_tup2 += 1; true } else { false } }),
+                        3 => POOLS.with(|pool| { let pl = &mut *pool.get(); if pl.n_tup3 < 256 { *pl.tup3.get_unchecked_mut(pl.n_tup3) = p; pl.n_tup3 += 1; true } else { false } }),
+                        4 => POOLS.with(|pool| { let pl = &mut *pool.get(); if pl.n_tup4 < 128 { *pl.tup4.get_unchecked_mut(pl.n_tup4) = p; pl.n_tup4 += 1; true } else { false } }),
                         _ => false,
                     };
                     if !recycled {
@@ -26415,7 +26507,7 @@ mod fast_exec {
     pub fn seq_len64(v: u64, ctx: &FCowCtx) -> usize {
         match v & TAG_MASK {
             TAG_LIST => as_list(v).read(ctx).len,
-            TAG_TUPLE => unsafe { (*((v & PTR_MASK) as *const FTuple)).len as usize },
+            TAG_TUPLE => unsafe { ((*((v & PTR_MASK) as *const FTuple)).len & TUP_LEN_MASK) as usize },
             TAG_STR => as_str(v).char_len as usize,
             TAG_RANGE => {
                 let r = as_range(v);
@@ -26503,7 +26595,14 @@ mod fast_exec {
     pub fn is_unhashable64(v: u64) -> bool {
         match v & TAG_MASK {
             TAG_LIST | TAG_DICT | TAG_SET => true,
-            TAG_TUPLE => tuple_elems((v & PTR_MASK) as *const FTuple).iter().any(|&e| is_unhashable64(e)),
+            TAG_TUPLE => {
+                let t = (v & PTR_MASK) as *const FTuple;
+                if (unsafe { (*t).len } & TUP_HAS_HEAP) == 0 {
+                    false
+                } else {
+                    tuple_elems(t).iter().any(|&e| is_unhashable64(e))
+                }
+            }
             _ => false,
         }
     }
@@ -26611,7 +26710,7 @@ mod fast_exec {
         }
         Ok(match v & TAG_MASK {
             TAG_LIST => as_list(v).read(ctx).len > 0,
-            TAG_TUPLE => unsafe { (*((v & PTR_MASK) as *const FTuple)).len > 0 },
+            TAG_TUPLE => unsafe { ((*((v & PTR_MASK) as *const FTuple)).len & TUP_LEN_MASK) > 0 },
             TAG_STR => as_str(v).char_len > 0,
             TAG_RANGE => {
                 let r = as_range(v);
@@ -27066,6 +27165,9 @@ mod fast_exec {
             TAG_STR | TAG_RANGE => true,
             TAG_TUPLE => {
                 let t = ptr as *const FTuple;
+                if (unsafe { (*t).len } & TUP_HAS_HEAP) == 0 {
+                    return true;
+                }
                 let child_excl = exclusive && unsafe { (*t).rc == 1 };
                 tuple_elems(t).iter().all(|&e| e < HEAP_BASE || can_detach64(e, dead_uid, dead_gen, child_excl, seen))
             }
@@ -27078,10 +27180,10 @@ mod fast_exec {
                 if !excl_here && (l.owner != dead_uid || l.gen != dead_gen) {
                     return false;
                 }
-                let sl = l.data.as_slice();
-                if sl.iter().all(|&e| e < HEAP_BASE) {
+                if (l.flags & LIST_HAS_HEAP) == 0 {
                     return true;
                 }
+                let sl = l.data.as_slice();
                 seen.push(ptr);
                 sl.iter().all(|&e| e < HEAP_BASE || can_detach64(e, dead_uid, dead_gen, excl_here, seen))
             }
@@ -27117,16 +27219,23 @@ mod fast_exec {
         }
         match v & TAG_MASK {
             TAG_TUPLE => {
+                let t = ptr as *const FTuple;
+                if (unsafe { (*t).len } & TUP_HAS_HEAP) == 0 {
+                    return;
+                }
                 seen.push(ptr);
-                for &e in tuple_elems(ptr as *const FTuple) {
+                for &e in tuple_elems(t) {
                     do_detach64(e, seen);
                 }
             }
             TAG_LIST => {
-                seen.push(ptr);
                 let l = as_list_mut(v);
                 l.owner = 0;
                 l.gen = 0;
+                if (l.flags & LIST_HAS_HEAP) == 0 {
+                    return;
+                }
+                seen.push(ptr);
                 for &e in l.data.as_slice() {
                     do_detach64(e, seen);
                 }
@@ -27169,8 +27278,17 @@ mod fast_exec {
         }
         let ptr = (v & PTR_MASK) as usize;
         if tag == TAG_TUPLE {
-            let sl = tuple_elems(ptr as *const FTuple);
-            if sl.iter().all(|&e| e < HEAP_BASE || (e & TAG_MASK) == TAG_STR) {
+            let t = ptr as *const FTuple;
+            if (unsafe { (*t).len } & TUP_HAS_HEAP) == 0 {
+                val_inc(v);
+                return v;
+            }
+            let sl = tuple_elems(t);
+            if sl.iter().all(|&e| {
+                e < HEAP_BASE
+                    || (e & TAG_MASK) == TAG_STR
+                    || ((e & TAG_MASK) == TAG_TUPLE && (unsafe { (*((e & PTR_MASK) as *const FTuple)).len } & TUP_HAS_HEAP) == 0)
+            }) {
                 val_inc(v);
                 return v;
             }
@@ -27186,16 +27304,18 @@ mod fast_exec {
                         lm.owner = 0;
                         lm.gen = 0;
                         val_inc(v);
-                        let len = lm.data.len;
-                        for i in 0..len {
-                            let e = unsafe { *lm.data.ptr.add(i) };
-                            if e >= HEAP_BASE {
-                                let ne = deep_copy64(prog, e, src_ctx, dst_ctx, memo, true);
-                                if ne != e {
-                                    unsafe { *lm.data.ptr.add(i) = ne; }
-                                    val_dec(e);
-                                } else {
-                                    val_dec(ne);
+                        if (lm.flags & LIST_HAS_HEAP) != 0 {
+                            let len = lm.data.len;
+                            for i in 0..len {
+                                let e = unsafe { *lm.data.ptr.add(i) };
+                                if e >= HEAP_BASE {
+                                    let ne = deep_copy64(prog, e, src_ctx, dst_ctx, memo, true);
+                                    if ne != e {
+                                        unsafe { *lm.data.ptr.add(i) = ne; }
+                                        val_dec(e);
+                                    } else {
+                                        val_dec(ne);
+                                    }
                                 }
                             }
                         }
@@ -27314,6 +27434,12 @@ mod fast_exec {
                     lm.owner = 0;
                     lm.gen = 0;
                     val_inc(v);
+                    if (lm.flags & LIST_HAS_HEAP) == 0 {
+                        if !excl_here {
+                            memo_put!(ptr, v);
+                        }
+                        return v;
+                    }
                     memo_put!(ptr, v);
                     let len = lm.data.len;
                     for i in 0..len {
@@ -27331,25 +27457,39 @@ mod fast_exec {
                     return v;
                 }
                 let sl = l.read(src_ctx).as_slice();
-                if sl.iter().all(|&e| e < HEAP_BASE) {
-                    let mut fv = FVec::with_capacity(sl.len());
-                    if !sl.is_empty() {
-                        unsafe { ptr::copy_nonoverlapping(sl.as_ptr(), fv.ptr, sl.len()); }
-                        fv.len = sl.len();
-                    }
-                    let nl = FList::new_val(dst_ctx, fv);
+                if (l.flags & LIST_HAS_HEAP) == 0 {
+                    let nl = FList::new_from_slice_imm(dst_ctx, sl);
                     memo_put!(ptr, nl);
                     return nl;
                 }
-                let nl = FList::new_val(dst_ctx, FVec::new());
-                memo_put!(ptr, nl);
-                let mut tmp = Vec::with_capacity(sl.len());
-                for &e in sl {
-                    let ne = if e < HEAP_BASE { e } else { deep_copy64(prog, e, src_ctx, dst_ctx, memo, false) };
-                    tmp.push(ne);
+                // Fast zero-recursion path for lists of immediates / strings / immutable tuples like [(x, y), ...]
+                let all_imm_or_const = sl.iter().all(|&e| {
+                    e < HEAP_BASE
+                        || (e & TAG_MASK) == TAG_STR
+                        || (e & TAG_MASK) == TAG_RANGE
+                        || ((e & TAG_MASK) == TAG_TUPLE && (unsafe { (*((e & PTR_MASK) as *const FTuple)).len } & TUP_HAS_HEAP) == 0)
+                });
+                if all_imm_or_const {
+                    let nl = FList::new_from_slice_inc(dst_ctx, sl);
+                    memo_put!(ptr, nl);
+                    return nl;
                 }
-                let l = as_list_mut(nl);
-                l.data = FVec::from_vec_owned(tmp);
+                let lp = FList::new_with_cap(dst_ctx, sl.len());
+                let nl = TAG_LIST | (lp as u64);
+                memo_put!(ptr, nl);
+                let mut any_heap = false;
+                for &e in sl {
+                    let ne = if e < HEAP_BASE {
+                        e
+                    } else {
+                        any_heap = true;
+                        deep_copy64(prog, e, src_ctx, dst_ctx, memo, false)
+                    };
+                    unsafe { (*lp).data.push(ne); }
+                }
+                if any_heap {
+                    unsafe { (*lp).flags = LIST_HAS_HEAP; }
+                }
                 nl
             }
             TAG_DICT | TAG_SET => {
@@ -27643,15 +27783,22 @@ mod fast_exec {
                     let n = (start - end_ex) as usize;
                     *steps = (n as i32).max(1);
                     if tag == TAG_LIST {
-                        let lv = FList::new_val(ctx, FVec::new());
-                        let w = &mut as_list_mut(lv).data;
-                        if w.cap < n { w.grow(n); }
+                        let lp = FList::new_with_cap(ctx, n);
+                        let lv = TAG_LIST | (lp as u64);
+                        let w = unsafe { &mut (*lp).data };
+                        let mut any_heap = false;
                         for k in 0..n {
                             let x = unsafe { *sl.get_unchecked((start as usize) - k) };
-                            val_inc(x);
+                            if x >= HEAP_BASE {
+                                any_heap = true;
+                                val_inc(x);
+                            }
                             unsafe { *w.ptr.add(k) = x; }
                         }
                         w.len = n;
+                        if any_heap {
+                            unsafe { (*lp).flags = LIST_HAS_HEAP; }
+                        }
                         return Ok(lv);
                     } else {
                         let mut tmp = Vec::with_capacity(n);
@@ -27738,10 +27885,14 @@ mod fast_exec {
             if (before & TAG_MASK) == TAG_LIST && is_enumerable64(rhs) {
                 let items = enumerate64(rhs, ctx);
                 let n = items.len() as i64;
-                let l = as_list_mut(before).write(ctx);
+                let lm = as_list_mut(before);
+                let mut any_heap = false;
+                let l = lm.write(ctx);
                 for x in items {
+                    if x >= HEAP_BASE { any_heap = true; }
                     l.push(x);
                 }
+                if any_heap { lm.flags |= LIST_HAS_HEAP; }
                 val_inc(before);
                 return Ok((before, n));
             }
@@ -27787,6 +27938,7 @@ mod fast_exec {
             if num >= 0.0 && num < count && !num.is_nan() {
                 let i = num as i32 as usize;
                 if aug_op == AUG_EQ {
+                    if rhs >= HEAP_BASE { l.flags |= LIST_HAS_HEAP; }
                     let w = l.write(ctx);
                     val_inc(rhs);
                     let old = w.as_slice()[i];
@@ -27896,7 +28048,9 @@ mod fast_exec {
         };
         match target & TAG_MASK {
             TAG_LIST => {
-                let w = as_list_mut(target).write(ctx);
+                let lm = as_list_mut(target);
+                if nv >= HEAP_BASE { lm.flags |= LIST_HAS_HEAP; }
+                let w = lm.write(ctx);
                 let old = w.as_slice()[i];
                 w.as_mut_slice()[i] = nv;
                 val_dec(old);
@@ -31473,7 +31627,7 @@ mod fast_exec {
                 let v = args[0];
                 let n = match v & TAG_MASK {
                     TAG_LIST => as_list(v).read(ctx).len,
-                    TAG_TUPLE => unsafe { (*( (v & PTR_MASK) as *const FTuple)).len as usize },
+                    TAG_TUPLE => unsafe { ((*((v & PTR_MASK) as *const FTuple)).len & TUP_LEN_MASK) as usize },
                     TAG_DICT | TAG_SET => as_map(v).read(ctx).len(),
                     TAG_STR => as_str(v).char_len as usize,
                     TAG_RANGE => seq_len64(v, ctx),
@@ -31502,8 +31656,12 @@ mod fast_exec {
                     return Err(wrong_args64(prog, 0, "append", l, ctx));
                 }
                 let x = args[1];
-                val_inc(x);
-                as_list_mut(l).write(ctx).push(x);
+                let lm = as_list_mut(l);
+                if x >= HEAP_BASE {
+                    lm.flags |= LIST_HAS_HEAP;
+                    val_inc(x);
+                }
+                lm.write(ctx).push(x);
                 Ok(BuiltinOut::Val(VAL_NONE, 1))
             }
             B_ADD => {
@@ -31790,8 +31948,12 @@ mod fast_exec {
                     return Err(err("error_index_out_of_bounds", &[num.to_string(), val_nice_el(prog, target, ctx)]));
                 }
                 let ops = count - num + 1;
-                val_inc(args[2]);
-                as_list_mut(target).write(ctx).insert(num as usize, args[2]);
+                let lm = as_list_mut(target);
+                if args[2] >= HEAP_BASE {
+                    lm.flags |= LIST_HAS_HEAP;
+                    val_inc(args[2]);
+                }
+                lm.write(ctx).insert(num as usize, args[2]);
                 Ok(BuiltinOut::Val(VAL_NONE, ops))
             }
             B_DO_A_FLIP => {
@@ -32253,7 +32415,8 @@ mod fast_exec {
             mem: *mut u8,
             size: usize,
             trampoline_off: usize,
-            pc_tables: Vec<Vec<u32>>,
+            fn_base: Box<[u32]>,
+            pc_offs: Box<[u32]>,
             heap_regs: Vec<Box<[u16]>>,
         }
         unsafe impl Send for JitModule {}
@@ -32268,7 +32431,8 @@ mod fast_exec {
         impl JitModule {
             #[inline(always)]
             pub fn pc_ptr(&self, fid: u32, pc: u32) -> *const u8 {
-                let off = unsafe { *self.pc_tables.get_unchecked(fid as usize).get_unchecked(pc as usize) };
+                let idx = unsafe { *self.fn_base.get_unchecked(fid as usize) } as usize + pc as usize;
+                let off = unsafe { *self.pc_offs.get_unchecked(idx) };
                 unsafe { self.mem.add(off as usize) }
             }
             #[inline(always)]
@@ -32481,6 +32645,29 @@ mod fast_exec {
         }
 
         /// Fast leaf helper for FIter::Map next element (returns 0=stored, 1=exhausted+popped, 2=slow/error).
+        extern "C" fn jit_for_next_list_cow(ctx: *mut JitCtx, dst: u32) -> u32 {
+            unsafe {
+                let c = &mut *ctx;
+                let drone = &mut *c.drone;
+                let Some(FIter::List { list_val, idx }) = drone.iters.last_mut() else {
+                    return 2;
+                };
+                let lv = *list_val;
+                let sl = as_list(lv).read(&drone.cow_ctx).as_slice();
+                let i = *idx;
+                if i < sl.len() {
+                    *idx = i + 1;
+                    let v = *sl.get_unchecked(i);
+                    val_inc(v);
+                    val_set(&mut *c.regs_base.add(dst as usize), v);
+                    return 0;
+                }
+                drone.iters.pop();
+                sync_top_iter(c, drone);
+                1
+            }
+        }
+
         extern "C" fn jit_for_next_map(ctx: *mut JitCtx, dst: u32) -> u32 {
             unsafe {
                 let c = &mut *ctx;
@@ -32667,48 +32854,74 @@ mod fast_exec {
         /// Returns `((steps as i64) << 1) | (found as i64)` (>= 0) on fast hit, or -1 on slow/error.
         extern "C" fn jit_in_fast(ctx: *mut JitCtx, a: u64, b: u64) -> i64 {
             unsafe {
-                if a == VAL_UNASSIGNED || b == VAL_UNASSIGNED || is_func_val(a) || is_func_val(b) {
-                    return -1;
-                }
-                let drone = &*(*ctx).drone;
-                match b & TAG_MASK {
-                    TAG_DICT | TAG_SET => {
-                        let Some(k64) = to_fkey64(a) else { return -1; };
-                        let found = as_map(b).read(&drone.cow_ctx).contains64(k64);
-                        let steps: i64 = if a < HEAP_BASE { 1 } else { 2 };
-                        (steps << 1) | (found as i64)
-                    }
-                    TAG_LIST | TAG_TUPLE => {
-                        let sl: &[u64] = if (b & TAG_MASK) == TAG_LIST {
-                            as_list(b).read(&drone.cow_ctx).as_slice()
+                let btag = b & TAG_MASK;
+                if btag == TAG_DICT || btag == TAG_SET {
+                    // Fast inline key conversion skips is_func_val(a)/is_func_val(b) on hot num/2-tuple keys!
+                    let k64 = if a < QNAN_BASE {
+                        if (a << 1) == 0 { 0 } else { a }
+                    } else if (a & TAG_MASK) == TAG_TUPLE {
+                        let t = (a & PTR_MASK) as *const FTuple;
+                        if ((*t).len & TUP_LEN_MASK) != 2 { return -1; }
+                        let p = (t as *const u8).add(8) as *const u64;
+                        let e0 = *p;
+                        let e1 = *p.add(1);
+                        if e0 >= QNAN_BASE || e1 >= QNAN_BASE { return -1; }
+                        let fa = f64::from_bits(e0);
+                        let fb = f64::from_bits(e1);
+                        let ia = fa as i32;
+                        let ib = fb as i32;
+                        if (ia as f64) == fa
+                            && (ib as f64) == fb
+                            && ((ia + 32768) as u32) < 65536
+                            && ((ib + 32768) as u32) < 65536
+                        {
+                            FKEY64_PAIR_TAG | (((ia as u16) as u64) << 16) | ((ib as u16) as u64)
                         } else {
-                            tuple_elems((b & PTR_MASK) as *const FTuple)
-                        };
-                        if sl.len() >= 100000 {
                             return -1;
                         }
-                        if a < QNAN_BASE {
-                            let ax = f64::from_bits(a);
-                            for (i, &el) in sl.iter().enumerate() {
-                                if el >= QNAN_BASE { return -1; }
-                                if ax == f64::from_bits(el) {
-                                    return (((i + 1) as i64) << 1) | 1;
-                                }
-                            }
-                            return (sl.len() as i64) << 1;
+                    } else {
+                        if a == VAL_UNASSIGNED || is_func_val(a) { return -1; }
+                        match to_fkey64(a) {
+                            Some(k) => k,
+                            None => return -1,
                         }
-                        if a < HEAP_BASE && (a & !1) != VAL_FALSE {
-                            for (i, &el) in sl.iter().enumerate() {
-                                if el == a {
-                                    return (((i + 1) as i64) << 1) | 1;
-                                }
-                            }
-                            return (sl.len() as i64) << 1;
-                        }
-                        -1
-                    }
-                    _ => -1,
+                    };
+                    let drone = &*(*ctx).drone;
+                    let found = as_map(b).read(&drone.cow_ctx).contains64(k64);
+                    let steps: i64 = if a < HEAP_BASE { 1 } else { 2 };
+                    return (steps << 1) | (found as i64);
                 }
+                if btag == TAG_LIST || btag == TAG_TUPLE {
+                    let drone = &*(*ctx).drone;
+                    let sl: &[u64] = if btag == TAG_LIST {
+                        as_list(b).read(&drone.cow_ctx).as_slice()
+                    } else {
+                        tuple_elems((b & PTR_MASK) as *const FTuple)
+                    };
+                    if sl.len() >= 100000 {
+                        return -1;
+                    }
+                    if a < QNAN_BASE {
+                        let ax = f64::from_bits(a);
+                        for (i, &el) in sl.iter().enumerate() {
+                            if el >= QNAN_BASE { return -1; }
+                            if ax == f64::from_bits(el) {
+                                return (((i + 1) as i64) << 1) | 1;
+                            }
+                        }
+                        return (sl.len() as i64) << 1;
+                    }
+                    if a < HEAP_BASE && a != VAL_UNASSIGNED && (a & !1) != VAL_FALSE && !is_func_val(a) {
+                        for (i, &el) in sl.iter().enumerate() {
+                            if el == a {
+                                return (((i + 1) as i64) << 1) | 1;
+                            }
+                        }
+                        return (sl.len() as i64) << 1;
+                    }
+                    return -1;
+                }
+                -1
             }
         }
 
@@ -32756,8 +32969,12 @@ mod fast_exec {
                     return 1;
                 }
                 let drone = &*(*ctx).drone;
-                val_inc(x);
-                as_list_mut(list_val).write(&drone.cow_ctx).push(x);
+                let lm = as_list_mut(list_val);
+                if x >= HEAP_BASE {
+                    lm.flags |= LIST_HAS_HEAP;
+                    val_inc(x);
+                }
+                lm.write(&drone.cow_ctx).push(x);
                 0
             }
         }
@@ -32778,41 +32995,113 @@ mod fast_exec {
             }
         }
 
-        /// Fast `list.pop(idx)` helper. Writes popped value to `regs[dst]` and returns `cost` (>= 1), or 0 on slow/error.
+        /// Fast `list.pop(idx)` and `dict.pop(key)` helper. Writes popped value to `regs[dst]` and returns `cost` (>= 1), or 0 on slow/error.
         extern "C" fn jit_list_pop1(ctx: *mut JitCtx, dst_obj: u32, idx_val: u64) -> i64 {
             unsafe {
                 let c = &*ctx;
                 let dst = (dst_obj & 0xffff) as usize;
                 let r_obj = (dst_obj >> 16) as usize;
-                let list_val = *c.regs_base.add(r_obj);
-                if (list_val & TAG_MASK) != TAG_LIST || idx_val >= QNAN_BASE {
-                    return 0;
+                let obj = *c.regs_base.add(r_obj);
+                let tag = obj & TAG_MASK;
+                if tag == TAG_LIST {
+                    if idx_val >= QNAN_BASE {
+                        return 0;
+                    }
+                    let x = f64::from_bits(idx_val);
+                    if x.is_nan() {
+                        return 0;
+                    }
+                    let drone = &*c.drone;
+                    let l = as_list_mut(obj);
+                    let len = l.read(&drone.cow_ctx).len as i64;
+                    if len == 0 {
+                        return 0;
+                    }
+                    let mut i = x.floor() as i32 as i64;
+                    if i < 0 { i += len; }
+                    if i < 0 || i >= len {
+                        return 0;
+                    }
+                    let w = l.write(&drone.cow_ctx);
+                    let iu = i as usize;
+                    let elem = *w.ptr.add(iu);
+                    let tail = w.len - 1 - iu;
+                    if tail > 0 {
+                        ptr::copy(w.ptr.add(iu + 1), w.ptr.add(iu), tail);
+                    }
+                    w.len -= 1;
+                    val_set(&mut *c.regs_base.add(dst), elem);
+                    return tail as i64 + 1;
                 }
-                let x = f64::from_bits(idx_val);
-                if x.is_nan() {
-                    return 0;
+                if tag == TAG_DICT {
+                    let Some(k64) = to_fkey64(idx_val) else { return 0; };
+                    let drone = &*c.drone;
+                    let m = as_map_mut(obj);
+                    if !m.read(&drone.cow_ctx).contains64(k64) {
+                        return 0;
+                    }
+                    let value = m.write(&drone.cow_ctx).remove64(k64).unwrap_unchecked();
+                    val_set(&mut *c.regs_base.add(dst), value);
+                    return if idx_val < HEAP_BASE { 1 } else { 2 };
                 }
-                let drone = &*c.drone;
-                let l = as_list_mut(list_val);
-                let len = l.read(&drone.cow_ctx).len as i64;
-                if len == 0 {
-                    return 0;
+                0
+            }
+        }
+
+        /// Fast `set.remove(x)` and `list.remove(prim)` helper. Returns `cost` (>= 1), or 0 on slow/error.
+        extern "C" fn jit_remove_fast(ctx: *mut JitCtx, obj: u64, x: u64) -> i64 {
+            unsafe {
+                let tag = obj & TAG_MASK;
+                let drone = &*(*ctx).drone;
+                if tag == TAG_SET {
+                    let Some(k64) = to_fkey64(x) else { return 0; };
+                    let m = as_map_mut(obj);
+                    if !m.read(&drone.cow_ctx).contains64(k64) {
+                        return 0;
+                    }
+                    if let Some(old_v) = m.write(&drone.cow_ctx).remove64(k64) {
+                        val_dec(old_v);
+                    }
+                    return if x < HEAP_BASE { 1 } else { 2 };
                 }
-                let mut i = x.floor() as i32 as i64;
-                if i < 0 { i += len; }
-                if i < 0 || i >= len {
-                    return 0;
+                if tag == TAG_LIST {
+                    let l = as_list_mut(obj);
+                    let sl = l.read(&drone.cow_ctx).as_slice();
+                    let n = sl.len();
+                    if x < QNAN_BASE {
+                        let xf = f64::from_bits(x);
+                        let mut found = usize::MAX;
+                        for i in 0..n {
+                            let el = *sl.get_unchecked(i);
+                            if el >= QNAN_BASE { return 0; }
+                            if f64::from_bits(el) == xf {
+                                found = i;
+                                break;
+                            }
+                        }
+                        if found == usize::MAX { return 0; }
+                        let w = l.write(&drone.cow_ctx);
+                        let removed = w.remove(found);
+                        val_dec(removed);
+                        return n as i64;
+                    }
+                    if x < HEAP_BASE && x != VAL_UNASSIGNED && (x & !1) != VAL_FALSE {
+                        let mut found = usize::MAX;
+                        for i in 0..n {
+                            let el = *sl.get_unchecked(i);
+                            if el == x {
+                                found = i;
+                                break;
+                            }
+                        }
+                        if found == usize::MAX { return 0; }
+                        let w = l.write(&drone.cow_ctx);
+                        let removed = w.remove(found);
+                        val_dec(removed);
+                        return n as i64;
+                    }
                 }
-                let w = l.write(&drone.cow_ctx);
-                let iu = i as usize;
-                let elem = *w.ptr.add(iu);
-                let tail = w.len - 1 - iu;
-                if tail > 0 {
-                    ptr::copy(w.ptr.add(iu + 1), w.ptr.add(iu), tail);
-                }
-                w.len -= 1;
-                val_set(&mut *c.regs_base.add(dst), elem);
-                tail as i64 + 1
+                0
             }
         }
 
@@ -33884,8 +34173,8 @@ mod fast_exec {
                 drone.regs.set_len(f.fp);
                 if drone.iters.len() != f.iter_base {
                     drone.iters.truncate(f.iter_base);
+                    sync_top_iter(c, drone);
                 }
-                sync_top_iter(c, drone);
                 if f.is_spawn_root || drone.frames.is_empty() {
                     val_set(&mut drone.return_val, ret_val);
                     drone.frames.clear();
@@ -34734,6 +35023,10 @@ mod fast_exec {
                 self.rex(true, 0, 0, dst);
                 self.b(0x83); self.b(0xE0 | (dst & 7)); self.b(imm as u8);
             }
+            fn and32_ri(&mut self, dst: u8, imm: u32) {
+                if dst >= 8 { self.b(0x41); }
+                self.b(0x81); self.b(0xE0 | (dst & 7)); self.u32(imm);
+            }
             fn xor_ri(&mut self, dst: u8, imm: i8) {
                 self.rex(true, 0, 0, dst);
                 self.b(0x83); self.b(0xF0 | (dst & 7)); self.b(imm as u8);
@@ -35206,7 +35499,8 @@ mod fast_exec {
                 a.bind(ok);
             };
 
-            let mut pc_tables: Vec<Vec<u32>> = Vec::with_capacity(prog.funcs.len());
+            let mut fn_base: Vec<u32> = Vec::with_capacity(prog.funcs.len());
+            let mut all_pc_offs: Vec<u32> = Vec::with_capacity(prog.funcs.iter().map(|f| f.insts.len() + 1).sum());
             let mut heap_regs_all: Vec<Box<[u16]>> = Vec::with_capacity(prog.funcs.len());
 
             for func in &prog.funcs {
@@ -35488,12 +35782,13 @@ mod fast_exec {
                     a.bind(lbl_heap);
                     a.mov_rr(RDX, RAX);
                     a.shr_ri(RDX, 48);
-                    // TAG_TUPLE (0xfffa): len != 0
+                    // TAG_TUPLE (0xfffa): (len & TUP_LEN_MASK) != 0
                     a.cmp32_ri(RDX, 0xfffa);
                     a.jcc(CC_NE, lbl_try_list);
                     a.mov_rr(R8, RAX);
                     a.and_rm(R8, R15, OFF_PTR_MASK);
-                    a.cmp32_m_i32(R8, 4, 0);
+                    a.mov32_rm(RCX, R8, 4);
+                    a.and32_ri(RCX, TUP_LEN_MASK);
                     a.jcc(CC_NE, lbl_true);
                     a.jmp(lbl_false);
 
@@ -36240,6 +36535,7 @@ mod fast_exec {
                             a.mov_rr(R8, RAX);
                             a.and_rm(R8, R15, OFF_PTR_MASK);
                             a.mov32_rm(R9, R8, 4);
+                            a.and32_ri(R9, TUP_LEN_MASK);
                             a.movq_xr(0, RCX);
                             a.ucomisd(0, 0);
                             a.jcc(CC_P, slow);
@@ -36339,7 +36635,14 @@ mod fast_exec {
                                 a.cmp_rm(RAX, R15, OFF_UNASSIGNED);
                                 a.jcc(CC_E, slow);
                                 emit_mark_pass_bad(&mut a);
-                                emit_val_inc(&mut a, RAX);
+                                let skip_inc = a.new_label();
+                                a.cmp_rm(RAX, R15, OFF_HEAP);
+                                a.jcc(CC_B, skip_inc);
+                                a.mov_rr(RDX, RAX);
+                                a.and_rm(RDX, R15, OFF_PTR_MASK);
+                                a.inc_m32(RDX, 0);
+                                a.mov_m32_i32(R8, 4, LIST_HAS_HEAP);
+                                a.bind(skip_inc);
                                 a.mov_rm(R11, R8, 16);
                                 a.mov_rm_sib(RDX, R11, R10, 3, 0);
                                 a.mov_mr_sib(R11, R10, 3, 0, RAX);
@@ -36549,22 +36852,37 @@ mod fast_exec {
                             a.jcc(CC_NE, lbl_list);
                             a.mov_rr(R8, RAX);
                             a.and_rm(R8, R15, OFF_PTR_MASK);
-                            a.cmp32_m_i32(R8, 4, count as i32);
-                            a.jcc(CC_NE, slow);
                             if count == 2 {
+                                let lbl_t2_heap = a.new_label();
+                                a.mov32_rm(RCX, R8, 4);
+                                a.cmp32_ri(RCX, 2);
+                                a.jcc(CC_NE, lbl_t2_heap);
+                                // All-immediate 2-tuple fast path (zero val_inc!)
+                                a.mov_rm(R9, R8, 8);
+                                a.mov_rm(R10, R8, 16);
+                                emit_val_set_r!(dst_start, R9);
+                                emit_val_set_r!(dst_start + 1, R10);
+                                a.jmp(pc_labels[next_pc]);
+                                a.bind(lbl_t2_heap);
+                                a.cmp32_ri(RCX, (2 | TUP_HAS_HEAP) as i32);
+                                a.jcc(CC_NE, slow);
                                 a.mov_rm(R9, R8, 8);
                                 a.mov_rm(R10, R8, 16);
                                 emit_val_inc(&mut a, R9);
                                 emit_val_inc(&mut a, R10);
-                                emit_val_set(&mut a, R13, (dst_start as i32) * 8, R9);
-                                emit_val_set(&mut a, R13, ((dst_start + 1) as i32) * 8, R10);
+                                emit_val_set_r!(dst_start, R9);
+                                emit_val_set_r!(dst_start + 1, R10);
                             } else {
+                                a.mov32_rm(RCX, R8, 4);
+                                a.and32_ri(RCX, TUP_LEN_MASK);
+                                a.cmp32_ri(RCX, count as i32);
+                                a.jcc(CC_NE, slow);
                                 a.mov_rr(R9, RAX); // keep tagged tuple for dec
                                 a.inc_m32(R8, 0);
                                 for i in 0..count as i32 {
                                     a.mov_rm(RAX, R8, 8 + i * 8);
                                     emit_val_inc(&mut a, RAX);
-                                    emit_val_set(&mut a, R13, (dst_start as i32 + i) * 8, RAX);
+                                    emit_val_set_r!(dst_start + i as u16, RAX);
                                 }
                                 a.mov_rr(RDX, R9);
                                 a.call_lbl(lbl_dec_rdx);
@@ -36668,6 +36986,7 @@ mod fast_exec {
                             a.movzx32_m8(RCX, RAX, 0);
 
                             // Case 1: FIter::List
+                            let lbl_lcow = a.new_label();
                             a.cmp32_ri(RCX, tag_list as i32);
                             a.jcc(CC_NE, lbl_try_tup);
                             a.mov_rm(R8, RAX, off_list_val);
@@ -36677,7 +36996,7 @@ mod fast_exec {
                             a.jcc(CC_E, lbl_ldir);
                             a.mov32_rm(RDX, R8, 8);
                             a.cmp32_rm(RDX, R15, OFF_COW_UID);
-                            a.jcc(CC_NE, slow);
+                            a.jcc(CC_NE, lbl_lcow);
                             a.bind(lbl_ldir);
                             a.cmp_rm(R9, R8, 24);
                             a.jcc(CC_AE, lbl_exh);
@@ -36685,7 +37004,15 @@ mod fast_exec {
                             a.mov_rm(R10, R8, 16);
                             a.mov_rm_sib(RAX, R10, R9, 3, 0);
                             emit_val_inc(&mut a, RAX);
-                            emit_val_set(&mut a, R13, (dst as i32) * 8, RAX);
+                            emit_val_set_r!(dst, RAX);
+                            a.jmp(pc_labels[next_pc]);
+                            a.bind(lbl_lcow);
+                            a.mov_rr(RDI, R15);
+                            a.mov32_ri(RSI, dst as u32);
+                            a.call_abs(jit_for_next_list_cow as *const () as usize);
+                            a.cmp32_ri(RAX, 1);
+                            a.jcc(CC_E, pc_labels[end_pc as usize]);
+                            a.jcc(CC_A, slow);
                             a.jmp(pc_labels[next_pc]);
 
                             // Case 2: FIter::Tuple
@@ -36696,12 +37023,13 @@ mod fast_exec {
                             a.mov_rm(R9, RAX, off_tup_idx);
                             a.and_rm(R8, R15, OFF_PTR_MASK);
                             a.mov32_rm(R10, R8, 4);
+                            a.and32_ri(R10, TUP_LEN_MASK);
                             a.cmp_rr(R9, R10);
                             a.jcc(CC_AE, lbl_exh);
                             a.inc_m64(RAX, off_tup_idx);
                             a.mov_rm_sib(RAX, R8, R9, 3, 8);
                             emit_val_inc(&mut a, RAX);
-                            emit_val_set(&mut a, R13, (dst as i32) * 8, RAX);
+                            emit_val_set_r!(dst, RAX);
                             a.jmp(pc_labels[next_pc]);
 
                             // Case 3: FIter::Range
@@ -36812,6 +37140,22 @@ mod fast_exec {
                             emit_val_set_r!(dst, RAX);
                             emit_charge!(ipc, 0, next_pc);
                         }
+                        FInst::CallMethod(dst, B_REMOVE, r_obj, arg_start, 1) => {
+                            let slow = mk_slow!(ipc);
+                            a.cmp_rr(RBX, R12);
+                            a.jcc(CC_GE, slow);
+                            emit_mark_pass_bad(&mut a);
+                            a.mov_rr(RDI, R15);
+                            a.mov_rm(RSI, R13, (r_obj as i32) * 8);
+                            a.mov_rm(RDX, R13, (arg_start as i32) * 8);
+                            a.call_abs(jit_remove_fast as *const () as usize);
+                            a.test_rr(RAX, RAX);
+                            a.jcc(CC_E, slow);
+                            a.add_rr(RBX, RAX);
+                            a.mov_rm(RAX, R15, OFF_NONE);
+                            emit_val_set_r!(dst, RAX);
+                            emit_charge!(ipc, 0, next_pc);
+                        }
                         FInst::CallBuiltin(dst, B_LEN, arg_start, 1, _) => {
                             let slow = mk_slow!(ipc);
                             let lbl_tup = a.new_label();
@@ -36840,6 +37184,7 @@ mod fast_exec {
                             a.mov_rr(R8, RAX);
                             a.and_rm(R8, R15, OFF_PTR_MASK);
                             a.mov32_rm(RCX, R8, 4);
+                            a.and32_ri(RCX, TUP_LEN_MASK);
                             a.jmp(lbl_done);
                             a.bind(lbl_map);
                             a.cmp32_ri(RDX, 0xfffb);
@@ -37172,7 +37517,8 @@ mod fast_exec {
                     a.jmp(lbl_slow_dispatch);
                 }
 
-                pc_tables.push(pc_offs);
+                fn_base.push(all_pc_offs.len() as u32);
+                all_pc_offs.extend_from_slice(&pc_offs);
             }
 
             a.resolve_fixups();
@@ -37193,7 +37539,14 @@ mod fast_exec {
                     return None;
                 }
             }
-            Some(JitModule { mem, size: len, trampoline_off, pc_tables, heap_regs: heap_regs_all })
+            Some(JitModule {
+                mem,
+                size: len,
+                trampoline_off,
+                fn_base: fn_base.into_boxed_slice(),
+                pc_offs: all_pc_offs.into_boxed_slice(),
+                heap_regs: heap_regs_all,
+            })
         }
 
         #[inline(always)]
@@ -38882,9 +39235,87 @@ mod fast_exec {
     }
 
     // ---- Busy-Wait Skipping & Sleeper Wakeup (with kind 14 ItemGate!) -----------------------
+    #[inline(always)]
+    fn read_matches_fast(sim: &Sim, drone_id: usize, dx: i32, dy: i32, kind: u8, arg: u8, want: &[u64; 3]) -> bool {
+        let wx = sim.wx;
+        match kind {
+            0 => want[0] == 0 && want[1] == val_bool((unsafe { sim.cells.get_unchecked((dx + wx * dy) as usize) }.ent_flags & CELL_HARVESTABLE) != 0),
+            1 => {
+                let (x, y) = if arg == 255 { (dx, dy) } else { sim.target_pos(drone_id, Some(arg)) };
+                let idx = unsafe { sim.cells.get_unchecked((x + wx * y) as usize) }.ent_so_idx;
+                let v = if idx != 0 { val_const_id(NS_ENTITIES, (idx - 1) as u16) } else { VAL_NONE };
+                want[0] == 0 && want[1] == v
+            }
+            2 => {
+                let (x, y) = if arg == 255 { (dx, dy) } else { sim.target_pos(drone_id, Some(arg)) };
+                let v = val_const_id(NS_GROUNDS, unsafe { sim.cells.get_unchecked((x + wx * y) as usize) }.ground as u16);
+                want[0] == 0 && want[1] == v
+            }
+            3 => want[0] == 0 && want[1] == val_num(dx as f64),
+            4 => want[0] == 0 && want[1] == val_num(dy as f64),
+            5 => want[0] == 0 && want[1] == val_num(sim.wy as f64),
+            6 => {
+                let (x, y) = if arg == 255 { (dx, dy) } else { sim.target_pos(drone_id, Some(arg)) };
+                let c = unsafe { sim.cells.get_unchecked((x + wx * y) as usize) };
+                match c.ent_so_idx {
+                    0 | 3 | 5 | 6 | 9 | 15 => want[0] == 0 && want[1] == VAL_NONE,
+                    4 => {
+                        let v = if c.cactus_number >= 0 {
+                            val_num(c.cactus_number as f64)
+                        } else if let Some(e) = c.entity {
+                            val_num(sim.ent(e).number as f64)
+                        } else {
+                            VAL_NONE
+                        };
+                        want[0] == 0 && want[1] == v
+                    }
+                    14 => want[0] == 4 && want[1] == val_num(x as f64) && want[2] == val_num(y as f64),
+                    10 => {
+                        // EC::Hedge: zero-alloc single_treasure check!
+                        if let Some(e) = c.entity {
+                            let b = sim.ent(e);
+                            let (ver, stx, sty) = sim.single_treasure.get();
+                            let (lx, ly, n) = (b.low_left_corner.0, b.low_left_corner.1, b.maze_size);
+                            if ver == sim.grid_version && stx >= 0 {
+                                if stx >= lx && stx < lx + n && sty >= ly && sty < ly + n {
+                                    return want[0] == 4 && want[1] == val_num(stx as f64) && want[2] == val_num(sty as f64);
+                                }
+                                return want[0] == 0 && want[1] == VAL_NONE;
+                            }
+                            let v = entity_measure64(sim, e);
+                            let ok = encode_read64(v) == Some(*want);
+                            val_dec(v);
+                            ok
+                        } else {
+                            want[0] == 0 && want[1] == VAL_NONE
+                        }
+                    }
+                    _ => match c.entity {
+                        Some(e) => {
+                            let v = entity_measure64(sim, e);
+                            let ok = encode_read64(v) == Some(*want);
+                            val_dec(v);
+                            ok
+                        }
+                        None => want[0] == 0 && want[1] == VAL_NONE,
+                    },
+                }
+            }
+            7 => want[0] == 0 && want[1] == val_bool(sim.drone_can_move(drone_id, arg)),
+            8 => want[0] == 0 && want[1] == val_num(unsafe { sim.cells.get_unchecked((dx + wx * dy) as usize) }.water_volume),
+            10 => want[0] == 0 && want[1] == val_num(sim.items[arg as usize]),
+            11 => want[0] == 0 && want[1] == val_num(sim.max_drones() as f64),
+            12 => want[0] == 0 && want[1] == val_num(sim.num_unlocked(unlock_name(arg)) as f64),
+            _ => want[0] == 0 && want[1] == VAL_NONE,
+        }
+    }
+
     fn pass_reads_same_fast(sim: &Sim, drone: &FastDrone, pass: &FCellPass, wake: bool) -> bool {
-        pass.reads[..pass.n as usize].iter().all(|r| {
-            if r.kind == 9 {
+        let (dx, dy) = sim.dpos(drone.drone_id);
+        let n = pass.n as usize;
+        for i in 0..n {
+            let r = unsafe { pass.reads.get_unchecked(i) };
+            let ok = if r.kind == 9 {
                 !wake || sim.op_duration <= drone.clock_od
             } else if r.kind == 13 {
                 !wake || sim.op_duration == drone.clock_od
@@ -38894,12 +39325,13 @@ mod fast_exec {
                 let rhs = f64::from_bits(r.val[2]);
                 cmp_num_op(op, sim.items[r.arg as usize], rhs) == want
             } else {
-                let v = read_now64(sim, drone.drone_id, r.kind, r.arg);
-                let ok = encode_read64(v) == Some(r.val);
-                val_dec(v);
-                ok
+                read_matches_fast(sim, drone.drone_id, dx, dy, r.kind, r.arg, &r.val)
+            };
+            if !ok {
+                return false;
             }
-        })
+        }
+        true
     }
 
     fn wake_sleepers_fast(sim: &Sim, fe: &mut FastExec, g: i64, at: usize) {
