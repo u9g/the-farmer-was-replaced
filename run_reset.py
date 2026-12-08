@@ -8251,7 +8251,7 @@ def sun_plant2(i, d, wet, b):
 		left = by[v]
 		nl = len(left)
 		pe_i = None
-		if not li and nl and d == 4:
+		if not li and nl and d >= 4:
 			m1 = -1.0
 			m2 = -1.0
 			for fx, fy, ft in left:
@@ -8402,6 +8402,11 @@ def sun_cut2(drone_index, total_drones, cut_args):
 		pumpkin_seed_cost = get_cost(ENTITY_PUMPKIN)[ITEM_CARROT]
 		cut_pumpkin_tiles = []
 	if chain_carrot_round:
+		if drone_index == pe_d:
+			go_n(pe_xy[0], pe_xy[1], farm_size)
+			till()
+			till()
+			pe_d = -1
 		preplanted_carrots = []
 		tile_states = {}
 		wanted_companions = {}
@@ -8874,8 +8879,13 @@ def power_round2(n):
 	t_ref = get_time()
 	T = [0]
 	d_pad = 4
+	pe_pad = 10
+	d_pe = 4
 	if d <= 4:
 		d_pad = 2
+		pe_pad = 5
+	elif SUNFLOWER_NEXT_CARROT_GOAL == None or mz_asg != None:
+		d_pe = 99
 	now = t_ref + est + d_pad * act
 	ts = []
 	for iter_idx in range(d):
@@ -8887,7 +8897,7 @@ def power_round2(n):
 		bl0 = by_l[0]
 		if bl0:
 			t_b0 = now
-			if d == 4:
+			if d >= d_pe:
 				bc3 = -1.0
 				for i, c12, c2, c3, pi0 in bl0:
 					if c3 > bc3:
@@ -8895,7 +8905,7 @@ def power_round2(n):
 						pe_d = i
 						pe_xy, pe_alt = pi0
 				dp = WRAP_DISTANCE_BY_SIZE[ws]
-				t_b0 = now + (dp[get_pos_x() - pe_xy[0]] + dp[get_pos_y() - pe_xy[1]] + 5) * act
+				t_b0 = now + (dp[get_pos_x() - pe_xy[0]] + dp[get_pos_y() - pe_xy[1]] + pe_pad) * act
 				T[0] = t_b0
 				_npl0 = []
 				for _q in plans[pe_d][0]:
