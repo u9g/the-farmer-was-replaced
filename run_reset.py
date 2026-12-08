@@ -2804,84 +2804,7 @@ def mh_pc(carrot_yield, carrot_water_target):
 		mh_wat(carrot_water_target)
 		return True
 	return False
-def mh_s2_tc_nc(seg, s2_t, y_tree, y_car, wc_c):
-	global PENDING_WOOD_RESERVE
-	global PENDING_CARROT_RESERVE
-	for m0, m1 in seg:
-		if can_harvest():
-			harvest()
-			plant(ENTITY_TREE)
-			PENDING_WOOD_RESERVE += y_tree
-			mh_wat(0.3)
-		move(m0)
-		if can_harvest():
-			harvest()
-			if plant(ENTITY_CARROT):
-				PENDING_CARROT_RESERVE += y_car
-				mh_wat(wc_c)
-			else:
-				s2_t = 1
-		move(m1)
-	return s2_t
-def mh_s2_tc(seg, s2_t, m, chk1, g0, v0, y_tree, y_car, wc_c):
-	global PENDING_WOOD_RESERVE
-	global PENDING_CARROT_RESERVE
-	if s2_t > m:
-		if chk1:
-			for m0, m1 in seg:
-				if can_harvest():
-					harvest()
-					plant(ENTITY_TREE)
-					PENDING_WOOD_RESERVE += y_tree
-					mh_wat(0.3)
-				move(m0)
-				if can_harvest():
-					harvest()
-					if num_items(g0) >= v0:
-						return 0
-					if plant(ENTITY_CARROT):
-						PENDING_CARROT_RESERVE += y_car
-						mh_wat(wc_c)
-					else:
-						s2_t = 1
-				move(m1)
-			return s2_t
-		return mh_s2_tc_nc(seg, s2_t, y_tree, y_car, wc_c)
-	seg_ok = True
-	for m0, m1 in seg:
-		if can_harvest():
-			harvest()
-			if not mh_pt(y_tree):
-				seg_ok = False
-		else:
-			e = get_entity_type()
-			if e != ENTITY_TREE:
-				if not e or e == ENTITY_GRASS:
-					if not mh_pt(y_tree):
-						seg_ok = False
-				else:
-					seg_ok = False
-		move(m0)
-		if can_harvest():
-			harvest()
-			if chk1:
-				if num_items(g0) >= v0:
-					return 0
-			if not mh_pc(y_car, wc_c):
-				seg_ok = False
-		else:
-			e = get_entity_type()
-			if e != ENTITY_CARROT:
-				if not e or e == ENTITY_GRASS:
-					if not mh_pc(y_car, wc_c):
-						seg_ok = False
-				else:
-					seg_ok = False
-		move(m1)
-	if seg_ok:
-		return s2_t + 1
-	return 1
-def mh_upd(lp, gn, has_pi, g0, pf_v, n, fm, wc_off, is12_4, u0, u0_lvl, has_s2):
+def mh_upd(lp, gn, has_pi, g0, pf_v, n, fm, wc_off, is12_4, u0, u0_lvl):
 	hy_chk = False
 	if COMPANION_REQUESTS:
 		if GOAL_WOOD_NOW >= 100000:
@@ -2945,19 +2868,7 @@ def mh_upd(lp, gn, has_pi, g0, pf_v, n, fm, wc_off, is12_4, u0, u0_lvl, has_s2):
 				pk12_any = True
 	pf_v_m = pf_v - 1500
 	nv6_pos = GOAL_CARROT_NOW > 0
-	f_tc = False
-	if has_s2:
-		if not chk1:
-			if not GOAL_HAY_NOW:
-				if not GOAL_CARROT_NOW:
-					if GOAL_WOOD_NOW > 0:
-						if GOAL_CARROT_LOOKAHEAD > 0:
-							if not GOAL_WOOD_LOOKAHEAD or GOAL_WOOD_LOOKAHEAD >= GOAL_WOOD_NOW:
-								f_tc = True
-	h_min = CARROT_SEED_HAY_COST
-	if GOAL_HAY_LOOKAHEAD > h_min:
-		h_min = GOAL_HAY_LOOKAHEAD
-	return (hy_chk, chk1, chk1_c, wc_c, pk8_ok, pf_v_100, need_h, tw_iw, i1, i01, i3, i23, i7, i67, h_lim, w_cut_lim, pk12_a, pk12_any, pf_v_m, nv6_pos, f_tc, h_min)
+	return (hy_chk, chk1, chk1_c, wc_c, pk8_ok, pf_v_100, need_h, tw_iw, i1, i01, i3, i23, i7, i67, h_lim, w_cut_lim, pk12_a, pk12_any, pf_v_m, nv6_pos)
 def mh_kp(idx, req, reqc, wt):
 	rc = req[idx]
 	if not wt[rc]:
@@ -3013,8 +2924,6 @@ def mixed_ham(cl, m, n, k, lp, goal, fm, pi, di=0, dd=1):
 	global PENDING_WOOD_RESERVE
 	global PENDING_CARROT_RESERVE
 	use_blk = fm and dd == 4 and n == 8
-	segs2 = None
-	segs2_f = None
 	if use_blk:
 		if di not in MIXED_8X8_BLOCK_CACHE:
 			mh_init_8(di)
@@ -3022,29 +2931,6 @@ def mixed_ham(cl, m, n, k, lp, goal, fm, pi, di=0, dd=1):
 		m = 2
 		if k >= 2:
 			k = 0
-	elif not fm and m == 3 and n == 6:
-		c0 = cl[0]
-		if not c0 % 2:
-			segs2 = (
-			 ((North, North), (North, North), (North, East)),
-			 ((East, South), (West, South), (East, South)),
-			 ((West, South), (East, South), (West, West)),
-			)
-			starts = ((c0, 0), (c0 + 1, 5), (c0 + 2, 2))
-		else:
-			segs2 = (
-			 ((North, North), (North, North), (East, East)),
-			 ((South, West), (South, East), (South, West)),
-			 ((South, East), (South, West), (West, North)),
-			)
-			starts = ((c0, 1), (c0 + 2, 5), (c0 + 1, 2))
-	elif not fm and m == 2 and n == 8:
-		c0 = cl[0]
-		segs2 = (
-		 ((North, North), (North, North), (North, North), (North, East)),
-		 ((South, South), (South, South), (South, South), (South, West)),
-		)
-		starts = ((c0, 0), (c0 + 1, 7))
 	elif fm and m == 3 and n == 12:
 		c0 = cl[0]
 		if c0 not in MIXED_12X12_STRIP_CACHE:
@@ -3200,26 +3086,18 @@ def mixed_ham(cl, m, n, k, lp, goal, fm, pi, di=0, dd=1):
 	go_n(starts[k][0], starts[k][1], n)
 	gx = FAST_MOVE_X_STEPS[n]
 	gy = FAST_MOVE_Y_STEPS[n]
-	has_s2 = segs2 != None
-	s2_t = 1
-	s2_cg = 0
 	pk_c = 1
 	pk_lap = 0
 	s5 = n == 6 and num_unlocked(Unlocks.Speed) == 4
 	is12_4 = n == 12 and dd == 4
-	ks_src = segs2
-	if not ks_src:
-		ks_src = segs
+	ks_src = segs
 	ks_full = []
 	for qi in range(m):
 		ks_full.append((qi, (qi + 1) % m, ks_src[qi]))
 	ks = ks_full
-	at_0 = True
 	if k:
 		ks = ks_full[k:]
-		at_0 = False
-	hy_chk, chk1, chk1_c, wc_c, pk8_ok, pf_v_100, need_h, tw_iw, i1, i01, i3, i23, i7, i67, h_lim, w_cut_lim, pk12_a, pk12_any, pf_v_m, nv6_pos, f_tc, h_min = mh_upd(lp, gn, has_pi, g0, pf_v, n, fm, wc_off, is12_4, u0, u0_lvl, has_s2)
-	f_tc_go = f_tc and has_pi and gn == 1
+	hy_chk, chk1, chk1_c, wc_c, pk8_ok, pf_v_100, need_h, tw_iw, i1, i01, i3, i23, i7, i67, h_lim, w_cut_lim, pk12_a, pk12_any, pf_v_m, nv6_pos = mh_upd(lp, gn, has_pi, g0, pf_v, n, fm, wc_off, is12_4, u0, u0_lvl)
 	while True:
 		trig = False
 		did_b = False
@@ -3853,284 +3731,103 @@ def mixed_ham(cl, m, n, k, lp, goal, fm, pi, di=0, dd=1):
 					return (0, COMPANION_REQUESTS)
 		else:
 			while True:
-				if f_tc_go:
-					if at_0:
-						w_f = num_items(ITEM_WOOD)
-						if w_f >= CARROT_SEED_WOOD_COST and w_f + PENDING_WOOD_RESERVE < GOAL_WOOD_NOW and num_items(ITEM_HAY) >= h_min and num_items(ITEM_CARROT) + PENDING_CARROT_RESERVE < GOAL_CARROT_LOOKAHEAD:
-							s2_cg = 0
-							lap_ok = True
-							for k, nk, seg_k in ks_full:
-								if s2_t > m and not chk1:
-									s2_t = mh_s2_tc_nc(seg_k, s2_t, y_tree, y_car, wc_c)
-								else:
-									s2_t = mh_s2_tc(seg_k, s2_t, m, chk1, g0, v0, y_tree, y_car, wc_c)
-									if not s2_t:
-										return (k, COMPANION_REQUESTS)
-								if s5:
-									if num_items(ITEM_CARROT) >= 1000:
-										unlock(Unlocks.Speed)
-										s5 = False
-								if num_items(g0) >= v0 or num_unlocked(u0) >= u0_lvl:
-									trig = True
-									break
-								if nk:
-									w_f = num_items(ITEM_WOOD)
-									if w_f < CARROT_SEED_WOOD_COST or w_f + PENDING_WOOD_RESERVE >= GOAL_WOOD_NOW or num_items(ITEM_HAY) < h_min or num_items(ITEM_CARROT) + PENDING_CARROT_RESERVE >= GOAL_CARROT_LOOKAHEAD:
-										ks = ks_full[nk:]
-										at_0 = False
-										lap_ok = False
-										break
-							if trig:
-								break
-							if lap_ok:
-								if num_items(ITEM_POWER) < MIN_POWER_BEFORE_REFILL:
-									return (0, COMPANION_REQUESTS)
-								PENDING_WOOD_RESERVE = 0
-								PENDING_CARROT_RESERVE = 0
-								continue
 				for k, nk, seg_k in ks:
-					did_f = False
-					if f_tc:
-						wood = num_items(ITEM_WOOD)
-						if wood >= CARROT_SEED_WOOD_COST:
-							if wood + PENDING_WOOD_RESERVE < GOAL_WOOD_NOW:
-								if num_items(ITEM_HAY) >= h_min:
-									if num_items(ITEM_CARROT) + PENDING_CARROT_RESERVE < GOAL_CARROT_LOOKAHEAD:
-										s2_cg = 0
-										s2_t = mh_s2_tc(seg_k, s2_t, m, chk1, g0, v0, y_tree, y_car, wc_c)
-										if not s2_t:
-											return (k, COMPANION_REQUESTS)
-										did_f = True
-					if not did_f:
-						ce = None
-						if chk1_c:
-							if num_items(ITEM_WOOD) >= CARROT_SEED_WOOD_COST:
-								if num_items(ITEM_HAY) >= CARROT_SEED_HAY_COST:
-									ce = ENTITY_CARROT
-									co = ENTITY_GRASS
-						if not ce:
-							ce = ENTITY_TREE
-							co = ENTITY_GRASS
-							bs = 0
-							if NEEDS_ANY_HAY:
-								hay = num_items(ITEM_HAY)
-								if GOAL_HAY_NOW > hay:
-									bs = 12 - hay * i01
-								elif GOAL_HAY_LOOKAHEAD > hay:
-									bs = 1 - hay * i1
-							elif NEEDS_ANY_CARROTS:
-								hay = num_items(ITEM_HAY)
-							so = bs
-							if NEEDS_ANY_WOOD:
-								wood = num_items(ITEM_WOOD)
-								hv = wood + PENDING_WOOD_RESERVE
-								if GOAL_WOOD_NOW > hv:
-									if nv6_pos:
-										s = 12 - hv * i23
-										if s > bs:
-											bs = s
-									else:
-										bs = 12
-								elif GOAL_WOOD_LOOKAHEAD > hv:
-									s = 1 - hv * i3
+					ce = None
+					if chk1_c:
+						if num_items(ITEM_WOOD) >= CARROT_SEED_WOOD_COST:
+							if num_items(ITEM_HAY) >= CARROT_SEED_HAY_COST:
+								ce = ENTITY_CARROT
+								co = ENTITY_GRASS
+					if not ce:
+						ce = ENTITY_TREE
+						co = ENTITY_GRASS
+						bs = 0
+						if NEEDS_ANY_HAY:
+							hay = num_items(ITEM_HAY)
+							if GOAL_HAY_NOW > hay:
+								bs = 12 - hay * i01
+							elif GOAL_HAY_LOOKAHEAD > hay:
+								bs = 1 - hay * i1
+						elif NEEDS_ANY_CARROTS:
+							hay = num_items(ITEM_HAY)
+						so = bs
+						if NEEDS_ANY_WOOD:
+							wood = num_items(ITEM_WOOD)
+							hv = wood + PENDING_WOOD_RESERVE
+							if GOAL_WOOD_NOW > hv:
+								if nv6_pos:
+									s = 12 - hv * i23
 									if s > bs:
 										bs = s
-							elif NEEDS_ANY_CARROTS:
-								wood = num_items(ITEM_WOOD)
-							if NEEDS_ANY_CARROTS:
-								if wood >= CARROT_SEED_WOOD_COST:
-									if hay >= CARROT_SEED_HAY_COST:
-										chv = num_items(ITEM_CARROT) + PENDING_CARROT_RESERVE
-										if GOAL_CARROT_NOW > chv:
-											s = 12 - chv * i67
+								else:
+									bs = 12
+							elif GOAL_WOOD_LOOKAHEAD > hv:
+								s = 1 - hv * i3
+								if s > bs:
+									bs = s
+						elif NEEDS_ANY_CARROTS:
+							wood = num_items(ITEM_WOOD)
+						if NEEDS_ANY_CARROTS:
+							if wood >= CARROT_SEED_WOOD_COST:
+								if hay >= CARROT_SEED_HAY_COST:
+									chv = num_items(ITEM_CARROT) + PENDING_CARROT_RESERVE
+									if GOAL_CARROT_NOW > chv:
+										s = 12 - chv * i67
+										if s > bs:
+											ce = ENTITY_CARROT
+										elif s > so:
+											co = ENTITY_CARROT
+									elif GOAL_CARROT_LOOKAHEAD > chv:
+										if bs < 1:
+											s = 1 - chv * i7
 											if s > bs:
 												ce = ENTITY_CARROT
 											elif s > so:
 												co = ENTITY_CARROT
-										elif GOAL_CARROT_LOOKAHEAD > chv:
-											if bs < 1:
-												s = 1 - chv * i7
-												if s > bs:
-													ce = ENTITY_CARROT
-												elif s > so:
-													co = ENTITY_CARROT
-											elif not so:
+										elif not so:
+											co = ENTITY_CARROT
+										elif so < 1:
+											if 1 - chv * i7 > so:
 												co = ENTITY_CARROT
-											elif so < 1:
-												if 1 - chv * i7 > so:
-													co = ENTITY_CARROT
-						did_s2 = False
-						if segs2:
-							if ce == ENTITY_TREE:
-								if co == ENTITY_CARROT:
-									did_s2 = True
-									s2_cg = 0
-									s2_t = mh_s2_tc(seg_k, s2_t, m, chk1, g0, v0, y_tree, y_car, wc_c)
-									if not s2_t:
-										return (k, COMPANION_REQUESTS)
-							elif ce == ENTITY_CARROT:
-								if co == ENTITY_GRASS:
-									did_s2 = True
-									s2_t = 1
-									do_pk8 = False
-									if pk8_ok:
-										if pk_c:
-											if num_items(ITEM_POWER) >= 180:
-												if num_items(ITEM_CARROT) >= pf_v_100:
-													do_pk8 = True
-									if do_pk8:
-										s2_cg = 0
-										if not k:
-											pk_lap = 0
-										for m0, m1 in seg_k:
-											e = get_entity_type()
-											if e == ENTITY_CARROT:
-												pk_lap += 1
-												if can_harvest():
-													harvest()
-													plant(ENTITY_PUMPKIN)
-													if num_items(g0) >= v0:
-														return (k, COMPANION_REQUESTS)
-											elif e == ENTITY_DEAD_PUMPKIN:
-												plant(ENTITY_PUMPKIN)
-											elif e != ENTITY_PUMPKIN:
-												if e:
-													if can_harvest():
-														harvest()
-												if not e or e == ENTITY_GRASS or not get_entity_type():
-													if get_ground_type() != GROUND_SOIL:
-														till()
-													plant(ENTITY_PUMPKIN)
-											move(m0)
-											e = get_entity_type()
-											if e != ENTITY_PUMPKIN:
-												if e == ENTITY_DEAD_PUMPKIN:
-													plant(ENTITY_PUMPKIN)
-												elif e == ENTITY_GRASS or not e or can_harvest():
-													if e:
-														if can_harvest():
-															harvest()
-													if get_ground_type() != GROUND_SOIL:
-														till()
-													plant(ENTITY_PUMPKIN)
-											move(m1)
-										if not pk_lap:
-											if not nk:
-												pk_c = 0
-									elif s2_cg >= m:
-										for m0, m1 in seg_k:
-											if can_harvest():
-												harvest()
-												if chk1:
-													if num_items(g0) >= v0:
-														return (k, COMPANION_REQUESTS)
-												if plant(ENTITY_CARROT):
-													PENDING_CARROT_RESERVE += y_car
-													mh_wat(wc_c)
-												else:
-													s2_cg = 0
-											move(m0)
-											if can_harvest():
-												harvest()
-											move(m1)
-									else:
-										if not nk:
-											pk_c = 1
-										seg_ok = True
-										for m0, m1 in seg_k:
-											if can_harvest():
-												harvest()
-												if chk1:
-													if num_items(g0) >= v0:
-														return (k, COMPANION_REQUESTS)
-												if not mh_pc(y_car, wc_c):
-													seg_ok = False
-											else:
-												e = get_entity_type()
-												if e != ENTITY_CARROT:
-													if not e or e == ENTITY_GRASS:
-														if not mh_pc(y_car, wc_c):
-															seg_ok = False
-													else:
-														seg_ok = False
-											move(m0)
-											e = get_entity_type()
-											if e == ENTITY_GRASS:
-												if can_harvest():
-													harvest()
-											elif e:
-												if not pk_c and e == ENTITY_PUMPKIN:
-													seg_ok = False
-												elif can_harvest():
-													harvest()
-													if chk1:
-														if num_items(g0) >= v0:
-															return (k, COMPANION_REQUESTS)
-													if get_ground_type() == GROUND_SOIL:
-														till()
-												else:
-													seg_ok = False
-											elif get_ground_type() == GROUND_SOIL:
-												till()
-											move(m1)
-										if seg_ok:
-											s2_cg += 1
-										else:
-											s2_cg = 0
-						if not did_s2:
-							s2_t = 1
-							s2_cg = 0
-							cs = (ce, co)
-							if segs2:
-								if not segs2_f:
-									segs2_f = []
-									for ss in segs2:
-										sf = []
-										for loc_m0, loc_m1 in ss:
-											sf.append((0, loc_m0, 0))
-											sf.append((0, loc_m1, 1))
-										segs2_f.append(sf)
-								loc_seg = segs2_f[k]
-							else:
-								loc_seg = seg_k
-							for idx, mv, pr in loc_seg:
-								c = cs[pr]
-								e = get_entity_type()
-								if e == ENTITY_GRASS:
-									if c == ENTITY_GRASS:
-										if can_harvest():
-											harvest()
-										move(mv)
-										continue
-									if can_harvest():
-										harvest()
-								elif e:
-									if not can_harvest():
-										move(mv)
-										continue
+					cs = (ce, co)
+					for idx, mv, pr in seg_k:
+						c = cs[pr]
+						e = get_entity_type()
+						if e == ENTITY_GRASS:
+							if c == ENTITY_GRASS:
+								if can_harvest():
 									harvest()
-									if chk1:
-										if num_items(g0) >= v0:
-											return (k, COMPANION_REQUESTS)
-								if c == ENTITY_GRASS:
-									if get_ground_type() == GROUND_SOIL:
-										till()
-								else:
-									if c == ENTITY_CARROT:
-										if get_ground_type() != GROUND_SOIL:
-											till()
-									if plant(c):
-										if c == ENTITY_CARROT:
-											PENDING_CARROT_RESERVE += y_car
-											loc_wc = wc_c
-										elif c == ENTITY_TREE:
-											PENDING_WOOD_RESERVE += y_tree
-											loc_wc = 0.3
-										else:
-											PENDING_WOOD_RESERVE += y_bush
-											loc_wc = wc_c
-										mh_wat(loc_wc)
 								move(mv)
+								continue
+							if can_harvest():
+								harvest()
+						elif e:
+							if not can_harvest():
+								move(mv)
+								continue
+							harvest()
+							if chk1:
+								if num_items(g0) >= v0:
+									return (k, COMPANION_REQUESTS)
+						if c == ENTITY_GRASS:
+							if get_ground_type() == GROUND_SOIL:
+								till()
+						else:
+							if c == ENTITY_CARROT:
+								if get_ground_type() != GROUND_SOIL:
+									till()
+							if plant(c):
+								if c == ENTITY_CARROT:
+									PENDING_CARROT_RESERVE += y_car
+									loc_wc = wc_c
+								elif c == ENTITY_TREE:
+									PENDING_WOOD_RESERVE += y_tree
+									loc_wc = 0.3
+								else:
+									PENDING_WOOD_RESERVE += y_bush
+									loc_wc = wc_c
+								mh_wat(loc_wc)
+						move(mv)
 					if has_pi:
 						if s5:
 							if num_items(ITEM_CARROT) >= 1000:
@@ -4150,7 +3847,6 @@ def mixed_ham(cl, m, n, k, lp, goal, fm, pi, di=0, dd=1):
 					break
 				if lp:
 					ks = ks_full
-					at_0 = True
 					if num_items(ITEM_POWER) < MIN_POWER_BEFORE_REFILL:
 						return (0, COMPANION_REQUESTS)
 					PENDING_WOOD_RESERVE = 0
@@ -4202,8 +3898,7 @@ def mixed_ham(cl, m, n, k, lp, goal, fm, pi, di=0, dd=1):
 					need_vars()
 					PENDING_WOOD_RESERVE = 0
 					PENDING_CARROT_RESERVE = 0
-					hy_chk, chk1, chk1_c, wc_c, pk8_ok, pf_v_100, need_h, tw_iw, i1, i01, i3, i23, i7, i67, h_lim, w_cut_lim, pk12_a, pk12_any, pf_v_m, nv6_pos, f_tc, h_min = mh_upd(lp, gn, has_pi, g0, pf_v, n, fm, wc_off, is12_4, u0, u0_lvl, has_s2)
-					f_tc_go = f_tc and has_pi and gn == 1
+					hy_chk, chk1, chk1_c, wc_c, pk8_ok, pf_v_100, need_h, tw_iw, i1, i01, i3, i23, i7, i67, h_lim, w_cut_lim, pk12_a, pk12_any, pf_v_m, nv6_pos = mh_upd(lp, gn, has_pi, g0, pf_v, n, fm, wc_off, is12_4, u0, u0_lvl)
 				else:
 					return (nk, COMPANION_REQUESTS)
 			elif it0 not in MIXED_FARM_ITEM_SET:
@@ -4221,17 +3916,13 @@ def mixed_ham(cl, m, n, k, lp, goal, fm, pi, di=0, dd=1):
 				PENDING_CARROT_RESERVE = 0
 				u0, u0_lvl = ACTIVE_UNLOCK_PLAN[pi]
 				gn, g0, v0, g1, v1 = mh_goal(get_cost(u0))
-				hy_chk, chk1, chk1_c, wc_c, pk8_ok, pf_v_100, need_h, tw_iw, i1, i01, i3, i23, i7, i67, h_lim, w_cut_lim, pk12_a, pk12_any, pf_v_m, nv6_pos, f_tc, h_min = mh_upd(lp, gn, has_pi, g0, pf_v, n, fm, wc_off, is12_4, u0, u0_lvl, has_s2)
-				f_tc_go = f_tc and has_pi and gn == 1
+				hy_chk, chk1, chk1_c, wc_c, pk8_ok, pf_v_100, need_h, tw_iw, i1, i01, i3, i23, i7, i67, h_lim, w_cut_lim, pk12_a, pk12_any, pf_v_m, nv6_pos = mh_upd(lp, gn, has_pi, g0, pf_v, n, fm, wc_off, is12_4, u0, u0_lvl)
 		if nk:
 			ks = ks_full[nk:]
-			at_0 = False
 		elif did_b:
 			ks = ks_full
-			at_0 = True
 		elif lp:
 			ks = ks_full
-			at_0 = True
 			if num_items(ITEM_POWER) < MIN_POWER_BEFORE_REFILL:
 				return (0, COMPANION_REQUESTS)
 			PENDING_WOOD_RESERVE = 0
