@@ -836,30 +836,39 @@ fn just_sha256_it(random: &mut SysRandom) -> i32 {
     w[3] = u32::from_be_bytes([buffer[12], buffer[13], buffer[14], buffer[15]]);
     w[4] = 0x8000_0000;
     w[15] = 128;
-    for i in 16..64 {
+    let mut i = 16usize;
+    while i < 64 {
         let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
         let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
         w[i] = w[i - 16].wrapping_add(s0).wrapping_add(w[i - 7]).wrapping_add(s1);
+        i += 1;
     }
     let (mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut h) = (
         0x6a09e667u32, 0xbb67ae85u32, 0x3c6ef372u32, 0xa54ff53au32,
         0x510e527fu32, 0x9b05688cu32, 0x1f83d9abu32, 0x5be0cd19u32,
     );
-    for i in 0..64 {
-        let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
-        let ch = (e & f) ^ (!e & g);
-        let t1 = h.wrapping_add(s1).wrapping_add(ch).wrapping_add(K[i]).wrapping_add(w[i]);
-        let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
-        let maj = (a & b) ^ (a & c) ^ (b & c);
-        let t2 = s0.wrapping_add(maj);
-        h = g;
-        g = f;
-        f = e;
-        e = d.wrapping_add(t1);
-        d = c;
-        c = b;
-        b = a;
-        a = t1.wrapping_add(t2);
+    macro_rules! rnd {
+        ($a:ident,$b:ident,$c:ident,$d:ident,$e:ident,$f:ident,$g:ident,$h:ident,$idx:expr) => {{
+            let s1 = $e.rotate_right(6) ^ $e.rotate_right(11) ^ $e.rotate_right(25);
+            let ch = ($e & $f) ^ (!$e & $g);
+            let t1 = $h.wrapping_add(s1).wrapping_add(ch).wrapping_add(K[$idx]).wrapping_add(w[$idx]);
+            let s0 = $a.rotate_right(2) ^ $a.rotate_right(13) ^ $a.rotate_right(22);
+            let maj = ($a & $b) ^ ($a & $c) ^ ($b & $c);
+            $d = $d.wrapping_add(t1);
+            $h = t1.wrapping_add(s0.wrapping_add(maj));
+        }};
+    }
+    let mut r = 0usize;
+    while r < 64 {
+        rnd!(a, b, c, d, e, f, g, h, r);
+        rnd!(h, a, b, c, d, e, f, g, r + 1);
+        rnd!(g, h, a, b, c, d, e, f, r + 2);
+        rnd!(f, g, h, a, b, c, d, e, r + 3);
+        rnd!(e, f, g, h, a, b, c, d, r + 4);
+        rnd!(d, e, f, g, h, a, b, c, r + 5);
+        rnd!(c, d, e, f, g, h, a, b, r + 6);
+        rnd!(b, c, d, e, f, g, h, a, r + 7);
+        r += 8;
     }
     let h0 = 0x6a09e667u32.wrapping_add(a);
     (h0.swap_bytes() as i32) & 0x7FFFFFFF
@@ -877,65 +886,98 @@ fn dur_seconds(a: i64) -> f64 {
 }
 
 /// System.Collections.Generic.PriorityQueue (quaternary heap, same sift rules, so equal
-/// priorities come out in the same order as in the game).
+/// priorities come out in the same order as in the game; split SOA for tight L1 cache comparisons).
 #[derive(Clone)]
 struct PriorityQueue<T> {
-    nodes: Vec<(T, i64)>,
+    prios: Vec<i64>,
+    elems: Vec<T>,
 }
 
-impl<T: Clone> PriorityQueue<T> {
+impl<T: Copy> PriorityQueue<T> {
     fn new() -> Self {
-        PriorityQueue { nodes: Vec::new() }
+        PriorityQueue { prios: Vec::new(), elems: Vec::new() }
     }
+    #[inline(always)]
     fn enqueue(&mut self, element: T, priority: i64) {
-        let node = (element, priority);
-        self.nodes.push(node.clone());
-        let mut idx = self.nodes.len() - 1;
-        while idx > 0 {
-            let parent = (idx - 1) >> 2;
-            if node.1 >= self.nodes[parent].1 {
-                break;
+        let mut idx = self.prios.len();
+        self.prios.push(priority);
+        self.elems.push(element);
+        let pp = self.prios.as_mut_ptr();
+        let ep = self.elems.as_mut_ptr();
+        unsafe {
+            while idx > 0 {
+                let parent = (idx - 1) >> 2;
+                let parent_p = *pp.add(parent);
+                if priority >= parent_p {
+                    break;
+                }
+                *pp.add(idx) = parent_p;
+                *ep.add(idx) = *ep.add(parent);
+                idx = parent;
             }
-            self.nodes[idx] = self.nodes[parent].clone();
-            idx = parent;
+            *pp.add(idx) = priority;
+            *ep.add(idx) = element;
         }
-        self.nodes[idx] = node;
     }
-    fn peek(&self) -> Option<&(T, i64)> {
-        self.nodes.first()
+    #[inline(always)]
+    fn peek(&self) -> Option<(T, i64)> {
+        if self.prios.is_empty() {
+            None
+        } else {
+            unsafe { Some((*self.elems.get_unchecked(0), *self.prios.get_unchecked(0))) }
+        }
     }
+    #[inline(always)]
     fn dequeue(&mut self) -> Option<(T, i64)> {
-        if self.nodes.is_empty() {
+        let n = self.prios.len();
+        if n == 0 {
             return None;
         }
-        let root = self.nodes[0].clone();
-        let node = self.nodes.pop().unwrap();
-        let size = self.nodes.len();
-        if size > 0 {
-            let mut idx = 0usize;
-            loop {
-                let first = (idx << 2) + 1;
-                if first >= size {
-                    break;
-                }
-                let mut min_child = first;
-                let upper = (first + 4).min(size);
-                let mut i = first + 1;
-                while i < upper {
-                    if self.nodes[i].1 < self.nodes[min_child].1 {
-                        min_child = i;
+        let size = n - 1;
+        unsafe {
+            let pp = self.prios.as_mut_ptr();
+            let ep = self.elems.as_mut_ptr();
+            let root = (*ep, *pp);
+            let last_p = *pp.add(size);
+            let last_e = *ep.add(size);
+            self.prios.set_len(size);
+            self.elems.set_len(size);
+            if size > 0 {
+                let mut idx = 0usize;
+                loop {
+                    let first = (idx << 2) + 1;
+                    if first >= size {
+                        break;
                     }
-                    i += 1;
+                    let mut min_child = first;
+                    let mut min_p = *pp.add(first);
+                    if first + 3 < size {
+                        let p1 = *pp.add(first + 1);
+                        if p1 < min_p { min_p = p1; min_child = first + 1; }
+                        let p2 = *pp.add(first + 2);
+                        if p2 < min_p { min_p = p2; min_child = first + 2; }
+                        let p3 = *pp.add(first + 3);
+                        if p3 < min_p { min_p = p3; min_child = first + 3; }
+                    } else {
+                        let mut i = first + 1;
+                        while i < size {
+                            let pi = *pp.add(i);
+                            if pi < min_p { min_p = pi; min_child = i; }
+                            i += 1;
+                        }
+                    }
+                    if last_p <= min_p {
+                        break;
+                    }
+                    *pp.add(idx) = min_p;
+                    *ep.add(idx) = *ep.add(min_child);
+                    idx = min_child;
                 }
-                if node.1 <= self.nodes[min_child].1 {
-                    break;
-                }
-                self.nodes[idx] = self.nodes[min_child].clone();
-                idx = min_child;
+                *pp.add(idx) = last_p;
+                *ep.add(idx) = last_e;
             }
-            self.nodes[idx] = node;
+            Some(root)
         }
-        Some(root)
     }
 }
 
@@ -13017,6 +13059,8 @@ struct Sim {
     wet_cells: usize,
     /// cells holding EC::Dinosaur or EC::Apple (O(1) any_free_cell in dino_on_move)
     dino_or_apple: i32,
+    /// bitset of cells holding EC::Dinosaur or EC::Apple (fast L1 find_free_cells)
+    da_bits: Vec<u64>,
     /// scratch buffer for water_decay AVX2 hit indices
     wd_hits: Vec<u16>,
     wx: i32,
@@ -13035,9 +13079,9 @@ struct Sim {
     treasure_cells: RefCell<(u64, Vec<(i32, i32)>)>,
     /// the run's seed, for GOLD_DIAG lines
     gd_seed: i32,
-    // PumpkinController
-    pumpkins: FxMap<(i32, i32), E>,
-    groups: FxMap<u64, RectInt>,
+    // PumpkinController (flat grid arrays — zero HashMap/Vec allocs!)
+    pumpkin_at: Vec<Option<E>>,
+    pumpkin_group: Vec<Option<RectInt>>,
     // harness bookkeeping
     track_collected: bool,
     collected: Vec<(i64, Items)>,
@@ -13139,6 +13183,7 @@ impl Sim {
             cells: Vec::new(),
             wet_cells: 0,
             dino_or_apple: 0,
+            da_bits: Vec::new(),
             wd_hits: Vec::with_capacity(128),
             wx: 0,
             wy: 0,
@@ -13151,8 +13196,8 @@ impl Sim {
             grid_version: 0,
             treasure_cells: RefCell::new((u64::MAX, Vec::new())),
             gd_seed: seed,
-            pumpkins: FxMap::default(),
-            groups: FxMap::default(),
+            pumpkin_at: Vec::new(),
+            pumpkin_group: Vec::new(),
             track_collected: true,
             collected: Vec::new(),
             error: None,
@@ -13477,7 +13522,7 @@ impl Sim {
         }
         loop {
             match self.timers.peek() {
-                Some(&(element, _)) if self.current_time < goal_time && self.timer_stopped(element) => {
+                Some((element, _)) if self.current_time < goal_time && self.timer_stopped(element) => {
                     self.timers.dequeue();
                 }
                 _ => break,
@@ -14080,7 +14125,11 @@ impl Sim {
         let (owx, owy) = (self.wx, self.wy);
         self.update_world_size();
         let old = std::mem::take(&mut self.cells);
-        self.cells = vec![GridCell { entity: None, water_volume: 0.0, cactus_number: -1, ground: "grassland" }; (self.wx * self.wy) as usize];
+        let n = (self.wx * self.wy) as usize;
+        self.cells = vec![GridCell { entity: None, water_volume: 0.0, cactus_number: -1, ground: "grassland" }; n];
+        self.pumpkin_at = vec![None; n];
+        self.pumpkin_group = vec![None; n];
+        self.da_bits = vec![0u64; (n + 63) >> 6];
         self.dino_or_apple = 0;
         self.grid_version += 1;
         for j in 0..self.wy {
@@ -14195,6 +14244,22 @@ impl Sim {
                 let ci = ci16 as usize;
                 let w = self.cells[ci].water_volume;
                 if w > 0.0 {
+                    if !audit_on {
+                        let nw = (w * 0.99).clamp(0.0, 1.0);
+                        self.cells[ci].water_volume = nw;
+                        if nw == 0.0 {
+                            self.wet_cells -= 1;
+                        }
+                        if nw != w {
+                            if let Some(e) = self.cells[ci].entity {
+                                let b = self.ent(e);
+                                if !b.is_grown && is_growable(b.class) {
+                                    self.update_farm_object(e);
+                                }
+                            }
+                        }
+                        continue;
+                    }
                     let k = (ci % wx) as i32;
                     let j = (ci / wx) as i32;
                     if audit_on {
@@ -14384,6 +14449,7 @@ impl Sim {
         self.cells[i].entity = Some(e);
         if matches!(class, EC::Dinosaur | EC::Apple) {
             self.dino_or_apple += 1;
+            self.da_bits[i >> 6] |= 1u64 << (i & 63);
         }
         self.grid_version += 1;
         self.on_restart(e);
@@ -14413,6 +14479,7 @@ impl Sim {
                 self.cells[i].entity = None;
                 if is_da {
                     self.dino_or_apple -= 1;
+                    self.da_bits[i >> 6] &= !(1u64 << (i & 63));
                 }
                 self.grid_version += 1;
             }
@@ -15223,21 +15290,32 @@ impl Sim {
             let b = self.ent(p);
             (b.x, b.y)
         };
-        self.pumpkins.insert(pos, p);
-        self.merge_with_others(pos);
+        let ci = self.idx(pos.0, pos.1);
+        self.pumpkin_at[ci] = Some(p);
+        self.merge_with_others(pos, ci);
     }
 
     /// returns (size.x, numWeird); size 0 means the pumpkin was not part of a group
     fn remove_pumpkin(&mut self, p: E) -> (i32, i32) {
         let mut num_weird = 0;
-        let rect = match self.groups.get(&eptr(p)) {
-            Some(r) => *r,
+        let (px, py) = {
+            let b = self.ent(p);
+            (b.x, b.y)
+        };
+        let rect = if self.in_bounds(px, py) {
+            let ci = self.idx(px, py);
+            if self.pumpkin_at[ci] == Some(p) {
+                self.pumpkin_group[ci]
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        let rect = match rect {
+            Some(r) => r,
             None => {
-                let (x, y) = {
-                    let b = self.ent(p);
-                    (b.x, b.y)
-                };
-                self.remove_entity(x, y, true);
+                self.remove_entity(px, py, true);
                 return (0, 0);
             }
         };
@@ -15251,18 +15329,20 @@ impl Sim {
             let f = |a: &mut Vec<f64>| -> String { if a.is_empty() { return String::new(); } a.sort_by(|x, y| x.partial_cmp(y).unwrap()); let n = a.len(); let m: f64 = a.iter().sum::<f64>() / n as f64; format!("n={} mean={:.3} p10={:.2} p50={:.2} p90={:.2}", n, m, a[n / 10], a[n / 2], a[n * 9 / 10]) };
             eprintln!("PKW {:.3} size={} in12: {} | L: {} stock={}", dur_seconds(self.current_time), rect.w + 1, f(&mut v), f(&mut l), self.items[item_id("water")]);
         }
-        for item in rect.positions() {
-            if let Some(&q) = self.pumpkins.get(&item) {
-                self.groups.remove(&eptr(q));
-            }
-            if let Some(e) = self.entity_at(item.0, item.1) {
-                let b = self.ent(e);
-                if b.class == EC::Pumpkin && b.weird {
-                    num_weird += 1;
+        let wx = self.wx;
+        for gy in rect.y..=rect.y + rect.h {
+            for gx in rect.x..=rect.x + rect.w {
+                let ci = (gx + wx * gy) as usize;
+                self.pumpkin_at[ci] = None;
+                self.pumpkin_group[ci] = None;
+                if let Some(e) = self.cells[ci].entity {
+                    let b = self.ent(e);
+                    if b.class == EC::Pumpkin && b.weird {
+                        num_weird += 1;
+                    }
                 }
+                self.remove_entity(gx, gy, true);
             }
-            self.remove_entity(item.0, item.1, true);
-            self.pumpkins.remove(&item);
         }
         (rect.w + 1, num_weird)
     }
@@ -15278,54 +15358,89 @@ impl Sim {
         block
     }
 
-    fn merge_with_others(&mut self, pos: (i32, i32)) {
+    fn merge_with_others(&mut self, pos: (i32, i32), ci: usize) {
+        let wx = self.wx;
         let y = self.wy;
-        let n = (y * y) as usize;
-        // array[i].x is the size of the largest full square whose low-left corner is cell i
-        let mut array = vec![0i32; n];
-        for &(px, py) in self.pumpkins.keys() {
-            if px >= 0 && px < y && py >= 0 && py < y {
-                array[(px + y * py) as usize] = 1;
-            }
-        }
-        // The game grows every square one size per sweep until a sweep changes nothing; that
-        // ends with each cell at 1 + the smallest of its three upper/right neighbours (a pumpkin
-        // off the last row and column), the size of its largest square, and `num` at the largest
-        // of those (at least 1): computed here in one sweep from the top right.
-        let mut num = 1;
         let yu = y as usize;
-        for r in (0..yu.saturating_sub(1)).rev() {
-            for c in (0..yu - 1).rev() {
-                let j = c + yu * r;
-                if array[j] != 0 {
-                    let m = array[j + 1].min(array[j + yu]).min(array[j + yu + 1]);
-                    array[j] = m + 1;
-                    num = num.max(m + 1);
+        // O(1) quick reject: if no 2x2 square containing `pos` has all 4 grown pumpkins,
+        // the largest square is strictly 1x1!
+        let (px, py) = pos;
+        let has_p = |x: i32, yy: i32| -> bool {
+            x >= 0 && x < wx && x < y && yy >= 0 && yy < y && self.pumpkin_at[(x + wx * yy) as usize].is_some()
+        };
+        let can_2x2 = (has_p(px + 1, py) && ((has_p(px, py + 1) && has_p(px + 1, py + 1)) || (has_p(px, py - 1) && has_p(px + 1, py - 1))))
+            || (has_p(px - 1, py) && ((has_p(px, py + 1) && has_p(px - 1, py + 1)) || (has_p(px, py - 1) && has_p(px - 1, py - 1))));
+        if !can_2x2 {
+            self.pumpkin_group[ci] = Some(RectInt { x: px, y: py, w: 0, h: 0 });
+            return;
+        }
+        let n = yu * yu;
+        let mut stack_dp = [0u8; 1024];
+        let mut heap_dp: Vec<u8>;
+        let dp: &mut [u8] = if n <= 1024 {
+            &mut stack_dp[..n]
+        } else {
+            heap_dp = vec![0u8; n];
+            &mut heap_dp[..n]
+        };
+        if wx == y {
+            for i in 0..n {
+                dp[i] = self.pumpkin_at[i].is_some() as u8;
+            }
+        } else {
+            dp.fill(0);
+            let lim_x = wx.min(y) as usize;
+            let wxu = wx as usize;
+            for r in 0..yu {
+                for c in 0..lim_x {
+                    dp[c + yu * r] = self.pumpkin_at[c + wxu * r].is_some() as u8;
                 }
             }
         }
-        let rect = self.largest_square(&array, y, num, pos);
-        let positions = rect.positions();
-        let first = self.pumpkins[&positions[0]];
+        let mut num: u8 = 1;
+        if yu >= 2 {
+            for r in (0..yu - 1).rev() {
+                let row = yu * r;
+                let nrow = row + yu;
+                for c in (0..yu - 1).rev() {
+                    let j = c + row;
+                    if dp[j] != 0 {
+                        let m = dp[j + 1].min(dp[c + nrow]).min(dp[c + nrow + 1]);
+                        let v = m + 1;
+                        dp[j] = v;
+                        if v > num { num = v; }
+                    }
+                }
+            }
+        }
+        let rect = self.largest_square(dp, y, num as i32, pos);
+        let first = self.pumpkin_at[(rect.x + wx * rect.y) as usize].unwrap();
         let mysterious = self.ent(first).mysterious_number;
-        for item in positions {
-            let q = self.pumpkins[&item];
-            self.groups.insert(eptr(q), rect);
-            self.ent_mut(q).mysterious_number = mysterious;
+        for gy in rect.y..=rect.y + rect.h {
+            let row = (wx * gy) as usize;
+            for gx in rect.x..=rect.x + rect.w {
+                let j = row + gx as usize;
+                self.pumpkin_group[j] = Some(rect);
+                if let Some(q) = self.pumpkin_at[j] {
+                    self.ent_mut(q).mysterious_number = mysterious;
+                }
+            }
         }
     }
 
-    fn largest_square(&self, dp: &[i32], n: i32, mut square_size: i32, pos: (i32, i32)) -> RectInt {
+    fn largest_square(&self, dp: &[u8], n: i32, mut square_size: i32, pos: (i32, i32)) -> RectInt {
         while square_size > 1 {
-            // (only the corners whose square holds pos, in the same order)
             let (x0, x1) = ((pos.0 - square_size + 1).max(0), pos.0.min(n - 1));
             let (y0, y1) = ((pos.1 - square_size + 1).max(0), pos.1.min(n - 1));
             for ry in y0..=y1 {
+                let row = (n * ry) as usize;
                 for rx in x0..=x1 {
-                    let i = (rx + n * ry) as usize;
-                    let r = RectInt { x: rx, y: ry, w: square_size - 1, h: square_size - 1 };
-                    if dp[i] >= square_size && !self.has_overlaps(&r) {
-                        return r;
+                    let i = row + rx as usize;
+                    if (dp[i] as i32) >= square_size {
+                        let r = RectInt { x: rx, y: ry, w: square_size - 1, h: square_size - 1 };
+                        if !self.has_overlaps(&r) {
+                            return r;
+                        }
                     }
                 }
             }
@@ -15334,11 +15449,16 @@ impl Sim {
         RectInt { x: pos.0, y: pos.1, w: 0, h: 0 }
     }
 
+    #[inline(always)]
     fn has_overlaps(&self, r: &RectInt) -> bool {
-        for item in r.positions() {
-            if let Some(&q) = self.pumpkins.get(&item) {
-                if let Some(g) = self.groups.get(&eptr(q)) {
-                    if g.x_max() > r.x_max() || g.y_max() > r.y_max() || g.x < r.x || g.y < r.y {
+        let wx = self.wx;
+        let rx_max = r.x_max();
+        let ry_max = r.y_max();
+        for gy in r.y..=ry_max {
+            let row = (wx * gy) as usize;
+            for gx in r.x..=rx_max {
+                if let Some(g) = self.pumpkin_group[row + gx as usize] {
+                    if g.x_max() > rx_max || g.y_max() > ry_max || g.x < r.x || g.y < r.y {
                         return true;
                     }
                 }
@@ -15882,9 +16002,10 @@ impl Sim {
     fn find_free_cells(&mut self, drone_pos: (i32, i32), free_cells: &mut Vec<(i32, i32)>) {
         free_cells.clear();
         let order = self.flood_order(drone_pos);
+        let bits = self.da_bits.as_slice();
         for &(ci, x, y) in order.iter() {
-            let blocked = matches!(self.cells[ci as usize].entity, Some(e) if matches!(self.ent(e).class, EC::Dinosaur | EC::Apple));
-            if !blocked {
+            let cui = ci as usize;
+            if (unsafe { *bits.get_unchecked(cui >> 6) } & (1u64 << (cui & 63))) == 0 {
                 free_cells.push((x as i32, y as i32));
             }
         }
@@ -23516,8 +23637,12 @@ mod fork_cache {
                 had_incorrect_sunflower_harvest: sim.had_incorrect_sunflower_harvest,
                 last_unlock: sim.last_unlock.clone(),
                 grid_version: sim.grid_version,
-                pumpkins: sim.pumpkins.iter().map(|(&k, &v)| (k, v)).collect(),
-                groups: sim.groups.iter().map(|(&k, &v)| (k, v)).collect(),
+                pumpkins: sim.pumpkin_at.iter().enumerate().filter_map(|(i, &oe)| {
+                    oe.map(|e| (((i as i32) % sim.wx, (i as i32) / sim.wx), e))
+                }).collect(),
+                groups: sim.pumpkin_at.iter().zip(sim.pumpkin_group.iter()).filter_map(|(&oe, &og)| {
+                    match (oe, og) { (Some(e), Some(g)) => Some((eptr(e), g)), _ => None }
+                }).collect(),
                 collected: sim.collected.clone(),
                 stat_window: sim.stat_window.clone(),
                 stat_sum: sim.stat_sum.clone(),
@@ -23595,7 +23720,16 @@ mod fork_cache {
             sim.free_ents = self.free_ents.clone();
             sim.cells = self.cells.clone();
             sim.wet_cells = self.wet_cells;
-            sim.dino_or_apple = sim.cells.iter().filter(|c| matches!(c.entity, Some(e) if matches!(sim.ent(e).class, EC::Dinosaur | EC::Apple))).count() as i32;
+            let n_cells = (self.wx * self.wy).max(0) as usize;
+            sim.da_bits = vec![0u64; (n_cells + 63) >> 6];
+            let mut da_cnt = 0i32;
+            for (i, c) in sim.cells.iter().enumerate() {
+                if matches!(c.entity, Some(e) if matches!(sim.ent(e).class, EC::Dinosaur | EC::Apple)) {
+                    da_cnt += 1;
+                    sim.da_bits[i >> 6] |= 1u64 << (i & 63);
+                }
+            }
+            sim.dino_or_apple = da_cnt;
             sim.wx = self.wx;
             sim.wy = self.wy;
             sim.size_limit = self.size_limit;
@@ -23606,13 +23740,20 @@ mod fork_cache {
             sim.treasure_cells.borrow_mut().0 = u64::MAX;
             sim.flood_orders.clear();
             sim.flood_size = (0, 0);
-            sim.pumpkins.clear();
-            for &(k, v) in &self.pumpkins {
-                sim.pumpkins.insert(k, v);
+            sim.pumpkin_at = vec![None; n_cells];
+            sim.pumpkin_group = vec![None; n_cells];
+            let mut gmap: FxMap<u64, RectInt> = FxMap::default();
+            for &(id, r) in &self.groups {
+                gmap.insert(id, r);
             }
-            sim.groups.clear();
-            for &(k, v) in &self.groups {
-                sim.groups.insert(k, v);
+            for &((px, py), e) in &self.pumpkins {
+                if px >= 0 && px < self.wx && py >= 0 && py < self.wy {
+                    let ci = (px + self.wx * py) as usize;
+                    sim.pumpkin_at[ci] = Some(e);
+                    if let Some(&g) = gmap.get(&eptr(e)) {
+                        sim.pumpkin_group[ci] = Some(g);
+                    }
+                }
             }
             sim.collected = self.collected.clone();
             sim.stat_window = self.stat_window.clone();
@@ -23719,8 +23860,8 @@ mod fork_cache {
             w.u64(h.0);
             w.u64(h.1);
         }
-        w.u64(s.timers.nodes.len() as u64);
-        for &(t, prio) in &s.timers.nodes {
+        w.u64(s.timers.prios.len() as u64);
+        for (&t, &prio) in s.timers.elems.iter().zip(s.timers.prios.iter()) {
             w.u64(prio as u64);
             match t.func {
                 TimerFn::Grow(e, tid) => { w.u8(0); w_e(&mut w, e); w.u32(tid); }
@@ -23929,7 +24070,8 @@ mod fork_cache {
             deps.push((name, dk));
         }
         let nt = r.len()?;
-        let mut tnodes = Vec::with_capacity(nt);
+        let mut tprios = Vec::with_capacity(nt);
+        let mut telems = Vec::with_capacity(nt);
         for _ in 0..nt {
             let prio = r.u64()? as i64;
             let func = match r.u8()? {
@@ -23941,7 +24083,8 @@ mod fork_cache {
                 5 => TimerFn::CompleteRepositioning(r_e(&mut r)?),
                 _ => return None,
             };
-            tnodes.push((Timer { func }, prio));
+            tprios.push(prio);
+            telems.push(Timer { func });
         }
         let next_timer_id = r.u32()?;
         let current_time = r.u64()? as i64;
@@ -24147,7 +24290,7 @@ mod fork_cache {
         for _ in 0..nm { sh_lb_modules.push(r.str()?); }
         if !r.0.is_empty() { return None; }
         Some(SimSnap {
-            deps, timers: PriorityQueue { nodes: tnodes }, next_timer_id, current_time, op_duration,
+            deps, timers: PriorityQueue { prios: tprios, elems: telems }, next_timer_id, current_time, op_duration,
             speed_factor, paused, has_error, random_various, random_maze, random_snake, random_cactus,
             random_sunflower, random_pumpkin, random_poly, random_random, random_water, crn_enabled,
             crn_delta, drones, main_drone_id, drone_generation, items, unlocks, unlock_fast,
@@ -29176,6 +29319,10 @@ mod fast_exec {
         pub next_execution_time: i64,
         pub sleepers: Vec<(usize, usize, i64)>,       // (drone_idx, item_id, period)
         pub cell_sleepers: Vec<(usize, i64, i64)>,    // (drone_idx, c0, anchor)
+        pub sleepers_od: i64,
+        pub cell_sleepers_has_water: bool,
+        pub cell_sleepers_has_items: bool,
+        pub cell_sleepers_has_clock: bool,
         pub waiting_scratch: Vec<(usize, i64, i64, i64, u8)>,
         pub jit_ctx: Box<jit::JitCtx>,
     }
@@ -29216,6 +29363,10 @@ mod fast_exec {
                 next_execution_time: now,
                 sleepers: Vec::new(),
                 cell_sleepers: Vec::new(),
+                sleepers_od: 0,
+                cell_sleepers_has_water: false,
+                cell_sleepers_has_items: false,
+                cell_sleepers_has_clock: false,
                 waiting_scratch: Vec::new(),
                 jit_ctx: Box::new(jit::JitCtx::new_empty()),
             }
@@ -29276,6 +29427,9 @@ mod fast_exec {
             }
             self.cell_sleepers.clear();
             self.m_anchor = 0;
+            self.cell_sleepers_has_water = false;
+            self.cell_sleepers_has_items = false;
+            self.cell_sleepers_has_clock = false;
             for &(si, _, _) in &self.sleepers {
                 if let Some(Some(d)) = self.drones.get_mut(si) {
                     d.sleep_flag = false;
@@ -29283,6 +29437,105 @@ mod fast_exec {
             }
             self.sleepers.clear();
             self.m_sleep = 0;
+        }
+
+        /// Extend persistent sleepers for a new chunk window `num` without re-reading cells.
+        /// Caller guarantees no cell/item/op_duration watched by any sleeper changed since last chunk.
+        fn extend_sleepers_for_chunk(&mut self, sim: &Sim, num: i64) {
+            if self.cell_sleepers.is_empty() && self.sleepers.is_empty() {
+                return;
+            }
+            let sleep_ok = self.drones.len() <= 64
+                && (sim.items[item_id("power")] != 0.0 || sim.num_unlocked("sunflowers") == 0);
+            if !sleep_ok || self.cell_sleepers_has_clock || sim.op_duration != self.sleepers_od {
+                self.clear_sleepers();
+                return;
+            }
+            let mut k = 0;
+            while k < self.cell_sleepers.len() {
+                let (si, _c0, old_anchor) = self.cell_sleepers[k];
+                let action = match self.drones.get_mut(si).and_then(|x| x.as_mut()) {
+                    Some(d) if d.op == old_anchor && d.pass_rec && d.cell_cur.n == 0 && !d.cell_prev.bad && d.cell_prev.n > 0 => {
+                        if d.op <= num {
+                            let pn = d.cell_prev.n as usize;
+                            let first_op = d.cell_prev.reads[0].op;
+                            let p = old_anchor - first_op;
+                            let lead = d.cell_prev.reads[pn - 1].op - first_op;
+                            let tgt = num + 1 - lead;
+                            if p > 0 && d.op < tgt {
+                                let skip = p * ((tgt - d.op + p - 1) / p);
+                                d.op += skip;
+                                for r in d.cell_prev.reads[..pn].iter_mut() {
+                                    r.op += skip;
+                                }
+                                let new_anchor = d.op;
+                                d.cell_anchor = new_anchor;
+                                d.anchor_flag = true;
+                                Some(new_anchor)
+                            } else {
+                                // Pass straddles `num`: un-anchor so this drone runs normally
+                                d.cell_anchor = i64::MIN;
+                                d.anchor_flag = false;
+                                None
+                            }
+                        } else {
+                            // Still beyond `num`: keep anchor as-is
+                            d.anchor_flag = true;
+                            Some(old_anchor)
+                        }
+                    }
+                    Some(d) => {
+                        d.cell_anchor = i64::MIN;
+                        d.anchor_flag = false;
+                        None
+                    }
+                    None => None,
+                };
+                match action {
+                    Some(new_anchor) => {
+                        if new_anchor != old_anchor {
+                            self.cell_sleepers[k].2 = new_anchor;
+                            self.sync_bits(si);
+                        }
+                        k += 1;
+                    }
+                    None => {
+                        self.cell_sleepers.swap_remove(k);
+                        self.sync_bits(si);
+                    }
+                }
+            }
+            let mut ks = 0;
+            while ks < self.sleepers.len() {
+                let (si, _id, p) = self.sleepers[ks];
+                let mut changed = false;
+                let mut keep = false;
+                if let Some(Some(d)) = self.drones.get_mut(si) {
+                    if d.sleep_flag && p > 0 {
+                        keep = true;
+                        if d.op <= num {
+                            let tgt = num + 1;
+                            if d.op < tgt {
+                                let skip = p * ((tgt - d.op + p - 1) / p);
+                                d.op += skip;
+                                if let Some((at, _)) = d.spin_read.as_mut() {
+                                    *at = d.op - p;
+                                }
+                                changed = true;
+                            }
+                        }
+                    }
+                }
+                if keep {
+                    if changed {
+                        self.sync_bits(si);
+                    }
+                    ks += 1;
+                } else {
+                    self.sleepers.swap_remove(ks);
+                    self.sync_bits(si);
+                }
+            }
         }
     }
 
@@ -31536,7 +31789,7 @@ mod fast_exec {
                 sync_top_iter(c, drone);
                 if f.is_spawn_root || drone.frames.is_empty() {
                     val_set(&mut drone.return_val, ret_val);
-                    drone.set_se(FastSE::Terminated);
+                    drone.frames.clear();
                     c.resumes = resumes + 1;
                     c.stop_reason = STOP_YIELD_READY;
                     return ptr::null();
@@ -34180,6 +34433,10 @@ mod fast_exec {
                 return;
             }
         }
+        if drone.frames.is_empty() {
+            drone.set_se(FastSE::Terminated);
+            return;
+        }
         let mut op = drone.op;
         #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
         let r = if jit::jit_enabled() {
@@ -35047,7 +35304,7 @@ mod fast_exec {
                         drone.iters.truncate(f.iter_base);
                         if f.is_spawn_root || drone.frames.is_empty() {
                             val_set(&mut drone.return_val, ret_val);
-                            drone.set_se(FastSE::Terminated);
+                            drone.frames.clear();
                             *op_out = op;
                             drone.resumes = resumes + 1;
                             return Ok(());
@@ -35079,7 +35336,7 @@ mod fast_exec {
                         drone.last_static = false;
                         if f.is_spawn_root || drone.frames.is_empty() {
                             val_set(&mut drone.return_val, VAL_NONE);
-                            drone.set_se(FastSE::Terminated);
+                            drone.frames.clear();
                             *op_out = op;
                             drone.resumes = resumes + 1;
                             return Ok(());
@@ -35651,9 +35908,14 @@ mod fast_exec {
             }
             FInst::ModuleEnd => {
                 val_set(&mut drone.return_val, VAL_NONE);
-                drone.set_se(FastSE::Terminated);
+                for &v in &drone.regs {
+                    val_dec(v);
+                }
+                drone.regs.clear();
+                drone.iters.clear();
+                drone.frames.clear();
                 *resumes += 1;
-                return Ok(1);
+                return Ok(2);
             }
             FInst::Fail(m) => {
                 return Err(FAIL_MSGS[m as usize].into());
@@ -35915,6 +36177,7 @@ mod fast_exec {
                     waiting.push((si, p, num + 1, 0, 2));
                     if !d.sleep_flag {
                         fe.sleepers.push((si, id, p));
+                        fe.sleepers_od = sim.op_duration;
                         fe.drones[si].as_mut().unwrap().sleep_flag = true;
                         fe.sync_bits(si);
                     }
@@ -35995,6 +36258,12 @@ mod fast_exec {
                                 val_set(&mut dm.regs[fp + local_idx as usize], val_num(t_last));
                             }
                             fe.cell_sleepers.push((si, c, anchor));
+                            fe.sleepers_od = sim.op_duration;
+                            for r in &prev.reads[..prev.n as usize] {
+                                if r.kind == 8 { fe.cell_sleepers_has_water = true; }
+                                if r.kind == 10 || r.kind == 14 { fe.cell_sleepers_has_items = true; }
+                                if r.kind == 9 || r.kind == 13 { fe.cell_sleepers_has_clock = true; }
+                            }
                         }
                         waiting.push((si, p, 0, lead, 1));
                     } else {
@@ -36688,282 +36957,173 @@ mod fast_exec {
         Ok((ops_i, false))
     }
 
-    // ---- Main Scheduler Entry Point (execute_fast_until) ------------------------------------
-    pub fn execute_fast_until(sim: &mut Sim, goal_time: i64, mut target_run_time: i64) {
-        let mut fe = sim.fast_exec.take().unwrap();
-        let prog = fe.prog.clone();
-        let const_strs = std::mem::take(&mut fe.const_strs);
+    // ---- Single-Chunk Executor + Persistent Full-Run Fast Loop ------------------------------
+    /// Runs one <= 199-op chunk on `fe` (keeping persistent sleepers alive when valid).
+    /// Returns `true` if all drones terminated (`stop_program_execution` needed).
+    fn execute_one_chunk(
+        sim: &mut Sim,
+        fe: &mut FastExec,
+        prog: &FProgram,
+        const_strs: &[u64],
+        target_run_time: i64,
+    ) -> bool {
+        let num = fe.global_op_count + f64::min(199.0, target_run_time as f64 / sim.op_duration as f64).floor() as i64;
+        fe.win_num = num;
+        fe.extend_sleepers_for_chunk(sim, num);
+        let mut chunk_done = false;
 
-        'chunk: loop {
-            let num = fe.global_op_count + f64::min(199.0, target_run_time as f64 / sim.op_duration as f64).floor() as i64;
-            if !fe.cell_sleepers.is_empty() || !fe.sleepers.is_empty() {
-                fe.clear_sleepers();
-            }
-            fe.win_num = num;
-            let mut chunk_done = false;
-
-            // Dedicated single-drone fast loop (skips bitmasks & skip_busy_waits unless needed)
-            if fe.active_count == 1 && fe.drones.len() <= 64 {
-                let di = fe.m_present.trailing_zeros() as usize;
-                if fe.drones[di].as_ref().map_or(false, |d| d.awaited_drone_id < 0) {
-                    loop {
-                        let mut global_op_count = fe.global_op_count;
-                        {
-                            let d = fe.drones[di].as_mut().unwrap();
-                            if se_is_none(&d.pending_se) && d.op <= num {
-                                run_drone_vm(sim, &prog, &const_strs, d, &mut fe.jit_ctx, num, true, num, num + 1, &mut global_op_count, 1);
-                                fe.global_op_count = global_op_count;
-                            }
-                        }
-                        let need_skip = {
-                            let d = fe.drones[di].as_ref().unwrap();
-                            !sim.paused && !d.lonly_flag && !d.anchor_flag && se_pure_read_code(&d.pending_se).is_some()
-                        };
-                        let g = if need_skip {
-                            fe.sync_bits(di);
-                            match skip_busy_waits_fast(sim, &mut fe, num, global_op_count) {
-                                Some(g) => g,
-                                None => fe.drones[di].as_ref().unwrap().op,
-                            }
-                        } else {
-                            fe.drones[di].as_ref().unwrap().op
-                        };
-                        fe.global_op_count = g;
-
-                        let num3 = num.min(g);
-                        if num3 != global_op_count {
-                            sim.add_ops_to_current_time((num3 - global_op_count) as f64);
-                        }
-
-                        if !sim.paused {
-                            let (mut num2, has_due_se) = {
-                                let d = fe.drones[di].as_mut().unwrap();
-                                let diff = d.op - d.last;
-                                d.last = d.op;
-                                (diff, g <= num && !se_is_none(&d.pending_se))
-                            };
-                            if has_due_se {
-                                let changes_cells = !fe.cell_sleepers.is_empty()
-                                    && se_may_change_cells(sim, di, &fe.drones[di].as_ref().unwrap().pending_se);
-                                let applied = apply_side_effect_fast(sim, &mut fe, di);
-                                let all_done = match applied {
-                                    Ok((_, done)) => done,
-                                    Err(e) => {
-                                        if let Some(d) = fe.drones.get_mut(di).and_then(|x| x.as_mut()) {
-                                            d.set_se(FastSE::Error(Box::new(e)));
-                                        }
-                                        fe.sync_bits(di);
-                                        let _ = apply_side_effect_fast(sim, &mut fe, di);
-                                        false
-                                    }
-                                };
-                                if all_done {
-                                    if num2 != 0 {
-                                        sim.used_power += num2 as f64 / (200.0 * sim.tweak.action_scale()) / 30.0;
-                                    }
-                                    fe.const_strs = const_strs;
-                                    sim.fast_exec = Some(fe);
-                                    sim.stop_program_execution();
-                                    return;
-                                }
-                                if let Some(d) = fe.drones.get_mut(di).and_then(|x| x.as_mut()) {
-                                    num2 += d.op - d.last;
-                                    d.last = d.op;
-                                }
-                                if !fe.sleepers.is_empty() {
-                                    let cur_g = fe.global_op_count;
-                                    wake_sleepers_fast(sim, &mut fe, cur_g, di);
-                                }
-                                if changes_cells && !fe.cell_sleepers.is_empty() {
-                                    let cur_g = fe.global_op_count;
-                                    wake_cell_sleepers_fast(sim, &mut fe, &const_strs, cur_g, di);
-                                }
-                                if num2 != 0 {
-                                    sim.used_power += num2 as f64 / (200.0 * sim.tweak.action_scale()) / 30.0;
-                                }
-                                // Check if SpawnDrone or Clear changed drone topology
-                                if fe.active_count != 1
-                                    || fe.drones.len() > 64
-                                    || fe.drones.get(di).and_then(|x| x.as_ref()).is_none()
-                                {
-                                    if fe.drones.len() <= 64 {
-                                        for i in 0..fe.drones.len() {
-                                            fe.sync_bits(i);
-                                        }
-                                    }
-                                    let g_after = if fe.drones.len() <= 64 {
-                                        let running = fe.m_present & !fe.m_await;
-                                        masked_min_i64(&fe.ops, running, num)
-                                    } else {
-                                        let mut m = i64::MAX;
-                                        for d in fe.drones.iter().flatten() {
-                                            if d.awaited_drone_id < 0 && d.op < m { m = d.op; }
-                                        }
-                                        if m < i64::MAX { m } else { num }
-                                    };
-                                    fe.global_op_count = g_after;
-                                    fe.next_execution_time = sim.current_time + dur_mul(sim.op_duration, (g_after - num3) as f64);
-                                    let adv = g_after.min(num) - num3;
-                                    if adv != 0 {
-                                        sim.add_ops_to_current_time(adv as f64);
-                                    }
-                                    chunk_done = g_after > num || sim.paused;
-                                    break;
-                                }
-                            } else if num2 != 0 {
-                                sim.used_power += num2 as f64 / (200.0 * sim.tweak.action_scale()) / 30.0;
-                            }
-                        }
-
-                        let g_after = fe.drones[di].as_ref().unwrap().op;
-                        fe.global_op_count = g_after;
-                        fe.next_execution_time = sim.current_time + dur_mul(sim.op_duration, (g_after - num3) as f64);
-                        let adv = g_after.min(num) - num3;
-                        if adv != 0 {
-                            sim.add_ops_to_current_time(adv as f64);
-                        }
-                        if g_after > num || sim.paused {
-                            fe.sync_bits(di);
-                            chunk_done = true;
-                            break;
-                        }
-                    }
-                }
-            }
-
-            if !chunk_done {
-                if fe.drones.len() <= 64 {
-                    let mut in_win = 0u64;
-                    let mut pm = fe.m_present & !fe.m_await;
-                    while pm != 0 {
-                        let i = pm.trailing_zeros() as usize;
-                        pm &= pm - 1;
-                        if unsafe { *fe.ops_run.get_unchecked(i) } <= num {
-                            in_win |= 1u64 << i;
-                        }
-                    }
-                    fe.m_in_win = in_win;
-                }
-
+        // Dedicated single-drone fast loop (skips bitmasks & skip_busy_waits unless needed)
+        if fe.active_count == 1 && fe.drones.len() <= 64 {
+            let di = fe.m_present.trailing_zeros() as usize;
+            if fe.drones[di].as_ref().map_or(false, |d| d.awaited_drone_id < 0) {
                 loop {
                     let mut global_op_count = fe.global_op_count;
-                    let n = fe.drones.len();
-                    if fe.active_count == 1 && n <= 64 {
-                        let di = fe.m_present.trailing_zeros() as usize;
-                        let bit = 1u64 << di;
-                        if (fe.m_in_win & !fe.m_se & bit) != 0 {
-                            let d = fe.drones[di].as_mut().unwrap();
-                            run_drone_vm(sim, &prog, &const_strs, d, &mut fe.jit_ctx, num, true, num, num + 1, &mut global_op_count, 1);
+                    {
+                        let d = fe.drones[di].as_mut().unwrap();
+                        if se_is_none(&d.pending_se) && d.op <= num {
+                            run_drone_vm(sim, prog, const_strs, d, &mut fe.jit_ctx, num, true, num, num + 1, &mut global_op_count, 1);
                             fe.global_op_count = global_op_count;
-                            fe.sync_bits(di);
-                        }
-                    } else if n <= 64 {
-                        let running = fe.m_present & !fe.m_await;
-                        let runnable_mask = running & !fe.m_se & fe.m_in_win;
-                        if runnable_mask != 0 {
-                            let active = fe.active_count;
-                            if runnable_mask.is_power_of_two() {
-                                let only_di = runnable_mask.trailing_zeros() as usize;
-                                let other_unflushed = (fe.m_dirty & !runnable_mask) != 0;
-                                let peers_in_win = (running & !runnable_mask) & fe.m_in_win;
-                                let peer_min = if peers_in_win != 0 {
-                                    masked_min_i64(&fe.ops, peers_in_win, num + 1).min(num + 1)
-                                } else {
-                                    num + 1
-                                };
-                                if !other_unflushed && unsafe { *fe.ops.get_unchecked(only_di) } < peer_min {
-                                    let d = fe.drones[only_di].as_mut().unwrap();
-                                    run_drone_vm(sim, &prog, &const_strs, d, &mut fe.jit_ctx, num, true, num, peer_min, &mut global_op_count, active);
-                                    fe.global_op_count = global_op_count;
-                                } else {
-                                    let d = fe.drones[only_di].as_mut().unwrap();
-                                    let mut dummy = global_op_count;
-                                    run_drone_vm(sim, &prog, &const_strs, d, &mut fe.jit_ctx, num, false, num, num + 1, &mut dummy, active);
-                                }
-                                fe.sync_bits(only_di);
-                            } else {
-                                let mut rm = runnable_mask;
-                                while rm != 0 {
-                                    let i = rm.trailing_zeros() as usize;
-                                    rm &= rm - 1;
-                                    let d = fe.drones[i].as_mut().unwrap();
-                                    let mut dummy = global_op_count;
-                                    run_drone_vm(sim, &prog, &const_strs, d, &mut fe.jit_ctx, num, false, num, num + 1, &mut dummy, active);
-                                    fe.sync_bits(i);
-                                }
-                            }
-                        }
-                    } else {
-                        let mut runnable_count = 0usize;
-                        let mut only_di = 0usize;
-                        let mut peer_min = num + 1;
-                        let mut other_unflushed = false;
-                        for i in 0..n {
-                            let Some(d) = fe.drones[i].as_ref() else { continue };
-                            if d.awaited_drone_id >= 0 {
-                                if d.op != d.last { other_unflushed = true; }
-                                continue;
-                            }
-                            if se_is_none(&d.pending_se) && d.op <= num {
-                                runnable_count += 1;
-                                only_di = i;
-                            } else {
-                                if d.op < peer_min { peer_min = d.op; }
-                                if d.op != d.last { other_unflushed = true; }
-                            }
-                        }
-                        if runnable_count == 1 && !other_unflushed && fe.drones[only_di].as_ref().unwrap().op < peer_min {
-                            let active = fe.active_count;
-                            let d = fe.drones[only_di].as_mut().unwrap();
-                            run_drone_vm(sim, &prog, &const_strs, d, &mut fe.jit_ctx, num, true, num, peer_min, &mut global_op_count, active);
-                            fe.global_op_count = global_op_count;
-                            fe.sync_bits(only_di);
-                        } else if runnable_count > 0 {
-                            let active = fe.active_count;
-                            for i in 0..n {
-                                let runnable = match fe.drones[i].as_ref() {
-                                    Some(d) => d.awaited_drone_id < 0 && se_is_none(&d.pending_se) && d.op <= num,
-                                    None => false,
-                                };
-                                if runnable {
-                                    let d = fe.drones[i].as_mut().unwrap();
-                                    let mut dummy = global_op_count;
-                                    run_drone_vm(sim, &prog, &const_strs, d, &mut fe.jit_ctx, num, false, num, num + 1, &mut dummy, active);
-                                    fe.sync_bits(i);
-                                }
-                            }
                         }
                     }
-
-                    let g = match skip_busy_waits_fast(sim, &mut fe, num, global_op_count) {
-                        Some(g) => g,
-                        None => {
-                            if fe.drones.len() <= 64 {
-                                let running = fe.m_present & !fe.m_await;
-                                let rw = running & fe.m_in_win;
-                                masked_min_i64(&fe.ops, if rw != 0 { rw } else { running }, num)
-                            } else {
-                                let mut m = i64::MAX;
-                                for d in fe.drones.iter().flatten() {
-                                    if d.awaited_drone_id < 0 && d.op < m {
-                                        m = d.op;
-                                    }
-                                }
-                                if m < i64::MAX { m } else { num }
-                            }
+                    let need_skip = {
+                        let d = fe.drones[di].as_ref().unwrap();
+                        !sim.paused && !d.lonly_flag && !d.anchor_flag && se_pure_read_code(&d.pending_se).is_some()
+                    };
+                    let g = if need_skip {
+                        fe.sync_bits(di);
+                        match skip_busy_waits_fast(sim, fe, num, global_op_count) {
+                            Some(g) => g,
+                            None => fe.drones[di].as_ref().unwrap().op,
                         }
+                    } else {
+                        fe.drones[di].as_ref().unwrap().op
                     };
                     fe.global_op_count = g;
 
-                    let mut num2: i64 = 0;
                     let num3 = num.min(g);
                     if num3 != global_op_count {
                         sim.add_ops_to_current_time((num3 - global_op_count) as f64);
                     }
 
                     if !sim.paused {
-                        if fe.drones.len() <= 64 {
+                        let (mut num2, has_due_se) = {
+                            let d = fe.drones[di].as_mut().unwrap();
+                            let diff = d.op - d.last;
+                            d.last = d.op;
+                            (diff, g <= num && !se_is_none(&d.pending_se))
+                        };
+                        if has_due_se {
+                            let changes_cells = !fe.cell_sleepers.is_empty()
+                                && se_may_change_cells(sim, di, &fe.drones[di].as_ref().unwrap().pending_se);
+                            let applied = apply_side_effect_fast(sim, fe, di);
+                            let all_done = match applied {
+                                Ok((_, done)) => done,
+                                Err(e) => {
+                                    if let Some(d) = fe.drones.get_mut(di).and_then(|x| x.as_mut()) {
+                                        d.set_se(FastSE::Error(Box::new(e)));
+                                    }
+                                    fe.sync_bits(di);
+                                    let _ = apply_side_effect_fast(sim, fe, di);
+                                    false
+                                }
+                            };
+                            if all_done {
+                                if num2 != 0 {
+                                    sim.used_power += num2 as f64 / (200.0 * sim.tweak.action_scale()) / 30.0;
+                                }
+                                return true;
+                            }
+                            if let Some(d) = fe.drones.get_mut(di).and_then(|x| x.as_mut()) {
+                                num2 += d.op - d.last;
+                                d.last = d.op;
+                            }
+                            if !fe.sleepers.is_empty() {
+                                let cur_g = fe.global_op_count;
+                                wake_sleepers_fast(sim, fe, cur_g, di);
+                            }
+                            if changes_cells && !fe.cell_sleepers.is_empty() {
+                                let cur_g = fe.global_op_count;
+                                wake_cell_sleepers_fast(sim, fe, const_strs, cur_g, di);
+                            }
+                            if num2 != 0 {
+                                sim.used_power += num2 as f64 / (200.0 * sim.tweak.action_scale()) / 30.0;
+                            }
+                            if fe.active_count != 1
+                                || fe.drones.len() > 64
+                                || fe.drones.get(di).and_then(|x| x.as_ref()).is_none()
+                            {
+                                if fe.drones.len() <= 64 {
+                                    for i in 0..fe.drones.len() {
+                                        fe.sync_bits(i);
+                                    }
+                                }
+                                let g_after = if fe.drones.len() <= 64 {
+                                    let running = fe.m_present & !fe.m_await;
+                                    masked_min_i64(&fe.ops, running, num)
+                                } else {
+                                    let mut m = i64::MAX;
+                                    for d in fe.drones.iter().flatten() {
+                                        if d.awaited_drone_id < 0 && d.op < m { m = d.op; }
+                                    }
+                                    if m < i64::MAX { m } else { num }
+                                };
+                                fe.global_op_count = g_after;
+                                fe.next_execution_time = sim.current_time + dur_mul(sim.op_duration, (g_after - num3) as f64);
+                                let adv = g_after.min(num) - num3;
+                                if adv != 0 {
+                                    sim.add_ops_to_current_time(adv as f64);
+                                }
+                                chunk_done = g_after > num || sim.paused;
+                                break;
+                            }
+                        } else if num2 != 0 {
+                            sim.used_power += num2 as f64 / (200.0 * sim.tweak.action_scale()) / 30.0;
+                        }
+                    }
+
+                    let g_after = fe.drones[di].as_ref().unwrap().op;
+                    fe.global_op_count = g_after;
+                    fe.next_execution_time = sim.current_time + dur_mul(sim.op_duration, (g_after - num3) as f64);
+                    let adv = g_after.min(num) - num3;
+                    if adv != 0 {
+                        sim.add_ops_to_current_time(adv as f64);
+                    }
+                    if g_after > num || sim.paused {
+                        fe.sync_bits(di);
+                        chunk_done = true;
+                        break;
+                    }
+                }
+            }
+        }
+
+        if !chunk_done {
+            if fe.drones.len() <= 64 {
+                let running = fe.m_present & !fe.m_await;
+                let mut in_win = 0u64;
+                let mut pm = running;
+                while pm != 0 {
+                    let i = pm.trailing_zeros() as usize;
+                    pm &= pm - 1;
+                    if unsafe { *fe.ops_run.get_unchecked(i) } <= num {
+                        in_win |= 1u64 << i;
+                    }
+                }
+                fe.m_in_win = in_win;
+                // Ultra-fast skip when every active drone is mid-action or anchored beyond `num`!
+                if in_win == 0 && !sim.paused {
+                    let special = running & fe.m_special & !fe.m_lonly & !fe.m_anchor;
+                    if (special & !fe.m_sleep) == 0 {
+                        let global_op_count = fe.global_op_count;
+                        let g = masked_min_i64(&fe.ops, running, num);
+                        fe.global_op_count = g;
+                        let num3 = num.min(g);
+                        if num3 != global_op_count {
+                            sim.add_ops_to_current_time((num3 - global_op_count) as f64);
+                        }
+                        if fe.m_dirty != 0 {
                             let mut dm = fe.m_dirty;
+                            let mut num2: i64 = 0;
                             while dm != 0 {
                                 let i = dm.trailing_zeros() as usize;
                                 dm &= dm - 1;
@@ -36976,154 +37136,305 @@ mod fast_exec {
                                 }
                             }
                             fe.m_dirty = 0;
-
-                            if fe.global_op_count <= num {
-                                let mut di_mask = fe.m_present & !fe.m_await & fe.m_se & fe.m_in_win;
-                                while di_mask != 0 && fe.global_op_count <= num {
-                                    let di = di_mask.trailing_zeros() as usize;
-                                    di_mask &= di_mask - 1;
-                                    if unsafe { *fe.ops.get_unchecked(di) } > fe.global_op_count {
-                                        continue;
-                                    }
-                                    let changes_cells = !fe.cell_sleepers.is_empty()
-                                        && se_may_change_cells(sim, di, &fe.drones[di].as_ref().unwrap().pending_se);
-                                    let applied = apply_side_effect_fast(sim, &mut fe, di);
-                                    let all_done = match applied {
-                                        Ok((_, done)) => done,
-                                        Err(e) => {
-                                            if let Some(d) = fe.drones.get_mut(di).and_then(|x| x.as_mut()) {
-                                                d.set_se(FastSE::Error(Box::new(e)));
-                                            }
-                                            fe.sync_bits(di);
-                                            let _ = apply_side_effect_fast(sim, &mut fe, di);
-                                            false
-                                        }
-                                    };
-                                    if all_done {
-                                        if num2 != 0 {
-                                            sim.used_power += num2 as f64 / (200.0 * sim.tweak.action_scale()) / 30.0;
-                                        }
-                                        fe.const_strs = const_strs;
-                                        sim.fast_exec = Some(fe);
-                                        sim.stop_program_execution();
-                                        return;
-                                    }
-                                    if let Some(d) = fe.drones.get_mut(di).and_then(|x| x.as_mut()) {
-                                        num2 += d.op - d.last;
-                                        d.last = d.op;
-                                        if di < 64 {
-                                            fe.ops[di] = d.op;
-                                            fe.lasts[di] = d.op;
-                                            fe.m_dirty &= !(1u64 << di);
-                                        }
-                                    }
-                                    if !fe.sleepers.is_empty() {
-                                        let cur_g = fe.global_op_count;
-                                        wake_sleepers_fast(sim, &mut fe, cur_g, di);
-                                    }
-                                    if changes_cells && !fe.cell_sleepers.is_empty() {
-                                        let cur_g = fe.global_op_count;
-                                        wake_cell_sleepers_fast(sim, &mut fe, &const_strs, cur_g, di);
-                                    }
-                                    let after_di = if di < 63 { !0u64 << (di + 1) } else { 0u64 };
-                                    di_mask = (fe.m_present & !fe.m_await & fe.m_se & fe.m_in_win) & after_di;
-                                }
-                            }
-                        } else {
-                            for (i, slot) in fe.drones.iter_mut().enumerate() {
-                                if let Some(d) = slot.as_mut() {
-                                    let diff = d.op - d.last;
-                                    d.last = d.op;
-                                    num2 += diff;
-                                    if i < 64 {
-                                        fe.ops[i] = d.op;
-                                        fe.lasts[i] = d.op;
-                                        fe.m_dirty &= !(1u64 << i);
-                                    }
-                                }
-                            }
-                            let mut di = 0usize;
-                            while di < fe.drones.len() && fe.global_op_count <= num {
-                                let due = match fe.drones[di].as_ref() {
-                                    Some(d) => d.awaited_drone_id < 0 && !se_is_none(&d.pending_se) && d.op <= fe.global_op_count,
-                                    None => false,
-                                };
-                                if due {
-                                    let changes_cells = !fe.cell_sleepers.is_empty()
-                                        && se_may_change_cells(sim, di, &fe.drones[di].as_ref().unwrap().pending_se);
-                                    let applied = apply_side_effect_fast(sim, &mut fe, di);
-                                    let all_done = match applied {
-                                        Ok((_, done)) => done,
-                                        Err(e) => {
-                                            if let Some(d) = fe.drones.get_mut(di).and_then(|x| x.as_mut()) {
-                                                d.set_se(FastSE::Error(Box::new(e)));
-                                            }
-                                            fe.sync_bits(di);
-                                            let _ = apply_side_effect_fast(sim, &mut fe, di);
-                                            false
-                                        }
-                                    };
-                                    if all_done {
-                                        if num2 != 0 {
-                                            sim.used_power += num2 as f64 / (200.0 * sim.tweak.action_scale()) / 30.0;
-                                        }
-                                        fe.const_strs = const_strs;
-                                        sim.fast_exec = Some(fe);
-                                        sim.stop_program_execution();
-                                        return;
-                                    }
-                                    if let Some(d) = fe.drones.get_mut(di).and_then(|x| x.as_mut()) {
-                                        num2 += d.op - d.last;
-                                        d.last = d.op;
-                                        if di < 64 {
-                                            fe.ops[di] = d.op;
-                                            fe.lasts[di] = d.op;
-                                            fe.m_dirty &= !(1u64 << di);
-                                        }
-                                    }
-                                    if !fe.sleepers.is_empty() {
-                                        let cur_g = fe.global_op_count;
-                                        wake_sleepers_fast(sim, &mut fe, cur_g, di);
-                                    }
-                                    if changes_cells && !fe.cell_sleepers.is_empty() {
-                                        let cur_g = fe.global_op_count;
-                                        wake_cell_sleepers_fast(sim, &mut fe, &const_strs, cur_g, di);
-                                    }
-                                }
-                                di += 1;
+                            if num2 != 0 {
+                                sim.used_power += num2 as f64 / (200.0 * sim.tweak.action_scale()) / 30.0;
                             }
                         }
-                        if num2 != 0 {
-                            sim.used_power += num2 as f64 / (200.0 * sim.tweak.action_scale()) / 30.0;
+                        fe.next_execution_time = sim.current_time + dur_mul(sim.op_duration, (g - num3) as f64);
+                        if g > num {
+                            return false;
                         }
-                    }
-
-                    let g_after = if fe.drones.len() <= 64 {
-                        let running = fe.m_present & !fe.m_await;
-                        let rw = running & fe.m_in_win;
-                        masked_min_i64(&fe.ops, if rw != 0 { rw } else { running }, num)
-                    } else {
-                        let mut m = i64::MAX;
-                        for d in fe.drones.iter().flatten() {
-                            if d.awaited_drone_id < 0 && d.op < m {
-                                m = d.op;
-                            }
-                        }
-                        if m < i64::MAX { m } else { num }
-                    };
-                    fe.global_op_count = g_after;
-                    fe.next_execution_time = sim.current_time + dur_mul(sim.op_duration, (g_after - num3) as f64);
-                    let adv = g_after.min(num) - num3;
-                    if adv != 0 {
-                        sim.add_ops_to_current_time(adv as f64);
-                    }
-                    if g_after > num || sim.paused {
-                        break;
                     }
                 }
             }
 
-            // Continue directly into the next 199-op chunk if no timer or stop condition intervenes
+            loop {
+                let mut global_op_count = fe.global_op_count;
+                let n = fe.drones.len();
+                if fe.active_count == 1 && n <= 64 {
+                    let di = fe.m_present.trailing_zeros() as usize;
+                    let bit = 1u64 << di;
+                    if (fe.m_in_win & !fe.m_se & bit) != 0 {
+                        let d = fe.drones[di].as_mut().unwrap();
+                        run_drone_vm(sim, prog, const_strs, d, &mut fe.jit_ctx, num, true, num, num + 1, &mut global_op_count, 1);
+                        fe.global_op_count = global_op_count;
+                        fe.sync_bits(di);
+                    }
+                } else if n <= 64 {
+                    let running = fe.m_present & !fe.m_await;
+                    let runnable_mask = running & !fe.m_se & fe.m_in_win;
+                    if runnable_mask != 0 {
+                        let active = fe.active_count;
+                        if runnable_mask.is_power_of_two() {
+                            let only_di = runnable_mask.trailing_zeros() as usize;
+                            let other_unflushed = (fe.m_dirty & !runnable_mask) != 0;
+                            let peers_in_win = (running & !runnable_mask) & fe.m_in_win;
+                            let peer_min = if peers_in_win != 0 {
+                                masked_min_i64(&fe.ops, peers_in_win, num + 1).min(num + 1)
+                            } else {
+                                num + 1
+                            };
+                            if !other_unflushed && unsafe { *fe.ops.get_unchecked(only_di) } < peer_min {
+                                let d = fe.drones[only_di].as_mut().unwrap();
+                                run_drone_vm(sim, prog, const_strs, d, &mut fe.jit_ctx, num, true, num, peer_min, &mut global_op_count, active);
+                                fe.global_op_count = global_op_count;
+                            } else {
+                                let d = fe.drones[only_di].as_mut().unwrap();
+                                let mut dummy = global_op_count;
+                                run_drone_vm(sim, prog, const_strs, d, &mut fe.jit_ctx, num, false, num, num + 1, &mut dummy, active);
+                            }
+                            fe.sync_bits(only_di);
+                        } else {
+                            let mut rm = runnable_mask;
+                            while rm != 0 {
+                                let i = rm.trailing_zeros() as usize;
+                                rm &= rm - 1;
+                                let d = fe.drones[i].as_mut().unwrap();
+                                let mut dummy = global_op_count;
+                                run_drone_vm(sim, prog, const_strs, d, &mut fe.jit_ctx, num, false, num, num + 1, &mut dummy, active);
+                                fe.sync_bits(i);
+                            }
+                        }
+                    }
+                } else {
+                    let mut runnable_count = 0usize;
+                    let mut only_di = 0usize;
+                    let mut peer_min = num + 1;
+                    let mut other_unflushed = false;
+                    for i in 0..n {
+                        let Some(d) = fe.drones[i].as_ref() else { continue };
+                        if d.awaited_drone_id >= 0 {
+                            if d.op != d.last { other_unflushed = true; }
+                            continue;
+                        }
+                        if se_is_none(&d.pending_se) && d.op <= num {
+                            runnable_count += 1;
+                            only_di = i;
+                        } else {
+                            if d.op < peer_min { peer_min = d.op; }
+                            if d.op != d.last { other_unflushed = true; }
+                        }
+                    }
+                    if runnable_count == 1 && !other_unflushed && fe.drones[only_di].as_ref().unwrap().op < peer_min {
+                        let active = fe.active_count;
+                        let d = fe.drones[only_di].as_mut().unwrap();
+                        run_drone_vm(sim, prog, const_strs, d, &mut fe.jit_ctx, num, true, num, peer_min, &mut global_op_count, active);
+                        fe.global_op_count = global_op_count;
+                        fe.sync_bits(only_di);
+                    } else if runnable_count > 0 {
+                        let active = fe.active_count;
+                        for i in 0..n {
+                            let runnable = match fe.drones[i].as_ref() {
+                                Some(d) => d.awaited_drone_id < 0 && se_is_none(&d.pending_se) && d.op <= num,
+                                None => false,
+                            };
+                            if runnable {
+                                let d = fe.drones[i].as_mut().unwrap();
+                                let mut dummy = global_op_count;
+                                run_drone_vm(sim, prog, const_strs, d, &mut fe.jit_ctx, num, false, num, num + 1, &mut dummy, active);
+                                fe.sync_bits(i);
+                            }
+                        }
+                    }
+                }
+
+                let g = match skip_busy_waits_fast(sim, fe, num, global_op_count) {
+                    Some(g) => g,
+                    None => {
+                        if fe.drones.len() <= 64 {
+                            let running = fe.m_present & !fe.m_await;
+                            let rw = running & fe.m_in_win;
+                            masked_min_i64(&fe.ops, if rw != 0 { rw } else { running }, num)
+                        } else {
+                            let mut m = i64::MAX;
+                            for d in fe.drones.iter().flatten() {
+                                if d.awaited_drone_id < 0 && d.op < m {
+                                    m = d.op;
+                                }
+                            }
+                            if m < i64::MAX { m } else { num }
+                        }
+                    }
+                };
+                fe.global_op_count = g;
+
+                let mut num2: i64 = 0;
+                let num3 = num.min(g);
+                if num3 != global_op_count {
+                    sim.add_ops_to_current_time((num3 - global_op_count) as f64);
+                }
+
+                if !sim.paused {
+                    if fe.drones.len() <= 64 {
+                        let mut dm = fe.m_dirty;
+                        while dm != 0 {
+                            let i = dm.trailing_zeros() as usize;
+                            dm &= dm - 1;
+                            let op_i = unsafe { *fe.ops.get_unchecked(i) };
+                            let last_i = unsafe { *fe.lasts.get_unchecked(i) };
+                            num2 += op_i - last_i;
+                            unsafe { *fe.lasts.get_unchecked_mut(i) = op_i; }
+                            if let Some(d) = fe.drones[i].as_mut() {
+                                d.last = op_i;
+                            }
+                        }
+                        fe.m_dirty = 0;
+
+                        if fe.global_op_count <= num {
+                            let mut di_mask = fe.m_present & !fe.m_await & fe.m_se & fe.m_in_win;
+                            while di_mask != 0 && fe.global_op_count <= num {
+                                let di = di_mask.trailing_zeros() as usize;
+                                di_mask &= di_mask - 1;
+                                if unsafe { *fe.ops.get_unchecked(di) } > fe.global_op_count {
+                                    continue;
+                                }
+                                let changes_cells = !fe.cell_sleepers.is_empty()
+                                    && se_may_change_cells(sim, di, &fe.drones[di].as_ref().unwrap().pending_se);
+                                let applied = apply_side_effect_fast(sim, fe, di);
+                                let all_done = match applied {
+                                    Ok((_, done)) => done,
+                                    Err(e) => {
+                                        if let Some(d) = fe.drones.get_mut(di).and_then(|x| x.as_mut()) {
+                                            d.set_se(FastSE::Error(Box::new(e)));
+                                        }
+                                        fe.sync_bits(di);
+                                        let _ = apply_side_effect_fast(sim, fe, di);
+                                        false
+                                    }
+                                };
+                                if all_done {
+                                    if num2 != 0 {
+                                        sim.used_power += num2 as f64 / (200.0 * sim.tweak.action_scale()) / 30.0;
+                                    }
+                                    return true;
+                                }
+                                if let Some(d) = fe.drones.get_mut(di).and_then(|x| x.as_mut()) {
+                                    num2 += d.op - d.last;
+                                    d.last = d.op;
+                                    if di < 64 {
+                                        fe.ops[di] = d.op;
+                                        fe.lasts[di] = d.op;
+                                        fe.m_dirty &= !(1u64 << di);
+                                    }
+                                }
+                                if !fe.sleepers.is_empty() {
+                                    let cur_g = fe.global_op_count;
+                                    wake_sleepers_fast(sim, fe, cur_g, di);
+                                }
+                                if changes_cells && !fe.cell_sleepers.is_empty() {
+                                    let cur_g = fe.global_op_count;
+                                    wake_cell_sleepers_fast(sim, fe, const_strs, cur_g, di);
+                                }
+                                let after_di = if di < 63 { !0u64 << (di + 1) } else { 0u64 };
+                                di_mask = (fe.m_present & !fe.m_await & fe.m_se & fe.m_in_win) & after_di;
+                            }
+                        }
+                    } else {
+                        for (i, slot) in fe.drones.iter_mut().enumerate() {
+                            if let Some(d) = slot.as_mut() {
+                                let diff = d.op - d.last;
+                                d.last = d.op;
+                                num2 += diff;
+                                if i < 64 {
+                                    fe.ops[i] = d.op;
+                                    fe.lasts[i] = d.op;
+                                    fe.m_dirty &= !(1u64 << i);
+                                }
+                            }
+                        }
+                        let mut di = 0usize;
+                        while di < fe.drones.len() && fe.global_op_count <= num {
+                            let due = match fe.drones[di].as_ref() {
+                                Some(d) => d.awaited_drone_id < 0 && !se_is_none(&d.pending_se) && d.op <= fe.global_op_count,
+                                None => false,
+                            };
+                            if due {
+                                let changes_cells = !fe.cell_sleepers.is_empty()
+                                    && se_may_change_cells(sim, di, &fe.drones[di].as_ref().unwrap().pending_se);
+                                let applied = apply_side_effect_fast(sim, fe, di);
+                                let all_done = match applied {
+                                    Ok((_, done)) => done,
+                                    Err(e) => {
+                                        if let Some(d) = fe.drones.get_mut(di).and_then(|x| x.as_mut()) {
+                                            d.set_se(FastSE::Error(Box::new(e)));
+                                        }
+                                        fe.sync_bits(di);
+                                        let _ = apply_side_effect_fast(sim, fe, di);
+                                        false
+                                    }
+                                };
+                                if all_done {
+                                    if num2 != 0 {
+                                        sim.used_power += num2 as f64 / (200.0 * sim.tweak.action_scale()) / 30.0;
+                                    }
+                                    return true;
+                                }
+                                if let Some(d) = fe.drones.get_mut(di).and_then(|x| x.as_mut()) {
+                                    num2 += d.op - d.last;
+                                    d.last = d.op;
+                                    if di < 64 {
+                                        fe.ops[di] = d.op;
+                                        fe.lasts[di] = d.op;
+                                        fe.m_dirty &= !(1u64 << di);
+                                    }
+                                }
+                                if !fe.sleepers.is_empty() {
+                                    let cur_g = fe.global_op_count;
+                                    wake_sleepers_fast(sim, fe, cur_g, di);
+                                }
+                                if changes_cells && !fe.cell_sleepers.is_empty() {
+                                    let cur_g = fe.global_op_count;
+                                    wake_cell_sleepers_fast(sim, fe, const_strs, cur_g, di);
+                                }
+                            }
+                            di += 1;
+                        }
+                    }
+                    if num2 != 0 {
+                        sim.used_power += num2 as f64 / (200.0 * sim.tweak.action_scale()) / 30.0;
+                    }
+                }
+
+                let g_after = if fe.drones.len() <= 64 {
+                    let running = fe.m_present & !fe.m_await;
+                    let rw = running & fe.m_in_win;
+                    masked_min_i64(&fe.ops, if rw != 0 { rw } else { running }, num)
+                } else {
+                    let mut m = i64::MAX;
+                    for d in fe.drones.iter().flatten() {
+                        if d.awaited_drone_id < 0 && d.op < m {
+                            m = d.op;
+                        }
+                    }
+                    if m < i64::MAX { m } else { num }
+                };
+                fe.global_op_count = g_after;
+                fe.next_execution_time = sim.current_time + dur_mul(sim.op_duration, (g_after - num3) as f64);
+                let adv = g_after.min(num) - num3;
+                if adv != 0 {
+                    sim.add_ops_to_current_time(adv as f64);
+                }
+                if g_after > num || sim.paused {
+                    break;
+                }
+            }
+        }
+        false
+    }
+
+    pub fn execute_fast_until(sim: &mut Sim, goal_time: i64, mut target_run_time: i64) {
+        let mut fe = sim.fast_exec.take().unwrap();
+        let prog = fe.prog.clone();
+        let const_strs = std::mem::take(&mut fe.const_strs);
+        fe.clear_sleepers();
+
+        'chunk: loop {
+            if execute_one_chunk(sim, &mut fe, &prog, &const_strs, target_run_time) {
+                fe.const_strs = const_strs;
+                sim.fast_exec = Some(fe);
+                sim.stop_program_execution();
+                return;
+            }
             if sim.paused
                 || sim.has_error
                 || sim.error.is_some()
@@ -37135,7 +37446,7 @@ mod fast_exec {
             }
             loop {
                 match sim.timers.peek() {
-                    Some(&(element, _)) if sim.current_time < goal_time && sim.timer_stopped(element) => {
+                    Some((element, _)) if sim.current_time < goal_time && sim.timer_stopped(element) => {
                         sim.timers.dequeue();
                     }
                     _ => break,
@@ -37156,6 +37467,167 @@ mod fast_exec {
         }
         fe.const_strs = const_strs;
         sim.fast_exec = Some(fe);
+    }
+
+    /// Persistent full-run fast driver called from `run_once_inner`:
+    /// keeps `fe`/`prog`/`const_strs` in registers across all 60fps frames, skips consecutive
+    /// empty frames in O(1), and preserves `cell_sleepers`/`sleepers` across frames and
+    /// non-invalidating timers (`WaterDecay`, `UsePower`, `ReceiveWater`, `ReceiveFertilizer`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn run_fast_loop(
+        sim: &mut Sim,
+        limit: i64,
+        frame: i64,
+        lb: Option<&'static Lb>,
+        goal_at: &mut Option<f64>,
+        has_fork_prog: bool,
+        frame_ctr: &mut u32,
+        wall_start: std::time::Instant,
+        wall_limit: f64,
+    ) -> R<()> {
+        let mut fe = sim.fast_exec.take().unwrap();
+        let prog = fe.prog.clone();
+        let const_strs = std::mem::take(&mut fe.const_strs);
+        let (job, slot) = RUN_JOB.with(|j| j.get());
+
+        'outer: while sim.current_time < limit && sim.error.is_none() && !sim.finished && !sim.paused {
+            *frame_ctr = frame_ctr.wrapping_add(1);
+            if (*frame_ctr & 255) == 0 && wall_start.elapsed().as_secs_f64() > wall_limit {
+                fe.const_strs = const_strs;
+                sim.fast_exec = Some(fe);
+                sim.error = Some(format!(
+                    "something in this run is taking too long, make an optimization that keeps this run under {}s for whatever code you are running and push it (stopped after {:.1}s of real time at {:.1}s game time){}",
+                    wall_limit,
+                    wall_start.elapsed().as_secs_f64(),
+                    dur_seconds(sim.current_time),
+                    sim.drone_report()
+                ));
+                return Ok(());
+            }
+            if job != usize::MAX && (*frame_ctr & 15) == 0 {
+                if job >= STOP_FROM.load(std::sync::atomic::Ordering::Relaxed) {
+                    fe.const_strs = const_strs;
+                    sim.fast_exec = Some(fe);
+                    return Err("abandoned".into());
+                }
+                let t = (sim.current_time.max(0) as u64).min((1u64 << PROGRESS_TIME_BITS) - 1);
+                unsafe { (*slot).store(((job as u64) << PROGRESS_TIME_BITS) | t, std::sync::atomic::Ordering::Relaxed) };
+            }
+
+            let goal_time = (sim.current_time + frame).min(limit);
+
+            // Inner frame event loop (bit-exact replica of `while !sim.run_next_step(goal_time)`)
+            loop {
+                if sim.has_error {
+                    fe.const_strs = const_strs;
+                    sim.fast_exec = Some(fe);
+                    sim.stop_program_execution();
+                    return Ok(());
+                }
+                loop {
+                    match sim.timers.peek() {
+                        Some((element, _)) if sim.current_time < goal_time && sim.timer_stopped(element) => {
+                            sim.timers.dequeue();
+                        }
+                        _ => break,
+                    }
+                }
+                let next_exec = fe.next_execution_time;
+                let timer_priority = sim.timers.peek().map(|t| t.1);
+                let exec_due = next_exec <= goal_time;
+                if !exec_due && !matches!(timer_priority, Some(p) if p <= goal_time) {
+                    sim.set_time(goal_time);
+                    // Check leaderboard_success at frame end
+                    if let Some(lb) = lb {
+                        if goal_at.is_none() && leaderboard_success(sim, lb) {
+                            *goal_at = Some(dur_seconds(sim.current_time));
+                        }
+                    }
+                    // O(1) empty-frame skip when next live event is multiple frames away
+                    let first_evt = match timer_priority {
+                        Some(p) => next_exec.min(p),
+                        None => next_exec,
+                    };
+                    if first_evt > goal_time + frame && goal_time < limit {
+                        let skip_to = first_evt.min(limit);
+                        let extra = (skip_to - 1 - goal_time) / frame;
+                        if extra > 0 {
+                            let jumped = (goal_time + extra * frame).min(limit);
+                            sim.set_time(jumped);
+                            *frame_ctr = frame_ctr.wrapping_add(extra as u32);
+                        }
+                    }
+                    continue 'outer;
+                }
+                if let Some(p) = timer_priority {
+                    if next_exec >= p {
+                        sim.set_time(p);
+                        let (timer, _) = sim.timers.dequeue().unwrap();
+                        let old_od = sim.op_duration;
+                        sim.run_timer(timer);
+                        // Selective sleeper invalidation based on exact timer effect!
+                        if !fe.cell_sleepers.is_empty() || !fe.sleepers.is_empty() {
+                            match timer.func {
+                                TimerFn::WaterDecay => {
+                                    if fe.cell_sleepers_has_water {
+                                        fe.clear_sleepers();
+                                    }
+                                }
+                                TimerFn::UsePower => {
+                                    if sim.op_duration != old_od
+                                        || sim.items[item_id("power")] == 0.0
+                                        || fe.cell_sleepers_has_items
+                                        || !fe.sleepers.is_empty()
+                                    {
+                                        fe.clear_sleepers();
+                                    }
+                                }
+                                TimerFn::ReceiveWater | TimerFn::ReceiveFertilizer => {
+                                    if fe.cell_sleepers_has_items || !fe.sleepers.is_empty() {
+                                        fe.clear_sleepers();
+                                    }
+                                }
+                                TimerFn::Grow(_, _) | TimerFn::CompleteRepositioning(_) => {
+                                    if !fe.cell_sleepers.is_empty() {
+                                        fe.clear_sleepers();
+                                    }
+                                }
+                            }
+                        }
+                        if sim.error.is_some()
+                            || sim.finished
+                            || sim.until_at.is_some()
+                            || sim.paused
+                            || (sim.fork_hit && has_fork_prog && fe.active_count <= 1)
+                        {
+                            break 'outer;
+                        }
+                        continue;
+                    }
+                }
+                sim.set_time(next_exec);
+                sim.paused = false;
+                let priority2 = timer_priority.unwrap_or(0) - 1;
+                let target_run_time = priority2.min(goal_time) - sim.current_time;
+                if execute_one_chunk(sim, &mut fe, &prog, &const_strs, target_run_time) {
+                    fe.const_strs = const_strs;
+                    sim.fast_exec = Some(fe);
+                    sim.stop_program_execution();
+                    return Ok(());
+                }
+                if sim.error.is_some()
+                    || sim.finished
+                    || sim.until_at.is_some()
+                    || sim.paused
+                    || (sim.fork_hit && has_fork_prog && fe.active_count <= 1)
+                {
+                    break 'outer;
+                }
+            }
+        }
+        fe.const_strs = const_strs;
+        sim.fast_exec = Some(fe);
+        Ok(())
     }
 
     pub fn drone_report_fast(sim: &Sim) -> String {
@@ -37387,37 +37859,51 @@ fn run_once_inner(cfg: &Config, seed: i32) -> R<RunResult> {
     let mut frame_ctr: u32 = 0;
     loop {
         while sim.current_time < limit && sim.error.is_none() && !sim.finished {
-            frame_ctr = frame_ctr.wrapping_add(1);
-            if frame_ctr & 255 == 0 && wall_start.elapsed().as_secs_f64() > wall_limit {
-                sim.error = Some(format!(
-                    "something in this run is taking too long, make an optimization that keeps this run under {}s for whatever code you are running and push it (stopped after {:.1}s of real time at {:.1}s game time){}",
+            if sim.fast_exec.is_some() && !sim.paused && sim.replay.is_none() {
+                fast_exec::run_fast_loop(
+                    &mut sim,
+                    limit,
+                    frame,
+                    lb,
+                    &mut goal_at,
+                    fork_prog.is_some(),
+                    &mut frame_ctr,
+                    wall_start,
                     wall_limit,
-                    wall_start.elapsed().as_secs_f64(),
-                    dur_seconds(sim.current_time),
-                    sim.drone_report()
-                ));
-                break;
-            }
-            let (job, slot) = RUN_JOB.with(|j| j.get());
-            if job != usize::MAX {
-                if job >= STOP_FROM.load(std::sync::atomic::Ordering::Relaxed) {
-                    return Err("abandoned".into());
+                )?;
+            } else {
+                frame_ctr = frame_ctr.wrapping_add(1);
+                if frame_ctr & 255 == 0 && wall_start.elapsed().as_secs_f64() > wall_limit {
+                    sim.error = Some(format!(
+                        "something in this run is taking too long, make an optimization that keeps this run under {}s for whatever code you are running and push it (stopped after {:.1}s of real time at {:.1}s game time){}",
+                        wall_limit,
+                        wall_start.elapsed().as_secs_f64(),
+                        dur_seconds(sim.current_time),
+                        sim.drone_report()
+                    ));
+                    break;
                 }
-                // where this run has got to: its time can only grow from here
-                let t = (sim.current_time.max(0) as u64).min((1u64 << PROGRESS_TIME_BITS) - 1);
-                unsafe { (*slot).store(((job as u64) << PROGRESS_TIME_BITS) | t, std::sync::atomic::Ordering::Relaxed) };
-            }
-            let goal_time = (sim.current_time + frame).min(limit);
-            while !sim.run_next_step(goal_time) {
+                let (job, slot) = RUN_JOB.with(|j| j.get());
+                if job != usize::MAX {
+                    if job >= STOP_FROM.load(std::sync::atomic::Ordering::Relaxed) {
+                        return Err("abandoned".into());
+                    }
+                    // where this run has got to: its time can only grow from here
+                    let t = (sim.current_time.max(0) as u64).min((1u64 << PROGRESS_TIME_BITS) - 1);
+                    unsafe { (*slot).store(((job as u64) << PROGRESS_TIME_BITS) | t, std::sync::atomic::Ordering::Relaxed) };
+                }
+                let goal_time = (sim.current_time + frame).min(limit);
+                while !sim.run_next_step(goal_time) {
+                    if sim.replay.is_some() {
+                        sim.replay_tick();
+                    }
+                    if sim.error.is_some() || sim.finished || sim.until_at.is_some() || (sim.fork_hit && fork_prog.is_some() && sim.main_alone()) {
+                        break;
+                    }
+                }
                 if sim.replay.is_some() {
                     sim.replay_tick();
                 }
-                if sim.error.is_some() || sim.finished || sim.until_at.is_some() || (sim.fork_hit && fork_prog.is_some() && sim.main_alone()) {
-                    break;
-                }
-            }
-            if sim.replay.is_some() {
-                sim.replay_tick();
             }
             if fork_prog.is_some() && sim.error.is_none() {
                 if sim.fork_hit && sim.main_alone() {
