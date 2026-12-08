@@ -23017,7 +23017,7 @@ fn audit_report(script: &std::path::Path, outs: &[&AuditOut]) {
                     continue;
                 }
                 let mut pv: Vec<(&'static str, f64)> = pours.iter().map(|(c, v)| (*c, v / cnt)).filter(|x| x.1 >= 0.5).collect();
-                pv.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap());
+                pv.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap().then(a.0.cmp(b.0)));
                 let ps: Vec<String> = pv.iter().map(|(c, v)| format!("{} {:.0}", c, v)).collect();
                 println!(
                     "  {:>7}  {:<15} {:>6.1} {:>7.1} {:>7.1} {:>6.1}  {}",
