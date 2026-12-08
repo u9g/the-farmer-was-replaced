@@ -101,7 +101,7 @@ thread_local! {
     /// call's callee and call nodes -> (op: 0 <, 1 <=, 2 >, 3 >=; x). Such a read is used only by
     /// its comparison, so a steady loop pass may hold it as the comparison's outcome (see
     /// clock_gate_of and skip_busy_waits).
-    static CLOCK_GATES: RefCell<HashMap<usize, (u8, ClockRhs), FxBuild>> = RefCell::new(HashMap::default());
+    static CLOCK_GATES: RefCell<HashMap<usize, ClockGate, FxBuild>> = RefCell::new(HashMap::default());
     /// while loops with a clock variable (see clock_loop_of): loop node -> its ClockLoop
     static CLOCK_LOOPS: RefCell<HashMap<usize, Rc<ClockLoop>, FxBuild>> = RefCell::new(HashMap::default());
     /// the get_time calls of `v = get_time()` in such a loop (callee and call node) -> the loop node
@@ -139,6 +139,19 @@ fn unlock_name(arg: u8) -> &'static str {
 enum ClockRhs {
     Lit(f64),
     Name(Rc<str>),
+}
+#[derive(Clone)]
+struct ClockGate {
+    op: u8,
+    adj_sign: i8, // 0: t, -1: t - adj, +1: t + adj
+    adj: Option<ClockRhs>,
+    rhs: ClockRhs,
+}
+/// a gated clock read's outcome: the comparison `(t [+- adj]) <op> d`
+#[inline]
+fn clock_outcome_adj(op: u8, sign: i8, t: f64, adj: f64, d: f64) -> bool {
+    let lhs = if sign < 0 { t - adj } else if sign > 0 { t + adj } else { t };
+    clock_outcome(op, lhs, d)
 }
 /// a gated clock read's outcome: the comparison `t <op> d`
 #[inline]
@@ -545,6 +558,7 @@ const OPERATION_OPS: f64 = 1.0;
 // ---------------------------------------------------------------------------------------------
 // System.Random (the seeded subtractive generator used by Mono and .NET's compatibility mode)
 // ---------------------------------------------------------------------------------------------
+#[derive(Clone)]
 struct SysRandom {
     seed_array: [i32; 56],
     inext: usize,
@@ -603,6 +617,14 @@ impl SysRandom {
     }
     /// n draws whose values nobody looks at (the same as n internal_sample calls)
     fn advance(&mut self, n: usize) {
+        if n == 0 {
+            return;
+        }
+        #[cfg(target_arch = "x86_64")]
+        if std::arch::is_x86_feature_detected!("avx2") {
+            unsafe { self.advance_avx2(n); }
+            return;
+        }
         let (mut a, mut b) = (self.inext, self.inextp);
         let sa = &mut self.seed_array;
         for _ in 0..n {
@@ -619,6 +641,101 @@ impl SysRandom {
         }
         self.inext = a;
         self.inextp = b;
+    }
+    #[cfg(target_arch = "x86_64")]
+    #[target_feature(enable = "avx2")]
+    unsafe fn advance_avx2(&mut self, mut rem: usize) {
+        use std::arch::x86_64::*;
+        let mut a = if self.inext + 1 >= 56 { 1 } else { self.inext + 1 };
+        let mut b = if self.inextp + 1 >= 56 { 1 } else { self.inextp + 1 };
+        let sa = self.seed_array.as_mut_ptr();
+        let v_max = _mm256_set1_epi32(i32::MAX);
+        while rem > 0 {
+            let k = (56 - a).min(56 - b).min(rem).min(21);
+            let mut j = 0usize;
+            while j + 8 <= k {
+                let va = _mm256_loadu_si256(sa.add(a + j) as *const __m256i);
+                let vb = _mm256_loadu_si256(sa.add(b + j) as *const __m256i);
+                let mut vr = _mm256_sub_epi32(va, vb);
+                let eq_max = _mm256_cmpeq_epi32(vr, v_max);
+                vr = _mm256_add_epi32(vr, eq_max);
+                let is_neg = _mm256_srai_epi32(vr, 31);
+                vr = _mm256_add_epi32(vr, _mm256_and_si256(is_neg, v_max));
+                _mm256_storeu_si256(sa.add(a + j) as *mut __m256i, vr);
+                j += 8;
+            }
+            while j < k {
+                let mut r = (*sa.add(a + j)).wrapping_sub(*sa.add(b + j));
+                if r == i32::MAX { r -= 1; }
+                if r < 0 { r = r.wrapping_add(i32::MAX); }
+                *sa.add(a + j) = r;
+                j += 1;
+            }
+            a += k;
+            if a >= 56 { a = 1; }
+            b += k;
+            if b >= 56 { b = 1; }
+            rem -= k;
+        }
+        self.inext = if a == 1 { 55 } else { a - 1 };
+        self.inextp = if b == 1 { 55 } else { b - 1 };
+    }
+    #[cfg(target_arch = "x86_64")]
+    #[target_feature(enable = "avx2")]
+    unsafe fn collect_lt_thresh_avx2(&mut self, n: usize, thresh: i32, hits: &mut Vec<u16>) {
+        use std::arch::x86_64::*;
+        hits.clear();
+        if n == 0 {
+            return;
+        }
+        let mut a = if self.inext + 1 >= 56 { 1 } else { self.inext + 1 };
+        let mut b = if self.inextp + 1 >= 56 { 1 } else { self.inextp + 1 };
+        let sa = self.seed_array.as_mut_ptr();
+        let v_max = _mm256_set1_epi32(i32::MAX);
+        let v_thresh = _mm256_set1_epi32(thresh);
+        let mut ci = 0usize;
+        let mut rem = n;
+        while rem > 0 {
+            let k = (56 - a).min(56 - b).min(rem).min(21);
+            let mut j = 0usize;
+            while j + 8 <= k {
+                let va = _mm256_loadu_si256(sa.add(a + j) as *const __m256i);
+                let vb = _mm256_loadu_si256(sa.add(b + j) as *const __m256i);
+                let mut vr = _mm256_sub_epi32(va, vb);
+                let eq_max = _mm256_cmpeq_epi32(vr, v_max);
+                vr = _mm256_add_epi32(vr, eq_max);
+                let is_neg = _mm256_srai_epi32(vr, 31);
+                vr = _mm256_add_epi32(vr, _mm256_and_si256(is_neg, v_max));
+                _mm256_storeu_si256(sa.add(a + j) as *mut __m256i, vr);
+                let lt = _mm256_cmpgt_epi32(v_thresh, vr);
+                let mut mask = _mm256_movemask_ps(_mm256_castsi256_ps(lt)) as u32;
+                let base_ci = ci + j;
+                while mask != 0 {
+                    let bit = mask.trailing_zeros() as usize;
+                    mask &= mask - 1;
+                    hits.push((base_ci + bit) as u16);
+                }
+                j += 8;
+            }
+            while j < k {
+                let mut r = (*sa.add(a + j)).wrapping_sub(*sa.add(b + j));
+                if r == i32::MAX { r -= 1; }
+                if r < 0 { r = r.wrapping_add(i32::MAX); }
+                *sa.add(a + j) = r;
+                if r < thresh {
+                    hits.push((ci + j) as u16);
+                }
+                j += 1;
+            }
+            ci += k;
+            a += k;
+            if a >= 56 { a = 1; }
+            b += k;
+            if b >= 56 { b = 1; }
+            rem -= k;
+        }
+        self.inext = if a == 1 { 55 } else { a - 1 };
+        self.inextp = if b == 1 { 55 } else { b - 1 };
     }
     fn next(&mut self) -> i32 {
         self.internal_sample()
@@ -698,12 +815,54 @@ fn sha256(data: &[u8]) -> [u8; 32] {
     out
 }
 
-/// Helper.JustSha256It
+/// Helper.JustSha256It — zero-alloc single-block SHA-256 for 16-byte input
 fn just_sha256_it(random: &mut SysRandom) -> i32 {
+    const K: [u32; 64] = [
+        0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5, 0xd807aa98,
+        0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174, 0xe49b69c1, 0xefbe4786,
+        0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da, 0x983e5152, 0xa831c66d, 0xb00327c8,
+        0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967, 0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13,
+        0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85, 0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819,
+        0xd6990624, 0xf40e3585, 0x106aa070, 0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a,
+        0x5b9cca4f, 0x682e6ff3, 0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7,
+        0xc67178f2,
+    ];
     let mut buffer = [0u8; 16];
     random.next_bytes(&mut buffer);
-    let hash = sha256(&buffer);
-    i32::from_le_bytes([hash[0], hash[1], hash[2], hash[3]]) & 0x7FFFFFFF
+    let mut w = [0u32; 64];
+    w[0] = u32::from_be_bytes([buffer[0], buffer[1], buffer[2], buffer[3]]);
+    w[1] = u32::from_be_bytes([buffer[4], buffer[5], buffer[6], buffer[7]]);
+    w[2] = u32::from_be_bytes([buffer[8], buffer[9], buffer[10], buffer[11]]);
+    w[3] = u32::from_be_bytes([buffer[12], buffer[13], buffer[14], buffer[15]]);
+    w[4] = 0x8000_0000;
+    w[15] = 128;
+    for i in 16..64 {
+        let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
+        let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
+        w[i] = w[i - 16].wrapping_add(s0).wrapping_add(w[i - 7]).wrapping_add(s1);
+    }
+    let (mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut h) = (
+        0x6a09e667u32, 0xbb67ae85u32, 0x3c6ef372u32, 0xa54ff53au32,
+        0x510e527fu32, 0x9b05688cu32, 0x1f83d9abu32, 0x5be0cd19u32,
+    );
+    for i in 0..64 {
+        let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
+        let ch = (e & f) ^ (!e & g);
+        let t1 = h.wrapping_add(s1).wrapping_add(ch).wrapping_add(K[i]).wrapping_add(w[i]);
+        let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
+        let maj = (a & b) ^ (a & c) ^ (b & c);
+        let t2 = s0.wrapping_add(maj);
+        h = g;
+        g = f;
+        f = e;
+        e = d.wrapping_add(t1);
+        d = c;
+        c = b;
+        b = a;
+        a = t1.wrapping_add(t2);
+    }
+    let h0 = 0x6a09e667u32.wrapping_add(a);
+    (h0.swap_bytes() as i32) & 0x7FFFFFFF
 }
 
 // Duration: nanoseconds as i64, with the same truncating arithmetic as the C# struct.
@@ -719,6 +878,7 @@ fn dur_seconds(a: i64) -> f64 {
 
 /// System.Collections.Generic.PriorityQueue (quaternary heap, same sift rules, so equal
 /// priorities come out in the same order as in the game).
+#[derive(Clone)]
 struct PriorityQueue<T> {
     nodes: Vec<(T, i64)>,
 }
@@ -895,6 +1055,7 @@ struct DroneHandle {
     id: i32,
     generation: i32,
     return_value: RefCell<Option<V>>,
+    taken: Cell<bool>,
 }
 
 enum V {
@@ -902,10 +1063,10 @@ enum V {
     Num(f64),
     Bool(bool),
     Str(Rc<str>),
-    List(Rc<RefCell<Vec<V>>>),
+    List(Rc<CowBox<Vec<V>>>),
     Tuple(Rc<Vec<V>>),
-    Dict(Rc<RefCell<DMap>>),
-    Set(Rc<RefCell<DMap>>),
+    Dict(Rc<CowBox<DMap>>),
+    Set(Rc<CowBox<DMap>>),
     Range(f64, f64, f64),
     Func(Rc<PyFunc>),
     Module(Rc<PyModule>),
@@ -986,8 +1147,177 @@ enum Key {
     Ref(usize),
 }
 
+/// Per-drone ancestry context for persistent Copy-on-Write across spawn_drone.
+#[derive(Clone)]
+struct CowCtx {
+    uid: u32,
+    fork_gen: u32,
+    ancestors: Rc<Vec<(u32, u32)>>,
+}
+impl CowCtx {
+    fn detached() -> CowCtx {
+        CowCtx { uid: 0, fork_gen: 0, ancestors: Rc::new(Vec::new()) }
+    }
+}
+thread_local! {
+    static COW_CUR: Cell<*const CowCtx> = const { Cell::new(std::ptr::null()) };
+}
+#[inline(always)]
+fn cow_uid() -> u32 {
+    let p = COW_CUR.with(|c| c.get());
+    if p.is_null() { 0 } else { unsafe { (*p).uid } }
+}
+#[inline(always)]
+fn cow_gen() -> u32 {
+    let p = COW_CUR.with(|c| c.get());
+    if p.is_null() { 0 } else { unsafe { (*p).fork_gen } }
+}
+#[inline(always)]
+fn cow_ancestors<'a>() -> &'a [(u32, u32)] {
+    let p = COW_CUR.with(|c| c.get());
+    if p.is_null() { &[] } else { unsafe { (*p).ancestors.as_slice() } }
+}
+struct CowGuard {
+    prev: *const CowCtx,
+}
+impl CowGuard {
+    #[inline(always)]
+    fn enter(ctx: &CowCtx) -> CowGuard {
+        let prev = COW_CUR.with(|c| c.replace(ctx as *const CowCtx));
+        CowGuard { prev }
+    }
+}
+impl Drop for CowGuard {
+    #[inline(always)]
+    fn drop(&mut self) {
+        COW_CUR.with(|c| c.set(self.prev));
+    }
+}
+
+#[derive(Clone)]
+struct CowHistory<T> {
+    snaps: Vec<(u32, u32, T)>,
+    views: Vec<(u32, u32, T)>,
+}
+impl<T> Default for CowHistory<T> {
+    fn default() -> Self {
+        CowHistory { snaps: Vec::new(), views: Vec::new() }
+    }
+}
+impl<T> CowHistory<T> {
+    fn resolve<'a>(&'a self, owner: u32, owner_data: &'a T) -> &'a T {
+        let uid = cow_uid();
+        if uid == owner {
+            return owner_data;
+        }
+        for v in &self.views {
+            if v.0 == uid {
+                return &v.2;
+            }
+        }
+        for &(au, ag) in cow_ancestors() {
+            for s in &self.snaps {
+                if s.0 == au && s.1 >= ag {
+                    return &s.2;
+                }
+            }
+            if au == owner {
+                return owner_data;
+            }
+            for v in &self.views {
+                if v.0 == au {
+                    return &v.2;
+                }
+            }
+        }
+        owner_data
+    }
+}
+
+struct CowBox<T> {
+    owner: Cell<u32>,
+    gen: Cell<u32>,
+    data: std::cell::UnsafeCell<T>,
+    cow: std::cell::UnsafeCell<Option<Box<CowHistory<T>>>>,
+}
+impl<T: Clone> CowBox<T> {
+    #[inline(always)]
+    fn new(val: T) -> CowBox<T> {
+        CowBox {
+            owner: Cell::new(cow_uid()),
+            gen: Cell::new(cow_gen()),
+            data: std::cell::UnsafeCell::new(val),
+            cow: std::cell::UnsafeCell::new(None),
+        }
+    }
+    #[inline(always)]
+    fn new_detached(val: T) -> CowBox<T> {
+        CowBox {
+            owner: Cell::new(0),
+            gen: Cell::new(0),
+            data: std::cell::UnsafeCell::new(val),
+            cow: std::cell::UnsafeCell::new(None),
+        }
+    }
+    #[inline(always)]
+    fn borrow(&self) -> &T {
+        unsafe {
+            if (*self.cow.get()).is_none() || self.owner.get() == cow_uid() {
+                &*self.data.get()
+            } else {
+                self.borrow_slow()
+            }
+        }
+    }
+    #[inline(never)]
+    #[cold]
+    fn borrow_slow(&self) -> &T {
+        unsafe { (*self.cow.get()).as_ref().unwrap().resolve(self.owner.get(), &*self.data.get()) }
+    }
+    #[inline(always)]
+    fn borrow_mut(&self) -> &mut T {
+        let uid = cow_uid();
+        let gen = cow_gen();
+        if self.owner.get() == uid && self.gen.get() == gen {
+            unsafe { &mut *self.data.get() }
+        } else {
+            self.borrow_mut_slow(uid, gen)
+        }
+    }
+    #[inline(never)]
+    #[cold]
+    fn borrow_mut_slow(&self, uid: u32, gen: u32) -> &mut T {
+        unsafe {
+            let cow_opt = &mut *self.cow.get();
+            if self.owner.get() == uid {
+                let h = cow_opt.get_or_insert_with(|| Box::new(CowHistory::default()));
+                h.snaps.push((uid, gen, (*self.data.get()).clone()));
+                self.gen.set(gen);
+                return &mut *self.data.get();
+            }
+            let h = cow_opt.get_or_insert_with(|| Box::new(CowHistory::default()));
+            if let Some(pos) = h.views.iter().position(|v| v.0 == uid) {
+                if h.views[pos].1 < gen {
+                    let snap = h.views[pos].2.clone();
+                    h.snaps.push((uid, gen, snap));
+                    h.views[pos].1 = gen;
+                }
+                return &mut h.views[pos].2;
+            }
+            let init = h.resolve(self.owner.get(), &*self.data.get()).clone();
+            if gen > 0 {
+                h.snaps.push((uid, gen, init.clone()));
+            }
+            h.views.push((uid, gen, init));
+            let last = h.views.len() - 1;
+            &mut h.views[last].2
+        }
+    }
+}
+
 /// Dictionary<IPyObject, PyObjectBox> / HashSet<IPyObject>: entries live in slots, removed slots go
 /// on a LIFO free list and are reused by the next insert, and iteration walks the slots in order.
+#[derive(Clone)]
 struct DMap {
     slots: Vec<Option<(V, V)>>,
     free: Vec<usize>,
@@ -1061,7 +1391,13 @@ fn orc_mode() -> u8 {
     M.with(|m| *m)
 }
 fn new_list(v: Vec<V>) -> V {
-    V::List(Rc::new(RefCell::new(v)))
+    V::List(Rc::new(CowBox::new(v)))
+}
+fn new_py_dict(d: DMap) -> V {
+    V::Dict(Rc::new(CowBox::new(d)))
+}
+fn new_py_set(d: DMap) -> V {
+    V::Set(Rc::new(CowBox::new(d)))
 }
 fn new_str(s: &str) -> V {
     V::Str(Rc::from(s))
@@ -1120,7 +1456,7 @@ fn seq_len(v: &V) -> usize {
 #[inline(always)]
 fn lt_len(v: &V) -> usize {
     match v {
-        V::List(l) => unsafe { &*l.as_ptr() }.len(),
+        V::List(l) => l.borrow().len(),
         V::Tuple(t) => t.len(),
         _ => unreachable!(),
     }
@@ -1128,7 +1464,7 @@ fn lt_len(v: &V) -> usize {
 #[inline(always)]
 fn lt_get(v: &V, i: usize) -> V {
     match v {
-        V::List(l) => (unsafe { &*l.as_ptr() })[i].clone(),
+        V::List(l) => l.borrow()[i].clone(),
         V::Tuple(t) => t[i].clone(),
         _ => unreachable!(),
     }
@@ -1546,7 +1882,7 @@ enum PyIter {
     Index(V, i64),
     Fixed(Vec<V>, usize),
     Range { i: f64, end: f64, step: f64 },
-    Coll(Rc<RefCell<DMap>>, u64, usize),
+    Coll(Rc<CowBox<DMap>>, u64, usize),
 }
 
 impl PyIter {
@@ -1738,6 +2074,8 @@ struct Copies {
     scanned: HashSet<usize, FxBuild>,
     /// every scope copied with some variables left out: (original, copy)
     partial: Vec<(ScopeRef, ScopeRef)>,
+    /// when true, newly allocated CowBoxes/Scopes have owner=0 (detached for wait_for storage)
+    detached: bool,
 }
 
 thread_local! {
@@ -1755,6 +2093,7 @@ impl Copies {
             trees: Vec::new(),
             scanned: HashSet::default(),
             partial: Vec::new(),
+            detached: false,
         }
     }
 }
@@ -1838,7 +2177,7 @@ fn spawn_reach(copies: &mut Copies) {
                 if let Some(slot) = found {
                     let v = {
                         let b = orig.borrow();
-                        deep_copy_el(&b.vars.items[slot].1, copies)
+                        deep_copy_el(b.vars.slot_ref(slot).unwrap().0, copies)
                     };
                     pass_note_bulk(copy.as_ptr() as usize);
                     copy.borrow_mut().vars.items[slot].1 = v;
@@ -1846,6 +2185,81 @@ fn spawn_reach(copies: &mut Copies) {
                 i += 1;
             }
         }
+    }
+}
+
+/// Fast zero-copy detachment of a terminating drone's return value: if every reachable
+/// container is uniquely owned by the dying drone after its last spawn (no child can see it,
+/// and the dying drone will never run again), detach it in place (owner=0, gen=0) so wait_for
+/// readers access it directly without cloning and any waiter mutation triggers CoW cleanly.
+fn can_detach_return(v: &V, dead_uid: u32, dead_gen: u32, depth: u32, seen: &mut Vec<usize>) -> bool {
+    if depth > 32 {
+        return false;
+    }
+    match v {
+        V::None | V::Num(_) | V::Bool(_) | V::Str(_) | V::Range(..) | V::Bag(_) | V::Const(..) | V::Dir(_) | V::Handle(_) | V::Unassigned => true,
+        V::Tuple(t) | V::Seq(t) => t.iter().all(|e| can_detach_return(e, dead_uid, dead_gen, depth + 1, seen)),
+        V::List(l) => {
+            let p = Rc::as_ptr(l) as usize;
+            if seen.contains(&p) {
+                return false;
+            }
+            if l.owner.get() != dead_uid || l.gen.get() != dead_gen || unsafe { (*l.cow.get()).is_some() } {
+                return false;
+            }
+            seen.push(p);
+            unsafe { &*l.data.get() }.iter().all(|e| can_detach_return(e, dead_uid, dead_gen, depth + 1, seen))
+        }
+        V::Dict(d) | V::Set(d) => {
+            let p = Rc::as_ptr(d) as usize;
+            if seen.contains(&p) {
+                return false;
+            }
+            if d.owner.get() != dead_uid || d.gen.get() != dead_gen || unsafe { (*d.cow.get()).is_some() } {
+                return false;
+            }
+            seen.push(p);
+            unsafe { &*d.data.get() }.slots.iter().flatten().all(|(k, val)| {
+                can_detach_return(k, dead_uid, dead_gen, depth + 1, seen)
+                    && can_detach_return(val, dead_uid, dead_gen, depth + 1, seen)
+            })
+        }
+        V::Func(f) => f.syntax_tree.is_none() && f.parent_scope.is_none() && f.method_object.is_none(),
+        V::Module(_) => false,
+    }
+}
+fn do_detach_return(v: &V) {
+    match v {
+        V::Tuple(t) | V::Seq(t) => {
+            for e in t.iter() {
+                do_detach_return(e);
+            }
+        }
+        V::List(l) => {
+            l.owner.set(0);
+            l.gen.set(0);
+            for e in unsafe { &*l.data.get() }.iter() {
+                do_detach_return(e);
+            }
+        }
+        V::Dict(d) | V::Set(d) => {
+            d.owner.set(0);
+            d.gen.set(0);
+            for (k, val) in unsafe { &*d.data.get() }.slots.iter().flatten() {
+                do_detach_return(k);
+                do_detach_return(val);
+            }
+        }
+        _ => {}
+    }
+}
+fn try_detach_return(v: &V, dead_uid: u32, dead_gen: u32) -> bool {
+    let mut seen = Vec::new();
+    if can_detach_return(v, dead_uid, dead_gen, 0, &mut seen) {
+        do_detach_return(v);
+        true
+    } else {
+        false
     }
 }
 
@@ -1863,7 +2277,7 @@ fn deep_copy(v: &V, copies: &mut Copies) -> V {
                     return c.clone();
                 }
             }
-            let out = Rc::new(RefCell::new(Vec::new()));
+            let out = Rc::new(if copies.detached { CowBox::new_detached(Vec::new()) } else { CowBox::new(Vec::new()) });
             if !alone {
                 copies.values.insert(p, V::List(out.clone()));
             }
@@ -1876,7 +2290,7 @@ fn deep_copy(v: &V, copies: &mut Copies) -> V {
                 }
                 v
             };
-            *out.borrow_mut() = items;
+            unsafe { *out.data.get() = items; }
             V::List(out)
         }
         V::Tuple(t) => {
@@ -1900,7 +2314,7 @@ fn deep_copy(v: &V, copies: &mut Copies) -> V {
                 return c.clone();
             }
             let is_set = d.borrow().is_set;
-            let out = Rc::new(RefCell::new(DMap::new(is_set)));
+            let out = Rc::new(if copies.detached { CowBox::new_detached(DMap::new(is_set)) } else { CowBox::new(DMap::new(is_set)) });
             let res = if is_set { V::Set(out.clone()) } else { V::Dict(out.clone()) };
             copies.values.insert(p, res.clone());
             let entries = d.borrow().entries();
@@ -1908,7 +2322,7 @@ fn deep_copy(v: &V, copies: &mut Copies) -> V {
                 let k2 = deep_copy_el(k, copies);
                 let v2 = deep_copy_el(val, copies);
                 if let Ok(key) = to_key(&k2) {
-                    out.borrow_mut().put(key, k2, v2);
+                    unsafe { (*out.data.get()).put(key, k2, v2); }
                 }
             }
             res
@@ -1957,16 +2371,14 @@ fn deep_copy(v: &V, copies: &mut Copies) -> V {
                 fully_initialized: Cell::new(m.fully_initialized.get()),
             });
             copies.values.insert(p, V::Module(nm.clone()));
-            let (map, bloom, entries) = {
-                let b = m.scope.borrow();
-                (b.vars.map.clone(), b.vars.bloom, b.vars.entries())
-            };
-            let mut items = Vec::with_capacity(entries.len());
+            let entries = m.scope.borrow().vars.entries();
+            let mut vars = if copies.detached { Vars::new_detached() } else { Vars::new() };
+            vars.items.reserve(entries.len());
             for (k, val, st) in entries.iter() {
-                items.push((k.clone(), deep_copy(val, copies), *st));
+                vars.push(k.clone(), deep_copy(val, copies), *st);
             }
             pass_note_bulk(scope.as_ptr() as usize);
-            scope.borrow_mut().vars = Vars { map, bloom, items };
+            scope.borrow_mut().vars = vars;
             V::Module(nm)
         }
         _ => v.clone(),
@@ -2057,6 +2469,16 @@ static UNLOCKS: &[UnlockSO] = &[
 /// Scopes this small are searched name by name; a larger one also keeps a map.
 const SMALL_VARS: usize = 16;
 
+const SLOT_STATIC: u8 = 1;
+const SLOT_COW: u8 = 2;
+const SLOT_ABSENT: u8 = 4;
+
+#[derive(Clone)]
+struct VarsCow {
+    slot_gens: Vec<u32>,
+    slots: FxMap<usize, CowHistory<(V, u8)>>,
+}
+
 #[derive(Clone)]
 struct Vars {
     /// keyed by the interned name's address (see intern); empty while there are at most
@@ -2064,19 +2486,25 @@ struct Vars {
     map: FxMap<usize, usize>,
     /// one bit per name held (bloom_bit): a clear bit means the name is certainly not here
     bloom: u64,
-    items: Vec<(Rc<str>, V, bool)>,
+    /// (name, value, flags: SLOT_STATIC | SLOT_COW | SLOT_ABSENT)
+    items: Vec<(Rc<str>, V, u8)>,
+    owner: u32,
+    gen: u32,
+    cow: Option<Box<VarsCow>>,
 }
 
 impl Vars {
     fn new() -> Vars {
-        Vars { map: FxMap::default(), bloom: 0, items: Vec::new() }
+        Vars { map: FxMap::default(), bloom: 0, items: Vec::new(), owner: cow_uid(), gen: cow_gen(), cow: None }
+    }
+    fn new_detached() -> Vars {
+        Vars { map: FxMap::default(), bloom: 0, items: Vec::new(), owner: 0, gen: 0, cow: None }
     }
     fn len(&self) -> usize {
         self.items.len()
     }
-    /// the slot of the name with this key
     #[inline]
-    fn find(&self, key: usize) -> Option<usize> {
+    fn find_raw(&self, key: usize) -> Option<usize> {
         if self.bloom & bloom_bit(key) == 0 {
             return None;
         }
@@ -2086,39 +2514,175 @@ impl Vars {
             self.map.get(&key).copied()
         }
     }
+    #[inline(always)]
+    fn slot_ref(&self, idx: usize) -> Option<(&V, bool)> {
+        let e = &self.items[idx];
+        if (e.2 & SLOT_COW) == 0 || self.owner == cow_uid() {
+            if (e.2 & SLOT_ABSENT) != 0 {
+                return None;
+            }
+            return Some((&e.1, (e.2 & SLOT_STATIC) != 0));
+        }
+        self.slot_ref_slow(idx)
+    }
+    #[inline(never)]
+    #[cold]
+    fn slot_ref_slow(&self, idx: usize) -> Option<(&V, bool)> {
+        let e = &self.items[idx];
+        if let Some(vc) = &self.cow {
+            if let Some(h) = vc.slots.get(&idx) {
+                let uid = cow_uid();
+                for v in &h.views {
+                    if v.0 == uid {
+                        return if (v.2.1 & SLOT_ABSENT) != 0 { None } else { Some((&v.2.0, (v.2.1 & SLOT_STATIC) != 0)) };
+                    }
+                }
+                for &(au, ag) in cow_ancestors() {
+                    for s in &h.snaps {
+                        if s.0 == au && s.1 >= ag {
+                            return if (s.2.1 & SLOT_ABSENT) != 0 { None } else { Some((&s.2.0, (s.2.1 & SLOT_STATIC) != 0)) };
+                        }
+                    }
+                    if au == self.owner {
+                        return if (e.2 & SLOT_ABSENT) != 0 { None } else { Some((&e.1, (e.2 & SLOT_STATIC) != 0)) };
+                    }
+                    for v in &h.views {
+                        if v.0 == au {
+                            return if (v.2.1 & SLOT_ABSENT) != 0 { None } else { Some((&v.2.0, (v.2.1 & SLOT_STATIC) != 0)) };
+                        }
+                    }
+                }
+            }
+        }
+        if (e.2 & SLOT_ABSENT) != 0 { None } else { Some((&e.1, (e.2 & SLOT_STATIC) != 0)) }
+    }
+    /// the slot of the name with this key (present in current drone's CoW view)
     #[inline]
-    fn get(&self, name: &str) -> Option<&(Rc<str>, V, bool)> {
-        self.find(name_key(name)).map(|i| &self.items[i])
+    fn find(&self, key: usize) -> Option<usize> {
+        let idx = self.find_raw(key)?;
+        if (self.items[idx].2 & SLOT_COW) == 0 {
+            return Some(idx);
+        }
+        self.slot_ref(idx).map(|_| idx)
+    }
+    #[inline]
+    fn get(&self, name: &str) -> Option<(&V, bool)> {
+        let idx = self.find_raw(name_key(name))?;
+        self.slot_ref(idx)
     }
     #[inline]
     fn contains(&self, name: &str) -> bool {
         self.find(name_key(name)).is_some()
     }
-    fn set(&mut self, name: &str, v: V, is_static: bool) {
-        match self.find(name_key(name)) {
-            Some(i) => {
-                let it = &mut self.items[i];
-                it.1 = v;
-                it.2 = is_static;
+    #[inline]
+    fn write_slot(&mut self, idx: usize, v: V, is_static: bool, alone: bool) {
+        let uid = cow_uid();
+        let gen = cow_gen();
+        if self.owner == uid {
+            if self.gen == gen {
+                let it = &mut self.items[idx];
+                vdrop(std::mem::replace(&mut it.1, v));
+                it.2 = (it.2 & SLOT_COW) | (is_static as u8);
+                return;
             }
-            None => self.push(intern(name), v, is_static),
+            if alone && self.cow.is_none() {
+                self.gen = gen;
+                let it = &mut self.items[idx];
+                vdrop(std::mem::replace(&mut it.1, v));
+                it.2 = is_static as u8;
+                return;
+            }
+        }
+        self.write_slot_cow(idx, v, is_static, uid, gen);
+    }
+    #[inline(never)]
+    #[cold]
+    fn write_slot_cow(&mut self, idx: usize, v: V, is_static: bool, uid: u32, gen: u32) {
+        // If this non-owner drone already spawned children (gen > 0) before its first write
+        // to this slot, snapshot its pre-write view so those children keep seeing the old value.
+        let pre_snap = if gen > 0 {
+            let need = self.cow.as_ref().and_then(|vc| vc.slots.get(&idx)).map_or(true, |h| !h.views.iter().any(|e| e.0 == uid));
+            if need {
+                Some(match self.slot_ref(idx) {
+                    Some((ov, ost)) => (ov.clone(), ost as u8),
+                    None => (V::Unassigned, SLOT_ABSENT),
+                })
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        let n = self.items.len();
+        let base_gen = self.gen;
+        let vc = self.cow.get_or_insert_with(|| Box::new(VarsCow { slot_gens: vec![base_gen; n], slots: FxMap::default() }));
+        if vc.slot_gens.len() < n {
+            vc.slot_gens.resize(n, base_gen);
+        }
+        if self.owner == uid {
+            if vc.slot_gens[idx] < gen {
+                let old_v = self.items[idx].1.clone();
+                let old_f = self.items[idx].2 & (SLOT_STATIC | SLOT_ABSENT);
+                vc.slots.entry(idx).or_default().snaps.push((uid, gen, (old_v, old_f)));
+                vc.slot_gens[idx] = gen;
+                self.items[idx].2 |= SLOT_COW;
+            }
+            let it = &mut self.items[idx];
+            vdrop(std::mem::replace(&mut it.1, v));
+            it.2 = (it.2 & SLOT_COW) | (is_static as u8);
+            return;
+        }
+        self.items[idx].2 |= SLOT_COW;
+        let h = vc.slots.entry(idx).or_default();
+        if let Some(pos) = h.views.iter().position(|e| e.0 == uid) {
+            if h.views[pos].1 < gen {
+                let snap = h.views[pos].2.clone();
+                h.snaps.push((uid, gen, snap));
+                h.views[pos].1 = gen;
+            }
+            vdrop(std::mem::replace(&mut h.views[pos].2.0, v));
+            h.views[pos].2.1 = is_static as u8;
+        } else {
+            if let Some(snap) = pre_snap {
+                h.snaps.push((uid, gen, snap));
+            }
+            h.views.push((uid, gen, (v, is_static as u8)));
+        }
+    }
+    fn set(&mut self, name: &str, v: V, is_static: bool) {
+        match self.find_raw(name_key(name)) {
+            Some(i) => self.write_slot(i, v, is_static, false),
+            None => self.push_cow(intern(name), v, is_static),
         }
     }
     /// sets a name already interned (an Rc from the parser)
     fn set_interned(&mut self, name: &Rc<str>, v: V, is_static: bool) {
-        match self.find(name_key(name)) {
-            Some(i) => {
-                let it = &mut self.items[i];
-                it.1 = v;
-                it.2 = is_static;
-            }
-            None => self.push(name.clone(), v, is_static),
+        match self.find_raw(name_key(name)) {
+            Some(i) => self.write_slot(i, v, is_static, false),
+            None => self.push_cow(name.clone(), v, is_static),
         }
     }
+    fn push_cow(&mut self, k: Rc<str>, v: V, is_static: bool) {
+        let uid = cow_uid();
+        let gen = cow_gen();
+        if self.owner == uid && self.gen == gen {
+            self.push(k, v, is_static);
+            return;
+        }
+        self.push_raw(k, V::Unassigned, SLOT_COW | SLOT_ABSENT);
+        let idx = self.items.len() - 1;
+        if let Some(vc) = &mut self.cow {
+            vc.slot_gens.push(self.gen);
+        }
+        self.write_slot_cow(idx, v, is_static, uid, gen);
+    }
     fn push(&mut self, k: Rc<str>, v: V, is_static: bool) {
+        self.push_raw(k, v, is_static as u8);
+    }
+    fn push_raw(&mut self, k: Rc<str>, v: V, flags: u8) {
         let key = name_key(&k);
         self.bloom |= bloom_bit(key);
-        self.items.push((k, v, is_static));
+        self.items.push((k, v, flags));
         let n = self.items.len();
         if n == SMALL_VARS + 1 {
             for (i, e) in self.items.iter().enumerate() {
@@ -2129,7 +2693,13 @@ impl Vars {
         }
     }
     fn entries(&self) -> Vec<(Rc<str>, V, bool)> {
-        self.items.clone()
+        let mut out = Vec::with_capacity(self.items.len());
+        for i in 0..self.items.len() {
+            if let Some((v, st)) = self.slot_ref(i) {
+                out.push((self.items[i].0.clone(), v.clone(), st));
+            }
+        }
+        out
     }
 }
 
@@ -2164,7 +2734,11 @@ fn call_scope(tree: &Rc<Node>, parent: &Option<ScopeRef>, vars: &[Rc<str>]) -> S
     let key = Rc::as_ptr(tree) as usize;
     let pooled = SCOPE_POOL.with(|p| p.borrow_mut().get_mut(&key).and_then(|e| e.1.pop()));
     if let Some(sc) = pooled {
-        sc.borrow_mut().parent_scope = parent.clone();
+        let mut b = sc.borrow_mut();
+        b.parent_scope = parent.clone();
+        b.vars.owner = cow_uid();
+        b.vars.gen = cow_gen();
+        drop(b);
         return sc;
     }
     let sc = new_scope(Some(tree.clone()), parent.clone(), vars);
@@ -2191,11 +2765,11 @@ fn release_scope(sc: ScopeRef) {
         if let Some(e) = p.get_mut(&key) {
             let ok = {
                 let mut b = sc.borrow_mut();
-                if b.vars.items.len() == e.0 {
+                if b.vars.items.len() == e.0 && b.vars.cow.is_none() {
                     pass_note_bulk(&*b as *const Scope as usize);
                     for it in b.vars.items.iter_mut() {
                         vdrop(std::mem::replace(&mut it.1, V::Unassigned));
-                        it.2 = false;
+                        it.2 = 0;
                     }
                     b.parent_scope = None;
                     true
@@ -2310,23 +2884,22 @@ fn release_spawn_scopes(st: &StRef, value: &V) {
 /// Scope.SetVar
 fn scope_set_var(scope: &ScopeRef, name: &str, value: V, is_static: bool) {
     let key = name_key(name);
-    // Nothing else holds a scope while a variable is set.
-    let mut s: &mut Scope = unsafe { &mut *scope.as_ptr() };
+    let mut cur_rc = scope;
     let mut outer = false;
     loop {
         if outer {
             OUTER_STORE.with(|o| o.set(true));
         }
         outer = true;
+        let s: &mut Scope = unsafe { &mut *cur_rc.as_ptr() };
         if let Some(i) = s.vars.find(key) {
             pass_note_store(s, i);
-            let it = &mut s.vars.items[i];
-            vdrop(std::mem::replace(&mut it.1, value));
-            it.2 = is_static;
+            let alone = Rc::strong_count(cur_rc) == 1;
+            s.vars.write_slot(i, value, is_static, alone);
             return;
         }
         match &s.parent_scope {
-            Some(p) => s = unsafe { &mut *p.as_ptr() },
+            Some(p) => cur_rc = p,
             None => {
                 s.vars.set(name, value, is_static);
                 return;
@@ -2341,8 +2914,8 @@ fn scope_set_var(scope: &ScopeRef, name: &str, value: V, is_static: bool) {
 fn scope_import_var(scope: &ScopeRef, name: &str, value: V, mut is_static: bool) {
     pass_note_bulk(scope.as_ptr() as usize);
     let mut s = scope.borrow_mut();
-    if let Some(e) = s.vars.get(name) {
-        if !matches!(e.1, V::Unassigned) {
+    if let Some((v, _)) = s.vars.get(name) {
+        if !matches!(v, V::Unassigned) {
             is_static = false;
         }
     }
@@ -2391,7 +2964,10 @@ fn scope_lookup_cached(scope: &ScopeRef, key: usize, c: u64) -> Option<(V, bool)
         }
     }
     match s.vars.items.get(idx) {
-        Some(e) if name_key(&e.0) == key && !matches!(e.1, V::Unassigned) => Some((e.1.clone(), e.2)),
+        Some(e) if name_key(&e.0) == key => match s.vars.slot_ref(idx) {
+            Some((v, st)) if !matches!(v, V::Unassigned) => Some((v.clone(), st)),
+            _ => None,
+        },
         _ => None,
     }
 }
@@ -2423,10 +2999,12 @@ fn scope_lookup_search(scope: &ScopeRef, name: &str, cache: Option<&Cell<u64>>) 
             if ok {
                 if let Some(e) = s.vars.items.get(idx) {
                     if name_key(&e.0) == key {
-                        if matches!(e.1, V::Unassigned) {
-                            return Err(err("error_use_before_assign", &[name.to_string()]));
+                        if let Some((v, st)) = s.vars.slot_ref(idx) {
+                            if matches!(v, V::Unassigned) {
+                                return Err(err("error_use_before_assign", &[name.to_string()]));
+                            }
+                            return Ok((v.clone(), st));
                         }
-                        return Ok((e.1.clone(), e.2));
                     }
                 }
             }
@@ -2440,11 +3018,11 @@ fn scope_lookup_search(scope: &ScopeRef, name: &str, cache: Option<&Cell<u64>>) 
                 if let Some(c) = cache {
                     c.set(((i as u64) << 8) | (hops + 1));
                 }
-                let e = &s.vars.items[i];
-                if matches!(e.1, V::Unassigned) {
+                let (v, st) = s.vars.slot_ref(i).unwrap();
+                if matches!(v, V::Unassigned) {
                     return Err(err("error_use_before_assign", &[name.to_string()]));
                 }
-                return Ok((e.1.clone(), e.2));
+                return Ok((v.clone(), st));
             }
         }
         match &s.parent_scope {
@@ -2460,11 +3038,11 @@ fn scope_evaluate_uncached(scope: &ScopeRef, name: &str) -> R<(V, bool)> {
     // Nothing else holds a scope mutably while a name is looked up.
     let mut s: &Scope = unsafe { &*scope.as_ptr() };
     loop {
-        if let Some(e) = s.vars.get(name) {
-            if matches!(e.1, V::Unassigned) {
+        if let Some((v, st)) = s.vars.get(name) {
+            if matches!(v, V::Unassigned) {
                 return Err(err("error_use_before_assign", &[name.to_string()]));
             }
-            return Ok((e.1.clone(), e.2));
+            return Ok((v.clone(), st));
         }
         match &s.parent_scope {
             Some(p) => s = unsafe { &*p.as_ptr() },
@@ -2508,25 +3086,31 @@ fn scope_deep_copy(s: &ScopeRef, copies: &mut Copies) -> ScopeRef {
     // (copying a value only reads the scopes it copies from, and fills in copies)
     let vars = {
         let b = s.borrow();
-        let mut items = Vec::with_capacity(b.vars.items.len());
+        let mut vars = if copies.detached { Vars::new_detached() } else { Vars::new() };
+        vars.items.reserve(b.vars.items.len());
         let mut partial = false;
-        for (k, v, st) in b.vars.items.iter() {
+        for i in 0..b.vars.items.len() {
+            let (v, st) = match b.vars.slot_ref(i) {
+                Some(vs) => vs,
+                None => continue,
+            };
+            let k = &b.vars.items[i].0;
             let wanted = match &copies.reach {
                 None => true,
                 Some(r) => r.contains(&name_key(k)),
             };
             if wanted {
-                items.push((k.clone(), deep_copy_el(v, copies), *st));
+                vars.push(k.clone(), deep_copy_el(v, copies), st);
             } else {
                 // never read (see spawn_reach): copied when a name it holds becomes reachable
-                items.push((k.clone(), V::Unassigned, *st));
+                vars.push(k.clone(), V::Unassigned, st);
                 partial = true;
             }
         }
         if partial {
             copies.partial.push((s.clone(), ns.clone()));
         }
-        Vars { map: b.vars.map.clone(), bloom: b.vars.bloom, items }
+        vars
     };
     pass_note_bulk(ns.as_ptr() as usize);
     ns.borrow_mut().vars = vars;
@@ -3005,9 +3589,9 @@ impl PN {
     }
 }
 
-type SetRef = Rc<RefCell<HashSet<String>>>;
+type SetRef = Rc<RefCell<HashSet<String, std::hash::BuildHasherDefault<Fx>>>>;
 fn new_set() -> SetRef {
-    Rc::new(RefCell::new(HashSet::new()))
+    Rc::new(RefCell::new(HashSet::default()))
 }
 
 struct Parser {
@@ -4055,7 +4639,7 @@ fn tree_size(tree: &Rc<Node>) -> usize {
 /// Execution.RegisterLeaderboardCode: a leaderboard run may hold at most 100,000 syntax nodes,
 /// counted over the main file and every module it imports (each module once).
 const LEADERBOARD_CODE_LIMIT: usize = 100000;
-fn register_leaderboard_code(sh: &Shared, module_name: &str, tree: &Rc<Node>) -> R<()> {
+fn register_leaderboard_code_count(sh: &Shared, module_name: &str, size: usize) -> R<()> {
     let mut count = match sh.lb_nodes.get() {
         Some(c) => c,
         None => return Ok(()),
@@ -4063,14 +4647,23 @@ fn register_leaderboard_code(sh: &Shared, module_name: &str, tree: &Rc<Node>) ->
     if count <= LEADERBOARD_CODE_LIMIT && !sh.lb_modules.borrow_mut().insert(module_name.to_string()) {
         return Ok(());
     }
-    // Only whether the count passes the limit matters, so adding the tree's size (counted once per
-    // tree) is the same as counting node by node up to the limit.
-    count += tree_size(tree);
+    count += size;
     sh.lb_nodes.set(Some(count.min(LEADERBOARD_CODE_LIMIT + 1)));
     if count <= LEADERBOARD_CODE_LIMIT {
         return Ok(());
     }
     Err("error_leaderboard_code_too_large".into())
+}
+
+fn register_leaderboard_code(sh: &Shared, module_name: &str, tree: &Rc<Node>) -> R<()> {
+    let count = match sh.lb_nodes.get() {
+        Some(c) => c,
+        None => return Ok(()),
+    };
+    if count <= LEADERBOARD_CODE_LIMIT && sh.lb_modules.borrow().contains(module_name) {
+        return Ok(());
+    }
+    register_leaderboard_code_count(sh, module_name, tree_size(tree))
 }
 
 impl Shared {
@@ -4209,8 +4802,8 @@ struct PState {
     spawn_scopes: Vec<ScopeRef>,
     /// the op count a cell sleeper (Sim::cell_sleepers) was left at, NaN when it is not one
     cell_anchor: f64,
-    /// the pending get_time's gate (clock_gate_of), while a loop pass is recorded
-    clock_gate: Option<(u8, f64)>,
+    /// the pending get_time's gate (clock_gate_of), while a loop pass is recorded: (op, adj_sign, adj, rhs)
+    clock_gate: Option<(u8, i8, f64, f64)>,
     /// op duration when this drone last went to sleep in a pass with a gated clock read: a slower
     /// clock since then can end the pass's wait sooner, so it wakes (pass_reads_same)
     clock_od: i64,
@@ -4229,6 +4822,8 @@ struct PState {
     /// COMPUTE_LINES what-if: the node whose line factor was looked up last, and that factor
     cln_node: *const Node,
     cln_f: f64,
+    /// Persistent Copy-on-Write drone identity and ancestry (for O(1) spawn_drone)
+    cow_ctx: CowCtx,
 }
 
 /// One read of a loop pass: (read kind and argument, see pure_read_code; the op count it was
@@ -4239,6 +4834,7 @@ struct PassRead {
     arg: u8,
     op: f64,
     val: [u64; 3],
+    adj: f64,
 }
 /// The reads one loop pass made (up to 6), and where the program stood (frame code, pc) at the
 /// first. `bad` once the pass did anything but pure reads and work on its own local variables.
@@ -4249,16 +4845,19 @@ struct CellPass {
     pos: (usize, usize),
     reads: [PassRead; 6],
 }
-const PASS_READ_NONE: PassRead = PassRead { kind: 0, arg: 0, op: 0.0, val: [0; 3] };
+const PASS_READ_NONE: PassRead = PassRead { kind: 0, arg: 0, op: 0.0, val: [0; 3], adj: 0.0 };
 const CELL_PASS_EMPTY: CellPass = CellPass { n: 0, bad: false, pos: (0, 0), reads: [PASS_READ_NONE; 6] };
 const CELL_PASS_BAD: CellPass = CellPass { n: 0, bad: true, pos: (0, 0), reads: [PASS_READ_NONE; 6] };
 impl CellPass {
     fn push(&mut self, kind: u8, arg: u8, op: f64, val: [u64; 3], pos: (usize, usize)) {
+        self.push_adj(kind, arg, op, val, 0.0, pos);
+    }
+    fn push_adj(&mut self, kind: u8, arg: u8, op: f64, val: [u64; 3], adj: f64, pos: (usize, usize)) {
         if self.n == 0 {
             self.pos = pos;
         }
         if (self.n as usize) < 6 {
-            self.reads[self.n as usize] = PassRead { kind, arg, op, val };
+            self.reads[self.n as usize] = PassRead { kind, arg, op, val, adj };
             self.n += 1;
         } else {
             self.bad = true;
@@ -4524,6 +5123,8 @@ fn register_builtins(scope: &ScopeRef) {
             pass_note_bulk(&*b as *const Scope as usize);
             let mut vars = t.clone();
             vars.items[0] = b.vars.items[0].clone();
+            vars.owner = cow_uid();
+            vars.gen = cow_gen();
             b.vars = vars;
         });
         return;
@@ -4605,6 +5206,7 @@ impl PState {
             cfn_carry: 0.0,
             cln_node: std::ptr::null(),
             cln_f: 1.0,
+            cow_ctx: CowCtx::detached(),
         }
     }
     fn current_scope(&self) -> ScopeRef {
@@ -4821,6 +5423,7 @@ fn perform_execution_step(st: &StRef, target_op_count: f64) {
             None => return,
         }
     };
+    let _cow_guard = CowGuard::enter(&stm(st).cow_ctx);
     OUTER_STORE.with(|o| o.set(false));
     vm_run(st, &mut vm);
     if OUTER_STORE.with(|o| o.get()) {
@@ -5065,7 +5668,7 @@ fn clock_outcomes(sim: &Sim, cl: &ClockLoop, t: f64, scope: &ScopeRef) -> Option
     Some(bits)
 }
 
-/// Notes `get_time() <op> x` in CLOCK_GATES (see there).
+/// Notes `get_time() <op> x` and `get_time() [+-] a <op> x` in CLOCK_GATES (see there).
 fn register_clock_gate(node: &Rc<Node>, ops: &[Rc<str>]) {
     if ops.len() != 1 || node.slots.len() != 2 {
         return;
@@ -5077,42 +5680,64 @@ fn register_clock_gate(node: &Rc<Node>, ops: &[Rc<str>]) {
         ">=" => 3,
         _ => return,
     };
-    let call = &node.slots[0];
-    let is_get_time = matches!(&call.kind, NK::Call)
-        && call.slots.len() == 2
-        && matches!(&call.slots[0].kind, NK::Value(v) if v.as_ref() == "get_time")
-        && call.slots[1].slots.is_empty();
-    if !is_get_time {
-        return;
-    }
-    let rhs = match (is_literal_node(&node.slots[1]), &node.slots[1].kind) {
-        (Some(V::Num(x)), _) => ClockRhs::Lit(x),
-        (None, NK::Value(name)) if !is_builtin_name(name) => ClockRhs::Name(name.clone()),
-        _ => return,
+    let parse_rhs = |n: &Rc<Node>| -> Option<ClockRhs> {
+        match (is_literal_node(n), &n.kind) {
+            (Some(V::Num(x)), _) => Some(ClockRhs::Lit(x)),
+            (None, NK::Value(name)) if !is_builtin_name(name) => Some(ClockRhs::Name(name.clone())),
+            _ => None,
+        }
     };
+    let is_gt = |n: &Rc<Node>| -> bool {
+        matches!(&n.kind, NK::Call)
+            && n.slots.len() == 2
+            && matches!(&n.slots[0].kind, NK::Value(v) if v.as_ref() == "get_time")
+            && n.slots[1].slots.is_empty()
+    };
+    let lhs = &node.slots[0];
+    let (call, adj_sign, adj) = if is_gt(lhs) {
+        (lhs, 0i8, None)
+    } else if let NK::Binary(bop, _, _) = &lhs.kind {
+        if (bop.as_ref() == "-" || bop.as_ref() == "+") && lhs.slots.len() == 2 && is_gt(&lhs.slots[0]) {
+            let Some(a) = parse_rhs(&lhs.slots[1]) else { return };
+            (&lhs.slots[0], if bop.as_ref() == "-" { -1i8 } else { 1i8 }, Some(a))
+        } else {
+            return;
+        }
+    } else {
+        return;
+    };
+    let Some(rhs) = parse_rhs(&node.slots[1]) else { return };
+    let gate = ClockGate { op, adj_sign, adj, rhs };
     CLOCK_GATES.with(|g| {
         let mut g = g.borrow_mut();
-        g.insert(Rc::as_ptr(call) as usize, (op, rhs.clone()));
-        g.insert(Rc::as_ptr(&call.slots[0]) as usize, (op, rhs));
+        g.insert(Rc::as_ptr(call) as usize, gate.clone());
+        g.insert(Rc::as_ptr(&call.slots[0]) as usize, gate);
     });
 }
 
 /// For a get_time asked for in a recorded loop pass: the comparison it feeds and the value it is
 /// compared with now, if it is a gated read (CLOCK_GATES) of a number.
-fn clock_gate_of(st: &StRef) -> Option<(u8, f64)> {
+fn clock_gate_of(st: &StRef) -> Option<(u8, i8, f64, f64)> {
     let node = st.borrow().current_executing_node as usize;
-    let (op, rhs) = CLOCK_GATES.with(|g| g.borrow().get(&node).cloned())?;
-    let d = match rhs {
-        ClockRhs::Lit(x) => x,
-        ClockRhs::Name(name) => {
-            let scope = st.borrow().current_scope();
-            match scope_evaluate(&scope, &name) {
-                Ok((V::Num(x), _)) => x,
-                _ => return None,
+    let gate = CLOCK_GATES.with(|g| g.borrow().get(&node).cloned())?;
+    let eval_rhs = |r: &ClockRhs| -> Option<f64> {
+        match r {
+            ClockRhs::Lit(x) => Some(*x),
+            ClockRhs::Name(name) => {
+                let scope = st.borrow().current_scope();
+                match scope_evaluate(&scope, name) {
+                    Ok((V::Num(x), _)) => Some(x),
+                    _ => None,
+                }
             }
         }
     };
-    Some((op, d))
+    let adj = match &gate.adj {
+        Some(a) => eval_rhs(a)?,
+        None => 0.0,
+    };
+    let d = eval_rhs(&gate.rhs)?;
+    Some((gate.op, gate.adj_sign, adj, d))
 }
 
 fn body_only_pass(node: &Rc<Node>) -> bool {
@@ -5747,7 +6372,7 @@ fn exec(node: &Rc<Node>, st: &StRef, depth: i32) -> Ev {
                         i += 2;
                     }
                     let count = dictionary.len();
-                    let value = V::Dict(Rc::new(RefCell::new(dictionary)));
+                    let value = new_py_dict(dictionary);
                     set_static(&st, false);
                     if check_inc(&st, OPERATION_OPS * (1 + count) as f64) {
                         yp(st);
@@ -5771,7 +6396,7 @@ fn exec(node: &Rc<Node>, st: &StRef, depth: i32) -> Ev {
                             hash_set.insert_new(key, k.clone(), V::None);
                         }
                     }
-                    let value = V::Set(Rc::new(RefCell::new(hash_set)));
+                    let value = new_py_set(hash_set);
                     let size = py_size(&value);
                     set_static(&st, false);
                     if check_inc(&st, OPERATION_OPS * size.max(1) as f64) {
@@ -5789,7 +6414,7 @@ fn exec(node: &Rc<Node>, st: &StRef, depth: i32) -> Ev {
 #[inline(never)]
 fn module_export(m: &Rc<PyModule>, value: &str) -> R<(V, bool)> {
     match m.scope.borrow().vars.get(value) {
-        Some(e) => Ok((e.1.clone(), e.2)),
+        Some((v, st)) => Ok((v.clone(), st)),
         None => Err(err("error_invalid_const", &[format!("{}.{}", m.name, value)])),
     }
 }
@@ -8711,7 +9336,7 @@ fn store_assign(st: &StRef, an: *const Node, ln: *const Node, rhs: V) -> R<f64> 
         if !slot.is_null() {
             let e = unsafe { &mut *slot };
             vdrop(std::mem::replace(&mut e.1, rhs));
-            e.2 = false;
+            e.2 &= !SLOT_STATIC;
         } else {
             scope_set_var(scope, value, rhs, false);
             remember_slot(scope, value, &lnode.lookup);
@@ -8735,7 +9360,7 @@ fn store_assign(st: &StRef, an: *const Node, ln: *const Node, rhs: V) -> R<f64> 
             Some(x) => {
                 let e = unsafe { &mut *slot };
                 vdrop(std::mem::replace(&mut e.1, V::Num(x)));
-                e.2 = false;
+                e.2 &= !SLOT_STATIC;
                 1.0
             }
             None => {
@@ -8845,15 +9470,16 @@ fn vm_loop(st: &StRef, vm: &mut Vm) -> Res {
                     let e = scope_slot_cached(scope, name_key(name), node.lookup.get());
                     let is_static = if !e.is_null() {
                         let e = unsafe { &*e };
+                        let st_f = (e.2 & SLOT_STATIC) != 0;
                         match &e.1 {
                             V::Func(f) => vm.stack.push(V::Func(f.clone())),
                             _ => {
-                                s.module_state.is_expression_static = e.2;
+                                s.module_state.is_expression_static = st_f;
                                 s.current_executing_node = cn;
                                 return Err(Ctrl::Err("error_not_a_function".into()));
                             }
                         }
-                        e.2
+                        st_f
                     } else {
                         let (v, is_static) = scope_lookup_search(scope, name, Some(&node.lookup))?;
                         if !matches!(v, V::Func(_)) {
@@ -8893,7 +9519,7 @@ fn vm_loop(st: &StRef, vm: &mut Vm) -> Res {
                     let e = scope_slot_cached(scope, name_key(name), node.lookup.get());
                     if !e.is_null() {
                         let e = unsafe { &*e };
-                        s.module_state.is_expression_static = e.2;
+                        s.module_state.is_expression_static = (e.2 & SLOT_STATIC) != 0;
                         vm.stack.push(e.1.clone());
                     } else {
                         let (v, is_static) = scope_lookup_search(scope, name, Some(&node.lookup))?;
@@ -8935,7 +9561,7 @@ fn vm_loop(st: &StRef, vm: &mut Vm) -> Res {
                             None
                         } else {
                             match unsafe { &*e } {
-                                (_, V::Func(f), is_static) if f.syntax_tree.is_none() && f.method_object.is_none() && f.bidx != B_TAP => Some((f.bidx, f.is_free, *is_static)),
+                                (_, V::Func(f), fl) if f.syntax_tree.is_none() && f.method_object.is_none() && f.bidx != B_TAP => Some((f.bidx, f.is_free, (*fl & SLOT_STATIC) != 0)),
                                 _ => None,
                             }
                         }
@@ -9552,7 +10178,7 @@ fn vm_loop(st: &StRef, vm: &mut Vm) -> Res {
                                 if !slot.is_null() {
                                     let e = unsafe { &mut *slot };
                                     vdrop(std::mem::replace(&mut e.1, c));
-                                    e.2 = false;
+                                    e.2 &= !SLOT_STATIC;
                                 } else {
                                     scope_set_var(scope, value, c, false);
                                     remember_slot(scope, value, &lnode.lookup);
@@ -9588,7 +10214,7 @@ fn vm_loop(st: &StRef, vm: &mut Vm) -> Res {
                         if !slot.is_null() {
                             let e = unsafe { &mut *slot };
                             vdrop(std::mem::replace(&mut e.1, rhs));
-                            e.2 = false;
+                            e.2 &= !SLOT_STATIC;
                         } else {
                             scope_set_var(scope, value, rhs, false);
                             remember_slot(scope, value, &lnode.lookup);
@@ -9791,7 +10417,7 @@ fn vm_cold(op: Op, st: &StRef, vm: &mut Vm, fi: usize, code: &Code, depth_off: u
                         i += 2;
                     }
                     let count = dictionary.len();
-                    vm.stack.push(V::Dict(Rc::new(RefCell::new(dictionary))));
+                    vm.stack.push(new_py_dict(dictionary));
                     set_static(st, false);
                     if charge(st, OPERATION_OPS * (1 + count) as f64) {
                         stop!(*pc);
@@ -9813,7 +10439,7 @@ fn vm_cold(op: Op, st: &StRef, vm: &mut Vm, fi: usize, code: &Code, depth_off: u
                             hash_set.insert_new(key, k.clone(), V::None);
                         }
                     }
-                    let value = V::Set(Rc::new(RefCell::new(hash_set)));
+                    let value = new_py_set(hash_set);
                     let size = py_size(&value);
                     vm.stack.push(value);
                     set_static(st, false);
@@ -10360,7 +10986,7 @@ impl<'a> Val<'a> {
 
 /// The slot the lookup cache points at, if it is still this name's (assigned or not: for a store).
 #[inline(always)]
-fn scope_slot_store_cached(scope: &ScopeRef, key: usize, c: u64) -> *mut (Rc<str>, V, bool) {
+fn scope_slot_store_cached(scope: &ScopeRef, key: usize, c: u64) -> *mut (Rc<str>, V, u8) {
     if c == 0 {
         return std::ptr::null_mut();
     }
@@ -10372,18 +10998,34 @@ fn scope_slot_store_cached(scope: &ScopeRef, key: usize, c: u64) -> *mut (Rc<str
         OUTER_STORE.with(|o| o.set(true));
     }
     let idx = (c >> 8) as usize;
-    let mut s: &mut Scope = unsafe { &mut *scope.as_ptr() };
+    let mut cur_rc = scope;
+    let mut s: &mut Scope = unsafe { &mut *cur_rc.as_ptr() };
     for _ in 0..hops {
         if s.vars.bloom & bit != 0 && s.vars.find(key).is_some() {
             return std::ptr::null_mut();
         }
         match &s.parent_scope {
-            Some(p) => s = unsafe { &mut *p.as_ptr() },
+            Some(p) => {
+                cur_rc = p;
+                s = unsafe { &mut *cur_rc.as_ptr() };
+            }
             None => return std::ptr::null_mut(),
         }
     }
+    let uid = cow_uid();
+    let gen = cow_gen();
+    if s.vars.owner != uid {
+        return std::ptr::null_mut();
+    }
+    if s.vars.gen != gen {
+        if Rc::strong_count(cur_rc) == 1 && s.vars.cow.is_none() {
+            s.vars.gen = gen;
+        } else {
+            return std::ptr::null_mut();
+        }
+    }
     match s.vars.items.get(idx) {
-        Some(e) if name_key(&e.0) == key => {
+        Some(e) if name_key(&e.0) == key && (e.2 & SLOT_ABSENT) == 0 => {
             pass_note_store(s, idx);
             &mut s.vars.items[idx] as *mut _
         }
@@ -10412,7 +11054,7 @@ fn remember_slot(scope: &ScopeRef, name: &str, cache: &Cell<u64>) {
 
 /// The slot the lookup cache points at, if it still holds an assigned value for this name.
 #[inline(always)]
-fn scope_slot_cached(scope: &ScopeRef, key: usize, c: u64) -> *const (Rc<str>, V, bool) {
+fn scope_slot_cached(scope: &ScopeRef, key: usize, c: u64) -> *const (Rc<str>, V, u8) {
     if c == 0 {
         return std::ptr::null();
     }
@@ -10431,7 +11073,7 @@ fn scope_slot_cached(scope: &ScopeRef, key: usize, c: u64) -> *const (Rc<str>, V
         }
     }
     match s.vars.items.get(idx) {
-        Some(e) if name_key(&e.0) == key && !matches!(e.1, V::Unassigned) => e as *const _,
+        Some(e) if name_key(&e.0) == key && ((e.2 & SLOT_COW) == 0 || (s.vars.owner == cow_uid() && (e.2 & SLOT_ABSENT) == 0)) && !matches!(e.1, V::Unassigned) => e as *const _,
         _ => std::ptr::null(),
     }
 }
@@ -10455,8 +11097,8 @@ fn operand<'a>(st: &StRef, code: &'a Code, o: Opnd, depth_off: u32) -> R<Val<'a>
             let scope = s.module_state.call_stack.last().unwrap_or(&s.module_state.global_scope);
             let e = scope_slot_cached(scope, name_key(name), node.lookup.get());
             if !e.is_null() {
-                let e: &'a (Rc<str>, V, bool) = unsafe { &*e };
-                s.module_state.is_expression_static = e.2;
+                let e: &'a (Rc<str>, V, u8) = unsafe { &*e };
+                s.module_state.is_expression_static = (e.2 & SLOT_STATIC) != 0;
                 return Ok(Val::R(&e.1));
             }
             let (v, is_static) = scope_lookup_search(scope, name, Some(&node.lookup))?;
@@ -11143,7 +11785,7 @@ fn call_builtin(bidx: u8, parameters: &[V], st: &StRef) -> R<f64> {
         }
         B_SET => {
             if p.is_empty() {
-                return ret(V::Set(Rc::new(RefCell::new(DMap::new(true)))), OPERATION_OPS);
+                return ret(new_py_set(DMap::new(true)), OPERATION_OPS);
             }
             correct_count(p, 1, name)?;
             if !is_enumerable(&p[0]) {
@@ -11163,11 +11805,11 @@ fn call_builtin(bidx: u8, parameters: &[V], st: &StRef) -> R<f64> {
                 }
             }
             let n = set.len();
-            ret(V::Set(Rc::new(RefCell::new(set))), OPERATION_OPS * (1 + n) as f64)
+            ret(new_py_set(set), OPERATION_OPS * (1 + n) as f64)
         }
         B_DICT => {
             if p.is_empty() {
-                return ret(V::Dict(Rc::new(RefCell::new(DMap::new(false)))), OPERATION_OPS);
+                return ret(new_py_dict(DMap::new(false)), OPERATION_OPS);
             }
             correct_count(p, 1, name)?;
             let src = match &p[0] {
@@ -11179,7 +11821,7 @@ fn call_builtin(bidx: u8, parameters: &[V], st: &StRef) -> R<f64> {
                 copy.put(to_key(k)?, k.clone(), v.clone());
             }
             let n = copy.len();
-            ret(V::Dict(Rc::new(RefCell::new(copy))), OPERATION_OPS * (1 + 2 * n) as f64)
+            ret(new_py_dict(copy), OPERATION_OPS * (1 + 2 * n) as f64)
         }
         B_SET_EXECUTION_SPEED => {
             correct_count(p, 1, name)?;
@@ -11359,7 +12001,9 @@ fn entity_class(so: &EntSO) -> Option<EC> {
     })
 }
 
+#[derive(Clone)]
 struct Ent {
+    gen: u32,
     so: &'static EntSO,
     class: EC,
     x: i32,
@@ -11379,7 +12023,7 @@ struct Ent {
     comp_ever_matched: bool,
     comp_visited_by_owner: bool,
     weird: bool,
-    grow_timer: Option<Rc<Timer>>,
+    grow_timer_id: u32,
     // Cactus / Sunflower
     number: i32,
     is_popped: bool,
@@ -11389,7 +12033,7 @@ struct Ent {
     // Pumpkin
     mysterious_number: f64,
     // HedgePlant / Treasure
-    walls: Rc<RefCell<[bool; 4]>>,
+    walls: [bool; 4],
     maze_size: i32,
     low_left_corner: (i32, i32),
     removed: bool,
@@ -11411,34 +12055,17 @@ struct Ent {
     aw_w0: f32,
     aw_w1: f32,
 }
-type E = Rc<RefCell<Ent>>;
+/// Arena entity handle: (index into Sim::ents, non-zero generation). 8 bytes, Option<E> is 8 bytes.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+struct E(u32, std::num::NonZeroU32);
 
-/// An entity holds its grow timer and the timer holds the entity; when a run's farm goes away,
-/// unlink them so neither keeps the other alive.
-impl Drop for Sim {
-    fn drop(&mut self) {
-        for c in self.cells.iter() {
-            if let Some(e) = &c.entity {
-                if let Ok(mut b) = e.try_borrow_mut() {
-                    b.grow_timer = None;
-                }
-            }
-        }
-        for (t, _) in self.timers.nodes.iter() {
-            if let TimerFn::Grow(e) | TimerFn::CompleteRepositioning(e) = &t.func {
-                if let Ok(mut b) = e.try_borrow_mut() {
-                    b.grow_timer = None;
-                }
-            }
-        }
-    }
+#[inline(always)]
+fn same(a: E, b: E) -> bool {
+    a == b
 }
-
-fn same(a: &E, b: &E) -> bool {
-    Rc::ptr_eq(a, b)
-}
-fn eptr(e: &E) -> usize {
-    Rc::as_ptr(e) as *const u8 as usize
+#[inline(always)]
+fn eptr(e: E) -> u64 {
+    (e.0 as u64) | ((e.1.get() as u64) << 32)
 }
 fn is_growable(c: EC) -> bool {
     matches!(c, EC::Growable | EC::Bush | EC::Tree | EC::Cactus | EC::Pumpkin | EC::Sunflower | EC::Apple)
@@ -11455,17 +12082,18 @@ struct GridCell {
     ground: &'static str,
 }
 
+#[derive(Clone, Copy)]
 enum TimerFn {
-    Grow(E),
+    Grow(E, u32),
     WaterDecay,
     ReceiveWater,
     ReceiveFertilizer,
     UsePower,
     CompleteRepositioning(E),
 }
+#[derive(Clone, Copy)]
 struct Timer {
     func: TimerFn,
-    stopped: Cell<bool>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -11493,6 +12121,7 @@ impl RectInt {
     }
 }
 
+#[derive(Clone)]
 struct DinosaurHat {
     tail: VecDeque<E>,
     target: Option<E>,
@@ -11504,6 +12133,7 @@ struct DinosaurHat {
     equip_time: i64,
 }
 
+#[derive(Clone)]
 struct Hat {
     name: &'static str,
     default_hat: bool,
@@ -11640,6 +12270,7 @@ impl Drop for Replay {
     }
 }
 
+#[derive(Clone)]
 struct Drone {
     x: i32,
     y: i32,
@@ -11877,17 +12508,20 @@ struct Execution {
     stopped: bool,
 }
 
-type Items = Vec<f64>;
+type Items = [f64; 20];
+#[inline(always)]
 fn empty_items() -> Items {
-    vec![0.0; ITEM_NAMES.len()]
+    [0.0; 20]
 }
+#[inline(always)]
 fn one_item(name: &str, n: f64) -> Items {
-    let mut it = empty_items();
+    let mut it = [0.0; 20];
     it[item_id(name)] = n;
     it
 }
+#[inline(always)]
 fn cost_block(cost: &[(&str, f64)], factor: f64) -> Items {
-    let mut it = empty_items();
+    let mut it = [0.0; 20];
     for (name, n) in cost {
         it[item_id(name)] = n * factor;
     }
@@ -12284,6 +12918,45 @@ impl CactProf {
 // ---------------------------------------------------------------------------------------------
 // Simulation + Farm + GridManager + controllers + Execution, in one struct
 // ---------------------------------------------------------------------------------------------
+#[inline(always)]
+fn fast_unlock_id(s: &str) -> Option<usize> {
+    Some(match s {
+        "expand" => 0,
+        "speed" => 1,
+        "watering" => 2,
+        "fertilizer" => 3,
+        "sunflowers" => 4,
+        "pumpkins" => 5,
+        "cactus" => 6,
+        "mazes" => 7,
+        "dinosaurs" => 8,
+        "megafarm" => 9,
+        "polyculture" => 10,
+        "grass" => 11,
+        "trees" => 12,
+        "carrots" => 13,
+        "plant" => 14,
+        "hats" => 15,
+        "dinosaur_hat" => 16,
+        "straw_hat" => 17,
+        "bush" => 18,
+        "tree" => 19,
+        "carrot" => 20,
+        "sunflower" => 21,
+        "pumpkin" => 22,
+        "weird_substance" => 23,
+        "leaderboard" => 24,
+        "auto_unlock" => 25,
+        "costs" => 26,
+        "timing" => 27,
+        "soil" => 28,
+        "grassland" => 29,
+        "hay" => 30,
+        "wood" => 31,
+        _ => return None,
+    })
+}
+
 struct Sim {
     sh: Rc<Shared>,
     /// skip_busy_waits' list of drones it moves on (index, ops per pass, own target or NaN),
@@ -12300,7 +12973,8 @@ struct Sim {
     /// left at). The apply loop puts one back at its first skipped read that reads something new.
     cell_sleepers: Vec<(usize, StRef, f64, f64)>,
     // Simulation
-    timers: PriorityQueue<Rc<Timer>>,
+    timers: PriorityQueue<Timer>,
+    next_timer_id: u32,
     current_time: i64,
     op_duration: i64,
     speed_factor: f64,
@@ -12316,33 +12990,44 @@ struct Sim {
     random_random: SysRandom,
     /// --crn: one stream per (kind, cell) for the plant draws, empty when off
     crn_rngs: Vec<SysRandom>,
+    /// --crn: indices in crn_rngs touched so far (for compact fork snapshots)
+    crn_dirty: Vec<u16>,
+    crn_dirty_bits: Vec<u64>,
     /// --crn: water decay's own stream (in the game it shares random_various with the plants)
     random_water: SysRandom,
     execution: Option<Execution>,
+    fast_exec: Option<Box<fast_exec::FastExec>>,
+    use_fast: bool,
     // Farm
     drones: Vec<Option<Drone>>,
     main_drone_id: usize,
     drone_generation: i32,
     items: Items,
     unlocks: FxMap<String, i32>,
+    unlock_fast: [i32; 32],
     used_power: f64,
     num_speed_upgrades: i32,
     next_uid: u64,
     max_drones_override: Option<i32>,
-    // GridManager
+    // GridManager + flat entity arena
+    ents: Vec<Ent>,
+    free_ents: VecDeque<u32>,
     cells: Vec<GridCell>,
     /// cells whose water_volume is not 0 (water_decay skips a dry farm)
     wet_cells: usize,
+    /// cells holding EC::Dinosaur or EC::Apple (O(1) any_free_cell in dino_on_move)
+    dino_or_apple: i32,
+    /// scratch buffer for water_decay AVX2 hit indices
+    wd_hits: Vec<u16>,
     wx: i32,
     wy: i32,
     size_limit: i32,
     world_size_override: (i32, i32),
     had_incorrect_sunflower_harvest: bool,
     last_unlock: String,
-    /// FindFreeCells' visiting order from each start cell (cell indices x * wy + y, start left
-    /// out), which depends only on the farm's size: built on first use, dropped when the size
-    /// changes
-    flood_orders: Vec<Option<Rc<[u32]>>>,
+    /// FindFreeCells' visiting order from each start cell ((cell_idx, x, y), start left out),
+    /// which depends only on the farm's size: built on first use, dropped when the size changes
+    flood_orders: Vec<Option<Rc<[(u16, u8, u8)]>>>,
     flood_size: (i32, i32),
     /// counts every change of what entity a cell holds
     grid_version: u64,
@@ -12352,8 +13037,9 @@ struct Sim {
     gd_seed: i32,
     // PumpkinController
     pumpkins: FxMap<(i32, i32), E>,
-    groups: FxMap<usize, RectInt>,
+    groups: FxMap<u64, RectInt>,
     // harness bookkeeping
+    track_collected: bool,
     collected: Vec<(i64, Items)>,
     error: Option<String>,
     finished: bool,
@@ -12389,6 +13075,8 @@ struct Sim {
     orc_owner: Vec<i64>,
     /// REPLAY=path: board/drone recording for the replay viewer (see Replay)
     replay: Option<Box<Replay>>,
+    /// Next unique drone CoW ID (1 for main drone, incremented per spawn_drone)
+    next_cow_uid: u32,
 }
 
 static START_UNLOCKS: &[&str] = &[
@@ -12412,6 +13100,7 @@ impl Sim {
         let mut sim = Sim {
             sh,
             timers: PriorityQueue::new(),
+            next_timer_id: 1,
             current_time: 0,
             op_duration: 2500000,
             speed_factor: 1.0,
@@ -12426,13 +13115,18 @@ impl Sim {
             random_poly,
             random_random,
             crn_rngs: Vec::new(),
+            crn_dirty: Vec::new(),
+            crn_dirty_bits: Vec::new(),
             random_water: SysRandom::new(seed ^ 0x5bd1e995),
             execution: None,
+            fast_exec: None,
+            use_fast: false,
             drones: Vec::new(),
             main_drone_id: 0,
             drone_generation: 0,
             items,
             unlocks: FxMap::default(),
+            unlock_fast: [0; 32],
             used_power: 0.0,
             waiting_scratch: Vec::new(),
             sleepers: Vec::new(),
@@ -12440,8 +13134,12 @@ impl Sim {
             num_speed_upgrades: 0,
             next_uid: 1,
             max_drones_override,
+            ents: Vec::with_capacity(256),
+            free_ents: VecDeque::new(),
             cells: Vec::new(),
             wet_cells: 0,
+            dino_or_apple: 0,
+            wd_hits: Vec::with_capacity(128),
             wx: 0,
             wy: 0,
             size_limit: 0,
@@ -12455,6 +13153,7 @@ impl Sim {
             gd_seed: seed,
             pumpkins: FxMap::default(),
             groups: FxMap::default(),
+            track_collected: true,
             collected: Vec::new(),
             error: None,
             finished: false,
@@ -12476,6 +13175,7 @@ impl Sim {
             orc_home: Vec::new(),
             orc_owner: Vec::new(),
             replay: None,
+            next_cow_uid: 1,
         };
         // GridManager constructor
         sim.start_timer(TimerFn::WaterDecay, dur_from_seconds(0.1));
@@ -12523,13 +13223,13 @@ impl Sim {
         };
         let w = ((c.water_volume * 7.0).round() as i64).clamp(0, 7) as u32;
         let mut code = g | (w << 10);
-        if let Some(e) = &c.entity {
-            let b = e.borrow();
+        if let Some(e) = c.entity {
+            let b = self.ent(e);
             let ei = ENTITIES.iter().position(|s| std::ptr::eq(s, b.so)).or_else(|| ENTITIES.iter().position(|s| s.name == b.so.name)).map_or(31, |p| p + 1) as u32;
             let grow = if b.is_grown || !is_growable(b.class) {
                 4
             } else {
-                let run = b.grow_time > 0 && b.grow_timer.as_ref().is_some_and(|t| !t.stopped.get());
+                let run = b.grow_time > 0 && b.grow_timer_id != 0;
                 let f = b.grown_percent + if run { (now - b.grow_start) as f64 / b.grow_time as f64 } else { 0.0 };
                 ((f * 4.0).floor() as i64).clamp(0, 3) as u32
             };
@@ -12537,7 +13237,7 @@ impl Sim {
                 EC::Cactus => (b.number + 1).clamp(0, 15) as u32,
                 EC::Sunflower => b.number.clamp(0, 15) as u32,
                 EC::Hedge | EC::Treasure => {
-                    let wl = b.walls.borrow();
+                    let wl = b.walls;
                     (0..4).fold(0, |a, k| a | ((wl[k] as u32) << k))
                 }
                 _ => 0,
@@ -12675,11 +13375,26 @@ impl Sim {
         self.sh.current_time.set(t);
     }
 
+    #[inline(always)]
+    fn ent(&self, e: E) -> &Ent {
+        &self.ents[e.0 as usize]
+    }
+    #[inline(always)]
+    fn ent_mut(&mut self, e: E) -> &mut Ent {
+        &mut self.ents[e.0 as usize]
+    }
+    #[inline(always)]
+    fn timer_stopped(&self, timer: Timer) -> bool {
+        match timer.func {
+            TimerFn::Grow(e, tid) => self.ents[e.0 as usize].grow_timer_id != tid,
+            _ => false,
+        }
+    }
+
     // ---- Simulation -------------------------------------------------------------------------
-    fn start_timer(&mut self, func: TimerFn, time: i64) -> Rc<Timer> {
-        let timer = Rc::new(Timer { func, stopped: Cell::new(false) });
-        self.timers.enqueue(timer.clone(), self.current_time + time);
-        timer
+    #[inline]
+    fn start_timer(&mut self, func: TimerFn, time: i64) {
+        self.timers.enqueue(Timer { func }, self.current_time + time);
     }
 
     fn change_execution_speed(&mut self, speed_factor: f64) {
@@ -12695,12 +13410,13 @@ impl Sim {
     }
 
     fn is_executing(&self) -> bool {
-        self.execution.is_some()
+        self.execution.is_some() || self.fast_exec.is_some()
     }
 
     fn stop_program_execution(&mut self) {
-        if self.execution.is_some() {
+        if self.execution.is_some() || self.fast_exec.is_some() {
             self.execution = None;
+            self.fast_exec = None;
             let m = self.max_speed_factor();
             self.change_execution_speed(m);
             self.has_error = false;
@@ -12713,9 +13429,13 @@ impl Sim {
         }
     }
 
-    fn run_timer(&mut self, timer: Rc<Timer>) {
-        match &timer.func {
-            TimerFn::Grow(e) => self.grow(&e.clone()),
+    fn run_timer(&mut self, timer: Timer) {
+        match timer.func {
+            TimerFn::Grow(e, _tid) => {
+                if self.ents[e.0 as usize].gen == e.1.get() {
+                    self.grow(e);
+                }
+            }
             TimerFn::WaterDecay => self.water_decay(),
             TimerFn::ReceiveWater => {
                 if self.num_unlocked("watering") > 0 {
@@ -12739,7 +13459,11 @@ impl Sim {
                 self.start_timer(TimerFn::ReceiveFertilizer, dur_from_seconds(20.0 / (1i64 << f) as f64));
             }
             TimerFn::UsePower => self.use_power(),
-            TimerFn::CompleteRepositioning(e) => self.complete_repositioning(&e.clone()),
+            TimerFn::CompleteRepositioning(e) => {
+                if self.ents[e.0 as usize].gen == e.1.get() {
+                    self.complete_repositioning(e);
+                }
+            }
         }
     }
 
@@ -12753,24 +13477,26 @@ impl Sim {
         }
         loop {
             match self.timers.peek() {
-                Some((element, _)) if self.current_time < goal_time && element.stopped.get() => {
+                Some(&(element, _)) if self.current_time < goal_time && self.timer_stopped(element) => {
                     self.timers.dequeue();
                 }
                 _ => break,
             }
         }
-        let exec_due = match &self.execution {
-            Some(ex) => ex.next_execution_time <= goal_time,
-            None => false,
+        let next_exec_time = if let Some(fe) = &self.fast_exec {
+            Some(fe.next_execution_time)
+        } else {
+            self.execution.as_ref().map(|ex| ex.next_execution_time)
         };
+        let exec_due = matches!(next_exec_time, Some(t) if t <= goal_time);
         let timer_priority = self.timers.peek().map(|t| t.1);
         if !exec_due && !matches!(timer_priority, Some(p) if p <= goal_time) {
             self.set_time(goal_time);
             return true;
         }
         if let Some(priority2) = timer_priority {
-            let timer_first = match &self.execution {
-                Some(ex) => ex.next_execution_time >= priority2,
+            let timer_first = match next_exec_time {
+                Some(t) => t >= priority2,
                 None => true,
             };
             if timer_first {
@@ -12780,18 +13506,26 @@ impl Sim {
                 return false;
             }
         }
-        let next = self.execution.as_ref().unwrap().next_execution_time;
+        let next = next_exec_time.unwrap();
         self.set_time(next);
         self.paused = false;
         let mut priority2 = timer_priority.unwrap_or(0);
         priority2 -= 1;
         let target_run_time = priority2.min(goal_time) - self.current_time;
-        self.execute(target_run_time);
+        if self.fast_exec.is_some() {
+            fast_exec::execute_fast(self, target_run_time);
+        } else {
+            self.execute(target_run_time);
+        }
         false
     }
 
     // ---- Farm -------------------------------------------------------------------------------
+    #[inline(always)]
     fn num_unlocked(&self, unlock: &str) -> i32 {
+        if let Some(i) = fast_unlock_id(unlock) {
+            return self.unlock_fast[i];
+        }
         *self.unlocks.get(unlock).unwrap_or(&0)
     }
     fn is_unlocked(&self, s: &str) -> bool {
@@ -12836,6 +13570,9 @@ impl Sim {
             return;
         }
         self.unlocks.insert(text.clone(), level);
+        if let Some(i) = fast_unlock_id(&text) {
+            self.unlock_fast[i] = level;
+        }
         self.last_unlock = format!("{}{}", text, level);
         if gold_diag_on() {
             eprintln!("GDB {} {:.3} {} {} gold={} ws={} drones={}", self.gd_seed, dur_seconds(self.current_time), text, level, self.items[item_id("gold")], self.items[item_id("weird_substance")], self.drones.len());
@@ -13147,9 +13884,11 @@ impl Sim {
                 }
             }
         }
-        for i in 0..items.len() {
-            if items[i] > 0.0 {
-                self.record_collected_item(i, items[i], collection_duration);
+        if self.track_collected {
+            for i in 0..items.len() {
+                if items[i] > 0.0 {
+                    self.record_collected_item(i, items[i], collection_duration);
+                }
             }
         }
         let p = item_id("power");
@@ -13172,7 +13911,9 @@ impl Sim {
             let m = self.max_speed_factor();
             self.change_execution_speed(m);
         }
-        self.collected.push((self.current_time, items));
+        if self.track_collected {
+            self.collected.push((self.current_time, items));
+        }
     }
 
     fn max_drones(&self) -> i32 {
@@ -13265,10 +14006,12 @@ impl Sim {
     fn wrap(&self, x: i32, y: i32) -> (i32, i32) {
         ((x + self.wx) % self.wx, (y + self.wy) % self.wy)
     }
+    #[inline(always)]
     fn entity_at(&self, x: i32, y: i32) -> Option<E> {
-        self.cells[self.idx(x, y)].entity.clone()
+        self.cells[self.idx(x, y)].entity
     }
     /// GetEntityOrNull / GetEntity<T>
+    #[inline(always)]
     fn entity_or_null(&self, x: i32, y: i32) -> Option<E> {
         if !self.in_bounds(x, y) {
             return None;
@@ -13330,15 +14073,15 @@ impl Sim {
 
     fn generate_world(&mut self) {
         for i in 0..self.cells.len() {
-            let e = self.cells[i].entity.clone();
-            if let Some(e) = e {
-                self.free(&e);
+            if let Some(e) = self.cells[i].entity {
+                self.free(e);
             }
         }
         let (owx, owy) = (self.wx, self.wy);
         self.update_world_size();
         let old = std::mem::take(&mut self.cells);
         self.cells = vec![GridCell { entity: None, water_volume: 0.0, cactus_number: -1, ground: "grassland" }; (self.wx * self.wy) as usize];
+        self.dino_or_apple = 0;
         self.grid_version += 1;
         for j in 0..self.wy {
             for k in 0..self.wx {
@@ -13377,8 +14120,8 @@ impl Sim {
             }
         }
         if self.cells[i].water_volume != before {
-            if let Some(e) = self.cells[i].entity.clone() {
-                self.update_farm_object(&e);
+            if let Some(e) = self.cells[i].entity {
+                self.update_farm_object(e);
             }
         }
     }
@@ -13393,6 +14136,8 @@ impl Sim {
     fn enable_crn(&mut self, seed: i32) {
         let mut r = SysRandom::new(seed ^ 0x2545f491);
         self.crn_rngs = (0..5 * 1024).map(|_| SysRandom::new(r.next())).collect();
+        self.crn_dirty.clear();
+        self.crn_dirty_bits = vec![0u64; (5 * 1024 + 63) / 64];
     }
     /// the stream a plant draw of this kind (0 various, 1 poly, 2 cactus, 3 sunflower, 4 pumpkin)
     /// on cell (x, y) comes from
@@ -13408,34 +14153,57 @@ impl Sim {
             };
         }
         let i = kind * 1024 + (x.rem_euclid(32) * 32 + y.rem_euclid(32)) as usize;
+        if !self.crn_dirty_bits.is_empty() {
+            let w = i >> 6;
+            let bit = 1u64 << (i & 63);
+            if self.crn_dirty_bits[w] & bit == 0 {
+                self.crn_dirty_bits[w] |= bit;
+                self.crn_dirty.push(i as u16);
+            }
+        }
         &mut self.crn_rngs[i]
     }
 
     fn water_decay(&mut self) {
         // A dry cell stays dry (0 * 0.99 is 0): with no water anywhere only the draws matter.
         let crn = !self.crn_rngs.is_empty();
+        let n = (self.wx * self.wy) as usize;
         if self.wet_cells == 0 {
             if crn {
-                self.random_water.advance((self.wx * self.wy) as usize);
+                self.random_water.advance(n);
             } else {
-                self.random_various.advance((self.wx * self.wy) as usize);
+                self.random_various.advance(n);
             }
             self.start_timer(TimerFn::WaterDecay, dur_from_seconds(0.1));
             return;
         }
-        for j in 0..self.wy {
-            for k in 0..self.wx {
-                let r = if crn { self.random_water.next_double() } else { self.random_various.next_double() };
-                if r < 0.1 {
-                    let w = self.cells[self.idx(k, j)].water_volume;
-                    if w > 0.0 && self.audit.is_some() {
+        // Exact integer threshold: ret * (1.0 / i32::MAX as f64) < 0.1 <=> ret < 214748365.
+        const THRESH: i32 = 214748365;
+        let wx = self.wx as usize;
+        let audit_on = self.audit.is_some();
+        #[cfg(target_arch = "x86_64")]
+        if pk_oracle(self.wx) == 0 && std::arch::is_x86_feature_detected!("avx2") {
+            let mut hits = std::mem::take(&mut self.wd_hits);
+            unsafe {
+                if crn {
+                    self.random_water.collect_lt_thresh_avx2(n, THRESH, &mut hits);
+                } else {
+                    self.random_various.collect_lt_thresh_avx2(n, THRESH, &mut hits);
+                }
+            }
+            for &ci16 in &hits {
+                let ci = ci16 as usize;
+                let w = self.cells[ci].water_volume;
+                if w > 0.0 {
+                    let k = (ci % wx) as i32;
+                    let j = (ci / wx) as i32;
+                    if audit_on {
                         let dw = w * 0.01 / 0.25;
                         let wd_info = if water_diag_on() {
-                            let ci = self.idx(k, j);
-                            let st: String = match &self.cells[ci].entity {
+                            let st: String = match self.cells[ci].entity {
                                 None => "empty".into(),
                                 Some(e) => {
-                                    let b = e.borrow();
+                                    let b = self.ent(e);
                                     if b.so.name == "grass" || b.so.name == "hedge" || b.so.name == "dead_pumpkin" || b.so.name == "apple" || b.so.name == "dinosaur" || b.so.name == "treasure" {
                                         b.so.name.into()
                                     } else if is_growable(b.class) {
@@ -13449,16 +14217,93 @@ impl Sim {
                         } else {
                             None
                         };
-                        if let Some(a) = &mut self.audit {
-                            a.water_decayed += dw;
+                        if let Some(au) = &mut self.audit {
+                            au.water_decayed += dw;
                             if let Some(key) = wd_info {
-                                *a.wd_evap.entry(key).or_insert(0.0) += dw;
+                                *au.wd_evap.entry(key).or_insert(0.0) += dw;
                             }
                         }
                     }
                     self.set_water_volume(k, j, w * 0.99);
                 }
             }
+            self.wd_hits = hits;
+            self.start_timer(TimerFn::WaterDecay, dur_from_seconds(0.1));
+            return;
+        }
+        let (mut a, mut b) = if crn {
+            (self.random_water.inext, self.random_water.inextp)
+        } else {
+            (self.random_various.inext, self.random_various.inextp)
+        };
+        for ci in 0..n {
+            a = if a + 1 >= 56 { 1 } else { a + 1 };
+            b = if b + 1 >= 56 { 1 } else { b + 1 };
+            let sa = if crn { &mut self.random_water.seed_array } else { &mut self.random_various.seed_array };
+            let mut r = sa[a].wrapping_sub(sa[b]);
+            if r == i32::MAX {
+                r -= 1;
+            }
+            if r < 0 {
+                r = r.wrapping_add(i32::MAX);
+            }
+            sa[a] = r;
+            if r < THRESH {
+                let w = self.cells[ci].water_volume;
+                if w > 0.0 {
+                    if crn {
+                        self.random_water.inext = a;
+                        self.random_water.inextp = b;
+                    } else {
+                        self.random_various.inext = a;
+                        self.random_various.inextp = b;
+                    }
+                    let k = (ci % wx) as i32;
+                    let j = (ci / wx) as i32;
+                    if audit_on {
+                        let dw = w * 0.01 / 0.25;
+                        let wd_info = if water_diag_on() {
+                            let st: String = match self.cells[ci].entity {
+                                None => "empty".into(),
+                                Some(e) => {
+                                    let b = self.ent(e);
+                                    if b.so.name == "grass" || b.so.name == "hedge" || b.so.name == "dead_pumpkin" || b.so.name == "apple" || b.so.name == "dinosaur" || b.so.name == "treasure" {
+                                        b.so.name.into()
+                                    } else if is_growable(b.class) {
+                                        if b.is_grown { format!("ripe:{}", b.so.name) } else { format!("grow:{}", b.so.name) }
+                                    } else {
+                                        "other".into()
+                                    }
+                                }
+                            };
+                            Some((self.max_drones(), self.wx, st))
+                        } else {
+                            None
+                        };
+                        if let Some(au) = &mut self.audit {
+                            au.water_decayed += dw;
+                            if let Some(key) = wd_info {
+                                *au.wd_evap.entry(key).or_insert(0.0) += dw;
+                            }
+                        }
+                    }
+                    self.set_water_volume(k, j, w * 0.99);
+                    if crn {
+                        a = self.random_water.inext;
+                        b = self.random_water.inextp;
+                    } else {
+                        a = self.random_various.inext;
+                        b = self.random_various.inextp;
+                    }
+                }
+            }
+        }
+        if crn {
+            self.random_water.inext = a;
+            self.random_water.inextp = b;
+        } else {
+            self.random_various.inext = a;
+            self.random_various.inextp = b;
         }
         self.start_timer(TimerFn::WaterDecay, dur_from_seconds(0.1));
     }
@@ -13470,11 +14315,21 @@ impl Sim {
 
     fn set_entity(&mut self, x: i32, y: i32, name: &str) -> E {
         if let Some(old) = self.entity_at(x, y) {
-            self.free(&old);
+            self.free(old);
         }
         let so = entity_so(name);
         let class = entity_class(so).expect("entity class is not ported");
-        let e = Rc::new(RefCell::new(Ent {
+        let (idx, gen) = if self.free_ents.len() > 2048 {
+            let idx = self.free_ents.pop_front().unwrap();
+            let g = self.ents[idx as usize].gen.wrapping_add(1);
+            let gen = if g == 0 { 1 } else { g };
+            (idx, gen)
+        } else {
+            let idx = self.ents.len() as u32;
+            (idx, 1u32)
+        };
+        let ent = Ent {
+            gen,
             so,
             class,
             x,
@@ -13493,14 +14348,14 @@ impl Sim {
             comp_ever_matched: false,
             comp_visited_by_owner: false,
             weird: false,
-            grow_timer: None,
+            grow_timer_id: 0,
             number: 0,
             is_popped: false,
             plant_time: 0,
             grown_time: 0,
             get_boost: false,
             mysterious_number: 0.0,
-            walls: Rc::new(RefCell::new([false; 4])),
+            walls: [false; 4],
             maze_size: 0,
             low_left_corner: (0, 0),
             removed: false,
@@ -13518,39 +14373,52 @@ impl Sim {
             aw_p: 0,
             aw_w0: -1.0,
             aw_w1: 0.0,
-        }));
+        };
+        if (idx as usize) < self.ents.len() {
+            self.ents[idx as usize] = ent;
+        } else {
+            self.ents.push(ent);
+        }
+        let e = E(idx, std::num::NonZeroU32::new(gen).unwrap());
         let i = self.idx(x, y);
-        self.cells[i].entity = Some(e.clone());
+        self.cells[i].entity = Some(e);
+        if matches!(class, EC::Dinosaur | EC::Apple) {
+            self.dino_or_apple += 1;
+        }
         self.grid_version += 1;
-        self.on_restart(&e);
+        self.on_restart(e);
         e
     }
 
     fn remove_entity(&mut self, x: i32, y: i32, regrow_grass: bool) {
         if let Some(e) = self.entity_at(x, y) {
-            self.free(&e);
+            self.free(e);
             if regrow_grass && self.cells[self.idx(x, y)].ground == "grassland" {
                 self.set_entity(x, y, "grass");
             }
         }
     }
 
-    fn free(&mut self, e: &E) {
+    fn free(&mut self, e: E) {
         if self.audit.is_some() && waste_diag_on() {
             self.audit_on_destroy(e);
         }
-        let (x, y) = {
-            let b = e.borrow();
-            (b.x, b.y)
+        let (x, y, is_da) = {
+            let b = self.ent(e);
+            (b.x, b.y, matches!(b.class, EC::Dinosaur | EC::Apple))
         };
         if self.in_bounds(x, y) {
             let i = self.idx(x, y);
-            if matches!(&self.cells[i].entity, Some(c) if same(c, e)) {
+            if self.cells[i].entity == Some(e) {
                 self.cells[i].entity = None;
+                if is_da {
+                    self.dino_or_apple -= 1;
+                }
                 self.grid_version += 1;
             }
         }
         self.on_free(e);
+        self.free_ents.push_back(e.0);
     }
 
     fn swap(&mut self, x: i32, y: i32, dir: u8) -> bool {
@@ -13559,20 +14427,20 @@ impl Sim {
             return false;
         }
         let (i, i2) = (self.idx(x, y), self.idx(x2, y2));
-        let entity = self.cells[i].entity.clone();
-        let entity2 = self.cells[i2].entity.clone();
-        if matches!(&entity, Some(e) if !e.borrow().so.swappable) || matches!(&entity2, Some(e) if !e.borrow().so.swappable) {
+        let entity = self.cells[i].entity;
+        let entity2 = self.cells[i2].entity;
+        if matches!(entity, Some(e) if !self.ent(e).so.swappable) || matches!(entity2, Some(e) if !self.ent(e).so.swappable) {
             return false;
         }
         let n = self.cells[i].cactus_number;
         self.cells[i].cactus_number = self.cells[i2].cactus_number;
         self.cells[i2].cactus_number = n;
         self.grid_version += 1;
-        match &entity {
+        match entity {
             Some(e) => {
-                self.cells[i2].entity = Some(e.clone());
+                self.cells[i2].entity = Some(e);
                 {
-                    let mut b = e.borrow_mut();
+                    let b = self.ent_mut(e);
                     b.x = x2;
                     b.y = y2;
                 }
@@ -13581,11 +14449,11 @@ impl Sim {
             }
             None => self.cells[i2].entity = None,
         }
-        match &entity2 {
+        match entity2 {
             Some(e) => {
-                self.cells[i].entity = Some(e.clone());
+                self.cells[i].entity = Some(e);
                 {
-                    let mut b = e.borrow_mut();
+                    let b = self.ent_mut(e);
                     b.x = x;
                     b.y = y;
                 }
@@ -13599,13 +14467,18 @@ impl Sim {
 
     // ---- Entity / Growable ------------------------------------------------------------------
     fn update_neighbors(&mut self, x: i32, y: i32) {
-        for n in self.neighbors(x, y).iter().flatten() {
-            self.update_farm_object(n);
+        // Only growing EC::Tree entities depend on orthogonal neighbors in grow_time_factor.
+        for n in self.neighbors(x, y).into_iter().flatten() {
+            let b = self.ent(n);
+            if b.class == EC::Tree && !b.is_grown {
+                self.update_farm_object(n);
+            }
         }
     }
 
-    fn harvestable(&self, e: &E) -> bool {
-        let b = e.borrow();
+    #[inline(always)]
+    fn harvestable(&self, e: E) -> bool {
+        let b = self.ent(e);
         match b.class {
             EC::Apple | EC::DeadPumpkin => false,
             EC::Treasure => !b.repositioning,
@@ -13614,37 +14487,38 @@ impl Sim {
         }
     }
 
-    fn grow_time_factor(&self, e: &E) -> f64 {
-        let (x, y, class, name) = {
-            let b = e.borrow();
-            (b.x, b.y, b.class, b.so.name)
-        };
-        let mut num = 1.0;
-        let crop_bit = match name {
-            "grass" => 1u8 << 0,
-            "bush" => 1u8 << 1,
-            "tree" => 1u8 << 2,
-            "carrot" => 1u8 << 3,
-            "sunflower" => 1u8 << 4,
-            "pumpkin" => 1u8 << 5,
-            "cactus" => 1u8 << 6,
-            _ => 0u8,
-        };
-        let poly = self.num_unlocked("polyculture") > 0;
-        let full_w = self.tweak.full_water
-            || (self.tweak.water_crop_mask & crop_bit) != 0
-            || (self.tweak.water_pre && !poly)
-            || (self.tweak.water_post && poly);
-        if full_w {
-            num += 4.0;
+    fn grow_time_factor(&self, e: E) -> f64 {
+        let b = self.ent(e);
+        let (x, y, class) = (b.x, b.y, b.class);
+        let full_w = if self.tweak.full_water || self.tweak.water_crop_mask != 0 || self.tweak.water_pre || self.tweak.water_post {
+            let crop_bit = match b.so.name {
+                "grass" => 1u8 << 0,
+                "bush" => 1u8 << 1,
+                "tree" => 1u8 << 2,
+                "carrot" => 1u8 << 3,
+                "sunflower" => 1u8 << 4,
+                "pumpkin" => 1u8 << 5,
+                "cactus" => 1u8 << 6,
+                _ => 0u8,
+            };
+            let poly = self.num_unlocked("polyculture") > 0;
+            self.tweak.full_water
+                || (self.tweak.water_crop_mask & crop_bit) != 0
+                || (self.tweak.water_pre && !poly)
+                || (self.tweak.water_post && poly)
         } else {
-            num += self.cells[self.idx(x, y)].water_volume * 4.0;
-        }
+            false
+        };
+        let num = if full_w {
+            5.0
+        } else {
+            1.0 + self.cells[self.idx(x, y)].water_volume * 4.0
+        };
         let base = 1.0 / num;
         if class == EC::Tree {
             let mut num2 = 1.0;
-            for n in self.neighbors(x, y).iter().flatten() {
-                if n.borrow().so.name == "tree" {
+            for n in self.neighbors(x, y).into_iter().flatten() {
+                if self.ent(n).class == EC::Tree {
                     num2 *= 2.0;
                 }
             }
@@ -13653,13 +14527,13 @@ impl Sim {
         base
     }
 
-    fn get_grow_time(&mut self, e: &E) -> i64 {
+    fn get_grow_time(&mut self, e: E) -> i64 {
         let f = self.grow_time_factor(e);
         let mut g = self.tweak.grow;
-        if !self.sun_grow.is_empty() && e.borrow().so.name == "sunflower" {
+        if !self.sun_grow.is_empty() && self.ent(e).so.name == "sunflower" {
             for &(sz, fac) in &self.sun_grow { if sz == self.wy { g *= fac; } }
         }
-        let mut b = e.borrow_mut();
+        let b = self.ent_mut(e);
         b.prev_grow_time_factor = f;
         if g != 1.0 {
             return dur_from_seconds(f * b.so.mean_grow as f64 * b.random_factor as f64 * g);
@@ -13667,46 +14541,50 @@ impl Sim {
         dur_from_seconds(f * b.so.mean_grow as f64 * b.random_factor as f64)
     }
 
-    fn stop_growing(&mut self, e: &E) {
-        let mut b = e.borrow_mut();
+    fn stop_growing(&mut self, e: E) {
+        let now = self.current_time;
+        let b = self.ent_mut(e);
         if !b.is_grown {
-            if let Some(t) = &b.grow_timer {
-                t.stopped.set(true);
-            }
+            b.grow_timer_id = 0;
             if b.grow_time > 0 {
-                b.grown_percent += (self.current_time - b.grow_start) as f64 / b.grow_time as f64;
+                b.grown_percent += (now - b.grow_start) as f64 / b.grow_time as f64;
             }
         }
     }
 
-    fn try_schedule_grow(&mut self, e: &E) {
-        if e.borrow().is_grown {
+    fn try_schedule_grow(&mut self, e: E) {
+        if self.ent(e).is_grown {
             return;
         }
         self.stop_growing(e);
         let gt = self.get_grow_time(e);
+        let now = self.current_time;
         let duration = {
-            let mut b = e.borrow_mut();
+            let b = self.ent_mut(e);
             b.grow_time = gt;
-            b.grow_start = self.current_time;
+            b.grow_start = now;
             dur_mul(gt, 1.0 - b.grown_percent)
         };
         if duration == 0 {
             self.grow(e);
             return;
         }
-        let timer = self.start_timer(TimerFn::Grow(e.clone()), duration);
-        e.borrow_mut().grow_timer = Some(timer);
+        let tid = self.next_timer_id;
+        self.next_timer_id = self.next_timer_id.wrapping_add(1);
+        if self.next_timer_id == 0 {
+            self.next_timer_id = 1;
+        }
+        self.ent_mut(e).grow_timer_id = tid;
+        self.start_timer(TimerFn::Grow(e, tid), duration);
     }
 
-    fn grow(&mut self, e: &E) {
+    fn grow(&mut self, e: E) {
+        let now = self.current_time;
         let (x, y, class) = {
-            let mut b = e.borrow_mut();
+            let b = self.ent_mut(e);
             b.is_grown = true;
-            b.grown_time = self.current_time;
-            // a grown entity never looks at its timer again (stop_growing skips it); letting go
-            // of it breaks the entity <-> timer cycle
-            b.grow_timer = None;
+            b.grown_time = now;
+            b.grow_timer_id = 0;
             (b.x, b.y, b.class)
         };
         // OnFullyGrown
@@ -13714,10 +14592,10 @@ impl Sim {
             EC::Cactus => {
                 let i = self.idx(x, y);
                 self.cells[i].cactus_number = -1;
-                if let Some(cp) = &mut self.cact_prof {
-                    let pby = e.borrow().planted_by;
+                if self.cact_prof.is_some() {
+                    let pby = self.ent(e).planted_by;
                     let t = dur_seconds(self.current_time);
-                    cp.note_grow(pby, t);
+                    self.cact_prof.as_mut().unwrap().note_grow(pby, t);
                 }
             }
             EC::Pumpkin => {
@@ -13743,76 +14621,74 @@ impl Sim {
             }
             _ => {}
         }
-        self.update_neighbors(x, y);
     }
 
-    fn update_farm_object(&mut self, e: &E) {
-        if !is_growable(e.borrow().class) {
+    fn update_farm_object(&mut self, e: E) {
+        let b = self.ent(e);
+        if b.is_grown || !is_growable(b.class) {
             return;
         }
-        if e.borrow().prev_grow_time_factor != self.grow_time_factor(e) {
+        if b.prev_grow_time_factor != self.grow_time_factor(e) {
             self.try_schedule_grow(e);
         }
     }
 
-    fn restart_growth(&mut self, e: &E) {
+    fn restart_growth(&mut self, e: E) {
         let (ex, ey) = {
-            let b = e.borrow();
+            let b = self.ent(e);
             (b.x, b.y)
         };
         let r = self.plant_rng(0, ex, ey).next_double() as f32;
+        let now = self.current_time;
         {
-            let mut b = e.borrow_mut();
+            let b = self.ent_mut(e);
             b.is_grown = false;
-            b.grow_start = self.current_time;
+            b.grow_start = now;
             b.grown_percent = 0.0;
             let dev = b.so.grow_dev;
             b.random_factor = r * dev * 2f32 + 1f32 - dev;
         }
         let gt = self.get_grow_time(e);
-        e.borrow_mut().grow_time = gt;
+        self.ent_mut(e).grow_time = gt;
         self.try_schedule_grow(e);
     }
 
-    fn fertilize(&mut self, e: &E, number: i32) {
-        e.borrow_mut().weird = true;
-        if e.borrow().is_grown {
+    fn fertilize(&mut self, e: E, number: i32) {
+        self.ent_mut(e).weird = true;
+        if self.ent(e).is_grown {
             return;
         }
         self.stop_growing(e);
         let gt = self.get_grow_time(e);
         {
-            let mut b = e.borrow_mut();
+            let b = self.ent_mut(e);
             b.grown_percent = (b.grown_percent + dur_from_seconds(2.0 * number as f64) as f64 / gt as f64).min(1.0);
         }
         self.try_schedule_grow(e);
     }
 
-    fn toggle_weird(&mut self, e: &E) {
+    fn toggle_weird(&mut self, e: E) {
         let (x, y) = {
-            let mut b = e.borrow_mut();
+            let b = self.ent_mut(e);
             b.weird = !b.weird;
             (b.x, b.y)
         };
         self.plant_rng(0, x, y).next_max(1);
-        for n in self.neighbors(x, y).iter().flatten() {
-            let ok = {
-                let b = n.borrow();
-                is_growable(b.class) && b.so.can_be_weird
+        for n in self.neighbors(x, y).into_iter().flatten() {
+            let (ok, nx, ny) = {
+                let b = self.ent(n);
+                (is_growable(b.class) && b.so.can_be_weird, b.x, b.y)
             };
             if ok {
-                let mut b = n.borrow_mut();
-                b.weird = !b.weird;
-                let (nx, ny) = (b.x, b.y);
-                drop(b);
+                self.ent_mut(n).weird = !self.ent(n).weird;
                 self.plant_rng(0, nx, ny).next_max(1);
             }
         }
     }
 
-    fn choose_companion(&mut self, e: &E) {
+    fn choose_companion(&mut self, e: E) {
         let (x, y, own) = {
-            let b = e.borrow();
+            let b = self.ent(e);
             (b.x, b.y, b.so.name)
         };
         let num = 3;
@@ -13837,13 +14713,13 @@ impl Sim {
                 break;
             }
         }
-        let mut b = e.borrow_mut();
+        let b = self.ent_mut(e);
         b.companion_pos = pos;
         b.companion_type = ty;
     }
 
-    fn has_companion(&self, e: &E) -> bool {
-        let b = e.borrow();
+    fn has_companion(&self, e: E) -> bool {
+        let b = self.ent(e);
         if !b.so.companion {
             return false;
         }
@@ -13894,7 +14770,7 @@ impl Sim {
                 let all = std::env::var("CEIL_ALL").is_ok();
                 let crop_ok = std::env::var("CEIL_CROP").map_or(true, |c| c.split(',').any(|t| t == b.so.name));
                 let bad = crop_ok && match self.entity_or_null(b.companion_pos.0, b.companion_pos.1) {
-                    Some(o) => { if same(&o, e) { all } else { let nm = o.borrow().so.name; if nm == b.so.name { all } else { !(nm == "grass" || nm == "bush" || nm == "tree" || nm == "carrot") } } }
+                    Some(o) => { if same(o, e) { all } else { let nm = self.ent(o).so.name; if nm == b.so.name { all } else { !(nm == "grass" || nm == "bush" || nm == "tree" || nm == "carrot") } } }
                     None => true,
                 };
                 if bad {
@@ -13905,23 +14781,15 @@ impl Sim {
             }
         }
         match self.entity_or_null(b.companion_pos.0, b.companion_pos.1) {
-            Some(o) => {
-                if same(&o, e) {
-                    b.so.name == b.companion_type
-                } else {
-                    o.borrow().so.name == b.companion_type
-                }
-            }
+            Some(o) => self.ent(o).so.name == b.companion_type,
             None => false,
         }
     }
 
     /// Entity.YieldFactor with the Growable and Sunflower overrides
-    fn yield_factor(&self, e: &E) -> f64 {
-        let (class, upgrade, boost) = {
-            let b = e.borrow();
-            (b.class, b.so.yield_upgrade, b.get_boost)
-        };
+    fn yield_factor(&self, e: E) -> f64 {
+        let b = self.ent(e);
+        let (class, upgrade, boost) = (b.class, b.so.yield_upgrade, b.get_boost);
         let n = self.num_unlocked(upgrade);
         let mut f = (1i32.wrapping_shl((n - 1) as u32)).max(1) as f64;
         if is_growable(class) {
@@ -13936,12 +14804,10 @@ impl Sim {
     }
 
     /// Growable.GetYield
-    fn growable_get_yield(&self, e: &E) -> Items {
+    fn growable_get_yield(&self, e: E) -> Items {
         let mut block = empty_items();
-        let (drop_amount, drop_item, weird) = {
-            let b = e.borrow();
-            (b.so.drop_amount, b.so.drop_item, b.weird)
-        };
+        let b = self.ent(e);
+        let (drop_amount, drop_item, weird) = (b.so.drop_amount, b.so.drop_item, b.weird);
         if drop_amount <= 0.0 {
             return block;
         }
@@ -13956,9 +14822,9 @@ impl Sim {
     }
 
     /// Entity.Harvest and every override; None is the C# null (nothing collected, nothing removed)
-    fn entity_harvest(&mut self, e: &E) -> Option<Items> {
+    fn entity_harvest(&mut self, e: E) -> Option<Items> {
         let (x, y, class) = {
-            let b = e.borrow();
+            let b = self.ent(e);
             (b.x, b.y, b.class)
         };
         match class {
@@ -13973,14 +14839,14 @@ impl Sim {
                 None
             }
             EC::Treasure => {
-                if e.borrow().repositioning {
+                if self.ent(e).repositioning {
                     return Some(empty_items());
                 }
                 self.remove_maze(e);
-                let size = e.borrow().maze_size as f64;
-                let n = e.borrow().so.drop_amount * size * size * self.yield_factor(e);
+                let size = self.ent(e).maze_size as f64;
+                let n = self.ent(e).so.drop_amount * size * size * self.yield_factor(e);
                 if gold_diag_on() {
-                    eprintln!("GDF {} {:.3} H size={} n={} stock={} tf={}", self.gd_seed, dur_seconds(self.current_time), size, n, self.items[item_id("gold")] + n, e.borrow().treasure_factor);
+                    eprintln!("GDF {} {:.3} H size={} n={} stock={} tf={}", self.gd_seed, dur_seconds(self.current_time), size, n, self.items[item_id("gold")] + n, self.ent(e).treasure_factor);
                 }
                 Some(one_item("gold", n))
             }
@@ -13993,45 +14859,45 @@ impl Sim {
                 let mut max = i32::MIN;
                 let mut count = 0;
                 for c in self.cells.iter() {
-                    if let Some(s) = &c.entity {
-                        let b = s.borrow();
+                    if let Some(s) = c.entity {
+                        let b = &self.ents[s.0 as usize];
                         if b.class == EC::Sunflower {
                             count += 1;
                             max = max.max(b.number);
                         }
                     }
                 }
-                let mut boost = e.borrow().number == max && count >= 10;
+                let mut boost = self.ent(e).number == max && count >= 10;
                 let had = self.had_incorrect_sunflower_harvest;
                 self.had_incorrect_sunflower_harvest = !boost;
                 if had {
                     boost = false;
                 }
-                e.borrow_mut().get_boost = boost;
+                self.ent_mut(e).get_boost = boost;
                 self.growable_harvest(e)
             }
             _ => self.growable_harvest(e),
         }
     }
 
-    fn growable_harvest(&mut self, e: &E) -> Option<Items> {
+    fn growable_harvest(&mut self, e: E) -> Option<Items> {
         let result = if self.harvestable(e) { self.growable_get_yield(e) } else { empty_items() };
         let (x, y) = {
-            let b = e.borrow();
+            let b = self.ent(e);
             (b.x, b.y)
         };
         self.remove_entity(x, y, true);
         Some(result)
     }
 
-    fn on_restart(&mut self, e: &E) {
+    fn on_restart(&mut self, e: E) {
         let (so, class, x, y) = {
-            let b = e.borrow();
+            let b = self.ent(e);
             (b.so, b.class, b.x, b.y)
         };
         // Entity.OnRestart
         let orientation = if so.random_rotation { self.plant_rng(0, x, y).next_range(0, 4) as u8 } else { 2 };
-        e.borrow_mut().orientation = orientation;
+        self.ent_mut(e).orientation = orientation;
         if is_growable(class) {
             // gooIndex = randomVarious.Next(gooMeshes.Count - 1)
             self.plant_rng(0, x, y).next_max(1);
@@ -14046,24 +14912,27 @@ impl Sim {
                 if self.cells[i].cactus_number == -1 {
                     self.cells[i].cactus_number = self.plant_rng(2, x, y).next_max(10);
                 }
-                let mut b = e.borrow_mut();
-                b.number = self.cells[i].cactus_number;
+                let num = self.cells[i].cactus_number;
+                let now = self.current_time;
+                let b = self.ent_mut(e);
+                b.number = num;
                 b.is_popped = false;
-                b.plant_time = self.current_time;
+                b.plant_time = now;
             }
             EC::Tree => self.update_neighbors(x, y),
             EC::Pumpkin => {
                 let n = just_sha256_it(&mut self.random_pumpkin) as f64;
-                e.borrow_mut().mysterious_number = n;
+                self.ent_mut(e).mysterious_number = n;
             }
             EC::Sunflower => {
                 let n = self.plant_rng(3, x, y).next_range(7, 16);
-                e.borrow_mut().number = n;
+                self.ent_mut(e).number = n;
             }
             EC::Treasure => {
-                let mut b = e.borrow_mut();
+                let now = self.current_time;
+                let b = self.ent_mut(e);
                 b.treasure_factor = 1;
-                b.start_time = self.current_time;
+                b.start_time = now;
                 b.repositioning = false;
             }
             EC::Dinosaur => {
@@ -14076,16 +14945,14 @@ impl Sim {
         }
     }
 
-    fn on_free(&mut self, e: &E) {
+    fn on_free(&mut self, e: E) {
         let (class, x, y) = {
-            let b = e.borrow();
+            let b = self.ent(e);
             (b.class, b.x, b.y)
         };
         if is_growable(class) {
             self.stop_growing(e);
-            // the stopped timer is dropped from the queue when its time comes; the entity need
-            // not hold it (which would keep both alive)
-            e.borrow_mut().grow_timer = None;
+            self.ent_mut(e).grow_timer_id = 0;
         }
         match class {
             EC::Tree => self.update_neighbors(x, y),
@@ -14094,11 +14961,11 @@ impl Sim {
             }
             EC::Hedge | EC::Treasure => {
                 self.remove_maze(e);
-                e.borrow_mut().removed = true;
+                self.ent_mut(e).removed = true;
             }
             EC::Dinosaur => {
                 let (in_snake, uid) = {
-                    let b = e.borrow();
+                    let b = self.ent(e);
                     (b.is_in_snake, b.drone_uid)
                 };
                 if in_snake {
@@ -14118,8 +14985,8 @@ impl Sim {
         }
     }
 
-    fn entity_measure(&self, e: &E) -> Option<V> {
-        let b = e.borrow();
+    fn entity_measure(&self, e: E) -> Option<V> {
+        let b = self.ent(e);
         match b.class {
             EC::Cactus | EC::Sunflower => Some(V::Num(b.number as f64)),
             EC::Pumpkin => Some(V::Num(b.mysterious_number)),
@@ -14132,7 +14999,7 @@ impl Sim {
                     if tc.0 != self.grid_version {
                         tc.1.clear();
                         for (i, c) in self.cells.iter().enumerate() {
-                            if matches!(&c.entity, Some(t) if t.borrow().class == EC::Treasure) {
+                            if matches!(c.entity, Some(t) if self.ent(t).class == EC::Treasure) {
                                 tc.1.push((i as i32 % self.wx, i as i32 / self.wx));
                             }
                         }
@@ -14144,7 +15011,7 @@ impl Sim {
                 for &(i, j) in self.treasure_cells.borrow().1.iter() {
                     if i >= lx && i < lx + n && j >= ly && j < ly + n {
                         if let Some(t) = self.entity_or_null(i, j) {
-                            if !same(&t, e) && t.borrow().class == EC::Treasure {
+                            if !same(t, e) && self.ent(t).class == EC::Treasure {
                                 return Some(tuple2(i as f64, j as f64));
                             }
                         }
@@ -14157,14 +15024,14 @@ impl Sim {
                     return Some(V::None);
                 }
                 let np = b.apple_next_pos;
-                let next_is_dino = matches!(self.entity_or_null(np.0, np.1), Some(o) if !same(&o, e) && o.borrow().class == EC::Dinosaur);
+                let next_is_dino = matches!(self.entity_or_null(np.0, np.1), Some(o) if !same(o, e) && self.ent(o).class == EC::Dinosaur);
                 if next_is_dino {
                     let mut num = 0;
                     let mut empty: Option<(i32, i32)> = None;
                     for (i, c) in self.cells.iter().enumerate() {
-                        match &c.entity {
+                        match c.entity {
                             Some(o) => {
-                                if !same(o, e) && o.borrow().class == EC::Dinosaur {
+                                if !same(o, e) && self.ent(o).class == EC::Dinosaur {
                                     num += 1;
                                 }
                             }
@@ -14188,16 +15055,18 @@ impl Sim {
     }
 
     // ---- Cactus -----------------------------------------------------------------------------
+    #[inline(always)]
     fn cactus_at(&self, x: i32, y: i32) -> Option<E> {
         match self.entity_or_null(x, y) {
-            Some(e) if e.borrow().class == EC::Cactus => Some(e),
+            Some(e) if self.ent(e).class == EC::Cactus => Some(e),
             _ => None,
         }
     }
 
-    fn cactus_are_sorted(one: &Option<E>, two: &Option<E>) -> bool {
+    #[inline(always)]
+    fn cactus_are_sorted(&self, one: Option<E>, two: Option<E>) -> bool {
         let (a, b) = match (one, two) {
-            (Some(a), Some(b)) => (a.borrow(), b.borrow()),
+            (Some(a), Some(b)) => (self.ent(a), self.ent(b)),
             _ => return true,
         };
         if !a.is_grown || !b.is_grown {
@@ -14207,27 +15076,25 @@ impl Sim {
         !(num != 0 && num > 0)
     }
 
-    fn cactus_is_sorted(&self, c: &E) -> bool {
-        let (x, y, grown) = {
-            let b = c.borrow();
-            (b.x, b.y, b.is_grown)
-        };
-        if !grown {
+    fn cactus_is_sorted(&self, c: E) -> bool {
+        let b = self.ent(c);
+        if !b.is_grown {
             return false;
         }
-        let me = Some(c.clone());
-        Sim::cactus_are_sorted(&me, &self.cactus_at(x, y + 1))
-            && Sim::cactus_are_sorted(&me, &self.cactus_at(x + 1, y))
-            && Sim::cactus_are_sorted(&self.cactus_at(x, y - 1), &me)
-            && Sim::cactus_are_sorted(&self.cactus_at(x - 1, y), &me)
+        let (x, y) = (b.x, b.y);
+        let me = Some(c);
+        self.cactus_are_sorted(me, self.cactus_at(x, y + 1))
+            && self.cactus_are_sorted(me, self.cactus_at(x + 1, y))
+            && self.cactus_are_sorted(self.cactus_at(x, y - 1), me)
+            && self.cactus_are_sorted(self.cactus_at(x - 1, y), me)
     }
 
-    fn cactus_pop(&mut self, c: &E, popped: &mut Vec<E>, num_weird: &mut i32) {
+    fn cactus_pop(&mut self, c: E, popped: &mut Vec<E>, num_weird: &mut i32) {
         // The recursion of Cactus.Pop, with an explicit stack so a 32x32 field cannot overflow.
-        let mut stack = vec![c.clone()];
+        let mut stack = vec![c];
         while let Some(cur) = stack.pop() {
             let (x, y) = {
-                let mut b = cur.borrow_mut();
+                let b = self.ent_mut(cur);
                 if b.is_popped || !b.is_grown {
                     continue;
                 }
@@ -14237,23 +15104,23 @@ impl Sim {
                 }
                 (b.x, b.y)
             };
-            popped.push(cur.clone());
+            popped.push(cur);
             let neighbors = [self.cactus_at(x, y + 1), self.cactus_at(x + 1, y), self.cactus_at(x, y - 1), self.cactus_at(x - 1, y)];
-            if !neighbors.iter().all(|n| match n {
+            if !neighbors.iter().all(|n| match *n {
                 None => true,
                 Some(n) => self.cactus_is_sorted(n),
             }) {
                 continue;
             }
-            for n in neighbors.iter().rev().flatten() {
-                stack.push(n.clone());
+            for n in neighbors.into_iter().rev().flatten() {
+                stack.push(n);
             }
         }
     }
 
-    fn cactus_harvest(&mut self, c: &E) -> Items {
+    fn cactus_harvest(&mut self, c: E) -> Items {
         let (x, y, grown) = {
-            let b = c.borrow();
+            let b = self.ent(c);
             (b.x, b.y, b.is_grown)
         };
         if !grown {
@@ -14275,7 +15142,7 @@ impl Sim {
                         let ch = match self.cactus_at(xx, yy) {
                             None => '.',
                             Some(e) => {
-                                let b = e.borrow();
+                                let b = self.ent(e);
                                 if b.is_popped {
                                     if b.weird { 'w' } else { (b'0' + b.number as u8) as char }
                                 } else {
@@ -14302,17 +15169,17 @@ impl Sim {
                         if let Some(e) = self.cactus_at(xx, yy) {
                             tot_cac += 1;
                             let (num, gr, pop) = {
-                                let b = e.borrow();
+                                let b = self.ent(e);
                                 (b.number, b.is_grown, b.is_popped)
                             };
-                            if !pop || !self.cactus_is_sorted(&e) {
+                            if !pop || !self.cactus_is_sorted(e) {
                                 let mut bad = String::new();
                                 if !gr { bad.push('U'); }
-                                let me = Some(e.clone());
-                                if !Sim::cactus_are_sorted(&me, &self.cactus_at(xx, yy + 1)) { bad.push('N'); }
-                                if !Sim::cactus_are_sorted(&me, &self.cactus_at(xx + 1, yy)) { bad.push('E'); }
-                                if !Sim::cactus_are_sorted(&self.cactus_at(xx, yy - 1), &me) { bad.push('S'); }
-                                if !Sim::cactus_are_sorted(&self.cactus_at(xx - 1, yy), &me) { bad.push('W'); }
+                                let me = Some(e);
+                                if !self.cactus_are_sorted(me, self.cactus_at(xx, yy + 1)) { bad.push('N'); }
+                                if !self.cactus_are_sorted(me, self.cactus_at(xx + 1, yy)) { bad.push('E'); }
+                                if !self.cactus_are_sorted(self.cactus_at(xx, yy - 1), me) { bad.push('S'); }
+                                if !self.cactus_are_sorted(self.cactus_at(xx - 1, yy), me) { bad.push('W'); }
                                 if !bad.is_empty() && issues.len() < 16 {
                                     issues.push(format!("({},{})={}{}[{}]", xx, yy, num, if pop { "p" } else { "u" }, bad));
                                 }
@@ -14335,7 +15202,7 @@ impl Sim {
         }
         for item in list.iter() {
             let (ix, iy) = {
-                let b = item.borrow();
+                let b = self.ent(*item);
                 (b.x, b.y)
             };
             self.remove_entity(ix, iy, true);
@@ -14351,23 +15218,23 @@ impl Sim {
     }
 
     // ---- PumpkinController ------------------------------------------------------------------
-    fn add_pumpkin(&mut self, p: &E) {
+    fn add_pumpkin(&mut self, p: E) {
         let pos = {
-            let b = p.borrow();
+            let b = self.ent(p);
             (b.x, b.y)
         };
-        self.pumpkins.insert(pos, p.clone());
+        self.pumpkins.insert(pos, p);
         self.merge_with_others(pos);
     }
 
     /// returns (size.x, numWeird); size 0 means the pumpkin was not part of a group
-    fn remove_pumpkin(&mut self, p: &E) -> (i32, i32) {
+    fn remove_pumpkin(&mut self, p: E) -> (i32, i32) {
         let mut num_weird = 0;
         let rect = match self.groups.get(&eptr(p)) {
             Some(r) => *r,
             None => {
                 let (x, y) = {
-                    let b = p.borrow();
+                    let b = self.ent(p);
                     (b.x, b.y)
                 };
                 self.remove_entity(x, y, true);
@@ -14385,11 +15252,11 @@ impl Sim {
             eprintln!("PKW {:.3} size={} in12: {} | L: {} stock={}", dur_seconds(self.current_time), rect.w + 1, f(&mut v), f(&mut l), self.items[item_id("water")]);
         }
         for item in rect.positions() {
-            if let Some(q) = self.pumpkins.get(&item).cloned() {
-                self.groups.remove(&eptr(&q));
+            if let Some(&q) = self.pumpkins.get(&item) {
+                self.groups.remove(&eptr(q));
             }
             if let Some(e) = self.entity_at(item.0, item.1) {
-                let b = e.borrow();
+                let b = self.ent(e);
                 if b.class == EC::Pumpkin && b.weird {
                     num_weird += 1;
                 }
@@ -14400,7 +15267,7 @@ impl Sim {
         (rect.w + 1, num_weird)
     }
 
-    fn pumpkin_drops(&self, p: &E, size: i32, num_weird: i32) -> Items {
+    fn pumpkin_drops(&self, p: E, size: i32, num_weird: i32) -> Items {
         let num = size.min(6) as f64 * self.yield_factor(p);
         let num2 = (num_weird as f64 * 0.5 * num).floor();
         let n = (size * size) as f64 * num - num2;
@@ -14439,12 +15306,12 @@ impl Sim {
         }
         let rect = self.largest_square(&array, y, num, pos);
         let positions = rect.positions();
-        let first = self.pumpkins[&positions[0]].clone();
-        let mysterious = first.borrow().mysterious_number;
+        let first = self.pumpkins[&positions[0]];
+        let mysterious = self.ent(first).mysterious_number;
         for item in positions {
-            let q = self.pumpkins[&item].clone();
-            self.groups.insert(eptr(&q), rect);
-            q.borrow_mut().mysterious_number = mysterious;
+            let q = self.pumpkins[&item];
+            self.groups.insert(eptr(q), rect);
+            self.ent_mut(q).mysterious_number = mysterious;
         }
     }
 
@@ -14469,7 +15336,7 @@ impl Sim {
 
     fn has_overlaps(&self, r: &RectInt) -> bool {
         for item in r.positions() {
-            if let Some(q) = self.pumpkins.get(&item) {
+            if let Some(&q) = self.pumpkins.get(&item) {
                 if let Some(g) = self.groups.get(&eptr(q)) {
                     if g.x_max() > r.x_max() || g.y_max() > r.y_max() || g.x < r.x || g.y < r.y {
                         return true;
@@ -14481,9 +15348,9 @@ impl Sim {
     }
 
     // ---- Mazes ------------------------------------------------------------------------------
-    fn remove_maze(&mut self, e: &E) {
+    fn remove_maze(&mut self, e: E) {
         let (removed, size, corner) = {
-            let b = e.borrow();
+            let b = self.ent(e);
             (b.removed, b.maze_size, b.low_left_corner)
         };
         if removed {
@@ -14500,11 +15367,11 @@ impl Sim {
                 }
                 if let Some(h) = self.entity_at(x, y) {
                     let hit = {
-                        let b = h.borrow();
+                        let b = self.ent(h);
                         is_hedge(b.class) && !b.removed
                     };
                     if hit {
-                        h.borrow_mut().removed = true;
+                        self.ent_mut(h).removed = true;
                         if maze_end_soil(size) {
                             // MAZE_END_SOIL oracle: the maze leaves soil everywhere (as if every cell was tilled under its hedge)
                             self.set_ground(x, y, "soil");
@@ -14541,11 +15408,11 @@ impl Sim {
         let mut m = 0u8;
         let n = self.wx;
         if let Some(e) = self.entity_at(x, y) {
-            let b = e.borrow();
+            let b = self.ent(e);
             if !is_hedge(b.class) {
                 return 0;
             }
-            let w = b.walls.borrow();
+            let w = b.walls;
             for k in 0..4u8 {
                 let (vx, vy) = (x + DIRS[k as usize].0, y + DIRS[k as usize].1);
                 if vx < 0 || vy < 0 || vx >= n || vy >= self.wy {
@@ -14555,8 +15422,8 @@ impl Sim {
                     continue;
                 }
                 if let Some(e2) = self.entity_at(vx, vy) {
-                    let b2 = e2.borrow();
-                    if is_hedge(b2.class) && !b2.walls.borrow()[reverse_dir(k) as usize] {
+                    let b2 = self.ent(e2);
+                    if is_hedge(b2.class) && !b2.walls[reverse_dir(k) as usize] {
                         m |= 1 << k;
                     }
                 }
@@ -14621,7 +15488,7 @@ impl Sim {
         new_list(mask.into_iter().map(|m| V::Num(m as f64)).collect())
     }
 
-    fn generate_hedge_maze(&mut self, bush: &E, desired_size: i32) {
+    fn generate_hedge_maze(&mut self, bush: E, desired_size: i32) {
         if gold_diag_on() {
             eprintln!("GDM {} {:.3} size={} ws={}", self.gd_seed, dur_seconds(self.current_time), desired_size, self.items[item_id("weird_substance")]);
         }
@@ -14629,7 +15496,7 @@ impl Sim {
         self.orc_home.clear();
         self.orc_owner = vec![-1i64; (self.wx * self.wy) as usize];
         let pos = {
-            let b = bush.borrow();
+            let b = self.ent(bush);
             (b.x, b.y)
         };
         let mut num = 1;
@@ -14726,13 +15593,13 @@ impl Sim {
                 self.set_ground(x, y, "grassland");
                 let hedge = self.set_entity(x, y, if flag2 { "treasure" } else { "hedge" });
                 {
-                    let mut b = hedge.borrow_mut();
-                    b.walls = Rc::new(RefCell::new(array2[(num13 + num * num14) as usize].unwrap()));
+                    let b = self.ent_mut(hedge);
+                    b.walls = array2[(num13 + num * num14) as usize].unwrap();
                     b.low_left_corner = v;
                     b.maze_size = num;
                 }
                 if flag2 {
-                    self.choose_next_position(&hedge);
+                    self.choose_next_position(hedge);
                 }
             }
         }
@@ -14743,15 +15610,15 @@ impl Sim {
         }
     }
 
-    fn choose_next_position(&mut self, t: &E) {
+    fn choose_next_position(&mut self, t: E) {
         let (size, corner, pos) = {
-            let b = t.borrow();
+            let b = self.ent(t);
             (b.maze_size, b.low_left_corner, (b.x, b.y))
         };
         if size > 1 {
             loop {
                 let np = (self.random_maze.next_max(size) + corner.0, self.random_maze.next_max(size) + corner.1);
-                t.borrow_mut().next_pos = np;
+                self.ent_mut(t).next_pos = np;
                 if np != pos {
                     break;
                 }
@@ -14759,13 +15626,13 @@ impl Sim {
         }
     }
 
-    fn is_in_same_maze(t: &E, hedge: &Option<E>) -> bool {
+    fn is_in_same_maze(&self, t: E, hedge: Option<E>) -> bool {
         match hedge {
             Some(h) => {
                 if same(h, t) {
-                    return !t.borrow().removed;
+                    return !self.ent(t).removed;
                 }
-                let (a, b) = (t.borrow(), h.borrow());
+                let (a, b) = (self.ent(t), self.ent(h));
                 is_hedge(b.class) && !b.removed && b.maze_size == a.maze_size && b.low_left_corner == a.low_left_corner
             }
             None => false,
@@ -14773,9 +15640,9 @@ impl Sim {
     }
 
     /// returns (result, useActionTicks)
-    fn reposition_treasure(&mut self, t: &E, desired_size: i32) -> (bool, bool) {
+    fn reposition_treasure(&mut self, t: E, desired_size: i32) -> (bool, bool) {
         {
-            let b = t.borrow();
+            let b = self.ent(t);
             if b.maze_size <= 1 || desired_size < b.maze_size || b.treasure_factor >= 301 {
                 return (false, false);
             }
@@ -14783,55 +15650,55 @@ impl Sim {
                 return (false, true);
             }
         }
-        t.borrow_mut().repositioning = true;
-        let size = t.borrow().maze_size as f64;
-        let n = t.borrow().so.drop_amount * size * size * self.yield_factor(t);
+        self.ent_mut(t).repositioning = true;
+        let size = self.ent(t).maze_size as f64;
+        let n = self.ent(t).so.drop_amount * size * size * self.yield_factor(t);
         self.collect_items(Some(one_item("gold", n)), 0);
         if gold_diag_on() {
-            eprintln!("GDF {} {:.3} R size={} n={} stock={} tf={} ndr={}", self.gd_seed, dur_seconds(self.current_time), size, n, self.items[item_id("gold")], t.borrow().treasure_factor, self.drones.len());
+            eprintln!("GDF {} {:.3} R size={} n={} stock={} tf={} ndr={}", self.gd_seed, dur_seconds(self.current_time), size, n, self.items[item_id("gold")], self.ent(t).treasure_factor, self.drones.len());
         }
         // a game timer of 200 ticks: --tweak compute keeps it at its real time, like an action
         let d = dur_mul(self.op_duration, 200.0 * self.tweak.action_scale());
-        self.start_timer(TimerFn::CompleteRepositioning(t.clone()), d);
+        self.start_timer(TimerFn::CompleteRepositioning(t), d);
         (true, true)
     }
 
-    fn complete_repositioning(&mut self, t: &E) {
+    fn complete_repositioning(&mut self, t: E) {
         let (x, y, next, size, corner, factor, start_time, walls) = {
-            let mut b = t.borrow_mut();
+            let b = self.ent_mut(t);
             if !b.repositioning || b.removed {
                 return;
             }
             b.repositioning = false;
-            (b.x, b.y, b.next_pos, b.maze_size, b.low_left_corner, b.treasure_factor, b.start_time, b.walls.clone())
+            (b.x, b.y, b.next_pos, b.maze_size, b.low_left_corner, b.treasure_factor, b.start_time, b.walls)
         };
-        if !self.in_bounds(x, y) || !matches!(self.entity_at(x, y), Some(c) if same(&c, t)) || !self.in_bounds(next.0, next.1) {
+        if !self.in_bounds(x, y) || self.entity_at(x, y) != Some(t) || !self.in_bounds(next.0, next.1) {
             return;
         }
         let hedge = self.entity_at(next.0, next.1);
-        if !Sim::is_in_same_maze(t, &hedge) {
+        if !self.is_in_same_maze(t, hedge) {
             return;
         }
         let hedge = hedge.unwrap();
-        hedge.borrow_mut().removed = true;
-        let hedge_walls = hedge.borrow().walls.clone();
+        self.ent_mut(hedge).removed = true;
+        let hedge_walls = self.ent(hedge).walls;
         let obj = self.set_entity(next.0, next.1, "treasure");
         {
-            let mut b = obj.borrow_mut();
+            let b = self.ent_mut(obj);
             b.walls = hedge_walls;
             b.treasure_factor = factor + 1;
             b.start_time = start_time;
             b.maze_size = size;
             b.low_left_corner = corner;
         }
-        self.choose_next_position(&obj);
+        self.choose_next_position(obj);
         if self.audit.is_some() {
             self.audit_maze_spawn(next, (x, y));
         }
-        t.borrow_mut().removed = true;
+        self.ent_mut(t).removed = true;
         let obj2 = self.set_entity(x, y, "hedge");
         {
-            let mut b = obj2.borrow_mut();
+            let b = self.ent_mut(obj2);
             b.walls = walls;
             b.maze_size = size;
             b.low_left_corner = corner;
@@ -14839,11 +15706,12 @@ impl Sim {
         // `this` is the old treasure: removed, but its size and corner still identify the maze
         let same_maze = |sim: &Sim, px: i32, py: i32| -> Option<E> {
             let h = sim.entity_or_null(px, py)?;
-            let ok = {
-                let b = h.borrow();
-                is_hedge(b.class) && !b.removed && b.maze_size == size && b.low_left_corner == corner
-            };
-            if ok { Some(h) } else { None }
+            let b = sim.ent(h);
+            if is_hedge(b.class) && !b.removed && b.maze_size == size && b.low_left_corner == corner {
+                Some(h)
+            } else {
+                None
+            }
         };
         for i in corner.0..corner.0 + size {
             for j in corner.1..corner.1 + size {
@@ -14859,8 +15727,8 @@ impl Sim {
                         && vy < corner.1 + size
                     {
                         if let (Some(h2), Some(h3)) = (same_maze(self, i, j), same_maze(self, vx, vy)) {
-                            h2.borrow().walls.borrow_mut()[item as usize] = false;
-                            h3.borrow().walls.borrow_mut()[reverse_dir(item) as usize] = false;
+                            self.ent_mut(h2).walls[item as usize] = false;
+                            self.ent_mut(h3).walls[reverse_dir(item) as usize] = false;
                         }
                     }
                 }
@@ -14875,7 +15743,7 @@ impl Sim {
     }
 
     fn bone_count(&self) -> f64 {
-        let num = self.cells.iter().filter(|c| matches!(&c.entity, Some(e) if e.borrow().class == EC::Dinosaur)).count();
+        let num = self.cells.iter().filter(|c| matches!(c.entity, Some(e) if self.ent(e).class == EC::Dinosaur)).count();
         let num2 = (self.num_unlocked("dinosaurs") - 1).max(0);
         (num as f64).powf(2.0).floor() * (1i32 << num2) as f64
     }
@@ -14902,10 +15770,10 @@ impl Sim {
         } else if let Some(a) = &mut self.audit {
             a.dino_end(dur_seconds(self.current_time), 0.0);
         }
-        let tail: Vec<E> = dino.tail.iter().cloned().collect();
+        let tail: Vec<E> = dino.tail.iter().copied().collect();
         for item in tail.iter() {
             let (x, y) = {
-                let mut b = item.borrow_mut();
+                let b = self.ent_mut(*item);
                 b.is_in_snake = false;
                 (b.x, b.y)
             };
@@ -14918,10 +15786,10 @@ impl Sim {
     fn dino_remove_apple(&mut self, dino: &mut DinosaurHat) {
         if let Some(t) = dino.target.take() {
             let (x, y) = {
-                let b = t.borrow();
+                let b = self.ent(t);
                 (b.x, b.y)
             };
-            if matches!(self.entity_or_null(x, y), Some(c) if same(&c, &t)) {
+            if self.entity_or_null(x, y) == Some(t) {
                 self.remove_entity(x, y, true);
             }
         }
@@ -14944,7 +15812,7 @@ impl Sim {
         };
         let free_here = match self.entity_at(x, y) {
             None => true,
-            Some(e) => e.borrow().so.overplant,
+            Some(e) => self.ent(e).so.overplant,
         };
         if free_here {
             let cost = self.apple_cost();
@@ -14961,7 +15829,7 @@ impl Sim {
                 }
                 let apple = self.set_entity(x, y, "apple");
                 {
-                    let mut b = apple.borrow_mut();
+                    let b = self.ent_mut(apple);
                     b.apple_next_pos = target_pos;
                     b.has_next_pos = true;
                 }
@@ -14980,7 +15848,7 @@ impl Sim {
 
     /// DinosaurHat.FindFreeCells' visiting order from drone_pos: a depth-first flood fill from a
     /// stack of the four neighbours that goes through every in-bounds cell whatever is on it
-    fn flood_order(&mut self, drone_pos: (i32, i32)) -> Rc<[u32]> {
+    fn flood_order(&mut self, drone_pos: (i32, i32)) -> Rc<[(u16, u8, u8)]> {
         if self.flood_size != (self.wx, self.wy) {
             self.flood_size = (self.wx, self.wy);
             self.flood_orders.clear();
@@ -14992,7 +15860,7 @@ impl Sim {
         }
         let mut seen = vec![false; self.flood_orders.len()];
         seen[start] = true;
-        let mut order: Vec<u32> = Vec::with_capacity(seen.len());
+        let mut order: Vec<(u16, u8, u8)> = Vec::with_capacity(seen.len());
         let mut list: Vec<(i32, i32)> = DIRS.iter().map(|d| (drone_pos.0 + d.0, drone_pos.1 + d.1)).collect();
         while let Some(v) = list.pop() {
             if !self.in_bounds(v.0, v.1) {
@@ -15002,34 +15870,31 @@ impl Sim {
             if !seen[i] {
                 seen[i] = true;
                 list.extend(DIRS.iter().map(|d| (v.0 + d.0, v.1 + d.1)));
-                order.push(i as u32);
+                order.push((self.idx(v.0, v.1) as u16, v.0 as u8, v.1 as u8));
             }
         }
-        let o: Rc<[u32]> = order.into();
+        let o: Rc<[(u16, u8, u8)]> = order.into();
         self.flood_orders[start] = Some(o.clone());
         o
-    }
-
-    fn flood_cell_free(&self, i: u32) -> bool {
-        let (x, y) = (i as i32 / self.wy, i as i32 % self.wy);
-        !matches!(self.entity_at(x, y), Some(e) if matches!(e.borrow().class, EC::Dinosaur | EC::Apple))
     }
 
     /// DinosaurHat.FindFreeCells' free cell list (its hash set is kept as the farm size)
     fn find_free_cells(&mut self, drone_pos: (i32, i32), free_cells: &mut Vec<(i32, i32)>) {
         free_cells.clear();
         let order = self.flood_order(drone_pos);
-        for &i in order.iter() {
-            if self.flood_cell_free(i) {
-                free_cells.push((i as i32 / self.wy, i as i32 % self.wy));
+        for &(ci, x, y) in order.iter() {
+            let blocked = matches!(self.cells[ci as usize].entity, Some(e) if matches!(self.ent(e).class, EC::Dinosaur | EC::Apple));
+            if !blocked {
+                free_cells.push((x as i32, y as i32));
             }
         }
     }
 
     /// whether FindFreeCells from drone_pos would find any free cell
+    #[inline(always)]
     fn any_free_cell(&mut self, drone_pos: (i32, i32)) -> bool {
-        let order = self.flood_order(drone_pos);
-        order.iter().any(|&i| self.flood_cell_free(i))
+        let old_da = matches!(self.entity_at(drone_pos.0, drone_pos.1), Some(e) if matches!(self.ent(e).class, EC::Dinosaur | EC::Apple)) as i32;
+        (self.dino_or_apple - old_da) < (self.wx * self.wy - 1)
     }
 
     fn try_choose_target(&mut self, free_cells: &[(i32, i32)], target_pos: &mut (i32, i32), current: Option<(i32, i32)>) -> bool {
@@ -15059,9 +15924,9 @@ impl Sim {
         let surface_changed = dino.snake_surface != Some((self.wx, self.wy));
         let any_free = self.any_free_cell(old_pos);
         let list_needed = !surface_changed
-            && match &dino.target {
+            && match dino.target {
                 Some(t) => {
-                    let b = t.borrow();
+                    let b = self.ent(t);
                     (b.x, b.y) == old_pos || b.apple_next_pos == old_pos
                 }
                 None => false,
@@ -15075,10 +15940,10 @@ impl Sim {
             self.dino_remove_apple(&mut dino);
         }
         let num = self.wx * self.wy - 2;
-        let on_apple = match &dino.target {
+        let on_apple = match dino.target {
             Some(t) => {
-                let b = t.borrow();
-                (b.x, b.y) == old_pos && matches!(self.entity_at(old_pos.0, old_pos.1), Some(c) if same(&c, t))
+                let b = self.ent(t);
+                (b.x, b.y) == old_pos && self.entity_at(old_pos.0, old_pos.1) == Some(t)
             }
             None => false,
         };
@@ -15086,10 +15951,10 @@ impl Sim {
             let cost = self.apple_cost();
             let flag2 = self.items_contains(&cost);
             flag = true;
-            let next = dino.target.as_ref().unwrap().borrow().apple_next_pos;
+            let next = self.ent(dino.target.unwrap()).apple_next_pos;
             let next_free = match self.entity_at(next.0, next.1) {
                 None => true,
-                Some(e) => e.borrow().so.overplant,
+                Some(e) => self.ent(e).so.overplant,
             };
             let mut target_pos = (0, 0);
             let t_now = dur_seconds(self.current_time);
@@ -15104,7 +15969,7 @@ impl Sim {
                 }
                 let apple = self.set_entity(next.0, next.1, "apple");
                 {
-                    let mut b = apple.borrow_mut();
+                    let b = self.ent_mut(apple);
                     b.apple_next_pos = target_pos;
                     b.has_next_pos = true;
                 }
@@ -15125,11 +15990,11 @@ impl Sim {
         }
         if flag || !dino.tail.is_empty() {
             let dinosaur = self.set_entity(old_pos.0, old_pos.1, "dinosaur");
-            dinosaur.borrow_mut().drone_uid = uid;
+            self.ent_mut(dinosaur).drone_uid = uid;
             if !dino.tail.is_empty() && !flag {
-                let last = dino.tail.back().unwrap().clone();
+                let last = *dino.tail.back().unwrap();
                 let (lx, ly) = {
-                    let mut b = last.borrow_mut();
+                    let b = self.ent_mut(last);
                     b.is_in_snake = false;
                     (b.x, b.y)
                 };
@@ -15137,21 +16002,18 @@ impl Sim {
                 dino.tail.pop_back();
             }
             dino.tail.push_front(dinosaur);
-            let new_is_target = match (&dino.target, self.entity_or_null(new_pos.0, new_pos.1)) {
-                (Some(t), Some(c)) => same(t, &c),
-                (None, None) => true,
-                _ => false,
-            };
+            let new_is_target = dino.target == self.entity_or_null(new_pos.0, new_pos.1);
             if any_free && dino.tail.len() > 1 && !new_is_target {
-                dino.tail.back().unwrap().borrow_mut().can_move_to = true;
+                let back = *dino.tail.back().unwrap();
+                self.ent_mut(back).can_move_to = true;
             }
         }
         let mut bfs_next: Option<u64> = None;
         if on_apple {
-            if let Some(t) = &dino.target {
+            if let Some(t) = dino.target {
                 if self.audit.is_some() {
                     let next = {
-                        let b = t.borrow();
+                        let b = self.ent(t);
                         (b.x, b.y)
                     };
                     let wx = self.wx;
@@ -15159,8 +16021,8 @@ impl Sim {
                     let sz = (wx * wy) as usize;
                     let mut clear_at = vec![0i32; sz];
                     let tlen = dino.tail.len() as i32;
-                    for (idx, seg) in dino.tail.iter().enumerate() {
-                        let sb = seg.borrow();
+                    for (idx, &seg) in dino.tail.iter().enumerate() {
+                        let sb = self.ent(seg);
                         let sx = sb.x;
                         let sy = sb.y;
                         if sx >= 0 && sy >= 0 && sx < wx && sy < wy {
@@ -15211,11 +16073,11 @@ impl Sim {
                 }
             }
         }
-        let retarget = matches!(&dino.target, Some(t) if t.borrow().apple_next_pos == old_pos);
+        let retarget = matches!(dino.target, Some(t) if self.ent(t).apple_next_pos == old_pos);
         if retarget {
             let mut target_pos2 = (0, 0);
             if self.try_choose_target(&dino.free_cells, &mut target_pos2, None) {
-                dino.target.as_ref().unwrap().borrow_mut().apple_next_pos = target_pos2;
+                self.ent_mut(dino.target.unwrap()).apple_next_pos = target_pos2;
             }
         }
         let _ = num;
@@ -15254,9 +16116,9 @@ impl Sim {
             return false;
         }
         if let Some(entity) = self.entity_at(v2.0, v2.1) {
-            let b = entity.borrow();
+            let b = self.ent(entity);
             let ok = match b.class {
-                EC::Hedge | EC::Treasure => !b.walls.borrow()[reverse_dir(dir) as usize],
+                EC::Hedge | EC::Treasure => !b.walls[reverse_dir(dir) as usize],
                 EC::Dinosaur => b.can_move_to,
                 _ => true,
             };
@@ -15265,8 +16127,8 @@ impl Sim {
             }
         }
         if let Some(entity2) = self.entity_at(x, y) {
-            let b = entity2.borrow();
-            if is_hedge(b.class) && b.walls.borrow()[dir as usize] {
+            let b = self.ent(entity2);
+            if is_hedge(b.class) && b.walls[dir as usize] {
                 return false;
             }
         }
@@ -15313,25 +16175,25 @@ impl Sim {
             None => return false,
         };
         if self.audit.is_some() {
-            self.audit_before_harvest(di, &entity);
+            self.audit_before_harvest(di, entity);
         }
         // Cactus.Harvest reports the time since planting; every other plant reports zero
         let collection_duration = {
-            let b = entity.borrow();
+            let b = self.ent(entity);
             if b.class == EC::Cactus { self.current_time - b.plant_time } else { 0 }
         };
-        let is_cac = self.cact_prof.is_some() && entity.borrow().class == EC::Cactus;
+        let is_cac = self.cact_prof.is_some() && self.ent(entity).class == EC::Cactus;
         let rt_pre = if route_trace_on() && di == 0 {
-            let b = entity.borrow();
+            let b = self.ent(entity);
             Some((b.so.name, b.is_grown, b.x, b.y))
         } else {
             None
         };
-        let rt_comp = if rt_pre.is_some() { self.has_companion(&entity) } else { false };
+        let rt_comp = if rt_pre.is_some() { self.has_companion(entity) } else { false };
         if std::env::var("LAYOUT_DIAG").is_ok() {
-            let (comp_ok, grown, ex, ey, own) = { let b = entity.borrow(); (b.so.companion, b.is_grown, b.x, b.y, b.so.name) };
+            let (comp_ok, grown, ex, ey, own) = { let b = self.ent(entity); (b.so.companion, b.is_grown, b.x, b.y, b.so.name) };
             if comp_ok && grown {
-                let hit = self.has_companion(&entity);
+                let hit = self.has_companion(entity);
                 let (mut n_own, mut n_val, mut n_nc, mut n_emp, mut n_tot) = (0, 0, 0, 0, 0);
                 let mut ncn = String::new();
                 for dx in -3i32..=3 { for dy in -3i32..=3 {
@@ -15341,7 +16203,7 @@ impl Sim {
                     n_tot += 1;
                     match self.entity_or_null(w.0, w.1) {
                         Some(o) => {
-                            let nm = o.borrow().so.name;
+                            let nm = self.ent(o).so.name;
                             if nm == own { n_own += 1; }
                             else if nm == "grass" || nm == "bush" || nm == "tree" || nm == "carrot" { n_val += 1; }
                             else { n_nc += 1; if ncn.is_empty() { ncn = nm.to_string(); } }
@@ -15352,11 +16214,11 @@ impl Sim {
                 eprintln!("LD {} {} {} {} {} {} {} {} {} {} {} {} {}", self.last_unlock, self.num_unlocked(&self.last_unlock), self.wx, self.drones.len(), self.num_unlocked("polyculture"), own, di, n_tot, n_own, n_val, n_nc, n_emp, hit as u8);
             }
         }
-        let unripe = self.audit.is_some() && !entity.borrow().is_grown;
+        let unripe = self.audit.is_some() && !self.ent(entity).is_grown;
         if unripe {
             self.kill_cause("unripe_harvest");
         }
-        let items = self.entity_harvest(&entity);
+        let items = self.entity_harvest(entity);
         if unripe {
             self.kill_cause("");
         }
@@ -15388,11 +16250,11 @@ impl Sim {
             }
         }
         if self.audit.is_some() {
-            self.audit_after_harvest(di, &entity, &items);
+            self.audit_after_harvest(di, entity, &items);
         }
         if rf_on() {
             if let Some(it) = &items {
-                let (nm, x, y) = { let b = entity.borrow(); (b.so.name, b.x, b.y) };
+                let (nm, x, y) = { let b = self.ent(entity); (b.so.name, b.x, b.y) };
                 let hs = ACTION_OPS * dur_seconds(self.op_duration);
                 rf_produce(di == 0, (x, y), nm, &it[..], &self.items[..], dur_seconds(self.current_time), hs);
             }
@@ -15412,13 +16274,13 @@ impl Sim {
         if let Some(a) = &mut self.audit {
             a.mark_acted(di);
         }
-        let under_hedge = |sim: &Sim| matches!(sim.entity_at(x, y), Some(e) if is_hedge(e.borrow().class));
+        let under_hedge = |sim: &Sim| matches!(sim.entity_at(x, y), Some(e) if is_hedge(sim.ent(e).class));
         if !under_hedge(self) {
             self.kill_cause("till");
             self.remove_entity(x, y, false);
             self.kill_cause("");
         }
-        let is_over = matches!(self.entity_at(x, y), Some(e) if e.borrow().so.name == "soil") || ground == "soil";
+        let is_over = matches!(self.entity_at(x, y), Some(e) if self.ent(e).so.name == "soil") || ground == "soil";
         if is_over {
             self.set_ground(x, y, "grassland");
             if !under_hedge(self) {
@@ -15433,7 +16295,7 @@ impl Sim {
         let (x, y) = self.dpos(di);
         let so = entity_so(name);
         if let Some(e) = self.entity_at(x, y) {
-            if !e.borrow().so.overplant {
+            if !self.ent(e).so.overplant {
                 return Ok(false);
             }
         }
@@ -15464,13 +16326,13 @@ impl Sim {
         let e = self.set_entity(x, y, name);
         self.kill_cause("");
         if self.cact_prof.is_some() && name == "cactus" {
-            e.borrow_mut().planted_by = di;
+            self.ent_mut(e).planted_by = di;
             let t = dur_seconds(self.current_time);
             let dt_act = ACTION_OPS * self.tweak.action_scale() * dur_seconds(self.op_duration);
             self.cact_prof.as_mut().unwrap().note_act(di, t, t + dt_act, 1, x, y);
         }
         if self.audit.is_some() {
-            self.audit_on_plant(di, name, &cost, &e);
+            self.audit_on_plant(di, name, &cost, e);
         }
         if route_trace_on() && di == 0 {
             eprintln!("RT {:.3} P ({},{}) {} w={:.2} |{}", dur_seconds(self.current_time), x, y, name, self.cells[self.idx(x, y)].water_volume, self.rt_stock());
@@ -15480,9 +16342,13 @@ impl Sim {
     }
 
     // ---- Execution --------------------------------------------------------------------------
-    fn add_program_state(&mut self, drone_id: usize, program: Vm, op_count: f64) -> StRef {
+    fn add_program_state_ctx(&mut self, drone_id: usize, program: Vm, op_count: f64, cow_ctx: CowCtx, init_builtins: bool) -> StRef {
+        let _cg = CowGuard::enter(&cow_ctx);
         let st = Rc::new(RefCell::new(PState::new(op_count, &mut self.random_random, drone_id as i32, self.sh.clone())));
-        register_builtins(&st.borrow().module_state.global_scope.clone());
+        st.borrow_mut().cow_ctx = cow_ctx;
+        if init_builtins {
+            register_builtins(&st.borrow().module_state.global_scope.clone());
+        }
         st.borrow_mut().program = Some(Box::new(program));
         let ex = self.execution.as_mut().unwrap();
         assert!(drone_id < MAX_DRONE_SLOTS, "more than {} drones", MAX_DRONE_SLOTS);
@@ -15507,8 +16373,24 @@ impl Sim {
         st
     }
 
+    fn start_program_execution_fast(&mut self, prog: std::sync::Arc<fast_exec::FProgram>) {
+        self.execution = None;
+        let uid = self.next_cow_uid;
+        self.next_cow_uid += 1;
+        self.fast_exec = Some(Box::new(fast_exec::FastExec::new(prog, self.current_time, uid, &mut self.random_random)));
+        self.paused = false;
+        self.finished = false;
+    }
+
     /// new Execution(sim, syntaxTree, id) + Simulation.StartProgramExecution
     fn start_program_execution(&mut self, tree: Rc<Node>) {
+        if self.use_fast {
+            if let Some(prog) = fast_exec::compile_program(&tree) {
+                self.start_program_execution_fast(prog);
+                return;
+            }
+        }
+        self.fast_exec = None;
         self.execution = Some(Execution {
             states: Vec::new(),
             hot: vec![HOT_EMPTY; MAX_DRONE_SLOTS],
@@ -15521,7 +16403,10 @@ impl Sim {
             next_execution_time: self.current_time,
             stopped: false,
         });
-        let st = self.add_program_state(0, Vm::main(&tree), 0.0);
+        let uid = self.next_cow_uid;
+        self.next_cow_uid += 1;
+        let ctx = CowCtx { uid, fork_gen: 0, ancestors: Rc::new(Vec::new()) };
+        let st = self.add_program_state_ctx(0, Vm::main(&tree), 0.0, ctx, true);
         self.execution.as_mut().unwrap().main_state = Some(st);
         self.paused = false;
         self.finished = false;
@@ -15686,9 +16571,11 @@ impl Sim {
                 dur_seconds(t0 + dur_mul(od0, x - base0))
             };
             if let Some((slot, v_now, c0s, _, _, _, off, pp)) = cvs {
+                let _cg = CowGuard::enter(&b.cow_ctx);
                 let v = if aj <= c0s { v_now } else { cv_time(aj - pp + off) };
                 let scope = b.current_scope();
-                scope.borrow_mut().vars.items[slot].1 = V::Num(v);
+                let alone = Rc::strong_count(&scope) == 1;
+                scope.borrow_mut().vars.write_slot(slot, V::Num(v), false, alone);
             }
             if i > 0 {
                 // the reads before it in its pass, with the values they read
@@ -15882,7 +16769,8 @@ impl Sim {
                         let anchor = c + p * ((target - c) / p).ceil();
                         prev.reads[..prev.n as usize].iter().filter(|r| r.kind == 9).all(|r| {
                             let t = dur_seconds(self.current_time + dur_mul(self.op_duration, anchor - p + (r.op - first.op) - base));
-                            clock_outcome(r.arg, t, f64::from_bits(r.val[2])) == ((r.val[0] >> 8) & 1 != 0)
+                            let sign = ((r.val[0] >> 16) as i8);
+                            clock_outcome_adj(r.arg, sign, t, r.adj, f64::from_bits(r.val[2])) == ((r.val[0] >> 8) & 1 != 0)
                         })
                     }
                 });
@@ -15898,12 +16786,13 @@ impl Sim {
                     let anchor = c + p * ((target - c) / p).ceil();
                     let t_last = dur_seconds(self.current_time + dur_mul(self.op_duration, anchor - p + off - base));
                     let cl = CLOCK_LOOPS.with(|g| g.borrow().get(&(b.pass_node as usize)).cloned());
+                    let _cg = CowGuard::enter(&b.cow_ctx);
                     let scope = b.current_scope();
                     let ok = match (cl, b.cv_prev) {
                         (Some(cl), v0) if v0.is_finite() => {
                             let slot = scope.borrow().vars.find(cl.vkey);
-                            let v_now = slot.and_then(|i| match &scope.borrow().vars.items[i].1 {
-                                V::Num(x) => Some(*x),
+                            let v_now = slot.and_then(|i| match scope.borrow().vars.slot_ref(i) {
+                                Some((V::Num(x), _)) => Some(*x),
                                 _ => None,
                             });
                             match (slot, v_now) {
@@ -15940,9 +16829,11 @@ impl Sim {
                                 rb.cv_sleep = None;
                                 if let Some((slot, v_now, t_last, off)) = cv_set {
                                     // v as the last skipped pass leaves it
+                                    let _cg = CowGuard::enter(&rb.cow_ctx);
                                     rb.cv_sleep = Some((slot, v_now, c, self.current_time, base, self.op_duration, off, p));
                                     let scope = rb.current_scope();
-                                    scope.borrow_mut().vars.items[slot].1 = V::Num(t_last);
+                                    let alone = Rc::strong_count(&scope) == 1;
+                                    scope.borrow_mut().vars.write_slot(slot, V::Num(t_last), false, alone);
                                 }
                             }
                             self.cell_sleepers.push((si, rc, c, anchor));
@@ -16232,13 +17123,13 @@ impl Sim {
         let dir = if arg == 255 { None } else { Some(arg) };
         match kind {
             0 => V::Bool(match self.entity_under_drone(drone_id) {
-                Some(e) => self.harvestable(&e),
+                Some(e) => self.harvestable(e),
                 None => false,
             }),
             1 => {
                 let (x, y) = self.target_pos(drone_id, dir);
-                match &self.cells[self.idx(x, y)].entity {
-                    Some(e) => V::Const(NS_ENTITIES, e.borrow().so.name),
+                match self.cells[self.idx(x, y)].entity {
+                    Some(e) => V::Const(NS_ENTITIES, self.ent(e).so.name),
                     None => V::None,
                 }
             }
@@ -16252,15 +17143,15 @@ impl Sim {
             6 => {
                 if dir.is_some() && std::env::var_os("DINO_PEEK").is_some() {
                     if let Some(Some(d)) = self.drones.get(drone_id) {
-                        if let Some(t) = d.hat.dino.as_ref().and_then(|h| h.target.as_ref()) {
-                            let t = t.borrow();
+                        if let Some(t) = d.hat.dino.as_ref().and_then(|h| h.target) {
+                            let t = self.ent(t);
                             return tuple2(t.apple_next_pos.0 as f64, t.apple_next_pos.1 as f64);
                         }
                     }
                 }
                 let (x, y) = self.target_pos(drone_id, dir);
                 let v = match self.entity_at(x, y) {
-                    Some(e) => self.entity_measure(&e),
+                    Some(e) => self.entity_measure(e),
                     None => None,
                 };
                 v.unwrap_or(V::None)
@@ -16297,9 +17188,9 @@ impl Sim {
         let (x, y) = self.dpos(di);
         let idx = self.idx(x, y);
         let water = self.cells[idx].water_volume;
-        let (crop, ripe) = match &self.cells[idx].entity {
+        let (crop, ripe) = match self.cells[idx].entity {
             Some(e) => {
-                let b = e.borrow();
+                let b = self.ent(e);
                 (if b.planted_by == usize::MAX && b.so.name != "grass" { "wild" } else { b.so.name }, b.is_grown)
             }
             None => ("none", false),
@@ -16334,9 +17225,9 @@ impl Sim {
     fn ac_idiom_of(&self, drone_id: usize, se: &SE) -> u8 {
         let e = self.entity_under_drone(drone_id);
         match se {
-            SE::Harvest => match &e {
+            SE::Harvest => match e {
                 Some(e) => {
-                    let b = e.borrow();
+                    let b = self.ent(e);
                     if is_growable(b.class) && !b.is_grown {
                         if dur_seconds(self.current_time - b.grow_start) < 0.1 { 1 } else { 2 }
                     } else if is_growable(b.class) {
@@ -16355,9 +17246,9 @@ impl Sim {
                 if d.ac_mut || d.hat.dino.is_some() {
                     return 0;
                 }
-                match &e {
+                match e {
                     Some(e) => {
-                        let b = e.borrow();
+                        let b = self.ent(e);
                         if is_growable(b.class) && b.so.name != "grass" {
                             if b.is_grown { 4 } else { 3 }
                         } else {
@@ -16378,6 +17269,7 @@ impl Sim {
 
     fn apply_side_effect(&mut self, drone_id: usize) -> R<f64> {
         let st = self.state(drone_id);
+        let _cow_guard = CowGuard::enter(&stm(&st).cow_ctx);
         if self.audit.is_some() {
             let t = dur_seconds(self.current_time);
             let a = self.audit.as_mut().unwrap();
@@ -16391,10 +17283,10 @@ impl Sim {
         if let Some((kind, arg)) = read {
             if kind == 0 && drone_id == 0 && poll_ripe_hit(&st) {
                 if let Some(e) = self.entity_under_drone(drone_id) {
-                    let gr = { let b = e.borrow(); !b.is_grown && matches!(b.class, EC::Growable | EC::Bush | EC::Tree | EC::Sunflower) };
+                    let gr = { let b = self.ent(e); !b.is_grown && matches!(b.class, EC::Growable | EC::Bush | EC::Tree | EC::Sunflower) };
                     if gr {
-                        self.stop_growing(&e);
-                        self.grow(&e);
+                        self.stop_growing(e);
+                        self.grow(e);
                     }
                 }
             }
@@ -16456,12 +17348,12 @@ impl Sim {
                     let now = self.current_time;
                     match self.entity_under_drone(drone_id) {
                         Some(e) => {
-                            let b = e.borrow();
+                            let b = self.ent(e);
                             if is_growable(b.class) || b.so.name == "grass" {
                                 if b.is_grown {
                                     (1u8, 1u8, 0.0, dur_seconds(b.grown_time))
                                 } else {
-                                    let rem = if b.grow_timer.is_some() && b.grow_time > 0 {
+                                    let rem = if b.grow_timer_id != 0 && b.grow_time > 0 {
                                         dur_seconds(b.grow_start + (b.grow_time as f64 * (1.0 - b.grown_percent)) as i64 - now).max(0.0)
                                     } else {
                                         1e9
@@ -16529,7 +17421,7 @@ impl Sim {
                     let (x, y) = self.dpos(drone_id);
                     let info = match self.entity_at(x, y) {
                         Some(e) => {
-                            let b = e.borrow();
+                            let b = self.ent(e);
                             if is_growable(b.class) && b.is_grown {
                                 let grow_s = if b.aw_t > 0 && b.grown_time >= b.aw_t { dur_seconds(b.grown_time - b.aw_t) } else { 0.0 };
                                 Some((b.so.name, dur_seconds(self.current_time - b.grown_time), b.aw_w as f64, b.aw_w0 as f64, b.aw_w1 as f64, grow_s))
@@ -16583,7 +17475,7 @@ impl Sim {
                     match self.entity_at(x, y) {
                         None => Some("fail_harvest"),
                         Some(e) => {
-                            let b = e.borrow();
+                            let b = self.ent(e);
                             if is_growable(b.class) && !b.is_grown {
                                 let age = dur_seconds(self.current_time - b.grow_start);
                                 if act_waste_ph_on() {
@@ -16613,16 +17505,16 @@ impl Sim {
             }
             SE::CanHarvest => {
                 let mut r = match self.entity_under_drone(drone_id) {
-                    Some(e) => self.harvestable(&e),
+                    Some(e) => self.harvestable(e),
                     None => false,
                 };
                 if !r && drone_id == 0 && poll_ripe_hit(&st) {
                     if let Some(e) = self.entity_under_drone(drone_id) {
-                        let gr = { let b = e.borrow(); matches!(b.class, EC::Growable | EC::Bush | EC::Tree | EC::Sunflower) };
+                        let gr = { let b = self.ent(e); matches!(b.class, EC::Growable | EC::Bush | EC::Tree | EC::Sunflower) };
                         if gr {
-                            self.stop_growing(&e);
-                            self.grow(&e);
-                            r = self.harvestable(&e);
+                            self.stop_growing(e);
+                            self.grow(e);
+                            r = self.harvestable(e);
                         }
                     }
                 }
@@ -16636,7 +17528,7 @@ impl Sim {
                     if self.in_bounds(x2, y2) {
                         match (self.entity_at(x, y), self.entity_at(x2, y2)) {
                             (Some(e1), Some(e2)) => {
-                                let (b1, b2) = (e1.borrow(), e2.borrow());
+                                let (b1, b2) = (self.ent(e1), self.ent(e2));
                                 b1.class == EC::Cactus && b2.class == EC::Cactus && b1.number == b2.number
                             }
                             _ => false,
@@ -16739,7 +17631,7 @@ impl Sim {
             SE::GetEntityType(dir) => {
                 let (x, y) = self.target_pos(drone_id, dir);
                 ret = Some(match self.entity_at(x, y) {
-                    Some(e) => V::Const(NS_ENTITIES, e.borrow().so.name),
+                    Some(e) => V::Const(NS_ENTITIES, self.ent(e).so.name),
                     None => V::None,
                 });
                 ops = OPERATION_OPS;
@@ -16774,8 +17666,8 @@ impl Sim {
                             if act_waste_on() {
                                 if w + 0.25 * num3 as f64 > 1.0 + 1e-9 {
                                     aw_u = Some("water_over");
-                                } else if let Some(e) = &entity {
-                                    let b = e.borrow();
+                                } else if let Some(e) = entity {
+                                    let b = self.ent(e);
                                     if is_growable(b.class) && b.is_grown {
                                         aw_u = Some("water_ripe");
                                     }
@@ -16784,8 +17676,8 @@ impl Sim {
                                 }
                             }
                             if self.audit.is_some() {
-                                let cname: &'static str = match &entity {
-                                    Some(e) => e.borrow().so.name,
+                                let cname: &'static str = match entity {
+                                    Some(e) => self.ent(e).so.name,
                                     None => "empty",
                                 };
                                 let md = self.max_drones();
@@ -16799,8 +17691,8 @@ impl Sim {
                                     entry[6] += over;
                                     *a.pour_since.entry(cname).or_insert(0.0) += num3 as f64;
                                 }
-                                if let Some(e) = &entity {
-                                    let mut b = e.borrow_mut();
+                                if let Some(e) = entity {
+                                    let b = self.ent_mut(e);
                                     if b.aw_w0 < 0.0 {
                                         b.aw_w0 = w as f32;
                                     }
@@ -16814,9 +17706,9 @@ impl Sim {
                             use_action_ticks = true;
                         }
                         "fertilizer" => {
-                            if let Some(e) = &entity {
+                            if let Some(e) = entity {
                                 let (ok, grown) = {
-                                    let b = e.borrow();
+                                    let b = self.ent(e);
                                     (is_growable(b.class) && b.so.can_be_weird, b.is_grown)
                                 };
                                 if ok {
@@ -16830,9 +17722,9 @@ impl Sim {
                             use_action_ticks = flag4;
                         }
                         "weird_substance" => {
-                            if let Some(e) = &entity {
+                            if let Some(e) = entity {
                                 let (class, can_be_weird) = {
-                                    let b = e.borrow();
+                                    let b = self.ent(e);
                                     (b.class, b.so.can_be_weird)
                                 };
                                 let mazes = self.is_unlocked("mazes");
@@ -16977,7 +17869,7 @@ impl Sim {
                         d.put(to_key(&k)?, k, V::Num(*n));
                     }
                 }
-                ret = Some(V::Dict(Rc::new(RefCell::new(d))));
+                ret = Some(new_py_dict(d));
                 ops = OPERATION_OPS;
             }
             SE::Clear => {
@@ -17010,9 +17902,9 @@ impl Sim {
                 ret = Some(match self.entity_under_drone(drone_id) {
                     Some(e) => {
                         if self.audit.is_some() {
-                            e.borrow_mut().comp_queried = true;
+                            self.ent_mut(e).comp_queried = true;
                         }
-                        let b = e.borrow();
+                        let b = self.ent(e);
                         if is_growable(b.class) && b.so.companion {
                             V::Tuple(Rc::new(vec![
                                 V::Const(NS_ENTITIES, b.companion_type),
@@ -17057,12 +17949,12 @@ impl Sim {
                 // diagnostic oracle (DINO_PEEK=1): measure(dir) on the dinosaur-hat drone returns the
                 // current apple's next cell, as if read off the apple
                 let d = self.drones[drone_id].as_ref().unwrap();
-                let t = d.hat.dino.as_ref().unwrap().target.as_ref().unwrap().borrow();
+                let t = self.ent(d.hat.dino.as_ref().unwrap().target.unwrap());
                 ret = Some(tuple2(t.apple_next_pos.0 as f64, t.apple_next_pos.1 as f64));
                 ops = OPERATION_OPS;
             }
             SE::Measure(dir) if dir.is_some() && orc_mode() > 0
-                && matches!(self.entity_under_drone(drone_id), Some(e) if is_hedge(e.borrow().class)) => {
+                && matches!(self.entity_under_drone(drone_id), Some(e) if is_hedge(self.ent(e).class)) => {
                 if orc_mode() == 3 {
                     let (x, y) = self.dpos(drone_id);
                     let n = self.wx;
@@ -17082,7 +17974,7 @@ impl Sim {
             SE::Measure(dir) => {
                 let (x, y) = self.target_pos(drone_id, dir);
                 let v = match self.entity_at(x, y) {
-                    Some(e) => self.entity_measure(&e),
+                    Some(e) => self.entity_measure(e),
                     None => None,
                 };
                 ret = Some(v.unwrap_or(V::None));
@@ -17119,10 +18011,10 @@ impl Sim {
                     // a gated read in a recorded loop pass: noted as its comparison's outcome
                     let mut b = st.borrow_mut();
                     if b.pass_rec {
-                        if let Some((op, d)) = b.clock_gate {
+                        if let Some((op, sign, adj, d)) = b.clock_gate {
                             let (c, pos) = (*b.op(), vm_pos(&b));
-                            let o = clock_outcome(op, t, d) as u64;
-                            b.cell_cur.push(9, op, c, [9 | (o << 8), t.to_bits(), d.to_bits()], pos);
+                            let o = clock_outcome_adj(op, sign, t, adj, d) as u64;
+                            b.cell_cur.push_adj(9, op, c, [9 | (o << 8) | (((sign as u8) as u64) << 16), t.to_bits(), d.to_bits()], adj, pos);
                         } else if b.clock_store {
                             // a clock loop's `v = get_time()` (kind 13)
                             let (c, pos) = (*b.op(), vm_pos(&b));
@@ -17139,19 +18031,8 @@ impl Sim {
                     ret = Some(V::None);
                     ops = OPERATION_OPS;
                 } else {
-                    let mut copies = Copies::new();
-                    // (see spawn_reach)
-                    copies.reach = Some(HashSet::default());
-                    if let V::Func(f) = &obj[0] {
-                        if let Some(t) = &f.syntax_tree {
-                            copies.scanned.insert(Rc::as_ptr(t) as usize);
-                            for &key in tree_names(t).iter() {
-                                copies.reach.as_mut().unwrap().insert(key);
-                            }
-                        }
-                    }
-                    let py_function = match deep_copy(&obj[0], &mut copies) {
-                        V::Func(f) => f,
+                    let py_function = match &obj[0] {
+                        V::Func(f) if f.syntax_tree.is_some() => f.clone(),
                         _ => return Err("error_spawn_drone_builtin".into()),
                     };
                     let num11 = self.add_drone(drone_id)?;
@@ -17167,28 +18048,47 @@ impl Sim {
                         let t = a.t_now;
                         a.handoff_pending[num11] = Some((t, job));
                     }
-                    let list2: Vec<V> = obj[1..].iter().map(|a| deep_copy(a, &mut copies)).collect();
-                    spawn_reach(&mut copies);
+                    // Persistent Copy-on-Write fork: bump parent's fork_gen and snapshot ancestry
+                    let child_ctx = {
+                        let mut pb = st.borrow_mut();
+                        pb.cow_ctx.fork_gen += 1;
+                        let pgen = pb.cow_ctx.fork_gen;
+                        let mut ancs = Vec::with_capacity(pb.cow_ctx.ancestors.len() + 1);
+                        ancs.push((pb.cow_ctx.uid, pgen));
+                        ancs.extend_from_slice(&pb.cow_ctx.ancestors);
+                        let cuid = self.next_cow_uid;
+                        self.next_cow_uid += 1;
+                        CowCtx { uid: cuid, fork_gen: 0, ancestors: Rc::new(ancs) }
+                    };
+                    let list2: Vec<V> = obj[1..].to_vec();
                     let g = self.execution.as_ref().unwrap().global_op_count;
                     let fnode = function_node.clone();
-                    let new_state =
-                        self.add_program_state(num11, Vm::spawned(&fnode, list2), g + (ACTION_OPS * self.tweak.action_scale()).round());
+                    let new_state = self.add_program_state_ctx(
+                        num11,
+                        Vm::spawned(&fnode, list2),
+                        g + (ACTION_OPS * self.tweak.action_scale()).round(),
+                        child_ctx.clone(),
+                        false,
+                    );
                     let vars = match &function_node.kind {
-                        NK::Function { vars, .. } => vars.clone(),
-                        _ => Vec::new(),
+                        NK::Function { vars, .. } => vars.as_slice(),
+                        _ => &[],
                     };
-                    let scope = new_scope(Some(function_node.clone()), py_function.parent_scope.clone(), &vars);
+                    let scope = {
+                        let _ccg = CowGuard::enter(&child_ctx);
+                        call_scope(&function_node, &py_function.parent_scope, vars)
+                    };
                     let handle = Rc::new(DroneHandle {
                         id: num11 as i32,
                         generation: self.drone_generation,
                         return_value: RefCell::new(None),
+                        taken: Cell::new(false),
                     });
                     {
                         let mut b = new_state.borrow_mut();
                         b.module_state.call_stack.push(scope);
                         b.drone_handle = Some(handle.clone());
                         b.current_executing_node = st.borrow().current_executing_node;
-                        b.spawn_scopes = copies.scopes.values().cloned().collect();
                     }
                     ret = Some(V::Handle(handle));
                     ops = ACTION_OPS;
@@ -17214,7 +18114,13 @@ impl Sim {
                 let done = handle.return_value.borrow().clone();
                 match done {
                     Some(v) => {
-                        ret = Some(deep_copy(&v, &mut Copies::new()));
+                        let out = if handle.taken.replace(true) {
+                            let mut copies = Copies::new();
+                            deep_copy(&v, &mut copies)
+                        } else {
+                            v
+                        };
+                        ret = Some(out);
                         ops = OPERATION_OPS;
                     }
                     None => {
@@ -17229,19 +18135,29 @@ impl Sim {
             }
             SE::Terminated => {
                 let value = st.borrow().module_state.return_value.clone();
+                let (dead_uid, dead_gen) = {
+                    let b = st.borrow();
+                    (b.cow_ctx.uid, b.cow_ctx.fork_gen)
+                };
+                let materialized = if try_detach_return(&value, dead_uid, dead_gen) {
+                    value.clone()
+                } else {
+                    let mut copies = Copies::new();
+                    copies.detached = true;
+                    deep_copy(&value, &mut copies)
+                };
                 let g = self.execution.as_ref().unwrap().global_op_count;
                 let states = self.execution.as_ref().unwrap().states.clone();
                 for other in states.iter().flatten() {
                     if other.borrow().h().awaited_drone_id == drone_id as i32 {
-                        let copy = deep_copy(&value, &mut Copies::new());
                         let mut b = other.borrow_mut();
                         b.set_awaited(-1);
                         (*b.op()) = g;
-                        b.module_state.return_value = copy;
+                        b.module_state.return_value = materialized.clone();
                     }
                 }
                 if let Some(h) = &st.borrow().drone_handle {
-                    *h.return_value.borrow_mut() = Some(value.clone());
+                    *h.return_value.borrow_mut() = Some(materialized);
                 }
                 release_spawn_scopes(&st, &value);
                 let all_done = {
@@ -17311,8 +18227,8 @@ impl Sim {
             let (cls, en) = if is_move {
                 match self.entity_at(p.0, p.1) {
                     Some(e) => {
-                        let h = self.harvestable(&e);
-                        let b = e.borrow();
+                        let h = self.harvestable(e);
+                        let b = self.ent(e);
                         (if h { 1u8 } else if matches!(b.class, EC::Hedge | EC::Treasure | EC::Apple | EC::Dinosaur | EC::DeadPumpkin) { 2u8 } else { 0u8 }, b.so.name)
                     }
                     None => (2u8, "none"),
@@ -17388,13 +18304,13 @@ struct Tweak {
     /// whether yield_mul holds anything but 1
     yields: bool,
     /// every collected item multiplied by this, by item id
-    yield_mul: Vec<f64>,
+    yield_mul: Items,
     /// the fraction of an item each yield_mul has given but not handed out yet
-    yield_carry: Vec<f64>,
+    yield_carry: Items,
     /// whether cost_mul holds anything but 1
     costs: bool,
     /// every unlock's cost in each item multiplied by this (rounded up), by item id
-    cost_mul: Vec<f64>,
+    cost_mul: Items,
     /// --until: a leaderboard run ends (and counts as met) when this unlock reaches this level
     until: Option<(&'static str, i32)>,
     /// --crn: common random numbers (see Sim::enable_crn); not the game's draws
@@ -17413,7 +18329,7 @@ struct Tweak {
 }
 impl Tweak {
     fn none() -> Tweak {
-        Tweak { speed: 1.0, compute: 1.0, ascale: 1.0, grow: 1.0, power: 1.0, yields: false, yield_mul: vec![1.0; ITEM_NAMES.len()], yield_carry: vec![0.0; ITEM_NAMES.len()], costs: false, cost_mul: vec![1.0; ITEM_NAMES.len()], until: None, crn: false, poly_comp: false, pre_comp: false, full_water: false, free_water: false, water_crop_mask: 0, water_pre: false, water_post: false, free_fert: false, water_rate: 1.0 }
+        Tweak { speed: 1.0, compute: 1.0, ascale: 1.0, grow: 1.0, power: 1.0, yields: false, yield_mul: [1.0; 20], yield_carry: [0.0; 20], costs: false, cost_mul: [1.0; 20], until: None, crn: false, poly_comp: false, pre_comp: false, full_water: false, free_water: false, water_crop_mask: 0, water_pre: false, water_post: false, free_fert: false, water_rate: 1.0 }
     }
     #[inline]
     fn action_scale(&self) -> f64 {
@@ -18146,6 +19062,9 @@ impl Sim {
     /// where every drone is, for the error of a run that does not end: the line it is on (with
     /// its text), its call stack and whom it waits for; drones at the same place share a line
     fn drone_report(&self) -> String {
+        if self.fast_exec.is_some() {
+            return fast_exec::drone_report_fast(self);
+        }
         let ex = match &self.execution {
             Some(e) => e,
             None => return String::new(),
@@ -18204,9 +19123,9 @@ impl Sim {
                 for x in 0..self.wx {
                     let c = &self.cells[self.idx(x, y)];
                     let g = if c.ground == "Soil" || c.ground == "soil" { 's' } else { 'g' };
-                    match &c.entity {
+                    match c.entity {
                         Some(e) => {
-                            let b = e.borrow();
+                            let b = self.ent(e);
                             let n: String = b.so.name.chars().take(2).collect();
                             let n = if b.is_grown { n.to_uppercase() } else { n.to_lowercase() };
                             out.push_str(&format!("{}{} ", n, g));
@@ -19765,7 +20684,7 @@ impl Sim {
         while let Some((cx, cy)) = q.pop_front() {
             let d0 = dist[(cx + cy * size) as usize];
             let walls = match self.entity_at(corner.0 + cx, corner.1 + cy) {
-                Some(e) => *e.borrow().walls.borrow(),
+                Some(e) => self.ent(e).walls,
                 None => [true; 4],
             };
             for dir in 0..4usize {
@@ -20087,7 +21006,7 @@ impl Sim {
                     }
                     let (nx, ny) = self.wrap(pos.0 + dx, pos.1 + dy);
                     if let Some(ent) = self.entity_at(nx, ny) {
-                        let mut b = ent.borrow_mut();
+                        let b = self.ent_mut(ent);
                         if b.companion_pos == pos && b.planted_by == di {
                             b.comp_visited_by_owner = true;
                         }
@@ -20109,7 +21028,7 @@ impl Sim {
                 }
                 let (nx, ny) = self.wrap(pos.0 + dx, pos.1 + dy);
                 if let Some(ent) = self.entity_at(nx, ny) {
-                    let mut b = ent.borrow_mut();
+                    let b = self.ent_mut(ent);
                     if b.companion_pos == pos && b.companion_type == new_name {
                         b.comp_ever_matched = true;
                     }
@@ -20125,12 +21044,12 @@ impl Sim {
         let phase = self.audit_phase();
         let st = self.state(di);
         let cell_name: &'static str = match self.entity_at(old_pos.0, old_pos.1) {
-            Some(e) => e.borrow().so.name,
+            Some(e) => self.ent(e).so.name,
             None => "-",
         };
         let cell_state = match self.entity_at(old_pos.0, old_pos.1) {
             Some(e) => {
-                let b = e.borrow();
+                let b = self.ent(e);
                 if is_growable(b.class) {
                     if b.is_grown { 1u8 } else { 2u8 }
                 } else {
@@ -20189,22 +21108,22 @@ impl Sim {
         }
     }
 
-    fn audit_on_plant(&mut self, di: usize, name: &'static str, cost: &Items, e: &E) {
+    fn audit_on_plant(&mut self, di: usize, name: &'static str, cost: &Items, e: E) {
         let phase = self.audit_phase();
         let poly_i = if phase.1 { 1 } else { 0 };
         let now = self.current_time;
         let (x, y, gt, has_comp_flag) = {
-            let mut b = e.borrow_mut();
+            let b = self.ent_mut(e);
             b.planted_by = di;
             b.aw_t = now;
             (b.x, b.y, dur_seconds(b.grow_time), b.so.companion)
         };
         if has_comp_flag && self.has_companion(e) {
-            e.borrow_mut().comp_ever_matched = true;
+            self.ent_mut(e).comp_ever_matched = true;
         }
         self.audit_mark_cell_visit(di, (x, y));
         self.audit_mark_comp_match((x, y), name);
-        let tree_adj = name == "tree" && self.neighbors(x, y).iter().flatten().any(|nb| nb.borrow().so.name == "tree");
+        let tree_adj = name == "tree" && self.neighbors(x, y).into_iter().flatten().any(|nb| self.ent(nb).so.name == "tree");
         let w = self.cells[self.idx(x, y)].water_volume;
         let wstock = self.items[item_id("water")];
         if let Some(a) = &mut self.audit {
@@ -20260,10 +21179,10 @@ impl Sim {
     }
 
     /// WASTE_DIAG: a drone-planted growable is freed by something other than its harvest
-    fn audit_on_destroy(&mut self, e: &E) {
+    fn audit_on_destroy(&mut self, e: E) {
         let cause = self.audit.as_ref().unwrap().kill_cause;
         let (class, name, planted_by, aw_t, aw_w, aw_p, ripe) = {
-            let b = e.borrow();
+            let b = self.ent(e);
             (b.class, b.so.name, b.planted_by, b.aw_t, b.aw_w, b.aw_p, b.is_grown)
         };
         if cause.is_empty() || planted_by == usize::MAX || !is_growable(class) {
@@ -20291,13 +21210,13 @@ impl Sim {
         r[6] += (age < 3.5) as u8 as f64;
     }
 
-    fn audit_before_harvest(&mut self, di: usize, e: &E) {
+    fn audit_before_harvest(&mut self, di: usize, e: E) {
         let phase = self.audit_phase();
         let (name, class, x, y, is_grown, grown_pct, has_comp_flag, comp_pos, comp_type, comp_queried, planted_by, comp_ever, comp_vis, petals) = {
-            let b = e.borrow();
+            let b = self.ent(e);
             (b.so.name, b.class, b.x, b.y, b.is_grown, b.grown_percent, b.so.companion, b.companion_pos, b.companion_type, b.comp_queried, b.planted_by, b.comp_ever_matched, b.comp_visited_by_owner, b.number)
         };
-        let is_reroll = !is_grown && grown_pct < 0.05 && (self.current_time - e.borrow().grow_start) < dur_from_seconds(0.05);
+        let is_reroll = !is_grown && grown_pct < 0.05 && (self.current_time - self.ent(e).grow_start) < dur_from_seconds(0.05);
         let has_comp = has_comp_flag && self.has_companion(e);
         let comp_miss_empty = has_comp_flag && !has_comp && self.entity_or_null(comp_pos.0, comp_pos.1).is_none();
         let comp_miss_diff_col = has_comp_flag && !has_comp && comp_pos.0 != x;
@@ -20321,13 +21240,13 @@ impl Sim {
         };
         if is_grown && has_comp_flag && phase.1 && std::env::var("CDIAG").is_ok() {
             let (tn, tg, tpb) = match self.entity_or_null(comp_pos.0, comp_pos.1) {
-                Some(t) => { let tb = t.borrow(); (tb.so.name, tb.is_grown, tb.planted_by) }
+                Some(t) => { let tb = self.ent(t); (tb.so.name, tb.is_grown, tb.planted_by) }
                 None => ("none", false, usize::MAX),
             };
             let mut dx = comp_pos.0 - x; let mut dy = comp_pos.1 - y;
             if dx > self.wx / 2 { dx -= self.wx } if dx < -self.wx / 2 { dx += self.wx }
             if dy > self.wy / 2 { dy -= self.wy } if dy < -self.wy / 2 { dy += self.wy }
-            let age = dur_seconds(self.current_time - e.borrow().grow_start);
+            let age = dur_seconds(self.current_time - self.ent(e).grow_start);
             let lastu = self.audit.as_ref().and_then(|a| a.boundaries.last()).map(|b| format!("{}{}", b.unlock, b.level)).unwrap_or_default();
             eprintln!("CD {}d{} {} {} u={} hit={} want={} dx={} dy={} par={} bk={} tgt={} tgrown={} towner={} q={} ever={} vis={} age={:.2} x={} y={}",
                 phase.0, phase.2, name, di, lastu, has_comp as u8, comp_type, dx, dy, (dx+dy).rem_euclid(2), comp_miss_bucket, tn, tg as u8,
@@ -20338,8 +21257,8 @@ impl Sim {
         let mut sf_max = i32::MIN;
         if class == EC::Sunflower {
             for c in self.cells.iter() {
-                if let Some(s) = &c.entity {
-                    let b = s.borrow();
+                if let Some(s) = c.entity {
+                    let b = &self.ents[s.0 as usize];
                     if b.class == EC::Sunflower {
                         sf_count += 1;
                         sf_max = sf_max.max(b.number);
@@ -20365,7 +21284,7 @@ impl Sim {
             sf_is_max: petals == sf_max,
             sf_had_incorrect,
             sf_petals: petals,
-            is_treasure: class == EC::Treasure && !e.borrow().repositioning,
+            is_treasure: class == EC::Treasure && !self.ent(e).repositioning,
             is_pumpkin: class == EC::Pumpkin,
             is_cactus: class == EC::Cactus,
         };
@@ -20375,7 +21294,7 @@ impl Sim {
         }
     }
 
-    fn audit_after_harvest(&mut self, di: usize, e: &E, items: &Option<Items>) {
+    fn audit_after_harvest(&mut self, di: usize, e: E, items: &Option<Items>) {
         let ph = match self.audit.as_mut().and_then(|a| a.pend_harvest.take()) {
             Some(p) => p,
             None => return,
@@ -20384,7 +21303,7 @@ impl Sim {
             self.audit_maze_find(di);
         }
         let got: f64 = items.as_ref().map_or(0.0, |it| it.iter().sum());
-        let sf_boost = e.borrow().get_boost;
+        let sf_boost = self.ent(e).get_boost;
         let Some(a) = &mut self.audit else { return };
         if let Some(ci) = ph.crop {
             let poly_i = if ph.poly { 1 } else { 0 };
@@ -21921,6 +22840,8 @@ mod run_cache {
     thread_local! {
         /// the script files (as read_source was asked for them) the run under way has read
         pub static DEPS: RefCell<Option<Vec<std::path::PathBuf>>> = const { RefCell::new(None) };
+        /// extra dep tap active during the base-script prefix of a --fork-at run
+        pub static FORK_DEPS: RefCell<Option<Vec<std::path::PathBuf>>> = const { RefCell::new(None) };
     }
 
     pub fn note_dep(path: &std::path::Path) {
@@ -21931,36 +22852,43 @@ mod run_cache {
                 }
             }
         });
+        FORK_DEPS.with(|d| {
+            if let Some(v) = d.borrow_mut().as_mut() {
+                if !v.iter().any(|p| p == path) {
+                    v.push(path.to_path_buf());
+                }
+            }
+        });
     }
 
-    #[derive(Clone, Copy, PartialEq, Eq)]
-    pub struct Key(u64, u64);
+    #[derive(Clone, Copy, PartialEq, Eq, Hash)]
+    pub struct Key(pub u64, pub u64);
 
-    struct H(std::hash::DefaultHasher, std::hash::DefaultHasher);
+    pub struct H(std::hash::DefaultHasher, std::hash::DefaultHasher);
     impl H {
-        fn new() -> H {
+        pub fn new() -> H {
             let mut b = std::hash::DefaultHasher::new();
             b.write_u64(0x9e37_79b9_7f4a_7c15);
             H(std::hash::DefaultHasher::new(), b)
         }
-        fn bytes(&mut self, x: &[u8]) {
+        pub fn bytes(&mut self, x: &[u8]) {
             self.0.write_usize(x.len());
             self.0.write(x);
             self.1.write_usize(x.len());
             self.1.write(x);
         }
-        fn u64(&mut self, x: u64) {
+        pub fn u64(&mut self, x: u64) {
             self.bytes(&x.to_le_bytes());
         }
-        fn str(&mut self, x: &str) {
+        pub fn str(&mut self, x: &str) {
             self.bytes(x.as_bytes());
         }
-        fn done(&self) -> Key {
+        pub fn done(&self) -> Key {
             Key(self.0.finish(), self.1.finish())
         }
     }
 
-    fn hash_bytes(x: &[u8]) -> Key {
+    pub fn hash_bytes(x: &[u8]) -> Key {
         let mut h = H::new();
         h.bytes(x);
         h.done()
@@ -21968,6 +22896,7 @@ mod run_cache {
 
     struct Global {
         on: bool,
+        diag_env: bool,
         dir: std::path::PathBuf,
         source: Key,
     }
@@ -21976,6 +22905,7 @@ mod run_cache {
         static G: std::sync::OnceLock<Global> = std::sync::OnceLock::new();
         G.get_or_init(|| {
             let mut on = std::env::var("TFWR_RUN_CACHE").map_or(true, |v| v != "0" && !v.is_empty());
+            let mut diag_env = false;
             // any variable this simulator reads (diagnostics, ceilings): its side output or effect
             // is not in the cached result, so such commands simulate every run
             let src = String::from_utf8_lossy(SIM_SOURCE);
@@ -21984,8 +22914,11 @@ mod run_cache {
                     let rest = &src[i + pat.len()..];
                     if let Some(end) = rest.find('"') {
                         let name = &rest[..end];
-                        if !name.is_empty() && !["TFWR_RUN_CACHE", "TFWR_RUN_CACHE_DIR", "HOME", "USERPROFILE"].contains(&name) && std::env::var_os(name).map_or(false, |v| !v.is_empty()) {
+                        if !name.is_empty() && !["TFWR_RUN_CACHE", "TFWR_RUN_CACHE_DIR", "TFWR_FORK_CACHE", "TFWR_FAST", "TFWR_JIT", "HOME", "USERPROFILE"].contains(&name) && std::env::var_os(name).map_or(false, |v| !v.is_empty()) {
                             on = false;
+                            if name != "SAMPLE_PROF" {
+                                diag_env = true;
+                            }
                         }
                     }
                 }
@@ -22020,11 +22953,28 @@ mod run_cache {
                     atexit(summary);
                 }
             }
-            Global { on, dir, source: hash_bytes(SIM_SOURCE) }
+            Global { on, diag_env, dir, source: hash_bytes(SIM_SOURCE) }
         })
     }
 
-    fn variant_name(p: &std::path::Path) -> String {
+    pub fn diag_env_active() -> bool {
+        global().diag_env
+    }
+    pub fn disk_enabled() -> bool {
+        global().on
+    }
+    pub fn source_key() -> Key {
+        global().source
+    }
+    pub fn cache_root() -> Option<std::path::PathBuf> {
+        let g = global();
+        if !g.on {
+            return None;
+        }
+        g.dir.parent().map(|p| p.join("tfwr_sim_forks"))
+    }
+
+    pub fn variant_name(p: &std::path::Path) -> String {
         let (real, defines) = split_variant(p);
         let mut s = real.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         for (k, v) in defines {
@@ -22108,7 +23058,7 @@ mod run_cache {
         }
     }
 
-    fn dep_hash(p: &std::path::Path) -> Key {
+    pub fn dep_hash(p: &std::path::Path) -> Key {
         match read_source(p) {
             Some(t) => hash_bytes(t.as_bytes()),
             None => Key(0, 0),
@@ -22116,23 +23066,32 @@ mod run_cache {
     }
 
     fn file_of(k: Key) -> std::path::PathBuf {
-        global().dir.join(format!("{:016x}{:016x}", k.0, k.1))
+        global().dir.join("s").join(format!("{:02x}", (k.0 & 0xff) as u8)).join(format!("{:016x}{:016x}", k.0, k.1))
     }
 
-    struct W(Vec<u8>);
+    pub struct W(pub Vec<u8>);
     impl W {
-        fn u64(&mut self, x: u64) {
+        pub fn u8(&mut self, x: u8) {
+            self.0.push(x);
+        }
+        pub fn u16(&mut self, x: u16) {
             self.0.extend_from_slice(&x.to_le_bytes());
         }
-        fn f64(&mut self, x: f64) {
+        pub fn u64(&mut self, x: u64) {
+            self.0.extend_from_slice(&x.to_le_bytes());
+        }
+        pub fn f32(&mut self, x: f32) {
+            self.u32(x.to_bits());
+        }
+        pub fn f64(&mut self, x: f64) {
             self.u64(x.to_bits());
         }
-        fn str(&mut self, x: &str) {
+        pub fn str(&mut self, x: &str) {
             self.u64(x.len() as u64);
             self.0.extend_from_slice(x.as_bytes());
         }
         /// length, then (index, value) for the non-zero entries only (harvests touch one or two)
-        fn items(&mut self, x: &Items) {
+        pub fn items(&mut self, x: &Items) {
             self.u32(x.len() as u32);
             self.u32(x.iter().filter(|v| v.to_bits() != 0).count() as u32);
             for (i, v) in x.iter().enumerate() {
@@ -22142,45 +23101,58 @@ mod run_cache {
                 }
             }
         }
-        fn u32(&mut self, x: u32) {
+        pub fn u32(&mut self, x: u32) {
             self.0.extend_from_slice(&x.to_le_bytes());
         }
     }
-    struct Rd<'a>(&'a [u8]);
+    pub struct Rd<'a>(pub &'a [u8]);
     impl<'a> Rd<'a> {
-        fn u64(&mut self) -> Option<u64> {
+        pub fn u8(&mut self) -> Option<u8> {
+            let (a, b) = self.0.split_at_checked(1)?;
+            self.0 = b;
+            Some(a[0])
+        }
+        pub fn u16(&mut self) -> Option<u16> {
+            let (a, b) = self.0.split_at_checked(2)?;
+            self.0 = b;
+            Some(u16::from_le_bytes(a.try_into().ok()?))
+        }
+        pub fn u64(&mut self) -> Option<u64> {
             let (a, b) = self.0.split_at_checked(8)?;
             self.0 = b;
             Some(u64::from_le_bytes(a.try_into().ok()?))
         }
-        fn f64(&mut self) -> Option<f64> {
+        pub fn f32(&mut self) -> Option<f32> {
+            Some(f32::from_bits(self.u32()?))
+        }
+        pub fn f64(&mut self) -> Option<f64> {
             Some(f64::from_bits(self.u64()?))
         }
-        fn len(&mut self) -> Option<usize> {
+        pub fn len(&mut self) -> Option<usize> {
             let n = self.u64()? as usize;
             if n > self.0.len() {
                 return None;
             }
             Some(n)
         }
-        fn str(&mut self) -> Option<String> {
+        pub fn str(&mut self) -> Option<String> {
             let n = self.len()?;
             let (a, b) = self.0.split_at_checked(n)?;
             self.0 = b;
             String::from_utf8(a.to_vec()).ok()
         }
-        fn u32(&mut self) -> Option<u32> {
+        pub fn u32(&mut self) -> Option<u32> {
             let (a, b) = self.0.split_at_checked(4)?;
             self.0 = b;
             Some(u32::from_le_bytes(a.try_into().ok()?))
         }
-        fn items(&mut self) -> Option<Items> {
+        pub fn items(&mut self) -> Option<Items> {
             let n = self.u32()? as usize;
             let nz = self.u32()? as usize;
-            if n > 4096 || nz > n {
+            if n != 20 || nz > n {
                 return None;
             }
-            let mut x = vec![0.0; n];
+            let mut x = [0.0; 20];
             for _ in 0..nz {
                 let i = self.u32()? as usize;
                 *x.get_mut(i)? = self.f64()?;
@@ -22236,17 +23208,22 @@ mod run_cache {
         }
         w.0.extend_from_slice(b"END");
         let path = file_of(k);
+        if let Some(par) = path.parent() {
+            let _ = std::fs::create_dir_all(par);
+        }
         let tmp = path.with_extension(format!("tmp{}_{:?}", std::process::id(), std::thread::current().id()).replace(|c: char| !c.is_ascii_alphanumeric(), "_"));
         if std::fs::write(&tmp, &w.0).is_ok() && std::fs::rename(&tmp, &path).is_err() {
             let _ = std::fs::remove_file(&tmp);
         }
-        // now and then, forget entries nobody has used for three days
-        if k.0 % 512 == 0 {
-            if let Ok(rd) = std::fs::read_dir(&global().dir) {
-                let old = std::time::SystemTime::now() - std::time::Duration::from_secs(3 * 86400);
-                for e in rd.flatten() {
-                    if e.metadata().ok().and_then(|m| m.modified().ok()).map_or(false, |t| t < old) {
-                        let _ = std::fs::remove_file(e.path());
+        // now and then, forget entries nobody has used for three days (one 1/256 shard at a time)
+        if k.0 % 4096 == 0 {
+            if let Some(par) = path.parent() {
+                if let Ok(rd) = std::fs::read_dir(par) {
+                    let old = std::time::SystemTime::now() - std::time::Duration::from_secs(3 * 86400);
+                    for e in rd.flatten() {
+                        if e.metadata().ok().and_then(|m| m.modified().ok()).map_or(false, |t| t < old) {
+                            let _ = std::fs::remove_file(e.path());
+                        }
                     }
                 }
             }
@@ -22316,6 +23293,12199 @@ mod run_cache {
     }
 }
 
+/// Snapshot cache for --fork-at base-script prefixes.
+/// Keeps snapshots in process memory (always on unless TFWR_FORK_CACHE=0, even when
+/// TFWR_RUN_CACHE=0) so multi-script comparisons and mutsearch batches simulate each seed's
+/// base prefix only once, and persists snapshots to disk under ~/.cache/tfwr_sim_forks when
+/// the run cache is enabled.
+mod fork_cache {
+    use super::*;
+    use std::sync::{Arc, Mutex, OnceLock};
+
+    const MAGIC: &[u8] = b"TFWRFK1\n";
+    const MEM_CAP: usize = 1024;
+
+    pub struct SimSnap {
+        deps: Vec<(String, run_cache::Key)>,
+        timers: PriorityQueue<Timer>,
+        next_timer_id: u32,
+        current_time: i64,
+        op_duration: i64,
+        speed_factor: f64,
+        paused: bool,
+        has_error: bool,
+        random_various: SysRandom,
+        random_maze: SysRandom,
+        random_snake: SysRandom,
+        random_cactus: SysRandom,
+        random_sunflower: SysRandom,
+        random_pumpkin: SysRandom,
+        random_poly: SysRandom,
+        random_random: SysRandom,
+        random_water: SysRandom,
+        crn_enabled: bool,
+        crn_delta: Vec<(u16, SysRandom)>,
+        drones: Vec<Option<Drone>>,
+        main_drone_id: usize,
+        drone_generation: i32,
+        items: Items,
+        unlocks: Vec<(String, i32)>,
+        unlock_fast: [i32; 32],
+        used_power: f64,
+        num_speed_upgrades: i32,
+        next_uid: u64,
+        max_drones_override: Option<i32>,
+        ents: Vec<Ent>,
+        free_ents: VecDeque<u32>,
+        cells: Vec<GridCell>,
+        wet_cells: usize,
+        wx: i32,
+        wy: i32,
+        size_limit: i32,
+        world_size_override: (i32, i32),
+        had_incorrect_sunflower_harvest: bool,
+        last_unlock: String,
+        grid_version: u64,
+        pumpkins: Vec<((i32, i32), E)>,
+        groups: Vec<(u64, RectInt)>,
+        collected: Vec<(i64, Items)>,
+        stat_window: VecDeque<(usize, f64, i64)>,
+        stat_sum: Items,
+        stat_best: Items,
+        yield_carry: Items,
+        fork_hit_t: f64,
+        goal_at: Option<f64>,
+        sh_output: Vec<String>,
+        sh_warnings: Vec<(String, u64)>,
+        sh_lb_nodes_delta: usize,
+        sh_lb_modules: Vec<String>,
+    }
+
+    pub fn enabled() -> bool {
+        static ON: OnceLock<bool> = OnceLock::new();
+        *ON.get_or_init(|| {
+            std::env::var("TFWR_FORK_CACHE").map_or(true, |v| v != "0" && !v.is_empty())
+                && !run_cache::diag_env_active()
+        })
+    }
+
+    fn mem() -> &'static Mutex<(FxMap<run_cache::Key, Arc<SimSnap>>, VecDeque<run_cache::Key>)> {
+        static M: OnceLock<Mutex<(FxMap<run_cache::Key, Arc<SimSnap>>, VecDeque<run_cache::Key>)>> = OnceLock::new();
+        M.get_or_init(|| Mutex::new((FxMap::default(), VecDeque::new())))
+    }
+
+    fn base_parent(base: &std::path::Path) -> std::path::PathBuf {
+        split_variant(base).0.parent().map(|p| p.to_path_buf()).unwrap_or_default()
+    }
+
+    fn dep_name(base: &std::path::Path, p: &std::path::Path) -> String {
+        let bp = base_parent(base);
+        let pp = split_variant(p).0.parent().map(|x| x.to_path_buf()).unwrap_or_default();
+        let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        if pp == bp {
+            format!("F{}", name)
+        } else {
+            format!("A{}", p.to_string_lossy())
+        }
+    }
+
+    fn dep_path(base: &std::path::Path, name: &str) -> Option<std::path::PathBuf> {
+        let rest = name.get(1..)?;
+        match name.as_bytes()[0] {
+            b'F' => Some(base_parent(base).join(rest)),
+            b'A' => Some(std::path::PathBuf::from(rest)),
+            _ => None,
+        }
+    }
+
+    pub fn key(cfg: &Config, seed: i32, base: &std::path::Path, fu: &'static str, fl: i32) -> Option<run_cache::Key> {
+        if !enabled() || cfg.audit || cfg.echo == Echo::Live {
+            return None;
+        }
+        if COV_ON.load(std::sync::atomic::Ordering::Relaxed) || TICK_ON.load(std::sync::atomic::Ordering::Relaxed) {
+            return None;
+        }
+        let bcode = read_source(base)?;
+        let bh = run_cache::hash_bytes(bcode.as_bytes());
+        let src = run_cache::source_key();
+        let mut h = run_cache::H::new();
+        h.u64(src.0);
+        h.u64(src.1);
+        h.u64(seed as i64 as u64);
+        h.str(&run_cache::variant_name(base));
+        h.u64(bh.0);
+        h.u64(bh.1);
+        h.str(fu);
+        h.u64(fl as u64);
+        h.u64(cfg.unlocks.len() as u64);
+        for u in &cfg.unlocks {
+            h.str(u);
+        }
+        h.u64(cfg.items.len() as u64);
+        for x in &cfg.items {
+            h.u64(x.to_bits());
+        }
+        h.u64(cfg.world_size.map_or(u64::MAX, |x| x as u64));
+        h.u64(cfg.max_drones.map_or(u64::MAX, |x| x as u64));
+        h.u64(cfg.fps.to_bits());
+        h.u64(match cfg.echo {
+            Echo::Live => 0,
+            Echo::Buffered => 1,
+            Echo::Off => 2,
+        });
+        h.str(cfg.leaderboard.map_or("\u{0}", |l| l.name));
+        // Hash tweak WITHOUT `until`, so forks with different --until share the base snapshot.
+        let mut tw = cfg.tweak.clone();
+        tw.until = None;
+        h.str(&format!("{:?}", tw));
+        Some(h.done())
+    }
+
+    impl SimSnap {
+        pub fn num_unlocked(&self, u: &str) -> i32 {
+            if let Some(i) = fast_unlock_id(u) {
+                return self.unlock_fast[i];
+            }
+            self.unlocks.iter().find(|(k, _)| k == u).map_or(0, |(_, v)| *v)
+        }
+
+        pub fn capture(
+            sim: &Sim,
+            sh: &Shared,
+            base: &std::path::Path,
+            raw_deps: &[std::path::PathBuf],
+            goal_at: Option<f64>,
+            init_lb_nodes: usize,
+            script_name: &str,
+        ) -> SimSnap {
+            let deps = raw_deps
+                .iter()
+                .map(|p| (dep_name(base, p), run_cache::dep_hash(p)))
+                .collect();
+            let crn_enabled = !sim.crn_rngs.is_empty();
+            let crn_delta = if crn_enabled {
+                sim.crn_dirty.iter().map(|&idx| (idx, sim.crn_rngs[idx as usize].clone())).collect()
+            } else {
+                Vec::new()
+            };
+            let mut unlocks: Vec<(String, i32)> = sim.unlocks.iter().map(|(k, &v)| (k.clone(), v)).collect();
+            unlocks.sort_by(|a, b| a.0.cmp(&b.0));
+            let mut sh_warnings: Vec<(String, u64)> = sh.warnings.borrow().iter().map(|(k, &v)| (k.clone(), v)).collect();
+            sh_warnings.sort();
+            let sh_lb_nodes_delta = sh.lb_nodes.get().map_or(0, |n| n.saturating_sub(init_lb_nodes));
+            let mut sh_lb_modules: Vec<String> = sh.lb_modules.borrow().iter().filter(|m| m.as_str() != script_name).cloned().collect();
+            sh_lb_modules.sort();
+            SimSnap {
+                deps,
+                timers: sim.timers.clone(),
+                next_timer_id: sim.next_timer_id,
+                current_time: sim.current_time,
+                op_duration: sim.op_duration,
+                speed_factor: sim.speed_factor,
+                paused: sim.paused,
+                has_error: sim.has_error,
+                random_various: sim.random_various.clone(),
+                random_maze: sim.random_maze.clone(),
+                random_snake: sim.random_snake.clone(),
+                random_cactus: sim.random_cactus.clone(),
+                random_sunflower: sim.random_sunflower.clone(),
+                random_pumpkin: sim.random_pumpkin.clone(),
+                random_poly: sim.random_poly.clone(),
+                random_random: sim.random_random.clone(),
+                random_water: sim.random_water.clone(),
+                crn_enabled,
+                crn_delta,
+                drones: sim.drones.clone(),
+                main_drone_id: sim.main_drone_id,
+                drone_generation: sim.drone_generation,
+                items: sim.items.clone(),
+                unlocks,
+                unlock_fast: sim.unlock_fast,
+                used_power: sim.used_power,
+                num_speed_upgrades: sim.num_speed_upgrades,
+                next_uid: sim.next_uid,
+                max_drones_override: sim.max_drones_override,
+                ents: sim.ents.clone(),
+                free_ents: sim.free_ents.clone(),
+                cells: sim.cells.clone(),
+                wet_cells: sim.wet_cells,
+                wx: sim.wx,
+                wy: sim.wy,
+                size_limit: sim.size_limit,
+                world_size_override: sim.world_size_override,
+                had_incorrect_sunflower_harvest: sim.had_incorrect_sunflower_harvest,
+                last_unlock: sim.last_unlock.clone(),
+                grid_version: sim.grid_version,
+                pumpkins: sim.pumpkins.iter().map(|(&k, &v)| (k, v)).collect(),
+                groups: sim.groups.iter().map(|(&k, &v)| (k, v)).collect(),
+                collected: sim.collected.clone(),
+                stat_window: sim.stat_window.clone(),
+                stat_sum: sim.stat_sum.clone(),
+                stat_best: sim.stat_best.clone(),
+                yield_carry: sim.tweak.yield_carry.clone(),
+                fork_hit_t: sim.fork_hit_t,
+                goal_at,
+                sh_output: sh.output.borrow().clone(),
+                sh_warnings,
+                sh_lb_nodes_delta,
+                sh_lb_modules,
+            }
+        }
+
+        pub fn verify_and_note_deps(&self, base: &std::path::Path) -> bool {
+            let mut paths = Vec::with_capacity(self.deps.len());
+            for (name, want) in &self.deps {
+                let Some(p) = dep_path(base, name) else { return false };
+                if run_cache::dep_hash(&p) != *want {
+                    return false;
+                }
+                paths.push(p);
+            }
+            for p in &paths {
+                run_cache::note_dep(p);
+            }
+            true
+        }
+
+        pub fn restore(&self, sim: &mut Sim, sh: &Shared) -> Option<f64> {
+            sim.timers = self.timers.clone();
+            sim.next_timer_id = self.next_timer_id;
+            sim.current_time = self.current_time;
+            sim.op_duration = self.op_duration;
+            sim.speed_factor = self.speed_factor;
+            sim.paused = self.paused;
+            sim.has_error = self.has_error;
+            sh.current_time.set(self.current_time);
+            sh.op_duration_ns.set(self.op_duration);
+            sim.random_various = self.random_various.clone();
+            sim.random_maze = self.random_maze.clone();
+            sim.random_snake = self.random_snake.clone();
+            sim.random_cactus = self.random_cactus.clone();
+            sim.random_sunflower = self.random_sunflower.clone();
+            sim.random_pumpkin = self.random_pumpkin.clone();
+            sim.random_poly = self.random_poly.clone();
+            sim.random_random = self.random_random.clone();
+            sim.random_water = self.random_water.clone();
+            if self.crn_enabled {
+                for &(idx, ref rng) in &self.crn_delta {
+                    let i = idx as usize;
+                    sim.crn_rngs[i] = rng.clone();
+                    let w = i >> 6;
+                    let bit = 1u64 << (i & 63);
+                    if sim.crn_dirty_bits[w] & bit == 0 {
+                        sim.crn_dirty_bits[w] |= bit;
+                        sim.crn_dirty.push(idx);
+                    }
+                }
+            }
+            sim.drones = self.drones.clone();
+            sim.main_drone_id = self.main_drone_id;
+            sim.drone_generation = self.drone_generation;
+            sim.items = self.items.clone();
+            sim.unlocks.clear();
+            for (k, v) in &self.unlocks {
+                sim.unlocks.insert(k.clone(), *v);
+            }
+            sim.unlock_fast = self.unlock_fast;
+            sim.used_power = self.used_power;
+            sim.num_speed_upgrades = self.num_speed_upgrades;
+            sim.next_uid = self.next_uid;
+            sim.max_drones_override = self.max_drones_override;
+            sim.ents = self.ents.clone();
+            sim.free_ents = self.free_ents.clone();
+            sim.cells = self.cells.clone();
+            sim.wet_cells = self.wet_cells;
+            sim.dino_or_apple = sim.cells.iter().filter(|c| matches!(c.entity, Some(e) if matches!(sim.ent(e).class, EC::Dinosaur | EC::Apple))).count() as i32;
+            sim.wx = self.wx;
+            sim.wy = self.wy;
+            sim.size_limit = self.size_limit;
+            sim.world_size_override = self.world_size_override;
+            sim.had_incorrect_sunflower_harvest = self.had_incorrect_sunflower_harvest;
+            sim.last_unlock = self.last_unlock.clone();
+            sim.grid_version = self.grid_version;
+            sim.treasure_cells.borrow_mut().0 = u64::MAX;
+            sim.flood_orders.clear();
+            sim.flood_size = (0, 0);
+            sim.pumpkins.clear();
+            for &(k, v) in &self.pumpkins {
+                sim.pumpkins.insert(k, v);
+            }
+            sim.groups.clear();
+            for &(k, v) in &self.groups {
+                sim.groups.insert(k, v);
+            }
+            sim.collected = self.collected.clone();
+            sim.stat_window = self.stat_window.clone();
+            sim.stat_sum = self.stat_sum.clone();
+            sim.stat_best = self.stat_best.clone();
+            sim.tweak.yield_carry = self.yield_carry.clone();
+            sim.fork_hit_t = self.fork_hit_t;
+            *sh.output.borrow_mut() = self.sh_output.clone();
+            {
+                let mut wm = sh.warnings.borrow_mut();
+                wm.clear();
+                for (k, v) in &self.sh_warnings {
+                    wm.insert(k.clone(), *v);
+                }
+            }
+            if let Some(n) = sh.lb_nodes.get() {
+                sh.lb_nodes.set(Some((n + self.sh_lb_nodes_delta).min(LEADERBOARD_CODE_LIMIT + 1)));
+            }
+            {
+                let mut mods = sh.lb_modules.borrow_mut();
+                for m in &self.sh_lb_modules {
+                    mods.insert(m.clone());
+                }
+            }
+            self.goal_at
+        }
+    }
+
+    fn ec_to_u8(c: EC) -> u8 {
+        match c {
+            EC::Growable => 0, EC::Bush => 1, EC::Tree => 2, EC::Cactus => 3,
+            EC::Pumpkin => 4, EC::DeadPumpkin => 5, EC::Sunflower => 6,
+            EC::Hedge => 7, EC::Treasure => 8, EC::Dinosaur => 9, EC::Apple => 10,
+        }
+    }
+    fn u8_to_ec(x: u8) -> Option<EC> {
+        Some(match x {
+            0 => EC::Growable, 1 => EC::Bush, 2 => EC::Tree, 3 => EC::Cactus,
+            4 => EC::Pumpkin, 5 => EC::DeadPumpkin, 6 => EC::Sunflower,
+            7 => EC::Hedge, 8 => EC::Treasure, 9 => EC::Dinosaur, 10 => EC::Apple,
+            _ => return None,
+        })
+    }
+    fn w_rng(w: &mut run_cache::W, r: &SysRandom) {
+        for &v in &r.seed_array {
+            w.u32(v as u32);
+        }
+        w.u8(r.inext as u8);
+        w.u8(r.inextp as u8);
+    }
+    fn r_rng(r: &mut run_cache::Rd) -> Option<SysRandom> {
+        let mut sa = [0i32; 56];
+        for v in &mut sa {
+            *v = r.u32()? as i32;
+        }
+        let inext = r.u8()? as usize;
+        let inextp = r.u8()? as usize;
+        if inext >= 56 || inextp >= 56 { return None; }
+        Some(SysRandom { seed_array: sa, inext, inextp })
+    }
+    fn w_e(w: &mut run_cache::W, e: E) {
+        w.u32(e.0);
+        w.u32(e.1.get());
+    }
+    fn r_e(r: &mut run_cache::Rd) -> Option<E> {
+        let idx = r.u32()?;
+        let gen = std::num::NonZeroU32::new(r.u32()?)?;
+        Some(E(idx, gen))
+    }
+    fn w_opt_e(w: &mut run_cache::W, oe: Option<E>) {
+        match oe {
+            Some(e) => { w.u8(1); w_e(w, e); }
+            None => w.u8(0),
+        }
+    }
+    fn r_opt_e(r: &mut run_cache::Rd) -> Option<Option<E>> {
+        match r.u8()? {
+            0 => Some(None),
+            1 => Some(Some(r_e(r)?)),
+            _ => None,
+        }
+    }
+    fn ent_so_idx(so: &'static EntSO) -> u8 {
+        ENTITIES.iter().position(|s| std::ptr::eq(s, so) || s.name == so.name).unwrap_or(0) as u8
+    }
+    fn ent_name_idx(name: &str) -> u8 {
+        if name.is_empty() { return 255; }
+        ENTITIES.iter().position(|s| s.name == name).map_or(255, |i| i as u8)
+    }
+    fn ground_idx(name: &str) -> u8 {
+        GROUND_NAMES.iter().position(|&g| g == name).unwrap_or(10) as u8
+    }
+    fn hat_idx(name: &str) -> u8 {
+        HAT_NAMES.iter().position(|&h| h == name).unwrap_or(28) as u8
+    }
+
+    fn serialize(k: run_cache::Key, s: &SimSnap) -> Vec<u8> {
+        let mut w = run_cache::W(MAGIC.to_vec());
+        w.u64(k.0);
+        w.u64(k.1);
+        w.u64(s.deps.len() as u64);
+        for (name, h) in &s.deps {
+            w.str(name);
+            w.u64(h.0);
+            w.u64(h.1);
+        }
+        w.u64(s.timers.nodes.len() as u64);
+        for &(t, prio) in &s.timers.nodes {
+            w.u64(prio as u64);
+            match t.func {
+                TimerFn::Grow(e, tid) => { w.u8(0); w_e(&mut w, e); w.u32(tid); }
+                TimerFn::WaterDecay => w.u8(1),
+                TimerFn::ReceiveWater => w.u8(2),
+                TimerFn::ReceiveFertilizer => w.u8(3),
+                TimerFn::UsePower => w.u8(4),
+                TimerFn::CompleteRepositioning(e) => { w.u8(5); w_e(&mut w, e); }
+            }
+        }
+        w.u32(s.next_timer_id);
+        w.u64(s.current_time as u64);
+        w.u64(s.op_duration as u64);
+        w.f64(s.speed_factor);
+        w.u8(s.paused as u8);
+        w.u8(s.has_error as u8);
+        w_rng(&mut w, &s.random_various);
+        w_rng(&mut w, &s.random_maze);
+        w_rng(&mut w, &s.random_snake);
+        w_rng(&mut w, &s.random_cactus);
+        w_rng(&mut w, &s.random_sunflower);
+        w_rng(&mut w, &s.random_pumpkin);
+        w_rng(&mut w, &s.random_poly);
+        w_rng(&mut w, &s.random_random);
+        w_rng(&mut w, &s.random_water);
+        w.u8(s.crn_enabled as u8);
+        w.u64(s.crn_delta.len() as u64);
+        for (idx, rng) in &s.crn_delta {
+            w.u16(*idx);
+            w_rng(&mut w, rng);
+        }
+        w.u64(s.drones.len() as u64);
+        for d in &s.drones {
+            match d {
+                None => w.u8(0),
+                Some(d) => {
+                    w.u8(1);
+                    w.u32(d.x as u32);
+                    w.u32(d.y as u32);
+                    w.u32(d.drone_id as u32);
+                    w.u64(d.uid);
+                    w.u32(d.flight_height as u32);
+                    w.u8(hat_idx(d.hat.name));
+                    w.u8(d.hat.default_hat as u8);
+                    match &d.hat.dino {
+                        None => w.u8(0),
+                        Some(dn) => {
+                            w.u8(1);
+                            w.u64(dn.tail.len() as u64);
+                            for &e in &dn.tail { w_e(&mut w, e); }
+                            w_opt_e(&mut w, dn.target);
+                            w.u64(dn.free_cells.len() as u64);
+                            for &(fx, fy) in &dn.free_cells { w.u32(fx as u32); w.u32(fy as u32); }
+                            match dn.snake_surface {
+                                None => w.u8(0),
+                                Some((sx, sy)) => { w.u8(1); w.u32(sx as u32); w.u32(sy as u32); }
+                            }
+                            w.u32(dn.ops as u32);
+                            w.u64(dn.equip_time as u64);
+                        }
+                    }
+                    w.u8(d.ac_mut as u8);
+                }
+            }
+        }
+        w.u64(s.main_drone_id as u64);
+        w.u32(s.drone_generation as u32);
+        w.items(&s.items);
+        w.u64(s.unlocks.len() as u64);
+        for (k, v) in &s.unlocks {
+            w.str(k);
+            w.u32(*v as u32);
+        }
+        for &v in &s.unlock_fast { w.u32(v as u32); }
+        w.f64(s.used_power);
+        w.u32(s.num_speed_upgrades as u32);
+        w.u64(s.next_uid);
+        match s.max_drones_override {
+            None => w.u8(0),
+            Some(v) => { w.u8(1); w.u32(v as u32); }
+        }
+        let mut is_free = vec![false; s.ents.len()];
+        for &fi in &s.free_ents {
+            if (fi as usize) < is_free.len() { is_free[fi as usize] = true; }
+        }
+        w.u64(s.ents.len() as u64);
+        for (ei, e) in s.ents.iter().enumerate() {
+            if is_free[ei] {
+                w.u8(0);
+                w.u32(e.gen);
+            } else {
+                w.u8(1);
+                w.u32(e.gen);
+                w.u8(ent_so_idx(e.so));
+                w.u8(ec_to_u8(e.class));
+                w.u32(e.x as u32);
+                w.u32(e.y as u32);
+                w.u8(e.orientation);
+                w.u8(e.is_grown as u8);
+                w.u64(e.grow_time as u64);
+                w.f64(e.prev_grow_time_factor);
+                w.u64(e.grow_start as u64);
+                w.f64(e.grown_percent);
+                w.f32(e.random_factor);
+                w.u8(ent_name_idx(e.companion_type));
+                w.u32(e.companion_pos.0 as u32);
+                w.u32(e.companion_pos.1 as u32);
+                w.u8(e.weird as u8);
+                w.u32(e.grow_timer_id);
+                w.u32(e.number as u32);
+                w.u8(e.is_popped as u8);
+                w.u64(e.plant_time as u64);
+                w.u64(e.grown_time as u64);
+                w.u8(e.get_boost as u8);
+                w.f64(e.mysterious_number);
+                let wmask = (e.walls[0] as u8) | ((e.walls[1] as u8) << 1) | ((e.walls[2] as u8) << 2) | ((e.walls[3] as u8) << 3);
+                w.u8(wmask);
+                w.u32(e.maze_size as u32);
+                w.u32(e.low_left_corner.0 as u32);
+                w.u32(e.low_left_corner.1 as u32);
+                w.u8(e.removed as u8);
+                w.u32(e.treasure_factor as u32);
+                w.u32(e.next_pos.0 as u32);
+                w.u32(e.next_pos.1 as u32);
+                w.u64(e.start_time as u64);
+                w.u8(e.repositioning as u8);
+                w.u8(e.is_in_snake as u8);
+                w.u8(e.can_move_to as u8);
+                w.u64(e.drone_uid);
+                w.u32(e.apple_next_pos.0 as u32);
+                w.u32(e.apple_next_pos.1 as u32);
+                w.u8(e.has_next_pos as u8);
+            }
+        }
+        w.u64(s.free_ents.len() as u64);
+        for &fi in &s.free_ents { w.u32(fi); }
+        w.u64(s.cells.len() as u64);
+        for c in &s.cells {
+            w_opt_e(&mut w, c.entity);
+            w.f64(c.water_volume);
+            w.u32(c.cactus_number as u32);
+            w.u8(ground_idx(c.ground));
+        }
+        w.u64(s.wet_cells as u64);
+        w.u32(s.wx as u32);
+        w.u32(s.wy as u32);
+        w.u32(s.size_limit as u32);
+        w.u32(s.world_size_override.0 as u32);
+        w.u32(s.world_size_override.1 as u32);
+        w.u8(s.had_incorrect_sunflower_harvest as u8);
+        w.str(&s.last_unlock);
+        w.u64(s.grid_version);
+        w.u64(s.pumpkins.len() as u64);
+        for &((px, py), e) in &s.pumpkins {
+            w.u32(px as u32);
+            w.u32(py as u32);
+            w_e(&mut w, e);
+        }
+        w.u64(s.groups.len() as u64);
+        for &(id, r) in &s.groups {
+            w.u64(id);
+            w.u32(r.x as u32);
+            w.u32(r.y as u32);
+            w.u32(r.w as u32);
+            w.u32(r.h as u32);
+        }
+        w.u64(s.collected.len() as u64);
+        for (t, it) in &s.collected {
+            w.u64(*t as u64);
+            w.items(it);
+        }
+        w.u64(s.stat_window.len() as u64);
+        for &(it, num, t) in &s.stat_window {
+            w.u32(it as u32);
+            w.f64(num);
+            w.u64(t as u64);
+        }
+        w.items(&s.stat_sum);
+        w.items(&s.stat_best);
+        w.items(&s.yield_carry);
+        w.f64(s.fork_hit_t);
+        match s.goal_at {
+            None => w.u8(0),
+            Some(t) => { w.u8(1); w.f64(t); }
+        }
+        w.u64(s.sh_output.len() as u64);
+        for line in &s.sh_output { w.str(line); }
+        w.u64(s.sh_warnings.len() as u64);
+        for (ws, cnt) in &s.sh_warnings { w.str(ws); w.u64(*cnt); }
+        w.u64(s.sh_lb_nodes_delta as u64);
+        w.u64(s.sh_lb_modules.len() as u64);
+        for m in &s.sh_lb_modules { w.str(m); }
+        w.0.extend_from_slice(b"END");
+        w.0
+    }
+
+    fn deserialize(k: run_cache::Key, data: &[u8]) -> Option<SimSnap> {
+        let rest = data.strip_prefix(MAGIC)?.strip_suffix(b"END")?;
+        let mut r = run_cache::Rd(rest);
+        if (r.u64()?, r.u64()?) != (k.0, k.1) { return None; }
+        let nd = r.len()?;
+        let mut deps = Vec::with_capacity(nd);
+        for _ in 0..nd {
+            let name = r.str()?;
+            let dk = run_cache::Key(r.u64()?, r.u64()?);
+            deps.push((name, dk));
+        }
+        let nt = r.len()?;
+        let mut tnodes = Vec::with_capacity(nt);
+        for _ in 0..nt {
+            let prio = r.u64()? as i64;
+            let func = match r.u8()? {
+                0 => TimerFn::Grow(r_e(&mut r)?, r.u32()?),
+                1 => TimerFn::WaterDecay,
+                2 => TimerFn::ReceiveWater,
+                3 => TimerFn::ReceiveFertilizer,
+                4 => TimerFn::UsePower,
+                5 => TimerFn::CompleteRepositioning(r_e(&mut r)?),
+                _ => return None,
+            };
+            tnodes.push((Timer { func }, prio));
+        }
+        let next_timer_id = r.u32()?;
+        let current_time = r.u64()? as i64;
+        let op_duration = r.u64()? as i64;
+        let speed_factor = r.f64()?;
+        let paused = r.u8()? != 0;
+        let has_error = r.u8()? != 0;
+        let random_various = r_rng(&mut r)?;
+        let random_maze = r_rng(&mut r)?;
+        let random_snake = r_rng(&mut r)?;
+        let random_cactus = r_rng(&mut r)?;
+        let random_sunflower = r_rng(&mut r)?;
+        let random_pumpkin = r_rng(&mut r)?;
+        let random_poly = r_rng(&mut r)?;
+        let random_random = r_rng(&mut r)?;
+        let random_water = r_rng(&mut r)?;
+        let crn_enabled = r.u8()? != 0;
+        let ncd = r.len()?;
+        let mut crn_delta = Vec::with_capacity(ncd);
+        for _ in 0..ncd {
+            crn_delta.push((r.u16()?, r_rng(&mut r)?));
+        }
+        let ndr = r.len()?;
+        let mut drones = Vec::with_capacity(ndr);
+        for _ in 0..ndr {
+            match r.u8()? {
+                0 => drones.push(None),
+                1 => {
+                    let x = r.u32()? as i32;
+                    let y = r.u32()? as i32;
+                    let drone_id = r.u32()? as i32;
+                    let uid = r.u64()?;
+                    let flight_height = r.u32()? as i32;
+                    let hname = *HAT_NAMES.get(r.u8()? as usize)?;
+                    let default_hat = r.u8()? != 0;
+                    let dino = match r.u8()? {
+                        0 => None,
+                        1 => {
+                            let tl = r.len()?;
+                            let mut tail = VecDeque::with_capacity(tl);
+                            for _ in 0..tl { tail.push_back(r_e(&mut r)?); }
+                            let target = r_opt_e(&mut r)?;
+                            let fl = r.len()?;
+                            let mut free_cells = Vec::with_capacity(fl);
+                            for _ in 0..fl { free_cells.push((r.u32()? as i32, r.u32()? as i32)); }
+                            let snake_surface = match r.u8()? {
+                                0 => None,
+                                1 => Some((r.u32()? as i32, r.u32()? as i32)),
+                                _ => return None,
+                            };
+                            let ops = r.u32()? as i32;
+                            let equip_time = r.u64()? as i64;
+                            Some(Box::new(DinosaurHat { tail, target, free_cells, snake_surface, ops, equip_time }))
+                        }
+                        _ => return None,
+                    };
+                    let ac_mut = r.u8()? != 0;
+                    drones.push(Some(Drone { x, y, drone_id, uid, flight_height, hat: Hat { name: hname, default_hat, dino }, ac_mut }));
+                }
+                _ => return None,
+            }
+        }
+        let main_drone_id = r.u64()? as usize;
+        let drone_generation = r.u32()? as i32;
+        let items = r.items()?;
+        let nu = r.len()?;
+        let mut unlocks = Vec::with_capacity(nu);
+        for _ in 0..nu { unlocks.push((r.str()?, r.u32()? as i32)); }
+        let mut unlock_fast = [0i32; 32];
+        for v in &mut unlock_fast { *v = r.u32()? as i32; }
+        let used_power = r.f64()?;
+        let num_speed_upgrades = r.u32()? as i32;
+        let next_uid = r.u64()?;
+        let max_drones_override = match r.u8()? {
+            0 => None,
+            1 => Some(r.u32()? as i32),
+            _ => return None,
+        };
+        let ne = r.len()?;
+        let mut ents = Vec::with_capacity(ne);
+        for _ in 0..ne {
+            match r.u8()? {
+                0 => {
+                    let gen = r.u32()?;
+                    ents.push(Ent {
+                        gen, so: &ENTITIES[0], class: EC::Growable, x: 0, y: 0, orientation: 2,
+                        is_grown: false, grow_time: 0, prev_grow_time_factor: 1.0, grow_start: 0,
+                        grown_percent: 0.0, random_factor: 0.0, companion_type: "", companion_pos: (0, 0),
+                        comp_queried: false, planted_by: usize::MAX, comp_ever_matched: false,
+                        comp_visited_by_owner: false, weird: false, grow_timer_id: 0, number: 0,
+                        is_popped: false, plant_time: 0, grown_time: 0, get_boost: false,
+                        mysterious_number: 0.0, walls: [false; 4], maze_size: 0, low_left_corner: (0, 0),
+                        removed: true, treasure_factor: 1, next_pos: (0, 0), start_time: 0,
+                        repositioning: false, is_in_snake: false, can_move_to: false, drone_uid: 0,
+                        apple_next_pos: (0, 0), has_next_pos: false, aw_t: 0, aw_w: 0.0, aw_p: 0,
+                        aw_w0: -1.0, aw_w1: 0.0,
+                    });
+                }
+                1 => {
+                    let gen = r.u32()?;
+                    let so = ENTITIES.get(r.u8()? as usize)?;
+                    let class = u8_to_ec(r.u8()?)?;
+                    let x = r.u32()? as i32;
+                    let y = r.u32()? as i32;
+                    let orientation = r.u8()?;
+                    let is_grown = r.u8()? != 0;
+                    let grow_time = r.u64()? as i64;
+                    let prev_grow_time_factor = r.f64()?;
+                    let grow_start = r.u64()? as i64;
+                    let grown_percent = r.f64()?;
+                    let random_factor = r.f32()?;
+                    let cti = r.u8()?;
+                    let companion_type = if cti == 255 { "" } else { ENTITIES.get(cti as usize)?.name };
+                    let companion_pos = (r.u32()? as i32, r.u32()? as i32);
+                    let weird = r.u8()? != 0;
+                    let grow_timer_id = r.u32()?;
+                    let number = r.u32()? as i32;
+                    let is_popped = r.u8()? != 0;
+                    let plant_time = r.u64()? as i64;
+                    let grown_time = r.u64()? as i64;
+                    let get_boost = r.u8()? != 0;
+                    let mysterious_number = r.f64()?;
+                    let wm = r.u8()?;
+                    let walls = [(wm & 1) != 0, (wm & 2) != 0, (wm & 4) != 0, (wm & 8) != 0];
+                    let maze_size = r.u32()? as i32;
+                    let low_left_corner = (r.u32()? as i32, r.u32()? as i32);
+                    let removed = r.u8()? != 0;
+                    let treasure_factor = r.u32()? as i32;
+                    let next_pos = (r.u32()? as i32, r.u32()? as i32);
+                    let start_time = r.u64()? as i64;
+                    let repositioning = r.u8()? != 0;
+                    let is_in_snake = r.u8()? != 0;
+                    let can_move_to = r.u8()? != 0;
+                    let drone_uid = r.u64()?;
+                    let apple_next_pos = (r.u32()? as i32, r.u32()? as i32);
+                    let has_next_pos = r.u8()? != 0;
+                    ents.push(Ent {
+                        gen, so, class, x, y, orientation, is_grown, grow_time, prev_grow_time_factor,
+                        grow_start, grown_percent, random_factor, companion_type, companion_pos,
+                        comp_queried: false, planted_by: usize::MAX, comp_ever_matched: false,
+                        comp_visited_by_owner: false, weird, grow_timer_id, number, is_popped,
+                        plant_time, grown_time, get_boost, mysterious_number, walls, maze_size,
+                        low_left_corner, removed, treasure_factor, next_pos, start_time, repositioning,
+                        is_in_snake, can_move_to, drone_uid, apple_next_pos, has_next_pos, aw_t: 0,
+                        aw_w: 0.0, aw_p: 0, aw_w0: -1.0, aw_w1: 0.0,
+                    });
+                }
+                _ => return None,
+            }
+        }
+        let nfe = r.len()?;
+        let mut free_ents = VecDeque::with_capacity(nfe);
+        for _ in 0..nfe { free_ents.push_back(r.u32()?); }
+        let nc = r.len()?;
+        let mut cells = Vec::with_capacity(nc);
+        for _ in 0..nc {
+            let entity = r_opt_e(&mut r)?;
+            let water_volume = r.f64()?;
+            let cactus_number = r.u32()? as i32;
+            let ground = *GROUND_NAMES.get(r.u8()? as usize)?;
+            cells.push(GridCell { entity, water_volume, cactus_number, ground });
+        }
+        let wet_cells = r.u64()? as usize;
+        let wx = r.u32()? as i32;
+        let wy = r.u32()? as i32;
+        let size_limit = r.u32()? as i32;
+        let world_size_override = (r.u32()? as i32, r.u32()? as i32);
+        let had_incorrect_sunflower_harvest = r.u8()? != 0;
+        let last_unlock = r.str()?;
+        let grid_version = r.u64()?;
+        let npk = r.len()?;
+        let mut pumpkins = Vec::with_capacity(npk);
+        for _ in 0..npk { pumpkins.push(((r.u32()? as i32, r.u32()? as i32), r_e(&mut r)?)); }
+        let ngr = r.len()?;
+        let mut groups = Vec::with_capacity(ngr);
+        for _ in 0..ngr {
+            groups.push((r.u64()?, RectInt { x: r.u32()? as i32, y: r.u32()? as i32, w: r.u32()? as i32, h: r.u32()? as i32 }));
+        }
+        let ncol = r.len()?;
+        let mut collected = Vec::with_capacity(ncol);
+        for _ in 0..ncol { collected.push((r.u64()? as i64, r.items()?)); }
+        let nsw = r.len()?;
+        let mut stat_window = VecDeque::with_capacity(nsw);
+        for _ in 0..nsw { stat_window.push_back((r.u32()? as usize, r.f64()?, r.u64()? as i64)); }
+        let stat_sum = r.items()?;
+        let stat_best = r.items()?;
+        let yield_carry = r.items()?;
+        let fork_hit_t = r.f64()?;
+        let goal_at = match r.u8()? {
+            0 => None,
+            1 => Some(r.f64()?),
+            _ => return None,
+        };
+        let no = r.len()?;
+        let mut sh_output = Vec::with_capacity(no);
+        for _ in 0..no { sh_output.push(r.str()?); }
+        let nw = r.len()?;
+        let mut sh_warnings = Vec::with_capacity(nw);
+        for _ in 0..nw { sh_warnings.push((r.str()?, r.u64()?)); }
+        let sh_lb_nodes_delta = r.u64()? as usize;
+        let nm = r.len()?;
+        let mut sh_lb_modules = Vec::with_capacity(nm);
+        for _ in 0..nm { sh_lb_modules.push(r.str()?); }
+        if !r.0.is_empty() { return None; }
+        Some(SimSnap {
+            deps, timers: PriorityQueue { nodes: tnodes }, next_timer_id, current_time, op_duration,
+            speed_factor, paused, has_error, random_various, random_maze, random_snake, random_cactus,
+            random_sunflower, random_pumpkin, random_poly, random_random, random_water, crn_enabled,
+            crn_delta, drones, main_drone_id, drone_generation, items, unlocks, unlock_fast,
+            used_power, num_speed_upgrades, next_uid, max_drones_override, ents, free_ents, cells,
+            wet_cells, wx, wy, size_limit, world_size_override, had_incorrect_sunflower_harvest,
+            last_unlock, grid_version, pumpkins, groups, collected, stat_window, stat_sum, stat_best,
+            yield_carry, fork_hit_t, goal_at, sh_output, sh_warnings, sh_lb_nodes_delta, sh_lb_modules,
+        })
+    }
+
+    fn disk_path(k: run_cache::Key) -> Option<std::path::PathBuf> {
+        let root = run_cache::cache_root()?;
+        Some(root.join("s").join(format!("{:02x}", (k.0 & 0xff) as u8)).join(format!("{:016x}{:016x}", k.0, k.1)))
+    }
+
+    pub fn load(k: run_cache::Key, base: &std::path::Path) -> Option<Arc<SimSnap>> {
+        if let Some(snap) = mem().lock().unwrap().0.get(&k).cloned() {
+            if snap.verify_and_note_deps(base) {
+                return Some(snap);
+            }
+        }
+        if let Some(path) = disk_path(k) {
+            if let Ok(data) = std::fs::read(&path) {
+                if let Some(snap) = deserialize(k, &data) {
+                    if snap.verify_and_note_deps(base) {
+                        let arc = Arc::new(snap);
+                        insert_mem(k, arc.clone());
+                        if let Ok(f) = std::fs::File::options().append(true).open(&path) {
+                            let _ = f.set_modified(std::time::SystemTime::now());
+                        }
+                        return Some(arc);
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    fn insert_mem(k: run_cache::Key, snap: Arc<SimSnap>) {
+        let mut g = mem().lock().unwrap();
+        if g.0.contains_key(&k) {
+            g.0.insert(k, snap);
+            return;
+        }
+        while g.1.len() >= MEM_CAP {
+            if let Some(old) = g.1.pop_front() {
+                g.0.remove(&old);
+            }
+        }
+        g.0.insert(k, snap);
+        g.1.push_back(k);
+    }
+
+    pub fn store(k: run_cache::Key, snap: SimSnap) {
+        let arc = Arc::new(snap);
+        insert_mem(k, arc.clone());
+        if let Some(path) = disk_path(k) {
+            if let Some(par) = path.parent() {
+                let _ = std::fs::create_dir_all(par);
+            }
+            let data = serialize(k, &arc);
+            let tmp = path.with_extension(format!("tmp{}_{:?}", std::process::id(), std::thread::current().id()).replace(|c: char| !c.is_ascii_alphanumeric(), "_"));
+            if std::fs::write(&tmp, &data).is_ok() && std::fs::rename(&tmp, &path).is_err() {
+                let _ = std::fs::remove_file(&tmp);
+            }
+            if k.0 % 4096 == 0 {
+                if let Some(par) = path.parent() {
+                    if let Ok(rd) = std::fs::read_dir(par) {
+                        let old = std::time::SystemTime::now() - std::time::Duration::from_secs(3 * 86400);
+                        for e in rd.flatten() {
+                            if e.metadata().ok().and_then(|m| m.modified().ok()).map_or(false, |t| t < old) {
+                                let _ = std::fs::remove_file(e.path());
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    pub struct ForkDepsGuard;
+    impl Drop for ForkDepsGuard {
+        fn drop(&mut self) {
+            run_cache::FORK_DEPS.with(|d| *d.borrow_mut() = None);
+        }
+    }
+}
+
+// =============================================================================================
+// Fast Execution Engine (NaN-boxed Val64 + Register IR + Inline Leading-Drone Scheduler + JIT)
+// =============================================================================================
+mod fast_exec {
+    use super::*;
+    use std::alloc::{alloc, dealloc, realloc, Layout};
+    use std::ptr;
+
+    pub fn can_use(cfg: &Config, sim: &Sim) -> bool {
+        static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        let enabled = *ON.get_or_init(|| {
+            std::env::var("TFWR_FAST").map_or(true, |v| v != "0" && !v.is_empty())
+        });
+        enabled
+            && !cfg.profile
+            && !cfg.audit
+            && sim.cact_prof.is_none()
+            && sim.replay.is_none()
+            && sim.prof.is_none()
+            && !run_cache::diag_env_active()
+            && !cov_on()
+            && !tick_on()
+            && !crit_tick_on()
+            && !cfn_on()
+            && !cln_on()
+            && !ac_on()
+            && !act_waste_on()
+            && !tr_on()
+            && !rf_on()
+            && !lap_on()
+            && !route_trace_on()
+            && !gold_diag_on()
+            && evt_trace().is_none()
+            && orc_mode() == 0
+    }
+
+    // ---- NaN-boxed 8-byte Val64 representation ----------------------------------------------
+    // Any u64 < QNAN_BASE is a raw IEEE-754 f64 (canonicalized so negative NaN never enters tags).
+    // 0xfff8_.... = immediate non-heap values (no refcount!).
+    // >= HEAP_BASE (0xfff9_....) = 48-bit pointer to #[repr(C)] heap object with rc: u32 at +0.
+    pub const QNAN_BASE: u64 = 0xfff8_0000_0000_0000;
+    pub const HEAP_BASE: u64 = 0xfff9_0000_0000_0000;
+    pub const TAG_MASK: u64 = 0xffff_0000_0000_0000;
+    pub const PTR_MASK: u64 = 0x0000_ffff_ffff_ffff;
+
+    pub const TAG_LIST: u64 = 0xfff9_0000_0000_0000;
+    pub const TAG_TUPLE: u64 = 0xfffa_0000_0000_0000;
+    pub const TAG_DICT: u64 = 0xfffb_0000_0000_0000;
+    pub const TAG_SET: u64 = 0xfffc_0000_0000_0000;
+    pub const TAG_STR: u64 = 0xfffd_0000_0000_0000;
+    pub const TAG_RANGE: u64 = 0xfffe_0000_0000_0000;
+    pub const TAG_OTHER: u64 = 0xffff_0000_0000_0000;
+
+    pub const VAL_NONE: u64 = 0xfff8_0000_0000_0000;
+    pub const VAL_UNASSIGNED: u64 = 0xfff8_0001_0000_0000;
+    pub const VAL_FALSE: u64 = 0xfff8_0002_0000_0000;
+    pub const VAL_TRUE: u64 = 0xfff8_0002_0000_0001;
+    pub const IMM_TAG_MASK: u64 = 0xffff_ffff_0000_0000;
+    pub const IMM_DIR: u64 = 0xfff8_0003_0000_0000;
+    pub const IMM_BAG: u64 = 0xfff8_0004_0000_0000;
+    pub const IMM_CONST: u64 = 0xfff8_0005_0000_0000;
+    pub const IMM_BUILTIN: u64 = 0xfff8_0006_0000_0000;
+    pub const IMM_FUNC: u64 = 0xfff8_0007_0000_0000;
+
+    #[inline(always)]
+    pub fn val_num(f: f64) -> u64 {
+        let b = f.to_bits();
+        if b >= QNAN_BASE { 0x7ff8_0000_0000_0000 } else { b }
+    }
+    #[inline(always)]
+    pub fn val_bool(b: bool) -> u64 {
+        VAL_FALSE | (b as u64)
+    }
+    #[inline(always)]
+    pub fn val_dir(d: u8) -> u64 {
+        IMM_DIR | (d as u64)
+    }
+    #[inline(always)]
+    pub fn val_bag(ns: u8) -> u64 {
+        IMM_BAG | (ns as u64)
+    }
+    #[inline(always)]
+    pub fn val_const_id(ns: u8, id: u16) -> u64 {
+        IMM_CONST | ((ns as u64) << 16) | (id as u64)
+    }
+    #[inline(always)]
+    pub fn val_builtin(bidx: u8, is_free: bool) -> u64 {
+        IMM_BUILTIN | (bidx as u64) | ((is_free as u64) << 8)
+    }
+    #[inline(always)]
+    pub fn val_func(fid: u32) -> u64 {
+        IMM_FUNC | (fid as u64)
+    }
+    #[inline(always)]
+    pub fn is_f64(v: u64) -> bool {
+        v < QNAN_BASE
+    }
+    #[inline(always)]
+    pub fn as_num(v: u64) -> Option<f64> {
+        if v < QNAN_BASE {
+            Some(f64::from_bits(v))
+        } else if (v & !1) == VAL_FALSE {
+            Some((v & 1) as f64)
+        } else {
+            None
+        }
+    }
+    #[inline(always)]
+    pub fn val_inc(v: u64) {
+        if v >= HEAP_BASE {
+            unsafe {
+                let p = (v & PTR_MASK) as *mut u32;
+                *p = (*p).wrapping_add(1);
+            }
+        }
+    }
+    #[inline(always)]
+    pub fn val_dec(v: u64) {
+        if v >= HEAP_BASE {
+            unsafe {
+                let p = (v & PTR_MASK) as *mut u32;
+                let r = (*p).wrapping_sub(1);
+                *p = r;
+                if r == 0 {
+                    val_drop_cold(v);
+                }
+            }
+        }
+    }
+    #[inline(always)]
+    pub fn val_set(slot: &mut u64, new_v: u64) {
+        let old = *slot;
+        *slot = new_v;
+        val_dec(old);
+    }
+
+    pub fn const_id(ns: u8, name: &str) -> Option<u16> {
+        let idx = match ns {
+            NS_ENTITIES => ENTITIES.iter().position(|e| e.name == name),
+            NS_ITEMS => ITEM_NAMES.iter().position(|&n| n == name),
+            NS_GROUNDS => GROUND_NAMES.iter().position(|&n| n == name),
+            NS_UNLOCKS => UNLOCKS.iter().position(|u| u.name == name),
+            NS_HATS => HAT_NAMES.iter().position(|&n| n == name),
+            NS_LEADERBOARDS => LEADERBOARD_NAMES.iter().position(|&n| n == name),
+            _ => None,
+        };
+        idx.map(|i| i as u16)
+    }
+    #[inline(always)]
+    pub fn const_name(ns: u8, id: u16) -> &'static str {
+        let i = id as usize;
+        match ns {
+            NS_ENTITIES => ENTITIES[i].name,
+            NS_ITEMS => ITEM_NAMES[i],
+            NS_GROUNDS => GROUND_NAMES[i],
+            NS_UNLOCKS => UNLOCKS[i].name,
+            NS_HATS => HAT_NAMES[i],
+            _ => LEADERBOARD_NAMES[i],
+        }
+    }
+    pub fn val_const(ns: u8, name: &str) -> u64 {
+        val_const_id(ns, const_id(ns, name).expect("unknown const"))
+    }
+    pub fn bag_eval64(ns: u8, member: &str) -> R<u64> {
+        let v = bag_evaluate(ns, member)?;
+        match v {
+            V::Const(n, nm) => Ok(val_const(n, nm)),
+            _ => unreachable!(),
+        }
+    }
+
+    // ---- Persistent CoW Context -------------------------------------------------------------
+    #[derive(Clone)]
+    pub struct FCowCtx {
+        pub uid: u32,
+        pub fork_gen: u32,
+        pub ancestors: Rc<Vec<(u32, u32)>>,
+    }
+    impl FCowCtx {
+        pub fn detached() -> FCowCtx {
+            FCowCtx { uid: 0, fork_gen: 0, ancestors: Rc::new(Vec::new()) }
+        }
+        #[inline(always)]
+        pub fn owner_gen(&self) -> u64 {
+            (self.uid as u64) | ((self.fork_gen as u64) << 32)
+        }
+    }
+    pub struct FCowHist<T> {
+        pub snaps: Vec<(u32, u32, T)>,
+        pub views: Vec<(u32, u32, T)>,
+    }
+    impl<T> FCowHist<T> {
+        fn new() -> Self {
+            FCowHist { snaps: Vec::new(), views: Vec::new() }
+        }
+        fn resolve<'a>(&'a self, ctx: &FCowCtx, owner: u32, owner_data: &'a T) -> &'a T {
+            let uid = ctx.uid;
+            if uid == owner {
+                return owner_data;
+            }
+            for v in &self.views {
+                if v.0 == uid {
+                    return &v.2;
+                }
+            }
+            for &(au, ag) in ctx.ancestors.iter() {
+                for s in &self.snaps {
+                    if s.0 == au && s.1 >= ag {
+                        return &s.2;
+                    }
+                }
+                if au == owner {
+                    return owner_data;
+                }
+                for v in &self.views {
+                    if v.0 == au {
+                        return &v.2;
+                    }
+                }
+            }
+            owner_data
+        }
+    }
+
+    // ---- #[repr(C)] FVec (fixed layout for JIT!) --------------------------------------------
+    #[repr(C)]
+    pub struct FVec {
+        pub ptr: *mut u64,
+        pub len: usize,
+        pub cap: usize,
+    }
+    impl FVec {
+        pub fn new() -> FVec {
+            FVec { ptr: ptr::null_mut(), len: 0, cap: 0 }
+        }
+        pub fn with_capacity(cap: usize) -> FVec {
+            if cap == 0 {
+                return FVec::new();
+            }
+            let layout = Layout::array::<u64>(cap).unwrap();
+            let ptr = unsafe { alloc(layout) as *mut u64 };
+            FVec { ptr, len: 0, cap }
+        }
+        pub fn from_slice_inc(s: &[u64]) -> FVec {
+            let mut v = FVec::with_capacity(s.len());
+            for (i, &x) in s.iter().enumerate() {
+                val_inc(x);
+                unsafe { *v.ptr.add(i) = x; }
+            }
+            v.len = s.len();
+            v
+        }
+        pub fn from_vec_owned(src: Vec<u64>) -> FVec {
+            let mut v = FVec::with_capacity(src.len());
+            if !src.is_empty() {
+                unsafe { ptr::copy_nonoverlapping(src.as_ptr(), v.ptr, src.len()); }
+                v.len = src.len();
+            }
+            v
+        }
+        #[inline(always)]
+        pub fn as_slice(&self) -> &[u64] {
+            if self.len == 0 { &[] } else { unsafe { std::slice::from_raw_parts(self.ptr, self.len) } }
+        }
+        #[inline(always)]
+        pub fn as_mut_slice(&mut self) -> &mut [u64] {
+            if self.len == 0 { &mut [] } else { unsafe { std::slice::from_raw_parts_mut(self.ptr, self.len) } }
+        }
+        #[cold]
+        #[inline(never)]
+        fn grow(&mut self, min_cap: usize) {
+            let new_cap = (self.cap * 2).max(4).max(min_cap);
+            let new_ptr = if self.cap == 0 {
+                unsafe { alloc(Layout::array::<u64>(new_cap).unwrap()) as *mut u64 }
+            } else {
+                unsafe {
+                    realloc(
+                        self.ptr as *mut u8,
+                        Layout::array::<u64>(self.cap).unwrap(),
+                        new_cap * 8,
+                    ) as *mut u64
+                }
+            };
+            self.ptr = new_ptr;
+            self.cap = new_cap;
+        }
+        #[inline(always)]
+        pub fn push(&mut self, v: u64) {
+            if self.len == self.cap {
+                self.grow(self.len + 1);
+            }
+            unsafe { *self.ptr.add(self.len) = v; }
+            self.len += 1;
+        }
+        pub fn insert(&mut self, idx: usize, v: u64) {
+            if self.len == self.cap {
+                self.grow(self.len + 1);
+            }
+            unsafe {
+                if idx < self.len {
+                    ptr::copy(self.ptr.add(idx), self.ptr.add(idx + 1), self.len - idx);
+                }
+                *self.ptr.add(idx) = v;
+            }
+            self.len += 1;
+        }
+        pub fn remove(&mut self, idx: usize) -> u64 {
+            unsafe {
+                let v = *self.ptr.add(idx);
+                if idx + 1 < self.len {
+                    ptr::copy(self.ptr.add(idx + 1), self.ptr.add(idx), self.len - idx - 1);
+                }
+                self.len -= 1;
+                v
+            }
+        }
+        pub fn extend_slice_inc(&mut self, s: &[u64]) {
+            let need = self.len + s.len();
+            if need > self.cap {
+                self.grow(need);
+            }
+            for &x in s {
+                val_inc(x);
+                unsafe { *self.ptr.add(self.len) = x; }
+                self.len += 1;
+            }
+        }
+    }
+    impl Clone for FVec {
+        fn clone(&self) -> FVec {
+            FVec::from_slice_inc(self.as_slice())
+        }
+    }
+    impl Drop for FVec {
+        fn drop(&mut self) {
+            for i in 0..self.len {
+                val_dec(unsafe { *self.ptr.add(i) });
+            }
+            if self.cap > 0 {
+                unsafe { dealloc(self.ptr as *mut u8, Layout::array::<u64>(self.cap).unwrap()); }
+            }
+        }
+    }
+
+    // ---- FList (#[repr(C)] with owner/gen at offset 8, data at 16, cow at 40) ---------------
+    #[repr(C)]
+    pub struct FList {
+        pub rc: u32,                // +0
+        pub _pad: u32,              // +4
+        pub owner: u32,             // +8
+        pub gen: u32,               // +12
+        pub data: FVec,             // +16 (ptr: +16, len: +24, cap: +32)
+        pub cow: *mut FCowHist<FVec>, // +40
+    }
+    impl FList {
+        pub fn new_val(ctx: &FCowCtx, data: FVec) -> u64 {
+            let b = Box::new(FList {
+                rc: 1,
+                _pad: 0,
+                owner: ctx.uid,
+                gen: ctx.fork_gen,
+                data,
+                cow: ptr::null_mut(),
+            });
+            TAG_LIST | (Box::into_raw(b) as u64)
+        }
+        #[inline(always)]
+        pub fn read(&self, ctx: &FCowCtx) -> &FVec {
+            if self.cow.is_null() || self.owner == ctx.uid {
+                &self.data
+            } else {
+                self.read_slow(ctx)
+            }
+        }
+        #[cold]
+        #[inline(never)]
+        fn read_slow(&self, ctx: &FCowCtx) -> &FVec {
+            unsafe { (*self.cow).resolve(ctx, self.owner, &self.data) }
+        }
+        #[inline(always)]
+        pub fn write(&mut self, ctx: &FCowCtx) -> &mut FVec {
+            if self.owner == ctx.uid && self.gen == ctx.fork_gen {
+                &mut self.data
+            } else {
+                self.write_slow(ctx)
+            }
+        }
+        #[cold]
+        #[inline(never)]
+        fn write_slow(&mut self, ctx: &FCowCtx) -> &mut FVec {
+            let uid = ctx.uid;
+            let gen = ctx.fork_gen;
+            if self.cow.is_null() {
+                self.cow = Box::into_raw(Box::new(FCowHist::new()));
+            }
+            let h = unsafe { &mut *self.cow };
+            if self.owner == uid {
+                h.snaps.push((uid, gen, self.data.clone()));
+                self.gen = gen;
+                return &mut self.data;
+            }
+            if let Some(pos) = h.views.iter().position(|v| v.0 == uid) {
+                if h.views[pos].1 < gen {
+                    let snap = h.views[pos].2.clone();
+                    h.snaps.push((uid, gen, snap));
+                    h.views[pos].1 = gen;
+                }
+                return &mut h.views[pos].2;
+            }
+            let init = h.resolve(ctx, self.owner, &self.data).clone();
+            if gen > 0 {
+                h.snaps.push((uid, gen, init.clone()));
+            }
+            h.views.push((uid, gen, init));
+            let last = h.views.len() - 1;
+            &mut h.views[last].2
+        }
+    }
+
+    // ---- FTuple (single allocation: [rc: u32, len: u32, elems: [u64; len]]) ------------------
+    #[repr(C)]
+    pub struct FTuple {
+        pub rc: u32,  // +0
+        pub len: u32, // +4
+    }
+    #[inline(always)]
+    pub fn tuple_elems(p: *const FTuple) -> &'static [u64] {
+        unsafe {
+            let len = (*p).len as usize;
+            if len == 0 {
+                &[]
+            } else {
+                std::slice::from_raw_parts((p as *const u8).add(8) as *const u64, len)
+            }
+        }
+    }
+    thread_local! {
+        static TUPLE2_POOL: RefCell<Vec<*mut u8>> = RefCell::new(Vec::with_capacity(128));
+    }
+
+    pub fn new_tuple_owned(elems: &[u64]) -> u64 {
+        let len = elems.len();
+        if len == 2 {
+            return new_tuple2(elems[0], elems[1]);
+        }
+        let layout = Layout::from_size_align(8 + len * 8, 8).unwrap();
+        unsafe {
+            let raw = alloc(layout);
+            let t = raw as *mut FTuple;
+            (*t).rc = 1;
+            (*t).len = len as u32;
+            if len > 0 {
+                ptr::copy_nonoverlapping(elems.as_ptr(), raw.add(8) as *mut u64, len);
+            }
+            TAG_TUPLE | (raw as u64)
+        }
+    }
+    pub fn new_tuple_inc(elems: &[u64]) -> u64 {
+        for &e in elems {
+            val_inc(e);
+        }
+        new_tuple_owned(elems)
+    }
+    #[inline(always)]
+    pub fn new_tuple2(a: u64, b: u64) -> u64 {
+        let raw = TUPLE2_POOL.with(|p| p.borrow_mut().pop()).unwrap_or_else(|| unsafe {
+            alloc(Layout::from_size_align_unchecked(24, 8))
+        });
+        unsafe {
+            let t = raw as *mut FTuple;
+            (*t).rc = 1;
+            (*t).len = 2;
+            let p = raw.add(8) as *mut u64;
+            *p = a;
+            *p.add(1) = b;
+            TAG_TUPLE | (raw as u64)
+        }
+    }
+
+    // ---- FKey & FMap (Dict / Set with CoW) --------------------------------------------------
+    #[derive(Clone, PartialEq, Eq, Hash)]
+    pub enum FKey {
+        None,
+        Num(u64),
+        Pair(u64, u64),
+        Str(Box<str>),
+        Tuple(Vec<FKey>),
+        Range(Box<(i64, u64, u64)>),
+        Const(u8, u16),
+        Bag(u8),
+        Dir(u8),
+        Handle(i32),
+        UserFunc(u32),
+        Builtin(u8),
+        Ref(usize),
+    }
+
+    pub struct FMapData {
+        pub slots: Vec<Option<(u64, u64)>>,
+        pub free: Vec<usize>,
+        pub index: FxMap<FKey, usize>,
+        pub version: u64,
+        pub is_set: bool,
+    }
+    impl FMapData {
+        pub fn new(is_set: bool) -> FMapData {
+            FMapData { slots: Vec::new(), free: Vec::new(), index: FxMap::default(), version: 0, is_set }
+        }
+        #[inline(always)]
+        pub fn len(&self) -> usize {
+            self.index.len()
+        }
+        #[inline(always)]
+        pub fn contains(&self, k: &FKey) -> bool {
+            self.index.contains_key(k)
+        }
+        #[inline(always)]
+        pub fn get(&self, k: &FKey) -> Option<u64> {
+            self.index.get(k).map(|&i| {
+                let v = self.slots[i].unwrap().1;
+                val_inc(v);
+                v
+            })
+        }
+        pub fn insert_new(&mut self, key: FKey, k: u64, v: u64) {
+            val_inc(k);
+            val_inc(v);
+            let i = match self.free.pop() {
+                Some(i) => {
+                    self.slots[i] = Some((k, v));
+                    i
+                }
+                None => {
+                    self.slots.push(Some((k, v)));
+                    self.slots.len() - 1
+                }
+            };
+            self.index.insert(key, i);
+            self.version += 1;
+        }
+        pub fn put(&mut self, key: FKey, k: u64, v: u64) {
+            match self.index.entry(key) {
+                std::collections::hash_map::Entry::Occupied(e) => {
+                    let i = *e.get();
+                    val_inc(v);
+                    let old = self.slots[i].as_mut().unwrap().1;
+                    self.slots[i].as_mut().unwrap().1 = v;
+                    val_dec(old);
+                    if self.is_set {
+                        self.version += 1;
+                    }
+                }
+                std::collections::hash_map::Entry::Vacant(e) => {
+                    val_inc(k);
+                    val_inc(v);
+                    let i = match self.free.pop() {
+                        Some(i) => {
+                            self.slots[i] = Some((k, v));
+                            i
+                        }
+                        None => {
+                            self.slots.push(Some((k, v)));
+                            self.slots.len() - 1
+                        }
+                    };
+                    e.insert(i);
+                    self.version += 1;
+                }
+            }
+        }
+        pub fn remove(&mut self, key: &FKey) -> Option<u64> {
+            let i = self.index.remove(key)?;
+            self.free.push(i);
+            let (k, v) = self.slots[i].take().unwrap();
+            val_dec(k);
+            self.version += 1;
+            Some(v)
+        }
+    }
+    impl Clone for FMapData {
+        fn clone(&self) -> FMapData {
+            let mut slots = Vec::with_capacity(self.slots.len());
+            for s in &self.slots {
+                if let Some((k, v)) = *s {
+                    val_inc(k);
+                    val_inc(v);
+                    slots.push(Some((k, v)));
+                } else {
+                    slots.push(None);
+                }
+            }
+            FMapData {
+                slots,
+                free: self.free.clone(),
+                index: self.index.clone(),
+                version: self.version,
+                is_set: self.is_set,
+            }
+        }
+    }
+    impl Drop for FMapData {
+        fn drop(&mut self) {
+            for s in &self.slots {
+                if let Some((k, v)) = *s {
+                    val_dec(k);
+                    val_dec(v);
+                }
+            }
+        }
+    }
+
+    #[repr(C)]
+    pub struct FMap {
+        pub rc: u32,
+        pub is_set: u8,
+        pub _pad: [u8; 3],
+        pub owner: u32,
+        pub gen: u32,
+        pub data: FMapData,
+        pub cow: *mut FCowHist<FMapData>,
+    }
+    impl FMap {
+        pub fn new_val(ctx: &FCowCtx, data: FMapData) -> u64 {
+            let tag = if data.is_set { TAG_SET } else { TAG_DICT };
+            let is_set = data.is_set as u8;
+            let b = Box::new(FMap {
+                rc: 1,
+                is_set,
+                _pad: [0; 3],
+                owner: ctx.uid,
+                gen: ctx.fork_gen,
+                data,
+                cow: ptr::null_mut(),
+            });
+            tag | (Box::into_raw(b) as u64)
+        }
+        #[inline(always)]
+        pub fn read(&self, ctx: &FCowCtx) -> &FMapData {
+            if self.cow.is_null() || self.owner == ctx.uid {
+                &self.data
+            } else {
+                self.read_slow(ctx)
+            }
+        }
+        #[cold]
+        #[inline(never)]
+        fn read_slow(&self, ctx: &FCowCtx) -> &FMapData {
+            unsafe { (*self.cow).resolve(ctx, self.owner, &self.data) }
+        }
+        #[inline(always)]
+        pub fn write(&mut self, ctx: &FCowCtx) -> &mut FMapData {
+            if self.owner == ctx.uid && self.gen == ctx.fork_gen {
+                &mut self.data
+            } else {
+                self.write_slow(ctx)
+            }
+        }
+        #[cold]
+        #[inline(never)]
+        fn write_slow(&mut self, ctx: &FCowCtx) -> &mut FMapData {
+            let uid = ctx.uid;
+            let gen = ctx.fork_gen;
+            if self.cow.is_null() {
+                self.cow = Box::into_raw(Box::new(FCowHist::new()));
+            }
+            let h = unsafe { &mut *self.cow };
+            if self.owner == uid {
+                h.snaps.push((uid, gen, self.data.clone()));
+                self.gen = gen;
+                return &mut self.data;
+            }
+            if let Some(pos) = h.views.iter().position(|v| v.0 == uid) {
+                if h.views[pos].1 < gen {
+                    let snap = h.views[pos].2.clone();
+                    h.snaps.push((uid, gen, snap));
+                    h.views[pos].1 = gen;
+                }
+                return &mut h.views[pos].2;
+            }
+            let init = h.resolve(ctx, self.owner, &self.data).clone();
+            if gen > 0 {
+                h.snaps.push((uid, gen, init.clone()));
+            }
+            h.views.push((uid, gen, init));
+            let last = h.views.len() - 1;
+            &mut h.views[last].2
+        }
+    }
+
+    // ---- FStr, FRange, FOther (BoundMethod, Closure, Handle, Cell) --------------------------
+    #[repr(C)]
+    pub struct FStr {
+        pub rc: u32,
+        pub char_len: u32,
+        pub s: Box<str>,
+    }
+    pub fn new_fstr(s: &str) -> u64 {
+        let b = Box::new(FStr { rc: 1, char_len: s.chars().count() as u32, s: Box::from(s) });
+        TAG_STR | (Box::into_raw(b) as u64)
+    }
+
+    #[repr(C)]
+    pub struct FRange {
+        pub rc: u32,
+        pub _pad: u32,
+        pub start: f64,
+        pub stop: f64,
+        pub step: f64,
+    }
+    pub fn new_frange(start: f64, stop: f64, step: f64) -> u64 {
+        let b = Box::new(FRange { rc: 1, _pad: 0, start, stop, step });
+        TAG_RANGE | (Box::into_raw(b) as u64)
+    }
+
+    pub struct FHandle {
+        pub id: i32,
+        pub generation: i32,
+        pub return_val: Cell<u64>, // VAL_UNASSIGNED while running
+        pub taken: Cell<bool>,
+    }
+    impl Drop for FHandle {
+        fn drop(&mut self) {
+            let v = self.return_val.get();
+            if v != VAL_UNASSIGNED {
+                val_dec(v);
+            }
+        }
+    }
+
+    pub struct FCellData {
+        pub val: u64,
+    }
+    impl Clone for FCellData {
+        fn clone(&self) -> Self {
+            val_inc(self.val);
+            FCellData { val: self.val }
+        }
+    }
+    impl Drop for FCellData {
+        fn drop(&mut self) {
+            val_dec(self.val);
+        }
+    }
+    pub struct FCell {
+        pub owner: u32,
+        pub gen: u32,
+        pub data: FCellData,
+        pub cow: *mut FCowHist<FCellData>,
+    }
+    impl FCell {
+        pub fn new(ctx: &FCowCtx, val: u64) -> FCell {
+            val_inc(val);
+            FCell { owner: ctx.uid, gen: ctx.fork_gen, data: FCellData { val }, cow: ptr::null_mut() }
+        }
+        #[inline(always)]
+        pub fn get(&self, ctx: &FCowCtx) -> u64 {
+            if self.cow.is_null() || self.owner == ctx.uid {
+                self.data.val
+            } else {
+                unsafe { (*self.cow).resolve(ctx, self.owner, &self.data).val }
+            }
+        }
+        pub fn set(&mut self, ctx: &FCowCtx, new_v: u64) {
+            val_inc(new_v);
+            if self.owner == ctx.uid && self.gen == ctx.fork_gen {
+                let old = self.data.val;
+                self.data.val = new_v;
+                val_dec(old);
+                return;
+            }
+            let uid = ctx.uid;
+            let gen = ctx.fork_gen;
+            if self.cow.is_null() {
+                self.cow = Box::into_raw(Box::new(FCowHist::new()));
+            }
+            let h = unsafe { &mut *self.cow };
+            if self.owner == uid {
+                h.snaps.push((uid, gen, self.data.clone()));
+                self.gen = gen;
+                let old = self.data.val;
+                self.data.val = new_v;
+                val_dec(old);
+                return;
+            }
+            if let Some(pos) = h.views.iter().position(|v| v.0 == uid) {
+                if h.views[pos].1 < gen {
+                    let snap = h.views[pos].2.clone();
+                    h.snaps.push((uid, gen, snap));
+                    h.views[pos].1 = gen;
+                }
+                let old = h.views[pos].2.val;
+                h.views[pos].2.val = new_v;
+                val_dec(old);
+                return;
+            }
+            if gen > 0 {
+                let init = h.resolve(ctx, self.owner, &self.data).clone();
+                h.snaps.push((uid, gen, init));
+            }
+            h.views.push((uid, gen, FCellData { val: new_v }));
+        }
+    }
+    impl Drop for FCell {
+        fn drop(&mut self) {
+            if !self.cow.is_null() {
+                unsafe { drop(Box::from_raw(self.cow)); }
+            }
+        }
+    }
+
+    pub enum FOtherKind {
+        BoundMethod { bidx: u8, is_free: bool, obj: u64 },
+        Closure { fid: u32, caps: Box<[u64]> }, // each cap is TAG_OTHER -> FOtherKind::Cell
+        Handle(Rc<FHandle>),
+        Cell(FCell),
+    }
+    #[repr(C)]
+    pub struct FOther {
+        pub rc: u32,
+        pub kind: FOtherKind,
+    }
+    pub fn new_other(kind: FOtherKind) -> u64 {
+        let b = Box::new(FOther { rc: 1, kind });
+        TAG_OTHER | (Box::into_raw(b) as u64)
+    }
+
+    #[cold]
+    #[inline(never)]
+    pub fn val_drop_cold(v: u64) {
+        let p = (v & PTR_MASK) as *mut u8;
+        unsafe {
+            match v & TAG_MASK {
+                TAG_LIST => {
+                    let l = Box::from_raw(p as *mut FList);
+                    if !l.cow.is_null() {
+                        drop(Box::from_raw(l.cow));
+                    }
+                    drop(l);
+                }
+                TAG_TUPLE => {
+                    let t = p as *mut FTuple;
+                    let len = (*t).len as usize;
+                    let elems = p.add(8) as *const u64;
+                    for i in 0..len {
+                        val_dec(*elems.add(i));
+                    }
+                    if len == 2 {
+                        let recycled = TUPLE2_POOL.with(|pool| {
+                            let mut pool = pool.borrow_mut();
+                            if pool.len() < 128 {
+                                pool.push(p);
+                                true
+                            } else {
+                                false
+                            }
+                        });
+                        if !recycled {
+                            dealloc(p, Layout::from_size_align_unchecked(24, 8));
+                        }
+                    } else {
+                        dealloc(p, Layout::from_size_align_unchecked(8 + len * 8, 8));
+                    }
+                }
+                TAG_DICT | TAG_SET => {
+                    let m = Box::from_raw(p as *mut FMap);
+                    if !m.cow.is_null() {
+                        drop(Box::from_raw(m.cow));
+                    }
+                    drop(m);
+                }
+                TAG_STR => {
+                    drop(Box::from_raw(p as *mut FStr));
+                }
+                TAG_RANGE => {
+                    drop(Box::from_raw(p as *mut FRange));
+                }
+                TAG_OTHER => {
+                    let o = Box::from_raw(p as *mut FOther);
+                    match &o.kind {
+                        FOtherKind::BoundMethod { obj, .. } => val_dec(*obj),
+                        FOtherKind::Closure { caps, .. } => {
+                            for &c in caps.iter() {
+                                val_dec(c);
+                            }
+                        }
+                        FOtherKind::Handle(_) | FOtherKind::Cell(_) => {}
+                    }
+                    drop(o);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    // ---- Value Helpers (exact TFWR Python semantics) ----------------------------------------
+    #[inline(always)]
+    pub fn as_list<'a>(v: u64) -> &'a FList {
+        unsafe { &*((v & PTR_MASK) as *const FList) }
+    }
+    #[inline(always)]
+    pub fn as_list_mut<'a>(v: u64) -> &'a mut FList {
+        unsafe { &mut *((v & PTR_MASK) as *mut FList) }
+    }
+    #[inline(always)]
+    pub fn as_map<'a>(v: u64) -> &'a FMap {
+        unsafe { &*((v & PTR_MASK) as *const FMap) }
+    }
+    #[inline(always)]
+    pub fn as_map_mut<'a>(v: u64) -> &'a mut FMap {
+        unsafe { &mut *((v & PTR_MASK) as *mut FMap) }
+    }
+    #[inline(always)]
+    pub fn as_str<'a>(v: u64) -> &'a FStr {
+        unsafe { &*((v & PTR_MASK) as *const FStr) }
+    }
+    #[inline(always)]
+    pub fn as_range<'a>(v: u64) -> &'a FRange {
+        unsafe { &*((v & PTR_MASK) as *const FRange) }
+    }
+    #[inline(always)]
+    pub fn as_other<'a>(v: u64) -> &'a FOther {
+        unsafe { &*((v & PTR_MASK) as *const FOther) }
+    }
+    #[inline(always)]
+    pub fn as_other_mut<'a>(v: u64) -> &'a mut FOther {
+        unsafe { &mut *((v & PTR_MASK) as *mut FOther) }
+    }
+    #[inline(always)]
+    pub fn is_func_val(v: u64) -> bool {
+        let im = v & IMM_TAG_MASK;
+        if im == IMM_BUILTIN || im == IMM_FUNC {
+            return true;
+        }
+        if (v & TAG_MASK) == TAG_OTHER {
+            return matches!(as_other(v).kind, FOtherKind::BoundMethod { .. } | FOtherKind::Closure { .. });
+        }
+        false
+    }
+    pub fn func_val_name(prog: &FProgram, v: u64) -> String {
+        let im = v & IMM_TAG_MASK;
+        if im == IMM_BUILTIN {
+            return FUNCTION_LIST[(v & 0xff) as usize].0.to_string();
+        }
+        if im == IMM_FUNC {
+            return prog.funcs[(v & 0xffff_ffff) as usize].name.to_string();
+        }
+        if (v & TAG_MASK) == TAG_OTHER {
+            match &as_other(v).kind {
+                FOtherKind::BoundMethod { bidx, .. } => return FUNCTION_LIST[*bidx as usize].0.to_string(),
+                FOtherKind::Closure { fid, .. } => return prog.funcs[*fid as usize].name.to_string(),
+                _ => {}
+            }
+        }
+        "?".to_string()
+    }
+    #[inline(always)]
+    pub fn is_seq64(v: u64) -> bool {
+        matches!(v & TAG_MASK, TAG_LIST | TAG_TUPLE | TAG_STR | TAG_RANGE)
+    }
+    #[inline(always)]
+    pub fn is_enumerable64(v: u64) -> bool {
+        matches!(v & TAG_MASK, TAG_LIST | TAG_TUPLE | TAG_STR | TAG_RANGE | TAG_DICT | TAG_SET)
+            || (v & IMM_TAG_MASK) == IMM_BAG
+    }
+    pub fn seq_len64(v: u64, ctx: &FCowCtx) -> usize {
+        match v & TAG_MASK {
+            TAG_LIST => as_list(v).read(ctx).len,
+            TAG_TUPLE => unsafe { (*((v & PTR_MASK) as *const FTuple)).len as usize },
+            TAG_STR => as_str(v).char_len as usize,
+            TAG_RANGE => {
+                let r = as_range(v);
+                range_count(r.start, r.stop, r.step)
+            }
+            _ => 0,
+        }
+    }
+    pub fn seq_get64(v: u64, i: usize, ctx: &FCowCtx) -> u64 {
+        match v & TAG_MASK {
+            TAG_LIST => {
+                let x = as_list(v).read(ctx).as_slice()[i];
+                val_inc(x);
+                x
+            }
+            TAG_TUPLE => {
+                let x = tuple_elems((v & PTR_MASK) as *const FTuple)[i];
+                val_inc(x);
+                x
+            }
+            TAG_STR => {
+                let ch = as_str(v).s.chars().nth(i).unwrap();
+                let mut buf = [0u8; 4];
+                new_fstr(ch.encode_utf8(&mut buf))
+            }
+            TAG_RANGE => {
+                let r = as_range(v);
+                val_num(r.start + i as f64 * r.step)
+            }
+            _ => VAL_NONE,
+        }
+    }
+    pub fn seq_items64(v: u64, ctx: &FCowCtx) -> Vec<u64> {
+        match v & TAG_MASK {
+            TAG_LIST => {
+                let sl = as_list(v).read(ctx).as_slice();
+                for &x in sl { val_inc(x); }
+                sl.to_vec()
+            }
+            TAG_TUPLE => {
+                let sl = tuple_elems((v & PTR_MASK) as *const FTuple);
+                for &x in sl { val_inc(x); }
+                sl.to_vec()
+            }
+            TAG_STR => {
+                let mut buf = [0u8; 4];
+                as_str(v).s.chars().map(|c| new_fstr(c.encode_utf8(&mut buf))).collect()
+            }
+            TAG_RANGE => {
+                let r = as_range(v);
+                let mut out = Vec::new();
+                let mut i = r.start - r.step;
+                loop {
+                    i += r.step;
+                    let more = if !(r.step >= 0.0) { r.stop < i } else { i < r.stop };
+                    if !more { break; }
+                    out.push(val_num(i));
+                }
+                out
+            }
+            _ => Vec::new(),
+        }
+    }
+    pub fn enumerate64(v: u64, ctx: &FCowCtx) -> Vec<u64> {
+        match v & TAG_MASK {
+            TAG_DICT | TAG_SET => {
+                let m = as_map(v).read(ctx);
+                let mut out = Vec::with_capacity(m.len());
+                for s in &m.slots {
+                    if let Some((k, _)) = *s {
+                        val_inc(k);
+                        out.push(k);
+                    }
+                }
+                out
+            }
+            _ if (v & IMM_TAG_MASK) == IMM_BAG => {
+                let ns = (v & 0xff) as u8;
+                ns_members(ns).into_iter().map(|n| val_const(ns, n)).collect()
+            }
+            _ => seq_items64(v, ctx),
+        }
+    }
+
+    pub fn is_unhashable64(v: u64) -> bool {
+        match v & TAG_MASK {
+            TAG_LIST | TAG_DICT | TAG_SET => true,
+            TAG_TUPLE => tuple_elems((v & PTR_MASK) as *const FTuple).iter().any(|&e| is_unhashable64(e)),
+            _ => false,
+        }
+    }
+
+    pub fn to_fkey(prog: &FProgram, v: u64, ctx: &FCowCtx) -> R<FKey> {
+        if v < QNAN_BASE {
+            let n = f64::from_bits(v);
+            return Ok(FKey::Num(if n == 0.0 { 0 } else { v }));
+        }
+        if (v & !1) == VAL_FALSE {
+            let n = (v & 1) as f64;
+            return Ok(FKey::Num(if n == 0.0 { 0 } else { n.to_bits() }));
+        }
+        if v == VAL_NONE || v == VAL_UNASSIGNED {
+            return Ok(FKey::None);
+        }
+        let im = v & IMM_TAG_MASK;
+        if im == IMM_CONST {
+            return Ok(FKey::Const(((v >> 16) & 0xff) as u8, (v & 0xffff) as u16));
+        }
+        if im == IMM_DIR {
+            return Ok(FKey::Dir((v & 0xff) as u8));
+        }
+        if im == IMM_BAG {
+            return Ok(FKey::Bag((v & 0xff) as u8));
+        }
+        if im == IMM_FUNC {
+            return Ok(FKey::UserFunc((v & 0xffff_ffff) as u32));
+        }
+        if im == IMM_BUILTIN {
+            return Ok(FKey::Builtin((v & 0xff) as u8));
+        }
+        match v & TAG_MASK {
+            TAG_STR => Ok(FKey::Str(as_str(v).s.clone())),
+            TAG_TUPLE => {
+                let sl = tuple_elems((v & PTR_MASK) as *const FTuple);
+                if sl.len() == 2 {
+                    if let (Some(a), Some(b)) = (as_num(sl[0]), as_num(sl[1])) {
+                        let ka = if a == 0.0 { 0 } else { a.to_bits() };
+                        let kb = if b == 0.0 { 0 } else { b.to_bits() };
+                        return Ok(FKey::Pair(ka, kb));
+                    }
+                }
+                let mut ks = Vec::with_capacity(sl.len());
+                for &e in sl {
+                    if is_unhashable64(e) {
+                        return Err(err("error_bad_key", &[val_nice_el(prog, v, ctx)]));
+                    }
+                    ks.push(to_fkey(prog, e, ctx)?);
+                }
+                Ok(FKey::Tuple(ks))
+            }
+            TAG_RANGE => {
+                let r = as_range(v);
+                let c = range_count(r.start, r.stop, r.step);
+                if c == 0 {
+                    Ok(FKey::Range(Box::new((0, 0, 0))))
+                } else {
+                    Ok(FKey::Range(Box::new((c as i64, r.start.to_bits(), (r.start + (c - 1) as f64 * r.step).to_bits()))))
+                }
+            }
+            TAG_OTHER => match &as_other(v).kind {
+                FOtherKind::Handle(h) => Ok(FKey::Handle(h.generation)),
+                _ => Ok(FKey::Ref((v & PTR_MASK) as usize)),
+            },
+            _ => Ok(FKey::Ref((v & PTR_MASK) as usize)),
+        }
+    }
+
+    pub fn val_size(v: u64, ctx: &FCowCtx) -> i32 {
+        if v < HEAP_BASE {
+            return 1;
+        }
+        match v & TAG_MASK {
+            TAG_STR => (as_str(v).char_len as i32 / 8).max(1),
+            TAG_LIST => as_list(v).read(ctx).as_slice().iter().map(|&e| val_size(e, ctx)).sum(),
+            TAG_TUPLE => tuple_elems((v & PTR_MASK) as *const FTuple).iter().map(|&e| val_size(e, ctx)).sum(),
+            TAG_DICT | TAG_SET => {
+                let m = as_map(v).read(ctx);
+                m.slots.iter().flatten().map(|&(k, _)| val_size(k, ctx)).sum()
+            }
+            _ => 1,
+        }
+    }
+
+    #[inline(always)]
+    pub fn val_truth(prog: &FProgram, v: u64, ctx: &FCowCtx) -> R<bool> {
+        if v < QNAN_BASE {
+            return Ok(f64::from_bits(v) != 0.0);
+        }
+        if (v & !1) == VAL_FALSE {
+            return Ok((v & 1) != 0);
+        }
+        if v == VAL_NONE {
+            return Ok(false);
+        }
+        if v == VAL_UNASSIGNED {
+            return Err(err("error_var_not_assigned", &["?".into()]));
+        }
+        if v < HEAP_BASE {
+            if (v & IMM_TAG_MASK) == IMM_FUNC || (v & IMM_TAG_MASK) == IMM_BUILTIN {
+                return Err(err("error_function_as_condition", &[func_val_name(prog, v)]));
+            }
+            return Ok(true);
+        }
+        Ok(match v & TAG_MASK {
+            TAG_LIST => as_list(v).read(ctx).len > 0,
+            TAG_TUPLE => unsafe { (*((v & PTR_MASK) as *const FTuple)).len > 0 },
+            TAG_STR => as_str(v).char_len > 0,
+            TAG_RANGE => {
+                let r = as_range(v);
+                range_count(r.start, r.stop, r.step) > 0
+            }
+            TAG_DICT | TAG_SET => as_map(v).read(ctx).len() > 0,
+            TAG_OTHER => match &as_other(v).kind {
+                FOtherKind::BoundMethod { .. } | FOtherKind::Closure { .. } => {
+                    return Err(err("error_function_as_condition", &[func_val_name(prog, v)]));
+                }
+                _ => true,
+            },
+            _ => true,
+        })
+    }
+
+    pub fn seq_deep_equals64(prog: &FProgram, a: u64, b: u64, ctx: &FCowCtx, steps: &mut i32) -> R<bool> {
+        let n = seq_len64(a, ctx);
+        if n != seq_len64(b, ctx) {
+            return Ok(false);
+        }
+        for i in 0..n {
+            let x = seq_get64(a, i, ctx);
+            let y = seq_get64(b, i, ctx);
+            let eq = val_equals(prog, x, y, ctx, steps);
+            val_dec(x);
+            val_dec(y);
+            if !eq? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    pub fn val_equals(prog: &FProgram, a: u64, b: u64, ctx: &FCowCtx, steps: &mut i32) -> R<bool> {
+        assert_max_comparison_depth(steps)?;
+        if a < QNAN_BASE {
+            return Ok(match as_num(b) {
+                Some(y) => f64::from_bits(a) == y,
+                None => false,
+            });
+        }
+        if (a & !1) == VAL_FALSE {
+            return Ok(match as_num(b) {
+                Some(y) => ((a & 1) as f64) == y,
+                None => false,
+            });
+        }
+        if a < HEAP_BASE {
+            if a == VAL_UNASSIGNED {
+                return Ok(false);
+            }
+            return Ok(a == b);
+        }
+        Ok(match a & TAG_MASK {
+            TAG_STR => match b & TAG_MASK {
+                TAG_STR => as_str(a).s == as_str(b).s,
+                _ if is_seq64(b) => seq_deep_equals64(prog, a, b, ctx, steps)?,
+                _ => false,
+            },
+            TAG_LIST => {
+                if is_seq64(b) {
+                    seq_deep_equals64(prog, a, b, ctx, steps)?
+                } else {
+                    false
+                }
+            }
+            TAG_TUPLE => {
+                if (b & TAG_MASK) == TAG_TUPLE {
+                    seq_deep_equals64(prog, a, b, ctx, steps)?
+                } else {
+                    false
+                }
+            }
+            TAG_RANGE => match b & TAG_MASK {
+                TAG_RANGE => {
+                    let (r1, r2) = (as_range(a), as_range(b));
+                    let c = range_count(r1.start, r1.stop, r1.step);
+                    if range_count(r2.start, r2.stop, r2.step) != c {
+                        false
+                    } else if c == 0 {
+                        true
+                    } else {
+                        r2.start == r1.start && r2.start + (c - 1) as f64 * r2.step == r1.start + (c - 1) as f64 * r1.step
+                    }
+                }
+                _ if is_seq64(b) => seq_deep_equals64(prog, a, b, ctx, steps)?,
+                _ => false,
+            },
+            TAG_DICT => {
+                if (b & TAG_MASK) != TAG_DICT {
+                    false
+                } else {
+                    let m1 = as_map(a).read(ctx);
+                    let m2 = as_map(b).read(ctx);
+                    if m1.len() != m2.len() {
+                        false
+                    } else {
+                        let mut same = true;
+                        for s in &m1.slots {
+                            if let Some((k, v)) = *s {
+                                let key = to_fkey(prog, k, ctx)?;
+                                match m2.get(&key) {
+                                    None => { same = false; break; }
+                                    Some(o) => {
+                                        let eq = val_equals(prog, v, o, ctx, steps);
+                                        val_dec(o);
+                                        if !eq? { same = false; break; }
+                                    }
+                                }
+                            }
+                        }
+                        same
+                    }
+                }
+            }
+            TAG_SET => {
+                if (b & TAG_MASK) != TAG_SET {
+                    false
+                } else {
+                    let m1 = as_map(a).read(ctx);
+                    let m2 = as_map(b).read(ctx);
+                    if m1.len() != m2.len() {
+                        false
+                    } else {
+                        let mut same = true;
+                        for s in &m1.slots {
+                            if let Some((k, _)) = *s {
+                                if !m2.contains(&to_fkey(prog, k, ctx)?) {
+                                    same = false;
+                                    break;
+                                }
+                            }
+                        }
+                        same
+                    }
+                }
+            }
+            TAG_OTHER => match &as_other(a).kind {
+                FOtherKind::Handle(h) => {
+                    (b & TAG_MASK) == TAG_OTHER && matches!(&as_other(b).kind, FOtherKind::Handle(g) if g.generation == h.generation)
+                }
+                _ => a == b,
+            },
+            _ => a == b,
+        })
+    }
+
+    pub fn val_compare(prog: &FProgram, a: u64, b: u64, op: &str, ctx: &FCowCtx, steps: &mut i32) -> R<i32> {
+        if a == VAL_NONE && b == VAL_NONE {
+            return Ok(0);
+        }
+        if *steps > 1000 {
+            return Err("error_max_comparison_depth".into());
+        }
+        *steps += 1;
+        let bad = || err("error_bad_bin_operator", &[op.to_string(), val_nice_el(prog, a, ctx), val_nice_el(prog, b, ctx)]);
+        if a == VAL_NONE || b == VAL_NONE {
+            return Err(bad());
+        }
+        if let (Some(x), Some(y)) = (as_num(a), as_num(b)) {
+            return Ok(if x > y { 1 } else if x < y { -1 } else { 0 });
+        }
+        if (a & TAG_MASK) == TAG_STR && (b & TAG_MASK) == TAG_STR {
+            return Ok(match as_str(a).s.cmp(&as_str(b).s) {
+                std::cmp::Ordering::Less => -1,
+                std::cmp::Ordering::Equal => 0,
+                std::cmp::Ordering::Greater => 1,
+            });
+        }
+        if is_seq64(a) && is_seq64(b) {
+            let (n1, n2) = (seq_len64(a, ctx), seq_len64(b, ctx));
+            let mut i = 0;
+            while i < n1 && i < n2 {
+                let x = seq_get64(a, i, ctx);
+                let y = seq_get64(b, i, ctx);
+                let eq = val_equals(prog, x, y, ctx, steps);
+                match eq {
+                    Ok(true) => {
+                        val_dec(x);
+                        val_dec(y);
+                    }
+                    Ok(false) => {
+                        let r = val_compare(prog, x, y, op, ctx, steps);
+                        val_dec(x);
+                        val_dec(y);
+                        return r;
+                    }
+                    Err(e) => {
+                        val_dec(x);
+                        val_dec(y);
+                        return Err(e);
+                    }
+                }
+                i += 1;
+            }
+            return Ok(if n1 > n2 { 1 } else if n2 > n1 { -1 } else { 0 });
+        }
+        Err(bad())
+    }
+
+    pub fn val_compare_one(prog: &FProgram, cop: COp, a: u64, b: u64, ctx: &FCowCtx, steps: &mut i32) -> R<bool> {
+        let text = match cop {
+            COp::Eq => "==",
+            COp::Ne => "!=",
+            COp::Ge => ">=",
+            COp::Le => "<=",
+            COp::Gt => ">",
+            COp::Lt => "<",
+            COp::In => "in",
+            COp::NotIn => "not in",
+            COp::Other => "",
+        };
+        if a == VAL_UNASSIGNED || b == VAL_UNASSIGNED {
+            return Err(err("error_var_not_assigned", &["?".into()]));
+        }
+        if is_func_val(a) {
+            return Err(err("error_function_in_operator", &[func_val_name(prog, a), text.to_string()]));
+        }
+        if is_func_val(b) {
+            return Err(err("error_function_in_operator", &[func_val_name(prog, b), text.to_string()]));
+        }
+        if matches!(cop, COp::In | COp::NotIn) && !(matches!(b & TAG_MASK, TAG_DICT | TAG_SET) || is_seq64(b)) {
+            return Err(err("error_bad_unary_operator", &[text.to_string(), val_nice_el(prog, b, ctx)]));
+        }
+        Ok(match cop {
+            COp::Eq => val_equals(prog, a, b, ctx, steps)?,
+            COp::Ne => !val_equals(prog, a, b, ctx, steps)?,
+            COp::Ge => val_compare(prog, a, b, text, ctx, steps)? >= 0,
+            COp::Le => val_compare(prog, a, b, text, ctx, steps)? <= 0,
+            COp::Gt => val_compare(prog, a, b, text, ctx, steps)? > 0,
+            COp::Lt => val_compare(prog, a, b, text, ctx, steps)? < 0,
+            COp::In | COp::NotIn => {
+                let found = match b & TAG_MASK {
+                    TAG_DICT | TAG_SET => {
+                        let key = to_fkey(prog, a, ctx)?;
+                        let r = as_map(b).read(ctx).contains(&key);
+                        *steps += val_size(a, ctx);
+                        r
+                    }
+                    TAG_STR => {
+                        *steps += as_str(b).char_len as i32;
+                        if (a & TAG_MASK) == TAG_STR {
+                            as_str(b).s.contains(&*as_str(a).s)
+                        } else {
+                            return Err(err("error_in_string", &[val_nice_el(prog, a, ctx)]));
+                        }
+                    }
+                    TAG_RANGE => {
+                        *steps += 8;
+                        let r = as_range(b);
+                        match as_num(a) {
+                            Some(num) => {
+                                if r.step > 0.0 {
+                                    num >= r.start && num < r.stop && (num - r.start) % r.step == 0.0
+                                } else {
+                                    num <= r.start && num > r.stop && (r.start - num) % r.step == 0.0
+                                }
+                            }
+                            None => false,
+                        }
+                    }
+                    _ => {
+                        let sl: &[u64] = if (b & TAG_MASK) == TAG_LIST {
+                            as_list(b).read(ctx).as_slice()
+                        } else if (b & TAG_MASK) == TAG_TUPLE {
+                            tuple_elems((b & PTR_MASK) as *const FTuple)
+                        } else {
+                            &[]
+                        };
+                        let mut hit = false;
+                        if a < QNAN_BASE {
+                            let ax = f64::from_bits(a);
+                            for &el in sl {
+                                if el < QNAN_BASE {
+                                    assert_max_comparison_depth(steps)?;
+                                    if ax == f64::from_bits(el) {
+                                        hit = true;
+                                        break;
+                                    }
+                                } else if val_equals(prog, a, el, ctx, steps)? {
+                                    hit = true;
+                                    break;
+                                }
+                            }
+                        } else if a >= QNAN_BASE && a < HEAP_BASE && (a & !1) != VAL_FALSE && a != VAL_UNASSIGNED {
+                            for &el in sl {
+                                assert_max_comparison_depth(steps)?;
+                                if a == el {
+                                    hit = true;
+                                    break;
+                                }
+                            }
+                        } else {
+                            for &el in sl {
+                                if val_equals(prog, a, el, ctx, steps)? {
+                                    hit = true;
+                                    break;
+                                }
+                            }
+                        }
+                        hit
+                    }
+                };
+                if cop == COp::In { found } else { !found }
+            }
+            COp::Other => true,
+        })
+    }
+
+    pub fn val_nice(prog: &FProgram, v: u64, ctx: &FCowCtx) -> String {
+        let mut seen = Vec::new();
+        val_fmt(prog, v, ctx, false, 0, &mut seen)
+    }
+    pub fn val_nice_el(prog: &FProgram, v: u64, ctx: &FCowCtx) -> String {
+        let mut seen = Vec::new();
+        val_fmt(prog, v, ctx, true, 0, &mut seen)
+    }
+    fn val_fmt(prog: &FProgram, v: u64, ctx: &FCowCtx, quote: bool, depth: usize, seen: &mut Vec<usize>) -> String {
+        if depth > 6 {
+            return String::new();
+        }
+        if v < QNAN_BASE {
+            return fmt_num(f64::from_bits(v));
+        }
+        if v == VAL_NONE {
+            return "None".into();
+        }
+        if v == VAL_UNASSIGNED {
+            return "<unassigned>".into();
+        }
+        if v == VAL_FALSE {
+            return "False".into();
+        }
+        if v == VAL_TRUE {
+            return "True".into();
+        }
+        let im = v & IMM_TAG_MASK;
+        if im == IMM_DIR {
+            return ["North", "East", "South", "West"][(v & 3) as usize].into();
+        }
+        if im == IMM_BAG {
+            return NS_NAMES[(v & 0xff) as usize].into();
+        }
+        if im == IMM_CONST {
+            let ns = ((v >> 16) & 0xff) as u8;
+            let id = (v & 0xffff) as u16;
+            return format!("{}.{}", NS_NAMES[ns as usize], to_upper_snake(const_name(ns, id)));
+        }
+        if im == IMM_BUILTIN || im == IMM_FUNC {
+            return func_val_name(prog, v);
+        }
+        let ptr_id = (v & PTR_MASK) as usize;
+        if matches!(v & TAG_MASK, TAG_LIST | TAG_DICT) && seen.contains(&ptr_id) {
+            return "...".into();
+        }
+        match v & TAG_MASK {
+            TAG_STR => {
+                let s = &as_str(v).s;
+                if quote { format!("'{}'", s) } else { s.to_string() }
+            }
+            TAG_LIST => {
+                seen.push(ptr_id);
+                let sl = as_list(v).read(ctx).as_slice();
+                let mut s = String::from("[");
+                for &e in sl {
+                    s += &val_fmt(prog, e, ctx, true, depth + 1, seen);
+                    s.push(',');
+                }
+                if s.len() > 1 { s.pop(); }
+                s.push(']');
+                s
+            }
+            TAG_TUPLE => {
+                let sl = tuple_elems((v & PTR_MASK) as *const FTuple);
+                let mut s = String::from("(");
+                for &e in sl {
+                    s += &val_fmt(prog, e, ctx, true, depth + 1, seen);
+                    s.push(',');
+                }
+                if s.len() > 1 { s.pop(); }
+                s.push(')');
+                s
+            }
+            TAG_DICT => {
+                seen.push(ptr_id);
+                let m = as_map(v).read(ctx);
+                let mut s = String::from("{");
+                for &(k, val) in m.slots.iter().flatten() {
+                    s += &val_fmt(prog, k, ctx, true, depth + 1, seen);
+                    s.push(':');
+                    s += &val_fmt(prog, val, ctx, true, depth + 1, seen);
+                    s.push(',');
+                }
+                if s.len() > 1 { s.pop(); }
+                s.push('}');
+                s
+            }
+            TAG_SET => {
+                let m = as_map(v).read(ctx);
+                let mut s = String::from("{");
+                for &(k, _) in m.slots.iter().flatten() {
+                    s += &val_fmt(prog, k, ctx, true, depth + 1, seen);
+                    s.push(',');
+                }
+                if s.len() > 1 { s.pop(); }
+                s.push('}');
+                s
+            }
+            TAG_RANGE => {
+                let r = as_range(v);
+                if r.step == 1.0 {
+                    format!("range({}, {})", fmt_num(r.start), fmt_num(r.stop))
+                } else {
+                    format!("range({}, {}, {})", fmt_num(r.start), fmt_num(r.stop), fmt_num(r.step))
+                }
+            }
+            TAG_OTHER => match &as_other(v).kind {
+                FOtherKind::BoundMethod { .. } | FOtherKind::Closure { .. } => func_val_name(prog, v),
+                FOtherKind::Handle(h) => format!("<drone {}>", h.id),
+                FOtherKind::Cell(_) => "<cell>".into(),
+            },
+            _ => "?".into(),
+        }
+    }
+
+    // ---- Detach & Deep Copy for wait_for / Terminated ---------------------------------------
+    fn can_detach64(v: u64, dead_uid: u32, dead_gen: u32, seen: &mut Vec<usize>) -> bool {
+        if v < HEAP_BASE {
+            return true;
+        }
+        let ptr = (v & PTR_MASK) as usize;
+        if seen.contains(&ptr) {
+            return true;
+        }
+        match v & TAG_MASK {
+            TAG_STR | TAG_RANGE => true,
+            TAG_TUPLE => {
+                tuple_elems(ptr as *const FTuple).iter().all(|&e| e < HEAP_BASE || can_detach64(e, dead_uid, dead_gen, seen))
+            }
+            TAG_LIST => {
+                let l = as_list(v);
+                if l.owner != dead_uid || l.gen != dead_gen || !l.cow.is_null() {
+                    return false;
+                }
+                let sl = l.data.as_slice();
+                if sl.iter().all(|&e| e < HEAP_BASE) {
+                    return true;
+                }
+                seen.push(ptr);
+                sl.iter().all(|&e| e < HEAP_BASE || can_detach64(e, dead_uid, dead_gen, seen))
+            }
+            TAG_DICT | TAG_SET => {
+                let m = as_map(v);
+                if m.owner != dead_uid || m.gen != dead_gen || !m.cow.is_null() {
+                    return false;
+                }
+                seen.push(ptr);
+                m.data.slots.iter().flatten().all(|&(k, val)| {
+                    can_detach64(k, dead_uid, dead_gen, seen) && can_detach64(val, dead_uid, dead_gen, seen)
+                })
+            }
+            TAG_OTHER => match &as_other(v).kind {
+                FOtherKind::Handle(_) => true,
+                _ => false,
+            },
+            _ => false,
+        }
+    }
+    fn do_detach64(v: u64, seen: &mut Vec<usize>) {
+        if v < HEAP_BASE {
+            return;
+        }
+        let ptr = (v & PTR_MASK) as usize;
+        if seen.contains(&ptr) {
+            return;
+        }
+        match v & TAG_MASK {
+            TAG_TUPLE => {
+                seen.push(ptr);
+                for &e in tuple_elems(ptr as *const FTuple) {
+                    do_detach64(e, seen);
+                }
+            }
+            TAG_LIST => {
+                seen.push(ptr);
+                let l = as_list_mut(v);
+                l.owner = 0;
+                l.gen = 0;
+                for &e in l.data.as_slice() {
+                    do_detach64(e, seen);
+                }
+            }
+            TAG_DICT | TAG_SET => {
+                seen.push(ptr);
+                let m = as_map_mut(v);
+                m.owner = 0;
+                m.gen = 0;
+                for s in &m.data.slots {
+                    if let Some((k, val)) = *s {
+                        do_detach64(k, seen);
+                        do_detach64(val, seen);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    pub fn try_detach_return64(v: u64, dead_uid: u32, dead_gen: u32) -> bool {
+        if v < HEAP_BASE {
+            return true;
+        }
+        let mut seen = Vec::new();
+        if !can_detach64(v, dead_uid, dead_gen, &mut seen) {
+            return false;
+        }
+        seen.clear();
+        do_detach64(v, &mut seen);
+        true
+    }
+    pub fn deep_copy64(prog: &FProgram, v: u64, src_ctx: &FCowCtx, dst_ctx: &FCowCtx, memo: &mut FxMap<usize, u64>) -> u64 {
+        if v < HEAP_BASE {
+            return v;
+        }
+        let tag = v & TAG_MASK;
+        if tag == TAG_STR || tag == TAG_RANGE {
+            val_inc(v);
+            return v;
+        }
+        let ptr = (v & PTR_MASK) as usize;
+        if tag == TAG_TUPLE {
+            let sl = tuple_elems(ptr as *const FTuple);
+            if sl.iter().all(|&e| e < HEAP_BASE) {
+                val_inc(v);
+                return v;
+            }
+        }
+        if let Some(&existing) = memo.get(&ptr) {
+            val_inc(existing);
+            return existing;
+        }
+        match tag {
+            TAG_TUPLE => {
+                let sl = tuple_elems(ptr as *const FTuple);
+                let mut out = Vec::with_capacity(sl.len());
+                for &e in sl {
+                    out.push(deep_copy64(prog, e, src_ctx, dst_ctx, memo));
+                }
+                let nv = new_tuple_owned(&out);
+                memo.insert(ptr, nv);
+                nv
+            }
+            TAG_LIST => {
+                let sl = as_list(v).read(src_ctx).as_slice();
+                if sl.iter().all(|&e| e < HEAP_BASE) {
+                    let mut fv = FVec::with_capacity(sl.len());
+                    if !sl.is_empty() {
+                        unsafe { ptr::copy_nonoverlapping(sl.as_ptr(), fv.ptr, sl.len()); }
+                        fv.len = sl.len();
+                    }
+                    let nl = FList::new_val(dst_ctx, fv);
+                    memo.insert(ptr, nl);
+                    return nl;
+                }
+                let nl = FList::new_val(dst_ctx, FVec::new());
+                memo.insert(ptr, nl);
+                let mut tmp = Vec::with_capacity(sl.len());
+                for &e in sl {
+                    tmp.push(deep_copy64(prog, e, src_ctx, dst_ctx, memo));
+                }
+                let l = as_list_mut(nl);
+                l.data = FVec::from_vec_owned(tmp);
+                nl
+            }
+            TAG_DICT | TAG_SET => {
+                let is_set = (v & TAG_MASK) == TAG_SET;
+                let nm = FMap::new_val(dst_ctx, FMapData::new(is_set));
+                memo.insert(ptr, nm);
+                let src = as_map(v).read(src_ctx);
+                let mut entries = Vec::with_capacity(src.slots.len());
+                for s in &src.slots {
+                    if let Some((k, val)) = *s {
+                        let nk = deep_copy64(prog, k, src_ctx, dst_ctx, memo);
+                        let nv = deep_copy64(prog, val, src_ctx, dst_ctx, memo);
+                        entries.push(Some((nk, nv)));
+                    } else {
+                        entries.push(None);
+                    }
+                }
+                let dst = &mut as_map_mut(nm).data;
+                for (i, e) in entries.into_iter().enumerate() {
+                    if let Some((nk, nv)) = e {
+                        let fk = to_fkey(prog, nk, dst_ctx).unwrap_or(FKey::None);
+                        dst.slots.push(Some((nk, nv)));
+                        dst.index.insert(fk, i);
+                    } else {
+                        dst.slots.push(None);
+                    }
+                }
+                dst.free = src.free.clone();
+                dst.version = src.version;
+                nm
+            }
+            TAG_OTHER => match &as_other(v).kind {
+                FOtherKind::Handle(_) => {
+                    val_inc(v);
+                    v
+                }
+                FOtherKind::BoundMethod { bidx, is_free, obj } => {
+                    let nobj = deep_copy64(prog, *obj, src_ctx, dst_ctx, memo);
+                    let nv = new_other(FOtherKind::BoundMethod { bidx: *bidx, is_free: *is_free, obj: nobj });
+                    memo.insert(ptr, nv);
+                    nv
+                }
+                FOtherKind::Closure { fid, caps } => {
+                    let mut ncaps = Vec::with_capacity(caps.len());
+                    for &c in caps.iter() {
+                        ncaps.push(deep_copy64(prog, c, src_ctx, dst_ctx, memo));
+                    }
+                    let nv = new_other(FOtherKind::Closure { fid: *fid, caps: ncaps.into_boxed_slice() });
+                    memo.insert(ptr, nv);
+                    nv
+                }
+                FOtherKind::Cell(cell) => {
+                    let inner = cell.get(src_ctx);
+                    let nc = new_other(FOtherKind::Cell(FCell::new(dst_ctx, VAL_UNASSIGNED)));
+                    memo.insert(ptr, nc);
+                    let ninner = deep_copy64(prog, inner, src_ctx, dst_ctx, memo);
+                    if let FOtherKind::Cell(dc) = &mut as_other_mut(nc).kind {
+                        dc.set(dst_ctx, ninner);
+                    }
+                    val_dec(ninner);
+                    nc
+                }
+            },
+            _ => v,
+        }
+    }
+
+    // ---- Indexing & Slicing & Arithmetic Helpers --------------------------------------------
+    pub fn val_index_get(prog: &FProgram, target: u64, idx: u64, ctx: &FCowCtx, steps: &mut i32) -> R<u64> {
+        if (target & TAG_MASK) == TAG_LIST && idx < QNAN_BASE {
+            let sl = as_list(target).read(ctx).as_slice();
+            let count = sl.len() as f64;
+            let mut num = f64::from_bits(idx);
+            if num < 0.0 { num += count; }
+            if num >= 0.0 && num < count && !num.is_nan() {
+                *steps = 1;
+                let res = sl[num as i32 as usize];
+                val_inc(res);
+                return Ok(res);
+            }
+        }
+        if (target & TAG_MASK) == TAG_TUPLE && idx < QNAN_BASE {
+            let sl = tuple_elems((target & PTR_MASK) as *const FTuple);
+            let count = sl.len() as f64;
+            let mut num = f64::from_bits(idx);
+            if num < 0.0 { num += count; }
+            if num >= 0.0 && num < count && !num.is_nan() {
+                *steps = 1;
+                let res = sl[num as i32 as usize];
+                val_inc(res);
+                return Ok(res);
+            }
+        }
+        val_index_get_slow(prog, target, idx, ctx, steps)
+    }
+    #[cold]
+    #[inline(never)]
+    pub fn val_index_get_slow(prog: &FProgram, target: u64, idx: u64, ctx: &FCowCtx, steps: &mut i32) -> R<u64> {
+        if target == VAL_UNASSIGNED || idx == VAL_UNASSIGNED {
+            return Err(err("error_var_not_assigned", &["?".into()]));
+        }
+        if is_func_val(target) {
+            return Err(err("error_function_in_operator", &[func_val_name(prog, target), "[]".into()]));
+        }
+        if (target & TAG_MASK) == TAG_DICT {
+            if is_unhashable64(idx) {
+                return Err(err("error_bad_key", &[val_nice_el(prog, idx, ctx)]));
+            }
+            let key = to_fkey(prog, idx, ctx)?;
+            return match as_map(target).read(ctx).get(&key) {
+                Some(v) => {
+                    *steps = val_size(idx, ctx).max(1);
+                    Ok(v)
+                }
+                None => Err(err("error_key", &[val_nice_el(prog, idx, ctx)])),
+            };
+        }
+        if !is_seq64(target) {
+            return Err(err("error_index_on_non_indexable", &[val_nice_el(prog, target, ctx)]));
+        }
+        let Some(mut num) = as_num(idx) else {
+            return Err(err("error_index", &[val_nice_el(prog, idx, ctx), val_nice_el(prog, target, ctx)]));
+        };
+        let count = seq_len64(target, ctx) as f64;
+        if num < 0.0 { num += count; }
+        if num < 0.0 || num >= count || num.is_nan() {
+            return Err(err("error_index_out_of_bounds", &[fmt_num(num), val_nice_el(prog, target, ctx)]));
+        }
+        *steps = 1;
+        Ok(seq_get64(target, num as i32 as usize, ctx))
+    }
+
+    pub fn val_slice(prog: &FProgram, target: u64, indices: &[u64], ctx: &FCowCtx, steps: &mut i32) -> R<u64> {
+        if is_func_val(target) {
+            return Err(err("error_function_in_operator", &[func_val_name(prog, target), "[]".into()]));
+        }
+        if (target & TAG_MASK) == TAG_DICT {
+            return Err("error_slice_dict".into());
+        }
+        if !is_seq64(target) {
+            return Err(err("error_index_on_non_indexable", &[val_nice_el(prog, target, ctx)]));
+        }
+        let count = seq_len64(target, ctx) as f64;
+        let all_ok = indices.iter().all(|&o| as_num(o).is_some() || o == VAL_NONE);
+        if !all_ok && (indices.len() < 3 || indices[2] != VAL_NONE) {
+            return Err(err("error_index", &[val_nice_el(prog, indices[0], ctx), val_nice_el(prog, target, ctx)]));
+        }
+        let index_from = |o: u64, is_start: bool| -> R<f64> {
+            let mut num = match as_num(o) {
+                Some(n) => n,
+                None => {
+                    if o != VAL_NONE {
+                        return Err(err("error_index", &[val_nice_el(prog, o, ctx), val_nice_el(prog, target, ctx)]));
+                    }
+                    let neg_step = indices.len() == 3 && (as_num(indices[2]).unwrap_or(1.0) as i32) < 0;
+                    if neg_step == is_start { count } else { -1.0 }
+                }
+            };
+            if num < 0.0 && o != VAL_NONE {
+                num += count;
+            }
+            Ok(num)
+        };
+        let mut num = index_from(indices[0], true)?;
+        let mut val = index_from(indices[1], false)?;
+        let step = if indices.len() == 3 {
+            as_num(indices[2]).ok_or_else(|| "error_index".to_string())?
+        } else {
+            1.0
+        };
+        if step == 0.0 {
+            return Err("error_zero_step".into());
+        }
+        if step > 0.0 {
+            num = num.max(0.0);
+            val = val.min(count);
+        } else {
+            val = val.max(-1.0);
+            num = num.min(count - 1.0);
+        }
+        let mut out = Vec::new();
+        let mut i = num;
+        while i >= 0.0 && i < count && ((step >= 0.0 && i < val) || (step < 0.0 && i > val)) {
+            out.push(seq_get64(target, i as i32 as usize, ctx));
+            i += step;
+        }
+        *steps = (out.len() as i32).max(1);
+        Ok(match target & TAG_MASK {
+            TAG_TUPLE => new_tuple_owned(&out),
+            TAG_STR => {
+                let mut s = String::with_capacity(out.len());
+                for x in out {
+                    s.push_str(&as_str(x).s);
+                    val_dec(x);
+                }
+                new_fstr(&s)
+            }
+            _ => FList::new_val(ctx, FVec::from_vec_owned(out)),
+        })
+    }
+
+    pub const AUG_EQ: u8 = 0;
+    pub const AUG_ADD: u8 = 1;
+    pub const AUG_SUB: u8 = 2;
+    pub const AUG_MUL: u8 = 3;
+    pub const AUG_DIV: u8 = 4;
+    pub const AUG_FDIV: u8 = 5;
+    pub const AUG_MOD: u8 = 6;
+
+    pub fn aug_op_code(op: &str) -> u8 {
+        match op {
+            "=" => AUG_EQ,
+            "+=" => AUG_ADD,
+            "-=" => AUG_SUB,
+            "*=" => AUG_MUL,
+            "/=" => AUG_DIV,
+            "//=" => AUG_FDIV,
+            "%=" => AUG_MOD,
+            _ => AUG_EQ,
+        }
+    }
+    pub fn aug_op_str(code: u8) -> &'static str {
+        match code {
+            AUG_ADD => "+=",
+            AUG_SUB => "-=",
+            AUG_MUL => "*=",
+            AUG_DIV => "/=",
+            AUG_FDIV => "//=",
+            AUG_MOD => "%=",
+            _ => "=",
+        }
+    }
+
+    /// Computes augmented assignment result (returns owned Val64 + ops cost).
+    pub fn val_aug_assign(prog: &FProgram, before: u64, rhs: u64, op: u8, ctx: &FCowCtx) -> R<(u64, i64)> {
+        if op == AUG_EQ {
+            val_inc(rhs);
+            return Ok((rhs, 0));
+        }
+        if op == AUG_ADD {
+            if let (Some(a), Some(b)) = (as_num(before), as_num(rhs)) {
+                return Ok((val_num(a + b), 1));
+            }
+            if (before & TAG_MASK) == TAG_LIST && is_enumerable64(rhs) {
+                let items = enumerate64(rhs, ctx);
+                let n = items.len() as i64;
+                let l = as_list_mut(before).write(ctx);
+                for x in items {
+                    l.push(x);
+                }
+                val_inc(before);
+                return Ok((before, n));
+            }
+            if (before & TAG_MASK) == TAG_STR && (rhs & TAG_MASK) == TAG_STR {
+                let s = format!("{}{}", &as_str(before).s, &as_str(rhs).s);
+                let n = s.chars().count() as i64;
+                return Ok((new_fstr(&s), n));
+            }
+            if (before & TAG_MASK) == TAG_TUPLE && (rhs & TAG_MASK) == TAG_TUPLE {
+                let a = tuple_elems((before & PTR_MASK) as *const FTuple);
+                let b = tuple_elems((rhs & PTR_MASK) as *const FTuple);
+                let mut out = Vec::with_capacity(a.len() + b.len());
+                for &x in a { val_inc(x); out.push(x); }
+                for &x in b { val_inc(x); out.push(x); }
+                let n = out.len() as i64;
+                return Ok((new_tuple_owned(&out), n));
+            }
+            return Err(err("error_bad_bin_operator", &["+=".into(), val_nice_el(prog, before, ctx), val_nice_el(prog, rhs, ctx)]));
+        }
+        let (a, b) = match (as_num(before), as_num(rhs)) {
+            (Some(a), Some(b)) => (a, b),
+            _ => return Err(err("error_arith_assign_not_used_on_number", &[aug_op_str(op).into()])),
+        };
+        let v = match op {
+            AUG_SUB => a - b,
+            AUG_MUL => a * b,
+            AUG_DIV => a / b,
+            AUG_FDIV => (a / b).floor(),
+            AUG_MOD => py_modulo(a, b),
+            _ => return Err(err("error_arith_assign_not_used_on_number", &[aug_op_str(op).into()])),
+        };
+        Ok((val_num(v), 1))
+    }
+
+    pub fn val_index_set(prog: &FProgram, target: u64, idx: u64, rhs: u64, aug_op: u8, ctx: &FCowCtx) -> R<i64> {
+        if (target & TAG_MASK) == TAG_LIST && idx < QNAN_BASE {
+            let l = as_list_mut(target);
+            let len = l.read(ctx).len;
+            let count = len as f64;
+            let mut num = f64::from_bits(idx);
+            if num < 0.0 { num += count; }
+            if num >= 0.0 && num < count && !num.is_nan() {
+                let i = num as i32 as usize;
+                if aug_op == AUG_EQ {
+                    let w = l.write(ctx);
+                    val_inc(rhs);
+                    let old = w.as_slice()[i];
+                    w.as_mut_slice()[i] = rhs;
+                    val_dec(old);
+                    return Ok(1);
+                }
+                if aug_op == AUG_ADD && rhs < QNAN_BASE {
+                    let cur = l.read(ctx).as_slice()[i];
+                    if cur < QNAN_BASE {
+                        let w = l.write(ctx);
+                        w.as_mut_slice()[i] = val_num(f64::from_bits(cur) + f64::from_bits(rhs));
+                        return Ok(2);
+                    }
+                }
+            }
+        }
+        val_index_set_slow(prog, target, idx, rhs, aug_op, ctx)
+    }
+    #[cold]
+    #[inline(never)]
+    pub fn val_index_set_slow(prog: &FProgram, target: u64, idx: u64, rhs: u64, aug_op: u8, ctx: &FCowCtx) -> R<i64> {
+        if target == VAL_UNASSIGNED || idx == VAL_UNASSIGNED || rhs == VAL_UNASSIGNED {
+            return Err(err("error_var_not_assigned", &["?".into()]));
+        }
+        if (target & TAG_MASK) == TAG_DICT {
+            if is_unhashable64(idx) {
+                return Err(err("error_bad_key", &[val_nice_el(prog, idx, ctx)]));
+            }
+            let key = to_fkey(prog, idx, ctx)?;
+            if aug_op == AUG_EQ {
+                let n = val_size(idx, ctx).max(1) as i64;
+                as_map_mut(target).write(ctx).put(key, idx, rhs);
+                return Ok(n);
+            }
+            let before = match as_map(target).read(ctx).get(&key) {
+                Some(v) => v,
+                None => return Err(err("error_key", &[val_nice_el(prog, idx, ctx)])),
+            };
+            let res = val_aug_assign(prog, before, rhs, aug_op, ctx);
+            val_dec(before);
+            let (nv, exec_t) = res?;
+            let n = val_size(idx, ctx).max(1) as i64;
+            as_map_mut(target).write(ctx).put(key, idx, nv);
+            val_dec(nv);
+            return Ok(n + exec_t);
+        }
+        if !is_seq64(target) {
+            return Err(err("error_index_on_non_indexable", &[val_nice_el(prog, target, ctx)]));
+        }
+        let Some(mut num) = as_num(idx) else {
+            return Err(err("error_index", &[val_nice_el(prog, idx, ctx), val_nice_el(prog, target, ctx)]));
+        };
+        let count = seq_len64(target, ctx) as f64;
+        if num < 0.0 { num += count; }
+        if num < 0.0 || num >= count || num.is_nan() {
+            return Err(err("error_index_out_of_bounds", &[fmt_num(num), val_nice_el(prog, target, ctx)]));
+        }
+        let i = num as i32 as usize;
+        let (nv, exec_t) = if aug_op == AUG_EQ {
+            val_inc(rhs);
+            (rhs, 0)
+        } else {
+            let before = seq_get64(target, i, ctx);
+            let r = val_aug_assign(prog, before, rhs, aug_op, ctx);
+            val_dec(before);
+            r?
+        };
+        match target & TAG_MASK {
+            TAG_LIST => {
+                let w = as_list_mut(target).write(ctx);
+                let old = w.as_slice()[i];
+                w.as_mut_slice()[i] = nv;
+                val_dec(old);
+                Ok(1 + exec_t)
+            }
+            TAG_TUPLE => {
+                val_dec(nv);
+                Err("error_index_on_tuple".into())
+            }
+            _ => {
+                val_dec(nv);
+                Err(err("error_index", &[val_nice_el(prog, idx, ctx), val_nice_el(prog, target, ctx)]))
+            }
+        }
+    }
+
+    pub fn val_add_slow(prog: &FProgram, a: u64, b: u64, ctx: &FCowCtx) -> R<(u64, i64)> {
+        if a == VAL_UNASSIGNED || b == VAL_UNASSIGNED {
+            return Err(err("error_var_not_assigned", &["?".into()]));
+        }
+        if is_func_val(a) {
+            return Err(err("error_function_in_operator", &[func_val_name(prog, a), "+".into()]));
+        }
+        if is_func_val(b) {
+            return Err(err("error_function_in_operator", &[func_val_name(prog, b), "+".into()]));
+        }
+        if let (Some(x), Some(y)) = (as_num(a), as_num(b)) {
+            return Ok((val_num(x + y), 1));
+        }
+        if (a & TAG_MASK) == TAG_LIST && is_seq64(b) {
+            let mut out = FVec::from_slice_inc(as_list(a).read(ctx).as_slice());
+            let rhs_items = seq_items64(b, ctx);
+            for x in rhs_items { out.push(x); }
+            let steps = (out.len as i64).max(1);
+            return Ok((FList::new_val(ctx, out), steps));
+        }
+        if (a & TAG_MASK) == TAG_TUPLE && (b & TAG_MASK) == TAG_TUPLE {
+            let sa = tuple_elems((a & PTR_MASK) as *const FTuple);
+            let sb = tuple_elems((b & PTR_MASK) as *const FTuple);
+            let mut out = Vec::with_capacity(sa.len() + sb.len());
+            for &x in sa { val_inc(x); out.push(x); }
+            for &x in sb { val_inc(x); out.push(x); }
+            let steps = (out.len() as i64).max(1);
+            return Ok((new_tuple_owned(&out), steps));
+        }
+        if (a & TAG_MASK) == TAG_STR && (b & TAG_MASK) == TAG_STR {
+            let s = format!("{}{}", &as_str(a).s, &as_str(b).s);
+            let steps = ((as_str(a).char_len + as_str(b).char_len) as i64).max(1);
+            return Ok((new_fstr(&s), steps));
+        }
+        Err(err("error_bad_bin_operator", &["+".into(), val_nice_el(prog, a, ctx), val_nice_el(prog, b, ctx)]))
+    }
+
+    pub fn val_arith_slow(prog: &FProgram, bop: BOp, a: u64, b: u64, ctx: &FCowCtx) -> R<u64> {
+        if a == VAL_UNASSIGNED || b == VAL_UNASSIGNED {
+            return Err(err("error_var_not_assigned", &["?".into()]));
+        }
+        let op = match bop {
+            BOp::Sub => "-", BOp::Mul => "*", BOp::Div => "/", BOp::FloorDiv => "//", BOp::Mod => "%", BOp::Pow => "**", _ => "?",
+        };
+        if is_func_val(a) {
+            return Err(err("error_function_in_operator", &[func_val_name(prog, a), op.into()]));
+        }
+        if is_func_val(b) {
+            return Err(err("error_function_in_operator", &[func_val_name(prog, b), op.into()]));
+        }
+        if matches!(bop, BOp::Div | BOp::FloorDiv | BOp::Mod) && as_num(b) == Some(0.0) {
+            return Err("error_division_by_zero".into());
+        }
+        let (x, y) = match (as_num(a), as_num(b)) {
+            (Some(x), Some(y)) => (x, y),
+            _ => return Err(err("error_bad_bin_operator", &[op.into(), val_nice_el(prog, a, ctx), val_nice_el(prog, b, ctx)])),
+        };
+        Ok(val_num(match bop {
+            BOp::Sub => x - y,
+            BOp::Mul => x * y,
+            BOp::Div => x / y,
+            BOp::FloorDiv => (x / y).floor(),
+            BOp::Mod => py_modulo(x, y),
+            BOp::Pow => x.powf(y),
+            _ => return Err(err("error_bad_bin_operator", &[op.into(), val_nice_el(prog, a, ctx), val_nice_el(prog, b, ctx)])),
+        }))
+    }
+    // ---- Chunk 2: Register IR & AST-to-Register Compiler ------------------------------------
+    #[inline(always)]
+    pub fn val_same_state(a: u64, b: u64) -> bool {
+        if a == b {
+            return true;
+        }
+        if a < HEAP_BASE || b < HEAP_BASE || (a & TAG_MASK) != (b & TAG_MASK) {
+            return false;
+        }
+        match a & TAG_MASK {
+            TAG_STR => as_str(a).s == as_str(b).s,
+            TAG_RANGE => {
+                let (ra, rb) = (as_range(a), as_range(b));
+                ra.start.to_bits() == rb.start.to_bits()
+                    && ra.stop.to_bits() == rb.stop.to_bits()
+                    && ra.step.to_bits() == rb.step.to_bits()
+            }
+            TAG_TUPLE => {
+                let ta = tuple_elems((a & PTR_MASK) as *const FTuple);
+                let tb = tuple_elems((b & PTR_MASK) as *const FTuple);
+                ta.len() == tb.len() && ta.iter().zip(tb.iter()).all(|(&x, &y)| val_same_state(x, y))
+            }
+            _ => false,
+        }
+    }
+
+    pub const COP_EQ: u8 = 0;
+    pub const COP_NE: u8 = 1;
+    pub const COP_LT: u8 = 2;
+    pub const COP_LE: u8 = 3;
+    pub const COP_GT: u8 = 4;
+    pub const COP_GE: u8 = 5;
+    pub const COP_IN: u8 = 6;
+    pub const COP_NOT_IN: u8 = 7;
+
+    #[inline(always)]
+    pub fn cop_to_u8(c: COp) -> u8 {
+        match c {
+            COp::Eq => COP_EQ,
+            COp::Ne => COP_NE,
+            COp::Lt => COP_LT,
+            COp::Le => COP_LE,
+            COp::Gt => COP_GT,
+            COp::Ge => COP_GE,
+            COp::In => COP_IN,
+            COp::NotIn => COP_NOT_IN,
+            COp::Other => 8,
+        }
+    }
+    #[inline(always)]
+    pub fn u8_to_cop(c: u8) -> COp {
+        match c {
+            COP_EQ => COp::Eq,
+            COP_NE => COp::Ne,
+            COP_LT => COp::Lt,
+            COP_LE => COp::Le,
+            COP_GT => COp::Gt,
+            COP_GE => COp::Ge,
+            COP_IN => COp::In,
+            COP_NOT_IN => COp::NotIn,
+            _ => COp::Other,
+        }
+    }
+
+    #[derive(Clone, Copy)]
+    pub enum GateAtom {
+        Lit(f64),
+        Local(u16),
+        Global(u32),
+    }
+
+    #[derive(Clone, Copy)]
+    pub enum GateExpr {
+        Atom(GateAtom),
+        Add(GateAtom, GateAtom),
+        Sub(GateAtom, GateAtom),
+    }
+
+    #[derive(Clone, Copy)]
+    pub struct TimeGateInfo {
+        pub op: u8,        // 0:<, 1:<=, 2:>, 3:>=
+        pub adj_sign: i8,  // -1, 0, +1
+        pub adj: GateAtom, // valid if adj_sign != 0
+        pub rhs: GateExpr,
+    }
+
+    #[derive(Clone, Copy)]
+    pub struct ItemGateInfo {
+        pub op: u8, // 0:<, 1:<=, 2:>, 3:>=, 4:==, 5:!=
+        pub rhs: GateExpr,
+    }
+
+    #[derive(Clone, Copy)]
+    pub struct WaitTimeInfo {
+        pub deadline: GateAtom,
+        pub period: i64, // 1 for continue, 2 for pass
+    }
+
+    #[derive(Clone)]
+    pub enum ClockExpr {
+        ClockVar,
+        Lit(f64),
+        Local(u16),
+        Global(u32),
+        NumItemsLocal(u16),
+        NumItemsGlobal(u32),
+        NumItemsConst(u8),
+        Bin(BOp, Box<ClockExpr>, Box<ClockExpr>),
+    }
+
+    #[derive(Clone)]
+    pub struct ClockCmp {
+        pub cop: COp,
+        pub lhs: ClockExpr,
+        pub rhs: ClockExpr,
+    }
+
+    #[derive(Clone)]
+    pub struct ClockLoopInfo {
+        pub loop_id: u32,
+        pub v_local: u16,
+        pub cmps: Vec<ClockCmp>,
+    }
+
+    #[derive(Clone, Copy)]
+    pub enum CaptureSrc {
+        Local(u16), // enclosing frame's local (a Cell)
+        Cap(u16),   // enclosing frame's cap[idx] (a Cell)
+    }
+
+    #[derive(Clone, Copy)]
+    pub enum FInst {
+        LoadConst(u16, u64),             // dst, immediate Val64
+        LoadConstStr(u16, u32),          // dst, idx into prog.const_strs
+        LoadConstStatic(u16, u64),       // dst, val (folded static Bag.Member -> charge(0), sets last_static=true)
+        Mov(u16, u16),                   // dst, src
+        LoadLocal(u16, u16),             // dst, lid
+        StoreLocal(u16, u16),            // lid, src (charge(0))
+        AugLocal(u16, u16, u8),          // lid, rhs, aug_op
+        LoadCell(u16, u16),              // dst, lid
+        StoreCell(u16, u16),             // lid, src (charge(0))
+        AugCell(u16, u16, u8),           // lid, rhs, aug_op
+        LoadCap(u16, u16),               // dst, cid
+        StoreCap(u16, u16),              // cid, src (pass_rec bad, charge(0))
+        AugCap(u16, u16, u8),            // cid, rhs, aug_op (pass_rec bad)
+        LoadGlobal(u16, u32),            // dst, gid
+        StoreGlobal(u32, u16),           // gid, src (pass_rec bad, charge(0))
+        AugGlobal(u32, u16, u8),         // gid, rhs, aug_op (pass_rec bad)
+        Add(u16, u16, u16),              // dst, a, b
+        Sub(u16, u16, u16),              // dst, a, b
+        Mul(u16, u16, u16),              // dst, a, b
+        Div(u16, u16, u16),              // dst, a, b
+        FloorDiv(u16, u16, u16),         // dst, a, b
+        Mod(u16, u16, u16),              // dst, a, b
+        Pow(u16, u16, u16),              // dst, a, b
+        AddImm(u16, u16, f64),           // dst, a, f64 imm
+        SubImm(u16, u16, f64),           // dst, a, f64 imm
+        UnaryPos(u16, u16),              // dst, src (0 ops, no charge)
+        UnaryNeg(u16, u16),              // dst, src (0 ops, no charge)
+        UnaryNot(u16, u16),              // dst, src (0 ops, no charge)
+        Cmp2(u16, u16, u16, u8),         // dst, a, b, cop
+        CmpJumpFirst(u16, u16, u16, u8, u32), // ra, rb, dst_tmp, cop|(items_spin<<7), else_pc (followed by CondJumpFirst)
+        CmpLoopCond(u16, u16, u8, u32, u32),  // ra, rb, cop|(items_spin<<7), body_pc, else_pc
+        CmpChain(u16, u16, u32),         // dst, base_reg, chain_idx
+        GetIdx(u16, u16, u16),           // dst, target, idx
+        Slice(u16, u16, u16, u8),        // dst, target, arg_start, nargs
+        CheckIndexable(u16),             // target
+        SetIdx(u16, u16, u16, u8),       // target, idx, rhs, aug_op
+        SetSlice(u16, u16, u8, u16, u8), // target, arg_start, nargs, rhs, aug_op
+        DotAttr(u16, u16, u32, u32),     // dst, obj, str_idx, fallback_gid (u32::MAX if none)
+        StoreAttr(u16, u32, u16, u8),    // target, str_idx, rhs, aug_op
+        MkList(u16, u16, u16),           // dst, start, count
+        MkTuple(u16, u16, u16),          // dst, start, count
+        MkDict(u16, u16, u16),           // dst, start, num_pairs
+        MkSet(u16, u16, u16),            // dst, start, count
+        Unpack(u16, u16, u16),           // src, dst_start, count
+        Jump(u32),
+        JumpIfFalseCharge(u16, u32),     // and: if !truth(r) { pc = t; charge(1); }
+        JumpIfTrueCharge(u16, u32),      // or: if truth(r) { pc = t; charge(1); }
+        Charge(u32),
+        IfLit(bool, u32),                // first pass of literal if/while: if !b { pc = t }; charge(1)
+        CondJumpFirst(u16, u32, bool),   // reg, else_pc, items_spin: clear waits, jump if false, charge(1)
+        LoopCond(u16, u32, u32, bool),   // reg, body_pc, else_pc, items_spin: clear waits, jump (0 ops)
+        YieldPoint,                      // unconditional yield_stops()
+        Pass,                            // charge(1)
+        BrkCont(u32),                    // pc = t; charge(0)
+        RangeForPrep(u16, u8),           // arg_start, nargs (1..=3): push FIter::Range, charge(1)
+        ForRangeInit,                    // pass_rec bad, charge(1)
+        ForRangeNext(u16, u32),          // dst_local, end_pc (plain non-cell local)
+        ForInit(u16),                    // iterable_reg: pass_rec bad, push FIter, charge(1)
+        ForNext(u16, u32),               // dst_reg, end_pc
+        IterPop,                         // pass_rec bad, pop iter
+        WaitPreTime(u32),                // idx into func.wait_times
+        WaitPreItemSpin,
+        PassMark(u32),                   // loop_id
+        DefGlobal(u32, u32, bool),       // gid, fid, is_static (pass_rec bad, charge(1))
+        DefLocal(u16, u32, bool, bool),  // lid, fid, is_static, is_cell (pass_rec bad, charge(1))
+        CallBuiltin(u16, u8, u16, u8, u32), // dst, bidx, arg_start, argc, gate_tag
+        CallMethod(u16, u8, u16, u16, u8),  // dst, bidx, obj, arg_start, argc
+        CallGlobal(u16, u32, u16, u8),      // dst, gid, arg_start, argc
+        CallDyn(u16, u16, u16, u8, i32),    // dst, callee_reg, arg_start, argc, static_local (-1 = not static, >=0 = local idx)
+        Return(u16),
+        ReturnNone,
+        ModuleEnd,
+        Fail(u8),
+    }
+
+    pub struct FFunc {
+        pub name: Box<str>,
+        pub def_line: u32,
+        pub insts: Vec<FInst>,
+        pub num_params: u16,
+        pub num_defaults: u16,
+        pub num_locals: u16,
+        pub num_regs: u16,
+        pub default_entry_pcs: Vec<u32>,
+        pub local_names: Vec<Box<str>>,
+        pub cell_locals: Vec<u16>,
+        pub captures: Vec<CaptureSrc>,
+        pub has_static_local: bool,
+        pub cmp_chains: Vec<Vec<u8>>,
+        pub time_gates: Vec<TimeGateInfo>,
+        pub item_gates: Vec<ItemGateInfo>,
+        pub wait_times: Vec<WaitTimeInfo>,
+        pub clock_loops: Vec<ClockLoopInfo>,
+        pub pass_loops: Vec<Vec<u16>>,   // loop_id -> written local indices
+        pub line_table: Vec<(u32, u32)>, // sorted by pc: (pc, line_num)
+    }
+
+    impl FFunc {
+        pub fn line_at(&self, pc: u32) -> u32 {
+            if self.line_table.is_empty() {
+                return self.def_line;
+            }
+            let idx = match self.line_table.binary_search_by_key(&pc, |&(p, _)| p) {
+                Ok(i) => i,
+                Err(0) => 0,
+                Err(i) => i - 1,
+            };
+            self.line_table[idx].1
+        }
+    }
+
+    pub struct FProgram {
+        pub file_name: Box<str>,
+        pub tree_node_count: usize,
+        pub funcs: Vec<FFunc>,
+        pub global_names: Vec<Box<str>>,
+        pub init_globals: Vec<u64>,       // all immediates (slot 0 = VAL_NONE, filled with const_strs[0] per thread)
+        pub init_global_static: Vec<u8>,
+        pub const_strs: Vec<Box<str>>,    // slot 0 is always "__main__"
+        pub attr_strs: Vec<Box<str>>,
+        #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+        pub jit: std::sync::OnceLock<Option<jit::JitModule>>,
+    }
+
+    fn builtin_info(name: &str) -> Option<(u8, bool)> {
+        for (i, &(n, is_free)) in FUNCTION_LIST.iter().enumerate() {
+            if n == name {
+                return Some((i as u8, is_free));
+            }
+        }
+        None
+    }
+
+    fn bag_ns_of(name: &str) -> Option<u8> {
+        match name {
+            "Items" => Some(NS_ITEMS),
+            "Entities" => Some(NS_ENTITIES),
+            "Grounds" => Some(NS_GROUNDS),
+            "Unlocks" => Some(NS_UNLOCKS),
+            "Hats" => Some(NS_HATS),
+            "Leaderboards" => Some(NS_LEADERBOARDS),
+            _ => None,
+        }
+    }
+
+    fn dir_of(name: &str) -> Option<u8> {
+        match name {
+            "North" => Some(0),
+            "East" => Some(1),
+            "South" => Some(2),
+            "West" => Some(3),
+            _ => None,
+        }
+    }
+
+    fn is_method_builtin(name: &str) -> Option<u8> {
+        match name {
+            "append" => Some(B_APPEND),
+            "add" => Some(B_ADD),
+            "remove" => Some(B_REMOVE),
+            "pop" => Some(B_POP),
+            "insert" => Some(B_INSERT),
+            _ => None,
+        }
+    }
+
+    struct FnMeta {
+        fid: u32,
+        node: Rc<Node>,
+        parent_fid: Option<u32>,
+        local_names: Vec<Rc<str>>,
+        local_map: FxMap<usize, u16>,
+        cell_locals: Vec<u16>,
+        is_cell: Vec<bool>,
+        captures: Vec<(usize, CaptureSrc)>, // (name_key, src in parent)
+        cap_map: FxMap<usize, u16>,
+    }
+
+    struct ProgBuilder {
+        metas: Vec<FnMeta>,
+        fn_by_node: FxMap<usize, u32>,
+        global_names: Vec<Rc<str>>,
+        global_map: FxMap<usize, u32>,
+        mutated_globals: HashSet<usize, std::hash::BuildHasherDefault<Fx>>,
+        const_strs: Vec<Box<str>>,
+        const_str_map: FxMap<String, u32>,
+        attr_strs: Vec<Box<str>>,
+        attr_str_map: FxMap<usize, u32>,
+        node_count: usize,
+        unsupported: bool,
+    }
+
+    impl ProgBuilder {
+        fn new(root: &Rc<Node>) -> ProgBuilder {
+            let mut pb = ProgBuilder {
+                metas: Vec::new(),
+                fn_by_node: FxMap::default(),
+                global_names: Vec::new(),
+                global_map: FxMap::default(),
+                mutated_globals: HashSet::default(),
+                const_strs: vec![Box::from("__main__")],
+                const_str_map: FxMap::default(),
+                attr_strs: Vec::new(),
+                attr_str_map: FxMap::default(),
+                node_count: 0,
+                unsupported: false,
+            };
+            pb.const_str_map.insert("__main__".to_string(), 0);
+            pb.intern_global(&intern("__name__"));
+            for &(n, _) in FUNCTION_LIST.iter() {
+                pb.intern_global(&intern(n));
+            }
+            for n in ["Items", "Entities", "Grounds", "Unlocks", "Hats", "Leaderboards", "North", "East", "South", "West"] {
+                pb.intern_global(&intern(n));
+            }
+            pb.metas.push(FnMeta {
+                fid: 0,
+                node: root.clone(),
+                parent_fid: None,
+                local_names: Vec::new(),
+                local_map: FxMap::default(),
+                cell_locals: Vec::new(),
+                is_cell: Vec::new(),
+                captures: Vec::new(),
+                cap_map: FxMap::default(),
+            });
+            pb
+        }
+
+        fn intern_global(&mut self, name: &Rc<str>) -> u32 {
+            let k = name_key(name);
+            if let Some(&id) = self.global_map.get(&k) {
+                return id;
+            }
+            let id = self.global_names.len() as u32;
+            self.global_names.push(name.clone());
+            self.global_map.insert(k, id);
+            id
+        }
+
+        fn intern_const_str(&mut self, s: &str) -> u32 {
+            if let Some(&id) = self.const_str_map.get(s) {
+                return id;
+            }
+            let id = self.const_strs.len() as u32;
+            self.const_strs.push(Box::from(s));
+            self.const_str_map.insert(s.to_string(), id);
+            id
+        }
+
+        fn intern_attr_str(&mut self, s: &Rc<str>) -> u32 {
+            let k = name_key(s);
+            if let Some(&id) = self.attr_str_map.get(&k) {
+                return id;
+            }
+            let id = self.attr_strs.len() as u32;
+            self.attr_strs.push(Box::from(s.as_ref()));
+            self.attr_str_map.insert(k, id);
+            id
+        }
+
+        fn scan_target(&mut self, n: &Rc<Node>, fid: u32) {
+            self.node_count += 1;
+            match &n.kind {
+                NK::Value(v) => {
+                    if v.as_ref() == "tap" { self.unsupported = true; return; }
+                    self.note_ref(fid, v, true);
+                }
+                NK::List | NK::Tuple => {
+                    if let Some(seq) = n.slots.first() {
+                        self.node_count += 1;
+                        for el in &seq.slots {
+                            self.scan_target(el, fid);
+                        }
+                    }
+                }
+                NK::Bracket => {
+                    if let Some(inner) = n.slots.first() {
+                        self.scan_target(inner, fid);
+                    }
+                }
+                NK::Binary(_, _, _) => {
+                    for s in &n.slots {
+                        self.collect_and_scan(s, fid);
+                    }
+                }
+                _ => {
+                    for s in &n.slots {
+                        self.collect_and_scan(s, fid);
+                    }
+                }
+            }
+        }
+
+        fn collect_and_scan(&mut self, n: &Rc<Node>, cur_fid: u32) {
+            if self.unsupported {
+                return;
+            }
+            self.node_count += 1;
+            match &n.kind {
+                NK::Import { .. } => {
+                    self.unsupported = true;
+                    return;
+                }
+                NK::Value(v) => {
+                    if v.as_ref() == "tap" {
+                        self.unsupported = true;
+                        return;
+                    }
+                    self.note_ref(cur_fid, v, false);
+                }
+                NK::Def(name, _) => {
+                    self.note_ref(cur_fid, name, true);
+                    let fnode = &n.slots[0];
+                    self.node_count += 1;
+                    if let NK::Function { params, vars, .. } = &fnode.kind {
+                        let fid = self.metas.len() as u32;
+                        let mut local_names = Vec::with_capacity(vars.len());
+                        let mut local_map = FxMap::default();
+                        for p in params {
+                            let k = name_key(p);
+                            if !local_map.contains_key(&k) {
+                                local_map.insert(k, local_names.len() as u16);
+                                local_names.push(p.clone());
+                            }
+                        }
+                        for v in vars {
+                            let k = name_key(v);
+                            if !local_map.contains_key(&k) {
+                                local_map.insert(k, local_names.len() as u16);
+                                local_names.push(v.clone());
+                            }
+                        }
+                        let nl = local_names.len();
+                        self.fn_by_node.insert(Rc::as_ptr(fnode) as usize, fid);
+                        self.metas.push(FnMeta {
+                            fid,
+                            node: fnode.clone(),
+                            parent_fid: Some(cur_fid),
+                            local_names,
+                            local_map,
+                            cell_locals: Vec::new(),
+                            is_cell: vec![false; nl],
+                            captures: Vec::new(),
+                            cap_map: FxMap::default(),
+                        });
+                        for slot in &fnode.slots {
+                            self.collect_and_scan(slot, fid);
+                        }
+                    }
+                }
+                NK::Assignment(_) => {
+                    self.collect_and_scan(&n.slots[1], cur_fid);
+                    self.scan_target(&n.slots[0], cur_fid);
+                }
+                NK::For => {
+                    self.collect_and_scan(&n.slots[0], cur_fid);
+                    self.scan_target(&n.slots[2], cur_fid);
+                    self.collect_and_scan(&n.slots[1], cur_fid);
+                }
+                NK::Binary(_, _, BOp::Dot) => {
+                    self.collect_and_scan(&n.slots[0], cur_fid);
+                    self.node_count += 1;
+                    if let NK::Value(m) = &n.slots[1].kind {
+                        if is_method_builtin(m).is_some() {
+                            self.note_ref(cur_fid, m, false);
+                        } else if !matches!(&n.slots[0].kind, NK::Value(b) if bag_ns_of(b).is_some()) {
+                            self.note_ref(cur_fid, m, false);
+                        }
+                    } else {
+                        self.node_count -= 1;
+                        self.collect_and_scan(&n.slots[1], cur_fid);
+                    }
+                }
+                _ => {
+                    for s in &n.slots {
+                        self.collect_and_scan(s, cur_fid);
+                    }
+                }
+            }
+        }
+
+        /// Ensure `name` is captured down from ancestor `anc_fid` into `fid`, returning cap idx in `fid`.
+        fn ensure_capture(&mut self, fid: u32, k: usize) -> Option<u16> {
+            if fid == 0 {
+                return None;
+            }
+            if let Some(&cid) = self.metas[fid as usize].cap_map.get(&k) {
+                return Some(cid);
+            }
+            let parent = self.metas[fid as usize].parent_fid?;
+            if parent == 0 {
+                return None;
+            }
+            let src = if let Some(&lid) = self.metas[parent as usize].local_map.get(&k) {
+                if !self.metas[parent as usize].is_cell[lid as usize] {
+                    self.metas[parent as usize].is_cell[lid as usize] = true;
+                    self.metas[parent as usize].cell_locals.push(lid);
+                }
+                CaptureSrc::Local(lid)
+            } else {
+                let pcid = self.ensure_capture(parent, k)?;
+                CaptureSrc::Cap(pcid)
+            };
+            let cid = self.metas[fid as usize].captures.len() as u16;
+            self.metas[fid as usize].captures.push((k, src));
+            self.metas[fid as usize].cap_map.insert(k, cid);
+            Some(cid)
+        }
+
+        fn note_ref(&mut self, fid: u32, name: &Rc<str>, is_write: bool) {
+            let k = name_key(name);
+            if fid != 0 {
+                if self.metas[fid as usize].local_map.contains_key(&k) {
+                    return;
+                }
+                if self.ensure_capture(fid, k).is_some() {
+                    return;
+                }
+            }
+            self.intern_global(name);
+            if is_write {
+                self.mutated_globals.insert(k);
+            }
+        }
+    }
+
+    #[derive(Clone, Copy)]
+    enum VarLoc {
+        Local(u16),
+        Cell(u16),
+        Cap(u16),
+        Global(u32),
+    }
+
+    struct FnCompiler<'a> {
+        pb: &'a mut ProgBuilder,
+        fid: u32,
+        insts: Vec<FInst>,
+        num_locals: u16,
+        temp_top: u16,
+        max_regs: u16,
+        has_static_local: bool,
+        loops: Vec<(Vec<usize>, Vec<usize>)>, // (break fixups, continue fixups)
+        cmp_chains: Vec<Vec<u8>>,
+        time_gates: Vec<TimeGateInfo>,
+        item_gates: Vec<ItemGateInfo>,
+        wait_times: Vec<WaitTimeInfo>,
+        clock_loops: Vec<ClockLoopInfo>,
+        pass_loops: Vec<Vec<u16>>,
+        call_gates: FxMap<usize, u32>, // call node ptr -> gate_tag
+        line_table: Vec<(u32, u32)>,
+        last_line: u32,
+    }
+
+    impl<'a> FnCompiler<'a> {
+        fn new(pb: &'a mut ProgBuilder, fid: u32) -> FnCompiler<'a> {
+            let num_locals = pb.metas[fid as usize].local_names.len() as u16;
+            FnCompiler {
+                pb,
+                fid,
+                insts: Vec::new(),
+                num_locals,
+                temp_top: num_locals,
+                max_regs: num_locals,
+                has_static_local: false,
+                loops: Vec::new(),
+                cmp_chains: Vec::new(),
+                time_gates: Vec::new(),
+                item_gates: Vec::new(),
+                wait_times: Vec::new(),
+                clock_loops: Vec::new(),
+                pass_loops: Vec::new(),
+                call_gates: FxMap::default(),
+                line_table: Vec::new(),
+                last_line: 0,
+            }
+        }
+
+        fn note_node(&mut self, n: *const Node) {
+            if let Some(nr) = unsafe { n.as_ref() } {
+                let ln = nr.file.line_of(nr.word_start) as u32;
+                if ln != self.last_line {
+                    self.last_line = ln;
+                    let pc = self.insts.len() as u32;
+                    if let Some(last) = self.line_table.last_mut() {
+                        if last.0 == pc {
+                            last.1 = ln;
+                            return;
+                        }
+                    }
+                    self.line_table.push((pc, ln));
+                }
+            }
+        }
+
+        fn alloc_temp(&mut self) -> u16 {
+            let r = self.temp_top;
+            self.temp_top += 1;
+            if self.temp_top > self.max_regs {
+                self.max_regs = self.temp_top;
+            }
+            r
+        }
+
+        fn alloc_temps(&mut self, n: u16) -> u16 {
+            let r = self.temp_top;
+            self.temp_top += n;
+            if self.temp_top > self.max_regs {
+                self.max_regs = self.temp_top;
+            }
+            r
+        }
+
+        fn here(&self) -> u32 {
+            self.insts.len() as u32
+        }
+
+        fn emit(&mut self, inst: FInst) -> usize {
+            self.insts.push(inst);
+            self.insts.len() - 1
+        }
+
+        fn patch(&mut self, at: usize, target: u32) {
+            match &mut self.insts[at] {
+                FInst::Jump(t)
+                | FInst::JumpIfFalseCharge(_, t)
+                | FInst::JumpIfTrueCharge(_, t)
+                | FInst::IfLit(_, t)
+                | FInst::CondJumpFirst(_, t, _)
+                | FInst::CmpJumpFirst(_, _, _, _, t)
+                | FInst::BrkCont(t)
+                | FInst::ForRangeNext(_, t)
+                | FInst::ForNext(_, t) => *t = target,
+                FInst::LoopCond(_, _, e, _) | FInst::CmpLoopCond(_, _, _, _, e) => *e = target,
+                _ => panic!("patch non-jump"),
+            }
+        }
+
+        fn resolve_var(&mut self, name: &Rc<str>) -> VarLoc {
+            let k = name_key(name);
+            if self.fid != 0 {
+                let m = &self.pb.metas[self.fid as usize];
+                if let Some(&lid) = m.local_map.get(&k) {
+                    return if m.is_cell[lid as usize] { VarLoc::Cell(lid) } else { VarLoc::Local(lid) };
+                }
+                if let Some(&cid) = m.cap_map.get(&k) {
+                    return VarLoc::Cap(cid);
+                }
+            }
+            let gid = self.pb.intern_global(name);
+            VarLoc::Global(gid)
+        }
+
+        fn is_unshadowed_builtin(&self, name: &Rc<str>) -> Option<u8> {
+            let (bidx, _) = builtin_info(name)?;
+            let k = name_key(name);
+            if self.pb.mutated_globals.contains(&k) {
+                return None;
+            }
+            if self.fid != 0 {
+                let m = &self.pb.metas[self.fid as usize];
+                if m.local_map.contains_key(&k) || m.cap_map.contains_key(&k) {
+                    return None;
+                }
+            }
+            Some(bidx)
+        }
+
+        fn is_unshadowed_bag(&self, name: &Rc<str>) -> Option<u8> {
+            let ns = bag_ns_of(name)?;
+            let k = name_key(name);
+            if self.pb.mutated_globals.contains(&k) {
+                return None;
+            }
+            if self.fid != 0 {
+                let m = &self.pb.metas[self.fid as usize];
+                if m.local_map.contains_key(&k) || m.cap_map.contains_key(&k) {
+                    return None;
+                }
+            }
+            Some(ns)
+        }
+
+        fn is_unshadowed_dir(&self, name: &Rc<str>) -> Option<u8> {
+            let d = dir_of(name)?;
+            let k = name_key(name);
+            if self.pb.mutated_globals.contains(&k) {
+                return None;
+            }
+            if self.fid != 0 {
+                let m = &self.pb.metas[self.fid as usize];
+                if m.local_map.contains_key(&k) || m.cap_map.contains_key(&k) {
+                    return None;
+                }
+            }
+            Some(d)
+        }
+
+        fn parse_gate_atom(&mut self, n: &Rc<Node>) -> Option<GateAtom> {
+            if let Some(V::Num(x)) = is_literal_node(n) {
+                return Some(GateAtom::Lit(x));
+            }
+            match &n.kind {
+                NK::Bracket if n.slots.len() == 1 => self.parse_gate_atom(&n.slots[0]),
+                NK::Value(name) if !is_builtin_name(name) => match self.resolve_var(name) {
+                    VarLoc::Local(lid) => Some(GateAtom::Local(lid)),
+                    VarLoc::Global(gid) => Some(GateAtom::Global(gid)),
+                    _ => None,
+                },
+                _ => None,
+            }
+        }
+
+        fn parse_gate_expr(&mut self, n: &Rc<Node>) -> Option<GateExpr> {
+            if let Some(a) = self.parse_gate_atom(n) {
+                return Some(GateExpr::Atom(a));
+            }
+            match &n.kind {
+                NK::Bracket if n.slots.len() == 1 => self.parse_gate_expr(&n.slots[0]),
+                NK::Binary(op, _, _) if n.slots.len() == 2 && (op.as_ref() == "+" || op.as_ref() == "-") => {
+                    let a = self.parse_gate_atom(&n.slots[0])?;
+                    let b = self.parse_gate_atom(&n.slots[1])?;
+                    Some(if op.as_ref() == "+" { GateExpr::Add(a, b) } else { GateExpr::Sub(a, b) })
+                }
+                _ => None,
+            }
+        }
+
+        fn try_register_cmp_gates(&mut self, node: &Rc<Node>, ops: &[Rc<str>]) {
+            if ops.len() != 1 || node.slots.len() != 2 {
+                return;
+            }
+            // 1. TimeGate: get_time() [+- adj] <op> rhs_expr
+            let time_op = match ops[0].as_ref() {
+                "<" => Some(0u8),
+                "<=" => Some(1),
+                ">" => Some(2),
+                ">=" => Some(3),
+                _ => None,
+            };
+            if let Some(op) = time_op {
+                let lhs = &node.slots[0];
+                let gt_parts = if is_get_time_call(lhs) {
+                    Some((lhs, 0i8, GateAtom::Lit(0.0)))
+                } else if let NK::Binary(bop, _, _) = &lhs.kind {
+                    if (bop.as_ref() == "-" || bop.as_ref() == "+") && lhs.slots.len() == 2 && is_get_time_call(&lhs.slots[0]) {
+                        self.parse_gate_atom(&lhs.slots[1])
+                            .map(|a| (&lhs.slots[0], if bop.as_ref() == "-" { -1i8 } else { 1i8 }, a))
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                };
+                if let Some((call, adj_sign, adj)) = gt_parts {
+                    if let Some(rhs) = self.parse_gate_expr(&node.slots[1]) {
+                        let idx = self.time_gates.len() as u32;
+                        self.time_gates.push(TimeGateInfo { op, adj_sign, adj, rhs });
+                        self.call_gates.insert(Rc::as_ptr(call) as usize, idx + 1);
+                        return;
+                    }
+                }
+            }
+            // 2. ItemGate (kind 14): num_items(item) <op> rhs_expr  OR  rhs_expr <op> num_items(item)
+            let item_op = match ops[0].as_ref() {
+                "<" => Some((0u8, 2u8)),
+                "<=" => Some((1, 3)),
+                ">" => Some((2, 0)),
+                ">=" => Some((3, 1)),
+                "==" => Some((4, 4)),
+                "!=" => Some((5, 5)),
+                _ => None,
+            };
+            let is_ni = |n: &Rc<Node>| -> bool {
+                matches!(&n.kind, NK::Call)
+                    && n.slots.len() == 2
+                    && matches!(&n.slots[0].kind, NK::Value(v) if v.as_ref() == "num_items")
+                    && n.slots[1].slots.len() == 1
+            };
+            if let Some((op_l, op_r)) = item_op {
+                if is_ni(&node.slots[0]) {
+                    if let Some(rhs) = self.parse_gate_expr(&node.slots[1]) {
+                        let idx = self.item_gates.len() as u32;
+                        self.item_gates.push(ItemGateInfo { op: op_l, rhs });
+                        self.call_gates.insert(Rc::as_ptr(&node.slots[0]) as usize, 0x8000_0000 | idx);
+                        return;
+                    }
+                } else if is_ni(&node.slots[1]) {
+                    if let Some(rhs) = self.parse_gate_expr(&node.slots[0]) {
+                        let idx = self.item_gates.len() as u32;
+                        self.item_gates.push(ItemGateInfo { op: op_r, rhs });
+                        self.call_gates.insert(Rc::as_ptr(&node.slots[1]) as usize, 0x8000_0000 | idx);
+                    }
+                }
+            }
+        }
+
+        fn build_clock_expr(&mut self, n: &Node, vname: &str) -> Option<ClockExpr> {
+            match &n.kind {
+                NK::Value(x) if x.as_ref() == vname => Some(ClockExpr::ClockVar),
+                NK::Value(x) if !is_builtin_name(x) => match self.resolve_var(x) {
+                    VarLoc::Local(lid) => Some(ClockExpr::Local(lid)),
+                    VarLoc::Global(gid) => Some(ClockExpr::Global(gid)),
+                    _ => None,
+                },
+                NK::Literal(V::Num(y)) => Some(ClockExpr::Lit(*y)),
+                NK::Bracket if n.slots.len() == 1 => self.build_clock_expr(&n.slots[0], vname),
+                NK::Call => {
+                    if n.slots.len() == 2 && matches!(&n.slots[0].kind, NK::Value(f) if f.as_ref() == "num_items") && n.slots[1].slots.len() == 1 {
+                        let arg = &n.slots[1].slots[0];
+                        match &arg.kind {
+                            NK::Value(x) => match self.resolve_var(x) {
+                                VarLoc::Local(lid) => Some(ClockExpr::NumItemsLocal(lid)),
+                                VarLoc::Global(gid) => Some(ClockExpr::NumItemsGlobal(gid)),
+                                _ => None,
+                            },
+                            NK::Binary(_, _, BOp::Dot) => {
+                                if let (NK::Value(b), NK::Value(m)) = (&arg.slots[0].kind, &arg.slots[1].kind) {
+                                    if b.as_ref() == "Items" {
+                                        if let Ok(v) = bag_eval64(NS_ITEMS, m) {
+                                            let id = (v & 0xffff) as u8;
+                                            return Some(ClockExpr::NumItemsConst(id));
+                                        }
+                                    }
+                                }
+                                None
+                            }
+                            _ => None,
+                        }
+                    } else {
+                        None
+                    }
+                }
+                NK::Binary(_, _, bop) if n.slots.len() == 2 => {
+                    let a = self.build_clock_expr(&n.slots[0], vname)?;
+                    let b = self.build_clock_expr(&n.slots[1], vname)?;
+                    Some(ClockExpr::Bin(*bop, Box::new(a), Box::new(b)))
+                }
+                _ => None,
+            }
+        }
+
+        fn try_register_clock_loop(&mut self, node: &Rc<Node>, loop_id: u32) {
+            if self.fid == 0 {
+                return;
+            }
+            fn stores(n: &Rc<Node>, out: &mut Vec<Rc<Node>>) {
+                if let NK::Assignment(op) = &n.kind {
+                    if op.as_ref() == "=" && n.slots.len() == 2 && matches!(&n.slots[0].kind, NK::Value(_)) && is_get_time_call(&n.slots[1]) {
+                        out.push(n.clone());
+                    }
+                }
+                n.slots.iter().for_each(|c| stores(c, out));
+            }
+            let mut st = Vec::new();
+            stores(node, &mut st);
+            if st.is_empty() {
+                return;
+            }
+            let vname = match &st[0].slots[0].kind {
+                NK::Value(x) => x.clone(),
+                _ => return,
+            };
+            if st.iter().any(|a| !matches!(&a.slots[0].kind, NK::Value(x) if *x == vname)) {
+                return;
+            }
+            let v_local = match self.resolve_var(&vname) {
+                VarLoc::Local(lid) => lid,
+                _ => return,
+            };
+            let mut assigned = Vec::new();
+            if !clock_assigned(node, &mut assigned) {
+                return;
+            }
+            if assigned.iter().filter(|x| **x == vname).count() != st.len() {
+                return;
+            }
+            fn scan(n: &Rc<Node>, v: &Rc<str>, st: &[Rc<Node>], assigned: &[Rc<str>], cmps: &mut Vec<Rc<Node>>) -> bool {
+                if st.iter().any(|a| Rc::ptr_eq(a, n)) {
+                    return true;
+                }
+                if let NK::Comparison(ops, _) = &n.kind {
+                    if ops.len() == 1 && n.slots.len() == 2 && matches!(ops[0].as_ref(), "<" | "<=" | ">" | ">=") {
+                        if let (Some(a), Some(b)) = (clock_mono(&n.slots[0], v), clock_mono(&n.slots[1], v)) {
+                            if a != b {
+                                let mut names = Vec::new();
+                                fn names_of(n: &Node, out: &mut Vec<Rc<str>>) {
+                                    if let NK::Value(x) = &n.kind {
+                                        out.push(x.clone());
+                                    }
+                                    n.slots.iter().for_each(|c| names_of(c, out));
+                                }
+                                names_of(n, &mut names);
+                                if names.iter().any(|x| *x != *v && x.as_ref() != "num_items" && assigned.contains(x)) {
+                                    return false;
+                                }
+                                cmps.push(n.clone());
+                                return true;
+                            }
+                        }
+                    }
+                }
+                if let NK::Value(x) = &n.kind {
+                    if *x == *v {
+                        return false;
+                    }
+                }
+                n.slots.iter().all(|c| scan(c, v, st, assigned, cmps))
+            }
+            let mut cmp_nodes = Vec::new();
+            if !scan(node, &vname, &st, &assigned, &mut cmp_nodes) || cmp_nodes.is_empty() {
+                return;
+            }
+            let mut cmps = Vec::with_capacity(cmp_nodes.len());
+            for c in &cmp_nodes {
+                let cop = match &c.kind {
+                    NK::Comparison(_, cops) => cops[0],
+                    _ => return,
+                };
+                let Some(lhs) = self.build_clock_expr(&c.slots[0], &vname) else { return };
+                let Some(rhs) = self.build_clock_expr(&c.slots[1], &vname) else { return };
+                cmps.push(ClockCmp { cop, lhs, rhs });
+            }
+            self.clock_loops.push(ClockLoopInfo { loop_id, v_local, cmps });
+            for a in &st {
+                let call = &a.slots[1];
+                self.call_gates.entry(Rc::as_ptr(call) as usize).or_insert(0x4000_0000 | loop_id);
+            }
+        }
+
+        fn block(&mut self, node: &Rc<Node>) {
+            if let NK::Seq = &node.kind {
+                for s in &node.slots {
+                    self.stmt(s);
+                }
+            } else {
+                self.stmt(node);
+            }
+        }
+
+        /// Evaluate expression into a register, returning a plain local directly without copying when possible.
+        fn expr_reg(&mut self, node: &Rc<Node>) -> u16 {
+            let inner = unwrap_bracket(node);
+            if let NK::Value(name) = &inner.kind {
+                if self.is_unshadowed_dir(name).is_none() {
+                    if let VarLoc::Local(lid) = self.resolve_var(name) {
+                        return lid;
+                    }
+                }
+            }
+            let r = self.alloc_temp();
+            self.expr(node, r);
+            r
+        }
+
+        /// True if `node` can safely write directly into a plain local `lid` without clobbering `lid`
+        /// before reading it (i.e. not short-circuiting And/Or and not a statement).
+        fn can_target_local(node: &Rc<Node>) -> bool {
+            let inner = unwrap_bracket(node);
+            match &inner.kind {
+                NK::Literal(_) | NK::Value(_) | NK::Unary(_) | NK::Comparison(_, _) | NK::Call
+                | NK::List | NK::Tuple | NK::Dict | NK::Set => true,
+                NK::Binary(_, _, bop) => !matches!(bop, BOp::And | BOp::Or),
+                _ => false,
+            }
+        }
+
+        /// Inspect a `while` loop in one fast pass: returns (has_pure_read, has_get_time_assign, written_locals).
+        fn analyze_while_loop(&mut self, node: &Node) -> (bool, bool, Vec<u16>) {
+            let mut has_pure = false;
+            let mut has_gt_assign = false;
+            let mut written = Vec::new();
+            fn add_target(fc: &mut FnCompiler<'_>, t: &Node, written: &mut Vec<u16>) {
+                match &t.kind {
+                    NK::Value(v) => {
+                        if let VarLoc::Local(lid) = fc.resolve_var(v) {
+                            if !written.contains(&lid) {
+                                written.push(lid);
+                            }
+                        }
+                    }
+                    NK::List | NK::Tuple => {
+                        if let Some(seq) = t.slots.first() {
+                            for el in &seq.slots { add_target(fc, el, written); }
+                        }
+                    }
+                    NK::Bracket => {
+                        if let Some(i) = t.slots.first() { add_target(fc, i, written); }
+                    }
+                    _ => {}
+                }
+            }
+            fn walk(fc: &mut FnCompiler<'_>, n: &Node, has_pure: &mut bool, has_gt_assign: &mut bool, written: &mut Vec<u16>) {
+                match &n.kind {
+                    NK::Call => {
+                        let callee = unwrap_bracket(&n.slots[0]);
+                        match &callee.kind {
+                            NK::Value(nm) => {
+                                if let Some(bidx) = fc.is_unshadowed_builtin(nm) {
+                                    if matches!(
+                                        bidx,
+                                        B_CAN_HARVEST | B_GET_ENTITY_TYPE | B_GET_GROUND_TYPE | B_GET_POS_X
+                                            | B_GET_POS_Y | B_GET_WORLD_SIZE | B_MEASURE | B_CAN_MOVE
+                                            | B_GET_WATER | B_GET_TIME | B_NUM_ITEMS | B_MAX_DRONES
+                                            | B_NUM_UNLOCKED
+                                    ) {
+                                        *has_pure = true;
+                                    }
+                                } else {
+                                    // Dynamic / indirect builtin call could be a pure read
+                                    if !matches!(fc.resolve_var(nm), VarLoc::Global(gid) if fc.pb.metas.iter().any(|m| m.fid > 0 && matches!(&m.node.kind, NK::Function { name, .. } if name == nm) && !fc.pb.mutated_globals.contains(&name_key(nm)))) {
+                                        // Still conservative if not a known builtin; wait: user function calls always mark cell_cur.bad!
+                                        // Only indirect call to a builtin held in a var could be a pure read.
+                                    }
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                    NK::Assignment(op) => {
+                        if op.as_ref() == "=" && n.slots.len() == 2 && matches!(&n.slots[0].kind, NK::Value(_)) && is_get_time_call(&n.slots[1]) {
+                            *has_gt_assign = true;
+                        }
+                        add_target(fc, &n.slots[0], written);
+                    }
+                    NK::For => {
+                        add_target(fc, &n.slots[2], written);
+                    }
+                    NK::Def(nm, _) => {
+                        if let VarLoc::Local(lid) = fc.resolve_var(nm) {
+                            if !written.contains(&lid) { written.push(lid); }
+                        }
+                        return; // don't descend into nested def body
+                    }
+                    _ => {}
+                }
+                for s in &n.slots {
+                    walk(fc, s, has_pure, has_gt_assign, written);
+                }
+            }
+            walk(self, node, &mut has_pure, &mut has_gt_assign, &mut written);
+            (has_pure, has_gt_assign, written)
+        }
+
+        fn stmt(&mut self, node: &Rc<Node>) {
+            let np = Rc::as_ptr(node);
+            self.note_node(np);
+            let mark = self.temp_top;
+            match &node.kind {
+                NK::Seq => {
+                    for s in &node.slots {
+                        self.stmt(s);
+                    }
+                }
+                NK::Branch(looping) => self.branch(node, *looping),
+                NK::For => {
+                    let iter_node = &node.slots[0];
+                    // Check for specialized `for x in range(a[, b[, c]])`
+                    let mut range_spec = false;
+                    if let NK::Call = &iter_node.kind {
+                        let callee = unwrap_bracket(&iter_node.slots[0]);
+                        if let NK::Value(nm) = &callee.kind {
+                            if self.is_unshadowed_builtin(nm) == Some(B_RANGE) {
+                                if let NK::Seq = &iter_node.slots[1].kind {
+                                    let nargs = iter_node.slots[1].slots.len();
+                                    if (1..=3).contains(&nargs) {
+                                        let arg_start = if nargs == 1 {
+                                            self.expr_reg(&iter_node.slots[1].slots[0])
+                                        } else {
+                                            let s = self.alloc_temps(nargs as u16);
+                                            for (i, a) in iter_node.slots[1].slots.iter().enumerate() {
+                                                self.expr(a, s + i as u16);
+                                            }
+                                            s
+                                        };
+                                        self.note_node(Rc::as_ptr(iter_node));
+                                        self.emit(FInst::RangeForPrep(arg_start, nargs as u8));
+                                        self.note_node(np);
+                                        self.emit(FInst::ForRangeInit);
+                                        self.temp_top = mark;
+                                        range_spec = true;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if !range_spec {
+                        let r_it = self.expr_reg(iter_node);
+                        self.note_node(np);
+                        self.emit(FInst::ForInit(r_it));
+                        self.temp_top = mark;
+                    }
+                    let next_pc = self.here();
+                    let simple_local = if range_spec {
+                        match &node.slots[2].kind {
+                            NK::Value(v) => match self.resolve_var(v) {
+                                VarLoc::Local(lid) => Some(lid),
+                                _ => None,
+                            },
+                            _ => None,
+                        }
+                    } else {
+                        None
+                    };
+                    let fnext = if let Some(lid) = simple_local {
+                        self.emit(FInst::ForRangeNext(lid, 0))
+                    } else {
+                        let r_v = self.alloc_temp();
+                        let at = self.emit(FInst::ForNext(r_v, 0));
+                        self.assign_target(&node.slots[2], r_v, AUG_EQ);
+                        self.temp_top = mark;
+                        at
+                    };
+                    self.loops.push((Vec::new(), Vec::new()));
+                    self.block(&node.slots[1]);
+                    let (brks, conts) = self.loops.pop().unwrap();
+                    let tail = self.here();
+                    for c in conts {
+                        self.patch(c, tail);
+                    }
+                    self.note_node(np);
+                    self.emit(FInst::Jump(next_pc));
+                    let brk = self.here();
+                    for b in brks {
+                        self.patch(b, brk);
+                    }
+                    self.emit(FInst::IterPop);
+                    let end = self.here();
+                    self.patch(fnext, end);
+                }
+                NK::Assignment(op) => {
+                    let aug = aug_op_code(op);
+                    // Direct local target fusion: `x = expr` -> compile `expr` straight into `x`!
+                    if aug == AUG_EQ && !self.has_static_local {
+                        if let NK::Value(nm) = &unwrap_bracket(&node.slots[0]).kind {
+                            if let VarLoc::Local(lid) = self.resolve_var(nm) {
+                                let rhs = &node.slots[1];
+                                if Self::can_target_local(rhs) {
+                                    // If rhs is another plain local `y`, emit StoreLocal(lid, y) directly
+                                    let inner_rhs = unwrap_bracket(rhs);
+                                    if let NK::Value(rnm) = &inner_rhs.kind {
+                                        if self.is_unshadowed_dir(rnm).is_none() {
+                                            if let VarLoc::Local(rlid) = self.resolve_var(rnm) {
+                                                self.note_node(np);
+                                                self.emit(FInst::StoreLocal(lid, rlid));
+                                                self.temp_top = mark;
+                                                return;
+                                            }
+                                        }
+                                    }
+                                    self.expr(rhs, lid);
+                                    self.temp_top = mark;
+                                    return;
+                                }
+                            }
+                        }
+                    }
+                    let r_rhs = self.expr_reg(&node.slots[1]);
+                    self.note_node(np);
+                    self.assign_target(&node.slots[0], r_rhs, aug);
+                    self.temp_top = mark;
+                }
+                NK::Def(name, is_static) => {
+                    let cfid = self.pb.fn_by_node[&(Rc::as_ptr(&node.slots[0]) as usize)];
+                    match self.resolve_var(name) {
+                        VarLoc::Global(gid) => {
+                            self.emit(FInst::DefGlobal(gid, cfid, *is_static));
+                        }
+                        VarLoc::Local(lid) => {
+                            if *is_static {
+                                self.has_static_local = true;
+                            }
+                            self.emit(FInst::DefLocal(lid, cfid, *is_static, false));
+                        }
+                        VarLoc::Cell(lid) => {
+                            if *is_static {
+                                self.has_static_local = true;
+                            }
+                            self.emit(FInst::DefLocal(lid, cfid, *is_static, true));
+                        }
+                        VarLoc::Cap(_) => {
+                            self.pb.unsupported = true;
+                        }
+                    }
+                }
+                NK::Return => {
+                    if !node.slots.is_empty() {
+                        let r = self.expr_reg(&node.slots[0]);
+                        self.note_node(np);
+                        self.emit(FInst::Return(r));
+                    } else {
+                        let r = self.alloc_temp();
+                        self.emit(FInst::LoadConst(r, VAL_NONE));
+                        self.note_node(np);
+                        self.emit(FInst::Return(r));
+                    }
+                    self.temp_top = mark;
+                }
+                NK::Pass => {
+                    self.emit(FInst::Pass);
+                }
+                NK::Break | NK::Continue => {
+                    let is_break = matches!(&node.kind, NK::Break);
+                    if self.loops.is_empty() {
+                        let at = self.emit(FInst::BrkCont(0));
+                        let t = self.here();
+                        self.patch(at, t);
+                        self.emit(FInst::Fail(if is_break { 0 } else { 1 }));
+                    } else {
+                        let at = self.emit(FInst::BrkCont(0));
+                        let l = self.loops.last_mut().unwrap();
+                        if is_break {
+                            l.0.push(at);
+                        } else {
+                            l.1.push(at);
+                        }
+                    }
+                }
+                NK::Global => {
+                    self.emit(FInst::YieldPoint);
+                }
+                NK::Function { .. } => {
+                    self.emit(FInst::Fail(4));
+                }
+                _ => {
+                    let r = self.alloc_temp();
+                    self.expr(node, r);
+                    self.temp_top = mark;
+                }
+            }
+        }
+
+        fn emit_cond_first(&mut self, cond: &Rc<Node>, items_spin: bool) -> (usize, Option<usize>) {
+            let mark = self.temp_top;
+            let inner = unwrap_bracket(cond);
+            if let NK::Comparison(ops, cops) = &inner.kind {
+                if ops.len() == 1 && inner.slots.len() == 2 {
+                    self.try_register_cmp_gates(inner, ops);
+                    let ra = self.expr_reg(&inner.slots[0]);
+                    let rb = self.expr_reg(&inner.slots[1]);
+                    let dst_tmp = self.alloc_temp();
+                    self.note_node(Rc::as_ptr(inner));
+                    let code = cop_to_u8(cops[0]) | if items_spin { 0x80 } else { 0 };
+                    let j1 = self.emit(FInst::CmpJumpFirst(ra, rb, dst_tmp, code, 0));
+                    let j2 = self.emit(FInst::CondJumpFirst(dst_tmp, 0, items_spin));
+                    self.temp_top = mark;
+                    return (j1, Some(j2));
+                }
+            }
+            let r_c = self.expr_reg(cond);
+            let at = self.emit(FInst::CondJumpFirst(r_c, 0, items_spin));
+            self.temp_top = mark;
+            (at, None)
+        }
+
+        fn emit_loop_cond(&mut self, cond: &Rc<Node>, body_pc: u32, items_spin: bool) -> usize {
+            let mark = self.temp_top;
+            let inner = unwrap_bracket(cond);
+            if let NK::Comparison(ops, cops) = &inner.kind {
+                if ops.len() == 1 && inner.slots.len() == 2 {
+                    self.try_register_cmp_gates(inner, ops);
+                    let ra = self.expr_reg(&inner.slots[0]);
+                    let rb = self.expr_reg(&inner.slots[1]);
+                    self.note_node(Rc::as_ptr(inner));
+                    let code = cop_to_u8(cops[0]) | if items_spin { 0x80 } else { 0 };
+                    let at = self.emit(FInst::CmpLoopCond(ra, rb, code, body_pc, 0));
+                    self.temp_top = mark;
+                    return at;
+                }
+            }
+            let r_c = self.expr_reg(cond);
+            let at = self.emit(FInst::LoopCond(r_c, body_pc, 0, items_spin));
+            self.temp_top = mark;
+            at
+        }
+
+        fn branch(&mut self, node: &Rc<Node>, looping: bool) {
+            let np = Rc::as_ptr(node);
+            let wait_name = if looping { busy_wait_name(node) } else { None };
+            let items_spin = looping && wait_name.is_none() && is_items_spin(node);
+            let loop_id = if looping && wait_name.is_none() && !items_spin && self.fid != 0 {
+                let (has_pure, has_gt_assign, written) = self.analyze_while_loop(node);
+                if has_pure {
+                    let id = self.pass_loops.len() as u32;
+                    self.pass_loops.push(written);
+                    if has_gt_assign {
+                        self.try_register_clock_loop(node, id);
+                    }
+                    Some(id)
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+            let wait_time_idx = if let Some(ref wn) = wait_name {
+                let atom = match self.resolve_var(wn) {
+                    VarLoc::Local(lid) => Some(GateAtom::Local(lid)),
+                    VarLoc::Global(gid) => Some(GateAtom::Global(gid)),
+                    _ => None,
+                };
+                atom.map(|deadline| {
+                    let idx = self.wait_times.len() as u32;
+                    let period = wait_period(node) as i64;
+                    self.wait_times.push(WaitTimeInfo { deadline, period });
+                    idx
+                })
+            } else {
+                None
+            };
+            let lit = is_literal_node(&node.slots[0]).and_then(|v| is_true_value(&v).ok());
+            // First pass
+            let (jf_first, jf_first2) = match lit {
+                Some(b) => (self.emit(FInst::IfLit(b, 0)), None),
+                None => self.emit_cond_first(&node.slots[0], items_spin),
+            };
+            let body_pc = self.here();
+            if looping {
+                self.loops.push((Vec::new(), Vec::new()));
+            }
+            self.block(&node.slots[1]);
+            let mut jf_later = None;
+            let mut to_end = Vec::new();
+            if looping {
+                let (brks, conts) = self.loops.pop().unwrap();
+                let tail = self.here();
+                for c in conts {
+                    self.patch(c, tail);
+                }
+                self.note_node(np);
+                self.emit(FInst::YieldPoint);
+                if let Some(widx) = wait_time_idx {
+                    if lit.is_none() {
+                        self.emit(FInst::WaitPreTime(widx));
+                    }
+                } else if items_spin {
+                    if lit.is_none() {
+                        self.emit(FInst::WaitPreItemSpin);
+                    }
+                } else if let Some(lid) = loop_id {
+                    self.emit(FInst::PassMark(lid));
+                }
+                match lit {
+                    Some(true) => {
+                        self.emit(FInst::Jump(body_pc));
+                    }
+                    Some(false) => {
+                        jf_later = Some(self.emit(FInst::Jump(0)));
+                    }
+                    None => {
+                        jf_later = Some(self.emit_loop_cond(&node.slots[0], body_pc, items_spin));
+                    }
+                }
+                to_end = brks;
+            } else if node.slots.len() > 2 {
+                to_end.push(self.emit(FInst::Jump(0)));
+            }
+            let else_at = self.here();
+            self.patch(jf_first, else_at);
+            if let Some(j2) = jf_first2 {
+                self.patch(j2, else_at);
+            }
+            if let Some(j) = jf_later {
+                self.patch(j, else_at);
+            }
+            if node.slots.len() > 2 {
+                self.block(&node.slots[2]);
+            }
+            let end = self.here();
+            for j in to_end {
+                self.patch(j, end);
+            }
+        }
+
+        fn assign_target(&mut self, lhs: &Rc<Node>, r_rhs: u16, aug: u8) {
+            let lp = Rc::as_ptr(lhs);
+            let mark = self.temp_top;
+            match &lhs.kind {
+                NK::Value(name) => match self.resolve_var(name) {
+                    VarLoc::Local(lid) => {
+                        if aug == AUG_EQ {
+                            self.emit(FInst::StoreLocal(lid, r_rhs));
+                        } else {
+                            self.emit(FInst::AugLocal(lid, r_rhs, aug));
+                        }
+                    }
+                    VarLoc::Cell(lid) => {
+                        if aug == AUG_EQ {
+                            self.emit(FInst::StoreCell(lid, r_rhs));
+                        } else {
+                            self.emit(FInst::AugCell(lid, r_rhs, aug));
+                        }
+                    }
+                    VarLoc::Cap(cid) => {
+                        if aug == AUG_EQ {
+                            self.emit(FInst::StoreCap(cid, r_rhs));
+                        } else {
+                            self.emit(FInst::AugCap(cid, r_rhs, aug));
+                        }
+                    }
+                    VarLoc::Global(gid) => {
+                        if aug == AUG_EQ {
+                            self.emit(FInst::StoreGlobal(gid, r_rhs));
+                        } else {
+                            self.emit(FInst::AugGlobal(gid, r_rhs, aug));
+                        }
+                    }
+                },
+                NK::Binary(bop, _, _) => {
+                    let r_obj = self.expr_reg(&lhs.slots[0]);
+                    if bop.as_ref() == "." {
+                        self.note_node(lp);
+                        if let NK::Value(m) = &lhs.slots[1].kind {
+                            let sidx = self.pb.intern_attr_str(m);
+                            self.emit(FInst::StoreAttr(r_obj, sidx, r_rhs, aug));
+                        } else {
+                            self.emit(FInst::Fail(3));
+                        }
+                    } else if bop.as_ref() == "[]" {
+                        self.note_node(lp);
+                        self.emit(FInst::CheckIndexable(r_obj));
+                        let ix = &lhs.slots[1];
+                        if matches!(ix.kind, NK::Seq) && ix.slots.len() == 1 {
+                            let r_idx = self.expr_reg(&ix.slots[0]);
+                            self.emit(FInst::SetIdx(r_obj, r_idx, r_rhs, aug));
+                        } else if matches!(ix.kind, NK::Seq) {
+                            let nargs = ix.slots.len();
+                            if nargs > 250 {
+                                self.pb.unsupported = true;
+                                return;
+                            }
+                            let start = self.alloc_temps(nargs as u16);
+                            for (i, s) in ix.slots.iter().enumerate() {
+                                self.expr(s, start + i as u16);
+                            }
+                            self.emit(FInst::SetSlice(r_obj, start, nargs as u8, r_rhs, aug));
+                        } else {
+                            let r_idx = self.expr_reg(ix);
+                            self.emit(FInst::SetIdx(r_obj, r_idx, r_rhs, aug));
+                        }
+                    } else {
+                        self.note_node(lp);
+                        self.emit(FInst::Fail(2));
+                    }
+                    self.temp_top = mark;
+                }
+                NK::List | NK::Tuple => {
+                    let els = &lhs.slots[0].slots;
+                    if els.len() > 1024 {
+                        self.pb.unsupported = true;
+                        return;
+                    }
+                    let base = self.alloc_temps(els.len() as u16);
+                    self.note_node(lp);
+                    self.emit(FInst::Unpack(r_rhs, base, els.len() as u16));
+                    for (i, el) in els.iter().enumerate() {
+                        self.assign_target(el, base + i as u16, aug);
+                    }
+                    self.temp_top = mark;
+                }
+                NK::Bracket => self.assign_target(&lhs.slots[0], r_rhs, aug),
+                _ => {
+                    self.emit(FInst::Fail(2));
+                }
+            }
+        }
+
+        fn expr(&mut self, node: &Rc<Node>, dst: u16) {
+            let np = Rc::as_ptr(node);
+            self.note_node(np);
+            let mark = self.temp_top;
+            match &node.kind {
+                NK::Bracket => self.expr(&node.slots[0], dst),
+                NK::Literal(v) => match v {
+                    V::None => { self.emit(FInst::LoadConst(dst, VAL_NONE)); }
+                    V::Bool(b) => { self.emit(FInst::LoadConst(dst, val_bool(*b))); }
+                    V::Num(x) => { self.emit(FInst::LoadConst(dst, val_num(*x))); }
+                    V::Str(s) => {
+                        let idx = self.pb.intern_const_str(s);
+                        self.emit(FInst::LoadConstStr(dst, idx));
+                    }
+                    V::Dir(d) => { self.emit(FInst::LoadConst(dst, val_dir(*d))); }
+                    V::Bag(ns) => { self.emit(FInst::LoadConst(dst, val_bag(*ns))); }
+                    V::Const(ns, nm) => { self.emit(FInst::LoadConst(dst, val_const(*ns, nm))); }
+                    _ => { self.pb.unsupported = true; }
+                },
+                NK::Value(name) => {
+                    if let Some(d) = self.is_unshadowed_dir(name) {
+                        self.emit(FInst::LoadConst(dst, val_dir(d)));
+                        return;
+                    }
+                    match self.resolve_var(name) {
+                        VarLoc::Local(lid) => { self.emit(FInst::LoadLocal(dst, lid)); }
+                        VarLoc::Cell(lid) => { self.emit(FInst::LoadCell(dst, lid)); }
+                        VarLoc::Cap(cid) => { self.emit(FInst::LoadCap(dst, cid)); }
+                        VarLoc::Global(gid) => { self.emit(FInst::LoadGlobal(dst, gid)); }
+                    }
+                }
+                NK::Unary(op) => {
+                    let r = self.expr_reg(&node.slots[0]);
+                    self.note_node(np);
+                    match op.as_ref() {
+                        "+" => { self.emit(FInst::UnaryPos(dst, r)); }
+                        "-" => { self.emit(FInst::UnaryNeg(dst, r)); }
+                        _ => { self.emit(FInst::UnaryNot(dst, r)); }
+                    }
+                    self.temp_top = mark;
+                }
+                NK::Binary(_, _, bop) => match bop {
+                    BOp::And | BOp::Or => {
+                        self.expr(&node.slots[0], dst);
+                        self.note_node(np);
+                        let jmp = if *bop == BOp::And {
+                            self.emit(FInst::JumpIfFalseCharge(dst, 0))
+                        } else {
+                            self.emit(FInst::JumpIfTrueCharge(dst, 0))
+                        };
+                        self.expr(&node.slots[1], dst);
+                        self.note_node(np);
+                        self.emit(FInst::Charge(1));
+                        let end = self.here();
+                        self.patch(jmp, end);
+                    }
+                    BOp::Dot => {
+                        if let (NK::Value(bname), NK::Value(mname)) = (&node.slots[0].kind, &node.slots[1].kind) {
+                            if let Some(ns) = self.is_unshadowed_bag(bname) {
+                                if let Ok(v) = bag_eval64(ns, mname) {
+                                    self.emit(FInst::LoadConstStatic(dst, v));
+                                    return;
+                                }
+                            }
+                        }
+                        let r_obj = self.expr_reg(&node.slots[0]);
+                        self.note_node(np);
+                        if let NK::Value(mname) = &node.slots[1].kind {
+                            let sidx = self.pb.intern_attr_str(mname);
+                            let fgid = self.pb.global_map.get(&name_key(mname)).copied().unwrap_or(u32::MAX);
+                            self.emit(FInst::DotAttr(dst, r_obj, sidx, fgid));
+                        } else {
+                            self.emit(FInst::Fail(3));
+                        }
+                        self.temp_top = mark;
+                    }
+                    BOp::Index => {
+                        let r_obj = self.expr_reg(&node.slots[0]);
+                        let ix = &node.slots[1];
+                        if matches!(ix.kind, NK::Seq) && ix.slots.len() == 1 {
+                            let r_idx = self.expr_reg(&ix.slots[0]);
+                            self.note_node(np);
+                            self.emit(FInst::GetIdx(dst, r_obj, r_idx));
+                        } else if matches!(ix.kind, NK::Seq) {
+                            let nargs = ix.slots.len();
+                            if nargs > 250 {
+                                self.pb.unsupported = true;
+                                return;
+                            }
+                            let start = self.alloc_temps(nargs as u16);
+                            for (i, s) in ix.slots.iter().enumerate() {
+                                self.expr(s, start + i as u16);
+                            }
+                            self.note_node(np);
+                            self.emit(FInst::Slice(dst, r_obj, start, nargs as u8));
+                        } else {
+                            let r_idx = self.expr_reg(ix);
+                            self.note_node(np);
+                            self.emit(FInst::GetIdx(dst, r_obj, r_idx));
+                        }
+                        self.temp_top = mark;
+                    }
+                    _ => {
+                        if matches!(bop, BOp::Add | BOp::Sub) {
+                            if let NK::Literal(V::Num(x)) = &unwrap_bracket(&node.slots[1]).kind {
+                                let ra = self.expr_reg(&node.slots[0]);
+                                self.note_node(np);
+                                self.emit(if *bop == BOp::Add { FInst::AddImm(dst, ra, *x) } else { FInst::SubImm(dst, ra, *x) });
+                                self.temp_top = mark;
+                                return;
+                            }
+                        }
+                        let ra = self.expr_reg(&node.slots[0]);
+                        let rb = self.expr_reg(&node.slots[1]);
+                        self.note_node(np);
+                        let inst = match bop {
+                            BOp::Add => FInst::Add(dst, ra, rb),
+                            BOp::Sub => FInst::Sub(dst, ra, rb),
+                            BOp::Mul => FInst::Mul(dst, ra, rb),
+                            BOp::Div => FInst::Div(dst, ra, rb),
+                            BOp::FloorDiv => FInst::FloorDiv(dst, ra, rb),
+                            BOp::Mod => FInst::Mod(dst, ra, rb),
+                            BOp::Pow => FInst::Pow(dst, ra, rb),
+                            _ => { self.pb.unsupported = true; return; }
+                        };
+                        self.emit(inst);
+                        self.temp_top = mark;
+                    }
+                },
+                NK::Comparison(ops, cops) => {
+                    if ops.len() == 1 && node.slots.len() == 2 {
+                        self.try_register_cmp_gates(node, ops);
+                        let ra = self.expr_reg(&node.slots[0]);
+                        let rb = self.expr_reg(&node.slots[1]);
+                        self.note_node(np);
+                        self.emit(FInst::Cmp2(dst, ra, rb, cop_to_u8(cops[0])));
+                    } else {
+                        let n = node.slots.len();
+                        if n > 250 {
+                            self.pb.unsupported = true;
+                            return;
+                        }
+                        let base = self.alloc_temps(n as u16);
+                        for (i, s) in node.slots.iter().enumerate() {
+                            self.expr(s, base + i as u16);
+                        }
+                        let cidx = self.cmp_chains.len() as u32;
+                        self.cmp_chains.push(cops.iter().map(|&c| cop_to_u8(c)).collect());
+                        self.note_node(np);
+                        self.emit(FInst::CmpChain(dst, base, cidx));
+                    }
+                    self.temp_top = mark;
+                }
+                NK::Call => {
+                    let args_node = &node.slots[1];
+                    let arg_slots: &[Rc<Node>] = match &args_node.kind {
+                        NK::Seq => &args_node.slots,
+                        _ => std::slice::from_ref(args_node),
+                    };
+                    if arg_slots.len() > 250 {
+                        self.pb.unsupported = true;
+                        return;
+                    }
+                    let argc = arg_slots.len() as u8;
+                    let callee = unwrap_bracket(&node.slots[0]);
+                    // 1. Direct unshadowed builtin
+                    if let NK::Value(nm) = &callee.kind {
+                        if let Some(bidx) = self.is_unshadowed_builtin(nm) {
+                            let arg_start = if argc == 1 {
+                                self.expr_reg(&arg_slots[0])
+                            } else {
+                                let s = self.alloc_temps(argc as u16);
+                                for (i, a) in arg_slots.iter().enumerate() {
+                                    self.expr(a, s + i as u16);
+                                }
+                                s
+                            };
+                            let gate_tag = self.call_gates.get(&(np as usize)).copied().unwrap_or(0);
+                            self.note_node(np);
+                            self.emit(FInst::CallBuiltin(dst, bidx, arg_start, argc, gate_tag));
+                            self.temp_top = mark;
+                            return;
+                        }
+                    }
+                    // 2. Direct unshadowed builtin method: obj.append/add/remove/pop/insert(...)
+                    if let NK::Binary(_, _, BOp::Dot) = &callee.kind {
+                        if let NK::Value(mnm) = &callee.slots[1].kind {
+                            if let Some(bidx) = is_method_builtin(mnm) {
+                                if self.is_unshadowed_builtin(mnm).is_some() {
+                                    let r_obj = self.expr_reg(&callee.slots[0]);
+                                    let arg_start = if argc == 1 {
+                                        self.expr_reg(&arg_slots[0])
+                                    } else {
+                                        let s = self.alloc_temps(argc as u16);
+                                        for (i, a) in arg_slots.iter().enumerate() {
+                                            self.expr(a, s + i as u16);
+                                        }
+                                        s
+                                    };
+                                    self.note_node(np);
+                                    self.emit(FInst::CallMethod(dst, bidx, r_obj, arg_start, argc));
+                                    self.temp_top = mark;
+                                    return;
+                                }
+                            }
+                        }
+                    }
+                    // 3. Direct global function / variable call
+                    if let NK::Value(nm) = &callee.kind {
+                        if let VarLoc::Global(gid) = self.resolve_var(nm) {
+                            let arg_start = if argc == 1 {
+                                self.expr_reg(&arg_slots[0])
+                            } else {
+                                let s = self.alloc_temps(argc as u16);
+                                for (i, a) in arg_slots.iter().enumerate() {
+                                    self.expr(a, s + i as u16);
+                                }
+                                s
+                            };
+                            self.note_node(np);
+                            self.emit(FInst::CallGlobal(dst, gid, arg_start, argc));
+                            self.temp_top = mark;
+                            return;
+                        }
+                    }
+                    // 4. General dynamic call (local/closure/expression)
+                    let r_fn = self.expr_reg(&node.slots[0]);
+                    let static_local = match &callee.kind {
+                        NK::Value(nm) => match self.resolve_var(nm) {
+                            VarLoc::Local(lid) | VarLoc::Cell(lid) => lid as i32,
+                            _ => -1,
+                        },
+                        _ => -1,
+                    };
+                    let arg_start = if argc == 1 {
+                        self.expr_reg(&arg_slots[0])
+                    } else {
+                        let s = self.alloc_temps(argc as u16);
+                        for (i, a) in arg_slots.iter().enumerate() {
+                            self.expr(a, s + i as u16);
+                        }
+                        s
+                    };
+                    self.note_node(np);
+                    self.emit(FInst::CallDyn(dst, r_fn, arg_start, argc, static_local));
+                    self.temp_top = mark;
+                }
+                NK::List | NK::Tuple | NK::Dict | NK::Set => {
+                    let els = match &node.slots[0].kind {
+                        NK::Seq => &node.slots[0].slots,
+                        _ => { self.pb.unsupported = true; return; }
+                    };
+                    if els.len() > 4096 {
+                        self.pb.unsupported = true;
+                        return;
+                    }
+                    let base = self.alloc_temps(els.len() as u16);
+                    for (i, el) in els.iter().enumerate() {
+                        self.expr(el, base + i as u16);
+                    }
+                    self.note_node(np);
+                    match &node.kind {
+                        NK::List => { self.emit(FInst::MkList(dst, base, els.len() as u16)); }
+                        NK::Tuple => { self.emit(FInst::MkTuple(dst, base, els.len() as u16)); }
+                        NK::Dict => { self.emit(FInst::MkDict(dst, base, (els.len() / 2) as u16)); }
+                        _ => { self.emit(FInst::MkSet(dst, base, els.len() as u16)); }
+                    }
+                    self.temp_top = mark;
+                }
+                NK::Function { .. } => {
+                    self.emit(FInst::Fail(4));
+                    self.emit(FInst::LoadConst(dst, VAL_NONE));
+                }
+                _ => {
+                    self.stmt(node);
+                    self.emit(FInst::LoadConst(dst, VAL_NONE));
+                }
+            }
+        }
+    }
+
+    fn unwrap_bracket(mut n: &Rc<Node>) -> &Rc<Node> {
+        while let NK::Bracket = &n.kind {
+            if n.slots.len() == 1 {
+                n = &n.slots[0];
+            } else {
+                break;
+            }
+        }
+        n
+    }
+
+    thread_local! {
+        static FAST_PROGS: RefCell<FxMap<usize, Option<std::sync::Arc<FProgram>>>> = RefCell::new(FxMap::default());
+        static STR_POOLS: RefCell<FxMap<usize, Vec<u64>>> = RefCell::new(FxMap::default());
+    }
+
+    static SHARED_PROGS: std::sync::OnceLock<std::sync::Mutex<FxMap<(String, u64), R<Option<std::sync::Arc<FProgram>>>>>> =
+        std::sync::OnceLock::new();
+
+    fn hash_str_u64(s: &str) -> u64 {
+        let mut h: u64 = 0xcbf29ce484222325;
+        for &b in s.as_bytes() {
+            h ^= b as u64;
+            h = h.wrapping_mul(0x100000001b3);
+        }
+        h ^ ((s.len() as u64) << 32)
+    }
+
+    pub fn get_or_compile_shared(name: &str, code: &str) -> R<Option<std::sync::Arc<FProgram>>> {
+        let key = (name.to_string(), hash_str_u64(code));
+        let map = SHARED_PROGS.get_or_init(|| std::sync::Mutex::new(FxMap::default()));
+        {
+            let g = map.lock().unwrap();
+            if let Some(res) = g.get(&key) {
+                return res.clone();
+            }
+        }
+        // Parse & compile once outside the mutex so distinct scripts can compile in parallel
+        let res = match parse_source_uncached(name, code) {
+            Ok(tree) => Ok(compile_program_uncached(&tree)),
+            Err(e) => Err(e),
+        };
+        let mut g = map.lock().unwrap();
+        g.entry(key).or_insert_with(|| res.clone());
+        res
+    }
+
+    pub fn compile_program(tree: &Rc<Node>) -> Option<std::sync::Arc<FProgram>> {
+        let key = Rc::as_ptr(tree) as usize;
+        if let Some(cached) = FAST_PROGS.with(|m| m.borrow().get(&key).cloned()) {
+            return cached;
+        }
+        let compiled = compile_program_uncached(tree);
+        FAST_PROGS.with(|m| m.borrow_mut().insert(key, compiled.clone()));
+        compiled
+    }
+
+    fn thread_str_pool(prog: &std::sync::Arc<FProgram>) -> Vec<u64> {
+        let key = std::sync::Arc::as_ptr(prog) as usize;
+        STR_POOLS.with(|m| {
+            let mut bm = m.borrow_mut();
+            let v = bm.entry(key).or_insert_with(|| {
+                prog.const_strs.iter().map(|s| new_fstr(s)).collect()
+            });
+            for &x in v.iter() {
+                val_inc(x);
+            }
+            v.clone()
+        })
+    }
+
+    fn compile_program_uncached(tree: &Rc<Node>) -> Option<std::sync::Arc<FProgram>> {
+        let mut pb = ProgBuilder::new(tree);
+        pb.collect_and_scan(tree, 0);
+        if pb.unsupported {
+            return None;
+        }
+        let nfuncs = pb.metas.len();
+        let mut funcs = Vec::with_capacity(nfuncs);
+        for fid in 0..nfuncs as u32 {
+            let fnode = pb.metas[fid as usize].node.clone();
+            let def_line = fnode.file.line_of(fnode.word_start) as u32;
+            let (name, num_params, num_defaults) = if fid == 0 {
+                (Box::from("<main>"), 0u16, 0u16)
+            } else {
+                match &fnode.kind {
+                    NK::Function { params, name, .. } => {
+                        (Box::from(name.as_ref()), params.len() as u16, (fnode.slots.len() - 1) as u16)
+                    }
+                    _ => return None,
+                }
+            };
+            let mut fc = FnCompiler::new(&mut pb, fid);
+            let mut default_entry_pcs = Vec::with_capacity(num_defaults as usize + 1);
+            if fid == 0 {
+                default_entry_pcs.push(0);
+                fc.block(&fnode);
+                fc.emit(FInst::ModuleEnd);
+            } else {
+                let min_args = num_params - num_defaults;
+                for d in 0..num_defaults {
+                    default_entry_pcs.push(fc.here());
+                    let param_lid = min_args + d;
+                    let is_cell = fc.pb.metas[fid as usize].is_cell[param_lid as usize];
+                    let mark = fc.temp_top;
+                    let tmp = fc.alloc_temp();
+                    fc.expr(&fnode.slots[1 + d as usize], tmp);
+                    if is_cell {
+                        fc.emit(FInst::StoreCell(param_lid, tmp));
+                    } else {
+                        fc.emit(FInst::Mov(param_lid, tmp));
+                    }
+                    fc.temp_top = mark;
+                }
+                default_entry_pcs.push(fc.here());
+                fc.block(&fnode.slots[0]);
+                fc.emit(FInst::ReturnNone);
+            }
+            if fc.pb.unsupported {
+                return None;
+            }
+            let local_names: Vec<Box<str>> = fc.pb.metas[fid as usize].local_names.iter().map(|s| Box::from(s.as_ref())).collect();
+            let cell_locals = fc.pb.metas[fid as usize].cell_locals.clone();
+            let captures: Vec<CaptureSrc> = fc.pb.metas[fid as usize].captures.iter().map(|&(_, s)| s).collect();
+            funcs.push(FFunc {
+                name,
+                def_line,
+                insts: fc.insts,
+                num_params,
+                num_defaults,
+                num_locals: fc.num_locals,
+                num_regs: fc.max_regs.max(fc.num_locals),
+                default_entry_pcs,
+                local_names,
+                cell_locals,
+                captures,
+                has_static_local: fc.has_static_local,
+                cmp_chains: fc.cmp_chains,
+                time_gates: fc.time_gates,
+                item_gates: fc.item_gates,
+                wait_times: fc.wait_times,
+                clock_loops: fc.clock_loops,
+                pass_loops: fc.pass_loops,
+                line_table: fc.line_table,
+            });
+        }
+        let ng = pb.global_names.len();
+        let mut init_globals = vec![VAL_UNASSIGNED; ng];
+        let mut init_global_static = vec![0u8; ng];
+        // __name__ populated from thread-local const_strs[0] on drone creation
+        init_globals[0] = VAL_NONE;
+        for (i, &(n, is_free)) in FUNCTION_LIST.iter().enumerate() {
+            let gid = pb.global_map[&name_key(&intern(n))] as usize;
+            init_globals[gid] = val_builtin(i as u8, is_free);
+            init_global_static[gid] = 1;
+        }
+        for (n, ns) in [
+            ("Items", NS_ITEMS),
+            ("Entities", NS_ENTITIES),
+            ("Grounds", NS_GROUNDS),
+            ("Unlocks", NS_UNLOCKS),
+            ("Hats", NS_HATS),
+            ("Leaderboards", NS_LEADERBOARDS),
+        ] {
+            let gid = pb.global_map[&name_key(&intern(n))] as usize;
+            init_globals[gid] = val_bag(ns);
+            init_global_static[gid] = 1;
+        }
+        for (n, d) in [("North", 0u8), ("East", 1), ("South", 2), ("West", 3)] {
+            let gid = pb.global_map[&name_key(&intern(n))] as usize;
+            init_globals[gid] = val_dir(d);
+            init_global_static[gid] = 1;
+        }
+        Some(std::sync::Arc::new(FProgram {
+            file_name: Box::from(tree.file.name.as_str()),
+            tree_node_count: pb.node_count,
+            funcs,
+            global_names: pb.global_names.iter().map(|s| Box::from(s.as_ref())).collect(),
+            init_globals,
+            init_global_static,
+            const_strs: pb.const_strs,
+            attr_strs: pb.attr_strs,
+            #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+            jit: std::sync::OnceLock::new(),
+        }))
+    }
+    // ---- Chunk 3: FastDrone, FastExec, Tight Register VM & Scheduler ------------------------
+    const MAX_PASS_READS: usize = 6;
+
+    pub struct SpawnArgs(pub Vec<u64>);
+    impl Drop for SpawnArgs {
+        fn drop(&mut self) {
+            for &a in &self.0 {
+                val_dec(a);
+            }
+        }
+    }
+    #[derive(Clone, Copy)]
+    pub struct FCellRead {
+        pub kind: u8,
+        pub arg: u8,
+        pub op: i64,
+        pub val: [u64; 3],
+        pub adj: f64,
+    }
+    const FCELL_READ_EMPTY: FCellRead = FCellRead { kind: 0, arg: 0, op: 0, val: [0; 3], adj: 0.0 };
+
+    #[derive(Clone, Copy)]
+    pub struct FCellPass {
+        pub reads: [FCellRead; MAX_PASS_READS],
+        pub n: u8,
+        pub bad: bool,
+        pub pos: u64,
+    }
+    const FCELL_PASS_EMPTY: FCellPass = FCellPass { reads: [FCELL_READ_EMPTY; MAX_PASS_READS], n: 0, bad: false, pos: 0 };
+    const FCELL_PASS_BAD: FCellPass = FCellPass { reads: [FCELL_READ_EMPTY; MAX_PASS_READS], n: 0, bad: true, pos: 0 };
+
+    impl FCellPass {
+        #[inline(always)]
+        pub fn push(&mut self, kind: u8, arg: u8, op: i64, val: [u64; 3], pos: u64) {
+            self.push_adj(kind, arg, op, val, 0.0, pos);
+        }
+        #[inline(always)]
+        pub fn push_adj(&mut self, kind: u8, arg: u8, op: i64, val: [u64; 3], adj: f64, pos: u64) {
+            if self.bad {
+                return;
+            }
+            if (self.n as usize) >= MAX_PASS_READS {
+                self.bad = true;
+                return;
+            }
+            if self.n == 0 {
+                self.pos = pos;
+            }
+            self.reads[self.n as usize] = FCellRead { kind, arg, op, val, adj };
+            self.n += 1;
+        }
+    }
+
+    #[repr(C, u8)]
+    pub enum FIter {
+        Range { cur: f64, stop: f64, step: f64 },
+        List { list_val: u64, idx: usize },
+        Tuple { tup_val: u64, idx: usize },
+        Str { chars: Vec<char>, idx: usize },
+        Map { map_val: u64, version: u64, idx: usize },
+    }
+    impl Drop for FIter {
+        fn drop(&mut self) {
+            match *self {
+                FIter::List { list_val, .. } => val_dec(list_val),
+                FIter::Tuple { tup_val, .. } => val_dec(tup_val),
+                FIter::Map { map_val, .. } => val_dec(map_val),
+                FIter::Range { .. } | FIter::Str { .. } => {}
+            }
+        }
+    }
+    impl FIter {
+        fn new(iterable: u64, ctx: &FCowCtx) -> FIter {
+            match iterable & TAG_MASK {
+                TAG_RANGE => {
+                    let r = as_range(iterable);
+                    FIter::Range { cur: r.start - r.step, stop: r.stop, step: r.step }
+                }
+                TAG_LIST => {
+                    val_inc(iterable);
+                    FIter::List { list_val: iterable, idx: 0 }
+                }
+                TAG_TUPLE => {
+                    val_inc(iterable);
+                    FIter::Tuple { tup_val: iterable, idx: 0 }
+                }
+                TAG_STR => FIter::Str { chars: as_str(iterable).s.chars().collect(), idx: 0 },
+                TAG_DICT | TAG_SET => {
+                    val_inc(iterable);
+                    let ver = as_map(iterable).read(ctx).version;
+                    FIter::Map { map_val: iterable, version: ver, idx: 0 }
+                }
+                _ => FIter::Str { chars: Vec::new(), idx: 0 },
+            }
+        }
+        #[inline(always)]
+        fn next(&mut self, ctx: &FCowCtx) -> R<Option<u64>> {
+            match self {
+                FIter::Range { cur, stop, step } => {
+                    *cur += *step;
+                    let ok = if !(*step >= 0.0) { *stop < *cur } else { *cur < *stop };
+                    Ok(if ok { Some(val_num(*cur)) } else { None })
+                }
+                FIter::List { list_val, idx } => {
+                    let sl = as_list(*list_val).read(ctx).as_slice();
+                    if *idx < sl.len() {
+                        let v = sl[*idx];
+                        *idx += 1;
+                        val_inc(v);
+                        Ok(Some(v))
+                    } else {
+                        Ok(None)
+                    }
+                }
+                FIter::Tuple { tup_val, idx } => {
+                    let sl = tuple_elems((*tup_val & PTR_MASK) as *const FTuple);
+                    if *idx < sl.len() {
+                        let v = sl[*idx];
+                        *idx += 1;
+                        val_inc(v);
+                        Ok(Some(v))
+                    } else {
+                        Ok(None)
+                    }
+                }
+                FIter::Str { chars, idx } => {
+                    if *idx < chars.len() {
+                        let mut buf = [0u8; 4];
+                        let s = chars[*idx].encode_utf8(&mut buf);
+                        *idx += 1;
+                        Ok(Some(new_fstr(s)))
+                    } else {
+                        Ok(None)
+                    }
+                }
+                FIter::Map { map_val, version, idx } => {
+                    let m = as_map(*map_val).read(ctx);
+                    if m.version != *version {
+                        return Err("error_collection_changed".into());
+                    }
+                    while *idx < m.slots.len() {
+                        let i = *idx;
+                        *idx += 1;
+                        if let Some((k, _)) = m.slots[i] {
+                            val_inc(k);
+                            return Ok(Some(k));
+                        }
+                    }
+                    Ok(None)
+                }
+            }
+        }
+    }
+
+    pub enum FastSE {
+        None,
+        Harvest,
+        CanHarvest,
+        Swap(u8),
+        Plant(u16),
+        Move(u8),
+        CanMove(u8),
+        Till,
+        GetPosX,
+        GetPosY,
+        GetPosZ,
+        GetWorldSize,
+        GetEntityType(Option<u8>),
+        GetGroundType(Option<u8>),
+        UseItem(u8, i32),
+        GetWater,
+        ChangeHat(u16),
+        NumItems(u8),
+        GetCost(Box<(u8, u16, Option<f64>)>),
+        Clear,
+        GetCompanion,
+        Unlock(u16),
+        NumUnlocked(u8, u16),
+        Measure(Option<u8>),
+        SetExecutionSpeed(f64),
+        SetWorldSize(f64),
+        GetTime,
+        SpawnDrone(Box<SpawnArgs>),
+        NumDrones,
+        MaxDrones,
+        Await(Rc<FHandle>),
+        HasFinished(Rc<FHandle>),
+        DoAFlip,
+        PetThePiggy,
+        Print(Box<String>),
+        NotPorted(u8),
+        Terminated,
+        Error(Box<String>),
+    }
+
+    #[inline(always)]
+    fn se_is_none(se: &FastSE) -> bool {
+        matches!(se, FastSE::None)
+    }
+
+    #[inline(always)]
+    fn se_pure_read_code(se: &FastSE) -> Option<(u8, u8)> {
+        Some(match *se {
+            FastSE::CanHarvest => (0, 0),
+            FastSE::GetEntityType(d) => (1, d.unwrap_or(255)),
+            FastSE::GetGroundType(d) => (2, d.unwrap_or(255)),
+            FastSE::GetPosX => (3, 0),
+            FastSE::GetPosY => (4, 0),
+            FastSE::GetWorldSize => (5, 0),
+            FastSE::Measure(d) => (6, d.unwrap_or(255)),
+            FastSE::CanMove(d) => (7, d),
+            FastSE::GetWater => (8, 0),
+            FastSE::GetTime => (9, 0),
+            FastSE::NumItems(id) => (10, id),
+            FastSE::MaxDrones => (11, 0),
+            FastSE::NumUnlocked(ns, cid) => (12, unlock_arg(const_name(ns, cid))?),
+            _ => return None,
+        })
+    }
+
+    #[inline(always)]
+    fn se_may_change_cells(sim: &Sim, di: usize, se: &FastSE) -> bool {
+        match se {
+            FastSE::CanHarvest
+            | FastSE::GetEntityType(_)
+            | FastSE::GetGroundType(_)
+            | FastSE::GetPosX
+            | FastSE::GetPosY
+            | FastSE::GetPosZ
+            | FastSE::GetWorldSize
+            | FastSE::NumItems(_)
+            | FastSE::GetTime
+            | FastSE::Measure(_)
+            | FastSE::GetWater
+            | FastSE::CanMove(_)
+            | FastSE::NumUnlocked(_, _)
+            | FastSE::NumDrones
+            | FastSE::MaxDrones
+            | FastSE::HasFinished(_) => false,
+            FastSE::Move(_) => matches!(sim.drones.get(di), Some(Some(d)) if d.hat.dino.is_some()),
+            _ => true,
+        }
+    }
+
+    pub struct FastFrame {
+        pub fid: u32,
+        pub pc: u32,
+        pub fp: usize,
+        pub iter_base: usize,
+        pub ret_reg: u16,
+        pub is_spawn_root: bool,
+        pub caps: Box<[u64]>,
+        pub local_static: u64,
+    }
+
+    impl Drop for FastFrame {
+        fn drop(&mut self) {
+            for &c in self.caps.iter() {
+                val_dec(c);
+            }
+        }
+    }
+
+    pub struct FastDrone {
+        pub drone_id: usize,
+        pub op: i64,
+        pub last: i64,
+        pub start_op: i64,
+        pub resumes: u32,
+        pub awaited_drone_id: i32,
+        pub pending_se: FastSE,
+        pub pending_ret_reg: u16,
+        pub has_pending_ret: bool,
+        pub return_val: u64,
+        pub regs: Vec<u64>,
+        pub frames: Vec<FastFrame>,
+        pub iters: Vec<FIter>,
+        pub globals: Vec<u64>,
+        pub global_static: Vec<u8>,
+        pub cow_ctx: FCowCtx,
+        pub random_random: SysRandom,
+        pub handle: Option<Rc<FHandle>>,
+        pub last_static: bool,
+        pub spawn_init: Option<(u32, Box<[u64]>, Vec<u64>, u32)>,
+        // Busy-wait state
+        pub wait_deadline: Option<f64>,
+        pub wait_period: i64,
+        pub wait_cache: (u64, i64, i64, i64, i64),
+        pub spin_loop: bool,
+        pub spin_read: Option<(i64, f64)>,
+        pub spin_period: Option<i64>,
+        pub pass_rec: bool,
+        pub pass_loop: (u32, u32), // (fid, loop_id)
+        pub pass_depth: usize,
+        pub pass_snap_ok: bool,
+        pub pass_snap: Vec<u64>,
+        pub cell_cur: FCellPass,
+        pub cell_prev: FCellPass,
+        pub cell_anchor: i64, // i64::MIN when not anchored
+        pub clock_gate: Option<(u8, i8, f64, f64)>,
+        pub clock_store: bool,
+        pub item_gate: Option<(u8, f64)>,
+        pub clock_od: i64,
+        pub cv_prev: f64,
+        pub cv_sleep: Option<(u16, f64, i64, i64, i64, i64, i64, i64)>, // (local_idx, v_now, c0, t0, base, od, off, p)
+        pub sleep_flag: bool,
+        pub lonly_flag: bool,
+        pub anchor_flag: bool,
+    }
+
+    impl Drop for FastDrone {
+        fn drop(&mut self) {
+            for &v in &self.regs {
+                val_dec(v);
+            }
+            for &v in &self.globals {
+                val_dec(v);
+            }
+            for &v in &self.pass_snap {
+                val_dec(v);
+            }
+            val_dec(self.return_val);
+            if let Some((_, caps, args, _)) = self.spawn_init.take() {
+                for &c in caps.iter() {
+                    val_dec(c);
+                }
+                for &a in args.iter() {
+                    val_dec(a);
+                }
+            }
+        }
+    }
+
+    impl FastDrone {
+        fn new_main(prog: &FProgram, const_strs: &[u64], cow_uid: u32, rng: &mut SysRandom) -> FastDrone {
+            let mut globals = prog.init_globals.clone();
+            if !globals.is_empty() && !const_strs.is_empty() {
+                let main_s = const_strs[0];
+                val_inc(main_s);
+                globals[0] = main_s;
+            }
+            let global_static = prog.init_global_static.clone();
+            let nr = prog.funcs[0].num_regs as usize;
+            let regs = vec![VAL_NONE; nr];
+            let frame = FastFrame {
+                fid: 0,
+                pc: 0,
+                fp: 0,
+                iter_base: 0,
+                ret_reg: 0,
+                is_spawn_root: false,
+                caps: Box::new([]),
+                local_static: 0,
+            };
+            FastDrone {
+                drone_id: 0,
+                op: 0,
+                last: 0,
+                start_op: 0,
+                resumes: 0,
+                awaited_drone_id: -1,
+                pending_se: FastSE::None,
+                pending_ret_reg: 0,
+                has_pending_ret: false,
+                return_val: VAL_NONE,
+                regs,
+                frames: vec![frame],
+                iters: Vec::new(),
+                globals,
+                global_static,
+                cow_ctx: FCowCtx { uid: cow_uid, fork_gen: 0, ancestors: Rc::new(Vec::new()) },
+                random_random: SysRandom::new(rng.next()),
+                handle: None,
+                last_static: false,
+                spawn_init: None,
+                wait_deadline: None,
+                wait_period: 0,
+                wait_cache: (0, 0, 0, i64::MIN, 0),
+                spin_loop: false,
+                spin_read: None,
+                spin_period: None,
+                pass_rec: false,
+                pass_loop: (u32::MAX, u32::MAX),
+                pass_depth: 0,
+                pass_snap_ok: false,
+                pass_snap: Vec::new(),
+                cell_cur: FCELL_PASS_EMPTY,
+                cell_prev: FCELL_PASS_EMPTY,
+                cell_anchor: i64::MIN,
+                clock_gate: None,
+                clock_store: false,
+                item_gate: None,
+                clock_od: 0,
+                cv_prev: f64::NAN,
+                cv_sleep: None,
+                sleep_flag: false,
+                lonly_flag: false,
+                anchor_flag: false,
+            }
+        }
+
+        #[allow(clippy::too_many_arguments)]
+        fn new_spawned(
+            drone_id: usize,
+            fid: u32,
+            caps: Box<[u64]>,
+            args: Vec<u64>,
+            globals: Vec<u64>,
+            global_static: Vec<u8>,
+            start_op: i64,
+            cow_ctx: FCowCtx,
+            handle: Rc<FHandle>,
+            rng: &mut SysRandom,
+            caller_line: u32,
+        ) -> FastDrone {
+            FastDrone {
+                drone_id,
+                op: start_op,
+                last: start_op,
+                start_op,
+                resumes: 0,
+                awaited_drone_id: -1,
+                pending_se: FastSE::None,
+                pending_ret_reg: 0,
+                has_pending_ret: false,
+                return_val: VAL_NONE,
+                regs: Vec::with_capacity(64),
+                frames: Vec::with_capacity(8),
+                iters: Vec::new(),
+                globals,
+                global_static,
+                cow_ctx,
+                random_random: SysRandom::new(rng.next()),
+                handle: Some(handle),
+                last_static: false,
+                spawn_init: Some((fid, caps, args, caller_line)),
+                wait_deadline: None,
+                wait_period: 0,
+                wait_cache: (0, 0, 0, i64::MIN, 0),
+                spin_loop: false,
+                spin_read: None,
+                spin_period: None,
+                pass_rec: false,
+                pass_loop: (u32::MAX, u32::MAX),
+                pass_depth: 0,
+                pass_snap_ok: false,
+                pass_snap: Vec::new(),
+                cell_cur: FCELL_PASS_EMPTY,
+                cell_prev: FCELL_PASS_EMPTY,
+                cell_anchor: i64::MIN,
+                clock_gate: None,
+                clock_store: false,
+                item_gate: None,
+                clock_od: 0,
+                cv_prev: f64::NAN,
+                cv_sleep: None,
+                sleep_flag: false,
+                lonly_flag: false,
+                anchor_flag: false,
+            }
+        }
+
+        #[inline(always)]
+        fn pos(&self) -> u64 {
+            match self.frames.last() {
+                Some(f) => ((f.fid as u64) << 32) | (f.pc as u64),
+                None => 0,
+            }
+        }
+
+        #[inline(always)]
+        fn set_se(&mut self, se: FastSE) {
+            self.lonly_flag = false;
+            self.anchor_flag = false;
+            if self.pass_rec {
+                match &se {
+                    FastSE::None => {}
+                    FastSE::GetTime => {
+                        if self.clock_gate.is_none() && !self.clock_store {
+                            self.cell_cur.bad = true;
+                        }
+                    }
+                    FastSE::NumItems(_) => {
+                        if self.spin_loop {
+                            self.cell_cur.bad = true;
+                        }
+                    }
+                    other if se_pure_read_code(other).is_some() => {}
+                    _ => {
+                        self.cell_cur.bad = true;
+                    }
+                }
+            }
+            self.pending_se = se;
+        }
+
+        #[inline(always)]
+        fn in_skippable_wait(&self) -> bool {
+            self.wait_deadline.is_some()
+                || self.spin_loop
+                || (self.pass_rec && self.cell_cur.n == 0 && !self.cell_cur.bad && !self.cell_prev.bad && self.cell_prev.n > 0)
+        }
+
+        fn clear_pass_snap(&mut self) {
+            for v in self.pass_snap.drain(..) {
+                val_dec(v);
+            }
+        }
+
+        fn current_line(&self, prog: &FProgram) -> u32 {
+            if let Some(f) = self.frames.last() {
+                let pc = f.pc.saturating_sub(1);
+                return prog.funcs[f.fid as usize].line_at(pc);
+            }
+            if let Some((_, _, _, ln)) = self.spawn_init {
+                return ln;
+            }
+            0
+        }
+    }
+
+    #[inline(always)]
+    fn masked_min_i64(ops: &[i64], mut mask: u64, default: i64) -> i64 {
+        if mask == 0 {
+            return default;
+        }
+        let mut m = i64::MAX;
+        while mask != 0 {
+            let i = mask.trailing_zeros() as usize;
+            mask &= mask - 1;
+            let v = unsafe { *ops.get_unchecked(i) };
+            if v < m {
+                m = v;
+            }
+        }
+        m
+    }
+
+    #[inline(always)]
+    fn min_ops_run(ops_run: &[i64; 64], n: usize, default: i64) -> i64 {
+        let mut m = i64::MAX;
+        for i in 0..n {
+            let v = unsafe { *ops_run.get_unchecked(i) };
+            if v < m {
+                m = v;
+            }
+        }
+        if m < i64::MAX { m } else { default }
+    }
+
+    pub struct FastExec {
+        pub prog: std::sync::Arc<FProgram>,
+        pub const_strs: Vec<u64>,
+        pub drones: Vec<Option<Box<FastDrone>>>,
+        pub active_count: usize,
+        pub m_present: u64,
+        pub m_await: u64,
+        pub m_se: u64,
+        pub m_special: u64,
+        pub m_lonly: u64,
+        pub m_anchor: u64,
+        pub m_sleep: u64,
+        pub m_dirty: u64,
+        pub m_in_win: u64,
+        pub win_num: i64,
+        pub ops: [i64; 64],
+        pub lasts: [i64; 64],
+        pub ops_run: [i64; 64],
+        pub global_op_count: i64,
+        pub next_execution_time: i64,
+        pub sleepers: Vec<(usize, usize, i64)>,       // (drone_idx, item_id, period)
+        pub cell_sleepers: Vec<(usize, i64, i64)>,    // (drone_idx, c0, anchor)
+        pub waiting_scratch: Vec<(usize, i64, i64, i64, u8)>,
+    }
+
+    impl Drop for FastExec {
+        fn drop(&mut self) {
+            for &v in &self.const_strs {
+                val_dec(v);
+            }
+        }
+    }
+
+    impl FastExec {
+        pub fn new(prog: std::sync::Arc<FProgram>, now: i64, cow_uid: u32, rng: &mut SysRandom) -> FastExec {
+            let const_strs = thread_str_pool(&prog);
+            let main = Box::new(FastDrone::new_main(&prog, &const_strs, cow_uid, rng));
+            let mut ops_run = [i64::MAX; 64];
+            ops_run[0] = 0;
+            FastExec {
+                prog,
+                const_strs,
+                drones: vec![Some(main)],
+                active_count: 1,
+                m_present: 1,
+                m_await: 0,
+                m_se: 0,
+                m_special: 0,
+                m_lonly: 0,
+                m_anchor: 0,
+                m_sleep: 0,
+                m_dirty: 0,
+                m_in_win: 1,
+                win_num: 0,
+                ops: [0; 64],
+                lasts: [0; 64],
+                ops_run,
+                global_op_count: 0,
+                next_execution_time: now,
+                sleepers: Vec::new(),
+                cell_sleepers: Vec::new(),
+                waiting_scratch: Vec::new(),
+            }
+        }
+
+        #[inline(always)]
+        fn sync_bits(&mut self, i: usize) {
+            if i >= 64 {
+                return;
+            }
+            let bit = 1u64 << i;
+            let nb = !bit;
+            if let Some(d) = self.drones[i].as_ref() {
+                self.m_present |= bit;
+                if d.awaited_drone_id >= 0 {
+                    self.m_await |= bit;
+                    self.ops_run[i] = i64::MAX;
+                    self.m_in_win &= nb;
+                } else {
+                    self.m_await &= nb;
+                    self.ops_run[i] = d.op;
+                    if d.op <= self.win_num {
+                        self.m_in_win |= bit;
+                    } else {
+                        self.m_in_win &= nb;
+                    }
+                }
+                if !se_is_none(&d.pending_se) { self.m_se |= bit; } else { self.m_se &= nb; }
+                if se_pure_read_code(&d.pending_se).is_some() { self.m_special |= bit; } else { self.m_special &= nb; }
+                if d.lonly_flag { self.m_lonly |= bit; } else { self.m_lonly &= nb; }
+                if d.anchor_flag { self.m_anchor |= bit; } else { self.m_anchor &= nb; }
+                if d.sleep_flag { self.m_sleep |= bit; } else { self.m_sleep &= nb; }
+                self.ops[i] = d.op;
+                self.lasts[i] = d.last;
+                if d.op != d.last { self.m_dirty |= bit; } else { self.m_dirty &= nb; }
+            } else {
+                self.m_present &= nb;
+                self.m_await &= nb;
+                self.m_se &= nb;
+                self.m_special &= nb;
+                self.m_lonly &= nb;
+                self.m_anchor &= nb;
+                self.m_sleep &= nb;
+                self.m_dirty &= nb;
+                self.m_in_win &= nb;
+                self.ops[i] = 0;
+                self.lasts[i] = 0;
+                self.ops_run[i] = i64::MAX;
+            }
+        }
+
+        fn clear_sleepers(&mut self) {
+            for &(si, _, _) in &self.cell_sleepers {
+                if let Some(Some(d)) = self.drones.get_mut(si) {
+                    d.cell_anchor = i64::MIN;
+                    d.anchor_flag = false;
+                }
+            }
+            self.cell_sleepers.clear();
+            self.m_anchor = 0;
+            for &(si, _, _) in &self.sleepers {
+                if let Some(Some(d)) = self.drones.get_mut(si) {
+                    d.sleep_flag = false;
+                }
+            }
+            self.sleepers.clear();
+            self.m_sleep = 0;
+        }
+    }
+
+    // ---- Sim read helpers returning Val64 directly ------------------------------------------
+    #[inline(always)]
+    fn entity_measure64(sim: &Sim, e: E) -> u64 {
+        let b = sim.ent(e);
+        match b.class {
+            EC::Cactus | EC::Sunflower => val_num(b.number as f64),
+            EC::Pumpkin => val_num(b.mysterious_number),
+            EC::Treasure => new_tuple2(val_num(b.x as f64), val_num(b.y as f64)),
+            EC::Hedge => {
+                {
+                    let mut tc = sim.treasure_cells.borrow_mut();
+                    if tc.0 != sim.grid_version {
+                        tc.1.clear();
+                        for (i, c) in sim.cells.iter().enumerate() {
+                            if matches!(c.entity, Some(t) if sim.ent(t).class == EC::Treasure) {
+                                tc.1.push((i as i32 % sim.wx, i as i32 / sim.wx));
+                            }
+                        }
+                        tc.1.sort_unstable();
+                        tc.0 = sim.grid_version;
+                    }
+                }
+                let (lx, ly, n) = (b.low_left_corner.0, b.low_left_corner.1, b.maze_size);
+                for &(i, j) in sim.treasure_cells.borrow().1.iter() {
+                    if i >= lx && i < lx + n && j >= ly && j < ly + n {
+                        if let Some(t) = sim.entity_or_null(i, j) {
+                            if !same(t, e) && sim.ent(t).class == EC::Treasure {
+                                return new_tuple2(val_num(i as f64), val_num(j as f64));
+                            }
+                        }
+                    }
+                }
+                VAL_NONE
+            }
+            EC::Apple => {
+                if !b.has_next_pos {
+                    return VAL_NONE;
+                }
+                let np = b.apple_next_pos;
+                let next_is_dino = matches!(sim.entity_or_null(np.0, np.1), Some(o) if !same(o, e) && sim.ent(o).class == EC::Dinosaur);
+                if next_is_dino {
+                    let mut num = 0;
+                    let mut empty: Option<(i32, i32)> = None;
+                    for (i, c) in sim.cells.iter().enumerate() {
+                        match c.entity {
+                            Some(o) => {
+                                if !same(o, e) && sim.ent(o).class == EC::Dinosaur {
+                                    num += 1;
+                                }
+                            }
+                            None => {
+                                if empty.is_some() {
+                                    return new_tuple2(val_num(np.0 as f64), val_num(np.1 as f64));
+                                }
+                                empty = Some((i as i32 % sim.wx, i as i32 / sim.wx));
+                            }
+                        }
+                    }
+                    let num2 = sim.wx * sim.wy - 2;
+                    if let (true, Some(p)) = (num == num2, empty) {
+                        return new_tuple2(val_num(p.0 as f64), val_num(p.1 as f64));
+                    }
+                }
+                new_tuple2(val_num(np.0 as f64), val_num(np.1 as f64))
+            }
+            _ => VAL_NONE,
+        }
+    }
+
+    #[inline(always)]
+    fn read_now64(sim: &Sim, drone_id: usize, kind: u8, arg: u8) -> u64 {
+        let dir = if arg == 255 { None } else { Some(arg) };
+        match kind {
+            0 => val_bool(match sim.entity_under_drone(drone_id) {
+                Some(e) => sim.harvestable(e),
+                None => false,
+            }),
+            1 => {
+                let (x, y) = sim.target_pos(drone_id, dir);
+                match sim.cells[sim.idx(x, y)].entity {
+                    Some(e) => val_const(NS_ENTITIES, sim.ent(e).so.name),
+                    None => VAL_NONE,
+                }
+            }
+            2 => {
+                let (x, y) = sim.target_pos(drone_id, dir);
+                val_const(NS_GROUNDS, sim.cells[sim.idx(x, y)].ground)
+            }
+            3 => val_num(sim.dpos(drone_id).0 as f64),
+            4 => val_num(sim.dpos(drone_id).1 as f64),
+            5 => val_num(sim.wy as f64),
+            6 => {
+                let (x, y) = sim.target_pos(drone_id, dir);
+                match sim.entity_at(x, y) {
+                    Some(e) => entity_measure64(sim, e),
+                    None => VAL_NONE,
+                }
+            }
+            7 => val_bool(sim.drone_can_move(drone_id, arg)),
+            8 => {
+                let (x, y) = sim.dpos(drone_id);
+                val_num(sim.cells[sim.idx(x, y)].water_volume)
+            }
+            10 => val_num(sim.items[arg as usize]),
+            11 => val_num(sim.max_drones() as f64),
+            12 => val_num(sim.num_unlocked(unlock_name(arg)) as f64),
+            _ => VAL_NONE,
+        }
+    }
+
+    #[inline(always)]
+    fn encode_read64(v: u64) -> Option<[u64; 3]> {
+        if v < HEAP_BASE {
+            return Some([0, v, 0]);
+        }
+        if (v & TAG_MASK) == TAG_TUPLE {
+            let sl = tuple_elems((v & PTR_MASK) as *const FTuple);
+            if sl.len() == 2 && sl[0] < QNAN_BASE && sl[1] < QNAN_BASE {
+                return Some([4, sl[0], sl[1]]);
+            }
+        }
+        None
+    }
+
+    #[inline(always)]
+    fn decode_read64(e: &[u64; 3]) -> u64 {
+        match e[0] {
+            0 => e[1],
+            4 => new_tuple2(e[1], e[2]),
+            x if (x & 0xff) == 9 || x == 13 || (x & 0xff) == 14 => val_num(f64::from_bits(e[1])),
+            _ => VAL_NONE,
+        }
+    }
+
+    #[inline(always)]
+    fn cmp_num_op(op: u8, a: f64, b: f64) -> bool {
+        match op {
+            0 => a < b,
+            1 => a <= b,
+            2 => a > b,
+            3 => a >= b,
+            4 => a == b,
+            5 => a != b,
+            _ => false,
+        }
+    }
+
+    #[inline(always)]
+    fn eval_gate_atom(atom: GateAtom, regs: &[u64], fp: usize, globals: &[u64]) -> Option<f64> {
+        match atom {
+            GateAtom::Lit(x) => Some(x),
+            GateAtom::Local(lid) => {
+                let v = regs[fp + lid as usize];
+                if v < QNAN_BASE { Some(f64::from_bits(v)) } else { None }
+            }
+            GateAtom::Global(gid) => {
+                let v = globals[gid as usize];
+                if v < QNAN_BASE { Some(f64::from_bits(v)) } else { None }
+            }
+        }
+    }
+
+    #[inline(always)]
+    fn eval_gate_expr(expr: GateExpr, regs: &[u64], fp: usize, globals: &[u64]) -> Option<f64> {
+        match expr {
+            GateExpr::Atom(a) => eval_gate_atom(a, regs, fp, globals),
+            GateExpr::Add(a, b) => Some(eval_gate_atom(a, regs, fp, globals)? + eval_gate_atom(b, regs, fp, globals)?),
+            GateExpr::Sub(a, b) => Some(eval_gate_atom(a, regs, fp, globals)? - eval_gate_atom(b, regs, fp, globals)?),
+        }
+    }
+
+    fn eval_clock_expr(sim: &Sim, e: &ClockExpr, t: f64, regs: &[u64], fp: usize, globals: &[u64]) -> Option<f64> {
+        let y = match e {
+            ClockExpr::ClockVar => t,
+            ClockExpr::Lit(x) => *x,
+            ClockExpr::Local(lid) => {
+                let v = regs[fp + *lid as usize];
+                if v < QNAN_BASE { f64::from_bits(v) } else { return None }
+            }
+            ClockExpr::Global(gid) => {
+                let v = globals[*gid as usize];
+                if v < QNAN_BASE { f64::from_bits(v) } else { return None }
+            }
+            ClockExpr::NumItemsLocal(lid) => {
+                let v = regs[fp + *lid as usize];
+                if (v & IMM_TAG_MASK) == IMM_CONST && ((v >> 16) & 0xff) as u8 == NS_ITEMS {
+                    sim.items[(v & 0xffff) as usize]
+                } else {
+                    return None;
+                }
+            }
+            ClockExpr::NumItemsGlobal(gid) => {
+                let v = globals[*gid as usize];
+                if (v & IMM_TAG_MASK) == IMM_CONST && ((v >> 16) & 0xff) as u8 == NS_ITEMS {
+                    sim.items[(v & 0xffff) as usize]
+                } else {
+                    return None;
+                }
+            }
+            ClockExpr::NumItemsConst(id) => sim.items[*id as usize],
+            ClockExpr::Bin(bop, a, b) => {
+                let x = eval_clock_expr(sim, a, t, regs, fp, globals)?;
+                let y = eval_clock_expr(sim, b, t, regs, fp, globals)?;
+                match bop {
+                    BOp::Add => x + y,
+                    BOp::Sub => x - y,
+                    BOp::Mul => x * y,
+                    BOp::Div => {
+                        if y == 0.0 { return None; }
+                        x / y
+                    }
+                    _ => return None,
+                }
+            }
+        };
+        if y.is_finite() { Some(y) } else { None }
+    }
+
+    fn eval_clock_outcomes(sim: &Sim, cl: &ClockLoopInfo, t: f64, regs: &[u64], fp: usize, globals: &[u64]) -> Option<u64> {
+        let mut bits = 0u64;
+        for (i, c) in cl.cmps.iter().enumerate().take(64) {
+            let a = eval_clock_expr(sim, &c.lhs, t, regs, fp, globals)?;
+            let b = eval_clock_expr(sim, &c.rhs, t, regs, fp, globals)?;
+            let r = match c.cop {
+                COp::Lt => a < b,
+                COp::Le => a <= b,
+                COp::Gt => a > b,
+                COp::Ge => a >= b,
+                _ => return None,
+            };
+            if r {
+                bits |= 1u64 << i;
+            }
+        }
+        Some(bits)
+    }
+
+    // ---- Builtin helpers for Val64 ----------------------------------------------------------
+    fn wrong_args64(prog: &FProgram, i: usize, func: &str, v: u64, ctx: &FCowCtx) -> String {
+        err("error_wrong_args", &[(i + 1).to_string(), format!("{}()", func), val_nice_el(prog, v, ctx)])
+    }
+    fn wrong_count64(prog: &FProgram, args: &[u64], want: usize, func: &str, ctx: &FCowCtx) -> String {
+        let t = new_tuple_inc(args);
+        let s = val_nice_el(prog, t, ctx);
+        val_dec(t);
+        err("error_wrong_number_args", &[format!("{}()", func), want.to_string(), s])
+    }
+    #[inline(always)]
+    fn arg_num64(prog: &FProgram, args: &[u64], i: usize, func: &str, ctx: &FCowCtx) -> R<f64> {
+        as_num(args[i]).ok_or_else(|| wrong_args64(prog, i, func, args[i], ctx))
+    }
+    #[inline(always)]
+    fn arg_dir64(prog: &FProgram, args: &[u64], i: usize, func: &str, ctx: &FCowCtx) -> R<u8> {
+        let v = args[i];
+        if (v & IMM_TAG_MASK) == IMM_DIR {
+            Ok((v & 0xff) as u8)
+        } else {
+            Err(wrong_args64(prog, i, func, v, ctx))
+        }
+    }
+    #[inline(always)]
+    fn opt_dir64(prog: &FProgram, args: &[u64], func: &str, ctx: &FCowCtx) -> R<Option<u8>> {
+        if args.is_empty() || (args.len() == 1 && args[0] == VAL_NONE) {
+            Ok(None)
+        } else if args.len() == 1 {
+            Ok(Some(arg_dir64(prog, args, 0, func, ctx)?))
+        } else {
+            Err(wrong_count64(prog, args, 1, func, ctx))
+        }
+    }
+    #[inline(always)]
+    fn arg_const64(prog: &FProgram, args: &[u64], i: usize, ns: u8, func: &str, ctx: &FCowCtx) -> R<(u16, &'static str)> {
+        let v = args[i];
+        if (v & IMM_TAG_MASK) == IMM_CONST && ((v >> 16) & 0xff) as u8 == ns {
+            let id = (v & 0xffff) as u16;
+            Ok((id, const_name(ns, id)))
+        } else {
+            Err(wrong_args64(prog, i, func, v, ctx))
+        }
+    }
+
+    enum BuiltinOut {
+        Val(u64, i64), // owned Val64, ops cost
+        SE(FastSE),
+    }
+
+    #[inline(always)]
+    fn call_builtin64(
+        prog: &FProgram,
+        bidx: u8,
+        args: &[u64],
+        drone: &mut FastDrone,
+        op: i64,
+        fid: u32,
+        fp: usize,
+        gate_tag: u32,
+    ) -> R<BuiltinOut> {
+        if drone.pass_rec
+            && !matches!(
+                bidx,
+                B_LEN | B_ABS | B_MIN | B_MAX | B_STR | B_RANGE | B_LIST | B_SET | B_DICT
+                    | B_CAN_HARVEST | B_GET_ENTITY_TYPE | B_GET_GROUND_TYPE | B_GET_POS_X | B_GET_POS_Y
+                    | B_GET_WORLD_SIZE | B_MEASURE | B_CAN_MOVE | B_GET_WATER | B_GET_TIME | B_NUM_ITEMS
+                    | B_MAX_DRONES | B_NUM_UNLOCKED
+            )
+        {
+            drone.cell_cur.bad = true;
+        }
+        let ctx = &drone.cow_ctx;
+        match bidx {
+            B_CAN_HARVEST => {
+                if !args.is_empty() { return Err(wrong_count64(prog, args, 0, "can_harvest", ctx)); }
+                Ok(BuiltinOut::SE(FastSE::CanHarvest))
+            }
+            B_HARVEST => {
+                if !args.is_empty() { return Err(wrong_count64(prog, args, 0, "harvest", ctx)); }
+                Ok(BuiltinOut::SE(FastSE::Harvest))
+            }
+            B_MOVE => {
+                if args.len() != 1 { return Err(wrong_count64(prog, args, 1, "move", ctx)); }
+                Ok(BuiltinOut::SE(FastSE::Move(arg_dir64(prog, args, 0, "move", ctx)?)))
+            }
+            B_CAN_MOVE => {
+                if args.len() != 1 { return Err(wrong_count64(prog, args, 1, "can_move", ctx)); }
+                Ok(BuiltinOut::SE(FastSE::CanMove(arg_dir64(prog, args, 0, "can_move", ctx)?)))
+            }
+            B_SWAP => {
+                if args.len() != 1 { return Err(wrong_count64(prog, args, 1, "swap", ctx)); }
+                Ok(BuiltinOut::SE(FastSE::Swap(arg_dir64(prog, args, 0, "swap", ctx)?)))
+            }
+            B_PLANT => {
+                if args.len() != 1 { return Err(wrong_count64(prog, args, 1, "plant", ctx)); }
+                Ok(BuiltinOut::SE(FastSE::Plant(arg_const64(prog, args, 0, NS_ENTITIES, "plant", ctx)?.0)))
+            }
+            B_TILL => {
+                if !args.is_empty() { return Err(wrong_count64(prog, args, 0, "till", ctx)); }
+                Ok(BuiltinOut::SE(FastSE::Till))
+            }
+            B_GET_POS_X => {
+                if !args.is_empty() { return Err(wrong_count64(prog, args, 0, "get_pos_x", ctx)); }
+                Ok(BuiltinOut::SE(FastSE::GetPosX))
+            }
+            B_GET_POS_Y => {
+                if !args.is_empty() { return Err(wrong_count64(prog, args, 0, "get_pos_y", ctx)); }
+                Ok(BuiltinOut::SE(FastSE::GetPosY))
+            }
+            B_GET_POS_Z => {
+                opt_dir64(prog, args, "get_pos_z", ctx)?;
+                Ok(BuiltinOut::SE(FastSE::GetPosZ))
+            }
+            B_GET_WORLD_SIZE => {
+                if !args.is_empty() { return Err(wrong_count64(prog, args, 0, "get_world_size", ctx)); }
+                Ok(BuiltinOut::SE(FastSE::GetWorldSize))
+            }
+            B_GET_ENTITY_TYPE => Ok(BuiltinOut::SE(FastSE::GetEntityType(opt_dir64(prog, args, "get_entity_type", ctx)?))),
+            B_GET_GROUND_TYPE => Ok(BuiltinOut::SE(FastSE::GetGroundType(opt_dir64(prog, args, "get_ground_type", ctx)?))),
+            B_MEASURE => Ok(BuiltinOut::SE(FastSE::Measure(opt_dir64(prog, args, "measure", ctx)?))),
+            B_GET_WATER => {
+                if !args.is_empty() { return Err(wrong_count64(prog, args, 0, "get_water", ctx)); }
+                Ok(BuiltinOut::SE(FastSE::GetWater))
+            }
+            B_GET_TIME => {
+                if !args.is_empty() { return Err(wrong_count64(prog, args, 0, "get_time", ctx)); }
+                if drone.pass_rec {
+                    if gate_tag >= 1 && gate_tag < 0x4000_0000 {
+                        let g = prog.funcs[fid as usize].time_gates[(gate_tag - 1) as usize];
+                        let adj = if g.adj_sign != 0 { eval_gate_atom(g.adj, &drone.regs, fp, &drone.globals) } else { Some(0.0) };
+                        let rhs = eval_gate_expr(g.rhs, &drone.regs, fp, &drone.globals);
+                        drone.clock_gate = match (adj, rhs) {
+                            (Some(a), Some(d)) => Some((g.op, g.adj_sign, a, d)),
+                            _ => None,
+                        };
+                        drone.clock_store = false;
+                    } else if gate_tag >= 0x4000_0000 && gate_tag < 0x8000_0000 {
+                        let lid = gate_tag & 0x3fff_ffff;
+                        drone.clock_gate = None;
+                        drone.clock_store = drone.pass_loop == (fid, lid);
+                    } else {
+                        drone.clock_gate = None;
+                        drone.clock_store = false;
+                    }
+                }
+                Ok(BuiltinOut::SE(FastSE::GetTime))
+            }
+            B_NUM_ITEMS => {
+                if args.len() != 1 { return Err(wrong_count64(prog, args, 1, "num_items", ctx)); }
+                let (id, _) = arg_const64(prog, args, 0, NS_ITEMS, "num_items", ctx)?;
+                if drone.pass_rec && !drone.spin_loop && gate_tag >= 0x8000_0000 {
+                    let ig = prog.funcs[fid as usize].item_gates[(gate_tag & 0x7fff_ffff) as usize];
+                    drone.item_gate = eval_gate_expr(ig.rhs, &drone.regs, fp, &drone.globals).map(|d| (ig.op, d));
+                } else {
+                    drone.item_gate = None;
+                }
+                Ok(BuiltinOut::SE(FastSE::NumItems(id as u8)))
+            }
+            B_USE_ITEM => {
+                let num = if args.len() == 1 {
+                    1i32
+                } else if args.len() == 2 {
+                    arg_const64(prog, args, 0, NS_ITEMS, "use_item", ctx)?;
+                    arg_num64(prog, args, 1, "use_item", ctx)? as i32
+                } else {
+                    return Err(wrong_count64(prog, args, 2, "use_item", ctx));
+                };
+                let item_id_u16 = arg_const64(prog, args, 0, NS_ITEMS, "use_item", ctx)?.0;
+                if num < 1 {
+                    return Err(err("error_negative_use_item", &[num.to_string()]));
+                }
+                Ok(BuiltinOut::SE(FastSE::UseItem(item_id_u16 as u8, num)))
+            }
+            B_LEN => {
+                if args.len() != 1 { return Err(wrong_count64(prog, args, 1, "len", ctx)); }
+                let v = args[0];
+                let n = match v & TAG_MASK {
+                    TAG_LIST => as_list(v).read(ctx).len,
+                    TAG_TUPLE => unsafe { (*( (v & PTR_MASK) as *const FTuple)).len as usize },
+                    TAG_DICT | TAG_SET => as_map(v).read(ctx).len(),
+                    TAG_STR => as_str(v).char_len as usize,
+                    TAG_RANGE => seq_len64(v, ctx),
+                    _ => return Err(wrong_args64(prog, 0, "len", v, ctx)),
+                };
+                Ok(BuiltinOut::Val(val_num(n as f64), 1))
+            }
+            B_ABS => {
+                if args.len() != 1 { return Err(wrong_count64(prog, args, 1, "abs", ctx)); }
+                let x = arg_num64(prog, args, 0, "abs", ctx)?;
+                Ok(BuiltinOut::Val(val_num(x.abs()), 1))
+            }
+            B_GET_TICK_COUNT => {
+                if !args.is_empty() { return Err(wrong_count64(prog, args, 0, "get_tick_count", ctx)); }
+                Ok(BuiltinOut::Val(val_num((op - drone.start_op) as f64), 0))
+            }
+            B_RANDOM => {
+                if !args.is_empty() { return Err(wrong_count64(prog, args, 0, "random", ctx)); }
+                let v = drone.random_random.next_double();
+                Ok(BuiltinOut::Val(val_num(v), 1))
+            }
+            B_APPEND => {
+                if args.len() != 2 { return Err(wrong_count64(prog, args, 2, "append", ctx)); }
+                let l = args[0];
+                if (l & TAG_MASK) != TAG_LIST {
+                    return Err(wrong_args64(prog, 0, "append", l, ctx));
+                }
+                let x = args[1];
+                val_inc(x);
+                as_list_mut(l).write(ctx).push(x);
+                Ok(BuiltinOut::Val(VAL_NONE, 1))
+            }
+            B_ADD => {
+                if args.len() != 2 { return Err(wrong_count64(prog, args, 2, "add", ctx)); }
+                let s = args[0];
+                if (s & TAG_MASK) != TAG_SET {
+                    return Err(wrong_args64(prog, 0, "add", s, ctx));
+                }
+                let x = args[1];
+                if is_unhashable64(x) {
+                    return Err(err("error_bad_key", &[val_nice_el(prog, x, ctx)]));
+                }
+                let key = to_fkey(prog, x, ctx)?;
+                let ops = val_size(x, ctx) as i64;
+                let m = as_map_mut(s);
+                if !m.read(ctx).contains(&key) {
+                    m.write(ctx).insert_new(key, x, VAL_NONE);
+                }
+                Ok(BuiltinOut::Val(VAL_NONE, ops))
+            }
+            B_POP => {
+                if args.is_empty() {
+                    return Err(err("error_pop_on_non_dict_or_list", &[val_nice_el(prog, VAL_NONE, ctx)]));
+                }
+                let target = args[0];
+                if (target & TAG_MASK) == TAG_LIST {
+                    let mut num: i64 = -1;
+                    if args.len() > 1 {
+                        if args.len() != 2 { return Err(wrong_count64(prog, args, 2, "pop", ctx)); }
+                        num = arg_num64(prog, args, 1, "pop", ctx)?.floor() as i32 as i64;
+                    }
+                    let count = as_list(target).read(ctx).len as i64;
+                    if num < 0 { num += count; }
+                    if num < 0 || num >= count {
+                        return Err(err("error_index_out_of_bounds", &[num.to_string(), val_nice_el(prog, target, ctx)]));
+                    }
+                    let w = as_list_mut(target).write(ctx);
+                    let value = w.remove(num as usize);
+                    let ops = w.len as i64 - num + 1;
+                    return Ok(BuiltinOut::Val(value, ops));
+                }
+                if (target & TAG_MASK) == TAG_DICT {
+                    if args.len() != 2 { return Err(wrong_count64(prog, args, 2, "pop", ctx)); }
+                    let key = to_fkey(prog, args[1], ctx)?;
+                    if !as_map(target).read(ctx).contains(&key) {
+                        return Err(err("error_set_element_not_found", &[val_nice_el(prog, args[1], ctx)]));
+                    }
+                    let ops = val_size(args[1], ctx) as i64;
+                    let value = as_map_mut(target).write(ctx).remove(&key).unwrap();
+                    return Ok(BuiltinOut::Val(value, ops));
+                }
+                Err(err("error_pop_on_non_dict_or_list", &[val_nice_el(prog, target, ctx)]))
+            }
+            _ => call_builtin64_slow(prog, bidx, args, drone),
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn call_builtin64_slow(prog: &FProgram, bidx: u8, args: &[u64], drone: &mut FastDrone) -> R<BuiltinOut> {
+        let name = FUNCTION_LIST[bidx as usize].0;
+        let ctx = &drone.cow_ctx;
+        match bidx {
+            B_MIN | B_MAX => {
+                let is_max = bidx == B_MAX;
+                let key = if is_max { "error_wrong_use_of_max" } else { "error_wrong_use_of_min" };
+                if args.is_empty() {
+                    return Err(err(key, &["[]".to_string()]));
+                }
+                if args.len() == 2 && args[0] < QNAN_BASE && args[1] < QNAN_BASE {
+                    let (a, b) = (f64::from_bits(args[0]), f64::from_bits(args[1]));
+                    let best = if is_max {
+                        if b > a { args[1] } else { args[0] }
+                    } else if b < a {
+                        args[1]
+                    } else {
+                        args[0]
+                    };
+                    return Ok(BuiltinOut::Val(best, 2));
+                }
+                let mut owned = false;
+                let items: Vec<u64> = if args.len() == 1 {
+                    if !is_enumerable64(args[0]) {
+                        return Err(wrong_args64(prog, 0, name, args[0], ctx));
+                    }
+                    owned = true;
+                    enumerate64(args[0], ctx)
+                } else {
+                    args.to_vec()
+                };
+                if items.is_empty() {
+                    return Err(err(key, &[val_nice_el(prog, args[0], ctx)]));
+                }
+                let mut steps = 0i32;
+                let mut best = items[0];
+                let mult = if is_max { 1 } else { -1 };
+                for &item in &items {
+                    let c = match val_compare(prog, item, best, name, ctx, &mut steps) {
+                        Ok(c) => c,
+                        Err(e) => {
+                            if owned { for x in items { val_dec(x); } }
+                            return Err(e);
+                        }
+                    };
+                    if c * mult > 0 {
+                        best = item;
+                    }
+                }
+                val_inc(best);
+                if owned { for x in items { val_dec(x); } }
+                Ok(BuiltinOut::Val(best, steps.max(1) as i64))
+            }
+            B_RANGE => {
+                let (start, stop, step) = if args.len() >= 3 {
+                    if args.len() != 3 { return Err(wrong_count64(prog, args, 3, name, ctx)); }
+                    (arg_num64(prog, args, 0, name, ctx)?, arg_num64(prog, args, 1, name, ctx)?, arg_num64(prog, args, 2, name, ctx)?)
+                } else if args.len() == 2 {
+                    (arg_num64(prog, args, 0, name, ctx)?, arg_num64(prog, args, 1, name, ctx)?, 1.0)
+                } else if args.len() == 1 {
+                    (0.0, arg_num64(prog, args, 0, name, ctx)?, 1.0)
+                } else {
+                    return Err(wrong_count64(prog, args, 1, name, ctx));
+                };
+                if step.abs() < 0.01 {
+                    return Err("error_zero_step_size".into());
+                }
+                Ok(BuiltinOut::Val(new_frange(start, stop, step), 1))
+            }
+            B_STR => {
+                if args.is_empty() { return Ok(BuiltinOut::Val(new_fstr(""), 1)); }
+                if args.len() != 1 { return Err(wrong_count64(prog, args, 1, name, ctx)); }
+                Ok(BuiltinOut::Val(new_fstr(&val_nice(prog, args[0], ctx)), 1))
+            }
+            B_LIST => {
+                if args.is_empty() { return Ok(BuiltinOut::Val(FList::new_val(ctx, FVec::new()), 1)); }
+                if args.len() != 1 { return Err(wrong_count64(prog, args, 1, name, ctx)); }
+                if !is_enumerable64(args[0]) { return Err(wrong_args64(prog, 0, name, args[0], ctx)); }
+                if is_seq64(args[0]) && seq_len64(args[0], ctx) > 100000 {
+                    return Err("error_sequence_too_large".into());
+                }
+                let items = enumerate64(args[0], ctx);
+                let n = items.len() as i64;
+                Ok(BuiltinOut::Val(FList::new_val(ctx, FVec::from_vec_owned(items)), 1 + n))
+            }
+            B_SET => {
+                if args.is_empty() { return Ok(BuiltinOut::Val(FMap::new_val(ctx, FMapData::new(true)), 1)); }
+                if args.len() != 1 { return Err(wrong_count64(prog, args, 1, name, ctx)); }
+                if !is_enumerable64(args[0]) { return Err(wrong_args64(prog, 0, name, args[0], ctx)); }
+                if is_seq64(args[0]) && seq_len64(args[0], ctx) > 100000 {
+                    return Err("error_sequence_too_large".into());
+                }
+                let items = enumerate64(args[0], ctx);
+                let mut set = FMapData::new(true);
+                for &item in &items {
+                    if is_unhashable64(item) {
+                        let msg = err("error_bad_key", &[val_nice_el(prog, item, ctx)]);
+                        for x in items { val_dec(x); }
+                        return Err(msg);
+                    }
+                    let key = match to_fkey(prog, item, ctx) {
+                        Ok(k) => k,
+                        Err(e) => { for x in items { val_dec(x); } return Err(e); }
+                    };
+                    if !set.contains(&key) {
+                        set.insert_new(key, item, VAL_NONE);
+                    }
+                }
+                for x in items { val_dec(x); }
+                let n = set.len() as i64;
+                Ok(BuiltinOut::Val(FMap::new_val(ctx, set), 1 + n))
+            }
+            B_DICT => {
+                if args.is_empty() { return Ok(BuiltinOut::Val(FMap::new_val(ctx, FMapData::new(false)), 1)); }
+                if args.len() != 1 { return Err(wrong_count64(prog, args, 1, name, ctx)); }
+                if (args[0] & TAG_MASK) != TAG_DICT {
+                    return Err(wrong_args64(prog, 0, name, args[0], ctx));
+                }
+                let src = as_map(args[0]).read(ctx);
+                let mut copy = FMapData::new(false);
+                for slot in &src.slots {
+                    if let Some((k, v)) = *slot {
+                        copy.put(to_fkey(prog, k, ctx)?, k, v);
+                    }
+                }
+                let n = copy.len() as i64;
+                Ok(BuiltinOut::Val(FMap::new_val(ctx, copy), 1 + 2 * n))
+            }
+            B_REMOVE => {
+                if args.is_empty() {
+                    return Err(err("error_remove_on_non_list_or_set", &[val_nice_el(prog, VAL_NONE, ctx)]));
+                }
+                let target = args[0];
+                if (target & TAG_MASK) == TAG_LIST {
+                    if args.len() != 2 { return Err(wrong_count64(prog, args, 2, name, ctx)); }
+                    let mut steps = 0i32;
+                    let mut found = None;
+                    let count = as_list(target).read(ctx).len;
+                    for i in 0..count {
+                        let item = as_list(target).read(ctx).as_slice()[i];
+                        val_inc(item);
+                        let eq = val_equals(prog, item, args[1], ctx, &mut steps);
+                        val_dec(item);
+                        if eq? {
+                            found = Some(i);
+                            break;
+                        }
+                    }
+                    let Some(idx) = found else {
+                        return Err(err("error_list_element_not_found", &[val_nice_el(prog, args[1], ctx)]));
+                    };
+                    let w = as_list_mut(target).write(ctx);
+                    let removed = w.remove(idx);
+                    val_dec(removed);
+                    steps += (w.len - idx) as i32;
+                    return Ok(BuiltinOut::Val(VAL_NONE, steps as i64));
+                }
+                if (target & TAG_MASK) == TAG_SET {
+                    if args.len() != 2 { return Err(wrong_count64(prog, args, 2, name, ctx)); }
+                    let key = to_fkey(prog, args[1], ctx)?;
+                    if !as_map(target).read(ctx).contains(&key) {
+                        return Err(err("error_set_element_not_found", &[val_nice_el(prog, args[1], ctx)]));
+                    }
+                    let ops = val_size(args[1], ctx) as i64;
+                    if let Some(old_v) = as_map_mut(target).write(ctx).remove(&key) {
+                        val_dec(old_v);
+                    }
+                    return Ok(BuiltinOut::Val(VAL_NONE, ops));
+                }
+                Err(err("error_remove_on_non_list_or_set", &[val_nice_el(prog, target, ctx)]))
+            }
+            B_INSERT => {
+                if args.len() != 3 { return Err(wrong_count64(prog, args, 3, name, ctx)); }
+                let target = args[0];
+                if (target & TAG_MASK) != TAG_LIST {
+                    return Err(wrong_args64(prog, 0, name, target, ctx));
+                }
+                let mut num = arg_num64(prog, args, 1, name, ctx)?.floor() as i32 as i64;
+                let count = as_list(target).read(ctx).len as i64;
+                if num < 0 { num += count; }
+                if num < 0 || num > count {
+                    return Err(err("error_index_out_of_bounds", &[num.to_string(), val_nice_el(prog, target, ctx)]));
+                }
+                let ops = count - num + 1;
+                val_inc(args[2]);
+                as_list_mut(target).write(ctx).insert(num as usize, args[2]);
+                Ok(BuiltinOut::Val(VAL_NONE, ops))
+            }
+            B_DO_A_FLIP => {
+                if !args.is_empty() { return Err(wrong_count64(prog, args, 0, name, ctx)); }
+                Ok(BuiltinOut::SE(FastSE::DoAFlip))
+            }
+            B_PET_THE_PIGGY => {
+                if !args.is_empty() { return Err(wrong_count64(prog, args, 0, name, ctx)); }
+                Ok(BuiltinOut::SE(FastSE::PetThePiggy))
+            }
+            B_PRINT => {
+                let s = args.iter().map(|&a| val_nice(prog, a, ctx)).collect::<Vec<_>>().join(" ");
+                Ok(BuiltinOut::SE(FastSE::Print(Box::new(s))))
+            }
+            B_QUICK_PRINT => {
+                let s = args.iter().map(|&a| val_nice(prog, a, ctx)).collect::<Vec<_>>().join(" ");
+                // quick_print logs via Sim::sh; defer or handle directly via SE?
+                // Wait: quick_print costs 0 ops and never yields unless !is_static! We pass sh separately in caller or emit Print?
+                // Handle B_QUICK_PRINT in caller directly (sim.sh.log(&s))!
+                let _ = s;
+                unreachable!()
+            }
+            B_CHANGE_HAT => {
+                if args.len() != 1 { return Err(wrong_count64(prog, args, 1, name, ctx)); }
+                Ok(BuiltinOut::SE(FastSE::ChangeHat(arg_const64(prog, args, 0, NS_HATS, name, ctx)?.0)))
+            }
+            B_GET_COST => {
+                if !args.is_empty() && (args[0] & IMM_TAG_MASK) == IMM_CONST && ((args[0] >> 16) & 0xff) as u8 == NS_UNLOCKS {
+                    let id = (args[0] & 0xffff) as u16;
+                    if args.len() == 1 {
+                        Ok(BuiltinOut::SE(FastSE::GetCost(Box::new((NS_UNLOCKS, id, None)))))
+                    } else if args.len() == 2 {
+                        let lvl = arg_num64(prog, args, 1, name, ctx)?;
+                        Ok(BuiltinOut::SE(FastSE::GetCost(Box::new((NS_UNLOCKS, id, Some(lvl))))))
+                    } else {
+                        Err(wrong_count64(prog, args, 2, name, ctx))
+                    }
+                } else {
+                    if args.len() != 1 { return Err(wrong_count64(prog, args, 1, name, ctx)); }
+                    let (id, _) = arg_const64(prog, args, 0, NS_ENTITIES, name, ctx)?;
+                    Ok(BuiltinOut::SE(FastSE::GetCost(Box::new((NS_ENTITIES, id, None)))))
+                }
+            }
+            B_GET_COMPANION => {
+                if !args.is_empty() { return Err(wrong_count64(prog, args, 0, name, ctx)); }
+                Ok(BuiltinOut::SE(FastSE::GetCompanion))
+            }
+            B_CLEAR => {
+                if !args.is_empty() { return Err(wrong_count64(prog, args, 0, name, ctx)); }
+                Ok(BuiltinOut::SE(FastSE::Clear))
+            }
+            B_UNLOCK => {
+                if args.len() != 1 { return Err(wrong_count64(prog, args, 1, name, ctx)); }
+                Ok(BuiltinOut::SE(FastSE::Unlock(arg_const64(prog, args, 0, NS_UNLOCKS, name, ctx)?.0)))
+            }
+            B_NUM_UNLOCKED => {
+                if args.len() != 1 { return Err(wrong_count64(prog, args, 1, name, ctx)); }
+                let v = args[0];
+                if (v & IMM_TAG_MASK) == IMM_CONST {
+                    let ns = ((v >> 16) & 0xff) as u8;
+                    if ns == NS_UNLOCKS || ns == NS_ITEMS || ns == NS_HATS || ns == NS_ENTITIES {
+                        let id = (v & 0xffff) as u16;
+                        return Ok(BuiltinOut::SE(FastSE::NumUnlocked(ns, id)));
+                    }
+                }
+                Err(wrong_args64(prog, 0, name, v, ctx))
+            }
+            B_SET_EXECUTION_SPEED => {
+                if args.len() != 1 { return Err(wrong_count64(prog, args, 1, name, ctx)); }
+                Ok(BuiltinOut::SE(FastSE::SetExecutionSpeed(arg_num64(prog, args, 0, name, ctx)?)))
+            }
+            B_SET_WORLD_SIZE => {
+                if args.len() != 1 { return Err(wrong_count64(prog, args, 1, name, ctx)); }
+                Ok(BuiltinOut::SE(FastSE::SetWorldSize(arg_num64(prog, args, 0, name, ctx)?)))
+            }
+            B_SPAWN_DRONE => {
+                match args.first().copied() {
+                    Some(v) => {
+                        if (v & IMM_TAG_MASK) == IMM_BUILTIN
+                            || ((v & TAG_MASK) == TAG_OTHER && matches!(as_other(v).kind, FOtherKind::BoundMethod { .. }))
+                        {
+                            return Err("error_spawn_drone_builtin".into());
+                        }
+                        if !((v & IMM_TAG_MASK) == IMM_FUNC
+                            || ((v & TAG_MASK) == TAG_OTHER && matches!(as_other(v).kind, FOtherKind::Closure { .. })))
+                        {
+                            return Err(wrong_args64(prog, 0, name, v, ctx));
+                        }
+                    }
+                    None => return Err(err("error_wrong_number_args", &["spawn_drone()".into(), "1".into(), "()".into()])),
+                }
+                let mut owned = Vec::with_capacity(args.len());
+                for &a in args {
+                    val_inc(a);
+                    owned.push(a);
+                }
+                Ok(BuiltinOut::SE(FastSE::SpawnDrone(Box::new(SpawnArgs(owned)))))
+            }
+            B_WAIT_FOR | B_HAS_FINISHED => {
+                if args.len() != 1 { return Err(wrong_count64(prog, args, 1, name, ctx)); }
+                let v = args[0];
+                if (v & TAG_MASK) == TAG_OTHER {
+                    if let FOtherKind::Handle(ref h) = as_other(v).kind {
+                        return Ok(BuiltinOut::SE(if bidx == B_WAIT_FOR {
+                            FastSE::Await(h.clone())
+                        } else {
+                            FastSE::HasFinished(h.clone())
+                        }));
+                    }
+                }
+                Err(wrong_args64(prog, 0, name, v, ctx))
+            }
+            B_NUM_DRONES => {
+                if !args.is_empty() { return Err(wrong_count64(prog, args, 0, name, ctx)); }
+                Ok(BuiltinOut::SE(FastSE::NumDrones))
+            }
+            B_MAX_DRONES => {
+                if !args.is_empty() { return Err(wrong_count64(prog, args, 0, name, ctx)); }
+                Ok(BuiltinOut::SE(FastSE::MaxDrones))
+            }
+            B_PLACE | B_LEADERBOARD_RUN | B_SIMULATE | B_DIG | B_GET_HARDNESS | B_GET_STABILITY | B_PROSPECT_IRON
+            | B_PROSPECT_QUARTZ | B_PUSH | B_CAN_PUSH | B_JUMP | B_HOVER | B_GET_HOVER => {
+                Ok(BuiltinOut::SE(FastSE::NotPorted(bidx)))
+            }
+            _ => Err(err("error_name_not_defined", &[name.to_string()])),
+        }
+    }
+
+    // ---- Inline Read Execution (Leading-Drone Zero-Overhead Path) ---------------------------
+    /// Try executing a pure read SE directly inside the VM loop when this drone is strictly
+    /// ahead of all other active drones (`can_inline && op < peer_min && !in_skippable_wait`).
+    /// Returns `Some((owned_val, se_ops, must_stop_after))` if executed inline, else `None`.
+    #[inline(always)]
+    fn try_inline_read(
+        sim: &mut Sim,
+        drone: &mut FastDrone,
+        se: &FastSE,
+        op: i64,
+        num: i64,
+        peer_min: i64,
+        g_cur: &mut i64,
+        active_count: usize,
+        pos_after: u64,
+    ) -> Option<(u64, i64, bool)> {
+        if drone.in_skippable_wait() || sim.paused || op >= peer_min {
+            return None;
+        }
+        let is_time = matches!(se, FastSE::GetTime);
+        let se_ops: i64 = if is_time { 0 } else { 1 };
+        if op + se_ops > num {
+            return None;
+        }
+        // Only inline side effects that NEVER mutate world/items/drones/op_duration
+        let ret_val: u64 = match *se {
+            FastSE::CanHarvest => {
+                sim.add_ops_to_current_time((op - *g_cur) as f64);
+                let v = read_now64(sim, drone.drone_id, 0, 0);
+                if drone.pass_rec {
+                    if let Some(enc) = encode_read64(v) {
+                        drone.cell_cur.push(0, 0, op, enc, pos_after);
+                    } else {
+                        drone.cell_cur.bad = true;
+                    }
+                }
+                v
+            }
+            FastSE::GetEntityType(d) => {
+                sim.add_ops_to_current_time((op - *g_cur) as f64);
+                let arg = d.unwrap_or(255);
+                let v = read_now64(sim, drone.drone_id, 1, arg);
+                if drone.pass_rec {
+                    if let Some(enc) = encode_read64(v) {
+                        drone.cell_cur.push(1, arg, op, enc, pos_after);
+                    } else {
+                        drone.cell_cur.bad = true;
+                    }
+                }
+                v
+            }
+            FastSE::GetGroundType(d) => {
+                sim.add_ops_to_current_time((op - *g_cur) as f64);
+                let arg = d.unwrap_or(255);
+                let v = read_now64(sim, drone.drone_id, 2, arg);
+                if drone.pass_rec {
+                    if let Some(enc) = encode_read64(v) {
+                        drone.cell_cur.push(2, arg, op, enc, pos_after);
+                    } else {
+                        drone.cell_cur.bad = true;
+                    }
+                }
+                v
+            }
+            FastSE::GetPosX => {
+                sim.add_ops_to_current_time((op - *g_cur) as f64);
+                let v = read_now64(sim, drone.drone_id, 3, 0);
+                if drone.pass_rec {
+                    drone.cell_cur.push(3, 0, op, [0, v, 0], pos_after);
+                }
+                v
+            }
+            FastSE::GetPosY => {
+                sim.add_ops_to_current_time((op - *g_cur) as f64);
+                let v = read_now64(sim, drone.drone_id, 4, 0);
+                if drone.pass_rec {
+                    drone.cell_cur.push(4, 0, op, [0, v, 0], pos_after);
+                }
+                v
+            }
+            FastSE::GetPosZ => {
+                sim.add_ops_to_current_time((op - *g_cur) as f64);
+                if drone.pass_rec {
+                    drone.cell_cur.bad = true;
+                }
+                val_num(0.0)
+            }
+            FastSE::GetWorldSize => {
+                sim.add_ops_to_current_time((op - *g_cur) as f64);
+                let v = read_now64(sim, drone.drone_id, 5, 0);
+                if drone.pass_rec {
+                    drone.cell_cur.push(5, 0, op, [0, v, 0], pos_after);
+                }
+                v
+            }
+            FastSE::Measure(d) => {
+                sim.add_ops_to_current_time((op - *g_cur) as f64);
+                let arg = d.unwrap_or(255);
+                let v = read_now64(sim, drone.drone_id, 6, arg);
+                if drone.pass_rec {
+                    if let Some(enc) = encode_read64(v) {
+                        drone.cell_cur.push(6, arg, op, enc, pos_after);
+                    } else {
+                        drone.cell_cur.bad = true;
+                    }
+                }
+                v
+            }
+            FastSE::CanMove(d) => {
+                sim.add_ops_to_current_time((op - *g_cur) as f64);
+                let v = read_now64(sim, drone.drone_id, 7, d);
+                if drone.pass_rec {
+                    drone.cell_cur.push(7, d, op, [0, v, 0], pos_after);
+                }
+                v
+            }
+            FastSE::GetWater => {
+                sim.add_ops_to_current_time((op - *g_cur) as f64);
+                let v = read_now64(sim, drone.drone_id, 8, 0);
+                if drone.pass_rec {
+                    drone.cell_cur.push(8, 0, op, [0, v, 0], pos_after);
+                }
+                v
+            }
+            FastSE::GetTime => {
+                sim.add_ops_to_current_time((op - *g_cur) as f64);
+                let t = dur_seconds(sim.current_time);
+                if drone.pass_rec {
+                    if let Some((gop, sign, adj, d)) = drone.clock_gate {
+                        let o = clock_outcome_adj(gop, sign, t, adj, d) as u64;
+                        drone.cell_cur.push_adj(9, gop, op, [9 | (o << 8) | (((sign as u8) as u64) << 16), t.to_bits(), d.to_bits()], adj, pos_after);
+                    } else if drone.clock_store {
+                        drone.cell_cur.push(13, 0, op, [13, t.to_bits(), 0], pos_after);
+                    } else {
+                        drone.cell_cur.bad = true;
+                    }
+                }
+                val_num(t)
+            }
+            FastSE::NumItems(id) => {
+                sim.add_ops_to_current_time((op - *g_cur) as f64);
+                let x = sim.items[id as usize];
+                if drone.pass_rec && !drone.spin_loop {
+                    if let Some((iop, rhs)) = drone.item_gate {
+                        let o = cmp_num_op(iop, x, rhs) as u64;
+                        drone.cell_cur.push(14, id, op, [14 | ((iop as u64) << 8) | (o << 16), x.to_bits(), rhs.to_bits()], pos_after);
+                    } else {
+                        drone.cell_cur.push(10, id, op, [0, val_num(x), 0], pos_after);
+                    }
+                }
+                if drone.spin_loop {
+                    if let Some((prev, _)) = drone.spin_read {
+                        drone.spin_period = Some(op - prev);
+                    }
+                    drone.spin_read = Some((op, x));
+                }
+                val_num(x)
+            }
+            FastSE::MaxDrones => {
+                sim.add_ops_to_current_time((op - *g_cur) as f64);
+                let v = val_num(sim.max_drones() as f64);
+                if drone.pass_rec {
+                    drone.cell_cur.push(11, 0, op, [0, v, 0], pos_after);
+                }
+                v
+            }
+            FastSE::NumDrones => {
+                sim.add_ops_to_current_time((op - *g_cur) as f64);
+                if drone.pass_rec {
+                    drone.cell_cur.bad = true;
+                }
+                val_num(active_count as f64)
+            }
+            FastSE::NumUnlocked(ns, cid) => {
+                let name = const_name(ns, cid);
+                sim.add_ops_to_current_time((op - *g_cur) as f64);
+                let v = val_num(sim.num_unlocked(name) as f64);
+                if drone.pass_rec {
+                    match unlock_arg(name) {
+                        Some(a) => drone.cell_cur.push(12, a, op, [0, v, 0], pos_after),
+                        None => drone.cell_cur.bad = true,
+                    }
+                }
+                v
+            }
+            FastSE::GetCompanion => {
+                sim.add_ops_to_current_time((op - *g_cur) as f64);
+                if drone.pass_rec {
+                    drone.cell_cur.bad = true;
+                }
+                match sim.entity_under_drone(drone.drone_id) {
+                    Some(e) => {
+                        let b = sim.ent(e);
+                        if is_growable(b.class) && b.so.companion {
+                            new_tuple2(
+                                val_const(NS_ENTITIES, b.companion_type),
+                                new_tuple2(val_num(b.companion_pos.0 as f64), val_num(b.companion_pos.1 as f64)),
+                            )
+                        } else {
+                            VAL_NONE
+                        }
+                    }
+                    None => VAL_NONE,
+                }
+            }
+            FastSE::HasFinished(ref h) => {
+                sim.add_ops_to_current_time((op - *g_cur) as f64);
+                if drone.pass_rec {
+                    drone.cell_cur.bad = true;
+                }
+                val_bool(h.return_val.get() != VAL_UNASSIGNED)
+            }
+            _ => return None,
+        };
+        let new_op = op + se_ops;
+        let num2 = (new_op - drone.last) as f64;
+        drone.last = new_op;
+        sim.used_power += num2 / (200.0 * sim.tweak.action_scale()) / 30.0;
+        drone.resumes = 0;
+        sim.add_ops_to_current_time(se_ops as f64);
+        *g_cur = new_op;
+        let stop_after = new_op >= peer_min;
+        Some((ret_val, se_ops, stop_after))
+    }
+
+    // ---- Enter a user function frame --------------------------------------------------------
+    #[inline(always)]
+    fn push_user_frame(
+        prog: &FProgram,
+        drone: &mut FastDrone,
+        fid: u32,
+        caps: &[u64],
+        args: &[u64],
+        ret_reg: u16,
+        is_spawn_root: bool,
+    ) -> R<()> {
+        if drone.frames.len() >= 1000 {
+            return Err("error_max_stack_size_reached".into());
+        }
+        let f = &prog.funcs[fid as usize];
+        let argc = args.len();
+        let nparams = f.num_params as usize;
+        let ndef = f.num_defaults as usize;
+        let min_args = nparams - ndef;
+        if argc < min_args || argc > nparams {
+            let tup = new_tuple_inc(args);
+            let s = val_nice_el(prog, tup, &drone.cow_ctx);
+            val_dec(tup);
+            return Err(err("error_wrong_number_args", &[f.name.to_string(), nparams.to_string(), s]));
+        }
+        if drone.pass_rec {
+            drone.cell_cur.bad = true;
+        }
+        let fp = drone.regs.len();
+        let nl = f.num_locals as usize;
+        let nr = f.num_regs as usize;
+        drone.regs.reserve(nr);
+        for _ in 0..nl {
+            drone.regs.push(VAL_UNASSIGNED);
+        }
+        for _ in nl..nr {
+            drone.regs.push(VAL_NONE);
+        }
+        // Initialize captured cell locals
+        if !f.cell_locals.is_empty() {
+            for &cl in &f.cell_locals {
+                drone.regs[fp + cl as usize] = new_other(FOtherKind::Cell(FCell::new(&drone.cow_ctx, VAL_UNASSIGNED)));
+            }
+        }
+        // Bind provided positional args into slots 0..argc
+        if f.cell_locals.is_empty() {
+            for (i, &a) in args.iter().enumerate() {
+                val_inc(a);
+                drone.regs[fp + i] = a;
+            }
+        } else {
+            for (i, &a) in args.iter().enumerate() {
+                let slot = drone.regs[fp + i];
+                if (slot & TAG_MASK) == TAG_OTHER && matches!(as_other(slot).kind, FOtherKind::Cell(_)) {
+                    if let FOtherKind::Cell(c) = &mut as_other_mut(slot).kind {
+                        c.set(&drone.cow_ctx, a);
+                    }
+                } else {
+                    val_inc(a);
+                    drone.regs[fp + i] = a;
+                }
+            }
+        }
+        let mut owned_caps = Vec::with_capacity(caps.len());
+        for &c in caps {
+            val_inc(c);
+            owned_caps.push(c);
+        }
+        let entry_pc = f.default_entry_pcs[argc - min_args];
+        drone.frames.push(FastFrame {
+            fid,
+            pc: entry_pc,
+            fp,
+            iter_base: drone.iters.len(),
+            ret_reg,
+            is_spawn_root,
+            caps: owned_caps.into_boxed_slice(),
+            local_static: 0,
+        });
+        Ok(())
+    }
+
+    // ---- Native x86-64 JIT Compiler (Step 6) ------------------------------------------------
+    #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+    pub mod jit {
+        use super::*;
+
+        extern "C" {
+            fn mmap(addr: *mut u8, len: usize, prot: i32, flags: i32, fd: i32, offset: isize) -> *mut u8;
+            fn mprotect(addr: *mut u8, len: usize, prot: i32) -> i32;
+            fn munmap(addr: *mut u8, len: usize) -> i32;
+        }
+        const PROT_READ: i32 = 1;
+        const PROT_WRITE: i32 = 2;
+        const PROT_EXEC: i32 = 4;
+        const MAP_PRIVATE: i32 = 0x02;
+        const MAP_ANONYMOUS: i32 = 0x20;
+        const MAP_FAILED: *mut u8 = usize::MAX as *mut u8;
+
+        pub fn jit_enabled() -> bool {
+            static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+            *ON.get_or_init(|| std::env::var("TFWR_JIT").map_or(false, |v| v == "1"))
+        }
+
+        pub struct JitModule {
+            mem: *mut u8,
+            size: usize,
+            trampoline_off: usize,
+            pc_tables: Vec<Vec<u32>>,
+        }
+        unsafe impl Send for JitModule {}
+        unsafe impl Sync for JitModule {}
+        impl Drop for JitModule {
+            fn drop(&mut self) {
+                if !self.mem.is_null() && self.size > 0 {
+                    unsafe { munmap(self.mem, self.size); }
+                }
+            }
+        }
+        impl JitModule {
+            #[inline(always)]
+            pub fn pc_ptr(&self, fid: u32, pc: u32) -> *const u8 {
+                let off = unsafe { *self.pc_tables.get_unchecked(fid as usize).get_unchecked(pc as usize) };
+                unsafe { self.mem.add(off as usize) }
+            }
+            #[inline(always)]
+            pub fn trampoline(&self) -> extern "C" fn(*mut JitCtx, *const u8) {
+                unsafe { std::mem::transmute(self.mem.add(self.trampoline_off)) }
+            }
+        }
+
+        const STOP_OK: u32 = 0;
+        const STOP_YIELD: u32 = 1;
+        const STOP_ERR: u32 = 2;
+        const STOP_YIELD_READY: u32 = 3;
+
+        #[repr(C)]
+        pub struct JitCtx {
+            // Fixed constants (disp8 from r15!)
+            qnan_base: u64,              // +0
+            heap_base: u64,              // +8
+            ptr_mask: u64,               // +16
+            val_unassigned: u64,         // +24
+            val_none: u64,               // +32
+            val_false: u64,              // +40
+            imm_dir: u64,                // +48
+            imm_builtin: u64,            // +56
+            // Hot mutable state (disp8 from r15!)
+            regs_base: *mut u64,         // +64
+            op: i64,                     // +72
+            resumes: u32,                // +80
+            stop_reason: u32,            // +84
+            out_pc: u32,                 // +88
+            can_inline: u8,              // +92
+            last_static: u8,             // +93
+            pass_rec: u8,                // +94
+            has_wait: u8,                // +95
+            cow_uid: u32,                // +96  (pairs with cow_gen at +100 -> 8B compare!)
+            cow_gen: u32,                // +100
+            top_iter: *mut u8,           // +104
+            const_strs_ptr: *const u64,  // +112
+            global_static_ptr: *mut u8,  // +120
+            local_static: u64,           // +128
+            start_op: i64,               // +136
+            target: i64,                 // +144
+            globals_ptr: *mut u64,       // +152
+            // Cold state pointers
+            sim: *mut Sim,
+            prog: *const FProgram,
+            jit: *const JitModule,
+            drone: *mut FastDrone,
+            const_strs_len: usize,
+            fi: usize,
+            fp: usize,
+            fid: u32,
+            _pad1: u32,
+            num: i64,
+            peer_min: i64,
+            g_cur: *mut i64,
+            active_count: usize,
+            err: Option<String>,
+        }
+
+        const OFF_QNAN: i32 = std::mem::offset_of!(JitCtx, qnan_base) as i32;
+        const OFF_HEAP: i32 = std::mem::offset_of!(JitCtx, heap_base) as i32;
+        const OFF_PTR_MASK: i32 = std::mem::offset_of!(JitCtx, ptr_mask) as i32;
+        const OFF_UNASSIGNED: i32 = std::mem::offset_of!(JitCtx, val_unassigned) as i32;
+        const OFF_NONE: i32 = std::mem::offset_of!(JitCtx, val_none) as i32;
+        const OFF_FALSE: i32 = std::mem::offset_of!(JitCtx, val_false) as i32;
+        const OFF_IMM_DIR: i32 = std::mem::offset_of!(JitCtx, imm_dir) as i32;
+        const OFF_IMM_BUILTIN: i32 = std::mem::offset_of!(JitCtx, imm_builtin) as i32;
+        const OFF_REGS_BASE: i32 = std::mem::offset_of!(JitCtx, regs_base) as i32;
+        const OFF_OP: i32 = std::mem::offset_of!(JitCtx, op) as i32;
+        const OFF_RESUMES: i32 = std::mem::offset_of!(JitCtx, resumes) as i32;
+        const OFF_STOP_REASON: i32 = std::mem::offset_of!(JitCtx, stop_reason) as i32;
+        const OFF_OUT_PC: i32 = std::mem::offset_of!(JitCtx, out_pc) as i32;
+        const OFF_LAST_STATIC: i32 = std::mem::offset_of!(JitCtx, last_static) as i32;
+        const OFF_PASS_REC: i32 = std::mem::offset_of!(JitCtx, pass_rec) as i32;
+        const OFF_HAS_WAIT: i32 = std::mem::offset_of!(JitCtx, has_wait) as i32;
+        const OFF_COW_UID: i32 = std::mem::offset_of!(JitCtx, cow_uid) as i32;
+        const OFF_TOP_ITER: i32 = std::mem::offset_of!(JitCtx, top_iter) as i32;
+        const OFF_CONST_STRS: i32 = std::mem::offset_of!(JitCtx, const_strs_ptr) as i32;
+        const OFF_GLOBAL_STATIC: i32 = std::mem::offset_of!(JitCtx, global_static_ptr) as i32;
+        const OFF_LOCAL_STATIC: i32 = std::mem::offset_of!(JitCtx, local_static) as i32;
+        const OFF_START_OP: i32 = std::mem::offset_of!(JitCtx, start_op) as i32;
+        const OFF_TARGET: i32 = std::mem::offset_of!(JitCtx, target) as i32;
+        const OFF_GLOBALS_PTR: i32 = std::mem::offset_of!(JitCtx, globals_ptr) as i32;
+
+        // ---- Runtime C Helpers Called From Native Code --------------------------------------
+        #[inline(always)]
+        unsafe fn sync_top_iter(ctx: &mut JitCtx, drone: &mut FastDrone) {
+            ctx.top_iter = match drone.iters.last_mut() {
+                Some(it) => it as *mut FIter as *mut u8,
+                None => ptr::null_mut(),
+            };
+        }
+
+        extern "C" fn jit_helper_drop_cold(v: u64) {
+            val_drop_cold(v);
+        }
+
+        extern "C" fn jit_helper_pop_iter(ctx: *mut JitCtx) {
+            unsafe {
+                let c = &mut *ctx;
+                let drone = &mut *c.drone;
+                drone.iters.pop();
+                sync_top_iter(c, drone);
+            }
+        }
+
+        extern "C" fn jit_helper_call_builtin(ctx: *mut JitCtx, packed: u64, gate_tag: u32, next_pc: u32) -> u32 {
+            unsafe {
+                let c = &mut *ctx;
+                let sim = &mut *c.sim;
+                let prog = &*c.prog;
+                let drone = &mut *c.drone;
+                let dst = (packed & 0xffff) as u16;
+                let bidx = ((packed >> 16) & 0xff) as u8;
+                let arg_start = ((packed >> 24) & 0xffff) as u16;
+                let argc = ((packed >> 40) & 0xff) as u8;
+                let fp = c.fp;
+                let fi = c.fi;
+                let fid = c.fid;
+                let mut op = c.op;
+                let mut resumes = c.resumes;
+                let target = c.target;
+
+                if bidx == B_QUICK_PRINT {
+                    if drone.pass_rec {
+                        drone.cell_cur.bad = true;
+                    }
+                    let a0 = fp + arg_start as usize;
+                    let args = &drone.regs[a0..a0 + argc as usize];
+                    let s = args.iter().map(|&a| val_nice(prog, a, &drone.cow_ctx)).collect::<Vec<_>>().join(" ");
+                    sim.sh.log(&s);
+                    val_set(&mut drone.regs[fp + dst as usize], VAL_NONE);
+                    if op >= target {
+                        resumes += 1;
+                        if op > target || resumes >= 1000 {
+                            drone.frames[fi].pc = next_pc;
+                            drone.frames[fi].local_static = c.local_static;
+                            c.op = op;
+                            c.resumes = resumes;
+                            c.stop_reason = STOP_YIELD_READY;
+                            return 1;
+                        }
+                    }
+                    c.op = op;
+                    c.resumes = resumes;
+                    return 0;
+                }
+
+                let a0 = fp + arg_start as usize;
+                let mut small_args = [0u64; 8];
+                let out = if (argc as usize) <= 8 {
+                    small_args[..argc as usize].copy_from_slice(&drone.regs[a0..a0 + argc as usize]);
+                    call_builtin64(prog, bidx, &small_args[..argc as usize], drone, op, fid, fp, gate_tag)
+                } else {
+                    let big_args = drone.regs[a0..a0 + argc as usize].to_vec();
+                    call_builtin64(prog, bidx, &big_args, drone, op, fid, fp, gate_tag)
+                };
+                match out {
+                    Ok(BuiltinOut::Val(v, cost)) => {
+                        val_set(&mut drone.regs[fp + dst as usize], v);
+                        op += cost;
+                        if op >= target {
+                            resumes += 1;
+                            if op > target || resumes >= 1000 {
+                                drone.frames[fi].pc = next_pc;
+                                drone.frames[fi].local_static = c.local_static;
+                                c.op = op;
+                                c.resumes = resumes;
+                                c.stop_reason = STOP_YIELD_READY;
+                                return 1;
+                            }
+                        }
+                        c.op = op;
+                        c.resumes = resumes;
+                        0
+                    }
+                    Ok(BuiltinOut::SE(se)) => {
+                        if c.can_inline != 0 {
+                            let pos_after = ((fid as u64) << 32) | (next_pc as u64);
+                            if let Some((v, se_ops, stop_after)) = try_inline_read(
+                                sim,
+                                drone,
+                                &se,
+                                op,
+                                c.num,
+                                c.peer_min,
+                                &mut *c.g_cur,
+                                c.active_count,
+                                pos_after,
+                            ) {
+                                val_set(&mut drone.regs[fp + dst as usize], v);
+                                c.op = op + se_ops;
+                                c.resumes = 0;
+                                if stop_after {
+                                    c.can_inline = 0;
+                                }
+                                return 0;
+                            }
+                        }
+                        drone.pending_ret_reg = dst;
+                        drone.has_pending_ret = true;
+                        drone.set_se(se);
+                        drone.frames[fi].pc = next_pc;
+                        drone.frames[fi].local_static = c.local_static;
+                        c.op = op;
+                        c.resumes = resumes + 1;
+                        c.stop_reason = STOP_YIELD_READY;
+                        1
+                    }
+                    Err(e) => {
+                        drone.frames[fi].pc = next_pc;
+                        drone.frames[fi].local_static = c.local_static;
+                        c.op = op;
+                        c.resumes = resumes;
+                        c.err = Some(e);
+                        c.stop_reason = STOP_ERR;
+                        1
+                    }
+                }
+            }
+        }
+
+        extern "C" fn jit_helper_call_global(ctx: *mut JitCtx, packed: u64, gid: u32, next_pc: u32) -> *const u8 {
+            unsafe {
+                let c = &mut *ctx;
+                let sim = &mut *c.sim;
+                let prog = &*c.prog;
+                let jit = &*c.jit;
+                let drone = &mut *c.drone;
+                let dst = (packed & 0xffff) as u16;
+                let arg_start = ((packed >> 16) & 0xffff) as u16;
+                let argc = ((packed >> 32) & 0xff) as u8;
+                let fi = c.fi;
+                let fp = c.fp;
+                let mut op = c.op;
+                let mut resumes = c.resumes;
+                let target = c.target;
+
+                let callee = drone.globals[gid as usize];
+                if callee == VAL_UNASSIGNED {
+                    drone.frames[fi].pc = next_pc;
+                    drone.frames[fi].local_static = c.local_static;
+                    c.err = Some(err("error_name_not_defined", &[prog.global_names[gid as usize].to_string()]));
+                    c.stop_reason = STOP_ERR;
+                    return ptr::null();
+                }
+                let is_static = drone.global_static[gid as usize] != 0;
+                let a0 = fp + arg_start as usize;
+                if (callee & IMM_TAG_MASK) == IMM_FUNC {
+                    let cfid = (callee & 0xffff_ffff) as u32;
+                    drone.frames[fi].pc = next_pc;
+                    drone.frames[fi].local_static = c.local_static;
+                    let mut small_args = [0u64; 16];
+                    let r = if (argc as usize) <= 16 {
+                        small_args[..argc as usize].copy_from_slice(&drone.regs[a0..a0 + argc as usize]);
+                        push_user_frame(prog, drone, cfid, &[], &small_args[..argc as usize], dst, false)
+                    } else {
+                        let big = drone.regs[a0..a0 + argc as usize].to_vec();
+                        push_user_frame(prog, drone, cfid, &[], &big, dst, false)
+                    };
+                    if let Err(e) = r {
+                        c.err = Some(e);
+                        c.stop_reason = STOP_ERR;
+                        return ptr::null();
+                    }
+                    if !is_static {
+                        op += 1;
+                    }
+                    if op >= target {
+                        resumes += 1;
+                        if op > target || resumes >= 1000 {
+                            c.op = op;
+                            c.resumes = resumes;
+                            c.stop_reason = STOP_YIELD_READY;
+                            return ptr::null();
+                        }
+                    }
+                    resumes += 1;
+                    if resumes >= 1000 {
+                        c.op = op;
+                        c.resumes = resumes;
+                        c.stop_reason = STOP_YIELD_READY;
+                        return ptr::null();
+                    }
+                    let nfi = drone.frames.len() - 1;
+                    let nfp = drone.frames[nfi].fp;
+                    let npc = drone.frames[nfi].pc;
+                    c.fi = nfi;
+                    c.fid = cfid;
+                    c.fp = nfp;
+                    c.regs_base = drone.regs.as_mut_ptr().add(nfp);
+                    c.local_static = 0;
+                    c.op = op;
+                    c.resumes = resumes;
+                    return jit.pc_ptr(cfid, npc);
+                }
+
+                // Fallback for builtin / closure / bound method / non-callable
+                drone.last_static = c.last_static != 0;
+                drone.frames[fi].local_static = c.local_static;
+                let mut can_in = c.can_inline != 0;
+                let res = exec_call_dyn(
+                    sim,
+                    prog,
+                    drone,
+                    callee,
+                    is_static,
+                    fi,
+                    next_pc as usize,
+                    fp,
+                    dst,
+                    arg_start,
+                    argc,
+                    &mut op,
+                    &mut resumes,
+                    target,
+                    &mut can_in,
+                    c.num,
+                    c.peer_min,
+                    &mut *c.g_cur,
+                    c.active_count,
+                );
+                c.can_inline = can_in as u8;
+                c.last_static = drone.last_static as u8;
+                c.op = op;
+                c.resumes = resumes;
+                match res {
+                    Ok(0) => {
+                        c.regs_base = drone.regs.as_mut_ptr().add(c.fp);
+                        jit.pc_ptr(c.fid, next_pc)
+                    }
+                    Ok(1) => {
+                        c.stop_reason = STOP_YIELD_READY;
+                        ptr::null()
+                    }
+                    Ok(_) => {
+                        let nfi = drone.frames.len() - 1;
+                        let nfp = drone.frames[nfi].fp;
+                        let nfid = drone.frames[nfi].fid;
+                        let npc = drone.frames[nfi].pc;
+                        c.fi = nfi;
+                        c.fid = nfid;
+                        c.fp = nfp;
+                        c.regs_base = drone.regs.as_mut_ptr().add(nfp);
+                        c.local_static = drone.frames[nfi].local_static;
+                        sync_top_iter(c, drone);
+                        jit.pc_ptr(nfid, npc)
+                    }
+                    Err(e) => {
+                        c.err = Some(e);
+                        c.stop_reason = STOP_ERR;
+                        ptr::null()
+                    }
+                }
+            }
+        }
+
+        extern "C" fn jit_helper_return(ctx: *mut JitCtx, src_or_neg1: i32, next_pc: u32) -> *const u8 {
+            unsafe {
+                let c = &mut *ctx;
+                let prog = &*c.prog;
+                let jit = &*c.jit;
+                let drone = &mut *c.drone;
+                let op = c.op;
+                let mut resumes = c.resumes;
+                let ret_val = if src_or_neg1 >= 0 {
+                    let v = drone.regs[c.fp + src_or_neg1 as usize];
+                    if v == VAL_UNASSIGNED {
+                        drone.frames[c.fi].pc = next_pc;
+                        drone.frames[c.fi].local_static = c.local_static;
+                        c.err = Some(err("error_var_not_assigned", &["?".into()]));
+                        c.stop_reason = STOP_ERR;
+                        return ptr::null();
+                    }
+                    val_inc(v);
+                    v
+                } else {
+                    c.last_static = 0;
+                    drone.last_static = false;
+                    VAL_NONE
+                };
+                let f = drone.frames.pop().unwrap();
+                let nr = prog.funcs[f.fid as usize].num_regs as usize;
+                for r in f.fp..f.fp + nr {
+                    val_dec(drone.regs[r]);
+                }
+                drone.regs.truncate(f.fp);
+                drone.iters.truncate(f.iter_base);
+                sync_top_iter(c, drone);
+                if f.is_spawn_root || drone.frames.is_empty() {
+                    val_set(&mut drone.return_val, ret_val);
+                    drone.set_se(FastSE::Terminated);
+                    c.resumes = resumes + 1;
+                    c.stop_reason = STOP_YIELD_READY;
+                    return ptr::null();
+                }
+                let caller_fi = drone.frames.len() - 1;
+                let caller_fp = drone.frames[caller_fi].fp;
+                let caller_fid = drone.frames[caller_fi].fid;
+                let caller_pc = drone.frames[caller_fi].pc;
+                val_set(&mut drone.regs[caller_fp + f.ret_reg as usize], ret_val);
+                c.fi = caller_fi;
+                c.fid = caller_fid;
+                c.fp = caller_fp;
+                c.regs_base = drone.regs.as_mut_ptr().add(caller_fp);
+                c.local_static = drone.frames[caller_fi].local_static;
+                if src_or_neg1 >= 0 && op >= c.target {
+                    resumes += 1;
+                    if op > c.target || resumes >= 1000 {
+                        c.resumes = resumes;
+                        c.stop_reason = STOP_YIELD_READY;
+                        return ptr::null();
+                    }
+                }
+                c.resumes = resumes;
+                jit.pc_ptr(caller_fid, caller_pc)
+            }
+        }
+
+        /// Universal slow-path & cold-instruction executor: executes `func.insts[inst_pc]` with
+        /// 100% exact parity to `run_drone_vm_inner` and returns the next native PC (or null to stop).
+        extern "C" fn jit_helper_slow_inst(ctx: *mut JitCtx, inst_pc: u32) -> *const u8 {
+            unsafe {
+                let c = &mut *ctx;
+                let sim = &mut *c.sim;
+                let prog = &*c.prog;
+                let jit = &*c.jit;
+                let drone = &mut *c.drone;
+                let fi = c.fi;
+                let fid = c.fid;
+                let fp = c.fp;
+                let func = &prog.funcs[fid as usize];
+                let inst = *func.insts.get_unchecked(inst_pc as usize);
+                let mut pc = (inst_pc + 1) as usize;
+                let mut op = c.op;
+                let mut resumes = c.resumes;
+                let target = c.target;
+                let mut can_in = c.can_inline != 0;
+                drone.last_static = c.last_static != 0;
+                drone.frames[fi].local_static = c.local_static;
+
+                macro_rules! finish_err {
+                    ($e:expr) => {{
+                        drone.frames[fi].pc = pc as u32;
+                        c.op = op;
+                        c.resumes = resumes;
+                        c.err = Some($e);
+                        c.stop_reason = STOP_ERR;
+                        return ptr::null();
+                    }};
+                }
+                macro_rules! finish_yield {
+                    () => {{
+                        drone.frames[fi].pc = pc as u32;
+                        c.op = op;
+                        c.resumes = resumes;
+                        c.last_static = drone.last_static as u8;
+                        c.pass_rec = drone.pass_rec as u8;
+                        c.has_wait = (drone.wait_deadline.is_some() || drone.spin_loop) as u8;
+                        c.local_static = drone.frames[fi].local_static;
+                        c.can_inline = can_in as u8;
+                        c.stop_reason = STOP_YIELD_READY;
+                        return ptr::null();
+                    }};
+                }
+                macro_rules! jcharge {
+                    ($cost:expr) => {{
+                        op += $cost;
+                        if op >= target {
+                            resumes += 1;
+                            if op > target || resumes >= 1000 {
+                                finish_yield!();
+                            }
+                        }
+                    }};
+                }
+
+                match inst {
+                    FInst::LoadLocal(dst, lid) => {
+                        let v = drone.regs[fp + lid as usize];
+                        if v == VAL_UNASSIGNED {
+                            finish_err!(err("error_var_not_assigned", &[func.local_names[lid as usize].to_string()]));
+                        }
+                        drone.last_static = ((drone.frames[fi].local_static >> (lid & 63)) & 1) != 0 && (lid < 64);
+                        val_inc(v);
+                        val_set(&mut drone.regs[fp + dst as usize], v);
+                    }
+                    FInst::StoreLocal(lid, src) => {
+                        let v = drone.regs[fp + src as usize];
+                        if v == VAL_UNASSIGNED {
+                            finish_err!(err("error_var_not_assigned", &["?".into()]));
+                        }
+                        val_inc(v);
+                        val_set(&mut drone.regs[fp + lid as usize], v);
+                        if lid < 64 {
+                            drone.frames[fi].local_static &= !(1u64 << lid);
+                        }
+                        jcharge!(0);
+                    }
+                    FInst::AugLocal(lid, rhs, aug) => {
+                        let before = drone.regs[fp + lid as usize];
+                        let rv = drone.regs[fp + rhs as usize];
+                        if before < QNAN_BASE && rv < QNAN_BASE {
+                            let (a, b) = (f64::from_bits(before), f64::from_bits(rv));
+                            let res = match aug {
+                                AUG_ADD => a + b,
+                                AUG_SUB => a - b,
+                                AUG_MUL => a * b,
+                                AUG_DIV => a / b,
+                                AUG_FDIV => (a / b).floor(),
+                                AUG_MOD => py_modulo(a, b),
+                                _ => b,
+                            };
+                            drone.regs[fp + lid as usize] = val_num(res);
+                            if lid < 64 { drone.frames[fi].local_static &= !(1u64 << lid); }
+                            jcharge!(1);
+                        } else {
+                            if before == VAL_UNASSIGNED {
+                                finish_err!(err("error_var_not_assigned", &[func.local_names[lid as usize].to_string()]));
+                            }
+                            let (nv, cost) = match val_aug_assign(prog, before, rv, aug, &drone.cow_ctx) {
+                                Ok(x) => x,
+                                Err(e) => finish_err!(e),
+                            };
+                            val_set(&mut drone.regs[fp + lid as usize], nv);
+                            if lid < 64 { drone.frames[fi].local_static &= !(1u64 << lid); }
+                            jcharge!(cost);
+                        }
+                    }
+                    FInst::LoadGlobal(dst, gid) => {
+                        let v = drone.globals[gid as usize];
+                        if v == VAL_UNASSIGNED {
+                            finish_err!(err("error_name_not_defined", &[prog.global_names[gid as usize].to_string()]));
+                        }
+                        drone.last_static = drone.global_static[gid as usize] != 0;
+                        val_inc(v);
+                        val_set(&mut drone.regs[fp + dst as usize], v);
+                    }
+                    FInst::StoreGlobal(gid, src) => {
+                        if drone.pass_rec { drone.cell_cur.bad = true; }
+                        let v = drone.regs[fp + src as usize];
+                        if v == VAL_UNASSIGNED {
+                            finish_err!(err("error_var_not_assigned", &["?".into()]));
+                        }
+                        val_inc(v);
+                        val_set(&mut drone.globals[gid as usize], v);
+                        drone.global_static[gid as usize] = 0;
+                        jcharge!(0);
+                    }
+                    FInst::AugGlobal(gid, rhs, aug) => {
+                        if drone.pass_rec { drone.cell_cur.bad = true; }
+                        let before = drone.globals[gid as usize];
+                        let rv = drone.regs[fp + rhs as usize];
+                        if before < QNAN_BASE && rv < QNAN_BASE {
+                            let (a, b) = (f64::from_bits(before), f64::from_bits(rv));
+                            let res = match aug {
+                                AUG_ADD => a + b,
+                                AUG_SUB => a - b,
+                                AUG_MUL => a * b,
+                                AUG_DIV => a / b,
+                                AUG_FDIV => (a / b).floor(),
+                                AUG_MOD => py_modulo(a, b),
+                                _ => b,
+                            };
+                            drone.globals[gid as usize] = val_num(res);
+                            drone.global_static[gid as usize] = 0;
+                            jcharge!(1);
+                        } else {
+                            if before == VAL_UNASSIGNED {
+                                finish_err!(err("error_name_not_defined", &[prog.global_names[gid as usize].to_string()]));
+                            }
+                            let (nv, cost) = match val_aug_assign(prog, before, rv, aug, &drone.cow_ctx) {
+                                Ok(x) => x,
+                                Err(e) => finish_err!(e),
+                            };
+                            val_set(&mut drone.globals[gid as usize], nv);
+                            drone.global_static[gid as usize] = 0;
+                            jcharge!(cost);
+                        }
+                    }
+                    FInst::Add(dst, ra, rb) => {
+                        let (a, b) = (drone.regs[fp + ra as usize], drone.regs[fp + rb as usize]);
+                        let (v, steps) = match val_add_slow(prog, a, b, &drone.cow_ctx) {
+                            Ok(x) => x,
+                            Err(e) => finish_err!(e),
+                        };
+                        val_set(&mut drone.regs[fp + dst as usize], v);
+                        jcharge!(steps);
+                    }
+                    FInst::Sub(dst, ra, rb) => {
+                        let v = match val_arith_slow(prog, BOp::Sub, drone.regs[fp + ra as usize], drone.regs[fp + rb as usize], &drone.cow_ctx) {
+                            Ok(x) => x, Err(e) => finish_err!(e),
+                        };
+                        val_set(&mut drone.regs[fp + dst as usize], v);
+                        jcharge!(1);
+                    }
+                    FInst::Mul(dst, ra, rb) => {
+                        let v = match val_arith_slow(prog, BOp::Mul, drone.regs[fp + ra as usize], drone.regs[fp + rb as usize], &drone.cow_ctx) {
+                            Ok(x) => x, Err(e) => finish_err!(e),
+                        };
+                        val_set(&mut drone.regs[fp + dst as usize], v);
+                        jcharge!(1);
+                    }
+                    FInst::Div(dst, ra, rb) => {
+                        let v = match val_arith_slow(prog, BOp::Div, drone.regs[fp + ra as usize], drone.regs[fp + rb as usize], &drone.cow_ctx) {
+                            Ok(x) => x, Err(e) => finish_err!(e),
+                        };
+                        val_set(&mut drone.regs[fp + dst as usize], v);
+                        jcharge!(1);
+                    }
+                    FInst::FloorDiv(dst, ra, rb) => {
+                        let v = match val_arith_slow(prog, BOp::FloorDiv, drone.regs[fp + ra as usize], drone.regs[fp + rb as usize], &drone.cow_ctx) {
+                            Ok(x) => x, Err(e) => finish_err!(e),
+                        };
+                        val_set(&mut drone.regs[fp + dst as usize], v);
+                        jcharge!(1);
+                    }
+                    FInst::Mod(dst, ra, rb) => {
+                        let (a, b) = (drone.regs[fp + ra as usize], drone.regs[fp + rb as usize]);
+                        if a < QNAN_BASE && b < QNAN_BASE && f64::from_bits(b) != 0.0 {
+                            val_set(&mut drone.regs[fp + dst as usize], val_num(py_modulo(f64::from_bits(a), f64::from_bits(b))));
+                        } else {
+                            let v = match val_arith_slow(prog, BOp::Mod, a, b, &drone.cow_ctx) {
+                                Ok(x) => x, Err(e) => finish_err!(e),
+                            };
+                            val_set(&mut drone.regs[fp + dst as usize], v);
+                        }
+                        jcharge!(1);
+                    }
+                    FInst::Pow(dst, ra, rb) => {
+                        let (a, b) = (drone.regs[fp + ra as usize], drone.regs[fp + rb as usize]);
+                        if a < QNAN_BASE && b < QNAN_BASE {
+                            val_set(&mut drone.regs[fp + dst as usize], val_num(f64::from_bits(a).powf(f64::from_bits(b))));
+                        } else {
+                            let v = match val_arith_slow(prog, BOp::Pow, a, b, &drone.cow_ctx) {
+                                Ok(x) => x, Err(e) => finish_err!(e),
+                            };
+                            val_set(&mut drone.regs[fp + dst as usize], v);
+                        }
+                        jcharge!(1);
+                    }
+                    FInst::AddImm(dst, ra, imm) => {
+                        let (v, steps) = match val_add_slow(prog, drone.regs[fp + ra as usize], val_num(imm), &drone.cow_ctx) {
+                            Ok(x) => x, Err(e) => finish_err!(e),
+                        };
+                        val_set(&mut drone.regs[fp + dst as usize], v);
+                        jcharge!(steps);
+                    }
+                    FInst::SubImm(dst, ra, imm) => {
+                        let v = match val_arith_slow(prog, BOp::Sub, drone.regs[fp + ra as usize], val_num(imm), &drone.cow_ctx) {
+                            Ok(x) => x, Err(e) => finish_err!(e),
+                        };
+                        val_set(&mut drone.regs[fp + dst as usize], v);
+                        jcharge!(1);
+                    }
+                    FInst::UnaryPos(dst, src) => {
+                        let v = drone.regs[fp + src as usize];
+                        if is_func_val(v) {
+                            finish_err!(err("error_function_in_operator", &[func_val_name(prog, v), "+".into()]));
+                        }
+                        if as_num(v).is_none() {
+                            finish_err!(err("error_bad_unary_operator", &["+".into(), val_nice_el(prog, v, &drone.cow_ctx)]));
+                        }
+                        val_inc(v);
+                        val_set(&mut drone.regs[fp + dst as usize], v);
+                    }
+                    FInst::UnaryNeg(dst, src) => {
+                        let v = drone.regs[fp + src as usize];
+                        if is_func_val(v) {
+                            finish_err!(err("error_function_in_operator", &[func_val_name(prog, v), "-".into()]));
+                        } else if let Some(x) = as_num(v) {
+                            val_set(&mut drone.regs[fp + dst as usize], val_num(0.0 - x));
+                        } else {
+                            finish_err!(err("error_bad_unary_operator", &["-".into(), val_nice_el(prog, v, &drone.cow_ctx)]));
+                        }
+                    }
+                    FInst::UnaryNot(dst, src) => {
+                        let t = match val_truth(prog, drone.regs[fp + src as usize], &drone.cow_ctx) {
+                            Ok(b) => b, Err(e) => finish_err!(e),
+                        };
+                        val_set(&mut drone.regs[fp + dst as usize], val_bool(!t));
+                    }
+                    FInst::Cmp2(dst, ra, rb, cop) => {
+                        let mut steps = 0i32;
+                        let f = match val_compare_one(prog, u8_to_cop(cop), drone.regs[fp + ra as usize], drone.regs[fp + rb as usize], &drone.cow_ctx, &mut steps) {
+                            Ok(b) => b, Err(e) => finish_err!(e),
+                        };
+                        val_set(&mut drone.regs[fp + dst as usize], val_bool(f));
+                        jcharge!(steps as i64);
+                    }
+                    FInst::CmpJumpFirst(ra, rb, dst_tmp, code, else_pc) => {
+                        let cop = code & 0x7f;
+                        let items_spin = (code & 0x80) != 0;
+                        let mut st = 0i32;
+                        let f = match val_compare_one(prog, u8_to_cop(cop), drone.regs[fp + ra as usize], drone.regs[fp + rb as usize], &drone.cow_ctx, &mut st) {
+                            Ok(v) => v, Err(e) => finish_err!(e),
+                        };
+                        let steps = st as i64;
+                        if op + steps < target {
+                            drone.wait_deadline = None;
+                            drone.spin_loop = false;
+                            if f {
+                                pc += 1;
+                            } else {
+                                if items_spin {
+                                    drone.spin_read = None;
+                                    drone.spin_period = None;
+                                }
+                                pc = else_pc as usize;
+                            }
+                            jcharge!(steps + 1);
+                        } else {
+                            val_set(&mut drone.regs[fp + dst_tmp as usize], val_bool(f));
+                            jcharge!(steps);
+                        }
+                    }
+                    FInst::CmpLoopCond(ra, rb, code, body_pc, else_pc) => {
+                        let cop = code & 0x7f;
+                        let items_spin = (code & 0x80) != 0;
+                        let mut st = 0i32;
+                        let f = match val_compare_one(prog, u8_to_cop(cop), drone.regs[fp + ra as usize], drone.regs[fp + rb as usize], &drone.cow_ctx, &mut st) {
+                            Ok(v) => v, Err(e) => finish_err!(e),
+                        };
+                        drone.wait_deadline = None;
+                        drone.spin_loop = false;
+                        if f {
+                            pc = body_pc as usize;
+                        } else {
+                            if items_spin {
+                                drone.spin_read = None;
+                                drone.spin_period = None;
+                            }
+                            pc = else_pc as usize;
+                        }
+                        jcharge!(st as i64);
+                    }
+                    FInst::GetIdx(dst, rt, ri) => {
+                        let mut steps = 0i32;
+                        let v = match val_index_get(prog, drone.regs[fp + rt as usize], drone.regs[fp + ri as usize], &drone.cow_ctx, &mut steps) {
+                            Ok(v) => v, Err(e) => finish_err!(e),
+                        };
+                        val_set(&mut drone.regs[fp + dst as usize], v);
+                        jcharge!(steps as i64);
+                    }
+                    FInst::CheckIndexable(rt) => {
+                        let t = drone.regs[fp + rt as usize];
+                        if !(is_seq64(t) || (t & TAG_MASK) == TAG_DICT) {
+                            finish_err!(err("error_index_on_non_indexable", &[val_nice_el(prog, t, &drone.cow_ctx)]));
+                        }
+                    }
+                    FInst::SetIdx(rt, ri, rr, aug) => {
+                        if drone.pass_rec { drone.cell_cur.bad = true; }
+                        let ops = match val_index_set(prog, drone.regs[fp + rt as usize], drone.regs[fp + ri as usize], drone.regs[fp + rr as usize], aug, &drone.cow_ctx) {
+                            Ok(o) => o, Err(e) => finish_err!(e),
+                        };
+                        jcharge!(ops);
+                    }
+                    FInst::JumpIfFalseCharge(r, t) => {
+                        let truth = match val_truth(prog, drone.regs[fp + r as usize], &drone.cow_ctx) {
+                            Ok(b) => b, Err(e) => finish_err!(e),
+                        };
+                        if !truth {
+                            pc = t as usize;
+                            jcharge!(1);
+                        }
+                    }
+                    FInst::JumpIfTrueCharge(r, t) => {
+                        let truth = match val_truth(prog, drone.regs[fp + r as usize], &drone.cow_ctx) {
+                            Ok(b) => b, Err(e) => finish_err!(e),
+                        };
+                        if truth {
+                            pc = t as usize;
+                            jcharge!(1);
+                        }
+                    }
+                    FInst::CondJumpFirst(r, else_pc, items_spin) => {
+                        drone.wait_deadline = None;
+                        drone.spin_loop = false;
+                        let truth = match val_truth(prog, drone.regs[fp + r as usize], &drone.cow_ctx) {
+                            Ok(b) => b, Err(e) => finish_err!(e),
+                        };
+                        if !truth {
+                            if items_spin {
+                                drone.spin_read = None;
+                                drone.spin_period = None;
+                            }
+                            pc = else_pc as usize;
+                        }
+                        jcharge!(1);
+                    }
+                    FInst::LoopCond(r, body_pc, else_pc, items_spin) => {
+                        drone.wait_deadline = None;
+                        drone.spin_loop = false;
+                        let truth = match val_truth(prog, drone.regs[fp + r as usize], &drone.cow_ctx) {
+                            Ok(b) => b, Err(e) => finish_err!(e),
+                        };
+                        if truth {
+                            pc = body_pc as usize;
+                        } else {
+                            if items_spin {
+                                drone.spin_read = None;
+                                drone.spin_period = None;
+                            }
+                            pc = else_pc as usize;
+                        }
+                    }
+                    FInst::RangeForPrep(arg_start, nargs) => {
+                        let a0 = drone.regs[fp + arg_start as usize];
+                        let (start, stop, step) = if nargs == 1 {
+                            let Some(e) = as_num(a0) else { finish_err!(wrong_args64(prog, 0, "range", a0, &drone.cow_ctx)); };
+                            (0.0, e, 1.0)
+                        } else if nargs == 2 {
+                            let a1 = drone.regs[fp + arg_start as usize + 1];
+                            let Some(s) = as_num(a0) else { finish_err!(wrong_args64(prog, 0, "range", a0, &drone.cow_ctx)); };
+                            let Some(e) = as_num(a1) else { finish_err!(wrong_args64(prog, 1, "range", a1, &drone.cow_ctx)); };
+                            (s, e, 1.0)
+                        } else {
+                            let a1 = drone.regs[fp + arg_start as usize + 1];
+                            let a2 = drone.regs[fp + arg_start as usize + 2];
+                            let Some(s) = as_num(a0) else { finish_err!(wrong_args64(prog, 0, "range", a0, &drone.cow_ctx)); };
+                            let Some(e) = as_num(a1) else { finish_err!(wrong_args64(prog, 1, "range", a1, &drone.cow_ctx)); };
+                            let Some(st) = as_num(a2) else { finish_err!(wrong_args64(prog, 2, "range", a2, &drone.cow_ctx)); };
+                            (s, e, st)
+                        };
+                        if step.abs() < 0.01 {
+                            finish_err!("error_zero_step_size".into());
+                        }
+                        drone.iters.push(FIter::Range { cur: start - step, stop, step });
+                        sync_top_iter(c, drone);
+                        jcharge!(1);
+                    }
+                    FInst::ForRangeInit => {
+                        if drone.pass_rec { drone.cell_cur.bad = true; }
+                        jcharge!(1);
+                    }
+                    FInst::ForRangeNext(lid, end_pc) => {
+                        if drone.pass_rec { drone.cell_cur.bad = true; }
+                        let ok = match drone.iters.last_mut().unwrap() {
+                            FIter::Range { cur, stop, step } => {
+                                *cur += *step;
+                                let cv = *cur;
+                                if !(*step >= 0.0) { *stop < cv } else { cv < *stop }
+                            }
+                            _ => unreachable!(),
+                        };
+                        if ok {
+                            let cur_val = match drone.iters.last().unwrap() {
+                                FIter::Range { cur, .. } => *cur,
+                                _ => unreachable!(),
+                            };
+                            val_set(&mut drone.regs[fp + lid as usize], val_num(cur_val));
+                            if lid < 64 { drone.frames[fi].local_static &= !(1u64 << lid); }
+                            jcharge!(0);
+                        } else {
+                            drone.iters.pop();
+                            sync_top_iter(c, drone);
+                            pc = end_pc as usize;
+                        }
+                    }
+                    FInst::ForInit(r_it) => {
+                        if drone.pass_rec { drone.cell_cur.bad = true; }
+                        let it = drone.regs[fp + r_it as usize];
+                        if !is_enumerable64(it) {
+                            finish_err!(err("error_for_requires_iterable", &[val_nice_el(prog, it, &drone.cow_ctx)]));
+                        }
+                        drone.iters.push(FIter::new(it, &drone.cow_ctx));
+                        sync_top_iter(c, drone);
+                        jcharge!(1);
+                    }
+                    FInst::ForNext(dst, end_pc) => {
+                        if drone.pass_rec { drone.cell_cur.bad = true; }
+                        match drone.iters.last_mut().unwrap().next(&drone.cow_ctx) {
+                            Ok(Some(v)) => val_set(&mut drone.regs[fp + dst as usize], v),
+                            Ok(None) => {
+                                drone.iters.pop();
+                                sync_top_iter(c, drone);
+                                pc = end_pc as usize;
+                            }
+                            Err(e) => finish_err!(e),
+                        }
+                    }
+                    FInst::IterPop => {
+                        if drone.pass_rec { drone.cell_cur.bad = true; }
+                        drone.iters.pop();
+                        sync_top_iter(c, drone);
+                    }
+                    FInst::CallBuiltin(dst, bidx, arg_start, argc, gate_tag) => {
+                        let packed = (dst as u64) | ((bidx as u64) << 16) | ((arg_start as u64) << 24) | ((argc as u64) << 40);
+                        c.op = op;
+                        c.resumes = resumes;
+                        c.local_static = drone.frames[fi].local_static;
+                        if jit_helper_call_builtin(ctx, packed, gate_tag, pc as u32) != 0 {
+                            return ptr::null();
+                        }
+                        return jit.pc_ptr(c.fid, pc as u32);
+                    }
+                    FInst::CallMethod(dst, bidx, r_obj, arg_start, argc) => {
+                        let obj = drone.regs[fp + r_obj as usize];
+                        if (obj & IMM_TAG_MASK) == IMM_BAG {
+                            finish_err!("error_invalid_const2".into());
+                        }
+                        if op >= target {
+                            resumes += 1;
+                        }
+                        let a0 = fp + arg_start as usize;
+                        let mut small_args = [0u64; 8];
+                        let total = 1 + argc as usize;
+                        let out = if total <= 8 {
+                            small_args[0] = obj;
+                            small_args[1..total].copy_from_slice(&drone.regs[a0..a0 + argc as usize]);
+                            call_builtin64(prog, bidx, &small_args[..total], drone, op, fid, fp, 0)
+                        } else {
+                            let mut big = Vec::with_capacity(total);
+                            big.push(obj);
+                            big.extend_from_slice(&drone.regs[a0..a0 + argc as usize]);
+                            call_builtin64(prog, bidx, &big, drone, op, fid, fp, 0)
+                        };
+                        match out {
+                            Ok(BuiltinOut::Val(v, cost)) => {
+                                val_set(&mut drone.regs[fp + dst as usize], v);
+                                jcharge!(cost);
+                            }
+                            Ok(BuiltinOut::SE(se)) => {
+                                drone.pending_ret_reg = dst;
+                                drone.has_pending_ret = true;
+                                drone.set_se(se);
+                                resumes += 1;
+                                finish_yield!();
+                            }
+                            Err(e) => finish_err!(e),
+                        }
+                    }
+                    other => {
+                        match exec_inst_cold(
+                            sim, prog, drone, other, fi, &mut pc, fp, fid, &mut op, &mut resumes,
+                            target, &mut can_in, c.num, c.peer_min, &mut *c.g_cur, c.active_count,
+                        ) {
+                            Ok(0) => {}
+                            Ok(1) => { finish_yield!(); }
+                            Ok(2) => {
+                                c.op = op;
+                                c.resumes = resumes;
+                                c.last_static = drone.last_static as u8;
+                                c.pass_rec = drone.pass_rec as u8;
+                                c.has_wait = (drone.wait_deadline.is_some() || drone.spin_loop) as u8;
+                                c.can_inline = can_in as u8;
+                                c.stop_reason = STOP_YIELD_READY;
+                                return ptr::null();
+                            }
+                            Ok(_) => {
+                                let nfi = drone.frames.len() - 1;
+                                let nfp = drone.frames[nfi].fp;
+                                let nfid = drone.frames[nfi].fid;
+                                let npc = drone.frames[nfi].pc;
+                                c.fi = nfi;
+                                c.fid = nfid;
+                                c.fp = nfp;
+                                c.regs_base = drone.regs.as_mut_ptr().add(nfp);
+                                c.local_static = drone.frames[nfi].local_static;
+                                c.last_static = drone.last_static as u8;
+                                c.pass_rec = drone.pass_rec as u8;
+                                c.has_wait = (drone.wait_deadline.is_some() || drone.spin_loop) as u8;
+                                c.can_inline = can_in as u8;
+                                c.op = op;
+                                c.resumes = resumes;
+                                sync_top_iter(c, drone);
+                                return jit.pc_ptr(nfid, npc);
+                            }
+                            Err(e) => finish_err!(e),
+                        }
+                    }
+                }
+
+                c.op = op;
+                c.resumes = resumes;
+                c.last_static = drone.last_static as u8;
+                c.pass_rec = drone.pass_rec as u8;
+                c.has_wait = (drone.wait_deadline.is_some() || drone.spin_loop) as u8;
+                c.local_static = drone.frames[fi].local_static;
+                c.can_inline = can_in as u8;
+                c.regs_base = drone.regs.as_mut_ptr().add(fp);
+                jit.pc_ptr(fid, pc as u32)
+            }
+        }
+
+        // ---- Minimal x86-64 Assembler -------------------------------------------------------
+        const RAX: u8 = 0;
+        const RCX: u8 = 1;
+        const RDX: u8 = 2;
+        const RBX: u8 = 3;
+        const RSP: u8 = 4;
+        const RBP: u8 = 5;
+        const RSI: u8 = 6;
+        const RDI: u8 = 7;
+        const R8: u8 = 8;
+        const R9: u8 = 9;
+        const R10: u8 = 10;
+        const R11: u8 = 11;
+        const R12: u8 = 12;
+        const R13: u8 = 13;
+        const R14: u8 = 14;
+        const R15: u8 = 15;
+
+        const CC_B: u8 = 0x2;
+        const CC_AE: u8 = 0x3;
+        const CC_E: u8 = 0x4;
+        const CC_NE: u8 = 0x5;
+        const CC_BE: u8 = 0x6;
+        const CC_A: u8 = 0x7;
+        const CC_P: u8 = 0xA;
+        const CC_NP: u8 = 0xB;
+        const CC_L: u8 = 0xC;
+        const CC_GE: u8 = 0xD;
+        const CC_LE: u8 = 0xE;
+        const CC_G: u8 = 0xF;
+
+        struct Asm {
+            code: Vec<u8>,
+            labels: Vec<usize>,
+            fixups: Vec<(usize, usize)>, // (patch_pos, label_id)
+        }
+        impl Asm {
+            fn new() -> Asm {
+                Asm { code: Vec::with_capacity(65536), labels: Vec::new(), fixups: Vec::new() }
+            }
+            #[inline(always)] fn pos(&self) -> usize { self.code.len() }
+            #[inline(always)] fn b(&mut self, x: u8) { self.code.push(x); }
+            #[inline(always)] fn u32(&mut self, x: u32) { self.code.extend_from_slice(&x.to_le_bytes()); }
+            #[inline(always)] fn i32(&mut self, x: i32) { self.code.extend_from_slice(&x.to_le_bytes()); }
+            #[inline(always)] fn u64(&mut self, x: u64) { self.code.extend_from_slice(&x.to_le_bytes()); }
+
+            fn new_label(&mut self) -> usize {
+                let id = self.labels.len();
+                self.labels.push(usize::MAX);
+                id
+            }
+            fn bind(&mut self, id: usize) {
+                self.labels[id] = self.code.len();
+            }
+            fn resolve_fixups(&mut self) {
+                for &(pos, lbl) in &self.fixups {
+                    let target = self.labels[lbl];
+                    debug_assert!(target != usize::MAX, "unbound JIT label {}", lbl);
+                    let rel = (target as isize - (pos as isize + 4)) as i32;
+                    self.code[pos..pos + 4].copy_from_slice(&rel.to_le_bytes());
+                }
+                self.fixups.clear();
+            }
+
+            #[inline(always)]
+            fn rex(&mut self, w: bool, reg: u8, idx: u8, rm: u8) {
+                self.b(0x40 | ((w as u8) << 3) | (((reg >> 3) & 1) << 2) | (((idx >> 3) & 1) << 1) | ((rm >> 3) & 1));
+            }
+            #[inline(always)]
+            fn rex_opt(&mut self, reg: u8, idx: u8, rm: u8) {
+                if reg >= 8 || idx >= 8 || rm >= 8 {
+                    self.rex(false, reg, idx, rm);
+                }
+            }
+            #[inline(always)]
+            fn modrm_disp(&mut self, reg: u8, base: u8, disp: i32) {
+                let r = reg & 7;
+                let b = base & 7;
+                if disp == 0 && b != 5 {
+                    self.b((r << 3) | b);
+                    if b == 4 { self.b(0x24); }
+                } else if (-128..=127).contains(&disp) {
+                    self.b(0x40 | (r << 3) | b);
+                    if b == 4 { self.b(0x24); }
+                    self.b(disp as i8 as u8);
+                } else {
+                    self.b(0x80 | (r << 3) | b);
+                    if b == 4 { self.b(0x24); }
+                    self.i32(disp);
+                }
+            }
+            #[inline(always)]
+            fn modrm_sib(&mut self, reg: u8, base: u8, idx: u8, scale_shift: u8, disp: i32) {
+                let r = reg & 7;
+                let b = base & 7;
+                let x = idx & 7;
+                debug_assert!(x != 4);
+                let sib = (scale_shift << 6) | (x << 3) | b;
+                if disp == 0 && b != 5 {
+                    self.b((r << 3) | 4);
+                    self.b(sib);
+                } else if (-128..=127).contains(&disp) {
+                    self.b(0x40 | (r << 3) | 4);
+                    self.b(sib);
+                    self.b(disp as i8 as u8);
+                } else {
+                    self.b(0x80 | (r << 3) | 4);
+                    self.b(sib);
+                    self.i32(disp);
+                }
+            }
+
+            fn push(&mut self, r: u8) { if r >= 8 { self.b(0x41); } self.b(0x50 | (r & 7)); }
+            fn pop(&mut self, r: u8) { if r >= 8 { self.b(0x41); } self.b(0x58 | (r & 7)); }
+            fn ret(&mut self) { self.b(0xC3); }
+            fn mov_rr(&mut self, dst: u8, src: u8) {
+                self.rex(true, src, 0, dst);
+                self.b(0x89);
+                self.b(0xC0 | ((src & 7) << 3) | (dst & 7));
+            }
+            fn mov32_ri(&mut self, dst: u8, imm: u32) {
+                if dst >= 8 { self.b(0x41); }
+                self.b(0xB8 | (dst & 7));
+                self.u32(imm);
+            }
+            fn mov64_ri(&mut self, dst: u8, imm: u64) {
+                self.rex(true, 0, 0, dst);
+                self.b(0xB8 | (dst & 7));
+                self.u64(imm);
+            }
+            fn mov_rm(&mut self, dst: u8, base: u8, disp: i32) {
+                self.rex(true, dst, 0, base);
+                self.b(0x8B);
+                self.modrm_disp(dst, base, disp);
+            }
+            fn mov_mr(&mut self, base: u8, disp: i32, src: u8) {
+                self.rex(true, src, 0, base);
+                self.b(0x89);
+                self.modrm_disp(src, base, disp);
+            }
+            fn mov_rm_sib(&mut self, dst: u8, base: u8, idx: u8, scale_shift: u8, disp: i32) {
+                self.rex(true, dst, idx, base);
+                self.b(0x8B);
+                self.modrm_sib(dst, base, idx, scale_shift, disp);
+            }
+            fn mov_mr_sib(&mut self, base: u8, idx: u8, scale_shift: u8, disp: i32, src: u8) {
+                self.rex(true, src, idx, base);
+                self.b(0x89);
+                self.modrm_sib(src, base, idx, scale_shift, disp);
+            }
+            fn mov32_rm(&mut self, dst: u8, base: u8, disp: i32) {
+                self.rex_opt(dst, 0, base);
+                self.b(0x8B);
+                self.modrm_disp(dst, base, disp);
+            }
+            fn mov_m32_i32(&mut self, base: u8, disp: i32, imm: u32) {
+                self.rex_opt(0, 0, base);
+                self.b(0xC7);
+                self.modrm_disp(0, base, disp);
+                self.u32(imm);
+            }
+            fn mov_m8_i8(&mut self, base: u8, disp: i32, imm: u8) {
+                self.rex_opt(0, 0, base);
+                self.b(0xC6);
+                self.modrm_disp(0, base, disp);
+                self.b(imm);
+            }
+            fn movzx32_m8(&mut self, dst: u8, base: u8, disp: i32) {
+                self.rex_opt(dst, 0, base);
+                self.b(0x0F); self.b(0xB6);
+                self.modrm_disp(dst, base, disp);
+            }
+            fn mov_m8_r8(&mut self, base: u8, disp: i32, src: u8) {
+                if src >= 4 || base >= 8 { self.rex(false, src, 0, base); }
+                self.b(0x88);
+                self.modrm_disp(src, base, disp);
+            }
+            fn lea_r_disp(&mut self, dst: u8, base: u8, disp: i32) {
+                self.rex(true, dst, 0, base);
+                self.b(0x8D);
+                self.modrm_disp(dst, base, disp);
+            }
+            fn add_ri(&mut self, dst: u8, imm: i32) {
+                self.rex(true, 0, 0, dst);
+                if (-128..=127).contains(&imm) {
+                    self.b(0x83); self.b(0xC0 | (dst & 7)); self.b(imm as i8 as u8);
+                } else {
+                    self.b(0x81); self.b(0xC0 | (dst & 7)); self.i32(imm);
+                }
+            }
+            fn sub_ri(&mut self, dst: u8, imm: i32) {
+                self.rex(true, 0, 0, dst);
+                if (-128..=127).contains(&imm) {
+                    self.b(0x83); self.b(0xE8 | (dst & 7)); self.b(imm as i8 as u8);
+                } else {
+                    self.b(0x81); self.b(0xE8 | (dst & 7)); self.i32(imm);
+                }
+            }
+            fn sub_rm(&mut self, dst: u8, base: u8, disp: i32) {
+                self.rex(true, dst, 0, base);
+                self.b(0x2B);
+                self.modrm_disp(dst, base, disp);
+            }
+            fn and_rm(&mut self, dst: u8, base: u8, disp: i32) {
+                self.rex(true, dst, 0, base);
+                self.b(0x23);
+                self.modrm_disp(dst, base, disp);
+            }
+            fn and_rr(&mut self, dst: u8, src: u8) {
+                self.rex(true, src, 0, dst);
+                self.b(0x21);
+                self.b(0xC0 | ((src & 7) << 3) | (dst & 7));
+            }
+            fn or_rr(&mut self, dst: u8, src: u8) {
+                self.rex(true, src, 0, dst);
+                self.b(0x09);
+                self.b(0xC0 | ((src & 7) << 3) | (dst & 7));
+            }
+            fn or_rm(&mut self, dst: u8, base: u8, disp: i32) {
+                self.rex(true, dst, 0, base);
+                self.b(0x0B);
+                self.modrm_disp(dst, base, disp);
+            }
+            fn shr_ri(&mut self, dst: u8, cnt: u8) {
+                self.rex(true, 0, 0, dst);
+                self.b(0xC1); self.b(0xE8 | (dst & 7)); self.b(cnt);
+            }
+            fn btr_ri(&mut self, dst: u8, bit: u8) {
+                self.rex(true, 0, 0, dst);
+                self.b(0x0F); self.b(0xBA); self.b(0xF0 | (dst & 7)); self.b(bit);
+            }
+            fn btr_m64_i8(&mut self, base: u8, disp: i32, bit: u8) {
+                self.rex(true, 0, 0, base);
+                self.b(0x0F); self.b(0xBA);
+                self.modrm_disp(6, base, disp);
+                self.b(bit);
+            }
+            fn bt_m64_i8(&mut self, base: u8, disp: i32, bit: u8) {
+                self.rex(true, 0, 0, base);
+                self.b(0x0F); self.b(0xBA);
+                self.modrm_disp(4, base, disp);
+                self.b(bit);
+            }
+            fn inc_m32(&mut self, base: u8, disp: i32) {
+                self.rex_opt(0, 0, base);
+                self.b(0xFF);
+                self.modrm_disp(0, base, disp);
+            }
+            fn sub_m32_i8(&mut self, base: u8, disp: i32, imm: i8) {
+                self.rex_opt(0, 0, base);
+                self.b(0x83);
+                self.modrm_disp(5, base, disp);
+                self.b(imm as u8);
+            }
+            fn cmp_rr(&mut self, a: u8, b: u8) {
+                self.rex(true, b, 0, a);
+                self.b(0x39);
+                self.b(0xC0 | ((b & 7) << 3) | (a & 7));
+            }
+            fn cmp_rm(&mut self, reg: u8, base: u8, disp: i32) {
+                self.rex(true, reg, 0, base);
+                self.b(0x3B);
+                self.modrm_disp(reg, base, disp);
+            }
+            fn cmp32_rm(&mut self, reg: u8, base: u8, disp: i32) {
+                self.rex_opt(reg, 0, base);
+                self.b(0x3B);
+                self.modrm_disp(reg, base, disp);
+            }
+            fn cmp32_ri(&mut self, reg: u8, imm: i32) {
+                self.rex_opt(0, 0, reg);
+                self.b(0x81);
+                self.b(0xF8 | (reg & 7));
+                self.i32(imm);
+            }
+            fn cmp32_m_i32(&mut self, base: u8, disp: i32, imm: i32) {
+                self.rex_opt(0, 0, base);
+                self.b(0x81);
+                self.modrm_disp(7, base, disp);
+                self.i32(imm);
+            }
+            fn cmp64_m_i8(&mut self, base: u8, disp: i32, imm: i8) {
+                self.rex(true, 0, 0, base);
+                self.b(0x83);
+                self.modrm_disp(7, base, disp);
+                self.b(imm as u8);
+            }
+            fn cmp8_m_i8(&mut self, base: u8, disp: i32, imm: u8) {
+                self.rex_opt(0, 0, base);
+                self.b(0x80);
+                self.modrm_disp(7, base, disp);
+                self.b(imm);
+            }
+            fn test_rr(&mut self, a: u8, b: u8) {
+                self.rex(true, b, 0, a);
+                self.b(0x85);
+                self.b(0xC0 | ((b & 7) << 3) | (a & 7));
+            }
+            fn test32_rr(&mut self, a: u8, b: u8) {
+                self.rex_opt(b, 0, a);
+                self.b(0x85);
+                self.b(0xC0 | ((b & 7) << 3) | (a & 7));
+            }
+            fn xor32_rr(&mut self, a: u8, b: u8) {
+                self.rex_opt(b, 0, a);
+                self.b(0x31);
+                self.b(0xC0 | ((b & 7) << 3) | (a & 7));
+            }
+            fn setcc_r8(&mut self, cc: u8, r: u8) {
+                if r >= 4 { self.rex(false, 0, 0, r); }
+                self.b(0x0F); self.b(0x90 | cc); self.b(0xC0 | (r & 7));
+            }
+            fn setcc_m8(&mut self, cc: u8, base: u8, disp: i32) {
+                self.rex_opt(0, 0, base);
+                self.b(0x0F); self.b(0x90 | cc);
+                self.modrm_disp(0, base, disp);
+            }
+            fn cmovcc_rr(&mut self, cc: u8, dst: u8, src: u8) {
+                self.rex(true, dst, 0, src);
+                self.b(0x0F); self.b(0x40 | cc);
+                self.b(0xC0 | ((dst & 7) << 3) | (src & 7));
+            }
+            fn call_r(&mut self, r: u8) {
+                if r >= 8 { self.b(0x41); }
+                self.b(0xFF); self.b(0xD0 | (r & 7));
+            }
+            fn jmp_r(&mut self, r: u8) {
+                if r >= 8 { self.b(0x41); }
+                self.b(0xFF); self.b(0xE0 | (r & 7));
+            }
+            fn jmp(&mut self, lbl: usize) {
+                self.b(0xE9);
+                let p = self.pos();
+                self.u32(0);
+                self.fixups.push((p, lbl));
+            }
+            fn call_lbl(&mut self, lbl: usize) {
+                self.b(0xE8);
+                let p = self.pos();
+                self.u32(0);
+                self.fixups.push((p, lbl));
+            }
+            fn jcc(&mut self, cc: u8, lbl: usize) {
+                self.b(0x0F); self.b(0x80 | cc);
+                let p = self.pos();
+                self.u32(0);
+                self.fixups.push((p, lbl));
+            }
+            fn call_abs(&mut self, addr: usize) {
+                self.mov64_ri(RAX, addr as u64);
+                self.call_r(RAX);
+            }
+            // SSE2 / SSE4.1 (xmm in 0..7)
+            fn movq_xr(&mut self, xmm: u8, r64: u8) {
+                self.b(0x66); self.rex(true, xmm, 0, r64); self.b(0x0F); self.b(0x6E);
+                self.b(0xC0 | (xmm << 3) | (r64 & 7));
+            }
+            fn movq_rx(&mut self, r64: u8, xmm: u8) {
+                self.b(0x66); self.rex(true, xmm, 0, r64); self.b(0x0F); self.b(0x7E);
+                self.b(0xC0 | (xmm << 3) | (r64 & 7));
+            }
+            fn movsd_xm(&mut self, xmm: u8, base: u8, disp: i32) {
+                self.b(0xF2); self.rex_opt(xmm, 0, base); self.b(0x0F); self.b(0x10);
+                self.modrm_disp(xmm, base, disp);
+            }
+            fn movsd_mx(&mut self, base: u8, disp: i32, xmm: u8) {
+                self.b(0xF2); self.rex_opt(xmm, 0, base); self.b(0x0F); self.b(0x11);
+                self.modrm_disp(xmm, base, disp);
+            }
+            fn addsd(&mut self, dst: u8, src: u8) { self.b(0xF2); self.b(0x0F); self.b(0x58); self.b(0xC0 | (dst << 3) | src); }
+            fn subsd(&mut self, dst: u8, src: u8) { self.b(0xF2); self.b(0x0F); self.b(0x5C); self.b(0xC0 | (dst << 3) | src); }
+            fn mulsd(&mut self, dst: u8, src: u8) { self.b(0xF2); self.b(0x0F); self.b(0x59); self.b(0xC0 | (dst << 3) | src); }
+            fn divsd(&mut self, dst: u8, src: u8) { self.b(0xF2); self.b(0x0F); self.b(0x5E); self.b(0xC0 | (dst << 3) | src); }
+            fn xorpd(&mut self, dst: u8, src: u8) { self.b(0x66); self.b(0x0F); self.b(0x57); self.b(0xC0 | (dst << 3) | src); }
+            fn ucomisd(&mut self, a: u8, b: u8) { self.b(0x66); self.b(0x0F); self.b(0x2E); self.b(0xC0 | (a << 3) | b); }
+            fn roundsd_floor(&mut self, dst: u8, src: u8) {
+                self.b(0x66); self.b(0x0F); self.b(0x3A); self.b(0x0B);
+                self.b(0xC0 | (dst << 3) | src); self.b(0x09);
+            }
+            fn cvtsi2sd_xr64(&mut self, xmm: u8, r64: u8) {
+                self.b(0xF2); self.rex(true, xmm, 0, r64); self.b(0x0F); self.b(0x2A);
+                self.b(0xC0 | (xmm << 3) | (r64 & 7));
+            }
+            fn cvttsd2si_r32x(&mut self, r32: u8, xmm: u8) {
+                self.b(0xF2); self.rex_opt(r32, 0, 0); self.b(0x0F); self.b(0x2C);
+                self.b(0xC0 | ((r32 & 7) << 3) | xmm);
+            }
+        }
+
+        // ---- Program JIT Compiler -----------------------------------------------------------
+        pub fn compile_program_jit(prog: &FProgram) -> Option<JitModule> {
+            // Verify FList, FTuple, and FIter::Range layouts match our hardcoded offsets.
+            if std::mem::offset_of!(FList, rc) != 0
+                || std::mem::offset_of!(FList, owner) != 8
+                || std::mem::offset_of!(FList, gen) != 12
+                || std::mem::offset_of!(FList, data) != 16
+                || std::mem::offset_of!(FList, cow) != 40
+                || std::mem::offset_of!(FVec, ptr) != 0
+                || std::mem::offset_of!(FVec, len) != 8
+                || std::mem::offset_of!(FTuple, len) != 4
+            {
+                return None;
+            }
+            let sample_it = FIter::Range { cur: 0.0, stop: 0.0, step: 0.0 };
+            let (off_cur, off_stop, off_step) = match &sample_it {
+                FIter::Range { cur, stop, step } => {
+                    let base = &sample_it as *const FIter as usize;
+                    (
+                        (cur as *const f64 as usize - base) as i32,
+                        (stop as *const f64 as usize - base) as i32,
+                        (step as *const f64 as usize - base) as i32,
+                    )
+                }
+                _ => return None,
+            };
+            let has_sse41 = std::arch::is_x86_feature_detected!("sse4.1");
+
+            let mut a = Asm::new();
+
+            // Shared labels across the entire JitModule
+            let lbl_epilogue_save_op = a.new_label();
+            let lbl_epilogue_nosave = a.new_label();
+            let lbl_dec_rdx = a.new_label();
+            let lbl_slow_dispatch = a.new_label();
+
+            // 1. Trampoline entry: extern "C" fn(ctx: *mut JitCtx, entry: *const u8)
+            let trampoline_off = a.pos();
+            a.push(RBP);
+            a.mov_rr(RBP, RSP);
+            a.push(RBX);
+            a.push(R12);
+            a.push(R13);
+            a.push(R14);
+            a.push(R15);
+            a.sub_ri(RSP, 8); // 6 pushes (48) + 8 + ret(8) = 64 => 16-byte aligned!
+            a.mov_rr(R15, RDI);
+            a.mov_rm(RBX, R15, OFF_OP);
+            a.mov_rm(R12, R15, OFF_TARGET);
+            a.mov_rm(R13, R15, OFF_REGS_BASE);
+            a.mov_rm(R14, R15, OFF_GLOBALS_PTR);
+            a.jmp_r(RSI);
+
+            // 2. Shared Epilogue (inline yields save rbx -> ctx.op; helper exits skip save!)
+            a.bind(lbl_epilogue_save_op);
+            a.mov_mr(R15, OFF_OP, RBX);
+            a.bind(lbl_epilogue_nosave);
+            a.add_ri(RSP, 8);
+            a.pop(R15);
+            a.pop(R14);
+            a.pop(R13);
+            a.pop(R12);
+            a.pop(RBX);
+            a.pop(RBP);
+            a.ret();
+
+            // 3. Shared dec_rdx_stub: decrements rc of heap value in RDX; preserves ALL regs except RDX!
+            a.bind(lbl_dec_rdx);
+            let lbl_dec_drop = a.new_label();
+            a.push(RCX);
+            a.mov_rr(RCX, RDX);
+            a.and_rm(RCX, R15, OFF_PTR_MASK);
+            a.sub_m32_i8(RCX, 0, 1);
+            a.jcc(CC_E, lbl_dec_drop);
+            a.pop(RCX);
+            a.ret();
+            a.bind(lbl_dec_drop);
+            // Stack aligned here: caller aligned -> call(+8) -> push rcx(+8) = 0 mod 16
+            a.push(RAX); a.push(RDI); a.push(RSI); a.push(R8); a.push(R9); a.push(R10); a.push(R11);
+            a.sub_ri(RSP, 8); // 7*8 + 8 = 64 => 0 mod 16
+            a.mov_rr(RDI, RDX);
+            a.call_abs(jit_helper_drop_cold as usize);
+            a.add_ri(RSP, 8);
+            a.pop(R11); a.pop(R10); a.pop(R9); a.pop(R8); a.pop(RSI); a.pop(RDI); a.pop(RAX);
+            a.pop(RCX);
+            a.ret();
+
+            // 4. Shared slow_dispatch_stub: expects ESI = inst_pc; calls jit_helper_slow_inst(r15, esi)
+            a.bind(lbl_slow_dispatch);
+            a.mov_mr(R15, OFF_OP, RBX);
+            a.mov_rr(RDI, R15);
+            a.call_abs(jit_helper_slow_inst as usize);
+            a.test_rr(RAX, RAX);
+            a.jcc(CC_E, lbl_epilogue_nosave);
+            a.mov_rm(RBX, R15, OFF_OP);
+            a.mov_rm(R13, R15, OFF_REGS_BASE);
+            a.jmp_r(RAX);
+
+            // Helper closures for common codegen sequences
+            let emit_val_inc = |a: &mut Asm, reg: u8| {
+                let skip = a.new_label();
+                a.cmp_rm(reg, R15, OFF_HEAP);
+                a.jcc(CC_B, skip);
+                a.mov_rr(RDX, reg);
+                a.and_rm(RDX, R15, OFF_PTR_MASK);
+                a.inc_m32(RDX, 0);
+                a.bind(skip);
+            };
+            // Store `src_reg` (must not be RDX!) into `[base + off]`, dec old value
+            let emit_val_set = |a: &mut Asm, base: u8, off: i32, src_reg: u8| {
+                a.mov_rm(RDX, base, off);
+                a.mov_mr(base, off, src_reg);
+                let skip = a.new_label();
+                a.cmp_rm(RDX, R15, OFF_HEAP);
+                a.jcc(CC_B, skip);
+                a.call_lbl(lbl_dec_rdx);
+                a.bind(skip);
+            };
+            // Fix negative NaN in RAX (`if rax >= QNAN_BASE { rax = 0x7ff8_0000_0000_0000 }`)
+            let emit_fix_nan_rax = |a: &mut Asm| {
+                let ok = a.new_label();
+                a.cmp_rm(RAX, R15, OFF_QNAN);
+                a.jcc(CC_B, ok);
+                a.mov64_ri(RAX, 0x7ff8_0000_0000_0000);
+                a.bind(ok);
+            };
+
+            let mut pc_tables: Vec<Vec<u32>> = Vec::with_capacity(prog.funcs.len());
+
+            for func in &prog.funcs {
+                let n = func.insts.len();
+                let mut pc_labels: Vec<usize> = (0..=n).map(|_| a.new_label()).collect();
+                let mut pc_offs: Vec<u32> = vec![0; n + 1];
+                // Cold stubs emitted at the end of this function:
+                // (stub_label, kind):
+                //   0 = slow_inst(inst_pc)
+                //   1 = charge_yield(resume_label, dest_pc)
+                let mut cold_slow: Vec<(usize, u32)> = Vec::new();
+                let mut cold_charge: Vec<(usize, usize, u32)> = Vec::new();
+                let has_static_local = func.has_static_local;
+
+                macro_rules! mk_slow {
+                    ($ipc:expr) => {{
+                        let l = a.new_label();
+                        cold_slow.push((l, $ipc as u32));
+                        l
+                    }};
+                }
+                macro_rules! emit_charge {
+                    ($cost:expr, $dest_pc:expr) => {{
+                        if $cost != 0 {
+                            a.add_ri(RBX, $cost);
+                        }
+                        let c_lbl = a.new_label();
+                        let r_lbl = a.new_label();
+                        a.cmp_rr(RBX, R12);
+                        a.jcc(CC_GE, c_lbl);
+                        a.bind(r_lbl);
+                        cold_charge.push((c_lbl, r_lbl, $dest_pc as u32));
+                    }};
+                }
+
+                // Helper: emit fast truthiness check on RAX; jumps to `lbl_true` or `lbl_false` or `lbl_slow`
+                let emit_truth_branch = |a: &mut Asm, lbl_true: usize, lbl_false: usize, lbl_slow: usize| {
+                    let lbl_not_num = a.new_label();
+                    a.cmp_rm(RAX, R15, OFF_QNAN);
+                    a.jcc(CC_AE, lbl_not_num);
+                    // f64: != 0.0 (NaN is truthy!)
+                    a.movq_xr(0, RAX);
+                    a.xorpd(1, 1);
+                    a.ucomisd(0, 1);
+                    a.jcc(CC_P, lbl_true);
+                    a.jcc(CC_NE, lbl_true);
+                    a.jmp(lbl_false);
+                    a.bind(lbl_not_num);
+                    // Check VAL_FALSE, VAL_TRUE, VAL_NONE
+                    a.mov_rm(RCX, R15, OFF_FALSE);
+                    a.cmp_rr(RAX, RCX);
+                    a.jcc(CC_E, lbl_false);
+                    a.add_ri(RCX, 1); // VAL_TRUE
+                    a.cmp_rr(RAX, RCX);
+                    a.jcc(CC_E, lbl_true);
+                    a.cmp_rm(RAX, R15, OFF_NONE);
+                    a.jcc(CC_E, lbl_false);
+                    a.jmp(lbl_slow);
+                };
+
+                for (ipc, &inst) in func.insts.iter().enumerate() {
+                    a.bind(pc_labels[ipc]);
+                    pc_offs[ipc] = a.pos() as u32;
+                    let next_pc = ipc + 1;
+
+                    match inst {
+                        FInst::LoadConst(dst, val) => {
+                            a.mov_m8_i8(R15, OFF_LAST_STATIC, 0);
+                            a.mov64_ri(RAX, val);
+                            emit_val_set(&mut a, R13, (dst as i32) * 8, RAX);
+                        }
+                        FInst::LoadConstStr(dst, idx) => {
+                            a.mov_m8_i8(R15, OFF_LAST_STATIC, 0);
+                            a.mov_rm(RCX, R15, OFF_CONST_STRS);
+                            a.mov_rm(RAX, RCX, (idx as i32) * 8);
+                            emit_val_inc(&mut a, RAX);
+                            emit_val_set(&mut a, R13, (dst as i32) * 8, RAX);
+                        }
+                        FInst::LoadConstStatic(dst, val) => {
+                            a.mov_m8_i8(R15, OFF_LAST_STATIC, 1);
+                            a.mov64_ri(RAX, val);
+                            emit_val_set(&mut a, R13, (dst as i32) * 8, RAX);
+                            emit_charge!(0, next_pc);
+                        }
+                        FInst::Mov(dst, src) => {
+                            if dst != src {
+                                a.mov_rm(RAX, R13, (src as i32) * 8);
+                                emit_val_inc(&mut a, RAX);
+                                emit_val_set(&mut a, R13, (dst as i32) * 8, RAX);
+                            }
+                        }
+                        FInst::LoadLocal(dst, lid) => {
+                            let slow = mk_slow!(ipc);
+                            a.mov_rm(RAX, R13, (lid as i32) * 8);
+                            a.cmp_rm(RAX, R15, OFF_UNASSIGNED);
+                            a.jcc(CC_E, slow);
+                            if has_static_local && lid < 64 {
+                                a.bt_m64_i8(R15, OFF_LOCAL_STATIC, lid as u8);
+                                a.setcc_m8(CC_B, R15, OFF_LAST_STATIC); // SETC = CC_B
+                            } else {
+                                a.mov_m8_i8(R15, OFF_LAST_STATIC, 0);
+                            }
+                            emit_val_inc(&mut a, RAX);
+                            emit_val_set(&mut a, R13, (dst as i32) * 8, RAX);
+                        }
+                        FInst::StoreLocal(lid, src) => {
+                            let slow = mk_slow!(ipc);
+                            a.mov_rm(RAX, R13, (src as i32) * 8);
+                            a.cmp_rm(RAX, R15, OFF_UNASSIGNED);
+                            a.jcc(CC_E, slow);
+                            if lid != src {
+                                emit_val_inc(&mut a, RAX);
+                                emit_val_set(&mut a, R13, (lid as i32) * 8, RAX);
+                            }
+                            if has_static_local && lid < 64 {
+                                a.btr_m64_i8(R15, OFF_LOCAL_STATIC, lid as u8);
+                            }
+                            emit_charge!(0, next_pc);
+                        }
+                        FInst::AugLocal(lid, rhs, aug) if aug <= AUG_FDIV && (aug != AUG_FDIV || has_sse41) => {
+                            let slow = mk_slow!(ipc);
+                            a.mov_rm(RAX, R13, (lid as i32) * 8);
+                            a.mov_rm(RCX, R13, (rhs as i32) * 8);
+                            a.cmp_rm(RAX, R15, OFF_QNAN);
+                            a.jcc(CC_AE, slow);
+                            a.cmp_rm(RCX, R15, OFF_QNAN);
+                            a.jcc(CC_AE, slow);
+                            a.movq_xr(0, RAX);
+                            a.movq_xr(1, RCX);
+                            match aug {
+                                AUG_ADD => a.addsd(0, 1),
+                                AUG_SUB => a.subsd(0, 1),
+                                AUG_MUL => a.mulsd(0, 1),
+                                AUG_DIV => a.divsd(0, 1),
+                                AUG_FDIV => { a.divsd(0, 1); a.roundsd_floor(0, 0); }
+                                _ => {}
+                            }
+                            a.movq_rx(RAX, 0);
+                            emit_fix_nan_rax(&mut a);
+                            // Old slot was already < QNAN_BASE, so no val_dec needed!
+                            a.mov_mr(R13, (lid as i32) * 8, RAX);
+                            if has_static_local && lid < 64 {
+                                a.btr_m64_i8(R15, OFF_LOCAL_STATIC, lid as u8);
+                            }
+                            emit_charge!(1, next_pc);
+                        }
+                        FInst::LoadGlobal(dst, gid) => {
+                            let slow = mk_slow!(ipc);
+                            a.mov_rm(RAX, R14, (gid as i32) * 8);
+                            a.cmp_rm(RAX, R15, OFF_UNASSIGNED);
+                            a.jcc(CC_E, slow);
+                            a.mov_rm(RCX, R15, OFF_GLOBAL_STATIC);
+                            a.movzx32_m8(RCX, RCX, gid as i32);
+                            a.mov_m8_r8(R15, OFF_LAST_STATIC, RCX);
+                            emit_val_inc(&mut a, RAX);
+                            emit_val_set(&mut a, R13, (dst as i32) * 8, RAX);
+                        }
+                        FInst::StoreGlobal(gid, src) => {
+                            let slow = mk_slow!(ipc);
+                            a.cmp8_m_i8(R15, OFF_PASS_REC, 0);
+                            a.jcc(CC_NE, slow);
+                            a.mov_rm(RAX, R13, (src as i32) * 8);
+                            a.cmp_rm(RAX, R15, OFF_UNASSIGNED);
+                            a.jcc(CC_E, slow);
+                            emit_val_inc(&mut a, RAX);
+                            emit_val_set(&mut a, R14, (gid as i32) * 8, RAX);
+                            a.mov_rm(RCX, R15, OFF_GLOBAL_STATIC);
+                            a.mov_m8_i8(RCX, gid as i32, 0);
+                            emit_charge!(0, next_pc);
+                        }
+                        FInst::AugGlobal(gid, rhs, aug) if aug <= AUG_FDIV && (aug != AUG_FDIV || has_sse41) => {
+                            let slow = mk_slow!(ipc);
+                            a.cmp8_m_i8(R15, OFF_PASS_REC, 0);
+                            a.jcc(CC_NE, slow);
+                            a.mov_rm(RAX, R14, (gid as i32) * 8);
+                            a.mov_rm(RCX, R13, (rhs as i32) * 8);
+                            a.cmp_rm(RAX, R15, OFF_QNAN);
+                            a.jcc(CC_AE, slow);
+                            a.cmp_rm(RCX, R15, OFF_QNAN);
+                            a.jcc(CC_AE, slow);
+                            a.movq_xr(0, RAX);
+                            a.movq_xr(1, RCX);
+                            match aug {
+                                AUG_ADD => a.addsd(0, 1),
+                                AUG_SUB => a.subsd(0, 1),
+                                AUG_MUL => a.mulsd(0, 1),
+                                AUG_DIV => a.divsd(0, 1),
+                                AUG_FDIV => { a.divsd(0, 1); a.roundsd_floor(0, 0); }
+                                _ => {}
+                            }
+                            a.movq_rx(RAX, 0);
+                            emit_fix_nan_rax(&mut a);
+                            a.mov_mr(R14, (gid as i32) * 8, RAX);
+                            a.mov_rm(RCX, R15, OFF_GLOBAL_STATIC);
+                            a.mov_m8_i8(RCX, gid as i32, 0);
+                            emit_charge!(1, next_pc);
+                        }
+                        FInst::Add(dst, ra, rb) | FInst::Sub(dst, ra, rb) | FInst::Mul(dst, ra, rb) => {
+                            let slow = mk_slow!(ipc);
+                            a.mov_rm(RAX, R13, (ra as i32) * 8);
+                            a.mov_rm(RCX, R13, (rb as i32) * 8);
+                            a.cmp_rm(RAX, R15, OFF_QNAN);
+                            a.jcc(CC_AE, slow);
+                            a.cmp_rm(RCX, R15, OFF_QNAN);
+                            a.jcc(CC_AE, slow);
+                            a.movq_xr(0, RAX);
+                            a.movq_xr(1, RCX);
+                            match inst {
+                                FInst::Add(..) => a.addsd(0, 1),
+                                FInst::Sub(..) => a.subsd(0, 1),
+                                _ => a.mulsd(0, 1),
+                            }
+                            a.movq_rx(RAX, 0);
+                            emit_fix_nan_rax(&mut a);
+                            emit_val_set(&mut a, R13, (dst as i32) * 8, RAX);
+                            emit_charge!(1, next_pc);
+                        }
+                        FInst::Div(dst, ra, rb) | FInst::FloorDiv(dst, ra, rb) if matches!(inst, FInst::Div(..)) || has_sse41 => {
+                            let slow = mk_slow!(ipc);
+                            a.mov_rm(RAX, R13, (ra as i32) * 8);
+                            a.mov_rm(RCX, R13, (rb as i32) * 8);
+                            a.cmp_rm(RAX, R15, OFF_QNAN);
+                            a.jcc(CC_AE, slow);
+                            a.cmp_rm(RCX, R15, OFF_QNAN);
+                            a.jcc(CC_AE, slow);
+                            a.movq_xr(0, RAX);
+                            a.movq_xr(1, RCX);
+                            a.xorpd(2, 2);
+                            a.ucomisd(1, 2);
+                            a.jcc(CC_E, slow); // == 0.0 or NaN -> slow
+                            a.divsd(0, 1);
+                            if matches!(inst, FInst::FloorDiv(..)) {
+                                a.roundsd_floor(0, 0);
+                            }
+                            a.movq_rx(RAX, 0);
+                            emit_fix_nan_rax(&mut a);
+                            emit_val_set(&mut a, R13, (dst as i32) * 8, RAX);
+                            emit_charge!(1, next_pc);
+                        }
+                        FInst::AddImm(dst, ra, imm) | FInst::SubImm(dst, ra, imm) => {
+                            let slow = mk_slow!(ipc);
+                            a.mov_rm(RAX, R13, (ra as i32) * 8);
+                            a.cmp_rm(RAX, R15, OFF_QNAN);
+                            a.jcc(CC_AE, slow);
+                            a.movq_xr(0, RAX);
+                            a.mov64_ri(RCX, imm.to_bits());
+                            a.movq_xr(1, RCX);
+                            if matches!(inst, FInst::AddImm(..)) { a.addsd(0, 1); } else { a.subsd(0, 1); }
+                            a.movq_rx(RAX, 0);
+                            emit_fix_nan_rax(&mut a);
+                            emit_val_set(&mut a, R13, (dst as i32) * 8, RAX);
+                            emit_charge!(1, next_pc);
+                        }
+                        FInst::UnaryNeg(dst, src) => {
+                            let slow = mk_slow!(ipc);
+                            a.mov_rm(RAX, R13, (src as i32) * 8);
+                            a.cmp_rm(RAX, R15, OFF_QNAN);
+                            a.jcc(CC_AE, slow);
+                            a.xorpd(0, 0);
+                            a.movq_xr(1, RAX);
+                            a.subsd(0, 1); // exact 0.0 - x
+                            a.movq_rx(RAX, 0);
+                            emit_fix_nan_rax(&mut a);
+                            emit_val_set(&mut a, R13, (dst as i32) * 8, RAX);
+                        }
+                        FInst::UnaryNot(dst, src) => {
+                            let slow = mk_slow!(ipc);
+                            let lbl_t = a.new_label();
+                            let lbl_f = a.new_label();
+                            let lbl_done = a.new_label();
+                            a.mov_rm(RAX, R13, (src as i32) * 8);
+                            emit_truth_branch(&mut a, lbl_t, lbl_f, slow);
+                            a.bind(lbl_t);
+                            a.mov_rm(RAX, R15, OFF_FALSE); // !true = False
+                            a.jmp(lbl_done);
+                            a.bind(lbl_f);
+                            a.mov_rm(RAX, R15, OFF_FALSE);
+                            a.add_ri(RAX, 1); // !false = True
+                            a.bind(lbl_done);
+                            emit_val_set(&mut a, R13, (dst as i32) * 8, RAX);
+                        }
+                        FInst::Cmp2(dst, ra, rb, cop) if cop <= COP_GE => {
+                            let slow = mk_slow!(ipc);
+                            let lbl_store = a.new_label();
+                            a.mov_rm(RAX, R13, (ra as i32) * 8);
+                            a.mov_rm(RCX, R13, (rb as i32) * 8);
+                            let lbl_non_num = a.new_label();
+                            a.cmp_rm(RAX, R15, OFF_QNAN);
+                            a.jcc(CC_AE, lbl_non_num);
+                            a.cmp_rm(RCX, R15, OFF_QNAN);
+                            a.jcc(CC_AE, lbl_non_num);
+                            a.movq_xr(0, RAX);
+                            a.movq_xr(1, RCX);
+                            a.xor32_rr(RAX, RAX);
+                            a.xor32_rr(RDX, RDX);
+                            match cop {
+                                COP_EQ => {
+                                    a.ucomisd(0, 1);
+                                    a.setcc_r8(CC_E, RAX);
+                                    a.setcc_r8(CC_NP, RDX);
+                                    a.and_rr(RAX, RDX);
+                                }
+                                COP_NE => {
+                                    a.ucomisd(0, 1);
+                                    a.setcc_r8(CC_NE, RAX);
+                                    a.setcc_r8(CC_P, RDX);
+                                    a.or_rr(RAX, RDX);
+                                }
+                                COP_LT => { a.ucomisd(1, 0); a.setcc_r8(CC_A, RAX); }
+                                COP_LE => { a.ucomisd(1, 0); a.setcc_r8(CC_AE, RAX); }
+                                COP_GT => { a.ucomisd(0, 1); a.setcc_r8(CC_A, RAX); }
+                                _ => { a.ucomisd(0, 1); a.setcc_r8(CC_AE, RAX); }
+                            }
+                            a.jmp(lbl_store);
+                            a.bind(lbl_non_num);
+                            if cop == COP_EQ || cop == COP_NE {
+                                // Fast immediate == / != for None, Dir, Bag, Const!
+                                let chk_b = a.new_label();
+                                a.cmp_rm(RAX, R15, OFF_NONE);
+                                a.jcc(CC_E, chk_b);
+                                a.cmp_rm(RAX, R15, OFF_IMM_DIR);
+                                a.jcc(CC_B, slow);
+                                a.cmp_rm(RAX, R15, OFF_IMM_BUILTIN);
+                                a.jcc(CC_AE, slow);
+                                a.bind(chk_b);
+                                let do_cmp = a.new_label();
+                                a.cmp_rm(RCX, R15, OFF_NONE);
+                                a.jcc(CC_E, do_cmp);
+                                a.cmp_rm(RCX, R15, OFF_IMM_DIR);
+                                a.jcc(CC_B, slow);
+                                a.cmp_rm(RCX, R15, OFF_IMM_BUILTIN);
+                                a.jcc(CC_AE, slow);
+                                a.bind(do_cmp);
+                                a.cmp_rr(RAX, RCX);
+                                a.mov32_ri(RAX, 0);
+                                a.setcc_r8(if cop == COP_EQ { CC_E } else { CC_NE }, RAX);
+                            } else {
+                                a.jmp(slow);
+                            }
+                            a.bind(lbl_store);
+                            a.or_rm(RAX, R15, OFF_FALSE);
+                            emit_val_set(&mut a, R13, (dst as i32) * 8, RAX);
+                            emit_charge!(1, next_pc);
+                        }
+                        FInst::CmpJumpFirst(ra, rb, _dst_tmp, code, else_pc) if (code & 0x7f) <= COP_GE => {
+                            let cop = code & 0x7f;
+                            let items_spin = (code & 0x80) != 0;
+                            let slow = mk_slow!(ipc);
+                            // Boundary check: op + 1 < target, and has_wait == 0
+                            a.cmp8_m_i8(R15, OFF_HAS_WAIT, 0);
+                            a.jcc(CC_NE, slow);
+                            a.lea_r_disp(RAX, RBX, 1);
+                            a.cmp_rr(RAX, R12);
+                            a.jcc(CC_GE, slow);
+
+                            let lbl_true = a.new_label();
+                            let lbl_false = if items_spin { slow } else { a.new_label() };
+                            let lbl_non_num = a.new_label();
+                            a.mov_rm(RAX, R13, (ra as i32) * 8);
+                            a.mov_rm(RCX, R13, (rb as i32) * 8);
+                            a.cmp_rm(RAX, R15, OFF_QNAN);
+                            a.jcc(CC_AE, lbl_non_num);
+                            a.cmp_rm(RCX, R15, OFF_QNAN);
+                            a.jcc(CC_AE, lbl_non_num);
+                            a.movq_xr(0, RAX);
+                            a.movq_xr(1, RCX);
+                            match cop {
+                                COP_EQ => { a.ucomisd(0, 1); a.jcc(CC_P, lbl_false); a.jcc(CC_NE, lbl_false); a.jmp(lbl_true); }
+                                COP_NE => { a.ucomisd(0, 1); a.jcc(CC_P, lbl_true); a.jcc(CC_NE, lbl_true); a.jmp(lbl_false); }
+                                COP_LT => { a.ucomisd(1, 0); a.jcc(CC_A, lbl_true); a.jmp(lbl_false); }
+                                COP_LE => { a.ucomisd(1, 0); a.jcc(CC_AE, lbl_true); a.jmp(lbl_false); }
+                                COP_GT => { a.ucomisd(0, 1); a.jcc(CC_A, lbl_true); a.jmp(lbl_false); }
+                                _ => { a.ucomisd(0, 1); a.jcc(CC_AE, lbl_true); a.jmp(lbl_false); }
+                            }
+                            a.bind(lbl_non_num);
+                            if cop == COP_EQ || cop == COP_NE {
+                                let chk_b = a.new_label();
+                                a.cmp_rm(RAX, R15, OFF_NONE);
+                                a.jcc(CC_E, chk_b);
+                                a.cmp_rm(RAX, R15, OFF_IMM_DIR);
+                                a.jcc(CC_B, slow);
+                                a.cmp_rm(RAX, R15, OFF_IMM_BUILTIN);
+                                a.jcc(CC_AE, slow);
+                                a.bind(chk_b);
+                                let do_cmp = a.new_label();
+                                a.cmp_rm(RCX, R15, OFF_NONE);
+                                a.jcc(CC_E, do_cmp);
+                                a.cmp_rm(RCX, R15, OFF_IMM_DIR);
+                                a.jcc(CC_B, slow);
+                                a.cmp_rm(RCX, R15, OFF_IMM_BUILTIN);
+                                a.jcc(CC_AE, slow);
+                                a.bind(do_cmp);
+                                a.cmp_rr(RAX, RCX);
+                                if cop == COP_EQ { a.jcc(CC_E, lbl_true); a.jmp(lbl_false); }
+                                else { a.jcc(CC_NE, lbl_true); a.jmp(lbl_false); }
+                            } else {
+                                a.jmp(slow);
+                            }
+
+                            a.bind(lbl_true);
+                            // True: skip CondJumpFirst -> dest = ipc + 2, charge 2
+                            emit_charge!(2, ipc + 2);
+                            a.jmp(pc_labels[ipc + 2]);
+
+                            if !items_spin {
+                                a.bind(lbl_false);
+                                emit_charge!(2, else_pc);
+                                a.jmp(pc_labels[else_pc as usize]);
+                            }
+                        }
+                        FInst::CmpLoopCond(ra, rb, code, body_pc, else_pc) if (code & 0x7f) <= COP_GE => {
+                            let cop = code & 0x7f;
+                            let items_spin = (code & 0x80) != 0;
+                            let slow = mk_slow!(ipc);
+                            a.cmp8_m_i8(R15, OFF_HAS_WAIT, 0);
+                            a.jcc(CC_NE, slow);
+
+                            let lbl_true = a.new_label();
+                            let lbl_false = if items_spin { slow } else { a.new_label() };
+                            let lbl_non_num = a.new_label();
+                            a.mov_rm(RAX, R13, (ra as i32) * 8);
+                            a.mov_rm(RCX, R13, (rb as i32) * 8);
+                            a.cmp_rm(RAX, R15, OFF_QNAN);
+                            a.jcc(CC_AE, lbl_non_num);
+                            a.cmp_rm(RCX, R15, OFF_QNAN);
+                            a.jcc(CC_AE, lbl_non_num);
+                            a.movq_xr(0, RAX);
+                            a.movq_xr(1, RCX);
+                            match cop {
+                                COP_EQ => { a.ucomisd(0, 1); a.jcc(CC_P, lbl_false); a.jcc(CC_NE, lbl_false); a.jmp(lbl_true); }
+                                COP_NE => { a.ucomisd(0, 1); a.jcc(CC_P, lbl_true); a.jcc(CC_NE, lbl_true); a.jmp(lbl_false); }
+                                COP_LT => { a.ucomisd(1, 0); a.jcc(CC_A, lbl_true); a.jmp(lbl_false); }
+                                COP_LE => { a.ucomisd(1, 0); a.jcc(CC_AE, lbl_true); a.jmp(lbl_false); }
+                                COP_GT => { a.ucomisd(0, 1); a.jcc(CC_A, lbl_true); a.jmp(lbl_false); }
+                                _ => { a.ucomisd(0, 1); a.jcc(CC_AE, lbl_true); a.jmp(lbl_false); }
+                            }
+                            a.bind(lbl_non_num);
+                            if cop == COP_EQ || cop == COP_NE {
+                                let chk_b = a.new_label();
+                                a.cmp_rm(RAX, R15, OFF_NONE);
+                                a.jcc(CC_E, chk_b);
+                                a.cmp_rm(RAX, R15, OFF_IMM_DIR);
+                                a.jcc(CC_B, slow);
+                                a.cmp_rm(RAX, R15, OFF_IMM_BUILTIN);
+                                a.jcc(CC_AE, slow);
+                                a.bind(chk_b);
+                                let do_cmp = a.new_label();
+                                a.cmp_rm(RCX, R15, OFF_NONE);
+                                a.jcc(CC_E, do_cmp);
+                                a.cmp_rm(RCX, R15, OFF_IMM_DIR);
+                                a.jcc(CC_B, slow);
+                                a.cmp_rm(RCX, R15, OFF_IMM_BUILTIN);
+                                a.jcc(CC_AE, slow);
+                                a.bind(do_cmp);
+                                a.cmp_rr(RAX, RCX);
+                                if cop == COP_EQ { a.jcc(CC_E, lbl_true); a.jmp(lbl_false); }
+                                else { a.jcc(CC_NE, lbl_true); a.jmp(lbl_false); }
+                            } else {
+                                a.jmp(slow);
+                            }
+
+                            a.bind(lbl_true);
+                            emit_charge!(1, body_pc);
+                            a.jmp(pc_labels[body_pc as usize]);
+
+                            if !items_spin {
+                                a.bind(lbl_false);
+                                emit_charge!(1, else_pc);
+                                a.jmp(pc_labels[else_pc as usize]);
+                            }
+                        }
+                        FInst::GetIdx(dst, rt, ri) => {
+                            let slow = mk_slow!(ipc);
+                            let lbl_tuple = a.new_label();
+                            let lbl_list_direct = a.new_label();
+                            let lbl_got = a.new_label();
+                            a.mov_rm(RAX, R13, (rt as i32) * 8);
+                            a.mov_rm(RCX, R13, (ri as i32) * 8);
+                            a.cmp_rm(RCX, R15, OFF_QNAN);
+                            a.jcc(CC_AE, slow);
+                            a.mov_rr(RDX, RAX);
+                            a.shr_ri(RDX, 48);
+                            a.cmp32_ri(RDX, 0xfff9); // TAG_LIST
+                            a.jcc(CC_NE, lbl_tuple);
+
+                            // FList fast path: ptr in R8, len in R9, data.ptr in R11
+                            a.mov_rr(R8, RAX);
+                            a.and_rm(R8, R15, OFF_PTR_MASK);
+                            a.cmp64_m_i8(R8, 40, 0); // cow == null?
+                            a.jcc(CC_E, lbl_list_direct);
+                            a.mov32_rm(RDX, R8, 8); // owner
+                            a.cmp32_rm(RDX, R15, OFF_COW_UID);
+                            a.jcc(CC_NE, slow);
+                            a.bind(lbl_list_direct);
+                            a.mov_rm(R9, R8, 24); // data.len
+                            a.movq_xr(0, RCX);
+                            a.ucomisd(0, 0);
+                            a.jcc(CC_P, slow); // NaN
+                            a.xorpd(1, 1);
+                            a.ucomisd(0, 1);
+                            a.jcc(CC_B, slow); // negative idx -> slow
+                            a.cvtsi2sd_xr64(2, R9);
+                            a.ucomisd(0, 2);
+                            a.jcc(CC_AE, slow); // idx >= len
+                            a.cvttsd2si_r32x(R10, 0);
+                            a.mov_rm(R11, R8, 16); // data.ptr
+                            a.mov_rm_sib(RAX, R11, R10, 3, 0);
+                            a.jmp(lbl_got);
+
+                            a.bind(lbl_tuple);
+                            a.cmp32_ri(RDX, 0xfffa); // TAG_TUPLE
+                            a.jcc(CC_NE, slow);
+                            a.mov_rr(R8, RAX);
+                            a.and_rm(R8, R15, OFF_PTR_MASK);
+                            a.mov32_rm(R9, R8, 4); // tuple.len (zero-ext to 64)
+                            a.movq_xr(0, RCX);
+                            a.ucomisd(0, 0);
+                            a.jcc(CC_P, slow);
+                            a.xorpd(1, 1);
+                            a.ucomisd(0, 1);
+                            a.jcc(CC_B, slow);
+                            a.cvtsi2sd_xr64(2, R9);
+                            a.ucomisd(0, 2);
+                            a.jcc(CC_AE, slow);
+                            a.cvttsd2si_r32x(R10, 0);
+                            a.mov_rm_sib(RAX, R8, R10, 3, 8);
+
+                            a.bind(lbl_got);
+                            emit_val_inc(&mut a, RAX);
+                            emit_val_set(&mut a, R13, (dst as i32) * 8, RAX);
+                            emit_charge!(1, next_pc);
+                        }
+                        FInst::SetIdx(rt, ri, rr, aug) if aug == AUG_EQ => {
+                            let slow = mk_slow!(ipc);
+                            a.cmp8_m_i8(R15, OFF_PASS_REC, 0);
+                            a.jcc(CC_NE, slow);
+                            a.mov_rm(RAX, R13, (rt as i32) * 8);
+                            a.mov_rm(RCX, R13, (ri as i32) * 8);
+                            a.cmp_rm(RCX, R15, OFF_QNAN);
+                            a.jcc(CC_AE, slow);
+                            a.mov_rr(RDX, RAX);
+                            a.shr_ri(RDX, 48);
+                            a.cmp32_ri(RDX, 0xfff9); // TAG_LIST
+                            a.jcc(CC_NE, slow);
+                            a.mov_rr(R8, RAX);
+                            a.and_rm(R8, R15, OFF_PTR_MASK);
+                            a.cmp64_m_i8(R8, 40, 0); // cow == null?
+                            a.jcc(CC_NE, slow);
+                            // Check owner == cow_uid && gen == cow_gen (packed 8B at +8 vs OFF_COW_UID)
+                            a.mov_rm(RDX, R8, 8);
+                            a.cmp_rm(RDX, R15, OFF_COW_UID);
+                            a.jcc(CC_NE, slow);
+                            a.mov_rm(R9, R8, 24); // data.len
+                            a.movq_xr(0, RCX);
+                            a.ucomisd(0, 0);
+                            a.jcc(CC_P, slow);
+                            a.xorpd(1, 1);
+                            a.ucomisd(0, 1);
+                            a.jcc(CC_B, slow);
+                            a.cvtsi2sd_xr64(2, R9);
+                            a.ucomisd(0, 2);
+                            a.jcc(CC_AE, slow);
+                            a.cvttsd2si_r32x(R10, 0);
+                            a.mov_rm(RAX, R13, (rr as i32) * 8); // rhs
+                            a.cmp_rm(RAX, R15, OFF_UNASSIGNED);
+                            a.jcc(CC_E, slow);
+                            emit_val_inc(&mut a, RAX);
+                            a.mov_rm(R11, R8, 16); // data.ptr
+                            a.mov_rm_sib(RDX, R11, R10, 3, 0); // old
+                            a.mov_mr_sib(R11, R10, 3, 0, RAX); // write new
+                            let skip_dec = a.new_label();
+                            a.cmp_rm(RDX, R15, OFF_HEAP);
+                            a.jcc(CC_B, skip_dec);
+                            a.call_lbl(lbl_dec_rdx);
+                            a.bind(skip_dec);
+                            emit_charge!(1, next_pc);
+                        }
+                        FInst::Jump(t) => {
+                            a.jmp(pc_labels[t as usize]);
+                        }
+                        FInst::JumpIfFalseCharge(r, t) => {
+                            let slow = mk_slow!(ipc);
+                            let lbl_f = a.new_label();
+                            a.mov_rm(RAX, R13, (r as i32) * 8);
+                            emit_truth_branch(&mut a, pc_labels[next_pc], lbl_f, slow);
+                            a.bind(lbl_f);
+                            emit_charge!(1, t);
+                            a.jmp(pc_labels[t as usize]);
+                        }
+                        FInst::JumpIfTrueCharge(r, t) => {
+                            let slow = mk_slow!(ipc);
+                            let lbl_t = a.new_label();
+                            a.mov_rm(RAX, R13, (r as i32) * 8);
+                            emit_truth_branch(&mut a, lbl_t, pc_labels[next_pc], slow);
+                            a.bind(lbl_t);
+                            emit_charge!(1, t);
+                            a.jmp(pc_labels[t as usize]);
+                        }
+                        FInst::Charge(cost) => {
+                            emit_charge!(cost as i32, next_pc);
+                        }
+                        FInst::IfLit(b, else_pc) => {
+                            let dest = if b { next_pc } else { else_pc as usize };
+                            emit_charge!(1, dest);
+                            if !b {
+                                a.jmp(pc_labels[dest]);
+                            }
+                        }
+                        FInst::CondJumpFirst(r, else_pc, items_spin) => {
+                            let slow = mk_slow!(ipc);
+                            a.cmp8_m_i8(R15, OFF_HAS_WAIT, 0);
+                            a.jcc(CC_NE, slow);
+                            let lbl_t = a.new_label();
+                            let lbl_f = if items_spin { slow } else { a.new_label() };
+                            a.mov_rm(RAX, R13, (r as i32) * 8);
+                            emit_truth_branch(&mut a, lbl_t, lbl_f, slow);
+                            a.bind(lbl_t);
+                            emit_charge!(1, next_pc);
+                            a.jmp(pc_labels[next_pc]);
+                            if !items_spin {
+                                a.bind(lbl_f);
+                                emit_charge!(1, else_pc);
+                                a.jmp(pc_labels[else_pc as usize]);
+                            }
+                        }
+                        FInst::LoopCond(r, body_pc, else_pc, items_spin) => {
+                            let slow = mk_slow!(ipc);
+                            a.cmp8_m_i8(R15, OFF_HAS_WAIT, 0);
+                            a.jcc(CC_NE, slow);
+                            let lbl_f = if items_spin { slow } else { pc_labels[else_pc as usize] };
+                            a.mov_rm(RAX, R13, (r as i32) * 8);
+                            emit_truth_branch(&mut a, pc_labels[body_pc as usize], lbl_f, slow);
+                        }
+                        FInst::YieldPoint => {
+                            let lbl_yield = a.new_label();
+                            let lbl_cont = a.new_label();
+                            a.inc_m32(R15, OFF_RESUMES);
+                            a.cmp_rr(RBX, R12);
+                            a.jcc(CC_G, lbl_yield);
+                            a.cmp32_m_i32(R15, OFF_RESUMES, 1000);
+                            a.jcc(CC_AE, lbl_yield);
+                            a.jmp(lbl_cont);
+                            a.bind(lbl_yield);
+                            a.mov_m32_i32(R15, OFF_OUT_PC, next_pc as u32);
+                            a.mov_m32_i32(R15, OFF_STOP_REASON, STOP_YIELD);
+                            a.jmp(lbl_epilogue_save_op);
+                            a.bind(lbl_cont);
+                        }
+                        FInst::Pass => {
+                            emit_charge!(1, next_pc);
+                        }
+                        FInst::BrkCont(t) => {
+                            emit_charge!(0, t);
+                            a.jmp(pc_labels[t as usize]);
+                        }
+                        FInst::ForRangeInit => {
+                            let slow = mk_slow!(ipc);
+                            a.cmp8_m_i8(R15, OFF_PASS_REC, 0);
+                            a.jcc(CC_NE, slow);
+                            emit_charge!(1, next_pc);
+                        }
+                        FInst::ForRangeNext(lid, end_pc) => {
+                            let slow = mk_slow!(ipc);
+                            let lbl_neg = a.new_label();
+                            let lbl_keep = a.new_label();
+                            let lbl_exh = a.new_label();
+                            a.cmp8_m_i8(R15, OFF_PASS_REC, 0);
+                            a.jcc(CC_NE, slow);
+                            a.mov_rm(RAX, R15, OFF_TOP_ITER);
+                            a.movsd_xm(0, RAX, off_cur);
+                            a.movsd_xm(1, RAX, off_step);
+                            a.addsd(0, 1);
+                            a.movsd_mx(RAX, off_cur, 0);
+                            a.movsd_xm(2, RAX, off_stop);
+                            a.xorpd(3, 3);
+                            a.ucomisd(1, 3);
+                            a.jcc(CC_B, lbl_neg);
+                            // step >= 0: cur < stop  <=>  stop > cur
+                            a.ucomisd(2, 0);
+                            a.jcc(CC_A, lbl_keep);
+                            a.jmp(lbl_exh);
+                            a.bind(lbl_neg);
+                            // step < 0 (or NaN): stop < cur  <=>  cur > stop
+                            a.ucomisd(0, 2);
+                            a.jcc(CC_A, lbl_keep);
+                            a.bind(lbl_exh);
+                            a.mov_rr(RDI, R15);
+                            a.call_abs(jit_helper_pop_iter as usize);
+                            a.jmp(pc_labels[end_pc as usize]);
+                            a.bind(lbl_keep);
+                            a.movq_rx(RAX, 0);
+                            emit_fix_nan_rax(&mut a);
+                            emit_val_set(&mut a, R13, (lid as i32) * 8, RAX);
+                            if has_static_local && lid < 64 {
+                                a.btr_m64_i8(R15, OFF_LOCAL_STATIC, lid as u8);
+                            }
+                            emit_charge!(0, next_pc);
+                        }
+                        FInst::CallBuiltin(dst, B_LEN, arg_start, 1, _) => {
+                            let slow = mk_slow!(ipc);
+                            let lbl_tup = a.new_label();
+                            let lbl_ldir = a.new_label();
+                            let lbl_done = a.new_label();
+                            a.mov_rm(RAX, R13, (arg_start as i32) * 8);
+                            a.mov_rr(RDX, RAX);
+                            a.shr_ri(RDX, 48);
+                            a.cmp32_ri(RDX, 0xfff9);
+                            a.jcc(CC_NE, lbl_tup);
+                            a.mov_rr(R8, RAX);
+                            a.and_rm(R8, R15, OFF_PTR_MASK);
+                            a.cmp64_m_i8(R8, 40, 0);
+                            a.jcc(CC_E, lbl_ldir);
+                            a.mov32_rm(RDX, R8, 8);
+                            a.cmp32_rm(RDX, R15, OFF_COW_UID);
+                            a.jcc(CC_NE, slow);
+                            a.bind(lbl_ldir);
+                            a.mov_rm(RCX, R8, 24);
+                            a.jmp(lbl_done);
+                            a.bind(lbl_tup);
+                            a.cmp32_ri(RDX, 0xfffa);
+                            a.jcc(CC_NE, slow);
+                            a.mov_rr(R8, RAX);
+                            a.and_rm(R8, R15, OFF_PTR_MASK);
+                            a.mov32_rm(RCX, R8, 4);
+                            a.bind(lbl_done);
+                            a.cvtsi2sd_xr64(0, RCX);
+                            a.movq_rx(RAX, 0);
+                            emit_val_set(&mut a, R13, (dst as i32) * 8, RAX);
+                            emit_charge!(1, next_pc);
+                        }
+                        FInst::CallBuiltin(dst, B_ABS, arg_start, 1, _) => {
+                            let slow = mk_slow!(ipc);
+                            a.mov_rm(RAX, R13, (arg_start as i32) * 8);
+                            a.cmp_rm(RAX, R15, OFF_QNAN);
+                            a.jcc(CC_AE, slow);
+                            a.btr_ri(RAX, 63);
+                            emit_val_set(&mut a, R13, (dst as i32) * 8, RAX);
+                            emit_charge!(1, next_pc);
+                        }
+                        FInst::CallBuiltin(dst, B_GET_TICK_COUNT, _, 0, _) => {
+                            let slow = mk_slow!(ipc);
+                            a.cmp8_m_i8(R15, OFF_PASS_REC, 0);
+                            a.jcc(CC_NE, slow); // pass_rec marks cell_cur.bad
+                            a.mov_rr(RAX, RBX);
+                            a.sub_rm(RAX, R15, OFF_START_OP);
+                            a.cvtsi2sd_xr64(0, RAX);
+                            a.movq_rx(RAX, 0);
+                            emit_val_set(&mut a, R13, (dst as i32) * 8, RAX);
+                        }
+                        FInst::CallBuiltin(dst, bidx, arg_start, argc, gate_tag) => {
+                            let packed = (dst as u64) | ((bidx as u64) << 16) | ((arg_start as u64) << 24) | ((argc as u64) << 40);
+                            a.mov_mr(R15, OFF_OP, RBX);
+                            a.mov_rr(RDI, R15);
+                            a.mov64_ri(RSI, packed);
+                            a.mov32_ri(RDX, gate_tag);
+                            a.mov32_ri(RCX, next_pc as u32);
+                            a.call_abs(jit_helper_call_builtin as usize);
+                            a.test32_rr(RAX, RAX);
+                            a.jcc(CC_NE, lbl_epilogue_nosave);
+                            a.mov_rm(RBX, R15, OFF_OP);
+                        }
+                        FInst::CallGlobal(dst, gid, arg_start, argc) => {
+                            let packed = (dst as u64) | ((arg_start as u64) << 16) | ((argc as u64) << 32);
+                            a.mov_mr(R15, OFF_OP, RBX);
+                            a.mov_rr(RDI, R15);
+                            a.mov64_ri(RSI, packed);
+                            a.mov32_ri(RDX, gid);
+                            a.mov32_ri(RCX, next_pc as u32);
+                            a.call_abs(jit_helper_call_global as usize);
+                            a.test_rr(RAX, RAX);
+                            a.jcc(CC_E, lbl_epilogue_nosave);
+                            a.mov_rm(RBX, R15, OFF_OP);
+                            a.mov_rm(R13, R15, OFF_REGS_BASE);
+                            a.jmp_r(RAX);
+                        }
+                        FInst::Return(src) => {
+                            a.mov_mr(R15, OFF_OP, RBX);
+                            a.mov_rr(RDI, R15);
+                            a.mov32_ri(RSI, src as u32);
+                            a.mov32_ri(RDX, next_pc as u32);
+                            a.call_abs(jit_helper_return as usize);
+                            a.test_rr(RAX, RAX);
+                            a.jcc(CC_E, lbl_epilogue_nosave);
+                            a.mov_rm(RBX, R15, OFF_OP);
+                            a.mov_rm(R13, R15, OFF_REGS_BASE);
+                            a.jmp_r(RAX);
+                        }
+                        FInst::ReturnNone => {
+                            a.mov_mr(R15, OFF_OP, RBX);
+                            a.mov_rr(RDI, R15);
+                            a.mov32_ri(RSI, u32::MAX); // -1 as i32
+                            a.mov32_ri(RDX, next_pc as u32);
+                            a.call_abs(jit_helper_return as usize);
+                            a.test_rr(RAX, RAX);
+                            a.jcc(CC_E, lbl_epilogue_nosave);
+                            a.mov_rm(RBX, R15, OFF_OP);
+                            a.mov_rm(R13, R15, OFF_REGS_BASE);
+                            a.jmp_r(RAX);
+                        }
+                        _ => {
+                            // Cold / rare instruction: dispatch to universal slow handler
+                            a.mov32_ri(RSI, ipc as u32);
+                            a.jmp(lbl_slow_dispatch);
+                        }
+                    }
+                }
+                a.bind(pc_labels[n]);
+                pc_offs[n] = a.pos() as u32;
+
+                // Emit cold stubs at the tail of this function (keeps hot loop I-cache tight!)
+                for &(c_lbl, r_lbl, dest_pc) in &cold_charge {
+                    a.bind(c_lbl);
+                    let lbl_y = a.new_label();
+                    a.inc_m32(R15, OFF_RESUMES);
+                    a.cmp_rr(RBX, R12);
+                    a.jcc(CC_G, lbl_y);
+                    a.cmp32_m_i32(R15, OFF_RESUMES, 1000);
+                    a.jcc(CC_AE, lbl_y);
+                    a.jmp(r_lbl);
+                    a.bind(lbl_y);
+                    a.mov_m32_i32(R15, OFF_OUT_PC, dest_pc);
+                    a.mov_m32_i32(R15, OFF_STOP_REASON, STOP_YIELD);
+                    a.jmp(lbl_epilogue_save_op);
+                }
+                for &(s_lbl, ipc) in &cold_slow {
+                    a.bind(s_lbl);
+                    a.mov32_ri(RSI, ipc);
+                    a.jmp(lbl_slow_dispatch);
+                }
+
+                pc_tables.push(pc_offs);
+            }
+
+            a.resolve_fixups();
+
+            // Allocate RX memory via mmap + mprotect
+            let len = (a.code.len() + 4095) & !4095;
+            if len == 0 {
+                return None;
+            }
+            let mem = unsafe { mmap(ptr::null_mut(), len, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0) };
+            if mem == MAP_FAILED || mem.is_null() {
+                return None;
+            }
+            unsafe {
+                ptr::copy_nonoverlapping(a.code.as_ptr(), mem, a.code.len());
+                if mprotect(mem, len, PROT_READ | PROT_EXEC) != 0 {
+                    munmap(mem, len);
+                    return None;
+                }
+            }
+            Some(JitModule { mem, size: len, trampoline_off, pc_tables })
+        }
+
+        #[allow(clippy::too_many_arguments)]
+        pub fn run_drone_jit(
+            sim: &mut Sim,
+            prog: &FProgram,
+            jm: &JitModule,
+            const_strs: &[u64],
+            drone: &mut FastDrone,
+            op_out: &mut i64,
+            target: i64,
+            can_inline: bool,
+            num: i64,
+            peer_min: i64,
+            g_cur: &mut i64,
+            active_count: usize,
+        ) -> R<()> {
+            let fi = drone.frames.len() - 1;
+            let fid = drone.frames[fi].fid;
+            let fp = drone.frames[fi].fp;
+            let pc = drone.frames[fi].pc;
+            let entry = jm.pc_ptr(fid, pc);
+            let top_iter = match drone.iters.last_mut() {
+                Some(it) => it as *mut FIter as *mut u8,
+                None => ptr::null_mut(),
+            };
+            let mut ctx = JitCtx {
+                qnan_base: QNAN_BASE,
+                heap_base: HEAP_BASE,
+                ptr_mask: PTR_MASK,
+                val_unassigned: VAL_UNASSIGNED,
+                val_none: VAL_NONE,
+                val_false: VAL_FALSE,
+                imm_dir: IMM_DIR,
+                imm_builtin: IMM_BUILTIN,
+                regs_base: unsafe { drone.regs.as_mut_ptr().add(fp) },
+                op: *op_out,
+                resumes: drone.resumes,
+                stop_reason: STOP_OK,
+                out_pc: pc,
+                can_inline: can_inline as u8,
+                last_static: drone.last_static as u8,
+                pass_rec: drone.pass_rec as u8,
+                has_wait: (drone.wait_deadline.is_some() || drone.spin_loop) as u8,
+                cow_uid: drone.cow_ctx.uid,
+                cow_gen: drone.cow_ctx.fork_gen,
+                top_iter,
+                const_strs_ptr: const_strs.as_ptr(),
+                global_static_ptr: drone.global_static.as_mut_ptr(),
+                local_static: drone.frames[fi].local_static,
+                start_op: drone.start_op,
+                target,
+                globals_ptr: drone.globals.as_mut_ptr(),
+                sim: sim as *mut Sim,
+                prog: prog as *const FProgram,
+                jit: jm as *const JitModule,
+                drone: drone as *mut FastDrone,
+                const_strs_len: const_strs.len(),
+                fi,
+                fp,
+                fid,
+                _pad1: 0,
+                num,
+                peer_min,
+                g_cur: g_cur as *mut i64,
+                active_count,
+                err: None,
+            };
+            let tramp = jm.trampoline();
+            tramp(&mut ctx as *mut JitCtx, entry);
+            *op_out = ctx.op;
+            drone.resumes = ctx.resumes;
+            drone.last_static = ctx.last_static != 0;
+            if ctx.stop_reason == STOP_YIELD {
+                drone.frames[ctx.fi].pc = ctx.out_pc;
+                drone.frames[ctx.fi].local_static = ctx.local_static;
+            }
+            if ctx.stop_reason == STOP_ERR {
+                return Err(ctx.err.unwrap_or_else(|| "jit error".into()));
+            }
+            Ok(())
+        }
+    }
+
+    // ---- Tight Register VM Loop -------------------------------------------------------------
+    #[allow(clippy::too_many_arguments)]
+    fn run_drone_vm(
+        sim: &mut Sim,
+        prog: &FProgram,
+        const_strs: &[u64],
+        drone: &mut FastDrone,
+        target: i64,
+        can_inline: bool,
+        num: i64,
+        peer_min: i64,
+        g_cur: &mut i64,
+        active_count: usize,
+    ) {
+        drone.resumes = 0;
+        if let Some((fid, caps, args, _)) = drone.spawn_init.take() {
+            let r = push_user_frame(prog, drone, fid, &caps, &args, 0, true);
+            for &c in caps.iter() { val_dec(c); }
+            for &a in args.iter() { val_dec(a); }
+            if let Err(e) = r {
+                drone.set_se(FastSE::Error(Box::new(e)));
+                return;
+            }
+        }
+        let mut op = drone.op;
+        #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+        let r = if jit::jit_enabled() {
+            if let Some(jm) = prog.jit.get_or_init(|| jit::compile_program_jit(prog)).as_ref() {
+                jit::run_drone_jit(sim, prog, jm, const_strs, drone, &mut op, target, can_inline, num, peer_min, g_cur, active_count)
+            } else {
+                run_drone_vm_inner(sim, prog, const_strs, drone, &mut op, target, can_inline, num, peer_min, g_cur, active_count)
+            }
+        } else {
+            run_drone_vm_inner(sim, prog, const_strs, drone, &mut op, target, can_inline, num, peer_min, g_cur, active_count)
+        };
+        #[cfg(not(all(target_arch = "x86_64", target_os = "linux")))]
+        let r = run_drone_vm_inner(sim, prog, const_strs, drone, &mut op, target, can_inline, num, peer_min, g_cur, active_count);
+        drone.op = op;
+        if let Err(e) = r {
+            let mut stk = String::new();
+            for f in &drone.frames {
+                let dl = prog.funcs[f.fid as usize].def_line;
+                if dl > 0 {
+                    stk.push_str(&format!(" {}", dl));
+                }
+            }
+            let msg = if !stk.is_empty() { format!("{} [stack: def lines{}]", e, stk) } else { e };
+            drone.set_se(FastSE::Error(Box::new(msg)));
+        }
+    }
+
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    fn run_drone_vm_inner(
+        sim: &mut Sim,
+        prog: &FProgram,
+        const_strs: &[u64],
+        drone: &mut FastDrone,
+        op_out: &mut i64,
+        target: i64,
+        can_inline: bool,
+        num: i64,
+        peer_min: i64,
+        g_cur: &mut i64,
+        active_count: usize,
+    ) -> R<()> {
+        let mut op: i64 = *op_out;
+        let mut resumes: u32 = drone.resumes;
+        let mut can_inline = can_inline;
+        macro_rules! save_state {
+            ($fi:expr, $pc:expr) => {{
+                drone.frames[$fi].pc = $pc as u32;
+                *op_out = op;
+                drone.resumes = resumes;
+            }};
+        }
+        macro_rules! charge {
+            ($fi:expr, $pc:expr, $cost:expr) => {{
+                op += $cost;
+                if op >= target {
+                    resumes += 1;
+                    if op > target || resumes >= 1000 {
+                        save_state!($fi, $pc);
+                        return Ok(());
+                    }
+                }
+            }};
+        }
+
+        'frames: loop {
+            let fi = drone.frames.len() - 1;
+            let fid = drone.frames[fi].fid;
+            let fp = drone.frames[fi].fp;
+            let mut pc = drone.frames[fi].pc as usize;
+            let func = &prog.funcs[fid as usize];
+            let insts = func.insts.as_slice();
+            loop {
+                let inst = unsafe { *insts.get_unchecked(pc) };
+                pc += 1;
+                match inst {
+                    FInst::LoadConst(dst, val) => {
+                        drone.last_static = false;
+                        val_set(&mut drone.regs[fp + dst as usize], val);
+                    }
+                    FInst::LoadConstStr(dst, idx) => {
+                        drone.last_static = false;
+                        let s = const_strs[idx as usize];
+                        val_inc(s);
+                        val_set(&mut drone.regs[fp + dst as usize], s);
+                    }
+                    FInst::LoadConstStatic(dst, val) => {
+                        drone.last_static = true;
+                        val_set(&mut drone.regs[fp + dst as usize], val);
+                        charge!(fi, pc, 0);
+                    }
+                    FInst::Mov(dst, src) => {
+                        let v = drone.regs[fp + src as usize];
+                        val_inc(v);
+                        val_set(&mut drone.regs[fp + dst as usize], v);
+                    }
+                    FInst::LoadLocal(dst, lid) => {
+                        let v = drone.regs[fp + lid as usize];
+                        if v == VAL_UNASSIGNED {
+                            save_state!(fi, pc);
+                            return Err(err("error_var_not_assigned", &[func.local_names[lid as usize].to_string()]));
+                        }
+                        drone.last_static = ((drone.frames[fi].local_static >> (lid & 63)) & 1) != 0 && (lid < 64);
+                        val_inc(v);
+                        val_set(&mut drone.regs[fp + dst as usize], v);
+                    }
+                    FInst::StoreLocal(lid, src) => {
+                        let v = drone.regs[fp + src as usize];
+                        if v == VAL_UNASSIGNED {
+                            save_state!(fi, pc);
+                            return Err(err("error_var_not_assigned", &["?".into()]));
+                        }
+                        val_inc(v);
+                        val_set(&mut drone.regs[fp + lid as usize], v);
+                        if lid < 64 {
+                            drone.frames[fi].local_static &= !(1u64 << lid);
+                        }
+                        charge!(fi, pc, 0);
+                    }
+                    FInst::AugLocal(lid, rhs, aug) => {
+                        let before = drone.regs[fp + lid as usize];
+                        let rv = drone.regs[fp + rhs as usize];
+                        if before < QNAN_BASE && rv < QNAN_BASE {
+                            let (a, b) = (f64::from_bits(before), f64::from_bits(rv));
+                            let res = match aug {
+                                AUG_ADD => a + b,
+                                AUG_SUB => a - b,
+                                AUG_MUL => a * b,
+                                AUG_DIV => a / b,
+                                AUG_FDIV => (a / b).floor(),
+                                AUG_MOD => py_modulo(a, b),
+                                _ => b,
+                            };
+                            drone.regs[fp + lid as usize] = val_num(res);
+                            if lid < 64 {
+                                drone.frames[fi].local_static &= !(1u64 << lid);
+                            }
+                            charge!(fi, pc, 1);
+                        } else {
+                            if before == VAL_UNASSIGNED {
+                                save_state!(fi, pc);
+                                return Err(err("error_var_not_assigned", &[func.local_names[lid as usize].to_string()]));
+                            }
+                            let (nv, cost) = match val_aug_assign(prog, before, rv, aug, &drone.cow_ctx) {
+                                Ok(x) => x,
+                                Err(e) => { save_state!(fi, pc); return Err(e); }
+                            };
+                            val_set(&mut drone.regs[fp + lid as usize], nv);
+                            if lid < 64 {
+                                drone.frames[fi].local_static &= !(1u64 << lid);
+                            }
+                            charge!(fi, pc, cost);
+                        }
+                    }
+                    FInst::LoadGlobal(dst, gid) => {
+                        let v = drone.globals[gid as usize];
+                        if v == VAL_UNASSIGNED {
+                            save_state!(fi, pc);
+                            return Err(err("error_name_not_defined", &[prog.global_names[gid as usize].to_string()]));
+                        }
+                        drone.last_static = drone.global_static[gid as usize] != 0;
+                        val_inc(v);
+                        val_set(&mut drone.regs[fp + dst as usize], v);
+                    }
+                    FInst::StoreGlobal(gid, src) => {
+                        if drone.pass_rec {
+                            drone.cell_cur.bad = true;
+                        }
+                        let v = drone.regs[fp + src as usize];
+                        if v == VAL_UNASSIGNED {
+                            save_state!(fi, pc);
+                            return Err(err("error_var_not_assigned", &["?".into()]));
+                        }
+                        val_inc(v);
+                        val_set(&mut drone.globals[gid as usize], v);
+                        drone.global_static[gid as usize] = 0;
+                        charge!(fi, pc, 0);
+                    }
+                    FInst::AugGlobal(gid, rhs, aug) => {
+                        if drone.pass_rec {
+                            drone.cell_cur.bad = true;
+                        }
+                        let before = drone.globals[gid as usize];
+                        let rv = drone.regs[fp + rhs as usize];
+                        if before < QNAN_BASE && rv < QNAN_BASE {
+                            let (a, b) = (f64::from_bits(before), f64::from_bits(rv));
+                            let res = match aug {
+                                AUG_ADD => a + b,
+                                AUG_SUB => a - b,
+                                AUG_MUL => a * b,
+                                AUG_DIV => a / b,
+                                AUG_FDIV => (a / b).floor(),
+                                AUG_MOD => py_modulo(a, b),
+                                _ => b,
+                            };
+                            drone.globals[gid as usize] = val_num(res);
+                            drone.global_static[gid as usize] = 0;
+                            charge!(fi, pc, 1);
+                        } else {
+                            if before == VAL_UNASSIGNED {
+                                save_state!(fi, pc);
+                                return Err(err("error_name_not_defined", &[prog.global_names[gid as usize].to_string()]));
+                            }
+                            let (nv, cost) = match val_aug_assign(prog, before, rv, aug, &drone.cow_ctx) {
+                                Ok(x) => x,
+                                Err(e) => { save_state!(fi, pc); return Err(e); }
+                            };
+                            val_set(&mut drone.globals[gid as usize], nv);
+                            drone.global_static[gid as usize] = 0;
+                            charge!(fi, pc, cost);
+                        }
+                    }
+                    FInst::Add(dst, ra, rb) => {
+                        let a = drone.regs[fp + ra as usize];
+                        let b = drone.regs[fp + rb as usize];
+                        if a < QNAN_BASE && b < QNAN_BASE {
+                            val_set(&mut drone.regs[fp + dst as usize], val_num(f64::from_bits(a) + f64::from_bits(b)));
+                            charge!(fi, pc, 1);
+                        } else {
+                            let (v, steps) = match val_add_slow(prog, a, b, &drone.cow_ctx) {
+                                Ok(x) => x,
+                                Err(e) => { save_state!(fi, pc); return Err(e); }
+                            };
+                            val_set(&mut drone.regs[fp + dst as usize], v);
+                            charge!(fi, pc, steps);
+                        }
+                    }
+                    FInst::Sub(dst, ra, rb) => {
+                        let a = drone.regs[fp + ra as usize];
+                        let b = drone.regs[fp + rb as usize];
+                        if a < QNAN_BASE && b < QNAN_BASE {
+                            val_set(&mut drone.regs[fp + dst as usize], val_num(f64::from_bits(a) - f64::from_bits(b)));
+                        } else {
+                            let v = match val_arith_slow(prog, BOp::Sub, a, b, &drone.cow_ctx) {
+                                Ok(x) => x,
+                                Err(e) => { save_state!(fi, pc); return Err(e); }
+                            };
+                            val_set(&mut drone.regs[fp + dst as usize], v);
+                        }
+                        charge!(fi, pc, 1);
+                    }
+                    FInst::Mul(dst, ra, rb) => {
+                        let a = drone.regs[fp + ra as usize];
+                        let b = drone.regs[fp + rb as usize];
+                        if a < QNAN_BASE && b < QNAN_BASE {
+                            val_set(&mut drone.regs[fp + dst as usize], val_num(f64::from_bits(a) * f64::from_bits(b)));
+                        } else {
+                            let v = match val_arith_slow(prog, BOp::Mul, a, b, &drone.cow_ctx) {
+                                Ok(x) => x,
+                                Err(e) => { save_state!(fi, pc); return Err(e); }
+                            };
+                            val_set(&mut drone.regs[fp + dst as usize], v);
+                        }
+                        charge!(fi, pc, 1);
+                    }
+                    FInst::Div(dst, ra, rb) => {
+                        let a = drone.regs[fp + ra as usize];
+                        let b = drone.regs[fp + rb as usize];
+                        if a < QNAN_BASE && b < QNAN_BASE && f64::from_bits(b) != 0.0 {
+                            val_set(&mut drone.regs[fp + dst as usize], val_num(f64::from_bits(a) / f64::from_bits(b)));
+                        } else {
+                            let v = match val_arith_slow(prog, BOp::Div, a, b, &drone.cow_ctx) {
+                                Ok(x) => x,
+                                Err(e) => { save_state!(fi, pc); return Err(e); }
+                            };
+                            val_set(&mut drone.regs[fp + dst as usize], v);
+                        }
+                        charge!(fi, pc, 1);
+                    }
+                    FInst::FloorDiv(dst, ra, rb) => {
+                        let a = drone.regs[fp + ra as usize];
+                        let b = drone.regs[fp + rb as usize];
+                        if a < QNAN_BASE && b < QNAN_BASE && f64::from_bits(b) != 0.0 {
+                            val_set(&mut drone.regs[fp + dst as usize], val_num((f64::from_bits(a) / f64::from_bits(b)).floor()));
+                        } else {
+                            let v = match val_arith_slow(prog, BOp::FloorDiv, a, b, &drone.cow_ctx) {
+                                Ok(x) => x,
+                                Err(e) => { save_state!(fi, pc); return Err(e); }
+                            };
+                            val_set(&mut drone.regs[fp + dst as usize], v);
+                        }
+                        charge!(fi, pc, 1);
+                    }
+                    FInst::Mod(dst, ra, rb) => {
+                        let a = drone.regs[fp + ra as usize];
+                        let b = drone.regs[fp + rb as usize];
+                        if a < QNAN_BASE && b < QNAN_BASE && f64::from_bits(b) != 0.0 {
+                            val_set(&mut drone.regs[fp + dst as usize], val_num(py_modulo(f64::from_bits(a), f64::from_bits(b))));
+                        } else {
+                            let v = match val_arith_slow(prog, BOp::Mod, a, b, &drone.cow_ctx) {
+                                Ok(x) => x,
+                                Err(e) => { save_state!(fi, pc); return Err(e); }
+                            };
+                            val_set(&mut drone.regs[fp + dst as usize], v);
+                        }
+                        charge!(fi, pc, 1);
+                    }
+                    FInst::Pow(dst, ra, rb) => {
+                        let a = drone.regs[fp + ra as usize];
+                        let b = drone.regs[fp + rb as usize];
+                        if a < QNAN_BASE && b < QNAN_BASE {
+                            val_set(&mut drone.regs[fp + dst as usize], val_num(f64::from_bits(a).powf(f64::from_bits(b))));
+                        } else {
+                            let v = match val_arith_slow(prog, BOp::Pow, a, b, &drone.cow_ctx) {
+                                Ok(x) => x,
+                                Err(e) => { save_state!(fi, pc); return Err(e); }
+                            };
+                            val_set(&mut drone.regs[fp + dst as usize], v);
+                        }
+                        charge!(fi, pc, 1);
+                    }
+                    FInst::AddImm(dst, ra, imm) => {
+                        let a = drone.regs[fp + ra as usize];
+                        if a < QNAN_BASE {
+                            val_set(&mut drone.regs[fp + dst as usize], val_num(f64::from_bits(a) + imm));
+                            charge!(fi, pc, 1);
+                        } else {
+                            let (v, steps) = match val_add_slow(prog, a, val_num(imm), &drone.cow_ctx) {
+                                Ok(x) => x,
+                                Err(e) => { save_state!(fi, pc); return Err(e); }
+                            };
+                            val_set(&mut drone.regs[fp + dst as usize], v);
+                            charge!(fi, pc, steps);
+                        }
+                    }
+                    FInst::SubImm(dst, ra, imm) => {
+                        let a = drone.regs[fp + ra as usize];
+                        if a < QNAN_BASE {
+                            val_set(&mut drone.regs[fp + dst as usize], val_num(f64::from_bits(a) - imm));
+                        } else {
+                            let v = match val_arith_slow(prog, BOp::Sub, a, val_num(imm), &drone.cow_ctx) {
+                                Ok(x) => x,
+                                Err(e) => { save_state!(fi, pc); return Err(e); }
+                            };
+                            val_set(&mut drone.regs[fp + dst as usize], v);
+                        }
+                        charge!(fi, pc, 1);
+                    }
+                    FInst::UnaryPos(dst, src) => {
+                        let v = drone.regs[fp + src as usize];
+                        if is_func_val(v) {
+                            save_state!(fi, pc);
+                            return Err(err("error_function_in_operator", &[func_val_name(prog, v), "+".into()]));
+                        }
+                        if as_num(v).is_none() {
+                            save_state!(fi, pc);
+                            return Err(err("error_bad_unary_operator", &["+".into(), val_nice_el(prog, v, &drone.cow_ctx)]));
+                        }
+                        val_inc(v);
+                        val_set(&mut drone.regs[fp + dst as usize], v);
+                    }
+                    FInst::UnaryNeg(dst, src) => {
+                        let v = drone.regs[fp + src as usize];
+                        if v < QNAN_BASE {
+                            val_set(&mut drone.regs[fp + dst as usize], val_num(0.0 - f64::from_bits(v)));
+                        } else if is_func_val(v) {
+                            save_state!(fi, pc);
+                            return Err(err("error_function_in_operator", &[func_val_name(prog, v), "-".into()]));
+                        } else if let Some(x) = as_num(v) {
+                            val_set(&mut drone.regs[fp + dst as usize], val_num(0.0 - x));
+                        } else {
+                            save_state!(fi, pc);
+                            return Err(err("error_bad_unary_operator", &["-".into(), val_nice_el(prog, v, &drone.cow_ctx)]));
+                        }
+                    }
+                    FInst::UnaryNot(dst, src) => {
+                        let v = drone.regs[fp + src as usize];
+                        let t = match val_truth(prog, v, &drone.cow_ctx) {
+                            Ok(b) => b,
+                            Err(e) => { save_state!(fi, pc); return Err(e); }
+                        };
+                        val_set(&mut drone.regs[fp + dst as usize], val_bool(!t));
+                    }
+                    FInst::Cmp2(dst, ra, rb, cop) => {
+                        let a = drone.regs[fp + ra as usize];
+                        let b = drone.regs[fp + rb as usize];
+                        if a < QNAN_BASE && b < QNAN_BASE && cop <= COP_GE {
+                            let (x, y) = (f64::from_bits(a), f64::from_bits(b));
+                            let f = match cop {
+                                COP_EQ => x == y,
+                                COP_NE => x != y,
+                                COP_LT => x < y,
+                                COP_LE => x <= y,
+                                COP_GT => x > y,
+                                _ => x >= y,
+                            };
+                            val_set(&mut drone.regs[fp + dst as usize], val_bool(f));
+                            charge!(fi, pc, 1);
+                        } else {
+                            let mut steps = 0i32;
+                            let f = match val_compare_one(prog, u8_to_cop(cop), a, b, &drone.cow_ctx, &mut steps) {
+                                Ok(b) => b,
+                                Err(e) => { save_state!(fi, pc); return Err(e); }
+                            };
+                            val_set(&mut drone.regs[fp + dst as usize], val_bool(f));
+                            charge!(fi, pc, steps as i64);
+                        }
+                    }
+                    FInst::CmpJumpFirst(ra, rb, dst_tmp, code, else_pc) => {
+                        let cop = code & 0x7f;
+                        let items_spin = (code & 0x80) != 0;
+                        let a = drone.regs[fp + ra as usize];
+                        let b = drone.regs[fp + rb as usize];
+                        let (flag, steps) = if a < QNAN_BASE && b < QNAN_BASE && cop <= COP_GE {
+                            let (x, y) = (f64::from_bits(a), f64::from_bits(b));
+                            let f = match cop {
+                                COP_EQ => x == y,
+                                COP_NE => x != y,
+                                COP_LT => x < y,
+                                COP_LE => x <= y,
+                                COP_GT => x > y,
+                                _ => x >= y,
+                            };
+                            (f, 1i64)
+                        } else {
+                            let mut st = 0i32;
+                            let f = match val_compare_one(prog, u8_to_cop(cop), a, b, &drone.cow_ctx, &mut st) {
+                                Ok(v) => v,
+                                Err(e) => { save_state!(fi, pc); return Err(e); }
+                            };
+                            (f, st as i64)
+                        };
+                        if op + steps < target {
+                            // Fast path: Cmp didn't hit target, execute following CondJumpFirst inline!
+                            drone.wait_deadline = None;
+                            drone.spin_loop = false;
+                            if flag {
+                                pc += 1; // skip CondJumpFirst
+                            } else {
+                                if items_spin {
+                                    drone.spin_read = None;
+                                    drone.spin_period = None;
+                                }
+                                pc = else_pc as usize;
+                            }
+                            charge!(fi, pc, steps + 1);
+                        } else {
+                            // Boundary path: store result in dst_tmp, charge Cmp, resume/fallthrough to CondJumpFirst
+                            val_set(&mut drone.regs[fp + dst_tmp as usize], val_bool(flag));
+                            charge!(fi, pc, steps);
+                        }
+                    }
+                    FInst::CmpLoopCond(ra, rb, code, body_pc, else_pc) => {
+                        let cop = code & 0x7f;
+                        let items_spin = (code & 0x80) != 0;
+                        let a = drone.regs[fp + ra as usize];
+                        let b = drone.regs[fp + rb as usize];
+                        let (flag, steps) = if a < QNAN_BASE && b < QNAN_BASE && cop <= COP_GE {
+                            let (x, y) = (f64::from_bits(a), f64::from_bits(b));
+                            let f = match cop {
+                                COP_EQ => x == y,
+                                COP_NE => x != y,
+                                COP_LT => x < y,
+                                COP_LE => x <= y,
+                                COP_GT => x > y,
+                                _ => x >= y,
+                            };
+                            (f, 1i64)
+                        } else {
+                            let mut st = 0i32;
+                            let f = match val_compare_one(prog, u8_to_cop(cop), a, b, &drone.cow_ctx, &mut st) {
+                                Ok(v) => v,
+                                Err(e) => { save_state!(fi, pc); return Err(e); }
+                            };
+                            (f, st as i64)
+                        };
+                        drone.wait_deadline = None;
+                        drone.spin_loop = false;
+                        if flag {
+                            pc = body_pc as usize;
+                        } else {
+                            if items_spin {
+                                drone.spin_read = None;
+                                drone.spin_period = None;
+                            }
+                            pc = else_pc as usize;
+                        }
+                        charge!(fi, pc, steps);
+                    }
+                    FInst::GetIdx(dst, rt, ri) => {
+                        let t = drone.regs[fp + rt as usize];
+                        let idx = drone.regs[fp + ri as usize];
+                        let mut steps = 0i32;
+                        let v = match val_index_get(prog, t, idx, &drone.cow_ctx, &mut steps) {
+                            Ok(v) => v,
+                            Err(e) => { save_state!(fi, pc); return Err(e); }
+                        };
+                        val_set(&mut drone.regs[fp + dst as usize], v);
+                        charge!(fi, pc, steps as i64);
+                    }
+                    FInst::CheckIndexable(rt) => {
+                        let t = drone.regs[fp + rt as usize];
+                        if !(is_seq64(t) || (t & TAG_MASK) == TAG_DICT) {
+                            save_state!(fi, pc);
+                            return Err(err("error_index_on_non_indexable", &[val_nice_el(prog, t, &drone.cow_ctx)]));
+                        }
+                    }
+                    FInst::SetIdx(rt, ri, rr, aug) => {
+                        if drone.pass_rec {
+                            drone.cell_cur.bad = true;
+                        }
+                        let t = drone.regs[fp + rt as usize];
+                        let idx = drone.regs[fp + ri as usize];
+                        let rhs = drone.regs[fp + rr as usize];
+                        let ops = match val_index_set(prog, t, idx, rhs, aug, &drone.cow_ctx) {
+                            Ok(o) => o,
+                            Err(e) => { save_state!(fi, pc); return Err(e); }
+                        };
+                        charge!(fi, pc, ops);
+                    }
+                    FInst::Jump(t) => {
+                        pc = t as usize;
+                    }
+                    FInst::JumpIfFalseCharge(r, t) => {
+                        let v = drone.regs[fp + r as usize];
+                        let truth = match val_truth(prog, v, &drone.cow_ctx) {
+                            Ok(b) => b,
+                            Err(e) => { save_state!(fi, pc); return Err(e); }
+                        };
+                        if !truth {
+                            pc = t as usize;
+                            charge!(fi, pc, 1);
+                        }
+                    }
+                    FInst::JumpIfTrueCharge(r, t) => {
+                        let v = drone.regs[fp + r as usize];
+                        let truth = match val_truth(prog, v, &drone.cow_ctx) {
+                            Ok(b) => b,
+                            Err(e) => { save_state!(fi, pc); return Err(e); }
+                        };
+                        if truth {
+                            pc = t as usize;
+                            charge!(fi, pc, 1);
+                        }
+                    }
+                    FInst::Charge(n) => {
+                        charge!(fi, pc, n as i64);
+                    }
+                    FInst::IfLit(b, else_pc) => {
+                        if !b {
+                            pc = else_pc as usize;
+                        }
+                        charge!(fi, pc, 1);
+                    }
+                    FInst::CondJumpFirst(r, else_pc, items_spin) => {
+                        drone.wait_deadline = None;
+                        drone.spin_loop = false;
+                        let v = drone.regs[fp + r as usize];
+                        let truth = match val_truth(prog, v, &drone.cow_ctx) {
+                            Ok(b) => b,
+                            Err(e) => { save_state!(fi, pc); return Err(e); }
+                        };
+                        if !truth {
+                            if items_spin {
+                                drone.spin_read = None;
+                                drone.spin_period = None;
+                            }
+                            pc = else_pc as usize;
+                        }
+                        charge!(fi, pc, 1);
+                    }
+                    FInst::LoopCond(r, body_pc, else_pc, items_spin) => {
+                        drone.wait_deadline = None;
+                        drone.spin_loop = false;
+                        let v = drone.regs[fp + r as usize];
+                        let truth = match val_truth(prog, v, &drone.cow_ctx) {
+                            Ok(b) => b,
+                            Err(e) => { save_state!(fi, pc); return Err(e); }
+                        };
+                        if truth {
+                            pc = body_pc as usize;
+                        } else {
+                            if items_spin {
+                                drone.spin_read = None;
+                                drone.spin_period = None;
+                            }
+                            pc = else_pc as usize;
+                        }
+                    }
+                    FInst::YieldPoint => {
+                        resumes += 1;
+                        if op > target || resumes >= 1000 {
+                            save_state!(fi, pc);
+                            return Ok(());
+                        }
+                    }
+                    FInst::Pass => {
+                        charge!(fi, pc, 1);
+                    }
+                    FInst::BrkCont(t) => {
+                        pc = t as usize;
+                        charge!(fi, pc, 0);
+                    }
+                    FInst::RangeForPrep(arg_start, nargs) => {
+                        let a0 = drone.regs[fp + arg_start as usize];
+                        let (start, stop, step) = if nargs == 1 {
+                            let Some(e) = as_num(a0) else {
+                                save_state!(fi, pc);
+                                return Err(wrong_args64(prog, 0, "range", a0, &drone.cow_ctx));
+                            };
+                            (0.0, e, 1.0)
+                        } else if nargs == 2 {
+                            let a1 = drone.regs[fp + arg_start as usize + 1];
+                            let Some(s) = as_num(a0) else {
+                                save_state!(fi, pc);
+                                return Err(wrong_args64(prog, 0, "range", a0, &drone.cow_ctx));
+                            };
+                            let Some(e) = as_num(a1) else {
+                                save_state!(fi, pc);
+                                return Err(wrong_args64(prog, 1, "range", a1, &drone.cow_ctx));
+                            };
+                            (s, e, 1.0)
+                        } else {
+                            let a1 = drone.regs[fp + arg_start as usize + 1];
+                            let a2 = drone.regs[fp + arg_start as usize + 2];
+                            let Some(s) = as_num(a0) else {
+                                save_state!(fi, pc);
+                                return Err(wrong_args64(prog, 0, "range", a0, &drone.cow_ctx));
+                            };
+                            let Some(e) = as_num(a1) else {
+                                save_state!(fi, pc);
+                                return Err(wrong_args64(prog, 1, "range", a1, &drone.cow_ctx));
+                            };
+                            let Some(st) = as_num(a2) else {
+                                save_state!(fi, pc);
+                                return Err(wrong_args64(prog, 2, "range", a2, &drone.cow_ctx));
+                            };
+                            (s, e, st)
+                        };
+                        if step.abs() < 0.01 {
+                            save_state!(fi, pc);
+                            return Err("error_zero_step_size".into());
+                        }
+                        drone.iters.push(FIter::Range { cur: start - step, stop, step });
+                        charge!(fi, pc, 1);
+                    }
+                    FInst::ForRangeInit => {
+                        if drone.pass_rec {
+                            drone.cell_cur.bad = true;
+                        }
+                        charge!(fi, pc, 1);
+                    }
+                    FInst::ForRangeNext(lid, end_pc) => {
+                        if drone.pass_rec {
+                            drone.cell_cur.bad = true;
+                        }
+                        let ok = match drone.iters.last_mut().unwrap() {
+                            FIter::Range { cur, stop, step } => {
+                                *cur += *step;
+                                let c = *cur;
+                                if !(*step >= 0.0) { *stop < c } else { c < *stop }
+                            }
+                            _ => unreachable!(),
+                        };
+                        if ok {
+                            let cur_val = match drone.iters.last().unwrap() {
+                                FIter::Range { cur, .. } => *cur,
+                                _ => unreachable!(),
+                            };
+                            val_set(&mut drone.regs[fp + lid as usize], val_num(cur_val));
+                            if lid < 64 {
+                                drone.frames[fi].local_static &= !(1u64 << lid);
+                            }
+                            charge!(fi, pc, 0);
+                        } else {
+                            drone.iters.pop();
+                            pc = end_pc as usize;
+                        }
+                    }
+                    FInst::ForInit(r_it) => {
+                        if drone.pass_rec {
+                            drone.cell_cur.bad = true;
+                        }
+                        let it = drone.regs[fp + r_it as usize];
+                        if !is_enumerable64(it) {
+                            save_state!(fi, pc);
+                            return Err(err("error_for_requires_iterable", &[val_nice_el(prog, it, &drone.cow_ctx)]));
+                        }
+                        drone.iters.push(FIter::new(it, &drone.cow_ctx));
+                        charge!(fi, pc, 1);
+                    }
+                    FInst::ForNext(dst, end_pc) => {
+                        if drone.pass_rec {
+                            drone.cell_cur.bad = true;
+                        }
+                        match drone.iters.last_mut().unwrap().next(&drone.cow_ctx) {
+                            Ok(Some(v)) => {
+                                val_set(&mut drone.regs[fp + dst as usize], v);
+                            }
+                            Ok(None) => {
+                                drone.iters.pop();
+                                pc = end_pc as usize;
+                            }
+                            Err(e) => {
+                                save_state!(fi, pc);
+                                return Err(e);
+                            }
+                        }
+                    }
+                    FInst::IterPop => {
+                        if drone.pass_rec {
+                            drone.cell_cur.bad = true;
+                        }
+                        drone.iters.pop();
+                    }
+                    FInst::CallBuiltin(dst, bidx, arg_start, argc, gate_tag) => {
+                        if bidx == B_QUICK_PRINT {
+                            if drone.pass_rec {
+                                drone.cell_cur.bad = true;
+                            }
+                            let a0 = fp + arg_start as usize;
+                            let args = &drone.regs[a0..a0 + argc as usize];
+                            let s = args.iter().map(|&a| val_nice(prog, a, &drone.cow_ctx)).collect::<Vec<_>>().join(" ");
+                            sim.sh.log(&s);
+                            val_set(&mut drone.regs[fp + dst as usize], VAL_NONE);
+                            charge!(fi, pc, 0);
+                            continue;
+                        }
+                        let a0 = fp + arg_start as usize;
+                        let mut small_args = [0u64; 8];
+                        let out = if (argc as usize) <= 8 {
+                            small_args[..argc as usize].copy_from_slice(&drone.regs[a0..a0 + argc as usize]);
+                            call_builtin64(prog, bidx, &small_args[..argc as usize], drone, op, fid, fp, gate_tag)
+                        } else {
+                            let big_args = drone.regs[a0..a0 + argc as usize].to_vec();
+                            call_builtin64(prog, bidx, &big_args, drone, op, fid, fp, gate_tag)
+                        };
+                        match out {
+                            Ok(BuiltinOut::Val(v, cost)) => {
+                                val_set(&mut drone.regs[fp + dst as usize], v);
+                                charge!(fi, pc, cost);
+                            }
+                            Ok(BuiltinOut::SE(se)) => {
+                                if can_inline {
+                                    let pos_after = ((fid as u64) << 32) | (pc as u64);
+                                    if let Some((v, se_ops, stop_after)) = try_inline_read(sim, drone, &se, op, num, peer_min, g_cur, active_count, pos_after) {
+                                        val_set(&mut drone.regs[fp + dst as usize], v);
+                                        op += se_ops;
+                                        resumes = 0;
+                                        if stop_after {
+                                            can_inline = false;
+                                        }
+                                        continue;
+                                    }
+                                }
+                                drone.pending_ret_reg = dst;
+                                drone.has_pending_ret = true;
+                                drone.set_se(se);
+                                resumes += 1;
+                                save_state!(fi, pc);
+                                return Ok(());
+                            }
+                            Err(e) => {
+                                save_state!(fi, pc);
+                                return Err(e);
+                            }
+                        }
+                    }
+                    FInst::CallMethod(dst, bidx, r_obj, arg_start, argc) => {
+                        let obj = drone.regs[fp + r_obj as usize];
+                        if (obj & IMM_TAG_MASK) == IMM_BAG {
+                            save_state!(fi, pc);
+                            return Err("error_invalid_const2".into());
+                        }
+                        // Dot bind costs 0 ops (only increments resumes if op >= target)
+                        if op >= target {
+                            resumes += 1;
+                        }
+                        let a0 = fp + arg_start as usize;
+                        let mut small_args = [0u64; 8];
+                        let total = 1 + argc as usize;
+                        let out = if total <= 8 {
+                            small_args[0] = obj;
+                            small_args[1..total].copy_from_slice(&drone.regs[a0..a0 + argc as usize]);
+                            call_builtin64(prog, bidx, &small_args[..total], drone, op, fid, fp, 0)
+                        } else {
+                            let mut big = Vec::with_capacity(total);
+                            big.push(obj);
+                            big.extend_from_slice(&drone.regs[a0..a0 + argc as usize]);
+                            call_builtin64(prog, bidx, &big, drone, op, fid, fp, 0)
+                        };
+                        match out {
+                            Ok(BuiltinOut::Val(v, cost)) => {
+                                val_set(&mut drone.regs[fp + dst as usize], v);
+                                charge!(fi, pc, cost);
+                            }
+                            Ok(BuiltinOut::SE(se)) => {
+                                drone.pending_ret_reg = dst;
+                                drone.has_pending_ret = true;
+                                drone.set_se(se);
+                                resumes += 1;
+                                save_state!(fi, pc);
+                                return Ok(());
+                            }
+                            Err(e) => {
+                                save_state!(fi, pc);
+                                return Err(e);
+                            }
+                        }
+                    }
+                    FInst::CallGlobal(dst, gid, arg_start, argc) => {
+                        let callee = drone.globals[gid as usize];
+                        if callee == VAL_UNASSIGNED {
+                            save_state!(fi, pc);
+                            return Err(err("error_name_not_defined", &[prog.global_names[gid as usize].to_string()]));
+                        }
+                        let is_static = drone.global_static[gid as usize] != 0;
+                        let a0 = fp + arg_start as usize;
+                        if (callee & IMM_TAG_MASK) == IMM_FUNC {
+                            let cfid = (callee & 0xffff_ffff) as u32;
+                            drone.frames[fi].pc = pc as u32;
+                            let mut small_args = [0u64; 16];
+                            let r = if (argc as usize) <= 16 {
+                                small_args[..argc as usize].copy_from_slice(&drone.regs[a0..a0 + argc as usize]);
+                                push_user_frame(prog, drone, cfid, &[], &small_args[..argc as usize], dst, false)
+                            } else {
+                                let big = drone.regs[a0..a0 + argc as usize].to_vec();
+                                push_user_frame(prog, drone, cfid, &[], &big, dst, false)
+                            };
+                            if let Err(e) = r {
+                                save_state!(fi, pc);
+                                return Err(e);
+                            }
+                            // CallA cost + CallB unconditional yield_stops
+                            if !is_static {
+                                op += 1;
+                            }
+                            if op >= target {
+                                resumes += 1;
+                                if op > target || resumes >= 1000 {
+                                    *op_out = op;
+                                    drone.resumes = resumes;
+                                    return Ok(());
+                                }
+                            }
+                            resumes += 1;
+                            if resumes >= 1000 {
+                                *op_out = op;
+                                drone.resumes = resumes;
+                                return Ok(());
+                            }
+                            continue 'frames;
+                        }
+                        // Fallback for global holding builtin / closure / bound method / non-callable
+                        let res = exec_call_dyn(sim, prog, drone, callee, is_static, fi, pc, fp, dst, arg_start, argc, &mut op, &mut resumes, target, &mut can_inline, num, peer_min, g_cur, active_count)?;
+                        match res {
+                            0 => {}
+                            1 => { *op_out = op; drone.resumes = resumes; return Ok(()); }
+                            _ => continue 'frames,
+                        }
+                    }
+                    FInst::Return(src) => {
+                        let ret_val = drone.regs[fp + src as usize];
+                        if ret_val == VAL_UNASSIGNED {
+                            save_state!(fi, pc);
+                            return Err(err("error_var_not_assigned", &["?".into()]));
+                        }
+                        val_inc(ret_val);
+                        let f = drone.frames.pop().unwrap();
+                        let nr = prog.funcs[f.fid as usize].num_regs as usize;
+                        for r in f.fp..f.fp + nr {
+                            val_dec(drone.regs[r]);
+                        }
+                        drone.regs.truncate(f.fp);
+                        drone.iters.truncate(f.iter_base);
+                        if f.is_spawn_root || drone.frames.is_empty() {
+                            val_set(&mut drone.return_val, ret_val);
+                            drone.set_se(FastSE::Terminated);
+                            *op_out = op;
+                            drone.resumes = resumes + 1;
+                            return Ok(());
+                        }
+                        let caller_fi = drone.frames.len() - 1;
+                        let caller_fp = drone.frames[caller_fi].fp;
+                        let caller_pc = drone.frames[caller_fi].pc as usize;
+                        val_set(&mut drone.regs[caller_fp + f.ret_reg as usize], ret_val);
+                        // RetA calls charge(0)
+                        if op >= target {
+                            resumes += 1;
+                            if op > target || resumes >= 1000 {
+                                *op_out = op;
+                                drone.resumes = resumes;
+                                return Ok(());
+                            }
+                        }
+                        let _ = caller_pc;
+                        continue 'frames;
+                    }
+                    FInst::ReturnNone => {
+                        let f = drone.frames.pop().unwrap();
+                        let nr = prog.funcs[f.fid as usize].num_regs as usize;
+                        for r in f.fp..f.fp + nr {
+                            val_dec(drone.regs[r]);
+                        }
+                        drone.regs.truncate(f.fp);
+                        drone.iters.truncate(f.iter_base);
+                        drone.last_static = false;
+                        if f.is_spawn_root || drone.frames.is_empty() {
+                            val_set(&mut drone.return_val, VAL_NONE);
+                            drone.set_se(FastSE::Terminated);
+                            *op_out = op;
+                            drone.resumes = resumes + 1;
+                            return Ok(());
+                        }
+                        let caller_fi = drone.frames.len() - 1;
+                        let caller_fp = drone.frames[caller_fi].fp;
+                        val_set(&mut drone.regs[caller_fp + f.ret_reg as usize], VAL_NONE);
+                        continue 'frames;
+                    }
+                    other => {
+                        match exec_inst_cold(sim, prog, drone, other, fi, &mut pc, fp, fid, &mut op, &mut resumes, target, &mut can_inline, num, peer_min, g_cur, active_count)? {
+                            0 => {}
+                            1 => {
+                                save_state!(fi, pc);
+                                return Ok(());
+                            }
+                            2 => {
+                                *op_out = op;
+                                drone.resumes = resumes;
+                                return Ok(());
+                            }
+                            _ => continue 'frames,
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    fn exec_call_dyn(
+        sim: &mut Sim,
+        prog: &FProgram,
+        drone: &mut FastDrone,
+        callee: u64,
+        is_static: bool,
+        fi: usize,
+        pc: usize,
+        fp: usize,
+        dst: u16,
+        arg_start: u16,
+        argc: u8,
+        op: &mut i64,
+        resumes: &mut u32,
+        target: i64,
+        can_inline: &mut bool,
+        num: i64,
+        peer_min: i64,
+        g_cur: &mut i64,
+        active_count: usize,
+    ) -> R<u8> {
+        let a0 = fp + arg_start as usize;
+        if (callee & IMM_TAG_MASK) == IMM_FUNC {
+            let cfid = (callee & 0xffff_ffff) as u32;
+            let args = drone.regs[a0..a0 + argc as usize].to_vec();
+            drone.frames[fi].pc = pc as u32;
+            push_user_frame(prog, drone, cfid, &[], &args, dst, false)?;
+            if !is_static { *op += 1; }
+            if *op >= target {
+                *resumes += 1;
+                if *op > target || *resumes >= 1000 { return Ok(1); }
+            }
+            *resumes += 1;
+            if *resumes >= 1000 { return Ok(1); }
+            return Ok(2);
+        }
+        if (callee & IMM_TAG_MASK) == IMM_BUILTIN {
+            let bidx = (callee & 0xff) as u8;
+            let is_free = ((callee >> 8) & 1) != 0;
+            if bidx == B_QUICK_PRINT {
+                if drone.pass_rec { drone.cell_cur.bad = true; }
+                let s = drone.regs[a0..a0 + argc as usize].iter().map(|&a| val_nice(prog, a, &drone.cow_ctx)).collect::<Vec<_>>().join(" ");
+                sim.sh.log(&s);
+                val_set(&mut drone.regs[fp + dst as usize], VAL_NONE);
+                let cost = if is_free && !is_static { 1 } else { 0 };
+                *op += cost;
+                if *op >= target {
+                    *resumes += 1;
+                    if *op > target || *resumes >= 1000 { drone.frames[fi].pc = pc as u32; return Ok(1); }
+                }
+                return Ok(0);
+            }
+            let args = drone.regs[a0..a0 + argc as usize].to_vec();
+            let fid = drone.frames[fi].fid;
+            match call_builtin64(prog, bidx, &args, drone, *op, fid, fp, 0)? {
+                BuiltinOut::Val(v, mut cost) => {
+                    if is_free && !is_static { cost = cost.max(1); }
+                    val_set(&mut drone.regs[fp + dst as usize], v);
+                    *op += cost;
+                    if *op >= target {
+                        *resumes += 1;
+                        if *op > target || *resumes >= 1000 { drone.frames[fi].pc = pc as u32; return Ok(1); }
+                    }
+                    return Ok(0);
+                }
+                BuiltinOut::SE(se) => {
+                    if is_free && !is_static {
+                        *op += 1;
+                    }
+                    if *can_inline && !(is_free && !is_static) {
+                        let pos_after = ((fid as u64) << 32) | (pc as u64);
+                        if let Some((v, se_ops, stop_after)) = try_inline_read(sim, drone, &se, *op, num, peer_min, g_cur, active_count, pos_after) {
+                            val_set(&mut drone.regs[fp + dst as usize], v);
+                            *op += se_ops;
+                            *resumes = 0;
+                            if stop_after { *can_inline = false; }
+                            return Ok(0);
+                        }
+                    }
+                    drone.pending_ret_reg = dst;
+                    drone.has_pending_ret = true;
+                    drone.set_se(se);
+                    *resumes += 1;
+                    drone.frames[fi].pc = pc as u32;
+                    return Ok(1);
+                }
+            }
+        }
+        if (callee & TAG_MASK) == TAG_OTHER {
+            match &as_other(callee).kind {
+                FOtherKind::Closure { fid: cfid, caps } => {
+                    let cfid = *cfid;
+                    let caps_copy: Vec<u64> = caps.iter().copied().collect();
+                    let args = drone.regs[a0..a0 + argc as usize].to_vec();
+                    drone.frames[fi].pc = pc as u32;
+                    push_user_frame(prog, drone, cfid, &caps_copy, &args, dst, false)?;
+                    if !is_static { *op += 1; }
+                    if *op >= target {
+                        *resumes += 1;
+                        if *op > target || *resumes >= 1000 { return Ok(1); }
+                    }
+                    *resumes += 1;
+                    if *resumes >= 1000 { return Ok(1); }
+                    return Ok(2);
+                }
+                FOtherKind::BoundMethod { bidx, is_free, obj } => {
+                    let bidx = *bidx;
+                    let is_free = *is_free;
+                    let mut args = Vec::with_capacity(1 + argc as usize);
+                    args.push(*obj);
+                    args.extend_from_slice(&drone.regs[a0..a0 + argc as usize]);
+                    let fid = drone.frames[fi].fid;
+                    match call_builtin64(prog, bidx, &args, drone, *op, fid, fp, 0)? {
+                        BuiltinOut::Val(v, mut cost) => {
+                            if is_free && !is_static { cost = cost.max(1); }
+                            val_set(&mut drone.regs[fp + dst as usize], v);
+                            *op += cost;
+                            if *op >= target {
+                                *resumes += 1;
+                                if *op > target || *resumes >= 1000 { drone.frames[fi].pc = pc as u32; return Ok(1); }
+                            }
+                            return Ok(0);
+                        }
+                        BuiltinOut::SE(se) => {
+                            drone.pending_ret_reg = dst;
+                            drone.has_pending_ret = true;
+                            drone.set_se(se);
+                            *resumes += 1;
+                            drone.frames[fi].pc = pc as u32;
+                            return Ok(1);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        drone.frames[fi].pc = pc as u32;
+        Err("error_not_a_function".into())
+    }
+
+    /// Cold instruction handler: returns 0=next, 1=save+stop, 2=already_saved+stop, 3=continue 'frames.
+    #[cold]
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    fn exec_inst_cold(
+        sim: &mut Sim,
+        prog: &FProgram,
+        drone: &mut FastDrone,
+        inst: FInst,
+        fi: usize,
+        pc: &mut usize,
+        fp: usize,
+        fid: u32,
+        op: &mut i64,
+        resumes: &mut u32,
+        target: i64,
+        can_inline: &mut bool,
+        num: i64,
+        peer_min: i64,
+        g_cur: &mut i64,
+        active_count: usize,
+    ) -> R<u8> {
+        let func = &prog.funcs[fid as usize];
+        macro_rules! ccharge {
+            ($cost:expr) => {{
+                *op += $cost;
+                if *op >= target {
+                    *resumes += 1;
+                    if *op > target || *resumes >= 1000 {
+                        return Ok(1);
+                    }
+                }
+            }};
+        }
+        match inst {
+            FInst::LoadCell(dst, lid) => {
+                let cell_v = drone.regs[fp + lid as usize];
+                let inner = if let FOtherKind::Cell(c) = &as_other(cell_v).kind {
+                    c.get(&drone.cow_ctx)
+                } else {
+                    VAL_UNASSIGNED
+                };
+                if inner == VAL_UNASSIGNED {
+                    return Err(err("error_var_not_assigned", &[func.local_names[lid as usize].to_string()]));
+                }
+                drone.last_static = ((drone.frames[fi].local_static >> (lid & 63)) & 1) != 0 && (lid < 64);
+                val_inc(inner);
+                val_set(&mut drone.regs[fp + dst as usize], inner);
+            }
+            FInst::StoreCell(lid, src) => {
+                if drone.pass_rec { drone.cell_cur.bad = true; }
+                let v = drone.regs[fp + src as usize];
+                let cell_v = drone.regs[fp + lid as usize];
+                if let FOtherKind::Cell(c) = &mut as_other_mut(cell_v).kind {
+                    c.set(&drone.cow_ctx, v);
+                }
+                if lid < 64 { drone.frames[fi].local_static &= !(1u64 << lid); }
+                ccharge!(0);
+            }
+            FInst::AugCell(lid, rhs, aug) => {
+                if drone.pass_rec { drone.cell_cur.bad = true; }
+                let cell_v = drone.regs[fp + lid as usize];
+                let before = if let FOtherKind::Cell(c) = &as_other(cell_v).kind { c.get(&drone.cow_ctx) } else { VAL_UNASSIGNED };
+                if before == VAL_UNASSIGNED {
+                    return Err(err("error_var_not_assigned", &[func.local_names[lid as usize].to_string()]));
+                }
+                let rv = drone.regs[fp + rhs as usize];
+                let (nv, cost) = val_aug_assign(prog, before, rv, aug, &drone.cow_ctx)?;
+                if let FOtherKind::Cell(c) = &mut as_other_mut(cell_v).kind {
+                    c.set(&drone.cow_ctx, nv);
+                }
+                val_dec(nv);
+                if lid < 64 { drone.frames[fi].local_static &= !(1u64 << lid); }
+                ccharge!(cost);
+            }
+            FInst::LoadCap(dst, cid) => {
+                let cell_v = drone.frames[fi].caps[cid as usize];
+                let inner = if let FOtherKind::Cell(c) = &as_other(cell_v).kind { c.get(&drone.cow_ctx) } else { VAL_UNASSIGNED };
+                if inner == VAL_UNASSIGNED {
+                    return Err(err("error_var_not_assigned", &["?".into()]));
+                }
+                drone.last_static = false;
+                val_inc(inner);
+                val_set(&mut drone.regs[fp + dst as usize], inner);
+            }
+            FInst::StoreCap(cid, src) => {
+                if drone.pass_rec { drone.cell_cur.bad = true; }
+                let v = drone.regs[fp + src as usize];
+                let cell_v = drone.frames[fi].caps[cid as usize];
+                if let FOtherKind::Cell(c) = &mut as_other_mut(cell_v).kind {
+                    c.set(&drone.cow_ctx, v);
+                }
+                ccharge!(0);
+            }
+            FInst::AugCap(cid, rhs, aug) => {
+                if drone.pass_rec { drone.cell_cur.bad = true; }
+                let cell_v = drone.frames[fi].caps[cid as usize];
+                let before = if let FOtherKind::Cell(c) = &as_other(cell_v).kind { c.get(&drone.cow_ctx) } else { VAL_UNASSIGNED };
+                if before == VAL_UNASSIGNED {
+                    return Err(err("error_var_not_assigned", &["?".into()]));
+                }
+                let rv = drone.regs[fp + rhs as usize];
+                let (nv, cost) = val_aug_assign(prog, before, rv, aug, &drone.cow_ctx)?;
+                if let FOtherKind::Cell(c) = &mut as_other_mut(cell_v).kind {
+                    c.set(&drone.cow_ctx, nv);
+                }
+                val_dec(nv);
+                ccharge!(cost);
+            }
+            FInst::CmpChain(dst, base, cidx) => {
+                let cops = &func.cmp_chains[cidx as usize];
+                let mut steps = 0i32;
+                let mut flag = true;
+                for (i, &cop) in cops.iter().enumerate() {
+                    let a = drone.regs[fp + base as usize + i];
+                    let b = drone.regs[fp + base as usize + i + 1];
+                    let f = val_compare_one(prog, u8_to_cop(cop), a, b, &drone.cow_ctx, &mut steps)?;
+                    if !f {
+                        flag = false;
+                        break;
+                    }
+                }
+                val_set(&mut drone.regs[fp + dst as usize], val_bool(flag));
+                ccharge!(steps as i64);
+            }
+            FInst::Slice(dst, rt, arg_start, nargs) => {
+                let t = drone.regs[fp + rt as usize];
+                let a0 = fp + arg_start as usize;
+                let indices = &drone.regs[a0..a0 + nargs as usize];
+                let mut steps = 0i32;
+                let v = val_slice(prog, t, indices, &drone.cow_ctx, &mut steps)?;
+                val_set(&mut drone.regs[fp + dst as usize], v);
+                ccharge!(steps as i64);
+            }
+            FInst::SetSlice(_rt, _arg_start, _nargs, _rr, _aug) => {
+                return Err("error_index".into());
+            }
+            FInst::DotAttr(dst, r_obj, sidx, fgid) => {
+                let obj = drone.regs[fp + r_obj as usize];
+                if (obj & IMM_TAG_MASK) == IMM_BAG {
+                    let ns = (obj & 0xff) as u8;
+                    let member = &prog.attr_strs[sidx as usize];
+                    let is_st = drone.last_static;
+                    let v = bag_eval64(ns, member)?;
+                    drone.last_static = is_st;
+                    val_set(&mut drone.regs[fp + dst as usize], v);
+                    ccharge!(if is_st { 0 } else { 1 });
+                } else {
+                    if fgid == u32::MAX {
+                        return Err("error_unknown_method".into());
+                    }
+                    let fv = drone.globals[fgid as usize];
+                    if (fv & IMM_TAG_MASK) != IMM_BUILTIN {
+                        return Err("error_unknown_method".into());
+                    }
+                    let bidx = (fv & 0xff) as u8;
+                    let is_free = ((fv >> 8) & 1) != 0;
+                    val_inc(obj);
+                    let bm = new_other(FOtherKind::BoundMethod { bidx, is_free, obj });
+                    drone.last_static = drone.global_static[fgid as usize] != 0;
+                    val_set(&mut drone.regs[fp + dst as usize], bm);
+                    ccharge!(0);
+                }
+            }
+            FInst::StoreAttr(r_obj, _, _, _) => {
+                let obj = drone.regs[fp + r_obj as usize];
+                return Err(err("error_attribute_on_non_module", &[val_nice_el(prog, obj, &drone.cow_ctx)]));
+            }
+            FInst::MkList(dst, start, count) => {
+                let a0 = fp + start as usize;
+                let sl = &drone.regs[a0..a0 + count as usize];
+                let v = FList::new_val(&drone.cow_ctx, FVec::from_slice_inc(sl));
+                drone.last_static = false;
+                val_set(&mut drone.regs[fp + dst as usize], v);
+                ccharge!((count as i64).max(1));
+            }
+            FInst::MkTuple(dst, start, count) => {
+                let a0 = fp + start as usize;
+                let sl = &drone.regs[a0..a0 + count as usize];
+                let v = new_tuple_inc(sl);
+                drone.last_static = false;
+                val_set(&mut drone.regs[fp + dst as usize], v);
+                ccharge!(1);
+            }
+            FInst::MkDict(dst, start, npairs) => {
+                let a0 = fp + start as usize;
+                let mut d = FMapData::new(false);
+                for i in 0..npairs as usize {
+                    let k = drone.regs[a0 + i * 2];
+                    let v = drone.regs[a0 + i * 2 + 1];
+                    if is_unhashable64(k) {
+                        return Err(err("error_bad_key", &[val_nice_el(prog, k, &drone.cow_ctx)]));
+                    }
+                    d.put(to_fkey(prog, k, &drone.cow_ctx)?, k, v);
+                }
+                let cnt = d.len() as i64;
+                let mv = FMap::new_val(&drone.cow_ctx, d);
+                drone.last_static = false;
+                val_set(&mut drone.regs[fp + dst as usize], mv);
+                ccharge!(1 + cnt);
+            }
+            FInst::MkSet(dst, start, count) => {
+                let a0 = fp + start as usize;
+                let mut s = FMapData::new(true);
+                for i in 0..count as usize {
+                    let k = drone.regs[a0 + i];
+                    if is_unhashable64(k) {
+                        return Err(err("error_bad_key", &[val_nice_el(prog, k, &drone.cow_ctx)]));
+                    }
+                    let key = to_fkey(prog, k, &drone.cow_ctx)?;
+                    if !s.contains(&key) {
+                        s.insert_new(key, k, VAL_NONE);
+                    }
+                }
+                let mv = FMap::new_val(&drone.cow_ctx, s);
+                let sz = val_size(mv, &drone.cow_ctx).max(1) as i64;
+                drone.last_static = false;
+                val_set(&mut drone.regs[fp + dst as usize], mv);
+                ccharge!(sz);
+            }
+            FInst::Unpack(src, dst_start, count) => {
+                let rhs = drone.regs[fp + src as usize];
+                if !is_seq64(rhs) {
+                    return Err("error_assign_type_mismatch".into());
+                }
+                let n = seq_len64(rhs, &drone.cow_ctx);
+                let left = count as usize;
+                if left < n { return Err("error_too_many_values_to_unpack".into()); }
+                if left > n { return Err("error_not_enough_values".into()); }
+                let items = seq_items64(rhs, &drone.cow_ctx);
+                for (i, v) in items.into_iter().enumerate() {
+                    val_set(&mut drone.regs[fp + dst_start as usize + i], v);
+                }
+                if (rhs & TAG_MASK) == TAG_LIST {
+                    ccharge!(1);
+                }
+            }
+            FInst::WaitPreTime(widx) => {
+                let wt = func.wait_times[widx as usize];
+                drone.wait_deadline = eval_gate_atom(wt.deadline, &drone.regs, fp, &drone.globals);
+                drone.wait_period = wt.period;
+            }
+            FInst::WaitPreItemSpin => {
+                drone.spin_loop = true;
+            }
+            FInst::PassMark(loop_id) => {
+                if fid == 0 {
+                    drone.pass_rec = false;
+                    drone.pass_loop = (u32::MAX, u32::MAX);
+                    drone.clear_pass_snap();
+                    return Ok(0);
+                }
+                let depth = drone.frames.len();
+                let written = &func.pass_loops[loop_id as usize];
+                if drone.pass_rec && drone.pass_loop == (fid, loop_id) && drone.pass_depth == depth {
+                    let pure = !drone.cell_cur.bad && drone.cell_cur.n > 0;
+                    let base_ok = pure && drone.pass_snap_ok && drone.pass_snap.len() == written.len();
+                    let mut steady = base_ok
+                        && written.iter().enumerate().all(|(k, &lid)| val_same_state(drone.pass_snap[k], drone.regs[fp + lid as usize]));
+                    if base_ok && !steady && drone.cell_cur.reads[..drone.cell_cur.n as usize].iter().any(|r| r.kind == 13) {
+                        if let Some(cl) = func.clock_loops.iter().find(|c| c.loop_id == loop_id) {
+                            let vl = cl.v_local;
+                            let mut v0 = f64::NAN;
+                            steady = written.iter().enumerate().all(|(k, &lid)| {
+                                let a = drone.pass_snap[k];
+                                let b = drone.regs[fp + lid as usize];
+                                if val_same_state(a, b) {
+                                    true
+                                } else if lid == vl && a < QNAN_BASE && b < QNAN_BASE {
+                                    v0 = f64::from_bits(a);
+                                    true
+                                } else {
+                                    false
+                                }
+                            });
+                            drone.cv_prev = if steady { v0 } else { f64::NAN };
+                        }
+                    }
+                    drone.cell_prev = if steady { drone.cell_cur } else { FCELL_PASS_BAD };
+                    drone.pass_snap_ok = pure;
+                } else {
+                    drone.pass_loop = (fid, loop_id);
+                    drone.pass_depth = depth;
+                    drone.cell_prev = FCELL_PASS_BAD;
+                    drone.pass_snap_ok = false;
+                }
+                drone.clear_pass_snap();
+                if drone.pass_snap_ok && !written.is_empty() {
+                    drone.pass_snap.reserve(written.len());
+                    for &lid in written {
+                        let v = drone.regs[fp + lid as usize];
+                        val_inc(v);
+                        drone.pass_snap.push(v);
+                    }
+                }
+                drone.cell_cur = FCELL_PASS_EMPTY;
+                drone.pass_rec = true;
+            }
+            FInst::DefGlobal(gid, cfid, is_static) => {
+                if drone.pass_rec { drone.cell_cur.bad = true; }
+                val_set(&mut drone.globals[gid as usize], val_func(cfid));
+                drone.global_static[gid as usize] = is_static as u8;
+                ccharge!(1);
+            }
+            FInst::DefLocal(lid, cfid, is_static, is_cell) => {
+                if drone.pass_rec { drone.cell_cur.bad = true; }
+                let cf = &prog.funcs[cfid as usize];
+                let fv = if cf.captures.is_empty() {
+                    val_func(cfid)
+                } else {
+                    let mut caps = Vec::with_capacity(cf.captures.len());
+                    for &cs in &cf.captures {
+                        let cv = match cs {
+                            CaptureSrc::Local(l) => drone.regs[fp + l as usize],
+                            CaptureSrc::Cap(c) => drone.frames[fi].caps[c as usize],
+                        };
+                        val_inc(cv);
+                        caps.push(cv);
+                    }
+                    new_other(FOtherKind::Closure { fid: cfid, caps: caps.into_boxed_slice() })
+                };
+                if is_cell {
+                    let cell_v = drone.regs[fp + lid as usize];
+                    if let FOtherKind::Cell(c) = &mut as_other_mut(cell_v).kind {
+                        c.set(&drone.cow_ctx, fv);
+                    }
+                    val_dec(fv);
+                } else {
+                    val_set(&mut drone.regs[fp + lid as usize], fv);
+                }
+                if lid < 64 {
+                    if is_static {
+                        drone.frames[fi].local_static |= 1u64 << lid;
+                    } else {
+                        drone.frames[fi].local_static &= !(1u64 << lid);
+                    }
+                }
+                ccharge!(1);
+            }
+            FInst::CallDyn(dst, r_fn, arg_start, argc, static_local) => {
+                let callee = drone.regs[fp + r_fn as usize];
+                let is_static = static_local >= 0 && static_local < 64 && ((drone.frames[fi].local_static >> static_local) & 1) != 0;
+                let r = exec_call_dyn(sim, prog, drone, callee, is_static, fi, *pc, fp, dst, arg_start, argc, op, resumes, target, can_inline, num, peer_min, g_cur, active_count)?;
+                return Ok(match r {
+                    0 => 0,
+                    1 => 2,
+                    _ => 3,
+                });
+            }
+            FInst::ModuleEnd => {
+                val_set(&mut drone.return_val, VAL_NONE);
+                drone.set_se(FastSE::Terminated);
+                *resumes += 1;
+                return Ok(1);
+            }
+            FInst::Fail(m) => {
+                return Err(FAIL_MSGS[m as usize].into());
+            }
+            _ => unreachable!(),
+        }
+        Ok(0)
+    }
+
+    // ---- Busy-Wait Skipping & Sleeper Wakeup (with kind 14 ItemGate!) -----------------------
+    fn pass_reads_same_fast(sim: &Sim, drone: &FastDrone, pass: &FCellPass, wake: bool) -> bool {
+        pass.reads[..pass.n as usize].iter().all(|r| {
+            if r.kind == 9 {
+                !wake || sim.op_duration <= drone.clock_od
+            } else if r.kind == 13 {
+                !wake || sim.op_duration == drone.clock_od
+            } else if r.kind == 14 {
+                let op = ((r.val[0] >> 8) & 0xff) as u8;
+                let want = ((r.val[0] >> 16) & 1) != 0;
+                let rhs = f64::from_bits(r.val[2]);
+                cmp_num_op(op, sim.items[r.arg as usize], rhs) == want
+            } else {
+                let v = read_now64(sim, drone.drone_id, r.kind, r.arg);
+                let ok = encode_read64(v) == Some(r.val);
+                val_dec(v);
+                ok
+            }
+        })
+    }
+
+    fn wake_sleepers_fast(sim: &Sim, fe: &mut FastExec, g: i64, at: usize) {
+        let mut k = 0;
+        while k < fe.sleepers.len() {
+            let (si, id, p) = fe.sleepers[k];
+            let Some(Some(d)) = fe.drones.get_mut(si) else {
+                fe.sleepers.swap_remove(k);
+                continue;
+            };
+            if !d.sleep_flag || !matches!(d.pending_se, FastSE::NumItems(_)) {
+                d.sleep_flag = false;
+                fe.sync_bits(si);
+                fe.sleepers.swap_remove(k);
+                continue;
+            }
+            let Some((last_at, v)) = d.spin_read else {
+                d.sleep_flag = false;
+                fe.sync_bits(si);
+                fe.sleepers.swap_remove(k);
+                continue;
+            };
+            if sim.items[id] == v {
+                k += 1;
+                continue;
+            }
+            let mut r = last_at + p * ((g - last_at) as f64 / p as f64).ceil() as i64;
+            if r == g && si < at {
+                r += p;
+            }
+            if r < d.op {
+                d.op = r;
+                if let Some((x, _)) = d.spin_read.as_mut() {
+                    *x = r - p;
+                }
+            }
+            d.sleep_flag = false;
+            fe.sync_bits(si);
+            fe.sleepers.swap_remove(k);
+        }
+    }
+
+    fn wake_cell_sleepers_fast(sim: &mut Sim, fe: &mut FastExec, const_strs: &[u64], g: i64, at: usize) {
+        let mut k = 0;
+        while k < fe.cell_sleepers.len() {
+            let (si, c0, anchor) = fe.cell_sleepers[k];
+            let check = match fe.drones.get(si) {
+                Some(Some(d)) => {
+                    let still = d.op == anchor
+                        && d.pass_rec
+                        && d.cell_cur.n == 0
+                        && !d.cell_prev.bad
+                        && se_pure_read_code(&d.pending_se).is_some();
+                    if still { Some(d.cell_prev) } else { None }
+                }
+                _ => None,
+            };
+            let Some(prev) = check else {
+                if let Some(Some(d)) = fe.drones.get_mut(si) {
+                    d.cell_anchor = i64::MIN;
+                    d.anchor_flag = false;
+                }
+                fe.sync_bits(si);
+                fe.cell_sleepers.swap_remove(k);
+                continue;
+            };
+            let n = prev.n as usize;
+            if pass_reads_same_fast(sim, fe.drones[si].as_ref().unwrap(), &prev, true) {
+                k += 1;
+                continue;
+            }
+            fe.cell_sleepers.swap_remove(k);
+            let prog = fe.prog.clone();
+            let active_count = fe.active_count;
+            {
+                let d = fe.drones[si].as_mut().unwrap();
+                d.cell_anchor = i64::MIN;
+                d.anchor_flag = false;
+                let base = prev.reads[0].op;
+                let p = anchor - base;
+                let lead = prev.reads[n - 1].op - base;
+                let sees = |q: i64| q > g || (q == g && si > at);
+                let mut j = (((g - c0 - lead) as f64) / (p as f64)).floor().max(0.0) as i64;
+                let (aj, i) = loop {
+                    let aj = c0 + j * p;
+                    if let Some(i) = (0..n).find(|&i| sees(aj + (prev.reads[i].op - base))) {
+                        break (aj, i);
+                    }
+                    j += 1;
+                };
+                if aj < anchor {
+                    let shift = aj - anchor;
+                    d.op = aj;
+                    for r in d.cell_prev.reads[..n].iter_mut() {
+                        r.op += shift;
+                    }
+                    let cvs = d.cv_sleep.take();
+                    let cv_time = |x: i64| -> f64 {
+                        let (_, _, _, t0, base0, od0, _, _) = cvs.unwrap();
+                        dur_seconds(t0 + dur_mul(od0, (x - base0) as f64))
+                    };
+                    if let Some((local_idx, v_now, c0s, _, _, _, off, pp)) = cvs {
+                        let v = if aj <= c0s { v_now } else { cv_time(aj - pp + off) };
+                        let fp = d.frames.last().unwrap().fp;
+                        val_set(&mut d.regs[fp + local_idx as usize], val_num(v));
+                    }
+                    if i > 0 {
+                        for r in 0..i {
+                            let rd = prev.reads[r];
+                            let c = d.op;
+                            let pos = d.pos();
+                            let ret_v = if rd.kind == 13 && cvs.is_some() {
+                                let t = cv_time(c);
+                                d.cell_cur.push(rd.kind, rd.arg, c, [13, t.to_bits(), 0], pos);
+                                val_num(t)
+                            } else {
+                                d.cell_cur.push(rd.kind, rd.arg, c, rd.val, pos);
+                                decode_read64(&rd.val)
+                            };
+                            if d.has_pending_ret {
+                                let fp = d.frames.last().unwrap().fp;
+                                let rreg = d.pending_ret_reg as usize;
+                                val_set(&mut d.regs[fp + rreg], ret_v);
+                                d.has_pending_ret = false;
+                            } else {
+                                val_dec(ret_v);
+                            }
+                            if rd.kind != 9 && rd.kind != 13 {
+                                d.op += 1;
+                            }
+                            d.set_se(FastSE::None);
+                            let mut dummy_g = 0i64;
+                            run_drone_vm(sim, &prog, const_strs, d, i64::MAX / 2, false, i64::MAX / 2, i64::MAX / 2, &mut dummy_g, active_count);
+                        }
+                        let want = aj + (prev.reads[i].op - base);
+                        let kind_ok = if prev.reads[i].kind == 9 || prev.reads[i].kind == 13 {
+                            matches!(d.pending_se, FastSE::GetTime)
+                        } else if prev.reads[i].kind == 10 || prev.reads[i].kind == 14 {
+                            matches!(d.pending_se, FastSE::NumItems(id) if id == prev.reads[i].arg)
+                        } else {
+                            se_pure_read_code(&d.pending_se) == Some((prev.reads[i].kind, prev.reads[i].arg))
+                        };
+                        if d.op != want || !kind_ok {
+                            panic!("fast steady pass replay ended at op {} (wanted {})", d.op, want);
+                        }
+                    }
+                }
+            }
+            fe.sync_bits(si);
+        }
+    }
+
+    fn skip_busy_waits_fast(sim: &mut Sim, fe: &mut FastExec, num: i64, base: i64) -> Option<i64> {
+        if sim.paused {
+            return None;
+        }
+        let n = fe.drones.len();
+        let mut limit = num - 1;
+        let persist = n <= 64;
+        let special_mask: u64;
+        if persist {
+            let running = fe.m_present & !fe.m_await;
+            let special = running & fe.m_special & !fe.m_lonly & !fe.m_anchor;
+            if (special & !fe.m_sleep) == 0 {
+                let rw = running & fe.m_in_win;
+                return Some(if rw != 0 {
+                    masked_min_i64(&fe.ops, rw, num)
+                } else {
+                    min_ops_run(&fe.ops_run, n, num)
+                });
+            }
+            let non_special_unanchored = (running & !fe.m_anchor & !special) & fe.m_in_win;
+            if non_special_unanchored != 0 {
+                limit = limit.min(masked_min_i64(&fe.ops, non_special_unanchored, i64::MAX));
+            }
+            special_mask = special & !fe.m_sleep;
+        } else {
+            fe.clear_sleepers();
+            let mut any_special = false;
+            let mut min_running = i64::MAX;
+            for si in 0..n {
+                let Some(d) = fe.drones[si].as_ref() else { continue };
+                if d.awaited_drone_id >= 0 {
+                    continue;
+                }
+                if d.op < min_running {
+                    min_running = d.op;
+                }
+                if !d.lonly_flag && !d.anchor_flag && se_pure_read_code(&d.pending_se).is_some() {
+                    any_special = true;
+                } else if !d.anchor_flag {
+                    limit = limit.min(d.op);
+                }
+            }
+            if !any_special {
+                return Some(if min_running < i64::MAX { min_running } else { num });
+            }
+            special_mask = 0;
+        }
+        let sleep_ok = persist && (sim.items[item_id("power")] != 0.0 || sim.num_unlocked("sunflowers") == 0);
+        let mut waiting = std::mem::take(&mut fe.waiting_scratch);
+        waiting.clear();
+        let mut sm = special_mask;
+        let mut scan_i = 0usize;
+        loop {
+            let si = if persist {
+                if sm == 0 { break; }
+                let i = sm.trailing_zeros() as usize;
+                sm &= sm - 1;
+                i
+            } else {
+                if scan_i >= n { break; }
+                let i = scan_i;
+                scan_i += 1;
+                i
+            };
+            let Some(d) = fe.drones[si].as_ref() else { continue };
+            if d.awaited_drone_id >= 0 || d.lonly_flag || d.anchor_flag {
+                continue;
+            }
+            let Some((kind, arg)) = se_pure_read_code(&d.pending_se) else {
+                continue;
+            };
+            if d.sleep_flag && matches!(d.pending_se, FastSE::NumItems(_)) {
+                continue;
+            }
+            // 1. while num_items(i) <op> x: pass
+            if let (FastSE::NumItems(id), true, Some((_, v)), Some(p)) = (&d.pending_se, d.spin_loop, d.spin_read, d.spin_period) {
+                let id = *id as usize;
+                if p > 0 && sim.items[id] == v && sleep_ok {
+                    waiting.push((si, p, num + 1, 0, 2));
+                    if !d.sleep_flag {
+                        fe.sleepers.push((si, id, p));
+                        fe.drones[si].as_mut().unwrap().sleep_flag = true;
+                        fe.sync_bits(si);
+                    }
+                    continue;
+                }
+            }
+            // 2. Already anchored steady loop pass
+            if d.op == d.cell_anchor {
+                fe.drones[si].as_mut().unwrap().anchor_flag = true;
+                fe.sync_bits(si);
+                continue;
+            }
+            // 3. Steady loop pass (PassMark)
+            if d.pass_rec && d.cell_cur.n == 0 && !d.cell_cur.bad && !d.cell_prev.bad && d.cell_prev.n > 0 {
+                let prev = d.cell_prev;
+                let c = d.op;
+                let first = prev.reads[0];
+                let p = c - first.op;
+                let at_first = d.pos() == prev.pos && d.frames.len() == d.pass_depth;
+                let first_match = (first.kind == kind && first.arg == arg)
+                    || (first.kind == 13 && kind == 9)
+                    || (first.kind == 14 && kind == 10 && first.arg == arg);
+                let lead = prev.reads[prev.n as usize - 1].op - first.op;
+                let has_clock = prev.reads[..prev.n as usize].iter().any(|r| r.kind == 9 || r.kind == 13);
+                let clock_ok = !has_clock || (sleep_ok && {
+                    let tgt = num + 1 - lead;
+                    c < tgt && p > 0 && {
+                        let anchor = c + p * ((tgt - c + p - 1) / p);
+                        prev.reads[..prev.n as usize].iter().filter(|r| r.kind == 9).all(|r| {
+                            let t = dur_seconds(sim.current_time + dur_mul(sim.op_duration, (anchor - p + (r.op - first.op) - base) as f64));
+                            let sign = (r.val[0] >> 16) as i8;
+                            clock_outcome_adj(r.arg, sign, t, r.adj, f64::from_bits(r.val[2])) == (((r.val[0] >> 8) & 1) != 0)
+                        })
+                    }
+                });
+                let n13 = prev.reads[..prev.n as usize].iter().filter(|r| r.kind == 13).count();
+                let mut cv_set: Option<(u16, f64, f64, i64)> = None;
+                let clock_ok = clock_ok && (n13 == 0 || (n13 == 1 && p > 0 && {
+                    let r = prev.reads[..prev.n as usize].iter().find(|r| r.kind == 13).unwrap();
+                    let off = r.op - first.op;
+                    let tgt = num + 1 - lead;
+                    let anchor = c + p * ((tgt - c + p - 1) / p);
+                    let t_last = dur_seconds(sim.current_time + dur_mul(sim.op_duration, (anchor - p + off - base) as f64));
+                    let (pfid, plid) = d.pass_loop;
+                    let cl = fe.prog.funcs[pfid as usize].clock_loops.iter().find(|x| x.loop_id == plid);
+                    let fp = d.frames.last().unwrap().fp;
+                    match (cl, d.cv_prev) {
+                        (Some(cl), v0) if v0.is_finite() => {
+                            let vraw = d.regs[fp + cl.v_local as usize];
+                            if vraw < QNAN_BASE {
+                                let v_now = f64::from_bits(vraw);
+                                let lo = eval_clock_outcomes(sim, cl, v0, &d.regs, fp, &d.globals);
+                                let ok = lo.is_some() && lo == eval_clock_outcomes(sim, cl, t_last, &d.regs, fp, &d.globals);
+                                if ok {
+                                    cv_set = Some((cl.v_local, v_now, t_last, off));
+                                }
+                                ok
+                            } else {
+                                false
+                            }
+                        }
+                        _ => false,
+                    }
+                }));
+                if at_first && first_match && p > 0 && clock_ok && pass_reads_same_fast(sim, d, &prev, false) {
+                    if sleep_ok {
+                        let tgt = num + 1 - lead;
+                        if c < tgt {
+                            fe.cell_sleepers.retain(|e| e.0 != si);
+                            let anchor = c + p * ((tgt - c + p - 1) / p);
+                            let dm = fe.drones[si].as_mut().unwrap();
+                            dm.cell_anchor = anchor;
+                            dm.clock_od = sim.op_duration;
+                            dm.cv_sleep = None;
+                            if let Some((local_idx, v_now, t_last, off)) = cv_set {
+                                dm.cv_sleep = Some((local_idx, v_now, c, sim.current_time, base, sim.op_duration, off, p));
+                                let fp = dm.frames.last().unwrap().fp;
+                                val_set(&mut dm.regs[fp + local_idx as usize], val_num(t_last));
+                            }
+                            fe.cell_sleepers.push((si, c, anchor));
+                        }
+                        waiting.push((si, p, 0, lead, 1));
+                    } else {
+                        waiting.push((si, p, 0, lead, 0));
+                    }
+                    continue;
+                }
+            }
+            // 4. while get_time() < deadline: pass
+            let deadline = match (&d.pending_se, d.wait_deadline) {
+                (FastSE::GetTime, Some(dl)) => dl,
+                _ => {
+                    limit = limit.min(d.op);
+                    let fixed = match &d.pending_se {
+                        FastSE::GetTime => true,
+                        FastSE::NumItems(_) => !(d.spin_loop && d.spin_read.is_some() && matches!(d.spin_period, Some(p) if p > 0)),
+                        _ => !d.pass_rec || d.cell_cur.n != 0 || d.cell_cur.bad || d.cell_prev.bad || d.cell_prev.n == 0,
+                    };
+                    if fixed {
+                        fe.drones[si].as_mut().unwrap().lonly_flag = true;
+                        fe.sync_bits(si);
+                    }
+                    continue;
+                }
+            };
+            let reads = |ops: i64| dur_seconds(sim.current_time + dur_mul(sim.op_duration, (ops - base) as f64));
+            let c = d.op;
+            let p = d.wait_period;
+            let origin = sim.current_time - dur_mul(sim.op_duration, base as f64);
+            let key = (deadline.to_bits(), origin, sim.op_duration);
+            let wc = d.wait_cache;
+            if (wc.0, wc.1, wc.2) == key && wc.4 == p && c <= wc.3 && (wc.3 - c) % p == 0 {
+                limit = limit.min(wc.3);
+                waiting.push((si, p, wc.3, 0, 2));
+                continue;
+            }
+            let estimate = (deadline * 1e9 - sim.current_time as f64) / sim.op_duration as f64 + (base - c) as f64;
+            let jf = (estimate / p as f64).ceil().max(0.0);
+            if !jf.is_finite() || jf > 1e15 {
+                limit = limit.min(c);
+                continue;
+            }
+            let mut j = jf as i64;
+            while j > 0 && !(reads(c + p * (j - 1)) < deadline) {
+                j -= 1;
+            }
+            while reads(c + p * j) < deadline {
+                j += 1;
+            }
+            let target_op = c + p * j;
+            limit = limit.min(target_op);
+            fe.drones[si].as_mut().unwrap().wait_cache = (key.0, key.1, key.2, target_op, p);
+            waiting.push((si, p, target_op, 0, 2));
+        }
+        for &(si, p, own, lead, mode) in waiting.iter() {
+            let tgt = match mode {
+                0 => limit - lead,
+                1 => num + 1 - lead,
+                _ => if own > num { own } else { own.min(num - 1) },
+            };
+            let mut changed = false;
+            {
+                let d = fe.drones[si].as_mut().unwrap();
+                if d.op < tgt {
+                    let skip = p * ((tgt - d.op + p - 1) / p);
+                    d.op += skip;
+                    let pn = d.cell_prev.n as usize;
+                    for r in d.cell_prev.reads[..pn].iter_mut() {
+                        r.op += skip;
+                    }
+                    let c = d.op;
+                    if let Some((at, _)) = d.spin_read.as_mut() {
+                        *at = c - p;
+                    }
+                    changed = true;
+                }
+            }
+            if changed {
+                fe.sync_bits(si);
+            }
+        }
+        fe.waiting_scratch = waiting;
+        None
+    }
+
+    // ---- Apply Side Effect (FastExec — hot/cold split for tiny stack frame!) ----------------
+    #[cold]
+    #[inline(never)]
+    fn apply_side_effect_cold(sim: &mut Sim, fe: &mut FastExec, di: usize, se: FastSE) -> R<(i64, bool)> {
+        let mut ops: f64 = 0.0;
+        let mut flag = true;
+        let mut ret: Option<u64> = None;
+
+        match se {
+            FastSE::GetPosZ => {
+                ret = Some(val_num(0.0));
+                ops = OPERATION_OPS;
+            }
+            FastSE::UseItem(item_idx, num3) => {
+                let id = item_idx as usize;
+                let item = ITEM_NAMES[id];
+                let free_w = (item == "water" && sim.tweak.free_water) || (item == "fertilizer" && sim.tweak.free_fert);
+                if !free_w && sim.items[id] < num3 as f64 {
+                    sim.sh.warn(format!("warning_no_item_to_use [Items.{}]", to_upper_snake(item)));
+                    ret = Some(val_bool(false));
+                    ops = OPERATION_OPS;
+                } else {
+                    let mut flag4 = false;
+                    let mut use_action_ticks = false;
+                    let (x, y) = sim.dpos(di);
+                    let entity = sim.entity_at(x, y);
+                    match item {
+                        "water" => {
+                            let w = sim.cells[sim.idx(x, y)].water_volume;
+                            sim.set_water_volume(x, y, w + 0.25 * num3 as f64);
+                            flag4 = true;
+                            use_action_ticks = true;
+                        }
+                        "fertilizer" => {
+                            if let Some(e) = entity {
+                                let ok = { let b = sim.ent(e); is_growable(b.class) && b.so.can_be_weird };
+                                if ok {
+                                    sim.fertilize(e, num3);
+                                    flag4 = true;
+                                }
+                            }
+                            use_action_ticks = flag4;
+                        }
+                        "weird_substance" => {
+                            if let Some(e) = entity {
+                                let (class, can_be_weird) = { let b = sim.ent(e); (b.class, b.so.can_be_weird) };
+                                let mazes = sim.is_unlocked("mazes");
+                                if class == EC::Bush && mazes {
+                                    let num4 = 1 << (sim.num_unlocked("mazes") - 1);
+                                    if num3 % num4 != 0 {
+                                        sim.sh.warn("warning_weird_substance_not_divisible".into());
+                                    }
+                                    let num5 = num3 / num4;
+                                    if num5 < 1 {
+                                        sim.toggle_weird(e);
+                                    } else {
+                                        sim.generate_hedge_maze(e, num5);
+                                        flag4 = true;
+                                        use_action_ticks = true;
+                                    }
+                                } else if class == EC::Treasure && mazes {
+                                    let num6 = num3 / (1 << (sim.num_unlocked("mazes") - 1));
+                                    if num6 >= 1 {
+                                        let (r, u) = sim.reposition_treasure(e, num6);
+                                        flag4 = r;
+                                        use_action_ticks = u;
+                                    }
+                                } else if is_growable(class) && can_be_weird {
+                                    sim.toggle_weird(e);
+                                    flag4 = true;
+                                    use_action_ticks = true;
+                                }
+                            }
+                        }
+                        "dynamite" => return Err("use_item(Items.Dynamite) belongs to the mining DLC, which is not ported".into()),
+                        _ => {}
+                    }
+                    ret = Some(val_bool(flag4));
+                    if flag4 && !free_w {
+                        sim.items[id] -= num3 as f64;
+                    }
+                    ops = if use_action_ticks { ACTION_OPS } else { OPERATION_OPS };
+                }
+            }
+            FastSE::ChangeHat(hid) => {
+                let hat = HAT_NAMES[hid as usize];
+                if !sim.is_unlocked(hat) {
+                    return Err(err("error_missing_x_unlock", &[format!("Hats.{}", to_upper_snake(hat))]));
+                }
+                sim.drones[di].as_mut().unwrap().flight_height = 1;
+                ops = ACTION_OPS;
+                sim.drone_change_hat(di, create_hat(hat, false))?;
+                ret = Some(VAL_NONE);
+            }
+            FastSE::GetCost(boxed) => {
+                let (ns, cid, level) = *boxed;
+                let name = const_name(ns, cid);
+                let block = if ns == NS_UNLOCKS {
+                    let so = unlock_so(name).unwrap();
+                    let n = level.map(|l| l as i32).unwrap_or(-1);
+                    sim.get_unlock_cost(so, n)
+                } else {
+                    let so = entity_so(name);
+                    if so.yield_upgrade.is_empty() {
+                        cost_block(so.cost, 1.0)
+                    } else {
+                        let num12 = (sim.num_unlocked(so.yield_upgrade) - 1).max(0);
+                        cost_block(so.cost, (1i32 << num12) as f64)
+                    }
+                };
+                let ctx = &fe.drones[di].as_ref().unwrap().cow_ctx;
+                let mut dmap = FMapData::new(false);
+                for (i, &n) in block.iter().enumerate() {
+                    if n > 0.0 {
+                        let kv = val_const_id(NS_ITEMS, i as u16);
+                        dmap.put(FKey::Const(NS_ITEMS, i as u16), kv, val_num(n));
+                    }
+                }
+                ret = Some(FMap::new_val(ctx, dmap));
+                ops = OPERATION_OPS;
+            }
+            FastSE::Clear => {
+                sim.remove_spawned_drones();
+                sim.clear_grid();
+                if let Some(Some(d)) = sim.drones.get_mut(0) {
+                    d.flight_height = 1;
+                    d.x = 0;
+                    d.y = 0;
+                }
+                let mut caller = fe.drones[di].take().unwrap();
+                fe.drones.clear();
+                caller.drone_id = 0;
+                if caller.awaited_drone_id >= 0 {
+                    caller.awaited_drone_id = -1;
+                    caller.op = fe.global_op_count;
+                }
+                fe.drones.push(Some(caller));
+                fe.active_count = 1;
+                fe.clear_sleepers();
+                fe.m_present = 0;
+                fe.m_await = 0;
+                fe.m_se = 0;
+                fe.m_special = 0;
+                fe.m_lonly = 0;
+                fe.m_anchor = 0;
+                fe.m_sleep = 0;
+                fe.m_dirty = 0;
+                fe.m_in_win = 0;
+                fe.ops_run = [i64::MAX; 64];
+                let ops_i = if sim.tweak.compute != 1.0 { (ACTION_OPS * sim.tweak.action_scale()).round() as i64 } else { 200 };
+                let d0 = fe.drones[0].as_mut().unwrap();
+                if d0.has_pending_ret {
+                    let fp = d0.frames.last().unwrap().fp;
+                    let rreg = d0.pending_ret_reg as usize;
+                    val_set(&mut d0.regs[fp + rreg], VAL_NONE);
+                    d0.has_pending_ret = false;
+                }
+                d0.op += ops_i;
+                fe.sync_bits(0);
+                return Ok((ops_i, false));
+            }
+            FastSE::GetCompanion => {
+                ret = Some(match sim.entity_under_drone(di) {
+                    Some(e) => {
+                        let b = sim.ent(e);
+                        if is_growable(b.class) && b.so.companion {
+                            new_tuple2(
+                                val_const(NS_ENTITIES, b.companion_type),
+                                new_tuple2(val_num(b.companion_pos.0 as f64), val_num(b.companion_pos.1 as f64)),
+                            )
+                        } else {
+                            VAL_NONE
+                        }
+                    }
+                    None => VAL_NONE,
+                });
+                ops = OPERATION_OPS;
+            }
+            FastSE::Unlock(uid) => {
+                let so = &UNLOCKS[uid as usize];
+                let r = sim.unlock_or_upgrade(so);
+                ret = Some(val_bool(r));
+                ops = if r { ACTION_OPS } else { OPERATION_OPS };
+            }
+            FastSE::NumUnlocked(ns, cid) => {
+                let name = const_name(ns, cid);
+                let v = val_num(sim.num_unlocked(name) as f64);
+                let d = fe.drones[di].as_mut().unwrap();
+                if d.pass_rec {
+                    match unlock_arg(name) {
+                        Some(a) => {
+                            let (c, pos) = (d.op, d.pos());
+                            d.cell_cur.push(12, a, c, [0, v, 0], pos);
+                        }
+                        None => d.cell_cur.bad = true,
+                    }
+                }
+                ret = Some(v);
+                ops = OPERATION_OPS;
+            }
+            FastSE::SetExecutionSpeed(num) => {
+                let m = sim.max_speed_factor();
+                if num.is_nan() || num > m || num < 0.1 {
+                    sim.change_execution_speed(m);
+                } else {
+                    sim.change_execution_speed(num);
+                }
+                ret = Some(VAL_NONE);
+                ops = ACTION_OPS;
+            }
+            FastSE::SetWorldSize(v) => {
+                let num13 = v as i32;
+                if num13 != sim.wy && (num13 > 2 || sim.size_limit > 0) {
+                    for d in sim.drones.iter_mut().flatten() {
+                        d.flight_height = 1;
+                        d.x = 0;
+                        d.y = 0;
+                    }
+                    sim.set_size_limit(num13);
+                }
+                ret = Some(VAL_NONE);
+                ops = ACTION_OPS;
+            }
+            FastSE::SpawnDrone(mut sa) => {
+                let obj = &mut sa.0;
+                if fe.active_count as i32 >= sim.max_drones() {
+                    for a in obj.drain(..) { val_dec(a); }
+                    ret = Some(VAL_NONE);
+                    ops = OPERATION_OPS;
+                } else {
+                    let fn_v = obj[0];
+                    let (cfid, caps): (u32, Box<[u64]>) = if (fn_v & IMM_TAG_MASK) == IMM_FUNC {
+                        ((fn_v & 0xffff_ffff) as u32, Box::new([]))
+                    } else if (fn_v & TAG_MASK) == TAG_OTHER {
+                        match &as_other(fn_v).kind {
+                            FOtherKind::Closure { fid, caps } => {
+                                let mut c = Vec::with_capacity(caps.len());
+                                for &x in caps.iter() { val_inc(x); c.push(x); }
+                                (*fid, c.into_boxed_slice())
+                            }
+                            _ => {
+                                for a in obj.drain(..) { val_dec(a); }
+                                return Err("error_spawn_drone_builtin".into());
+                            }
+                        }
+                    } else {
+                        for a in obj.drain(..) { val_dec(a); }
+                        return Err("error_spawn_drone_builtin".into());
+                    };
+                    let new_id = sim.add_drone(di)?;
+                    let (child_ctx, child_globals, child_gstatic, caller_line) = {
+                        let parent = fe.drones[di].as_mut().unwrap();
+                        parent.cow_ctx.fork_gen += 1;
+                        let pgen = parent.cow_ctx.fork_gen;
+                        let mut ancs = Vec::with_capacity(parent.cow_ctx.ancestors.len() + 1);
+                        ancs.push((parent.cow_ctx.uid, pgen));
+                        ancs.extend_from_slice(&parent.cow_ctx.ancestors);
+                        let cuid = sim.next_cow_uid;
+                        sim.next_cow_uid += 1;
+                        let cctx = FCowCtx { uid: cuid, fork_gen: 0, ancestors: Rc::new(ancs) };
+                        let mut cg = parent.globals.clone();
+                        for &v in &cg { val_inc(v); }
+                        let cgs = parent.global_static.clone();
+                        let cl = parent.current_line(&fe.prog);
+                        (cctx, cg, cgs, cl)
+                    };
+                    let mut child_args = Vec::with_capacity(obj.len() - 1);
+                    for a in obj.drain(1..) {
+                        child_args.push(a); // move ownership from obj
+                    }
+                    for a in obj.drain(..) { val_dec(a); } // drop fn_v
+                    let start_op = fe.global_op_count + (ACTION_OPS * sim.tweak.action_scale()).round() as i64;
+                    let handle = Rc::new(FHandle {
+                        id: new_id as i32,
+                        generation: sim.drone_generation,
+                        return_val: Cell::new(VAL_UNASSIGNED),
+                        taken: Cell::new(false),
+                    });
+                    let child = FastDrone::new_spawned(
+                        new_id,
+                        cfid,
+                        caps,
+                        child_args,
+                        child_globals,
+                        child_gstatic,
+                        start_op,
+                        child_ctx,
+                        handle.clone(),
+                        &mut sim.random_random,
+                        caller_line,
+                    );
+                    if new_id >= fe.drones.len() {
+                        fe.drones.resize_with(new_id + 1, || None);
+                    }
+                    fe.drones[new_id] = Some(Box::new(child));
+                    fe.active_count += 1;
+                    fe.sync_bits(new_id);
+                    ret = Some(new_other(FOtherKind::Handle(handle)));
+                    ops = ACTION_OPS;
+                }
+            }
+            FastSE::NumDrones => {
+                ret = Some(val_num(fe.active_count as f64));
+                ops = OPERATION_OPS;
+            }
+            FastSE::MaxDrones => {
+                let v = val_num(sim.max_drones() as f64);
+                let d = fe.drones[di].as_mut().unwrap();
+                if d.pass_rec {
+                    let (c, pos) = (d.op, d.pos());
+                    d.cell_cur.push(11, 0, c, [0, v, 0], pos);
+                }
+                ret = Some(v);
+                ops = OPERATION_OPS;
+            }
+            FastSE::Await(handle) => {
+                let done = handle.return_val.get();
+                if done != VAL_UNASSIGNED {
+                    let out = if handle.taken.replace(true) {
+                        let dctx = &fe.drones[di].as_ref().unwrap().cow_ctx;
+                        let det = FCowCtx::detached();
+                        let mut memo = FxMap::default();
+                        deep_copy64(&fe.prog, done, &det, dctx, &mut memo)
+                    } else {
+                        val_inc(done);
+                        done
+                    };
+                    ret = Some(out);
+                    ops = OPERATION_OPS;
+                } else {
+                    fe.drones[di].as_mut().unwrap().awaited_drone_id = handle.id;
+                    ops = OPERATION_OPS;
+                }
+            }
+            FastSE::HasFinished(handle) => {
+                ret = Some(val_bool(handle.return_val.get() != VAL_UNASSIGNED));
+                ops = OPERATION_OPS;
+            }
+            FastSE::Terminated => {
+                let (value, dead_uid, dead_gen, dead_ctx, handle) = {
+                    let d = fe.drones[di].as_mut().unwrap();
+                    let v = d.return_val;
+                    val_inc(v);
+                    (v, d.cow_ctx.uid, d.cow_ctx.fork_gen, d.cow_ctx.clone(), d.handle.clone())
+                };
+                let materialized = if try_detach_return64(value, dead_uid, dead_gen) {
+                    value
+                } else {
+                    let det = FCowCtx::detached();
+                    let mut memo = FxMap::default();
+                    let m = deep_copy64(&fe.prog, value, &dead_ctx, &det, &mut memo);
+                    val_dec(value);
+                    m
+                };
+                let g = fe.global_op_count;
+                let mut woken_mask = 0u64;
+                let mut woken_hi: Vec<usize> = Vec::new();
+                for (oi, slot) in fe.drones.iter_mut().enumerate() {
+                    let Some(other) = slot.as_mut() else { continue };
+                    if other.awaited_drone_id == di as i32 {
+                        other.awaited_drone_id = -1;
+                        other.op = g;
+                        if other.has_pending_ret {
+                            val_inc(materialized);
+                            let fp = other.frames.last().unwrap().fp;
+                            let rreg = other.pending_ret_reg as usize;
+                            val_set(&mut other.regs[fp + rreg], materialized);
+                            other.has_pending_ret = false;
+                        }
+                        if oi < 64 { woken_mask |= 1u64 << oi; } else { woken_hi.push(oi); }
+                    }
+                }
+                while woken_mask != 0 {
+                    let oi = woken_mask.trailing_zeros() as usize;
+                    woken_mask &= woken_mask - 1;
+                    fe.sync_bits(oi);
+                }
+                for oi in woken_hi {
+                    fe.sync_bits(oi);
+                }
+                if let Some(h) = handle {
+                    let old = h.return_val.replace(materialized);
+                    if old != VAL_UNASSIGNED {
+                        val_dec(old);
+                    }
+                } else {
+                    val_dec(materialized);
+                }
+                fe.drones[di] = None;
+                fe.active_count -= 1;
+                fe.sync_bits(di);
+                if fe.active_count == 0 {
+                    return Ok((0, true));
+                } else {
+                    sim.remove_drone(di);
+                    return Ok((0, false));
+                }
+            }
+            FastSE::Error(msg) => {
+                let ln = fe.drones[di].as_ref().unwrap().current_line(&fe.prog);
+                let place = if ln > 0 {
+                    format!("{}.py line {}", fe.prog.file_name, ln)
+                } else {
+                    "?".into()
+                };
+                sim.error = Some(format!("{} (drone {}): {}", place, di, *msg));
+                sim.has_error = true;
+                sim.paused = true;
+            }
+            FastSE::DoAFlip | FastSE::PetThePiggy => {
+                ret = Some(VAL_NONE);
+                ops = (1.0 / dur_seconds(sim.op_duration)).floor();
+                flag = false;
+            }
+            FastSE::Print(s) => {
+                sim.sh.log(&s);
+                ret = Some(VAL_NONE);
+                ops = (1.0 / dur_seconds(sim.op_duration)).floor();
+                flag = false;
+            }
+            FastSE::NotPorted(bidx) => {
+                return Err(format!("{}() is not ported (mining DLC, leaderboards and simulate are out of scope)", FUNCTION_LIST[bidx as usize].0));
+            }
+            _ => unreachable!(),
+        }
+
+        if flag && ops > OPERATION_OPS && sim.tweak.compute != 1.0 {
+            ops = (ops * sim.tweak.action_scale()).round();
+        }
+        let ops_i = ops as i64;
+        if let Some(d) = fe.drones.get_mut(di).and_then(|x| x.as_mut()) {
+            if let Some(rv) = ret {
+                if d.has_pending_ret {
+                    let fp = d.frames.last().unwrap().fp;
+                    let rreg = d.pending_ret_reg as usize;
+                    val_set(&mut d.regs[fp + rreg], rv);
+                    d.has_pending_ret = false;
+                } else {
+                    val_dec(rv);
+                }
+            }
+            d.op += ops_i;
+            fe.sync_bits(di);
+        } else if let Some(rv) = ret {
+            val_dec(rv);
+        }
+        Ok((ops_i, false))
+    }
+
+    /// Applies drone `di`'s pending side effect. Returns Ok(true) if execution completely stopped (all drones ended).
+    fn apply_side_effect_fast(sim: &mut Sim, fe: &mut FastExec, di: usize) -> R<(i64, bool)> {
+        let se = std::mem::replace(&mut fe.drones[di].as_mut().unwrap().pending_se, FastSE::None);
+        // Pure reads < 10 fast path
+        if let Some((kind, arg)) = se_pure_read_code(&se).filter(|r| r.0 < 10) {
+            if kind == 9 {
+                let t = dur_seconds(sim.current_time);
+                let d = fe.drones[di].as_mut().unwrap();
+                if d.pass_rec {
+                    if let Some((gop, sign, adj, dl)) = d.clock_gate {
+                        let o = clock_outcome_adj(gop, sign, t, adj, dl) as u64;
+                        let (c, pos) = (d.op, d.pos());
+                        d.cell_cur.push_adj(9, gop, c, [9 | (o << 8) | (((sign as u8) as u64) << 16), t.to_bits(), dl.to_bits()], adj, pos);
+                    } else if d.clock_store {
+                        let (c, pos) = (d.op, d.pos());
+                        d.cell_cur.push(13, 0, c, [13, t.to_bits(), 0], pos);
+                    }
+                }
+                if d.has_pending_ret {
+                    let fp = d.frames.last().unwrap().fp;
+                    let rreg = d.pending_ret_reg as usize;
+                    val_set(&mut d.regs[fp + rreg], val_num(t));
+                    d.has_pending_ret = false;
+                }
+                fe.sync_bits(di);
+                return Ok((0, false));
+            }
+            let v = read_now64(sim, di, kind, arg);
+            let d = fe.drones[di].as_mut().unwrap();
+            if d.pass_rec {
+                match encode_read64(v) {
+                    Some(enc) => {
+                        let (c, pos) = (d.op, d.pos());
+                        d.cell_cur.push(kind, arg, c, enc, pos);
+                    }
+                    None => d.cell_cur.bad = true,
+                }
+            }
+            if d.has_pending_ret {
+                let fp = d.frames.last().unwrap().fp;
+                let rreg = d.pending_ret_reg as usize;
+                val_set(&mut d.regs[fp + rreg], v);
+                d.has_pending_ret = false;
+            } else {
+                val_dec(v);
+            }
+            d.op += 1;
+            fe.sync_bits(di);
+            return Ok((1, false));
+        }
+
+        let (ret, mut ops): (u64, f64) = match se {
+            FastSE::None => {
+                fe.sync_bits(di);
+                return Ok((0, false));
+            }
+            FastSE::Move(dir) => {
+                let (r, o) = sim.drone_move(di, dir);
+                (val_bool(r), o)
+            }
+            FastSE::Harvest => {
+                let r = sim.drone_harvest(di);
+                (val_bool(r), if r { ACTION_OPS } else { OPERATION_OPS })
+            }
+            FastSE::Plant(eid) => {
+                let so = &ENTITIES[eid as usize];
+                let r = so.can_be_planted && sim.drone_plant(di, so.name)?;
+                (val_bool(r), if r { ACTION_OPS } else { OPERATION_OPS })
+            }
+            FastSE::Till => {
+                sim.drone_till(di);
+                (VAL_NONE, ACTION_OPS)
+            }
+            FastSE::Swap(dir) => {
+                let (x, y) = sim.dpos(di);
+                let r = sim.swap(x, y, dir);
+                if !r {
+                    let (x2, y2) = (x + DIRS[dir as usize].0, y + DIRS[dir as usize].1);
+                    sim.sh.warn(if !sim.in_bounds(x2, y2) { "warning_failed_swap_wrap".into() } else { "warning_failed_swap_unswappable".into() });
+                }
+                (val_bool(r), if r { ACTION_OPS } else { OPERATION_OPS })
+            }
+            FastSE::NumItems(id) => {
+                let x = sim.items[id as usize];
+                let d = fe.drones[di].as_mut().unwrap();
+                if d.pass_rec && !d.spin_loop {
+                    let (c, pos) = (d.op, d.pos());
+                    if let Some((iop, rhs)) = d.item_gate {
+                        let o = cmp_num_op(iop, x, rhs) as u64;
+                        d.cell_cur.push(14, id, c, [14 | ((iop as u64) << 8) | (o << 16), x.to_bits(), rhs.to_bits()], pos);
+                    } else {
+                        d.cell_cur.push(10, id, c, [0, val_num(x), 0], pos);
+                    }
+                }
+                if d.spin_loop {
+                    let c = d.op;
+                    if let Some((prev, _)) = d.spin_read {
+                        d.spin_period = Some(c - prev);
+                    }
+                    d.spin_read = Some((c, x));
+                }
+                (val_num(x), OPERATION_OPS)
+            }
+            other => return apply_side_effect_cold(sim, fe, di, other),
+        };
+
+        if ops > OPERATION_OPS && sim.tweak.compute != 1.0 {
+            ops = (ops * sim.tweak.action_scale()).round();
+        }
+        let ops_i = ops as i64;
+        let d = fe.drones[di].as_mut().unwrap();
+        if d.has_pending_ret {
+            let fp = d.frames.last().unwrap().fp;
+            let rreg = d.pending_ret_reg as usize;
+            val_set(&mut d.regs[fp + rreg], ret);
+            d.has_pending_ret = false;
+        } else {
+            val_dec(ret);
+        }
+        d.op += ops_i;
+        fe.sync_bits(di);
+        Ok((ops_i, false))
+    }
+
+    // ---- Main Scheduler Entry Point (execute_fast) ------------------------------------------
+    pub fn execute_fast(sim: &mut Sim, target_run_time: i64) {
+        let mut fe = sim.fast_exec.take().unwrap();
+        let num = fe.global_op_count + f64::min(199.0, target_run_time as f64 / sim.op_duration as f64).floor() as i64;
+        fe.clear_sleepers();
+        fe.win_num = num;
+        if fe.drones.len() <= 64 {
+            let mut in_win = 0u64;
+            let n0 = fe.drones.len();
+            for i in 0..n0 {
+                if unsafe { *fe.ops_run.get_unchecked(i) } <= num {
+                    in_win |= 1u64 << i;
+                }
+            }
+            fe.m_in_win = in_win;
+        }
+        let prog = fe.prog.clone();
+        let const_strs = std::mem::take(&mut fe.const_strs);
+
+        loop {
+            let mut global_op_count = fe.global_op_count;
+            let n = fe.drones.len();
+            // Step all runnable drones (op <= num, not awaiting, no pending SE).
+            // Detect single-stepped leading drone for bit-exact inline read execution!
+            if fe.active_count == 1 && n <= 64 {
+                let di = fe.m_present.trailing_zeros() as usize;
+                let bit = 1u64 << di;
+                if (fe.m_in_win & !fe.m_se & bit) != 0 {
+                    let d = fe.drones[di].as_mut().unwrap();
+                    run_drone_vm(sim, &prog, &const_strs, d, num, true, num, num + 1, &mut global_op_count, 1);
+                    fe.global_op_count = global_op_count;
+                    fe.sync_bits(di);
+                }
+            } else if n <= 64 {
+                let running = fe.m_present & !fe.m_await;
+                let runnable_mask = running & !fe.m_se & fe.m_in_win;
+                if runnable_mask != 0 {
+                    let active = fe.active_count;
+                    if runnable_mask.is_power_of_two() {
+                        let only_di = runnable_mask.trailing_zeros() as usize;
+                        let other_unflushed = (fe.m_dirty & !runnable_mask) != 0;
+                        let peers_in_win = (running & !runnable_mask) & fe.m_in_win;
+                        let peer_min = if peers_in_win != 0 {
+                            masked_min_i64(&fe.ops, peers_in_win, num + 1).min(num + 1)
+                        } else {
+                            num + 1
+                        };
+                        if !other_unflushed && unsafe { *fe.ops.get_unchecked(only_di) } < peer_min {
+                            let d = fe.drones[only_di].as_mut().unwrap();
+                            run_drone_vm(sim, &prog, &const_strs, d, num, true, num, peer_min, &mut global_op_count, active);
+                            fe.global_op_count = global_op_count;
+                        } else {
+                            let d = fe.drones[only_di].as_mut().unwrap();
+                            let mut dummy = global_op_count;
+                            run_drone_vm(sim, &prog, &const_strs, d, num, false, num, num + 1, &mut dummy, active);
+                        }
+                        fe.sync_bits(only_di);
+                    } else {
+                        let mut rm = runnable_mask;
+                        while rm != 0 {
+                            let i = rm.trailing_zeros() as usize;
+                            rm &= rm - 1;
+                            let d = fe.drones[i].as_mut().unwrap();
+                            let mut dummy = global_op_count;
+                            run_drone_vm(sim, &prog, &const_strs, d, num, false, num, num + 1, &mut dummy, active);
+                            fe.sync_bits(i);
+                        }
+                    }
+                }
+            } else {
+                // Generic > 64 drones fallback
+                let mut runnable_count = 0usize;
+                let mut only_di = 0usize;
+                let mut peer_min = num + 1;
+                let mut other_unflushed = false;
+                for i in 0..n {
+                    let Some(d) = fe.drones[i].as_ref() else { continue };
+                    if d.awaited_drone_id >= 0 {
+                        if d.op != d.last { other_unflushed = true; }
+                        continue;
+                    }
+                    if se_is_none(&d.pending_se) && d.op <= num {
+                        runnable_count += 1;
+                        only_di = i;
+                    } else {
+                        if d.op < peer_min { peer_min = d.op; }
+                        if d.op != d.last { other_unflushed = true; }
+                    }
+                }
+                if runnable_count == 1 && !other_unflushed && fe.drones[only_di].as_ref().unwrap().op < peer_min {
+                    let active = fe.active_count;
+                    let d = fe.drones[only_di].as_mut().unwrap();
+                    run_drone_vm(sim, &prog, &const_strs, d, num, true, num, peer_min, &mut global_op_count, active);
+                    fe.global_op_count = global_op_count;
+                    fe.sync_bits(only_di);
+                } else if runnable_count > 0 {
+                    let active = fe.active_count;
+                    for i in 0..n {
+                        let runnable = match fe.drones[i].as_ref() {
+                            Some(d) => d.awaited_drone_id < 0 && se_is_none(&d.pending_se) && d.op <= num,
+                            None => false,
+                        };
+                        if runnable {
+                            let d = fe.drones[i].as_mut().unwrap();
+                            let mut dummy = global_op_count;
+                            run_drone_vm(sim, &prog, &const_strs, d, num, false, num, num + 1, &mut dummy, active);
+                            fe.sync_bits(i);
+                        }
+                    }
+                }
+            }
+
+            let g = match skip_busy_waits_fast(sim, &mut fe, num, global_op_count) {
+                Some(g) => g,
+                None => {
+                    if fe.drones.len() <= 64 {
+                        let rw = (fe.m_present & !fe.m_await) & fe.m_in_win;
+                        if rw != 0 {
+                            masked_min_i64(&fe.ops, rw, num)
+                        } else {
+                            min_ops_run(&fe.ops_run, fe.drones.len(), num)
+                        }
+                    } else {
+                        let mut m = i64::MAX;
+                        for d in fe.drones.iter().flatten() {
+                            if d.awaited_drone_id < 0 && d.op < m {
+                                m = d.op;
+                            }
+                        }
+                        if m < i64::MAX { m } else { num }
+                    }
+                }
+            };
+            fe.global_op_count = g;
+
+            let mut num2: i64 = 0;
+            let num3 = num.min(g);
+            if num3 != global_op_count {
+                sim.add_ops_to_current_time((num3 - global_op_count) as f64);
+            }
+
+            if !sim.paused {
+                if fe.drones.len() <= 64 {
+                    let mut dm = fe.m_dirty;
+                    while dm != 0 {
+                        let i = dm.trailing_zeros() as usize;
+                        dm &= dm - 1;
+                        let op_i = unsafe { *fe.ops.get_unchecked(i) };
+                        let last_i = unsafe { *fe.lasts.get_unchecked(i) };
+                        num2 += op_i - last_i;
+                        unsafe { *fe.lasts.get_unchecked_mut(i) = op_i; }
+                        if let Some(d) = fe.drones[i].as_mut() {
+                            d.last = op_i;
+                        }
+                    }
+                    fe.m_dirty = 0;
+
+                    if fe.global_op_count <= num {
+                        let mut di_mask = fe.m_present & !fe.m_await & fe.m_se & fe.m_in_win;
+                        while di_mask != 0 && fe.global_op_count <= num {
+                            let di = di_mask.trailing_zeros() as usize;
+                            di_mask &= di_mask - 1;
+                            if unsafe { *fe.ops.get_unchecked(di) } > fe.global_op_count {
+                                continue;
+                            }
+                            let changes_cells = !fe.cell_sleepers.is_empty()
+                                && se_may_change_cells(sim, di, &fe.drones[di].as_ref().unwrap().pending_se);
+                            let applied = apply_side_effect_fast(sim, &mut fe, di);
+                            let all_done = match applied {
+                                Ok((_, done)) => done,
+                                Err(e) => {
+                                    if let Some(d) = fe.drones.get_mut(di).and_then(|x| x.as_mut()) {
+                                        d.set_se(FastSE::Error(Box::new(e)));
+                                    }
+                                    fe.sync_bits(di);
+                                    let _ = apply_side_effect_fast(sim, &mut fe, di);
+                                    false
+                                }
+                            };
+                            if all_done {
+                                if num2 != 0 {
+                                    sim.used_power += num2 as f64 / (200.0 * sim.tweak.action_scale()) / 30.0;
+                                }
+                                fe.const_strs = const_strs;
+                                sim.fast_exec = Some(fe);
+                                sim.stop_program_execution();
+                                return;
+                            }
+                            if let Some(d) = fe.drones.get_mut(di).and_then(|x| x.as_mut()) {
+                                num2 += d.op - d.last;
+                                d.last = d.op;
+                                if di < 64 {
+                                    fe.ops[di] = d.op;
+                                    fe.lasts[di] = d.op;
+                                    fe.m_dirty &= !(1u64 << di);
+                                }
+                            }
+                            if !fe.sleepers.is_empty() {
+                                let cur_g = fe.global_op_count;
+                                wake_sleepers_fast(sim, &mut fe, cur_g, di);
+                            }
+                            if changes_cells && !fe.cell_sleepers.is_empty() {
+                                let cur_g = fe.global_op_count;
+                                wake_cell_sleepers_fast(sim, &mut fe, &const_strs, cur_g, di);
+                            }
+                            let after_di = if di < 63 { !0u64 << (di + 1) } else { 0u64 };
+                            di_mask = (fe.m_present & !fe.m_await & fe.m_se & fe.m_in_win) & after_di;
+                        }
+                    }
+                } else {
+                    for (i, slot) in fe.drones.iter_mut().enumerate() {
+                        if let Some(d) = slot.as_mut() {
+                            let diff = d.op - d.last;
+                            d.last = d.op;
+                            num2 += diff;
+                            if i < 64 {
+                                fe.ops[i] = d.op;
+                                fe.lasts[i] = d.op;
+                                fe.m_dirty &= !(1u64 << i);
+                            }
+                        }
+                    }
+                    let mut di = 0usize;
+                    while di < fe.drones.len() && fe.global_op_count <= num {
+                        let due = match fe.drones[di].as_ref() {
+                            Some(d) => d.awaited_drone_id < 0 && !se_is_none(&d.pending_se) && d.op <= fe.global_op_count,
+                            None => false,
+                        };
+                        if due {
+                            let changes_cells = !fe.cell_sleepers.is_empty()
+                                && se_may_change_cells(sim, di, &fe.drones[di].as_ref().unwrap().pending_se);
+                            let applied = apply_side_effect_fast(sim, &mut fe, di);
+                            let all_done = match applied {
+                                Ok((_, done)) => done,
+                                Err(e) => {
+                                    if let Some(d) = fe.drones.get_mut(di).and_then(|x| x.as_mut()) {
+                                        d.set_se(FastSE::Error(Box::new(e)));
+                                    }
+                                    fe.sync_bits(di);
+                                    let _ = apply_side_effect_fast(sim, &mut fe, di);
+                                    false
+                                }
+                            };
+                            if all_done {
+                                if num2 != 0 {
+                                    sim.used_power += num2 as f64 / (200.0 * sim.tweak.action_scale()) / 30.0;
+                                }
+                                fe.const_strs = const_strs;
+                                sim.fast_exec = Some(fe);
+                                sim.stop_program_execution();
+                                return;
+                            }
+                            if let Some(d) = fe.drones.get_mut(di).and_then(|x| x.as_mut()) {
+                                num2 += d.op - d.last;
+                                d.last = d.op;
+                                if di < 64 {
+                                    fe.ops[di] = d.op;
+                                    fe.lasts[di] = d.op;
+                                    fe.m_dirty &= !(1u64 << di);
+                                }
+                            }
+                            if !fe.sleepers.is_empty() {
+                                let cur_g = fe.global_op_count;
+                                wake_sleepers_fast(sim, &mut fe, cur_g, di);
+                            }
+                            if changes_cells && !fe.cell_sleepers.is_empty() {
+                                let cur_g = fe.global_op_count;
+                                wake_cell_sleepers_fast(sim, &mut fe, &const_strs, cur_g, di);
+                            }
+                        }
+                        di += 1;
+                    }
+                }
+                if num2 != 0 {
+                    sim.used_power += num2 as f64 / (200.0 * sim.tweak.action_scale()) / 30.0;
+                }
+            }
+
+            let g_after = if fe.drones.len() <= 64 {
+                let rw = (fe.m_present & !fe.m_await) & fe.m_in_win;
+                if rw != 0 {
+                    masked_min_i64(&fe.ops, rw, num)
+                } else {
+                    min_ops_run(&fe.ops_run, fe.drones.len(), num)
+                }
+            } else {
+                let mut m = i64::MAX;
+                for d in fe.drones.iter().flatten() {
+                    if d.awaited_drone_id < 0 && d.op < m {
+                        m = d.op;
+                    }
+                }
+                if m < i64::MAX { m } else { num }
+            };
+            fe.global_op_count = g_after;
+            fe.next_execution_time = sim.current_time + dur_mul(sim.op_duration, (g_after - num3) as f64);
+            let adv = g_after.min(num) - num3;
+            if adv != 0 {
+                sim.add_ops_to_current_time(adv as f64);
+            }
+            if g_after > num || sim.paused {
+                break;
+            }
+        }
+        fe.const_strs = const_strs;
+        sim.fast_exec = Some(fe);
+    }
+
+    pub fn drone_report_fast(sim: &Sim) -> String {
+        let Some(fe) = &sim.fast_exec else { return String::new() };
+        let mut lines: Vec<(String, Vec<usize>)> = Vec::new();
+        for (i, d) in fe.drones.iter().enumerate() {
+            let Some(d) = d else { continue };
+            let ln = d.current_line(&fe.prog) as usize;
+            let place = if ln > 0 {
+                let text = std::fs::read_to_string(sim.sh.dir.join(format!("{}.py", fe.prog.file_name)))
+                    .ok()
+                    .and_then(|t| t.lines().nth(ln.wrapping_sub(1)).map(|l| l.trim().chars().take(60).collect::<String>()))
+                    .unwrap_or_default();
+                format!("{}.py line {} `{}`", fe.prog.file_name, ln, text)
+            } else {
+                "?".to_string()
+            };
+            let mut fns: Vec<String> = Vec::new();
+            for f in &d.frames {
+                if f.fid != 0 {
+                    fns.push(fe.prog.funcs[f.fid as usize].name.to_string());
+                }
+            }
+            let wait = if d.awaited_drone_id >= 0 { format!(", in wait_for(drone {})", d.awaited_drone_id) } else { String::new() };
+            let line = format!("{} in {}{}", place, if fns.is_empty() { "<main>".to_string() } else { fns.join(" > ") }, wait);
+            match lines.iter_mut().find(|l| l.0 == line) {
+                Some(l) => l.1.push(i),
+                None => lines.push((line, vec![i])),
+            }
+        }
+        let mut out = String::from("; where the drones are:");
+        for (line, ids) in lines.iter() {
+            let who = if ids.len() == 1 {
+                let pos = sim.drones.get(ids[0]).and_then(|d| d.as_ref()).map(|d| format!(" at ({},{})", d.x, d.y)).unwrap_or_default();
+                format!("drone {}{}", ids[0], pos)
+            } else {
+                format!("drones {}", ids.iter().map(|i| i.to_string()).collect::<Vec<_>>().join(","))
+            };
+            out.push_str(&format!("\n      {}: {}", who, line));
+        }
+        out
+    }
+}
+
+fn warn_fork_late(u: &str, l: i32, late: f64) {
+    static WARNED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if late > 2.0 && !WARNED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+        eprintln!(
+            "warning: --fork-at {}={}: the fork starts {:.1}s after the buy (the base script kept running until only the main drone was left); changes to code that ran in between are not measured",
+            u, l, late
+        );
+    }
+}
+
+enum ScriptProg {
+    Fast(std::sync::Arc<fast_exec::FProgram>),
+    Tree(Rc<Node>),
+}
+
 fn run_once_inner(cfg: &Config, seed: i32) -> R<RunResult> {
     // dropped last, once everything else of the run is gone
     let _sweep = ScopeSweep;
@@ -22327,7 +35497,6 @@ fn run_once_inner(cfg: &Config, seed: i32) -> R<RunResult> {
             return Err(format!("cannot read {}: {}", cfg.script.display(), e));
         }
     };
-    let tree = parse_kept_source(&name, &code)?;
     let sh = Rc::new(Shared {
         op_duration_ns: Cell::new(2500000),
         current_time: Cell::new(0),
@@ -22344,6 +35513,7 @@ fn run_once_inner(cfg: &Config, seed: i32) -> R<RunResult> {
         None => (0, 0),
     };
     let mut sim = Sim::new(sh.clone(), &cfg.unlocks, cfg.items.clone(), seed, override_size, cfg.max_drones);
+    sim.track_collected = cfg.leaderboard.is_none();
     if cfg.tweak.crn {
         sim.enable_crn(seed);
     }
@@ -22375,32 +35545,104 @@ fn run_once_inner(cfg: &Config, seed: i32) -> R<RunResult> {
     } else if cactus_lb_diag_level() > 0 && sim.cact_prof.is_none() {
         sim.cact_prof = Some(Box::new(CactProf::new(seed, None)));
     }
+    sim.use_fast = fast_exec::can_use(cfg, &sim);
+    let main_prog = if sim.use_fast {
+        match fast_exec::get_or_compile_shared(&name, &code)? {
+            Some(p) => ScriptProg::Fast(p),
+            None => ScriptProg::Tree(parse_kept_source(&name, &code)?),
+        }
+    } else {
+        ScriptProg::Tree(parse_kept_source(&name, &code)?)
+    };
     let start_items = sim.items.clone();
     let world = (sim.wx, sim.wy);
     let max_drones = sim.max_drones();
     let ticks_per_second = 1e9 / sim.op_duration as f64;
     // Execution's constructor registers the main file's code; too much of it stops the run.
-    let code_check = register_leaderboard_code(&sh, &name, &tree);
-    sh.trees.borrow_mut().push(tree.clone());
-    // --fork-at: the base script runs first; `tree` waits for the hand-over
-    let mut fork_tree: Option<Rc<Node>> = None;
+    let code_check = match &main_prog {
+        ScriptProg::Fast(p) => register_leaderboard_code_count(&sh, &name, p.tree_node_count),
+        ScriptProg::Tree(t) => {
+            sh.trees.borrow_mut().push(t.clone());
+            register_leaderboard_code(&sh, &name, t)
+        }
+    };
+    let init_lb_nodes = sh.lb_nodes.get().unwrap_or(0);
+    let mut goal_at: Option<f64> = None;
+    let _fork_deps_guard = fork_cache::ForkDepsGuard;
+    let mut fork_snap_key: Option<(run_cache::Key, std::path::PathBuf)> = None;
+    // --fork-at: the base script runs first; `main_prog` waits for the hand-over
+    let mut fork_prog: Option<ScriptProg> = None;
+    let start_prog = |sim: &mut Sim, sp: ScriptProg| match sp {
+        ScriptProg::Fast(p) => sim.start_program_execution_fast(p),
+        ScriptProg::Tree(t) => sim.start_program_execution(t),
+    };
+    let mut main_prog_opt = Some(main_prog);
     match &cfg.fork {
         Some((base, n, l)) => {
-            let bname = split_variant(base).0.file_stem().and_then(|s| s.to_str()).unwrap_or("base").to_string();
-            let bcode = read_source(base).ok_or_else(|| format!("cannot read {}", base.display()))?;
-            let btree = parse_kept_source(&bname, &bcode)?;
-            sh.trees.borrow_mut().push(btree.clone());
-            sim.fork_at = Some((*n, *l));
-            sim.start_program_execution(btree);
-            fork_tree = Some(tree);
+            let can_snap = sim.replay.is_none() && sim.give.is_empty() && sim.sun_grow.is_empty();
+            let fkey = if can_snap { fork_cache::key(cfg, seed, base, n, *l) } else { None };
+            let mut restored = false;
+            if let Some(k) = fkey {
+                if let Some(snap) = fork_cache::load(k, base) {
+                    let until_ok = match cfg.tweak.until {
+                        Some((uu, ul)) => ul > 0 && snap.num_unlocked(uu) < ul,
+                        None => true,
+                    };
+                    if until_ok {
+                        goal_at = snap.restore(&mut sim, &sh);
+                        warn_fork_late(n, *l, dur_seconds(sim.current_time) - sim.fork_hit_t);
+                        if sim.prof.is_some() {
+                            let t = dur_seconds(sim.current_time);
+                            let mut p = Prof::new(sim.max_drones());
+                            p.start = t;
+                            p.cap_t = t;
+                            p.pw_t = t;
+                            p.segs.push(SegInfo { label: "(before the fork)".into(), t, bottleneck: None, ready: t, drones: 0, slack_fns: Vec::new() });
+                            p.seg_cap.push(0.0);
+                            p.nopower.push(0.0);
+                            p.inv.push((t, sim.items.clone()));
+                            sim.prof = Some(Box::new(p));
+                        }
+                        if let Some(cp) = &mut sim.cact_prof {
+                            cp.reset();
+                        }
+                        start_prog(&mut sim, main_prog_opt.take().unwrap());
+                        restored = true;
+                    }
+                }
+            }
+            if !restored {
+                if let Some(k) = fkey {
+                    run_cache::FORK_DEPS.with(|d| *d.borrow_mut() = Some(Vec::new()));
+                    fork_snap_key = Some((k, base.clone()));
+                }
+                let bname = split_variant(base).0.file_stem().and_then(|s| s.to_str()).unwrap_or("base").to_string();
+                let bcode = read_source(base).ok_or_else(|| format!("cannot read {}", base.display()))?;
+                let bprog = if sim.use_fast {
+                    match fast_exec::get_or_compile_shared(&bname, &bcode)? {
+                        Some(p) => ScriptProg::Fast(p),
+                        None => {
+                            let t = parse_kept_source(&bname, &bcode)?;
+                            sh.trees.borrow_mut().push(t.clone());
+                            ScriptProg::Tree(t)
+                        }
+                    }
+                } else {
+                    let t = parse_kept_source(&bname, &bcode)?;
+                    sh.trees.borrow_mut().push(t.clone());
+                    ScriptProg::Tree(t)
+                };
+                sim.fork_at = Some((*n, *l));
+                start_prog(&mut sim, bprog);
+                fork_prog = main_prog_opt.take();
+            }
         }
-        None => sim.start_program_execution(tree),
+        None => start_prog(&mut sim, main_prog_opt.take().unwrap()),
     }
     if let Err(e) = code_check {
         sim.error = Some(e);
     }
     let lb = cfg.leaderboard;
-    let mut goal_at: Option<f64> = None;
     let item_id = cfg.item.as_deref().map(item_id);
     let (mut limit, max_limit, wall_limit) = match lb {
         Some(_) => (
@@ -22413,9 +35655,11 @@ fn run_once_inner(cfg: &Config, seed: i32) -> R<RunResult> {
     // MainSim.Update: goalTime = sim.CurrentTime + min(deltaTime, 0.2) * TimeFactor, once per frame
     let frame = dur_from_seconds((1.0 / cfg.fps).min(0.2));
     let wall_start = std::time::Instant::now();
+    let mut frame_ctr: u32 = 0;
     loop {
         while sim.current_time < limit && sim.error.is_none() && !sim.finished {
-            if wall_start.elapsed().as_secs_f64() > wall_limit {
+            frame_ctr = frame_ctr.wrapping_add(1);
+            if frame_ctr & 255 == 0 && wall_start.elapsed().as_secs_f64() > wall_limit {
                 sim.error = Some(format!(
                     "something in this run is taking too long, make an optimization that keeps this run under {}s for whatever code you are running and push it (stopped after {:.1}s of real time at {:.1}s game time){}",
                     wall_limit,
@@ -22439,30 +35683,26 @@ fn run_once_inner(cfg: &Config, seed: i32) -> R<RunResult> {
                 if sim.replay.is_some() {
                     sim.replay_tick();
                 }
-                if sim.error.is_some() || sim.finished || sim.until_at.is_some() || (sim.fork_hit && fork_tree.is_some() && sim.main_alone()) {
+                if sim.error.is_some() || sim.finished || sim.until_at.is_some() || (sim.fork_hit && fork_prog.is_some() && sim.main_alone()) {
                     break;
                 }
             }
             if sim.replay.is_some() {
                 sim.replay_tick();
             }
-            if fork_tree.is_some() && sim.error.is_none() {
+            if fork_prog.is_some() && sim.error.is_none() {
                 if sim.fork_hit && sim.main_alone() {
                     // --fork-at: the base script stops here (as if the player pressed stop) and
                     // the measured script starts from its top on the same farm, items and time
                     sim.stop_program_execution();
-                    {
-                        // the hand-over waits until only the main drone is left: a fork point
-                        // inside a multi-drone stretch silently starts much later than the buy
-                        static WARNED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-                        let late = dur_seconds(sim.current_time) - sim.fork_hit_t;
-                        if late > 2.0 && !WARNED.swap(true, std::sync::atomic::Ordering::Relaxed) {
-                            eprintln!(
-                                "warning: --fork-at {}={}: the fork starts {:.1}s after the buy (the base script kept running until only the main drone was left); changes to code that ran in between are not measured",
-                                sim.fork_at.map_or("", |f| f.0), sim.fork_at.map_or(0, |f| f.1), late
-                            );
+                    if let Some((fk, ref fbase)) = fork_snap_key.take() {
+                        let fdeps = run_cache::FORK_DEPS.with(|d| d.borrow_mut().take()).unwrap_or_default();
+                        if sim.until_at.is_none() {
+                            let snap = fork_cache::SimSnap::capture(&sim, &sh, fbase, &fdeps, goal_at, init_lb_nodes, &name);
+                            fork_cache::store(fk, snap);
                         }
                     }
+                    warn_fork_late(sim.fork_at.map_or("", |f| f.0), sim.fork_at.map_or(0, |f| f.1), dur_seconds(sim.current_time) - sim.fork_hit_t);
                     sim.fork_at = None;
                     if sim.prof.is_some() {
                         // --profile with --fork-at covers only the measured script's part
@@ -22483,7 +35723,7 @@ fn run_once_inner(cfg: &Config, seed: i32) -> R<RunResult> {
                     if let Some(cp) = &mut sim.cact_prof {
                         cp.reset();
                     }
-                    sim.start_program_execution(fork_tree.take().unwrap());
+                    start_prog(&mut sim, fork_prog.take().unwrap());
                     continue;
                 } else if sim.finished {
                     sim.error = Some("--fork-at: the base script ended before it bought the fork unlock".into());
@@ -22493,7 +35733,7 @@ fn run_once_inner(cfg: &Config, seed: i32) -> R<RunResult> {
                 // --until: the run ends the moment that unlock is bought
                 sim.stop_program_execution();
                 sim.set_time(t);
-                if fork_tree.is_some() && sim.error.is_none() {
+                if fork_prog.is_some() && sim.error.is_none() {
                     // the measured script never ran: its result would be the base script's,
                     // a silent +0.000 in a paired screen
                     let (fu, fl) = sim.fork_at.unwrap_or(("?", 0));
@@ -22727,52 +35967,125 @@ fn run_parallel(cfg: &Config, seeds: &[i32], workers: usize) -> Vec<R<RunResult>
 /// does not share the CPU with many runs that would only be dropped. The game time each run under
 /// way has reached is a floor for its time: once the runs before a job are sure to cover the
 /// budget, that job and every later one stop (STOP_FROM), as accept would drop them.
+/// Persistent worker thread pool for run_stream: keeps worker threads (and their per-thread
+/// parsed AST cache, compiled code, and pool allocator free lists) alive across all scripts in a
+/// multi-script comparison or mutsearch batch.
+struct SimPool {
+    st: std::sync::Mutex<(VecDeque<Box<dyn FnOnce() + Send>>, usize)>,
+    cv: std::sync::Condvar,
+}
+impl SimPool {
+    fn global() -> &'static SimPool {
+        static P: std::sync::OnceLock<SimPool> = std::sync::OnceLock::new();
+        P.get_or_init(|| SimPool { st: std::sync::Mutex::new((VecDeque::new(), 0)), cv: std::sync::Condvar::new() })
+    }
+    fn ensure_threads(&self, need: usize) {
+        let mut g = self.st.lock().unwrap();
+        while g.1 < need {
+            g.1 += 1;
+            let spawned = std::thread::Builder::new().stack_size(256 << 20).spawn(|| loop {
+                let task = {
+                    let p = SimPool::global();
+                    let mut g = p.st.lock().unwrap();
+                    while g.0.is_empty() {
+                        g = p.cv.wait(g).unwrap();
+                    }
+                    g.0.pop_front().unwrap()
+                };
+                task();
+            });
+            if let Err(e) = spawned {
+                eprintln!("error: cannot start a worker thread: {}", e);
+                std::process::exit(1);
+            }
+        }
+    }
+    fn submit(&self, f: Box<dyn FnOnce() + Send>) {
+        let mut g = self.st.lock().unwrap();
+        g.0.push_back(f);
+        self.cv.notify_one();
+    }
+}
+
 const FIRST_RUNS: usize = 4;
 fn run_stream(cfg: &Config, first_seed: i32, workers: usize, limit: Option<usize>, budget: Option<f64>, mut accept: impl FnMut(i32, R<RunResult>) -> bool) {
     use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
     struct Progress {
         /// game time of every result received so far, in or out of order
         known: f64,
         received: usize,
         stop: bool,
     }
-    let next = AtomicUsize::new(0);
-    let progress = std::sync::Mutex::new(Progress { known: 0.0, received: 0, stop: false });
-    let changed = std::sync::Condvar::new();
-    let (tx, rx) = std::sync::mpsc::channel::<(usize, R<RunResult>)>();
+    struct SharedStream {
+        cfg: Config,
+        next: AtomicUsize,
+        progress: std::sync::Mutex<Progress>,
+        changed: std::sync::Condvar,
+        slots: Vec<std::sync::atomic::AtomicU64>,
+        done: std::sync::Mutex<usize>,
+        done_cv: std::sync::Condvar,
+    }
     STOP_FROM.store(usize::MAX, Ordering::Relaxed);
     let nworkers = workers.max(1).min(limit.unwrap_or(usize::MAX).max(1));
-    // each worker's job and how far its run has got (see RUN_JOB)
-    let slots: Vec<std::sync::atomic::AtomicU64> = (0..nworkers).map(|_| std::sync::atomic::AtomicU64::new(PROGRESS_IDLE)).collect();
-    std::thread::scope(|scope| {
-        for w in 0..nworkers {
-            let tx = tx.clone();
-            let (next, progress, changed) = (&next, &progress, &changed);
-            let slot = &slots[w];
-            let spawned = std::thread::Builder::new().stack_size(256 << 20).spawn_scoped(scope, move || loop {
+    let shared = Arc::new(SharedStream {
+        cfg: Config {
+            script: cfg.script.clone(),
+            item: cfg.item.clone(),
+            unlocks: cfg.unlocks.clone(),
+            items: cfg.items.clone(),
+            world_size: cfg.world_size,
+            max_drones: cfg.max_drones,
+            fps: cfg.fps,
+            echo: cfg.echo,
+            leaderboard: cfg.leaderboard,
+            tweak: cfg.tweak.clone(),
+            profile: cfg.profile,
+            audit: cfg.audit,
+            fork: cfg.fork.clone(),
+        },
+        next: AtomicUsize::new(0),
+        progress: std::sync::Mutex::new(Progress { known: 0.0, received: 0, stop: false }),
+        changed: std::sync::Condvar::new(),
+        slots: (0..nworkers).map(|_| std::sync::atomic::AtomicU64::new(PROGRESS_IDLE)).collect(),
+        done: std::sync::Mutex::new(0),
+        done_cv: std::sync::Condvar::new(),
+    });
+    let (tx, rx) = std::sync::mpsc::channel::<(usize, R<RunResult>)>();
+    let pool = SimPool::global();
+    pool.ensure_threads(nworkers);
+    for w in 0..nworkers {
+        let tx = tx.clone();
+        let sh = shared.clone();
+        pool.submit(Box::new(move || {
+            let slot = &sh.slots[w];
+            loop {
                 {
-                    let mut p = progress.lock().unwrap();
+                    let mut p = sh.progress.lock().unwrap();
                     loop {
                         if p.stop {
-                            return;
+                            break;
                         }
-                        let stopped = next.load(Ordering::Relaxed) >= STOP_FROM.load(Ordering::Relaxed);
+                        let stopped = sh.next.load(Ordering::Relaxed) >= STOP_FROM.load(Ordering::Relaxed);
                         let covered = stopped || match budget {
                             Some(b) if p.received > 0 => {
                                 let mean = p.known / p.received as f64;
-                                let under_way = next.load(Ordering::Relaxed) - p.received;
+                                let under_way = sh.next.load(Ordering::Relaxed) - p.received;
                                 p.known + (under_way as f64 - 1.0) * mean >= b
                             }
-                            Some(_) => next.load(Ordering::Relaxed) >= FIRST_RUNS,
+                            Some(_) => sh.next.load(Ordering::Relaxed) >= FIRST_RUNS,
                             None => false,
                         };
                         if !covered {
                             break;
                         }
-                        p = changed.wait(p).unwrap();
+                        p = sh.changed.wait(p).unwrap();
+                    }
+                    if p.stop {
+                        break;
                     }
                 }
-                let job = next.fetch_add(1, Ordering::Relaxed);
+                let job = sh.next.fetch_add(1, Ordering::Relaxed);
                 if limit.map_or(false, |l| job >= l) {
                     break;
                 }
@@ -22781,7 +36094,7 @@ fn run_stream(cfg: &Config, first_seed: i32, workers: usize, limit: Option<usize
                     slot.store((job as u64) << PROGRESS_TIME_BITS, Ordering::Relaxed);
                     RUN_JOB.with(|j| j.set((job, slot as *const _)));
                 }
-                let r = run_once(cfg, first_seed.wrapping_add(job as i32));
+                let r = run_once(&sh.cfg, first_seed.wrapping_add(job as i32));
                 if tracked {
                     RUN_JOB.with(|j| j.set((usize::MAX, std::ptr::null())));
                     slot.store(PROGRESS_IDLE, Ordering::Relaxed);
@@ -22789,83 +36102,85 @@ fn run_stream(cfg: &Config, first_seed: i32, workers: usize, limit: Option<usize
                 if tx.send((job, r)).is_err() {
                     break;
                 }
-            });
-            if let Err(e) = spawned {
-                eprintln!("error: cannot start a worker thread: {}", e);
-                std::process::exit(1);
             }
-        }
-        drop(tx);
-        let mut pending: std::collections::BTreeMap<usize, R<RunResult>> = std::collections::BTreeMap::new();
-        let mut want = 0usize;
-        let mut accepting = true;
-        // game time of the runs accepted so far, summed in the order accept sums them
-        let mut accepted = 0.0f64;
-        loop {
-            let (job, r) = match rx.recv_timeout(std::time::Duration::from_millis(2)) {
-                Ok(m) => m,
-                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
-                    if let (Some(b), true) = (budget, accepting) {
-                        // Floors for the jobs from `want` on, in order: a finished run's time, a
-                        // running one's time so far. Once they cover the budget at job j, accept
-                        // will stop at j or before (each time only grows, and so does a sum of them).
-                        let mut floors: std::collections::HashMap<usize, f64> = std::collections::HashMap::new();
-                        for sl in slots.iter() {
-                            let v = sl.load(Ordering::Relaxed);
-                            if v != PROGRESS_IDLE {
-                                let t = v & ((1u64 << PROGRESS_TIME_BITS) - 1);
-                                floors.insert((v >> PROGRESS_TIME_BITS) as usize, dur_seconds(t as i64));
-                            }
-                        }
-                        let mut sum = accepted;
-                        let mut j = want;
-                        loop {
-                            let f = match pending.get(&j) {
-                                Some(Ok(r)) => r.elapsed,
-                                Some(Err(_)) => break,
-                                None => match floors.get(&j) {
-                                    Some(&t) => t,
-                                    None => break,
-                                },
-                            };
-                            sum += f;
-                            if sum >= b {
-                                if j + 1 < STOP_FROM.load(Ordering::Relaxed) {
-                                    STOP_FROM.store(j + 1, Ordering::Relaxed);
-                                    changed.notify_all();
-                                }
-                                break;
-                            }
-                            j += 1;
+            drop(tx);
+            let mut d = sh.done.lock().unwrap();
+            *d += 1;
+            if *d == nworkers {
+                sh.done_cv.notify_one();
+            }
+        }));
+    }
+    drop(tx);
+    let mut pending: std::collections::BTreeMap<usize, R<RunResult>> = std::collections::BTreeMap::new();
+    let mut want = 0usize;
+    let mut accepting = true;
+    let mut accepted = 0.0f64;
+    loop {
+        let (job, r) = match rx.recv_timeout(std::time::Duration::from_millis(2)) {
+            Ok(m) => m,
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                if let (Some(b), true) = (budget, accepting) {
+                    let mut floors: std::collections::HashMap<usize, f64> = std::collections::HashMap::new();
+                    for sl in shared.slots.iter() {
+                        let v = sl.load(Ordering::Relaxed);
+                        if v != PROGRESS_IDLE {
+                            let t = v & ((1u64 << PROGRESS_TIME_BITS) - 1);
+                            floors.insert((v >> PROGRESS_TIME_BITS) as usize, dur_seconds(t as i64));
                         }
                     }
-                    continue;
+                    let mut sum = accepted;
+                    let mut j = want;
+                    loop {
+                        let f = match pending.get(&j) {
+                            Some(Ok(r)) => r.elapsed,
+                            Some(Err(_)) => break,
+                            None => match floors.get(&j) {
+                                Some(&t) => t,
+                                None => break,
+                            },
+                        };
+                        sum += f;
+                        if sum >= b {
+                            if j + 1 < STOP_FROM.load(Ordering::Relaxed) {
+                                STOP_FROM.store(j + 1, Ordering::Relaxed);
+                                shared.changed.notify_all();
+                            }
+                            break;
+                        }
+                        j += 1;
+                    }
                 }
-                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
-            };
-            if !accepting {
                 continue;
             }
-            {
-                let mut p = progress.lock().unwrap();
-                p.known += r.as_ref().map(|r| r.elapsed).unwrap_or(0.0);
-                p.received += 1;
-            }
-            pending.insert(job, r);
-            while let Some(r) = pending.remove(&want) {
-                let t = r.as_ref().map(|r| r.elapsed).unwrap_or(0.0);
-                if !accept(first_seed.wrapping_add(want as i32), r) {
-                    accepting = false;
-                    progress.lock().unwrap().stop = true;
-                    STOP_FROM.store(0, Ordering::Relaxed);
-                    break;
-                }
-                accepted += t;
-                want += 1;
-            }
-            changed.notify_all();
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+        };
+        if !accepting {
+            continue;
         }
-    });
+        {
+            let mut p = shared.progress.lock().unwrap();
+            p.known += r.as_ref().map(|r| r.elapsed).unwrap_or(0.0);
+            p.received += 1;
+        }
+        pending.insert(job, r);
+        while let Some(r) = pending.remove(&want) {
+            let t = r.as_ref().map(|r| r.elapsed).unwrap_or(0.0);
+            if !accept(first_seed.wrapping_add(want as i32), r) {
+                accepting = false;
+                shared.progress.lock().unwrap().stop = true;
+                STOP_FROM.store(0, Ordering::Relaxed);
+                break;
+            }
+            accepted += t;
+            want += 1;
+        }
+        shared.changed.notify_all();
+    }
+    let mut d = shared.done.lock().unwrap();
+    while *d < nworkers {
+        d = shared.done_cv.wait(d).unwrap();
+    }
 }
 
 fn clock(seconds: f64) -> String {
