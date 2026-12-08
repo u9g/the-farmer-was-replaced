@@ -413,77 +413,8 @@ def e_3_c0_hi_unr(clim):
 				return False
 		plant(ENTITY_CARROT)
 	return False
-def e_3_c0_g2_unr(wc, idx, tr_q, co_g, cw_ok, y_tree, y_car, y_bush, loc, cs, wt, req, reqc):
-	global PENDING_WOOD_RESERVE
-	global PENDING_CARROT_RESERVE
-	if wc == ENTITY_GRASS:
-		if get_ground_type() == GROUND_SOIL:
-			if co_g:
-				till()
-			else:
-				plant(ENTITY_GRASS)
-	elif wc == ENTITY_TREE:
-		req[idx] = 0
-		if plant(ENTITY_TREE):
-			PENDING_WOOD_RESERVE += y_tree
-			if tr_q:
-				mt = False
-				for rr in LOOP_RANGE_9:
-					cc, (cx, cy) = get_companion()
-					li, pc = loc[cx][cy]
-					if li:
-						wci = wt[li]
-						if not wci:
-							wt[li] = cc
-							req[idx] = li
-							reqc[idx] = cc
-							mt = True
-							break
-						elif wci == cc:
-							req[idx] = li
-							reqc[idx] = cc
-							mt = True
-							break
-					elif cc == cs[pc]:
-						mt = True
-						break
-					if not rr:
-						break
-					harvest()
-					plant(ENTITY_TREE)
-				if mt:
-					mh_wat1()
-	elif wc == ENTITY_CARROT:
-		if get_ground_type() != GROUND_SOIL:
-			till()
-		if plant(ENTITY_CARROT):
-			PENDING_CARROT_RESERVE += y_car
-			cc, (cx, cy) = get_companion()
-			li, pc = loc[cx][cy]
-			if li:
-				wci = wt[li]
-				if wci:
-					if wci != cc:
-						req[idx] = 0
-						return
-				if cc == ENTITY_TREE:
-					if pc:
-						if tr_q:
-							req[idx] = 0
-							return
-				wt[li] = cc
-				req[idx] = li
-				reqc[idx] = cc
-				if cw_ok:
-					mh_wat1()
-			else:
-				req[idx] = 0
-		else:
-			req[idx] = 0
-	else:
-		req[idx] = 0
-		if plant(wc):
-			PENDING_WOOD_RESERVE += y_bush
+def e_3_c0_g2_unr():
+	pass
 def ls_spawn(lo, hi, wet, b):
 	while hi - lo > 1:
 		mid = (lo + hi + 1) // 2
@@ -638,176 +569,10 @@ def e_3_s3_lap():
 	e_3_c1f(East)
 	harvest()
 	move(East)
-def e_3_c1g(idx, ix, iy, det, gx, gy):
-	det[idx] = False
-	cmp = get_companion()
-	if cmp:
-		cc, (cx, cy) = cmp
-		dx = cx - ix
-		dy = cy - iy
-		if dx:
-			for d in gx[dx]:
-				move(d)
-		if dy:
-			for d in gy[dy]:
-				move(d)
-		e2 = get_entity_type()
-		if e2 != cc:
-			if cc != ENTITY_TREE or not (cx + cy) % 2:
-				if e2:
-					if e2 != ENTITY_GRASS:
-						harvest()
-				if cc == ENTITY_GRASS:
-					if get_ground_type() == GROUND_SOIL:
-						plant(ENTITY_GRASS)
-				elif cc == ENTITY_CARROT:
-					if num_items(ITEM_WOOD) >= CARROT_SEED_WOOD_COST:
-						if num_items(ITEM_HAY) >= CARROT_SEED_HAY_COST:
-							if get_ground_type() != GROUND_SOIL:
-								till()
-							plant(ENTITY_CARROT)
-				else:
-					plant(cc)
-		if dx:
-			for d in gx[-dx]:
-				move(d)
-		if dy:
-			for d in gy[-dy]:
-				move(d)
-def e_3_c1b20(wc, idx, ce, co, ce_t, co_g, gr_q, car_q_all, car_wat, tw_iw, y_tree, y_car, y_bush, loc, loc_o, cs, wt, req, reqc, det):
-	global PENDING_WOOD_RESERVE
-	global PENDING_CARROT_RESERVE
-	if wc == ENTITY_GRASS:
-		if get_ground_type() == GROUND_SOIL:
-			if co_g:
-				till()
-			else:
-				plant(ENTITY_GRASS)
-		if gr_q:
-			for rr in LOOP_RANGE_9:
-				cmp = get_companion()
-				if not cmp:
-					req[idx] = 0
-					break
-				cc, (cx, cy) = cmp
-				li, pc = loc[cy][cx]
-				if li:
-					wci = wt[li]
-					if not wci or wci == cc:
-						if not pc or cc != ENTITY_TREE:
-							wt[li] = cc
-							req[idx] = li
-							reqc[idx] = cc
-							break
-				elif cc == cs[pc]:
-					req[idx] = 0
-					break
-				if not rr:
-					req[idx] = 0
-					break
-				plant(ENTITY_GRASS)
-		else:
-			req[idx] = 0
-	elif wc == ENTITY_CARROT:
-		if get_ground_type() != GROUND_SOIL:
-			till()
-		if plant(ENTITY_CARROT):
-			PENDING_CARROT_RESERVE += y_car
-			mc = False
-			if car_q_all:
-				for rr in REROLL_TWO_TRIES_TUPLE:
-					cmp = get_companion()
-					if not cmp:
-						req[idx] = 0
-						break
-					cc, (cx, cy) = cmp
-					li, pc = loc[cy][cx]
-					if li:
-						if not (pc and cc == ENTITY_TREE):
-							wci = wt[li]
-							if not wci or wci == cc:
-								wt[li] = cc
-								req[idx] = li
-								reqc[idx] = cc
-								mc = True
-								break
-					if pc:
-						if cc != ENTITY_TREE:
-							req[idx] = 0
-							det[idx] = True
-							mc = True
-							break
-					elif not ce_t:
-						req[idx] = 0
-						det[idx] = True
-						mc = True
-						break
-					if cc == cs[pc]:
-						req[idx] = 0
-						mc = True
-						break
-					if not rr:
-						req[idx] = 0
-						break
-					if num_items(ITEM_WOOD) < CARROT_SEED_WOOD_COST_X15:
-						req[idx] = 0
-						break
-					if num_items(ITEM_HAY) < CARROT_SEED_HAY_COST_X15:
-						req[idx] = 0
-						break
-					harvest()
-					if not plant(ENTITY_CARROT):
-						req[idx] = 0
-						break
-			else:
-				req[idx] = 0
-			if mc:
-				if car_wat:
-					mh_wat2(0.5, 10)
-		else:
-			req[idx] = 0
-	elif wc == ENTITY_TREE:
-		if plant(ENTITY_TREE):
-			PENDING_WOOD_RESERVE += y_tree
-			if ce_t:
-				mh_wat2(0.35, tw_iw)
-			for rr in LOOP_RANGE_9:
-				cmp = get_companion()
-				if not cmp:
-					req[idx] = 0
-					break
-				cc, (cx, cy) = cmp
-				li, pc = loc_o[cy][cx]
-				if li:
-					wci = wt[li]
-					if not wci or wci == cc:
-						wt[li] = cc
-						req[idx] = li
-						reqc[idx] = cc
-						break
-				elif pc:
-					if cc == co:
-						req[idx] = 0
-						if not NEEDS_ANY_HAY:
-							det[idx] = True
-						break
-				elif cc == ce:
-					req[idx] = 0
-					break
-				if not rr:
-					req[idx] = 0
-					if not li:
-						if pc:
-							det[idx] = True
-					break
-				harvest()
-				plant(ENTITY_TREE)
-		else:
-			req[idx] = 0
-	else:
-		req[idx] = 0
-		if plant(wc):
-			PENDING_WOOD_RESERVE += y_bush
+def e_3_c1g():
+	pass
+def e_3_c1b20():
+	pass
 def ls_main():
 	global SUNFLOWER_WEIRD_START_STOCK
 	global SUNFLOWER_CHAIN_MAZE_DATA
@@ -4368,51 +4133,84 @@ def mixed_ham(cl, m, n, k, lp, goal, fm, pi, di=0, dd=1):
 						if not did_b:
 							car_q_all = ce == ENTITY_CARROT or co == ENTITY_CARROT
 							car_wat = cw_ok and car_q_all
-							if not pf_v and ce == ENTITY_CARROT and co == ENTITY_CARROT:
-								for idx, ix, iy, mv, pr in seg_k:
-									wc = wt[idx]
-									if can_harvest():
-										if det[idx]:
-											e_3_c1g(idx, ix, iy, det, gx, gy)
+							for idx, ix, iy, mv, pr in seg_k:
+								wc = wt[idx]
+								if can_harvest():
+									if det[idx]:
+										det[idx] = False
+										cmp = get_companion()
+										if cmp:
+											cc, (cx, cy) = cmp
+											dx = cx - ix
+											dy = cy - iy
+											if dx:
+												for d in gx[dx]:
+													move(d)
+											if dy:
+												for d in gy[dy]:
+													move(d)
+											e2 = get_entity_type()
+											if e2 != cc:
+												if cc != ENTITY_TREE or not (cx + cy) % 2:
+													if e2:
+														if e2 != ENTITY_GRASS:
+															harvest()
+													if cc == ENTITY_GRASS:
+														if get_ground_type() == GROUND_SOIL:
+															plant(ENTITY_GRASS)
+													elif cc == ENTITY_CARROT:
+														if num_items(ITEM_WOOD) >= CARROT_SEED_WOOD_COST:
+															if num_items(ITEM_HAY) >= CARROT_SEED_HAY_COST:
+																if get_ground_type() != GROUND_SOIL:
+																	till()
+																plant(ENTITY_CARROT)
+													else:
+														plant(cc)
+											if dx:
+												for d in gx[-dx]:
+													move(d)
+											if dy:
+												for d in gy[-dy]:
+													move(d)
+									harvest()
+									if pf_v:
+										if num_items(ITEM_CARROT) >= pf_v:
+											return (k, COMPANION_REQUESTS)
+								else:
+									e = get_entity_type()
+									if e:
+										if e != ENTITY_GRASS:
+											if not wc:
+												mh_kp(idx, req, reqc, wt)
+												move(mv)
+												continue
+											if wc == e:
+												wt[idx] = None
+												mh_kp(idx, req, reqc, wt)
+												move(mv)
+												continue
+											if e == ce:
+												mh_kp(idx, req, reqc, wt)
+												move(mv)
+												continue
 										harvest()
-									else:
-										e = get_entity_type()
-										if e:
-											if e != ENTITY_GRASS:
-												if not wc:
-													mh_kp(idx, req, reqc, wt)
-													move(mv)
-													continue
-												if wc == e:
-													wt[idx] = None
-													mh_kp(idx, req, reqc, wt)
-													move(mv)
-													continue
-												if e == ENTITY_CARROT:
-													mh_kp(idx, req, reqc, wt)
-													move(mv)
-													continue
-											harvest()
-										if det[idx]:
-											det[idx] = False
-									if wc:
-										wt[idx] = None
-										if wc == ENTITY_GRASS:
-											if get_ground_type() == GROUND_SOIL:
-												plant(ENTITY_GRASS)
-											req[idx] = 0
-										elif wc == ENTITY_BUSH:
-											req[idx] = 0
-											if plant(ENTITY_BUSH):
-												PENDING_WOOD_RESERVE += y_bush
-										else:
-											e_3_c1b20(wc, idx, ce, co, ce_t, co_g, gr_q, car_q_all, car_wat, tw_iw, y_tree, y_car, y_bush, loc, loc_o, cs, wt, req, reqc, det)
-									else:
-										if get_ground_type() != GROUND_SOIL:
-											till()
-										if plant(ENTITY_CARROT):
-											PENDING_CARROT_RESERVE += y_car
-											mc = False
+										if pf_v:
+											if num_items(ITEM_CARROT) >= pf_v:
+												return (k, COMPANION_REQUESTS)
+									if det[idx]:
+										det[idx] = False
+								if wc:
+									wt[idx] = None
+									c = wc
+								else:
+									c = cs[pr]
+								if c == ENTITY_CARROT:
+									if get_ground_type() != GROUND_SOIL:
+										till()
+									if plant(ENTITY_CARROT):
+										PENDING_CARROT_RESERVE += y_car
+										mc = False
+										if car_q_all or not wc:
 											for rr in REROLL_TWO_TRIES_TUPLE:
 												cmp = get_companion()
 												if not cmp:
@@ -4423,13 +4221,8 @@ def mixed_ham(cl, m, n, k, lp, goal, fm, pi, di=0, dd=1):
 												if li:
 													if not (pc and cc == ENTITY_TREE):
 														wci = wt[li]
-														if not wci:
+														if not wci or wci == cc:
 															wt[li] = cc
-															req[idx] = li
-															reqc[idx] = cc
-															mc = True
-															break
-														elif wci == cc:
 															req[idx] = li
 															reqc[idx] = cc
 															mc = True
@@ -4440,7 +4233,7 @@ def mixed_ham(cl, m, n, k, lp, goal, fm, pi, di=0, dd=1):
 														det[idx] = True
 														mc = True
 														break
-												else:
+												elif not ce_t:
 													req[idx] = 0
 													det[idx] = True
 													mc = True
@@ -4462,407 +4255,135 @@ def mixed_ham(cl, m, n, k, lp, goal, fm, pi, di=0, dd=1):
 												if not plant(ENTITY_CARROT):
 													req[idx] = 0
 													break
-											if mc:
-												if car_wat:
-													mh_wat2(0.5, 10)
 										else:
 											req[idx] = 0
-									move(mv)
-							elif not pf_v and ce == ENTITY_TREE and co == ENTITY_CARROT:
-								for idx, ix, iy, mv, pr in seg_k:
-									wc = wt[idx]
-									if can_harvest():
-										if det[idx]:
-											e_3_c1g(idx, ix, iy, det, gx, gy)
-										harvest()
+										if mc:
+											if car_wat:
+												mh_wat2(0.5, 10)
 									else:
-										e = get_entity_type()
-										if e:
-											if e != ENTITY_GRASS:
-												if not wc:
-													mh_kp(idx, req, reqc, wt)
-													move(mv)
-													continue
-												if wc == e:
-													wt[idx] = None
-													mh_kp(idx, req, reqc, wt)
-													move(mv)
-													continue
-												if e == ENTITY_TREE:
-													mh_kp(idx, req, reqc, wt)
-													move(mv)
-													continue
-											harvest()
-										if det[idx]:
-											det[idx] = False
-									if wc:
-										wt[idx] = None
-										if wc == ENTITY_GRASS:
-											if get_ground_type() == GROUND_SOIL:
-												plant(ENTITY_GRASS)
-											req[idx] = 0
-										elif wc == ENTITY_BUSH:
-											req[idx] = 0
-											if plant(ENTITY_BUSH):
-												PENDING_WOOD_RESERVE += y_bush
-										else:
-											e_3_c1b20(wc, idx, ce, co, ce_t, co_g, gr_q, car_q_all, car_wat, tw_iw, y_tree, y_car, y_bush, loc, loc_o, cs, wt, req, reqc, det)
-									elif pr:
-										if get_ground_type() != GROUND_SOIL:
+										req[idx] = 0
+								elif c == ENTITY_GRASS:
+									if get_ground_type() == GROUND_SOIL:
+										if co_g:
 											till()
-										if plant(ENTITY_CARROT):
-											PENDING_CARROT_RESERVE += y_car
-											mc = False
-											for rr in REROLL_TWO_TRIES_TUPLE:
-												cmp = get_companion()
-												if not cmp:
-													req[idx] = 0
+										else:
+											plant(ENTITY_GRASS)
+									if gr_q:
+										for rr in LOOP_RANGE_9:
+											cmp = get_companion()
+											if not cmp:
+												req[idx] = 0
+												break
+											cc, (cx, cy) = cmp
+											li, pc = loc[cy][cx]
+											if li:
+												wci = wt[li]
+												if not wci or wci == cc:
+													if not pc or cc != ENTITY_TREE:
+														wt[li] = cc
+														req[idx] = li
+														reqc[idx] = cc
+														break
+											elif cc == cs[pc]:
+												req[idx] = 0
+												break
+											if not rr:
+												req[idx] = 0
+												break
+											plant(ENTITY_GRASS)
+									else:
+										req[idx] = 0
+								elif c == ENTITY_TREE:
+									if plant(ENTITY_TREE):
+										PENDING_WOOD_RESERVE += y_tree
+										if ce_t:
+											mh_wat2(0.35, tw_iw)
+										for rr in LOOP_RANGE_9:
+											cmp = get_companion()
+											if not cmp:
+												req[idx] = 0
+												break
+											cc, (cx, cy) = cmp
+											li, pc = loc_o[cy][cx]
+											if li:
+												wci = wt[li]
+												if not wci or wci == cc:
+													wt[li] = cc
+													req[idx] = li
+													reqc[idx] = cc
 													break
-												cc, (cx, cy) = cmp
-												li, pc = loc[cy][cx]
-												if li:
-													if not (pc and cc == ENTITY_TREE):
-														wci = wt[li]
-														if not wci:
-															wt[li] = cc
-															req[idx] = li
-															reqc[idx] = cc
-															mc = True
-															break
-														elif wci == cc:
-															req[idx] = li
-															reqc[idx] = cc
-															mc = True
-															break
-												if pc:
-													if cc != ENTITY_TREE:
-														req[idx] = 0
+											elif pc:
+												if cc == co:
+													req[idx] = 0
+													if not NEEDS_ANY_HAY:
 														det[idx] = True
-														mc = True
-														break
-												if cc == cs[pc]:
-													req[idx] = 0
-													mc = True
 													break
-												if not rr:
-													req[idx] = 0
-													break
-												if num_items(ITEM_WOOD) < CARROT_SEED_WOOD_COST_X15:
-													req[idx] = 0
-													break
-												if num_items(ITEM_HAY) < CARROT_SEED_HAY_COST_X15:
-													req[idx] = 0
-													break
-												harvest()
-												if not plant(ENTITY_CARROT):
-													req[idx] = 0
-													break
-											if mc:
-												if car_wat:
-													mh_wat2(0.5, 10)
-										else:
-											req[idx] = 0
-									else:
-										if plant(ENTITY_TREE):
-											PENDING_WOOD_RESERVE += y_tree
-											mh_wat2(0.35, tw_iw)
-											for rr in LOOP_RANGE_9:
-												cmp = get_companion()
-												if not cmp:
-													req[idx] = 0
-													break
-												cc, (cx, cy) = cmp
-												li, pc = loc_o[cy][cx]
-												if li:
-													wci = wt[li]
-													if not wci:
-														wt[li] = cc
-														req[idx] = li
-														reqc[idx] = cc
-														break
-													elif wci == cc:
-														req[idx] = li
-														reqc[idx] = cc
-														break
-												elif pc:
-													if cc == co:
-														req[idx] = 0
-														if not NEEDS_ANY_HAY:
-															det[idx] = True
-														break
-												elif cc == ENTITY_TREE:
-													req[idx] = 0
-													break
-												if not rr:
-													req[idx] = 0
-													if not li:
-														if pc:
-															det[idx] = True
-													break
-												harvest()
-												plant(ENTITY_TREE)
-										else:
-											req[idx] = 0
-									move(mv)
-							elif not pf_v and ce == ENTITY_TREE and co == ENTITY_GRASS:
-								for idx, ix, iy, mv, pr in seg_k:
-									wc = wt[idx]
-									if can_harvest():
-										if det[idx]:
-											e_3_c1g(idx, ix, iy, det, gx, gy)
-										harvest()
-									else:
-										e = get_entity_type()
-										if e:
-											if e != ENTITY_GRASS:
-												if not wc:
-													mh_kp(idx, req, reqc, wt)
-													move(mv)
-													continue
-												if wc == e:
-													wt[idx] = None
-													mh_kp(idx, req, reqc, wt)
-													move(mv)
-													continue
-												if e == ENTITY_TREE:
-													mh_kp(idx, req, reqc, wt)
-													move(mv)
-													continue
+											elif cc == ce:
+												req[idx] = 0
+												break
+											if not rr:
+												req[idx] = 0
+												if not li and pc:
+													det[idx] = True
+												break
 											harvest()
-										if det[idx]:
-											det[idx] = False
-									if wc:
-										wt[idx] = None
-										if wc == ENTITY_GRASS:
-											if get_ground_type() == GROUND_SOIL:
-												till()
-											req[idx] = 0
-										elif wc == ENTITY_BUSH:
-											req[idx] = 0
-											if plant(ENTITY_BUSH):
-												PENDING_WOOD_RESERVE += y_bush
-										else:
-											e_3_c1b20(wc, idx, ce, co, ce_t, co_g, gr_q, car_q_all, car_wat, tw_iw, y_tree, y_car, y_bush, loc, loc_o, cs, wt, req, reqc, det)
-									elif pr:
-										if get_ground_type() == GROUND_SOIL:
-											till()
-										req[idx] = 0
-									else:
-										if plant(ENTITY_TREE):
-											PENDING_WOOD_RESERVE += y_tree
-											mh_wat2(0.35, tw_iw)
-											for rr in LOOP_RANGE_9:
-												cmp = get_companion()
-												if not cmp:
-													req[idx] = 0
-													break
-												cc, (cx, cy) = cmp
-												li, pc = loc_o[cy][cx]
-												if li:
-													wci = wt[li]
-													if not wci:
-														wt[li] = cc
-														req[idx] = li
-														reqc[idx] = cc
-														break
-													elif wci == cc:
-														req[idx] = li
-														reqc[idx] = cc
-														break
-												elif pc:
-													if cc == co:
-														req[idx] = 0
-														if not NEEDS_ANY_HAY:
-															det[idx] = True
-														break
-												elif cc == ENTITY_TREE:
-													req[idx] = 0
-													break
-												if not rr:
-													req[idx] = 0
-													if not li:
-														if pc:
-															det[idx] = True
-													break
-												harvest()
-												plant(ENTITY_TREE)
-										else:
-											req[idx] = 0
-									move(mv)
-							else:
-								for idx, ix, iy, mv, pr in seg_k:
-									wc = wt[idx]
-									if can_harvest():
-										if det[idx]:
-											e_3_c1g(idx, ix, iy, det, gx, gy)
-										harvest()
-										if pf_v:
-											if num_items(ITEM_CARROT) >= pf_v:
-												return (k, COMPANION_REQUESTS)
-									else:
-										e = get_entity_type()
-										if e:
-											if e != ENTITY_GRASS:
-												if not wc:
-													mh_kp(idx, req, reqc, wt)
-													move(mv)
-													continue
-												if wc == e:
-													wt[idx] = None
-													mh_kp(idx, req, reqc, wt)
-													move(mv)
-													continue
-												if e == ce:
-													mh_kp(idx, req, reqc, wt)
-													move(mv)
-													continue
-											harvest()
-											if pf_v:
-												if num_items(ITEM_CARROT) >= pf_v:
-													return (k, COMPANION_REQUESTS)
-										if det[idx]:
-											det[idx] = False
-									if wc:
-										wt[idx] = None
-										e_3_c1b20(wc, idx, ce, co, ce_t, co_g, gr_q, car_q_all, car_wat, tw_iw, y_tree, y_car, y_bush, loc, loc_o, cs, wt, req, reqc, det)
-									else:
-										e_3_c1b20(cs[pr], idx, ce, co, ce_t, co_g, gr_q, car_q_all, car_wat, tw_iw, y_tree, y_car, y_bush, loc, loc_o, cs, wt, req, reqc, det)
-									move(mv)
-					else:
-						tr_q = ce_t or m4
-						if not pf_v and ce == ENTITY_CARROT and co == ENTITY_CARROT and not tr_q:
-							for idx, mv, pr in seg_k:
-								wc = wt[idx]
-								if can_harvest():
-									harvest()
-								else:
-									e = get_entity_type()
-									if e:
-										if e != ENTITY_GRASS:
-											if not wc:
-												mh_kp(idx, req, reqc, wt)
-												move(mv)
-												continue
-											if wc == e:
-												wt[idx] = None
-												mh_kp(idx, req, reqc, wt)
-												move(mv)
-												continue
-										harvest()
-								if wc:
-									wt[idx] = None
-									if wc == ENTITY_GRASS:
-										if get_ground_type() == GROUND_SOIL:
-											plant(ENTITY_GRASS)
-									elif wc == ENTITY_BUSH:
-										req[idx] = 0
-										if plant(ENTITY_BUSH):
-											PENDING_WOOD_RESERVE += y_bush
-									else:
-										e_3_c0_g2_unr(wc, idx, tr_q, co_g, cw_ok, y_tree, y_car, y_bush, loc, cs, wt, req, reqc)
-								else:
-									if get_ground_type() != GROUND_SOIL:
-										till()
-									if plant(ENTITY_CARROT):
-										PENDING_CARROT_RESERVE += y_car
-										cc, (cx, cy) = get_companion()
-										li, pc = loc[cx][cy]
-										if li:
-											wci = wt[li]
-											if wci:
-												if wci != cc:
-													req[idx] = 0
-													move(mv)
-													continue
-											wt[li] = cc
-											req[idx] = li
-											reqc[idx] = cc
-											if cw_ok:
-												mh_wat1()
-										else:
-											req[idx] = 0
-									else:
-										req[idx] = 0
-								move(mv)
-						elif not pf_v and ce == ENTITY_TREE and co == ENTITY_CARROT:
-							for idx, mv, pr in seg_k:
-								wc = wt[idx]
-								if can_harvest():
-									harvest()
-								else:
-									e = get_entity_type()
-									if e:
-										if e != ENTITY_GRASS:
-											if not wc:
-												mh_kp(idx, req, reqc, wt)
-												move(mv)
-												continue
-											if wc == e:
-												wt[idx] = None
-												mh_kp(idx, req, reqc, wt)
-												move(mv)
-												continue
-											if e == ENTITY_TREE:
-												mh_kp(idx, req, reqc, wt)
-												move(mv)
-												continue
-										harvest()
-								if wc:
-									wt[idx] = None
-									if wc == ENTITY_GRASS:
-										if get_ground_type() == GROUND_SOIL:
-											plant(ENTITY_GRASS)
-									elif wc == ENTITY_BUSH:
-										req[idx] = 0
-										if plant(ENTITY_BUSH):
-											PENDING_WOOD_RESERVE += y_bush
-									else:
-										e_3_c0_g2_unr(wc, idx, tr_q, co_g, cw_ok, y_tree, y_car, y_bush, loc, cs, wt, req, reqc)
-								elif pr:
-									if get_ground_type() != GROUND_SOIL:
-										till()
-									if plant(ENTITY_CARROT):
-										PENDING_CARROT_RESERVE += y_car
-										cc, (cx, cy) = get_companion()
-										li, pc = loc[cx][cy]
-										if li:
-											wci = wt[li]
-											if wci:
-												if wci != cc:
-													req[idx] = 0
-													move(mv)
-													continue
-											if cc == ENTITY_TREE:
-												if pc:
-													req[idx] = 0
-													move(mv)
-													continue
-											wt[li] = cc
-											req[idx] = li
-											reqc[idx] = cc
-											if cw_ok:
-												mh_wat1()
-										else:
-											req[idx] = 0
+											plant(ENTITY_TREE)
 									else:
 										req[idx] = 0
 								else:
 									req[idx] = 0
-									if plant(ENTITY_TREE):
-										PENDING_WOOD_RESERVE += y_tree
+									if plant(c):
+										PENDING_WOOD_RESERVE += y_bush
+								move(mv)
+					else:
+						tr_q = ce_t or m4
+						for idx, mv, pr in seg_k:
+							wc = wt[idx]
+							if can_harvest():
+								harvest()
+								if pf_v:
+									if num_items(ITEM_CARROT) >= pf_v:
+										return (k, COMPANION_REQUESTS)
+							else:
+								e = get_entity_type()
+								if e:
+									if e != ENTITY_GRASS:
+										if not wc:
+											mh_kp(idx, req, reqc, wt)
+											move(mv)
+											continue
+										if wc == e:
+											wt[idx] = None
+											mh_kp(idx, req, reqc, wt)
+											move(mv)
+											continue
+										if ce_t:
+											if e == ENTITY_TREE:
+												mh_kp(idx, req, reqc, wt)
+												move(mv)
+												continue
+									harvest()
+									if pf_v:
+										if num_items(ITEM_CARROT) >= pf_v:
+											return (k, COMPANION_REQUESTS)
+							if wc:
+								wt[idx] = None
+								c = wc
+							else:
+								c = cs[pr]
+							if c == ENTITY_TREE:
+								req[idx] = 0
+								if plant(ENTITY_TREE):
+									PENDING_WOOD_RESERVE += y_tree
+									if tr_q:
 										mt = False
 										for rr in LOOP_RANGE_9:
 											cc, (cx, cy) = get_companion()
 											li, pc = loc[cx][cy]
 											if li:
 												wci = wt[li]
-												if not wci:
+												if not wci or wci == cc:
 													wt[li] = cc
-													req[idx] = li
-													reqc[idx] = cc
-													mt = True
-													break
-												elif wci == cc:
 													req[idx] = li
 													reqc[idx] = cc
 													mt = True
@@ -4876,43 +4397,46 @@ def mixed_ham(cl, m, n, k, lp, goal, fm, pi, di=0, dd=1):
 											plant(ENTITY_TREE)
 										if mt:
 											mh_wat1()
-								move(mv)
-						else:
-							for idx, mv, pr in seg_k:
-								wc = wt[idx]
-								if can_harvest():
-									harvest()
-									if pf_v:
-										if num_items(ITEM_CARROT) >= pf_v:
-											return (k, COMPANION_REQUESTS)
-								else:
-									e = get_entity_type()
-									if e:
-										if e != ENTITY_GRASS:
-											if not wc:
-												mh_kp(idx, req, reqc, wt)
+							elif c == ENTITY_CARROT:
+								if get_ground_type() != GROUND_SOIL:
+									till()
+								if plant(ENTITY_CARROT):
+									PENDING_CARROT_RESERVE += y_car
+									cc, (cx, cy) = get_companion()
+									li, pc = loc[cx][cy]
+									if li:
+										wci = wt[li]
+										if wci:
+											if wci != cc:
+												req[idx] = 0
 												move(mv)
 												continue
-											if wc == e:
-												wt[idx] = None
-												mh_kp(idx, req, reqc, wt)
-												move(mv)
-												continue
-											if ce_t:
-												if e == ENTITY_TREE:
-													mh_kp(idx, req, reqc, wt)
+										if cc == ENTITY_TREE:
+											if pc:
+												if tr_q:
+													req[idx] = 0
 													move(mv)
 													continue
-										harvest()
-										if pf_v:
-											if num_items(ITEM_CARROT) >= pf_v:
-												return (k, COMPANION_REQUESTS)
-								if wc:
-									wt[idx] = None
-									e_3_c0_g2_unr(wc, idx, tr_q, co_g, cw_ok, y_tree, y_car, y_bush, loc, cs, wt, req, reqc)
+										wt[li] = cc
+										req[idx] = li
+										reqc[idx] = cc
+										if cw_ok:
+											mh_wat1()
+									else:
+										req[idx] = 0
 								else:
-									e_3_c0_g2_unr(cs[pr], idx, tr_q, co_g, cw_ok, y_tree, y_car, y_bush, loc, cs, wt, req, reqc)
-								move(mv)
+									req[idx] = 0
+							elif c == ENTITY_GRASS:
+								if get_ground_type() == GROUND_SOIL:
+									if co_g:
+										till()
+									else:
+										plant(ENTITY_GRASS)
+							else:
+								req[idx] = 0
+								if plant(c):
+									PENDING_WOOD_RESERVE += y_bush
+							move(mv)
 					if has_pi:
 						if num_items(g0) >= v0:
 							if gn == 1 or (gn == 2 and num_items(g1) >= v1) or (gn > 2 and lacking(u0) == None) or num_unlocked(u0) >= u0_lvl:
