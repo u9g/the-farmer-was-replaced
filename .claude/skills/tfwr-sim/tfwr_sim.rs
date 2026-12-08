@@ -29586,6 +29586,9 @@ mod fast_exec {
         pub wait_times: Vec<WaitTimeInfo>,
         pub clock_loops: Vec<ClockLoopInfo>,
         pub pass_loops: Vec<Vec<u16>>,   // loop_id -> written local indices
+        /// loop_id -> a pass of this loop has been steady before: such a loop takes its snapshot on
+        /// entry, so the first pure pass can already be found steady (other loops skip that cost)
+        pub pass_seen: Vec<SeenFlag>,
         pub line_table: Vec<(u32, u32)>, // sorted by pc: (pc, line_num)
     }
 
@@ -31399,6 +31402,7 @@ mod fast_exec {
                 item_gates: fc.item_gates,
                 wait_times: fc.wait_times,
                 clock_loops: fc.clock_loops,
+                pass_seen: fc.pass_loops.iter().map(|_| SeenFlag::default()).collect(),
                 pass_loops: fc.pass_loops,
                 line_table: fc.line_table,
             });
@@ -31474,6 +31478,19 @@ mod fast_exec {
     const PASS_HAS_CLOCK: u8 = 1 << 0;
     const PASS_HAS_WATER: u8 = 1 << 1;
     const PASS_HAS_ITEMS: u8 = 1 << 2;
+
+    #[derive(Default)]
+    pub struct SeenFlag(pub std::sync::atomic::AtomicBool);
+    impl Clone for SeenFlag {
+        fn clone(&self) -> Self {
+            SeenFlag(std::sync::atomic::AtomicBool::new(self.0.load(std::sync::atomic::Ordering::Relaxed)))
+        }
+    }
+    impl std::fmt::Debug for SeenFlag {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            write!(f, "{}", self.0.load(std::sync::atomic::Ordering::Relaxed))
+        }
+    }
 
     #[repr(C)]
     #[derive(Clone, Copy)]
@@ -32921,6 +32938,64 @@ mod fast_exec {
                             d.anchor_flag = true;
                             Some(old_anchor)
                         }
+                    }
+                    // A steady pass with one clock variable stays asleep too: skip_busy_waits_body's checks
+                    // again, for the last pass this window skips (every gated clock read keeps its outcome,
+                    // and so does every comparison on the variable, which then holds that pass's reading).
+                    Some(d) if d.cell_prev.n13 == 1 && d.virt_i == 0 && d.op == old_anchor && d.op <= num
+                        && d.pass_rec && d.cell_cur.n == 0 && !d.cell_prev.bad && d.cell_prev.n > 0
+                        && d.cv_sleep.is_some() && d.cv_prev.is_finite() && d.frames.len() == d.pass_depth => {
+                        let prev = &d.cell_prev;
+                        let pn = prev.n as usize;
+                        let first_op = prev.reads[0].op;
+                        let p = old_anchor - first_op;
+                        let lead = prev.reads[pn - 1].op - first_op;
+                        let tgt = num + 1 - lead;
+                        let mut new_anchor = None;
+                        if p > 0 && old_anchor < tgt {
+                            let anchor = old_anchor + ceil_div_mul(tgt - old_anchor, p);
+                            let time_at = |off: i64| dur_seconds(sim.current_time + dur_mul_i64(sim.op_duration, anchor - p + off - base));
+                            let mut ok = true;
+                            for r in prev.reads[..pn].iter() {
+                                if r.kind == 9 {
+                                    let sign = (r.val[0] >> 16) as i8;
+                                    if clock_outcome_adj(r.arg, sign, time_at(r.op - first_op), r.adj, f64::from_bits(r.val[2])) != (((r.val[0] >> 8) & 1) != 0) {
+                                        ok = false;
+                                        break;
+                                    }
+                                }
+                            }
+                            if ok {
+                                let off = prev.reads[prev.idx13 as usize].op - first_op;
+                                let t_last = time_at(off);
+                                let (pfid, plid) = d.pass_loop;
+                                let fp = d.frames.last().unwrap().fp;
+                                if let Some(cl) = self.prog.funcs[pfid as usize].clock_loops.iter().find(|x| x.loop_id == plid) {
+                                    let lo = eval_clock_outcomes(sim, cl, d.cv_prev, &d.regs, fp, &d.globals);
+                                    if lo.is_some() && lo == eval_clock_outcomes(sim, cl, t_last, &d.regs, fp, &d.globals)
+                                        && d.cv_sleep.map(|x| x.0) == Some(cl.v_local)
+                                    {
+                                        val_set(&mut d.regs[fp + cl.v_local as usize], val_num(t_last));
+                                        let shift = anchor - old_anchor;
+                                        for r in d.cell_prev.reads[..pn].iter_mut() {
+                                            r.op += shift;
+                                        }
+                                        d.op = anchor;
+                                        d.cell_anchor = anchor;
+                                        d.anchor_flag = true;
+                                        if let Some((at, _)) = d.spin_read.as_mut() {
+                                            *at = anchor - p;
+                                        }
+                                        new_anchor = Some(anchor);
+                                    }
+                                }
+                            }
+                        }
+                        if new_anchor.is_none() {
+                            d.cell_anchor = i64::MIN;
+                            d.anchor_flag = false;
+                        }
+                        new_anchor
                     }
                     Some(d) => {
                         d.cell_anchor = i64::MIN;
@@ -35397,6 +35472,7 @@ mod fast_exec {
                             drone.cell_prev.reads[..n].copy_from_slice(&cur.reads[..n]);
                         }
                         keep_snap = exact_same;
+                        func.pass_seen[loop_id as usize].0.store(true, std::sync::atomic::Ordering::Relaxed);
                     } else {
                         drone.cell_prev.mark_bad();
                     }
@@ -35405,7 +35481,7 @@ mod fast_exec {
                     drone.pass_loop = (fid, loop_id);
                     drone.pass_depth = depth;
                     drone.cell_prev.mark_bad();
-                    drone.pass_snap_ok = false;
+                    drone.pass_snap_ok = func.pass_seen[loop_id as usize].0.load(std::sync::atomic::Ordering::Relaxed);
                 }
                 if !keep_snap {
                     drone.clear_pass_snap();
@@ -44796,6 +44872,7 @@ mod fast_exec {
                             drone.cell_prev.reads[..n].copy_from_slice(&cur.reads[..n]);
                         }
                         keep_snap = exact_same;
+                        func.pass_seen[loop_id as usize].0.store(true, std::sync::atomic::Ordering::Relaxed);
                     } else {
                         drone.cell_prev.mark_bad();
                     }
@@ -44804,7 +44881,7 @@ mod fast_exec {
                     drone.pass_loop = (fid, loop_id);
                     drone.pass_depth = depth;
                     drone.cell_prev.mark_bad();
-                    drone.pass_snap_ok = false;
+                    drone.pass_snap_ok = func.pass_seen[loop_id as usize].0.load(std::sync::atomic::Ordering::Relaxed);
                 }
                 if !keep_snap {
                     drone.clear_pass_snap();
