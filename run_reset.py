@@ -582,8 +582,15 @@ def ls_main():
 	SUNFLOWER_CHAIN_MAZE_DATA = None
 def e_3_c0g_w():
 	pass
-def e_3_pcw():
-	pass
+def e_3_pcw(up, c, pt, new_us, pm):
+	for e0, mv, fm, cur, x, pa, pb, dd, u8 in up:
+		move(mv)
+		for d0 in pa:
+			if can_move(d0):
+				if mz_ph1d(cur, c, pa, pt, new_us, pm):
+					return False
+				break
+	return True
 def mz1d_fch(pnd, c, pd, n, dc, do_f):
 	if num_items(ITEM_GOLD) >= MAZE_GOLD_GOAL or not use_item(ITEM_WEIRD_SUBSTANCE, MAZE_SUBSTANCE_COST):
 		return (-1, -1, -1)
@@ -648,8 +655,22 @@ def mz1d_fch(pnd, c, pd, n, dc, do_f):
 		for m_f in dn[::-1]:
 			move(m_f)
 	return (tc0, tx0, ty0)
-def e_3_t1_hi():
-	pass
+def e_3_t1_hi(seed):
+	if num_items(ITEM_WOOD) < 32 or num_items(ITEM_HAY) < 32:
+		return False
+	for iter_idx in (0, 1):
+		if plant(ENTITY_CARROT):
+			while get_water() < 0.75 and num_items(ITEM_WATER):
+				use_item(ITEM_WATER)
+			if num_items(ITEM_FERTILIZER):
+				use_item(ITEM_FERTILIZER)
+			else:
+				while not can_harvest():
+					continue
+			harvest()
+		if plant(ENTITY_PUMPKIN):
+			return True
+	return False
 def e_pm_hvc():
 	# stands in for harvest() in e_pm_go once power_mini sees that the 4x4 round will end short of Expand 4's
 	# 50 carrots: a carrot goes on each of the next cut cells that get no replant, and the round's last cut
@@ -867,11 +888,9 @@ def _run_3x3():
 				harvest()
 			plant(ENTITY_BUSH)
 		move(East)
+	s3_steps = ((North, True), (North, False), (West, True))
 	while not s3:
-		# tc: (0,0)/(0,2) are trees in the five-tree cycle after the Grass 2 burst, so once Speed 3's
-		# carrots are in hand (and on the cell where Speed 3 is bought) they get a tree instead of a
-		# bush: it grows through the burst and is harvested ripe on the first visit after it
-		for mv, tc in ((North, True), (North, False), (West, True)):
+		for mv, tc in s3_steps:
 			e = get_entity_type()
 			if e == ENTITY_CARROT:
 				e_wh()
@@ -889,11 +908,14 @@ def _run_3x3():
 						plant(ENTITY_TREE)
 					else:
 						plant(ENTITY_BUSH)
-				elif num_items(ITEM_WOOD) >= 1 and num_items(ITEM_HAY) >= 1:
-					plant(ENTITY_CARROT)
-					if get_water() < 0.2:
-						use_item(ITEM_WATER)
-				elif num_items(ITEM_HAY) < 1:
+				elif num_items(ITEM_WOOD):
+					if num_items(ITEM_HAY):
+						plant(ENTITY_CARROT)
+						if get_water() < 0.2:
+							use_item(ITEM_WATER)
+					else:
+						plant(ENTITY_GRASS)
+				elif not num_items(ITEM_HAY):
 					plant(ENTITY_GRASS)
 				else:
 					plant(ENTITY_BUSH)
@@ -925,11 +947,14 @@ def _run_3x3():
 						plant(ENTITY_TREE)
 					else:
 						plant(ENTITY_BUSH)
-				elif num_items(ITEM_WOOD) >= 1 and num_items(ITEM_HAY) >= 1:
-					plant(ENTITY_CARROT)
-					if get_water() < 0.2:
-						use_item(ITEM_WATER)
-				elif num_items(ITEM_HAY) < 1:
+				elif num_items(ITEM_WOOD):
+					if num_items(ITEM_HAY):
+						plant(ENTITY_CARROT)
+						if get_water() < 0.2:
+							use_item(ITEM_WATER)
+					else:
+						plant(ENTITY_GRASS)
+				elif not num_items(ITEM_HAY):
 					plant(ENTITY_GRASS)
 				else:
 					plant(ENTITY_BUSH)
@@ -1893,8 +1918,8 @@ def _run_4x4():
 											break
 										plant(ENTITY_TREE)
 									move(North)
-									if num_items(ITEM_WOOD) >= 4:
-										if can_harvest():
+									if can_harvest():
+										if num_items(ITEM_WOOD) >= 4:
 											harvest()
 											if s4:
 												wneed = 350.0 - num_items(ITEM_CARROT) * 0.45
@@ -2063,22 +2088,13 @@ STEPS_SOUTH_7 = (South, South, South, South, South, South, South)
 FAST_MOVE_X_STEPS = {}
 FAST_MOVE_Y_STEPS = {}
 _EX = ((), STEPS_EAST_1, STEPS_EAST_2, STEPS_EAST_3, STEPS_EAST_4, STEPS_EAST_5, STEPS_EAST_6, STEPS_EAST_7, STEPS_EAST_8)
-_WX = ((), STEPS_WEST_1, STEPS_WEST_2, STEPS_WEST_3, STEPS_WEST_4, STEPS_WEST_5, STEPS_WEST_6, STEPS_WEST_7)
+_WX = (STEPS_WEST_7, STEPS_WEST_6, STEPS_WEST_5, STEPS_WEST_4, STEPS_WEST_3, STEPS_WEST_2, STEPS_WEST_1)
 _NY = ((), STEPS_NORTH_1, STEPS_NORTH_2, STEPS_NORTH_3, STEPS_NORTH_4, STEPS_NORTH_5, STEPS_NORTH_6, STEPS_NORTH_7, STEPS_NORTH_8)
-_SY = ((), STEPS_SOUTH_1, STEPS_SOUTH_2, STEPS_SOUTH_3, STEPS_SOUTH_4, STEPS_SOUTH_5, STEPS_SOUTH_6, STEPS_SOUTH_7)
+_SY = (STEPS_SOUTH_7, STEPS_SOUTH_6, STEPS_SOUTH_5, STEPS_SOUTH_4, STEPS_SOUTH_3, STEPS_SOUTH_2, STEPS_SOUTH_1)
 for _n in (1, 3, 4, 6, 8, 12, 16):
 	_h = _n // 2
-	_rx = []
-	_ry = []
-	for _d in range(_n):
-		if _d <= _h:
-			_rx.append(_EX[_d])
-			_ry.append(_NY[_d])
-		else:
-			_rx.append(_WX[_n - _d])
-			_ry.append(_SY[_n - _d])
-	FAST_MOVE_X_STEPS[_n] = _rx
-	FAST_MOVE_Y_STEPS[_n] = _ry
+	FAST_MOVE_X_STEPS[_n] = _EX[:_h + 1] + _WX[8 + _h - _n:]
+	FAST_MOVE_Y_STEPS[_n] = _NY[:_h + 1] + _SY[8 + _h - _n:]
 MINI_POWER_6X6_DIST_TABLE = (0, 1, 2, 3, 2, 1, 2, 3, 4, 3, 2, 1, 2, 3, 4, 3, 2, 3, 4, 5, 4, 3, 2, 3, 4, 5, 4, 3, 4, 5, 6, 5, 4, 3, 4, 5, 6, 5, 4, 3, 4, 5, 4, 3, 2, 3, 4, 5, 4, 3, 2, 3, 4, 3, 2, 1, 2, 3, 4, 3, 2, 2, 3, 4, 3, 2, 1, 2, 3, 4, 3, 2, 3, 4, 5, 4, 3, 2, 3, 4, 5, 4, 3, 4, 5, 6, 5, 4, 3, 4, 5, 6, 5, 4, 3, 4, 5, 4, 3, 2, 3, 4, 5, 4, 3, 2, 3, 4, 3, 2, 1, 2, 3, 4, 3, 2, 1, 2, 3, 2, 1)
 def drones():
 	return min(max_drones(), get_world_size())
@@ -2499,19 +2515,7 @@ def mixed_job(i, d, need, flags):
 				global MIXED_JOB_WATER_FLAG
 				pass
 				go_n(0, 0, 6)
-				wk = []
-				for ix in range(24):
-					col = ix // 4
-					st = ix % 4
-					mv = East
-					if st < 3:
-						mv = North
-						if col % 2:
-							mv = South
-					if ix % 2:
-						wk.append((1, 0, mv, ENTITY_BUSH, ix + 1))
-					else:
-						wk.append((0, (1, 0)[ix >= 20 or ix == 10 or ix == 14 or ix == 18], mv, ENTITY_TREE, ix + 1))
+				wk = ((0, 1, North, ENTITY_TREE, 1), (1, 0, North, ENTITY_BUSH, 2), (0, 1, North, ENTITY_TREE, 3), (1, 0, East, ENTITY_BUSH, 4), (0, 1, South, ENTITY_TREE, 5), (1, 0, South, ENTITY_BUSH, 6), (0, 1, South, ENTITY_TREE, 7), (1, 0, East, ENTITY_BUSH, 8), (0, 1, North, ENTITY_TREE, 9), (1, 0, North, ENTITY_BUSH, 10), (0, 0, North, ENTITY_TREE, 11), (1, 0, East, ENTITY_BUSH, 12), (0, 1, South, ENTITY_TREE, 13), (1, 0, South, ENTITY_BUSH, 14), (0, 0, South, ENTITY_TREE, 15), (1, 0, East, ENTITY_BUSH, 16), (0, 1, North, ENTITY_TREE, 17), (1, 0, North, ENTITY_BUSH, 18), (0, 0, North, ENTITY_TREE, 19), (1, 0, East, ENTITY_BUSH, 20), (0, 0, South, ENTITY_TREE, 21), (1, 0, South, ENTITY_BUSH, 22), (0, 0, South, ENTITY_TREE, 23), (1, 0, East, ENTITY_BUSH, 24))
 				f1d = num_unlocked(Unlocks.Fertilizer) >= 1
 				MIXED_ALL_CARROT_TILES_TILLED = False
 				MIXED_JOB_LAP1 = not POWER_MINI_6X6_DONE
@@ -2729,26 +2733,22 @@ def mh_init_8(di):
 			loc_o.append(rw)
 	s0 = []
 	s1 = []
-	dmap = {'N': (North, 0, 1), 'E': (East, 1, 0), 'S': (South, 0, -1), 'W': (West, -1, 0)}
-	ox = 0
-	oy = 0
-	li = 1
-	for ch in 'NNNEEESWWSEESWWW':
-		mv, dx, dy = dmap[ch]
+	for li, ox, oy, mv, pr in ((1, 0, 0, North, 0), (2, 0, 1, North, 1), (3, 0, 2, North, 0), (4, 0, 3, East, 1), (5, 1, 3, East, 0), (6, 2, 3, East, 1), (7, 3, 3, South, 0), (8, 3, 2, West, 1)):
 		gx = bx0 + ox
 		gy = by0 + oy
-		pr = (li - 1) % 2
 		t = (li, pr)
 		loc[gy][gx] = t
 		if pr:
 			loc_o[gy][gx] = t
-		if li <= 8:
-			s0.append((li, gx, gy, mv, pr))
-		else:
-			s1.append((li, gx, gy, mv, pr))
-		ox += dx
-		oy += dy
-		li += 1
+		s0.append((li, gx, gy, mv, pr))
+	for li, ox, oy, mv, pr in ((9, 2, 2, West, 0), (10, 1, 2, South, 1), (11, 1, 1, East, 0), (12, 2, 1, East, 1), (13, 3, 1, South, 0), (14, 3, 0, West, 1), (15, 2, 0, West, 0), (16, 1, 0, West, 1)):
+		gx = bx0 + ox
+		gy = by0 + oy
+		t = (li, pr)
+		loc[gy][gx] = t
+		if pr:
+			loc_o[gy][gx] = t
+		s1.append((li, gx, gy, mv, pr))
 	MIXED_8X8_BLOCK_CACHE[di] = ((s0, s1), ((bx0, by0), (bx0 + 2, by0 + 2)), loc, loc_o, bx0, by0)
 def mh_init_12(c0):
 	global NONE_37_TILE_TEMPLATE
@@ -2971,19 +2971,49 @@ def mixed_ham(cl, m, n, k, lp, goal, fm, pi, di=0, dd=1):
 				seg = []
 				t0 = kk * n
 				starts.append((px[t0], py[t0]))
-				for q in range(t0, t0 + n):
-					u = (q + 1) % N
-					qx = px[q]
-					qy = py[q]
-					if px[u] > qx:
-						mv = East
-					elif px[u] < qx:
-						mv = West
-					elif py[u] > qy:
-						mv = North
-					else:
-						mv = South
-					seg.append((qx + qy * n + 1, mv, (qx + qy) % 2))
+				if fm:
+					for q in range(t0, t0 + n):
+						u = (q + 1) % N
+						qx = px[q]
+						qy = py[q]
+						if px[u] > qx:
+							mv = East
+						elif px[u] < qx:
+							mv = West
+						elif py[u] > qy:
+							mv = North
+						else:
+							mv = South
+						seg.append((qx + qy * n + 1, mv, (qx + qy) % 2))
+				else:
+					q = t0
+					qe = t0 + n
+					while q < qe:
+						u = (q + 1) % N
+						qx = px[q]
+						qy = py[q]
+						if px[u] > qx:
+							mv0 = East
+						elif px[u] < qx:
+							mv0 = West
+						elif py[u] > qy:
+							mv0 = North
+						else:
+							mv0 = South
+						q += 1
+						u = (q + 1) % N
+						qx = px[q]
+						qy = py[q]
+						if px[u] > qx:
+							mv1 = East
+						elif px[u] < qx:
+							mv1 = West
+						elif py[u] > qy:
+							mv1 = North
+						else:
+							mv1 = South
+						q += 1
+						seg.append((mv0, mv1))
 				segs.append(seg)
 			loc = None
 			if fm:
@@ -3589,6 +3619,7 @@ def mixed_ham(cl, m, n, k, lp, goal, fm, pi, di=0, dd=1):
 				else:
 					return (0, COMPANION_REQUESTS)
 		else:
+			c0_odd = cl[0] % 2
 			while True:
 				for k, nk, seg_k in ks:
 					ce = None
@@ -3648,45 +3679,262 @@ def mixed_ham(cl, m, n, k, lp, goal, fm, pi, di=0, dd=1):
 										elif so < 1:
 											if 1 - chv * i7 > so:
 												co = ENTITY_CARROT
-					cs = (ce, co)
-					for idx, mv, pr in seg_k:
-						c = cs[pr]
-						e = get_entity_type()
-						if e == ENTITY_GRASS:
-							if c == ENTITY_GRASS:
-								if can_harvest():
-									harvest()
-								move(mv)
-								continue
-							if can_harvest():
-								harvest()
-						elif e:
-							if not can_harvest():
-								move(mv)
-								continue
-							harvest()
-							if chk1:
-								if num_items(g0) >= v0:
-									return (k, COMPANION_REQUESTS)
-						if c == ENTITY_GRASS:
-							if get_ground_type() == GROUND_SOIL:
-								till()
+					if not c0_odd:
+						if co == ENTITY_GRASS:
+							if ce == ENTITY_TREE:
+								for mv0, mv1 in seg_k:
+									if can_harvest():
+										if chk1:
+											e = get_entity_type()
+											harvest()
+											if e != ENTITY_GRASS:
+												if num_items(g0) >= v0:
+													return (k, COMPANION_REQUESTS)
+										else:
+											harvest()
+										if plant(ENTITY_TREE):
+											PENDING_WOOD_RESERVE += y_tree
+											mh_wat(0.3)
+									else:
+										e = get_entity_type()
+										if e != ENTITY_TREE:
+											if not e or e == ENTITY_GRASS:
+												if plant(ENTITY_TREE):
+													PENDING_WOOD_RESERVE += y_tree
+													mh_wat(0.3)
+									move(mv0)
+									e = get_entity_type()
+									if e == ENTITY_GRASS:
+										if can_harvest():
+											harvest()
+									else:
+										if e:
+											if can_harvest():
+												harvest()
+												if chk1:
+													if num_items(g0) >= v0:
+														return (k, COMPANION_REQUESTS)
+												if get_ground_type() == GROUND_SOIL:
+													till()
+										elif get_ground_type() == GROUND_SOIL:
+											till()
+									move(mv1)
+							else:
+								for mv0, mv1 in seg_k:
+									if can_harvest():
+										if chk1:
+											e = get_entity_type()
+											harvest()
+											if e != ENTITY_GRASS:
+												if num_items(g0) >= v0:
+													return (k, COMPANION_REQUESTS)
+										else:
+											harvest()
+										if get_ground_type() != GROUND_SOIL:
+											till()
+										if plant(ENTITY_CARROT):
+											PENDING_CARROT_RESERVE += y_car
+											mh_wat(wc_c)
+									else:
+										e = get_entity_type()
+										if e != ENTITY_CARROT:
+											if not e or e == ENTITY_GRASS:
+												if get_ground_type() != GROUND_SOIL:
+													till()
+												if plant(ENTITY_CARROT):
+													PENDING_CARROT_RESERVE += y_car
+													mh_wat(wc_c)
+									move(mv0)
+									e = get_entity_type()
+									if e == ENTITY_GRASS:
+										if can_harvest():
+											harvest()
+									else:
+										if e:
+											if can_harvest():
+												harvest()
+												if chk1:
+													if num_items(g0) >= v0:
+														return (k, COMPANION_REQUESTS)
+												if get_ground_type() == GROUND_SOIL:
+													till()
+										elif get_ground_type() == GROUND_SOIL:
+											till()
+									move(mv1)
 						else:
-							if c == ENTITY_CARROT:
-								if get_ground_type() != GROUND_SOIL:
-									till()
-							if plant(c):
-								if c == ENTITY_CARROT:
-									PENDING_CARROT_RESERVE += y_car
-									loc_wc = wc_c
-								elif c == ENTITY_TREE:
-									PENDING_WOOD_RESERVE += y_tree
-									loc_wc = 0.3
+							for mv0, mv1 in seg_k:
+								if can_harvest():
+									if chk1:
+										e = get_entity_type()
+										harvest()
+										if e != ENTITY_GRASS:
+											if num_items(g0) >= v0:
+												return (k, COMPANION_REQUESTS)
+									else:
+										harvest()
+									if plant(ENTITY_TREE):
+										PENDING_WOOD_RESERVE += y_tree
+										mh_wat(0.3)
 								else:
-									PENDING_WOOD_RESERVE += y_bush
-									loc_wc = wc_c
-								mh_wat(loc_wc)
-						move(mv)
+									e = get_entity_type()
+									if e != ENTITY_TREE:
+										if not e or e == ENTITY_GRASS:
+											if plant(ENTITY_TREE):
+												PENDING_WOOD_RESERVE += y_tree
+												mh_wat(0.3)
+								move(mv0)
+								if can_harvest():
+									if chk1:
+										e = get_entity_type()
+										harvest()
+										if e != ENTITY_GRASS:
+											if num_items(g0) >= v0:
+												return (k, COMPANION_REQUESTS)
+									else:
+										harvest()
+									if get_ground_type() != GROUND_SOIL:
+										till()
+									if plant(ENTITY_CARROT):
+										PENDING_CARROT_RESERVE += y_car
+										mh_wat(wc_c)
+								else:
+									e = get_entity_type()
+									if e != ENTITY_CARROT:
+										if not e or e == ENTITY_GRASS:
+											if get_ground_type() != GROUND_SOIL:
+												till()
+											if plant(ENTITY_CARROT):
+												PENDING_CARROT_RESERVE += y_car
+												mh_wat(wc_c)
+								move(mv1)
+					else:
+						if co == ENTITY_GRASS:
+							if ce == ENTITY_TREE:
+								for mv0, mv1 in seg_k:
+									e = get_entity_type()
+									if e == ENTITY_GRASS:
+										if can_harvest():
+											harvest()
+									else:
+										if e:
+											if can_harvest():
+												harvest()
+												if chk1:
+													if num_items(g0) >= v0:
+														return (k, COMPANION_REQUESTS)
+												if get_ground_type() == GROUND_SOIL:
+													till()
+										elif get_ground_type() == GROUND_SOIL:
+											till()
+									move(mv0)
+									if can_harvest():
+										if chk1:
+											e = get_entity_type()
+											harvest()
+											if e != ENTITY_GRASS:
+												if num_items(g0) >= v0:
+													return (k, COMPANION_REQUESTS)
+										else:
+											harvest()
+										if plant(ENTITY_TREE):
+											PENDING_WOOD_RESERVE += y_tree
+											mh_wat(0.3)
+									else:
+										e = get_entity_type()
+										if e != ENTITY_TREE:
+											if not e or e == ENTITY_GRASS:
+												if plant(ENTITY_TREE):
+													PENDING_WOOD_RESERVE += y_tree
+													mh_wat(0.3)
+									move(mv1)
+							else:
+								for mv0, mv1 in seg_k:
+									e = get_entity_type()
+									if e == ENTITY_GRASS:
+										if can_harvest():
+											harvest()
+									else:
+										if e:
+											if can_harvest():
+												harvest()
+												if chk1:
+													if num_items(g0) >= v0:
+														return (k, COMPANION_REQUESTS)
+												if get_ground_type() == GROUND_SOIL:
+													till()
+										elif get_ground_type() == GROUND_SOIL:
+											till()
+									move(mv0)
+									if can_harvest():
+										if chk1:
+											e = get_entity_type()
+											harvest()
+											if e != ENTITY_GRASS:
+												if num_items(g0) >= v0:
+													return (k, COMPANION_REQUESTS)
+										else:
+											harvest()
+										if get_ground_type() != GROUND_SOIL:
+											till()
+										if plant(ENTITY_CARROT):
+											PENDING_CARROT_RESERVE += y_car
+											mh_wat(wc_c)
+									else:
+										e = get_entity_type()
+										if e != ENTITY_CARROT:
+											if not e or e == ENTITY_GRASS:
+												if get_ground_type() != GROUND_SOIL:
+													till()
+												if plant(ENTITY_CARROT):
+													PENDING_CARROT_RESERVE += y_car
+													mh_wat(wc_c)
+									move(mv1)
+						else:
+							for mv0, mv1 in seg_k:
+								if can_harvest():
+									if chk1:
+										e = get_entity_type()
+										harvest()
+										if e != ENTITY_GRASS:
+											if num_items(g0) >= v0:
+												return (k, COMPANION_REQUESTS)
+									else:
+										harvest()
+									if get_ground_type() != GROUND_SOIL:
+										till()
+									if plant(ENTITY_CARROT):
+										PENDING_CARROT_RESERVE += y_car
+										mh_wat(wc_c)
+								else:
+									e = get_entity_type()
+									if e != ENTITY_CARROT:
+										if not e or e == ENTITY_GRASS:
+											if get_ground_type() != GROUND_SOIL:
+												till()
+											if plant(ENTITY_CARROT):
+												PENDING_CARROT_RESERVE += y_car
+												mh_wat(wc_c)
+								move(mv0)
+								if can_harvest():
+									if chk1:
+										e = get_entity_type()
+										harvest()
+										if e != ENTITY_GRASS:
+											if num_items(g0) >= v0:
+												return (k, COMPANION_REQUESTS)
+									else:
+										harvest()
+									if plant(ENTITY_TREE):
+										PENDING_WOOD_RESERVE += y_tree
+										mh_wat(0.3)
+								else:
+									e = get_entity_type()
+									if e != ENTITY_TREE:
+										if not e or e == ENTITY_GRASS:
+											if plant(ENTITY_TREE):
+												PENDING_WOOD_RESERVE += y_tree
+												mh_wat(0.3)
+								move(mv1)
 					if has_pi:
 						if s5:
 							if num_items(ITEM_CARROT) >= 1000:
@@ -4061,16 +4309,7 @@ def mz_serve_1d(goal, per, cost, g0):
 			new_us = []
 			go = True
 			if use_g0:
-				for e0, mv, fm, cur, x, pa, pb, dd, u8 in up:
-					move(mv)
-					for d0 in pa:
-						if can_move(d0):
-							if mz_ph1d(cur, c, pa, pt, new_us, pm):
-								go = False
-							break
-					if go:
-						continue
-					break
+				go = e_3_pcw(up, c, pt, new_us, pm)
 			else:
 				down = None
 				a = cur
@@ -7511,32 +7750,38 @@ PUMPKIN_EXTRA_CARROT_CREDIT = 0
 PUMPKIN_SHORT_MOVE_TABLE = None
 PUMPKIN_SLICE_CACHE = {}
 def pk_mk_loop(w, h, st, ds, x0, y0, has_g):
-	dmap = {'N': (North, 0, 1), 'E': (East, 1, 0), 'S': (South, 0, -1), 'W': (West, -1, 0)}
-	g = None
-	if has_g:
-		g = []
-		for ix in range(w):
-			col = []
-			for iy in range(h):
-				col.append(0)
-			g.append(col)
+	dmap = {'N': (North, 0, 1, 1), 'E': (East, 1, 0, st), 'S': (South, 0, -1, -1), 'W': (West, -1, 0, -st)}
 	dirs = []
 	steps = []
+	da = dirs.append
+	sa = steps.append
 	x = x0
 	y = y0
+	pos = x * st + y
 	i = 0
-	for ch in ds:
-		d, dx, dy = dmap[ch]
-		if has_g:
+	if has_g:
+		z = [0, 0, 0, 0, 0, 0][:h]
+		g = []
+		for ix in range(w):
+			g.append(list(z))
+		for ch in ds:
+			d, dx, dy, dp = dmap[ch]
 			g[x][y] = i
-		dirs.append(d)
-		steps.append((i, x * st + y, d))
-		x += dx
-		y += dy
+			da(d)
+			sa((i, pos, d))
+			x += dx
+			y += dy
+			pos += dp
+			i += 1
+		return (g, dirs, steps)
+	for ch in ds:
+		d, dx, dy, dp = dmap[ch]
+		da(d)
+		sa((i, pos, d))
+		pos += dp
 		i += 1
-	if not has_g:
-		steps.append((i, x * st + y, None))
-	return (g, dirs, steps)
+	sa((i, pos, None))
+	return (None, dirs, steps)
 def pk_tab(table_kind):
 	global PUMPKIN_SHORT_MOVE_TABLE
 	if PUMPKIN_SHORT_MOVE_TABLE == None:
@@ -7552,15 +7797,14 @@ def pk_tab(table_kind):
 		if gp55 == None:
 			x6 = FAST_MOVE_X_STEPS[6]
 			y6 = FAST_MOVE_Y_STEPS[6]
-			gp55 = []
-			for k in range(55):
-				dx = (k + 5) // 11
-				if dx > 2:
-					dx -= 5
-				dy = ((k + 5) % 11 - 5) % 6
-				if dy > 3:
-					dy -= 6
-				gp55.append(x6[dx] + y6[dy])
+			yr = (y6[1], y6[2], y6[3], y6[4], y6[5], y6[0], y6[1], y6[2], y6[3], y6[4], y6[5])
+			gp55 = [y6[0], y6[1], y6[2], y6[3], y6[4], y6[5]]
+			ga = gp55.append
+			for xd in (x6[1], x6[2], x6[4], x6[5]):
+				for yd in yr:
+					ga(xd + yd)
+			for yd in (y6[1], y6[2], y6[3], y6[4], y6[5]):
+				ga(yd)
 			PUMPKIN_SHORT_MOVE_TABLE[5] = gp55
 		g, ld, ls = pk_mk_loop(3, 6, 11, 'NNNNNEESWSESWSESWW', 0, 0, True)
 		table_entry = (18, 11, g, ld + ld, ls + ls, gp55, False)
@@ -7569,13 +7813,14 @@ def pk_tab(table_kind):
 		if gp49 == None:
 			x8 = FAST_MOVE_X_STEPS[8]
 			y8 = FAST_MOVE_Y_STEPS[8]
-			gp49 = []
-			for k in range(49):
-				dx = (k + 3) // 7
-				if dx > 3:
-					dx -= 7
-				dy = (k + 3) % 7 - 3
-				gp49.append(x8[dx] + y8[dy])
+			yr = (y8[5], y8[6], y8[7], y8[0], y8[1], y8[2], y8[3])
+			gp49 = [y8[0], y8[1], y8[2], y8[3]]
+			ga = gp49.append
+			for xd in (x8[1], x8[2], x8[3], x8[5], x8[6], x8[7]):
+				for yd in yr:
+					ga(xd + yd)
+			for yd in (y8[5], y8[6], y8[7]):
+				ga(yd)
 			PUMPKIN_SHORT_MOVE_TABLE[4] = gp49
 		if table_kind == 1:
 			g, ld, ls = pk_mk_loop(4, 4, 7, 'NNNEEESWWSEESWWW', 0, 0, True)
@@ -7633,6 +7878,10 @@ def pk_replant(current_crop, still_unripe, tile_entry, is_multi_round, initial_p
 				elif water_stock:
 					if tile_water < 0.25:
 						use_item(ITEM_WATER)
+		if still_unripe != None:
+			still_unripe.append(tile_entry)
+		return 1
+	if not is_small_farm and e_3_t1_hi(16):
 		if still_unripe != None:
 			still_unripe.append(tile_entry)
 		return 1
@@ -7828,17 +8077,22 @@ def pk_pass(L, Lm1, wwg, seed, i, n, a, first, pdir_init, all_t2, start_at, gxy,
 			if e != ENTITY_PUMPKIN:
 				if e == ENTITY_DEAD_PUMPKIN:
 					if not plant(ENTITY_PUMPKIN):
-						return -1
+						if n < 12 or not e_3_t1_hi(seed):
+							return -1
 				else:
 					if e and (not COMPANION_REQUESTS or e != ENTITY_GRASS):
 						harvest()
 					if num_items(ITEM_CARROT) < seed:
-						return -1
-					if get_ground_type() != GROUND_SOIL:
-						till()
-					if not plant(ENTITY_PUMPKIN):
-						harvest()
-						plant(ENTITY_PUMPKIN)
+						if get_ground_type() != GROUND_SOIL:
+							till()
+						if n < 12 or not e_3_t1_hi(seed):
+							return -1
+					else:
+						if get_ground_type() != GROUND_SOIL:
+							till()
+						if not plant(ENTITY_PUMPKIN):
+							harvest()
+							plant(ENTITY_PUMPKIN)
 				if get_water() < PUMPKIN_MIN_WATER_LEVEL:
 					if num_items(ITEM_WATER) >= wwg:
 						use_item(ITEM_WATER)
@@ -7852,13 +8106,15 @@ def pk_pass(L, Lm1, wwg, seed, i, n, a, first, pdir_init, all_t2, start_at, gxy,
 	else:
 		for d_m in ps:
 			if not plant(ENTITY_PUMPKIN):
-				return -1
+				if n < 12 or not e_3_t1_hi(seed):
+					return -1
 			if get_water() < PUMPKIN_MIN_WATER_LEVEL:
 				if num_items(ITEM_WATER) >= wwg:
 					use_item(ITEM_WATER)
 			move(d_m)
 		if not plant(ENTITY_PUMPKIN):
-			return -1
+			if n < 12 or not e_3_t1_hi(seed):
+				return -1
 		if get_water() < PUMPKIN_MIN_WATER_LEVEL:
 			if num_items(ITEM_WATER) >= wwg:
 				use_item(ITEM_WATER)
@@ -8117,36 +8373,53 @@ def b3_mk_fj(tile_count, encoded_layout, world_size):
 	offset_dir_larger_2 = offset_dir_larger_1 + tile_count
 	offset_larger_count = offset_dir_larger_2 + tile_count
 	offset_coords = offset_larger_count + tile_count
-	for tile_idx in range(tile_count):
-		smaller_neighbor_1.append(hex_to_int[encoded_layout[tile_idx]])
-		smaller_neighbor_2.append(hex_to_int[encoded_layout[tile_count + tile_idx]])
-		dir_to_smaller_1.append(char_to_dir[encoded_layout[offset_dir_smaller_1 + tile_idx]])
-		dir_to_smaller_2.append(char_to_dir[encoded_layout[offset_dir_smaller_2 + tile_idx]])
-		smaller_neighbor_count.append(hex_to_int[encoded_layout[offset_smaller_count + tile_idx]])
-		larger_neighbor_1.append(hex_to_int[encoded_layout[offset_larger_1 + tile_idx]])
-		larger_neighbor_2.append(hex_to_int[encoded_layout[offset_larger_2 + tile_idx]])
-		dir_to_larger_1.append(char_to_dir[encoded_layout[offset_dir_larger_1 + tile_idx]])
-		dir_to_larger_2.append(char_to_dir[encoded_layout[offset_dir_larger_2 + tile_idx]])
-		larger_neighbor_count.append(hex_to_int[encoded_layout[offset_larger_count + tile_idx]])
-		coord_char_idx = offset_coords + tile_idx + tile_idx
-		tile_coords.append((hex_to_int[encoded_layout[coord_char_idx]] - 4, hex_to_int[encoded_layout[coord_char_idx + 1]] - 4))
-	has_external_neighbor = None
+	for ch in encoded_layout[:tile_count]:
+		smaller_neighbor_1.append(hex_to_int[ch])
+	for ch in encoded_layout[tile_count:offset_dir_smaller_1]:
+		smaller_neighbor_2.append(hex_to_int[ch])
+	for ch in encoded_layout[offset_dir_smaller_1:offset_dir_smaller_2]:
+		dir_to_smaller_1.append(char_to_dir[ch])
+	for ch in encoded_layout[offset_dir_smaller_2:offset_smaller_count]:
+		dir_to_smaller_2.append(char_to_dir[ch])
+	for ch in encoded_layout[offset_smaller_count:offset_larger_1]:
+		smaller_neighbor_count.append(hex_to_int[ch])
+	for ch in encoded_layout[offset_larger_1:offset_larger_2]:
+		larger_neighbor_1.append(hex_to_int[ch])
+	for ch in encoded_layout[offset_larger_2:offset_dir_larger_1]:
+		larger_neighbor_2.append(hex_to_int[ch])
+	for ch in encoded_layout[offset_dir_larger_1:offset_dir_larger_2]:
+		dir_to_larger_1.append(char_to_dir[ch])
+	for ch in encoded_layout[offset_dir_larger_2:offset_larger_count]:
+		dir_to_larger_2.append(char_to_dir[ch])
+	for ch in encoded_layout[offset_larger_count:offset_coords]:
+		larger_neighbor_count.append(hex_to_int[ch])
 	offset_external_flags = offset_coords + offset_dir_smaller_1
+	coord_char_idx = offset_coords
+	while coord_char_idx < offset_external_flags:
+		tile_coords.append((hex_to_int[encoded_layout[coord_char_idx]] - 4, hex_to_int[encoded_layout[coord_char_idx + 1]] - 4))
+		coord_char_idx += 2
+	has_external_neighbor = None
 	if len(encoded_layout) > offset_external_flags:
 		has_external_neighbor = []
-		for tile_idx in range(tile_count):
-			has_external_neighbor.append(encoded_layout[offset_external_flags + tile_idx] == '1')
+		for ch in encoded_layout[offset_external_flags:]:
+			has_external_neighbor.append(ch == '1')
 	x_step_table = FAST_MOVE_X_STEPS[world_size]
 	y_step_table = FAST_MOVE_Y_STEPS[world_size]
 	step_distances = []
 	step_paths = []
-	for from_idx in range(tile_count):
-		from_x, from_y = tile_coords[from_idx]
+	for from_x, from_y in tile_coords:
 		dist_row = []
 		path_row = []
-		for to_idx in range(tile_count):
-			to_x, to_y = tile_coords[to_idx]
-			move_steps = x_step_table[to_x - from_x] + y_step_table[to_y - from_y]
+		for to_x, to_y in tile_coords:
+			dx = to_x - from_x
+			dy = to_y - from_y
+			if dx:
+				if dy:
+					move_steps = x_step_table[dx] + y_step_table[dy]
+				else:
+					move_steps = x_step_table[dx]
+			else:
+				move_steps = y_step_table[dy]
 			dist_row.append(len(move_steps))
 			path_row.append(move_steps)
 		step_distances.append(dist_row)
@@ -11225,6 +11498,7 @@ def b3_job16(i, d, a):
 				if r == 26:
 					if num_items(ITEM_WATER) >= 8:
 						w5 = True
+						go_n(7, 15, n)
 						wx = get_water()
 						if wx < 0.75:
 							use_item(ITEM_WATER, (0.75 - wx) // 0.25 + 1)
@@ -12461,8 +12735,13 @@ def mz_explore3(si):
 				cy = c // n
 				if c < bn:
 					if can_move(North):
-						if used and (c + n) in pd:
-							pr.append(North)
+						if used:
+							if (c + n) in pd:
+								pr.append(North)
+							elif cy < ty0:
+								nks2 = (d0, nks2)
+							else:
+								nks = (d0, nks)
 						elif cy < ty0:
 							nks2 = (d0, nks2)
 						else:
@@ -12471,8 +12750,13 @@ def mz_explore3(si):
 						pr.append(North)
 				if cx < be:
 					if can_move(East):
-						if used and (c + 1) in pd:
-							pr.append(East)
+						if used:
+							if (c + 1) in pd:
+								pr.append(East)
+							elif cx < tx0:
+								nks2 = (d1, nks2)
+							else:
+								nks = (d1, nks)
 						elif cx < tx0:
 							nks2 = (d1, nks2)
 						else:
@@ -12482,8 +12766,13 @@ def mz_explore3(si):
 				if bs:
 					if cy:
 						if can_move(South):
-							if used and c - n in pd:
-								pr.append(South)
+							if used:
+								if c - n in pd:
+									pr.append(South)
+								elif cy > ty0:
+									nks2 = (d2, nks2)
+								else:
+									nks = (d2, nks)
 							elif cy > ty0:
 								nks2 = (d2, nks2)
 							else:
@@ -12493,8 +12782,13 @@ def mz_explore3(si):
 				if bw:
 					if cx:
 						if can_move(West):
-							if used and c - 1 in pd:
-								pr.append(West)
+							if used:
+								if c - 1 in pd:
+									pr.append(West)
+								elif cx > tx0:
+									nks2 = (d3, nks2)
+								else:
+									nks = (d3, nks)
 							elif cx > tx0:
 								nks2 = (d3, nks2)
 							else:
