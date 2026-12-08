@@ -1342,41 +1342,6 @@ def power_mini():
 			MINI_POWER_CURRENT_FLOWERS = e_pm4_walk(bk, c, East, North, West, South, e4c, n4c, w4c, s4c)
 		cnt = 16
 		poisoned = True
-	elif n == 6 and not POWER_MINI_6X6_DONE and num_items(ITEM_CARROT) >= 36:
-		POWER_MINI_6X6_DONE = True
-		n6c = (1, 2, 3, 4, 5, 0, 0, 0, 0, 0, 0, 12, 13, 14, 15, 16, 11, 0, 0, 0, 0, 0, 23, 24, 25, 26, 27, 22, 0, 0, 0, 0, 0, 34, 35, 36, 37, 38, 33, 0, 0, 0, 0, 0, 45, 46, 47, 48, 49, 44, 0, 0, 0, 0, 0, 56, 57, 58, 59, 60, 55)
-		c = px * 11 + py
-		r5 = (0, 1, 2, 3, 4)
-		for iter_idx in (0, 1, 2):
-			for iter_idx in r5:
-				e_pm_p0(bk, c)
-				move(North)
-				c = n6c[c]
-			e_pm_p0(bk, c)
-			move(East)
-			c = (c + 11) % 66
-		for iter_idx in (0, 1, 2):
-			e_pm_p0(bk, c)
-			move(North)
-			c = n6c[c]
-		for iter_idx in (0, 1):
-			e_pm6_f1(bk, c)
-			move(North)
-			c = n6c[c]
-		e_pm6_f1(bk, c)
-		move(East)
-		c = (c + 11) % 66
-		for col in (1, 0):
-			for iter_idx in r5:
-				e_pm6_f1(bk, c)
-				move(North)
-				c = n6c[c]
-			e_pm6_f1(bk, c)
-			if col:
-				move(East)
-				c = (c + 11) % 66
-		MINI_POWER_CURRENT_FLOWERS = c
-		cnt = 36
 	else:
 		st = 7
 		if n == 6:
@@ -1423,32 +1388,16 @@ def power_mini():
 		dtab = MINI_POWER_6X6_DIST_TABLE
 		rep = 3
 		lim = 0
-		m6_11 = (East, North)
-		m6_12 = (East, North, North)
-		m6_13 = (East, North, North, North)
-		m6_14 = (East, South, South)
-		m6_15 = (East, South)
-		m6_21 = (East, East, North)
-		m6_22 = (East, East, North, North)
-		m6_23 = (East, East, North, North, North)
-		m6_24 = (East, East, South, South)
-		m6_25 = (East, East, South)
-		m6_31 = (East, East, East, North)
-		m6_32 = (East, East, East, North, North)
-		m6_33 = (East, East, East, North, North, North)
-		m6_34 = (East, East, East, South, South)
-		m6_35 = (East, East, East, South)
-		m6_41 = (West, West, North)
-		m6_42 = (West, West, North, North)
-		m6_43 = (West, West, North, North, North)
-		m6_44 = (West, West, South, South)
-		m6_45 = (West, West, South)
-		m6_51 = (West, North)
-		m6_52 = (West, North, North)
-		m6_53 = (West, North, North, North)
-		m6_54 = (West, South, South)
-		m6_55 = (West, South)
-		mtab = ((), STEPS_NORTH_1, STEPS_NORTH_2, STEPS_NORTH_3, STEPS_SOUTH_2, STEPS_SOUTH_1, m6_11, m6_12, m6_13, m6_14, m6_15, STEPS_EAST_1, m6_11, m6_12, m6_13, m6_14, m6_15, m6_21, m6_22, m6_23, m6_24, m6_25, STEPS_EAST_2, m6_21, m6_22, m6_23, m6_24, m6_25, m6_31, m6_32, m6_33, m6_34, m6_35, STEPS_EAST_3, m6_31, m6_32, m6_33, m6_34, m6_35, m6_41, m6_42, m6_43, m6_44, m6_45, STEPS_WEST_2, m6_41, m6_42, m6_43, m6_44, m6_45, m6_51, m6_52, m6_53, m6_54, m6_55, STEPS_WEST_1, m6_51, m6_52, m6_53, m6_54, m6_55, m6_11, m6_12, m6_13, m6_14, m6_15, STEPS_EAST_1, m6_11, m6_12, m6_13, m6_14, m6_15, m6_21, m6_22, m6_23, m6_24, m6_25, STEPS_EAST_2, m6_21, m6_22, m6_23, m6_24, m6_25, m6_31, m6_32, m6_33, m6_34, m6_35, STEPS_EAST_3, m6_31, m6_32, m6_33, m6_34, m6_35, m6_41, m6_42, m6_43, m6_44, m6_45, STEPS_WEST_2, m6_41, m6_42, m6_43, m6_44, m6_45, m6_51, m6_52, m6_53, m6_54, m6_55, STEPS_WEST_1, m6_51, m6_52, m6_53, m6_54, m6_55, STEPS_NORTH_1, STEPS_NORTH_2, STEPS_NORTH_3, STEPS_SOUTH_2, STEPS_SOUTH_1)
+		fx6 = FAST_MOVE_X_STEPS[6]
+		fy6 = FAST_MOVE_Y_STEPS[6]
+		mtab = []
+		for df in range(121):
+			d2 = df
+			if df > 60:
+				d2 = df - 121
+			dx = (d2 + 5) // 11
+			dy = d2 - dx * 11
+			mtab.append(fx6[dx] + fy6[dy])
 	for mc in miss:
 		if cnt >= nw or not num_items(ITEM_CARROT):
 			break
@@ -7354,6 +7303,67 @@ def sun_plant2(i, d, wet, b):
 		fz = 0
 		if is_blk and b <= 5:
 			fz = wet[4]
+			if fz == 2:
+				mine = []
+				if ci > 0:
+					go_n(cl[0][0], cl[0][1], n)
+				for x, y, mv in cl:
+					if mv:
+						move(mv)
+					else:
+						go_n(x, y, n)
+					e = get_entity_type()
+					if e != ENTITY_SUNFLOWER:
+						if get_ground_type() != GROUND_SOIL:
+							if e:
+								harvest()
+							till()
+						elif e:
+							harvest()
+						plant(ENTITY_SUNFLOWER)
+					m = measure()
+					while m != None and m > 8 and m in mine:
+						harvest()
+						plant(ENTITY_SUNFLOWER)
+						m = measure()
+					mine.append(m)
+					if m != None and m > 8:
+						w_cur = get_water()
+						if w_cur < 0.98:
+							k = (1.24 - w_cur) // 0.25
+							if num_items(ITEM_WATER) >= k:
+								use_item(ITEM_WATER, k)
+						use_item(ITEM_FERTILIZER)
+						by[m].append((x, y, 0))
+				go_n(fz_c[0], fz_c[1], n)
+				seq = []
+				for v in range(15, 8, -1):
+					for bx, loc_by, bt in by[v]:
+						seq.append((v, bx, loc_by))
+				tgt_ws = SUNFLOWER_WEIRD_START_STOCK - d
+				ws0 = num_items(ITEM_WEIRD_SUBSTANCE)
+				t_pre = get_time()
+				use_item(ITEM_WEIRD_SUBSTANCE)
+				tw = t_pre + 3.0
+				waited = False
+				while num_items(ITEM_WEIRD_SUBSTANCE) > tgt_ws and get_time() < tw:
+					waited = True
+				if waited:
+					t_bar = get_time()
+				elif ws0 == tgt_ws + 1:
+					t_bar = t_pre
+				else:
+					t_bar = (t_pre + get_time()) * 0.5
+				t0 = t_bar + act_p * 1.5
+				fd = act_p * 1.8
+				for v, bx, loc_by in seq:
+					go_n(bx, loc_by, n)
+					tv = t0 + (15 - v) * fd
+					while get_time() < tv:
+						continue
+					harvest()
+				mz_life(bi, SUNFLOWER_CHAIN_MAZE_DATA[0], SUNFLOWER_CHAIN_MAZE_DATA[1], SUNFLOWER_CHAIN_MAZE_DATA[2], t0 + 6 * fd + act_p * 5, SUNFLOWER_CHAIN_MAZE_DATA[3])
+				return None
 	mine = []
 	rs = {}
 	rl = []
@@ -7425,15 +7435,8 @@ def sun_plant2(i, d, wet, b):
 								use_item(ITEM_WATER, 1)
 								w_cur = get_water()
 			if fz:
-				if fz == 2:
-					while m != None and m > 8 and m in mine:
-						harvest()
-						plant(ENTITY_SUNFLOWER)
-						m = measure()
-					mine.append(m)
-				if m:
-					use_item(ITEM_FERTILIZER)
-					by[m].append((x, y, 0))
+				use_item(ITEM_FERTILIZER)
+				by[m].append((x, y, 0))
 			else:
 				t = get_time() + gm4 / (0.25 + w_cur)
 				if need_rd:
@@ -7443,42 +7446,11 @@ def sun_plant2(i, d, wet, b):
 				if t > by_mt[m]:
 					by_mt[m] = t
 		else:
-			if fz == 2:
-				mine.append(m)
 			t = get_time() + gm4 / (0.25 + w_cur)
 			if t > ready:
 				ready = t
 	if fz:
 		go_n(fz_c[0], fz_c[1], n)
-		if fz == 2:
-			seq = []
-			for v in range(15, 8, -1):
-				for bx, loc_by, bt in by[v]:
-					seq.append((v, bx, loc_by))
-			tgt_ws = SUNFLOWER_WEIRD_START_STOCK - d
-			ws0 = num_items(ITEM_WEIRD_SUBSTANCE)
-			t_pre = get_time()
-			use_item(ITEM_WEIRD_SUBSTANCE)
-			tw = t_pre + 3.0
-			waited = False
-			while num_items(ITEM_WEIRD_SUBSTANCE) > tgt_ws and get_time() < tw:
-				waited = True
-			if waited:
-				t_bar = get_time()
-			elif ws0 == tgt_ws + 1:
-				t_bar = t_pre
-			else:
-				t_bar = (t_pre + get_time()) * 0.5
-			t0 = t_bar + act_p * 1.5
-			fd = act_p * 1.8
-			for v, bx, loc_by in seq:
-				go_n(bx, loc_by, n)
-				tv = t0 + (15 - v) * fd
-				while get_time() < tv:
-					continue
-				harvest()
-			mz_life(bi, SUNFLOWER_CHAIN_MAZE_DATA[0], SUNFLOWER_CHAIN_MAZE_DATA[1], SUNFLOWER_CHAIN_MAZE_DATA[2], t0 + 6 * fd + act_p * 5, SUNFLOWER_CHAIN_MAZE_DATA[3])
-			return None
 		use_item(ITEM_WEIRD_SUBSTANCE)
 		t = get_time()
 		ready = t
@@ -8996,21 +8968,23 @@ def b3_d12(i, cl0):
 				fjs = (fj0,)
 			else:
 				fjs = (fj0, b3_mk_fj(6, '72358a123498SWWSSSWWWWWW211222601233601233EEEEENEEEEEN111111443424140413100011', 12))
-			wf = (1, 11, (STEPS_NORTH_1,))
+			wf = (1, 8, (STEPS_NORTH_4,))
 			sx = 7
 			sy = 10
 		elif i == 2:
 			fjs = (((4, 12, 3, 5, 5, 6, 7, 14), (4, 3, 4, 5, 5, 6, 7, 14), (South, South, South, West, South, South, South, South), (South, West, West, West, South, South, South, South), (1, 2, 2, 1, 1, 1, 1, 1), (8, 10, 9, 2, 0, 4, 5, 6), (9, 11, 10, 1, 2, 3, 5, 13), (North, North, North, North, North, North, North, North), (East, East, East, East, East, East, North, East), (2, 2, 2, 2, 2, 2, 1, 2), ((0, 4, 2, 3, 1, 2, 3, 4), (4, 0, 2, 1, 3, 2, 3, 4), (2, 2, 0, 1, 1, 2, 3, 4), (3, 1, 1, 0, 2, 1, 2, 3), (1, 3, 1, 2, 0, 1, 2, 3), (2, 2, 2, 1, 1, 0, 1, 2), (3, 3, 3, 2, 2, 1, 0, 1), (4, 4, 4, 3, 3, 2, 1, 0)), (True, True, True, False, False, False, False, True), (((), e2s2, es1, es2, STEPS_SOUTH_1, STEPS_SOUTH_2, STEPS_SOUTH_3, STEPS_SOUTH_4), (w2n2, (), wn1, STEPS_WEST_1, w2n, STEPS_WEST_2, w2s, w2s2), (wn1, es1, (), STEPS_SOUTH_1, STEPS_WEST_1, ws1, ws2, ws3), (wn2, STEPS_EAST_1, STEPS_NORTH_1, (), wn1, STEPS_WEST_1, ws1, ws2), (STEPS_NORTH_1, e2s, STEPS_EAST_1, es1, (), STEPS_SOUTH_1, STEPS_SOUTH_2, STEPS_SOUTH_3), (STEPS_NORTH_2, STEPS_EAST_2, en1, STEPS_EAST_1, STEPS_NORTH_1, (), STEPS_SOUTH_1, STEPS_SOUTH_2), (STEPS_NORTH_3, e2n, en2, en1, STEPS_NORTH_2, STEPS_NORTH_1, (), STEPS_SOUTH_1), (STEPS_NORTH_4, e2n2, en3, en2, STEPS_NORTH_3, STEPS_NORTH_2, STEPS_NORTH_1, ()))),)
-			wf = (1, 4, (STEPS_NORTH_4, e2n2))
+			wf = (1, 4, ())
 			sx = 0
 			sy = 1
 		else:
 			fjs = (((1, 2, 5, 11, 7, 6, 13, 14), (9, 2, 4, 12, 3, 7, 14, 11), (South, South, South, South, South, South, South, South), (West, South, West, West, West, West, West, West), (2, 1, 2, 2, 2, 2, 2, 2), (8, 0, 1, 10, 2, 2, 5, 4), (8, 0, 1, 4, 2, 2, 5, 5), (North, North, North, North, East, North, North, North), (North, North, North, East, East, North, North, East), (1, 1, 1, 2, 1, 1, 1, 2), ((0, 1, 2, 4, 3, 3, 4, 4), (1, 0, 1, 3, 2, 2, 3, 3), (2, 1, 0, 2, 1, 1, 2, 2), (4, 3, 2, 0, 1, 3, 4, 2), (3, 2, 1, 1, 0, 2, 3, 1), (3, 2, 1, 3, 2, 0, 1, 1), (4, 3, 2, 4, 3, 1, 0, 2), (4, 3, 2, 2, 1, 1, 2, 0)), (True, False, False, True, False, False, True, True), (((), STEPS_SOUTH_1, STEPS_SOUTH_2, w2s2, ws2, STEPS_SOUTH_3, STEPS_SOUTH_4, ws3), (STEPS_NORTH_1, (), STEPS_SOUTH_1, w2s, ws1, STEPS_SOUTH_2, STEPS_SOUTH_3, ws2), (STEPS_NORTH_2, STEPS_NORTH_1, (), STEPS_WEST_2, STEPS_WEST_1, STEPS_SOUTH_1, STEPS_SOUTH_2, ws1), (e2n2, e2n, STEPS_EAST_2, (), STEPS_EAST_1, e2s, e2s2, es1), (en2, en1, STEPS_EAST_1, STEPS_WEST_1, (), es1, es2, STEPS_SOUTH_1), (STEPS_NORTH_3, STEPS_NORTH_2, STEPS_NORTH_1, w2n, wn1, (), STEPS_SOUTH_1, STEPS_WEST_1), (STEPS_NORTH_4, STEPS_NORTH_3, STEPS_NORTH_2, w2n2, wn2, STEPS_NORTH_1, (), wn1), (en3, en2, en1, wn1, STEPS_NORTH_1, STEPS_EAST_1, es1, ()))),)
-			wf = (8, 5, ())
+			wf = (9, 4, ())
 			sx = 10
 			sy = 3
 	if cl0:
 		return (None, None, None, fjs, sx, sy, wf, wf)
+	if i == 2:
+		wf = (1, 4, (STEPS_NORTH_4, e2n2))
 	ax, ay, acs, ms, jm = ((1, 1, 'SS,E,N,W,W,S,W,S,E,S,W,WN,N,W,W,W,WW,E,S,E,S,E,E,WS', '891011;981111ES;ba0111EENN;101110EENN', ((2, 11, 9, 5), (10, 11, 11, 6))), (7, 3, 'W,S,E,E,S,E,S,E,WW,W,W,WW,E,N,W,W,N,E,NN,ES,N,E,WN,W,W,N,E,WW,EN', '451111;541111ES;631111ES;721110ES;321111WWWW;411111ES', ((5, 0, 11, 6),)), (0, 1, 'N,EE,EN,W,N,WW,S,E,N,N,W,N,EN,E,N,WW,E,N,EN,EN,S,E,SS,EN,W,W', '491111;3a1111WN;181111WWSS;271111ES;361111ES', ((0, 5, 15, 8),)), (11, 1, 'WN,E,N,W,W,N,N,W,N,W,N,W,W,N,E,SS,ES,ES,EE,E,N,N,W,N,W,N,E,ES', 'a71111;671111WWWW;581111WN;761111EESS;851111ES', ((11, 6, 15, 8),)))[i]
 	ac_l, mids = b3_dec(acs, ms)
 	return ((ax, ay, ac_l), mids, jm, fjs, sx, sy, wf, wf)
@@ -10734,6 +10708,8 @@ def b3_job12(i, d, a):
 					s = measure(South)
 					e = measure(East)
 					h, w, s, e, nn = b3_srt(h, w, s, e, nn)
+					if iter_idx == 0 and wm:
+						use_item(i_ws)
 				move(East)
 				move(South)
 				plant(e_cac)
@@ -10754,6 +10730,8 @@ def b3_job12(i, d, a):
 				move(West)
 				move(North)
 				b3_fm3()
+				if wm:
+					use_item(i_ws)
 				move(West)
 				b3_mv3(South)
 				b3_pk_f5(North, West, East)
@@ -10930,7 +10908,7 @@ def b3_job12(i, d, a):
 		wh = None
 		if wm == 2:
 			wh = wf
-		elif wm == 1 and not (r == rm1 and i == 1):
+		elif wm == 1 and not (r == rm1 and (i == 1 or i == 3)):
 			wh = wp
 		if wh != None:
 			go_n(wh[0], wh[1], n)
@@ -10993,8 +10971,7 @@ def b3_job12(i, d, a):
 					use_item(i_ws)
 					go_n(x0, y0, n)
 		else:
-			gt3 = gt + 0.062
-			while get_time() < gt3:
+			while get_time() < gt:
 				continue
 	return 0
 CACTUS_JUNCTION_DRONE_CONFIG = {
