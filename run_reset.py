@@ -825,6 +825,13 @@ def e_3_c0g_w(goal, per, cost, g0):
 	med_q = None
 	med_best_v = home
 	ap_p = {}
+	lm8 = []
+	lm8_pend = []
+	lm_rot = 0
+	lm_q = None
+	lm_d = None
+	lm_i = 0
+	lm_rem = 0
 	while True:
 		if pref_t:
 			t = pref_t
@@ -852,7 +859,7 @@ def e_3_c0g_w(goal, per, cost, g0):
 						mz_walk(cur, c, 9999)
 						cur = c
 				else:
-					cur, has_crp, crp, _oab, _oat = mz_walk_off(cur, c, t, 999, ap_p, dmv, paths)
+					cur, has_crp, crp, _oab, _oat = mz_walk_off(cur, c, t, 999, ap_p, dmv, paths, lm8)
 				if g_now >= goal_h8:
 					hr = mz_try_harv(goal_h, goal)
 					if hr < 2:
@@ -877,6 +884,7 @@ def e_3_c0g_w(goal, per, cost, g0):
 							cg = True
 						if cg:
 							pend_wk.append(c)
+							lm8_pend.append(c)
 							if not med_st:
 								if can_med:
 									med_st = 1
@@ -896,6 +904,7 @@ def e_3_c0g_w(goal, per, cost, g0):
 				if has_crp:
 					x, wk, brk, ow2 = mz_wh_prb(c, crp, nt, own_s, prb, tm, 8, 7, 56)
 					if wk:
+						lm8_pend.append(wk[-1])
 						if not med_st:
 							if can_med:
 								med_st = 1
@@ -977,7 +986,59 @@ def e_3_c0g_w(goal, per, cost, g0):
 								if loc_lp < abs(tx - ox) + abs(ty - oy):
 									go_for = True
 				if not go_for:
-					if med_st:
+					do_med = True
+					if lm_q or lm8_pend:
+						adj8 = MAZE_OPEN_NEIGHBORS
+						if not lm_q:
+							src8 = lm8_pend.pop()
+							if src8 in adj8:
+								r08 = (None, North, North, src8, 0)
+								lm_d = {src8: r08}
+								lm_q = (src8, r08, None)
+								lm_i = 1
+								lm_rem = len(own)
+								if src8 in own:
+									lm_rem -= 1
+						if lm_q:
+							t18 = {t: 1}
+							intr8 = False
+							while lm_q:
+								t8 = measure()
+								if t8 not in t18:
+									pref_t = t8
+									intr8 = True
+									break
+								ln8 = None
+								while lm_q:
+									x8, xn8, lm_q = lm_q
+									for y8 in adj8[x8]:
+										if y8 not in lm_d:
+											fm8, rm8, u8 = d2mv[y8 - x8]
+											yn8 = (xn8, rm8, fm8, x8, lm_i)
+											lm_d[y8] = yn8
+											ln8 = (y8, yn8, ln8)
+											if y8 in own:
+												lm_rem -= 1
+												if not lm_rem:
+													lm_q = None
+													break
+								if lm_rem:
+									lm_q = ln8
+									lm_i += 1
+								else:
+									break
+							if intr8:
+								continue
+							if not lm_rem:
+								if len(lm8) < 12:
+									lm8.append(lm_d)
+								else:
+									lm8[lm_rot] = lm_d
+									lm_rot = (lm_rot + 1) % 12
+							lm_q = None
+						if lm_q or lm8_pend:
+							do_med = False
+					if do_med and med_st:
 						if cur == home:
 							if med_st < 2:
 								if g_now >= g20:
@@ -3201,7 +3262,7 @@ def lacking(target_unlock):
 	return None
 def buy(target_unlock):
 	return unlock(target_unlock)
-def mz_walk_off(cur, c, t, via_lim, ap_p, dmv, paths):
+def mz_walk_off(cur, c, t, via_lim, ap_p, dmv, paths, lm=None):
 	if ap_p:
 		if c in ap_p:
 			ap = ap_p[c]
@@ -3239,7 +3300,48 @@ def mz_walk_off(cur, c, t, via_lim, ap_p, dmv, paths):
 				if d != p[j]:
 					break
 				j += 1
-		if lp + lq - j - j <= via_lim:
+		via_d = lp + lq - j - j
+		if lm:
+			if via_d > 3:
+				bd = via_d
+				best_ea = None
+				for d8 in lm:
+					if cur in d8 and c in d8:
+						ea8 = d8[cur]
+						eb8 = d8[c]
+						u0, u1, u2, u3, da8 = ea8
+						u0, u1, u2, u3, db8 = eb8
+						dv8 = da8 + db8
+						if dv8 < bd:
+							bd = dv8
+							best_ea = ea8
+							best_eb = eb8
+				if best_ea:
+					a8 = cur
+					b8 = c
+					dw8 = None
+					u0, u1, u2, u3, da8 = best_ea
+					u0, u1, u2, u3, db8 = best_eb
+					dif8 = da8 - db8
+					if dif8:
+						if dif8 > 0:
+							for iter_idx in range(dif8):
+								best_ea, rm, fm, a8, loc_dd = best_ea
+								move(rm)
+						else:
+							for iter_idx in range(-dif8):
+								best_eb, rm, fm, b8, loc_dd = best_eb
+								dw8 = (fm, dw8)
+					while a8 != b8:
+						best_ea, rm, fm, a8, loc_dd = best_ea
+						move(rm)
+						best_eb, rm, fm, b8, loc_dd = best_eb
+						dw8 = (fm, dw8)
+					while dw8:
+						mv, dw8 = dw8
+						move(mv)
+					return (c, True, crp, False, None)
+		if via_d <= via_lim:
 			if j < lp:
 				rp = rp_cur
 				if j:
@@ -4477,6 +4579,9 @@ def mixed_ham(cl, m, n, k, lp, goal, fm, pi, di=0, dd=1):
 		trig = False
 		did_b = False
 		if fm:
+			pk_c = 1
+			pk_lap = 0
+			is12_4 = n == 12 and dd == 4
 			while True:
 				did_b = False
 				for k, nk, seg_k in ks:
@@ -4832,107 +4937,180 @@ def mixed_ham(cl, m, n, k, lp, goal, fm, pi, di=0, dd=1):
 										PENDING_WOOD_RESERVE += y_bush
 								move(mv)
 					else:
-						tr_q = ce_t or m4
-						for idx, mv, pr in seg_k:
-							wc = wt[idx]
-							if can_harvest():
-								harvest()
-								if pf_v:
-									if num_items(ITEM_CARROT) >= pf_v:
-										return (k, COMPANION_REQUESTS)
-							else:
+						do_pk12 = False
+						if is12_4:
+							if pk_c:
+								if pf_v >= 1000:
+									do_pk12 = True
+								elif u0 == UNLOCK_PUMPKINS:
+									if u0_lvl == 5:
+										if num_items(ITEM_CARROT) >= 58750:
+											do_pk12 = True
+						if do_pk12:
+							pf_v_m = pf_v - 1500
+							if not k:
+								pk_lap = 0
+							for idx, mv, pr in seg_k:
+								wc = wt[idx]
 								e = get_entity_type()
-								if e:
-									if e != ENTITY_GRASS:
-										if not wc:
-											mh_kp(idx, req, reqc, wt)
-											move(mv)
-											continue
-										if wc == e:
+								if e == ENTITY_PUMPKIN:
+									move(mv)
+									continue
+								if e == ENTITY_CARROT:
+									pk_lap += 1
+									if not can_harvest():
+										move(mv)
+										continue
+									harvest()
+									if plant(ENTITY_PUMPKIN):
+										if get_water() < PUMPKIN_MIN_WATER_LEVEL:
+											if num_items(ITEM_WATER):
+												use_item(ITEM_WATER)
+									if pf_v:
+										if num_items(ITEM_CARROT) >= pf_v:
+											return (k, COMPANION_REQUESTS)
+									move(mv)
+									continue
+								if e != ENTITY_DEAD_PUMPKIN:
+									if wc:
+										if not pf_v or num_items(ITEM_CARROT) < pf_v_m:
+											if e != wc:
+												if e:
+													if e != ENTITY_GRASS:
+														harvest()
+												if wc == ENTITY_GRASS:
+													if get_ground_type() == GROUND_SOIL:
+														plant(ENTITY_GRASS)
+												else:
+													if wc == ENTITY_CARROT:
+														if get_ground_type() != GROUND_SOIL:
+															till()
+													plant(wc)
 											wt[idx] = None
-											mh_kp(idx, req, reqc, wt)
 											move(mv)
 											continue
-										if ce_t:
-											if e == ENTITY_TREE:
-												mh_kp(idx, req, reqc, wt)
-												move(mv)
-												continue
+									if e:
+										if e != ENTITY_GRASS:
+											harvest()
+									if get_ground_type() != GROUND_SOIL:
+										till()
+								if plant(ENTITY_PUMPKIN):
+									if get_water() < PUMPKIN_MIN_WATER_LEVEL:
+										if num_items(ITEM_WATER):
+											use_item(ITEM_WATER)
+								move(mv)
+							if not pk_lap:
+								if not nk:
+									pk_c = 0
+									if pf_v:
+										if num_items(ITEM_CARROT) >= 3400:
+											global PK_HOLD_UNTIL
+											PK_HOLD_UNTIL = 1
+											return (nk, COMPANION_REQUESTS)
+						else:
+							if not nk:
+								pk_c = 1
+							tr_q = ce_t or m4
+							for idx, mv, pr in seg_k:
+								wc = wt[idx]
+								if can_harvest():
 									harvest()
 									if pf_v:
 										if num_items(ITEM_CARROT) >= pf_v:
 											return (k, COMPANION_REQUESTS)
-							if wc:
-								wt[idx] = None
-								c = wc
-							else:
-								c = cs[pr]
-							if c == ENTITY_TREE:
-								req[idx] = 0
-								if plant(ENTITY_TREE):
-									PENDING_WOOD_RESERVE += y_tree
-									if tr_q:
-										mt = False
-										for rr in LOOP_RANGE_9:
-											cc, (cx, cy) = get_companion()
-											li, pc = loc[cx][cy]
-											if li:
-												wci = wt[li]
-												if not wci or wci == cc:
-													wt[li] = cc
-													req[idx] = li
-													reqc[idx] = cc
-													mt = True
-													break
-											elif cc == cs[pc]:
-												mt = True
-												break
-											if not rr:
-												break
-											harvest()
-											plant(ENTITY_TREE)
-										if mt:
-											mh_wat1()
-							elif c == ENTITY_CARROT:
-								if get_ground_type() != GROUND_SOIL:
-									till()
-								if plant(ENTITY_CARROT):
-									PENDING_CARROT_RESERVE += y_car
-									cc, (cx, cy) = get_companion()
-									li, pc = loc[cx][cy]
-									if li:
-										wci = wt[li]
-										if wci:
-											if wci != cc:
-												req[idx] = 0
+								else:
+									e = get_entity_type()
+									if e:
+										if e != ENTITY_GRASS:
+											if not wc:
+												mh_kp(idx, req, reqc, wt)
 												move(mv)
 												continue
-										if cc == ENTITY_TREE:
-											if pc:
-												if tr_q:
+											if wc == e:
+												wt[idx] = None
+												mh_kp(idx, req, reqc, wt)
+												move(mv)
+												continue
+											if ce_t:
+												if e == ENTITY_TREE:
+													mh_kp(idx, req, reqc, wt)
+													move(mv)
+													continue
+										harvest()
+										if pf_v:
+											if num_items(ITEM_CARROT) >= pf_v:
+												return (k, COMPANION_REQUESTS)
+								if wc:
+									wt[idx] = None
+									c = wc
+								else:
+									c = cs[pr]
+								if c == ENTITY_TREE:
+									req[idx] = 0
+									if plant(ENTITY_TREE):
+										PENDING_WOOD_RESERVE += y_tree
+										if tr_q:
+											mt = False
+											for rr in LOOP_RANGE_9:
+												cc, (cx, cy) = get_companion()
+												li, pc = loc[cx][cy]
+												if li:
+													wci = wt[li]
+													if not wci or wci == cc:
+														wt[li] = cc
+														req[idx] = li
+														reqc[idx] = cc
+														mt = True
+														break
+												elif cc == cs[pc]:
+													mt = True
+													break
+												if not rr:
+													break
+												harvest()
+												plant(ENTITY_TREE)
+											if mt:
+												mh_wat1()
+								elif c == ENTITY_CARROT:
+									if get_ground_type() != GROUND_SOIL:
+										till()
+									if plant(ENTITY_CARROT):
+										PENDING_CARROT_RESERVE += y_car
+										cc, (cx, cy) = get_companion()
+										li, pc = loc[cx][cy]
+										if li:
+											wci = wt[li]
+											if wci:
+												if wci != cc:
 													req[idx] = 0
 													move(mv)
 													continue
-										wt[li] = cc
-										req[idx] = li
-										reqc[idx] = cc
-										if cw_ok:
-											mh_wat1()
+											if cc == ENTITY_TREE:
+												if pc:
+													if tr_q:
+														req[idx] = 0
+														move(mv)
+														continue
+											wt[li] = cc
+											req[idx] = li
+											reqc[idx] = cc
+											if cw_ok:
+												mh_wat1()
+										else:
+											req[idx] = 0
 									else:
 										req[idx] = 0
+								elif c == ENTITY_GRASS:
+									if get_ground_type() == GROUND_SOIL:
+										if co_g:
+											till()
+										else:
+											plant(ENTITY_GRASS)
 								else:
 									req[idx] = 0
-							elif c == ENTITY_GRASS:
-								if get_ground_type() == GROUND_SOIL:
-									if co_g:
-										till()
-									else:
-										plant(ENTITY_GRASS)
-							else:
-								req[idx] = 0
-								if plant(c):
-									PENDING_WOOD_RESERVE += y_bush
-							move(mv)
+									if plant(c):
+										PENDING_WOOD_RESERVE += y_bush
+								move(mv)
 					if has_pi:
 						if num_items(g0) >= v0:
 							if gn == 1 or (gn == 2 and num_items(g1) >= v1) or (gn > 2 and lacking(u0) == None) or num_unlocked(u0) >= u0_lvl:
@@ -8971,6 +9149,12 @@ def pk_tab(table_kind):
 def pk_wait(merge_check_dir, pumpkin_carrot_cost, wait_seconds, harvest_on_timeout):
 	wait_deadline = get_time() + wait_seconds
 	hard_deadline = wait_deadline + 25.0
+	if PK_HOLD_UNTIL:
+		global PK_HOLD_UNTIL
+		PK_HOLD_UNTIL = 0
+		t_hold = get_time() + 1.0
+		while get_time() < t_hold:
+			continue
 	while True:
 		if can_harvest():
 			if measure() == measure(merge_check_dir):
@@ -17713,7 +17897,7 @@ def carrots_for(carrot_goal):
 		mixed_round((crop_goals, crop_goals, {ITEM_CARROT: carrot_goal}, 0))
 PUMPKIN_TO_CACTUS_ARGS = None
 PUMPKIN_TO_CACTUS_12X12_ARGS = None
-PK12_CARROT_FLOOR = 3400
+PK_HOLD_UNTIL = 0
 PUMPKIN_CHAIN_ROUNDS_LEFT = 0
 PUMPKIN_ALREADY_CHAINED = False
 SUNFLOWER_DRONE_ORDER = None
@@ -17869,7 +18053,7 @@ def farm(target_item, target_amount):
 			carrots_for(carrot_goal)
 			PUMPKIN_EXTRA_CARROT_CREDIT = 220
 		elif world_size == 12 and drones() == 4 and pk_lvl == 5:
-			carrots_for(PK12_CARROT_FLOOR)
+			carrots_for(3400)
 			PUMPKIN_EXTRA_CARROT_CREDIT = 5000
 			if cac_lvl == 0 and num_items(ITEM_WEIRD_SUBSTANCE) >= 10:
 				b3_init()
@@ -17879,6 +18063,8 @@ def farm(target_item, target_amount):
 			carrots_for(carrot_goal)
 		if not chain_status:
 			pumpkin_round(target_amount)
+		global PK_HOLD_UNTIL
+		PK_HOLD_UNTIL = 0
 		PUMPKIN_TO_CACTUS_ARGS = None
 		PUMPKIN_TO_CACTUS_12X12_ARGS = None
 		PUMPKIN_EXTRA_CARROT_CREDIT = 0
