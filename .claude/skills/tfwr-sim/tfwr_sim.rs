@@ -634,9 +634,7 @@ impl SysRandom {
             if r == i32::MAX {
                 r -= 1;
             }
-            if r < 0 {
-                r = r.wrapping_add(i32::MAX);
-            }
+            r = r.wrapping_add((r >> 31) & i32::MAX);
             sa[a] = r;
         }
         self.inext = a;
@@ -667,7 +665,7 @@ impl SysRandom {
                 }
                 while j < k {
                     let mut r = (*sa.add(a + j)).wrapping_sub(*sa.add(b + j));
-                    if r < 0 { r = r.wrapping_add(i32::MAX); }
+                    r = r.wrapping_add((r >> 31) & i32::MAX);
                     *sa.add(a + j) = r;
                     j += 1;
                 }
@@ -717,7 +715,7 @@ impl SysRandom {
             }
             while j < k {
                 let mut r = (*sa.add(a + j)).wrapping_sub(*sa.add(b + j));
-                if r < 0 { r = r.wrapping_add(i32::MAX); }
+                r = r.wrapping_add((r >> 31) & i32::MAX);
                 *sa.add(a + j) = r;
                 j += 1;
             }
@@ -770,7 +768,7 @@ impl SysRandom {
             }
             while j < k {
                 let mut r = (*sa.add(a + j)).wrapping_sub(*sa.add(b + j));
-                if r < 0 { r = r.wrapping_add(i32::MAX); }
+                r = r.wrapping_add((r >> 31) & i32::MAX);
                 *sa.add(a + j) = r;
                 if r < thresh {
                     hits.push((ci + j) as u16);
@@ -837,7 +835,7 @@ impl SysRandom {
                 }
                 while j < k {
                     let mut r = (*sa.add(a + j)).wrapping_sub(*sa.add(b + j));
-                    if r < 0 { r = r.wrapping_add(i32::MAX); }
+                    r = r.wrapping_add((r >> 31) & i32::MAX);
                     *sa.add(a + j) = r;
                     cmask |= ((r < thresh) as u32) << j;
                     j += 1;
@@ -1240,9 +1238,15 @@ impl<T: Copy> PriorityQueue<T> {
                     let p1 = *pp.add(first + 1);
                     let p2 = *pp.add(first + 2);
                     let p3 = *pp.add(first + 3);
-                    let (m01, c01) = if p1 < p0 { (p1, first + 1) } else { (p0, first) };
-                    let (m23, c23) = if p3 < p2 { (p3, first + 3) } else { (p2, first + 2) };
-                    let (min_p, min_child) = if m23 < m01 { (m23, c23) } else { (m01, c01) };
+                    let b01 = p1 < p0;
+                    let m01 = std::hint::select_unpredictable(b01, p1, p0);
+                    let c01 = first + (b01 as usize);
+                    let b23 = p3 < p2;
+                    let m23 = std::hint::select_unpredictable(b23, p3, p2);
+                    let c23 = first + 2 + (b23 as usize);
+                    let b02 = m23 < m01;
+                    let min_p = std::hint::select_unpredictable(b02, m23, m01);
+                    let min_child = std::hint::select_unpredictable(b02, c23, c01);
                     if last_p <= min_p {
                         break;
                     }
@@ -15088,9 +15092,7 @@ impl Sim {
             if r == i32::MAX {
                 r -= 1;
             }
-            if r < 0 {
-                r = r.wrapping_add(i32::MAX);
-            }
+            r = r.wrapping_add((r >> 31) & i32::MAX);
             sa[a] = r;
             if r < THRESH {
                 let w = self.cells[ci].water_volume;
@@ -27321,7 +27323,7 @@ mod fast_exec {
         #[inline(always)]
         pub fn new() -> Self {
             FlatIdx64 {
-                small_k: [0; 4],
+                small_k: [VAL_UNASSIGNED; 4],
                 small_v: [0; 4],
                 heap: ptr::null_mut(),
                 cap: 0,
@@ -27332,9 +27334,8 @@ mod fast_exec {
         #[inline(always)]
         fn hash(key: u64) -> usize {
             // Mix top 32 bits (IEEE-754 exponent/mantissa of f64 integers!) into low bits before multiply.
-            let mut x = key ^ (key >> 32);
-            x = x.wrapping_mul(0xbf58_476d_1ce4_e5b9);
-            (x ^ (x >> 31)) as usize
+            let x = (key ^ (key >> 32)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+            (x >> 32) as usize
         }
         #[inline(always)]
         pub fn get(&self, key: u64) -> Option<usize> {
@@ -27351,11 +27352,11 @@ mod fast_exec {
             let mut idx = Self::hash(key) & mask;
             loop {
                 let e = unsafe { *self.heap.add(idx) };
-                if e.val == 0 {
-                    return None;
-                }
                 if e.key == key {
                     return Some((e.val - 1) as usize);
+                }
+                if e.val == 0 {
+                    return None;
                 }
                 idx = (idx + 1) & mask;
             }
@@ -27368,7 +27369,11 @@ mod fast_exec {
         #[inline(never)]
         fn grow_to(&mut self, new_cap: u32) {
             let layout = Layout::array::<FlatEntry64>(new_cap as usize).unwrap();
-            let new_heap = unsafe { std::alloc::alloc_zeroed(layout) as *mut FlatEntry64 };
+            let new_heap = unsafe { alloc(layout) as *mut FlatEntry64 };
+            let empty = FlatEntry64 { key: VAL_UNASSIGNED, val: 0, _pad: 0 };
+            for i in 0..new_cap as usize {
+                unsafe { *new_heap.add(i) = empty; }
+            }
             let mask = (new_cap - 1) as usize;
             if self.cap == 0 {
                 let n = self.live as usize;
@@ -27468,6 +27473,7 @@ mod fast_exec {
                         let last = n - 1;
                         self.small_k[i] = self.small_k[last];
                         self.small_v[i] = self.small_v[last];
+                        self.small_k[last] = VAL_UNASSIGNED;
                         self.live = last as u32;
                         return Some(old);
                     }
@@ -27478,9 +27484,6 @@ mod fast_exec {
             let mut idx = Self::hash(key) & mask;
             loop {
                 let e = unsafe { &mut *self.heap.add(idx) };
-                if e.val == 0 {
-                    return None;
-                }
                 if e.key == key {
                     let old = (e.val - 1) as usize;
                     e.key = VAL_UNASSIGNED;
@@ -27488,14 +27491,20 @@ mod fast_exec {
                     self.live -= 1;
                     return Some(old);
                 }
+                if e.val == 0 {
+                    return None;
+                }
                 idx = (idx + 1) & mask;
             }
         }
         #[inline(always)]
         pub fn clear(&mut self) {
-            if self.cap != 0 && self.used != 0 {
-                unsafe {
-                    ptr::write_bytes(self.heap, 0, self.cap as usize);
+            if self.cap == 0 {
+                self.small_k = [VAL_UNASSIGNED; 4];
+            } else if self.used != 0 {
+                let empty = FlatEntry64 { key: VAL_UNASSIGNED, val: 0, _pad: 0 };
+                for i in 0..self.cap as usize {
+                    unsafe { *self.heap.add(i) = empty; }
                 }
             }
             self.live = 0;
@@ -27519,7 +27528,7 @@ mod fast_exec {
             let new_heap = unsafe { alloc(layout) as *mut FlatEntry64 };
             unsafe { ptr::copy_nonoverlapping(self.heap, new_heap, cap); }
             FlatIdx64 {
-                small_k: [0; 4],
+                small_k: [VAL_UNASSIGNED; 4],
                 small_v: [0; 4],
                 heap: new_heap,
                 cap: self.cap,
@@ -39356,6 +39365,43 @@ mod fast_exec {
                 self.b(0x66); self.rex_opt(xmm, 0, base); self.b(0x0F); self.b(0x2E);
                 self.modrm_disp(xmm, base, disp);
             }
+            fn punpcklqdq(&mut self, dst: u8, src: u8) {
+                self.b(0x66); self.b(0x0F); self.b(0x6C);
+                self.b(0xC0 | (dst << 3) | src);
+            }
+            fn movdqa(&mut self, dst: u8, src: u8) {
+                self.b(0x66); self.b(0x0F); self.b(0x6F);
+                self.b(0xC0 | (dst << 3) | src);
+            }
+            fn movdqu_xm(&mut self, xmm: u8, base: u8, disp: i32) {
+                self.b(0xF3); self.rex_opt(xmm, 0, base); self.b(0x0F); self.b(0x6F);
+                self.modrm_disp(xmm, base, disp);
+            }
+            fn pcmpeqq(&mut self, dst: u8, src: u8) {
+                self.b(0x66); self.b(0x0F); self.b(0x38); self.b(0x29);
+                self.b(0xC0 | (dst << 3) | src);
+            }
+            fn movmskpd(&mut self, r32: u8, xmm: u8) {
+                self.b(0x66); self.rex_opt(r32, 0, 0); self.b(0x0F); self.b(0x50);
+                self.b(0xC0 | ((r32 & 7) << 3) | xmm);
+            }
+            fn bsf32_rr(&mut self, dst: u8, src: u8) {
+                self.rex_opt(dst, 0, src); self.b(0x0F); self.b(0xBC);
+                self.b(0xC0 | ((dst & 7) << 3) | (src & 7));
+            }
+            fn mov32_rm_sib(&mut self, dst: u8, base: u8, idx: u8, scale_shift: u8, disp: i32) {
+                self.rex_opt(dst, idx, base); self.b(0x8B);
+                self.modrm_sib(dst, base, idx, scale_shift, disp);
+            }
+            fn cmp_rm_sib(&mut self, reg: u8, base: u8, idx: u8, scale_shift: u8, disp: i32) {
+                self.rex(true, reg, idx, base); self.b(0x3B);
+                self.modrm_sib(reg, base, idx, scale_shift, disp);
+            }
+            fn cmp32_msib_i8(&mut self, base: u8, idx: u8, scale_shift: u8, disp: i32, imm: i8) {
+                self.rex_opt(0, idx, base); self.b(0x83);
+                self.modrm_sib(7, base, idx, scale_shift, disp);
+                self.b(imm as u8);
+            }
             fn sar32_ri(&mut self, dst: u8, cnt: u8) {
                 self.rex_opt(0, 0, dst);
                 self.b(0xC1); self.b(0xF8 | (dst & 7)); self.b(cnt);
@@ -39627,6 +39673,17 @@ mod fast_exec {
             };
             let sample_map = FIter::Map { map_val: VAL_NONE, version: 0, idx: 0 };
             let tag_map = unsafe { *(&sample_map as *const FIter as *const u8) };
+            let (off_map_val, off_map_ver, off_map_idx) = match &sample_map {
+                FIter::Map { map_val, version, idx } => {
+                    let base = &sample_map as *const FIter as usize;
+                    (
+                        (map_val as *const u64 as usize - base) as i32,
+                        (version as *const u64 as usize - base) as i32,
+                        (idx as *const usize as usize - base) as i32,
+                    )
+                }
+                _ => return None,
+            };
             let sample_str = FIter::Str { str_val: 0, idx: 0 };
             let tag_str = unsafe { *(&sample_str as *const FIter as *const u8) };
             let sample_pair2 = FIter::Pair2 { val: VAL_NONE, idx: 0 };
@@ -39858,20 +39915,17 @@ mod fast_exec {
 
             // 5. Shared flat_get64_stub:
             //    Input:  R8 = *const FMap (untagged), RSI = k64, R15 = *mut JitCtx
-            //    Output: RAX = slot_i (>=0), -1 (not found), or -2 (CoW read -> punt to C)
-            //    Preserves: R8, RSI, RDI, RBX, R12..R15. Clobbers: RAX, RCX, RDX, R9, R10, R11.
+            //    Output: RAX = slot_i (>=0), -1 (not found; when cap > 0, R10 = &empty_entry), or -2 (CoW read -> punt to C)
+            //    Preserves: R8, RSI, RDI, RBX, R12..R15. Clobbers: RAX, RCX, RDX, R9, R10, R11, XMM0..2.
             a.bind(lbl_flat_get64);
             {
                 let lbl_direct = a.new_label();
                 let lbl_cow = a.new_label();
                 let lbl_heap_probe = a.new_label();
                 let lbl_probe = a.new_label();
-                let lbl_next = a.new_label();
+                let lbl_miss_or_next = a.new_label();
+                let lbl_nf_heap = a.new_label();
                 let lbl_nf = a.new_label();
-                let lbl_hit0 = a.new_label();
-                let lbl_hit1 = a.new_label();
-                let lbl_hit2 = a.new_label();
-                let lbl_hit3 = a.new_label();
                 a.cmp64_m_i8(R8, off_fmap_cow, 0);
                 a.jcc(CC_E, lbl_direct);
                 a.mov32_rm(RDX, R8, off_fmap_owner);
@@ -39881,71 +39935,86 @@ mod fast_exec {
                 a.mov32_rm(RCX, R8, off_idx_cap);
                 a.test32_rr(RCX, RCX);
                 a.jcc(CC_NE, lbl_heap_probe);
-                // Inline-4 unrolled lookup (cap == 0)
-                a.mov32_rm(RDX, R8, off_idx_live);
-                a.test32_rr(RDX, RDX);
-                a.jcc(CC_E, lbl_nf);
-                a.cmp_rm(RSI, R8, off_idx_small_k);
-                a.jcc(CC_E, lbl_hit0);
-                a.cmp32_ri(RDX, 1);
-                a.jcc(CC_E, lbl_nf);
-                a.cmp_rm(RSI, R8, off_idx_small_k + 8);
-                a.jcc(CC_E, lbl_hit1);
-                a.cmp32_ri(RDX, 2);
-                a.jcc(CC_E, lbl_nf);
-                a.cmp_rm(RSI, R8, off_idx_small_k + 16);
-                a.jcc(CC_E, lbl_hit2);
-                a.cmp32_ri(RDX, 3);
-                a.jcc(CC_E, lbl_nf);
-                a.cmp_rm(RSI, R8, off_idx_small_k + 24);
-                a.jcc(CC_E, lbl_hit3);
+                // Inline-4 lookup (cap == 0; unused slots hold VAL_UNASSIGNED which never equals valid k64!)
+                if has_sse41 {
+                    a.movq_xr(0, RSI);
+                    a.punpcklqdq(0, 0);
+                    a.movdqa(1, 0);
+                    a.movdqu_xm(2, R8, off_idx_small_k);
+                    a.pcmpeqq(1, 2);
+                    a.movdqu_xm(2, R8, off_idx_small_k + 16);
+                    a.pcmpeqq(0, 2);
+                    a.movmskpd(RAX, 1);
+                    a.movmskpd(RDX, 0);
+                    a.shl32_ri(RDX, 2);
+                    a.or32_rr(RAX, RDX);
+                    a.test32_rr(RAX, RAX);
+                    a.jcc(CC_E, lbl_nf);
+                    a.bsf32_rr(RAX, RAX);
+                    a.mov32_rm_sib(RAX, R8, RAX, 2, off_idx_small_v);
+                    a.ret();
+                } else {
+                    let lbl_hit0 = a.new_label();
+                    let lbl_hit1 = a.new_label();
+                    let lbl_hit2 = a.new_label();
+                    let lbl_hit3 = a.new_label();
+                    a.cmp_rm(RSI, R8, off_idx_small_k);
+                    a.jcc(CC_E, lbl_hit0);
+                    a.cmp_rm(RSI, R8, off_idx_small_k + 8);
+                    a.jcc(CC_E, lbl_hit1);
+                    a.cmp_rm(RSI, R8, off_idx_small_k + 16);
+                    a.jcc(CC_E, lbl_hit2);
+                    a.cmp_rm(RSI, R8, off_idx_small_k + 24);
+                    a.jcc(CC_E, lbl_hit3);
+                    a.jmp(lbl_nf);
+                    a.bind(lbl_hit0);
+                    a.mov32_rm(RAX, R8, off_idx_small_v);
+                    a.ret();
+                    a.bind(lbl_hit1);
+                    a.mov32_rm(RAX, R8, off_idx_small_v + 4);
+                    a.ret();
+                    a.bind(lbl_hit2);
+                    a.mov32_rm(RAX, R8, off_idx_small_v + 8);
+                    a.ret();
+                    a.bind(lbl_hit3);
+                    a.mov32_rm(RAX, R8, off_idx_small_v + 12);
+                    a.ret();
+                }
                 a.bind(lbl_nf);
                 a.mov64_ri(RAX, u64::MAX);
-                a.ret();
-                a.bind(lbl_hit0);
-                a.mov32_rm(RAX, R8, off_idx_small_v);
-                a.ret();
-                a.bind(lbl_hit1);
-                a.mov32_rm(RAX, R8, off_idx_small_v + 4);
-                a.ret();
-                a.bind(lbl_hit2);
-                a.mov32_rm(RAX, R8, off_idx_small_v + 8);
-                a.ret();
-                a.bind(lbl_hit3);
-                a.mov32_rm(RAX, R8, off_idx_small_v + 12);
                 a.ret();
                 a.bind(lbl_cow);
                 a.mov64_ri(RAX, (-2i64) as u64);
                 a.ret();
-                // Open-addressed FlatEntry64 hash table probe (cap > 0, power of 2)
+                // Open-addressed FlatEntry64 hit-first byte-offset probe (cap > 0, power of 2, empty/tomb key == VAL_UNASSIGNED)
                 a.bind(lbl_heap_probe);
                 a.mov_rr(RAX, RSI);
                 a.shr_ri(RAX, 32);
                 a.xor_rr(RAX, RSI);
                 a.mov64_ri(R9, 0xbf58_476d_1ce4_e5b9);
                 a.imul_rr(RAX, R9);
-                a.mov_rr(R9, RAX);
-                a.shr_ri(R9, 31);
-                a.xor_rr(RAX, R9);
+                a.shr_ri(RAX, 32);
                 a.sub32_ri(RCX, 1); // mask = cap - 1
                 a.and32_rr(RAX, RCX); // idx = hash & mask
+                a.shl_ri(RAX, 4); // byte offset
+                a.shl_ri(RCX, 4); // mask_bytes = (cap - 1) << 4
                 a.mov_rm(R11, R8, off_idx_heap);
                 a.bind(lbl_probe);
-                a.mov_rr(R10, RAX);
-                a.shl_ri(R10, 4);
-                a.add_rr(R10, R11);
-                a.mov32_rm(RDX, R10, 8); // e.val
-                a.test32_rr(RDX, RDX);
-                a.jcc(CC_E, lbl_nf);
-                a.cmp_rm(RSI, R10, 0); // e.key == k64? (tombstones have key == VAL_UNASSIGNED)
-                a.jcc(CC_NE, lbl_next);
-                a.sub32_ri(RDX, 1);
-                a.mov32_rr(RAX, RDX);
+                a.cmp_rm_sib(RSI, R11, RAX, 0, 0); // e.key == k64?
+                a.jcc(CC_NE, lbl_miss_or_next);
+                a.mov32_rm_sib(RAX, R11, RAX, 0, 8); // e.val
+                a.sub32_ri(RAX, 1);
                 a.ret();
-                a.bind(lbl_next);
-                a.add32_ri(RAX, 1);
-                a.and32_rr(RAX, RCX);
+                a.bind(lbl_miss_or_next);
+                a.cmp32_msib_i8(R11, RAX, 0, 8, 0); // e.val == 0?
+                a.jcc(CC_E, lbl_nf_heap);
+                a.add_ri(RAX, 16);
+                a.and_rr(RAX, RCX);
                 a.jmp(lbl_probe);
+                a.bind(lbl_nf_heap);
+                a.lea_r_sib(R10, R11, RAX, 0, 0); // R10 = &empty_entry for setidx_dict_eq_stub!
+                a.mov64_ri(RAX, u64::MAX);
+                a.ret();
             }
 
             // 6. Shared in_fast_stub:
@@ -40638,13 +40707,16 @@ mod fast_exec {
                 let lbl_try_pair2 = a.new_label();
                 let lbl_ldir = a.new_label();
                 let lbl_lcow = a.new_label();
+                let lbl_mdir = a.new_label();
+                let lbl_mcow = a.new_label();
+                let lbl_mloop = a.new_label();
                 let lbl_rng_neg = a.new_label();
                 let lbl_rng_keep = a.new_label();
                 let lbl_exh = a.new_label();
                 let lbl_store_inc = a.new_label();
                 let lbl_store_owned = a.new_label();
                 let lbl_slow = a.new_label();
-                a.push(RSI); // saves dst_reg AND aligns RSP = 0 mod 16!
+                // Zero stack push/pop on all fast paths! RSI holds dst_reg (zero-extended by caller mov32_ri) throughout.
                 // mark pass bad (branchless!)
                 a.mov_rm(R11, R15, OFF_CELL_BAD_PTR);
                 a.mov_m8_i8(R11, 0, 1);
@@ -40671,10 +40743,8 @@ mod fast_exec {
                 a.jmp(lbl_store_inc);
                 a.bind(lbl_lcow);
                 a.mov_rr(RDI, R15);
-                a.mov_rm(RSI, RSP, 0);
-                a.call_abs(jit_for_next_list_cow as *const () as usize);
-                a.pop(RCX);
-                a.ret();
+                a.mov64_ri(RAX, jit_for_next_list_cow as *const () as usize as u64);
+                a.jmp_r(RAX);
 
                 // Case 2: FIter::Tuple
                 a.bind(lbl_try_tup);
@@ -40699,15 +40769,20 @@ mod fast_exec {
                 a.jcc8_end(sk_inc);
 
                 a.bind(lbl_store_owned);
-                a.mov_rm(RCX, RSP, 0); // dst_reg
-                a.mov_rm_sib(RDX, R13, RCX, 3, 0);
-                a.mov_mr_sib(R13, RCX, 3, 0, RAX);
+                a.mov_rm_sib(RDX, R13, RSI, 3, 0);
+                a.mov_mr_sib(R13, RSI, 3, 0, RAX);
                 a.cmp_rm(RDX, R15, OFF_HEAP);
                 let sk_dec = a.jcc8_start(CC_B);
-                a.call_lbl(lbl_dec_rdx); // RSP = 0 mod 16!
+                a.mov_rr(RCX, RDX);
+                a.and_rm(RCX, R15, OFF_PTR_MASK);
+                a.sub_m32_i8(RCX, 0, 1);
+                let sk_drop = a.jcc8_start(CC_NE);
+                a.sub_ri(RSP, 8); // RSP = 0 mod 16 before call lbl_drop_rdx!
+                a.call_lbl(lbl_drop_rdx);
+                a.add_ri(RSP, 8);
+                a.jcc8_end(sk_drop);
                 a.jcc8_end(sk_dec);
                 a.xor32_rr(RAX, RAX);
-                a.pop(RCX);
                 a.ret();
 
                 // Case 3: FIter::Range
@@ -40729,9 +40804,10 @@ mod fast_exec {
                 a.ucomisd(0, 2);
                 a.jcc(CC_A, lbl_rng_keep);
                 a.bind(lbl_exh);
+                a.sub_ri(RSP, 8); // align RSP = 0 mod 16 before call lbl_pop_iter_stub
                 a.call_lbl(lbl_pop_iter_stub);
                 a.mov32_ri(RAX, 1);
-                a.pop(RCX);
+                a.add_ri(RSP, 8);
                 a.ret();
                 a.bind(lbl_rng_keep);
                 a.movq_rx(RAX, 0);
@@ -40739,15 +40815,40 @@ mod fast_exec {
                 a.cmovcc_rm(CC_AE, RAX, R15, OFF_POS_NAN);
                 a.jmp(lbl_store_owned);
 
-                // Case 4: FIter::Map
+                // Case 4: FIter::Map (native zero-C-call loop over m.slots!)
                 a.bind(lbl_try_map);
                 a.cmp32_ri(RCX, tag_map as i32);
                 a.jcc(CC_NE, lbl_try_pair2);
+                a.mov_rm(R8, RAX, off_map_val);
+                a.and_rm(R8, R15, OFF_PTR_MASK);
+                a.cmp64_m_i8(R8, off_fmap_cow, 0);
+                a.jcc(CC_E, lbl_mdir);
+                a.mov32_rm(RDX, R8, off_fmap_owner);
+                a.cmp32_rm(RDX, R15, OFF_COW_UID);
+                a.jcc(CC_NE, lbl_mcow);
+                a.bind(lbl_mdir);
+                a.mov_rm(RDX, R8, off_fmap_version);
+                a.cmp_rm(RDX, RAX, off_map_ver);
+                a.jcc(CC_NE, lbl_slow);
+                a.mov_rm(R9, RAX, off_map_idx);
+                a.mov_rm(R10, R8, off_fmap_slots_len);
+                a.mov_rm(R11, R8, off_fmap_slots_ptr);
+                a.bind(lbl_mloop);
+                a.cmp_rr(R9, R10);
+                a.jcc(CC_AE, lbl_exh);
+                a.mov_rr(RCX, R9);
+                a.shl_ri(RCX, 4);
+                a.mov_rm_sib(RDX, R11, RCX, 0, 0); // slots[i].k
+                a.add_ri(R9, 1);
+                a.cmp_rm(RDX, R15, OFF_UNASSIGNED);
+                a.jcc(CC_E, lbl_mloop);
+                a.mov_mr(RAX, off_map_idx, R9);
+                a.mov_rr(RAX, RDX);
+                a.jmp(lbl_store_inc);
+                a.bind(lbl_mcow);
                 a.mov_rr(RDI, R15);
-                a.mov_rm(RSI, RSP, 0);
-                a.call_abs(jit_for_next_map as *const () as usize);
-                a.pop(RCX);
-                a.ret();
+                a.mov64_ri(RAX, jit_for_next_map as *const () as usize as u64);
+                a.jmp_r(RAX);
 
                 // Case 5: FIter::Pair2
                 a.bind(lbl_try_pair2);
@@ -40777,14 +40878,11 @@ mod fast_exec {
                 a.cmp32_ri(RCX, tag_str as i32);
                 a.jcc(CC_NE, lbl_slow);
                 a.mov_rr(RDI, R15);
-                a.mov_rm(RSI, RSP, 0);
-                a.call_abs(jit_for_next_str as *const () as usize);
-                a.pop(RCX);
-                a.ret();
+                a.mov64_ri(RAX, jit_for_next_str as *const () as usize as u64);
+                a.jmp_r(RAX);
 
                 a.bind(lbl_slow);
                 a.mov32_ri(RAX, 2);
-                a.pop(RCX);
                 a.ret();
             }
 
@@ -42575,6 +42673,7 @@ mod fast_exec {
             {
                 let lbl_nodrop = a.new_label();
                 let lbl_list = a.new_label();
+                let lbl_map = a.new_label();
                 let lbl_drop_val = a.new_label();
                 let lbl_ret = a.new_label();
                 let lbl_c = a.new_label();
@@ -42590,9 +42689,14 @@ mod fast_exec {
                 a.jcc(CC_E, lbl_nodrop);
                 a.cmp32_ri(RDX, tag_list as i32);
                 a.jcc(CC_E, lbl_list);
+                a.cmp32_ri(RDX, tag_map as i32);
+                a.jcc(CC_E, lbl_map);
                 a.cmp32_ri(RDX, tag_tup as i32);
                 a.jcc(CC_NE, lbl_c);
                 a.mov_rm(R9, RAX, off_tup_val);
+                a.jmp(lbl_drop_val);
+                a.bind(lbl_map);
+                a.mov_rm(R9, RAX, off_map_val);
                 a.jmp(lbl_drop_val);
                 a.bind(lbl_list);
                 a.mov_rm(R9, RAX, off_list_val);
