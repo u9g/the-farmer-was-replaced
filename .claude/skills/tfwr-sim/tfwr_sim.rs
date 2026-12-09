@@ -36705,6 +36705,62 @@ mod fast_exec {
             }
         }
 
+        extern "C" fn jit_dot_attr_fast(ctx: *mut JitCtx, dst_obj: u32, sidx_fgid: u64) -> i64 {
+            unsafe {
+                let c = &mut *ctx;
+                let dst = (dst_obj & 0xffff) as usize;
+                let r_obj = (dst_obj >> 16) as usize;
+                let sidx = (sidx_fgid & 0xffff_ffff) as usize;
+                let fgid = (sidx_fgid >> 32) as u32;
+                let obj = *c.regs_base.add(r_obj);
+                if (obj & IMM_TAG_MASK) == IMM_BAG {
+                    let ns = (obj & 0xff) as u8;
+                    let prog = &*(*c.shared).prog;
+                    let member = &prog.attr_strs[sidx];
+                    let is_st = c.last_static != 0;
+                    let Ok(v) = bag_eval64(ns, member) else { return -1; };
+                    c.last_static = is_st as u8;
+                    val_set(&mut *c.regs_base.add(dst), v);
+                    if is_st { 0 } else { 1 }
+                } else {
+                    if fgid == u32::MAX {
+                        return -1;
+                    }
+                    let drone = &*c.drone;
+                    let fv = *drone.globals.vals.get_unchecked(fgid as usize);
+                    if (fv & IMM_TAG_MASK) != IMM_BUILTIN {
+                        return -1;
+                    }
+                    let bidx = (fv & 0xff) as u8;
+                    let is_free = ((fv >> 8) & 1) != 0;
+                    val_inc(obj);
+                    let bm = new_other(FOtherKind::BoundMethod { bidx, is_free, obj });
+                    c.last_static = *drone.global_static.get_unchecked(fgid as usize);
+                    val_set(&mut *c.regs_base.add(dst), bm);
+                    0
+                }
+            }
+        }
+
+        extern "C" fn jit_add_non_num(ctx: *mut JitCtx, dst_ra: u32, rb: u32) -> i64 {
+            unsafe {
+                let c = &mut *ctx;
+                let dst = (dst_ra & 0xffff) as usize;
+                let ra = (dst_ra >> 16) as usize;
+                let a = *c.regs_base.add(ra);
+                let b = *c.regs_base.add(rb as usize);
+                let prog = &*(*c.shared).prog;
+                let drone = &*c.drone;
+                match val_add_slow(prog, a, b, &drone.cow_ctx) {
+                    Ok((v, steps)) => {
+                        val_set(&mut *c.regs_base.add(dst), v);
+                        steps
+                    }
+                    Err(_) => -1,
+                }
+            }
+        }
+
         extern "C" fn jit_list_append(ctx: *mut JitCtx, list_val: u64, x: u64) -> u32 {
             unsafe {
                 if (list_val & TAG_MASK) != TAG_LIST {
@@ -43576,56 +43632,94 @@ mod fast_exec {
                 let nlocals = func.num_locals as usize;
                 let has_dot_attr = func.insts.iter().any(|i| matches!(i, FInst::DotAttr(..) | FInst::CallDyn(..)));
 
-                // --- Flow-sensitive static per-PC analysis: in_def, in_num, in_not_heap & hregs ---
-                let nl64 = nlocals.min(64);
-                let nr128 = nregs.min(128);
-                let mut cell_mask = 0u64;
-                let mut cell_mask128 = 0u128;
+                // --- Flow-sensitive static per-PC analysis (320-bit: covers mz_serve3/play/mixed_ham/etc.!) ---
+                #[derive(Clone, Copy, PartialEq, Eq)]
+                struct Bits320([u64; 5]);
+                impl Bits320 {
+                    const ZERO: Self = Bits320([0; 5]);
+                    #[inline(always)]
+                    fn ones(cnt: usize) -> Self {
+                        let mut w = [0u64; 5];
+                        let mut rem = cnt.min(320);
+                        for i in 0..5 {
+                            if rem >= 64 { w[i] = !0u64; rem -= 64; }
+                            else if rem > 0 { w[i] = (1u64 << rem) - 1; break; }
+                            else { break; }
+                        }
+                        Bits320(w)
+                    }
+                    #[inline(always)]
+                    fn has(&self, r: u16) -> bool {
+                        let ri = r as usize;
+                        ri < 320 && (self.0[ri >> 6] & (1u64 << (ri & 63))) != 0
+                    }
+                    #[inline(always)]
+                    fn set(&mut self, r: u16, val: bool) {
+                        let ri = r as usize;
+                        if ri < 320 {
+                            let b = 1u64 << (ri & 63);
+                            if val { self.0[ri >> 6] |= b; } else { self.0[ri >> 6] &= !b; }
+                        }
+                    }
+                    #[inline(always)]
+                    fn and_in_place(&mut self, o: &Self, nw: usize) -> bool {
+                        let mut ch = false;
+                        for i in 0..nw {
+                            let v = self.0[i] & o.0[i];
+                            if v != self.0[i] { self.0[i] = v; ch = true; }
+                        }
+                        ch
+                    }
+                    #[inline(always)]
+                    fn and_not(&mut self, mask: &Self, nw: usize) {
+                        for i in 0..nw { self.0[i] &= !mask.0[i]; }
+                    }
+                    #[inline(always)]
+                    fn or_not_masked(&mut self, src: &Self, all: &Self, nw: usize) {
+                        for i in 0..nw { self.0[i] |= (!src.0[i]) & all.0[i]; }
+                    }
+                }
+                let nl320 = nlocals.min(320);
+                let nr320 = nregs.min(320);
+                let nw = ((nr320 + 63) >> 6).min(5);
+                let mut cell_mask = Bits320::ZERO;
                 for &cl in &func.cell_locals {
-                    if (cl as usize) < nl64 {
-                        cell_mask |= 1u64 << cl;
-                    }
-                    if (cl as usize) < nr128 {
-                        cell_mask128 |= 1u128 << cl;
-                    }
+                    cell_mask.set(cl, true);
                 }
-                let all_mask128: u128 = if nr128 >= 128 { !0u128 } else if nr128 == 0 { 0 } else { (1u128 << nr128) - 1 };
-                let mut in_def = vec![!0u64; n];
-                let mut in_num = vec![0u128; n];
-                let mut in_not_heap = vec![0u128; n];
+                let all_mask = Bits320::ones(nr320);
+                let mut in_def = vec![Bits320::ZERO; n];
+                let mut in_num = vec![Bits320::ZERO; n];
+                let mut in_not_heap = vec![Bits320::ZERO; n];
                 let mut reachable = vec![false; n];
-                let mut ever_heap_mask = cell_mask128;
+                let mut ever_heap_mask = cell_mask;
                 {
-                    let np128 = (func.num_params as usize).min(nr128);
-                    if np128 >= 128 { ever_heap_mask |= !0u128; } else if np128 > 0 { ever_heap_mask |= (1u128 << np128) - 1; }
+                    let pm = Bits320::ones((func.num_params as usize).min(nr320));
+                    for i in 0..nw { ever_heap_mask.0[i] |= pm.0[i]; }
                 }
-                if n > 0 {
+                if n > 0 && nw > 0 {
                     let np = func.num_params as usize;
                     let nd = func.num_defaults as usize;
                     let req = np.saturating_sub(nd);
-                    let mut changed_df = false;
+                    let mut min_dirty: usize = usize::MAX;
                     let mut seed = |ep: usize, assigned_params: usize| {
                         if ep >= n { return; }
-                        let cnt = assigned_params.min(nl64);
-                        let m = (if cnt >= 64 { !0u64 } else { (1u64 << cnt) - 1 }) & !cell_mask;
-                        let pcnt = assigned_params.min(nr128);
-                        let pmask = if pcnt >= 128 { !0u128 } else if pcnt == 0 { 0 } else { (1u128 << pcnt) - 1 };
-                        let nh = all_mask128 & !pmask & !cell_mask128;
+                        let mut m = Bits320::ones(assigned_params.min(nl320));
+                        m.and_not(&cell_mask, nw);
+                        let pmask = Bits320::ones(assigned_params.min(nr320));
+                        let mut nh = all_mask;
+                        nh.and_not(&pmask, nw);
+                        nh.and_not(&cell_mask, nw);
                         if !reachable[ep] {
                             reachable[ep] = true;
                             in_def[ep] = m;
-                            in_num[ep] = 0;
+                            in_num[ep] = Bits320::ZERO;
                             in_not_heap[ep] = nh;
-                            changed_df = true;
+                            if ep < min_dirty { min_dirty = ep; }
                         } else {
-                            let nm = in_def[ep] & m;
-                            let nnh = in_not_heap[ep] & nh;
-                            if nm != in_def[ep] || in_num[ep] != 0 || nnh != in_not_heap[ep] {
-                                in_def[ep] = nm;
-                                in_num[ep] = 0;
-                                in_not_heap[ep] = nnh;
-                                changed_df = true;
-                            }
+                            let c1 = in_def[ep].and_in_place(&m, nw);
+                            let c2 = in_num[ep].and_in_place(&Bits320::ZERO, nw);
+                            let c3 = in_not_heap[ep].and_in_place(&nh, nw);
+                            if (c1 || c2 || c3) && ep < min_dirty { min_dirty = ep; }
                         }
                     };
                     if func.default_entry_pcs.is_empty() {
@@ -43635,62 +43729,49 @@ mod fast_exec {
                             seed(ep as usize, req + k);
                         }
                     }
-                    let lbit = |r: u16| -> u64 {
-                        let ri = r as usize;
-                        if ri < nl64 && (cell_mask & (1u64 << ri)) == 0 { 1u64 << ri } else { 0 }
-                    };
-                    let rbit = |r: u16| -> u128 {
-                        let ri = r as usize;
-                        if ri < nr128 && (cell_mask128 & (1u128 << ri)) == 0 { 1u128 << ri } else { 0 }
-                    };
-                    let has128 = |m: u128, r: u16| -> bool {
-                        let ri = r as usize;
-                        ri < nr128 && (m & (1u128 << ri)) != 0
-                    };
-                    let set128 = |m: &mut u128, r: u16, val: bool| {
-                        let b = rbit(r);
-                        if b != 0 {
-                            if val { *m |= b; } else { *m &= !b; }
+                    let set_l = |m: &mut Bits320, r: u16| {
+                        if (r as usize) < nl320 && !cell_mask.has(r) {
+                            m.set(r, true);
                         }
                     };
-                    let step_types = |inst: FInst, mut cn: u128, mut cnh: u128| -> (u128, u128) {
+                    let step_types = |inst: FInst, mut cn: Bits320, mut cnh: Bits320| -> (Bits320, Bits320) {
                         match inst {
                             FInst::LoadConst(d, v) | FInst::LoadConstStatic(d, v) => {
-                                set128(&mut cn, d, v < QNAN_BASE);
-                                set128(&mut cnh, d, v < HEAP_BASE);
+                                cn.set(d, v < QNAN_BASE);
+                                cnh.set(d, v < HEAP_BASE);
                             }
                             FInst::Mov(d, s) | FInst::LoadLocal(d, s) | FInst::StoreLocal(d, s) => {
-                                let sn = has128(cn, s);
-                                let snh = has128(cnh, s);
-                                set128(&mut cn, d, sn);
-                                set128(&mut cnh, d, snh);
+                                let sn = cn.has(s);
+                                let snh = cnh.has(s);
+                                cn.set(d, sn);
+                                cnh.set(d, snh);
                             }
                             FInst::AugLocal(d, rhs, aug) => {
                                 if aug == AUG_ADD || aug == AUG_MUL {
-                                    let isn = has128(cn, d) && has128(cn, rhs);
-                                    set128(&mut cn, d, isn);
-                                    set128(&mut cnh, d, isn);
+                                    let isn = cn.has(d) && cn.has(rhs);
+                                    cn.set(d, isn);
+                                    cnh.set(d, isn);
                                 } else {
-                                    set128(&mut cn, d, true);
-                                    set128(&mut cnh, d, true);
+                                    cn.set(d, true);
+                                    cnh.set(d, true);
                                 }
                             }
                             FInst::Add(d, a_r, b_r) | FInst::Mul(d, a_r, b_r) => {
-                                let isn = has128(cn, a_r) && has128(cn, b_r);
-                                set128(&mut cn, d, isn);
-                                set128(&mut cnh, d, isn);
+                                let isn = cn.has(a_r) && cn.has(b_r);
+                                cn.set(d, isn);
+                                cnh.set(d, isn);
                             }
                             FInst::Sub(d, ..) | FInst::Div(d, ..) | FInst::FloorDiv(d, ..)
                             | FInst::Mod(d, ..) | FInst::Pow(d, ..)
                             | FInst::AddImm(d, ..) | FInst::SubImm(d, ..)
                             | FInst::UnaryPos(d, _) | FInst::UnaryNeg(d, _)
                             | FInst::ForRangeNext(d, _) => {
-                                set128(&mut cn, d, true);
-                                set128(&mut cnh, d, true);
+                                cn.set(d, true);
+                                cnh.set(d, true);
                             }
                             FInst::UnaryNot(d, _) | FInst::Cmp2(d, ..) | FInst::CmpChain(d, ..) => {
-                                set128(&mut cn, d, false);
-                                set128(&mut cnh, d, true);
+                                cn.set(d, false);
+                                cnh.set(d, true);
                             }
                             FInst::CallBuiltin(d, bidx, arg_start, argc, _) => {
                                 let is_num = matches!(
@@ -43699,8 +43780,8 @@ mod fast_exec {
                                         | B_GET_WATER | B_GET_TIME | B_NUM_ITEMS | B_NUM_DRONES
                                         | B_MAX_DRONES | B_NUM_UNLOCKED | B_GET_TICK_COUNT | B_RANDOM
                                 ) || (matches!(bidx, B_MIN | B_MAX) && argc == 2
-                                    && has128(cn, arg_start)
-                                    && has128(cn, arg_start + 1));
+                                    && cn.has(arg_start)
+                                    && cn.has(arg_start + 1));
                                 let is_nh = is_num
                                     || matches!(
                                         bidx,
@@ -43712,14 +43793,14 @@ mod fast_exec {
                                             | B_PRINT | B_QUICK_PRINT | B_HAS_FINISHED | B_MEASURE
                                     )
                                     || (matches!(bidx, B_MIN | B_MAX)
-                                        && (0..argc as u16).all(|k| has128(cnh, arg_start + k)));
-                                set128(&mut cn, d, is_num);
-                                set128(&mut cnh, d, is_nh);
+                                        && (0..argc as u16).all(|k| cnh.has(arg_start + k)));
+                                cn.set(d, is_num);
+                                cnh.set(d, is_nh);
                             }
                             FInst::CallMethod(d, bidx, ..) => {
                                 let is_nh = matches!(bidx, B_APPEND | B_ADD | B_REMOVE | B_INSERT);
-                                set128(&mut cn, d, false);
-                                set128(&mut cnh, d, is_nh);
+                                cn.set(d, false);
+                                cnh.set(d, is_nh);
                             }
                             FInst::LoadConstStr(d, _) | FInst::LoadCell(d, _) | FInst::LoadCap(d, _)
                             | FInst::LoadGlobal(d, _) | FInst::GetIdx(d, ..) | FInst::Slice(d, ..)
@@ -43727,51 +43808,51 @@ mod fast_exec {
                             | FInst::MkDict(d, ..) | FInst::MkSet(d, ..) | FInst::ForNext(d, _)
                             | FInst::CallGlobal(d, ..) | FInst::CallDyn(d, ..)
                             | FInst::DefLocal(d, ..) => {
-                                set128(&mut cn, d, false);
-                                set128(&mut cnh, d, false);
+                                cn.set(d, false);
+                                cnh.set(d, false);
                             }
                             FInst::Unpack(_, ds, cnt) => {
                                 for k in 0..cnt {
-                                    set128(&mut cn, ds + k, false);
-                                    set128(&mut cnh, ds + k, false);
+                                    cn.set(ds + k, false);
+                                    cnh.set(ds + k, false);
                                 }
                             }
                             FInst::Unpack2(src, da, db) => {
-                                let snh = has128(cnh, src);
-                                set128(&mut cn, da, snh);
-                                set128(&mut cn, db, snh);
-                                set128(&mut cnh, da, snh);
-                                set128(&mut cnh, db, snh);
+                                let snh = cnh.has(src);
+                                cn.set(da, snh);
+                                cn.set(db, snh);
+                                cnh.set(da, snh);
+                                cnh.set(db, snh);
                             }
                             _ => {}
                         }
-                        (cn & !cell_mask128, cnh & !cell_mask128)
+                        cn.and_not(&cell_mask, nw);
+                        cnh.and_not(&cell_mask, nw);
+                        (cn, cnh)
                     };
-                    // Forward-order fixed-point sweep: O(n * loop_depth) instead of exponential DFS on diamonds!
-                    while changed_df {
-                        changed_df = false;
-                        for pc in 0..n {
+                    // Forward-order fixed-point sweep starting from min_dirty!
+                    while min_dirty < n {
+                        let start_pc = min_dirty;
+                        min_dirty = usize::MAX;
+                        for pc in start_pc..n {
                             if !reachable[pc] { continue; }
                             let cur = in_def[pc];
                             let cn = in_num[pc];
                             let cnh = in_not_heap[pc];
-                            let mut prop = |tgt: usize, m: u64, on: u128, onh: u128| {
+                            let mut prop = |tgt: usize, m: Bits320, on: Bits320, onh: Bits320| {
                                 if tgt >= n { return; }
                                 if !reachable[tgt] {
                                     reachable[tgt] = true;
                                     in_def[tgt] = m;
                                     in_num[tgt] = on;
                                     in_not_heap[tgt] = onh;
-                                    if tgt <= pc { changed_df = true; }
+                                    if tgt <= pc && tgt < min_dirty { min_dirty = tgt; }
                                 } else {
-                                    let nm = in_def[tgt] & m;
-                                    let nn = in_num[tgt] & on;
-                                    let nnh = in_not_heap[tgt] & onh;
-                                    if nm != in_def[tgt] || nn != in_num[tgt] || nnh != in_not_heap[tgt] {
-                                        in_def[tgt] = nm;
-                                        in_num[tgt] = nn;
-                                        in_not_heap[tgt] = nnh;
-                                        if tgt <= pc { changed_df = true; }
+                                    let c1 = in_def[tgt].and_in_place(&m, nw);
+                                    let c2 = in_num[tgt].and_in_place(&on, nw);
+                                    let c3 = in_not_heap[tgt].and_in_place(&onh, nw);
+                                    if (c1 || c2 || c3) && tgt <= pc && tgt < min_dirty {
+                                        min_dirty = tgt;
                                     }
                                 }
                             };
@@ -43788,8 +43869,8 @@ mod fast_exec {
                                 FInst::CmpJumpFirst(_, _, d_tmp, _, els) => {
                                     let mut cn1 = cn;
                                     let mut cnh1 = cnh;
-                                    set128(&mut cn1, d_tmp, false);
-                                    set128(&mut cnh1, d_tmp, true);
+                                    cn1.set(d_tmp, false);
+                                    if !cell_mask.has(d_tmp) { cnh1.set(d_tmp, true); }
                                     prop(pc + 1, cur, cn1, cnh1);
                                     prop(pc + 2, cur, cn, cnh);
                                     prop(els as usize, cur, cn, cnh);
@@ -43800,31 +43881,42 @@ mod fast_exec {
                                 }
                                 FInst::ForRangeNext(lid, end_pc) => {
                                     prop(end_pc as usize, cur, cn, cnh);
+                                    let mut m = cur;
+                                    set_l(&mut m, lid);
                                     let (on, onh) = step_types(inst, cn, cnh);
-                                    prop(pc + 1, cur | lbit(lid), on, onh);
+                                    prop(pc + 1, m, on, onh);
                                 }
                                 FInst::ForNext(dst, end_pc) => {
                                     prop(end_pc as usize, cur, cn, cnh);
+                                    let mut m = cur;
+                                    set_l(&mut m, dst);
                                     let (on, onh) = step_types(inst, cn, cnh);
-                                    prop(pc + 1, cur | lbit(dst), on, onh);
+                                    prop(pc + 1, m, on, onh);
                                 }
                                 FInst::StoreLocal(lid, _) | FInst::AugLocal(lid, _, _) => {
+                                    let mut m = cur;
+                                    set_l(&mut m, lid);
                                     let (on, onh) = step_types(inst, cn, cnh);
-                                    prop(pc + 1, cur | lbit(lid), on, onh);
+                                    prop(pc + 1, m, on, onh);
                                 }
                                 FInst::DefLocal(lid, _, _, false) => {
+                                    let mut m = cur;
+                                    set_l(&mut m, lid);
                                     let (on, onh) = step_types(inst, cn, cnh);
-                                    prop(pc + 1, cur | lbit(lid), on, onh);
+                                    prop(pc + 1, m, on, onh);
                                 }
                                 FInst::Unpack(_, ds, cnt) => {
                                     let mut m = cur;
-                                    for k in 0..cnt { m |= lbit(ds + k); }
+                                    for k in 0..cnt { set_l(&mut m, ds + k); }
                                     let (on, onh) = step_types(inst, cn, cnh);
                                     prop(pc + 1, m, on, onh);
                                 }
                                 FInst::Unpack2(_, da, db) => {
+                                    let mut m = cur;
+                                    set_l(&mut m, da);
+                                    set_l(&mut m, db);
                                     let (on, onh) = step_types(inst, cn, cnh);
-                                    prop(pc + 1, cur | lbit(da) | lbit(db), on, onh);
+                                    prop(pc + 1, m, on, onh);
                                 }
                                 _ => {
                                     let (on, onh) = step_types(inst, cn, cnh);
@@ -43835,18 +43927,18 @@ mod fast_exec {
                     }
                     for pc in 0..n {
                         if !reachable[pc] {
-                            in_def[pc] = 0;
-                            in_num[pc] = 0;
-                            in_not_heap[pc] = 0;
+                            in_def[pc] = Bits320::ZERO;
+                            in_num[pc] = Bits320::ZERO;
+                            in_not_heap[pc] = Bits320::ZERO;
                         } else {
-                            ever_heap_mask |= (!in_not_heap[pc]) & all_mask128;
+                            ever_heap_mask.or_not_masked(&in_not_heap[pc], &all_mask, nw);
                             let (_, onh) = step_types(func.insts[pc], in_num[pc], in_not_heap[pc]);
-                            ever_heap_mask |= (!onh) & all_mask128;
+                            ever_heap_mask.or_not_masked(&onh, &all_mask, nw);
                         }
                     }
                 }
                 let hregs: Box<[u16]> = (0..nregs)
-                    .filter(|&r| r >= nr128 || (ever_heap_mask & (1u128 << r)) != 0)
+                    .filter(|&r| r >= nr320 || ever_heap_mask.has(r as u16))
                     .map(|r| r as u16)
                     .collect::<Vec<_>>()
                     .into_boxed_slice();
@@ -43864,11 +43956,10 @@ mod fast_exec {
                         l
                     }};
                 }
-                let mut cur_nh: u128 = 0;
+                let mut cur_nh = Bits320::ZERO;
                 macro_rules! emit_val_set_r {
                     ($dst_reg:expr, $src_phys:expr) => {{
-                        let d_u = $dst_reg as usize;
-                        if d_u < nr128 && (cur_nh & (1u128 << d_u)) != 0 {
+                        if cur_nh.has($dst_reg) {
                             a.mov_mr(R13, ($dst_reg as i32) * 8, $src_phys);
                         } else {
                             emit_val_set(&mut a, R13, ($dst_reg as i32) * 8, $src_phys);
@@ -43877,8 +43968,7 @@ mod fast_exec {
                 }
                 macro_rules! emit_val_inc_r {
                     ($src_reg:expr, $phys:expr) => {{
-                        let s_u = $src_reg as usize;
-                        if s_u >= nr128 || (cur_nh & (1u128 << s_u)) == 0 {
+                        if !cur_nh.has($src_reg) {
                             emit_val_inc(&mut a, $phys);
                         }
                     }};
@@ -43935,13 +44025,10 @@ mod fast_exec {
                     let next_pc = ipc + 1;
                     let cur_num = in_num[ipc];
                     cur_nh = in_not_heap[ipc];
-                    let r_is_num = |r: u16| -> bool {
-                        let ri = r as usize;
-                        ri < nr128 && (cur_num & (1u128 << ri)) != 0
-                    };
-                    let r_not_heap = |r: u16| -> bool {
-                        let ri = r as usize;
-                        ri < nr128 && (cur_nh & (1u128 << ri)) != 0
+                    let r_is_num = |r: u16| -> bool { cur_num.has(r) };
+                    let r_not_heap = |r: u16| -> bool { cur_nh.has(r) };
+                    let r_is_def = |r: u16| -> bool {
+                        (r as usize) >= nlocals || in_def[ipc].has(r)
                     };
 
                     match inst {
@@ -43972,7 +44059,7 @@ mod fast_exec {
                         }
                         FInst::LoadLocal(dst, lid) => {
                             a.mov_rm(RAX, R13, (lid as i32) * 8);
-                            let is_def = (lid as usize) < nl64 && (in_def[ipc] & (1u64 << lid)) != 0;
+                            let is_def = in_def[ipc].has(lid);
                             if !is_def {
                                 let slow = mk_slow!(ipc);
                                 a.cmp_rm(RAX, R15, OFF_UNASSIGNED);
@@ -43991,7 +44078,7 @@ mod fast_exec {
                         }
                         FInst::StoreLocal(lid, src) => {
                             a.mov_rm(RAX, R13, (src as i32) * 8);
-                            if !r_is_num(src) {
+                            if !r_is_def(src) {
                                 let slow = mk_slow!(ipc);
                                 a.cmp_rm(RAX, R15, OFF_UNASSIGNED);
                                 a.jcc(CC_E, slow);
@@ -44078,7 +44165,7 @@ mod fast_exec {
                             a.cmp8_m_i8(R15, OFF_GLOBALS_SHARED, 0);
                             a.jcc(CC_NE, slow);
                             a.mov_rm(RAX, R13, (src as i32) * 8);
-                            if !r_is_num(src) {
+                            if !r_is_def(src) {
                                 a.cmp_rm(RAX, R15, OFF_UNASSIGNED);
                                 a.jcc(CC_E, slow);
                             }
@@ -44122,6 +44209,7 @@ mod fast_exec {
                         FInst::Add(dst, ra, rb) | FInst::Sub(dst, ra, rb) | FInst::Mul(dst, ra, rb) => {
                             let a_num = r_is_num(ra);
                             let b_num = r_is_num(rb);
+                            let is_add = matches!(inst, FInst::Add(..));
                             if a_num && b_num {
                                 a.movsd_xm(0, R13, (ra as i32) * 8);
                                 match inst {
@@ -44129,27 +44217,32 @@ mod fast_exec {
                                     FInst::Sub(..) => a.subsd_xm(0, R13, (rb as i32) * 8),
                                     _ => a.mulsd_xm(0, R13, (rb as i32) * 8),
                                 }
+                                a.movq_rx(RAX, 0);
+                                emit_fix_nan_rax(&mut a);
+                                emit_val_set_r!(dst, RAX);
+                                emit_charge!(ipc, 1, next_pc);
                             } else {
                                 let slow = mk_slow!(ipc);
+                                let lbl_nn = if is_add { a.new_label() } else { slow };
                                 if a_num {
                                     a.mov_rm(RCX, R13, (rb as i32) * 8);
                                     a.cmp_rm(RCX, R15, OFF_QNAN);
-                                    a.jcc(CC_AE, slow);
+                                    a.jcc(CC_AE, lbl_nn);
                                     a.movsd_xm(0, R13, (ra as i32) * 8);
                                     a.movq_xr(1, RCX);
                                 } else if b_num {
                                     a.mov_rm(RAX, R13, (ra as i32) * 8);
                                     a.cmp_rm(RAX, R15, OFF_QNAN);
-                                    a.jcc(CC_AE, slow);
+                                    a.jcc(CC_AE, lbl_nn);
                                     a.movq_xr(0, RAX);
                                     a.movsd_xm(1, R13, (rb as i32) * 8);
                                 } else {
                                     a.mov_rm(RAX, R13, (ra as i32) * 8);
                                     a.mov_rm(RCX, R13, (rb as i32) * 8);
                                     a.cmp_rm(RAX, R15, OFF_QNAN);
-                                    a.jcc(CC_AE, slow);
+                                    a.jcc(CC_AE, lbl_nn);
                                     a.cmp_rm(RCX, R15, OFF_QNAN);
-                                    a.jcc(CC_AE, slow);
+                                    a.jcc(CC_AE, lbl_nn);
                                     a.movq_xr(0, RAX);
                                     a.movq_xr(1, RCX);
                                 }
@@ -44158,11 +44251,25 @@ mod fast_exec {
                                     FInst::Sub(..) => a.subsd(0, 1),
                                     _ => a.mulsd(0, 1),
                                 }
+                                a.movq_rx(RAX, 0);
+                                emit_fix_nan_rax(&mut a);
+                                emit_val_set_r!(dst, RAX);
+                                if is_add {
+                                    let lbl_chg = a.new_label();
+                                    a.jmp(lbl_chg);
+                                    a.bind(lbl_nn);
+                                    a.mov_rr(RDI, R15);
+                                    a.mov32_ri(RSI, (dst as u32) | ((ra as u32) << 16));
+                                    a.mov32_ri(RDX, rb as u32);
+                                    a.call_abs(jit_add_non_num as *const () as usize);
+                                    a.test_rr(RAX, RAX);
+                                    a.jcc(CC_S, slow);
+                                    a.sub_ri(RAX, 1);
+                                    a.add_rr(RBX, RAX);
+                                    a.bind(lbl_chg);
+                                }
+                                emit_charge!(ipc, 1, next_pc);
                             }
-                            a.movq_rx(RAX, 0);
-                            emit_fix_nan_rax(&mut a);
-                            emit_val_set_r!(dst, RAX);
-                            emit_charge!(ipc, 1, next_pc);
                         }
                         FInst::Div(dst, ra, rb) | FInst::FloorDiv(dst, ra, rb) if matches!(inst, FInst::Div(..)) || has_sse41 => {
                             let slow = mk_slow!(ipc);
@@ -44898,6 +45005,17 @@ mod fast_exec {
                             a.add_rr(RBX, RAX);
                             emit_charge!(ipc, 0, next_pc);
                         }
+                        FInst::DotAttr(dst, r_obj, sidx, fgid) => {
+                            let slow = mk_slow!(ipc);
+                            a.mov_rr(RDI, R15);
+                            a.mov32_ri(RSI, (dst as u32) | ((r_obj as u32) << 16));
+                            a.mov64_ri(RDX, (sidx as u64) | ((fgid as u64) << 32));
+                            a.call_abs(jit_dot_attr_fast as *const () as usize);
+                            a.test_rr(RAX, RAX);
+                            a.jcc(CC_S, slow);
+                            a.add_rr(RBX, RAX);
+                            emit_charge!(ipc, 0, next_pc);
+                        }
                         FInst::Slice(dst, rt, arg_start, nargs) => {
                             let slow = mk_slow!(ipc);
                             a.mov_rr(RDI, R15);
@@ -45493,7 +45611,7 @@ mod fast_exec {
                             a.cmp_rr(RBX, R12);
                             a.jcc(CC_GE, slow_ret);
                             a.mov_rm(RAX, R13, (src as i32) * 8);
-                            if !r_is_num(src) {
+                            if !r_is_def(src) {
                                 a.cmp_rm(RAX, R15, OFF_UNASSIGNED);
                                 a.jcc(CC_E, slow_ret);
                             }
