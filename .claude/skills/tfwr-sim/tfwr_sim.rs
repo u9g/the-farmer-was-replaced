@@ -15778,9 +15778,9 @@ impl Sim {
     }
 
     fn choose_companion(&mut self, e: E) {
-        let (x, y, own, wx, wy) = {
+        let (x, y, own_idx, wx, wy) = {
             let b = self.ent(e);
-            (b.x as i32, b.y as i32, b.so().name, self.wx, self.wy)
+            (b.x as i32, b.y as i32, b.so_idx + 1, self.wx, self.wy)
         };
         let num = 3;
         let rng = self.plant_rng(1, x, y);
@@ -15793,27 +15793,22 @@ impl Sim {
                 break;
             }
         }
-        let mut ty;
+        let mut comp_so: u8;
         loop {
-            ty = match rng.next_range_0_4() {
-                2 => "carrot",
-                1 => "bush",
-                0 => "grass",
-                _ => "tree",
+            comp_so = match rng.next_range_0_4() {
+                2 => 5, // carrot
+                1 => 3, // bush
+                0 => 9, // grass
+                _ => 15, // tree
             };
-            if ty != own {
+            if comp_so != own_idx {
                 break;
             }
         }
         let b = self.ent_mut(e);
         b.comp_x = pos.0 as i16;
         b.comp_y = pos.1 as i16;
-        b.comp_so_idx = match ty {
-            "carrot" => 5,
-            "bush" => 3,
-            "grass" => 9,
-            _ => 15,
-        };
+        b.comp_so_idx = comp_so;
     }
 
     fn has_companion(&self, e: E) -> bool {
@@ -17410,12 +17405,11 @@ impl Sim {
                 let mut res = (0i32, 0i32);
                 for &(ci, x, y) in order.iter() {
                     let cui = ci as usize;
-                    if (unsafe { *snap_bits.get_unchecked(cui >> 6) } & (1u64 << (cui & 63))) == 0 {
-                        if rem == 0 {
-                            res = (x as i32, y as i32);
-                            break;
-                        }
-                        rem -= 1;
+                    let free = (((unsafe { *snap_bits.get_unchecked(cui >> 6) } >> (cui & 63)) & 1) ^ 1) as usize;
+                    rem = rem.wrapping_sub(free);
+                    if rem == usize::MAX {
+                        res = (x as i32, y as i32);
+                        break;
                     }
                 }
                 res
@@ -17424,12 +17418,11 @@ impl Sim {
                 let mut res = (0i32, 0i32);
                 for &(ci, x, y) in order.iter().rev() {
                     let cui = ci as usize;
-                    if (unsafe { *snap_bits.get_unchecked(cui >> 6) } & (1u64 << (cui & 63))) == 0 {
-                        if rem == 0 {
-                            res = (x as i32, y as i32);
-                            break;
-                        }
-                        rem -= 1;
+                    let free = (((unsafe { *snap_bits.get_unchecked(cui >> 6) } >> (cui & 63)) & 1) ^ 1) as usize;
+                    rem = rem.wrapping_sub(free);
+                    if rem == usize::MAX {
+                        res = (x as i32, y as i32);
+                        break;
                     }
                 }
                 res
@@ -36558,6 +36551,33 @@ mod fast_exec {
             }
         }
 
+        extern "C" fn jit_list_set_eq(ctx: *mut JitCtx, target: u64, idx: u64, rhs: u64) -> i64 {
+            unsafe {
+                if rhs == VAL_UNASSIGNED || idx >= QNAN_BASE { return 0; }
+                let mut num = f64::from_bits(idx);
+                if num.is_nan() { return 0; }
+                let drone = &mut *(*ctx).drone;
+                let l = as_list_mut(target);
+                let len = l.read(&drone.cow_ctx).len;
+                let count = len as f64;
+                if num < 0.0 { num += count; }
+                if num < 0.0 || num >= count { return 0; }
+                let i = num as i32 as usize;
+                if drone.pass_rec {
+                    drone.cell_cur.bad = true;
+                }
+                if rhs >= HEAP_BASE {
+                    l.flags |= list_elem_flags(rhs);
+                }
+                let w = l.write(&drone.cow_ctx);
+                val_inc(rhs);
+                let old = *w.as_slice().get_unchecked(i);
+                *w.as_mut_slice().get_unchecked_mut(i) = rhs;
+                val_dec(old);
+                1
+            }
+        }
+
         extern "C" fn jit_dict_set_eq(ctx: *mut JitCtx, target: u64, idx: u64, rhs: u64) -> i64 {
             unsafe {
                 if rhs == VAL_UNASSIGNED { return 0; }
@@ -39793,6 +39813,8 @@ mod fast_exec {
             let off_pools_tup2 = std::mem::offset_of!(TlsPools, tup2) as i32;
             let off_pools_tup3 = std::mem::offset_of!(TlsPools, tup3) as i32;
             let off_pools_tup4 = std::mem::offset_of!(TlsPools, tup4) as i32;
+            let off_pools_n_lists = std::mem::offset_of!(TlsPools, n_lists) as i32;
+            let off_pools_lists = std::mem::offset_of!(TlsPools, lists) as i32;
             let has_sse41 = std::arch::is_x86_feature_detected!("sse4.1");
 
             let mut a = Asm::new();
@@ -39945,6 +39967,7 @@ mod fast_exec {
             let lbl_drop_c = a.new_label();
             let lbl_drop_chk24 = a.new_label();
             let lbl_drop_t4 = a.new_label();
+            let lbl_drop_chk_list = a.new_label();
             a.push(RCX);
             a.mov_rr(RCX, RDX);
             a.and_rm(RCX, R15, OFF_PTR_MASK);
@@ -39958,13 +39981,13 @@ mod fast_exec {
             a.and_rm(RCX, R15, OFF_PTR_MASK);
             a.bind(lbl_dec_drop);
             // Stack aligned here: caller aligned -> call(+8) -> push rcx(+8) = 0 mod 16
-            // Fast zero-C-call recycle for non-heap FTuple (len 2, 3, 4)!
+            // Fast zero-C-call recycle for non-heap FTuple (len 2, 3, 4) and non-heap FList!
             a.push(RAX);
             a.push(R8); // still 0 mod 16
             a.mov_rr(RAX, RDX);
             a.shr_ri(RAX, 48);
             a.cmp32_ri(RAX, 0xfffa); // TAG_TUPLE
-            a.jcc(CC_NE, lbl_drop_c);
+            a.jcc(CC_NE, lbl_drop_chk_list);
             a.mov32_rm(RAX, RCX, 4); // FTuple.len (high bits 0 iff !HAS_HEAP && !HAS_MUT && owner==0)
             a.cmp32_ri(RAX, 3);
             a.jcc(CC_NE, lbl_drop_chk24);
@@ -40006,6 +40029,32 @@ mod fast_exec {
             a.mov_mr_sib(R8, RAX, 3, off_pools_tup4, RCX);
             a.add_ri(RAX, 1);
             a.mov_mr(R8, off_pools_n_tup4, RAX);
+            a.pop(R8);
+            a.pop(RAX);
+            a.pop(RCX);
+            a.ret();
+            a.bind(lbl_drop_chk_list);
+            a.cmp32_ri(RAX, 0xfff9); // TAG_LIST
+            a.jcc(CC_NE, lbl_drop_c);
+            a.cmp64_m_i8(RCX, 40, 0); // cow.is_null()
+            a.jcc(CC_NE, lbl_drop_c);
+            a.mov32_rm(RAX, RCX, 4); // flags
+            a.test32_ri(RAX, LIST_HAS_HEAP as i32);
+            a.jcc(CC_NE, lbl_drop_c);
+            a.mov_rm(RAX, RCX, 32); // data.cap
+            a.cmp_ri(RAX, 512);
+            a.jcc(CC_A, lbl_drop_c);
+            a.mov_rm(R8, R15, OFF_SHARED);
+            a.mov_rm(R8, R8, OFF_SH_POOLS);
+            a.mov_rm(RAX, R8, off_pools_n_lists);
+            a.cmp_ri(RAX, 256);
+            a.jcc(CC_AE, lbl_drop_c);
+            a.mov_mr_sib(R8, RAX, 3, off_pools_lists, RCX);
+            a.add_ri(RAX, 1);
+            a.mov_mr(R8, off_pools_n_lists, RAX);
+            a.xor32_rr(RAX, RAX);
+            a.mov_m32_r32(RCX, 4, RAX); // flags = 0
+            a.mov_mr(RCX, 24, RAX); // data.len = 0
             a.pop(R8);
             a.pop(RAX);
             a.pop(RCX);
@@ -43397,6 +43446,7 @@ mod fast_exec {
             a.bind(lbl_setidx_eq_stub);
             {
                 let lbl_dict = a.new_label();
+                let lbl_list_cow_c = a.new_label();
                 let lbl_fail = a.new_label();
                 let lbl_neg = a.new_label();
                 let lbl_nonneg = a.new_label();
@@ -43415,7 +43465,7 @@ mod fast_exec {
                 a.and_rm(R8, R15, OFF_PTR_MASK);
                 a.mov_rm(RAX, R8, 8);
                 a.cmp_rm(RAX, R15, OFF_COW_UID);
-                a.jcc(CC_NE, lbl_fail);
+                a.jcc(CC_NE, lbl_list_cow_c);
                 a.mov_rm(R9, R8, 24);
                 a.movq_xr(0, RDX);
                 a.test_rr(RDX, RDX);
@@ -43490,6 +43540,11 @@ mod fast_exec {
                 a.mov_rm(R11, R15, OFF_CELL_BAD_PTR);
                 a.mov_m8_i8(R11, 0, 1);
                 a.jmp(lbl_setidx_dict_eq_stub);
+
+                a.bind(lbl_list_cow_c);
+                a.mov_rr(RDI, R15);
+                a.mov64_ri(RAX, jit_list_set_eq as *const () as usize as u64);
+                a.jmp_r(RAX);
 
                 a.bind(lbl_fail);
                 a.xor32_rr(RAX, RAX);
