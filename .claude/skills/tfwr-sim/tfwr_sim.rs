@@ -39463,6 +39463,10 @@ mod fast_exec {
                 self.b(0xF3); self.rex_opt(xmm, 0, base); self.b(0x0F); self.b(0x6F);
                 self.modrm_disp(xmm, base, disp);
             }
+            fn movdqu_mx_sib(&mut self, base: u8, idx: u8, scale_shift: u8, disp: i32, xmm: u8) {
+                self.b(0xF3); self.rex_opt(xmm, idx, base); self.b(0x0F); self.b(0x7F);
+                self.modrm_sib(xmm, base, idx, scale_shift, disp);
+            }
             fn pcmpeqq(&mut self, dst: u8, src: u8) {
                 self.b(0x66); self.b(0x0F); self.b(0x38); self.b(0x29);
                 self.b(0xC0 | (dst << 3) | src);
@@ -39869,6 +39873,7 @@ mod fast_exec {
             let lbl_read0_water_stub = a.new_label();
             let lbl_read0_time_stub = a.new_label();
             let lbl_yield_direct = a.new_label();
+            let lbl_mod_fast_stub = a.new_label();
             let lbl_call_global_commit = a.new_label();
 
             // 1. Trampoline entry: extern "C" fn(ctx: *mut JitCtx, entry: *const u8)
@@ -40106,6 +40111,47 @@ mod fast_exec {
             a.mov_mr(R15, OFF_OUT_RESUME, RDX);
             a.mov_m32_i32(R15, OFF_STOP_REASON, STOP_YIELD);
             a.jmp(lbl_epilogue_save_op);
+
+            // 4d. Shared mod_fast_stub:
+            //     Input:  RAX = a, RCX = b.
+            //     Output: RAX = f64 bits of (a % b) for non-negative int32 a >= 0, b > 0, or VAL_UNASSIGNED on slow.
+            a.bind(lbl_mod_fast_stub);
+            {
+                let lbl_fail = a.new_label();
+                a.cmp_rm(RAX, R15, OFF_QNAN);
+                a.jcc(CC_AE, lbl_fail);
+                a.cmp_rm(RCX, R15, OFF_QNAN);
+                a.jcc(CC_AE, lbl_fail);
+                a.test_rr(RAX, RAX);
+                a.jcc(CC_S, lbl_fail);
+                a.test_rr(RCX, RCX);
+                a.jcc(CC_S, lbl_fail);
+                a.movq_xr(0, RAX);
+                a.movq_xr(1, RCX);
+                a.cvttsd2si_r32x(R8, 0);
+                a.test32_rr(R8, R8);
+                a.jcc(CC_S, lbl_fail);
+                a.cvtsi2sd_xr64(2, R8);
+                a.ucomisd(0, 2);
+                a.jcc(CC_P, lbl_fail);
+                a.jcc(CC_NE, lbl_fail);
+                a.cvttsd2si_r32x(R9, 1);
+                a.test32_rr(R9, R9);
+                a.jcc(CC_LE, lbl_fail);
+                a.cvtsi2sd_xr64(2, R9);
+                a.ucomisd(1, 2);
+                a.jcc(CC_P, lbl_fail);
+                a.jcc(CC_NE, lbl_fail);
+                a.mov_rr(RAX, R8);
+                a.xor32_rr(RDX, RDX);
+                a.div32_r(R9);
+                a.cvtsi2sd_xr64(0, RDX);
+                a.movq_rx(RAX, 0);
+                a.ret();
+                a.bind(lbl_fail);
+                a.mov_rm(RAX, R15, OFF_UNASSIGNED);
+                a.ret();
+            }
 
             // 5. Shared flat_get64_stub:
             //    Input:  R8 = *const FMap (untagged), RSI = k64, R15 = *mut JitCtx
@@ -42398,25 +42444,24 @@ mod fast_exec {
                 a.add_ri(R9, 1);
                 a.jmp(lbl_arg_loop);
                 a.bind(lbl_arg_done);
-                // Fill argc..num_locals with VAL_UNASSIGNED
+                // Fill argc..num_regs with VAL_UNASSIGNED (< HEAP_BASE) in one 2-wide SSE loop!
                 a.mov_rm(R8, R15, OFF_UNASSIGNED);
-                a.movzx32_m16(RAX, R10, 10); // nl
+                a.movzx32_m16(RAX, R10, 12); // nr
+                a.movq_xr(0, R8);
+                a.punpcklqdq(0, 0);
+                a.lea_r_disp(R13, RAX, -1); // nr - 1 (R13 is free scratch before being set to RDX)
                 a.bind(lbl_loc_loop);
-                a.cmp_rr(R9, RAX);
-                a.jcc(CC_AE, lbl_loc_done);
-                a.mov_mr_sib(RDX, R9, 3, 0, R8);
-                a.add_ri(R9, 1);
+                a.cmp_rr(R9, R13);
+                a.jcc(CC_GE, lbl_loc_done);
+                a.movdqu_mx_sib(RDX, R9, 3, 0, 0);
+                a.add_ri(R9, 2);
                 a.jmp(lbl_loc_loop);
                 a.bind(lbl_loc_done);
-                // Fill num_locals..num_regs with 0 (VAL_NONE? No: 0.0 / zeroed just like jit_helper_call_global!)
-                a.xor32_rr(R8, R8);
-                a.movzx32_m16(RAX, R10, 12); // nr
-                a.bind(lbl_tmp_loop);
                 a.cmp_rr(R9, RAX);
-                a.jcc(CC_AE, lbl_tmp_done);
+                let sk_tail_fill = a.jcc8_start(CC_AE);
                 a.mov_mr_sib(RDX, R9, 3, 0, R8);
-                a.add_ri(R9, 1);
-                a.jmp(lbl_tmp_loop);
+                a.jcc8_end(sk_tail_fill);
+                a.bind(lbl_tmp_loop);
                 a.bind(lbl_tmp_done);
                 // regs.len = nfp + nr
                 a.lea_r_sib(RAX, RCX, RAX, 0, 0);
@@ -43721,7 +43766,7 @@ mod fast_exec {
                 ptr::copy_nonoverlapping(a.code.as_ptr(), mem, a.code.len());
             }
             let hot_start = (a.code.len() + 15) & !15;
-            let stub_labels = a.labels[0..54].to_vec().into_boxed_slice();
+            let stub_labels = a.labels[0..55].to_vec().into_boxed_slice();
             let pc_offs: Box<[std::cell::UnsafeCell<u32>]> =
                 (0..total_pcs).map(|_| std::cell::UnsafeCell::new(0)).collect::<Vec<_>>().into_boxed_slice();
             let fn_compiled: Box<[std::sync::atomic::AtomicU8]> =
@@ -43834,6 +43879,7 @@ mod fast_exec {
                 let lbl_read0_water_stub = 51usize;
                 let lbl_read0_time_stub = 52usize;
                 let lbl_yield_direct = 53usize;
+                let lbl_mod_fast_stub = 54usize;
 
                 // Helper closures for common codegen sequences
                 let emit_clear_wait = |a: &mut Asm| {
@@ -43878,8 +43924,10 @@ mod fast_exec {
                 let mut all_cold_cond_jump: Vec<(usize, usize, u16, u32, bool, usize)> = Vec::new();
                 let mut all_cold_ge_tgt: Vec<(usize, usize, usize, u16, u16, u16, u8, bool, bool, bool)> = Vec::new();
                 let mut all_cold_cj_cmp_nn: Vec<(usize, usize, u8, bool, usize, usize)> = Vec::new();
+                let mut all_cold_cmp2_nn: Vec<(usize, usize, u8, usize)> = Vec::new();
                 let mut all_cold_lc_cmp_nn: Vec<(usize, usize, u8, bool, usize, usize)> = Vec::new();
                 let mut all_cold_unpack_list: Vec<(usize, usize, u16, u16, usize)> = Vec::new();
+                let mut all_cold_for_range: Vec<(usize, usize, usize, usize)> = Vec::new();
 
                 let nregs = func.num_regs as usize;
                 let nlocals = func.num_locals as usize;
@@ -44586,40 +44634,9 @@ mod fast_exec {
                             let slow = mk_slow!(ipc);
                             a.mov_rm(RAX, R13, (ra as i32) * 8);
                             a.mov_rm(RCX, R13, (rb as i32) * 8);
-                            if !r_is_num(ra) {
-                                a.cmp_rm(RAX, R15, OFF_QNAN);
-                                a.jcc(CC_AE, slow);
-                            }
-                            if !r_is_num(rb) {
-                                a.cmp_rm(RCX, R15, OFF_QNAN);
-                                a.jcc(CC_AE, slow);
-                            }
-                            // Reject negative numbers and -0.0 in one instruction each
-                            a.test_rr(RAX, RAX);
-                            a.jcc(CC_S, slow);
-                            a.test_rr(RCX, RCX);
-                            a.jcc(CC_S, slow);
-                            a.movq_xr(0, RAX);
-                            a.movq_xr(1, RCX);
-                            a.cvttsd2si_r32x(R8, 0);
-                            a.test32_rr(R8, R8);
-                            a.jcc(CC_S, slow);
-                            a.cvtsi2sd_xr64(2, R8);
-                            a.ucomisd(0, 2);
-                            a.jcc(CC_P, slow);
-                            a.jcc(CC_NE, slow);
-                            a.cvttsd2si_r32x(R9, 1);
-                            a.test32_rr(R9, R9);
-                            a.jcc(CC_LE, slow);
-                            a.cvtsi2sd_xr64(2, R9);
-                            a.ucomisd(1, 2);
-                            a.jcc(CC_P, slow);
-                            a.jcc(CC_NE, slow);
-                            a.mov_rr(RAX, R8);
-                            a.xor32_rr(RDX, RDX);
-                            a.div32_r(R9);
-                            a.cvtsi2sd_xr64(0, RDX);
-                            a.movq_rx(RAX, 0);
+                            a.call_lbl(lbl_mod_fast_stub);
+                            a.cmp_rm(RAX, R15, OFF_UNASSIGNED);
+                            a.jcc(CC_E, slow);
                             emit_val_set_r!(dst, RAX);
                             emit_charge!(ipc, 1, next_pc);
                         }
@@ -44738,10 +44755,10 @@ mod fast_exec {
                                     COP_GT => { a.ucomisd(0, 1); a.setcc_r8(CC_A, RAX); }
                                     _ => { a.ucomisd(0, 1); a.setcc_r8(CC_AE, RAX); }
                                 }
-                                a.jmp(lbl_store);
-                                a.bind(lbl_non_num);
                                 let slow = mk_slow!(ipc);
                                 if cop == COP_EQ || cop == COP_NE {
+                                    a.jmp(lbl_store);
+                                    a.bind(lbl_non_num);
                                     a.call_lbl(lbl_eq_non_num_stub);
                                     a.test_rr(RAX, RAX);
                                     a.jcc(CC_S, slow);
@@ -44753,22 +44770,7 @@ mod fast_exec {
                                     a.add_rr(RBX, RAX);
                                     a.mov_rr(RAX, RCX);
                                 } else {
-                                    a.call_lbl(lbl_cmp_non_num_stub);
-                                    a.test_rr(RAX, RAX);
-                                    a.jcc(CC_S, slow);
-                                    a.mov_rr(RCX, RAX);
-                                    a.and32_ri(RCX, 3);
-                                    a.sar_ri(RAX, 2);
-                                    a.sub_ri(RAX, 1);
-                                    a.add_rr(RBX, RAX);
-                                    let cc_true = match cop {
-                                        COP_LT => { a.cmp32_ri(RCX, 0); CC_E }
-                                        COP_LE => { a.cmp32_ri(RCX, 1); CC_BE }
-                                        COP_GT => { a.cmp32_ri(RCX, 2); CC_E }
-                                        _ => { a.cmp32_ri(RCX, 1); CC_AE }
-                                    };
-                                    a.xor32_rr(RAX, RAX);
-                                    a.setcc_r8(cc_true, RAX);
+                                    all_cold_cmp2_nn.push((lbl_non_num, slow, cop, lbl_store));
                                 }
                             }
                             a.bind(lbl_store);
@@ -45182,20 +45184,12 @@ mod fast_exec {
                         }
                         FInst::YieldPoint => {
                             let lbl_yield = a.new_label();
-                            let lbl_cont = a.new_label();
                             a.inc_m32(R15, OFF_RESUMES);
                             a.cmp_rr(RBX, R12);
                             a.jcc(CC_G, lbl_yield);
                             a.cmp32_m_i32(R15, OFF_RESUMES, 1000);
                             a.jcc(CC_AE, lbl_yield);
-                            a.jmp(lbl_cont);
-                            a.bind(lbl_yield);
-                            a.mov_m32_i32(R15, OFF_OUT_PC, next_pc as u32);
-                            a.lea_r_lbl(RAX, pc_labels[next_pc]);
-                            a.mov_mr(R15, OFF_OUT_RESUME, RAX);
-                            a.mov_m32_i32(R15, OFF_STOP_REASON, STOP_YIELD);
-                            a.jmp(lbl_epilogue_save_op);
-                            a.bind(lbl_cont);
+                            all_cold_charge.push((lbl_yield, usize::MAX, pc_labels[next_pc], next_pc as u32));
                         }
                         FInst::Pass => {
                             emit_charge!(ipc, 1, next_pc);
@@ -45430,17 +45424,9 @@ mod fast_exec {
                             a.xorpd(3, 3);
                             a.ucomisd(1, 3);
                             a.jcc(CC_B, lbl_neg);
-                            // step >= 0: cur < stop  <=>  stop > cur
+                            // step >= 0: cur < stop  <=>  stop > cur (CC_A); fall through on keep!
                             a.ucomisd(2, 0);
-                            a.jcc(CC_A, lbl_keep);
-                            a.jmp(lbl_exh);
-                            a.bind(lbl_neg);
-                            // step < 0 (or NaN): stop < cur  <=>  cur > stop
-                            a.ucomisd(0, 2);
-                            a.jcc(CC_A, lbl_keep);
-                            a.bind(lbl_exh);
-                            a.call_lbl(lbl_pop_iter_stub);
-                            a.jmp(pc_labels[end_pc as usize]);
+                            a.jcc(CC_BE, lbl_exh);
                             a.bind(lbl_keep);
                             // ucomisd + CC_A guarantees xmm0 is non-NaN!
                             if r_not_heap(lid) {
@@ -45452,6 +45438,7 @@ mod fast_exec {
                             if has_static_local && lid < 64 {
                                 a.btr_m64_i8(R15, OFF_LOCAL_STATIC, lid as u8);
                             }
+                            all_cold_for_range.push((lbl_neg, lbl_exh, lbl_keep, pc_labels[end_pc as usize]));
                         }
                         FInst::ForInit(r_it) => {
                             let slow = mk_slow!(ipc);
@@ -46040,6 +46027,37 @@ mod fast_exec {
                         cold.jcc(CC_NE, lbl_true);
                         cold.jmp(lbl_false);
                     }
+                }
+                for &(lbl_nn, slow, cop, lbl_store) in &all_cold_cmp2_nn {
+                    cold.bind(lbl_nn);
+                    a.labels[lbl_nn] = cold.labels[lbl_nn];
+                    cold.call_lbl(lbl_cmp_non_num_stub);
+                    cold.test_rr(RAX, RAX);
+                    cold.jcc(CC_S, slow);
+                    cold.mov_rr(RCX, RAX);
+                    cold.and32_ri(RCX, 3);
+                    cold.sar_ri(RAX, 2);
+                    cold.sub_ri(RAX, 1);
+                    cold.add_rr(RBX, RAX);
+                    let cc_true = match cop {
+                        COP_LT => { cold.cmp32_ri(RCX, 0); CC_E }
+                        COP_LE => { cold.cmp32_ri(RCX, 1); CC_BE }
+                        COP_GT => { cold.cmp32_ri(RCX, 2); CC_E }
+                        _ => { cold.cmp32_ri(RCX, 1); CC_AE }
+                    };
+                    cold.xor32_rr(RAX, RAX);
+                    cold.setcc_r8(cc_true, RAX);
+                    cold.jmp(lbl_store);
+                }
+                for &(lbl_neg, lbl_exh, lbl_keep, lbl_end) in &all_cold_for_range {
+                    cold.bind(lbl_neg);
+                    a.labels[lbl_neg] = cold.labels[lbl_neg];
+                    cold.ucomisd(0, 2);
+                    cold.jcc(CC_A, lbl_keep);
+                    cold.bind(lbl_exh);
+                    a.labels[lbl_exh] = cold.labels[lbl_exh];
+                    cold.call_lbl(lbl_pop_iter_stub);
+                    cold.jmp(lbl_end);
                 }
                 for &(lbl_list, slow, dst_start, count, next_pc) in &all_cold_unpack_list {
                     cold.bind(lbl_list);
