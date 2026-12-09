@@ -31729,11 +31729,11 @@ mod fast_exec {
                     walk(fc, s, has_pure, has_gt_assign, written);
                 }
             }
-            fn stmt_may_jump(n: &Node) -> bool {
+            fn stmt_may_continue(n: &Node) -> bool {
                 match &n.kind {
-                    NK::Break | NK::Continue | NK::Return => true,
-                    NK::Def(..) => false,
-                    _ => n.slots.iter().any(|s| stmt_may_jump(s)),
+                    NK::Continue => true,
+                    NK::Def(..) | NK::For | NK::Branch(true) => false,
+                    _ => n.slots.iter().any(|s| stmt_may_continue(s)),
                 }
             }
             fn expr_must_taint(fc: &FnCompiler<'_>, n: &Node) -> bool {
@@ -31786,7 +31786,7 @@ mod fast_exec {
                             if stmt_must_taint(fc, s) {
                                 return true;
                             }
-                            if stmt_may_jump(s) {
+                            if stmt_may_continue(s) {
                                 return false;
                             }
                         }
