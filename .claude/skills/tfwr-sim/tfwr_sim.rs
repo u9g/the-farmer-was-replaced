@@ -621,7 +621,7 @@ impl SysRandom {
             return;
         }
         #[cfg(target_arch = "x86_64")]
-        if std::arch::is_x86_feature_detected!("avx2") {
+        if fast_exec::fe_has_avx2_bmi() {
             unsafe { self.advance_avx2(n); }
             return;
         }
@@ -648,6 +648,12 @@ impl SysRandom {
         let mut b = if self.inextp + 1 >= 56 { 1 } else { self.inextp + 1 };
         let sa = self.seed_array.as_mut_ptr();
         let v_max = _mm256_set1_epi32(i32::MAX);
+        macro_rules! sub_mod8 {
+            ($va:expr, $vb:expr) => {{
+                let d = _mm256_sub_epi32($va, $vb);
+                _mm256_min_epu32(d, _mm256_add_epi32(d, v_max))
+            }};
+        }
         // Align to a == 1 (so b == 22) when rem is large enough to benefit from full 55-draw passes
         if rem >= 55 && a != 1 {
             let align = 56 - a;
@@ -658,8 +664,7 @@ impl SysRandom {
                 while j + 8 <= k {
                     let va = _mm256_loadu_si256(sa.add(a + j) as *const __m256i);
                     let vb = _mm256_loadu_si256(sa.add(b + j) as *const __m256i);
-                    let mut vr = _mm256_sub_epi32(va, vb);
-                    vr = _mm256_add_epi32(vr, _mm256_and_si256(_mm256_srai_epi32(vr, 31), v_max));
+                    let vr = sub_mod8!(va, vb);
                     _mm256_storeu_si256(sa.add(a + j) as *mut __m256i, vr);
                     j += 8;
                 }
@@ -677,29 +682,39 @@ impl SysRandom {
             }
             rem -= align;
         }
-        // Full 55-draw unrolled 7-vector AVX2 passes (a == 1, b == 22): zero inner loops, zero wrap branches!
-        if a == 1 && b == 22 {
-            macro_rules! adv8 {
-                ($dst:expr, $src:expr) => {{
-                    let va = _mm256_loadu_si256(sa.add($dst) as *const __m256i);
-                    let vb = _mm256_loadu_si256(sa.add($src) as *const __m256i);
-                    let mut vr = _mm256_sub_epi32(va, vb);
-                    vr = _mm256_add_epi32(vr, _mm256_and_si256(_mm256_srai_epi32(vr, 31), v_max));
-                    _mm256_storeu_si256(sa.add($dst) as *mut __m256i, vr);
-                    vr
-                }};
-            }
+        // Register-resident 55-draw unrolled 7-vector AVX2 passes (ZERO loads/stores & ZERO store-forwarding stalls in loop!)
+        if a == 1 && b == 22 && rem >= 55 {
+            let mut r0 = _mm256_loadu_si256(sa.add(1) as *const __m256i);
+            let mut r1 = _mm256_loadu_si256(sa.add(9) as *const __m256i);
+            let mut r2 = _mm256_loadu_si256(sa.add(17) as *const __m256i);
+            let mut r3 = _mm256_loadu_si256(sa.add(25) as *const __m256i);
+            let mut r4 = _mm256_loadu_si256(sa.add(33) as *const __m256i);
+            let mut r5 = _mm256_loadu_si256(sa.add(41) as *const __m256i);
+            let mut r6 = _mm256_loadu_si256(sa.add(49) as *const __m256i);
             while rem >= 55 {
-                let vr0 = adv8!(1, 22);
-                adv8!(9, 30);
-                adv8!(17, 38);
-                adv8!(25, 46);
-                _mm256_storeu_si256(sa.add(56) as *mut __m256i, vr0);
-                adv8!(33, 54);
-                adv8!(41, 7);
-                adv8!(49, 15);
+                let vb0 = _mm256_alignr_epi8::<4>(r3, _mm256_permute2x128_si256::<0x21>(r2, r3));
+                r0 = sub_mod8!(r0, vb0);
+                let vb1 = _mm256_alignr_epi8::<4>(r4, _mm256_permute2x128_si256::<0x21>(r3, r4));
+                r1 = sub_mod8!(r1, vb1);
+                let vb2 = _mm256_alignr_epi8::<4>(r5, _mm256_permute2x128_si256::<0x21>(r4, r5));
+                r2 = sub_mod8!(r2, vb2);
+                let vb3 = _mm256_alignr_epi8::<4>(r6, _mm256_permute2x128_si256::<0x21>(r5, r6));
+                r3 = sub_mod8!(r3, vb3);
+                let vb4 = _mm256_alignr_epi8::<8>(r0, _mm256_permute2x128_si256::<0x21>(_mm256_slli_si256::<4>(r6), r0));
+                r4 = sub_mod8!(r4, vb4);
+                let vb5 = _mm256_alignr_epi8::<8>(r1, _mm256_permute2x128_si256::<0x21>(r0, r1));
+                r5 = sub_mod8!(r5, vb5);
+                let vb6 = _mm256_alignr_epi8::<8>(r2, _mm256_permute2x128_si256::<0x21>(r1, r2));
+                r6 = sub_mod8!(r6, vb6);
                 rem -= 55;
             }
+            _mm256_storeu_si256(sa.add(1) as *mut __m256i, r0);
+            _mm256_storeu_si256(sa.add(9) as *mut __m256i, r1);
+            _mm256_storeu_si256(sa.add(17) as *mut __m256i, r2);
+            _mm256_storeu_si256(sa.add(25) as *mut __m256i, r3);
+            _mm256_storeu_si256(sa.add(33) as *mut __m256i, r4);
+            _mm256_storeu_si256(sa.add(41) as *mut __m256i, r5);
+            _mm256_storeu_si256(sa.add(49) as *mut __m256i, r6);
         }
         while rem > 0 {
             let k = (56 - a).min(56 - b).min(rem).min(21);
@@ -707,9 +722,7 @@ impl SysRandom {
             while j + 8 <= k {
                 let va = _mm256_loadu_si256(sa.add(a + j) as *const __m256i);
                 let vb = _mm256_loadu_si256(sa.add(b + j) as *const __m256i);
-                let mut vr = _mm256_sub_epi32(va, vb);
-                let is_neg = _mm256_srai_epi32(vr, 31);
-                vr = _mm256_add_epi32(vr, _mm256_and_si256(is_neg, v_max));
+                let vr = sub_mod8!(va, vb);
                 _mm256_storeu_si256(sa.add(a + j) as *mut __m256i, vr);
                 j += 8;
             }
@@ -744,43 +757,112 @@ impl SysRandom {
         let v_thresh = _mm256_set1_epi32(thresh);
         let mut ci = 0usize;
         let mut rem = n;
-        while rem > 0 {
-            let k = (56 - a).min(56 - b).min(rem).min(21);
-            let mut j = 0usize;
-            while j + 8 <= k {
-                let va = _mm256_loadu_si256(sa.add(a + j) as *const __m256i);
-                let vb = _mm256_loadu_si256(sa.add(b + j) as *const __m256i);
-                let mut vr = _mm256_sub_epi32(va, vb);
-                let is_neg = _mm256_srai_epi32(vr, 31);
-                vr = _mm256_add_epi32(vr, _mm256_and_si256(is_neg, v_max));
-                _mm256_storeu_si256(sa.add(a + j) as *mut __m256i, vr);
-                let lt = _mm256_cmpgt_epi32(v_thresh, vr);
-                let mut mask = _mm256_movemask_ps(_mm256_castsi256_ps(lt)) as u32;
-                if mask != 0 {
-                    let base = (ci + j) as u16;
-                    while mask != 0 {
-                        let bit = mask.trailing_zeros() as u16;
+        macro_rules! sub_mod8 {
+            ($va:expr, $vb:expr) => {{
+                let d = _mm256_sub_epi32($va, $vb);
+                _mm256_min_epu32(d, _mm256_add_epi32(d, v_max))
+            }};
+        }
+        macro_rules! do_small_all {
+            ($k:expr) => {{
+                let k = $k;
+                let mut j = 0usize;
+                while j + 8 <= k {
+                    let va = _mm256_loadu_si256(sa.add(a + j) as *const __m256i);
+                    let vb = _mm256_loadu_si256(sa.add(b + j) as *const __m256i);
+                    let vr = sub_mod8!(va, vb);
+                    _mm256_storeu_si256(sa.add(a + j) as *mut __m256i, vr);
+                    let lt = _mm256_cmpgt_epi32(v_thresh, vr);
+                    let mut mask = _mm256_movemask_ps(_mm256_castsi256_ps(lt)) as u32;
+                    if mask != 0 {
+                        let base = (ci + j) as u16;
+                        while mask != 0 {
+                            let bit = mask.trailing_zeros() as u16;
+                            hits.push(base + bit);
+                            mask &= mask - 1;
+                        }
+                    }
+                    j += 8;
+                }
+                while j < k {
+                    let mut r = (*sa.add(a + j)).wrapping_sub(*sa.add(b + j));
+                    r = r.wrapping_add((r >> 31) & i32::MAX);
+                    *sa.add(a + j) = r;
+                    if r < thresh {
+                        hits.push((ci + j) as u16);
+                    }
+                    j += 1;
+                }
+                ci += k;
+                a += k;
+                if a >= 56 { a = 1; }
+                b += k;
+                if b >= 56 { b = 1; }
+                rem -= k;
+            }};
+        }
+        if rem >= 55 && a != 1 {
+            let mut ar = 56 - a;
+            while ar > 0 {
+                let k = (56 - a).min(56 - b).min(ar).min(21);
+                do_small_all!(k);
+                ar -= k;
+            }
+        }
+        if a == 1 && b == 22 && rem >= 55 {
+            const MASK55: u64 = (1u64 << 55) - 1;
+            let mut r0 = _mm256_loadu_si256(sa.add(1) as *const __m256i);
+            let mut r1 = _mm256_loadu_si256(sa.add(9) as *const __m256i);
+            let mut r2 = _mm256_loadu_si256(sa.add(17) as *const __m256i);
+            let mut r3 = _mm256_loadu_si256(sa.add(25) as *const __m256i);
+            let mut r4 = _mm256_loadu_si256(sa.add(33) as *const __m256i);
+            let mut r5 = _mm256_loadu_si256(sa.add(41) as *const __m256i);
+            let mut r6 = _mm256_loadu_si256(sa.add(49) as *const __m256i);
+            while rem >= 55 {
+                let vb0 = _mm256_alignr_epi8::<4>(r3, _mm256_permute2x128_si256::<0x21>(r2, r3));
+                r0 = sub_mod8!(r0, vb0);
+                let mut m55 = _mm256_movemask_ps(_mm256_castsi256_ps(_mm256_cmpgt_epi32(v_thresh, r0))) as u64;
+                let vb1 = _mm256_alignr_epi8::<4>(r4, _mm256_permute2x128_si256::<0x21>(r3, r4));
+                r1 = sub_mod8!(r1, vb1);
+                m55 |= (_mm256_movemask_ps(_mm256_castsi256_ps(_mm256_cmpgt_epi32(v_thresh, r1))) as u64) << 8;
+                let vb2 = _mm256_alignr_epi8::<4>(r5, _mm256_permute2x128_si256::<0x21>(r4, r5));
+                r2 = sub_mod8!(r2, vb2);
+                m55 |= (_mm256_movemask_ps(_mm256_castsi256_ps(_mm256_cmpgt_epi32(v_thresh, r2))) as u64) << 16;
+                let vb3 = _mm256_alignr_epi8::<4>(r6, _mm256_permute2x128_si256::<0x21>(r5, r6));
+                r3 = sub_mod8!(r3, vb3);
+                m55 |= (_mm256_movemask_ps(_mm256_castsi256_ps(_mm256_cmpgt_epi32(v_thresh, r3))) as u64) << 24;
+                let vb4 = _mm256_alignr_epi8::<8>(r0, _mm256_permute2x128_si256::<0x21>(_mm256_slli_si256::<4>(r6), r0));
+                r4 = sub_mod8!(r4, vb4);
+                m55 |= (_mm256_movemask_ps(_mm256_castsi256_ps(_mm256_cmpgt_epi32(v_thresh, r4))) as u64) << 32;
+                let vb5 = _mm256_alignr_epi8::<8>(r1, _mm256_permute2x128_si256::<0x21>(r0, r1));
+                r5 = sub_mod8!(r5, vb5);
+                m55 |= (_mm256_movemask_ps(_mm256_castsi256_ps(_mm256_cmpgt_epi32(v_thresh, r5))) as u64) << 40;
+                let vb6 = _mm256_alignr_epi8::<8>(r2, _mm256_permute2x128_si256::<0x21>(r1, r2));
+                r6 = sub_mod8!(r6, vb6);
+                m55 |= (_mm256_movemask_ps(_mm256_castsi256_ps(_mm256_cmpgt_epi32(v_thresh, r6))) as u64) << 48;
+                m55 &= MASK55;
+                if m55 != 0 {
+                    let base = ci as u16;
+                    while m55 != 0 {
+                        let bit = m55.trailing_zeros() as u16;
                         hits.push(base + bit);
-                        mask &= mask - 1;
+                        m55 &= m55 - 1;
                     }
                 }
-                j += 8;
+                ci += 55;
+                rem -= 55;
             }
-            while j < k {
-                let mut r = (*sa.add(a + j)).wrapping_sub(*sa.add(b + j));
-                r = r.wrapping_add((r >> 31) & i32::MAX);
-                *sa.add(a + j) = r;
-                if r < thresh {
-                    hits.push((ci + j) as u16);
-                }
-                j += 1;
-            }
-            ci += k;
-            a += k;
-            if a >= 56 { a = 1; }
-            b += k;
-            if b >= 56 { b = 1; }
-            rem -= k;
+            _mm256_storeu_si256(sa.add(1) as *mut __m256i, r0);
+            _mm256_storeu_si256(sa.add(9) as *mut __m256i, r1);
+            _mm256_storeu_si256(sa.add(17) as *mut __m256i, r2);
+            _mm256_storeu_si256(sa.add(25) as *mut __m256i, r3);
+            _mm256_storeu_si256(sa.add(33) as *mut __m256i, r4);
+            _mm256_storeu_si256(sa.add(41) as *mut __m256i, r5);
+            _mm256_storeu_si256(sa.add(49) as *mut __m256i, r6);
+        }
+        while rem > 0 {
+            let k = (56 - a).min(56 - b).min(rem).min(21);
+            do_small_all!(k);
         }
         self.inext = if a == 1 { 55 } else { a - 1 };
         self.inextp = if b == 1 { 55 } else { b - 1 };
@@ -806,6 +888,12 @@ impl SysRandom {
         let mut acc: u128 = 0;
         let mut acc_bits: u32 = 0;
         let mut out_w: usize = 0;
+        macro_rules! sub_mod8 {
+            ($va:expr, $vb:expr) => {{
+                let d = _mm256_sub_epi32($va, $vb);
+                _mm256_min_epu32(d, _mm256_add_epi32(d, v_max))
+            }};
+        }
         // Helper to emit a small chunk k <= 21
         macro_rules! do_small {
             ($k:expr) => {{
@@ -816,8 +904,7 @@ impl SysRandom {
                 while j + 8 <= k {
                     let va = _mm256_loadu_si256(sa.add(a + j) as *const __m256i);
                     let vb = _mm256_loadu_si256(sa.add(b + j) as *const __m256i);
-                    let mut vr = _mm256_sub_epi32(va, vb);
-                    vr = _mm256_add_epi32(vr, _mm256_and_si256(_mm256_srai_epi32(vr, 31), v_max));
+                    let vr = sub_mod8!(va, vb);
                     _mm256_storeu_si256(sa.add(a + j) as *mut __m256i, vr);
                     let lt = _mm256_cmpgt_epi32(v_thresh, vr);
                     cmask |= (_mm256_movemask_ps(_mm256_castsi256_ps(lt)) as u32) << j;
@@ -826,8 +913,8 @@ impl SysRandom {
                 if j + 4 <= k {
                     let va = _mm_loadu_si128(sa.add(a + j) as *const __m128i);
                     let vb = _mm_loadu_si128(sa.add(b + j) as *const __m128i);
-                    let mut vr = _mm_sub_epi32(va, vb);
-                    vr = _mm_add_epi32(vr, _mm_and_si128(_mm_srai_epi32(vr, 31), v_max4));
+                    let d = _mm_sub_epi32(va, vb);
+                    let vr = _mm_min_epu32(d, _mm_add_epi32(d, v_max4));
                     _mm_storeu_si128(sa.add(a + j) as *mut __m128i, vr);
                     let lt = _mm_cmpgt_epi32(v_thresh4, vr);
                     cmask |= (_mm_movemask_ps(_mm_castsi128_ps(lt)) as u32) << j;
@@ -866,54 +953,57 @@ impl SysRandom {
                 ar -= k;
             }
         }
-        // Full 55-draw unrolled 7-vector AVX2 passes (a == 1, b == 22): zero inner loops, zero scalar tail!
+        // Register-resident 55-draw unrolled 7-vector AVX2 passes (a == 1, b == 22): ZERO memory traffic & ZERO store-forwarding stalls!
         if a == 1 && b == 22 && rem >= 55 {
             const MASK55: u64 = (1u64 << 55) - 1;
-            macro_rules! step8_cmp {
-                ($dst:expr, $src:expr, $sh:expr, $m:ident) => {{
-                    let va = _mm256_loadu_si256(sa.add($dst) as *const __m256i);
-                    let vb = _mm256_loadu_si256(sa.add($src) as *const __m256i);
-                    let mut vr = _mm256_sub_epi32(va, vb);
-                    vr = _mm256_add_epi32(vr, _mm256_and_si256(_mm256_srai_epi32(vr, 31), v_max));
-                    _mm256_storeu_si256(sa.add($dst) as *mut __m256i, vr);
-                    let lt = _mm256_cmpgt_epi32(v_thresh, vr);
-                    $m |= (_mm256_movemask_ps(_mm256_castsi256_ps(lt)) as u64) << $sh;
-                    vr
-                }};
-            }
-            macro_rules! step8_nocmp {
-                ($dst:expr, $src:expr) => {{
-                    let va = _mm256_loadu_si256(sa.add($dst) as *const __m256i);
-                    let vb = _mm256_loadu_si256(sa.add($src) as *const __m256i);
-                    let mut vr = _mm256_sub_epi32(va, vb);
-                    vr = _mm256_add_epi32(vr, _mm256_and_si256(_mm256_srai_epi32(vr, 31), v_max));
-                    _mm256_storeu_si256(sa.add($dst) as *mut __m256i, vr);
-                    vr
-                }};
-            }
+            let mut r0 = _mm256_loadu_si256(sa.add(1) as *const __m256i);
+            let mut r1 = _mm256_loadu_si256(sa.add(9) as *const __m256i);
+            let mut r2 = _mm256_loadu_si256(sa.add(17) as *const __m256i);
+            let mut r3 = _mm256_loadu_si256(sa.add(25) as *const __m256i);
+            let mut r4 = _mm256_loadu_si256(sa.add(33) as *const __m256i);
+            let mut r5 = _mm256_loadu_si256(sa.add(41) as *const __m256i);
+            let mut r6 = _mm256_loadu_si256(sa.add(49) as *const __m256i);
             while rem >= 55 {
                 let wb55 = ((wb_ptr.add(ci >> 3) as *const u64).read_unaligned() >> (ci & 7)) & MASK55;
                 if wb55 != 0 {
-                    let mut m55 = 0u64;
-                    let vr0 = step8_cmp!(1, 22, 0, m55);
-                    step8_cmp!(9, 30, 8, m55);
-                    step8_cmp!(17, 38, 16, m55);
-                    step8_cmp!(25, 46, 24, m55);
-                    _mm256_storeu_si256(sa.add(56) as *mut __m256i, vr0);
-                    step8_cmp!(33, 54, 32, m55);
-                    step8_cmp!(41, 7, 40, m55);
-                    step8_cmp!(49, 15, 48, m55);
+                    let vb0 = _mm256_alignr_epi8::<4>(r3, _mm256_permute2x128_si256::<0x21>(r2, r3));
+                    r0 = sub_mod8!(r0, vb0);
+                    let mut m55 = _mm256_movemask_ps(_mm256_castsi256_ps(_mm256_cmpgt_epi32(v_thresh, r0))) as u64;
+                    let vb1 = _mm256_alignr_epi8::<4>(r4, _mm256_permute2x128_si256::<0x21>(r3, r4));
+                    r1 = sub_mod8!(r1, vb1);
+                    m55 |= (_mm256_movemask_ps(_mm256_castsi256_ps(_mm256_cmpgt_epi32(v_thresh, r1))) as u64) << 8;
+                    let vb2 = _mm256_alignr_epi8::<4>(r5, _mm256_permute2x128_si256::<0x21>(r4, r5));
+                    r2 = sub_mod8!(r2, vb2);
+                    m55 |= (_mm256_movemask_ps(_mm256_castsi256_ps(_mm256_cmpgt_epi32(v_thresh, r2))) as u64) << 16;
+                    let vb3 = _mm256_alignr_epi8::<4>(r6, _mm256_permute2x128_si256::<0x21>(r5, r6));
+                    r3 = sub_mod8!(r3, vb3);
+                    m55 |= (_mm256_movemask_ps(_mm256_castsi256_ps(_mm256_cmpgt_epi32(v_thresh, r3))) as u64) << 24;
+                    let vb4 = _mm256_alignr_epi8::<8>(r0, _mm256_permute2x128_si256::<0x21>(_mm256_slli_si256::<4>(r6), r0));
+                    r4 = sub_mod8!(r4, vb4);
+                    m55 |= (_mm256_movemask_ps(_mm256_castsi256_ps(_mm256_cmpgt_epi32(v_thresh, r4))) as u64) << 32;
+                    let vb5 = _mm256_alignr_epi8::<8>(r1, _mm256_permute2x128_si256::<0x21>(r0, r1));
+                    r5 = sub_mod8!(r5, vb5);
+                    m55 |= (_mm256_movemask_ps(_mm256_castsi256_ps(_mm256_cmpgt_epi32(v_thresh, r5))) as u64) << 40;
+                    let vb6 = _mm256_alignr_epi8::<8>(r2, _mm256_permute2x128_si256::<0x21>(r1, r2));
+                    r6 = sub_mod8!(r6, vb6);
+                    m55 |= (_mm256_movemask_ps(_mm256_castsi256_ps(_mm256_cmpgt_epi32(v_thresh, r6))) as u64) << 48;
                     m55 &= wb55;
                     acc |= (m55 as u128) << acc_bits;
                 } else {
-                    let vr0 = step8_nocmp!(1, 22);
-                    step8_nocmp!(9, 30);
-                    step8_nocmp!(17, 38);
-                    step8_nocmp!(25, 46);
-                    _mm256_storeu_si256(sa.add(56) as *mut __m256i, vr0);
-                    step8_nocmp!(33, 54);
-                    step8_nocmp!(41, 7);
-                    step8_nocmp!(49, 15);
+                    let vb0 = _mm256_alignr_epi8::<4>(r3, _mm256_permute2x128_si256::<0x21>(r2, r3));
+                    r0 = sub_mod8!(r0, vb0);
+                    let vb1 = _mm256_alignr_epi8::<4>(r4, _mm256_permute2x128_si256::<0x21>(r3, r4));
+                    r1 = sub_mod8!(r1, vb1);
+                    let vb2 = _mm256_alignr_epi8::<4>(r5, _mm256_permute2x128_si256::<0x21>(r4, r5));
+                    r2 = sub_mod8!(r2, vb2);
+                    let vb3 = _mm256_alignr_epi8::<4>(r6, _mm256_permute2x128_si256::<0x21>(r5, r6));
+                    r3 = sub_mod8!(r3, vb3);
+                    let vb4 = _mm256_alignr_epi8::<8>(r0, _mm256_permute2x128_si256::<0x21>(_mm256_slli_si256::<4>(r6), r0));
+                    r4 = sub_mod8!(r4, vb4);
+                    let vb5 = _mm256_alignr_epi8::<8>(r1, _mm256_permute2x128_si256::<0x21>(r0, r1));
+                    r5 = sub_mod8!(r5, vb5);
+                    let vb6 = _mm256_alignr_epi8::<8>(r2, _mm256_permute2x128_si256::<0x21>(r1, r2));
+                    r6 = sub_mod8!(r6, vb6);
                 }
                 acc_bits += 55;
                 if acc_bits >= 64 {
@@ -925,6 +1015,13 @@ impl SysRandom {
                 ci += 55;
                 rem -= 55;
             }
+            _mm256_storeu_si256(sa.add(1) as *mut __m256i, r0);
+            _mm256_storeu_si256(sa.add(9) as *mut __m256i, r1);
+            _mm256_storeu_si256(sa.add(17) as *mut __m256i, r2);
+            _mm256_storeu_si256(sa.add(25) as *mut __m256i, r3);
+            _mm256_storeu_si256(sa.add(33) as *mut __m256i, r4);
+            _mm256_storeu_si256(sa.add(41) as *mut __m256i, r5);
+            _mm256_storeu_si256(sa.add(49) as *mut __m256i, r6);
         }
         while rem > 0 {
             let k = (56 - a).min(56 - b).min(rem).min(21);
