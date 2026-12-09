@@ -34207,20 +34207,53 @@ mod fast_exec {
             if t.wrapping_sub(1) >= SE_NUM_UNLOCKED {
                 return false;
             }
-            let b1 = self.op == self.cell_anchor;
-            let b2 = self.pass_rec
-                & ((self.cell_cur.n | (self.cell_cur.bad as u8) | (self.cell_prev.bad as u8)) == 0)
-                & (self.cell_prev.n != 0);
-            let b3 = (t == SE_GET_TIME) & self.has_wait_deadline;
-            let b4 = (t == SE_NUM_ITEMS) & self.spin_loop & self.spin_read.is_some()
-                & (self.spin_period.unwrap_or(0) > 0);
-            b1 | b2 | b3 | b4
+            if self.op == self.cell_anchor {
+                return true;
+            }
+            if !self.pass_rec && !self.has_wait_deadline && !self.spin_loop {
+                return false;
+            }
+            if self.pass_rec
+                && (self.cell_cur.n | (self.cell_cur.bad as u8)) == 0
+                && !self.cell_prev.bad
+                && self.cell_prev.n != 0
+            {
+                return true;
+            }
+            if t == SE_GET_TIME && self.has_wait_deadline {
+                return true;
+            }
+            t == SE_NUM_ITEMS
+                && self.spin_loop
+                && self.spin_read.is_some()
+                && self.spin_period.unwrap_or(0) > 0
         }
 
         #[cold]
         #[inline(never)]
         fn clear_cold_se(&mut self) {
             self.pending_se = FastSE::None;
+        }
+
+        #[inline(always)]
+        fn set_fast_se_from_jit(&mut self, pack: u32) {
+            let tag = pack as u8;
+            self.se_tag = tag;
+            self.se_a = (pack >> 8) as u8;
+            self.se_b = (pack >> 16) as u16;
+            if self.pass_rec {
+                if tag >= SE_NUM_DRONES {
+                    self.cell_cur.bad = true;
+                } else if tag == SE_GET_TIME {
+                    if self.clock_gate.is_none() && !self.clock_store {
+                        self.cell_cur.bad = true;
+                    }
+                } else if tag == SE_NUM_ITEMS {
+                    if self.spin_loop {
+                        self.cell_cur.bad = true;
+                    }
+                }
+            }
         }
 
         #[inline(always)]
@@ -34438,6 +34471,17 @@ mod fast_exec {
                 && std::arch::is_x86_feature_detected!("bmi2")
                 && std::arch::is_x86_feature_detected!("popcnt")
         })
+    }
+
+    #[derive(Clone, Copy)]
+    pub struct CellSleeperEntry {
+        pub si: u16,
+        pub pn: u8,
+        pub flags: u8, // bit 0: has_clock, bit 1: n13 != 0, bit 2: slow (p/lead overflow)
+        pub p: i32,
+        pub lead: i32,
+        pub c0: i64,
+        pub anchor: i64,
     }
 
     #[repr(C, align(64))]
@@ -34715,7 +34759,7 @@ mod fast_exec {
         pub global_op_count: i64,
         pub next_execution_time: i64,
         pub sleepers: Vec<(usize, usize, i64)>,       // (drone_idx, item_id, period)
-        pub cell_sleepers: Vec<(usize, i64, i64)>,    // (drone_idx, c0, anchor)
+        pub cell_sleepers: Vec<CellSleeperEntry>,     // compact per-sleeper metadata (32B)
         pub over_mask: u64,                           // drones < 64 with virt_over != 0
         pub over_list: Vec<usize>,                    // drones >= 64 with virt_over != 0
         pub settle_q: Vec<usize>,                     // un-anchored drones whose virtual reads await replay
@@ -34830,7 +34874,8 @@ mod fast_exec {
         }
 
         fn clear_cell_sleepers(&mut self) {
-            for &(si, _, _) in &self.cell_sleepers {
+            for e in &self.cell_sleepers {
+                let si = e.si as usize;
                 if let Some(Some(d)) = self.drones.get_mut(si) {
                     d.cell_anchor = i64::MIN;
                     d.anchor_flag = false;
@@ -34868,7 +34913,9 @@ mod fast_exec {
         fn recheck_cell_sleepers(&mut self, sim: &Sim) {
             let mut k = 0;
             while k < self.cell_sleepers.len() {
-                let (si, _c0, anchor) = self.cell_sleepers[k];
+                let e = self.cell_sleepers[k];
+                let si = e.si as usize;
+                let anchor = e.anchor;
                 let same = match self.drones.get(si) {
                     Some(Some(d)) => {
                         d.op == anchor
@@ -34909,7 +34956,7 @@ mod fast_exec {
             let (wx, wy) = (sim.wx, sim.wy);
             let mut k = 0;
             while k < self.cell_sleepers.len() {
-                let si = self.cell_sleepers[k].0;
+                let si = self.cell_sleepers[k].si as usize;
                 let (dx, dy) = sim.dpos(si);
                 let mut adx = (dx - gx).abs();
                 if adx == wx - 1 && wx > 1 { adx = 1; }
@@ -34940,6 +34987,7 @@ mod fast_exec {
         /// Extend persistent sleepers for a new chunk window `num` without re-reading cells.
         /// Caller guarantees no cell/item/op_duration watched by any sleeper changed since last chunk.
         /// Returns a bitmask of drones < 64 whose `virt_over` was already settled for `num`.
+        #[inline(never)]
         fn extend_sleepers_for_chunk(&mut self, sim: &Sim, num: i64) -> u64 {
             if self.cell_sleepers.is_empty() && self.sleepers.is_empty() {
                 return 0;
@@ -34955,13 +35003,70 @@ mod fast_exec {
             let mut handled_over = 0u64;
             let mut k = 0;
             while k < self.cell_sleepers.len() {
-                let (si, _c0, old_anchor) = unsafe { *self.cell_sleepers.get_unchecked(k) };
+                let entry = unsafe { *self.cell_sleepers.get_unchecked(k) };
+                let si = entry.si as usize;
+                let old_anchor = entry.anchor;
                 let dp = if si < 64 { unsafe { *self.drone_ptrs.get_unchecked(si) } } else { ptr::null_mut() };
+                // Ultra-fast path for pure non-clock cell sleepers (entry.flags == 0):
+                // avoids touching cold `cell_cur` and `cell_prev` cache lines on every chunk!
+                if entry.flags == 0 && !dp.is_null() {
+                    let d = unsafe { &mut *dp };
+                    if d.op == old_anchor && d.anchor_flag {
+                        if old_anchor > num {
+                            k += 1;
+                            continue;
+                        }
+                        if entry.pn == 1 {
+                            let p = entry.p as i64;
+                            let q = old_anchor + ceil_div_mul(num + 1 - old_anchor, p);
+                            d.cell_prev.op_shift += q - old_anchor;
+                            d.op = q;
+                            d.cell_anchor = q;
+                            let over = q - (num + 1);
+                            over_adj += d.virt_over - over;
+                            d.virt_over = over;
+                            let bit = 1u64 << si;
+                            handled_over |= bit;
+                            self.over_mask = (self.over_mask & !bit) | (((over != 0) as u64) << si);
+                            unsafe {
+                                *self.ops_run.0.get_unchecked_mut(si) = q as i32;
+                                self.cell_sleepers.get_unchecked_mut(k).anchor = q;
+                            }
+                            self.m_anchor |= bit;
+                            self.m_in_win &= !bit;
+                            self.unflushed_ops += q - old_anchor;
+                            k += 1;
+                            continue;
+                        }
+                        let a0 = old_anchor - (unsafe { *d.cell_prev.rel_ops.get_unchecked(d.virt_i as usize) } as i64);
+                        if let Some((a, i, q)) = place_sleeper(&d.cell_prev, a0, entry.p as i64, entry.lead as i64, num) {
+                            d.cell_prev.op_shift += a - a0;
+                            d.op = q;
+                            d.virt_i = i as u8;
+                            d.cell_anchor = q;
+                            let over = (q - (num + 1)).max(0);
+                            over_adj += d.virt_over - over;
+                            d.virt_over = over;
+                            let bit = 1u64 << si;
+                            handled_over |= bit;
+                            self.over_mask = (self.over_mask & !bit) | (((over != 0) as u64) << si);
+                            unsafe {
+                                *self.ops_run.0.get_unchecked_mut(si) = q as i32;
+                                self.cell_sleepers.get_unchecked_mut(k).anchor = q;
+                            }
+                            self.m_anchor |= bit;
+                            if q > num { self.m_in_win &= !bit; } else { self.m_in_win |= bit; }
+                            self.unflushed_ops += q - old_anchor;
+                            k += 1;
+                            continue;
+                        }
+                    }
+                }
                 let action = match if !dp.is_null() { Some(unsafe { &mut *dp }) } else { None } {
                     // A clock-gated steady pass (no clock variable) stays asleep across chunks when every gated
                     // clock read still has its recorded outcome at the last pass this window skips, which is the
                     // check skip_busy_waits_body makes when it first anchors the pass.
-                    Some(d) if ((d.cell_prev.flags & PASS_HAS_CLOCK) == 0 || d.cell_prev.n13 == 0) && d.op == old_anchor && d.pass_rec && d.cell_cur.n == 0 && !d.cell_prev.bad && d.cell_prev.n > 0 && (d.virt_i as usize) < d.cell_prev.n as usize => {
+                    Some(d) if d.op == old_anchor && d.pass_rec && ((d.cell_prev.flags & PASS_HAS_CLOCK) == 0 || d.cell_prev.n13 == 0) && d.cell_cur.n == 0 && !d.cell_prev.bad && d.cell_prev.n > 0 && (d.virt_i as usize) < d.cell_prev.n as usize => {
                         if d.op <= num {
                             let pn = d.cell_prev.n as usize;
                             let first_op = unsafe { d.cell_prev.reads.get_unchecked(0).op } + d.cell_prev.op_shift;
@@ -35075,7 +35180,7 @@ mod fast_exec {
                 match action {
                     Some(new_anchor) => {
                         if new_anchor != old_anchor {
-                            self.cell_sleepers[k].2 = new_anchor;
+                            self.cell_sleepers[k].anchor = new_anchor;
                             self.unflushed_ops += new_anchor - old_anchor;
                             if si < 64 {
                                 let bit = 1u64 << si;
@@ -48531,7 +48636,7 @@ mod fast_exec {
                 let f = unsafe { drone.frames.get_unchecked_mut(ctx.fi as usize) };
                 f.pc = ctx.out_pc;
                 f.local_static = ctx.local_static;
-                drone.set_fast_se(ctx.out_se_pack);
+                drone.set_fast_se_from_jit(ctx.out_se_pack);
                 drone.pending_ret_reg = ctx.out_ret_reg as u16;
                 drone.has_pending_ret = true;
             } else if sr == STOP_YIELD {
@@ -50862,7 +50967,10 @@ mod fast_exec {
     fn wake_cell_sleepers_fast(sim: &mut Sim, fe: &mut FastExec, const_strs: &[u64], g: i64, at: usize) {
         let mut k = 0;
         while k < fe.cell_sleepers.len() {
-            let (si, c0, anchor) = fe.cell_sleepers[k];
+            let e = fe.cell_sleepers[k];
+            let si = e.si as usize;
+            let c0 = e.c0;
+            let anchor = e.anchor;
             let (still, same) = match fe.drones.get(si) {
                 Some(Some(d)) => {
                     let s = d.op == anchor
@@ -51241,10 +51349,21 @@ mod fast_exec {
                                     fe.over_list.push(si);
                                 }
                                 dm.virt_over = over;
-                                if let Some(slot) = fe.cell_sleepers.iter_mut().find(|e| e.0 == si) {
-                                    *slot = (si, c, q);
+                                let e_flags = (has_clock as u8)
+                                    | ((p <= 0 || p > i32::MAX as i64 || lead < 0 || lead > i32::MAX as i64 || si > u16::MAX as usize) as u8) << 2;
+                                let entry = CellSleeperEntry {
+                                    si: si as u16,
+                                    pn: pn as u8,
+                                    flags: e_flags,
+                                    p: p as i32,
+                                    lead: lead as i32,
+                                    c0: c,
+                                    anchor: q,
+                                };
+                                if let Some(slot) = fe.cell_sleepers.iter_mut().find(|e| e.si as usize == si) {
+                                    *slot = entry;
                                 } else {
-                                    fe.cell_sleepers.push((si, c, q));
+                                    fe.cell_sleepers.push(entry);
                                 }
                                 fe.sleepers_od = sim.op_duration;
                                 if has_w { fe.cell_sleepers_has_water = true; }
@@ -51323,10 +51442,22 @@ mod fast_exec {
                                     let fp = dm.frames.last().unwrap().fp;
                                     val_set(&mut dm.regs[fp + local_idx as usize], val_num(t_last));
                                 }
-                                if let Some(slot) = fe.cell_sleepers.iter_mut().find(|e| e.0 == si) {
-                                    *slot = (si, c, anchor);
+                                let e_flags = (has_clock as u8)
+                                    | (((n13 != 0) as u8) << 1)
+                                    | ((p <= 0 || p > i32::MAX as i64 || lead < 0 || lead > i32::MAX as i64 || si > u16::MAX as usize || pn > u8::MAX as usize) as u8) << 2;
+                                let entry = CellSleeperEntry {
+                                    si: si as u16,
+                                    pn: pn.min(u8::MAX as usize) as u8,
+                                    flags: e_flags,
+                                    p: p as i32,
+                                    lead: lead as i32,
+                                    c0: c,
+                                    anchor,
+                                };
+                                if let Some(slot) = fe.cell_sleepers.iter_mut().find(|e| e.si as usize == si) {
+                                    *slot = entry;
                                 } else {
-                                    fe.cell_sleepers.push((si, c, anchor));
+                                    fe.cell_sleepers.push(entry);
                                 }
                                 fe.sleepers_od = sim.op_duration;
                                 if has_w { fe.cell_sleepers_has_water = true; }
