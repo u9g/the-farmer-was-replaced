@@ -591,6 +591,7 @@ impl SysRandom {
         }
         SysRandom { seed_array: sa, inext: 0, inextp: 21 }
     }
+    #[inline(always)]
     fn internal_sample(&mut self) -> i32 {
         let mut loc_inext = self.inext + 1;
         if loc_inext >= 56 {
@@ -600,14 +601,13 @@ impl SysRandom {
         if loc_inextp >= 56 {
             loc_inextp = 1;
         }
-        let mut ret = self.seed_array[loc_inext].wrapping_sub(self.seed_array[loc_inextp]);
-        if ret == i32::MAX {
-            ret -= 1;
-        }
-        if ret < 0 {
-            ret = ret.wrapping_add(i32::MAX);
-        }
-        self.seed_array[loc_inext] = ret;
+        let mut ret = unsafe {
+            (*self.seed_array.get_unchecked(loc_inext))
+                .wrapping_sub(*self.seed_array.get_unchecked(loc_inextp))
+        };
+        ret -= (ret == i32::MAX) as i32;
+        ret = ret.wrapping_add((ret >> 31) & i32::MAX);
+        unsafe { *self.seed_array.get_unchecked_mut(loc_inext) = ret; }
         self.inext = loc_inext;
         self.inextp = loc_inextp;
         ret
@@ -963,10 +963,24 @@ impl SysRandom {
     fn next_double(&mut self) -> f64 {
         self.sample()
     }
+    #[inline(always)]
     fn next_bytes(&mut self, buf: &mut [u8]) {
-        for b in buf.iter_mut() {
-            *b = (self.internal_sample() % 256) as u8;
+        let mut a = self.inext;
+        let mut b = self.inextp;
+        let sa = self.seed_array.as_mut_ptr();
+        for out in buf.iter_mut() {
+            a = if a + 1 >= 56 { 1 } else { a + 1 };
+            b = if b + 1 >= 56 { 1 } else { b + 1 };
+            unsafe {
+                let mut r = (*sa.add(a)).wrapping_sub(*sa.add(b));
+                r -= (r == i32::MAX) as i32;
+                r = r.wrapping_add((r >> 31) & i32::MAX);
+                *sa.add(a) = r;
+                *out = r as u8;
+            }
         }
+        self.inext = a;
+        self.inextp = b;
     }
 }
 
@@ -15031,12 +15045,13 @@ impl Sim {
             && pk_oracle(self.wx) == 0
             && std::arch::is_x86_feature_detected!("avx2")
         {
-            let mut hit_bits = [0u64; 17];
+            let mut hit_bits_uninit = std::mem::MaybeUninit::<[u64; 17]>::uninit();
+            let hit_bits = unsafe { &mut *hit_bits_uninit.as_mut_ptr() };
             let nw = unsafe {
                 if crn {
-                    self.random_water.collect_lt_thresh_bits_avx2(n, THRESH, &self.wet_bits, &mut hit_bits)
+                    self.random_water.collect_lt_thresh_bits_avx2(n, THRESH, &self.wet_bits, hit_bits)
                 } else {
-                    self.random_various.collect_lt_thresh_bits_avx2(n, THRESH, &self.wet_bits, &mut hit_bits)
+                    self.random_various.collect_lt_thresh_bits_avx2(n, THRESH, &self.wet_bits, hit_bits)
                 }
             };
             let tweak_water = self.tweak.full_water || self.tweak.water_crop_mask != 0 || self.tweak.water_pre || self.tweak.water_post;
@@ -49099,7 +49114,6 @@ mod fast_exec {
     /// Hot-path executor for the 20 compact Copy SEs (`SE_CAN_HARVEST..=SE_SWAP`).
     /// Clears `d.se_tag`, writes return register, advances `d.op`, and returns `Ok(ops_i)`.
     #[inline(always)]
-    #[inline(always)]
     fn apply_pure_read_body(sim: &mut Sim, d: &mut FastDrone, di: usize, active_count: usize, regs_base: *mut u64) -> i64 {
         let tag = d.se_tag;
         let a = d.se_a;
@@ -50265,13 +50279,11 @@ mod fast_exec {
                                 let j = rm0.trailing_zeros() as usize;
                                 rm0 &= rm0 - 1;
                                 let o = unsafe { *fe.ops_run.get_unchecked(j) };
-                                if o < m1 {
-                                    m2 = m1;
-                                    m1 = o;
-                                    lead_di = j;
-                                } else if o < m2 {
-                                    m2 = o;
-                                }
+                                let lt1 = o < m1;
+                                let m2_cand = std::hint::select_unpredictable(o < m2, o, m2);
+                                m2 = std::hint::select_unpredictable(lt1, m1, m2_cand);
+                                m1 = std::hint::select_unpredictable(lt1, o, m1);
+                                lead_di = std::hint::select_unpredictable(lt1, j, lead_di);
                             }
                             if m1 < m2 {
                                 let lead_bit = 1u64 << lead_di;
