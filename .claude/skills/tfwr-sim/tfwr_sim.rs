@@ -27580,13 +27580,42 @@ mod fast_exec {
             if self.cap == 0 {
                 self.small_k = [VAL_UNASSIGNED; 4];
             } else if self.used != 0 {
-                let empty = FlatEntry64 { key: VAL_UNASSIGNED, val: 0, _pad: 0 };
-                for i in 0..self.cap as usize {
-                    unsafe { *self.heap.add(i) = empty; }
+                let cap = self.cap as usize;
+                #[cfg(target_arch = "x86_64")]
+                if cap >= 2 && fe_has_avx2_bmi() {
+                    unsafe {
+                        clear_flat_entries_avx2(self.heap, cap);
+                    }
+                } else {
+                    let empty = FlatEntry64 { key: VAL_UNASSIGNED, val: 0, _pad: 0 };
+                    for i in 0..cap {
+                        unsafe { *self.heap.add(i) = empty; }
+                    }
+                }
+                #[cfg(not(target_arch = "x86_64"))]
+                {
+                    let empty = FlatEntry64 { key: VAL_UNASSIGNED, val: 0, _pad: 0 };
+                    for i in 0..cap {
+                        unsafe { *self.heap.add(i) = empty; }
+                    }
                 }
             }
             self.live = 0;
             self.used = 0;
+        }
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    #[target_feature(enable = "avx2")]
+    #[inline]
+    unsafe fn clear_flat_entries_avx2(heap: *mut FlatEntry64, cap: usize) {
+        use std::arch::x86_64::*;
+        let v = _mm256_set_epi64x(0, VAL_UNASSIGNED as i64, 0, VAL_UNASSIGNED as i64);
+        let mut p = heap as *mut __m256i;
+        let end = heap.add(cap) as *mut __m256i;
+        while p < end {
+            _mm256_storeu_si256(p, v);
+            p = p.add(1);
         }
     }
     impl Clone for FlatIdx64 {
@@ -27963,8 +27992,7 @@ mod fast_exec {
     #[repr(C)]
     pub struct FMap {
         pub rc: u32,
-        pub is_set: u8,
-        pub _pad: [u8; 3],
+        pub det_stamp: u32,
         pub owner: u32,
         pub gen: u32,
         pub data: FMapData,
@@ -27977,7 +28005,7 @@ mod fast_exec {
             if let Some(p) = tls_pop_map() {
                 unsafe {
                     (*p).rc = 1;
-                    (*p).is_set = is_set as u8;
+                    (*p).det_stamp = 0;
                     (*p).owner = ctx.uid;
                     (*p).gen = ctx.fork_gen;
                     (*p).data.flags = is_set as u8;
@@ -27987,8 +28015,7 @@ mod fast_exec {
             }
             let b = Box::new(FMap {
                 rc: 1,
-                is_set: is_set as u8,
-                _pad: [0; 3],
+                det_stamp: 0,
                 owner: ctx.uid,
                 gen: ctx.fork_gen,
                 data: FMapData::new(is_set),
@@ -27998,15 +28025,14 @@ mod fast_exec {
         }
         pub fn new_val(ctx: &FCowCtx, data: FMapData) -> u64 {
             let tag = if data.is_set() { TAG_SET } else { TAG_DICT };
-            let is_set = data.is_set() as u8;
+            let is_set = data.is_set();
             if data.slots.capacity() == 0 && data.index64.cap == 0 && data.index_slow.is_none() {
                 std::mem::forget(data);
-                return FMap::new_empty(ctx, is_set != 0);
+                return FMap::new_empty(ctx, is_set);
             }
             let b = Box::new(FMap {
                 rc: 1,
-                is_set,
-                _pad: [0; 3],
+                det_stamp: 0,
                 owner: ctx.uid,
                 gen: ctx.fork_gen,
                 data,
@@ -28043,12 +28069,14 @@ mod fast_exec {
             if self.rc == 1 && self.cow.is_null() && uid != 0 {
                 self.owner = uid;
                 self.gen = gen;
+                self.det_stamp = 0;
                 return &mut self.data;
             }
             if self.cow.is_null() {
                 if self.owner == 0 {
                     bump_detached_write_epoch();
                 }
+                self.det_stamp = 0;
                 self.cow = Box::into_raw(Box::new(FCowHist::new()));
             }
             let h = unsafe { &mut *self.cow };
@@ -28081,6 +28109,8 @@ mod fast_exec {
         pub rc: u32,
         pub intern_id: u32,
         pub char_len: u32,
+        pub bytes_ptr: *const u8,
+        pub bytes_len: usize,
         pub s: Box<str>,
     }
     struct StrInterner {
@@ -28109,17 +28139,24 @@ mod fast_exec {
             id
         })
     }
+    thread_local! {
+        static ASCII1: [u64; 128] = std::array::from_fn(|i| {
+            let ch = [i as u8];
+            let s = unsafe { std::str::from_utf8_unchecked(&ch) };
+            let bs: Box<str> = Box::from(s);
+            let bytes_ptr = bs.as_ptr();
+            let bytes_len = bs.len();
+            let bx = Box::new(FStr { rc: 0x4000_0000, intern_id: (i as u32) + 1, char_len: 1, bytes_ptr, bytes_len, s: bs });
+            TAG_STR | (Box::into_raw(bx) as u64)
+        });
+    }
     #[inline(always)]
     pub fn ascii_fstr1(b: u8) -> u64 {
-        thread_local! {
-            static ASCII1: [u64; 128] = std::array::from_fn(|i| {
-                let ch = [i as u8];
-                let s = unsafe { std::str::from_utf8_unchecked(&ch) };
-                let bx = Box::new(FStr { rc: 0x4000_0000, intern_id: (i as u32) + 1, char_len: 1, s: Box::from(s) });
-                TAG_STR | (Box::into_raw(bx) as u64)
-            });
-        }
         ASCII1.with(|t| unsafe { *t.get_unchecked(b as usize) })
+    }
+    #[inline(always)]
+    pub fn ascii_fstr1_ptr() -> *const u64 {
+        ASCII1.with(|t| t.as_ptr())
     }
     pub fn new_fstr(s: &str) -> u64 {
         let bytes = s.as_bytes();
@@ -28135,7 +28172,10 @@ mod fast_exec {
         } else {
             0
         };
-        let b = Box::new(FStr { rc: 1, intern_id, char_len: clen as u32, s: Box::from(s) });
+        let bs: Box<str> = Box::from(s);
+        let bytes_ptr = bs.as_ptr();
+        let bytes_len = bs.len();
+        let b = Box::new(FStr { rc: 1, intern_id, char_len: clen as u32, bytes_ptr, bytes_len, s: bs });
         TAG_STR | (Box::into_raw(b) as u64)
     }
 
@@ -29225,6 +29265,7 @@ mod fast_exec {
         memo: Option<FxMap<usize, u64>>,
         touched_tups: Vec<*mut FTuple>,
         touched_lists: Vec<*mut FList>,
+        touched_maps: Vec<*mut FMap>,
         to_dec: Vec<u64>,
         last_src: u64,
         last_dst: u64,
@@ -29327,13 +29368,18 @@ mod fast_exec {
             }
             TAG_DICT | TAG_SET => {
                 let m = as_map(v);
-                if m.cow.is_null() && (m.data.flags & MAP_HAS_MUT) == 0 {
-                    if m.owner != 0 {
-                        let mm = as_map_mut(v);
-                        mm.owner = 0;
-                        mm.gen = 0;
+                if m.cow.is_null() {
+                    if (m.data.flags & MAP_HAS_MUT) == 0 {
+                        if m.owner != 0 {
+                            let mm = as_map_mut(v);
+                            mm.owner = 0;
+                            mm.gen = 0;
+                        }
+                        return None;
                     }
-                    return None;
+                    if m.owner == 0 && ctx.det_list_stamp != 0 && m.det_stamp == ctx.det_list_stamp {
+                        return None;
+                    }
                 }
                 let excl_here = priv_here && m.rc == 1;
                 if excl_here && !m.cow.is_null() {
@@ -29345,6 +29391,7 @@ mod fast_exec {
                     let mm = as_map_mut(v);
                     mm.owner = 0;
                     mm.gen = 0;
+                    ctx.touched_maps.push(mm as *mut FMap);
                     if mm.rc > 1 {
                         ctx.memo.get_or_insert_with(FxMap::default).insert(ptr, v);
                     }
@@ -29460,6 +29507,7 @@ mod fast_exec {
             memo: None,
             touched_tups: Vec::new(),
             touched_lists: Vec::new(),
+            touched_maps: Vec::new(),
             to_dec: Vec::new(),
             last_src: 0,
             last_dst: 0,
@@ -29477,6 +29525,9 @@ mod fast_exec {
         if clean && ctx.det_list_stamp != 0 {
             for lp in ctx.touched_lists {
                 unsafe { (*lp).flags = ((*lp).flags & LIST_META_MASK) | ctx.det_list_stamp; }
+            }
+            for mp in ctx.touched_maps {
+                unsafe { (*mp).det_stamp = ctx.det_list_stamp; }
             }
         }
         for old in ctx.to_dec {
@@ -29543,14 +29594,25 @@ mod fast_exec {
         }
         if (tag == TAG_DICT || tag == TAG_SET) && dst_detached {
             let m = as_map(v);
-            if m.cow.is_null() && (m.data.flags & MAP_HAS_MUT) == 0 {
-                if m.owner != 0 {
-                    let mm = as_map_mut(v);
-                    mm.owner = 0;
-                    mm.gen = 0;
+            if m.cow.is_null() {
+                if (m.data.flags & MAP_HAS_MUT) == 0 {
+                    if m.owner != 0 {
+                        let mm = as_map_mut(v);
+                        mm.owner = 0;
+                        mm.gen = 0;
+                    }
+                    val_inc(v);
+                    return v;
                 }
-                val_inc(v);
-                return v;
+                if m.owner == 0 {
+                    let ep = detached_write_epoch();
+                    if ep < (1u64 << (32 - LIST_DET_EPOCH_SHIFT))
+                        && m.det_stamp == (LIST_DETACHED | ((ep as u32) << LIST_DET_EPOCH_SHIFT))
+                    {
+                        val_inc(v);
+                        return v;
+                    }
+                }
             }
         }
         // Fast zero-memo path for exclusive (rc == 1) containers: guaranteed acyclic & unshared!
@@ -35971,6 +36033,7 @@ mod fast_exec {
             pub sh_time: *mut i64,
             pub call_meta: *const FastCallMeta,
             pub pools: *mut TlsPools,
+            pub ascii_strs: *const u64,
             pub one_e9: f64,
             pub fast_sim: u8,
         }
@@ -35986,6 +36049,7 @@ mod fast_exec {
                     sh_time: sim.sh.current_time.as_ptr(),
                     call_meta: jm.map_or(ptr::null(), |j| j.call_meta.as_ptr()),
                     pools: POOLS.with(|p| p.get()),
+                    ascii_strs: ascii_fstr1_ptr(),
                     one_e9: 1_000_000_000.0,
                     fast_sim,
                 }
@@ -36156,6 +36220,7 @@ mod fast_exec {
         const OFF_SH_TIME: i32 = std::mem::offset_of!(JitShared, sh_time) as i32;
         const OFF_SH_CALL_META: i32 = std::mem::offset_of!(JitShared, call_meta) as i32;
         const OFF_SH_POOLS: i32 = std::mem::offset_of!(JitShared, pools) as i32;
+        const OFF_SH_ASCII_STRS: i32 = std::mem::offset_of!(JitShared, ascii_strs) as i32;
         const OFF_SH_ONE_E9: i32 = std::mem::offset_of!(JitShared, one_e9) as i32;
         const OFF_SH_FAST_SIM: i32 = std::mem::offset_of!(JitShared, fast_sim) as i32;
         const OFF_FF_FID: i32 = std::mem::offset_of!(FastFrame, fid) as i32;
@@ -40099,6 +40164,18 @@ mod fast_exec {
             };
             let sample_str = FIter::Str { str_val: 0, idx: 0 };
             let tag_str = unsafe { *(&sample_str as *const FIter as *const u8) };
+            let (off_str_val, off_str_idx) = match &sample_str {
+                FIter::Str { str_val, idx } => {
+                    let base = &sample_str as *const FIter as usize;
+                    (
+                        (str_val as *const u64 as usize - base) as i32,
+                        (idx as *const usize as usize - base) as i32,
+                    )
+                }
+                _ => return None,
+            };
+            let off_fstr_ptr = std::mem::offset_of!(FStr, bytes_ptr) as i32;
+            let off_fstr_len = std::mem::offset_of!(FStr, bytes_len) as i32;
             let sample_pair2 = FIter::Pair2 { val: VAL_NONE, idx: 0 };
             let tag_pair2 = unsafe { *(&sample_pair2 as *const FIter as *const u8) };
             let (off_pair2_val, off_pair2_idx) = match &sample_pair2 {
@@ -41729,10 +41806,28 @@ mod fast_exec {
                 a.movq_rx(RAX, 0);
                 a.jmp(lbl_store_owned);
 
-                // Case 6: FIter::Str
+                // Case 6: FIter::Str (native zero-C-call ASCII fast path!)
                 a.bind(lbl_try_str);
+                let lbl_str_utf8 = a.new_label();
                 a.cmp32_ri(RCX, tag_str as i32);
                 a.jcc(CC_NE, lbl_slow);
+                a.mov_rm(R8, RAX, off_str_val);
+                a.test_rr(R8, R8);
+                a.jcc(CC_E, lbl_exh);
+                a.mov_rm(R9, RAX, off_str_idx);
+                a.and_rm(R8, R15, OFF_PTR_MASK);
+                a.cmp_rm(R9, R8, off_fstr_len);
+                a.jcc(CC_AE, lbl_exh);
+                a.mov_rm(R10, R8, off_fstr_ptr);
+                a.movzx32_m8_sib(RCX, R10, R9, 0, 0);
+                a.cmp32_ri(RCX, 128);
+                a.jcc(CC_AE, lbl_str_utf8);
+                a.inc_m64(RAX, off_str_idx);
+                a.mov_rm(R11, R15, OFF_SHARED);
+                a.mov_rm(R11, R11, OFF_SH_ASCII_STRS);
+                a.mov_rm_sib(RAX, R11, RCX, 3, 0);
+                a.jmp(lbl_store_inc);
+                a.bind(lbl_str_utf8);
                 a.mov_rr(RDI, R15);
                 a.mov64_ri(RAX, jit_for_next_str as *const () as usize as u64);
                 a.jmp_r(RAX);
@@ -43552,6 +43647,7 @@ mod fast_exec {
                 let lbl_nodrop = a.new_label();
                 let lbl_list = a.new_label();
                 let lbl_map = a.new_label();
+                let lbl_str_pop = a.new_label();
                 let lbl_drop_val = a.new_label();
                 let lbl_ret = a.new_label();
                 let lbl_c = a.new_label();
@@ -43569,9 +43665,14 @@ mod fast_exec {
                 a.jcc(CC_E, lbl_list);
                 a.cmp32_ri(RDX, tag_map as i32);
                 a.jcc(CC_E, lbl_map);
+                a.cmp32_ri(RDX, tag_str as i32);
+                a.jcc(CC_E, lbl_str_pop);
                 a.cmp32_ri(RDX, tag_tup as i32);
                 a.jcc(CC_NE, lbl_c);
                 a.mov_rm(R9, RAX, off_tup_val);
+                a.jmp(lbl_drop_val);
+                a.bind(lbl_str_pop);
+                a.mov_rm(R9, RAX, off_str_val);
                 a.jmp(lbl_drop_val);
                 a.bind(lbl_map);
                 a.mov_rm(R9, RAX, off_map_val);
@@ -43869,6 +43970,34 @@ mod fast_exec {
             }
             //     Native setidx_dict_eq_stub (existing key update + fast new-key insert on owned dict; RSP = 8 mod 16):
             //     Input: RSI = target (verified TAG_DICT), RDX = idx, RCX = rhs, R15 = *mut JitCtx
+            // Shared helper: inc rc of heap val RCX and set exact MAP_HAS_HEAP / MAP_HAS_MUT on map R8.
+            // Clobbers ONLY R11; preserves RAX, RCX, RDX, RSI, R8, R9, R10, R15.
+            let lbl_mark_map_val = a.new_label();
+            a.bind(lbl_mark_map_val);
+            {
+                let lbl_done = a.new_label();
+                let lbl_mut = a.new_label();
+                a.mov_rr(R11, RCX);
+                a.and_rm(R11, R15, OFF_PTR_MASK);
+                a.inc_m32(R11, 0);
+                a.or_m8_i8(R8, off_fmap_flags, MAP_HAS_HEAP);
+                a.mov_rr(R11, RCX);
+                a.shr_ri(R11, 48);
+                a.cmp32_ri(R11, 0xfffd);
+                a.jcc(CC_AE, lbl_done);
+                a.cmp32_ri(R11, 0xfffa);
+                a.jcc(CC_NE, lbl_mut);
+                a.mov_rr(R11, RCX);
+                a.and_rm(R11, R15, OFF_PTR_MASK);
+                a.mov32_rm(R11, R11, 4);
+                a.test32_ri(R11, TUP_HAS_MUT as i32);
+                a.jcc(CC_E, lbl_done);
+                a.bind(lbl_mut);
+                a.or_m8_i8(R8, off_fmap_flags, MAP_HAS_MUT);
+                a.bind(lbl_done);
+                a.ret();
+            }
+
             a.bind(lbl_setidx_dict_eq_stub);
             {
                 let lbl_k_num = a.new_label();
@@ -43920,10 +44049,7 @@ mod fast_exec {
                 a.mov_rm(RCX, RSP, 0); // rhs
                 a.cmp_rm(RCX, R15, OFF_HEAP);
                 a.jcc(CC_B, lbl_sk_inc);
-                a.mov_rr(R10, RCX);
-                a.and_rm(R10, R15, OFF_PTR_MASK);
-                a.inc_m32(R10, 0);
-                a.or_m8_i8(R8, off_fmap_flags, MAP_HAS_HEAP | MAP_HAS_MUT);
+                a.call_lbl(lbl_mark_map_val);
                 a.bind(lbl_sk_inc);
                 a.mov_rm(R11, R8, off_fmap_slots_ptr);
                 a.shl_ri(RAX, 4);
@@ -43966,10 +44092,7 @@ mod fast_exec {
                 a.mov_rm(RCX, RSP, 0); // rhs
                 a.cmp_rm(RCX, R15, OFF_HEAP);
                 a.jcc(CC_B, lbl_ins_h_inc);
-                a.mov_rr(R11, RCX);
-                a.and_rm(R11, R15, OFF_PTR_MASK);
-                a.inc_m32(R11, 0);
-                a.or_m8_i8(R8, off_fmap_flags, MAP_HAS_HEAP | MAP_HAS_MUT);
+                a.call_lbl(lbl_mark_map_val);
                 a.bind(lbl_ins_h_inc);
                 a.mov_rm(R11, R8, off_fmap_slots_ptr);
                 a.mov_rr(R9, RAX);
@@ -44001,10 +44124,7 @@ mod fast_exec {
                 a.mov_rm(RCX, RSP, 0); // rhs
                 a.cmp_rm(RCX, R15, OFF_HEAP);
                 a.jcc(CC_B, lbl_ins_s_inc);
-                a.mov_rr(R11, RCX);
-                a.and_rm(R11, R15, OFF_PTR_MASK);
-                a.inc_m32(R11, 0);
-                a.or_m8_i8(R8, off_fmap_flags, MAP_HAS_HEAP | MAP_HAS_MUT);
+                a.call_lbl(lbl_mark_map_val);
                 a.bind(lbl_ins_s_inc);
                 a.mov_rm(R11, R8, off_fmap_slots_ptr);
                 a.mov_rr(R9, RAX);
@@ -44585,10 +44705,7 @@ mod fast_exec {
                 a.mov_rm(RCX, RSP, 0);
                 a.cmp_rm(RCX, R15, OFF_HEAP);
                 a.jcc(CC_B, lbl_ins_h_inc);
-                a.mov_rr(R11, RCX);
-                a.and_rm(R11, R15, OFF_PTR_MASK);
-                a.inc_m32(R11, 0);
-                a.or_m8_i8(R8, off_fmap_flags, MAP_HAS_HEAP | MAP_HAS_MUT);
+                a.call_lbl(lbl_mark_map_val);
                 a.bind(lbl_ins_h_inc);
                 a.mov_rm(R11, R8, off_fmap_slots_ptr);
                 a.mov_rr(R9, RAX);
@@ -44628,10 +44745,7 @@ mod fast_exec {
                 a.mov_rm(RCX, RSP, 0);
                 a.cmp_rm(RCX, R15, OFF_HEAP);
                 a.jcc(CC_B, lbl_ins_s_inc);
-                a.mov_rr(R11, RCX);
-                a.and_rm(R11, R15, OFF_PTR_MASK);
-                a.inc_m32(R11, 0);
-                a.or_m8_i8(R8, off_fmap_flags, MAP_HAS_HEAP | MAP_HAS_MUT);
+                a.call_lbl(lbl_mark_map_val);
                 a.bind(lbl_ins_s_inc);
                 a.mov_rm(R11, R8, off_fmap_slots_ptr);
                 a.mov_rr(R9, RAX);
