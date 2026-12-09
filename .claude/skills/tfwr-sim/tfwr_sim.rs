@@ -26845,12 +26845,20 @@ mod fast_exec {
         fn write_slow(&mut self, ctx: &FCowCtx) -> &mut FVec {
             let uid = ctx.uid;
             let gen = ctx.fork_gen;
-            if self.owner == 0 {
+            if self.rc == 1 && self.cow.is_null() && uid != 0 {
+                self.owner = uid;
+                self.gen = gen;
                 self.flags &= LIST_META_MASK;
-                bump_detached_write_epoch();
+                return &mut self.data;
             }
             if self.cow.is_null() {
+                if self.owner == 0 {
+                    self.flags &= LIST_META_MASK;
+                    bump_detached_write_epoch();
+                }
                 self.cow = Box::into_raw(Box::new(FCowHist::new()));
+            } else if self.owner == 0 {
+                self.flags &= LIST_META_MASK;
             }
             let h = unsafe { &mut *self.cow };
             let imm = (self.flags & LIST_HAS_HEAP) == 0;
@@ -27974,10 +27982,15 @@ mod fast_exec {
         fn write_slow(&mut self, ctx: &FCowCtx) -> &mut FMapData {
             let uid = ctx.uid;
             let gen = ctx.fork_gen;
-            if self.owner == 0 {
-                bump_detached_write_epoch();
+            if self.rc == 1 && self.cow.is_null() && uid != 0 {
+                self.owner = uid;
+                self.gen = gen;
+                return &mut self.data;
             }
             if self.cow.is_null() {
+                if self.owner == 0 {
+                    bump_detached_write_epoch();
+                }
                 self.cow = Box::into_raw(Box::new(FCowHist::new()));
             }
             let h = unsafe { &mut *self.cow };
