@@ -43875,6 +43875,11 @@ mod fast_exec {
                 let mut all_cold_charge: Vec<(usize, usize, usize, u32)> = Vec::new();
                 let mut all_cold_ret: Vec<(usize, u32, u32)> = Vec::new();
                 let mut all_cold_add_nn: Vec<(usize, usize, usize, u16, u16, u16)> = Vec::new();
+                let mut all_cold_cond_jump: Vec<(usize, usize, u16, u32, bool, usize)> = Vec::new();
+                let mut all_cold_ge_tgt: Vec<(usize, usize, usize, u16, u16, u16, u8, bool, bool, bool)> = Vec::new();
+                let mut all_cold_cj_cmp_nn: Vec<(usize, usize, u8, bool, usize, usize)> = Vec::new();
+                let mut all_cold_lc_cmp_nn: Vec<(usize, usize, u8, bool, usize, usize)> = Vec::new();
+                let mut all_cold_unpack_list: Vec<(usize, usize, u16, u16, usize)> = Vec::new();
 
                 let nregs = func.num_regs as usize;
                 let nlocals = func.num_locals as usize;
@@ -44197,6 +44202,39 @@ mod fast_exec {
                 let mut pc_offs: Vec<u32> = vec![0; n + 1];
                 let has_static_local = func.has_static_local;
 
+                // Identify CondJumpFirst slots immediately after CmpJumpFirst that are never jumped to
+                // directly: emit them natively in the cold arena so CmpJumpFirst falls straight through!
+                let mut dead_cond_jump = vec![false; n];
+                {
+                    let mut is_tgt = vec![false; n + 1];
+                    for &inst in &func.insts {
+                        let mut mark = |t: u32| {
+                            let tu = t as usize;
+                            if tu <= n { is_tgt[tu] = true; }
+                        };
+                        match inst {
+                            FInst::Jump(t) | FInst::BrkCont(t)
+                            | FInst::JumpIfFalseCharge(_, t) | FInst::JumpIfTrueCharge(_, t)
+                            | FInst::CondJumpFirst(_, t, _) | FInst::IfLit(_, t)
+                            | FInst::ForRangeNext(_, t) | FInst::ForNext(_, t) => mark(t),
+                            FInst::CmpJumpFirst(_, _, _, _, els) => mark(els),
+                            FInst::LoopCond(_, b, e, _) | FInst::CmpLoopCond(_, _, _, b, e) => { mark(b); mark(e); }
+                            _ => {}
+                        }
+                    }
+                    for pc in 0..n.saturating_sub(1) {
+                        if let FInst::CmpJumpFirst(_, _, dst_tmp, code, _) = func.insts[pc] {
+                            let cop = code & 0x7f;
+                            if (cop <= COP_GE || cop == COP_IN || cop == COP_NOT_IN)
+                                && matches!(func.insts[pc + 1], FInst::CondJumpFirst(r, _, _) if r == dst_tmp)
+                                && !is_tgt[pc + 1]
+                            {
+                                dead_cond_jump[pc + 1] = true;
+                            }
+                        }
+                    }
+                }
+
                 macro_rules! mk_slow {
                     ($ipc:expr) => {{
                         let l = a.new_label();
@@ -44272,6 +44310,13 @@ mod fast_exec {
                 };
 
                 for (ipc, &inst) in func.insts.iter().enumerate() {
+                    if dead_cond_jump[ipc] {
+                        if let FInst::CondJumpFirst(r, else_pc, items_spin) = inst {
+                            let slow_c = mk_slow!(ipc);
+                            all_cold_cond_jump.push((pc_labels[ipc], ipc, r, else_pc, items_spin, slow_c));
+                            continue;
+                        }
+                    }
                     a.bind(pc_labels[ipc]);
                     pc_offs[ipc] = a.abs_pos() as u32;
                     let next_pc = ipc + 1;
@@ -44736,56 +44781,42 @@ mod fast_exec {
                             let items_spin = (code & 0x80) != 0;
                             let a_num = r_is_num(ra);
                             let b_num = r_is_num(rb);
+                            let fallthrough_t = ipc + 1 < n && dead_cond_jump[ipc + 1];
                             let lbl_ge_tgt = a.new_label();
+                            let dst_t = pc_labels[ipc + 2];
+                            let dst_f = pc_labels[else_pc as usize];
 
                             if a_num && b_num {
                                 // Single-check hot path: if RBX + 2 < R12, neither cmp (+1) nor condjump (+1) can yield!
-                                // Eliminates both emit_charge!(2) blocks & both cold stubs on the 99% hot path.
                                 a.lea_r_disp(RAX, RBX, 2);
                                 a.cmp_rr(RAX, R12);
                                 a.jcc(CC_GE, lbl_ge_tgt);
                                 emit_clear_wait(&mut a); // clobbers only R11; RAX still holds RBX + 2
                                 if !items_spin {
                                     a.mov_rr(RBX, RAX);
-                                    let dst_t = pc_labels[ipc + 2];
-                                    let dst_f = pc_labels[else_pc as usize];
                                     match cop {
-                                        COP_EQ => { a.movsd_xm(0, R13, (ra as i32) * 8); a.ucomisd_xm(0, R13, (rb as i32) * 8); a.jcc(CC_P, dst_f); a.jcc(CC_NE, dst_f); a.jmp(dst_t); }
-                                        COP_NE => { a.movsd_xm(0, R13, (ra as i32) * 8); a.ucomisd_xm(0, R13, (rb as i32) * 8); a.jcc(CC_P, dst_t); a.jcc(CC_NE, dst_t); a.jmp(dst_f); }
-                                        COP_LT => { a.movsd_xm(1, R13, (rb as i32) * 8); a.ucomisd_xm(1, R13, (ra as i32) * 8); a.jcc(CC_BE, dst_f); a.jmp(dst_t); }
-                                        COP_LE => { a.movsd_xm(1, R13, (rb as i32) * 8); a.ucomisd_xm(1, R13, (ra as i32) * 8); a.jcc(CC_B, dst_f); a.jmp(dst_t); }
-                                        COP_GT => { a.movsd_xm(0, R13, (ra as i32) * 8); a.ucomisd_xm(0, R13, (rb as i32) * 8); a.jcc(CC_BE, dst_f); a.jmp(dst_t); }
-                                        _ => { a.movsd_xm(0, R13, (ra as i32) * 8); a.ucomisd_xm(0, R13, (rb as i32) * 8); a.jcc(CC_B, dst_f); a.jmp(dst_t); }
+                                        COP_EQ => { a.movsd_xm(0, R13, (ra as i32) * 8); a.ucomisd_xm(0, R13, (rb as i32) * 8); a.jcc(CC_P, dst_f); a.jcc(CC_NE, dst_f); }
+                                        COP_NE => { a.movsd_xm(0, R13, (ra as i32) * 8); a.ucomisd_xm(0, R13, (rb as i32) * 8); let sk_p = a.jcc8_start(CC_P); a.jcc(CC_E, dst_f); a.jcc8_end(sk_p); }
+                                        COP_LT => { a.movsd_xm(1, R13, (rb as i32) * 8); a.ucomisd_xm(1, R13, (ra as i32) * 8); a.jcc(CC_BE, dst_f); }
+                                        COP_LE => { a.movsd_xm(1, R13, (rb as i32) * 8); a.ucomisd_xm(1, R13, (ra as i32) * 8); a.jcc(CC_B, dst_f); }
+                                        COP_GT => { a.movsd_xm(0, R13, (ra as i32) * 8); a.ucomisd_xm(0, R13, (rb as i32) * 8); a.jcc(CC_BE, dst_f); }
+                                        _ => { a.movsd_xm(0, R13, (ra as i32) * 8); a.ucomisd_xm(0, R13, (rb as i32) * 8); a.jcc(CC_B, dst_f); }
                                     }
+                                    if !fallthrough_t { a.jmp(dst_t); }
                                 } else {
                                     let slow = mk_slow!(ipc);
-                                    let lbl_t = a.new_label();
                                     match cop {
                                         COP_EQ => { a.movsd_xm(0, R13, (ra as i32) * 8); a.ucomisd_xm(0, R13, (rb as i32) * 8); a.jcc(CC_P, slow); a.jcc(CC_NE, slow); }
-                                        COP_NE => { a.movsd_xm(0, R13, (ra as i32) * 8); a.ucomisd_xm(0, R13, (rb as i32) * 8); a.jcc(CC_P, lbl_t); a.jcc(CC_E, slow); a.bind(lbl_t); }
+                                        COP_NE => { a.movsd_xm(0, R13, (ra as i32) * 8); a.ucomisd_xm(0, R13, (rb as i32) * 8); let sk_p = a.jcc8_start(CC_P); a.jcc(CC_E, slow); a.jcc8_end(sk_p); }
                                         COP_LT => { a.movsd_xm(1, R13, (rb as i32) * 8); a.ucomisd_xm(1, R13, (ra as i32) * 8); a.jcc(CC_BE, slow); }
                                         COP_LE => { a.movsd_xm(1, R13, (rb as i32) * 8); a.ucomisd_xm(1, R13, (ra as i32) * 8); a.jcc(CC_B, slow); }
                                         COP_GT => { a.movsd_xm(0, R13, (ra as i32) * 8); a.ucomisd_xm(0, R13, (rb as i32) * 8); a.jcc(CC_BE, slow); }
                                         _ => { a.movsd_xm(0, R13, (ra as i32) * 8); a.ucomisd_xm(0, R13, (rb as i32) * 8); a.jcc(CC_B, slow); }
                                     }
                                     a.mov_rr(RBX, RAX);
-                                    a.jmp(pc_labels[ipc + 2]);
+                                    if !fallthrough_t { a.jmp(dst_t); }
                                 }
-
-                                // Split path (op + 2 >= target): write dst_tmp, charge(1) -> fall through to ipc + 1 (CondJumpFirst)
-                                a.bind(lbl_ge_tgt);
-                                a.xor32_rr(RAX, RAX);
-                                match cop {
-                                    COP_EQ => { a.xor32_rr(RDX, RDX); a.movsd_xm(0, R13, (ra as i32) * 8); a.ucomisd_xm(0, R13, (rb as i32) * 8); a.setcc_r8(CC_E, RAX); a.setcc_r8(CC_NP, RDX); a.and_rr(RAX, RDX); }
-                                    COP_NE => { a.xor32_rr(RDX, RDX); a.movsd_xm(0, R13, (ra as i32) * 8); a.ucomisd_xm(0, R13, (rb as i32) * 8); a.setcc_r8(CC_NE, RAX); a.setcc_r8(CC_P, RDX); a.or_rr(RAX, RDX); }
-                                    COP_LT => { a.movsd_xm(1, R13, (rb as i32) * 8); a.ucomisd_xm(1, R13, (ra as i32) * 8); a.setcc_r8(CC_A, RAX); }
-                                    COP_LE => { a.movsd_xm(1, R13, (rb as i32) * 8); a.ucomisd_xm(1, R13, (ra as i32) * 8); a.setcc_r8(CC_AE, RAX); }
-                                    COP_GT => { a.movsd_xm(0, R13, (ra as i32) * 8); a.ucomisd_xm(0, R13, (rb as i32) * 8); a.setcc_r8(CC_A, RAX); }
-                                    _ => { a.movsd_xm(0, R13, (ra as i32) * 8); a.ucomisd_xm(0, R13, (rb as i32) * 8); a.setcc_r8(CC_AE, RAX); }
-                                }
-                                a.or_rm(RAX, R15, OFF_FALSE);
-                                emit_val_set_r!(dst_tmp, RAX);
-                                emit_charge!(ipc, 1, ipc + 1);
+                                all_cold_ge_tgt.push((lbl_ge_tgt, 0, ipc, ra, rb, dst_tmp, cop, true, true, cur_nh.has(dst_tmp)));
                             } else {
                                 let slow = mk_slow!(ipc);
                                 a.lea_r_disp(RAX, RBX, 2);
@@ -44802,31 +44833,29 @@ mod fast_exec {
                                 a.movq_xr(1, RCX);
                                 if !items_spin {
                                     a.add_ri(RBX, 2); // guaranteed < R12!
-                                    let dst_t = pc_labels[ipc + 2];
-                                    let dst_f = pc_labels[else_pc as usize];
                                     match cop {
-                                        COP_EQ => { a.ucomisd(0, 1); a.jcc(CC_P, dst_f); a.jcc(CC_NE, dst_f); a.jmp(dst_t); }
-                                        COP_NE => { a.ucomisd(0, 1); a.jcc(CC_P, dst_t); a.jcc(CC_NE, dst_t); a.jmp(dst_f); }
-                                        COP_LT => { a.ucomisd(1, 0); a.jcc(CC_BE, dst_f); a.jmp(dst_t); }
-                                        COP_LE => { a.ucomisd(1, 0); a.jcc(CC_B, dst_f); a.jmp(dst_t); }
-                                        COP_GT => { a.ucomisd(0, 1); a.jcc(CC_BE, dst_f); a.jmp(dst_t); }
-                                        _ => { a.ucomisd(0, 1); a.jcc(CC_B, dst_f); a.jmp(dst_t); }
+                                        COP_EQ => { a.ucomisd(0, 1); a.jcc(CC_P, dst_f); a.jcc(CC_NE, dst_f); }
+                                        COP_NE => { a.ucomisd(0, 1); let sk_p = a.jcc8_start(CC_P); a.jcc(CC_E, dst_f); a.jcc8_end(sk_p); }
+                                        COP_LT => { a.ucomisd(1, 0); a.jcc(CC_BE, dst_f); }
+                                        COP_LE => { a.ucomisd(1, 0); a.jcc(CC_B, dst_f); }
+                                        COP_GT => { a.ucomisd(0, 1); a.jcc(CC_BE, dst_f); }
+                                        _ => { a.ucomisd(0, 1); a.jcc(CC_B, dst_f); }
                                     }
+                                    if !fallthrough_t || cop == COP_EQ || cop == COP_NE { a.jmp(dst_t); }
                                 } else {
-                                    let lbl_t = a.new_label();
                                     match cop {
                                         COP_EQ => { a.ucomisd(0, 1); a.jcc(CC_P, slow); a.jcc(CC_NE, slow); }
-                                        COP_NE => { a.ucomisd(0, 1); a.jcc(CC_P, lbl_t); a.jcc(CC_E, slow); a.bind(lbl_t); }
+                                        COP_NE => { a.ucomisd(0, 1); let sk_p = a.jcc8_start(CC_P); a.jcc(CC_E, slow); a.jcc8_end(sk_p); }
                                         COP_LT => { a.ucomisd(1, 0); a.jcc(CC_BE, slow); }
                                         COP_LE => { a.ucomisd(1, 0); a.jcc(CC_B, slow); }
                                         COP_GT => { a.ucomisd(0, 1); a.jcc(CC_BE, slow); }
                                         _ => { a.ucomisd(0, 1); a.jcc(CC_B, slow); }
                                     }
                                     a.add_ri(RBX, 2);
-                                    a.jmp(pc_labels[ipc + 2]);
+                                    if !fallthrough_t || cop == COP_EQ || cop == COP_NE { a.jmp(dst_t); }
                                 }
-                                a.bind(lbl_non_num);
                                 if cop == COP_EQ || cop == COP_NE {
+                                    a.bind(lbl_non_num);
                                     a.call_lbl(lbl_eq_non_num_stub);
                                     a.test_rr(RAX, RAX);
                                     a.jcc(CC_S, slow);
@@ -44846,70 +44875,16 @@ mod fast_exec {
                                     emit_clear_wait(&mut a); // preserves RAX, RCX
                                     a.add_rr(RBX, RAX); // RBX + steps + 1 < R12!
                                     if items_spin {
-                                        a.jmp(pc_labels[ipc + 2]);
+                                        if !fallthrough_t { a.jmp(dst_t); }
                                     } else {
                                         a.test32_rr(RCX, RCX);
-                                        a.jcc(CC_NE, pc_labels[ipc + 2]);
-                                        a.jmp(pc_labels[else_pc as usize]);
+                                        a.jcc(CC_E, dst_f);
+                                        if !fallthrough_t { a.jmp(dst_t); }
                                     }
                                 } else {
-                                    a.call_lbl(lbl_cmp_non_num_stub);
-                                    a.test_rr(RAX, RAX);
-                                    a.jcc(CC_S, slow);
-                                    a.mov_rr(RCX, RAX);
-                                    a.and32_ri(RCX, 3); // 0=LT, 1=EQ, 2=GT
-                                    a.sar_ri(RAX, 2);   // steps
-                                    a.add_ri(RAX, 1);   // steps + 1
-                                    a.mov_rr(RDX, RBX);
-                                    a.add_rr(RDX, RAX);
-                                    a.cmp_rr(RDX, R12);
-                                    a.jcc(CC_GE, slow);
-                                    let cc_true = match cop {
-                                        COP_LT => { a.cmp32_ri(RCX, 0); CC_E }
-                                        COP_LE => { a.cmp32_ri(RCX, 1); CC_BE }
-                                        COP_GT => { a.cmp32_ri(RCX, 2); CC_E }
-                                        _ => { a.cmp32_ri(RCX, 1); CC_AE }
-                                    };
-                                    if items_spin {
-                                        let lbl_ok = a.new_label();
-                                        a.jcc(cc_true, lbl_ok);
-                                        a.jmp(slow);
-                                        a.bind(lbl_ok);
-                                        emit_clear_wait(&mut a);
-                                        a.add_rr(RBX, RAX);
-                                        a.jmp(pc_labels[ipc + 2]);
-                                    } else {
-                                        a.xor32_rr(RDX, RDX);
-                                        a.setcc_r8(cc_true, RDX);
-                                        emit_clear_wait(&mut a);
-                                        a.add_rr(RBX, RAX);
-                                        a.test32_rr(RDX, RDX);
-                                        a.jcc(CC_NE, pc_labels[ipc + 2]);
-                                        a.jmp(pc_labels[else_pc as usize]);
-                                    }
+                                    all_cold_cj_cmp_nn.push((lbl_non_num, slow, cop, items_spin, dst_t, dst_f));
                                 }
-
-                                // Native chunk-boundary split path (op + 2 >= target): write dst_tmp, charge(1) -> fall through to ipc + 1
-                                a.bind(lbl_ge_tgt);
-                                a.mov_rm(RAX, R13, (ra as i32) * 8);
-                                a.mov_rm(RCX, R13, (rb as i32) * 8);
-                                if !a_num { a.cmp_rm(RAX, R15, OFF_QNAN); a.jcc(CC_AE, slow); }
-                                if !b_num { a.cmp_rm(RCX, R15, OFF_QNAN); a.jcc(CC_AE, slow); }
-                                a.movq_xr(0, RAX);
-                                a.movq_xr(1, RCX);
-                                a.xor32_rr(RAX, RAX);
-                                a.xor32_rr(RDX, RDX);
-                                match cop {
-                                    COP_EQ => { a.ucomisd(0, 1); a.setcc_r8(CC_E, RAX); a.setcc_r8(CC_NP, RDX); a.and_rr(RAX, RDX); }
-                                    COP_NE => { a.ucomisd(0, 1); a.setcc_r8(CC_NE, RAX); a.setcc_r8(CC_P, RDX); a.or_rr(RAX, RDX); }
-                                    COP_LT => { a.ucomisd(1, 0); a.setcc_r8(CC_A, RAX); }
-                                    COP_LE => { a.ucomisd(1, 0); a.setcc_r8(CC_AE, RAX); }
-                                    COP_GT => { a.ucomisd(0, 1); a.setcc_r8(CC_A, RAX); }
-                                    _ => { a.ucomisd(0, 1); a.setcc_r8(CC_AE, RAX); }
-                                }
-                                a.or_rm(RAX, R15, OFF_FALSE);
-                                emit_val_set_r!(dst_tmp, RAX);
-                                emit_charge!(ipc, 1, ipc + 1);
+                                all_cold_ge_tgt.push((lbl_ge_tgt, slow, ipc, ra, rb, dst_tmp, cop, a_num, b_num, cur_nh.has(dst_tmp)));
                             }
                         }
                         FInst::CmpLoopCond(ra, rb, code, body_pc, else_pc) if (code & 0x7f) <= COP_GE => {
@@ -44948,8 +44923,8 @@ mod fast_exec {
                                     COP_GT => { a.ucomisd(0, 1); a.jcc(CC_A, lbl_true); a.jmp(lbl_false); }
                                     _ => { a.ucomisd(0, 1); a.jcc(CC_AE, lbl_true); a.jmp(lbl_false); }
                                 }
-                                a.bind(lbl_non_num);
                                 if cop == COP_EQ || cop == COP_NE {
+                                    a.bind(lbl_non_num);
                                     a.call_lbl(lbl_eq_non_num_stub);
                                     a.test_rr(RAX, RAX);
                                     a.jcc(CC_S, slow);
@@ -44972,37 +44947,7 @@ mod fast_exec {
                                         a.jmp(lbl_false);
                                     }
                                 } else {
-                                    a.call_lbl(lbl_cmp_non_num_stub);
-                                    a.test_rr(RAX, RAX);
-                                    a.jcc(CC_S, slow);
-                                    a.mov_rr(RCX, RAX);
-                                    a.and32_ri(RCX, 3);
-                                    a.sar_ri(RAX, 2);
-                                    let cc_true = match cop {
-                                        COP_LT => { a.cmp32_ri(RCX, 0); CC_E }
-                                        COP_LE => { a.cmp32_ri(RCX, 1); CC_BE }
-                                        COP_GT => { a.cmp32_ri(RCX, 2); CC_E }
-                                        _ => { a.cmp32_ri(RCX, 1); CC_AE }
-                                    };
-                                    if items_spin {
-                                        let lbl_ok = a.new_label();
-                                        a.jcc(cc_true, lbl_ok);
-                                        a.jmp(slow);
-                                        a.bind(lbl_ok);
-                                        emit_clear_wait(&mut a);
-                                        a.sub_ri(RAX, 1);
-                                        a.add_rr(RBX, RAX);
-                                        a.jmp(lbl_true);
-                                    } else {
-                                        a.xor32_rr(RDX, RDX);
-                                        a.setcc_r8(cc_true, RDX);
-                                        emit_clear_wait(&mut a);
-                                        a.sub_ri(RAX, 1);
-                                        a.add_rr(RBX, RAX);
-                                        a.test32_rr(RDX, RDX);
-                                        a.jcc(CC_NE, lbl_true);
-                                        a.jmp(lbl_false);
-                                    }
+                                    all_cold_lc_cmp_nn.push((lbl_non_num, slow, cop, items_spin, lbl_true, lbl_false));
                                 }
                             }
 
@@ -45043,7 +44988,12 @@ mod fast_exec {
                             a.sar_ri(RAX, 1);
                             a.add_rr(RBX, RAX);
                             emit_val_set_r!(dst, RCX);
-                            emit_charge!(ipc, 0, next_pc);
+                            {
+                                let c_lbl = a.new_label();
+                                a.cmp_rr(RBX, R12);
+                                a.jcc(CC_G, c_lbl);
+                                all_cold_charge.push((c_lbl, usize::MAX, pc_labels[next_pc], next_pc as u32));
+                            }
                         }
                         FInst::CmpJumpFirst(ra, rb, _dst_tmp, code, else_pc) if (code & 0x7f) == COP_IN || (code & 0x7f) == COP_NOT_IN => {
                             let cop = code & 0x7f;
@@ -45099,13 +45049,23 @@ mod fast_exec {
                             a.jcc(CC_E, lbl_false);
                             emit_clear_wait(&mut a);
                             a.add_rr(RBX, RAX);
-                            emit_charge!(ipc, 0, body_pc);
+                            {
+                                let c_lbl = a.new_label();
+                                a.cmp_rr(RBX, R12);
+                                a.jcc(CC_G, c_lbl);
+                                all_cold_charge.push((c_lbl, usize::MAX, pc_labels[body_pc as usize], body_pc));
+                            }
                             a.jmp(pc_labels[body_pc as usize]);
                             if !items_spin {
                                 a.bind(lbl_false);
                                 emit_clear_wait(&mut a);
                                 a.add_rr(RBX, RAX);
-                                emit_charge!(ipc, 0, else_pc);
+                                {
+                                    let c_lbl = a.new_label();
+                                    a.cmp_rr(RBX, R12);
+                                    a.jcc(CC_G, c_lbl);
+                                    all_cold_charge.push((c_lbl, usize::MAX, pc_labels[else_pc as usize], else_pc));
+                                }
                                 a.jmp(pc_labels[else_pc as usize]);
                             }
                         }
@@ -45331,7 +45291,6 @@ mod fast_exec {
                         FInst::Unpack(src, dst_start, count) if count >= 1 && count <= 4 => {
                             let slow = mk_slow!(ipc);
                             let lbl_list = a.new_label();
-                            let lbl_ldir = a.new_label();
                             a.mov_rm(RAX, R13, (src as i32) * 8);
                             a.mov_rr(RDX, RAX);
                             if count == 2 {
@@ -45394,32 +45353,7 @@ mod fast_exec {
                                 a.mov_rr(RDX, R9);
                                 a.call_lbl(lbl_dec_rdx);
                             }
-                            a.jmp(pc_labels[next_pc]);
-
-                            a.bind(lbl_list);
-                            a.cmp32_ri(RDX, 0xfff9); // TAG_LIST
-                            a.jcc(CC_NE, slow);
-                            a.mov_rr(R9, RAX); // keep tagged list for dec
-                            a.mov_rr(R8, RAX);
-                            a.and_rm(R8, R15, OFF_PTR_MASK);
-                            a.cmp64_m_i8(R8, 40, 0);
-                            a.jcc(CC_E, lbl_ldir);
-                            a.mov32_rm(RDX, R8, 8);
-                            a.cmp32_rm(RDX, R15, OFF_COW_UID);
-                            a.jcc(CC_NE, slow);
-                            a.bind(lbl_ldir);
-                            a.cmp64_m_i8(R8, 24, count as i8);
-                            a.jcc(CC_NE, slow);
-                            a.inc_m32(R8, 0);
-                            a.mov_rm(R10, R8, 16); // data.ptr
-                            for i in 0..count as i32 {
-                                a.mov_rm(RAX, R10, i * 8);
-                                emit_val_inc(&mut a, RAX);
-                                emit_val_set(&mut a, R13, (dst_start as i32 + i) * 8, RAX);
-                            }
-                            a.mov_rr(RDX, R9);
-                            a.call_lbl(lbl_dec_rdx);
-                            emit_charge!(ipc, 1, next_pc);
+                            all_cold_unpack_list.push((lbl_list, slow, dst_start, count, next_pc));
                         }
                         FInst::Unpack(src, dst_start, count) if count > 4 => {
                             let slow = mk_slow!(ipc);
@@ -45955,6 +45889,193 @@ mod fast_exec {
                     cold.sub_ri(RAX, 1);
                     cold.add_rr(RBX, RAX);
                     cold.jmp(lbl_chg);
+                }
+                for &(lbl, ipc, r, else_pc, items_spin, slow_c) in &all_cold_cond_jump {
+                    cold.bind(lbl);
+                    a.labels[lbl] = cold.labels[lbl];
+                    pc_offs[ipc] = cold.abs_pos() as u32;
+                    cold.mov_rm(RAX, R13, (r as i32) * 8);
+                    emit_clear_wait(&mut cold);
+                    let lbl_f = if items_spin { slow_c } else { cold.new_label() };
+                    cold.test32_ri(RAX, 1);
+                    cold.jcc(CC_E, lbl_f);
+                    cold.add_ri(RBX, 1);
+                    cold.cmp_rr(RBX, R12);
+                    let y_t = cold.new_label();
+                    cold.jcc(CC_G, y_t);
+                    cold.jmp(pc_labels[ipc + 1]);
+                    cold.bind(y_t);
+                    cold.mov32_ri(RAX, (ipc + 1) as u32);
+                    cold.lea_r_lbl(RDX, pc_labels[ipc + 1]);
+                    cold.jmp(lbl_yield_direct);
+                    if !items_spin {
+                        cold.bind(lbl_f);
+                        cold.add_ri(RBX, 1);
+                        cold.cmp_rr(RBX, R12);
+                        let y_f = cold.new_label();
+                        cold.jcc(CC_G, y_f);
+                        cold.jmp(pc_labels[else_pc as usize]);
+                        cold.bind(y_f);
+                        cold.mov32_ri(RAX, else_pc);
+                        cold.lea_r_lbl(RDX, pc_labels[else_pc as usize]);
+                        cold.jmp(lbl_yield_direct);
+                    }
+                }
+                for &(lbl_ge, slow, ipc, ra, rb, dst_tmp, cop, a_num, b_num, dst_nh) in &all_cold_ge_tgt {
+                    cold.bind(lbl_ge);
+                    a.labels[lbl_ge] = cold.labels[lbl_ge];
+                    if a_num && b_num {
+                        cold.xor32_rr(RAX, RAX);
+                        match cop {
+                            COP_EQ => { cold.xor32_rr(RDX, RDX); cold.movsd_xm(0, R13, (ra as i32) * 8); cold.ucomisd_xm(0, R13, (rb as i32) * 8); cold.setcc_r8(CC_E, RAX); cold.setcc_r8(CC_NP, RDX); cold.and_rr(RAX, RDX); }
+                            COP_NE => { cold.xor32_rr(RDX, RDX); cold.movsd_xm(0, R13, (ra as i32) * 8); cold.ucomisd_xm(0, R13, (rb as i32) * 8); cold.setcc_r8(CC_NE, RAX); cold.setcc_r8(CC_P, RDX); cold.or_rr(RAX, RDX); }
+                            COP_LT => { cold.movsd_xm(1, R13, (rb as i32) * 8); cold.ucomisd_xm(1, R13, (ra as i32) * 8); cold.setcc_r8(CC_A, RAX); }
+                            COP_LE => { cold.movsd_xm(1, R13, (rb as i32) * 8); cold.ucomisd_xm(1, R13, (ra as i32) * 8); cold.setcc_r8(CC_AE, RAX); }
+                            COP_GT => { cold.movsd_xm(0, R13, (ra as i32) * 8); cold.ucomisd_xm(0, R13, (rb as i32) * 8); cold.setcc_r8(CC_A, RAX); }
+                            _ => { cold.movsd_xm(0, R13, (ra as i32) * 8); cold.ucomisd_xm(0, R13, (rb as i32) * 8); cold.setcc_r8(CC_AE, RAX); }
+                        }
+                    } else {
+                        cold.mov_rm(RAX, R13, (ra as i32) * 8);
+                        cold.mov_rm(RCX, R13, (rb as i32) * 8);
+                        if !a_num { cold.cmp_rm(RAX, R15, OFF_QNAN); cold.jcc(CC_AE, slow); }
+                        if !b_num { cold.cmp_rm(RCX, R15, OFF_QNAN); cold.jcc(CC_AE, slow); }
+                        cold.movq_xr(0, RAX);
+                        cold.movq_xr(1, RCX);
+                        cold.xor32_rr(RAX, RAX);
+                        cold.xor32_rr(RDX, RDX);
+                        match cop {
+                            COP_EQ => { cold.ucomisd(0, 1); cold.setcc_r8(CC_E, RAX); cold.setcc_r8(CC_NP, RDX); cold.and_rr(RAX, RDX); }
+                            COP_NE => { cold.ucomisd(0, 1); cold.setcc_r8(CC_NE, RAX); cold.setcc_r8(CC_P, RDX); cold.or_rr(RAX, RDX); }
+                            COP_LT => { cold.ucomisd(1, 0); cold.setcc_r8(CC_A, RAX); }
+                            COP_LE => { cold.ucomisd(1, 0); cold.setcc_r8(CC_AE, RAX); }
+                            COP_GT => { cold.ucomisd(0, 1); cold.setcc_r8(CC_A, RAX); }
+                            _ => { cold.ucomisd(0, 1); cold.setcc_r8(CC_AE, RAX); }
+                        }
+                    }
+                    cold.or_rm(RAX, R15, OFF_FALSE);
+                    if dst_nh {
+                        cold.mov_mr(R13, (dst_tmp as i32) * 8, RAX);
+                    } else {
+                        emit_val_set(&mut cold, R13, (dst_tmp as i32) * 8, RAX);
+                    }
+                    cold.add_ri(RBX, 1);
+                    cold.cmp_rr(RBX, R12);
+                    let y_ge = cold.new_label();
+                    cold.jcc(CC_G, y_ge);
+                    cold.jmp(pc_labels[ipc + 1]);
+                    cold.bind(y_ge);
+                    cold.mov32_ri(RAX, (ipc + 1) as u32);
+                    cold.lea_r_lbl(RDX, pc_labels[ipc + 1]);
+                    cold.jmp(lbl_yield_direct);
+                }
+                for &(lbl_nn, slow, cop, items_spin, dst_t, dst_f) in &all_cold_cj_cmp_nn {
+                    cold.bind(lbl_nn);
+                    a.labels[lbl_nn] = cold.labels[lbl_nn];
+                    cold.call_lbl(lbl_cmp_non_num_stub);
+                    cold.test_rr(RAX, RAX);
+                    cold.jcc(CC_S, slow);
+                    cold.mov_rr(RCX, RAX);
+                    cold.and32_ri(RCX, 3);
+                    cold.sar_ri(RAX, 2);
+                    cold.add_ri(RAX, 1);
+                    cold.mov_rr(RDX, RBX);
+                    cold.add_rr(RDX, RAX);
+                    cold.cmp_rr(RDX, R12);
+                    cold.jcc(CC_GE, slow);
+                    let cc_true = match cop {
+                        COP_LT => { cold.cmp32_ri(RCX, 0); CC_E }
+                        COP_LE => { cold.cmp32_ri(RCX, 1); CC_BE }
+                        COP_GT => { cold.cmp32_ri(RCX, 2); CC_E }
+                        _ => { cold.cmp32_ri(RCX, 1); CC_AE }
+                    };
+                    if items_spin {
+                        let lbl_ok = cold.new_label();
+                        cold.jcc(cc_true, lbl_ok);
+                        cold.jmp(slow);
+                        cold.bind(lbl_ok);
+                        emit_clear_wait(&mut cold);
+                        cold.add_rr(RBX, RAX);
+                        cold.jmp(dst_t);
+                    } else {
+                        cold.xor32_rr(RDX, RDX);
+                        cold.setcc_r8(cc_true, RDX);
+                        emit_clear_wait(&mut cold);
+                        cold.add_rr(RBX, RAX);
+                        cold.test32_rr(RDX, RDX);
+                        cold.jcc(CC_NE, dst_t);
+                        cold.jmp(dst_f);
+                    }
+                }
+                for &(lbl_nn, slow, cop, items_spin, lbl_true, lbl_false) in &all_cold_lc_cmp_nn {
+                    cold.bind(lbl_nn);
+                    a.labels[lbl_nn] = cold.labels[lbl_nn];
+                    cold.call_lbl(lbl_cmp_non_num_stub);
+                    cold.test_rr(RAX, RAX);
+                    cold.jcc(CC_S, slow);
+                    cold.mov_rr(RCX, RAX);
+                    cold.and32_ri(RCX, 3);
+                    cold.sar_ri(RAX, 2);
+                    let cc_true = match cop {
+                        COP_LT => { cold.cmp32_ri(RCX, 0); CC_E }
+                        COP_LE => { cold.cmp32_ri(RCX, 1); CC_BE }
+                        COP_GT => { cold.cmp32_ri(RCX, 2); CC_E }
+                        _ => { cold.cmp32_ri(RCX, 1); CC_AE }
+                    };
+                    if items_spin {
+                        let lbl_ok = cold.new_label();
+                        cold.jcc(cc_true, lbl_ok);
+                        cold.jmp(slow);
+                        cold.bind(lbl_ok);
+                        emit_clear_wait(&mut cold);
+                        cold.sub_ri(RAX, 1);
+                        cold.add_rr(RBX, RAX);
+                        cold.jmp(lbl_true);
+                    } else {
+                        cold.xor32_rr(RDX, RDX);
+                        cold.setcc_r8(cc_true, RDX);
+                        emit_clear_wait(&mut cold);
+                        cold.sub_ri(RAX, 1);
+                        cold.add_rr(RBX, RAX);
+                        cold.test32_rr(RDX, RDX);
+                        cold.jcc(CC_NE, lbl_true);
+                        cold.jmp(lbl_false);
+                    }
+                }
+                for &(lbl_list, slow, dst_start, count, next_pc) in &all_cold_unpack_list {
+                    cold.bind(lbl_list);
+                    a.labels[lbl_list] = cold.labels[lbl_list];
+                    let lbl_ldir = cold.new_label();
+                    cold.cmp32_ri(RDX, 0xfff9);
+                    cold.jcc(CC_NE, slow);
+                    cold.mov_rr(R9, RAX);
+                    cold.mov_rr(R8, RAX);
+                    cold.and_rm(R8, R15, OFF_PTR_MASK);
+                    cold.cmp64_m_i8(R8, 40, 0);
+                    cold.jcc(CC_E, lbl_ldir);
+                    cold.mov32_rm(RDX, R8, 8);
+                    cold.cmp32_rm(RDX, R15, OFF_COW_UID);
+                    cold.jcc(CC_NE, slow);
+                    cold.bind(lbl_ldir);
+                    cold.cmp64_m_i8(R8, 24, count as i8);
+                    cold.jcc(CC_NE, slow);
+                    cold.inc_m32(R8, 0);
+                    cold.mov_rm(R10, R8, 16);
+                    for i in 0..count as i32 {
+                        cold.mov_rm(RAX, R10, i * 8);
+                        emit_val_inc(&mut cold, RAX);
+                        emit_val_set(&mut cold, R13, (dst_start as i32 + i) * 8, RAX);
+                    }
+                    cold.mov_rr(RDX, R9);
+                    cold.call_lbl(lbl_dec_rdx);
+                    cold.add_ri(RBX, 1);
+                    cold.cmp_rr(RBX, R12);
+                    let y_ul = cold.new_label();
+                    cold.jcc(CC_G, y_ul);
+                    cold.jmp(pc_labels[next_pc]);
+                    cold.bind(y_ul);
+                    cold.mov32_ri(RAX, next_pc as u32);
+                    cold.lea_r_lbl(RDX, pc_labels[next_pc]);
+                    cold.jmp(lbl_yield_direct);
                 }
 
                 a.resolve_fixups();
