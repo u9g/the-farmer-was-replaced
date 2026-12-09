@@ -4350,8 +4350,12 @@ def mh_wat2():
 def mh_wat1():
 	pass
 def mh_g10(t5m):
-	while True:
-		cc, (cx, cy) = get_companion()
+	for rr in LOOP_RANGE_10:
+		cmp = get_companion()
+		if not cmp:
+			plant(ENTITY_GRASS)
+			continue
+		cc, (cx, cy) = cmp
 		if cc == t5m[cy % 4][cx]:
 			break
 		plant(ENTITY_GRASS)
