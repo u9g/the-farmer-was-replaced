@@ -26885,50 +26885,29 @@ mod fast_exec {
 
     #[inline(always)]
     fn alloc_tuple_raw(len: usize) -> *mut u8 {
-        if len == 3 {
-            POOLS.with(|p| unsafe {
+        if (3..=16).contains(&len) {
+            let pooled = POOLS.with(|p| unsafe {
                 let pool = &mut *p.get();
-                if pool.n_tup3 > 0 {
-                    pool.n_tup3 -= 1;
-                    Some(*pool.tup3.get_unchecked(pool.n_tup3))
-                } else { None }
-            }).unwrap_or_else(|| unsafe {
-                alloc(Layout::from_size_align_unchecked(32, 8))
-            })
-        } else if len == 4 {
-            POOLS.with(|p| unsafe {
-                let pool = &mut *p.get();
-                if pool.n_tup4 > 0 {
-                    pool.n_tup4 -= 1;
-                    Some(*pool.tup4.get_unchecked(pool.n_tup4))
-                } else { None }
-            }).unwrap_or_else(|| unsafe {
-                alloc(Layout::from_size_align_unchecked(40, 8))
-            })
-        } else if (5..=8).contains(&len) {
-            POOLS.with(|p| unsafe {
-                let pool = &mut *p.get();
-                if pool.n_tup8 > 0 {
-                    pool.n_tup8 -= 1;
-                    Some(*pool.tup8.get_unchecked(pool.n_tup8))
-                } else { None }
-            }).unwrap_or_else(|| unsafe {
-                alloc(Layout::from_size_align_unchecked(72, 8))
-            })
-        } else if (9..=16).contains(&len) {
-            POOLS.with(|p| unsafe {
-                let pool = &mut *p.get();
-                if pool.n_tup16 > 0 {
-                    pool.n_tup16 -= 1;
-                    Some(*pool.tup16.get_unchecked(pool.n_tup16))
-                } else { None }
-            }).unwrap_or_else(|| unsafe {
-                alloc(Layout::from_size_align_unchecked(136, 8))
-            })
-        } else {
-            let layout = Layout::from_size_align(8 + len * 8, 8).unwrap();
-            unsafe { alloc(layout) }
+                match len {
+                    3 => if pool.n_tup3 > 0 { pool.n_tup3 -= 1; Some(*pool.tup3.get_unchecked(pool.n_tup3)) } else { None },
+                    4 => if pool.n_tup4 > 0 { pool.n_tup4 -= 1; Some(*pool.tup4.get_unchecked(pool.n_tup4)) } else { None },
+                    5..=8 => if pool.n_tup8 > 0 { pool.n_tup8 -= 1; Some(*pool.tup8.get_unchecked(pool.n_tup8)) } else { None },
+                    _ => if pool.n_tup16 > 0 { pool.n_tup16 -= 1; Some(*pool.tup16.get_unchecked(pool.n_tup16)) } else { None },
+                }
+            });
+            if let Some(raw) = pooled {
+                return raw;
+            }
+            let bytes = match len {
+                3 => 32,
+                4 => 40,
+                5..=8 => 72,
+                _ => 136,
+            };
+            return unsafe { alloc(Layout::from_size_align_unchecked(bytes, 8)) };
         }
+        let layout = Layout::from_size_align(8 + len * 8, 8).unwrap();
+        unsafe { alloc(layout) }
     }
 
     pub fn new_tuple_owned(elems: &[u64]) -> u64 {
@@ -28093,13 +28072,19 @@ mod fast_exec {
                             val_dec(*elems.add(i));
                         }
                     }
-                    let recycled = match len {
-                        2 => POOLS.with(|pool| { let pl = &mut *pool.get(); if pl.n_tup2 < 1024 { *pl.tup2.get_unchecked_mut(pl.n_tup2) = p; pl.n_tup2 += 1; true } else { false } }),
-                        3 => POOLS.with(|pool| { let pl = &mut *pool.get(); if pl.n_tup3 < 256 { *pl.tup3.get_unchecked_mut(pl.n_tup3) = p; pl.n_tup3 += 1; true } else { false } }),
-                        4 => POOLS.with(|pool| { let pl = &mut *pool.get(); if pl.n_tup4 < 128 { *pl.tup4.get_unchecked_mut(pl.n_tup4) = p; pl.n_tup4 += 1; true } else { false } }),
-                        5..=8 => POOLS.with(|pool| { let pl = &mut *pool.get(); if pl.n_tup8 < 128 { *pl.tup8.get_unchecked_mut(pl.n_tup8) = p; pl.n_tup8 += 1; true } else { false } }),
-                        9..=16 => POOLS.with(|pool| { let pl = &mut *pool.get(); if pl.n_tup16 < 128 { *pl.tup16.get_unchecked_mut(pl.n_tup16) = p; pl.n_tup16 += 1; true } else { false } }),
-                        _ => false,
+                    let recycled = if (2..=16).contains(&len) {
+                        POOLS.with(|pool| {
+                            let pl = &mut *pool.get();
+                            match len {
+                                2 => if pl.n_tup2 < 1024 { *pl.tup2.get_unchecked_mut(pl.n_tup2) = p; pl.n_tup2 += 1; true } else { false },
+                                3 => if pl.n_tup3 < 256 { *pl.tup3.get_unchecked_mut(pl.n_tup3) = p; pl.n_tup3 += 1; true } else { false },
+                                4 => if pl.n_tup4 < 128 { *pl.tup4.get_unchecked_mut(pl.n_tup4) = p; pl.n_tup4 += 1; true } else { false },
+                                5..=8 => if pl.n_tup8 < 128 { *pl.tup8.get_unchecked_mut(pl.n_tup8) = p; pl.n_tup8 += 1; true } else { false },
+                                _ => if pl.n_tup16 < 128 { *pl.tup16.get_unchecked_mut(pl.n_tup16) = p; pl.n_tup16 += 1; true } else { false },
+                            }
+                        })
+                    } else {
+                        false
                     };
                     if !recycled {
                         let bytes = match len {
@@ -29064,12 +29049,18 @@ mod fast_exec {
             }
             TAG_LIST => {
                 let l = as_list(v);
-                if l.owner == 0
-                    && l.cow.is_null()
-                    && ((l.flags & LIST_HAS_MUT) == 0
-                        || (ctx.det_list_stamp != 0 && (l.flags & !LIST_META_MASK) == ctx.det_list_stamp))
-                {
-                    return None;
+                if l.cow.is_null() {
+                    if (l.flags & LIST_HAS_MUT) == 0 {
+                        if l.owner != 0 {
+                            let lm = as_list_mut(v);
+                            lm.owner = 0;
+                            lm.gen = 0;
+                        }
+                        return None;
+                    }
+                    if l.owner == 0 && ctx.det_list_stamp != 0 && (l.flags & !LIST_META_MASK) == ctx.det_list_stamp {
+                        return None;
+                    }
                 }
                 let excl_here = priv_here && l.rc == 1;
                 if excl_here && !l.cow.is_null() {
@@ -29285,17 +29276,24 @@ mod fast_exec {
         }
         if tag == TAG_LIST && dst_detached {
             let l = as_list(v);
-            if l.owner == 0 && l.cow.is_null() {
+            if l.cow.is_null() {
                 if (l.flags & LIST_HAS_MUT) == 0 {
+                    if l.owner != 0 {
+                        let lm = as_list_mut(v);
+                        lm.owner = 0;
+                        lm.gen = 0;
+                    }
                     val_inc(v);
                     return v;
                 }
-                let ep = detached_write_epoch();
-                if ep < (1u64 << (32 - LIST_DET_EPOCH_SHIFT))
-                    && (l.flags & !LIST_META_MASK) == (LIST_DETACHED | ((ep as u32) << LIST_DET_EPOCH_SHIFT))
-                {
-                    val_inc(v);
-                    return v;
+                if l.owner == 0 {
+                    let ep = detached_write_epoch();
+                    if ep < (1u64 << (32 - LIST_DET_EPOCH_SHIFT))
+                        && (l.flags & !LIST_META_MASK) == (LIST_DETACHED | ((ep as u32) << LIST_DET_EPOCH_SHIFT))
+                    {
+                        val_inc(v);
+                        return v;
+                    }
                 }
             }
         }
@@ -29550,6 +29548,14 @@ mod fast_exec {
                 // Fast zero-recursion path for lists whose current elements are all immutable
                 let all_imm_or_const = sl.iter().all(|&e| !val_has_mut(e));
                 if all_imm_or_const {
+                    if dst_detached && l.cow.is_null() {
+                        let lm = as_list_mut(v);
+                        lm.owner = 0;
+                        lm.gen = 0;
+                        lm.flags &= !LIST_HAS_MUT;
+                        val_inc(v);
+                        return v;
+                    }
                     let nl = FList::new_from_slice_inc_nomut(dst_ctx, sl);
                     memo_put!(ptr, nl);
                     return nl;
@@ -30453,6 +30459,9 @@ mod fast_exec {
         LocalSubClock(u16),
         ClockAddLit(f64),
         ClockSubGlobal(u32),
+        ItemConstPlusClockMulLocal(u8, u16),
+        ItemGlobalPlusClockMulLocal(u32, u16),
+        ItemLocalPlusClockMulLocal(u16, u16),
         Other(ClockExpr),
     }
 
@@ -30491,6 +30500,24 @@ mod fast_exec {
                 (ClockExpr::ClockVar, ClockExpr::Lit(c)) | (ClockExpr::Lit(c), ClockExpr::ClockVar) => {
                     FastClockExpr::ClockAddLit(c)
                 }
+                (ClockExpr::NumItemsConst(id), ClockExpr::Bin(BOp::Mul, x, y)) => match (*x, *y) {
+                    (ClockExpr::ClockVar, ClockExpr::Local(l)) | (ClockExpr::Local(l), ClockExpr::ClockVar) => {
+                        FastClockExpr::ItemConstPlusClockMulLocal(id, l)
+                    }
+                    (x, y) => FastClockExpr::Other(ClockExpr::Bin(BOp::Add, Box::new(ClockExpr::NumItemsConst(id)), Box::new(ClockExpr::Bin(BOp::Mul, Box::new(x), Box::new(y))))),
+                },
+                (ClockExpr::NumItemsGlobal(gid), ClockExpr::Bin(BOp::Mul, x, y)) => match (*x, *y) {
+                    (ClockExpr::ClockVar, ClockExpr::Local(l)) | (ClockExpr::Local(l), ClockExpr::ClockVar) => {
+                        FastClockExpr::ItemGlobalPlusClockMulLocal(gid, l)
+                    }
+                    (x, y) => FastClockExpr::Other(ClockExpr::Bin(BOp::Add, Box::new(ClockExpr::NumItemsGlobal(gid)), Box::new(ClockExpr::Bin(BOp::Mul, Box::new(x), Box::new(y))))),
+                },
+                (ClockExpr::NumItemsLocal(il), ClockExpr::Bin(BOp::Mul, x, y)) => match (*x, *y) {
+                    (ClockExpr::ClockVar, ClockExpr::Local(l)) | (ClockExpr::Local(l), ClockExpr::ClockVar) => {
+                        FastClockExpr::ItemLocalPlusClockMulLocal(il, l)
+                    }
+                    (x, y) => FastClockExpr::Other(ClockExpr::Bin(BOp::Add, Box::new(ClockExpr::NumItemsLocal(il)), Box::new(ClockExpr::Bin(BOp::Mul, Box::new(x), Box::new(y))))),
+                },
                 (a, b) => FastClockExpr::Other(ClockExpr::Bin(BOp::Add, Box::new(a), Box::new(b))),
             },
             other => FastClockExpr::Other(other),
@@ -32532,9 +32559,10 @@ mod fast_exec {
         pub n13: u8,
         pub idx13: u8,
         pub op_shift: i64,
+        pub rel_ops: [i32; MAX_PASS_READS],
     }
-    const FCELL_PASS_EMPTY: FCellPass = FCellPass { reads: [FCELL_READ_EMPTY; MAX_PASS_READS], n: 0, bad: false, flags: 0, n13: 0, idx13: 0, pos: 0, op_shift: 0 };
-    const FCELL_PASS_BAD: FCellPass = FCellPass { reads: [FCELL_READ_EMPTY; MAX_PASS_READS], n: 0, bad: true, flags: 0, n13: 0, idx13: 0, pos: 0, op_shift: 0 };
+    const FCELL_PASS_EMPTY: FCellPass = FCellPass { reads: [FCELL_READ_EMPTY; MAX_PASS_READS], n: 0, bad: false, flags: 0, n13: 0, idx13: 0, pos: 0, op_shift: 0, rel_ops: [0; MAX_PASS_READS] };
+    const FCELL_PASS_BAD: FCellPass = FCellPass { reads: [FCELL_READ_EMPTY; MAX_PASS_READS], n: 0, bad: true, flags: 0, n13: 0, idx13: 0, pos: 0, op_shift: 0, rel_ops: [0; MAX_PASS_READS] };
 
     impl FCellPass {
         #[inline(always)]
@@ -33704,7 +33732,8 @@ mod fast_exec {
         pub next_execution_time: i64,
         pub sleepers: Vec<(usize, usize, i64)>,       // (drone_idx, item_id, period)
         pub cell_sleepers: Vec<(usize, i64, i64)>,    // (drone_idx, c0, anchor)
-        pub over_list: Vec<usize>,                    // drones with virt_over != 0
+        pub over_mask: u64,                           // drones < 64 with virt_over != 0
+        pub over_list: Vec<usize>,                    // drones >= 64 with virt_over != 0
         pub settle_q: Vec<usize>,                     // un-anchored drones whose virtual reads await replay
         pub sleepers_od: i64,
         pub cell_sleepers_has_water: bool,
@@ -33759,6 +33788,7 @@ mod fast_exec {
                 cell_sleepers_has_water: false,
                 cell_sleepers_has_items: false,
                 cell_sleepers_has_clock: false,
+                over_mask: 0,
                 over_list: Vec::new(),
                 settle_q: Vec::new(),
                 waiting_scratch: Vec::new(),
@@ -33925,18 +33955,20 @@ mod fast_exec {
 
         /// Extend persistent sleepers for a new chunk window `num` without re-reading cells.
         /// Caller guarantees no cell/item/op_duration watched by any sleeper changed since last chunk.
-        fn extend_sleepers_for_chunk(&mut self, sim: &Sim, num: i64) {
+        /// Returns a bitmask of drones < 64 whose `virt_over` was already settled for `num`.
+        fn extend_sleepers_for_chunk(&mut self, sim: &Sim, num: i64) -> u64 {
             if self.cell_sleepers.is_empty() && self.sleepers.is_empty() {
-                return;
+                return 0;
             }
             let sleep_ok = self.drones.len() <= 64
                 && (sim.items[ITEM_POWER] != 0.0 || sim.unlock_fast[UNLOCK_SUNFLOWERS] == 0);
             if !sleep_ok || sim.op_duration != self.sleepers_od {
                 self.clear_sleepers();
-                return;
+                return 0;
             }
             let base = self.global_op_count;
             let mut over_adj = 0i64;
+            let mut handled_over = 0u64;
             let mut k = 0;
             while k < self.cell_sleepers.len() {
                 let (si, _c0, old_anchor) = unsafe { *self.cell_sleepers.get_unchecked(k) };
@@ -33948,12 +33980,11 @@ mod fast_exec {
                     Some(d) if ((d.cell_prev.flags & PASS_HAS_CLOCK) == 0 || d.cell_prev.n13 == 0) && d.op == old_anchor && d.pass_rec && d.cell_cur.n == 0 && !d.cell_prev.bad && d.cell_prev.n > 0 && (d.virt_i as usize) < d.cell_prev.n as usize => {
                         if d.op <= num {
                             let pn = d.cell_prev.n as usize;
-                            let raw0 = unsafe { d.cell_prev.reads.get_unchecked(0).op };
-                            let first_op = raw0 + d.cell_prev.op_shift;
+                            let first_op = unsafe { d.cell_prev.reads.get_unchecked(0).op } + d.cell_prev.op_shift;
                             // the pass the machine state stands at the start of
-                            let a0 = old_anchor - (unsafe { d.cell_prev.reads.get_unchecked(d.virt_i as usize).op } - raw0);
+                            let a0 = old_anchor - (unsafe { *d.cell_prev.rel_ops.get_unchecked(d.virt_i as usize) } as i64);
                             let p = a0 - first_op;
-                            let lead = unsafe { d.cell_prev.reads.get_unchecked(pn - 1).op } - raw0;
+                            let lead = unsafe { *d.cell_prev.rel_ops.get_unchecked(pn - 1) } as i64;
                             let placed = if p > 0 { place_sleeper(&d.cell_prev, a0, p, lead, num) } else { None };
                             let ok = match placed {
                                 Some((a, i, _q)) => (d.cell_prev.flags & PASS_HAS_CLOCK) == 0
@@ -33976,7 +34007,11 @@ mod fast_exec {
                                 d.anchor_flag = true;
                                 let over = (q - (num + 1)).max(0);
                                 over_adj += d.virt_over - over;
-                                if over != 0 && d.virt_over == 0 {
+                                if si < 64 {
+                                    let bit = 1u64 << si;
+                                    handled_over |= bit;
+                                    if over != 0 { self.over_mask |= bit; } else { self.over_mask &= !bit; }
+                                } else if over != 0 && d.virt_over == 0 {
                                     self.over_list.push(si);
                                 }
                                 d.virt_over = over;
@@ -34117,6 +34152,7 @@ mod fast_exec {
                     self.sync_bits(si);
                 }
             }
+            handled_over
         }
     }
 
@@ -34411,6 +34447,35 @@ mod fast_exec {
             FastClockExpr::ClockSubGlobal(gid) => {
                 let v = unsafe { *globals.get_unchecked(*gid as usize) };
                 if v < QNAN_BASE { t - f64::from_bits(v) } else { return None }
+            }
+            FastClockExpr::ItemConstPlusClockMulLocal(id, lid) => {
+                let v = unsafe { *regs.get_unchecked(fp + *lid as usize) };
+                if v < QNAN_BASE {
+                    let it = unsafe { *sim.items.get_unchecked(*id as usize) };
+                    it + t * f64::from_bits(v)
+                } else {
+                    return None
+                }
+            }
+            FastClockExpr::ItemGlobalPlusClockMulLocal(gid, lid) => {
+                let iv = unsafe { *globals.get_unchecked(*gid as usize) };
+                let mv = unsafe { *regs.get_unchecked(fp + *lid as usize) };
+                if mv < QNAN_BASE && (iv & IMM_TAG_MASK) == IMM_CONST && ((iv >> 16) & 0xff) as u8 == NS_ITEMS {
+                    let it = unsafe { *sim.items.get_unchecked((iv & 0xffff) as usize) };
+                    it + t * f64::from_bits(mv)
+                } else {
+                    return None
+                }
+            }
+            FastClockExpr::ItemLocalPlusClockMulLocal(il, lid) => {
+                let iv = unsafe { *regs.get_unchecked(fp + *il as usize) };
+                let mv = unsafe { *regs.get_unchecked(fp + *lid as usize) };
+                if mv < QNAN_BASE && (iv & IMM_TAG_MASK) == IMM_CONST && ((iv >> 16) & 0xff) as u8 == NS_ITEMS {
+                    let it = unsafe { *sim.items.get_unchecked((iv & 0xffff) as usize) };
+                    it + t * f64::from_bits(mv)
+                } else {
+                    return None
+                }
             }
             FastClockExpr::Other(ce) => return eval_clock_expr(sim, ce, t, regs, fp, globals),
         };
@@ -36688,6 +36753,10 @@ mod fast_exec {
                         drone.cell_prev.op_shift = 0;
                         if n > 0 {
                             drone.cell_prev.reads[..n].copy_from_slice(&cur.reads[..n]);
+                            let raw0 = cur.reads[0].op;
+                            for i in 0..n {
+                                drone.cell_prev.rel_ops[i] = (cur.reads[i].op - raw0) as i32;
+                            }
                         }
                         keep_snap = exact_same;
                         func.pass_seen[loop_id as usize].0.store(true, std::sync::atomic::Ordering::Relaxed);
@@ -46894,6 +46963,10 @@ mod fast_exec {
                         drone.cell_prev.op_shift = 0;
                         if n > 0 {
                             drone.cell_prev.reads[..n].copy_from_slice(&cur.reads[..n]);
+                            let raw0 = cur.reads[0].op;
+                            for i in 0..n {
+                                drone.cell_prev.rel_ops[i] = (cur.reads[i].op - raw0) as i32;
+                            }
                         }
                         keep_snap = exact_same;
                         func.pass_seen[loop_id as usize].0.store(true, std::sync::atomic::Ordering::Relaxed);
@@ -47137,13 +47210,12 @@ mod fast_exec {
         if pn == 1 {
             return if a > num { Some((a, 0, a)) } else { None };
         }
-        let raw0 = unsafe { prev.reads.get_unchecked(0).op };
-        let thresh = num - a + raw0;
+        let thresh = num - a;
         let mut i = 0usize;
         while i < pn {
-            let ro = unsafe { prev.reads.get_unchecked(i).op };
+            let ro = unsafe { *prev.rel_ops.get_unchecked(i) } as i64;
             if ro > thresh {
-                return Some((a, i, a + (ro - raw0)));
+                return Some((a, i, a + ro));
             }
             i += 1;
         }
@@ -47239,20 +47311,42 @@ mod fast_exec {
     /// window as far as it reaches, as by a running drone, and count from now on.
     #[cold]
     #[inline(never)]
-    fn settle_virtual_overshoot(fe: &mut FastExec, num: i64) {
-        let mut list = std::mem::take(&mut fe.over_list);
+    fn settle_virtual_overshoot(fe: &mut FastExec, num: i64, handled_mask: u64) {
         let mut run = 0i64;
-        list.retain(|&si| match fe.drones.get_mut(si) {
-            Some(Some(d)) if d.virt_over != 0 => {
-                let over = (d.op - (num + 1)).max(0).min(d.virt_over);
-                run += d.virt_over - over;
-                d.virt_over = over;
-                over != 0
+        let mut rem = fe.over_mask & !handled_mask;
+        while rem != 0 {
+            let si = rem.trailing_zeros() as usize;
+            let bit = 1u64 << si;
+            rem &= rem - 1;
+            let dp = unsafe { *fe.drone_ptrs.get_unchecked(si) };
+            if !dp.is_null() {
+                let d = unsafe { &mut *dp };
+                if d.virt_over != 0 {
+                    let over = (d.op - (num + 1)).max(0).min(d.virt_over);
+                    run += d.virt_over - over;
+                    d.virt_over = over;
+                    if over == 0 {
+                        fe.over_mask &= !bit;
+                    }
+                    continue;
+                }
             }
-            _ => false,
-        });
+            fe.over_mask &= !bit;
+        }
+        if !fe.over_list.is_empty() {
+            let mut list = std::mem::take(&mut fe.over_list);
+            list.retain(|&si| match fe.drones.get_mut(si) {
+                Some(Some(d)) if d.virt_over != 0 => {
+                    let over = (d.op - (num + 1)).max(0).min(d.virt_over);
+                    run += d.virt_over - over;
+                    d.virt_over = over;
+                    over != 0
+                }
+                _ => false,
+            });
+            fe.over_list = list;
+        }
         fe.unflushed_ops += run;
-        fe.over_list = list;
     }
 
     #[cold]
@@ -47644,7 +47738,10 @@ mod fast_exec {
                                 }
                                 let over = (q - (num + 1)).max(0);
                                 fe.unflushed_ops += q - c - over + dm.virt_over;
-                                if over != 0 && dm.virt_over == 0 {
+                                if si < 64 {
+                                    let b = 1u64 << si;
+                                    if over != 0 { fe.over_mask |= b; } else { fe.over_mask &= !b; }
+                                } else if over != 0 && dm.virt_over == 0 {
                                     fe.over_list.push(si);
                                 }
                                 dm.virt_over = over;
@@ -49144,14 +49241,16 @@ mod fast_exec {
         let num = fe.global_op_count + f64::min(199.0, target_run_time as f64 / sim.op_duration as f64).floor() as i64;
         fe.win_num = num;
         fe.m_lonly_world = 0;
-        if !fe.cell_sleepers.is_empty() || !fe.sleepers.is_empty() {
-            fe.extend_sleepers_for_chunk(sim, num);
-        }
+        let handled_over = if !fe.cell_sleepers.is_empty() || !fe.sleepers.is_empty() {
+            fe.extend_sleepers_for_chunk(sim, num)
+        } else {
+            0
+        };
         if !fe.settle_q.is_empty() {
             settle_virtual_sleepers(sim, fe, const_strs);
         }
-        if !fe.over_list.is_empty() {
-            settle_virtual_overshoot(fe, num);
+        if (fe.over_mask & !handled_over) != 0 || !fe.over_list.is_empty() {
+            settle_virtual_overshoot(fe, num, handled_over);
         }
         if fe.drones.len() > 64 {
             return execute_one_chunk_large(
