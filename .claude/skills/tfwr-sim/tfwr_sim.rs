@@ -1061,7 +1061,13 @@ impl SysRandom {
         self.sample()
     }
     #[inline(always)]
+    #[inline(always)]
     fn next_bytes(&mut self, buf: &mut [u8]) {
+        #[cfg(target_arch = "x86_64")]
+        if buf.len() == 16 && fast_exec::fe_has_avx2_bmi() {
+            unsafe { self.next_bytes_16_avx2(buf.as_mut_ptr()); }
+            return;
+        }
         let mut a = self.inext;
         let mut b = self.inextp;
         let sa = self.seed_array.as_mut_ptr();
@@ -1074,6 +1080,67 @@ impl SysRandom {
                 r = r.wrapping_add((r >> 31) & i32::MAX);
                 *sa.add(a) = r;
                 *out = r as u8;
+            }
+        }
+        self.inext = a;
+        self.inextp = b;
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    #[target_feature(enable = "avx2")]
+    unsafe fn next_bytes_16_avx2(&mut self, out: *mut u8) {
+        use std::arch::x86_64::*;
+        let mut a = self.inext;
+        let mut b = self.inextp;
+        let sa = self.seed_array.as_mut_ptr();
+        let v_max = _mm256_set1_epi32(i32::MAX);
+        // Pack 8 low bytes from a 256-bit vector of 8 i32s into a u64
+        let shuf = _mm256_setr_epi8(
+            0, 4, 8, 12, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+            0, 4, 8, 12, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+        );
+        let mut done = 0usize;
+        while done < 16 {
+            let rem = 16 - done;
+            if rem >= 8 && a + 8 < 56 && b + 8 < 56 {
+                let va = _mm256_loadu_si256(sa.add(a + 1) as *const __m256i);
+                let vb = _mm256_loadu_si256(sa.add(b + 1) as *const __m256i);
+                let d = _mm256_sub_epi32(va, vb);
+                let r = _mm256_min_epu32(d, _mm256_add_epi32(d, v_max));
+                _mm256_storeu_si256(sa.add(a + 1) as *mut __m256i, r);
+                let p = _mm256_shuffle_epi8(r, shuf);
+                let lo = _mm256_castsi256_si128(p);
+                let hi = _mm256_extracti128_si256::<1>(p);
+                let b0 = _mm_cvtsi128_si32(lo) as u32;
+                let b1 = _mm_cvtsi128_si32(hi) as u32;
+                std::ptr::write_unaligned(out.add(done) as *mut u32, b0);
+                std::ptr::write_unaligned(out.add(done + 4) as *mut u32, b1);
+                a += 8;
+                b += 8;
+                done += 8;
+            } else {
+                let step = rem.min(55 - a).min(55 - b);
+                if step == 0 {
+                    a = if a + 1 >= 56 { 1 } else { a + 1 };
+                    b = if b + 1 >= 56 { 1 } else { b + 1 };
+                    let mut r = (*sa.add(a)).wrapping_sub(*sa.add(b));
+                    r -= (r == i32::MAX) as i32;
+                    r = r.wrapping_add((r >> 31) & i32::MAX);
+                    *sa.add(a) = r;
+                    *out.add(done) = r as u8;
+                    done += 1;
+                } else {
+                    for _ in 0..step {
+                        a += 1;
+                        b += 1;
+                        let mut r = (*sa.add(a)).wrapping_sub(*sa.add(b));
+                        r -= (r == i32::MAX) as i32;
+                        r = r.wrapping_add((r >> 31) & i32::MAX);
+                        *sa.add(a) = r;
+                        *out.add(done) = r as u8;
+                        done += 1;
+                    }
+                }
             }
         }
         self.inext = a;
@@ -14105,6 +14172,8 @@ struct Sim {
     // PumpkinController (flat grid arrays — zero HashMap/Vec allocs!)
     pumpkin_at: Vec<Option<E>>,
     pumpkin_group: Vec<Option<RectInt>>,
+    pumpkin_seed_id: Vec<u32>,
+    next_pumpkin_seed_id: u32,
     pumpkin_dp: Vec<u8>,
     // harness bookkeeping
     track_collected: bool,
@@ -14238,6 +14307,8 @@ impl Sim {
             gd_seed: seed,
             pumpkin_at: Vec::new(),
             pumpkin_group: Vec::new(),
+            pumpkin_seed_id: Vec::new(),
+            next_pumpkin_seed_id: 1,
             pumpkin_dp: Vec::new(),
             track_collected: true,
             collected: Vec::new(),
@@ -15273,6 +15344,7 @@ impl Sim {
         self.cells_ptr = self.cells.as_ptr();
         self.pumpkin_at = vec![None; n];
         self.pumpkin_group = vec![None; n];
+        self.pumpkin_seed_id = vec![0; n];
         self.pumpkin_dp = vec![0u8; (self.wy * self.wy).max(0) as usize];
         self.da_bits = vec![0u64; (n + 63) >> 6];
         self.dino_or_apple = 0;
@@ -15447,36 +15519,45 @@ impl Sim {
             };
             let tweak_water = self.tweak.full_water || self.tweak.water_crop_mask != 0 || self.tweak.water_pre || self.tweak.water_post;
             let fast_grow = self.tweak.grow == 1.0 && self.sun_grow.is_empty();
-            for wi in 0..nw {
-                let mut m = unsafe { *hit_bits.get_unchecked(wi) };
-                while m != 0 {
-                    let bit = m.trailing_zeros() as usize;
-                    m &= m - 1;
-                    let ci = (wi << 6) | bit;
-                    let w = unsafe { self.cells.get_unchecked(ci).water_volume };
-                    if w > 0.0 {
-                        if !audit_on {
-                            let nw_val = w * 0.99;
-                            let c = unsafe { self.cells.get_unchecked_mut(ci) };
-                            c.water_volume = nw_val;
-                            if nw_val == 0.0 {
-                                self.wet_cells -= 1;
-                                self.wet_bits[ci >> 6] &= !(1u64 << (ci & 63));
-                            }
-                            let cflags = c.ent_flags;
-                            if nw_val != w && (cflags & CELL_GROWING) != 0 {
-                                if let Some(e) = c.entity {
-                                    if !tweak_water && (cflags & CELL_TREE_GROW) == 0 {
-                                        let f = 1.0 / (1.0 + nw_val * 4.0);
-                                        if self.ent(e).prev_grow_time_factor != f {
-                                            self.try_schedule_grow_with_factor(e, f, fast_grow);
-                                        }
-                                    } else {
-                                        self.update_farm_object(e);
+            if !audit_on {
+                for wi in 0..nw {
+                    let mut m = unsafe { *hit_bits.get_unchecked(wi) };
+                    while m != 0 {
+                        let bit = m.trailing_zeros() as usize;
+                        m &= m - 1;
+                        let ci = (wi << 6) | bit;
+                        let c = unsafe { self.cells.get_unchecked_mut(ci) };
+                        let w = c.water_volume;
+                        let nw_val = w * 0.99;
+                        c.water_volume = nw_val;
+                        if nw_val == 0.0 {
+                            self.wet_cells -= 1;
+                            self.wet_bits[ci >> 6] &= !(1u64 << (ci & 63));
+                        }
+                        let cflags = c.ent_flags;
+                        if (cflags & CELL_GROWING) != 0 && nw_val != w {
+                            if let Some(e) = c.entity {
+                                if !tweak_water && (cflags & CELL_TREE_GROW) == 0 {
+                                    let f = 1.0 / (1.0 + nw_val * 4.0);
+                                    if self.ent(e).prev_grow_time_factor != f {
+                                        self.try_schedule_grow_with_factor(e, f, fast_grow);
                                     }
+                                } else {
+                                    self.update_farm_object(e);
                                 }
                             }
-                        } else {
+                        }
+                    }
+                }
+            } else {
+                for wi in 0..nw {
+                    let mut m = unsafe { *hit_bits.get_unchecked(wi) };
+                    while m != 0 {
+                        let bit = m.trailing_zeros() as usize;
+                        m &= m - 1;
+                        let ci = (wi << 6) | bit;
+                        let w = unsafe { self.cells.get_unchecked(ci).water_volume };
+                        if w > 0.0 {
                             self.water_decay_audit_cell(ci, wx, w);
                         }
                     }
@@ -16463,6 +16544,11 @@ impl Sim {
             EC::Pumpkin => {
                 let mut buf = [0u8; 16];
                 self.random_pumpkin.next_bytes(&mut buf);
+                let sid = self.next_pumpkin_seed_id;
+                self.next_pumpkin_seed_id = if sid == u32::MAX { 1 } else { sid + 1 };
+                if ci < self.pumpkin_seed_id.len() {
+                    unsafe { *self.pumpkin_seed_id.get_unchecked_mut(ci) = sid; }
+                }
                 let ex = self.ent_extra_mut(e);
                 ex.pumpkin_seed = buf;
                 ex.mysterious_number.set(-1.0);
@@ -17032,7 +17118,14 @@ impl Sim {
             return;
         }
         let rect = self.largest_square(&self.pumpkin_dp, y, max_cover as i32, pos);
-        let first = self.pumpkin_at[(rect.x + wx * rect.y) as usize].unwrap();
+        let first_ci = (rect.x + wx * rect.y) as usize;
+        let first = self.pumpkin_at[first_ci].unwrap();
+        let mut sid = unsafe { *self.pumpkin_seed_id.get_unchecked(first_ci) };
+        if sid == 0 {
+            sid = self.next_pumpkin_seed_id;
+            self.next_pumpkin_seed_id = if sid == u32::MAX { 1 } else { sid + 1 };
+            unsafe { *self.pumpkin_seed_id.get_unchecked_mut(first_ci) = sid; }
+        }
         let (mysterious, seed) = {
             let fb = self.ent_extra(first);
             (fb.mysterious_number.get(), fb.pumpkin_seed)
@@ -17041,11 +17134,14 @@ impl Sim {
             let row = (wx * gy) as usize;
             for gx in rect.x..=rect.x + rect.w {
                 let j = row + gx as usize;
-                self.pumpkin_group[j] = Some(rect);
-                if let Some(q) = self.pumpkin_at[j] {
-                    let qb = self.ent_extra_mut(q);
-                    qb.mysterious_number.set(mysterious);
-                    qb.pumpkin_seed = seed;
+                unsafe { *self.pumpkin_group.get_unchecked_mut(j) = Some(rect); }
+                if unsafe { *self.pumpkin_seed_id.get_unchecked(j) } != sid {
+                    unsafe { *self.pumpkin_seed_id.get_unchecked_mut(j) = sid; }
+                    if let Some(q) = unsafe { *self.pumpkin_at.get_unchecked(j) } {
+                        let qb = self.ent_extra_mut(q);
+                        qb.mysterious_number.set(mysterious);
+                        qb.pumpkin_seed = seed;
+                    }
                 }
             }
         }
@@ -17059,7 +17155,7 @@ impl Sim {
                 let row = (n * ry) as usize;
                 for rx in x0..=x1 {
                     let i = row + rx as usize;
-                    if (dp[i] as i32) >= square_size {
+                    if (unsafe { *dp.get_unchecked(i) } as i32) >= square_size {
                         let r = RectInt { x: rx, y: ry, w: square_size - 1, h: square_size - 1 };
                         if !self.has_overlaps(&r) {
                             return r;
@@ -17074,16 +17170,41 @@ impl Sim {
 
     #[inline(always)]
     fn has_overlaps(&self, r: &RectInt) -> bool {
-        let wx = self.wx;
+        // Every existing pumpkin group is a disjoint axis-aligned rectangle; any group extending
+        // outside `r` must intersect at least one of the 4 perimeter edges of `r` (O(K) vs O(K^2)).
+        let wx = self.wx as usize;
+        let rx0 = r.x;
+        let ry0 = r.y;
         let rx_max = r.x_max();
         let ry_max = r.y_max();
-        for gy in r.y..=ry_max {
-            let row = (wx * gy) as usize;
-            for gx in r.x..=rx_max {
-                if let Some(g) = self.pumpkin_group[row + gx as usize] {
-                    if g.x_max() > rx_max || g.y_max() > ry_max || g.x < r.x || g.y < r.y {
-                        return true;
-                    }
+        let pg = self.pumpkin_group.as_ptr();
+        let row_bot = wx * (ry0 as usize);
+        let row_top = wx * (ry_max as usize);
+        for gx in rx0..=rx_max {
+            let gxu = gx as usize;
+            if let Some(g) = unsafe { *pg.add(row_bot + gxu) } {
+                if g.x_max() > rx_max || g.y_max() > ry_max || g.x < rx0 || g.y < ry0 {
+                    return true;
+                }
+            }
+            if let Some(g) = unsafe { *pg.add(row_top + gxu) } {
+                if g.x_max() > rx_max || g.y_max() > ry_max || g.x < rx0 || g.y < ry0 {
+                    return true;
+                }
+            }
+        }
+        let lx = rx0 as usize;
+        let rx = rx_max as usize;
+        for gy in (ry0 + 1)..ry_max {
+            let row = wx * (gy as usize);
+            if let Some(g) = unsafe { *pg.add(row + lx) } {
+                if g.x_max() > rx_max || g.y_max() > ry_max || g.x < rx0 || g.y < ry0 {
+                    return true;
+                }
+            }
+            if let Some(g) = unsafe { *pg.add(row + rx) } {
+                if g.x_max() > rx_max || g.y_max() > ry_max || g.x < rx0 || g.y < ry0 {
+                    return true;
                 }
             }
         }
@@ -17860,7 +17981,8 @@ impl Sim {
                 }
                 None => false,
             };
-        let mut da_snap = [0u64; 16];
+        let mut da_snap_uninit = std::mem::MaybeUninit::<[u64; 16]>::uninit();
+        let da_snap = unsafe { &mut *da_snap_uninit.as_mut_ptr() };
         let da_nw = self.da_bits.len();
         let use_snap = list_needed && da_nw <= 16;
         if use_snap {
@@ -17954,12 +18076,11 @@ impl Sim {
                         b.y = old_pos.1 as i16;
                         b.orientation = orient;
                         b.flags = ENT_F_IN_SNAKE;
-                        let cflags = cell_flags_from_ent(b);
                         let oc = unsafe { self.cells.get_unchecked_mut(old_ci) };
                         oc.entity = Some(last);
                         oc.wall_bits = 0;
                         oc.ent_so_idx = (ENT_DINOSAUR + 1) as u8;
-                        oc.ent_flags = cflags;
+                        oc.ent_flags = CELL_HARVESTABLE | CELL_DINO_BLK;
                         if oc.ground == GROUND_GRASSLAND {
                             oc.ground = GROUND_SOIL;
                         }
@@ -18002,69 +18123,9 @@ impl Sim {
                 }
             }
         }
-        let mut bfs_next: Option<u64> = None;
-        if on_apple {
+        if on_apple && self.audit.is_some() {
             if let Some(t) = dino.target {
-                if self.audit.is_some() {
-                    let next = {
-                        let b = self.ent(t);
-                        (b.x as i32, b.y as i32)
-                    };
-                    let wx = self.wx;
-                    let wy = self.wy;
-                    let sz = (wx * wy) as usize;
-                    let mut clear_at = vec![0i32; sz];
-                    let tlen = dino.tail.len() as i32;
-                    for (idx, &seg) in dino.tail.iter().enumerate() {
-                        let sb = self.ent(seg);
-                        let sx = sb.x as i32;
-                        let sy = sb.y as i32;
-                        if sx >= 0 && sy >= 0 && sx < wx && sy < wy {
-                            // idx=0 is closest to head (clears last, at step tlen); idx=tlen-1 is tip (clears at step 1)
-                            clear_at[(sx + sy * wx) as usize] = tlen - idx as i32;
-                        }
-                    }
-                    let mut dist = vec![-1i32; sz];
-                    let mut q = VecDeque::new();
-                    if new_pos.0 >= 0 && new_pos.1 >= 0 && new_pos.0 < wx && new_pos.1 < wy {
-                        let si = (new_pos.0 + new_pos.1 * wx) as usize;
-                        dist[si] = 0;
-                        q.push_back(new_pos);
-                    }
-                    let mut found = -1i32;
-                    while let Some((cx, cy)) = q.pop_front() {
-                        let d0 = dist[(cx + cy * wx) as usize];
-                        if (cx, cy) == next {
-                            found = d0;
-                            break;
-                        }
-                        let nd = d0 + 1;
-                        for (dx, dy) in DIRS {
-                            let nx = cx + dx;
-                            let ny = cy + dy;
-                            if nx >= 0 && ny >= 0 && nx < wx && ny < wy {
-                                let ni = (nx + ny * wx) as usize;
-                                if dist[ni] == -1 && nd >= clear_at[ni] {
-                                    dist[ni] = nd;
-                                    q.push_back((nx, ny));
-                                }
-                            }
-                        }
-                    }
-                    if found >= 0 {
-                        bfs_next = Some(found as u64);
-                    } else {
-                        let md = ((next.0 - new_pos.0).abs() + (next.1 - new_pos.1).abs()) as u64;
-                        bfs_next = Some(md);
-                    }
-                }
-            }
-        }
-        if let Some(bd) = bfs_next {
-            if let Some(a) = &mut self.audit {
-                if let Some(ad) = &mut a.active_dino {
-                    ad.next_bfs = Some(bd);
-                }
+                self.dino_audit_bfs(t, &dino.tail, new_pos);
             }
         }
         let retarget = matches!(dino.target, Some(t) if self.ent_extra(t).apple_next_pos == old_pos);
@@ -18087,6 +18148,65 @@ impl Sim {
             }
         }
         ops
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn dino_audit_bfs(&mut self, t: E, tail: &VecDeque<E>, new_pos: (i32, i32)) {
+        let next = {
+            let b = self.ent(t);
+            (b.x as i32, b.y as i32)
+        };
+        let wx = self.wx;
+        let wy = self.wy;
+        let sz = (wx * wy) as usize;
+        let mut clear_at = vec![0i32; sz];
+        let tlen = tail.len() as i32;
+        for (idx, &seg) in tail.iter().enumerate() {
+            let sb = self.ent(seg);
+            let sx = sb.x as i32;
+            let sy = sb.y as i32;
+            if sx >= 0 && sy >= 0 && sx < wx && sy < wy {
+                clear_at[(sx + sy * wx) as usize] = tlen - idx as i32;
+            }
+        }
+        let mut dist = vec![-1i32; sz];
+        let mut q = VecDeque::new();
+        if new_pos.0 >= 0 && new_pos.1 >= 0 && new_pos.0 < wx && new_pos.1 < wy {
+            let si = (new_pos.0 + new_pos.1 * wx) as usize;
+            dist[si] = 0;
+            q.push_back(new_pos);
+        }
+        let mut found = -1i32;
+        while let Some((cx, cy)) = q.pop_front() {
+            let d0 = dist[(cx + cy * wx) as usize];
+            if (cx, cy) == next {
+                found = d0;
+                break;
+            }
+            let nd = d0 + 1;
+            for (dx, dy) in DIRS {
+                let nx = cx + dx;
+                let ny = cy + dy;
+                if nx >= 0 && ny >= 0 && nx < wx && ny < wy {
+                    let ni = (nx + ny * wx) as usize;
+                    if dist[ni] == -1 && nd >= clear_at[ni] {
+                        dist[ni] = nd;
+                        q.push_back((nx, ny));
+                    }
+                }
+            }
+        }
+        let bd = if found >= 0 {
+            found as u64
+        } else {
+            ((next.0 - new_pos.0).abs() + (next.1 - new_pos.1).abs()) as u64
+        };
+        if let Some(a) = &mut self.audit {
+            if let Some(ad) = &mut a.active_dino {
+                ad.next_bfs = Some(bd);
+            }
+        }
     }
 
     // ---- Drone ------------------------------------------------------------------------------
@@ -25965,6 +26085,7 @@ mod fork_cache {
             }
             sim.pumpkin_at = vec![None; n_cells];
             sim.pumpkin_group = vec![None; n_cells];
+            sim.pumpkin_seed_id = vec![0; n_cells];
             let mut gmap: FxMap<u64, RectInt> = FxMap::default();
             for &(id, r) in &self.groups {
                 gmap.insert(id, r);
