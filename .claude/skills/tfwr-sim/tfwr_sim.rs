@@ -4797,7 +4797,8 @@ impl Parser {
 
 /// CodeWindow.Parse
 thread_local! {
-    static PARSED: RefCell<HashMap<(String, String), Rc<Node>>> = RefCell::new(HashMap::new());
+    static PARSED: std::mem::ManuallyDrop<RefCell<HashMap<(String, String), Rc<Node>>>> =
+        std::mem::ManuallyDrop::new(RefCell::new(HashMap::new()));
 }
 /// parse_source, once per (module name, source text) on each thread: runs never change a tree
 /// (only the lookup caches in it, which hold for any run).
@@ -4815,7 +4816,8 @@ fn parse_source(name: &str, code: &str) -> R<Rc<Node>> {
 thread_local! {
     /// parse_source for the texts read_source keeps (they live as long as the thread, so the
     /// address names the text): no hashing of the whole text on every run
-    static PARSED_KEPT: RefCell<FxMap<usize, Vec<(String, Rc<Node>)>>> = RefCell::new(FxMap::default());
+    static PARSED_KEPT: std::mem::ManuallyDrop<RefCell<FxMap<usize, Vec<(String, Rc<Node>)>>>> =
+        std::mem::ManuallyDrop::new(RefCell::new(FxMap::default()));
 }
 fn parse_kept_source(name: &str, code: &Rc<String>) -> R<Rc<Node>> {
     let key = Rc::as_ptr(code) as usize;
@@ -33391,22 +33393,14 @@ mod fast_exec {
             if t.wrapping_sub(1) >= SE_NUM_UNLOCKED {
                 return false;
             }
-            if self.op == self.cell_anchor {
-                return true;
-            }
-            if self.pass_rec
-                && (self.cell_cur.n | (self.cell_cur.bad as u8) | (self.cell_prev.bad as u8)) == 0
-                && self.cell_prev.n != 0
-            {
-                return true;
-            }
-            if t == SE_GET_TIME && self.has_wait_deadline {
-                return true;
-            }
-            t == SE_NUM_ITEMS
-                && self.spin_loop
-                && self.spin_read.is_some()
-                && matches!(self.spin_period, Some(p) if p > 0)
+            let b1 = self.op == self.cell_anchor;
+            let b2 = self.pass_rec
+                & ((self.cell_cur.n | (self.cell_cur.bad as u8) | (self.cell_prev.bad as u8)) == 0)
+                & (self.cell_prev.n != 0);
+            let b3 = (t == SE_GET_TIME) & self.has_wait_deadline;
+            let b4 = (t == SE_NUM_ITEMS) & self.spin_loop & self.spin_read.is_some()
+                & (self.spin_period.unwrap_or(0) > 0);
+            b1 | b2 | b3 | b4
         }
 
         #[cold]
@@ -33824,7 +33818,7 @@ mod fast_exec {
             return (*ops_run.get_unchecked(i), msk);
         }
         #[cfg(target_arch = "x86_64")]
-        if AVX2 && n > 4 && msk.count_ones() > 4 {
+        if AVX2 {
             let (m, eq) = min_and_eq_mask_avx2(ops_run, n, default);
             return (m, eq & running);
         }
@@ -45132,7 +45126,9 @@ mod fast_exec {
                             a.call_lbl(lbl_getidx_other_stub);
                             a.cmp_rm(RAX, R15, OFF_UNASSIGNED);
                             a.jcc(CC_E, slow);
-                            a.add_rr(RBX, RDX);
+                            if !r_is_num(ri) {
+                                a.add_rr(RBX, RDX);
+                            }
                             emit_val_set_r!(dst, RAX);
                             emit_charge!(ipc, 1, next_pc);
                         }
@@ -50510,7 +50506,7 @@ mod fast_exec {
                                 (unsafe { *fe.ops_run.get_unchecked(pi) }, peers_in_win)
                             } else {
                                 #[cfg(target_arch = "x86_64")]
-                                if AVX2 && fe.drones.len() > 4 && peers_in_win.count_ones() > 4 {
+                                if AVX2 {
                                     let saved = unsafe { *fe.ops_run.get_unchecked(only_di) };
                                     unsafe { *fe.ops_run.get_unchecked_mut(only_di) = i64::MAX; }
                                     let (pm, peq) = unsafe { min_and_eq_mask_avx2(&fe.ops_run, fe.drones.len(), i64::MAX) };
@@ -50548,7 +50544,7 @@ mod fast_exec {
                                     (unsafe { *fe.ops_run.get_unchecked(pi) }, peers_in_win)
                                 } else {
                                     #[cfg(target_arch = "x86_64")]
-                                    if AVX2 && fe.drones.len() > 4 && peers_in_win.count_ones() > 4 {
+                                    if AVX2 {
                                         let saved = unsafe { *fe.ops_run.get_unchecked(lead_di) };
                                         unsafe { *fe.ops_run.get_unchecked_mut(lead_di) = i64::MAX; }
                                         let (pm, peq) = unsafe { min_and_eq_mask_avx2(&fe.ops_run, fe.drones.len(), i64::MAX) };
