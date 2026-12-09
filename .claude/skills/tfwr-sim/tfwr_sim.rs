@@ -26219,20 +26219,36 @@ mod fast_exec {
         }
     }
 
-    // ---- FTuple (single allocation: [rc: u32, len|owner|has_heap: u32, elems: [u64; len]]) --
-    pub const TUP_LEN_MASK: u32 = 0x0007_ffff;
+    // ---- FTuple (single allocation: [rc: u32, len|owner|has_mut|has_heap: u32, elems: [u64; len]]) --
+    pub const TUP_LEN_MASK: u32 = 0x0003_ffff;
+    pub const TUP_HAS_MUT: u32 = 0x4000_0000;
     pub const TUP_HAS_HEAP: u32 = 0x8000_0000;
-    pub const TUP_OWNER_SHIFT: u32 = 19;
+    pub const TUP_OWNER_SHIFT: u32 = 18;
     pub const TUP_OWNER_MASK: u32 = 0x0fff;
     pub const TUP_OWNER_DETACHED_BASE: u32 = 4064;
     pub const TUP_OWNER_DETACHED_COUNT: u64 = 31;
     pub const TUP_OWNER_VISITING: u32 = 4095;
     pub const TUP_OWNER_MAX: u32 = 4063;
 
+    #[inline(always)]
+    pub fn val_has_mut(e: u64) -> bool {
+        if e < HEAP_BASE {
+            return false;
+        }
+        let tag = e & TAG_MASK;
+        if tag == TAG_STR || tag == TAG_RANGE {
+            return false;
+        }
+        if tag == TAG_TUPLE {
+            return (unsafe { (*((e & PTR_MASK) as *const FTuple)).len } & TUP_HAS_MUT) != 0;
+        }
+        true
+    }
+
     #[repr(C)]
     pub struct FTuple {
         pub rc: u32,  // +0
-        pub len: u32, // +4 (bits 0..19 = len, bits 19..31 = owner_uid when HAS_HEAP, bit 31 = TUP_HAS_HEAP)
+        pub len: u32, // +4 (bits 0..18 = len, bits 18..30 = owner_uid when HAS_MUT, bit 30 = TUP_HAS_MUT, bit 31 = TUP_HAS_HEAP)
     }
     #[inline(always)]
     pub fn tuple_elems(p: *const FTuple) -> &'static [u64] {
@@ -26349,15 +26365,9 @@ mod fast_exec {
         })
     }
 
-    pub fn new_tuple_owned(elems: &[u64]) -> u64 {
-        new_tuple_owned_with_owner(elems, 0)
-    }
-    pub fn new_tuple_owned_with_owner(elems: &[u64], owner_uid: u32) -> u64 {
-        let len = elems.len();
-        if len == 2 {
-            return new_tuple2_with_owner(elems[0], elems[1], owner_uid);
-        }
-        let raw = if len == 3 {
+    #[inline(always)]
+    fn alloc_tuple_raw(len: usize) -> *mut u8 {
+        if len == 3 {
             POOLS.with(|p| unsafe {
                 let pool = &mut *p.get();
                 if pool.n_tup3 > 0 {
@@ -26400,23 +26410,73 @@ mod fast_exec {
         } else {
             let layout = Layout::from_size_align(8 + len * 8, 8).unwrap();
             unsafe { alloc(layout) }
-        };
+        }
+    }
+
+    pub fn new_tuple_owned(elems: &[u64]) -> u64 {
+        new_tuple_owned_with_owner(elems, 0)
+    }
+    pub fn new_tuple_owned_imm(elems: &[u64]) -> u64 {
+        let len = elems.len();
+        if len == 2 {
+            if let Some(p) = try_pack_pair2(elems[0], elems[1]) {
+                return p;
+            }
+            let raw = POOLS.with(|p| unsafe {
+                let pool = &mut *p.get();
+                if pool.n_tup2 > 0 {
+                    pool.n_tup2 -= 1;
+                    Some(*pool.tup2.get_unchecked(pool.n_tup2))
+                } else { None }
+            }).unwrap_or_else(|| unsafe {
+                alloc(Layout::from_size_align_unchecked(24, 8))
+            });
+            unsafe {
+                let t = raw as *mut FTuple;
+                (*t).rc = 1;
+                (*t).len = 2;
+                let p = raw.add(8) as *mut u64;
+                *p = elems[0];
+                *p.add(1) = elems[1];
+                return TAG_TUPLE | (raw as u64);
+            }
+        }
+        let raw = alloc_tuple_raw(len);
+        unsafe {
+            let t = raw as *mut FTuple;
+            (*t).rc = 1;
+            (*t).len = len as u32;
+            if len > 0 {
+                ptr::copy_nonoverlapping(elems.as_ptr(), raw.add(8) as *mut u64, len);
+            }
+            TAG_TUPLE | (raw as u64)
+        }
+    }
+    pub fn new_tuple_owned_with_owner(elems: &[u64], owner_uid: u32) -> u64 {
+        let len = elems.len();
+        if len == 2 {
+            return new_tuple2_with_owner(elems[0], elems[1], owner_uid);
+        }
+        let raw = alloc_tuple_raw(len);
         unsafe {
             let t = raw as *mut FTuple;
             (*t).rc = 1;
             let mut has_heap = 0u32;
+            let mut has_mut = 0u32;
             for &e in elems {
                 if e >= HEAP_BASE {
                     has_heap = TUP_HAS_HEAP;
-                    break;
+                    if has_mut == 0 && val_has_mut(e) {
+                        has_mut = TUP_HAS_MUT;
+                    }
                 }
             }
-            let own_bits = if has_heap != 0 && owner_uid > 0 && owner_uid <= TUP_OWNER_MAX {
+            let own_bits = if has_mut != 0 && owner_uid > 0 && owner_uid <= TUP_OWNER_MAX {
                 owner_uid << TUP_OWNER_SHIFT
             } else {
                 0
             };
-            (*t).len = (len as u32) | has_heap | own_bits;
+            (*t).len = (len as u32) | has_heap | has_mut | own_bits;
             if len > 0 {
                 ptr::copy_nonoverlapping(elems.as_ptr(), raw.add(8) as *mut u64, len);
             }
@@ -26424,28 +26484,81 @@ mod fast_exec {
         }
     }
     pub fn new_tuple_inc(elems: &[u64]) -> u64 {
-        for &e in elems {
-            val_inc(e);
+        let len = elems.len();
+        if len == 2 {
+            let (a, b) = (elems[0], elems[1]);
+            if a >= HEAP_BASE { val_inc(a); }
+            if b >= HEAP_BASE { val_inc(b); }
+            return new_tuple2_with_owner(a, b, 0);
         }
-        new_tuple_owned_with_owner(elems, 0)
+        let raw = alloc_tuple_raw(len);
+        unsafe {
+            let t = raw as *mut FTuple;
+            (*t).rc = 1;
+            let mut has_heap = 0u32;
+            let mut has_mut = 0u32;
+            let dst = raw.add(8) as *mut u64;
+            for i in 0..len {
+                let e = *elems.get_unchecked(i);
+                if e >= HEAP_BASE {
+                    has_heap = TUP_HAS_HEAP;
+                    val_inc(e);
+                    if has_mut == 0 && val_has_mut(e) {
+                        has_mut = TUP_HAS_MUT;
+                    }
+                }
+                *dst.add(i) = e;
+            }
+            (*t).len = (len as u32) | has_heap | has_mut;
+            TAG_TUPLE | (raw as u64)
+        }
     }
     pub fn new_tuple_inc_for_drone(elems: &[u64], drone_tup_uid: &mut u32) -> u64 {
-        let mut any_heap = false;
-        for &e in elems {
-            if e >= HEAP_BASE {
-                any_heap = true;
-                val_inc(e);
-            }
+        let len = elems.len();
+        if len == 2 {
+            let (a, b) = (elems[0], elems[1]);
+            if a >= HEAP_BASE { val_inc(a); }
+            if b >= HEAP_BASE { val_inc(b); }
+            let owner_uid = if val_has_mut(a) || val_has_mut(b) {
+                if *drone_tup_uid == 0 {
+                    *drone_tup_uid = alloc_tup_uid();
+                }
+                *drone_tup_uid
+            } else {
+                0
+            };
+            return new_tuple2_with_owner(a, b, owner_uid);
         }
-        let owner_uid = if any_heap {
-            if *drone_tup_uid == 0 {
-                *drone_tup_uid = alloc_tup_uid();
+        let raw = alloc_tuple_raw(len);
+        unsafe {
+            let t = raw as *mut FTuple;
+            (*t).rc = 1;
+            let mut has_heap = 0u32;
+            let mut has_mut = 0u32;
+            let dst = raw.add(8) as *mut u64;
+            for i in 0..len {
+                let e = *elems.get_unchecked(i);
+                if e >= HEAP_BASE {
+                    has_heap = TUP_HAS_HEAP;
+                    val_inc(e);
+                    if has_mut == 0 && val_has_mut(e) {
+                        has_mut = TUP_HAS_MUT;
+                    }
+                }
+                *dst.add(i) = e;
             }
-            *drone_tup_uid
-        } else {
-            0
-        };
-        new_tuple_owned_with_owner(elems, owner_uid)
+            let own_bits = if has_mut != 0 {
+                if *drone_tup_uid == 0 {
+                    *drone_tup_uid = alloc_tup_uid();
+                }
+                let uid = *drone_tup_uid;
+                if uid <= TUP_OWNER_MAX { uid << TUP_OWNER_SHIFT } else { 0 }
+            } else {
+                0
+            };
+            (*t).len = (len as u32) | has_heap | has_mut | own_bits;
+            TAG_TUPLE | (raw as u64)
+        }
     }
     #[inline(always)]
     pub fn new_tuple2(a: u64, b: u64) -> u64 {
@@ -26469,12 +26582,13 @@ mod fast_exec {
             let t = raw as *mut FTuple;
             (*t).rc = 1;
             let has_heap = if a >= HEAP_BASE || b >= HEAP_BASE { TUP_HAS_HEAP } else { 0 };
-            let own_bits = if has_heap != 0 && owner_uid > 0 && owner_uid <= TUP_OWNER_MAX {
+            let has_mut = if has_heap != 0 && (val_has_mut(a) || val_has_mut(b)) { TUP_HAS_MUT } else { 0 };
+            let own_bits = if has_mut != 0 && owner_uid > 0 && owner_uid <= TUP_OWNER_MAX {
                 owner_uid << TUP_OWNER_SHIFT
             } else {
                 0
             };
-            (*t).len = 2 | has_heap | own_bits;
+            (*t).len = 2 | has_heap | has_mut | own_bits;
             let p = raw.add(8) as *mut u64;
             *p = a;
             *p.add(1) = b;
@@ -28320,7 +28434,7 @@ mod fast_exec {
             TAG_TUPLE => {
                 let t = ptr as *mut FTuple;
                 let hdr = unsafe { (*t).len };
-                if (hdr & TUP_HAS_HEAP) == 0 {
+                if (hdr & TUP_HAS_MUT) == 0 {
                     return None;
                 }
                 let own = (hdr >> TUP_OWNER_SHIFT) & TUP_OWNER_MASK;
@@ -28332,7 +28446,7 @@ mod fast_exec {
                 if excl_here || is_own {
                     let len = (hdr & TUP_LEN_MASK) as usize;
                     unsafe {
-                        (*t).len = TUP_HAS_HEAP | (TUP_OWNER_VISITING << TUP_OWNER_SHIFT) | (len as u32);
+                        (*t).len = TUP_HAS_HEAP | TUP_HAS_MUT | (TUP_OWNER_VISITING << TUP_OWNER_SHIFT) | (len as u32);
                     }
                     ctx.touched_tups.push(t);
                     let elems = unsafe { (ptr as *mut u8).add(8) as *mut u64 };
@@ -28523,7 +28637,7 @@ mod fast_exec {
             0
         };
         for t in ctx.touched_tups {
-            unsafe { (*t).len = ((*t).len & (TUP_HAS_HEAP | TUP_LEN_MASK)) | final_tup_own; }
+            unsafe { (*t).len = ((*t).len & (TUP_HAS_HEAP | TUP_HAS_MUT | TUP_LEN_MASK)) | final_tup_own; }
         }
         if clean && ctx.det_list_stamp != 0 {
             for lp in ctx.touched_lists {
@@ -28555,7 +28669,7 @@ mod fast_exec {
         if tag == TAG_TUPLE {
             let t = ptr as *const FTuple;
             let hdr = unsafe { (*t).len };
-            if (hdr & TUP_HAS_HEAP) == 0 {
+            if (hdr & TUP_HAS_MUT) == 0 {
                 val_inc(v);
                 return v;
             }
@@ -28773,12 +28887,7 @@ mod fast_exec {
                     return nl;
                 }
                 // Fast zero-recursion path for lists of immediates / strings / immutable tuples like [(x, y), ...]
-                let all_imm_or_const = sl.iter().all(|&e| {
-                    e < HEAP_BASE
-                        || (e & TAG_MASK) == TAG_STR
-                        || (e & TAG_MASK) == TAG_RANGE
-                        || ((e & TAG_MASK) == TAG_TUPLE && (unsafe { (*((e & PTR_MASK) as *const FTuple)).len } & TUP_HAS_HEAP) == 0)
-                });
+                let all_imm_or_const = sl.iter().all(|&e| !val_has_mut(e));
                 if all_imm_or_const {
                     let nl = FList::new_from_slice_inc(dst_ctx, sl);
                     memo_put!(ptr, nl);
@@ -29099,9 +29208,19 @@ mod fast_exec {
                 let sub = if s0 < s1 { &sl[s0..s1] } else { &[] };
                 *steps = (sub.len() as i32).max(1);
                 return Ok(if tag == TAG_LIST {
-                    FList::new_from_slice_inc(ctx, sub)
+                    let l = as_list(target);
+                    if (l.flags & LIST_HAS_HEAP) == 0 && l.cow.is_null() {
+                        FList::new_from_slice_imm(ctx, sub)
+                    } else {
+                        FList::new_from_slice_inc(ctx, sub)
+                    }
                 } else {
-                    new_tuple_inc(sub)
+                    let t = (target & PTR_MASK) as *const FTuple;
+                    if (unsafe { (*t).len } & TUP_HAS_HEAP) == 0 {
+                        new_tuple_owned_imm(sub)
+                    } else {
+                        new_tuple_inc(sub)
+                    }
                 });
             } else {
                 // step == -1.0: i starts at lo, goes down while i > hi && i >= 0 && i < cnt
@@ -29129,13 +29248,34 @@ mod fast_exec {
                         }
                         return Ok(lv);
                     } else {
-                        let mut tmp = Vec::with_capacity(n);
-                        for k in 0..n {
-                            let x = unsafe { *sl.get_unchecked((start as usize) - k) };
-                            val_inc(x);
-                            tmp.push(x);
+                        if n == 2 {
+                            let a = unsafe { *sl.get_unchecked(start as usize) };
+                            let b = unsafe { *sl.get_unchecked((start as usize) - 1) };
+                            if a >= HEAP_BASE { val_inc(a); }
+                            if b >= HEAP_BASE { val_inc(b); }
+                            return Ok(new_tuple2(a, b));
                         }
-                        return Ok(new_tuple_owned(&tmp));
+                        let raw = alloc_tuple_raw(n);
+                        unsafe {
+                            let t = raw as *mut FTuple;
+                            (*t).rc = 1;
+                            let mut has_heap = 0u32;
+                            let mut has_mut = 0u32;
+                            let dst = raw.add(8) as *mut u64;
+                            for k in 0..n {
+                                let x = *sl.get_unchecked((start as usize) - k);
+                                if x >= HEAP_BASE {
+                                    has_heap = TUP_HAS_HEAP;
+                                    val_inc(x);
+                                    if has_mut == 0 && val_has_mut(x) {
+                                        has_mut = TUP_HAS_MUT;
+                                    }
+                                }
+                                *dst.add(k) = x;
+                            }
+                            (*t).len = (n as u32) | has_heap | has_mut;
+                            return Ok(TAG_TUPLE | (raw as u64));
+                        }
                     }
                 } else {
                     *steps = 1;
@@ -34838,10 +34978,9 @@ mod fast_exec {
         }
 
         extern "C" fn jit_mk_tuple2(a: u64, b: u64, drone: *mut FastDrone) -> u64 {
-            let any_heap = a >= HEAP_BASE || b >= HEAP_BASE;
-            let owner_uid = if any_heap {
-                val_inc(a);
-                val_inc(b);
+            if a >= HEAP_BASE { val_inc(a); }
+            if b >= HEAP_BASE { val_inc(b); }
+            let owner_uid = if val_has_mut(a) || val_has_mut(b) {
                 let d = unsafe { &mut *drone };
                 if d.tup_uid == 0 {
                     d.tup_uid = alloc_tup_uid();
@@ -38037,7 +38176,11 @@ mod fast_exec {
                 || std::mem::offset_of!(FList, cow) != 40
                 || std::mem::offset_of!(FVec, ptr) != 0
                 || std::mem::offset_of!(FVec, len) != 8
+                || std::mem::offset_of!(FVec, cap) != 16
                 || std::mem::offset_of!(FTuple, len) != 4
+                || std::mem::offset_of!(FMap, owner) != 8
+                || std::mem::offset_of!(FMap, gen) != 12
+                || std::mem::size_of::<FIter>() != 32
                 || std::mem::size_of::<GridCell>() != 24
                 || std::mem::offset_of!(GridCell, water_volume) != 8
                 || std::mem::offset_of!(GridCell, ground) != 20
@@ -38059,7 +38202,7 @@ mod fast_exec {
             }
             let Some((off_vr_ptr, off_vr_len, off_vr_cap)) = vec_offsets_for::<u64>() else { return None; };
             let Some((off_vf_ptr, off_vf_len, off_vf_cap)) = vec_offsets_for::<FastFrame>() else { return None; };
-            let Some((_, off_vi_len, _)) = vec_offsets_for::<FIter>() else { return None; };
+            let Some((off_vi_ptr, off_vi_len, off_vi_cap)) = vec_offsets_for::<FIter>() else { return None; };
             let Some((off_vd_ptr, _, _)) = vec_offsets_for::<Option<Drone>>() else { return None; };
             let opt_drone_stride = std::mem::size_of::<Option<Drone>>() as u64;
             let (off_opt_x, off_opt_y) = {
@@ -38087,7 +38230,9 @@ mod fast_exec {
             let off_frames_ptr = off_drone_frames + off_vf_ptr;
             let off_frames_len = off_drone_frames + off_vf_len;
             let off_frames_cap = off_drone_frames + off_vf_cap;
+            let off_iters_ptr = off_drone_iters + off_vi_ptr;
             let off_iters_len = off_drone_iters + off_vi_len;
+            let off_iters_cap = off_drone_iters + off_vi_cap;
             let off_sim_cur_time = std::mem::offset_of!(Sim, current_time) as i32;
             let off_sim_op_dur = std::mem::offset_of!(Sim, op_duration) as i32;
             let off_sim_used_power = std::mem::offset_of!(Sim, used_power) as i32;
@@ -39167,8 +39312,7 @@ mod fast_exec {
                 a.ucomisd(0, 2);
                 a.jcc(CC_A, lbl_rng_keep);
                 a.bind(lbl_exh);
-                a.mov_rr(RDI, R15);
-                a.call_abs(jit_helper_pop_iter as *const () as usize);
+                a.call_lbl(lbl_pop_iter_stub);
                 a.mov32_ri(RAX, 1);
                 a.pop(RCX);
                 a.ret();
@@ -40955,16 +41099,365 @@ mod fast_exec {
                     a.jmp_r(RAX);
                 };
             }
-            emit_tail_c!(lbl_pop_iter_stub, jit_helper_pop_iter);
+            //     Native pop_iter_stub (handles Range, Pair2, List, Tuple without C call; RSP = 8 mod 16):
+            a.bind(lbl_pop_iter_stub);
+            {
+                let lbl_nodrop = a.new_label();
+                let lbl_list = a.new_label();
+                let lbl_drop_val = a.new_label();
+                let lbl_ret = a.new_label();
+                let lbl_c = a.new_label();
+                a.mov_rm(R8, R15, OFF_DRONE);
+                a.mov_rm(RCX, R8, off_iters_len);
+                a.test_rr(RCX, RCX);
+                a.jcc(CC_E, lbl_c);
+                a.mov_rm(RAX, R15, OFF_TOP_ITER);
+                a.movzx32_m8(RDX, RAX, 0);
+                a.cmp32_ri(RDX, tag_range as i32);
+                a.jcc(CC_E, lbl_nodrop);
+                a.cmp32_ri(RDX, tag_pair2 as i32);
+                a.jcc(CC_E, lbl_nodrop);
+                a.cmp32_ri(RDX, tag_list as i32);
+                a.jcc(CC_E, lbl_list);
+                a.cmp32_ri(RDX, tag_tup as i32);
+                a.jcc(CC_NE, lbl_c);
+                a.mov_rm(R9, RAX, off_tup_val);
+                a.jmp(lbl_drop_val);
+                a.bind(lbl_list);
+                a.mov_rm(R9, RAX, off_list_val);
+                a.bind(lbl_drop_val);
+                a.sub_ri(RCX, 1);
+                a.mov_mr(R8, off_iters_len, RCX);
+                a.lea_r_disp(R10, RAX, -32);
+                a.xor32_rr(R11, R11);
+                a.test_rr(RCX, RCX);
+                a.cmovcc_rr(CC_E, R10, R11);
+                a.mov_mr(R15, OFF_TOP_ITER, R10);
+                a.mov_rr(RDX, R9);
+                a.cmp_rm(RDX, R15, OFF_HEAP);
+                a.jcc(CC_B, lbl_ret);
+                a.sub_ri(RSP, 8);
+                a.call_lbl(lbl_dec_rdx);
+                a.add_ri(RSP, 8);
+                a.bind(lbl_ret);
+                a.ret();
+                a.bind(lbl_nodrop);
+                a.sub_ri(RCX, 1);
+                a.mov_mr(R8, off_iters_len, RCX);
+                a.lea_r_disp(R10, RAX, -32);
+                a.xor32_rr(R11, R11);
+                a.test_rr(RCX, RCX);
+                a.cmovcc_rr(CC_E, R10, R11);
+                a.mov_mr(R15, OFF_TOP_ITER, R10);
+                a.ret();
+                a.bind(lbl_c);
+                a.mov_rr(RDI, R15);
+                a.mov64_ri(RAX, jit_helper_pop_iter as *const () as usize as u64);
+                a.jmp_r(RAX);
+            }
             emit_tail_c!(lbl_mk_list_stub, jit_mk_list);
             emit_tail_c!(lbl_mk_tuple_n_stub, jit_mk_tuple_n);
-            emit_tail_c!(lbl_range_prep_stub, jit_range_prep);
+            //     Native range_prep_stub (handles nargs == 1, 2 when iters.len < iters.cap; RSP = 8 mod 16):
+            //     Input: ESI = arg_start, EDX = nargs, R15 = *mut JitCtx; Output: EAX = 0 (ok) or 1 (slow)
+            a.bind(lbl_range_prep_stub);
+            {
+                let lbl_n1 = a.new_label();
+                let lbl_push = a.new_label();
+                let lbl_c = a.new_label();
+                a.mov_rm(R8, R15, OFF_DRONE);
+                a.mov_rm(R9, R8, off_iters_len);
+                a.cmp_rm(R9, R8, off_iters_cap);
+                a.jcc(CC_AE, lbl_c);
+                a.cmp32_ri(RDX, 1);
+                a.jcc(CC_E, lbl_n1);
+                a.cmp32_ri(RDX, 2);
+                a.jcc(CC_NE, lbl_c);
+                // nargs == 2: start = regs[arg_start], stop = regs[arg_start + 1], step = 1.0
+                a.lea_r_sib(R10, R13, RSI, 3, 0);
+                a.mov_rm(RCX, R10, 0);
+                a.cmp_rm(RCX, R15, OFF_QNAN);
+                a.jcc(CC_AE, lbl_c);
+                a.mov_rm(RAX, R10, 8);
+                a.cmp_rm(RAX, R15, OFF_QNAN);
+                a.jcc(CC_AE, lbl_c);
+                a.mov64_ri(R11, 0x3ff0_0000_0000_0000); // 1.0f64
+                a.movq_xr(0, RCX);
+                a.movq_xr(1, R11);
+                a.subsd(0, 1);
+                a.movq_rx(RCX, 0);
+                a.jmp(lbl_push);
+                a.bind(lbl_n1);
+                a.lea_r_sib(R10, R13, RSI, 3, 0);
+                a.mov_rm(RAX, R10, 0);
+                a.cmp_rm(RAX, R15, OFF_QNAN);
+                a.jcc(CC_AE, lbl_c);
+                a.mov64_ri(RCX, 0xbff0_0000_0000_0000); // -1.0f64
+                a.mov64_ri(R11, 0x3ff0_0000_0000_0000); // 1.0f64
+                a.bind(lbl_push);
+                a.mov_rm(R10, R8, off_iters_ptr);
+                a.mov_rr(RSI, R9);
+                a.shl_ri(RSI, 5);
+                a.add_rr(R10, RSI);
+                a.mov_m8_i8(R10, 0, tag_range);
+                a.mov_mr(R10, off_cur, RCX);
+                a.mov_mr(R10, off_stop, RAX);
+                a.mov_mr(R10, off_step, R11);
+                a.add_ri(R9, 1);
+                a.mov_mr(R8, off_iters_len, R9);
+                a.mov_mr(R15, OFF_TOP_ITER, R10);
+                a.xor32_rr(RAX, RAX);
+                a.ret();
+                a.bind(lbl_c);
+                a.mov_rr(RDI, R15);
+                a.mov64_ri(RAX, jit_range_prep as *const () as usize as u64);
+                a.jmp_r(RAX);
+            }
             emit_tail_c!(lbl_wait_item_spin_stub, jit_wait_item_spin);
-            emit_tail_c!(lbl_for_init_stub, jit_for_init);
-            emit_tail_c!(lbl_setidx_dict_eq_stub, jit_dict_set_eq);
-            emit_tail_c!(lbl_setidx_dict_add_stub, jit_dict_set_add);
-            emit_tail_c!(lbl_setidx_dict_sub_stub, jit_dict_set_sub);
-            emit_tail_c!(lbl_list_append_stub, jit_list_append);
+            //     Native for_init_stub (handles List, Tuple, Pair2 when iters.len < iters.cap):
+            //     Input: RSI = iterable, R15 = *mut JitCtx; Output: EAX = 0 (ok) or 1 (slow)
+            a.bind(lbl_for_init_stub);
+            {
+                let lbl_try_tup = a.new_label();
+                let lbl_try_p2 = a.new_label();
+                let lbl_done = a.new_label();
+                let lbl_c = a.new_label();
+                a.mov_rm(R8, R15, OFF_DRONE);
+                a.mov_rm(R9, R8, off_iters_len);
+                a.cmp_rm(R9, R8, off_iters_cap);
+                a.jcc(CC_AE, lbl_c);
+                a.mov_rm(R10, R8, off_iters_ptr);
+                a.mov_rr(RCX, R9);
+                a.shl_ri(RCX, 5);
+                a.add_rr(R10, RCX);
+                a.mov_rr(RAX, RSI);
+                a.shr_ri(RAX, 48);
+                a.cmp32_ri(RAX, 0xfff9); // TAG_LIST
+                a.jcc(CC_NE, lbl_try_tup);
+                a.mov_rr(R11, RSI);
+                a.and_rm(R11, R15, OFF_PTR_MASK);
+                a.inc_m32(R11, 0);
+                a.mov_m8_i8(R10, 0, tag_list);
+                a.mov_mr(R10, off_list_val, RSI);
+                a.xor32_rr(RCX, RCX);
+                a.mov_mr(R10, off_list_idx, RCX);
+                a.jmp(lbl_done);
+                a.bind(lbl_try_tup);
+                a.cmp32_ri(RAX, 0xfffa); // TAG_TUPLE
+                a.jcc(CC_NE, lbl_try_p2);
+                a.mov_rr(R11, RSI);
+                a.and_rm(R11, R15, OFF_PTR_MASK);
+                a.inc_m32(R11, 0);
+                a.mov_m8_i8(R10, 0, tag_tup);
+                a.mov_mr(R10, off_tup_val, RSI);
+                a.xor32_rr(RCX, RCX);
+                a.mov_mr(R10, off_tup_idx, RCX);
+                a.jmp(lbl_done);
+                a.bind(lbl_try_p2);
+                a.cmp_rm(RSI, R15, OFF_IMM_PAIR2);
+                a.jcc(CC_B, lbl_c);
+                a.cmp_rm(RSI, R15, OFF_HEAP);
+                a.jcc(CC_AE, lbl_c);
+                a.mov_m8_i8(R10, 0, tag_pair2);
+                a.mov_mr(R10, off_pair2_val, RSI);
+                a.xor32_rr(RCX, RCX);
+                a.mov_mr(R10, off_pair2_idx, RCX);
+                a.bind(lbl_done);
+                a.add_ri(R9, 1);
+                a.mov_mr(R8, off_iters_len, R9);
+                a.mov_mr(R15, OFF_TOP_ITER, R10);
+                a.xor32_rr(RAX, RAX);
+                a.ret();
+                a.bind(lbl_c);
+                a.mov_rr(RDI, R15);
+                a.mov64_ri(RAX, jit_for_init as *const () as usize as u64);
+                a.jmp_r(RAX);
+            }
+            //     Native setidx_dict_eq_stub (in-place update of existing key on owned dict; RSP = 8 mod 16):
+            //     Input: RSI = target (verified TAG_DICT), RDX = idx, RCX = rhs, R15 = *mut JitCtx
+            a.bind(lbl_setidx_dict_eq_stub);
+            {
+                let lbl_k_num = a.new_label();
+                let lbl_k_imm = a.new_label();
+                let lbl_k_have = a.new_label();
+                let lbl_sk_inc = a.new_label();
+                let lbl_sk_dec = a.new_label();
+                let lbl_c_pop = a.new_label();
+                let lbl_c = a.new_label();
+                a.cmp_rm(RCX, R15, OFF_UNASSIGNED);
+                a.jcc(CC_E, lbl_c);
+                a.mov_rr(R8, RSI);
+                a.and_rm(R8, R15, OFF_PTR_MASK);
+                a.mov_rm(RAX, R8, off_fmap_owner);
+                a.cmp_rm(RAX, R15, OFF_COW_UID);
+                a.jcc(CC_NE, lbl_c);
+                a.cmp_rm(RDX, R15, OFF_QNAN);
+                a.jcc(CC_B, lbl_k_num);
+                a.cmp_rm(RDX, R15, OFF_IMM_PAIR2);
+                a.jcc(CC_B, lbl_k_imm);
+                a.cmp_rm(RDX, R15, OFF_HEAP);
+                a.jcc(CC_B, lbl_k_have);
+                a.jmp(lbl_c);
+                a.bind(lbl_k_imm);
+                a.cmp_rm(RDX, R15, OFF_NONE);
+                a.jcc(CC_E, lbl_k_have);
+                a.cmp_rm(RDX, R15, OFF_IMM_DIR);
+                a.jcc(CC_B, lbl_c);
+                a.cmp_rm(RDX, R15, OFF_IMM_BUILTIN);
+                a.jcc(CC_B, lbl_k_have);
+                a.jmp(lbl_c);
+                a.bind(lbl_k_num);
+                a.test_rr(RDX, RDX);
+                a.jcc(CC_E, lbl_k_have); // +0.0 ok
+                a.mov_rr(RAX, RDX);
+                a.add_rr(RAX, RAX);
+                a.jcc(CC_E, lbl_c); // -0.0 -> C
+                a.bind(lbl_k_have);
+                a.push(RCX); // saves rhs & aligns RSP = 0 mod 16!
+                a.mov_rr(RDI, RSI); // save target
+                a.mov_rr(RSI, RDX); // k64 == idx
+                a.call_lbl(lbl_flat_get64);
+                a.test_rr(RAX, RAX);
+                a.jcc(CC_S, lbl_c_pop);
+                a.mov_rm(RCX, RSP, 0); // rhs
+                a.cmp_rm(RCX, R15, OFF_HEAP);
+                a.jcc(CC_B, lbl_sk_inc);
+                a.mov_rr(R10, RCX);
+                a.and_rm(R10, R15, OFF_PTR_MASK);
+                a.inc_m32(R10, 0);
+                a.bind(lbl_sk_inc);
+                a.mov_rm(R11, R8, off_fmap_slots_ptr);
+                a.shl_ri(RAX, 4);
+                a.mov_rm_sib(RDX, R11, RAX, 0, 8);
+                a.mov_mr_sib(R11, RAX, 0, 8, RCX);
+                a.cmp_rm(RDX, R15, OFF_HEAP);
+                a.jcc(CC_B, lbl_sk_dec);
+                a.call_lbl(lbl_dec_rdx); // RSP = 0 mod 16, preserves RSI!
+                a.bind(lbl_sk_dec);
+                a.xor32_rr(RAX, RAX);
+                a.cmp_rm(RSI, R15, OFF_IMM_PAIR2);
+                a.setcc_r8(CC_AE, RAX);
+                a.add32_ri(RAX, 1);
+                a.pop(RCX);
+                a.ret();
+                a.bind(lbl_c_pop);
+                a.pop(RCX);
+                a.mov_rr(RDX, RSI);
+                a.mov_rr(RSI, RDI);
+                a.bind(lbl_c);
+                a.mov_rr(RDI, R15);
+                a.mov64_ri(RAX, jit_dict_set_eq as *const () as usize as u64);
+                a.jmp_r(RAX);
+            }
+            //     Native setidx_dict_add_stub / setidx_dict_sub_stub:
+            macro_rules! emit_dict_aug_stub {
+                ($lbl:expr, $is_sub:expr, $cfn:expr) => {{
+                    let lbl_k_num = a.new_label();
+                    let lbl_k_imm = a.new_label();
+                    let lbl_k_have = a.new_label();
+                    let lbl_c_pop = a.new_label();
+                    let lbl_c = a.new_label();
+                    a.bind($lbl);
+                    a.cmp_rm(RCX, R15, OFF_QNAN);
+                    a.jcc(CC_AE, lbl_c);
+                    a.mov_rr(R8, RSI);
+                    a.and_rm(R8, R15, OFF_PTR_MASK);
+                    a.mov_rm(RAX, R8, off_fmap_owner);
+                    a.cmp_rm(RAX, R15, OFF_COW_UID);
+                    a.jcc(CC_NE, lbl_c);
+                    a.cmp_rm(RDX, R15, OFF_QNAN);
+                    a.jcc(CC_B, lbl_k_num);
+                    a.cmp_rm(RDX, R15, OFF_IMM_PAIR2);
+                    a.jcc(CC_B, lbl_k_imm);
+                    a.cmp_rm(RDX, R15, OFF_HEAP);
+                    a.jcc(CC_B, lbl_k_have);
+                    a.jmp(lbl_c);
+                    a.bind(lbl_k_imm);
+                    a.cmp_rm(RDX, R15, OFF_NONE);
+                    a.jcc(CC_E, lbl_k_have);
+                    a.cmp_rm(RDX, R15, OFF_IMM_DIR);
+                    a.jcc(CC_B, lbl_c);
+                    a.cmp_rm(RDX, R15, OFF_IMM_BUILTIN);
+                    a.jcc(CC_B, lbl_k_have);
+                    a.jmp(lbl_c);
+                    a.bind(lbl_k_num);
+                    a.test_rr(RDX, RDX);
+                    a.jcc(CC_E, lbl_k_have);
+                    a.mov_rr(RAX, RDX);
+                    a.add_rr(RAX, RAX);
+                    a.jcc(CC_E, lbl_c);
+                    a.bind(lbl_k_have);
+                    a.push(RCX);
+                    a.mov_rr(RDI, RSI);
+                    a.mov_rr(RSI, RDX);
+                    a.call_lbl(lbl_flat_get64);
+                    a.test_rr(RAX, RAX);
+                    a.jcc(CC_S, lbl_c_pop);
+                    a.mov_rm(R11, R8, off_fmap_slots_ptr);
+                    a.shl_ri(RAX, 4);
+                    a.mov_rm_sib(R9, R11, RAX, 0, 8);
+                    a.cmp_rm(R9, R15, OFF_QNAN);
+                    a.jcc(CC_AE, lbl_c_pop);
+                    a.pop(RCX);
+                    a.movq_xr(0, R9);
+                    a.movq_xr(1, RCX);
+                    if $is_sub { a.subsd(0, 1); } else { a.addsd(0, 1); }
+                    a.movq_rx(R9, 0);
+                    a.cmp_rm(R9, R15, OFF_QNAN);
+                    a.cmovcc_rm(CC_AE, R9, R15, OFF_POS_NAN);
+                    a.mov_mr_sib(R11, RAX, 0, 8, R9);
+                    a.xor32_rr(RAX, RAX);
+                    a.cmp_rm(RSI, R15, OFF_IMM_PAIR2);
+                    a.setcc_r8(CC_AE, RAX);
+                    a.add32_ri(RAX, 2);
+                    a.ret();
+                    a.bind(lbl_c_pop);
+                    a.pop(RCX);
+                    a.mov_rr(RDX, RSI);
+                    a.mov_rr(RSI, RDI);
+                    a.bind(lbl_c);
+                    a.mov_rr(RDI, R15);
+                    a.mov64_ri(RAX, $cfn as *const () as usize as u64);
+                    a.jmp_r(RAX);
+                }};
+            }
+            emit_dict_aug_stub!(lbl_setidx_dict_add_stub, false, jit_dict_set_add);
+            emit_dict_aug_stub!(lbl_setidx_dict_sub_stub, true, jit_dict_set_sub);
+            //     Native list_append_stub (owned list with len < cap):
+            //     Input: RSI = list_val, RDX = x, R15 = *mut JitCtx; Output: EAX = 0 (ok) or 1 (slow)
+            a.bind(lbl_list_append_stub);
+            {
+                let lbl_store = a.new_label();
+                let lbl_c = a.new_label();
+                a.mov_rr(RAX, RSI);
+                a.shr_ri(RAX, 48);
+                a.cmp32_ri(RAX, 0xfff9); // TAG_LIST
+                a.jcc(CC_NE, lbl_c);
+                a.mov_rr(R8, RSI);
+                a.and_rm(R8, R15, OFF_PTR_MASK);
+                a.mov_rm(RAX, R8, 8);
+                a.cmp_rm(RAX, R15, OFF_COW_UID);
+                a.jcc(CC_NE, lbl_c);
+                a.mov_rm(R9, R8, 24); // len
+                a.cmp_rm(R9, R8, 32); // cap
+                a.jcc(CC_AE, lbl_c);
+                a.cmp_rm(RDX, R15, OFF_HEAP);
+                a.jcc(CC_B, lbl_store);
+                a.mov_rr(R10, RDX);
+                a.and_rm(R10, R15, OFF_PTR_MASK);
+                a.inc_m32(R10, 0);
+                a.mov_m32_i32(R8, 4, LIST_HAS_HEAP);
+                a.bind(lbl_store);
+                a.mov_rm(R11, R8, 16); // data.ptr
+                a.mov_mr_sib(R11, R9, 3, 0, RDX);
+                a.add_ri(R9, 1);
+                a.mov_mr(R8, 24, R9);
+                a.xor32_rr(RAX, RAX);
+                a.ret();
+                a.bind(lbl_c);
+                a.mov_rr(RDI, R15);
+                a.mov64_ri(RAX, jit_list_append as *const () as usize as u64);
+                a.jmp_r(RAX);
+            }
 
             // 18. Shared inc_rax stub (compact emit_val_inc when RAX >= HEAP_BASE; clobbers ONLY RDX!)
             a.bind(lbl_inc_rax);
@@ -40980,6 +41473,7 @@ mod fast_exec {
             {
                 let lbl_dict = a.new_label();
                 let lbl_fail = a.new_label();
+                let lbl_nonneg = a.new_label();
                 let lbl_skip_inc = a.new_label();
                 let lbl_skip_dec = a.new_label();
                 a.mov_rr(RAX, RSI);
@@ -40992,8 +41486,6 @@ mod fast_exec {
                 a.jcc(CC_AE, lbl_fail);
                 a.mov_rr(R8, RSI);
                 a.and_rm(R8, R15, OFF_PTR_MASK);
-                a.cmp64_m_i8(R8, 40, 0);
-                a.jcc(CC_NE, lbl_fail);
                 a.mov_rm(RAX, R8, 8);
                 a.cmp_rm(RAX, R15, OFF_COW_UID);
                 a.jcc(CC_NE, lbl_fail);
@@ -41001,10 +41493,14 @@ mod fast_exec {
                 a.movq_xr(0, RDX);
                 a.ucomisd(0, 0);
                 a.jcc(CC_P, lbl_fail);
+                a.cvtsi2sd_xr64(2, R9);
                 a.xorpd(1, 1);
                 a.ucomisd(0, 1);
+                a.jcc(CC_AE, lbl_nonneg);
+                a.addsd(0, 2);
+                a.ucomisd(0, 1);
                 a.jcc(CC_B, lbl_fail);
-                a.cvtsi2sd_xr64(2, R9);
+                a.bind(lbl_nonneg);
                 a.ucomisd(0, 2);
                 a.jcc(CC_AE, lbl_fail);
                 a.cmp_rm(RCX, R15, OFF_UNASSIGNED);
@@ -41049,6 +41545,7 @@ mod fast_exec {
             {
                 let lbl_dict = a.new_label();
                 let lbl_fail = a.new_label();
+                let lbl_nonneg = a.new_label();
                 let lbl_sub = a.new_label();
                 let lbl_done = a.new_label();
                 a.mov_rr(RAX, RSI);
@@ -41063,8 +41560,6 @@ mod fast_exec {
                 a.jcc(CC_AE, lbl_fail);
                 a.mov_rr(R8, RSI);
                 a.and_rm(R8, R15, OFF_PTR_MASK);
-                a.cmp64_m_i8(R8, 40, 0);
-                a.jcc(CC_NE, lbl_fail);
                 a.mov_rm(RAX, R8, 8);
                 a.cmp_rm(RAX, R15, OFF_COW_UID);
                 a.jcc(CC_NE, lbl_fail);
@@ -41072,10 +41567,14 @@ mod fast_exec {
                 a.movq_xr(0, RDX);
                 a.ucomisd(0, 0);
                 a.jcc(CC_P, lbl_fail);
+                a.cvtsi2sd_xr64(2, R11);
                 a.xorpd(1, 1);
                 a.ucomisd(0, 1);
+                a.jcc(CC_AE, lbl_nonneg);
+                a.addsd(0, 2);
+                a.ucomisd(0, 1);
                 a.jcc(CC_B, lbl_fail);
-                a.cvtsi2sd_xr64(2, R11);
+                a.bind(lbl_nonneg);
                 a.ucomisd(0, 2);
                 a.jcc(CC_AE, lbl_fail);
                 a.cvttsd2si_r32x(R10, 0);
