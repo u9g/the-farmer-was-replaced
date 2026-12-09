@@ -986,10 +986,10 @@ fn dur_mul_i64(a: i64, n: i64) -> i64 {
     }
 }
 /// Exact bit-identical lookup table for `(k as f64) / 200.0 / 30.0` (0 ULP diff, eliminates 2 hardware `divsd`s!).
-static POW_LUT: [f64; 257] = {
-    let mut t = [0.0f64; 257];
+static POW_LUT: [f64; 1025] = {
+    let mut t = [0.0f64; 1025];
     let mut i = 0usize;
-    while i < 257 {
+    while i < 1025 {
         t[i] = (i as f64) / 200.0 / 30.0;
         i += 1;
     }
@@ -1001,7 +1001,7 @@ fn add_power_ops(sim: &mut Sim, ops: i64) {
         return;
     }
     let sc = sim.tweak.action_scale();
-    if sc == 1.0 && ops > 0 && ops <= 256 {
+    if sc == 1.0 && ops > 0 && ops <= 1024 {
         sim.used_power += unsafe { *POW_LUT.get_unchecked(ops as usize) };
     } else {
         sim.used_power += ops as f64 / (200.0 * sc) / 30.0;
@@ -27133,6 +27133,12 @@ mod fast_exec {
     }
 
     pub const FKEY64_PAIR_TAG: u64 = IMM_PAIR2;
+    pub const FKEY64_STR_TAG: u64 = 0xfff8_0009_0000_0000;
+
+    #[inline(always)]
+    pub fn is_fkey64_pair(k64: u64) -> bool {
+        (k64 >> 32) == (FKEY64_PAIR_TAG >> 32)
+    }
 
     #[inline(always)]
     pub fn to_fkey64(v: u64) -> Option<u64> {
@@ -27151,7 +27157,15 @@ mod fast_exec {
             }
             return Some(v);
         }
-        if (v & TAG_MASK) == TAG_TUPLE {
+        let tag = v & TAG_MASK;
+        if tag == TAG_STR {
+            let id = as_str(v).intern_id;
+            if id != 0 {
+                return Some(FKEY64_STR_TAG | (id as u64));
+            }
+            return None;
+        }
+        if tag == TAG_TUPLE {
             let sl = tuple_elems((v & PTR_MASK) as *const FTuple);
             if sl.len() == 2 {
                 if let (Some(a), Some(b)) = (as_num(sl[0]), as_num(sl[1])) {
@@ -27848,10 +27862,38 @@ mod fast_exec {
 
     // ---- FStr, FRange, FOther (BoundMethod, Closure, Handle, Cell) --------------------------
     #[repr(C)]
+    #[repr(C)]
     pub struct FStr {
         pub rc: u32,
+        pub intern_id: u32,
         pub char_len: u32,
         pub s: Box<str>,
+    }
+    struct StrInterner {
+        map: FxMap<Box<str>, u32>,
+        next_id: u32,
+    }
+    thread_local! {
+        static STR_INTERN: std::cell::UnsafeCell<StrInterner> = std::cell::UnsafeCell::new(StrInterner {
+            map: FxMap::default(),
+            next_id: 129,
+        });
+    }
+    #[inline(always)]
+    fn intern_short_str(s: &str) -> u32 {
+        STR_INTERN.with(|cell| unsafe {
+            let st = &mut *cell.get();
+            if let Some(&id) = st.map.get(s) {
+                return id;
+            }
+            if st.next_id == u32::MAX || st.map.len() >= 16384 {
+                return 0;
+            }
+            let id = st.next_id;
+            st.next_id += 1;
+            st.map.insert(Box::from(s), id);
+            id
+        })
     }
     #[inline(always)]
     pub fn ascii_fstr1(b: u8) -> u64 {
@@ -27859,7 +27901,7 @@ mod fast_exec {
             static ASCII1: [u64; 128] = std::array::from_fn(|i| {
                 let ch = [i as u8];
                 let s = unsafe { std::str::from_utf8_unchecked(&ch) };
-                let bx = Box::new(FStr { rc: 0x4000_0000, char_len: 1, s: Box::from(s) });
+                let bx = Box::new(FStr { rc: 0x4000_0000, intern_id: (i as u32) + 1, char_len: 1, s: Box::from(s) });
                 TAG_STR | (Box::into_raw(bx) as u64)
             });
         }
@@ -27873,7 +27915,13 @@ mod fast_exec {
             return v;
         }
         let clen = if s.is_ascii() { bytes.len() } else { s.chars().count() };
-        let b = Box::new(FStr { rc: 1, char_len: clen as u32, s: Box::from(s) });
+        // Intern strings with char_len < 16 (guaranteed val_size == 1!) for O(1) FlatIdx64 dict/set keys & equality
+        let intern_id = if clen < 16 && bytes.len() <= 64 {
+            intern_short_str(s)
+        } else {
+            0
+        };
+        let b = Box::new(FStr { rc: 1, intern_id, char_len: clen as u32, s: Box::from(s) });
         TAG_STR | (Box::into_raw(b) as u64)
     }
 
@@ -28498,7 +28546,14 @@ mod fast_exec {
         }
         Ok(match a & TAG_MASK {
             TAG_STR => match b & TAG_MASK {
-                TAG_STR => as_str(a).s == as_str(b).s,
+                TAG_STR => {
+                    let (sa, sb) = (as_str(a), as_str(b));
+                    if sa.intern_id != 0 && sb.intern_id != 0 {
+                        sa.intern_id == sb.intern_id
+                    } else {
+                        sa.s == sb.s
+                    }
+                }
                 _ if is_seq64(b) => seq_deep_equals64(prog, a, b, ctx, steps)?,
                 _ => false,
             },
@@ -28690,7 +28745,7 @@ mod fast_exec {
                     TAG_DICT | TAG_SET => {
                         if let Some(k64) = to_fkey64(a) {
                             let r = as_map(b).read(ctx).contains64(k64);
-                            *steps += if a < IMM_PAIR2 { 1 } else { 2 };
+                            *steps += if is_fkey64_pair(k64) { 2 } else { 1 };
                             r
                         } else {
                             let key = to_fkey(prog, a, ctx)?;
@@ -29687,7 +29742,7 @@ mod fast_exec {
         } else if ttag == TAG_DICT {
             if let Some(k64) = to_fkey64(idx) {
                 if let Some(v) = as_map(target).read(ctx).get64(k64) {
-                    *steps = if idx < IMM_PAIR2 { 1 } else { 2 };
+                    *steps = if is_fkey64_pair(k64) { 2 } else { 1 };
                     return Ok(v);
                 }
             }
@@ -30082,7 +30137,7 @@ mod fast_exec {
             }
         } else if ttag == TAG_DICT && rhs != VAL_UNASSIGNED {
             if let Some(k64) = to_fkey64(idx) {
-                let n = if idx < IMM_PAIR2 { 1i64 } else { 2i64 };
+                let n = if is_fkey64_pair(k64) { 2i64 } else { 1i64 };
                 if aug_op == AUG_EQ {
                     as_map_mut(target).write(ctx).put64(k64, idx, rhs);
                     return Ok(n);
@@ -30116,7 +30171,7 @@ mod fast_exec {
                 return Err(err("error_bad_key", &[val_nice_el(prog, idx, ctx)]));
             }
             if let Some(k64) = to_fkey64(idx) {
-                let n = if idx < IMM_PAIR2 { 1i64 } else { 2i64 };
+                let n = if is_fkey64_pair(k64) { 2i64 } else { 1i64 };
                 if aug_op == AUG_EQ {
                     as_map_mut(target).write(ctx).put64(k64, idx, rhs);
                     return Ok(n);
@@ -30388,10 +30443,58 @@ mod fast_exec {
     }
 
     #[derive(Clone)]
+    pub enum FastClockExpr {
+        ClockVar,
+        Lit(f64),
+        Local(u16),
+        Global(u32),
+        NumItemsConst(u8),
+        ClockSubLocal(u16),
+        LocalSubClock(u16),
+        ClockAddLit(f64),
+        ClockSubGlobal(u32),
+        Other(ClockExpr),
+    }
+
+    #[derive(Clone)]
     pub struct ClockCmp {
         pub cop: COp,
-        pub lhs: ClockExpr,
-        pub rhs: ClockExpr,
+        pub lhs: FastClockExpr,
+        pub rhs: FastClockExpr,
+        pub lhs_has_var: bool,
+        pub rhs_has_var: bool,
+    }
+
+    fn clock_expr_has_var(e: &ClockExpr) -> bool {
+        match e {
+            ClockExpr::ClockVar => true,
+            ClockExpr::Bin(_, a, b) => clock_expr_has_var(a) || clock_expr_has_var(b),
+            _ => false,
+        }
+    }
+
+    fn compile_clock_expr(e: ClockExpr) -> FastClockExpr {
+        match e {
+            ClockExpr::ClockVar => FastClockExpr::ClockVar,
+            ClockExpr::Lit(x) => FastClockExpr::Lit(x),
+            ClockExpr::Local(l) => FastClockExpr::Local(l),
+            ClockExpr::Global(g) => FastClockExpr::Global(g),
+            ClockExpr::NumItemsConst(id) => FastClockExpr::NumItemsConst(id),
+            ClockExpr::Bin(BOp::Sub, a, b) => match (*a, *b) {
+                (ClockExpr::ClockVar, ClockExpr::Local(l)) => FastClockExpr::ClockSubLocal(l),
+                (ClockExpr::Local(l), ClockExpr::ClockVar) => FastClockExpr::LocalSubClock(l),
+                (ClockExpr::ClockVar, ClockExpr::Global(g)) => FastClockExpr::ClockSubGlobal(g),
+                (ClockExpr::ClockVar, ClockExpr::Lit(c)) => FastClockExpr::ClockAddLit(-c),
+                (a, b) => FastClockExpr::Other(ClockExpr::Bin(BOp::Sub, Box::new(a), Box::new(b))),
+            },
+            ClockExpr::Bin(BOp::Add, a, b) => match (*a, *b) {
+                (ClockExpr::ClockVar, ClockExpr::Lit(c)) | (ClockExpr::Lit(c), ClockExpr::ClockVar) => {
+                    FastClockExpr::ClockAddLit(c)
+                }
+                (a, b) => FastClockExpr::Other(ClockExpr::Bin(BOp::Add, Box::new(a), Box::new(b))),
+            },
+            other => FastClockExpr::Other(other),
+        }
     }
 
     #[derive(Clone)]
@@ -31235,7 +31338,15 @@ mod fast_exec {
                 };
                 let Some(lhs) = self.build_clock_expr(&c.slots[0], &vname) else { return };
                 let Some(rhs) = self.build_clock_expr(&c.slots[1], &vname) else { return };
-                cmps.push(ClockCmp { cop, lhs, rhs });
+                let lhs_has_var = clock_expr_has_var(&lhs);
+                let rhs_has_var = clock_expr_has_var(&rhs);
+                cmps.push(ClockCmp {
+                    cop,
+                    lhs: compile_clock_expr(lhs),
+                    rhs: compile_clock_expr(rhs),
+                    lhs_has_var,
+                    rhs_has_var,
+                });
             }
             self.clock_loops.push(ClockLoopInfo { loop_id, v_local, cmps });
             for a in &st {
@@ -32420,11 +32531,16 @@ mod fast_exec {
         pub flags: u8,
         pub n13: u8,
         pub idx13: u8,
+        pub op_shift: i64,
     }
-    const FCELL_PASS_EMPTY: FCellPass = FCellPass { reads: [FCELL_READ_EMPTY; MAX_PASS_READS], n: 0, bad: false, flags: 0, n13: 0, idx13: 0, pos: 0 };
-    const FCELL_PASS_BAD: FCellPass = FCellPass { reads: [FCELL_READ_EMPTY; MAX_PASS_READS], n: 0, bad: true, flags: 0, n13: 0, idx13: 0, pos: 0 };
+    const FCELL_PASS_EMPTY: FCellPass = FCellPass { reads: [FCELL_READ_EMPTY; MAX_PASS_READS], n: 0, bad: false, flags: 0, n13: 0, idx13: 0, pos: 0, op_shift: 0 };
+    const FCELL_PASS_BAD: FCellPass = FCellPass { reads: [FCELL_READ_EMPTY; MAX_PASS_READS], n: 0, bad: true, flags: 0, n13: 0, idx13: 0, pos: 0, op_shift: 0 };
 
     impl FCellPass {
+        #[inline(always)]
+        pub fn first_op(&self) -> i64 {
+            self.reads[0].op + self.op_shift
+        }
         #[inline(always)]
         pub fn reset(&mut self) {
             self.n = 0;
@@ -32432,6 +32548,7 @@ mod fast_exec {
             self.flags = 0;
             self.n13 = 0;
             self.idx13 = 0;
+            self.op_shift = 0;
         }
         #[inline(always)]
         pub fn mark_bad(&mut self) {
@@ -32440,6 +32557,7 @@ mod fast_exec {
             self.flags = 0;
             self.n13 = 0;
             self.idx13 = 0;
+            self.op_shift = 0;
         }
         #[inline(always)]
         pub fn push(&mut self, kind: u8, arg: u8, op: i64, val: [u64; 3], pos: u64) {
@@ -32460,6 +32578,7 @@ mod fast_exec {
                 self.flags = 0;
                 self.n13 = 0;
                 self.idx13 = 0;
+                self.op_shift = 0;
             }
             if kind == 9 {
                 self.flags |= PASS_HAS_CLOCK;
@@ -33820,19 +33939,21 @@ mod fast_exec {
             let mut over_adj = 0i64;
             let mut k = 0;
             while k < self.cell_sleepers.len() {
-                let (si, _c0, old_anchor) = self.cell_sleepers[k];
-                let action = match self.drones.get_mut(si).and_then(|x| x.as_mut()) {
+                let (si, _c0, old_anchor) = unsafe { *self.cell_sleepers.get_unchecked(k) };
+                let dp = if si < 64 { unsafe { *self.drone_ptrs.get_unchecked(si) } } else { ptr::null_mut() };
+                let action = match if !dp.is_null() { Some(unsafe { &mut *dp }) } else { None } {
                     // A clock-gated steady pass (no clock variable) stays asleep across chunks when every gated
                     // clock read still has its recorded outcome at the last pass this window skips, which is the
                     // check skip_busy_waits_body makes when it first anchors the pass.
                     Some(d) if ((d.cell_prev.flags & PASS_HAS_CLOCK) == 0 || d.cell_prev.n13 == 0) && d.op == old_anchor && d.pass_rec && d.cell_cur.n == 0 && !d.cell_prev.bad && d.cell_prev.n > 0 && (d.virt_i as usize) < d.cell_prev.n as usize => {
                         if d.op <= num {
                             let pn = d.cell_prev.n as usize;
-                            let first_op = d.cell_prev.reads[0].op;
+                            let raw0 = unsafe { d.cell_prev.reads.get_unchecked(0).op };
+                            let first_op = raw0 + d.cell_prev.op_shift;
                             // the pass the machine state stands at the start of
-                            let a0 = old_anchor - (d.cell_prev.reads[d.virt_i as usize].op - first_op);
+                            let a0 = old_anchor - (unsafe { d.cell_prev.reads.get_unchecked(d.virt_i as usize).op } - raw0);
                             let p = a0 - first_op;
-                            let lead = d.cell_prev.reads[pn - 1].op - first_op;
+                            let lead = unsafe { d.cell_prev.reads.get_unchecked(pn - 1).op } - raw0;
                             let placed = if p > 0 { place_sleeper(&d.cell_prev, a0, p, lead, num) } else { None };
                             let ok = match placed {
                                 Some((a, i, _q)) => (d.cell_prev.flags & PASS_HAS_CLOCK) == 0
@@ -33848,12 +33969,7 @@ mod fast_exec {
                                 None
                             } else {
                                 let (a, i, q) = placed.unwrap();
-                                let shift = a - a0;
-                                if shift != 0 {
-                                    for r in d.cell_prev.reads[..pn].iter_mut() {
-                                        r.op += shift;
-                                    }
-                                }
+                                d.cell_prev.op_shift += a - a0;
                                 d.op = q;
                                 d.virt_i = i as u8;
                                 d.cell_anchor = q;
@@ -33880,9 +33996,10 @@ mod fast_exec {
                         && d.cv_sleep.is_some() && d.cv_prev.is_finite() && d.frames.len() == d.pass_depth => {
                         let prev = &d.cell_prev;
                         let pn = prev.n as usize;
-                        let first_op = prev.reads[0].op;
+                        let raw0 = prev.reads[0].op;
+                        let first_op = raw0 + prev.op_shift;
                         let p = old_anchor - first_op;
-                        let lead = prev.reads[pn - 1].op - first_op;
+                        let lead = prev.reads[pn - 1].op - raw0;
                         let tgt = num + 1 - lead;
                         let mut new_anchor = None;
                         if p > 0 && old_anchor < tgt {
@@ -33892,27 +34009,23 @@ mod fast_exec {
                             for r in prev.reads[..pn].iter() {
                                 if r.kind == 9 {
                                     let sign = (r.val[0] >> 16) as i8;
-                                    if clock_outcome_adj(r.arg, sign, time_at(r.op - first_op), r.adj, f64::from_bits(r.val[2])) != (((r.val[0] >> 8) & 1) != 0) {
+                                    if clock_outcome_adj(r.arg, sign, time_at(r.op - raw0), r.adj, f64::from_bits(r.val[2])) != (((r.val[0] >> 8) & 1) != 0) {
                                         ok = false;
                                         break;
                                     }
                                 }
                             }
                             if ok {
-                                let off = prev.reads[prev.idx13 as usize].op - first_op;
+                                let off = prev.reads[prev.idx13 as usize].op - raw0;
                                 let t_last = time_at(off);
                                 let (pfid, plid) = d.pass_loop;
                                 let fp = d.frames.last().unwrap().fp;
                                 if let Some(cl) = self.prog.funcs[pfid as usize].clock_loops.iter().find(|x| x.loop_id == plid) {
-                                    let lo = eval_clock_outcomes(sim, cl, d.cv_prev, &d.regs, fp, &d.globals);
-                                    if lo.is_some() && lo == eval_clock_outcomes(sim, cl, t_last, &d.regs, fp, &d.globals)
-                                        && d.cv_sleep.map(|x| x.0) == Some(cl.v_local)
+                                    if d.cv_sleep.map(|x| x.0) == Some(cl.v_local)
+                                        && eval_clock_outcomes_same(sim, cl, d.cv_prev, t_last, &d.regs, fp, &d.globals)
                                     {
                                         val_set(&mut d.regs[fp + cl.v_local as usize], val_num(t_last));
-                                        let shift = anchor - old_anchor;
-                                        for r in d.cell_prev.reads[..pn].iter_mut() {
-                                            r.op += shift;
-                                        }
+                                        d.cell_prev.op_shift += anchor - old_anchor;
                                         d.op = anchor;
                                         d.cell_anchor = anchor;
                                         d.anchor_flag = true;
@@ -34272,23 +34385,72 @@ mod fast_exec {
         if y.is_finite() { Some(y) } else { None }
     }
 
-    fn eval_clock_outcomes(sim: &Sim, cl: &ClockLoopInfo, t: f64, regs: &[u64], fp: usize, globals: &[u64]) -> Option<u64> {
-        let mut bits = 0u64;
-        for (i, c) in cl.cmps.iter().enumerate().take(64) {
-            let a = eval_clock_expr(sim, &c.lhs, t, regs, fp, globals)?;
-            let b = eval_clock_expr(sim, &c.rhs, t, regs, fp, globals)?;
-            let r = match c.cop {
-                COp::Lt => a < b,
-                COp::Le => a <= b,
-                COp::Gt => a > b,
-                COp::Ge => a >= b,
-                _ => return None,
+    #[inline(always)]
+    fn eval_fast_clock_expr(sim: &Sim, e: &FastClockExpr, t: f64, regs: &[u64], fp: usize, globals: &[u64]) -> Option<f64> {
+        let y = match e {
+            FastClockExpr::ClockVar => t,
+            FastClockExpr::Lit(x) => *x,
+            FastClockExpr::Local(lid) => {
+                let v = unsafe { *regs.get_unchecked(fp + *lid as usize) };
+                if v < QNAN_BASE { f64::from_bits(v) } else { return None }
+            }
+            FastClockExpr::Global(gid) => {
+                let v = unsafe { *globals.get_unchecked(*gid as usize) };
+                if v < QNAN_BASE { f64::from_bits(v) } else { return None }
+            }
+            FastClockExpr::NumItemsConst(id) => unsafe { *sim.items.get_unchecked(*id as usize) },
+            FastClockExpr::ClockSubLocal(lid) => {
+                let v = unsafe { *regs.get_unchecked(fp + *lid as usize) };
+                if v < QNAN_BASE { t - f64::from_bits(v) } else { return None }
+            }
+            FastClockExpr::LocalSubClock(lid) => {
+                let v = unsafe { *regs.get_unchecked(fp + *lid as usize) };
+                if v < QNAN_BASE { f64::from_bits(v) - t } else { return None }
+            }
+            FastClockExpr::ClockAddLit(c) => t + *c,
+            FastClockExpr::ClockSubGlobal(gid) => {
+                let v = unsafe { *globals.get_unchecked(*gid as usize) };
+                if v < QNAN_BASE { t - f64::from_bits(v) } else { return None }
+            }
+            FastClockExpr::Other(ce) => return eval_clock_expr(sim, ce, t, regs, fp, globals),
+        };
+        if y.is_finite() { Some(y) } else { None }
+    }
+
+    #[inline(always)]
+    fn eval_clock_cmp(cop: COp, a: f64, b: f64) -> Option<bool> {
+        match cop {
+            COp::Lt => Some(a < b),
+            COp::Le => Some(a <= b),
+            COp::Gt => Some(a > b),
+            COp::Ge => Some(a >= b),
+            _ => None,
+        }
+    }
+
+    fn eval_clock_outcomes_same(sim: &Sim, cl: &ClockLoopInfo, t0: f64, t1: f64, regs: &[u64], fp: usize, globals: &[u64]) -> bool {
+        for c in cl.cmps.iter().take(64) {
+            let Some(a0) = eval_fast_clock_expr(sim, &c.lhs, t0, regs, fp, globals) else { return false };
+            let Some(b0) = eval_fast_clock_expr(sim, &c.rhs, t0, regs, fp, globals) else { return false };
+            let Some(r0) = eval_clock_cmp(c.cop, a0, b0) else { return false };
+            let a1 = if c.lhs_has_var {
+                let Some(v) = eval_fast_clock_expr(sim, &c.lhs, t1, regs, fp, globals) else { return false };
+                v
+            } else {
+                a0
             };
-            if r {
-                bits |= 1u64 << i;
+            let b1 = if c.rhs_has_var {
+                let Some(v) = eval_fast_clock_expr(sim, &c.rhs, t1, regs, fp, globals) else { return false };
+                v
+            } else {
+                b0
+            };
+            let Some(r1) = eval_clock_cmp(c.cop, a1, b1) else { return false };
+            if r0 != r1 {
+                return false;
             }
         }
-        Some(bits)
+        true
     }
 
     // ---- Builtin helpers for Val64 ----------------------------------------------------------
@@ -34518,7 +34680,7 @@ mod fast_exec {
                 }
                 let x = args[1];
                 if let Some(k64) = to_fkey64(x) {
-                    let ops = if x < IMM_PAIR2 { 1i64 } else { 2i64 };
+                    let ops = if is_fkey64_pair(k64) { 2i64 } else { 1i64 };
                     let m = as_map_mut(s);
                     if !m.read(ctx).contains64(k64) {
                         m.write(ctx).insert_new64(k64, x, VAL_NONE);
@@ -34564,7 +34726,7 @@ mod fast_exec {
                         if !as_map(target).read(ctx).contains64(k64) {
                             return Err(err("error_set_element_not_found", &[val_nice_el(prog, x, ctx)]));
                         }
-                        let ops = if x < IMM_PAIR2 { 1i64 } else { 2i64 };
+                        let ops = if is_fkey64_pair(k64) { 2i64 } else { 1i64 };
                         let value = as_map_mut(target).write(ctx).remove64(k64).unwrap();
                         return Ok(BuiltinOut::Val(value, ops));
                     }
@@ -34764,7 +34926,7 @@ mod fast_exec {
                         if !as_map(target).read(ctx).contains64(k64) {
                             return Err(err("error_set_element_not_found", &[val_nice_el(prog, x, ctx)]));
                         }
-                        let ops = if x < IMM_PAIR2 { 1i64 } else { 2i64 };
+                        let ops = if is_fkey64_pair(k64) { 2i64 } else { 1i64 };
                         if let Some(old_v) = as_map_mut(target).write(ctx).remove64(k64) {
                             val_dec(old_v);
                         }
@@ -36006,7 +36168,7 @@ mod fast_exec {
                 let drone = &*c.drone;
                 if let Some(k64) = to_fkey64(idx) {
                     return match as_map(target).read(&drone.cow_ctx).get64(k64) {
-                        Some(v) => JitValCost(v, if idx < IMM_PAIR2 { 0 } else { 1 }),
+                        Some(v) => JitValCost(v, is_fkey64_pair(k64) as i64),
                         None => JitValCost(VAL_UNASSIGNED, 0),
                     };
                 }
@@ -36030,7 +36192,7 @@ mod fast_exec {
                 let Some(k64) = to_fkey64(idx) else { return 0; };
                 let drone = &*(*ctx).drone;
                 as_map_mut(target).write(&drone.cow_ctx).put64(k64, idx, rhs);
-                if idx < IMM_PAIR2 { 1 } else { 2 }
+                1 + is_fkey64_pair(k64) as i64
             }
         }
 
@@ -36046,7 +36208,7 @@ mod fast_exec {
                 let w = m.write(&drone.cow_ctx);
                 w.slots.get_unchecked_mut(slot_i).v =
                     val_num(f64::from_bits(cur) + f64::from_bits(rhs));
-                if idx < IMM_PAIR2 { 2 } else { 3 }
+                2 + is_fkey64_pair(k64) as i64
             }
         }
 
@@ -36062,7 +36224,7 @@ mod fast_exec {
                 let w = m.write(&drone.cow_ctx);
                 w.slots.get_unchecked_mut(slot_i).v =
                     val_num(f64::from_bits(cur) - f64::from_bits(rhs));
-                if idx < IMM_PAIR2 { 2 } else { 3 }
+                2 + is_fkey64_pair(k64) as i64
             }
         }
 
@@ -36106,7 +36268,7 @@ mod fast_exec {
                     };
                     let drone = &*(*ctx).drone;
                     let found = as_map(b).read(&drone.cow_ctx).contains64(k64);
-                    let steps: i64 = if a < IMM_PAIR2 { 1 } else { 2 };
+                    let steps: i64 = 1 + is_fkey64_pair(k64) as i64;
                     return (steps << 1) | (found as i64);
                 }
                 if btag == TAG_LIST || btag == TAG_TUPLE || is_pair2(b) {
@@ -36265,7 +36427,7 @@ mod fast_exec {
                     }
                     let value = m.write(&drone.cow_ctx).remove64(k64).unwrap_unchecked();
                     val_set(&mut *c.regs_base.add(dst), value);
-                    return if idx_val < IMM_PAIR2 { 1 } else { 2 };
+                    return 1 + is_fkey64_pair(k64) as i64;
                 }
                 0
             }
@@ -36285,7 +36447,7 @@ mod fast_exec {
                     if let Some(old_v) = m.write(&drone.cow_ctx).remove64(k64) {
                         val_dec(old_v);
                     }
-                    return if x < IMM_PAIR2 { 1 } else { 2 };
+                    return 1 + is_fkey64_pair(k64) as i64;
                 }
                 if tag == TAG_LIST {
                     let l = as_list_mut(obj);
@@ -36449,7 +36611,7 @@ mod fast_exec {
                 if !m.read(&drone.cow_ctx).contains64(k64) {
                     m.write(&drone.cow_ctx).insert_new64(k64, x, VAL_NONE);
                 }
-                if x < IMM_PAIR2 { 1 } else { 2 }
+                1 + is_fkey64_pair(k64) as i64
             }
         }
 
@@ -36523,6 +36685,7 @@ mod fast_exec {
                         drone.cell_prev.n13 = cur.n13;
                         drone.cell_prev.idx13 = cur.idx13;
                         drone.cell_prev.pos = cur.pos;
+                        drone.cell_prev.op_shift = 0;
                         if n > 0 {
                             drone.cell_prev.reads[..n].copy_from_slice(&cur.reads[..n]);
                         }
@@ -36847,7 +37010,7 @@ mod fast_exec {
         /// Executes directly on `sim` when strictly leading (`can_inline != 0 && op < peer_min`)
         /// without creating a FastSE or re-entering apply_side_effect_fast!
         /// Returns: 0 = executed inline & stay in JIT, 1 = exited (inline done past num/peer_min OR yielded FastSE), 2 = invalid arg (fallback).
-        extern "C" fn jit_do_action_fast(ctx: *mut JitCtx, dst_bidx: u32, arg0: u64, arg1: u64, next_pc: u32) -> u32 {
+        extern "C" fn jit_do_action_fast(ctx: *mut JitCtx, dst_bidx: u32, arg0: u64, arg1: u64, next_pc: u32, resume_ptr: *const u8) -> u32 {
             unsafe {
                 let c = &mut *ctx;
                 let sh = &*c.shared;
@@ -36987,7 +37150,7 @@ mod fast_exec {
                     let fi = c.fi as usize;
                     drone.frames[fi].pc = next_pc;
                     drone.frames[fi].local_static = c.local_static;
-                    c.out_resume_ptr = (*sh.jit).pc_ptr(&*sh.prog, c.fid, next_pc);
+                    c.out_resume_ptr = if !resume_ptr.is_null() { resume_ptr } else { (*sh.jit).pc_ptr(&*sh.prog, c.fid, next_pc) };
                     c.stop_reason = STOP_YIELD_READY;
                     return 1;
                 }
@@ -37008,7 +37171,7 @@ mod fast_exec {
                 let fi = c.fi as usize;
                 drone.frames[fi].pc = next_pc;
                 drone.frames[fi].local_static = c.local_static;
-                c.out_resume_ptr = (*sh.jit).pc_ptr(&*sh.prog, c.fid, next_pc);
+                c.out_resume_ptr = if !resume_ptr.is_null() { resume_ptr } else { (*sh.jit).pc_ptr(&*sh.prog, c.fid, next_pc) };
                 c.resumes += 1;
                 c.stop_reason = STOP_YIELD_READY;
                 1
@@ -39431,7 +39594,24 @@ mod fast_exec {
                 a.jcc(CC_B, lbl_chk_imm);
                 a.cmp_rm(RSI, R15, OFF_HEAP);
                 a.jcc(CC_B, lbl_have_k64); // IMM_PAIR2: already k64!
-                a.jmp(lbl_c_in);
+                // Interned short TAG_STR fast path (when map.cow == 0 -> cannot punt back to C)
+                a.mov_rr(RAX, RSI);
+                a.shr_ri(RAX, 48);
+                a.cmp32_ri(RAX, 0xfffd); // TAG_STR
+                a.jcc(CC_NE, lbl_c_in);
+                a.mov_rr(R8, RDX);
+                a.and_rm(R8, R15, OFF_PTR_MASK);
+                a.cmp64_m_i8(R8, off_fmap_cow, 0);
+                a.jcc(CC_NE, lbl_c_in);
+                a.mov_rr(RAX, RSI);
+                a.and_rm(RAX, R15, OFF_PTR_MASK);
+                a.mov32_rm(RAX, RAX, 4); // FStr.intern_id
+                a.test32_rr(RAX, RAX);
+                a.jcc(CC_E, lbl_c_in);
+                a.mov64_ri(R9, FKEY64_STR_TAG);
+                a.or_rr(RAX, R9);
+                a.mov_rr(RSI, RAX);
+                a.jmp(lbl_have_k64);
                 a.bind(lbl_chk_imm);
                 a.cmp_rm(RSI, R15, OFF_NONE);
                 a.jcc(CC_E, lbl_have_k64);
@@ -39456,8 +39636,10 @@ mod fast_exec {
                 a.test_rr(RAX, RAX);
                 a.setcc_r8(CC_GE, RCX); // 1 if found (>=0), 0 if -1
                 a.mov32_ri(RAX, 2); // steps = 1 -> 1<<1
-                a.cmp_rm(RSI, R15, OFF_IMM_PAIR2);
-                a.jcc(CC_B, lbl_s1);
+                a.mov_rr(RDX, RSI);
+                a.shr_ri(RDX, 32);
+                a.cmp32_ri(RDX, 0xfff8_0008u32 as i32); // IMM_PAIR2
+                a.jcc(CC_NE, lbl_s1);
                 a.mov32_ri(RAX, 4); // steps = 2 -> 2<<1
                 a.bind(lbl_s1);
                 a.or32_rr(RAX, RCX);
@@ -39488,7 +39670,24 @@ mod fast_exec {
                 a.jcc(CC_B, lbl_dk_imm);
                 a.cmp_rm(RDX, R15, OFF_HEAP);
                 a.jcc(CC_B, lbl_dk_have); // IMM_PAIR2
-                a.jmp(lbl_c_dget);
+                // Interned short TAG_STR fast path (when map.cow == 0 -> cannot return -2)
+                a.mov_rr(RAX, RDX);
+                a.shr_ri(RAX, 48);
+                a.cmp32_ri(RAX, 0xfffd); // TAG_STR
+                a.jcc(CC_NE, lbl_c_dget);
+                a.mov_rr(R8, RSI);
+                a.and_rm(R8, R15, OFF_PTR_MASK);
+                a.cmp64_m_i8(R8, off_fmap_cow, 0);
+                a.jcc(CC_NE, lbl_c_dget);
+                a.mov_rr(RAX, RDX);
+                a.and_rm(RAX, R15, OFF_PTR_MASK);
+                a.mov32_rm(RAX, RAX, 4); // FStr.intern_id
+                a.test32_rr(RAX, RAX);
+                a.jcc(CC_E, lbl_c_dget);
+                a.mov64_ri(R9, FKEY64_STR_TAG);
+                a.or_rr(RAX, R9);
+                a.mov_rr(RDX, RAX);
+                a.jmp(lbl_dk_have);
                 a.bind(lbl_dk_imm);
                 a.cmp_rm(RDX, R15, OFF_NONE);
                 a.jcc(CC_E, lbl_dk_have);
@@ -39521,9 +39720,11 @@ mod fast_exec {
                 a.and_rm(RDX, R15, OFF_PTR_MASK);
                 a.inc_m32(RDX, 0);
                 a.bind(lbl_dg_ret);
+                a.mov_rr(RCX, RSI);
+                a.shr_ri(RCX, 32);
                 a.xor32_rr(RDX, RDX);
-                a.cmp_rm(RSI, R15, OFF_IMM_PAIR2);
-                a.setcc_r8(CC_AE, RDX);
+                a.cmp32_ri(RCX, 0xfff8_0008u32 as i32); // IMM_PAIR2
+                a.setcc_r8(CC_E, RDX);
                 a.ret();
                 a.bind(lbl_dg_miss);
                 a.mov_rm(RAX, R15, OFF_UNASSIGNED);
@@ -39625,11 +39826,12 @@ mod fast_exec {
             {
                 let lbl_pair_ne = a.new_label();
                 let lbl_pair_ne1 = a.new_label();
+                let lbl_try_str = a.new_label();
                 let lbl_c_eq = a.new_label();
                 a.mov_rr(RDX, RAX);
                 a.shr_ri(RDX, 32);
                 a.cmp32_ri(RDX, 0xfff8_0008u32 as i32);
-                a.jcc(CC_NE, lbl_c_eq);
+                a.jcc(CC_NE, lbl_try_str);
                 a.mov_rr(RDX, RCX);
                 a.shr_ri(RDX, 32);
                 a.cmp32_ri(RDX, 0xfff8_0008u32 as i32);
@@ -39648,6 +39850,31 @@ mod fast_exec {
                 a.ret();
                 a.bind(lbl_pair_ne1);
                 a.mov32_ri(RAX, 4); // (2 << 1) | 0
+                a.ret();
+                // O(1) interned TAG_STR == TAG_STR fast path!
+                a.bind(lbl_try_str);
+                a.shr_ri(RDX, 16);
+                a.cmp32_ri(RDX, 0xfffd); // TAG_STR
+                a.jcc(CC_NE, lbl_c_eq);
+                a.mov_rr(RDX, RCX);
+                a.shr_ri(RDX, 48);
+                a.cmp32_ri(RDX, 0xfffd); // TAG_STR
+                a.jcc(CC_NE, lbl_c_eq);
+                a.mov_rr(R8, RAX);
+                a.and_rm(R8, R15, OFF_PTR_MASK);
+                a.mov32_rm(R8, R8, 4); // a.intern_id
+                a.test32_rr(R8, R8);
+                a.jcc(CC_E, lbl_c_eq);
+                a.mov_rr(R9, RCX);
+                a.and_rm(R9, R15, OFF_PTR_MASK);
+                a.mov32_rm(R9, R9, 4); // b.intern_id
+                a.test32_rr(R9, R9);
+                a.jcc(CC_E, lbl_c_eq);
+                a.xor32_rr(RDX, RDX);
+                a.cmp32_rr(R8, R9);
+                a.setcc_r8(CC_E, RDX);
+                a.mov32_ri(RAX, 2); // steps = 1 -> 1<<1
+                a.or32_rr(RAX, RDX);
                 a.ret();
                 a.bind(lbl_c_eq);
                 a.mov_rr(RDI, RAX);
@@ -40275,7 +40502,7 @@ mod fast_exec {
                 a.jcc(CC_A, lbl_read0_c);
                 a.lea_r_disp(RAX, RBX, 1);
                 a.sub_rm(RAX, R9, off_drone_last);
-                a.cmp_ri(RAX, 256);
+                a.cmp_ri(RAX, 1024);
                 a.jcc(CC_A, lbl_read0_c);
                 a.cmp32_ri(R11, SE_GET_WORLD_SIZE as i32);
                 a.jcc(CC_NE, lbl_r0_not_ws);
@@ -40422,7 +40649,7 @@ mod fast_exec {
                 a.jcc(CC_G, lbl_read0_c); // need op <= target
                 a.mov_rr(R11, RBX);
                 a.sub_rm(R11, R9, off_drone_last);
-                a.cmp_ri(R11, 256);
+                a.cmp_ri(R11, 1024);
                 a.jcc(CC_A, lbl_read0_c);
                 // Committed! Mark cell_cur.bad = 1 (safe no-op if !pass_rec since dummy_bad!)
                 a.mov_rm(RAX, R15, OFF_CELL_BAD_PTR);
@@ -40612,7 +40839,7 @@ mod fast_exec {
                 a.mov_rm(R11, R15, OFF_DRONE);
                 a.lea_r_disp(RAX, RBX, 1);
                 a.sub_rm(RAX, R11, off_drone_last);
-                a.cmp_ri(RAX, 256);
+                a.cmp_ri(RAX, 1024);
                 a.jcc(CC_A, lbl_call_read_c_stub);
                 a.mov_rm(RAX, R11, off_drone_id);
                 a.cmp_ri(RAX, 64);
@@ -41055,7 +41282,7 @@ mod fast_exec {
                 a.lea_r_disp(RAX, RBX, 200);
                 a.mov_rm(R11, R15, OFF_DRONE);
                 a.sub_rm(RAX, R11, off_drone_last);
-                a.cmp_ri(RAX, 256);
+                a.cmp_ri(RAX, 1024);
                 a.jcc(CC_A, lbl_c);
                 a.mov_rm(R11, R11, off_drone_id);
                 a.cmp_ri(R11, 64);
@@ -41332,6 +41559,7 @@ mod fast_exec {
             {
                 a.mov_mr(R15, OFF_OP, RBX);
                 a.mov_rr(RDI, R15);
+                a.mov_rr(R9, R10); // 6th SysV arg: resume_ptr
                 a.sub_ri(RSP, 8); // RSP = 0 mod 16
                 a.call_abs(jit_do_action_fast as *const () as usize);
                 a.add_ri(RSP, 8); // RSP = 8 mod 16
@@ -43658,15 +43886,16 @@ mod fast_exec {
                             emit_val_set_r!(dst, RAX);
                             emit_charge!(ipc, 1, next_pc);
                         }
-                        FInst::CmpJumpFirst(ra, rb, _dst_tmp, code, else_pc) if (code & 0x7f) <= COP_GE => {
+                        FInst::CmpJumpFirst(ra, rb, dst_tmp, code, else_pc) if (code & 0x7f) <= COP_GE => {
                             let cop = code & 0x7f;
                             let items_spin = (code & 0x80) != 0;
                             let a_num = (ra as usize) < nregs && always_num[ra as usize];
                             let b_num = (rb as usize) < nregs && always_num[rb as usize];
                             let slow = mk_slow!(ipc);
+                            let lbl_ge_tgt = a.new_label();
                             a.lea_r_disp(RAX, RBX, 1);
                             a.cmp_rr(RAX, R12);
-                            a.jcc(CC_GE, slow);
+                            a.jcc(CC_GE, lbl_ge_tgt);
 
                             let lbl_true = a.new_label();
                             let lbl_false = if items_spin { slow } else { a.new_label() };
@@ -43752,6 +43981,29 @@ mod fast_exec {
                                     }
                                 }
                             }
+
+                            // Native chunk-boundary split path (op + 1 >= target): write dst_tmp, charge(1) -> ipc + 1
+                            a.bind(lbl_ge_tgt);
+                            a.mov_rm(RAX, R13, (ra as i32) * 8);
+                            a.mov_rm(RCX, R13, (rb as i32) * 8);
+                            if !a_num { a.cmp_rm(RAX, R15, OFF_QNAN); a.jcc(CC_AE, slow); }
+                            if !b_num { a.cmp_rm(RCX, R15, OFF_QNAN); a.jcc(CC_AE, slow); }
+                            a.movq_xr(0, RAX);
+                            a.movq_xr(1, RCX);
+                            a.xor32_rr(RAX, RAX);
+                            a.xor32_rr(RDX, RDX);
+                            match cop {
+                                COP_EQ => { a.ucomisd(0, 1); a.setcc_r8(CC_E, RAX); a.setcc_r8(CC_NP, RDX); a.and_rr(RAX, RDX); }
+                                COP_NE => { a.ucomisd(0, 1); a.setcc_r8(CC_NE, RAX); a.setcc_r8(CC_P, RDX); a.or_rr(RAX, RDX); }
+                                COP_LT => { a.ucomisd(1, 0); a.setcc_r8(CC_A, RAX); }
+                                COP_LE => { a.ucomisd(1, 0); a.setcc_r8(CC_AE, RAX); }
+                                COP_GT => { a.ucomisd(0, 1); a.setcc_r8(CC_A, RAX); }
+                                _ => { a.ucomisd(0, 1); a.setcc_r8(CC_AE, RAX); }
+                            }
+                            a.or_rm(RAX, R15, OFF_FALSE);
+                            emit_val_set_r!(dst_tmp, RAX);
+                            emit_charge!(ipc, 1, ipc + 1);
+                            a.jmp(pc_labels[ipc + 1]);
 
                             a.bind(lbl_true);
                             emit_charge!(ipc, 2, ipc + 2);
@@ -44592,8 +44844,8 @@ mod fast_exec {
                             let dst_bidx = (dst as u32) | ((bidx as u32) << 16);
                             a.mov32_ri(RSI, dst_bidx);
                             a.mov32_ri(R8, next_pc as u32);
+                            a.lea_r_lbl(R10, pc_labels[next_pc]);
                             if let Some((se_tag, mode)) = direct_act {
-                                a.lea_r_lbl(R10, pc_labels[next_pc]);
                                 if mode == 0 {
                                     a.mov32_ri(RDX, se_tag as u32);
                                     a.call_lbl(lbl_call_act0_stub);
@@ -46639,6 +46891,7 @@ mod fast_exec {
                         drone.cell_prev.n13 = cur.n13;
                         drone.cell_prev.idx13 = cur.idx13;
                         drone.cell_prev.pos = cur.pos;
+                        drone.cell_prev.op_shift = 0;
                         if n > 0 {
                             drone.cell_prev.reads[..n].copy_from_slice(&cur.reads[..n]);
                         }
@@ -46876,14 +47129,25 @@ mod fast_exec {
     /// first pass start `a = a0 + k*p` whose last read lies beyond `num`, the index `i` of its first read
     /// beyond `num`, and that read's op `q`, which is the drone's next real event. `i == 0` is a drone
     /// standing at a pass start; `i > 0` means reads `0..i` of pass `a` are consumed on paper only.
-    #[inline]
+    #[inline(always)]
     fn place_sleeper(prev: &FCellPass, a0: i64, p: i64, lead: i64, num: i64) -> Option<(i64, usize, i64)> {
         let pn = prev.n as usize;
-        let first_op = prev.reads[0].op;
         let tgt = num + 1 - lead;
         let a = if a0 < tgt { a0 + ceil_div_mul(tgt - a0, p) } else { a0 };
-        let i = (0..pn).find(|&i| a + (prev.reads[i].op - first_op) > num)?;
-        Some((a, i, a + (prev.reads[i].op - first_op)))
+        if pn == 1 {
+            return if a > num { Some((a, 0, a)) } else { None };
+        }
+        let raw0 = unsafe { prev.reads.get_unchecked(0).op };
+        let thresh = num - a + raw0;
+        let mut i = 0usize;
+        while i < pn {
+            let ro = unsafe { prev.reads.get_unchecked(i).op };
+            if ro > thresh {
+                return Some((a, i, a + (ro - raw0)));
+            }
+            i += 1;
+        }
+        None
     }
 
     /// Every gated clock read of the steady pass keeps its recorded outcome at its last skipped instance:
@@ -47048,18 +47312,19 @@ mod fast_exec {
                 let old_op = d.op;
                 d.cell_anchor = i64::MIN;
                 d.anchor_flag = false;
-                let base = prev.reads[0].op;
+                let raw0 = prev.reads[0].op;
+                let base = raw0 + prev.op_shift;
                 // the pass the machine state stands at the start of (the key `anchor` is its read `vi`)
                 let vi = d.virt_i as usize;
                 d.virt_i = 0;
-                let a0 = anchor - (prev.reads[vi].op - base);
+                let a0 = anchor - (prev.reads[vi].op - raw0);
                 let p = a0 - base;
-                let lead = prev.reads[n - 1].op - base;
+                let lead = prev.reads[n - 1].op - raw0;
                 let sees = |q: i64| q > g || (q == g && si > at);
                 let mut j = (((g - c0 - lead) as f64) / (p as f64)).floor().max(0.0) as i64;
                 let (aj, i) = loop {
                     let aj = c0 + j * p;
-                    if let Some(i) = (0..n).find(|&i| sees(aj + (prev.reads[i].op - base))) {
+                    if let Some(i) = (0..n).find(|&i| sees(aj + (prev.reads[i].op - raw0))) {
                         break (aj, i);
                     }
                     j += 1;
@@ -47070,9 +47335,7 @@ mod fast_exec {
                     d.ctx_dirty = true;
                     let shift = aj - a0;
                     d.op = aj;
-                    for r in d.cell_prev.reads[..n].iter_mut() {
-                        r.op += shift;
-                    }
+                    d.cell_prev.op_shift += shift;
                     let cvs = d.cv_sleep.take();
                     let cv_time = |x: i64| -> f64 {
                         let (_, _, _, t0, base0, od0, _, _) = cvs.unwrap();
@@ -47113,7 +47376,7 @@ mod fast_exec {
                             run_drone_vm(sim, &prog, const_strs, d, &mut fe.jit_ctx, i64::MAX / 2, false, i64::MAX / 2, i64::MAX / 2, &mut dummy_g, active_count);
                             fe.jit_ctx.restore_bounds(saved_b);
                         }
-                        let want = aj + (prev.reads[i].op - base);
+                        let want = aj + (prev.reads[i].op - raw0);
                         let kind_ok = if prev.reads[i].kind == 9 || prev.reads[i].kind == 13 {
                             d.se_tag == SE_GET_TIME
                         } else if prev.reads[i].kind == 10 || prev.reads[i].kind == 14 {
@@ -47194,7 +47457,7 @@ mod fast_exec {
                 let pn = prev.n as usize;
                 let c = d.op;
                 let first = prev.reads[0];
-                let p = c - first.op;
+                let p = c - prev.first_op();
                 let at_first = d.pos() == prev.pos && d.frames.len() == d.pass_depth;
                 let first_match = (first.kind == kind && first.arg == arg)
                     || (first.kind == 13 && kind == 9)
@@ -47252,8 +47515,7 @@ mod fast_exec {
                 let skip = ceil_div_mul(tgt - d.op, p);
                 d.op += skip;
                 fe.unflushed_ops += skip;
-                let pn = d.cell_prev.n as usize;
-                for r in d.cell_prev.reads[..pn].iter_mut() { r.op += skip; }
+                d.cell_prev.op_shift += skip;
                 let c = d.op;
                 if let Some((at, _)) = d.spin_read.as_mut() { *at = c - p; }
             }
@@ -47346,7 +47608,7 @@ mod fast_exec {
                 let pn = prev.n as usize;
                 let c = d.op;
                 let first = prev.reads[0];
-                let p = c - first.op;
+                let p = c - prev.first_op();
                 let at_first = d.pos() == prev.pos && d.frames.len() == d.pass_depth;
                 let first_match = (first.kind == kind && first.arg == arg)
                     || (first.kind == 13 && kind == 9)
@@ -47370,12 +47632,7 @@ mod fast_exec {
                                 && pass_reads_same_fast(sim, d, prev, false)
                             {
                                 let dm = unsafe { &mut *dp };
-                                let shift = a - c;
-                                if shift != 0 {
-                                    for r in dm.cell_prev.reads[..pn].iter_mut() {
-                                        r.op += shift;
-                                    }
-                                }
+                                dm.cell_prev.op_shift += a - c;
                                 dm.op = q;
                                 dm.virt_i = i as u8;
                                 dm.cell_anchor = q;
@@ -47447,8 +47704,7 @@ mod fast_exec {
                                 let vraw = d.regs[fp + cl.v_local as usize];
                                 if vraw < QNAN_BASE {
                                     let v_now = f64::from_bits(vraw);
-                                    let lo = eval_clock_outcomes(sim, cl, v0, &d.regs, fp, &d.globals);
-                                    let ok = lo.is_some() && lo == eval_clock_outcomes(sim, cl, t_last, &d.regs, fp, &d.globals);
+                                    let ok = eval_clock_outcomes_same(sim, cl, v0, t_last, &d.regs, fp, &d.globals);
                                     if ok {
                                         cv_set = Some((cl.v_local, v_now, t_last, off));
                                     }
@@ -47576,10 +47832,7 @@ mod fast_exec {
                 let skip = ceil_div_mul(tgt - d.op, p);
                 d.op += skip;
                 fe.unflushed_ops += skip;
-                let pn = d.cell_prev.n as usize;
-                for r in d.cell_prev.reads[..pn].iter_mut() {
-                    r.op += skip;
-                }
+                d.cell_prev.op_shift += skip;
                 let c = d.op;
                 if let Some((at, _)) = d.spin_read.as_mut() {
                     *at = c - p;
@@ -49092,6 +49345,7 @@ mod fast_exec {
                 let mut global_op_count = fe.global_op_count;
                 let mut any_ran = false;
                 let mut fast_g_eq: Option<(i64, u64)> = None;
+                let mut lead_peer_fb: Option<(usize, u64, i64, u64)> = None;
                 {
                     let running = fe.m_present & !fe.m_await;
                     let runnable_mask = running & !fe.m_se & fe.m_in_win;
@@ -49230,6 +49484,9 @@ mod fast_exec {
                             }
                             if op_i <= num || peer_min_raw <= num {
                                 fast_g_eq = Some(if op_i < peer_min_raw {
+                                    if peer_min_raw <= num {
+                                        lead_peer_fb = Some((only_di, only_bit, peer_min_raw, peer_eq_mask));
+                                    }
                                     (op_i, only_bit)
                                 } else if op_i == peer_min_raw {
                                     (op_i, only_bit | peer_eq_mask)
@@ -49325,11 +49582,11 @@ mod fast_exec {
                 }
 
                 // Single-pass (g, eq_mask): skips BOTH min_ops_fast and le_mask_fast on run1 & run0 waves!
+                let mut skip_moved = false;
                 let (g, eq_mask_opt): (i64, Option<u64>) = {
                     let running = fe.m_present & !fe.m_await;
                     let special = running & fe.m_special & !fe.m_lonly & !fe.m_lonly_world & !fe.m_anchor;
                     let mut res: Option<(i64, Option<u64>)> = None;
-                    let mut skip_moved = false;
                     if !sim.paused && (special & !fe.m_sleep) != 0 {
                         match skip_busy_waits_fast::<AVX2>(sim, fe, num, global_op_count) {
                             SkipRes::Direct(g) => res = Some((g, None)),
@@ -49510,10 +49767,30 @@ mod fast_exec {
                 }
 
                 let g_after = if fe.drones.len() <= 64 {
-                    let running = fe.m_present & !fe.m_await;
-                    let (ga, geq) = unsafe { min_and_eq_fast::<AVX2>(&fe.ops_run, running, fe.m_in_win, fe.drones.len(), num) };
-                    known_g_eq = Some((ga, geq));
-                    ga
+                    if !any_cold_or_wake && !skip_moved {
+                        if let Some((ldi, lbit, pm, peq)) = lead_peer_fb {
+                            let l_op = unsafe { *fe.ops_run.get_unchecked(ldi) };
+                            let (ga, geq) = if l_op > pm {
+                                (pm, peq)
+                            } else if l_op == pm {
+                                (pm, peq | lbit)
+                            } else {
+                                (l_op, lbit)
+                            };
+                            known_g_eq = Some((ga, geq));
+                            ga
+                        } else {
+                            let running = fe.m_present & !fe.m_await;
+                            let (ga, geq) = unsafe { min_and_eq_fast::<AVX2>(&fe.ops_run, running, fe.m_in_win, fe.drones.len(), num) };
+                            known_g_eq = Some((ga, geq));
+                            ga
+                        }
+                    } else {
+                        let running = fe.m_present & !fe.m_await;
+                        let (ga, geq) = unsafe { min_and_eq_fast::<AVX2>(&fe.ops_run, running, fe.m_in_win, fe.drones.len(), num) };
+                        known_g_eq = Some((ga, geq));
+                        ga
+                    }
                 } else {
                     known_g_eq = None;
                     let mut m = i64::MAX;
