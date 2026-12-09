@@ -17903,6 +17903,23 @@ impl Sim {
                 }
                 self.drones[di].as_mut().unwrap().flight_height = 1;
                 return true;
+            } else if class == EC::Treasure {
+                let (repos, size, drop_amt, tf) = {
+                    let b = self.ent(entity);
+                    let ex = self.ent_extra(entity);
+                    (b.repositioning(), ex.maze_size as f64, b.so().drop_amount, ex.treasure_factor)
+                };
+                if !repos {
+                    let yf = self.yield_factor(entity);
+                    self.remove_maze(entity);
+                    let n = drop_amt * size * size * yf;
+                    if gold_diag_on() {
+                        eprintln!("GDF {} {:.3} H size={} n={} stock={} tf={}", self.gd_seed, dur_seconds(self.current_time), size, n, self.items[ITEM_GOLD] + n, tf);
+                    }
+                    self.items[ITEM_GOLD] += n;
+                }
+                self.drones[di].as_mut().unwrap().flight_height = 1;
+                return true;
             }
         }
         if self.audit.is_some() {
@@ -27626,6 +27643,7 @@ mod fast_exec {
 
     pub const MAP_IS_SET: u8 = 1;
     pub const MAP_HAS_HEAP: u8 = 2;
+    pub const MAP_HAS_MUT: u8 = 4;
 
     #[repr(C)]
     pub struct FMapData {
@@ -27683,6 +27701,9 @@ mod fast_exec {
         fn alloc_slot(&mut self, k: u64, v: u64) -> usize {
             if k >= HEAP_BASE || v >= HEAP_BASE {
                 self.flags |= MAP_HAS_HEAP;
+                if val_has_mut(k) || val_has_mut(v) {
+                    self.flags |= MAP_HAS_MUT;
+                }
                 val_inc(k);
                 val_inc(v);
             }
@@ -27717,6 +27738,9 @@ mod fast_exec {
             if let Some(i) = self.index64.get(key) {
                 if v >= HEAP_BASE {
                     self.flags |= MAP_HAS_HEAP;
+                    if val_has_mut(v) {
+                        self.flags |= MAP_HAS_MUT;
+                    }
                     val_inc(v);
                 }
                 let slot = unsafe { self.slots.get_unchecked_mut(i) };
@@ -27730,6 +27754,9 @@ mod fast_exec {
             }
             if k >= HEAP_BASE || v >= HEAP_BASE {
                 self.flags |= MAP_HAS_HEAP;
+                if val_has_mut(k) || val_has_mut(v) {
+                    self.flags |= MAP_HAS_MUT;
+                }
                 val_inc(k);
                 val_inc(v);
             }
@@ -27750,6 +27777,9 @@ mod fast_exec {
         pub fn put_slow(&mut self, key: FKey, k: u64, v: u64) {
             if k >= HEAP_BASE || v >= HEAP_BASE {
                 self.flags |= MAP_HAS_HEAP;
+                if val_has_mut(k) || val_has_mut(v) {
+                    self.flags |= MAP_HAS_MUT;
+                }
             }
             let is_set = self.is_set();
             let slow = self.index_slow.get_or_insert_with(|| Box::new(FxMap::default()));
@@ -27955,7 +27985,6 @@ mod fast_exec {
 
     // ---- FStr, FRange, FOther (BoundMethod, Closure, Handle, Cell) --------------------------
     #[repr(C)]
-    #[repr(C)]
     pub struct FStr {
         pub rc: u32,
         pub intern_id: u32,
@@ -28144,7 +28173,6 @@ mod fast_exec {
         TAG_OTHER | (Box::into_raw(b) as u64)
     }
 
-    #[cold]
     #[inline(never)]
     pub fn val_drop_cold(v: u64) {
         let p = (v & PTR_MASK) as *mut u8;
@@ -29207,6 +29235,14 @@ mod fast_exec {
             }
             TAG_DICT | TAG_SET => {
                 let m = as_map(v);
+                if m.cow.is_null() && (m.data.flags & MAP_HAS_MUT) == 0 {
+                    if m.owner != 0 {
+                        let mm = as_map_mut(v);
+                        mm.owner = 0;
+                        mm.gen = 0;
+                    }
+                    return None;
+                }
                 let excl_here = priv_here && m.rc == 1;
                 if excl_here && !m.cow.is_null() {
                     collapse_exclusive_cow_map(v, ctx.src_ctx);
@@ -29220,43 +29256,45 @@ mod fast_exec {
                     if mm.rc > 1 {
                         ctx.memo.get_or_insert_with(FxMap::default).insert(ptr, v);
                     }
-                    let nslots = mm.data.slots.len();
-                    let mut keys_changed = false;
-                    for i in 0..nslots {
-                        let s = unsafe { mm.data.slots.get_unchecked(i) };
-                        if s.is_live() {
-                            let (k, val) = (s.k, s.v);
-                            let mut nk = k;
-                            let mut nv = val;
-                            if k >= HEAP_BASE {
-                                if let Some(k2) = rewrite_fast_return64(ctx, k, true) {
-                                    nk = k2;
-                                    keys_changed = true;
-                                    ctx.to_dec.push(k);
+                    if (mm.data.flags & MAP_HAS_MUT) != 0 {
+                        let nslots = mm.data.slots.len();
+                        let mut keys_changed = false;
+                        for i in 0..nslots {
+                            let s = unsafe { mm.data.slots.get_unchecked(i) };
+                            if s.is_live() {
+                                let (k, val) = (s.k, s.v);
+                                let mut nk = k;
+                                let mut nv = val;
+                                if val_has_mut(k) {
+                                    if let Some(k2) = rewrite_fast_return64(ctx, k, true) {
+                                        nk = k2;
+                                        keys_changed = true;
+                                        ctx.to_dec.push(k);
+                                    }
                                 }
-                            }
-                            if val >= HEAP_BASE {
-                                if let Some(v2) = rewrite_fast_return64(ctx, val, true) {
-                                    nv = v2;
-                                    ctx.to_dec.push(val);
+                                if val_has_mut(val) {
+                                    if let Some(v2) = rewrite_fast_return64(ctx, val, true) {
+                                        nv = v2;
+                                        ctx.to_dec.push(val);
+                                    }
                                 }
-                            }
-                            if nk != k || nv != val {
-                                unsafe { *mm.data.slots.get_unchecked_mut(i) = FMapSlot { k: nk, v: nv }; }
+                                if nk != k || nv != val {
+                                    unsafe { *mm.data.slots.get_unchecked_mut(i) = FMapSlot { k: nk, v: nv }; }
+                                }
                             }
                         }
-                    }
-                    if keys_changed {
-                        mm.data.index64.clear();
-                        mm.data.index_slow = None;
-                        for (i, s) in mm.data.slots.as_slice().iter().enumerate() {
-                            if s.is_live() {
-                                let nk = s.k;
-                                if let Some(k64) = to_fkey64(nk) {
-                                    mm.data.index64.insert(k64, i);
-                                } else {
-                                    let fk = to_fkey(ctx.prog, nk, ctx.dst_ctx).unwrap_or(FKey::None);
-                                    mm.data.index_slow.get_or_insert_with(|| Box::new(FxMap::default())).insert(fk, i);
+                        if keys_changed {
+                            mm.data.index64.clear();
+                            mm.data.index_slow = None;
+                            for (i, s) in mm.data.slots.as_slice().iter().enumerate() {
+                                if s.is_live() {
+                                    let nk = s.k;
+                                    if let Some(k64) = to_fkey64(nk) {
+                                        mm.data.index64.insert(k64, i);
+                                    } else {
+                                        let fk = to_fkey(ctx.prog, nk, ctx.dst_ctx).unwrap_or(FKey::None);
+                                        mm.data.index_slow.get_or_insert_with(|| Box::new(FxMap::default())).insert(fk, i);
+                                    }
                                 }
                             }
                         }
@@ -29411,6 +29449,18 @@ mod fast_exec {
                 }
             }
         }
+        if (tag == TAG_DICT || tag == TAG_SET) && dst_detached {
+            let m = as_map(v);
+            if m.cow.is_null() && (m.data.flags & MAP_HAS_MUT) == 0 {
+                if m.owner != 0 {
+                    let mm = as_map_mut(v);
+                    mm.owner = 0;
+                    mm.gen = 0;
+                }
+                val_inc(v);
+                return v;
+            }
+        }
         // Fast zero-memo path for exclusive (rc == 1) containers: guaranteed acyclic & unshared!
         if dst_detached && exclusive {
             match tag {
@@ -29448,42 +29498,46 @@ mod fast_exec {
                         mm.owner = 0;
                         mm.gen = 0;
                         val_inc(v);
-                        let nslots = mm.data.slots.len();
-                        let mut keys_changed = false;
-                        for i in 0..nslots {
-                            let s = unsafe { mm.data.slots.get_unchecked(i) };
-                            if s.is_live() {
-                                let (k, val) = (s.k, s.v);
-                                if k < HEAP_BASE && val < HEAP_BASE {
-                                    continue;
-                                }
-                                let nk = if k < HEAP_BASE { k } else { deep_copy64(prog, k, src_ctx, dst_ctx, memo, true) };
-                                let nv = if val < HEAP_BASE { val } else { deep_copy64(prog, val, src_ctx, dst_ctx, memo, true) };
-                                if nk != k {
-                                    keys_changed = true;
-                                    val_dec(k);
-                                } else if k >= HEAP_BASE {
-                                    val_dec(nk);
-                                }
-                                if nv != val {
-                                    val_dec(val);
-                                } else if val >= HEAP_BASE {
-                                    val_dec(nv);
-                                }
-                                unsafe { *mm.data.slots.get_unchecked_mut(i) = FMapSlot { k: nk, v: nv }; }
-                            }
-                        }
-                        if keys_changed {
-                            mm.data.index64.clear();
-                            mm.data.index_slow = None;
-                            for (i, s) in mm.data.slots.as_slice().iter().enumerate() {
+                        if (mm.data.flags & MAP_HAS_MUT) != 0 {
+                            let nslots = mm.data.slots.len();
+                            let mut keys_changed = false;
+                            for i in 0..nslots {
+                                let s = unsafe { mm.data.slots.get_unchecked(i) };
                                 if s.is_live() {
-                                    let nk = s.k;
-                                    if let Some(k64) = to_fkey64(nk) {
-                                        mm.data.index64.insert(k64, i);
-                                    } else {
-                                        let fk = to_fkey(prog, nk, dst_ctx).unwrap_or(FKey::None);
-                                        mm.data.index_slow.get_or_insert_with(|| Box::new(FxMap::default())).insert(fk, i);
+                                    let (k, val) = (s.k, s.v);
+                                    let km = val_has_mut(k);
+                                    let vm = val_has_mut(val);
+                                    if !km && !vm {
+                                        continue;
+                                    }
+                                    let nk = if !km { k } else { deep_copy64(prog, k, src_ctx, dst_ctx, memo, true) };
+                                    let nv = if !vm { val } else { deep_copy64(prog, val, src_ctx, dst_ctx, memo, true) };
+                                    if nk != k {
+                                        keys_changed = true;
+                                        val_dec(k);
+                                    } else if km {
+                                        val_dec(nk);
+                                    }
+                                    if nv != val {
+                                        val_dec(val);
+                                    } else if vm {
+                                        val_dec(nv);
+                                    }
+                                    unsafe { *mm.data.slots.get_unchecked_mut(i) = FMapSlot { k: nk, v: nv }; }
+                                }
+                            }
+                            if keys_changed {
+                                mm.data.index64.clear();
+                                mm.data.index_slow = None;
+                                for (i, s) in mm.data.slots.as_slice().iter().enumerate() {
+                                    if s.is_live() {
+                                        let nk = s.k;
+                                        if let Some(k64) = to_fkey64(nk) {
+                                            mm.data.index64.insert(k64, i);
+                                        } else {
+                                            let fk = to_fkey(prog, nk, dst_ctx).unwrap_or(FKey::None);
+                                            mm.data.index_slow.get_or_insert_with(|| Box::new(FxMap::default())).insert(fk, i);
+                                        }
                                     }
                                 }
                             }
@@ -29774,8 +29828,8 @@ mod fast_exec {
                 let mut dst_flags = is_set as u8;
                 for s in src.slots.as_slice() {
                     if s.is_live() {
-                        let nk = if s.k < HEAP_BASE { s.k } else { dst_flags |= MAP_HAS_HEAP; deep_copy64(prog, s.k, src_ctx, dst_ctx, memo, false) };
-                        let nv = if s.v < HEAP_BASE { s.v } else { dst_flags |= MAP_HAS_HEAP; deep_copy64(prog, s.v, src_ctx, dst_ctx, memo, false) };
+                        let nk = if s.k < HEAP_BASE { s.k } else { dst_flags |= MAP_HAS_HEAP; let r = deep_copy64(prog, s.k, src_ctx, dst_ctx, memo, false); if val_has_mut(r) { dst_flags |= MAP_HAS_MUT; } r };
+                        let nv = if s.v < HEAP_BASE { s.v } else { dst_flags |= MAP_HAS_HEAP; let r = deep_copy64(prog, s.v, src_ctx, dst_ctx, memo, false); if val_has_mut(r) { dst_flags |= MAP_HAS_MUT; } r };
                         entries.push(FMapSlot { k: nk, v: nv });
                     } else {
                         entries.push(FMapSlot::EMPTY);
@@ -33727,10 +33781,9 @@ mod fast_exec {
             let bit = 1u64 << i;
             mask &= mask - 1;
             let v = unsafe { *ops.get_unchecked(i) };
-            let lt = v < m;
-            let is_eq = v == m;
-            eq = if lt { bit } else if is_eq { eq | bit } else { eq };
-            m = if lt { v } else { m };
+            let eq_or = if v == m { eq | bit } else { eq };
+            eq = if v < m { bit } else { eq_or };
+            m = m.min(v);
         }
         if m < i64::MAX { (m, eq) } else { (default, 0) }
     }
@@ -36027,9 +36080,12 @@ mod fast_exec {
                     });
                     let mut has_heap = 0u32;
                     let mut has_mut = 0u32;
-                    if a >= HEAP_BASE { has_heap = TUP_HAS_HEAP; val_inc(a); if val_has_mut(a) { has_mut = TUP_HAS_MUT; } }
-                    if b >= HEAP_BASE { has_heap = TUP_HAS_HEAP; val_inc(b); if has_mut == 0 && val_has_mut(b) { has_mut = TUP_HAS_MUT; } }
-                    if d >= HEAP_BASE { has_heap = TUP_HAS_HEAP; val_inc(d); if has_mut == 0 && val_has_mut(d) { has_mut = TUP_HAS_MUT; } }
+                    if a >= HEAP_BASE || b >= HEAP_BASE || d >= HEAP_BASE {
+                        has_heap = TUP_HAS_HEAP;
+                        if a >= HEAP_BASE { val_inc(a); if val_has_mut(a) { has_mut = TUP_HAS_MUT; } }
+                        if b >= HEAP_BASE { val_inc(b); if has_mut == 0 && val_has_mut(b) { has_mut = TUP_HAS_MUT; } }
+                        if d >= HEAP_BASE { val_inc(d); if has_mut == 0 && val_has_mut(d) { has_mut = TUP_HAS_MUT; } }
+                    }
                     let own_bits = if has_mut != 0 {
                         let du = &mut (*c.drone).tup_uid;
                         if *du == 0 { *du = alloc_tup_uid(); }
@@ -36061,10 +36117,13 @@ mod fast_exec {
                     });
                     let mut has_heap = 0u32;
                     let mut has_mut = 0u32;
-                    if a >= HEAP_BASE { has_heap = TUP_HAS_HEAP; val_inc(a); if val_has_mut(a) { has_mut = TUP_HAS_MUT; } }
-                    if b >= HEAP_BASE { has_heap = TUP_HAS_HEAP; val_inc(b); if has_mut == 0 && val_has_mut(b) { has_mut = TUP_HAS_MUT; } }
-                    if d >= HEAP_BASE { has_heap = TUP_HAS_HEAP; val_inc(d); if has_mut == 0 && val_has_mut(d) { has_mut = TUP_HAS_MUT; } }
-                    if e >= HEAP_BASE { has_heap = TUP_HAS_HEAP; val_inc(e); if has_mut == 0 && val_has_mut(e) { has_mut = TUP_HAS_MUT; } }
+                    if a >= HEAP_BASE || b >= HEAP_BASE || d >= HEAP_BASE || e >= HEAP_BASE {
+                        has_heap = TUP_HAS_HEAP;
+                        if a >= HEAP_BASE { val_inc(a); if val_has_mut(a) { has_mut = TUP_HAS_MUT; } }
+                        if b >= HEAP_BASE { val_inc(b); if has_mut == 0 && val_has_mut(b) { has_mut = TUP_HAS_MUT; } }
+                        if d >= HEAP_BASE { val_inc(d); if has_mut == 0 && val_has_mut(d) { has_mut = TUP_HAS_MUT; } }
+                        if e >= HEAP_BASE { val_inc(e); if has_mut == 0 && val_has_mut(e) { has_mut = TUP_HAS_MUT; } }
+                    }
                     let own_bits = if has_mut != 0 {
                         let du = &mut (*c.drone).tup_uid;
                         if *du == 0 { *du = alloc_tup_uid(); }
@@ -36296,13 +36355,88 @@ mod fast_exec {
         extern "C" fn jit_slice_fast(ctx: *mut JitCtx, dst_rt: u32, start_nargs: u32) -> i64 {
             unsafe {
                 let c = &mut *ctx;
-                let prog = &*(*c.shared).prog;
                 let drone = &*c.drone;
                 let dst = (dst_rt & 0xffff) as usize;
                 let rt = (dst_rt >> 16) as usize;
                 let arg_start = (start_nargs & 0xffff) as usize;
                 let nargs = (start_nargs >> 16) as usize;
                 let t = *c.regs_base.add(rt);
+                let tag = t & TAG_MASK;
+                // Ultra-fast nargs == 2 path for TAG_LIST / TAG_TUPLE with integer or None bounds!
+                if nargs == 2 && (tag == TAG_LIST || tag == TAG_TUPLE) {
+                    let i0 = *c.regs_base.add(arg_start);
+                    let i1 = *c.regs_base.add(arg_start + 1);
+                    let ok0 = i0 < QNAN_BASE || i0 == VAL_NONE;
+                    let ok1 = i1 < QNAN_BASE || i1 == VAL_NONE;
+                    if ok0 && ok1 {
+                        let sl: &[u64] = if tag == TAG_LIST {
+                            as_list(t).read(&drone.cow_ctx).as_slice()
+                        } else {
+                            tuple_elems((t & PTR_MASK) as *const FTuple)
+                        };
+                        let cnt = sl.len() as i64;
+                        let mut lo = if i0 == VAL_NONE {
+                            0i64
+                        } else {
+                            let f = f64::from_bits(i0);
+                            if f.fract() != 0.0 || !f.is_finite() {
+                                let prog = &*(*c.shared).prog;
+                                let indices = std::slice::from_raw_parts(c.regs_base.add(arg_start), nargs);
+                                let mut steps = 0i32;
+                                return match val_slice(prog, t, indices, &drone.cow_ctx, &mut steps) {
+                                    Ok(v) => { val_set(&mut *c.regs_base.add(dst), v); steps as i64 }
+                                    Err(_) => -1,
+                                };
+                            }
+                            let v = f as i64;
+                            if v < 0 { v + cnt } else { v }
+                        };
+                        let mut hi = if i1 == VAL_NONE {
+                            cnt
+                        } else {
+                            let f = f64::from_bits(i1);
+                            if f.fract() != 0.0 || !f.is_finite() {
+                                let prog = &*(*c.shared).prog;
+                                let indices = std::slice::from_raw_parts(c.regs_base.add(arg_start), nargs);
+                                let mut steps = 0i32;
+                                return match val_slice(prog, t, indices, &drone.cow_ctx, &mut steps) {
+                                    Ok(v) => { val_set(&mut *c.regs_base.add(dst), v); steps as i64 }
+                                    Err(_) => -1,
+                                };
+                            }
+                            let v = f as i64;
+                            if v < 0 { v + cnt } else { v }
+                        };
+                        if lo < 0 { lo = 0; } else if lo > cnt { lo = cnt; }
+                        if hi < 0 { hi = 0; } else if hi > cnt { hi = cnt; }
+                        let sub = if lo < hi { &sl[lo as usize..hi as usize] } else { &[] };
+                        let steps = (sub.len() as i64).max(1);
+                        let res = if tag == TAG_LIST {
+                            let l = as_list(t);
+                            if l.cow.is_null() {
+                                if (l.flags & LIST_HAS_HEAP) == 0 {
+                                    FList::new_from_slice_imm(&drone.cow_ctx, sub)
+                                } else if (l.flags & LIST_HAS_MUT) == 0 {
+                                    FList::new_from_slice_inc_nomut(&drone.cow_ctx, sub)
+                                } else {
+                                    FList::new_from_slice_inc(&drone.cow_ctx, sub)
+                                }
+                            } else {
+                                FList::new_from_slice_inc(&drone.cow_ctx, sub)
+                            }
+                        } else {
+                            let tp = (t & PTR_MASK) as *const FTuple;
+                            if ((*tp).len & TUP_HAS_HEAP) == 0 {
+                                new_tuple_owned_imm(sub)
+                            } else {
+                                new_tuple_inc(sub)
+                            }
+                        };
+                        val_set(&mut *c.regs_base.add(dst), res);
+                        return steps;
+                    }
+                }
+                let prog = &*(*c.shared).prog;
                 let indices = std::slice::from_raw_parts(c.regs_base.add(arg_start), nargs);
                 let mut steps = 0i32;
                 match val_slice(prog, t, indices, &drone.cow_ctx, &mut steps) {
@@ -42653,7 +42787,7 @@ mod fast_exec {
                 a.mov_rr(R10, RCX);
                 a.and_rm(R10, R15, OFF_PTR_MASK);
                 a.inc_m32(R10, 0);
-                a.or_m8_i8(R8, off_fmap_flags, MAP_HAS_HEAP);
+                a.or_m8_i8(R8, off_fmap_flags, MAP_HAS_HEAP | MAP_HAS_MUT);
                 a.bind(lbl_sk_inc);
                 a.mov_rm(R11, R8, off_fmap_slots_ptr);
                 a.shl_ri(RAX, 4);
@@ -42699,7 +42833,7 @@ mod fast_exec {
                 a.mov_rr(R11, RCX);
                 a.and_rm(R11, R15, OFF_PTR_MASK);
                 a.inc_m32(R11, 0);
-                a.or_m8_i8(R8, off_fmap_flags, MAP_HAS_HEAP);
+                a.or_m8_i8(R8, off_fmap_flags, MAP_HAS_HEAP | MAP_HAS_MUT);
                 a.bind(lbl_ins_h_inc);
                 a.mov_rm(R11, R8, off_fmap_slots_ptr);
                 a.mov_rr(R9, RAX);
@@ -42734,7 +42868,7 @@ mod fast_exec {
                 a.mov_rr(R11, RCX);
                 a.and_rm(R11, R15, OFF_PTR_MASK);
                 a.inc_m32(R11, 0);
-                a.or_m8_i8(R8, off_fmap_flags, MAP_HAS_HEAP);
+                a.or_m8_i8(R8, off_fmap_flags, MAP_HAS_HEAP | MAP_HAS_MUT);
                 a.bind(lbl_ins_s_inc);
                 a.mov_rm(R11, R8, off_fmap_slots_ptr);
                 a.mov_rr(R9, RAX);
