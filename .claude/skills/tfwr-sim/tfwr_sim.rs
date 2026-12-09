@@ -29685,11 +29685,29 @@ mod fast_exec {
                 }
                 if !changed {
                     for &ne in &out { val_dec(ne); }
+                    if dst_detached && !saw_other_mut() {
+                        let ep = detached_write_epoch();
+                        if ep < TUP_OWNER_DETACHED_COUNT {
+                            let tm = ptr as *mut FTuple;
+                            let own = (TUP_OWNER_DETACHED_BASE + (ep as u32)) << TUP_OWNER_SHIFT;
+                            unsafe { (*tm).len = ((*tm).len & (TUP_HAS_HEAP | TUP_HAS_MUT | TUP_LEN_MASK)) | own; }
+                        }
+                    }
                     val_inc(v);
                     memo_put!(ptr, v);
                     return v;
                 }
                 let nv = new_tuple_owned(&out);
+                if dst_detached && !saw_other_mut() && (nv & TAG_MASK) == TAG_TUPLE {
+                    let ep = detached_write_epoch();
+                    if ep < TUP_OWNER_DETACHED_COUNT {
+                        let tm = (nv & PTR_MASK) as *mut FTuple;
+                        if unsafe { ((*tm).len & TUP_HAS_MUT) != 0 } {
+                            let own = (TUP_OWNER_DETACHED_BASE + (ep as u32)) << TUP_OWNER_SHIFT;
+                            unsafe { (*tm).len = ((*tm).len & (TUP_HAS_HEAP | TUP_HAS_MUT | TUP_LEN_MASK)) | own; }
+                        }
+                    }
+                }
                 memo_put!(ptr, nv);
                 nv
             }
@@ -29719,6 +29737,13 @@ mod fast_exec {
                             } else {
                                 val_dec(ne);
                             }
+                        }
+                    }
+                    if !saw_other_mut() {
+                        let ep = detached_write_epoch();
+                        if ep < (1u64 << (32 - LIST_DET_EPOCH_SHIFT)) {
+                            let stamp = LIST_DETACHED | ((ep as u32) << LIST_DET_EPOCH_SHIFT);
+                            lm.flags = (lm.flags & LIST_META_MASK) | stamp;
                         }
                     }
                     return v;
@@ -39979,9 +40004,11 @@ mod fast_exec {
             let off_pools_n_tup2 = std::mem::offset_of!(TlsPools, n_tup2) as i32;
             let off_pools_n_tup3 = std::mem::offset_of!(TlsPools, n_tup3) as i32;
             let off_pools_n_tup4 = std::mem::offset_of!(TlsPools, n_tup4) as i32;
+            let off_pools_n_tup8 = std::mem::offset_of!(TlsPools, n_tup8) as i32;
             let off_pools_tup2 = std::mem::offset_of!(TlsPools, tup2) as i32;
             let off_pools_tup3 = std::mem::offset_of!(TlsPools, tup3) as i32;
             let off_pools_tup4 = std::mem::offset_of!(TlsPools, tup4) as i32;
+            let off_pools_tup8 = std::mem::offset_of!(TlsPools, tup8) as i32;
             let off_pools_n_lists = std::mem::offset_of!(TlsPools, n_lists) as i32;
             let off_pools_lists = std::mem::offset_of!(TlsPools, lists) as i32;
             let has_sse41 = std::arch::is_x86_feature_detected!("sse4.1");
@@ -40191,8 +40218,9 @@ mod fast_exec {
             a.pop(RCX);
             a.ret();
             a.bind(lbl_drop_t4);
+            let lbl_drop_t8 = a.new_label();
             a.cmp32_ri(RAX, 4);
-            a.jcc(CC_NE, lbl_drop_c);
+            a.jcc(CC_NE, lbl_drop_t8);
             a.mov_rm(R8, R15, OFF_SHARED);
             a.mov_rm(R8, R8, OFF_SH_POOLS);
             a.mov_rm(RAX, R8, off_pools_n_tup4);
@@ -40201,6 +40229,22 @@ mod fast_exec {
             a.mov_mr_sib(R8, RAX, 3, off_pools_tup4, RCX);
             a.add_ri(RAX, 1);
             a.mov_mr(R8, off_pools_n_tup4, RAX);
+            a.pop(R8);
+            a.pop(RAX);
+            a.pop(RCX);
+            a.ret();
+            a.bind(lbl_drop_t8);
+            a.sub32_ri(RAX, 5);
+            a.cmp32_ri(RAX, 3);
+            a.jcc(CC_A, lbl_drop_c);
+            a.mov_rm(R8, R15, OFF_SHARED);
+            a.mov_rm(R8, R8, OFF_SH_POOLS);
+            a.mov_rm(RAX, R8, off_pools_n_tup8);
+            a.cmp_ri(RAX, 2048);
+            a.jcc(CC_AE, lbl_drop_c);
+            a.mov_mr_sib(R8, RAX, 3, off_pools_tup8, RCX);
+            a.add_ri(RAX, 1);
+            a.mov_mr(R8, off_pools_n_tup8, RAX);
             a.pop(R8);
             a.pop(RAX);
             a.pop(RCX);
@@ -43297,8 +43341,9 @@ mod fast_exec {
                 a.ret();
 
                 a.bind(lbl_c4);
+                let lbl_c8 = a.new_label();
                 a.cmp32_ri(RDX, 4);
-                a.jcc(CC_NE, lbl_c);
+                a.jcc(CC_NE, lbl_c8);
                 a.lea_r_sib(R10, R13, RSI, 3, 0);
                 a.mov_rm(R8, R10, 0);
                 a.cmp_rm(R8, R15, OFF_HEAP);
@@ -43327,6 +43372,44 @@ mod fast_exec {
                 a.mov_mr(RAX, 24, R11);
                 a.mov_rm(RCX, R10, 24);
                 a.mov_mr(RAX, 32, RCX);
+                a.mov64_ri(RCX, TAG_TUPLE);
+                a.or_rr(RAX, RCX);
+                a.ret();
+
+                a.bind(lbl_c8);
+                let lbl_c8_chk = a.new_label();
+                let lbl_c8_cp = a.new_label();
+                a.lea_r_disp(RAX, RDX, -5);
+                a.cmp32_ri(RAX, 3);
+                a.jcc(CC_A, lbl_c);
+                a.lea_r_sib(R10, R13, RSI, 3, 0);
+                a.xor32_rr(R9, R9);
+                a.bind(lbl_c8_chk);
+                a.mov_rm_sib(R8, R10, R9, 3, 0);
+                a.cmp_rm(R8, R15, OFF_HEAP);
+                a.jcc(CC_AE, lbl_c);
+                a.add_ri(R9, 1);
+                a.cmp_rr(R9, RDX);
+                a.jcc(CC_B, lbl_c8_chk);
+                a.mov_rm(RDI, R15, OFF_SHARED);
+                a.mov_rm(RDI, RDI, OFF_SH_POOLS);
+                a.mov_rm(RCX, RDI, off_pools_n_tup8);
+                a.test_rr(RCX, RCX);
+                a.jcc(CC_E, lbl_c);
+                a.sub_ri(RCX, 1);
+                a.mov_mr(RDI, off_pools_n_tup8, RCX);
+                a.mov_rm_sib(RAX, RDI, RCX, 3, off_pools_tup8);
+                a.mov_rr(RCX, RDX);
+                a.shl_ri(RCX, 32);
+                a.or_ri(RCX, 1);
+                a.mov_mr(RAX, 0, RCX);
+                a.xor32_rr(R9, R9);
+                a.bind(lbl_c8_cp);
+                a.mov_rm_sib(R8, R10, R9, 3, 0);
+                a.mov_mr_sib(RAX, R9, 3, 8, R8);
+                a.add_ri(R9, 1);
+                a.cmp_rr(R9, RDX);
+                a.jcc(CC_B, lbl_c8_cp);
                 a.mov64_ri(RCX, TAG_TUPLE);
                 a.or_rr(RAX, RCX);
                 a.ret();
