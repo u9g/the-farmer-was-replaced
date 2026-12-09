@@ -3655,7 +3655,7 @@ impl TokenStream {
     fn current_string_end_index(&self) -> usize {
         match self.current() {
             None => self.last_string_index,
-            Some(t) => t.start + t.value.chars().count(),
+            Some(t) => t.start + if t.value.is_ascii() { t.value.len() } else { t.value.chars().count() },
         }
     }
     fn current_string_start_index(&self) -> usize {
@@ -3672,9 +3672,15 @@ struct TokenList {
     last_string_index: usize,
 }
 impl TokenList {
+    #[inline(always)]
     fn add(&mut self, t: Token) {
-        self.last_string_index = t.start + t.value.chars().count();
+        self.last_string_index = t.start + if t.value.is_ascii() { t.value.len() } else { t.value.chars().count() };
         self.tokens.push(t);
+    }
+    #[inline(always)]
+    fn add_ascii(&mut self, ty: TT, value: &'static str, start: usize) {
+        self.last_string_index = start + value.len();
+        self.tokens.push(Token { ty, value: std::borrow::Cow::Borrowed(value), start });
     }
 }
 
@@ -3698,8 +3704,280 @@ fn shared_tokens(code: &str) -> R<TokenStream> {
     Ok(TokenStream { toks, pos: 0, last_string_index })
 }
 
+/// Fast zero-copy ASCII tokenizer (100% identical token stream to `tokenize` when ASCII & no `\u{0B}`).
+fn tokenize_ascii(code: &'static str) -> R<TokenList> {
+    #[inline(always)]
+    fn is_word_b(b: u8) -> bool {
+        b.is_ascii_alphanumeric() || b == b'_'
+    }
+    #[inline(always)]
+    fn is_ws_b(b: u8) -> bool {
+        b == b' ' || b == b'\t' || b == b'\r' || b == 0x0C || b == b'\n'
+    }
+    let b = code.as_bytes();
+    let n = b.len();
+    let mut stream = TokenList { tokens: Vec::with_capacity(n / 3 + 16), last_string_index: 0 };
+    stream.add_ascii(TT::NewLine, "\n", 0);
+    let mut num = 0usize;
+    while num < n {
+        let c = unsafe { *b.get_unchecked(num) };
+        match c {
+            b' ' | b'\t' | b'\r' | 0x0C => {
+                num += 1;
+                while num < n {
+                    let x = unsafe { *b.get_unchecked(num) };
+                    if x == b' ' || x == b'\t' || x == b'\r' || x == 0x0C {
+                        num += 1;
+                    } else {
+                        break;
+                    }
+                }
+            }
+            b'\n' => {
+                let mut i = num + 1;
+                while i < n {
+                    let x = unsafe { *b.get_unchecked(i) };
+                    if x == b' ' || x == b'\t' { i += 1; } else { break; }
+                }
+                stream.add_ascii(TT::NewLine, &code[num..i], num);
+                num = i;
+            }
+            b'#' => {
+                num += 1;
+                while num < n && unsafe { *b.get_unchecked(num) } != b'\n' {
+                    num += 1;
+                }
+            }
+            b'a'..=b'z' | b'A'..=b'Z' | b'_' => {
+                let mut i = num + 1;
+                while i < n && is_word_b(unsafe { *b.get_unchecked(i) }) {
+                    i += 1;
+                }
+                let s = &code[num..i];
+                let ty = match s {
+                    "if" => TT::If,
+                    "else" => TT::Else,
+                    "for" => TT::For,
+                    "or" => TT::Or,
+                    "and" => TT::And,
+                    "return" => TT::Return,
+                    "def" => TT::Def,
+                    "while" => TT::While,
+                    "elif" => TT::Elif,
+                    "break" => TT::Break,
+                    "continue" => TT::Continue,
+                    "pass" => TT::Pass,
+                    "global" => TT::Global,
+                    "import" => TT::Import,
+                    "from" => TT::From,
+                    "in" => TT::In,
+                    "not" => {
+                        let mut j = i;
+                        while j < n && is_ws_b(unsafe { *b.get_unchecked(j) }) {
+                            j += 1;
+                        }
+                        if j > i && j + 2 <= n && b[j] == b'i' && b[j + 1] == b'n' && (j + 2 == n || !is_word_b(b[j + 2])) {
+                            stream.add_ascii(TT::In, &code[num..j + 2], num);
+                            num = j + 2;
+                            continue;
+                        }
+                        TT::Not
+                    }
+                    _ => TT::Identifier,
+                };
+                stream.add_ascii(ty, s, num);
+                num = i;
+            }
+            b'0'..=b'9' => {
+                let mut i = num + 1;
+                while i < n && unsafe { *b.get_unchecked(i) }.is_ascii_digit() {
+                    i += 1;
+                }
+                let mut end = 0usize;
+                if i < n && unsafe { *b.get_unchecked(i) } == b'.' {
+                    let mut j = i + 1;
+                    while j < n && unsafe { *b.get_unchecked(j) }.is_ascii_digit() {
+                        j += 1;
+                    }
+                    if j > i + 1 && (j == n || !is_word_b(unsafe { *b.get_unchecked(j) })) {
+                        end = j;
+                    }
+                }
+                if end == 0 && (i == n || !is_word_b(unsafe { *b.get_unchecked(i) })) {
+                    end = i;
+                }
+                if end != 0 {
+                    stream.add_ascii(TT::Num, &code[num..end], num);
+                    num = end;
+                } else {
+                    let mut k = num;
+                    while k < n && !is_ws_b(b[k]) { k += 1; }
+                    let line = b[..num].iter().filter(|&&x| x == b'\n').count() + 1;
+                    return Err(format!("line {}: error_unknown_token `{}`", line, &code[num..k]));
+                }
+            }
+            b'.' => {
+                let mut j = num + 1;
+                while j < n && unsafe { *b.get_unchecked(j) }.is_ascii_digit() {
+                    j += 1;
+                }
+                if j > num + 1 && (j == n || !is_word_b(unsafe { *b.get_unchecked(j) })) {
+                    stream.add_ascii(TT::Num, &code[num..j], num);
+                    num = j;
+                } else {
+                    stream.add_ascii(TT::Dot, ".", num);
+                    num += 1;
+                }
+            }
+            b'(' => { stream.add_ascii(TT::BracketOpen, "(", num); num += 1; }
+            b')' => { stream.add_ascii(TT::BracketClose, ")", num); num += 1; }
+            b'[' => { stream.add_ascii(TT::SquareBracketOpen, "[", num); num += 1; }
+            b']' => { stream.add_ascii(TT::SquareBracketClose, "]", num); num += 1; }
+            b'{' => { stream.add_ascii(TT::CurlBraceOpen, "{", num); num += 1; }
+            b'}' => { stream.add_ascii(TT::CurlBraceClose, "}", num); num += 1; }
+            b',' => { stream.add_ascii(TT::Comma, ",", num); num += 1; }
+            b':' => { stream.add_ascii(TT::Colon, ":", num); num += 1; }
+            b'|' => { stream.add_ascii(TT::Union, "|", num); num += 1; }
+            b'=' => {
+                if num + 1 < n && b[num + 1] == b'=' {
+                    stream.add_ascii(TT::Compare, "==", num);
+                    num += 2;
+                } else {
+                    stream.add_ascii(TT::Assign, "=", num);
+                    num += 1;
+                }
+            }
+            b'!' => {
+                if num + 1 < n && b[num + 1] == b'=' {
+                    stream.add_ascii(TT::Compare, "!=", num);
+                    num += 2;
+                } else {
+                    let mut k = num;
+                    while k < n && !is_ws_b(b[k]) { k += 1; }
+                    let line = b[..num].iter().filter(|&&x| x == b'\n').count() + 1;
+                    return Err(format!("line {}: error_unknown_token `{}`", line, &code[num..k]));
+                }
+            }
+            b'<' => {
+                if num + 1 < n && b[num + 1] == b'=' {
+                    stream.add_ascii(TT::Compare, "<=", num);
+                    num += 2;
+                } else {
+                    stream.add_ascii(TT::Compare, "<", num);
+                    num += 1;
+                }
+            }
+            b'>' => {
+                if num + 1 < n && b[num + 1] == b'=' {
+                    stream.add_ascii(TT::Compare, ">=", num);
+                    num += 2;
+                } else {
+                    stream.add_ascii(TT::Compare, ">", num);
+                    num += 1;
+                }
+            }
+            b'+' => {
+                if num + 1 < n && b[num + 1] == b'=' {
+                    stream.add_ascii(TT::Assign, "+=", num);
+                    num += 2;
+                } else {
+                    stream.add_ascii(TT::Add, "+", num);
+                    num += 1;
+                }
+            }
+            b'-' => {
+                if num + 1 < n && b[num + 1] == b'=' {
+                    stream.add_ascii(TT::Assign, "-=", num);
+                    num += 2;
+                } else if num + 1 < n && b[num + 1] == b'>' {
+                    stream.add_ascii(TT::Arrow, "->", num);
+                    num += 2;
+                } else {
+                    stream.add_ascii(TT::Add, "-", num);
+                    num += 1;
+                }
+            }
+            b'*' => {
+                if num + 1 < n && b[num + 1] == b'*' {
+                    stream.add_ascii(TT::Exp, "**", num);
+                    num += 2;
+                } else if num + 1 < n && b[num + 1] == b'=' {
+                    stream.add_ascii(TT::Assign, "*=", num);
+                    num += 2;
+                } else {
+                    stream.add_ascii(TT::Mult, "*", num);
+                    num += 1;
+                }
+            }
+            b'/' => {
+                if num + 1 < n && b[num + 1] == b'/' {
+                    if num + 2 < n && b[num + 2] == b'=' {
+                        stream.add_ascii(TT::Assign, "//=", num);
+                        num += 3;
+                    } else {
+                        stream.add_ascii(TT::Mult, "//", num);
+                        num += 2;
+                    }
+                } else if num + 1 < n && b[num + 1] == b'=' {
+                    stream.add_ascii(TT::Assign, "/=", num);
+                    num += 2;
+                } else {
+                    stream.add_ascii(TT::Mult, "/", num);
+                    num += 1;
+                }
+            }
+            b'%' => {
+                if num + 1 < n && b[num + 1] == b'=' {
+                    stream.add_ascii(TT::Assign, "%=", num);
+                    num += 2;
+                } else {
+                    stream.add_ascii(TT::Mult, "%", num);
+                    num += 1;
+                }
+            }
+            b'\'' | b'"' => {
+                let mut i = num + 1;
+                while i < n {
+                    let x = unsafe { *b.get_unchecked(i) };
+                    if x == b'\n' || x == c { break; }
+                    i += 1;
+                }
+                if i < n && unsafe { *b.get_unchecked(i) } == c {
+                    stream.add_ascii(TT::Str, &code[num..i + 1], num);
+                    num = i + 1;
+                } else {
+                    let mut k = num;
+                    while k < n && !is_ws_b(b[k]) { k += 1; }
+                    let line = b[..num].iter().filter(|&&x| x == b'\n').count() + 1;
+                    return Err(format!("line {}: error_unknown_token `{}`", line, &code[num..k]));
+                }
+            }
+            _ => {
+                let mut k = num;
+                while k < n && !is_ws_b(b[k]) { k += 1; }
+                let line = b[..num].iter().filter(|&&x| x == b'\n').count() + 1;
+                return Err(format!("line {}: error_unknown_token `{}`", line, &code[num..k]));
+            }
+        }
+    }
+    while let Some(last) = stream.tokens.last() {
+        if last.ty != TT::NewLine {
+            break;
+        }
+        stream.tokens.pop();
+        stream.last_string_index = match stream.tokens.last() {
+            Some(l) => l.start + l.value.len(),
+            None => 0,
+        };
+    }
+    Ok(stream)
+}
+
 /// Tokenizer.Tokenize; the regex alternatives are matched by hand in the same order.
 fn tokenize(code: &'static str) -> R<TokenList> {
+    if code.is_ascii() && !code.as_bytes().contains(&0x0B) {
+        return tokenize_ascii(code);
+    }
     let mut text: Vec<char> = Vec::with_capacity(code.len());
     text.extend(code.chars().map(|c| if c == '\u{0B}' { '\n' } else { c }));
     let mut stream = TokenList { tokens: Vec::with_capacity(code.len() / 3 + 16), last_string_index: 0 };
@@ -4835,11 +5113,20 @@ fn parse_kept_source(name: &str, code: &Rc<String>) -> R<Rc<Node>> {
 }
 
 fn parse_source_uncached(name: &str, code: &str) -> R<Rc<Node>> {
-    let text = code.replace('\u{0B}', "\n");
-    let mut line_starts = vec![0usize];
-    for (i, c) in text.chars().enumerate() {
-        if c == '\n' {
-            line_starts.push(i + 1);
+    let mut line_starts = Vec::with_capacity(code.len() / 32 + 16);
+    line_starts.push(0usize);
+    if code.is_ascii() && !code.as_bytes().contains(&0x0B) {
+        for (i, &b) in code.as_bytes().iter().enumerate() {
+            if b == b'\n' {
+                line_starts.push(i + 1);
+            }
+        }
+    } else {
+        let text = code.replace('\u{0B}', "\n");
+        for (i, c) in text.chars().enumerate() {
+            if c == '\n' {
+                line_starts.push(i + 1);
+            }
         }
     }
     let file = Rc::new(FileInfo { name: name.to_string(), line_starts });
@@ -32769,12 +33056,39 @@ mod fast_exec {
         std::sync::OnceLock::new();
 
     fn hash_str_u64(s: &str) -> u64 {
-        let mut h: u64 = 0xcbf29ce484222325;
-        for &b in s.as_bytes() {
-            h ^= b as u64;
-            h = h.wrapping_mul(0x100000001b3);
+        let b = s.as_bytes();
+        let mut h: u64 = 0xcbf29ce484222325 ^ (b.len() as u64);
+        let mut chunks = b.chunks_exact(8);
+        for c in chunks.by_ref() {
+            let w = u64::from_le_bytes([c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7]]);
+            h = (h ^ w).wrapping_mul(0x9e3779b97f4a7c15);
+            h ^= h >> 33;
         }
-        h ^ ((s.len() as u64) << 32)
+        for &x in chunks.remainder() {
+            h = (h ^ (x as u64)).wrapping_mul(0x100000001b3);
+        }
+        h ^ (h >> 33)
+    }
+
+    static FORGOTTEN_TREES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+    thread_local! {
+        static KEPT_FAST_PROGS: std::cell::RefCell<FxMap<usize, Vec<(String, Option<std::sync::Arc<FProgram>>)>>> =
+            std::cell::RefCell::new(FxMap::default());
+    }
+
+    pub fn get_or_compile_shared_kept(name: &str, code: &Rc<String>) -> R<Option<std::sync::Arc<FProgram>>> {
+        let key = Rc::as_ptr(code) as usize;
+        if let Some(hit) = KEPT_FAST_PROGS.with(|m| {
+            m.borrow().get(&key).and_then(|v| v.iter().find(|e| e.0 == name).map(|e| e.1.clone()))
+        }) {
+            return Ok(hit);
+        }
+        let res = get_or_compile_shared(name, code)?;
+        KEPT_FAST_PROGS.with(|m| {
+            m.borrow_mut().entry(key).or_default().push((name.to_string(), res.clone()));
+        });
+        Ok(res)
     }
 
     pub fn get_or_compile_shared(name: &str, code: &str) -> R<Option<std::sync::Arc<FProgram>>> {
@@ -32789,7 +33103,15 @@ mod fast_exec {
         // Singleflight per (name, hash): thread 0 compiles once while peers for the same script
         // wait without burning duplicate parse/compile CPU, while distinct scripts compile in parallel.
         cell.get_or_init(|| match parse_source_uncached(name, code) {
-            Ok(tree) => Ok(compile_program_uncached(&tree)),
+            Ok(tree) => {
+                let compiled = compile_program_uncached(&tree);
+                if compiled.is_some()
+                    && FORGOTTEN_TREES.fetch_add(1, std::sync::atomic::Ordering::Relaxed) < 16
+                {
+                    std::mem::forget(tree);
+                }
+                Ok(compiled)
+            }
             Err(e) => Err(e),
         })
         .clone()
@@ -53513,7 +53835,7 @@ fn run_once_inner(cfg: &Config, seed: i32) -> R<RunResult> {
     }
     sim.use_fast = fast_exec::can_use(cfg, &sim);
     let main_prog = if sim.use_fast {
-        match fast_exec::get_or_compile_shared(&name, &code)? {
+        match fast_exec::get_or_compile_shared_kept(&name, &code)? {
             Some(p) => ScriptProg::Fast(p),
             None => ScriptProg::Tree(parse_kept_source(&name, &code)?),
         }
@@ -53585,7 +53907,7 @@ fn run_once_inner(cfg: &Config, seed: i32) -> R<RunResult> {
                 let bname = split_variant(base).0.file_stem().and_then(|s| s.to_str()).unwrap_or("base").to_string();
                 let bcode = read_source(base).ok_or_else(|| format!("cannot read {}", base.display()))?;
                 let bprog = if sim.use_fast {
-                    match fast_exec::get_or_compile_shared(&bname, &bcode)? {
+                    match fast_exec::get_or_compile_shared_kept(&bname, &bcode)? {
                         Some(p) => ScriptProg::Fast(p),
                         None => {
                             let t = parse_kept_source(&bname, &bcode)?;
