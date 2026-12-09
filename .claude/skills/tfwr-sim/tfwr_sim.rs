@@ -34319,74 +34319,73 @@ mod fast_exec {
         })
     }
 
+    #[repr(C, align(64))]
+    pub struct AlignedOps32(pub [i32; 64]);
+
     #[cfg(target_arch = "x86_64")]
     #[inline(always)]
     #[target_feature(enable = "avx2")]
-    unsafe fn min_ops_run_avx2(ops_run: &[i64; 64], n: usize, default: i64) -> i64 {
+    unsafe fn min_ops_run_avx2(ops_run: &[i32; 64], n: usize, default: i32) -> i32 {
         use std::arch::x86_64::*;
         let ptr = ops_run.as_ptr();
-        let mut vmin = _mm256_set1_epi64x(i64::MAX);
+        let mut vmin = _mm256_set1_epi32(i32::MAX);
         let mut i = 0usize;
         while i < n {
             let v = _mm256_loadu_si256(ptr.add(i) as *const __m256i);
-            let gt = _mm256_cmpgt_epi64(vmin, v);
-            vmin = _mm256_blendv_epi8(vmin, v, gt);
-            i += 4;
+            vmin = _mm256_min_epi32(vmin, v);
+            i += 8;
         }
         let lo = _mm256_castsi256_si128(vmin);
         let hi = _mm256_extracti128_si256::<1>(vmin);
-        let gt1 = _mm_cmpgt_epi64(lo, hi);
-        let m2 = _mm_blendv_epi8(lo, hi, gt1);
-        let a = _mm_cvtsi128_si64(m2);
-        let b = _mm_extract_epi64::<1>(m2);
-        let m = if a < b { a } else { b };
-        if m < i64::MAX { m } else { default }
+        let m4 = _mm_min_epi32(lo, hi);
+        let m2 = _mm_min_epi32(m4, _mm_shuffle_epi32::<0x4E>(m4));
+        let m1 = _mm_min_epi32(m2, _mm_shuffle_epi32::<0xB1>(m2));
+        let m = _mm_cvtsi128_si32(m1);
+        if m < i32::MAX { m } else { default }
     }
 
     #[cfg(target_arch = "x86_64")]
     #[inline(always)]
     #[target_feature(enable = "avx2")]
-    unsafe fn scan_in_win_and_min_avx2(ops_run: &[i64; 64], n: usize, num: i64) -> (u64, i64) {
+    unsafe fn scan_in_win_and_min_avx2(ops_run: &[i32; 64], n: usize, num: i32) -> (u64, i32) {
         use std::arch::x86_64::*;
         let ptr = ops_run.as_ptr();
-        let vnum = _mm256_set1_epi64x(num);
-        let mut vmin = _mm256_set1_epi64x(i64::MAX);
+        let vnum = _mm256_set1_epi32(num);
+        let mut vmin = _mm256_set1_epi32(i32::MAX);
         let mut in_win = 0u64;
         let mut i = 0usize;
         while i < n {
             let v = _mm256_loadu_si256(ptr.add(i) as *const __m256i);
-            let gt_num = _mm256_cmpgt_epi64(v, vnum);
-            let le_bits = (!(_mm256_movemask_pd(_mm256_castsi256_pd(gt_num)) as u32) & 0xf) as u64;
+            let gt_num = _mm256_cmpgt_epi32(v, vnum);
+            let le_bits = (!(_mm256_movemask_ps(_mm256_castsi256_ps(gt_num)) as u32) & 0xff) as u64;
             in_win |= le_bits << i;
-            let gt_min = _mm256_cmpgt_epi64(vmin, v);
-            vmin = _mm256_blendv_epi8(vmin, v, gt_min);
-            i += 4;
+            vmin = _mm256_min_epi32(vmin, v);
+            i += 8;
         }
         let lo = _mm256_castsi256_si128(vmin);
         let hi = _mm256_extracti128_si256::<1>(vmin);
-        let gt1 = _mm_cmpgt_epi64(lo, hi);
-        let m2 = _mm_blendv_epi8(lo, hi, gt1);
-        let a = _mm_cvtsi128_si64(m2);
-        let b = _mm_extract_epi64::<1>(m2);
-        let m = if a < b { a } else { b };
+        let m4 = _mm_min_epi32(lo, hi);
+        let m2 = _mm_min_epi32(m4, _mm_shuffle_epi32::<0x4E>(m4));
+        let m1 = _mm_min_epi32(m2, _mm_shuffle_epi32::<0xB1>(m2));
+        let m = _mm_cvtsi128_si32(m1);
         (in_win, m)
     }
 
     #[cfg(target_arch = "x86_64")]
     #[inline(always)]
     #[target_feature(enable = "avx2")]
-    unsafe fn le_mask_avx2(ops_run: &[i64; 64], n: usize, bound: i64) -> u64 {
+    unsafe fn le_mask_avx2(ops_run: &[i32; 64], n: usize, bound: i32) -> u64 {
         use std::arch::x86_64::*;
         let ptr = ops_run.as_ptr();
-        let vb = _mm256_set1_epi64x(bound);
+        let vb = _mm256_set1_epi32(bound);
         let mut mask = 0u64;
         let mut i = 0usize;
         while i < n {
             let v = _mm256_loadu_si256(ptr.add(i) as *const __m256i);
-            let gt = _mm256_cmpgt_epi64(v, vb);
-            let le_bits = (!(_mm256_movemask_pd(_mm256_castsi256_pd(gt)) as u32) & 0xf) as u64;
+            let gt = _mm256_cmpgt_epi32(v, vb);
+            let le_bits = (!(_mm256_movemask_ps(_mm256_castsi256_ps(gt)) as u32) & 0xff) as u64;
             mask |= le_bits << i;
-            i += 4;
+            i += 8;
         }
         mask
     }
@@ -34394,88 +34393,66 @@ mod fast_exec {
     #[cfg(target_arch = "x86_64")]
     #[inline(never)]
     #[target_feature(enable = "avx2")]
-    unsafe fn min_and_eq_mask_avx2(ops_run: &[i64; 64], n: usize, default: i64) -> (i64, u64) {
+    unsafe fn min_and_eq_mask_avx2(ops_run: &[i32; 64], n: usize, default: i64) -> (i64, u64) {
         use std::arch::x86_64::*;
         let ptr = ops_run.as_ptr();
-        // Unused slots n..64 are always i64::MAX, so zero-branch 8/16/32 specializations are exact!
-        macro_rules! hmin4 {
-            ($vmin:expr) => {{
-                let lo = _mm256_castsi256_si128($vmin);
-                let hi = _mm256_extracti128_si256::<1>($vmin);
-                let m2 = _mm_blendv_epi8(lo, hi, _mm_cmpgt_epi64(lo, hi));
-                let a = _mm_cvtsi128_si64(m2);
-                let b = _mm_extract_epi64::<1>(m2);
-                if a < b { a } else { b }
+        // Unused slots n..64 are always i32::MAX, so zero-branch 8/16/32 specializations are exact!
+        macro_rules! hmin8 {
+            ($v:expr) => {{
+                let lo = _mm256_castsi256_si128($v);
+                let hi = _mm256_extracti128_si256::<1>($v);
+                let m4 = _mm_min_epi32(lo, hi);
+                let m2 = _mm_min_epi32(m4, _mm_shuffle_epi32::<0x4E>(m4));
+                let m1 = _mm_min_epi32(m2, _mm_shuffle_epi32::<0xB1>(m2));
+                _mm_cvtsi128_si32(m1)
             }};
-        }
-        macro_rules! v_min {
-            ($a:expr, $b:expr) => { _mm256_blendv_epi8($a, $b, _mm256_cmpgt_epi64($a, $b)) };
         }
         if n <= 8 {
             let v0 = _mm256_loadu_si256(ptr as *const __m256i);
-            let v1 = _mm256_loadu_si256(ptr.add(4) as *const __m256i);
-            let m = hmin4!(v_min!(v0, v1));
-            if m == i64::MAX { return (default, 0); }
-            let vm = _mm256_set1_epi64x(m);
-            let eq = ((_mm256_movemask_pd(_mm256_castsi256_pd(_mm256_cmpeq_epi64(v0, vm))) as u64) & 0xf)
-                | (((_mm256_movemask_pd(_mm256_castsi256_pd(_mm256_cmpeq_epi64(v1, vm))) as u64) & 0xf) << 4);
-            return (m, eq);
+            let m = hmin8!(v0);
+            if m == i32::MAX { return (default, 0); }
+            let vm = _mm256_set1_epi32(m);
+            let eq = (_mm256_movemask_ps(_mm256_castsi256_ps(_mm256_cmpeq_epi32(v0, vm))) as u32) as u64;
+            return (m as i64, eq);
         }
         if n <= 16 {
             let v0 = _mm256_loadu_si256(ptr as *const __m256i);
-            let v1 = _mm256_loadu_si256(ptr.add(4) as *const __m256i);
-            let v2 = _mm256_loadu_si256(ptr.add(8) as *const __m256i);
-            let v3 = _mm256_loadu_si256(ptr.add(12) as *const __m256i);
-            let m01 = v_min!(v0, v1);
-            let m23 = v_min!(v2, v3);
-            let m = hmin4!(v_min!(m01, m23));
-            if m == i64::MAX { return (default, 0); }
-            let vm = _mm256_set1_epi64x(m);
-            let eq = ((_mm256_movemask_pd(_mm256_castsi256_pd(_mm256_cmpeq_epi64(v0, vm))) as u64) & 0xf)
-                | (((_mm256_movemask_pd(_mm256_castsi256_pd(_mm256_cmpeq_epi64(v1, vm))) as u64) & 0xf) << 4)
-                | (((_mm256_movemask_pd(_mm256_castsi256_pd(_mm256_cmpeq_epi64(v2, vm))) as u64) & 0xf) << 8)
-                | (((_mm256_movemask_pd(_mm256_castsi256_pd(_mm256_cmpeq_epi64(v3, vm))) as u64) & 0xf) << 12);
-            return (m, eq);
+            let v1 = _mm256_loadu_si256(ptr.add(8) as *const __m256i);
+            let m = hmin8!(_mm256_min_epi32(v0, v1));
+            if m == i32::MAX { return (default, 0); }
+            let vm = _mm256_set1_epi32(m);
+            let eq = ((_mm256_movemask_ps(_mm256_castsi256_ps(_mm256_cmpeq_epi32(v0, vm))) as u32) as u64)
+                | (((_mm256_movemask_ps(_mm256_castsi256_ps(_mm256_cmpeq_epi32(v1, vm))) as u32) as u64) << 8);
+            return (m as i64, eq);
         }
         if n <= 32 {
             let v0 = _mm256_loadu_si256(ptr as *const __m256i);
-            let v1 = _mm256_loadu_si256(ptr.add(4) as *const __m256i);
-            let v2 = _mm256_loadu_si256(ptr.add(8) as *const __m256i);
-            let v3 = _mm256_loadu_si256(ptr.add(12) as *const __m256i);
-            let v4 = _mm256_loadu_si256(ptr.add(16) as *const __m256i);
-            let v5 = _mm256_loadu_si256(ptr.add(20) as *const __m256i);
-            let v6 = _mm256_loadu_si256(ptr.add(24) as *const __m256i);
-            let v7 = _mm256_loadu_si256(ptr.add(28) as *const __m256i);
-            let m01 = v_min!(v0, v1);
-            let m23 = v_min!(v2, v3);
-            let m45 = v_min!(v4, v5);
-            let m67 = v_min!(v6, v7);
-            let m = hmin4!(v_min!(v_min!(m01, m23), v_min!(m45, m67)));
-            if m == i64::MAX { return (default, 0); }
-            let vm = _mm256_set1_epi64x(m);
-            let eq = ((_mm256_movemask_pd(_mm256_castsi256_pd(_mm256_cmpeq_epi64(v0, vm))) as u64) & 0xf)
-                | (((_mm256_movemask_pd(_mm256_castsi256_pd(_mm256_cmpeq_epi64(v1, vm))) as u64) & 0xf) << 4)
-                | (((_mm256_movemask_pd(_mm256_castsi256_pd(_mm256_cmpeq_epi64(v2, vm))) as u64) & 0xf) << 8)
-                | (((_mm256_movemask_pd(_mm256_castsi256_pd(_mm256_cmpeq_epi64(v3, vm))) as u64) & 0xf) << 12)
-                | (((_mm256_movemask_pd(_mm256_castsi256_pd(_mm256_cmpeq_epi64(v4, vm))) as u64) & 0xf) << 16)
-                | (((_mm256_movemask_pd(_mm256_castsi256_pd(_mm256_cmpeq_epi64(v5, vm))) as u64) & 0xf) << 20)
-                | (((_mm256_movemask_pd(_mm256_castsi256_pd(_mm256_cmpeq_epi64(v6, vm))) as u64) & 0xf) << 24)
-                | (((_mm256_movemask_pd(_mm256_castsi256_pd(_mm256_cmpeq_epi64(v7, vm))) as u64) & 0xf) << 28);
-            return (m, eq);
+            let v1 = _mm256_loadu_si256(ptr.add(8) as *const __m256i);
+            let v2 = _mm256_loadu_si256(ptr.add(16) as *const __m256i);
+            let v3 = _mm256_loadu_si256(ptr.add(24) as *const __m256i);
+            let m = hmin8!(_mm256_min_epi32(_mm256_min_epi32(v0, v1), _mm256_min_epi32(v2, v3)));
+            if m == i32::MAX { return (default, 0); }
+            let vm = _mm256_set1_epi32(m);
+            let eq = ((_mm256_movemask_ps(_mm256_castsi256_ps(_mm256_cmpeq_epi32(v0, vm))) as u32) as u64)
+                | (((_mm256_movemask_ps(_mm256_castsi256_ps(_mm256_cmpeq_epi32(v1, vm))) as u32) as u64) << 8)
+                | (((_mm256_movemask_ps(_mm256_castsi256_ps(_mm256_cmpeq_epi32(v2, vm))) as u32) as u64) << 16)
+                | (((_mm256_movemask_ps(_mm256_castsi256_ps(_mm256_cmpeq_epi32(v3, vm))) as u32) as u64) << 24);
+            return (m as i64, eq);
         }
-        let m = min_ops_run_avx2(ops_run, n, default);
+        let m = min_ops_run_avx2(ops_run, n, i32::MAX);
+        if m == i32::MAX { return (default, 0); }
         let eq = le_mask_avx2(ops_run, n, m);
-        (m, eq)
+        (m as i64, eq)
     }
 
     #[inline(always)]
-    fn masked_min_and_eq_i64(ops: &[i64], mut mask: u64, default: i64) -> (i64, u64) {
+    fn masked_min_and_eq_i32(ops: &[i32], mut mask: u64, default: i64) -> (i64, u64) {
         if mask == 0 {
             return (default, 0);
         }
         if mask.is_power_of_two() {
             let i = mask.trailing_zeros() as usize;
-            return (unsafe { *ops.get_unchecked(i) }, mask);
+            return (unsafe { *ops.get_unchecked(i) } as i64, mask);
         }
         let i0 = mask.trailing_zeros() as usize;
         let mut m = unsafe { *ops.get_unchecked(i0) };
@@ -34490,12 +34467,12 @@ mod fast_exec {
             eq = if v < m { bit } else { eq_or };
             m = m.min(v);
         }
-        if m < i64::MAX { (m, eq) } else { (default, 0) }
+        if m < i32::MAX { (m as i64, eq) } else { (default, 0) }
     }
 
     #[inline(always)]
     unsafe fn min_and_eq_fast<const AVX2: bool>(
-        ops_run: &[i64; 64],
+        ops_run: &[i32; 64],
         running: u64,
         in_win: u64,
         n: usize,
@@ -34508,25 +34485,26 @@ mod fast_exec {
         }
         if msk.is_power_of_two() {
             let i = msk.trailing_zeros() as usize;
-            return (*ops_run.get_unchecked(i), msk);
+            return (*ops_run.get_unchecked(i) as i64, msk);
         }
         #[cfg(target_arch = "x86_64")]
         if AVX2 {
             let (m, eq) = min_and_eq_mask_avx2(ops_run, n, default);
             return (m, eq & running);
         }
-        masked_min_and_eq_i64(ops_run, msk, default)
+        masked_min_and_eq_i32(ops_run, msk, default)
     }
 
     #[inline(always)]
-    fn masked_min_i64(ops: &[i64], mut mask: u64, default: i64) -> i64 {
+    fn masked_min_i32(ops: &[i32], mut mask: u64, default: i64) -> i64 {
         if mask == 0 {
             return default;
         }
         if mask.is_power_of_two() {
-            return unsafe { *ops.get_unchecked(mask.trailing_zeros() as usize) };
+            let v = unsafe { *ops.get_unchecked(mask.trailing_zeros() as usize) };
+            return if v == i32::MAX { default } else { v as i64 };
         }
-        let mut m = i64::MAX;
+        let mut m = i32::MAX;
         while mask != 0 {
             let i = mask.trailing_zeros() as usize;
             mask &= mask - 1;
@@ -34535,83 +34513,62 @@ mod fast_exec {
                 m = v;
             }
         }
-        m
+        if m < i32::MAX { m as i64 } else { default }
     }
 
     #[inline(always)]
-    fn min_ops_run(ops_run: &[i64; 64], n: usize, default: i64) -> i64 {
-        let mut m = i64::MAX;
+    fn min_ops_run(ops_run: &[i32; 64], n: usize, default: i64) -> i64 {
+        let mut m = i32::MAX;
         for i in 0..n {
             let v = unsafe { *ops_run.get_unchecked(i) };
             if v < m {
                 m = v;
             }
         }
-        if m < i64::MAX { m } else { default }
-    }
-
-    #[inline(always)]
-    unsafe fn min_ops_fast<const AVX2: bool>(
-        ops_run: &[i64; 64],
-        running: u64,
-        in_win: u64,
-        n: usize,
-        default: i64,
-    ) -> i64 {
-        let rw = running & in_win;
-        let msk = if rw != 0 { rw } else { running };
-        if msk == 0 {
-            return default;
-        }
-        if msk.is_power_of_two() {
-            return *ops_run.get_unchecked(msk.trailing_zeros() as usize);
-        }
-        #[cfg(target_arch = "x86_64")]
-        if AVX2 && n > 4 && msk.count_ones() > 4 {
-            return min_ops_run_avx2(ops_run, n, default);
-        }
-        masked_min_i64(ops_run, msk, default)
+        if m < i32::MAX { m as i64 } else { default }
     }
 
     #[inline(always)]
     unsafe fn scan_in_win_and_min_fast<const AVX2: bool>(
-        ops_run: &[i64; 64],
+        ops_run: &[i32; 64],
         running: u64,
         n: usize,
         num: i64,
     ) -> (u64, i64) {
+        let num32 = num as i32;
         #[cfg(target_arch = "x86_64")]
         if AVX2 && n > 4 && running.count_ones() > 4 {
-            let (raw_win, m) = scan_in_win_and_min_avx2(ops_run, n, num);
-            return (raw_win & running, m);
+            let (raw_win, m) = scan_in_win_and_min_avx2(ops_run, n, num32);
+            let min_op = if m < i32::MAX { m as i64 } else { i64::MAX };
+            return (raw_win & running, min_op);
         }
         let mut in_win = 0u64;
-        let mut min_op = i64::MAX;
+        let mut min_op = i32::MAX;
         let mut pm = running;
         while pm != 0 {
             let i = pm.trailing_zeros() as usize;
             pm &= pm - 1;
             let oi = *ops_run.get_unchecked(i);
-            if oi <= num {
+            if oi <= num32 {
                 in_win |= 1u64 << i;
             }
             if oi < min_op {
                 min_op = oi;
             }
         }
-        (in_win, min_op)
+        (in_win, if min_op < i32::MAX { min_op as i64 } else { i64::MAX })
     }
 
     #[inline(always)]
     unsafe fn le_mask_fast<const AVX2: bool>(
-        ops_run: &[i64; 64],
+        ops_run: &[i32; 64],
         cand_mask: u64,
         n: usize,
         bound: i64,
     ) -> u64 {
         #[cfg(target_arch = "x86_64")]
         if AVX2 && n > 4 && cand_mask.count_ones() > 4 {
-            return le_mask_avx2(ops_run, n, bound) & cand_mask;
+            return le_mask_avx2(ops_run, n, bound as i32) & cand_mask;
         }
         cand_mask
     }
@@ -34633,7 +34590,7 @@ mod fast_exec {
         pub m_in_win: u64,
         pub win_num: i64,
         pub unflushed_ops: i64,
-        pub ops_run: [i64; 64],
+        pub ops_run: AlignedOps32,
         pub global_op_count: i64,
         pub next_execution_time: i64,
         pub sleepers: Vec<(usize, usize, i64)>,       // (drone_idx, item_id, period)
@@ -34666,8 +34623,8 @@ mod fast_exec {
             let mut main = Box::new(FastDrone::new_main(&prog, &const_strs, cow_uid, rng));
             let mut drone_ptrs = [ptr::null_mut(); 64];
             drone_ptrs[0] = &mut *main as *mut FastDrone;
-            let mut ops_run = [i64::MAX; 64];
-            ops_run[0] = 0;
+            let mut ops_run = AlignedOps32([i32::MAX; 64]);
+            ops_run.0[0] = 0;
             FastExec {
                 prog,
                 const_strs,
@@ -34715,11 +34672,11 @@ mod fast_exec {
                 self.m_present |= bit;
                 if d.awaited_drone_id >= 0 {
                     self.m_await |= bit;
-                    self.ops_run[i] = i64::MAX;
+                    self.ops_run.0[i] = i32::MAX;
                     self.m_in_win &= nb;
                 } else {
                     self.m_await &= nb;
-                    self.ops_run[i] = d.op;
+                    self.ops_run.0[i] = d.op as i32;
                     if d.op <= self.win_num {
                         self.m_in_win |= bit;
                     } else {
@@ -34747,7 +34704,7 @@ mod fast_exec {
                 self.m_anchor &= nb;
                 self.m_sleep &= nb;
                 self.m_in_win &= nb;
-                self.ops_run[i] = i64::MAX;
+                self.ops_run.0[i] = i32::MAX;
             }
         }
 
@@ -35001,7 +34958,7 @@ mod fast_exec {
                             self.unflushed_ops += new_anchor - old_anchor;
                             if si < 64 {
                                 let bit = 1u64 << si;
-                                self.ops_run[si] = new_anchor;
+                                self.ops_run.0[si] = new_anchor as i32;
                                 self.m_anchor |= bit;
                                 if new_anchor > num { self.m_in_win &= !bit; } else { self.m_in_win |= bit; }
                             }
@@ -35048,7 +35005,7 @@ mod fast_exec {
                         self.unflushed_ops += skip_delta;
                         if si < 64 {
                             let bit = 1u64 << si;
-                            self.ops_run[si] = new_op;
+                            self.ops_run.0[si] = new_op as i32;
                             if new_op > num { self.m_in_win &= !bit; } else { self.m_in_win |= bit; }
                         }
                     }
@@ -51059,11 +51016,11 @@ mod fast_exec {
         let running = fe.m_present & !fe.m_await;
         let special = running & fe.m_special & !fe.m_lonly & !fe.m_lonly_world & !fe.m_anchor;
         if (special & !fe.m_sleep) == 0 {
-            return SkipRes::Direct(min_ops_run(&fe.ops_run, n, num));
+            return SkipRes::Direct(min_ops_run(&fe.ops_run.0, n, num));
         }
         let non_special_unanchored = (running & !fe.m_anchor & !special) & fe.m_in_win;
         if non_special_unanchored != 0 {
-            limit = limit.min(masked_min_i64(&fe.ops_run, non_special_unanchored, i64::MAX));
+            limit = limit.min(masked_min_i32(&fe.ops_run.0, non_special_unanchored, i64::MAX));
         }
         let special_mask = special & !fe.m_sleep;
         let sleep_ok = sim.items[ITEM_POWER] != 0.0 || sim.unlock_fast[UNLOCK_SUNFLOWERS] == 0;
@@ -51173,7 +51130,7 @@ mod fast_exec {
                                 if has_it { fe.cell_sleepers_has_items = true; }
                                 if has_clock { fe.cell_sleepers_has_clock = true; }
                                 let bit = 1u64 << si;
-                                unsafe { *fe.ops_run.get_unchecked_mut(si) = q; }
+                                unsafe { *fe.ops_run.0.get_unchecked_mut(si) = q as i32; }
                                 fe.m_in_win &= !bit;
                                 fe.m_anchor |= bit;
                                 fe.m_special |= bit;
@@ -51354,7 +51311,7 @@ mod fast_exec {
                 }
                 let bit = 1u64 << si;
                 let nb = !bit;
-                unsafe { *fe.ops_run.get_unchecked_mut(si) = c; }
+                unsafe { *fe.ops_run.0.get_unchecked_mut(si) = c as i32; }
                 if c > num { fe.m_in_win &= nb; } else { fe.m_in_win |= bit; }
                 if c == d.cell_anchor {
                     d.anchor_flag = true;
@@ -51526,7 +51483,7 @@ mod fast_exec {
                 fe.m_sleep = 0;
                 fe.m_in_win = 0;
                 fe.unflushed_ops = 0;
-                fe.ops_run = [i64::MAX; 64];
+                fe.ops_run.0 = [i32::MAX; 64];
                 let ops_i = if sim.tweak.compute != 1.0 { (ACTION_OPS * sim.tweak.action_scale()).round() as i64 } else { 200 };
                 let d0 = fe.drones[0].as_mut().unwrap();
                 if d0.has_pending_ret {
@@ -52359,7 +52316,7 @@ mod fast_exec {
             }
             let g_after = if fe.drones.len() <= 64 {
                 let running = fe.m_present & !fe.m_await;
-                masked_min_i64(&fe.ops_run, running, num)
+                masked_min_i32(&fe.ops_run.0, running, num)
             } else {
                 let mut m = i64::MAX;
                 for d in fe.drones.iter().flatten() {
@@ -52591,10 +52548,10 @@ mod fast_exec {
                 if let Err(e) = jit::finish_drone_jit_slot(d, ctx) {
                     set_jit_err(prog, d, e);
                 }
-                let old_op = unsafe { *fe.ops_run.get_unchecked(di) };
+                let old_op = unsafe { *fe.ops_run.0.get_unchecked(di) } as i64;
                 let op_i = d.op;
                 fe.unflushed_ops += op_i - old_op;
-                unsafe { *fe.ops_run.get_unchecked_mut(di) = op_i; }
+                unsafe { *fe.ops_run.0.get_unchecked_mut(di) = op_i as i32; }
                 if op_i > num { fe.m_in_win &= nb_mask; }
                 if d.se_tag != SE_NONE {
                     fe.m_se |= bit;
@@ -52616,7 +52573,7 @@ mod fast_exec {
         run_drone_vm(sim, prog, const_strs, d, ctx, num, false, num, num + 1, &mut dummy, active);
         let op_i = d.op;
         fe.unflushed_ops += op_i - old_op;
-        unsafe { *fe.ops_run.get_unchecked_mut(i) = op_i; }
+        unsafe { *fe.ops_run.0.get_unchecked_mut(i) = op_i as i32; }
         if op_i > num { fe.m_in_win &= nb_mask; }
         if d.se_tag != SE_NONE {
             fe.m_se |= bit;
@@ -52956,7 +52913,7 @@ mod fast_exec {
         if (fe.over_mask & !handled_over) != 0 || !fe.over_list.is_empty() {
             settle_virtual_overshoot(fe, num, handled_over);
         }
-        if fe.drones.len() > 64 {
+        if fe.drones.len() > 64 || num >= 0x7000_0000 {
             return execute_one_chunk_large(
                 sim, fe, prog,
                 #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
@@ -52999,7 +52956,7 @@ mod fast_exec {
             {
                 let running = fe.m_present & !fe.m_await;
                 let n = fe.drones.len();
-                let (in_win, min_op) = unsafe { scan_in_win_and_min_fast::<AVX2>(&fe.ops_run, running, n, num) };
+                let (in_win, min_op) = unsafe { scan_in_win_and_min_fast::<AVX2>(&fe.ops_run.0, running, n, num) };
                 fe.m_in_win = in_win;
                 // Ultra-fast skip when every active drone is mid-action or anchored beyond `num`!
                 if in_win == 0 && !sim.paused {
@@ -53055,33 +53012,33 @@ mod fast_exec {
                                 (i64::MAX, 0u64)
                             } else if peers_in_win.is_power_of_two() {
                                 let pi = peers_in_win.trailing_zeros() as usize;
-                                (unsafe { *fe.ops_run.get_unchecked(pi) }, peers_in_win)
+                                (unsafe { *fe.ops_run.0.get_unchecked(pi) } as i64, peers_in_win)
                             } else {
                                 #[cfg(target_arch = "x86_64")]
                                 if AVX2 {
-                                    let saved = unsafe { *fe.ops_run.get_unchecked(only_di) };
-                                    unsafe { *fe.ops_run.get_unchecked_mut(only_di) = i64::MAX; }
-                                    let (pm, peq) = unsafe { min_and_eq_mask_avx2(&fe.ops_run, fe.drones.len(), i64::MAX) };
-                                    unsafe { *fe.ops_run.get_unchecked_mut(only_di) = saved; }
+                                    let saved = unsafe { *fe.ops_run.0.get_unchecked(only_di) };
+                                    unsafe { *fe.ops_run.0.get_unchecked_mut(only_di) = i32::MAX; }
+                                    let (pm, peq) = unsafe { min_and_eq_mask_avx2(&fe.ops_run.0, fe.drones.len(), i64::MAX) };
+                                    unsafe { *fe.ops_run.0.get_unchecked_mut(only_di) = saved; }
                                     (pm, peq & peers_in_win)
                                 } else {
-                                    masked_min_and_eq_i64(&fe.ops_run, peers_in_win, i64::MAX)
+                                    masked_min_and_eq_i32(&fe.ops_run.0, peers_in_win, i64::MAX)
                                 }
                                 #[cfg(not(target_arch = "x86_64"))]
                                 {
-                                    masked_min_and_eq_i64(&fe.ops_run, peers_in_win, i64::MAX)
+                                    masked_min_and_eq_i32(&fe.ops_run.0, peers_in_win, i64::MAX)
                                 }
                             };
                             Some((only_di, runnable_mask, pm, peq, false))
                         } else {
                             let mut rm0 = runnable_mask;
-                            let mut m1 = i64::MAX;
-                            let mut m2 = i64::MAX;
+                            let mut m1 = i32::MAX;
+                            let mut m2 = i32::MAX;
                             let mut lead_di = 0usize;
                             while rm0 != 0 {
                                 let j = rm0.trailing_zeros() as usize;
                                 rm0 &= rm0 - 1;
-                                let o = unsafe { *fe.ops_run.get_unchecked(j) };
+                                let o = unsafe { *fe.ops_run.0.get_unchecked(j) };
                                 let lt1 = o < m1;
                                 let m2_cand = std::hint::select_unpredictable(o < m2, o, m2);
                                 m2 = std::hint::select_unpredictable(lt1, m1, m2_cand);
@@ -53093,24 +53050,24 @@ mod fast_exec {
                                 let peers_in_win = (running & !lead_bit) & fe.m_in_win;
                                 let (pm, peq) = if peers_in_win.is_power_of_two() {
                                     let pi = peers_in_win.trailing_zeros() as usize;
-                                    (unsafe { *fe.ops_run.get_unchecked(pi) }, peers_in_win)
+                                    (unsafe { *fe.ops_run.0.get_unchecked(pi) } as i64, peers_in_win)
                                 } else {
                                     #[cfg(target_arch = "x86_64")]
                                     if AVX2 {
-                                        let saved = unsafe { *fe.ops_run.get_unchecked(lead_di) };
-                                        unsafe { *fe.ops_run.get_unchecked_mut(lead_di) = i64::MAX; }
-                                        let (pm, peq) = unsafe { min_and_eq_mask_avx2(&fe.ops_run, fe.drones.len(), i64::MAX) };
-                                        unsafe { *fe.ops_run.get_unchecked_mut(lead_di) = saved; }
+                                        let saved = unsafe { *fe.ops_run.0.get_unchecked(lead_di) };
+                                        unsafe { *fe.ops_run.0.get_unchecked_mut(lead_di) = i32::MAX; }
+                                        let (pm, peq) = unsafe { min_and_eq_mask_avx2(&fe.ops_run.0, fe.drones.len(), i64::MAX) };
+                                        unsafe { *fe.ops_run.0.get_unchecked_mut(lead_di) = saved; }
                                         (pm, peq & peers_in_win)
                                     } else {
-                                        masked_min_and_eq_i64(&fe.ops_run, peers_in_win, i64::MAX)
+                                        masked_min_and_eq_i32(&fe.ops_run.0, peers_in_win, i64::MAX)
                                     }
                                     #[cfg(not(target_arch = "x86_64"))]
                                     {
-                                        masked_min_and_eq_i64(&fe.ops_run, peers_in_win, i64::MAX)
+                                        masked_min_and_eq_i32(&fe.ops_run.0, peers_in_win, i64::MAX)
                                     }
                                 };
-                                if m1 < pm {
+                                if (m1 as i64) < pm {
                                     Some((lead_di, lead_bit, pm, peq, true))
                                 } else {
                                     None
@@ -53168,7 +53125,7 @@ mod fast_exec {
                             }
                             let nb = !only_bit;
                             let op_i = d.op;
-                            unsafe { *fe.ops_run.get_unchecked_mut(only_di) = op_i; }
+                            unsafe { *fe.ops_run.0.get_unchecked_mut(only_di) = op_i as i32; }
                             fe.m_in_win &= !(((op_i > num) as u64) << only_di);
                             if d.se_tag != SE_NONE {
                                 fe.m_se |= only_bit;
@@ -53240,10 +53197,10 @@ mod fast_exec {
                                         if let Err(e) = jit::finish_drone_jit_slot(d, ctx) {
                                             set_jit_err(prog, d, e);
                                         }
-                                        let old_op = unsafe { *fe.ops_run.get_unchecked(i) };
+                                        let old_op = unsafe { *fe.ops_run.0.get_unchecked(i) } as i64;
                                         let op_i = d.op;
                                         unflushed_add += op_i - old_op;
-                                        unsafe { *fe.ops_run.get_unchecked_mut(i) = op_i; }
+                                        unsafe { *fe.ops_run.0.get_unchecked_mut(i) = op_i as i32; }
                                         clr_win |= ((op_i > num) as u64) << i;
                                         if d.se_tag != SE_NONE {
                                             set_se |= bit;
@@ -53278,7 +53235,7 @@ mod fast_exec {
                                     let nb = !bit;
                                     let op_i = d.op;
                                     fe.unflushed_ops += op_i - old_op;
-                                    unsafe { *fe.ops_run.get_unchecked_mut(i) = op_i; }
+                                    unsafe { *fe.ops_run.0.get_unchecked_mut(i) = op_i as i32; }
                                     if op_i > num { fe.m_in_win &= nb; }
                                     if d.se_tag != SE_NONE {
                                         fe.m_se |= bit;
@@ -53318,7 +53275,7 @@ mod fast_exec {
                     match res {
                         Some(r) => r,
                         None => {
-                            let (m, eq) = unsafe { min_and_eq_fast::<AVX2>(&fe.ops_run, running, fe.m_in_win, fe.drones.len(), num) };
+                            let (m, eq) = unsafe { min_and_eq_fast::<AVX2>(&fe.ops_run.0, running, fe.m_in_win, fe.drones.len(), num) };
                             (m, Some(eq))
                         }
                     }
@@ -53341,7 +53298,7 @@ mod fast_exec {
                         let mut di_mask = if cand != 0 {
                             match eq_mask_opt {
                                 Some(eq) => cand & eq,
-                                None => unsafe { le_mask_fast::<AVX2>(&fe.ops_run, cand, fe.drones.len(), cur_g) },
+                                None => unsafe { le_mask_fast::<AVX2>(&fe.ops_run.0, cand, fe.drones.len(), cur_g) },
                             }
                         } else {
                             0
@@ -53373,7 +53330,7 @@ mod fast_exec {
                         while di_mask != 0 && fe.global_op_count <= num {
                             let di = di_mask.trailing_zeros() as usize;
                             di_mask &= di_mask - 1;
-                            if remasked && unsafe { *fe.ops_run.get_unchecked(di) } > cur_g {
+                            if remasked && (unsafe { *fe.ops_run.0.get_unchecked(di) } as i64) > cur_g {
                                 continue;
                             }
                             let dp = unsafe { *fe.drone_ptrs.get_unchecked(di) };
@@ -53386,7 +53343,7 @@ mod fast_exec {
                                 let op_new = d.op;
                                 num2 += ops_i;
                                 clr_se |= 1u64 << di;
-                                unsafe { *fe.ops_run.get_unchecked_mut(di) = op_new; }
+                                unsafe { *fe.ops_run.0.get_unchecked_mut(di) = op_new as i32; }
                                 clr_win |= ((op_new > num) as u64) << di;
                                 continue;
                             }
@@ -53425,7 +53382,7 @@ mod fast_exec {
                                 d.op = op_new;
                                 num2 += 200;
                                 clr_se |= 1u64 << di;
-                                unsafe { *fe.ops_run.get_unchecked_mut(di) = op_new; }
+                                unsafe { *fe.ops_run.0.get_unchecked_mut(di) = op_new as i32; }
                                 clr_win |= ((op_new > num) as u64) << di;
                                 continue;
                             }
@@ -53446,7 +53403,7 @@ mod fast_exec {
                                             clear_lonly_world = true;
                                         }
                                         unsafe {
-                                            *fe.ops_run.get_unchecked_mut(di) = op_new;
+                                            *fe.ops_run.0.get_unchecked_mut(di) = op_new as i32;
                                         }
                                         clr_win |= ((op_new > num) as u64) << di;
                                     }
@@ -53506,7 +53463,7 @@ mod fast_exec {
                 let g_after = if fe.drones.len() <= 64 {
                     if !any_cold_or_wake && !skip_moved {
                         if let Some((ldi, lbit, pm, peq)) = lead_peer_fb {
-                            let l_op = unsafe { *fe.ops_run.get_unchecked(ldi) };
+                            let l_op = unsafe { *fe.ops_run.0.get_unchecked(ldi) } as i64;
                             let (ga, geq) = if l_op > pm {
                                 (pm, peq)
                             } else if l_op == pm {
@@ -53518,13 +53475,13 @@ mod fast_exec {
                             ga
                         } else {
                             let running = fe.m_present & !fe.m_await;
-                            let (ga, geq) = unsafe { min_and_eq_fast::<AVX2>(&fe.ops_run, running, fe.m_in_win, fe.drones.len(), num) };
+                            let (ga, geq) = unsafe { min_and_eq_fast::<AVX2>(&fe.ops_run.0, running, fe.m_in_win, fe.drones.len(), num) };
                             known_g_eq = Some((ga, geq));
                             ga
                         }
                     } else {
                         let running = fe.m_present & !fe.m_await;
-                        let (ga, geq) = unsafe { min_and_eq_fast::<AVX2>(&fe.ops_run, running, fe.m_in_win, fe.drones.len(), num) };
+                        let (ga, geq) = unsafe { min_and_eq_fast::<AVX2>(&fe.ops_run.0, running, fe.m_in_win, fe.drones.len(), num) };
                         known_g_eq = Some((ga, geq));
                         ga
                     }
@@ -53711,6 +53668,7 @@ mod fast_exec {
         #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
         let jit_shared_ptr: *const jit::JitShared = &jit_shared;
 
+        let lb_is_fastest_reset = matches!(lb, Some(l) if matches!(l.kind, LbKind::Reset) && l.name == "fastest_reset");
         'outer: while sim.current_time < limit && sim.error.is_none() && !sim.finished && !sim.paused {
             *frame_ctr = frame_ctr.wrapping_add(1);
             if (*frame_ctr & 255) == 0 && wall_start.elapsed().as_secs_f64() > wall_limit {
@@ -53759,8 +53717,15 @@ mod fast_exec {
                     sim.set_time(goal_time);
                     // Check leaderboard_success at frame end
                     if let Some(lb) = lb {
-                        if goal_at.is_none() && leaderboard_success(sim, lb) {
-                            *goal_at = Some(dur_seconds(sim.current_time));
+                        if goal_at.is_none() {
+                            let met = if lb_is_fastest_reset {
+                                sim.unlock_fast[24] > 0
+                            } else {
+                                leaderboard_success(sim, lb)
+                            };
+                            if met {
+                                *goal_at = Some(dur_seconds(sim.current_time));
+                            }
                         }
                     }
                     // O(1) empty-frame skip when next live event is multiple frames away
