@@ -39873,6 +39873,7 @@ mod fast_exec {
             let lbl_read0_ent_stub = a.new_label();
             let lbl_read0_water_stub = a.new_label();
             let lbl_read0_time_stub = a.new_label();
+            let lbl_yield_direct = a.new_label();
             let lbl_call_global_commit = a.new_label();
 
             // 1. Trampoline entry: extern "C" fn(ctx: *mut JitCtx, entry: *const u8)
@@ -40102,6 +40103,14 @@ mod fast_exec {
                 a.mov32_ri(RAX, 1);
                 a.ret();
             }
+
+            // 4c. Shared yield_direct_stub (for cost > 0 emit_charge! sites where RBX > R12):
+            //     Input: EAX = dest_pc, RDX = dest_ptr. Jumps directly to lbl_epilogue_save_op.
+            a.bind(lbl_yield_direct);
+            a.mov_m32_r32(R15, OFF_OUT_PC, RAX);
+            a.mov_mr(R15, OFF_OUT_RESUME, RDX);
+            a.mov_m32_i32(R15, OFF_STOP_REASON, STOP_YIELD);
+            a.jmp(lbl_epilogue_save_op);
 
             // 5. Shared flat_get64_stub:
             //    Input:  R8 = *const FMap (untagged), RSI = k64, R15 = *mut JitCtx
@@ -43717,7 +43726,7 @@ mod fast_exec {
                 ptr::copy_nonoverlapping(a.code.as_ptr(), mem, a.code.len());
             }
             let hot_start = (a.code.len() + 15) & !15;
-            let stub_labels = a.labels[0..53].to_vec().into_boxed_slice();
+            let stub_labels = a.labels[0..54].to_vec().into_boxed_slice();
             let pc_offs: Box<[std::cell::UnsafeCell<u32>]> =
                 (0..total_pcs).map(|_| std::cell::UnsafeCell::new(0)).collect::<Vec<_>>().into_boxed_slice();
             let fn_compiled: Box<[std::sync::atomic::AtomicU8]> =
@@ -43829,6 +43838,7 @@ mod fast_exec {
                 let lbl_read0_ent_stub = 50usize;
                 let lbl_read0_water_stub = 51usize;
                 let lbl_read0_time_stub = 52usize;
+                let lbl_yield_direct = 53usize;
 
                 // Helper closures for common codegen sequences
                 let emit_clear_wait = |a: &mut Asm| {
@@ -44218,15 +44228,19 @@ mod fast_exec {
                 macro_rules! emit_charge {
                     ($ipc:expr, $cost:expr, $dest_pc:expr) => {{
                         let _ = $ipc;
+                        let c_lbl = a.new_label();
                         if $cost != 0 {
                             a.add_ri(RBX, $cost);
+                            a.cmp_rr(RBX, R12);
+                            a.jcc(CC_G, c_lbl);
+                            all_cold_charge.push((c_lbl, usize::MAX, pc_labels[$dest_pc as usize], $dest_pc as u32));
+                        } else {
+                            let r_lbl = a.new_label();
+                            a.cmp_rr(RBX, R12);
+                            a.jcc(CC_GE, c_lbl);
+                            a.bind(r_lbl);
+                            all_cold_charge.push((c_lbl, r_lbl, pc_labels[$dest_pc as usize], $dest_pc as u32));
                         }
-                        let c_lbl = a.new_label();
-                        let r_lbl = a.new_label();
-                        a.cmp_rr(RBX, R12);
-                        a.jcc(CC_GE, c_lbl);
-                        a.bind(r_lbl);
-                        all_cold_charge.push((c_lbl, r_lbl, pc_labels[$dest_pc as usize], $dest_pc as u32));
                     }};
                 }
 
@@ -45911,12 +45925,18 @@ mod fast_exec {
                 for &(c_lbl, r_lbl, dest_lbl, dest_pc) in &all_cold_charge {
                     cold.bind(c_lbl);
                     a.labels[c_lbl] = cold.labels[c_lbl];
-                    cold.mov32_ri(RAX, dest_pc);
-                    cold.lea_r_lbl(RDX, dest_lbl);
-                    cold.call_lbl(lbl_charge_slow);
-                    cold.test32_rr(RAX, RAX);
-                    cold.jcc(CC_NE, lbl_epilogue_save_op);
-                    cold.jmp(r_lbl);
+                    if r_lbl == usize::MAX {
+                        cold.mov32_ri(RAX, dest_pc);
+                        cold.lea_r_lbl(RDX, dest_lbl);
+                        cold.jmp(lbl_yield_direct);
+                    } else {
+                        cold.mov32_ri(RAX, dest_pc);
+                        cold.lea_r_lbl(RDX, dest_lbl);
+                        cold.call_lbl(lbl_charge_slow);
+                        cold.test32_rr(RAX, RAX);
+                        cold.jcc(CC_NE, lbl_epilogue_save_op);
+                        cold.jmp(r_lbl);
+                    }
                 }
                 for &(s_lbl, ipc) in &all_cold_slow {
                     cold.bind(s_lbl);
