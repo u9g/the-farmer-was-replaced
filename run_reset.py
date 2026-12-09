@@ -339,8 +339,10 @@ def ls_go():
 	nd = LS_PW - num_items(ITEM_POWER)
 	fb = 0
 	if nd > 0:
-		fb = (nd + 64) // 120 + 1
-	if fb > 5 or num_items(ITEM_WATER) < fb * 60 or num_items(ITEM_FERTILIZER) < fb * 16 or LS_WS < min(tn, 300) * 256 + 32:
+		fb = (nd + 64) // 108 + 1
+		if fb > 5 and nd < 560:
+			fb = 5
+	if fb > 5 or num_items(ITEM_WATER) < fb * 55 or num_items(ITEM_FERTILIZER) * 7.5 < nd - 20 or LS_WS < min(tn, 300) * 256 + 32:
 		LS_PW = 0
 		return
 	LS_PW = fb
@@ -3499,10 +3501,13 @@ def dm_worker(wid, w_hi):
 				tgt = 11
 				if st <= 8:
 					tgt = st - 4
+				t_ack = get_time() + 1.0
 				while True:
 					diff = (num_items(ITEM_WEIRD_SUBSTANCE) - tgt) % 16
-					if not diff:
+					if not diff or num_items(ITEM_WEIRD_SUBSTANCE) < diff:
 						break
+					if get_time() > t_ack or (tgt != 11 and num_items(ITEM_WATER) <= w_hi - 14):
+						return
 					if use_item(ITEM_WEIRD_SUBSTANCE, diff):
 						continue
 					e = get_entity_type()
@@ -3530,7 +3535,7 @@ def dm_worker(wid, w_hi):
 		if is_w0:
 			w_wait = 0.03
 			if first_spawn:
-				w_wait = 0.16
+				w_wait = 0.1
 				first_spawn = False
 			w_end = get_time() + w_wait
 			while get_time() < w_end:
@@ -3550,7 +3555,8 @@ def dm_worker(wid, w_hi):
 				if e and e != ENTITY_GRASS:
 					harvest()
 				plant(ENTITY_BUSH)
-			if num_items(ITEM_WEIRD_SUBSTANCE) % 16 != st or num_items(ITEM_WATER) <= w_hi - 14 or num_items(ITEM_POWER) < 200 or not use_item(ITEM_WEIRD_SUBSTANCE, 80):
+			pf_w = max(160, 655 - min(num_items(ITEM_FERTILIZER) + 6, 74) * 7)
+			if num_items(ITEM_WEIRD_SUBSTANCE) % 16 != st or num_items(ITEM_WATER) <= w_hi - 14 or num_items(ITEM_POWER) < pf_w or num_items(ITEM_WEIRD_SUBSTANCE) <= (1000000 - num_items(ITEM_GOLD)) // 16 + 1536 or not use_item(ITEM_WEIRD_SUBSTANCE, 80):
 				continue
 		else:
 			first_spawn = False
@@ -3567,23 +3573,24 @@ def dm_worker(wid, w_hi):
 		if not is_w0:
 			for i in range(4):
 				adj[(hx + DIR_STEP_X[i], hy + DIR_STEP_Y[i])] = ALL_DIRECTIONS[i], OPPOSITE_DIRECTIONS[i]
-		while num_items(ITEM_WEIRD_SUBSTANCE) % 16 == st:
+		pf_w = max(155, 645 - min(num_items(ITEM_FERTILIZER) + 6, 74) * 7)
+		while True:
+			ws = num_items(ITEM_WEIRD_SUBSTANCE)
+			if ws % 16 != st:
+				break
 			if is_w0:
 				nw = num_items(ITEM_WATER)
 				if nw > w_hi:
 					w_hi = nw
-				if nw <= w_hi - 14:
+				elif nw <= w_hi - 14:
 					break
-				if num_items(ITEM_POWER) < 180 or num_items(ITEM_WEIRD_SUBSTANCE) <= (1000000 - num_items(ITEM_GOLD)) // 16 + 768:
-					if num_items(ITEM_POWER) > 1.0:
-						do_a_flip()
-					continue
 			tr = measure()
 			if tr == home:
-				use_item(ITEM_WEIRD_SUBSTANCE, 80)
+				if num_items(ITEM_POWER) >= pf_w and (ws > 65000 or ws > (1000000 - num_items(ITEM_GOLD)) // 16 + 1536):
+					use_item(ITEM_WEIRD_SUBSTANCE, 80)
 			elif tr in adj:
 				d, rd = adj[tr]
-				if can_move(d):
+				if can_move(d) and num_items(ITEM_POWER) >= pf_w and (ws > 65000 or ws > (1000000 - num_items(ITEM_GOLD)) // 16 + 1536):
 					move(d)
 					if num_items(ITEM_WEIRD_SUBSTANCE) % 16 == st and measure() == tr:
 						use_item(ITEM_WEIRD_SUBSTANCE, 80)
@@ -3904,10 +3911,10 @@ def dm_check_leg(cells, h_segs, ch, k):
 	if DM_ST[2]:
 		return False
 	g = num_items(ITEM_GOLD)
-	pf = 200
+	pf = max(160, 655 - min(num_items(ITEM_FERTILIZER) + 6, 74) * 7)
 	if DM_ST[1] == None:
-		pf = 220
-	if num_items(ITEM_POWER) < pf or g >= 1000000 or num_items(ITEM_WEIRD_SUBSTANCE) <= (1000000 - g) // 16 + 1440:
+		pf += 20
+	if num_items(ITEM_POWER) < pf or g >= 1000000 or num_items(ITEM_WEIRD_SUBSTANCE) <= (1000000 - g) // 16 + 1792:
 		dm_shutdown(0)
 		return False
 	if DM_ST[1] != None:
@@ -8393,12 +8400,13 @@ def sun_plant2(i, d, wet, b):
 						till()
 					plant(ENTITY_SUNFLOWER)
 				m = measure()
-				while m != None and m > 8 and m in mine:
+				while m != None and (m > 8 and m in mine or b == 5 and len(mine) < 4 and m <= 8):
 					harvest()
 					plant(ENTITY_SUNFLOWER)
 					m = measure()
 				mine.append(m)
 				if m != None and m > 8:
+					f_ok = True
 					if b == 1 and num_items(ITEM_FERTILIZER) >= 20:
 						use_item(ITEM_FERTILIZER, 5)
 					elif b == 2 and len(mine) == 1 and num_items(ITEM_FERTILIZER) >= 32:
@@ -8409,8 +8417,11 @@ def sun_plant2(i, d, wet, b):
 							k = (1.24 - w_cur) // 0.25
 							if num_items(ITEM_WATER) >= k:
 								use_item(ITEM_WATER, k)
-						use_item(ITEM_FERTILIZER)
-					by[m].append((x, y, 0))
+						f_ok = use_item(ITEM_FERTILIZER)
+					if f_ok:
+						by[m].append((x, y, 0))
+					else:
+						harvest()
 			go_n(fz_c[0], fz_c[1], n)
 			tgt_ws = SUNFLOWER_WEIRD_START_STOCK - d
 			ws0 = num_items(ITEM_WEIRD_SUBSTANCE)
@@ -11494,8 +11505,18 @@ def b3_wl12_fn(m, fj, ks, V, wl, cur, use_ext):
 					continue
 				break
 			V[cur] = h
-def _free_slot_12():
-	pass
+def _free_slot_12(k, base_r, z0):
+	hs = []
+	for a0 in (1, 2, 3, 4):
+		hs.append((a0, spawn_drone(cyc_tables, k, (a0, 1, base_r, z0))))
+	c5 = cyc_tables(k, (5, 1, base_r, z0))
+	ut = z0 + []
+	for a0, h in hs:
+		if h:
+			ut += wait_for(h)
+		else:
+			ut += cyc_tables(k, (a0, 1, base_r, z0))
+	return ut + c5
 def _free_slot_16():
 	pass
 def b3_w75(d_lo, d_hi, c, lo, hi):
@@ -11994,7 +12015,12 @@ def b3_12_pf2(dh, dl):
 	plant(ENTITY_CACTUS)
 	b3_fm2()
 def _free_slot_6():
-	pass
+	global SNAKE_BACKGROUND_TABLES_DRONE
+	t_ct = get_time() + 0.35
+	while num_drones() >= 16 and get_time() < t_ct:
+		continue
+	SNAKE_BACKGROUND_TABLES_DRONE = spawn_drone(cyc_tables, 0, 0)
+	return SNAKE_BACKGROUND_TABLES_DRONE == None
 def b3_job12(i, d, a):
 	n = 12
 	if len(a) == 4:
@@ -14721,18 +14747,40 @@ def cyc_tables(a, b):
 					dm_cc[loc_i] = c
 					dm_cs[c].add(loc_i)
 		return nv, nbd, pxy, dm_cc, dm_cs
+	if a < 0:
+		lo, hi, arg = b
+		nx, d1, w1, d2, w2, g, swm = arg
+		br = []
+		a_br = br.append
+		for i in range(hi, lo, -1):
+			s2 = i + d2[i]
+			s1 = i + d1[i]
+			swi = i + swm[i]
+			a_br((i, nx[i], i + 1, s2 - 256, swi - 256, w2[i], s2, s1 - 256, w1[i], s1, i + g[i], swi, min(s2, 512), min(s1, 512)))
+		return br
+	while num_drones() > 6:
+		continue
 	S = SNAKE_TOTAL_TILES
-	q = S // 8
+	h_dch = spawn_drone(cyc_tables, 1, 0)
 	hcs = []
-	for _k in range(1, 8):
-		a0 = _k * q
-		b0 = a0 + q
-		if _k == 7:
-			b0 = S
+	for _k in range(1, 12):
+		a0 = _k * S // 12
+		b0 = (_k + 1) * S // 12
 		hcs.append((spawn_drone(cyc_chunk, a0, b0), a0, b0))
-	cs = [cyc_chunk(0, q)]
+	cs = [cyc_chunk(0, S // 12)]
+	s8 = [256]
+	for iter_idx in range(3):
+		s8 += s8
+	sw = s8 + []
+	for r in range(7):
+		b0 = 231 - 32 * r
+		for _o in range(7):
+			sw.append(b0 - _o)
+		sw += 241, b0 - 8, 247, 246, 245, 244, 243, 242, 256
+	sw += s8
+	swm = sw + sw
 	for hc, a0, b0 in hcs:
-		if hc != None:
+		if hc:
 			cs.append(wait_for(hc))
 		else:
 			cs.append(cyc_chunk(a0, b0))
@@ -14751,54 +14799,33 @@ def cyc_tables(a, b):
 		if d2[i] < m:
 			m = d2[i]
 		g[i] = m
-	s8 = [256]
-	for iter_idx in range(3):
-		s8 += s8
-	sw = s8 + []
-	for r in range(7):
-		b0 = 231 - 32 * r
-		for _o in range(7):
-			sw.append(b0 - _o)
-		sw += 241, b0 - 8, 247, 246, 245, 244, 243, 242, 256
-	sw += s8
-	swm = sw + sw
-	base_r = []
-	br_a = base_r.append
-	for loc_i in range(255, -1, -1):
-		st2 = loc_i + d2[loc_i]
-		i2 = st2
-		if i2 >= 512:
-			i2 = 512
-		st1 = loc_i + d1[loc_i]
-		i3 = st1
-		if i3 >= 512:
-			i3 = 512
-		swi = loc_i + swm[loc_i]
-		br_a((loc_i, nx[loc_i], loc_i + 1, st2 - 256, swi - 256, w2[loc_i], st2, st1 - 256, w1[loc_i], st1, loc_i + g[loc_i], swi, i2, i3))
-	z0 = [None]
-	for iter_idx in range(8):
-		z0 += z0
-	hs = []
-	for k in (3, 4):
-		for a0, nl in ((1, 4), (5, 4), (9, 3)):
-			if k == 3 and a0 == 1:
-				continue
-			hs.append((k, a0, nl, spawn_drone(cyc_tables, k, (a0, nl, base_r, z0))))
-	h_dch = spawn_drone(cyc_tables, 1, 0)
-	c3_1 = cyc_tables(3, (1, 4, base_r, z0))
+	arg = nx, d1, w1, d2, w2, g, swm
+	hbs = []
+	for _b in range(6, -1, -1):
+		lo = _b * 32 - 1
+		hi = lo + 32
+		hbs.append((spawn_drone(cyc_tables, -1, (lo, hi, arg)), lo, hi))
+	base_r = cyc_tables(-1, (223, 255, arg))
 	nx_m = [nx[255]] + nx[:255]
 	nx_m += nx_m
 	nx_m += nx_m
-	nx4 = nx_m[:1024]
 	nx_m += nx_m
-	nx_m += nx4
 	nx_m.append(nx[255])
-	ut = [z0 + c3_1, z0 + []]
-	for k, a0, nl, h in hs:
-		if h:
-			ut[k - 3] += wait_for(h)
+	z0 = [None]
+	for iter_idx in range(8):
+		z0 += z0
+	for hb, lo, hi in hbs:
+		if hb:
+			base_r += wait_for(hb)
 		else:
-			ut[k - 3] += cyc_tables(k, (a0, nl, base_r, z0))
+			base_r += cyc_tables(-1, (lo, hi, arg))
+	h_u4 = spawn_drone(_free_slot_12, 4, base_r, z0)
+	u3 = _free_slot_12(3, base_r, z0)
+	if h_u4:
+		u4 = wait_for(h_u4)
+	else:
+		u4 = _free_slot_12(4, base_r, z0)
+	ut = [u3, u4]
 	if h_dch != None:
 		_dch = wait_for(h_dch)
 	else:
@@ -15453,7 +15480,7 @@ def dino_bg():
 	SNAKE_NEIGHBOR_DIRS = None
 	SNAKE_WRAP_256_TABLE = None
 	SNAKE_NEIGHBOR_BUILD_DRONE = spawn_drone(cyc_tables, 2, 0)
-	SNAKE_BACKGROUND_TABLES_DRONE = spawn_drone(cyc_tables, 0, 0)
+	SNAKE_BACKGROUND_TABLES_DRONE = None
 SNAKE_SETUP_WORKER_DRONES = None
 def dino_mk_tbl(half, diag, part):
 	h2 = None
@@ -16991,6 +17018,7 @@ def play():
 	LAST_SNAKE_POWER_STOCK = 0
 	dm_shutdown(1)
 	dm_want = LS_ARM
+	ct_pend = False
 	if SNAKE_HELPER_MAX_LEN >= 2:
 		k += 1
 		nx, ny = nxt
@@ -17008,6 +17036,15 @@ def play():
 				if has_finished(SNAKE_NEIGHBOR_BUILD_DRONE):
 					SNAKE_TILE_NEIGHBORS, SNAKE_NEIGHBOR_DIRS, SNAKE_TILE_COORDS_PAIR, DM_ST[4], DM_ST[5] = wait_for(SNAKE_NEIGHBOR_BUILD_DRONE)
 					SNAKE_NEIGHBOR_BUILD_DRONE = None
+					if not dm_want and SNAKE_SHORTCUT_JUMP_TABLE == None and max_drones() >= 16 and get_world_size() == 16 and num_unlocked(Unlocks.Mazes) >= 5 and num_items(ITEM_GOLD) < 1000000:
+						dm_want = True
+			if SNAKE_NEIGHBOR_BUILD_DRONE == None and SNAKE_SHORTCUT_JUMP_TABLE == None and SNAKE_BACKGROUND_TABLES_DRONE == None and (not dm_want or k >= 16):
+				if dm_want:
+					dm_shutdown(0)
+					dm_want = False
+				ct_pend = True
+			if ct_pend:
+				ct_pend = _free_slot_6()
 			if rok:
 				if dm_want:
 					dm_want = dm_check_leg(cells, h_segs, ch, k)
@@ -17060,6 +17097,8 @@ def play():
 			cells, ds, rok = leg(ch, ca, t, k)
 	if done:
 		dm_shutdown(1)
+		if SNAKE_SHORTCUT_JUMP_TABLE == None and SNAKE_BACKGROUND_TABLES_DRONE == None:
+			_free_slot_6()
 		get_tables()
 		change_hat(HAT_STRAW)
 		LAST_SNAKE_POWER_STOCK = num_items(ITEM_POWER)
@@ -17088,7 +17127,13 @@ def play():
 		SNAKE_VISITED_HISTORY = [ch]
 	f_idx = SNAKE_LOOP_INDEX_GRID
 	global SNAKE_APPLE_TILE
-	get_tables()
+	if SNAKE_NEIGHBOR_BUILD_DRONE != None:
+		SNAKE_TILE_NEIGHBORS, SNAKE_NEIGHBOR_DIRS, SNAKE_TILE_COORDS_PAIR, DM_ST[4], DM_ST[5] = wait_for(SNAKE_NEIGHBOR_BUILD_DRONE)
+		SNAKE_NEIGHBOR_BUILD_DRONE = None
+	if SNAKE_SHORTCUT_JUMP_TABLE == None and SNAKE_BACKGROUND_TABLES_DRONE == None:
+		dm_shutdown(0)
+		dm_want = False
+		_free_slot_6()
 	if not done:
 		while k < SNAKE_FREE_PATH_MAX_LEN:
 			k += 1
@@ -17120,6 +17165,7 @@ def play():
 			break
 	if dm_want:
 		dm_shutdown(0)
+	get_tables()
 	# from here on the move history is kept by move count: the last k moves copied over
 
 	m = 0
@@ -17388,10 +17434,10 @@ def play():
 				loc_ax, loc_ay = SNAKE_TILE_COORDS_PAIR[ca]
 			while True:
 				n_ch = len(ch_h)
-				if u >= 2816:
-					u -= 2560
+				if u >= 1280:
+					u -= 1024
 					for loc_q in range(n_ch - k - 1, n_ch):
-						ch_h[loc_q] -= 2560
+						ch_h[loc_q] -= 1024
 				ub = u - ch
 				if ca < ch:
 					ca_m = ub + ca
