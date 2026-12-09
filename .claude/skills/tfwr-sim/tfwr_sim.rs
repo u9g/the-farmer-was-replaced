@@ -43874,6 +43874,7 @@ mod fast_exec {
                 let mut all_cold_slow: Vec<(usize, u32)> = Vec::new();
                 let mut all_cold_charge: Vec<(usize, usize, usize, u32)> = Vec::new();
                 let mut all_cold_ret: Vec<(usize, u32, u32)> = Vec::new();
+                let mut all_cold_add_nn: Vec<(usize, usize, usize, u16, u16, u16)> = Vec::new();
 
                 let nregs = func.num_regs as usize;
                 let nlocals = func.num_locals as usize;
@@ -44299,7 +44300,6 @@ mod fast_exec {
                             if has_dot_attr { a.mov_m8_i8(R15, OFF_LAST_STATIC, 1); }
                             a.mov64_ri(RAX, val);
                             emit_val_set_r!(dst, RAX);
-                            emit_charge!(ipc, 0, next_pc);
                         }
                         FInst::Mov(dst, src) => {
                             if dst != src {
@@ -44341,7 +44341,6 @@ mod fast_exec {
                             if has_static_local && lid < 64 {
                                 a.btr_m64_i8(R15, OFF_LOCAL_STATIC, lid as u8);
                             }
-                            emit_charge!(ipc, 0, next_pc);
                         }
                         FInst::AugLocal(lid, rhs, aug) if aug <= AUG_FDIV && (aug != AUG_FDIV || has_sse41) => {
                             let l_num = r_is_num(lid);
@@ -44425,7 +44424,6 @@ mod fast_exec {
                             emit_val_set(&mut a, R14, (gid as i32) * 8, RAX);
                             a.mov_rm(RCX, R15, OFF_GLOBAL_STATIC);
                             a.mov_m8_i8(RCX, gid as i32, 0);
-                            emit_charge!(ipc, 0, next_pc);
                         }
                         FInst::AugGlobal(gid, rhs, aug) if aug <= AUG_FDIV && (aug != AUG_FDIV || has_sse41) => {
                             let slow = mk_slow!(ipc);
@@ -44507,17 +44505,8 @@ mod fast_exec {
                                 emit_val_set_r!(dst, RAX);
                                 if is_add {
                                     let lbl_chg = a.new_label();
-                                    a.jmp(lbl_chg);
-                                    a.bind(lbl_nn);
-                                    a.mov_rr(RDI, R15);
-                                    a.mov32_ri(RSI, (dst as u32) | ((ra as u32) << 16));
-                                    a.mov32_ri(RDX, rb as u32);
-                                    a.call_abs(jit_add_non_num as *const () as usize);
-                                    a.test_rr(RAX, RAX);
-                                    a.jcc(CC_S, slow);
-                                    a.sub_ri(RAX, 1);
-                                    a.add_rr(RBX, RAX);
                                     a.bind(lbl_chg);
+                                    all_cold_add_nn.push((lbl_nn, lbl_chg, slow, dst, ra, rb));
                                 }
                                 emit_charge!(ipc, 1, next_pc);
                             }
@@ -45164,9 +45153,17 @@ mod fast_exec {
                             a.test_rr(RAX, RAX);
                             a.jcc(CC_E, slow);
                             a.add_rr(RBX, RAX);
-                            emit_charge!(ipc, 0, next_pc);
+                            {
+                                let c_lbl = a.new_label();
+                                a.cmp_rr(RBX, R12);
+                                a.jcc(CC_G, c_lbl);
+                                all_cold_charge.push((c_lbl, usize::MAX, pc_labels[next_pc], next_pc as u32));
+                            }
                         }
                         FInst::Jump(t) => {
+                            if (t as usize) <= ipc {
+                                emit_charge!(ipc, 0, t);
+                            }
                             a.jmp(pc_labels[t as usize]);
                         }
                         FInst::JumpIfFalseCharge(r, t) => {
@@ -45471,7 +45468,6 @@ mod fast_exec {
                                 if dst_a < 64 { a.btr_m64_i8(R15, OFF_LOCAL_STATIC, dst_a as u8); }
                                 if dst_b < 64 { a.btr_m64_i8(R15, OFF_LOCAL_STATIC, dst_b as u8); }
                             }
-                            emit_charge!(ipc, 0, next_pc);
                         }
                         FInst::RangeForPrep(arg_start, nargs) => {
                             let slow = mk_slow!(ipc);
@@ -45522,7 +45518,6 @@ mod fast_exec {
                             if has_static_local && lid < 64 {
                                 a.btr_m64_i8(R15, OFF_LOCAL_STATIC, lid as u8);
                             }
-                            emit_charge!(ipc, 0, next_pc);
                         }
                         FInst::ForInit(r_it) => {
                             let slow = mk_slow!(ipc);
@@ -45947,6 +45942,19 @@ mod fast_exec {
                     cold.mov32_ri(RSI, src_or_neg1);
                     cold.mov32_ri(RDX, next_pc);
                     cold.jmp(lbl_return_stub);
+                }
+                for &(lbl_nn, lbl_chg, slow, dst, ra, rb) in &all_cold_add_nn {
+                    cold.bind(lbl_nn);
+                    a.labels[lbl_nn] = cold.labels[lbl_nn];
+                    cold.mov_rr(RDI, R15);
+                    cold.mov32_ri(RSI, (dst as u32) | ((ra as u32) << 16));
+                    cold.mov32_ri(RDX, rb as u32);
+                    cold.call_abs(jit_add_non_num as *const () as usize);
+                    cold.test_rr(RAX, RAX);
+                    cold.jcc(CC_S, slow);
+                    cold.sub_ri(RAX, 1);
+                    cold.add_rr(RBX, RAX);
+                    cold.jmp(lbl_chg);
                 }
 
                 a.resolve_fixups();
