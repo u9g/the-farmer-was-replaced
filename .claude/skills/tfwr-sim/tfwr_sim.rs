@@ -26931,13 +26931,13 @@ mod fast_exec {
         n_tup16: usize,
         n_lists: usize,
         n_maps: usize,
-        tup3: [*mut u8; 256],
-        tup4: [*mut u8; 128],
-        tup2: [*mut u8; 1024],
-        tup8: [*mut u8; 128],
-        tup16: [*mut u8; 128],
-        lists: [*mut FList; 256],
-        maps: [*mut FMap; 256],
+        tup3: [*mut u8; 2048],
+        tup4: [*mut u8; 2048],
+        tup2: [*mut u8; 2048],
+        tup8: [*mut u8; 2048],
+        tup16: [*mut u8; 1024],
+        lists: [*mut FList; 1024],
+        maps: [*mut FMap; 512],
     }
     impl TlsPools {
         const fn new() -> Self {
@@ -26949,13 +26949,13 @@ mod fast_exec {
                 n_tup16: 0,
                 n_lists: 0,
                 n_maps: 0,
-                tup3: [ptr::null_mut(); 256],
-                tup4: [ptr::null_mut(); 128],
-                tup2: [ptr::null_mut(); 1024],
-                tup8: [ptr::null_mut(); 128],
-                tup16: [ptr::null_mut(); 128],
-                lists: [ptr::null_mut(); 256],
-                maps: [ptr::null_mut(); 256],
+                tup3: [ptr::null_mut(); 2048],
+                tup4: [ptr::null_mut(); 2048],
+                tup2: [ptr::null_mut(); 2048],
+                tup8: [ptr::null_mut(); 2048],
+                tup16: [ptr::null_mut(); 1024],
+                lists: [ptr::null_mut(); 1024],
+                maps: [ptr::null_mut(); 512],
             }
         }
     }
@@ -26974,7 +26974,8 @@ mod fast_exec {
         }
     }
     thread_local! {
-        static POOLS: std::cell::UnsafeCell<TlsPools> = const { std::cell::UnsafeCell::new(TlsPools::new()) };
+        static POOLS: std::mem::ManuallyDrop<std::cell::UnsafeCell<TlsPools>> =
+            const { std::mem::ManuallyDrop::new(std::cell::UnsafeCell::new(TlsPools::new())) };
     }
     #[inline(always)]
     fn tls_pop_list() -> Option<*mut FList> {
@@ -26992,7 +26993,7 @@ mod fast_exec {
     fn tls_push_list(ptr_l: *mut FList) -> bool {
         POOLS.with(|p| unsafe {
             let pool = &mut *p.get();
-            if pool.n_lists < 256 {
+            if pool.n_lists < 1024 {
                 *pool.lists.get_unchecked_mut(pool.n_lists) = ptr_l;
                 pool.n_lists += 1;
                 true
@@ -27017,7 +27018,7 @@ mod fast_exec {
     fn tls_push_map(ptr_m: *mut FMap) -> bool {
         POOLS.with(|p| unsafe {
             let pool = &mut *p.get();
-            if pool.n_maps < 256 {
+            if pool.n_maps < 512 {
                 *pool.maps.get_unchecked_mut(pool.n_maps) = ptr_m;
                 pool.n_maps += 1;
                 true
@@ -28238,11 +28239,11 @@ mod fast_exec {
                         POOLS.with(|pool| {
                             let pl = &mut *pool.get();
                             match len {
-                                2 => if pl.n_tup2 < 1024 { *pl.tup2.get_unchecked_mut(pl.n_tup2) = p; pl.n_tup2 += 1; true } else { false },
-                                3 => if pl.n_tup3 < 256 { *pl.tup3.get_unchecked_mut(pl.n_tup3) = p; pl.n_tup3 += 1; true } else { false },
-                                4 => if pl.n_tup4 < 128 { *pl.tup4.get_unchecked_mut(pl.n_tup4) = p; pl.n_tup4 += 1; true } else { false },
-                                5..=8 => if pl.n_tup8 < 128 { *pl.tup8.get_unchecked_mut(pl.n_tup8) = p; pl.n_tup8 += 1; true } else { false },
-                                _ => if pl.n_tup16 < 128 { *pl.tup16.get_unchecked_mut(pl.n_tup16) = p; pl.n_tup16 += 1; true } else { false },
+                                2 => if pl.n_tup2 < 2048 { *pl.tup2.get_unchecked_mut(pl.n_tup2) = p; pl.n_tup2 += 1; true } else { false },
+                                3 => if pl.n_tup3 < 2048 { *pl.tup3.get_unchecked_mut(pl.n_tup3) = p; pl.n_tup3 += 1; true } else { false },
+                                4 => if pl.n_tup4 < 2048 { *pl.tup4.get_unchecked_mut(pl.n_tup4) = p; pl.n_tup4 += 1; true } else { false },
+                                5..=8 => if pl.n_tup8 < 2048 { *pl.tup8.get_unchecked_mut(pl.n_tup8) = p; pl.n_tup8 += 1; true } else { false },
+                                _ => if pl.n_tup16 < 1024 { *pl.tup16.get_unchecked_mut(pl.n_tup16) = p; pl.n_tup16 += 1; true } else { false },
                             }
                         })
                     } else {
@@ -39989,7 +39990,7 @@ mod fast_exec {
             a.mov_rm(R8, R15, OFF_SHARED);
             a.mov_rm(R8, R8, OFF_SH_POOLS);
             a.mov_rm(RAX, R8, off_pools_n_tup3);
-            a.cmp_ri(RAX, 256);
+            a.cmp_ri(RAX, 2048);
             a.jcc(CC_AE, lbl_drop_c);
             a.mov_mr_sib(R8, RAX, 3, off_pools_tup3, RCX);
             a.add_ri(RAX, 1);
@@ -40004,7 +40005,7 @@ mod fast_exec {
             a.mov_rm(R8, R15, OFF_SHARED);
             a.mov_rm(R8, R8, OFF_SH_POOLS);
             a.mov_rm(RAX, R8, off_pools_n_tup2);
-            a.cmp_ri(RAX, 1024);
+            a.cmp_ri(RAX, 2048);
             a.jcc(CC_AE, lbl_drop_c);
             a.mov_mr_sib(R8, RAX, 3, off_pools_tup2, RCX);
             a.add_ri(RAX, 1);
@@ -40019,7 +40020,7 @@ mod fast_exec {
             a.mov_rm(R8, R15, OFF_SHARED);
             a.mov_rm(R8, R8, OFF_SH_POOLS);
             a.mov_rm(RAX, R8, off_pools_n_tup4);
-            a.cmp_ri(RAX, 128);
+            a.cmp_ri(RAX, 2048);
             a.jcc(CC_AE, lbl_drop_c);
             a.mov_mr_sib(R8, RAX, 3, off_pools_tup4, RCX);
             a.add_ri(RAX, 1);
@@ -40042,7 +40043,7 @@ mod fast_exec {
             a.mov_rm(R8, R15, OFF_SHARED);
             a.mov_rm(R8, R8, OFF_SH_POOLS);
             a.mov_rm(RAX, R8, off_pools_n_lists);
-            a.cmp_ri(RAX, 256);
+            a.cmp_ri(RAX, 1024);
             a.jcc(CC_AE, lbl_drop_c);
             a.mov_mr_sib(R8, RAX, 3, off_pools_lists, RCX);
             a.add_ri(RAX, 1);
