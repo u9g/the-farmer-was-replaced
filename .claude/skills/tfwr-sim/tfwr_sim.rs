@@ -657,8 +657,6 @@ impl SysRandom {
                 let va = _mm256_loadu_si256(sa.add(a + j) as *const __m256i);
                 let vb = _mm256_loadu_si256(sa.add(b + j) as *const __m256i);
                 let mut vr = _mm256_sub_epi32(va, vb);
-                let eq_max = _mm256_cmpeq_epi32(vr, v_max);
-                vr = _mm256_add_epi32(vr, eq_max);
                 let is_neg = _mm256_srai_epi32(vr, 31);
                 vr = _mm256_add_epi32(vr, _mm256_and_si256(is_neg, v_max));
                 _mm256_storeu_si256(sa.add(a + j) as *mut __m256i, vr);
@@ -666,7 +664,6 @@ impl SysRandom {
             }
             while j < k {
                 let mut r = (*sa.add(a + j)).wrapping_sub(*sa.add(b + j));
-                if r == i32::MAX { r -= 1; }
                 if r < 0 { r = r.wrapping_add(i32::MAX); }
                 *sa.add(a + j) = r;
                 j += 1;
@@ -703,8 +700,6 @@ impl SysRandom {
                 let va = _mm256_loadu_si256(sa.add(a + j) as *const __m256i);
                 let vb = _mm256_loadu_si256(sa.add(b + j) as *const __m256i);
                 let mut vr = _mm256_sub_epi32(va, vb);
-                let eq_max = _mm256_cmpeq_epi32(vr, v_max);
-                vr = _mm256_add_epi32(vr, eq_max);
                 let is_neg = _mm256_srai_epi32(vr, 31);
                 vr = _mm256_add_epi32(vr, _mm256_and_si256(is_neg, v_max));
                 _mm256_storeu_si256(sa.add(a + j) as *mut __m256i, vr);
@@ -722,7 +717,6 @@ impl SysRandom {
             }
             while j < k {
                 let mut r = (*sa.add(a + j)).wrapping_sub(*sa.add(b + j));
-                if r == i32::MAX { r -= 1; }
                 if r < 0 { r = r.wrapping_add(i32::MAX); }
                 *sa.add(a + j) = r;
                 if r < thresh {
@@ -740,35 +734,14 @@ impl SysRandom {
         self.inext = if a == 1 { 55 } else { a - 1 };
         self.inextp = if b == 1 { 55 } else { b - 1 };
     }
+    /// Advance `n` draws with AVX2 (n <= 1024) and write a bitmask of wet cells whose draw < thresh.
     #[cfg(target_arch = "x86_64")]
-    #[target_feature(enable = "avx2,popcnt")]
-    unsafe fn collect_lt_thresh_avx2(&mut self, n: usize, thresh: i32, wet_bits: &[u64; 17], hits: &mut Vec<u16>) {
+    #[target_feature(enable = "avx2")]
+    unsafe fn collect_lt_thresh_bits_avx2(&mut self, n: usize, thresh: i32, wet_bits: &[u64; 17], out_bits: &mut [u64; 17]) -> usize {
         use std::arch::x86_64::*;
-        const LUT: [[u16; 8]; 256] = {
-            let mut t = [[0u16; 8]; 256];
-            let mut m = 0usize;
-            while m < 256 {
-                let mut k = 0usize;
-                let mut b = 0usize;
-                while b < 8 {
-                    if (m & (1 << b)) != 0 {
-                        t[m][k] = b as u16;
-                        k += 1;
-                    }
-                    b += 1;
-                }
-                m += 1;
-            }
-            t
-        };
-        hits.clear();
         if n == 0 {
-            return;
+            return 0;
         }
-        hits.reserve(n + 8);
-        let base_hp = hits.as_mut_ptr();
-        let mut hp = base_hp;
-        let wb_ptr = wet_bits.as_ptr() as *const u8;
         let mut a = if self.inext + 1 >= 56 { 1 } else { self.inext + 1 };
         let mut b = if self.inextp + 1 >= 56 { 1 } else { self.inextp + 1 };
         let sa = self.seed_array.as_mut_ptr();
@@ -776,67 +749,56 @@ impl SysRandom {
         let v_thresh = _mm256_set1_epi32(thresh);
         let v_max4 = _mm_set1_epi32(i32::MAX);
         let v_thresh4 = _mm_set1_epi32(thresh);
+        let wb_ptr = wet_bits.as_ptr() as *const u8;
         let mut ci = 0usize;
         let mut rem = n;
-        #[inline(always)]
-        unsafe fn wet_mask8(wb_ptr: *const u8, pos: usize) -> u32 {
-            let word = (wb_ptr.add(pos >> 3) as *const u16).read_unaligned() as u32;
-            (word >> (pos & 7)) & 0xff
-        }
+        let mut acc: u128 = 0;
+        let mut acc_bits: u32 = 0;
+        let mut out_w: usize = 0;
         while rem > 0 {
             let k = (56 - a).min(56 - b).min(rem).min(21);
+            let wb32 = (wb_ptr.add(ci >> 3) as *const u32).read_unaligned() >> (ci & 7);
+            let mut cmask: u32 = 0;
             let mut j = 0usize;
             while j + 8 <= k {
                 let va = _mm256_loadu_si256(sa.add(a + j) as *const __m256i);
                 let vb = _mm256_loadu_si256(sa.add(b + j) as *const __m256i);
                 let mut vr = _mm256_sub_epi32(va, vb);
-                let eq_max = _mm256_cmpeq_epi32(vr, v_max);
-                vr = _mm256_add_epi32(vr, eq_max);
                 let is_neg = _mm256_srai_epi32(vr, 31);
                 vr = _mm256_add_epi32(vr, _mm256_and_si256(is_neg, v_max));
                 _mm256_storeu_si256(sa.add(a + j) as *mut __m256i, vr);
-                let wm = wet_mask8(wb_ptr, ci + j);
-                if wm != 0 {
-                    let lt = _mm256_cmpgt_epi32(v_thresh, vr);
-                    let mask = (_mm256_movemask_ps(_mm256_castsi256_ps(lt)) as u32) & wm;
-                    let base_v = _mm_set1_epi16((ci + j) as i16);
-                    let offs = _mm_loadu_si128(LUT.get_unchecked(mask as usize).as_ptr() as *const __m128i);
-                    _mm_storeu_si128(hp as *mut __m128i, _mm_add_epi16(base_v, offs));
-                    hp = hp.add(mask.count_ones() as usize);
-                }
+                let lt = _mm256_cmpgt_epi32(v_thresh, vr);
+                let m = _mm256_movemask_ps(_mm256_castsi256_ps(lt)) as u32;
+                cmask |= m << j;
                 j += 8;
             }
             if j + 4 <= k {
                 let va = _mm_loadu_si128(sa.add(a + j) as *const __m128i);
                 let vb = _mm_loadu_si128(sa.add(b + j) as *const __m128i);
                 let mut vr = _mm_sub_epi32(va, vb);
-                let eq_max = _mm_cmpeq_epi32(vr, v_max4);
-                vr = _mm_add_epi32(vr, eq_max);
                 let is_neg = _mm_srai_epi32(vr, 31);
                 vr = _mm_add_epi32(vr, _mm_and_si128(is_neg, v_max4));
                 _mm_storeu_si128(sa.add(a + j) as *mut __m128i, vr);
-                let wm = wet_mask8(wb_ptr, ci + j) & 0xf;
-                if wm != 0 {
-                    let lt = _mm_cmpgt_epi32(v_thresh4, vr);
-                    let mask = (_mm_movemask_ps(_mm_castsi128_ps(lt)) as u32) & wm;
-                    let base_v = _mm_set1_epi16((ci + j) as i16);
-                    let offs = _mm_loadu_si128(LUT.get_unchecked(mask as usize).as_ptr() as *const __m128i);
-                    _mm_storeu_si128(hp as *mut __m128i, _mm_add_epi16(base_v, offs));
-                    hp = hp.add(mask.count_ones() as usize);
-                }
+                let lt = _mm_cmpgt_epi32(v_thresh4, vr);
+                let m = _mm_movemask_ps(_mm_castsi128_ps(lt)) as u32;
+                cmask |= m << j;
                 j += 4;
             }
             while j < k {
                 let mut r = (*sa.add(a + j)).wrapping_sub(*sa.add(b + j));
-                if r == i32::MAX { r -= 1; }
                 if r < 0 { r = r.wrapping_add(i32::MAX); }
                 *sa.add(a + j) = r;
-                let pos = ci + j;
-                let wet = ((*wet_bits.get_unchecked(pos >> 6) >> (pos & 63)) & 1) != 0;
-                let hit = (r < thresh) & wet;
-                *hp = pos as u16;
-                hp = hp.add(hit as usize);
+                cmask |= ((r < thresh) as u32) << j;
                 j += 1;
+            }
+            cmask &= wb32;
+            acc |= (cmask as u128) << acc_bits;
+            acc_bits += k as u32;
+            if acc_bits >= 64 {
+                *out_bits.get_unchecked_mut(out_w) = acc as u64;
+                out_w += 1;
+                acc >>= 64;
+                acc_bits -= 64;
             }
             ci += k;
             a += k;
@@ -845,9 +807,25 @@ impl SysRandom {
             if b >= 56 { b = 1; }
             rem -= k;
         }
-        hits.set_len(hp.offset_from(base_hp) as usize);
+        if acc_bits > 0 {
+            *out_bits.get_unchecked_mut(out_w) = acc as u64;
+            out_w += 1;
+        }
         self.inext = if a == 1 { 55 } else { a - 1 };
         self.inextp = if b == 1 { 55 } else { b - 1 };
+        out_w
+    }
+    #[inline(always)]
+    fn next_range_0_4(&mut self) -> u8 {
+        ((self.internal_sample() as u64 * 4) / (i32::MAX as u64)) as u8
+    }
+    #[inline(always)]
+    fn next_max_10(&mut self) -> i16 {
+        ((self.internal_sample() as u64 * 10) / (i32::MAX as u64)) as i16
+    }
+    #[inline(always)]
+    fn next_range_7_16(&mut self) -> i32 {
+        ((self.internal_sample() as u64 * 9) / (i32::MAX as u64)) as i32 + 7
     }
     fn next(&mut self) -> i32 {
         self.internal_sample()
@@ -14934,39 +14912,42 @@ impl Sim {
         if n <= 1024
             && pk_oracle(self.wx) == 0
             && std::arch::is_x86_feature_detected!("avx2")
-            && std::arch::is_x86_feature_detected!("popcnt")
         {
-            let mut hits = std::mem::take(&mut self.wd_hits);
-            unsafe {
+            let mut hit_bits = [0u64; 17];
+            let nw = unsafe {
                 if crn {
-                    self.random_water.collect_lt_thresh_avx2(n, THRESH, &self.wet_bits, &mut hits);
+                    self.random_water.collect_lt_thresh_bits_avx2(n, THRESH, &self.wet_bits, &mut hit_bits)
                 } else {
-                    self.random_various.collect_lt_thresh_avx2(n, THRESH, &self.wet_bits, &mut hits);
+                    self.random_various.collect_lt_thresh_bits_avx2(n, THRESH, &self.wet_bits, &mut hit_bits)
                 }
-            }
-            for &ci16 in &hits {
-                let ci = ci16 as usize;
-                let w = unsafe { self.cells.get_unchecked(ci).water_volume };
-                if w > 0.0 {
-                    if !audit_on {
-                        let nw = (w * 0.99).clamp(0.0, 1.0);
-                        let c = unsafe { self.cells.get_unchecked_mut(ci) };
-                        c.water_volume = nw;
-                        if nw == 0.0 {
-                            self.wet_cells -= 1;
-                            self.wet_bits[ci >> 6] &= !(1u64 << (ci & 63));
-                        }
-                        if nw != w && (c.ent_flags & CELL_GROWING) != 0 {
-                            if let Some(e) = c.entity {
-                                self.update_farm_object(e);
+            };
+            for wi in 0..nw {
+                let mut m = unsafe { *hit_bits.get_unchecked(wi) };
+                while m != 0 {
+                    let bit = m.trailing_zeros() as usize;
+                    m &= m - 1;
+                    let ci = (wi << 6) | bit;
+                    let w = unsafe { self.cells.get_unchecked(ci).water_volume };
+                    if w > 0.0 {
+                        if !audit_on {
+                            let nw_val = (w * 0.99).clamp(0.0, 1.0);
+                            let c = unsafe { self.cells.get_unchecked_mut(ci) };
+                            c.water_volume = nw_val;
+                            if nw_val == 0.0 {
+                                self.wet_cells -= 1;
+                                self.wet_bits[ci >> 6] &= !(1u64 << (ci & 63));
                             }
+                            if nw_val != w && (c.ent_flags & CELL_GROWING) != 0 {
+                                if let Some(e) = c.entity {
+                                    self.update_farm_object(e);
+                                }
+                            }
+                        } else {
+                            self.water_decay_audit_cell(ci, wx, w);
                         }
-                    } else {
-                        self.water_decay_audit_cell(ci, wx, w);
                     }
                 }
             }
-            self.wd_hits = hits;
             self.start_timer(TimerFn::WaterDecay, dur_from_seconds(0.1));
             return;
         }
@@ -15752,11 +15733,23 @@ impl Sim {
             (b.so(), b.class, b.x as i32, b.y as i32)
         };
         // Entity.OnRestart
-        let orientation = if so.random_rotation { self.plant_rng(0, x, y).next_range(0, 4) as u8 } else { 2 };
+        let growable = is_growable(class);
+        let orientation = if so.random_rotation {
+            let rng = self.plant_rng(0, x, y);
+            let o = rng.next_range_0_4();
+            if growable {
+                // gooIndex = randomVarious.Next(gooMeshes.Count - 1)
+                rng.next();
+            }
+            o
+        } else {
+            if growable {
+                self.plant_rng(0, x, y).next();
+            }
+            2
+        };
         self.ent_mut(e).orientation = orientation;
-        if is_growable(class) {
-            // gooIndex = randomVarious.Next(gooMeshes.Count - 1)
-            self.plant_rng(0, x, y).next();
+        if growable {
             if so.companion {
                 self.choose_companion(e);
             }
@@ -15766,7 +15759,7 @@ impl Sim {
             EC::Cactus => {
                 let i = self.idx(x, y);
                 if self.cells[i].cactus_number == -1 {
-                    self.cells[i].cactus_number = self.plant_rng(2, x, y).next_max(10) as i16;
+                    self.cells[i].cactus_number = self.plant_rng(2, x, y).next_max_10();
                 }
                 let num = self.cells[i].cactus_number as i32;
                 self.cells[i].ent_num = num as i8;
@@ -15789,7 +15782,7 @@ impl Sim {
                 ex.mysterious_number.set(-1.0);
             }
             EC::Sunflower => {
-                let n = self.plant_rng(3, x, y).next_range(7, 16);
+                let n = self.plant_rng(3, x, y).next_range_7_16();
                 let ci = self.idx(x, y);
                 self.cells[ci].ent_num = n as i8;
                 self.ent_mut(e).number = n as i8;
@@ -17267,7 +17260,7 @@ impl Sim {
                     let last_ci = self.idx(lx, ly);
                     if self.cells[last_ci].entity == Some(last) && self.cells[last_ci].ground == GROUND_SOIL {
                         // Reuse the tail tip's Ent + EntExtra directly at old_pos (zero alloc/free/recompute)!
-                        let orient = self.plant_rng(0, old_pos.0, old_pos.1).next_range(0, 4) as u8;
+                        let orient = self.plant_rng(0, old_pos.0, old_pos.1).next_range_0_4();
                         let lc = unsafe { self.cells.get_unchecked_mut(last_ci) };
                         lc.entity = None;
                         lc.wall_bits = 0;
@@ -27370,6 +27363,9 @@ mod fast_exec {
         }
     }
 
+    pub const MAP_IS_SET: u8 = 1;
+    pub const MAP_HAS_HEAP: u8 = 2;
+
     #[repr(C)]
     pub struct FMapData {
         pub slots: FSlotVec,
@@ -27378,7 +27374,7 @@ mod fast_exec {
         pub version: u64,
         pub free: Vec<usize>,
         pub index_slow: Option<Box<FxMap<FKey, usize>>>,
-        pub is_set: bool,
+        pub flags: u8,
     }
     impl FMapData {
         pub fn new(is_set: bool) -> FMapData {
@@ -27389,8 +27385,12 @@ mod fast_exec {
                 version: 0,
                 free: Vec::new(),
                 index_slow: None,
-                is_set,
+                flags: is_set as u8,
             }
+        }
+        #[inline(always)]
+        pub fn is_set(&self) -> bool {
+            (self.flags & MAP_IS_SET) != 0
         }
         #[inline(always)]
         pub fn len(&self) -> usize {
@@ -27420,8 +27420,11 @@ mod fast_exec {
         }
         #[inline(always)]
         fn alloc_slot(&mut self, k: u64, v: u64) -> usize {
-            val_inc(k);
-            val_inc(v);
+            if k >= HEAP_BASE || v >= HEAP_BASE {
+                self.flags |= MAP_HAS_HEAP;
+                val_inc(k);
+                val_inc(v);
+            }
             match self.free.pop() {
                 Some(i) => {
                     unsafe { *self.slots.get_unchecked_mut(i) = FMapSlot { k, v }; }
@@ -27451,18 +27454,24 @@ mod fast_exec {
         #[inline(always)]
         pub fn put64(&mut self, key: u64, k: u64, v: u64) {
             if let Some(i) = self.index64.get(key) {
-                val_inc(v);
+                if v >= HEAP_BASE {
+                    self.flags |= MAP_HAS_HEAP;
+                    val_inc(v);
+                }
                 let slot = unsafe { self.slots.get_unchecked_mut(i) };
                 let old = slot.v;
                 slot.v = v;
                 val_dec(old);
-                if self.is_set {
+                if self.is_set() {
                     self.version += 1;
                 }
                 return;
             }
-            val_inc(k);
-            val_inc(v);
+            if k >= HEAP_BASE || v >= HEAP_BASE {
+                self.flags |= MAP_HAS_HEAP;
+                val_inc(k);
+                val_inc(v);
+            }
             let i = match self.free.pop() {
                 Some(i) => {
                     unsafe { *self.slots.get_unchecked_mut(i) = FMapSlot { k, v }; }
@@ -27478,6 +27487,10 @@ mod fast_exec {
             self.version += 1;
         }
         pub fn put_slow(&mut self, key: FKey, k: u64, v: u64) {
+            if k >= HEAP_BASE || v >= HEAP_BASE {
+                self.flags |= MAP_HAS_HEAP;
+            }
+            let is_set = self.is_set();
             let slow = self.index_slow.get_or_insert_with(|| Box::new(FxMap::default()));
             match slow.entry(key) {
                 std::collections::hash_map::Entry::Occupied(e) => {
@@ -27487,7 +27500,7 @@ mod fast_exec {
                     let old = slot.v;
                     slot.v = v;
                     val_dec(old);
-                    if self.is_set {
+                    if is_set {
                         self.version += 1;
                     }
                 }
@@ -27537,10 +27550,12 @@ mod fast_exec {
     impl Clone for FMapData {
         fn clone(&self) -> FMapData {
             let slots = self.slots.clone_raw();
-            for s in slots.as_slice() {
-                if s.is_live() {
-                    val_inc(s.k);
-                    val_inc(s.v);
+            if (self.flags & MAP_HAS_HEAP) != 0 {
+                for s in slots.as_slice() {
+                    if s.is_live() {
+                        val_inc(s.k);
+                        val_inc(s.v);
+                    }
                 }
             }
             FMapData {
@@ -27550,16 +27565,18 @@ mod fast_exec {
                 version: self.version,
                 free: self.free.clone(),
                 index_slow: self.index_slow.clone(),
-                is_set: self.is_set,
+                flags: self.flags,
             }
         }
     }
     impl Drop for FMapData {
         fn drop(&mut self) {
-            for s in self.slots.as_slice() {
-                if s.is_live() {
-                    val_dec(s.k);
-                    val_dec(s.v);
+            if (self.flags & MAP_HAS_HEAP) != 0 {
+                for s in self.slots.as_slice() {
+                    if s.is_live() {
+                        val_dec(s.k);
+                        val_dec(s.v);
+                    }
                 }
             }
         }
@@ -27585,7 +27602,7 @@ mod fast_exec {
                     (*p).is_set = is_set as u8;
                     (*p).owner = ctx.uid;
                     (*p).gen = ctx.fork_gen;
-                    (*p).data.is_set = is_set;
+                    (*p).data.flags = is_set as u8;
                     (*p).cow = ptr::null_mut();
                     return tag | (p as u64);
                 }
@@ -27602,8 +27619,8 @@ mod fast_exec {
             tag | (Box::into_raw(b) as u64)
         }
         pub fn new_val(ctx: &FCowCtx, data: FMapData) -> u64 {
-            let tag = if data.is_set { TAG_SET } else { TAG_DICT };
-            let is_set = data.is_set as u8;
+            let tag = if data.is_set() { TAG_SET } else { TAG_DICT };
+            let is_set = data.is_set() as u8;
             if data.slots.capacity() == 0 && data.index64.cap == 0 && data.index_slow.is_none() {
                 std::mem::forget(data);
                 return FMap::new_empty(ctx, is_set != 0);
@@ -27897,23 +27914,25 @@ mod fast_exec {
                         let m = &mut *mp;
                         if m.cow.is_null()
                             && m.data.index_slow.is_none()
-                            && m.data.index64.cap == 0
-                            && m.data.slots.capacity() <= 16
+                            && m.data.index64.cap <= 64
+                            && m.data.slots.capacity() <= 64
                         {
-                            let n = m.data.slots.len();
-                            for i in 0..n {
-                                let s = m.data.slots.get_unchecked(i);
-                                if s.is_live() {
-                                    val_dec(s.k);
-                                    val_dec(s.v);
+                            if (m.data.flags & MAP_HAS_HEAP) != 0 {
+                                let n = m.data.slots.len();
+                                for i in 0..n {
+                                    let s = m.data.slots.get_unchecked(i);
+                                    if s.is_live() {
+                                        val_dec(s.k);
+                                        val_dec(s.v);
+                                    }
                                 }
                             }
                             m.data.slots.clear();
                             m.data.free.clear();
-                            m.data.index64.live = 0;
-                            m.data.index64.used = 0;
+                            m.data.index64.clear();
                             m.data.version = 0;
                             m.data.live_len = 0;
+                            m.data.flags &= MAP_IS_SET;
                             true
                         } else {
                             false
@@ -28824,7 +28843,7 @@ mod fast_exec {
                     let elems = unsafe { (ptr as *mut u8).add(8) as *mut u64 };
                     for i in 0..len {
                         let e = unsafe { *elems.add(i) };
-                        if e >= HEAP_BASE {
+                        if val_has_mut(e) {
                             if let Some(ne) = rewrite_fast_return64(ctx, e, true) {
                                 unsafe { *elems.add(i) = ne; }
                                 ctx.to_dec.push(e);
@@ -28861,7 +28880,7 @@ mod fast_exec {
                         let len = lm.data.len;
                         for i in (0..len).rev() {
                             let e = unsafe { *lm.data.ptr.add(i) };
-                            if e >= HEAP_BASE {
+                            if val_has_mut(e) {
                                 if let Some(ne) = rewrite_fast_return64(ctx, e, true) {
                                     unsafe { *lm.data.ptr.add(i) = ne; }
                                     ctx.to_dec.push(e);
@@ -29083,7 +29102,7 @@ mod fast_exec {
                             // hit memo at O(1) recursion depth instead of recursing O(len) deep.
                             for i in (0..len).rev() {
                                 let e = unsafe { *lm.data.ptr.add(i) };
-                                if e >= HEAP_BASE {
+                                if val_has_mut(e) {
                                     let ne = deep_copy64(prog, e, src_ctx, dst_ctx, memo, true);
                                     if ne != e {
                                         unsafe { *lm.data.ptr.add(i) = ne; }
@@ -29155,7 +29174,12 @@ mod fast_exec {
                         let mut changed = false;
                         if sl.len() <= 32 {
                             for (i, &e) in sl.iter().enumerate() {
-                                let ne = if e < HEAP_BASE { e } else { deep_copy64(prog, e, src_ctx, dst_ctx, memo, true) };
+                                let ne = if !val_has_mut(e) {
+                                    val_inc(e);
+                                    e
+                                } else {
+                                    deep_copy64(prog, e, src_ctx, dst_ctx, memo, true)
+                                };
                                 if ne != e { changed = true; }
                                 out[i] = ne;
                             }
@@ -29191,7 +29215,12 @@ mod fast_exec {
                     let mut out = [0u64; 32];
                     let mut changed = false;
                     for (i, &e) in sl.iter().enumerate() {
-                        let ne = if e < HEAP_BASE { e } else { deep_copy64(prog, e, src_ctx, dst_ctx, memo, child_excl) };
+                        let ne = if !val_has_mut(e) {
+                            val_inc(e);
+                            e
+                        } else {
+                            deep_copy64(prog, e, src_ctx, dst_ctx, memo, child_excl)
+                        };
                         if ne != e { changed = true; }
                         out[i] = ne;
                     }
@@ -29208,7 +29237,12 @@ mod fast_exec {
                 let mut out = Vec::with_capacity(sl.len());
                 let mut changed = false;
                 for &e in sl {
-                    let ne = if e < HEAP_BASE { e } else { deep_copy64(prog, e, src_ctx, dst_ctx, memo, child_excl) };
+                    let ne = if !val_has_mut(e) {
+                        val_inc(e);
+                        e
+                    } else {
+                        deep_copy64(prog, e, src_ctx, dst_ctx, memo, child_excl)
+                    };
                     if ne != e { changed = true; }
                     out.push(ne);
                 }
@@ -29240,7 +29274,7 @@ mod fast_exec {
                     let len = lm.data.len;
                     for i in (0..len).rev() {
                         let e = unsafe { *lm.data.ptr.add(i) };
-                        if e >= HEAP_BASE {
+                        if val_has_mut(e) {
                             let ne = deep_copy64(prog, e, src_ctx, dst_ctx, memo, excl_here);
                             if ne != e {
                                 unsafe { *lm.data.ptr.add(i) = ne; }
@@ -29280,6 +29314,10 @@ mod fast_exec {
                     for i in (0..n).rev() {
                         let e = *sl.get_unchecked(i);
                         let ne = if e < HEAP_BASE {
+                            e
+                        } else if !val_has_mut(e) {
+                            val_inc(e);
+                            new_flags |= LIST_HAS_HEAP;
                             e
                         } else {
                             let c = deep_copy64(prog, e, src_ctx, dst_ctx, memo, false);
@@ -29347,7 +29385,8 @@ mod fast_exec {
                 let is_set = (v & TAG_MASK) == TAG_SET;
                 let src = m.read(src_ctx);
                 if src.index_slow.is_none()
-                    && src.slots.as_slice().iter().all(|s| !s.is_live() || (s.k < HEAP_BASE && s.v < HEAP_BASE))
+                    && ((src.flags & MAP_HAS_HEAP) == 0
+                        || src.slots.as_slice().iter().all(|s| !s.is_live() || (s.k < HEAP_BASE && s.v < HEAP_BASE)))
                 {
                     let mut d = FMapData::new(is_set);
                     d.slots = src.slots.clone_raw();
@@ -29362,16 +29401,18 @@ mod fast_exec {
                 let nm = FMap::new_empty(dst_ctx, is_set);
                 memo_put!(ptr, nm);
                 let mut entries = FSlotVec::with_capacity(src.slots.len());
+                let mut dst_flags = is_set as u8;
                 for s in src.slots.as_slice() {
                     if s.is_live() {
-                        let nk = if s.k < HEAP_BASE { s.k } else { deep_copy64(prog, s.k, src_ctx, dst_ctx, memo, false) };
-                        let nv = if s.v < HEAP_BASE { s.v } else { deep_copy64(prog, s.v, src_ctx, dst_ctx, memo, false) };
+                        let nk = if s.k < HEAP_BASE { s.k } else { dst_flags |= MAP_HAS_HEAP; deep_copy64(prog, s.k, src_ctx, dst_ctx, memo, false) };
+                        let nv = if s.v < HEAP_BASE { s.v } else { dst_flags |= MAP_HAS_HEAP; deep_copy64(prog, s.v, src_ctx, dst_ctx, memo, false) };
                         entries.push(FMapSlot { k: nk, v: nv });
                     } else {
                         entries.push(FMapSlot::EMPTY);
                     }
                 }
                 let dst = &mut as_map_mut(nm).data;
+                dst.flags = dst_flags;
                 if src.index_slow.is_none() {
                     dst.slots = entries;
                     dst.index64 = src.index64.clone();
@@ -38749,6 +38790,7 @@ mod fast_exec {
             let off_fmap_owner = std::mem::offset_of!(FMap, owner) as i32;
             let off_fmap_cow = std::mem::offset_of!(FMap, cow) as i32;
             let off_fmap_data = std::mem::offset_of!(FMap, data) as i32;
+            let off_fmap_flags = off_fmap_data + std::mem::offset_of!(FMapData, flags) as i32;
             let off_fmap_len = off_fmap_data + std::mem::offset_of!(FMapData, live_len) as i32;
             let off_fmap_slots_ptr = off_fmap_data + std::mem::offset_of!(FMapData, slots) as i32 + std::mem::offset_of!(FSlotVec, ptr) as i32;
             let off_fmap_idx64 = off_fmap_data + std::mem::offset_of!(FMapData, index64) as i32;
@@ -41751,6 +41793,7 @@ mod fast_exec {
                 a.mov_rr(R10, RCX);
                 a.and_rm(R10, R15, OFF_PTR_MASK);
                 a.inc_m32(R10, 0);
+                a.or_m8_i8(R8, off_fmap_flags, MAP_HAS_HEAP);
                 a.bind(lbl_sk_inc);
                 a.mov_rm(R11, R8, off_fmap_slots_ptr);
                 a.shl_ri(RAX, 4);
@@ -48452,11 +48495,10 @@ mod fast_exec {
                         any_ran = true;
                         let active = fe.active_count;
                         let has_sleepers = (!fe.cell_sleepers.is_empty() as u8) | ((!fe.sleepers.is_empty() as u8) << 1);
-                        if runnable_mask.is_power_of_two() {
+                        let single_lead: Option<(usize, u64, i64, u64, bool)> = if runnable_mask.is_power_of_two() {
                             let only_di = runnable_mask.trailing_zeros() as usize;
-                            let other_unflushed = fe.unflushed_ops != 0;
                             let peers_in_win = (running & !runnable_mask) & fe.m_in_win;
-                            let (peer_min_raw, peer_eq_mask) = if peers_in_win == 0 {
+                            let (pm, peq) = if peers_in_win == 0 {
                                 (i64::MAX, 0u64)
                             } else if peers_in_win.is_power_of_two() {
                                 let pi = peers_in_win.trailing_zeros() as usize;
@@ -48477,15 +48519,66 @@ mod fast_exec {
                                     masked_min_and_eq_i64(&fe.ops_run, peers_in_win, i64::MAX)
                                 }
                             };
-                            let peer_min = if peers_in_win == 0 {
-                                num + 1
+                            Some((only_di, runnable_mask, pm, peq, false))
+                        } else {
+                            let mut rm0 = runnable_mask;
+                            let mut m1 = i64::MAX;
+                            let mut m2 = i64::MAX;
+                            let mut lead_di = 0usize;
+                            while rm0 != 0 {
+                                let j = rm0.trailing_zeros() as usize;
+                                rm0 &= rm0 - 1;
+                                let o = unsafe { *fe.ops_run.get_unchecked(j) };
+                                if o < m1 {
+                                    m2 = m1;
+                                    m1 = o;
+                                    lead_di = j;
+                                } else if o < m2 {
+                                    m2 = o;
+                                }
+                            }
+                            if m1 < m2 {
+                                let lead_bit = 1u64 << lead_di;
+                                let peers_in_win = (running & !lead_bit) & fe.m_in_win;
+                                let (pm, peq) = if peers_in_win.is_power_of_two() {
+                                    let pi = peers_in_win.trailing_zeros() as usize;
+                                    (unsafe { *fe.ops_run.get_unchecked(pi) }, peers_in_win)
+                                } else {
+                                    #[cfg(target_arch = "x86_64")]
+                                    if AVX2 && fe.drones.len() > 4 && peers_in_win.count_ones() > 4 {
+                                        let saved = unsafe { *fe.ops_run.get_unchecked(lead_di) };
+                                        unsafe { *fe.ops_run.get_unchecked_mut(lead_di) = i64::MAX; }
+                                        let (pm, peq) = unsafe { min_and_eq_mask_avx2(&fe.ops_run, fe.drones.len(), i64::MAX) };
+                                        unsafe { *fe.ops_run.get_unchecked_mut(lead_di) = saved; }
+                                        (pm, peq & peers_in_win)
+                                    } else {
+                                        masked_min_and_eq_i64(&fe.ops_run, peers_in_win, i64::MAX)
+                                    }
+                                    #[cfg(not(target_arch = "x86_64"))]
+                                    {
+                                        masked_min_and_eq_i64(&fe.ops_run, peers_in_win, i64::MAX)
+                                    }
+                                };
+                                if m1 < pm {
+                                    Some((lead_di, lead_bit, pm, peq, true))
+                                } else {
+                                    None
+                                }
                             } else {
-                                peer_min_raw.min(num + 1)
-                            };
+                                None
+                            }
+                        };
+                        if let Some((only_di, only_bit, peer_min_raw, peer_eq_mask, had_other_runnable)) = single_lead {
+                            let peer_min = peer_min_raw.min(num + 1);
                             let d = unsafe { &mut *fe.drone_ptrs[only_di] };
                             let ctx = unsafe { fe.ctxs.get_unchecked_mut(only_di) };
                             let op_before = d.op;
-                            if !other_unflushed && op_before < peer_min {
+                            if op_before < peer_min {
+                                if fe.unflushed_ops != 0 {
+                                    let u = fe.unflushed_ops;
+                                    fe.unflushed_ops = 0;
+                                    add_power_ops(sim, u);
+                                }
                                 d.last = op_before;
                                 resume_drone_slot(
                                     sim, prog,
@@ -48513,22 +48606,29 @@ mod fast_exec {
                                 );
                                 fe.unflushed_ops += d.op - op_before;
                             }
-                            let nb = !runnable_mask;
+                            let nb = !only_bit;
                             let op_i = d.op;
                             unsafe { *fe.ops_run.get_unchecked_mut(only_di) = op_i; }
                             if op_i > num { fe.m_in_win &= nb; }
                             if d.se_tag != SE_NONE {
-                                fe.m_se |= runnable_mask;
+                                fe.m_se |= only_bit;
                                 fe.m_lonly &= nb;
                                 fe.m_lonly_world &= nb;
                                 fe.m_anchor &= nb;
-                                if d.is_special_now() { fe.m_special |= runnable_mask; } else { fe.m_special &= nb; }
+                                if d.is_special_now() { fe.m_special |= only_bit; } else { fe.m_special &= nb; }
                             }
-                            if op_i <= num || peers_in_win != 0 {
+                            if had_other_runnable && !sim.paused
+                                && ((op_i >= peer_min_raw && (peer_eq_mask & runnable_mask) != 0)
+                                    || (op_i == peer_min_raw && d.se_tag == SE_NONE && op_i <= num))
+                            {
+                                known_g_eq = None;
+                                continue;
+                            }
+                            if op_i <= num || peer_min_raw <= num {
                                 fast_g_eq = Some(if op_i < peer_min_raw {
-                                    (op_i, runnable_mask)
+                                    (op_i, only_bit)
                                 } else if op_i == peer_min_raw {
-                                    (op_i, runnable_mask | peer_eq_mask)
+                                    (op_i, only_bit | peer_eq_mask)
                                 } else {
                                     (peer_min_raw, peer_eq_mask)
                                 });
