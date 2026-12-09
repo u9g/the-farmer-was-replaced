@@ -680,6 +680,66 @@ impl SysRandom {
         self.inext = if a == 1 { 55 } else { a - 1 };
         self.inextp = if b == 1 { 55 } else { b - 1 };
     }
+    /// Advance `n` draws with AVX2 and collect indices `0..n` whose draw is strictly `< thresh`.
+    #[cfg(target_arch = "x86_64")]
+    #[target_feature(enable = "avx2")]
+    unsafe fn collect_lt_thresh_all_avx2(&mut self, n: usize, thresh: i32, hits: &mut Vec<u16>) {
+        use std::arch::x86_64::*;
+        hits.clear();
+        if n == 0 {
+            return;
+        }
+        let mut a = if self.inext + 1 >= 56 { 1 } else { self.inext + 1 };
+        let mut b = if self.inextp + 1 >= 56 { 1 } else { self.inextp + 1 };
+        let sa = self.seed_array.as_mut_ptr();
+        let v_max = _mm256_set1_epi32(i32::MAX);
+        let v_thresh = _mm256_set1_epi32(thresh);
+        let mut ci = 0usize;
+        let mut rem = n;
+        while rem > 0 {
+            let k = (56 - a).min(56 - b).min(rem).min(21);
+            let mut j = 0usize;
+            while j + 8 <= k {
+                let va = _mm256_loadu_si256(sa.add(a + j) as *const __m256i);
+                let vb = _mm256_loadu_si256(sa.add(b + j) as *const __m256i);
+                let mut vr = _mm256_sub_epi32(va, vb);
+                let eq_max = _mm256_cmpeq_epi32(vr, v_max);
+                vr = _mm256_add_epi32(vr, eq_max);
+                let is_neg = _mm256_srai_epi32(vr, 31);
+                vr = _mm256_add_epi32(vr, _mm256_and_si256(is_neg, v_max));
+                _mm256_storeu_si256(sa.add(a + j) as *mut __m256i, vr);
+                let lt = _mm256_cmpgt_epi32(v_thresh, vr);
+                let mut mask = _mm256_movemask_ps(_mm256_castsi256_ps(lt)) as u32;
+                if mask != 0 {
+                    let base = (ci + j) as u16;
+                    while mask != 0 {
+                        let bit = mask.trailing_zeros() as u16;
+                        hits.push(base + bit);
+                        mask &= mask - 1;
+                    }
+                }
+                j += 8;
+            }
+            while j < k {
+                let mut r = (*sa.add(a + j)).wrapping_sub(*sa.add(b + j));
+                if r == i32::MAX { r -= 1; }
+                if r < 0 { r = r.wrapping_add(i32::MAX); }
+                *sa.add(a + j) = r;
+                if r < thresh {
+                    hits.push((ci + j) as u16);
+                }
+                j += 1;
+            }
+            ci += k;
+            a += k;
+            if a >= 56 { a = 1; }
+            b += k;
+            if b >= 56 { b = 1; }
+            rem -= k;
+        }
+        self.inext = if a == 1 { 55 } else { a - 1 };
+        self.inextp = if b == 1 { 55 } else { b - 1 };
+    }
     #[cfg(target_arch = "x86_64")]
     #[target_feature(enable = "avx2,popcnt")]
     unsafe fn collect_lt_thresh_avx2(&mut self, n: usize, thresh: i32, wet_bits: &[u64; 17], hits: &mut Vec<u16>) {
@@ -13544,6 +13604,7 @@ struct Sim {
     // PumpkinController (flat grid arrays — zero HashMap/Vec allocs!)
     pumpkin_at: Vec<Option<E>>,
     pumpkin_group: Vec<Option<RectInt>>,
+    pumpkin_dp: Vec<u8>,
     // harness bookkeeping
     track_collected: bool,
     collected: Vec<(i64, Items)>,
@@ -13676,6 +13737,7 @@ impl Sim {
             gd_seed: seed,
             pumpkin_at: Vec::new(),
             pumpkin_group: Vec::new(),
+            pumpkin_dp: Vec::new(),
             track_collected: true,
             collected: Vec::new(),
             error: None,
@@ -14710,6 +14772,7 @@ impl Sim {
         self.cells_ptr = self.cells.as_ptr();
         self.pumpkin_at = vec![None; n];
         self.pumpkin_group = vec![None; n];
+        self.pumpkin_dp = vec![0u8; (self.wy * self.wy).max(0) as usize];
         self.da_bits = vec![0u64; (n + 63) >> 6];
         self.dino_or_apple = 0;
         self.hedge_cells = 0;
@@ -16096,11 +16159,15 @@ impl Sim {
             eprintln!("PKW {:.3} size={} in12: {} | L: {} stock={}", dur_seconds(self.current_time), rect.w + 1, f(&mut v), f(&mut l), self.items[item_id("water")]);
         }
         let wx = self.wx;
+        let yu = self.wy as usize;
         for gy in rect.y..=rect.y + rect.h {
             for gx in rect.x..=rect.x + rect.w {
                 let ci = (gx + wx * gy) as usize;
                 self.pumpkin_at[ci] = None;
                 self.pumpkin_group[ci] = None;
+                if (gx as usize) < yu && (gy as usize) < yu {
+                    self.pumpkin_dp[gx as usize + yu * gy as usize] = 0;
+                }
                 if let Some(e) = self.cells[ci].entity {
                     let b = self.ent(e);
                     if b.class == EC::Pumpkin && b.weird {
@@ -16108,6 +16175,65 @@ impl Sim {
                     }
                 }
                 self.remove_entity(gx, gy, true);
+            }
+        }
+        // Incrementally propagate pumpkin_dp decreases left/up from the cleared rectangle
+        if yu >= 2 && rect.x < self.wy && rect.y < self.wy {
+            let rx_min = rect.x.max(0) as usize;
+            let rx_max = (rect.x + rect.w).min(self.wy - 1) as usize;
+            let ry_min = rect.y.max(0) as usize;
+            let ry_max = (rect.y + rect.h).min(self.wy - 1) as usize;
+            let mut prev_c_lo = rx_min;
+            let mut prev_c_hi = rx_max;
+            let dp = &mut self.pumpkin_dp;
+            for r in (0..=ry_max).rev() {
+                let row = yu * r;
+                let nrow = row + yu;
+                let in_rect_y = r >= ry_min;
+                let mut row_changed = in_rect_y;
+                let mut row_c_lo = if in_rect_y { rx_min } else { usize::MAX };
+                let row_c_hi = if in_rect_y { rx_max } else { prev_c_hi };
+                let c_start_opt = if in_rect_y {
+                    rx_min.checked_sub(1)
+                } else {
+                    Some(prev_c_hi)
+                };
+                if let Some(mut c) = c_start_opt {
+                    let mut actual_hi = if in_rect_y { rx_max } else { 0 };
+                    loop {
+                        let j = c + row;
+                        let old_v = unsafe { *dp.get_unchecked(j) };
+                        if old_v != 0 {
+                            let new_v = if c + 1 == yu || r + 1 == yu {
+                                1u8
+                            } else {
+                                let a = unsafe { *dp.get_unchecked(j + 1) };
+                                let b = unsafe { *dp.get_unchecked(c + nrow) };
+                                let d = unsafe { *dp.get_unchecked(c + nrow + 1) };
+                                1 + a.min(b).min(d)
+                            };
+                            if new_v != old_v {
+                                unsafe { *dp.get_unchecked_mut(j) = new_v; }
+                                row_changed = true;
+                                row_c_lo = c;
+                                if actual_hi < c { actual_hi = c; }
+                            } else if c < prev_c_lo {
+                                break;
+                            }
+                        } else if c < prev_c_lo {
+                            break;
+                        }
+                        if c == 0 { break; }
+                        c -= 1;
+                    }
+                    prev_c_hi = if in_rect_y { rx_max } else { actual_hi };
+                } else {
+                    prev_c_hi = row_c_hi;
+                }
+                if !row_changed {
+                    break;
+                }
+                prev_c_lo = row_c_lo;
             }
         }
         (rect.w + 1, num_weird)
@@ -16124,62 +16250,110 @@ impl Sim {
         block
     }
 
-    fn merge_with_others(&mut self, pos: (i32, i32), ci: usize) {
+    fn rebuild_pumpkin_dp(&mut self) {
         let wx = self.wx;
         let y = self.wy;
-        let yu = y as usize;
-        // O(1) quick reject: if no 2x2 square containing `pos` has all 4 grown pumpkins,
-        // the largest square is strictly 1x1!
-        let (px, py) = pos;
-        let has_p = |x: i32, yy: i32| -> bool {
-            x >= 0 && x < wx && x < y && yy >= 0 && yy < y && self.pumpkin_at[(x + wx * yy) as usize].is_some()
-        };
-        let can_2x2 = (has_p(px + 1, py) && ((has_p(px, py + 1) && has_p(px + 1, py + 1)) || (has_p(px, py - 1) && has_p(px + 1, py - 1))))
-            || (has_p(px - 1, py) && ((has_p(px, py + 1) && has_p(px - 1, py + 1)) || (has_p(px, py - 1) && has_p(px - 1, py - 1))));
-        if !can_2x2 {
-            self.pumpkin_group[ci] = Some(RectInt { x: px, y: py, w: 0, h: 0 });
-            return;
-        }
+        let yu = y.max(0) as usize;
         let n = yu * yu;
-        let mut stack_dp = [0u8; 1024];
-        let mut heap_dp: Vec<u8>;
-        let dp: &mut [u8] = if n <= 1024 {
-            &mut stack_dp[..n]
-        } else {
-            heap_dp = vec![0u8; n];
-            &mut heap_dp[..n]
-        };
+        self.pumpkin_dp.resize(n, 0);
         if wx == y {
             for i in 0..n {
-                dp[i] = self.pumpkin_at[i].is_some() as u8;
+                self.pumpkin_dp[i] = self.pumpkin_at[i].is_some() as u8;
             }
         } else {
-            dp.fill(0);
-            let lim_x = wx.min(y) as usize;
+            self.pumpkin_dp.fill(0);
+            let lim_x = wx.min(y).max(0) as usize;
             let wxu = wx as usize;
             for r in 0..yu {
                 for c in 0..lim_x {
-                    dp[c + yu * r] = self.pumpkin_at[c + wxu * r].is_some() as u8;
+                    self.pumpkin_dp[c + yu * r] = self.pumpkin_at[c + wxu * r].is_some() as u8;
                 }
             }
         }
-        let mut num: u8 = 1;
         if yu >= 2 {
             for r in (0..yu - 1).rev() {
                 let row = yu * r;
                 let nrow = row + yu;
                 for c in (0..yu - 1).rev() {
                     let j = c + row;
-                    if dp[j] != 0 {
-                        let m = dp[j + 1].min(dp[c + nrow]).min(dp[c + nrow + 1]);
-                        let v = m + 1;
-                        dp[j] = v;
-                        if v > num { num = v; }
+                    if self.pumpkin_dp[j] != 0 {
+                        let m = self.pumpkin_dp[j + 1]
+                            .min(self.pumpkin_dp[c + nrow])
+                            .min(self.pumpkin_dp[c + nrow + 1]);
+                        self.pumpkin_dp[j] = m + 1;
                     }
                 }
             }
         }
-        let rect = self.largest_square(dp, y, num as i32, pos);
+    }
+
+    fn merge_with_others(&mut self, pos: (i32, i32), ci: usize) {
+        let wx = self.wx;
+        let y = self.wy;
+        let yu = y as usize;
+        let (px, py) = pos;
+        if px < 0 || px >= wx || px >= y || py < 0 || py >= y {
+            self.pumpkin_group[ci] = Some(RectInt { x: px, y: py, w: 0, h: 0 });
+            return;
+        }
+        let pxu = px as usize;
+        let pyu = py as usize;
+        // Incrementally update persistent pumpkin_dp starting from (px, py) moving left & up.
+        // Only cells whose dp strictly increases can form a >=2 square covering (px, py)!
+        let dp = &mut self.pumpkin_dp;
+        let mut max_cover: u8 = 1;
+        let mut prev_c_lo = pxu + 1;
+        let mut prev_c_hi = pxu;
+        for r in (0..=pyu).rev() {
+            let row = yu * r;
+            let nrow = row + yu;
+            let mut c = if r == pyu { pxu } else { prev_c_hi };
+            let mut row_changed = false;
+            let mut row_c_lo = usize::MAX;
+            let mut row_c_hi = 0usize;
+            loop {
+                let j = c + row;
+                let old_v = unsafe { *dp.get_unchecked(j) };
+                if old_v != 0 || (r == pyu && c == pxu) {
+                    let new_v = if c + 1 == yu || r + 1 == yu {
+                        1u8
+                    } else {
+                        let a = unsafe { *dp.get_unchecked(j + 1) };
+                        let b = unsafe { *dp.get_unchecked(c + nrow) };
+                        let d = unsafe { *dp.get_unchecked(c + nrow + 1) };
+                        1 + a.min(b).min(d)
+                    };
+                    if new_v != old_v {
+                        unsafe { *dp.get_unchecked_mut(j) = new_v; }
+                        row_changed = true;
+                        row_c_lo = c;
+                        if row_c_hi < c { row_c_hi = c; }
+                        if new_v > max_cover
+                            && c + (new_v as usize) > pxu
+                            && r + (new_v as usize) > pyu
+                        {
+                            max_cover = new_v;
+                        }
+                    } else if c < prev_c_lo {
+                        break;
+                    }
+                } else if c < prev_c_lo {
+                    break;
+                }
+                if c == 0 { break; }
+                c -= 1;
+            }
+            if !row_changed {
+                break;
+            }
+            prev_c_lo = row_c_lo;
+            prev_c_hi = row_c_hi;
+        }
+        if max_cover <= 1 {
+            self.pumpkin_group[ci] = Some(RectInt { x: px, y: py, w: 0, h: 0 });
+            return;
+        }
+        let rect = self.largest_square(&self.pumpkin_dp, y, max_cover as i32, pos);
         let first = self.pumpkin_at[(rect.x + wx * rect.y) as usize].unwrap();
         let (mysterious, seed) = {
             let fb = self.ent_extra(first);
@@ -16637,6 +16811,43 @@ impl Sim {
                 None
             }
         };
+        #[cfg(target_arch = "x86_64")]
+        if (size & 1) == 0 && size > 0 && (size as usize) * (size as usize) * 2 <= 65535
+            && std::arch::is_x86_feature_detected!("avx2")
+        {
+            // Exact integer threshold: !(r * (1.0 / i32::MAX as f64) > 0.002) <=> r < 4294968.
+            const WALL_THRESH: i32 = 4294968;
+            let n_draws = (size as usize) * (size as usize) * 2;
+            let mut hits = std::mem::take(&mut self.wd_hits);
+            unsafe {
+                self.random_maze.collect_lt_thresh_all_avx2(n_draws, WALL_THRESH, &mut hits);
+            }
+            let half = (size >> 1) as usize;
+            for &h in &hits {
+                let hu = h as usize;
+                let item = (hu & 3) as u8;
+                let pair_idx = hu >> 2;
+                let di = (pair_idx / half) as i32;
+                let k = (pair_idx % half) as i32;
+                let i = corner.0 + di;
+                let dj0 = (i + corner.1) & 1;
+                let j = corner.1 + dj0 + k * 2;
+                let (vx, vy) = (i + DIRS[item as usize].0, j + DIRS[item as usize].1);
+                if vx >= corner.0 && vy >= corner.1 && vx < corner.0 + size && vy < corner.1 + size {
+                    if let (Some(h2), Some(h3)) = (same_maze(self, i, j), same_maze(self, vx, vy)) {
+                        self.ent_extra_mut(h2).walls[item as usize] = false;
+                        let rdir = reverse_dir(item);
+                        self.ent_extra_mut(h3).walls[rdir as usize] = false;
+                        let c2 = self.idx(i, j);
+                        self.cells[c2].wall_bits &= !(1u8 << item);
+                        let c3 = self.idx(vx, vy);
+                        self.cells[c3].wall_bits &= !(1u8 << rdir);
+                    }
+                }
+            }
+            self.wd_hits = hits;
+            return;
+        }
         for i in corner.0..corner.0 + size {
             for j in corner.1..corner.1 + size {
                 if (i + j) % 2 == 1 {
@@ -16748,9 +16959,25 @@ impl Sim {
         if free_here {
             let cost = self.apple_cost();
             dino.snake_surface = Some((self.wx, self.wy));
-            self.find_free_cells((x, y), &mut dino.free_cells);
             let mut target_pos = (0, 0);
-            if self.items_contains(&cost) && self.try_choose_target(&dino.free_cells, &mut target_pos, Some((x, y))) {
+            let chosen = if self.items_contains(&cost) {
+                if self.da_bits.len() <= 16 {
+                    let mut snap = [0u64; 16];
+                    let nw = self.da_bits.len();
+                    snap[..nw].copy_from_slice(&self.da_bits);
+                    let old_ci = self.idx(x, y);
+                    let old_da = ((snap[old_ci >> 6] >> (old_ci & 63)) & 1) as i32;
+                    let n_free = ((self.wx * self.wy - 1) - (self.dino_or_apple - old_da)).max(0) as usize;
+                    dino.free_cells.clear();
+                    self.try_choose_target_snap((x, y), &snap[..nw], n_free, &mut target_pos, Some((x, y)))
+                } else {
+                    self.find_free_cells((x, y), &mut dino.free_cells);
+                    self.try_choose_target(&dino.free_cells, &mut target_pos, Some((x, y)))
+                }
+            } else {
+                false
+            };
+            if chosen {
                 self.items_remove(&cost);
                 if let Some(a) = &mut self.audit {
                     for (s, c) in a.seed_use_spent.iter_mut().zip(cost.iter()) {
@@ -16863,6 +17090,78 @@ impl Sim {
         true
     }
 
+    fn try_choose_target_snap(
+        &mut self,
+        drone_pos: (i32, i32),
+        snap_bits: &[u64],
+        n_free: usize,
+        target_pos: &mut (i32, i32),
+        current: Option<(i32, i32)>,
+    ) -> bool {
+        if self.wy <= 1 || n_free == 0 {
+            return false;
+        }
+        self.ensure_flood_table();
+        let start = (drone_pos.0 * self.wy + drone_pos.1) as usize;
+        let order = &self.flood_table.as_ref().unwrap()[start];
+        if n_free == 1 {
+            let mut only = (0i32, 0i32);
+            for &(ci, x, y) in order.iter() {
+                let cui = ci as usize;
+                if (unsafe { *snap_bits.get_unchecked(cui >> 6) } & (1u64 << (cui & 63))) == 0 {
+                    only = (x as i32, y as i32);
+                    break;
+                }
+            }
+            if Some(only) == current {
+                return false;
+            }
+            let _ = self.random_snake.next_max(1);
+            *target_pos = only;
+            return true;
+        }
+        let all_free = n_free == order.len();
+        loop {
+            let k = self.random_snake.next_max(n_free as i32) as usize;
+            let picked = if all_free {
+                let &(_, x, y) = unsafe { order.get_unchecked(k) };
+                (x as i32, y as i32)
+            } else if k <= (n_free >> 1) {
+                let mut rem = k;
+                let mut res = (0i32, 0i32);
+                for &(ci, x, y) in order.iter() {
+                    let cui = ci as usize;
+                    if (unsafe { *snap_bits.get_unchecked(cui >> 6) } & (1u64 << (cui & 63))) == 0 {
+                        if rem == 0 {
+                            res = (x as i32, y as i32);
+                            break;
+                        }
+                        rem -= 1;
+                    }
+                }
+                res
+            } else {
+                let mut rem = n_free - 1 - k;
+                let mut res = (0i32, 0i32);
+                for &(ci, x, y) in order.iter().rev() {
+                    let cui = ci as usize;
+                    if (unsafe { *snap_bits.get_unchecked(cui >> 6) } & (1u64 << (cui & 63))) == 0 {
+                        if rem == 0 {
+                            res = (x as i32, y as i32);
+                            break;
+                        }
+                        rem -= 1;
+                    }
+                }
+                res
+            };
+            if Some(picked) != current {
+                *target_pos = picked;
+                return true;
+            }
+        }
+    }
+
     /// DinosaurHat.OnMove
     #[cold]
     #[inline(never)]
@@ -16874,7 +17173,10 @@ impl Sim {
         // drone is on the apple, or when the apple's next cell is the one the drone leaves) and to
         // see whether it is empty; it is the list as it was here, before this move changes cells.
         let surface_changed = dino.snake_surface != Some((self.wx, self.wy));
-        let any_free = self.any_free_cell(old_pos);
+        let old_ci_0 = self.idx(old_pos.0, old_pos.1);
+        let old_da = ((self.da_bits[old_ci_0 >> 6] >> (old_ci_0 & 63)) & 1) as i32;
+        let n_free_snap = ((self.wx * self.wy - 1) - (self.dino_or_apple - old_da)).max(0) as usize;
+        let any_free = n_free_snap > 0;
         let list_needed = !surface_changed
             && match dino.target {
                 Some(t) => {
@@ -16883,7 +17185,13 @@ impl Sim {
                 }
                 None => false,
             };
-        if list_needed {
+        let mut da_snap = [0u64; 16];
+        let da_nw = self.da_bits.len();
+        let use_snap = list_needed && da_nw <= 16;
+        if use_snap {
+            da_snap[..da_nw].copy_from_slice(&self.da_bits);
+            dino.free_cells.clear();
+        } else if list_needed {
             self.find_free_cells(old_pos, &mut dino.free_cells);
         } else {
             dino.free_cells.clear();
@@ -16911,7 +17219,16 @@ impl Sim {
             let mut target_pos = (0, 0);
             let t_now = dur_seconds(self.current_time);
             let move_dt = (dino.ops as f64) * dur_seconds(self.op_duration);
-            if next_free && flag2 && self.try_choose_target(&dino.free_cells, &mut target_pos, Some(next)) {
+            let chose = if next_free && flag2 {
+                if use_snap {
+                    self.try_choose_target_snap(old_pos, &da_snap[..da_nw], n_free_snap, &mut target_pos, Some(next))
+                } else {
+                    self.try_choose_target(&dino.free_cells, &mut target_pos, Some(next))
+                }
+            } else {
+                false
+            };
+            if chose {
                 self.items_remove(&cost);
                 if let Some(a) = &mut self.audit {
                     for (s, c) in a.seed_use_spent.iter_mut().zip(cost.iter()) {
@@ -17078,7 +17395,12 @@ impl Sim {
         let retarget = matches!(dino.target, Some(t) if self.ent_extra(t).apple_next_pos == old_pos);
         if retarget {
             let mut target_pos2 = (0, 0);
-            if self.try_choose_target(&dino.free_cells, &mut target_pos2, None) {
+            let chose2 = if use_snap {
+                self.try_choose_target_snap(old_pos, &da_snap[..da_nw], n_free_snap, &mut target_pos2, None)
+            } else {
+                self.try_choose_target(&dino.free_cells, &mut target_pos2, None)
+            };
+            if chose2 {
                 self.ent_extra_mut(dino.target.unwrap()).apple_next_pos = target_pos2;
             }
         }
@@ -24925,6 +25247,7 @@ mod fork_cache {
                     }
                 }
             }
+            sim.rebuild_pumpkin_dp();
             sim.collected = self.collected.clone();
             sim.stat_window = self.stat_window.clone();
             sim.stat_sum = self.stat_sum.clone();
@@ -25964,21 +26287,38 @@ mod fast_exec {
                 v
             }
         }
-        pub fn extend_slice_inc(&mut self, s: &[u64]) -> bool {
+        pub fn extend_slice_inc(&mut self, s: &[u64]) -> u32 {
             let need = self.len + s.len();
             if need > self.cap {
                 self.grow(need);
             }
-            let mut has_heap = false;
+            let mut flags = 0u32;
             for &x in s {
                 if x >= HEAP_BASE {
-                    has_heap = true;
+                    flags |= LIST_HAS_HEAP;
+                    val_inc(x);
+                    if (flags & LIST_HAS_MUT) == 0 && val_has_mut(x) {
+                        flags |= LIST_HAS_MUT;
+                    }
+                }
+                unsafe { *self.ptr.add(self.len) = x; }
+                self.len += 1;
+            }
+            flags
+        }
+        #[inline(always)]
+        pub fn extend_slice_inc_nomut(&mut self, s: &[u64]) {
+            let need = self.len + s.len();
+            if need > self.cap {
+                self.grow(need);
+            }
+            for &x in s {
+                if x >= HEAP_BASE {
                     val_inc(x);
                 }
                 unsafe { *self.ptr.add(self.len) = x; }
                 self.len += 1;
             }
-            has_heap
         }
         #[inline(always)]
         pub fn copy_slice_imm(&mut self, s: &[u64]) {
@@ -26022,8 +26362,34 @@ mod fast_exec {
     }
 
     pub const LIST_HAS_HEAP: u32 = 1;
-    pub const LIST_DETACHED: u32 = 2;
-    pub const LIST_DET_EPOCH_SHIFT: u32 = 2;
+    pub const LIST_HAS_MUT: u32 = 2;
+    pub const LIST_META_MASK: u32 = LIST_HAS_HEAP | LIST_HAS_MUT;
+    pub const LIST_DETACHED: u32 = 4;
+    pub const LIST_DET_EPOCH_SHIFT: u32 = 3;
+
+    #[inline(always)]
+    pub fn list_elem_flags(e: u64) -> u32 {
+        if e < HEAP_BASE {
+            0
+        } else if val_has_mut(e) {
+            LIST_HAS_HEAP | LIST_HAS_MUT
+        } else {
+            LIST_HAS_HEAP
+        }
+    }
+    #[inline(always)]
+    pub fn list_slice_flags(sl: &[u64]) -> u32 {
+        let mut flags = 0u32;
+        for &e in sl {
+            if e >= HEAP_BASE {
+                flags |= LIST_HAS_HEAP;
+                if (flags & LIST_HAS_MUT) == 0 && val_has_mut(e) {
+                    return LIST_HAS_HEAP | LIST_HAS_MUT;
+                }
+            }
+        }
+        flags
+    }
 
     thread_local! {
         static DETACHED_WRITE_EPOCH: Cell<u64> = const { Cell::new(0) };
@@ -26082,10 +26448,8 @@ mod fast_exec {
         pub fn new_val(ctx: &FCowCtx, data: FVec) -> u64 {
             let flags = if data.len == 0 {
                 0
-            } else if data.as_slice().iter().any(|&e| e >= HEAP_BASE) {
-                LIST_HAS_HEAP
             } else {
-                0
+                list_slice_flags(data.as_slice())
             };
             if let Some(p) = tls_pop_list() {
                 unsafe {
@@ -26150,10 +26514,18 @@ mod fast_exec {
             let p = FList::new_with_cap(ctx, sl.len());
             unsafe {
                 if !sl.is_empty() {
-                    let has_heap = (*p).data.extend_slice_inc(sl);
-                    if has_heap {
-                        (*p).flags = LIST_HAS_HEAP;
-                    }
+                    (*p).flags = (*p).data.extend_slice_inc(sl);
+                }
+                TAG_LIST | (p as u64)
+            }
+        }
+        #[inline(always)]
+        pub fn new_from_slice_inc_nomut(ctx: &FCowCtx, sl: &[u64]) -> u64 {
+            let p = FList::new_with_cap(ctx, sl.len());
+            unsafe {
+                if !sl.is_empty() {
+                    (*p).data.extend_slice_inc_nomut(sl);
+                    (*p).flags = LIST_HAS_HEAP;
                 }
                 TAG_LIST | (p as u64)
             }
@@ -26185,7 +26557,7 @@ mod fast_exec {
             let uid = ctx.uid;
             let gen = ctx.fork_gen;
             if self.owner == 0 {
-                self.flags &= LIST_HAS_HEAP;
+                self.flags &= LIST_META_MASK;
                 bump_detached_write_epoch();
             }
             if self.cow.is_null() {
@@ -28368,8 +28740,8 @@ mod fast_exec {
                     let src = cow.resolve(dead_ctx, l.owner, &l.data);
                     l.data = if (l.flags & LIST_HAS_HEAP) == 0 { src.clone_imm() } else { src.clone() };
                 }
-                if (l.flags & LIST_HAS_HEAP) == 0 && l.data.as_slice().iter().any(|&e| e >= HEAP_BASE) {
-                    l.flags |= LIST_HAS_HEAP;
+                if (l.flags & LIST_META_MASK) != LIST_META_MASK {
+                    l.flags |= list_slice_flags(l.data.as_slice());
                 }
             }
             drop(cow);
@@ -28467,7 +28839,7 @@ mod fast_exec {
                 if ctx.det_list_stamp != 0
                     && l.owner == 0
                     && l.cow.is_null()
-                    && (l.flags & !LIST_HAS_HEAP) == ctx.det_list_stamp
+                    && (l.flags & !LIST_META_MASK) == ctx.det_list_stamp
                 {
                     return None;
                 }
@@ -28485,7 +28857,7 @@ mod fast_exec {
                     if lm.rc > 1 {
                         ctx.memo.get_or_insert_with(FxMap::default).insert(ptr, v);
                     }
-                    if (lm.flags & LIST_HAS_HEAP) != 0 {
+                    if (lm.flags & LIST_HAS_MUT) != 0 {
                         let len = lm.data.len;
                         for i in (0..len).rev() {
                             let e = unsafe { *lm.data.ptr.add(i) };
@@ -28641,7 +29013,7 @@ mod fast_exec {
         }
         if clean && ctx.det_list_stamp != 0 {
             for lp in ctx.touched_lists {
-                unsafe { (*lp).flags = ((*lp).flags & LIST_HAS_HEAP) | ctx.det_list_stamp; }
+                unsafe { (*lp).flags = ((*lp).flags & LIST_META_MASK) | ctx.det_list_stamp; }
             }
         }
         for old in ctx.to_dec {
@@ -28689,7 +29061,7 @@ mod fast_exec {
             if ep < (1u64 << (32 - LIST_DET_EPOCH_SHIFT))
                 && l.owner == 0
                 && l.cow.is_null()
-                && (l.flags & !LIST_HAS_HEAP) == (LIST_DETACHED | ((ep as u32) << LIST_DET_EPOCH_SHIFT))
+                && (l.flags & !LIST_META_MASK) == (LIST_DETACHED | ((ep as u32) << LIST_DET_EPOCH_SHIFT))
             {
                 val_inc(v);
                 return v;
@@ -28705,7 +29077,7 @@ mod fast_exec {
                         lm.owner = 0;
                         lm.gen = 0;
                         val_inc(v);
-                        if (lm.flags & LIST_HAS_HEAP) != 0 {
+                        if (lm.flags & LIST_HAS_MUT) != 0 {
                             let len = lm.data.len;
                             // Traverse in reverse so linked-tuple tables (out[i] -> out[i+1])
                             // hit memo at O(1) recursion depth instead of recursing O(len) deep.
@@ -28858,7 +29230,7 @@ mod fast_exec {
                     lm.owner = 0;
                     lm.gen = 0;
                     val_inc(v);
-                    if (lm.flags & LIST_HAS_HEAP) == 0 {
+                    if (lm.flags & LIST_HAS_MUT) == 0 {
                         if !excl_here {
                             memo_put!(ptr, v);
                         }
@@ -28886,10 +29258,15 @@ mod fast_exec {
                     memo_put!(ptr, nl);
                     return nl;
                 }
-                // Fast zero-recursion path for lists of immediates / strings / immutable tuples like [(x, y), ...]
+                if (l.flags & LIST_HAS_MUT) == 0 {
+                    let nl = FList::new_from_slice_inc_nomut(dst_ctx, sl);
+                    memo_put!(ptr, nl);
+                    return nl;
+                }
+                // Fast zero-recursion path for lists whose current elements are all immutable
                 let all_imm_or_const = sl.iter().all(|&e| !val_has_mut(e));
                 if all_imm_or_const {
-                    let nl = FList::new_from_slice_inc(dst_ctx, sl);
+                    let nl = FList::new_from_slice_inc_nomut(dst_ctx, sl);
                     memo_put!(ptr, nl);
                     return nl;
                 }
@@ -28897,7 +29274,7 @@ mod fast_exec {
                 let nl = TAG_LIST | (lp as u64);
                 memo_put!(ptr, nl);
                 let n = sl.len();
-                let mut any_heap = false;
+                let mut new_flags = 0u32;
                 unsafe {
                     let dst_ptr = (*lp).data.ptr;
                     for i in (0..n).rev() {
@@ -28905,15 +29282,14 @@ mod fast_exec {
                         let ne = if e < HEAP_BASE {
                             e
                         } else {
-                            any_heap = true;
-                            deep_copy64(prog, e, src_ctx, dst_ctx, memo, false)
+                            let c = deep_copy64(prog, e, src_ctx, dst_ctx, memo, false);
+                            new_flags |= list_elem_flags(c);
+                            c
                         };
                         *dst_ptr.add(i) = ne;
                     }
                     (*lp).data.len = n;
-                    if any_heap {
-                        (*lp).flags = LIST_HAS_HEAP;
-                    }
+                    (*lp).flags = new_flags;
                 }
                 nl
             }
@@ -29211,6 +29587,8 @@ mod fast_exec {
                     let l = as_list(target);
                     if (l.flags & LIST_HAS_HEAP) == 0 && l.cow.is_null() {
                         FList::new_from_slice_imm(ctx, sub)
+                    } else if (l.flags & LIST_HAS_MUT) == 0 && l.cow.is_null() {
+                        FList::new_from_slice_inc_nomut(ctx, sub)
                     } else {
                         FList::new_from_slice_inc(ctx, sub)
                     }
@@ -29230,21 +29608,42 @@ mod fast_exec {
                     let n = (start - end_ex) as usize;
                     *steps = (n as i32).max(1);
                     if tag == TAG_LIST {
+                        let src_l = as_list(target);
+                        let src_has_heap = (src_l.flags & LIST_HAS_HEAP) != 0 || !src_l.cow.is_null();
+                        let src_has_mut = (src_l.flags & LIST_HAS_MUT) != 0 || !src_l.cow.is_null();
                         let lp = FList::new_with_cap(ctx, n);
                         let lv = TAG_LIST | (lp as u64);
                         let w = unsafe { &mut (*lp).data };
-                        let mut any_heap = false;
-                        for k in 0..n {
-                            let x = unsafe { *sl.get_unchecked((start as usize) - k) };
-                            if x >= HEAP_BASE {
-                                any_heap = true;
-                                val_inc(x);
+                        let mut new_flags = 0u32;
+                        if !src_has_heap {
+                            for k in 0..n {
+                                unsafe { *w.ptr.add(k) = *sl.get_unchecked((start as usize) - k); }
                             }
-                            unsafe { *w.ptr.add(k) = x; }
+                        } else if !src_has_mut {
+                            for k in 0..n {
+                                let x = unsafe { *sl.get_unchecked((start as usize) - k) };
+                                if x >= HEAP_BASE {
+                                    new_flags = LIST_HAS_HEAP;
+                                    val_inc(x);
+                                }
+                                unsafe { *w.ptr.add(k) = x; }
+                            }
+                        } else {
+                            for k in 0..n {
+                                let x = unsafe { *sl.get_unchecked((start as usize) - k) };
+                                if x >= HEAP_BASE {
+                                    new_flags |= LIST_HAS_HEAP;
+                                    val_inc(x);
+                                    if (new_flags & LIST_HAS_MUT) == 0 && val_has_mut(x) {
+                                        new_flags |= LIST_HAS_MUT;
+                                    }
+                                }
+                                unsafe { *w.ptr.add(k) = x; }
+                            }
                         }
                         w.len = n;
-                        if any_heap {
-                            unsafe { (*lp).flags = LIST_HAS_HEAP; }
+                        if new_flags != 0 {
+                            unsafe { (*lp).flags = new_flags; }
                         }
                         return Ok(lv);
                     } else {
@@ -29357,13 +29756,18 @@ mod fast_exec {
                 let items = enumerate64(rhs, ctx);
                 let n = items.len() as i64;
                 let lm = as_list_mut(before);
-                let mut any_heap = false;
+                let mut add_flags = 0u32;
                 let l = lm.write(ctx);
                 for x in items {
-                    if x >= HEAP_BASE { any_heap = true; }
+                    if x >= HEAP_BASE {
+                        add_flags |= LIST_HAS_HEAP;
+                        if (add_flags & LIST_HAS_MUT) == 0 && val_has_mut(x) {
+                            add_flags |= LIST_HAS_MUT;
+                        }
+                    }
                     l.push(x);
                 }
-                if any_heap { lm.flags |= LIST_HAS_HEAP; }
+                if add_flags != 0 { lm.flags |= add_flags; }
                 val_inc(before);
                 return Ok((before, n));
             }
@@ -29423,7 +29827,7 @@ mod fast_exec {
             if num >= 0.0 && num < count && !num.is_nan() {
                 let i = num as i32 as usize;
                 if aug_op == AUG_EQ {
-                    if rhs >= HEAP_BASE { l.flags |= LIST_HAS_HEAP; }
+                    if rhs >= HEAP_BASE { l.flags |= list_elem_flags(rhs); }
                     let w = l.write(ctx);
                     val_inc(rhs);
                     let old = w.as_slice()[i];
@@ -29534,7 +29938,7 @@ mod fast_exec {
         match target & TAG_MASK {
             TAG_LIST => {
                 let lm = as_list_mut(target);
-                if nv >= HEAP_BASE { lm.flags |= LIST_HAS_HEAP; }
+                if nv >= HEAP_BASE { lm.flags |= list_elem_flags(nv); }
                 let w = lm.write(ctx);
                 let old = w.as_slice()[i];
                 w.as_mut_slice()[i] = nv;
@@ -33864,7 +34268,7 @@ mod fast_exec {
                 let x = args[1];
                 let lm = as_list_mut(l);
                 if x >= HEAP_BASE {
-                    lm.flags |= LIST_HAS_HEAP;
+                    lm.flags |= list_elem_flags(x);
                     val_inc(x);
                 }
                 lm.write(ctx).push(x);
@@ -34157,7 +34561,7 @@ mod fast_exec {
                 let ops = count - num + 1;
                 let lm = as_list_mut(target);
                 if args[2] >= HEAP_BASE {
-                    lm.flags |= LIST_HAS_HEAP;
+                    lm.flags |= list_elem_flags(args[2]);
                     val_inc(args[2]);
                 }
                 lm.write(ctx).insert(num as usize, args[2]);
@@ -35484,7 +35888,7 @@ mod fast_exec {
                 let drone = &*(*ctx).drone;
                 let lm = as_list_mut(list_val);
                 if x >= HEAP_BASE {
-                    lm.flags |= LIST_HAS_HEAP;
+                    lm.flags |= list_elem_flags(x);
                     val_inc(x);
                 }
                 lm.write(&drone.cow_ctx).push(x);
@@ -36481,7 +36885,7 @@ mod fast_exec {
                                 if drone.pass_rec { drone.cell_cur.bad = true; }
                                 let l = as_list_mut(obj);
                                 val_inc(v);
-                                if v >= HEAP_BASE { l.flags |= LIST_HAS_HEAP; }
+                                if v >= HEAP_BASE { l.flags |= list_elem_flags(v); }
                                 l.write(&drone.cow_ctx).push(v);
                                 cost = cost_base.max(1);
                                 handled = true;
@@ -40832,12 +41236,35 @@ mod fast_exec {
                 a.mov_rm(RDI, R15, OFF_CELL_BAD_PTR);
                 a.mov_m8_i8(RDI, 0, 1);
                 a.cmp_rm(R10, R15, OFF_HEAP);
-                let sk_bma_inc = a.jcc8_start(CC_B);
-                a.or_m32_i8(R11, 4, LIST_HAS_HEAP as i8);
+                let lbl_bma_store = a.new_label();
+                a.jcc(CC_B, lbl_bma_store);
                 a.mov_rr(RDI, R10);
                 a.and_rm(RDI, R15, OFF_PTR_MASK);
                 a.inc_m32(RDI, 0);
-                a.jcc8_end(sk_bma_inc);
+                {
+                    let lbl_mut = a.new_label();
+                    let lbl_imm = a.new_label();
+                    a.mov_rr(RCX, R10);
+                    a.shr_ri(RCX, 48);
+                    a.cmp32_ri(RCX, 0xfffa); // TAG_TUPLE?
+                    a.jcc(CC_NE, lbl_imm);
+                    a.mov32_rm(RCX, RDI, 4); // FTuple.len
+                    a.test32_ri(RCX, TUP_HAS_MUT as i32);
+                    a.jcc(CC_NE, lbl_mut);
+                    a.or_m32_i8(R11, 4, LIST_HAS_HEAP as i8);
+                    a.jmp(lbl_bma_store);
+                    a.bind(lbl_imm);
+                    a.cmp32_ri(RCX, 0xfffd); // TAG_STR?
+                    let j_str = a.jcc8_start(CC_E);
+                    a.cmp32_ri(RCX, 0xfffe); // TAG_RANGE?
+                    a.jcc(CC_NE, lbl_mut);
+                    a.jcc8_end(j_str);
+                    a.or_m32_i8(R11, 4, LIST_HAS_HEAP as i8);
+                    a.jmp(lbl_bma_store);
+                    a.bind(lbl_mut);
+                    a.or_m32_i8(R11, 4, (LIST_HAS_HEAP | LIST_HAS_MUT) as i8);
+                }
+                a.bind(lbl_bma_store);
                 a.mov_rm(RDI, R11, 16); // FVec.ptr
                 a.mov_mr_sib(RDI, RAX, 3, 0, R10);
                 a.add_ri(RAX, 1);
@@ -41445,7 +41872,29 @@ mod fast_exec {
                 a.mov_rr(R10, RDX);
                 a.and_rm(R10, R15, OFF_PTR_MASK);
                 a.inc_m32(R10, 0);
-                a.mov_m32_i32(R8, 4, LIST_HAS_HEAP);
+                {
+                    let lbl_mut = a.new_label();
+                    let lbl_imm = a.new_label();
+                    a.mov_rr(RAX, RDX);
+                    a.shr_ri(RAX, 48);
+                    a.cmp32_ri(RAX, 0xfffa); // TAG_TUPLE?
+                    a.jcc(CC_NE, lbl_imm);
+                    a.mov32_rm(RAX, R10, 4); // FTuple.len
+                    a.test32_ri(RAX, TUP_HAS_MUT as i32);
+                    a.jcc(CC_NE, lbl_mut);
+                    a.or_m32_i8(R8, 4, LIST_HAS_HEAP as i8);
+                    a.jmp(lbl_store);
+                    a.bind(lbl_imm);
+                    a.cmp32_ri(RAX, 0xfffd); // TAG_STR?
+                    let j_str = a.jcc8_start(CC_E);
+                    a.cmp32_ri(RAX, 0xfffe); // TAG_RANGE?
+                    a.jcc(CC_NE, lbl_mut);
+                    a.jcc8_end(j_str);
+                    a.or_m32_i8(R8, 4, LIST_HAS_HEAP as i8);
+                    a.jmp(lbl_store);
+                    a.bind(lbl_mut);
+                    a.or_m32_i8(R8, 4, (LIST_HAS_HEAP | LIST_HAS_MUT) as i8);
+                }
                 a.bind(lbl_store);
                 a.mov_rm(R11, R8, 16); // data.ptr
                 a.mov_mr_sib(R11, R9, 3, 0, RDX);
@@ -41514,7 +41963,29 @@ mod fast_exec {
                 a.mov_rr(RAX, RCX);
                 a.and_rm(RAX, R15, OFF_PTR_MASK);
                 a.inc_m32(RAX, 0);
-                a.mov_m32_i32(R8, 4, LIST_HAS_HEAP);
+                {
+                    let lbl_mut = a.new_label();
+                    let lbl_imm = a.new_label();
+                    a.mov_rr(RDI, RCX);
+                    a.shr_ri(RDI, 48);
+                    a.cmp32_ri(RDI, 0xfffa); // TAG_TUPLE?
+                    a.jcc(CC_NE, lbl_imm);
+                    a.mov32_rm(RDI, RAX, 4); // FTuple.len
+                    a.test32_ri(RDI, TUP_HAS_MUT as i32);
+                    a.jcc(CC_NE, lbl_mut);
+                    a.or_m32_i8(R8, 4, LIST_HAS_HEAP as i8);
+                    a.jmp(lbl_skip_inc);
+                    a.bind(lbl_imm);
+                    a.cmp32_ri(RDI, 0xfffd); // TAG_STR?
+                    let j_str = a.jcc8_start(CC_E);
+                    a.cmp32_ri(RDI, 0xfffe); // TAG_RANGE?
+                    a.jcc(CC_NE, lbl_mut);
+                    a.jcc8_end(j_str);
+                    a.or_m32_i8(R8, 4, LIST_HAS_HEAP as i8);
+                    a.jmp(lbl_skip_inc);
+                    a.bind(lbl_mut);
+                    a.or_m32_i8(R8, 4, (LIST_HAS_HEAP | LIST_HAS_MUT) as i8);
+                }
                 a.bind(lbl_skip_inc);
                 a.mov_rm(R11, R8, 16);
                 a.mov_rm_sib(RDX, R11, R10, 3, 0);
