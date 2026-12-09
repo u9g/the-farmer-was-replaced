@@ -40141,6 +40141,8 @@ mod fast_exec {
             let lbl_yield_direct = a.new_label();
             let lbl_mod_fast_stub = a.new_label();
             let lbl_getidx_imm_stub = a.new_label();
+            let lbl_in_dict_get_stub = a.new_label();
+            let lbl_not_in_dict_set_stub = a.new_label();
             let lbl_call_global_commit = a.new_label();
 
             // 1. Trampoline entry: extern "C" fn(ctx: *mut JitCtx, entry: *const u8)
@@ -44356,6 +44358,270 @@ mod fast_exec {
                 a.jmp_r(RAX);
             }
 
+            // 23. Shared in_dict_get_stub (peephole fusion for `if k in d: dst = d[k]`):
+            //     Input:  RSI = key (a), RDX = dict (b), R15 = *mut JitCtx
+            //     Output: EDX = 0 (not found, RAX = steps+1), EDX = 1 (found, RAX = val inc'd, RCX = 2*steps+1), EDX = 2 (fallback)
+            a.bind(lbl_in_dict_get_stub);
+            {
+                let lbl_k_num = a.new_label();
+                let lbl_k_imm = a.new_label();
+                let lbl_k_have = a.new_label();
+                let lbl_s1 = a.new_label();
+                let lbl_nf = a.new_label();
+                let lbl_ret_hit = a.new_label();
+                let lbl_fb = a.new_label();
+                a.mov_rr(RAX, RDX);
+                a.shr_ri(RAX, 48);
+                a.cmp32_ri(RAX, 0xfffb); // TAG_DICT only
+                a.jcc(CC_NE, lbl_fb);
+                a.cmp_rm(RSI, R15, OFF_QNAN);
+                a.jcc(CC_B, lbl_k_num);
+                a.cmp_rm(RSI, R15, OFF_IMM_PAIR2);
+                a.jcc(CC_B, lbl_k_imm);
+                a.cmp_rm(RSI, R15, OFF_HEAP);
+                a.jcc(CC_B, lbl_k_have); // IMM_PAIR2
+                a.mov_rr(RAX, RSI);
+                a.shr_ri(RAX, 48);
+                a.cmp32_ri(RAX, 0xfffd); // TAG_STR
+                a.jcc(CC_NE, lbl_fb);
+                a.mov_rr(R8, RDX);
+                a.and_rm(R8, R15, OFF_PTR_MASK);
+                a.cmp64_m_i8(R8, off_fmap_cow, 0);
+                a.jcc(CC_NE, lbl_fb);
+                a.mov_rr(RAX, RSI);
+                a.and_rm(RAX, R15, OFF_PTR_MASK);
+                a.mov32_rm(RAX, RAX, 4); // FStr.intern_id
+                a.test32_rr(RAX, RAX);
+                a.jcc(CC_E, lbl_fb);
+                a.mov64_ri(R9, FKEY64_STR_TAG);
+                a.or_rr(RAX, R9);
+                a.mov_rr(RSI, RAX);
+                a.jmp(lbl_k_have);
+                a.bind(lbl_k_imm);
+                a.cmp_rm(RSI, R15, OFF_NONE);
+                a.jcc(CC_E, lbl_k_have);
+                a.cmp_rm(RSI, R15, OFF_IMM_DIR);
+                a.jcc(CC_B, lbl_fb);
+                a.cmp_rm(RSI, R15, OFF_IMM_BUILTIN);
+                a.jcc(CC_B, lbl_k_have);
+                a.jmp(lbl_fb);
+                a.bind(lbl_k_num);
+                a.mov_rr(RAX, RSI);
+                a.add_rr(RAX, RAX);
+                a.jcc(CC_NE, lbl_k_have);
+                a.xor32_rr(RSI, RSI); // -0.0 -> +0.0
+                a.bind(lbl_k_have);
+                a.mov_rr(R8, RDX);
+                a.and_rm(R8, R15, OFF_PTR_MASK);
+                a.call_lbl(lbl_flat_get64);
+                a.cmp_ri(RAX, -2);
+                a.jcc(CC_E, lbl_fb);
+                // steps in RCX: 1 (or 2 for IMM_PAIR2)
+                a.mov32_ri(RCX, 1);
+                a.mov_rr(RDX, RSI);
+                a.shr_ri(RDX, 32);
+                a.cmp32_ri(RDX, 0xfff8_0008u32 as i32);
+                a.jcc(CC_NE, lbl_s1);
+                a.mov32_ri(RCX, 2);
+                a.bind(lbl_s1);
+                a.test_rr(RAX, RAX);
+                a.jcc(CC_S, lbl_nf);
+                a.mov_rm(R11, R8, off_fmap_slots_ptr);
+                a.shl_ri(RAX, 4);
+                a.mov_rm_sib(RAX, R11, RAX, 0, 8); // slots[slot_i].v
+                a.cmp_rm(RAX, R15, OFF_HEAP);
+                a.jcc(CC_B, lbl_ret_hit);
+                a.mov_rr(RDX, RAX);
+                a.and_rm(RDX, R15, OFF_PTR_MASK);
+                a.inc_m32(RDX, 0);
+                a.bind(lbl_ret_hit);
+                a.lea_r_sib(RCX, RCX, RCX, 0, 1); // 2*steps + 1
+                a.mov32_ri(RDX, 1);
+                a.ret();
+                a.bind(lbl_nf);
+                a.lea_r_disp(RAX, RCX, 1); // steps + 1
+                a.xor32_rr(RDX, RDX);
+                a.ret();
+                a.bind(lbl_fb);
+                a.mov32_ri(RDX, 2);
+                a.ret();
+            }
+
+            // 24. Shared not_in_dict_set_stub (peephole fusion for `if k not in d: d[k] = rhs`):
+            //     Input:  RSI = key (a), RDX = dict (b), RCX = rhs, R15 = *mut JitCtx
+            //     Output: EDX = 0 (found -> jump else, RAX = steps+1), EDX = 1 (inserted -> skip SetIdx, RAX = 2*steps+1), EDX = 2 (fallback)
+            a.bind(lbl_not_in_dict_set_stub);
+            {
+                let lbl_k_num = a.new_label();
+                let lbl_k_imm = a.new_label();
+                let lbl_k_have = a.new_label();
+                let lbl_found = a.new_label();
+                let lbl_ins_small = a.new_label();
+                let lbl_ins_h_inc = a.new_label();
+                let lbl_ins_s_inc = a.new_label();
+                let lbl_ins_done = a.new_label();
+                let lbl_fb_pop = a.new_label();
+                let lbl_fb = a.new_label();
+                a.mov_rr(RAX, RDX);
+                a.shr_ri(RAX, 48);
+                a.cmp32_ri(RAX, 0xfffb); // TAG_DICT
+                a.jcc(CC_NE, lbl_fb);
+                a.cmp_rm(RCX, R15, OFF_UNASSIGNED);
+                a.jcc(CC_E, lbl_fb);
+                a.mov_rr(RDI, RDX); // save tagged dict for jit_dict_set_eq on resize/rehash!
+                a.mov_rr(R8, RDX);
+                a.and_rm(R8, R15, OFF_PTR_MASK);
+                a.mov_rm(RAX, R8, off_fmap_owner);
+                a.cmp_rm(RAX, R15, OFF_COW_UID);
+                a.jcc(CC_NE, lbl_fb);
+                a.cmp_rm(RSI, R15, OFF_QNAN);
+                a.jcc(CC_B, lbl_k_num);
+                a.cmp_rm(RSI, R15, OFF_IMM_PAIR2);
+                a.jcc(CC_B, lbl_k_imm);
+                a.cmp_rm(RSI, R15, OFF_HEAP);
+                a.jcc(CC_B, lbl_k_have); // IMM_PAIR2
+                a.jmp(lbl_fb);
+                a.bind(lbl_k_imm);
+                a.cmp_rm(RSI, R15, OFF_NONE);
+                a.jcc(CC_E, lbl_k_have);
+                a.cmp_rm(RSI, R15, OFF_IMM_DIR);
+                a.jcc(CC_B, lbl_fb);
+                a.cmp_rm(RSI, R15, OFF_IMM_BUILTIN);
+                a.jcc(CC_B, lbl_k_have);
+                a.jmp(lbl_fb);
+                a.bind(lbl_k_num);
+                a.test_rr(RSI, RSI);
+                a.jcc(CC_E, lbl_k_have); // +0.0 ok
+                a.mov_rr(RAX, RSI);
+                a.add_rr(RAX, RAX);
+                a.jcc(CC_E, lbl_fb); // -0.0 -> fallback
+                a.bind(lbl_k_have);
+                a.push(RCX); // saves rhs & aligns RSP = 0 mod 16
+                a.call_lbl(lbl_flat_get64);
+                a.test_rr(RAX, RAX);
+                a.jcc(CC_GE, lbl_found);
+                // Not found (RAX == -1): insert immediately into R8!
+                a.mov32_rm(RAX, R8, off_idx_cap);
+                a.test32_rr(RAX, RAX);
+                a.jcc(CC_E, lbl_ins_small);
+                a.mov32_rm(RDX, R8, off_idx_live);
+                a.mov32_rm(R9, R8, off_idx_used);
+                a.cmp32_rr(RDX, R9);
+                a.jcc(CC_NE, lbl_fb_pop);
+                a.lea_r_disp(R11, R9, 1);
+                a.shl_ri(R11, 3);
+                a.mov32_rr(RCX, RAX);
+                a.shl_ri(RCX, 2);
+                a.add32_rr(RCX, RAX);
+                a.cmp_rr(R11, RCX);
+                a.jcc(CC_AE, lbl_fb_pop);
+                a.mov_rm(RAX, R8, off_fmap_slots_len);
+                a.cmp_rm(RAX, R8, off_fmap_len);
+                a.jcc(CC_NE, lbl_fb_pop);
+                a.cmp_rm(RAX, R8, off_fmap_slots_cap);
+                a.jcc(CC_AE, lbl_fb_pop);
+                // Committed! Mark cell_cur.bad = 1
+                a.mov_rm(R11, R15, OFF_CELL_BAD_PTR);
+                a.mov_m8_i8(R11, 0, 1);
+                a.mov_rm(RCX, RSP, 0);
+                a.cmp_rm(RCX, R15, OFF_HEAP);
+                a.jcc(CC_B, lbl_ins_h_inc);
+                a.mov_rr(R11, RCX);
+                a.and_rm(R11, R15, OFF_PTR_MASK);
+                a.inc_m32(R11, 0);
+                a.or_m8_i8(R8, off_fmap_flags, MAP_HAS_HEAP | MAP_HAS_MUT);
+                a.bind(lbl_ins_h_inc);
+                a.mov_rm(R11, R8, off_fmap_slots_ptr);
+                a.mov_rr(R9, RAX);
+                a.shl_ri(R9, 4);
+                a.add_rr(R11, R9);
+                a.mov_mr(R11, 0, RSI);
+                a.mov_mr(R11, 8, RCX);
+                a.add_ri(RAX, 1);
+                a.mov_mr(R8, off_fmap_slots_len, RAX);
+                a.mov_mr(R8, off_fmap_len, RAX);
+                a.inc_m64(R8, off_fmap_version);
+                a.mov_mr(R10, 0, RSI);
+                a.mov_m32_r32(R10, 8, RAX);
+                a.add32_ri(RDX, 1);
+                a.mov_m32_r32(R8, off_idx_live, RDX);
+                a.mov_m32_r32(R8, off_idx_used, RDX);
+                a.bind(lbl_ins_done);
+                a.xor32_rr(RAX, RAX);
+                a.cmp_rm(RSI, R15, OFF_IMM_PAIR2);
+                a.setcc_r8(CC_AE, RAX);
+                a.lea_r_sib(RAX, RAX, RAX, 0, 3); // 3 (or 5 for IMM_PAIR2) = 2*steps + 1
+                a.mov32_ri(RDX, 1);
+                a.pop(RCX);
+                a.ret();
+
+                a.bind(lbl_ins_small);
+                a.mov32_rm(RDX, R8, off_idx_live);
+                a.cmp32_ri(RDX, 4);
+                a.jcc(CC_AE, lbl_fb_pop);
+                a.mov_rm(RAX, R8, off_fmap_slots_len);
+                a.cmp_rm(RAX, R8, off_fmap_len);
+                a.jcc(CC_NE, lbl_fb_pop);
+                a.cmp_rm(RAX, R8, off_fmap_slots_cap);
+                a.jcc(CC_AE, lbl_fb_pop);
+                a.mov_rm(R11, R15, OFF_CELL_BAD_PTR);
+                a.mov_m8_i8(R11, 0, 1);
+                a.mov_rm(RCX, RSP, 0);
+                a.cmp_rm(RCX, R15, OFF_HEAP);
+                a.jcc(CC_B, lbl_ins_s_inc);
+                a.mov_rr(R11, RCX);
+                a.and_rm(R11, R15, OFF_PTR_MASK);
+                a.inc_m32(R11, 0);
+                a.or_m8_i8(R8, off_fmap_flags, MAP_HAS_HEAP | MAP_HAS_MUT);
+                a.bind(lbl_ins_s_inc);
+                a.mov_rm(R11, R8, off_fmap_slots_ptr);
+                a.mov_rr(R9, RAX);
+                a.shl_ri(R9, 4);
+                a.add_rr(R11, R9);
+                a.mov_mr(R11, 0, RSI);
+                a.mov_mr(R11, 8, RCX);
+                a.lea_r_sib(R10, R8, RDX, 3, off_idx_small_k);
+                a.mov_mr(R10, 0, RSI);
+                a.lea_r_sib(R10, R8, RDX, 2, off_idx_small_v);
+                a.mov_m32_r32(R10, 0, RAX);
+                a.add_ri(RAX, 1);
+                a.mov_mr(R8, off_fmap_slots_len, RAX);
+                a.mov_mr(R8, off_fmap_len, RAX);
+                a.inc_m64(R8, off_fmap_version);
+                a.add32_ri(RDX, 1);
+                a.mov_m32_r32(R8, off_idx_live, RDX);
+                a.jmp(lbl_ins_done);
+
+                a.bind(lbl_found);
+                a.xor32_rr(RAX, RAX);
+                a.cmp_rm(RSI, R15, OFF_IMM_PAIR2);
+                a.setcc_r8(CC_AE, RAX);
+                a.add32_ri(RAX, 2); // steps + 1
+                a.xor32_rr(RDX, RDX);
+                a.pop(RCX);
+                a.ret();
+
+                a.bind(lbl_fb_pop);
+                // Key is guaranteed absent from owned TAG_DICT -> call jit_dict_set_eq directly for resize/rehash!
+                a.pop(RCX); // rhs (RSP = 8 mod 16)
+                a.mov_rm(R11, R15, OFF_CELL_BAD_PTR);
+                a.mov_m8_i8(R11, 0, 1);
+                a.mov_rr(RDX, RSI); // idx (k64 == orig key since only +0.0/imm/pair2 reach here!)
+                a.mov_rr(RSI, RDI); // target (tagged TAG_DICT)
+                a.mov_rr(RDI, R15); // ctx
+                a.sub_ri(RSP, 8); // align RSP = 0 mod 16 for C call!
+                a.call_abs(jit_dict_set_eq as *const () as usize);
+                a.add_ri(RSP, 8);
+                a.test_rr(RAX, RAX);
+                a.jcc(CC_E, lbl_fb);
+                a.lea_r_sib(RAX, RAX, RAX, 0, 1); // 2*steps + 1
+                a.mov32_ri(RDX, 1);
+                a.ret();
+                a.bind(lbl_fb);
+                a.mov32_ri(RDX, 2);
+                a.ret();
+            }
+
             a.resolve_fixups();
 
             // Allocate demand-paged RWX arena: [0..cold_base) = stubs + hot functions in call order,
@@ -44389,7 +44655,7 @@ mod fast_exec {
                 ptr::copy_nonoverlapping(a.code.as_ptr(), mem, a.code.len());
             }
             let hot_start = (a.code.len() + 15) & !15;
-            let stub_labels = a.labels[0..56].to_vec().into_boxed_slice();
+            let stub_labels = a.labels[0..58].to_vec().into_boxed_slice();
             let pc_offs: Box<[std::cell::UnsafeCell<u32>]> =
                 (0..total_pcs).map(|_| std::cell::UnsafeCell::new(0)).collect::<Vec<_>>().into_boxed_slice();
             let fn_compiled: Box<[std::sync::atomic::AtomicU8]> =
@@ -44504,6 +44770,8 @@ mod fast_exec {
                 let lbl_yield_direct = 53usize;
                 let lbl_mod_fast_stub = 54usize;
                 let lbl_getidx_imm_stub = 55usize;
+                let lbl_in_dict_get_stub = 56usize;
+                let lbl_not_in_dict_set_stub = 57usize;
 
                 // Helper closures for common codegen sequences
                 let emit_clear_wait = |a: &mut Asm| {
@@ -44556,6 +44824,10 @@ mod fast_exec {
                 let mut all_cold_lc_cmp_nn_imm: Vec<(usize, usize, u8, bool, u64, usize, usize)> = Vec::new();
                 let mut all_cold_unpack_list: Vec<(usize, usize, u16, u16, usize)> = Vec::new();
                 let mut all_cold_for_range: Vec<(usize, usize, usize, usize)> = Vec::new();
+                let mut all_cold_fused_in: Vec<(usize, usize, usize, usize, u16, u16, u8, u32)> = Vec::new();
+                let mut all_cold_fused_getidx: Vec<(usize, usize, usize, u16, u16, u16, bool, bool)> = Vec::new();
+                let mut all_cold_fused_chk: Vec<(usize, usize, usize, u16)> = Vec::new();
+                let mut all_cold_fused_setidx: Vec<(usize, usize, usize, u16, u16, u16)> = Vec::new();
 
                 let nregs = func.num_regs as usize;
                 let nlocals = func.num_locals as usize;
@@ -44893,7 +45165,10 @@ mod fast_exec {
 
                 // Identify CondJumpFirst slots immediately after CmpJumpFirst that are never jumped to
                 // directly: emit them natively in the cold arena so CmpJumpFirst falls straight through!
+                // Also mark fused dict-get / dict-set follow-up slots cold when not jump targets!
                 let mut dead_cond_jump = vec![false; n];
+                let mut fused_cold_slow = vec![false; n];
+                let mut fused_in_kind = vec![0u8; n]; // 1 = in+GetIdx, 2 = not_in+CheckIndexable+SetIdx
                 {
                     let mut is_tgt = vec![false; n + 1];
                     for &inst in &func.insts {
@@ -44926,6 +45201,26 @@ mod fast_exec {
                                 && !is_tgt[pc + 1]
                             {
                                 dead_cond_jump[pc + 1] = true;
+                                if let FInst::CmpJumpFirst(ra, rb, _, code, _) = func.insts[pc] {
+                                    let items_spin = (code & 0x80) != 0;
+                                    if !items_spin && cop == COP_IN && pc + 2 < n
+                                        && matches!(func.insts[pc + 2], FInst::GetIdx(_, rt, ri) if rt == rb && ri == ra)
+                                    {
+                                        fused_in_kind[pc] = 1;
+                                        if !is_tgt[pc + 2] {
+                                            fused_cold_slow[pc + 2] = true;
+                                        }
+                                    } else if !items_spin && cop == COP_NOT_IN && pc + 3 < n
+                                        && matches!(func.insts[pc + 2], FInst::CheckIndexable(rt) if rt == rb)
+                                        && matches!(func.insts[pc + 3], FInst::SetIdx(rt, ri, _, AUG_EQ) if rt == rb && ri == ra)
+                                    {
+                                        fused_in_kind[pc] = 2;
+                                        if !is_tgt[pc + 2] && !is_tgt[pc + 3] {
+                                            fused_cold_slow[pc + 2] = true;
+                                            fused_cold_slow[pc + 3] = true;
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
@@ -45012,6 +45307,24 @@ mod fast_exec {
                             all_cold_cond_jump.push((pc_labels[ipc], ipc, r, else_pc, items_spin, slow_c));
                             continue;
                         }
+                    }
+                    if fused_cold_slow[ipc] {
+                        let slow_c = mk_slow!(ipc);
+                        match inst {
+                            FInst::GetIdx(dst, rt, ri) => {
+                                all_cold_fused_getidx.push((pc_labels[ipc], slow_c, ipc, dst, rt, ri, in_num[ipc].has(ri), in_not_heap[ipc].has(dst)));
+                            }
+                            FInst::CheckIndexable(rt) => {
+                                all_cold_fused_chk.push((pc_labels[ipc], slow_c, ipc, rt));
+                            }
+                            FInst::SetIdx(rt, ri, rr, AUG_EQ) => {
+                                all_cold_fused_setidx.push((pc_labels[ipc], slow_c, ipc, rt, ri, rr));
+                            }
+                            _ => {
+                                all_cold_slow.push((pc_labels[ipc], ipc as u32));
+                            }
+                        }
+                        continue;
                     }
                     a.bind(pc_labels[ipc]);
                     pc_offs[ipc] = a.abs_pos() as u32;
@@ -45934,6 +46247,71 @@ mod fast_exec {
                             let cop = code & 0x7f;
                             let items_spin = (code & 0x80) != 0;
                             let slow = mk_slow!(ipc);
+                            let fk = fused_in_kind[ipc];
+                            if fk == 1 {
+                                // Peephole 1: `if k in d: dst = d[k]` (single flat_get64 probe; native cold fallback!)
+                                let FInst::GetIdx(gdst, _, _) = func.insts[ipc + 2] else { unreachable!() };
+                                let lbl_hit = a.new_label();
+                                let lbl_unfused = a.new_label();
+                                let lbl_ge = a.new_label();
+                                all_cold_ge_tgt_in.push((lbl_ge, ipc + 1, dst_tmp, cur_nh.has(dst_tmp)));
+                                all_cold_fused_in.push((lbl_unfused, slow, lbl_ge, ipc, ra, rb, cop, else_pc));
+                                a.lea_r_disp(RAX, RBX, 5);
+                                a.cmp_rr(RAX, R12);
+                                a.jcc(CC_G, lbl_unfused);
+                                a.mov_rm(RSI, R13, (ra as i32) * 8);
+                                a.mov_rm(RDX, R13, (rb as i32) * 8);
+                                a.call_lbl(lbl_in_dict_get_stub);
+                                a.cmp32_ri(RDX, 2);
+                                a.jcc(CC_E, lbl_unfused);
+                                a.test32_rr(RDX, RDX);
+                                a.jcc(CC_NE, lbl_hit);
+                                emit_clear_wait(&mut a);
+                                a.add_rr(RBX, RAX);
+                                a.jmp(pc_labels[else_pc as usize]);
+                                a.bind(lbl_hit);
+                                emit_clear_wait(&mut a);
+                                a.add_rr(RBX, RCX);
+                                a.mov_rm(RDX, R13, (gdst as i32) * 8);
+                                a.mov_mr(R13, (gdst as i32) * 8, RAX);
+                                if !in_not_heap[ipc + 2].has(gdst) {
+                                    a.cmp_rm(RDX, R15, OFF_HEAP);
+                                    let sk = a.jcc8_start(CC_B);
+                                    a.call_lbl(lbl_dec_rdx);
+                                    a.jcc8_end(sk);
+                                }
+                                if !fused_cold_slow[ipc + 2] {
+                                    a.jmp(pc_labels[ipc + 3]);
+                                }
+                            } else if fk == 2 {
+                                // Peephole 2: `if k not in d: d[k] = rhs` (single flat_get64 probe + immediate insert; native cold fallback!)
+                                let FInst::SetIdx(_, _, rr, _) = func.insts[ipc + 3] else { unreachable!() };
+                                let lbl_ins = a.new_label();
+                                let lbl_unfused = a.new_label();
+                                let lbl_ge = a.new_label();
+                                all_cold_ge_tgt_in.push((lbl_ge, ipc + 1, dst_tmp, cur_nh.has(dst_tmp)));
+                                all_cold_fused_in.push((lbl_unfused, slow, lbl_ge, ipc, ra, rb, cop, else_pc));
+                                a.lea_r_disp(RAX, RBX, 5);
+                                a.cmp_rr(RAX, R12);
+                                a.jcc(CC_G, lbl_unfused);
+                                a.mov_rm(RSI, R13, (ra as i32) * 8);
+                                a.mov_rm(RDX, R13, (rb as i32) * 8);
+                                a.mov_rm(RCX, R13, (rr as i32) * 8);
+                                a.call_lbl(lbl_not_in_dict_set_stub);
+                                a.cmp32_ri(RDX, 2);
+                                a.jcc(CC_E, lbl_unfused);
+                                a.test32_rr(RDX, RDX);
+                                a.jcc(CC_NE, lbl_ins);
+                                emit_clear_wait(&mut a);
+                                a.add_rr(RBX, RAX);
+                                a.jmp(pc_labels[else_pc as usize]);
+                                a.bind(lbl_ins);
+                                emit_clear_wait(&mut a);
+                                a.add_rr(RBX, RAX);
+                                if !fused_cold_slow[ipc + 2] {
+                                    a.jmp(pc_labels[ipc + 4]);
+                                }
+                            } else {
                             a.mov_rm(RSI, R13, (ra as i32) * 8);
                             a.mov_rm(RDX, R13, (rb as i32) * 8);
                             a.call_lbl(lbl_in_fast_stub);
@@ -45964,6 +46342,7 @@ mod fast_exec {
                                 a.add_rr(RBX, RAX);
                                 emit_charge!(ipc, 1, else_pc);
                                 a.jmp(pc_labels[else_pc as usize]);
+                            }
                             }
                         }
                         FInst::CmpLoopCond(ra, rb, code, body_pc, else_pc) if (code & 0x7f) == COP_IN || (code & 0x7f) == COP_NOT_IN => {
@@ -46803,6 +47182,9 @@ mod fast_exec {
                 for &(s_lbl, ipc) in &all_cold_slow {
                     cold.bind(s_lbl);
                     a.labels[s_lbl] = cold.labels[s_lbl];
+                    if fused_cold_slow[ipc as usize] && s_lbl == pc_labels[ipc as usize] {
+                        pc_offs[ipc as usize] = cold.abs_pos() as u32;
+                    }
                     cold.mov32_ri(RSI, ipc);
                     cold.jmp(lbl_slow_dispatch);
                 }
@@ -46920,6 +47302,118 @@ mod fast_exec {
                     cold.test32_rr(RAX, RAX);
                     cold.jcc(CC_NE, lbl_epilogue_save_op);
                     cold.jmp(pc_labels[next_pc_i]);
+                }
+                for &(lbl_unfused, slow, lbl_ge, ipc, ra, rb, cop, else_pc) in &all_cold_fused_in {
+                    cold.bind(lbl_unfused);
+                    a.labels[lbl_unfused] = cold.labels[lbl_unfused];
+                    cold.mov_rm(RSI, R13, (ra as i32) * 8);
+                    cold.mov_rm(RDX, R13, (rb as i32) * 8);
+                    cold.call_lbl(lbl_in_fast_stub);
+                    cold.test_rr(RAX, RAX);
+                    cold.jcc(CC_S, slow);
+                    cold.mov_rr(RCX, RAX);
+                    cold.and_ri(RCX, 1);
+                    if cop == COP_NOT_IN {
+                        cold.xor_ri(RCX, 1);
+                    }
+                    cold.sar_ri(RAX, 1); // steps
+                    cold.mov_rr(RDX, RBX);
+                    cold.add_rr(RDX, RAX);
+                    cold.cmp_rr(RDX, R12);
+                    cold.jcc(CC_GE, lbl_ge);
+                    let lbl_f = cold.new_label();
+                    cold.test32_rr(RCX, RCX);
+                    cold.jcc(CC_E, lbl_f);
+                    emit_clear_wait(&mut cold);
+                    cold.add_rr(RBX, RAX);
+                    cold.add_ri(RBX, 1);
+                    let y_t = cold.new_label();
+                    cold.cmp_rr(RBX, R12);
+                    cold.jcc(CC_G, y_t);
+                    cold.jmp(pc_labels[ipc + 2]);
+                    cold.bind(y_t);
+                    cold.mov32_ri(RAX, (ipc + 2) as u32);
+                    cold.lea_r_lbl(RDX, pc_labels[ipc + 2]);
+                    cold.jmp(lbl_yield_direct);
+                    cold.bind(lbl_f);
+                    emit_clear_wait(&mut cold);
+                    cold.add_rr(RBX, RAX);
+                    cold.add_ri(RBX, 1);
+                    let y_f = cold.new_label();
+                    cold.cmp_rr(RBX, R12);
+                    cold.jcc(CC_G, y_f);
+                    cold.jmp(pc_labels[else_pc as usize]);
+                    cold.bind(y_f);
+                    cold.mov32_ri(RAX, else_pc);
+                    cold.lea_r_lbl(RDX, pc_labels[else_pc as usize]);
+                    cold.jmp(lbl_yield_direct);
+                }
+                for &(lbl, slow, ipc, dst, rt, ri, ri_num, dst_nh) in &all_cold_fused_getidx {
+                    cold.bind(lbl);
+                    a.labels[lbl] = cold.labels[lbl];
+                    pc_offs[ipc] = cold.abs_pos() as u32;
+                    cold.mov_rm(RAX, R13, (rt as i32) * 8);
+                    cold.mov_rm(RCX, R13, (ri as i32) * 8);
+                    cold.call_lbl(lbl_getidx_other_stub);
+                    cold.cmp_rm(RAX, R15, OFF_UNASSIGNED);
+                    cold.jcc(CC_E, slow);
+                    if !ri_num {
+                        cold.add_rr(RBX, RDX);
+                    }
+                    if dst_nh {
+                        cold.mov_mr(R13, (dst as i32) * 8, RAX);
+                    } else {
+                        emit_val_set(&mut cold, R13, (dst as i32) * 8, RAX);
+                    }
+                    cold.add_ri(RBX, 1);
+                    let y_g = cold.new_label();
+                    cold.cmp_rr(RBX, R12);
+                    cold.jcc(CC_G, y_g);
+                    cold.jmp(pc_labels[ipc + 1]);
+                    cold.bind(y_g);
+                    cold.mov32_ri(RAX, (ipc + 1) as u32);
+                    cold.lea_r_lbl(RDX, pc_labels[ipc + 1]);
+                    cold.jmp(lbl_yield_direct);
+                }
+                for &(lbl, slow, ipc, rt) in &all_cold_fused_chk {
+                    cold.bind(lbl);
+                    a.labels[lbl] = cold.labels[lbl];
+                    pc_offs[ipc] = cold.abs_pos() as u32;
+                    let ok = cold.new_label();
+                    cold.mov_rm(RAX, R13, (rt as i32) * 8);
+                    cold.mov_rr(RDX, RAX);
+                    cold.shr_ri(RAX, 48);
+                    cold.cmp32_ri(RAX, 0xfff9);
+                    cold.jcc(CC_E, ok);
+                    cold.cmp32_ri(RAX, 0xfffa);
+                    cold.jcc(CC_E, ok);
+                    cold.cmp32_ri(RAX, 0xfffb);
+                    cold.jcc(CC_E, ok);
+                    cold.shr_ri(RDX, 32);
+                    cold.cmp32_ri(RDX, 0xfff8_0008u32 as i32);
+                    cold.jcc(CC_NE, slow);
+                    cold.bind(ok);
+                    cold.jmp(pc_labels[ipc + 1]);
+                }
+                for &(lbl, slow, ipc, rt, ri, rr) in &all_cold_fused_setidx {
+                    cold.bind(lbl);
+                    a.labels[lbl] = cold.labels[lbl];
+                    pc_offs[ipc] = cold.abs_pos() as u32;
+                    cold.mov_rm(RSI, R13, (rt as i32) * 8);
+                    cold.mov_rm(RDX, R13, (ri as i32) * 8);
+                    cold.mov_rm(RCX, R13, (rr as i32) * 8);
+                    cold.call_lbl(lbl_setidx_eq_stub);
+                    cold.test_rr(RAX, RAX);
+                    cold.jcc(CC_E, slow);
+                    cold.add_rr(RBX, RAX);
+                    let y_s = cold.new_label();
+                    cold.cmp_rr(RBX, R12);
+                    cold.jcc(CC_G, y_s);
+                    cold.jmp(pc_labels[ipc + 1]);
+                    cold.bind(y_s);
+                    cold.mov32_ri(RAX, (ipc + 1) as u32);
+                    cold.lea_r_lbl(RDX, pc_labels[ipc + 1]);
+                    cold.jmp(lbl_yield_direct);
                 }
                 for &(lbl_ge, slow, ipc, ra, dst_tmp, cop, imm, a_num, dst_nh) in &all_cold_ge_tgt_imm {
                     cold.bind(lbl_ge);
