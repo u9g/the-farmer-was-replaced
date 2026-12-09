@@ -27077,7 +27077,7 @@ mod fast_exec {
                 if e.val == 0 {
                     return None;
                 }
-                if e.key == key && e.val != u32::MAX {
+                if e.key == key {
                     return Some((e.val - 1) as usize);
                 }
                 idx = (idx + 1) & mask;
@@ -27204,8 +27204,9 @@ mod fast_exec {
                 if e.val == 0 {
                     return None;
                 }
-                if e.key == key && e.val != u32::MAX {
+                if e.key == key {
                     let old = (e.val - 1) as usize;
+                    e.key = VAL_UNASSIGNED;
                     e.val = u32::MAX;
                     self.live -= 1;
                     return Some(old);
@@ -36121,6 +36122,58 @@ mod fast_exec {
             }
         }
 
+        /// Fast leaf helper for non-numeric ordered comparison (`TAG_STR`, `TAG_TUPLE` of numbers, `VAL_NONE`).
+        /// Returns `(steps << 2) | ord_code` (`ord_code`: 0=LT, 1=EQ, 2=GT), or `-1` on slow fallback.
+        extern "C" fn jit_cmp_fast(a: u64, b: u64) -> i64 {
+            unsafe {
+                if a == VAL_NONE && b == VAL_NONE {
+                    return 1; // steps=0, ord=EQ(1)
+                }
+                if a == VAL_UNASSIGNED || b == VAL_UNASSIGNED || a == VAL_NONE || b == VAL_NONE {
+                    return -1;
+                }
+                let ta = a & TAG_MASK;
+                let tb = b & TAG_MASK;
+                if ta == TAG_STR && tb == TAG_STR {
+                    let ord: i64 = match as_str(a).s.cmp(&as_str(b).s) {
+                        std::cmp::Ordering::Less => 0,
+                        std::cmp::Ordering::Equal => 1,
+                        std::cmp::Ordering::Greater => 2,
+                    };
+                    return (1i64 << 2) | ord;
+                }
+                if ta == TAG_TUPLE && tb == TAG_TUPLE {
+                    let sa = tuple_elems((a & PTR_MASK) as *const FTuple);
+                    let sb = tuple_elems((b & PTR_MASK) as *const FTuple);
+                    let n1 = sa.len();
+                    let n2 = sb.len();
+                    let m = n1.min(n2);
+                    if m > 500 {
+                        return -1;
+                    }
+                    let mut steps = 1i64;
+                    for i in 0..m {
+                        let x = *sa.get_unchecked(i);
+                        let y = *sb.get_unchecked(i);
+                        if x >= QNAN_BASE || y >= QNAN_BASE {
+                            return -1;
+                        }
+                        steps += 1; // val_equals
+                        let fx = f64::from_bits(x);
+                        let fy = f64::from_bits(y);
+                        if fx != fy {
+                            steps += 1; // val_compare
+                            let ord: i64 = if fx > fy { 2 } else if fx < fy { 0 } else { 1 };
+                            return (steps << 2) | ord;
+                        }
+                    }
+                    let ord: i64 = if n1 > n2 { 2 } else if n2 > n1 { 0 } else { 1 };
+                    return (steps << 2) | ord;
+                }
+                -1
+            }
+        }
+
         extern "C" fn jit_set_add(ctx: *mut JitCtx, set_val: u64, x: u64) -> i64 {
             unsafe {
                 if (set_val & TAG_MASK) != TAG_SET {
@@ -38851,6 +38904,7 @@ mod fast_exec {
             let lbl_setidx_dict_sub_stub = a.new_label();
             let lbl_clear_wait_stub = a.new_label();
             let lbl_call_read1_unlock_stub = a.new_label();
+            let lbl_cmp_non_num_stub = a.new_label();
             let lbl_call_global_commit = a.new_label();
 
             // 1. Trampoline entry: extern "C" fn(ctx: *mut JitCtx, entry: *const u8)
@@ -39073,10 +39127,8 @@ mod fast_exec {
                 a.mov32_rm(RDX, R10, 8); // e.val
                 a.test32_rr(RDX, RDX);
                 a.jcc(CC_E, lbl_nf);
-                a.cmp_rm(RSI, R10, 0); // e.key == k64?
+                a.cmp_rm(RSI, R10, 0); // e.key == k64? (tombstones have key == VAL_UNASSIGNED)
                 a.jcc(CC_NE, lbl_next);
-                a.cmp32_ri(RDX, -1); // tombstone?
-                a.jcc(CC_E, lbl_next);
                 a.sub32_ri(RDX, 1);
                 a.mov32_rr(RAX, RDX);
                 a.ret();
@@ -39431,6 +39483,15 @@ mod fast_exec {
                 let lbl_fail = a.new_label();
                 let lbl_ret0 = a.new_label();
                 let lbl_not_list = a.new_label();
+                let lbl_list_neg = a.new_label();
+                let lbl_list_neg_ok = a.new_label();
+                let lbl_list_idx_ok = a.new_label();
+                let lbl_tup_neg = a.new_label();
+                let lbl_tup_neg_ok = a.new_label();
+                let lbl_tup_idx_ok = a.new_label();
+                let lbl_p2_neg = a.new_label();
+                let lbl_p2_neg_ok = a.new_label();
+                let lbl_p2_idx_ok = a.new_label();
                 a.mov_rr(RDX, RAX);
                 a.shr_ri(RDX, 48);
                 a.cmp32_ri(RDX, 0xfff9); // TAG_LIST fast path first!
@@ -39447,15 +39508,12 @@ mod fast_exec {
                 a.jcc8_end(p_dir);
                 a.mov_rm(R9, R8, 24);
                 a.movq_xr(0, RCX);
-                a.ucomisd(0, 0);
-                a.jcc(CC_P, lbl_fail);
-                a.xorpd(1, 1);
-                a.ucomisd(0, 1);
-                a.jcc(CC_B, lbl_seq);
-                a.cvtsi2sd_xr64(2, R9);
-                a.ucomisd(0, 2);
-                a.jcc(CC_AE, lbl_fail);
+                a.test_rr(RCX, RCX);
+                a.jcc(CC_S, lbl_list_neg);
                 a.cvttsd2si_r32x(R10, 0);
+                a.cmp_rr(R10, R9);
+                a.jcc(CC_AE, lbl_fail);
+                a.bind(lbl_list_idx_ok);
                 a.mov_rm(R11, R8, 16);
                 a.mov_rm_sib(RAX, R11, R10, 3, 0);
                 a.cmp_rm(RAX, R15, OFF_HEAP);
@@ -39465,6 +39523,21 @@ mod fast_exec {
                 a.inc_m32(RDX, 0);
                 a.xor32_rr(RDX, RDX);
                 a.ret();
+                a.bind(lbl_list_neg);
+                a.ucomisd(0, 0);
+                a.jcc(CC_P, lbl_fail);
+                a.cvtsi2sd_xr64(2, R9);
+                a.xorpd(1, 1);
+                a.ucomisd(0, 1);
+                a.jcc(CC_AE, lbl_list_neg_ok);
+                a.addsd(0, 2);
+                a.ucomisd(0, 1);
+                a.jcc(CC_B, lbl_fail);
+                a.bind(lbl_list_neg_ok);
+                a.ucomisd(0, 2);
+                a.jcc(CC_AE, lbl_fail);
+                a.cvttsd2si_r32x(R10, 0);
+                a.jmp(lbl_list_idx_ok);
 
                 a.bind(lbl_not_list);
                 a.cmp32_ri(RDX, 0xfffb); // TAG_DICT
@@ -39480,15 +39553,12 @@ mod fast_exec {
                 a.mov32_rm(R9, R8, 4);
                 a.and32_ri(R9, TUP_LEN_MASK);
                 a.movq_xr(0, RCX);
-                a.ucomisd(0, 0);
-                a.jcc(CC_P, lbl_fail);
-                a.xorpd(1, 1);
-                a.ucomisd(0, 1);
-                a.jcc(CC_B, lbl_seq);
-                a.cvtsi2sd_xr64(2, R9);
-                a.ucomisd(0, 2);
-                a.jcc(CC_AE, lbl_fail);
+                a.test_rr(RCX, RCX);
+                a.jcc(CC_S, lbl_tup_neg);
                 a.cvttsd2si_r32x(R10, 0);
+                a.cmp_rr(R10, R9);
+                a.jcc(CC_AE, lbl_fail);
+                a.bind(lbl_tup_idx_ok);
                 a.mov_rm_sib(RAX, R8, R10, 3, 8);
                 a.cmp_rm(RAX, R15, OFF_HEAP);
                 a.jcc(CC_B, lbl_ret0);
@@ -39498,6 +39568,21 @@ mod fast_exec {
                 a.bind(lbl_ret0);
                 a.xor32_rr(RDX, RDX);
                 a.ret();
+                a.bind(lbl_tup_neg);
+                a.ucomisd(0, 0);
+                a.jcc(CC_P, lbl_fail);
+                a.cvtsi2sd_xr64(2, R9);
+                a.xorpd(1, 1);
+                a.ucomisd(0, 1);
+                a.jcc(CC_AE, lbl_tup_neg_ok);
+                a.addsd(0, 2);
+                a.ucomisd(0, 1);
+                a.jcc(CC_B, lbl_fail);
+                a.bind(lbl_tup_neg_ok);
+                a.ucomisd(0, 2);
+                a.jcc(CC_AE, lbl_fail);
+                a.cvttsd2si_r32x(R10, 0);
+                a.jmp(lbl_tup_idx_ok);
 
                 a.bind(lbl_pair2);
                 a.mov_rr(RDX, RAX);
@@ -39505,16 +39590,12 @@ mod fast_exec {
                 a.cmp32_ri(RDX, 0xfff8_0008u32 as i32);
                 a.jcc(CC_NE, lbl_fail);
                 a.movq_xr(0, RCX);
-                a.ucomisd(0, 0);
-                a.jcc(CC_P, lbl_fail);
-                a.xorpd(1, 1);
-                a.ucomisd(0, 1);
-                a.jcc(CC_B, lbl_seq);
-                a.mov32_ri(R9, 2);
-                a.cvtsi2sd_xr32(2, R9);
-                a.ucomisd(0, 2);
-                a.jcc(CC_AE, lbl_fail);
+                a.test_rr(RCX, RCX);
+                a.jcc(CC_S, lbl_p2_neg);
                 a.cvttsd2si_r32x(R10, 0);
+                a.cmp32_ri(R10, 2);
+                a.jcc(CC_AE, lbl_fail);
+                a.bind(lbl_p2_idx_ok);
                 a.test32_rr(R10, R10);
                 a.jcc(CC_NE, lbl_p2_b);
                 a.sar32_ri(RAX, 16);
@@ -39526,6 +39607,22 @@ mod fast_exec {
                 a.movq_rx(RAX, 0);
                 a.xor32_rr(RDX, RDX);
                 a.ret();
+                a.bind(lbl_p2_neg);
+                a.ucomisd(0, 0);
+                a.jcc(CC_P, lbl_fail);
+                a.mov32_ri(R9, 2);
+                a.cvtsi2sd_xr32(2, R9);
+                a.xorpd(1, 1);
+                a.ucomisd(0, 1);
+                a.jcc(CC_AE, lbl_p2_neg_ok);
+                a.addsd(0, 2);
+                a.ucomisd(0, 1);
+                a.jcc(CC_B, lbl_fail);
+                a.bind(lbl_p2_neg_ok);
+                a.ucomisd(0, 2);
+                a.jcc(CC_AE, lbl_fail);
+                a.cvttsd2si_r32x(R10, 0);
+                a.jmp(lbl_p2_idx_ok);
 
                 a.bind(lbl_seq);
                 a.mov_rr(RDI, R15);
@@ -41965,7 +42062,9 @@ mod fast_exec {
             {
                 let lbl_dict = a.new_label();
                 let lbl_fail = a.new_label();
+                let lbl_neg = a.new_label();
                 let lbl_nonneg = a.new_label();
+                let lbl_idx_ok = a.new_label();
                 let lbl_skip_inc = a.new_label();
                 let lbl_skip_dec = a.new_label();
                 a.mov_rr(RAX, RSI);
@@ -41983,21 +42082,14 @@ mod fast_exec {
                 a.jcc(CC_NE, lbl_fail);
                 a.mov_rm(R9, R8, 24);
                 a.movq_xr(0, RDX);
-                a.ucomisd(0, 0);
-                a.jcc(CC_P, lbl_fail);
-                a.cvtsi2sd_xr64(2, R9);
-                a.xorpd(1, 1);
-                a.ucomisd(0, 1);
-                a.jcc(CC_AE, lbl_nonneg);
-                a.addsd(0, 2);
-                a.ucomisd(0, 1);
-                a.jcc(CC_B, lbl_fail);
-                a.bind(lbl_nonneg);
-                a.ucomisd(0, 2);
+                a.test_rr(RDX, RDX);
+                a.jcc(CC_S, lbl_neg);
+                a.cvttsd2si_r32x(R10, 0);
+                a.cmp_rr(R10, R9);
                 a.jcc(CC_AE, lbl_fail);
+                a.bind(lbl_idx_ok);
                 a.cmp_rm(RCX, R15, OFF_UNASSIGNED);
                 a.jcc(CC_E, lbl_fail);
-                a.cvttsd2si_r32x(R10, 0);
                 // mark pass bad
                 a.mov_rm(R11, R15, OFF_CELL_BAD_PTR);
                 a.mov_m8_i8(R11, 0, 1);
@@ -42042,6 +42134,22 @@ mod fast_exec {
                 a.mov32_ri(RAX, 1);
                 a.ret();
 
+                a.bind(lbl_neg);
+                a.ucomisd(0, 0);
+                a.jcc(CC_P, lbl_fail);
+                a.cvtsi2sd_xr64(2, R9);
+                a.xorpd(1, 1);
+                a.ucomisd(0, 1);
+                a.jcc(CC_AE, lbl_nonneg);
+                a.addsd(0, 2);
+                a.ucomisd(0, 1);
+                a.jcc(CC_B, lbl_fail);
+                a.bind(lbl_nonneg);
+                a.ucomisd(0, 2);
+                a.jcc(CC_AE, lbl_fail);
+                a.cvttsd2si_r32x(R10, 0);
+                a.jmp(lbl_idx_ok);
+
                 a.bind(lbl_dict);
                 a.mov_rm(R11, R15, OFF_CELL_BAD_PTR);
                 a.mov_m8_i8(R11, 0, 1);
@@ -42059,7 +42167,9 @@ mod fast_exec {
             {
                 let lbl_dict = a.new_label();
                 let lbl_fail = a.new_label();
+                let lbl_neg = a.new_label();
                 let lbl_nonneg = a.new_label();
+                let lbl_idx_ok = a.new_label();
                 let lbl_sub = a.new_label();
                 let lbl_done = a.new_label();
                 a.mov_rr(RAX, RSI);
@@ -42079,19 +42189,12 @@ mod fast_exec {
                 a.jcc(CC_NE, lbl_fail);
                 a.mov_rm(R11, R8, 24);
                 a.movq_xr(0, RDX);
-                a.ucomisd(0, 0);
-                a.jcc(CC_P, lbl_fail);
-                a.cvtsi2sd_xr64(2, R11);
-                a.xorpd(1, 1);
-                a.ucomisd(0, 1);
-                a.jcc(CC_AE, lbl_nonneg);
-                a.addsd(0, 2);
-                a.ucomisd(0, 1);
-                a.jcc(CC_B, lbl_fail);
-                a.bind(lbl_nonneg);
-                a.ucomisd(0, 2);
-                a.jcc(CC_AE, lbl_fail);
+                a.test_rr(RDX, RDX);
+                a.jcc(CC_S, lbl_neg);
                 a.cvttsd2si_r32x(R10, 0);
+                a.cmp_rr(R10, R11);
+                a.jcc(CC_AE, lbl_fail);
+                a.bind(lbl_idx_ok);
                 a.mov_rm(R11, R8, 16);
                 a.mov_rm_sib(RAX, R11, R10, 3, 0);
                 a.cmp_rm(RAX, R15, OFF_QNAN);
@@ -42114,6 +42217,22 @@ mod fast_exec {
                 a.mov32_ri(RAX, 2);
                 a.ret();
 
+                a.bind(lbl_neg);
+                a.ucomisd(0, 0);
+                a.jcc(CC_P, lbl_fail);
+                a.cvtsi2sd_xr64(2, R11);
+                a.xorpd(1, 1);
+                a.ucomisd(0, 1);
+                a.jcc(CC_AE, lbl_nonneg);
+                a.addsd(0, 2);
+                a.ucomisd(0, 1);
+                a.jcc(CC_B, lbl_fail);
+                a.bind(lbl_nonneg);
+                a.ucomisd(0, 2);
+                a.jcc(CC_AE, lbl_fail);
+                a.cvttsd2si_r32x(R10, 0);
+                a.jmp(lbl_idx_ok);
+
                 a.bind(lbl_dict);
                 a.mov_rm(R11, R15, OFF_CELL_BAD_PTR);
                 a.mov_m8_i8(R11, 0, 1);
@@ -42124,6 +42243,54 @@ mod fast_exec {
                 a.bind(lbl_fail);
                 a.xor32_rr(RAX, RAX);
                 a.ret();
+            }
+
+            // 22. Shared cmp_non_num_stub (called with `call`, RSP = 8 mod 16):
+            //     Input:  RAX = a, RCX = b
+            //     Output: RAX = (steps << 2) | ord_code (0=LT, 1=EQ, 2=GT), or -1 on slow fallback
+            a.bind(lbl_cmp_non_num_stub);
+            {
+                let lbl_c = a.new_label();
+                let lbl_p2_eq = a.new_label();
+                let lbl_p2_gt = a.new_label();
+                let lbl_p2_done = a.new_label();
+                a.mov_rr(R8, RAX);
+                a.shr_ri(R8, 32);
+                a.cmp32_ri(R8, 0xfff8_0008u32 as i32);
+                a.jcc(CC_NE, lbl_c);
+                a.mov_rr(R9, RCX);
+                a.shr_ri(R9, 32);
+                a.cmp32_ri(R9, 0xfff8_0008u32 as i32);
+                a.jcc(CC_NE, lbl_c);
+                a.cmp_rr(RAX, RCX);
+                a.jcc(CC_E, lbl_p2_eq);
+                a.mov32_ri(R10, 0x8000_8000u32);
+                a.xor32_rr(RAX, R10);
+                a.xor32_rr(RCX, R10);
+                a.cmp32_rr(RAX, RCX);
+                a.jcc(CC_A, lbl_p2_gt);
+                a.xor32_rr(R8, R8); // LT = 0
+                a.jmp(lbl_p2_done);
+                a.bind(lbl_p2_gt);
+                a.mov32_ri(R8, 2); // GT = 2
+                a.bind(lbl_p2_done);
+                a.shr_ri(RAX, 16);
+                a.shr_ri(RCX, 16);
+                a.mov32_ri(R9, 3 << 2);
+                a.mov32_ri(R10, 4 << 2);
+                a.cmp32_rr(RAX, RCX);
+                a.cmovcc_rr(CC_E, R9, R10); // same first elem -> 4 steps, else 3 steps
+                a.or32_rr(R8, R9);
+                a.mov32_rr(RAX, R8);
+                a.ret();
+                a.bind(lbl_p2_eq);
+                a.mov32_ri(RAX, (3 << 2) | 1);
+                a.ret();
+                a.bind(lbl_c);
+                a.mov_rr(RDI, RAX);
+                a.mov_rr(RSI, RCX);
+                a.mov64_ri(RAX, jit_cmp_fast as *const () as usize as u64);
+                a.jmp_r(RAX);
             }
 
             a.resolve_fixups();
@@ -42159,7 +42326,7 @@ mod fast_exec {
                 ptr::copy_nonoverlapping(a.code.as_ptr(), mem, a.code.len());
             }
             let hot_start = (a.code.len() + 15) & !15;
-            let stub_labels = a.labels[0..47].to_vec().into_boxed_slice();
+            let stub_labels = a.labels[0..48].to_vec().into_boxed_slice();
             let pc_offs: Box<[std::cell::UnsafeCell<u32>]> =
                 (0..total_pcs).map(|_| std::cell::UnsafeCell::new(0)).collect::<Vec<_>>().into_boxed_slice();
             let fn_compiled: Box<[std::sync::atomic::AtomicU8]> =
@@ -42265,6 +42432,7 @@ mod fast_exec {
                 let _lbl_setidx_dict_sub_stub = 44usize;
                 let lbl_clear_wait_stub = 45usize;
                 let lbl_call_read1_unlock_stub = 46usize;
+                let lbl_cmp_non_num_stub = 47usize;
 
                 // Helper closures for common codegen sequences
                 let emit_clear_wait = |a: &mut Asm| {
@@ -43110,7 +43278,22 @@ mod fast_exec {
                                     a.add_rr(RBX, RAX);
                                     a.mov_rr(RAX, RCX);
                                 } else {
-                                    a.jmp(slow);
+                                    a.call_lbl(lbl_cmp_non_num_stub);
+                                    a.test_rr(RAX, RAX);
+                                    a.jcc(CC_S, slow);
+                                    a.mov_rr(RCX, RAX);
+                                    a.and32_ri(RCX, 3);
+                                    a.sar_ri(RAX, 2);
+                                    a.sub_ri(RAX, 1);
+                                    a.add_rr(RBX, RAX);
+                                    let cc_true = match cop {
+                                        COP_LT => { a.cmp32_ri(RCX, 0); CC_E }
+                                        COP_LE => { a.cmp32_ri(RCX, 1); CC_BE }
+                                        COP_GT => { a.cmp32_ri(RCX, 2); CC_E }
+                                        _ => { a.cmp32_ri(RCX, 1); CC_AE }
+                                    };
+                                    a.xor32_rr(RAX, RAX);
+                                    a.setcc_r8(cc_true, RAX);
                                 }
                             }
                             a.bind(lbl_store);
@@ -43175,7 +43358,41 @@ mod fast_exec {
                                         a.jmp(lbl_false);
                                     }
                                 } else {
-                                    a.jmp(slow);
+                                    a.call_lbl(lbl_cmp_non_num_stub);
+                                    a.test_rr(RAX, RAX);
+                                    a.jcc(CC_S, slow);
+                                    a.mov_rr(RCX, RAX);
+                                    a.and32_ri(RCX, 3); // 0=LT, 1=EQ, 2=GT
+                                    a.sar_ri(RAX, 2);   // steps
+                                    a.mov_rr(RDX, RBX);
+                                    a.add_rr(RDX, RAX);
+                                    a.cmp_rr(RDX, R12);
+                                    a.jcc(CC_GE, slow);
+                                    let cc_true = match cop {
+                                        COP_LT => { a.cmp32_ri(RCX, 0); CC_E }
+                                        COP_LE => { a.cmp32_ri(RCX, 1); CC_BE }
+                                        COP_GT => { a.cmp32_ri(RCX, 2); CC_E }
+                                        _ => { a.cmp32_ri(RCX, 1); CC_AE }
+                                    };
+                                    if items_spin {
+                                        let lbl_ok = a.new_label();
+                                        a.jcc(cc_true, lbl_ok);
+                                        a.jmp(slow);
+                                        a.bind(lbl_ok);
+                                        emit_clear_wait(&mut a);
+                                        a.sub_ri(RAX, 1);
+                                        a.add_rr(RBX, RAX);
+                                        a.jmp(lbl_true);
+                                    } else {
+                                        a.xor32_rr(RDX, RDX);
+                                        a.setcc_r8(cc_true, RDX);
+                                        emit_clear_wait(&mut a);
+                                        a.sub_ri(RAX, 1);
+                                        a.add_rr(RBX, RAX);
+                                        a.test32_rr(RDX, RDX);
+                                        a.jcc(CC_NE, lbl_true);
+                                        a.jmp(lbl_false);
+                                    }
                                 }
                             }
 
@@ -43239,7 +43456,37 @@ mod fast_exec {
                                         a.jmp(lbl_false);
                                     }
                                 } else {
-                                    a.jmp(slow);
+                                    a.call_lbl(lbl_cmp_non_num_stub);
+                                    a.test_rr(RAX, RAX);
+                                    a.jcc(CC_S, slow);
+                                    a.mov_rr(RCX, RAX);
+                                    a.and32_ri(RCX, 3);
+                                    a.sar_ri(RAX, 2);
+                                    let cc_true = match cop {
+                                        COP_LT => { a.cmp32_ri(RCX, 0); CC_E }
+                                        COP_LE => { a.cmp32_ri(RCX, 1); CC_BE }
+                                        COP_GT => { a.cmp32_ri(RCX, 2); CC_E }
+                                        _ => { a.cmp32_ri(RCX, 1); CC_AE }
+                                    };
+                                    if items_spin {
+                                        let lbl_ok = a.new_label();
+                                        a.jcc(cc_true, lbl_ok);
+                                        a.jmp(slow);
+                                        a.bind(lbl_ok);
+                                        emit_clear_wait(&mut a);
+                                        a.sub_ri(RAX, 1);
+                                        a.add_rr(RBX, RAX);
+                                        a.jmp(lbl_true);
+                                    } else {
+                                        a.xor32_rr(RDX, RDX);
+                                        a.setcc_r8(cc_true, RDX);
+                                        emit_clear_wait(&mut a);
+                                        a.sub_ri(RAX, 1);
+                                        a.add_rr(RBX, RAX);
+                                        a.test32_rr(RDX, RDX);
+                                        a.jcc(CC_NE, lbl_true);
+                                        a.jmp(lbl_false);
+                                    }
                                 }
                             }
 
