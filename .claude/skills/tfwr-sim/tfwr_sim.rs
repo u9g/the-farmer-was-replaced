@@ -644,6 +644,9 @@ impl SysRandom {
     #[target_feature(enable = "avx2")]
     unsafe fn advance_avx2(&mut self, mut rem: usize) {
         use std::arch::x86_64::*;
+        if rem >= 55 {
+            self.relabel_to_slot1_avx2();
+        }
         let mut a = if self.inext + 1 >= 56 { 1 } else { self.inext + 1 };
         let mut b = if self.inextp + 1 >= 56 { 1 } else { self.inextp + 1 };
         let sa = self.seed_array.as_mut_ptr();
@@ -707,6 +710,35 @@ impl SysRandom {
                 let vb6 = _mm256_alignr_epi8::<8>(r2, _mm256_permute2x128_si256::<0x21>(r1, r2));
                 r6 = sub_mod8!(r6, vb6);
                 rem -= 55;
+            }
+            // the last rem < 55 draws as one partial pass over the same registers
+            if rem > 0 {
+                let t = rem;
+                let lanes = _mm256_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7);
+                macro_rules! part {
+                    ($k:expr, $r:ident, $vb:expr) => {{
+                        if t > 8 * $k {
+                            let nv = sub_mod8!($r, $vb);
+                            if t >= 8 * $k + 8 {
+                                $r = nv;
+                            } else {
+                                let keep_new = _mm256_cmpgt_epi32(_mm256_set1_epi32((t - 8 * $k) as i32), lanes);
+                                $r = _mm256_blendv_epi8($r, nv, keep_new);
+                            }
+                        }
+                    }};
+                }
+                part!(0, r0, _mm256_alignr_epi8::<4>(r3, _mm256_permute2x128_si256::<0x21>(r2, r3)));
+                part!(1, r1, _mm256_alignr_epi8::<4>(r4, _mm256_permute2x128_si256::<0x21>(r3, r4)));
+                part!(2, r2, _mm256_alignr_epi8::<4>(r5, _mm256_permute2x128_si256::<0x21>(r4, r5)));
+                part!(3, r3, _mm256_alignr_epi8::<4>(r6, _mm256_permute2x128_si256::<0x21>(r5, r6)));
+                part!(4, r4, _mm256_alignr_epi8::<8>(r0, _mm256_permute2x128_si256::<0x21>(_mm256_slli_si256::<4>(r6), r0)));
+                part!(5, r5, _mm256_alignr_epi8::<8>(r1, _mm256_permute2x128_si256::<0x21>(r0, r1)));
+                part!(6, r6, _mm256_alignr_epi8::<8>(r2, _mm256_permute2x128_si256::<0x21>(r1, r2)));
+                rem = 0;
+                a = 1 + t;
+                b = 22 + t;
+                if b >= 56 { b -= 55; }
             }
             _mm256_storeu_si256(sa.add(1) as *mut __m256i, r0);
             _mm256_storeu_si256(sa.add(9) as *mut __m256i, r1);
@@ -867,6 +899,52 @@ impl SysRandom {
         self.inext = if a == 1 { 55 } else { a - 1 };
         self.inextp = if b == 1 { 55 } else { b - 1 };
     }
+    /// Relabel the 55-slot ring so that the next draw writes slot 1 (and reads slot 22). The slots
+    /// are only names (every draw reads `inext + 1` and `inextp + 1`, and `inextp` is always
+    /// `inext + 21` mod 55), so the sequence of draws is unchanged.
+    #[cfg(target_arch = "x86_64")]
+    #[target_feature(enable = "avx2")]
+    #[inline]
+    unsafe fn relabel_to_slot1_avx2(&mut self) {
+        use std::arch::x86_64::*;
+        let a = if self.inext + 1 >= 56 { 1 } else { self.inext + 1 };
+        if a != 1 {
+            let sa = self.seed_array.as_mut_ptr();
+            let mut tmp = std::mem::MaybeUninit::<[i32; 120]>::uninit();
+            let tp = tmp.as_mut_ptr() as *mut i32;
+            let v0 = _mm256_loadu_si256(sa.add(1) as *const __m256i);
+            let v1 = _mm256_loadu_si256(sa.add(9) as *const __m256i);
+            let v2 = _mm256_loadu_si256(sa.add(17) as *const __m256i);
+            let v3 = _mm256_loadu_si256(sa.add(25) as *const __m256i);
+            let v4 = _mm256_loadu_si256(sa.add(33) as *const __m256i);
+            let v5 = _mm256_loadu_si256(sa.add(41) as *const __m256i);
+            let v6 = _mm256_loadu_si256(sa.add(49) as *const __m256i);
+            // tmp[0..56) = slots 1..=56, then tmp[55..111) = slots 1..=56 again (tmp[55] = slot 1)
+            _mm256_storeu_si256(tp.add(0) as *mut __m256i, v0);
+            _mm256_storeu_si256(tp.add(8) as *mut __m256i, v1);
+            _mm256_storeu_si256(tp.add(16) as *mut __m256i, v2);
+            _mm256_storeu_si256(tp.add(24) as *mut __m256i, v3);
+            _mm256_storeu_si256(tp.add(32) as *mut __m256i, v4);
+            _mm256_storeu_si256(tp.add(40) as *mut __m256i, v5);
+            _mm256_storeu_si256(tp.add(48) as *mut __m256i, v6);
+            _mm256_storeu_si256(tp.add(55) as *mut __m256i, v0);
+            _mm256_storeu_si256(tp.add(63) as *mut __m256i, v1);
+            _mm256_storeu_si256(tp.add(71) as *mut __m256i, v2);
+            _mm256_storeu_si256(tp.add(79) as *mut __m256i, v3);
+            _mm256_storeu_si256(tp.add(87) as *mut __m256i, v4);
+            _mm256_storeu_si256(tp.add(95) as *mut __m256i, v5);
+            _mm256_storeu_si256(tp.add(103) as *mut __m256i, v6);
+            let src = tp.add(a - 1);
+            let mut k = 0usize;
+            while k < 56 {
+                let v = _mm256_loadu_si256(src.add(k) as *const __m256i);
+                _mm256_storeu_si256(sa.add(1 + k) as *mut __m256i, v);
+                k += 8;
+            }
+        }
+        self.inext = 55;
+        self.inextp = 21;
+    }
     /// Advance `n` draws with AVX2 (n <= 1024) and write a bitmask of wet cells whose draw < thresh.
     #[cfg(target_arch = "x86_64")]
     #[target_feature(enable = "avx2")]
@@ -874,6 +952,9 @@ impl SysRandom {
         use std::arch::x86_64::*;
         if n == 0 {
             return 0;
+        }
+        if n >= 55 {
+            self.relabel_to_slot1_avx2();
         }
         let mut a = if self.inext + 1 >= 56 { 1 } else { self.inext + 1 };
         let mut b = if self.inextp + 1 >= 56 { 1 } else { self.inextp + 1 };
@@ -956,6 +1037,7 @@ impl SysRandom {
         // Register-resident 55-draw unrolled 7-vector AVX2 passes (a == 1, b == 22): ZERO memory traffic & ZERO store-forwarding stalls!
         if a == 1 && b == 22 && rem >= 55 {
             const MASK55: u64 = (1u64 << 55) - 1;
+            let v_unpack = _mm256_setr_epi32(0, 4, 1, 5, 2, 6, 3, 7);
             let mut r0 = _mm256_loadu_si256(sa.add(1) as *const __m256i);
             let mut r1 = _mm256_loadu_si256(sa.add(9) as *const __m256i);
             let mut r2 = _mm256_loadu_si256(sa.add(17) as *const __m256i);
@@ -968,25 +1050,30 @@ impl SysRandom {
                 if wb55 != 0 {
                     let vb0 = _mm256_alignr_epi8::<4>(r3, _mm256_permute2x128_si256::<0x21>(r2, r3));
                     r0 = sub_mod8!(r0, vb0);
-                    let mut m55 = _mm256_movemask_ps(_mm256_castsi256_ps(_mm256_cmpgt_epi32(v_thresh, r0))) as u64;
                     let vb1 = _mm256_alignr_epi8::<4>(r4, _mm256_permute2x128_si256::<0x21>(r3, r4));
                     r1 = sub_mod8!(r1, vb1);
-                    m55 |= (_mm256_movemask_ps(_mm256_castsi256_ps(_mm256_cmpgt_epi32(v_thresh, r1))) as u64) << 8;
                     let vb2 = _mm256_alignr_epi8::<4>(r5, _mm256_permute2x128_si256::<0x21>(r4, r5));
                     r2 = sub_mod8!(r2, vb2);
-                    m55 |= (_mm256_movemask_ps(_mm256_castsi256_ps(_mm256_cmpgt_epi32(v_thresh, r2))) as u64) << 16;
                     let vb3 = _mm256_alignr_epi8::<4>(r6, _mm256_permute2x128_si256::<0x21>(r5, r6));
                     r3 = sub_mod8!(r3, vb3);
-                    m55 |= (_mm256_movemask_ps(_mm256_castsi256_ps(_mm256_cmpgt_epi32(v_thresh, r3))) as u64) << 24;
                     let vb4 = _mm256_alignr_epi8::<8>(r0, _mm256_permute2x128_si256::<0x21>(_mm256_slli_si256::<4>(r6), r0));
                     r4 = sub_mod8!(r4, vb4);
-                    m55 |= (_mm256_movemask_ps(_mm256_castsi256_ps(_mm256_cmpgt_epi32(v_thresh, r4))) as u64) << 32;
                     let vb5 = _mm256_alignr_epi8::<8>(r1, _mm256_permute2x128_si256::<0x21>(r0, r1));
                     r5 = sub_mod8!(r5, vb5);
-                    m55 |= (_mm256_movemask_ps(_mm256_castsi256_ps(_mm256_cmpgt_epi32(v_thresh, r5))) as u64) << 40;
                     let vb6 = _mm256_alignr_epi8::<8>(r2, _mm256_permute2x128_si256::<0x21>(r1, r2));
                     r6 = sub_mod8!(r6, vb6);
-                    m55 |= (_mm256_movemask_ps(_mm256_castsi256_ps(_mm256_cmpgt_epi32(v_thresh, r6))) as u64) << 48;
+                    // the 56 compare masks (-1 / 0) packed to bytes in slot order: two movemasks
+                    // (packs work per 128-bit half, the dword permute puts the halves in order)
+                    let c0 = _mm256_cmpgt_epi32(v_thresh, r0);
+                    let c1 = _mm256_cmpgt_epi32(v_thresh, r1);
+                    let c2 = _mm256_cmpgt_epi32(v_thresh, r2);
+                    let c3 = _mm256_cmpgt_epi32(v_thresh, r3);
+                    let c4 = _mm256_cmpgt_epi32(v_thresh, r4);
+                    let c5 = _mm256_cmpgt_epi32(v_thresh, r5);
+                    let c6 = _mm256_cmpgt_epi32(v_thresh, r6);
+                    let q0 = _mm256_permutevar8x32_epi32(_mm256_packs_epi16(_mm256_packs_epi32(c0, c1), _mm256_packs_epi32(c2, c3)), v_unpack);
+                    let q1 = _mm256_permutevar8x32_epi32(_mm256_packs_epi16(_mm256_packs_epi32(c4, c5), _mm256_packs_epi32(c6, c6)), v_unpack);
+                    let mut m55 = (_mm256_movemask_epi8(q0) as u32 as u64) | ((_mm256_movemask_epi8(q1) as u32 as u64) << 32);
                     m55 &= wb55;
                     acc |= (m55 as u128) << acc_bits;
                 } else {
@@ -1014,6 +1101,49 @@ impl SysRandom {
                 }
                 ci += 55;
                 rem -= 55;
+            }
+            // The last rem < 55 draws: one partial pass over the same registers (slot p < 1 + rem
+            // takes its new value; the others keep theirs), so the scalar chunk loop is not needed.
+            if rem > 0 {
+                let t = rem;
+                let lanes = _mm256_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7);
+                let mut m: u64 = 0;
+                macro_rules! part {
+                    ($k:expr, $r:ident, $vb:expr) => {{
+                        if t > 8 * $k {
+                            let nv = sub_mod8!($r, $vb);
+                            m |= (_mm256_movemask_ps(_mm256_castsi256_ps(_mm256_cmpgt_epi32(v_thresh, nv))) as u32 as u64) << (8 * $k);
+                            if t >= 8 * $k + 8 {
+                                $r = nv;
+                            } else {
+                                let keep_new = _mm256_cmpgt_epi32(_mm256_set1_epi32((t - 8 * $k) as i32), lanes);
+                                $r = _mm256_blendv_epi8($r, nv, keep_new);
+                            }
+                        }
+                    }};
+                }
+                part!(0, r0, _mm256_alignr_epi8::<4>(r3, _mm256_permute2x128_si256::<0x21>(r2, r3)));
+                part!(1, r1, _mm256_alignr_epi8::<4>(r4, _mm256_permute2x128_si256::<0x21>(r3, r4)));
+                part!(2, r2, _mm256_alignr_epi8::<4>(r5, _mm256_permute2x128_si256::<0x21>(r4, r5)));
+                part!(3, r3, _mm256_alignr_epi8::<4>(r6, _mm256_permute2x128_si256::<0x21>(r5, r6)));
+                part!(4, r4, _mm256_alignr_epi8::<8>(r0, _mm256_permute2x128_si256::<0x21>(_mm256_slli_si256::<4>(r6), r0)));
+                part!(5, r5, _mm256_alignr_epi8::<8>(r1, _mm256_permute2x128_si256::<0x21>(r0, r1)));
+                part!(6, r6, _mm256_alignr_epi8::<8>(r2, _mm256_permute2x128_si256::<0x21>(r1, r2)));
+                let wbt = ((wb_ptr.add(ci >> 3) as *const u64).read_unaligned() >> (ci & 7)) & ((1u64 << t) - 1);
+                m &= wbt;
+                acc |= (m as u128) << acc_bits;
+                acc_bits += t as u32;
+                if acc_bits >= 64 {
+                    *out_bits.get_unchecked_mut(out_w) = acc as u64;
+                    out_w += 1;
+                    acc >>= 64;
+                    acc_bits -= 64;
+                }
+                ci += t;
+                rem = 0;
+                a = 1 + t;
+                b = 22 + t;
+                if b >= 56 { b -= 55; }
             }
             _mm256_storeu_si256(sa.add(1) as *mut __m256i, r0);
             _mm256_storeu_si256(sa.add(9) as *mut __m256i, r1);
@@ -1094,55 +1224,36 @@ impl SysRandom {
         let mut b = self.inextp;
         let sa = self.seed_array.as_mut_ptr();
         let v_max = _mm256_set1_epi32(i32::MAX);
+        let lanes = _mm256_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7);
         // Pack 8 low bytes from a 256-bit vector of 8 i32s into a u64
         let shuf = _mm256_setr_epi8(
             0, 4, 8, 12, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
             0, 4, 8, 12, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
         );
+        let mut tmp = [0u8; 24];
         let mut done = 0usize;
+        // Runs of up to 8 draws that neither slot index wraps inside; a run's vector also covers
+        // slots past its end (up to slot 63 of the 64), which keep their values.
         while done < 16 {
-            let rem = 16 - done;
-            if rem >= 8 && a + 8 < 56 && b + 8 < 56 {
-                let va = _mm256_loadu_si256(sa.add(a + 1) as *const __m256i);
-                let vb = _mm256_loadu_si256(sa.add(b + 1) as *const __m256i);
-                let d = _mm256_sub_epi32(va, vb);
-                let r = _mm256_min_epu32(d, _mm256_add_epi32(d, v_max));
-                _mm256_storeu_si256(sa.add(a + 1) as *mut __m256i, r);
-                let p = _mm256_shuffle_epi8(r, shuf);
-                let lo = _mm256_castsi256_si128(p);
-                let hi = _mm256_extracti128_si256::<1>(p);
-                let b0 = _mm_cvtsi128_si32(lo) as u32;
-                let b1 = _mm_cvtsi128_si32(hi) as u32;
-                std::ptr::write_unaligned(out.add(done) as *mut u32, b0);
-                std::ptr::write_unaligned(out.add(done + 4) as *mut u32, b1);
-                a += 8;
-                b += 8;
-                done += 8;
-            } else {
-                let step = rem.min(55 - a).min(55 - b);
-                if step == 0 {
-                    a = if a + 1 >= 56 { 1 } else { a + 1 };
-                    b = if b + 1 >= 56 { 1 } else { b + 1 };
-                    let mut r = (*sa.add(a)).wrapping_sub(*sa.add(b));
-                    r -= (r == i32::MAX) as i32;
-                    r = r.wrapping_add((r >> 31) & i32::MAX);
-                    *sa.add(a) = r;
-                    *out.add(done) = r as u8;
-                    done += 1;
-                } else {
-                    for _ in 0..step {
-                        a += 1;
-                        b += 1;
-                        let mut r = (*sa.add(a)).wrapping_sub(*sa.add(b));
-                        r -= (r == i32::MAX) as i32;
-                        r = r.wrapping_add((r >> 31) & i32::MAX);
-                        *sa.add(a) = r;
-                        *out.add(done) = r as u8;
-                        done += 1;
-                    }
-                }
-            }
+            let a1 = if a + 1 >= 56 { 1 } else { a + 1 };
+            let b1 = if b + 1 >= 56 { 1 } else { b + 1 };
+            let run = (16 - done).min(56 - a1).min(56 - b1).min(8);
+            let va = _mm256_loadu_si256(sa.add(a1) as *const __m256i);
+            let vb = _mm256_loadu_si256(sa.add(b1) as *const __m256i);
+            let d = _mm256_sub_epi32(va, vb);
+            let r = _mm256_min_epu32(d, _mm256_add_epi32(d, v_max));
+            let take = _mm256_cmpgt_epi32(_mm256_set1_epi32(run as i32), lanes);
+            _mm256_storeu_si256(sa.add(a1) as *mut __m256i, _mm256_blendv_epi8(va, r, take));
+            let p = _mm256_shuffle_epi8(r, shuf);
+            let b0 = _mm_cvtsi128_si32(_mm256_castsi256_si128(p)) as u32;
+            let b1v = _mm_cvtsi128_si32(_mm256_extracti128_si256::<1>(p)) as u32;
+            std::ptr::write_unaligned(tmp.as_mut_ptr().add(done) as *mut u32, b0);
+            std::ptr::write_unaligned(tmp.as_mut_ptr().add(done + 4) as *mut u32, b1v);
+            done += run;
+            a = a1 + run - 1;
+            b = b1 + run - 1;
         }
+        std::ptr::copy_nonoverlapping(tmp.as_ptr(), out, 16);
         self.inext = a;
         self.inextp = b;
     }
@@ -1300,7 +1411,12 @@ static POW_LUT: [f64; 1025] = {
 };
 #[inline(always)]
 fn add_power_ops(sim: &mut Sim, ops: i64) {
-    if (ops as u64) <= 1024 && sim.tweak.compute == 1.0 {
+    add_power_ops_k(sim, ops, sim.tweak.compute == 1.0)
+}
+/// `add_power_ops` with `lut_ok == (sim.tweak.compute == 1.0)` hoisted by the caller.
+#[inline(always)]
+fn add_power_ops_k(sim: &mut Sim, ops: i64, lut_ok: bool) {
+    if (ops as u64) <= 1024 && lut_ok {
         sim.used_power += unsafe { *POW_LUT.get_unchecked(ops as usize) };
     } else if ops != 0 {
         let sc = sim.tweak.action_scale();
@@ -16111,28 +16227,32 @@ impl Sim {
                     self.cact_prof.as_mut().unwrap().note_grow(pby, t);
                 }
             }
-            EC::Pumpkin => {
-                let orc = pk_oracle(self.wx);
-                let dies = self.plant_rng(4, x, y).next_double() <= 0.2;
-                if dies && orc == 1 {
-                    // PK_ORACLE=1: a dying pumpkin is replanted on the spot for free
-                    self.restart_growth(e);
-                    return;
-                }
-                if dies && orc != 2 {
-                    self.set_entity_idx(x, y, ENT_DEAD_PUMPKIN);
-                    let wx = self.wx;
-                    let md = self.max_drones();
-                    if let Some(a) = &mut self.audit {
-                        a.pumpkin_dead += 1;
-                        a.pumpkin_by_size.entry(wx).or_default().2 += 1;
-                        a.pumpkin_by_phase.entry((wx, md)).or_default().2 += 1;
-                    }
-                } else {
-                    self.add_pumpkin(e);
-                }
-            }
+            EC::Pumpkin => self.pumpkin_grown(e, x, y),
             _ => {}
+        }
+    }
+
+    /// Pumpkin.OnFullyGrown (out of line: grow stays a small leaf for the other crops)
+    #[inline(never)]
+    fn pumpkin_grown(&mut self, e: E, x: i32, y: i32) {
+        let orc = pk_oracle(self.wx);
+        let dies = self.plant_rng(4, x, y).next_double() <= 0.2;
+        if dies && orc == 1 {
+            // PK_ORACLE=1: a dying pumpkin is replanted on the spot for free
+            self.restart_growth(e);
+            return;
+        }
+        if dies && orc != 2 {
+            self.set_entity_idx(x, y, ENT_DEAD_PUMPKIN);
+            let wx = self.wx;
+            let md = self.max_drones();
+            if let Some(a) = &mut self.audit {
+                a.pumpkin_dead += 1;
+                a.pumpkin_by_size.entry(wx).or_default().2 += 1;
+                a.pumpkin_by_phase.entry((wx, md)).or_default().2 += 1;
+            }
+        } else {
+            self.add_pumpkin(e);
         }
     }
 
@@ -16714,6 +16834,7 @@ impl Sim {
         !(num != 0 && num > 0)
     }
 
+    #[inline(always)]
     fn cactus_is_sorted(&self, c: E) -> bool {
         let b = self.ent(c);
         if !b.is_grown {
@@ -16750,6 +16871,13 @@ impl Sim {
 
     fn cactus_pop(&mut self, c: E, popped: &mut Vec<E>, num_weird: &mut i32) {
         // The recursion of Cactus.Pop, with an explicit stack so a 32x32 field cannot overflow.
+        // Nothing a pop changes is read by cactus_is_sorted (it reads growth, numbers and the
+        // cells), so each cell's answer is worked out once per harvest (0 unknown, 1 yes, 2 no).
+        // A neighbor is a cactus exactly when its cell's ent_so_idx is cactus (3) + 1, as in
+        // cactus_is_sorted.
+        let (wx, wy) = (self.wx, self.wy);
+        let n_cells = (wx * wy).max(0) as usize;
+        let mut memo = vec![0u8; n_cells];
         let mut stack = vec![c];
         while let Some(cur) = stack.pop() {
             let (x, y) = {
@@ -16764,11 +16892,46 @@ impl Sim {
                 (b.x as i32, b.y as i32)
             };
             popped.push(cur);
-            let neighbors = [self.cactus_at(x, y + 1), self.cactus_at(x + 1, y), self.cactus_at(x, y - 1), self.cactus_at(x - 1, y)];
-            if !neighbors.iter().all(|n| match *n {
-                None => true,
-                Some(n) => self.cactus_is_sorted(n),
-            }) {
+            if x < 0 || y < 0 || x >= wx || y >= wy {
+                continue;
+            }
+            let ci = (x + wx * y) as usize;
+            // N, E, S, W cells (usize::MAX: off the farm)
+            let cand = [
+                if y + 1 < wy { ci + wx as usize } else { usize::MAX },
+                if x + 1 < wx { ci + 1 } else { usize::MAX },
+                if y > 0 { ci - wx as usize } else { usize::MAX },
+                if x > 0 { ci - 1 } else { usize::MAX },
+            ];
+            let mut neighbors: [Option<E>; 4] = [None; 4];
+            let mut all_sorted = true;
+            for k in 0..4 {
+                let j = cand[k];
+                if j == usize::MAX {
+                    continue;
+                }
+                let cell = unsafe { self.cells.get_unchecked(j) };
+                if cell.ent_so_idx != 4 {
+                    continue;
+                }
+                let ne = cell.entity;
+                neighbors[k] = ne;
+                if !all_sorted {
+                    continue;
+                }
+                let m = unsafe { *memo.get_unchecked(j) };
+                let ok = if m != 0 {
+                    m == 1
+                } else {
+                    let ok = self.cactus_is_sorted(ne.unwrap());
+                    unsafe { *memo.get_unchecked_mut(j) = if ok { 1 } else { 2 }; }
+                    ok
+                };
+                if !ok {
+                    all_sorted = false;
+                }
+            }
+            if !all_sorted {
                 continue;
             }
             for n in neighbors.into_iter().rev().flatten() {
@@ -17148,11 +17311,29 @@ impl Sim {
     }
 
     fn largest_square(&self, dp: &[u8], n: i32, mut square_size: i32, pos: (i32, i32)) -> RectInt {
+        #[cfg(target_arch = "x86_64")]
+        let simd = fast_exec::fe_has_avx2_bmi();
         while square_size > 1 {
             let (x0, x1) = ((pos.0 - square_size + 1).max(0), pos.0.min(n - 1));
             let (y0, y1) = ((pos.1 - square_size + 1).max(0), pos.1.min(n - 1));
+            let w = (x1 - x0 + 1).max(0) as usize;
             for ry in y0..=y1 {
                 let row = (n * ry) as usize;
+                let base = row + x0 as usize;
+                // the row's candidates rx = x0..=x1 with dp >= square_size, as bits in rx order
+                #[cfg(target_arch = "x86_64")]
+                if simd && w <= 32 && base + 32 <= dp.len() && square_size <= 255 {
+                    let mut m = unsafe { Self::ge_mask32_avx2(dp.as_ptr().add(base), square_size as u8) } as u64 & ((1u64 << w) - 1);
+                    while m != 0 {
+                        let rx = x0 + m.trailing_zeros() as i32;
+                        m &= m - 1;
+                        let r = RectInt { x: rx, y: ry, w: square_size - 1, h: square_size - 1 };
+                        if !self.has_overlaps(&r) {
+                            return r;
+                        }
+                    }
+                    continue;
+                }
                 for rx in x0..=x1 {
                     let i = row + rx as usize;
                     if (unsafe { *dp.get_unchecked(i) } as i32) >= square_size {
@@ -17166,6 +17347,17 @@ impl Sim {
             square_size -= 1;
         }
         RectInt { x: pos.0, y: pos.1, w: 0, h: 0 }
+    }
+
+    /// bit k set when p[k] >= s (unsigned), k in 0..32
+    #[cfg(target_arch = "x86_64")]
+    #[target_feature(enable = "avx2")]
+    #[inline]
+    unsafe fn ge_mask32_avx2(p: *const u8, s: u8) -> u32 {
+        use std::arch::x86_64::*;
+        let v = _mm256_loadu_si256(p as *const __m256i);
+        let ge = _mm256_cmpeq_epi8(_mm256_max_epu8(v, _mm256_set1_epi8(s as i8)), v);
+        _mm256_movemask_epi8(ge) as u32
     }
 
     #[inline(always)]
@@ -34294,18 +34486,15 @@ mod fast_exec {
             if self.op == self.cell_anchor {
                 return true;
             }
-            if !self.pass_rec && !self.has_wait_deadline && !self.spin_loop {
-                return false;
-            }
+            // (mid-pass reads, the common case, leave at the first cell_cur test)
             if self.pass_rec
                 && (self.cell_cur.n | (self.cell_cur.bad as u8)) == 0
-                && !self.cell_prev.bad
-                && self.cell_prev.n != 0
+                && (self.cell_prev.n != 0) & !self.cell_prev.bad
             {
                 return true;
             }
-            if t == SE_GET_TIME && self.has_wait_deadline {
-                return true;
+            if t == SE_GET_TIME {
+                return self.has_wait_deadline;
             }
             t == SE_NUM_ITEMS
                 && self.spin_loop
@@ -34643,6 +34832,13 @@ mod fast_exec {
     #[inline(never)]
     #[target_feature(enable = "avx2")]
     unsafe fn min_and_eq_mask_avx2(ops_run: &[i32; 64], n: usize, default: i64) -> (i64, u64) {
+        min_and_eq_mask_avx2_body(ops_run, n, default)
+    }
+
+    /// Body of `min_and_eq_mask_avx2`, inlined into AVX2-compiled callers (the multi-drone wave loop).
+    #[cfg(target_arch = "x86_64")]
+    #[inline(always)]
+    unsafe fn min_and_eq_mask_avx2_body(ops_run: &[i32; 64], n: usize, default: i64) -> (i64, u64) {
         use std::arch::x86_64::*;
         let ptr = ops_run.as_ptr();
         // Unused slots n..64 are always i32::MAX, so zero-branch 8/16/32 specializations are exact!
@@ -34738,7 +34934,7 @@ mod fast_exec {
         }
         #[cfg(target_arch = "x86_64")]
         if AVX2 {
-            let (m, eq) = min_and_eq_mask_avx2(ops_run, n, default);
+            let (m, eq) = min_and_eq_mask_avx2_body(ops_run, n, default);
             return (m, eq & running);
         }
         masked_min_and_eq_i32(ops_run, msk, default)
@@ -48895,7 +49091,29 @@ mod fast_exec {
                 drone.set_fast_se_from_jit(ctx.out_se_pack);
                 drone.pending_ret_reg = ctx.out_ret_reg as u16;
                 drone.has_pending_ret = true;
-            } else if sr == STOP_YIELD {
+                return Ok(());
+            }
+            if sr == STOP_YIELD_READY {
+                if ctx.out_resume_ptr.is_null() {
+                    drone.ctx_dirty = true;
+                }
+                return Ok(());
+            }
+            if sr == STOP_YIELD {
+                let f = unsafe { drone.frames.get_unchecked_mut(ctx.fi as usize) };
+                f.pc = ctx.out_pc;
+                f.local_static = ctx.local_static;
+                return Ok(());
+            }
+            if sr == STOP_OK {
+                return Ok(());
+            }
+            finish_drone_jit_other(drone, ctx, sr)
+        }
+
+        #[inline(never)]
+        fn finish_drone_jit_other(drone: &mut FastDrone, ctx: &mut JitCtx, sr: u32) -> R<()> {
+            if sr == STOP_YIELD {
                 let f = unsafe { drone.frames.get_unchecked_mut(ctx.fi as usize) };
                 f.pc = ctx.out_pc;
                 f.local_static = ctx.local_static;
@@ -51367,7 +51585,7 @@ mod fast_exec {
         }
         if AVX2 {
             #[cfg(target_arch = "x86_64")]
-            return unsafe { skip_busy_waits_avx2(sim, fe, num, base) };
+            return skip_busy_waits_body(sim, fe, num, base);
         }
         skip_busy_waits_scalar(sim, fe, num, base)
     }
@@ -53234,6 +53452,42 @@ mod fast_exec {
         )
     }
 
+    /// `execute_one_chunk` for a caller already specialized on `fe_has_avx2_bmi()`.
+    #[inline(always)]
+    fn execute_one_chunk_sel<const AVX2: bool>(
+        sim: &mut Sim,
+        fe: &mut FastExec,
+        prog: &FProgram,
+        #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+        jm: Option<&jit::JitModule>,
+        #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+        jit_shared: *const jit::JitShared,
+        const_strs: &[u64],
+        target_run_time: i64,
+    ) -> bool {
+        #[cfg(target_arch = "x86_64")]
+        if AVX2 {
+            return {
+                execute_one_chunk_impl::<true>(
+                    sim, fe, prog,
+                    #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+                    jm,
+                    #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+                    jit_shared,
+                    const_strs, target_run_time,
+                )
+            };
+        }
+        execute_one_chunk(
+            sim, fe, prog,
+            #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+            jm,
+            #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+            jit_shared,
+            const_strs, target_run_time,
+        )
+    }
+
     #[cfg(target_arch = "x86_64")]
     #[target_feature(enable = "avx2,bmi1,bmi2,popcnt")]
     #[inline(never)]
@@ -53260,7 +53514,7 @@ mod fast_exec {
 
     /// Outlined single-drone chunk loop (`fe.active_count == 1`): keeps `execute_one_chunk_avx2`
     /// tiny in L1i during multi-drone phases. Returns `Some(stop)` if chunk finished, `None` to fall through to multi-drone.
-    #[inline(never)]
+    #[inline(always)]
     fn execute_one_chunk_single<const AVX2: bool>(
         sim: &mut Sim,
         fe: &mut FastExec,
@@ -53432,6 +53686,8 @@ mod fast_exec {
             );
         }
         let mut chunk_done = false;
+        // (tweak.compute is fixed for the run)
+        let lut_ok = sim.tweak.compute == 1.0;
 
         // Dedicated single-drone fast loop (outlined to keep multi-drone hot loop tiny in L1i)
         if fe.active_count == 1 {
@@ -53527,7 +53783,7 @@ mod fast_exec {
                                 if AVX2 {
                                     let saved = unsafe { *fe.ops_run.0.get_unchecked(only_di) };
                                     unsafe { *fe.ops_run.0.get_unchecked_mut(only_di) = i32::MAX; }
-                                    let (pm, peq) = unsafe { min_and_eq_mask_avx2(&fe.ops_run.0, fe.drones.len(), i64::MAX) };
+                                    let (pm, peq) = unsafe { min_and_eq_mask_avx2_body(&fe.ops_run.0, fe.drones.len(), i64::MAX) };
                                     unsafe { *fe.ops_run.0.get_unchecked_mut(only_di) = saved; }
                                     (pm, peq & peers_in_win)
                                 } else {
@@ -53565,7 +53821,7 @@ mod fast_exec {
                                     if AVX2 {
                                         let saved = unsafe { *fe.ops_run.0.get_unchecked(lead_di) };
                                         unsafe { *fe.ops_run.0.get_unchecked_mut(lead_di) = i32::MAX; }
-                                        let (pm, peq) = unsafe { min_and_eq_mask_avx2(&fe.ops_run.0, fe.drones.len(), i64::MAX) };
+                                        let (pm, peq) = unsafe { min_and_eq_mask_avx2_body(&fe.ops_run.0, fe.drones.len(), i64::MAX) };
                                         unsafe { *fe.ops_run.0.get_unchecked_mut(lead_di) = saved; }
                                         (pm, peq & peers_in_win)
                                     } else {
@@ -53603,7 +53859,7 @@ mod fast_exec {
                                 if fe.unflushed_ops != 0 {
                                     let u = fe.unflushed_ops;
                                     fe.unflushed_ops = 0;
-                                    add_power_ops(sim, u);
+                                    add_power_ops_k(sim, u, lut_ok);
                                 }
                                 d.last = op_before;
                                 resume_drone_slot(
@@ -53850,7 +54106,7 @@ mod fast_exec {
                             if tag < SE_MOVE && tag != SE_NONE {
                                 let d = unsafe { &mut *dp };
                                 let rb = if !d.ctx_dirty { unsafe { fe.ctxs.get_unchecked(di) }.regs_base() } else { ptr::null_mut() };
-                                let ops_i = apply_pure_read::<AVX2>(sim, d, di, fe.active_count, rb);
+                                let ops_i = apply_pure_read_body(sim, d, di, fe.active_count, rb);
                                 let op_new = d.op;
                                 num2 += ops_i;
                                 clr_se |= 1u64 << di;
@@ -53859,7 +54115,7 @@ mod fast_exec {
                                 continue;
                             }
                             // Fast inline SE_MOVE when fast_move_ok && compute == 1.0 (zero apply_hot_se call, zero sleeper checks!)
-                            if tag == SE_MOVE && sim.fast_move_ok && sim.tweak.compute == 1.0 {
+                            if tag == SE_MOVE && sim.fast_move_ok && lut_ok {
                                 let d = unsafe { &mut *dp };
                                 let dir = d.se_a;
                                 d.se_tag = SE_NONE;
@@ -53956,7 +54212,7 @@ mod fast_exec {
                         flush_di_masks!();
                     }
                     if num2 != 0 {
-                        add_power_ops(sim, num2);
+                        add_power_ops_k(sim, num2, lut_ok);
                     }
                 }
 
@@ -54128,7 +54384,7 @@ mod fast_exec {
         wall_start: std::time::Instant,
         wall_limit: f64,
     ) -> R<()> {
-        run_fast_loop_impl(sim, limit, frame, lb, goal_at, has_fork_prog, frame_ctr, wall_start, wall_limit)
+        run_fast_loop_impl::<true>(sim, limit, frame, lb, goal_at, has_fork_prog, frame_ctr, wall_start, wall_limit)
     }
 
     #[cold]
@@ -54145,12 +54401,12 @@ mod fast_exec {
         wall_start: std::time::Instant,
         wall_limit: f64,
     ) -> R<()> {
-        run_fast_loop_impl(sim, limit, frame, lb, goal_at, has_fork_prog, frame_ctr, wall_start, wall_limit)
+        run_fast_loop_impl::<false>(sim, limit, frame, lb, goal_at, has_fork_prog, frame_ctr, wall_start, wall_limit)
     }
 
     #[inline(always)]
     #[allow(clippy::too_many_arguments)]
-    fn run_fast_loop_impl(
+    fn run_fast_loop_impl<const AVX2: bool>(
         sim: &mut Sim,
         limit: i64,
         frame: i64,
@@ -54332,7 +54588,7 @@ mod fast_exec {
                 sim.paused = false;
                 let priority2 = timer_priority.unwrap_or(0) - 1;
                 let target_run_time = priority2.min(goal_time) - sim.current_time;
-                if execute_one_chunk(
+                if execute_one_chunk_sel::<AVX2>(
                     sim, &mut fe, &prog,
                     #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
                     jm,
