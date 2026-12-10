@@ -25334,7 +25334,8 @@ mod run_cache {
                         let name = &rest[..end];
                         if !name.is_empty() && !["TFWR_RUN_CACHE", "TFWR_RUN_CACHE_DIR", "TFWR_FORK_CACHE", "TFWR_FAST", "TFWR_JIT", "HOME", "USERPROFILE"].contains(&name) && std::env::var_os(name).map_or(false, |v| !v.is_empty()) {
                             on = false;
-                            if name != "SAMPLE_PROF" {
+                            // TFWR_PERF_MAP only writes JIT symbols: it must not leave the fast path
+                            if name != "SAMPLE_PROF" && name != "TFWR_PERF_MAP" {
                                 diag_env = true;
                             }
                         }
@@ -31498,6 +31499,89 @@ mod fast_exec {
         ReturnNone,
         ModuleEnd,
         Fail(u8),
+    }
+
+    pub fn finst_kind_name(i: &FInst) -> &'static str {
+        match i {
+            FInst::LoadConst(..) => "LoadConst",
+            FInst::LoadConstStr(..) => "LoadConstStr",
+            FInst::LoadConstStatic(..) => "LoadConstStatic",
+            FInst::Mov(..) => "Mov",
+            FInst::LoadLocal(..) => "LoadLocal",
+            FInst::StoreLocal(..) => "StoreLocal",
+            FInst::AugLocal(..) => "AugLocal",
+            FInst::AugLocalImm(..) => "AugLocalImm",
+            FInst::LoadCell(..) => "LoadCell",
+            FInst::StoreCell(..) => "StoreCell",
+            FInst::AugCell(..) => "AugCell",
+            FInst::LoadCap(..) => "LoadCap",
+            FInst::StoreCap(..) => "StoreCap",
+            FInst::AugCap(..) => "AugCap",
+            FInst::LoadGlobal(..) => "LoadGlobal",
+            FInst::StoreGlobal(..) => "StoreGlobal",
+            FInst::AugGlobal(..) => "AugGlobal",
+            FInst::Add(..) => "Add",
+            FInst::Sub(..) => "Sub",
+            FInst::Mul(..) => "Mul",
+            FInst::Div(..) => "Div",
+            FInst::FloorDiv(..) => "FloorDiv",
+            FInst::Mod(..) => "Mod",
+            FInst::Pow(..) => "Pow",
+            FInst::AddImm(..) => "AddImm",
+            FInst::SubImm(..) => "SubImm",
+            FInst::UnaryPos(..) => "UnaryPos",
+            FInst::UnaryNeg(..) => "UnaryNeg",
+            FInst::UnaryNot(..) => "UnaryNot",
+            FInst::Cmp2(..) => "Cmp2",
+            FInst::CmpJumpFirst(..) => "CmpJumpFirst",
+            FInst::CmpImmJumpFirst(..) => "CmpImmJumpFirst",
+            FInst::CmpLoopCond(..) => "CmpLoopCond",
+            FInst::CmpImmLoopCond(..) => "CmpImmLoopCond",
+            FInst::CmpChain(..) => "CmpChain",
+            FInst::GetIdx(..) => "GetIdx",
+            FInst::GetIdxImm(..) => "GetIdxImm",
+            FInst::Slice(..) => "Slice",
+            FInst::CheckIndexable(..) => "CheckIndexable",
+            FInst::SetIdx(..) => "SetIdx",
+            FInst::SetSlice(..) => "SetSlice",
+            FInst::DotAttr(..) => "DotAttr",
+            FInst::StoreAttr(..) => "StoreAttr",
+            FInst::MkList(..) => "MkList",
+            FInst::MkTuple(..) => "MkTuple",
+            FInst::MkDict(..) => "MkDict",
+            FInst::MkSet(..) => "MkSet",
+            FInst::Unpack(..) => "Unpack",
+            FInst::Unpack2(..) => "Unpack2",
+            FInst::Jump(..) => "Jump",
+            FInst::JumpIfFalseCharge(..) => "JumpIfFalseCharge",
+            FInst::JumpIfTrueCharge(..) => "JumpIfTrueCharge",
+            FInst::Charge(..) => "Charge",
+            FInst::IfLit(..) => "IfLit",
+            FInst::CondJumpFirst(..) => "CondJumpFirst",
+            FInst::LoopCond(..) => "LoopCond",
+            FInst::YieldPoint => "YieldPoint",
+            FInst::Pass => "Pass",
+            FInst::BrkCont(..) => "BrkCont",
+            FInst::RangeForPrep(..) => "RangeForPrep",
+            FInst::ForRangeInit => "ForRangeInit",
+            FInst::ForRangeNext(..) => "ForRangeNext",
+            FInst::ForInit(..) => "ForInit",
+            FInst::ForNext(..) => "ForNext",
+            FInst::IterPop => "IterPop",
+            FInst::WaitPreTime(..) => "WaitPreTime",
+            FInst::WaitPreItemSpin => "WaitPreItemSpin",
+            FInst::PassMark(..) => "PassMark",
+            FInst::DefGlobal(..) => "DefGlobal",
+            FInst::DefLocal(..) => "DefLocal",
+            FInst::CallBuiltin(..) => "CallBuiltin",
+            FInst::CallMethod(..) => "CallMethod",
+            FInst::CallGlobal(..) => "CallGlobal",
+            FInst::CallDyn(..) => "CallDyn",
+            FInst::Return(..) => "Return",
+            FInst::ReturnNone => "ReturnNone",
+            FInst::ModuleEnd => "ModuleEnd",
+            FInst::Fail(..) => "Fail",
+        }
     }
 
     pub struct FFunc {
@@ -39938,15 +40022,64 @@ mod fast_exec {
             base_off: usize,
             labels: Vec<usize>,
             fixups: Vec<(usize, usize)>, // (patch_pos, label_id)
+            /// perf-map symbol marks (abs_pos, name): Some only when TFWR_PERF_MAP is set (compile time only)
+            pmarks: Option<Vec<(usize, String)>>,
+        }
+
+        /// TFWR_PERF_MAP: 0 = off (default), 1 = per-function hot/cold symbols, 2 (`op`) = per-op hot
+        /// symbols (`F<func>:<pc>:<FInst kind>:L<line>`) + per-category cold symbols. Checked once.
+        fn perf_map_mode() -> u8 {
+            static M: std::sync::OnceLock<u8> = std::sync::OnceLock::new();
+            *M.get_or_init(|| match std::env::var("TFWR_PERF_MAP") {
+                Ok(v) if v == "op" || v == "ops" || v == "2" => 2,
+                Ok(v) if !v.is_empty() && v != "0" => 1,
+                _ => 0,
+            })
+        }
+        /// Append `<hex start> <hex size> <name>` lines for consecutive marks in [.., end) to /tmp/perf-<pid>.map.
+        #[cold]
+        #[inline(never)]
+        fn perf_map_write(mem: *mut u8, marks: &[(usize, String)], end: usize) {
+            use std::io::Write;
+            let mut ms: Vec<&(usize, String)> = marks.iter().collect();
+            ms.sort_by_key(|m| m.0);
+            let mut out = String::new();
+            for (k, m) in ms.iter().enumerate() {
+                let stop = if k + 1 < ms.len() { ms[k + 1].0 } else { end };
+                if stop <= m.0 {
+                    continue;
+                }
+                out.push_str(&format!("{:x} {:x} jit:{}\n", mem as usize + m.0, stop - m.0, m.1));
+            }
+            // side file for annotation: raw code bytes of this range (objdump -b binary -m i386:x86-64 --adjust-vma=<start>)
+            if perf_map_mode() == 2 && !ms.is_empty() && end > ms[0].0 {
+                let st = ms[0].0;
+                let dir = format!("/tmp/perf-{}.code", std::process::id());
+                let _ = std::fs::create_dir_all(&dir);
+                let bytes = unsafe { std::slice::from_raw_parts(mem.add(st), end - st) };
+                let _ = std::fs::write(format!("{}/{:x}.bin", dir, mem as usize + st), bytes);
+            }
+            let path = format!("/tmp/perf-{}.map", std::process::id());
+            if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+                let _ = f.write_all(out.as_bytes());
+            }
         }
         impl Asm {
             fn new() -> Asm {
-                Asm { code: Vec::with_capacity(8192), base_off: 0, labels: Vec::new(), fixups: Vec::new() }
+                Asm { code: Vec::with_capacity(8192), base_off: 0, labels: Vec::new(), fixups: Vec::new(), pmarks: if perf_map_mode() != 0 { Some(Vec::new()) } else { None } }
             }
             fn new_with_stubs(base_off: usize, stub_labels: &[usize], cap: usize) -> Asm {
                 let mut labels = Vec::with_capacity(stub_labels.len() + 64);
                 labels.extend_from_slice(stub_labels);
-                Asm { code: Vec::with_capacity(cap), base_off, labels, fixups: Vec::new() }
+                Asm { code: Vec::with_capacity(cap), base_off, labels, fixups: Vec::new(), pmarks: if perf_map_mode() != 0 { Some(Vec::new()) } else { None } }
+            }
+            /// Record a perf-map symbol starting at the current position (no-op unless TFWR_PERF_MAP).
+            #[inline(always)]
+            fn pmark<F: FnOnce() -> String>(&mut self, f: F) {
+                let p = self.base_off + self.code.len();
+                if let Some(m) = self.pmarks.as_mut() {
+                    m.push((p, f()));
+                }
             }
             #[inline(always)] fn pos(&self) -> usize { self.code.len() }
             #[inline(always)] fn abs_pos(&self) -> usize { self.base_off + self.code.len() }
@@ -40918,6 +41051,7 @@ mod fast_exec {
             //    [rbp-48]=batch_cur, [rbp-56]=batch_end, [rbp-64]=active_count, [rbp-72]=has_sleepers
             let lbl_batch_next = a.new_label();
             let trampoline_off = a.pos();
+            a.pmark(|| "trampoline".to_string());
             a.push(RBP);
             a.mov_rr(RBP, RSP);
             a.push(RBX);
@@ -40938,6 +41072,7 @@ mod fast_exec {
 
             // 1b. Batch multi-drone trampoline: extern "C" fn(ptrs: *const *mut JitCtx, count: usize, num: i64, active_sleep: u64)
             let tramp_batch_off = a.pos();
+            a.pmark(|| "tramp_batch".to_string());
             a.push(RBP);
             a.mov_rr(RBP, RSP);
             a.push(RBX);
@@ -40960,6 +41095,7 @@ mod fast_exec {
             a.mov_mr(RBP, -64, RAX); // active_count
             a.mov_rr(R12, RDX); // num (constant across entire batch!)
             a.bind(lbl_batch_next);
+            a.pmark(|| "batch_next".to_string());
             a.mov_rm(RAX, RBP, -48);
             a.mov_rm(R15, RAX, 0);
             a.add_ri(RAX, 8);
@@ -40982,10 +41118,13 @@ mod fast_exec {
 
             // 2. Shared Epilogue (inline SE / yields save rbx -> ctx.op; helper exits skip save!)
             a.bind(lbl_epilogue_se);
+            a.pmark(|| "epilogue_se".to_string());
             a.mov_m32_i32(R15, OFF_STOP_REASON, STOP_SE);
             a.bind(lbl_epilogue_save_op);
+            a.pmark(|| "epilogue_save_op".to_string());
             a.mov_mr(R15, OFF_OP, RBX);
             a.bind(lbl_epilogue_nosave);
+            a.pmark(|| "epilogue_nosave".to_string());
             a.mov_rm(RAX, RBP, -48);
             a.cmp_rm(RAX, RBP, -56);
             a.jcc(CC_B, lbl_batch_next);
@@ -41001,6 +41140,7 @@ mod fast_exec {
             // 3. Shared dec_rdx_stub: decrements rc of heap value in RDX; preserves ALL regs except RDX!
             let lbl_drop_rdx = a.new_label();
             a.bind(lbl_dec_rdx);
+            a.pmark(|| "dec_rdx".to_string());
             let lbl_dec_drop = a.new_label();
             let lbl_drop_c = a.new_label();
             let lbl_drop_chk24 = a.new_label();
@@ -41014,10 +41154,12 @@ mod fast_exec {
             a.pop(RCX);
             a.ret();
             a.bind(lbl_drop_rdx);
+            a.pmark(|| "drop_rdx".to_string());
             a.push(RCX);
             a.mov_rr(RCX, RDX);
             a.and_rm(RCX, R15, OFF_PTR_MASK);
             a.bind(lbl_dec_drop);
+            a.pmark(|| "dec_drop".to_string());
             // Stack aligned here: caller aligned -> call(+8) -> push rcx(+8) = 0 mod 16
             // Fast zero-C-call recycle for FTuple (len 2..=8 non-heap AND len 2..=4 heap!) and non-heap FList!
             let lbl_dec_drop_loop = a.new_label();
@@ -41027,6 +41169,7 @@ mod fast_exec {
             a.push(RAX);
             a.push(R8); // still 0 mod 16
             a.bind(lbl_dec_drop_loop);
+            a.pmark(|| "dec_drop_loop".to_string());
             a.mov_rr(RAX, RDX);
             a.shr_ri(RAX, 48);
             a.cmp32_ri(RAX, 0xfffa); // TAG_TUPLE
@@ -41047,6 +41190,7 @@ mod fast_exec {
             a.pop(RCX);
             a.ret();
             a.bind(lbl_drop_chk24);
+            a.pmark(|| "drop_chk24".to_string());
             a.cmp32_ri(RAX, 2);
             a.jcc(CC_NE, lbl_drop_t4);
             a.mov_rm(R8, R15, OFF_SHARED);
@@ -41062,6 +41206,7 @@ mod fast_exec {
             a.pop(RCX);
             a.ret();
             a.bind(lbl_drop_t4);
+            a.pmark(|| "drop_t4".to_string());
             let lbl_drop_t8 = a.new_label();
             a.cmp32_ri(RAX, 4);
             a.jcc(CC_NE, lbl_drop_t8);
@@ -41078,6 +41223,7 @@ mod fast_exec {
             a.pop(RCX);
             a.ret();
             a.bind(lbl_drop_t8);
+            a.pmark(|| "drop_t8".to_string());
             a.sub32_ri(RAX, 5);
             a.cmp32_ri(RAX, 3);
             a.jcc(CC_A, lbl_drop_tup_hh);
@@ -41094,6 +41240,7 @@ mod fast_exec {
             a.pop(RCX);
             a.ret();
             a.bind(lbl_drop_chk_list);
+            a.pmark(|| "drop_chk_list".to_string());
             a.cmp32_ri(RAX, 0xfff9); // TAG_LIST
             a.jcc(CC_NE, lbl_drop_c);
             a.cmp64_m_i8(RCX, 40, 0); // cow.is_null()
@@ -41120,6 +41267,7 @@ mod fast_exec {
             a.pop(RCX);
             a.ret();
             a.bind(lbl_drop_c);
+            a.pmark(|| "drop_c".to_string());
             a.push(RDI); a.push(RSI); a.push(R9); a.push(R10); a.push(R11);
             a.sub_ri(RSP, 8); // 5*8 + 8 = 48 => 0 mod 16
             a.mov_rr(RDI, RDX);
@@ -41131,6 +41279,7 @@ mod fast_exec {
             a.ret();
             // Native recycle + tail-loop for TUP_HAS_HEAP 2/3/4-tuples (placed cold after lbl_drop_c!)
             a.bind(lbl_drop_tup_hh);
+            a.pmark(|| "drop_tup_hh".to_string());
             {
                 let lbl_hh3 = a.new_label();
                 let lbl_hh4 = a.new_label();
@@ -41238,6 +41387,7 @@ mod fast_exec {
                 a.pop(R9);
             }
             a.bind(lbl_drop_tail_rdx);
+            a.pmark(|| "drop_tail_rdx".to_string());
             a.cmp_rm(RDX, R15, OFF_HEAP);
             a.jcc(CC_B, lbl_drop_done);
             a.mov_rr(RCX, RDX);
@@ -41245,6 +41395,7 @@ mod fast_exec {
             a.sub_m32_i8(RCX, 0, 1);
             a.jcc(CC_E, lbl_dec_drop_loop);
             a.bind(lbl_drop_done);
+            a.pmark(|| "drop_done".to_string());
             a.pop(R8);
             a.pop(RAX);
             a.pop(RCX);
@@ -41252,6 +41403,7 @@ mod fast_exec {
 
             // 4. Shared slow_dispatch_stub: expects ESI = inst_pc; calls jit_helper_slow_inst(r15, esi)
             a.bind(lbl_slow_dispatch);
+            a.pmark(|| "slow_dispatch".to_string());
             a.mov_mr(R15, OFF_OP, RBX);
             a.mov_rr(RDI, R15);
             a.call_abs(jit_helper_slow_inst as *const () as usize);
@@ -41266,6 +41418,7 @@ mod fast_exec {
             //     Input:  EAX = dest_pc, RDX = dest_ptr
             //     Output: EAX = 0 (continue), 1 (STOP_YIELD written, caller jumps to lbl_epilogue_save_op)
             a.bind(lbl_charge_slow);
+            a.pmark(|| "charge_slow".to_string());
             {
                 let lbl_cs_y = a.new_label();
                 a.inc_m32(R15, OFF_RESUMES);
@@ -41286,6 +41439,7 @@ mod fast_exec {
             // 4c. Shared yield_direct_stub (for cost > 0 emit_charge! sites where RBX > R12):
             //     Input: EAX = dest_pc, RDX = dest_ptr. Jumps directly to lbl_epilogue_save_op.
             a.bind(lbl_yield_direct);
+            a.pmark(|| "yield_direct".to_string());
             a.mov_m32_r32(R15, OFF_OUT_PC, RAX);
             a.mov_mr(R15, OFF_OUT_RESUME, RDX);
             a.mov_m32_i32(R15, OFF_STOP_REASON, STOP_YIELD);
@@ -41295,6 +41449,7 @@ mod fast_exec {
             //     Input:  RAX = a, RCX = b.
             //     Output: RAX = f64 bits of (a % b) for non-negative int32 a >= 0, b > 0, or VAL_UNASSIGNED on slow.
             a.bind(lbl_mod_fast_stub);
+            a.pmark(|| "mod_fast_stub".to_string());
             {
                 let lbl_fail = a.new_label();
                 a.cmp_rm(RAX, R15, OFF_QNAN);
@@ -41337,6 +41492,7 @@ mod fast_exec {
             //    Output: RAX = slot_i (>=0), -1 (not found; when cap > 0, R10 = &empty_entry), or -2 (CoW read -> punt to C)
             //    Preserves: R8, RSI, RDI, RBX, R12..R15. Clobbers: RAX, RCX, RDX, R9, R10, R11, XMM0..2.
             a.bind(lbl_flat_get64);
+            a.pmark(|| "flat_get64".to_string());
             {
                 let lbl_direct = a.new_label();
                 let lbl_cow = a.new_label();
@@ -41483,6 +41639,7 @@ mod fast_exec {
             //    Input:  RSI = a, RDX = b, R15 = *mut JitCtx
             //    Output: RAX = ((steps << 1) | found) (>=0) or -1 on slow/error
             a.bind(lbl_in_fast_stub);
+            a.pmark(|| "in_fast_stub".to_string());
             {
                 let lbl_is_map = a.new_label();
                 let lbl_key_num = a.new_label();
@@ -41566,6 +41723,7 @@ mod fast_exec {
             //    Input:  RSI = target (verified TAG_DICT), RDX = idx, R15 = *mut JitCtx
             //    Output: RAX = val (already val_inc'd) or VAL_UNASSIGNED
             a.bind(lbl_dict_get_stub);
+            a.pmark(|| "dict_get_stub".to_string());
             {
                 let lbl_dk_num = a.new_label();
                 let lbl_dk_imm = a.new_label();
@@ -41651,6 +41809,7 @@ mod fast_exec {
             //    Input:  RDI = a, RSI = b, R15 = *mut JitCtx
             //    Output: RAX = IMM_PAIR2(a, b) or heap FTuple via jit_mk_tuple2
             a.bind(lbl_mk_tuple2_stub);
+            a.pmark(|| "mk_tuple2_stub".to_string());
             {
                 let lbl_fb = a.new_label();
                 a.cmp_rm(RDI, R15, OFF_QNAN);
@@ -41745,6 +41904,7 @@ mod fast_exec {
             //    Input:  RAX = a, RCX = b, R15 = *mut JitCtx (RSP = 8 mod 16)
             //    Output: RAX = (steps << 1) | eq (>=0, steps >= 1) or -1 on slow fallback
             a.bind(lbl_eq_non_num_stub);
+            a.pmark(|| "eq_non_num_stub".to_string());
             {
                 let do_cmp = a.new_label();
                 let chk_rcx = a.new_label();
@@ -41780,6 +41940,7 @@ mod fast_exec {
                 a.ret();
             }
             a.bind(lbl_eq_fast_stub);
+            a.pmark(|| "eq_fast_stub".to_string());
             {
                 let lbl_pair_ne = a.new_label();
                 let lbl_pair_ne1 = a.new_label();
@@ -41844,6 +42005,7 @@ mod fast_exec {
             //     Input:  RAX = value (>= QNAN_BASE), R15 = *mut JitCtx (RSP = 8 mod 16)
             //     Output: EAX = 1 (truthy), 0 (falsy), or -1 (slow). Clobbers RCX, RDX, R8.
             a.bind(lbl_truth_non_num_stub);
+            a.pmark(|| "truth_non_num_stub".to_string());
             {
                 let lbl_t = a.new_label();
                 let lbl_f = a.new_label();
@@ -41926,6 +42088,7 @@ mod fast_exec {
             //     Input:  RAX = target, RCX = idx, R15 = *mut JitCtx (RSP = 8 mod 16)
             //     Output: RAX = owned val (already val_inc'd) or VAL_UNASSIGNED; RDX = extra op cost (0 or 1)
             a.bind(lbl_getidx_other_stub);
+            a.pmark(|| "getidx_other_stub".to_string());
             {
                 let lbl_dict = a.new_label();
                 let lbl_seq = a.new_label();
@@ -42100,6 +42263,7 @@ mod fast_exec {
             //      Input:  RAX = target Val64, ECX = non-negative u16 integer index (zero-extended in RCX).
             //      Output: RAX = element Val64 (already val_inc'd if heap), or VAL_UNASSIGNED on slow.
             a.bind(lbl_getidx_imm_stub);
+            a.pmark(|| "getidx_imm_stub".to_string());
             {
                 let lbl_not_list = a.new_label();
                 let lbl_pair2 = a.new_label();
@@ -42197,6 +42361,7 @@ mod fast_exec {
             //     Input:  RAX = arg, R15 = *mut JitCtx (RSP = 8 mod 16)
             //     Output: RAX = val_num(len) or VAL_UNASSIGNED
             a.bind(lbl_len_stub);
+            a.pmark(|| "len_stub".to_string());
             {
                 let lbl_tup = a.new_label();
                 let lbl_map = a.new_label();
@@ -42261,6 +42426,7 @@ mod fast_exec {
             //     Input:  RAX = src (non-IMM_PAIR2), RDX = src >> 48, R15 = *mut JitCtx
             //     Output: EAX = 0 (R9 = a, R10 = b, already val_inc'd) or EAX = 1 (slow)
             a.bind(lbl_unpack2_heap_stub);
+            a.pmark(|| "unpack2_heap_stub".to_string());
             {
                 let lbl_t2_heap = a.new_label();
                 let lbl_fail = a.new_label();
@@ -42306,6 +42472,7 @@ mod fast_exec {
             //     Input:  ESI = dst_reg (u32), R15 = *mut JitCtx (RSP = 8 mod 16)
             //     Output: EAX = 0 (stored item), 1 (exhausted & popped), 2 (slow)
             a.bind(lbl_for_next_stub);
+            a.pmark(|| "for_next_stub".to_string());
             {
                 let lbl_try_tup = a.new_label();
                 let lbl_try_rng = a.new_label();
@@ -42520,6 +42687,7 @@ mod fast_exec {
             let lbl_read0_c = a.new_label();
 
             a.bind(lbl_call_read0_stub);
+            a.pmark(|| "call_read0_stub".to_string());
             {
                 let lbl_in = a.new_label();
                 let lbl_do = a.new_label();
@@ -42705,6 +42873,7 @@ mod fast_exec {
 
                 // Dedicated SE_MEASURE() stub
                 a.bind(lbl_read0_measure_stub);
+                a.pmark(|| "read0_measure_stub".to_string());
                 {
                     let lbl_r0_meas_hedge = a.new_label();
                     let lbl_r0_meas_num = a.new_label();
@@ -42748,6 +42917,7 @@ mod fast_exec {
 
                 // Dedicated SE_CAN_HARVEST() stub
                 a.bind(lbl_read0_harv_stub);
+                a.pmark(|| "read0_harv_stub".to_string());
                 emit_r0_cell_prologue!();
                 a.movzx32_m8(RAX, RAX, 23);
                 a.and32_ri(RAX, CELL_HARVESTABLE as u32);
@@ -42756,6 +42926,7 @@ mod fast_exec {
 
                 // Dedicated SE_GET_ENTITY() stub
                 a.bind(lbl_read0_ent_stub);
+                a.pmark(|| "read0_ent_stub".to_string());
                 emit_r0_cell_prologue!();
                 a.movzx32_m8(RAX, RAX, 22);
                 a.test32_rr(RAX, RAX);
@@ -42770,12 +42941,14 @@ mod fast_exec {
 
                 // Dedicated SE_GET_WATER() stub
                 a.bind(lbl_read0_water_stub);
+                a.pmark(|| "read0_water_stub".to_string());
                 emit_r0_cell_prologue!();
                 a.mov_rm(RAX, RAX, 8);
                 a.jmp(lbl_r1_commit);
 
                 // Dedicated SE_GET_TIME() stub (0-op clock read)
                 a.bind(lbl_read0_time_stub);
+                a.pmark(|| "read0_time_stub".to_string());
                 a.cmp8_m_i8(R15, OFF_CAN_INLINE, 0);
                 a.jcc(CC_E, lbl_se_exit);
                 a.movzx32_m8(RAX, R15, OFF_PEER_EQ_LO);
@@ -42830,6 +43003,7 @@ mod fast_exec {
                 a.jmp(lbl_read_store_done);
 
                 a.bind(lbl_read0_c);
+                a.pmark(|| "read0_c".to_string());
                 a.mov_rm(RDX, R15, OFF_NONE);
                 a.jmp(lbl_call_read_c_stub);
             }
@@ -42837,6 +43011,7 @@ mod fast_exec {
             // Shared committed read epilogues (RSP == 8 mod 16; RAX = ret_val < HEAP_BASE, RDI = sim,
             // EDX = se_tag | (arg << 8), ECX = next_pc, RBX = old_op)
             a.bind(lbl_r1_commit);
+            a.pmark(|| "r1_commit".to_string());
             {
                 let lbl_r1_no_pass = a.new_label();
                 let lbl_r1_pass_fit = a.new_label();
@@ -42915,6 +43090,7 @@ mod fast_exec {
                 a.jcc8_end(sk_g0);
             }
             a.bind(lbl_read_store_done);
+            a.pmark(|| "read_store_done".to_string());
             {
                 a.test_rr(R11, R11);
                 let sk_pow = a.jcc8_start(CC_E);
@@ -42948,6 +43124,7 @@ mod fast_exec {
             }
 
             a.bind(lbl_call_read1_dir_stub);
+            a.pmark(|| "call_read1_dir_stub".to_string());
             {
                 let lbl_in = a.new_label();
                 let lbl_dir_done = a.new_label();
@@ -43246,6 +43423,7 @@ mod fast_exec {
             }
 
             a.bind(lbl_call_read1_item_stub);
+            a.pmark(|| "call_read1_item_stub".to_string());
             {
                 let lbl_in = a.new_label();
                 let lbl_se_it_exit = a.new_label();
@@ -43320,6 +43498,7 @@ mod fast_exec {
                 a.jmp(lbl_r1_commit);
             }
             a.bind(lbl_call_read1_unlock_stub);
+            a.pmark(|| "call_read1_unlock_stub".to_string());
             {
                 let lbl_u_exit = a.new_label();
                 a.cmp8_m_i8(R15, OFF_CAN_INLINE, 0);
@@ -43359,6 +43538,7 @@ mod fast_exec {
                 a.ret();
             }
             a.bind(lbl_call_read_c_stub);
+            a.pmark(|| "call_read_c_stub".to_string());
             {
                 a.mov_mr(R15, OFF_OP, RBX);
                 a.mov_rr(RDI, R15);
@@ -43378,6 +43558,7 @@ mod fast_exec {
             //     act1_ent: ESI=dst_bidx, RDX=arg0, R8D=next_pc, R10=resume_ptr
             //     act_c:    ESI=dst_bidx, RDX=arg0, RCX=arg1, R8D=next_pc
             a.bind(lbl_call_act0_stub);
+            a.pmark(|| "call_act0_stub".to_string());
             {
                 let lbl_c = a.new_label();
                 let lbl_a0_exit = a.new_label();
@@ -43403,6 +43584,7 @@ mod fast_exec {
                 a.jmp(lbl_call_act_c_stub);
             }
             a.bind(lbl_call_act1_dir_stub);
+            a.pmark(|| "call_act1_dir_stub".to_string());
             {
                 let lbl_c = a.new_label();
                 let lbl_in = a.new_label();
@@ -43669,6 +43851,7 @@ mod fast_exec {
                 a.jmp(lbl_call_act_c_stub);
             }
             a.bind(lbl_call_act1_ent_stub);
+            a.pmark(|| "call_act1_ent_stub".to_string());
             {
                 let lbl_c = a.new_label();
                 let lbl_ae_exit = a.new_label();
@@ -43700,6 +43883,7 @@ mod fast_exec {
                 a.jmp(lbl_call_act_c_stub);
             }
             a.bind(lbl_call_act_c_stub);
+            a.pmark(|| "call_act_c_stub".to_string());
             {
                 a.mov_mr(R15, OFF_OP, RBX);
                 a.mov_rr(RDI, R15);
@@ -43717,6 +43901,7 @@ mod fast_exec {
             // 17. Shared generic CallBuiltin, CallGlobal, CallDyn, Return, and leaf C-helper trampolines
             //     call_builtin_stub: RSB-balanced! Returns EAX=0 (continue, RBX reloaded) or !=0 (exit_nosave)
             a.bind(lbl_call_builtin_stub);
+            a.pmark(|| "call_builtin_stub".to_string());
             {
                 a.mov_mr(R15, OFF_OP, RBX);
                 a.mov_rr(RDI, R15);
@@ -43731,6 +43916,7 @@ mod fast_exec {
             }
             //     call_global_stub: jumped to (RSP = 0); RSI=packed, EDX=gid, ECX=next_pc, R8=resume_ptr
             a.bind(lbl_call_global_stub);
+            a.pmark(|| "call_global_stub".to_string());
             {
                 let lbl_cg_slow = a.new_label();
                 let lbl_arg_loop = a.new_label();
@@ -43791,6 +43977,7 @@ mod fast_exec {
                 // Shared native call commit body (also entered from lbl_call_dyn_stub!):
                 // Input: R11=entry_ptr, R10=&call_meta[cfid], RDI=drone, RAX=cost, RSI=packed, RCX=next_pc, R8=resume_ptr, OFF_FID set!
                 a.bind(lbl_call_global_commit);
+                a.pmark(|| "call_global_commit".to_string());
                 a.mov_rm(R9, R15, OFF_CELL_BAD_PTR);
                 a.mov_m8_i8(R9, 0, 1);
                 // Advance op & resumes
@@ -43833,13 +44020,25 @@ mod fast_exec {
                 a.movzx32_m16(RAX, R10, 12); // nr
                 a.movq_xr(0, R8);
                 a.punpcklqdq(0, 0);
-                a.lea_r_disp(R13, RAX, -1); // nr - 1 (R13 is free scratch before being set to RDX)
+                // 4-wide rotated loop first (same stores as the old 2-wide loop, fewer loop-control ops)
+                let lbl_loc4 = a.new_label();
+                let lbl_loc4_done = a.new_label();
+                a.lea_r_disp(R13, RAX, -3); // nr - 3 (R13 is free scratch before being set to RDX)
+                a.cmp_rr(R9, R13);
+                a.jcc(CC_GE, lbl_loc4_done);
+                a.bind(lbl_loc4);
+                a.movdqu_mx_sib(RDX, R9, 3, 0, 0);
+                a.movdqu_mx_sib(RDX, R9, 3, 16, 0);
+                a.add_ri(R9, 4);
+                a.cmp_rr(R9, R13);
+                a.jcc(CC_L, lbl_loc4);
+                a.bind(lbl_loc4_done);
+                a.lea_r_disp(R13, RAX, -1); // nr - 1
                 a.bind(lbl_loc_loop);
                 a.cmp_rr(R9, R13);
                 a.jcc(CC_GE, lbl_loc_done);
                 a.movdqu_mx_sib(RDX, R9, 3, 0, 0);
                 a.add_ri(R9, 2);
-                a.jmp(lbl_loc_loop);
                 a.bind(lbl_loc_done);
                 a.cmp_rr(R9, RAX);
                 let sk_tail_fill = a.jcc8_start(CC_AE);
@@ -43892,6 +44091,7 @@ mod fast_exec {
 
             //     call_dyn_stub: jumped to (RSP = 0); RSI=packed, EDX=r_fn, ECX=static_local, R8D=next_pc, R9=resume_ptr
             a.bind(lbl_call_dyn_stub);
+            a.pmark(|| "call_dyn_stub".to_string());
             {
                 let lbl_cd_slow = a.new_label();
                 let lbl_cd_bm = a.new_label();
@@ -44091,6 +44291,7 @@ mod fast_exec {
 
             //     return_stub: jumped to (RSP = 0); ESI=src_or_neg1, EDX=next_pc
             a.bind(lbl_return_stub);
+            a.pmark(|| "return_stub".to_string());
             a.mov_m32_i32(R15, OFF_PASS_FAST_LOOP, u32::MAX);
             a.mov_mr(R15, OFF_OP, RBX);
             a.mov_rr(RDI, R15);
@@ -44105,6 +44306,7 @@ mod fast_exec {
             //     Input:  RAX = ret_val (not yet inc'd), RSI = hregs_ptr, EDX = hregs_len
             //     Output: RAX = cf.resume_ptr (non-zero -> caller executes its OWN `jmp rax`!) or 0 (fallback)
             a.bind(lbl_return_fast_stub);
+            a.pmark(|| "return_fast_stub".to_string());
             {
                 let lbl_fail = a.new_label();
                 let lbl_hloop = a.new_label();
@@ -44196,6 +44398,7 @@ mod fast_exec {
 
             //     pass_mark_stub: zero-C-call fast reset when tainted OR n==0 in same (fi, fid, loop_id)!
             a.bind(lbl_pass_mark_stub);
+            a.pmark(|| "pass_mark_stub".to_string());
             {
                 let lbl_c = a.new_label();
                 let lbl_reset = a.new_label();
@@ -44227,6 +44430,7 @@ mod fast_exec {
 
             //     clear_wait_stub: clears ctx.has_wait, drone.has_wait_deadline, drone.spin_loop (clobbers ONLY R11!)
             a.bind(lbl_clear_wait_stub);
+            a.pmark(|| "clear_wait_stub".to_string());
             a.mov_m8_i8(R15, OFF_HAS_WAIT, 0);
             a.mov_rm(R11, R15, OFF_DRONE);
             a.mov_m8_i8(R11, off_drone_has_wait_deadline, 0);
@@ -44235,6 +44439,7 @@ mod fast_exec {
 
             //     unpack_n_stub: native TAG_TUPLE unpack for ANY count > 4 (RSP = 8 mod 16 on entry!)
             a.bind(lbl_unpack_n_stub);
+            a.pmark(|| "unpack_n_stub".to_string());
             {
                 let lbl_c = a.new_label();
                 let lbl_hh = a.new_label();
@@ -44316,6 +44521,7 @@ mod fast_exec {
             }
             //     Native pop_iter_stub (handles Range, Pair2, List, Tuple without C call; RSP = 8 mod 16):
             a.bind(lbl_pop_iter_stub);
+            a.pmark(|| "pop_iter_stub".to_string());
             {
                 let lbl_nodrop = a.new_label();
                 let lbl_list = a.new_label();
@@ -44386,6 +44592,7 @@ mod fast_exec {
             // Native mk_tuple_n_stub: zero-C-call pool alloc for non-heap 3-tuples & 4-tuples!
             // Input: ESI = start, EDX = count, R15 = *mut JitCtx, R13 = regs_base; Output: RAX = tagged tuple
             a.bind(lbl_mk_tuple_n_stub);
+            a.pmark(|| "mk_tuple_n_stub".to_string());
             {
                 let lbl_c = a.new_label();
                 let lbl_c4 = a.new_label();
@@ -44529,6 +44736,7 @@ mod fast_exec {
             //     Native range_prep_stub (handles nargs == 1, 2 when iters.len < iters.cap; RSP = 8 mod 16):
             //     Input: ESI = arg_start, EDX = nargs, R15 = *mut JitCtx; Output: EAX = 0 (ok) or 1 (slow)
             a.bind(lbl_range_prep_stub);
+            a.pmark(|| "range_prep_stub".to_string());
             {
                 let lbl_n1 = a.new_label();
                 let lbl_push = a.new_label();
@@ -44585,6 +44793,7 @@ mod fast_exec {
             //     Native for_init_stub (handles List, Tuple, Pair2 when iters.len < iters.cap):
             //     Input: RSI = iterable, R15 = *mut JitCtx; Output: EAX = 0 (ok) or 1 (slow)
             a.bind(lbl_for_init_stub);
+            a.pmark(|| "for_init_stub".to_string());
             {
                 let lbl_try_tup = a.new_label();
                 let lbl_try_p2 = a.new_label();
@@ -44647,6 +44856,7 @@ mod fast_exec {
             // Clobbers ONLY R11; preserves RAX, RCX, RDX, RSI, R8, R9, R10, R15.
             let lbl_mark_map_val = a.new_label();
             a.bind(lbl_mark_map_val);
+            a.pmark(|| "mark_map_val".to_string());
             {
                 let lbl_done = a.new_label();
                 let lbl_mut = a.new_label();
@@ -44672,6 +44882,7 @@ mod fast_exec {
             }
 
             a.bind(lbl_setidx_dict_eq_stub);
+            a.pmark(|| "setidx_dict_eq_stub".to_string());
             {
                 let lbl_k_num = a.new_label();
                 let lbl_k_imm = a.new_label();
@@ -44902,6 +45113,7 @@ mod fast_exec {
             //     Native list_append_stub (owned list with len < cap):
             //     Input: RSI = list_val, RDX = x, R15 = *mut JitCtx; Output: EAX = 0 (ok) or 1 (slow)
             a.bind(lbl_list_append_stub);
+            a.pmark(|| "list_append_stub".to_string());
             {
                 let lbl_store = a.new_label();
                 let lbl_c = a.new_label();
@@ -44960,6 +45172,7 @@ mod fast_exec {
 
             // 18. Shared inc_rax stub (compact emit_val_inc when RAX >= HEAP_BASE; clobbers ONLY RDX!)
             a.bind(lbl_inc_rax);
+            a.pmark(|| "inc_rax".to_string());
             a.mov_rr(RDX, RAX);
             a.and_rm(RDX, R15, OFF_PTR_MASK);
             a.inc_m32(RDX, 0);
@@ -44969,6 +45182,7 @@ mod fast_exec {
             //     Input:  RSI = target, RDX = idx, RCX = rhs, R15 = *mut JitCtx
             //     Output: RAX = op cost (>=1) or 0 (slow)
             a.bind(lbl_setidx_eq_stub);
+            a.pmark(|| "setidx_eq_stub".to_string());
             {
                 let lbl_dict = a.new_label();
                 let lbl_list_cow_c = a.new_label();
@@ -45080,6 +45294,7 @@ mod fast_exec {
             //     Input:  RSI = target, RDX = idx, RCX = rhs, R9D = aug (AUG_ADD or AUG_SUB), R15 = *mut JitCtx
             //     Output: RAX = op cost (>=2) or 0 (slow)
             a.bind(lbl_setidx_aug_stub);
+            a.pmark(|| "setidx_aug_stub".to_string());
             {
                 let lbl_dict = a.new_label();
                 let lbl_fail = a.new_label();
@@ -45165,6 +45380,7 @@ mod fast_exec {
             //     Input:  RAX = a, RCX = b
             //     Output: RAX = (steps << 2) | ord_code (0=LT, 1=EQ, 2=GT), or -1 on slow fallback
             a.bind(lbl_cmp_non_num_stub);
+            a.pmark(|| "cmp_non_num_stub".to_string());
             {
                 let lbl_c = a.new_label();
                 let lbl_p2_eq = a.new_label();
@@ -45213,6 +45429,7 @@ mod fast_exec {
             //     Input:  RSI = key (a), RDX = dict (b), R15 = *mut JitCtx
             //     Output: EDX = 0 (not found, RAX = steps+1), EDX = 1 (found, RAX = val inc'd, RCX = 2*steps+1), EDX = 2 (fallback)
             a.bind(lbl_in_dict_get_stub);
+            a.pmark(|| "in_dict_get_stub".to_string());
             {
                 let lbl_k_num = a.new_label();
                 let lbl_k_imm = a.new_label();
@@ -45300,6 +45517,7 @@ mod fast_exec {
             //     Input:  RSI = key (a), RDX = dict (b), RCX = rhs, R15 = *mut JitCtx
             //     Output: EDX = 0 (found -> jump else, RAX = steps+1), EDX = 1 (inserted -> skip SetIdx, RAX = 2*steps+1), EDX = 2 (fallback)
             a.bind(lbl_not_in_dict_set_stub);
+            a.pmark(|| "not_in_dict_set_stub".to_string());
             {
                 let lbl_k_num = a.new_label();
                 let lbl_k_imm = a.new_label();
@@ -45500,6 +45718,9 @@ mod fast_exec {
             unsafe {
                 ptr::copy_nonoverlapping(a.code.as_ptr(), mem, a.code.len());
             }
+            if let Some(m) = a.pmarks.as_ref() {
+                perf_map_write(mem, m, a.code.len());
+            }
             let hot_start = (a.code.len() + 15) & !15;
             let stub_labels = a.labels[0..58].to_vec().into_boxed_slice();
             let pc_offs: Box<[std::cell::UnsafeCell<u32>]> =
@@ -45554,6 +45775,8 @@ mod fast_exec {
                 let func = &prog.funcs[fid as usize];
                 let n = func.insts.len();
                 let mut a = Asm::new_with_stubs(hot_off, &self.stub_labels, (n * 48).max(256));
+                let pm2 = perf_map_mode() == 2;
+                a.pmark(|| if pm2 { format!("F{}:prologue", func.name) } else { format!("F{}", func.name) });
                 let has_sse41 = self.has_sse41;
                 let off_cur = self.off_cur;
                 let off_stop = self.off_stop;
@@ -46174,6 +46397,7 @@ mod fast_exec {
                     }
                     a.bind(pc_labels[ipc]);
                     pc_offs[ipc] = a.abs_pos() as u32;
+                    if pm2 { a.pmark(|| format!("F{}:{}:{}:L{}", func.name, ipc, finst_kind_name(&inst), func.line_at(ipc as u32))); }
                     let next_pc = ipc + 1;
                     let cur_num = in_num[ipc];
                     cur_nh = in_not_heap[ipc];
@@ -48009,7 +48233,9 @@ mod fast_exec {
                     &a.labels,
                     (all_cold_charge.len() * 32 + all_cold_slow.len() * 16 + all_cold_ret.len() * 16).max(64),
                 );
+                cold.pmark(|| format!("F{}:cold", func.name));
                 for &(c_lbl, r_lbl, dest_lbl, dest_pc) in &all_cold_charge {
+                    if pm2 { cold.pmark(|| format!("F{}:cold_charge:{}", func.name, dest_pc)); }
                     cold.bind(c_lbl);
                     a.labels[c_lbl] = cold.labels[c_lbl];
                     if r_lbl == usize::MAX {
@@ -48026,6 +48252,7 @@ mod fast_exec {
                     }
                 }
                 for &(s_lbl, ipc) in &all_cold_slow {
+                    if pm2 { cold.pmark(|| format!("F{}:cold_slow:{}", func.name, ipc)); }
                     cold.bind(s_lbl);
                     a.labels[s_lbl] = cold.labels[s_lbl];
                     if fused_cold_slow[ipc as usize] && s_lbl == pc_labels[ipc as usize] {
@@ -48035,6 +48262,7 @@ mod fast_exec {
                     cold.jmp(lbl_slow_dispatch);
                 }
                 for &(r_lbl, src_or_neg1, next_pc) in &all_cold_ret {
+                    if pm2 { cold.pmark(|| format!("F{}:cold_ret:{}", func.name, next_pc)); }
                     cold.bind(r_lbl);
                     a.labels[r_lbl] = cold.labels[r_lbl];
                     cold.mov32_ri(RSI, src_or_neg1);
@@ -48042,6 +48270,7 @@ mod fast_exec {
                     cold.jmp(lbl_return_stub);
                 }
                 for &(lbl_nn, lbl_chg, slow, dst, ra, rb) in &all_cold_add_nn {
+                    if pm2 { cold.pmark(|| format!("F{}:cold_add_nn", func.name)); }
                     cold.bind(lbl_nn);
                     a.labels[lbl_nn] = cold.labels[lbl_nn];
                     cold.mov_rr(RDI, R15);
@@ -48055,6 +48284,7 @@ mod fast_exec {
                     cold.jmp(lbl_chg);
                 }
                 for &(lbl, ipc, r, else_pc, items_spin, slow_c) in &all_cold_cond_jump {
+                    if pm2 { cold.pmark(|| format!("F{}:cold_cond_jump:{}", func.name, ipc)); }
                     cold.bind(lbl);
                     a.labels[lbl] = cold.labels[lbl];
                     pc_offs[ipc] = cold.abs_pos() as u32;
@@ -48086,6 +48316,7 @@ mod fast_exec {
                     }
                 }
                 for &(lbl_ge, slow, ipc, ra, rb, dst_tmp, cop, a_num, b_num, dst_nh) in &all_cold_ge_tgt {
+                    if pm2 { cold.pmark(|| format!("F{}:cold_ge_tgt:{}", func.name, ipc)); }
                     cold.bind(lbl_ge);
                     a.labels[lbl_ge] = cold.labels[lbl_ge];
                     if a_num && b_num {
@@ -48133,6 +48364,7 @@ mod fast_exec {
                     cold.jmp(lbl_yield_direct);
                 }
                 for &(lbl_ge, next_pc_i, dst_tmp, dst_nh) in &all_cold_ge_tgt_in {
+                    if pm2 { cold.pmark(|| format!("F{}:cold_ge_tgt_in", func.name)); }
                     cold.bind(lbl_ge);
                     a.labels[lbl_ge] = cold.labels[lbl_ge];
                     cold.mov_rr(RBX, RDX); // op += steps
@@ -48150,6 +48382,7 @@ mod fast_exec {
                     cold.jmp(pc_labels[next_pc_i]);
                 }
                 for &(lbl_unfused, slow, lbl_ge, ipc, ra, rb, cop, else_pc) in &all_cold_fused_in {
+                    if pm2 { cold.pmark(|| format!("F{}:cold_fused_in:{}", func.name, ipc)); }
                     cold.bind(lbl_unfused);
                     a.labels[lbl_unfused] = cold.labels[lbl_unfused];
                     cold.mov_rm(RSI, R13, (ra as i32) * 8);
@@ -48195,6 +48428,7 @@ mod fast_exec {
                     cold.jmp(lbl_yield_direct);
                 }
                 for &(lbl, slow, ipc, dst, rt, ri, ri_num, dst_nh) in &all_cold_fused_getidx {
+                    if pm2 { cold.pmark(|| format!("F{}:cold_fused_getidx:{}", func.name, ipc)); }
                     cold.bind(lbl);
                     a.labels[lbl] = cold.labels[lbl];
                     pc_offs[ipc] = cold.abs_pos() as u32;
@@ -48222,6 +48456,7 @@ mod fast_exec {
                     cold.jmp(lbl_yield_direct);
                 }
                 for &(lbl, slow, ipc, rt) in &all_cold_fused_chk {
+                    if pm2 { cold.pmark(|| format!("F{}:cold_fused_chk:{}", func.name, ipc)); }
                     cold.bind(lbl);
                     a.labels[lbl] = cold.labels[lbl];
                     pc_offs[ipc] = cold.abs_pos() as u32;
@@ -48242,6 +48477,7 @@ mod fast_exec {
                     cold.jmp(pc_labels[ipc + 1]);
                 }
                 for &(lbl, slow, ipc, rt, ri, rr) in &all_cold_fused_setidx {
+                    if pm2 { cold.pmark(|| format!("F{}:cold_fused_setidx:{}", func.name, ipc)); }
                     cold.bind(lbl);
                     a.labels[lbl] = cold.labels[lbl];
                     pc_offs[ipc] = cold.abs_pos() as u32;
@@ -48262,6 +48498,7 @@ mod fast_exec {
                     cold.jmp(lbl_yield_direct);
                 }
                 for &(lbl_ge, slow, ipc, ra, dst_tmp, cop, imm, a_num, dst_nh) in &all_cold_ge_tgt_imm {
+                    if pm2 { cold.pmark(|| format!("F{}:cold_ge_tgt_imm:{}", func.name, ipc)); }
                     cold.bind(lbl_ge);
                     a.labels[lbl_ge] = cold.labels[lbl_ge];
                     if imm >= QNAN_BASE {
@@ -48307,6 +48544,7 @@ mod fast_exec {
                     cold.jmp(lbl_yield_direct);
                 }
                 for &(lbl_nn, slow, cop, items_spin, imm, dst_t, dst_f) in &all_cold_cj_cmp_nn_imm {
+                    if pm2 { cold.pmark(|| format!("F{}:cold_cj_cmp_nn_imm", func.name)); }
                     cold.bind(lbl_nn);
                     a.labels[lbl_nn] = cold.labels[lbl_nn];
                     if imm == 0 { cold.xor32_rr(RCX, RCX); } else { cold.mov64_ri(RCX, imm); }
@@ -48346,6 +48584,7 @@ mod fast_exec {
                     }
                 }
                 for &(lbl_nn, slow, cop, items_spin, imm, lbl_true, lbl_false) in &all_cold_lc_cmp_nn_imm {
+                    if pm2 { cold.pmark(|| format!("F{}:cold_lc_cmp_nn_imm", func.name)); }
                     cold.bind(lbl_nn);
                     a.labels[lbl_nn] = cold.labels[lbl_nn];
                     if imm == 0 { cold.xor32_rr(RCX, RCX); } else { cold.mov64_ri(RCX, imm); }
@@ -48382,6 +48621,7 @@ mod fast_exec {
                     }
                 }
                 for &(lbl_nn, slow, cop, items_spin, dst_t, dst_f) in &all_cold_cj_cmp_nn {
+                    if pm2 { cold.pmark(|| format!("F{}:cold_cj_cmp_nn", func.name)); }
                     cold.bind(lbl_nn);
                     a.labels[lbl_nn] = cold.labels[lbl_nn];
                     cold.call_lbl(lbl_cmp_non_num_stub);
@@ -48420,6 +48660,7 @@ mod fast_exec {
                     }
                 }
                 for &(lbl_nn, slow, cop, items_spin, lbl_true, lbl_false) in &all_cold_lc_cmp_nn {
+                    if pm2 { cold.pmark(|| format!("F{}:cold_lc_cmp_nn", func.name)); }
                     cold.bind(lbl_nn);
                     a.labels[lbl_nn] = cold.labels[lbl_nn];
                     cold.call_lbl(lbl_cmp_non_num_stub);
@@ -48455,6 +48696,7 @@ mod fast_exec {
                     }
                 }
                 for &(lbl_nn, slow, cop, lbl_store) in &all_cold_cmp2_nn {
+                    if pm2 { cold.pmark(|| format!("F{}:cold_cmp2_nn", func.name)); }
                     cold.bind(lbl_nn);
                     a.labels[lbl_nn] = cold.labels[lbl_nn];
                     cold.call_lbl(lbl_cmp_non_num_stub);
@@ -48476,6 +48718,7 @@ mod fast_exec {
                     cold.jmp(lbl_store);
                 }
                 for &(lbl_neg, lbl_exh, lbl_keep, lbl_end) in &all_cold_for_range {
+                    if pm2 { cold.pmark(|| format!("F{}:cold_for_range", func.name)); }
                     cold.bind(lbl_neg);
                     a.labels[lbl_neg] = cold.labels[lbl_neg];
                     cold.ucomisd(0, 2);
@@ -48486,6 +48729,7 @@ mod fast_exec {
                     cold.jmp(lbl_end);
                 }
                 for &(lbl_list, slow, dst_start, count, next_pc) in &all_cold_unpack_list {
+                    if pm2 { cold.pmark(|| format!("F{}:cold_unpack_list:{}", func.name, next_pc)); }
                     cold.bind(lbl_list);
                     a.labels[lbl_list] = cold.labels[lbl_list];
                     let lbl_ldir = cold.new_label();
@@ -48539,6 +48783,12 @@ mod fast_exec {
                         *(*self.pc_offs.get_unchecked(base + k)).get() = off;
                     }
                     *(*self.heap_regs.get_unchecked(fid as usize)).get() = hregs;
+                }
+                if let Some(m) = a.pmarks.as_ref() {
+                    perf_map_write(self.mem, m, hot_off + a.code.len());
+                }
+                if let Some(m) = cold.pmarks.as_ref() {
+                    perf_map_write(self.mem, m, cold_off + cold.code.len());
                 }
                 cursors.hot = (hot_off + a.code.len() + 15) & !15;
                 cursors.cold = (cold_off + cold.code.len() + 15) & !15;
@@ -53387,8 +53637,6 @@ mod fast_exec {
                                 fe.m_special = (fe.m_special & nb) | ((d.is_special_now() as u64) << only_di);
                             }
                             if had_other_runnable && !sim.paused
-                                && ((op_i >= peer_min_raw && (peer_eq_mask & runnable_mask) != 0)
-                                    || (op_i == peer_min_raw && d.se_tag == SE_NONE && op_i <= num))
                             {
                                 known_g_eq = None;
                                 continue;
