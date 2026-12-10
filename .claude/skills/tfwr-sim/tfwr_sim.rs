@@ -4253,11 +4253,334 @@ fn tokenize_ascii(code: &'static str) -> R<TokenList> {
     Ok(stream)
 }
 
+
+/// `tokenize` for a text without \u{0B} that is not all ASCII: the byte-level scanner of
+/// tokenize_ascii with the slow path's Unicode rules where a non-ASCII character can matter (word
+/// characters, whitespace, the unknown-token text) and token starts counted in characters.
+fn tokenize_utf8(code: &'static str) -> R<TokenList> {
+    /// ASCII word characters ([A-Za-z0-9_])
+    static WORD_B: [bool; 256] = {
+        let mut t = [false; 256];
+        let mut i = 0;
+        while i < 128 {
+            let c = i as u8;
+            t[i] = c.is_ascii_alphanumeric() || c == b'_';
+            i += 1;
+        }
+        t
+    };
+    #[inline(always)]
+    fn is_word_at(code: &str, i: usize) -> bool {
+        let b = code.as_bytes()[i];
+        if b < 0x80 {
+            WORD_B[b as usize]
+        } else {
+            code[i..].chars().next().map_or(false, is_word)
+        }
+    }
+    /// the char at byte i is whitespace (char::is_whitespace); its length in bytes
+    #[inline(always)]
+    fn ws_at(code: &str, i: usize) -> Option<usize> {
+        let b = code.as_bytes()[i];
+        if b < 0x80 {
+            if b == b' ' || b == b'\t' || b == b'\r' || b == 0x0C || b == b'\n' || b == 0x0B { Some(1) } else { None }
+        } else {
+            let c = code[i..].chars().next().unwrap();
+            if c.is_whitespace() { Some(c.len_utf8()) } else { None }
+        }
+    }
+    fn unknown(code: &str, num: usize) -> String {
+        let b = code.as_bytes();
+        let n = b.len();
+        let mut k = num;
+        while k < n && ws_at(code, k).is_none() {
+            k += code[k..].chars().next().unwrap().len_utf8();
+        }
+        let line = b[..num].iter().filter(|&&x| x == b'\n').count() + 1;
+        format!("line {}: error_unknown_token `{}`", line, &code[num..k])
+    }
+    let b = code.as_bytes();
+    let n = b.len();
+    let mut stream = TokenList { tokens: Vec::with_capacity(n / 3 + 16), last_string_index: 0 };
+    stream.add(Token { ty: TT::NewLine, value: "\n".into(), start: 0 });
+    // the character index of a byte position: the position less the UTF-8 continuation bytes
+    // before it (positions are asked for in increasing order)
+    let mut conts: Vec<usize> = Vec::new();
+    {
+        let mut i = 0usize;
+        while i + 8 <= n {
+            let w = u64::from_le_bytes(b[i..i + 8].try_into().unwrap());
+            if w & 0x8080_8080_8080_8080 != 0 {
+                for k in i..i + 8 {
+                    if (b[k] & 0xC0) == 0x80 {
+                        conts.push(k);
+                    }
+                }
+            }
+            i += 8;
+        }
+        for k in i..n {
+            if (b[k] & 0xC0) == 0x80 {
+                conts.push(k);
+            }
+        }
+    }
+    let mut ck = 0usize;
+    let mut ci = |pos: usize| -> usize {
+        while ck < conts.len() && conts[ck] < pos {
+            ck += 1;
+        }
+        pos - ck
+    };
+    let mut num = 0usize;
+    macro_rules! tok {
+        ($ty:expr, $from:expr, $to:expr) => {{
+            let from = $from;
+            let start = ci(from);
+            stream.add(Token { ty: $ty, value: std::borrow::Cow::Borrowed(&code[from..$to]), start });
+        }};
+    }
+    // a token whose text is all ASCII
+    macro_rules! tok_a {
+        ($ty:expr, $from:expr, $to:expr) => {{
+            let from = $from;
+            let start = ci(from);
+            stream.add_ascii($ty, &code[from..$to], start);
+        }};
+    }
+    macro_rules! tokc {
+        ($ty:expr, $s:expr, $from:expr) => {{
+            let from = $from;
+            let start = ci(from);
+            stream.add_ascii($ty, $s, start);
+        }};
+    }
+    while num < n {
+        let c = b[num];
+        match c {
+            b' ' | b'\t' | b'\r' | 0x0C => {
+                num += 1;
+                while num < n && (b[num] == b' ' || b[num] == b'\t' || b[num] == b'\r' || b[num] == 0x0C) {
+                    num += 1;
+                }
+            }
+            b'\n' => {
+                let mut i = num + 1;
+                while i < n && (b[i] == b' ' || b[i] == b'\t') {
+                    i += 1;
+                }
+                tok_a!(TT::NewLine, num, i);
+                num = i;
+            }
+            b'#' => {
+                num += 1;
+                while num < n && b[num] != b'\n' {
+                    num += 1;
+                }
+            }
+            b'a'..=b'z' | b'A'..=b'Z' | b'_' => {
+                let mut i = num + 1;
+                while i < n {
+                    let x = b[i];
+                    if WORD_B[x as usize] {
+                        i += 1;
+                    } else if x >= 0x80 && is_word_at(code, i) {
+                        i += code[i..].chars().next().unwrap().len_utf8();
+                    } else {
+                        break;
+                    }
+                }
+                let s = &code[num..i];
+                let ty = match s {
+                    "if" => TT::If,
+                    "else" => TT::Else,
+                    "for" => TT::For,
+                    "or" => TT::Or,
+                    "and" => TT::And,
+                    "return" => TT::Return,
+                    "def" => TT::Def,
+                    "while" => TT::While,
+                    "elif" => TT::Elif,
+                    "break" => TT::Break,
+                    "continue" => TT::Continue,
+                    "pass" => TT::Pass,
+                    "global" => TT::Global,
+                    "import" => TT::Import,
+                    "from" => TT::From,
+                    "in" => TT::In,
+                    "not" => {
+                        let mut j = i;
+                        while j < n {
+                            match ws_at(code, j) {
+                                Some(l) => j += l,
+                                None => break,
+                            }
+                        }
+                        if j > i && j + 2 <= n && b[j] == b'i' && b[j + 1] == b'n' && (j + 2 == n || !is_word_at(code, j + 2)) {
+                            tok!(TT::In, num, j + 2);
+                            num = j + 2;
+                            continue;
+                        }
+                        TT::Not
+                    }
+                    _ => TT::Identifier,
+                };
+                tok!(ty, num, i);
+                num = i;
+            }
+            b'0'..=b'9' => {
+                let mut i = num + 1;
+                while i < n && b[i].is_ascii_digit() {
+                    i += 1;
+                }
+                let mut end = 0usize;
+                if i < n && b[i] == b'.' {
+                    let mut j = i + 1;
+                    while j < n && b[j].is_ascii_digit() {
+                        j += 1;
+                    }
+                    if j > i + 1 && (j == n || !is_word_at(code, j)) {
+                        end = j;
+                    }
+                }
+                if end == 0 && (i == n || !is_word_at(code, i)) {
+                    end = i;
+                }
+                if end != 0 {
+                    tok_a!(TT::Num, num, end);
+                    num = end;
+                } else {
+                    return Err(unknown(code, num));
+                }
+            }
+            b'.' => {
+                let mut j = num + 1;
+                while j < n && b[j].is_ascii_digit() {
+                    j += 1;
+                }
+                if j > num + 1 && (j == n || !is_word_at(code, j)) {
+                    tok_a!(TT::Num, num, j);
+                    num = j;
+                } else {
+                    tokc!(TT::Dot, ".", num);
+                    num += 1;
+                }
+            }
+            b'(' => { tokc!(TT::BracketOpen, "(", num); num += 1; }
+            b')' => { tokc!(TT::BracketClose, ")", num); num += 1; }
+            b'[' => { tokc!(TT::SquareBracketOpen, "[", num); num += 1; }
+            b']' => { tokc!(TT::SquareBracketClose, "]", num); num += 1; }
+            b'{' => { tokc!(TT::CurlBraceOpen, "{", num); num += 1; }
+            b'}' => { tokc!(TT::CurlBraceClose, "}", num); num += 1; }
+            b',' => { tokc!(TT::Comma, ",", num); num += 1; }
+            b':' => { tokc!(TT::Colon, ":", num); num += 1; }
+            b'|' => { tokc!(TT::Union, "|", num); num += 1; }
+            b'=' => {
+                if num + 1 < n && b[num + 1] == b'=' { tokc!(TT::Compare, "==", num); num += 2; } else { tokc!(TT::Assign, "=", num); num += 1; }
+            }
+            b'!' => {
+                if num + 1 < n && b[num + 1] == b'=' { tokc!(TT::Compare, "!=", num); num += 2; } else { return Err(unknown(code, num)); }
+            }
+            b'<' => {
+                if num + 1 < n && b[num + 1] == b'=' { tokc!(TT::Compare, "<=", num); num += 2; } else { tokc!(TT::Compare, "<", num); num += 1; }
+            }
+            b'>' => {
+                if num + 1 < n && b[num + 1] == b'=' { tokc!(TT::Compare, ">=", num); num += 2; } else { tokc!(TT::Compare, ">", num); num += 1; }
+            }
+            b'+' => {
+                if num + 1 < n && b[num + 1] == b'=' { tokc!(TT::Assign, "+=", num); num += 2; } else { tokc!(TT::Add, "+", num); num += 1; }
+            }
+            b'-' => {
+                if num + 1 < n && b[num + 1] == b'=' {
+                    tokc!(TT::Assign, "-=", num);
+                    num += 2;
+                } else if num + 1 < n && b[num + 1] == b'>' {
+                    tokc!(TT::Arrow, "->", num);
+                    num += 2;
+                } else {
+                    tokc!(TT::Add, "-", num);
+                    num += 1;
+                }
+            }
+            b'*' => {
+                if num + 1 < n && b[num + 1] == b'*' {
+                    tokc!(TT::Exp, "**", num);
+                    num += 2;
+                } else if num + 1 < n && b[num + 1] == b'=' {
+                    tokc!(TT::Assign, "*=", num);
+                    num += 2;
+                } else {
+                    tokc!(TT::Mult, "*", num);
+                    num += 1;
+                }
+            }
+            b'/' => {
+                if num + 1 < n && b[num + 1] == b'/' {
+                    if num + 2 < n && b[num + 2] == b'=' {
+                        tokc!(TT::Assign, "//=", num);
+                        num += 3;
+                    } else {
+                        tokc!(TT::Mult, "//", num);
+                        num += 2;
+                    }
+                } else if num + 1 < n && b[num + 1] == b'=' {
+                    tokc!(TT::Assign, "/=", num);
+                    num += 2;
+                } else {
+                    tokc!(TT::Mult, "/", num);
+                    num += 1;
+                }
+            }
+            b'%' => {
+                if num + 1 < n && b[num + 1] == b'=' { tokc!(TT::Assign, "%=", num); num += 2; } else { tokc!(TT::Mult, "%", num); num += 1; }
+            }
+            b'\'' | b'"' => {
+                let mut i = num + 1;
+                while i < n && b[i] != b'\n' && b[i] != c {
+                    i += 1;
+                }
+                if i < n && b[i] == c {
+                    tok!(TT::Str, num, i + 1);
+                    num = i + 1;
+                } else {
+                    return Err(unknown(code, num));
+                }
+            }
+            _ => {
+                // a non-ASCII whitespace character is skipped like the ASCII ones; anything else
+                // starts an unknown token
+                match if c >= 0x80 { ws_at(code, num) } else { None } {
+                    Some(l) => num += l,
+                    None => return Err(unknown(code, num)),
+                }
+            }
+        }
+    }
+    while let Some(last) = stream.tokens.last() {
+        if last.ty != TT::NewLine {
+            break;
+        }
+        stream.tokens.pop();
+        stream.last_string_index = match stream.tokens.last() {
+            Some(l) => l.start + l.value.chars().count(),
+            None => 0,
+        };
+    }
+    Ok(stream)
+}
+
 /// Tokenizer.Tokenize; the regex alternatives are matched by hand in the same order.
 fn tokenize(code: &'static str) -> R<TokenList> {
     if code.is_ascii() && !code.as_bytes().contains(&0x0B) {
         return tokenize_ascii(code);
     }
+    if !code.as_bytes().contains(&0x0B) {
+        return tokenize_utf8(code);
+    }
+    tokenize_slow(code)
+}
+
+fn tokenize_slow(code: &'static str) -> R<TokenList> {
     let mut text: Vec<char> = Vec::with_capacity(code.len());
     text.extend(code.chars().map(|c| if c == '\u{0B}' { '\n' } else { c }));
     let mut stream = TokenList { tokens: Vec::with_capacity(code.len() / 3 + 16), last_string_index: 0 };
@@ -4584,6 +4907,41 @@ static OPERATORS: &[(&[TT], u8)] = &[
     (&[TT::BracketOpen, TT::SquareBracketOpen, TT::Dot], 2),
 ];
 
+/// The text of an operator node (a Binary, Unary or Assignment's): one shared copy per thread of
+/// each operator's text instead of a new one per node (the trees only ever read it as text).
+fn op_rc(s: &str) -> Rc<str> {
+    const OPS: [&str; 26] = [
+        "+", "-", "*", "/", "//", "%", "**", "and", "or", ".", "[]", "==", "!=", "<", "<=", ">", ">=", "in", "=", "+=", "-=", "*=",
+        "/=", "//=", "%=", "not",
+    ];
+    thread_local! {
+        static OP_RCS: [Rc<str>; 26] = OPS.map(Rc::from);
+    }
+    let i = match s {
+        "+" => 0, "-" => 1, "*" => 2, "/" => 3, "//" => 4, "%" => 5, "**" => 6, "and" => 7, "or" => 8, "." => 9, "[]" => 10,
+        "==" => 11, "!=" => 12, "<" => 13, "<=" => 14, ">" => 15, ">=" => 16, "in" => 17, "=" => 18, "+=" => 19, "-=" => 20,
+        "*=" => 21, "/=" => 22, "//=" => 23, "%=" => 24, "not" => 25,
+        _ => return Rc::from(s),
+    };
+    OP_RCS.with(|o| o[i].clone())
+}
+
+/// The OPERATORS levels whose token types include `t`, as bits (bit i: level i)
+#[inline(always)]
+fn operator_levels(t: TT) -> u16 {
+    match t {
+        TT::Or => 1 << 0,
+        TT::And => 1 << 1,
+        TT::Not => 1 << 2,
+        TT::Compare | TT::In => 1 << 3,
+        TT::Add => (1 << 4) | (1 << 6),
+        TT::Mult => 1 << 5,
+        TT::Exp => 1 << 7,
+        TT::BracketOpen | TT::SquareBracketOpen | TT::Dot => 1 << 8,
+        _ => 0,
+    }
+}
+
 impl Parser {
     fn perr<T>(&self, msg: &str, start: usize) -> R<T> {
         Err(format!("{}.py line {}: {}", self.file.name, self.file.line_of(start), msg))
@@ -4714,10 +5072,12 @@ impl Parser {
 
     fn statement(&mut self, indentation: i32, vars: &SetRef, global_vars: &SetRef, all_vars: &SetRef, imported: &SetRef, global: bool, is_static: bool) -> R<PN> {
         let add_var = |name: &str| {
-            if !global_vars.borrow().contains(name) {
+            if !global_vars.borrow().contains(name) && !vars.borrow().contains(name) {
                 vars.borrow_mut().insert(name.to_string());
             }
-            all_vars.borrow_mut().insert(name.to_string());
+            if !all_vars.borrow().contains(name) {
+                all_vars.borrow_mut().insert(name.to_string());
+            }
         };
         match self.cur() {
             TT::Def => {
@@ -4868,7 +5228,7 @@ impl Parser {
         let item = self.tuple_or_expression(false, TT::BracketClose, None, false)?;
         self.check_assignment_lhs_rec(&lhs, vars, global_vars, all_vars)?;
         Ok(PN::with(
-            NK::Assignment(Rc::from(token.value.as_ref())),
+            NK::Assignment(op_rc(token.value.as_ref())),
             token.start,
             token.start + token.value.len(),
             vec![lhs, item],
@@ -4881,10 +5241,12 @@ impl Parser {
                 if ALL_KEY_WORDS.contains(&value.as_ref()) || evaluate_constant(value).is_some() {
                     return self.perr(&err("error_reserved_keyword", &[value.to_string()]), lhs.start);
                 }
-                if !global_vars.borrow().contains(value.as_ref()) {
+                if !global_vars.borrow().contains(value.as_ref()) && !vars.borrow().contains(value.as_ref()) {
                     vars.borrow_mut().insert(value.to_string());
                 }
-                all_vars.borrow_mut().insert(value.to_string());
+                if !all_vars.borrow().contains(value.as_ref()) {
+                    all_vars.borrow_mut().insert(value.to_string());
+                }
                 Ok(())
             }
             NK::Tuple | NK::List => {
@@ -5038,17 +5400,60 @@ impl Parser {
             | (TT::Num | TT::Str, TT::Colon) => return self.atomic_expression(is_leftmost),
             _ => {}
         }
-        if op_index < OPERATORS.len() && OPERATORS[op_index].0.contains(&exclude_token) {
-            op_index += 1;
+        // The descent through the operator levels, as a loop: going down only skips new lines (and
+        // the shortcut above, which would have been taken here already, cannot be taken below),
+        // so the levels the recursion would pass are walked first and the binary levels' operator
+        // checks then run innermost first, as the returns of the recursion would run them.
+        // (the levels as bits: see operator_levels)
+        let excluded = operator_levels(exclude_token);
+        let mut pending: u16 = 0;
+        let mut node = loop {
+            if op_index < OPERATORS.len() && (excluded >> op_index) & 1 != 0 {
+                op_index += 1;
+            }
+            if op_index >= OPERATORS.len() {
+                break self.atomic_expression(is_leftmost)?;
+            }
+            match OPERATORS[op_index].1 {
+                0 => {
+                    // binary_expression: its left operand first
+                    if can_line_break {
+                        self.line_breaks();
+                    }
+                    pending |= 1 << op_index;
+                    op_index += 1;
+                }
+                1 => {
+                    if can_line_break {
+                        self.line_breaks();
+                    }
+                    if (operator_levels(self.cur()) >> op_index) & 1 != 0 {
+                        break self.unary_expression(op_index, can_line_break, exclude_token, is_leftmost)?;
+                    }
+                    op_index += 1;
+                }
+                _ => break self.index_dot_or_call_expression(op_index, can_line_break, exclude_token, is_leftmost)?,
+            }
+            if can_line_break {
+                self.line_breaks();
+            }
+        };
+        // Innermost level first. A level whose operators do not follow returns its operand as it
+        // is (binary_after_left) and consumes nothing but new lines, which only the first skip
+        // can find, so the levels above the next one whose operator follows are passed at once.
+        loop {
+            if can_line_break {
+                self.line_breaks();
+            }
+            let hit = pending & operator_levels(self.cur());
+            if hit == 0 {
+                break;
+            }
+            let level = 15 - hit.leading_zeros() as usize;
+            pending &= (1u16 << level) - 1;
+            node = self.binary_after_left(level, node, can_line_break, exclude_token)?;
         }
-        if op_index < OPERATORS.len() {
-            return match OPERATORS[op_index].1 {
-                0 => self.binary_expression(op_index, can_line_break, exclude_token, is_leftmost),
-                1 => self.unary_expression(op_index, can_line_break, exclude_token, is_leftmost),
-                _ => self.index_dot_or_call_expression(op_index, can_line_break, exclude_token, is_leftmost),
-            };
-        }
-        self.atomic_expression(is_leftmost)
+        Ok(node)
     }
 
     fn line_breaks(&mut self) {
@@ -5134,6 +5539,11 @@ impl Parser {
             self.line_breaks();
         }
         let node = self.expression(op_index + 1, can_line_break, exclude_token, is_leftmost)?;
+        self.binary_after_left(op_index, node, can_line_break, exclude_token)
+    }
+
+    /// binary_expression once its left operand is parsed
+    fn binary_after_left(&mut self, op_index: usize, node: PN, can_line_break: bool, exclude_token: TT) -> R<PN> {
         if can_line_break {
             self.line_breaks();
         }
@@ -5149,7 +5559,7 @@ impl Parser {
                 while self.cur() == TT::Compare || self.cur() == TT::In {
                     let token = self.consume_any()?;
                     list.push(self.binary_expression(op_index + 1, can_line_break, exclude_token, false)?);
-                    list2.push(Rc::from(token.value.as_ref()));
+                    list2.push(op_rc(token.value.as_ref()));
                 }
                 let cops = list2.iter().map(|o| COp::of(o)).collect();
                 return Ok(PN::with(NK::Comparison(list2, cops), start, self.stream.current_string_end_index(), list));
@@ -5157,7 +5567,7 @@ impl Parser {
             let token2 = self.consume(*item, None)?;
             let mut node2 = self.binary_expression(op_index, can_line_break, exclude_token, false)?;
             let mut node3 = PN::new(
-                NK::Binary(Rc::from(token2.value.as_ref()), token2.ty, BOp::of(&token2.value)),
+                NK::Binary(op_rc(token2.value.as_ref()), token2.ty, BOp::of(&token2.value)),
                 token2.start,
                 token2.start + token2.value.len(),
             );
@@ -5189,7 +5599,7 @@ impl Parser {
                 let token = self.consume(*item2, None)?;
                 let item = self.expression(op_index, can_line_break, TT::NoToken, false)?;
                 return Ok(PN::with(
-                    NK::Unary(Rc::from(token.value.as_ref())),
+                    NK::Unary(op_rc(token.value.as_ref())),
                     token.start,
                     token.start + token.value.len(),
                     vec![item],
@@ -5227,7 +5637,7 @@ impl Parser {
                     self.line_breaks();
                     self.consume(TT::SquareBracketClose, None)?;
                     node = PN::with(
-                        NK::Binary(Rc::from("[]"), TT::BracketOpen, BOp::Index),
+                        NK::Binary(op_rc("[]"), TT::BracketOpen, BOp::Index),
                         token.start,
                         token.start + token.value.len(),
                         vec![node, node2],
@@ -5256,7 +5666,7 @@ impl Parser {
                             token4.start + token4.value.len(),
                         );
                         node = PN::with(
-                            NK::Binary(Rc::from("."), TT::Dot, BOp::Dot),
+                            NK::Binary(op_rc("."), TT::Dot, BOp::Dot),
                             token3.start,
                             token3.start + token3.value.len(),
                             vec![node, item2],
@@ -5315,9 +5725,10 @@ impl Parser {
             }
             TT::Str => {
                 let token2 = self.consume(TT::Str, None)?;
-                let chars: Vec<char> = token2.value.chars().collect();
-                let inner: String = chars[1..chars.len() - 1].iter().collect();
-                Ok(PN::new(NK::Literal(new_str(&inner)), token2.start, token2.start + chars.len()))
+                // (a string token starts and ends with its one-byte quote)
+                let v: &str = token2.value.as_ref();
+                let nchars = if v.is_ascii() { v.len() } else { v.chars().count() };
+                Ok(PN::new(NK::Literal(new_str(&v[1..v.len() - 1])), token2.start, token2.start + nchars))
             }
             TT::Identifier => {
                 let token3 = self.consume(TT::Identifier, None)?;
@@ -5392,23 +5803,51 @@ fn parse_kept_source(name: &str, code: &Rc<String>) -> R<Rc<Node>> {
     Ok(t)
 }
 
-fn parse_source_uncached(name: &str, code: &str) -> R<Rc<Node>> {
-    let mut line_starts = Vec::with_capacity(code.len() / 32 + 16);
+/// The character position after each line break (\n, or \u{0B}, which the tokenizer reads as
+/// one), after a 0 for the first line. A character position is the byte position less the UTF-8
+/// continuation bytes before it; both are found 16 bytes at a time.
+fn line_starts_of(code: &str) -> Vec<usize> {
+    let b = code.as_bytes();
+    let n = b.len();
+    let mut line_starts = Vec::with_capacity(n / 32 + 16);
     line_starts.push(0usize);
-    if code.is_ascii() && !code.as_bytes().contains(&0x0B) {
-        for (i, &b) in code.as_bytes().iter().enumerate() {
-            if b == b'\n' {
-                line_starts.push(i + 1);
+    // continuation bytes before position i
+    let mut conts = 0usize;
+    let mut i = 0usize;
+    #[cfg(target_arch = "x86_64")]
+    unsafe {
+        use std::arch::x86_64::*;
+        let nl = _mm_set1_epi8(b'\n' as i8);
+        let vt = _mm_set1_epi8(0x0B);
+        let c0 = _mm_set1_epi8(-64); // 0xC0: a continuation byte (0x80..=0xBF) is below it as i8
+        while i + 16 <= n {
+            let v = _mm_loadu_si128(b.as_ptr().add(i) as *const __m128i);
+            let mut m = _mm_movemask_epi8(_mm_or_si128(_mm_cmpeq_epi8(v, nl), _mm_cmpeq_epi8(v, vt))) as u32;
+            let mc = _mm_movemask_epi8(_mm_cmplt_epi8(v, c0)) as u32;
+            while m != 0 {
+                let k = m.trailing_zeros();
+                let before = (mc & ((1u32 << k) - 1)).count_ones() as usize;
+                line_starts.push(i + k as usize - conts - before + 1);
+                m &= m - 1;
             }
-        }
-    } else {
-        let text = code.replace('\u{0B}', "\n");
-        for (i, c) in text.chars().enumerate() {
-            if c == '\n' {
-                line_starts.push(i + 1);
-            }
+            conts += mc.count_ones() as usize;
+            i += 16;
         }
     }
+    while i < n {
+        let x = b[i];
+        if (x & 0xC0) == 0x80 {
+            conts += 1;
+        } else if x == b'\n' || x == 0x0B {
+            line_starts.push(i - conts + 1);
+        }
+        i += 1;
+    }
+    line_starts
+}
+
+fn parse_source_uncached(name: &str, code: &str) -> R<Rc<Node>> {
+    let line_starts = line_starts_of(code);
     let file = Rc::new(FileInfo { name: name.to_string(), line_starts });
     let stream = shared_tokens(code).map_err(|e| format!("{}.py {}", name, e))?;
     Parser { stream, file }.parse()
@@ -14272,7 +14711,7 @@ struct Sim {
     sunflower_count: u16,
     last_unlock: String,
     /// Cached shared flood-fill table for current (wx, wy)
-    flood_table: Option<std::sync::Arc<Vec<Box<[(u16, u8, u8)]>>>>,
+    flood_table: Option<std::sync::Arc<Vec<std::sync::OnceLock<Box<[(u16, u8, u8)]>>>>>,
     flood_size: (i32, i32),
     /// counts every change of what entity a cell holds
     grid_version: u64,
@@ -17993,11 +18432,13 @@ impl Sim {
     }
 
     /// DinosaurHat.FindFreeCells' visiting order from drone_pos: shared process-wide cache by (wx, wy).
+    /// The table of visiting orders for the current (wx, wy): one per start cell, each made the
+    /// first time a start needs it (see flood_order), shared process-wide by (wx, wy).
     fn ensure_flood_table(&mut self) {
         if self.flood_size == (self.wx, self.wy) && self.flood_table.is_some() {
             return;
         }
-        type FloodTab = std::sync::Arc<Vec<Box<[(u16, u8, u8)]>>>;
+        type FloodTab = std::sync::Arc<Vec<std::sync::OnceLock<Box<[(u16, u8, u8)]>>>>;
         static FLOOD_CACHE: std::sync::OnceLock<std::sync::Mutex<FxMap<(i32, i32), FloodTab>>> = std::sync::OnceLock::new();
         let cache = FLOOD_CACHE.get_or_init(|| std::sync::Mutex::new(FxMap::default()));
         let key = (self.wx, self.wy);
@@ -18008,39 +18449,43 @@ impl Sim {
         }
         let (wx, wy) = key;
         let n = (wx * wy).max(0) as usize;
-        let mut table = Vec::with_capacity(n);
-        let mut seen = vec![false; n];
-        let mut list: Vec<(i32, i32)> = Vec::with_capacity(n * 4);
-        for sx in 0..wx {
-            for sy in 0..wy {
-                let start = (sx * wy + sy) as usize;
-                seen.fill(false);
-                seen[start] = true;
-                let mut order: Vec<(u16, u8, u8)> = Vec::with_capacity(n.saturating_sub(1));
-                list.clear();
-                for d in &DIRS {
-                    list.push((sx + d.0, sy + d.1));
-                }
-                while let Some(v) = list.pop() {
-                    if v.0 < 0 || v.1 < 0 || v.0 >= wx || v.1 >= wy {
-                        continue;
-                    }
-                    let i = (v.0 * wy + v.1) as usize;
-                    if !seen[i] {
-                        seen[i] = true;
-                        for d in &DIRS {
-                            list.push((v.0 + d.0, v.1 + d.1));
-                        }
-                        order.push(((v.0 + wx * v.1) as u16, v.0 as u8, v.1 as u8));
-                    }
-                }
-                table.push(order.into_boxed_slice());
-            }
-        }
-        let tab = std::sync::Arc::new(table);
+        let tab: FloodTab = std::sync::Arc::new((0..n).map(|_| std::sync::OnceLock::new()).collect());
         cache.lock().unwrap().insert(key, tab.clone());
         self.flood_size = key;
         self.flood_table = Some(tab);
+    }
+
+    /// DinosaurHat.FindFreeCells' visiting order from start cell (sx, sy) of a wx x wy farm
+    #[cold]
+    fn flood_order(wx: i32, wy: i32, sx: i32, sy: i32) -> Box<[(u16, u8, u8)]> {
+        let n = (wx * wy).max(0) as usize;
+        let start = (sx * wy + sy) as usize;
+        let mut seen = vec![false; n];
+        seen[start] = true;
+        let mut order: Vec<(u16, u8, u8)> = Vec::with_capacity(n.saturating_sub(1));
+        // The game's depth-first walk pushes all four neighbours and skips, when it pops them,
+        // the ones off the farm or already seen. A cell that is off the farm or seen when pushed
+        // is still so when popped, so leaving those out of the stack visits the same order.
+        let mut list: Vec<(i32, i32)> = Vec::with_capacity(n * 4);
+        let seen_or_off = |seen: &[bool], x: i32, y: i32| x < 0 || y < 0 || x >= wx || y >= wy || seen[(x * wy + y) as usize];
+        for d in &DIRS {
+            if !seen_or_off(&seen, sx + d.0, sy + d.1) {
+                list.push((sx + d.0, sy + d.1));
+            }
+        }
+        while let Some(v) = list.pop() {
+            let i = (v.0 * wy + v.1) as usize;
+            if !seen[i] {
+                seen[i] = true;
+                for d in &DIRS {
+                    if !seen_or_off(&seen, v.0 + d.0, v.1 + d.1) {
+                        list.push((v.0 + d.0, v.1 + d.1));
+                    }
+                }
+                order.push(((v.0 + wx * v.1) as u16, v.0 as u8, v.1 as u8));
+            }
+        }
+        order.into_boxed_slice()
     }
 
     /// DinosaurHat.FindFreeCells' free cell list (its hash set is kept as the farm size)
@@ -18048,7 +18493,8 @@ impl Sim {
         free_cells.clear();
         self.ensure_flood_table();
         let start = (drone_pos.0 * self.wy + drone_pos.1) as usize;
-        let order = &self.flood_table.as_ref().unwrap()[start];
+        let (wx, wy) = (self.wx, self.wy);
+        let order: &[(u16, u8, u8)] = self.flood_table.as_ref().unwrap()[start].get_or_init(|| Sim::flood_order(wx, wy, drone_pos.0, drone_pos.1));
         let bits = self.da_bits.as_slice();
         for &(ci, x, y) in order.iter() {
             let cui = ci as usize;
@@ -18094,7 +18540,8 @@ impl Sim {
         }
         self.ensure_flood_table();
         let start = (drone_pos.0 * self.wy + drone_pos.1) as usize;
-        let order = &self.flood_table.as_ref().unwrap()[start];
+        let (wx, wy) = (self.wx, self.wy);
+        let order: &[(u16, u8, u8)] = self.flood_table.as_ref().unwrap()[start].get_or_init(|| Sim::flood_order(wx, wy, drone_pos.0, drone_pos.1));
         if n_free == 1 {
             let mut only = (0i32, 0i32);
             for &(ci, x, y) in order.iter() {
@@ -25508,7 +25955,6 @@ mod run_cache {
         on: bool,
         diag_env: bool,
         dir: std::path::PathBuf,
-        source: Key,
     }
 
     fn global() -> &'static Global {
@@ -25518,19 +25964,12 @@ mod run_cache {
             let mut diag_env = false;
             // any variable this simulator reads (diagnostics, ceilings): its side output or effect
             // is not in the cached result, so such commands simulate every run
-            let src = String::from_utf8_lossy(SIM_SOURCE);
-            for pat in ["env::var(\"", "env::var_os(\""] {
-                for (i, _) in src.match_indices(pat) {
-                    let rest = &src[i + pat.len()..];
-                    if let Some(end) = rest.find('"') {
-                        let name = &rest[..end];
-                        if !name.is_empty() && !["TFWR_RUN_CACHE", "TFWR_RUN_CACHE_DIR", "TFWR_FORK_CACHE", "TFWR_FAST", "TFWR_JIT", "HOME", "USERPROFILE"].contains(&name) && std::env::var_os(name).map_or(false, |v| !v.is_empty()) {
-                            on = false;
-                            // TFWR_PERF_MAP only writes JIT symbols: it must not leave the fast path
-                            if name != "SAMPLE_PROF" && name != "TFWR_PERF_MAP" {
-                                diag_env = true;
-                            }
-                        }
+            for name in env_names_read() {
+                if !name.is_empty() && !["TFWR_RUN_CACHE", "TFWR_RUN_CACHE_DIR", "TFWR_FORK_CACHE", "TFWR_FAST", "TFWR_JIT", "HOME", "USERPROFILE"].contains(&name) && std::env::var_os(name).map_or(false, |v| !v.is_empty()) {
+                    on = false;
+                    // TFWR_PERF_MAP only writes JIT symbols: it must not leave the fast path
+                    if name != "SAMPLE_PROF" && name != "TFWR_PERF_MAP" {
+                        diag_env = true;
                     }
                 }
             }
@@ -25564,8 +26003,50 @@ mod run_cache {
                     atexit(summary);
                 }
             }
-            Global { on, diag_env, dir, source: hash_bytes(SIM_SOURCE) }
+            Global { on, diag_env, dir }
         })
+    }
+
+    /// The names of the variables this file reads: every `env::var("NAME"` and `env::var_os("NAME"`
+    /// in its own source, in order (the text from the opening quote to the next quote). Found by a
+    /// scan for the quotes, which a vector compare finds 16 bytes at a time.
+    fn env_names_read() -> Vec<&'static str> {
+        let b = SIM_SOURCE;
+        let n = b.len();
+        let mut names = Vec::new();
+        let mut on_quote = |q: usize| {
+            let pre = &b[..q];
+            if pre.ends_with(b"env::var(") || pre.ends_with(b"env::var_os(") {
+                let rest = &b[q + 1..];
+                if let Some(end) = rest.iter().position(|&c| c == b'"') {
+                    if let Ok(name) = std::str::from_utf8(&rest[..end]) {
+                        names.push(name);
+                    }
+                }
+            }
+        };
+        let mut i = 0usize;
+        #[cfg(target_arch = "x86_64")]
+        unsafe {
+            use std::arch::x86_64::*;
+            let q = _mm_set1_epi8(b'"' as i8);
+            while i + 16 <= n {
+                let v = _mm_loadu_si128(b.as_ptr().add(i) as *const __m128i);
+                let mut m = _mm_movemask_epi8(_mm_cmpeq_epi8(v, q)) as u32;
+                while m != 0 {
+                    on_quote(i + m.trailing_zeros() as usize);
+                    m &= m - 1;
+                }
+                i += 16;
+            }
+        }
+        while i < n {
+            if b[i] == b'"' {
+                on_quote(i);
+            }
+            i += 1;
+        }
+        names
     }
 
     pub fn diag_env_active() -> bool {
@@ -25574,8 +26055,10 @@ mod run_cache {
     pub fn disk_enabled() -> bool {
         global().on
     }
+    /// this simulator's own source, hashed when a key first needs it
     pub fn source_key() -> Key {
-        global().source
+        static S: std::sync::OnceLock<Key> = std::sync::OnceLock::new();
+        *S.get_or_init(|| hash_bytes(SIM_SOURCE))
     }
     pub fn cache_root() -> Option<std::path::PathBuf> {
         let g = global();
@@ -25609,9 +26092,10 @@ mod run_cache {
         if COV_ON.load(Ordering::Relaxed) || TICK_ON.load(Ordering::Relaxed) {
             return None;
         }
+        let src = source_key();
         let mut h = H::new();
-        h.u64(g.source.0);
-        h.u64(g.source.1);
+        h.u64(src.0);
+        h.u64(src.1);
         h.u64(seed as i64 as u64);
         h.str(&variant_name(&cfg.script));
         h.str(cfg.item.as_deref().unwrap_or("\u{0}"));
@@ -29985,6 +30469,56 @@ mod fast_exec {
         last_dst: u64,
     }
 
+    /// Inline pre-filter for `rewrite_fast_return64(ctx, e, true)` on an element `e` with
+    /// `val_has_mut(e)`: true iff that call would return `None` through one of its O(1) early exits
+    /// (already-visited / detached-stamped tuple, non-mut or detached-stamped list/map). The only side
+    /// effect of those exits (clearing a non-mut container's stale owner) is applied here as well, so
+    /// skipping the call leaves identical state. `last_src` is never such a value, but is excluded anyway.
+    #[inline(always)]
+    fn rw_skip(ctx: &RewriteCtx<'_>, e: u64) -> bool {
+        if e == ctx.last_src {
+            return false;
+        }
+        match e & TAG_MASK {
+            TAG_TUPLE => {
+                let hdr = unsafe { (*((e & PTR_MASK) as *const FTuple)).len };
+                let own = (hdr >> TUP_OWNER_SHIFT) & TUP_OWNER_MASK;
+                own == TUP_OWNER_VISITING || (ctx.det_tup_own != 0 && own == ctx.det_tup_own)
+            }
+            TAG_LIST => {
+                let l = as_list(e);
+                if !l.cow.is_null() {
+                    return false;
+                }
+                if (l.flags & LIST_HAS_MUT) == 0 {
+                    if l.owner != 0 {
+                        let lm = as_list_mut(e);
+                        lm.owner = 0;
+                        lm.gen = 0;
+                    }
+                    return true;
+                }
+                l.owner == 0 && ctx.det_list_stamp != 0 && (l.flags & !LIST_META_MASK) == ctx.det_list_stamp
+            }
+            TAG_DICT | TAG_SET => {
+                let m = as_map(e);
+                if !m.cow.is_null() {
+                    return false;
+                }
+                if (m.data.flags & MAP_HAS_MUT) == 0 {
+                    if m.owner != 0 {
+                        let mm = as_map_mut(e);
+                        mm.owner = 0;
+                        mm.gen = 0;
+                    }
+                    return true;
+                }
+                m.owner == 0 && ctx.det_list_stamp != 0 && m.det_stamp == ctx.det_list_stamp
+            }
+            _ => false,
+        }
+    }
+
     /// Zero-hash-table in-place rewrite of a terminating drone's private DAG:
     /// - Skips already-detached `TUP_OWNER_DETACHED_BASE + epoch` tuples and epoch-stamped `LIST_DETACHED` lists in O(1).
     /// - Mutates `FTuple`s with `owner == dead_tup_uid` (created after last spawn) or `priv_here && rc == 1` in place using `TUP_OWNER_VISITING`.
@@ -30026,7 +30560,7 @@ mod fast_exec {
                     let elems = unsafe { (ptr as *mut u8).add(8) as *mut u64 };
                     for i in 0..len {
                         let e = unsafe { *elems.add(i) };
-                        if val_has_mut(e) {
+                        if val_has_mut(e) && !rw_skip(ctx, e) {
                             if let Some(ne) = rewrite_fast_return64(ctx, e, true) {
                                 unsafe { *elems.add(i) = ne; }
                                 ctx.to_dec.push(e);
@@ -30069,7 +30603,7 @@ mod fast_exec {
                         let len = lm.data.len;
                         for i in (0..len).rev() {
                             let e = unsafe { *lm.data.ptr.add(i) };
-                            if val_has_mut(e) {
+                            if val_has_mut(e) && !rw_skip(ctx, e) {
                                 if let Some(ne) = rewrite_fast_return64(ctx, e, true) {
                                     unsafe { *lm.data.ptr.add(i) = ne; }
                                     ctx.to_dec.push(e);
@@ -30118,14 +30652,14 @@ mod fast_exec {
                                 let (k, val) = (s.k, s.v);
                                 let mut nk = k;
                                 let mut nv = val;
-                                if val_has_mut(k) {
+                                if val_has_mut(k) && !rw_skip(ctx, k) {
                                     if let Some(k2) = rewrite_fast_return64(ctx, k, true) {
                                         nk = k2;
                                         keys_changed = true;
                                         ctx.to_dec.push(k);
                                     }
                                 }
-                                if val_has_mut(val) {
+                                if val_has_mut(val) && !rw_skip(ctx, val) {
                                     if let Some(v2) = rewrite_fast_return64(ctx, val, true) {
                                         nv = v2;
                                         ctx.to_dec.push(val);
@@ -31830,12 +32364,16 @@ mod fast_exec {
     }
 
     fn builtin_info(name: &str) -> Option<(u8, bool)> {
-        for (i, &(n, is_free)) in FUNCTION_LIST.iter().enumerate() {
-            if n == name {
-                return Some((i as u8, is_free));
+        // FUNCTION_LIST by name (the first entry of a name, as a scan from the front finds it)
+        static BY_NAME: std::sync::OnceLock<FxMap<&'static str, (u8, bool)>> = std::sync::OnceLock::new();
+        let m = BY_NAME.get_or_init(|| {
+            let mut m = FxMap::default();
+            for (i, &(n, is_free)) in FUNCTION_LIST.iter().enumerate() {
+                m.entry(n).or_insert((i as u8, is_free));
             }
-        }
-        None
+            m
+        });
+        m.get(name).copied()
     }
 
     fn bag_ns_of(name: &str) -> Option<u8> {
@@ -32159,6 +32697,8 @@ mod fast_exec {
         call_gates: FxMap<usize, u32>, // call node ptr -> gate_tag
         line_table: Vec<(u32, u32)>,
         last_line: u32,
+        /// note_node's last line lookup: (file, its line's [start, end) positions, line)
+        line_hint: (*const FileInfo, usize, usize, u32),
     }
 
     impl<'a> FnCompiler<'a> {
@@ -32183,12 +32723,42 @@ mod fast_exec {
                 call_gates: FxMap::default(),
                 line_table: Vec::new(),
                 last_line: 0,
+                line_hint: (std::ptr::null(), 0, 0, 0),
             }
         }
 
         fn note_node(&mut self, n: *const Node) {
             if let Some(nr) = unsafe { n.as_ref() } {
-                let ln = nr.file.line_of(nr.word_start) as u32;
+                // line_of, remembering the last line's span: nodes mostly come in source order
+                let pos = nr.word_start;
+                let fp = Rc::as_ptr(&nr.file);
+                let ln = if fp == self.line_hint.0 && pos >= self.line_hint.1 && pos < self.line_hint.2 {
+                    self.line_hint.3
+                } else {
+                    let ls = &nr.file.line_starts;
+                    // line_of(pos) is the number of line starts at or before pos: from a line
+                    // before pos, walk a few lines forward before searching
+                    let mut ln = usize::MAX;
+                    if fp == self.line_hint.0 && pos >= self.line_hint.1 {
+                        let mut j = self.line_hint.3 as usize;
+                        let stop = (j + 8).min(ls.len());
+                        while j < stop && ls[j] <= pos {
+                            j += 1;
+                        }
+                        if j < stop || j == ls.len() {
+                            ln = j;
+                        }
+                    }
+                    if ln == usize::MAX {
+                        ln = nr.file.line_of(pos);
+                    }
+                    // line_of(pos) == ln for every pos in [ls[ln - 1], ls[ln]) (ln >= 1 whenever ls[0] == 0)
+                    if ln >= 1 && ln <= ls.len() && ls[ln - 1] <= pos {
+                        let hi = if ln < ls.len() { ls[ln] } else { usize::MAX };
+                        self.line_hint = (fp, ls[ln - 1], hi, ln as u32);
+                    }
+                    ln as u32
+                };
                 if ln != self.last_line {
                     self.last_line = ln;
                     let pc = self.insts.len() as u32;
@@ -32628,11 +33198,10 @@ mod fast_exec {
                                         *has_pure = true;
                                     }
                                 } else {
-                                    // Dynamic / indirect builtin call could be a pure read
-                                    if !matches!(fc.resolve_var(nm), VarLoc::Global(gid) if fc.pb.metas.iter().any(|m| m.fid > 0 && matches!(&m.node.kind, NK::Function { name, .. } if name == nm) && !fc.pb.mutated_globals.contains(&name_key(nm)))) {
-                                        // Still conservative if not a known builtin; wait: user function calls always mark cell_cur.bad!
-                                        // Only indirect call to a builtin held in a var could be a pure read.
-                                    }
+                                    // Dynamic / indirect builtin call could be a pure read. (Nothing is
+                                    // decided here: only the name's resolution, which can add a capture,
+                                    // is kept; the test of what it resolved to read nothing but tables.)
+                                    let _ = fc.resolve_var(nm);
                                 }
                             }
                             _ => {}
@@ -40621,6 +41190,18 @@ mod fast_exec {
                 self.u32(0);
                 self.fixups.push((p, lbl));
             }
+            /// Inline equivalent of `call dec_rdx` for a heap value in RDX: stashes the tagged value in
+            /// the red zone at [RSP - 16] (the `call` below only writes [RSP - 8]), decrements the rc and
+            /// calls `drop_rs` (which reloads RDX from there) only when it reached 0. Like dec_rdx it
+            /// clobbers only RDX and flags, and the drop path runs at the same RSP as a `call dec_rdx`.
+            fn dec_rdx_inline(&mut self, lbl_drop_rs: usize) {
+                self.mov_mr(RSP, -16, RDX);
+                self.and_rm(RDX, R15, OFF_PTR_MASK);
+                self.sub_m32_i8(RDX, 0, 1);
+                let sk = self.jcc8_start(CC_NE);
+                self.call_lbl(lbl_drop_rs);
+                self.jcc8_end(sk);
+            }
             fn jcc(&mut self, cc: u8, lbl: usize) {
                 self.b(0x0F); self.b(0x80 | cc);
                 let p = self.pos();
@@ -40635,7 +41216,7 @@ mod fast_exec {
             }
             fn jcc8_end(&mut self, p: usize) {
                 let rel = self.pos() as isize - (p as isize + 1);
-                debug_assert!((-128..=127).contains(&rel));
+                assert!((-128..=127).contains(&rel));
                 self.code[p] = rel as i8 as u8;
             }
             fn jmp8_start(&mut self) -> usize {
@@ -41246,6 +41827,7 @@ mod fast_exec {
             let lbl_getidx_imm_stub = a.new_label();
             let lbl_in_dict_get_stub = a.new_label();
             let lbl_not_in_dict_set_stub = a.new_label();
+            let lbl_drop_rs = a.new_label();
             let lbl_call_global_commit = a.new_label();
 
             // 1. Trampoline entry: extern "C" fn(ctx: *mut JitCtx, entry: *const u8)
@@ -41355,6 +41937,12 @@ mod fast_exec {
             a.jcc(CC_E, lbl_dec_drop);
             a.pop(RCX);
             a.ret();
+            // 3b. drop_rs: inline `val_dec` sites (emit_val_set) stash the tagged value at [site RSP - 16]
+            //     before masking RDX, and `call` here when the rc reached 0 (already decremented):
+            //     reload the tagged value and run the shared drop path (same state as dec_rdx's drop).
+            a.bind(lbl_drop_rs);
+            a.pmark(|| "drop_rs".to_string());
+            a.mov_rm(RDX, RSP, -8);
             a.bind(lbl_drop_rdx);
             a.pmark(|| "drop_rdx".to_string());
             a.push(RCX);
@@ -41506,7 +42094,7 @@ mod fast_exec {
                 a.cmp_rm(R9, R15, OFF_HEAP);
                 let sk0 = a.jcc8_start(CC_B);
                 a.mov_rr(RDX, R9);
-                a.call_lbl(lbl_dec_rdx);
+                a.dec_rdx_inline(lbl_drop_rs);
                 a.jcc8_end(sk0);
                 a.mov_rr(RDX, R10);
                 a.pop(R10);
@@ -41534,12 +42122,12 @@ mod fast_exec {
                 a.cmp_rm(R9, R15, OFF_HEAP);
                 let sk30 = a.jcc8_start(CC_B);
                 a.mov_rr(RDX, R9);
-                a.call_lbl(lbl_dec_rdx);
+                a.dec_rdx_inline(lbl_drop_rs);
                 a.jcc8_end(sk30);
                 a.cmp_rm(R10, R15, OFF_HEAP);
                 let sk31 = a.jcc8_start(CC_B);
                 a.mov_rr(RDX, R10);
-                a.call_lbl(lbl_dec_rdx);
+                a.dec_rdx_inline(lbl_drop_rs);
                 a.jcc8_end(sk31);
                 a.mov_rr(RDX, R11);
                 a.add_ri(RSP, 8);
@@ -41570,17 +42158,17 @@ mod fast_exec {
                 a.cmp_rm(R9, R15, OFF_HEAP);
                 let sk40 = a.jcc8_start(CC_B);
                 a.mov_rr(RDX, R9);
-                a.call_lbl(lbl_dec_rdx);
+                a.dec_rdx_inline(lbl_drop_rs);
                 a.jcc8_end(sk40);
                 a.cmp_rm(R10, R15, OFF_HEAP);
                 let sk41 = a.jcc8_start(CC_B);
                 a.mov_rr(RDX, R10);
-                a.call_lbl(lbl_dec_rdx);
+                a.dec_rdx_inline(lbl_drop_rs);
                 a.jcc8_end(sk41);
                 a.cmp_rm(R11, R15, OFF_HEAP);
                 let sk42 = a.jcc8_start(CC_B);
                 a.mov_rr(RDX, R11);
-                a.call_lbl(lbl_dec_rdx);
+                a.dec_rdx_inline(lbl_drop_rs);
                 a.jcc8_end(sk42);
                 a.mov_rr(RDX, RDI);
                 a.pop(RDI);
@@ -44030,7 +44618,7 @@ mod fast_exec {
                 a.cmp_rm(RDX, R15, OFF_HEAP);
                 let sk_md = a.jcc8_start(CC_B);
                 a.sub_ri(RSP, 8); // align RSP = 0 mod 16
-                a.call_lbl(lbl_dec_rdx);
+                a.dec_rdx_inline(lbl_drop_rs);
                 a.add_ri(RSP, 8);
                 a.jcc8_end(sk_md);
                 // Save frames[fi].pc = next_pc, frames[fi].local_static = ctx.local_static, out_resume_ptr = resume_ptr, STOP_YIELD_READY
@@ -44474,7 +45062,7 @@ mod fast_exec {
                 a.mov_mr_sib(R13, RSI, 3, 0, RAX);
                 a.cmp_rm(RDX, R15, OFF_HEAP);
                 let sk_bm_dec = a.jcc8_start(CC_B);
-                a.call_lbl(lbl_dec_rdx); // RSP == 0 mod 16; preserves R9!
+                a.dec_rdx_inline(lbl_drop_rs); // RSP == 0 mod 16; preserves R9!
                 a.jcc8_end(sk_bm_dec);
                 a.add_ri(RBX, 1);
                 a.jmp_r(R9);
@@ -44675,7 +45263,7 @@ mod fast_exec {
                 a.mov_mr_sib(R10, R9, 3, 0, RAX);
                 a.cmp_rm(RDX, R15, OFF_HEAP);
                 let sk_nd = a.jcc8_start(CC_B);
-                a.call_lbl(lbl_dec_rdx);
+                a.dec_rdx_inline(lbl_drop_rs);
                 a.jcc8_end(sk_nd);
                 a.add_ri(R9, 1);
                 a.cmp_rr(R9, RCX);
@@ -44695,14 +45283,14 @@ mod fast_exec {
                 a.mov_mr_sib(R10, R9, 3, 0, RAX);
                 a.cmp_rm(RDX, R15, OFF_HEAP);
                 let sk_hd = a.jcc8_start(CC_B);
-                a.call_lbl(lbl_dec_rdx);
+                a.dec_rdx_inline(lbl_drop_rs);
                 a.jcc8_end(sk_hd);
                 a.add_ri(R9, 1);
                 a.cmp_rr(R9, RCX);
                 a.jcc(CC_B, lbl_hh_loop);
                 a.bind(lbl_done);
                 a.mov_rm(RDX, RSP, 0);
-                a.call_lbl(lbl_dec_rdx);
+                a.dec_rdx_inline(lbl_drop_rs);
                 a.pop(RSI);
                 a.xor32_rr(RAX, RAX);
                 a.ret();
@@ -44772,7 +45360,7 @@ mod fast_exec {
                 a.cmp_rm(RDX, R15, OFF_HEAP);
                 a.jcc(CC_B, lbl_ret);
                 a.sub_ri(RSP, 8);
-                a.call_lbl(lbl_dec_rdx);
+                a.dec_rdx_inline(lbl_drop_rs);
                 a.add_ri(RSP, 8);
                 a.bind(lbl_ret);
                 a.ret();
@@ -45141,7 +45729,7 @@ mod fast_exec {
                 a.mov_mr_sib(R10, RAX, 0, 8, RCX);
                 a.cmp_rm(RDX, R15, OFF_HEAP);
                 a.jcc(CC_B, lbl_sk_dec);
-                a.call_lbl(lbl_dec_rdx); // RSP = 0 mod 16, preserves RSI!
+                a.dec_rdx_inline(lbl_drop_rs); // RSP = 0 mod 16, preserves RSI!
                 a.bind(lbl_sk_dec);
                 a.xor32_rr(RAX, RAX);
                 a.cmp_rm(RSI, R15, OFF_IMM_PAIR2);
@@ -45455,7 +46043,7 @@ mod fast_exec {
                 a.cmp_rm(RDX, R15, OFF_HEAP);
                 a.jcc(CC_B, lbl_skip_dec);
                 a.sub_ri(RSP, 8); // align RSP = 0 mod 16 before lbl_dec_rdx
-                a.call_lbl(lbl_dec_rdx);
+                a.dec_rdx_inline(lbl_drop_rs);
                 a.add_ri(RSP, 8);
                 a.bind(lbl_skip_dec);
                 a.mov32_ri(RAX, 1);
@@ -45924,7 +46512,7 @@ mod fast_exec {
                 perf_map_write(mem, m, a.code.len());
             }
             let hot_start = (a.code.len() + 15) & !15;
-            let stub_labels = a.labels[0..58].to_vec().into_boxed_slice();
+            let stub_labels = a.labels[0..59].to_vec().into_boxed_slice();
             let pc_offs: Box<[std::cell::UnsafeCell<u32>]> =
                 (0..total_pcs).map(|_| std::cell::UnsafeCell::new(0)).collect::<Vec<_>>().into_boxed_slice();
             let fn_compiled: Box<[std::sync::atomic::AtomicU8]> =
@@ -46043,6 +46631,7 @@ mod fast_exec {
                 let lbl_getidx_imm_stub = 55usize;
                 let lbl_in_dict_get_stub = 56usize;
                 let lbl_not_in_dict_set_stub = 57usize;
+                let lbl_drop_rs = 58usize;
 
                 // Helper closures for common codegen sequences
                 let emit_clear_wait = |a: &mut Asm| {
@@ -46058,21 +46647,20 @@ mod fast_exec {
                 let emit_val_inc = |a: &mut Asm, reg: u8| {
                     a.cmp_rm(reg, R15, OFF_HEAP);
                     let sk = a.jcc8_start(CC_B);
-                    if reg == RAX {
-                        a.call_lbl(lbl_inc_rax);
-                    } else {
-                        a.mov_rr(RDX, reg);
-                        a.and_rm(RDX, R15, OFF_PTR_MASK);
-                        a.inc_m32(RDX, 0);
-                    }
+                    a.mov_rr(RDX, reg);
+                    a.and_rm(RDX, R15, OFF_PTR_MASK);
+                    a.inc_m32(RDX, 0);
                     a.jcc8_end(sk);
                 };
+                // Inline val_dec of the old slot value (dec_rdx's fast path without call/push/pop/ret):
+                // the tagged value is stashed in the red zone at [RSP - 16] (a `call` only writes
+                // [RSP - 8]) so the cold drop path (`drop_rs`) can reload it. Clobbers RDX + flags only.
                 let emit_val_set = |a: &mut Asm, base: u8, off: i32, src_reg: u8| {
                     a.mov_rm(RDX, base, off);
                     a.mov_mr(base, off, src_reg);
                     a.cmp_rm(RDX, R15, OFF_HEAP);
                     let sk = a.jcc8_start(CC_B);
-                    a.call_lbl(lbl_dec_rdx);
+                    a.dec_rdx_inline(lbl_drop_rs);
                     a.jcc8_end(sk);
                 };
                 let emit_fix_nan_rax = |a: &mut Asm| {
@@ -46133,18 +46721,21 @@ mod fast_exec {
                             if val { self.0[ri >> 6] |= b; } else { self.0[ri >> 6] &= !b; }
                         }
                     }
+                    // (all five words: the ones past nw are zero in every set, no register being
+                    // that high, so they stay zero and never count as a change)
                     #[inline(always)]
-                    fn and_in_place(&mut self, o: &Self, nw: usize) -> bool {
-                        let mut ch = false;
-                        for i in 0..nw {
+                    fn and_in_place(&mut self, o: &Self, _nw: usize) -> bool {
+                        let mut ch = 0u64;
+                        for i in 0..5 {
                             let v = self.0[i] & o.0[i];
-                            if v != self.0[i] { self.0[i] = v; ch = true; }
+                            ch |= v ^ self.0[i];
+                            self.0[i] = v;
                         }
-                        ch
+                        ch != 0
                     }
                     #[inline(always)]
-                    fn and_not(&mut self, mask: &Self, nw: usize) {
-                        for i in 0..nw { self.0[i] &= !mask.0[i]; }
+                    fn and_not(&mut self, mask: &Self, _nw: usize) {
+                        for i in 0..5 { self.0[i] &= !mask.0[i]; }
                     }
                     #[inline(always)]
                     fn or_not_masked(&mut self, src: &Self, all: &Self, nw: usize) {
@@ -46206,7 +46797,8 @@ mod fast_exec {
                             m.set(r, true);
                         }
                     };
-                    let step_types = |inst: FInst, mut cn: Bits320, mut cnh: Bits320| -> (Bits320, Bits320) {
+                    #[inline(always)]
+                    fn step_types(inst: FInst, mut cn: Bits320, mut cnh: Bits320, cell_mask: &Bits320, nw: usize) -> (Bits320, Bits320) {
                         match inst {
                             FInst::LoadConst(d, v) | FInst::LoadConstStatic(d, v) => {
                                 cn.set(d, v < QNAN_BASE);
@@ -46308,10 +46900,10 @@ mod fast_exec {
                             }
                             _ => {}
                         }
-                        cn.and_not(&cell_mask, nw);
-                        cnh.and_not(&cell_mask, nw);
+                        cn.and_not(cell_mask, nw);
+                        cnh.and_not(cell_mask, nw);
                         (cn, cnh)
-                    };
+                    }
                     // Forward-order fixed-point sweep starting from min_dirty!
                     while min_dirty < n {
                         let start_pc = min_dirty;
@@ -46321,91 +46913,98 @@ mod fast_exec {
                             let cur = in_def[pc];
                             let cn = in_num[pc];
                             let cnh = in_not_heap[pc];
-                            let mut prop = |tgt: usize, m: Bits320, on: Bits320, onh: Bits320| {
-                                if tgt >= n { return; }
-                                if !reachable[tgt] {
-                                    reachable[tgt] = true;
-                                    in_def[tgt] = m;
-                                    in_num[tgt] = on;
-                                    in_not_heap[tgt] = onh;
-                                    if tgt <= pc && tgt < min_dirty { min_dirty = tgt; }
-                                } else {
-                                    let c1 = in_def[tgt].and_in_place(&m, nw);
-                                    let c2 = in_num[tgt].and_in_place(&on, nw);
-                                    let c3 = in_not_heap[tgt].and_in_place(&onh, nw);
-                                    if (c1 || c2 || c3) && tgt <= pc && tgt < min_dirty {
-                                        min_dirty = tgt;
+                            macro_rules! prop {
+                                ($tgt:expr, $m:expr, $on:expr, $onh:expr) => {{
+                                    let tgt: usize = $tgt;
+                                    let m: Bits320 = $m;
+                                    let on: Bits320 = $on;
+                                    let onh: Bits320 = $onh;
+                                    if tgt < n {
+                                        if !reachable[tgt] {
+                                            reachable[tgt] = true;
+                                            in_def[tgt] = m;
+                                            in_num[tgt] = on;
+                                            in_not_heap[tgt] = onh;
+                                            if tgt <= pc && tgt < min_dirty { min_dirty = tgt; }
+                                        } else {
+                                            let c1 = in_def[tgt].and_in_place(&m, nw);
+                                            let c2 = in_num[tgt].and_in_place(&on, nw);
+                                            let c3 = in_not_heap[tgt].and_in_place(&onh, nw);
+                                            if (c1 || c2 || c3) && tgt <= pc && tgt < min_dirty {
+                                                min_dirty = tgt;
+                                            }
+                                        }
                                     }
-                                }
-                            };
+                                }};
+                            }
                             let inst = func.insts[pc];
                             match inst {
-                                FInst::Jump(t) | FInst::BrkCont(t) => prop(t as usize, cur, cn, cnh),
+                                FInst::Jump(t) | FInst::BrkCont(t) => prop!(t as usize, cur, cn, cnh),
                                 FInst::Return(_) | FInst::ReturnNone | FInst::Fail(_) => {}
                                 FInst::JumpIfFalseCharge(_, t) | FInst::JumpIfTrueCharge(_, t)
                                 | FInst::CondJumpFirst(_, t, _) => {
-                                    prop(pc + 1, cur, cn, cnh);
-                                    prop(t as usize, cur, cn, cnh);
+                                    prop!(pc + 1, cur, cn, cnh);
+                                    prop!(t as usize, cur, cn, cnh);
                                 }
-                                FInst::IfLit(b, t) => prop(if b { pc + 1 } else { t as usize }, cur, cn, cnh),
+                                FInst::IfLit(b, t) => prop!(if b { pc + 1 } else { t as usize }, cur, cn, cnh),
                                 FInst::CmpJumpFirst(_, _, d_tmp, _, els)
                                 | FInst::CmpImmJumpFirst(_, d_tmp, _, _, els) => {
                                     let mut cn1 = cn;
                                     let mut cnh1 = cnh;
                                     cn1.set(d_tmp, false);
                                     if !cell_mask.has(d_tmp) { cnh1.set(d_tmp, true); }
-                                    prop(pc + 1, cur, cn1, cnh1);
-                                    prop(pc + 2, cur, cn, cnh);
-                                    prop(els as usize, cur, cn, cnh);
+                                    prop!(pc + 1, cur, cn1, cnh1);
+                                    prop!(pc + 2, cur, cn, cnh);
+                                    prop!(els as usize, cur, cn, cnh);
                                 }
                                 FInst::LoopCond(_, body, els, _)
                                 | FInst::CmpLoopCond(_, _, _, body, els)
                                 | FInst::CmpImmLoopCond(_, _, _, body, els) => {
-                                    prop(body as usize, cur, cn, cnh);
-                                    prop(els as usize, cur, cn, cnh);
+                                    prop!(body as usize, cur, cn, cnh);
+                                    prop!(els as usize, cur, cn, cnh);
                                 }
                                 FInst::ForRangeNext(lid, end_pc) => {
-                                    prop(end_pc as usize, cur, cn, cnh);
+                                    prop!(end_pc as usize, cur, cn, cnh);
                                     let mut m = cur;
                                     set_l(&mut m, lid);
-                                    let (on, onh) = step_types(inst, cn, cnh);
-                                    prop(pc + 1, m, on, onh);
+                                    let (on, onh) = step_types(inst, cn, cnh, &cell_mask, nw);
+                                    prop!(pc + 1, m, on, onh);
                                 }
                                 FInst::ForNext(dst, end_pc) => {
-                                    prop(end_pc as usize, cur, cn, cnh);
+                                    prop!(end_pc as usize, cur, cn, cnh);
                                     let mut m = cur;
                                     set_l(&mut m, dst);
-                                    let (on, onh) = step_types(inst, cn, cnh);
-                                    prop(pc + 1, m, on, onh);
+                                    let (on, onh) = step_types(inst, cn, cnh, &cell_mask, nw);
+                                    prop!(pc + 1, m, on, onh);
                                 }
                                 FInst::StoreLocal(lid, _) | FInst::AugLocal(lid, _, _) | FInst::AugLocalImm(lid, _, _) => {
                                     let mut m = cur;
                                     set_l(&mut m, lid);
-                                    let (on, onh) = step_types(inst, cn, cnh);
-                                    prop(pc + 1, m, on, onh);
+                                    let (on, onh) = step_types(inst, cn, cnh, &cell_mask, nw);
+                                    prop!(pc + 1, m, on, onh);
                                 }
                                 FInst::DefLocal(lid, _, _, false) => {
                                     let mut m = cur;
                                     set_l(&mut m, lid);
-                                    let (on, onh) = step_types(inst, cn, cnh);
-                                    prop(pc + 1, m, on, onh);
+                                    let (on, onh) = step_types(inst, cn, cnh, &cell_mask, nw);
+                                    prop!(pc + 1, m, on, onh);
                                 }
                                 FInst::Unpack(_, ds, cnt) => {
                                     let mut m = cur;
                                     for k in 0..cnt { set_l(&mut m, ds + k); }
-                                    let (on, onh) = step_types(inst, cn, cnh);
-                                    prop(pc + 1, m, on, onh);
+                                    let (on, onh) = step_types(inst, cn, cnh, &cell_mask, nw);
+                                    prop!(pc + 1, m, on, onh);
                                 }
                                 FInst::Unpack2(_, da, db) => {
                                     let mut m = cur;
                                     set_l(&mut m, da);
                                     set_l(&mut m, db);
-                                    let (on, onh) = step_types(inst, cn, cnh);
-                                    prop(pc + 1, m, on, onh);
+                                    let (on, onh) = step_types(inst, cn, cnh, &cell_mask, nw);
+                                    prop!(pc + 1, m, on, onh);
                                 }
                                 _ => {
-                                    let (on, onh) = step_types(inst, cn, cnh);
-                                    prop(pc + 1, cur, on, onh);
+                                    let (on, onh) = step_types(inst, cn, cnh, &cell_mask, nw);
+                                    prop!(pc + 1, cur, on, onh);
                                 }
                             }
                         }
@@ -46417,7 +47016,7 @@ mod fast_exec {
                             in_not_heap[pc] = Bits320::ZERO;
                         } else {
                             ever_heap_mask.or_not_masked(&in_not_heap[pc], &all_mask, nw);
-                            let (_, onh) = step_types(func.insts[pc], in_num[pc], in_not_heap[pc]);
+                            let (_, onh) = step_types(func.insts[pc], in_num[pc], in_not_heap[pc], &cell_mask, nw);
                             ever_heap_mask.or_not_masked(&onh, &all_mask, nw);
                         }
                     }
@@ -47549,7 +48148,7 @@ mod fast_exec {
                                 if !in_not_heap[ipc + 2].has(gdst) {
                                     a.cmp_rm(RDX, R15, OFF_HEAP);
                                     let sk = a.jcc8_start(CC_B);
-                                    a.call_lbl(lbl_dec_rdx);
+                                    a.dec_rdx_inline(lbl_drop_rs);
                                     a.jcc8_end(sk);
                                 }
                                 if !fused_cold_slow[ipc + 2] {
@@ -47937,15 +48536,22 @@ mod fast_exec {
                                 a.and32_ri(RCX, TUP_LEN_MASK);
                                 a.cmp32_ri(RCX, count as i32);
                                 a.jcc(CC_NE, slow);
-                                a.mov_rr(R9, RAX); // keep tagged tuple for dec
-                                a.inc_m32(R8, 0);
+                                // Pin the tuple only when `src` is one of the overwritten registers: otherwise
+                                // `src` keeps holding a reference, so no store below can free it.
+                                let pin = src >= dst_start && src < dst_start + count;
+                                if pin {
+                                    a.mov_rr(R9, RAX); // keep tagged tuple for dec
+                                    a.inc_m32(R8, 0);
+                                }
                                 for i in 0..count as i32 {
                                     a.mov_rm(RAX, R8, 8 + i * 8);
                                     emit_val_inc(&mut a, RAX);
                                     emit_val_set_r!(dst_start + i as u16, RAX);
                                 }
-                                a.mov_rr(RDX, R9);
-                                a.call_lbl(lbl_dec_rdx);
+                                if pin {
+                                    a.mov_rr(RDX, R9);
+                                    a.dec_rdx_inline(lbl_drop_rs);
+                                }
                             }
                             all_cold_unpack_list.push((lbl_list, slow, dst_start, count, next_pc));
                         }
@@ -48956,7 +49562,7 @@ mod fast_exec {
                         emit_val_set(&mut cold, R13, (dst_start as i32 + i) * 8, RAX);
                     }
                     cold.mov_rr(RDX, R9);
-                    cold.call_lbl(lbl_dec_rdx);
+                    cold.dec_rdx_inline(lbl_drop_rs);
                     cold.add_ri(RBX, 1);
                     cold.cmp_rr(RBX, R12);
                     let y_ul = cold.new_label();
