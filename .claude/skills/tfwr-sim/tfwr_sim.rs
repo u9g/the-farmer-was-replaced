@@ -32831,6 +32831,9 @@ mod fast_exec {
     pub struct FProgram {
         pub file_name: Box<str>,
         pub tree_node_count: usize,
+        /// the script names `quick_print` anywhere: its time stamp reads the clock mid-pass, so the
+        /// scheduler keeps the clock where the reference has it between passes (see execute_one_chunk_impl0)
+        pub uses_quick_print: bool,
         pub funcs: Vec<FFunc>,
         pub global_names: Vec<Box<str>>,
         pub init_globals: Vec<u64>,       // all immediates (slot 0 = VAL_NONE, filled with const_strs[0] per thread)
@@ -32911,6 +32914,7 @@ mod fast_exec {
         attr_str_map: FxMap<usize, u32>,
         node_count: usize,
         unsupported: bool,
+        uses_quick_print: bool,
     }
 
     impl ProgBuilder {
@@ -32927,6 +32931,7 @@ mod fast_exec {
                 attr_str_map: FxMap::default(),
                 node_count: 0,
                 unsupported: false,
+                uses_quick_print: false,
             };
             pb.const_str_map.insert("__main__".to_string(), 0);
             pb.intern_global(&intern("__name__"));
@@ -33029,6 +33034,9 @@ mod fast_exec {
                     if v.as_ref() == "tap" {
                         self.unsupported = true;
                         return;
+                    }
+                    if v.as_ref() == "quick_print" {
+                        self.uses_quick_print = true;
                     }
                     self.note_ref(cur_fid, v, false);
                 }
@@ -34873,6 +34881,7 @@ mod fast_exec {
         Some(std::sync::Arc::new(FProgram {
             file_name: Box::from(tree.file.name.as_str()),
             tree_node_count: pb.node_count,
+            uses_quick_print: pb.uses_quick_print,
             funcs,
             global_names: pb.global_names.iter().map(|s| Box::from(s.as_ref())).collect(),
             init_globals,
@@ -54686,14 +54695,17 @@ mod fast_exec {
     #[cold]
     #[inline(never)]
     fn set_jit_err(prog: &FProgram, d: &mut FastDrone, e: String) {
-        let ln = d.current_line(prog);
-        let msg = if e.contains(" line ") {
-            e
-        } else if ln > 0 {
-            format!("{} line {} (drone {}): {}", prog.file_name, ln, d.drone_id, e)
-        } else {
-            format!("{} (drone {}): {}", prog.file_name, d.drone_id, e)
-        };
+        // the same message run_drone_vm gives (the Error side effect adds file, line and drone; a
+        // second "file line N (drone i):" here doubled them and dropped the reference's stack note:
+        // farm_cactus seed 310003)
+        let mut stk = String::new();
+        for f in &d.frames {
+            let dl = prog.funcs[f.fid as usize].def_line;
+            if dl > 0 {
+                stk.push_str(&format!(" {}", dl));
+            }
+        }
+        let msg = if !stk.is_empty() { format!("{} [stack: def lines{}]", e, stk) } else { e };
         d.set_se(FastSE::Error(Box::new(msg)));
     }
 
@@ -55403,6 +55415,8 @@ mod fast_exec {
                         any_ran = true;
                         let active = fe.active_count;
                         let has_sleepers = (!fe.cell_sleepers.is_empty() as u8) | ((!fe.sleepers.is_empty() as u8) << 1);
+                        // set when one runnable drone leads the others: they run first (below)
+                        let mut batch_excl = 0u64;
                         let single_lead: Option<(usize, u64, i64, u64, bool)> = if runnable_mask.is_power_of_two() {
                             let only_di = runnable_mask.trailing_zeros() as usize;
                             let peers_in_win = (running & !runnable_mask) & fe.m_in_win;
@@ -55466,7 +55480,14 @@ mod fast_exec {
                                     }
                                 };
                                 if (m1 as i64) < pm {
-                                    Some((lead_di, lead_bit, pm, peq, true))
+                                    // The reference runs every runnable drone in this pass and bills
+                                    // the ops they run together with the lead's first side effect.
+                                    // So the others run first, to their own first side effects, and
+                                    // the lead then runs alone (inline, its first bill carrying
+                                    // theirs) in the restarted pass.
+                                    let _ = peq;
+                                    batch_excl = lead_bit;
+                                    None
                                 } else {
                                     None
                                 }
@@ -55475,26 +55496,33 @@ mod fast_exec {
                             }
                         };
                         if let Some((only_di, only_bit, peer_min_raw, peer_eq_mask, had_other_runnable)) = single_lead {
-                            let peer_eq_lo: u8 = if peer_min_raw <= num
-                                && peer_eq_mask != 0
-                                && only_di < (peer_eq_mask.trailing_zeros() as usize)
-                                && (running & fe.m_special & !fe.m_lonly & !fe.m_lonly_world & !fe.m_anchor & !fe.m_sleep) == 0
-                            {
-                                1
-                            } else {
-                                0
-                            };
+                            // No inline side effect at a peer's op (peer_eq_lo stays 0): the
+                            // reference applies both side effects in one pass and bills their ops
+                            // as one power sum; billing the lead's alone first rounds differently
+                            // (fastest_reset seed 900605 ran out of power at another time).
+                            let peer_eq_lo: u8 = 0;
                             let peer_min = (peer_min_raw + (peer_eq_lo as i64)).min(num + 1);
                             let d = unsafe { &mut *fe.drone_ptrs[only_di] };
                             let ctx = unsafe { fe.ctxs.get_unchecked_mut(only_di) };
                             let op_before = d.op;
-                            if op_before < peer_min {
-                                if fe.unflushed_ops != 0 {
-                                    let u = fe.unflushed_ops;
-                                    fe.unflushed_ops = 0;
-                                    add_power_ops_k(sim, u, lut_ok);
-                                }
-                                d.last = op_before;
+                            // While a drone whose program ended is held (m_hold), the reference's
+                            // pass is still the one it ended in: there every other drone stops at
+                            // its first side effect, and the pass after it gives the held drone its
+                            // Terminated step. A lead that ran reads or actions inline here would
+                            // skip that pass boundary and apply its later side effects at the held
+                            // drone's op ahead of its Terminated (cactus seeds 7075/7143: a spawn
+                            // found the ended drone's slot still taken).
+                            //
+                            // Nor while another drone can still run in this pass: the reference
+                            // runs it in the same pass as the lead's first side effect and bills
+                            // its ops in that pass's one power sum, so the lead stops at that side
+                            // effect. With every other drone done, the ops they ran this pass
+                            // (unflushed_ops) go into the lead's first inline bill, the one sum the
+                            // reference adds (as execute_one_chunk_single does; seed 900605).
+                            if op_before < peer_min && fe.m_hold == 0 && !had_other_runnable {
+                                let last0 = op_before - fe.unflushed_ops;
+                                fe.unflushed_ops = 0;
+                                d.last = last0;
                                 resume_drone_slot(
                                     sim, prog,
                                     #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
@@ -55504,7 +55532,7 @@ mod fast_exec {
                                     const_strs, d, ctx, num, true, peer_min, peer_eq_lo, &mut global_op_count, active, has_sleepers,
                                 );
                                 fe.global_op_count = global_op_count;
-                                if d.last != op_before {
+                                if d.last != last0 {
                                     fe.m_lonly_world = 0;
                                 }
                                 fe.unflushed_ops += d.op - d.last;
@@ -55561,7 +55589,7 @@ mod fast_exec {
                                 let mut idxs: [std::mem::MaybeUninit<u8>; 64] = unsafe { std::mem::MaybeUninit::uninit().assume_init() };
                                 let mut nbatch = 0usize;
                                 let active_sleep = (active as u64) | ((has_sleepers as u64) << 56);
-                                let mut rm = runnable_mask;
+                                let mut rm = runnable_mask & !batch_excl;
                                 while rm != 0 {
                                     let i = rm.trailing_zeros() as usize;
                                     rm &= rm - 1;
@@ -55619,7 +55647,7 @@ mod fast_exec {
                                 }
                             }
                             if !ran_batch {
-                                let mut rm = runnable_mask;
+                                let mut rm = runnable_mask & !batch_excl;
                                 while rm != 0 {
                                     let i = rm.trailing_zeros() as usize;
                                     let bit = 1u64 << i;
@@ -55644,6 +55672,50 @@ mod fast_exec {
                                         if d.is_special_now() { fe.m_special |= bit; } else { fe.m_special &= nb; }
                                     }
                                 }
+                            }
+                            let still = (fe.m_present & !fe.m_await & !fe.m_se & fe.m_in_win) & runnable_mask & !batch_excl;
+                            if batch_excl != 0 && (still != 0 || sim.paused) {
+                                // One of them only yielded (1000 resumes): the reference's pass ends
+                                // here for everyone, so the lead runs its step now, not inline.
+                                let li = batch_excl.trailing_zeros() as usize;
+                                let d = unsafe { &mut *fe.drone_ptrs[li] };
+                                let ctx = unsafe { fe.ctxs.get_unchecked_mut(li) };
+                                let op_before = d.op;
+                                let mut dummy = global_op_count;
+                                resume_drone_slot(
+                                    sim, prog,
+                                    #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+                                    jm,
+                                    #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+                                    jit_shared,
+                                    const_strs, d, ctx, num, false, num + 1, 0, &mut dummy, active, has_sleepers,
+                                );
+                                fe.unflushed_ops += d.op - op_before;
+                                let op_i = d.op;
+                                unsafe { *fe.ops_run.0.get_unchecked_mut(li) = op_i as i32; }
+                                fe.m_in_win &= !(((op_i > num) as u64) << li);
+                                if d.se_tag != SE_NONE {
+                                    let nb = !batch_excl;
+                                    fe.m_se |= batch_excl;
+                                    fe.m_lonly &= nb;
+                                    fe.m_lonly_world &= nb;
+                                    fe.m_anchor &= nb;
+                                    fe.m_special = (fe.m_special & nb) | ((d.is_special_now() as u64) << li);
+                                }
+                            } else if batch_excl != 0 {
+                                // (a drone whose program ended here gets its Terminated step in
+                                // the pass after this one, as in the single-lead case)
+                                let mut rm = runnable_mask & !batch_excl;
+                                while rm != 0 {
+                                    let i = rm.trailing_zeros() as usize;
+                                    rm &= rm - 1;
+                                    let d = unsafe { &*fe.drone_ptrs[i] };
+                                    if d.se_tag == SE_NONE && d.frames.is_empty() {
+                                        fe.m_hold |= 1u64 << i;
+                                    }
+                                }
+                                known_g_eq = None;
+                                continue;
                             }
                         }
                     }
@@ -55851,7 +55923,10 @@ mod fast_exec {
 
                 // Single min_and_eq/wave fast path: if any drone is already runnable in window,
                 // skip the second min_and_eq, dur_mul_i64, and next_execution_time update!
-                if !sim.paused && !any_cold_or_wake && fe.drones.len() <= 64 {
+                // (not when the script calls quick_print: the reference's clock has moved on to the
+                // new g before the next pass runs, and a quick_print in that pass stamps its line
+                // with it; farm_pumpkins seed 310001 printed 1 op early)
+                if !sim.paused && !any_cold_or_wake && fe.drones.len() <= 64 && !prog.uses_quick_print {
                     let running = fe.m_present & !fe.m_await;
                     if (running & !fe.m_se & fe.m_in_win) != 0 {
                         fe.global_op_count = num3;
