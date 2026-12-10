@@ -34831,6 +34831,11 @@ mod fast_exec {
         pub m_present: u64,
         pub m_await: u64,
         pub m_se: u64,
+        /// execute_one_chunk_impl: drones whose program ended (no action pending, op <= num) while
+        /// leading a multi-drone pass. The reference only gives them their Terminated step in the next
+        /// pass, after the actions due at this pass's g, so the restarted pass must not resume them
+        /// (ahead of an action another drone issues at that same op). Cleared once g is computed.
+        pub m_hold: u64,
         pub m_special: u64,
         pub m_lonly: u64,
         pub m_lonly_world: u64,
@@ -34883,6 +34888,7 @@ mod fast_exec {
                 m_present: 1,
                 m_await: 0,
                 m_se: 0,
+                m_hold: 0,
                 m_special: 0,
                 m_lonly: 0,
                 m_lonly_world: 0,
@@ -53485,6 +53491,7 @@ mod fast_exec {
             }
 
             let mut known_g_eq: Option<(i64, u64)> = None;
+            fe.m_hold = 0;
             loop {
                 if fe.drones.len() > 64 {
                     return execute_one_chunk_large(
@@ -53502,7 +53509,7 @@ mod fast_exec {
                 let mut lead_peer_fb: Option<(usize, u64, i64, u64)> = None;
                 {
                     let running = fe.m_present & !fe.m_await;
-                    let runnable_mask = running & !fe.m_se & fe.m_in_win;
+                    let runnable_mask = running & !fe.m_se & fe.m_in_win & !fe.m_hold;
                     if runnable_mask != 0 {
                         any_ran = true;
                         let active = fe.active_count;
@@ -53638,6 +53645,9 @@ mod fast_exec {
                             }
                             if had_other_runnable && !sim.paused
                             {
+                                if d.se_tag == SE_NONE && d.frames.is_empty() {
+                                    fe.m_hold |= only_bit;
+                                }
                                 known_g_eq = None;
                                 continue;
                             }
@@ -53781,6 +53791,7 @@ mod fast_exec {
                     }
                 };
                 fe.global_op_count = g;
+                fe.m_hold = 0;
 
                 let num3 = num.min(g);
                 if num3 != global_op_count {
