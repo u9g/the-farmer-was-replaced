@@ -26183,6 +26183,7 @@ mod run_cache {
     struct Global {
         on: bool,
         diag_env: bool,
+        diag_slow: bool,
         dir: std::path::PathBuf,
     }
 
@@ -26191,6 +26192,7 @@ mod run_cache {
         G.get_or_init(|| {
             let mut on = std::env::var("TFWR_RUN_CACHE").map_or(true, |v| v != "0" && !v.is_empty());
             let mut diag_env = false;
+            let mut diag_slow = false;
             // any variable this simulator reads (diagnostics, ceilings): its side output or effect
             // is not in the cached result, so such commands simulate every run
             for name in env_names_read() {
@@ -26199,6 +26201,11 @@ mod run_cache {
                     // TFWR_PERF_MAP only writes JIT symbols: it must not leave the fast path
                     if name != "SAMPLE_PROF" && name != "TFWR_PERF_MAP" {
                         diag_env = true;
+                        // the run limit and the report-only switches leave the simulation itself
+                        // unchanged, so they keep the fast path (mutsearch sets them on every run)
+                        if !["TFWR_MAX_RUN_S", "STOCK_PRICE", "PHASE_DIFF", "LB_ALL_RUNS"].contains(&name) {
+                            diag_slow = true;
+                        }
                     }
                 }
             }
@@ -26232,7 +26239,7 @@ mod run_cache {
                     atexit(summary);
                 }
             }
-            Global { on, diag_env, dir }
+            Global { on, diag_env, diag_slow, dir }
         })
     }
 
@@ -26280,6 +26287,10 @@ mod run_cache {
 
     pub fn diag_env_active() -> bool {
         global().diag_env
+    }
+    /// a diagnostic switch that needs the reference interpreter is set
+    pub fn diag_slow_active() -> bool {
+        global().diag_slow
     }
     pub fn disk_enabled() -> bool {
         global().on
@@ -27714,7 +27725,7 @@ mod fast_exec {
             && sim.cact_prof.is_none()
             && sim.replay.is_none()
             && sim.prof.is_none()
-            && !run_cache::diag_env_active()
+            && !run_cache::diag_slow_active()
             && !cov_on()
             && !tick_on()
             && !crit_tick_on()
