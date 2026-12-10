@@ -376,9 +376,12 @@ mod pool {
         end: *mut u8,
         /// set once this thread has looked for an ended thread's lists to take over (see Heir)
         adopted: bool,
+        /// bytes this thread has taken from the system: regions carved, and blocks over MAX
+        /// allocated less those freed here (see grown)
+        grown: isize,
     }
     thread_local! {
-        static LISTS: UnsafeCell<Lists> = const { UnsafeCell::new(Lists { free: [std::ptr::null_mut(); CLASSES], cur: std::ptr::null_mut(), end: std::ptr::null_mut(), adopted: false }) };
+        static LISTS: UnsafeCell<Lists> = const { UnsafeCell::new(Lists { free: [std::ptr::null_mut(); CLASSES], cur: std::ptr::null_mut(), end: std::ptr::null_mut(), adopted: false, grown: 0 }) };
         static HEIR: Heir = const { Heir };
     }
     /// The lists of threads that have ended, for the next new thread to take over. Every script of
@@ -487,6 +490,7 @@ mod pool {
             if r.is_null() {
                 return r;
             }
+            lists.grown += REGION as isize;
             lists.cur = r;
             lists.end = r.add(REGION);
         }
@@ -530,7 +534,10 @@ mod pool {
                         p
                     })
                     .unwrap_or_else(|_| System.alloc(Layout::from_size_align_unchecked(MAX, 16))),
-                None => System.alloc(l),
+                None => {
+                    let _ = LISTS.try_with(|cell| (*cell.get()).grown += l.size() as isize);
+                    System.alloc(l)
+                }
             }
         }
         #[inline(always)]
@@ -544,9 +551,18 @@ mod pool {
                         lists.free[c] = p;
                     });
                 }
-                None => System.dealloc(p, l),
+                None => {
+                    let _ = LISTS.try_with(|cell| (*cell.get()).grown -= l.size() as isize);
+                    System.dealloc(p, l)
+                }
             }
         }
+    }
+    /// How much memory this thread has taken from the system so far (4 MiB regions carved, plus
+    /// big blocks allocated less those freed on it): what the leftovers of runs cost it, see
+    /// fast_exec::sweep_cycles.
+    pub fn grown() -> isize {
+        LISTS.try_with(|cell| unsafe { (*cell.get()).grown }).unwrap_or(0)
     }
     #[global_allocator]
     static GLOBAL: Pool = Pool;
@@ -2086,13 +2102,78 @@ fn orc_mode() -> u8 {
     M.with(|m| *m)
 }
 fn new_list(v: Vec<V>) -> V {
-    V::List(Rc::new(CowBox::new(v)))
+    V::List(reg_list(Rc::new(CowBox::new(v))))
 }
 fn new_py_dict(d: DMap) -> V {
-    V::Dict(Rc::new(CowBox::new(d)))
+    V::Dict(reg_map(Rc::new(CowBox::new(d))))
 }
 fn new_py_set(d: DMap) -> V {
-    V::Set(Rc::new(CowBox::new(d)))
+    V::Set(reg_map(Rc::new(CowBox::new(d))))
+}
+
+/// The lists, dicts and sets made on this thread, for ScopeSweep: values that refer to each other
+/// (a list holding a tuple that holds the list) keep each other alive once a run has let go of
+/// them, ~14 MB a fastest_reset run. Dead entries are dropped whenever a list doubles.
+struct RefVals {
+    lists: Vec<std::rc::Weak<CowBox<Vec<V>>>>,
+    maps: Vec<std::rc::Weak<CowBox<DMap>>>,
+    lists_cap: usize,
+    maps_cap: usize,
+}
+thread_local! {
+    static REF_VALS: RefCell<RefVals> = const { RefCell::new(RefVals { lists: Vec::new(), maps: Vec::new(), lists_cap: 1 << 16, maps_cap: 1 << 16 }) };
+}
+#[inline]
+fn reg_list(l: Rc<CowBox<Vec<V>>>) -> Rc<CowBox<Vec<V>>> {
+    REF_VALS.with(|r| {
+        let mut r = r.borrow_mut();
+        r.lists.push(Rc::downgrade(&l));
+        if r.lists.len() >= r.lists_cap {
+            r.lists.retain(|w| w.strong_count() > 0);
+            r.lists_cap = (r.lists.len() * 2).max(1 << 16);
+        }
+    });
+    l
+}
+#[inline]
+fn reg_map(m: Rc<CowBox<DMap>>) -> Rc<CowBox<DMap>> {
+    REF_VALS.with(|r| {
+        let mut r = r.borrow_mut();
+        r.maps.push(Rc::downgrade(&m));
+        if r.maps.len() >= r.maps_cap {
+            r.maps.retain(|w| w.strong_count() > 0);
+            r.maps_cap = (r.maps.len() * 2).max(1 << 16);
+        }
+    });
+    m
+}
+/// After a run: every list, dict and set it made that is still alive is garbage held up by a
+/// reference cycle (no value outlives its run: syntax trees and compiled code hold only literal
+/// numbers, strings and tuples). Each is held while all of them are emptied, which breaks the
+/// cycles, then let go.
+fn sweep_ref_vals() {
+    let (lists, maps) = REF_VALS.with(|r| {
+        let mut r = r.borrow_mut();
+        r.lists_cap = 1 << 16;
+        r.maps_cap = 1 << 16;
+        (std::mem::take(&mut r.lists), std::mem::take(&mut r.maps))
+    });
+    let held_l: Vec<Rc<CowBox<Vec<V>>>> = lists.iter().filter_map(|w| w.upgrade()).collect();
+    let held_m: Vec<Rc<CowBox<DMap>>> = maps.iter().filter_map(|w| w.upgrade()).collect();
+    drop((lists, maps));
+    for l in held_l.iter() {
+        let (data, cow) = unsafe { (std::mem::take(&mut *l.data.get()), (*l.cow.get()).take()) };
+        drop((data, cow));
+    }
+    for m in held_m.iter() {
+        let (data, cow) = unsafe {
+            let d = &mut *m.data.get();
+            let is_set = d.is_set;
+            (std::mem::replace(d, DMap::new(is_set)), (*m.cow.get()).take())
+        };
+        drop((data, cow));
+    }
+    drop((held_l, held_m));
 }
 fn new_str(s: &str) -> V {
     V::Str(Rc::from(s))
@@ -2972,7 +3053,7 @@ fn deep_copy(v: &V, copies: &mut Copies) -> V {
                     return c.clone();
                 }
             }
-            let out = Rc::new(if copies.detached { CowBox::new_detached(Vec::new()) } else { CowBox::new(Vec::new()) });
+            let out = reg_list(Rc::new(if copies.detached { CowBox::new_detached(Vec::new()) } else { CowBox::new(Vec::new()) }));
             if !alone {
                 copies.values.insert(p, V::List(out.clone()));
             }
@@ -3009,7 +3090,7 @@ fn deep_copy(v: &V, copies: &mut Copies) -> V {
                 return c.clone();
             }
             let is_set = d.borrow().is_set;
-            let out = Rc::new(if copies.detached { CowBox::new_detached(DMap::new(is_set)) } else { CowBox::new(DMap::new(is_set)) });
+            let out = reg_map(Rc::new(if copies.detached { CowBox::new_detached(DMap::new(is_set)) } else { CowBox::new(DMap::new(is_set)) }));
             let res = if is_set { V::Set(out.clone()) } else { V::Dict(out.clone()) };
             copies.values.insert(p, res.clone());
             let entries = d.borrow().entries();
@@ -3505,6 +3586,9 @@ impl Drop for ScopeSweep {
                 drop((vars, parent, f));
             }
         }
+        // leftovers held up by reference cycles of lists, dicts and sets
+        sweep_ref_vals();
+        fast_exec::sweep_cycles();
     }
 }
 
@@ -3909,9 +3993,18 @@ fn is_word(c: char) -> bool {
 /// The tokens of a text, read front to back: one list per text for the whole process (see
 /// shared_tokens), each parse with its own position in it.
 struct TokenStream {
+    /// (points into `_keep`, which holds it for as long as this stream exists)
     toks: &'static [Token],
     pos: usize,
     last_string_index: usize,
+    _keep: std::sync::Arc<TokEntry>,
+}
+
+/// A text and its tokens (whose values are slices of the text), in TOKEN_CACHE and every
+/// TokenStream made from it: freed once the cache lets go of it (evict_script) and no parse uses it.
+struct TokEntry {
+    toks: Box<[Token]>,
+    _text: Box<str>,
 }
 
 impl TokenStream {
@@ -3965,23 +4058,36 @@ impl TokenList {
 }
 
 /// Every text's tokens, made once per process: the worker threads all parse the same script, and
-/// tokenizing it on each of them at once costs several times what it costs alone. (The text and
-/// its tokens are kept for good; token values are slices of the text.)
-static TOKEN_CACHE: std::sync::Mutex<Vec<(&'static str, Result<(&'static [Token], usize), String>)>> = std::sync::Mutex::new(Vec::new());
+/// tokenizing it on each of them at once costs several times what it costs alone. (Kept until
+/// evict_script lets go of the text; token values are slices of the text.)
+static TOKEN_CACHE: std::sync::Mutex<Vec<(std::sync::Arc<str>, Result<(std::sync::Arc<TokEntry>, usize), String>)>> = std::sync::Mutex::new(Vec::new());
 fn shared_tokens(code: &str) -> R<TokenStream> {
     let mut cache = TOKEN_CACHE.lock().unwrap_or_else(|e| e.into_inner());
-    let found = cache.iter().find(|e| e.0 == code).map(|e| e.1.clone());
+    let found = cache.iter().find(|e| &*e.0 == code).map(|e| e.1.clone());
     let r = match found {
         Some(r) => r,
         None => {
-            let original: &'static str = Box::leak(code.to_string().into_boxed_str());
-            let r = tokenize(original).map(|l| (&*Box::leak(l.tokens.into_boxed_slice()), l.last_string_index));
-            cache.push((original, r.clone()));
+            let text: Box<str> = code.to_string().into_boxed_str();
+            // the tokens borrow the text, which the entry keeps (a Box's text does not move)
+            let original: &'static str = unsafe { &*(&*text as *const str) };
+            let r = tokenize(original).map(|l| (std::sync::Arc::new(TokEntry { toks: l.tokens.into_boxed_slice(), _text: text }), l.last_string_index));
+            cache.push((std::sync::Arc::from(code), r.clone()));
             r
         }
     };
-    let (toks, last_string_index) = r?;
-    Ok(TokenStream { toks, pos: 0, last_string_index })
+    let (keep, last_string_index) = r?;
+    let toks: &'static [Token] = unsafe { &*(&*keep.toks as *const [Token]) };
+    Ok(TokenStream { toks, pos: 0, last_string_index, _keep: keep })
+}
+/// evict_script: the cache lets go of a text's tokens (a parse still using them keeps them)
+fn drop_shared_tokens(code: &str) {
+    let gone: Vec<_> = {
+        let mut cache = TOKEN_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        let (gone, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut *cache).into_iter().partition(|e| &*e.0 == code);
+        *cache = kept;
+        gone
+    };
+    drop(gone);
 }
 
 /// Fast zero-copy ASCII tokenizer (100% identical token stream to `tokenize` when ASCII & no `\u{0B}`).
@@ -5974,6 +6080,97 @@ fn read_source(path: &std::path::Path) -> Option<Rc<String>> {
     c
 }
 
+/// A script whose runs are all done (evict_script), for each thread to let go of what it keeps.
+struct Evicted {
+    path: std::path::PathBuf,
+    name: String,
+    hash: u64,
+}
+static EVICTED: std::sync::Mutex<Vec<std::sync::Arc<Evicted>>> = std::sync::Mutex::new(Vec::new());
+static EVICTED_N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+thread_local! {
+    /// how many of EVICTED this thread has purged
+    static EVICTED_SEEN: Cell<usize> = const { Cell::new(0) };
+}
+
+/// Lets go of what the process keeps for a script none of whose runs is still to come: its
+/// compiled program (and the JIT code in it), syntax tree and tokens. Each thread drops its own
+/// references before its next run (purge_evicted). Only the fast path's compiled program and what
+/// leads to it: the reference interpreter's trees (TFWR_FAST=0) stay, as other caches are keyed by
+/// their nodes' addresses. A script run again after this is simply read and compiled again.
+fn evict_script(path: &std::path::Path) {
+    let name = split_variant(path).0.file_stem().and_then(|s| s.to_str()).unwrap_or("main").to_string();
+    // (the text as read_source makes it, without touching its cache or the run's dependencies)
+    let (real, defines) = split_variant(path);
+    let code = match std::fs::read_to_string(&real) {
+        Ok(t) if defines.is_empty() => t,
+        Ok(t) => match apply_defines(&t, &defines) {
+            Ok(t) => t,
+            Err(_) => return,
+        },
+        Err(_) => return,
+    };
+    let hash = fast_exec::evict_shared(&name, &code);
+    drop_shared_tokens(&code);
+    let mut g = EVICTED.lock().unwrap_or_else(|e| e.into_inner());
+    g.push(std::sync::Arc::new(Evicted { path: path.to_path_buf(), name, hash }));
+    EVICTED_N.store(g.len(), std::sync::atomic::Ordering::Release);
+}
+
+/// Before a run: this thread lets go of what it keeps for the scripts evicted since its last run.
+fn purge_evicted() {
+    let n = EVICTED_N.load(std::sync::atomic::Ordering::Acquire);
+    let seen = EVICTED_SEEN.with(|s| s.get());
+    if n == seen {
+        return;
+    }
+    let recs: Vec<std::sync::Arc<Evicted>> = EVICTED.lock().unwrap_or_else(|e| e.into_inner())[seen..n].to_vec();
+    EVICTED_SEEN.with(|s| s.set(n));
+    for r in recs {
+        let code = SOURCES.with(|s| s.borrow_mut().remove(&r.path)).flatten();
+        let key = code.as_ref().map(|c| Rc::as_ptr(c) as usize);
+        if let Some(k) = key {
+            // (keyed by the text's address, which a later text may reuse)
+            let kept = PARSED_KEPT.with(|p| p.borrow_mut().remove(&k));
+            drop(kept);
+        }
+        if let Some(c) = &code {
+            // the reference interpreter's tree of it (TFWR_FAST=0, diagnostics)
+            let tree = PARSED.with(|p| p.borrow_mut().remove(&(r.name.clone(), c.to_string())));
+            if let Some(t) = tree {
+                forget_tree(&t);
+                drop(t);
+            }
+        }
+        fast_exec::purge_thread(key, &r.name, r.hash);
+        drop(code);
+    }
+}
+
+/// purge_evicted, before a tree is freed: this thread's caches keyed by the address of one of its
+/// nodes go (the addresses may name another tree's nodes later). Trees otherwise live as long as
+/// the thread (see code_of), so these are all the entries that could outlive their node.
+fn forget_tree(tree: &Rc<Node>) {
+    let mut addrs: std::collections::HashSet<usize, FxBuild> = std::collections::HashSet::default();
+    let mut stack: Vec<&Rc<Node>> = vec![tree];
+    while let Some(n) = stack.pop() {
+        if addrs.insert(Rc::as_ptr(n) as usize) {
+            stack.extend(n.slots.iter());
+        }
+    }
+    CLOCK_GATES.with(|g| g.borrow_mut().retain(|k, _| !addrs.contains(k)));
+    CLOCK_LOOPS.with(|g| g.borrow_mut().retain(|k, _| !addrs.contains(k)));
+    CLOCK_STORES.with(|g| g.borrow_mut().retain(|k, v| !addrs.contains(k) && !addrs.contains(v)));
+    let pooled: Vec<(usize, Vec<ScopeRef>)> = SCOPE_POOL.with(|p| {
+        let mut p = p.borrow_mut();
+        let gone: Vec<usize> = p.keys().copied().filter(|k| addrs.contains(k)).collect();
+        gone.into_iter().filter_map(|k| p.remove(&k).map(|e| (k, e.1))).collect()
+    });
+    drop(pooled);
+    TREE_SIZES.with(|t| t.borrow_mut().retain(|k, _| !addrs.contains(k)));
+    fast_exec::forget_tree_prog(Rc::as_ptr(tree) as usize);
+}
+
 /// `dir/file.py@A=1@B=[2, 3]` -> (`dir/file.py`, [(A, 1), (B, [2, 3])]), split at the first
 /// `.py@`; a plain path has no defines
 fn split_variant(path: &std::path::Path) -> (std::path::PathBuf, Vec<(String, String)>) {
@@ -6242,6 +6439,14 @@ struct PState {
     /// the frame matches (1 otherwise), and the fraction of a tick carried to the next op
     cfn_scale: f64,
     cfn_carry: f64,
+    /// cfn_carry when the loop pass being recorded began (see Op::PassMark), and at the last
+    /// item spin read: with a fractional what-if scale a pass only repeats exactly when it
+    /// starts from the same carry (always 0 without COMPUTE_FN/COMPUTE_LINES)
+    pass_carry: f64,
+    spin_carry: f64,
+    /// a what-if scale other than 1 charged ops since the last side effect was applied: a
+    /// `while get_time() < x` pass then has no fixed op count (see skip_busy_waits)
+    cfn_dirty: bool,
     /// COMPUTE_LINES what-if: the node whose line factor was looked up last, and that factor
     cln_node: *const Node,
     cln_f: f64,
@@ -6627,6 +6832,9 @@ impl PState {
             cv_sleep: None,
             cfn_scale: 1.0,
             cfn_carry: 0.0,
+            pass_carry: 0.0,
+            spin_carry: 0.0,
+            cfn_dirty: false,
             cln_node: std::ptr::null(),
             cln_f: 1.0,
             cow_ctx: CowCtx::detached(),
@@ -10503,6 +10711,7 @@ fn cln_scaled(s: &mut PState, ops: f64) -> f64 {
     if x == 1.0 || ops == 0.0 {
         return ops;
     }
+    s.cfn_dirty = true;
     let t = ops * x + s.cfn_carry;
     let w = t.floor();
     s.cfn_carry = t - w;
@@ -10515,6 +10724,7 @@ fn cfn_scaled(s: &mut PState, ops: f64) -> f64 {
     if ops == 0.0 {
         return 0.0;
     }
+    s.cfn_dirty = true;
     let t = ops * s.cfn_scale + s.cfn_carry;
     let w = t.floor();
     s.cfn_carry = t - w;
@@ -11945,6 +12155,10 @@ fn vm_cold(op: Op, st: &StRef, vm: &mut Vm, fi: usize, code: &Code, depth_off: u
                             && !s.pass_dirty
                             && s.pass_stack == stacks
                             && s.pass_len == items.len();
+                        // (a fractional what-if scale carries part of a tick from op to op: a pass
+                        // repeats exactly only from the carry the last one began with, see
+                        // pass_carry; it stays 0 without COMPUTE_FN/COMPUTE_LINES)
+                        let base_ok = base_ok && s.cfn_carry == s.pass_carry;
                         let mut steady = base_ok && s.pass_log.iter().all(|(i, a)| same_state(a, &items[*i as usize].1));
                         if base_ok && !steady && s.cell_cur.reads[..s.cell_cur.n as usize].iter().any(|r| r.kind == 13) {
                             // a clock loop: steady but for its v (both numbers), whose value at the
@@ -11999,6 +12213,7 @@ fn vm_cold(op: Op, st: &StRef, vm: &mut Vm, fi: usize, code: &Code, depth_off: u
                     PASS_CUR.with(|c| c.set((s.pass_scope, s as *mut PState)));
                     s.cell_cur = CELL_PASS_EMPTY;
                     s.pass_rec = true;
+                    s.pass_carry = s.cfn_carry;
                 }
                 Op::ForInit(n) => {
                     {
@@ -19594,9 +19809,17 @@ impl Sim {
                         b.module_state.return_value = decode_read(&rd.val);
                         b.cell_cur.push(rd.kind, rd.arg, c, rd.val, pos);
                     }
-                    // (a get_time is applied at no op cost)
+                    // (a get_time is applied at no op cost; a read costs what apply_side_effect
+                    // charges it, a what-if scale included)
                     if rd.kind != 9 && rd.kind != 13 {
-                        *b.op() += OPERATION_OPS;
+                        let o = if cln_on() {
+                            cln_scaled(&mut *b, OPERATION_OPS)
+                        } else if b.cfn_scale != 1.0 {
+                            cfn_scaled(&mut *b, OPERATION_OPS)
+                        } else {
+                            OPERATION_OPS
+                        };
+                        *b.op() += o;
                     }
                     b.set_se(SE::None);
                     drop(b);
@@ -19849,7 +20072,8 @@ impl Sim {
                 }
             }
             let deadline = match (&b.current_side_effect, b.wait_deadline) {
-                (SE::GetTime, Some(d)) => d,
+                // (a pass a what-if scale charged has no fixed op count: wait_period does not hold)
+                (SE::GetTime, Some(d)) if !b.cfn_dirty => d,
                 _ => {
                     limit = limit.min((*b.op()));
                     // Nothing that decided this changes while the side effect is pending (the
@@ -20834,9 +21058,12 @@ impl Sim {
                 }
                 if b.spin_loop {
                     let c = (*b.op());
+                    // (a pass has a fixed op count only from the same what-if carry, see pass_carry)
+                    let same_carry = b.cfn_carry == b.spin_carry;
                     if let Some((prev, _)) = b.spin_read {
-                        b.spin_period = Some(c - prev);
+                        b.spin_period = if same_carry { Some(c - prev) } else { None };
                     }
+                    b.spin_carry = b.cfn_carry;
                     b.spin_read = Some((c, v));
                 }
             }
@@ -21273,6 +21500,8 @@ impl Sim {
             }
         }
         let mut b = st.borrow_mut();
+        // (the ops a what-if scale charges from here to the next side effect, see cfn_dirty)
+        b.cfn_dirty = false;
         if flag && ops <= OPERATION_OPS && cln_on() {
             // COMPUTE_LINES (and COMPUTE_FN): a 1-tick read on a matched line
             ops = cln_scaled(&mut *b, ops);
@@ -27996,7 +28225,7 @@ mod fast_exec {
                     return TAG_LIST | (p as u64);
                 }
             }
-            let b = Box::new(FList {
+            let p = shell_put(shell_alloc_list(), FList {
                 rc: 1,
                 flags,
                 owner: ctx.uid,
@@ -28004,7 +28233,7 @@ mod fast_exec {
                 data,
                 cow: ptr::null_mut(),
             });
-            TAG_LIST | (Box::into_raw(b) as u64)
+            TAG_LIST | (p as u64)
         }
         #[inline(always)]
         pub fn new_with_cap(ctx: &FCowCtx, cap: usize) -> *mut FList {
@@ -28021,14 +28250,14 @@ mod fast_exec {
                     return p;
                 }
             }
-            Box::into_raw(Box::new(FList {
+            shell_put(shell_alloc_list(), FList {
                 rc: 1,
                 flags: 0,
                 owner: ctx.uid,
                 gen: ctx.fork_gen,
                 data: FVec::with_capacity(cap),
                 cow: ptr::null_mut(),
-            }))
+            })
         }
         #[inline(always)]
         pub fn new_from_slice_imm(ctx: &FCowCtx, sl: &[u64]) -> u64 {
@@ -28224,6 +28453,252 @@ mod fast_exec {
     thread_local! {
         static POOLS: std::mem::ManuallyDrop<std::cell::UnsafeCell<TlsPools>> =
             const { std::mem::ManuallyDrop::new(std::cell::UnsafeCell::new(TlsPools::new())) };
+    }
+
+    /// Every list and dict/set shell this thread has made and not handed back to the allocator, so
+    /// that sweep_cycles can find the ones a run left behind. Lists that refer to each other (a
+    /// maze explorer's adjacency lists, say: `ac = [(.., oac)]; oac.append((.., ac))`) keep each
+    /// other's counts above zero after the run has dropped every reference to them: about 2 MB a
+    /// fastest_reset run that stayed allocated until the process ended. A shell the pools are full
+    /// for is kept as a spare (emptied, count 0) instead of freed, and new shells come from the
+    /// spares first, so every shell in `lists`/`maps` is a live one, a pooled one or a spare.
+    struct Shells {
+        lists: Vec<*mut FList>,
+        maps: Vec<*mut FMap>,
+        spare_lists: Vec<*mut FList>,
+        spare_maps: Vec<*mut FMap>,
+        /// pool::grown() after the last sweep
+        grown_at: isize,
+        /// held() after the last sweep
+        held_at: usize,
+        /// set after the first run: grown_at and held_at count from there (a first run takes
+        /// what later ones reuse)
+        primed: bool,
+    }
+    thread_local! {
+        static SHELLS: std::mem::ManuallyDrop<std::cell::UnsafeCell<Shells>> = const {
+            std::mem::ManuallyDrop::new(std::cell::UnsafeCell::new(Shells { lists: Vec::new(), maps: Vec::new(), spare_lists: Vec::new(), spare_maps: Vec::new(), grown_at: 0, held_at: 0, primed: false }))
+        };
+    }
+    /// Room for a new list shell: a spare, else a new block (registered).
+    #[cold]
+    #[inline(never)]
+    fn shell_alloc_list() -> *mut FList {
+        SHELLS.with(|s| unsafe {
+            let s = &mut *s.get();
+            match s.spare_lists.pop() {
+                Some(p) => p,
+                None => {
+                    let p = std::alloc::alloc(Layout::new::<FList>()) as *mut FList;
+                    if p.is_null() {
+                        std::alloc::handle_alloc_error(Layout::new::<FList>());
+                    }
+                    s.lists.push(p);
+                    p
+                }
+            }
+        })
+    }
+    #[cold]
+    #[inline(never)]
+    fn shell_alloc_map() -> *mut FMap {
+        SHELLS.with(|s| unsafe {
+            let s = &mut *s.get();
+            match s.spare_maps.pop() {
+                Some(p) => p,
+                None => {
+                    let p = std::alloc::alloc(Layout::new::<FMap>()) as *mut FMap;
+                    if p.is_null() {
+                        std::alloc::handle_alloc_error(Layout::new::<FMap>());
+                    }
+                    s.maps.push(p);
+                    p
+                }
+            }
+        })
+    }
+    /// fills a shell from shell_alloc_* (a spare's old contents were dropped already)
+    #[inline(always)]
+    fn shell_put<T>(p: *mut T, v: T) -> *mut T {
+        unsafe { ptr::write(p, v) };
+        p
+    }
+    /// A list shell whose count reached 0 and that the pool has no room for: emptied (its
+    /// elements and history dropped, as freeing it did) and kept as a spare.
+    #[cold]
+    #[inline(never)]
+    unsafe fn shell_spare_list(lp: *mut FList) {
+        let cow = std::mem::replace(&mut (*lp).cow, ptr::null_mut());
+        let data = std::mem::replace(&mut (*lp).data, FVec::new());
+        (*lp).flags = 0;
+        if !cow.is_null() {
+            drop(Box::from_raw(cow));
+        }
+        drop(data);
+        SHELLS.with(|s| (*s.get()).spare_lists.push(lp));
+    }
+    #[cold]
+    #[inline(never)]
+    unsafe fn shell_spare_map(mp: *mut FMap) {
+        let cow = std::mem::replace(&mut (*mp).cow, ptr::null_mut());
+        let data = std::mem::replace(&mut (*mp).data, FMapData::new(false));
+        if !cow.is_null() {
+            drop(Box::from_raw(cow));
+        }
+        drop(data);
+        SHELLS.with(|s| (*s.get()).spare_maps.push(mp));
+    }
+
+    impl Shells {
+        /// registered shells that are not spares: live, pooled or left behind
+        fn held(&self) -> usize {
+            self.lists.len() - self.spare_lists.len() + self.maps.len() - self.spare_maps.len()
+        }
+    }
+    /// How many more shells than after the last sweep a thread may hold before sweep_cycles frees
+    /// the leftovers: ~21 fastest_reset runs' worth (9k lists a run), about 45 MB of lists and
+    /// what they hold. Freeing them costs ~0.2% of a run's instructions per run swept, so sweeps
+    /// are kept rare.
+    const SWEEP_SHELLS: usize = 3 << 16;
+    /// The same in bytes taken from the system, for leftovers made of few shells holding much.
+    const SWEEP_GROWN: isize = 64 << 20;
+
+    /// After a run (no fast program on this thread is running): frees what the runs since the
+    /// last sweep left behind in reference cycles. Every list, dict or set still counted then is
+    /// garbage (no fast value outlives its run: the program's constants are immediates and the
+    /// per-thread string pools hold strings), and every cycle of values goes through one of them
+    /// (a tuple is made from values that exist already). Each is held (count + 1) so none is
+    /// freed while the others are emptied; emptying them all drops every reference the cycles
+    /// make, and letting go of them frees what is left. The spares go back to the allocator.
+    /// Only once the thread holds SWEEP_SHELLS more shells, or has taken SWEEP_GROWN more bytes
+    /// from the system, than after the last sweep: a sweep frees each leftover value one by one,
+    /// which costs about what making it did. (Counting shells, not bytes alone: what a sweep frees
+    /// is reused before new memory is taken, so a bytes-only trigger lets each round of leftovers
+    /// grow by the threshold.)
+    pub fn sweep_cycles() {
+        let due = SHELLS.with(|s| unsafe {
+            let s = &mut *s.get();
+            if !s.primed {
+                s.primed = true;
+                s.grown_at = crate::pool::grown();
+                s.held_at = s.held();
+                return false;
+            }
+            (!s.lists.is_empty() || !s.maps.is_empty())
+                && (s.held() >= s.held_at + SWEEP_SHELLS || crate::pool::grown() - s.grown_at >= SWEEP_GROWN)
+        });
+        if due {
+            sweep_cycles_now();
+        }
+    }
+    #[cold]
+    #[inline(never)]
+    pub fn sweep_cycles_now() {
+        unsafe {
+            let (lists, maps) = SHELLS.with(|s| {
+                let s = &mut *s.get();
+                (std::mem::take(&mut s.lists), std::mem::take(&mut s.maps))
+            });
+            let held_l: Vec<*mut FList> = lists.iter().copied().filter(|&p| (*p).rc > 0).collect();
+            let held_m: Vec<*mut FMap> = maps.iter().copied().filter(|&p| (*p).rc > 0).collect();
+            for &p in held_l.iter() {
+                (*p).rc += 1;
+            }
+            for &p in held_m.iter() {
+                (*p).rc += 1;
+            }
+            for &p in held_l.iter() {
+                let cow = std::mem::replace(&mut (*p).cow, ptr::null_mut());
+                let mut data = std::mem::replace(&mut (*p).data, FVec::new());
+                if ((*p).flags & LIST_HAS_HEAP) == 0 {
+                    // only numbers and the like: nothing to let go of (as val_drop_cold)
+                    data.len = 0;
+                }
+                (*p).flags &= !LIST_META_MASK;
+                if !cow.is_null() {
+                    drop(Box::from_raw(cow));
+                }
+                drop(data);
+            }
+            for &p in held_m.iter() {
+                let cow = std::mem::replace(&mut (*p).cow, ptr::null_mut());
+                let is_set = (*p).data.is_set();
+                let data = std::mem::replace(&mut (*p).data, FMapData::new(is_set));
+                if !cow.is_null() {
+                    drop(Box::from_raw(cow));
+                }
+                drop(data);
+            }
+            drop((held_l, held_m));
+            // Every shell is now pooled or a spare (count 0), or held by the sweep alone (count 1:
+            // freed here), or still counted elsewhere too (none should be: let go of normally).
+            // The spares go back to the allocator, the pooled ones stay registered.
+            let (spare_l, spare_m) = SHELLS.with(|s| {
+                let s = &mut *s.get();
+                (std::mem::take(&mut s.spare_lists), std::mem::take(&mut s.spare_maps))
+            });
+            const SPARE: u32 = u32::MAX;
+            for &p in spare_l.iter() {
+                (*p).gen = SPARE;
+                (*p).owner = SPARE;
+            }
+            for &p in spare_m.iter() {
+                (*p).gen = SPARE;
+                (*p).owner = SPARE;
+            }
+            let mut keep_l: Vec<*mut FList> = Vec::with_capacity(lists.len().min(4096));
+            let mut late: Vec<u64> = Vec::new();
+            for p in lists {
+                match (*p).rc {
+                    0 => {
+                        if !((*p).gen == SPARE && (*p).owner == SPARE) {
+                            keep_l.push(p);
+                        }
+                    }
+                    1 => drop(Box::from_raw(p)),
+                    _ => {
+                        keep_l.push(p);
+                        late.push(TAG_LIST | (p as u64));
+                    }
+                }
+            }
+            let mut keep_m: Vec<*mut FMap> = Vec::with_capacity(maps.len().min(1024));
+            for p in maps {
+                match (*p).rc {
+                    0 => {
+                        if !((*p).gen == SPARE && (*p).owner == SPARE) {
+                            keep_m.push(p);
+                        }
+                    }
+                    1 => drop(Box::from_raw(p)),
+                    _ => {
+                        keep_m.push(p);
+                        late.push((if (*p).data.is_set() { TAG_SET } else { TAG_DICT }) | (p as u64));
+                    }
+                }
+            }
+            for p in spare_l {
+                drop(Box::from_raw(p));
+            }
+            for p in spare_m {
+                drop(Box::from_raw(p));
+            }
+            SHELLS.with(|s| {
+                let s = &mut *s.get();
+                // (shells made while sweeping: none, but keep any)
+                let mut l = keep_l;
+                l.append(&mut s.lists);
+                s.lists = l;
+                let mut m = keep_m;
+                m.append(&mut s.maps);
+                s.maps = m;
+                s.grown_at = crate::pool::grown();
+                s.held_at = s.held();
+            });
+            for v in late {
+                val_dec(v);
+            }
+        }
     }
     #[inline(always)]
     fn tls_pop_list() -> Option<*mut FList> {
@@ -29211,7 +29686,7 @@ mod fast_exec {
                     return tag | (p as u64);
                 }
             }
-            let b = Box::new(FMap {
+            let p = shell_put(shell_alloc_map(), FMap {
                 rc: 1,
                 det_stamp: 0,
                 owner: ctx.uid,
@@ -29219,7 +29694,7 @@ mod fast_exec {
                 data: FMapData::new(is_set),
                 cow: ptr::null_mut(),
             });
-            tag | (Box::into_raw(b) as u64)
+            tag | (p as u64)
         }
         pub fn new_val(ctx: &FCowCtx, data: FMapData) -> u64 {
             let tag = if data.is_set() { TAG_SET } else { TAG_DICT };
@@ -29228,7 +29703,7 @@ mod fast_exec {
                 std::mem::forget(data);
                 return FMap::new_empty(ctx, is_set);
             }
-            let b = Box::new(FMap {
+            let p = shell_put(shell_alloc_map(), FMap {
                 rc: 1,
                 det_stamp: 0,
                 owner: ctx.uid,
@@ -29236,7 +29711,7 @@ mod fast_exec {
                 data,
                 cow: ptr::null_mut(),
             });
-            tag | (Box::into_raw(b) as u64)
+            tag | (p as u64)
         }
         #[inline(always)]
         pub fn read(&self, ctx: &FCowCtx) -> &FMapData {
@@ -29525,14 +30000,10 @@ mod fast_exec {
                             return;
                         }
                     }
-                    let mut l = Box::from_raw(lp);
                     if !has_heap {
-                        l.data.len = 0;
+                        (*lp).data.len = 0;
                     }
-                    if !l.cow.is_null() {
-                        drop(Box::from_raw(l.cow));
-                    }
-                    drop(l);
+                    shell_spare_list(lp);
                 }
                 TAG_TUPLE => {
                     let t = p as *mut FTuple;
@@ -29600,11 +30071,7 @@ mod fast_exec {
                     if can_pool && tls_push_map(mp) {
                         return;
                     }
-                    let m = Box::from_raw(mp);
-                    if !m.cow.is_null() {
-                        drop(Box::from_raw(m.cow));
-                    }
-                    drop(m);
+                    shell_spare_map(mp);
                 }
                 TAG_STR => {
                     drop(Box::from_raw(p as *mut FStr));
@@ -34165,6 +34632,60 @@ mod fast_exec {
     static FORGOTTEN_TREES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
     thread_local! {
+        /// The trees of the first scripts compiled (see get_or_compile_shared), on the thread
+        /// that parsed them (their names are this thread's interned strings): let go of when the
+        /// script is evicted (purge_thread), never at thread exit.
+        static KEPT_TREES: std::mem::ManuallyDrop<RefCell<Vec<((String, u64), Rc<Node>)>>> =
+            std::mem::ManuallyDrop::new(RefCell::new(Vec::new()));
+    }
+
+    /// evict_script: the process-wide compiled program of module `name` with text `code` is let
+    /// go of (each thread's own references go in purge_thread). Returns the key's text hash.
+    pub fn evict_shared(name: &str, code: &str) -> u64 {
+        let h = hash_str_u64(code);
+        let cell = SHARED_PROGS.get().and_then(|m| m.lock().unwrap().remove(&(name.to_string(), h)));
+        drop(cell);
+        h
+    }
+
+    /// forget_tree: the program compile_program made of a tree that is about to be freed
+    pub fn forget_tree_prog(root: usize) {
+        let p = FAST_PROGS.with(|m| m.borrow_mut().remove(&root)).flatten();
+        if let Some(p) = p {
+            let pool = STR_POOLS.with(|m| m.borrow_mut().remove(&(std::sync::Arc::as_ptr(&p) as usize)));
+            for x in pool.unwrap_or_default() {
+                val_dec(x);
+            }
+            drop(p);
+        }
+    }
+
+    /// purge_evicted, on each thread: what this thread keeps for an evicted script. `code` is the
+    /// address of its text in this thread's read_source cache (the key of KEPT_FAST_PROGS).
+    pub fn purge_thread(code: Option<usize>, name: &str, hash: u64) {
+        if let Some(key) = code {
+            let progs = KEPT_FAST_PROGS.with(|m| m.borrow_mut().remove(&key)).unwrap_or_default();
+            for (_, p) in progs {
+                if let Some(p) = p {
+                    // (before the program can be freed: the pools are found by its address)
+                    let pool = STR_POOLS.with(|m| m.borrow_mut().remove(&(std::sync::Arc::as_ptr(&p) as usize)));
+                    for x in pool.unwrap_or_default() {
+                        val_dec(x);
+                    }
+                    drop(p);
+                }
+            }
+        }
+        let trees: Vec<Rc<Node>> = KEPT_TREES.with(|t| {
+            let mut t = t.borrow_mut();
+            let (gone, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut *t).into_iter().partition(|e| e.0 .0 == name && e.0 .1 == hash);
+            *t = kept;
+            gone.into_iter().map(|e| e.1).collect()
+        });
+        drop(trees);
+    }
+
+    thread_local! {
         static KEPT_FAST_PROGS: std::cell::RefCell<FxMap<usize, Vec<(String, Option<std::sync::Arc<FProgram>>)>>> =
             std::cell::RefCell::new(FxMap::default());
     }
@@ -34188,7 +34709,7 @@ mod fast_exec {
         let cell = {
             let map = SHARED_PROGS.get_or_init(|| std::sync::Mutex::new(FxMap::default()));
             let mut g = map.lock().unwrap();
-            g.entry(key)
+            g.entry(key.clone())
                 .or_insert_with(|| std::sync::Arc::new(std::sync::OnceLock::new()))
                 .clone()
         };
@@ -34200,7 +34721,8 @@ mod fast_exec {
                 if compiled.is_some()
                     && FORGOTTEN_TREES.fetch_add(1, std::sync::atomic::Ordering::Relaxed) < 16
                 {
-                    std::mem::forget(tree);
+                    // (not freed here: see KEPT_TREES)
+                    KEPT_TREES.with(|t| t.borrow_mut().push((key, tree)));
                 }
                 Ok(compiled)
             }
@@ -55575,6 +56097,7 @@ enum ScriptProg {
 }
 
 fn run_once_inner(cfg: &Config, seed: i32) -> R<RunResult> {
+    purge_evicted();
     // dropped last, once everything else of the run is gone
     let _sweep = ScopeSweep;
     let name = split_variant(&cfg.script).0.file_stem().and_then(|s| s.to_str()).unwrap_or("main").to_string();
@@ -57096,6 +57619,15 @@ fn run_rounds(cfgs: &[Config], first_seed: i32, plan: &seq_stop::Plan, workers: 
                 .collect();
             dec[c] = seq_stop::decide(plan, look, &d);
         }
+        // a candidate that has its decision runs no more: let go of its program (unless the base
+        // or a candidate still running is the same file, or a --fork-at base is in play)
+        if cfgs.iter().all(|c| c.fork.is_none()) {
+            for &c in active.iter() {
+                if dec[c].is_some() && !(0..ns).any(|j| j != c && (j == 0 || dec[j].is_none()) && cfgs[j].script == cfgs[c].script) {
+                    evict_script(&cfgs[c].script);
+                }
+            }
+        }
         lo = hi;
     }
     (res, dec, started)
@@ -57258,7 +57790,14 @@ fn run_leaderboards(cfgs: &[Config], first_seed: i32, fixed_runs: Option<i32>, w
                     }
                 }
             }
-            None => run_stream(cfg, first_seed, workers, limit, budget, &mut accept),
+            None => {
+                run_stream(cfg, first_seed, workers, limit, budget, &mut accept);
+                // its runs are done: let go of its program unless a later script is the same file
+                // (or a --fork-at base, which every run starts from)
+                if ci + 1 < cfgs.len() && cfgs.iter().all(|c| c.fork.is_none()) && !cfgs[ci + 1..].iter().any(|c| c.script == cfg_in.script) {
+                    evict_script(&cfg_in.script);
+                }
+            }
         }
         let n = runs.iter().filter(|(_, r)| r.lb_success).count();
         by_seed.push(runs.iter().filter(|(_, r)| r.lb_success).map(|(s, r)| (*s, r.elapsed)).collect());
