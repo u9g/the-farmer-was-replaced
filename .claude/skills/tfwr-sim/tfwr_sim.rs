@@ -35295,6 +35295,15 @@ mod fast_exec {
         /// window end, while a running drone stops right past the end and runs the rest in later chunks
         /// (see `settle_virtual_overshoot`), which is when the power they use is charged.
         pub virt_over: i64,
+        /// Op of the drone's last get_time. A get_time takes no ops, so a side effect right after it
+        /// stands at the same op but comes one pass of the apply loop later (see wake_cell_sleepers_fast).
+        pub time_op: i64,
+        /// Where a virtual sleeper straddling a window end stops in the reference (its first yield past
+        /// the end), learnt by running it once: entry `(key, w, s)` says that in the steady pass hashed
+        /// `key`, a window end `w` ops past the pass start gives the stop `s` ops past it. Emptied when
+        /// the pass stops being steady (a steady pass runs the same code from the same state).
+        pub ov_memo: Box<[(u64, i32, i32); 32]>,
+        pub ov_used: bool,
         pub cv_prev: f64,
         pub cv_sleep: Option<(u16, f64, i64, i64, i64, i64, i64, i64)>, // (local_idx, v_now, c0, t0, base, od, off, p)
         pub cell_cur: FCellPass,
@@ -35400,6 +35409,13 @@ mod fast_exec {
 
     impl FastDrone {
         #[inline(always)]
+        fn ov_memo_clear(&mut self) {
+            if self.ov_used {
+                self.ov_used = false;
+                *self.ov_memo = [(0, 0, 0); 32];
+            }
+        }
+        #[inline(always)]
         pub fn globals_mut(&mut self) -> &mut [u64] {
             &mut Rc::make_mut(&mut self.globals).vals
         }
@@ -35483,6 +35499,9 @@ mod fast_exec {
                 clock_od: 0,
                 virt_i: 0,
                 virt_over: 0,
+                time_op: i64::MIN,
+                ov_memo: Box::new([(0, 0, 0); 32]),
+                ov_used: false,
                 cv_prev: f64::NAN,
                 cv_sleep: None,
                 sleep_flag: false,
@@ -35557,6 +35576,9 @@ mod fast_exec {
                 clock_od: 0,
                 virt_i: 0,
                 virt_over: 0,
+                time_op: i64::MIN,
+                ov_memo: Box::new([(0, 0, 0); 32]),
+                ov_used: false,
                 cv_prev: f64::NAN,
                 cv_sleep: None,
                 sleep_flag: false,
@@ -36469,7 +36491,11 @@ mod fast_exec {
                             continue;
                         }
                         let a0 = old_anchor - (unsafe { *d.cell_prev.rel_ops.get_unchecked(d.virt_i as usize) } as i64);
-                        if let Some((a, i, q)) = place_sleeper(&d.cell_prev, a0, entry.p as i64, entry.lead as i64, num) {
+                        // (a drone standing mid-pass whose next pass starts beyond the window end is not asleep
+                        // in the reference: it runs the rest of its pass and stops past the end; see below)
+                        if let Some((a, i, q)) = place_sleeper(&d.cell_prev, a0, entry.p as i64, entry.lead as i64, num)
+                            .filter(|&(a, _, _)| !(d.virt_i != 0 && a > num && a == a0 + entry.p as i64))
+                        {
                             d.cell_prev.op_shift += a - a0;
                             d.op = q;
                             d.virt_i = i as u8;
@@ -36506,7 +36532,11 @@ mod fast_exec {
                             let a0 = old_anchor - (unsafe { *d.cell_prev.rel_ops.get_unchecked(d.virt_i as usize) } as i64);
                             let p = a0 - first_op;
                             let lead = unsafe { *d.cell_prev.rel_ops.get_unchecked(pn - 1) } as i64;
-                            let placed = if p > 0 { place_sleeper(&d.cell_prev, a0, p, lead, num) } else { None };
+                            // The reference puts a drone to sleep only at a pass start: one standing mid-pass (a
+                            // virtual read `virt_i > 0`) whose next pass starts beyond the window end runs the rest
+                            // of its pass and stops past the end, so it wakes here and runs it.
+                            let placed = if p > 0 { place_sleeper(&d.cell_prev, a0, p, lead, num) } else { None }
+                                .filter(|&(a, _, _)| !(d.virt_i != 0 && a > num && a == a0 + p));
                             let ok = match placed {
                                 Some((a, i, _q)) => (d.cell_prev.flags & PASS_HAS_CLOCK) == 0
                                     || sleeper_clock_ok(sim, &d.cell_prev, a, i, a > a0, p, base),
@@ -37805,6 +37835,7 @@ mod fast_exec {
             FastSE::GetTime => {
                 sim.add_ops_to_current_time((op - *g_cur) as f64);
                 let t = dur_seconds(sim.current_time);
+                drone.time_op = op;
                 if drone.pass_rec {
                     if let Some((gop, sign, adj, d)) = drone.clock_gate {
                         let o = clock_outcome_adj(gop, sign, t, adj, d) as u64;
@@ -39505,13 +39536,13 @@ mod fast_exec {
                         }
                         keep_snap = exact_same;
                     } else {
-                        drone.cell_prev.mark_bad();
+                        { drone.cell_prev.mark_bad(); drone.ov_memo_clear(); }
                     }
                     drone.pass_snap_ok = pure;
                 } else {
                     drone.pass_loop = (fid, loop_id);
                     drone.pass_depth = depth;
-                    drone.cell_prev.mark_bad();
+                    { drone.cell_prev.mark_bad(); drone.ov_memo_clear(); }
                     // a loop's first pass takes no snapshot, as in the reference (PassMark): a steady pass
                     // is recognised only after a pure one, and when a drone sleeps decides when the ops it
                     // skips are charged
@@ -42168,6 +42199,7 @@ mod fast_exec {
             };
             let off_drone_id = std::mem::offset_of!(FastDrone, drone_id) as i32;
             let off_drone_last = std::mem::offset_of!(FastDrone, last) as i32;
+            let off_drone_time_op = std::mem::offset_of!(FastDrone, time_op) as i32;
             let off_drone_has_wait_deadline = std::mem::offset_of!(FastDrone, has_wait_deadline) as i32;
             let off_drone_spin_loop = std::mem::offset_of!(FastDrone, spin_loop) as i32;
             let off_drone_cell_cur = std::mem::offset_of!(FastDrone, cell_cur) as i32;
@@ -44356,6 +44388,7 @@ mod fast_exec {
                 a.sub_rm(R11, R9, off_drone_last);
                 a.cmp_ri(R11, 1024);
                 a.jcc(CC_A, lbl_read0_c);
+                a.mov_mr(R9, off_drone_time_op, RBX); // drone.time_op = op
                 // Committed! Mark cell_cur.bad = 1 (safe no-op if !pass_rec since dummy_bad!)
                 a.mov_rm(RAX, R15, OFF_CELL_BAD_PTR);
                 a.mov_m8_i8(RAX, 0, 1);
@@ -52398,13 +52431,13 @@ mod fast_exec {
                         }
                         keep_snap = exact_same;
                     } else {
-                        drone.cell_prev.mark_bad();
+                        { drone.cell_prev.mark_bad(); drone.ov_memo_clear(); }
                     }
                     drone.pass_snap_ok = pure;
                 } else {
                     drone.pass_loop = (fid, loop_id);
                     drone.pass_depth = depth;
-                    drone.cell_prev.mark_bad();
+                    { drone.cell_prev.mark_bad(); drone.ov_memo_clear(); }
                     // a loop's first pass takes no snapshot, as in the reference (PassMark): a steady pass
                     // is recognised only after a pure one, and when a drone sleeps decides when the ops it
                     // skips are charged
@@ -52585,7 +52618,7 @@ mod fast_exec {
 
     #[cold]
     #[inline(never)]
-    fn wake_sleepers_fast(sim: &Sim, fe: &mut FastExec, g: i64, at: usize) {
+    fn wake_sleepers_fast(sim: &mut Sim, fe: &mut FastExec, g: i64, at: usize) {
         let mut k = 0;
         while k < fe.sleepers.len() {
             let (si, id, p) = fe.sleepers[k];
@@ -52619,7 +52652,13 @@ mod fast_exec {
                 if let Some((x, _)) = d.spin_read.as_mut() {
                     *x = r - p;
                 }
-                fe.unflushed_ops += r - old_op;
+                if r == g && si > at {
+                    // its read is due in this pass of the apply loop, which charges the ops it moved back
+                    // (as the reference's consume_ops does), before any timer
+                    add_power_ops(sim, r - old_op);
+                } else {
+                    fe.unflushed_ops += r - old_op;
+                }
             }
             d.sleep_flag = false;
             fe.sync_bits(si);
@@ -52679,7 +52718,9 @@ mod fast_exec {
     }
 
     /// Replays the reads a just un-anchored drone had consumed only on paper (`virt_i`), feeding each the
-    /// value recorded for the steady pass, so frames/regs catch up with `op`. The drone's op is unchanged.
+    /// value recorded for the steady pass, so frames/regs catch up. The drone stands where the reference's
+    /// would: at its next read `op` when that lies in the window (`fe.win_num`), else at the first point past
+    /// the window end where its program yields (a running drone stops there), the ops up to which count as run.
     #[cold]
     #[inline(never)]
     fn materialize_virtual_reads(sim: &mut Sim, fe: &mut FastExec, const_strs: &[u64], si: usize) {
@@ -52690,6 +52731,8 @@ mod fast_exec {
         let n = prev.n as usize;
         let prog = fe.prog.clone();
         let active_count = fe.active_count;
+        let stop = fe.win_num;
+        let run_delta;
         {
             let d = fe.drones[si].as_mut().unwrap();
             d.virt_i = 0;
@@ -52698,6 +52741,9 @@ mod fast_exec {
             }
             let base = prev.reads[0].op;
             let want = d.op;
+            // the ops up to here have been counted as run (the rest of a pass straddling a window end waits)
+            let counted = want - d.virt_over;
+            d.virt_over = 0;
             d.op = want - (prev.reads[i].op - base);
             d.ctx_dirty = true;
             for r in 0..i {
@@ -52718,10 +52764,14 @@ mod fast_exec {
                     d.op += 1;
                 }
                 d.clear_se();
-                let mut dummy_g = 0i64;
-                let saved_b = fe.jit_ctx.save_bounds();
-                run_drone_vm(sim, &prog, const_strs, d, &mut fe.jit_ctx, i64::MAX / 2, false, i64::MAX / 2, i64::MAX / 2, &mut dummy_g, active_count);
-                fe.jit_ctx.restore_bounds(saved_b);
+                // the last stretch runs as a running drone does: it stops past the window end
+                let t = if r + 1 == i { stop } else { i64::MAX / 2 };
+                if d.op <= t {
+                    let mut dummy_g = 0i64;
+                    let saved_b = fe.jit_ctx.save_bounds();
+                    run_drone_vm(sim, &prog, const_strs, d, &mut fe.jit_ctx, t, false, t, t.saturating_add(1), &mut dummy_g, active_count);
+                    fe.jit_ctx.restore_bounds(saved_b);
+                }
             }
             let kind_ok = if prev.reads[i].kind == 9 || prev.reads[i].kind == 13 {
                 d.se_tag == SE_GET_TIME
@@ -52730,10 +52780,13 @@ mod fast_exec {
             } else {
                 d.se_pure_read_code() == Some((prev.reads[i].kind, prev.reads[i].arg))
             };
-            if d.op != want || !kind_ok {
+            let short = d.se_tag == SE_NONE && d.op > stop && d.op <= want;
+            if !short && (d.op != want || !kind_ok) {
                 panic!("virtual steady pass replay ended at op {} (wanted {})", d.op, want);
             }
+            run_delta = d.op - counted;
         }
+        fe.unflushed_ops += run_delta;
         fe.sync_bits(si);
     }
 
@@ -52831,6 +52884,10 @@ mod fast_exec {
             }
             let prev = fe.drones[si].as_ref().unwrap().cell_prev;
             let n = prev.n as usize;
+            let w_time_op = match fe.drones.get(at) {
+                Some(Some(w)) => Some(w.time_op),
+                _ => None,
+            };
             fe.cell_sleepers.swap_remove(k);
             let prog = fe.prog.clone();
             let active_count = fe.active_count;
@@ -52847,11 +52904,28 @@ mod fast_exec {
                 let a0 = anchor - (prev.reads[vi].op - raw0);
                 let p = a0 - base;
                 let lead = prev.reads[n - 1].op - raw0;
-                let sees = |q: i64| q > g || (q == g && si > at);
+                // The apply loop takes the side effects at one op in passes: every drone's first one at
+                // that op, then the ones a get_time (no ops) put right after it. A read of the pass the
+                // machine state stands in (a0) runs for real in the reference, so it is ordered so; one of
+                // a skipped whole pass is ordered as the reference orders its sleepers' reads (by index).
+                let w_ord = matches!(w_time_op, Some(t) if t == g) as u32;
+                let sees = |q: i64, aj: i64, i: usize| {
+                    q > g
+                        || (q == g
+                            && if aj >= a0 {
+                                let mut r_ord = 0u32;
+                                while (r_ord as usize) < i && prev.reads[i - 1 - r_ord as usize].op == prev.reads[i].op {
+                                    r_ord += 1;
+                                }
+                                (r_ord, si) > (w_ord, at)
+                            } else {
+                                si > at
+                            })
+                };
                 let mut j = (((g - c0 - lead) as f64) / (p as f64)).floor().max(0.0) as i64;
                 let (aj, i) = loop {
                     let aj = c0 + j * p;
-                    if let Some(i) = (0..n).find(|&i| sees(aj + (prev.reads[i].op - raw0))) {
+                    if let Some(i) = (0..n).find(|&i| sees(aj + (prev.reads[i].op - raw0), aj, i)) {
                         break (aj, i);
                     }
                     j += 1;
@@ -52898,10 +52972,15 @@ mod fast_exec {
                                 d.op += 1;
                             }
                             d.clear_se();
-                            let mut dummy_g = 0i64;
-                            let saved_b = fe.jit_ctx.save_bounds();
-                            run_drone_vm(sim, &prog, const_strs, d, &mut fe.jit_ctx, i64::MAX / 2, false, i64::MAX / 2, i64::MAX / 2, &mut dummy_g, active_count);
-                            fe.jit_ctx.restore_bounds(saved_b);
+                            // (a drone the reference has running past its anchor stops past the window end; one
+                            // it rewinds from its anchor reaches a read in the window: the same stop serves both)
+                            let t = if r + 1 == i { fe.win_num } else { i64::MAX / 2 };
+                            if d.op <= t {
+                                let mut dummy_g = 0i64;
+                                let saved_b = fe.jit_ctx.save_bounds();
+                                run_drone_vm(sim, &prog, const_strs, d, &mut fe.jit_ctx, t, false, t, t.saturating_add(1), &mut dummy_g, active_count);
+                                fe.jit_ctx.restore_bounds(saved_b);
+                            }
                         }
                         let want = aj + (prev.reads[i].op - raw0);
                         let kind_ok = if prev.reads[i].kind == 9 || prev.reads[i].kind == 13 {
@@ -52911,17 +52990,24 @@ mod fast_exec {
                         } else {
                             d.se_pure_read_code() == Some((prev.reads[i].kind, prev.reads[i].arg))
                         };
-                        if d.op != want || !kind_ok {
+                        let short = d.se_tag == SE_NONE && d.op > fe.win_num && d.op <= want;
+                        if !short && (d.op != want || !kind_ok) {
                             panic!("fast steady pass replay ended at op {} (wanted {})", d.op, want);
                         }
                     }
                 }
-                let over = if d.virt_over != 0 { (d.op - (fe.win_num + 1)).max(0) } else { 0 };
                 let was = d.virt_over;
-                d.virt_over = over;
-                d.op - old_op + was - over
+                d.virt_over = 0;
+                d.op - old_op + was
             };
-            fe.unflushed_ops += op_delta;
+            let due_now = matches!(fe.drones.get(si), Some(Some(d)) if d.op == g && si > at);
+            if due_now {
+                // its read is due in this pass of the apply loop, which charges the ops it moved back
+                // (as the reference's consume_ops does), before any timer
+                add_power_ops(sim, op_delta);
+            } else {
+                fe.unflushed_ops += op_delta;
+            }
             fe.sync_bits(si);
         }
     }
@@ -53137,9 +53223,10 @@ mod fast_exec {
                 let first = prev.reads[0];
                 let p = c - prev.first_op();
                 let at_first = d.pos() == prev.pos && d.frames.len() == d.pass_depth;
-                let first_match = (first.kind == kind && first.arg == arg)
-                    || (first.kind == 13 && kind == 9)
-                    || (first.kind == 14 && kind == 10 && first.arg == arg);
+                // (as in the reference, a get_time is no pure read: a drone asking for the time never sleeps
+                // at a pass start; it runs, and stops where a running drone does)
+                let first_match = d.se_tag != SE_GET_TIME
+                    && ((first.kind == kind && first.arg == arg) || (first.kind == 14 && kind == 10 && first.arg == arg));
                 if at_first && first_match && p > 0 {
                     let lead = prev.reads[pn - 1].op - first.op;
                     let pflags = prev.flags;
@@ -53979,6 +54066,7 @@ mod fast_exec {
             }
             d.clock_gate = None;
             d.clock_store = false;
+            d.time_op = d.op;
             write_ret!(val_num(t));
             return 0;
         }
@@ -54124,6 +54212,7 @@ mod fast_exec {
             }
             d.clock_gate = None;
             d.clock_store = false;
+            d.time_op = d.op;
             if d.has_pending_ret {
                 let rreg = d.pending_ret_reg as usize;
                 if !regs_base.is_null() {
@@ -55014,31 +55103,141 @@ mod fast_exec {
     /// its time, before any timer due in between (a power drain then charges the ops it runs there).
     #[cold]
     #[inline(never)]
-    fn end_chunk_at_virtual_overshoot(sim: &Sim, fe: &mut FastExec) {
+    fn end_chunk_at_virtual_overshoot(sim: &mut Sim, fe: &mut FastExec, const_strs: &[u64]) {
+        /// The steady pass a virtual sleeper stands in, hashed (0: not memoised; a clock store's
+        /// value changes every pass).
+        fn ov_memo_key(d: &FastDrone) -> u64 {
+            let pr = &d.cell_prev;
+            let n = pr.n as usize;
+            if n == 0 || pr.n13 != 0 || pr.bad {
+                return 0;
+            }
+            let mut h: u64 = 0x9E37_79B9_7F4A_7C15;
+            let mut mix = |x: u64| {
+                h = (h ^ x).wrapping_mul(0x100_0000_01B3).rotate_left(29) ^ 0xC2B2_AE3D_27D4_EB4F;
+            };
+            mix(n as u64 | (pr.flags as u64) << 8);
+            mix(pr.pos);
+            mix(((d.pass_loop.0 as u64) << 32) | d.pass_loop.1 as u64);
+            mix(d.pass_depth as u64);
+            for i in 0..n {
+                let r = &pr.reads[i];
+                mix(r.kind as u64 | (r.arg as u64) << 8 | (pr.rel_ops[i] as u32 as u64) << 32);
+                mix(r.val[0]);
+                if r.kind != 9 {
+                    mix(r.val[1]);
+                }
+                mix(r.val[2]);
+                mix(r.adj.to_bits());
+            }
+            h | 1
+        }
         let g = fe.global_op_count;
         let num = fe.win_num;
-        if g <= num + 1 {
+        if g <= num {
             return;
         }
-        let mut r = g;
+        let mut list: [usize; 8] = [0; 8];
+        let mut nl = 0usize;
+        let mut big: Vec<usize> = Vec::new();
         let mut rem = fe.over_mask;
         while rem != 0 {
             let si = rem.trailing_zeros() as usize;
             rem &= rem - 1;
-            let dp = unsafe { *fe.drone_ptrs.get_unchecked(si) };
-            if !dp.is_null() {
-                let d = unsafe { &*dp };
-                if d.virt_over != 0 {
-                    r = r.min(d.op - d.virt_over);
+            if nl < 8 { list[nl] = si; nl += 1; } else { big.push(si); }
+        }
+        big.extend(fe.over_list.iter().copied());
+        let mut r = g;
+        // straddlers whose stop is not known yet: (si, memo slot, key, a, w)
+        let mut pend: Vec<(usize, usize, u64, i64, i64)> = Vec::new();
+        for k in 0..(nl + big.len()) {
+            let si = if k < nl { list[k] } else { big[k - nl] };
+            let (virt, held) = match fe.drones.get(si) {
+                Some(Some(d)) if d.virt_over != 0 => (d.virt_i != 0, d.op - d.virt_over),
+                _ => continue,
+            };
+            if !virt {
+                r = r.min(held);
+                continue;
+            }
+            // where it stops, if a run of this pass has shown it before
+            let (key, a, w) = {
+                let d = fe.drones[si].as_ref().unwrap();
+                let a = d.op - d.cell_prev.rel_ops[d.virt_i as usize] as i64;
+                (ov_memo_key(d), a, num - a)
+            };
+            let slot = ((key ^ (w as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15)) >> 59) as usize;
+            if key != 0 && w >= 0 && w < i32::MAX as i64 {
+                let d = fe.drones[si].as_mut().unwrap();
+                let e = d.ov_memo[slot];
+                if e.0 == key && e.1 as i64 == w {
+                    let stop = Some(a + e.2 as i64);
+                    if let Some(s2) = stop {
+                        if s2 > num && s2 >= held && s2 <= d.op {
+                            // it stands at `s2`: the ops up to there count as run now
+                            if s2 > held {
+                                add_power_ops(sim, s2 - held);
+                            }
+                            d.virt_over = d.op - s2;
+                            if d.virt_over == 0 && si < 64 {
+                                fe.over_mask &= !(1u64 << si);
+                            }
+                            if d.awaited_drone_id < 0 {
+                                r = r.min(s2);
+                            }
+                            continue;
+                        }
+                    }
+                }
+            }
+            pend.push((si, slot, key, a, w));
+        }
+        // Where an unknown one stops matters only if it can end the chunk, or if a timer (a power drain)
+        // comes before the next chunk, which settles it (settle_virtual_overshoot) as running on.
+        if !pend.is_empty() && r <= num + 1 {
+            let next_exec = if r < g { sim.current_time + dur_mul_i64(sim.op_duration, r - num) } else { fe.next_execution_time };
+            if !matches!(sim.timers.peek(), Some(t) if next_exec >= t.1) {
+                pend.clear();
+            }
+        }
+        for &(si, slot, key, a, w) in pend.iter() {
+            // un-anchor it and run its pass as the reference's drone does, to its first yield past the end
+            if let Some(Some(d)) = fe.drones.get_mut(si) {
+                d.cell_anchor = i64::MIN;
+                d.anchor_flag = false;
+            }
+            if let Some(k2) = fe.cell_sleepers.iter().position(|e| e.si as usize == si) {
+                fe.cell_sleepers.swap_remove(k2);
+            }
+            let u0 = fe.unflushed_ops;
+            materialize_virtual_reads(sim, fe, const_strs, si);
+            let run = fe.unflushed_ops - u0;
+            fe.unflushed_ops = u0;
+            if run != 0 {
+                add_power_ops(sim, run);
+            }
+            if si < 64 {
+                fe.over_mask &= !(1u64 << si);
+            }
+            if let Some(Some(d)) = fe.drones.get_mut(si) {
+                d.last = d.op;
+                if d.awaited_drone_id < 0 {
+                    r = r.min(d.op);
+                }
+                if key != 0 && w >= 0 && w < i32::MAX as i64 && d.op - a < i32::MAX as i64 {
+                    d.ov_memo[slot] = (key, w as i32, (d.op - a) as i32);
+                    d.ov_used = true;
                 }
             }
         }
-        for &si in fe.over_list.iter() {
-            if let Some(Some(d)) = fe.drones.get(si) {
-                if d.virt_over != 0 {
-                    r = r.min(d.op - d.virt_over);
-                }
-            }
+        if !fe.over_list.is_empty() {
+            let mut l = std::mem::take(&mut fe.over_list);
+            l.retain(|&si| matches!(fe.drones.get(si), Some(Some(d)) if d.virt_over != 0));
+            fe.over_list = l;
+        }
+        if fe.cell_sleepers.is_empty() {
+            fe.cell_sleepers_has_water = false;
+            fe.cell_sleepers_has_items = false;
         }
         if r < g && r > num {
             fe.global_op_count = r;
@@ -55067,7 +55266,7 @@ mod fast_exec {
             const_strs, target_run_time,
         );
         if !stop && (fe.over_mask != 0 || !fe.over_list.is_empty()) && !sim.paused {
-            end_chunk_at_virtual_overshoot(sim, fe);
+            end_chunk_at_virtual_overshoot(sim, fe, const_strs);
         }
         stop
     }
