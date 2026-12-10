@@ -35877,7 +35877,9 @@ mod fast_exec {
                             d.cell_prev.op_shift += q - old_anchor;
                             d.op = q;
                             d.cell_anchor = q;
-                            let over = q - (num + 1);
+                            // a pass start beyond the window end: the reference jumps the drone there and
+                            // charges every op at once (only a pass straddling the end runs past it later)
+                            let over = 0;
                             over_adj += d.virt_over - over;
                             d.virt_over = over;
                             let bit = 1u64 << si;
@@ -35899,7 +35901,9 @@ mod fast_exec {
                             d.op = q;
                             d.virt_i = i as u8;
                             d.cell_anchor = q;
-                            let over = (q - (num + 1)).max(0);
+                            // ops past the window end wait for a later chunk only when the pass straddles it
+                            // (i > 0: the drone runs its reads up to the end and stops right past it)
+                            let over = if i > 0 { (q - (num + 1)).max(0) } else { 0 };
                             over_adj += d.virt_over - over;
                             d.virt_over = over;
                             let bit = 1u64 << si;
@@ -35949,7 +35953,7 @@ mod fast_exec {
                                 d.virt_i = i as u8;
                                 d.cell_anchor = q;
                                 d.anchor_flag = true;
-                                let over = (q - (num + 1)).max(0);
+                                let over = if i > 0 { (q - (num + 1)).max(0) } else { 0 };
                                 over_adj += d.virt_over - over;
                                 if si < 64 {
                                     let bit = 1u64 << si;
@@ -38927,7 +38931,6 @@ mod fast_exec {
                             }
                         }
                         keep_snap = exact_same;
-                        func.pass_seen[loop_id as usize].0.store(true, std::sync::atomic::Ordering::Relaxed);
                     } else {
                         drone.cell_prev.mark_bad();
                     }
@@ -38936,7 +38939,10 @@ mod fast_exec {
                     drone.pass_loop = (fid, loop_id);
                     drone.pass_depth = depth;
                     drone.cell_prev.mark_bad();
-                    drone.pass_snap_ok = func.pass_seen[loop_id as usize].0.load(std::sync::atomic::Ordering::Relaxed);
+                    // a loop's first pass takes no snapshot, as in the reference (PassMark): a steady pass
+                    // is recognised only after a pure one, and when a drone sleeps decides when the ops it
+                    // skips are charged
+                    drone.pass_snap_ok = false;
                 }
                 if !keep_snap {
                     drone.clear_pass_snap();
@@ -51650,7 +51656,6 @@ mod fast_exec {
                             }
                         }
                         keep_snap = exact_same;
-                        func.pass_seen[loop_id as usize].0.store(true, std::sync::atomic::Ordering::Relaxed);
                     } else {
                         drone.cell_prev.mark_bad();
                     }
@@ -51659,7 +51664,10 @@ mod fast_exec {
                     drone.pass_loop = (fid, loop_id);
                     drone.pass_depth = depth;
                     drone.cell_prev.mark_bad();
-                    drone.pass_snap_ok = func.pass_seen[loop_id as usize].0.load(std::sync::atomic::Ordering::Relaxed);
+                    // a loop's first pass takes no snapshot, as in the reference (PassMark): a steady pass
+                    // is recognised only after a pure one, and when a drone sleeps decides when the ops it
+                    // skips are charged
+                    drone.pass_snap_ok = false;
                 }
                 if !keep_snap {
                     drone.clear_pass_snap();
@@ -54166,11 +54174,15 @@ mod fast_exec {
             };
             let g = if need_skip {
                 fe.sync_bits(di);
+                let vo0 = unsafe { (*dp).virt_over };
                 let r = match skip_busy_waits_fast::<AVX2>(sim, fe, num, global_op_count) {
                     SkipRes::Direct(g) => g,
                     SkipRes::Moved | SkipRes::NoOp => unsafe { (*dp).op },
                 };
                 fe.unflushed_ops = 0;
+                // a pass straddling the window end leaves its ops past the end (virt_over) to the chunk
+                // that runs them (settle_virtual_overshoot / extend_sleepers_for_chunk charge them then)
+                unsafe { (*dp).last += (*dp).virt_over - vo0; }
                 r
             } else {
                 unsafe { (*dp).op }
@@ -54255,8 +54267,72 @@ mod fast_exec {
         }
     }
 
+    /// Chunk end with a virtual sleeper whose pass straddles the window end (`virt_over != 0`): the
+    /// reference's drone stops right past the end (`d.op - d.virt_over`, i.e. `num + 1`) and runs the
+    /// rest in the next Execute call, so that op count is the global one and the next call starts at
+    /// its time, before any timer due in between (a power drain then charges the ops it runs there).
+    #[cold]
+    #[inline(never)]
+    fn end_chunk_at_virtual_overshoot(sim: &Sim, fe: &mut FastExec) {
+        let g = fe.global_op_count;
+        let num = fe.win_num;
+        if g <= num + 1 {
+            return;
+        }
+        let mut r = g;
+        let mut rem = fe.over_mask;
+        while rem != 0 {
+            let si = rem.trailing_zeros() as usize;
+            rem &= rem - 1;
+            let dp = unsafe { *fe.drone_ptrs.get_unchecked(si) };
+            if !dp.is_null() {
+                let d = unsafe { &*dp };
+                if d.virt_over != 0 {
+                    r = r.min(d.op - d.virt_over);
+                }
+            }
+        }
+        for &si in fe.over_list.iter() {
+            if let Some(Some(d)) = fe.drones.get(si) {
+                if d.virt_over != 0 {
+                    r = r.min(d.op - d.virt_over);
+                }
+            }
+        }
+        if r < g && r > num {
+            fe.global_op_count = r;
+            fe.next_execution_time = sim.current_time + dur_mul_i64(sim.op_duration, r - num);
+        }
+    }
+
     #[inline(always)]
     fn execute_one_chunk_impl<const AVX2: bool>(
+        sim: &mut Sim,
+        fe: &mut FastExec,
+        prog: &FProgram,
+        #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+        jm: Option<&jit::JitModule>,
+        #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+        jit_shared: *const jit::JitShared,
+        const_strs: &[u64],
+        target_run_time: i64,
+    ) -> bool {
+        let stop = execute_one_chunk_impl0::<AVX2>(
+            sim, fe, prog,
+            #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+            jm,
+            #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+            jit_shared,
+            const_strs, target_run_time,
+        );
+        if !stop && (fe.over_mask != 0 || !fe.over_list.is_empty()) && !sim.paused {
+            end_chunk_at_virtual_overshoot(sim, fe);
+        }
+        stop
+    }
+
+    #[inline(always)]
+    fn execute_one_chunk_impl0<const AVX2: bool>(
         sim: &mut Sim,
         fe: &mut FastExec,
         prog: &FProgram,
