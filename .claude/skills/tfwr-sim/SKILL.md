@@ -226,7 +226,7 @@ Measured on 340 opening mutants (`--lines 27-236,280-330`, whole runs, 64 crn se
 - 19 of the fixed screen's top 20 ran all 64 seeds with identical figures. The other one was stopped as futile after 32 seeds; on 512 fresh seeds it came out at -0.11 ± 0.14.
 - None of the top 8 beat 0.3 s on fresh seeds.
 
-Keep `--batch` small for whole runs: a sim process holds about 2-6 MB per simulated run until it exits, and batch 64 x 64 seeds went over 24 GB.
+The Peak RSS row predates 705b7c4: a sim process no longer holds memory per finished run (2,048 seeds: 4.5 GB -> 0.3 GB), only about 40 MB per script that still has runs pending, so `--batch` can be large again.
 
 ## Mutation search (mutsearch.py)
 
@@ -240,7 +240,7 @@ python3 mutsearch.py top r.tsv 40          # best mutants; then re-run the top i
 python3 mutsearch.py emit run_reset.py m.jsonl 193,605 cand.py    # several (non-overlapping) mutants in one file
 ```
 
-A run to Megafarm 1 costs ~0.02 CPU-s and a whole fastest_reset run ~0.9 CPU-s, so ~5,000 early-game mutants x 32 seeds take ~50 min on 8 cores. `TFWR_MAX_RUN_S=<game seconds>` caps a leaderboard run (default 7200) so hung mutants die at ~1.3x the baseline's time (not part of the run-cache key; the harness turns the cache off). First-pass winners are mostly noise (thousands of comparisons): re-screen the top few percent on a second seed base with 256 seeds, then whole runs, then fresh blocks without `--crn`.
+A run to Megafarm 1 costs ~0.003 CPU-s and a whole fastest_reset run ~0.07 CPU-s (since 1a1827c `TFWR_MAX_RUN_S` / `STOCK_PRICE` / `PHASE_DIFF` / `LB_ALL_RUNS` no longer drop the run to the reference interpreter), so ~5,000 early-game mutants x 32 seeds take a few minutes on 4 cores. `TFWR_MAX_RUN_S=<game seconds>` caps a leaderboard run (default 7200) so hung mutants die at ~1.3x the baseline's time (not part of the run-cache key; the harness turns the cache off). First-pass winners are mostly noise (thousands of comparisons): re-screen the top few percent on a second seed base with 256 seeds, then whole runs, then fresh blocks without `--crn`.
 
 ## Early-game unlock-order Pareto-DP (`unlock_order_dp.py`)
 
