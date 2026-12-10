@@ -56276,7 +56276,658 @@ fn print_cactus_lb_diag(label: &str, runs: &[(i32, Vec<CactLbRoundSnap>)], level
 /// (with fresh seeds) until they add up to two hours of game time, and the score is their mean time,
 /// uploaded in whole milliseconds. A run that ends without meeting the goal ends the attempt with
 /// no score. Returns false if any script failed.
-fn run_leaderboards(cfgs: &[Config], first_seed: i32, fixed_runs: Option<i32>, workers: usize, brief: bool) -> bool {
+/// --stop-early: sequential paired comparison of leaderboard runs (see USAGE). The statistics are
+/// self-contained (std only): normal and Student t distributions, and one-sided group-sequential
+/// boundaries from an alpha-spending function, found with the Armitage-McPherson-Rowe recursion
+/// (numerical integration of the joint law of the z statistics at the looks).
+mod seq_stop {
+    /// standard normal density
+    pub fn phi(x: f64) -> f64 {
+        (-0.5 * x * x).exp() * 0.398_942_280_401_432_7
+    }
+
+    /// standard normal lower tail P(Z <= x) (Hart 1968 / West 2005, ~1e-15 absolute)
+    pub fn norm_cdf(x: f64) -> f64 {
+        let xa = x.abs();
+        let tail = if xa > 37.0 {
+            0.0
+        } else {
+            let e = (-xa * xa / 2.0).exp();
+            if xa < 7.071_067_811_865_47 {
+                let mut n = 3.526_249_659_989_11e-2 * xa + 0.700_383_064_443_688;
+                n = n * xa + 6.373_962_203_531_65;
+                n = n * xa + 33.912_866_078_383;
+                n = n * xa + 112.079_291_497_871;
+                n = n * xa + 221.213_596_169_931;
+                n = n * xa + 220.206_867_912_376;
+                let mut d = 8.838_834_764_831_84e-2 * xa + 1.755_667_163_182_64;
+                d = d * xa + 16.064_177_579_207;
+                d = d * xa + 86.780_732_202_946_1;
+                d = d * xa + 296.564_248_779_674;
+                d = d * xa + 637.333_633_378_831;
+                d = d * xa + 793.826_512_519_948;
+                d = d * xa + 440.413_735_824_752;
+                e * n / d
+            } else {
+                let mut b = xa + 0.65;
+                b = xa + 4.0 / b;
+                b = xa + 3.0 / b;
+                b = xa + 2.0 / b;
+                b = xa + 1.0 / b;
+                e / b / 2.506_628_274_631
+            }
+        };
+        if x > 0.0 { 1.0 - tail } else { tail }
+    }
+
+    /// upper tail P(Z > x), accurate far out in the tail
+    pub fn norm_sf(x: f64) -> f64 {
+        norm_cdf(-x)
+    }
+
+    /// x with P(Z <= x) = p (Acklam's rational start, two Halley steps)
+    pub fn norm_inv(p: f64) -> f64 {
+        if p <= 0.0 {
+            return f64::NEG_INFINITY;
+        }
+        if p >= 1.0 {
+            return f64::INFINITY;
+        }
+        const A: [f64; 6] = [-3.969683028665376e+01, 2.209460984245205e+02, -2.759285104469687e+02, 1.383577518672690e+02, -3.066479806614716e+01, 2.506628277459239e+00];
+        const B: [f64; 5] = [-5.447609879822406e+01, 1.615858368580409e+02, -1.556989798598866e+02, 6.680131188771972e+01, -1.328068155288572e+01];
+        const C: [f64; 6] = [-7.784894002430293e-03, -3.223964580411365e-01, -2.400758277161838e+00, -2.549732539343734e+00, 4.374664141464968e+00, 2.938163982698783e+00];
+        const D: [f64; 4] = [7.784695709041462e-03, 3.224671290700398e-01, 2.445134137142996e+00, 3.754408661907416e+00];
+        let pl = 0.02425;
+        let mut x = if p < pl {
+            let q = (-2.0 * p.ln()).sqrt();
+            (((((C[0] * q + C[1]) * q + C[2]) * q + C[3]) * q + C[4]) * q + C[5]) / ((((D[0] * q + D[1]) * q + D[2]) * q + D[3]) * q + 1.0)
+        } else if p <= 1.0 - pl {
+            let q = p - 0.5;
+            let r = q * q;
+            (((((A[0] * r + A[1]) * r + A[2]) * r + A[3]) * r + A[4]) * r + A[5]) * q / (((((B[0] * r + B[1]) * r + B[2]) * r + B[3]) * r + B[4]) * r + 1.0)
+        } else {
+            let q = (-2.0 * (1.0 - p).ln()).sqrt();
+            -(((((C[0] * q + C[1]) * q + C[2]) * q + C[3]) * q + C[4]) * q + C[5]) / ((((D[0] * q + D[1]) * q + D[2]) * q + D[3]) * q + 1.0)
+        };
+        for _ in 0..2 {
+            // in the upper half work with the upper tail, which keeps its precision
+            let e = if x > 0.0 { (1.0 - p) - norm_sf(x) } else { norm_cdf(x) - p };
+            let u = e * (2.0 * std::f64::consts::PI).sqrt() * (x * x / 2.0).exp();
+            x -= u / (1.0 + x * u / 2.0);
+        }
+        x
+    }
+
+    /// ln Gamma(x), x > 0 (Lanczos, g = 7, 9 terms)
+    pub fn ln_gamma(x: f64) -> f64 {
+        const G: [f64; 9] = [
+            0.999_999_999_999_809_93,
+            676.520_368_121_885_1,
+            -1_259.139_216_722_402_8,
+            771.323_428_777_653_13,
+            -176.615_029_162_140_59,
+            12.507_343_278_686_905,
+            -0.138_571_095_265_720_12,
+            9.984_369_578_019_571_6e-6,
+            1.505_632_735_149_311_6e-7,
+        ];
+        if x < 0.5 {
+            // reflection
+            let pi = std::f64::consts::PI;
+            return (pi / (pi * x).sin()).ln() - ln_gamma(1.0 - x);
+        }
+        let x = x - 1.0;
+        let mut a = G[0];
+        let t = x + 7.5;
+        for (i, g) in G.iter().enumerate().skip(1) {
+            a += g / (x + i as f64);
+        }
+        0.5 * (2.0 * std::f64::consts::PI).ln() + (x + 0.5) * t.ln() - t + a.ln()
+    }
+
+    /// continued fraction for the incomplete beta function (modified Lentz)
+    fn beta_cf(a: f64, b: f64, x: f64) -> f64 {
+        const FPMIN: f64 = 1e-300;
+        let (qab, qap, qam) = (a + b, a + 1.0, a - 1.0);
+        let mut c = 1.0;
+        let mut d = 1.0 - qab * x / qap;
+        if d.abs() < FPMIN {
+            d = FPMIN;
+        }
+        d = 1.0 / d;
+        let mut h = d;
+        for m in 1..400 {
+            let m = m as f64;
+            let m2 = 2.0 * m;
+            let aa = m * (b - m) * x / ((qam + m2) * (a + m2));
+            d = 1.0 + aa * d;
+            if d.abs() < FPMIN {
+                d = FPMIN;
+            }
+            c = 1.0 + aa / c;
+            if c.abs() < FPMIN {
+                c = FPMIN;
+            }
+            d = 1.0 / d;
+            h *= d * c;
+            let aa = -(a + m) * (qab + m) * x / ((a + m2) * (qap + m2));
+            d = 1.0 + aa * d;
+            if d.abs() < FPMIN {
+                d = FPMIN;
+            }
+            c = 1.0 + aa / c;
+            if c.abs() < FPMIN {
+                c = FPMIN;
+            }
+            d = 1.0 / d;
+            let del = d * c;
+            h *= del;
+            if (del - 1.0).abs() < 3e-16 {
+                break;
+            }
+        }
+        h
+    }
+
+    /// regularized incomplete beta I_x(a, b)
+    pub fn beta_inc(a: f64, b: f64, x: f64) -> f64 {
+        if x <= 0.0 {
+            return 0.0;
+        }
+        if x >= 1.0 {
+            return 1.0;
+        }
+        let bt = (ln_gamma(a + b) - ln_gamma(a) - ln_gamma(b) + a * x.ln() + b * (1.0 - x).ln()).exp();
+        if x < (a + 1.0) / (a + b + 2.0) {
+            bt * beta_cf(a, b, x) / a
+        } else {
+            1.0 - bt * beta_cf(b, a, 1.0 - x) / b
+        }
+    }
+
+    /// Student t upper tail P(T > t) with df degrees of freedom
+    pub fn t_sf(t: f64, df: f64) -> f64 {
+        let x = df / (df + t * t);
+        let p = 0.5 * beta_inc(df / 2.0, 0.5, x);
+        if t >= 0.0 { p } else { 1.0 - p }
+    }
+
+    /// t with P(T > t) = p, for p < 0.5 (bisection: monotone and exact to ~1e-12)
+    pub fn t_inv_sf(p: f64, df: f64) -> f64 {
+        if p <= 0.0 {
+            return f64::INFINITY;
+        }
+        if df > 1e7 {
+            return -norm_inv(p);
+        }
+        let (mut lo, mut hi) = (0.0f64, 1.0f64);
+        while t_sf(hi, df) > p {
+            hi *= 2.0;
+            if hi > 1e12 {
+                return f64::INFINITY;
+            }
+        }
+        for _ in 0..200 {
+            let mid = 0.5 * (lo + hi);
+            if t_sf(mid, df) > p {
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+            if hi - lo <= 1e-12 * hi {
+                break;
+            }
+        }
+        0.5 * (lo + hi)
+    }
+
+    /// alpha-spending functions: the share of a one-sided error `a` spent by information fraction t
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    pub enum Spend {
+        /// Lan-DeMets O'Brien-Fleming type: 2 - 2 Phi(z_{a/2} / sqrt(t)); almost nothing early
+        Obf,
+        /// Lan-DeMets Pocock type: a ln(1 + (e - 1) t); nearly even over the looks
+        Pocock,
+    }
+
+    pub fn spent(kind: Spend, t: f64, a: f64) -> f64 {
+        let t = t.clamp(0.0, 1.0);
+        if t <= 0.0 {
+            return 0.0;
+        }
+        match kind {
+            Spend::Obf => (2.0 * norm_sf(norm_inv(1.0 - a / 2.0) / t.sqrt())).min(a),
+            Spend::Pocock => a * (1.0 + (std::f64::consts::E - 1.0) * t).ln(),
+        }
+    }
+
+    /// One-sided upper boundaries c_k (z scale) for looks at information fractions ts (increasing,
+    /// last 1): under no effect, P(Z_j < c_j for j < k, Z_k >= c_k) = spent(t_k) - spent(t_{k-1}),
+    /// so the chance of ever crossing is `a`. Z_k is a standardized sum with independent
+    /// increments; its sub-density on the continuation region is carried from look to look on a
+    /// grid (Simpson's rule), cut at -8 sd below (mass there ~1e-15).
+    pub fn boundaries(ts: &[f64], a: f64, kind: Spend) -> Vec<f64> {
+        const GRID: usize = 600; // even
+        const CAP: f64 = 40.0; // "never": a look that spends nothing
+        let mut cs = Vec::with_capacity(ts.len());
+        // grid points on the score scale (S_k = Z_k sqrt(t_k)) with Simpson weight x density
+        let mut pts: Vec<(f64, f64)> = Vec::new();
+        let (mut tprev, mut prev_spent) = (0.0f64, 0.0f64);
+        for (k, &t) in ts.iter().enumerate() {
+            let target = spent(kind, t, a) - prev_spent;
+            let sd = (t - tprev).max(1e-300).sqrt();
+            let c = if target <= 1e-300 {
+                CAP
+            } else if k == 0 {
+                (-norm_inv(target)).min(CAP)
+            } else {
+                let exit = |c: f64| -> f64 {
+                    let ub = c * t.sqrt();
+                    pts.iter().map(|&(u, w)| w * norm_sf((ub - u) / sd)).sum::<f64>()
+                };
+                let (mut lo, mut hi) = (-10.0f64, CAP);
+                if exit(hi) > target {
+                    CAP
+                } else {
+                    for _ in 0..90 {
+                        let mid = 0.5 * (lo + hi);
+                        if exit(mid) > target {
+                            lo = mid;
+                        } else {
+                            hi = mid;
+                        }
+                    }
+                    0.5 * (lo + hi)
+                }
+            };
+            cs.push(c);
+            prev_spent += target.max(0.0);
+            if k + 1 == ts.len() {
+                break;
+            }
+            let ub = c.min(CAP) * t.sqrt();
+            let lb = -8.0 * t.sqrt();
+            let h = (ub - lb).max(1e-12) / GRID as f64;
+            let mut next = Vec::with_capacity(GRID + 1);
+            for i in 0..=GRID {
+                let s = lb + i as f64 * h;
+                let w = h / 3.0 * if i == 0 || i == GRID { 1.0 } else if i % 2 == 1 { 4.0 } else { 2.0 };
+                let dens = if k == 0 { phi(s / sd) / sd } else { pts.iter().map(|&(u, wu)| wu * phi((s - u) / sd)).sum::<f64>() / sd };
+                next.push((s, w * dens));
+            }
+            pts = next;
+            tprev = t;
+        }
+        cs
+    }
+
+    /// --stop-early[=min=S,alpha=A,beta=B,first=N]
+    #[derive(Clone, Debug)]
+    pub struct Plan {
+        /// smallest saving worth having (s); enables the futility stop
+        pub min: Option<f64>,
+        /// two-sided error of better/worse (each side alpha/2)
+        pub alpha: f64,
+        /// chance of a futility stop when the candidate saves at least `min`
+        pub beta: f64,
+        /// seeds in the first round; each later round doubles the seeds so far
+        pub first: usize,
+        /// stop as Same once this many seeds all gave exactly the base's time (None: the first
+        /// round; Some(0): only at the last round)
+        pub same: Option<usize>,
+        /// look sizes (cumulative seeds), last = --seeds
+        pub looks: Vec<usize>,
+        /// z-scale boundaries per look: better (OBF-type spending of alpha/2), worse (Pocock-type,
+        /// alpha/2), futility (Pocock-type, beta)
+        pub zb: Vec<f64>,
+        pub zw: Vec<f64>,
+        pub zf: Vec<f64>,
+    }
+
+    impl Plan {
+        pub fn parse(spec: &str) -> Result<Plan, String> {
+            let mut p = Plan { min: None, alpha: 0.05, beta: 0.1, first: 16, same: None, looks: Vec::new(), zb: Vec::new(), zw: Vec::new(), zf: Vec::new() };
+            for part in spec.split(',').map(|s| s.trim()).filter(|s| !s.is_empty()) {
+                let (k, v) = part.split_once('=').ok_or_else(|| format!("--stop-early: `{}` is not key=value", part))?;
+                let num = |what: &str| -> Result<f64, String> { v.trim().trim_end_matches('s').parse::<f64>().map_err(|_| format!("--stop-early: {} needs a number, got `{}`", what, v)) };
+                match k.trim() {
+                    "min" => {
+                        let x = num("min")?;
+                        if !(x > 0.0) {
+                            return Err("--stop-early: min must be > 0 seconds".into());
+                        }
+                        p.min = Some(x);
+                    }
+                    "alpha" => p.alpha = num("alpha")?,
+                    "beta" => p.beta = num("beta")?,
+                    "first" => {
+                        let x = num("first")?;
+                        if x < 2.0 || x.fract() != 0.0 {
+                            return Err("--stop-early: first must be a whole number >= 2".into());
+                        }
+                        p.first = x as usize;
+                    }
+                    "same" => {
+                        let x = num("same")?;
+                        if x < 0.0 || x.fract() != 0.0 {
+                            return Err("--stop-early: same must be a whole number of seeds (0: never stop early as same)".into());
+                        }
+                        p.same = Some(x as usize);
+                    }
+                    other => return Err(format!("--stop-early: unknown key `{}` (min, alpha, beta, first, same)", other)),
+                }
+            }
+            if !(p.alpha > 0.0 && p.alpha < 1.0) || !(p.beta > 0.0 && p.beta < 0.5) {
+                return Err("--stop-early: alpha must be in (0, 1) and beta in (0, 0.5)".into());
+            }
+            Ok(p)
+        }
+
+        /// fixes the looks for at most n seeds: first, 2 first, 4 first, ... (each < n), then n
+        pub fn set_max(&mut self, n: usize) {
+            let mut looks = Vec::new();
+            let mut k = self.first;
+            while k < n {
+                looks.push(k);
+                k *= 2;
+            }
+            looks.push(n);
+            let ts: Vec<f64> = looks.iter().map(|&k| k as f64 / n as f64).collect();
+            self.zb = boundaries(&ts, self.alpha / 2.0, Spend::Obf);
+            self.zw = boundaries(&ts, self.alpha / 2.0, Spend::Pocock);
+            self.zf = if self.min.is_some() { boundaries(&ts, self.beta, Spend::Pocock) } else { vec![f64::INFINITY; looks.len()] };
+            self.looks = looks;
+        }
+    }
+
+    /// z boundary -> t boundary with the same one-sided tail at df degrees of freedom
+    pub fn t_bound(z: f64, df: f64) -> f64 {
+        if !z.is_finite() || z >= 39.0 {
+            return f64::INFINITY;
+        }
+        t_inv_sf(norm_sf(z), df)
+    }
+
+    #[derive(Clone, Debug, PartialEq)]
+    pub enum Verdict {
+        /// credibly faster than the base
+        Better,
+        /// credibly slower
+        Worse,
+        /// credibly not `min` seconds faster
+        Futile,
+        /// every seed so far gave exactly the base's time
+        Same,
+        /// ran every seed without a decision
+        Undecided,
+        /// one of its runs failed (the seed)
+        Failed(i32),
+        /// the base's run failed (the seed): no decision
+        BaseFailed(i32),
+    }
+
+    #[derive(Clone, Debug)]
+    pub struct Decision {
+        pub verdict: Verdict,
+        /// seeds compared when it stopped
+        pub n: usize,
+        /// the look (0-based) it stopped at
+        pub look: usize,
+        /// t statistics and the boundaries they were held against
+        pub t: f64,
+        pub tb: f64,
+        pub tw: f64,
+        pub tf: f64,
+        pub t_min: f64,
+    }
+
+    /// The decision after look `look` from the paired differences (candidate - base) of the seeds
+    /// so far; None = run the next round. The t statistic's degrees of freedom are the number of
+    /// seeds whose time changed at all, minus one: unchanged seeds carry no information about the
+    /// spread of a change, and a change that moves few seeds must not look precise.
+    pub fn decide(plan: &Plan, look: usize, d: &[f64]) -> Option<Decision> {
+        let n = d.len();
+        let last = look + 1 >= plan.looks.len();
+        let changed = d.iter().filter(|x| x.abs() > 1e-9).count();
+        let mut out = Decision { verdict: Verdict::Undecided, n, look, t: 0.0, tb: f64::INFINITY, tw: f64::INFINITY, tf: f64::INFINITY, t_min: 0.0 };
+        if changed == 0 {
+            // no statistical claim: a change that moves few seeds may not have shown yet
+            let at = match plan.same {
+                None => plan.first,
+                Some(0) => usize::MAX,
+                Some(k) => k,
+            };
+            if n >= at || last {
+                out.verdict = Verdict::Same;
+                return Some(out);
+            }
+            return None;
+        }
+        if changed >= 2 && n >= 2 {
+            let k = n as f64;
+            let mean = d.iter().sum::<f64>() / k;
+            let var = d.iter().map(|x| (x - mean) * (x - mean)).sum::<f64>() / (k - 1.0);
+            let se = (var / k).sqrt();
+            let df = (changed - 1) as f64;
+            let ts = |x: f64| -> f64 {
+                if se > 0.0 {
+                    x / se
+                } else if x > 0.0 {
+                    f64::INFINITY
+                } else if x < 0.0 {
+                    f64::NEG_INFINITY
+                } else {
+                    0.0
+                }
+            };
+            out.t = ts(mean);
+            out.tb = t_bound(plan.zb[look], df);
+            out.tw = t_bound(plan.zw[look], df);
+            out.tf = t_bound(plan.zf[look], df);
+            if let Some(m) = plan.min {
+                out.t_min = ts(mean + m);
+            }
+            if out.t >= out.tw {
+                out.verdict = Verdict::Worse;
+                return Some(out);
+            }
+            if out.t <= -out.tb {
+                out.verdict = Verdict::Better;
+                return Some(out);
+            }
+            if plan.min.is_some() && out.t_min >= out.tf {
+                out.verdict = Verdict::Futile;
+                return Some(out);
+            }
+        }
+        if last { Some(out) } else { None }
+    }
+}
+
+fn clone_config(c: &Config) -> Config {
+    Config {
+        script: c.script.clone(),
+        item: c.item.clone(),
+        unlocks: c.unlocks.clone(),
+        items: c.items.clone(),
+        world_size: c.world_size,
+        max_drones: c.max_drones,
+        fps: c.fps,
+        echo: c.echo,
+        leaderboard: c.leaderboard,
+        tweak: c.tweak.clone(),
+        profile: c.profile,
+        audit: c.audit,
+        fork: c.fork.clone(),
+    }
+}
+
+/// Runs every (config, seed) job on `workers` threads of the SimPool and returns the results in
+/// job order (whatever order they finish in).
+fn run_jobs(cfgs: &std::sync::Arc<Vec<Config>>, jobs: Vec<(usize, i32)>, workers: usize) -> Vec<R<RunResult>> {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+    let n = jobs.len();
+    if n == 0 {
+        return Vec::new();
+    }
+    let jobs = Arc::new(jobs);
+    let next = Arc::new(AtomicUsize::new(0));
+    let (tx, rx) = std::sync::mpsc::channel::<(usize, R<RunResult>)>();
+    let nworkers = workers.max(1).min(n);
+    let pool = SimPool::global();
+    pool.ensure_threads(nworkers);
+    for _ in 0..nworkers {
+        let (tx, jobs, next, cfgs) = (tx.clone(), jobs.clone(), next.clone(), cfgs.clone());
+        pool.submit(Box::new(move || loop {
+            let j = next.fetch_add(1, Ordering::Relaxed);
+            if j >= jobs.len() {
+                break;
+            }
+            let (c, seed) = jobs[j];
+            let r = run_once(&cfgs[c], seed);
+            if tx.send((j, r)).is_err() {
+                break;
+            }
+        }));
+    }
+    drop(tx);
+    let mut out: Vec<Option<R<RunResult>>> = (0..n).map(|_| None).collect();
+    for (j, r) in rx.iter() {
+        out[j] = Some(r);
+    }
+    out.into_iter().map(|r| r.unwrap_or_else(|| Err("the run did not finish".into()))).collect()
+}
+
+/// --stop-early: runs cfgs[0] (the base) and every candidate on the plan's rounds of seeds, and
+/// after each round decides each candidate still running from its paired differences so far
+/// (seq_stop::decide). A decided candidate runs no more seeds, and the base runs a round only while
+/// some candidate does, so each script has run a prefix of the seeds a fixed --seeds run would.
+/// The decision depends only on those results in seed order (never on which run finished first),
+/// so it is the same for any --jobs and with or without the run cache. As without the option, a
+/// script stops at its first failed run (an error or a run that missed the goal), which is kept
+/// last in its results; a candidate with a failed run is decided Failed, and a failed base run
+/// leaves every candidate still running BaseFailed. With STOCK_PRICE the differences are the
+/// stock-adjusted ones (time minus the end-stock difference at those prices), as mutsearch ranks.
+fn run_rounds(cfgs: &[Config], first_seed: i32, plan: &seq_stop::Plan, workers: usize, stock_price: &[(usize, f64)]) -> (Vec<Vec<(i32, R<RunResult>)>>, Vec<Option<seq_stop::Decision>>, Vec<usize>) {
+    use seq_stop::{Decision, Verdict};
+    let ns = cfgs.len();
+    let shared = std::sync::Arc::new(cfgs.iter().map(clone_config).collect::<Vec<_>>());
+    let mut res: Vec<Vec<(i32, R<RunResult>)>> = (0..ns).map(|_| Vec::new()).collect();
+    let mut stopped = vec![false; ns];
+    let mut dec: Vec<Option<Decision>> = vec![None; ns];
+    // runs started per script (a round's runs after a failed one included)
+    let mut started = vec![0usize; ns];
+    // only the first run (and a failed one) is printed in full unless LB_ALL_RUNS is set
+    let keep_output = std::env::var("LB_ALL_RUNS").is_ok();
+    let stop = |verdict: Verdict, n: usize, look: usize| Decision { verdict, n, look, t: 0.0, tb: f64::INFINITY, tw: f64::INFINITY, tf: f64::INFINITY, t_min: 0.0 };
+    let mut lo = 0usize;
+    for (look, &hi) in plan.looks.iter().enumerate() {
+        let active: Vec<usize> = (1..ns).filter(|&c| dec[c].is_none()).collect();
+        if active.is_empty() {
+            break;
+        }
+        let mut who = vec![0usize];
+        who.extend(active.iter().copied());
+        let jobs: Vec<(usize, i32)> = (lo..hi).flat_map(|s| who.iter().map(move |&c| (c, first_seed.wrapping_add(s as i32)))).collect();
+        for &(c, _) in jobs.iter() {
+            started[c] += 1;
+        }
+        let out = run_jobs(&shared, jobs.clone(), workers);
+        // jobs go seed by seed, so each script's results arrive in seed order
+        for (&(c, seed), r) in jobs.iter().zip(out.into_iter()) {
+            if stopped[c] {
+                continue;
+            }
+            let failed = match &r {
+                Ok(r) => !r.lb_success,
+                Err(_) => true,
+            };
+            let mut r = r;
+            if !failed && !keep_output && !res[c].is_empty() {
+                if let Ok(x) = r.as_mut() {
+                    x.output = Vec::new();
+                }
+            }
+            res[c].push((seed, r));
+            if failed {
+                stopped[c] = true;
+            }
+        }
+        if stopped[0] {
+            let seed = res[0].last().map(|x| x.0).unwrap_or(first_seed);
+            for &c in active.iter() {
+                dec[c] = Some(stop(Verdict::BaseFailed(seed), res[c].len().min(res[0].len().saturating_sub(1)), look));
+            }
+            break;
+        }
+        for &c in active.iter() {
+            if stopped[c] {
+                let seed = res[c].last().map(|x| x.0).unwrap_or(first_seed);
+                dec[c] = Some(stop(Verdict::Failed(seed), res[c].len(), look));
+                continue;
+            }
+            let d: Vec<f64> = res[c]
+                .iter()
+                .zip(res[0].iter())
+                .map(|((_, a), (_, b))| match (a, b) {
+                    (Ok(a), Ok(b)) => a.elapsed - b.elapsed - stock_price.iter().map(|(id, price)| price * (a.end_items[*id] - b.end_items[*id])).sum::<f64>(),
+                    _ => 0.0, // not reached: failed runs end a script's results
+                })
+                .collect();
+            dec[c] = seq_stop::decide(plan, look, &d);
+        }
+        lo = hi;
+    }
+    (res, dec, started)
+}
+
+/// one line per candidate under its paired line: what --stop-early decided and why
+fn stop_early_line(plan: &seq_stop::Plan, d: &seq_stop::Decision, adjusted: bool) -> String {
+    use seq_stop::Verdict;
+    let nmax = *plan.looks.last().unwrap_or(&0);
+    let k = plan.looks.len();
+    let head = |what: &str| format!("stop-early: {} after {} of {} seeds", what, d.n, nmax);
+    let round = format!("{}round {} of {}", if adjusted { "stock-adjusted, " } else { "" }, d.look + 1, k);
+    let tt = |x: f64| if x.is_finite() { format!("{:.2}", x) } else { "inf".to_string() };
+    let ts = |x: f64| {
+        if !x.is_finite() {
+            if x > 0.0 { "+inf".to_string() } else { "-inf".to_string() }
+        } else if x.abs() >= 1e6 {
+            // a constant shift: every seed moved by the same amount
+            format!("{:+.1e}", x)
+        } else {
+            format!("{:+.2}", x)
+        }
+    };
+    match &d.verdict {
+        Verdict::Better => format!("{} (credibly faster; {}: t {} <= -{})", head("better"), round, ts(d.t), tt(d.tb)),
+        Verdict::Worse => format!("{} (credibly slower; {}: t {} >= {})", head("worse"), round, ts(d.t), tt(d.tw)),
+        Verdict::Futile => format!(
+            "{} (credibly not {}s faster; {}: t {} vs -{}s {} >= {})",
+            head("futile"),
+            plan.min.unwrap_or(0.0),
+            round,
+            ts(d.t),
+            plan.min.unwrap_or(0.0),
+            ts(d.t_min),
+            tt(d.tf)
+        ),
+        Verdict::Same => format!("{} (the base's time on every seed so far; no statistical claim, a change that moves few seeds needs a fixed run)", head("same")),
+        Verdict::Undecided => {
+            if d.tw.is_finite() || d.tb.is_finite() {
+                let fut = if plan.min.is_some() { format!(", t vs -{}s {} < {}", plan.min.unwrap_or(0.0), ts(d.t_min), tt(d.tf)) } else { String::new() };
+                format!("{} (the most; t {} within -{} .. {}{})", head("undecided"), ts(d.t), tt(d.tb), tt(d.tw), fut)
+            } else {
+                format!("{} (the most; fewer than 2 seeds changed)", head("undecided"))
+            }
+        }
+        Verdict::Failed(s) => format!("{} (its run on seed {} failed; never called better)", head("failed"), s),
+        Verdict::BaseFailed(s) => format!("{} (the base's run on seed {} failed; no decision)", head("basefailed"), s),
+    }
+}
+
+fn run_leaderboards(cfgs: &[Config], first_seed: i32, fixed_runs: Option<i32>, workers: usize, brief: bool, early: Option<&seq_stop::Plan>) -> bool {
     let mut all_ok = true;
     let mut rows: Vec<(f64, String)> = Vec::new();
     let phase_diff = std::env::var("PHASE_DIFF").is_ok();
@@ -56316,6 +56967,18 @@ fn run_leaderboards(cfgs: &[Config], first_seed: i32, fixed_runs: Option<i32>, w
     let mut cdiag_by_script: Vec<Vec<(i32, Vec<CactLbRoundSnap>)>> = Vec::new();
     let mut segs_by_seed: Vec<std::collections::BTreeMap<i32, Vec<(String, f64, f64)>>> = Vec::new();
     let mut warn_totals: Vec<std::collections::BTreeMap<String, u64>> = Vec::new();
+    // --stop-early: every script's runs come from the rounds, and each candidate has a decision
+    let mut early_runs: Option<(Vec<Vec<(i32, R<RunResult>)>>, Vec<Option<seq_stop::Decision>>, Vec<usize>)> = early.map(|plan| {
+        let owned: Vec<Config> = cfgs
+            .iter()
+            .map(|c| {
+                let mut o = clone_config(c);
+                o.profile = c.profile || phase_diff;
+                o
+            })
+            .collect();
+        run_rounds(&owned, first_seed, plan, workers, &stock_price)
+    });
     for (ci, cfg_in) in cfgs.iter().enumerate() {
         let cfg_owned = Config {
             script: cfg_in.script.clone(),
@@ -56342,7 +57005,7 @@ fn run_leaderboards(cfgs: &[Config], first_seed: i32, fixed_runs: Option<i32>, w
         let mut failure: Option<String> = None;
         let limit = fixed_runs.map(|n| n.max(1) as usize);
         let budget = if fixed_runs.is_none() { Some(LEADERBOARD_TOTAL_SECONDS) } else { None };
-        run_stream(cfg, first_seed, workers, limit, budget, |seed, r| {
+        let mut accept = |seed: i32, r: R<RunResult>| -> bool {
             let r = match r {
                 Ok(r) => r,
                 Err(e) => {
@@ -56367,7 +57030,17 @@ fn run_leaderboards(cfgs: &[Config], first_seed: i32, fixed_runs: Option<i32>, w
                 return false;
             }
             !(fixed_runs.is_none() && total >= LEADERBOARD_TOTAL_SECONDS)
-        });
+        };
+        match early_runs.as_mut() {
+            Some((res, _, _)) => {
+                for (seed, r) in std::mem::take(&mut res[ci]) {
+                    if !accept(seed, r) {
+                        break;
+                    }
+                }
+            }
+            None => run_stream(cfg, first_seed, workers, limit, budget, &mut accept),
+        }
         let n = runs.iter().filter(|(_, r)| r.lb_success).count();
         by_seed.push(runs.iter().filter(|(_, r)| r.lb_success).map(|(s, r)| (*s, r.elapsed)).collect());
         if !stock_price.is_empty() {
@@ -56481,8 +57154,15 @@ fn run_leaderboards(cfgs: &[Config], first_seed: i32, fixed_runs: Option<i32>, w
                     d.push(t - t0);
                 }
             }
+            let early_dec = match (early, early_runs.as_ref()) {
+                (Some(plan), Some((_, dec, _))) => dec[ci].as_ref().map(|d| stop_early_line(plan, d, !stock_price.is_empty())),
+                _ => None,
+            };
             if d.len() < 2 {
                 println!("  {}: fewer than 2 seeds in common", cfgs[ci].script.display());
+                if let Some(l) = &early_dec {
+                    println!("    {}", l);
+                }
                 continue;
             }
             let k = d.len() as f64;
@@ -56510,6 +57190,9 @@ fn run_leaderboards(cfgs: &[Config], first_seed: i32, fixed_runs: Option<i32>, w
                 let var = adj.iter().map(|x| (x - mean) * (x - mean)).sum::<f64>() / (k - 1.0);
                 let stock: Vec<String> = stock_price.iter().zip(more.iter()).map(|((id, _), m)| format!("{} {:+.2}", ITEM_NAMES[*id], m / k)).collect();
                 println!("    stock-adjusted {:+.4}s ± {:.4}s  (end stock vs base: {})", mean, (var / k).sqrt(), stock.join(", "));
+            }
+            if let Some(l) = &early_dec {
+                println!("    {}", l);
             }
             if cdiag_lvl > 0 {
                 let bmap: std::collections::HashMap<i32, &[CactLbRoundSnap]> = cdiag_by_script[0].iter().map(|(s, v)| (*s, v.as_slice())).collect();
@@ -56567,6 +57250,40 @@ fn run_leaderboards(cfgs: &[Config], first_seed: i32, fixed_runs: Option<i32>, w
                     println!("  Warnings base={:?} vs cand={:?}", warn_totals[0], warn_totals[ci]);
                 }
             }
+        }
+        if let (Some(plan), Some((_, dec, started))) = (early, early_runs.as_ref()) {
+            // runs simulated (or read from the run cache): the base's, then the candidates'
+            let nmax = *plan.looks.last().unwrap_or(&0);
+            let base_n = started[0];
+            let cand: usize = started[1..].iter().sum();
+            let fixed = nmax * cfgs.len();
+            let mut counts: Vec<(&str, usize)> = Vec::new();
+            for d in dec.iter().flatten() {
+                let w = match d.verdict {
+                    seq_stop::Verdict::Better => "better",
+                    seq_stop::Verdict::Worse => "worse",
+                    seq_stop::Verdict::Futile => "futile",
+                    seq_stop::Verdict::Same => "same",
+                    seq_stop::Verdict::Undecided => "undecided",
+                    seq_stop::Verdict::Failed(_) => "failed",
+                    seq_stop::Verdict::BaseFailed(_) => "basefailed",
+                };
+                match counts.iter_mut().find(|x| x.0 == w) {
+                    Some(x) => x.1 += 1,
+                    None => counts.push((w, 1)),
+                }
+            }
+            println!(
+                "  stop-early: {} runs of the {} a fixed --seeds {} takes ({:.0}%): base {}, candidates {}; rounds at {} seeds; {}",
+                base_n + cand,
+                fixed,
+                nmax,
+                100.0 * (base_n + cand) as f64 / fixed.max(1) as f64,
+                base_n,
+                cand,
+                plan.looks.iter().map(|x| x.to_string()).collect::<Vec<_>>().join("/"),
+                counts.iter().map(|(w, n)| format!("{} {}", w, n)).collect::<Vec<_>>().join(", ")
+            );
         }
     }
     if cdiag_lvl > 0 {
@@ -56906,7 +57623,7 @@ const USAGE: &str = "usage: tfwr_sim <script.py>... [--seed N] [--seeds N] [--jo
                 [--save save.json] [--size N] [--drones N] [--set unlock=level] [--give item=n]
                 [--fps N] [--quiet] [--brief] [--leaderboard NAME]
                 [--profile] [--audit] [--whatif] [--whatif-step F] [--tweak name=factor,...] [--until unlock[=level]]
-                [--fork-at unlock[=level]] [--fork-from base.py]
+                [--fork-at unlock[=level]] [--fork-from base.py] [--stop-early[=min=S,...]]
 
 Runs each script on a fresh farm with the unlocks and items from save.json and reports what it
 produced. Every run simulates one game minute, or longer (up to ten) if the script needs it to
@@ -56953,7 +57670,32 @@ passes its defines on to the file it runs. --sweep NAME=v1,v2,... adds one such 
 after each script (repeat it to scan several names, one at a time), paired against the first.
 --crn (common random numbers, not the game's draws) gives every plant's random draws a stream of
 their own cell and kind, so versions of a script see the same luck for the same plants and their
-paired differences are less noisy; confirm a winner without it.";
+paired differences are less noisy; confirm a winner without it.
+
+--stop-early[=min=S,alpha=A,beta=B,first=N,same=N] (leaderboard runs, two or more scripts, --seeds
+N the most a candidate runs) runs the seeds in rounds: the first `first` (default 16), then each
+round doubles the seeds so far (16, 32, 64, ...) up to --seeds. After each round every candidate
+still running is held against the first script, paired by seed, and stops once it is credibly
+better (faster), credibly worse, or, with min=S, futile: credibly not S seconds faster. A stopped
+candidate runs no more seeds, and the first script runs only the seeds a candidate still needs.
+Seeds keep their order, so a stopped candidate has run exactly the first seeds of the fixed run
+and its lines are those of a shorter fixed run, the same for any --jobs and with or without the
+run cache. Its decision is printed under its paired line, and a last line counts the runs used.
+The rule spends its error over the rounds (a group-sequential test with t statistics), so counting
+every round: a candidate that is not faster is called better at most alpha/2 of the time, one that
+is not slower is called worse at most alpha/2 of the time (alpha default 0.05), and one that is
+at least S seconds faster is called futile at most beta of the time (default 0.1). Better is
+spent O'Brien-Fleming style (it rarely stops before half of --seeds), worse and futile Pocock
+style (a clearly bad candidate stops after the first round). These rates assume the mean seen so
+far stands for every seed: a rare slow seed (a hang-like +60s on 1 seed in 100) that has not come
+up yet is invisible to it, as it is to a fixed run of the same seeds, so confirm a winner on
+fresh seeds. A candidate with exactly the base's time on all of the first `same` seeds (default:
+the first round; 0: never early) stops as same, with no statistical claim: a change that moves a
+few seeds in a hundred needs a fixed run. Seeds whose time did not change count as no evidence of
+spread (the t statistic's degrees of freedom are the changed seeds minus one). A failed run
+(an error, or a run that missed the goal) stops that script as without the option: a candidate
+with one is reported failed and never better, and a failed run of the first script leaves every
+candidate still running undecided.";
 
 /// SAMPLE_PROF=out.txt: in-process CPU sampler (SIGPROF every 0.5 ms of process CPU time): each
 /// sample is the instruction pointer plus up to 31 return addresses from the frame-pointer chain
@@ -57142,6 +57884,7 @@ fn main() {
     let mut fork_at: Option<(&'static str, i32)> = None;
     let mut fork_from: Option<String> = None;
     let mut sweeps: Vec<(String, Vec<String>)> = Vec::new();
+    let mut stop_early: Option<seq_stop::Plan> = None;
     let mut i = 0;
     let fail = |msg: &str| -> ! {
         eprintln!("{}\n\n{}", msg, USAGE);
@@ -57229,6 +57972,10 @@ fn main() {
                 }
             }
             "--crn" => tweak.crn = true,
+            _ if a == "--stop-early" || a.starts_with("--stop-early=") => match seq_stop::Plan::parse(a["--stop-early".len()..].trim_start_matches('=')) {
+                Ok(p) => stop_early = Some(p),
+                Err(e) => fail(&e),
+            },
             "--profile" => profile = true,
             "--audit" => audit = true,
             "--whatif" => whatif = true,
@@ -57383,6 +58130,21 @@ fn main() {
         fail("--fork-from needs --fork-at");
     }
 
+    if let Some(p) = stop_early.as_mut() {
+        if profile || audit || whatif {
+            fail("--stop-early compares scripts: not with --profile, --audit or --whatif");
+        }
+        if cfgs.len() < 2 {
+            fail("--stop-early needs two or more scripts (the first is the base)");
+        }
+        if cfgs.iter().any(|c| c.leaderboard.is_none()) {
+            fail("--stop-early compares leaderboard runs: give a launcher script or --leaderboard");
+        }
+        if !seeds_given {
+            fail("--stop-early needs --seeds N, the most seeds a candidate runs");
+        }
+        p.set_max(seeds.max(1) as usize);
+    }
     let first_seed = seed.unwrap_or_else(|| {
         (std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(1) % 1_000_000_007) as i32
     });
@@ -57414,7 +58176,7 @@ fn main() {
             fail("leaderboard runs and ordinary runs cannot be mixed in one command");
         }
         let fixed_runs = if seeds_given { Some(seeds) } else { None };
-        let ok = run_leaderboards(&cfgs, first_seed, fixed_runs, jobs.unwrap_or(cores).max(1), brief);
+        let ok = run_leaderboards(&cfgs, first_seed, fixed_runs, jobs.unwrap_or(cores).max(1), brief, stop_early.as_ref());
         act_waste_print();
         rf_print();
         tr_print();

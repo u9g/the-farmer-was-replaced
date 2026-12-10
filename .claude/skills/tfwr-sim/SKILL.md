@@ -181,6 +181,53 @@ python <skill folder>/cov_set.py /tmp/seeds.tsv /tmp/unl.tsv 8201 run
 
 - `GOLD_DIAG=1`: stderr lines per unlock bought (gold / weird substance left, drones), per treasure (time, maze size, gold, stock, reuse count) and per maze created; `gold_agg.py` (next to this file) aggregates them (gold overshoot per buy, finds per maze, pace per tenth of treasures). Showed (2026-12-03) every maze stops within one treasure of its goal (leftover 16/16/144/3,664 at MF1/MF2/MF4/Leaderboard), reuse limit never binds (max 278), gold dearest at MF1 (13 ms/gold) vs final maze 0.037 ms. Off: byte-identical.
 
+## Sequential A/B (--stop-early)
+
+`--stop-early[=min=S,alpha=A,beta=B,first=N,same=N]` (leaderboard runs, two or more scripts, `--seeds` = the most seeds a candidate may run) runs the seeds in rounds of `first` (16), then doubling the seeds so far (16, 32, 64, ...), and after each round stops every candidate that is credibly **better**, credibly **worse**, or, with `min=S`, **futile** (credibly not S seconds faster). The base runs only the seeds some candidate still needs. Seeds keep their order, so a stopped candidate's lines are exactly those of a shorter fixed run: the same for any `--jobs`, with the run cache on or off, and cached runs are reused. A decision line follows each paired line, and a last line counts the runs:
+
+```
+cargo +nightly -Zscript <skill folder>/tfwr_sim.rs run_reset.py cand.py --leaderboard fastest_reset --seed 1 --seeds 512 --crn --brief --stop-early=min=0.3
+  +6.5355s ± 0.5090s  (faster on 0 of 16 seeds, saved >=5s on 0, changed 16, slower 16)  cand.py
+    stop-early: worse after 16 of 512 seeds (credibly slower; round 1 of 6: t +12.84 >= 3.60)
+  stop-early: 32 runs of the 1024 a fixed --seeds 512 takes (3%): base 16, candidates 16; rounds at 16/32/64/128/256/512 seeds; worse 1
+```
+
+The rule is a group-sequential t test with error spent over the planned rounds. Better is spent O'Brien-Fleming style, so it rarely stops before half of `--seeds` and a winner's figure is nearly that of a fixed run. Worse and futile are spent Pocock style, so a clearly bad candidate stops after round 1. The nominal error rates count every round: a false better at most alpha/2, a false worse at most alpha/2 (alpha 0.05), and a futile call on a candidate that really saves at least S at most beta (0.1). The t test's degrees of freedom are the number of seeds whose time changed, minus one.
+
+Measured on 4,096-seed run_reset data (2026-12-10). The null was the real paired differences of 14 variants, re-centred to a mean of 0; their tails are heavy, with kurtosis 6-17 without crn and 45-108 with it:
+- **False better:** 0.020-0.026.
+- **False worse:** 0.002-0.015, i.e. conservative.
+- **Futile when the candidate really saves 0.3 s:** 0.08-0.11 (nominal 0.1). The fixed t test on the same data gives 0.11-0.12 under crn.
+
+Savings with crn, at most 512 seeds, min=0.3:
+- A +6 s candidate stops after 16 seeds.
+- A +1.1 s candidate stops after 39 seeds on average (a fixed run needs about 100 for the same rejection rate).
+- A +0.16 s candidate stops after 232 seeds (futile).
+- A real -0.56 s improvement is called better as often as by a fixed 512-seed run (0.75), after 473 seeds.
+
+Without crn the same cases take 19 / 138 / 402 / 485 seeds.
+
+- **Blind spots (shared with a fixed run):** the test sees only the mean of the seeds run so far. A rare slow seed that has not come up yet (a +60 s hang on 1 seed in 100) is invisible. With such tails added to the null, false better rose to 0.04-0.09, against 0.03-0.07 for a fixed run of the same seeds. Confirm a winner on fresh seeds without `--crn`, as before.
+- **same:** a candidate with exactly the base's time on every seed of the first round stops as `same`. This makes no statistical claim. `same=64` waits longer and `same=0` never stops early. Rare-event fixes that move 1 seed in 50 look like this, so screen those with `same=0` or a fixed run.
+- **Failures** are handled as without the option. A candidate whose run fails (an error or a missed goal) stops as `failed` and is never called better. A failed base run leaves every candidate still running `basefailed`, with no decision.
+- **STOCK_PRICE:** the decisions use the stock-adjusted differences, which is what `mutsearch.py top` ranks by.
+
+`mutsearch.py run ... --args "... --stop-early=min=0.3,first=8"` lets every mutant stop on its own. Each row gains a trailing `dec=<decision>` column, and `n` is then the number of seeds that mutant used. `top` prints the decision, and `top --decided` hides worse/futile/same. The `--seeds 4` pre-pass is no longer needed, because unchanged mutants stop as `same`.
+
+Measured on 340 opening mutants (`--lines 27-236,280-330`, whole runs, 64 crn seeds, `--batch 16`):
+
+| | Fixed 64 seeds | Stop early (rounds 8/16/32/64) |
+|---|---|---|
+| Runs | ~19,800-23,200 | 8,320 |
+| Wall time | 28.2 min | 10.4 min |
+| Peak RSS | 18.8 GB | 13.4 GB |
+
+- The early screen's decisions: 86 same, 88 futile, 75 worse, 46 FAIL, 44 undecided, 1 better.
+- 19 of the fixed screen's top 20 ran all 64 seeds with identical figures. The other one was stopped as futile after 32 seeds; on 512 fresh seeds it came out at -0.11 ± 0.14.
+- None of the top 8 beat 0.3 s on fresh seeds.
+
+Keep `--batch` small for whole runs: a sim process holds about 2-6 MB per simulated run until it exits, and batch 64 x 64 seeds went over 24 GB.
+
 ## Mutation search (mutsearch.py)
 
 `mutsearch.py` (next to this file) screens every single-edit variant of a line range instead of hand-picked theories: each numeric literal perturbed (+-1, x0.8/x1.25, x0.5/x1.6 for big ones), comparisons flipped (`<` <-> `<=`), simple call statements / `if` blocks / `while` loops replaced by `pass`, `if` conditions forced True/False, adjacent statements swapped (`swap`), calls duplicated (`dup`), and adjacent entries of a multi-line tuple swapped or moved by 2 (`tuple`, e.g. `UNLOCK_PLAN`), moved 3-8 places (`tfar`) or dropped (`tdel`). It writes each mutant as a file in a work dir, runs them in batches paired by seed against the untouched script and appends `id, kind, line, delta s, se, seeds faster, seeds, description` (or `FAIL`) to a TSV; `run` is resumable, and when the sim process itself dies on a batch (no line for the base) it halves the batch until the mutant that kills it is alone. A cheap first pass with `--seeds 4` sorts out the mutants that fail or change nothing (about two thirds); screen only the rest with 32. A window screen (`--until unlock=level`) over-counts every edit that reaches the unlock with less stock (2026-12-03: skipping a hay harvest was -0.37 +/-0.03 s to Megafarm 1 and +4.7 +/-0.3 s on whole runs), so re-prove window winners on whole runs.

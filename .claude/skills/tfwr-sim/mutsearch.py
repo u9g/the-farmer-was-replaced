@@ -6,7 +6,13 @@ seed against the untouched script).
   mutsearch.py gen  BASE.py OUT.jsonl --lines A-B[,C-D...] [--kinds num,cmp,del,ifdel,iftf]
   mutsearch.py run  BASE.py OUT.jsonl RESULTS.tsv --sim "<sim command prefix>" --args "<sim args>"
                     [--batch 64] [--work DIR] [--only-ids file]
-  mutsearch.py top  RESULTS.tsv [N]
+  mutsearch.py top  RESULTS.tsv [N] [--decided]
+With `--stop-early[=min=S,...]` in --args (see tfwr_sim --help) every mutant stops on its own once
+it is credibly worse, credibly not S seconds better, credibly better, or identical to the base on
+the first round's seeds; the base runs only the seeds some mutant of the batch still needs. Each
+row then also gets the seeds that mutant used (n column) and `dec=<decision>` as its last column
+(better, worse, futile, same, undecided, failed, basefailed), and `top` shows them; `top --decided`
+leaves out mutants stopped as worse/futile/same.
 With STOCK_PRICE='item=seconds,...' in the environment of `run` (see tfwr_sim's SKILL.md) the TSV
 also gets the stock-adjusted delta, its se and the end-stock differences, and `top` ranks by it.
   mutsearch.py emit BASE.py OUT.jsonl ID[,ID...] DEST.py      (apply mutants -> one file)
@@ -222,6 +228,9 @@ SCORE_RE = re.compile(r'^\S+\s+score \S+ \((\d+\.\d+)s\) = mean of (\d+) runs.*\
 FAIL_RE = re.compile(r'FAILED')
 # with STOCK_PRICE set the sim adds a line under each paired line (see tfwr_sim.rs)
 ADJ_RE = re.compile(r'^\s*stock-adjusted ([+-]\d+\.\d+)s ± (\d+\.\d+)s\s+\(end stock vs base: (.*)\)\s*$')
+# with --stop-early the sim adds a decision line under each paired line, and a summary of runs used
+DEC_RE = re.compile(r'^\s*stop-early: (\w+) after (\d+) of (\d+) seeds')
+RUNS_RE = re.compile(r'^\s*stop-early: (\d+) runs of the (\d+) a fixed')
 
 
 def run(base, mutfile, results, sim, args, batch, work, only):
@@ -238,6 +247,8 @@ def run(base, mutfile, results, sim, args, batch, work, only):
     basecopy = os.path.join(work, 'base0.py')
     open(basecopy, 'w', encoding='utf-8').write('\n'.join(src_lines))
     env = dict(os.environ, TFWR_RUN_CACHE='0')
+    early = '--stop-early' in args
+    used = [0, 0]  # sim runs started, mutants scored
 
     def sim_run(chunk):
         """-> {id: (d, se, fa, n)} for scored mutants, or None when the sim process itself died
@@ -251,7 +262,9 @@ def run(base, mutfile, results, sim, args, batch, work, only):
         pr = subprocess.run(cmd, shell=True, capture_output=True, text=True, env=env)
         got = {}
         nruns = {}
+        dec = {}
         last = None
+        runs = None
         for line in (pr.stdout + '\n' + pr.stderr).split('\n'):
             mm = PAIR_RE.match(line)
             if mm:
@@ -260,6 +273,14 @@ def run(base, mutfile, results, sim, args, batch, work, only):
             ma = ADJ_RE.match(line)
             if ma and last in got:
                 got[last] = got[last][:4] + ((float(ma.group(1)), float(ma.group(2)), ma.group(3)),)
+            if line.endswith(': fewer than 2 seeds in common'):
+                last = None  # its decision line (failed early) belongs to no paired line
+            md = DEC_RE.match(line)
+            if md and last in got:
+                dec[last] = (md.group(1), int(md.group(2)))
+            mr = RUNS_RE.match(line)
+            if mr:
+                runs = int(mr.group(1))
             ms = SCORE_RE.match(line)
             if ms:
                 nruns[ms.group(3)] = (float(ms.group(1)), int(ms.group(2)))
@@ -268,7 +289,14 @@ def run(base, mutfile, results, sim, args, batch, work, only):
         if basecopy not in nruns:
             return None
         base_n = nruns[basecopy][1]
-        return {m['id']: got[p] for p, m in paths.items() if p in got and p in nruns and nruns[p][1] == base_n}
+        used[0] += runs if runs is not None else sum(n for _, n in nruns.values())
+        if early:
+            # each mutant ran its own prefix of the seeds; a FAILED one has no score line
+            out = {m['id']: got[p] + (dec[p][0],) for p, m in paths.items() if p in got and p in nruns and p in dec and nruns[p][1] == got[p][3]}
+        else:
+            out = {m['id']: got[p] + (None,) for p, m in paths.items() if p in got and p in nruns and nruns[p][1] == base_n}
+        used[1] += len(out)
+        return out
 
     def solve(chunk):
         r = sim_run(chunk)
@@ -287,27 +315,38 @@ def run(base, mutfile, results, sim, args, batch, work, only):
             got = solve(chunk)
             for m in chunk:
                 if m['id'] in got:
-                    d, se, fa, n, adj = got[m['id']]
+                    d, se, fa, n, adj, verdict = got[m['id']]
                     extra = '\t%.4f\t%.4f\t%s' % adj if adj else ''
+                    if verdict:
+                        extra += '\tdec=' + verdict
                     rf.write('%d\t%s\t%d\t%.4f\t%.4f\t%d\t%d\t%s%s\n' % (m['id'], m['kind'], m['line'], d, se, fa, n, m['desc'], extra))
                 else:
                     rf.write('%d\t%s\t%d\tFAIL\t-\t0\t0\t%s\n' % (m['id'], m['kind'], m['line'], m['desc']))
             rf.flush()
-            print('batch %d/%d done (%d mutants)' % (b // batch + 1, (len(todo) + batch - 1) // batch, len(chunk)), flush=True)
+            print('batch %d/%d done (%d mutants; %d sim runs so far)' % (b // batch + 1, (len(todo) + batch - 1) // batch, len(chunk), used[0]), flush=True)
 
 
-def top(results, n):
+def top(results, n, decided=False):
     rows = []
     fails = 0
     zero = 0
+    verdicts = {}
     for l in open(results):
         p = l.rstrip('\n').split('\t')
+        # --stop-early rows end in dec=<decision>
+        v = p.pop()[4:] if p and p[-1].startswith('dec=') else None
         if p[3] == 'FAIL':
             fails += 1
             continue
+        if v:
+            verdicts[v] = verdicts.get(v, 0) + 1
+            if decided and v in ('worse', 'futile', 'same'):
+                continue
         d = float(p[3])
         if d == 0.0:
             zero += 1
+        if v:
+            p = p[:7] + [p[7] + '   [n=%s %s]' % (p[6], v)] + p[8:]
         if len(p) >= 11:
             # stock-adjusted columns (STOCK_PRICE): rank by them, show the raw delta after
             rows.append((float(p[8]), float(p[9]), p[:7] + [p[7] + '   [raw %+.3f; %s]' % (d, p[10])]))
@@ -315,6 +354,8 @@ def top(results, n):
         rows.append((d, float(p[4]), p))
     rows.sort(key=lambda r: r[0])
     print('%d scored, %d failed, %d exactly 0' % (len(rows), fails, zero))
+    if verdicts:
+        print('stop-early decisions: ' + ', '.join('%s %d' % kv for kv in sorted(verdicts.items())))
     for d, se, p in rows[:n]:
         print('%+.3f ±%.3f  z=%+.1f  fa=%s/%s  id=%s %s L%s  %s' % (d, se, d / se if se else 0, p[5], p[6], p[0], p[1], p[2], p[7]))
 
@@ -335,7 +376,8 @@ def main():
             only = set(int(x) for x in open(a[a.index('--only-ids') + 1]).read().split())
         run(a[2], a[3], a[4], sim, args, batch, work, only)
     elif a[1] == 'top':
-        top(a[2], int(a[3]) if len(a) > 3 else 40)
+        rest = [x for x in a[3:] if x != '--decided']
+        top(a[2], int(rest[0]) if rest else 40, '--decided' in a)
     elif a[1] == 'emit':
         muts = {m['id']: m for m in load(a[3])}
         ids = [int(x) for x in a[4].split(',')]
