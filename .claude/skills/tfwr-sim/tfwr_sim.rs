@@ -29096,6 +29096,9 @@ mod fast_exec {
         PURE_CACHE_ANY_DIRTY.with(|b| b.set(true));
         DIRTY_PURE_ENTRY_MASK.with(|m| m.set(m.get() | (1u64 << grp)));
         DIRTY_CACHED_LISTS.with(|v| v.borrow_mut().push(p));
+        if (PURE_WRITE_HOOK_MASK.with(|m| m.get()) & 1) != 0 {
+            clear_run_hash_cache();
+        }
     }
     #[cold]
     #[inline(never)]
@@ -29104,6 +29107,9 @@ mod fast_exec {
         PURE_CACHE_ANY_DIRTY.with(|b| b.set(true));
         DIRTY_PURE_ENTRY_MASK.with(|m| m.set(m.get() | (1u64 << grp)));
         DIRTY_CACHED_MAPS.with(|v| v.borrow_mut().push(p));
+        if (PURE_WRITE_HOOK_MASK.with(|m| m.get()) & 1) != 0 {
+            clear_run_hash_cache();
+        }
     }
     #[cold]
     #[inline(never)]
@@ -31336,6 +31342,8 @@ mod fast_exec {
         pub bytes_len: usize,
         pub s: Box<str>,
         pub utf8_offs: Box<[u32]>,
+        pub pure_h1: Cell<u64>,
+        pub pure_h2: Cell<u64>,
     }
     impl FStr {
         #[inline(always)]
@@ -31384,7 +31392,7 @@ mod fast_exec {
             let bs: Box<str> = Box::from(s);
             let bytes_ptr = bs.as_ptr();
             let bytes_len = bs.len();
-            let bx = Box::new(FStr { rc: 0x4000_0000, intern_id: (i as u32) + 1, char_len: 1, bytes_ptr, bytes_len, s: bs, utf8_offs: Box::new([]) });
+            let bx = Box::new(FStr { rc: 0x4000_0000, intern_id: (i as u32) + 1, char_len: 1, bytes_ptr, bytes_len, s: bs, utf8_offs: Box::new([]), pure_h1: Cell::new(0), pure_h2: Cell::new(0) });
             TAG_STR | (Box::into_raw(bx) as u64)
         });
     }
@@ -31423,7 +31431,7 @@ mod fast_exec {
         let bs: Box<str> = Box::from(s);
         let bytes_ptr = bs.as_ptr();
         let bytes_len = bs.len();
-        let b = Box::new(FStr { rc: 1, intern_id, char_len: clen as u32, bytes_ptr, bytes_len, s: bs, utf8_offs });
+        let b = Box::new(FStr { rc: 1, intern_id, char_len: clen as u32, bytes_ptr, bytes_len, s: bs, utf8_offs, pure_h1: Cell::new(0), pure_h2: Cell::new(0) });
         TAG_STR | (Box::into_raw(b) as u64)
     }
 
@@ -32532,6 +32540,7 @@ mod fast_exec {
         det_tup_own: u32,
         det_list_stamp: u32,
         has_other_mut: bool,
+        no_live_descendants: bool,
         src_ctx: &'a FCowCtx,
         dst_ctx: &'a FCowCtx,
         memo: Option<FxMap<usize, u64>>,
@@ -32678,7 +32687,7 @@ mod fast_exec {
                     collapse_exclusive_cow_list(v, ctx.src_ctx);
                 }
                 let l = as_list(v);
-                let is_own = l.cow.is_null() && l.owner == ctx.dead_uid && l.gen == ctx.dead_gen;
+                let is_own = l.cow.is_null() && l.owner == ctx.dead_uid && (ctx.no_live_descendants || l.gen == ctx.dead_gen);
                 if l.cow.is_null() && (excl_here || is_own) {
                     let lm = as_list_mut(v);
                     lm.owner = 0;
@@ -32725,7 +32734,7 @@ mod fast_exec {
                     collapse_exclusive_cow_map(v, ctx.src_ctx);
                 }
                 let m = as_map(v);
-                let is_own = m.cow.is_null() && m.owner == ctx.dead_uid && m.gen == ctx.dead_gen;
+                let is_own = m.cow.is_null() && m.owner == ctx.dead_uid && (ctx.no_live_descendants || m.gen == ctx.dead_gen);
                 if m.cow.is_null() && (excl_here || is_own) {
                     let mm = as_map_mut(v);
                     mm.owner = 0;
@@ -32821,6 +32830,7 @@ mod fast_exec {
         value: u64,
         dead_ctx: &FCowCtx,
         dead_tup_uid: u32,
+        no_live_descendants: bool,
     ) -> u64 {
         if value < HEAP_BASE {
             return value;
@@ -32847,6 +32857,7 @@ mod fast_exec {
             det_tup_own,
             det_list_stamp,
             has_other_mut: false,
+            no_live_descendants: no_live_descendants && dead_ctx.uid != 0,
             src_ctx: dead_ctx,
             dst_ctx: &det,
             memo: None,
@@ -32874,6 +32885,9 @@ mod fast_exec {
             for mp in ctx.touched_maps {
                 unsafe { (*mp).det_stamp = ((*mp).det_stamp & MAP_IN_SHELLS) | ctx.det_list_stamp; }
             }
+        }
+        if !ctx.to_dec.is_empty() && (PURE_WRITE_HOOK_MASK.with(|m| m.get()) & 1) != 0 {
+            clear_run_hash_cache();
         }
         for old in ctx.to_dec {
             val_dec(old);
@@ -34585,6 +34599,7 @@ mod fast_exec {
         pub first_tid: std::sync::atomic::AtomicU64,
         pub multi_thread: std::sync::atomic::AtomicBool,
         pub pure_l2_count: std::sync::atomic::AtomicUsize,
+        pub pure_disk_pending: std::sync::atomic::AtomicBool,
         pub pure_l2: std::sync::Mutex<PureL2Cache>,
         #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
         pub jit: std::sync::OnceLock<Option<jit::JitModule>>,
@@ -36612,6 +36627,11 @@ mod fast_exec {
     pub fn evict_shared(name: &str, code: &str) -> u64 {
         let h = run_cache::hash_bytes(code.as_bytes()).0;
         let cell = SHARED_PROGS.get().and_then(|m| m.lock().unwrap().remove(&(name.to_string(), h)));
+        if let Some(ref c) = cell {
+            if let Some(Ok(Some(ref p))) = c.get() {
+                pure_disk::flush_prog(p);
+            }
+        }
         drop(cell);
         h
     }
@@ -37265,6 +37285,7 @@ mod fast_exec {
                 first_tid: std::sync::atomic::AtomicU64::new(0),
                 multi_thread: std::sync::atomic::AtomicBool::new(false),
                 pure_l2_count: std::sync::atomic::AtomicUsize::new(0),
+                pure_disk_pending: std::sync::atomic::AtomicBool::new(false),
                 pure_l2: std::sync::Mutex::new(PureL2Cache::new()),
                 #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
                 jit: std::sync::OnceLock::new(),
@@ -37330,6 +37351,9 @@ mod fast_exec {
         cell.get_or_init(|| {
             if code.len() >= 1024 {
                 if let Some(hit) = prog_cache::load(name, code_hash) {
+                    if pure_disk_enabled() {
+                        pure_disk::init_prog_key(name, code_hash, &hit);
+                    }
                     return Ok(Some(hit));
                 }
             }
@@ -37339,6 +37363,9 @@ mod fast_exec {
                     if let Some(ref p) = compiled {
                         if code.len() >= 1024 {
                             prog_cache::store(name, code_hash, p);
+                            if pure_disk_enabled() {
+                                pure_disk::init_prog_key(name, code_hash, p);
+                            }
                         }
                         if FORGOTTEN_TREES.fetch_add(1, std::sync::atomic::Ordering::Relaxed) < 16 {
                             // (not freed here: see KEPT_PNS)
@@ -37854,6 +37881,7 @@ mod fast_exec {
             first_tid: std::sync::atomic::AtomicU64::new(0),
             multi_thread: std::sync::atomic::AtomicBool::new(false),
             pure_l2_count: std::sync::atomic::AtomicUsize::new(0),
+            pure_disk_pending: std::sync::atomic::AtomicBool::new(false),
             pure_l2: std::sync::Mutex::new(PureL2Cache::new()),
             #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
             jit: std::sync::OnceLock::new(),
@@ -37873,6 +37901,14 @@ mod fast_exec {
     fn pure_memo_enabled() -> bool {
         static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
         *ON.get_or_init(|| std::env::var("TFWR_PURE_MEMO").map_or(true, |v| v != "0" && !v.is_empty()))
+    }
+    fn pure_disk_enabled() -> bool {
+        static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        *ON.get_or_init(|| {
+            pure_memo_enabled()
+                && !run_cache::diag_slow_active()
+                && std::env::var("TFWR_PURE_DISK").map_or(true, |v| v != "0" && !v.is_empty())
+        })
     }
     fn pure_stats_enabled() -> bool {
         static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
@@ -38016,9 +38052,11 @@ mod fast_exec {
         visiting: Vec<usize>,
         local_memo: Option<FxMap<usize, (u64, u64)>>,
         budget: usize,
+        dirty_mask: u64,
         ok: bool,
         allow_run_cache: bool,
         need_bump_fork_gen: bool,
+        rhc_added: bool,
     }
     #[inline(always)]
     fn mix2(h1: &mut u64, h2: &mut u64, x: u64) {
@@ -38048,9 +38086,11 @@ mod fast_exec {
                 visiting: Vec::new(),
                 local_memo: None,
                 budget: PURE_HASH_BUDGET,
+                dirty_mask: dirty_pure_mask(),
                 ok: true,
                 allow_run_cache,
                 need_bump_fork_gen: false,
+                rhc_added: false,
             }
         }
         #[inline(always)]
@@ -38062,7 +38102,14 @@ mod fast_exec {
             finish2(self.h1, self.h2)
         }
         #[inline(always)]
-        fn hash_val(&mut self, v: u64, ctx: &FCowCtx, depth: u32) {
+        fn hash_val(
+            &mut self,
+            v: u64,
+            ctx: &FCowCtx,
+            depth: u32,
+            rhc: &mut FxMap<usize, (u64, u64, u64, bool)>,
+            pph: &mut FxMap<usize, (u64, u64)>,
+        ) {
             if !self.ok {
                 return;
             }
@@ -38076,11 +38123,18 @@ mod fast_exec {
                 self.mix(v);
                 return;
             }
-            let (sh1, sh2, _, _, _) = self.hash_heap_val(v, ctx, depth);
+            let (sh1, sh2, _, _, _) = self.hash_heap_val(v, ctx, depth, rhc, pph);
             self.mix(sh1);
             self.mix(sh2);
         }
-        fn hash_heap_val(&mut self, v: u64, ctx: &FCowCtx, depth: u32) -> (u64, u64, bool, usize, usize) {
+        fn hash_heap_val(
+            &mut self,
+            v: u64,
+            ctx: &FCowCtx,
+            depth: u32,
+            rhc: &mut FxMap<usize, (u64, u64, u64, bool)>,
+            pph: &mut FxMap<usize, (u64, u64)>,
+        ) -> (u64, u64, bool, usize, usize) {
             if !self.ok || self.budget == 0 || depth > 48 {
                 self.ok = false;
                 return (0, 0, false, 0, usize::MAX);
@@ -38091,14 +38145,12 @@ mod fast_exec {
             match tag {
                 TAG_STR => {
                     let s = as_str(v);
-                    let bytes = s.s.as_bytes();
-                    if self.allow_run_cache && bytes.len() >= 64 {
-                        if let Some((a, b)) = RUN_HASH_CACHE.with(|m| {
-                            m.borrow().get(&ptr).and_then(|x| if x.3 { Some((x.1, x.2)) } else { None })
-                        }) {
-                            return (a, b, true, 1, usize::MAX);
-                        }
+                    let ch1 = s.pure_h1.get();
+                    let ch2 = s.pure_h2.get();
+                    if (ch1 | ch2) != 0 {
+                        return (ch1, ch2, true, 1, usize::MAX);
                     }
+                    let bytes = s.s.as_bytes();
                     let mut h1 = 0x2222_0002_u64;
                     let mut h2 = 0x2222_0002_9e37_u64;
                     mix2(&mut h1, &mut h2, bytes.len() as u64);
@@ -38115,17 +38167,12 @@ mod fast_exec {
                         }
                         mix2(&mut h1, &mut h2, w);
                     }
-                    let (a, b) = finish2(h1, h2);
-                    if self.allow_run_cache && bytes.len() >= 64 {
-                        RUN_HASH_CACHE.with(|m| {
-                            let mut bm = m.borrow_mut();
-                            if bm.len() < 32768 && !bm.contains_key(&ptr) {
-                                val_inc(v);
-                                bm.insert(ptr, (v, a, b, true));
-                                PURE_WRITE_HOOK_MASK.with(|hm| hm.set(hm.get() | 1));
-                            }
-                        });
+                    let (mut a, b) = finish2(h1, h2);
+                    if (a | b) == 0 {
+                        a = 1;
                     }
+                    s.pure_h1.set(a);
+                    s.pure_h2.set(b);
                     (a, b, true, 1, usize::MAX)
                 }
                 TAG_RANGE => {
@@ -38139,11 +38186,44 @@ mod fast_exec {
                     (a, b, true, 1, usize::MAX)
                 }
                 TAG_TUPLE => {
-                    if self.allow_run_cache {
-                        if let Some((a, b)) = RUN_HASH_CACHE.with(|m| {
-                            m.borrow().get(&ptr).and_then(|x| if x.3 { Some((x.1, x.2)) } else { None })
-                        }) {
+                    let t = ptr as *const FTuple;
+                    let hdr = unsafe { (*t).len };
+                    if (hdr & TUP_HAS_HEAP) == 0 {
+                        let sl = tuple_elems(t);
+                        if self.budget < sl.len() {
+                            self.ok = false;
+                            return (0, 0, false, 0, usize::MAX);
+                        }
+                        self.budget -= sl.len();
+                        let mut h1 = 0x4444_0004_u64;
+                        let mut h2 = 0x4444_0004_9e37_u64;
+                        mix2(&mut h1, &mut h2, sl.len() as u64);
+                        for &e in sl {
+                            mix2(&mut h1, &mut h2, 0x1111_0001);
+                            mix2(&mut h1, &mut h2, e);
+                        }
+                        let (a, b) = finish2(h1, h2);
+                        return (a, b, true, 1 + sl.len(), usize::MAX);
+                    }
+                    let has_mut = (hdr & TUP_HAS_MUT) != 0;
+                    let is_pure_pristine = if has_mut {
+                        let own = (hdr >> TUP_OWNER_SHIFT) & TUP_OWNER_MASK;
+                        own >= TUP_OWNER_PURE_BASE
+                            && own < TUP_OWNER_VISITING
+                            && (self.dirty_mask & (1u64 << (own - TUP_OWNER_PURE_BASE))) == 0
+                    } else {
+                        false
+                    };
+                    if is_pure_pristine {
+                        if let Some(&(a, b)) = pph.get(&ptr) {
                             return (a, b, true, 1, usize::MAX);
+                        }
+                    }
+                    if self.allow_run_cache && !rhc.is_empty() {
+                        if let Some(x) = rhc.get(&ptr) {
+                            if x.3 {
+                                return (x.1, x.2, true, 1, usize::MAX);
+                            }
                         }
                     }
                     if let Some(lm) = self.local_memo.as_ref() {
@@ -38151,7 +38231,6 @@ mod fast_exec {
                             return (a, b, false, 1, usize::MAX);
                         }
                     }
-                    let t = ptr as *const FTuple;
                     let sl = tuple_elems(t);
                     let mut h1 = 0x4444_0004_u64;
                     let mut h2 = 0x4444_0004_9e37_u64;
@@ -38167,7 +38246,7 @@ mod fast_exec {
                             mix2(&mut h1, &mut h2, 0x1111_0001);
                             mix2(&mut h1, &mut h2, e);
                         } else {
-                            let (eh1, eh2, ec, en, emb) = self.hash_heap_val(e, ctx, depth + 1);
+                            let (eh1, eh2, ec, en, emb) = self.hash_heap_val(e, ctx, depth + 1, rhc, pph);
                             if !self.ok { return (0, 0, false, 0, usize::MAX); }
                             cacheable &= ec;
                             if emb < min_back { min_back = emb; }
@@ -38178,20 +38257,23 @@ mod fast_exec {
                     }
                     let self_contained = min_back >= self.visiting.len();
                     let (a, b) = finish2(h1, h2);
-                    if self_contained && cacheable && nodes >= 2 {
-                        RUN_HASH_CACHE.with(|m| {
-                            let mut bm = m.borrow_mut();
-                            if bm.len() < 32768 {
-                                if !bm.contains_key(&ptr) {
-                                    val_inc(v);
-                                    bm.insert(ptr, (v, a, b, true));
-                                    PURE_WRITE_HOOK_MASK.with(|hm| hm.set(hm.get() | 1));
-                                }
-                            } else {
-                                cacheable = false;
+                    if self_contained && is_pure_pristine && nodes >= 4 {
+                        if pph.len() < 32768 {
+                            pph.insert(ptr, (a, b));
+                        }
+                        return (a, b, true, nodes, usize::MAX);
+                    }
+                    if self_contained && cacheable && ((has_mut && nodes >= 4) || nodes >= 16) {
+                        if rhc.len() < 32768 {
+                            if !rhc.contains_key(&ptr) {
+                                val_inc(v);
+                                rhc.insert(ptr, (v, a, b, true));
+                                self.rhc_added = true;
                             }
-                        });
-                    } else if self_contained && nodes >= 2 {
+                        } else {
+                            cacheable = false;
+                        }
+                    } else if self_contained && nodes >= 4 {
                         self.local_memo.get_or_insert_with(FxMap::default).insert(ptr, (a, b));
                     }
                     (a, b, cacheable, nodes, if self_contained { usize::MAX } else { min_back })
@@ -38200,18 +38282,18 @@ mod fast_exec {
                     let l = as_list(v);
                     let is_pure_pristine = l.owner == PURE_CACHE_OWNER
                         && l.cow.is_null()
-                        && (dirty_pure_mask() & (1u64 << ((l.flags >> LIST_DET_EPOCH_SHIFT) & 63))) == 0;
+                        && (self.dirty_mask & (1u64 << ((l.flags >> LIST_DET_EPOCH_SHIFT) & 63))) == 0;
                     if is_pure_pristine {
-                        if let Some((a, b)) = PURE_PTR_HASH.with(|m| m.borrow().get(&ptr).copied()) {
+                        if let Some(&(a, b)) = pph.get(&ptr) {
                             return (a, b, true, 1, usize::MAX);
                         }
                     }
                     let cow_null = l.cow.is_null();
-                    if self.allow_run_cache && cow_null {
-                        if let Some((a, b)) = RUN_HASH_CACHE.with(|m| {
-                            m.borrow().get(&ptr).and_then(|x| if x.3 { Some((x.1, x.2)) } else { None })
-                        }) {
-                            return (a, b, true, 1, usize::MAX);
+                    if self.allow_run_cache && cow_null && !rhc.is_empty() {
+                        if let Some(x) = rhc.get(&ptr) {
+                            if x.3 {
+                                return (x.1, x.2, true, 1, usize::MAX);
+                            }
                         }
                     }
                     if let Some(lm) = self.local_memo.as_ref() {
@@ -38241,7 +38323,7 @@ mod fast_exec {
                             mix2(&mut h1, &mut h2, 0x1111_0001);
                             mix2(&mut h1, &mut h2, e);
                         } else {
-                            let (eh1, eh2, ec, en, emb) = self.hash_heap_val(e, ctx, depth + 1);
+                            let (eh1, eh2, ec, en, emb) = self.hash_heap_val(e, ctx, depth + 1, rhc, pph);
                             if !self.ok { self.visiting.pop(); return (0, 0, false, 0, usize::MAX); }
                             cacheable &= ec;
                             if emb < min_back { min_back = emb; }
@@ -38254,36 +38336,30 @@ mod fast_exec {
                     let self_contained = min_back >= my_pos;
                     let (a, b) = finish2(h1, h2);
                     if self_contained && is_pure_pristine && nodes >= 2 {
-                        PURE_PTR_HASH.with(|m| {
-                            let mut bm = m.borrow_mut();
-                            if bm.len() < 32768 {
-                                bm.insert(ptr, (a, b));
-                            }
-                        });
+                        if pph.len() < 32768 {
+                            pph.insert(ptr, (a, b));
+                        }
                         return (a, b, true, nodes, usize::MAX);
                     }
                     if cacheable {
                         if l.owner == ctx.uid && l.gen == ctx.fork_gen {
                             self.need_bump_fork_gen = true;
                         }
-                        RUN_HASH_CACHE.with(|m| {
-                            let mut bm = m.borrow_mut();
-                            if bm.len() < 32768 {
-                                if let Some(ent) = bm.get_mut(&ptr) {
-                                    if self_contained && !ent.3 {
-                                        ent.1 = a;
-                                        ent.2 = b;
-                                        ent.3 = true;
-                                    }
-                                } else {
-                                    val_inc(v);
-                                    bm.insert(ptr, (v, a, b, self_contained));
-                                    PURE_WRITE_HOOK_MASK.with(|hm| hm.set(hm.get() | 1));
+                        if rhc.len() < 32768 {
+                            if let Some(ent) = rhc.get_mut(&ptr) {
+                                if self_contained && !ent.3 {
+                                    ent.1 = a;
+                                    ent.2 = b;
+                                    ent.3 = true;
                                 }
                             } else {
-                                cacheable = false;
+                                val_inc(v);
+                                rhc.insert(ptr, (v, a, b, self_contained));
+                                self.rhc_added = true;
                             }
-                        });
+                        } else {
+                            cacheable = false;
+                        }
                     } else if self_contained && nodes >= 2 {
                         self.local_memo.get_or_insert_with(FxMap::default).insert(ptr, (a, b));
                     }
@@ -38294,18 +38370,18 @@ mod fast_exec {
                     let m_obj = as_map(v);
                     let is_pure_pristine = m_obj.owner == PURE_CACHE_OWNER
                         && m_obj.cow.is_null()
-                        && (dirty_pure_mask() & (1u64 << ((m_obj.det_stamp >> LIST_DET_EPOCH_SHIFT) & 63))) == 0;
+                        && (self.dirty_mask & (1u64 << ((m_obj.det_stamp >> LIST_DET_EPOCH_SHIFT) & 63))) == 0;
                     if is_pure_pristine {
-                        if let Some((a, b)) = PURE_PTR_HASH.with(|m| m.borrow().get(&ptr).copied()) {
+                        if let Some(&(a, b)) = pph.get(&ptr) {
                             return (a, b, true, 1, usize::MAX);
                         }
                     }
                     let cow_null = m_obj.cow.is_null();
-                    if self.allow_run_cache && cow_null {
-                        if let Some((a, b)) = RUN_HASH_CACHE.with(|m| {
-                            m.borrow().get(&ptr).and_then(|x| if x.3 { Some((x.1, x.2)) } else { None })
-                        }) {
-                            return (a, b, true, 1, usize::MAX);
+                    if self.allow_run_cache && cow_null && !rhc.is_empty() {
+                        if let Some(x) = rhc.get(&ptr) {
+                            if x.3 {
+                                return (x.1, x.2, true, 1, usize::MAX);
+                            }
                         }
                     }
                     if let Some(lm) = self.local_memo.as_ref() {
@@ -38336,7 +38412,7 @@ mod fast_exec {
                                 mix2(&mut h1, &mut h2, 0x1111_0001);
                                 mix2(&mut h1, &mut h2, s.k);
                             } else {
-                                let (kh1, kh2, kc, kn, kmb) = self.hash_heap_val(s.k, ctx, depth + 1);
+                                let (kh1, kh2, kc, kn, kmb) = self.hash_heap_val(s.k, ctx, depth + 1, rhc, pph);
                                 if !self.ok { self.visiting.pop(); return (0, 0, false, 0, usize::MAX); }
                                 cacheable &= kc;
                                 if kmb < min_back { min_back = kmb; }
@@ -38353,7 +38429,7 @@ mod fast_exec {
                                     mix2(&mut h1, &mut h2, 0x1111_0001);
                                     mix2(&mut h1, &mut h2, sv);
                                 } else {
-                                    let (vh1, vh2, vc, vn, vmb) = self.hash_heap_val(sv, ctx, depth + 1);
+                                    let (vh1, vh2, vc, vn, vmb) = self.hash_heap_val(sv, ctx, depth + 1, rhc, pph);
                                     if !self.ok { self.visiting.pop(); return (0, 0, false, 0, usize::MAX); }
                                     cacheable &= vc;
                                     if vmb < min_back { min_back = vmb; }
@@ -38368,36 +38444,30 @@ mod fast_exec {
                     let self_contained = min_back >= my_pos;
                     let (a, b) = finish2(h1, h2);
                     if self_contained && is_pure_pristine && nodes >= 2 {
-                        PURE_PTR_HASH.with(|m| {
-                            let mut bm = m.borrow_mut();
-                            if bm.len() < 32768 {
-                                bm.insert(ptr, (a, b));
-                            }
-                        });
+                        if pph.len() < 32768 {
+                            pph.insert(ptr, (a, b));
+                        }
                         return (a, b, true, nodes, usize::MAX);
                     }
                     if cacheable {
                         if m_obj.owner == ctx.uid && m_obj.gen == ctx.fork_gen {
                             self.need_bump_fork_gen = true;
                         }
-                        RUN_HASH_CACHE.with(|m| {
-                            let mut bm = m.borrow_mut();
-                            if bm.len() < 32768 {
-                                if let Some(ent) = bm.get_mut(&ptr) {
-                                    if self_contained && !ent.3 {
-                                        ent.1 = a;
-                                        ent.2 = b;
-                                        ent.3 = true;
-                                    }
-                                } else {
-                                    val_inc(v);
-                                    bm.insert(ptr, (v, a, b, self_contained));
-                                    PURE_WRITE_HOOK_MASK.with(|hm| hm.set(hm.get() | 1));
+                        if rhc.len() < 32768 {
+                            if let Some(ent) = rhc.get_mut(&ptr) {
+                                if self_contained && !ent.3 {
+                                    ent.1 = a;
+                                    ent.2 = b;
+                                    ent.3 = true;
                                 }
                             } else {
-                                cacheable = false;
+                                val_inc(v);
+                                rhc.insert(ptr, (v, a, b, self_contained));
+                                self.rhc_added = true;
                             }
-                        });
+                        } else {
+                            cacheable = false;
+                        }
                     } else if self_contained && nodes >= 2 {
                         self.local_memo.get_or_insert_with(FxMap::default).insert(ptr, (a, b));
                     }
@@ -38420,7 +38490,7 @@ mod fast_exec {
                                         mix2(&mut h1, &mut h2, cv);
                                         nodes += 1;
                                     } else {
-                                        let (ch1, ch2, _, cn, cmb) = self.hash_heap_val(cv, ctx, depth + 1);
+                                        let (ch1, ch2, _, cn, cmb) = self.hash_heap_val(cv, ctx, depth + 1, rhc, pph);
                                         if !self.ok { return (0, 0, false, 0, usize::MAX); }
                                         if cmb < min_back { min_back = cmb; }
                                         mix2(&mut h1, &mut h2, ch1);
@@ -38443,7 +38513,7 @@ mod fast_exec {
                         let (oh1, oh2, _, on, omb) = if *obj < HEAP_BASE {
                             (0x1111_0001, *obj, false, 1, usize::MAX)
                         } else {
-                            self.hash_heap_val(*obj, ctx, depth + 1)
+                            self.hash_heap_val(*obj, ctx, depth + 1, rhc, pph)
                         };
                         if !self.ok { return (0, 0, false, 0, usize::MAX); }
                         mix2(&mut h1, &mut h2, oh1);
@@ -38538,20 +38608,18 @@ mod fast_exec {
         Some(cloned)
     }
 
-    pub enum PureSnap {
-        Imm(u64),
-        Str(Box<str>),
-        Range(f64, f64, f64),
-        Tuple(usize),
-        List(usize),
-        Dict(usize),
-        Set(usize),
+    pub enum PureSnapBlob {
+        Owned(Box<[u8]>),
+        Slice(std::sync::Arc<[u8]>, u32, u32),
     }
-    pub struct PureSnapGraph {
-        root: PureSnap,
-        tuples: Box<[Box<[PureSnap]>]>,
-        lists: Box<[Box<[PureSnap]>]>,
-        maps: Box<[(bool, Box<[(PureSnap, PureSnap)]>)]>,
+    impl PureSnapBlob {
+        #[inline(always)]
+        pub fn as_slice(&self) -> &[u8] {
+            match self {
+                PureSnapBlob::Owned(b) => b,
+                PureSnapBlob::Slice(a, off, len) => &a[*off as usize..(*off as usize + *len as usize)],
+            }
+        }
     }
     pub struct PureL2Entry {
         pub fid: u32,
@@ -38559,20 +38627,430 @@ mod fast_exec {
         pub multi_ops: Box<[(i64, i32)]>,
         pub read_gids: Box<[(u32, u8)]>,
         pub globals_hash: (u64, u64),
-        pub ret_graph: PureSnapGraph,
+        pub ret_blob: PureSnapBlob,
         pub has_mut: bool,
         pub has_ret_charge: bool,
         pub ret_last_static: bool,
+        pub from_sync: bool,
         pub max_win_resumes: u32,
     }
     pub struct PureL2Cache {
         pub buckets: FxMap<(u32, u64, u64), Vec<std::sync::Arc<PureL2Entry>>>,
         pub in_flight: FxMap<(u32, u64, u64), ()>,
+        pub fid_sync_counts: FxMap<u32, u32>,
+        pub impure_pairs: FxMap<(u32, u64), u16>,
+        pub dead_fids: FxMap<u32, ()>,
         pub total_entries: usize,
+        pub disk_key: Option<run_cache::Key>,
+        pub dirty: bool,
     }
     impl PureL2Cache {
         pub fn new() -> Self {
-            PureL2Cache { buckets: FxMap::default(), in_flight: FxMap::default(), total_entries: 0 }
+            PureL2Cache {
+                buckets: FxMap::default(),
+                in_flight: FxMap::default(),
+                fid_sync_counts: FxMap::default(),
+                impure_pairs: FxMap::default(),
+                dead_fids: FxMap::default(),
+                total_entries: 0,
+                disk_key: None,
+                dirty: false,
+            }
+        }
+    }
+
+    // ---- Disk L3 Pure Cache (~/.cache/tfwr_sim_pure/<key>.pure) -----------------------------
+    mod pure_disk {
+        use super::*;
+        use std::sync::atomic::{AtomicU64, Ordering};
+
+        const MAGIC: &[u8; 8] = b"TFWRPM3\n";
+        const HEADER_LEN: usize = 40; // MAGIC(8) + key(16) + payload_chk(16)
+        static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+
+        fn cache_dir() -> Option<&'static std::path::PathBuf> {
+            static DIR: std::sync::OnceLock<Option<std::path::PathBuf>> = std::sync::OnceLock::new();
+            DIR.get_or_init(|| {
+                if !pure_disk_enabled() {
+                    return None;
+                }
+                let dir = match std::env::var_os("TFWR_PURE_DISK_DIR") {
+                    Some(d) if !d.is_empty() => std::path::PathBuf::from(d),
+                    _ => {
+                        let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"))?;
+                        std::path::PathBuf::from(home).join(".cache").join("tfwr_sim_pure")
+                    }
+                };
+                if std::fs::create_dir_all(&dir).is_err() {
+                    return None;
+                }
+                Some(dir)
+            })
+            .as_ref()
+        }
+
+        #[inline]
+        fn make_key(name: &str, code_hash: run_cache::Key) -> run_cache::Key {
+            let src = run_cache::source_key();
+            let mut h = run_cache::H::new();
+            h.bytes(MAGIC);
+            h.u64(src.0);
+            h.u64(src.1);
+            h.u64(code_hash.0);
+            h.u64(code_hash.1);
+            h.str(name);
+            h.done()
+        }
+
+        fn path_for(dir: &std::path::Path, k: run_cache::Key) -> std::path::PathBuf {
+            dir.join(format!("{:016x}{:016x}.pure", k.0, k.1))
+        }
+
+        pub struct W(pub Vec<u8>);
+        impl W {
+            #[inline(always)] pub fn u8(&mut self, v: u8) { self.0.push(v); }
+            #[inline(always)] pub fn u16(&mut self, v: u16) { self.0.extend_from_slice(&v.to_le_bytes()); }
+            #[inline(always)] pub fn u32(&mut self, v: u32) { self.0.extend_from_slice(&v.to_le_bytes()); }
+            #[inline(always)] pub fn i32(&mut self, v: i32) { self.0.extend_from_slice(&v.to_le_bytes()); }
+            #[inline(always)] pub fn u64(&mut self, v: u64) { self.0.extend_from_slice(&v.to_le_bytes()); }
+            #[inline(always)] pub fn i64(&mut self, v: i64) { self.0.extend_from_slice(&v.to_le_bytes()); }
+            #[inline(always)] pub fn f64(&mut self, v: f64) { self.u64(v.to_bits()); }
+            #[inline(always)] pub fn write_imm(&mut self, v: u64) {
+                if v == VAL_NONE {
+                    self.u8(7);
+                } else if v == VAL_FALSE {
+                    self.u8(17);
+                } else if v == VAL_TRUE {
+                    self.u8(18);
+                } else if (v & !3u64) == IMM_DIR {
+                    self.u8(9 + (v & 3) as u8);
+                } else {
+                    let f = f64::from_bits(v);
+                    if f >= 0.0 && f <= 255.0 {
+                        let b = f as u8;
+                        if v == val_num(b as f64) {
+                            self.u8(8);
+                            self.u8(b);
+                            return;
+                        }
+                    } else if f >= -255.0 && f <= -1.0 {
+                        let b = (-f) as u8;
+                        if v == val_num(-(b as f64)) {
+                            self.u8(19);
+                            self.u8(b);
+                            return;
+                        }
+                    }
+                    self.u8(0);
+                    self.u64(v);
+                }
+            }
+            #[inline(always)] pub fn write_tup_ref(&mut self, idx: usize) {
+                if idx < 256 {
+                    self.u8(13);
+                    self.u8(idx as u8);
+                } else if idx < 65536 {
+                    self.u8(14);
+                    self.u16(idx as u16);
+                } else {
+                    self.u8(3);
+                    self.u32(idx as u32);
+                }
+            }
+            #[inline(always)] pub fn write_list_ref(&mut self, idx: usize) {
+                if idx < 256 {
+                    self.u8(15);
+                    self.u8(idx as u8);
+                } else if idx < 65536 {
+                    self.u8(16);
+                    self.u16(idx as u16);
+                } else {
+                    self.u8(4);
+                    self.u32(idx as u32);
+                }
+            }
+        }
+
+        pub struct R<'a> {
+            pub b: &'a [u8],
+            pub p: usize,
+        }
+        impl<'a> R<'a> {
+            #[inline(always)]
+            pub fn take(&mut self, n: usize) -> Option<&'a [u8]> {
+                let end = self.p.checked_add(n)?;
+                if end > self.b.len() { return None; }
+                let s = unsafe { self.b.get_unchecked(self.p..end) };
+                self.p = end;
+                Some(s)
+            }
+            #[inline(always)] pub fn u8(&mut self) -> Option<u8> { Some(self.take(1)?[0]) }
+            #[inline(always)] pub fn u16(&mut self) -> Option<u16> {
+                let s = self.take(2)?;
+                Some(u16::from_le_bytes([s[0], s[1]]))
+            }
+            #[inline(always)] pub fn u32(&mut self) -> Option<u32> {
+                let s = self.take(4)?;
+                Some(u32::from_le_bytes([s[0], s[1], s[2], s[3]]))
+            }
+            #[inline(always)] pub fn i32(&mut self) -> Option<i32> { Some(self.u32()? as i32) }
+            #[inline(always)] pub fn u64(&mut self) -> Option<u64> {
+                let s = self.take(8)?;
+                Some(u64::from_le_bytes([s[0], s[1], s[2], s[3], s[4], s[5], s[6], s[7]]))
+            }
+            #[inline(always)] pub fn i64(&mut self) -> Option<i64> { Some(self.u64()? as i64) }
+            #[inline(always)] pub fn f64(&mut self) -> Option<f64> { Some(f64::from_bits(self.u64()?)) }
+            #[inline(always)]
+            pub fn read_val(&mut self, tuples: &[u64], lists: &[u64], maps: &[u64]) -> Option<u64> {
+                match self.u8()? {
+                    0 => self.u64(),
+                    1 => {
+                        let n = self.u32()? as usize;
+                        let s = self.take(n)?;
+                        Some(new_fstr(unsafe { std::str::from_utf8_unchecked(s) }))
+                    }
+                    2 => Some(new_frange(self.f64()?, self.f64()?, self.f64()?)),
+                    3 => { let i = self.u32()? as usize; let v = *tuples.get(i)?; val_inc(v); Some(v) }
+                    4 => { let i = self.u32()? as usize; let v = *lists.get(i)?; val_inc(v); Some(v) }
+                    5 | 6 => { let i = self.u32()? as usize; let v = *maps.get(i)?; val_inc(v); Some(v) }
+                    7 => Some(VAL_NONE),
+                    8 => Some(val_num(self.u8()? as f64)),
+                    9 => Some(IMM_DIR),
+                    10 => Some(IMM_DIR | 1),
+                    11 => Some(IMM_DIR | 2),
+                    12 => Some(IMM_DIR | 3),
+                    13 => { let i = self.u8()? as usize; let v = *tuples.get(i)?; val_inc(v); Some(v) }
+                    14 => { let i = self.u16()? as usize; let v = *tuples.get(i)?; val_inc(v); Some(v) }
+                    15 => { let i = self.u8()? as usize; let v = *lists.get(i)?; val_inc(v); Some(v) }
+                    16 => { let i = self.u16()? as usize; let v = *lists.get(i)?; val_inc(v); Some(v) }
+                    17 => Some(VAL_FALSE),
+                    18 => Some(VAL_TRUE),
+                    19 => Some(val_num(-(self.u8()? as f64))),
+                    _ => None,
+                }
+            }
+        }
+
+        fn serialize(key: run_cache::Key, l2: &PureL2Cache) -> Vec<u8> {
+            let mut w = W(Vec::with_capacity(65536));
+            w.0.extend_from_slice(MAGIC);
+            w.u64(key.0);
+            w.u64(key.1);
+            w.u64(0);
+            w.u64(0);
+            debug_assert_eq!(w.0.len(), HEADER_LEN);
+            w.u32(l2.buckets.len() as u32);
+            for (&(fid, ah0, ah1), ents) in &l2.buckets {
+                w.u32(fid);
+                w.u64(ah0);
+                w.u64(ah1);
+                w.u32(ents.len() as u32);
+                for e in ents {
+                    w.i64(e.total_ops);
+                    w.u64(e.globals_hash.0);
+                    w.u64(e.globals_hash.1);
+                    let flags = (e.has_mut as u8)
+                        | ((e.has_ret_charge as u8) << 1)
+                        | ((e.ret_last_static as u8) << 2)
+                        | ((e.from_sync as u8) << 3);
+                    w.u8(flags);
+                    w.u32(e.max_win_resumes);
+                    w.u32(e.multi_ops.len() as u32);
+                    for &(op, cost) in e.multi_ops.iter() {
+                        w.i64(op);
+                        w.i32(cost);
+                    }
+                    w.u32(e.read_gids.len() as u32);
+                    for &(gid, st) in e.read_gids.iter() {
+                        w.u32(gid);
+                        w.u8(st);
+                    }
+                    let blob = e.ret_blob.as_slice();
+                    w.u32(blob.len() as u32);
+                    w.0.extend_from_slice(blob);
+                }
+            }
+            w.u32(l2.impure_pairs.len() as u32);
+            for (&(fid, disc), &cnt) in &l2.impure_pairs {
+                w.u32(fid);
+                w.u64(disc);
+                w.u16(cnt);
+            }
+            w.u32(l2.dead_fids.len() as u32);
+            for &fid in l2.dead_fids.keys() {
+                w.u32(fid);
+            }
+            let chk = run_cache::hash_bytes(&w.0[HEADER_LEN..]);
+            w.0[24..32].copy_from_slice(&chk.0.to_le_bytes());
+            w.0[32..40].copy_from_slice(&chk.1.to_le_bytes());
+            w.0
+        }
+
+        fn deserialize(key: run_cache::Key, data_arc: std::sync::Arc<[u8]>, nfuncs: usize, nglobals: usize, l2: &mut PureL2Cache) -> Option<()> {
+            let data: &[u8] = &data_arc;
+            if data.len() < HEADER_LEN { return None; }
+            let mut r = R { b: data, p: 0 };
+            if r.take(8)? != MAGIC { return None; }
+            if r.u64()? != key.0 || r.u64()? != key.1 { return None; }
+            let chk0 = r.u64()?;
+            let chk1 = r.u64()?;
+            if run_cache::hash_bytes(&data[HEADER_LEN..]) != run_cache::Key(chk0, chk1) {
+                return None;
+            }
+            let nbuckets = r.u32()? as usize;
+            let mut buckets: FxMap<(u32, u64, u64), Vec<std::sync::Arc<PureL2Entry>>> = FxMap::default();
+            let mut fid_sync_counts: FxMap<u32, u32> = FxMap::default();
+            let mut total = 0usize;
+            for _ in 0..nbuckets {
+                let fid = r.u32()?;
+                if (fid as usize) >= nfuncs { return None; }
+                let ah0 = r.u64()?;
+                let ah1 = r.u64()?;
+                let nents = r.u32()? as usize;
+                let mut ents = Vec::with_capacity(nents);
+                for _ in 0..nents {
+                    let total_ops = r.i64()?;
+                    let gh0 = r.u64()?;
+                    let gh1 = r.u64()?;
+                    let flags = r.u8()?;
+                    let has_mut = (flags & 1) != 0;
+                    let has_ret_charge = (flags & 2) != 0;
+                    let ret_last_static = (flags & 4) != 0;
+                    let from_sync = (flags & 8) != 0;
+                    let max_win_resumes = r.u32()?;
+                    let nmops = r.u32()? as usize;
+                    let mut multi_ops = Vec::with_capacity(nmops);
+                    for _ in 0..nmops {
+                        multi_ops.push((r.i64()?, r.i32()?));
+                    }
+                    let nrg = r.u32()? as usize;
+                    let mut read_gids = Vec::with_capacity(nrg);
+                    for _ in 0..nrg {
+                        let gid = r.u32()?;
+                        if (gid as usize) >= nglobals { return None; }
+                        let st = r.u8()?;
+                        read_gids.push((gid, st));
+                    }
+                    let blob_len = r.u32()? as usize;
+                    let blob_off = r.p;
+                    r.take(blob_len)?;
+                    if from_sync {
+                        let c = fid_sync_counts.entry(fid).or_insert(0);
+                        *c = c.saturating_add(1);
+                    }
+                    ents.push(std::sync::Arc::new(PureL2Entry {
+                        fid,
+                        total_ops,
+                        multi_ops: multi_ops.into_boxed_slice(),
+                        read_gids: read_gids.into_boxed_slice(),
+                        globals_hash: (gh0, gh1),
+                        ret_blob: PureSnapBlob::Slice(std::sync::Arc::clone(&data_arc), blob_off as u32, blob_len as u32),
+                        has_mut,
+                        has_ret_charge,
+                        ret_last_static,
+                        from_sync,
+                        max_win_resumes,
+                    }));
+                    total += 1;
+                }
+                buckets.insert((fid, ah0, ah1), ents);
+            }
+            let nimp = r.u32()? as usize;
+            let mut impure_pairs: FxMap<(u32, u64), u16> = FxMap::default();
+            for _ in 0..nimp {
+                let fid = r.u32()?;
+                if (fid as usize) >= nfuncs { return None; }
+                let disc = r.u64()?;
+                let cnt = r.u16()?;
+                impure_pairs.insert((fid, disc), cnt);
+            }
+            let ndead = r.u32()? as usize;
+            let mut dead_fids: FxMap<u32, ()> = FxMap::default();
+            for _ in 0..ndead {
+                let fid = r.u32()?;
+                if (fid as usize) >= nfuncs { return None; }
+                dead_fids.insert(fid, ());
+            }
+            if r.p != data.len() { return None; }
+            l2.buckets = buckets;
+            l2.fid_sync_counts = fid_sync_counts;
+            l2.impure_pairs = impure_pairs;
+            l2.dead_fids = dead_fids;
+            l2.total_entries = total;
+            l2.dirty = false;
+            Some(())
+        }
+
+        pub fn init_prog_key(name: &str, code_hash: run_cache::Key, prog: &FProgram) {
+            if cache_dir().is_none() { return; }
+            let key = make_key(name, code_hash);
+            if let Ok(mut l2) = prog.pure_l2.lock() {
+                l2.disk_key = Some(key);
+                prog.pure_disk_pending.store(true, Ordering::Release);
+            }
+        }
+
+        #[cold]
+        #[inline(never)]
+        pub fn ensure_loaded(prog: &FProgram) {
+            let Some(dir) = cache_dir() else {
+                prog.pure_disk_pending.store(false, Ordering::Release);
+                return;
+            };
+            let Ok(mut l2) = prog.pure_l2.lock() else { return };
+            if !prog.pure_disk_pending.load(Ordering::Relaxed) {
+                return;
+            }
+            if let Some(key) = l2.disk_key {
+                if let Ok(data) = std::fs::read(path_for(dir, key)) {
+                    let arc: std::sync::Arc<[u8]> = data.into();
+                    if deserialize(key, arc, prog.funcs.len(), prog.global_names.len(), &mut l2).is_some() {
+                        prog.pure_l2_count.store(l2.total_entries, Ordering::Release);
+                    }
+                }
+            }
+            prog.pure_disk_pending.store(false, Ordering::Release);
+        }
+
+        pub fn flush_prog(prog: &FProgram) {
+            let Some(dir) = cache_dir() else { return };
+            let (key, bytes) = {
+                let Ok(mut l2) = prog.pure_l2.lock() else { return };
+                if !l2.dirty || l2.total_entries == 0 {
+                    return;
+                }
+                let Some(key) = l2.disk_key else { return };
+                let bytes = serialize(key, &l2);
+                l2.dirty = false;
+                (key, bytes)
+            };
+            let final_path = path_for(dir, key);
+            let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+            let tmp = dir.join(format!(".tmp.{}.{}.{:016x}", std::process::id(), seq, key.0));
+            if std::fs::write(&tmp, &bytes).is_ok() {
+                if std::fs::rename(&tmp, &final_path).is_err() {
+                    let _ = std::fs::remove_file(&tmp);
+                }
+            }
+        }
+    }
+
+    pub fn flush_pure_disk_caches() {
+        if !pure_disk_enabled() {
+            return;
+        }
+        let progs: Vec<std::sync::Arc<FProgram>> = match SHARED_PROGS.get() {
+            Some(m) => match m.lock() {
+                Ok(g) => g
+                    .values()
+                    .filter_map(|cell| cell.get().and_then(|r| r.as_ref().ok().and_then(|o| o.clone())))
+                    .collect(),
+                Err(_) => return,
+            },
+            None => return,
+        };
+        for p in progs {
+            pure_disk::flush_prog(&p);
         }
     }
     fn pure_l2_try_claim(prog: &FProgram, fid: u32, ah: (u64, u64)) -> (bool, bool) {
@@ -38595,206 +39073,358 @@ mod fast_exec {
         }
     }
 
-    fn snap_val_to_l2(
+    enum SnapRef {
+        Imm(u64),
+        Str(*const FStr),
+        Range(f64, f64, f64),
+        Tuple(usize),
+        List(usize),
+        Dict(usize),
+        Set(usize),
+    }
+    fn write_snap_ref(w: &mut pure_disk::W, s: &SnapRef) {
+        match s {
+            SnapRef::Imm(v) => w.write_imm(*v),
+            SnapRef::Str(sp) => {
+                let st = unsafe { &(**sp).s };
+                w.u8(1);
+                w.u32(st.len() as u32);
+                w.0.extend_from_slice(st.as_bytes());
+            }
+            SnapRef::Range(a, b, c) => {
+                w.u8(2);
+                w.f64(*a);
+                w.f64(*b);
+                w.f64(*c);
+            }
+            SnapRef::Tuple(i) => w.write_tup_ref(*i),
+            SnapRef::List(i) => w.write_list_ref(*i),
+            SnapRef::Dict(i) => { w.u8(5); w.u32(*i as u32); }
+            SnapRef::Set(i) => { w.u8(6); w.u32(*i as u32); }
+        }
+    }
+    fn snap_val_collect(
         v: u64,
-        tuples: &mut Vec<Box<[PureSnap]>>,
-        lists: &mut Vec<Box<[PureSnap]>>,
-        maps: &mut Vec<(bool, Box<[(PureSnap, PureSnap)]>)>,
+        tuples: &mut Vec<Vec<SnapRef>>,
         seen_tup: &mut FxMap<usize, usize>,
         seen_list: &mut FxMap<usize, usize>,
         seen_map: &mut FxMap<usize, usize>,
         pend_lists: &mut Vec<(usize, *const FList)>,
         pend_maps: &mut Vec<(usize, *const FMap)>,
+        map_is_set: &mut Vec<bool>,
         budget: &mut usize,
-    ) -> Option<PureSnap> {
+    ) -> Option<SnapRef> {
         if *budget == 0 {
             return None;
         }
         *budget -= 1;
         if v < HEAP_BASE {
-            return Some(PureSnap::Imm(v));
+            return Some(SnapRef::Imm(v));
         }
         let ptr = (v & PTR_MASK) as usize;
         match v & TAG_MASK {
-            TAG_STR => Some(PureSnap::Str(as_str(v).s.clone())),
+            TAG_STR => Some(SnapRef::Str(ptr as *const FStr)),
             TAG_RANGE => {
                 let r = as_range(v);
-                Some(PureSnap::Range(r.start, r.stop, r.step))
+                Some(SnapRef::Range(r.start, r.stop, r.step))
             }
             TAG_TUPLE => {
                 if let Some(&idx) = seen_tup.get(&ptr) {
-                    return Some(PureSnap::Tuple(idx));
+                    return Some(SnapRef::Tuple(idx));
                 }
                 let sl = tuple_elems(ptr as *const FTuple);
                 let mut elems = Vec::with_capacity(sl.len());
                 for &e in sl {
-                    elems.push(snap_val_to_l2(e, tuples, lists, maps, seen_tup, seen_list, seen_map, pend_lists, pend_maps, budget)?);
+                    elems.push(snap_val_collect(e, tuples, seen_tup, seen_list, seen_map, pend_lists, pend_maps, map_is_set, budget)?);
                 }
                 let idx = tuples.len();
-                tuples.push(elems.into_boxed_slice());
+                tuples.push(elems);
                 seen_tup.insert(ptr, idx);
-                Some(PureSnap::Tuple(idx))
+                Some(SnapRef::Tuple(idx))
             }
             TAG_LIST => {
                 if let Some(&idx) = seen_list.get(&ptr) {
-                    return Some(PureSnap::List(idx));
+                    return Some(SnapRef::List(idx));
                 }
-                let idx = lists.len();
-                lists.push(Box::new([]));
+                let idx = pend_lists.len();
                 seen_list.insert(ptr, idx);
                 pend_lists.push((idx, ptr as *const FList));
-                Some(PureSnap::List(idx))
+                Some(SnapRef::List(idx))
             }
             TAG_DICT | TAG_SET => {
                 let is_set = (v & TAG_MASK) == TAG_SET;
                 if let Some(&idx) = seen_map.get(&ptr) {
-                    return Some(if is_set { PureSnap::Set(idx) } else { PureSnap::Dict(idx) });
+                    return Some(if is_set { SnapRef::Set(idx) } else { SnapRef::Dict(idx) });
                 }
-                let idx = maps.len();
-                maps.push((is_set, Box::new([])));
+                let idx = pend_maps.len();
                 seen_map.insert(ptr, idx);
                 pend_maps.push((idx, ptr as *const FMap));
-                Some(if is_set { PureSnap::Set(idx) } else { PureSnap::Dict(idx) })
+                map_is_set.push(is_set);
+                Some(if is_set { SnapRef::Set(idx) } else { SnapRef::Dict(idx) })
             }
             _ => None,
         }
     }
 
-    fn snap_frozen_to_l2(root_v: u64) -> Option<PureSnapGraph> {
-        let mut tuples: Vec<Box<[PureSnap]>> = Vec::new();
-        let mut lists: Vec<Box<[PureSnap]>> = Vec::new();
-        let mut maps: Vec<(bool, Box<[(PureSnap, PureSnap)]>)> = Vec::new();
+    fn snap_frozen_to_blob(root_v: u64) -> Option<PureSnapBlob> {
+        let mut tuples: Vec<Vec<SnapRef>> = Vec::new();
         let mut seen_tup: FxMap<usize, usize> = FxMap::default();
         let mut seen_list: FxMap<usize, usize> = FxMap::default();
         let mut seen_map: FxMap<usize, usize> = FxMap::default();
         let mut pend_lists: Vec<(usize, *const FList)> = Vec::new();
         let mut pend_maps: Vec<(usize, *const FMap)> = Vec::new();
+        let mut map_is_set: Vec<bool> = Vec::new();
+        let mut list_snaps: Vec<Vec<SnapRef>> = Vec::new();
+        let mut map_snaps: Vec<Vec<(SnapRef, SnapRef)>> = Vec::new();
         let mut budget: usize = 250_000;
-        let root = snap_val_to_l2(
-            root_v, &mut tuples, &mut lists, &mut maps,
-            &mut seen_tup, &mut seen_list, &mut seen_map,
-            &mut pend_lists, &mut pend_maps, &mut budget,
+        let root = snap_val_collect(
+            root_v, &mut tuples, &mut seen_tup, &mut seen_list, &mut seen_map,
+            &mut pend_lists, &mut pend_maps, &mut map_is_set, &mut budget,
         )?;
         let pure_ctx = FCowCtx { uid: PURE_CACHE_OWNER, fork_gen: 0, ancestors: Rc::new(Vec::new()) };
         let mut li = 0usize;
         let mut mi = 0usize;
         while li < pend_lists.len() || mi < pend_maps.len() {
             while li < pend_lists.len() {
-                let (idx, lp) = pend_lists[li];
+                let (_, lp) = pend_lists[li];
                 li += 1;
                 let sl = unsafe { (*lp).read(&pure_ctx).as_slice() };
                 let mut elems = Vec::with_capacity(sl.len());
                 for &e in sl {
-                    elems.push(snap_val_to_l2(
-                        e, &mut tuples, &mut lists, &mut maps,
-                        &mut seen_tup, &mut seen_list, &mut seen_map,
-                        &mut pend_lists, &mut pend_maps, &mut budget,
+                    elems.push(snap_val_collect(
+                        e, &mut tuples, &mut seen_tup, &mut seen_list, &mut seen_map,
+                        &mut pend_lists, &mut pend_maps, &mut map_is_set, &mut budget,
                     )?);
                 }
-                lists[idx] = elems.into_boxed_slice();
+                list_snaps.push(elems);
             }
             while mi < pend_maps.len() {
-                let (idx, mp) = pend_maps[mi];
+                let (_, mp) = pend_maps[mi];
+                let is_set = map_is_set[mi];
                 mi += 1;
                 let d = unsafe { (*mp).read(&pure_ctx) };
-                let is_set = d.is_set();
                 let mut pairs = Vec::with_capacity(d.len());
                 for s in d.slots.as_slice() {
                     if s.is_live() {
-                        let k = snap_val_to_l2(
-                            s.k, &mut tuples, &mut lists, &mut maps,
-                            &mut seen_tup, &mut seen_list, &mut seen_map,
-                            &mut pend_lists, &mut pend_maps, &mut budget,
+                        let k = snap_val_collect(
+                            s.k, &mut tuples, &mut seen_tup, &mut seen_list, &mut seen_map,
+                            &mut pend_lists, &mut pend_maps, &mut map_is_set, &mut budget,
                         )?;
                         let vv = if is_set {
-                            PureSnap::Imm(VAL_NONE)
+                            SnapRef::Imm(VAL_NONE)
                         } else {
                             let sv = d.slot_val(*s);
-                            snap_val_to_l2(
-                                sv, &mut tuples, &mut lists, &mut maps,
-                                &mut seen_tup, &mut seen_list, &mut seen_map,
-                                &mut pend_lists, &mut pend_maps, &mut budget,
+                            snap_val_collect(
+                                sv, &mut tuples, &mut seen_tup, &mut seen_list, &mut seen_map,
+                                &mut pend_lists, &mut pend_maps, &mut map_is_set, &mut budget,
                             )?
                         };
                         pairs.push((k, vv));
                     }
                 }
-                maps[idx] = (is_set, pairs.into_boxed_slice());
+                map_snaps.push(pairs);
             }
         }
-        Some(PureSnapGraph {
-            root,
-            tuples: tuples.into_boxed_slice(),
-            lists: lists.into_boxed_slice(),
-            maps: maps.into_boxed_slice(),
-        })
-    }
-
-    #[inline(always)]
-    fn mat_l2_snap(s: &PureSnap, tuples: &[u64], lists: &[u64], maps: &[u64]) -> u64 {
-        match s {
-            PureSnap::Imm(v) => *v,
-            PureSnap::Str(st) => new_fstr(st),
-            PureSnap::Range(a, b, c) => new_frange(*a, *b, *c),
-            PureSnap::Tuple(i) => { let v = tuples[*i]; val_inc(v); v }
-            PureSnap::List(i) => { let v = lists[*i]; val_inc(v); v }
-            PureSnap::Dict(i) | PureSnap::Set(i) => { let v = maps[*i]; val_inc(v); v }
+        // Encode directly into compact binary blob
+        let mut w = pure_disk::W(Vec::with_capacity(256 + tuples.len() * 16 + list_snaps.len() * 16));
+        w.u32(tuples.len() as u32);
+        w.u32(list_snaps.len() as u32);
+        w.u32(map_snaps.len() as u32);
+        for &is_set in &map_is_set {
+            w.u8(is_set as u8);
         }
-    }
-
-    fn materialize_l2_entry(prog: &FProgram, l2: &PureL2Entry) -> Rc<PureEntry> {
-        let g = &l2.ret_graph;
-        let grp = alloc_pure_entry_group();
-        let pure_ctx = FCowCtx { uid: PURE_CACHE_OWNER, fork_gen: 0, ancestors: Rc::new(Vec::new()) };
-        let mut list_shells = Vec::with_capacity(g.lists.len());
-        for _ in 0..g.lists.len() {
-            let lv = FList::new_val(&pure_ctx, FVec::new());
-            let lm = as_list_mut(lv);
-            lm.flags = grp << LIST_DET_EPOCH_SHIFT;
-            list_shells.push(lv);
-        }
-        let mut map_shells = Vec::with_capacity(g.maps.len());
-        for &(is_set, _) in g.maps.iter() {
-            let mv = FMap::new_empty(&pure_ctx, is_set);
-            let mm = as_map_mut(mv);
-            mm.det_stamp = (mm.det_stamp & MAP_IN_SHELLS) | (grp << LIST_DET_EPOCH_SHIFT);
-            map_shells.push(mv);
-        }
-        let mut tuple_vals = Vec::with_capacity(g.tuples.len());
-        let mut tmp_elems: Vec<u64> = Vec::new();
-        for ts in g.tuples.iter() {
-            tmp_elems.clear();
-            tmp_elems.reserve(ts.len());
-            for s in ts.iter() {
-                tmp_elems.push(mat_l2_snap(s, &tuple_vals, &list_shells, &map_shells));
+        for ts in &tuples {
+            w.u32(ts.len() as u32);
+            for s in ts {
+                write_snap_ref(&mut w, s);
             }
-            let tv = new_tuple_owned_with_owner(&tmp_elems, 0);
-            tuple_vals.push(tv);
         }
-        for (i, ls) in g.lists.iter().enumerate() {
-            let lm = as_list_mut(list_shells[i]);
-            let mut flags = grp << LIST_DET_EPOCH_SHIFT;
-            if !ls.is_empty() {
-                let mut fv = FVec::with_capacity(ls.len());
-                for s in ls.iter() {
-                    let e = mat_l2_snap(s, &tuple_vals, &list_shells, &map_shells);
-                    if e >= HEAP_BASE {
-                        flags |= LIST_HAS_HEAP;
-                        if val_has_mut(e) {
-                            flags |= LIST_HAS_MUT;
+        for ls in &list_snaps {
+            if ls.is_empty() {
+                w.u8(0);
+            } else {
+                // Fast check for packed u8-dir list (kind 2) or packed u8-int list (kind 1)
+                let all_dir = ls.iter().all(|s| matches!(s, SnapRef::Imm(v) if (*v & !3u64) == IMM_DIR));
+                if all_dir {
+                    w.u8(2);
+                    w.u32(ls.len() as u32);
+                    for s in ls {
+                        if let SnapRef::Imm(v) = s {
+                            w.u8((v & 3) as u8);
                         }
                     }
-                    fv.push(e);
+                } else {
+                    let all_u8_int = ls.iter().all(|s| {
+                        if let SnapRef::Imm(v) = s {
+                            let f = f64::from_bits(*v);
+                            f >= 0.0 && f <= 255.0 && *v == val_num((f as u8) as f64)
+                        } else {
+                            false
+                        }
+                    });
+                    if all_u8_int {
+                        w.u8(1);
+                        w.u32(ls.len() as u32);
+                        for s in ls {
+                            if let SnapRef::Imm(v) = s {
+                                w.u8(f64::from_bits(*v) as u8);
+                            }
+                        }
+                    } else {
+                        w.u8(3);
+                        w.u32(ls.len() as u32);
+                        for s in ls {
+                            write_snap_ref(&mut w, s);
+                        }
+                    }
                 }
-                lm.data = fv;
             }
-            lm.flags = flags;
         }
-        for (i, (_, pairs)) in g.maps.iter().enumerate() {
+        for pairs in &map_snaps {
+            w.u32(pairs.len() as u32);
+            for (k, v) in pairs {
+                write_snap_ref(&mut w, k);
+                write_snap_ref(&mut w, v);
+            }
+        }
+        write_snap_ref(&mut w, &root);
+        Some(PureSnapBlob::Owned(w.0.into_boxed_slice()))
+    }
+
+    fn materialize_l2_entry(prog: &FProgram, l2: &PureL2Entry) -> Option<Rc<PureEntry>> {
+        let blob = l2.ret_blob.as_slice();
+        let mut r = pure_disk::R { b: blob, p: 0 };
+        let nt = r.u32()? as usize;
+        let nl = r.u32()? as usize;
+        let nm = r.u32()? as usize;
+        let map_flags = r.take(nm)?;
+        let grp = alloc_pure_entry_group();
+        let grp_shift = grp << LIST_DET_EPOCH_SHIFT;
+        let tup_own = (TUP_OWNER_PURE_BASE + grp) << TUP_OWNER_SHIFT;
+        let pure_ctx = FCowCtx { uid: PURE_CACHE_OWNER, fork_gen: 0, ancestors: Rc::new(Vec::new()) };
+        let mut list_shells = Vec::with_capacity(nl);
+        for _ in 0..nl {
+            let lv = FList::new_val(&pure_ctx, FVec::new());
+            let lm = as_list_mut(lv);
+            lm.flags = (lm.flags & LIST_IN_SHELLS) | grp_shift;
+            list_shells.push(lv);
+        }
+        let mut map_shells = Vec::with_capacity(nm);
+        for &is_set_b in map_flags {
+            let mv = FMap::new_empty(&pure_ctx, is_set_b != 0);
+            let mm = as_map_mut(mv);
+            mm.det_stamp = (mm.det_stamp & MAP_IN_SHELLS) | grp_shift;
+            map_shells.push(mv);
+        }
+        let mut tuple_vals = Vec::with_capacity(nt);
+        let mut tmp_elems: Vec<u64> = Vec::new();
+        for _ in 0..nt {
+            let len = r.u32()? as usize;
+            tmp_elems.clear();
+            tmp_elems.reserve(len);
+            for _ in 0..len {
+                match r.read_val(&tuple_vals, &list_shells, &map_shells) {
+                    Some(v) => tmp_elems.push(v),
+                    None => {
+                        for x in tmp_elems { val_dec(x); }
+                        for v in tuple_vals { val_dec(v); }
+                        for v in list_shells { val_dec(v); }
+                        for v in map_shells { val_dec(v); }
+                        return None;
+                    }
+                }
+            }
+            let tv = new_tuple_owned_with_owner(&tmp_elems, 0);
+            let tm = (tv & PTR_MASK) as *mut FTuple;
+            let hdr = unsafe { (*tm).len };
+            if (hdr & TUP_HAS_MUT) != 0 {
+                unsafe { (*tm).len = (hdr & (TUP_HAS_HEAP | TUP_HAS_MUT | TUP_LEN_MASK)) | tup_own; }
+            }
+            tuple_vals.push(tv);
+        }
+        for i in 0..nl {
+            let kind = match r.u8() {
+                Some(k) => k,
+                None => {
+                    for v in tuple_vals { val_dec(v); }
+                    for v in list_shells { val_dec(v); }
+                    for v in map_shells { val_dec(v); }
+                    return None;
+                }
+            };
+            let lm = as_list_mut(list_shells[i]);
+            match kind {
+                0 => {}
+                1 => {
+                    let len = r.u32()? as usize;
+                    let bytes = r.take(len)?;
+                    let mut fv = FVec::with_capacity(len);
+                    unsafe {
+                        let dst = fv.ptr;
+                        for (j, &b) in bytes.iter().enumerate() {
+                            *dst.add(j) = val_num(b as f64);
+                        }
+                        fv.len = len;
+                    }
+                    lm.data = fv;
+                }
+                2 => {
+                    let len = r.u32()? as usize;
+                    let bytes = r.take(len)?;
+                    let mut fv = FVec::with_capacity(len);
+                    unsafe {
+                        let dst = fv.ptr;
+                        for (j, &b) in bytes.iter().enumerate() {
+                            *dst.add(j) = IMM_DIR | ((b & 3) as u64);
+                        }
+                        fv.len = len;
+                    }
+                    lm.data = fv;
+                }
+                3 => {
+                    let len = r.u32()? as usize;
+                    let mut flags = grp_shift;
+                    let mut fv = FVec::with_capacity(len);
+                    for _ in 0..len {
+                        let e = match r.read_val(&tuple_vals, &list_shells, &map_shells) {
+                            Some(v) => v,
+                            None => {
+                                lm.data = fv;
+                                for v in tuple_vals { val_dec(v); }
+                                for v in list_shells { val_dec(v); }
+                                for v in map_shells { val_dec(v); }
+                                return None;
+                            }
+                        };
+                        if e >= HEAP_BASE {
+                            flags |= LIST_HAS_HEAP;
+                            if val_has_mut(e) {
+                                flags |= LIST_HAS_MUT;
+                            }
+                        }
+                        fv.push(e);
+                    }
+                    lm.data = fv;
+                    let in_shells = lm.flags & LIST_IN_SHELLS;
+                    lm.flags = flags | in_shells;
+                    if (flags & LIST_HAS_MUT) != 0 && in_shells == 0 {
+                        shell_register_list(lm as *mut FList);
+                    }
+                }
+                _ => {
+                    for v in tuple_vals { val_dec(v); }
+                    for v in list_shells { val_dec(v); }
+                    for v in map_shells { val_dec(v); }
+                    return None;
+                }
+            }
+        }
+        for i in 0..nm {
+            let len = r.u32()? as usize;
             let mm = as_map_mut(map_shells[i]);
-            for (ks, vs) in pairs.iter() {
-                let kv = mat_l2_snap(ks, &tuple_vals, &list_shells, &map_shells);
-                let vv = mat_l2_snap(vs, &tuple_vals, &list_shells, &map_shells);
+            for _ in 0..len {
+                let kv = r.read_val(&tuple_vals, &list_shells, &map_shells)?;
+                let vv = r.read_val(&tuple_vals, &list_shells, &map_shells)?;
                 if let Some(fk64) = to_fkey64(kv) {
                     mm.data.insert_new64(fk64, kv, vv);
                 } else if let Ok(fk) = to_fkey(prog, kv, &pure_ctx) {
@@ -38804,13 +39434,15 @@ mod fast_exec {
                 val_dec(vv);
             }
         }
-        let root_val = mat_l2_snap(&g.root, &tuple_vals, &list_shells, &map_shells);
-        let mut seen = FxMap::default();
-        stamp_pure_entry_group(root_val, grp, &mut seen);
+        let root_val = r.read_val(&tuple_vals, &list_shells, &map_shells)?;
         for v in tuple_vals { val_dec(v); }
         for v in list_shells { val_dec(v); }
         for v in map_shells { val_dec(v); }
-        Rc::new(PureEntry {
+        if r.p != blob.len() {
+            val_dec(root_val);
+            return None;
+        }
+        Some(Rc::new(PureEntry {
             fid: l2.fid,
             total_ops: l2.total_ops,
             multi_ops: l2.multi_ops.clone(),
@@ -38823,7 +39455,7 @@ mod fast_exec {
             max_win_resumes: l2.max_win_resumes,
             checked_out_run_id: Cell::new(0),
             hits: Cell::new(0),
-        })
+        }))
     }
 
     pub struct PureEntry {
@@ -38872,6 +39504,18 @@ mod fast_exec {
             let active = ACTIVE_FAST_EXECS.with(|a| a.get());
             if active == 1 && self.checked_out_run_id.get() != run_id {
                 self.checked_out_run_id.set(run_id);
+                if (self.ret_val & TAG_MASK) == TAG_LIST {
+                    let l = as_list(self.ret_val);
+                    if l.rc == 1 && l.cow.is_null() && l.data.len <= 64 {
+                        let det = FCowCtx::detached();
+                        let cloned_data = if (l.flags & LIST_HAS_HEAP) == 0 {
+                            l.data.clone_imm()
+                        } else {
+                            l.data.clone()
+                        };
+                        return FList::new_val(&det, cloned_data);
+                    }
+                }
                 val_inc(self.ret_val);
                 return self.ret_val;
             }
@@ -38991,6 +39635,7 @@ mod fast_exec {
         hits: u32,
         sync_recs: u32,
         first_sync_run: u64,
+        later_run_misses: u32,
     }
 
     struct ProgPureCache {
@@ -39002,6 +39647,8 @@ mod fast_exec {
         impure_pairs: FxMap<(u32, u64), u16>,
         /// Per-fid status for fast blacklisting / restoring inline JIT call fast path
         fid_status: FxMap<u32, FidStatus>,
+        /// Whether thread-local blacklist was seeded from L2 / Disk L3
+        seeded_from_l2: bool,
         stats_hits: u64,
         stats_misses: u64,
         stats_ops_skipped: u64,
@@ -39014,6 +39661,7 @@ mod fast_exec {
                 total_entries: 0,
                 impure_pairs: FxMap::default(),
                 fid_status: FxMap::default(),
+                seeded_from_l2: false,
                 stats_hits: 0,
                 stats_misses: 0,
                 stats_ops_skipped: 0,
@@ -39105,22 +39753,33 @@ mod fast_exec {
     fn hash_args_and_caps(args: &[u64], caps: &[u64], ctx: &FCowCtx) -> Option<((u64, u64), bool)> {
         let mut h = PureHasher::new(0x517c_c1b7_2722_0a95, true);
         h.mix(args.len() as u64);
-        for &a in args {
-            h.hash_val(a, ctx, 0);
-            if !h.ok { return None; }
-        }
-        h.mix(caps.len() as u64);
-        for &c in caps {
-            if (c & TAG_MASK) == TAG_OTHER {
-                if let FOtherKind::Cell(cell) = &as_other(c).kind {
-                    let cv = cell.get(ctx);
-                    h.hash_val(cv, ctx, 0);
-                    if !h.ok { return None; }
-                    continue;
+        let ok = RUN_HASH_CACHE.with(|rhc_cell| {
+            PURE_PTR_HASH.with(|pph_cell| {
+                let mut rhc = rhc_cell.borrow_mut();
+                let mut pph = pph_cell.borrow_mut();
+                for &a in args {
+                    h.hash_val(a, ctx, 0, &mut rhc, &mut pph);
+                    if !h.ok { return false; }
                 }
-            }
-            return None;
+                h.mix(caps.len() as u64);
+                for &c in caps {
+                    if (c & TAG_MASK) == TAG_OTHER {
+                        if let FOtherKind::Cell(cell) = &as_other(c).kind {
+                            let cv = cell.get(ctx);
+                            h.hash_val(cv, ctx, 0, &mut rhc, &mut pph);
+                            if !h.ok { return false; }
+                            continue;
+                        }
+                    }
+                    return false;
+                }
+                true
+            })
+        });
+        if h.rhc_added {
+            PURE_WRITE_HOOK_MASK.with(|hm| hm.set(hm.get() | 1));
         }
+        if !ok { return None; }
         Some((h.finish(), h.need_bump_fork_gen))
     }
 
@@ -39142,61 +39801,127 @@ mod fast_exec {
             }
         }
         let mut h = PureHasher::new(0xa5a5_5a5a_f0f0_0f0f, allow_run_cache);
-        for &(gid, st) in gids {
-            h.mix((gid as u64) | ((st as u64) << 32));
-            let gi = gid as usize;
-            let v = if gi < n_ro { ro_globals[gi] } else { globals[gi - n_ro] };
-            if v == VAL_UNASSIGNED {
-                return None;
-            }
-            h.hash_val(v, ctx, 0);
-            if !h.ok { return None; }
+        let ok = RUN_HASH_CACHE.with(|rhc_cell| {
+            PURE_PTR_HASH.with(|pph_cell| {
+                let mut rhc = rhc_cell.borrow_mut();
+                let mut pph = pph_cell.borrow_mut();
+                for &(gid, st) in gids {
+                    h.mix((gid as u64) | ((st as u64) << 32));
+                    let gi = gid as usize;
+                    let v = if gi < n_ro { ro_globals[gi] } else { globals[gi - n_ro] };
+                    if v == VAL_UNASSIGNED {
+                        return false;
+                    }
+                    h.hash_val(v, ctx, 0, &mut rhc, &mut pph);
+                    if !h.ok { return false; }
+                }
+                true
+            })
+        });
+        if h.rhc_added {
+            PURE_WRITE_HOOK_MASK.with(|hm| hm.set(hm.get() | 1));
         }
+        if !ok { return None; }
         Some((h.finish(), h.need_bump_fork_gen))
+    }
+
+    fn ensure_l1_seeded_from_l2(prog: &FProgram, cache: &mut ProgPureCache) {
+        if cache.seeded_from_l2 {
+            return;
+        }
+        cache.seeded_from_l2 = true;
+        if prog.pure_disk_pending.load(std::sync::atomic::Ordering::Acquire) {
+            pure_disk::ensure_loaded(prog);
+        }
+        if prog.pure_l2_count.load(std::sync::atomic::Ordering::Acquire) == 0 {
+            return;
+        }
+        if let Ok(l2) = prog.pure_l2.lock() {
+            for (&k, &cnt) in &l2.impure_pairs {
+                let e = cache.impure_pairs.entry(k).or_insert(0);
+                if *e < cnt { *e = cnt; }
+                let st = cache.fid_status.entry(k.0).or_default();
+                if st.recs == 0 && l2.buckets.keys().any(|&(f, _, _)| f == k.0) {
+                    st.recs = 1;
+                }
+            }
+            for &fid in l2.dead_fids.keys() {
+                let st = cache.fid_status.entry(fid).or_default();
+                if st.aborts < 6 {
+                    st.aborts = 6;
+                }
+            }
+        }
     }
 
     #[inline(always)]
     fn pure_cache_sync_dead(prog: &FProgram, fid: u32) -> bool {
         let pkey = prog as *const FProgram as usize;
-        let run_id = PURE_RUN_ID.with(|r| r.get());
-        PURE_CACHES.with(|m| {
-            let bm = m.borrow();
-            let Some(cache) = bm.get(&pkey) else { return false };
-            let Some(st) = cache.fid_status.get(&fid) else { return false };
-            if st.hits > 0 {
-                return false;
+        let dead = PURE_CACHES.with(|m| {
+            let mut bm = m.borrow_mut();
+            let cache = bm.entry(pkey).or_insert_with(ProgPureCache::new);
+            if !cache.seeded_from_l2 {
+                ensure_l1_seeded_from_l2(prog, cache);
             }
+            let Some(st) = cache.fid_status.get(&fid) else { return false };
             if st.aborts >= 3 && st.recs == 0 {
                 return true;
             }
-            if st.sync_recs >= 6 {
+            if st.aborts >= 8 && st.hits * 2 < st.aborts {
                 return true;
             }
-            if st.first_sync_run != 0 && run_id > st.first_sync_run && st.sync_recs >= 2 {
+            if st.sync_recs >= 6 && st.hits < st.sync_recs {
+                return true;
+            }
+            if st.hits == 0 && st.later_run_misses >= 2 {
                 return true;
             }
             false
-        })
+        });
+        if dead && (prog.multi_thread.load(std::sync::atomic::Ordering::Acquire) || pure_disk_enabled()) {
+            if let Ok(mut l2) = prog.pure_l2.lock() {
+                if !l2.buckets.keys().any(|&(f, _, _)| f == fid)
+                    && l2.dead_fids.len() < 256
+                    && l2.dead_fids.insert(fid, ()).is_none()
+                {
+                    l2.dirty = true;
+                }
+            }
+        }
+        dead
+    }
+
+    #[inline(always)]
+    fn pure_cache_note_sync_miss(prog: &FProgram, fid: u32) {
+        let pkey = prog as *const FProgram as usize;
+        let run_id = PURE_RUN_ID.with(|r| r.get());
+        PURE_CACHES.with(|m| {
+            let mut bm = m.borrow_mut();
+            if let Some(cache) = bm.get_mut(&pkey) {
+                if let Some(st) = cache.fid_status.get_mut(&fid) {
+                    if st.hits == 0 && st.first_sync_run != 0 && run_id > st.first_sync_run {
+                        st.later_run_misses = st.later_run_misses.saturating_add(1);
+                    }
+                }
+            }
+        });
     }
 
     #[inline(always)]
     fn pure_cache_fid_blacklisted(prog: &FProgram, fid: u32, arg0_disc: u64) -> bool {
         let pkey = prog as *const FProgram as usize;
         PURE_CACHES.with(|m| {
-            let bm = m.borrow();
-            let Some(cache) = bm.get(&pkey) else { return false };
+            let mut bm = m.borrow_mut();
+            let cache = bm.entry(pkey).or_insert_with(ProgPureCache::new);
+            if !cache.seeded_from_l2 {
+                ensure_l1_seeded_from_l2(prog, cache);
+            }
             if let Some(st) = cache.fid_status.get(&fid) {
                 if st.aborts >= 6 && st.recs == 0 {
                     return true;
                 }
-                if st.recs > 0 {
-                    // For mixed fids like cyc_tables/dino_mk_tbl, skip hashing known-impure arg0 branches!
-                    if cache.impure_pairs.get(&(fid, arg0_disc)).copied().unwrap_or(0) >= 2 {
-                        return true;
-                    }
-                }
             }
-            false
+            cache.impure_pairs.get(&(fid, arg0_disc)).copied().unwrap_or(0) >= 2
         })
     }
 
@@ -39235,6 +39960,10 @@ mod fast_exec {
         if l1.is_some() {
             return l1;
         }
+        // Lazy load disk L3 on first L1 miss
+        if prog.pure_disk_pending.load(std::sync::atomic::Ordering::Acquire) {
+            pure_disk::ensure_loaded(prog);
+        }
         // Cross-thread L2 lookup on L1 miss (zero lock when L2 is empty, e.g. single-threaded runs!)
         if prog.pure_l2_count.load(std::sync::atomic::Ordering::Acquire) == 0 {
             return None;
@@ -39249,7 +39978,7 @@ mod fast_exec {
         for cand in cands {
             if let Some((gh, need_bump)) = hash_read_globals(&cand.read_gids, ro_globals, ro_gstatic, globals, gstatic, ctx, true) {
                 if gh == cand.globals_hash {
-                    let entry = materialize_l2_entry(prog, &cand);
+                    let Some(entry) = materialize_l2_entry(prog, &cand) else { continue };
                     entry.hits.set(1);
                     PURE_CACHES.with(|m| {
                         let mut bm = m.borrow_mut();
@@ -39299,14 +40028,29 @@ mod fast_exec {
             pure_stat_abort(prog, fid);
         }
         let pkey = prog as *const FProgram as usize;
-        PURE_CACHES.with(|m| {
+        let (pair_cnt, dead_now) = PURE_CACHES.with(|m| {
             let mut bm = m.borrow_mut();
             let cache = bm.entry(pkey).or_insert_with(ProgPureCache::new);
             let cnt = cache.impure_pairs.entry((fid, arg0_bits)).or_insert(0);
             *cnt = cnt.saturating_add(1);
+            let pc = *cnt;
             let st = cache.fid_status.entry(fid).or_default();
             st.aborts = st.aborts.saturating_add(1);
+            (pc, st.aborts >= 6 && st.recs == 0)
         });
+        if (pair_cnt >= 2 || dead_now) && (prog.multi_thread.load(std::sync::atomic::Ordering::Acquire) || pure_disk_enabled()) {
+            if let Ok(mut l2) = prog.pure_l2.lock() {
+                if dead_now && l2.dead_fids.len() < 256 && l2.dead_fids.insert(fid, ()).is_none() {
+                    l2.dirty = true;
+                } else if pair_cnt >= 2 && l2.impure_pairs.len() < 256 {
+                    let e = l2.impure_pairs.entry((fid, arg0_bits)).or_insert(0);
+                    if *e < 2 {
+                        *e = 2;
+                        l2.dirty = true;
+                    }
+                }
+            }
+        }
     }
 
     fn pure_cache_insert(
@@ -39394,28 +40138,41 @@ mod fast_exec {
             bucket.push(Rc::clone(&entry));
             cache.total_entries += 1;
         });
-        // Publish to cross-thread L2 cache ONLY when multiple threads share this FProgram!
-        if prog.multi_thread.load(std::sync::atomic::Ordering::Acquire)
+        // Publish to L2 cache when multi-threaded OR when disk L3 cache is enabled!
+        // Skip small sync-only entries (< 800 ops) from polluting L2/Disk L3 unless their fid is already cached.
+        let want_l2 = prog.multi_thread.load(std::sync::atomic::Ordering::Acquire) || pure_disk_enabled();
+        if want_l2 {
+            if prog.pure_disk_pending.load(std::sync::atomic::Ordering::Acquire) {
+                pure_disk::ensure_loaded(prog);
+            }
+        }
+        if want_l2
             && prog.pure_l2_count.load(std::sync::atomic::Ordering::Relaxed) < PURE_CACHE_MAX_ENTRIES_PER_PROG
         {
             let already = prog.pure_l2.lock().ok().map_or(true, |l2| {
+                let sync_ok = !is_sync
+                    || (total_ops >= 800 && l2.fid_sync_counts.get(&rec.fid).copied().unwrap_or(0) < 8)
+                    || (l2.fid_sync_counts.get(&rec.fid).copied().unwrap_or(0) < 16
+                        && l2.buckets.keys().any(|&(f, _, _)| f == rec.fid));
                 l2.total_entries >= PURE_CACHE_MAX_ENTRIES_PER_PROG
+                    || !sync_ok
                     || l2.buckets.get(&(rec.fid, rec.args_hash.0, rec.args_hash.1)).map_or(false, |b| {
                         b.iter().any(|e| e.read_gids == entry.read_gids && e.globals_hash == entry.globals_hash)
                     })
             });
             if !already {
-                if let Some(ret_graph) = snap_frozen_to_l2(entry.ret_val) {
+                if let Some(ret_blob) = snap_frozen_to_blob(entry.ret_val) {
                     let l2_ent = std::sync::Arc::new(PureL2Entry {
                         fid: entry.fid,
                         total_ops: entry.total_ops,
                         multi_ops: entry.multi_ops.clone(),
                         read_gids: entry.read_gids.clone(),
                         globals_hash: entry.globals_hash,
-                        ret_graph,
+                        ret_blob,
                         has_mut: entry.has_mut,
                         has_ret_charge: entry.has_ret_charge,
                         ret_last_static: entry.ret_last_static,
+                        from_sync: is_sync,
                         max_win_resumes: entry.max_win_resumes,
                     });
                     if let Ok(mut l2) = prog.pure_l2.lock() {
@@ -39423,11 +40180,22 @@ mod fast_exec {
                             l2.in_flight.remove(&(rec.fid, rec.args_hash.0, rec.args_hash.1));
                         }
                         if l2.total_entries < PURE_CACHE_MAX_ENTRIES_PER_PROG {
-                            let bucket = l2.buckets.entry((rec.fid, rec.args_hash.0, rec.args_hash.1)).or_default();
-                            if !bucket.iter().any(|e| e.read_gids == l2_ent.read_gids && e.globals_hash == l2_ent.globals_hash) {
-                                bucket.push(l2_ent);
-                                l2.total_entries += 1;
-                                prog.pure_l2_count.store(l2.total_entries, std::sync::atomic::Ordering::Release);
+                            let sync_ok = !is_sync
+                                || (total_ops >= 800 && l2.fid_sync_counts.get(&rec.fid).copied().unwrap_or(0) < 8)
+                                || (l2.fid_sync_counts.get(&rec.fid).copied().unwrap_or(0) < 16
+                                    && l2.buckets.keys().any(|&(f, _, _)| f == rec.fid));
+                            if sync_ok {
+                                let bucket = l2.buckets.entry((rec.fid, rec.args_hash.0, rec.args_hash.1)).or_default();
+                                if !bucket.iter().any(|e| e.read_gids == l2_ent.read_gids && e.globals_hash == l2_ent.globals_hash) {
+                                    bucket.push(l2_ent);
+                                    l2.total_entries += 1;
+                                    if is_sync {
+                                        let c = l2.fid_sync_counts.entry(rec.fid).or_insert(0);
+                                        *c = c.saturating_add(1);
+                                    }
+                                    l2.dirty = true;
+                                    prog.pure_l2_count.store(l2.total_entries, std::sync::atomic::Ordering::Release);
+                                }
                             }
                         }
                         return;
@@ -39924,6 +40692,7 @@ mod fast_exec {
         /// 0 = none, 1 = pure_replay, 2 = sync_replay, 3 = pure_rec
         pub pure_active: u8,
         pub was_pure_replay: bool,
+        pub pure_suppress_sync: bool,
     }
 
     pub struct SharedGlobals {
@@ -40167,6 +40936,7 @@ mod fast_exec {
                 pure_rec_arg0: 0,
                 pure_active: 0,
                 was_pure_replay: false,
+                pure_suppress_sync: false,
             }
         }
 
@@ -40253,6 +41023,7 @@ mod fast_exec {
                 pure_rec_arg0: 0,
                 pure_active: 0,
                 was_pure_replay: false,
+                pure_suppress_sync: false,
             }
         }
 
@@ -40335,6 +41106,7 @@ mod fast_exec {
                 pure_rec_arg0: 0,
                 pure_active: 1,
                 was_pure_replay: true,
+                pure_suppress_sync: false,
             }
         }
 
@@ -45992,6 +46764,7 @@ mod fast_exec {
                         && pure_memo_enabled()
                         && !drone.pass_rec
                         && drone.pure_rec.is_none()
+                        && !drone.pure_suppress_sync
                     {
                         let op_after_call = op + (!is_static as i64);
                         if op_after_call <= target && resumes + 2 < 1000 {
@@ -46021,7 +46794,6 @@ mod fast_exec {
                                 ) {
                                     if nb1 || nb2 {
                                         drone.cow_ctx.fork_gen += 1;
-                                        drone.tup_uid = 0;
                                         c.cow_gen = drone.cow_ctx.fork_gen;
                                     }
                                     let end_op = op_after_call + entry.total_ops;
@@ -46052,9 +46824,11 @@ mod fast_exec {
                                         drone.pure_active = 2;
                                         return ptr::null();
                                     }
-                                } else if pure_cache_should_record(prog, cfid, arg_disc) {
-                                    let (do_rec, l2_claimed) = pure_l2_try_claim(prog, cfid, ah);
-                                    if do_rec {
+                                } else {
+                                    pure_cache_note_sync_miss(prog, cfid);
+                                    if pure_cache_should_record(prog, cfid, arg_disc) {
+                                        let (do_rec, l2_claimed) = pure_l2_try_claim(prog, cfid, ah);
+                                        if do_rec {
                                     // Record this sync call in VM with fork_gen bumped to detect external container writes!
                                     let mut small_args = [0u64; 16];
                                     let r = if argc_us <= 16 {
@@ -46145,6 +46919,7 @@ mod fast_exec {
                                         }
                                     }
                                     return ptr::null();
+                                        }
                                     }
                                 }
                             }
@@ -60383,7 +61158,6 @@ mod fast_exec {
                                     let parent = fe.drones[di].as_mut().unwrap();
                                     if need_bump {
                                         parent.cow_ctx.fork_gen += 1;
-                                        parent.tup_uid = 0;
                                     }
                                     (Rc::clone(&parent.ro_globals), Rc::clone(&parent.ro_global_static), Rc::clone(&parent.globals), Rc::clone(&parent.global_static))
                                 };
@@ -60482,6 +61256,8 @@ mod fast_exec {
                                 aborted: false,
                                 l2_claimed,
                             }));
+                        } else {
+                            child.pure_suppress_sync = true;
                         }
                     }
                     if new_id >= fe.drones.len() {
@@ -60546,11 +61322,17 @@ mod fast_exec {
                 fe.sync_bits(di);
 
                 let mut any_awaiting = false;
+                let mut has_live_descendant = false;
+                let dead_uid = dead_ctx.uid;
                 for slot in &fe.drones {
                     if let Some(other) = slot.as_ref() {
                         if other.awaited_drone_id == di as i32 {
                             any_awaiting = true;
-                            break;
+                        }
+                        if dead_uid != 0 && !has_live_descendant
+                            && other.cow_ctx.ancestors.iter().any(|&(u, _)| u == dead_uid)
+                        {
+                            has_live_descendant = true;
                         }
                     }
                 }
@@ -60567,7 +61349,7 @@ mod fast_exec {
                     let materialized = if was_pure_replay {
                         value
                     } else {
-                        detach_or_materialize_return64(&fe.prog, value, &dead_ctx, dead_tup_uid)
+                        detach_or_materialize_return64(&fe.prog, value, &dead_ctx, dead_tup_uid, !has_live_descendant)
                     };
                     if let Some(rec) = pure_rec {
                         if !rec.aborted {
@@ -65688,6 +66470,7 @@ fn main() {
     struct PureStatsGuard;
     impl Drop for PureStatsGuard {
         fn drop(&mut self) {
+            fast_exec::flush_pure_disk_caches();
             fast_exec::dump_pure_stats();
         }
     }
