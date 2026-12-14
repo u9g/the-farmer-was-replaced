@@ -48433,21 +48433,16 @@ mod fast_exec {
                 a.mov32_rm(R9, R8, 8); // char_len (zero-extended)
                 a.cmp_rm(R9, R8, 24); // char_len == bytes_len => pure ASCII
                 a.jcc(CC_NE, lbl_seq);
-                a.test_rr(RCX, RCX);
-                a.jcc(CC_S, lbl_seq);
-                a.movq_xr(0, RCX);
-                a.cvttsd2si_r32x(R10, 0);
-                a.cmp_rr(R10, R9);
-                a.jcc(CC_AE, lbl_seq);
+                a.cmp_rr(RCX, R9);
+                a.jcc(CC_AE, lbl_fail);
                 a.mov_rm(R11, R8, 16); // bytes_ptr
-                a.movzx32_m8_sib(R10, R11, R10, 0, 0); // byte b
+                a.movzx32_m8_sib(R10, R11, RCX, 0, 0); // byte b
                 a.mov_rm(R11, R15, OFF_SHARED);
                 a.mov_rm(R11, R11, OFF_SH_ASCII_STRS);
                 a.mov_rm_sib(RAX, R11, R10, 3, 0); // ASCII1[b]
                 a.mov_rr(RDX, RAX);
                 a.and_rm(RDX, R15, OFF_PTR_MASK);
                 a.inc_m32(RDX, 0);
-                a.xor32_rr(RDX, RDX);
                 a.ret();
                 a.bind(lbl_not_str);
                 a.mov_rr(RDX, RAX);
