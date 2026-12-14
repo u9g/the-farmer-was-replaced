@@ -39,11 +39,33 @@ main() {
   [ "${rest[0]-}" = "--" ] && exec "$REAL" "$@"
   # build-affecting environment, or a script that pulls in other files: not content-addressable here
   [ -n "${RUSTFLAGS-}${CARGO_ENCODED_RUSTFLAGS-}${RUSTC-}${RUSTC_WRAPPER-}${CARGO_TARGET_DIR-}${CARGO_BUILD_TARGET-}${RUSTUP_TOOLCHAIN-}" ] && exec "$REAL" "$@"
-  env | grep -q '^CARGO_PROFILE_' && exec "$REAL" "$@"
+  for _v in ${!CARGO_PROFILE_*}; do [ -n "${!_v-}" ] && exec "$REAL" "$@"; done
+
+  tcdir=${RUSTUP_HOME:-/data/.rustup}/toolchains/$tc-x86_64-unknown-linux-gnu
+  cache=${TFWR_BIN_CACHE_DIR:-/data/.cache/tfwr_bin}
+
+  # Fast path on repeated runs of the exact same (script inode/mtime/size, rustc mtime/size):
+  # avoids spawning 2x grep + sha256sum over a 2.8 MB source file + awk + mkdir + touch (~20ms -> ~2ms).
+  if [ -z "${TFWR_PGO_OFF-}" ] && [ -d "$cache" ]; then
+    if [[ "$script" == /* ]]; then abs=$script; else abs=$PWD/$script; fi
+    fcache=$cache/fast.${abs//\//_}.${tc}.ref
+    if [ -r "$fcache" ]; then
+      read -r c_sig c_bin < "$fcache" 2>/dev/null || c_sig=""
+      if [ -n "$c_sig" ] && [ -x "$c_bin" ] && [ -e "${c_bin%.bin}.pgo" ]; then
+        cur_sig=$(stat -L -c '%d:%i:%s:%Y' -- "$abs" "$tcdir/bin/rustc" 2>/dev/null) || cur_sig=""
+        cur_sig=${cur_sig//$'\n'//}
+        if [ "$cur_sig" = "$c_sig" ]; then
+          read -r _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ni _ < /proc/self/stat 2>/dev/null || _ni=0
+          [ "${_ni:-0}" -lt 3 ] && exec nice -n "$((3 - ${_ni:-0}))" "$c_bin" "${rest[@]}"
+          exec "$c_bin" "${rest[@]}"
+        fi
+      fi
+    fi
+  fi
+
   grep -q 'include_str!\|#\[path\|include!(' "$script" && exec "$REAL" "$@"
   grep 'include_bytes!' "$script" | grep -vq 'include_bytes!(file!())' && exec "$REAL" "$@"
 
-  tcdir=${RUSTUP_HOME:-/data/.rustup}/toolchains/$tc-x86_64-unknown-linux-gnu
   # the compiler itself (not the channel manifest, which a `rustup component add` also rewrites)
   drivers=("$tcdir"/lib/librustc_driver-*.so)
   [ -f "${drivers[0]}" ] || exec "$REAL" "$@"
@@ -52,9 +74,8 @@ main() {
   key=$(printf '%s\n%s\n%s\n' "${sum%% *}" "$tc" "$tcid" | sha256sum)
   key=${key:0:32}
 
-  cache=${TFWR_BIN_CACHE_DIR:-/data/.cache/tfwr_bin}
   bin=$cache/$key.bin
-  mkdir -p "$cache" 2>/dev/null || exec "$REAL" "$@"
+  [ -d "$cache" ] || mkdir -p "$cache" 2>/dev/null || exec "$REAL" "$@"
 
   # Profile-guided build: -18% CPU per run on run_reset, identical output. Built with rustc directly
   # (crate name tfwr_sim, no -C metadata) so symbol names match the shared profile, which is trained
@@ -135,6 +156,13 @@ main() {
       : > "$cache/$key.pgo"
     ) </dev/null >/dev/null 2>&1 &
     disown 2>/dev/null
+  fi
+  if [ -z "${TFWR_PGO_OFF-}" ] && [ -n "${fcache-}" ] && [ -e "$cache/$key.pgo" ] && [ -n "${abs-}" ]; then
+    cur_sig=$(stat -L -c '%d:%i:%s:%Y' -- "$abs" "$tcdir/bin/rustc" 2>/dev/null) || cur_sig=""
+    cur_sig=${cur_sig//$'\n'//}
+    if [ -n "$cur_sig" ]; then
+      printf '%s %s\n' "$cur_sig" "$bin" > "$fcache.tmp.$$" 2>/dev/null && mv -f "$fcache.tmp.$$" "$fcache" 2>/dev/null || rm -f "$fcache.tmp.$$" 2>/dev/null
+    fi
   fi
   # simulations are throughput work: let builds (which block a whole session) and the agents go first
   [ "$(nice)" -lt 3 ] && exec nice -n "$((3 - $(nice)))" "$bin" "${rest[@]}"
