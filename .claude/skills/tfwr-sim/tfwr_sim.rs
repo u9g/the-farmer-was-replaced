@@ -1409,6 +1409,12 @@ impl<T: Copy> PriorityQueue<T> {
         elems.extend_from_slice(&[dummy, dummy, dummy]);
         PriorityQueue { prios, elems }
     }
+    fn reset_with_dummy(&mut self, dummy: T) {
+        self.prios.clear();
+        self.elems.clear();
+        self.prios.extend_from_slice(&[i64::MIN, i64::MIN, i64::MIN, i64::MAX, i64::MAX, i64::MAX]);
+        self.elems.extend_from_slice(&[dummy, dummy, dummy]);
+    }
     #[inline(always)]
     fn as_slices(&self) -> (&[i64], &[T]) {
         let el = self.elems.len();
@@ -6329,7 +6335,7 @@ fn purge_evicted() {
                 drop(t);
             }
         }
-        fast_exec::purge_thread(key, &r.name, r.hash);
+        fast_exec::purge_thread(Some(&r.path), key, &r.name, r.hash);
         drop(code);
     }
 }
@@ -15199,6 +15205,110 @@ static START_UNLOCKS: &[&str] = &[
     "comments",
 ];
 
+struct SimBufs {
+    timers: PriorityQueue<Timer>,
+    grow_tid: Vec<u32>,
+    ents: Vec<Ent>,
+    free_ents: VecDeque<u32>,
+    ent_extras: Vec<EntExtra>,
+    free_extras: Vec<u32>,
+    cells: Vec<GridCell>,
+    da_bits: Vec<u64>,
+    wd_hits: Vec<u16>,
+    pumpkin_at: Vec<Option<E>>,
+    pumpkin_group: Vec<Option<RectInt>>,
+    pumpkin_seed_id: Vec<u32>,
+    pumpkin_dp: Vec<u8>,
+    drones: Vec<Option<Drone>>,
+    stat_window: VecDeque<(usize, f64, i64)>,
+    treasures: Vec<(i32, i32)>,
+    collected: Vec<(i64, Items)>,
+    unlocks: FxMap<String, i32>,
+}
+thread_local! {
+    static SIM_BUFS_POOL: RefCell<Option<SimBufs>> = const { RefCell::new(None) };
+}
+impl Drop for Sim {
+    fn drop(&mut self) {
+        if let Some(fe) = self.fast_exec.take() {
+            fast_exec::FastExec::recycle(fe);
+        }
+        // Recycle warm Sim heap buffers for the next seed on this worker thread (cap-bounded for flat RSS!)
+        let _ = SIM_BUFS_POOL.try_with(|cell| {
+            let Ok(mut slot) = cell.try_borrow_mut() else { return };
+            if slot.is_some() {
+                return;
+            }
+            let mut timers = std::mem::replace(&mut self.timers, PriorityQueue::new());
+            let mut grow_tid = std::mem::take(&mut self.grow_tid);
+            let mut ents = std::mem::take(&mut self.ents);
+            let mut free_ents = std::mem::take(&mut self.free_ents);
+            let mut ent_extras = std::mem::take(&mut self.ent_extras);
+            let mut free_extras = std::mem::take(&mut self.free_extras);
+            let mut cells = std::mem::take(&mut self.cells);
+            let mut da_bits = std::mem::take(&mut self.da_bits);
+            let mut wd_hits = std::mem::take(&mut self.wd_hits);
+            let mut pumpkin_at = std::mem::take(&mut self.pumpkin_at);
+            let mut pumpkin_group = std::mem::take(&mut self.pumpkin_group);
+            let mut pumpkin_seed_id = std::mem::take(&mut self.pumpkin_seed_id);
+            let mut pumpkin_dp = std::mem::take(&mut self.pumpkin_dp);
+            let mut drones = std::mem::take(&mut self.drones);
+            let mut stat_window = std::mem::take(&mut self.stat_window);
+            let mut treasures = std::mem::take(&mut self.treasures);
+            let mut collected = std::mem::take(&mut self.collected);
+            let mut unlocks = std::mem::take(&mut self.unlocks);
+            timers.prios.clear();
+            timers.elems.clear();
+            if timers.prios.capacity() > 8192 { timers = PriorityQueue::new_with_cap(256, Timer(0)); }
+            grow_tid.clear();
+            if grow_tid.capacity() > 8192 { grow_tid = Vec::with_capacity(256); }
+            ents.clear();
+            if ents.capacity() > 8192 { ents = Vec::with_capacity(256); }
+            free_ents.clear();
+            if free_ents.capacity() > 8192 { free_ents = VecDeque::new(); }
+            ent_extras.clear();
+            if ent_extras.capacity() > 4096 { ent_extras = Vec::new(); }
+            free_extras.clear();
+            if free_extras.capacity() > 4096 { free_extras = Vec::new(); }
+            cells.clear();
+            if cells.capacity() > 4096 { cells = Vec::new(); }
+            da_bits.clear();
+            wd_hits.clear();
+            pumpkin_at.clear();
+            pumpkin_group.clear();
+            pumpkin_seed_id.clear();
+            pumpkin_dp.clear();
+            drones.clear();
+            stat_window.clear();
+            if stat_window.capacity() > 4096 { stat_window = VecDeque::new(); }
+            treasures.clear();
+            collected.clear();
+            if collected.capacity() > 1024 { collected = Vec::new(); }
+            unlocks.clear();
+            *slot = Some(SimBufs {
+                timers,
+                grow_tid,
+                ents,
+                free_ents,
+                ent_extras,
+                free_extras,
+                cells,
+                da_bits,
+                wd_hits,
+                pumpkin_at,
+                pumpkin_group,
+                pumpkin_seed_id,
+                pumpkin_dp,
+                drones,
+                stat_window,
+                treasures,
+                collected,
+                unlocks,
+            });
+        });
+    }
+}
+
 impl Sim {
     /// new Simulation(...) followed by new Farm(...)
     fn new(sh: Rc<Shared>, unlocks: &[String], items: Items, seed: i32, world_size_override: (i32, i32), max_drones_override: Option<i32>) -> Sim {
@@ -15212,10 +15322,60 @@ impl Sim {
         let random_pumpkin = new_crop_random();
         let random_poly = new_crop_random();
         let random_random = new_crop_random();
+        let reused = SIM_BUFS_POOL.with(|cell| cell.borrow_mut().take());
+        let (
+            timers,
+            grow_tid,
+            ents,
+            free_ents,
+            ent_extras,
+            free_extras,
+            cells,
+            da_bits,
+            wd_hits,
+            pumpkin_at,
+            pumpkin_group,
+            pumpkin_seed_id,
+            pumpkin_dp,
+            drones,
+            stat_window,
+            treasures,
+            collected,
+            unlocks_map,
+        ) = match reused {
+            Some(mut b) => {
+                b.timers.reset_with_dummy(Timer(0));
+                (
+                    b.timers, b.grow_tid, b.ents, b.free_ents, b.ent_extras, b.free_extras,
+                    b.cells, b.da_bits, b.wd_hits, b.pumpkin_at, b.pumpkin_group, b.pumpkin_seed_id,
+                    b.pumpkin_dp, b.drones, b.stat_window, b.treasures, b.collected, b.unlocks,
+                )
+            }
+            None => (
+                PriorityQueue::new_with_cap(256, Timer(0)),
+                Vec::with_capacity(256),
+                Vec::with_capacity(256),
+                VecDeque::new(),
+                Vec::new(),
+                Vec::new(),
+                Vec::new(),
+                Vec::new(),
+                Vec::with_capacity(128),
+                Vec::new(),
+                Vec::new(),
+                Vec::new(),
+                Vec::new(),
+                Vec::new(),
+                VecDeque::new(),
+                Vec::new(),
+                Vec::new(),
+                FxMap::default(),
+            ),
+        };
         let mut sim = Sim {
             sh,
-            timers: PriorityQueue::new_with_cap(256, Timer(0)),
-            grow_tid: Vec::with_capacity(256),
+            timers,
+            grow_tid,
             next_timer_id: 1,
             current_time: 0,
             op_duration: 2500000,
@@ -15237,11 +15397,11 @@ impl Sim {
             execution: None,
             fast_exec: None,
             use_fast: false,
-            drones: Vec::new(),
+            drones,
             main_drone_id: 0,
             drone_generation: 0,
             items,
-            unlocks: FxMap::default(),
+            unlocks: unlocks_map,
             unlock_fast: [0; 32],
             used_power: 0.0,
             power_active: false,
@@ -15251,11 +15411,11 @@ impl Sim {
             num_speed_upgrades: 0,
             next_uid: 1,
             max_drones_override,
-            ents: Vec::with_capacity(256),
-            free_ents: VecDeque::new(),
-            ent_extras: Vec::new(),
-            free_extras: Vec::new(),
-            cells: Vec::new(),
+            ents,
+            free_ents,
+            ent_extras,
+            free_extras,
+            cells,
             cells_ptr: std::ptr::null(),
             drone_xy: [(0, 0); 64],
             wet_cells: 0,
@@ -15277,8 +15437,8 @@ impl Sim {
             pk_oracle_val: 0,
             fast_water_avx2: false,
             ent_fast: ent_fast_table(),
-            da_bits: Vec::new(),
-            wd_hits: Vec::with_capacity(128),
+            da_bits,
+            wd_hits,
             wx: 0,
             wy: 0,
             size_limit: 0,
@@ -15290,21 +15450,21 @@ impl Sim {
             flood_table: None,
             flood_size: (0, 0),
             maze_version: 0,
-            treasures: Vec::new(),
+            treasures,
             single_maze_ok: true,
             maze_fast_ver: Cell::new(u64::MAX),
             maze_fast_val: Cell::new(0),
             gd_seed: seed,
-            pumpkin_at: Vec::new(),
-            pumpkin_group: Vec::new(),
-            pumpkin_seed_id: Vec::new(),
+            pumpkin_at,
+            pumpkin_group,
+            pumpkin_seed_id,
             next_pumpkin_seed_id: 1,
-            pumpkin_dp: Vec::new(),
+            pumpkin_dp,
             track_collected: true,
-            collected: Vec::new(),
+            collected,
             error: None,
             finished: false,
-            stat_window: VecDeque::new(),
+            stat_window,
             stat_sum: empty_items(),
             stat_best: empty_items(),
             tweak: Tweak::none(),
@@ -20880,9 +21040,12 @@ impl Sim {
 
     fn start_program_execution_fast(&mut self, prog: std::sync::Arc<fast_exec::FProgram>) {
         self.execution = None;
+        if let Some(old) = self.fast_exec.take() {
+            fast_exec::FastExec::recycle(old);
+        }
         let uid = self.next_cow_uid;
         self.next_cow_uid += 1;
-        self.fast_exec = Some(Box::new(fast_exec::FastExec::new(prog, self.current_time, uid, &mut self.random_random)));
+        self.fast_exec = Some(fast_exec::FastExec::acquire(prog, self.current_time, uid, &mut self.random_random));
         self.paused = false;
         self.finished = false;
     }
@@ -29492,7 +29655,11 @@ mod fast_exec {
         fn grow(&mut self, min_cap: usize) {
             let new_cap = (self.cap * 2).max(4).max(min_cap);
             let new_ptr = if self.cap == 0 {
-                unsafe { alloc(Layout::array::<u64>(new_cap).unwrap()) as *mut u64 }
+                let p = unsafe { alloc(Layout::array::<u64>(new_cap).unwrap()) as *mut u64 };
+                if self.len > 0 {
+                    unsafe { ptr::copy_nonoverlapping(self.ptr, p, self.len); }
+                }
+                p
             } else {
                 unsafe {
                     realloc(
@@ -29941,7 +30108,7 @@ mod fast_exec {
             if PURE_WRITE_HOOK_MASK.with(|m| m.get()) != 0 {
                 pure_on_write_slow(self as *mut FList as usize);
             }
-            if self.rc == 1 && self.cow.is_null() && uid != 0 {
+            if self.rc == 1 && self.cow.is_null() && uid != 0 && self.owner != PURE_CACHE_OWNER {
                 self.owner = uid;
                 self.gen = gen;
                 self.flags &= LIST_KEEP_MASK;
@@ -31882,7 +32049,7 @@ mod fast_exec {
             if PURE_WRITE_HOOK_MASK.with(|m| m.get()) != 0 {
                 pure_on_write_slow(self as *mut FMap as usize);
             }
-            if self.rc == 1 && self.cow.is_null() && uid != 0 {
+            if self.rc == 1 && self.cow.is_null() && uid != 0 && self.owner != PURE_CACHE_OWNER {
                 self.owner = uid;
                 self.gen = gen;
                 self.det_stamp &= MAP_IN_SHELLS;
@@ -32156,72 +32323,82 @@ mod fast_exec {
     #[inline(never)]
     pub fn val_drop_cold(v: u64) {
         let p = (v & PTR_MASK) as *mut u8;
+        let tag = v & TAG_MASK;
         unsafe {
-            match v & TAG_MASK {
-                TAG_LIST => {
-                    let lp = p as *mut FList;
-                    (*lp).owner = 0;
-                    let has_heap = ((*lp).flags & LIST_HAS_HEAP) != 0;
-                    if (*lp).cow.is_null() && (*lp).data.cap <= 512 {
-                        let len = (*lp).data.len;
-                        (*lp).data.len = 0;
-                        (*lp).flags &= LIST_IN_SHELLS;
-                        if has_heap {
-                            let ptr_e = (*lp).data.ptr;
+            if tag == TAG_TUPLE {
+                let t = p as *mut FTuple;
+                let len_raw = (*t).len;
+                let len = (len_raw & TUP_LEN_MASK) as usize;
+                if (len_raw & TUP_HAS_HEAP) != 0 {
+                    let elems = p.add(8) as *const u64;
+                    for i in 0..len {
+                        val_dec(*elems.add(i));
+                    }
+                }
+                let recycled = if (2..=16).contains(&len) {
+                    POOLS.with(|pool| {
+                        let pl = &mut *pool.get();
+                        match len {
+                            2 => if pl.n_tup2 < 2048 { *pl.tup2.get_unchecked_mut(pl.n_tup2) = p; pl.n_tup2 += 1; true } else { false },
+                            3 => if pl.n_tup3 < 2048 { *pl.tup3.get_unchecked_mut(pl.n_tup3) = p; pl.n_tup3 += 1; true } else { false },
+                            4 => if pl.n_tup4 < 2048 { *pl.tup4.get_unchecked_mut(pl.n_tup4) = p; pl.n_tup4 += 1; true } else { false },
+                            5..=8 => if pl.n_tup8 < 2048 { *pl.tup8.get_unchecked_mut(pl.n_tup8) = p; pl.n_tup8 += 1; true } else { false },
+                            _ => if pl.n_tup16 < 1024 { *pl.tup16.get_unchecked_mut(pl.n_tup16) = p; pl.n_tup16 += 1; true } else { false },
+                        }
+                    })
+                } else {
+                    false
+                };
+                if !recycled {
+                    let bytes = match len {
+                        5..=8 => 72,
+                        9..=16 => 136,
+                        _ => 8 + len * 8,
+                    };
+                    dealloc(p, Layout::from_size_align_unchecked(bytes, 8));
+                }
+                return;
+            }
+            if tag == TAG_LIST {
+                let lp = p as *mut FList;
+                (*lp).owner = 0;
+                let has_heap = ((*lp).flags & LIST_HAS_HEAP) != 0;
+                if (*lp).cow.is_null() && (*lp).data.cap <= 512 {
+                    let len = (*lp).data.len;
+                    (*lp).data.len = 0;
+                    (*lp).flags &= LIST_IN_SHELLS;
+                    if has_heap {
+                        let ptr_e = (*lp).data.ptr;
+                        if len >= 16 {
+                            vals_dec_all(std::slice::from_raw_parts(ptr_e, len));
+                        } else {
                             for i in 0..len {
                                 val_dec(*ptr_e.add(i));
                             }
                         }
-                        if tls_push_list(lp) {
-                            return;
-                        }
                     }
-                    if !has_heap {
-                        (*lp).data.len = 0;
+                    if (*lp).data.cap == 0 {
+                        (*lp).data.ptr = ptr::null_mut();
                     }
-                    if ((*lp).flags & LIST_IN_SHELLS) != 0 {
-                        shell_spare_list(lp);
-                    } else {
-                        let cow = (*lp).cow;
-                        if !cow.is_null() {
-                            drop(Box::from_raw(cow));
-                        }
-                        drop(Box::from_raw(lp));
+                    if tls_push_list(lp) {
+                        return;
                     }
                 }
-                TAG_TUPLE => {
-                    let t = p as *mut FTuple;
-                    let len_raw = (*t).len;
-                    let len = (len_raw & TUP_LEN_MASK) as usize;
-                    if (len_raw & TUP_HAS_HEAP) != 0 {
-                        let elems = p.add(8) as *const u64;
-                        for i in 0..len {
-                            val_dec(*elems.add(i));
-                        }
-                    }
-                    let recycled = if (2..=16).contains(&len) {
-                        POOLS.with(|pool| {
-                            let pl = &mut *pool.get();
-                            match len {
-                                2 => if pl.n_tup2 < 2048 { *pl.tup2.get_unchecked_mut(pl.n_tup2) = p; pl.n_tup2 += 1; true } else { false },
-                                3 => if pl.n_tup3 < 2048 { *pl.tup3.get_unchecked_mut(pl.n_tup3) = p; pl.n_tup3 += 1; true } else { false },
-                                4 => if pl.n_tup4 < 2048 { *pl.tup4.get_unchecked_mut(pl.n_tup4) = p; pl.n_tup4 += 1; true } else { false },
-                                5..=8 => if pl.n_tup8 < 2048 { *pl.tup8.get_unchecked_mut(pl.n_tup8) = p; pl.n_tup8 += 1; true } else { false },
-                                _ => if pl.n_tup16 < 1024 { *pl.tup16.get_unchecked_mut(pl.n_tup16) = p; pl.n_tup16 += 1; true } else { false },
-                            }
-                        })
-                    } else {
-                        false
-                    };
-                    if !recycled {
-                        let bytes = match len {
-                            5..=8 => 72,
-                            9..=16 => 136,
-                            _ => 8 + len * 8,
-                        };
-                        dealloc(p, Layout::from_size_align_unchecked(bytes, 8));
-                    }
+                if !has_heap {
+                    (*lp).data.len = 0;
                 }
+                if ((*lp).flags & LIST_IN_SHELLS) != 0 {
+                    shell_spare_list(lp);
+                } else {
+                    let cow = (*lp).cow;
+                    if !cow.is_null() {
+                        drop(Box::from_raw(cow));
+                    }
+                    drop(Box::from_raw(lp));
+                }
+                return;
+            }
+            match tag {
                 TAG_DICT | TAG_SET => {
                     let mp = p as *mut FMap;
                     (*mp).owner = 0;
@@ -35236,6 +35413,38 @@ mod fast_exec {
         }
     }
 
+    /// Contiguous UTF-8 string arena: 1 backing allocation + 1 end-offset table (zero per-string Box<str> allocs!).
+    pub struct StrList {
+        pub buf: Box<str>,
+        pub ends: Vec<u32>,
+    }
+    impl StrList {
+        pub fn from_iter<'a>(it: impl IntoIterator<Item = &'a str>) -> StrList {
+            let mut buf = String::new();
+            let mut ends = Vec::new();
+            for s in it {
+                buf.push_str(s);
+                ends.push(buf.len() as u32);
+            }
+            StrList { buf: buf.into_boxed_str(), ends }
+        }
+        #[inline(always)] pub fn len(&self) -> usize { self.ends.len() }
+        #[inline(always)] pub fn is_empty(&self) -> bool { self.ends.is_empty() }
+        #[inline(always)] pub fn get(&self, i: usize) -> &str {
+            let start = if i == 0 { 0 } else { self.ends[i - 1] as usize };
+            let end = self.ends[i] as usize;
+            unsafe { self.buf.get_unchecked(start..end) }
+        }
+        #[inline] pub fn iter(&self) -> impl Iterator<Item = &str> {
+            (0..self.ends.len()).map(move |i| self.get(i))
+        }
+    }
+    impl std::ops::Index<usize> for StrList {
+        type Output = str;
+        #[inline(always)]
+        fn index(&self, i: usize) -> &str { self.get(i) }
+    }
+
     pub struct FFunc {
         pub name: Box<str>,
         pub def_line: u32,
@@ -35245,7 +35454,7 @@ mod fast_exec {
         pub num_locals: u16,
         pub num_regs: u16,
         pub default_entry_pcs: Vec<u32>,
-        pub local_names: Vec<Box<str>>,
+        pub local_names_base: u32,
         pub cell_locals: Vec<u16>,
         pub captures: Vec<CaptureSrc>,
         pub has_static_local: bool,
@@ -35288,7 +35497,7 @@ mod fast_exec {
         /// scheduler keeps the clock where the reference has it between passes (see execute_one_chunk_impl0)
         pub uses_quick_print: bool,
         pub funcs: Vec<FFunc>,
-        pub global_names: Vec<Box<str>>,
+        pub global_names: StrList,
         pub n_ro_globals: usize,          // 0..n_ro_globals = RO (shared across all drones), n_ro_globals..ng = RW
         pub name_gid: u32,                // remapped gid of __name__
         pub init_ro_globals: Vec<u64>,    // all immediates
@@ -35297,8 +35506,9 @@ mod fast_exec {
         pub init_rw_globals: Vec<u64>,    // all immediates
         pub init_rw_global_static: Vec<u8>,
         pub immutable_builtin_global: Vec<u8>,
-        pub const_strs: Vec<Box<str>>,    // slot 0 is always "__main__"
-        pub attr_strs: Vec<Box<str>>,
+        pub const_strs: StrList,          // slot 0 is always "__main__"
+        pub attr_strs: StrList,
+        pub local_names_arena: StrList,
         pub first_tid: std::sync::atomic::AtomicU64,
         pub multi_thread: std::sync::atomic::AtomicBool,
         pub pure_l2_count: std::sync::atomic::AtomicUsize,
@@ -37540,7 +37750,19 @@ mod fast_exec {
 
     /// purge_evicted, on each thread: what this thread keeps for an evicted script. `code` is the
     /// address of its text in this thread's read_source cache (the key of KEPT_FAST_PROGS).
-    pub fn purge_thread(code: Option<usize>, name: &str, hash: u64) {
+    pub fn purge_thread(path: Option<&std::path::Path>, code: Option<usize>, name: &str, hash: u64) {
+        FE_POOL.with(|p| *p.borrow_mut() = None);
+        if let Some(p) = path {
+            if let Some(Some(fp)) = KEPT_FAST_PATHS.with(|m| m.borrow_mut().remove(p)) {
+                let pkey = std::sync::Arc::as_ptr(&fp) as usize;
+                purge_pure_cache(pkey);
+                let pool = STR_POOLS.with(|m| m.borrow_mut().remove(&pkey));
+                for x in pool.unwrap_or_default() {
+                    val_dec(x);
+                }
+                drop(fp);
+            }
+        }
         if let Some(key) = code {
             let progs = KEPT_FAST_PROGS.with(|m| m.borrow_mut().remove(&key)).unwrap_or_default();
             for (_, p) in progs {
@@ -37570,7 +37792,7 @@ mod fast_exec {
         use super::*;
         use std::sync::atomic::{AtomicU64, Ordering};
 
-        const MAGIC: &[u8; 8] = b"TFWRFP7\n";
+        const MAGIC: &[u8; 8] = b"TFWRFP8\n";
         const HEADER_LEN: usize = 48; // MAGIC(8) + key(16) + sizeof_finst(4) + alignof_finst(4) + payload_chk(16)
         const _: () = assert!(std::mem::size_of::<(u32, u32)>() == 8);
         static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
@@ -37630,9 +37852,19 @@ mod fast_exec {
                 self.u32(s.len() as u32);
                 self.0.extend_from_slice(s.as_bytes());
             }
-            fn str_vec(&mut self, v: &[Box<str>]) {
-                self.u32(v.len() as u32);
-                for s in v { self.str(s); }
+            fn str_list(&mut self, s: &StrList) {
+                self.u32(s.ends.len() as u32);
+                self.u32(s.buf.len() as u32);
+                #[cfg(target_endian = "little")]
+                unsafe {
+                    if !s.ends.is_empty() {
+                        let bytes = std::slice::from_raw_parts(s.ends.as_ptr() as *const u8, s.ends.len() * 4);
+                        self.0.extend_from_slice(bytes);
+                    }
+                }
+                #[cfg(not(target_endian = "little"))]
+                for &x in &s.ends { self.u32(x); }
+                self.0.extend_from_slice(s.buf.as_bytes());
             }
             fn u16_vec(&mut self, v: &[u16]) {
                 self.u32(v.len() as u32);
@@ -37729,11 +37961,23 @@ mod fast_exec {
                 let s = self.take(n)?;
                 Some(Box::from(unsafe { std::str::from_utf8_unchecked(s) }))
             }
-            fn str_vec(&mut self) -> Option<Vec<Box<str>>> {
+            fn str_list(&mut self) -> Option<StrList> {
                 let n = self.u32()? as usize;
-                let mut v = Vec::with_capacity(n);
-                for _ in 0..n { v.push(self.str_trusted()?); }
-                Some(v)
+                let nb = self.u32()? as usize;
+                let eb = self.take(n.checked_mul(4)?)?;
+                let mut ends = Vec::with_capacity(n);
+                #[cfg(target_endian = "little")]
+                unsafe {
+                    if n > 0 {
+                        std::ptr::copy_nonoverlapping(eb.as_ptr(), ends.as_mut_ptr() as *mut u8, n * 4);
+                        ends.set_len(n);
+                    }
+                }
+                #[cfg(not(target_endian = "little"))]
+                for c in eb.chunks_exact(4) { ends.push(u32::from_le_bytes([c[0], c[1], c[2], c[3]])); }
+                let sb = self.take(nb)?;
+                let buf: Box<str> = Box::from(unsafe { std::str::from_utf8_unchecked(sb) });
+                Some(StrList { buf, ends })
             }
             fn u16_vec(&mut self) -> Option<Vec<u16>> {
                 let n = self.u32()? as usize;
@@ -37940,7 +38184,7 @@ mod fast_exec {
             w.str(&p.file_name);
             w.u64(p.tree_node_count as u64);
             w.bool(p.uses_quick_print);
-            w.str_vec(&p.global_names);
+            w.str_list(&p.global_names);
             w.u32(p.n_ro_globals as u32);
             w.u32(p.name_gid);
             w.u64_vec(&p.init_ro_globals);
@@ -37949,8 +38193,9 @@ mod fast_exec {
             w.u64_vec(&p.init_rw_globals);
             w.u8_vec(&p.init_rw_global_static);
             w.u8_vec(&p.immutable_builtin_global);
-            w.str_vec(&p.const_strs);
-            w.str_vec(&p.attr_strs);
+            w.str_list(&p.const_strs);
+            w.str_list(&p.attr_strs);
+            w.str_list(&p.local_names_arena);
             w.u32(p.funcs.len() as u32);
             for f in &p.funcs {
                 w.str(&f.name);
@@ -37964,7 +38209,7 @@ mod fast_exec {
                 w.u8(f.pure_drone_kind);
                 w.u8(f.pure_sync_kind);
                 w.u32_vec(&f.default_entry_pcs);
-                w.str_vec(&f.local_names);
+                w.u32(f.local_names_base);
                 w.u16_vec(&f.cell_locals);
                 w.u32(f.captures.len() as u32);
                 for &c in &f.captures {
@@ -38033,7 +38278,7 @@ mod fast_exec {
             let file_name = r.str_trusted()?;
             let tree_node_count = r.u64()? as usize;
             let uses_quick_print = r.bool()?;
-            let global_names = r.str_vec()?;
+            let global_names = r.str_list()?;
             let n_ro_globals = r.u32()? as usize;
             let name_gid = r.u32()?;
             let init_ro_globals = r.u64_vec()?;
@@ -38042,8 +38287,9 @@ mod fast_exec {
             let init_rw_globals = r.u64_vec()?;
             let init_rw_global_static = r.u8_vec()?;
             let immutable_builtin_global = r.u8_vec()?;
-            let const_strs = r.str_vec()?;
-            let attr_strs = r.str_vec()?;
+            let const_strs = r.str_list()?;
+            let attr_strs = r.str_list()?;
+            let local_names_arena = r.str_list()?;
             let nfuncs = r.u32()? as usize;
             let mut funcs = Vec::with_capacity(nfuncs);
             for _ in 0..nfuncs {
@@ -38058,7 +38304,7 @@ mod fast_exec {
                 let pure_drone_kind = r.u8()?;
                 let pure_sync_kind = r.u8()?;
                 let default_entry_pcs = r.u32_vec()?;
-                let local_names = r.str_vec()?;
+                let local_names_base = r.u32()?;
                 let cell_locals = r.u16_vec()?;
                 let ncaps = r.u32()? as usize;
                 let mut captures = Vec::with_capacity(ncaps);
@@ -38133,7 +38379,7 @@ mod fast_exec {
                     num_locals,
                     num_regs,
                     default_entry_pcs,
-                    local_names,
+                    local_names_base,
                     cell_locals,
                     captures,
                     has_static_local,
@@ -38170,6 +38416,7 @@ mod fast_exec {
                 immutable_builtin_global,
                 const_strs,
                 attr_strs,
+                local_names_arena,
                 first_tid: std::sync::atomic::AtomicU64::new(0),
                 multi_thread: std::sync::atomic::AtomicBool::new(false),
                 pure_l2_count: std::sync::atomic::AtomicUsize::new(0),
@@ -38180,6 +38427,33 @@ mod fast_exec {
             })
         }
 
+        #[cfg(target_os = "linux")]
+        pub fn load(name: &str, code_hash: run_cache::Key) -> Option<std::sync::Arc<FProgram>> {
+            use std::os::unix::io::AsRawFd;
+            extern "C" {
+                fn mmap(addr: *mut u8, len: usize, prot: i32, flags: i32, fd: i32, off: i64) -> *mut u8;
+                fn munmap(addr: *mut u8, len: usize) -> i32;
+            }
+            let dir = cache_dir()?;
+            let key = make_key(name, code_hash);
+            let f = std::fs::File::open(path_for(dir, key)).ok()?;
+            let len = f.metadata().ok()?.len() as usize;
+            if len < HEADER_LEN {
+                return None;
+            }
+            unsafe {
+                // PROT_READ (1), MAP_PRIVATE (2)
+                let ptr = mmap(std::ptr::null_mut(), len, 1, 2, f.as_raw_fd(), 0);
+                if ptr as isize == -1 {
+                    return None;
+                }
+                let slice = std::slice::from_raw_parts(ptr, len);
+                let res = deserialize(key, slice).map(std::sync::Arc::new);
+                munmap(ptr, len);
+                res
+            }
+        }
+        #[cfg(not(target_os = "linux"))]
         pub fn load(name: &str, code_hash: run_cache::Key) -> Option<std::sync::Arc<FProgram>> {
             let dir = cache_dir()?;
             let key = make_key(name, code_hash);
@@ -38208,6 +38482,68 @@ mod fast_exec {
     thread_local! {
         static KEPT_FAST_PROGS: std::cell::RefCell<FxMap<usize, Vec<(String, Option<std::sync::Arc<FProgram>>)>>> =
             std::cell::RefCell::new(FxMap::default());
+        static KEPT_FAST_PATHS: std::cell::RefCell<FxMap<std::path::PathBuf, Option<std::sync::Arc<FProgram>>>> =
+            std::cell::RefCell::new(FxMap::default());
+    }
+
+    /// Fast warm-startup path: reads raw script bytes and hashes BEFORE UTF-8 validation, hitting
+    /// `.fprog` disk cache directly without ever running `from_utf8` on a warm hit!
+    pub fn get_or_load_fast_path(path: &std::path::Path, name: &str) -> R<Option<std::sync::Arc<FProgram>>> {
+        run_cache::note_dep(path);
+        if let Some(hit) = KEPT_FAST_PATHS.with(|m| m.borrow().get(path).cloned()) {
+            return Ok(hit);
+        }
+        let raw = match std::fs::read(path) {
+            Ok(b) => b,
+            Err(e) => return Err(format!("cannot read {}: {}", path.display(), e)),
+        };
+        let code_hash = run_cache::hash_bytes(&raw);
+        let key = (name.to_string(), code_hash.0);
+        let cell = {
+            let map = SHARED_PROGS.get_or_init(|| std::sync::Mutex::new(FxMap::default()));
+            let mut g = map.lock().unwrap();
+            g.entry(key.clone())
+                .or_insert_with(|| std::sync::Arc::new(std::sync::OnceLock::new()))
+                .clone()
+        };
+        let res = cell
+            .get_or_init(|| {
+                if raw.len() >= 1024 {
+                    if let Some(hit) = prog_cache::load(name, code_hash) {
+                        if pure_disk_enabled() {
+                            pure_disk::init_prog_key(name, code_hash, &hit);
+                        }
+                        return Ok(Some(hit));
+                    }
+                }
+                let code = match String::from_utf8(raw) {
+                    Ok(s) => s,
+                    Err(e) => return Err(format!("cannot read {}: {}", path.display(), e)),
+                };
+                match parse_pn_uncached(name, &code) {
+                    Ok((pn, file)) => {
+                        let compiled = compile_program_from_ast(&pn, &file);
+                        if let Some(ref p) = compiled {
+                            if code.len() >= 1024 {
+                                prog_cache::store(name, code_hash, p);
+                                if pure_disk_enabled() {
+                                    pure_disk::init_prog_key(name, code_hash, p);
+                                }
+                            }
+                            if FORGOTTEN_TREES.fetch_add(1, std::sync::atomic::Ordering::Relaxed) < 16 {
+                                KEPT_PNS.with(|t| t.borrow_mut().push((key, pn)));
+                            }
+                        }
+                        Ok(compiled)
+                    }
+                    Err(e) => Err(e),
+                }
+            })
+            .clone()?;
+        KEPT_FAST_PATHS.with(|m| {
+            m.borrow_mut().insert(path.to_path_buf(), res.clone());
+        });
+        Ok(res)
     }
 
     pub fn get_or_compile_shared_kept(name: &str, code: &Rc<String>) -> R<Option<std::sync::Arc<FProgram>>> {
@@ -38300,6 +38636,8 @@ mod fast_exec {
         }
         let nfuncs = pb.metas.len();
         let mut funcs = Vec::with_capacity(nfuncs);
+        let mut local_names_buf = String::new();
+        let mut local_names_ends: Vec<u32> = Vec::new();
         for fid in 0..nfuncs as u32 {
             let fnode = pb.metas[fid as usize].node;
             let def_line = file.line_of(fnode.word_start()) as u32;
@@ -38342,7 +38680,11 @@ mod fast_exec {
             if fc.pb.unsupported {
                 return None;
             }
-            let local_names: Vec<Box<str>> = fc.pb.metas[fid as usize].local_names.iter().map(|s| Box::from(s.as_ref())).collect();
+            let local_names_base = local_names_ends.len() as u32;
+            for s in &fc.pb.metas[fid as usize].local_names {
+                local_names_buf.push_str(s.as_ref());
+                local_names_ends.push(local_names_buf.len() as u32);
+            }
             let cell_locals = fc.pb.metas[fid as usize].cell_locals.clone();
             let captures: Vec<CaptureSrc> = fc.pb.metas[fid as usize].captures.iter().map(|&(_, s)| s).collect();
             funcs.push(FFunc {
@@ -38354,7 +38696,7 @@ mod fast_exec {
                 num_locals: fc.num_locals,
                 num_regs: fc.max_regs.max(fc.num_locals),
                 default_entry_pcs,
-                local_names,
+                local_names_base,
                 cell_locals,
                 captures,
                 has_static_local: fc.has_static_local,
@@ -38750,12 +39092,16 @@ mod fast_exec {
             remapped_immutable_builtin_global[remap[gi] as usize] = immutable_builtin_global[gi];
         }
         analyze_pure_funcs(&mut funcs, ng);
+        let global_names_list = StrList::from_iter(global_names.iter().map(|s| s.as_ref()));
+        let const_strs_list = StrList::from_iter(pb.const_strs.iter().map(|s| s.as_ref()));
+        let attr_strs_list = StrList::from_iter(pb.attr_strs.iter().map(|s| s.as_ref()));
+        let local_names_arena = StrList { buf: local_names_buf.into_boxed_str(), ends: local_names_ends };
         Some(std::sync::Arc::new(FProgram {
             file_name: Box::from(file.name.as_str()),
             tree_node_count: pb.node_count,
             uses_quick_print: pb.uses_quick_print,
             funcs,
-            global_names,
+            global_names: global_names_list,
             n_ro_globals,
             name_gid,
             init_ro_globals,
@@ -38764,8 +39110,9 @@ mod fast_exec {
             init_rw_globals,
             init_rw_global_static,
             immutable_builtin_global: remapped_immutable_builtin_global,
-            const_strs: pb.const_strs,
-            attr_strs: pb.attr_strs,
+            const_strs: const_strs_list,
+            attr_strs: attr_strs_list,
+            local_names_arena,
             first_tid: std::sync::atomic::AtomicU64::new(0),
             multi_thread: std::sync::atomic::AtomicBool::new(false),
             pure_l2_count: std::sync::atomic::AtomicUsize::new(0),
@@ -39496,6 +39843,16 @@ mod fast_exec {
         Some(cloned)
     }
 
+    pub struct SharedImmPool {
+        pub data: Vec<u64>,
+        pub slices: Vec<(u32, u32)>,
+    }
+    pub struct PureEntrySlabs {
+        pub list_slab: Vec<FList>,
+        pub tuple_slab: Vec<u64>,
+        pub gen_elems_slab: Vec<u64>,
+        pub _keep_imm_pool: Option<std::sync::Arc<SharedImmPool>>,
+    }
     pub enum PureSnapBlob {
         Owned(Box<[u8]>),
         Slice(std::sync::Arc<[u8]>, u32, u32),
@@ -39516,6 +39873,7 @@ mod fast_exec {
         pub read_gids: Box<[(u32, u8)]>,
         pub globals_hash: (u64, u64),
         pub ret_blob: PureSnapBlob,
+        pub imm_pool: Option<std::sync::Arc<SharedImmPool>>,
         pub has_mut: bool,
         pub has_ret_charge: bool,
         pub ret_last_static: bool,
@@ -39528,6 +39886,7 @@ mod fast_exec {
         pub fid_sync_counts: FxMap<u32, u32>,
         pub impure_pairs: FxMap<(u32, u64), u16>,
         pub dead_fids: FxMap<u32, ()>,
+        pub imm_pool: Option<std::sync::Arc<SharedImmPool>>,
         pub total_entries: usize,
         pub disk_key: Option<run_cache::Key>,
         pub dirty: bool,
@@ -39540,6 +39899,7 @@ mod fast_exec {
                 fid_sync_counts: FxMap::default(),
                 impure_pairs: FxMap::default(),
                 dead_fids: FxMap::default(),
+                imm_pool: None,
                 total_entries: 0,
                 disk_key: None,
                 dirty: false,
@@ -39552,7 +39912,7 @@ mod fast_exec {
         use super::*;
         use std::sync::atomic::{AtomicU64, Ordering};
 
-        const MAGIC: &[u8; 8] = b"TFWRPM3\n";
+        const MAGIC: &[u8; 8] = b"TFWRPM4\n";
         const HEADER_LEN: usize = 40; // MAGIC(8) + key(16) + payload_chk(16)
         static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
@@ -39598,11 +39958,30 @@ mod fast_exec {
         impl W {
             #[inline(always)] pub fn u8(&mut self, v: u8) { self.0.push(v); }
             #[inline(always)] pub fn u16(&mut self, v: u16) { self.0.extend_from_slice(&v.to_le_bytes()); }
+            #[inline(always)] pub fn i16(&mut self, v: i16) { self.0.extend_from_slice(&v.to_le_bytes()); }
             #[inline(always)] pub fn u32(&mut self, v: u32) { self.0.extend_from_slice(&v.to_le_bytes()); }
-            #[inline(always)] pub fn i32(&mut self, v: i32) { self.0.extend_from_slice(&v.to_le_bytes()); }
             #[inline(always)] pub fn u64(&mut self, v: u64) { self.0.extend_from_slice(&v.to_le_bytes()); }
-            #[inline(always)] pub fn i64(&mut self, v: i64) { self.0.extend_from_slice(&v.to_le_bytes()); }
             #[inline(always)] pub fn f64(&mut self, v: f64) { self.u64(v.to_bits()); }
+            #[inline(always)] pub fn vu32(&mut self, mut v: u32) {
+                while v >= 0x80 {
+                    self.0.push((v as u8) | 0x80);
+                    v >>= 7;
+                }
+                self.0.push(v as u8);
+            }
+            #[inline(always)] pub fn vu64(&mut self, mut v: u64) {
+                while v >= 0x80 {
+                    self.0.push((v as u8) | 0x80);
+                    v >>= 7;
+                }
+                self.0.push(v as u8);
+            }
+            #[inline(always)] pub fn vi64(&mut self, v: i64) {
+                self.vu64(((v << 1) ^ (v >> 63)) as u64);
+            }
+            #[inline(always)] pub fn vi32(&mut self, v: i32) {
+                self.vu32(((v << 1) ^ (v >> 31)) as u32);
+            }
             #[inline(always)] pub fn write_imm(&mut self, v: u64) {
                 if v == VAL_NONE {
                     self.u8(7);
@@ -39612,20 +39991,47 @@ mod fast_exec {
                     self.u8(18);
                 } else if (v & !3u64) == IMM_DIR {
                     self.u8(9 + (v & 3) as u8);
+                } else if is_pair2(v) {
+                    let a = ((v >> 16) as u16) as i16;
+                    let b = (v as u16) as i16;
+                    if (0..=255).contains(&a) && (0..=255).contains(&b) {
+                        self.u8(21);
+                        self.u8(a as u8);
+                        self.u8(b as u8);
+                    } else {
+                        self.u8(22);
+                        self.i16(a);
+                        self.i16(b);
+                    }
                 } else {
                     let f = f64::from_bits(v);
                     if f >= 0.0 && f <= 255.0 {
                         let b = f as u8;
                         if v == val_num(b as f64) {
-                            self.u8(8);
-                            self.u8(b);
+                            if b < 16 {
+                                self.u8(24 + b);
+                            } else {
+                                self.u8(8);
+                                self.u8(b);
+                            }
                             return;
                         }
                     } else if f >= -255.0 && f <= -1.0 {
                         let b = (-f) as u8;
                         if v == val_num(-(b as f64)) {
-                            self.u8(19);
-                            self.u8(b);
+                            if b <= 8 {
+                                self.u8(39 + b);
+                            } else {
+                                self.u8(19);
+                                self.u8(b);
+                            }
+                            return;
+                        }
+                    } else if f >= -32768.0 && f <= 32767.0 {
+                        let i = f as i16;
+                        if v == val_num(i as f64) {
+                            self.u8(20);
+                            self.i16(i);
                             return;
                         }
                     }
@@ -39672,54 +40078,291 @@ mod fast_exec {
                 self.p = end;
                 Some(s)
             }
-            #[inline(always)] pub fn u8(&mut self) -> Option<u8> { Some(self.take(1)?[0]) }
+            #[inline(always)] pub fn u8(&mut self) -> Option<u8> {
+                if self.p >= self.b.len() { return None; }
+                let v = unsafe { *self.b.get_unchecked(self.p) };
+                self.p += 1;
+                Some(v)
+            }
             #[inline(always)] pub fn u16(&mut self) -> Option<u16> {
                 let s = self.take(2)?;
                 Some(u16::from_le_bytes([s[0], s[1]]))
             }
+            #[inline(always)] pub fn i16(&mut self) -> Option<i16> { Some(self.u16()? as i16) }
             #[inline(always)] pub fn u32(&mut self) -> Option<u32> {
                 let s = self.take(4)?;
                 Some(u32::from_le_bytes([s[0], s[1], s[2], s[3]]))
             }
-            #[inline(always)] pub fn i32(&mut self) -> Option<i32> { Some(self.u32()? as i32) }
             #[inline(always)] pub fn u64(&mut self) -> Option<u64> {
                 let s = self.take(8)?;
                 Some(u64::from_le_bytes([s[0], s[1], s[2], s[3], s[4], s[5], s[6], s[7]]))
             }
-            #[inline(always)] pub fn i64(&mut self) -> Option<i64> { Some(self.u64()? as i64) }
             #[inline(always)] pub fn f64(&mut self) -> Option<f64> { Some(f64::from_bits(self.u64()?)) }
+            #[inline(always)] pub fn vu32(&mut self) -> Option<u32> {
+                let b0 = self.u8()?;
+                if b0 < 0x80 { return Some(b0 as u32); }
+                let mut v = (b0 & 0x7f) as u32;
+                let mut sh = 7u32;
+                loop {
+                    let b = self.u8()?;
+                    v |= ((b & 0x7f) as u32) << sh;
+                    if b < 0x80 { return Some(v); }
+                    sh += 7;
+                    if sh >= 35 { return None; }
+                }
+            }
+            #[inline(always)] pub fn vu64(&mut self) -> Option<u64> {
+                let b0 = self.u8()?;
+                if b0 < 0x80 { return Some(b0 as u64); }
+                let mut v = (b0 & 0x7f) as u64;
+                let mut sh = 7u32;
+                loop {
+                    let b = self.u8()?;
+                    v |= ((b & 0x7f) as u64) << sh;
+                    if b < 0x80 { return Some(v); }
+                    sh += 7;
+                    if sh >= 70 { return None; }
+                }
+            }
+            #[inline(always)] pub fn vi64(&mut self) -> Option<i64> {
+                let u = self.vu64()?;
+                Some(((u >> 1) as i64) ^ -((u & 1) as i64))
+            }
+            #[inline(always)] pub fn vi32(&mut self) -> Option<i32> {
+                let u = self.vu32()?;
+                Some(((u >> 1) as i32) ^ -((u & 1) as i32))
+            }
             #[inline(always)]
-            pub fn read_val(&mut self, tuples: &[u64], lists: &[u64], maps: &[u64]) -> Option<u64> {
-                match self.u8()? {
+            pub fn skip_val(&mut self) -> Option<()> {
+                let tag = self.u8()?;
+                match tag {
+                    7 | 9..=12 | 17 | 18 | 24..=47 => Some(()),
+                    8 | 13 | 15 | 19 => { self.take(1)?; Some(()) }
+                    14 | 16 | 20 | 21 => { self.take(2)?; Some(()) }
+                    3 | 4 | 22 => { self.take(4)?; Some(()) }
+                    5 | 6 => { self.vu32()?; Some(()) }
+                    0 => { self.take(8)?; Some(()) }
+                    1 => { let n = self.vu32()? as usize; self.take(n)?; Some(()) }
+                    2 => { self.take(24)?; Some(()) }
+                    _ => None,
+                }
+            }
+            #[inline(always)]
+            pub fn read_val_slab(&mut self, tuples: &[u64], list_base: *const FList, nl: usize, maps: &[u64]) -> Option<u64> {
+                let tag = self.u8()?;
+                if tag >= 24 {
+                    if tag < 40 {
+                        return Some(val_num((tag - 24) as f64));
+                    } else if tag < 48 {
+                        return Some(val_num(-((tag - 39) as f64)));
+                    }
+                    return None;
+                }
+                match tag {
+                    15 => {
+                        let i = self.u8()? as usize;
+                        if i >= nl { return None; }
+                        let lp = unsafe { list_base.add(i) };
+                        unsafe { (*(lp as *mut u32)) += 1; }
+                        Some(TAG_LIST | (lp as u64))
+                    }
+                    16 => {
+                        let i = self.u16()? as usize;
+                        if i >= nl { return None; }
+                        let lp = unsafe { list_base.add(i) };
+                        unsafe { (*(lp as *mut u32)) += 1; }
+                        Some(TAG_LIST | (lp as u64))
+                    }
+                    13 => { let i = self.u8()? as usize; let v = *tuples.get(i)?; val_inc(v); Some(v) }
+                    14 => { let i = self.u16()? as usize; let v = *tuples.get(i)?; val_inc(v); Some(v) }
+                    8 => Some(val_num(self.u8()? as f64)),
+                    19 => Some(val_num(-(self.u8()? as f64))),
+                    7 => Some(VAL_NONE),
+                    9 => Some(IMM_DIR),
+                    10 => Some(IMM_DIR | 1),
+                    11 => Some(IMM_DIR | 2),
+                    12 => Some(IMM_DIR | 3),
+                    17 => Some(VAL_FALSE),
+                    18 => Some(VAL_TRUE),
+                    20 => Some(val_num(self.i16()? as f64)),
+                    21 => {
+                        let s = self.take(2)?;
+                        Some(val_pair2_i16(s[0] as i16, s[1] as i16))
+                    }
+                    22 => {
+                        let a = self.i16()?;
+                        let b = self.i16()?;
+                        Some(val_pair2_i16(a, b))
+                    }
                     0 => self.u64(),
                     1 => {
-                        let n = self.u32()? as usize;
+                        let n = self.vu32()? as usize;
                         let s = self.take(n)?;
                         Some(new_fstr(unsafe { std::str::from_utf8_unchecked(s) }))
                     }
                     2 => Some(new_frange(self.f64()?, self.f64()?, self.f64()?)),
                     3 => { let i = self.u32()? as usize; let v = *tuples.get(i)?; val_inc(v); Some(v) }
-                    4 => { let i = self.u32()? as usize; let v = *lists.get(i)?; val_inc(v); Some(v) }
-                    5 | 6 => { let i = self.u32()? as usize; let v = *maps.get(i)?; val_inc(v); Some(v) }
-                    7 => Some(VAL_NONE),
-                    8 => Some(val_num(self.u8()? as f64)),
-                    9 => Some(IMM_DIR),
-                    10 => Some(IMM_DIR | 1),
-                    11 => Some(IMM_DIR | 2),
-                    12 => Some(IMM_DIR | 3),
-                    13 => { let i = self.u8()? as usize; let v = *tuples.get(i)?; val_inc(v); Some(v) }
-                    14 => { let i = self.u16()? as usize; let v = *tuples.get(i)?; val_inc(v); Some(v) }
-                    15 => { let i = self.u8()? as usize; let v = *lists.get(i)?; val_inc(v); Some(v) }
-                    16 => { let i = self.u16()? as usize; let v = *lists.get(i)?; val_inc(v); Some(v) }
-                    17 => Some(VAL_FALSE),
-                    18 => Some(VAL_TRUE),
-                    19 => Some(val_num(-(self.u8()? as f64))),
+                    4 => {
+                        let i = self.u32()? as usize;
+                        if i >= nl { return None; }
+                        let lp = unsafe { list_base.add(i) };
+                        unsafe { (*(lp as *mut u32)) += 1; }
+                        Some(TAG_LIST | (lp as u64))
+                    }
+                    5 | 6 => { let i = self.vu32()? as usize; let v = *maps.get(i)?; val_inc(v); Some(v) }
                     _ => None,
                 }
             }
         }
 
+        // Canonical encoded immediate slice for cross-entry deduplication: (kind, len, raw_bytes)
+        // kind 0 = 2-bit packed dirs, kind 1 = u8 ints, kind 3 = raw LE u64s
+        fn encode_u64_slice(sl: &[u64]) -> (u8, u32, Vec<u8>) {
+            let len = sl.len();
+            if sl.iter().all(|&v| (v & !3u64) == IMM_DIR) {
+                let mut out = vec![0u8; (len + 3) / 4];
+                for (j, &v) in sl.iter().enumerate() {
+                    out[j >> 2] |= ((v & 3) as u8) << ((j & 3) * 2);
+                }
+                return (0, len as u32, out);
+            }
+            if sl.iter().all(|&v| {
+                let f = f64::from_bits(v);
+                f >= 0.0 && f <= 255.0 && v == val_num((f as u8) as f64)
+            }) {
+                let out: Vec<u8> = sl.iter().map(|&v| f64::from_bits(v) as u8).collect();
+                return (1, len as u32, out);
+            }
+            let mut out = Vec::with_capacity(len * 8);
+            for &v in sl {
+                out.extend_from_slice(&v.to_le_bytes());
+            }
+            (3, len as u32, out)
+        }
+
+        fn rewrite_blob_with_imm_pool(
+            blob: &[u8],
+            old_pool: Option<&SharedImmPool>,
+            imm_map: &mut FxMap<(u8, u32, Vec<u8>), u32>,
+            imm_list: &mut Vec<(u8, u32, Vec<u8>)>,
+        ) -> Option<Vec<u8>> {
+            let mut r = R { b: blob, p: 0 };
+            let nt = r.vu32()? as usize;
+            let nl = r.vu32()? as usize;
+            let nm = r.vu32()? as usize;
+            let _tot_tw = r.vu32()?;
+            let _tot_ge = r.vu32()?;
+            r.take(nm)?;
+            for _ in 0..nt {
+                let len = r.vu32()? as usize;
+                for _ in 0..len {
+                    r.skip_val()?;
+                }
+            }
+            let lists_start = r.p;
+            let mut w = W(Vec::with_capacity(lists_start + nl * 4 + 64));
+            w.0.extend_from_slice(&blob[..lists_start]);
+            for _ in 0..nl {
+                let kind = r.u8()?;
+                match kind {
+                    0 => w.u8(0),
+                    1 => {
+                        let len = r.vu32()?;
+                        let bytes = r.take(len as usize)?;
+                        let key = (1u8, len, bytes.to_vec());
+                        let idx = if let Some(&id) = imm_map.get(&key) {
+                            id
+                        } else {
+                            let id = imm_list.len() as u32;
+                            imm_list.push(key.clone());
+                            imm_map.insert(key, id);
+                            id
+                        };
+                        w.u8(4);
+                        w.vu32(idx);
+                    }
+                    2 => {
+                        let len = r.vu32()?;
+                        let nbytes = ((len as usize) + 3) / 4;
+                        let bytes = r.take(nbytes)?;
+                        let key = (0u8, len, bytes.to_vec());
+                        let idx = if let Some(&id) = imm_map.get(&key) {
+                            id
+                        } else {
+                            let id = imm_list.len() as u32;
+                            imm_list.push(key.clone());
+                            imm_map.insert(key, id);
+                            id
+                        };
+                        w.u8(4);
+                        w.vu32(idx);
+                    }
+                    4 => {
+                        let old_idx = r.vu32()? as usize;
+                        let pool = old_pool?;
+                        let &(off, len) = pool.slices.get(old_idx)?;
+                        let sl = &pool.data[off as usize..(off as usize + len as usize)];
+                        let key = encode_u64_slice(sl);
+                        let idx = if let Some(&id) = imm_map.get(&key) {
+                            id
+                        } else {
+                            let id = imm_list.len() as u32;
+                            imm_list.push(key.clone());
+                            imm_map.insert(key, id);
+                            id
+                        };
+                        w.u8(4);
+                        w.vu32(idx);
+                    }
+                    3 => {
+                        let s0 = r.p - 1;
+                        let len = r.vu32()? as usize;
+                        for _ in 0..len {
+                            r.skip_val()?;
+                        }
+                        w.0.extend_from_slice(&blob[s0..r.p]);
+                    }
+                    _ => return None,
+                }
+            }
+            // Copy maps + root untouched
+            w.0.extend_from_slice(&blob[r.p..]);
+            Some(w.0)
+        }
+
         fn serialize(key: run_cache::Key, l2: &PureL2Cache) -> Vec<u8> {
+            let mut imm_map: FxMap<(u8, u32, Vec<u8>), u32> = FxMap::default();
+            let mut imm_list: Vec<(u8, u32, Vec<u8>)> = Vec::new();
+            let mut blob_map: FxMap<Vec<u8>, u32> = FxMap::default();
+            let mut blob_list: Vec<Vec<u8>> = Vec::new();
+            let mut entry_blob_ids: Vec<((u32, u64, u64), Vec<(&PureL2Entry, u32)>)> =
+                Vec::with_capacity(l2.buckets.len());
+
+            for (&bk, ents) in &l2.buckets {
+                let mut eids = Vec::with_capacity(ents.len());
+                for e in ents {
+                    let old_pool = e.imm_pool.as_deref().or(l2.imm_pool.as_deref());
+                    let rewritten = rewrite_blob_with_imm_pool(
+                        e.ret_blob.as_slice(),
+                        old_pool,
+                        &mut imm_map,
+                        &mut imm_list,
+                    )
+                    .unwrap_or_else(|| e.ret_blob.as_slice().to_vec());
+                    let bidx = if let Some(&id) = blob_map.get(&rewritten) {
+                        id
+                    } else {
+                        let id = blob_list.len() as u32;
+                        blob_list.push(rewritten.clone());
+                        blob_map.insert(rewritten, id);
+                        id
+                    };
+                    eids.push((e.as_ref(), bidx));
+                }
+                entry_blob_ids.push((bk, eids));
+            }
+
+            let total_imm_u64s: u64 = imm_list.iter().map(|x| x.1 as u64).sum();
             let mut w = W(Vec::with_capacity(65536));
             w.0.extend_from_slice(MAGIC);
             w.u64(key.0);
@@ -39727,14 +40370,32 @@ mod fast_exec {
             w.u64(0);
             w.u64(0);
             debug_assert_eq!(w.0.len(), HEADER_LEN);
-            w.u32(l2.buckets.len() as u32);
-            for (&(fid, ah0, ah1), ents) in &l2.buckets {
-                w.u32(fid);
-                w.u64(ah0);
-                w.u64(ah1);
-                w.u32(ents.len() as u32);
-                for e in ents {
-                    w.i64(e.total_ops);
+
+            // 1. Global shared immediate slice table
+            w.vu32(imm_list.len() as u32);
+            w.vu64(total_imm_u64s);
+            for (kind, len, bytes) in &imm_list {
+                w.u8(*kind);
+                w.vu32(*len);
+                w.0.extend_from_slice(bytes);
+            }
+
+            // 2. Deduplicated blob table
+            w.vu32(blob_list.len() as u32);
+            for b in &blob_list {
+                w.vu32(b.len() as u32);
+                w.0.extend_from_slice(b);
+            }
+
+            // 3. Buckets + entries
+            w.vu32(entry_blob_ids.len() as u32);
+            for ((fid, ah0, ah1), ents) in &entry_blob_ids {
+                w.vu32(*fid);
+                w.u64(*ah0);
+                w.u64(*ah1);
+                w.vu32(ents.len() as u32);
+                for &(e, bidx) in ents {
+                    w.vi64(e.total_ops);
                     w.u64(e.globals_hash.0);
                     w.u64(e.globals_hash.1);
                     let flags = (e.has_mut as u8)
@@ -39742,31 +40403,31 @@ mod fast_exec {
                         | ((e.ret_last_static as u8) << 2)
                         | ((e.from_sync as u8) << 3);
                     w.u8(flags);
-                    w.u32(e.max_win_resumes);
-                    w.u32(e.multi_ops.len() as u32);
+                    w.vu32(e.max_win_resumes);
+                    w.vu32(e.multi_ops.len() as u32);
+                    let mut prev_op = 0i64;
                     for &(op, cost) in e.multi_ops.iter() {
-                        w.i64(op);
-                        w.i32(cost);
+                        w.vi64(op - prev_op);
+                        w.vi32(cost);
+                        prev_op = op;
                     }
-                    w.u32(e.read_gids.len() as u32);
+                    w.vu32(e.read_gids.len() as u32);
                     for &(gid, st) in e.read_gids.iter() {
-                        w.u32(gid);
+                        w.vu32(gid);
                         w.u8(st);
                     }
-                    let blob = e.ret_blob.as_slice();
-                    w.u32(blob.len() as u32);
-                    w.0.extend_from_slice(blob);
+                    w.vu32(bidx);
                 }
             }
-            w.u32(l2.impure_pairs.len() as u32);
+            w.vu32(l2.impure_pairs.len() as u32);
             for (&(fid, disc), &cnt) in &l2.impure_pairs {
-                w.u32(fid);
+                w.vu32(fid);
                 w.u64(disc);
                 w.u16(cnt);
             }
-            w.u32(l2.dead_fids.len() as u32);
+            w.vu32(l2.dead_fids.len() as u32);
             for &fid in l2.dead_fids.keys() {
-                w.u32(fid);
+                w.vu32(fid);
             }
             let chk = run_cache::hash_bytes(&w.0[HEADER_LEN..]);
             w.0[24..32].copy_from_slice(&chk.0.to_le_bytes());
@@ -39785,19 +40446,91 @@ mod fast_exec {
             if run_cache::hash_bytes(&data[HEADER_LEN..]) != run_cache::Key(chk0, chk1) {
                 return None;
             }
-            let nbuckets = r.u32()? as usize;
+
+            // 1. Decode shared immediate slice table ONCE across all threads!
+            let n_imm = r.vu32()? as usize;
+            let total_imm_u64s = r.vu64()? as usize;
+            let mut imm_data: Vec<u64> = Vec::with_capacity(total_imm_u64s);
+            let mut imm_slices: Vec<(u32, u32)> = Vec::with_capacity(n_imm);
+            for _ in 0..n_imm {
+                let kind = r.u8()?;
+                let len = r.vu32()? as usize;
+                let off = imm_data.len();
+                if off + len > total_imm_u64s { return None; }
+                imm_slices.push((off as u32, len as u32));
+                match kind {
+                    0 => {
+                        let nbytes = (len + 3) / 4;
+                        let bytes = r.take(nbytes)?;
+                        unsafe {
+                            let dst = imm_data.as_mut_ptr().add(off);
+                            let full = len >> 2;
+                            for bi in 0..full {
+                                let b = *bytes.get_unchecked(bi);
+                                let d = dst.add(bi << 2);
+                                *d = IMM_DIR | ((b & 3) as u64);
+                                *d.add(1) = IMM_DIR | (((b >> 2) & 3) as u64);
+                                *d.add(2) = IMM_DIR | (((b >> 4) & 3) as u64);
+                                *d.add(3) = IMM_DIR | (((b >> 6) & 3) as u64);
+                            }
+                            let rem = len & 3;
+                            if rem > 0 {
+                                let b = *bytes.get_unchecked(full);
+                                let d = dst.add(full << 2);
+                                for j in 0..rem {
+                                    *d.add(j) = IMM_DIR | (((b >> (j * 2)) & 3) as u64);
+                                }
+                            }
+                            imm_data.set_len(off + len);
+                        }
+                    }
+                    1 => {
+                        let bytes = r.take(len)?;
+                        unsafe {
+                            let dst = imm_data.as_mut_ptr().add(off);
+                            for j in 0..len {
+                                *dst.add(j) = val_num(*bytes.get_unchecked(j) as f64);
+                            }
+                            imm_data.set_len(off + len);
+                        }
+                    }
+                    3 => {
+                        let bytes = r.take(len.checked_mul(8)?)?;
+                        unsafe {
+                            std::ptr::copy_nonoverlapping(bytes.as_ptr(), imm_data.as_mut_ptr().add(off) as *mut u8, len * 8);
+                            imm_data.set_len(off + len);
+                        }
+                    }
+                    _ => return None,
+                }
+            }
+            let imm_pool = std::sync::Arc::new(SharedImmPool { data: imm_data, slices: imm_slices });
+
+            // 2. Blob table (zero-copy slices into data_arc)
+            let n_blobs = r.vu32()? as usize;
+            let mut blob_spans: Vec<(u32, u32)> = Vec::with_capacity(n_blobs);
+            for _ in 0..n_blobs {
+                let blen = r.vu32()? as usize;
+                let boff = r.p;
+                r.take(blen)?;
+                blob_spans.push((boff as u32, blen as u32));
+            }
+
+            // 3. Buckets + entries
+            let nbuckets = r.vu32()? as usize;
             let mut buckets: FxMap<(u32, u64, u64), Vec<std::sync::Arc<PureL2Entry>>> = FxMap::default();
+            buckets.reserve(nbuckets);
             let mut fid_sync_counts: FxMap<u32, u32> = FxMap::default();
             let mut total = 0usize;
             for _ in 0..nbuckets {
-                let fid = r.u32()?;
+                let fid = r.vu32()?;
                 if (fid as usize) >= nfuncs { return None; }
                 let ah0 = r.u64()?;
                 let ah1 = r.u64()?;
-                let nents = r.u32()? as usize;
+                let nents = r.vu32()? as usize;
                 let mut ents = Vec::with_capacity(nents);
                 for _ in 0..nents {
-                    let total_ops = r.i64()?;
+                    let total_ops = r.vi64()?;
                     let gh0 = r.u64()?;
                     let gh1 = r.u64()?;
                     let flags = r.u8()?;
@@ -39805,23 +40538,25 @@ mod fast_exec {
                     let has_ret_charge = (flags & 2) != 0;
                     let ret_last_static = (flags & 4) != 0;
                     let from_sync = (flags & 8) != 0;
-                    let max_win_resumes = r.u32()?;
-                    let nmops = r.u32()? as usize;
+                    let max_win_resumes = r.vu32()?;
+                    let nmops = r.vu32()? as usize;
                     let mut multi_ops = Vec::with_capacity(nmops);
+                    let mut prev_op = 0i64;
                     for _ in 0..nmops {
-                        multi_ops.push((r.i64()?, r.i32()?));
+                        prev_op += r.vi64()?;
+                        let cost = r.vi32()?;
+                        multi_ops.push((prev_op, cost));
                     }
-                    let nrg = r.u32()? as usize;
+                    let nrg = r.vu32()? as usize;
                     let mut read_gids = Vec::with_capacity(nrg);
                     for _ in 0..nrg {
-                        let gid = r.u32()?;
+                        let gid = r.vu32()?;
                         if (gid as usize) >= nglobals { return None; }
                         let st = r.u8()?;
                         read_gids.push((gid, st));
                     }
-                    let blob_len = r.u32()? as usize;
-                    let blob_off = r.p;
-                    r.take(blob_len)?;
+                    let bidx = r.vu32()? as usize;
+                    let &(blob_off, blob_len) = blob_spans.get(bidx)?;
                     if from_sync {
                         let c = fid_sync_counts.entry(fid).or_insert(0);
                         *c = c.saturating_add(1);
@@ -39832,7 +40567,8 @@ mod fast_exec {
                         multi_ops: multi_ops.into_boxed_slice(),
                         read_gids: read_gids.into_boxed_slice(),
                         globals_hash: (gh0, gh1),
-                        ret_blob: PureSnapBlob::Slice(std::sync::Arc::clone(&data_arc), blob_off as u32, blob_len as u32),
+                        ret_blob: PureSnapBlob::Slice(std::sync::Arc::clone(&data_arc), blob_off, blob_len),
+                        imm_pool: Some(std::sync::Arc::clone(&imm_pool)),
                         has_mut,
                         has_ret_charge,
                         ret_last_static,
@@ -39843,19 +40579,19 @@ mod fast_exec {
                 }
                 buckets.insert((fid, ah0, ah1), ents);
             }
-            let nimp = r.u32()? as usize;
+            let nimp = r.vu32()? as usize;
             let mut impure_pairs: FxMap<(u32, u64), u16> = FxMap::default();
             for _ in 0..nimp {
-                let fid = r.u32()?;
+                let fid = r.vu32()?;
                 if (fid as usize) >= nfuncs { return None; }
                 let disc = r.u64()?;
                 let cnt = r.u16()?;
                 impure_pairs.insert((fid, disc), cnt);
             }
-            let ndead = r.u32()? as usize;
+            let ndead = r.vu32()? as usize;
             let mut dead_fids: FxMap<u32, ()> = FxMap::default();
             for _ in 0..ndead {
-                let fid = r.u32()?;
+                let fid = r.vu32()?;
                 if (fid as usize) >= nfuncs { return None; }
                 dead_fids.insert(fid, ());
             }
@@ -39864,6 +40600,7 @@ mod fast_exec {
             l2.fid_sync_counts = fid_sync_counts;
             l2.impure_pairs = impure_pairs;
             l2.dead_fids = dead_fids;
+            l2.imm_pool = Some(imm_pool);
             l2.total_entries = total;
             l2.dirty = false;
             Some(())
@@ -39976,7 +40713,7 @@ mod fast_exec {
             SnapRef::Str(sp) => {
                 let st = unsafe { &(**sp).s };
                 w.u8(1);
-                w.u32(st.len() as u32);
+                w.vu32(st.len() as u32);
                 w.0.extend_from_slice(st.as_bytes());
             }
             SnapRef::Range(a, b, c) => {
@@ -39987,8 +40724,8 @@ mod fast_exec {
             }
             SnapRef::Tuple(i) => w.write_tup_ref(*i),
             SnapRef::List(i) => w.write_list_ref(*i),
-            SnapRef::Dict(i) => { w.u8(5); w.u32(*i as u32); }
-            SnapRef::Set(i) => { w.u8(6); w.u32(*i as u32); }
+            SnapRef::Dict(i) => { w.u8(5); w.vu32(*i as u32); }
+            SnapRef::Set(i) => { w.u8(6); w.vu32(*i as u32); }
         }
     }
     fn snap_val_collect(
@@ -40113,63 +40850,79 @@ mod fast_exec {
                 map_snaps.push(pairs);
             }
         }
+        // Classify lists once so we know exact total_gen_elems for single-slab materialization
+        let mut list_kinds: Vec<u8> = Vec::with_capacity(list_snaps.len());
+        let mut total_gen_elems: usize = 0;
+        for ls in &list_snaps {
+            if ls.is_empty() {
+                list_kinds.push(0);
+            } else if ls.iter().all(|s| matches!(s, SnapRef::Imm(v) if (*v & !3u64) == IMM_DIR)) {
+                list_kinds.push(2);
+            } else if ls.iter().all(|s| {
+                if let SnapRef::Imm(v) = s {
+                    let f = f64::from_bits(*v);
+                    f >= 0.0 && f <= 255.0 && *v == val_num((f as u8) as f64)
+                } else {
+                    false
+                }
+            }) {
+                list_kinds.push(1);
+            } else {
+                list_kinds.push(3);
+                total_gen_elems += ls.len();
+            }
+        }
+        let total_tup_words: usize = tuples.iter().map(|ts| 1 + ts.len()).sum();
         // Encode directly into compact binary blob
-        let mut w = pure_disk::W(Vec::with_capacity(256 + tuples.len() * 16 + list_snaps.len() * 16));
-        w.u32(tuples.len() as u32);
-        w.u32(list_snaps.len() as u32);
-        w.u32(map_snaps.len() as u32);
+        let mut w = pure_disk::W(Vec::with_capacity(256 + tuples.len() * 12 + list_snaps.len() * 12));
+        w.vu32(tuples.len() as u32);
+        w.vu32(list_snaps.len() as u32);
+        w.vu32(map_snaps.len() as u32);
+        w.vu32(total_tup_words as u32);
+        w.vu32(total_gen_elems as u32);
         for &is_set in &map_is_set {
             w.u8(is_set as u8);
         }
         for ts in &tuples {
-            w.u32(ts.len() as u32);
+            w.vu32(ts.len() as u32);
             for s in ts {
                 write_snap_ref(&mut w, s);
             }
         }
-        for ls in &list_snaps {
-            if ls.is_empty() {
-                w.u8(0);
-            } else {
-                // Fast check for packed u8-dir list (kind 2) or packed u8-int list (kind 1)
-                let all_dir = ls.iter().all(|s| matches!(s, SnapRef::Imm(v) if (*v & !3u64) == IMM_DIR));
-                if all_dir {
+        for (ls, &kind) in list_snaps.iter().zip(list_kinds.iter()) {
+            match kind {
+                0 => w.u8(0),
+                2 => {
                     w.u8(2);
-                    w.u32(ls.len() as u32);
-                    for s in ls {
+                    w.vu32(ls.len() as u32);
+                    let base = w.0.len();
+                    w.0.resize(base + (ls.len() + 3) / 4, 0);
+                    for (j, s) in ls.iter().enumerate() {
                         if let SnapRef::Imm(v) = s {
-                            w.u8((v & 3) as u8);
+                            w.0[base + (j >> 2)] |= ((v & 3) as u8) << ((j & 3) * 2);
                         }
                     }
-                } else {
-                    let all_u8_int = ls.iter().all(|s| {
+                }
+                1 => {
+                    w.u8(1);
+                    w.vu32(ls.len() as u32);
+                    for s in ls {
                         if let SnapRef::Imm(v) = s {
-                            let f = f64::from_bits(*v);
-                            f >= 0.0 && f <= 255.0 && *v == val_num((f as u8) as f64)
-                        } else {
-                            false
+                            w.u8(f64::from_bits(*v) as u8);
                         }
-                    });
-                    if all_u8_int {
-                        w.u8(1);
-                        w.u32(ls.len() as u32);
-                        for s in ls {
-                            if let SnapRef::Imm(v) = s {
-                                w.u8(f64::from_bits(*v) as u8);
-                            }
-                        }
-                    } else {
-                        w.u8(3);
-                        w.u32(ls.len() as u32);
-                        for s in ls {
-                            write_snap_ref(&mut w, s);
-                        }
+                    }
+                }
+                _ => {
+                    w.u8(3);
+                    w.vu32(ls.len() as u32);
+                    for s in ls {
+                        write_snap_ref(&mut w, s);
                     }
                 }
             }
         }
         for pairs in &map_snaps {
-            w.u32(pairs.len() as u32);
+            w.vu32(pairs.len() as u32);
             for (k, v) in pairs {
                 write_snap_ref(&mut w, k);
                 write_snap_ref(&mut w, v);
@@ -40182,69 +40935,123 @@ mod fast_exec {
     fn materialize_l2_entry(prog: &FProgram, l2: &PureL2Entry) -> Option<Rc<PureEntry>> {
         let blob = l2.ret_blob.as_slice();
         let mut r = pure_disk::R { b: blob, p: 0 };
-        let nt = r.u32()? as usize;
-        let nl = r.u32()? as usize;
-        let nm = r.u32()? as usize;
+        let nt = r.vu32()? as usize;
+        let nl = r.vu32()? as usize;
+        let nm = r.vu32()? as usize;
+        let total_tup_words = r.vu32()? as usize;
+        let total_gen_elems = r.vu32()? as usize;
         let map_flags = r.take(nm)?;
         let grp = alloc_pure_entry_group();
         let grp_shift = grp << LIST_DET_EPOCH_SHIFT;
         let tup_own = (TUP_OWNER_PURE_BASE + grp) << TUP_OWNER_SHIFT;
-        let pure_ctx = FCowCtx { uid: PURE_CACHE_OWNER, fork_gen: 0, ancestors: Rc::new(Vec::new()) };
-        let mut list_shells = Vec::with_capacity(nl);
+
+        // Single contiguous slab for ALL nl FList shells (rc=1 held by slab, LIST_IN_SHELLS set so never registered in SHELLS)
+        let mut list_slab: Vec<FList> = Vec::with_capacity(nl);
+        let init_list_flags = grp_shift | LIST_IN_SHELLS;
         for _ in 0..nl {
-            let lv = FList::new_val(&pure_ctx, FVec::new());
-            let lm = as_list_mut(lv);
-            lm.flags = (lm.flags & LIST_IN_SHELLS) | grp_shift;
-            list_shells.push(lv);
+            list_slab.push(FList {
+                rc: 1,
+                flags: init_list_flags,
+                owner: PURE_CACHE_OWNER,
+                gen: 0,
+                data: FVec::new(),
+                cow: ptr::null_mut(),
+            });
         }
-        let mut map_shells = Vec::with_capacity(nm);
-        for &is_set_b in map_flags {
-            let mv = FMap::new_empty(&pure_ctx, is_set_b != 0);
-            let mm = as_map_mut(mv);
-            mm.det_stamp = (mm.det_stamp & MAP_IN_SHELLS) | grp_shift;
-            map_shells.push(mv);
+        let list_base: *mut FList = list_slab.as_mut_ptr();
+
+        let pure_ctx = if nm > 0 {
+            Some(FCowCtx { uid: PURE_CACHE_OWNER, fork_gen: 0, ancestors: Rc::new(Vec::new()) })
+        } else {
+            None
+        };
+        let mut map_shells: Vec<u64> = if nm > 0 { Vec::with_capacity(nm) } else { Vec::new() };
+        if let Some(ref pctx) = pure_ctx {
+            for &is_set_b in map_flags {
+                let mv = FMap::new_empty(pctx, is_set_b != 0);
+                let mm = as_map_mut(mv);
+                mm.det_stamp = (mm.det_stamp & MAP_IN_SHELLS) | grp_shift;
+                map_shells.push(mv);
+            }
         }
-        let mut tuple_vals = Vec::with_capacity(nt);
-        let mut tmp_elems: Vec<u64> = Vec::new();
+
+        // Single contiguous slab for ALL nt FTuples
+        let mut tuple_slab: Vec<u64> = Vec::with_capacity(total_tup_words);
+        let mut tuple_vals: Vec<u64> = Vec::with_capacity(nt);
+        let mut tup_cursor = 0usize;
+        let tup_base = tuple_slab.as_mut_ptr();
         for _ in 0..nt {
-            let len = r.u32()? as usize;
-            tmp_elems.clear();
-            tmp_elems.reserve(len);
-            for _ in 0..len {
-                match r.read_val(&tuple_vals, &list_shells, &map_shells) {
-                    Some(v) => tmp_elems.push(v),
-                    None => {
-                        for x in tmp_elems { val_dec(x); }
-                        for v in tuple_vals { val_dec(v); }
-                        for v in list_shells { val_dec(v); }
-                        for v in map_shells { val_dec(v); }
-                        return None;
+            let len = r.vu32()? as usize;
+            if len == 2 {
+                let a = r.read_val_slab(&tuple_vals, list_base, nl, &map_shells)?;
+                let b = r.read_val_slab(&tuple_vals, list_base, nl, &map_shells)?;
+                if let Some(p) = try_pack_pair2(a, b) {
+                    tuple_vals.push(p);
+                    continue;
+                }
+                if tup_cursor + 3 > total_tup_words { return None; }
+                unsafe {
+                    let tp = tup_base.add(tup_cursor);
+                    let t = tp as *mut FTuple;
+                    (*t).rc = 1;
+                    let has_heap = if a >= HEAP_BASE || b >= HEAP_BASE { TUP_HAS_HEAP } else { 0 };
+                    let has_mut = if has_heap != 0 && (val_has_mut(a) || val_has_mut(b)) { TUP_HAS_MUT } else { 0 };
+                    (*t).len = 2 | has_heap | has_mut | if has_mut != 0 { tup_own } else { 0 };
+                    *tp.add(1) = a;
+                    *tp.add(2) = b;
+                    tup_cursor += 3;
+                    tuple_slab.set_len(tup_cursor);
+                    tuple_vals.push(TAG_TUPLE | (tp as u64));
+                }
+                continue;
+            }
+            if tup_cursor + 1 + len > total_tup_words { return None; }
+            unsafe {
+                let tp = tup_base.add(tup_cursor);
+                let mut has_heap = 0u32;
+                let mut has_mut = 0u32;
+                for j in 0..len {
+                    let e = r.read_val_slab(&tuple_vals, list_base, nl, &map_shells)?;
+                    if e >= HEAP_BASE {
+                        has_heap = TUP_HAS_HEAP;
+                        if has_mut == 0 && val_has_mut(e) {
+                            has_mut = TUP_HAS_MUT;
+                        }
                     }
+                    *tp.add(1 + j) = e;
                 }
+                let t = tp as *mut FTuple;
+                (*t).rc = 1;
+                (*t).len = (len as u32) | has_heap | has_mut | if has_mut != 0 { tup_own } else { 0 };
+                tup_cursor += 1 + len;
+                tuple_slab.set_len(tup_cursor);
+                tuple_vals.push(TAG_TUPLE | (tp as u64));
             }
-            let tv = new_tuple_owned_with_owner(&tmp_elems, 0);
-            let tm = (tv & PTR_MASK) as *mut FTuple;
-            let hdr = unsafe { (*tm).len };
-            if (hdr & TUP_HAS_MUT) != 0 {
-                unsafe { (*tm).len = (hdr & (TUP_HAS_HEAP | TUP_HAS_MUT | TUP_LEN_MASK)) | tup_own; }
-            }
-            tuple_vals.push(tv);
         }
+
+        // Single contiguous slab for ALL general (kind 3) list elements
+        let mut gen_elems_slab: Vec<u64> = Vec::with_capacity(total_gen_elems);
+        let gen_base = gen_elems_slab.as_mut_ptr();
+        let mut gen_cursor = 0usize;
+        let imm_pool_ref = l2.imm_pool.as_deref();
+
         for i in 0..nl {
-            let kind = match r.u8() {
-                Some(k) => k,
-                None => {
-                    for v in tuple_vals { val_dec(v); }
-                    for v in list_shells { val_dec(v); }
-                    for v in map_shells { val_dec(v); }
-                    return None;
-                }
-            };
-            let lm = as_list_mut(list_shells[i]);
+            let kind = r.u8()?;
+            let lm = unsafe { &mut *list_base.add(i) };
             match kind {
                 0 => {}
+                4 => {
+                    let imm_idx = r.vu32()? as usize;
+                    let pool = imm_pool_ref?;
+                    let &(off, len) = pool.slices.get(imm_idx)?;
+                    lm.data = FVec {
+                        ptr: unsafe { pool.data.as_ptr().add(off as usize) as *mut u64 },
+                        len: len as usize,
+                        cap: 0,
+                    };
+                }
                 1 => {
-                    let len = r.u32()? as usize;
+                    let len = r.vu32()? as usize;
                     let bytes = r.take(len)?;
                     let mut fv = FVec::with_capacity(len);
                     unsafe {
@@ -40257,77 +41064,100 @@ mod fast_exec {
                     lm.data = fv;
                 }
                 2 => {
-                    let len = r.u32()? as usize;
-                    let bytes = r.take(len)?;
+                    let len = r.vu32()? as usize;
+                    let nbytes = (len + 3) / 4;
+                    let bytes = r.take(nbytes)?;
                     let mut fv = FVec::with_capacity(len);
                     unsafe {
                         let dst = fv.ptr;
-                        for (j, &b) in bytes.iter().enumerate() {
-                            *dst.add(j) = IMM_DIR | ((b & 3) as u64);
+                        let full = len >> 2;
+                        for bi in 0..full {
+                            let b = *bytes.get_unchecked(bi);
+                            let d = dst.add(bi << 2);
+                            *d = IMM_DIR | ((b & 3) as u64);
+                            *d.add(1) = IMM_DIR | (((b >> 2) & 3) as u64);
+                            *d.add(2) = IMM_DIR | (((b >> 4) & 3) as u64);
+                            *d.add(3) = IMM_DIR | (((b >> 6) & 3) as u64);
+                        }
+                        let rem = len & 3;
+                        if rem > 0 {
+                            let b = *bytes.get_unchecked(full);
+                            let d = dst.add(full << 2);
+                            for j in 0..rem {
+                                *d.add(j) = IMM_DIR | (((b >> (j * 2)) & 3) as u64);
+                            }
                         }
                         fv.len = len;
                     }
                     lm.data = fv;
                 }
                 3 => {
-                    let len = r.u32()? as usize;
-                    let mut flags = grp_shift;
-                    let mut fv = FVec::with_capacity(len);
-                    for _ in 0..len {
-                        let e = match r.read_val(&tuple_vals, &list_shells, &map_shells) {
-                            Some(v) => v,
-                            None => {
-                                lm.data = fv;
-                                for v in tuple_vals { val_dec(v); }
-                                for v in list_shells { val_dec(v); }
-                                for v in map_shells { val_dec(v); }
-                                return None;
+                    let len = r.vu32()? as usize;
+                    if gen_cursor + len > total_gen_elems { return None; }
+                    let mut flags = init_list_flags;
+                    unsafe {
+                        let dst = gen_base.add(gen_cursor);
+                        for j in 0..len {
+                            let e = r.read_val_slab(&tuple_vals, list_base, nl, &map_shells)?;
+                            if e >= HEAP_BASE {
+                                flags |= LIST_HAS_HEAP;
+                                if (flags & LIST_HAS_MUT) == 0 && val_has_mut(e) {
+                                    flags |= LIST_HAS_MUT;
+                                }
                             }
-                        };
-                        if e >= HEAP_BASE {
-                            flags |= LIST_HAS_HEAP;
-                            if val_has_mut(e) {
-                                flags |= LIST_HAS_MUT;
-                            }
+                            *dst.add(j) = e;
                         }
-                        fv.push(e);
+                        gen_cursor += len;
+                        gen_elems_slab.set_len(gen_cursor);
+                        lm.data = FVec { ptr: dst, len, cap: 0 };
                     }
-                    lm.data = fv;
-                    let in_shells = lm.flags & LIST_IN_SHELLS;
-                    lm.flags = flags | in_shells;
-                    if (flags & LIST_HAS_MUT) != 0 && in_shells == 0 {
-                        shell_register_list(lm as *mut FList);
-                    }
+                    lm.flags = flags;
                 }
-                _ => {
-                    for v in tuple_vals { val_dec(v); }
-                    for v in list_shells { val_dec(v); }
-                    for v in map_shells { val_dec(v); }
-                    return None;
+                _ => return None,
+            }
+        }
+        if let Some(ref pctx) = pure_ctx {
+            for i in 0..nm {
+                let len = r.vu32()? as usize;
+                let mm = as_map_mut(map_shells[i]);
+                for _ in 0..len {
+                    let kv = r.read_val_slab(&tuple_vals, list_base, nl, &map_shells)?;
+                    let vv = r.read_val_slab(&tuple_vals, list_base, nl, &map_shells)?;
+                    if let Some(fk64) = to_fkey64(kv) {
+                        mm.data.insert_new64(fk64, kv, vv);
+                    } else if let Ok(fk) = to_fkey(prog, kv, pctx) {
+                        mm.data.insert_new_slow(fk, kv, vv);
+                    }
+                    val_dec(kv);
+                    val_dec(vv);
                 }
             }
         }
-        for i in 0..nm {
-            let len = r.u32()? as usize;
-            let mm = as_map_mut(map_shells[i]);
-            for _ in 0..len {
-                let kv = r.read_val(&tuple_vals, &list_shells, &map_shells)?;
-                let vv = r.read_val(&tuple_vals, &list_shells, &map_shells)?;
-                if let Some(fk64) = to_fkey64(kv) {
-                    mm.data.insert_new64(fk64, kv, vv);
-                } else if let Ok(fk) = to_fkey(prog, kv, &pure_ctx) {
-                    mm.data.insert_new_slow(fk, kv, vv);
-                }
-                val_dec(kv);
-                val_dec(vv);
-            }
-        }
-        let root_val = r.read_val(&tuple_vals, &list_shells, &map_shells)?;
-        for v in tuple_vals { val_dec(v); }
-        for v in list_shells { val_dec(v); }
+        let root_val = r.read_val_slab(&tuple_vals, list_base, nl, &map_shells)?;
         for v in map_shells { val_dec(v); }
+        let slabs = PureEntrySlabs {
+            list_slab,
+            tuple_slab,
+            gen_elems_slab,
+            _keep_imm_pool: l2.imm_pool.clone(),
+        };
         if r.p != blob.len() {
-            val_dec(root_val);
+            // Let PureEntry::drop clean up slabs + root_val safely!
+            let _cleanup = PureEntry {
+                fid: l2.fid,
+                total_ops: 0,
+                multi_ops: Box::new([]),
+                read_gids: Box::new([]),
+                globals_hash: (0, 0),
+                ret_val: root_val,
+                slabs: Some(slabs),
+                has_mut: false,
+                has_ret_charge: false,
+                ret_last_static: false,
+                max_win_resumes: 0,
+                checked_out_run_id: Cell::new(0),
+                hits: Cell::new(0),
+            };
             return None;
         }
         Some(Rc::new(PureEntry {
@@ -40337,6 +41167,7 @@ mod fast_exec {
             read_gids: l2.read_gids.clone(),
             globals_hash: l2.globals_hash,
             ret_val: root_val,
+            slabs: Some(slabs),
             has_mut: l2.has_mut,
             has_ret_charge: l2.has_ret_charge,
             ret_last_static: l2.ret_last_static,
@@ -40355,6 +41186,7 @@ mod fast_exec {
         /// Combined 128-bit hash of all read_gids
         pub globals_hash: (u64, u64),
         pub ret_val: u64,
+        pub slabs: Option<PureEntrySlabs>,
         pub has_mut: bool,
         pub has_ret_charge: bool,
         pub ret_last_static: bool,
@@ -40365,6 +41197,36 @@ mod fast_exec {
     impl Drop for PureEntry {
         fn drop(&mut self) {
             val_dec(self.ret_val);
+            if let Some(ref mut slabs) = self.slabs {
+                for l in slabs.list_slab.iter_mut() {
+                    let cow = std::mem::replace(&mut l.cow, ptr::null_mut());
+                    if !cow.is_null() {
+                        unsafe { drop(Box::from_raw(cow)); }
+                    }
+                    if (l.flags & LIST_HAS_HEAP) != 0 {
+                        let ptr_e = l.data.ptr;
+                        let len = l.data.len;
+                        for j in 0..len {
+                            val_dec(unsafe { *ptr_e.add(j) });
+                        }
+                    }
+                    l.data.len = 0;
+                }
+                let mut off = 0usize;
+                let tlen = slabs.tuple_slab.len();
+                let tptr = slabs.tuple_slab.as_ptr();
+                while off < tlen {
+                    let t = unsafe { tptr.add(off) as *const FTuple };
+                    let len_raw = unsafe { (*t).len };
+                    let len = (len_raw & TUP_LEN_MASK) as usize;
+                    if (len_raw & TUP_HAS_HEAP) != 0 {
+                        for j in 0..len {
+                            val_dec(unsafe { *tptr.add(off + 1 + j) });
+                        }
+                    }
+                    off += 1 + len;
+                }
+            }
         }
     }
     impl PureEntry {
@@ -40394,7 +41256,8 @@ mod fast_exec {
                 self.checked_out_run_id.set(run_id);
                 if (self.ret_val & TAG_MASK) == TAG_LIST {
                     let l = as_list(self.ret_val);
-                    if l.rc == 1 && l.cow.is_null() && l.data.len <= 64 {
+                    let unaliased_rc = if self.slabs.is_some() { 2 } else { 1 };
+                    if l.rc == unaliased_rc && l.cow.is_null() && l.data.len <= 64 {
                         let det = FCowCtx::detached();
                         let cloned_data = if (l.flags & LIST_HAS_HEAP) == 0 {
                             l.data.clone_imm()
@@ -41001,6 +41864,7 @@ mod fast_exec {
             read_gids: read_gids.into_boxed_slice(),
             globals_hash,
             ret_val: frozen_ret,
+            slabs: None,
             has_mut,
             has_ret_charge,
             ret_last_static,
@@ -41065,6 +41929,7 @@ mod fast_exec {
                         read_gids: entry.read_gids.clone(),
                         globals_hash: entry.globals_hash,
                         ret_blob,
+                        imm_pool: None,
                         has_mut: entry.has_mut,
                         has_ret_charge: entry.has_ret_charge,
                         ret_last_static: entry.ret_last_static,
@@ -41724,11 +42589,23 @@ mod fast_exec {
         }
     }
 
+    thread_local! {
+        static DRONE_VECS_POOL: RefCell<Vec<(Vec<u64>, Vec<FastFrame>, Vec<FIter>)>> = const { RefCell::new(Vec::new()) };
+    }
+    #[inline(always)]
+    fn acquire_drone_vecs(min_regs: usize) -> (Vec<u64>, Vec<FastFrame>, Vec<FIter>) {
+        if let Some((mut regs, frames, iters)) = DRONE_VECS_POOL.with(|p| p.borrow_mut().pop()) {
+            if regs.capacity() < min_regs {
+                regs.reserve(min_regs - regs.len());
+            }
+            return (regs, frames, iters);
+        }
+        (Vec::with_capacity(min_regs.max(256)), Vec::with_capacity(16), Vec::with_capacity(8))
+    }
+
     impl Drop for FastDrone {
         fn drop(&mut self) {
-            for &v in &self.regs {
-                val_dec(v);
-            }
+            vals_dec_all(&self.regs);
             self.clear_pass_snap();
             val_dec(self.return_val);
             if let Some((_, caps, args, _)) = self.spawn_init.take() {
@@ -41738,6 +42615,21 @@ mod fast_exec {
                 for &a in args.iter() {
                     val_dec(a);
                 }
+            }
+            if self.regs.capacity() > 0 && self.regs.capacity() <= 2048 && self.frames.capacity() <= 64 && self.iters.capacity() <= 64 {
+                self.regs.clear();
+                self.frames.clear();
+                self.iters.clear();
+                let regs = std::mem::take(&mut self.regs);
+                let frames = std::mem::take(&mut self.frames);
+                let iters = std::mem::take(&mut self.iters);
+                let _ = DRONE_VECS_POOL.try_with(|p| {
+                    if let Ok(mut v) = p.try_borrow_mut() {
+                        if v.len() < 64 {
+                            v.push((regs, frames, iters));
+                        }
+                    }
+                });
             }
         }
     }
@@ -41805,7 +42697,7 @@ mod fast_exec {
             let ro_global_static = prog.init_ro_global_static.clone();
             let rw_global_static = prog.init_rw_global_static.clone();
             let nr = prog.funcs[0].num_regs as usize;
-            let mut regs = Vec::with_capacity(nr.max(256));
+            let (mut regs, mut frames, iters) = acquire_drone_vecs(nr);
             regs.resize(nr, VAL_NONE);
             let frame = FastFrame {
                 fid: 0,
@@ -41819,7 +42711,6 @@ mod fast_exec {
                 is_spawn_root: false,
                 _pad: [0; 5],
             };
-            let mut frames = Vec::with_capacity(16);
             frames.push(frame);
             FastDrone {
                 drone_id: 0,
@@ -41838,7 +42729,7 @@ mod fast_exec {
                 return_val: VAL_NONE,
                 regs,
                 frames,
-                iters: Vec::with_capacity(8),
+                iters,
                 ro_globals: Rc::new(SharedGlobals { vals: ro_globals }),
                 ro_global_static: Rc::new(ro_global_static),
                 globals: Rc::new(SharedGlobals { vals: rw_globals }),
@@ -41908,6 +42799,7 @@ mod fast_exec {
             rng: &mut SysRandom,
             caller_line: u32,
         ) -> FastDrone {
+            let (regs, frames, iters) = acquire_drone_vecs(256);
             FastDrone {
                 drone_id,
                 op: start_op,
@@ -41923,9 +42815,9 @@ mod fast_exec {
                 has_pending_ret: false,
                 ctx_dirty: true,
                 return_val: VAL_NONE,
-                regs: Vec::with_capacity(256),
-                frames: Vec::with_capacity(16),
-                iters: Vec::with_capacity(8),
+                regs,
+                frames,
+                iters,
                 ro_globals,
                 ro_global_static,
                 globals,
@@ -43244,6 +44136,11 @@ mod fast_exec {
         pub waiting_scratch: Vec<(usize, i64, i64, i64, u8)>,
         pub jit_ctx: Box<jit::JitCtx>,
         pub ctxs: Box<[jit::JitCtx; 64]>,
+        pub active_in_tls: bool,
+    }
+
+    thread_local! {
+        static FE_POOL: RefCell<Option<Box<FastExec>>> = const { RefCell::new(None) };
     }
 
     impl Drop for FastExec {
@@ -43261,13 +44158,17 @@ mod fast_exec {
             for &v in &self.const_strs {
                 val_dec(v);
             }
-            let prev = ACTIVE_FAST_EXECS.with(|a| {
-                let v = a.get();
-                a.set(v.saturating_sub(1));
-                v
-            });
-            if prev <= 1 {
-                clean_dirty_pure_cache_cows();
+            self.const_strs.clear();
+            if self.active_in_tls {
+                self.active_in_tls = false;
+                let prev = ACTIVE_FAST_EXECS.with(|a| {
+                    let v = a.get();
+                    a.set(v.saturating_sub(1));
+                    v
+                });
+                if prev <= 1 {
+                    clean_dirty_pure_cache_cows();
+                }
             }
         }
     }
@@ -43278,6 +44179,112 @@ mod fast_exec {
     }
 
     impl FastExec {
+        /// Clean up a finished `FastExec` and stash its heavy heap buffers (`ctxs` 16KB, `ov_memo` 4KB,
+        /// `watch` 2KB, `jit_ctx`, Vecs) for reuse by the next seed on this worker thread!
+        pub fn recycle(mut fe: Box<FastExec>) {
+            for slot in fe.drones.iter_mut() {
+                if let Some(d) = slot.as_mut() {
+                    if let Some(rec) = d.pure_rec.take() {
+                        if rec.l2_claimed {
+                            pure_l2_release(&fe.prog, rec.fid, rec.args_hash);
+                        }
+                    }
+                }
+            }
+            fe.drones.clear();
+            for &v in &fe.const_strs {
+                val_dec(v);
+            }
+            fe.const_strs.clear();
+            if fe.active_in_tls {
+                fe.active_in_tls = false;
+                let prev = ACTIVE_FAST_EXECS.with(|a| {
+                    let v = a.get();
+                    a.set(v.saturating_sub(1));
+                    v
+                });
+                if prev <= 1 {
+                    clean_dirty_pure_cache_cows();
+                }
+            }
+            fe.sleepers.clear();
+            fe.cell_sleepers.clear();
+            fe.over_list.clear();
+            fe.settle_q.clear();
+            fe.waiting_scratch.clear();
+            let _ = FE_POOL.try_with(|p| {
+                if let Ok(mut slot) = p.try_borrow_mut() {
+                    if slot.is_none() {
+                        *slot = Some(fe);
+                    }
+                }
+            });
+        }
+
+        pub fn acquire(prog: std::sync::Arc<FProgram>, now: i64, cow_uid: u32, rng: &mut SysRandom) -> Box<FastExec> {
+            if let Some(mut fe) = FE_POOL.with(|p| p.borrow_mut().take()) {
+                reset_detached_write_epoch();
+                reset_tup_uid();
+                PURE_RUN_ID.with(|r| r.set(r.get().wrapping_add(1)));
+                ACTIVE_FAST_EXECS.with(|a| a.set(a.get() + 1));
+                if !prog.multi_thread.load(std::sync::atomic::Ordering::Relaxed) {
+                    let tid = MY_PURE_TID.with(|&t| t);
+                    let first = prog.first_tid.load(std::sync::atomic::Ordering::Relaxed);
+                    if first == 0 {
+                        if let Err(other) = prog.first_tid.compare_exchange(
+                            0, tid, std::sync::atomic::Ordering::AcqRel, std::sync::atomic::Ordering::Acquire,
+                        ) {
+                            if other != tid {
+                                prog.multi_thread.store(true, std::sync::atomic::Ordering::Release);
+                            }
+                        }
+                    } else if first != tid {
+                        prog.multi_thread.store(true, std::sync::atomic::Ordering::Release);
+                    }
+                }
+                let const_strs = thread_str_pool(&prog);
+                let mut main = Box::new(FastDrone::new_main(&prog, &const_strs, cow_uid, rng));
+                let main_ptr = &mut *main as *mut FastDrone;
+                fe.prog = prog;
+                fe.const_strs = const_strs;
+                fe.drones.clear();
+                fe.drones.push(Some(main));
+                fe.drone_ptrs = [ptr::null_mut(); 64];
+                fe.drone_ptrs[0] = main_ptr;
+                fe.active_count = 1;
+                fe.m_present = 1;
+                fe.m_await = 0;
+                fe.m_se = 0;
+                fe.m_hold = 0;
+                fe.m_special = 0;
+                fe.m_lonly = 0;
+                fe.m_lonly_world = 0;
+                fe.m_anchor = 0;
+                fe.m_sleep = 0;
+                fe.m_in_win = 1;
+                fe.win_num = 0;
+                fe.unflushed_ops = 0;
+                fe.ops_run = AlignedOps32([i32::MAX; 64]);
+                fe.ops_run.0[0] = 0;
+                fe.global_op_count = 0;
+                fe.next_execution_time = now;
+                fe.watch.clear_cells();
+                fe.watch.clear_spin();
+                fe.ov_memo.fill((0, 0, 0));
+                fe.sleepers_od = 0;
+                fe.watch_dirty = false;
+                fe.cell_sleepers_has_water = false;
+                fe.cell_sleepers_has_items = false;
+                fe.cell_sleepers_has_clock = false;
+                fe.over_mask = 0;
+                *fe.jit_ctx = jit::JitCtx::new_empty();
+                fe.ctxs.fill_with(jit::JitCtx::new_empty);
+                fe.active_in_tls = true;
+                return fe;
+            }
+            Box::new(FastExec::new(prog, now, cow_uid, rng))
+        }
+
         pub fn new(prog: std::sync::Arc<FProgram>, now: i64, cow_uid: u32, rng: &mut SysRandom) -> FastExec {
             reset_detached_write_epoch();
             reset_tup_uid();
@@ -43340,6 +44347,7 @@ mod fast_exec {
                 waiting_scratch: Vec::new(),
                 jit_ctx: Box::new(jit::JitCtx::new_empty()),
                 ctxs: Box::new(std::array::from_fn(|_| jit::JitCtx::new_empty())),
+                active_in_tls: true,
             }
         }
 
@@ -45326,7 +46334,7 @@ mod fast_exec {
         impl JitModule {
             #[inline(always)]
             pub fn pc_ptr(&self, prog: &FProgram, fid: u32, pc: u32) -> *const u8 {
-                if unsafe { self.fn_compiled.get_unchecked(fid as usize) }.load(std::sync::atomic::Ordering::Acquire) == 0 {
+                if unsafe { self.fn_compiled.get_unchecked(fid as usize) }.load(std::sync::atomic::Ordering::Acquire) != 2 {
                     self.compile_fn_lazy(prog, fid);
                 }
                 let idx = unsafe { *self.fn_base.get_unchecked(fid as usize) } as usize + pc as usize;
@@ -45335,7 +46343,7 @@ mod fast_exec {
             }
             #[inline(always)]
             pub fn heap_regs_of(&self, prog: &FProgram, fid: u32) -> &[u16] {
-                if unsafe { self.fn_compiled.get_unchecked(fid as usize) }.load(std::sync::atomic::Ordering::Acquire) == 0 {
+                if unsafe { self.fn_compiled.get_unchecked(fid as usize) }.load(std::sync::atomic::Ordering::Acquire) != 2 {
                     self.compile_fn_lazy(prog, fid);
                 }
                 unsafe { &*(*self.heap_regs.get_unchecked(fid as usize)).get() }
@@ -48370,7 +49378,7 @@ mod fast_exec {
                     FInst::LoadLocal(dst, lid) => {
                         let v = drone.regs[fp + lid as usize];
                         if v == VAL_UNASSIGNED {
-                            finish_err!(err("error_var_not_assigned", &[func.local_names[lid as usize].to_string()]));
+                            finish_err!(err("error_var_not_assigned", &[prog.local_names_arena[func.local_names_base as usize + lid as usize].to_string()]));
                         }
                         drone.last_static = ((drone.frames[fi].local_static >> (lid & 63)) & 1) != 0 && (lid < 64);
                         val_inc(v);
@@ -48407,7 +49415,7 @@ mod fast_exec {
                             jcharge!(1);
                         } else {
                             if before == VAL_UNASSIGNED {
-                                finish_err!(err("error_var_not_assigned", &[func.local_names[lid as usize].to_string()]));
+                                finish_err!(err("error_var_not_assigned", &[prog.local_names_arena[func.local_names_base as usize + lid as usize].to_string()]));
                             }
                             let (nv, cost) = match val_aug_assign(prog, before, rv, aug, &drone.cow_ctx) {
                                 Ok(x) => x,
@@ -48435,7 +49443,7 @@ mod fast_exec {
                             jcharge!(1);
                         } else {
                             if before == VAL_UNASSIGNED {
-                                finish_err!(err("error_var_not_assigned", &[func.local_names[lid as usize].to_string()]));
+                                finish_err!(err("error_var_not_assigned", &[prog.local_names_arena[func.local_names_base as usize + lid as usize].to_string()]));
                             }
                             let (nv, cost) = match val_aug_assign(prog, before, val_num(imm), aug, &drone.cow_ctx) {
                                 Ok(x) => x,
@@ -49049,6 +50057,11 @@ mod fast_exec {
         const CC_LE: u8 = 0xE;
         const CC_G: u8 = 0xF;
 
+        const LABEL_TAG_SHIFT: u32 = 62;
+        const LABEL_HOT_TAG: usize = 1usize << LABEL_TAG_SHIFT;
+        const LABEL_COLD_TAG: usize = 2usize << LABEL_TAG_SHIFT;
+        const LABEL_OFF_MASK: usize = (1usize << LABEL_TAG_SHIFT) - 1;
+
         struct Asm {
             code: Vec<u8>,
             base_off: usize,
@@ -49115,16 +50128,78 @@ mod fast_exec {
             }
             #[inline(always)] fn pos(&self) -> usize { self.code.len() }
             #[inline(always)] fn abs_pos(&self) -> usize { self.base_off + self.code.len() }
+            #[cold]
+            #[inline(never)]
+            fn grow_code(&mut self, n: usize) {
+                self.code.reserve(n.max(256));
+            }
+            #[inline(always)]
+            fn ensure(&mut self, n: usize) {
+                if self.code.capacity() - self.code.len() < n {
+                    self.grow_code(n);
+                }
+            }
+            #[inline(always)]
+            unsafe fn b_u(&mut self, x: u8) {
+                let l = self.code.len();
+                *self.code.as_mut_ptr().add(l) = x;
+                self.code.set_len(l + 1);
+            }
+            #[inline(always)]
+            unsafe fn u32_u(&mut self, x: u32) {
+                let l = self.code.len();
+                std::ptr::copy_nonoverlapping(x.to_le_bytes().as_ptr(), self.code.as_mut_ptr().add(l), 4);
+                self.code.set_len(l + 4);
+            }
+            #[inline(always)]
+            unsafe fn i32_u(&mut self, x: i32) {
+                self.u32_u(x as u32);
+            }
+            #[inline(always)]
+            unsafe fn u64_u(&mut self, x: u64) {
+                let l = self.code.len();
+                std::ptr::copy_nonoverlapping(x.to_le_bytes().as_ptr(), self.code.as_mut_ptr().add(l), 8);
+                self.code.set_len(l + 8);
+            }
+            #[inline(always)]
+            unsafe fn rex_u(&mut self, w: bool, reg: u8, idx: u8, rm: u8) {
+                self.b_u(0x40 | ((w as u8) << 3) | (((reg >> 3) & 1) << 2) | (((idx >> 3) & 1) << 1) | ((rm >> 3) & 1));
+            }
+            #[inline(always)]
+            unsafe fn rex_opt_u(&mut self, reg: u8, idx: u8, rm: u8) {
+                if reg >= 8 || idx >= 8 || rm >= 8 {
+                    self.rex_u(false, reg, idx, rm);
+                }
+            }
+            #[inline(always)]
+            unsafe fn modrm_disp_u(&mut self, reg: u8, base: u8, disp: i32) {
+                let r = reg & 7;
+                let b = base & 7;
+                if disp == 0 && b != 5 {
+                    self.b_u((r << 3) | b);
+                    if b == 4 { self.b_u(0x24); }
+                } else if (-128..=127).contains(&disp) {
+                    self.b_u(0x40 | (r << 3) | b);
+                    if b == 4 { self.b_u(0x24); }
+                    self.b_u(disp as i8 as u8);
+                } else {
+                    self.b_u(0x80 | (r << 3) | b);
+                    if b == 4 { self.b_u(0x24); }
+                    self.i32_u(disp);
+                }
+            }
             #[inline(always)] fn b(&mut self, x: u8) { self.code.push(x); }
             #[inline(always)] fn u32(&mut self, x: u32) { self.code.extend_from_slice(&x.to_le_bytes()); }
             #[inline(always)] fn i32(&mut self, x: i32) { self.code.extend_from_slice(&x.to_le_bytes()); }
             #[inline(always)] fn u64(&mut self, x: u64) { self.code.extend_from_slice(&x.to_le_bytes()); }
 
+            #[inline(always)]
             fn new_label(&mut self) -> usize {
                 let id = self.labels.len();
                 self.labels.push(usize::MAX);
                 id
             }
+            #[inline(always)]
             fn bind(&mut self, id: usize) {
                 self.labels[id] = self.base_off + self.code.len();
             }
@@ -49134,6 +50209,25 @@ mod fast_exec {
                     debug_assert!(target != usize::MAX, "unbound JIT label {}", lbl);
                     let rel = (target as isize - ((self.base_off + pos + 4) as isize)) as i32;
                     self.code[pos..pos + 4].copy_from_slice(&rel.to_le_bytes());
+                }
+                self.fixups.clear();
+            }
+            fn resolve_fixups_reloc(&mut self, my_off: usize, hot_off: usize, cold_off: usize) {
+                let base_ptr = self.code.as_mut_ptr();
+                for &(pos, lbl) in &self.fixups {
+                    let raw = unsafe { *self.labels.get_unchecked(lbl) };
+                    debug_assert!(raw != usize::MAX, "unbound JIT label {}", lbl);
+                    let tag = raw >> LABEL_TAG_SHIFT;
+                    let off = raw & LABEL_OFF_MASK;
+                    let target = match tag {
+                        0 => off,
+                        1 => hot_off + off,
+                        _ => cold_off + off,
+                    };
+                    let rel = (target as isize - ((my_off + pos + 4) as isize)) as i32;
+                    unsafe {
+                        std::ptr::copy_nonoverlapping(rel.to_le_bytes().as_ptr(), base_ptr.add(pos), 4);
+                    }
                 }
                 self.fixups.clear();
             }
@@ -49189,30 +50283,50 @@ mod fast_exec {
             fn push(&mut self, r: u8) { if r >= 8 { self.b(0x41); } self.b(0x50 | (r & 7)); }
             fn pop(&mut self, r: u8) { if r >= 8 { self.b(0x41); } self.b(0x58 | (r & 7)); }
             fn ret(&mut self) { self.b(0xC3); }
+            #[inline]
             fn mov_rr(&mut self, dst: u8, src: u8) {
-                self.rex(true, src, 0, dst);
-                self.b(0x89);
-                self.b(0xC0 | ((src & 7) << 3) | (dst & 7));
+                self.ensure(4);
+                unsafe {
+                    self.rex_u(true, src, 0, dst);
+                    self.b_u(0x89);
+                    self.b_u(0xC0 | ((src & 7) << 3) | (dst & 7));
+                }
             }
+            #[inline]
             fn mov32_ri(&mut self, dst: u8, imm: u32) {
-                if dst >= 8 { self.b(0x41); }
-                self.b(0xB8 | (dst & 7));
-                self.u32(imm);
+                self.ensure(8);
+                unsafe {
+                    if dst >= 8 { self.b_u(0x41); }
+                    self.b_u(0xB8 | (dst & 7));
+                    self.u32_u(imm);
+                }
             }
+            #[inline]
             fn mov64_ri(&mut self, dst: u8, imm: u64) {
-                self.rex(true, 0, 0, dst);
-                self.b(0xB8 | (dst & 7));
-                self.u64(imm);
+                self.ensure(12);
+                unsafe {
+                    self.rex_u(true, 0, 0, dst);
+                    self.b_u(0xB8 | (dst & 7));
+                    self.u64_u(imm);
+                }
             }
+            #[inline]
             fn mov_rm(&mut self, dst: u8, base: u8, disp: i32) {
-                self.rex(true, dst, 0, base);
-                self.b(0x8B);
-                self.modrm_disp(dst, base, disp);
+                self.ensure(8);
+                unsafe {
+                    self.rex_u(true, dst, 0, base);
+                    self.b_u(0x8B);
+                    self.modrm_disp_u(dst, base, disp);
+                }
             }
+            #[inline]
             fn mov_mr(&mut self, base: u8, disp: i32, src: u8) {
-                self.rex(true, src, 0, base);
-                self.b(0x89);
-                self.modrm_disp(src, base, disp);
+                self.ensure(8);
+                unsafe {
+                    self.rex_u(true, src, 0, base);
+                    self.b_u(0x89);
+                    self.modrm_disp_u(src, base, disp);
+                }
             }
             fn mov_rm_sib(&mut self, dst: u8, base: u8, idx: u8, scale_shift: u8, disp: i32) {
                 self.rex(true, dst, idx, base);
@@ -49224,22 +50338,33 @@ mod fast_exec {
                 self.b(0x89);
                 self.modrm_sib(src, base, idx, scale_shift, disp);
             }
+            #[inline]
             fn mov32_rm(&mut self, dst: u8, base: u8, disp: i32) {
-                self.rex_opt(dst, 0, base);
-                self.b(0x8B);
-                self.modrm_disp(dst, base, disp);
+                self.ensure(8);
+                unsafe {
+                    self.rex_opt_u(dst, 0, base);
+                    self.b_u(0x8B);
+                    self.modrm_disp_u(dst, base, disp);
+                }
             }
             fn mov_m32_i32(&mut self, base: u8, disp: i32, imm: u32) {
-                self.rex_opt(0, 0, base);
-                self.b(0xC7);
-                self.modrm_disp(0, base, disp);
-                self.u32(imm);
+                self.ensure(12);
+                unsafe {
+                    self.rex_opt_u(0, 0, base);
+                    self.b_u(0xC7);
+                    self.modrm_disp_u(0, base, disp);
+                    self.u32_u(imm);
+                }
             }
+            #[inline]
             fn mov_m8_i8(&mut self, base: u8, disp: i32, imm: u8) {
-                self.rex_opt(0, 0, base);
-                self.b(0xC6);
-                self.modrm_disp(0, base, disp);
-                self.b(imm);
+                self.ensure(10);
+                unsafe {
+                    self.rex_opt_u(0, 0, base);
+                    self.b_u(0xC6);
+                    self.modrm_disp_u(0, base, disp);
+                    self.b_u(imm);
+                }
             }
             fn movzx32_m8(&mut self, dst: u8, base: u8, disp: i32) {
                 self.rex_opt(dst, 0, base);
@@ -49251,10 +50376,14 @@ mod fast_exec {
                 self.b(0x88);
                 self.modrm_disp(src, base, disp);
             }
+            #[inline]
             fn lea_r_disp(&mut self, dst: u8, base: u8, disp: i32) {
-                self.rex(true, dst, 0, base);
-                self.b(0x8D);
-                self.modrm_disp(dst, base, disp);
+                self.ensure(8);
+                unsafe {
+                    self.rex_u(true, dst, 0, base);
+                    self.b_u(0x8D);
+                    self.modrm_disp_u(dst, base, disp);
+                }
             }
             fn add_rr(&mut self, dst: u8, src: u8) {
                 self.rex(true, src, 0, dst);
@@ -49363,15 +50492,23 @@ mod fast_exec {
                 self.modrm_disp(5, base, disp);
                 self.b(imm as u8);
             }
+            #[inline]
             fn cmp_rr(&mut self, a: u8, b: u8) {
-                self.rex(true, b, 0, a);
-                self.b(0x39);
-                self.b(0xC0 | ((b & 7) << 3) | (a & 7));
+                self.ensure(4);
+                unsafe {
+                    self.rex_u(true, b, 0, a);
+                    self.b_u(0x39);
+                    self.b_u(0xC0 | ((b & 7) << 3) | (a & 7));
+                }
             }
+            #[inline]
             fn cmp_rm(&mut self, reg: u8, base: u8, disp: i32) {
-                self.rex(true, reg, 0, base);
-                self.b(0x3B);
-                self.modrm_disp(reg, base, disp);
+                self.ensure(8);
+                unsafe {
+                    self.rex_u(true, reg, 0, base);
+                    self.b_u(0x3B);
+                    self.modrm_disp_u(reg, base, disp);
+                }
             }
             fn cmp32_rm(&mut self, reg: u8, base: u8, disp: i32) {
                 self.rex_opt(reg, 0, base);
@@ -49396,11 +50533,15 @@ mod fast_exec {
                 self.modrm_disp(7, base, disp);
                 self.b(imm as u8);
             }
+            #[inline]
             fn cmp8_m_i8(&mut self, base: u8, disp: i32, imm: u8) {
-                self.rex_opt(0, 0, base);
-                self.b(0x80);
-                self.modrm_disp(7, base, disp);
-                self.b(imm);
+                self.ensure(10);
+                unsafe {
+                    self.rex_opt_u(0, 0, base);
+                    self.b_u(0x80);
+                    self.modrm_disp_u(7, base, disp);
+                    self.b_u(imm);
+                }
             }
             fn test_rr(&mut self, a: u8, b: u8) {
                 self.rex(true, b, 0, a);
@@ -49439,46 +50580,78 @@ mod fast_exec {
                 if r >= 8 { self.b(0x41); }
                 self.b(0xFF); self.b(0xE0 | (r & 7));
             }
+            #[inline]
             fn jmp(&mut self, lbl: usize) {
-                self.b(0xE9);
-                let p = self.pos();
-                self.u32(0);
+                self.ensure(6);
+                let p = unsafe {
+                    self.b_u(0xE9);
+                    let p = self.pos();
+                    self.u32_u(0);
+                    p
+                };
                 self.fixups.push((p, lbl));
             }
+            #[inline]
             fn call_lbl(&mut self, lbl: usize) {
-                self.b(0xE8);
-                let p = self.pos();
-                self.u32(0);
+                self.ensure(6);
+                let p = unsafe {
+                    self.b_u(0xE8);
+                    let p = self.pos();
+                    self.u32_u(0);
+                    p
+                };
                 self.fixups.push((p, lbl));
             }
             /// Inline equivalent of `call dec_rdx` for a heap value in RDX: stashes the tagged value in
             /// the red zone at [RSP - 16] (the `call` below only writes [RSP - 8]), decrements the rc and
             /// calls `drop_rs` (which reloads RDX from there) only when it reached 0. Like dec_rdx it
             /// clobbers only RDX and flags, and the drop path runs at the same RSP as a `call dec_rdx`.
+            #[inline]
             fn dec_rdx_inline(&mut self, lbl_drop_rs: usize) {
-                self.mov_mr(RSP, -16, RDX);
-                self.and_rm(RDX, R15, OFF_PTR_MASK);
-                self.sub_m32_i8(RDX, 0, 1);
-                let sk = self.jcc8_start(CC_NE);
-                self.call_lbl(lbl_drop_rs);
-                self.jcc8_end(sk);
+                self.ensure(24);
+                let p = unsafe {
+                    // mov [rsp - 16], rdx: 48 89 54 24 f0
+                    self.b_u(0x48); self.b_u(0x89); self.b_u(0x54); self.b_u(0x24); self.b_u(0xf0);
+                    // and rdx, [r15 + OFF_PTR_MASK]: 49 23 57 10
+                    self.rex_u(true, RDX, 0, R15); self.b_u(0x23); self.modrm_disp_u(RDX, R15, OFF_PTR_MASK);
+                    // sub dword [rdx], 1: 83 2a 01
+                    self.b_u(0x83); self.b_u(0x2a); self.b_u(0x01);
+                    // jne +5: 75 05
+                    self.b_u(0x75); self.b_u(0x05);
+                    // call lbl_drop_rs: e8 00 00 00 00
+                    self.b_u(0xE8);
+                    let p = self.pos();
+                    self.u32_u(0);
+                    p
+                };
+                self.fixups.push((p, lbl_drop_rs));
             }
+            #[inline]
             fn jcc(&mut self, cc: u8, lbl: usize) {
-                self.b(0x0F); self.b(0x80 | cc);
-                let p = self.pos();
-                self.u32(0);
+                self.ensure(8);
+                let p = unsafe {
+                    self.b_u(0x0F); self.b_u(0x80 | cc);
+                    let p = self.pos();
+                    self.u32_u(0);
+                    p
+                };
                 self.fixups.push((p, lbl));
             }
+            #[inline]
             fn jcc8_start(&mut self, cc: u8) -> usize {
-                self.b(0x70 | cc);
-                let p = self.pos();
-                self.b(0);
-                p
+                self.ensure(4);
+                unsafe {
+                    self.b_u(0x70 | cc);
+                    let p = self.pos();
+                    self.b_u(0);
+                    p
+                }
             }
+            #[inline]
             fn jcc8_end(&mut self, p: usize) {
                 let rel = self.pos() as isize - (p as isize + 1);
-                assert!((-128..=127).contains(&rel));
-                self.code[p] = rel as i8 as u8;
+                debug_assert!((-128..=127).contains(&rel));
+                unsafe { *self.code.get_unchecked_mut(p) = rel as i8 as u8; }
             }
             fn jmp8_start(&mut self) -> usize {
                 self.b(0xEB);
@@ -49509,13 +50682,21 @@ mod fast_exec {
                 self.b(0x66); self.rex(true, xmm, 0, r64); self.b(0x0F); self.b(0x7E);
                 self.b(0xC0 | (xmm << 3) | (r64 & 7));
             }
+            #[inline]
             fn movsd_xm(&mut self, xmm: u8, base: u8, disp: i32) {
-                self.b(0xF2); self.rex_opt(xmm, 0, base); self.b(0x0F); self.b(0x10);
-                self.modrm_disp(xmm, base, disp);
+                self.ensure(10);
+                unsafe {
+                    self.b_u(0xF2); self.rex_opt_u(xmm, 0, base); self.b_u(0x0F); self.b_u(0x10);
+                    self.modrm_disp_u(xmm, base, disp);
+                }
             }
+            #[inline]
             fn movsd_mx(&mut self, base: u8, disp: i32, xmm: u8) {
-                self.b(0xF2); self.rex_opt(xmm, 0, base); self.b(0x0F); self.b(0x11);
-                self.modrm_disp(xmm, base, disp);
+                self.ensure(10);
+                unsafe {
+                    self.b_u(0xF2); self.rex_opt_u(xmm, 0, base); self.b_u(0x0F); self.b_u(0x11);
+                    self.modrm_disp_u(xmm, base, disp);
+                }
             }
             fn addsd(&mut self, dst: u8, src: u8) { self.b(0xF2); self.b(0x0F); self.b(0x58); self.b(0xC0 | (dst << 3) | src); }
             fn subsd(&mut self, dst: u8, src: u8) { self.b(0xF2); self.b(0x0F); self.b(0x5C); self.b(0xC0 | (dst << 3) | src); }
@@ -55555,18 +56736,33 @@ mod fast_exec {
         }
 
         impl JitModule {
-            #[cold]
             #[inline(never)]
             fn compile_fn_lazy(&self, prog: &FProgram, fid: u32) {
-                let mut cursors = self.compile_lock.lock().unwrap();
-                if self.fn_compiled[fid as usize].load(std::sync::atomic::Ordering::Relaxed) != 0 {
-                    return;
+                let flag = &self.fn_compiled[fid as usize];
+                match flag.compare_exchange(
+                    0,
+                    1,
+                    std::sync::atomic::Ordering::AcqRel,
+                    std::sync::atomic::Ordering::Acquire,
+                ) {
+                    Ok(_) => {}
+                    Err(2) => return,
+                    Err(_) => {
+                        let mut spins = 0u32;
+                        while flag.load(std::sync::atomic::Ordering::Acquire) != 2 {
+                            if spins < 64 {
+                                std::hint::spin_loop();
+                                spins += 1;
+                            } else {
+                                std::thread::yield_now();
+                            }
+                        }
+                        return;
+                    }
                 }
-                let hot_off = cursors.hot;
-                let cold_off = cursors.cold;
                 let func = &prog.funcs[fid as usize];
                 let n = func.insts.len();
-                let mut a = Asm::new_with_stubs(hot_off, &self.stub_labels, (n * 48).max(256));
+                let mut a = Asm::new_with_stubs(LABEL_HOT_TAG, &self.stub_labels, (n * 48).max(256));
                 let pm2 = perf_map_mode() == 2;
                 a.pmark(|| if pm2 { format!("F{}:prologue", func.name) } else { format!("F{}", func.name) });
                 let has_sse41 = self.has_sse41;
@@ -55772,6 +56968,7 @@ mod fast_exec {
                 let mut in_num = vec![Bits320::ZERO; n];
                 let mut in_not_heap = vec![Bits320::ZERO; n];
                 let mut reachable = vec![false; n];
+                let mut dirty = vec![false; n];
                 let mut ever_heap_mask = cell_mask;
                 {
                     let pm = Bits320::ones((func.num_params as usize).min(nr320));
@@ -55792,6 +56989,7 @@ mod fast_exec {
                         nh.and_not(&cell_mask, nw);
                         if !reachable[ep] {
                             reachable[ep] = true;
+                            dirty[ep] = true;
                             in_def[ep] = m;
                             in_num[ep] = Bits320::ZERO;
                             in_not_heap[ep] = nh;
@@ -55800,7 +56998,10 @@ mod fast_exec {
                             let c1 = in_def[ep].and_in_place(&m, nw);
                             let c2 = in_num[ep].and_in_place(&Bits320::ZERO, nw);
                             let c3 = in_not_heap[ep].and_in_place(&nh, nw);
-                            if (c1 || c2 || c3) && ep < min_dirty { min_dirty = ep; }
+                            if c1 || c2 || c3 {
+                                dirty[ep] = true;
+                                if ep < min_dirty { min_dirty = ep; }
+                            }
                         }
                     };
                     if func.default_entry_pcs.is_empty() {
@@ -55922,12 +57123,13 @@ mod fast_exec {
                         cnh.and_not(cell_mask, nw);
                         (cn, cnh)
                     }
-                    // Forward-order fixed-point sweep starting from min_dirty!
+                    // Forward-order fixed-point sweep with dirty-PC skipping!
                     while min_dirty < n {
                         let start_pc = min_dirty;
                         min_dirty = usize::MAX;
                         for pc in start_pc..n {
-                            if !reachable[pc] { continue; }
+                            if !dirty[pc] { continue; }
+                            dirty[pc] = false;
                             let cur = in_def[pc];
                             let cn = in_num[pc];
                             let cnh = in_not_heap[pc];
@@ -55940,6 +57142,7 @@ mod fast_exec {
                                     if tgt < n {
                                         if !reachable[tgt] {
                                             reachable[tgt] = true;
+                                            dirty[tgt] = true;
                                             in_def[tgt] = m;
                                             in_num[tgt] = on;
                                             in_not_heap[tgt] = onh;
@@ -55948,8 +57151,11 @@ mod fast_exec {
                                             let c1 = in_def[tgt].and_in_place(&m, nw);
                                             let c2 = in_num[tgt].and_in_place(&on, nw);
                                             let c3 = in_not_heap[tgt].and_in_place(&onh, nw);
-                                            if (c1 || c2 || c3) && tgt <= pc && tgt < min_dirty {
-                                                min_dirty = tgt;
+                                            if c1 || c2 || c3 {
+                                                dirty[tgt] = true;
+                                                if tgt <= pc && tgt < min_dirty {
+                                                    min_dirty = tgt;
+                                                }
                                             }
                                         }
                                     }
@@ -56217,7 +57423,7 @@ mod fast_exec {
                         continue;
                     }
                     a.bind(pc_labels[ipc]);
-                    pc_offs[ipc] = a.abs_pos() as u32;
+                    pc_offs[ipc] = a.pos() as u32;
                     if pm2 { a.pmark(|| format!("F{}:{}:{}:L{}", func.name, ipc, finst_kind_name(&inst), func.line_at(ipc as u32))); }
                     let next_pc = ipc + 1;
                     let cur_num = in_num[ipc];
@@ -58193,11 +59399,11 @@ mod fast_exec {
                     }
                 }
                 a.bind(pc_labels[n]);
-                pc_offs[n] = a.abs_pos() as u32;
+                pc_offs[n] = a.pos() as u32;
 
                 // Emit cold stubs for this function into the separate cold arena region!
                 let mut cold = Asm::new_with_stubs(
-                    cold_off,
+                    LABEL_COLD_TAG,
                     &a.labels,
                     (all_cold_charge.len() * 32 + all_cold_slow.len() * 16 + all_cold_ret.len() * 16).max(64),
                 );
@@ -58224,7 +59430,7 @@ mod fast_exec {
                     cold.bind(s_lbl);
                     a.labels[s_lbl] = cold.labels[s_lbl];
                     if fused_cold_slow[ipc as usize] && s_lbl == pc_labels[ipc as usize] {
-                        pc_offs[ipc as usize] = cold.abs_pos() as u32;
+                        pc_offs[ipc as usize] = (cold.pos() as u32) | 0x8000_0000;
                     }
                     cold.mov32_ri(RSI, ipc);
                     cold.jmp(lbl_slow_dispatch);
@@ -58255,7 +59461,7 @@ mod fast_exec {
                     if pm2 { cold.pmark(|| format!("F{}:cold_cond_jump:{}", func.name, ipc)); }
                     cold.bind(lbl);
                     a.labels[lbl] = cold.labels[lbl];
-                    pc_offs[ipc] = cold.abs_pos() as u32;
+                    pc_offs[ipc] = (cold.pos() as u32) | 0x8000_0000;
                     cold.mov_rm(RAX, R13, (r as i32) * 8);
                     emit_clear_wait(&mut cold);
                     let lbl_f = if items_spin { slow_c } else { cold.new_label() };
@@ -58399,7 +59605,7 @@ mod fast_exec {
                     if pm2 { cold.pmark(|| format!("F{}:cold_fused_getidx:{}", func.name, ipc)); }
                     cold.bind(lbl);
                     a.labels[lbl] = cold.labels[lbl];
-                    pc_offs[ipc] = cold.abs_pos() as u32;
+                    pc_offs[ipc] = (cold.pos() as u32) | 0x8000_0000;
                     cold.mov_rm(RAX, R13, (rt as i32) * 8);
                     cold.mov_rm(RCX, R13, (ri as i32) * 8);
                     cold.call_lbl(lbl_getidx_other_stub);
@@ -58427,7 +59633,7 @@ mod fast_exec {
                     if pm2 { cold.pmark(|| format!("F{}:cold_fused_chk:{}", func.name, ipc)); }
                     cold.bind(lbl);
                     a.labels[lbl] = cold.labels[lbl];
-                    pc_offs[ipc] = cold.abs_pos() as u32;
+                    pc_offs[ipc] = (cold.pos() as u32) | 0x8000_0000;
                     let ok = cold.new_label();
                     cold.mov_rm(RAX, R13, (rt as i32) * 8);
                     cold.mov_rr(RDX, RAX);
@@ -58448,7 +59654,7 @@ mod fast_exec {
                     if pm2 { cold.pmark(|| format!("F{}:cold_fused_setidx:{}", func.name, ipc)); }
                     cold.bind(lbl);
                     a.labels[lbl] = cold.labels[lbl];
-                    pc_offs[ipc] = cold.abs_pos() as u32;
+                    pc_offs[ipc] = (cold.pos() as u32) | 0x8000_0000;
                     cold.mov_rm(RSI, R13, (rt as i32) * 8);
                     cold.mov_rm(RDX, R13, (ri as i32) * 8);
                     cold.mov_rm(RCX, R13, (rr as i32) * 8);
@@ -58844,47 +60050,69 @@ mod fast_exec {
                     cold.jmp(lbl_yield_direct);
                 }
 
-                a.resolve_fixups();
-                cold.resolve_fixups();
+                // Lock ONLY to reserve disjoint [hot_off, cold_off) slices in the executable arena!
+                let (hot_off, cold_off) = {
+                    let mut cursors = self.compile_lock.lock().unwrap();
+                    let ho = cursors.hot;
+                    let co = cursors.cold;
+                    assert!(
+                        ho + a.code.len() <= self.cold_base && co + cold.code.len() <= self.size,
+                        "JIT arena exhausted"
+                    );
+                    cursors.hot = (ho + a.code.len() + 15) & !15;
+                    cursors.cold = (co + cold.code.len() + 15) & !15;
+                    (ho, co)
+                };
 
-                assert!(
-                    hot_off + a.code.len() <= self.cold_base && cold_off + cold.code.len() <= self.size,
-                    "JIT arena exhausted"
-                );
+                a.resolve_fixups_reloc(hot_off, hot_off, cold_off);
+                cold.resolve_fixups_reloc(cold_off, hot_off, cold_off);
+
+                let entry_pc = if !func.default_entry_pcs.is_empty() {
+                    func.default_entry_pcs[func.num_defaults as usize] as usize
+                } else {
+                    0
+                };
+                let mut entry_off = 0usize;
+                let mut pc0_off = 0usize;
                 unsafe {
                     ptr::copy_nonoverlapping(a.code.as_ptr(), self.mem.add(hot_off), a.code.len());
                     if !cold.code.is_empty() {
                         ptr::copy_nonoverlapping(cold.code.as_ptr(), self.mem.add(cold_off), cold.code.len());
                     }
                     let base = *self.fn_base.get_unchecked(fid as usize) as usize;
-                    for (k, &off) in pc_offs.iter().enumerate() {
-                        *(*self.pc_offs.get_unchecked(base + k)).get() = off;
+                    for (k, &raw_off) in pc_offs.iter().enumerate() {
+                        let abs = if (raw_off & 0x8000_0000) != 0 {
+                            (cold_off as u32) + (raw_off & 0x7fff_ffff)
+                        } else {
+                            (hot_off as u32) + raw_off
+                        };
+                        if k == 0 {
+                            pc0_off = abs as usize;
+                        }
+                        if k == entry_pc {
+                            entry_off = abs as usize;
+                        }
+                        *(*self.pc_offs.get_unchecked(base + k)).get() = abs;
                     }
                     *(*self.heap_regs.get_unchecked(fid as usize)).get() = hregs;
                 }
-                if let Some(m) = a.pmarks.as_ref() {
+                if let Some(m) = a.pmarks.as_mut() {
+                    for x in m.iter_mut() { x.0 = hot_off + (x.0 & LABEL_OFF_MASK); }
                     perf_map_write(self.mem, m, hot_off + a.code.len());
                 }
-                if let Some(m) = cold.pmarks.as_ref() {
+                if let Some(m) = cold.pmarks.as_mut() {
+                    for x in m.iter_mut() { x.0 = cold_off + (x.0 & LABEL_OFF_MASK); }
                     perf_map_write(self.mem, m, cold_off + cold.code.len());
                 }
-                cursors.hot = (hot_off + a.code.len() + 15) & !15;
-                cursors.cold = (cold_off + cold.code.len() + 15) & !15;
-                let entry_pc = if !func.default_entry_pcs.is_empty() {
-                    func.default_entry_pcs[func.num_defaults as usize] as usize
-                } else {
-                    0
-                };
-                let entry_off = pc_offs[entry_pc] as usize;
                 let back = if func.num_defaults > 0 && func.default_entry_pcs.first() == Some(&0) {
-                    let b = entry_off.saturating_sub(pc_offs[0] as usize);
+                    let b = entry_off.saturating_sub(pc0_off);
                     if b > 0 && b <= u16::MAX as usize { b as u16 } else { 0 }
                 } else {
                     0
                 };
                 self.call_meta[fid as usize].def0_back.store(back, std::sync::atomic::Ordering::Relaxed);
                 self.call_meta[fid as usize].entry_ptr.store(self.mem as usize + entry_off, std::sync::atomic::Ordering::Release);
-                self.fn_compiled[fid as usize].store(1, std::sync::atomic::Ordering::Release);
+                flag.store(2, std::sync::atomic::Ordering::Release);
             }
         }
 
@@ -59383,7 +60611,7 @@ mod fast_exec {
                         let v = drone.regs[fp + lid as usize];
                         if v == VAL_UNASSIGNED {
                             save_state!(fi, pc);
-                            return Err(err("error_var_not_assigned", &[func.local_names[lid as usize].to_string()]));
+                            return Err(err("error_var_not_assigned", &[prog.local_names_arena[func.local_names_base as usize + lid as usize].to_string()]));
                         }
                         drone.last_static = ((drone.frames[fi].local_static >> (lid & 63)) & 1) != 0 && (lid < 64);
                         val_inc(v);
@@ -59424,7 +60652,7 @@ mod fast_exec {
                         } else {
                             if before == VAL_UNASSIGNED {
                                 save_state!(fi, pc);
-                                return Err(err("error_var_not_assigned", &[func.local_names[lid as usize].to_string()]));
+                                return Err(err("error_var_not_assigned", &[prog.local_names_arena[func.local_names_base as usize + lid as usize].to_string()]));
                             }
                             let (nv, cost) = match val_aug_assign(prog, before, rv, aug, &drone.cow_ctx) {
                                 Ok(x) => x,
@@ -59457,7 +60685,7 @@ mod fast_exec {
                         } else {
                             if before == VAL_UNASSIGNED {
                                 save_state!(fi, pc);
-                                return Err(err("error_var_not_assigned", &[func.local_names[lid as usize].to_string()]));
+                                return Err(err("error_var_not_assigned", &[prog.local_names_arena[func.local_names_base as usize + lid as usize].to_string()]));
                             }
                             let (nv, cost) = match val_aug_assign(prog, before, val_num(imm), aug, &drone.cow_ctx) {
                                 Ok(x) => x,
@@ -60718,7 +61946,7 @@ mod fast_exec {
                     VAL_UNASSIGNED
                 };
                 if inner == VAL_UNASSIGNED {
-                    return Err(err("error_var_not_assigned", &[func.local_names[lid as usize].to_string()]));
+                    return Err(err("error_var_not_assigned", &[prog.local_names_arena[func.local_names_base as usize + lid as usize].to_string()]));
                 }
                 drone.last_static = ((drone.frames[fi].local_static >> (lid & 63)) & 1) != 0 && (lid < 64);
                 val_inc(inner);
@@ -60739,7 +61967,7 @@ mod fast_exec {
                 let cell_v = drone.regs[fp + lid as usize];
                 let before = if let FOtherKind::Cell(c) = &as_other(cell_v).kind { c.get(&drone.cow_ctx) } else { VAL_UNASSIGNED };
                 if before == VAL_UNASSIGNED {
-                    return Err(err("error_var_not_assigned", &[func.local_names[lid as usize].to_string()]));
+                    return Err(err("error_var_not_assigned", &[prog.local_names_arena[func.local_names_base as usize + lid as usize].to_string()]));
                 }
                 let rv = drone.regs[fp + rhs as usize];
                 let (nv, cost) = val_aug_assign(prog, before, rv, aug, &drone.cow_ctx)?;
@@ -65428,19 +66656,13 @@ fn run_once_inner(cfg: &Config, seed: i32) -> R<RunResult> {
     purge_evicted();
     // dropped last, once everything else of the run is gone
     let _sweep = ScopeSweep;
-    let name = split_variant(&cfg.script).0.file_stem().and_then(|s| s.to_str()).unwrap_or("main").to_string();
-    let code = match read_source(&cfg.script) {
-        Some(c) => c,
-        None => {
-            let e = std::fs::read_to_string(&cfg.script).err().map(|e| e.to_string()).unwrap_or_default();
-            return Err(format!("cannot read {}: {}", cfg.script.display(), e));
-        }
-    };
+    let (real_script, script_defines) = split_variant(&cfg.script);
+    let name = real_script.file_stem().and_then(|s| s.to_str()).unwrap_or("main").to_string();
     let sh = Rc::new(Shared {
         op_duration_ns: Cell::new(2500000),
         current_time: Cell::new(0),
         echo: cfg.echo,
-        dir: split_variant(&cfg.script).0.parent().map(|p| p.to_path_buf()).unwrap_or_default(),
+        dir: real_script.parent().map(|p| p.to_path_buf()).unwrap_or_default(),
         output: RefCell::new(Vec::new()),
         warnings: RefCell::new(HashMap::new()),
         lb_nodes: Cell::new(cfg.leaderboard.map(|_| 0)),
@@ -65487,13 +66709,36 @@ fn run_once_inner(cfg: &Config, seed: i32) -> R<RunResult> {
     }
     sim.recompute_fast_flags();
     sim.use_fast = fast_exec::can_use(cfg, &sim);
-    let main_prog = if sim.use_fast {
-        match fast_exec::get_or_compile_shared_kept(&name, &code)? {
+    let main_prog = if sim.use_fast && script_defines.is_empty() {
+        match fast_exec::get_or_load_fast_path(&cfg.script, &name)? {
             Some(p) => ScriptProg::Fast(p),
-            None => ScriptProg::Tree(parse_kept_source(&name, &code)?),
+            None => {
+                let code = match read_source(&cfg.script) {
+                    Some(c) => c,
+                    None => {
+                        let e = std::fs::read_to_string(&cfg.script).err().map(|e| e.to_string()).unwrap_or_default();
+                        return Err(format!("cannot read {}: {}", cfg.script.display(), e));
+                    }
+                };
+                ScriptProg::Tree(parse_kept_source(&name, &code)?)
+            }
         }
     } else {
-        ScriptProg::Tree(parse_kept_source(&name, &code)?)
+        let code = match read_source(&cfg.script) {
+            Some(c) => c,
+            None => {
+                let e = std::fs::read_to_string(&cfg.script).err().map(|e| e.to_string()).unwrap_or_default();
+                return Err(format!("cannot read {}: {}", cfg.script.display(), e));
+            }
+        };
+        if sim.use_fast {
+            match fast_exec::get_or_compile_shared_kept(&name, &code)? {
+                Some(p) => ScriptProg::Fast(p),
+                None => ScriptProg::Tree(parse_kept_source(&name, &code)?),
+            }
+        } else {
+            ScriptProg::Tree(parse_kept_source(&name, &code)?)
+        }
     };
     let start_items = sim.items.clone();
     let world = (sim.wx, sim.wy);
