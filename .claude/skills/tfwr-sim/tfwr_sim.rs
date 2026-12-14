@@ -35890,7 +35890,8 @@ mod fast_exec {
     pub struct FFunc {
         pub name: Box<str>,
         pub def_line: u32,
-        pub insts: Vec<FInst>,
+        pub inst_base: u32,
+        pub inst_len: u32,
         pub num_params: u16,
         pub num_defaults: u16,
         pub num_locals: u16,
@@ -35911,25 +35912,12 @@ mod fast_exec {
         /// loop_id -> a pass of this loop has been steady before: such a loop takes its snapshot on
         /// entry, so the first pure pass can already be found steady (other loops skip that cost)
         pub pass_seen: Vec<SeenFlag>,
-        pub line_table: Vec<(u32, u32)>, // sorted by pc: (pc, line_num)
+        pub line_base: u32,
+        pub line_len: u32,
         /// 0 = impure (world actions/reads/RNG/print), 1 = maybe pure (orch/dyn calls only), 2 = statically pure
         pub pure_drone_kind: u8,
         /// 0 = not sync-pure, 1 = maybe sync-pure (no global/cap writes, no world actions/reads/RNG/print)
         pub pure_sync_kind: u8,
-    }
-
-    impl FFunc {
-        pub fn line_at(&self, pc: u32) -> u32 {
-            if self.line_table.is_empty() {
-                return self.def_line;
-            }
-            let idx = match self.line_table.binary_search_by_key(&pc, |&(p, _)| p) {
-                Ok(i) => i,
-                Err(0) => 0,
-                Err(i) => i - 1,
-            };
-            self.line_table[idx].1
-        }
     }
 
     pub struct FProgram {
@@ -35939,6 +35927,8 @@ mod fast_exec {
         /// scheduler keeps the clock where the reference has it between passes (see execute_one_chunk_impl0)
         pub uses_quick_print: bool,
         pub funcs: Vec<FFunc>,
+        pub insts_arena: Vec<FInst>,
+        pub line_arena: Vec<(u32, u32)>,
         pub global_names: StrList,
         pub n_ro_globals: usize,          // 0..n_ro_globals = RO (shared across all drones), n_ro_globals..ng = RW
         pub name_gid: u32,                // remapped gid of __name__
@@ -35956,8 +35946,34 @@ mod fast_exec {
         pub pure_l2_count: std::sync::atomic::AtomicUsize,
         pub pure_disk_pending: std::sync::atomic::AtomicBool,
         pub pure_l2: std::sync::Mutex<PureL2Cache>,
+        pub content_key: std::sync::OnceLock<(Box<str>, run_cache::Key)>,
         #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
         pub jit: std::sync::OnceLock<Option<jit::JitModule>>,
+    }
+    impl FProgram {
+        #[inline(always)]
+        pub fn func_insts(&self, f: &FFunc) -> &[FInst] {
+            let b = f.inst_base as usize;
+            unsafe { self.insts_arena.get_unchecked(b..b + f.inst_len as usize) }
+        }
+        #[inline(always)]
+        pub fn func_line_table(&self, f: &FFunc) -> &[(u32, u32)] {
+            let b = f.line_base as usize;
+            unsafe { self.line_arena.get_unchecked(b..b + f.line_len as usize) }
+        }
+        pub fn line_at(&self, fid: u32, pc: u32) -> u32 {
+            let f = &self.funcs[fid as usize];
+            let lt = self.func_line_table(f);
+            if lt.is_empty() {
+                return f.def_line;
+            }
+            let idx = match lt.binary_search_by_key(&pc, |&(p, _)| p) {
+                Ok(i) => i,
+                Err(0) => 0,
+                Err(i) => i - 1,
+            };
+            lt[idx].1
+        }
     }
 
     #[inline]
@@ -38361,6 +38377,10 @@ mod fast_exec {
         if let Some(ref c) = cell {
             if let Some(Ok(Some(ref p))) = c.get() {
                 pure_disk::flush_prog(p);
+                #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+                if let Some(Some(jm)) = p.jit.get() {
+                    jm.flush_disk_cache();
+                }
             }
         }
         drop(cell);
@@ -38425,7 +38445,7 @@ mod fast_exec {
         use super::*;
         use std::sync::atomic::{AtomicU64, Ordering};
 
-        const MAGIC: &[u8; 8] = b"TFWRFP9\n";
+        const MAGIC: &[u8; 8] = b"TFWRFP10";
         const HEADER_LEN: usize = 48; // MAGIC(8) + key(16) + sizeof_finst(4) + alignof_finst(4) + payload_chk(16)
         const _: () = assert!(std::mem::size_of::<(u32, u32)>() == 8);
         static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
@@ -38829,6 +38849,8 @@ mod fast_exec {
             w.str_list(&p.const_strs);
             w.str_list(&p.attr_strs);
             w.str_list(&p.local_names_arena);
+            w.inst_vec(&p.insts_arena);
+            w.line_table(&p.line_arena);
             w.u32(p.funcs.len() as u32);
             for f in &p.funcs {
                 w.str(&f.name);
@@ -38893,8 +38915,10 @@ mod fast_exec {
                 }
                 w.u32(f.pass_loops.len() as u32);
                 for pl in &f.pass_loops { w.u16_vec(pl); }
-                w.line_table(&f.line_table);
-                w.inst_vec(&f.insts);
+                w.u32(f.inst_base);
+                w.u32(f.inst_len);
+                w.u32(f.line_base);
+                w.u32(f.line_len);
             }
             let chk = run_cache::hash_bytes(&w.0[HEADER_LEN..]);
             w.0[32..40].copy_from_slice(&chk.0.to_le_bytes());
@@ -38929,6 +38953,8 @@ mod fast_exec {
             let const_strs = r.str_list()?;
             let attr_strs = r.str_list()?;
             let local_names_arena = r.str_list()?;
+            let insts_arena = r.inst_vec()?;
+            let line_arena = r.line_table()?;
             let nfuncs = r.u32()? as usize;
             let mut funcs = Vec::with_capacity(nfuncs);
             for _ in 0..nfuncs {
@@ -39009,12 +39035,20 @@ mod fast_exec {
                 let mut pass_loops = Vec::with_capacity(npl);
                 for _ in 0..npl { pass_loops.push(r.u16_vec()?); }
                 let pass_seen = (0..npl).map(|_| SeenFlag::default()).collect();
-                let line_table = r.line_table()?;
-                let insts = r.inst_vec()?;
+                let inst_base = r.u32()?;
+                let inst_len = r.u32()?;
+                let line_base = r.u32()?;
+                let line_len = r.u32()?;
+                if (inst_base as usize).checked_add(inst_len as usize).map_or(true, |e| e > insts_arena.len())
+                    || (line_base as usize).checked_add(line_len as usize).map_or(true, |e| e > line_arena.len())
+                {
+                    return None;
+                }
                 funcs.push(FFunc {
                     name,
                     def_line,
-                    insts,
+                    inst_base,
+                    inst_len,
                     num_params,
                     num_defaults,
                     num_locals,
@@ -39033,7 +39067,8 @@ mod fast_exec {
                     clock_loops,
                     pass_seen,
                     pass_loops,
-                    line_table,
+                    line_base,
+                    line_len,
                     pure_drone_kind,
                     pure_sync_kind,
                 });
@@ -39046,6 +39081,8 @@ mod fast_exec {
                 tree_node_count,
                 uses_quick_print,
                 funcs,
+                insts_arena,
+                line_arena,
                 global_names,
                 n_ro_globals,
                 name_gid,
@@ -39063,6 +39100,7 @@ mod fast_exec {
                 pure_l2_count: std::sync::atomic::AtomicUsize::new(0),
                 pure_disk_pending: std::sync::atomic::AtomicBool::new(false),
                 pure_l2: std::sync::Mutex::new(PureL2Cache::new()),
+                content_key: std::sync::OnceLock::new(),
                 #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
                 jit: std::sync::OnceLock::new(),
             })
@@ -39151,6 +39189,7 @@ mod fast_exec {
             .get_or_init(|| {
                 if raw.len() >= 1024 {
                     if let Some(hit) = prog_cache::load(name, code_hash) {
+                        let _ = hit.content_key.set((Box::from(name), code_hash));
                         if pure_disk_enabled() {
                             pure_disk::init_prog_key(name, code_hash, &hit);
                         }
@@ -39165,6 +39204,7 @@ mod fast_exec {
                     Ok((pn, file)) => {
                         let compiled = compile_program_from_ast(&pn, &file);
                         if let Some(ref p) = compiled {
+                            let _ = p.content_key.set((Box::from(name), code_hash));
                             if code.len() >= 1024 {
                                 prog_cache::store(name, code_hash, p);
                                 if pure_disk_enabled() {
@@ -39216,6 +39256,7 @@ mod fast_exec {
         cell.get_or_init(|| {
             if code.len() >= 1024 {
                 if let Some(hit) = prog_cache::load(name, code_hash) {
+                    let _ = hit.content_key.set((Box::from(name), code_hash));
                     if pure_disk_enabled() {
                         pure_disk::init_prog_key(name, code_hash, &hit);
                     }
@@ -39226,6 +39267,7 @@ mod fast_exec {
                 Ok((pn, file)) => {
                     let compiled = compile_program_from_ast(&pn, &file);
                     if let Some(ref p) = compiled {
+                        let _ = p.content_key.set((Box::from(name), code_hash));
                         if code.len() >= 1024 {
                             prog_cache::store(name, code_hash, p);
                             if pure_disk_enabled() {
@@ -39277,6 +39319,8 @@ mod fast_exec {
         }
         let nfuncs = pb.metas.len();
         let mut funcs = Vec::with_capacity(nfuncs);
+        let mut insts_arena: Vec<FInst> = Vec::with_capacity(nfuncs * 32);
+        let mut line_arena: Vec<(u32, u32)> = Vec::with_capacity(nfuncs * 16);
         let mut local_names_buf = String::new();
         let mut local_names_ends: Vec<u32> = Vec::new();
         for fid in 0..nfuncs as u32 {
@@ -39328,10 +39372,17 @@ mod fast_exec {
             }
             let cell_locals = fc.pb.metas[fid as usize].cell_locals.clone();
             let captures: Vec<CaptureSrc> = fc.pb.metas[fid as usize].captures.iter().map(|&(_, s)| s).collect();
+            let inst_base = insts_arena.len() as u32;
+            let inst_len = fc.insts.len() as u32;
+            insts_arena.extend_from_slice(&fc.insts);
+            let line_base = line_arena.len() as u32;
+            let line_len = fc.line_table.len() as u32;
+            line_arena.extend_from_slice(&fc.line_table);
             funcs.push(FFunc {
                 name,
                 def_line,
-                insts: fc.insts,
+                inst_base,
+                inst_len,
                 num_params,
                 num_defaults,
                 num_locals: fc.num_locals,
@@ -39350,7 +39401,8 @@ mod fast_exec {
                 clock_loops: fc.clock_loops,
                 pass_seen: fc.pass_loops.iter().map(|_| SeenFlag::default()).collect(),
                 pass_loops: fc.pass_loops,
-                line_table: fc.line_table,
+                line_base,
+                line_len,
                 pure_drone_kind: 0,
                 pure_sync_kind: 0,
             });
@@ -39403,7 +39455,7 @@ mod fast_exec {
         // is RO and shared immutably across all drones (never cloned or refcount-scanned on RW StoreGlobal/drone drop!).
         let mut is_rw = vec![false; ng];
         for f in funcs.iter().skip(1) {
-            for inst in &f.insts {
+            for inst in &insts_arena[f.inst_base as usize..(f.inst_base + f.inst_len) as usize] {
                 match *inst {
                     FInst::StoreGlobal(g, _) | FInst::AugGlobal(g, _, _) | FInst::DefGlobal(g, _, _) => {
                         is_rw[g as usize] = true;
@@ -39415,7 +39467,8 @@ mod fast_exec {
         // Track unique DefGlobal in fid == 0 for non-RW globals (for transitive may-spawn analysis)
         let mut def_fid: Vec<Option<u32>> = vec![None; ng];
         let mut top_written = vec![false; ng];
-        for inst in &funcs[0].insts {
+        let m0_range = funcs[0].inst_base as usize..(funcs[0].inst_base + funcs[0].inst_len) as usize;
+        for inst in &insts_arena[m0_range.clone()] {
             match *inst {
                 FInst::DefGlobal(g, cfid, _) => {
                     let gi = g as usize;
@@ -39445,13 +39498,11 @@ mod fast_exec {
         let spawn_drone_gid = pb.global_map.get(&name_key(&intern("spawn_drone"))).copied().unwrap_or(u32::MAX);
         let mut spawn_drone_escaped = false;
         if spawn_drone_gid != u32::MAX {
-            'esc: for f in &funcs {
-                for inst in &f.insts {
-                    if let FInst::LoadGlobal(_, g) = *inst {
-                        if g == spawn_drone_gid {
-                            spawn_drone_escaped = true;
-                            break 'esc;
-                        }
+            for inst in &insts_arena {
+                if let FInst::LoadGlobal(_, g) = *inst {
+                    if g == spawn_drone_gid {
+                        spawn_drone_escaped = true;
+                        break;
                     }
                 }
             }
@@ -39469,7 +39520,8 @@ mod fast_exec {
         loop {
             let mut changed = false;
             for f in &funcs {
-                for (pc, inst) in f.insts.iter().enumerate() {
+                let finsts = &insts_arena[f.inst_base as usize..(f.inst_base + f.inst_len) as usize];
+                for (pc, inst) in finsts.iter().enumerate() {
                     match *inst {
                         FInst::DefGlobal(g, cfid, _) => {
                             if fn_direct_spawn[cfid as usize] && !global_may_hold_spawner[g as usize] {
@@ -39487,7 +39539,7 @@ mod fast_exec {
                                 continue;
                             }
                             let may_sp = if pc > 0 {
-                                match f.insts[pc - 1] {
+                                match finsts[pc - 1] {
                                     FInst::LoadConst(d, v) | FInst::LoadConstStatic(d, v) if d == src => {
                                         ((v & IMM_TAG_MASK) == IMM_BUILTIN && (v & 0xff) as u8 == B_SPAWN_DRONE)
                                             || ((v & IMM_TAG_MASK) == IMM_FUNC && fn_direct_spawn[(v & 0xffff_ffff) as usize])
@@ -39511,7 +39563,7 @@ mod fast_exec {
             for (fid, f) in funcs.iter().enumerate() {
                 let mut ds = fn_direct_spawn[fid];
                 let mut ic = fn_indirect_call[fid];
-                for inst in &f.insts {
+                for inst in &insts_arena[f.inst_base as usize..(f.inst_base + f.inst_len) as usize] {
                     match *inst {
                         FInst::CallBuiltin(_, bidx, _, _, _) if bidx == B_SPAWN_DRONE => {
                             ds = true;
@@ -39548,7 +39600,7 @@ mod fast_exec {
         // An indirect call can only spawn a drone if `spawn_drone` escaped OR a `fn_direct_spawn` function
         // has already been defined before this point!
         {
-            let m0 = &funcs[0].insts;
+            let m0 = &insts_arena[m0_range.clone()];
             let n0 = m0.len();
             let mut vis = vec![[false; 4]; n0];
             let mut stack: Vec<(usize, u8)> = Vec::new();
@@ -39658,18 +39710,18 @@ mod fast_exec {
             FastClockExpr::Other(ce) => remap_clock_expr(ce, &remap),
             _ => {}
         };
-        for f in &mut funcs {
-            for inst in &mut f.insts {
-                match inst {
-                    FInst::LoadGlobal(_, g)
-                    | FInst::StoreGlobal(g, _)
-                    | FInst::AugGlobal(g, _, _)
-                    | FInst::DefGlobal(g, _, _)
-                    | FInst::CallGlobal(_, g, _, _) => *g = remap[*g as usize],
-                    FInst::DotAttr(_, _, _, fg) if *fg != u32::MAX => *fg = remap[*fg as usize],
-                    _ => {}
-                }
+        for inst in &mut insts_arena {
+            match inst {
+                FInst::LoadGlobal(_, g)
+                | FInst::StoreGlobal(g, _)
+                | FInst::AugGlobal(g, _, _)
+                | FInst::DefGlobal(g, _, _)
+                | FInst::CallGlobal(_, g, _, _) => *g = remap[*g as usize],
+                FInst::DotAttr(_, _, _, fg) if *fg != u32::MAX => *fg = remap[*fg as usize],
+                _ => {}
             }
+        }
+        for f in &mut funcs {
             for tg in &mut f.time_gates {
                 remap_gate_atom(&mut tg.adj);
                 remap_gate_expr(&mut tg.rhs);
@@ -39714,7 +39766,7 @@ mod fast_exec {
             }
         }
         // Scan fid == 0 writes to RO globals to determine compile-time constant `ro_static_known` (0, 1, or 2=varies)
-        for inst in &funcs[0].insts {
+        for inst in &insts_arena[m0_range] {
             let (g, st) = match *inst {
                 FInst::DefGlobal(g, _, is_st) => (g as usize, is_st as u8),
                 FInst::StoreGlobal(g, _) | FInst::AugGlobal(g, _, _) => (g as usize, 0u8),
@@ -39735,7 +39787,7 @@ mod fast_exec {
         for gi in 0..ng {
             remapped_immutable_builtin_global[remap[gi] as usize] = immutable_builtin_global[gi];
         }
-        analyze_pure_funcs(&mut funcs, ng);
+        analyze_pure_funcs(&mut funcs, &insts_arena, ng);
         let global_names_list = StrList::from_iter(global_names.iter().map(|s| s.as_ref()));
         let const_strs_list = StrList::from_iter(pb.const_strs.iter().map(|s| s.as_ref()));
         let attr_strs_list = StrList::from_iter(pb.attr_strs.iter().map(|s| s.as_ref()));
@@ -39745,6 +39797,8 @@ mod fast_exec {
             tree_node_count: pb.node_count,
             uses_quick_print: pb.uses_quick_print,
             funcs,
+            insts_arena,
+            line_arena,
             global_names: global_names_list,
             n_ro_globals,
             name_gid,
@@ -39762,6 +39816,7 @@ mod fast_exec {
             pure_l2_count: std::sync::atomic::AtomicUsize::new(0),
             pure_disk_pending: std::sync::atomic::AtomicBool::new(false),
             pure_l2: std::sync::Mutex::new(PureL2Cache::new()),
+            content_key: std::sync::OnceLock::new(),
             #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
             jit: std::sync::OnceLock::new(),
         }))
@@ -39807,27 +39862,25 @@ mod fast_exec {
         matches!(bidx, B_SPAWN_DRONE | B_WAIT_FOR | B_NUM_DRONES | B_MAX_DRONES | B_HAS_FINISHED)
     }
 
-    fn analyze_pure_funcs(funcs: &mut [FFunc], ng: usize) {
+    fn analyze_pure_funcs(funcs: &mut [FFunc], insts_arena: &[FInst], ng: usize) {
         let nf = funcs.len();
         // Identify globals uniquely defined by a single DefGlobal and never StoreGlobal/AugGlobal'd.
         // State: 0 = unseen, >0 = unique cfid+1, u32::MAX = overwritten/ambiguous.
         let mut unique_fn: Vec<u32> = vec![0; ng];
-        for f in funcs.iter() {
-            for &inst in &f.insts {
-                match inst {
-                    FInst::DefGlobal(gid, cfid, _) => {
-                        let g = gid as usize;
-                        if unique_fn[g] == 0 {
-                            unique_fn[g] = cfid + 1;
-                        } else if unique_fn[g] != cfid + 1 {
-                            unique_fn[g] = u32::MAX;
-                        }
+        for &inst in insts_arena {
+            match inst {
+                FInst::DefGlobal(gid, cfid, _) => {
+                    let g = gid as usize;
+                    if unique_fn[g] == 0 {
+                        unique_fn[g] = cfid + 1;
+                    } else if unique_fn[g] != cfid + 1 {
+                        unique_fn[g] = u32::MAX;
                     }
-                    FInst::StoreGlobal(gid, _) | FInst::AugGlobal(gid, _, _) => {
-                        unique_fn[gid as usize] = u32::MAX;
-                    }
-                    _ => {}
                 }
+                FInst::StoreGlobal(gid, _) | FInst::AugGlobal(gid, _, _) => {
+                    unique_fn[gid as usize] = u32::MAX;
+                }
+                _ => {}
             }
         }
         let mut has_world = vec![false; nf];
@@ -39841,7 +39894,8 @@ mod fast_exec {
                 has_world[0] = true;
                 continue;
             }
-            for (pc, &inst) in f.insts.iter().enumerate() {
+            let finsts = &insts_arena[f.inst_base as usize..(f.inst_base + f.inst_len) as usize];
+            for (pc, &inst) in finsts.iter().enumerate() {
                 match inst {
                     FInst::ForRangeNext(..) | FInst::ForNext(..) | FInst::LoopCond(..)
                     | FInst::CmpLoopCond(..) | FInst::CmpImmLoopCond(..) => {
@@ -40491,6 +40545,63 @@ mod fast_exec {
         pub data: Vec<u64>,
         pub slices: Vec<(u32, u32)>,
     }
+    struct TlsImmTuples {
+        pool_ptr: usize,
+        tup_vals: Vec<u64>,
+        chunks: Vec<Box<[u64]>>,
+        cur_off: usize,
+    }
+    impl TlsImmTuples {
+        fn new(pool_ptr: usize, n_slices: usize) -> Self {
+            TlsImmTuples {
+                pool_ptr,
+                tup_vals: vec![0u64; n_slices],
+                chunks: Vec::new(),
+                cur_off: 0,
+            }
+        }
+        #[inline]
+        fn get_or_make(&mut self, pool: &SharedImmPool, imm_idx: usize) -> Option<u64> {
+            let cached = *self.tup_vals.get(imm_idx)?;
+            if cached != 0 {
+                return Some(cached);
+            }
+            let &(off, len_u32) = pool.slices.get(imm_idx)?;
+            let len = len_u32 as usize;
+            let sl = &pool.data[off as usize..(off as usize + len)];
+            if len == 2 {
+                if let Some(p) = try_pack_pair2(sl[0], sl[1]) {
+                    self.tup_vals[imm_idx] = p;
+                    return Some(p);
+                }
+            }
+            let words = 1 + len;
+            let need_new = self.chunks.is_empty() || self.cur_off + words > self.chunks.last().unwrap().len();
+            if need_new {
+                let cap = words.max(4096);
+                self.chunks.push(vec![0u64; cap].into_boxed_slice());
+                self.cur_off = 0;
+            }
+            let chunk = self.chunks.last_mut().unwrap();
+            let tp = unsafe { chunk.as_mut_ptr().add(self.cur_off) };
+            unsafe {
+                let t = tp as *mut FTuple;
+                (*t).rc = 1; // Owned by TlsImmTuples on this thread; never drops to 0 while cached
+                (*t).len = len_u32; // TUP_HAS_HEAP == 0, TUP_HAS_MUT == 0
+                if len > 0 {
+                    ptr::copy_nonoverlapping(sl.as_ptr(), tp.add(1), len);
+                }
+            }
+            self.cur_off += words;
+            let v = TAG_TUPLE | (tp as u64);
+            self.tup_vals[imm_idx] = v;
+            Some(v)
+        }
+    }
+    thread_local! {
+        static TLS_IMM_TUPS: std::mem::ManuallyDrop<RefCell<FxMap<usize, TlsImmTuples>>> =
+            std::mem::ManuallyDrop::new(RefCell::new(FxMap::default()));
+    }
     pub struct PureEntrySlabs {
         pub list_slab: Vec<FList>,
         pub tuple_slab: Vec<u64>,
@@ -40556,7 +40667,7 @@ mod fast_exec {
         use super::*;
         use std::sync::atomic::{AtomicU64, Ordering};
 
-        const MAGIC: &[u8; 8] = b"TFWRPM4\n";
+        const MAGIC: &[u8; 8] = b"TFWRPM5\n";
         const HEADER_LEN: usize = 40; // MAGIC(8) + key(16) + payload_chk(16)
         static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
@@ -40792,6 +40903,59 @@ mod fast_exec {
                 }
             }
             #[inline(always)]
+            pub fn try_read_imm(&mut self) -> Option<u64> {
+                let tag = self.u8()?;
+                if tag >= 24 {
+                    if tag < 40 {
+                        return Some(val_num((tag - 24) as f64));
+                    } else if tag < 48 {
+                        return Some(val_num(-((tag - 39) as f64)));
+                    }
+                    return None;
+                }
+                match tag {
+                    8 => Some(val_num(self.u8()? as f64)),
+                    19 => Some(val_num(-(self.u8()? as f64))),
+                    7 => Some(VAL_NONE),
+                    9 => Some(IMM_DIR),
+                    10 => Some(IMM_DIR | 1),
+                    11 => Some(IMM_DIR | 2),
+                    12 => Some(IMM_DIR | 3),
+                    17 => Some(VAL_FALSE),
+                    18 => Some(VAL_TRUE),
+                    20 => Some(val_num(self.i16()? as f64)),
+                    21 => {
+                        let s = self.take(2)?;
+                        Some(val_pair2_i16(s[0] as i16, s[1] as i16))
+                    }
+                    22 => {
+                        let a = self.i16()?;
+                        let b = self.i16()?;
+                        Some(val_pair2_i16(a, b))
+                    }
+                    0 => self.u64(),
+                    _ => None,
+                }
+            }
+            #[inline(always)]
+            pub fn try_read_list_idx(&mut self) -> Option<u32> {
+                match self.u8()? {
+                    15 => Some(self.u8()? as u32),
+                    16 => Some(self.u16()? as u32),
+                    4 => self.u32(),
+                    _ => None,
+                }
+            }
+            #[inline(always)]
+            pub fn try_read_tup_idx(&mut self) -> Option<u32> {
+                match self.u8()? {
+                    13 => Some(self.u8()? as u32),
+                    14 => Some(self.u16()? as u32),
+                    3 => self.u32(),
+                    _ => None,
+                }
+            }
+            #[inline(always)]
             pub fn read_val_slab(&mut self, tuples: &[u64], list_base: *const FList, nl: usize, maps: &[u64]) -> Option<u64> {
                 let tag = self.u8()?;
                 if tag >= 24 {
@@ -40860,7 +41024,7 @@ mod fast_exec {
         }
 
         // Canonical encoded immediate slice for cross-entry deduplication: (kind, len, raw_bytes)
-        // kind 0 = 2-bit packed dirs, kind 1 = u8 ints, kind 3 = raw LE u64s
+        // kind 0 = 2-bit packed dirs, kind 1 = u8 ints, kind 2 = i8 ints, kind 3 = raw LE u64s, kind 4 = compact write_imm stream
         fn encode_u64_slice(sl: &[u64]) -> (u8, u32, Vec<u8>) {
             let len = sl.len();
             if sl.iter().all(|&v| (v & !3u64) == IMM_DIR) {
@@ -40877,11 +41041,52 @@ mod fast_exec {
                 let out: Vec<u8> = sl.iter().map(|&v| f64::from_bits(v) as u8).collect();
                 return (1, len as u32, out);
             }
+            if sl.iter().all(|&v| {
+                let f = f64::from_bits(v);
+                f >= -128.0 && f <= 127.0 && v == val_num((f as i8) as f64)
+            }) {
+                let out: Vec<u8> = sl.iter().map(|&v| (f64::from_bits(v) as i8) as u8).collect();
+                return (2, len as u32, out);
+            }
+            let mut cw = W(Vec::with_capacity(len * 2));
+            for &v in sl {
+                cw.write_imm(v);
+            }
+            if cw.0.len() < len * 8 {
+                return (4, len as u32, cw.0);
+            }
             let mut out = Vec::with_capacity(len * 8);
             for &v in sl {
                 out.extend_from_slice(&v.to_le_bytes());
             }
             (3, len as u32, out)
+        }
+
+        #[inline]
+        fn intern_imm(
+            key: (u8, u32, Vec<u8>),
+            imm_map: &mut FxMap<(u8, u32, Vec<u8>), u32>,
+            imm_list: &mut Vec<(u8, u32, Vec<u8>)>,
+        ) -> u32 {
+            if let Some(&id) = imm_map.get(&key) {
+                id
+            } else {
+                let id = imm_list.len() as u32;
+                imm_list.push(key.clone());
+                imm_map.insert(key, id);
+                id
+            }
+        }
+
+        #[inline(always)]
+        fn write_pool_ref(w: &mut W, idx: u32, long_tag: u8) {
+            if idx < 32768 {
+                w.u8(0x80 | ((idx >> 8) as u8));
+                w.u8((idx & 0xff) as u8);
+            } else {
+                w.u8(long_tag);
+                w.vu32(idx);
+            }
         }
 
         fn rewrite_blob_with_imm_pool(
@@ -40894,83 +41099,213 @@ mod fast_exec {
             let nt = r.vu32()? as usize;
             let nl = r.vu32()? as usize;
             let nm = r.vu32()? as usize;
-            let _tot_tw = r.vu32()?;
-            let _tot_ge = r.vu32()?;
-            r.take(nm)?;
+            let _old_tot_tw = r.vu32()?;
+            let _old_tot_ge = r.vu32()?;
+            let map_flags = r.take(nm)?;
+
+            let mut body = W(Vec::with_capacity(blob.len()));
+            let mut new_tot_tw: usize = 0;
+            let mut new_tot_ge: usize = 0;
+            let mut imm_scratch: Vec<u64> = Vec::new();
+            let mut idx_scratch: Vec<u32> = Vec::new();
+
+            // 1. Rewrite tuples: deduplicate all immediate-only tuples into SharedImmPool!
             for _ in 0..nt {
-                let len = r.vu32()? as usize;
-                for _ in 0..len {
-                    r.skip_val()?;
+                let tkind = r.u8()?;
+                if tkind >= 0x80 || tkind == 1 {
+                    let old_idx = if tkind >= 0x80 {
+                        (((tkind & 0x7f) as usize) << 8) | (r.u8()? as usize)
+                    } else {
+                        r.vu32()? as usize
+                    };
+                    let pool = old_pool?;
+                    let &(off, len) = pool.slices.get(old_idx)?;
+                    let sl = &pool.data[off as usize..(off as usize + len as usize)];
+                    let id = intern_imm(encode_u64_slice(sl), imm_map, imm_list);
+                    write_pool_ref(&mut body, id, 1);
+                } else if tkind == 0 {
+                    let s0 = r.p - 1;
+                    let len = r.vu32()? as usize;
+                    let elems_start = r.p;
+                    imm_scratch.clear();
+                    let mut all_imm = true;
+                    for _ in 0..len {
+                        if let Some(v) = r.try_read_imm() {
+                            imm_scratch.push(v);
+                        } else {
+                            all_imm = false;
+                            break;
+                        }
+                    }
+                    if all_imm {
+                        let id = intern_imm(encode_u64_slice(&imm_scratch), imm_map, imm_list);
+                        write_pool_ref(&mut body, id, 1);
+                    } else {
+                        r.p = elems_start;
+                        for _ in 0..len {
+                            r.skip_val()?;
+                        }
+                        body.0.extend_from_slice(&blob[s0..r.p]);
+                        new_tot_tw += 1 + len;
+                    }
+                } else {
+                    return None;
                 }
             }
-            let lists_start = r.p;
-            let mut w = W(Vec::with_capacity(lists_start + nl * 4 + 64));
-            w.0.extend_from_slice(&blob[..lists_start]);
+
+            // 2. Rewrite lists: deduplicate ALL immediate-only lists into SharedImmPool,
+            //    and compact sequential / packed-u16 list-ref & tuple-ref lists!
             for _ in 0..nl {
                 let kind = r.u8()?;
+                if kind >= 0x80 || kind == 4 {
+                    let old_idx = if kind >= 0x80 {
+                        (((kind & 0x7f) as usize) << 8) | (r.u8()? as usize)
+                    } else {
+                        r.vu32()? as usize
+                    };
+                    let pool = old_pool?;
+                    let &(off, len) = pool.slices.get(old_idx)?;
+                    let sl = &pool.data[off as usize..(off as usize + len as usize)];
+                    let id = intern_imm(encode_u64_slice(sl), imm_map, imm_list);
+                    write_pool_ref(&mut body, id, 4);
+                    continue;
+                }
                 match kind {
-                    0 => w.u8(0),
+                    0 => body.u8(0),
                     1 => {
                         let len = r.vu32()?;
                         let bytes = r.take(len as usize)?;
-                        let key = (1u8, len, bytes.to_vec());
-                        let idx = if let Some(&id) = imm_map.get(&key) {
-                            id
-                        } else {
-                            let id = imm_list.len() as u32;
-                            imm_list.push(key.clone());
-                            imm_map.insert(key, id);
-                            id
-                        };
-                        w.u8(4);
-                        w.vu32(idx);
+                        let id = intern_imm((1u8, len, bytes.to_vec()), imm_map, imm_list);
+                        write_pool_ref(&mut body, id, 4);
                     }
                     2 => {
                         let len = r.vu32()?;
                         let nbytes = ((len as usize) + 3) / 4;
                         let bytes = r.take(nbytes)?;
-                        let key = (0u8, len, bytes.to_vec());
-                        let idx = if let Some(&id) = imm_map.get(&key) {
-                            id
-                        } else {
-                            let id = imm_list.len() as u32;
-                            imm_list.push(key.clone());
-                            imm_map.insert(key, id);
-                            id
-                        };
-                        w.u8(4);
-                        w.vu32(idx);
+                        let id = intern_imm((0u8, len, bytes.to_vec()), imm_map, imm_list);
+                        write_pool_ref(&mut body, id, 4);
                     }
-                    4 => {
-                        let old_idx = r.vu32()? as usize;
-                        let pool = old_pool?;
-                        let &(off, len) = pool.slices.get(old_idx)?;
-                        let sl = &pool.data[off as usize..(off as usize + len as usize)];
-                        let key = encode_u64_slice(sl);
-                        let idx = if let Some(&id) = imm_map.get(&key) {
-                            id
-                        } else {
-                            let id = imm_list.len() as u32;
-                            imm_list.push(key.clone());
-                            imm_map.insert(key, id);
-                            id
-                        };
-                        w.u8(4);
-                        w.vu32(idx);
+                    5 | 7 => {
+                        let start = r.vu32()?;
+                        let len = r.vu32()?;
+                        body.u8(kind);
+                        body.vu32(start);
+                        body.vu32(len);
+                        new_tot_ge += len as usize;
+                    }
+                    6 | 8 => {
+                        let len = r.vu32()? as usize;
+                        let bytes = r.take(len.checked_mul(2)?)?;
+                        body.u8(kind);
+                        body.vu32(len as u32);
+                        body.0.extend_from_slice(bytes);
+                        new_tot_ge += len;
                     }
                     3 => {
                         let s0 = r.p - 1;
                         let len = r.vu32()? as usize;
+                        let elems_start = r.p;
+                        // Try all-immediate first -> moves completely into SharedImmPool (0 gen_elems!)
+                        imm_scratch.clear();
+                        let mut all_imm = true;
+                        for _ in 0..len {
+                            if let Some(v) = r.try_read_imm() {
+                                imm_scratch.push(v);
+                            } else {
+                                all_imm = false;
+                                break;
+                            }
+                        }
+                        if all_imm && len > 0 {
+                            let id = intern_imm(encode_u64_slice(&imm_scratch), imm_map, imm_list);
+                            write_pool_ref(&mut body, id, 4);
+                            continue;
+                        }
+                        // Try all-list-ref (kind 5 sequential / kind 6 packed u16)
+                        if len >= 2 {
+                            r.p = elems_start;
+                            idx_scratch.clear();
+                            let mut all_l = true;
+                            for _ in 0..len {
+                                if let Some(li) = r.try_read_list_idx() {
+                                    idx_scratch.push(li);
+                                } else {
+                                    all_l = false;
+                                    break;
+                                }
+                            }
+                            if all_l {
+                                let base = idx_scratch[0];
+                                if idx_scratch.iter().enumerate().all(|(j, &x)| x == base.wrapping_add(j as u32)) {
+                                    body.u8(5);
+                                    body.vu32(base);
+                                    body.vu32(len as u32);
+                                    new_tot_ge += len;
+                                    continue;
+                                }
+                                if idx_scratch.iter().all(|&x| x <= u16::MAX as u32) {
+                                    body.u8(6);
+                                    body.vu32(len as u32);
+                                    for &x in &idx_scratch {
+                                        body.u16(x as u16);
+                                    }
+                                    new_tot_ge += len;
+                                    continue;
+                                }
+                            }
+                            // Try all-tuple-ref (kind 7 sequential / kind 8 packed u16)
+                            r.p = elems_start;
+                            idx_scratch.clear();
+                            let mut all_t = true;
+                            for _ in 0..len {
+                                if let Some(ti) = r.try_read_tup_idx() {
+                                    idx_scratch.push(ti);
+                                } else {
+                                    all_t = false;
+                                    break;
+                                }
+                            }
+                            if all_t {
+                                let base = idx_scratch[0];
+                                if idx_scratch.iter().enumerate().all(|(j, &x)| x == base.wrapping_add(j as u32)) {
+                                    body.u8(7);
+                                    body.vu32(base);
+                                    body.vu32(len as u32);
+                                    new_tot_ge += len;
+                                    continue;
+                                }
+                                if idx_scratch.iter().all(|&x| x <= u16::MAX as u32) {
+                                    body.u8(8);
+                                    body.vu32(len as u32);
+                                    for &x in &idx_scratch {
+                                        body.u16(x as u16);
+                                    }
+                                    new_tot_ge += len;
+                                    continue;
+                                }
+                            }
+                        }
+                        r.p = elems_start;
                         for _ in 0..len {
                             r.skip_val()?;
                         }
-                        w.0.extend_from_slice(&blob[s0..r.p]);
+                        body.0.extend_from_slice(&blob[s0..r.p]);
+                        new_tot_ge += len;
                     }
                     _ => return None,
                 }
             }
             // Copy maps + root untouched
-            w.0.extend_from_slice(&blob[r.p..]);
+            body.0.extend_from_slice(&blob[r.p..]);
+
+            let mut w = W(Vec::with_capacity(32 + nm + body.0.len()));
+            w.vu32(nt as u32);
+            w.vu32(nl as u32);
+            w.vu32(nm as u32);
+            w.vu32(new_tot_tw as u32);
+            w.vu32(new_tot_ge as u32);
+            w.0.extend_from_slice(map_flags);
+            w.0.extend_from_slice(&body.0);
             Some(w.0)
         }
 
@@ -41138,10 +41473,29 @@ mod fast_exec {
                             imm_data.set_len(off + len);
                         }
                     }
+                    2 => {
+                        let bytes = r.take(len)?;
+                        unsafe {
+                            let dst = imm_data.as_mut_ptr().add(off);
+                            for j in 0..len {
+                                *dst.add(j) = val_num((*bytes.get_unchecked(j) as i8) as f64);
+                            }
+                            imm_data.set_len(off + len);
+                        }
+                    }
                     3 => {
                         let bytes = r.take(len.checked_mul(8)?)?;
                         unsafe {
                             std::ptr::copy_nonoverlapping(bytes.as_ptr(), imm_data.as_mut_ptr().add(off) as *mut u8, len * 8);
+                            imm_data.set_len(off + len);
+                        }
+                    }
+                    4 => {
+                        unsafe {
+                            let dst = imm_data.as_mut_ptr().add(off);
+                            for j in 0..len {
+                                *dst.add(j) = r.try_read_imm()?;
+                            }
                             imm_data.set_len(off + len);
                         }
                     }
@@ -41320,6 +41674,26 @@ mod fast_exec {
         };
         for p in progs {
             pure_disk::flush_prog(&p);
+        }
+    }
+    pub fn flush_jit_disk_caches() {
+        #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+        {
+            let progs: Vec<std::sync::Arc<FProgram>> = match SHARED_PROGS.get() {
+                Some(m) => match m.lock() {
+                    Ok(g) => g
+                        .values()
+                        .filter_map(|cell| cell.get().and_then(|r| r.as_ref().ok().and_then(|o| o.clone())))
+                        .collect(),
+                    Err(_) => return,
+                },
+                None => return,
+            };
+            for p in progs {
+                if let Some(Some(jm)) = p.jit.get() {
+                    jm.flush_disk_cache();
+                }
+            }
         }
     }
     fn pure_l2_try_claim(prog: &FProgram, fid: u32, ah: (u64, u64)) -> (bool, bool) {
@@ -41528,6 +41902,7 @@ mod fast_exec {
             w.u8(is_set as u8);
         }
         for ts in &tuples {
+            w.u8(0); // general tuple (rewritten into SharedImmPool on .pure v5 disk flush if all-imm)
             w.vu32(ts.len() as u32);
             for s in ts {
                 write_snap_ref(&mut w, s);
@@ -41619,12 +41994,39 @@ mod fast_exec {
             }
         }
 
-        // Single contiguous slab for ALL nt FTuples
+        // Single contiguous slab for general (tkind == 0) FTuples; shared imm_pool tuples come from TLS_IMM_TUPS
+        let imm_pool_ref = l2.imm_pool.as_deref();
         let mut tuple_slab: Vec<u64> = Vec::with_capacity(total_tup_words);
         let mut tuple_vals: Vec<u64> = Vec::with_capacity(nt);
         let mut tup_cursor = 0usize;
         let tup_base = tuple_slab.as_mut_ptr();
+        let prog_key = prog as *const FProgram as usize;
         for _ in 0..nt {
+            let tkind = r.u8()?;
+            if tkind >= 0x80 || tkind == 1 {
+                let imm_idx = if tkind >= 0x80 {
+                    (((tkind & 0x7f) as usize) << 8) | (r.u8()? as usize)
+                } else {
+                    r.vu32()? as usize
+                };
+                let pool = imm_pool_ref?;
+                let pool_ptr = pool as *const SharedImmPool as usize;
+                let tv = TLS_IMM_TUPS.with(|cell| {
+                    let mut map = cell.borrow_mut();
+                    let entry = map
+                        .entry(prog_key)
+                        .or_insert_with(|| TlsImmTuples::new(pool_ptr, pool.slices.len()));
+                    if entry.pool_ptr != pool_ptr {
+                        *entry = TlsImmTuples::new(pool_ptr, pool.slices.len());
+                    }
+                    entry.get_or_make(pool, imm_idx)
+                })?;
+                tuple_vals.push(tv);
+                continue;
+            }
+            if tkind != 0 {
+                return None;
+            }
             let len = r.vu32()? as usize;
             if len == 2 {
                 let a = r.read_val_slab(&tuple_vals, list_base, nl, &map_shells)?;
@@ -41673,26 +42075,121 @@ mod fast_exec {
             }
         }
 
-        // Single contiguous slab for ALL general (kind 3) list elements
+        // Single contiguous slab for ALL general (kind 3/5/6/7/8) list elements
         let mut gen_elems_slab: Vec<u64> = Vec::with_capacity(total_gen_elems);
         let gen_base = gen_elems_slab.as_mut_ptr();
         let mut gen_cursor = 0usize;
-        let imm_pool_ref = l2.imm_pool.as_deref();
 
         for i in 0..nl {
             let kind = r.u8()?;
             let lm = unsafe { &mut *list_base.add(i) };
+            if kind >= 0x80 || kind == 4 {
+                let imm_idx = if kind >= 0x80 {
+                    (((kind & 0x7f) as usize) << 8) | (r.u8()? as usize)
+                } else {
+                    r.vu32()? as usize
+                };
+                let pool = imm_pool_ref?;
+                let &(off, len) = pool.slices.get(imm_idx)?;
+                lm.data = FVec {
+                    ptr: unsafe { pool.data.as_ptr().add(off as usize) as *mut u64 },
+                    len: len as usize,
+                    cap: 0,
+                };
+                continue;
+            }
             match kind {
                 0 => {}
-                4 => {
-                    let imm_idx = r.vu32()? as usize;
-                    let pool = imm_pool_ref?;
-                    let &(off, len) = pool.slices.get(imm_idx)?;
-                    lm.data = FVec {
-                        ptr: unsafe { pool.data.as_ptr().add(off as usize) as *mut u64 },
-                        len: len as usize,
-                        cap: 0,
-                    };
+                5 => {
+                    let start = r.vu32()? as usize;
+                    let len = r.vu32()? as usize;
+                    if start.checked_add(len).map_or(true, |e| e > nl) || gen_cursor + len > total_gen_elems {
+                        return None;
+                    }
+                    unsafe {
+                        let dst = gen_base.add(gen_cursor);
+                        for j in 0..len {
+                            let lp = list_base.add(start + j);
+                            (*(lp as *mut u32)) += 1;
+                            *dst.add(j) = TAG_LIST | (lp as u64);
+                        }
+                        gen_cursor += len;
+                        gen_elems_slab.set_len(gen_cursor);
+                        lm.data = FVec { ptr: dst, len, cap: 0 };
+                    }
+                    lm.flags = init_list_flags | LIST_HAS_HEAP | LIST_HAS_MUT;
+                }
+                6 => {
+                    let len = r.vu32()? as usize;
+                    if gen_cursor + len > total_gen_elems { return None; }
+                    let bytes = r.take(len.checked_mul(2)?)?;
+                    unsafe {
+                        let dst = gen_base.add(gen_cursor);
+                        for j in 0..len {
+                            let o = j * 2;
+                            let idx = u16::from_le_bytes([*bytes.get_unchecked(o), *bytes.get_unchecked(o + 1)]) as usize;
+                            if idx >= nl { return None; }
+                            let lp = list_base.add(idx);
+                            (*(lp as *mut u32)) += 1;
+                            *dst.add(j) = TAG_LIST | (lp as u64);
+                        }
+                        gen_cursor += len;
+                        gen_elems_slab.set_len(gen_cursor);
+                        lm.data = FVec { ptr: dst, len, cap: 0 };
+                    }
+                    lm.flags = init_list_flags | LIST_HAS_HEAP | LIST_HAS_MUT;
+                }
+                7 => {
+                    let start = r.vu32()? as usize;
+                    let len = r.vu32()? as usize;
+                    if start.checked_add(len).map_or(true, |e| e > nt) || gen_cursor + len > total_gen_elems {
+                        return None;
+                    }
+                    let mut flags = init_list_flags;
+                    unsafe {
+                        let dst = gen_base.add(gen_cursor);
+                        for j in 0..len {
+                            let e = *tuple_vals.get_unchecked(start + j);
+                            val_inc(e);
+                            if e >= HEAP_BASE {
+                                flags |= LIST_HAS_HEAP;
+                                if (flags & LIST_HAS_MUT) == 0 && val_has_mut(e) {
+                                    flags |= LIST_HAS_MUT;
+                                }
+                            }
+                            *dst.add(j) = e;
+                        }
+                        gen_cursor += len;
+                        gen_elems_slab.set_len(gen_cursor);
+                        lm.data = FVec { ptr: dst, len, cap: 0 };
+                    }
+                    lm.flags = flags;
+                }
+                8 => {
+                    let len = r.vu32()? as usize;
+                    if gen_cursor + len > total_gen_elems { return None; }
+                    let bytes = r.take(len.checked_mul(2)?)?;
+                    let mut flags = init_list_flags;
+                    unsafe {
+                        let dst = gen_base.add(gen_cursor);
+                        for j in 0..len {
+                            let o = j * 2;
+                            let idx = u16::from_le_bytes([*bytes.get_unchecked(o), *bytes.get_unchecked(o + 1)]) as usize;
+                            let e = *tuple_vals.get(idx)?;
+                            val_inc(e);
+                            if e >= HEAP_BASE {
+                                flags |= LIST_HAS_HEAP;
+                                if (flags & LIST_HAS_MUT) == 0 && val_has_mut(e) {
+                                    flags |= LIST_HAS_MUT;
+                                }
+                            }
+                            *dst.add(j) = e;
+                        }
+                        gen_cursor += len;
+                        gen_elems_slab.set_len(gen_cursor);
+                        lm.data = FVec { ptr: dst, len, cap: 0 };
+                    }
+                    lm.flags = flags;
                 }
                 1 => {
                     let len = r.vu32()? as usize;
@@ -42143,6 +42640,7 @@ mod fast_exec {
             }
             drop(c);
         }
+        TLS_IMM_TUPS.with(|m| m.borrow_mut().remove(&prog_ptr));
     }
 
     fn hash_args_and_caps(args: &[u64], caps: &[u64], ctx: &FCowCtx) -> Option<((u64, u64), bool)> {
@@ -43954,7 +44452,7 @@ mod fast_exec {
         fn current_line(&self, prog: &FProgram) -> u32 {
             if let Some(f) = self.frames.last() {
                 let pc = f.pc.saturating_sub(1);
-                return prog.funcs[f.fid as usize].line_at(pc);
+                return prog.line_at(f.fid, pc);
             }
             if let Some((_, _, _, ln)) = self.spawn_init {
                 return ln;
@@ -47436,7 +47934,9 @@ mod fast_exec {
             fn mmap(addr: *mut u8, len: usize, prot: i32, flags: i32, fd: i32, off: i64) -> *mut u8;
             fn mprotect(addr: *mut u8, len: usize, prot: i32) -> i32;
             fn munmap(addr: *mut u8, len: usize) -> i32;
+            fn madvise(addr: *mut u8, len: usize, advice: i32) -> i32;
         }
+        const MADV_DONTNEED: i32 = 4;
         const PROT_READ: i32 = 1;
         const PROT_WRITE: i32 = 2;
         const PROT_EXEC: i32 = 4;
@@ -47473,17 +47973,18 @@ mod fast_exec {
         }
 
         #[inline(never)]
-        fn compute_live_tmp(func: &FFunc) -> Vec<u64> {
-            let n = func.insts.len();
+        fn compute_live_tmp_into(func: &FFunc, insts: &[FInst], lt: &mut Vec<u64>) {
+            let n = insts.len();
             let nlocals = func.num_locals as usize;
             let nregs = func.num_regs as usize;
             let ntmps = nregs.saturating_sub(nlocals).min(64);
+            lt.clear();
             if n <= 1 || ntmps == 0 {
-                return Vec::new();
+                return;
             }
             let nl = nlocals as u16;
             let nr_hi = (nlocals + ntmps) as u16;
-            let mut lt = vec![0u64; n + 1];
+            lt.resize(n + 1, 0);
             let rbit = |r: u16| -> u64 {
                 if r >= nl && r < nr_hi { 1u64 << (r - nl) } else { 0 }
             };
@@ -47505,7 +48006,7 @@ mod fast_exec {
             let mut n_back = 0usize;
             let mut back_overflow = false;
             for pc in (0..n).rev() {
-                let inst = func.insts[pc];
+                let inst = insts[pc];
                 let mut u = 0u64;
                 let mut d = 0u64;
                 let mut rec = |t: u32| {
@@ -47570,15 +48071,14 @@ mod fast_exec {
                 lt[pc] = (out & !d) | u;
             }
             if back_overflow || (0..n_back).any(|i| lt[back_tgts[i] as usize] != 0) {
-                compute_live_tmp_iter_cold(func, nl, nr_hi, &mut lt);
+                compute_live_tmp_iter_cold(func, insts, nl, nr_hi, lt);
             }
-            lt
         }
 
         #[cold]
         #[inline(never)]
-        fn compute_live_tmp_iter_cold(func: &FFunc, nl: u16, nr_hi: u16, lt: &mut [u64]) {
-            let n = func.insts.len();
+        fn compute_live_tmp_iter_cold(func: &FFunc, insts: &[FInst], nl: u16, nr_hi: u16, lt: &mut [u64]) {
+            let n = insts.len();
             let rbit = |r: u16| -> u64 {
                 if r >= nl && r < nr_hi { 1u64 << (r - nl) } else { 0 }
             };
@@ -47599,7 +48099,7 @@ mod fast_exec {
                 for pc in (0..n).rev() {
                     let mut u = 0u64;
                     let mut d = 0u64;
-                    let out = match func.insts[pc] {
+                    let out = match insts[pc] {
                         FInst::LoadConst(dst, _) | FInst::LoadConstStatic(dst, _) | FInst::LoadConstStr(dst, _)
                         | FInst::LoadGlobal(dst, _) | FInst::LoadCap(dst, _) => { d = rbit(dst); lt[pc + 1] }
                         FInst::DefLocal(dst, _, _, is_cell) => { if is_cell { u = rbit(dst); } else { d = rbit(dst); } lt[pc + 1] }
@@ -47689,6 +48189,315 @@ mod fast_exec {
             cold: usize,
         }
 
+        // ---- Persistent Relocatable JIT Disk Cache (~/.cache/tfwr_sim_jit/<hash>.fjits) -----
+        const H_CMP_CHAIN: u8 = 0;
+        const H_DOT_ATTR_FAST: u8 = 1;
+        const H_SLICE_FAST: u8 = 2;
+        const H_MK_MAP_EMPTY: u8 = 3;
+        const H_MK_DICT_N: u8 = 4;
+        const H_SLICE_FOR_PREP: u8 = 5;
+        const H_LIST_POP0: u8 = 6;
+        const H_LIST_POP1: u8 = 7;
+        const H_SET_ADD: u8 = 8;
+        const H_REMOVE_FAST: u8 = 9;
+        const H_ADD_NON_NUM: u8 = 10;
+        const JIT_HELPER_COUNT: u32 = 11;
+
+        #[inline(always)]
+        fn jit_helper_addr(id: u8) -> usize {
+            match id {
+                H_CMP_CHAIN => jit_cmp_chain as *const () as usize,
+                H_DOT_ATTR_FAST => jit_dot_attr_fast as *const () as usize,
+                H_SLICE_FAST => jit_slice_fast as *const () as usize,
+                H_MK_MAP_EMPTY => jit_mk_map_empty as *const () as usize,
+                H_MK_DICT_N => jit_mk_dict_n as *const () as usize,
+                H_SLICE_FOR_PREP => jit_slice_for_prep as *const () as usize,
+                H_LIST_POP0 => jit_list_pop0 as *const () as usize,
+                H_LIST_POP1 => jit_list_pop1 as *const () as usize,
+                H_SET_ADD => jit_set_add as *const () as usize,
+                H_REMOVE_FAST => jit_remove_fast as *const () as usize,
+                H_ADD_NON_NUM => jit_add_non_num as *const () as usize,
+                _ => unreachable!(),
+            }
+        }
+
+        #[derive(Clone, Copy)]
+        #[repr(C)]
+        struct JitReloc {
+            /// Bits 0..24 = byte offset within hot or cold section; bits 24..32 = kind:
+            /// 0 = rel32 to stub_labels[target], 1 = rel32 to other_section + target, 2 = abs64 helper[target]
+            pos_kind: u32,
+            target: u32,
+        }
+        const _: () = assert!(std::mem::size_of::<JitReloc>() == 8);
+
+        struct CachedFnRec {
+            hot_bytes: Vec<u8>,
+            cold_bytes: Vec<u8>,
+            hot_relocs: Vec<JitReloc>,
+            cold_relocs: Vec<JitReloc>,
+            pc_offs: Vec<u32>,
+            hregs: Box<[u16]>,
+        }
+
+        struct JitDiskCache {
+            ptr: *const u8,
+            len: usize,
+            nfuncs: usize,
+            remaining_cached: std::sync::atomic::AtomicUsize,
+        }
+        unsafe impl Send for JitDiskCache {}
+        unsafe impl Sync for JitDiskCache {}
+        impl Drop for JitDiskCache {
+            fn drop(&mut self) {
+                if !self.ptr.is_null() && self.len > 0 {
+                    unsafe { munmap(self.ptr as *mut u8, self.len); }
+                }
+            }
+        }
+
+        mod jit_cache {
+            use super::*;
+            use std::sync::atomic::{AtomicU64, Ordering};
+
+            pub const MAGIC: &[u8; 8] = b"TFWRJT1\n";
+            pub const HEADER_LEN: usize = 56; // MAGIC(8) + key(16) + nfuncs(4) + n_stubs(4) + n_helpers(4) + reserved(4) + dir_chk(16)
+            static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+
+            pub fn cache_dir() -> Option<&'static std::path::PathBuf> {
+                static DIR: std::sync::OnceLock<Option<std::path::PathBuf>> = std::sync::OnceLock::new();
+                DIR.get_or_init(|| {
+                    if std::env::var("TFWR_JIT_CACHE").map_or(false, |v| v == "0" || v.is_empty()) {
+                        return None;
+                    }
+                    if run_cache::diag_slow_active() {
+                        return None;
+                    }
+                    let dir = match std::env::var_os("TFWR_JIT_CACHE_DIR") {
+                        Some(d) if !d.is_empty() => std::path::PathBuf::from(d),
+                        _ => {
+                            let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"))?;
+                            std::path::PathBuf::from(home).join(".cache").join("tfwr_sim_jit")
+                        }
+                    };
+                    if std::fs::create_dir_all(&dir).is_err() {
+                        return None;
+                    }
+                    Some(dir)
+                })
+                .as_ref()
+            }
+
+            #[inline]
+            pub fn make_key(prog: &FProgram, cpu_features: u64, opt_mask: u32) -> Option<run_cache::Key> {
+                let (name, code_hash) = prog.content_key.get()?;
+                let src = run_cache::source_key();
+                let mut h = run_cache::H::new();
+                h.bytes(MAGIC);
+                h.u64(src.0);
+                h.u64(src.1);
+                h.u64(code_hash.0);
+                h.u64(code_hash.1);
+                h.u64(cpu_features);
+                h.u64(opt_mask as u64);
+                h.str(name);
+                Some(h.done())
+            }
+
+            fn path_for(dir: &std::path::Path, k: run_cache::Key) -> std::path::PathBuf {
+                dir.join(format!("{:016x}{:016x}.fjits", k.0, k.1))
+            }
+
+            #[inline(always)]
+            fn r_u32(b: &[u8], off: usize) -> u32 {
+                u32::from_le_bytes([b[off], b[off + 1], b[off + 2], b[off + 3]])
+            }
+            #[inline(always)]
+            fn r_u64(b: &[u8], off: usize) -> u64 {
+                u64::from_le_bytes([
+                    b[off], b[off + 1], b[off + 2], b[off + 3],
+                    b[off + 4], b[off + 5], b[off + 6], b[off + 7],
+                ])
+            }
+
+            pub fn open(key: run_cache::Key, nfuncs: usize, n_stubs: usize) -> Option<JitDiskCache> {
+                use std::os::unix::io::AsRawFd;
+                let dir = cache_dir()?;
+                let f = std::fs::File::open(path_for(dir, key)).ok()?;
+                let len = f.metadata().ok()?.len() as usize;
+                let dir_bytes = nfuncs.checked_mul(8)?;
+                let min_len = HEADER_LEN.checked_add(dir_bytes)?;
+                if len < min_len {
+                    return None;
+                }
+                let ptr = unsafe { mmap(ptr::null_mut(), len, PROT_READ, MAP_PRIVATE, f.as_raw_fd(), 0) };
+                if ptr == MAP_FAILED || ptr.is_null() {
+                    return None;
+                }
+                let dc = JitDiskCache {
+                    ptr: ptr as *const u8,
+                    len,
+                    nfuncs,
+                    remaining_cached: std::sync::atomic::AtomicUsize::new(0),
+                };
+                let data = unsafe { std::slice::from_raw_parts(dc.ptr, dc.len) };
+                if &data[0..8] != MAGIC
+                    || r_u64(data, 8) != key.0
+                    || r_u64(data, 16) != key.1
+                    || r_u32(data, 24) as usize != nfuncs
+                    || r_u32(data, 28) as usize != n_stubs
+                    || r_u32(data, 32) != JIT_HELPER_COUNT
+                    || r_u32(data, 36) != 0
+                {
+                    return None;
+                }
+                let chk = run_cache::Key(r_u64(data, 40), r_u64(data, 48));
+                if run_cache::hash_bytes(&data[HEADER_LEN..HEADER_LEN + dir_bytes]) != chk {
+                    return None;
+                }
+                let mut cached_cnt = 0usize;
+                for fi in 0..nfuncs {
+                    if r_u32(data, HEADER_LEN + fi * 8 + 4) >= 32 {
+                        cached_cnt += 1;
+                    }
+                }
+                dc.remaining_cached.store(cached_cnt, Ordering::Relaxed);
+                Some(dc)
+            }
+
+            #[inline]
+            pub fn raw_record<'a>(dc: &'a JitDiskCache, fid: u32) -> Option<&'a [u8]> {
+                let fi = fid as usize;
+                if fi >= dc.nfuncs {
+                    return None;
+                }
+                let data = unsafe { std::slice::from_raw_parts(dc.ptr, dc.len) };
+                let de = HEADER_LEN + fi * 8;
+                let off = r_u32(data, de) as usize;
+                let len = r_u32(data, de + 4) as usize;
+                if len < 32 {
+                    return None;
+                }
+                let end = off.checked_add(len)?;
+                if off < HEADER_LEN + dc.nfuncs * 8 || end > dc.len {
+                    return None;
+                }
+                let rec = unsafe { data.get_unchecked(off..end) };
+                let stored_chk = r_u64(rec, 0);
+                if run_cache::hash_bytes(&rec[8..]).0 != stored_chk {
+                    return None;
+                }
+                Some(rec)
+            }
+
+            fn encode_rec(rec: &CachedFnRec, out: &mut Vec<u8>) {
+                let start = out.len();
+                out.extend_from_slice(&0u64.to_le_bytes()); // placeholder for 64-bit rec checksum
+                out.extend_from_slice(&(rec.hot_bytes.len() as u32).to_le_bytes());
+                out.extend_from_slice(&(rec.cold_bytes.len() as u32).to_le_bytes());
+                out.extend_from_slice(&(rec.hot_relocs.len() as u32).to_le_bytes());
+                out.extend_from_slice(&(rec.cold_relocs.len() as u32).to_le_bytes());
+                out.extend_from_slice(&(rec.pc_offs.len() as u32).to_le_bytes());
+                out.extend_from_slice(&(rec.hregs.len() as u32).to_le_bytes());
+                out.extend_from_slice(&rec.hot_bytes);
+                out.extend_from_slice(&rec.cold_bytes);
+                unsafe {
+                    if !rec.hot_relocs.is_empty() {
+                        out.extend_from_slice(std::slice::from_raw_parts(
+                            rec.hot_relocs.as_ptr() as *const u8,
+                            rec.hot_relocs.len() * 8,
+                        ));
+                    }
+                    if !rec.cold_relocs.is_empty() {
+                        out.extend_from_slice(std::slice::from_raw_parts(
+                            rec.cold_relocs.as_ptr() as *const u8,
+                            rec.cold_relocs.len() * 8,
+                        ));
+                    }
+                    if !rec.pc_offs.is_empty() {
+                        out.extend_from_slice(std::slice::from_raw_parts(
+                            rec.pc_offs.as_ptr() as *const u8,
+                            rec.pc_offs.len() * 4,
+                        ));
+                    }
+                    if !rec.hregs.is_empty() {
+                        out.extend_from_slice(std::slice::from_raw_parts(
+                            rec.hregs.as_ptr() as *const u8,
+                            rec.hregs.len() * 2,
+                        ));
+                    }
+                }
+                let chk = run_cache::hash_bytes(&out[start + 8..]).0;
+                out[start..start + 8].copy_from_slice(&chk.to_le_bytes());
+            }
+
+            pub fn flush(
+                key: run_cache::Key,
+                nfuncs: usize,
+                n_stubs: usize,
+                old: Option<&JitDiskCache>,
+                pending: &[(u32, CachedFnRec)],
+            ) {
+                if pending.is_empty() {
+                    return;
+                }
+                let Some(dir) = cache_dir() else { return };
+                // Also union with any newer on-disk file if another process wrote one
+                let on_disk = if old.is_none() { open(key, nfuncs, n_stubs) } else { None };
+                let base_dc = old.or(on_disk.as_ref());
+
+                let mut pending_map: Vec<Option<&CachedFnRec>> = vec![None; nfuncs];
+                for (fid, rec) in pending {
+                    let fi = *fid as usize;
+                    if fi < nfuncs {
+                        pending_map[fi] = Some(rec);
+                    }
+                }
+                let dir_bytes = nfuncs * 8;
+                let mut out = Vec::with_capacity(HEADER_LEN + dir_bytes + pending.len() * 4096);
+                out.extend_from_slice(MAGIC);
+                out.extend_from_slice(&key.0.to_le_bytes());
+                out.extend_from_slice(&key.1.to_le_bytes());
+                out.extend_from_slice(&(nfuncs as u32).to_le_bytes());
+                out.extend_from_slice(&(n_stubs as u32).to_le_bytes());
+                out.extend_from_slice(&JIT_HELPER_COUNT.to_le_bytes());
+                out.extend_from_slice(&0u32.to_le_bytes());
+                out.extend_from_slice(&0u64.to_le_bytes());
+                out.extend_from_slice(&0u64.to_le_bytes());
+                debug_assert_eq!(out.len(), HEADER_LEN);
+                out.resize(HEADER_LEN + dir_bytes, 0);
+
+                for fi in 0..nfuncs {
+                    let rec_off = out.len();
+                    if let Some(rec) = pending_map[fi] {
+                        encode_rec(rec, &mut out);
+                    } else if let Some(dc) = base_dc {
+                        if let Some(raw) = raw_record(dc, fi as u32) {
+                            out.extend_from_slice(raw);
+                        }
+                    }
+                    let rec_len = out.len() - rec_off;
+                    if rec_len > 0 && rec_off <= u32::MAX as usize && rec_len <= u32::MAX as usize {
+                        let de = HEADER_LEN + fi * 8;
+                        out[de..de + 4].copy_from_slice(&(rec_off as u32).to_le_bytes());
+                        out[de + 4..de + 8].copy_from_slice(&(rec_len as u32).to_le_bytes());
+                    }
+                }
+                let dir_chk = run_cache::hash_bytes(&out[HEADER_LEN..HEADER_LEN + dir_bytes]);
+                out[40..48].copy_from_slice(&dir_chk.0.to_le_bytes());
+                out[48..56].copy_from_slice(&dir_chk.1.to_le_bytes());
+
+                let final_path = path_for(dir, key);
+                let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+                let tmp = dir.join(format!(".tmp.{}.{}.{:016x}", std::process::id(), seq, key.0));
+                if std::fs::write(&tmp, &out).is_ok() {
+                    if std::fs::rename(&tmp, &final_path).is_err() {
+                        let _ = std::fs::remove_file(&tmp);
+                    }
+                }
+            }
+        }
+
         pub struct JitModule {
             mem: *mut u8,
             size: usize,
@@ -47706,6 +48515,9 @@ mod fast_exec {
             call_meta: Box<[FastCallMeta]>,
             heap_regs: Box<[std::cell::UnsafeCell<Box<[u16]>>]>,
             compile_lock: std::sync::Mutex<JitCursors>,
+            disk_cache: Option<JitDiskCache>,
+            cache_key: Option<run_cache::Key>,
+            pending_cache: std::sync::Mutex<Vec<(u32, CachedFnRec)>>,
         }
         unsafe impl Send for JitModule {}
         unsafe impl Sync for JitModule {}
@@ -47740,6 +48552,23 @@ mod fast_exec {
             #[inline(always)]
             pub fn tramp_batch(&self) -> extern "C" fn(*const *mut JitCtx, usize, i64, u64) {
                 unsafe { std::mem::transmute(self.mem.add(self.tramp_batch_off)) }
+            }
+            pub fn flush_disk_cache(&self) {
+                let Some(key) = self.cache_key else { return };
+                let pending = {
+                    let Ok(mut g) = self.pending_cache.lock() else { return };
+                    if g.is_empty() {
+                        return;
+                    }
+                    std::mem::take(&mut *g)
+                };
+                jit_cache::flush(
+                    key,
+                    self.fn_compiled.len(),
+                    self.stub_labels.len(),
+                    self.disk_cache.as_ref(),
+                    &pending,
+                );
             }
         }
 
@@ -50722,7 +51551,7 @@ mod fast_exec {
                 let fid = c.fid;
                 let fp = c.fp as usize;
                 let func = &prog.funcs[fid as usize];
-                let inst = *func.insts.get_unchecked(inst_pc as usize);
+                let inst = *prog.func_insts(func).get_unchecked(inst_pc as usize);
                 let mut pc = (inst_pc + 1) as usize;
                 let mut op = c.op;
                 let mut resumes = c.resumes;
@@ -51501,6 +52330,7 @@ mod fast_exec {
             base_off: usize,
             labels: Vec<usize>,
             fixups: Vec<(usize, usize)>, // (patch_pos, label_id)
+            abs_relocs: Vec<(u32, u8)>,  // (imm64_pos, helper_id) for relocatable .fjits cache
             /// perf-map symbol marks (abs_pos, name): Some only when TFWR_PERF_MAP is set (compile time only)
             pmarks: Option<Vec<(usize, String)>>,
         }
@@ -51545,12 +52375,31 @@ mod fast_exec {
         }
         impl Asm {
             fn new() -> Asm {
-                Asm { code: Vec::with_capacity(8192), base_off: 0, labels: Vec::new(), fixups: Vec::new(), pmarks: if perf_map_mode() != 0 { Some(Vec::new()) } else { None } }
+                Asm { code: Vec::with_capacity(8192), base_off: 0, labels: Vec::new(), fixups: Vec::new(), abs_relocs: Vec::new(), pmarks: if perf_map_mode() != 0 { Some(Vec::new()) } else { None } }
             }
             fn new_with_stubs(base_off: usize, stub_labels: &[usize], cap: usize) -> Asm {
                 let mut labels = Vec::with_capacity(stub_labels.len() + 64);
                 labels.extend_from_slice(stub_labels);
-                Asm { code: Vec::with_capacity(cap), base_off, labels, fixups: Vec::new(), pmarks: if perf_map_mode() != 0 { Some(Vec::new()) } else { None } }
+                Asm { code: Vec::with_capacity(cap), base_off, labels, fixups: Vec::new(), abs_relocs: Vec::new(), pmarks: if perf_map_mode() != 0 { Some(Vec::new()) } else { None } }
+            }
+            fn new_empty() -> Asm {
+                Asm { code: Vec::new(), base_off: 0, labels: Vec::new(), fixups: Vec::new(), abs_relocs: Vec::new(), pmarks: None }
+            }
+            fn reset_with_stubs(&mut self, base_off: usize, stub_labels: &[usize], min_cap: usize) {
+                self.code.clear();
+                if self.code.capacity() < min_cap {
+                    self.code.reserve(min_cap - self.code.capacity());
+                }
+                self.base_off = base_off;
+                self.labels.clear();
+                self.labels.extend_from_slice(stub_labels);
+                self.fixups.clear();
+                self.abs_relocs.clear();
+                if perf_map_mode() != 0 {
+                    self.pmarks.get_or_insert_with(Vec::new).clear();
+                } else {
+                    self.pmarks = None;
+                }
             }
             /// Record a perf-map symbol starting at the current position (no-op unless TFWR_PERF_MAP).
             #[inline(always)]
@@ -51664,6 +52513,79 @@ mod fast_exec {
                     }
                 }
                 self.fixups.clear();
+            }
+            /// Resolve fixups AND return a position-independent snapshot `(cached_bytes, relocs)`
+            /// where intra-section branches are pre-resolved and cross-section/abs64 slots are zeroed.
+            fn resolve_fixups_and_snapshot(
+                &mut self,
+                my_tag: usize,
+                my_off: usize,
+                hot_off: usize,
+                cold_off: usize,
+            ) -> Option<(Vec<u8>, Vec<JitReloc>)> {
+                let base_ptr = self.code.as_mut_ptr();
+                let mut relocs = Vec::with_capacity(self.fixups.len() / 2 + self.abs_relocs.len());
+                let mut ok = true;
+                // 1. Resolve intra-section fixups in-place and collect cross-section relocs
+                for &(pos, lbl) in &self.fixups {
+                    let raw = unsafe { *self.labels.get_unchecked(lbl) };
+                    debug_assert!(raw != usize::MAX, "unbound JIT label {}", lbl);
+                    let tag = raw >> LABEL_TAG_SHIFT;
+                    let off = raw & LABEL_OFF_MASK;
+                    if tag == my_tag {
+                        let rel = (off as isize - ((pos + 4) as isize)) as i32;
+                        unsafe {
+                            std::ptr::copy_nonoverlapping(rel.to_le_bytes().as_ptr(), base_ptr.add(pos), 4);
+                        }
+                    } else if pos < 0x0100_0000 {
+                        if tag == 0 {
+                            debug_assert!(lbl < 83);
+                            relocs.push(JitReloc { pos_kind: pos as u32, target: lbl as u32 });
+                        } else {
+                            relocs.push(JitReloc { pos_kind: (pos as u32) | (1u32 << 24), target: off as u32 });
+                        }
+                    } else {
+                        ok = false;
+                    }
+                }
+                for &(imm_pos, hid) in &self.abs_relocs {
+                    if (imm_pos as usize) < 0x0100_0000 {
+                        relocs.push(JitReloc { pos_kind: imm_pos | (2u32 << 24), target: hid as u32 });
+                    } else {
+                        ok = false;
+                    }
+                }
+                // 2. Snapshot code with intra-section resolved and cross-section / abs64 slots zeroed
+                let snap = if ok {
+                    let mut c = self.code.clone();
+                    for &(imm_pos, _) in &self.abs_relocs {
+                        let p = imm_pos as usize;
+                        c[p..p + 8].copy_from_slice(&0u64.to_le_bytes());
+                    }
+                    Some((c, relocs))
+                } else {
+                    None
+                };
+                // 3. Patch cross-section fixups into self.code for this process's (hot_off, cold_off)
+                for &(pos, lbl) in &self.fixups {
+                    let raw = unsafe { *self.labels.get_unchecked(lbl) };
+                    let tag = raw >> LABEL_TAG_SHIFT;
+                    if tag != my_tag {
+                        let off = raw & LABEL_OFF_MASK;
+                        let target = match tag {
+                            0 => off,
+                            1 => hot_off + off,
+                            _ => cold_off + off,
+                        };
+                        let rel = (target as isize - ((my_off + pos + 4) as isize)) as i32;
+                        unsafe {
+                            std::ptr::copy_nonoverlapping(rel.to_le_bytes().as_ptr(), base_ptr.add(pos), 4);
+                        }
+                    }
+                }
+                self.fixups.clear();
+                self.abs_relocs.clear();
+                snap
             }
 
             #[inline(always)]
@@ -52105,6 +53027,13 @@ mod fast_exec {
             }
             fn call_abs(&mut self, addr: usize) {
                 self.mov64_ri(RAX, addr as u64);
+                self.call_r(RAX);
+            }
+            fn call_helper(&mut self, id: u8) {
+                let addr = jit_helper_addr(id);
+                self.mov64_ri(RAX, addr as u64);
+                let imm_pos = (self.pos() - 8) as u32;
+                self.abs_relocs.push((imm_pos, id));
                 self.call_r(RAX);
             }
             // SSE2 / SSE4.1 (xmm in 0..7)
@@ -58337,8 +59266,8 @@ mod fast_exec {
             let mut total_insts = 0usize;
             for f in &prog.funcs {
                 fn_base.push(total_pcs as u32);
-                total_pcs += f.insts.len() + 1;
-                total_insts += f.insts.len();
+                total_pcs += f.inst_len as usize + 1;
+                total_insts += f.inst_len as usize;
             }
             let half_raw = (total_insts.saturating_mul(160) + 65536).max(8 * 1024 * 1024);
             let cold_base = (half_raw + 4095) & !4095;
@@ -58394,6 +59323,18 @@ mod fast_exec {
             let heap_regs: Box<[std::cell::UnsafeCell<Box<[u16]>>]> =
                 (0..nfuncs).map(|_| std::cell::UnsafeCell::new(Vec::new().into_boxed_slice())).collect::<Vec<_>>().into_boxed_slice();
 
+            let (cache_key, disk_cache) = if perf_map_mode() == 0 && jit_cache::cache_dir().is_some() {
+                let cpu_features = has_sse41 as u64;
+                if let Some(k) = jit_cache::make_key(prog, cpu_features, jit_opt_mask()) {
+                    let dc = jit_cache::open(k, nfuncs, stub_labels.len());
+                    (Some(k), dc)
+                } else {
+                    (None, None)
+                }
+            } else {
+                (None, None)
+            };
+
             Some(JitModule {
                 mem,
                 size: arena_size,
@@ -58411,6 +59352,9 @@ mod fast_exec {
                 call_meta,
                 heap_regs,
                 compile_lock: std::sync::Mutex::new(JitCursors { hot: hot_start, cold: cold_base }),
+                disk_cache,
+                cache_key,
+                pending_cache: std::sync::Mutex::new(Vec::new()),
             })
         }
 
@@ -58461,7 +59405,701 @@ mod fast_exec {
             (l, t, ls, ts)
         }
 
+        #[derive(Clone, Copy, PartialEq, Eq)]
+        struct Bits64(u64);
+        #[derive(Clone, Copy, PartialEq, Eq)]
+        struct Bits320([u64; 5]);
+
+        trait RegBits: Copy + Eq {
+            const ZERO: Self;
+            const MAX_REGS: usize;
+            fn ones(cnt: usize) -> Self;
+            fn has(&self, r: u16) -> bool;
+            fn set(&mut self, r: u16, val: bool);
+            fn and_in_place(&mut self, o: &Self) -> bool;
+            fn and_not(&mut self, mask: &Self);
+            fn or_in_place(&mut self, o: &Self);
+            fn or_not_masked(&mut self, src: &Self, all: &Self);
+        }
+
+        impl RegBits for Bits64 {
+            const ZERO: Self = Bits64(0);
+            const MAX_REGS: usize = 64;
+            #[inline(always)]
+            fn ones(cnt: usize) -> Self {
+                if cnt >= 64 { Bits64(!0u64) } else if cnt == 0 { Bits64(0) } else { Bits64((1u64 << cnt) - 1) }
+            }
+            #[inline(always)]
+            fn has(&self, r: u16) -> bool {
+                (r as usize) < 64 && ((self.0 >> (r as u32)) & 1) != 0
+            }
+            #[inline(always)]
+            fn set(&mut self, r: u16, val: bool) {
+                if (r as usize) < 64 {
+                    let b = 1u64 << (r as u32);
+                    if val { self.0 |= b; } else { self.0 &= !b; }
+                }
+            }
+            #[inline(always)]
+            fn and_in_place(&mut self, o: &Self) -> bool {
+                let v = self.0 & o.0;
+                let ch = v != self.0;
+                self.0 = v;
+                ch
+            }
+            #[inline(always)]
+            fn and_not(&mut self, mask: &Self) {
+                self.0 &= !mask.0;
+            }
+            #[inline(always)]
+            fn or_in_place(&mut self, o: &Self) {
+                self.0 |= o.0;
+            }
+            #[inline(always)]
+            fn or_not_masked(&mut self, src: &Self, all: &Self) {
+                self.0 |= (!src.0) & all.0;
+            }
+        }
+
+        impl RegBits for Bits320 {
+            const ZERO: Self = Bits320([0; 5]);
+            const MAX_REGS: usize = 320;
+            #[inline(always)]
+            fn ones(cnt: usize) -> Self {
+                let mut w = [0u64; 5];
+                let mut rem = cnt.min(320);
+                for i in 0..5 {
+                    if rem >= 64 { w[i] = !0u64; rem -= 64; }
+                    else if rem > 0 { w[i] = (1u64 << rem) - 1; break; }
+                    else { break; }
+                }
+                Bits320(w)
+            }
+            #[inline(always)]
+            fn has(&self, r: u16) -> bool {
+                let ri = r as usize;
+                ri < 320 && (self.0[ri >> 6] & (1u64 << (ri & 63))) != 0
+            }
+            #[inline(always)]
+            fn set(&mut self, r: u16, val: bool) {
+                let ri = r as usize;
+                if ri < 320 {
+                    let b = 1u64 << (ri & 63);
+                    if val { self.0[ri >> 6] |= b; } else { self.0[ri >> 6] &= !b; }
+                }
+            }
+            #[inline(always)]
+            fn and_in_place(&mut self, o: &Self) -> bool {
+                let mut ch = 0u64;
+                for i in 0..5 {
+                    let v = self.0[i] & o.0[i];
+                    ch |= v ^ self.0[i];
+                    self.0[i] = v;
+                }
+                ch != 0
+            }
+            #[inline(always)]
+            fn and_not(&mut self, mask: &Self) {
+                for i in 0..5 { self.0[i] &= !mask.0[i]; }
+            }
+            #[inline(always)]
+            fn or_in_place(&mut self, o: &Self) {
+                for i in 0..5 { self.0[i] |= o.0[i]; }
+            }
+            #[inline(always)]
+            fn or_not_masked(&mut self, src: &Self, all: &Self) {
+                for i in 0..5 { self.0[i] |= (!src.0[i]) & all.0[i]; }
+            }
+        }
+
+        #[inline(never)]
+        fn run_dataflow<B: RegBits>(
+            func: &FFunc,
+            insts: &[FInst],
+            in_def: &mut Vec<B>,
+            in_num: &mut Vec<B>,
+            in_not_heap: &mut Vec<B>,
+            reachable: &mut Vec<bool>,
+            dirty: &mut Vec<bool>,
+        ) -> Box<[u16]> {
+            let n = insts.len();
+            let nregs = func.num_regs as usize;
+            let nlocals = func.num_locals as usize;
+            let nl_max = nlocals.min(B::MAX_REGS);
+            let nr_max = nregs.min(B::MAX_REGS);
+            let mut cell_mask = B::ZERO;
+            for &cl in &func.cell_locals {
+                cell_mask.set(cl, true);
+            }
+            let all_mask = B::ones(nr_max);
+            in_def.clear();
+            in_def.resize(n, B::ZERO);
+            in_num.clear();
+            in_num.resize(n, B::ZERO);
+            in_not_heap.clear();
+            in_not_heap.resize(n, B::ZERO);
+            reachable.clear();
+            reachable.resize(n, false);
+            dirty.clear();
+            dirty.resize(n, false);
+            let mut ever_heap_mask = cell_mask;
+            ever_heap_mask.or_in_place(&B::ones((func.num_params as usize).min(nr_max)));
+            if n > 0 && nr_max > 0 {
+                let np = func.num_params as usize;
+                let nd = func.num_defaults as usize;
+                let req = np.saturating_sub(nd);
+                let mut min_dirty: usize = usize::MAX;
+                let mut seed = |ep: usize, assigned_params: usize| {
+                    if ep >= n { return; }
+                    let mut m = B::ones(assigned_params.min(nl_max));
+                    m.and_not(&cell_mask);
+                    let pmask = B::ones(assigned_params.min(nr_max));
+                    let mut nh = all_mask;
+                    nh.and_not(&pmask);
+                    nh.and_not(&cell_mask);
+                    if !reachable[ep] {
+                        reachable[ep] = true;
+                        dirty[ep] = true;
+                        in_def[ep] = m;
+                        in_num[ep] = B::ZERO;
+                        in_not_heap[ep] = nh;
+                        if ep < min_dirty { min_dirty = ep; }
+                    } else {
+                        let c1 = in_def[ep].and_in_place(&m);
+                        let c2 = in_num[ep].and_in_place(&B::ZERO);
+                        let c3 = in_not_heap[ep].and_in_place(&nh);
+                        if c1 || c2 || c3 {
+                            dirty[ep] = true;
+                            if ep < min_dirty { min_dirty = ep; }
+                        }
+                    }
+                };
+                if func.default_entry_pcs.is_empty() {
+                    seed(0, np);
+                } else {
+                    for (k, &ep) in func.default_entry_pcs.iter().enumerate() {
+                        seed(ep as usize, req + k);
+                    }
+                }
+                let set_l = |m: &mut B, r: u16| {
+                    if (r as usize) < nl_max && !cell_mask.has(r) {
+                        m.set(r, true);
+                    }
+                };
+                #[inline(always)]
+                fn step_types<B: RegBits>(inst: FInst, mut cn: B, mut cnh: B, cell_mask: &B) -> (B, B) {
+                    match inst {
+                        FInst::LoadConst(d, v) | FInst::LoadConstStatic(d, v) => {
+                            cn.set(d, v < QNAN_BASE);
+                            cnh.set(d, v < HEAP_BASE);
+                        }
+                        FInst::Mov(d, s) | FInst::LoadLocal(d, s) | FInst::StoreLocal(d, s) => {
+                            let sn = cn.has(s);
+                            let snh = cnh.has(s);
+                            cn.set(d, sn);
+                            cnh.set(d, snh);
+                        }
+                        FInst::AugLocal(d, rhs, aug) => {
+                            if aug == AUG_ADD || aug == AUG_MUL {
+                                let isn = cn.has(d) && cn.has(rhs);
+                                cn.set(d, isn);
+                                cnh.set(d, isn);
+                            } else {
+                                cn.set(d, true);
+                                cnh.set(d, true);
+                            }
+                        }
+                        FInst::AugLocalImm(d, aug, _) => {
+                            if aug == AUG_ADD || aug == AUG_MUL {
+                                let isn = cn.has(d);
+                                cn.set(d, isn);
+                                cnh.set(d, isn);
+                            } else {
+                                cn.set(d, true);
+                                cnh.set(d, true);
+                            }
+                        }
+                        FInst::Add(d, a_r, b_r) | FInst::Mul(d, a_r, b_r) => {
+                            let isn = cn.has(a_r) && cn.has(b_r);
+                            cn.set(d, isn);
+                            cnh.set(d, isn);
+                        }
+                        FInst::Sub(d, ..) | FInst::Div(d, ..) | FInst::FloorDiv(d, ..)
+                        | FInst::Mod(d, ..) | FInst::Pow(d, ..)
+                        | FInst::AddImm(d, ..) | FInst::SubImm(d, ..)
+                        | FInst::UnaryPos(d, _) | FInst::UnaryNeg(d, _)
+                        | FInst::ForRangeNext(d, _) => {
+                            cn.set(d, true);
+                            cnh.set(d, true);
+                        }
+                        FInst::UnaryNot(d, _) | FInst::Cmp2(d, ..) | FInst::CmpChain(d, ..) => {
+                            cn.set(d, false);
+                            cnh.set(d, true);
+                        }
+                        FInst::CallBuiltin(d, bidx, arg_start, argc, _) => {
+                            let is_num = matches!(
+                                bidx,
+                                B_LEN | B_ABS | B_GET_POS_X | B_GET_POS_Y | B_GET_WORLD_SIZE
+                                    | B_GET_WATER | B_GET_TIME | B_NUM_ITEMS | B_NUM_DRONES
+                                    | B_MAX_DRONES | B_NUM_UNLOCKED | B_GET_TICK_COUNT | B_RANDOM
+                            ) || (matches!(bidx, B_MIN | B_MAX) && argc == 2
+                                && cn.has(arg_start)
+                                && cn.has(arg_start + 1));
+                            let is_nh = is_num
+                                || matches!(
+                                    bidx,
+                                    B_CAN_HARVEST | B_GET_ENTITY_TYPE | B_GET_GROUND_TYPE
+                                        | B_CAN_MOVE | B_MOVE | B_HARVEST | B_PLANT | B_TILL
+                                        | B_SWAP | B_USE_ITEM | B_CLEAR | B_UNLOCK
+                                        | B_CHANGE_HAT | B_SET_EXECUTION_SPEED
+                                        | B_SET_WORLD_SIZE | B_DO_A_FLIP | B_PET_THE_PIGGY
+                                        | B_PRINT | B_QUICK_PRINT | B_HAS_FINISHED | B_MEASURE
+                                )
+                                || (matches!(bidx, B_MIN | B_MAX)
+                                    && (0..argc as u16).all(|k| cnh.has(arg_start + k)));
+                            cn.set(d, is_num);
+                            cnh.set(d, is_nh);
+                        }
+                        FInst::CallMethod(d, bidx, ..) => {
+                            let is_nh = matches!(bidx, B_APPEND | B_ADD | B_REMOVE | B_INSERT);
+                            cn.set(d, false);
+                            cnh.set(d, is_nh);
+                        }
+                        FInst::LoadConstStr(d, _) | FInst::LoadCell(d, _) | FInst::LoadCap(d, _)
+                        | FInst::LoadGlobal(d, _) | FInst::GetIdx(d, ..) | FInst::GetIdxImm(d, ..) | FInst::Slice(d, ..)
+                        | FInst::DotAttr(d, ..) | FInst::MkList(d, ..) | FInst::MkTuple(d, ..)
+                        | FInst::MkDict(d, ..) | FInst::MkSet(d, ..) | FInst::ForNext(d, _)
+                        | FInst::CallGlobal(d, ..) | FInst::CallDyn(d, ..)
+                        | FInst::DefLocal(d, ..) => {
+                            cn.set(d, false);
+                            cnh.set(d, false);
+                        }
+                        FInst::Unpack(_, ds, cnt) => {
+                            for k in 0..cnt {
+                                cn.set(ds + k, false);
+                                cnh.set(ds + k, false);
+                            }
+                        }
+                        FInst::Unpack2(src, da, db) => {
+                            let snh = cnh.has(src);
+                            cn.set(da, snh);
+                            cn.set(db, snh);
+                            cnh.set(da, snh);
+                            cnh.set(db, snh);
+                        }
+                        _ => {}
+                    }
+                    cn.and_not(cell_mask);
+                    cnh.and_not(cell_mask);
+                    (cn, cnh)
+                }
+                while min_dirty < n {
+                    let start_pc = min_dirty;
+                    min_dirty = usize::MAX;
+                    for pc in start_pc..n {
+                        if !dirty[pc] { continue; }
+                        dirty[pc] = false;
+                        let cur = in_def[pc];
+                        let cn = in_num[pc];
+                        let cnh = in_not_heap[pc];
+                        macro_rules! prop {
+                            ($tgt:expr, $m:expr, $on:expr, $onh:expr) => {{
+                                let tgt: usize = $tgt;
+                                let m: B = $m;
+                                let on: B = $on;
+                                let onh: B = $onh;
+                                if tgt < n {
+                                    if !reachable[tgt] {
+                                        reachable[tgt] = true;
+                                        dirty[tgt] = true;
+                                        in_def[tgt] = m;
+                                        in_num[tgt] = on;
+                                        in_not_heap[tgt] = onh;
+                                        if tgt <= pc && tgt < min_dirty { min_dirty = tgt; }
+                                    } else {
+                                        let c1 = in_def[tgt].and_in_place(&m);
+                                        let c2 = in_num[tgt].and_in_place(&on);
+                                        let c3 = in_not_heap[tgt].and_in_place(&onh);
+                                        if c1 || c2 || c3 {
+                                            dirty[tgt] = true;
+                                            if tgt <= pc && tgt < min_dirty {
+                                                min_dirty = tgt;
+                                            }
+                                        }
+                                    }
+                                }
+                            }};
+                        }
+                        let inst = insts[pc];
+                        match inst {
+                            FInst::Jump(t) | FInst::BrkCont(t) => prop!(t as usize, cur, cn, cnh),
+                            FInst::Return(_) | FInst::ReturnNone | FInst::Fail(_) => {}
+                            FInst::JumpIfFalseCharge(_, t) | FInst::JumpIfTrueCharge(_, t)
+                            | FInst::CondJumpFirst(_, t, _) => {
+                                prop!(pc + 1, cur, cn, cnh);
+                                prop!(t as usize, cur, cn, cnh);
+                            }
+                            FInst::IfLit(b, t) => prop!(if b { pc + 1 } else { t as usize }, cur, cn, cnh),
+                            FInst::CmpJumpFirst(_, _, d_tmp, _, els)
+                            | FInst::CmpImmJumpFirst(_, d_tmp, _, _, els) => {
+                                let mut cn1 = cn;
+                                let mut cnh1 = cnh;
+                                cn1.set(d_tmp, false);
+                                if !cell_mask.has(d_tmp) { cnh1.set(d_tmp, true); }
+                                prop!(pc + 1, cur, cn1, cnh1);
+                                prop!(pc + 2, cur, cn, cnh);
+                                prop!(els as usize, cur, cn, cnh);
+                            }
+                            FInst::LoopCond(_, body, els, _)
+                            | FInst::CmpLoopCond(_, _, _, body, els)
+                            | FInst::CmpImmLoopCond(_, _, _, body, els) => {
+                                prop!(body as usize, cur, cn, cnh);
+                                prop!(els as usize, cur, cn, cnh);
+                            }
+                            FInst::ForRangeNext(lid, end_pc) => {
+                                prop!(end_pc as usize, cur, cn, cnh);
+                                let mut m = cur;
+                                set_l(&mut m, lid);
+                                let (on, onh) = step_types(inst, cn, cnh, &cell_mask);
+                                prop!(pc + 1, m, on, onh);
+                            }
+                            FInst::ForNext(dst, end_pc) => {
+                                prop!(end_pc as usize, cur, cn, cnh);
+                                let mut m = cur;
+                                set_l(&mut m, dst);
+                                let (on, onh) = step_types(inst, cn, cnh, &cell_mask);
+                                prop!(pc + 1, m, on, onh);
+                            }
+                            FInst::StoreLocal(lid, _) | FInst::AugLocal(lid, _, _) | FInst::AugLocalImm(lid, _, _) => {
+                                let mut m = cur;
+                                set_l(&mut m, lid);
+                                let (on, onh) = step_types(inst, cn, cnh, &cell_mask);
+                                prop!(pc + 1, m, on, onh);
+                            }
+                            FInst::DefLocal(lid, _, _, false) => {
+                                let mut m = cur;
+                                set_l(&mut m, lid);
+                                let (on, onh) = step_types(inst, cn, cnh, &cell_mask);
+                                prop!(pc + 1, m, on, onh);
+                            }
+                            FInst::Unpack(_, ds, cnt) => {
+                                let mut m = cur;
+                                for k in 0..cnt { set_l(&mut m, ds + k); }
+                                let (on, onh) = step_types(inst, cn, cnh, &cell_mask);
+                                prop!(pc + 1, m, on, onh);
+                            }
+                            FInst::Unpack2(_, da, db) => {
+                                let mut m = cur;
+                                set_l(&mut m, da);
+                                set_l(&mut m, db);
+                                let (on, onh) = step_types(inst, cn, cnh, &cell_mask);
+                                prop!(pc + 1, m, on, onh);
+                            }
+                            _ => {
+                                let (on, onh) = step_types(inst, cn, cnh, &cell_mask);
+                                prop!(pc + 1, cur, on, onh);
+                            }
+                        }
+                    }
+                }
+                for pc in 0..n {
+                    if !reachable[pc] {
+                        in_def[pc] = B::ZERO;
+                        in_num[pc] = B::ZERO;
+                        in_not_heap[pc] = B::ZERO;
+                    } else {
+                        ever_heap_mask.or_not_masked(&in_not_heap[pc], &all_mask);
+                        let (_, onh) = step_types(insts[pc], in_num[pc], in_not_heap[pc], &cell_mask);
+                        ever_heap_mask.or_not_masked(&onh, &all_mask);
+                    }
+                }
+            }
+            (0..nregs)
+                .filter(|&r| r >= nr_max || ever_heap_mask.has(r as u16))
+                .map(|r| r as u16)
+                .collect::<Vec<_>>()
+                .into_boxed_slice()
+        }
+
+        struct CompileScratch {
+            a: Asm,
+            cold: Asm,
+            all_cold_slow: Vec<(usize, u32)>,
+            all_cold_pc_slow: Vec<(usize, u32)>,
+            all_cold_charge: Vec<(usize, usize, usize, u32)>,
+            all_cold_ret: Vec<(usize, u32, u32)>,
+            all_cold_add_nn: Vec<(usize, usize, usize, u16, u16, u16)>,
+            all_cold_cond_jump: Vec<(usize, usize, u16, u32, bool, usize)>,
+            all_cold_ge_tgt: Vec<(usize, usize, usize, u16, u16, u16, u8, bool, bool, bool)>,
+            all_cold_ge_tgt_imm: Vec<(usize, usize, usize, u16, u16, u8, u64, bool, bool)>,
+            all_cold_ge_tgt_in: Vec<(usize, usize, u16, bool)>,
+            all_cold_cj_cmp_nn: Vec<(usize, usize, u8, bool, usize, usize)>,
+            all_cold_cj_cmp_nn_imm: Vec<(usize, usize, u8, bool, u64, usize, usize)>,
+            all_cold_cmp2_nn: Vec<(usize, usize, u8, usize)>,
+            all_cold_lc_cmp_nn: Vec<(usize, usize, u8, bool, usize, usize)>,
+            all_cold_lc_cmp_nn_imm: Vec<(usize, usize, u8, bool, u64, usize, usize)>,
+            all_cold_lc_exit: Vec<(usize, u32)>,
+            all_cold_unpack_list: Vec<(usize, usize, u16, u16, usize)>,
+            all_cold_for_range: Vec<(usize, usize, usize, usize)>,
+            all_cold_unpack_n: Vec<(usize, usize, u16, u16, u16, usize)>,
+            all_cold_getidx: Vec<(usize, usize, usize, usize, bool)>,
+            all_cold_for_next: Vec<(usize, usize, usize, usize, usize, usize, usize, u16)>,
+            all_cold_for_next_u2: Vec<(usize, u16, usize)>,
+            all_cold_fused_in: Vec<(usize, usize, usize, usize, u16, u16, u8, u32)>,
+            all_cold_fused_getidx: Vec<(usize, usize, usize, u16, u16, u16, bool, bool)>,
+            all_cold_fused_chk: Vec<(usize, usize, usize, u16)>,
+            all_cold_fused_setidx: Vec<(usize, usize, usize, u16, u16, u16)>,
+            in_def64: Vec<Bits64>,
+            in_num64: Vec<Bits64>,
+            in_nh64: Vec<Bits64>,
+            in_def320: Vec<Bits320>,
+            in_num320: Vec<Bits320>,
+            in_nh320: Vec<Bits320>,
+            reachable: Vec<bool>,
+            dirty: Vec<bool>,
+            pc_labels: Vec<usize>,
+            pc_offs: Vec<u32>,
+            dead_cond_jump: Vec<bool>,
+            fused_cold_slow: Vec<bool>,
+            fused_in_kind: Vec<u8>,
+            is_tgt: Vec<bool>,
+            live_tmp: Vec<u64>,
+        }
+        impl CompileScratch {
+            fn new() -> Self {
+                CompileScratch {
+                    a: Asm::new_empty(),
+                    cold: Asm::new_empty(),
+                    all_cold_slow: Vec::new(),
+                    all_cold_pc_slow: Vec::new(),
+                    all_cold_charge: Vec::new(),
+                    all_cold_ret: Vec::new(),
+                    all_cold_add_nn: Vec::new(),
+                    all_cold_cond_jump: Vec::new(),
+                    all_cold_ge_tgt: Vec::new(),
+                    all_cold_ge_tgt_imm: Vec::new(),
+                    all_cold_ge_tgt_in: Vec::new(),
+                    all_cold_cj_cmp_nn: Vec::new(),
+                    all_cold_cj_cmp_nn_imm: Vec::new(),
+                    all_cold_cmp2_nn: Vec::new(),
+                    all_cold_lc_cmp_nn: Vec::new(),
+                    all_cold_lc_cmp_nn_imm: Vec::new(),
+                    all_cold_lc_exit: Vec::new(),
+                    all_cold_unpack_list: Vec::new(),
+                    all_cold_for_range: Vec::new(),
+                    all_cold_unpack_n: Vec::new(),
+                    all_cold_getidx: Vec::new(),
+                    all_cold_for_next: Vec::new(),
+                    all_cold_for_next_u2: Vec::new(),
+                    all_cold_fused_in: Vec::new(),
+                    all_cold_fused_getidx: Vec::new(),
+                    all_cold_fused_chk: Vec::new(),
+                    all_cold_fused_setidx: Vec::new(),
+                    in_def64: Vec::new(),
+                    in_num64: Vec::new(),
+                    in_nh64: Vec::new(),
+                    in_def320: Vec::new(),
+                    in_num320: Vec::new(),
+                    in_nh320: Vec::new(),
+                    reachable: Vec::new(),
+                    dirty: Vec::new(),
+                    pc_labels: Vec::new(),
+                    pc_offs: Vec::new(),
+                    dead_cond_jump: Vec::new(),
+                    fused_cold_slow: Vec::new(),
+                    fused_in_kind: Vec::new(),
+                    is_tgt: Vec::new(),
+                    live_tmp: Vec::new(),
+                }
+            }
+        }
+        impl Default for CompileScratch {
+            fn default() -> Self { Self::new() }
+        }
+        thread_local! {
+            static COMPILE_SCRATCH: std::cell::RefCell<CompileScratch> =
+                std::cell::RefCell::new(CompileScratch::new());
+        }
+        struct ScratchGuard(CompileScratch);
+        impl Drop for ScratchGuard {
+            fn drop(&mut self) {
+                let s = std::mem::take(&mut self.0);
+                let _ = COMPILE_SCRATCH.try_with(|c| {
+                    *c.borrow_mut() = s;
+                });
+            }
+        }
+
         impl JitModule {
+            fn try_load_cached_fn(&self, prog: &FProgram, fid: u32, dc: &JitDiskCache) -> bool {
+                let Some(rec) = jit_cache::raw_record(dc, fid) else { return false };
+                if rec.len() < 32 { return false; }
+                let r32 = |off: usize| -> u32 {
+                    u32::from_le_bytes([rec[off], rec[off + 1], rec[off + 2], rec[off + 3]])
+                };
+                let hot_len = r32(8) as usize;
+                let cold_len = r32(12) as usize;
+                let n_hot_rel = r32(16) as usize;
+                let n_cold_rel = r32(20) as usize;
+                let n_pc_offs = r32(24) as usize;
+                let n_hregs = r32(28) as usize;
+                let func = &prog.funcs[fid as usize];
+                if n_pc_offs != func.inst_len as usize + 1 { return false; }
+                let mut cur = 32usize;
+                let hot_end = match cur.checked_add(hot_len) { Some(v) if v <= rec.len() => v, _ => return false };
+                let hot_bytes = unsafe { rec.get_unchecked(cur..hot_end) };
+                cur = hot_end;
+                let cold_end = match cur.checked_add(cold_len) { Some(v) if v <= rec.len() => v, _ => return false };
+                let cold_bytes = unsafe { rec.get_unchecked(cur..cold_end) };
+                cur = cold_end;
+                let hrel_bytes = match n_hot_rel.checked_mul(8) { Some(v) => v, None => return false };
+                let hrel_end = match cur.checked_add(hrel_bytes) { Some(v) if v <= rec.len() => v, _ => return false };
+                let hrel_raw = unsafe { rec.get_unchecked(cur..hrel_end) };
+                cur = hrel_end;
+                let crel_bytes = match n_cold_rel.checked_mul(8) { Some(v) => v, None => return false };
+                let crel_end = match cur.checked_add(crel_bytes) { Some(v) if v <= rec.len() => v, _ => return false };
+                let crel_raw = unsafe { rec.get_unchecked(cur..crel_end) };
+                cur = crel_end;
+                let pco_bytes = match n_pc_offs.checked_mul(4) { Some(v) => v, None => return false };
+                let pco_end = match cur.checked_add(pco_bytes) { Some(v) if v <= rec.len() => v, _ => return false };
+                let pco_raw = unsafe { rec.get_unchecked(cur..pco_end) };
+                cur = pco_end;
+                let hr_bytes = match n_hregs.checked_mul(2) { Some(v) => v, None => return false };
+                let hr_end = match cur.checked_add(hr_bytes) { Some(v) if v == rec.len() => v, _ => return false };
+                let hr_raw = unsafe { rec.get_unchecked(cur..hr_end) };
+
+                // Validate relocation bounds before touching executable arena
+                let n_stubs = self.stub_labels.len();
+                let validate_relocs = |raw: &[u8], n: usize, sec_len: usize| -> bool {
+                    for i in 0..n {
+                        let o = i * 8;
+                        let pk = u32::from_le_bytes([raw[o], raw[o + 1], raw[o + 2], raw[o + 3]]);
+                        let tgt = u32::from_le_bytes([raw[o + 4], raw[o + 5], raw[o + 6], raw[o + 7]]) as usize;
+                        let pos = (pk & 0x00ff_ffff) as usize;
+                        let kind = pk >> 24;
+                        match kind {
+                            0 => if pos + 4 > sec_len || tgt >= n_stubs { return false; }
+                            1 => if pos + 4 > sec_len { return false; }
+                            2 => if pos + 8 > sec_len || tgt >= JIT_HELPER_COUNT as usize { return false; }
+                            _ => return false,
+                        }
+                    }
+                    true
+                };
+                if !validate_relocs(hrel_raw, n_hot_rel, hot_len)
+                    || !validate_relocs(crel_raw, n_cold_rel, cold_len)
+                {
+                    return false;
+                }
+
+                let (hot_off, cold_off) = {
+                    let mut cursors = self.compile_lock.lock().unwrap();
+                    let ho = cursors.hot;
+                    let co = cursors.cold;
+                    if ho + hot_len > self.cold_base || co + cold_len > self.size {
+                        return false;
+                    }
+                    cursors.hot = (ho + hot_len + 15) & !15;
+                    cursors.cold = (co + cold_len + 15) & !15;
+                    (ho, co)
+                };
+
+                let entry_pc = if !func.default_entry_pcs.is_empty() {
+                    func.default_entry_pcs[func.num_defaults as usize] as usize
+                } else {
+                    0
+                };
+                let mut entry_off = 0usize;
+                let mut pc0_off = 0usize;
+                unsafe {
+                    let hot_dst = self.mem.add(hot_off);
+                    ptr::copy_nonoverlapping(hot_bytes.as_ptr(), hot_dst, hot_len);
+                    for i in 0..n_hot_rel {
+                        let o = i * 8;
+                        let pk = u32::from_le_bytes([hrel_raw[o], hrel_raw[o + 1], hrel_raw[o + 2], hrel_raw[o + 3]]);
+                        let tgt = u32::from_le_bytes([hrel_raw[o + 4], hrel_raw[o + 5], hrel_raw[o + 6], hrel_raw[o + 7]]) as usize;
+                        let pos = (pk & 0x00ff_ffff) as usize;
+                        match pk >> 24 {
+                            0 => {
+                                let target = *self.stub_labels.get_unchecked(tgt);
+                                let rel = (target as isize - ((hot_off + pos + 4) as isize)) as i32;
+                                ptr::copy_nonoverlapping(rel.to_le_bytes().as_ptr(), hot_dst.add(pos), 4);
+                            }
+                            1 => {
+                                let target = cold_off + tgt;
+                                let rel = (target as isize - ((hot_off + pos + 4) as isize)) as i32;
+                                ptr::copy_nonoverlapping(rel.to_le_bytes().as_ptr(), hot_dst.add(pos), 4);
+                            }
+                            _ => {
+                                let addr = jit_helper_addr(tgt as u8) as u64;
+                                ptr::copy_nonoverlapping(addr.to_le_bytes().as_ptr(), hot_dst.add(pos), 8);
+                            }
+                        }
+                    }
+                    if cold_len > 0 {
+                        let cold_dst = self.mem.add(cold_off);
+                        ptr::copy_nonoverlapping(cold_bytes.as_ptr(), cold_dst, cold_len);
+                        for i in 0..n_cold_rel {
+                            let o = i * 8;
+                            let pk = u32::from_le_bytes([crel_raw[o], crel_raw[o + 1], crel_raw[o + 2], crel_raw[o + 3]]);
+                            let tgt = u32::from_le_bytes([crel_raw[o + 4], crel_raw[o + 5], crel_raw[o + 6], crel_raw[o + 7]]) as usize;
+                            let pos = (pk & 0x00ff_ffff) as usize;
+                            match pk >> 24 {
+                                0 => {
+                                    let target = *self.stub_labels.get_unchecked(tgt);
+                                    let rel = (target as isize - ((cold_off + pos + 4) as isize)) as i32;
+                                    ptr::copy_nonoverlapping(rel.to_le_bytes().as_ptr(), cold_dst.add(pos), 4);
+                                }
+                                1 => {
+                                    let target = hot_off + tgt;
+                                    let rel = (target as isize - ((cold_off + pos + 4) as isize)) as i32;
+                                    ptr::copy_nonoverlapping(rel.to_le_bytes().as_ptr(), cold_dst.add(pos), 4);
+                                }
+                                _ => {
+                                    let addr = jit_helper_addr(tgt as u8) as u64;
+                                    ptr::copy_nonoverlapping(addr.to_le_bytes().as_ptr(), cold_dst.add(pos), 8);
+                                }
+                            }
+                        }
+                    }
+                    let base = *self.fn_base.get_unchecked(fid as usize) as usize;
+                    for k in 0..n_pc_offs {
+                        let o = k * 4;
+                        let raw_off = u32::from_le_bytes([pco_raw[o], pco_raw[o + 1], pco_raw[o + 2], pco_raw[o + 3]]);
+                        let abs = if (raw_off & 0x8000_0000) != 0 {
+                            (cold_off as u32) + (raw_off & 0x7fff_ffff)
+                        } else {
+                            (hot_off as u32) + raw_off
+                        };
+                        if k == 0 {
+                            pc0_off = abs as usize;
+                        }
+                        if k == entry_pc {
+                            entry_off = abs as usize;
+                        }
+                        *(*self.pc_offs.get_unchecked(base + k)).get() = abs;
+                    }
+                    let mut hregs_v: Vec<u16> = Vec::with_capacity(n_hregs);
+                    if n_hregs > 0 {
+                        ptr::copy_nonoverlapping(hr_raw.as_ptr(), hregs_v.as_mut_ptr() as *mut u8, hr_bytes);
+                        hregs_v.set_len(n_hregs);
+                    }
+                    *(*self.heap_regs.get_unchecked(fid as usize)).get() = hregs_v.into_boxed_slice();
+                }
+                let back = if func.num_defaults > 0 && func.default_entry_pcs.first() == Some(&0) {
+                    let b = entry_off.saturating_sub(pc0_off);
+                    if b > 0 && b <= u16::MAX as usize { b as u16 } else { 0 }
+                } else {
+                    0
+                };
+                self.call_meta[fid as usize].def0_back.store(back, std::sync::atomic::Ordering::Relaxed);
+                self.call_meta[fid as usize].entry_ptr.store(self.mem as usize + entry_off, std::sync::atomic::Ordering::Release);
+                if dc.remaining_cached.fetch_sub(1, std::sync::atomic::Ordering::AcqRel) == 1 {
+                    unsafe { madvise(dc.ptr as *mut u8, dc.len, MADV_DONTNEED); }
+                }
+                true
+            }
+
             #[inline(never)]
             fn compile_fn_lazy(&self, prog: &FProgram, fid: u32) {
                 let flag = &self.fn_compiled[fid as usize];
@@ -58486,9 +60124,19 @@ mod fast_exec {
                         return;
                     }
                 }
+                if let Some(ref dc) = self.disk_cache {
+                    if self.try_load_cached_fn(prog, fid, dc) {
+                        flag.store(2, std::sync::atomic::Ordering::Release);
+                        return;
+                    }
+                }
                 let func = &prog.funcs[fid as usize];
-                let n = func.insts.len();
-                let mut a = Asm::new_with_stubs(LABEL_HOT_TAG, &self.stub_labels, (n * 48).max(256));
+                let finsts = prog.func_insts(func);
+                let n = finsts.len();
+                let mut sg = ScratchGuard(COMPILE_SCRATCH.with(|c| std::mem::take(&mut *c.borrow_mut())));
+                let sc = &mut sg.0;
+                let mut a = std::mem::replace(&mut sc.a, Asm::new_empty());
+                a.reset_with_stubs(LABEL_HOT_TAG, &self.stub_labels, (n * 48).max(256));
                 let pm2 = perf_map_mode() == 2;
                 a.pmark(|| if pm2 { format!("F{}:prologue", func.name) } else { format!("F{}", func.name) });
                 let has_sse41 = self.has_sse41;
@@ -58605,413 +60253,96 @@ mod fast_exec {
                     a.cmovcc_rm(CC_AE, RAX, R15, OFF_POS_NAN);
                 };
 
-                let mut all_cold_slow: Vec<(usize, u32)> = Vec::new();
-                let mut all_cold_pc_slow: Vec<(usize, u32)> = Vec::new();
-                let mut all_cold_charge: Vec<(usize, usize, usize, u32)> = Vec::new();
-                let mut all_cold_ret: Vec<(usize, u32, u32)> = Vec::new();
-                let mut all_cold_add_nn: Vec<(usize, usize, usize, u16, u16, u16)> = Vec::new();
-                let mut all_cold_cond_jump: Vec<(usize, usize, u16, u32, bool, usize)> = Vec::new();
-                let mut all_cold_ge_tgt: Vec<(usize, usize, usize, u16, u16, u16, u8, bool, bool, bool)> = Vec::new();
-                let mut all_cold_ge_tgt_imm: Vec<(usize, usize, usize, u16, u16, u8, u64, bool, bool)> = Vec::new();
-                let mut all_cold_ge_tgt_in: Vec<(usize, usize, u16, bool)> = Vec::new();
-                let mut all_cold_cj_cmp_nn: Vec<(usize, usize, u8, bool, usize, usize)> = Vec::new();
-                let mut all_cold_cj_cmp_nn_imm: Vec<(usize, usize, u8, bool, u64, usize, usize)> = Vec::new();
-                let mut all_cold_cmp2_nn: Vec<(usize, usize, u8, usize)> = Vec::new();
-                let mut all_cold_lc_cmp_nn: Vec<(usize, usize, u8, bool, usize, usize)> = Vec::new();
-                let mut all_cold_lc_cmp_nn_imm: Vec<(usize, usize, u8, bool, u64, usize, usize)> = Vec::new();
-                let mut all_cold_lc_exit: Vec<(usize, u32)> = Vec::new();
-                let mut all_cold_unpack_list: Vec<(usize, usize, u16, u16, usize)> = Vec::new();
-                let mut all_cold_for_range: Vec<(usize, usize, usize, usize)> = Vec::new();
+                let all_cold_slow = &mut sc.all_cold_slow; all_cold_slow.clear();
+                let all_cold_pc_slow = &mut sc.all_cold_pc_slow; all_cold_pc_slow.clear();
+                let all_cold_charge = &mut sc.all_cold_charge; all_cold_charge.clear();
+                let all_cold_ret = &mut sc.all_cold_ret; all_cold_ret.clear();
+                let all_cold_add_nn = &mut sc.all_cold_add_nn; all_cold_add_nn.clear();
+                let all_cold_cond_jump = &mut sc.all_cold_cond_jump; all_cold_cond_jump.clear();
+                let all_cold_ge_tgt = &mut sc.all_cold_ge_tgt; all_cold_ge_tgt.clear();
+                let all_cold_ge_tgt_imm = &mut sc.all_cold_ge_tgt_imm; all_cold_ge_tgt_imm.clear();
+                let all_cold_ge_tgt_in = &mut sc.all_cold_ge_tgt_in; all_cold_ge_tgt_in.clear();
+                let all_cold_cj_cmp_nn = &mut sc.all_cold_cj_cmp_nn; all_cold_cj_cmp_nn.clear();
+                let all_cold_cj_cmp_nn_imm = &mut sc.all_cold_cj_cmp_nn_imm; all_cold_cj_cmp_nn_imm.clear();
+                let all_cold_cmp2_nn = &mut sc.all_cold_cmp2_nn; all_cold_cmp2_nn.clear();
+                let all_cold_lc_cmp_nn = &mut sc.all_cold_lc_cmp_nn; all_cold_lc_cmp_nn.clear();
+                let all_cold_lc_cmp_nn_imm = &mut sc.all_cold_lc_cmp_nn_imm; all_cold_lc_cmp_nn_imm.clear();
+                let all_cold_lc_exit = &mut sc.all_cold_lc_exit; all_cold_lc_exit.clear();
+                let all_cold_unpack_list = &mut sc.all_cold_unpack_list; all_cold_unpack_list.clear();
+                let all_cold_for_range = &mut sc.all_cold_for_range; all_cold_for_range.clear();
                 // Unpack (count > 4) other than a matching tuple: (lbl_stub, slow, src, dst_start, count, next_pc)
-                let mut all_cold_unpack_n: Vec<(usize, usize, u16, u16, u16, usize)> = Vec::new();
+                let all_cold_unpack_n = &mut sc.all_cold_unpack_n; all_cold_unpack_n.clear();
                 // GetIdx: (lbl_stub, lbl_join, slow, add the stub's extra op cost)
-                let mut all_cold_getidx: Vec<(usize, usize, usize, usize, bool)> = Vec::new();
+                let all_cold_getidx = &mut sc.all_cold_getidx; all_cold_getidx.clear();
                 // ForNext: (lbl_tup, lbl_stub, lbl_exh, lbl_got, lbl_next, lbl_end, slow, dst)
-                let mut all_cold_for_next: Vec<(usize, usize, usize, usize, usize, usize, usize, u16)> = Vec::new();
+                let all_cold_for_next = &mut sc.all_cold_for_next; all_cold_for_next.clear();
                 // ForNext+Unpack2/Unpack(3..4) cold fallback: (lbl_u2_fail, t_reg, next_u2_lbl)
-                let mut all_cold_for_next_u2: Vec<(usize, u16, usize)> = Vec::new();
+                let all_cold_for_next_u2 = &mut sc.all_cold_for_next_u2; all_cold_for_next_u2.clear();
                 let (
                     (tag_list, off_list_val, off_list_idx),
                     (tag_tup, off_tup_val, off_tup_idx),
                     (tag_lslice, off_lslice_val, off_lslice_idx, off_lslice_end),
                     (tag_tslice, off_tslice_val, off_tslice_idx, off_tslice_end),
                 ) = fiter_list_tup_layout();
-                let mut all_cold_fused_in: Vec<(usize, usize, usize, usize, u16, u16, u8, u32)> = Vec::new();
-                let mut all_cold_fused_getidx: Vec<(usize, usize, usize, u16, u16, u16, bool, bool)> = Vec::new();
-                let mut all_cold_fused_chk: Vec<(usize, usize, usize, u16)> = Vec::new();
-                let mut all_cold_fused_setidx: Vec<(usize, usize, usize, u16, u16, u16)> = Vec::new();
+                let all_cold_fused_in = &mut sc.all_cold_fused_in; all_cold_fused_in.clear();
+                let all_cold_fused_getidx = &mut sc.all_cold_fused_getidx; all_cold_fused_getidx.clear();
+                let all_cold_fused_chk = &mut sc.all_cold_fused_chk; all_cold_fused_chk.clear();
+                let all_cold_fused_setidx = &mut sc.all_cold_fused_setidx; all_cold_fused_setidx.clear();
 
                 let nregs = func.num_regs as usize;
                 let nlocals = func.num_locals as usize;
-                let has_dot_attr = func.insts.iter().any(|i| matches!(i, FInst::DotAttr(..) | FInst::CallDyn(..)));
+                let has_dot_attr = finsts.iter().any(|i| matches!(i, FInst::DotAttr(..) | FInst::CallDyn(..)));
 
-                // --- Flow-sensitive static per-PC analysis (320-bit: covers mz_serve3/play/mixed_ham/etc.!) ---
-                #[derive(Clone, Copy, PartialEq, Eq)]
-                struct Bits320([u64; 5]);
-                impl Bits320 {
-                    const ZERO: Self = Bits320([0; 5]);
-                    #[inline(always)]
-                    fn ones(cnt: usize) -> Self {
-                        let mut w = [0u64; 5];
-                        let mut rem = cnt.min(320);
-                        for i in 0..5 {
-                            if rem >= 64 { w[i] = !0u64; rem -= 64; }
-                            else if rem > 0 { w[i] = (1u64 << rem) - 1; break; }
-                            else { break; }
-                        }
-                        Bits320(w)
-                    }
-                    #[inline(always)]
-                    fn has(&self, r: u16) -> bool {
-                        let ri = r as usize;
-                        ri < 320 && (self.0[ri >> 6] & (1u64 << (ri & 63))) != 0
-                    }
-                    #[inline(always)]
-                    fn set(&mut self, r: u16, val: bool) {
-                        let ri = r as usize;
-                        if ri < 320 {
-                            let b = 1u64 << (ri & 63);
-                            if val { self.0[ri >> 6] |= b; } else { self.0[ri >> 6] &= !b; }
-                        }
-                    }
-                    // (all five words: the ones past nw are zero in every set, no register being
-                    // that high, so they stay zero and never count as a change)
-                    #[inline(always)]
-                    fn and_in_place(&mut self, o: &Self, _nw: usize) -> bool {
-                        let mut ch = 0u64;
-                        for i in 0..5 {
-                            let v = self.0[i] & o.0[i];
-                            ch |= v ^ self.0[i];
-                            self.0[i] = v;
-                        }
-                        ch != 0
-                    }
-                    #[inline(always)]
-                    fn and_not(&mut self, mask: &Self, _nw: usize) {
-                        for i in 0..5 { self.0[i] &= !mask.0[i]; }
-                    }
-                    #[inline(always)]
-                    fn or_not_masked(&mut self, src: &Self, all: &Self, nw: usize) {
-                        for i in 0..nw { self.0[i] |= (!src.0[i]) & all.0[i]; }
-                    }
-                }
-                let nl320 = nlocals.min(320);
-                let nr320 = nregs.min(320);
-                let nw = ((nr320 + 63) >> 6).min(5);
-                let mut cell_mask = Bits320::ZERO;
-                for &cl in &func.cell_locals {
-                    cell_mask.set(cl, true);
-                }
-                let all_mask = Bits320::ones(nr320);
-                let mut in_def = vec![Bits320::ZERO; n];
-                let mut in_num = vec![Bits320::ZERO; n];
-                let mut in_not_heap = vec![Bits320::ZERO; n];
-                let mut reachable = vec![false; n];
-                let mut dirty = vec![false; n];
-                let mut ever_heap_mask = cell_mask;
-                {
-                    let pm = Bits320::ones((func.num_params as usize).min(nr320));
-                    for i in 0..nw { ever_heap_mask.0[i] |= pm.0[i]; }
-                }
-                if n > 0 && nw > 0 {
-                    let np = func.num_params as usize;
-                    let nd = func.num_defaults as usize;
-                    let req = np.saturating_sub(nd);
-                    let mut min_dirty: usize = usize::MAX;
-                    let mut seed = |ep: usize, assigned_params: usize| {
-                        if ep >= n { return; }
-                        let mut m = Bits320::ones(assigned_params.min(nl320));
-                        m.and_not(&cell_mask, nw);
-                        let pmask = Bits320::ones(assigned_params.min(nr320));
-                        let mut nh = all_mask;
-                        nh.and_not(&pmask, nw);
-                        nh.and_not(&cell_mask, nw);
-                        if !reachable[ep] {
-                            reachable[ep] = true;
-                            dirty[ep] = true;
-                            in_def[ep] = m;
-                            in_num[ep] = Bits320::ZERO;
-                            in_not_heap[ep] = nh;
-                            if ep < min_dirty { min_dirty = ep; }
-                        } else {
-                            let c1 = in_def[ep].and_in_place(&m, nw);
-                            let c2 = in_num[ep].and_in_place(&Bits320::ZERO, nw);
-                            let c3 = in_not_heap[ep].and_in_place(&nh, nw);
-                            if c1 || c2 || c3 {
-                                dirty[ep] = true;
-                                if ep < min_dirty { min_dirty = ep; }
-                            }
-                        }
-                    };
-                    if func.default_entry_pcs.is_empty() {
-                        seed(0, np);
-                    } else {
-                        for (k, &ep) in func.default_entry_pcs.iter().enumerate() {
-                            seed(ep as usize, req + k);
-                        }
-                    }
-                    let set_l = |m: &mut Bits320, r: u16| {
-                        if (r as usize) < nl320 && !cell_mask.has(r) {
-                            m.set(r, true);
-                        }
-                    };
-                    #[inline(always)]
-                    fn step_types(inst: FInst, mut cn: Bits320, mut cnh: Bits320, cell_mask: &Bits320, nw: usize) -> (Bits320, Bits320) {
-                        match inst {
-                            FInst::LoadConst(d, v) | FInst::LoadConstStatic(d, v) => {
-                                cn.set(d, v < QNAN_BASE);
-                                cnh.set(d, v < HEAP_BASE);
-                            }
-                            FInst::Mov(d, s) | FInst::LoadLocal(d, s) | FInst::StoreLocal(d, s) => {
-                                let sn = cn.has(s);
-                                let snh = cnh.has(s);
-                                cn.set(d, sn);
-                                cnh.set(d, snh);
-                            }
-                            FInst::AugLocal(d, rhs, aug) => {
-                                if aug == AUG_ADD || aug == AUG_MUL {
-                                    let isn = cn.has(d) && cn.has(rhs);
-                                    cn.set(d, isn);
-                                    cnh.set(d, isn);
-                                } else {
-                                    cn.set(d, true);
-                                    cnh.set(d, true);
-                                }
-                            }
-                            FInst::AugLocalImm(d, aug, _) => {
-                                if aug == AUG_ADD || aug == AUG_MUL {
-                                    let isn = cn.has(d);
-                                    cn.set(d, isn);
-                                    cnh.set(d, isn);
-                                } else {
-                                    cn.set(d, true);
-                                    cnh.set(d, true);
-                                }
-                            }
-                            FInst::Add(d, a_r, b_r) | FInst::Mul(d, a_r, b_r) => {
-                                let isn = cn.has(a_r) && cn.has(b_r);
-                                cn.set(d, isn);
-                                cnh.set(d, isn);
-                            }
-                            FInst::Sub(d, ..) | FInst::Div(d, ..) | FInst::FloorDiv(d, ..)
-                            | FInst::Mod(d, ..) | FInst::Pow(d, ..)
-                            | FInst::AddImm(d, ..) | FInst::SubImm(d, ..)
-                            | FInst::UnaryPos(d, _) | FInst::UnaryNeg(d, _)
-                            | FInst::ForRangeNext(d, _) => {
-                                cn.set(d, true);
-                                cnh.set(d, true);
-                            }
-                            FInst::UnaryNot(d, _) | FInst::Cmp2(d, ..) | FInst::CmpChain(d, ..) => {
-                                cn.set(d, false);
-                                cnh.set(d, true);
-                            }
-                            FInst::CallBuiltin(d, bidx, arg_start, argc, _) => {
-                                let is_num = matches!(
-                                    bidx,
-                                    B_LEN | B_ABS | B_GET_POS_X | B_GET_POS_Y | B_GET_WORLD_SIZE
-                                        | B_GET_WATER | B_GET_TIME | B_NUM_ITEMS | B_NUM_DRONES
-                                        | B_MAX_DRONES | B_NUM_UNLOCKED | B_GET_TICK_COUNT | B_RANDOM
-                                ) || (matches!(bidx, B_MIN | B_MAX) && argc == 2
-                                    && cn.has(arg_start)
-                                    && cn.has(arg_start + 1));
-                                let is_nh = is_num
-                                    || matches!(
-                                        bidx,
-                                        B_CAN_HARVEST | B_GET_ENTITY_TYPE | B_GET_GROUND_TYPE
-                                            | B_CAN_MOVE | B_MOVE | B_HARVEST | B_PLANT | B_TILL
-                                            | B_SWAP | B_USE_ITEM | B_CLEAR | B_UNLOCK
-                                            | B_CHANGE_HAT | B_SET_EXECUTION_SPEED
-                                            | B_SET_WORLD_SIZE | B_DO_A_FLIP | B_PET_THE_PIGGY
-                                            | B_PRINT | B_QUICK_PRINT | B_HAS_FINISHED | B_MEASURE
-                                    )
-                                    || (matches!(bidx, B_MIN | B_MAX)
-                                        && (0..argc as u16).all(|k| cnh.has(arg_start + k)));
-                                cn.set(d, is_num);
-                                cnh.set(d, is_nh);
-                            }
-                            FInst::CallMethod(d, bidx, ..) => {
-                                let is_nh = matches!(bidx, B_APPEND | B_ADD | B_REMOVE | B_INSERT);
-                                cn.set(d, false);
-                                cnh.set(d, is_nh);
-                            }
-                            FInst::LoadConstStr(d, _) | FInst::LoadCell(d, _) | FInst::LoadCap(d, _)
-                            | FInst::LoadGlobal(d, _) | FInst::GetIdx(d, ..) | FInst::GetIdxImm(d, ..) | FInst::Slice(d, ..)
-                            | FInst::DotAttr(d, ..) | FInst::MkList(d, ..) | FInst::MkTuple(d, ..)
-                            | FInst::MkDict(d, ..) | FInst::MkSet(d, ..) | FInst::ForNext(d, _)
-                            | FInst::CallGlobal(d, ..) | FInst::CallDyn(d, ..)
-                            | FInst::DefLocal(d, ..) => {
-                                cn.set(d, false);
-                                cnh.set(d, false);
-                            }
-                            FInst::Unpack(_, ds, cnt) => {
-                                for k in 0..cnt {
-                                    cn.set(ds + k, false);
-                                    cnh.set(ds + k, false);
-                                }
-                            }
-                            FInst::Unpack2(src, da, db) => {
-                                let snh = cnh.has(src);
-                                cn.set(da, snh);
-                                cn.set(db, snh);
-                                cnh.set(da, snh);
-                                cnh.set(db, snh);
-                            }
-                            _ => {}
-                        }
-                        cn.and_not(cell_mask, nw);
-                        cnh.and_not(cell_mask, nw);
-                        (cn, cnh)
-                    }
-                    // Forward-order fixed-point sweep with dirty-PC skipping!
-                    while min_dirty < n {
-                        let start_pc = min_dirty;
-                        min_dirty = usize::MAX;
-                        for pc in start_pc..n {
-                            if !dirty[pc] { continue; }
-                            dirty[pc] = false;
-                            let cur = in_def[pc];
-                            let cn = in_num[pc];
-                            let cnh = in_not_heap[pc];
-                            macro_rules! prop {
-                                ($tgt:expr, $m:expr, $on:expr, $onh:expr) => {{
-                                    let tgt: usize = $tgt;
-                                    let m: Bits320 = $m;
-                                    let on: Bits320 = $on;
-                                    let onh: Bits320 = $onh;
-                                    if tgt < n {
-                                        if !reachable[tgt] {
-                                            reachable[tgt] = true;
-                                            dirty[tgt] = true;
-                                            in_def[tgt] = m;
-                                            in_num[tgt] = on;
-                                            in_not_heap[tgt] = onh;
-                                            if tgt <= pc && tgt < min_dirty { min_dirty = tgt; }
-                                        } else {
-                                            let c1 = in_def[tgt].and_in_place(&m, nw);
-                                            let c2 = in_num[tgt].and_in_place(&on, nw);
-                                            let c3 = in_not_heap[tgt].and_in_place(&onh, nw);
-                                            if c1 || c2 || c3 {
-                                                dirty[tgt] = true;
-                                                if tgt <= pc && tgt < min_dirty {
-                                                    min_dirty = tgt;
-                                                }
-                                            }
-                                        }
-                                    }
-                                }};
-                            }
-                            let inst = func.insts[pc];
-                            match inst {
-                                FInst::Jump(t) | FInst::BrkCont(t) => prop!(t as usize, cur, cn, cnh),
-                                FInst::Return(_) | FInst::ReturnNone | FInst::Fail(_) => {}
-                                FInst::JumpIfFalseCharge(_, t) | FInst::JumpIfTrueCharge(_, t)
-                                | FInst::CondJumpFirst(_, t, _) => {
-                                    prop!(pc + 1, cur, cn, cnh);
-                                    prop!(t as usize, cur, cn, cnh);
-                                }
-                                FInst::IfLit(b, t) => prop!(if b { pc + 1 } else { t as usize }, cur, cn, cnh),
-                                FInst::CmpJumpFirst(_, _, d_tmp, _, els)
-                                | FInst::CmpImmJumpFirst(_, d_tmp, _, _, els) => {
-                                    let mut cn1 = cn;
-                                    let mut cnh1 = cnh;
-                                    cn1.set(d_tmp, false);
-                                    if !cell_mask.has(d_tmp) { cnh1.set(d_tmp, true); }
-                                    prop!(pc + 1, cur, cn1, cnh1);
-                                    prop!(pc + 2, cur, cn, cnh);
-                                    prop!(els as usize, cur, cn, cnh);
-                                }
-                                FInst::LoopCond(_, body, els, _)
-                                | FInst::CmpLoopCond(_, _, _, body, els)
-                                | FInst::CmpImmLoopCond(_, _, _, body, els) => {
-                                    prop!(body as usize, cur, cn, cnh);
-                                    prop!(els as usize, cur, cn, cnh);
-                                }
-                                FInst::ForRangeNext(lid, end_pc) => {
-                                    prop!(end_pc as usize, cur, cn, cnh);
-                                    let mut m = cur;
-                                    set_l(&mut m, lid);
-                                    let (on, onh) = step_types(inst, cn, cnh, &cell_mask, nw);
-                                    prop!(pc + 1, m, on, onh);
-                                }
-                                FInst::ForNext(dst, end_pc) => {
-                                    prop!(end_pc as usize, cur, cn, cnh);
-                                    let mut m = cur;
-                                    set_l(&mut m, dst);
-                                    let (on, onh) = step_types(inst, cn, cnh, &cell_mask, nw);
-                                    prop!(pc + 1, m, on, onh);
-                                }
-                                FInst::StoreLocal(lid, _) | FInst::AugLocal(lid, _, _) | FInst::AugLocalImm(lid, _, _) => {
-                                    let mut m = cur;
-                                    set_l(&mut m, lid);
-                                    let (on, onh) = step_types(inst, cn, cnh, &cell_mask, nw);
-                                    prop!(pc + 1, m, on, onh);
-                                }
-                                FInst::DefLocal(lid, _, _, false) => {
-                                    let mut m = cur;
-                                    set_l(&mut m, lid);
-                                    let (on, onh) = step_types(inst, cn, cnh, &cell_mask, nw);
-                                    prop!(pc + 1, m, on, onh);
-                                }
-                                FInst::Unpack(_, ds, cnt) => {
-                                    let mut m = cur;
-                                    for k in 0..cnt { set_l(&mut m, ds + k); }
-                                    let (on, onh) = step_types(inst, cn, cnh, &cell_mask, nw);
-                                    prop!(pc + 1, m, on, onh);
-                                }
-                                FInst::Unpack2(_, da, db) => {
-                                    let mut m = cur;
-                                    set_l(&mut m, da);
-                                    set_l(&mut m, db);
-                                    let (on, onh) = step_types(inst, cn, cnh, &cell_mask, nw);
-                                    prop!(pc + 1, m, on, onh);
-                                }
-                                _ => {
-                                    let (on, onh) = step_types(inst, cn, cnh, &cell_mask, nw);
-                                    prop!(pc + 1, cur, on, onh);
-                                }
-                            }
-                        }
-                    }
-                    for pc in 0..n {
-                        if !reachable[pc] {
-                            in_def[pc] = Bits320::ZERO;
-                            in_num[pc] = Bits320::ZERO;
-                            in_not_heap[pc] = Bits320::ZERO;
-                        } else {
-                            ever_heap_mask.or_not_masked(&in_not_heap[pc], &all_mask, nw);
-                            let (_, onh) = step_types(func.insts[pc], in_num[pc], in_not_heap[pc], &cell_mask, nw);
-                            ever_heap_mask.or_not_masked(&onh, &all_mask, nw);
-                        }
-                    }
-                }
-                let hregs: Box<[u16]> = (0..nregs)
-                    .filter(|&r| r >= nr320 || ever_heap_mask.has(r as u16))
-                    .map(|r| r as u16)
-                    .collect::<Vec<_>>()
-                    .into_boxed_slice();
+                // --- Flow-sensitive static per-PC analysis (specialized Bits64 for nregs <= 64, Bits320 otherwise!) ---
+                let use64 = nregs <= 64;
+                let hregs: Box<[u16]> = if use64 {
+                    run_dataflow::<Bits64>(func, finsts, &mut sc.in_def64, &mut sc.in_num64, &mut sc.in_nh64, &mut sc.reachable, &mut sc.dirty)
+                } else {
+                    run_dataflow::<Bits320>(func, finsts, &mut sc.in_def320, &mut sc.in_num320, &mut sc.in_nh320, &mut sc.reachable, &mut sc.dirty)
+                };
+                let in_def64 = &sc.in_def64;
+                let in_num64 = &sc.in_num64;
+                let in_nh64 = &sc.in_nh64;
+                let in_def320 = &sc.in_def320;
+                let in_num320 = &sc.in_num320;
+                let in_nh320 = &sc.in_nh320;
+                let def_has = |pc: usize, r: u16| -> bool {
+                    if use64 { in_def64[pc].has(r) } else { in_def320[pc].has(r) }
+                };
+                let num_has = |pc: usize, r: u16| -> bool {
+                    if use64 { in_num64[pc].has(r) } else { in_num320[pc].has(r) }
+                };
+                let nh_has = |pc: usize, r: u16| -> bool {
+                    if use64 { in_nh64[pc].has(r) } else { in_nh320[pc].has(r) }
+                };
                 // Unrolled decrement of every register that may hold a heap value, shared by the
                 // function's Return sites through return_fast_stub (called at RSP = 8 mod 16; clobbers
                 // RDX + flags only, so the stub's R8..R11/RDI survive).
                 let lbl_ret_dec = a.new_label();
 
-                let mut pc_labels: Vec<usize> = (0..=n).map(|_| a.new_label()).collect();
-                let mut pc_offs: Vec<u32> = vec![0; n + 1];
+                let pc_labels = &mut sc.pc_labels;
+                pc_labels.clear();
+                pc_labels.reserve(n + 1);
+                for _ in 0..=n { pc_labels.push(a.new_label()); }
+                let pc_offs = &mut sc.pc_offs;
+                pc_offs.clear();
+                pc_offs.resize(n + 1, 0);
                 let has_static_local = func.has_static_local;
 
                 // Identify CondJumpFirst slots immediately after CmpJumpFirst that are never jumped to
                 // directly: emit them natively in the cold arena so CmpJumpFirst falls straight through!
                 // Also mark fused dict-get / dict-set follow-up slots cold when not jump targets!
-                let mut dead_cond_jump = vec![false; n];
-                let mut fused_cold_slow = vec![false; n];
-                let mut fused_in_kind = vec![0u8; n]; // 1 = in+GetIdx, 2 = not_in+CheckIndexable+SetIdx
-                let mut is_tgt = vec![false; n + 1];
+                let dead_cond_jump = &mut sc.dead_cond_jump; dead_cond_jump.clear(); dead_cond_jump.resize(n, false);
+                let fused_cold_slow = &mut sc.fused_cold_slow; fused_cold_slow.clear(); fused_cold_slow.resize(n, false);
+                let fused_in_kind = &mut sc.fused_in_kind; fused_in_kind.clear(); fused_in_kind.resize(n, 0);
+                let is_tgt = &mut sc.is_tgt; is_tgt.clear(); is_tgt.resize(n + 1, false);
                 if n > 0 { is_tgt[0] = true; }
                 for &ep in &func.default_entry_pcs {
                     let eu = ep as usize;
                     if eu <= n { is_tgt[eu] = true; }
                 }
                 {
-                    for &inst in &func.insts {
+                    for &inst in finsts {
                         let mut mark = |t: u32| {
                             let tu = t as usize;
                             if tu <= n { is_tgt[tu] = true; }
@@ -59030,29 +60361,29 @@ mod fast_exec {
                         }
                     }
                     for pc in 0..n.saturating_sub(1) {
-                        let pair = match func.insts[pc] {
+                        let pair = match finsts[pc] {
                             FInst::CmpJumpFirst(_, _, dst_tmp, code, _) => Some((dst_tmp, code & 0x7f)),
                             FInst::CmpImmJumpFirst(_, dst_tmp, code, _, _) => Some((dst_tmp, code & 0x7f)),
                             _ => None,
                         };
                         if let Some((dst_tmp, cop)) = pair {
                             if (cop <= COP_GE || cop == COP_IN || cop == COP_NOT_IN)
-                                && matches!(func.insts[pc + 1], FInst::CondJumpFirst(r, _, _) if r == dst_tmp)
+                                && matches!(finsts[pc + 1], FInst::CondJumpFirst(r, _, _) if r == dst_tmp)
                                 && !is_tgt[pc + 1]
                             {
                                 dead_cond_jump[pc + 1] = true;
-                                if let FInst::CmpJumpFirst(ra, rb, _, code, _) = func.insts[pc] {
+                                if let FInst::CmpJumpFirst(ra, rb, _, code, _) = finsts[pc] {
                                     let items_spin = (code & 0x80) != 0;
                                     if !items_spin && cop == COP_IN && pc + 2 < n
-                                        && matches!(func.insts[pc + 2], FInst::GetIdx(_, rt, ri) if rt == rb && ri == ra)
+                                        && matches!(finsts[pc + 2], FInst::GetIdx(_, rt, ri) if rt == rb && ri == ra)
                                     {
                                         fused_in_kind[pc] = 1;
                                         if !is_tgt[pc + 2] {
                                             fused_cold_slow[pc + 2] = true;
                                         }
                                     } else if !items_spin && cop == COP_NOT_IN && pc + 3 < n
-                                        && matches!(func.insts[pc + 2], FInst::CheckIndexable(rt) if rt == rb)
-                                        && matches!(func.insts[pc + 3], FInst::SetIdx(rt, ri, _, AUG_EQ) if rt == rb && ri == ra)
+                                        && matches!(finsts[pc + 2], FInst::CheckIndexable(rt) if rt == rb)
+                                        && matches!(finsts[pc + 3], FInst::SetIdx(rt, ri, _, AUG_EQ) if rt == rb && ri == ra)
                                     {
                                         fused_in_kind[pc] = 2;
                                         if !is_tgt[pc + 2] && !is_tgt[pc + 3] {
@@ -59068,11 +60399,12 @@ mod fast_exec {
 
                 // Fast 64-bit temp-only backward liveness (outlined to keep compile_fn_lazy small!)
                 let ntmps = nregs.saturating_sub(nlocals).min(64);
-                let live_tmp: Vec<u64> = if (opt_fornext || opt_unot || opt_mktup2 || opt_fconst) && n > 1 && ntmps > 0 {
-                    compute_live_tmp(func)
+                let live_tmp = &mut sc.live_tmp;
+                if (opt_fornext || opt_unot || opt_mktup2 || opt_fconst) && n > 1 && ntmps > 0 {
+                    compute_live_tmp_into(func, finsts, live_tmp);
                 } else {
-                    Vec::new()
-                };
+                    live_tmp.clear();
+                }
                 let is_tmp_dead = |t: u16, at_pc: usize| -> bool {
                     if (t as usize) < nlocals || (t as usize) >= nlocals + ntmps || live_tmp.is_empty() {
                         return false;
@@ -59170,7 +60502,7 @@ mod fast_exec {
 
                 let mut ipc = 0usize;
                 while ipc < n {
-                    let mut inst = func.insts[ipc];
+                    let mut inst = finsts[ipc];
                     if dead_cond_jump[ipc] {
                         if let FInst::CondJumpFirst(r, else_pc, items_spin) = inst {
                             let slow_c = mk_slow!(ipc);
@@ -59183,7 +60515,7 @@ mod fast_exec {
                         let slow_c = mk_slow!(ipc);
                         match inst {
                             FInst::GetIdx(dst, rt, ri) => {
-                                all_cold_fused_getidx.push((pc_labels[ipc], slow_c, ipc, dst, rt, ri, in_num[ipc].has(ri), in_not_heap[ipc].has(dst)));
+                                all_cold_fused_getidx.push((pc_labels[ipc], slow_c, ipc, dst, rt, ri, num_has(ipc, ri), nh_has(ipc, dst)));
                             }
                             FInst::CheckIndexable(rt) => {
                                 all_cold_fused_chk.push((pc_labels[ipc], slow_c, ipc, rt));
@@ -59209,7 +60541,7 @@ mod fast_exec {
                     let next_open = ipc + 1 < n && !is_tgt[ipc + 1] && !dead_cond_jump[ipc + 1] && !fused_cold_slow[ipc + 1];
                     match inst {
                         FInst::ForNext(t, _) if opt_fornext && next_open && (t as usize) >= nlocals => {
-                            match func.insts[ipc + 1] {
+                            match finsts[ipc + 1] {
                                 FInst::StoreLocal(lid, src)
                                     if src == t && lid != t && is_tmp_dead(t, ipc + 2) =>
                                 {
@@ -59230,7 +60562,7 @@ mod fast_exec {
                             }
                         }
                         FInst::UnaryNot(t, src) if opt_unot && next_open && (t as usize) >= nlocals => {
-                            let ok = match func.insts[ipc + 1] {
+                            let ok = match finsts[ipc + 1] {
                                 FInst::CondJumpFirst(r, els, _) => {
                                     r == t && is_tmp_dead(t, ipc + 2) && is_tmp_dead(t, els as usize)
                                 }
@@ -59242,21 +60574,21 @@ mod fast_exec {
                             if ok {
                                 funot = Some((ipc, src));
                                 ipc += 1;
-                                inst = func.insts[ipc];
+                                inst = finsts[ipc];
                             }
                         }
                         FInst::LoadLocal(..) | FInst::LoadConst(..) if next_open => {
                             if opt_mktup2 && ipc + 2 < n && !is_tgt[ipc + 2] && !dead_cond_jump[ipc + 2] && !fused_cold_slow[ipc + 2] {
-                                if let FInst::MkTuple(dst, s, 2) = func.insts[ipc + 2] {
+                                if let FInst::MkTuple(dst, s, 2) = finsts[ipc + 2] {
                                     if (s as usize) >= nlocals {
                                         let op0 = match inst {
-                                            FInst::LoadLocal(d, l) if d == s && in_def[ipc].has(l) => Some((false, l as u64)),
+                                            FInst::LoadLocal(d, l) if d == s && def_has(ipc, l) => Some((false, l as u64)),
                                             FInst::LoadConst(d, v) if d == s => Some((true, v)),
                                             _ => None,
                                         };
                                         let op1 = if op0.is_some() {
-                                            match func.insts[ipc + 1] {
-                                                FInst::LoadLocal(d, l) if d == s + 1 && in_def[ipc + 1].has(l) => Some((false, l as u64)),
+                                            match finsts[ipc + 1] {
+                                                FInst::LoadLocal(d, l) if d == s + 1 && def_has(ipc + 1, l) => Some((false, l as u64)),
                                                 FInst::LoadConst(d, v) if d == s + 1 => Some((true, v)),
                                                 _ => None,
                                             }
@@ -59269,19 +60601,19 @@ mod fast_exec {
                                             {
                                                 fmt2 = Some((ipc, o0, o1));
                                                 ipc += 2;
-                                                inst = func.insts[ipc];
+                                                inst = finsts[ipc];
                                             }
                                         }
                                     }
                                 }
                             }
-                            if fmt2.is_none() && opt_fconst && (!has_dot_attr || !matches!(func.insts.get(ipc + 2), Some(FInst::DotAttr(..)))) {
+                            if fmt2.is_none() && opt_fconst && (!has_dot_attr || !matches!(finsts.get(ipc + 2), Some(FInst::DotAttr(..)))) {
                                 if let FInst::LoadConst(t, val) = inst {
                                     if (t as usize) >= nlocals {
                                         let dead_after = |dst: Option<u16>| {
                                             dst == Some(t) || is_tmp_dead(t, ipc + 2)
                                         };
-                                        let ok = match func.insts[ipc + 1] {
+                                        let ok = match finsts[ipc + 1] {
                                             FInst::Mod(d, ra, rb) => rb == t && ra != t && pow2_int_k(val).is_some() && dead_after(Some(d)),
                                             FInst::FloorDiv(d, ra, rb) => has_sse41 && rb == t && ra != t && pow2_int_k(val).is_some() && dead_after(Some(d)),
                                             FInst::Mul(d, ra, rb) | FInst::Add(d, ra, rb) => val < QNAN_BASE && (ra == t || rb == t) && ra != rb && dead_after(Some(d)),
@@ -59294,7 +60626,7 @@ mod fast_exec {
                                         if ok {
                                             fc = Some((ipc, val, t));
                                             ipc += 1;
-                                            inst = func.insts[ipc];
+                                            inst = finsts[ipc];
                                         }
                                     }
                                 }
@@ -59313,14 +60645,14 @@ mod fast_exec {
                         a.bind(pc_labels[ipc]);
                         pc_offs[ipc] = a.pos() as u32;
                     }
-                    if pm2 { a.pmark(|| format!("F{}:{}:{}:L{}", func.name, ipc, finst_kind_name(&inst), func.line_at(ipc as u32))); }
+                    if pm2 { a.pmark(|| format!("F{}:{}:{}:L{}", func.name, ipc, finst_kind_name(&inst), prog.line_at(fid, ipc as u32))); }
                     let next_pc = ipc + 1;
-                    let cur_num = in_num[entry_pc];
-                    cur_nh = in_not_heap[entry_pc];
+                    let cur_num = if use64 { Bits320([in_num64[entry_pc].0, 0, 0, 0, 0]) } else { in_num320[entry_pc] };
+                    cur_nh = if use64 { Bits320([in_nh64[entry_pc].0, 0, 0, 0, 0]) } else { in_nh320[entry_pc] };
                     let r_is_num = |r: u16| -> bool { cur_num.has(r) };
                     let r_not_heap = |r: u16| -> bool { cur_nh.has(r) };
                     let r_is_def = |r: u16| -> bool {
-                        (r as usize) >= nlocals || in_def[entry_pc].has(r)
+                        (r as usize) >= nlocals || def_has(entry_pc, r)
                     };
                     macro_rules! finish_fs {
                         ($d:expr) => {{
@@ -59357,7 +60689,7 @@ mod fast_exec {
                         }
                         FInst::LoadLocal(dst, lid) => {
                             a.mov_rm(RAX, R13, (lid as i32) * 8);
-                            let is_def = in_def[ipc].has(lid);
+                            let is_def = def_has(ipc, lid);
                             if !is_def {
                                 let slow = mk_slow!(ipc);
                                 a.cmp_rm(RAX, R15, OFF_UNASSIGNED);
@@ -60466,7 +61798,7 @@ mod fast_exec {
                             let fk = fused_in_kind[ipc];
                             if fk == 1 {
                                 // Peephole 1: `if k in d: dst = d[k]` (single flat_get64 probe; native cold fallback!)
-                                let FInst::GetIdx(gdst, _, _) = func.insts[ipc + 2] else { unreachable!() };
+                                let FInst::GetIdx(gdst, _, _) = finsts[ipc + 2] else { unreachable!() };
                                 let lbl_hit = a.new_label();
                                 let lbl_unfused = a.new_label();
                                 let lbl_ge = a.new_label();
@@ -60490,7 +61822,7 @@ mod fast_exec {
                                 a.add_rr(RBX, RCX);
                                 a.mov_rm(RDX, R13, (gdst as i32) * 8);
                                 a.mov_mr(R13, (gdst as i32) * 8, RAX);
-                                if !in_not_heap[ipc + 2].has(gdst) {
+                                if !nh_has(ipc + 2, gdst) {
                                     a.cmp_rm(RDX, R15, OFF_HEAP);
                                     let sk = a.jcc8_start(CC_B);
                                     a.dec_rdx_inline(lbl_drop_rs);
@@ -60501,7 +61833,7 @@ mod fast_exec {
                                 }
                             } else if fk == 2 {
                                 // Peephole 2: `if k not in d: d[k] = rhs` (single flat_get64 probe + immediate insert; native cold fallback!)
-                                let FInst::SetIdx(_, _, rr, _) = func.insts[ipc + 3] else { unreachable!() };
+                                let FInst::SetIdx(_, _, rr, _) = finsts[ipc + 3] else { unreachable!() };
                                 let lbl_ins = a.new_label();
                                 let lbl_unfused = a.new_label();
                                 let lbl_ge = a.new_label();
@@ -60790,7 +62122,7 @@ mod fast_exec {
                             a.mov_rr(RDI, R15);
                             a.mov32_ri(RSI, (dst as u32) | ((base as u32) << 16));
                             a.mov32_ri(RDX, cidx);
-                            a.call_abs(jit_cmp_chain as *const () as usize);
+                            a.call_helper(H_CMP_CHAIN);
                             a.test_rr(RAX, RAX);
                             a.jcc(CC_S, slow);
                             a.add_rr(RBX, RAX);
@@ -60801,7 +62133,7 @@ mod fast_exec {
                             a.mov_rr(RDI, R15);
                             a.mov32_ri(RSI, (dst as u32) | ((r_obj as u32) << 16));
                             a.mov64_ri(RDX, (sidx as u64) | ((fgid as u64) << 32));
-                            a.call_abs(jit_dot_attr_fast as *const () as usize);
+                            a.call_helper(H_DOT_ATTR_FAST);
                             a.test_rr(RAX, RAX);
                             a.jcc(CC_S, slow);
                             a.add_rr(RBX, RAX);
@@ -60812,7 +62144,7 @@ mod fast_exec {
                             a.mov_rr(RDI, R15);
                             a.mov32_ri(RSI, (dst as u32) | ((rt as u32) << 16));
                             a.mov32_ri(RDX, (arg_start as u32) | ((nargs as u32) << 16));
-                            a.call_abs(jit_slice_fast as *const () as usize);
+                            a.call_helper(H_SLICE_FAST);
                             a.test_rr(RAX, RAX);
                             a.jcc(CC_S, slow);
                             a.add_rr(RBX, RAX);
@@ -60857,7 +62189,7 @@ mod fast_exec {
                             if npairs == 0 {
                                 a.mov_rr(RDI, R15);
                                 a.xor32_rr(RSI, RSI);
-                                a.call_abs(jit_mk_map_empty as *const () as usize);
+                                a.call_helper(H_MK_MAP_EMPTY);
                                 if has_dot_attr { a.mov_m8_i8(R15, OFF_LAST_STATIC, 0); }
                                 emit_val_set_r!(dst, RAX);
                                 emit_charge!(ipc, 1, next_pc);
@@ -60876,7 +62208,7 @@ mod fast_exec {
                                 a.mov32_ri(RSI, dst as u32);
                                 a.mov32_ri(RDX, start as u32);
                                 a.mov32_ri(RCX, npairs as u32);
-                                a.call_abs(jit_mk_dict_n as *const () as usize);
+                                a.call_helper(H_MK_DICT_N);
                                 a.test_rr(RAX, RAX);
                                 a.jcc(CC_E, slow);
                                 a.add_rr(RBX, RAX);
@@ -60886,7 +62218,7 @@ mod fast_exec {
                         FInst::MkSet(dst, _, 0) => {
                             a.mov_rr(RDI, R15);
                             a.mov32_ri(RSI, 1);
-                            a.call_abs(jit_mk_map_empty as *const () as usize);
+                            a.call_helper(H_MK_MAP_EMPTY);
                             if has_dot_attr { a.mov_m8_i8(R15, OFF_LAST_STATIC, 0); }
                             emit_val_set_r!(dst, RAX);
                             emit_charge!(ipc, 1, next_pc);
@@ -61060,7 +62392,7 @@ mod fast_exec {
                             a.mov_rr(RDI, R15);
                             a.mov32_ri(RSI, (rt as u32) | ((allow_list as u32) << 16));
                             a.mov32_ri(RDX, arg_start as u32);
-                            a.call_abs(jit_slice_for_prep as *const () as usize);
+                            a.call_helper(H_SLICE_FOR_PREP);
                             a.test_rr(RAX, RAX);
                             a.jcc(CC_S, slow);
                             a.add_rr(RBX, RAX);
@@ -61268,7 +62600,7 @@ mod fast_exec {
                             emit_mark_pass_bad(&mut a);
                             a.mov_rr(RDI, R15);
                             a.mov_rm(RSI, R13, (r_obj as i32) * 8);
-                            a.call_abs(jit_list_pop0 as *const () as usize);
+                            a.call_helper(H_LIST_POP0);
                             a.cmp_rm(RAX, R15, OFF_UNASSIGNED);
                             a.jcc(CC_E, slow);
                             emit_val_set_r!(dst, RAX);
@@ -61282,7 +62614,7 @@ mod fast_exec {
                             a.mov_rr(RDI, R15);
                             a.mov32_ri(RSI, (dst as u32) | ((r_obj as u32) << 16));
                             a.mov_rm(RDX, R13, (arg_start as i32) * 8);
-                            a.call_abs(jit_list_pop1 as *const () as usize);
+                            a.call_helper(H_LIST_POP1);
                             a.test_rr(RAX, RAX);
                             a.jcc(CC_E, slow);
                             a.add_rr(RBX, RAX);
@@ -61296,7 +62628,7 @@ mod fast_exec {
                             a.mov_rr(RDI, R15);
                             a.mov_rm(RSI, R13, (r_obj as i32) * 8);
                             a.mov_rm(RDX, R13, (arg_start as i32) * 8);
-                            a.call_abs(jit_set_add as *const () as usize);
+                            a.call_helper(H_SET_ADD);
                             a.test_rr(RAX, RAX);
                             a.jcc(CC_E, slow);
                             a.add_rr(RBX, RAX);
@@ -61312,7 +62644,7 @@ mod fast_exec {
                             a.mov_rr(RDI, R15);
                             a.mov_rm(RSI, R13, (r_obj as i32) * 8);
                             a.mov_rm(RDX, R13, (arg_start as i32) * 8);
-                            a.call_abs(jit_remove_fast as *const () as usize);
+                            a.call_helper(H_REMOVE_FAST);
                             a.test_rr(RAX, RAX);
                             a.jcc(CC_E, slow);
                             a.add_rr(RBX, RAX);
@@ -61615,13 +62947,14 @@ mod fast_exec {
                 pc_offs[n] = a.pos() as u32;
 
                 // Emit cold stubs for this function into the separate cold arena region!
-                let mut cold = Asm::new_with_stubs(
+                let mut cold = std::mem::replace(&mut sc.cold, Asm::new_empty());
+                cold.reset_with_stubs(
                     LABEL_COLD_TAG,
                     &a.labels,
                     (all_cold_charge.len() * 32 + all_cold_slow.len() * 16 + all_cold_pc_slow.len() * 16 + all_cold_ret.len() * 16 + all_cold_lc_exit.len() * 32).max(64),
                 );
                 cold.pmark(|| format!("F{}:cold", func.name));
-                for &(c_lbl, r_lbl, dest_lbl, dest_pc) in &all_cold_charge {
+                for &(c_lbl, r_lbl, dest_lbl, dest_pc) in all_cold_charge.iter() {
                     if pm2 { cold.pmark(|| format!("F{}:cold_charge:{}", func.name, dest_pc)); }
                     cold.bind(c_lbl);
                     a.labels[c_lbl] = cold.labels[c_lbl];
@@ -61638,7 +62971,7 @@ mod fast_exec {
                         cold.jmp(r_lbl);
                     }
                 }
-                for &(s_lbl, ipc) in &all_cold_slow {
+                for &(s_lbl, ipc) in all_cold_slow.iter() {
                     if pm2 { cold.pmark(|| format!("F{}:cold_slow:{}", func.name, ipc)); }
                     cold.bind(s_lbl);
                     a.labels[s_lbl] = cold.labels[s_lbl];
@@ -61648,7 +62981,7 @@ mod fast_exec {
                     cold.mov32_ri(RSI, ipc);
                     cold.jmp(lbl_slow_dispatch);
                 }
-                for &(p_lbl, pc_u32) in &all_cold_pc_slow {
+                for &(p_lbl, pc_u32) in all_cold_pc_slow.iter() {
                     if pm2 { cold.pmark(|| format!("F{}:cold_pc_slow:{}", func.name, pc_u32)); }
                     cold.bind(p_lbl);
                     a.labels[p_lbl] = cold.labels[p_lbl];
@@ -61656,7 +62989,7 @@ mod fast_exec {
                     cold.mov32_ri(RSI, pc_u32);
                     cold.jmp(lbl_slow_dispatch);
                 }
-                for &(lbl_false, else_pc) in &all_cold_lc_exit {
+                for &(lbl_false, else_pc) in all_cold_lc_exit.iter() {
                     if pm2 { cold.pmark(|| format!("F{}:cold_lc_exit:{}", func.name, else_pc)); }
                     cold.bind(lbl_false);
                     a.labels[lbl_false] = cold.labels[lbl_false];
@@ -61670,7 +63003,7 @@ mod fast_exec {
                     cold.lea_r_lbl(RDX, pc_labels[else_pc as usize]);
                     cold.jmp(lbl_yield_direct);
                 }
-                for &(r_lbl, src_or_neg1, next_pc) in &all_cold_ret {
+                for &(r_lbl, src_or_neg1, next_pc) in all_cold_ret.iter() {
                     if pm2 { cold.pmark(|| format!("F{}:cold_ret:{}", func.name, next_pc)); }
                     cold.bind(r_lbl);
                     a.labels[r_lbl] = cold.labels[r_lbl];
@@ -61678,21 +63011,21 @@ mod fast_exec {
                     cold.mov32_ri(RDX, next_pc);
                     cold.jmp(lbl_return_stub);
                 }
-                for &(lbl_nn, lbl_chg, slow, dst, ra, rb) in &all_cold_add_nn {
+                for &(lbl_nn, lbl_chg, slow, dst, ra, rb) in all_cold_add_nn.iter() {
                     if pm2 { cold.pmark(|| format!("F{}:cold_add_nn", func.name)); }
                     cold.bind(lbl_nn);
                     a.labels[lbl_nn] = cold.labels[lbl_nn];
                     cold.mov_rr(RDI, R15);
                     cold.mov32_ri(RSI, (dst as u32) | ((ra as u32) << 16));
                     cold.mov32_ri(RDX, rb as u32);
-                    cold.call_abs(jit_add_non_num as *const () as usize);
+                    cold.call_helper(H_ADD_NON_NUM);
                     cold.test_rr(RAX, RAX);
                     cold.jcc(CC_S, slow);
                     cold.sub_ri(RAX, 1);
                     cold.add_rr(RBX, RAX);
                     cold.jmp(lbl_chg);
                 }
-                for &(lbl, ipc, r, else_pc, items_spin, slow_c) in &all_cold_cond_jump {
+                for &(lbl, ipc, r, else_pc, items_spin, slow_c) in all_cold_cond_jump.iter() {
                     if pm2 { cold.pmark(|| format!("F{}:cold_cond_jump:{}", func.name, ipc)); }
                     cold.bind(lbl);
                     a.labels[lbl] = cold.labels[lbl];
@@ -61724,7 +63057,7 @@ mod fast_exec {
                         cold.jmp(lbl_yield_direct);
                     }
                 }
-                for &(lbl_ge, slow, ipc, ra, rb, dst_tmp, cop, a_num, b_num, dst_nh) in &all_cold_ge_tgt {
+                for &(lbl_ge, slow, ipc, ra, rb, dst_tmp, cop, a_num, b_num, dst_nh) in all_cold_ge_tgt.iter() {
                     if pm2 { cold.pmark(|| format!("F{}:cold_ge_tgt:{}", func.name, ipc)); }
                     cold.bind(lbl_ge);
                     a.labels[lbl_ge] = cold.labels[lbl_ge];
@@ -61772,7 +63105,7 @@ mod fast_exec {
                     cold.lea_r_lbl(RDX, pc_labels[ipc + 1]);
                     cold.jmp(lbl_yield_direct);
                 }
-                for &(lbl_ge, next_pc_i, dst_tmp, dst_nh) in &all_cold_ge_tgt_in {
+                for &(lbl_ge, next_pc_i, dst_tmp, dst_nh) in all_cold_ge_tgt_in.iter() {
                     if pm2 { cold.pmark(|| format!("F{}:cold_ge_tgt_in", func.name)); }
                     cold.bind(lbl_ge);
                     a.labels[lbl_ge] = cold.labels[lbl_ge];
@@ -61790,7 +63123,7 @@ mod fast_exec {
                     cold.jcc(CC_NE, lbl_epilogue_save_op);
                     cold.jmp(pc_labels[next_pc_i]);
                 }
-                for &(lbl_unfused, slow, lbl_ge, ipc, ra, rb, cop, else_pc) in &all_cold_fused_in {
+                for &(lbl_unfused, slow, lbl_ge, ipc, ra, rb, cop, else_pc) in all_cold_fused_in.iter() {
                     if pm2 { cold.pmark(|| format!("F{}:cold_fused_in:{}", func.name, ipc)); }
                     cold.bind(lbl_unfused);
                     a.labels[lbl_unfused] = cold.labels[lbl_unfused];
@@ -61836,7 +63169,7 @@ mod fast_exec {
                     cold.lea_r_lbl(RDX, pc_labels[else_pc as usize]);
                     cold.jmp(lbl_yield_direct);
                 }
-                for &(lbl, slow, ipc, dst, rt, ri, ri_num, dst_nh) in &all_cold_fused_getidx {
+                for &(lbl, slow, ipc, dst, rt, ri, ri_num, dst_nh) in all_cold_fused_getidx.iter() {
                     if pm2 { cold.pmark(|| format!("F{}:cold_fused_getidx:{}", func.name, ipc)); }
                     cold.bind(lbl);
                     a.labels[lbl] = cold.labels[lbl];
@@ -61864,7 +63197,7 @@ mod fast_exec {
                     cold.lea_r_lbl(RDX, pc_labels[ipc + 1]);
                     cold.jmp(lbl_yield_direct);
                 }
-                for &(lbl, slow, ipc, rt) in &all_cold_fused_chk {
+                for &(lbl, slow, ipc, rt) in all_cold_fused_chk.iter() {
                     if pm2 { cold.pmark(|| format!("F{}:cold_fused_chk:{}", func.name, ipc)); }
                     cold.bind(lbl);
                     a.labels[lbl] = cold.labels[lbl];
@@ -61885,7 +63218,7 @@ mod fast_exec {
                     cold.bind(ok);
                     cold.jmp(pc_labels[ipc + 1]);
                 }
-                for &(lbl, slow, ipc, rt, ri, rr) in &all_cold_fused_setidx {
+                for &(lbl, slow, ipc, rt, ri, rr) in all_cold_fused_setidx.iter() {
                     if pm2 { cold.pmark(|| format!("F{}:cold_fused_setidx:{}", func.name, ipc)); }
                     cold.bind(lbl);
                     a.labels[lbl] = cold.labels[lbl];
@@ -61906,7 +63239,7 @@ mod fast_exec {
                     cold.lea_r_lbl(RDX, pc_labels[ipc + 1]);
                     cold.jmp(lbl_yield_direct);
                 }
-                for &(lbl_ge, slow, ipc, ra, dst_tmp, cop, imm, a_num, dst_nh) in &all_cold_ge_tgt_imm {
+                for &(lbl_ge, slow, ipc, ra, dst_tmp, cop, imm, a_num, dst_nh) in all_cold_ge_tgt_imm.iter() {
                     if pm2 { cold.pmark(|| format!("F{}:cold_ge_tgt_imm:{}", func.name, ipc)); }
                     cold.bind(lbl_ge);
                     a.labels[lbl_ge] = cold.labels[lbl_ge];
@@ -61952,7 +63285,7 @@ mod fast_exec {
                     cold.lea_r_lbl(RDX, pc_labels[ipc + 1]);
                     cold.jmp(lbl_yield_direct);
                 }
-                for &(lbl_nn, slow, cop, items_spin, imm, dst_t, dst_f) in &all_cold_cj_cmp_nn_imm {
+                for &(lbl_nn, slow, cop, items_spin, imm, dst_t, dst_f) in all_cold_cj_cmp_nn_imm.iter() {
                     if pm2 { cold.pmark(|| format!("F{}:cold_cj_cmp_nn_imm", func.name)); }
                     cold.bind(lbl_nn);
                     a.labels[lbl_nn] = cold.labels[lbl_nn];
@@ -61992,7 +63325,7 @@ mod fast_exec {
                         cold.jmp(dst_f);
                     }
                 }
-                for &(lbl_nn, slow, cop, items_spin, imm, lbl_true, lbl_false) in &all_cold_lc_cmp_nn_imm {
+                for &(lbl_nn, slow, cop, items_spin, imm, lbl_true, lbl_false) in all_cold_lc_cmp_nn_imm.iter() {
                     if pm2 { cold.pmark(|| format!("F{}:cold_lc_cmp_nn_imm", func.name)); }
                     cold.bind(lbl_nn);
                     a.labels[lbl_nn] = cold.labels[lbl_nn];
@@ -62029,7 +63362,7 @@ mod fast_exec {
                         cold.jmp(lbl_false);
                     }
                 }
-                for &(lbl_nn, slow, cop, items_spin, dst_t, dst_f) in &all_cold_cj_cmp_nn {
+                for &(lbl_nn, slow, cop, items_spin, dst_t, dst_f) in all_cold_cj_cmp_nn.iter() {
                     if pm2 { cold.pmark(|| format!("F{}:cold_cj_cmp_nn", func.name)); }
                     cold.bind(lbl_nn);
                     a.labels[lbl_nn] = cold.labels[lbl_nn];
@@ -62068,7 +63401,7 @@ mod fast_exec {
                         cold.jmp(dst_f);
                     }
                 }
-                for &(lbl_nn, slow, cop, items_spin, lbl_true, lbl_false) in &all_cold_lc_cmp_nn {
+                for &(lbl_nn, slow, cop, items_spin, lbl_true, lbl_false) in all_cold_lc_cmp_nn.iter() {
                     if pm2 { cold.pmark(|| format!("F{}:cold_lc_cmp_nn", func.name)); }
                     cold.bind(lbl_nn);
                     a.labels[lbl_nn] = cold.labels[lbl_nn];
@@ -62104,7 +63437,7 @@ mod fast_exec {
                         cold.jmp(lbl_false);
                     }
                 }
-                for &(lbl_nn, slow, cop, lbl_store) in &all_cold_cmp2_nn {
+                for &(lbl_nn, slow, cop, lbl_store) in all_cold_cmp2_nn.iter() {
                     if pm2 { cold.pmark(|| format!("F{}:cold_cmp2_nn", func.name)); }
                     cold.bind(lbl_nn);
                     a.labels[lbl_nn] = cold.labels[lbl_nn];
@@ -62126,7 +63459,7 @@ mod fast_exec {
                     cold.setcc_r8(cc_true, RAX);
                     cold.jmp(lbl_store);
                 }
-                for &(lbl_tup, lbl_stub, lbl_exh, lbl_got, lbl_next, lbl_end, slow, dst) in &all_cold_for_next {
+                for &(lbl_tup, lbl_stub, lbl_exh, lbl_got, lbl_next, lbl_end, slow, dst) in all_cold_for_next.iter() {
                     if pm2 { cold.pmark(|| format!("F{}:cold_for_next", func.name)); }
                     let lbl_lslice = cold.new_label();
                     let lbl_tslice = cold.new_label();
@@ -62181,7 +63514,7 @@ mod fast_exec {
                     cold.jcc(CC_A, slow);
                     cold.jmp(lbl_next);
                 }
-                for &(lbl_u2_fail, t_reg, next_u2_lbl) in &all_cold_for_next_u2 {
+                for &(lbl_u2_fail, t_reg, next_u2_lbl) in all_cold_for_next_u2.iter() {
                     if pm2 { cold.pmark(|| format!("F{}:cold_for_next_u2", func.name)); }
                     cold.bind(lbl_u2_fail);
                     a.labels[lbl_u2_fail] = cold.labels[lbl_u2_fail];
@@ -62190,7 +63523,7 @@ mod fast_exec {
                     emit_val_set(&mut cold, R13, (t_reg as i32) * 8, RAX);
                     cold.jmp(next_u2_lbl);
                 }
-                for &(lbl_stub, lbl_other, lbl_join, slow, add_cost) in &all_cold_getidx {
+                for &(lbl_stub, lbl_other, lbl_join, slow, add_cost) in all_cold_getidx.iter() {
                     if pm2 { cold.pmark(|| format!("F{}:cold_getidx", func.name)); }
                     let lbl_call_done = cold.new_label();
                     cold.bind(lbl_other);
@@ -62208,7 +63541,7 @@ mod fast_exec {
                     }
                     cold.jmp(lbl_join);
                 }
-                if !hregs.is_empty() && func.insts.iter().any(|i| matches!(i, FInst::Return(_) | FInst::ReturnNone)) {
+                if !hregs.is_empty() && finsts.iter().any(|i| matches!(i, FInst::Return(_) | FInst::ReturnNone)) {
                     cold.pmark(|| format!("F{}:ret_dec", func.name));
                     cold.bind(lbl_ret_dec);
                     a.labels[lbl_ret_dec] = cold.labels[lbl_ret_dec];
@@ -62223,7 +63556,7 @@ mod fast_exec {
                     cold.add_ri(RSP, 8);
                     cold.ret();
                 }
-                for &(lbl_stub, slow, src, dst_start, count, next_pc) in &all_cold_unpack_n {
+                for &(lbl_stub, slow, src, dst_start, count, next_pc) in all_cold_unpack_n.iter() {
                     if pm2 { cold.pmark(|| format!("F{}:cold_unpack_n", func.name)); }
                     cold.bind(lbl_stub);
                     a.labels[lbl_stub] = cold.labels[lbl_stub];
@@ -62245,7 +63578,7 @@ mod fast_exec {
                     cold.lea_r_lbl(RDX, pc_labels[next_pc]);
                     cold.jmp(lbl_yield_direct);
                 }
-                for &(lbl_neg, lbl_exh, lbl_keep, lbl_end) in &all_cold_for_range {
+                for &(lbl_neg, lbl_exh, lbl_keep, lbl_end) in all_cold_for_range.iter() {
                     if pm2 { cold.pmark(|| format!("F{}:cold_for_range", func.name)); }
                     cold.bind(lbl_neg);
                     a.labels[lbl_neg] = cold.labels[lbl_neg];
@@ -62256,7 +63589,7 @@ mod fast_exec {
                     cold.call_lbl(lbl_pop_iter_stub);
                     cold.jmp(lbl_end);
                 }
-                for &(lbl_list, slow, dst_start, count, next_pc) in &all_cold_unpack_list {
+                for &(lbl_list, slow, dst_start, count, next_pc) in all_cold_unpack_list.iter() {
                     if pm2 { cold.pmark(|| format!("F{}:cold_unpack_list:{}", func.name, next_pc)); }
                     cold.bind(lbl_list);
                     a.labels[lbl_list] = cold.labels[lbl_list];
@@ -62308,8 +63641,28 @@ mod fast_exec {
                     (ho, co)
                 };
 
-                a.resolve_fixups_reloc(hot_off, hot_off, cold_off);
-                cold.resolve_fixups_reloc(cold_off, hot_off, cold_off);
+                if self.cache_key.is_some() {
+                    let hsnap = a.resolve_fixups_and_snapshot(1, hot_off, hot_off, cold_off);
+                    let csnap = cold.resolve_fixups_and_snapshot(2, cold_off, hot_off, cold_off);
+                    if let (Some((hot_bytes, hot_relocs)), Some((cold_bytes, cold_relocs))) = (hsnap, csnap) {
+                        if let Ok(mut g) = self.pending_cache.lock() {
+                            g.push((
+                                fid,
+                                CachedFnRec {
+                                    hot_bytes,
+                                    cold_bytes,
+                                    hot_relocs,
+                                    cold_relocs,
+                                    pc_offs: pc_offs.clone(),
+                                    hregs: hregs.clone(),
+                                },
+                            ));
+                        }
+                    }
+                } else {
+                    a.resolve_fixups_reloc(hot_off, hot_off, cold_off);
+                    cold.resolve_fixups_reloc(cold_off, hot_off, cold_off);
+                }
 
                 let entry_pc = if !func.default_entry_pcs.is_empty() {
                     func.default_entry_pcs[func.num_defaults as usize] as usize
@@ -62348,6 +63701,8 @@ mod fast_exec {
                     for x in m.iter_mut() { x.0 = cold_off + (x.0 & LABEL_OFF_MASK); }
                     perf_map_write(self.mem, m, cold_off + cold.code.len());
                 }
+                sc.a = a;
+                sc.cold = cold;
                 let back = if func.num_defaults > 0 && func.default_entry_pcs.first() == Some(&0) {
                     let b = entry_off.saturating_sub(pc0_off);
                     if b > 0 && b <= u16::MAX as usize { b as u16 } else { 0 }
@@ -62853,7 +64208,7 @@ mod fast_exec {
             let fp = drone.frames[fi].fp;
             let mut pc = drone.frames[fi].pc as usize;
             let func = &prog.funcs[fid as usize];
-            let insts = func.insts.as_slice();
+            let insts = prog.func_insts(func);
             loop {
                 let inst = unsafe { *insts.get_unchecked(pc) };
                 pc += 1;
@@ -71676,6 +73031,7 @@ fn main() {
     impl Drop for PureStatsGuard {
         fn drop(&mut self) {
             fast_exec::flush_pure_disk_caches();
+            fast_exec::flush_jit_disk_caches();
             fast_exec::dump_pure_stats();
         }
     }
