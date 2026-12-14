@@ -29047,10 +29047,112 @@ mod fast_exec {
         flags
     }
 
+    pub const PURE_CACHE_OWNER: u32 = u32::MAX - 1;
+    pub const PURE_INIT_SNAP_UID: u32 = u32::MAX - 2;
+
     thread_local! {
         static DETACHED_WRITE_EPOCH: Cell<u64> = const { Cell::new(0) };
         static SAW_OTHER_MUT: Cell<bool> = const { Cell::new(false) };
         static NEXT_TUP_UID: Cell<u32> = const { Cell::new(1) };
+        static PURE_RUN_ID: Cell<u64> = const { Cell::new(0) };
+        static ACTIVE_FAST_EXECS: Cell<u32> = const { Cell::new(0) };
+        static PURE_CACHE_ANY_DIRTY: Cell<bool> = const { Cell::new(false) };
+        static DIRTY_PURE_ENTRY_MASK: Cell<u64> = const { Cell::new(0) };
+        static NEXT_PURE_ENTRY_ID: Cell<u32> = const { Cell::new(0) };
+        static PURE_CLONE_GROUP: Cell<u32> = const { Cell::new(0) };
+        static PURE_RECORDING_EXTERNAL_MUT: Cell<bool> = const { Cell::new(false) };
+        /// Bit 0: RUN_HASH_CACHE non-empty; Bit 1: currently inside a recording run_drone_vm_inner call.
+        static PURE_WRITE_HOOK_MASK: Cell<u8> = const { Cell::new(0) };
+        static DIRTY_CACHED_LISTS: RefCell<Vec<*mut FList>> = const { RefCell::new(Vec::new()) };
+        static DIRTY_CACHED_MAPS: RefCell<Vec<*mut FMap>> = const { RefCell::new(Vec::new()) };
+        /// Per-run content-hash cache for containers (holds val_inc ref to prevent ABA reuse).
+        /// Value: (val, h1, h2, valid_hash). valid_hash=false is a watch-only sentinel for nodes inside cycles.
+        static RUN_HASH_CACHE: RefCell<FxMap<usize, (u64, u64, u64, bool)>> = RefCell::new(FxMap::default());
+        /// Permanent content-hash cache for pristine PURE_CACHE_OWNER containers (cleared in purge_pure_cache).
+        static PURE_PTR_HASH: RefCell<FxMap<usize, (u64, u64)>> = RefCell::new(FxMap::default());
+    }
+    #[inline(always)]
+    fn pure_cache_any_dirty() -> bool {
+        PURE_CACHE_ANY_DIRTY.with(|b| b.get())
+    }
+    #[inline(always)]
+    fn dirty_pure_mask() -> u64 {
+        DIRTY_PURE_ENTRY_MASK.with(|m| m.get())
+    }
+    #[inline(always)]
+    fn alloc_pure_entry_group() -> u32 {
+        NEXT_PURE_ENTRY_ID.with(|c| {
+            let v = c.get();
+            c.set(v.wrapping_add(1));
+            v & 63
+        })
+    }
+    #[cold]
+    #[inline(never)]
+    fn note_dirty_cached_list(p: *mut FList) {
+        let grp = unsafe { ((*p).flags >> LIST_DET_EPOCH_SHIFT) & 63 };
+        PURE_CACHE_ANY_DIRTY.with(|b| b.set(true));
+        DIRTY_PURE_ENTRY_MASK.with(|m| m.set(m.get() | (1u64 << grp)));
+        DIRTY_CACHED_LISTS.with(|v| v.borrow_mut().push(p));
+    }
+    #[cold]
+    #[inline(never)]
+    fn note_dirty_cached_map(p: *mut FMap) {
+        let grp = unsafe { (*p).det_stamp & 63 };
+        PURE_CACHE_ANY_DIRTY.with(|b| b.set(true));
+        DIRTY_PURE_ENTRY_MASK.with(|m| m.set(m.get() | (1u64 << grp)));
+        DIRTY_CACHED_MAPS.with(|v| v.borrow_mut().push(p));
+    }
+    #[cold]
+    #[inline(never)]
+    fn pure_on_write_slow(ptr: usize) {
+        let mask = PURE_WRITE_HOOK_MASK.with(|m| m.get());
+        if (mask & 2) != 0 {
+            PURE_RECORDING_EXTERNAL_MUT.with(|f| f.set(true));
+        }
+        if (mask & 1) != 0 {
+            invalidate_run_hash_if_present(ptr);
+        }
+    }
+    #[inline(always)]
+    fn invalidate_run_hash_if_present(ptr: usize) {
+        RUN_HASH_CACHE.with(|m| {
+            if !m.borrow().is_empty() && m.borrow().contains_key(&ptr) {
+                clear_run_hash_cache();
+            }
+        });
+    }
+    #[cold]
+    #[inline(never)]
+    fn clear_run_hash_cache() {
+        PURE_WRITE_HOOK_MASK.with(|m| m.set(m.get() & !1));
+        let old = RUN_HASH_CACHE.with(|m| std::mem::take(&mut *m.borrow_mut()));
+        for (_, (v, _, _, _)) in old {
+            val_dec(v);
+        }
+    }
+    #[cold]
+    #[inline(never)]
+    fn clean_dirty_pure_cache_cows() {
+        clear_run_hash_cache();
+        let lists = DIRTY_CACHED_LISTS.with(|v| std::mem::take(&mut *v.borrow_mut()));
+        let maps = DIRTY_CACHED_MAPS.with(|v| std::mem::take(&mut *v.borrow_mut()));
+        PURE_CACHE_ANY_DIRTY.with(|b| b.set(false));
+        DIRTY_PURE_ENTRY_MASK.with(|m| m.set(0));
+        unsafe {
+            for lp in lists {
+                let cow = std::mem::replace(&mut (*lp).cow, ptr::null_mut());
+                if !cow.is_null() {
+                    drop(Box::from_raw(cow));
+                }
+            }
+            for mp in maps {
+                let cow = std::mem::replace(&mut (*mp).cow, ptr::null_mut());
+                if !cow.is_null() {
+                    drop(Box::from_raw(cow));
+                }
+            }
+        }
     }
     #[inline(always)]
     fn alloc_tup_uid() -> u32 {
@@ -29212,6 +29314,9 @@ mod fast_exec {
         fn write_slow(&mut self, ctx: &FCowCtx) -> &mut FVec {
             let uid = ctx.uid;
             let gen = ctx.fork_gen;
+            if PURE_WRITE_HOOK_MASK.with(|m| m.get()) != 0 {
+                pure_on_write_slow(self as *mut FList as usize);
+            }
             if self.rc == 1 && self.cow.is_null() && uid != 0 {
                 self.owner = uid;
                 self.gen = gen;
@@ -29222,6 +29327,9 @@ mod fast_exec {
                 if self.owner == 0 {
                     self.flags &= LIST_META_MASK;
                     bump_detached_write_epoch();
+                } else if self.owner == PURE_CACHE_OWNER {
+                    bump_detached_write_epoch();
+                    note_dirty_cached_list(self as *mut FList);
                 }
                 self.cow = Box::into_raw(Box::new(FCowHist::new()));
             } else if self.owner == 0 {
@@ -29263,7 +29371,8 @@ mod fast_exec {
     pub const TUP_OWNER_MASK: u32 = 0x1fff;
     pub const TUP_OWNER_MAX: u32 = 4095;
     pub const TUP_OWNER_DETACHED_BASE: u32 = 4096;
-    pub const TUP_OWNER_DETACHED_COUNT: u64 = 4095;
+    pub const TUP_OWNER_DETACHED_COUNT: u64 = 4030;
+    pub const TUP_OWNER_PURE_BASE: u32 = 8126; // 8126..=8189 (64 pure entry groups)
     pub const TUP_OWNER_VISITING: u32 = 8191;
 
     #[inline(always)]
@@ -29497,8 +29606,8 @@ mod fast_exec {
                 let s = &mut *s.get();
                 (std::mem::take(&mut s.lists), std::mem::take(&mut s.maps))
             });
-            let held_l: Vec<*mut FList> = lists.iter().copied().filter(|&p| (*p).rc > 0).collect();
-            let held_m: Vec<*mut FMap> = maps.iter().copied().filter(|&p| (*p).rc > 0).collect();
+            let held_l: Vec<*mut FList> = lists.iter().copied().filter(|&p| (*p).rc > 0 && (*p).owner != PURE_CACHE_OWNER).collect();
+            let held_m: Vec<*mut FMap> = maps.iter().copied().filter(|&p| (*p).rc > 0 && (*p).owner != PURE_CACHE_OWNER).collect();
             for &p in held_l.iter() {
                 (*p).rc += 1;
             }
@@ -29547,6 +29656,10 @@ mod fast_exec {
             let mut keep_l: Vec<*mut FList> = Vec::with_capacity(lists.len().min(4096));
             let mut late: Vec<u64> = Vec::new();
             for p in lists {
+                if (*p).rc > 0 && (*p).owner == PURE_CACHE_OWNER {
+                    keep_l.push(p);
+                    continue;
+                }
                 match (*p).rc {
                     0 => {
                         if !((*p).gen == SPARE && (*p).owner == SPARE) {
@@ -29562,6 +29675,10 @@ mod fast_exec {
             }
             let mut keep_m: Vec<*mut FMap> = Vec::with_capacity(maps.len().min(1024));
             for p in maps {
+                if (*p).rc > 0 && (*p).owner == PURE_CACHE_OWNER {
+                    keep_m.push(p);
+                    continue;
+                }
                 match (*p).rc {
                     0 => {
                         if !((*p).gen == SPARE && (*p).owner == SPARE) {
@@ -30637,6 +30754,9 @@ mod fast_exec {
         fn write_slow(&mut self, ctx: &FCowCtx) -> &mut FMapData {
             let uid = ctx.uid;
             let gen = ctx.fork_gen;
+            if PURE_WRITE_HOOK_MASK.with(|m| m.get()) != 0 {
+                pure_on_write_slow(self as *mut FMap as usize);
+            }
             if self.rc == 1 && self.cow.is_null() && uid != 0 {
                 self.owner = uid;
                 self.gen = gen;
@@ -30646,8 +30766,13 @@ mod fast_exec {
             if self.cow.is_null() {
                 if self.owner == 0 {
                     bump_detached_write_epoch();
+                    self.det_stamp = 0;
+                } else if self.owner == PURE_CACHE_OWNER {
+                    bump_detached_write_epoch();
+                    note_dirty_cached_map(self as *mut FMap);
+                } else {
+                    self.det_stamp = 0;
                 }
-                self.det_stamp = 0;
                 self.cow = Box::into_raw(Box::new(FCowHist::new()));
             }
             let h = unsafe { &mut *self.cow };
@@ -30908,6 +31033,7 @@ mod fast_exec {
             match v & TAG_MASK {
                 TAG_LIST => {
                     let lp = p as *mut FList;
+                    (*lp).owner = 0;
                     let has_heap = ((*lp).flags & LIST_HAS_HEAP) != 0;
                     if (*lp).cow.is_null() && (*lp).data.cap <= 512 {
                         let len = (*lp).data.len;
@@ -30963,6 +31089,7 @@ mod fast_exec {
                 }
                 TAG_DICT | TAG_SET => {
                     let mp = p as *mut FMap;
+                    (*mp).owner = 0;
                     let can_pool = {
                         let m = &mut *mp;
                         if m.cow.is_null()
@@ -31881,7 +32008,9 @@ mod fast_exec {
             TAG_TUPLE => {
                 let hdr = unsafe { (*((e & PTR_MASK) as *const FTuple)).len };
                 let own = (hdr >> TUP_OWNER_SHIFT) & TUP_OWNER_MASK;
-                own == TUP_OWNER_VISITING || (ctx.det_tup_own != 0 && own == ctx.det_tup_own)
+                own == TUP_OWNER_VISITING
+                    || (ctx.det_tup_own != 0 && own == ctx.det_tup_own)
+                    || (own >= TUP_OWNER_PURE_BASE && own < TUP_OWNER_VISITING && (dirty_pure_mask() & (1u64 << (own - TUP_OWNER_PURE_BASE))) == 0)
             }
             TAG_LIST => {
                 let l = as_list(e);
@@ -31889,11 +32018,14 @@ mod fast_exec {
                     return false;
                 }
                 if (l.flags & LIST_HAS_MUT) == 0 {
-                    if l.owner != 0 {
+                    if l.owner != 0 && l.owner != PURE_CACHE_OWNER {
                         let lm = as_list_mut(e);
                         lm.owner = 0;
                         lm.gen = 0;
                     }
+                    return true;
+                }
+                if l.owner == PURE_CACHE_OWNER && (dirty_pure_mask() & (1u64 << ((l.flags >> LIST_DET_EPOCH_SHIFT) & 63))) == 0 {
                     return true;
                 }
                 l.owner == 0 && ctx.det_list_stamp != 0 && (l.flags & !LIST_META_MASK) == ctx.det_list_stamp
@@ -31904,11 +32036,14 @@ mod fast_exec {
                     return false;
                 }
                 if (m.data.flags & MAP_HAS_MUT) == 0 {
-                    if m.owner != 0 {
+                    if m.owner != 0 && m.owner != PURE_CACHE_OWNER {
                         let mm = as_map_mut(e);
                         mm.owner = 0;
                         mm.gen = 0;
                     }
+                    return true;
+                }
+                if m.owner == PURE_CACHE_OWNER && (dirty_pure_mask() & (1u64 << (m.det_stamp & 63))) == 0 {
                     return true;
                 }
                 m.owner == 0 && ctx.det_list_stamp != 0 && m.det_stamp == ctx.det_list_stamp
@@ -31944,7 +32079,10 @@ mod fast_exec {
                     return None;
                 }
                 let own = (hdr >> TUP_OWNER_SHIFT) & TUP_OWNER_MASK;
-                if own == TUP_OWNER_VISITING || (ctx.det_tup_own != 0 && own == ctx.det_tup_own) {
+                if own == TUP_OWNER_VISITING
+                    || (ctx.det_tup_own != 0 && own == ctx.det_tup_own)
+                    || (own >= TUP_OWNER_PURE_BASE && own < TUP_OWNER_VISITING && (dirty_pure_mask() & (1u64 << (own - TUP_OWNER_PURE_BASE))) == 0)
+                {
                     return None;
                 }
                 let excl_here = priv_here && unsafe { (*t).rc == 1 };
@@ -31972,11 +32110,14 @@ mod fast_exec {
                 let l = as_list(v);
                 if l.cow.is_null() {
                     if (l.flags & LIST_HAS_MUT) == 0 {
-                        if l.owner != 0 {
+                        if l.owner != 0 && l.owner != PURE_CACHE_OWNER {
                             let lm = as_list_mut(v);
                             lm.owner = 0;
                             lm.gen = 0;
                         }
+                        return None;
+                    }
+                    if l.owner == PURE_CACHE_OWNER && (dirty_pure_mask() & (1u64 << ((l.flags >> LIST_DET_EPOCH_SHIFT) & 63))) == 0 {
                         return None;
                     }
                     if l.owner == 0 && ctx.det_list_stamp != 0 && (l.flags & !LIST_META_MASK) == ctx.det_list_stamp {
@@ -32016,11 +32157,14 @@ mod fast_exec {
                 let m = as_map(v);
                 if m.cow.is_null() {
                     if (m.data.flags & MAP_HAS_MUT) == 0 {
-                        if m.owner != 0 {
+                        if m.owner != 0 && m.owner != PURE_CACHE_OWNER {
                             let mm = as_map_mut(v);
                             mm.owner = 0;
                             mm.gen = 0;
                         }
+                        return None;
+                    }
+                    if m.owner == PURE_CACHE_OWNER && (dirty_pure_mask() & (1u64 << (m.det_stamp & 63))) == 0 {
                         return None;
                     }
                     if m.owner == 0 && ctx.det_list_stamp != 0 && m.det_stamp == ctx.det_list_stamp {
@@ -32209,9 +32353,16 @@ mod fast_exec {
                 return v;
             }
             if dst_detached {
+                let own = (hdr >> TUP_OWNER_SHIFT) & TUP_OWNER_MASK;
+                if own >= TUP_OWNER_PURE_BASE && own < TUP_OWNER_VISITING
+                    && (dirty_pure_mask() & (1u64 << (own - TUP_OWNER_PURE_BASE))) == 0
+                {
+                    val_inc(v);
+                    return v;
+                }
                 let ep = detached_write_epoch();
                 if ep < TUP_OWNER_DETACHED_COUNT
-                    && ((hdr >> TUP_OWNER_SHIFT) & TUP_OWNER_MASK) == TUP_OWNER_DETACHED_BASE + (ep as u32)
+                    && own == TUP_OWNER_DETACHED_BASE + (ep as u32)
                 {
                     val_inc(v);
                     return v;
@@ -32222,11 +32373,15 @@ mod fast_exec {
             let l = as_list(v);
             if l.cow.is_null() {
                 if (l.flags & LIST_HAS_MUT) == 0 {
-                    if l.owner != 0 {
+                    if l.owner != 0 && l.owner != PURE_CACHE_OWNER {
                         let lm = as_list_mut(v);
                         lm.owner = 0;
                         lm.gen = 0;
                     }
+                    val_inc(v);
+                    return v;
+                }
+                if l.owner == PURE_CACHE_OWNER && (dirty_pure_mask() & (1u64 << ((l.flags >> LIST_DET_EPOCH_SHIFT) & 63))) == 0 {
                     val_inc(v);
                     return v;
                 }
@@ -32245,11 +32400,15 @@ mod fast_exec {
             let m = as_map(v);
             if m.cow.is_null() {
                 if (m.data.flags & MAP_HAS_MUT) == 0 {
-                    if m.owner != 0 {
+                    if m.owner != 0 && m.owner != PURE_CACHE_OWNER {
                         let mm = as_map_mut(v);
                         mm.owner = 0;
                         mm.gen = 0;
                     }
+                    val_inc(v);
+                    return v;
+                }
+                if m.owner == PURE_CACHE_OWNER && (dirty_pure_mask() & (1u64 << (m.det_stamp & 63))) == 0 {
                     val_inc(v);
                     return v;
                 }
@@ -32700,6 +32859,9 @@ mod fast_exec {
             }
             TAG_OTHER => match &as_other(v).kind {
                 FOtherKind::Handle(_) => {
+                    if dst_ctx.uid == PURE_CACHE_OWNER {
+                        set_saw_other_mut();
+                    }
                     val_inc(v);
                     v
                 }
@@ -33798,6 +33960,10 @@ mod fast_exec {
         /// entry, so the first pure pass can already be found steady (other loops skip that cost)
         pub pass_seen: Vec<SeenFlag>,
         pub line_table: Vec<(u32, u32)>, // sorted by pc: (pc, line_num)
+        /// 0 = impure (world actions/reads/RNG/print), 1 = maybe pure (orch/dyn calls only), 2 = statically pure
+        pub pure_drone_kind: u8,
+        /// 0 = not sync-pure, 1 = maybe sync-pure (no global/cap writes, no world actions/reads/RNG/print)
+        pub pure_sync_kind: u8,
     }
 
     impl FFunc {
@@ -33824,8 +33990,13 @@ mod fast_exec {
         pub global_names: Vec<Box<str>>,
         pub init_globals: Vec<u64>,       // all immediates (slot 0 = VAL_NONE, filled with const_strs[0] per thread)
         pub init_global_static: Vec<u8>,
+        pub immutable_builtin_global: Vec<u8>,
         pub const_strs: Vec<Box<str>>,    // slot 0 is always "__main__"
         pub attr_strs: Vec<Box<str>>,
+        pub first_tid: std::sync::atomic::AtomicU64,
+        pub multi_thread: std::sync::atomic::AtomicBool,
+        pub pure_l2_count: std::sync::atomic::AtomicUsize,
+        pub pure_l2: std::sync::Mutex<PureL2Cache>,
         #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
         pub jit: std::sync::OnceLock<Option<jit::JitModule>>,
     }
@@ -35860,7 +36031,9 @@ mod fast_exec {
     pub fn forget_tree_prog(root: usize) {
         let p = FAST_PROGS.with(|m| m.borrow_mut().remove(&root)).flatten();
         if let Some(p) = p {
-            let pool = STR_POOLS.with(|m| m.borrow_mut().remove(&(std::sync::Arc::as_ptr(&p) as usize)));
+            let pkey = std::sync::Arc::as_ptr(&p) as usize;
+            purge_pure_cache(pkey);
+            let pool = STR_POOLS.with(|m| m.borrow_mut().remove(&pkey));
             for x in pool.unwrap_or_default() {
                 val_dec(x);
             }
@@ -35876,7 +36049,9 @@ mod fast_exec {
             for (_, p) in progs {
                 if let Some(p) = p {
                     // (before the program can be freed: the pools are found by its address)
-                    let pool = STR_POOLS.with(|m| m.borrow_mut().remove(&(std::sync::Arc::as_ptr(&p) as usize)));
+                    let pkey = std::sync::Arc::as_ptr(&p) as usize;
+                    purge_pure_cache(pkey);
+                    let pool = STR_POOLS.with(|m| m.borrow_mut().remove(&pkey));
                     for x in pool.unwrap_or_default() {
                         val_dec(x);
                     }
@@ -35898,7 +36073,7 @@ mod fast_exec {
         use super::*;
         use std::sync::atomic::{AtomicU64, Ordering};
 
-        const MAGIC: &[u8; 8] = b"TFWRFP3\n";
+        const MAGIC: &[u8; 8] = b"TFWRFP4\n";
         const HEADER_LEN: usize = 48; // MAGIC(8) + key(16) + sizeof_finst(4) + alignof_finst(4) + payload_chk(16)
         const _: () = assert!(std::mem::size_of::<(u32, u32)>() == 8);
         static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
@@ -36271,6 +36446,7 @@ mod fast_exec {
             w.str_vec(&p.global_names);
             w.u64_vec(&p.init_globals);
             w.u8_vec(&p.init_global_static);
+            w.u8_vec(&p.immutable_builtin_global);
             w.str_vec(&p.const_strs);
             w.str_vec(&p.attr_strs);
             w.u32(p.funcs.len() as u32);
@@ -36283,6 +36459,8 @@ mod fast_exec {
                 w.u16(f.num_regs);
                 w.bool(f.has_static_local);
                 w.bool(f.has_loop);
+                w.u8(f.pure_drone_kind);
+                w.u8(f.pure_sync_kind);
                 w.u32_vec(&f.default_entry_pcs);
                 w.str_vec(&f.local_names);
                 w.u16_vec(&f.cell_locals);
@@ -36356,6 +36534,7 @@ mod fast_exec {
             let global_names = r.str_vec()?;
             let init_globals = r.u64_vec()?;
             let init_global_static = r.u8_vec()?;
+            let immutable_builtin_global = r.u8_vec()?;
             let const_strs = r.str_vec()?;
             let attr_strs = r.str_vec()?;
             let nfuncs = r.u32()? as usize;
@@ -36369,6 +36548,8 @@ mod fast_exec {
                 let num_regs = r.u16()?;
                 let has_static_local = r.bool()?;
                 let has_loop = r.bool()?;
+                let pure_drone_kind = r.u8()?;
+                let pure_sync_kind = r.u8()?;
                 let default_entry_pcs = r.u32_vec()?;
                 let local_names = r.str_vec()?;
                 let cell_locals = r.u16_vec()?;
@@ -36459,6 +36640,8 @@ mod fast_exec {
                     pass_seen,
                     pass_loops,
                     line_table,
+                    pure_drone_kind,
+                    pure_sync_kind,
                 });
             }
             if r.p != data.len() {
@@ -36472,8 +36655,13 @@ mod fast_exec {
                 global_names,
                 init_globals,
                 init_global_static,
+                immutable_builtin_global,
                 const_strs,
                 attr_strs,
+                first_tid: std::sync::atomic::AtomicU64::new(0),
+                multi_thread: std::sync::atomic::AtomicBool::new(false),
+                pure_l2_count: std::sync::atomic::AtomicUsize::new(0),
+                pure_l2: std::sync::Mutex::new(PureL2Cache::new()),
                 #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
                 jit: std::sync::OnceLock::new(),
             })
@@ -36661,17 +36849,27 @@ mod fast_exec {
                 pass_seen: fc.pass_loops.iter().map(|_| SeenFlag::default()).collect(),
                 pass_loops: fc.pass_loops,
                 line_table: fc.line_table,
+                pure_drone_kind: 0,
+                pure_sync_kind: 0,
             });
         }
         let ng = pb.global_names.len();
         let mut init_globals = vec![VAL_UNASSIGNED; ng];
         let mut init_global_static = vec![0u8; ng];
+        let mut immutable_builtin_global = vec![0u8; ng];
         // __name__ populated from thread-local const_strs[0] on drone creation
         init_globals[0] = VAL_NONE;
+        if !pb.mutated_globals.contains(&name_key(&pb.global_names[0])) {
+            immutable_builtin_global[0] = 1;
+        }
         for (i, &(n, is_free)) in FUNCTION_LIST.iter().enumerate() {
-            let gid = pb.global_map[&name_key(&intern(n))] as usize;
+            let k = name_key(&intern(n));
+            let gid = pb.global_map[&k] as usize;
             init_globals[gid] = val_builtin(i as u8, is_free);
             init_global_static[gid] = 1;
+            if !pb.mutated_globals.contains(&k) {
+                immutable_builtin_global[gid] = 1;
+            }
         }
         for (n, ns) in [
             ("Items", NS_ITEMS),
@@ -36681,15 +36879,24 @@ mod fast_exec {
             ("Hats", NS_HATS),
             ("Leaderboards", NS_LEADERBOARDS),
         ] {
-            let gid = pb.global_map[&name_key(&intern(n))] as usize;
+            let k = name_key(&intern(n));
+            let gid = pb.global_map[&k] as usize;
             init_globals[gid] = val_bag(ns);
             init_global_static[gid] = 1;
+            if !pb.mutated_globals.contains(&k) {
+                immutable_builtin_global[gid] = 1;
+            }
         }
         for (n, d) in [("North", 0u8), ("East", 1), ("South", 2), ("West", 3)] {
-            let gid = pb.global_map[&name_key(&intern(n))] as usize;
+            let k = name_key(&intern(n));
+            let gid = pb.global_map[&k] as usize;
             init_globals[gid] = val_dir(d);
             init_global_static[gid] = 1;
+            if !pb.mutated_globals.contains(&k) {
+                immutable_builtin_global[gid] = 1;
+            }
         }
+        analyze_pure_funcs(&mut funcs, ng);
         Some(std::sync::Arc::new(FProgram {
             file_name: Box::from(file.name.as_str()),
             tree_node_count: pb.node_count,
@@ -36698,11 +36905,1618 @@ mod fast_exec {
             global_names: pb.global_names.iter().map(|s| Box::from(s.as_ref())).collect(),
             init_globals,
             init_global_static,
+            immutable_builtin_global,
             const_strs: pb.const_strs,
             attr_strs: pb.attr_strs,
+            first_tid: std::sync::atomic::AtomicU64::new(0),
+            multi_thread: std::sync::atomic::AtomicBool::new(false),
+            pure_l2_count: std::sync::atomic::AtomicUsize::new(0),
+            pure_l2: std::sync::Mutex::new(PureL2Cache::new()),
             #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
             jit: std::sync::OnceLock::new(),
         }))
+    }
+
+    // ---- Automatic Static Purity Analysis & Pure Memoization Engine -------------------------
+    const PURE_DRONE_NO: u8 = 0;
+    const PURE_DRONE_MAYBE: u8 = 1;
+    const PURE_DRONE_STATIC: u8 = 2;
+
+    const MIN_PURE_DRONE_OPS: i64 = 100;
+    const MIN_PURE_SYNC_OPS: i64 = 200;
+    const PURE_HASH_BUDGET: usize = 250_000;
+    const PURE_CACHE_MAX_ENTRIES_PER_PROG: usize = 2048;
+
+    fn pure_memo_enabled() -> bool {
+        static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        *ON.get_or_init(|| std::env::var("TFWR_PURE_MEMO").map_or(true, |v| v != "0" && !v.is_empty()))
+    }
+    fn pure_stats_enabled() -> bool {
+        static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        *ON.get_or_init(|| std::env::var("TFWR_PURE_STATS").map_or(false, |v| v != "0" && !v.is_empty()))
+    }
+
+    #[inline(always)]
+    fn is_pure_value_builtin(bidx: u8) -> bool {
+        matches!(
+            bidx,
+            B_RANGE | B_LEN | B_MIN | B_MAX | B_ABS | B_STR | B_LIST | B_SET | B_DICT
+                | B_APPEND | B_ADD | B_REMOVE | B_POP | B_INSERT
+        )
+    }
+    #[inline(always)]
+    fn is_orch_builtin(bidx: u8) -> bool {
+        matches!(bidx, B_SPAWN_DRONE | B_WAIT_FOR | B_NUM_DRONES | B_MAX_DRONES | B_HAS_FINISHED)
+    }
+
+    fn analyze_pure_funcs(funcs: &mut [FFunc], ng: usize) {
+        let nf = funcs.len();
+        // Identify globals uniquely defined by a single DefGlobal and never StoreGlobal/AugGlobal'd.
+        // State: 0 = unseen, >0 = unique cfid+1, u32::MAX = overwritten/ambiguous.
+        let mut unique_fn: Vec<u32> = vec![0; ng];
+        for f in funcs.iter() {
+            for &inst in &f.insts {
+                match inst {
+                    FInst::DefGlobal(gid, cfid, _) => {
+                        let g = gid as usize;
+                        if unique_fn[g] == 0 {
+                            unique_fn[g] = cfid + 1;
+                        } else if unique_fn[g] != cfid + 1 {
+                            unique_fn[g] = u32::MAX;
+                        }
+                    }
+                    FInst::StoreGlobal(gid, _) | FInst::AugGlobal(gid, _, _) => {
+                        unique_fn[gid as usize] = u32::MAX;
+                    }
+                    _ => {}
+                }
+            }
+        }
+        let mut has_world = vec![false; nf];
+        let mut has_orch = vec![false; nf];
+        let mut has_gwrite = vec![false; nf];
+        let mut has_unknown_call = vec![false; nf];
+        let mut has_loop = vec![false; nf];
+        let mut edges: Vec<Vec<u32>> = vec![Vec::new(); nf];
+        for (fi, f) in funcs.iter().enumerate() {
+            if fi == 0 {
+                has_world[0] = true;
+                continue;
+            }
+            for (pc, &inst) in f.insts.iter().enumerate() {
+                match inst {
+                    FInst::ForRangeNext(..) | FInst::ForNext(..) | FInst::LoopCond(..)
+                    | FInst::CmpLoopCond(..) | FInst::CmpImmLoopCond(..) => {
+                        has_loop[fi] = true;
+                    }
+                    FInst::Jump(t) if (t as usize) <= pc => {
+                        has_loop[fi] = true;
+                    }
+                    FInst::CallBuiltin(_, bidx, _, _, _) => {
+                        if is_pure_value_builtin(bidx) {
+                            // pure
+                        } else if is_orch_builtin(bidx) {
+                            has_orch[fi] = true;
+                        } else {
+                            has_world[fi] = true;
+                        }
+                    }
+                    FInst::WaitPreTime(_) | FInst::WaitPreItemSpin => {
+                        has_world[fi] = true;
+                    }
+                    FInst::StoreGlobal(..) | FInst::AugGlobal(..) | FInst::DefGlobal(..)
+                    | FInst::StoreCap(..) | FInst::AugCap(..) => {
+                        has_gwrite[fi] = true;
+                    }
+                    FInst::CallGlobal(_, gid, _, _) => {
+                        let u = unique_fn[gid as usize];
+                        if u > 0 && u != u32::MAX {
+                            edges[fi].push(u - 1);
+                        } else {
+                            has_unknown_call[fi] = true;
+                        }
+                    }
+                    FInst::CallDyn(..) => {
+                        has_unknown_call[fi] = true;
+                    }
+                    _ => {}
+                }
+            }
+        }
+        // Fixed-point propagation along known call edges
+        let mut changed = true;
+        while changed {
+            changed = false;
+            for fi in 1..nf {
+                for &callee in &edges[fi] {
+                    let c = callee as usize;
+                    if has_world[c] && !has_world[fi] {
+                        has_world[fi] = true;
+                        changed = true;
+                    }
+                    if has_orch[c] && !has_orch[fi] {
+                        has_orch[fi] = true;
+                        changed = true;
+                    }
+                    if has_gwrite[c] && !has_gwrite[fi] {
+                        has_gwrite[fi] = true;
+                        changed = true;
+                    }
+                    if has_unknown_call[c] && !has_unknown_call[fi] {
+                        has_unknown_call[fi] = true;
+                        changed = true;
+                    }
+                    if has_loop[c] && !has_loop[fi] {
+                        has_loop[fi] = true;
+                        changed = true;
+                    }
+                }
+            }
+        }
+        for fi in 1..nf {
+            if !has_world[fi] {
+                funcs[fi].pure_drone_kind = if has_orch[fi] || has_unknown_call[fi] {
+                    PURE_DRONE_MAYBE
+                } else {
+                    PURE_DRONE_STATIC
+                };
+                if !has_gwrite[fi] && funcs[fi].captures.is_empty() && has_loop[fi] {
+                    funcs[fi].pure_sync_kind = 1;
+                }
+            }
+        }
+    }
+
+    struct PureHasher {
+        h1: u64,
+        h2: u64,
+        visiting: Vec<usize>,
+        local_memo: Option<FxMap<usize, (u64, u64)>>,
+        budget: usize,
+        ok: bool,
+        allow_run_cache: bool,
+        need_bump_fork_gen: bool,
+    }
+    #[inline(always)]
+    fn mix2(h1: &mut u64, h2: &mut u64, x: u64) {
+        *h1 = (*h1 ^ x).wrapping_mul(0x9e37_79b9_7f4a_7c15).rotate_left(27) ^ 0xc2b2_ae3d_27d4_eb4f;
+        *h2 = (h2.wrapping_add(x.rotate_left(13))).wrapping_mul(0x100_0000_01b3) ^ (*h2 >> 31);
+    }
+    #[inline(always)]
+    fn finish2(mut a: u64, mut b: u64) -> (u64, u64) {
+        a ^= a >> 30;
+        a = a.wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        a ^= a >> 27;
+        a = a.wrapping_mul(0x94d0_49bb_1331_11eb);
+        a ^= a >> 31;
+        b ^= b >> 30;
+        b = b.wrapping_mul(0x94d0_49bb_1331_11eb);
+        b ^= b >> 27;
+        b = b.wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        b ^= b >> 31;
+        (a, b)
+    }
+    impl PureHasher {
+        #[inline(always)]
+        fn new(seed: u64, allow_run_cache: bool) -> Self {
+            PureHasher {
+                h1: seed ^ 0x9e37_79b9_7f4a_7c15,
+                h2: seed.wrapping_mul(0xbf58_476d_1ce4_e5b9) ^ 0x94d0_49bb_1331_11eb,
+                visiting: Vec::new(),
+                local_memo: None,
+                budget: PURE_HASH_BUDGET,
+                ok: true,
+                allow_run_cache,
+                need_bump_fork_gen: false,
+            }
+        }
+        #[inline(always)]
+        fn mix(&mut self, x: u64) {
+            mix2(&mut self.h1, &mut self.h2, x);
+        }
+        #[inline(always)]
+        fn finish(&self) -> (u64, u64) {
+            finish2(self.h1, self.h2)
+        }
+        #[inline(always)]
+        fn hash_val(&mut self, v: u64, ctx: &FCowCtx, depth: u32) {
+            if !self.ok {
+                return;
+            }
+            if v < HEAP_BASE {
+                if self.budget == 0 {
+                    self.ok = false;
+                    return;
+                }
+                self.budget -= 1;
+                self.mix(0x1111_0001);
+                self.mix(v);
+                return;
+            }
+            let (sh1, sh2, _, _, _) = self.hash_heap_val(v, ctx, depth);
+            self.mix(sh1);
+            self.mix(sh2);
+        }
+        fn hash_heap_val(&mut self, v: u64, ctx: &FCowCtx, depth: u32) -> (u64, u64, bool, usize, usize) {
+            if !self.ok || self.budget == 0 || depth > 48 {
+                self.ok = false;
+                return (0, 0, false, 0, usize::MAX);
+            }
+            self.budget -= 1;
+            let tag = v & TAG_MASK;
+            let ptr = (v & PTR_MASK) as usize;
+            match tag {
+                TAG_STR => {
+                    let s = as_str(v);
+                    let bytes = s.s.as_bytes();
+                    if self.allow_run_cache && bytes.len() >= 64 {
+                        if let Some((a, b)) = RUN_HASH_CACHE.with(|m| {
+                            m.borrow().get(&ptr).and_then(|x| if x.3 { Some((x.1, x.2)) } else { None })
+                        }) {
+                            return (a, b, true, 1, usize::MAX);
+                        }
+                    }
+                    let mut h1 = 0x2222_0002_u64;
+                    let mut h2 = 0x2222_0002_9e37_u64;
+                    mix2(&mut h1, &mut h2, bytes.len() as u64);
+                    let mut chunks = bytes.chunks_exact(8);
+                    for c in chunks.by_ref() {
+                        let w = u64::from_le_bytes([c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7]]);
+                        mix2(&mut h1, &mut h2, w);
+                    }
+                    let rem = chunks.remainder();
+                    if !rem.is_empty() {
+                        let mut w = 0u64;
+                        for (i, &b) in rem.iter().enumerate() {
+                            w |= (b as u64) << (i * 8);
+                        }
+                        mix2(&mut h1, &mut h2, w);
+                    }
+                    let (a, b) = finish2(h1, h2);
+                    if self.allow_run_cache && bytes.len() >= 64 {
+                        RUN_HASH_CACHE.with(|m| {
+                            let mut bm = m.borrow_mut();
+                            if bm.len() < 32768 && !bm.contains_key(&ptr) {
+                                val_inc(v);
+                                bm.insert(ptr, (v, a, b, true));
+                                PURE_WRITE_HOOK_MASK.with(|hm| hm.set(hm.get() | 1));
+                            }
+                        });
+                    }
+                    (a, b, true, 1, usize::MAX)
+                }
+                TAG_RANGE => {
+                    let r = as_range(v);
+                    let mut h1 = 0x3333_0003_u64;
+                    let mut h2 = 0x3333_0003_9e37_u64;
+                    mix2(&mut h1, &mut h2, r.start.to_bits());
+                    mix2(&mut h1, &mut h2, r.stop.to_bits());
+                    mix2(&mut h1, &mut h2, r.step.to_bits());
+                    let (a, b) = finish2(h1, h2);
+                    (a, b, true, 1, usize::MAX)
+                }
+                TAG_TUPLE => {
+                    if self.allow_run_cache {
+                        if let Some((a, b)) = RUN_HASH_CACHE.with(|m| {
+                            m.borrow().get(&ptr).and_then(|x| if x.3 { Some((x.1, x.2)) } else { None })
+                        }) {
+                            return (a, b, true, 1, usize::MAX);
+                        }
+                    }
+                    if let Some(lm) = self.local_memo.as_ref() {
+                        if let Some(&(a, b)) = lm.get(&ptr) {
+                            return (a, b, false, 1, usize::MAX);
+                        }
+                    }
+                    let t = ptr as *const FTuple;
+                    let sl = tuple_elems(t);
+                    let mut h1 = 0x4444_0004_u64;
+                    let mut h2 = 0x4444_0004_9e37_u64;
+                    mix2(&mut h1, &mut h2, sl.len() as u64);
+                    let mut cacheable = self.allow_run_cache;
+                    let mut min_back = usize::MAX;
+                    let mut nodes = 1usize;
+                    for &e in sl {
+                        if e < HEAP_BASE {
+                            if self.budget == 0 { self.ok = false; return (0, 0, false, 0, usize::MAX); }
+                            self.budget -= 1;
+                            nodes += 1;
+                            mix2(&mut h1, &mut h2, 0x1111_0001);
+                            mix2(&mut h1, &mut h2, e);
+                        } else {
+                            let (eh1, eh2, ec, en, emb) = self.hash_heap_val(e, ctx, depth + 1);
+                            if !self.ok { return (0, 0, false, 0, usize::MAX); }
+                            cacheable &= ec;
+                            if emb < min_back { min_back = emb; }
+                            nodes += en;
+                            mix2(&mut h1, &mut h2, eh1);
+                            mix2(&mut h1, &mut h2, eh2);
+                        }
+                    }
+                    let self_contained = min_back >= self.visiting.len();
+                    let (a, b) = finish2(h1, h2);
+                    if self_contained && cacheable && nodes >= 2 {
+                        RUN_HASH_CACHE.with(|m| {
+                            let mut bm = m.borrow_mut();
+                            if bm.len() < 32768 {
+                                if !bm.contains_key(&ptr) {
+                                    val_inc(v);
+                                    bm.insert(ptr, (v, a, b, true));
+                                    PURE_WRITE_HOOK_MASK.with(|hm| hm.set(hm.get() | 1));
+                                }
+                            } else {
+                                cacheable = false;
+                            }
+                        });
+                    } else if self_contained && nodes >= 2 {
+                        self.local_memo.get_or_insert_with(FxMap::default).insert(ptr, (a, b));
+                    }
+                    (a, b, cacheable, nodes, if self_contained { usize::MAX } else { min_back })
+                }
+                TAG_LIST => {
+                    let l = as_list(v);
+                    let is_pure_pristine = l.owner == PURE_CACHE_OWNER
+                        && l.cow.is_null()
+                        && (dirty_pure_mask() & (1u64 << ((l.flags >> LIST_DET_EPOCH_SHIFT) & 63))) == 0;
+                    if is_pure_pristine {
+                        if let Some((a, b)) = PURE_PTR_HASH.with(|m| m.borrow().get(&ptr).copied()) {
+                            return (a, b, true, 1, usize::MAX);
+                        }
+                    }
+                    let cow_null = l.cow.is_null();
+                    if self.allow_run_cache && cow_null {
+                        if let Some((a, b)) = RUN_HASH_CACHE.with(|m| {
+                            m.borrow().get(&ptr).and_then(|x| if x.3 { Some((x.1, x.2)) } else { None })
+                        }) {
+                            return (a, b, true, 1, usize::MAX);
+                        }
+                    }
+                    if let Some(lm) = self.local_memo.as_ref() {
+                        if let Some(&(a, b)) = lm.get(&ptr) {
+                            return (a, b, false, 1, usize::MAX);
+                        }
+                    }
+                    if let Some(pos) = self.visiting.iter().position(|&x| x == ptr) {
+                        let rel = (self.visiting.len() - pos) as u64;
+                        let (a, b) = finish2(0xcccc_0001 ^ rel, 0xcccc_0002_u64.wrapping_mul(rel + 1));
+                        return (a, b, true, 1, pos);
+                    }
+                    let my_pos = self.visiting.len();
+                    self.visiting.push(ptr);
+                    let sl = l.read(ctx).as_slice();
+                    let mut h1 = 0x5555_0005_u64;
+                    let mut h2 = 0x5555_0005_9e37_u64;
+                    mix2(&mut h1, &mut h2, sl.len() as u64);
+                    let mut cacheable = self.allow_run_cache && cow_null;
+                    let mut min_back = usize::MAX;
+                    let mut nodes = 1usize;
+                    for &e in sl {
+                        if e < HEAP_BASE {
+                            if self.budget == 0 { self.visiting.pop(); self.ok = false; return (0, 0, false, 0, usize::MAX); }
+                            self.budget -= 1;
+                            nodes += 1;
+                            mix2(&mut h1, &mut h2, 0x1111_0001);
+                            mix2(&mut h1, &mut h2, e);
+                        } else {
+                            let (eh1, eh2, ec, en, emb) = self.hash_heap_val(e, ctx, depth + 1);
+                            if !self.ok { self.visiting.pop(); return (0, 0, false, 0, usize::MAX); }
+                            cacheable &= ec;
+                            if emb < min_back { min_back = emb; }
+                            nodes += en;
+                            mix2(&mut h1, &mut h2, eh1);
+                            mix2(&mut h1, &mut h2, eh2);
+                        }
+                    }
+                    self.visiting.pop();
+                    let self_contained = min_back >= my_pos;
+                    let (a, b) = finish2(h1, h2);
+                    if self_contained && is_pure_pristine && nodes >= 2 {
+                        PURE_PTR_HASH.with(|m| {
+                            let mut bm = m.borrow_mut();
+                            if bm.len() < 32768 {
+                                bm.insert(ptr, (a, b));
+                            }
+                        });
+                        return (a, b, true, nodes, usize::MAX);
+                    }
+                    if cacheable {
+                        if l.owner == ctx.uid && l.gen == ctx.fork_gen {
+                            self.need_bump_fork_gen = true;
+                        }
+                        RUN_HASH_CACHE.with(|m| {
+                            let mut bm = m.borrow_mut();
+                            if bm.len() < 32768 {
+                                if let Some(ent) = bm.get_mut(&ptr) {
+                                    if self_contained && !ent.3 {
+                                        ent.1 = a;
+                                        ent.2 = b;
+                                        ent.3 = true;
+                                    }
+                                } else {
+                                    val_inc(v);
+                                    bm.insert(ptr, (v, a, b, self_contained));
+                                    PURE_WRITE_HOOK_MASK.with(|hm| hm.set(hm.get() | 1));
+                                }
+                            } else {
+                                cacheable = false;
+                            }
+                        });
+                    } else if self_contained && nodes >= 2 {
+                        self.local_memo.get_or_insert_with(FxMap::default).insert(ptr, (a, b));
+                    }
+                    (a, b, cacheable, nodes, if self_contained { usize::MAX } else { min_back })
+                }
+                TAG_DICT | TAG_SET => {
+                    let is_set = tag == TAG_SET;
+                    let m_obj = as_map(v);
+                    let is_pure_pristine = m_obj.owner == PURE_CACHE_OWNER
+                        && m_obj.cow.is_null()
+                        && (dirty_pure_mask() & (1u64 << (m_obj.det_stamp & 63))) == 0;
+                    if is_pure_pristine {
+                        if let Some((a, b)) = PURE_PTR_HASH.with(|m| m.borrow().get(&ptr).copied()) {
+                            return (a, b, true, 1, usize::MAX);
+                        }
+                    }
+                    let cow_null = m_obj.cow.is_null();
+                    if self.allow_run_cache && cow_null {
+                        if let Some((a, b)) = RUN_HASH_CACHE.with(|m| {
+                            m.borrow().get(&ptr).and_then(|x| if x.3 { Some((x.1, x.2)) } else { None })
+                        }) {
+                            return (a, b, true, 1, usize::MAX);
+                        }
+                    }
+                    if let Some(lm) = self.local_memo.as_ref() {
+                        if let Some(&(a, b)) = lm.get(&ptr) {
+                            return (a, b, false, 1, usize::MAX);
+                        }
+                    }
+                    if let Some(pos) = self.visiting.iter().position(|&x| x == ptr) {
+                        let rel = (self.visiting.len() - pos) as u64;
+                        let (a, b) = finish2(0xcccc_0001 ^ rel, 0xcccc_0002_u64.wrapping_mul(rel + 1));
+                        return (a, b, true, 1, pos);
+                    }
+                    let my_pos = self.visiting.len();
+                    self.visiting.push(ptr);
+                    let d = m_obj.read(ctx);
+                    let mut h1 = if is_set { 0x6666_0006_u64 } else { 0x7777_0007_u64 };
+                    let mut h2 = h1 ^ 0x9e37_79b9_u64;
+                    mix2(&mut h1, &mut h2, d.len() as u64);
+                    let mut cacheable = self.allow_run_cache && cow_null;
+                    let mut min_back = usize::MAX;
+                    let mut nodes = 1usize;
+                    for s in d.slots.as_slice() {
+                        if s.is_live() {
+                            if s.k < HEAP_BASE {
+                                if self.budget == 0 { self.visiting.pop(); self.ok = false; return (0, 0, false, 0, usize::MAX); }
+                                self.budget -= 1;
+                                nodes += 1;
+                                mix2(&mut h1, &mut h2, 0x1111_0001);
+                                mix2(&mut h1, &mut h2, s.k);
+                            } else {
+                                let (kh1, kh2, kc, kn, kmb) = self.hash_heap_val(s.k, ctx, depth + 1);
+                                if !self.ok { self.visiting.pop(); return (0, 0, false, 0, usize::MAX); }
+                                cacheable &= kc;
+                                if kmb < min_back { min_back = kmb; }
+                                nodes += kn;
+                                mix2(&mut h1, &mut h2, kh1);
+                                mix2(&mut h1, &mut h2, kh2);
+                            }
+                            if !is_set {
+                                if s.v < HEAP_BASE {
+                                    if self.budget == 0 { self.visiting.pop(); self.ok = false; return (0, 0, false, 0, usize::MAX); }
+                                    self.budget -= 1;
+                                    nodes += 1;
+                                    mix2(&mut h1, &mut h2, 0x1111_0001);
+                                    mix2(&mut h1, &mut h2, s.v);
+                                } else {
+                                    let (vh1, vh2, vc, vn, vmb) = self.hash_heap_val(s.v, ctx, depth + 1);
+                                    if !self.ok { self.visiting.pop(); return (0, 0, false, 0, usize::MAX); }
+                                    cacheable &= vc;
+                                    if vmb < min_back { min_back = vmb; }
+                                    nodes += vn;
+                                    mix2(&mut h1, &mut h2, vh1);
+                                    mix2(&mut h1, &mut h2, vh2);
+                                }
+                            }
+                        }
+                    }
+                    self.visiting.pop();
+                    let self_contained = min_back >= my_pos;
+                    let (a, b) = finish2(h1, h2);
+                    if self_contained && is_pure_pristine && nodes >= 2 {
+                        PURE_PTR_HASH.with(|m| {
+                            let mut bm = m.borrow_mut();
+                            if bm.len() < 32768 {
+                                bm.insert(ptr, (a, b));
+                            }
+                        });
+                        return (a, b, true, nodes, usize::MAX);
+                    }
+                    if cacheable {
+                        if m_obj.owner == ctx.uid && m_obj.gen == ctx.fork_gen {
+                            self.need_bump_fork_gen = true;
+                        }
+                        RUN_HASH_CACHE.with(|m| {
+                            let mut bm = m.borrow_mut();
+                            if bm.len() < 32768 {
+                                if let Some(ent) = bm.get_mut(&ptr) {
+                                    if self_contained && !ent.3 {
+                                        ent.1 = a;
+                                        ent.2 = b;
+                                        ent.3 = true;
+                                    }
+                                } else {
+                                    val_inc(v);
+                                    bm.insert(ptr, (v, a, b, self_contained));
+                                    PURE_WRITE_HOOK_MASK.with(|hm| hm.set(hm.get() | 1));
+                                }
+                            } else {
+                                cacheable = false;
+                            }
+                        });
+                    } else if self_contained && nodes >= 2 {
+                        self.local_memo.get_or_insert_with(FxMap::default).insert(ptr, (a, b));
+                    }
+                    (a, b, cacheable, nodes, if self_contained { usize::MAX } else { min_back })
+                }
+                TAG_OTHER => match &as_other(v).kind {
+                    FOtherKind::Closure { fid, caps } => {
+                        let mut h1 = 0x8888_0008_u64;
+                        let mut h2 = 0x8888_0008_9e37_u64;
+                        mix2(&mut h1, &mut h2, *fid as u64);
+                        mix2(&mut h1, &mut h2, caps.len() as u64);
+                        let mut nodes = 1usize;
+                        let mut min_back = usize::MAX;
+                        for &c in caps.iter() {
+                            if (c & TAG_MASK) == TAG_OTHER {
+                                if let FOtherKind::Cell(cell) = &as_other(c).kind {
+                                    let cv = cell.get(ctx);
+                                    if cv < HEAP_BASE {
+                                        mix2(&mut h1, &mut h2, 0x1111_0001);
+                                        mix2(&mut h1, &mut h2, cv);
+                                        nodes += 1;
+                                    } else {
+                                        let (ch1, ch2, _, cn, cmb) = self.hash_heap_val(cv, ctx, depth + 1);
+                                        if !self.ok { return (0, 0, false, 0, usize::MAX); }
+                                        if cmb < min_back { min_back = cmb; }
+                                        mix2(&mut h1, &mut h2, ch1);
+                                        mix2(&mut h1, &mut h2, ch2);
+                                        nodes += cn;
+                                    }
+                                    continue;
+                                }
+                            }
+                            self.ok = false;
+                            return (0, 0, false, 0, usize::MAX);
+                        }
+                        let (a, b) = finish2(h1, h2);
+                        (a, b, false, nodes, min_back)
+                    }
+                    FOtherKind::BoundMethod { bidx, is_free, obj } => {
+                        let mut h1 = 0x9999_0009_u64;
+                        let mut h2 = 0x9999_0009_9e37_u64;
+                        mix2(&mut h1, &mut h2, (*bidx as u64) | ((*is_free as u64) << 8));
+                        let (oh1, oh2, _, on, omb) = if *obj < HEAP_BASE {
+                            (0x1111_0001, *obj, false, 1, usize::MAX)
+                        } else {
+                            self.hash_heap_val(*obj, ctx, depth + 1)
+                        };
+                        if !self.ok { return (0, 0, false, 0, usize::MAX); }
+                        mix2(&mut h1, &mut h2, oh1);
+                        mix2(&mut h1, &mut h2, oh2);
+                        let (a, b) = finish2(h1, h2);
+                        (a, b, false, on + 1, omb)
+                    }
+                    _ => {
+                        self.ok = false;
+                        (0, 0, false, 0, usize::MAX)
+                    }
+                },
+                _ => {
+                    self.ok = false;
+                    (0, 0, false, 0, usize::MAX)
+                }
+            }
+        }
+    }
+
+    fn stamp_pure_entry_group(v: u64, grp: u32, seen: &mut FxMap<usize, ()>) {
+        if v < HEAP_BASE || !val_has_mut(v) {
+            return;
+        }
+        let ptr = (v & PTR_MASK) as usize;
+        if seen.insert(ptr, ()).is_some() {
+            return;
+        }
+        match v & TAG_MASK {
+            TAG_LIST => {
+                let lm = as_list_mut(v);
+                if lm.owner == PURE_CACHE_OWNER {
+                    lm.flags = (lm.flags & LIST_META_MASK) | (grp << LIST_DET_EPOCH_SHIFT);
+                }
+                if (lm.flags & LIST_HAS_MUT) != 0 {
+                    let sl = lm.data.as_slice();
+                    for &e in sl {
+                        if val_has_mut(e) {
+                            stamp_pure_entry_group(e, grp, seen);
+                        }
+                    }
+                }
+            }
+            TAG_DICT | TAG_SET => {
+                let mm = as_map_mut(v);
+                if mm.owner == PURE_CACHE_OWNER {
+                    mm.det_stamp = grp;
+                }
+                if (mm.data.flags & MAP_HAS_MUT) != 0 {
+                    for s in mm.data.slots.as_slice() {
+                        if s.is_live() {
+                            if val_has_mut(s.k) { stamp_pure_entry_group(s.k, grp, seen); }
+                            if val_has_mut(s.v) { stamp_pure_entry_group(s.v, grp, seen); }
+                        }
+                    }
+                }
+            }
+            TAG_TUPLE => {
+                let tm = ptr as *mut FTuple;
+                let hdr = unsafe { (*tm).len };
+                if (hdr & TUP_HAS_MUT) != 0 {
+                    let own = (TUP_OWNER_PURE_BASE + grp) << TUP_OWNER_SHIFT;
+                    unsafe { (*tm).len = (hdr & (TUP_HAS_HEAP | TUP_HAS_MUT | TUP_LEN_MASK)) | own; }
+                    for &e in tuple_elems(tm) {
+                        if val_has_mut(e) {
+                            stamp_pure_entry_group(e, grp, seen);
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn clone_to_pure_cache(prog: &FProgram, v: u64, src_ctx: &FCowCtx) -> Option<u64> {
+        if !val_has_mut(v) {
+            val_inc(v);
+            return Some(v);
+        }
+        let pure_ctx = FCowCtx { uid: PURE_CACHE_OWNER, fork_gen: 0, ancestors: Rc::new(Vec::new()) };
+        reset_saw_other_mut();
+        let mut memo: Option<FxMap<usize, u64>> = None;
+        let cloned = deep_copy64(prog, v, src_ctx, &pure_ctx, &mut memo, false);
+        if saw_other_mut() {
+            val_dec(cloned);
+            return None;
+        }
+        let grp = alloc_pure_entry_group();
+        let mut seen = FxMap::default();
+        stamp_pure_entry_group(cloned, grp, &mut seen);
+        Some(cloned)
+    }
+
+    pub enum PureSnap {
+        Imm(u64),
+        Str(Box<str>),
+        Range(f64, f64, f64),
+        Tuple(usize),
+        List(usize),
+        Dict(usize),
+        Set(usize),
+    }
+    pub struct PureSnapGraph {
+        root: PureSnap,
+        tuples: Box<[Box<[PureSnap]>]>,
+        lists: Box<[Box<[PureSnap]>]>,
+        maps: Box<[(bool, Box<[(PureSnap, PureSnap)]>)]>,
+    }
+    pub struct PureL2Entry {
+        pub fid: u32,
+        pub total_ops: i64,
+        pub multi_ops: Box<[(i64, i32)]>,
+        pub read_gids: Box<[(u32, u8)]>,
+        pub globals_hash: (u64, u64),
+        pub ret_graph: PureSnapGraph,
+        pub has_mut: bool,
+        pub has_ret_charge: bool,
+        pub ret_last_static: bool,
+        pub max_win_resumes: u32,
+    }
+    pub struct PureL2Cache {
+        pub buckets: FxMap<(u32, u64, u64), Vec<std::sync::Arc<PureL2Entry>>>,
+        pub in_flight: FxMap<(u32, u64, u64), ()>,
+        pub total_entries: usize,
+    }
+    impl PureL2Cache {
+        pub fn new() -> Self {
+            PureL2Cache { buckets: FxMap::default(), in_flight: FxMap::default(), total_entries: 0 }
+        }
+    }
+    fn pure_l2_try_claim(prog: &FProgram, fid: u32, ah: (u64, u64)) -> (bool, bool) {
+        if !prog.multi_thread.load(std::sync::atomic::Ordering::Acquire) {
+            return (true, false);
+        }
+        let Ok(mut l2) = prog.pure_l2.lock() else { return (true, false) };
+        if l2.total_entries >= PURE_CACHE_MAX_ENTRIES_PER_PROG {
+            return (false, false);
+        }
+        if l2.in_flight.insert((fid, ah.0, ah.1), ()).is_none() {
+            (true, true)
+        } else {
+            (false, false)
+        }
+    }
+    fn pure_l2_release(prog: &FProgram, fid: u32, ah: (u64, u64)) {
+        if let Ok(mut l2) = prog.pure_l2.lock() {
+            l2.in_flight.remove(&(fid, ah.0, ah.1));
+        }
+    }
+
+    fn snap_val_to_l2(
+        v: u64,
+        tuples: &mut Vec<Box<[PureSnap]>>,
+        lists: &mut Vec<Box<[PureSnap]>>,
+        maps: &mut Vec<(bool, Box<[(PureSnap, PureSnap)]>)>,
+        seen_tup: &mut FxMap<usize, usize>,
+        seen_list: &mut FxMap<usize, usize>,
+        seen_map: &mut FxMap<usize, usize>,
+        pend_lists: &mut Vec<(usize, *const FList)>,
+        pend_maps: &mut Vec<(usize, *const FMap)>,
+        budget: &mut usize,
+    ) -> Option<PureSnap> {
+        if *budget == 0 {
+            return None;
+        }
+        *budget -= 1;
+        if v < HEAP_BASE {
+            return Some(PureSnap::Imm(v));
+        }
+        let ptr = (v & PTR_MASK) as usize;
+        match v & TAG_MASK {
+            TAG_STR => Some(PureSnap::Str(as_str(v).s.clone())),
+            TAG_RANGE => {
+                let r = as_range(v);
+                Some(PureSnap::Range(r.start, r.stop, r.step))
+            }
+            TAG_TUPLE => {
+                if let Some(&idx) = seen_tup.get(&ptr) {
+                    return Some(PureSnap::Tuple(idx));
+                }
+                let sl = tuple_elems(ptr as *const FTuple);
+                let mut elems = Vec::with_capacity(sl.len());
+                for &e in sl {
+                    elems.push(snap_val_to_l2(e, tuples, lists, maps, seen_tup, seen_list, seen_map, pend_lists, pend_maps, budget)?);
+                }
+                let idx = tuples.len();
+                tuples.push(elems.into_boxed_slice());
+                seen_tup.insert(ptr, idx);
+                Some(PureSnap::Tuple(idx))
+            }
+            TAG_LIST => {
+                if let Some(&idx) = seen_list.get(&ptr) {
+                    return Some(PureSnap::List(idx));
+                }
+                let idx = lists.len();
+                lists.push(Box::new([]));
+                seen_list.insert(ptr, idx);
+                pend_lists.push((idx, ptr as *const FList));
+                Some(PureSnap::List(idx))
+            }
+            TAG_DICT | TAG_SET => {
+                let is_set = (v & TAG_MASK) == TAG_SET;
+                if let Some(&idx) = seen_map.get(&ptr) {
+                    return Some(if is_set { PureSnap::Set(idx) } else { PureSnap::Dict(idx) });
+                }
+                let idx = maps.len();
+                maps.push((is_set, Box::new([])));
+                seen_map.insert(ptr, idx);
+                pend_maps.push((idx, ptr as *const FMap));
+                Some(if is_set { PureSnap::Set(idx) } else { PureSnap::Dict(idx) })
+            }
+            _ => None,
+        }
+    }
+
+    fn snap_frozen_to_l2(root_v: u64) -> Option<PureSnapGraph> {
+        let mut tuples: Vec<Box<[PureSnap]>> = Vec::new();
+        let mut lists: Vec<Box<[PureSnap]>> = Vec::new();
+        let mut maps: Vec<(bool, Box<[(PureSnap, PureSnap)]>)> = Vec::new();
+        let mut seen_tup: FxMap<usize, usize> = FxMap::default();
+        let mut seen_list: FxMap<usize, usize> = FxMap::default();
+        let mut seen_map: FxMap<usize, usize> = FxMap::default();
+        let mut pend_lists: Vec<(usize, *const FList)> = Vec::new();
+        let mut pend_maps: Vec<(usize, *const FMap)> = Vec::new();
+        let mut budget: usize = 250_000;
+        let root = snap_val_to_l2(
+            root_v, &mut tuples, &mut lists, &mut maps,
+            &mut seen_tup, &mut seen_list, &mut seen_map,
+            &mut pend_lists, &mut pend_maps, &mut budget,
+        )?;
+        let pure_ctx = FCowCtx { uid: PURE_CACHE_OWNER, fork_gen: 0, ancestors: Rc::new(Vec::new()) };
+        let mut li = 0usize;
+        let mut mi = 0usize;
+        while li < pend_lists.len() || mi < pend_maps.len() {
+            while li < pend_lists.len() {
+                let (idx, lp) = pend_lists[li];
+                li += 1;
+                let sl = unsafe { (*lp).read(&pure_ctx).as_slice() };
+                let mut elems = Vec::with_capacity(sl.len());
+                for &e in sl {
+                    elems.push(snap_val_to_l2(
+                        e, &mut tuples, &mut lists, &mut maps,
+                        &mut seen_tup, &mut seen_list, &mut seen_map,
+                        &mut pend_lists, &mut pend_maps, &mut budget,
+                    )?);
+                }
+                lists[idx] = elems.into_boxed_slice();
+            }
+            while mi < pend_maps.len() {
+                let (idx, mp) = pend_maps[mi];
+                mi += 1;
+                let d = unsafe { (*mp).read(&pure_ctx) };
+                let is_set = d.is_set();
+                let mut pairs = Vec::with_capacity(d.len());
+                for s in d.slots.as_slice() {
+                    if s.is_live() {
+                        let k = snap_val_to_l2(
+                            s.k, &mut tuples, &mut lists, &mut maps,
+                            &mut seen_tup, &mut seen_list, &mut seen_map,
+                            &mut pend_lists, &mut pend_maps, &mut budget,
+                        )?;
+                        let vv = if is_set {
+                            PureSnap::Imm(VAL_NONE)
+                        } else {
+                            snap_val_to_l2(
+                                s.v, &mut tuples, &mut lists, &mut maps,
+                                &mut seen_tup, &mut seen_list, &mut seen_map,
+                                &mut pend_lists, &mut pend_maps, &mut budget,
+                            )?
+                        };
+                        pairs.push((k, vv));
+                    }
+                }
+                maps[idx] = (is_set, pairs.into_boxed_slice());
+            }
+        }
+        Some(PureSnapGraph {
+            root,
+            tuples: tuples.into_boxed_slice(),
+            lists: lists.into_boxed_slice(),
+            maps: maps.into_boxed_slice(),
+        })
+    }
+
+    #[inline(always)]
+    fn mat_l2_snap(s: &PureSnap, tuples: &[u64], lists: &[u64], maps: &[u64]) -> u64 {
+        match s {
+            PureSnap::Imm(v) => *v,
+            PureSnap::Str(st) => new_fstr(st),
+            PureSnap::Range(a, b, c) => new_frange(*a, *b, *c),
+            PureSnap::Tuple(i) => { let v = tuples[*i]; val_inc(v); v }
+            PureSnap::List(i) => { let v = lists[*i]; val_inc(v); v }
+            PureSnap::Dict(i) | PureSnap::Set(i) => { let v = maps[*i]; val_inc(v); v }
+        }
+    }
+
+    fn materialize_l2_entry(prog: &FProgram, l2: &PureL2Entry) -> Rc<PureEntry> {
+        let g = &l2.ret_graph;
+        let grp = alloc_pure_entry_group();
+        let pure_ctx = FCowCtx { uid: PURE_CACHE_OWNER, fork_gen: 0, ancestors: Rc::new(Vec::new()) };
+        let mut list_shells = Vec::with_capacity(g.lists.len());
+        for _ in 0..g.lists.len() {
+            let lv = FList::new_val(&pure_ctx, FVec::new());
+            let lm = as_list_mut(lv);
+            lm.flags = grp << LIST_DET_EPOCH_SHIFT;
+            list_shells.push(lv);
+        }
+        let mut map_shells = Vec::with_capacity(g.maps.len());
+        for &(is_set, _) in g.maps.iter() {
+            let mv = FMap::new_empty(&pure_ctx, is_set);
+            let mm = as_map_mut(mv);
+            mm.det_stamp = grp;
+            map_shells.push(mv);
+        }
+        let mut tuple_vals = Vec::with_capacity(g.tuples.len());
+        let mut tmp_elems: Vec<u64> = Vec::new();
+        for ts in g.tuples.iter() {
+            tmp_elems.clear();
+            tmp_elems.reserve(ts.len());
+            for s in ts.iter() {
+                tmp_elems.push(mat_l2_snap(s, &tuple_vals, &list_shells, &map_shells));
+            }
+            let tv = new_tuple_owned_with_owner(&tmp_elems, 0);
+            tuple_vals.push(tv);
+        }
+        for (i, ls) in g.lists.iter().enumerate() {
+            let lm = as_list_mut(list_shells[i]);
+            let mut flags = grp << LIST_DET_EPOCH_SHIFT;
+            if !ls.is_empty() {
+                let mut fv = FVec::with_capacity(ls.len());
+                for s in ls.iter() {
+                    let e = mat_l2_snap(s, &tuple_vals, &list_shells, &map_shells);
+                    if e >= HEAP_BASE {
+                        flags |= LIST_HAS_HEAP;
+                        if val_has_mut(e) {
+                            flags |= LIST_HAS_MUT;
+                        }
+                    }
+                    fv.push(e);
+                }
+                lm.data = fv;
+            }
+            lm.flags = flags;
+        }
+        for (i, (_, pairs)) in g.maps.iter().enumerate() {
+            let mm = as_map_mut(map_shells[i]);
+            for (ks, vs) in pairs.iter() {
+                let kv = mat_l2_snap(ks, &tuple_vals, &list_shells, &map_shells);
+                let vv = mat_l2_snap(vs, &tuple_vals, &list_shells, &map_shells);
+                if let Some(fk64) = to_fkey64(kv) {
+                    mm.data.insert_new64(fk64, kv, vv);
+                } else if let Ok(fk) = to_fkey(prog, kv, &pure_ctx) {
+                    mm.data.insert_new_slow(fk, kv, vv);
+                }
+                val_dec(kv);
+                val_dec(vv);
+            }
+        }
+        let root_val = mat_l2_snap(&g.root, &tuple_vals, &list_shells, &map_shells);
+        let mut seen = FxMap::default();
+        stamp_pure_entry_group(root_val, grp, &mut seen);
+        for v in tuple_vals { val_dec(v); }
+        for v in list_shells { val_dec(v); }
+        for v in map_shells { val_dec(v); }
+        Rc::new(PureEntry {
+            fid: l2.fid,
+            total_ops: l2.total_ops,
+            multi_ops: l2.multi_ops.clone(),
+            read_gids: l2.read_gids.clone(),
+            globals_hash: l2.globals_hash,
+            ret_val: root_val,
+            has_mut: l2.has_mut,
+            has_ret_charge: l2.has_ret_charge,
+            ret_last_static: l2.ret_last_static,
+            max_win_resumes: l2.max_win_resumes,
+            checked_out_run_id: Cell::new(0),
+            hits: Cell::new(0),
+        })
+    }
+
+    pub struct PureEntry {
+        pub fid: u32,
+        pub total_ops: i64,
+        pub multi_ops: Box<[(i64, i32)]>,
+        /// (gid, global_static_byte) in exact order of first read during recording
+        pub read_gids: Box<[(u32, u8)]>,
+        /// Combined 128-bit hash of all read_gids
+        pub globals_hash: (u64, u64),
+        pub ret_val: u64,
+        pub has_mut: bool,
+        pub has_ret_charge: bool,
+        pub ret_last_static: bool,
+        pub max_win_resumes: u32,
+        pub checked_out_run_id: Cell<u64>,
+        pub hits: Cell<u64>,
+    }
+    impl Drop for PureEntry {
+        fn drop(&mut self) {
+            val_dec(self.ret_val);
+        }
+    }
+    impl PureEntry {
+        #[inline(always)]
+        pub fn stop_after_chunk(&self, rel_num: i64) -> i64 {
+            if !self.multi_ops.is_empty() {
+                let idx = self.multi_ops.partition_point(|&(op_before, _)| op_before <= rel_num);
+                if idx > 0 {
+                    let (op_before, cost) = self.multi_ops[idx - 1];
+                    let op_after = op_before + (cost as i64);
+                    if op_after > rel_num {
+                        return op_after;
+                    }
+                }
+            }
+            rel_num + 1
+        }
+        #[inline(always)]
+        pub fn materialize_ret(&self, prog: &FProgram) -> u64 {
+            if !self.has_mut {
+                val_inc(self.ret_val);
+                return self.ret_val;
+            }
+            let run_id = PURE_RUN_ID.with(|r| r.get());
+            let active = ACTIVE_FAST_EXECS.with(|a| a.get());
+            if active == 1 && self.checked_out_run_id.get() != run_id {
+                self.checked_out_run_id.set(run_id);
+                val_inc(self.ret_val);
+                return self.ret_val;
+            }
+            // Already checked out once in this run (or overlapping FastExec): deep copy pristine template!
+            let pure_ctx = FCowCtx { uid: PURE_CACHE_OWNER, fork_gen: 0, ancestors: Rc::new(Vec::new()) };
+            let det = FCowCtx::detached();
+            let mut memo = None;
+            deep_copy64(prog, self.ret_val, &pure_ctx, &det, &mut memo, false)
+        }
+    }
+
+    pub struct PureReplay {
+        pub entry: Rc<PureEntry>,
+        pub start_op: i64,
+        pub end_op: i64,
+    }
+
+    pub struct SyncPureReplay {
+        pub entry: Rc<PureEntry>,
+        pub start_op: i64,
+        pub end_op: i64,
+        pub dst: u16,
+    }
+
+    pub struct PureRec {
+        pub fid: u32,
+        pub args_hash: (u64, u64),
+        pub init_globals: Rc<SharedGlobals>,
+        pub init_gstatic: Rc<Vec<u8>>,
+        pub init_ctx: FCowCtx,
+        pub start_op: i64,
+        pub multi_ops: Vec<(i64, i32)>,
+        pub read_gids: Vec<u32>,
+        pub written_gids: Vec<u32>,
+        pub bucket_idx: i64,
+        pub bucket_prev2: u32,
+        pub bucket_prev1: u32,
+        pub bucket_cur: u32,
+        pub max_win_resumes: u32,
+        /// 0 = spawned drone recording; >0 = synchronous call recording (caller frame depth)
+        pub sync_depth: usize,
+        pub aborted: bool,
+        pub l2_claimed: bool,
+    }
+    impl PureRec {
+        #[inline(always)]
+        pub fn note_charge(&mut self, op_before: i64, cost: i64) {
+            if self.aborted {
+                return;
+            }
+            let rel = op_before - self.start_op;
+            if cost > 1 {
+                self.multi_ops.push((rel, cost as i32));
+            } else if cost == 0 {
+                self.note_resume_at(rel);
+            }
+        }
+        #[inline(always)]
+        pub fn note_resume_at(&mut self, rel_op: i64) {
+            if self.aborted {
+                return;
+            }
+            let b = rel_op / 100;
+            if b > self.bucket_idx {
+                let diff = b - self.bucket_idx;
+                if diff == 1 {
+                    self.bucket_prev2 = self.bucket_prev1;
+                    self.bucket_prev1 = self.bucket_cur;
+                } else if diff == 2 {
+                    self.bucket_prev2 = self.bucket_cur;
+                    self.bucket_prev1 = 0;
+                } else {
+                    self.bucket_prev2 = 0;
+                    self.bucket_prev1 = 0;
+                }
+                self.bucket_cur = 0;
+                self.bucket_idx = b;
+            }
+            self.bucket_cur += 1;
+            let win = self.bucket_prev2 + self.bucket_prev1 + self.bucket_cur;
+            if win > self.max_win_resumes {
+                self.max_win_resumes = win;
+            }
+            if win >= 990 {
+                self.aborted = true;
+            }
+        }
+        #[inline(always)]
+        pub fn note_read_global(&mut self, prog: &FProgram, gid: u32) {
+            if self.aborted {
+                return;
+            }
+            if prog.immutable_builtin_global[gid as usize] != 0 {
+                return;
+            }
+            if !self.written_gids.contains(&gid) && !self.read_gids.contains(&gid) {
+                self.read_gids.push(gid);
+            }
+        }
+        #[inline(always)]
+        pub fn note_write_global(&mut self, gid: u32) {
+            if self.aborted {
+                return;
+            }
+            if !self.written_gids.contains(&gid) {
+                self.written_gids.push(gid);
+            }
+        }
+    }
+
+    #[derive(Default, Clone, Copy)]
+    struct FidStatus {
+        aborts: u32,
+        recs: u32,
+        hits: u32,
+        sync_recs: u32,
+        first_sync_run: u64,
+    }
+
+    struct ProgPureCache {
+        /// (fid, h1, h2) -> entries with matching args+caps hash (distinguished by read_gids)
+        buckets: FxMap<(u32, u64, u64), Vec<Rc<PureEntry>>>,
+        total_entries: usize,
+        /// Per-fid impure abort counts for PURE_DRONE_MAYBE: stop recording after repeated aborts
+        /// on the same (fid, arg0_bits) pair!
+        impure_pairs: FxMap<(u32, u64), u16>,
+        /// Per-fid status for fast blacklisting / restoring inline JIT call fast path
+        fid_status: FxMap<u32, FidStatus>,
+        stats_hits: u64,
+        stats_misses: u64,
+        stats_ops_skipped: u64,
+        stats_by_fid: FxMap<u32, (Box<str>, u64, u64, u64, u64)>, // fid -> (name, hits, ops_skipped, misses, ops_recorded)
+    }
+    impl ProgPureCache {
+        fn new() -> Self {
+            ProgPureCache {
+                buckets: FxMap::default(),
+                total_entries: 0,
+                impure_pairs: FxMap::default(),
+                fid_status: FxMap::default(),
+                stats_hits: 0,
+                stats_misses: 0,
+                stats_ops_skipped: 0,
+                stats_by_fid: FxMap::default(),
+            }
+        }
+    }
+
+    thread_local! {
+        static PURE_CACHES: std::mem::ManuallyDrop<RefCell<FxMap<usize, ProgPureCache>>> =
+            std::mem::ManuallyDrop::new(RefCell::new(FxMap::default()));
+    }
+
+    static GLOBAL_PURE_STATS: std::sync::OnceLock<std::sync::Mutex<FxMap<u32, (Box<str>, u64, u64, u64, u64, u64)>>> =
+        std::sync::OnceLock::new();
+    fn pure_stat_hit(prog: &FProgram, fid: u32, ops: u64) {
+        if let Ok(mut g) = GLOBAL_PURE_STATS.get_or_init(|| std::sync::Mutex::new(FxMap::default())).lock() {
+            let e = g.entry(fid).or_insert_with(|| (prog.funcs[fid as usize].name.clone(), 0, 0, 0, 0, 0));
+            e.1 += 1;
+            e.2 += ops;
+        }
+    }
+    fn pure_stat_rec(prog: &FProgram, fid: u32, ops: u64) {
+        if let Ok(mut g) = GLOBAL_PURE_STATS.get_or_init(|| std::sync::Mutex::new(FxMap::default())).lock() {
+            let e = g.entry(fid).or_insert_with(|| (prog.funcs[fid as usize].name.clone(), 0, 0, 0, 0, 0));
+            e.3 += 1;
+            e.4 += ops;
+        }
+    }
+    fn pure_stat_abort(prog: &FProgram, fid: u32) {
+        if let Ok(mut g) = GLOBAL_PURE_STATS.get_or_init(|| std::sync::Mutex::new(FxMap::default())).lock() {
+            let e = g.entry(fid).or_insert_with(|| (prog.funcs[fid as usize].name.clone(), 0, 0, 0, 0, 0));
+            e.5 += 1;
+        }
+    }
+
+    pub fn dump_pure_stats() {
+        if !pure_stats_enabled() {
+            return;
+        }
+        if let Some(m) = GLOBAL_PURE_STATS.get() {
+            if let Ok(g) = m.lock() {
+                let mut tot_hits = 0u64;
+                let mut tot_skip = 0u64;
+                let mut tot_rec = 0u64;
+                let mut tot_rec_ops = 0u64;
+                let mut tot_ab = 0u64;
+                let mut rows: Vec<_> = g.iter().collect();
+                rows.sort_by(|a, b| (b.1 .2 + b.1 .4).cmp(&(a.1 .2 + a.1 .4)));
+                for (_, (_, h, os, r, or_, ab)) in &rows {
+                    tot_hits += h; tot_skip += os; tot_rec += r; tot_rec_ops += or_; tot_ab += ab;
+                }
+                eprintln!(
+                    "[pure-memo] total: hits={} ops_skip={} recs={} ops_rec={} aborts={}",
+                    tot_hits, tot_skip, tot_rec, tot_rec_ops, tot_ab
+                );
+                for (fid, (name, hits, ops_sk, recs, ops_rec, ab)) in rows.into_iter().take(30) {
+                    eprintln!(
+                        "  fid={:3} {:26} hits={:5} ops_skip={:11} recs={:5} ops_rec={:11} aborts={:4}",
+                        fid, name, hits, ops_sk, recs, ops_rec, ab
+                    );
+                }
+            }
+        }
+    }
+
+    fn purge_pure_cache(prog_ptr: usize) {
+        PURE_PTR_HASH.with(|m| m.borrow_mut().clear());
+        let removed = PURE_CACHES.with(|m| m.borrow_mut().remove(&prog_ptr));
+        if let Some(c) = removed {
+            if pure_stats_enabled() && (c.stats_hits > 0 || c.stats_misses > 0) {
+                eprintln!(
+                    "[pure-memo] hits={} misses={} entries={} ops_skipped={}",
+                    c.stats_hits, c.stats_misses, c.total_entries, c.stats_ops_skipped
+                );
+                let mut rows: Vec<_> = c.stats_by_fid.iter().collect();
+                rows.sort_by(|a, b| (b.1 .2 + b.1 .4).cmp(&(a.1 .2 + a.1 .4)));
+                for (fid, (name, hits, ops_sk, misses, ops_rec)) in rows.into_iter().take(30) {
+                    eprintln!(
+                        "  fid={:3} {:26} hits={:5} ops_skip={:11} misses={:5} ops_rec={:11}",
+                        fid, name, hits, ops_sk, misses, ops_rec
+                    );
+                }
+            }
+            drop(c);
+        }
+    }
+
+    fn hash_args_and_caps(args: &[u64], caps: &[u64], ctx: &FCowCtx) -> Option<((u64, u64), bool)> {
+        let mut h = PureHasher::new(0x517c_c1b7_2722_0a95, true);
+        h.mix(args.len() as u64);
+        for &a in args {
+            h.hash_val(a, ctx, 0);
+            if !h.ok { return None; }
+        }
+        h.mix(caps.len() as u64);
+        for &c in caps {
+            if (c & TAG_MASK) == TAG_OTHER {
+                if let FOtherKind::Cell(cell) = &as_other(c).kind {
+                    let cv = cell.get(ctx);
+                    h.hash_val(cv, ctx, 0);
+                    if !h.ok { return None; }
+                    continue;
+                }
+            }
+            return None;
+        }
+        Some((h.finish(), h.need_bump_fork_gen))
+    }
+
+    fn hash_read_globals(
+        gids: &[(u32, u8)],
+        globals: &[u64],
+        gstatic: &[u8],
+        ctx: &FCowCtx,
+        allow_run_cache: bool,
+    ) -> Option<((u64, u64), bool)> {
+        for &(gid, want_st) in gids {
+            if gstatic[gid as usize] != want_st {
+                return None;
+            }
+        }
+        let mut h = PureHasher::new(0xa5a5_5a5a_f0f0_0f0f, allow_run_cache);
+        for &(gid, st) in gids {
+            h.mix((gid as u64) | ((st as u64) << 32));
+            let v = globals[gid as usize];
+            if v == VAL_UNASSIGNED {
+                return None;
+            }
+            h.hash_val(v, ctx, 0);
+            if !h.ok { return None; }
+        }
+        Some((h.finish(), h.need_bump_fork_gen))
+    }
+
+    #[inline(always)]
+    fn pure_cache_sync_dead(prog: &FProgram, fid: u32) -> bool {
+        let pkey = prog as *const FProgram as usize;
+        let run_id = PURE_RUN_ID.with(|r| r.get());
+        PURE_CACHES.with(|m| {
+            let bm = m.borrow();
+            let Some(cache) = bm.get(&pkey) else { return false };
+            let Some(st) = cache.fid_status.get(&fid) else { return false };
+            if st.hits > 0 {
+                return false;
+            }
+            if st.aborts >= 3 && st.recs == 0 {
+                return true;
+            }
+            if st.sync_recs >= 6 {
+                return true;
+            }
+            if st.first_sync_run != 0 && run_id > st.first_sync_run && st.sync_recs >= 2 {
+                return true;
+            }
+            false
+        })
+    }
+
+    #[inline(always)]
+    fn pure_cache_fid_blacklisted(prog: &FProgram, fid: u32, arg0_disc: u64) -> bool {
+        let pkey = prog as *const FProgram as usize;
+        PURE_CACHES.with(|m| {
+            let bm = m.borrow();
+            let Some(cache) = bm.get(&pkey) else { return false };
+            if let Some(st) = cache.fid_status.get(&fid) {
+                if st.aborts >= 6 && st.recs == 0 {
+                    return true;
+                }
+                if st.recs > 0 {
+                    // For mixed fids like cyc_tables/dino_mk_tbl, skip hashing known-impure arg0 branches!
+                    if cache.impure_pairs.get(&(fid, arg0_disc)).copied().unwrap_or(0) >= 2 {
+                        return true;
+                    }
+                }
+            }
+            false
+        })
+    }
+
+    fn pure_cache_lookup(
+        prog: &FProgram,
+        fid: u32,
+        args_hash: (u64, u64),
+        globals: &[u64],
+        gstatic: &[u8],
+        ctx: &FCowCtx,
+    ) -> Option<(Rc<PureEntry>, bool)> {
+        let pkey = prog as *const FProgram as usize;
+        let l1 = PURE_CACHES.with(|m| {
+            let mut bm = m.borrow_mut();
+            let cache = bm.get_mut(&pkey)?;
+            let bucket = cache.buckets.get(&(fid, args_hash.0, args_hash.1))?;
+            for entry in bucket {
+                if let Some((gh, need_bump)) = hash_read_globals(&entry.read_gids, globals, gstatic, ctx, true) {
+                    if gh == entry.globals_hash {
+                        entry.hits.set(entry.hits.get() + 1);
+                        cache.stats_hits += 1;
+                        cache.stats_ops_skipped += entry.total_ops as u64;
+                        let st = cache.fid_status.entry(fid).or_default();
+                        st.hits = st.hits.saturating_add(1);
+                        if pure_stats_enabled() {
+                            pure_stat_hit(prog, fid, entry.total_ops as u64);
+                        }
+                        return Some((Rc::clone(entry), need_bump));
+                    }
+                }
+            }
+            None
+        });
+        if l1.is_some() {
+            return l1;
+        }
+        // Cross-thread L2 lookup on L1 miss (zero lock when L2 is empty, e.g. single-threaded runs!)
+        if prog.pure_l2_count.load(std::sync::atomic::Ordering::Acquire) == 0 {
+            return None;
+        }
+        let cands: Vec<std::sync::Arc<PureL2Entry>> = {
+            let Ok(l2) = prog.pure_l2.lock() else { return None };
+            match l2.buckets.get(&(fid, args_hash.0, args_hash.1)) {
+                Some(b) => b.clone(),
+                None => return None,
+            }
+        };
+        for cand in cands {
+            if let Some((gh, need_bump)) = hash_read_globals(&cand.read_gids, globals, gstatic, ctx, true) {
+                if gh == cand.globals_hash {
+                    let entry = materialize_l2_entry(prog, &cand);
+                    entry.hits.set(1);
+                    PURE_CACHES.with(|m| {
+                        let mut bm = m.borrow_mut();
+                        let cache = bm.entry(pkey).or_insert_with(ProgPureCache::new);
+                        cache.stats_hits += 1;
+                        cache.stats_ops_skipped += entry.total_ops as u64;
+                        let st = cache.fid_status.entry(fid).or_default();
+                        st.recs = st.recs.saturating_add(1);
+                        st.hits = st.hits.saturating_add(1);
+                        if pure_stats_enabled() {
+                            pure_stat_hit(prog, fid, entry.total_ops as u64);
+                        }
+                        if cache.total_entries < PURE_CACHE_MAX_ENTRIES_PER_PROG {
+                            let bucket = cache.buckets.entry((fid, args_hash.0, args_hash.1)).or_default();
+                            if !bucket.iter().any(|e| e.read_gids == entry.read_gids && e.globals_hash == entry.globals_hash) {
+                                bucket.push(Rc::clone(&entry));
+                                cache.total_entries += 1;
+                            }
+                        }
+                    });
+                    return Some((entry, need_bump));
+                }
+            }
+        }
+        None
+    }
+
+    fn pure_cache_should_record(prog: &FProgram, fid: u32, arg0_bits: u64) -> bool {
+        let pkey = prog as *const FProgram as usize;
+        PURE_CACHES.with(|m| {
+            let bm = m.borrow();
+            let Some(cache) = bm.get(&pkey) else { return true };
+            if cache.total_entries >= PURE_CACHE_MAX_ENTRIES_PER_PROG {
+                return false;
+            }
+            if let Some(st) = cache.fid_status.get(&fid) {
+                if st.aborts >= 6 && st.recs == 0 {
+                    return false;
+                }
+            }
+            cache.impure_pairs.get(&(fid, arg0_bits)).copied().unwrap_or(0) < 2
+        })
+    }
+
+    fn pure_cache_note_abort(prog: &FProgram, fid: u32, arg0_bits: u64) {
+        if pure_stats_enabled() {
+            pure_stat_abort(prog, fid);
+        }
+        let pkey = prog as *const FProgram as usize;
+        PURE_CACHES.with(|m| {
+            let mut bm = m.borrow_mut();
+            let cache = bm.entry(pkey).or_insert_with(ProgPureCache::new);
+            let cnt = cache.impure_pairs.entry((fid, arg0_bits)).or_insert(0);
+            *cnt = cnt.saturating_add(1);
+            let st = cache.fid_status.entry(fid).or_default();
+            st.aborts = st.aborts.saturating_add(1);
+        });
+    }
+
+    fn pure_cache_insert(
+        prog: &FProgram,
+        rec: PureRec,
+        total_ops: i64,
+        ret_val: u64,
+        ret_ctx: &FCowCtx,
+        has_ret_charge: bool,
+        ret_last_static: bool,
+    ) {
+        let min_ops = if rec.sync_depth > 0 { MIN_PURE_SYNC_OPS } else { MIN_PURE_DRONE_OPS };
+        if rec.aborted || total_ops < min_ops {
+            if rec.l2_claimed {
+                pure_l2_release(prog, rec.fid, rec.args_hash);
+            }
+            return;
+        }
+        let pkey = prog as *const FProgram as usize;
+        let read_gids: Vec<(u32, u8)> = rec.read_gids.iter().map(|&g| (g, rec.init_gstatic[g as usize])).collect();
+        let Some((globals_hash, _)) = hash_read_globals(
+            &read_gids,
+            &rec.init_globals.vals,
+            &rec.init_gstatic,
+            &rec.init_ctx,
+            false,
+        ) else {
+            if rec.l2_claimed {
+                pure_l2_release(prog, rec.fid, rec.args_hash);
+            }
+            return;
+        };
+        let Some(frozen_ret) = clone_to_pure_cache(prog, ret_val, ret_ctx) else {
+            if rec.l2_claimed {
+                pure_l2_release(prog, rec.fid, rec.args_hash);
+            }
+            return;
+        };
+        let has_mut = val_has_mut(frozen_ret);
+        let entry = Rc::new(PureEntry {
+            fid: rec.fid,
+            total_ops,
+            multi_ops: rec.multi_ops.into_boxed_slice(),
+            read_gids: read_gids.into_boxed_slice(),
+            globals_hash,
+            ret_val: frozen_ret,
+            has_mut,
+            has_ret_charge,
+            ret_last_static,
+            max_win_resumes: rec.max_win_resumes,
+            checked_out_run_id: Cell::new(0),
+            hits: Cell::new(0),
+        });
+        let is_sync = rec.sync_depth > 0;
+        let run_id = PURE_RUN_ID.with(|r| r.get());
+        PURE_CACHES.with(|m| {
+            let mut bm = m.borrow_mut();
+            let cache = bm.entry(pkey).or_insert_with(ProgPureCache::new);
+            if cache.total_entries >= PURE_CACHE_MAX_ENTRIES_PER_PROG {
+                return;
+            }
+            cache.stats_misses += 1;
+            let st = cache.fid_status.entry(rec.fid).or_default();
+            st.recs = st.recs.saturating_add(1);
+            if is_sync {
+                st.sync_recs = st.sync_recs.saturating_add(1);
+                if st.first_sync_run == 0 {
+                    st.first_sync_run = run_id;
+                }
+            }
+            if pure_stats_enabled() {
+                pure_stat_rec(prog, rec.fid, total_ops as u64);
+            }
+            let bucket = cache.buckets.entry((rec.fid, rec.args_hash.0, rec.args_hash.1)).or_default();
+            if bucket.iter().any(|e| e.read_gids == entry.read_gids && e.globals_hash == entry.globals_hash) {
+                return;
+            }
+            bucket.push(Rc::clone(&entry));
+            cache.total_entries += 1;
+        });
+        // Publish to cross-thread L2 cache ONLY when multiple threads share this FProgram!
+        if prog.multi_thread.load(std::sync::atomic::Ordering::Acquire)
+            && prog.pure_l2_count.load(std::sync::atomic::Ordering::Relaxed) < PURE_CACHE_MAX_ENTRIES_PER_PROG
+        {
+            let already = prog.pure_l2.lock().ok().map_or(true, |l2| {
+                l2.total_entries >= PURE_CACHE_MAX_ENTRIES_PER_PROG
+                    || l2.buckets.get(&(rec.fid, rec.args_hash.0, rec.args_hash.1)).map_or(false, |b| {
+                        b.iter().any(|e| e.read_gids == entry.read_gids && e.globals_hash == entry.globals_hash)
+                    })
+            });
+            if !already {
+                if let Some(ret_graph) = snap_frozen_to_l2(entry.ret_val) {
+                    let l2_ent = std::sync::Arc::new(PureL2Entry {
+                        fid: entry.fid,
+                        total_ops: entry.total_ops,
+                        multi_ops: entry.multi_ops.clone(),
+                        read_gids: entry.read_gids.clone(),
+                        globals_hash: entry.globals_hash,
+                        ret_graph,
+                        has_mut: entry.has_mut,
+                        has_ret_charge: entry.has_ret_charge,
+                        ret_last_static: entry.ret_last_static,
+                        max_win_resumes: entry.max_win_resumes,
+                    });
+                    if let Ok(mut l2) = prog.pure_l2.lock() {
+                        if rec.l2_claimed {
+                            l2.in_flight.remove(&(rec.fid, rec.args_hash.0, rec.args_hash.1));
+                        }
+                        if l2.total_entries < PURE_CACHE_MAX_ENTRIES_PER_PROG {
+                            let bucket = l2.buckets.entry((rec.fid, rec.args_hash.0, rec.args_hash.1)).or_default();
+                            if !bucket.iter().any(|e| e.read_gids == l2_ent.read_gids && e.globals_hash == l2_ent.globals_hash) {
+                                bucket.push(l2_ent);
+                                l2.total_entries += 1;
+                                prog.pure_l2_count.store(l2.total_entries, std::sync::atomic::Ordering::Release);
+                            }
+                        }
+                        return;
+                    }
+                }
+            }
+        }
+        if rec.l2_claimed {
+            pure_l2_release(prog, rec.fid, rec.args_hash);
+        }
+    }
+
+    /// Advance a synchronous pure-call replay. Returns `true` if the drone finished this chunk
+    /// (still mid-call, `drone.op > num`), or `false` if the call finished within `num` and the
+    /// caller should immediately resume execution for the rest of the chunk!
+    #[inline(always)]
+    fn step_sync_replay(prog: &FProgram, drone: &mut FastDrone, num: i64) -> bool {
+        let sr = drone.sync_replay.as_ref().unwrap();
+        if sr.end_op > num {
+            let rel_num = num - sr.start_op;
+            let rel_next = sr.entry.stop_after_chunk(rel_num);
+            drone.op = sr.start_op + rel_next;
+            true
+        } else {
+            let sr = drone.sync_replay.take().unwrap();
+            drone.pure_active = 0;
+            drone.op = sr.end_op;
+            drone.last_static = sr.entry.ret_last_static;
+            let ret_val = sr.entry.materialize_ret(prog);
+            let fp = drone.frames.last().unwrap().fp;
+            val_set(&mut drone.regs[fp + sr.dst as usize], ret_val);
+            drone.ctx_dirty = true;
+            false
+        }
+    }
+
+    #[inline(always)]
+    fn step_pure_replay(prog: &FProgram, drone: &mut FastDrone, num: i64) {
+        let pr = drone.pure_replay.as_ref().unwrap();
+        if pr.end_op <= num {
+            let end_op = pr.end_op;
+            let ret_val = pr.entry.materialize_ret(prog);
+            drone.op = end_op;
+            val_set(&mut drone.return_val, ret_val);
+            drone.pure_replay = None;
+            drone.pure_active = 0;
+            // Leave se_tag == SE_NONE and frames empty: next pass sets FastSE::Terminated!
+        } else {
+            let rel_num = num - pr.start_op;
+            let rel_next = pr.entry.stop_after_chunk(rel_num);
+            drone.op = pr.start_op + rel_next;
+        }
     }
     // ---- Chunk 3: FastDrone, FastExec, Tight Register VM & Scheduler ------------------------
     const MAX_PASS_READS: usize = 6;
@@ -37138,6 +38952,13 @@ mod fast_exec {
         pub cell_prev: FCellPass,
         pub random_random: SysRandom,
         pub jit_err: Option<String>,
+        pub pure_replay: Option<Box<PureReplay>>,
+        pub sync_replay: Option<Box<SyncPureReplay>>,
+        pub pure_rec: Option<Box<PureRec>>,
+        pub pure_rec_arg0: u64,
+        /// 0 = none, 1 = pure_replay, 2 = sync_replay, 3 = pure_rec
+        pub pure_active: u8,
+        pub was_pure_replay: bool,
     }
 
     pub struct SharedGlobals {
@@ -37328,6 +39149,12 @@ mod fast_exec {
                 lonly_flag: false,
                 anchor_flag: false,
                 jit_err: None,
+                pure_replay: None,
+                sync_replay: None,
+                pure_rec: None,
+                pure_rec_arg0: 0,
+                pure_active: 0,
+                was_pure_replay: false,
             }
         }
 
@@ -37404,6 +39231,90 @@ mod fast_exec {
                 lonly_flag: false,
                 anchor_flag: false,
                 jit_err: None,
+                pure_replay: None,
+                sync_replay: None,
+                pure_rec: None,
+                pure_rec_arg0: 0,
+                pure_active: 0,
+                was_pure_replay: false,
+            }
+        }
+
+        fn new_pure_replay(
+            drone_id: usize,
+            entry: Rc<PureEntry>,
+            globals: Rc<SharedGlobals>,
+            global_static: Rc<Vec<u8>>,
+            start_op: i64,
+            handle: Rc<FHandle>,
+            rng: &mut SysRandom,
+        ) -> FastDrone {
+            let end_op = start_op + entry.total_ops;
+            FastDrone {
+                drone_id,
+                op: start_op,
+                last: start_op,
+                start_op,
+                resumes: 0,
+                awaited_drone_id: -1,
+                se_tag: SE_NONE,
+                se_a: 0,
+                se_b: 0,
+                pending_se: FastSE::None,
+                pending_ret_reg: 0,
+                has_pending_ret: false,
+                ctx_dirty: true,
+                return_val: VAL_NONE,
+                regs: Vec::new(),
+                frames: Vec::new(),
+                iters: Vec::new(),
+                globals,
+                global_static,
+                resume_ptr: ptr::null(),
+                tup_uid: 0,
+                cow_ctx: FCowCtx::detached(),
+                random_random: SysRandom::new(rng.next()),
+                handle: Some(handle),
+                last_static: false,
+                spawn_init: None,
+                wait_deadline_val: 0.0,
+                has_wait_deadline: false,
+                wait_period: 0,
+                wait_cache: (0, 0, 0, i64::MIN, 0),
+                spin_loop: false,
+                spin_read: None,
+                spin_period: None,
+                pass_rec: false,
+                pass_loop: PassLoop(u32::MAX, u32::MAX),
+                pass_depth: 0,
+                pass_snap_ok: false,
+                pass_snap_inline: [0; 16],
+                pass_snap_extra: Vec::new(),
+                pass_snap_len: 0,
+                pass_snap_has_heap: false,
+                cell_cur: FCELL_PASS_EMPTY,
+                cell_prev: FCELL_PASS_EMPTY,
+                cell_anchor: i64::MIN,
+                clock_gate: None,
+                clock_store: false,
+                item_gate: None,
+                clock_od: 0,
+                virt_i: 0,
+                virt_over: 0,
+                time_op: i64::MIN,
+                ov_key: 0,
+                cv_prev: f64::NAN,
+                cv_sleep: None,
+                sleep_flag: false,
+                lonly_flag: false,
+                anchor_flag: false,
+                jit_err: None,
+                pure_replay: Some(Box::new(PureReplay { entry, start_op, end_op })),
+                sync_replay: None,
+                pure_rec: None,
+                pure_rec_arg0: 0,
+                pure_active: 1,
+                was_pure_replay: true,
             }
         }
 
@@ -38561,16 +40472,56 @@ mod fast_exec {
 
     impl Drop for FastExec {
         fn drop(&mut self) {
+            for slot in self.drones.iter_mut() {
+                if let Some(d) = slot.as_mut() {
+                    if let Some(rec) = d.pure_rec.take() {
+                        if rec.l2_claimed {
+                            pure_l2_release(&self.prog, rec.fid, rec.args_hash);
+                        }
+                    }
+                }
+            }
+            self.drones.clear();
             for &v in &self.const_strs {
                 val_dec(v);
             }
+            let prev = ACTIVE_FAST_EXECS.with(|a| {
+                let v = a.get();
+                a.set(v.saturating_sub(1));
+                v
+            });
+            if prev <= 1 {
+                clean_dirty_pure_cache_cows();
+            }
         }
+    }
+
+    static NEXT_PURE_TID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    thread_local! {
+        static MY_PURE_TID: u64 = NEXT_PURE_TID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     }
 
     impl FastExec {
         pub fn new(prog: std::sync::Arc<FProgram>, now: i64, cow_uid: u32, rng: &mut SysRandom) -> FastExec {
             reset_detached_write_epoch();
             reset_tup_uid();
+            PURE_RUN_ID.with(|r| r.set(r.get().wrapping_add(1)));
+            ACTIVE_FAST_EXECS.with(|a| a.set(a.get() + 1));
+            if !prog.multi_thread.load(std::sync::atomic::Ordering::Relaxed) {
+                let tid = MY_PURE_TID.with(|&t| t);
+                let first = prog.first_tid.load(std::sync::atomic::Ordering::Relaxed);
+                if first == 0 {
+                    if let Err(other) = prog.first_tid.compare_exchange(
+                        0, tid, std::sync::atomic::Ordering::AcqRel, std::sync::atomic::Ordering::Acquire,
+                    ) {
+                        if other != tid {
+                            prog.multi_thread.store(true, std::sync::atomic::Ordering::Release);
+                        }
+                    }
+                } else if first != tid {
+                    prog.multi_thread.store(true, std::sync::atomic::Ordering::Release);
+                }
+            }
             let const_strs = thread_str_pool(&prog);
             let mut main = Box::new(FastDrone::new_main(&prog, &const_strs, cow_uid, rng));
             let mut drone_ptrs = [ptr::null_mut(); 64];
@@ -40542,7 +42493,7 @@ mod fast_exec {
             pub num_params: u16,                           // +8
             pub num_locals: u16,                           // +10
             pub num_regs: u16,                             // +12
-            pub flags: u16,                                // +14 (bit 0 = fast_ok)
+            pub flags: std::sync::atomic::AtomicU16,       // +14 (bit 0 = fast_ok)
         }
         const _: () = assert!(std::mem::size_of::<FastCallMeta>() == 16);
 
@@ -42962,6 +44913,167 @@ mod fast_exec {
                     drone.frames[fi].resume_ptr = jit.pc_ptr(prog, c.fid, next_pc);
                     let f = &prog.funcs[cfid as usize];
                     let argc_us = argc as usize;
+
+                    // Phase 2: Pure Synchronous Function Call Memoization
+                    if f.pure_sync_kind != 0
+                        && pure_memo_enabled()
+                        && !drone.pass_rec
+                        && drone.pure_rec.is_none()
+                    {
+                        let op_after_call = op + (!is_static as i64);
+                        if op_after_call <= target && resumes + 2 < 1000 {
+                            let args_sl = &drone.regs[a0..a0 + argc_us];
+                            let mut arg_disc = (argc_us as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+                            for &a in args_sl {
+                                let part = if a < HEAP_BASE { a } else { a & TAG_MASK };
+                                arg_disc = (arg_disc ^ part).wrapping_mul(0x100_0000_01b3).rotate_left(17);
+                            }
+                            if pure_cache_sync_dead(prog, cfid) {
+                                // Restore native inline JIT fast path permanently for dead/non-repeating sync fids!
+                                if f.cell_locals.is_empty() && f.captures.is_empty() {
+                                    jit.call_meta[cfid as usize].flags.store(1, std::sync::atomic::Ordering::Release);
+                                }
+                            } else if pure_cache_fid_blacklisted(prog, cfid, arg_disc) {
+                                // Mixed fid (e.g. cyc_tables/dino_mk_tbl) on a known-impure arg branch
+                            } else if let Some((ah, nb1)) = hash_args_and_caps(args_sl, &[], &drone.cow_ctx) {
+                                if let Some((entry, nb2)) = pure_cache_lookup(
+                                    prog,
+                                    cfid,
+                                    ah,
+                                    &drone.globals.vals,
+                                    &drone.global_static,
+                                    &drone.cow_ctx,
+                                ) {
+                                    if nb1 || nb2 {
+                                        drone.cow_ctx.fork_gen += 1;
+                                        drone.tup_uid = 0;
+                                        c.cow_gen = drone.cow_ctx.fork_gen;
+                                    }
+                                    let end_op = op_after_call + entry.total_ops;
+                                    if end_op <= target && resumes + 1 + entry.max_win_resumes < 995 {
+                                        let ret_v = entry.materialize_ret(prog);
+                                        val_set(&mut drone.regs[fp + dst as usize], ret_v);
+                                        op = end_op;
+                                        resumes += 1;
+                                        if op == target && entry.has_ret_charge {
+                                            resumes += 1;
+                                        }
+                                        c.op = op;
+                                        c.resumes = resumes;
+                                        c.last_static = entry.ret_last_static as u8;
+                                        return drone.frames[fi].resume_ptr;
+                                    } else if end_op > target {
+                                        let rel_next = entry.stop_after_chunk(target - op_after_call);
+                                        c.op = op_after_call + rel_next;
+                                        c.resumes = resumes + 1;
+                                        c.out_resume_ptr = ptr::null();
+                                        c.stop_reason = STOP_YIELD_READY;
+                                        drone.sync_replay = Some(Box::new(SyncPureReplay {
+                                            entry,
+                                            start_op: op_after_call,
+                                            end_op,
+                                            dst,
+                                        }));
+                                        drone.pure_active = 2;
+                                        return ptr::null();
+                                    }
+                                } else if pure_cache_should_record(prog, cfid, arg_disc) {
+                                    let (do_rec, l2_claimed) = pure_l2_try_claim(prog, cfid, ah);
+                                    if do_rec {
+                                    // Record this sync call in VM with fork_gen bumped to detect external container writes!
+                                    let mut small_args = [0u64; 16];
+                                    let r = if argc_us <= 16 {
+                                        small_args[..argc_us].copy_from_slice(args_sl);
+                                        push_user_frame(prog, drone, cfid, &[], &small_args[..argc_us], dst, false)
+                                    } else {
+                                        let big = args_sl.to_vec();
+                                        push_user_frame(prog, drone, cfid, &[], &big, dst, false)
+                                    };
+                                    if let Err(e) = r {
+                                        if l2_claimed {
+                                            pure_l2_release(prog, cfid, ah);
+                                        }
+                                        drone.jit_err = Some(e);
+                                        c.stop_reason = STOP_ERR;
+                                        return ptr::null();
+                                    }
+                                    let snap_gen = drone.cow_ctx.fork_gen;
+                                    drone.cow_ctx.fork_gen += 1;
+                                    drone.tup_uid = 0;
+                                    c.cow_gen = drone.cow_ctx.fork_gen;
+                                    let mut ancs = Vec::with_capacity(drone.cow_ctx.ancestors.len() + 1);
+                                    ancs.push((drone.cow_ctx.uid, snap_gen));
+                                    ancs.extend_from_slice(&drone.cow_ctx.ancestors);
+                                    drone.pure_rec_arg0 = arg_disc;
+                                    drone.pure_active = 3;
+                                    drone.pure_rec = Some(Box::new(PureRec {
+                                        fid: cfid,
+                                        args_hash: ah,
+                                        init_globals: Rc::clone(&drone.globals),
+                                        init_gstatic: Rc::clone(&drone.global_static),
+                                        init_ctx: FCowCtx { uid: PURE_INIT_SNAP_UID, fork_gen: 0, ancestors: Rc::new(ancs) },
+                                        start_op: op_after_call,
+                                        multi_ops: Vec::new(),
+                                        read_gids: Vec::new(),
+                                        written_gids: Vec::new(),
+                                        bucket_idx: 0,
+                                        bucket_prev2: 0,
+                                        bucket_prev1: 0,
+                                        bucket_cur: 0,
+                                        max_win_resumes: 0,
+                                        sync_depth: drone.frames.len() - 1,
+                                        aborted: false,
+                                        l2_claimed,
+                                    }));
+                                    op = op_after_call;
+                                    resumes += 1;
+                                    if op >= target {
+                                        resumes += 1;
+                                        if op > target || resumes >= 1000 {
+                                            c.op = op;
+                                            c.resumes = resumes;
+                                            c.out_resume_ptr = ptr::null();
+                                            c.stop_reason = STOP_YIELD_READY;
+                                            return ptr::null();
+                                        }
+                                    }
+                                    drone.resumes = resumes;
+                                    drone.last_static = c.last_static != 0;
+                                    let const_strs = std::slice::from_raw_parts(c.const_strs_ptr, prog.const_strs.len());
+                                    let vm_pm = c.peer_min - (c.peer_eq_lo as i64);
+                                    let vm_ci = c.can_inline != 0 && op < vm_pm;
+                                    let mut dummy_g = 0i64;
+                                    let g_ref = if !c.g_cur.is_null() { &mut *c.g_cur } else { &mut dummy_g };
+                                    PURE_RECORDING_EXTERNAL_MUT.with(|fl| fl.set(false));
+                                    PURE_WRITE_HOOK_MASK.with(|hm| hm.set(hm.get() | 2));
+                                    let vm_r = run_drone_vm_inner(
+                                        sim, prog, const_strs, drone, &mut op, target, vm_ci, target, vm_pm, g_ref, c.active_count as usize,
+                                    );
+                                    PURE_WRITE_HOOK_MASK.with(|hm| hm.set(hm.get() & !2));
+                                    if drone.pure_rec.is_some() && PURE_RECORDING_EXTERNAL_MUT.with(|fl| fl.get()) {
+                                        abort_pure_rec(prog, drone);
+                                    }
+                                    c.op = op;
+                                    c.resumes = drone.resumes;
+                                    c.last_static = drone.last_static as u8;
+                                    c.out_resume_ptr = ptr::null();
+                                    match vm_r {
+                                        Ok(()) => {
+                                            c.stop_reason = STOP_YIELD_READY;
+                                        }
+                                        Err(e) => {
+                                            abort_pure_rec(prog, drone);
+                                            drone.jit_err = Some(e);
+                                            c.stop_reason = STOP_ERR;
+                                        }
+                                    }
+                                    return ptr::null();
+                                    }
+                                }
+                            }
+                        }
+                    }
+
                     let fast_ok = f.cell_locals.is_empty()
                         && f.captures.is_empty()
                         && argc_us == f.num_params as usize
@@ -49784,7 +51896,9 @@ mod fast_exec {
                     num_params: f.num_params,
                     num_locals: f.num_locals,
                     num_regs: f.num_regs,
-                    flags: (f.cell_locals.is_empty() && f.captures.is_empty()) as u16,
+                    flags: std::sync::atomic::AtomicU16::new(
+                        (f.cell_locals.is_empty() && f.captures.is_empty() && !(pure_memo_enabled() && f.pure_sync_kind != 0)) as u16
+                    ),
                 })
                 .collect::<Vec<_>>()
                 .into_boxed_slice();
@@ -53385,6 +55499,17 @@ mod fast_exec {
     // ---- Tight Register VM Loop -------------------------------------------------------------
     #[cold]
     #[inline(never)]
+    fn abort_pure_rec(prog: &FProgram, drone: &mut FastDrone) {
+        if let Some(rec) = drone.pure_rec.take() {
+            drone.pure_active = 0;
+            if rec.l2_claimed {
+                pure_l2_release(prog, rec.fid, rec.args_hash);
+            }
+            pure_cache_note_abort(prog, rec.fid, drone.pure_rec_arg0);
+        }
+    }
+
+    #[inline(never)]
     #[allow(clippy::too_many_arguments)]
     fn run_drone_vm(
         sim: &mut Sim,
@@ -53399,6 +55524,17 @@ mod fast_exec {
         g_cur: &mut i64,
         active_count: usize,
     ) {
+        if drone.pure_active != 0 {
+            if drone.pure_active == 1 {
+                step_pure_replay(prog, drone, num);
+                return;
+            }
+            if drone.pure_active == 2 {
+                if step_sync_replay(prog, drone, num) {
+                    return;
+                }
+            }
+        }
         drone.ctx_dirty = true;
         drone.resumes = 0;
         if let Some((fid, caps, args, _)) = drone.spawn_init.take() {
@@ -53406,6 +55542,7 @@ mod fast_exec {
             for &c in caps.iter() { val_dec(c); }
             for &a in args.iter() { val_dec(a); }
             if let Err(e) = r {
+                abort_pure_rec(prog, drone);
                 drone.set_se(FastSE::Error(Box::new(e)));
                 return;
             }
@@ -53416,19 +55553,32 @@ mod fast_exec {
         }
         let mut op = drone.op;
         #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
-        let r = if jit::jit_enabled() {
+        let r = if jit::jit_enabled() && drone.pure_rec.is_none() {
             if let Some(jm) = prog.jit.get().and_then(|o| o.as_ref()) {
                 jit::run_drone_jit(sim, prog, jm, const_strs, drone, jit_ctx, &mut op, target, can_inline, num, peer_min, g_cur, active_count)
             } else {
                 run_drone_vm_inner(sim, prog, const_strs, drone, &mut op, target, can_inline, num, peer_min, g_cur, active_count)
             }
         } else {
-            run_drone_vm_inner(sim, prog, const_strs, drone, &mut op, target, can_inline, num, peer_min, g_cur, active_count)
+            let was_rec = drone.pure_rec.is_some();
+            if was_rec {
+                PURE_RECORDING_EXTERNAL_MUT.with(|f| f.set(false));
+                PURE_WRITE_HOOK_MASK.with(|hm| hm.set(hm.get() | 2));
+            }
+            let res = run_drone_vm_inner(sim, prog, const_strs, drone, &mut op, target, can_inline, num, peer_min, g_cur, active_count);
+            if was_rec {
+                PURE_WRITE_HOOK_MASK.with(|hm| hm.set(hm.get() & !2));
+                if drone.pure_rec.is_some() && PURE_RECORDING_EXTERNAL_MUT.with(|f| f.get()) {
+                    abort_pure_rec(prog, drone);
+                }
+            }
+            res
         };
         #[cfg(not(all(target_arch = "x86_64", target_os = "linux")))]
         let r = run_drone_vm_inner(sim, prog, const_strs, drone, &mut op, target, can_inline, num, peer_min, g_cur, active_count);
         drone.op = op;
         if let Err(e) = r {
+            abort_pure_rec(prog, drone);
             let mut stk = String::new();
             for f in &drone.frames {
                 let dl = prog.funcs[f.fid as usize].def_line;
@@ -53468,7 +55618,14 @@ mod fast_exec {
         }
         macro_rules! charge {
             ($fi:expr, $pc:expr, $cost:expr) => {{
-                op += $cost;
+                let c: i64 = $cost;
+                if let Some(rec) = drone.pure_rec.as_mut() {
+                    rec.note_charge(op, c);
+                    if rec.aborted {
+                        abort_pure_rec(prog, drone);
+                    }
+                }
+                op += c;
                 if op >= target {
                     resumes += 1;
                     if op > target || resumes >= 1000 {
@@ -53481,6 +55638,7 @@ mod fast_exec {
 
         'frames: loop {
             let fi = drone.frames.len() - 1;
+            drone.frames[fi].resume_ptr = ptr::null();
             let fid = drone.frames[fi].fid;
             let fp = drone.frames[fi].fp;
             let mut pc = drone.frames[fi].pc as usize;
@@ -53602,6 +55760,9 @@ mod fast_exec {
                         }
                     }
                     FInst::LoadGlobal(dst, gid) => {
+                        if let Some(rec) = drone.pure_rec.as_mut() {
+                            rec.note_read_global(prog, gid);
+                        }
                         let v = drone.globals[gid as usize];
                         if v == VAL_UNASSIGNED {
                             save_state!(fi, pc);
@@ -53612,6 +55773,9 @@ mod fast_exec {
                         val_set(&mut drone.regs[fp + dst as usize], v);
                     }
                     FInst::StoreGlobal(gid, src) => {
+                        if let Some(rec) = drone.pure_rec.as_mut() {
+                            rec.note_write_global(gid);
+                        }
                         if drone.pass_rec {
                             drone.cell_cur.bad = true;
                         }
@@ -53626,6 +55790,10 @@ mod fast_exec {
                         charge!(fi, pc, 0);
                     }
                     FInst::AugGlobal(gid, rhs, aug) => {
+                        if let Some(rec) = drone.pure_rec.as_mut() {
+                            rec.note_read_global(prog, gid);
+                            rec.note_write_global(gid);
+                        }
                         if drone.pass_rec {
                             drone.cell_cur.bad = true;
                         }
@@ -54120,6 +56288,12 @@ mod fast_exec {
                         }
                     }
                     FInst::YieldPoint => {
+                        if let Some(rec) = drone.pure_rec.as_mut() {
+                            rec.note_resume_at(op - rec.start_op);
+                            if rec.aborted {
+                                abort_pure_rec(prog, drone);
+                            }
+                        }
                         resumes += 1;
                         if op > target || resumes >= 1000 {
                             save_state!(fi, pc);
@@ -54247,6 +56421,9 @@ mod fast_exec {
                     }
                     FInst::CallBuiltin(dst, bidx, arg_start, argc, gate_tag) => {
                         if bidx == B_QUICK_PRINT {
+                            if drone.pure_rec.is_some() {
+                                abort_pure_rec(prog, drone);
+                            }
                             if drone.pass_rec {
                                 drone.cell_cur.bad = true;
                             }
@@ -54269,10 +56446,16 @@ mod fast_exec {
                         };
                         match out {
                             Ok(BuiltinOut::Val(v, cost)) => {
+                                if drone.pure_rec.is_some() && (bidx == B_RANDOM || bidx == B_GET_TICK_COUNT) {
+                                    abort_pure_rec(prog, drone);
+                                }
                                 val_set(&mut drone.regs[fp + dst as usize], v);
                                 charge!(fi, pc, cost);
                             }
                             Ok(BuiltinOut::SE(se)) => {
+                                if drone.pure_rec.is_some() {
+                                    abort_pure_rec(prog, drone);
+                                }
                                 if can_inline {
                                     let pos_after = ((fid as u64) << 32) | (pc as u64);
                                     if let Some((v, se_ops, stop_after)) = try_inline_read(sim, drone, &se, op, num, peer_min, g_cur, active_count, pos_after) {
@@ -54305,6 +56488,12 @@ mod fast_exec {
                             return Err("error_invalid_const2".into());
                         }
                         // Dot bind costs 0 ops (only increments resumes if op >= target)
+                        if let Some(rec) = drone.pure_rec.as_mut() {
+                            rec.note_resume_at(op - rec.start_op);
+                            if rec.aborted {
+                                abort_pure_rec(prog, drone);
+                            }
+                        }
                         if op >= target {
                             resumes += 1;
                         }
@@ -54327,6 +56516,9 @@ mod fast_exec {
                                 charge!(fi, pc, cost);
                             }
                             Ok(BuiltinOut::SE(se)) => {
+                                if drone.pure_rec.is_some() {
+                                    abort_pure_rec(prog, drone);
+                                }
                                 drone.pending_ret_reg = dst;
                                 drone.has_pending_ret = true;
                                 drone.set_se(se);
@@ -54341,6 +56533,9 @@ mod fast_exec {
                         }
                     }
                     FInst::CallGlobal(dst, gid, arg_start, argc) => {
+                        if let Some(rec) = drone.pure_rec.as_mut() {
+                            rec.note_read_global(prog, gid);
+                        }
                         let callee = drone.globals[gid as usize];
                         if callee == VAL_UNASSIGNED {
                             save_state!(fi, pc);
@@ -54364,6 +56559,14 @@ mod fast_exec {
                                 return Err(e);
                             }
                             // CallA cost + CallB unconditional yield_stops
+                            if let Some(rec) = drone.pure_rec.as_mut() {
+                                let c = if !is_static { 1 } else { 0 };
+                                rec.note_charge(op, c);
+                                rec.note_resume_at((op + c) - rec.start_op);
+                                if rec.aborted {
+                                    abort_pure_rec(prog, drone);
+                                }
+                            }
                             if !is_static {
                                 op += 1;
                             }
@@ -54416,7 +56619,31 @@ mod fast_exec {
                         let caller_fp = drone.frames[caller_fi].fp;
                         let caller_pc = drone.frames[caller_fi].pc as usize;
                         val_set(&mut drone.regs[caller_fp + f.ret_reg as usize], ret_val);
+                        // Finish synchronous pure-call recording if returning to caller depth
+                        if let Some(rec) = drone.pure_rec.as_ref() {
+                            if rec.sync_depth > 0 && drone.frames.len() == rec.sync_depth {
+                                let rec = drone.pure_rec.take().unwrap();
+                                drone.pure_active = 0;
+                                let ext_mut = PURE_RECORDING_EXTERNAL_MUT.with(|fl| fl.get());
+                                let total_ops = op - rec.start_op;
+                                if rec.aborted || ext_mut || total_ops < MIN_PURE_SYNC_OPS {
+                                    if rec.l2_claimed {
+                                        pure_l2_release(prog, rec.fid, rec.args_hash);
+                                    }
+                                    pure_cache_note_abort(prog, rec.fid, drone.pure_rec_arg0);
+                                } else {
+                                    let rv = drone.regs[caller_fp + f.ret_reg as usize];
+                                    pure_cache_insert(prog, *rec, total_ops, rv, &drone.cow_ctx, true, drone.last_static);
+                                }
+                            }
+                        }
                         // RetA calls charge(0)
+                        if let Some(rec) = drone.pure_rec.as_mut() {
+                            rec.note_charge(op, 0);
+                            if rec.aborted {
+                                abort_pure_rec(prog, drone);
+                            }
+                        }
                         if op >= target {
                             resumes += 1;
                             if op > target || resumes >= 1000 {
@@ -54447,6 +56674,22 @@ mod fast_exec {
                         let caller_fi = drone.frames.len() - 1;
                         let caller_fp = drone.frames[caller_fi].fp;
                         val_set(&mut drone.regs[caller_fp + f.ret_reg as usize], VAL_NONE);
+                        if let Some(rec) = drone.pure_rec.as_ref() {
+                            if rec.sync_depth > 0 && drone.frames.len() == rec.sync_depth {
+                                let rec = drone.pure_rec.take().unwrap();
+                                drone.pure_active = 0;
+                                let ext_mut = PURE_RECORDING_EXTERNAL_MUT.with(|fl| fl.get());
+                                let total_ops = op - rec.start_op;
+                                if rec.aborted || ext_mut || total_ops < MIN_PURE_SYNC_OPS {
+                                    if rec.l2_claimed {
+                                        pure_l2_release(prog, rec.fid, rec.args_hash);
+                                    }
+                                    pure_cache_note_abort(prog, rec.fid, drone.pure_rec_arg0);
+                                } else {
+                                    pure_cache_insert(prog, *rec, total_ops, VAL_NONE, &drone.cow_ctx, false, false);
+                                }
+                            }
+                        }
                         continue 'frames;
                     }
                     other => {
@@ -54508,6 +56751,14 @@ mod fast_exec {
             };
             drone.frames[fi].pc = pc as u32;
             push_user_frame(prog, drone, cfid, &[], args, dst, false)?;
+            if let Some(rec) = drone.pure_rec.as_mut() {
+                let c = if !is_static { 1 } else { 0 };
+                rec.note_charge(*op, c);
+                rec.note_resume_at((*op + c) - rec.start_op);
+                if rec.aborted {
+                    abort_pure_rec(prog, drone);
+                }
+            }
             if !is_static { *op += 1; }
             if *op >= target {
                 *resumes += 1;
@@ -54521,6 +56772,9 @@ mod fast_exec {
             let bidx = (callee & 0xff) as u8;
             let is_free = ((callee >> 8) & 1) != 0;
             if bidx == B_QUICK_PRINT {
+                if drone.pure_rec.is_some() {
+                    abort_pure_rec(prog, drone);
+                }
                 if drone.pass_rec { drone.cell_cur.bad = true; }
                 let s = drone.regs[a0..a0 + argc_u].iter().map(|&a| val_nice(prog, a, &drone.cow_ctx)).collect::<Vec<_>>().join(" ");
                 sim.sh.log(&s);
@@ -54545,7 +56799,16 @@ mod fast_exec {
             let fid = drone.frames[fi].fid;
             match call_builtin64(prog, bidx, args, drone, *op, fid, fp, 0)? {
                 BuiltinOut::Val(v, mut cost) => {
+                    if drone.pure_rec.is_some() && (bidx == B_RANDOM || bidx == B_GET_TICK_COUNT) {
+                        abort_pure_rec(prog, drone);
+                    }
                     if is_free && !is_static { cost = cost.max(1); }
+                    if let Some(rec) = drone.pure_rec.as_mut() {
+                        rec.note_charge(*op, cost);
+                        if rec.aborted {
+                            abort_pure_rec(prog, drone);
+                        }
+                    }
                     val_set(&mut drone.regs[fp + dst as usize], v);
                     *op += cost;
                     if *op >= target {
@@ -54555,6 +56818,9 @@ mod fast_exec {
                     return Ok(0);
                 }
                 BuiltinOut::SE(se) => {
+                    if drone.pure_rec.is_some() {
+                        abort_pure_rec(prog, drone);
+                    }
                     if is_free && !is_static {
                         *op += 1;
                     }
@@ -54602,6 +56868,14 @@ mod fast_exec {
                     };
                     drone.frames[fi].pc = pc as u32;
                     push_user_frame(prog, drone, cfid, caps_slice, args, dst, false)?;
+                    if let Some(rec) = drone.pure_rec.as_mut() {
+                        let c = if !is_static { 1 } else { 0 };
+                        rec.note_charge(*op, c);
+                        rec.note_resume_at((*op + c) - rec.start_op);
+                        if rec.aborted {
+                            abort_pure_rec(prog, drone);
+                        }
+                    }
                     if !is_static { *op += 1; }
                     if *op >= target {
                         *resumes += 1;
@@ -54630,7 +56904,16 @@ mod fast_exec {
                     let fid = drone.frames[fi].fid;
                     match call_builtin64(prog, bidx, args, drone, *op, fid, fp, 0)? {
                         BuiltinOut::Val(v, mut cost) => {
+                            if drone.pure_rec.is_some() && (bidx == B_RANDOM || bidx == B_GET_TICK_COUNT) {
+                                abort_pure_rec(prog, drone);
+                            }
                             if is_free && !is_static { cost = cost.max(1); }
+                            if let Some(rec) = drone.pure_rec.as_mut() {
+                                rec.note_charge(*op, cost);
+                                if rec.aborted {
+                                    abort_pure_rec(prog, drone);
+                                }
+                            }
                             val_set(&mut drone.regs[fp + dst as usize], v);
                             *op += cost;
                             if *op >= target {
@@ -54640,6 +56923,9 @@ mod fast_exec {
                             return Ok(0);
                         }
                         BuiltinOut::SE(se) => {
+                            if drone.pure_rec.is_some() {
+                                abort_pure_rec(prog, drone);
+                            }
                             drone.pending_ret_reg = dst;
                             drone.has_pending_ret = true;
                             drone.set_se(se);
@@ -54681,7 +56967,14 @@ mod fast_exec {
         let func = &prog.funcs[fid as usize];
         macro_rules! ccharge {
             ($cost:expr) => {{
-                *op += $cost;
+                let c: i64 = $cost;
+                if let Some(rec) = drone.pure_rec.as_mut() {
+                    rec.note_charge(*op, c);
+                    if rec.aborted {
+                        abort_pure_rec(prog, drone);
+                    }
+                }
+                *op += c;
                 if *op >= target {
                     *resumes += 1;
                     if *op > target || *resumes >= 1000 {
@@ -54806,6 +57099,9 @@ mod fast_exec {
                 } else {
                     if fgid == u32::MAX {
                         return Err("error_unknown_method".into());
+                    }
+                    if let Some(rec) = drone.pure_rec.as_mut() {
+                        rec.note_read_global(prog, fgid);
                     }
                     let fv = drone.globals[fgid as usize];
                     if (fv & IMM_TAG_MASK) != IMM_BUILTIN {
@@ -55024,11 +57320,17 @@ mod fast_exec {
                 }
             }
             FInst::WaitPreTime(widx) => {
+                if drone.pure_rec.is_some() {
+                    abort_pure_rec(prog, drone);
+                }
                 let wt = func.wait_times[widx as usize];
                 drone.set_wait_deadline(eval_gate_atom(wt.deadline, &drone.regs, fp, &drone.globals));
                 drone.wait_period = wt.period;
             }
             FInst::WaitPreItemSpin => {
+                if drone.pure_rec.is_some() {
+                    abort_pure_rec(prog, drone);
+                }
                 drone.spin_loop = true;
             }
             FInst::PassMark(loop_id) => {
@@ -55125,6 +57427,9 @@ mod fast_exec {
                 drone.pass_rec = true;
             }
             FInst::DefGlobal(gid, cfid, is_static) => {
+                if let Some(rec) = drone.pure_rec.as_mut() {
+                    rec.note_write_global(gid);
+                }
                 if drone.pass_rec { drone.cell_cur.bad = true; }
                 val_set(&mut drone.globals_mut()[gid as usize], val_func(cfid));
                 drone.global_static_mut()[gid as usize] = is_static as u8;
@@ -56501,6 +58806,81 @@ mod fast_exec {
                         return Err("error_spawn_drone_builtin".into());
                     };
                     let new_id = sim.add_drone(di)?;
+                    let start_op = fe.global_op_count + (ACTION_OPS * sim.tweak.action_scale()).round() as i64;
+                    let handle = Rc::new(FHandle {
+                        id: new_id as i32,
+                        generation: sim.drone_generation,
+                        return_val: Cell::new(VAL_UNASSIGNED),
+                        taken: Cell::new(false),
+                    });
+                    let pure_kind = if pure_memo_enabled() {
+                        fe.prog.funcs[cfid as usize].pure_drone_kind
+                    } else {
+                        PURE_DRONE_NO
+                    };
+                    let mut pure_miss_info: Option<((u64, u64), u64)> = None;
+                    if pure_kind != PURE_DRONE_NO {
+                        let mut arg0_disc = (obj.len() as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+                        for &a in &obj[1..] {
+                            let part = if a < HEAP_BASE { a } else { a & TAG_MASK };
+                            arg0_disc = (arg0_disc ^ part).wrapping_mul(0x100_0000_01b3).rotate_left(17);
+                        }
+                        if !pure_cache_fid_blacklisted(&fe.prog, cfid, arg0_disc) {
+                            let (hit_opt, need_bump) = {
+                                let parent = fe.drones[di].as_ref().unwrap();
+                                if let Some((ah, nb1)) = hash_args_and_caps(&obj[1..], &caps, &parent.cow_ctx) {
+                                    if let Some((entry, nb2)) = pure_cache_lookup(
+                                        &fe.prog,
+                                        cfid,
+                                        ah,
+                                        &parent.globals.vals,
+                                        &parent.global_static,
+                                        &parent.cow_ctx,
+                                    ) {
+                                        (Some(entry), nb1 || nb2)
+                                    } else {
+                                        if pure_cache_should_record(&fe.prog, cfid, arg0_disc) {
+                                            pure_miss_info = Some((ah, arg0_disc));
+                                        }
+                                        (None, nb1)
+                                    }
+                                } else {
+                                    (None, false)
+                                }
+                            };
+                            if let Some(entry) = hit_opt {
+                                let (cg, cgs) = {
+                                    let parent = fe.drones[di].as_mut().unwrap();
+                                    if need_bump {
+                                        parent.cow_ctx.fork_gen += 1;
+                                        parent.tup_uid = 0;
+                                    }
+                                    (Rc::clone(&parent.globals), Rc::clone(&parent.global_static))
+                                };
+                                for &c in caps.iter() { val_dec(c); }
+                                for a in obj.drain(..) { val_dec(a); }
+                                let child = FastDrone::new_pure_replay(
+                                    new_id,
+                                    entry,
+                                    cg,
+                                    cgs,
+                                    start_op,
+                                    handle.clone(),
+                                    &mut sim.random_random,
+                                );
+                                if new_id >= fe.drones.len() {
+                                    fe.drones.resize_with(new_id + 1, || None);
+                                }
+                                fe.drones[new_id] = Some(Box::new(child));
+                                fe.active_count += 1;
+                                fe.sync_bits(new_id);
+                                ret = Some(new_other(FOtherKind::Handle(handle.clone())));
+                                ops = ACTION_OPS;
+                                pure_miss_info = None;
+                            }
+                        }
+                    }
+                    if ret.is_none() {
                     let (child_ctx, child_globals, child_gstatic, caller_line) = {
                         let parent = fe.drones[di].as_mut().unwrap();
                         parent.cow_ctx.fork_gen += 1;
@@ -56522,14 +58902,10 @@ mod fast_exec {
                         child_args.push(a); // move ownership from obj
                     }
                     for a in obj.drain(..) { val_dec(a); } // drop fn_v
-                    let start_op = fe.global_op_count + (ACTION_OPS * sim.tweak.action_scale()).round() as i64;
-                    let handle = Rc::new(FHandle {
-                        id: new_id as i32,
-                        generation: sim.drone_generation,
-                        return_val: Cell::new(VAL_UNASSIGNED),
-                        taken: Cell::new(false),
-                    });
-                    let child = FastDrone::new_spawned(
+                    let init_globals_rc = if pure_miss_info.is_some() { Some(Rc::clone(&child_globals)) } else { None };
+                    let init_gstatic_rc = if pure_miss_info.is_some() { Some(Rc::clone(&child_gstatic)) } else { None };
+                    let init_ancs = if pure_miss_info.is_some() { Some(Rc::clone(&child_ctx.ancestors)) } else { None };
+                    let mut child = FastDrone::new_spawned(
                         new_id,
                         cfid,
                         caps,
@@ -56542,6 +58918,32 @@ mod fast_exec {
                         &mut sim.random_random,
                         caller_line,
                     );
+                    if let Some((ah, arg0_disc)) = pure_miss_info {
+                        let (do_rec, l2_claimed) = pure_l2_try_claim(&fe.prog, cfid, ah);
+                        if do_rec {
+                            child.pure_rec_arg0 = arg0_disc;
+                            child.pure_active = 3;
+                            child.pure_rec = Some(Box::new(PureRec {
+                                fid: cfid,
+                                args_hash: ah,
+                                init_globals: init_globals_rc.unwrap(),
+                                init_gstatic: init_gstatic_rc.unwrap(),
+                                init_ctx: FCowCtx { uid: PURE_INIT_SNAP_UID, fork_gen: 0, ancestors: init_ancs.unwrap() },
+                                start_op,
+                                multi_ops: Vec::new(),
+                                read_gids: Vec::new(),
+                                written_gids: Vec::new(),
+                                bucket_idx: 0,
+                                bucket_prev2: 0,
+                                bucket_prev1: 0,
+                                bucket_cur: 0,
+                                max_win_resumes: 0,
+                                sync_depth: 0,
+                                aborted: false,
+                                l2_claimed,
+                            }));
+                        }
+                    }
                     if new_id >= fe.drones.len() {
                         fe.drones.resize_with(new_id + 1, || None);
                     }
@@ -56550,6 +58952,7 @@ mod fast_exec {
                     fe.sync_bits(new_id);
                     ret = Some(new_other(FOtherKind::Handle(handle)));
                     ops = ACTION_OPS;
+                    }
                 }
             }
             FastSE::NumDrones => {
@@ -56591,10 +58994,10 @@ mod fast_exec {
                 ops = OPERATION_OPS;
             }
             FastSE::Terminated => {
-                let (value, dead_ctx, dead_tup_uid, handle) = {
+                let (value, dead_ctx, dead_tup_uid, handle, was_pure_replay, pure_rec, end_op_val) = {
                     let d = fe.drones[di].as_mut().unwrap();
                     let v = std::mem::replace(&mut d.return_val, VAL_NONE);
-                    (v, d.cow_ctx.clone(), d.tup_uid, d.handle.take())
+                    (v, d.cow_ctx.clone(), d.tup_uid, d.handle.take(), d.was_pure_replay, d.pure_rec.take(), d.op)
                 };
                 // Drop the terminating drone BEFORE rewriting so exclusively-owned
                 // containers drop to rc == 1 and detach in place without deep_copy64!
@@ -56612,10 +59015,32 @@ mod fast_exec {
                     }
                 }
                 let need_ret = any_awaiting || handle.as_ref().map_or(false, |h| Rc::strong_count(h) > 1);
-                if !need_ret {
+                let want_cache = pure_rec.as_ref().map_or(false, |r| !r.aborted && (end_op_val - r.start_op) >= MIN_PURE_DRONE_OPS);
+                if !need_ret && !want_cache {
+                    if let Some(rec) = pure_rec {
+                        if rec.l2_claimed {
+                            pure_l2_release(&fe.prog, rec.fid, rec.args_hash);
+                        }
+                    }
                     val_dec(value);
                 } else {
-                    let materialized = detach_or_materialize_return64(&fe.prog, value, &dead_ctx, dead_tup_uid);
+                    let materialized = if was_pure_replay {
+                        value
+                    } else {
+                        detach_or_materialize_return64(&fe.prog, value, &dead_ctx, dead_tup_uid)
+                    };
+                    if let Some(rec) = pure_rec {
+                        if !rec.aborted {
+                            let total_ops = end_op_val - rec.start_op;
+                            let det = FCowCtx::detached();
+                            pure_cache_insert(&fe.prog, *rec, total_ops, materialized, &det, true, false);
+                        } else if rec.l2_claimed {
+                            pure_l2_release(&fe.prog, rec.fid, rec.args_hash);
+                        }
+                    }
+                    if !need_ret {
+                        val_dec(materialized);
+                    } else {
                     if any_awaiting {
                         let g = fe.global_op_count;
                         let mut woken_mask = 0u64;
@@ -56656,6 +59081,7 @@ mod fast_exec {
                         }
                     } else {
                         val_dec(materialized);
+                    }
                     }
                 }
                 if fe.active_count == 0 {
@@ -57527,9 +59953,20 @@ mod fast_exec {
         active_count: usize,
         has_sleepers: u8,
     ) {
+        if d.pure_active != 0 {
+            if d.pure_active == 1 {
+                step_pure_replay(prog, d, num);
+                return;
+            }
+            if d.pure_active == 2 {
+                if step_sync_replay(prog, d, num) {
+                    return;
+                }
+            }
+        }
         #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
         if let Some(jm) = jm {
-            if d.spawn_init.is_none() && !d.frames.is_empty() {
+            if d.pure_active == 0 && d.spawn_init.is_none() && !d.frames.is_empty() {
                 d.resumes = 0;
                 if let Err(e) = jit::run_drone_jit_slot(
                     jit_shared,
@@ -57573,9 +60010,20 @@ mod fast_exec {
         g_cur: &mut i64,
         active_count: usize,
     ) {
+        if d.pure_active != 0 {
+            if d.pure_active == 1 {
+                step_pure_replay(prog, d, num);
+                return;
+            }
+            if d.pure_active == 2 {
+                if step_sync_replay(prog, d, num) {
+                    return;
+                }
+            }
+        }
         #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
         if let Some(jm) = jm {
-            if d.spawn_init.is_none() && !d.frames.is_empty() {
+            if d.pure_active == 0 && d.spawn_init.is_none() && !d.frames.is_empty() {
                 d.resumes = 0;
                 if let Err(e) = jit::run_drone_jit_prepared(jm, d, jit_ctx, can_inline, peer_min, g_cur as *mut i64, active_count) {
                     set_jit_err(prog, d, e);
@@ -58299,7 +60747,7 @@ mod fast_exec {
                             }
                             if had_other_runnable && !sim.paused
                             {
-                                if d.se_tag == SE_NONE && d.frames.is_empty() {
+                                if d.se_tag == SE_NONE && d.frames.is_empty() && d.pure_active != 1 {
                                     fe.m_hold |= only_bit;
                                 }
                                 known_g_eq = None;
@@ -58332,7 +60780,7 @@ mod fast_exec {
                                     rm &= rm - 1;
                                     let dp = unsafe { *fe.drone_ptrs.get_unchecked(i) };
                                     let d = unsafe { &mut *dp };
-                                    if d.spawn_init.is_none() && !d.frames.is_empty() {
+                                    if d.pure_active == 0 && d.spawn_init.is_none() && !d.frames.is_empty() {
                                         let ctx = unsafe { fe.ctxs.get_unchecked_mut(i) };
                                         jit::prep_batch_ctx(ctx, jit_shared, const_strs, d);
                                         unsafe {
@@ -58340,6 +60788,39 @@ mod fast_exec {
                                             *idxs.get_unchecked_mut(nbatch) = std::mem::MaybeUninit::new(i as u8);
                                         }
                                         nbatch += 1;
+                                    } else if d.pure_active == 1 {
+                                        let old_op = d.op;
+                                        step_pure_replay(prog, d, num);
+                                        let op_i = d.op;
+                                        fe.unflushed_ops += op_i - old_op;
+                                        unsafe { *fe.ops_run.0.get_unchecked_mut(i) = op_i as i32; }
+                                        if op_i > num { fe.m_in_win &= !(1u64 << i); }
+                                    } else if d.pure_active == 2 {
+                                        let old_op = d.op;
+                                        if step_sync_replay(prog, d, num) {
+                                            let op_i = d.op;
+                                            fe.unflushed_ops += op_i - old_op;
+                                            unsafe { *fe.ops_run.0.get_unchecked_mut(i) = op_i as i32; }
+                                            if op_i > num { fe.m_in_win &= !(1u64 << i); }
+                                        } else {
+                                            let op_i = d.op;
+                                            fe.unflushed_ops += op_i - old_op;
+                                            unsafe { *fe.ops_run.0.get_unchecked_mut(i) = op_i as i32; }
+                                            if d.pure_active == 0 && d.spawn_init.is_none() && !d.frames.is_empty() {
+                                                let ctx = unsafe { fe.ctxs.get_unchecked_mut(i) };
+                                                jit::prep_batch_ctx(ctx, jit_shared, const_strs, d);
+                                                unsafe {
+                                                    *ptrs.get_unchecked_mut(nbatch) = std::mem::MaybeUninit::new(ctx as *mut jit::JitCtx);
+                                                    *idxs.get_unchecked_mut(nbatch) = std::mem::MaybeUninit::new(i as u8);
+                                                }
+                                                nbatch += 1;
+                                            } else {
+                                                run_batch_vm_fallback(
+                                                    sim, fe, prog, jm, const_strs,
+                                                    &ptrs, &idxs, &mut nbatch, i, num, global_op_count, active, active_sleep,
+                                                );
+                                            }
+                                        }
                                     } else {
                                         run_batch_vm_fallback(
                                             sim, fe, prog, jm, const_strs,
@@ -58447,7 +60928,7 @@ mod fast_exec {
                                     let i = rm.trailing_zeros() as usize;
                                     rm &= rm - 1;
                                     let d = unsafe { &*fe.drone_ptrs[i] };
-                                    if d.se_tag == SE_NONE && d.frames.is_empty() {
+                                    if d.se_tag == SE_NONE && d.frames.is_empty() && d.pure_active != 1 {
                                         fe.m_hold |= 1u64 << i;
                                     }
                                 }
@@ -61656,6 +64137,13 @@ mod sampler {
 }
 
 fn main() {
+    struct PureStatsGuard;
+    impl Drop for PureStatsGuard {
+        fn drop(&mut self) {
+            fast_exec::dump_pure_stats();
+        }
+    }
+    let _pure_stats_guard = PureStatsGuard;
     sampler::start();
     cfn_init();
     cln_init();
@@ -62197,6 +64685,7 @@ fn main() {
             println!("{}", line);
         }
     }
+    fast_exec::dump_pure_stats();
     if failed {
         std::process::exit(1);
     }
