@@ -15151,6 +15151,11 @@ struct Sim {
     /// Single-maze single-treasure fast cache keyed by maze_version (val = pre-boxed IMM_PAIR2)
     maze_fast_ver: Cell<u64>,
     maze_fast_val: Cell<u64>,
+    /// Per-cell cached measure() value for Hedge entities (len = wx * wy, valid iff maze_cell_valid == 1)
+    maze_cell_val: std::cell::UnsafeCell<Vec<u64>>,
+    maze_cell_val_ptr: Cell<*const u64>,
+    maze_cell_valid: Cell<u8>,
+    mazes_disjoint: Cell<bool>,
     /// the run's seed, for GOLD_DIAG lines
     gd_seed: i32,
     // PumpkinController (flat grid arrays — zero HashMap/Vec allocs!)
@@ -15222,6 +15227,7 @@ struct SimBufs {
     drones: Vec<Option<Drone>>,
     stat_window: VecDeque<(usize, f64, i64)>,
     treasures: Vec<(i32, i32)>,
+    maze_cell_val: Vec<u64>,
     collected: Vec<(i64, Items)>,
     unlocks: FxMap<String, i32>,
 }
@@ -15255,6 +15261,7 @@ impl Drop for Sim {
             let mut drones = std::mem::take(&mut self.drones);
             let mut stat_window = std::mem::take(&mut self.stat_window);
             let mut treasures = std::mem::take(&mut self.treasures);
+            let mut maze_cell_val = std::mem::take(self.maze_cell_val.get_mut());
             let mut collected = std::mem::take(&mut self.collected);
             let mut unlocks = std::mem::take(&mut self.unlocks);
             timers.prios.clear();
@@ -15282,6 +15289,8 @@ impl Drop for Sim {
             stat_window.clear();
             if stat_window.capacity() > 4096 { stat_window = VecDeque::new(); }
             treasures.clear();
+            maze_cell_val.clear();
+            if maze_cell_val.capacity() > 4096 { maze_cell_val = Vec::new(); }
             collected.clear();
             if collected.capacity() > 1024 { collected = Vec::new(); }
             unlocks.clear();
@@ -15302,6 +15311,7 @@ impl Drop for Sim {
                 drones,
                 stat_window,
                 treasures,
+                maze_cell_val,
                 collected,
                 unlocks,
             });
@@ -15340,6 +15350,7 @@ impl Sim {
             drones,
             stat_window,
             treasures,
+            maze_cell_val,
             collected,
             unlocks_map,
         ) = match reused {
@@ -15348,7 +15359,7 @@ impl Sim {
                 (
                     b.timers, b.grow_tid, b.ents, b.free_ents, b.ent_extras, b.free_extras,
                     b.cells, b.da_bits, b.wd_hits, b.pumpkin_at, b.pumpkin_group, b.pumpkin_seed_id,
-                    b.pumpkin_dp, b.drones, b.stat_window, b.treasures, b.collected, b.unlocks,
+                    b.pumpkin_dp, b.drones, b.stat_window, b.treasures, b.maze_cell_val, b.collected, b.unlocks,
                 )
             }
             None => (
@@ -15367,6 +15378,7 @@ impl Sim {
                 Vec::new(),
                 Vec::new(),
                 VecDeque::new(),
+                Vec::new(),
                 Vec::new(),
                 Vec::new(),
                 FxMap::default(),
@@ -15454,6 +15466,10 @@ impl Sim {
             single_maze_ok: true,
             maze_fast_ver: Cell::new(u64::MAX),
             maze_fast_val: Cell::new(0),
+            maze_cell_val: std::cell::UnsafeCell::new(maze_cell_val),
+            maze_cell_val_ptr: Cell::new(std::ptr::null()),
+            maze_cell_valid: Cell::new(0),
+            mazes_disjoint: Cell::new(false),
             gd_seed: seed,
             pumpkin_at,
             pumpkin_group,
@@ -16528,6 +16544,8 @@ impl Sim {
         let n = (self.wx * self.wy) as usize;
         self.cells = vec![GridCell { entity: None, water_volume: 0.0, cactus_number: -1, ent_num: -1, _pad: 0, ground: GROUND_GRASSLAND, wall_bits: 0, ent_so_idx: 0, ent_flags: 0 }; n];
         self.cells_ptr = self.cells.as_ptr();
+        self.maze_cell_valid.set(0);
+        self.mazes_disjoint.set(false);
         self.pumpkin_at = vec![None; n];
         self.pumpkin_group = vec![None; n];
         self.pumpkin_seed_id = vec![0; n];
@@ -16909,6 +16927,7 @@ impl Sim {
             EC::Hedge | EC::Treasure => {
                 self.hedge_cells -= 1;
                 self.maze_version += 1;
+                self.maze_cell_valid.set(0);
                 if self.hedge_cells == 0 {
                     self.single_maze_ok = true;
                 }
@@ -17043,6 +17062,7 @@ impl Sim {
         } else if is_hedge(class) {
             self.hedge_cells += 1;
             self.maze_version += 1;
+            self.maze_cell_valid.set(0);
             self.fast_move_ok = false;
             if class == EC::Treasure {
                 let pos = self.treasures.partition_point(|&p| p < (x, y));
@@ -17211,6 +17231,7 @@ impl Sim {
                 } else if is_hedge(class) {
                     self.hedge_cells -= 1;
                     self.maze_version += 1;
+                    self.maze_cell_valid.set(0);
                     if self.hedge_cells == 0 {
                         self.single_maze_ok = true;
                     }
@@ -19304,6 +19325,7 @@ impl Sim {
             return;
         }
         let hedge = hedge.unwrap();
+        let keep_maze_cache = self.maze_cell_valid.get() != 0 && self.mazes_disjoint.get();
         self.ent_mut(hedge).set_removed(true);
         let hedge_walls = self.ent_extra(hedge).walls;
         let obj = self.set_entity(next.0, next.1, "treasure");
@@ -19331,6 +19353,32 @@ impl Sim {
         }
         let ci_old = self.idx(x, y);
         self.cells[ci_old].wall_bits = wall_bits_from_arr(walls);
+        if keep_maze_cache
+            && size > 0
+            && corner.0 >= 0
+            && corner.1 >= 0
+            && corner.0 + size <= self.wx
+            && corner.1 + size <= self.wy
+        {
+            let mut in_box = 0usize;
+            for &(tx, ty) in self.treasures.iter() {
+                if tx >= corner.0 && tx < corner.0 + size && ty >= corner.1 && ty < corner.1 + size {
+                    in_box += 1;
+                }
+            }
+            if in_box == 1 {
+                let pv = fast_exec::val_pair2_i16(next.0 as i16, next.1 as i16);
+                let wx = self.wx as usize;
+                let mv = self.maze_cell_val.get_mut();
+                for cy in corner.1..(corner.1 + size) {
+                    let row = (cy as usize) * wx + (corner.0 as usize);
+                    for cx in 0..(size as usize) {
+                        unsafe { *mv.get_unchecked_mut(row + cx) = pv; }
+                    }
+                }
+                self.maze_cell_valid.set(1);
+            }
+        }
         // `this` is the old treasure: removed, but its size and corner still identify the maze
         let same_maze = |sim: &Sim, px: i32, py: i32| -> Option<E> {
             let h = sim.entity_or_null(px, py)?;
@@ -28567,6 +28615,8 @@ mod fork_cache {
             sim.free_extras = self.free_extras.clone();
             sim.cells = self.cells.clone();
             sim.cells_ptr = sim.cells.as_ptr();
+            sim.maze_cell_valid.set(0);
+            sim.mazes_disjoint.set(false);
             sim.drone_xy = [(0, 0); 64];
             for (i, d) in sim.drones.iter().enumerate().take(64) {
                 if let Some(d) = d {
@@ -44958,6 +45008,58 @@ mod fast_exec {
         }
     }
 
+    #[cold]
+    #[inline(never)]
+    fn rebuild_maze_cell_val(sim: &Sim) {
+        let mv = unsafe { &mut *sim.maze_cell_val.get() };
+        if mv.len() != sim.cells.len() {
+            mv.clear();
+            mv.resize(sim.cells.len(), VAL_NONE);
+            sim.maze_cell_val_ptr.set(mv.as_ptr());
+        }
+        let ts = &sim.treasures;
+        // Distinct (lx, ly, n, cached_val) boxes seen across all hedge/treasure cells
+        let mut boxes: Vec<(i32, i32, i32, u64)> = Vec::with_capacity(16);
+        for (ci, c) in sim.cells.iter().enumerate() {
+            if c.ent_so_idx != 10 && c.ent_so_idx != 14 {
+                continue;
+            }
+            if let Some(e) = c.entity {
+                let ex = sim.ent_extra(e);
+                let (lx, ly, n) = (ex.low_left_corner.0, ex.low_left_corner.1, ex.maze_size);
+                let pv = if let Some(&(_, _, _, v)) = boxes.iter().find(|&&(bx, by, bn, _)| bx == lx && by == ly && bn == n) {
+                    v
+                } else {
+                    let mut v = VAL_NONE;
+                    for &(tx, ty) in ts.iter() {
+                        if tx >= lx && tx < lx + n && ty >= ly && ty < ly + n {
+                            v = val_pair2_i16(tx as i16, ty as i16);
+                            break;
+                        }
+                    }
+                    boxes.push((lx, ly, n, v));
+                    v
+                };
+                if c.ent_so_idx == 10 {
+                    unsafe { *mv.get_unchecked_mut(ci) = pv; }
+                }
+            }
+        }
+        let mut disjoint = true;
+        'outer: for i in 0..boxes.len() {
+            let (ax, ay, an, _) = boxes[i];
+            for j in (i + 1)..boxes.len() {
+                let (bx, by, bn, _) = boxes[j];
+                if ax < bx + bn && bx < ax + an && ay < by + bn && by < ay + an {
+                    disjoint = false;
+                    break 'outer;
+                }
+            }
+        }
+        sim.mazes_disjoint.set(disjoint);
+        sim.maze_cell_valid.set(1);
+    }
+
     // ---- Sim read helpers returning Val64 directly ------------------------------------------
     #[cold]
     #[inline(never)]
@@ -44975,26 +45077,23 @@ mod fast_exec {
                 if ts.is_empty() {
                     return VAL_NONE;
                 }
-                let ex = sim.ent_extra(e);
-                let (lx, ly, n) = (ex.low_left_corner.0, ex.low_left_corner.1, ex.maze_size);
-                if ts.len() == 1 {
+                if ts.len() == 1 && sim.single_maze_ok {
+                    let ex = sim.ent_extra(e);
+                    let (lx, ly, n) = (ex.low_left_corner.0, ex.low_left_corner.1, ex.maze_size);
                     let (tx, ty) = unsafe { *ts.get_unchecked(0) };
                     if tx >= lx && tx < lx + n && ty >= ly && ty < ly + n {
                         let pv = val_pair2_i16(tx as i16, ty as i16);
-                        if sim.single_maze_ok {
-                            sim.maze_fast_ver.set(sim.maze_version);
-                            sim.maze_fast_val.set(pv);
-                        }
+                        sim.maze_fast_ver.set(sim.maze_version);
+                        sim.maze_fast_val.set(pv);
                         return pv;
                     }
                     return VAL_NONE;
                 }
-                for &(i, j) in ts.iter() {
-                    if i >= lx && i < lx + n && j >= ly && j < ly + n {
-                        return val_pair2_i16(i as i16, j as i16);
-                    }
+                if sim.maze_cell_valid.get() == 0 {
+                    rebuild_maze_cell_val(sim);
                 }
-                VAL_NONE
+                let ci = (b.x as i32 + sim.wx * b.y as i32) as usize;
+                unsafe { *sim.maze_cell_val_ptr.get().add(ci) }
             }
             EC::Apple => {
                 if !b.has_next_pos() {
@@ -45055,7 +45154,8 @@ mod fast_exec {
             5 => val_num(sim.wy as f64),
             6 => {
                 let (x, y) = if arg == 255 { sim.dpos(drone_id) } else { sim.target_pos(drone_id, Some(arg)) };
-                let c = unsafe { sim.cells.get_unchecked((x + sim.wx * y) as usize) };
+                let ci = (x + sim.wx * y) as usize;
+                let c = unsafe { sim.cells.get_unchecked(ci) };
                 match c.ent_so_idx {
                     0 | 3 | 5 | 6 | 9 | 15 => VAL_NONE,
                     4 | 13 => val_num(c.ent_num as f64),
@@ -45063,6 +45163,8 @@ mod fast_exec {
                     10 => {
                         if sim.maze_fast_ver.get() == sim.maze_version {
                             sim.maze_fast_val.get()
+                        } else if sim.maze_cell_valid.get() != 0 {
+                            unsafe { *sim.maze_cell_val_ptr.get().add(ci) }
                         } else {
                             match c.entity {
                                 Some(e) => entity_measure64(sim, e),
@@ -47921,9 +48023,10 @@ mod fast_exec {
                     sync_pass_rec(c, drone);
                     return;
                 }
-                let func = &prog.funcs[fid as usize];
+                let func = prog.funcs.get_unchecked(fid as usize);
                 let depth = drone.frames.len();
-                let written = &func.pass_loops[loop_id as usize];
+                let written = func.pass_loops.get_unchecked(loop_id as usize);
+                let rb = drone.regs.as_ptr().add(fp);
                 let mut keep_snap = false;
                 if drone.pass_rec && drone.pass_loop == PassLoop(fid, loop_id) && drone.pass_depth == depth {
                     let pure = !drone.cell_cur.bad && drone.cell_cur.n > 0;
@@ -47931,21 +48034,33 @@ mod fast_exec {
                     let base_ok = pure && drone.pass_snap_ok && snap.len() == written.len();
                     let mut exact_same = false;
                     let mut steady = if base_ok {
-                        let mut all_bit = true;
-                        let mut all_eq = true;
-                        for (k, &lid) in written.iter().enumerate() {
-                            let a = *snap.get_unchecked(k);
-                            let b = *drone.regs.get_unchecked(fp + lid as usize);
-                            if a != b {
-                                all_bit = false;
-                                if !val_same_state(a, b) {
-                                    all_eq = false;
-                                    break;
+                        let wlen = written.len();
+                        if wlen == 1 {
+                            let a = *snap.get_unchecked(0);
+                            let b = *rb.add(*written.get_unchecked(0) as usize);
+                            if a == b {
+                                exact_same = true;
+                                true
+                            } else {
+                                val_same_state(a, b)
+                            }
+                        } else {
+                            let mut all_bit = true;
+                            let mut all_eq = true;
+                            for (k, &lid) in written.iter().enumerate() {
+                                let a = *snap.get_unchecked(k);
+                                let b = *rb.add(lid as usize);
+                                if a != b {
+                                    all_bit = false;
+                                    if !val_same_state(a, b) {
+                                        all_eq = false;
+                                        break;
+                                    }
                                 }
                             }
+                            exact_same = all_bit;
+                            all_eq
                         }
-                        exact_same = all_bit;
-                        all_eq
                     } else {
                         false
                     };
@@ -47955,7 +48070,7 @@ mod fast_exec {
                             let mut v0 = f64::NAN;
                             steady = written.iter().enumerate().all(|(k, &lid)| {
                                 let a = *snap.get_unchecked(k);
-                                let b = *drone.regs.get_unchecked(fp + lid as usize);
+                                let b = *rb.add(lid as usize);
                                 if a == b || val_same_state(a, b) {
                                     true
                                 } else if lid == vl && a < QNAN_BASE && b < QNAN_BASE {
@@ -47979,10 +48094,11 @@ mod fast_exec {
                         drone.cell_prev.pos = cur.pos;
                         drone.cell_prev.op_shift = 0;
                         if n > 0 {
-                            drone.cell_prev.reads[..n].copy_from_slice(&cur.reads[..n]);
-                            let raw0 = cur.reads[0].op;
-                            for i in 0..n {
-                                drone.cell_prev.rel_ops[i] = (cur.reads[i].op - raw0) as i32;
+                            ptr::copy_nonoverlapping(cur.reads.as_ptr(), drone.cell_prev.reads.as_mut_ptr(), n);
+                            let raw0 = cur.reads.get_unchecked(0).op;
+                            *drone.cell_prev.rel_ops.get_unchecked_mut(0) = 0;
+                            for i in 1..n {
+                                *drone.cell_prev.rel_ops.get_unchecked_mut(i) = (cur.reads.get_unchecked(i).op - raw0) as i32;
                             }
                         }
                         keep_snap = exact_same;
@@ -48017,7 +48133,7 @@ mod fast_exec {
 
         /// Direct zero-FastSE read helper for hot Sim query builtins (including gate_tag for get_time/num_items).
         /// Returns: 0 = inlined (continue JIT), 1 = yielded to FastSE (exit JIT), 2 = fallback to call_builtin.
-        extern "C" fn jit_read_fast(ctx: *mut JitCtx, dst_bidx: u32, arg0: u64, next_pc: u32, gate_tag: u32) -> u32 {
+        extern "C" fn jit_read_fast(ctx: *mut JitCtx, dst_bidx: u32, arg0: u64, next_pc: u32, gate_tag: u32, resume_ptr: *const u8) -> u32 {
             unsafe {
                 let c = &mut *ctx;
                 let sh = &*c.shared;
@@ -48067,11 +48183,12 @@ mod fast_exec {
                 };
 
                 if bidx == B_GET_TIME {
-                    if drone.pass_rec {
+                    if drone.pass_rec && !drone.cell_cur.bad {
                         if gate_tag >= 1 && gate_tag < 0x4000_0000 {
-                            let g = prog.funcs[c.fid as usize].time_gates[(gate_tag - 1) as usize];
-                            let adj = if g.adj_sign != 0 { eval_gate_atom(g.adj, &drone.regs, c.fp as usize, drone.globals_view()) } else { Some(0.0) };
-                            let rhs = eval_gate_expr(g.rhs, &drone.regs, c.fp as usize, drone.globals_view());
+                            let g = *prog.funcs.get_unchecked(c.fid as usize).time_gates.get_unchecked((gate_tag - 1) as usize);
+                            let gv = drone.globals_view();
+                            let adj = if g.adj_sign != 0 { eval_gate_atom(g.adj, &drone.regs, c.fp as usize, gv) } else { Some(0.0) };
+                            let rhs = eval_gate_expr(g.rhs, &drone.regs, c.fp as usize, gv);
                             drone.clock_gate = match (adj, rhs) {
                                 (Some(a), Some(d)) => Some((g.op, g.adj_sign, a, d)),
                                 _ => None,
@@ -48087,8 +48204,8 @@ mod fast_exec {
                         }
                     }
                 } else if bidx == B_NUM_ITEMS {
-                    if drone.pass_rec && !drone.spin_loop && gate_tag >= 0x8000_0000 {
-                        let ig = prog.funcs[c.fid as usize].item_gates[(gate_tag & 0x7fff_ffff) as usize];
+                    if drone.pass_rec && !drone.cell_cur.bad && !drone.spin_loop && gate_tag >= 0x8000_0000 {
+                        let ig = *prog.funcs.get_unchecked(c.fid as usize).item_gates.get_unchecked((gate_tag & 0x7fff_ffff) as usize);
                         drone.item_gate = eval_gate_expr(ig.rhs, &drone.regs, c.fp as usize, drone.globals_view()).map(|d| (ig.op, d));
                     } else {
                         drone.item_gate = None;
@@ -48279,35 +48396,33 @@ mod fast_exec {
                     return 0;
                 }
 
-                // Multi-drone / yield path: set pending_se directly without call_builtin64
-                if (bidx == B_NUM_DRONES || bidx == B_GET_COMPANION) && drone.pass_rec {
-                    drone.cell_cur.bad = true;
-                }
-                let se = match bidx {
-                    B_CAN_HARVEST => FastSE::CanHarvest,
-                    B_GET_ENTITY_TYPE => FastSE::GetEntityType(dir_opt),
-                    B_GET_GROUND_TYPE => FastSE::GetGroundType(dir_opt),
-                    B_GET_POS_X => FastSE::GetPosX,
-                    B_GET_POS_Y => FastSE::GetPosY,
-                    B_GET_WORLD_SIZE => FastSE::GetWorldSize,
-                    B_MEASURE => FastSE::Measure(dir_opt),
-                    B_CAN_MOVE => FastSE::CanMove(dir_opt.unwrap_unchecked()),
-                    B_GET_WATER => FastSE::GetWater,
-                    B_GET_TIME => FastSE::GetTime,
-                    B_NUM_ITEMS => FastSE::NumItems(num_item_id),
-                    B_MAX_DRONES => FastSE::MaxDrones,
-                    B_NUM_DRONES => FastSE::NumDrones,
-                    B_NUM_UNLOCKED => FastSE::NumUnlocked(nu_ns, nu_cid),
-                    B_GET_COMPANION => FastSE::GetCompanion,
+                // Multi-drone / yield path: set packed se_tag directly (no FastSE enum drop, no pc_ptr when resume_ptr known!)
+                let pack: u32 = match bidx {
+                    B_CAN_HARVEST => SE_CAN_HARVEST as u32,
+                    B_GET_ENTITY_TYPE => (SE_GET_ENTITY as u32) | ((dir_opt.unwrap_or(255) as u32) << 8),
+                    B_GET_GROUND_TYPE => (SE_GET_GROUND as u32) | ((dir_opt.unwrap_or(255) as u32) << 8),
+                    B_GET_POS_X => SE_GET_POS_X as u32,
+                    B_GET_POS_Y => SE_GET_POS_Y as u32,
+                    B_GET_WORLD_SIZE => SE_GET_WORLD_SIZE as u32,
+                    B_MEASURE => (SE_MEASURE as u32) | ((dir_opt.unwrap_or(255) as u32) << 8),
+                    B_CAN_MOVE => (SE_CAN_MOVE as u32) | ((dir_opt.unwrap_unchecked() as u32) << 8),
+                    B_GET_WATER => SE_GET_WATER as u32,
+                    B_GET_TIME => SE_GET_TIME as u32,
+                    B_NUM_ITEMS => (SE_NUM_ITEMS as u32) | ((num_item_id as u32) << 8),
+                    B_MAX_DRONES => SE_MAX_DRONES as u32,
+                    B_NUM_DRONES => SE_NUM_DRONES as u32,
+                    B_NUM_UNLOCKED => (SE_NUM_UNLOCKED as u32) | ((nu_ns as u32) << 8) | ((nu_cid as u32) << 16),
+                    B_GET_COMPANION => SE_GET_COMPANION as u32,
                     _ => unreachable!(),
                 };
                 drone.pending_ret_reg = dst;
                 drone.has_pending_ret = true;
-                drone.set_se(se);
+                drone.set_fast_se(pack);
                 let fi = c.fi as usize;
-                drone.frames[fi].pc = next_pc;
-                drone.frames[fi].local_static = c.local_static;
-                c.out_resume_ptr = (*sh.jit).pc_ptr(prog, c.fid, next_pc);
+                let fr = drone.frames.get_unchecked_mut(fi);
+                fr.pc = next_pc;
+                fr.local_static = c.local_static;
+                c.out_resume_ptr = if !resume_ptr.is_null() { resume_ptr } else { (*sh.jit).pc_ptr(prog, c.fid, next_pc) };
                 c.resumes += 1;
                 c.stop_reason = STOP_YIELD_READY;
                 1
@@ -51102,6 +51217,8 @@ mod fast_exec {
             let off_sim_grid_ver = std::mem::offset_of!(Sim, maze_version) as i32;
             let off_sim_maze_fast_ver = std::mem::offset_of!(Sim, maze_fast_ver) as i32;
             let off_sim_maze_fast_val = std::mem::offset_of!(Sim, maze_fast_val) as i32;
+            let off_sim_maze_cell_val_ptr = std::mem::offset_of!(Sim, maze_cell_val_ptr) as i32;
+            let off_sim_maze_cell_valid = std::mem::offset_of!(Sim, maze_cell_valid) as i32;
             let sample_bm = FOther { rc: 1, kind: FOtherKind::BoundMethod { bidx: B_APPEND, is_free: false, obj: VAL_NONE } };
             let bm_base = &sample_bm as *const FOther as usize;
             let off_other_kind_tag = (&sample_bm.kind as *const FOtherKind as usize - bm_base) as i32;
@@ -53243,6 +53360,8 @@ mod fast_exec {
             let lbl_r1_commit = a.new_label();
             let lbl_read_store_done = a.new_label();
             let lbl_read0_c = a.new_label();
+            let lbl_read0_c_rp = a.new_label();
+            let lbl_call_read_c_rp_stub = a.new_label();
 
             a.bind(lbl_call_read0_stub);
             a.pmark(|| "call_read0_stub".to_string());
@@ -53262,7 +53381,7 @@ mod fast_exec {
                 a.jcc(CC_NS, lbl_do);
                 a.mov_rm(RAX, R15, OFF_CELL_BAD_PTR);
                 a.cmp8_m_i8(RAX, 0, 0);
-                a.jcc(CC_E, lbl_read0_c);
+                a.jcc(CC_E, lbl_read0_c_rp);
                 a.and32_ri(RDX, 0x7fff_ffff);
                 a.bind(lbl_do);
                 a.bind(lbl_se_exit_np);
@@ -53454,10 +53573,20 @@ mod fast_exec {
                     a.mov_rm(RAX, R15, OFF_NONE);
                     a.jmp(lbl_r1_commit);
                     a.bind(lbl_r0_meas_hedge);
+                    let lbl_r0_meas_cell = a.new_label();
                     a.mov_rm(RAX, RDI, off_sim_maze_fast_ver);
                     a.cmp_rm(RAX, RDI, off_sim_grid_ver);
-                    a.jcc(CC_NE, lbl_read0_c);
+                    a.jcc(CC_NE, lbl_r0_meas_cell);
                     a.mov_rm(RAX, RDI, off_sim_maze_fast_val);
+                    a.jmp(lbl_r1_commit);
+                    a.bind(lbl_r0_meas_cell);
+                    a.cmp8_m_i8(RDI, off_sim_maze_cell_valid, 0);
+                    a.jcc(CC_E, lbl_read0_c);
+                    a.mov32_rr(RAX, R10);
+                    a.imul32_rm(RAX, RDI, off_sim_wx);
+                    a.add32_rr(RAX, R9);
+                    a.mov_rm(R11, RDI, off_sim_maze_cell_val_ptr);
+                    a.mov_rm_sib(RAX, R11, RAX, 3, 0);
                     a.jmp(lbl_r1_commit);
                     a.bind(lbl_r0_meas_num);
                     a.movsx32_m8(RAX, RAX, 18);
@@ -53527,10 +53656,10 @@ mod fast_exec {
                 a.jcc(CC_B, lbl_se_exit);
                 a.jcc8_end(sk_gt_sw);
                 a.test32_rr(R8, R8);
-                a.jcc(CC_NE, lbl_read0_c);
+                a.jcc(CC_NE, lbl_read0_c_rp);
                 a.jcc8_end(sk_gt_p);
                 a.cmp_rr(RBX, R12);
-                a.jcc(CC_G, lbl_read0_c);
+                a.jcc(CC_G, lbl_read0_c_rp);
                 a.mov_rm(R10, R15, OFF_SHARED);
                 a.cmp8_m_i8(R10, OFF_SH_FAST_SIM, 0);
                 a.jcc(CC_E, lbl_read0_c);
@@ -53560,6 +53689,10 @@ mod fast_exec {
                 a.divsd_xm(0, R10, OFF_SH_ONE_E9);
                 a.movq_rx(RAX, 0);
                 a.jmp(lbl_read_store_done);
+
+                a.bind(lbl_read0_c_rp);
+                a.mov_rm(RDX, R15, OFF_NONE);
+                a.jmp(lbl_call_read_c_rp_stub);
 
                 a.bind(lbl_read0_c);
                 a.pmark(|| "read0_c".to_string());
@@ -53701,7 +53834,7 @@ mod fast_exec {
                 a.mov_rr(RAX, RDX);
                 a.sub_rm(RAX, R15, OFF_IMM_DIR);
                 a.cmp_ri(RAX, 4);
-                a.jcc(CC_AE, lbl_call_read_c_stub);
+                a.jcc(CC_AE, lbl_call_read_c_rp_stub);
                 a.shl_ri(RAX, 8);
                 a.or32_rr(RAX, R9);
                 a.mov_m32_r32(R15, OFF_OUT_SE, RAX);
@@ -53852,10 +53985,20 @@ mod fast_exec {
                 a.jmp(lbl_r1d_commit);
 
                 a.bind(lbl_m_hedge);
+                let lbl_m_hedge_cell = a.new_label();
                 a.mov_rm(RAX, RDI, off_sim_maze_fast_ver);
                 a.cmp_rm(RAX, RDI, off_sim_grid_ver);
-                a.jcc(CC_NE, lbl_call_read_c_stub);
+                a.jcc(CC_NE, lbl_m_hedge_cell);
                 a.mov_rm(RAX, RDI, off_sim_maze_fast_val);
+                a.jmp(lbl_r1d_commit);
+                a.bind(lbl_m_hedge_cell);
+                a.cmp8_m_i8(RDI, off_sim_maze_cell_valid, 0);
+                a.jcc(CC_E, lbl_call_read_c_stub);
+                a.mov32_rr(RAX, R11);
+                a.imul32_rm(RAX, RDI, off_sim_wx);
+                a.add32_rr(RAX, R10);
+                a.mov_rm(R8, RDI, off_sim_maze_cell_val_ptr);
+                a.mov_rm_sib(RAX, R8, RAX, 3, 0);
                 a.jmp(lbl_r1d_commit);
 
                 a.bind(lbl_m_num);
@@ -53993,13 +54136,13 @@ mod fast_exec {
                 let sk_g = a.jcc8_start(CC_E);
                 a.mov_rm(RAX, R15, OFF_CELL_BAD_PTR);
                 a.cmp8_m_i8(RAX, 0, 0);
-                a.jcc(CC_E, lbl_call_read_c_stub);
+                a.jcc(CC_E, lbl_call_read_c_rp_stub);
                 a.jcc8_end(sk_g);
                 a.mov_rr(RAX, RDX);
                 a.mov64_ri(R9, IMM_CONST | ((NS_ITEMS as u64) << 16));
                 a.sub_rr(RAX, R9);
                 a.cmp_ri(RAX, ITEM_NAMES.len() as i32);
-                a.jcc(CC_AE, lbl_call_read_c_stub);
+                a.jcc(CC_AE, lbl_call_read_c_rp_stub);
                 a.shl_ri(RAX, 8);
                 a.or_ri(RAX, SE_NUM_ITEMS as i8);
                 a.mov_m32_r32(R15, OFF_OUT_SE, RAX);
@@ -54024,7 +54167,7 @@ mod fast_exec {
                 a.cmp8_m_i8(RAX, 0, 0);
                 let sk_rit_pass = a.jcc8_start(CC_NE);
                 a.test32_rr(R8, R8); // gate_tag != 0 -> evaluate item_gate in jit_read_fast
-                a.jcc(CC_NE, lbl_call_read_c_stub);
+                a.jcc(CC_NE, lbl_call_read_c_rp_stub);
                 a.cmp8_m_i8(RAX, -1, 0); // cell_cur.n == 0?
                 let sk_rit_sw = a.jcc8_start(CC_NE);
                 a.mov_rm(R9, R15, OFF_DRONE);
@@ -54068,19 +54211,19 @@ mod fast_exec {
                 a.jcc(CC_GE, lbl_u_exit);
                 a.cmp8_m_i8(R15, OFF_HAS_WAIT, 0);
                 a.jcc(CC_NE, lbl_u_exit);
-                a.jmp(lbl_call_read_c_stub);
+                a.jmp(lbl_call_read_c_rp_stub);
                 a.bind(lbl_u_exit);
                 a.mov_rr(RAX, RDX);
                 a.shr_ri(RAX, 32);
                 a.cmp32_ri(RAX, (IMM_CONST >> 32) as u32 as i32);
-                a.jcc(CC_NE, lbl_call_read_c_stub);
+                a.jcc(CC_NE, lbl_call_read_c_rp_stub);
                 a.mov32_rr(R9, RDX);
                 a.shr_ri(R9, 16);
                 a.and32_ri(R9, 0xff); // ns
                 a.cmp32_ri(R9, 4);
-                a.jcc(CC_A, lbl_call_read_c_stub);
+                a.jcc(CC_A, lbl_call_read_c_rp_stub);
                 a.cmp32_ri(R9, NS_GROUNDS as i32);
-                a.jcc(CC_E, lbl_call_read_c_stub);
+                a.jcc(CC_E, lbl_call_read_c_rp_stub);
                 a.mov32_rr(RAX, RDX);
                 a.shl32_ri(RAX, 16); // cid << 16
                 a.shl32_ri(R9, 8);   // ns << 8
@@ -54096,9 +54239,15 @@ mod fast_exec {
                 a.mov32_ri(RAX, 1);
                 a.ret();
             }
-            a.bind(lbl_call_read_c_stub);
-            a.pmark(|| "call_read_c_stub".to_string());
             {
+                let lbl_call_read_c_body = a.new_label();
+                a.bind(lbl_call_read_c_rp_stub);
+                a.mov_rr(R9, R10);
+                a.jmp(lbl_call_read_c_body);
+                a.bind(lbl_call_read_c_stub);
+                a.pmark(|| "call_read_c_stub".to_string());
+                a.xor32_rr(R9, R9);
+                a.bind(lbl_call_read_c_body);
                 a.mov_mr(R15, OFF_OP, RBX);
                 a.mov_rr(RDI, R15);
                 a.sub_ri(RSP, 8); // RSP = 0 mod 16
@@ -62474,7 +62623,8 @@ mod fast_exec {
             5 => want[0] == 0 && want[1] == val_num(sim.wy as f64),
             6 => {
                 let (x, y) = if arg == 255 { (dx, dy) } else { sim.target_pos(drone_id, Some(arg)) };
-                let c = unsafe { sim.cells.get_unchecked((x + wx * y) as usize) };
+                let ci = (x + wx * y) as usize;
+                let c = unsafe { sim.cells.get_unchecked(ci) };
                 match c.ent_so_idx {
                     0 | 3 | 5 | 6 | 9 | 15 => want[0] == 0 && want[1] == VAL_NONE,
                     4 | 13 => want[0] == 0 && want[1] == val_num(c.ent_num as f64),
@@ -62482,6 +62632,9 @@ mod fast_exec {
                     10 => {
                         if sim.maze_fast_ver.get() == sim.maze_version {
                             return want[0] == 0 && want[1] == sim.maze_fast_val.get();
+                        }
+                        if sim.maze_cell_valid.get() != 0 {
+                            return want[0] == 0 && want[1] == unsafe { *sim.maze_cell_val_ptr.get().add(ci) };
                         }
                         if sim.treasures.is_empty() {
                             return want[0] == 0 && want[1] == VAL_NONE;
@@ -64196,11 +64349,11 @@ mod fast_exec {
         if tag <= SE_GET_WATER {
             let kind = tag - 1;
             let v = read_now64(sim, di, kind, a);
-            if d.pass_rec {
+            if d.pass_rec && !d.cell_cur.bad {
                 match encode_read64(v) {
                     Some(enc) => {
-                        let (c, pos) = (d.op, d.pos());
-                        d.cell_cur.push(kind, a, c, enc, pos);
+                        let pos = if d.cell_cur.n == 0 { d.pos() } else { 0 };
+                        d.cell_cur.push(kind, a, d.op, enc, pos);
                     }
                     None => d.cell_cur.bad = true,
                 }
@@ -64211,14 +64364,14 @@ mod fast_exec {
         }
         if tag == SE_GET_TIME {
             let t = dur_seconds(sim.current_time);
-            if d.pass_rec {
+            if d.pass_rec && !d.cell_cur.bad {
                 if let Some((gop, sign, adj, dl)) = d.clock_gate {
                     let o = clock_outcome_adj(gop, sign, t, adj, dl) as u64;
-                    let (c, pos) = (d.op, d.pos());
-                    d.cell_cur.push_adj(9, gop, c, [9 | (o << 8) | (((sign as u8) as u64) << 16), t.to_bits(), dl.to_bits()], adj, pos);
+                    let pos = if d.cell_cur.n == 0 { d.pos() } else { 0 };
+                    d.cell_cur.push_adj(9, gop, d.op, [9 | (o << 8) | (((sign as u8) as u64) << 16), t.to_bits(), dl.to_bits()], adj, pos);
                 } else if d.clock_store {
-                    let (c, pos) = (d.op, d.pos());
-                    d.cell_cur.push(13, 0, c, [13, t.to_bits(), 0], pos);
+                    let pos = if d.cell_cur.n == 0 { d.pos() } else { 0 };
+                    d.cell_cur.push(13, 0, d.op, [13, t.to_bits(), 0], pos);
                 }
             }
             d.clock_gate = None;
@@ -64230,13 +64383,13 @@ mod fast_exec {
         let ret = match tag {
             SE_NUM_ITEMS => {
                 let x = sim.items[a as usize];
-                if d.pass_rec && !d.spin_loop {
-                    let (c, pos) = (d.op, d.pos());
+                if d.pass_rec && !d.cell_cur.bad && !d.spin_loop {
+                    let pos = if d.cell_cur.n == 0 { d.pos() } else { 0 };
                     if let Some((iop, rhs)) = d.item_gate {
                         let o = cmp_num_op(iop, x, rhs) as u64;
-                        d.cell_cur.push(14, a, c, [14 | ((iop as u64) << 8) | (o << 16), x.to_bits(), rhs.to_bits()], pos);
+                        d.cell_cur.push(14, a, d.op, [14 | ((iop as u64) << 8) | (o << 16), x.to_bits(), rhs.to_bits()], pos);
                     } else {
-                        d.cell_cur.push(10, a, c, [0, val_num(x), 0], pos);
+                        d.cell_cur.push(10, a, d.op, [0, val_num(x), 0], pos);
                     }
                 }
                 d.item_gate = None;
@@ -64251,20 +64404,20 @@ mod fast_exec {
             }
             SE_MAX_DRONES => {
                 let v = val_num(sim.max_drones() as f64);
-                if d.pass_rec {
-                    let (c, pos) = (d.op, d.pos());
-                    d.cell_cur.push(11, 0, c, [0, v, 0], pos);
+                if d.pass_rec && !d.cell_cur.bad {
+                    let pos = if d.cell_cur.n == 0 { d.pos() } else { 0 };
+                    d.cell_cur.push(11, 0, d.op, [0, v, 0], pos);
                 }
                 v
             }
             SE_NUM_UNLOCKED => {
                 let name = const_name(a, b);
                 let v = val_num(sim.num_unlocked(name) as f64);
-                if d.pass_rec {
+                if d.pass_rec && !d.cell_cur.bad {
                     match unlock_arg(name) {
                         Some(ua) => {
-                            let (c, pos) = (d.op, d.pos());
-                            d.cell_cur.push(12, ua, c, [0, v, 0], pos);
+                            let pos = if d.cell_cur.n == 0 { d.pos() } else { 0 };
+                            d.cell_cur.push(12, ua, d.op, [0, v, 0], pos);
                         }
                         None => d.cell_cur.bad = true,
                     }
@@ -65598,6 +65751,8 @@ mod fast_exec {
                             } else if peers_in_win.is_power_of_two() {
                                 let pi = peers_in_win.trailing_zeros() as usize;
                                 (unsafe { *fe.ops_run.0.get_unchecked(pi) } as i64, peers_in_win)
+                            } else if let Some((kg, keq)) = known_g_eq.filter(|&(_, keq)| (keq & peers_in_win) != 0) {
+                                (kg, keq & peers_in_win)
                             } else {
                                 #[cfg(target_arch = "x86_64")]
                                 if AVX2 {
@@ -65616,57 +65771,53 @@ mod fast_exec {
                             };
                             Some((only_di, runnable_mask, pm, peq, false))
                         } else {
-                            let mut rm0 = runnable_mask;
-                            let mut m1 = i32::MAX;
-                            let mut m2 = i32::MAX;
-                            let mut lead_di = 0usize;
-                            while rm0 != 0 {
-                                let j = rm0.trailing_zeros() as usize;
-                                rm0 &= rm0 - 1;
-                                let o = unsafe { *fe.ops_run.0.get_unchecked(j) };
-                                let lt1 = o < m1;
-                                let m2_cand = std::hint::select_unpredictable(o < m2, o, m2);
-                                m2 = std::hint::select_unpredictable(lt1, m1, m2_cand);
-                                m1 = std::hint::select_unpredictable(lt1, o, m1);
-                                lead_di = std::hint::select_unpredictable(lt1, j, lead_di);
-                            }
-                            if m1 < m2 {
-                                let lead_bit = 1u64 << lead_di;
-                                let peers_in_win = (running & !lead_bit) & fe.m_in_win;
-                                let (pm, peq) = if peers_in_win.is_power_of_two() {
-                                    let pi = peers_in_win.trailing_zeros() as usize;
-                                    (unsafe { *fe.ops_run.0.get_unchecked(pi) } as i64, peers_in_win)
-                                } else {
-                                    #[cfg(target_arch = "x86_64")]
-                                    if AVX2 {
-                                        let saved = unsafe { *fe.ops_run.0.get_unchecked(lead_di) };
-                                        unsafe { *fe.ops_run.0.get_unchecked_mut(lead_di) = i32::MAX; }
-                                        let (pm, peq) = unsafe { min_and_eq_mask_avx2_body(&fe.ops_run.0, fe.drones.len(), i64::MAX) };
-                                        unsafe { *fe.ops_run.0.get_unchecked_mut(lead_di) = saved; }
-                                        (pm, peq & peers_in_win)
-                                    } else {
-                                        masked_min_and_eq_i32(&fe.ops_run.0, peers_in_win, i64::MAX)
-                                    }
-                                    #[cfg(not(target_arch = "x86_64"))]
-                                    {
-                                        masked_min_and_eq_i32(&fe.ops_run.0, peers_in_win, i64::MAX)
-                                    }
-                                };
-                                if (m1 as i64) < pm {
-                                    // The reference runs every runnable drone in this pass and bills
-                                    // the ops they run together with the lead's first side effect.
-                                    // So the others run first, to their own first side effects, and
-                                    // the lead then runs alone (inline, its first bill carrying
-                                    // theirs) in the restarted pass.
-                                    let _ = peq;
-                                    batch_excl = lead_bit;
-                                    None
-                                } else {
-                                    None
+                            if let Some((_, keq)) = known_g_eq {
+                                if keq.is_power_of_two() && (keq & runnable_mask) != 0 {
+                                    batch_excl = keq;
                                 }
                             } else {
-                                None
+                                let mut rm0 = runnable_mask;
+                                let mut m1 = i32::MAX;
+                                let mut m2 = i32::MAX;
+                                let mut lead_di = 0usize;
+                                while rm0 != 0 {
+                                    let j = rm0.trailing_zeros() as usize;
+                                    rm0 &= rm0 - 1;
+                                    let o = unsafe { *fe.ops_run.0.get_unchecked(j) };
+                                    let lt1 = o < m1;
+                                    let m2_cand = std::hint::select_unpredictable(o < m2, o, m2);
+                                    m2 = std::hint::select_unpredictable(lt1, m1, m2_cand);
+                                    m1 = std::hint::select_unpredictable(lt1, o, m1);
+                                    lead_di = std::hint::select_unpredictable(lt1, j, lead_di);
+                                }
+                                if m1 < m2 {
+                                    let lead_bit = 1u64 << lead_di;
+                                    let peers_in_win = (running & !lead_bit) & fe.m_in_win;
+                                    let pm = if peers_in_win.is_power_of_two() {
+                                        let pi = peers_in_win.trailing_zeros() as usize;
+                                        unsafe { *fe.ops_run.0.get_unchecked(pi) as i64 }
+                                    } else {
+                                        #[cfg(target_arch = "x86_64")]
+                                        if AVX2 {
+                                            let saved = unsafe { *fe.ops_run.0.get_unchecked(lead_di) };
+                                            unsafe { *fe.ops_run.0.get_unchecked_mut(lead_di) = i32::MAX; }
+                                            let (pm, _) = unsafe { min_and_eq_mask_avx2_body(&fe.ops_run.0, fe.drones.len(), i64::MAX) };
+                                            unsafe { *fe.ops_run.0.get_unchecked_mut(lead_di) = saved; }
+                                            pm
+                                        } else {
+                                            masked_min_and_eq_i32(&fe.ops_run.0, peers_in_win, i64::MAX).0
+                                        }
+                                        #[cfg(not(target_arch = "x86_64"))]
+                                        {
+                                            masked_min_and_eq_i32(&fe.ops_run.0, peers_in_win, i64::MAX).0
+                                        }
+                                    };
+                                    if (m1 as i64) < pm {
+                                        batch_excl = lead_bit;
+                                    }
+                                }
                             }
+                            None
                         };
                         if let Some((only_di, only_bit, peer_min_raw, peer_eq_mask, had_other_runnable)) = single_lead {
                             // No inline side effect at a peer's op (peer_eq_lo stays 0): the
