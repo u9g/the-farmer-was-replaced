@@ -1462,6 +1462,26 @@ impl<T: Copy> PriorityQueue<T> {
     }
     #[inline(always)]
     fn enqueue(&mut self, element: T, priority: i64) {
+        let idx = self.elems.len();
+        if idx >= 3 && idx < self.elems.capacity() && idx + 4 <= self.prios.capacity() {
+            let pp = self.prios.as_mut_ptr();
+            let parent = (idx + 8) >> 2;
+            unsafe {
+                if priority >= *pp.add(parent) {
+                    let ep = self.elems.as_mut_ptr();
+                    *pp.add(idx + 3) = i64::MAX;
+                    *pp.add(idx) = priority;
+                    *ep.add(idx) = element;
+                    self.elems.set_len(idx + 1);
+                    self.prios.set_len(idx + 4);
+                    return;
+                }
+            }
+        }
+        self.enqueue_slow(element, priority);
+    }
+    #[inline(never)]
+    fn enqueue_slow(&mut self, element: T, priority: i64) {
         let mut idx = self.elems.len();
         if idx == 0 {
             self.init_sentinels(element);
@@ -16776,6 +16796,20 @@ impl Sim {
         self.set_water_volume(k, j, w * 0.99);
     }
 
+    #[cold]
+    #[inline(never)]
+    fn water_decay_tree_factor(&self, ci: usize, wx: usize, nw_val: f64) -> f64 {
+        let wy = self.wy as usize;
+        let x = ci % wx;
+        let y = ci / wx;
+        let mut shift = 0u32;
+        if y + 1 < wy && (unsafe { self.cells.get_unchecked(ci + wx).ent_flags } & CELL_TREE) != 0 { shift += 1; }
+        if x + 1 < wx && (unsafe { self.cells.get_unchecked(ci + 1).ent_flags } & CELL_TREE) != 0 { shift += 1; }
+        if y > 0 && (unsafe { self.cells.get_unchecked(ci - wx).ent_flags } & CELL_TREE) != 0 { shift += 1; }
+        if x > 0 && (unsafe { self.cells.get_unchecked(ci - 1).ent_flags } & CELL_TREE) != 0 { shift += 1; }
+        (1.0 / (1.0 + nw_val * 4.0)) * ((1u32 << shift) as f64)
+    }
+
     #[inline(never)]
     fn water_decay(&mut self) {
         // A dry cell stays dry (0 * 0.99 is 0): with no water anywhere batch the draws lazily!
@@ -16804,6 +16838,7 @@ impl Sim {
             };
             let tweak_water = !self.fast_water_tweak_none;
             let fast_grow = self.fast_grow_ok;
+            let now = self.current_time;
             if !audit_on {
                 for wi in 0..nw {
                     let mut m = unsafe { *hit_bits.get_unchecked(wi) };
@@ -16811,33 +16846,53 @@ impl Sim {
                         let bit = m.trailing_zeros() as usize;
                         m &= m - 1;
                         let ci = (wi << 6) | bit;
-                        let c = unsafe { self.cells.get_unchecked_mut(ci) };
-                        let w = c.water_volume;
-                        let nw_val = w * 0.99;
-                        c.water_volume = nw_val;
+                        let (nw_val, cflags, ent_opt) = {
+                            let c = unsafe { self.cells.get_unchecked_mut(ci) };
+                            let w = c.water_volume;
+                            let nw_val = w * 0.99;
+                            c.water_volume = nw_val;
+                            (nw_val, c.ent_flags, c.entity)
+                        };
                         if nw_val == 0.0 {
                             self.wet_cells -= 1;
                             self.wet_bits[ci >> 6] &= !(1u64 << (ci & 63));
                         }
-                        let cflags = c.ent_flags;
-                        if (cflags & CELL_GROWING) != 0 && nw_val != w {
-                            if let Some(e) = c.entity {
+                        if (cflags & CELL_GROWING) != 0 {
+                            if let Some(e) = ent_opt {
                                 if !tweak_water {
                                     let f = if (cflags & CELL_TREE_GROW) == 0 {
                                         1.0 / (1.0 + nw_val * 4.0)
                                     } else {
-                                        let wy = self.wy as usize;
-                                        let x = ci % wx;
-                                        let y = ci / wx;
-                                        let mut shift = 0u32;
-                                        if y + 1 < wy && (unsafe { self.cells.get_unchecked(ci + wx).ent_flags } & CELL_TREE) != 0 { shift += 1; }
-                                        if x + 1 < wx && (unsafe { self.cells.get_unchecked(ci + 1).ent_flags } & CELL_TREE) != 0 { shift += 1; }
-                                        if y > 0 && (unsafe { self.cells.get_unchecked(ci - wx).ent_flags } & CELL_TREE) != 0 { shift += 1; }
-                                        if x > 0 && (unsafe { self.cells.get_unchecked(ci - 1).ent_flags } & CELL_TREE) != 0 { shift += 1; }
-                                        (1.0 / (1.0 + nw_val * 4.0)) * ((1u32 << shift) as f64)
+                                        self.water_decay_tree_factor(ci, wx, nw_val)
                                     };
-                                    if self.ent(e).prev_grow_time_factor != f {
-                                        self.try_schedule_grow_with_factor(e, f, fast_grow);
+                                    if fast_grow {
+                                        let eidx = e.0 as usize;
+                                        let b = unsafe { self.ents.get_unchecked_mut(eidx) };
+                                        if !b.is_grown && b.prev_grow_time_factor != f {
+                                            if b.grow_time > 0 {
+                                                b.grown_percent += (now - b.grow_start) as f64 / b.grow_time as f64;
+                                            }
+                                            b.prev_grow_time_factor = f;
+                                            let mg = unsafe { ENTITIES.get_unchecked(b.so_idx as usize) }.mean_grow as f64;
+                                            let gt = dur_from_seconds(f * mg * b.random_factor as f64);
+                                            b.grow_time = gt;
+                                            b.grow_start = now;
+                                            let duration = dur_mul(gt, 1.0 - b.grown_percent);
+                                            if duration == 0 {
+                                                b.grow_timer_id = 0;
+                                                unsafe { *self.grow_tid.get_unchecked_mut(eidx) = 0; }
+                                                self.grow(e);
+                                            } else {
+                                                let tid = self.next_timer_id;
+                                                let nt = tid.wrapping_add(1);
+                                                self.next_timer_id = if nt == 0 { 1 } else { nt };
+                                                b.grow_timer_id = tid;
+                                                unsafe { *self.grow_tid.get_unchecked_mut(eidx) = tid; }
+                                                self.timers.enqueue(Timer::pack(TimerFn::Grow(e, tid)), now + duration);
+                                            }
+                                        }
+                                    } else if self.ent(e).prev_grow_time_factor != f {
+                                        self.try_schedule_grow_with_factor(e, f, false);
                                     }
                                 } else {
                                     self.update_farm_object(e);
@@ -17545,17 +17600,17 @@ impl Sim {
             }
             g
         };
+        let tid_cand = self.next_timer_id;
         let duration = {
             let b = self.ent_mut(e);
             if b.is_grown {
                 return;
             }
-            b.grow_timer_id = 0;
             if b.grow_time > 0 {
                 b.grown_percent += (now - b.grow_start) as f64 / b.grow_time as f64;
             }
             b.prev_grow_time_factor = f;
-            let mg = b.so().mean_grow as f64;
+            let mg = unsafe { ENTITIES.get_unchecked(b.so_idx as usize) }.mean_grow as f64;
             let gt = if fast_grow {
                 dur_from_seconds(f * mg * b.random_factor as f64)
             } else {
@@ -17563,21 +17618,19 @@ impl Sim {
             };
             b.grow_time = gt;
             b.grow_start = now;
-            dur_mul(gt, 1.0 - b.grown_percent)
+            let dur = dur_mul(gt, 1.0 - b.grown_percent);
+            b.grow_timer_id = if dur == 0 { 0 } else { tid_cand };
+            dur
         };
         if duration == 0 {
             unsafe { *self.grow_tid.get_unchecked_mut(e.0 as usize) = 0; }
             self.grow(e);
             return;
         }
-        let tid = self.next_timer_id;
-        self.next_timer_id = self.next_timer_id.wrapping_add(1);
-        if self.next_timer_id == 0 {
-            self.next_timer_id = 1;
-        }
-        self.ent_mut(e).grow_timer_id = tid;
-        unsafe { *self.grow_tid.get_unchecked_mut(e.0 as usize) = tid; }
-        self.start_timer(TimerFn::Grow(e, tid), duration);
+        let nt = tid_cand.wrapping_add(1);
+        self.next_timer_id = if nt == 0 { 1 } else { nt };
+        unsafe { *self.grow_tid.get_unchecked_mut(e.0 as usize) = tid_cand; }
+        self.timers.enqueue(Timer::pack(TimerFn::Grow(e, tid_cand)), now + duration);
     }
 
     fn try_schedule_grow(&mut self, e: E) {
@@ -18927,46 +18980,111 @@ impl Sim {
         // Only cells whose dp strictly increases can form a >=2 square covering (px, py)!
         let dp = &mut self.pumpkin_dp;
         let mut max_cover: u8 = 1;
-        let mut prev_c_lo = pxu + 1;
+        let mut prev_c_lo = pxu;
         let mut prev_c_hi = pxu;
-        for r in (0..=pyu).rev() {
+        // Row pyu: handle (pxu, pyu) directly, then scan left with rolling (prev_right, prev_down)
+        {
+            let row = yu * pyu;
+            let j0 = pxu + row;
+            let (v0, mut prev_down) = if pyu + 1 == yu {
+                (1u8, 0u8)
+            } else if pxu + 1 == yu {
+                (1u8, unsafe { *dp.get_unchecked(pxu + row + yu) })
+            } else {
+                let nrow = row + yu;
+                let a = unsafe { *dp.get_unchecked(j0 + 1) };
+                let b = unsafe { *dp.get_unchecked(pxu + nrow) };
+                let d = unsafe { *dp.get_unchecked(pxu + nrow + 1) };
+                (1 + a.min(b).min(d), b)
+            };
+            unsafe { *dp.get_unchecked_mut(j0) = v0; }
+            if v0 > max_cover {
+                max_cover = v0;
+            }
+            if pyu + 1 < yu && pxu > 0 {
+                let nrow = row + yu;
+                let mut prev_right = v0;
+                let mut c = pxu - 1;
+                loop {
+                    let j = c + row;
+                    let old_v = unsafe { *dp.get_unchecked(j) };
+                    if old_v == 0 {
+                        break;
+                    }
+                    let b = unsafe { *dp.get_unchecked(c + nrow) };
+                    let new_v = 1 + prev_right.min(b).min(prev_down);
+                    if new_v == old_v {
+                        break;
+                    }
+                    unsafe { *dp.get_unchecked_mut(j) = new_v; }
+                    prev_c_lo = c;
+                    if new_v > max_cover && c + (new_v as usize) > pxu {
+                        max_cover = new_v;
+                    }
+                    prev_right = new_v;
+                    prev_down = b;
+                    if c == 0 { break; }
+                    c -= 1;
+                }
+            }
+        }
+        // Rows above pyu: r + 1 < yu always; use rolling (prev_right, prev_down) for 2 loads/cell!
+        for r in (0..pyu).rev() {
             let row = yu * r;
             let nrow = row + yu;
-            let mut c = if r == pyu { pxu } else { prev_c_hi };
+            let mut c = prev_c_hi;
             let mut row_changed = false;
             let mut row_c_lo = usize::MAX;
             let mut row_c_hi = 0usize;
-            loop {
+            let mut prev_right: u8;
+            let mut prev_down: u8;
+            if c + 1 == yu {
                 let j = c + row;
                 let old_v = unsafe { *dp.get_unchecked(j) };
-                if old_v != 0 || (r == pyu && c == pxu) {
-                    let new_v = if c + 1 == yu || r + 1 == yu {
-                        1u8
-                    } else {
-                        let a = unsafe { *dp.get_unchecked(j + 1) };
-                        let b = unsafe { *dp.get_unchecked(c + nrow) };
-                        let d = unsafe { *dp.get_unchecked(c + nrow + 1) };
-                        1 + a.min(b).min(d)
-                    };
-                    if new_v != old_v {
-                        unsafe { *dp.get_unchecked_mut(j) = new_v; }
-                        row_changed = true;
-                        row_c_lo = c;
-                        if row_c_hi < c { row_c_hi = c; }
-                        if new_v > max_cover
-                            && c + (new_v as usize) > pxu
-                            && r + (new_v as usize) > pyu
-                        {
-                            max_cover = new_v;
+                prev_right = old_v;
+                prev_down = unsafe { *dp.get_unchecked(c + nrow) };
+                if c == 0 || c < prev_c_lo {
+                    if !row_changed { break; }
+                } else {
+                    c -= 1;
+                }
+            } else {
+                prev_right = unsafe { *dp.get_unchecked(c + 1 + row) };
+                prev_down = unsafe { *dp.get_unchecked(c + 1 + nrow) };
+            }
+            if !(c + 1 == yu) {
+                loop {
+                    let j = c + row;
+                    let old_v = unsafe { *dp.get_unchecked(j) };
+                    let b = unsafe { *dp.get_unchecked(c + nrow) };
+                    if old_v != 0 {
+                        let new_v = 1 + prev_right.min(b).min(prev_down);
+                        if new_v != old_v {
+                            unsafe { *dp.get_unchecked_mut(j) = new_v; }
+                            row_changed = true;
+                            row_c_lo = c;
+                            if row_c_hi < c { row_c_hi = c; }
+                            if new_v > max_cover
+                                && c + (new_v as usize) > pxu
+                                && r + (new_v as usize) > pyu
+                            {
+                                max_cover = new_v;
+                            }
+                            prev_right = new_v;
+                        } else if c < prev_c_lo {
+                            break;
+                        } else {
+                            prev_right = old_v;
                         }
                     } else if c < prev_c_lo {
                         break;
+                    } else {
+                        prev_right = 0;
                     }
-                } else if c < prev_c_lo {
-                    break;
+                    prev_down = b;
+                    if c == 0 { break; }
+                    c -= 1;
                 }
-                if c == 0 { break; }
-                c -= 1;
             }
             if !row_changed {
                 break;
@@ -19035,8 +19153,8 @@ impl Sim {
         let simd = fast_exec::fe_has_avx2_bmi();
         let fast_ov = self.wx <= 32 && self.wy <= 32 && n <= 32;
         while square_size > 1 {
-            let (x0, x1) = ((pos.0 - square_size + 1).max(0), pos.0.min(n - 1));
-            let (y0, y1) = ((pos.1 - square_size + 1).max(0), pos.1.min(n - 1));
+            let (x0, x1) = ((pos.0 - square_size + 1).max(0), pos.0.min(n - square_size));
+            let (y0, y1) = ((pos.1 - square_size + 1).max(0), pos.1.min(n - square_size));
             let w = (x1 - x0 + 1).max(0) as usize;
             let s_mask = if fast_ov { ((1u64 << (square_size as u32)) - 1) as u32 } else { 0 };
             let sm1 = square_size - 1;
@@ -21230,18 +21348,18 @@ impl Sim {
         if ENT_CLASS.get(so_idx).copied().flatten().is_none() {
             return self.drone_plant_err_dlc(name);
         }
-        let y_lvl = match ef.yield_idx {
-            254 => 0,
-            255 => self.num_unlocked(so.yield_upgrade),
-            idx => self.unlock_fast[idx as usize],
-        };
-        let num = (y_lvl - 1).max(0);
-        let scale = (1i32 << num).max(1) as f64;
-        if !self.fast_plant_ok && self.audit.is_some() {
-            return self.drone_plant_audit(di, x, y, ci, so_idx, scale);
-        }
         let clen = ef.cost_len as usize;
-        if clen != 0 {
+        if clen != 0 || (!self.fast_plant_ok && self.audit.is_some()) {
+            let y_lvl = match ef.yield_idx {
+                254 => 0,
+                255 => self.num_unlocked(so.yield_upgrade),
+                idx => self.unlock_fast[idx as usize],
+            };
+            let num = (y_lvl - 1).max(0);
+            let scale = (1i32 << num).max(1) as f64;
+            if !self.fast_plant_ok && self.audit.is_some() {
+                return self.drone_plant_audit(di, x, y, ci, so_idx, scale);
+            }
             for k in 0..clen {
                 if self.items[ef.cost_ids[k] as usize] < ef.cost_amts[k] * scale {
                     return self.drone_plant_warn_seed(name);
@@ -21287,36 +21405,7 @@ impl Sim {
                     (o, rng.next_double() as f32)
                 };
                 let (comp_x, comp_y, comp_so) = if so_idx == 4 || so_idx == 2 {
-                    let own_idx = (so_idx + 1) as u8;
-                    let (wx, wy) = (self.wx, self.wy);
-                    let rng = self.plant_rng(1, x, y);
-                    let pos;
-                    loop {
-                        let dx = rng.next_range_m3_4();
-                        let dy = rng.next_range_m3_4();
-                        if wy != 1 && dx.abs() + dy.abs() > 3 {
-                            continue;
-                        }
-                        let px = Sim::wrap_axis(x + dx, wx);
-                        let py = Sim::wrap_axis(y + dy, wy);
-                        if wy == 1 || px != x || py != y {
-                            pos = (px, py);
-                            break;
-                        }
-                    }
-                    let mut cso: u8;
-                    loop {
-                        cso = match rng.next_range_0_4() {
-                            2 => 5,
-                            1 => 3,
-                            0 => 9,
-                            _ => 15,
-                        };
-                        if cso != own_idx {
-                            break;
-                        }
-                    }
-                    (pos.0 as i16, pos.1 as i16, cso)
+                    self.choose_companion_plant_fast(x, y, so_idx)
                 } else {
                     (0i16, 0i16, 0u8)
                 };
@@ -21345,25 +21434,7 @@ impl Sim {
                     }
                     ent_num = cn as i8;
                 } else if so_idx == 10 {
-                    let mut buf = [0u8; 16];
-                    self.random_pumpkin.next_bytes(&mut buf);
-                    let sid = self.next_pumpkin_seed_id;
-                    self.next_pumpkin_seed_id = if sid == u32::MAX { 1 } else { sid + 1 };
-                    if ci < self.pumpkin_seed_id.len() {
-                        unsafe { *self.pumpkin_seed_id.get_unchecked_mut(ci) = sid; }
-                    }
-                    extra_idx = if let Some(ei) = self.free_extras.pop() {
-                        let ex = unsafe { self.ent_extras.get_unchecked_mut(ei as usize) };
-                        *ex = EntExtra::new_default();
-                        ex.pumpkin_seed = buf;
-                        ex.mysterious_number.set(-1.0);
-                        ei
-                    } else {
-                        let mut ex = EntExtra::new_default();
-                        ex.pumpkin_seed = buf;
-                        ex.mysterious_number.set(-1.0);
-                        self.push_ent_extra_cold(ex)
-                    };
+                    extra_idx = self.init_pumpkin_extra_fast(ci);
                 } else if so_idx == 12 {
                     let n = self.plant_rng(3, x, y).next_range_7_16();
                     ent_num = n as i8;
@@ -21427,6 +21498,63 @@ impl Sim {
         }
         unsafe { self.drones.get_unchecked_mut(di).as_mut().unwrap_unchecked().flight_height = 1; }
         Ok(true)
+    }
+
+    #[inline(never)]
+    fn choose_companion_plant_fast(&mut self, x: i32, y: i32, so_idx: usize) -> (i16, i16, u8) {
+        let own_idx = (so_idx + 1) as u8;
+        let (wx, wy) = (self.wx, self.wy);
+        let rng = self.plant_rng(1, x, y);
+        let pos;
+        loop {
+            let dx = rng.next_range_m3_4();
+            let dy = rng.next_range_m3_4();
+            if wy != 1 && dx.abs() + dy.abs() > 3 {
+                continue;
+            }
+            let px = Sim::wrap_axis(x + dx, wx);
+            let py = Sim::wrap_axis(y + dy, wy);
+            if wy == 1 || px != x || py != y {
+                pos = (px, py);
+                break;
+            }
+        }
+        let mut cso: u8;
+        loop {
+            cso = match rng.next_range_0_4() {
+                2 => 5,
+                1 => 3,
+                0 => 9,
+                _ => 15,
+            };
+            if cso != own_idx {
+                break;
+            }
+        }
+        (pos.0 as i16, pos.1 as i16, cso)
+    }
+
+    #[inline(never)]
+    fn init_pumpkin_extra_fast(&mut self, ci: usize) -> u32 {
+        let mut buf = [0u8; 16];
+        self.random_pumpkin.next_bytes(&mut buf);
+        let sid = self.next_pumpkin_seed_id;
+        self.next_pumpkin_seed_id = if sid == u32::MAX { 1 } else { sid + 1 };
+        if ci < self.pumpkin_seed_id.len() {
+            unsafe { *self.pumpkin_seed_id.get_unchecked_mut(ci) = sid; }
+        }
+        if let Some(ei) = self.free_extras.pop() {
+            let ex = unsafe { self.ent_extras.get_unchecked_mut(ei as usize) };
+            *ex = EntExtra::new_default();
+            ex.pumpkin_seed = buf;
+            ex.mysterious_number.set(-1.0);
+            ei
+        } else {
+            let mut ex = EntExtra::new_default();
+            ex.pumpkin_seed = buf;
+            ex.mysterious_number.set(-1.0);
+            self.push_ent_extra_cold(ex)
+        }
     }
 
     #[cold]
