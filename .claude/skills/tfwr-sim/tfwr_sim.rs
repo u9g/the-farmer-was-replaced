@@ -54548,7 +54548,7 @@ mod fast_exec {
                 a.jcc(CC_B, lbl_chk_imm);
                 a.cmp_rm(RSI, R15, OFF_HEAP);
                 a.jcc(CC_B, lbl_have_k64); // IMM_PAIR2: already k64!
-                // Interned short TAG_STR fast path (when map.cow == 0 -> cannot punt back to C)
+                // Interned short TAG_STR fast path (when map.cow == 0 || owner == cow_uid -> cannot punt back to C)
                 a.mov_rr(RAX, RSI);
                 a.shr_ri(RAX, 48);
                 a.cmp32_ri(RAX, 0xfffd); // TAG_STR
@@ -54556,7 +54556,11 @@ mod fast_exec {
                 a.mov_rr(R8, RDX);
                 a.and_rm(R8, R15, OFF_PTR_MASK);
                 a.cmp64_m_i8(R8, off_fmap_cow, 0);
+                let p_in_sdir = a.jcc8_start(CC_E);
+                a.mov32_rm(RAX, R8, off_fmap_owner);
+                a.cmp32_rm(RAX, R15, OFF_COW_UID);
                 a.jcc(CC_NE, lbl_c_in);
+                a.jcc8_end(p_in_sdir);
                 a.mov_rr(RAX, RSI);
                 a.and_rm(RAX, R15, OFF_PTR_MASK);
                 a.mov32_rm(RAX, RAX, 4); // FStr.intern_id
@@ -54580,7 +54584,6 @@ mod fast_exec {
                 a.jcc(CC_NE, lbl_have_k64);
                 a.xor32_rr(RSI, RSI); // -0.0 -> +0.0
                 a.bind(lbl_have_k64);
-                let lbl_in_call_cow = a.new_label();
                 let lbl_in_call_ns = a.new_label();
                 let lbl_in_call_sgt1 = a.new_label();
                 let lbl_in_after_call = a.new_label();
@@ -54592,9 +54595,13 @@ mod fast_exec {
                 a.mov_rr(RDI, RDX); // save b
                 a.mov_rr(R8, RDX);
                 a.and_rm(R8, R15, OFF_PTR_MASK);
-                // Inline DenseU8 / DensePair16 / 1-entry fast paths (zero call/ret/lbl_cow/IMM_PAIR2 re-check!)
+                // Inline DenseU8 / DensePair16 / 1-entry fast paths (including owned CoW maps!)
                 a.cmp64_m_i8(R8, off_fmap_cow, 0);
-                a.jcc(CC_NE, lbl_in_call_cow);
+                let p_in_dir = a.jcc8_start(CC_E);
+                a.mov32_rm(RAX, R8, off_fmap_owner);
+                a.cmp32_rm(RAX, R15, OFF_COW_UID);
+                a.jcc(CC_NE, lbl_cow_fb);
+                a.jcc8_end(p_in_dir);
                 a.mov32_rm(RCX, R8, off_idx_cap);
                 a.cmp32_ri(RCX, IDX_CAP_DENSE_U8 as i32);
                 a.jcc(CC_A, lbl_in_call_ns);
@@ -54653,9 +54660,6 @@ mod fast_exec {
                 a.jmp(lbl_in_after_call);
                 a.bind(lbl_in_call_ns);
                 a.call_lbl(lbl_flat_get64_hash);
-                a.jmp(lbl_in_after_call);
-                a.bind(lbl_in_call_cow);
-                a.call_lbl(lbl_flat_get64);
                 a.bind(lbl_in_after_call);
                 a.cmp_ri(RAX, 1);
                 a.jcc(CC_E, lbl_cow_fb);
@@ -54699,7 +54703,7 @@ mod fast_exec {
                 a.jcc(CC_B, lbl_dk_imm);
                 a.cmp_rm(RDX, R15, OFF_HEAP);
                 a.jcc(CC_B, lbl_dk_have); // IMM_PAIR2
-                // Interned short TAG_STR fast path (when map.cow == 0 -> cannot return -2)
+                // Interned short TAG_STR fast path (when map.cow == 0 || owner == cow_uid -> cannot return -2)
                 a.mov_rr(RAX, RDX);
                 a.shr_ri(RAX, 48);
                 a.cmp32_ri(RAX, 0xfffd); // TAG_STR
@@ -54707,7 +54711,11 @@ mod fast_exec {
                 a.mov_rr(R8, RSI);
                 a.and_rm(R8, R15, OFF_PTR_MASK);
                 a.cmp64_m_i8(R8, off_fmap_cow, 0);
+                let p_dg_sdir = a.jcc8_start(CC_E);
+                a.mov32_rm(RAX, R8, off_fmap_owner);
+                a.cmp32_rm(RAX, R15, OFF_COW_UID);
                 a.jcc(CC_NE, lbl_c_dget);
+                a.jcc8_end(p_dg_sdir);
                 a.mov_rr(RAX, RDX);
                 a.and_rm(RAX, R15, OFF_PTR_MASK);
                 a.mov32_rm(RAX, RAX, 4); // FStr.intern_id
@@ -54731,7 +54739,6 @@ mod fast_exec {
                 a.jcc(CC_NE, lbl_dk_have);
                 a.xor32_rr(RDX, RDX);
                 a.bind(lbl_dk_have);
-                let lbl_dg_call_cow = a.new_label();
                 let lbl_dg_call_ns = a.new_label();
                 let lbl_dg_call_sgt1 = a.new_label();
                 let lbl_dg_after_call = a.new_label();
@@ -54744,9 +54751,13 @@ mod fast_exec {
                 a.mov_rr(R8, RSI);
                 a.and_rm(R8, R15, OFF_PTR_MASK);
                 a.mov_rr(RSI, RDX); // k64
-                // Inline DenseU8 / DensePair16 / 1-entry fast paths (zero call/ret/extra load/IMM_PAIR2 re-check!)
+                // Inline DenseU8 / DensePair16 / 1-entry fast paths (including owned CoW maps!)
                 a.cmp64_m_i8(R8, off_fmap_cow, 0);
-                a.jcc(CC_NE, lbl_dg_call_cow);
+                let p_dg_dir = a.jcc8_start(CC_E);
+                a.mov32_rm(RAX, R8, off_fmap_owner);
+                a.cmp32_rm(RAX, R15, OFF_COW_UID);
+                a.jcc(CC_NE, lbl_dg_cow);
+                a.jcc8_end(p_dg_dir);
                 a.mov32_rm(RCX, R8, off_idx_cap);
                 a.cmp32_ri(RCX, IDX_CAP_DENSE_U8 as i32);
                 a.jcc(CC_A, lbl_dg_call_ns);
@@ -54813,9 +54824,6 @@ mod fast_exec {
                 a.jmp(lbl_dg_after_call);
                 a.bind(lbl_dg_call_ns);
                 a.call_lbl(lbl_flat_get64_hash);
-                a.jmp(lbl_dg_after_call);
-                a.bind(lbl_dg_call_cow);
-                a.call_lbl(lbl_flat_get64);
                 a.bind(lbl_dg_after_call);
                 a.cmp_ri(RAX, 1);
                 a.jcc(CC_E, lbl_dg_cow);
@@ -55204,33 +55212,9 @@ mod fast_exec {
                 a.jcc(CC_E, lbl_dict);
                 a.cmp_rm(RCX, R15, OFF_QNAN);
                 a.jcc(CC_AE, lbl_fail);
-                a.cmp32_ri(RDX, 0xfffd); // TAG_STR (inline O(1) ASCII fast path!)
-                let lbl_not_str = a.new_label();
-                a.jcc(CC_NE, lbl_not_str);
-                a.mov_rr(R8, RAX);
-                a.and_rm(R8, R15, OFF_PTR_MASK);
-                a.mov32_rm(R9, R8, 8); // char_len (zero-extended)
-                a.cmp_rm(R9, R8, 24); // char_len == bytes_len => pure ASCII
-                a.jcc(CC_NE, lbl_seq);
-                a.test_rr(RCX, RCX);
-                a.jcc(CC_S, lbl_seq);
-                a.movq_xr(0, RCX);
-                a.cvttsd2si_r32x(R10, 0);
-                a.cmp_rr(R10, R9);
-                a.jcc(CC_AE, lbl_seq);
-                a.mov_rm(R11, R8, 16); // bytes_ptr
-                a.movzx32_m8_sib(R10, R11, R10, 0, 0); // byte b
-                a.mov_rm(R11, R15, OFF_SHARED);
-                a.mov_rm(R11, R11, OFF_SH_ASCII_STRS);
-                a.mov_rm_sib(RAX, R11, R10, 3, 0); // ASCII1[b]
-                a.mov_rr(RDX, RAX);
-                a.and_rm(RDX, R15, OFF_PTR_MASK);
-                a.inc_m32(RDX, 0);
-                a.xor32_rr(RDX, RDX);
-                a.ret();
-                a.bind(lbl_not_str);
-                a.cmp32_ri(RDX, 0xfffa); // TAG_TUPLE
-                a.jcc(CC_NE, lbl_pair2);
+                a.cmp32_ri(RDX, 0xfffa); // TAG_TUPLE (hottest non-list non-dict sequence!)
+                let lbl_not_tup = a.new_label();
+                a.jcc(CC_NE, lbl_not_tup);
                 a.mov_rr(R8, RAX);
                 a.and_rm(R8, R15, OFF_PTR_MASK);
                 a.mov32_rm(R9, R8, 4);
@@ -55266,6 +55250,31 @@ mod fast_exec {
                 a.jcc(CC_AE, lbl_fail);
                 a.cvttsd2si_r32x(R10, 0);
                 a.jmp(lbl_tup_idx_ok);
+
+                a.bind(lbl_not_tup);
+                a.cmp32_ri(RDX, 0xfffd); // TAG_STR (inline O(1) ASCII fast path!)
+                a.jcc(CC_NE, lbl_pair2);
+                a.mov_rr(R8, RAX);
+                a.and_rm(R8, R15, OFF_PTR_MASK);
+                a.mov32_rm(R9, R8, 8); // char_len (zero-extended)
+                a.cmp_rm(R9, R8, 24); // char_len == bytes_len => pure ASCII
+                a.jcc(CC_NE, lbl_seq);
+                a.test_rr(RCX, RCX);
+                a.jcc(CC_S, lbl_seq);
+                a.movq_xr(0, RCX);
+                a.cvttsd2si_r32x(R10, 0);
+                a.cmp_rr(R10, R9);
+                a.jcc(CC_AE, lbl_seq);
+                a.mov_rm(R11, R8, 16); // bytes_ptr
+                a.movzx32_m8_sib(R10, R11, R10, 0, 0); // byte b
+                a.mov_rm(R11, R15, OFF_SHARED);
+                a.mov_rm(R11, R11, OFF_SH_ASCII_STRS);
+                a.mov_rm_sib(RAX, R11, R10, 3, 0); // ASCII1[b]
+                a.mov_rr(RDX, RAX);
+                a.and_rm(RDX, R15, OFF_PTR_MASK);
+                a.inc_m32(RDX, 0);
+                a.xor32_rr(RDX, RDX);
+                a.ret();
 
                 a.bind(lbl_pair2);
                 a.mov_rr(RDX, RAX);
@@ -58882,7 +58891,11 @@ mod fast_exec {
                 a.mov_rr(R8, RDX);
                 a.and_rm(R8, R15, OFF_PTR_MASK);
                 a.cmp64_m_i8(R8, off_fmap_cow, 0);
+                let p_idg_sdir = a.jcc8_start(CC_E);
+                a.mov32_rm(RAX, R8, off_fmap_owner);
+                a.cmp32_rm(RAX, R15, OFF_COW_UID);
                 a.jcc(CC_NE, lbl_fb);
+                a.jcc8_end(p_idg_sdir);
                 a.mov_rr(RAX, RSI);
                 a.and_rm(RAX, R15, OFF_PTR_MASK);
                 a.mov32_rm(RAX, RAX, 4); // FStr.intern_id
@@ -58906,7 +58919,6 @@ mod fast_exec {
                 a.jcc(CC_NE, lbl_k_have);
                 a.xor32_rr(RSI, RSI); // -0.0 -> +0.0
                 a.bind(lbl_k_have);
-                let lbl_idg_call_cow = a.new_label();
                 let lbl_idg_call_ns = a.new_label();
                 let lbl_idg_call_sgt1 = a.new_label();
                 let lbl_idg_after_call = a.new_label();
@@ -58920,9 +58932,13 @@ mod fast_exec {
                 let lbl_idg_miss_s2 = a.new_label();
                 a.mov_rr(R8, RDX);
                 a.and_rm(R8, R15, OFF_PTR_MASK);
-                // Inline DenseU8 / DensePair16 / 1-entry fast paths (zero call/ret/extra load/IMM_PAIR2 re-check!)
+                // Inline DenseU8 / DensePair16 / 1-entry fast paths (including owned CoW maps!)
                 a.cmp64_m_i8(R8, off_fmap_cow, 0);
-                a.jcc(CC_NE, lbl_idg_call_cow);
+                let p_idg_dir = a.jcc8_start(CC_E);
+                a.mov32_rm(RAX, R8, off_fmap_owner);
+                a.cmp32_rm(RAX, R15, OFF_COW_UID);
+                a.jcc(CC_NE, lbl_fb);
+                a.jcc8_end(p_idg_dir);
                 a.mov32_rm(RCX, R8, off_idx_cap);
                 a.cmp32_ri(RCX, IDX_CAP_DENSE_U8 as i32);
                 a.jcc(CC_A, lbl_idg_call_ns);
@@ -58999,9 +59015,6 @@ mod fast_exec {
                 a.jmp(lbl_idg_after_call);
                 a.bind(lbl_idg_call_ns);
                 a.call_lbl(lbl_flat_get64_hash);
-                a.jmp(lbl_idg_after_call);
-                a.bind(lbl_idg_call_cow);
-                a.call_lbl(lbl_flat_get64);
                 a.bind(lbl_idg_after_call);
                 a.cmp_ri(RAX, 1);
                 a.jcc(CC_E, lbl_fb);
@@ -62022,7 +62035,11 @@ mod fast_exec {
                             a.mov_rr(R8, RAX);
                             a.and_rm(R8, R15, OFF_PTR_MASK);
                             a.cmp64_m_i8(R8, 40, 0);
+                            let p_gdir = a.jcc8_start(CC_E);
+                            a.mov32_rm(R9, R8, 8);
+                            a.cmp32_rm(R9, R15, OFF_COW_UID);
                             a.jcc(CC_NE, lbl_stub);
+                            a.jcc8_end(p_gdir);
                             a.movq_xr(0, RCX);
                             a.cvttsd2si_r32x(R10, 0);
                             a.cmp_rm(R10, R8, 24);
