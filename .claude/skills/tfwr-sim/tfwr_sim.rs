@@ -3897,7 +3897,12 @@ fn scope_deep_copy(s: &ScopeRef, copies: &mut Copies) -> ScopeRef {
 }
 
 /// Scope.EvaluateConstant
+#[inline]
 fn evaluate_constant(s: &str) -> Option<V> {
+    let b0 = *s.as_bytes().first()?;
+    if !b0.is_ascii_uppercase() {
+        return None;
+    }
     Some(match s {
         "True" => V::Bool(true),
         "False" => V::Bool(false),
@@ -3947,6 +3952,41 @@ fn bag_evaluate_uncached(ns: u8, value: &str) -> R<V> {
     }
 }
 
+#[inline]
+fn is_reserved_keyword(s: &str) -> bool {
+    let b = s.as_bytes();
+    if b.is_empty() {
+        return false;
+    }
+    match b[0] {
+        b'a' => s == "and",
+        b'b' => s == "break",
+        b'c' => s == "continue",
+        b'd' => s == "def",
+        b'e' => s == "else" || s == "elif",
+        b'f' => s == "for" || s == "from",
+        b'g' => s == "global",
+        b'i' => s == "if" || s == "import",
+        b'n' => s == "not",
+        b'o' => s == "or",
+        b'p' => s == "pass",
+        b'r' => s == "return",
+        b'w' => s == "while",
+        b'T' => s == "True",
+        b'F' => s == "False",
+        b'N' => s == "None" || s == "North",
+        b'E' => s == "Entities" || s == "East",
+        b'G' => s == "Grounds",
+        b'I' => s == "Items",
+        b'U' => s == "Unlocks",
+        b'L' => s == "Leaderboards",
+        b'H' => s == "Hats",
+        b'S' => s == "South",
+        b'W' => s == "West",
+        _ => false,
+    }
+}
+
 static ALL_KEY_WORDS: &[&str] = &[
     "def", "while", "for", "if", "else", "elif", "and", "or", "not", "True", "False", "None", "Entities", "Grounds",
     "Items", "Unlocks", "Leaderboards", "Hats", "North", "South", "West", "East", "pass", "break", "continue",
@@ -3990,47 +4030,48 @@ fn is_word(c: char) -> bool {
     c.is_alphanumeric() || c == '_'
 }
 
-/// The tokens of a text, read front to back: one list per text for the whole process (see
-/// shared_tokens), each parse with its own position in it.
-struct TokenStream {
-    /// (points into `_keep`, which holds it for as long as this stream exists)
-    toks: &'static [Token],
+/// The tokens of a text, read front to back.
+struct TokenStream<'a> {
+    toks: &'a [Token],
     pos: usize,
     last_string_index: usize,
-    _keep: std::sync::Arc<TokEntry>,
+    _keep: Option<std::sync::Arc<TokEntry>>,
 }
 
 /// A text and its tokens (whose values are slices of the text), in TOKEN_CACHE and every
 /// TokenStream made from it: freed once the cache lets go of it (evict_script) and no parse uses it.
 struct TokEntry {
-    toks: Box<[Token]>,
-    _text: Box<str>,
+    toks: Vec<Token>,
+    _text: std::sync::Arc<str>,
 }
 
-impl TokenStream {
-    #[inline]
-    fn current(&self) -> Option<&Token> {
+impl<'a> TokenStream<'a> {
+    #[inline(always)]
+    fn current(&self) -> Option<&'a Token> {
         self.toks.get(self.pos)
     }
-    #[inline]
+    #[inline(always)]
     fn cur_ty(&self) -> TT {
         self.toks.get(self.pos).map(|t| t.ty).unwrap_or(TT::NoToken)
     }
-    #[inline]
+    #[inline(always)]
     fn look_ahead_ty(&self) -> TT {
         self.toks.get(self.pos + 1).map(|t| t.ty).unwrap_or(TT::NoToken)
     }
-    fn pop_front(&mut self) -> Option<Token> {
-        let t = self.toks.get(self.pos)?.clone();
+    #[inline(always)]
+    fn pop_front(&mut self) -> Option<&'a Token> {
+        let t = self.toks.get(self.pos)?;
         self.pos += 1;
         Some(t)
     }
+    #[inline]
     fn current_string_end_index(&self) -> usize {
         match self.current() {
             None => self.last_string_index,
             Some(t) => t.start + if t.value.is_ascii() { t.value.len() } else { t.value.chars().count() },
         }
     }
+    #[inline]
     fn current_string_start_index(&self) -> usize {
         match self.current() {
             None => self.last_string_index,
@@ -4061,23 +4102,23 @@ impl TokenList {
 /// tokenizing it on each of them at once costs several times what it costs alone. (Kept until
 /// evict_script lets go of the text; token values are slices of the text.)
 static TOKEN_CACHE: std::sync::Mutex<Vec<(std::sync::Arc<str>, Result<(std::sync::Arc<TokEntry>, usize), String>)>> = std::sync::Mutex::new(Vec::new());
-fn shared_tokens(code: &str) -> R<TokenStream> {
+fn shared_tokens(code: &str) -> R<TokenStream<'static>> {
     let mut cache = TOKEN_CACHE.lock().unwrap_or_else(|e| e.into_inner());
     let found = cache.iter().find(|e| &*e.0 == code).map(|e| e.1.clone());
     let r = match found {
         Some(r) => r,
         None => {
-            let text: Box<str> = code.to_string().into_boxed_str();
-            // the tokens borrow the text, which the entry keeps (a Box's text does not move)
+            let text: std::sync::Arc<str> = std::sync::Arc::from(code);
+            // the tokens borrow the text, which the entry keeps (an Arc<str>'s text does not move)
             let original: &'static str = unsafe { &*(&*text as *const str) };
-            let r = tokenize(original).map(|l| (std::sync::Arc::new(TokEntry { toks: l.tokens.into_boxed_slice(), _text: text }), l.last_string_index));
-            cache.push((std::sync::Arc::from(code), r.clone()));
+            let r = tokenize(original).map(|l| (std::sync::Arc::new(TokEntry { toks: l.tokens, _text: text.clone() }), l.last_string_index));
+            cache.push((text, r.clone()));
             r
         }
     };
     let (keep, last_string_index) = r?;
-    let toks: &'static [Token] = unsafe { &*(&*keep.toks as *const [Token]) };
-    Ok(TokenStream { toks, pos: 0, last_string_index, _keep: keep })
+    let toks: &'static [Token] = unsafe { &*(keep.toks.as_slice() as *const [Token]) };
+    Ok(TokenStream { toks, pos: 0, last_string_index, _keep: Some(keep) })
 }
 /// evict_script: the cache lets go of a text's tokens (a parse still using them keeps them)
 fn drop_shared_tokens(code: &str) {
@@ -4407,7 +4448,7 @@ fn tokenize_utf8(code: &'static str) -> R<TokenList> {
     }
     let b = code.as_bytes();
     let n = b.len();
-    let mut stream = TokenList { tokens: Vec::with_capacity(n / 3 + 16), last_string_index: 0 };
+    let mut stream = TokenList { tokens: Vec::with_capacity(n / 2 + 16), last_string_index: 0 };
     stream.add(Token { ty: TT::NewLine, value: "\n".into(), start: 0 });
     // the character index of a byte position: the position less the UTF-8 continuation bytes
     // before it (positions are asked for in increasing order)
@@ -4432,9 +4473,13 @@ fn tokenize_utf8(code: &'static str) -> R<TokenList> {
         }
     }
     let mut ck = 0usize;
+    let mut next_cont = conts.first().copied().unwrap_or(usize::MAX);
     let mut ci = |pos: usize| -> usize {
-        while ck < conts.len() && conts[ck] < pos {
-            ck += 1;
+        if pos > next_cont {
+            while ck < conts.len() && conts[ck] < pos {
+                ck += 1;
+            }
+            next_cont = conts.get(ck).copied().unwrap_or(usize::MAX);
         }
         pos - ck
     };
@@ -4462,35 +4507,48 @@ fn tokenize_utf8(code: &'static str) -> R<TokenList> {
         }};
     }
     while num < n {
-        let c = b[num];
+        let c = unsafe { *b.get_unchecked(num) };
         match c {
             b' ' | b'\t' | b'\r' | 0x0C => {
                 num += 1;
-                while num < n && (b[num] == b' ' || b[num] == b'\t' || b[num] == b'\r' || b[num] == 0x0C) {
-                    num += 1;
+                while num < n {
+                    let x = unsafe { *b.get_unchecked(num) };
+                    if x == b' ' || x == b'\t' || x == b'\r' || x == 0x0C {
+                        num += 1;
+                    } else {
+                        break;
+                    }
                 }
             }
             b'\n' => {
                 let mut i = num + 1;
-                while i < n && (b[i] == b' ' || b[i] == b'\t') {
-                    i += 1;
+                while i < n {
+                    let x = unsafe { *b.get_unchecked(i) };
+                    if x == b' ' || x == b'\t' {
+                        i += 1;
+                    } else {
+                        break;
+                    }
                 }
                 tok_a!(TT::NewLine, num, i);
                 num = i;
             }
             b'#' => {
                 num += 1;
-                while num < n && b[num] != b'\n' {
-                    num += 1;
+                match b[num..].iter().position(|&x| x == b'\n') {
+                    Some(off) => num += off,
+                    None => num = n,
                 }
             }
             b'a'..=b'z' | b'A'..=b'Z' | b'_' => {
                 let mut i = num + 1;
+                let mut non_ascii = false;
                 while i < n {
-                    let x = b[i];
+                    let x = unsafe { *b.get_unchecked(i) };
                     if WORD_B[x as usize] {
                         i += 1;
                     } else if x >= 0x80 && is_word_at(code, i) {
+                        non_ascii = true;
                         i += code[i..].chars().next().unwrap().len_utf8();
                     } else {
                         break;
@@ -4531,7 +4589,11 @@ fn tokenize_utf8(code: &'static str) -> R<TokenList> {
                     }
                     _ => TT::Identifier,
                 };
-                tok!(ty, num, i);
+                if non_ascii {
+                    tok!(ty, num, i);
+                } else {
+                    tok_a!(ty, num, i);
+                }
                 num = i;
             }
             b'0'..=b'9' => {
@@ -4991,14 +5053,126 @@ impl PN {
     }
 }
 
-type SetRef = Rc<RefCell<HashSet<String, std::hash::BuildHasherDefault<Fx>>>>;
-fn new_set() -> SetRef {
-    Rc::new(RefCell::new(HashSet::default()))
+trait AstNode: Sized {
+    fn kind(&self) -> &NK;
+    fn num_slots(&self) -> usize;
+    fn slot(&self, i: usize) -> &Self;
+    fn word_start(&self) -> usize;
+    #[inline(always)]
+    fn ptr_id(&self) -> usize {
+        self as *const Self as usize
+    }
 }
 
-struct Parser {
-    stream: TokenStream,
-    file: Rc<FileInfo>,
+impl AstNode for Node {
+    #[inline(always)]
+    fn kind(&self) -> &NK { &self.kind }
+    #[inline(always)]
+    fn num_slots(&self) -> usize { self.slots.len() }
+    #[inline(always)]
+    fn slot(&self, i: usize) -> &Self { &self.slots[i] }
+    #[inline(always)]
+    fn word_start(&self) -> usize { self.word_start }
+}
+
+impl AstNode for PN {
+    #[inline(always)]
+    fn kind(&self) -> &NK { &self.kind }
+    #[inline(always)]
+    fn num_slots(&self) -> usize { self.slots.len() }
+    #[inline(always)]
+    fn slot(&self, i: usize) -> &Self { &self.slots[i] }
+    #[inline(always)]
+    fn word_start(&self) -> usize { self.start }
+}
+
+struct ScopeVars {
+    vars: HashSet<usize, std::hash::BuildHasherDefault<Fx>>,
+    vars_list: Vec<Rc<str>>,
+    globals: HashSet<usize, std::hash::BuildHasherDefault<Fx>>,
+    is_module: bool,
+}
+
+impl ScopeVars {
+    fn new_module() -> ScopeVars {
+        ScopeVars {
+            vars: HashSet::with_capacity_and_hasher(256, Default::default()),
+            vars_list: Vec::new(),
+            globals: HashSet::default(),
+            is_module: true,
+        }
+    }
+    fn new_func() -> ScopeVars {
+        ScopeVars {
+            vars: HashSet::with_capacity_and_hasher(16, Default::default()),
+            vars_list: Vec::with_capacity(16),
+            globals: HashSet::default(),
+            is_module: false,
+        }
+    }
+    #[inline]
+    fn add_var(&mut self, name: &Rc<str>) {
+        let k = name_key(name);
+        if self.is_module {
+            self.vars.insert(k);
+        } else if !self.globals.contains(&k) && self.vars.insert(k) {
+            self.vars_list.push(name.clone());
+        }
+    }
+    #[inline]
+    fn has_var(&self, k: usize) -> bool {
+        self.vars.contains(&k)
+    }
+    #[inline]
+    fn add_global(&mut self, k: usize) {
+        if self.is_module {
+            self.vars.insert(k);
+        } else {
+            self.globals.insert(k);
+        }
+    }
+}
+
+struct Parser<'a> {
+    stream: TokenStream<'a>,
+    file: &'a FileInfo,
+    intern_cache: FxMap<&'a str, Rc<str>>,
+    ops: [Rc<str>; 26],
+}
+
+impl<'a> Parser<'a> {
+    fn new(stream: TokenStream<'a>, file: &'a FileInfo) -> Parser<'a> {
+        const OPS: [&str; 26] = [
+            "+", "-", "*", "/", "//", "%", "**", "and", "or", ".", "[]", "==", "!=", "<", "<=", ">", ">=", "in", "=", "+=", "-=", "*=",
+            "/=", "//=", "%=", "not",
+        ];
+        let ops = OPS.map(op_rc);
+        Parser {
+            stream,
+            file,
+            intern_cache: FxMap::with_capacity_and_hasher(512, Default::default()),
+            ops,
+        }
+    }
+    #[inline]
+    fn intern_tok(&mut self, s: &'a str) -> Rc<str> {
+        if let Some(r) = self.intern_cache.get(s) {
+            return r.clone();
+        }
+        let r = intern(s);
+        self.intern_cache.insert(s, r.clone());
+        r
+    }
+    #[inline]
+    fn op_rc_fast(&self, s: &str) -> Rc<str> {
+        let i = match s {
+            "+" => 0, "-" => 1, "*" => 2, "/" => 3, "//" => 4, "%" => 5, "**" => 6, "and" => 7, "or" => 8, "." => 9, "[]" => 10,
+            "==" => 11, "!=" => 12, "<" => 13, "<=" => 14, ">" => 15, ">=" => 16, "in" => 17, "=" => 18, "+=" => 19, "-=" => 20,
+            "*=" => 21, "/=" => 22, "//=" => 23, "%=" => 24, "not" => 25,
+            _ => return Rc::from(s),
+        };
+        self.ops[i].clone()
+    }
 }
 
 static OPERATORS: &[(&[TT], u8)] = &[
@@ -5048,21 +5222,24 @@ fn operator_levels(t: TT) -> u16 {
     }
 }
 
-impl Parser {
+impl<'a> Parser<'a> {
     fn perr<T>(&self, msg: &str, start: usize) -> R<T> {
         Err(format!("{}.py line {}: {}", self.file.name, self.file.line_of(start), msg))
     }
+    #[inline(always)]
     fn cur(&self) -> TT {
         self.stream.cur_ty()
     }
-    fn consume_any(&mut self) -> R<Token> {
+    #[inline(always)]
+    fn consume_any(&mut self) -> R<&'a Token> {
         match self.stream.pop_front() {
             Some(t) => Ok(t),
             None => self.perr("error_unexpected_token", self.stream.last_string_index),
         }
     }
     /// TokenStream.Consume
-    fn consume(&mut self, ty: TT, error: Option<&str>) -> R<Token> {
+    #[inline(always)]
+    fn consume(&mut self, ty: TT, error: Option<&str>) -> R<&'a Token> {
         let (cur_ty, start) = match self.stream.current() {
             None => {
                 return self.perr(
@@ -5078,26 +5255,23 @@ impl Parser {
         Ok(self.stream.pop_front().unwrap())
     }
 
-    /// Parser.Parse
-    fn parse(mut self) -> R<Rc<Node>> {
-        let all_vars = new_set();
-        let imported = new_set();
-        let hash_set = new_set();
-        let tree = self.block(-1, &hash_set, &hash_set, &all_vars, &imported, true, true)?;
+    /// Parser.Parse -> PN (without building Rc<Node>)
+    fn parse_pn(mut self) -> R<PN> {
+        let mut scope = ScopeVars::new_module();
+        let tree = self.block(-1, &mut scope, true, true)?;
         if self.stream.current().is_some() {
             return self.perr("error_code_after_block", self.stream.current_string_start_index());
         }
-        let file = self.file.clone();
-        Ok(tree.into_node(&file))
+        Ok(tree)
     }
 
-    fn function(&mut self, indentation: i32, all_vars: &SetRef, imported: &SetRef, global: bool, is_static: bool) -> R<PN> {
+    fn function(&mut self, indentation: i32, _global: bool, is_static: bool) -> R<PN> {
         let token = self.consume(TT::Def, None)?;
         let token2 = self.consume(TT::Identifier, None)?;
         self.optional_generic_type_annotation()?;
         self.consume(TT::BracketOpen, None)?;
         self.line_breaks();
-        let hash_set = new_set();
+        let mut scope = ScopeVars::new_func();
         let mut list: Vec<Rc<str>> = Vec::new();
         let mut list2: Vec<PN> = Vec::new();
         let mut flag = false;
@@ -5105,10 +5279,10 @@ impl Parser {
             if self.cur() == TT::BracketClose {
                 break;
             }
-            let value = self.consume(TT::Identifier, None)?.value;
-            list.push(intern(value.as_ref()));
-            hash_set.borrow_mut().insert(value.to_string());
-            all_vars.borrow_mut().insert(value.into_owned());
+            let value = self.consume(TT::Identifier, None)?.value.as_ref();
+            let iv = self.intern_tok(value);
+            list.push(iv.clone());
+            scope.add_var(&iv);
             self.optional_variable_type_annotation()?;
             self.line_breaks();
             if self.cur() == TT::Assign {
@@ -5128,15 +5302,17 @@ impl Parser {
         self.consume(TT::BracketClose, None)?;
         self.optional_return_type_annotation()?;
         let token3 = self.consume_colon()?;
-        let body = self.block(indentation, &hash_set, &new_set(), all_vars, imported, false, true)?;
-        let mut vars: Vec<Rc<str>> = hash_set.borrow().iter().map(|s| intern(s.as_str())).collect();
+        let body = self.block(indentation, &mut scope, false, true)?;
+        let mut vars = scope.vars_list;
         vars.sort();
-        let name: Rc<str> = intern(token2.value.as_ref());
+        let name: Rc<str> = self.intern_tok(token2.value.as_ref());
+        let t3_len = if token3.value.is_ascii() { token3.value.len() } else { token3.value.chars().count() };
         let mut function_node = PN::new(
             NK::Function { params: list, name: name.clone(), vars },
             token.start,
-            token3.start + token3.value.chars().count(),
+            token3.start + t3_len,
         );
+        function_node.slots.reserve(1 + list2.len());
         function_node.slots.push(body);
         for item in list2 {
             function_node.slots.push(item);
@@ -5144,7 +5320,7 @@ impl Parser {
         Ok(PN::with(NK::Def(name, is_static), token.start, token.start + token.value.len(), vec![function_node]))
     }
 
-    fn block(&mut self, prev_indentation: i32, vars: &SetRef, global_vars: &SetRef, all_vars: &SetRef, imported: &SetRef, global: bool, is_static: bool) -> R<PN> {
+    fn block(&mut self, prev_indentation: i32, scope: &mut ScopeVars, global: bool, is_static: bool) -> R<PN> {
         if global && self.stream.current().is_none() {
             return Ok(PN::new(NK::Seq, 0, 0));
         }
@@ -5160,7 +5336,7 @@ impl Parser {
         let mut num = indentation;
         while num == indentation {
             self.consume(TT::NewLine, None)?;
-            list.push(self.statement(indentation, vars, global_vars, all_vars, imported, global, is_static)?);
+            list.push(self.statement(indentation, scope, global, is_static)?);
             if self.cur() != TT::NewLine {
                 break;
             }
@@ -5176,20 +5352,12 @@ impl Parser {
         Ok(PN::with(NK::Seq, 0, 0, list))
     }
 
-    fn statement(&mut self, indentation: i32, vars: &SetRef, global_vars: &SetRef, all_vars: &SetRef, imported: &SetRef, global: bool, is_static: bool) -> R<PN> {
-        let add_var = |name: &str| {
-            if !global_vars.borrow().contains(name) && !vars.borrow().contains(name) {
-                vars.borrow_mut().insert(name.to_string());
-            }
-            if !all_vars.borrow().contains(name) {
-                all_vars.borrow_mut().insert(name.to_string());
-            }
-        };
+    fn statement(&mut self, indentation: i32, scope: &mut ScopeVars, global: bool, is_static: bool) -> R<PN> {
         match self.cur() {
             TT::Def => {
-                let def_node = self.function(indentation, all_vars, imported, global, is_static)?;
+                let def_node = self.function(indentation, global, is_static)?;
                 if let NK::Def(name, _) = &def_node.kind {
-                    add_var(name);
+                    scope.add_var(name);
                 }
                 return Ok(def_node);
             }
@@ -5217,22 +5385,26 @@ impl Parser {
                 self.consume(TT::Global, None)?;
                 let t = self.consume(TT::Identifier, None)?;
                 self.optional_variable_type_annotation()?;
-                if vars.borrow().contains(t.value.as_ref()) {
+                let iv = intern(t.value.as_ref());
+                let k = name_key(&iv);
+                if scope.has_var(k) {
                     return self.perr(&err("error_assign_before_global", &[t.value.to_string()]), t.start);
                 }
-                global_vars.borrow_mut().insert(t.value.to_string());
+                scope.add_global(k);
                 return Ok(PN::new(NK::Global, t.start, t.start + t.value.len()));
             }
             TT::Import => {
                 let t = self.consume(TT::Import, None)?;
                 let list = self.sequence_of_identifiers(Some("error_invalid_import"))?;
-                for item in list.iter() {
-                    add_var(item);
-                }
+                let module_names: Vec<Rc<str>> = list.iter().map(|s| {
+                    let iv = intern(s.as_str());
+                    scope.add_var(&iv);
+                    iv
+                }).collect();
                 let end = self.stream.current_string_start_index().saturating_sub(1);
                 return Ok(PN::new(
                     NK::Import {
-                        module_names: list.iter().map(|s| intern(s.as_str())).collect(),
+                        module_names,
                         unpack: false,
                         unpack_all: false,
                         vars_to_unpack: Vec::new(),
@@ -5252,7 +5424,6 @@ impl Parser {
                         return self.perr("error_wildcard_imports_not_allowed_in_function", self.stream.current_string_start_index());
                     }
                     self.consume(TT::Mult, None)?;
-                    imported.borrow_mut().insert(t8.value.to_string());
                     return Ok(PN::new(
                         NK::Import { module_names: vec![module], unpack: true, unpack_all: true, vars_to_unpack: Vec::new(), is_static },
                         t.start,
@@ -5260,15 +5431,17 @@ impl Parser {
                     ));
                 }
                 let list2 = self.sequence_of_identifiers(None)?;
-                for item in list2.iter() {
-                    add_var(item);
-                }
+                let vars_to_unpack: Vec<Rc<str>> = list2.iter().map(|s| {
+                    let iv = intern(s.as_str());
+                    scope.add_var(&iv);
+                    iv
+                }).collect();
                 return Ok(PN::new(
                     NK::Import {
                         module_names: vec![module],
                         unpack: true,
                         unpack_all: false,
-                        vars_to_unpack: list2.iter().map(|s| intern(s.as_str())).collect(),
+                        vars_to_unpack,
                         is_static,
                     },
                     t.start,
@@ -5276,13 +5449,13 @@ impl Parser {
                 ));
             }
             TT::While | TT::For | TT::If => {
-                return self.flow_controll(indentation, vars, global_vars, all_vars, imported, false);
+                return self.flow_controll(indentation, scope, false);
             }
             _ => {}
         }
         let node2 = self.tuple_or_expression(false, TT::Assign, None, true)?;
         if self.cur() == TT::Assign {
-            return self.assignment(node2, vars, global_vars, all_vars);
+            return self.assignment(node2, scope);
         }
         if let NK::Value(value) = &node2.kind {
             if is_builtin_name(value) {
@@ -5297,7 +5470,7 @@ impl Parser {
         if self.cur() == TT::BracketOpen {
             self.consume(TT::BracketOpen, None)?;
             self.line_breaks();
-            list.push(self.consume(TT::Identifier, error)?.value.into_owned());
+            list.push(self.consume(TT::Identifier, error)?.value.to_string());
             self.line_breaks();
             loop {
                 if self.cur() == TT::Comma {
@@ -5307,7 +5480,7 @@ impl Parser {
                         self.consume(TT::BracketClose, None)?;
                         break;
                     }
-                    list.push(self.consume(TT::Identifier, error)?.value.into_owned());
+                    list.push(self.consume(TT::Identifier, error)?.value.to_string());
                     self.line_breaks();
                     continue;
                 }
@@ -5315,10 +5488,10 @@ impl Parser {
                 break;
             }
         } else {
-            list.push(self.consume(TT::Identifier, error)?.value.into_owned());
+            list.push(self.consume(TT::Identifier, error)?.value.to_string());
             while self.cur() == TT::Comma {
                 self.consume(TT::Comma, None)?;
-                list.push(self.consume(TT::Identifier, error)?.value.into_owned());
+                list.push(self.consume(TT::Identifier, error)?.value.to_string());
             }
             if let Some(e) = error {
                 if self.stream.current().is_some() && self.cur() != TT::NewLine {
@@ -5329,45 +5502,40 @@ impl Parser {
         Ok(list)
     }
 
-    fn assignment(&mut self, lhs: PN, vars: &SetRef, global_vars: &SetRef, all_vars: &SetRef) -> R<PN> {
+    fn assignment(&mut self, lhs: PN, scope: &mut ScopeVars) -> R<PN> {
         let token = self.consume(TT::Assign, None)?;
         let item = self.tuple_or_expression(false, TT::BracketClose, None, false)?;
-        self.check_assignment_lhs_rec(&lhs, vars, global_vars, all_vars)?;
+        self.check_assignment_lhs_rec(&lhs, scope)?;
         Ok(PN::with(
-            NK::Assignment(op_rc(token.value.as_ref())),
+            NK::Assignment(self.op_rc_fast(token.value.as_ref())),
             token.start,
             token.start + token.value.len(),
             vec![lhs, item],
         ))
     }
 
-    fn check_assignment_lhs_rec(&self, lhs: &PN, vars: &SetRef, global_vars: &SetRef, all_vars: &SetRef) -> R<()> {
+    fn check_assignment_lhs_rec(&self, lhs: &PN, scope: &mut ScopeVars) -> R<()> {
         match &lhs.kind {
             NK::Value(value) => {
-                if ALL_KEY_WORDS.contains(&value.as_ref()) || evaluate_constant(value).is_some() {
+                if is_reserved_keyword(value) {
                     return self.perr(&err("error_reserved_keyword", &[value.to_string()]), lhs.start);
                 }
-                if !global_vars.borrow().contains(value.as_ref()) && !vars.borrow().contains(value.as_ref()) {
-                    vars.borrow_mut().insert(value.to_string());
-                }
-                if !all_vars.borrow().contains(value.as_ref()) {
-                    all_vars.borrow_mut().insert(value.to_string());
-                }
+                scope.add_var(value);
                 Ok(())
             }
             NK::Tuple | NK::List => {
                 for slot in lhs.slots[0].slots.iter() {
-                    self.check_assignment_lhs_rec(slot, vars, global_vars, all_vars)?;
+                    self.check_assignment_lhs_rec(slot, scope)?;
                 }
                 Ok(())
             }
-            NK::Bracket => self.check_assignment_lhs_rec(&lhs.slots[0], vars, global_vars, all_vars),
+            NK::Bracket => self.check_assignment_lhs_rec(&lhs.slots[0], scope),
             NK::Binary(op, _, _) if op.as_ref() == "." || (op.as_ref() == "[]" && lhs.slots[1].slots.len() == 1) => Ok(()),
             _ => self.perr("error_invalid_assign_expr", lhs.start),
         }
     }
 
-    fn flow_controll(&mut self, indentation: i32, vars: &SetRef, global_vars: &SetRef, all_vars: &SetRef, imported: &SetRef, is_elif: bool) -> R<PN> {
+    fn flow_controll(&mut self, indentation: i32, scope: &mut ScopeVars, is_elif: bool) -> R<PN> {
         let mut flag = false;
         let mut pattern: Option<PN> = None;
         let mut node;
@@ -5377,7 +5545,7 @@ impl Parser {
         } else if self.cur() == TT::For {
             let t = self.consume(TT::For, None)?;
             let node2 = self.tuple_or_expression(false, TT::In, None, false)?;
-            self.check_assignment_lhs_rec(&node2, vars, global_vars, all_vars)?;
+            self.check_assignment_lhs_rec(&node2, scope)?;
             node = PN::new(NK::For, t.start, t.start + t.value.len());
             self.consume(TT::In, Some("error_invalid_for_syntax"))?;
             pattern = Some(node2);
@@ -5391,7 +5559,7 @@ impl Parser {
             return self.perr("error_unexpected_assign", self.stream.current_string_start_index());
         }
         self.consume_colon()?;
-        let item2 = self.block(indentation, vars, global_vars, all_vars, imported, false, false)?;
+        let item2 = self.block(indentation, scope, false, false)?;
         node.slots.push(item);
         node.slots.push(item2);
         if let Some(p) = pattern {
@@ -5401,12 +5569,12 @@ impl Parser {
             self.consume(TT::NewLine, Some("error_new_line_expected"))?;
             self.consume(TT::Else, None)?;
             self.consume_colon()?;
-            node.slots.push(self.block(indentation, vars, global_vars, all_vars, imported, false, false)?);
+            node.slots.push(self.block(indentation, scope, false, false)?);
             return Ok(node);
         }
         if flag && self.stream.look_ahead_ty() == TT::Elif && self.get_indentation()? == indentation {
             self.consume(TT::NewLine, Some("error_new_line_expected"))?;
-            node.slots.push(self.flow_controll(indentation, vars, global_vars, all_vars, imported, true)?);
+            node.slots.push(self.flow_controll(indentation, scope, true)?);
         }
         Ok(node)
     }
@@ -5665,7 +5833,7 @@ impl Parser {
                 while self.cur() == TT::Compare || self.cur() == TT::In {
                     let token = self.consume_any()?;
                     list.push(self.binary_expression(op_index + 1, can_line_break, exclude_token, false)?);
-                    list2.push(op_rc(token.value.as_ref()));
+                    list2.push(self.op_rc_fast(token.value.as_ref()));
                 }
                 let cops = list2.iter().map(|o| COp::of(o)).collect();
                 return Ok(PN::with(NK::Comparison(list2, cops), start, self.stream.current_string_end_index(), list));
@@ -5673,7 +5841,7 @@ impl Parser {
             let token2 = self.consume(*item, None)?;
             let mut node2 = self.binary_expression(op_index, can_line_break, exclude_token, false)?;
             let mut node3 = PN::new(
-                NK::Binary(op_rc(token2.value.as_ref()), token2.ty, BOp::of(&token2.value)),
+                NK::Binary(self.op_rc_fast(token2.value.as_ref()), token2.ty, BOp::of(&token2.value)),
                 token2.start,
                 token2.start + token2.value.len(),
             );
@@ -5705,7 +5873,7 @@ impl Parser {
                 let token = self.consume(*item2, None)?;
                 let item = self.expression(op_index, can_line_break, TT::NoToken, false)?;
                 return Ok(PN::with(
-                    NK::Unary(op_rc(token.value.as_ref())),
+                    NK::Unary(self.op_rc_fast(token.value.as_ref())),
                     token.start,
                     token.start + token.value.len(),
                     vec![item],
@@ -5743,7 +5911,7 @@ impl Parser {
                     self.line_breaks();
                     self.consume(TT::SquareBracketClose, None)?;
                     node = PN::with(
-                        NK::Binary(op_rc("[]"), TT::BracketOpen, BOp::Index),
+                        NK::Binary(self.ops[10].clone(), TT::BracketOpen, BOp::Index),
                         token.start,
                         token.start + token.value.len(),
                         vec![node, node2],
@@ -5767,12 +5935,12 @@ impl Parser {
                         }
                     } else {
                         let item2 = PN::new(
-                            NK::Value(intern(token4.value.as_ref())),
+                            NK::Value(self.intern_tok(token4.value.as_ref())),
                             token4.start,
                             token4.start + token4.value.len(),
                         );
                         node = PN::with(
-                            NK::Binary(op_rc("."), TT::Dot, BOp::Dot),
+                            NK::Binary(self.ops[9].clone(), TT::Dot, BOp::Dot),
                             token3.start,
                             token3.start + token3.value.len(),
                             vec![node, item2],
@@ -5841,11 +6009,13 @@ impl Parser {
                 if can_be_type_annotated {
                     self.optional_variable_type_annotation()?;
                 }
-                let end = token3.start + token3.value.chars().count();
-                if let Some(v) = evaluate_constant(&token3.value) {
-                    return Ok(PN::new(NK::Literal(v), token3.start, end));
+                let v = token3.value.as_ref();
+                let nchars = if v.is_ascii() { v.len() } else { v.chars().count() };
+                let end = token3.start + nchars;
+                if let Some(val) = evaluate_constant(v) {
+                    return Ok(PN::new(NK::Literal(val), token3.start, end));
                 }
-                Ok(PN::new(NK::Value(intern(token3.value.as_ref())), token3.start, end))
+                Ok(PN::new(NK::Value(self.intern_tok(v)), token3.start, end))
             }
             _ => self.perr("error_invalid_expression", self.stream.current_string_start_index()),
         }
@@ -5867,7 +6037,7 @@ impl Parser {
         Ok((spaces + tabs * 4) as i32)
     }
 
-    fn consume_colon(&mut self) -> R<Token> {
+    fn consume_colon(&mut self) -> R<&'a Token> {
         if self.cur() == TT::NewLine {
             return self.perr("error_missing_colon", self.stream.current_string_start_index());
         }
@@ -5952,11 +6122,32 @@ fn line_starts_of(code: &str) -> Vec<usize> {
     line_starts
 }
 
+/// Parse directly to `PN` + `FileInfo` without copying `code` into `TOKEN_CACHE` or converting
+/// `PN` into 100k heap-allocated `Rc<Node>` boxes. Used by the fast compiler on disk-cache misses.
+fn parse_pn_uncached(name: &str, code: &str) -> R<(PN, FileInfo)> {
+    let line_starts = line_starts_of(code);
+    let file = FileInfo { name: name.to_string(), line_starts };
+    // SAFETY: `toks` borrows `code` only for the duration of `Parser::parse_pn` below;
+    // `PN` owns all interned strings and literals and retains no references into `code`.
+    let code_static: &'static str = unsafe { &*(code as *const str) };
+    let list = tokenize(code_static).map_err(|e| format!("{}.py {}", name, e))?;
+    let stream = TokenStream {
+        toks: &list.tokens,
+        pos: 0,
+        last_string_index: list.last_string_index,
+        _keep: None,
+    };
+    let pn = Parser::new(stream, &file).parse_pn()?;
+    drop(list);
+    Ok((pn, file))
+}
+
 fn parse_source_uncached(name: &str, code: &str) -> R<Rc<Node>> {
     let line_starts = line_starts_of(code);
     let file = Rc::new(FileInfo { name: name.to_string(), line_starts });
     let stream = shared_tokens(code).map_err(|e| format!("{}.py {}", name, e))?;
-    Parser { stream, file }.parse()
+    let pn = Parser::new(stream, &file).parse_pn()?;
+    Ok(pn.into_node(&file))
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -26115,10 +26306,58 @@ fn run_once(cfg: &Config, seed: i32) -> R<RunResult> {
 /// environment variable this file reads set are never cached. TFWR_RUN_CACHE=0 turns it off.
 mod run_cache {
     use super::*;
-    use std::hash::Hasher;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    static SIM_SOURCE: &[u8] = include_bytes!(file!());
+    #[allow(long_running_const_eval)]
+    const fn hash_const_128(b: &[u8]) -> Key {
+        let n = b.len();
+        let mut h0: u64 = 0x243f_6a88_85a3_08d3 ^ (n as u64);
+        let mut h1: u64 = 0x1319_8a2e_0370_7344 ^ ((n as u64).rotate_left(32));
+        let mut h2: u64 = 0xa409_3822_299f_31d0 ^ (n as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+        let mut h3: u64 = 0x082e_fa98_ec4e_6c89 ^ (n as u64).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        let mut i = 0usize;
+        while i + 32 <= n {
+            let w0 = u64::from_le_bytes([b[i], b[i + 1], b[i + 2], b[i + 3], b[i + 4], b[i + 5], b[i + 6], b[i + 7]]);
+            let w1 = u64::from_le_bytes([b[i + 8], b[i + 9], b[i + 10], b[i + 11], b[i + 12], b[i + 13], b[i + 14], b[i + 15]]);
+            let w2 = u64::from_le_bytes([b[i + 16], b[i + 17], b[i + 18], b[i + 19], b[i + 20], b[i + 21], b[i + 22], b[i + 23]]);
+            let w3 = u64::from_le_bytes([b[i + 24], b[i + 25], b[i + 26], b[i + 27], b[i + 28], b[i + 29], b[i + 30], b[i + 31]]);
+            h0 = (h0 ^ w0).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+            h1 = (h1 ^ w1).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+            h2 = (h2 ^ w2).wrapping_mul(0x94d0_49bb_1331_11eb);
+            h3 = (h3 ^ w3).wrapping_mul(0xd6e8_feb8_6659_fd93);
+            i += 32;
+        }
+        while i + 8 <= n {
+            let w = u64::from_le_bytes([b[i], b[i + 1], b[i + 2], b[i + 3], b[i + 4], b[i + 5], b[i + 6], b[i + 7]]);
+            h0 = (h0 ^ w).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+            h1 = (h1 ^ w.rotate_left(29)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+            i += 8;
+        }
+        while i < n {
+            let x = b[i] as u64;
+            h0 = (h0 ^ x).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+            h1 = (h1 ^ x).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+            i += 1;
+        }
+        h0 = (h0 ^ h2.rotate_left(17)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        h1 = (h1 ^ h3.rotate_left(31)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        h0 ^= h1.rotate_left(23);
+        h1 ^= h0.rotate_left(37);
+        h0 ^= h0 >> 30;
+        h0 = h0.wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        h0 ^= h0 >> 27;
+        h0 = h0.wrapping_mul(0x94d0_49bb_1331_11eb);
+        h0 ^= h0 >> 31;
+        h1 ^= h1 >> 30;
+        h1 = h1.wrapping_mul(0x94d0_49bb_1331_11eb);
+        h1 ^= h1 >> 27;
+        h1 = h1.wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        h1 ^= h1 >> 31;
+        Key(h0, h1)
+    }
+
+    #[allow(long_running_const_eval)]
+    const SOURCE_KEY: Key = hash_const_128(include_bytes!(file!()));
     pub static HITS: AtomicUsize = AtomicUsize::new(0);
     pub static LOOKUPS: AtomicUsize = AtomicUsize::new(0);
     const MAGIC: &[u8] = b"TFWRRC3\n";
@@ -26150,27 +26389,81 @@ mod run_cache {
     #[derive(Clone, Copy, PartialEq, Eq, Hash)]
     pub struct Key(pub u64, pub u64);
 
-    pub struct H(std::hash::DefaultHasher, std::hash::DefaultHasher);
+    /// Fast single-pass 4-lane 64-bit -> 128-bit streaming hasher.
+    pub struct H {
+        h0: u64,
+        h1: u64,
+        h2: u64,
+        h3: u64,
+    }
     impl H {
+        #[inline]
         pub fn new() -> H {
-            let mut b = std::hash::DefaultHasher::new();
-            b.write_u64(0x9e37_79b9_7f4a_7c15);
-            H(std::hash::DefaultHasher::new(), b)
+            H {
+                h0: 0x243f_6a88_85a3_08d3,
+                h1: 0x1319_8a2e_0370_7344,
+                h2: 0xa409_3822_299f_31d0,
+                h3: 0x082e_fa98_ec4e_6c89,
+            }
         }
+        #[inline]
         pub fn bytes(&mut self, x: &[u8]) {
-            self.0.write_usize(x.len());
-            self.0.write(x);
-            self.1.write_usize(x.len());
-            self.1.write(x);
+            let n = x.len();
+            self.h0 = (self.h0 ^ (n as u64)).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+            self.h1 = (self.h1 ^ (n as u64).rotate_left(23)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+            let mut chunks32 = x.chunks_exact(32);
+            for c in chunks32.by_ref() {
+                let w0 = u64::from_le_bytes(c[0..8].try_into().unwrap());
+                let w1 = u64::from_le_bytes(c[8..16].try_into().unwrap());
+                let w2 = u64::from_le_bytes(c[16..24].try_into().unwrap());
+                let w3 = u64::from_le_bytes(c[24..32].try_into().unwrap());
+                self.h0 = (self.h0 ^ w0).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+                self.h1 = (self.h1 ^ w1).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+                self.h2 = (self.h2 ^ w2).wrapping_mul(0x94d0_49bb_1331_11eb);
+                self.h3 = (self.h3 ^ w3).wrapping_mul(0xd6e8_feb8_6659_fd93);
+            }
+            let mut chunks8 = chunks32.remainder().chunks_exact(8);
+            for c in chunks8.by_ref() {
+                let w = u64::from_le_bytes(c.try_into().unwrap());
+                self.h0 = (self.h0 ^ w).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+                self.h1 = (self.h1 ^ w.rotate_left(29)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+            }
+            let rem = chunks8.remainder();
+            if !rem.is_empty() {
+                let mut tail = 0u64;
+                for (i, &b) in rem.iter().enumerate() {
+                    tail |= (b as u64) << (i * 8);
+                }
+                self.h0 = (self.h0 ^ tail).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+                self.h1 = (self.h1 ^ tail.rotate_left(19)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+            }
         }
+        #[inline]
         pub fn u64(&mut self, x: u64) {
-            self.bytes(&x.to_le_bytes());
+            self.h0 = (self.h0 ^ x).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+            self.h1 = (self.h1 ^ x.rotate_left(29)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
         }
+        #[inline]
         pub fn str(&mut self, x: &str) {
             self.bytes(x.as_bytes());
         }
+        #[inline]
         pub fn done(&self) -> Key {
-            Key(self.0.finish(), self.1.finish())
+            let mut a = (self.h0 ^ self.h2.rotate_left(17)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+            let mut b = (self.h1 ^ self.h3.rotate_left(31)).wrapping_mul(0x94d0_49bb_1331_11eb);
+            a ^= b.rotate_left(23);
+            b ^= a.rotate_left(37);
+            a ^= a >> 30;
+            a = a.wrapping_mul(0xbf58_476d_1ce4_e5b9);
+            a ^= a >> 27;
+            a = a.wrapping_mul(0x94d0_49bb_1331_11eb);
+            a ^= a >> 31;
+            b ^= b >> 30;
+            b = b.wrapping_mul(0x94d0_49bb_1331_11eb);
+            b ^= b >> 27;
+            b = b.wrapping_mul(0xbf58_476d_1ce4_e5b9);
+            b ^= b >> 31;
+            Key(a, b)
         }
     }
 
@@ -26179,6 +26472,104 @@ mod run_cache {
         h.bytes(x);
         h.done()
     }
+
+    /// Sorted list of all diagnostic/ceiling environment variables read by this simulator
+    /// (excluding cache/execution-mode switches like TFWR_RUN_CACHE, TFWR_PROG_CACHE, TFWR_FAST, TFWR_JIT, HOME).
+    const SIM_ENV_VARS: &[&str] = &[
+        "ACT_COST",
+        "ACT_COST_MODULE",
+        "ACT_WASTE",
+        "ACT_WASTE_PH",
+        "ACT_WASTE_TOP",
+        "AUDIT_CROP",
+        "CACTUS_LB_DIAG",
+        "CACTUS_MAP",
+        "CACTUS_PROF",
+        "CACTUS_SHORT_DIAG",
+        "CDIAG",
+        "CEIL_ALL",
+        "CEIL_CROP",
+        "CLEAN_POLL_READ",
+        "COMPUTE_FN",
+        "COMPUTE_FN_MAIN",
+        "COMPUTE_FN_MODULE",
+        "COMPUTE_LINES",
+        "COVERAGE",
+        "COV_DUMP",
+        "COV_SEEDS",
+        "CRIT_TICK_TSV",
+        "DINO_PATH",
+        "DINO_PEEK",
+        "DINO_TRACE",
+        "DINO_WAIT_DIAG",
+        "DRONE_TL",
+        "EVT_TRACE",
+        "GIVE_AT",
+        "GIVE_MODULE",
+        "GOLD_DIAG",
+        "HANDOFF_DIAG",
+        "HANG_BOARD",
+        "LAP_FILTER",
+        "LAP_FLOW",
+        "LAP_ROWS",
+        "LAYOUT_DIAG",
+        "LB_ALL_RUNS",
+        "LINE_TSV",
+        "MAZE_END_SOIL",
+        "MAZE_KMED",
+        "MAZE_TRACE",
+        "MIXMV",
+        "MZ_ORACLE",
+        "MZ_ORACLE_FREEZE",
+        "MZ_ORACLE_SPLIT",
+        "MZ_ORACLE_SPLIT_MIN",
+        "NONC_CEIL",
+        "OVH_MIN",
+        "OVH_ROWS",
+        "PCO_U",
+        "PHASE_DIFF",
+        "PK_ORACLE",
+        "PK_WDUMP",
+        "POLL_RIPE",
+        "POLY_COMP_ONLY",
+        "POWER_DIAG",
+        "POWER_DIAG_PH",
+        "POWER_FREE",
+        "POWER_FREE_MODULE",
+        "POW_LOW_TH",
+        "PRE_COMP_CROP",
+        "PRE_COMP_MODULE",
+        "PRE_COMP_U",
+        "PROFILE_LINES",
+        "PROF_FOLDED",
+        "QP_STDERR",
+        "READY_DIAG",
+        "REPLAY",
+        "REPLAY_DT",
+        "RES_FLOW",
+        "RES_FLOW_CELLS",
+        "ROUTE_TRACE",
+        "SAMPLE_PROF",
+        "SLACK_DIAG",
+        "STOCK_PRICE",
+        "STRETCH_DIAG",
+        "STRETCH_POLL",
+        "SUN_GROW",
+        "TFWR_MAX_RUN_S",
+        "TFWR_PERF_MAP",
+        "TICK_TSV",
+        "TRANSIT",
+        "TRANSIT_MIN",
+        "UNLOCK_TSV",
+        "WASTE_DIAG",
+        "WASTE_REROLL",
+        "WASTE_ROWS",
+        "WATER_DIAG",
+        "WHATIF_CEIL",
+        "WHATIF_GAPMAP",
+        "WHATIF_PHASE",
+        "WHATIF_SET",
+    ];
 
     struct Global {
         on: bool,
@@ -26195,16 +26586,21 @@ mod run_cache {
             let mut diag_slow = false;
             // any variable this simulator reads (diagnostics, ceilings): its side output or effect
             // is not in the cached result, so such commands simulate every run
-            for name in env_names_read() {
-                if !name.is_empty() && !["TFWR_RUN_CACHE", "TFWR_RUN_CACHE_DIR", "TFWR_FORK_CACHE", "TFWR_FAST", "TFWR_JIT", "HOME", "USERPROFILE"].contains(&name) && std::env::var_os(name).map_or(false, |v| !v.is_empty()) {
-                    on = false;
-                    // TFWR_PERF_MAP only writes JIT symbols: it must not leave the fast path
-                    if name != "SAMPLE_PROF" && name != "TFWR_PERF_MAP" {
-                        diag_env = true;
-                        // the run limit and the report-only switches leave the simulation itself
-                        // unchanged, so they keep the fast path (mutsearch sets them on every run)
-                        if !["TFWR_MAX_RUN_S", "STOCK_PRICE", "PHASE_DIFF", "LB_ALL_RUNS"].contains(&name) {
-                            diag_slow = true;
+            for (k, v) in std::env::vars_os() {
+                if v.is_empty() {
+                    continue;
+                }
+                if let Some(name) = k.to_str() {
+                    if SIM_ENV_VARS.binary_search(&name).is_ok() {
+                        on = false;
+                        // TFWR_PERF_MAP only writes JIT symbols: it must not leave the fast path
+                        if name != "SAMPLE_PROF" && name != "TFWR_PERF_MAP" {
+                            diag_env = true;
+                            // the run limit and the report-only switches leave the simulation itself
+                            // unchanged, so they keep the fast path (mutsearch sets them on every run)
+                            if !["TFWR_MAX_RUN_S", "STOCK_PRICE", "PHASE_DIFF", "LB_ALL_RUNS"].contains(&name) {
+                                diag_slow = true;
+                            }
                         }
                     }
                 }
@@ -26243,48 +26639,6 @@ mod run_cache {
         })
     }
 
-    /// The names of the variables this file reads: every `env::var("NAME"` and `env::var_os("NAME"`
-    /// in its own source, in order (the text from the opening quote to the next quote). Found by a
-    /// scan for the quotes, which a vector compare finds 16 bytes at a time.
-    fn env_names_read() -> Vec<&'static str> {
-        let b = SIM_SOURCE;
-        let n = b.len();
-        let mut names = Vec::new();
-        let mut on_quote = |q: usize| {
-            let pre = &b[..q];
-            if pre.ends_with(b"env::var(") || pre.ends_with(b"env::var_os(") {
-                let rest = &b[q + 1..];
-                if let Some(end) = rest.iter().position(|&c| c == b'"') {
-                    if let Ok(name) = std::str::from_utf8(&rest[..end]) {
-                        names.push(name);
-                    }
-                }
-            }
-        };
-        let mut i = 0usize;
-        #[cfg(target_arch = "x86_64")]
-        unsafe {
-            use std::arch::x86_64::*;
-            let q = _mm_set1_epi8(b'"' as i8);
-            while i + 16 <= n {
-                let v = _mm_loadu_si128(b.as_ptr().add(i) as *const __m128i);
-                let mut m = _mm_movemask_epi8(_mm_cmpeq_epi8(v, q)) as u32;
-                while m != 0 {
-                    on_quote(i + m.trailing_zeros() as usize);
-                    m &= m - 1;
-                }
-                i += 16;
-            }
-        }
-        while i < n {
-            if b[i] == b'"' {
-                on_quote(i);
-            }
-            i += 1;
-        }
-        names
-    }
-
     pub fn diag_env_active() -> bool {
         global().diag_env
     }
@@ -26295,10 +26649,10 @@ mod run_cache {
     pub fn disk_enabled() -> bool {
         global().on
     }
-    /// this simulator's own source, hashed when a key first needs it
+    /// this simulator's own source hash, computed at compile time (0 runtime cost, 0 binary bloat)
+    #[inline(always)]
     pub fn source_key() -> Key {
-        static S: std::sync::OnceLock<Key> = std::sync::OnceLock::new();
-        *S.get_or_init(|| hash_bytes(SIM_SOURCE))
+        SOURCE_KEY
     }
     pub fn cache_root() -> Option<std::path::PathBuf> {
         let g = global();
@@ -32890,6 +33244,7 @@ mod fast_exec {
         pub cell_locals: Vec<u16>,
         pub captures: Vec<CaptureSrc>,
         pub has_static_local: bool,
+        pub has_loop: bool,
         pub cmp_chains: Vec<Vec<u8>>,
         pub cmp_consts: Vec<u64>,
         pub time_gates: Vec<TimeGateInfo>,
@@ -32933,20 +33288,12 @@ mod fast_exec {
         pub jit: std::sync::OnceLock<Option<jit::JitModule>>,
     }
 
-    fn builtin_info(name: &str) -> Option<(u8, bool)> {
-        // FUNCTION_LIST by name (the first entry of a name, as a scan from the front finds it)
-        static BY_NAME: std::sync::OnceLock<FxMap<&'static str, (u8, bool)>> = std::sync::OnceLock::new();
-        let m = BY_NAME.get_or_init(|| {
-            let mut m = FxMap::default();
-            for (i, &(n, is_free)) in FUNCTION_LIST.iter().enumerate() {
-                m.entry(n).or_insert((i as u8, is_free));
-            }
-            m
-        });
-        m.get(name).copied()
-    }
-
+    #[inline]
     fn bag_ns_of(name: &str) -> Option<u8> {
+        let b0 = *name.as_bytes().first()?;
+        if !b0.is_ascii_uppercase() {
+            return None;
+        }
         match name {
             "Items" => Some(NS_ITEMS),
             "Entities" => Some(NS_ENTITIES),
@@ -32958,7 +33305,12 @@ mod fast_exec {
         }
     }
 
+    #[inline]
     fn dir_of(name: &str) -> Option<u8> {
+        let b0 = *name.as_bytes().first()?;
+        if !matches!(b0, b'N' | b'E' | b'S' | b'W') {
+            return None;
+        }
         match name {
             "North" => Some(0),
             "East" => Some(1),
@@ -32979,9 +33331,167 @@ mod fast_exec {
         }
     }
 
-    struct FnMeta {
+    #[inline(always)]
+    fn ast_unwrap_bracket<N: AstNode>(mut n: &N) -> &N {
+        while let NK::Bracket = n.kind() {
+            if n.num_slots() == 1 {
+                n = n.slot(0);
+            } else {
+                break;
+            }
+        }
+        n
+    }
+
+    #[inline]
+    fn ast_is_literal<N: AstNode>(node: &N) -> Option<V> {
+        let mut n = node;
+        while let NK::Bracket = n.kind() {
+            if n.num_slots() == 0 {
+                break;
+            }
+            n = n.slot(0);
+        }
+        match n.kind() {
+            NK::Literal(v) => Some(v.clone()),
+            _ => None,
+        }
+    }
+
+    fn ast_body_only_pass<N: AstNode>(node: &N) -> bool {
+        let body = node.slot(1);
+        let b = match body.kind() {
+            NK::Seq if body.num_slots() == 1 => body.slot(0).kind(),
+            k => k,
+        };
+        matches!(b, NK::Pass | NK::Continue)
+    }
+
+    fn ast_wait_period<N: AstNode>(node: &N) -> f64 {
+        let body = node.slot(1);
+        let b = match body.kind() {
+            NK::Seq if body.num_slots() == 1 => body.slot(0).kind(),
+            k => k,
+        };
+        if matches!(b, NK::Continue) { 1.0 } else { 2.0 }
+    }
+
+    fn ast_is_get_time_call<N: AstNode>(n: &N) -> bool {
+        matches!(n.kind(), NK::Call)
+            && n.num_slots() == 2
+            && matches!(n.slot(0).kind(), NK::Value(v) if v.as_ref() == "get_time")
+            && n.slot(1).num_slots() == 0
+    }
+
+    fn ast_busy_wait_name<N: AstNode>(node: &N) -> Option<Rc<str>> {
+        if node.num_slots() != 2 {
+            return None;
+        }
+        let cond = node.slot(0);
+        match cond.kind() {
+            NK::Comparison(ops, _) if ops.len() == 1 && ops[0].as_ref() == "<" && cond.num_slots() == 2 => {}
+            _ => return None,
+        }
+        if !ast_is_get_time_call(cond.slot(0)) {
+            return None;
+        }
+        if !ast_body_only_pass(node) {
+            return None;
+        }
+        match cond.slot(1).kind() {
+            NK::Value(name) if !is_builtin_name(name) => Some(name.clone()),
+            _ => None,
+        }
+    }
+
+    fn ast_has_call<N: AstNode>(node: &N) -> bool {
+        if matches!(node.kind(), NK::Call) {
+            return true;
+        }
+        for i in 0..node.num_slots() {
+            if ast_has_call(node.slot(i)) {
+                return true;
+            }
+        }
+        false
+    }
+
+    fn ast_is_items_spin<N: AstNode>(node: &N) -> bool {
+        if node.num_slots() != 2 || !ast_body_only_pass(node) {
+            return false;
+        }
+        let cond = node.slot(0);
+        match cond.kind() {
+            NK::Comparison(ops, _) if ops.len() == 1 && cond.num_slots() == 2 => {}
+            _ => return false,
+        }
+        let is_num_items = |n: &N| {
+            matches!(n.kind(), NK::Call)
+                && n.num_slots() == 2
+                && matches!(n.slot(0).kind(), NK::Value(v) if v.as_ref() == "num_items")
+                && n.slot(1).num_slots() == 1
+                && !ast_has_call(n.slot(1).slot(0))
+        };
+        let is_operand = |n: &N| {
+            ast_is_literal(n).is_some() || matches!(n.kind(), NK::Value(name) if !is_builtin_name(name))
+        };
+        let (a, b) = (cond.slot(0), cond.slot(1));
+        (is_num_items(a) && is_operand(b)) || (is_num_items(b) && is_operand(a))
+    }
+
+    fn ast_clock_mono<N: AstNode>(n: &N, v: &str) -> Option<bool> {
+        match n.kind() {
+            NK::Value(x) if x.as_ref() == v => Some(true),
+            NK::Value(x) if !is_builtin_name(x) => Some(false),
+            NK::Literal(V::Num(_)) => Some(false),
+            NK::Bracket if n.num_slots() == 1 => ast_clock_mono(n.slot(0), v),
+            NK::Call => {
+                let ok = n.num_slots() == 2
+                    && matches!(n.slot(0).kind(), NK::Value(f) if f.as_ref() == "num_items")
+                    && n.slot(1).num_slots() == 1
+                    && matches!(n.slot(1).slot(0).kind(), NK::Value(x) if x.as_ref() != v && !is_builtin_name(x));
+                if ok { Some(false) } else { None }
+            }
+            NK::Binary(op, _, _) if n.num_slots() == 2 => {
+                let (a, b) = (ast_clock_mono(n.slot(0), v)?, ast_clock_mono(n.slot(1), v)?);
+                match op.as_ref() {
+                    "+" | "-" | "*" if !(a && b) => Some(a || b),
+                    "/" if !b => Some(a),
+                    _ => None,
+                }
+            }
+            _ => None,
+        }
+    }
+
+    fn ast_clock_assigned<N: AstNode>(n: &N, out: &mut Vec<Rc<str>>) -> bool {
+        fn targets<N: AstNode>(t: &N, out: &mut Vec<Rc<str>>) {
+            match t.kind() {
+                NK::Value(x) => out.push(x.clone()),
+                _ => {
+                    for i in 0..t.num_slots() {
+                        targets(t.slot(i), out);
+                    }
+                }
+            }
+        }
+        match n.kind() {
+            NK::Assignment(_) if n.num_slots() == 2 => targets(n.slot(0), out),
+            NK::For if n.num_slots() > 0 => targets(n.slot(n.num_slots() - 1), out),
+            NK::Global | NK::Def(..) | NK::Function { .. } | NK::Import { .. } => return false,
+            _ => {}
+        }
+        for i in 0..n.num_slots() {
+            if !ast_clock_assigned(n.slot(i), out) {
+                return false;
+            }
+        }
+        true
+    }
+
+    struct FnMeta<'tree, N: AstNode> {
         fid: u32,
-        node: Rc<Node>,
+        node: &'tree N,
         parent_fid: Option<u32>,
         local_names: Vec<Rc<str>>,
         local_map: FxMap<usize, u16>,
@@ -32991,9 +33501,14 @@ mod fast_exec {
         cap_map: FxMap<usize, u16>,
     }
 
-    struct ProgBuilder {
-        metas: Vec<FnMeta>,
+    struct ProgBuilder<'tree, N: AstNode> {
+        file: &'tree FileInfo,
+        metas: Vec<FnMeta<'tree, N>>,
         fn_by_node: FxMap<usize, u32>,
+        func_name_keys: HashSet<usize, std::hash::BuildHasherDefault<Fx>>,
+        builtin_by_key: FxMap<usize, u8>,
+        tap_key: usize,
+        qp_key: usize,
         global_names: Vec<Rc<str>>,
         global_map: FxMap<usize, u32>,
         mutated_globals: HashSet<usize, std::hash::BuildHasherDefault<Fx>>,
@@ -33006,33 +33521,43 @@ mod fast_exec {
         uses_quick_print: bool,
     }
 
-    impl ProgBuilder {
-        fn new(root: &Rc<Node>) -> ProgBuilder {
+    impl<'tree, N: AstNode> ProgBuilder<'tree, N> {
+        fn new(root: &'tree N, file: &'tree FileInfo) -> ProgBuilder<'tree, N> {
+            let tap_key = name_key(&intern("tap"));
+            let qp_key = name_key(&intern("quick_print"));
             let mut pb = ProgBuilder {
-                metas: Vec::new(),
-                fn_by_node: FxMap::default(),
-                global_names: Vec::new(),
-                global_map: FxMap::default(),
-                mutated_globals: HashSet::default(),
+                file,
+                metas: Vec::with_capacity(64),
+                fn_by_node: FxMap::with_capacity_and_hasher(64, Default::default()),
+                func_name_keys: HashSet::with_capacity_and_hasher(64, Default::default()),
+                builtin_by_key: FxMap::with_capacity_and_hasher(FUNCTION_LIST.len() * 2, Default::default()),
+                tap_key,
+                qp_key,
+                global_names: Vec::with_capacity(256),
+                global_map: FxMap::with_capacity_and_hasher(512, Default::default()),
+                mutated_globals: HashSet::with_capacity_and_hasher(128, Default::default()),
                 const_strs: vec![Box::from("__main__")],
-                const_str_map: FxMap::default(),
-                attr_strs: Vec::new(),
-                attr_str_map: FxMap::default(),
+                const_str_map: FxMap::with_capacity_and_hasher(32, Default::default()),
+                attr_strs: Vec::with_capacity(32),
+                attr_str_map: FxMap::with_capacity_and_hasher(32, Default::default()),
                 node_count: 0,
                 unsupported: false,
                 uses_quick_print: false,
             };
             pb.const_str_map.insert("__main__".to_string(), 0);
             pb.intern_global(&intern("__name__"));
-            for &(n, _) in FUNCTION_LIST.iter() {
-                pb.intern_global(&intern(n));
+            for (i, &(n, _)) in FUNCTION_LIST.iter().enumerate() {
+                let r = intern(n);
+                let k = name_key(&r);
+                pb.builtin_by_key.entry(k).or_insert(i as u8);
+                pb.intern_global(&r);
             }
             for n in ["Items", "Entities", "Grounds", "Unlocks", "Hats", "Leaderboards", "North", "East", "South", "West"] {
                 pb.intern_global(&intern(n));
             }
             pb.metas.push(FnMeta {
                 fid: 0,
-                node: root.clone(),
+                node: root,
                 parent_fid: None,
                 local_names: Vec::new(),
                 local_map: FxMap::default(),
@@ -33044,6 +33569,7 @@ mod fast_exec {
             pb
         }
 
+        #[inline]
         fn intern_global(&mut self, name: &Rc<str>) -> u32 {
             let k = name_key(name);
             if let Some(&id) = self.global_map.get(&k) {
@@ -33076,67 +33602,66 @@ mod fast_exec {
             id
         }
 
-        fn scan_target(&mut self, n: &Rc<Node>, fid: u32) {
+        fn scan_target(&mut self, n: &'tree N, fid: u32) {
             self.node_count += 1;
-            match &n.kind {
+            match n.kind() {
                 NK::Value(v) => {
-                    if v.as_ref() == "tap" { self.unsupported = true; return; }
+                    let k = name_key(v);
+                    if k == self.tap_key { self.unsupported = true; return; }
                     self.note_ref(fid, v, true);
                 }
                 NK::List | NK::Tuple => {
-                    if let Some(seq) = n.slots.first() {
+                    if n.num_slots() > 0 {
+                        let seq = n.slot(0);
                         self.node_count += 1;
-                        for el in &seq.slots {
-                            self.scan_target(el, fid);
+                        for i in 0..seq.num_slots() {
+                            self.scan_target(seq.slot(i), fid);
                         }
                     }
                 }
                 NK::Bracket => {
-                    if let Some(inner) = n.slots.first() {
-                        self.scan_target(inner, fid);
-                    }
-                }
-                NK::Binary(_, _, _) => {
-                    for s in &n.slots {
-                        self.collect_and_scan(s, fid);
+                    if n.num_slots() > 0 {
+                        self.scan_target(n.slot(0), fid);
                     }
                 }
                 _ => {
-                    for s in &n.slots {
-                        self.collect_and_scan(s, fid);
+                    for i in 0..n.num_slots() {
+                        self.collect_and_scan(n.slot(i), fid);
                     }
                 }
             }
         }
 
-        fn collect_and_scan(&mut self, n: &Rc<Node>, cur_fid: u32) {
+        fn collect_and_scan(&mut self, n: &'tree N, cur_fid: u32) {
             if self.unsupported {
                 return;
             }
             self.node_count += 1;
-            match &n.kind {
+            match n.kind() {
                 NK::Import { .. } => {
                     self.unsupported = true;
                     return;
                 }
                 NK::Value(v) => {
-                    if v.as_ref() == "tap" {
+                    let k = name_key(v);
+                    if k == self.tap_key {
                         self.unsupported = true;
                         return;
                     }
-                    if v.as_ref() == "quick_print" {
+                    if k == self.qp_key {
                         self.uses_quick_print = true;
                     }
                     self.note_ref(cur_fid, v, false);
                 }
                 NK::Def(name, _) => {
                     self.note_ref(cur_fid, name, true);
-                    let fnode = &n.slots[0];
+                    let fnode = n.slot(0);
                     self.node_count += 1;
-                    if let NK::Function { params, vars, .. } = &fnode.kind {
+                    if let NK::Function { params, vars, name: fname } = fnode.kind() {
                         let fid = self.metas.len() as u32;
-                        let mut local_names = Vec::with_capacity(vars.len());
-                        let mut local_map = FxMap::default();
+                        let cap = params.len() + vars.len();
+                        let mut local_names = Vec::with_capacity(cap);
+                        let mut local_map = FxMap::with_capacity_and_hasher(cap, Default::default());
                         for p in params {
                             let k = name_key(p);
                             if !local_map.contains_key(&k) {
@@ -33152,10 +33677,11 @@ mod fast_exec {
                             }
                         }
                         let nl = local_names.len();
-                        self.fn_by_node.insert(Rc::as_ptr(fnode) as usize, fid);
+                        self.fn_by_node.insert(fnode.ptr_id(), fid);
+                        self.func_name_keys.insert(name_key(fname));
                         self.metas.push(FnMeta {
                             fid,
-                            node: fnode.clone(),
+                            node: fnode,
                             parent_fid: Some(cur_fid),
                             local_names,
                             local_map,
@@ -33164,37 +33690,37 @@ mod fast_exec {
                             captures: Vec::new(),
                             cap_map: FxMap::default(),
                         });
-                        for slot in &fnode.slots {
-                            self.collect_and_scan(slot, fid);
+                        for i in 0..fnode.num_slots() {
+                            self.collect_and_scan(fnode.slot(i), fid);
                         }
                     }
                 }
                 NK::Assignment(_) => {
-                    self.collect_and_scan(&n.slots[1], cur_fid);
-                    self.scan_target(&n.slots[0], cur_fid);
+                    self.collect_and_scan(n.slot(1), cur_fid);
+                    self.scan_target(n.slot(0), cur_fid);
                 }
                 NK::For => {
-                    self.collect_and_scan(&n.slots[0], cur_fid);
-                    self.scan_target(&n.slots[2], cur_fid);
-                    self.collect_and_scan(&n.slots[1], cur_fid);
+                    self.collect_and_scan(n.slot(0), cur_fid);
+                    self.scan_target(n.slot(2), cur_fid);
+                    self.collect_and_scan(n.slot(1), cur_fid);
                 }
                 NK::Binary(_, _, BOp::Dot) => {
-                    self.collect_and_scan(&n.slots[0], cur_fid);
+                    self.collect_and_scan(n.slot(0), cur_fid);
                     self.node_count += 1;
-                    if let NK::Value(m) = &n.slots[1].kind {
+                    if let NK::Value(m) = n.slot(1).kind() {
                         if is_method_builtin(m).is_some() {
                             self.note_ref(cur_fid, m, false);
-                        } else if !matches!(&n.slots[0].kind, NK::Value(b) if bag_ns_of(b).is_some()) {
+                        } else if !matches!(n.slot(0).kind(), NK::Value(b) if bag_ns_of(b).is_some()) {
                             self.note_ref(cur_fid, m, false);
                         }
                     } else {
                         self.node_count -= 1;
-                        self.collect_and_scan(&n.slots[1], cur_fid);
+                        self.collect_and_scan(n.slot(1), cur_fid);
                     }
                 }
                 _ => {
-                    for s in &n.slots {
-                        self.collect_and_scan(s, cur_fid);
+                    for i in 0..n.num_slots() {
+                        self.collect_and_scan(n.slot(i), cur_fid);
                     }
                 }
             }
@@ -33228,13 +33754,15 @@ mod fast_exec {
             Some(cid)
         }
 
+        #[inline]
         fn note_ref(&mut self, fid: u32, name: &Rc<str>, is_write: bool) {
             let k = name_key(name);
             if fid != 0 {
-                if self.metas[fid as usize].local_map.contains_key(&k) {
+                let m = &self.metas[fid as usize];
+                if m.local_map.contains_key(&k) {
                     return;
                 }
-                if self.ensure_capture(fid, k).is_some() {
+                if m.parent_fid != Some(0) && self.ensure_capture(fid, k).is_some() {
                     return;
                 }
             }
@@ -33253,14 +33781,15 @@ mod fast_exec {
         Global(u32),
     }
 
-    struct FnCompiler<'a> {
-        pb: &'a mut ProgBuilder,
+    struct FnCompiler<'a, 'tree, N: AstNode> {
+        pb: &'a mut ProgBuilder<'tree, N>,
         fid: u32,
         insts: Vec<FInst>,
         num_locals: u16,
         temp_top: u16,
         max_regs: u16,
         has_static_local: bool,
+        has_loop: bool,
         loops: Vec<(Vec<usize>, Vec<usize>)>, // (break fixups, continue fixups)
         cmp_chains: Vec<Vec<u8>>,
         cmp_consts: Vec<u64>,
@@ -33269,15 +33798,15 @@ mod fast_exec {
         wait_times: Vec<WaitTimeInfo>,
         clock_loops: Vec<ClockLoopInfo>,
         pass_loops: Vec<Vec<u16>>,
-        call_gates: FxMap<usize, u32>, // call node ptr -> gate_tag
+        call_gates: FxMap<usize, u32>, // call node ptr_id -> gate_tag
         line_table: Vec<(u32, u32)>,
         last_line: u32,
-        /// note_node's last line lookup: (file, its line's [start, end) positions, line)
-        line_hint: (*const FileInfo, usize, usize, u32),
+        /// note_node's last line lookup: (its line's [start, end) positions, line)
+        line_hint: (usize, usize, u32),
     }
 
-    impl<'a> FnCompiler<'a> {
-        fn new(pb: &'a mut ProgBuilder, fid: u32) -> FnCompiler<'a> {
+    impl<'a, 'tree, N: AstNode> FnCompiler<'a, 'tree, N> {
+        fn new(pb: &'a mut ProgBuilder<'tree, N>, fid: u32) -> FnCompiler<'a, 'tree, N> {
             let num_locals = pb.metas[fid as usize].local_names.len() as u16;
             FnCompiler {
                 pb,
@@ -33287,6 +33816,7 @@ mod fast_exec {
                 temp_top: num_locals,
                 max_regs: num_locals,
                 has_static_local: false,
+                has_loop: false,
                 loops: Vec::new(),
                 cmp_chains: Vec::new(),
                 cmp_consts: Vec::new(),
@@ -33298,56 +33828,51 @@ mod fast_exec {
                 call_gates: FxMap::default(),
                 line_table: Vec::new(),
                 last_line: 0,
-                line_hint: (std::ptr::null(), 0, 0, 0),
+                line_hint: (0, 0, 0),
             }
         }
 
-        fn note_node(&mut self, n: *const Node) {
-            if let Some(nr) = unsafe { n.as_ref() } {
-                // line_of, remembering the last line's span: nodes mostly come in source order
-                let pos = nr.word_start;
-                let fp = Rc::as_ptr(&nr.file);
-                let ln = if fp == self.line_hint.0 && pos >= self.line_hint.1 && pos < self.line_hint.2 {
-                    self.line_hint.3
-                } else {
-                    let ls = &nr.file.line_starts;
-                    // line_of(pos) is the number of line starts at or before pos: from a line
-                    // before pos, walk a few lines forward before searching
-                    let mut ln = usize::MAX;
-                    if fp == self.line_hint.0 && pos >= self.line_hint.1 {
-                        let mut j = self.line_hint.3 as usize;
-                        let stop = (j + 8).min(ls.len());
-                        while j < stop && ls[j] <= pos {
-                            j += 1;
-                        }
-                        if j < stop || j == ls.len() {
-                            ln = j;
-                        }
+        #[inline]
+        fn note_node(&mut self, pos: usize) {
+            // line_of, remembering the last line's span: nodes mostly come in source order
+            let ln = if pos >= self.line_hint.0 && pos < self.line_hint.1 {
+                self.line_hint.2
+            } else {
+                let ls = &self.pb.file.line_starts;
+                let mut ln = usize::MAX;
+                if self.line_hint.2 > 0 && pos >= self.line_hint.0 {
+                    let mut j = self.line_hint.2 as usize;
+                    let stop = (j + 8).min(ls.len());
+                    while j < stop && ls[j] <= pos {
+                        j += 1;
                     }
-                    if ln == usize::MAX {
-                        ln = nr.file.line_of(pos);
+                    if j < stop || j == ls.len() {
+                        ln = j;
                     }
-                    // line_of(pos) == ln for every pos in [ls[ln - 1], ls[ln]) (ln >= 1 whenever ls[0] == 0)
-                    if ln >= 1 && ln <= ls.len() && ls[ln - 1] <= pos {
-                        let hi = if ln < ls.len() { ls[ln] } else { usize::MAX };
-                        self.line_hint = (fp, ls[ln - 1], hi, ln as u32);
-                    }
-                    ln as u32
-                };
-                if ln != self.last_line {
-                    self.last_line = ln;
-                    let pc = self.insts.len() as u32;
-                    if let Some(last) = self.line_table.last_mut() {
-                        if last.0 == pc {
-                            last.1 = ln;
-                            return;
-                        }
-                    }
-                    self.line_table.push((pc, ln));
                 }
+                if ln == usize::MAX {
+                    ln = self.pb.file.line_of(pos);
+                }
+                if ln >= 1 && ln <= ls.len() && ls[ln - 1] <= pos {
+                    let hi = if ln < ls.len() { ls[ln] } else { usize::MAX };
+                    self.line_hint = (ls[ln - 1], hi, ln as u32);
+                }
+                ln as u32
+            };
+            if ln != self.last_line {
+                self.last_line = ln;
+                let pc = self.insts.len() as u32;
+                if let Some(last) = self.line_table.last_mut() {
+                    if last.0 == pc {
+                        last.1 = ln;
+                        return;
+                    }
+                }
+                self.line_table.push((pc, ln));
             }
         }
 
+        #[inline(always)]
         fn alloc_temp(&mut self) -> u16 {
             let r = self.temp_top;
             self.temp_top += 1;
@@ -33357,6 +33882,7 @@ mod fast_exec {
             r
         }
 
+        #[inline(always)]
         fn alloc_temps(&mut self, n: u16) -> u16 {
             let r = self.temp_top;
             self.temp_top += n;
@@ -33366,10 +33892,12 @@ mod fast_exec {
             r
         }
 
+        #[inline(always)]
         fn here(&self) -> u32 {
             self.insts.len() as u32
         }
 
+        #[inline(always)]
         fn emit(&mut self, inst: FInst) -> usize {
             self.insts.push(inst);
             self.insts.len() - 1
@@ -33394,6 +33922,7 @@ mod fast_exec {
             }
         }
 
+        #[inline]
         fn resolve_var(&mut self, name: &Rc<str>) -> VarLoc {
             let k = name_key(name);
             if self.fid != 0 {
@@ -33409,9 +33938,10 @@ mod fast_exec {
             VarLoc::Global(gid)
         }
 
+        #[inline]
         fn is_unshadowed_builtin(&self, name: &Rc<str>) -> Option<u8> {
-            let (bidx, _) = builtin_info(name)?;
             let k = name_key(name);
+            let bidx = *self.pb.builtin_by_key.get(&k)?;
             if self.pb.mutated_globals.contains(&k) {
                 return None;
             }
@@ -33424,6 +33954,7 @@ mod fast_exec {
             Some(bidx)
         }
 
+        #[inline]
         fn is_unshadowed_bag(&self, name: &Rc<str>) -> Option<u8> {
             let ns = bag_ns_of(name)?;
             let k = name_key(name);
@@ -33439,6 +33970,7 @@ mod fast_exec {
             Some(ns)
         }
 
+        #[inline]
         fn is_unshadowed_dir(&self, name: &Rc<str>) -> Option<u8> {
             let d = dir_of(name)?;
             let k = name_key(name);
@@ -33454,12 +33986,12 @@ mod fast_exec {
             Some(d)
         }
 
-        fn parse_gate_atom(&mut self, n: &Rc<Node>) -> Option<GateAtom> {
-            if let Some(V::Num(x)) = is_literal_node(n) {
+        fn parse_gate_atom(&mut self, n: &N) -> Option<GateAtom> {
+            if let Some(V::Num(x)) = ast_is_literal(n) {
                 return Some(GateAtom::Lit(x));
             }
-            match &n.kind {
-                NK::Bracket if n.slots.len() == 1 => self.parse_gate_atom(&n.slots[0]),
+            match n.kind() {
+                NK::Bracket if n.num_slots() == 1 => self.parse_gate_atom(n.slot(0)),
                 NK::Value(name) if !is_builtin_name(name) => match self.resolve_var(name) {
                     VarLoc::Local(lid) => Some(GateAtom::Local(lid)),
                     VarLoc::Global(gid) => Some(GateAtom::Global(gid)),
@@ -33469,23 +34001,23 @@ mod fast_exec {
             }
         }
 
-        fn parse_gate_expr(&mut self, n: &Rc<Node>) -> Option<GateExpr> {
+        fn parse_gate_expr(&mut self, n: &N) -> Option<GateExpr> {
             if let Some(a) = self.parse_gate_atom(n) {
                 return Some(GateExpr::Atom(a));
             }
-            match &n.kind {
-                NK::Bracket if n.slots.len() == 1 => self.parse_gate_expr(&n.slots[0]),
-                NK::Binary(op, _, _) if n.slots.len() == 2 && (op.as_ref() == "+" || op.as_ref() == "-") => {
-                    let a = self.parse_gate_atom(&n.slots[0])?;
-                    let b = self.parse_gate_atom(&n.slots[1])?;
+            match n.kind() {
+                NK::Bracket if n.num_slots() == 1 => self.parse_gate_expr(n.slot(0)),
+                NK::Binary(op, _, _) if n.num_slots() == 2 && (op.as_ref() == "+" || op.as_ref() == "-") => {
+                    let a = self.parse_gate_atom(n.slot(0))?;
+                    let b = self.parse_gate_atom(n.slot(1))?;
                     Some(if op.as_ref() == "+" { GateExpr::Add(a, b) } else { GateExpr::Sub(a, b) })
                 }
                 _ => None,
             }
         }
 
-        fn try_register_cmp_gates(&mut self, node: &Rc<Node>, ops: &[Rc<str>]) {
-            if ops.len() != 1 || node.slots.len() != 2 {
+        fn try_register_cmp_gates(&mut self, node: &N, ops: &[Rc<str>]) {
+            if ops.len() != 1 || node.num_slots() != 2 {
                 return;
             }
             // 1. TimeGate: get_time() [+- adj] <op> rhs_expr
@@ -33497,24 +34029,24 @@ mod fast_exec {
                 _ => None,
             };
             if let Some(op) = time_op {
-                let lhs = &node.slots[0];
-                let gt_parts = if is_get_time_call(lhs) {
-                    Some((lhs, 0i8, GateAtom::Lit(0.0)))
-                } else if let NK::Binary(bop, _, _) = &lhs.kind {
-                    if (bop.as_ref() == "-" || bop.as_ref() == "+") && lhs.slots.len() == 2 && is_get_time_call(&lhs.slots[0]) {
-                        self.parse_gate_atom(&lhs.slots[1])
-                            .map(|a| (&lhs.slots[0], if bop.as_ref() == "-" { -1i8 } else { 1i8 }, a))
+                let lhs = node.slot(0);
+                let gt_parts = if ast_is_get_time_call(lhs) {
+                    Some((lhs.ptr_id(), 0i8, GateAtom::Lit(0.0)))
+                } else if let NK::Binary(bop, _, _) = lhs.kind() {
+                    if (bop.as_ref() == "-" || bop.as_ref() == "+") && lhs.num_slots() == 2 && ast_is_get_time_call(lhs.slot(0)) {
+                        self.parse_gate_atom(lhs.slot(1))
+                            .map(|a| (lhs.slot(0).ptr_id(), if bop.as_ref() == "-" { -1i8 } else { 1i8 }, a))
                     } else {
                         None
                     }
                 } else {
                     None
                 };
-                if let Some((call, adj_sign, adj)) = gt_parts {
-                    if let Some(rhs) = self.parse_gate_expr(&node.slots[1]) {
+                if let Some((call_id, adj_sign, adj)) = gt_parts {
+                    if let Some(rhs) = self.parse_gate_expr(node.slot(1)) {
                         let idx = self.time_gates.len() as u32;
                         self.time_gates.push(TimeGateInfo { op, adj_sign, adj, rhs });
-                        self.call_gates.insert(Rc::as_ptr(call) as usize, idx + 1);
+                        self.call_gates.insert(call_id, idx + 1);
                         return;
                     }
                 }
@@ -33529,32 +34061,32 @@ mod fast_exec {
                 "!=" => Some((5, 5)),
                 _ => None,
             };
-            let is_ni = |n: &Rc<Node>| -> bool {
-                matches!(&n.kind, NK::Call)
-                    && n.slots.len() == 2
-                    && matches!(&n.slots[0].kind, NK::Value(v) if v.as_ref() == "num_items")
-                    && n.slots[1].slots.len() == 1
+            let is_ni = |n: &N| -> bool {
+                matches!(n.kind(), NK::Call)
+                    && n.num_slots() == 2
+                    && matches!(n.slot(0).kind(), NK::Value(v) if v.as_ref() == "num_items")
+                    && n.slot(1).num_slots() == 1
             };
             if let Some((op_l, op_r)) = item_op {
-                if is_ni(&node.slots[0]) {
-                    if let Some(rhs) = self.parse_gate_expr(&node.slots[1]) {
+                if is_ni(node.slot(0)) {
+                    if let Some(rhs) = self.parse_gate_expr(node.slot(1)) {
                         let idx = self.item_gates.len() as u32;
                         self.item_gates.push(ItemGateInfo { op: op_l, rhs });
-                        self.call_gates.insert(Rc::as_ptr(&node.slots[0]) as usize, 0x8000_0000 | idx);
+                        self.call_gates.insert(node.slot(0).ptr_id(), 0x8000_0000 | idx);
                         return;
                     }
-                } else if is_ni(&node.slots[1]) {
-                    if let Some(rhs) = self.parse_gate_expr(&node.slots[0]) {
+                } else if is_ni(node.slot(1)) {
+                    if let Some(rhs) = self.parse_gate_expr(node.slot(0)) {
                         let idx = self.item_gates.len() as u32;
                         self.item_gates.push(ItemGateInfo { op: op_r, rhs });
-                        self.call_gates.insert(Rc::as_ptr(&node.slots[1]) as usize, 0x8000_0000 | idx);
+                        self.call_gates.insert(node.slot(1).ptr_id(), 0x8000_0000 | idx);
                     }
                 }
             }
         }
 
-        fn build_clock_expr(&mut self, n: &Node, vname: &str) -> Option<ClockExpr> {
-            match &n.kind {
+        fn build_clock_expr(&mut self, n: &N, vname: &str) -> Option<ClockExpr> {
+            match n.kind() {
                 NK::Value(x) if x.as_ref() == vname => Some(ClockExpr::ClockVar),
                 NK::Value(x) if !is_builtin_name(x) => match self.resolve_var(x) {
                     VarLoc::Local(lid) => Some(ClockExpr::Local(lid)),
@@ -33562,18 +34094,18 @@ mod fast_exec {
                     _ => None,
                 },
                 NK::Literal(V::Num(y)) => Some(ClockExpr::Lit(*y)),
-                NK::Bracket if n.slots.len() == 1 => self.build_clock_expr(&n.slots[0], vname),
+                NK::Bracket if n.num_slots() == 1 => self.build_clock_expr(n.slot(0), vname),
                 NK::Call => {
-                    if n.slots.len() == 2 && matches!(&n.slots[0].kind, NK::Value(f) if f.as_ref() == "num_items") && n.slots[1].slots.len() == 1 {
-                        let arg = &n.slots[1].slots[0];
-                        match &arg.kind {
+                    if n.num_slots() == 2 && matches!(n.slot(0).kind(), NK::Value(f) if f.as_ref() == "num_items") && n.slot(1).num_slots() == 1 {
+                        let arg = n.slot(1).slot(0);
+                        match arg.kind() {
                             NK::Value(x) => match self.resolve_var(x) {
                                 VarLoc::Local(lid) => Some(ClockExpr::NumItemsLocal(lid)),
                                 VarLoc::Global(gid) => Some(ClockExpr::NumItemsGlobal(gid)),
                                 _ => None,
                             },
                             NK::Binary(_, _, BOp::Dot) => {
-                                if let (NK::Value(b), NK::Value(m)) = (&arg.slots[0].kind, &arg.slots[1].kind) {
+                                if let (NK::Value(b), NK::Value(m)) = (arg.slot(0).kind(), arg.slot(1).kind()) {
                                     if b.as_ref() == "Items" {
                                         if let Ok(v) = bag_eval64(NS_ITEMS, m) {
                                             let id = (v & 0xffff) as u8;
@@ -33589,37 +34121,39 @@ mod fast_exec {
                         None
                     }
                 }
-                NK::Binary(_, _, bop) if n.slots.len() == 2 => {
-                    let a = self.build_clock_expr(&n.slots[0], vname)?;
-                    let b = self.build_clock_expr(&n.slots[1], vname)?;
+                NK::Binary(_, _, bop) if n.num_slots() == 2 => {
+                    let a = self.build_clock_expr(n.slot(0), vname)?;
+                    let b = self.build_clock_expr(n.slot(1), vname)?;
                     Some(ClockExpr::Bin(*bop, Box::new(a), Box::new(b)))
                 }
                 _ => None,
             }
         }
 
-        fn try_register_clock_loop(&mut self, node: &Rc<Node>, loop_id: u32) {
+        fn try_register_clock_loop(&mut self, node: &'tree N, loop_id: u32) {
             if self.fid == 0 {
                 return;
             }
-            fn stores(n: &Rc<Node>, out: &mut Vec<Rc<Node>>) {
-                if let NK::Assignment(op) = &n.kind {
-                    if op.as_ref() == "=" && n.slots.len() == 2 && matches!(&n.slots[0].kind, NK::Value(_)) && is_get_time_call(&n.slots[1]) {
-                        out.push(n.clone());
+            fn stores<'t, N: AstNode>(n: &'t N, out: &mut Vec<&'t N>) {
+                if let NK::Assignment(op) = n.kind() {
+                    if op.as_ref() == "=" && n.num_slots() == 2 && matches!(n.slot(0).kind(), NK::Value(_)) && ast_is_get_time_call(n.slot(1)) {
+                        out.push(n);
                     }
                 }
-                n.slots.iter().for_each(|c| stores(c, out));
+                for i in 0..n.num_slots() {
+                    stores(n.slot(i), out);
+                }
             }
             let mut st = Vec::new();
             stores(node, &mut st);
             if st.is_empty() {
                 return;
             }
-            let vname = match &st[0].slots[0].kind {
+            let vname = match st[0].slot(0).kind() {
                 NK::Value(x) => x.clone(),
                 _ => return,
             };
-            if st.iter().any(|a| !matches!(&a.slots[0].kind, NK::Value(x) if *x == vname)) {
+            if st.iter().any(|a| !matches!(a.slot(0).kind(), NK::Value(x) if *x == vname)) {
                 return;
             }
             let v_local = match self.resolve_var(&vname) {
@@ -33627,56 +34161,64 @@ mod fast_exec {
                 _ => return,
             };
             let mut assigned = Vec::new();
-            if !clock_assigned(node, &mut assigned) {
+            if !ast_clock_assigned(node, &mut assigned) {
                 return;
             }
             if assigned.iter().filter(|x| **x == vname).count() != st.len() {
                 return;
             }
-            fn scan(n: &Rc<Node>, v: &Rc<str>, st: &[Rc<Node>], assigned: &[Rc<str>], cmps: &mut Vec<Rc<Node>>) -> bool {
-                if st.iter().any(|a| Rc::ptr_eq(a, n)) {
+            fn scan<'t, N: AstNode>(n: &'t N, v: &Rc<str>, st: &[&'t N], assigned: &[Rc<str>], cmps: &mut Vec<&'t N>) -> bool {
+                let nid = n.ptr_id();
+                if st.iter().any(|a| a.ptr_id() == nid) {
                     return true;
                 }
-                if let NK::Comparison(ops, _) = &n.kind {
-                    if ops.len() == 1 && n.slots.len() == 2 && matches!(ops[0].as_ref(), "<" | "<=" | ">" | ">=") {
-                        if let (Some(a), Some(b)) = (clock_mono(&n.slots[0], v), clock_mono(&n.slots[1], v)) {
+                if let NK::Comparison(ops, _) = n.kind() {
+                    if ops.len() == 1 && n.num_slots() == 2 && matches!(ops[0].as_ref(), "<" | "<=" | ">" | ">=") {
+                        if let (Some(a), Some(b)) = (ast_clock_mono(n.slot(0), v), ast_clock_mono(n.slot(1), v)) {
                             if a != b {
                                 let mut names = Vec::new();
-                                fn names_of(n: &Node, out: &mut Vec<Rc<str>>) {
-                                    if let NK::Value(x) = &n.kind {
+                                fn names_of<N: AstNode>(n: &N, out: &mut Vec<Rc<str>>) {
+                                    if let NK::Value(x) = n.kind() {
                                         out.push(x.clone());
                                     }
-                                    n.slots.iter().for_each(|c| names_of(c, out));
+                                    for i in 0..n.num_slots() {
+                                        names_of(n.slot(i), out);
+                                    }
                                 }
                                 names_of(n, &mut names);
                                 if names.iter().any(|x| *x != *v && x.as_ref() != "num_items" && assigned.contains(x)) {
                                     return false;
                                 }
-                                cmps.push(n.clone());
+                                cmps.push(n);
                                 return true;
                             }
                         }
                     }
                 }
-                if let NK::Value(x) = &n.kind {
+                if let NK::Value(x) = n.kind() {
                     if *x == *v {
                         return false;
                     }
                 }
-                n.slots.iter().all(|c| scan(c, v, st, assigned, cmps))
+                for i in 0..n.num_slots() {
+                    if !scan(n.slot(i), v, st, assigned, cmps) {
+                        return false;
+                    }
+                }
+                true
             }
             let mut cmp_nodes = Vec::new();
             if !scan(node, &vname, &st, &assigned, &mut cmp_nodes) || cmp_nodes.is_empty() {
                 return;
             }
             let mut cmps = Vec::with_capacity(cmp_nodes.len());
-            for c in &cmp_nodes {
-                let cop = match &c.kind {
+            for &c in &cmp_nodes {
+                let cop = match c.kind() {
                     NK::Comparison(_, cops) => cops[0],
                     _ => return,
                 };
-                let Some(lhs) = self.build_clock_expr(&c.slots[0], &vname) else { return };
-                let Some(rhs) = self.build_clock_expr(&c.slots[1], &vname) else { return };
+                let Some(lhs) = self.build_clock_expr(c.slot(0), &vname) else { return };
+                let Some(rhs) = self.build_clock_expr(c.slot(1), &vname) else { return };
                 let lhs_has_var = clock_expr_has_var(&lhs);
                 let rhs_has_var = clock_expr_has_var(&rhs);
                 cmps.push(ClockCmp {
@@ -33688,16 +34230,15 @@ mod fast_exec {
                 });
             }
             self.clock_loops.push(ClockLoopInfo { loop_id, v_local, cmps });
-            for a in &st {
-                let call = &a.slots[1];
-                self.call_gates.entry(Rc::as_ptr(call) as usize).or_insert(0x4000_0000 | loop_id);
+            for &a in &st {
+                self.call_gates.entry(a.slot(1).ptr_id()).or_insert(0x4000_0000 | loop_id);
             }
         }
 
-        fn block(&mut self, node: &Rc<Node>) {
-            if let NK::Seq = &node.kind {
-                for s in &node.slots {
-                    self.stmt(s);
+        fn block(&mut self, node: &'tree N) {
+            if let NK::Seq = node.kind() {
+                for i in 0..node.num_slots() {
+                    self.stmt(node.slot(i));
                 }
             } else {
                 self.stmt(node);
@@ -33705,9 +34246,9 @@ mod fast_exec {
         }
 
         /// Evaluate expression into a register, returning a plain local directly without copying when possible.
-        fn expr_reg(&mut self, node: &Rc<Node>) -> u16 {
-            let inner = unwrap_bracket(node);
-            if let NK::Value(name) = &inner.kind {
+        fn expr_reg(&mut self, node: &'tree N) -> u16 {
+            let inner = ast_unwrap_bracket(node);
+            if let NK::Value(name) = inner.kind() {
                 if self.is_unshadowed_dir(name).is_none() {
                     if let VarLoc::Local(lid) = self.resolve_var(name) {
                         return lid;
@@ -33721,9 +34262,9 @@ mod fast_exec {
 
         /// True if `node` can safely write directly into a plain local `lid` without clobbering `lid`
         /// before reading it (i.e. not short-circuiting And/Or and not a statement).
-        fn can_target_local(node: &Rc<Node>) -> bool {
-            let inner = unwrap_bracket(node);
-            match &inner.kind {
+        fn can_target_local(node: &N) -> bool {
+            let inner = ast_unwrap_bracket(node);
+            match inner.kind() {
                 NK::Literal(_) | NK::Value(_) | NK::Unary(_) | NK::Comparison(_, _) | NK::Call
                 | NK::List | NK::Tuple | NK::Dict | NK::Set => true,
                 NK::Binary(_, _, bop) => !matches!(bop, BOp::And | BOp::Or),
@@ -33732,89 +34273,26 @@ mod fast_exec {
         }
 
         /// Inspect a `while` loop in one fast pass: returns (has_pure_read, has_get_time_assign, written_locals).
-        fn analyze_while_loop(&mut self, node: &Node) -> (bool, bool, Vec<u16>) {
-            let mut has_pure = false;
-            let mut has_gt_assign = false;
-            let mut written = Vec::new();
-            fn add_target(fc: &mut FnCompiler<'_>, t: &Node, written: &mut Vec<u16>) {
-                match &t.kind {
-                    NK::Value(v) => {
-                        if let VarLoc::Local(lid) = fc.resolve_var(v) {
-                            if !written.contains(&lid) {
-                                written.push(lid);
-                            }
-                        }
-                    }
-                    NK::List | NK::Tuple => {
-                        if let Some(seq) = t.slots.first() {
-                            for el in &seq.slots { add_target(fc, el, written); }
-                        }
-                    }
-                    NK::Bracket => {
-                        if let Some(i) = t.slots.first() { add_target(fc, i, written); }
-                    }
-                    _ => {}
-                }
-            }
-            fn walk(fc: &mut FnCompiler<'_>, n: &Node, has_pure: &mut bool, has_gt_assign: &mut bool, written: &mut Vec<u16>) {
-                match &n.kind {
-                    NK::Call => {
-                        let callee = unwrap_bracket(&n.slots[0]);
-                        match &callee.kind {
-                            NK::Value(nm) => {
-                                if let Some(bidx) = fc.is_unshadowed_builtin(nm) {
-                                    if matches!(
-                                        bidx,
-                                        B_CAN_HARVEST | B_GET_ENTITY_TYPE | B_GET_GROUND_TYPE | B_GET_POS_X
-                                            | B_GET_POS_Y | B_GET_WORLD_SIZE | B_MEASURE | B_CAN_MOVE
-                                            | B_GET_WATER | B_GET_TIME | B_NUM_ITEMS | B_MAX_DRONES
-                                            | B_NUM_UNLOCKED
-                                    ) {
-                                        *has_pure = true;
-                                    }
-                                } else {
-                                    // Dynamic / indirect builtin call could be a pure read. (Nothing is
-                                    // decided here: only the name's resolution, which can add a capture,
-                                    // is kept; the test of what it resolved to read nothing but tables.)
-                                    let _ = fc.resolve_var(nm);
-                                }
-                            }
-                            _ => {}
-                        }
-                    }
-                    NK::Assignment(op) => {
-                        if op.as_ref() == "=" && n.slots.len() == 2 && matches!(&n.slots[0].kind, NK::Value(_)) && is_get_time_call(&n.slots[1]) {
-                            *has_gt_assign = true;
-                        }
-                        add_target(fc, &n.slots[0], written);
-                    }
-                    NK::For => {
-                        add_target(fc, &n.slots[2], written);
-                    }
-                    NK::Def(nm, _) => {
-                        if let VarLoc::Local(lid) = fc.resolve_var(nm) {
-                            if !written.contains(&lid) { written.push(lid); }
-                        }
-                        return; // don't descend into nested def body
-                    }
-                    _ => {}
-                }
-                for s in &n.slots {
-                    walk(fc, s, has_pure, has_gt_assign, written);
-                }
-            }
-            fn stmt_may_continue(n: &Node) -> bool {
-                match &n.kind {
+        fn analyze_while_loop(&mut self, node: &N) -> (bool, bool, Vec<u16>) {
+            fn stmt_may_continue<N: AstNode>(n: &N) -> bool {
+                match n.kind() {
                     NK::Continue => true,
                     NK::Def(..) | NK::For | NK::Branch(true) => false,
-                    _ => n.slots.iter().any(|s| stmt_may_continue(s)),
+                    _ => {
+                        for i in 0..n.num_slots() {
+                            if stmt_may_continue(n.slot(i)) {
+                                return true;
+                            }
+                        }
+                        false
+                    }
                 }
             }
-            fn expr_must_taint(fc: &FnCompiler<'_>, n: &Node) -> bool {
-                match &n.kind {
+            fn expr_must_taint<N: AstNode>(fc: &FnCompiler<'_, '_, N>, n: &N) -> bool {
+                match n.kind() {
                     NK::Call => {
-                        let callee = unwrap_bracket(&n.slots[0]);
-                        if let NK::Value(nm) = &callee.kind {
+                        let callee = ast_unwrap_bracket(n.slot(0));
+                        if let NK::Value(nm) = callee.kind() {
                             if let Some(bidx) = fc.is_unshadowed_builtin(nm) {
                                 if matches!(
                                     bidx,
@@ -33833,30 +34311,45 @@ mod fast_exec {
                                     !m.local_map.contains_key(&k) && !m.cap_map.contains_key(&k)
                                 };
                                 if is_global
-                                    && fc.pb.metas.iter().any(|m| m.fid > 0 && matches!(&m.node.kind, NK::Function { name, .. } if name == nm))
+                                    && fc.pb.func_name_keys.contains(&k)
                                     && !fc.pb.mutated_globals.contains(&k)
                                 {
                                     return true;
                                 }
                             }
-                        } else if let NK::Binary(_, _, BOp::Dot) = &callee.kind {
-                            if let Some(NK::Value(attr)) = callee.slots.get(1).map(|s| &s.kind) {
-                                if matches!(attr.as_ref(), "append" | "pop" | "remove" | "insert" | "add") {
-                                    return true;
+                        } else if let NK::Binary(_, _, BOp::Dot) = callee.kind() {
+                            if callee.num_slots() > 1 {
+                                if let NK::Value(attr) = callee.slot(1).kind() {
+                                    if matches!(attr.as_ref(), "append" | "pop" | "remove" | "insert" | "add") {
+                                        return true;
+                                    }
                                 }
                             }
                         }
-                        n.slots.iter().any(|s| expr_must_taint(fc, s))
+                        for i in 0..n.num_slots() {
+                            if expr_must_taint(fc, n.slot(i)) {
+                                return true;
+                            }
+                        }
+                        false
                     }
-                    NK::Binary(_, _, BOp::And | BOp::Or) => n.slots.first().map_or(false, |s| expr_must_taint(fc, s)),
+                    NK::Binary(_, _, BOp::And | BOp::Or) => n.num_slots() > 0 && expr_must_taint(fc, n.slot(0)),
                     NK::Def(..) => false,
-                    _ => n.slots.iter().any(|s| expr_must_taint(fc, s)),
+                    _ => {
+                        for i in 0..n.num_slots() {
+                            if expr_must_taint(fc, n.slot(i)) {
+                                return true;
+                            }
+                        }
+                        false
+                    }
                 }
             }
-            fn stmt_must_taint(fc: &FnCompiler<'_>, n: &Node) -> bool {
-                match &n.kind {
+            fn stmt_must_taint<N: AstNode>(fc: &FnCompiler<'_, '_, N>, n: &N) -> bool {
+                match n.kind() {
                     NK::Seq => {
-                        for s in &n.slots {
+                        for i in 0..n.num_slots() {
+                            let s = n.slot(i);
                             if stmt_must_taint(fc, s) {
                                 return true;
                             }
@@ -33868,12 +34361,12 @@ mod fast_exec {
                     }
                     NK::For => true,
                     NK::Assignment(_) => {
-                        if let Some(lhs) = n.slots.first() {
-                            let mut l = lhs;
-                            while let NK::Bracket = &l.kind {
-                                if let Some(inner) = l.slots.first() { l = inner; } else { break; }
+                        if n.num_slots() > 0 {
+                            let mut l = n.slot(0);
+                            while let NK::Bracket = l.kind() {
+                                if l.num_slots() > 0 { l = l.slot(0); } else { break; }
                             }
-                            match &l.kind {
+                            match l.kind() {
                                 NK::Binary(_, _, BOp::Index | BOp::Dot) => return true,
                                 NK::Value(nm) if fc.fid != 0 => {
                                     let m = &fc.pb.metas[fc.fid as usize];
@@ -33889,62 +34382,139 @@ mod fast_exec {
                                 _ => {}
                             }
                         }
-                        n.slots.get(1).map_or(false, |rhs| expr_must_taint(fc, rhs))
+                        n.num_slots() > 1 && expr_must_taint(fc, n.slot(1))
                     }
                     NK::Branch(false) => {
-                        if n.slots.first().map_or(false, |c| expr_must_taint(fc, c)) {
+                        if n.num_slots() > 0 && expr_must_taint(fc, n.slot(0)) {
                             return true;
                         }
-                        n.slots.len() > 2
-                            && stmt_must_taint(fc, &n.slots[1])
-                            && stmt_must_taint(fc, &n.slots[2])
+                        n.num_slots() > 2
+                            && stmt_must_taint(fc, n.slot(1))
+                            && stmt_must_taint(fc, n.slot(2))
                     }
-                    NK::Branch(true) => n.slots.first().map_or(false, |c| expr_must_taint(fc, c)),
+                    NK::Branch(true) => n.num_slots() > 0 && expr_must_taint(fc, n.slot(0)),
                     NK::Break | NK::Continue | NK::Return | NK::Pass | NK::Def(..) | NK::Global => false,
                     _ => expr_must_taint(fc, n),
                 }
             }
-            walk(self, node, &mut has_pure, &mut has_gt_assign, &mut written);
-            if has_pure && (expr_must_taint(self, &node.slots[0]) || stmt_must_taint(self, &node.slots[1])) {
-                has_pure = false;
+            // Fast early exit: if every pass of the loop unconditionally taints, has_pure is always
+            // false (and neither has_gt_assign nor written is ever used by the caller), so skip walking!
+            if expr_must_taint(self, node.slot(0)) || stmt_must_taint(self, node.slot(1)) {
+                return (false, false, Vec::new());
             }
+            let mut has_pure = false;
+            let mut has_gt_assign = false;
+            let mut written = Vec::new();
+            let mut written_bits: u128 = 0;
+            fn add_lid(lid: u16, written: &mut Vec<u16>, written_bits: &mut u128) {
+                if lid < 128 {
+                    let bit = 1u128 << lid;
+                    if (*written_bits & bit) == 0 {
+                        *written_bits |= bit;
+                        written.push(lid);
+                    }
+                } else if !written.contains(&lid) {
+                    written.push(lid);
+                }
+            }
+            fn add_target<N: AstNode>(fc: &mut FnCompiler<'_, '_, N>, t: &N, written: &mut Vec<u16>, written_bits: &mut u128) {
+                match t.kind() {
+                    NK::Value(v) => {
+                        if let VarLoc::Local(lid) = fc.resolve_var(v) {
+                            add_lid(lid, written, written_bits);
+                        }
+                    }
+                    NK::List | NK::Tuple => {
+                        if t.num_slots() > 0 {
+                            let seq = t.slot(0);
+                            for i in 0..seq.num_slots() { add_target(fc, seq.slot(i), written, written_bits); }
+                        }
+                    }
+                    NK::Bracket => {
+                        if t.num_slots() > 0 { add_target(fc, t.slot(0), written, written_bits); }
+                    }
+                    _ => {}
+                }
+            }
+            fn walk<N: AstNode>(fc: &mut FnCompiler<'_, '_, N>, n: &N, has_pure: &mut bool, has_gt_assign: &mut bool, written: &mut Vec<u16>, written_bits: &mut u128) {
+                match n.kind() {
+                    NK::Call => {
+                        let callee = ast_unwrap_bracket(n.slot(0));
+                        if let NK::Value(nm) = callee.kind() {
+                            if let Some(bidx) = fc.is_unshadowed_builtin(nm) {
+                                if matches!(
+                                    bidx,
+                                    B_CAN_HARVEST | B_GET_ENTITY_TYPE | B_GET_GROUND_TYPE | B_GET_POS_X
+                                        | B_GET_POS_Y | B_GET_WORLD_SIZE | B_MEASURE | B_CAN_MOVE
+                                        | B_GET_WATER | B_GET_TIME | B_NUM_ITEMS | B_MAX_DRONES
+                                        | B_NUM_UNLOCKED
+                                ) {
+                                    *has_pure = true;
+                                }
+                            }
+                        }
+                    }
+                    NK::Assignment(op) => {
+                        if op.as_ref() == "=" && n.num_slots() == 2 && matches!(n.slot(0).kind(), NK::Value(_)) && ast_is_get_time_call(n.slot(1)) {
+                            *has_gt_assign = true;
+                        }
+                        add_target(fc, n.slot(0), written, written_bits);
+                    }
+                    NK::For => {
+                        add_target(fc, n.slot(2), written, written_bits);
+                    }
+                    NK::Def(nm, _) => {
+                        if let VarLoc::Local(lid) = fc.resolve_var(nm) {
+                            add_lid(lid, written, written_bits);
+                        }
+                        return; // don't descend into nested def body
+                    }
+                    _ => {}
+                }
+                for i in 0..n.num_slots() {
+                    walk(fc, n.slot(i), has_pure, has_gt_assign, written, written_bits);
+                }
+            }
+            walk(self, node, &mut has_pure, &mut has_gt_assign, &mut written, &mut written_bits);
             (has_pure, has_gt_assign, written)
         }
 
-        fn stmt(&mut self, node: &Rc<Node>) {
-            let np = Rc::as_ptr(node);
-            self.note_node(np);
+        fn stmt(&mut self, node: &'tree N) {
+            let npos = node.word_start();
+            self.note_node(npos);
             let mark = self.temp_top;
-            match &node.kind {
+            match node.kind() {
                 NK::Seq => {
-                    for s in &node.slots {
-                        self.stmt(s);
+                    for i in 0..node.num_slots() {
+                        self.stmt(node.slot(i));
                     }
                 }
                 NK::Branch(looping) => self.branch(node, *looping),
                 NK::For => {
-                    let iter_node = &node.slots[0];
+                    self.has_loop = true;
+                    let iter_node = node.slot(0);
                     // Check for specialized `for x in range(a[, b[, c]])`
                     let mut range_spec = false;
-                    if let NK::Call = &iter_node.kind {
-                        let callee = unwrap_bracket(&iter_node.slots[0]);
-                        if let NK::Value(nm) = &callee.kind {
+                    if let NK::Call = iter_node.kind() {
+                        let callee = ast_unwrap_bracket(iter_node.slot(0));
+                        if let NK::Value(nm) = callee.kind() {
                             if self.is_unshadowed_builtin(nm) == Some(B_RANGE) {
-                                if let NK::Seq = &iter_node.slots[1].kind {
-                                    let nargs = iter_node.slots[1].slots.len();
+                                if let NK::Seq = iter_node.slot(1).kind() {
+                                    let args_seq = iter_node.slot(1);
+                                    let nargs = args_seq.num_slots();
                                     if (1..=3).contains(&nargs) {
                                         let arg_start = if nargs == 1 {
-                                            self.expr_reg(&iter_node.slots[1].slots[0])
+                                            self.expr_reg(args_seq.slot(0))
                                         } else {
                                             let s = self.alloc_temps(nargs as u16);
-                                            for (i, a) in iter_node.slots[1].slots.iter().enumerate() {
-                                                self.expr(a, s + i as u16);
+                                            for i in 0..nargs {
+                                                self.expr(args_seq.slot(i), s + i as u16);
                                             }
                                             s
                                         };
-                                        self.note_node(Rc::as_ptr(iter_node));
+                                        self.note_node(iter_node.word_start());
                                         self.emit(FInst::RangeForPrep(arg_start, nargs as u8));
-                                        self.note_node(np);
+                                        self.note_node(npos);
                                         self.emit(FInst::ForRangeInit);
                                         self.temp_top = mark;
                                         range_spec = true;
@@ -33955,13 +34525,13 @@ mod fast_exec {
                     }
                     if !range_spec {
                         let r_it = self.expr_reg(iter_node);
-                        self.note_node(np);
+                        self.note_node(npos);
                         self.emit(FInst::ForInit(r_it));
                         self.temp_top = mark;
                     }
                     let next_pc = self.here();
                     let simple_local = if range_spec {
-                        match &node.slots[2].kind {
+                        match node.slot(2).kind() {
                             NK::Value(v) => match self.resolve_var(v) {
                                 VarLoc::Local(lid) => Some(lid),
                                 _ => None,
@@ -33976,18 +34546,18 @@ mod fast_exec {
                     } else {
                         let r_v = self.alloc_temp();
                         let at = self.emit(FInst::ForNext(r_v, 0));
-                        self.assign_target(&node.slots[2], r_v, AUG_EQ);
+                        self.assign_target(node.slot(2), r_v, AUG_EQ);
                         self.temp_top = mark;
                         at
                     };
                     self.loops.push((Vec::new(), Vec::new()));
-                    self.block(&node.slots[1]);
+                    self.block(node.slot(1));
                     let (brks, conts) = self.loops.pop().unwrap();
                     let tail = self.here();
                     for c in conts {
                         self.patch(c, tail);
                     }
-                    self.note_node(np);
+                    self.note_node(npos);
                     self.emit(FInst::Jump(next_pc));
                     let brk = self.here();
                     for b in brks {
@@ -34001,16 +34571,15 @@ mod fast_exec {
                     let aug = aug_op_code(op);
                     // Direct local target fusion: `x = expr` -> compile `expr` straight into `x`!
                     if aug == AUG_EQ && !self.has_static_local {
-                        if let NK::Value(nm) = &unwrap_bracket(&node.slots[0]).kind {
+                        if let NK::Value(nm) = ast_unwrap_bracket(node.slot(0)).kind() {
                             if let VarLoc::Local(lid) = self.resolve_var(nm) {
-                                let rhs = &node.slots[1];
+                                let rhs = node.slot(1);
                                 if Self::can_target_local(rhs) {
-                                    // If rhs is another plain local `y`, emit StoreLocal(lid, y) directly
-                                    let inner_rhs = unwrap_bracket(rhs);
-                                    if let NK::Value(rnm) = &inner_rhs.kind {
+                                    let inner_rhs = ast_unwrap_bracket(rhs);
+                                    if let NK::Value(rnm) = inner_rhs.kind() {
                                         if self.is_unshadowed_dir(rnm).is_none() {
                                             if let VarLoc::Local(rlid) = self.resolve_var(rnm) {
-                                                self.note_node(np);
+                                                self.note_node(npos);
                                                 self.emit(FInst::StoreLocal(lid, rlid));
                                                 self.temp_top = mark;
                                                 return;
@@ -34026,10 +34595,10 @@ mod fast_exec {
                     }
                     // Direct local augmented-assign with numeric literal: `i += 1`, `x -= 1`, etc.
                     if aug != AUG_EQ && aug <= AUG_FDIV {
-                        if let NK::Value(nm) = &unwrap_bracket(&node.slots[0]).kind {
+                        if let NK::Value(nm) = ast_unwrap_bracket(node.slot(0)).kind() {
                             if let VarLoc::Local(lid) = self.resolve_var(nm) {
-                                if let NK::Literal(V::Num(x)) = &unwrap_bracket(&node.slots[1]).kind {
-                                    self.note_node(np);
+                                if let NK::Literal(V::Num(x)) = ast_unwrap_bracket(node.slot(1)).kind() {
+                                    self.note_node(npos);
                                     self.emit(FInst::AugLocalImm(lid, aug, *x));
                                     self.temp_top = mark;
                                     return;
@@ -34037,13 +34606,13 @@ mod fast_exec {
                             }
                         }
                     }
-                    let r_rhs = self.expr_reg(&node.slots[1]);
-                    self.note_node(np);
-                    self.assign_target(&node.slots[0], r_rhs, aug);
+                    let r_rhs = self.expr_reg(node.slot(1));
+                    self.note_node(npos);
+                    self.assign_target(node.slot(0), r_rhs, aug);
                     self.temp_top = mark;
                 }
                 NK::Def(name, is_static) => {
-                    let cfid = self.pb.fn_by_node[&(Rc::as_ptr(&node.slots[0]) as usize)];
+                    let cfid = self.pb.fn_by_node[&node.slot(0).ptr_id()];
                     match self.resolve_var(name) {
                         VarLoc::Global(gid) => {
                             self.emit(FInst::DefGlobal(gid, cfid, *is_static));
@@ -34066,14 +34635,14 @@ mod fast_exec {
                     }
                 }
                 NK::Return => {
-                    if !node.slots.is_empty() {
-                        let r = self.expr_reg(&node.slots[0]);
-                        self.note_node(np);
+                    if node.num_slots() > 0 {
+                        let r = self.expr_reg(node.slot(0));
+                        self.note_node(npos);
                         self.emit(FInst::Return(r));
                     } else {
                         let r = self.alloc_temp();
                         self.emit(FInst::LoadConst(r, VAL_NONE));
-                        self.note_node(np);
+                        self.note_node(npos);
                         self.emit(FInst::Return(r));
                     }
                     self.temp_top = mark;
@@ -34082,7 +34651,7 @@ mod fast_exec {
                     self.emit(FInst::Pass);
                 }
                 NK::Break | NK::Continue => {
-                    let is_break = matches!(&node.kind, NK::Break);
+                    let is_break = matches!(node.kind(), NK::Break);
                     if self.loops.is_empty() {
                         let at = self.emit(FInst::BrkCont(0));
                         let t = self.here();
@@ -34112,16 +34681,16 @@ mod fast_exec {
             }
         }
 
-        fn try_const_cmp_imm(&self, node: &Rc<Node>, cop: u8) -> Option<u64> {
-            let inner = unwrap_bracket(node);
-            let v = match &inner.kind {
+        fn try_const_cmp_imm(&self, node: &N, cop: u8) -> Option<u64> {
+            let inner = ast_unwrap_bracket(node);
+            let v = match inner.kind() {
                 NK::Literal(V::None) => VAL_NONE,
                 NK::Literal(V::Num(x)) => val_num(*x),
                 NK::Literal(V::Dir(d)) => val_dir(*d),
                 NK::Literal(V::Const(ns, nm)) => val_const(*ns, nm),
                 NK::Value(name) => val_dir(self.is_unshadowed_dir(name)?),
                 NK::Binary(_, _, BOp::Dot) => {
-                    if let (NK::Value(bname), NK::Value(mname)) = (&inner.slots[0].kind, &inner.slots[1].kind) {
+                    if let (NK::Value(bname), NK::Value(mname)) = (inner.slot(0).kind(), inner.slot(1).kind()) {
                         let ns = self.is_unshadowed_bag(bname)?;
                         bag_eval64(ns, mname).ok()?
                     } else {
@@ -34139,17 +34708,17 @@ mod fast_exec {
             }
         }
 
-        fn emit_cond_first(&mut self, cond: &Rc<Node>, items_spin: bool) -> (usize, Option<usize>) {
+        fn emit_cond_first(&mut self, cond: &'tree N, items_spin: bool) -> (usize, Option<usize>) {
             let mark = self.temp_top;
-            let inner = unwrap_bracket(cond);
-            if let NK::Comparison(ops, cops) = &inner.kind {
-                if ops.len() == 1 && inner.slots.len() == 2 {
+            let inner = ast_unwrap_bracket(cond);
+            if let NK::Comparison(ops, cops) = inner.kind() {
+                if ops.len() == 1 && inner.num_slots() == 2 {
                     self.try_register_cmp_gates(inner, ops);
                     let cop = cop_to_u8(cops[0]);
-                    if let Some(imm) = self.try_const_cmp_imm(&inner.slots[1], cop) {
-                        let ra = self.expr_reg(&inner.slots[0]);
+                    if let Some(imm) = self.try_const_cmp_imm(inner.slot(1), cop) {
+                        let ra = self.expr_reg(inner.slot(0));
                         let dst_tmp = self.alloc_temp();
-                        self.note_node(Rc::as_ptr(inner));
+                        self.note_node(inner.word_start());
                         let cidx = self.cmp_consts.len() as u32;
                         self.cmp_consts.push(imm);
                         let code = cop | if items_spin { 0x80 } else { 0 };
@@ -34158,10 +34727,10 @@ mod fast_exec {
                         self.temp_top = mark;
                         return (j1, Some(j2));
                     }
-                    let ra = self.expr_reg(&inner.slots[0]);
-                    let rb = self.expr_reg(&inner.slots[1]);
+                    let ra = self.expr_reg(inner.slot(0));
+                    let rb = self.expr_reg(inner.slot(1));
                     let dst_tmp = self.alloc_temp();
-                    self.note_node(Rc::as_ptr(inner));
+                    self.note_node(inner.word_start());
                     let code = cop | if items_spin { 0x80 } else { 0 };
                     let j1 = self.emit(FInst::CmpJumpFirst(ra, rb, dst_tmp, code, 0));
                     let j2 = self.emit(FInst::CondJumpFirst(dst_tmp, 0, items_spin));
@@ -34175,16 +34744,16 @@ mod fast_exec {
             (at, None)
         }
 
-        fn emit_loop_cond(&mut self, cond: &Rc<Node>, body_pc: u32, items_spin: bool) -> usize {
+        fn emit_loop_cond(&mut self, cond: &'tree N, body_pc: u32, items_spin: bool) -> usize {
             let mark = self.temp_top;
-            let inner = unwrap_bracket(cond);
-            if let NK::Comparison(ops, cops) = &inner.kind {
-                if ops.len() == 1 && inner.slots.len() == 2 {
+            let inner = ast_unwrap_bracket(cond);
+            if let NK::Comparison(ops, cops) = inner.kind() {
+                if ops.len() == 1 && inner.num_slots() == 2 {
                     self.try_register_cmp_gates(inner, ops);
                     let cop = cop_to_u8(cops[0]);
-                    if let Some(imm) = self.try_const_cmp_imm(&inner.slots[1], cop) {
-                        let ra = self.expr_reg(&inner.slots[0]);
-                        self.note_node(Rc::as_ptr(inner));
+                    if let Some(imm) = self.try_const_cmp_imm(inner.slot(1), cop) {
+                        let ra = self.expr_reg(inner.slot(0));
+                        self.note_node(inner.word_start());
                         let cidx = self.cmp_consts.len() as u32;
                         self.cmp_consts.push(imm);
                         let code = cop | if items_spin { 0x80 } else { 0 };
@@ -34192,9 +34761,9 @@ mod fast_exec {
                         self.temp_top = mark;
                         return at;
                     }
-                    let ra = self.expr_reg(&inner.slots[0]);
-                    let rb = self.expr_reg(&inner.slots[1]);
-                    self.note_node(Rc::as_ptr(inner));
+                    let ra = self.expr_reg(inner.slot(0));
+                    let rb = self.expr_reg(inner.slot(1));
+                    self.note_node(inner.word_start());
                     let code = cop | if items_spin { 0x80 } else { 0 };
                     let at = self.emit(FInst::CmpLoopCond(ra, rb, code, body_pc, 0));
                     self.temp_top = mark;
@@ -34207,10 +34776,13 @@ mod fast_exec {
             at
         }
 
-        fn branch(&mut self, node: &Rc<Node>, looping: bool) {
-            let np = Rc::as_ptr(node);
-            let wait_name = if looping { busy_wait_name(node) } else { None };
-            let items_spin = looping && wait_name.is_none() && is_items_spin(node);
+        fn branch(&mut self, node: &'tree N, looping: bool) {
+            if looping {
+                self.has_loop = true;
+            }
+            let npos = node.word_start();
+            let wait_name = if looping { ast_busy_wait_name(node) } else { None };
+            let items_spin = looping && wait_name.is_none() && ast_is_items_spin(node);
             let loop_id = if looping && wait_name.is_none() && !items_spin && self.fid != 0 {
                 let (has_pure, has_gt_assign, written) = self.analyze_while_loop(node);
                 if has_pure {
@@ -34234,24 +34806,24 @@ mod fast_exec {
                 };
                 atom.map(|deadline| {
                     let idx = self.wait_times.len() as u32;
-                    let period = wait_period(node) as i64;
+                    let period = ast_wait_period(node) as i64;
                     self.wait_times.push(WaitTimeInfo { deadline, period });
                     idx
                 })
             } else {
                 None
             };
-            let lit = is_literal_node(&node.slots[0]).and_then(|v| is_true_value(&v).ok());
+            let lit = ast_is_literal(node.slot(0)).and_then(|v| is_true_value(&v).ok());
             // First pass
             let (jf_first, jf_first2) = match lit {
                 Some(b) => (self.emit(FInst::IfLit(b, 0)), None),
-                None => self.emit_cond_first(&node.slots[0], items_spin),
+                None => self.emit_cond_first(node.slot(0), items_spin),
             };
             let body_pc = self.here();
             if looping {
                 self.loops.push((Vec::new(), Vec::new()));
             }
-            self.block(&node.slots[1]);
+            self.block(node.slot(1));
             let mut jf_later = None;
             let mut to_end = Vec::new();
             if looping {
@@ -34260,7 +34832,7 @@ mod fast_exec {
                 for c in conts {
                     self.patch(c, tail);
                 }
-                self.note_node(np);
+                self.note_node(npos);
                 self.emit(FInst::YieldPoint);
                 if let Some(widx) = wait_time_idx {
                     if lit.is_none() {
@@ -34281,11 +34853,11 @@ mod fast_exec {
                         jf_later = Some(self.emit(FInst::Jump(0)));
                     }
                     None => {
-                        jf_later = Some(self.emit_loop_cond(&node.slots[0], body_pc, items_spin));
+                        jf_later = Some(self.emit_loop_cond(node.slot(0), body_pc, items_spin));
                     }
                 }
                 to_end = brks;
-            } else if node.slots.len() > 2 {
+            } else if node.num_slots() > 2 {
                 to_end.push(self.emit(FInst::Jump(0)));
             }
             let else_at = self.here();
@@ -34296,8 +34868,8 @@ mod fast_exec {
             if let Some(j) = jf_later {
                 self.patch(j, else_at);
             }
-            if node.slots.len() > 2 {
-                self.block(&node.slots[2]);
+            if node.num_slots() > 2 {
+                self.block(node.slot(2));
             }
             let end = self.here();
             for j in to_end {
@@ -34305,10 +34877,10 @@ mod fast_exec {
             }
         }
 
-        fn assign_target(&mut self, lhs: &Rc<Node>, r_rhs: u16, aug: u8) {
-            let lp = Rc::as_ptr(lhs);
+        fn assign_target(&mut self, lhs: &'tree N, r_rhs: u16, aug: u8) {
+            let lpos = lhs.word_start();
             let mark = self.temp_top;
-            match &lhs.kind {
+            match lhs.kind() {
                 NK::Value(name) => match self.resolve_var(name) {
                     VarLoc::Local(lid) => {
                         if aug == AUG_EQ {
@@ -34340,31 +34912,31 @@ mod fast_exec {
                     }
                 },
                 NK::Binary(bop, _, _) => {
-                    let r_obj = self.expr_reg(&lhs.slots[0]);
+                    let r_obj = self.expr_reg(lhs.slot(0));
                     if bop.as_ref() == "." {
-                        self.note_node(lp);
-                        if let NK::Value(m) = &lhs.slots[1].kind {
+                        self.note_node(lpos);
+                        if let NK::Value(m) = lhs.slot(1).kind() {
                             let sidx = self.pb.intern_attr_str(m);
                             self.emit(FInst::StoreAttr(r_obj, sidx, r_rhs, aug));
                         } else {
                             self.emit(FInst::Fail(3));
                         }
                     } else if bop.as_ref() == "[]" {
-                        self.note_node(lp);
+                        self.note_node(lpos);
                         self.emit(FInst::CheckIndexable(r_obj));
-                        let ix = &lhs.slots[1];
-                        if matches!(ix.kind, NK::Seq) && ix.slots.len() == 1 {
-                            let r_idx = self.expr_reg(&ix.slots[0]);
+                        let ix = lhs.slot(1);
+                        if matches!(ix.kind(), NK::Seq) && ix.num_slots() == 1 {
+                            let r_idx = self.expr_reg(ix.slot(0));
                             self.emit(FInst::SetIdx(r_obj, r_idx, r_rhs, aug));
-                        } else if matches!(ix.kind, NK::Seq) {
-                            let nargs = ix.slots.len();
+                        } else if matches!(ix.kind(), NK::Seq) {
+                            let nargs = ix.num_slots();
                             if nargs > 250 {
                                 self.pb.unsupported = true;
                                 return;
                             }
                             let start = self.alloc_temps(nargs as u16);
-                            for (i, s) in ix.slots.iter().enumerate() {
-                                self.expr(s, start + i as u16);
+                            for i in 0..nargs {
+                                self.expr(ix.slot(i), start + i as u16);
                             }
                             self.emit(FInst::SetSlice(r_obj, start, nargs as u8, r_rhs, aug));
                         } else {
@@ -34372,50 +34944,51 @@ mod fast_exec {
                             self.emit(FInst::SetIdx(r_obj, r_idx, r_rhs, aug));
                         }
                     } else {
-                        self.note_node(lp);
+                        self.note_node(lpos);
                         self.emit(FInst::Fail(2));
                     }
                     self.temp_top = mark;
                 }
                 NK::List | NK::Tuple => {
-                    let els = &lhs.slots[0].slots;
-                    if els.len() > 1024 {
+                    let seq = lhs.slot(0);
+                    let nels = seq.num_slots();
+                    if nels > 1024 {
                         self.pb.unsupported = true;
                         return;
                     }
-                    if aug == AUG_EQ && els.len() == 2 {
-                        let e0 = unwrap_bracket(&els[0]);
-                        let e1 = unwrap_bracket(&els[1]);
-                        if let (NK::Value(n0), NK::Value(n1)) = (&e0.kind, &e1.kind) {
+                    if aug == AUG_EQ && nels == 2 {
+                        let e0 = ast_unwrap_bracket(seq.slot(0));
+                        let e1 = ast_unwrap_bracket(seq.slot(1));
+                        if let (NK::Value(n0), NK::Value(n1)) = (e0.kind(), e1.kind()) {
                             if let (VarLoc::Local(la), VarLoc::Local(lb)) = (self.resolve_var(n0), self.resolve_var(n1)) {
-                                self.note_node(lp);
+                                self.note_node(lpos);
                                 self.emit(FInst::Unpack2(r_rhs, la, lb));
                                 self.temp_top = mark;
                                 return;
                             }
                         }
                     }
-                    let base = self.alloc_temps(els.len() as u16);
-                    self.note_node(lp);
-                    self.emit(FInst::Unpack(r_rhs, base, els.len() as u16));
-                    for (i, el) in els.iter().enumerate() {
-                        self.assign_target(el, base + i as u16, aug);
+                    let base = self.alloc_temps(nels as u16);
+                    self.note_node(lpos);
+                    self.emit(FInst::Unpack(r_rhs, base, nels as u16));
+                    for i in 0..nels {
+                        self.assign_target(seq.slot(i), base + i as u16, aug);
                     }
                     self.temp_top = mark;
                 }
-                NK::Bracket => self.assign_target(&lhs.slots[0], r_rhs, aug),
+                NK::Bracket => self.assign_target(lhs.slot(0), r_rhs, aug),
                 _ => {
                     self.emit(FInst::Fail(2));
                 }
             }
         }
 
-        fn expr(&mut self, node: &Rc<Node>, dst: u16) {
-            let np = Rc::as_ptr(node);
-            self.note_node(np);
+        fn expr(&mut self, node: &'tree N, dst: u16) {
+            let npos = node.word_start();
+            self.note_node(npos);
             let mark = self.temp_top;
-            match &node.kind {
-                NK::Bracket => self.expr(&node.slots[0], dst),
+            match node.kind() {
+                NK::Bracket => self.expr(node.slot(0), dst),
                 NK::Literal(v) => match v {
                     V::None => { self.emit(FInst::LoadConst(dst, VAL_NONE)); }
                     V::Bool(b) => { self.emit(FInst::LoadConst(dst, val_bool(*b))); }
@@ -34442,8 +35015,8 @@ mod fast_exec {
                     }
                 }
                 NK::Unary(op) => {
-                    let r = self.expr_reg(&node.slots[0]);
-                    self.note_node(np);
+                    let r = self.expr_reg(node.slot(0));
+                    self.note_node(npos);
                     match op.as_ref() {
                         "+" => { self.emit(FInst::UnaryPos(dst, r)); }
                         "-" => { self.emit(FInst::UnaryNeg(dst, r)); }
@@ -34453,21 +35026,21 @@ mod fast_exec {
                 }
                 NK::Binary(_, _, bop) => match bop {
                     BOp::And | BOp::Or => {
-                        self.expr(&node.slots[0], dst);
-                        self.note_node(np);
+                        self.expr(node.slot(0), dst);
+                        self.note_node(npos);
                         let jmp = if *bop == BOp::And {
                             self.emit(FInst::JumpIfFalseCharge(dst, 0))
                         } else {
                             self.emit(FInst::JumpIfTrueCharge(dst, 0))
                         };
-                        self.expr(&node.slots[1], dst);
-                        self.note_node(np);
+                        self.expr(node.slot(1), dst);
+                        self.note_node(npos);
                         self.emit(FInst::Charge(1));
                         let end = self.here();
                         self.patch(jmp, end);
                     }
                     BOp::Dot => {
-                        if let (NK::Value(bname), NK::Value(mname)) = (&node.slots[0].kind, &node.slots[1].kind) {
+                        if let (NK::Value(bname), NK::Value(mname)) = (node.slot(0).kind(), node.slot(1).kind()) {
                             if let Some(ns) = self.is_unshadowed_bag(bname) {
                                 if let Ok(v) = bag_eval64(ns, mname) {
                                     self.emit(FInst::LoadConstStatic(dst, v));
@@ -34475,9 +35048,9 @@ mod fast_exec {
                                 }
                             }
                         }
-                        let r_obj = self.expr_reg(&node.slots[0]);
-                        self.note_node(np);
-                        if let NK::Value(mname) = &node.slots[1].kind {
+                        let r_obj = self.expr_reg(node.slot(0));
+                        self.note_node(npos);
+                        if let NK::Value(mname) = node.slot(1).kind() {
                             let sidx = self.pb.intern_attr_str(mname);
                             let fgid = self.pb.global_map.get(&name_key(mname)).copied().unwrap_or(u32::MAX);
                             self.emit(FInst::DotAttr(dst, r_obj, sidx, fgid));
@@ -34487,55 +35060,55 @@ mod fast_exec {
                         self.temp_top = mark;
                     }
                     BOp::Index => {
-                        let r_obj = self.expr_reg(&node.slots[0]);
-                        let ix = &node.slots[1];
-                        let single_ix = if matches!(ix.kind, NK::Seq) && ix.slots.len() == 1 {
-                            Some(&ix.slots[0])
-                        } else if !matches!(ix.kind, NK::Seq) {
+                        let r_obj = self.expr_reg(node.slot(0));
+                        let ix = node.slot(1);
+                        let single_ix = if matches!(ix.kind(), NK::Seq) && ix.num_slots() == 1 {
+                            Some(ix.slot(0))
+                        } else if !matches!(ix.kind(), NK::Seq) {
                             Some(ix)
                         } else {
                             None
                         };
                         if let Some(s_ix) = single_ix {
-                            if let NK::Literal(V::Num(x)) = &unwrap_bracket(s_ix).kind {
+                            if let NK::Literal(V::Num(x)) = ast_unwrap_bracket(s_ix).kind() {
                                 if *x >= 0.0 && *x <= 65535.0 && x.fract() == 0.0 {
-                                    self.note_node(np);
+                                    self.note_node(npos);
                                     self.emit(FInst::GetIdxImm(dst, r_obj, *x as u16));
                                     self.temp_top = mark;
                                     return;
                                 }
                             }
                             let r_idx = self.expr_reg(s_ix);
-                            self.note_node(np);
+                            self.note_node(npos);
                             self.emit(FInst::GetIdx(dst, r_obj, r_idx));
                         } else {
-                            let nargs = ix.slots.len();
+                            let nargs = ix.num_slots();
                             if nargs > 250 {
                                 self.pb.unsupported = true;
                                 return;
                             }
                             let start = self.alloc_temps(nargs as u16);
-                            for (i, s) in ix.slots.iter().enumerate() {
-                                self.expr(s, start + i as u16);
+                            for i in 0..nargs {
+                                self.expr(ix.slot(i), start + i as u16);
                             }
-                            self.note_node(np);
+                            self.note_node(npos);
                             self.emit(FInst::Slice(dst, r_obj, start, nargs as u8));
                         }
                         self.temp_top = mark;
                     }
                     _ => {
                         if matches!(bop, BOp::Add | BOp::Sub) {
-                            if let NK::Literal(V::Num(x)) = &unwrap_bracket(&node.slots[1]).kind {
-                                let ra = self.expr_reg(&node.slots[0]);
-                                self.note_node(np);
+                            if let NK::Literal(V::Num(x)) = ast_unwrap_bracket(node.slot(1)).kind() {
+                                let ra = self.expr_reg(node.slot(0));
+                                self.note_node(npos);
                                 self.emit(if *bop == BOp::Add { FInst::AddImm(dst, ra, *x) } else { FInst::SubImm(dst, ra, *x) });
                                 self.temp_top = mark;
                                 return;
                             }
                         }
-                        let ra = self.expr_reg(&node.slots[0]);
-                        let rb = self.expr_reg(&node.slots[1]);
-                        self.note_node(np);
+                        let ra = self.expr_reg(node.slot(0));
+                        let rb = self.expr_reg(node.slot(1));
+                        self.note_node(npos);
                         let inst = match bop {
                             BOp::Add => FInst::Add(dst, ra, rb),
                             BOp::Sub => FInst::Sub(dst, ra, rb),
@@ -34551,76 +35124,78 @@ mod fast_exec {
                     }
                 },
                 NK::Comparison(ops, cops) => {
-                    if ops.len() == 1 && node.slots.len() == 2 {
+                    if ops.len() == 1 && node.num_slots() == 2 {
                         self.try_register_cmp_gates(node, ops);
-                        let ra = self.expr_reg(&node.slots[0]);
-                        let rb = self.expr_reg(&node.slots[1]);
-                        self.note_node(np);
+                        let ra = self.expr_reg(node.slot(0));
+                        let rb = self.expr_reg(node.slot(1));
+                        self.note_node(npos);
                         self.emit(FInst::Cmp2(dst, ra, rb, cop_to_u8(cops[0])));
                     } else {
-                        let n = node.slots.len();
+                        let n = node.num_slots();
                         if n > 250 {
                             self.pb.unsupported = true;
                             return;
                         }
                         let base = self.alloc_temps(n as u16);
-                        for (i, s) in node.slots.iter().enumerate() {
-                            self.expr(s, base + i as u16);
+                        for i in 0..n {
+                            self.expr(node.slot(i), base + i as u16);
                         }
                         let cidx = self.cmp_chains.len() as u32;
                         self.cmp_chains.push(cops.iter().map(|&c| cop_to_u8(c)).collect());
-                        self.note_node(np);
+                        self.note_node(npos);
                         self.emit(FInst::CmpChain(dst, base, cidx));
                     }
                     self.temp_top = mark;
                 }
                 NK::Call => {
-                    let args_node = &node.slots[1];
-                    let arg_slots: &[Rc<Node>] = match &args_node.kind {
-                        NK::Seq => &args_node.slots,
-                        _ => std::slice::from_ref(args_node),
-                    };
-                    if arg_slots.len() > 250 {
+                    let args_node = node.slot(1);
+                    let is_seq_args = matches!(args_node.kind(), NK::Seq);
+                    let arg_count = if is_seq_args { args_node.num_slots() } else { 1 };
+                    if arg_count > 250 {
                         self.pb.unsupported = true;
                         return;
                     }
-                    let argc = arg_slots.len() as u8;
-                    let callee = unwrap_bracket(&node.slots[0]);
+                    let argc = arg_count as u8;
+                    let callee = ast_unwrap_bracket(node.slot(0));
                     // 1. Direct unshadowed builtin
-                    if let NK::Value(nm) = &callee.kind {
+                    if let NK::Value(nm) = callee.kind() {
                         if let Some(bidx) = self.is_unshadowed_builtin(nm) {
                             let arg_start = if argc == 1 {
-                                self.expr_reg(&arg_slots[0])
+                                let a0 = if is_seq_args { args_node.slot(0) } else { args_node };
+                                self.expr_reg(a0)
                             } else {
                                 let s = self.alloc_temps(argc as u16);
-                                for (i, a) in arg_slots.iter().enumerate() {
-                                    self.expr(a, s + i as u16);
+                                for i in 0..arg_count {
+                                    let ai = if is_seq_args { args_node.slot(i) } else { args_node };
+                                    self.expr(ai, s + i as u16);
                                 }
                                 s
                             };
-                            let gate_tag = self.call_gates.get(&(np as usize)).copied().unwrap_or(0);
-                            self.note_node(np);
+                            let gate_tag = self.call_gates.get(&node.ptr_id()).copied().unwrap_or(0);
+                            self.note_node(npos);
                             self.emit(FInst::CallBuiltin(dst, bidx, arg_start, argc, gate_tag));
                             self.temp_top = mark;
                             return;
                         }
                     }
                     // 2. Direct unshadowed builtin method: obj.append/add/remove/pop/insert(...)
-                    if let NK::Binary(_, _, BOp::Dot) = &callee.kind {
-                        if let NK::Value(mnm) = &callee.slots[1].kind {
+                    if let NK::Binary(_, _, BOp::Dot) = callee.kind() {
+                        if let NK::Value(mnm) = callee.slot(1).kind() {
                             if let Some(bidx) = is_method_builtin(mnm) {
                                 if self.is_unshadowed_builtin(mnm).is_some() {
-                                    let r_obj = self.expr_reg(&callee.slots[0]);
+                                    let r_obj = self.expr_reg(callee.slot(0));
                                     let arg_start = if argc == 1 {
-                                        self.expr_reg(&arg_slots[0])
+                                        let a0 = if is_seq_args { args_node.slot(0) } else { args_node };
+                                        self.expr_reg(a0)
                                     } else {
                                         let s = self.alloc_temps(argc as u16);
-                                        for (i, a) in arg_slots.iter().enumerate() {
-                                            self.expr(a, s + i as u16);
+                                        for i in 0..arg_count {
+                                            let ai = if is_seq_args { args_node.slot(i) } else { args_node };
+                                            self.expr(ai, s + i as u16);
                                         }
                                         s
                                     };
-                                    self.note_node(np);
+                                    self.note_node(npos);
                                     self.emit(FInst::CallMethod(dst, bidx, r_obj, arg_start, argc));
                                     self.temp_top = mark;
                                     return;
@@ -34629,26 +35204,28 @@ mod fast_exec {
                         }
                     }
                     // 3. Direct global function / variable call
-                    if let NK::Value(nm) = &callee.kind {
+                    if let NK::Value(nm) = callee.kind() {
                         if let VarLoc::Global(gid) = self.resolve_var(nm) {
                             let arg_start = if argc == 1 {
-                                self.expr_reg(&arg_slots[0])
+                                let a0 = if is_seq_args { args_node.slot(0) } else { args_node };
+                                self.expr_reg(a0)
                             } else {
                                 let s = self.alloc_temps(argc as u16);
-                                for (i, a) in arg_slots.iter().enumerate() {
-                                    self.expr(a, s + i as u16);
+                                for i in 0..arg_count {
+                                    let ai = if is_seq_args { args_node.slot(i) } else { args_node };
+                                    self.expr(ai, s + i as u16);
                                 }
                                 s
                             };
-                            self.note_node(np);
+                            self.note_node(npos);
                             self.emit(FInst::CallGlobal(dst, gid, arg_start, argc));
                             self.temp_top = mark;
                             return;
                         }
                     }
                     // 4. General dynamic call (local/closure/expression)
-                    let r_fn = self.expr_reg(&node.slots[0]);
-                    let static_local = match &callee.kind {
+                    let r_fn = self.expr_reg(node.slot(0));
+                    let static_local = match callee.kind() {
                         NK::Value(nm) => match self.resolve_var(nm) {
                             VarLoc::Local(lid) | VarLoc::Cell(lid) => lid as i32,
                             _ => -1,
@@ -34656,37 +35233,41 @@ mod fast_exec {
                         _ => -1,
                     };
                     let arg_start = if argc == 1 {
-                        self.expr_reg(&arg_slots[0])
+                        let a0 = if is_seq_args { args_node.slot(0) } else { args_node };
+                        self.expr_reg(a0)
                     } else {
                         let s = self.alloc_temps(argc as u16);
-                        for (i, a) in arg_slots.iter().enumerate() {
-                            self.expr(a, s + i as u16);
+                        for i in 0..arg_count {
+                            let ai = if is_seq_args { args_node.slot(i) } else { args_node };
+                            self.expr(ai, s + i as u16);
                         }
                         s
                     };
-                    self.note_node(np);
+                    self.note_node(npos);
                     self.emit(FInst::CallDyn(dst, r_fn, arg_start, argc, static_local));
                     self.temp_top = mark;
                 }
                 NK::List | NK::Tuple | NK::Dict | NK::Set => {
-                    let els = match &node.slots[0].kind {
-                        NK::Seq => &node.slots[0].slots,
-                        _ => { self.pb.unsupported = true; return; }
-                    };
-                    if els.len() > 4096 {
+                    let seq = node.slot(0);
+                    if !matches!(seq.kind(), NK::Seq) {
                         self.pb.unsupported = true;
                         return;
                     }
-                    let base = self.alloc_temps(els.len() as u16);
-                    for (i, el) in els.iter().enumerate() {
-                        self.expr(el, base + i as u16);
+                    let nels = seq.num_slots();
+                    if nels > 4096 {
+                        self.pb.unsupported = true;
+                        return;
                     }
-                    self.note_node(np);
-                    match &node.kind {
-                        NK::List => { self.emit(FInst::MkList(dst, base, els.len() as u16)); }
-                        NK::Tuple => { self.emit(FInst::MkTuple(dst, base, els.len() as u16)); }
-                        NK::Dict => { self.emit(FInst::MkDict(dst, base, (els.len() / 2) as u16)); }
-                        _ => { self.emit(FInst::MkSet(dst, base, els.len() as u16)); }
+                    let base = self.alloc_temps(nels as u16);
+                    for i in 0..nels {
+                        self.expr(seq.slot(i), base + i as u16);
+                    }
+                    self.note_node(npos);
+                    match node.kind() {
+                        NK::List => { self.emit(FInst::MkList(dst, base, nels as u16)); }
+                        NK::Tuple => { self.emit(FInst::MkTuple(dst, base, nels as u16)); }
+                        NK::Dict => { self.emit(FInst::MkDict(dst, base, (nels / 2) as u16)); }
+                        _ => { self.emit(FInst::MkSet(dst, base, nels as u16)); }
                     }
                     self.temp_top = mark;
                 }
@@ -34702,17 +35283,6 @@ mod fast_exec {
         }
     }
 
-    fn unwrap_bracket(mut n: &Rc<Node>) -> &Rc<Node> {
-        while let NK::Bracket = &n.kind {
-            if n.slots.len() == 1 {
-                n = &n.slots[0];
-            } else {
-                break;
-            }
-        }
-        n
-    }
-
     thread_local! {
         static FAST_PROGS: RefCell<FxMap<usize, Option<std::sync::Arc<FProgram>>>> = RefCell::new(FxMap::default());
         static STR_POOLS: RefCell<FxMap<usize, Vec<u64>>> = RefCell::new(FxMap::default());
@@ -34722,35 +35292,19 @@ mod fast_exec {
     static SHARED_PROGS: std::sync::OnceLock<std::sync::Mutex<FxMap<(String, u64), SharedProgCell>>> =
         std::sync::OnceLock::new();
 
-    fn hash_str_u64(s: &str) -> u64 {
-        let b = s.as_bytes();
-        let mut h: u64 = 0xcbf29ce484222325 ^ (b.len() as u64);
-        let mut chunks = b.chunks_exact(8);
-        for c in chunks.by_ref() {
-            let w = u64::from_le_bytes([c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7]]);
-            h = (h ^ w).wrapping_mul(0x9e3779b97f4a7c15);
-            h ^= h >> 33;
-        }
-        for &x in chunks.remainder() {
-            h = (h ^ (x as u64)).wrapping_mul(0x100000001b3);
-        }
-        h ^ (h >> 33)
-    }
-
     static FORGOTTEN_TREES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
     thread_local! {
-        /// The trees of the first scripts compiled (see get_or_compile_shared), on the thread
-        /// that parsed them (their names are this thread's interned strings): let go of when the
-        /// script is evicted (purge_thread), never at thread exit.
-        static KEPT_TREES: std::mem::ManuallyDrop<RefCell<Vec<((String, u64), Rc<Node>)>>> =
+        /// The PN trees of the first scripts compiled (see get_or_compile_shared), on the thread
+        /// that parsed them: let go of when the script is evicted (purge_thread), never at thread exit.
+        static KEPT_PNS: std::mem::ManuallyDrop<RefCell<Vec<((String, u64), PN)>>> =
             std::mem::ManuallyDrop::new(RefCell::new(Vec::new()));
     }
 
     /// evict_script: the process-wide compiled program of module `name` with text `code` is let
     /// go of (each thread's own references go in purge_thread). Returns the key's text hash.
     pub fn evict_shared(name: &str, code: &str) -> u64 {
-        let h = hash_str_u64(code);
+        let h = run_cache::hash_bytes(code.as_bytes()).0;
         let cell = SHARED_PROGS.get().and_then(|m| m.lock().unwrap().remove(&(name.to_string(), h)));
         drop(cell);
         h
@@ -34784,13 +35338,622 @@ mod fast_exec {
                 }
             }
         }
-        let trees: Vec<Rc<Node>> = KEPT_TREES.with(|t| {
+        let trees: Vec<PN> = KEPT_PNS.with(|t| {
             let mut t = t.borrow_mut();
             let (gone, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut *t).into_iter().partition(|e| e.0 .0 == name && e.0 .1 == hash);
             *t = kept;
             gone.into_iter().map(|e| e.1).collect()
         });
         drop(trees);
+    }
+
+    // ---- Serialized FProgram Disk Cache (~/.cache/tfwr_sim_prog/<hash>.fprog) ---------------
+    mod prog_cache {
+        use super::*;
+        use std::sync::atomic::{AtomicU64, Ordering};
+
+        const MAGIC: &[u8; 8] = b"TFWRFP2\n";
+        const HEADER_LEN: usize = 48; // MAGIC(8) + key(16) + sizeof_finst(4) + alignof_finst(4) + payload_chk(16)
+        const _: () = assert!(std::mem::size_of::<(u32, u32)>() == 8);
+        static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+
+        fn cache_dir() -> Option<&'static std::path::PathBuf> {
+            static DIR: std::sync::OnceLock<Option<std::path::PathBuf>> = std::sync::OnceLock::new();
+            DIR.get_or_init(|| {
+                if std::env::var("TFWR_PROG_CACHE").map_or(false, |v| v == "0" || v.is_empty()) {
+                    return None;
+                }
+                if run_cache::diag_slow_active() {
+                    return None;
+                }
+                let dir = match std::env::var_os("TFWR_PROG_CACHE_DIR") {
+                    Some(d) if !d.is_empty() => std::path::PathBuf::from(d),
+                    _ => {
+                        let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"))?;
+                        std::path::PathBuf::from(home).join(".cache").join("tfwr_sim_prog")
+                    }
+                };
+                if std::fs::create_dir_all(&dir).is_err() {
+                    return None;
+                }
+                Some(dir)
+            })
+            .as_ref()
+        }
+
+        #[inline]
+        fn make_key(name: &str, code_hash: run_cache::Key) -> run_cache::Key {
+            let src = run_cache::source_key();
+            let mut h = run_cache::H::new();
+            h.bytes(MAGIC);
+            h.u64(src.0);
+            h.u64(src.1);
+            h.u64(code_hash.0);
+            h.u64(code_hash.1);
+            h.str(name);
+            h.done()
+        }
+
+        fn path_for(dir: &std::path::Path, k: run_cache::Key) -> std::path::PathBuf {
+            dir.join(format!("{:016x}{:016x}.fprog", k.0, k.1))
+        }
+
+        struct W(Vec<u8>);
+        impl W {
+            #[inline(always)] fn u8(&mut self, v: u8) { self.0.push(v); }
+            #[inline(always)] fn i8(&mut self, v: i8) { self.0.push(v as u8); }
+            #[inline(always)] fn bool(&mut self, v: bool) { self.0.push(v as u8); }
+            #[inline(always)] fn u16(&mut self, v: u16) { self.0.extend_from_slice(&v.to_le_bytes()); }
+            #[inline(always)] fn u32(&mut self, v: u32) { self.0.extend_from_slice(&v.to_le_bytes()); }
+            #[inline(always)] fn u64(&mut self, v: u64) { self.0.extend_from_slice(&v.to_le_bytes()); }
+            #[inline(always)] fn i64(&mut self, v: i64) { self.0.extend_from_slice(&v.to_le_bytes()); }
+            #[inline(always)] fn f64(&mut self, v: f64) { self.u64(v.to_bits()); }
+            #[inline] fn str(&mut self, s: &str) {
+                self.u32(s.len() as u32);
+                self.0.extend_from_slice(s.as_bytes());
+            }
+            fn str_vec(&mut self, v: &[Box<str>]) {
+                self.u32(v.len() as u32);
+                for s in v { self.str(s); }
+            }
+            fn u16_vec(&mut self, v: &[u16]) {
+                self.u32(v.len() as u32);
+                #[cfg(target_endian = "little")]
+                unsafe {
+                    let bytes = std::slice::from_raw_parts(v.as_ptr() as *const u8, v.len() * 2);
+                    self.0.extend_from_slice(bytes);
+                }
+                #[cfg(not(target_endian = "little"))]
+                for &x in v { self.u16(x); }
+            }
+            fn u32_vec(&mut self, v: &[u32]) {
+                self.u32(v.len() as u32);
+                #[cfg(target_endian = "little")]
+                unsafe {
+                    let bytes = std::slice::from_raw_parts(v.as_ptr() as *const u8, v.len() * 4);
+                    self.0.extend_from_slice(bytes);
+                }
+                #[cfg(not(target_endian = "little"))]
+                for &x in v { self.u32(x); }
+            }
+            fn u64_vec(&mut self, v: &[u64]) {
+                self.u32(v.len() as u32);
+                #[cfg(target_endian = "little")]
+                unsafe {
+                    let bytes = std::slice::from_raw_parts(v.as_ptr() as *const u8, v.len() * 8);
+                    self.0.extend_from_slice(bytes);
+                }
+                #[cfg(not(target_endian = "little"))]
+                for &x in v { self.u64(x); }
+            }
+            fn u8_vec(&mut self, v: &[u8]) {
+                self.u32(v.len() as u32);
+                self.0.extend_from_slice(v);
+            }
+            fn line_table(&mut self, v: &[(u32, u32)]) {
+                self.u32(v.len() as u32);
+                #[cfg(target_endian = "little")]
+                unsafe {
+                    let bytes = std::slice::from_raw_parts(v.as_ptr() as *const u8, v.len() * 8);
+                    self.0.extend_from_slice(bytes);
+                }
+                #[cfg(not(target_endian = "little"))]
+                for &(a, b) in v { self.u32(a); self.u32(b); }
+            }
+            fn inst_vec(&mut self, v: &[FInst]) {
+                self.u32(v.len() as u32);
+                let sz = std::mem::size_of::<FInst>();
+                let nbytes = v.len() * sz;
+                let base = self.0.len();
+                self.0.resize(base + nbytes, 0);
+                // Write each FInst into zeroed backing bytes (same binary + SOURCE_KEY + 128-bit checksum).
+                unsafe {
+                    std::ptr::copy_nonoverlapping(v.as_ptr() as *const u8, self.0.as_mut_ptr().add(base), nbytes);
+                }
+            }
+        }
+
+        struct R<'a> {
+            b: &'a [u8],
+            p: usize,
+        }
+        impl<'a> R<'a> {
+            #[inline(always)]
+            fn take(&mut self, n: usize) -> Option<&'a [u8]> {
+                let end = self.p.checked_add(n)?;
+                if end > self.b.len() { return None; }
+                let s = unsafe { self.b.get_unchecked(self.p..end) };
+                self.p = end;
+                Some(s)
+            }
+            #[inline(always)] fn u8(&mut self) -> Option<u8> { Some(self.take(1)?[0]) }
+            #[inline(always)] fn i8(&mut self) -> Option<i8> { Some(self.u8()? as i8) }
+            #[inline(always)] fn bool(&mut self) -> Option<bool> {
+                match self.u8()? { 0 => Some(false), 1 => Some(true), _ => None }
+            }
+            #[inline(always)] fn u16(&mut self) -> Option<u16> {
+                let s = self.take(2)?;
+                Some(u16::from_le_bytes([s[0], s[1]]))
+            }
+            #[inline(always)] fn u32(&mut self) -> Option<u32> {
+                let s = self.take(4)?;
+                Some(u32::from_le_bytes([s[0], s[1], s[2], s[3]]))
+            }
+            #[inline(always)] fn u64(&mut self) -> Option<u64> {
+                let s = self.take(8)?;
+                Some(u64::from_le_bytes([s[0], s[1], s[2], s[3], s[4], s[5], s[6], s[7]]))
+            }
+            #[inline(always)] fn i64(&mut self) -> Option<i64> { Some(self.u64()? as i64) }
+            #[inline(always)] fn f64(&mut self) -> Option<f64> { Some(f64::from_bits(self.u64()?)) }
+            /// Sound because the entire payload passed our 128-bit checksum + SOURCE_KEY check.
+            #[inline(always)] fn str_trusted(&mut self) -> Option<Box<str>> {
+                let n = self.u32()? as usize;
+                let s = self.take(n)?;
+                Some(Box::from(unsafe { std::str::from_utf8_unchecked(s) }))
+            }
+            fn str_vec(&mut self) -> Option<Vec<Box<str>>> {
+                let n = self.u32()? as usize;
+                let mut v = Vec::with_capacity(n);
+                for _ in 0..n { v.push(self.str_trusted()?); }
+                Some(v)
+            }
+            fn u16_vec(&mut self) -> Option<Vec<u16>> {
+                let n = self.u32()? as usize;
+                let bytes = self.take(n.checked_mul(2)?)?;
+                let mut v = Vec::with_capacity(n);
+                #[cfg(target_endian = "little")]
+                unsafe {
+                    std::ptr::copy_nonoverlapping(bytes.as_ptr(), v.as_mut_ptr() as *mut u8, n * 2);
+                    v.set_len(n);
+                }
+                #[cfg(not(target_endian = "little"))]
+                for c in bytes.chunks_exact(2) { v.push(u16::from_le_bytes([c[0], c[1]])); }
+                Some(v)
+            }
+            fn u32_vec(&mut self) -> Option<Vec<u32>> {
+                let n = self.u32()? as usize;
+                let bytes = self.take(n.checked_mul(4)?)?;
+                let mut v = Vec::with_capacity(n);
+                #[cfg(target_endian = "little")]
+                unsafe {
+                    std::ptr::copy_nonoverlapping(bytes.as_ptr(), v.as_mut_ptr() as *mut u8, n * 4);
+                    v.set_len(n);
+                }
+                #[cfg(not(target_endian = "little"))]
+                for c in bytes.chunks_exact(4) { v.push(u32::from_le_bytes([c[0], c[1], c[2], c[3]])); }
+                Some(v)
+            }
+            fn u64_vec(&mut self) -> Option<Vec<u64>> {
+                let n = self.u32()? as usize;
+                let bytes = self.take(n.checked_mul(8)?)?;
+                let mut v = Vec::with_capacity(n);
+                #[cfg(target_endian = "little")]
+                unsafe {
+                    std::ptr::copy_nonoverlapping(bytes.as_ptr(), v.as_mut_ptr() as *mut u8, n * 8);
+                    v.set_len(n);
+                }
+                #[cfg(not(target_endian = "little"))]
+                for c in bytes.chunks_exact(8) { v.push(u64::from_le_bytes([c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7]])); }
+                Some(v)
+            }
+            fn u8_vec(&mut self) -> Option<Vec<u8>> {
+                let n = self.u32()? as usize;
+                Some(self.take(n)?.to_vec())
+            }
+            fn line_table(&mut self) -> Option<Vec<(u32, u32)>> {
+                let n = self.u32()? as usize;
+                let bytes = self.take(n.checked_mul(8)?)?;
+                let mut v = Vec::with_capacity(n);
+                #[cfg(target_endian = "little")]
+                unsafe {
+                    std::ptr::copy_nonoverlapping(bytes.as_ptr(), v.as_mut_ptr() as *mut u8, n * 8);
+                    v.set_len(n);
+                }
+                #[cfg(not(target_endian = "little"))]
+                for c in bytes.chunks_exact(8) {
+                    v.push((u32::from_le_bytes([c[0], c[1], c[2], c[3]]), u32::from_le_bytes([c[4], c[5], c[6], c[7]])));
+                }
+                Some(v)
+            }
+            fn inst_vec(&mut self) -> Option<Vec<FInst>> {
+                let n = self.u32()? as usize;
+                let sz = std::mem::size_of::<FInst>();
+                let nbytes = n.checked_mul(sz)?;
+                let bytes = self.take(nbytes)?;
+                let mut v = Vec::with_capacity(n);
+                unsafe {
+                    std::ptr::copy_nonoverlapping(bytes.as_ptr(), v.as_mut_ptr() as *mut u8, nbytes);
+                    v.set_len(n);
+                }
+                Some(v)
+            }
+        }
+
+        fn w_bop(w: &mut W, b: BOp) {
+            w.u8(match b {
+                BOp::And => 0, BOp::Or => 1, BOp::Dot => 2, BOp::Index => 3,
+                BOp::Add => 4, BOp::Sub => 5, BOp::Mul => 6, BOp::Div => 7,
+                BOp::FloorDiv => 8, BOp::Mod => 9, BOp::Pow => 10, BOp::Other => 11,
+            });
+        }
+        fn r_bop(r: &mut R<'_>) -> Option<BOp> {
+            Some(match r.u8()? {
+                0 => BOp::And, 1 => BOp::Or, 2 => BOp::Dot, 3 => BOp::Index,
+                4 => BOp::Add, 5 => BOp::Sub, 6 => BOp::Mul, 7 => BOp::Div,
+                8 => BOp::FloorDiv, 9 => BOp::Mod, 10 => BOp::Pow, 11 => BOp::Other,
+                _ => return None,
+            })
+        }
+        fn w_cop(w: &mut W, c: COp) {
+            w.u8(match c {
+                COp::Eq => 0, COp::Ne => 1, COp::Ge => 2, COp::Le => 3,
+                COp::Gt => 4, COp::Lt => 5, COp::In => 6, COp::NotIn => 7, COp::Other => 8,
+            });
+        }
+        fn r_cop(r: &mut R<'_>) -> Option<COp> {
+            Some(match r.u8()? {
+                0 => COp::Eq, 1 => COp::Ne, 2 => COp::Ge, 3 => COp::Le,
+                4 => COp::Gt, 5 => COp::Lt, 6 => COp::In, 7 => COp::NotIn, 8 => COp::Other,
+                _ => return None,
+            })
+        }
+        fn w_gate_atom(w: &mut W, a: GateAtom) {
+            match a {
+                GateAtom::Lit(x) => { w.u8(0); w.f64(x); }
+                GateAtom::Local(l) => { w.u8(1); w.u16(l); }
+                GateAtom::Global(g) => { w.u8(2); w.u32(g); }
+            }
+        }
+        fn r_gate_atom(r: &mut R<'_>) -> Option<GateAtom> {
+            Some(match r.u8()? {
+                0 => GateAtom::Lit(r.f64()?),
+                1 => GateAtom::Local(r.u16()?),
+                2 => GateAtom::Global(r.u32()?),
+                _ => return None,
+            })
+        }
+        fn w_gate_expr(w: &mut W, e: GateExpr) {
+            match e {
+                GateExpr::Atom(a) => { w.u8(0); w_gate_atom(w, a); }
+                GateExpr::Add(a, b) => { w.u8(1); w_gate_atom(w, a); w_gate_atom(w, b); }
+                GateExpr::Sub(a, b) => { w.u8(2); w_gate_atom(w, a); w_gate_atom(w, b); }
+            }
+        }
+        fn r_gate_expr(r: &mut R<'_>) -> Option<GateExpr> {
+            Some(match r.u8()? {
+                0 => GateExpr::Atom(r_gate_atom(r)?),
+                1 => GateExpr::Add(r_gate_atom(r)?, r_gate_atom(r)?),
+                2 => GateExpr::Sub(r_gate_atom(r)?, r_gate_atom(r)?),
+                _ => return None,
+            })
+        }
+        fn w_clock_expr(w: &mut W, e: &ClockExpr) {
+            match e {
+                ClockExpr::ClockVar => w.u8(0),
+                ClockExpr::Lit(x) => { w.u8(1); w.f64(*x); }
+                ClockExpr::Local(l) => { w.u8(2); w.u16(*l); }
+                ClockExpr::Global(g) => { w.u8(3); w.u32(*g); }
+                ClockExpr::NumItemsLocal(l) => { w.u8(4); w.u16(*l); }
+                ClockExpr::NumItemsGlobal(g) => { w.u8(5); w.u32(*g); }
+                ClockExpr::NumItemsConst(id) => { w.u8(6); w.u8(*id); }
+                ClockExpr::Bin(op, a, b) => { w.u8(7); w_bop(w, *op); w_clock_expr(w, a); w_clock_expr(w, b); }
+            }
+        }
+        fn r_clock_expr(r: &mut R<'_>) -> Option<ClockExpr> {
+            Some(match r.u8()? {
+                0 => ClockExpr::ClockVar,
+                1 => ClockExpr::Lit(r.f64()?),
+                2 => ClockExpr::Local(r.u16()?),
+                3 => ClockExpr::Global(r.u32()?),
+                4 => ClockExpr::NumItemsLocal(r.u16()?),
+                5 => ClockExpr::NumItemsGlobal(r.u32()?),
+                6 => ClockExpr::NumItemsConst(r.u8()?),
+                7 => ClockExpr::Bin(r_bop(r)?, Box::new(r_clock_expr(r)?), Box::new(r_clock_expr(r)?)),
+                _ => return None,
+            })
+        }
+        fn w_fast_clock_expr(w: &mut W, e: &FastClockExpr) {
+            match e {
+                FastClockExpr::ClockVar => w.u8(0),
+                FastClockExpr::Lit(x) => { w.u8(1); w.f64(*x); }
+                FastClockExpr::Local(l) => { w.u8(2); w.u16(*l); }
+                FastClockExpr::Global(g) => { w.u8(3); w.u32(*g); }
+                FastClockExpr::NumItemsConst(id) => { w.u8(4); w.u8(*id); }
+                FastClockExpr::ClockSubLocal(l) => { w.u8(5); w.u16(*l); }
+                FastClockExpr::LocalSubClock(l) => { w.u8(6); w.u16(*l); }
+                FastClockExpr::ClockAddLit(x) => { w.u8(7); w.f64(*x); }
+                FastClockExpr::ClockSubGlobal(g) => { w.u8(8); w.u32(*g); }
+                FastClockExpr::ItemConstPlusClockMulLocal(id, l) => { w.u8(9); w.u8(*id); w.u16(*l); }
+                FastClockExpr::ItemGlobalPlusClockMulLocal(g, l) => { w.u8(10); w.u32(*g); w.u16(*l); }
+                FastClockExpr::ItemLocalPlusClockMulLocal(il, l) => { w.u8(11); w.u16(*il); w.u16(*l); }
+                FastClockExpr::Other(ce) => { w.u8(12); w_clock_expr(w, ce); }
+            }
+        }
+        fn r_fast_clock_expr(r: &mut R<'_>) -> Option<FastClockExpr> {
+            Some(match r.u8()? {
+                0 => FastClockExpr::ClockVar,
+                1 => FastClockExpr::Lit(r.f64()?),
+                2 => FastClockExpr::Local(r.u16()?),
+                3 => FastClockExpr::Global(r.u32()?),
+                4 => FastClockExpr::NumItemsConst(r.u8()?),
+                5 => FastClockExpr::ClockSubLocal(r.u16()?),
+                6 => FastClockExpr::LocalSubClock(r.u16()?),
+                7 => FastClockExpr::ClockAddLit(r.f64()?),
+                8 => FastClockExpr::ClockSubGlobal(r.u32()?),
+                9 => FastClockExpr::ItemConstPlusClockMulLocal(r.u8()?, r.u16()?),
+                10 => FastClockExpr::ItemGlobalPlusClockMulLocal(r.u32()?, r.u16()?),
+                11 => FastClockExpr::ItemLocalPlusClockMulLocal(r.u16()?, r.u16()?),
+                12 => FastClockExpr::Other(r_clock_expr(r)?),
+                _ => return None,
+            })
+        }
+
+        fn serialize(key: run_cache::Key, p: &FProgram) -> Vec<u8> {
+            let mut w = W(Vec::with_capacity(262144));
+            w.0.extend_from_slice(MAGIC);
+            w.u64(key.0);
+            w.u64(key.1);
+            w.u32(std::mem::size_of::<FInst>() as u32);
+            w.u32(std::mem::align_of::<FInst>() as u32);
+            // Placeholder for 128-bit payload checksum (filled at end)
+            w.u64(0);
+            w.u64(0);
+            debug_assert_eq!(w.0.len(), HEADER_LEN);
+            w.str(&p.file_name);
+            w.u64(p.tree_node_count as u64);
+            w.bool(p.uses_quick_print);
+            w.str_vec(&p.global_names);
+            w.u64_vec(&p.init_globals);
+            w.u8_vec(&p.init_global_static);
+            w.str_vec(&p.const_strs);
+            w.str_vec(&p.attr_strs);
+            w.u32(p.funcs.len() as u32);
+            for f in &p.funcs {
+                w.str(&f.name);
+                w.u32(f.def_line);
+                w.u16(f.num_params);
+                w.u16(f.num_defaults);
+                w.u16(f.num_locals);
+                w.u16(f.num_regs);
+                w.bool(f.has_static_local);
+                w.bool(f.has_loop);
+                w.u32_vec(&f.default_entry_pcs);
+                w.str_vec(&f.local_names);
+                w.u16_vec(&f.cell_locals);
+                w.u32(f.captures.len() as u32);
+                for &c in &f.captures {
+                    match c {
+                        CaptureSrc::Local(l) => { w.u8(0); w.u16(l); }
+                        CaptureSrc::Cap(i) => { w.u8(1); w.u16(i); }
+                    }
+                }
+                w.u32(f.cmp_chains.len() as u32);
+                for ch in &f.cmp_chains { w.u8_vec(ch); }
+                w.u64_vec(&f.cmp_consts);
+                w.u32(f.time_gates.len() as u32);
+                for g in &f.time_gates {
+                    w.u8(g.op);
+                    w.i8(g.adj_sign);
+                    w_gate_atom(&mut w, g.adj);
+                    w_gate_expr(&mut w, g.rhs);
+                }
+                w.u32(f.item_gates.len() as u32);
+                for g in &f.item_gates {
+                    w.u8(g.op);
+                    w_gate_expr(&mut w, g.rhs);
+                }
+                w.u32(f.wait_times.len() as u32);
+                for wt in &f.wait_times {
+                    w_gate_atom(&mut w, wt.deadline);
+                    w.i64(wt.period);
+                }
+                w.u32(f.clock_loops.len() as u32);
+                for cl in &f.clock_loops {
+                    w.u32(cl.loop_id);
+                    w.u16(cl.v_local);
+                    w.u32(cl.cmps.len() as u32);
+                    for cmp in &cl.cmps {
+                        w_cop(&mut w, cmp.cop);
+                        w_fast_clock_expr(&mut w, &cmp.lhs);
+                        w_fast_clock_expr(&mut w, &cmp.rhs);
+                        w.bool(cmp.lhs_has_var);
+                        w.bool(cmp.rhs_has_var);
+                    }
+                }
+                w.u32(f.pass_loops.len() as u32);
+                for pl in &f.pass_loops { w.u16_vec(pl); }
+                w.line_table(&f.line_table);
+                w.inst_vec(&f.insts);
+            }
+            let chk = run_cache::hash_bytes(&w.0[HEADER_LEN..]);
+            w.0[32..40].copy_from_slice(&chk.0.to_le_bytes());
+            w.0[40..48].copy_from_slice(&chk.1.to_le_bytes());
+            w.0
+        }
+
+        fn deserialize(key: run_cache::Key, data: &[u8]) -> Option<FProgram> {
+            if data.len() < HEADER_LEN { return None; }
+            let mut r = R { b: data, p: 0 };
+            if r.take(8)? != MAGIC { return None; }
+            if r.u64()? != key.0 || r.u64()? != key.1 { return None; }
+            if r.u32()? != std::mem::size_of::<FInst>() as u32 { return None; }
+            if r.u32()? != std::mem::align_of::<FInst>() as u32 { return None; }
+            let chk0 = r.u64()?;
+            let chk1 = r.u64()?;
+            if run_cache::hash_bytes(&data[HEADER_LEN..]) != run_cache::Key(chk0, chk1) {
+                return None;
+            }
+            let file_name = r.str_trusted()?;
+            let tree_node_count = r.u64()? as usize;
+            let uses_quick_print = r.bool()?;
+            let global_names = r.str_vec()?;
+            let init_globals = r.u64_vec()?;
+            let init_global_static = r.u8_vec()?;
+            let const_strs = r.str_vec()?;
+            let attr_strs = r.str_vec()?;
+            let nfuncs = r.u32()? as usize;
+            let mut funcs = Vec::with_capacity(nfuncs);
+            for _ in 0..nfuncs {
+                let name = r.str_trusted()?;
+                let def_line = r.u32()?;
+                let num_params = r.u16()?;
+                let num_defaults = r.u16()?;
+                let num_locals = r.u16()?;
+                let num_regs = r.u16()?;
+                let has_static_local = r.bool()?;
+                let has_loop = r.bool()?;
+                let default_entry_pcs = r.u32_vec()?;
+                let local_names = r.str_vec()?;
+                let cell_locals = r.u16_vec()?;
+                let ncaps = r.u32()? as usize;
+                let mut captures = Vec::with_capacity(ncaps);
+                for _ in 0..ncaps {
+                    captures.push(match r.u8()? {
+                        0 => CaptureSrc::Local(r.u16()?),
+                        1 => CaptureSrc::Cap(r.u16()?),
+                        _ => return None,
+                    });
+                }
+                let nchains = r.u32()? as usize;
+                let mut cmp_chains = Vec::with_capacity(nchains);
+                for _ in 0..nchains { cmp_chains.push(r.u8_vec()?); }
+                let cmp_consts = r.u64_vec()?;
+                let ntg = r.u32()? as usize;
+                let mut time_gates = Vec::with_capacity(ntg);
+                for _ in 0..ntg {
+                    time_gates.push(TimeGateInfo {
+                        op: r.u8()?,
+                        adj_sign: r.i8()?,
+                        adj: r_gate_atom(&mut r)?,
+                        rhs: r_gate_expr(&mut r)?,
+                    });
+                }
+                let nig = r.u32()? as usize;
+                let mut item_gates = Vec::with_capacity(nig);
+                for _ in 0..nig {
+                    item_gates.push(ItemGateInfo {
+                        op: r.u8()?,
+                        rhs: r_gate_expr(&mut r)?,
+                    });
+                }
+                let nwt = r.u32()? as usize;
+                let mut wait_times = Vec::with_capacity(nwt);
+                for _ in 0..nwt {
+                    wait_times.push(WaitTimeInfo {
+                        deadline: r_gate_atom(&mut r)?,
+                        period: r.i64()?,
+                    });
+                }
+                let ncl = r.u32()? as usize;
+                let mut clock_loops = Vec::with_capacity(ncl);
+                for _ in 0..ncl {
+                    let loop_id = r.u32()?;
+                    let v_local = r.u16()?;
+                    let ncmps = r.u32()? as usize;
+                    let mut cmps = Vec::with_capacity(ncmps);
+                    for _ in 0..ncmps {
+                        cmps.push(ClockCmp {
+                            cop: r_cop(&mut r)?,
+                            lhs: r_fast_clock_expr(&mut r)?,
+                            rhs: r_fast_clock_expr(&mut r)?,
+                            lhs_has_var: r.bool()?,
+                            rhs_has_var: r.bool()?,
+                        });
+                    }
+                    clock_loops.push(ClockLoopInfo { loop_id, v_local, cmps });
+                }
+                let npl = r.u32()? as usize;
+                let mut pass_loops = Vec::with_capacity(npl);
+                for _ in 0..npl { pass_loops.push(r.u16_vec()?); }
+                let pass_seen = (0..npl).map(|_| SeenFlag::default()).collect();
+                let line_table = r.line_table()?;
+                let insts = r.inst_vec()?;
+                funcs.push(FFunc {
+                    name,
+                    def_line,
+                    insts,
+                    num_params,
+                    num_defaults,
+                    num_locals,
+                    num_regs,
+                    default_entry_pcs,
+                    local_names,
+                    cell_locals,
+                    captures,
+                    has_static_local,
+                    has_loop,
+                    cmp_chains,
+                    cmp_consts,
+                    time_gates,
+                    item_gates,
+                    wait_times,
+                    clock_loops,
+                    pass_seen,
+                    pass_loops,
+                    line_table,
+                });
+            }
+            if r.p != data.len() {
+                return None;
+            }
+            Some(FProgram {
+                file_name,
+                tree_node_count,
+                uses_quick_print,
+                funcs,
+                global_names,
+                init_globals,
+                init_global_static,
+                const_strs,
+                attr_strs,
+                #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+                jit: std::sync::OnceLock::new(),
+            })
+        }
+
+        pub fn load(name: &str, code_hash: run_cache::Key) -> Option<std::sync::Arc<FProgram>> {
+            let dir = cache_dir()?;
+            let key = make_key(name, code_hash);
+            let data = std::fs::read(path_for(dir, key)).ok()?;
+            deserialize(key, &data).map(std::sync::Arc::new)
+        }
+
+        pub fn store(name: &str, code_hash: run_cache::Key, prog: &FProgram) {
+            let Some(dir) = cache_dir() else { return };
+            let key = make_key(name, code_hash);
+            let final_path = path_for(dir, key);
+            if final_path.exists() {
+                return;
+            }
+            let bytes = serialize(key, prog);
+            let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+            let tmp = dir.join(format!(".tmp.{}.{}.{:016x}", std::process::id(), seq, key.0));
+            if std::fs::write(&tmp, &bytes).is_ok() {
+                if std::fs::rename(&tmp, &final_path).is_err() {
+                    let _ = std::fs::remove_file(&tmp);
+                }
+            }
+        }
     }
 
     thread_local! {
@@ -34813,7 +35976,8 @@ mod fast_exec {
     }
 
     pub fn get_or_compile_shared(name: &str, code: &str) -> R<Option<std::sync::Arc<FProgram>>> {
-        let key = (name.to_string(), hash_str_u64(code));
+        let code_hash = run_cache::hash_bytes(code.as_bytes());
+        let key = (name.to_string(), code_hash.0);
         let cell = {
             let map = SHARED_PROGS.get_or_init(|| std::sync::Mutex::new(FxMap::default()));
             let mut g = map.lock().unwrap();
@@ -34823,18 +35987,28 @@ mod fast_exec {
         };
         // Singleflight per (name, hash): thread 0 compiles once while peers for the same script
         // wait without burning duplicate parse/compile CPU, while distinct scripts compile in parallel.
-        cell.get_or_init(|| match parse_source_uncached(name, code) {
-            Ok(tree) => {
-                let compiled = compile_program_uncached(&tree);
-                if compiled.is_some()
-                    && FORGOTTEN_TREES.fetch_add(1, std::sync::atomic::Ordering::Relaxed) < 16
-                {
-                    // (not freed here: see KEPT_TREES)
-                    KEPT_TREES.with(|t| t.borrow_mut().push((key, tree)));
+        cell.get_or_init(|| {
+            if code.len() >= 1024 {
+                if let Some(hit) = prog_cache::load(name, code_hash) {
+                    return Ok(Some(hit));
                 }
-                Ok(compiled)
             }
-            Err(e) => Err(e),
+            match parse_pn_uncached(name, code) {
+                Ok((pn, file)) => {
+                    let compiled = compile_program_from_ast(&pn, &file);
+                    if let Some(ref p) = compiled {
+                        if code.len() >= 1024 {
+                            prog_cache::store(name, code_hash, p);
+                        }
+                        if FORGOTTEN_TREES.fetch_add(1, std::sync::atomic::Ordering::Relaxed) < 16 {
+                            // (not freed here: see KEPT_PNS)
+                            KEPT_PNS.with(|t| t.borrow_mut().push((key, pn)));
+                        }
+                    }
+                    Ok(compiled)
+                }
+                Err(e) => Err(e),
+            }
         })
         .clone()
     }
@@ -34844,7 +36018,7 @@ mod fast_exec {
         if let Some(cached) = FAST_PROGS.with(|m| m.borrow().get(&key).cloned()) {
             return cached;
         }
-        let compiled = compile_program_uncached(tree);
+        let compiled = compile_program_from_ast(tree.as_ref(), &tree.file);
         FAST_PROGS.with(|m| m.borrow_mut().insert(key, compiled.clone()));
         compiled
     }
@@ -34863,23 +36037,23 @@ mod fast_exec {
         })
     }
 
-    fn compile_program_uncached(tree: &Rc<Node>) -> Option<std::sync::Arc<FProgram>> {
-        let mut pb = ProgBuilder::new(tree);
-        pb.collect_and_scan(tree, 0);
+    fn compile_program_from_ast<'tree, N: AstNode>(root: &'tree N, file: &'tree FileInfo) -> Option<std::sync::Arc<FProgram>> {
+        let mut pb = ProgBuilder::new(root, file);
+        pb.collect_and_scan(root, 0);
         if pb.unsupported {
             return None;
         }
         let nfuncs = pb.metas.len();
         let mut funcs = Vec::with_capacity(nfuncs);
         for fid in 0..nfuncs as u32 {
-            let fnode = pb.metas[fid as usize].node.clone();
-            let def_line = fnode.file.line_of(fnode.word_start) as u32;
+            let fnode = pb.metas[fid as usize].node;
+            let def_line = file.line_of(fnode.word_start()) as u32;
             let (name, num_params, num_defaults) = if fid == 0 {
                 (Box::from("<main>"), 0u16, 0u16)
             } else {
-                match &fnode.kind {
+                match fnode.kind() {
                     NK::Function { params, name, .. } => {
-                        (Box::from(name.as_ref()), params.len() as u16, (fnode.slots.len() - 1) as u16)
+                        (Box::from(name.as_ref()), params.len() as u16, (fnode.num_slots() - 1) as u16)
                     }
                     _ => return None,
                 }
@@ -34888,7 +36062,7 @@ mod fast_exec {
             let mut default_entry_pcs = Vec::with_capacity(num_defaults as usize + 1);
             if fid == 0 {
                 default_entry_pcs.push(0);
-                fc.block(&fnode);
+                fc.block(fnode);
                 fc.emit(FInst::ModuleEnd);
             } else {
                 let min_args = num_params - num_defaults;
@@ -34898,7 +36072,7 @@ mod fast_exec {
                     let is_cell = fc.pb.metas[fid as usize].is_cell[param_lid as usize];
                     let mark = fc.temp_top;
                     let tmp = fc.alloc_temp();
-                    fc.expr(&fnode.slots[1 + d as usize], tmp);
+                    fc.expr(fnode.slot(1 + d as usize), tmp);
                     if is_cell {
                         fc.emit(FInst::StoreCell(param_lid, tmp));
                     } else {
@@ -34907,7 +36081,7 @@ mod fast_exec {
                     fc.temp_top = mark;
                 }
                 default_entry_pcs.push(fc.here());
-                fc.block(&fnode.slots[0]);
+                fc.block(fnode.slot(0));
                 fc.emit(FInst::ReturnNone);
             }
             if fc.pb.unsupported {
@@ -34929,6 +36103,7 @@ mod fast_exec {
                 cell_locals,
                 captures,
                 has_static_local: fc.has_static_local,
+                has_loop: fc.has_loop,
                 cmp_chains: fc.cmp_chains,
                 cmp_consts: fc.cmp_consts,
                 time_gates: fc.time_gates,
@@ -34968,7 +36143,7 @@ mod fast_exec {
             init_global_static[gid] = 1;
         }
         Some(std::sync::Arc::new(FProgram {
-            file_name: Box::from(tree.file.name.as_str()),
+            file_name: Box::from(file.name.as_str()),
             tree_node_count: pb.node_count,
             uses_quick_print: pb.uses_quick_print,
             funcs,
@@ -50975,7 +52150,7 @@ mod fast_exec {
         let mut op = drone.op;
         #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
         let r = if jit::jit_enabled() {
-            if let Some(jm) = prog.jit.get_or_init(|| jit::compile_program_jit(prog)).as_ref() {
+            if let Some(jm) = prog.jit.get().and_then(|o| o.as_ref()) {
                 jit::run_drone_jit(sim, prog, jm, const_strs, drone, jit_ctx, &mut op, target, can_inline, num, peer_min, g_cur, active_count)
             } else {
                 run_drone_vm_inner(sim, prog, const_strs, drone, &mut op, target, can_inline, num, peer_min, g_cur, active_count)
@@ -56205,17 +57380,38 @@ mod fast_exec {
             d.ctx_dirty = true;
         }
         #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
-        let jm = if jit::jit_enabled() {
-            prog.jit.get_or_init(|| jit::compile_program_jit(&prog)).as_ref()
+        let mut jit_on = jit::jit_enabled() && !matches!(prog.jit.get(), Some(None));
+        #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+        let mut jm = if jit_on {
+            prog.jit.get().and_then(|o| o.as_ref())
         } else {
             None
         };
         #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
-        let jit_shared = jit::JitShared::new(sim, &prog, jm);
+        let mut jit_shared = jit::JitShared::new(sim, &prog, jm);
         #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
-        let jit_shared_ptr: *const jit::JitShared = &jit_shared;
+        let mut jit_shared_ptr: *const jit::JitShared = &jit_shared;
+        #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+        let mut vm_chunks: u32 = 0;
 
         'chunk: loop {
+            #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+            if jm.is_none() && jit_on {
+                vm_chunks += 1;
+                if vm_chunks >= 160 {
+                    jm = prog.jit.get_or_init(|| jit::compile_program_jit(&prog)).as_ref();
+                    if jm.is_some() {
+                        jit_shared = jit::JitShared::new(sim, &prog, jm);
+                        jit_shared_ptr = &jit_shared;
+                        for d in fe.drones.iter_mut().flatten() {
+                            d.ctx_dirty = true;
+                            d.resume_ptr = ptr::null();
+                        }
+                    } else {
+                        jit_on = false;
+                    }
+                }
+            }
             if execute_one_chunk(
                 sim, &mut fe, &prog,
                 #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
@@ -56343,15 +57539,19 @@ mod fast_exec {
         }
         let (job, slot) = RUN_JOB.with(|j| j.get());
         #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
-        let jm = if jit::jit_enabled() {
-            prog.jit.get_or_init(|| jit::compile_program_jit(&prog)).as_ref()
+        let mut jit_on = jit::jit_enabled() && !matches!(prog.jit.get(), Some(None));
+        #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+        let mut jm = if jit_on {
+            prog.jit.get().and_then(|o| o.as_ref())
         } else {
             None
         };
         #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
-        let jit_shared = jit::JitShared::new(sim, &prog, jm);
+        let mut jit_shared = jit::JitShared::new(sim, &prog, jm);
         #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
-        let jit_shared_ptr: *const jit::JitShared = &jit_shared;
+        let mut jit_shared_ptr: *const jit::JitShared = &jit_shared;
+        #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+        let mut vm_chunks: u32 = 0;
 
         let lb_is_fastest_reset = matches!(lb, Some(l) if matches!(l.kind, LbKind::Reset) && l.name == "fastest_reset");
         'outer: while sim.current_time < limit && sim.error.is_none() && !sim.finished && !sim.paused {
@@ -56506,6 +57706,23 @@ mod fast_exec {
                 sim.paused = false;
                 let priority2 = timer_priority.unwrap_or(0) - 1;
                 let target_run_time = priority2.min(goal_time) - sim.current_time;
+                #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+                if jm.is_none() && jit_on {
+                    vm_chunks += 1;
+                    if vm_chunks >= 160 {
+                        jm = prog.jit.get_or_init(|| jit::compile_program_jit(&prog)).as_ref();
+                        if jm.is_some() {
+                            jit_shared = jit::JitShared::new(sim, &prog, jm);
+                            jit_shared_ptr = &jit_shared;
+                            for d in fe.drones.iter_mut().flatten() {
+                                d.ctx_dirty = true;
+                                d.resume_ptr = ptr::null();
+                            }
+                        } else {
+                            jit_on = false;
+                        }
+                    }
+                }
                 if execute_one_chunk_sel::<AVX2>(
                     sim, &mut fe, &prog,
                     #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
