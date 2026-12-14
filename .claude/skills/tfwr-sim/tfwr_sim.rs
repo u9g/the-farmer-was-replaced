@@ -1358,30 +1358,32 @@ fn dur_mul_i64(a: i64, n: i64) -> i64 {
     }
 }
 /// Exact bit-identical lookup table for `(k as f64) / 200.0 / 30.0` (0 ULP diff, eliminates 2 hardware `divsd`s!).
-static POW_LUT: [f64; 1025] = {
-    let mut t = [0.0f64; 1025];
+const POW_LUT_MAX: usize = 1024;
+static POW_LUT: [f64; POW_LUT_MAX + 1] = {
+    let mut t = [0.0f64; POW_LUT_MAX + 1];
     let mut i = 0usize;
-    while i < 1025 {
+    while i <= POW_LUT_MAX {
         t[i] = (i as f64) / 200.0 / 30.0;
         i += 1;
     }
     t
 };
+#[cold]
+#[inline(never)]
+fn add_power_ops_slow(sim: &mut Sim, ops: i64) {
+    let sc = sim.tweak.action_scale();
+    sim.used_power += ops as f64 / (200.0 * sc) / 30.0;
+}
 #[inline(always)]
 fn add_power_ops(sim: &mut Sim, ops: i64) {
-    add_power_ops_k(sim, ops, sim.tweak.compute == 1.0)
-}
-/// `add_power_ops` with `lut_ok == (sim.tweak.compute == 1.0)` hoisted by the caller.
-#[inline(always)]
-fn add_power_ops_k(sim: &mut Sim, ops: i64, lut_ok: bool) {
-    if !sim.power_active {
+    let m = sim.power_mode;
+    if m == 0 {
         return;
     }
-    if (ops as u64) <= 1024 && lut_ok {
+    if m == 1 && (ops as u64) <= POW_LUT_MAX as u64 {
         sim.used_power += unsafe { *POW_LUT.get_unchecked(ops as usize) };
     } else if ops != 0 {
-        let sc = sim.tweak.action_scale();
-        sim.used_power += ops as f64 / (200.0 * sc) / 30.0;
+        add_power_ops_slow(sim, ops);
     }
 }
 fn dur_seconds(a: i64) -> f64 {
@@ -15087,7 +15089,7 @@ struct Sim {
     unlocks: FxMap<String, i32>,
     unlock_fast: [i32; 32],
     used_power: f64,
-    power_active: bool,
+    power_mode: u8, // 0=off, 1=lut (compute==1.0), 2=slow
     num_speed_upgrades: i32,
     next_uid: u64,
     max_drones_override: Option<i32>,
@@ -15416,7 +15418,7 @@ impl Sim {
             unlocks: unlocks_map,
             unlock_fast: [0; 32],
             used_power: 0.0,
-            power_active: false,
+            power_mode: 0,
             waiting_scratch: Vec::new(),
             sleepers: Vec::new(),
             cell_sleepers: Vec::new(),
@@ -15756,7 +15758,18 @@ impl Sim {
         self.op_duration = (2500000.0 / (speed_factor * self.tweak.speed * self.tweak.action_scale())).ceil() as i64;
         self.sh.op_duration_ns.set(self.op_duration);
         self.speed_factor = speed_factor;
-        self.power_active = self.items[ITEM_POWER] > 0.0 || self.speed_factor != self.max_speed_factor() || self.prof.is_some() || self.audit.is_some();
+        self.recompute_power_mode();
+    }
+
+    #[inline(always)]
+    fn recompute_power_mode(&mut self) {
+        let active = self.items[ITEM_POWER] > 0.0 || self.speed_factor != self.max_speed_factor() || self.prof.is_some() || self.audit.is_some();
+        self.power_mode = if !active { 0 } else if self.tweak.compute == 1.0 { 1 } else { 2 };
+    }
+
+    #[inline(always)]
+    fn set_power_active(&mut self) {
+        self.power_mode = if self.tweak.compute == 1.0 { 1 } else { 2 };
     }
 
     fn add_ops_to_current_time(&mut self, ops: f64) {
@@ -16203,7 +16216,7 @@ impl Sim {
             }
         }
         self.used_power = 0.0;
-        self.power_active = self.items[p] > 0.0 || self.speed_factor != self.max_speed_factor() || self.prof.is_some() || self.audit.is_some();
+        self.recompute_power_mode();
         self.start_timer(TimerFn::UsePower, dur_from_seconds(0.2));
     }
 
@@ -16297,7 +16310,7 @@ impl Sim {
             let m = self.max_speed_factor();
             self.change_execution_speed(m);
         } else if items[p] > 0.0 {
-            self.power_active = true;
+            self.set_power_active();
         }
         if self.track_collected {
             self.collected.push((self.current_time, items));
@@ -16424,7 +16437,7 @@ impl Sim {
             || self.tweak.water_crop_mask != 0
             || self.tweak.water_pre
             || self.tweak.water_post);
-        self.power_active = self.items[ITEM_POWER] > 0.0 || self.speed_factor != self.max_speed_factor() || self.prof.is_some() || self.audit.is_some();
+        self.recompute_power_mode();
         self.track_grown_time = !no_audit || lap_on();
         self.pk_oracle_val = pk_oracle(self.wx);
         #[cfg(target_arch = "x86_64")]
@@ -16656,9 +16669,24 @@ impl Sim {
         }
     }
 
+    #[cold]
+    #[inline(never)]
+    fn plant_rng_crn_cold(&mut self, kind: usize, x: i32, y: i32) -> &mut SysRandom {
+        let i = kind * 1024 + (x.rem_euclid(32) * 32 + y.rem_euclid(32)) as usize;
+        if !self.crn_dirty_bits.is_empty() {
+            let w = i >> 6;
+            let bit = 1u64 << (i & 63);
+            if self.crn_dirty_bits[w] & bit == 0 {
+                self.crn_dirty_bits[w] |= bit;
+                self.crn_dirty.push(i as u16);
+            }
+        }
+        &mut self.crn_rngs[i]
+    }
+
     /// the stream a plant draw of this kind (0 various, 1 poly, 2 cactus, 3 sunflower, 4 pumpkin)
     /// on cell (x, y) comes from
-    #[inline]
+    #[inline(always)]
     fn plant_rng(&mut self, kind: usize, x: i32, y: i32) -> &mut SysRandom {
         if self.crn_rngs.is_empty() {
             if kind == 0 && self.pending_water_draws != 0 {
@@ -16672,16 +16700,7 @@ impl Sim {
                 _ => &mut self.random_pumpkin,
             };
         }
-        let i = kind * 1024 + (x.rem_euclid(32) * 32 + y.rem_euclid(32)) as usize;
-        if !self.crn_dirty_bits.is_empty() {
-            let w = i >> 6;
-            let bit = 1u64 << (i & 63);
-            if self.crn_dirty_bits[w] & bit == 0 {
-                self.crn_dirty_bits[w] |= bit;
-                self.crn_dirty.push(i as u16);
-            }
-        }
-        &mut self.crn_rngs[i]
+        self.plant_rng_crn_cold(kind, x, y)
     }
 
     #[cold]
@@ -20493,7 +20512,7 @@ impl Sim {
                         let m = self.max_speed_factor();
                         self.change_execution_speed(m);
                     } else if main_id == ITEM_POWER && main_amt > 0.0 {
-                        self.power_active = true;
+                        self.set_power_active();
                     }
                 }
                 unsafe { self.drones.get_unchecked_mut(di).as_mut().unwrap_unchecked().flight_height = 1; }
@@ -20816,6 +20835,35 @@ impl Sim {
         Ok(true)
     }
 
+    #[cold]
+    #[inline(never)]
+    fn pop_free_ent_cold(&mut self) -> (u32, u32) {
+        let idx = self.free_ents.pop_front().unwrap();
+        let g = unsafe { self.ents.get_unchecked(idx as usize).gen }.wrapping_add(1);
+        (idx, if g == 0 { 1 } else { g })
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn push_ent_extra_cold(&mut self, ex: EntExtra) -> u32 {
+        let ei = self.ent_extras.len() as u32;
+        self.ent_extras.push(ex);
+        ei
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn push_ent_cold(&mut self, ent: Ent, tid: u32) {
+        self.ents.push(ent);
+        self.grow_tid.push(tid);
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn grow_zero_cold(&mut self, e: E) {
+        self.grow(e);
+    }
+
     #[inline(never)]
     fn drone_plant_idx(&mut self, di: usize, so_idx: usize) -> R<bool> {
         let (x, y) = self.dpos(di);
@@ -20883,9 +20931,7 @@ impl Sim {
                     let g = unsafe { self.ents.get_unchecked(idx as usize).gen }.wrapping_add(1);
                     (idx, if g == 0 { 1 } else { g })
                 } else if self.free_ents.len() > 64 {
-                    let idx = self.free_ents.pop_front().unwrap();
-                    let g = unsafe { self.ents.get_unchecked(idx as usize).gen }.wrapping_add(1);
-                    (idx, if g == 0 { 1 } else { g })
+                    self.pop_free_ent_cold()
                 } else {
                     (self.ents.len() as u32, 1u32)
                 };
@@ -20975,12 +21021,10 @@ impl Sim {
                         ex.mysterious_number.set(-1.0);
                         ei
                     } else {
-                        let ei = self.ent_extras.len() as u32;
                         let mut ex = EntExtra::new_default();
                         ex.pumpkin_seed = buf;
                         ex.mysterious_number.set(-1.0);
-                        self.ent_extras.push(ex);
-                        ei
+                        self.push_ent_extra_cold(ex)
                     };
                 } else if so_idx == 12 {
                     let n = self.plant_rng(3, x, y).next_range_7_16();
@@ -21018,8 +21062,7 @@ impl Sim {
                         *self.grow_tid.get_unchecked_mut(idx as usize) = tid;
                     }
                 } else {
-                    self.ents.push(ent);
-                    self.grow_tid.push(tid);
+                    self.push_ent_cold(ent, tid);
                 }
                 unsafe {
                     let c = self.cells.get_unchecked_mut(ci);
@@ -21032,7 +21075,7 @@ impl Sim {
                     }
                 }
                 if gt == 0 {
-                    self.grow(e);
+                    self.grow_zero_cold(e);
                 } else {
                     self.start_timer(TimerFn::Grow(e, tid), gt);
                 }
@@ -46390,6 +46433,230 @@ mod fast_exec {
             *ON.get_or_init(|| std::env::var("TFWR_JIT").map_or(true, |v| v != "0" && !v.is_empty()))
         }
 
+        pub fn jit_opt_mask() -> u32 {
+            static MASK: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+            *MASK.get_or_init(|| match std::env::var("TFWR_JIT_OPT") {
+                Ok(v) if v.is_empty() || v == "0" => 0,
+                Ok(v) if v == "all" => 0x3ff,
+                Ok(v) => v.strip_prefix("0x").and_then(|s| u32::from_str_radix(s, 16).ok())
+                    .or_else(|| v.parse::<u32>().ok())
+                    .unwrap_or(0x3ff),
+                Err(_) => 0x3ff,
+            })
+        }
+
+        #[inline(always)]
+        fn pow2_int_k(bits: u64) -> Option<u32> {
+            if bits >= QNAN_BASE { return None; }
+            let f = f64::from_bits(bits);
+            if f >= 2.0 && f <= 65536.0 && f.fract() == 0.0 {
+                let k = f as u32;
+                if k.is_power_of_two() { return Some(k); }
+            }
+            None
+        }
+
+        #[inline(never)]
+        fn compute_live_tmp(func: &FFunc) -> Vec<u64> {
+            let n = func.insts.len();
+            let nlocals = func.num_locals as usize;
+            let nregs = func.num_regs as usize;
+            let ntmps = nregs.saturating_sub(nlocals).min(64);
+            if n <= 1 || ntmps == 0 {
+                return Vec::new();
+            }
+            let nl = nlocals as u16;
+            let nr_hi = (nlocals + ntmps) as u16;
+            let mut lt = vec![0u64; n + 1];
+            let rbit = |r: u16| -> u64 {
+                if r >= nl && r < nr_hi { 1u64 << (r - nl) } else { 0 }
+            };
+            let rrng = |s: u16, cnt: u16| -> u64 {
+                let lo = s.max(nl);
+                let hi = s.saturating_add(cnt).min(nr_hi);
+                if lo < hi {
+                    let len = (hi - lo) as u32;
+                    let m = if len >= 64 { u64::MAX } else { (1u64 << len) - 1 };
+                    m << (lo - nl)
+                } else {
+                    0
+                }
+            };
+            // Single-pass backward sweep with back-edge tracking in ONE match!
+            // In FnCompiler, temps are almost never live at loop headers (lt[tgt] == 0),
+            // so >99% of functions finish in 1 single pass with 1 allocation.
+            let mut back_tgts: [u32; 64] = [0; 64];
+            let mut n_back = 0usize;
+            let mut back_overflow = false;
+            for pc in (0..n).rev() {
+                let inst = func.insts[pc];
+                let mut u = 0u64;
+                let mut d = 0u64;
+                let mut rec = |t: u32| {
+                    if (t as usize) <= pc {
+                        if n_back < 64 { back_tgts[n_back] = t; n_back += 1; } else { back_overflow = true; }
+                    }
+                };
+                let out = match inst {
+                    FInst::LoadConst(dst, _) | FInst::LoadConstStatic(dst, _) | FInst::LoadConstStr(dst, _)
+                    | FInst::LoadGlobal(dst, _) | FInst::LoadCap(dst, _) => { d = rbit(dst); lt[pc + 1] }
+                    FInst::DefLocal(dst, _, _, is_cell) => { if is_cell { u = rbit(dst); } else { d = rbit(dst); } lt[pc + 1] }
+                    FInst::LoadCell(dst, lid) => { u = rbit(lid); d = rbit(dst); lt[pc + 1] }
+                    FInst::StoreCell(lid, s) | FInst::AugCell(lid, s, _) => { u = rbit(lid) | rbit(s); lt[pc + 1] }
+                    FInst::Mov(dst, s) | FInst::LoadLocal(dst, s) | FInst::StoreLocal(dst, s)
+                    | FInst::UnaryPos(dst, s) | FInst::UnaryNeg(dst, s) | FInst::UnaryNot(dst, s)
+                    | FInst::AddImm(dst, s, _) | FInst::SubImm(dst, s, _)
+                    | FInst::GetIdxImm(dst, s, _) | FInst::DotAttr(dst, s, ..) => { u = rbit(s); d = rbit(dst); lt[pc + 1] }
+                    FInst::StoreGlobal(_, s) | FInst::StoreCap(_, s) | FInst::CheckIndexable(s)
+                    | FInst::ForInit(s) | FInst::AugCap(_, s, _) | FInst::AugGlobal(_, s, _) => { u = rbit(s); lt[pc + 1] }
+                    FInst::Return(s) => { u = rbit(s); 0 }
+                    FInst::ReturnNone | FInst::Fail(_) | FInst::ModuleEnd => 0,
+                    FInst::Jump(t) | FInst::BrkCont(t) => { rec(t); lt[t as usize] }
+                    FInst::IfLit(b, t) => { if !b { rec(t); } lt[if b { pc + 1 } else { t as usize }] }
+                    FInst::JumpIfFalseCharge(s, t) | FInst::JumpIfTrueCharge(s, t)
+                    | FInst::CondJumpFirst(s, t, _) => { rec(t); u = rbit(s); lt[pc + 1] | lt[t as usize] }
+                    FInst::CmpImmJumpFirst(s, dst_tmp, _, _, els) => {
+                        rec(els);
+                        u = rbit(s);
+                        (lt[pc + 1] & !rbit(dst_tmp)) | lt[pc + 2] | lt[els as usize]
+                    }
+                    FInst::CmpJumpFirst(a, b, dst_tmp, _, els) => {
+                        rec(els);
+                        u = rbit(a) | rbit(b);
+                        (lt[pc + 1] & !rbit(dst_tmp)) | lt[pc + 2] | lt[els as usize]
+                    }
+                    FInst::LoopCond(s, b, e, _) | FInst::CmpImmLoopCond(s, _, _, b, e) => { rec(b); rec(e); u = rbit(s); lt[b as usize] | lt[e as usize] }
+                    FInst::CmpLoopCond(a, b, _, body, e) => { rec(body); rec(e); u = rbit(a) | rbit(b); lt[body as usize] | lt[e as usize] }
+                    FInst::ForRangeNext(dst, els) | FInst::ForNext(dst, els) => {
+                        rec(els);
+                        (lt[pc + 1] & !rbit(dst)) | lt[els as usize]
+                    }
+                    FInst::AugLocal(dst, rhs, _) => { u = rbit(dst) | rbit(rhs); lt[pc + 1] }
+                    FInst::AugLocalImm(dst, ..) => { u = rbit(dst); lt[pc + 1] }
+                    FInst::Add(dst, a, b) | FInst::Sub(dst, a, b) | FInst::Mul(dst, a, b)
+                    | FInst::Div(dst, a, b) | FInst::FloorDiv(dst, a, b) | FInst::Mod(dst, a, b)
+                    | FInst::Pow(dst, a, b) | FInst::GetIdx(dst, a, b) | FInst::Cmp2(dst, a, b, _) => { u = rbit(a) | rbit(b); d = rbit(dst); lt[pc + 1] }
+                    FInst::StoreAttr(a, _, b, _) => { u = rbit(a) | rbit(b); lt[pc + 1] }
+                    FInst::SetIdx(rt, ri, rr, _) => { u = rbit(rt) | rbit(ri) | rbit(rr); lt[pc + 1] }
+                    FInst::MkList(dst, s, c) | FInst::MkTuple(dst, s, c) | FInst::MkSet(dst, s, c) => { u = rrng(s, c); d = rbit(dst); lt[pc + 1] }
+                    FInst::MkDict(dst, s, np) => { u = rrng(s, np.saturating_mul(2)); d = rbit(dst); lt[pc + 1] }
+                    FInst::Slice(dst, rt, s, na) => { u = rbit(rt) | rrng(s, na as u16); d = rbit(dst); lt[pc + 1] }
+                    FInst::SetSlice(rt, s, na, rv, _) => { u = rbit(rt) | rrng(s, na as u16) | rbit(rv); lt[pc + 1] }
+                    FInst::CmpChain(dst, base, cidx) => { u = rrng(base, func.cmp_chains[cidx as usize].len() as u16 + 1); d = rbit(dst); lt[pc + 1] }
+                    FInst::Unpack(s, ds, cnt) => { u = rbit(s); d = rrng(ds, cnt); lt[pc + 1] }
+                    FInst::Unpack2(s, da, db) => { u = rbit(s); d = rbit(da) | rbit(db); lt[pc + 1] }
+                    FInst::RangeForPrep(s, na) => { u = rrng(s, na as u16); lt[pc + 1] }
+                    FInst::SliceForPrep(rt, s, _) => { u = rbit(rt) | rbit(s) | rbit(s.saturating_add(1)); lt[pc + 1] }
+                    FInst::CallBuiltin(dst, _, s, argc, _) | FInst::CallGlobal(dst, _, s, argc) => { u = rrng(s, argc as u16); d = rbit(dst); lt[pc + 1] }
+                    FInst::CallMethod(dst, _, r_obj, s, argc) | FInst::CallDyn(dst, r_obj, s, argc, _) => { u = rbit(r_obj) | rrng(s, argc as u16); d = rbit(dst); lt[pc + 1] }
+                    _ => lt[pc + 1],
+                };
+                lt[pc] = (out & !d) | u;
+            }
+            if back_overflow || (0..n_back).any(|i| lt[back_tgts[i] as usize] != 0) {
+                compute_live_tmp_iter_cold(func, nl, nr_hi, &mut lt);
+            }
+            lt
+        }
+
+        #[cold]
+        #[inline(never)]
+        fn compute_live_tmp_iter_cold(func: &FFunc, nl: u16, nr_hi: u16, lt: &mut [u64]) {
+            let n = func.insts.len();
+            let rbit = |r: u16| -> u64 {
+                if r >= nl && r < nr_hi { 1u64 << (r - nl) } else { 0 }
+            };
+            let rrng = |s: u16, cnt: u16| -> u64 {
+                let lo = s.max(nl);
+                let hi = s.saturating_add(cnt).min(nr_hi);
+                if lo < hi {
+                    let len = (hi - lo) as u32;
+                    let m = if len >= 64 { u64::MAX } else { (1u64 << len) - 1 };
+                    m << (lo - nl)
+                } else {
+                    0
+                }
+            };
+            let mut changed = true;
+            while changed {
+                changed = false;
+                for pc in (0..n).rev() {
+                    let mut u = 0u64;
+                    let mut d = 0u64;
+                    let out = match func.insts[pc] {
+                        FInst::LoadConst(dst, _) | FInst::LoadConstStatic(dst, _) | FInst::LoadConstStr(dst, _)
+                        | FInst::LoadGlobal(dst, _) | FInst::LoadCap(dst, _) => { d = rbit(dst); lt[pc + 1] }
+                        FInst::DefLocal(dst, _, _, is_cell) => { if is_cell { u = rbit(dst); } else { d = rbit(dst); } lt[pc + 1] }
+                        FInst::LoadCell(dst, lid) => { u = rbit(lid); d = rbit(dst); lt[pc + 1] }
+                        FInst::StoreCell(lid, s) | FInst::AugCell(lid, s, _) => { u = rbit(lid) | rbit(s); lt[pc + 1] }
+                        FInst::Mov(dst, s) | FInst::LoadLocal(dst, s) | FInst::StoreLocal(dst, s)
+                        | FInst::UnaryPos(dst, s) | FInst::UnaryNeg(dst, s) | FInst::UnaryNot(dst, s)
+                        | FInst::AddImm(dst, s, _) | FInst::SubImm(dst, s, _)
+                        | FInst::GetIdxImm(dst, s, _) | FInst::DotAttr(dst, s, ..) => { u = rbit(s); d = rbit(dst); lt[pc + 1] }
+                        FInst::StoreGlobal(_, s) | FInst::StoreCap(_, s) | FInst::CheckIndexable(s)
+                        | FInst::ForInit(s) | FInst::AugCap(_, s, _) | FInst::AugGlobal(_, s, _) => { u = rbit(s); lt[pc + 1] }
+                        FInst::Return(s) => { u = rbit(s); 0 }
+                        FInst::ReturnNone | FInst::Fail(_) | FInst::ModuleEnd => 0,
+                        FInst::Jump(t) | FInst::BrkCont(t) => lt[t as usize],
+                        FInst::IfLit(b, t) => lt[if b { pc + 1 } else { t as usize }],
+                        FInst::JumpIfFalseCharge(s, t) | FInst::JumpIfTrueCharge(s, t)
+                        | FInst::CondJumpFirst(s, t, _) => { u = rbit(s); lt[pc + 1] | lt[t as usize] }
+                        FInst::CmpImmJumpFirst(s, dst_tmp, _, _, els) => {
+                            u = rbit(s);
+                            (lt[pc + 1] & !rbit(dst_tmp)) | lt[pc + 2] | lt[els as usize]
+                        }
+                        FInst::CmpJumpFirst(a, b, dst_tmp, _, els) => {
+                            u = rbit(a) | rbit(b);
+                            (lt[pc + 1] & !rbit(dst_tmp)) | lt[pc + 2] | lt[els as usize]
+                        }
+                        FInst::LoopCond(s, b, e, _) | FInst::CmpImmLoopCond(s, _, _, b, e) => { u = rbit(s); lt[b as usize] | lt[e as usize] }
+                        FInst::CmpLoopCond(a, b, _, body, e) => { u = rbit(a) | rbit(b); lt[body as usize] | lt[e as usize] }
+                        FInst::ForRangeNext(dst, els) | FInst::ForNext(dst, els) => (lt[pc + 1] & !rbit(dst)) | lt[els as usize],
+                        FInst::AugLocal(dst, rhs, _) => { u = rbit(dst) | rbit(rhs); lt[pc + 1] }
+                        FInst::AugLocalImm(dst, ..) => { u = rbit(dst); lt[pc + 1] }
+                        FInst::Add(dst, a, b) | FInst::Sub(dst, a, b) | FInst::Mul(dst, a, b)
+                        | FInst::Div(dst, a, b) | FInst::FloorDiv(dst, a, b) | FInst::Mod(dst, a, b)
+                        | FInst::Pow(dst, a, b) | FInst::GetIdx(dst, a, b) | FInst::Cmp2(dst, a, b, _) => { u = rbit(a) | rbit(b); d = rbit(dst); lt[pc + 1] }
+                        FInst::StoreAttr(a, _, b, _) => { u = rbit(a) | rbit(b); lt[pc + 1] }
+                        FInst::SetIdx(rt, ri, rr, _) => { u = rbit(rt) | rbit(ri) | rbit(rr); lt[pc + 1] }
+                        FInst::MkList(dst, s, c) | FInst::MkTuple(dst, s, c) | FInst::MkSet(dst, s, c) => { u = rrng(s, c); d = rbit(dst); lt[pc + 1] }
+                        FInst::MkDict(dst, s, np) => { u = rrng(s, np.saturating_mul(2)); d = rbit(dst); lt[pc + 1] }
+                        FInst::Slice(dst, rt, s, na) => { u = rbit(rt) | rrng(s, na as u16); d = rbit(dst); lt[pc + 1] }
+                        FInst::SetSlice(rt, s, na, rv, _) => { u = rbit(rt) | rrng(s, na as u16) | rbit(rv); lt[pc + 1] }
+                        FInst::CmpChain(dst, base, cidx) => { u = rrng(base, func.cmp_chains[cidx as usize].len() as u16 + 1); d = rbit(dst); lt[pc + 1] }
+                        FInst::Unpack(s, ds, cnt) => { u = rbit(s); d = rrng(ds, cnt); lt[pc + 1] }
+                        FInst::Unpack2(s, da, db) => { u = rbit(s); d = rbit(da) | rbit(db); lt[pc + 1] }
+                        FInst::RangeForPrep(s, na) => { u = rrng(s, na as u16); lt[pc + 1] }
+                        FInst::SliceForPrep(rt, s, _) => { u = rbit(rt) | rbit(s) | rbit(s.saturating_add(1)); lt[pc + 1] }
+                        FInst::CallBuiltin(dst, _, s, argc, _) | FInst::CallGlobal(dst, _, s, argc) => { u = rrng(s, argc as u16); d = rbit(dst); lt[pc + 1] }
+                        FInst::CallMethod(dst, _, r_obj, s, argc) | FInst::CallDyn(dst, r_obj, s, argc, _) => { u = rbit(r_obj) | rrng(s, argc as u16); d = rbit(dst); lt[pc + 1] }
+                        _ => lt[pc + 1],
+                    };
+                    let inp = (out & !d) | u;
+                    if inp != lt[pc] {
+                        lt[pc] = inp;
+                        changed = true;
+                    }
+                }
+            }
+        }
+
+        const F64_POOL_BASE: usize = 66;
+        const JIT_F64_POOL: [f64; 16] = [
+            1.0, 2.0, 3.0, 4.0, 8.0, 16.0, 32.0, 64.0,
+            -1.0, 0.5, 0.25, 0.125, 0.0625, 0.03125, 0.015625, 0.0,
+        ];
+
+        #[inline(always)]
+        fn f64_pool_lbl(bits: u64) -> Option<usize> {
+            for i in 0..JIT_F64_POOL.len() {
+                if bits == JIT_F64_POOL[i].to_bits() {
+                    return Some(F64_POOL_BASE + i);
+                }
+            }
+            None
+        }
+
         #[repr(C)]
         pub struct FastCallMeta {
             pub entry_ptr: std::sync::atomic::AtomicUsize, // +0 (0 until compiled; entry when argc == num_params)
@@ -50813,6 +51080,25 @@ mod fast_exec {
                     self.modrm_disp_u(xmm, base, disp);
                 }
             }
+            fn op_sd_rip(&mut self, op: u8, xmm: u8, lbl: usize) {
+                self.b(0xF2); self.rex_opt(xmm, 0, 0); self.b(0x0F); self.b(op);
+                self.b(((xmm & 7) << 3) | 5);
+                let p = self.pos();
+                self.u32(0);
+                self.fixups.push((p, lbl));
+            }
+            fn movsd_x_rip(&mut self, xmm: u8, lbl: usize) { self.op_sd_rip(0x10, xmm, lbl); }
+            fn addsd_x_rip(&mut self, xmm: u8, lbl: usize) { self.op_sd_rip(0x58, xmm, lbl); }
+            fn subsd_x_rip(&mut self, xmm: u8, lbl: usize) { self.op_sd_rip(0x5C, xmm, lbl); }
+            fn mulsd_x_rip(&mut self, xmm: u8, lbl: usize) { self.op_sd_rip(0x59, xmm, lbl); }
+            fn divsd_x_rip(&mut self, xmm: u8, lbl: usize) { self.op_sd_rip(0x5E, xmm, lbl); }
+            fn ucomisd_x_rip(&mut self, xmm: u8, lbl: usize) {
+                self.b(0x66); self.rex_opt(xmm, 0, 0); self.b(0x0F); self.b(0x2E);
+                self.b(((xmm & 7) << 3) | 5);
+                let p = self.pos();
+                self.u32(0);
+                self.fixups.push((p, lbl));
+            }
             fn addsd(&mut self, dst: u8, src: u8) { self.b(0xF2); self.b(0x0F); self.b(0x58); self.b(0xC0 | (dst << 3) | src); }
             fn subsd(&mut self, dst: u8, src: u8) { self.b(0xF2); self.b(0x0F); self.b(0x5C); self.b(0xC0 | (dst << 3) | src); }
             fn mulsd(&mut self, dst: u8, src: u8) { self.b(0xF2); self.b(0x0F); self.b(0x59); self.b(0xC0 | (dst << 3) | src); }
@@ -51159,6 +51445,7 @@ mod fast_exec {
             let off_drone_cell_cur_pos = off_drone_cell_cur + std::mem::offset_of!(FCellPass, pos) as i32;
             let off_drone_cell_cur_n = off_drone_cell_cur + std::mem::offset_of!(FCellPass, n) as i32;
             let off_drone_cell_cur_bad = off_drone_cell_cur + std::mem::offset_of!(FCellPass, bad) as i32;
+            let off_drone_cell_cur_n13 = off_drone_cell_cur + std::mem::offset_of!(FCellPass, n13) as i32;
             let off_drone_cell_cur_idx13 = off_drone_cell_cur + std::mem::offset_of!(FCellPass, idx13) as i32;
             let off_drone_cell_cur_op_shift = off_drone_cell_cur + std::mem::offset_of!(FCellPass, op_shift) as i32;
             let off_drone_cell_prev = std::mem::offset_of!(FastDrone, cell_prev) as i32;
@@ -51174,6 +51461,7 @@ mod fast_exec {
             let off_drone_pass_depth = std::mem::offset_of!(FastDrone, pass_depth) as i32;
             let off_drone_pass_snap_len = std::mem::offset_of!(FastDrone, pass_snap_len) as i32;
             let off_drone_pass_snap_has_heap = std::mem::offset_of!(FastDrone, pass_snap_has_heap) as i32;
+            let off_drone_pass_snap_inline = std::mem::offset_of!(FastDrone, pass_snap_inline) as i32;
             let off_drone_regs = std::mem::offset_of!(FastDrone, regs) as i32;
             let off_drone_frames = std::mem::offset_of!(FastDrone, frames) as i32;
             let off_drone_iters = std::mem::offset_of!(FastDrone, iters) as i32;
@@ -51447,11 +51735,14 @@ mod fast_exec {
             let lbl_call_global_rw_stub = a.new_label();
             let lbl_mk_dict1_stub = a.new_label();
             let lbl_pass_mark_empty_stub = a.new_label();
+            let lbl_f64_pool: [usize; 16] = std::array::from_fn(|_| a.new_label()); // stub labels 66..82
+            let lbl_pass_mark_small_stub = a.new_label(); // stub label 82
 
             // 1. Trampoline entry: extern "C" fn(ctx: *mut JitCtx, entry: *const u8)
             //    Stack frame: push rbp; 5 callee-saved (40B) + sub rsp, 40 = 80B => 16-byte aligned!
             //    [rbp-48]=batch_cur, [rbp-56]=batch_end, [rbp-64]=active_count, [rbp-72]=has_sleepers
             let lbl_batch_next = a.new_label();
+            let lbl_flat_get64_hash = a.new_label();
             let trampoline_off = a.pos();
             a.pmark(|| "trampoline".to_string());
             a.push(RBP);
@@ -52078,6 +52369,7 @@ mod fast_exec {
                 a.cmp32_ri(RCX, IDX_CAP_DENSE_U8 as i32);
                 a.jcc(CC_E, lbl_dense_u8);
                 a.jcc(CC_B, lbl_dense_pair16);
+                a.bind(lbl_flat_get64_hash);
 
                 // Compact 4-byte H2-tagged open-addressed probe (cap >= 8)
                 let lbl_key_ne = a.new_label();
@@ -52247,25 +52539,74 @@ mod fast_exec {
                 let lbl_in_call_sgt1 = a.new_label();
                 let lbl_in_after_call = a.new_label();
                 let lbl_in_got_rcx = a.new_label();
+                let lbl_in_dense_u8 = a.new_label();
+                let lbl_in_dense_p16 = a.new_label();
+                let lbl_in_miss_s2 = a.new_label();
+                let lbl_in_oor = a.new_label();
                 a.mov_rr(RDI, RDX); // save b
                 a.mov_rr(R8, RDX);
                 a.and_rm(R8, R15, OFF_PTR_MASK);
-                // Zero-redundant-check dispatch: inline 1-entry, else jump straight to non_small / small_gt1!
+                // Inline DenseU8 / DensePair16 / 1-entry fast paths (zero call/ret/lbl_cow/IMM_PAIR2 re-check!)
                 a.cmp64_m_i8(R8, off_fmap_cow, 0);
                 a.jcc(CC_NE, lbl_in_call_cow);
                 a.mov32_rm(RCX, R8, off_idx_cap);
+                a.cmp32_ri(RCX, IDX_CAP_DENSE_U8 as i32);
+                a.jcc(CC_A, lbl_in_call_ns);
+                a.jcc(CC_E, lbl_in_dense_u8);
                 a.test32_rr(RCX, RCX);
-                a.jcc(CC_NE, lbl_in_call_ns);
+                a.jcc(CC_NE, lbl_in_dense_p16);
                 a.cmp32_m_i32(R8, off_idx_live, 1);
                 a.jcc(CC_NE, lbl_in_call_sgt1);
                 a.cmp_rm(RSI, R8, off_idx_small_k);
                 a.setcc_r8(CC_E, RCX); // ECX was 0! Branchless 1-entry hit/miss!
                 a.jmp(lbl_in_got_rcx);
+                a.bind(lbl_in_dense_u8);
+                a.mov_rr(RAX, RSI);
+                a.shr_ri(RAX, 48);
+                a.cmp32_ri(RAX, 0x406f);
+                a.jcc(CC_A, lbl_in_oor);
+                a.movq_xr(0, RSI);
+                a.cvttsd2si_r32x(RAX, 0);
+                a.cvtsi2sd_xr32(1, RAX);
+                a.ucomisd(0, 1);
+                a.jcc(CC_NE, lbl_in_oor);
+                a.mov_rm(R11, R8, off_idx_heap);
+                a.mov_rm_sib(RDX, R11, RAX, 3, 0);
+                a.xor32_rr(RCX, RCX);
+                a.cmp_rm(RDX, R15, OFF_UNASSIGNED);
+                a.setcc_r8(CC_NE, RCX);
+                a.lea32_r_disp(RAX, RCX, 2); // (1 << 1) | found
+                a.ret();
+                a.bind(lbl_in_dense_p16);
+                a.mov_rr(RAX, RSI);
+                a.shr_ri(RAX, 32);
+                a.cmp32_ri(RAX, 0xfff8_0008u32 as i32);
+                a.jcc(CC_NE, lbl_in_oor);
+                a.test32_ri(RSI, 0xfff0_fff0u32 as i32);
+                a.jcc(CC_NE, lbl_in_miss_s2);
+                a.mov32_rr(RAX, RSI);
+                a.mov32_rr(RDX, RSI);
+                a.shr_ri(RDX, 12);
+                a.and32_ri(RAX, 15);
+                a.or32_rr(RAX, RDX);
+                a.mov_rm(R11, R8, off_idx_heap);
+                a.mov_rm_sib(RDX, R11, RAX, 3, 0);
+                a.xor32_rr(RCX, RCX);
+                a.cmp_rm(RDX, R15, OFF_UNASSIGNED);
+                a.setcc_r8(CC_NE, RCX);
+                a.lea32_r_disp(RAX, RCX, 4); // (2 << 1) | found
+                a.ret();
+                a.bind(lbl_in_miss_s2);
+                a.mov32_ri(RAX, 4);
+                a.ret();
+                a.bind(lbl_in_oor);
+                a.xor32_rr(RCX, RCX);
+                a.jmp(lbl_in_got_rcx);
                 a.bind(lbl_in_call_sgt1);
                 a.call_lbl(lbl_flat_get64_small_gt1);
                 a.jmp(lbl_in_after_call);
                 a.bind(lbl_in_call_ns);
-                a.call_lbl(lbl_flat_get64_non_small);
+                a.call_lbl(lbl_flat_get64_hash);
                 a.jmp(lbl_in_after_call);
                 a.bind(lbl_in_call_cow);
                 a.call_lbl(lbl_flat_get64);
@@ -52349,16 +52690,23 @@ mod fast_exec {
                 let lbl_dg_call_sgt1 = a.new_label();
                 let lbl_dg_after_call = a.new_label();
                 let lbl_dg_load = a.new_label();
+                let lbl_dg_dense_u8 = a.new_label();
+                let lbl_dg_dense_p16 = a.new_label();
+                let lbl_dg_ret_s1 = a.new_label();
+                let lbl_dg_ret_s2 = a.new_label();
                 a.mov_rr(RDI, RSI); // save target
                 a.mov_rr(R8, RSI);
                 a.and_rm(R8, R15, OFF_PTR_MASK);
                 a.mov_rr(RSI, RDX); // k64
-                // Zero-redundant-check dispatch: inline 1-entry, else jump straight to non_small / small_gt1!
+                // Inline DenseU8 / DensePair16 / 1-entry fast paths (zero call/ret/extra load/IMM_PAIR2 re-check!)
                 a.cmp64_m_i8(R8, off_fmap_cow, 0);
                 a.jcc(CC_NE, lbl_dg_call_cow);
                 a.mov32_rm(RCX, R8, off_idx_cap);
+                a.cmp32_ri(RCX, IDX_CAP_DENSE_U8 as i32);
+                a.jcc(CC_A, lbl_dg_call_ns);
+                a.jcc(CC_E, lbl_dg_dense_u8);
                 a.test32_rr(RCX, RCX);
-                a.jcc(CC_NE, lbl_dg_call_ns);
+                a.jcc(CC_NE, lbl_dg_dense_p16);
                 a.cmp32_m_i32(R8, off_idx_live, 1);
                 a.jcc(CC_NE, lbl_dg_call_sgt1);
                 a.cmp_rm(RSI, R8, off_idx_small_k);
@@ -52368,11 +52716,57 @@ mod fast_exec {
                 a.mov_rm(R10, R8, off_fmap_slots_ptr);
                 a.mov_rm_sib(RAX, R10, RAX, 0, 8);
                 a.jmp(lbl_dg_load);
+                a.bind(lbl_dg_dense_u8);
+                a.mov_rr(RAX, RSI);
+                a.shr_ri(RAX, 48);
+                a.cmp32_ri(RAX, 0x406f);
+                a.jcc(CC_A, lbl_dg_miss);
+                a.movq_xr(0, RSI);
+                a.cvttsd2si_r32x(RAX, 0);
+                a.cvtsi2sd_xr32(1, RAX);
+                a.ucomisd(0, 1);
+                a.jcc(CC_NE, lbl_dg_miss);
+                a.mov_rm(R11, R8, off_idx_heap);
+                a.mov_rm_sib(RAX, R11, RAX, 3, 0);
+                a.cmp_rm(RAX, R15, OFF_UNASSIGNED);
+                a.jcc(CC_E, lbl_dg_miss);
+                a.cmp_rm(RAX, R15, OFF_HEAP);
+                a.jcc(CC_B, lbl_dg_ret_s1);
+                a.mov_rr(RDX, RAX);
+                a.and_rm(RDX, R15, OFF_PTR_MASK);
+                a.inc_m32(RDX, 0);
+                a.bind(lbl_dg_ret_s1);
+                a.xor32_rr(RDX, RDX);
+                a.ret();
+                a.bind(lbl_dg_dense_p16);
+                a.mov_rr(RAX, RSI);
+                a.shr_ri(RAX, 32);
+                a.cmp32_ri(RAX, 0xfff8_0008u32 as i32);
+                a.jcc(CC_NE, lbl_dg_miss);
+                a.test32_ri(RSI, 0xfff0_fff0u32 as i32);
+                a.jcc(CC_NE, lbl_dg_miss);
+                a.mov32_rr(RAX, RSI);
+                a.mov32_rr(RDX, RSI);
+                a.shr_ri(RDX, 12);
+                a.and32_ri(RAX, 15);
+                a.or32_rr(RAX, RDX);
+                a.mov_rm(R11, R8, off_idx_heap);
+                a.mov_rm_sib(RAX, R11, RAX, 3, 0);
+                a.cmp_rm(RAX, R15, OFF_UNASSIGNED);
+                a.jcc(CC_E, lbl_dg_miss);
+                a.cmp_rm(RAX, R15, OFF_HEAP);
+                a.jcc(CC_B, lbl_dg_ret_s2);
+                a.mov_rr(RDX, RAX);
+                a.and_rm(RDX, R15, OFF_PTR_MASK);
+                a.inc_m32(RDX, 0);
+                a.bind(lbl_dg_ret_s2);
+                a.mov32_ri(RDX, 1);
+                a.ret();
                 a.bind(lbl_dg_call_sgt1);
                 a.call_lbl(lbl_flat_get64_small_gt1);
                 a.jmp(lbl_dg_after_call);
                 a.bind(lbl_dg_call_ns);
-                a.call_lbl(lbl_flat_get64_non_small);
+                a.call_lbl(lbl_flat_get64_hash);
                 a.jmp(lbl_dg_after_call);
                 a.bind(lbl_dg_call_cow);
                 a.call_lbl(lbl_flat_get64);
@@ -53431,7 +53825,7 @@ mod fast_exec {
                 a.jcc(CC_A, lbl_read0_c);
                 a.lea_r_disp(RAX, RBX, 1);
                 a.sub_rm(RAX, R9, off_drone_last);
-                a.cmp_ri(RAX, 1024);
+                a.cmp_ri(RAX, POW_LUT_MAX as i32);
                 a.jcc(CC_A, lbl_read0_c);
                 a.cmp32_ri(R11, SE_GET_WORLD_SIZE as i32);
                 a.jcc(CC_NE, lbl_r0_not_ws);
@@ -53444,7 +53838,7 @@ mod fast_exec {
                 if can_fast_md {
                     a.lea_r_disp(RAX, RBX, 1);
                     a.sub_rm(RAX, R9, off_drone_last);
-                    a.cmp_ri(RAX, 1024);
+                    a.cmp_ri(RAX, POW_LUT_MAX as i32);
                     a.jcc(CC_A, lbl_read0_c);
                     a.cmp32_m_i32(RDI, off_sim_mdo_tag, mdo_none_tag as i32);
                     a.jcc(CC_NE, lbl_read0_c);
@@ -53531,7 +53925,7 @@ mod fast_exec {
                         a.mov_rm(R9, R15, OFF_DRONE);
                         a.lea_r_disp(RAX, RBX, 1);
                         a.sub_rm(RAX, R9, off_drone_last);
-                        a.cmp_ri(RAX, 1024);
+                        a.cmp_ri(RAX, POW_LUT_MAX as i32);
                         a.jcc(CC_A, lbl_read0_c);
                         a.mov_rm(RAX, R9, off_drone_id);
                         a.cmp_ri(RAX, 64);
@@ -53669,7 +54063,7 @@ mod fast_exec {
                 a.mov_rm(R9, R15, OFF_DRONE);
                 a.mov_rr(R11, RBX);
                 a.sub_rm(R11, R9, off_drone_last);
-                a.cmp_ri(R11, 1024);
+                a.cmp_ri(R11, POW_LUT_MAX as i32);
                 a.jcc(CC_A, lbl_read0_c);
                 a.mov_mr(R9, off_drone_time_op, RBX); // drone.time_op = op
                 // Committed! Mark cell_cur.bad = 1 (safe no-op if !pass_rec since dummy_bad!)
@@ -53881,7 +54275,7 @@ mod fast_exec {
                 a.mov_rm(R11, R15, OFF_DRONE);
                 a.lea_r_disp(RAX, RBX, 1);
                 a.sub_rm(RAX, R11, off_drone_last);
-                a.cmp_ri(RAX, 1024);
+                a.cmp_ri(RAX, POW_LUT_MAX as i32);
                 a.jcc(CC_A, lbl_call_read_c_stub);
                 a.mov_rm(RAX, R11, off_drone_id);
                 a.cmp_ri(RAX, 64);
@@ -54186,7 +54580,7 @@ mod fast_exec {
                 a.mov_rm(R9, R15, OFF_DRONE);
                 a.lea_r_disp(RAX, RBX, 1);
                 a.sub_rm(RAX, R9, off_drone_last);
-                a.cmp_ri(RAX, 1024);
+                a.cmp_ri(RAX, POW_LUT_MAX as i32);
                 a.jcc(CC_A, lbl_call_read_c_stub);
                 a.mov_rr(RAX, RDX);
                 a.mov64_ri(R11, IMM_CONST | ((NS_ITEMS as u64) << 16));
@@ -54338,7 +54732,7 @@ mod fast_exec {
                 a.lea_r_disp(RAX, RBX, 200);
                 a.mov_rm(R11, R15, OFF_DRONE);
                 a.sub_rm(RAX, R11, off_drone_last);
-                a.cmp_ri(RAX, 1024);
+                a.cmp_ri(RAX, POW_LUT_MAX as i32);
                 a.jcc(CC_A, lbl_c);
                 a.mov_rm(R11, R11, off_drone_id);
                 a.cmp_ri(R11, 64);
@@ -55109,44 +55503,46 @@ mod fast_exec {
                 a.ret();
             }
 
-            //     pass_mark_stub / pass_mark_empty_stub:
-            //     Zero-C-call fast reset for same-tainted-loop, new-loop, AND written.is_empty() pure loops!
-            //     Input: ESI = loop_id (zero extra insns at call site!)
+            //     pass_mark_stub / pass_mark_empty_stub / pass_mark_small_stub:
+            //     Zero-C-call fast reset for same-tainted-loop, new-loop, AND written.len() in 0..=4 non-heap pure loops!
+            //     For lbl_pass_mark_empty_stub / lbl_pass_mark_small_stub:
+            //       ESI = (fid << 10) | loop_id (compile-time packed, fid in 1..4095, loop_id < 1023!)
+            //       RDI = 0 (len>4), 1 (empty), or ((k+1)&0xf) | (l0<<4) | (l1<<19) | (l2<<34) | (l3<<49)
+            //     For lbl_pass_mark_stub (fallback when fid==0 || fid>=4095 || loop_id>=1023): ESI = raw loop_id.
             {
-                let lbl_body = a.new_label();
+                let lbl_body = lbl_pass_mark_small_stub;
+                let lbl_c_unpack = a.new_label();
                 let lbl_c = a.new_label();
                 let lbl_reset = a.new_label();
                 let lbl_slow_check = a.new_label();
                 let lbl_inline_init = a.new_label();
                 let lbl_pure_fast = a.new_label();
                 let lbl_pure_empty = a.new_label();
-                let lbl_pure_p2 = a.new_label();
+                let lbl_empty_pure = a.new_label();
+                let lbl_empty_p2 = a.new_label();
+                let lbl_cmp_loop = a.new_label();
+                let lbl_p2_mismatch = a.new_label();
+                let lbl_snap_update = a.new_label();
+                let lbl_snap_commit = a.new_label();
+                let lbl_chk_heap = a.new_label();
+                let lbl_wr_snap = a.new_label();
+                let lbl_copy_cur_to_prev = a.new_label();
+                let lbl_cp_loop = a.new_label();
+
+                a.bind(lbl_pass_mark_stub);
+                a.pmark(|| "pass_mark_stub".to_string());
+                a.jmp(lbl_c);
 
                 a.bind(lbl_pass_mark_empty_stub);
                 a.pmark(|| "pass_mark_empty_stub".to_string());
                 a.mov32_ri(RDI, 1);
-                a.jmp(lbl_body);
-
-                a.bind(lbl_pass_mark_stub);
-                a.pmark(|| "pass_mark_stub".to_string());
-                a.xor32_rr(RDI, RDI);
 
                 a.bind(lbl_body);
-                a.cmp32_ri(RSI, 1023);
-                a.jcc(CC_AE, lbl_c);
-                a.mov32_rm(RCX, R15, OFF_FID);
-                a.test32_rr(RCX, RCX);
-                a.jcc(CC_E, lbl_c);
-                a.cmp32_ri(RCX, 4095);
-                a.jcc(CC_AE, lbl_c);
                 a.mov32_rm(RDX, R15, OFF_FI);
                 a.cmp32_ri(RDX, 1000);
-                a.jcc(CC_AE, lbl_c);
+                a.jcc(CC_AE, lbl_c_unpack);
                 a.mov32_rr(RAX, RDX);
                 a.shl32_ri(RAX, 22);
-                a.mov32_rr(R8, RCX);
-                a.shl32_ri(R8, 10);
-                a.or32_rr(RAX, R8);
                 a.or32_rr(RAX, RSI);
                 a.cmp32_rm(RAX, R15, OFF_PASS_FAST_LOOP);
                 a.jcc(CC_NE, lbl_slow_check);
@@ -55160,8 +55556,11 @@ mod fast_exec {
                 a.ret();
 
                 // Slow-but-inline path: new loop, post-call/ret, or previously-pure loop now tainted!
-                // Live: RAX = pass_fast_loop key, RCX = fid, RDX = fi (zero-ext), RSI = loop_id, RDI = is_empty
+                // Live: RAX = pass_fast_loop key, RDX = fi (zero-ext), ESI = (fid<<10)|loop_id, RDI = packed
                 a.bind(lbl_slow_check);
+                a.mov32_rr(RCX, RSI);
+                a.shr_ri(RCX, 10); // ECX = fid
+                a.and32_ri(RSI, 1023); // ESI = loop_id
                 a.mov_rm(R10, R15, OFF_DRONE);
                 a.cmp8_m_i8(R10, off_drone_pass_rec, 0);
                 a.jcc(CC_E, lbl_inline_init);
@@ -55172,7 +55571,7 @@ mod fast_exec {
                 a.lea_r_disp(R9, RDX, 1); // fi + 1 == frames.len()
                 a.cmp_rm(R9, R10, off_drone_pass_depth);
                 a.jcc(CC_NE, lbl_inline_init);
-                // Same loop & depth: if pure (!cell_cur.bad && cell_cur.n > 0) -> handle empty written natively or call C!
+                // Same loop & depth: if pure (!cell_cur.bad && cell_cur.n > 0) -> handle 0..=4 non-heap written natively or call C!
                 a.cmp8_m_i8(R10, off_drone_cell_cur_bad, 0);
                 a.jcc(CC_NE, lbl_inline_init);
                 a.cmp8_m_i8(R10, off_drone_cell_cur_n, 0);
@@ -55201,15 +55600,105 @@ mod fast_exec {
                 a.mov_m32_r32(R15, OFF_PASS_FAST_LOOP, RAX);
                 a.ret();
 
-                // Zero-C-call pure Pass 1 & Pass 2 for written.is_empty() loops (e.g. while not can_harvest(): pass)!
+                // Zero-C-call pure Pass 1 & Pass 2+ for written.len() in 0..=4 (non-heap locals)!
                 a.bind(lbl_pure_fast);
+                a.and32_ri(RSI, 1023); // unpack loop_id in case we bail to lbl_c
                 a.mov_rm(R10, R15, OFF_DRONE);
                 a.bind(lbl_pure_empty);
-                a.test32_rr(RDI, RDI);
+                a.test_rr(RDI, RDI);
                 a.jcc(CC_E, lbl_c);
+                a.cmp_ri(RDI, 1);
+                a.jcc(CC_E, lbl_empty_pure);
+
+                // written.len() in 1..=4 (packed in RDI)
+                a.cmp8_m_i8(R10, off_drone_pass_snap_has_heap, 0);
+                a.jcc(CC_NE, lbl_c);
+                a.movzx32_m16(R9, R10, off_drone_pass_snap_len);
+                a.cmp32_ri(R9, 16);
+                a.jcc(CC_A, lbl_c);
+                a.mov32_rr(RDX, RDI);
+                a.and32_ri(RDX, 15);
+                a.sub32_ri(RDX, 1); // EDX = k in 1..=4
+                a.lea_r_disp(R11, R10, off_drone_pass_snap_inline);
                 a.cmp8_m_i8(R10, off_drone_pass_snap_ok, 0);
-                a.jcc(CC_NE, lbl_pure_p2);
-                // Pass 1 (pass_snap_ok == 0): arm pass_snap_ok = 1, mark cell_prev bad, reset cell_cur!
+                a.jcc(CC_E, lbl_snap_update);
+                // Pass 2+: check pass_snap_len == k, then compare all k locals against pass_snap_inline[0..k]
+                a.cmp32_rr(R9, RDX);
+                a.jcc(CC_NE, lbl_c);
+                a.mov_rr(R8, RDI);
+                a.shr_ri(R8, 4);
+                a.xor32_rr(RCX, RCX);
+                a.bind(lbl_cmp_loop);
+                a.mov32_rr(R9, R8);
+                a.and32_ri(R9, 0x7fff);
+                a.shr_ri(R8, 15);
+                a.mov_rm_sib(RAX, R13, R9, 3, 0);
+                a.cmp_rm_sib(RAX, R11, RCX, 3, 0);
+                a.jcc(CC_NE, lbl_p2_mismatch);
+                a.add32_ri(RCX, 1);
+                a.cmp32_rr(RCX, RDX);
+                a.jcc(CC_B, lbl_cmp_loop);
+                a.jmp(lbl_copy_cur_to_prev);
+
+                // Mismatch on Pass 2+: if n13 == 0 (not clock loop), non-heap snap guarantees steady == false!
+                a.bind(lbl_p2_mismatch);
+                a.cmp8_m_i8(R10, off_drone_cell_cur_n13, 0);
+                a.jcc(CC_NE, lbl_c);
+
+                // Shared Pass 1 & non-steady Pass 2+ non-heap snapshot update (single-pass for k == 1!):
+                a.bind(lbl_snap_update);
+                a.mov_rr(R8, RDI);
+                a.shr_ri(R8, 4);
+                a.cmp32_ri(RDX, 1);
+                a.jcc(CC_NE, lbl_chk_heap);
+                a.and32_ri(R8, 0x7fff);
+                a.mov_rm_sib(RAX, R13, R8, 3, 0);
+                a.cmp_rm(RAX, R15, OFF_HEAP);
+                a.jcc(CC_AE, lbl_c);
+                a.mov_mr(R11, 0, RAX);
+                a.jmp(lbl_snap_commit);
+                a.bind(lbl_chk_heap);
+                a.xor32_rr(RCX, RCX);
+                let lbl_chk_loop = a.new_label();
+                a.bind(lbl_chk_loop);
+                a.mov32_rr(R9, R8);
+                a.and32_ri(R9, 0x7fff);
+                a.shr_ri(R8, 15);
+                a.mov_rm_sib(RAX, R13, R9, 3, 0);
+                a.cmp_rm(RAX, R15, OFF_HEAP);
+                a.jcc(CC_AE, lbl_c);
+                a.add32_ri(RCX, 1);
+                a.cmp32_rr(RCX, RDX);
+                a.jcc(CC_B, lbl_chk_loop);
+                a.mov_rr(R8, RDI);
+                a.shr_ri(R8, 4);
+                a.xor32_rr(RCX, RCX);
+                a.bind(lbl_wr_snap);
+                a.mov32_rr(R9, R8);
+                a.and32_ri(R9, 0x7fff);
+                a.shr_ri(R8, 15);
+                a.mov_rm_sib(RAX, R13, R9, 3, 0);
+                a.mov_mr_sib(R11, RCX, 3, 0, RAX);
+                a.add32_ri(RCX, 1);
+                a.cmp32_rr(RCX, RDX);
+                a.jcc(CC_B, lbl_wr_snap);
+                a.bind(lbl_snap_commit);
+                a.mov_m16_r16(R10, off_drone_pass_snap_len, RDX);
+                a.mov_m8_i8(R10, off_drone_pass_snap_ok, 1);
+                a.xor32_rr(R9, R9);
+                a.mov_m32_i32(R10, off_drone_cell_prev_n, 0x0000_0100);
+                a.mov_m8_i8(R10, off_drone_cell_prev_idx13, 0);
+                a.mov_mr(R10, off_drone_cell_prev_op_shift, R9);
+                a.mov_m32_i32(R10, off_drone_cell_cur_n, 0);
+                a.mov_m8_i8(R10, off_drone_cell_cur_idx13, 0);
+                a.mov_mr(R10, off_drone_cell_cur_op_shift, R9);
+                a.mov_m32_i32(R15, OFF_PASS_FAST_LOOP, u32::MAX);
+                a.ret();
+
+                // written.is_empty() pure Pass 1 & Pass 2+
+                a.bind(lbl_empty_pure);
+                a.cmp8_m_i8(R10, off_drone_pass_snap_ok, 0);
+                a.jcc(CC_NE, lbl_empty_p2);
                 a.cmp8_m_i8(R10, off_drone_pass_snap_has_heap, 0);
                 a.jcc(CC_NE, lbl_c);
                 a.movzx32_m16(R9, R10, off_drone_pass_snap_len);
@@ -55227,18 +55716,31 @@ mod fast_exec {
                 a.mov_m32_i32(R15, OFF_PASS_FAST_LOOP, u32::MAX);
                 a.ret();
 
-                // Pass 2+ (pass_snap_ok == 1, written.is_empty() => steady! Handle n == 1 natively!)
-                a.bind(lbl_pure_p2);
+                a.bind(lbl_empty_p2);
                 a.movzx32_m16(R9, R10, off_drone_pass_snap_len);
                 a.test32_rr(R9, R9);
                 a.jcc(CC_NE, lbl_c);
-                a.cmp8_m_i8(R10, off_drone_cell_cur_n, 1);
-                a.jcc(CC_NE, lbl_c);
-                // Copy cell_cur.reads[0] (48 bytes = 6 qwords) -> cell_prev.reads[0]
+
+                // Shared steady Pass 2+ commit: copy cell_cur[0..n] -> cell_prev[0..n], keep snap, reset cell_cur!
+                a.bind(lbl_copy_cur_to_prev);
+                a.movzx32_m8(RCX, R10, off_drone_cell_cur_n);
+                a.mov_rm(R8, R10, off_drone_cell_cur + 8); // raw0 = reads[0].op
+                a.xor32_rr(RDX, RDX); // i = 0
+                a.xor32_rr(R9, R9);   // byte_off = i * 48
+                a.bind(lbl_cp_loop);
+                a.lea_r_sib(R11, R10, R9, 0, 0);
                 for off_q in (0..48).step_by(8) {
-                    a.mov_rm(RAX, R10, off_drone_cell_cur + off_q);
-                    a.mov_mr(R10, off_drone_cell_prev + off_q, RAX);
+                    a.mov_rm(RAX, R11, off_drone_cell_cur + off_q);
+                    a.mov_mr(R11, off_drone_cell_prev + off_q, RAX);
                 }
+                a.mov_rm(RAX, R11, off_drone_cell_cur + 8);
+                a.sub_rr(RAX, R8);
+                a.lea_r_sib(R11, R10, RDX, 2, off_drone_cell_prev_rel0);
+                a.mov_m32_r32(R11, 0, RAX);
+                a.add_ri(R9, 48);
+                a.add32_ri(RDX, 1);
+                a.cmp32_rr(RDX, RCX);
+                a.jcc(CC_B, lbl_cp_loop);
                 a.mov_rm(RAX, R10, off_drone_cell_cur_pos);
                 a.mov_mr(R10, off_drone_cell_prev_pos, RAX);
                 a.mov32_rm(RAX, R10, off_drone_cell_cur_n);
@@ -55247,13 +55749,14 @@ mod fast_exec {
                 a.mov_m8_r8(R10, off_drone_cell_prev_idx13, RAX);
                 a.xor32_rr(R9, R9);
                 a.mov_mr(R10, off_drone_cell_prev_op_shift, R9);
-                a.mov_m32_r32(R10, off_drone_cell_prev_rel0, R9);
                 a.mov_m32_i32(R10, off_drone_cell_cur_n, 0);
                 a.mov_m8_i8(R10, off_drone_cell_cur_idx13, 0);
                 a.mov_mr(R10, off_drone_cell_cur_op_shift, R9);
                 a.mov_m32_i32(R15, OFF_PASS_FAST_LOOP, u32::MAX);
                 a.ret();
 
+                a.bind(lbl_c_unpack);
+                a.and32_ri(RSI, 1023);
                 a.bind(lbl_c);
                 a.mov_rr(RDI, R15);
                 a.mov64_ri(RAX, jit_helper_pass_mark as *const () as usize as u64);
@@ -56414,14 +56917,23 @@ mod fast_exec {
                 let lbl_idg_after_call = a.new_label();
                 let lbl_idg_miss1 = a.new_label();
                 let lbl_idg_after = a.new_label();
+                let lbl_idg_dense_u8 = a.new_label();
+                let lbl_idg_dense_p16 = a.new_label();
+                let lbl_idg_hit_s1 = a.new_label();
+                let lbl_idg_miss_s1 = a.new_label();
+                let lbl_idg_hit_s2 = a.new_label();
+                let lbl_idg_miss_s2 = a.new_label();
                 a.mov_rr(R8, RDX);
                 a.and_rm(R8, R15, OFF_PTR_MASK);
-                // Zero-redundant-check dispatch: inline 1-entry, else jump straight to non_small / small_gt1!
+                // Inline DenseU8 / DensePair16 / 1-entry fast paths (zero call/ret/extra load/IMM_PAIR2 re-check!)
                 a.cmp64_m_i8(R8, off_fmap_cow, 0);
                 a.jcc(CC_NE, lbl_idg_call_cow);
                 a.mov32_rm(RCX, R8, off_idx_cap);
+                a.cmp32_ri(RCX, IDX_CAP_DENSE_U8 as i32);
+                a.jcc(CC_A, lbl_idg_call_ns);
+                a.jcc(CC_E, lbl_idg_dense_u8);
                 a.test32_rr(RCX, RCX);
-                a.jcc(CC_NE, lbl_idg_call_ns);
+                a.jcc(CC_NE, lbl_idg_dense_p16);
                 a.cmp32_m_i32(R8, off_idx_live, 1);
                 a.jcc(CC_NE, lbl_idg_call_sgt1);
                 a.cmp_rm(RSI, R8, off_idx_small_k);
@@ -56431,11 +56943,67 @@ mod fast_exec {
                 a.mov_rm(R10, R8, off_fmap_slots_ptr);
                 a.lea_r_sib(RAX, R10, RAX, 0, 8);
                 a.jmp(lbl_idg_after);
+                a.bind(lbl_idg_dense_u8);
+                a.mov_rr(RAX, RSI);
+                a.shr_ri(RAX, 48);
+                a.cmp32_ri(RAX, 0x406f);
+                a.jcc(CC_A, lbl_idg_miss1);
+                a.movq_xr(0, RSI);
+                a.cvttsd2si_r32x(RAX, 0);
+                a.cvtsi2sd_xr32(1, RAX);
+                a.ucomisd(0, 1);
+                a.jcc(CC_NE, lbl_idg_miss1);
+                a.mov_rm(R11, R8, off_idx_heap);
+                a.mov_rm_sib(RAX, R11, RAX, 3, 0);
+                a.cmp_rm(RAX, R15, OFF_UNASSIGNED);
+                a.jcc(CC_E, lbl_idg_miss_s1);
+                a.cmp_rm(RAX, R15, OFF_HEAP);
+                a.jcc(CC_B, lbl_idg_hit_s1);
+                a.mov_rr(RDX, RAX);
+                a.and_rm(RDX, R15, OFF_PTR_MASK);
+                a.inc_m32(RDX, 0);
+                a.bind(lbl_idg_hit_s1);
+                a.mov32_ri(RCX, 3);
+                a.mov32_ri(RDX, 1);
+                a.ret();
+                a.bind(lbl_idg_miss_s1);
+                a.mov32_ri(RAX, 2);
+                a.xor32_rr(RDX, RDX);
+                a.ret();
+                a.bind(lbl_idg_dense_p16);
+                a.mov_rr(RAX, RSI);
+                a.shr_ri(RAX, 32);
+                a.cmp32_ri(RAX, 0xfff8_0008u32 as i32);
+                a.jcc(CC_NE, lbl_idg_miss1);
+                a.test32_ri(RSI, 0xfff0_fff0u32 as i32);
+                a.jcc(CC_NE, lbl_idg_miss_s2);
+                a.mov32_rr(RAX, RSI);
+                a.mov32_rr(RDX, RSI);
+                a.shr_ri(RDX, 12);
+                a.and32_ri(RAX, 15);
+                a.or32_rr(RAX, RDX);
+                a.mov_rm(R11, R8, off_idx_heap);
+                a.mov_rm_sib(RAX, R11, RAX, 3, 0);
+                a.cmp_rm(RAX, R15, OFF_UNASSIGNED);
+                a.jcc(CC_E, lbl_idg_miss_s2);
+                a.cmp_rm(RAX, R15, OFF_HEAP);
+                a.jcc(CC_B, lbl_idg_hit_s2);
+                a.mov_rr(RDX, RAX);
+                a.and_rm(RDX, R15, OFF_PTR_MASK);
+                a.inc_m32(RDX, 0);
+                a.bind(lbl_idg_hit_s2);
+                a.mov32_ri(RCX, 5);
+                a.mov32_ri(RDX, 1);
+                a.ret();
+                a.bind(lbl_idg_miss_s2);
+                a.mov32_ri(RAX, 3);
+                a.xor32_rr(RDX, RDX);
+                a.ret();
                 a.bind(lbl_idg_call_sgt1);
                 a.call_lbl(lbl_flat_get64_small_gt1);
                 a.jmp(lbl_idg_after_call);
                 a.bind(lbl_idg_call_ns);
-                a.call_lbl(lbl_flat_get64_non_small);
+                a.call_lbl(lbl_flat_get64_hash);
                 a.jmp(lbl_idg_after_call);
                 a.bind(lbl_idg_call_cow);
                 a.call_lbl(lbl_flat_get64);
@@ -56750,6 +57318,15 @@ mod fast_exec {
                 a.jmp_r(RAX);
             }
 
+            // Shared read-only f64 constant pool (stub labels 66..82) for compact RIP-relative SSE ops
+            while (a.pos() & 7) != 0 {
+                a.b(0x90);
+            }
+            for (i, &val) in JIT_F64_POOL.iter().enumerate() {
+                a.bind(lbl_f64_pool[i]);
+                a.u64(val.to_bits());
+            }
+
             a.resolve_fixups();
 
             // Allocate demand-paged RWX arena: [0..cold_base) = stubs + hot functions in call order,
@@ -56786,7 +57363,7 @@ mod fast_exec {
                 perf_map_write(mem, m, a.code.len());
             }
             let hot_start = (a.code.len() + 15) & !15;
-            let stub_labels = a.labels[0..66].to_vec().into_boxed_slice();
+            let stub_labels = a.labels[0..83].to_vec().into_boxed_slice();
             let pc_offs: Box<[std::cell::UnsafeCell<u32>]> =
                 (0..total_pcs).map(|_| std::cell::UnsafeCell::new(0)).collect::<Vec<_>>().into_boxed_slice();
             let fn_compiled: Box<[std::sync::atomic::AtomicU8]> =
@@ -56983,6 +57560,15 @@ mod fast_exec {
                 let lbl_call_global_rw_stub = 63usize;
                 let lbl_mk_dict1_stub = 64usize;
                 let lbl_pass_mark_empty_stub = 65usize;
+                let opt_mask = jit_opt_mask();
+                let opt_fornext = (opt_mask & 1) != 0;
+                let opt_unot = (opt_mask & 2) != 0;
+                let opt_mktup2 = (opt_mask & 8) != 0;
+                let opt_fconst = (opt_mask & 32) != 0;
+                let opt_f64pool = (opt_mask & 128) != 0;
+                let opt_lc_ft = (opt_mask & 256) != 0;
+                let opt_pm_small = (opt_mask & 512) != 0;
+                let lbl_pass_mark_small_stub = 82usize;
 
                 // Helper closures for common codegen sequences
                 let emit_clear_wait = |a: &mut Asm| {
@@ -57020,6 +57606,7 @@ mod fast_exec {
                 };
 
                 let mut all_cold_slow: Vec<(usize, u32)> = Vec::new();
+                let mut all_cold_pc_slow: Vec<(usize, u32)> = Vec::new();
                 let mut all_cold_charge: Vec<(usize, usize, usize, u32)> = Vec::new();
                 let mut all_cold_ret: Vec<(usize, u32, u32)> = Vec::new();
                 let mut all_cold_add_nn: Vec<(usize, usize, usize, u16, u16, u16)> = Vec::new();
@@ -57032,6 +57619,7 @@ mod fast_exec {
                 let mut all_cold_cmp2_nn: Vec<(usize, usize, u8, usize)> = Vec::new();
                 let mut all_cold_lc_cmp_nn: Vec<(usize, usize, u8, bool, usize, usize)> = Vec::new();
                 let mut all_cold_lc_cmp_nn_imm: Vec<(usize, usize, u8, bool, u64, usize, usize)> = Vec::new();
+                let mut all_cold_lc_exit: Vec<(usize, u32)> = Vec::new();
                 let mut all_cold_unpack_list: Vec<(usize, usize, u16, u16, usize)> = Vec::new();
                 let mut all_cold_for_range: Vec<(usize, usize, usize, usize)> = Vec::new();
                 // Unpack (count > 4) other than a matching tuple: (lbl_stub, slow, src, dst_start, count, next_pc)
@@ -57040,6 +57628,8 @@ mod fast_exec {
                 let mut all_cold_getidx: Vec<(usize, usize, usize, usize, bool)> = Vec::new();
                 // ForNext: (lbl_tup, lbl_stub, lbl_exh, lbl_got, lbl_next, lbl_end, slow, dst)
                 let mut all_cold_for_next: Vec<(usize, usize, usize, usize, usize, usize, usize, u16)> = Vec::new();
+                // ForNext+Unpack2/Unpack(3..4) cold fallback: (lbl_u2_fail, t_reg, next_u2_lbl)
+                let mut all_cold_for_next_u2: Vec<(usize, u16, usize)> = Vec::new();
                 let (
                     (tag_list, off_list_val, off_list_idx),
                     (tag_tup, off_tup_val, off_tup_idx),
@@ -57414,8 +58004,13 @@ mod fast_exec {
                 let mut dead_cond_jump = vec![false; n];
                 let mut fused_cold_slow = vec![false; n];
                 let mut fused_in_kind = vec![0u8; n]; // 1 = in+GetIdx, 2 = not_in+CheckIndexable+SetIdx
+                let mut is_tgt = vec![false; n + 1];
+                if n > 0 { is_tgt[0] = true; }
+                for &ep in &func.default_entry_pcs {
+                    let eu = ep as usize;
+                    if eu <= n { is_tgt[eu] = true; }
+                }
                 {
-                    let mut is_tgt = vec![false; n + 1];
                     for &inst in &func.insts {
                         let mut mark = |t: u32| {
                             let tu = t as usize;
@@ -57471,6 +58066,20 @@ mod fast_exec {
                     }
                 }
 
+                // Fast 64-bit temp-only backward liveness (outlined to keep compile_fn_lazy small!)
+                let ntmps = nregs.saturating_sub(nlocals).min(64);
+                let live_tmp: Vec<u64> = if (opt_fornext || opt_unot || opt_mktup2 || opt_fconst) && n > 1 && ntmps > 0 {
+                    compute_live_tmp(func)
+                } else {
+                    Vec::new()
+                };
+                let is_tmp_dead = |t: u16, at_pc: usize| -> bool {
+                    if (t as usize) < nlocals || (t as usize) >= nlocals + ntmps || live_tmp.is_empty() {
+                        return false;
+                    }
+                    at_pc >= n || (live_tmp[at_pc] & (1u64 << (t as usize - nlocals))) == 0
+                };
+
                 macro_rules! mk_slow {
                     ($ipc:expr) => {{
                         let l = a.new_label();
@@ -57514,6 +58123,20 @@ mod fast_exec {
                     }};
                 }
 
+                let emit_load_imm64 = |a: &mut Asm, reg: u8, val: u64| {
+                    if !opt_f64pool {
+                        a.mov64_ri(reg, val);
+                    } else if val == 0 {
+                        a.xor32_rr(reg, reg);
+                    } else if val == VAL_NONE {
+                        a.mov_rm(reg, R15, OFF_NONE);
+                    } else if val == VAL_FALSE {
+                        a.mov_rm(reg, R15, OFF_FALSE);
+                    } else {
+                        a.mov64_ri(reg, val);
+                    }
+                };
+
                 // Compact truthiness check on RAX (inline f64 via integer shift + inline VAL_FALSE/VAL_TRUE,
                 // shared lbl_truth_non_num_stub for None/containers!)
                 // For any f64 bit-pattern (< QNAN_BASE), RAX + RAX == 0 iff RAX is +0.0 or -0.0 (NaN is truthy).
@@ -57545,11 +58168,14 @@ mod fast_exec {
                     }
                 };
 
-                for (ipc, &inst) in func.insts.iter().enumerate() {
+                let mut ipc = 0usize;
+                while ipc < n {
+                    let mut inst = func.insts[ipc];
                     if dead_cond_jump[ipc] {
                         if let FInst::CondJumpFirst(r, else_pc, items_spin) = inst {
                             let slow_c = mk_slow!(ipc);
                             all_cold_cond_jump.push((pc_labels[ipc], ipc, r, else_pc, items_spin, slow_c));
+                            ipc += 1;
                             continue;
                         }
                     }
@@ -57566,27 +58192,148 @@ mod fast_exec {
                                 all_cold_fused_setidx.push((pc_labels[ipc], slow_c, ipc, rt, ri, rr));
                             }
                             _ => {
-                                all_cold_slow.push((pc_labels[ipc], ipc as u32));
+                                all_cold_pc_slow.push((pc_labels[ipc], ipc as u32));
                             }
                         }
+                        ipc += 1;
                         continue;
                     }
-                    a.bind(pc_labels[ipc]);
-                    pc_offs[ipc] = a.pos() as u32;
+                    // Zero-allocation on-the-fly peephole lookahead
+                    let entry_pc = ipc;
+                    let mut fc: Option<(usize, u64, u16)> = None;
+                    let mut fs: Option<u16> = None;
+                    let mut fu2: Option<(u16, u16)> = None;
+                    let mut fun: Option<(u16, u16)> = None;
+                    let mut funot: Option<(usize, u16)> = None;
+                    let mut fmt2: Option<(usize, (bool, u64), (bool, u64))> = None;
+                    let next_open = ipc + 1 < n && !is_tgt[ipc + 1] && !dead_cond_jump[ipc + 1] && !fused_cold_slow[ipc + 1];
+                    match inst {
+                        FInst::ForNext(t, _) if opt_fornext && next_open && (t as usize) >= nlocals => {
+                            match func.insts[ipc + 1] {
+                                FInst::StoreLocal(lid, src)
+                                    if src == t && lid != t && is_tmp_dead(t, ipc + 2) =>
+                                {
+                                    fs = Some(lid);
+                                }
+                                FInst::Unpack2(src, da, db)
+                                    if src == t && da != t && db != t && is_tmp_dead(t, ipc + 2) =>
+                                {
+                                    fu2 = Some((da, db));
+                                }
+                                FInst::Unpack(src, ds, cnt)
+                                    if src == t && (cnt == 3 || cnt == 4) && (t < ds || t >= ds + cnt)
+                                        && is_tmp_dead(t, ipc + 2) =>
+                                {
+                                    fun = Some((ds, cnt));
+                                }
+                                _ => {}
+                            }
+                        }
+                        FInst::UnaryNot(t, src) if opt_unot && next_open && (t as usize) >= nlocals => {
+                            let ok = match func.insts[ipc + 1] {
+                                FInst::CondJumpFirst(r, els, _) => {
+                                    r == t && is_tmp_dead(t, ipc + 2) && is_tmp_dead(t, els as usize)
+                                }
+                                FInst::LoopCond(r, body, els, _) => {
+                                    r == t && is_tmp_dead(t, body as usize) && is_tmp_dead(t, els as usize)
+                                }
+                                _ => false,
+                            };
+                            if ok {
+                                funot = Some((ipc, src));
+                                ipc += 1;
+                                inst = func.insts[ipc];
+                            }
+                        }
+                        FInst::LoadLocal(..) | FInst::LoadConst(..) if next_open => {
+                            if opt_mktup2 && ipc + 2 < n && !is_tgt[ipc + 2] && !dead_cond_jump[ipc + 2] && !fused_cold_slow[ipc + 2] {
+                                if let FInst::MkTuple(dst, s, 2) = func.insts[ipc + 2] {
+                                    if (s as usize) >= nlocals {
+                                        let op0 = match inst {
+                                            FInst::LoadLocal(d, l) if d == s && in_def[ipc].has(l) => Some((false, l as u64)),
+                                            FInst::LoadConst(d, v) if d == s => Some((true, v)),
+                                            _ => None,
+                                        };
+                                        let op1 = if op0.is_some() {
+                                            match func.insts[ipc + 1] {
+                                                FInst::LoadLocal(d, l) if d == s + 1 && in_def[ipc + 1].has(l) => Some((false, l as u64)),
+                                                FInst::LoadConst(d, v) if d == s + 1 => Some((true, v)),
+                                                _ => None,
+                                            }
+                                        } else {
+                                            None
+                                        };
+                                        if let (Some(o0), Some(o1)) = (op0, op1) {
+                                            if (dst == s || is_tmp_dead(s, ipc + 3))
+                                                && (dst == s + 1 || is_tmp_dead(s + 1, ipc + 3))
+                                            {
+                                                fmt2 = Some((ipc, o0, o1));
+                                                ipc += 2;
+                                                inst = func.insts[ipc];
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            if fmt2.is_none() && opt_fconst && (!has_dot_attr || !matches!(func.insts.get(ipc + 2), Some(FInst::DotAttr(..)))) {
+                                if let FInst::LoadConst(t, val) = inst {
+                                    if (t as usize) >= nlocals {
+                                        let dead_after = |dst: Option<u16>| {
+                                            dst == Some(t) || is_tmp_dead(t, ipc + 2)
+                                        };
+                                        let ok = match func.insts[ipc + 1] {
+                                            FInst::Mod(d, ra, rb) => rb == t && ra != t && pow2_int_k(val).is_some() && dead_after(Some(d)),
+                                            FInst::FloorDiv(d, ra, rb) => has_sse41 && rb == t && ra != t && pow2_int_k(val).is_some() && dead_after(Some(d)),
+                                            FInst::Mul(d, ra, rb) | FInst::Add(d, ra, rb) => val < QNAN_BASE && (ra == t || rb == t) && ra != rb && dead_after(Some(d)),
+                                            FInst::Sub(d, ra, rb) => val < QNAN_BASE && rb == t && ra != t && dead_after(Some(d)),
+                                            FInst::Div(d, ra, rb) => val < QNAN_BASE && f64::from_bits(val) != 0.0 && rb == t && ra != t && dead_after(Some(d)),
+                                            FInst::SetIdx(rt, ri, rr, AUG_EQ) => rr == t && rt != t && ri != t && dead_after(None),
+                                            FInst::MkTuple(d, s, 2) => (t == s || t == s + 1) && dead_after(Some(d)),
+                                            _ => false,
+                                        };
+                                        if ok {
+                                            fc = Some((ipc, val, t));
+                                            ipc += 1;
+                                            inst = func.insts[ipc];
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                    let bail_pc = entry_pc;
+                    if entry_pc != ipc {
+                        a.bind(pc_labels[entry_pc]);
+                        pc_offs[entry_pc] = a.pos() as u32;
+                        for p in (entry_pc + 1)..=ipc {
+                            all_cold_pc_slow.push((pc_labels[p], p as u32));
+                        }
+                    } else {
+                        a.bind(pc_labels[ipc]);
+                        pc_offs[ipc] = a.pos() as u32;
+                    }
                     if pm2 { a.pmark(|| format!("F{}:{}:{}:L{}", func.name, ipc, finst_kind_name(&inst), func.line_at(ipc as u32))); }
                     let next_pc = ipc + 1;
-                    let cur_num = in_num[ipc];
-                    cur_nh = in_not_heap[ipc];
+                    let cur_num = in_num[entry_pc];
+                    cur_nh = in_not_heap[entry_pc];
                     let r_is_num = |r: u16| -> bool { cur_num.has(r) };
                     let r_not_heap = |r: u16| -> bool { cur_nh.has(r) };
                     let r_is_def = |r: u16| -> bool {
-                        (r as usize) >= nlocals || in_def[ipc].has(r)
+                        (r as usize) >= nlocals || in_def[entry_pc].has(r)
                     };
+                    macro_rules! finish_fs {
+                        ($d:expr) => {{
+                            if fs.is_some() && has_static_local && $d < 64 {
+                                a.btr_m64_i8(R15, OFF_LOCAL_STATIC, $d as u8);
+                            }
+                        }};
+                    }
 
                     match inst {
                         FInst::LoadConst(dst, val) => {
                             if has_dot_attr { a.mov_m8_i8(R15, OFF_LAST_STATIC, 0); }
-                            a.mov64_ri(RAX, val);
+                            emit_load_imm64(&mut a, RAX, val);
                             emit_val_set_r!(dst, RAX);
                         }
                         FInst::LoadConstStr(dst, idx) => {
@@ -57598,7 +58345,7 @@ mod fast_exec {
                         }
                         FInst::LoadConstStatic(dst, val) => {
                             if has_dot_attr { a.mov_m8_i8(R15, OFF_LAST_STATIC, 1); }
-                            a.mov64_ri(RAX, val);
+                            emit_load_imm64(&mut a, RAX, val);
                             emit_val_set_r!(dst, RAX);
                         }
                         FInst::Mov(dst, src) => {
@@ -57708,15 +58455,26 @@ mod fast_exec {
                                 a.jcc(CC_AE, slow);
                                 a.movq_xr(0, RAX);
                             }
-                            a.mov64_ri(RCX, imm.to_bits());
-                            a.movq_xr(1, RCX);
-                            match aug {
-                                AUG_ADD => a.addsd(0, 1),
-                                AUG_SUB => a.subsd(0, 1),
-                                AUG_MUL => a.mulsd(0, 1),
-                                AUG_DIV => a.divsd(0, 1),
-                                AUG_FDIV => { a.divsd(0, 1); a.roundsd_floor(0, 0); }
-                                _ => {}
+                            if let Some(plbl) = if opt_f64pool { f64_pool_lbl(imm.to_bits()) } else { None } {
+                                match aug {
+                                    AUG_ADD => a.addsd_x_rip(0, plbl),
+                                    AUG_SUB => a.subsd_x_rip(0, plbl),
+                                    AUG_MUL => a.mulsd_x_rip(0, plbl),
+                                    AUG_DIV => a.divsd_x_rip(0, plbl),
+                                    AUG_FDIV => { a.divsd_x_rip(0, plbl); a.roundsd_floor(0, 0); }
+                                    _ => {}
+                                }
+                            } else {
+                                a.mov64_ri(RCX, imm.to_bits());
+                                a.movq_xr(1, RCX);
+                                match aug {
+                                    AUG_ADD => a.addsd(0, 1),
+                                    AUG_SUB => a.subsd(0, 1),
+                                    AUG_MUL => a.mulsd(0, 1),
+                                    AUG_DIV => a.divsd(0, 1),
+                                    AUG_FDIV => { a.divsd(0, 1); a.roundsd_floor(0, 0); }
+                                    _ => {}
+                                }
                             }
                             if imm.is_finite() && matches!(aug, AUG_ADD | AUG_SUB) {
                                 a.movsd_mx(R13, (lid as i32) * 8, 0);
@@ -57826,96 +58584,189 @@ mod fast_exec {
                             }
                         }
                         FInst::Add(dst, ra, rb) | FInst::Sub(dst, ra, rb) | FInst::Mul(dst, ra, rb) => {
-                            let a_num = r_is_num(ra);
-                            let b_num = r_is_num(rb);
                             let is_add = matches!(inst, FInst::Add(..));
-                            if a_num && b_num {
-                                a.movsd_xm(0, R13, (ra as i32) * 8);
-                                match inst {
-                                    FInst::Add(..) => a.addsd_xm(0, R13, (rb as i32) * 8),
-                                    FInst::Sub(..) => a.subsd_xm(0, R13, (rb as i32) * 8),
-                                    _ => a.mulsd_xm(0, R13, (rb as i32) * 8),
+                            if let Some((_, cval, ct)) = fc {
+                                let other = if ra == ct { rb } else { ra };
+                                if r_is_num(other) {
+                                    a.movsd_xm(0, R13, (other as i32) * 8);
+                                } else {
+                                    let slow = mk_slow!(bail_pc);
+                                    a.mov_rm(RAX, R13, (other as i32) * 8);
+                                    a.cmp_rm(RAX, R15, OFF_QNAN);
+                                    a.jcc(CC_AE, slow);
+                                    a.movq_xr(0, RAX);
+                                }
+                                if let Some(plbl) = if opt_f64pool { f64_pool_lbl(cval) } else { None } {
+                                    match inst {
+                                        FInst::Add(..) => a.addsd_x_rip(0, plbl),
+                                        FInst::Sub(..) => a.subsd_x_rip(0, plbl),
+                                        _ => a.mulsd_x_rip(0, plbl),
+                                    }
+                                } else {
+                                    a.mov64_ri(RCX, cval);
+                                    a.movq_xr(1, RCX);
+                                    match inst {
+                                        FInst::Add(..) => a.addsd(0, 1),
+                                        FInst::Sub(..) => a.subsd(0, 1),
+                                        _ => a.mulsd(0, 1),
+                                    }
                                 }
                                 a.movq_rx(RAX, 0);
                                 emit_fix_nan_rax(&mut a);
                                 emit_val_set_r!(dst, RAX);
                                 emit_charge!(ipc, 1, next_pc);
                             } else {
-                                let slow = mk_slow!(ipc);
-                                let lbl_nn = if is_add { a.new_label() } else { slow };
-                                if a_num {
-                                    a.mov_rm(RCX, R13, (rb as i32) * 8);
-                                    a.cmp_rm(RCX, R15, OFF_QNAN);
-                                    a.jcc(CC_AE, lbl_nn);
+                                let a_num = r_is_num(ra);
+                                let b_num = r_is_num(rb);
+                                if a_num && b_num {
                                     a.movsd_xm(0, R13, (ra as i32) * 8);
-                                    a.movq_xr(1, RCX);
-                                } else if b_num {
-                                    a.mov_rm(RAX, R13, (ra as i32) * 8);
-                                    a.cmp_rm(RAX, R15, OFF_QNAN);
-                                    a.jcc(CC_AE, lbl_nn);
-                                    a.movq_xr(0, RAX);
-                                    a.movsd_xm(1, R13, (rb as i32) * 8);
+                                    match inst {
+                                        FInst::Add(..) => a.addsd_xm(0, R13, (rb as i32) * 8),
+                                        FInst::Sub(..) => a.subsd_xm(0, R13, (rb as i32) * 8),
+                                        _ => a.mulsd_xm(0, R13, (rb as i32) * 8),
+                                    }
+                                    a.movq_rx(RAX, 0);
+                                    emit_fix_nan_rax(&mut a);
+                                    emit_val_set_r!(dst, RAX);
+                                    emit_charge!(ipc, 1, next_pc);
                                 } else {
-                                    a.mov_rm(RAX, R13, (ra as i32) * 8);
-                                    a.mov_rm(RCX, R13, (rb as i32) * 8);
-                                    a.cmp_rm(RAX, R15, OFF_QNAN);
-                                    a.jcc(CC_AE, lbl_nn);
-                                    a.cmp_rm(RCX, R15, OFF_QNAN);
-                                    a.jcc(CC_AE, lbl_nn);
-                                    a.movq_xr(0, RAX);
-                                    a.movq_xr(1, RCX);
+                                    let slow = mk_slow!(bail_pc);
+                                    let lbl_nn = if is_add { a.new_label() } else { slow };
+                                    if a_num {
+                                        a.mov_rm(RCX, R13, (rb as i32) * 8);
+                                        a.cmp_rm(RCX, R15, OFF_QNAN);
+                                        a.jcc(CC_AE, lbl_nn);
+                                        a.movsd_xm(0, R13, (ra as i32) * 8);
+                                        a.movq_xr(1, RCX);
+                                    } else if b_num {
+                                        a.mov_rm(RAX, R13, (ra as i32) * 8);
+                                        a.cmp_rm(RAX, R15, OFF_QNAN);
+                                        a.jcc(CC_AE, lbl_nn);
+                                        a.movq_xr(0, RAX);
+                                        a.movsd_xm(1, R13, (rb as i32) * 8);
+                                    } else {
+                                        a.mov_rm(RAX, R13, (ra as i32) * 8);
+                                        a.mov_rm(RCX, R13, (rb as i32) * 8);
+                                        a.cmp_rm(RAX, R15, OFF_QNAN);
+                                        a.jcc(CC_AE, lbl_nn);
+                                        a.cmp_rm(RCX, R15, OFF_QNAN);
+                                        a.jcc(CC_AE, lbl_nn);
+                                        a.movq_xr(0, RAX);
+                                        a.movq_xr(1, RCX);
+                                    }
+                                    match inst {
+                                        FInst::Add(..) => a.addsd(0, 1),
+                                        FInst::Sub(..) => a.subsd(0, 1),
+                                        _ => a.mulsd(0, 1),
+                                    }
+                                    a.movq_rx(RAX, 0);
+                                    emit_fix_nan_rax(&mut a);
+                                    emit_val_set_r!(dst, RAX);
+                                    if is_add {
+                                        let lbl_chg = a.new_label();
+                                        a.bind(lbl_chg);
+                                        all_cold_add_nn.push((lbl_nn, lbl_chg, slow, dst, ra, rb));
+                                    }
+                                    emit_charge!(ipc, 1, next_pc);
                                 }
-                                match inst {
-                                    FInst::Add(..) => a.addsd(0, 1),
-                                    FInst::Sub(..) => a.subsd(0, 1),
-                                    _ => a.mulsd(0, 1),
+                            }
+                        }
+                        FInst::Div(dst, ra, rb) | FInst::FloorDiv(dst, ra, rb) if matches!(inst, FInst::Div(..)) || has_sse41 => {
+                            if let Some((_, cval, _)) = fc {
+                                if r_is_num(ra) {
+                                    a.movsd_xm(0, R13, (ra as i32) * 8);
+                                } else {
+                                    let slow = mk_slow!(bail_pc);
+                                    a.mov_rm(RAX, R13, (ra as i32) * 8);
+                                    a.cmp_rm(RAX, R15, OFF_QNAN);
+                                    a.jcc(CC_AE, slow);
+                                    a.movq_xr(0, RAX);
+                                }
+                                if matches!(inst, FInst::FloorDiv(..)) {
+                                    let inv_bits = (1.0f64 / f64::from_bits(cval)).to_bits();
+                                    if let Some(plbl) = if opt_f64pool { f64_pool_lbl(inv_bits) } else { None } {
+                                        a.mulsd_x_rip(0, plbl);
+                                    } else {
+                                        a.mov64_ri(RCX, inv_bits);
+                                        a.movq_xr(1, RCX);
+                                        a.mulsd(0, 1);
+                                    }
+                                    a.roundsd_floor(0, 0);
+                                } else {
+                                    if let Some(plbl) = if opt_f64pool { f64_pool_lbl(cval) } else { None } {
+                                        a.divsd_x_rip(0, plbl);
+                                    } else {
+                                        a.mov64_ri(RCX, cval);
+                                        a.movq_xr(1, RCX);
+                                        a.divsd(0, 1);
+                                    }
                                 }
                                 a.movq_rx(RAX, 0);
                                 emit_fix_nan_rax(&mut a);
                                 emit_val_set_r!(dst, RAX);
-                                if is_add {
-                                    let lbl_chg = a.new_label();
-                                    a.bind(lbl_chg);
-                                    all_cold_add_nn.push((lbl_nn, lbl_chg, slow, dst, ra, rb));
+                                emit_charge!(ipc, 1, next_pc);
+                            } else {
+                                let slow = mk_slow!(bail_pc);
+                                a.mov_rm(RAX, R13, (ra as i32) * 8);
+                                a.mov_rm(RCX, R13, (rb as i32) * 8);
+                                if !r_is_num(ra) {
+                                    a.cmp_rm(RAX, R15, OFF_QNAN);
+                                    a.jcc(CC_AE, slow);
                                 }
+                                if !r_is_num(rb) {
+                                    a.cmp_rm(RCX, R15, OFF_QNAN);
+                                    a.jcc(CC_AE, slow);
+                                }
+                                a.movq_xr(0, RAX);
+                                a.movq_xr(1, RCX);
+                                a.xorpd(2, 2);
+                                a.ucomisd(1, 2);
+                                a.jcc(CC_E, slow); // == 0.0 or NaN -> slow
+                                a.divsd(0, 1);
+                                if matches!(inst, FInst::FloorDiv(..)) {
+                                    a.roundsd_floor(0, 0);
+                                }
+                                a.movq_rx(RAX, 0);
+                                emit_fix_nan_rax(&mut a);
+                                emit_val_set_r!(dst, RAX);
                                 emit_charge!(ipc, 1, next_pc);
                             }
                         }
-                        FInst::Div(dst, ra, rb) | FInst::FloorDiv(dst, ra, rb) if matches!(inst, FInst::Div(..)) || has_sse41 => {
-                            let slow = mk_slow!(ipc);
-                            a.mov_rm(RAX, R13, (ra as i32) * 8);
-                            a.mov_rm(RCX, R13, (rb as i32) * 8);
-                            if !r_is_num(ra) {
-                                a.cmp_rm(RAX, R15, OFF_QNAN);
-                                a.jcc(CC_AE, slow);
-                            }
-                            if !r_is_num(rb) {
-                                a.cmp_rm(RCX, R15, OFF_QNAN);
-                                a.jcc(CC_AE, slow);
-                            }
-                            a.movq_xr(0, RAX);
-                            a.movq_xr(1, RCX);
-                            a.xorpd(2, 2);
-                            a.ucomisd(1, 2);
-                            a.jcc(CC_E, slow); // == 0.0 or NaN -> slow
-                            a.divsd(0, 1);
-                            if matches!(inst, FInst::FloorDiv(..)) {
-                                a.roundsd_floor(0, 0);
-                            }
-                            a.movq_rx(RAX, 0);
-                            emit_fix_nan_rax(&mut a);
-                            emit_val_set_r!(dst, RAX);
-                            emit_charge!(ipc, 1, next_pc);
-                        }
                         FInst::Mod(dst, ra, rb) => {
-                            let slow = mk_slow!(ipc);
-                            a.mov_rm(RAX, R13, (ra as i32) * 8);
-                            a.mov_rm(RCX, R13, (rb as i32) * 8);
-                            a.call_lbl(lbl_mod_fast_stub);
-                            a.cmp_rm(RAX, R15, OFF_UNASSIGNED);
-                            a.jcc(CC_E, slow);
-                            emit_val_set_r!(dst, RAX);
-                            emit_charge!(ipc, 1, next_pc);
+                            let slow = mk_slow!(bail_pc);
+                            if let Some((_, cval, _)) = fc {
+                                let k = pow2_int_k(cval).unwrap();
+                                if r_is_num(ra) {
+                                    a.movsd_xm(0, R13, (ra as i32) * 8);
+                                } else {
+                                    a.mov_rm(RAX, R13, (ra as i32) * 8);
+                                    a.cmp_rm(RAX, R15, OFF_QNAN);
+                                    a.jcc(CC_AE, slow);
+                                    a.movq_xr(0, RAX);
+                                }
+                                a.cvttsd2si_r32x(RAX, 0);
+                                a.cvtsi2sd_xr32(1, RAX);
+                                a.ucomisd(0, 1);
+                                a.jcc(CC_P, slow);
+                                a.jcc(CC_NE, slow);
+                                a.and32_ri(RAX, k - 1);
+                                a.cvtsi2sd_xr32(0, RAX);
+                                if cur_nh.has(dst) {
+                                    a.movsd_mx(R13, (dst as i32) * 8, 0);
+                                } else {
+                                    a.movq_rx(RAX, 0);
+                                    emit_val_set_r!(dst, RAX);
+                                }
+                                emit_charge!(ipc, 1, next_pc);
+                            } else {
+                                a.mov_rm(RAX, R13, (ra as i32) * 8);
+                                a.mov_rm(RCX, R13, (rb as i32) * 8);
+                                a.call_lbl(lbl_mod_fast_stub);
+                                a.cmp_rm(RAX, R15, OFF_UNASSIGNED);
+                                a.jcc(CC_E, slow);
+                                emit_val_set_r!(dst, RAX);
+                                emit_charge!(ipc, 1, next_pc);
+                            }
                         }
                         FInst::AddImm(dst, ra, imm) | FInst::SubImm(dst, ra, imm) => {
                             let a_num = r_is_num(ra);
@@ -57928,9 +58779,13 @@ mod fast_exec {
                                 a.jcc(CC_AE, slow);
                                 a.movq_xr(0, RAX);
                             }
-                            a.mov64_ri(RCX, imm.to_bits());
-                            a.movq_xr(1, RCX);
-                            if matches!(inst, FInst::AddImm(..)) { a.addsd(0, 1); } else { a.subsd(0, 1); }
+                            if let Some(plbl) = if opt_f64pool { f64_pool_lbl(imm.to_bits()) } else { None } {
+                                if matches!(inst, FInst::AddImm(..)) { a.addsd_x_rip(0, plbl); } else { a.subsd_x_rip(0, plbl); }
+                            } else {
+                                a.mov64_ri(RCX, imm.to_bits());
+                                a.movq_xr(1, RCX);
+                                if matches!(inst, FInst::AddImm(..)) { a.addsd(0, 1); } else { a.subsd(0, 1); }
+                            }
                             if imm.is_finite() && r_not_heap(dst) {
                                 a.movsd_mx(R13, (dst as i32) * 8, 0);
                             } else {
@@ -58005,6 +58860,7 @@ mod fast_exec {
                                     _ => { a.movsd_xm(0, R13, (ra as i32) * 8); a.ucomisd_xm(0, R13, (rb as i32) * 8); a.setcc_r8(CC_AE, RAX); }
                                 }
                             } else {
+                                let slow = mk_slow!(ipc);
                                 a.mov_rm(RAX, R13, (ra as i32) * 8);
                                 a.mov_rm(RCX, R13, (rb as i32) * 8);
                                 let lbl_non_num = a.new_label();
@@ -58032,7 +58888,6 @@ mod fast_exec {
                                     COP_GT => { a.ucomisd(0, 1); a.setcc_r8(CC_A, RAX); }
                                     _ => { a.ucomisd(0, 1); a.setcc_r8(CC_AE, RAX); }
                                 }
-                                let slow = mk_slow!(ipc);
                                 if cop == COP_EQ || cop == COP_NE {
                                     a.jmp(lbl_store);
                                     a.bind(lbl_non_num);
@@ -58066,11 +58921,10 @@ mod fast_exec {
                             let dst_f = pc_labels[else_pc as usize];
 
                             if a_num && b_num {
-                                // Single-check hot path: if RBX + 2 < R12, neither cmp (+1) nor condjump (+1) can yield!
                                 a.lea_r_disp(RAX, RBX, 2);
                                 a.cmp_rr(RAX, R12);
                                 a.jcc(CC_GE, lbl_ge_tgt);
-                                emit_clear_wait(&mut a); // clobbers only R11; RAX still holds RBX + 2
+                                emit_clear_wait(&mut a);
                                 if !items_spin {
                                     a.mov_rr(RBX, RAX);
                                     match cop {
@@ -58107,11 +58961,11 @@ mod fast_exec {
                                 a.mov_rm(RCX, R13, (rb as i32) * 8);
                                 if !a_num { a.cmp_rm(RAX, R15, OFF_QNAN); a.jcc(CC_AE, lbl_non_num); }
                                 if !b_num { a.cmp_rm(RCX, R15, OFF_QNAN); a.jcc(CC_AE, lbl_non_num); }
-                                emit_clear_wait(&mut a); // preserves RAX, RCX (clobbers only R11)
+                                emit_clear_wait(&mut a);
                                 a.movq_xr(0, RAX);
                                 a.movq_xr(1, RCX);
                                 if !items_spin {
-                                    a.add_ri(RBX, 2); // guaranteed < R12!
+                                    a.add_ri(RBX, 2);
                                     match cop {
                                         COP_EQ => { a.ucomisd(0, 1); a.jcc(CC_P, dst_f); a.jcc(CC_NE, dst_f); }
                                         COP_NE => { a.ucomisd(0, 1); let sk_p = a.jcc8_start(CC_P); a.jcc(CC_E, dst_f); a.jcc8_end(sk_p); }
@@ -58141,8 +58995,8 @@ mod fast_exec {
                                     a.mov_rr(RCX, RAX);
                                     a.and_ri(RCX, 1);
                                     if cop == COP_NE { a.xor32_ri(RCX, 1); }
-                                    a.sar_ri(RAX, 1); // steps
-                                    a.add_ri(RAX, 1); // steps + 1
+                                    a.sar_ri(RAX, 1);
+                                    a.add_ri(RAX, 1);
                                     a.mov_rr(RDX, RBX);
                                     a.add_rr(RDX, RAX);
                                     a.cmp_rr(RDX, R12);
@@ -58151,8 +59005,8 @@ mod fast_exec {
                                         a.test32_rr(RCX, RCX);
                                         a.jcc(CC_E, slow);
                                     }
-                                    emit_clear_wait(&mut a); // preserves RAX, RCX
-                                    a.add_rr(RBX, RAX); // RBX + steps + 1 < R12!
+                                    emit_clear_wait(&mut a);
+                                    a.add_rr(RBX, RAX);
                                     if items_spin {
                                         if !fallthrough_t { a.jmp(dst_t); }
                                     } else {
@@ -58177,7 +59031,6 @@ mod fast_exec {
                             let dst_f = pc_labels[else_pc as usize];
 
                             if imm >= QNAN_BASE {
-                                // Direct 64-bit equality/inequality against VAL_NONE, IMM_DIR, or IMM_CONST!
                                 a.lea_r_disp(RAX, RBX, 2);
                                 a.cmp_rr(RAX, R12);
                                 a.jcc(CC_GE, lbl_ge_tgt);
@@ -58206,32 +59059,38 @@ mod fast_exec {
                                 a.jcc(CC_GE, lbl_ge_tgt);
                                 emit_clear_wait(&mut a);
                                 a.movsd_xm(0, R13, (ra as i32) * 8);
-                                if imm == 0 {
-                                    a.xorpd(1, 1);
-                                } else {
-                                    a.mov64_ri(RCX, imm);
-                                    a.movq_xr(1, RCX);
+                                let plbl = if opt_f64pool && imm != 0 { f64_pool_lbl(imm) } else { None };
+                                let direct_rip = plbl.is_some() && matches!(cop, COP_EQ | COP_NE | COP_GT | COP_GE);
+                                if !direct_rip {
+                                    if imm == 0 {
+                                        a.xorpd(1, 1);
+                                    } else if let Some(pl) = plbl {
+                                        a.movsd_x_rip(1, pl);
+                                    } else {
+                                        a.mov64_ri(RCX, imm);
+                                        a.movq_xr(1, RCX);
+                                    }
                                 }
                                 if !items_spin {
                                     a.mov_rr(RBX, RAX);
                                     match cop {
-                                        COP_EQ => { a.ucomisd(0, 1); a.jcc(CC_P, dst_f); a.jcc(CC_NE, dst_f); }
-                                        COP_NE => { a.ucomisd(0, 1); let sk_p = a.jcc8_start(CC_P); a.jcc(CC_E, dst_f); a.jcc8_end(sk_p); }
+                                        COP_EQ => { if let Some(pl) = plbl { a.ucomisd_x_rip(0, pl); } else { a.ucomisd(0, 1); } a.jcc(CC_P, dst_f); a.jcc(CC_NE, dst_f); }
+                                        COP_NE => { if let Some(pl) = plbl { a.ucomisd_x_rip(0, pl); } else { a.ucomisd(0, 1); } let sk_p = a.jcc8_start(CC_P); a.jcc(CC_E, dst_f); a.jcc8_end(sk_p); }
                                         COP_LT => { a.ucomisd(1, 0); a.jcc(CC_BE, dst_f); }
                                         COP_LE => { a.ucomisd(1, 0); a.jcc(CC_B, dst_f); }
-                                        COP_GT => { a.ucomisd(0, 1); a.jcc(CC_BE, dst_f); }
-                                        _ => { a.ucomisd(0, 1); a.jcc(CC_B, dst_f); }
+                                        COP_GT => { if let Some(pl) = plbl { a.ucomisd_x_rip(0, pl); } else { a.ucomisd(0, 1); } a.jcc(CC_BE, dst_f); }
+                                        _ => { if let Some(pl) = plbl { a.ucomisd_x_rip(0, pl); } else { a.ucomisd(0, 1); } a.jcc(CC_B, dst_f); }
                                     }
                                     if !fallthrough_t { a.jmp(dst_t); }
                                 } else {
                                     let slow = mk_slow!(ipc);
                                     match cop {
-                                        COP_EQ => { a.ucomisd(0, 1); a.jcc(CC_P, slow); a.jcc(CC_NE, slow); }
-                                        COP_NE => { a.ucomisd(0, 1); let sk_p = a.jcc8_start(CC_P); a.jcc(CC_E, slow); a.jcc8_end(sk_p); }
+                                        COP_EQ => { if let Some(pl) = plbl { a.ucomisd_x_rip(0, pl); } else { a.ucomisd(0, 1); } a.jcc(CC_P, slow); a.jcc(CC_NE, slow); }
+                                        COP_NE => { if let Some(pl) = plbl { a.ucomisd_x_rip(0, pl); } else { a.ucomisd(0, 1); } let sk_p = a.jcc8_start(CC_P); a.jcc(CC_E, slow); a.jcc8_end(sk_p); }
                                         COP_LT => { a.ucomisd(1, 0); a.jcc(CC_BE, slow); }
                                         COP_LE => { a.ucomisd(1, 0); a.jcc(CC_B, slow); }
-                                        COP_GT => { a.ucomisd(0, 1); a.jcc(CC_BE, slow); }
-                                        _ => { a.ucomisd(0, 1); a.jcc(CC_B, slow); }
+                                        COP_GT => { if let Some(pl) = plbl { a.ucomisd_x_rip(0, pl); } else { a.ucomisd(0, 1); } a.jcc(CC_BE, slow); }
+                                        _ => { if let Some(pl) = plbl { a.ucomisd_x_rip(0, pl); } else { a.ucomisd(0, 1); } a.jcc(CC_B, slow); }
                                     }
                                     a.mov_rr(RBX, RAX);
                                     if !fallthrough_t { a.jmp(dst_t); }
@@ -58246,33 +59105,39 @@ mod fast_exec {
                                 a.mov_rm(RAX, R13, (ra as i32) * 8);
                                 a.cmp_rm(RAX, R15, OFF_QNAN);
                                 a.jcc(CC_AE, lbl_non_num);
-                                emit_clear_wait(&mut a); // preserves RAX
+                                emit_clear_wait(&mut a);
                                 a.movq_xr(0, RAX);
-                                if imm == 0 {
-                                    a.xorpd(1, 1);
-                                } else {
-                                    a.mov64_ri(RCX, imm);
-                                    a.movq_xr(1, RCX);
+                                let plbl = if opt_f64pool && imm != 0 { f64_pool_lbl(imm) } else { None };
+                                let direct_rip = plbl.is_some() && matches!(cop, COP_EQ | COP_NE | COP_GT | COP_GE);
+                                if !direct_rip {
+                                    if imm == 0 {
+                                        a.xorpd(1, 1);
+                                    } else if let Some(pl) = plbl {
+                                        a.movsd_x_rip(1, pl);
+                                    } else {
+                                        a.mov64_ri(RCX, imm);
+                                        a.movq_xr(1, RCX);
+                                    }
                                 }
                                 if !items_spin {
                                     a.add_ri(RBX, 2);
                                     match cop {
-                                        COP_EQ => { a.ucomisd(0, 1); a.jcc(CC_P, dst_f); a.jcc(CC_NE, dst_f); }
-                                        COP_NE => { a.ucomisd(0, 1); let sk_p = a.jcc8_start(CC_P); a.jcc(CC_E, dst_f); a.jcc8_end(sk_p); }
+                                        COP_EQ => { if let Some(pl) = plbl { a.ucomisd_x_rip(0, pl); } else { a.ucomisd(0, 1); } a.jcc(CC_P, dst_f); a.jcc(CC_NE, dst_f); }
+                                        COP_NE => { if let Some(pl) = plbl { a.ucomisd_x_rip(0, pl); } else { a.ucomisd(0, 1); } let sk_p = a.jcc8_start(CC_P); a.jcc(CC_E, dst_f); a.jcc8_end(sk_p); }
                                         COP_LT => { a.ucomisd(1, 0); a.jcc(CC_BE, dst_f); }
                                         COP_LE => { a.ucomisd(1, 0); a.jcc(CC_B, dst_f); }
-                                        COP_GT => { a.ucomisd(0, 1); a.jcc(CC_BE, dst_f); }
-                                        _ => { a.ucomisd(0, 1); a.jcc(CC_B, dst_f); }
+                                        COP_GT => { if let Some(pl) = plbl { a.ucomisd_x_rip(0, pl); } else { a.ucomisd(0, 1); } a.jcc(CC_BE, dst_f); }
+                                        _ => { if let Some(pl) = plbl { a.ucomisd_x_rip(0, pl); } else { a.ucomisd(0, 1); } a.jcc(CC_B, dst_f); }
                                     }
                                     if !fallthrough_t || cop == COP_EQ || cop == COP_NE { a.jmp(dst_t); }
                                 } else {
                                     match cop {
-                                        COP_EQ => { a.ucomisd(0, 1); a.jcc(CC_P, slow); a.jcc(CC_NE, slow); }
-                                        COP_NE => { a.ucomisd(0, 1); let sk_p = a.jcc8_start(CC_P); a.jcc(CC_E, slow); a.jcc8_end(sk_p); }
+                                        COP_EQ => { if let Some(pl) = plbl { a.ucomisd_x_rip(0, pl); } else { a.ucomisd(0, 1); } a.jcc(CC_P, slow); a.jcc(CC_NE, slow); }
+                                        COP_NE => { if let Some(pl) = plbl { a.ucomisd_x_rip(0, pl); } else { a.ucomisd(0, 1); } let sk_p = a.jcc8_start(CC_P); a.jcc(CC_E, slow); a.jcc8_end(sk_p); }
                                         COP_LT => { a.ucomisd(1, 0); a.jcc(CC_BE, slow); }
                                         COP_LE => { a.ucomisd(1, 0); a.jcc(CC_B, slow); }
-                                        COP_GT => { a.ucomisd(0, 1); a.jcc(CC_BE, slow); }
-                                        _ => { a.ucomisd(0, 1); a.jcc(CC_B, slow); }
+                                        COP_GT => { if let Some(pl) = plbl { a.ucomisd_x_rip(0, pl); } else { a.ucomisd(0, 1); } a.jcc(CC_BE, slow); }
+                                        _ => { if let Some(pl) = plbl { a.ucomisd_x_rip(0, pl); } else { a.ucomisd(0, 1); } a.jcc(CC_B, slow); }
                                     }
                                     a.add_ri(RBX, 2);
                                     if !fallthrough_t || cop == COP_EQ || cop == COP_NE { a.jmp(dst_t); }
@@ -58316,18 +59181,30 @@ mod fast_exec {
                             let items_spin = (code & 0x80) != 0;
                             let a_num = r_is_num(ra);
                             let b_num = r_is_num(rb);
+                            let fast_ft = opt_lc_ft && !items_spin && body_pc as usize == next_pc;
 
                             let lbl_true = a.new_label();
                             let lbl_false = if items_spin { mk_slow!(ipc) } else { a.new_label() };
                             if a_num && b_num {
                                 emit_clear_wait(&mut a);
-                                match cop {
-                                    COP_EQ => { a.movsd_xm(0, R13, (ra as i32) * 8); a.ucomisd_xm(0, R13, (rb as i32) * 8); a.jcc(CC_P, lbl_false); a.jcc(CC_NE, lbl_false); a.jmp(lbl_true); }
-                                    COP_NE => { a.movsd_xm(0, R13, (ra as i32) * 8); a.ucomisd_xm(0, R13, (rb as i32) * 8); a.jcc(CC_P, lbl_true); a.jcc(CC_NE, lbl_true); a.jmp(lbl_false); }
-                                    COP_LT => { a.movsd_xm(1, R13, (rb as i32) * 8); a.ucomisd_xm(1, R13, (ra as i32) * 8); a.jcc(CC_A, lbl_true); a.jmp(lbl_false); }
-                                    COP_LE => { a.movsd_xm(1, R13, (rb as i32) * 8); a.ucomisd_xm(1, R13, (ra as i32) * 8); a.jcc(CC_AE, lbl_true); a.jmp(lbl_false); }
-                                    COP_GT => { a.movsd_xm(0, R13, (ra as i32) * 8); a.ucomisd_xm(0, R13, (rb as i32) * 8); a.jcc(CC_A, lbl_true); a.jmp(lbl_false); }
-                                    _ => { a.movsd_xm(0, R13, (ra as i32) * 8); a.ucomisd_xm(0, R13, (rb as i32) * 8); a.jcc(CC_AE, lbl_true); a.jmp(lbl_false); }
+                                if fast_ft {
+                                    match cop {
+                                        COP_EQ => { a.movsd_xm(0, R13, (ra as i32) * 8); a.ucomisd_xm(0, R13, (rb as i32) * 8); a.jcc(CC_P, lbl_false); a.jcc(CC_NE, lbl_false); }
+                                        COP_NE => { a.movsd_xm(0, R13, (ra as i32) * 8); a.ucomisd_xm(0, R13, (rb as i32) * 8); let sk = a.jcc8_start(CC_P); a.jcc(CC_E, lbl_false); a.jcc8_end(sk); }
+                                        COP_LT => { a.movsd_xm(1, R13, (rb as i32) * 8); a.ucomisd_xm(1, R13, (ra as i32) * 8); a.jcc(CC_BE, lbl_false); }
+                                        COP_LE => { a.movsd_xm(1, R13, (rb as i32) * 8); a.ucomisd_xm(1, R13, (ra as i32) * 8); a.jcc(CC_B, lbl_false); }
+                                        COP_GT => { a.movsd_xm(0, R13, (ra as i32) * 8); a.ucomisd_xm(0, R13, (rb as i32) * 8); a.jcc(CC_BE, lbl_false); }
+                                        _ => { a.movsd_xm(0, R13, (ra as i32) * 8); a.ucomisd_xm(0, R13, (rb as i32) * 8); a.jcc(CC_B, lbl_false); }
+                                    }
+                                } else {
+                                    match cop {
+                                        COP_EQ => { a.movsd_xm(0, R13, (ra as i32) * 8); a.ucomisd_xm(0, R13, (rb as i32) * 8); a.jcc(CC_P, lbl_false); a.jcc(CC_NE, lbl_false); a.jmp(lbl_true); }
+                                        COP_NE => { a.movsd_xm(0, R13, (ra as i32) * 8); a.ucomisd_xm(0, R13, (rb as i32) * 8); a.jcc(CC_P, lbl_true); a.jcc(CC_NE, lbl_true); a.jmp(lbl_false); }
+                                        COP_LT => { a.movsd_xm(1, R13, (rb as i32) * 8); a.ucomisd_xm(1, R13, (ra as i32) * 8); a.jcc(CC_A, lbl_true); a.jmp(lbl_false); }
+                                        COP_LE => { a.movsd_xm(1, R13, (rb as i32) * 8); a.ucomisd_xm(1, R13, (ra as i32) * 8); a.jcc(CC_AE, lbl_true); a.jmp(lbl_false); }
+                                        COP_GT => { a.movsd_xm(0, R13, (ra as i32) * 8); a.ucomisd_xm(0, R13, (rb as i32) * 8); a.jcc(CC_A, lbl_true); a.jmp(lbl_false); }
+                                        _ => { a.movsd_xm(0, R13, (ra as i32) * 8); a.ucomisd_xm(0, R13, (rb as i32) * 8); a.jcc(CC_AE, lbl_true); a.jmp(lbl_false); }
+                                    }
                                 }
                             } else {
                                 let slow = if items_spin { lbl_false } else { mk_slow!(ipc) };
@@ -58336,18 +59213,30 @@ mod fast_exec {
                                 a.mov_rm(RCX, R13, (rb as i32) * 8);
                                 if !a_num { a.cmp_rm(RAX, R15, OFF_QNAN); a.jcc(CC_AE, lbl_non_num); }
                                 if !b_num { a.cmp_rm(RCX, R15, OFF_QNAN); a.jcc(CC_AE, lbl_non_num); }
-                                emit_clear_wait(&mut a); // preserves RAX, RCX
+                                emit_clear_wait(&mut a);
                                 a.movq_xr(0, RAX);
                                 a.movq_xr(1, RCX);
-                                match cop {
-                                    COP_EQ => { a.ucomisd(0, 1); a.jcc(CC_P, lbl_false); a.jcc(CC_NE, lbl_false); a.jmp(lbl_true); }
-                                    COP_NE => { a.ucomisd(0, 1); a.jcc(CC_P, lbl_true); a.jcc(CC_NE, lbl_true); a.jmp(lbl_false); }
-                                    COP_LT => { a.ucomisd(1, 0); a.jcc(CC_A, lbl_true); a.jmp(lbl_false); }
-                                    COP_LE => { a.ucomisd(1, 0); a.jcc(CC_AE, lbl_true); a.jmp(lbl_false); }
-                                    COP_GT => { a.ucomisd(0, 1); a.jcc(CC_A, lbl_true); a.jmp(lbl_false); }
-                                    _ => { a.ucomisd(0, 1); a.jcc(CC_AE, lbl_true); a.jmp(lbl_false); }
+                                if fast_ft {
+                                    match cop {
+                                        COP_EQ => { a.ucomisd(0, 1); a.jcc(CC_P, lbl_false); a.jcc(CC_NE, lbl_false); }
+                                        COP_NE => { a.ucomisd(0, 1); let sk = a.jcc8_start(CC_P); a.jcc(CC_E, lbl_false); a.jcc8_end(sk); }
+                                        COP_LT => { a.ucomisd(1, 0); a.jcc(CC_BE, lbl_false); }
+                                        COP_LE => { a.ucomisd(1, 0); a.jcc(CC_B, lbl_false); }
+                                        COP_GT => { a.ucomisd(0, 1); a.jcc(CC_BE, lbl_false); }
+                                        _ => { a.ucomisd(0, 1); a.jcc(CC_B, lbl_false); }
+                                    }
+                                } else {
+                                    match cop {
+                                        COP_EQ => { a.ucomisd(0, 1); a.jcc(CC_P, lbl_false); a.jcc(CC_NE, lbl_false); a.jmp(lbl_true); }
+                                        COP_NE => { a.ucomisd(0, 1); a.jcc(CC_P, lbl_true); a.jcc(CC_NE, lbl_true); a.jmp(lbl_false); }
+                                        COP_LT => { a.ucomisd(1, 0); a.jcc(CC_A, lbl_true); a.jmp(lbl_false); }
+                                        COP_LE => { a.ucomisd(1, 0); a.jcc(CC_AE, lbl_true); a.jmp(lbl_false); }
+                                        COP_GT => { a.ucomisd(0, 1); a.jcc(CC_A, lbl_true); a.jmp(lbl_false); }
+                                        _ => { a.ucomisd(0, 1); a.jcc(CC_AE, lbl_true); a.jmp(lbl_false); }
+                                    }
                                 }
                                 if cop == COP_EQ || cop == COP_NE {
+                                    if fast_ft { a.jmp(lbl_true); }
                                     a.bind(lbl_non_num);
                                     a.call_lbl(lbl_eq_non_num_stub);
                                     a.test_rr(RAX, RAX);
@@ -58360,7 +59249,7 @@ mod fast_exec {
                                         a.test32_rr(RCX, RCX);
                                         a.jcc(CC_E, slow);
                                     }
-                                    emit_clear_wait(&mut a); // preserves RAX, RCX
+                                    emit_clear_wait(&mut a);
                                     a.sub_ri(RAX, 1);
                                     a.add_rr(RBX, RAX);
                                     if items_spin {
@@ -58375,7 +59264,11 @@ mod fast_exec {
                                 }
                             }
 
-                            if !items_spin && body_pc as usize == next_pc {
+                            if fast_ft {
+                                all_cold_lc_exit.push((lbl_false, else_pc));
+                                a.bind(lbl_true);
+                                emit_charge!(ipc, 1, body_pc);
+                            } else if !items_spin && body_pc as usize == next_pc {
                                 a.bind(lbl_false);
                                 emit_charge!(ipc, 1, else_pc);
                                 a.jmp(pc_labels[else_pc as usize]);
@@ -58401,6 +59294,7 @@ mod fast_exec {
                             let items_spin = (code & 0x80) != 0;
                             let imm = func.cmp_consts[cidx as usize];
                             let a_num = r_is_num(ra);
+                            let fast_ft = opt_lc_ft && !items_spin && body_pc as usize == next_pc;
 
                             let lbl_true = a.new_label();
                             let lbl_false = if items_spin { mk_slow!(ipc) } else { a.new_label() };
@@ -58413,23 +59307,40 @@ mod fast_exec {
                                 }
                                 a.cmp_rm(RCX, R13, (ra as i32) * 8);
                                 a.jcc(if cop == COP_EQ { CC_NE } else { CC_E }, lbl_false);
-                                a.jmp(lbl_true);
+                                if !fast_ft { a.jmp(lbl_true); }
                             } else if a_num {
                                 emit_clear_wait(&mut a);
                                 a.movsd_xm(0, R13, (ra as i32) * 8);
-                                if imm == 0 {
-                                    a.xorpd(1, 1);
-                                } else {
-                                    a.mov64_ri(RCX, imm);
-                                    a.movq_xr(1, RCX);
+                                let plbl = if opt_f64pool && imm != 0 { f64_pool_lbl(imm) } else { None };
+                                let direct_rip = plbl.is_some() && matches!(cop, COP_EQ | COP_NE | COP_GT | COP_GE);
+                                if !direct_rip {
+                                    if imm == 0 {
+                                        a.xorpd(1, 1);
+                                    } else if let Some(pl) = plbl {
+                                        a.movsd_x_rip(1, pl);
+                                    } else {
+                                        a.mov64_ri(RCX, imm);
+                                        a.movq_xr(1, RCX);
+                                    }
                                 }
-                                match cop {
-                                    COP_EQ => { a.ucomisd(0, 1); a.jcc(CC_P, lbl_false); a.jcc(CC_NE, lbl_false); a.jmp(lbl_true); }
-                                    COP_NE => { a.ucomisd(0, 1); a.jcc(CC_P, lbl_true); a.jcc(CC_NE, lbl_true); a.jmp(lbl_false); }
-                                    COP_LT => { a.ucomisd(1, 0); a.jcc(CC_A, lbl_true); a.jmp(lbl_false); }
-                                    COP_LE => { a.ucomisd(1, 0); a.jcc(CC_AE, lbl_true); a.jmp(lbl_false); }
-                                    COP_GT => { a.ucomisd(0, 1); a.jcc(CC_A, lbl_true); a.jmp(lbl_false); }
-                                    _ => { a.ucomisd(0, 1); a.jcc(CC_AE, lbl_true); a.jmp(lbl_false); }
+                                if fast_ft {
+                                    match cop {
+                                        COP_EQ => { if let Some(pl) = plbl { a.ucomisd_x_rip(0, pl); } else { a.ucomisd(0, 1); } a.jcc(CC_P, lbl_false); a.jcc(CC_NE, lbl_false); }
+                                        COP_NE => { if let Some(pl) = plbl { a.ucomisd_x_rip(0, pl); } else { a.ucomisd(0, 1); } let sk = a.jcc8_start(CC_P); a.jcc(CC_E, lbl_false); a.jcc8_end(sk); }
+                                        COP_LT => { a.ucomisd(1, 0); a.jcc(CC_BE, lbl_false); }
+                                        COP_LE => { a.ucomisd(1, 0); a.jcc(CC_B, lbl_false); }
+                                        COP_GT => { if let Some(pl) = plbl { a.ucomisd_x_rip(0, pl); } else { a.ucomisd(0, 1); } a.jcc(CC_BE, lbl_false); }
+                                        _ => { if let Some(pl) = plbl { a.ucomisd_x_rip(0, pl); } else { a.ucomisd(0, 1); } a.jcc(CC_B, lbl_false); }
+                                    }
+                                } else {
+                                    match cop {
+                                        COP_EQ => { if let Some(pl) = plbl { a.ucomisd_x_rip(0, pl); } else { a.ucomisd(0, 1); } a.jcc(CC_P, lbl_false); a.jcc(CC_NE, lbl_false); a.jmp(lbl_true); }
+                                        COP_NE => { if let Some(pl) = plbl { a.ucomisd_x_rip(0, pl); } else { a.ucomisd(0, 1); } a.jcc(CC_P, lbl_true); a.jcc(CC_NE, lbl_true); a.jmp(lbl_false); }
+                                        COP_LT => { a.ucomisd(1, 0); a.jcc(CC_A, lbl_true); a.jmp(lbl_false); }
+                                        COP_LE => { a.ucomisd(1, 0); a.jcc(CC_AE, lbl_true); a.jmp(lbl_false); }
+                                        COP_GT => { if let Some(pl) = plbl { a.ucomisd_x_rip(0, pl); } else { a.ucomisd(0, 1); } a.jcc(CC_A, lbl_true); a.jmp(lbl_false); }
+                                        _ => { if let Some(pl) = plbl { a.ucomisd_x_rip(0, pl); } else { a.ucomisd(0, 1); } a.jcc(CC_AE, lbl_true); a.jmp(lbl_false); }
+                                    }
                                 }
                             } else {
                                 let slow = if items_spin { lbl_false } else { mk_slow!(ipc) };
@@ -58439,21 +59350,39 @@ mod fast_exec {
                                 a.jcc(CC_AE, lbl_non_num);
                                 emit_clear_wait(&mut a);
                                 a.movq_xr(0, RAX);
-                                if imm == 0 {
-                                    a.xorpd(1, 1);
-                                } else {
-                                    a.mov64_ri(RCX, imm);
-                                    a.movq_xr(1, RCX);
+                                let plbl = if opt_f64pool && imm != 0 { f64_pool_lbl(imm) } else { None };
+                                let direct_rip = plbl.is_some() && matches!(cop, COP_EQ | COP_NE | COP_GT | COP_GE);
+                                if !direct_rip {
+                                    if imm == 0 {
+                                        a.xorpd(1, 1);
+                                    } else if let Some(pl) = plbl {
+                                        a.movsd_x_rip(1, pl);
+                                    } else {
+                                        a.mov64_ri(RCX, imm);
+                                        a.movq_xr(1, RCX);
+                                    }
                                 }
-                                match cop {
-                                    COP_EQ => { a.ucomisd(0, 1); a.jcc(CC_P, lbl_false); a.jcc(CC_NE, lbl_false); a.jmp(lbl_true); }
-                                    COP_NE => { a.ucomisd(0, 1); a.jcc(CC_P, lbl_true); a.jcc(CC_NE, lbl_true); a.jmp(lbl_false); }
-                                    COP_LT => { a.ucomisd(1, 0); a.jcc(CC_A, lbl_true); a.jmp(lbl_false); }
-                                    COP_LE => { a.ucomisd(1, 0); a.jcc(CC_AE, lbl_true); a.jmp(lbl_false); }
-                                    COP_GT => { a.ucomisd(0, 1); a.jcc(CC_A, lbl_true); a.jmp(lbl_false); }
-                                    _ => { a.ucomisd(0, 1); a.jcc(CC_AE, lbl_true); a.jmp(lbl_false); }
+                                if fast_ft {
+                                    match cop {
+                                        COP_EQ => { if let Some(pl) = plbl { a.ucomisd_x_rip(0, pl); } else { a.ucomisd(0, 1); } a.jcc(CC_P, lbl_false); a.jcc(CC_NE, lbl_false); }
+                                        COP_NE => { if let Some(pl) = plbl { a.ucomisd_x_rip(0, pl); } else { a.ucomisd(0, 1); } let sk = a.jcc8_start(CC_P); a.jcc(CC_E, lbl_false); a.jcc8_end(sk); }
+                                        COP_LT => { a.ucomisd(1, 0); a.jcc(CC_BE, lbl_false); }
+                                        COP_LE => { a.ucomisd(1, 0); a.jcc(CC_B, lbl_false); }
+                                        COP_GT => { if let Some(pl) = plbl { a.ucomisd_x_rip(0, pl); } else { a.ucomisd(0, 1); } a.jcc(CC_BE, lbl_false); }
+                                        _ => { if let Some(pl) = plbl { a.ucomisd_x_rip(0, pl); } else { a.ucomisd(0, 1); } a.jcc(CC_B, lbl_false); }
+                                    }
+                                } else {
+                                    match cop {
+                                        COP_EQ => { if let Some(pl) = plbl { a.ucomisd_x_rip(0, pl); } else { a.ucomisd(0, 1); } a.jcc(CC_P, lbl_false); a.jcc(CC_NE, lbl_false); a.jmp(lbl_true); }
+                                        COP_NE => { if let Some(pl) = plbl { a.ucomisd_x_rip(0, pl); } else { a.ucomisd(0, 1); } a.jcc(CC_P, lbl_true); a.jcc(CC_NE, lbl_true); a.jmp(lbl_false); }
+                                        COP_LT => { a.ucomisd(1, 0); a.jcc(CC_A, lbl_true); a.jmp(lbl_false); }
+                                        COP_LE => { a.ucomisd(1, 0); a.jcc(CC_AE, lbl_true); a.jmp(lbl_false); }
+                                        COP_GT => { if let Some(pl) = plbl { a.ucomisd_x_rip(0, pl); } else { a.ucomisd(0, 1); } a.jcc(CC_A, lbl_true); a.jmp(lbl_false); }
+                                        _ => { if let Some(pl) = plbl { a.ucomisd_x_rip(0, pl); } else { a.ucomisd(0, 1); } a.jcc(CC_AE, lbl_true); a.jmp(lbl_false); }
+                                    }
                                 }
                                 if cop == COP_EQ || cop == COP_NE {
+                                    if fast_ft { a.jmp(lbl_true); }
                                     a.bind(lbl_non_num);
                                     if imm == 0 { a.xor32_rr(RCX, RCX); } else { a.mov64_ri(RCX, imm); }
                                     a.call_lbl(lbl_eq_non_num_stub);
@@ -58482,7 +59411,11 @@ mod fast_exec {
                                 }
                             }
 
-                            if !items_spin && body_pc as usize == next_pc {
+                            if fast_ft {
+                                all_cold_lc_exit.push((lbl_false, else_pc));
+                                a.bind(lbl_true);
+                                emit_charge!(ipc, 1, body_pc);
+                            } else if !items_spin && body_pc as usize == next_pc {
                                 a.bind(lbl_false);
                                 emit_charge!(ipc, 1, else_pc);
                                 a.jmp(pc_labels[else_pc as usize]);
@@ -58736,10 +59669,14 @@ mod fast_exec {
                             a.bind(ok);
                         }
                         FInst::SetIdx(rt, ri, rr, aug) if aug == AUG_EQ || aug == AUG_ADD || aug == AUG_SUB => {
-                            let slow = mk_slow!(ipc);
+                            let slow = mk_slow!(bail_pc);
                             a.mov_rm(RSI, R13, (rt as i32) * 8);
                             a.mov_rm(RDX, R13, (ri as i32) * 8);
-                            a.mov_rm(RCX, R13, (rr as i32) * 8);
+                            if let Some((_, cval, _)) = fc {
+                                emit_load_imm64(&mut a, RCX, cval);
+                            } else {
+                                a.mov_rm(RCX, R13, (rr as i32) * 8);
+                            }
                             if aug == AUG_EQ {
                                 a.call_lbl(lbl_setidx_eq_stub);
                             } else {
@@ -58793,13 +59730,21 @@ mod fast_exec {
                             }
                         }
                         FInst::CondJumpFirst(r, else_pc, items_spin) => {
-                            let is_num = r_is_num(r);
-                            let slow = mk_slow!(ipc);
+                            let (src_r, inv) = match funot {
+                                Some((_, sr)) => (sr, true),
+                                None => (r, false),
+                            };
+                            let is_num = r_is_num(src_r);
+                            let slow = mk_slow!(bail_pc);
                             let lbl_t = a.new_label();
                             let lbl_f = if items_spin { slow } else { a.new_label() };
-                            a.mov_rm(RAX, R13, (r as i32) * 8);
+                            a.mov_rm(RAX, R13, (src_r as i32) * 8);
                             emit_clear_wait(&mut a); // preserves RAX
-                            emit_truth_branch(&mut a, is_num, lbl_t, lbl_f, slow);
+                            if inv {
+                                emit_truth_branch(&mut a, is_num, lbl_f, lbl_t, slow);
+                            } else {
+                                emit_truth_branch(&mut a, is_num, lbl_t, lbl_f, slow);
+                            }
                             if !items_spin {
                                 a.bind(lbl_f);
                                 emit_charge!(ipc, 1, else_pc);
@@ -58809,12 +59754,20 @@ mod fast_exec {
                             emit_charge!(ipc, 1, next_pc);
                         }
                         FInst::LoopCond(r, body_pc, else_pc, items_spin) => {
-                            let is_num = r_is_num(r);
-                            let slow = mk_slow!(ipc);
+                            let (src_r, inv) = match funot {
+                                Some((_, sr)) => (sr, true),
+                                None => (r, false),
+                            };
+                            let is_num = r_is_num(src_r);
+                            let slow = mk_slow!(bail_pc);
                             let lbl_f = if items_spin { slow } else { pc_labels[else_pc as usize] };
-                            a.mov_rm(RAX, R13, (r as i32) * 8);
+                            a.mov_rm(RAX, R13, (src_r as i32) * 8);
                             emit_clear_wait(&mut a); // preserves RAX
-                            emit_truth_branch(&mut a, is_num, pc_labels[body_pc as usize], lbl_f, slow);
+                            if inv {
+                                emit_truth_branch(&mut a, is_num, lbl_f, pc_labels[body_pc as usize], slow);
+                            } else {
+                                emit_truth_branch(&mut a, is_num, pc_labels[body_pc as usize], lbl_f, slow);
+                            }
                         }
                         FInst::YieldPoint => {
                             let lbl_yield = a.new_label();
@@ -58867,8 +59820,21 @@ mod fast_exec {
                         }
                         FInst::MkTuple(dst, start, count) => {
                             if count == 2 {
-                                a.mov_rm(RDI, R13, (start as i32) * 8);
-                                a.mov_rm(RSI, R13, ((start + 1) as i32) * 8);
+                                if let Some((_, (c0, v0), (c1, v1))) = fmt2 {
+                                    if c0 { emit_load_imm64(&mut a, RDI, v0); } else { a.mov_rm(RDI, R13, (v0 as i32) * 8); }
+                                    if c1 { emit_load_imm64(&mut a, RSI, v1); } else { a.mov_rm(RSI, R13, (v1 as i32) * 8); }
+                                } else if let Some((_, cval, ct)) = fc {
+                                    if ct == start {
+                                        emit_load_imm64(&mut a, RDI, cval);
+                                        a.mov_rm(RSI, R13, ((start + 1) as i32) * 8);
+                                    } else {
+                                        a.mov_rm(RDI, R13, (start as i32) * 8);
+                                        emit_load_imm64(&mut a, RSI, cval);
+                                    }
+                                } else {
+                                    a.mov_rm(RDI, R13, (start as i32) * 8);
+                                    a.mov_rm(RSI, R13, ((start + 1) as i32) * 8);
+                                }
                                 a.call_lbl(lbl_mk_tuple2_stub);
                             } else {
                                 a.mov32_ri(RSI, start as u32);
@@ -59147,6 +60113,7 @@ mod fast_exec {
                             // Inline FIter::List step (plain, non-CoW list with items left; FIter::Tuple in
                             // the cold arena); anything else, incl. exhaustion, runs the shared stub from
                             // the start (nothing has been changed yet when it is entered).
+                            let ed = fs.unwrap_or(dst);
                             let slow = mk_slow!(ipc);
                             let lbl_tup = a.new_label();
                             let lbl_stub = a.new_label();
@@ -59169,20 +60136,105 @@ mod fast_exec {
                             a.mov_rm(R10, R8, 16);
                             a.mov_rm_sib(RAX, R10, R9, 3, 0);
                             a.bind(lbl_got);
-                            emit_val_inc(&mut a, RAX);
-                            emit_val_set_r!(dst, RAX);
-                            a.bind(lbl_next);
-                            all_cold_for_next.push((lbl_tup, lbl_stub, lbl_exh, lbl_got, lbl_next, pc_labels[end_pc as usize], slow, dst));
+                            if let Some((da, db)) = fu2 {
+                                // Fused ForNext(t, end_pc) + Unpack2(t, da, db): zero-refcount direct unpack!
+                                let lbl_not_p2 = a.new_label();
+                                let lbl_store = a.new_label();
+                                let lbl_u2_fail = a.new_label();
+                                a.mov_rr(R11, RAX);
+                                a.mov_rr(RDX, RAX);
+                                a.shr_ri(RDX, 32);
+                                a.cmp32_ri(RDX, 0xfff8_0008u32 as i32);
+                                a.jcc(CC_NE, lbl_not_p2);
+                                a.mov32_rr(RCX, RAX);
+                                a.sar32_ri(RCX, 16);
+                                a.cvtsi2sd_xr32(0, RCX);
+                                a.movq_rx(R9, 0);
+                                a.movsx32_r16(RCX, RAX);
+                                a.cvtsi2sd_xr32(1, RCX);
+                                a.movq_rx(R10, 1);
+                                a.jmp(lbl_store);
+                                a.bind(lbl_not_p2);
+                                a.shr_ri(RDX, 16);
+                                a.call_lbl(lbl_unpack2_heap_stub);
+                                a.test32_rr(RAX, RAX);
+                                a.jcc(CC_NE, lbl_u2_fail);
+                                a.bind(lbl_store);
+                                emit_val_set_r!(da, R9);
+                                if da == db {
+                                    emit_val_set(&mut a, R13, (db as i32) * 8, R10);
+                                } else {
+                                    emit_val_set_r!(db, R10);
+                                }
+                                if has_static_local {
+                                    if da < 64 { a.btr_m64_i8(R15, OFF_LOCAL_STATIC, da as u8); }
+                                    if db < 64 { a.btr_m64_i8(R15, OFF_LOCAL_STATIC, db as u8); }
+                                }
+                                a.bind(lbl_next);
+                                all_cold_for_next_u2.push((lbl_u2_fail, dst, pc_labels[ipc + 1]));
+                                all_cold_for_next.push((lbl_tup, lbl_stub, lbl_exh, lbl_got, pc_labels[ipc + 1], pc_labels[end_pc as usize], slow, dst));
+                            } else if let Some((ds, cnt)) = fun {
+                                // Fused ForNext(t, end_pc) + Unpack(t, ds, 3|4): zero-refcount direct tuple unpack!
+                                let lbl_u_fail = a.new_label();
+                                let lbl_u_heap = a.new_label();
+                                a.mov_rr(R11, RAX);
+                                a.mov_rr(RDX, RAX);
+                                a.shr_ri(RDX, 48);
+                                a.cmp32_ri(RDX, 0xfffa); // TAG_TUPLE
+                                a.jcc(CC_NE, lbl_u_fail);
+                                a.mov_rr(R8, RAX);
+                                a.and_rm(R8, R15, OFF_PTR_MASK);
+                                a.mov32_rm(RCX, R8, 4);
+                                a.cmp32_ri(RCX, cnt as i32);
+                                a.jcc(CC_NE, lbl_u_heap);
+                                for i in 0..cnt as i32 {
+                                    a.mov_rm(RAX, R8, 8 + i * 8);
+                                    emit_val_set_r!(ds + i as u16, RAX);
+                                }
+                                a.jmp(lbl_next);
+                                a.bind(lbl_u_heap);
+                                a.and32_ri(RCX, TUP_LEN_MASK);
+                                a.cmp32_ri(RCX, cnt as i32);
+                                a.jcc(CC_NE, lbl_u_fail);
+                                for i in 0..cnt as i32 {
+                                    a.mov_rm(RAX, R8, 8 + i * 8);
+                                    emit_val_inc(&mut a, RAX);
+                                    emit_val_set_r!(ds + i as u16, RAX);
+                                }
+                                a.bind(lbl_next);
+                                all_cold_for_next_u2.push((lbl_u_fail, dst, pc_labels[ipc + 1]));
+                                all_cold_for_next.push((lbl_tup, lbl_stub, lbl_exh, lbl_got, pc_labels[ipc + 1], pc_labels[end_pc as usize], slow, dst));
+                            } else {
+                                emit_val_inc(&mut a, RAX);
+                                emit_val_set_r!(ed, RAX);
+                                a.bind(lbl_next);
+                                finish_fs!(ed);
+                                all_cold_for_next.push((lbl_tup, lbl_stub, lbl_exh, lbl_got, lbl_next, pc_labels[end_pc as usize], slow, ed));
+                            }
                         }
                         FInst::IterPop => {
                             emit_mark_pass_bad(&mut a);
                             a.call_lbl(lbl_pop_iter_stub);
                         }
                         FInst::PassMark(loop_id) => {
-                            a.mov32_ri(RSI, loop_id);
-                            if func.pass_loops[loop_id as usize].is_empty() {
-                                a.call_lbl(lbl_pass_mark_empty_stub);
+                            let written = &func.pass_loops[loop_id as usize];
+                            if fid != 0 && fid < 4095 && loop_id < 1023 {
+                                a.mov32_ri(RSI, (fid << 10) | loop_id);
+                                if written.is_empty() {
+                                    a.call_lbl(lbl_pass_mark_empty_stub);
+                                } else if opt_pm_small && written.len() <= 4 && written.iter().all(|&l| l < 32768) {
+                                    let mut packed = (written.len() as u64) + 1;
+                                    for (i, &l) in written.iter().enumerate() {
+                                        packed |= (l as u64) << (4 + i * 15);
+                                    }
+                                    a.mov64_ri(RDI, packed);
+                                    a.call_lbl(lbl_pass_mark_small_stub);
+                                } else {
+                                    a.xor32_rr(RDI, RDI);
+                                    a.call_lbl(lbl_pass_mark_small_stub);
+                                }
                             } else {
+                                a.mov32_ri(RSI, loop_id);
                                 a.call_lbl(lbl_pass_mark_stub);
                             }
                         }
@@ -59546,6 +60598,12 @@ mod fast_exec {
                             a.jmp(lbl_slow_dispatch);
                         }
                     }
+                    if fs.is_some() || fu2.is_some() || fun.is_some() {
+                        all_cold_pc_slow.push((pc_labels[ipc + 1], (ipc + 1) as u32));
+                        ipc += 2;
+                    } else {
+                        ipc += 1;
+                    }
                 }
                 a.bind(pc_labels[n]);
                 pc_offs[n] = a.pos() as u32;
@@ -59554,7 +60612,7 @@ mod fast_exec {
                 let mut cold = Asm::new_with_stubs(
                     LABEL_COLD_TAG,
                     &a.labels,
-                    (all_cold_charge.len() * 32 + all_cold_slow.len() * 16 + all_cold_ret.len() * 16).max(64),
+                    (all_cold_charge.len() * 32 + all_cold_slow.len() * 16 + all_cold_pc_slow.len() * 16 + all_cold_ret.len() * 16 + all_cold_lc_exit.len() * 32).max(64),
                 );
                 cold.pmark(|| format!("F{}:cold", func.name));
                 for &(c_lbl, r_lbl, dest_lbl, dest_pc) in &all_cold_charge {
@@ -59583,6 +60641,28 @@ mod fast_exec {
                     }
                     cold.mov32_ri(RSI, ipc);
                     cold.jmp(lbl_slow_dispatch);
+                }
+                for &(p_lbl, pc_u32) in &all_cold_pc_slow {
+                    if pm2 { cold.pmark(|| format!("F{}:cold_pc_slow:{}", func.name, pc_u32)); }
+                    cold.bind(p_lbl);
+                    a.labels[p_lbl] = cold.labels[p_lbl];
+                    pc_offs[pc_u32 as usize] = (cold.pos() as u32) | 0x8000_0000;
+                    cold.mov32_ri(RSI, pc_u32);
+                    cold.jmp(lbl_slow_dispatch);
+                }
+                for &(lbl_false, else_pc) in &all_cold_lc_exit {
+                    if pm2 { cold.pmark(|| format!("F{}:cold_lc_exit:{}", func.name, else_pc)); }
+                    cold.bind(lbl_false);
+                    a.labels[lbl_false] = cold.labels[lbl_false];
+                    cold.add_ri(RBX, 1);
+                    cold.cmp_rr(RBX, R12);
+                    let y_l = cold.new_label();
+                    cold.jcc(CC_G, y_l);
+                    cold.jmp(pc_labels[else_pc as usize]);
+                    cold.bind(y_l);
+                    cold.mov32_ri(RAX, else_pc);
+                    cold.lea_r_lbl(RDX, pc_labels[else_pc as usize]);
+                    cold.jmp(lbl_yield_direct);
                 }
                 for &(r_lbl, src_or_neg1, next_pc) in &all_cold_ret {
                     if pm2 { cold.pmark(|| format!("F{}:cold_ret:{}", func.name, next_pc)); }
@@ -60094,6 +61174,15 @@ mod fast_exec {
                     cold.jcc(CC_E, lbl_end);
                     cold.jcc(CC_A, slow);
                     cold.jmp(lbl_next);
+                }
+                for &(lbl_u2_fail, t_reg, next_u2_lbl) in &all_cold_for_next_u2 {
+                    if pm2 { cold.pmark(|| format!("F{}:cold_for_next_u2", func.name)); }
+                    cold.bind(lbl_u2_fail);
+                    a.labels[lbl_u2_fail] = cold.labels[lbl_u2_fail];
+                    cold.mov_rr(RAX, R11);
+                    emit_val_inc(&mut cold, RAX);
+                    emit_val_set(&mut cold, R13, (t_reg as i32) * 8, RAX);
+                    cold.jmp(next_u2_lbl);
                 }
                 for &(lbl_stub, lbl_other, lbl_join, slow, add_cost) in &all_cold_getidx {
                     if pm2 { cold.pmark(|| format!("F{}:cold_getidx", func.name)); }
@@ -65707,7 +66796,7 @@ mod fast_exec {
                         if fe.unflushed_ops != 0 {
                             let num2 = fe.unflushed_ops;
                             fe.unflushed_ops = 0;
-                            add_power_ops_k(sim, num2, lut_ok);
+                            add_power_ops(sim, num2);
                         }
                         fe.next_execution_time = sim.current_time + dur_mul_i64(sim.op_duration, g - num3);
                         if g > num {
@@ -66285,7 +67374,7 @@ mod fast_exec {
                         flush_di_masks!();
                     }
                     if num2 != 0 {
-                        add_power_ops_k(sim, num2, lut_ok);
+                        add_power_ops(sim, num2);
                     }
                 }
 
