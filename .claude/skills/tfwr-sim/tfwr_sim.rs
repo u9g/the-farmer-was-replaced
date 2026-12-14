@@ -29796,6 +29796,21 @@ mod fast_exec {
         pub bytes_ptr: *const u8,
         pub bytes_len: usize,
         pub s: Box<str>,
+        pub utf8_offs: Box<[u32]>,
+    }
+    impl FStr {
+        #[inline(always)]
+        pub fn is_ascii(&self) -> bool {
+            self.bytes_len == self.char_len as usize
+        }
+        #[inline(always)]
+        pub fn byte_off(&self, char_i: usize) -> usize {
+            if self.is_ascii() {
+                char_i
+            } else {
+                unsafe { *self.utf8_offs.get_unchecked(char_i) as usize }
+            }
+        }
     }
     struct StrInterner {
         map: FxMap<Box<str>, u32>,
@@ -29830,7 +29845,7 @@ mod fast_exec {
             let bs: Box<str> = Box::from(s);
             let bytes_ptr = bs.as_ptr();
             let bytes_len = bs.len();
-            let bx = Box::new(FStr { rc: 0x4000_0000, intern_id: (i as u32) + 1, char_len: 1, bytes_ptr, bytes_len, s: bs });
+            let bx = Box::new(FStr { rc: 0x4000_0000, intern_id: (i as u32) + 1, char_len: 1, bytes_ptr, bytes_len, s: bs, utf8_offs: Box::new([]) });
             TAG_STR | (Box::into_raw(bx) as u64)
         });
     }
@@ -29849,7 +29864,17 @@ mod fast_exec {
             val_inc(v);
             return v;
         }
-        let clen = if s.is_ascii() { bytes.len() } else { s.chars().count() };
+        let (clen, utf8_offs): (usize, Box<[u32]>) = if s.is_ascii() {
+            (bytes.len(), Box::new([]))
+        } else {
+            let mut offs: Vec<u32> = Vec::with_capacity(bytes.len() + 1);
+            for (bi, _) in s.char_indices() {
+                offs.push(bi as u32);
+            }
+            let cl = offs.len();
+            offs.push(bytes.len() as u32);
+            (cl, offs.into_boxed_slice())
+        };
         // Intern strings with char_len < 16 (guaranteed val_size == 1!) for O(1) FlatIdx64 dict/set keys & equality
         let intern_id = if clen < 16 && bytes.len() <= 64 {
             intern_short_str(s)
@@ -29859,7 +29884,7 @@ mod fast_exec {
         let bs: Box<str> = Box::from(s);
         let bytes_ptr = bs.as_ptr();
         let bytes_len = bs.len();
-        let b = Box::new(FStr { rc: 1, intern_id, char_len: clen as u32, bytes_ptr, bytes_len, s: bs });
+        let b = Box::new(FStr { rc: 1, intern_id, char_len: clen as u32, bytes_ptr, bytes_len, s: bs, utf8_offs });
         TAG_STR | (Box::into_raw(b) as u64)
     }
 
@@ -30211,9 +30236,17 @@ mod fast_exec {
                 x
             }
             TAG_STR => {
-                let ch = as_str(v).s.chars().nth(i).unwrap();
-                let mut buf = [0u8; 4];
-                new_fstr(ch.encode_utf8(&mut buf))
+                let fs = as_str(v);
+                if fs.is_ascii() {
+                    let b = unsafe { *fs.bytes_ptr.add(i) };
+                    let x = ascii_fstr1(b);
+                    val_inc(x);
+                    x
+                } else {
+                    let b0 = fs.byte_off(i);
+                    let b1 = fs.byte_off(i + 1);
+                    new_fstr(&fs.s[b0..b1])
+                }
             }
             TAG_RANGE => {
                 let r = as_range(v);
@@ -31950,8 +31983,64 @@ mod fast_exec {
             val = val.max(-1.0);
             num = num.min(count - 1.0);
         }
-        // Fast zero-Vec slice path for TAG_LIST / TAG_TUPLE with unit step (+/-1.0)
         let tag = target & TAG_MASK;
+        // Fast zero-Vec slice path for TAG_STR with unit step (+/-1.0)
+        if tag == TAG_STR && (step == 1.0 || step == -1.0) && num.fract() == 0.0 && val.fract() == 0.0 {
+            let fs = as_str(target);
+            let cnt = fs.char_len as i64;
+            let lo = num as i64;
+            let hi = val as i64;
+            if step == 1.0 {
+                let s0 = lo.max(0).min(cnt) as usize;
+                let s1 = hi.max(0).min(cnt) as usize;
+                let n = s1.saturating_sub(s0);
+                *steps = (n as i32).max(1);
+                if n == 0 {
+                    return Ok(new_fstr(""));
+                }
+                if fs.is_ascii() {
+                    if n == 1 {
+                        let v = ascii_fstr1(unsafe { *fs.bytes_ptr.add(s0) });
+                        val_inc(v);
+                        return Ok(v);
+                    }
+                    let sub = unsafe { std::str::from_utf8_unchecked(std::slice::from_raw_parts(fs.bytes_ptr.add(s0), n)) };
+                    return Ok(new_fstr(sub));
+                } else {
+                    let b0 = fs.byte_off(s0);
+                    let b1 = fs.byte_off(s1);
+                    return Ok(new_fstr(&fs.s[b0..b1]));
+                }
+            } else {
+                let start = lo.min(cnt - 1);
+                let end_ex = hi.max(-1);
+                if start > end_ex && start >= 0 {
+                    let n = (start - end_ex) as usize;
+                    *steps = (n as i32).max(1);
+                    if fs.is_ascii() {
+                        let mut out = Vec::with_capacity(n);
+                        for k in 0..n {
+                            out.push(unsafe { *fs.bytes_ptr.add((start as usize) - k) });
+                        }
+                        let sub = unsafe { std::str::from_utf8_unchecked(&out) };
+                        return Ok(new_fstr(sub));
+                    } else {
+                        let mut s = String::with_capacity(n * 2);
+                        for k in 0..n {
+                            let ci = (start as usize) - k;
+                            let b0 = fs.byte_off(ci);
+                            let b1 = fs.byte_off(ci + 1);
+                            s.push_str(&fs.s[b0..b1]);
+                        }
+                        return Ok(new_fstr(&s));
+                    }
+                } else {
+                    *steps = 1;
+                    return Ok(new_fstr(""));
+                }
+            }
+        }
+        // Fast zero-Vec slice path for TAG_LIST / TAG_TUPLE with unit step (+/-1.0)
         if (tag == TAG_LIST || tag == TAG_TUPLE) && (step == 1.0 || step == -1.0) && num.fract() == 0.0 && val.fract() == 0.0 {
             let sl: &[u64] = if tag == TAG_LIST {
                 as_list(target).read(ctx).as_slice()
@@ -38809,6 +38898,69 @@ mod fast_exec {
                         val_set(&mut *c.regs_base.add(dst), res);
                         return steps;
                     }
+                } else if nargs == 2 && tag == TAG_STR {
+                    let i0 = *c.regs_base.add(arg_start);
+                    let i1 = *c.regs_base.add(arg_start + 1);
+                    let ok0 = i0 < QNAN_BASE || i0 == VAL_NONE;
+                    let ok1 = i1 < QNAN_BASE || i1 == VAL_NONE;
+                    if ok0 && ok1 {
+                        let fs = as_str(t);
+                        let cnt = fs.char_len as i64;
+                        let mut lo = if i0 == VAL_NONE {
+                            0i64
+                        } else {
+                            let f = f64::from_bits(i0);
+                            if f.fract() != 0.0 || !f.is_finite() {
+                                let prog = &*(*c.shared).prog;
+                                let indices = std::slice::from_raw_parts(c.regs_base.add(arg_start), nargs);
+                                let mut steps = 0i32;
+                                return match val_slice(prog, t, indices, &drone.cow_ctx, &mut steps) {
+                                    Ok(v) => { val_set(&mut *c.regs_base.add(dst), v); steps as i64 }
+                                    Err(_) => -1,
+                                };
+                            }
+                            let v = f as i64;
+                            if v < 0 { v + cnt } else { v }
+                        };
+                        let mut hi = if i1 == VAL_NONE {
+                            cnt
+                        } else {
+                            let f = f64::from_bits(i1);
+                            if f.fract() != 0.0 || !f.is_finite() {
+                                let prog = &*(*c.shared).prog;
+                                let indices = std::slice::from_raw_parts(c.regs_base.add(arg_start), nargs);
+                                let mut steps = 0i32;
+                                return match val_slice(prog, t, indices, &drone.cow_ctx, &mut steps) {
+                                    Ok(v) => { val_set(&mut *c.regs_base.add(dst), v); steps as i64 }
+                                    Err(_) => -1,
+                                };
+                            }
+                            let v = f as i64;
+                            if v < 0 { v + cnt } else { v }
+                        };
+                        if lo < 0 { lo = 0; } else if lo > cnt { lo = cnt; }
+                        if hi < 0 { hi = 0; } else if hi > cnt { hi = cnt; }
+                        let n = if lo < hi { (hi - lo) as usize } else { 0 };
+                        let steps = (n as i64).max(1);
+                        let res = if n == 0 {
+                            new_fstr("")
+                        } else if fs.is_ascii() {
+                            if n == 1 {
+                                let v = ascii_fstr1(*fs.bytes_ptr.add(lo as usize));
+                                val_inc(v);
+                                v
+                            } else {
+                                let sub = std::str::from_utf8_unchecked(std::slice::from_raw_parts(fs.bytes_ptr.add(lo as usize), n));
+                                new_fstr(sub)
+                            }
+                        } else {
+                            let b0 = fs.byte_off(lo as usize);
+                            let b1 = fs.byte_off(hi as usize);
+                            new_fstr(&fs.s[b0..b1])
+                        };
+                        val_set(&mut *c.regs_base.add(dst), res);
+                        return steps;
+                    }
                 }
                 let prog = &*(*c.shared).prog;
                 let indices = std::slice::from_raw_parts(c.regs_base.add(arg_start), nargs);
@@ -43583,8 +43735,31 @@ mod fast_exec {
                 a.jcc(CC_E, lbl_dict);
                 a.cmp_rm(RCX, R15, OFF_QNAN);
                 a.jcc(CC_AE, lbl_fail);
-                a.cmp32_ri(RDX, 0xfffd); // TAG_STR
-                a.jcc(CC_E, lbl_seq);
+                a.cmp32_ri(RDX, 0xfffd); // TAG_STR (inline O(1) ASCII fast path!)
+                let lbl_not_str = a.new_label();
+                a.jcc(CC_NE, lbl_not_str);
+                a.mov_rr(R8, RAX);
+                a.and_rm(R8, R15, OFF_PTR_MASK);
+                a.mov32_rm(R9, R8, 8); // char_len (zero-extended)
+                a.cmp_rm(R9, R8, 24); // char_len == bytes_len => pure ASCII
+                a.jcc(CC_NE, lbl_seq);
+                a.test_rr(RCX, RCX);
+                a.jcc(CC_S, lbl_seq);
+                a.movq_xr(0, RCX);
+                a.cvttsd2si_r32x(R10, 0);
+                a.cmp_rr(R10, R9);
+                a.jcc(CC_AE, lbl_seq);
+                a.mov_rm(R11, R8, 16); // bytes_ptr
+                a.movzx32_m8_sib(R10, R11, R10, 0, 0); // byte b
+                a.mov_rm(R11, R15, OFF_SHARED);
+                a.mov_rm(R11, R11, OFF_SH_ASCII_STRS);
+                a.mov_rm_sib(RAX, R11, R10, 3, 0); // ASCII1[b]
+                a.mov_rr(RDX, RAX);
+                a.and_rm(RDX, R15, OFF_PTR_MASK);
+                a.inc_m32(RDX, 0);
+                a.xor32_rr(RDX, RDX);
+                a.ret();
+                a.bind(lbl_not_str);
                 a.cmp32_ri(RDX, 0xfffa); // TAG_TUPLE
                 a.jcc(CC_NE, lbl_pair2);
                 a.mov_rr(R8, RAX);
@@ -43741,8 +43916,31 @@ mod fast_exec {
                 a.bind(lbl_pair2);
                 a.cmp32_ri(RDX, 0xfffb); // TAG_DICT
                 a.jcc(CC_E, lbl_dict);
-                a.cmp32_ri(RDX, 0xfffd); // TAG_STR
-                a.jcc(CC_E, lbl_seq);
+                a.cmp32_ri(RDX, 0xfffd); // TAG_STR (inline O(1) ASCII fast path!)
+                let lbl_not_str = a.new_label();
+                a.jcc(CC_NE, lbl_not_str);
+                a.mov_rr(R8, RAX);
+                a.and_rm(R8, R15, OFF_PTR_MASK);
+                a.mov32_rm(R9, R8, 8); // char_len (zero-extended)
+                a.cmp_rm(R9, R8, 24); // char_len == bytes_len => pure ASCII
+                a.jcc(CC_NE, lbl_seq);
+                a.test_rr(RCX, RCX);
+                a.jcc(CC_S, lbl_seq);
+                a.movq_xr(0, RCX);
+                a.cvttsd2si_r32x(R10, 0);
+                a.cmp_rr(R10, R9);
+                a.jcc(CC_AE, lbl_seq);
+                a.mov_rm(R11, R8, 16); // bytes_ptr
+                a.movzx32_m8_sib(R10, R11, R10, 0, 0); // byte b
+                a.mov_rm(R11, R15, OFF_SHARED);
+                a.mov_rm(R11, R11, OFF_SH_ASCII_STRS);
+                a.mov_rm_sib(RAX, R11, R10, 3, 0); // ASCII1[b]
+                a.mov_rr(RDX, RAX);
+                a.and_rm(RDX, R15, OFF_PTR_MASK);
+                a.inc_m32(RDX, 0);
+                a.xor32_rr(RDX, RDX);
+                a.ret();
+                a.bind(lbl_not_str);
                 a.mov_rr(RDX, RAX);
                 a.shr_ri(RDX, 32);
                 a.cmp32_ri(RDX, 0xfff8_0008u32 as i32);
@@ -49249,11 +49447,23 @@ mod fast_exec {
                                 a.mov_rr(R9, RAX);
                                 a.inc_m32(R8, 0);
                             }
+                            let lbl_unp_imm = a.new_label();
+                            let lbl_unp_done = a.new_label();
+                            a.mov32_rm(RCX, R8, 4);
+                            a.test32_ri(RCX, TUP_HAS_HEAP as i32);
+                            a.jcc(CC_E, lbl_unp_imm);
                             for i in 0..count as i32 {
                                 a.mov_rm(RAX, R8, 8 + i * 8);
                                 emit_val_inc(&mut a, RAX);
                                 emit_val_set_r!(dst_start + i as u16, RAX);
                             }
+                            a.jmp(lbl_unp_done);
+                            a.bind(lbl_unp_imm);
+                            for i in 0..count as i32 {
+                                a.mov_rm(RAX, R8, 8 + i * 8);
+                                emit_val_set_r!(dst_start + i as u16, RAX);
+                            }
+                            a.bind(lbl_unp_done);
                             if pin {
                                 a.mov_rr(RDX, R9);
                                 a.dec_rdx_inline(lbl_drop_rs);
