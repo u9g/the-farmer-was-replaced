@@ -57528,7 +57528,6 @@ mod fast_exec {
                 let lbl_p2_mismatch = a.new_label();
                 let lbl_snap_update = a.new_label();
                 let lbl_snap_commit = a.new_label();
-                let lbl_chk_heap = a.new_label();
                 let lbl_wr_snap = a.new_label();
                 let lbl_copy_cur_to_prev = a.new_label();
                 let lbl_cp_loop = a.new_label();
@@ -57604,7 +57603,7 @@ mod fast_exec {
                 a.mov_m32_r32(R15, OFF_PASS_FAST_LOOP, RAX);
                 a.ret();
 
-                // Zero-C-call pure Pass 1 & Pass 2+ for written.len() in 0..=4 (non-heap locals)!
+                // Zero-C-call pure Pass 1 & Pass 2+ for written.len() in 0..=7 (incl. heap locals on Pass 1 & bit-equal Pass 2+!)
                 a.bind(lbl_pure_fast);
                 a.and32_ri(RSI, 1023); // unpack loop_id in case we bail to lbl_c
                 a.mov_rm(R10, R15, OFF_DRONE);
@@ -57614,19 +57613,18 @@ mod fast_exec {
                 a.cmp_ri(RDI, 1);
                 a.jcc(CC_E, lbl_empty_pure);
 
-                // written.len() in 1..=4 (packed in RDI)
-                a.cmp8_m_i8(R10, off_drone_pass_snap_has_heap, 0);
-                a.jcc(CC_NE, lbl_c);
+                // written.len() in 1..=7 (u8-packed in RDI: low 4 bits = k+1, then 7 x 8-bit local IDs)
                 a.movzx32_m16(R9, R10, off_drone_pass_snap_len);
                 a.cmp32_ri(R9, 16);
                 a.jcc(CC_A, lbl_c);
                 a.mov32_rr(RDX, RDI);
                 a.and32_ri(RDX, 15);
-                a.sub32_ri(RDX, 1); // EDX = k in 1..=4
+                a.sub32_ri(RDX, 1); // EDX = k in 1..=7
                 a.lea_r_disp(R11, R10, off_drone_pass_snap_inline);
                 a.cmp8_m_i8(R10, off_drone_pass_snap_ok, 0);
                 a.jcc(CC_E, lbl_snap_update);
                 // Pass 2+: check pass_snap_len == k, then compare all k locals against pass_snap_inline[0..k]
+                // (Works even when pass_snap_has_heap == 1: bit-identical heap refs need ZERO inc/dec!)
                 a.cmp32_rr(R9, RDX);
                 a.jcc(CC_NE, lbl_c);
                 a.mov_rr(R8, RDI);
@@ -57634,8 +57632,8 @@ mod fast_exec {
                 a.xor32_rr(RCX, RCX);
                 a.bind(lbl_cmp_loop);
                 a.mov32_rr(R9, R8);
-                a.and32_ri(R9, 0x7fff);
-                a.shr_ri(R8, 15);
+                a.and32_ri(R9, 0xff);
+                a.shr_ri(R8, 8);
                 a.mov_rm_sib(RAX, R13, R9, 3, 0);
                 a.cmp_rm_sib(RAX, R11, RCX, 3, 0);
                 a.jcc(CC_NE, lbl_p2_mismatch);
@@ -57644,45 +57642,32 @@ mod fast_exec {
                 a.jcc(CC_B, lbl_cmp_loop);
                 a.jmp(lbl_copy_cur_to_prev);
 
-                // Mismatch on Pass 2+: if n13 == 0 (not clock loop), non-heap snap guarantees steady == false!
+                // Mismatch on Pass 2+: bail to C if clock loop (n13 != 0) or old snap has heap (needs val_same_state/val_dec)
                 a.bind(lbl_p2_mismatch);
                 a.cmp8_m_i8(R10, off_drone_cell_cur_n13, 0);
                 a.jcc(CC_NE, lbl_c);
 
-                // Shared Pass 1 & non-steady Pass 2+ non-heap snapshot update (single-pass for k == 1!):
+                // Shared Pass 1 & non-steady Pass 2+ snapshot update (old snap has_heap == 0 -> no val_dec needed;
+                // handles BOTH non-heap and heap new values in a single pass!)
                 a.bind(lbl_snap_update);
-                a.mov_rr(R8, RDI);
-                a.shr_ri(R8, 4);
-                a.cmp32_ri(RDX, 1);
-                a.jcc(CC_NE, lbl_chk_heap);
-                a.and32_ri(R8, 0x7fff);
-                a.mov_rm_sib(RAX, R13, R8, 3, 0);
-                a.cmp_rm(RAX, R15, OFF_HEAP);
-                a.jcc(CC_AE, lbl_c);
-                a.mov_mr(R11, 0, RAX);
-                a.jmp(lbl_snap_commit);
-                a.bind(lbl_chk_heap);
-                a.xor32_rr(RCX, RCX);
-                let lbl_chk_loop = a.new_label();
-                a.bind(lbl_chk_loop);
-                a.mov32_rr(R9, R8);
-                a.and32_ri(R9, 0x7fff);
-                a.shr_ri(R8, 15);
-                a.mov_rm_sib(RAX, R13, R9, 3, 0);
-                a.cmp_rm(RAX, R15, OFF_HEAP);
-                a.jcc(CC_AE, lbl_c);
-                a.add32_ri(RCX, 1);
-                a.cmp32_rr(RCX, RDX);
-                a.jcc(CC_B, lbl_chk_loop);
+                a.cmp8_m_i8(R10, off_drone_pass_snap_has_heap, 0);
+                a.jcc(CC_NE, lbl_c);
                 a.mov_rr(R8, RDI);
                 a.shr_ri(R8, 4);
                 a.xor32_rr(RCX, RCX);
                 a.bind(lbl_wr_snap);
                 a.mov32_rr(R9, R8);
-                a.and32_ri(R9, 0x7fff);
-                a.shr_ri(R8, 15);
+                a.and32_ri(R9, 0xff);
+                a.shr_ri(R8, 8);
                 a.mov_rm_sib(RAX, R13, R9, 3, 0);
                 a.mov_mr_sib(R11, RCX, 3, 0, RAX);
+                a.cmp_rm(RAX, R15, OFF_HEAP);
+                let sk_inc = a.jcc8_start(CC_B);
+                a.mov_rr(R9, RAX);
+                a.and_rm(R9, R15, OFF_PTR_MASK);
+                a.inc_m32(R9, 0);
+                a.mov_m8_i8(R10, off_drone_pass_snap_has_heap, 1);
+                a.jcc8_end(sk_inc);
                 a.add32_ri(RCX, 1);
                 a.cmp32_rr(RCX, RDX);
                 a.jcc(CC_B, lbl_wr_snap);
@@ -62637,10 +62622,10 @@ mod fast_exec {
                                 a.mov32_ri(RSI, (fid << 10) | loop_id);
                                 if written.is_empty() {
                                     a.call_lbl(lbl_pass_mark_empty_stub);
-                                } else if opt_pm_small && written.len() <= 4 && written.iter().all(|&l| l < 32768) {
+                                } else if opt_pm_small && written.len() <= 7 && written.iter().all(|&l| l < 256) {
                                     let mut packed = (written.len() as u64) + 1;
                                     for (i, &l) in written.iter().enumerate() {
-                                        packed |= (l as u64) << (4 + i * 15);
+                                        packed |= (l as u64) << (4 + i * 8);
                                     }
                                     a.mov64_ri(RDI, packed);
                                     a.call_lbl(lbl_pass_mark_small_stub);
