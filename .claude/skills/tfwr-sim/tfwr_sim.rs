@@ -66368,11 +66368,11 @@ mod fast_exec {
         for i in 0..n {
             let r = unsafe { pass.reads.get_unchecked(i) };
             let ok = match r.kind {
-                0 => r.val[0] == 0 && r.val[1] == val_bool((unsafe { sim.cells.get_unchecked(ci) }.ent_flags & CELL_HARVESTABLE) != 0),
+                0 => r.val[1] == val_bool((unsafe { sim.cells.get_unchecked(ci) }.ent_flags & CELL_HARVESTABLE) != 0),
                 1 if r.arg == 255 => {
                     let idx = unsafe { sim.cells.get_unchecked(ci) }.ent_so_idx;
                     let v = if idx != 0 { val_const_id(NS_ENTITIES, (idx - 1) as u16) } else { VAL_NONE };
-                    r.val[0] == 0 && r.val[1] == v
+                    r.val[1] == v
                 }
                 6 if r.arg == 255 => {
                     let c = unsafe { sim.cells.get_unchecked(ci) };
@@ -66381,6 +66381,8 @@ mod fast_exec {
                             let tv = unsafe { *sim.maze_treasures.get_unchecked(c.maze_slot as usize) };
                             if tv != 0 {
                                 r.val[0] == 0 && r.val[1] == tv
+                            } else if sim.maze_fast_ver.get() == sim.maze_version {
+                                r.val[0] == 0 && r.val[1] == sim.maze_fast_val.get()
                             } else {
                                 read_matches_fast(sim, drone.drone_id, dx, dy, 6, 255, &r.val)
                             }
@@ -66391,22 +66393,32 @@ mod fast_exec {
                         _ => read_matches_fast(sim, drone.drone_id, dx, dy, 6, 255, &r.val),
                     }
                 }
-                8 => r.val[0] == 0 && r.val[1] == val_num(unsafe { sim.cells.get_unchecked(ci) }.water_volume),
+                8 => r.val[1] == val_num(unsafe { sim.cells.get_unchecked(ci) }.water_volume),
                 9 => !wake || sim.op_duration <= drone.clock_od,
-                10 => r.val[0] == 0 && r.val[1] == val_num(unsafe { *sim.items.get_unchecked(r.arg as usize) }),
+                10 => r.val[1] == val_num(unsafe { *sim.items.get_unchecked(r.arg as usize) }),
                 13 => !wake || sim.op_duration == drone.clock_od,
                 14 => {
-                    let op = ((r.val[0] >> 8) & 0xff) as u8;
-                    let want = ((r.val[0] >> 16) & 1) != 0;
-                    let rhs = f64::from_bits(r.val[2]);
-                    cmp_num_op(op, unsafe { *sim.items.get_unchecked(r.arg as usize) }, rhs) == want
+                    let cur = unsafe { *sim.items.get_unchecked(r.arg as usize) };
+                    if cur.to_bits() == r.val[1] {
+                        true
+                    } else {
+                        let op = ((r.val[0] >> 8) & 0xff) as u8;
+                        let want = ((r.val[0] >> 16) & 1) != 0;
+                        let rhs = f64::from_bits(r.val[2]);
+                        cmp_num_op(op, cur, rhs) == want
+                    }
                 }
                 15 => {
-                    let op = ((r.val[0] >> 8) & 0xff) as u8;
-                    let want = ((r.val[0] >> 16) & 1) != 0;
-                    let rhs = f64::from_bits(r.val[2]);
-                    let rem = py_modulo(unsafe { *sim.items.get_unchecked(r.arg as usize) }, r.adj);
-                    cmp_num_op(op, rem, rhs) == want
+                    let cur = unsafe { *sim.items.get_unchecked(r.arg as usize) };
+                    if cur.to_bits() == r.val[1] {
+                        true
+                    } else {
+                        let op = ((r.val[0] >> 8) & 0xff) as u8;
+                        let want = ((r.val[0] >> 16) & 1) != 0;
+                        let rhs = f64::from_bits(r.val[2]);
+                        let rem = py_modulo(cur, r.adj);
+                        cmp_num_op(op, rem, rhs) == want
+                    }
                 }
                 _ => read_matches_fast(sim, drone.drone_id, dx, dy, r.kind, r.arg, &r.val),
             };
