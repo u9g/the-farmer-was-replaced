@@ -1374,6 +1374,9 @@ fn add_power_ops(sim: &mut Sim, ops: i64) {
 /// `add_power_ops` with `lut_ok == (sim.tweak.compute == 1.0)` hoisted by the caller.
 #[inline(always)]
 fn add_power_ops_k(sim: &mut Sim, ops: i64, lut_ok: bool) {
+    if !sim.power_active {
+        return;
+    }
     if (ops as u64) <= 1024 && lut_ok {
         sim.used_power += unsafe { *POW_LUT.get_unchecked(ops as usize) };
     } else if ops != 0 {
@@ -15078,6 +15081,7 @@ struct Sim {
     unlocks: FxMap<String, i32>,
     unlock_fast: [i32; 32],
     used_power: f64,
+    power_active: bool,
     num_speed_upgrades: i32,
     next_uid: u64,
     max_drones_override: Option<i32>,
@@ -15240,6 +15244,7 @@ impl Sim {
             unlocks: FxMap::default(),
             unlock_fast: [0; 32],
             used_power: 0.0,
+            power_active: false,
             waiting_scratch: Vec::new(),
             sleepers: Vec::new(),
             cell_sleepers: Vec::new(),
@@ -15575,6 +15580,7 @@ impl Sim {
         self.op_duration = (2500000.0 / (speed_factor * self.tweak.speed * self.tweak.action_scale())).ceil() as i64;
         self.sh.op_duration_ns.set(self.op_duration);
         self.speed_factor = speed_factor;
+        self.power_active = self.items[ITEM_POWER] > 0.0 || self.speed_factor != self.max_speed_factor() || self.prof.is_some() || self.audit.is_some();
     }
 
     fn add_ops_to_current_time(&mut self, ops: f64) {
@@ -16021,6 +16027,7 @@ impl Sim {
             }
         }
         self.used_power = 0.0;
+        self.power_active = self.items[p] > 0.0 || self.speed_factor != self.max_speed_factor() || self.prof.is_some() || self.audit.is_some();
         self.start_timer(TimerFn::UsePower, dur_from_seconds(0.2));
     }
 
@@ -16113,6 +16120,8 @@ impl Sim {
             self.used_power = 0.0;
             let m = self.max_speed_factor();
             self.change_execution_speed(m);
+        } else if items[p] > 0.0 {
+            self.power_active = true;
         }
         if self.track_collected {
             self.collected.push((self.current_time, items));
@@ -16239,6 +16248,7 @@ impl Sim {
             || self.tweak.water_crop_mask != 0
             || self.tweak.water_pre
             || self.tweak.water_post);
+        self.power_active = self.items[ITEM_POWER] > 0.0 || self.speed_factor != self.max_speed_factor() || self.prof.is_some() || self.audit.is_some();
         self.track_grown_time = !no_audit || lap_on();
         self.pk_oracle_val = pk_oracle(self.wx);
         #[cfg(target_arch = "x86_64")]
@@ -17066,29 +17076,42 @@ impl Sim {
 
     #[inline(never)]
     fn swap(&mut self, x: i32, y: i32, dir: u8) -> bool {
-        let (x2, y2) = (x + DIRS[dir as usize].0, y + DIRS[dir as usize].1);
+        let (dx, dy) = unsafe { *DIRS.get_unchecked(dir as usize) };
+        let (x2, y2) = (x + dx, y + dy);
         if !self.in_bounds(x2, y2) {
             return false;
         }
         let (i, i2) = (self.idx(x, y), self.idx(x2, y2));
-        let entity = unsafe { self.cells.get_unchecked(i).entity };
-        let entity2 = unsafe { self.cells.get_unchecked(i2).entity };
-        if matches!(entity, Some(e) if !self.ent(e).so().swappable) || matches!(entity2, Some(e) if !self.ent(e).so().swappable) {
-            return false;
-        }
-        let (fl1, fl2) = unsafe {
+        let (entity, entity2, so1, so2, fl1, fl2) = unsafe {
             let c1 = self.cells.get_unchecked(i);
             let c2 = self.cells.get_unchecked(i2);
-            let (cn1, en1, wb1, so1, fl1) = (c1.cactus_number, c1.ent_num, c1.wall_bits, c1.ent_so_idx, c1.ent_flags);
-            let (cn2, en2, wb2, so2, fl2) = (c2.cactus_number, c2.ent_num, c2.wall_bits, c2.ent_so_idx, c2.ent_flags);
+            let (so1, so2) = (c1.ent_so_idx, c2.ent_so_idx);
+            // Only cactus (so_idx == 3 -> ent_so_idx == 4) has swappable == true in ENTITIES.
+            if (so1 != 0 && so1 != 4) || (so2 != 0 && so2 != 4) {
+                return false;
+            }
+            let (entity, entity2) = (c1.entity, c2.entity);
+            let (cn1, en1, wb1, fl1) = (c1.cactus_number, c1.ent_num, c1.wall_bits, c1.ent_flags);
+            let (cn2, en2, wb2, fl2) = (c2.cactus_number, c2.ent_num, c2.wall_bits, c2.ent_flags);
             let c1m = self.cells.get_unchecked_mut(i);
             c1m.cactus_number = cn2; c1m.ent_num = en2; c1m.wall_bits = wb2; c1m.ent_so_idx = so2; c1m.ent_flags = fl2;
             c1m.entity = entity2;
             let c2m = self.cells.get_unchecked_mut(i2);
             c2m.cactus_number = cn1; c2m.ent_num = en1; c2m.wall_bits = wb1; c2m.ent_so_idx = so1; c2m.ent_flags = fl1;
             c2m.entity = entity;
-            (fl1, fl2)
+            (entity, entity2, so1, so2, fl1, fl2)
         };
+        if so1 == 4 && so2 == 4 && ((fl1 | fl2) & CELL_GROWING) == 0 && self.tree_cells == 0 {
+            let e1 = unsafe { entity.unwrap_unchecked() };
+            let e2 = unsafe { entity2.unwrap_unchecked() };
+            let b1 = self.ent_mut(e1);
+            b1.x = x2 as i16;
+            b1.y = y2 as i16;
+            let b2 = self.ent_mut(e2);
+            b2.x = x as i16;
+            b2.y = y as i16;
+            return true;
+        }
         if let Some(e) = entity {
             let b = self.ent_mut(e);
             b.x = x2 as i16;
@@ -17392,16 +17415,20 @@ impl Sim {
     }
 
     fn update_farm_object(&mut self, e: E) {
-        let (is_grown, class, prev_f) = {
+        let (is_grown, class, prev_f, x, y) = {
             let b = self.ent(e);
-            (b.is_grown, b.class, b.prev_grow_time_factor)
+            (b.is_grown, b.class, b.prev_grow_time_factor, b.x as i32, b.y as i32)
         };
         if is_grown || !is_growable(class) {
             return;
         }
-        let f = self.grow_time_factor(e);
+        let f = if self.fast_water_tweak_none && class != EC::Tree && self.in_bounds(x, y) {
+            1.0 / (1.0 + unsafe { self.cells.get_unchecked((x + self.wx * y) as usize).water_volume } * 4.0)
+        } else {
+            self.grow_time_factor(e)
+        };
         if prev_f != f {
-            let fast_grow = self.tweak.grow == 1.0 && self.sun_grow.is_empty();
+            let fast_grow = self.fast_grow_ok;
             self.try_schedule_grow_with_factor(e, f, fast_grow);
         }
     }
@@ -17985,6 +18012,189 @@ impl Sim {
         true
     }
 
+    #[inline(always)]
+    fn cactus_is_sorted_xy(cells: &[GridCell], wx: usize, wy: usize, x: usize, y: usize, ci: usize) -> bool {
+        let c = unsafe { cells.get_unchecked(ci) };
+        if (c.ent_flags & CELL_HARVESTABLE) == 0 {
+            return false;
+        }
+        let me_num = c.ent_num;
+        if y + 1 < wy {
+            let nc = unsafe { cells.get_unchecked(ci + wx) };
+            if nc.ent_so_idx == 4 && ((nc.ent_flags & CELL_HARVESTABLE) == 0 || me_num > nc.ent_num) {
+                return false;
+            }
+        }
+        if x + 1 < wx {
+            let nc = unsafe { cells.get_unchecked(ci + 1) };
+            if nc.ent_so_idx == 4 && ((nc.ent_flags & CELL_HARVESTABLE) == 0 || me_num > nc.ent_num) {
+                return false;
+            }
+        }
+        if y > 0 {
+            let nc = unsafe { cells.get_unchecked(ci - wx) };
+            if nc.ent_so_idx == 4 && ((nc.ent_flags & CELL_HARVESTABLE) == 0 || nc.ent_num > me_num) {
+                return false;
+            }
+        }
+        if x > 0 {
+            let nc = unsafe { cells.get_unchecked(ci - 1) };
+            if nc.ent_so_idx == 4 && ((nc.ent_flags & CELL_HARVESTABLE) == 0 || nc.ent_num > me_num) {
+                return false;
+            }
+        }
+        true
+    }
+
+    #[inline(always)]
+    fn cactus_is_sorted_ci(cells: &[GridCell], wx: usize, wy: usize, ci: usize) -> bool {
+        let y = ci / wx;
+        let x = ci - y * wx;
+        Self::cactus_is_sorted_xy(cells, wx, wy, x, y, ci)
+    }
+
+    fn cactus_pop_fast(&mut self, start_x: usize, start_y: usize, start_ci: usize, start_e: E, out_cis: &mut [std::mem::MaybeUninit<usize>; 1024], out_es: &mut [std::mem::MaybeUninit<E>; 1024]) -> (usize, i32) {
+        let wx = self.wx as usize;
+        let wy = self.wy as usize;
+        let n_cells = wx * wy;
+        // bits 0..1: sorted (0=unk, 1=yes, 2=no), bit 2 (4): popped
+        let mut memo_uninit = std::mem::MaybeUninit::<[u8; 1024]>::uninit();
+        let memo = unsafe {
+            let p = memo_uninit.as_mut_ptr() as *mut u8;
+            std::ptr::write_bytes(p, 0, n_cells);
+            std::slice::from_raw_parts_mut(p, n_cells)
+        };
+        // Packed (ci << 10) | (y << 5) | x — zero hardware divides during entire DFS!
+        let mut stack_uninit = std::mem::MaybeUninit::<[u32; 1024]>::uninit();
+        let stack = unsafe { std::slice::from_raw_parts_mut(stack_uninit.as_mut_ptr() as *mut u32, 1024) };
+        let mut sp = 0usize;
+        let mut n_pop = 0usize;
+        let mut num_weird = 0i32;
+        if start_ci < n_cells {
+            unsafe { *stack.get_unchecked_mut(0) = ((start_ci as u32) << 10) | ((start_y as u32) << 5) | (start_x as u32); }
+            sp = 1;
+        }
+        let cells = &self.cells;
+        let ents = &self.ents;
+        while sp > 0 {
+            sp -= 1;
+            let pk = unsafe { *stack.get_unchecked(sp) };
+            let ci = (pk >> 10) as usize;
+            let m0 = unsafe { *memo.get_unchecked(ci) };
+            if (m0 & 4) != 0 {
+                continue;
+            }
+            let cell = unsafe { cells.get_unchecked(ci) };
+            if (cell.ent_flags & CELL_HARVESTABLE) == 0 {
+                continue;
+            }
+            let cur = if ci == start_ci { start_e } else { unsafe { cell.entity.unwrap_unchecked() } };
+            unsafe { *memo.get_unchecked_mut(ci) = m0 | 4; }
+            if unsafe { ents.get_unchecked(cur.0 as usize).weird } {
+                num_weird += 1;
+            }
+            unsafe {
+                out_cis.get_unchecked_mut(n_pop).write(ci);
+                out_es.get_unchecked_mut(n_pop).write(cur);
+            }
+            n_pop += 1;
+            let x = (pk & 31) as usize;
+            let y = ((pk >> 5) & 31) as usize;
+            let mut nbs = [0u32; 4];
+            let mut nb_cnt = 0usize;
+            let mut all_sorted = true;
+            // N, E, S, W in exact order (zero div/mul!)
+            if y + 1 < wy {
+                let j = ci + wx;
+                if unsafe { cells.get_unchecked(j).ent_so_idx } == 4 {
+                    nbs[nb_cnt] = ((j as u32) << 10) | (((y + 1) as u32) << 5) | (x as u32);
+                    nb_cnt += 1;
+                    let mj = unsafe { *memo.get_unchecked(j) };
+                    let s = mj & 3;
+                    let ok = if s != 0 {
+                        s == 1
+                    } else {
+                        let ok = Self::cactus_is_sorted_xy(cells, wx, wy, x, y + 1, j);
+                        unsafe { *memo.get_unchecked_mut(j) = (mj & 4) | if ok { 1 } else { 2 }; }
+                        ok
+                    };
+                    if !ok { all_sorted = false; }
+                }
+            }
+            if x + 1 < wx {
+                let j = ci + 1;
+                if unsafe { cells.get_unchecked(j).ent_so_idx } == 4 {
+                    if all_sorted {
+                        nbs[nb_cnt] = ((j as u32) << 10) | ((y as u32) << 5) | ((x + 1) as u32);
+                        nb_cnt += 1;
+                        let mj = unsafe { *memo.get_unchecked(j) };
+                        let s = mj & 3;
+                        let ok = if s != 0 {
+                            s == 1
+                        } else {
+                            let ok = Self::cactus_is_sorted_xy(cells, wx, wy, x + 1, y, j);
+                            unsafe { *memo.get_unchecked_mut(j) = (mj & 4) | if ok { 1 } else { 2 }; }
+                            ok
+                        };
+                        if !ok { all_sorted = false; }
+                    }
+                }
+            }
+            if y > 0 {
+                let j = ci - wx;
+                if unsafe { cells.get_unchecked(j).ent_so_idx } == 4 {
+                    if all_sorted {
+                        nbs[nb_cnt] = ((j as u32) << 10) | (((y - 1) as u32) << 5) | (x as u32);
+                        nb_cnt += 1;
+                        let mj = unsafe { *memo.get_unchecked(j) };
+                        let s = mj & 3;
+                        let ok = if s != 0 {
+                            s == 1
+                        } else {
+                            let ok = Self::cactus_is_sorted_xy(cells, wx, wy, x, y - 1, j);
+                            unsafe { *memo.get_unchecked_mut(j) = (mj & 4) | if ok { 1 } else { 2 }; }
+                            ok
+                        };
+                        if !ok { all_sorted = false; }
+                    }
+                }
+            }
+            if x > 0 {
+                let j = ci - 1;
+                if unsafe { cells.get_unchecked(j).ent_so_idx } == 4 {
+                    if all_sorted {
+                        nbs[nb_cnt] = ((j as u32) << 10) | ((y as u32) << 5) | ((x - 1) as u32);
+                        nb_cnt += 1;
+                        let mj = unsafe { *memo.get_unchecked(j) };
+                        let s = mj & 3;
+                        let ok = if s != 0 {
+                            s == 1
+                        } else {
+                            let ok = Self::cactus_is_sorted_xy(cells, wx, wy, x - 1, y, j);
+                            unsafe { *memo.get_unchecked_mut(j) = (mj & 4) | if ok { 1 } else { 2 }; }
+                            ok
+                        };
+                        if !ok { all_sorted = false; }
+                    }
+                }
+            }
+            if all_sorted {
+                // Push in reverse so N is popped first, then E, S, W (exact DFS order!).
+                let mut k = nb_cnt;
+                while k > 0 {
+                    k -= 1;
+                    let npk = nbs[k];
+                    let j = (npk >> 10) as usize;
+                    if (unsafe { *memo.get_unchecked(j) } & 4) == 0 {
+                        unsafe { *stack.get_unchecked_mut(sp) = npk; }
+                        sp += 1;
+                    }
+                }
+            }
+        }
+        (n_pop, num_weird)
+    }
+
     fn cactus_pop(&mut self, c: E, popped: &mut Vec<E>, num_weird: &mut i32) {
         // The recursion of Cactus.Pop, with an explicit stack so a 32x32 field cannot overflow.
         // Nothing a pop changes is read by cactus_is_sorted (it reads growth, numbers and the
@@ -18039,7 +18249,7 @@ impl Sim {
                 let ok = if m != 0 {
                     m == 1
                 } else {
-                    let ok = self.cactus_is_sorted(ne.unwrap());
+                    let ok = Self::cactus_is_sorted_ci(&self.cells, wx as usize, wy as usize, j);
                     unsafe { *memo.get_unchecked_mut(j) = if ok { 1 } else { 2 }; }
                     ok
                 };
@@ -18064,6 +18274,56 @@ impl Sim {
         if !grown {
             self.remove_entity(x, y, true);
             return empty_items();
+        }
+        let n_cells = (self.wx * self.wy).max(0) as usize;
+        if self.fast_harvest_ok && self.wx <= 32 && self.wy <= 32 && n_cells <= 1024 && self.in_bounds(x, y) {
+            let ci0 = (x + self.wx * y) as usize;
+            if unsafe { self.cells.get_unchecked(ci0).entity } == Some(c) {
+                let mut out_cis = [std::mem::MaybeUninit::<usize>::uninit(); 1024];
+                let mut out_es = [std::mem::MaybeUninit::<E>::uninit(); 1024];
+                let (n_pop, num_weird) = self.cactus_pop_fast(x as usize, y as usize, ci0, c, &mut out_cis, &mut out_es);
+                let yf = self.yield_factor(c);
+                let no_trees = self.tree_cells == 0;
+                for k in 0..n_pop {
+                    let ci = unsafe { out_cis.get_unchecked(k).assume_init() };
+                    let e = unsafe { out_es.get_unchecked(k).assume_init() };
+                    let g = unsafe { self.cells.get_unchecked(ci).ground };
+                    if g != GROUND_GRASSLAND && no_trees {
+                        let cell = unsafe { self.cells.get_unchecked_mut(ci) };
+                        cell.entity = None;
+                        cell.wall_bits = 0;
+                        cell.ent_so_idx = 0;
+                        cell.ent_flags = 0;
+                        let idx = e.0 as usize;
+                        unsafe {
+                            let b = self.ents.get_unchecked_mut(idx);
+                            b.grow_timer_id = 0;
+                            *self.grow_tid.get_unchecked_mut(idx) = 0;
+                            let ei = b.extra_idx;
+                            if ei != u32::MAX {
+                                b.extra_idx = u32::MAX;
+                                self.free_extras.push(ei);
+                            }
+                        }
+                        self.free_ents.push_back(e.0);
+                    } else {
+                        let (ix, iy) = {
+                            let b = self.ent(e);
+                            (b.x as i32, b.y as i32)
+                        };
+                        self.remove_entity(ix, iy, true);
+                    }
+                }
+                let count = n_pop as f64;
+                let num = yf * count;
+                let num2 = (0.5 * num_weird as f64 * num).floor();
+                let mut block = empty_items();
+                block[ITEM_CACTUS] = count * num - num2;
+                if num2 > 0.0 {
+                    block[ITEM_WEIRD] = num2;
+                }
+                return block;
+            }
         }
         let mut list = Vec::new();
         let mut num_weird = 0;
@@ -19778,6 +20038,119 @@ impl Sim {
             }
             return (true, ACTION_OPS);
         }
+        if self.fast_dino_move_ok && self.hedge_cells == 0 && di < 64 {
+            let has_dino = unsafe { self.drones.get_unchecked(di).as_ref().unwrap_unchecked().hat.dino.is_some() };
+            if has_dino {
+                let (x, y) = unsafe { *self.drone_xy.get_unchecked(di) };
+                let (dx, dy) = unsafe { *DIRS.get_unchecked(dir as usize) };
+                let (wx, wy) = (self.wx, self.wy);
+                let nx = x + dx;
+                let ny = y + dy;
+                if (nx as u32) >= (wx as u32) || (ny as u32) >= (wy as u32) {
+                    return (false, OPERATION_OPS);
+                }
+                let new_ci = (nx + wx * ny) as usize;
+                if (unsafe { self.cells.get_unchecked(new_ci).ent_flags } & CELL_DINO_BLK) != 0 {
+                    return (false, OPERATION_OPS);
+                }
+                let old_ci = (x + wx * y) as usize;
+                let can_fast = {
+                    let d = unsafe { self.drones.get_unchecked(di).as_ref().unwrap_unchecked() };
+                    let dino = unsafe { d.hat.dino.as_ref().unwrap_unchecked() };
+                    if dino.snake_surface == Some((wx, wy))
+                        && !dino.tail.is_empty()
+                        && unsafe { self.cells.get_unchecked(old_ci).entity.is_none() }
+                    {
+                        let target_clear = match dino.target {
+                            Some(t) => {
+                                let b = self.ent(t);
+                                (b.x as i32, b.y as i32) != (x, y) && self.ent_extra(t).apple_next_pos != (x, y)
+                            }
+                            None => true,
+                        };
+                        if target_clear {
+                            let last = *dino.tail.back().unwrap();
+                            let lb = self.ent(last);
+                            let (lx, ly) = (lb.x as i32, lb.y as i32);
+                            if (lx as u32) < (wx as u32) && (ly as u32) < (wy as u32) {
+                                let last_ci = (lx + wx * ly) as usize;
+                                let lc = unsafe { self.cells.get_unchecked(last_ci) };
+                                if lc.entity == Some(last) && lc.ground == GROUND_SOIL {
+                                    Some((last, last_ci))
+                                } else {
+                                    None
+                                }
+                            } else {
+                                None
+                            }
+                        } else {
+                            None
+                        }
+                    } else {
+                        None
+                    }
+                };
+                if let Some((last, last_ci)) = can_fast {
+                    let old_da = ((unsafe { *self.da_bits.get_unchecked(old_ci >> 6) } >> (old_ci & 63)) & 1) as i32;
+                    let any_free = (wx * wy - 1) - (self.dino_or_apple - old_da) > 0;
+                    let orient = self.plant_rng(0, x, y).next_range_0_4();
+                    unsafe {
+                        let lc = self.cells.get_unchecked_mut(last_ci);
+                        lc.entity = None;
+                        lc.wall_bits = 0;
+                        lc.ent_so_idx = 0;
+                        lc.ent_flags = 0;
+                        *self.da_bits.get_unchecked_mut(last_ci >> 6) &= !(1u64 << (last_ci & 63));
+                        let b = self.ents.get_unchecked_mut(last.0 as usize);
+                        b.x = x as i16;
+                        b.y = y as i16;
+                        b.orientation = orient;
+                        b.flags = ENT_F_IN_SNAKE;
+                        let oc = self.cells.get_unchecked_mut(old_ci);
+                        oc.entity = Some(last);
+                        oc.wall_bits = 0;
+                        oc.ent_so_idx = (ENT_DINOSAUR + 1) as u8;
+                        oc.ent_flags = CELL_HARVESTABLE | CELL_DINO_BLK;
+                        if oc.ground == GROUND_GRASSLAND {
+                            oc.ground = GROUND_SOIL;
+                        }
+                        *self.da_bits.get_unchecked_mut(old_ci >> 6) |= 1u64 << (old_ci & 63);
+                    }
+                    let (ops, target, back_opt) = unsafe {
+                        let d = self.drones.get_unchecked_mut(di).as_mut().unwrap_unchecked();
+                        d.x = nx;
+                        d.y = ny;
+                        let dino = d.hat.dino.as_mut().unwrap_unchecked();
+                        dino.tail.pop_back();
+                        dino.tail.push_front(last);
+                        let back_opt = if any_free && dino.tail.len() > 1 {
+                            Some(*dino.tail.back().unwrap_unchecked())
+                        } else {
+                            None
+                        };
+                        (dino.ops, dino.target, back_opt)
+                    };
+                    unsafe { *self.drone_xy.get_unchecked_mut(di) = (nx, ny); }
+                    if let Some(back) = back_opt {
+                        if target != unsafe { self.cells.get_unchecked(new_ci).entity } {
+                            let (bx, by) = {
+                                let b = self.ent_mut(back);
+                                b.set_can_move_to(true);
+                                (b.x as i32, b.y as i32)
+                            };
+                            if (bx as u32) < (wx as u32) && (by as u32) < (wy as u32) {
+                                let bci = (bx + wx * by) as usize;
+                                let bc = unsafe { self.cells.get_unchecked_mut(bci) };
+                                if bc.entity == Some(back) {
+                                    bc.ent_flags &= !CELL_DINO_BLK;
+                                }
+                            }
+                        }
+                    }
+                    return (true, if ops > 0 { ops as f64 } else { ACTION_OPS });
+                }
+            }
+        }
         let (x, y) = self.dpos(di);
         let new_pos = (x + DIRS[dir as usize].0, y + DIRS[dir as usize].1);
         let v2 = self.wrap(new_pos.0, new_pos.1);
@@ -19911,6 +20284,8 @@ impl Sim {
                         self.used_power = 0.0;
                         let m = self.max_speed_factor();
                         self.change_execution_speed(m);
+                    } else if main_id == ITEM_POWER && main_amt > 0.0 {
+                        self.power_active = true;
                     }
                 }
                 unsafe { self.drones.get_unchecked_mut(di).as_mut().unwrap_unchecked().flight_height = 1; }
@@ -19941,39 +20316,75 @@ impl Sim {
                 if !is_grown {
                     self.remove_entity(dx, dy, true);
                 } else {
-                    let mut list = Vec::new();
-                    let mut num_weird = 0;
-                    self.cactus_pop(entity, &mut list, &mut num_weird);
-                    let count = list.len() as f64;
-                    let yf = self.yield_factor(entity);
-                    let wx = self.wx;
-                    for &item in list.iter() {
-                        let (ix, iy) = {
-                            let b = self.ent(item);
-                            (b.x as i32, b.y as i32)
-                        };
-                        let ici = (ix + wx * iy) as usize;
-                        if unsafe { self.cells.get_unchecked(ici).ground } == GROUND_GRASSLAND {
-                            self.regrow_grass_at_reuse(ici, ix, iy, item);
-                        } else {
-                            unsafe {
-                                let c = self.cells.get_unchecked_mut(ici);
-                                c.entity = None;
-                                c.wall_bits = 0;
-                                c.ent_so_idx = 0;
-                                c.ent_flags = 0;
-                                *self.grow_tid.get_unchecked_mut(item.0 as usize) = 0;
-                                let ob = self.ents.get_unchecked_mut(item.0 as usize);
-                                ob.grow_timer_id = 0;
-                                let ei = ob.extra_idx;
-                                if ei != u32::MAX {
-                                    ob.extra_idx = u32::MAX;
-                                    self.free_extras.push(ei);
+                    let n_cells = (self.wx * self.wy).max(0) as usize;
+                    let (n_pop, num_weird) = if self.wx <= 32 && self.wy <= 32 && n_cells <= 1024 {
+                        let mut out_cis = [std::mem::MaybeUninit::<usize>::uninit(); 1024];
+                        let mut out_es = [std::mem::MaybeUninit::<E>::uninit(); 1024];
+                        let (np, nw) = self.cactus_pop_fast(dx as usize, dy as usize, ci, entity, &mut out_cis, &mut out_es);
+                        let wx = self.wx;
+                        for k in 0..np {
+                            let ici = unsafe { out_cis.get_unchecked(k).assume_init() };
+                            let item = unsafe { out_es.get_unchecked(k).assume_init() };
+                            if unsafe { self.cells.get_unchecked(ici).ground } == GROUND_GRASSLAND {
+                                let iy = (ici as i32) / wx;
+                                let ix = (ici as i32) - iy * wx;
+                                self.regrow_grass_at_reuse(ici, ix, iy, item);
+                            } else {
+                                unsafe {
+                                    let c = self.cells.get_unchecked_mut(ici);
+                                    c.entity = None;
+                                    c.wall_bits = 0;
+                                    c.ent_so_idx = 0;
+                                    c.ent_flags = 0;
+                                    *self.grow_tid.get_unchecked_mut(item.0 as usize) = 0;
+                                    let ob = self.ents.get_unchecked_mut(item.0 as usize);
+                                    ob.grow_timer_id = 0;
+                                    let ei = ob.extra_idx;
+                                    if ei != u32::MAX {
+                                        ob.extra_idx = u32::MAX;
+                                        self.free_extras.push(ei);
+                                    }
                                 }
+                                self.free_ents.push_back(item.0);
                             }
-                            self.free_ents.push_back(item.0);
                         }
-                    }
+                        (np, nw)
+                    } else {
+                        let mut list = Vec::new();
+                        let mut num_weird = 0;
+                        self.cactus_pop(entity, &mut list, &mut num_weird);
+                        let wx = self.wx;
+                        for &item in list.iter() {
+                            let (ix, iy) = {
+                                let b = self.ent(item);
+                                (b.x as i32, b.y as i32)
+                            };
+                            let ici = (ix + wx * iy) as usize;
+                            if unsafe { self.cells.get_unchecked(ici).ground } == GROUND_GRASSLAND {
+                                self.regrow_grass_at_reuse(ici, ix, iy, item);
+                            } else {
+                                unsafe {
+                                    let c = self.cells.get_unchecked_mut(ici);
+                                    c.entity = None;
+                                    c.wall_bits = 0;
+                                    c.ent_so_idx = 0;
+                                    c.ent_flags = 0;
+                                    *self.grow_tid.get_unchecked_mut(item.0 as usize) = 0;
+                                    let ob = self.ents.get_unchecked_mut(item.0 as usize);
+                                    ob.grow_timer_id = 0;
+                                    let ei = ob.extra_idx;
+                                    if ei != u32::MAX {
+                                        ob.extra_idx = u32::MAX;
+                                        self.free_extras.push(ei);
+                                    }
+                                }
+                                self.free_ents.push_back(item.0);
+                            }
+                        }
+                        (list.len(), num_weird)
+                    };
+                    let count = n_pop as f64;
+                    let yf = self.yield_factor(entity);
                     let num = yf * count;
                     let num2 = (0.5 * num_weird as f64 * num).floor();
                     let n = count * num - num2;
@@ -20246,12 +20657,193 @@ impl Sim {
                 self.items[ef.cost_ids[k] as usize] -= ef.cost_amts[k] * scale;
             }
         }
-        let e = self.set_entity_at_ci(ci, x, y, so_idx);
+        if self.fast_plant_ok && self.fast_comp_ok && self.fast_grow_ok && self.fast_water_tweak_none {
+            // Fused single-write plant path for hot crops: cactus (3), carrot (4), pumpkin (10), sunflower (12), bush (2).
+            if matches!(so_idx, 2 | 3 | 4 | 10 | 12) {
+                let reuse_idx: Option<u32> = if let Some(old) = unsafe { self.cells.get_unchecked(ci).entity } {
+                    let ob = unsafe { self.ents.get_unchecked(old.0 as usize) };
+                    if matches!(ob.class, EC::Growable | EC::DeadPumpkin) && ob.extra_idx == u32::MAX {
+                        unsafe { *self.grow_tid.get_unchecked_mut(old.0 as usize) = 0; }
+                        Some(old.0)
+                    } else {
+                        self.destroy_old_entity_at(ci, x, y, old)
+                    }
+                } else {
+                    None
+                };
+                let (idx, gen) = if let Some(idx) = reuse_idx {
+                    let g = unsafe { self.ents.get_unchecked(idx as usize).gen }.wrapping_add(1);
+                    (idx, if g == 0 { 1 } else { g })
+                } else if self.free_ents.len() > 64 {
+                    let idx = self.free_ents.pop_front().unwrap();
+                    let g = unsafe { self.ents.get_unchecked(idx as usize).gen }.wrapping_add(1);
+                    (idx, if g == 0 { 1 } else { g })
+                } else {
+                    (self.ents.len() as u32, 1u32)
+                };
+                let class = unsafe { ENT_CLASS.get_unchecked(so_idx).unwrap_unchecked() };
+                let e = E(idx, unsafe { std::num::NonZeroU32::new_unchecked(gen) });
+                let (orient, r) = if so_idx == 12 {
+                    // sunflower: random_rotation = false
+                    let rng = self.plant_rng(0, x, y);
+                    rng.next();
+                    (2u8, rng.next_double() as f32)
+                } else {
+                    let rng = self.plant_rng(0, x, y);
+                    let o = rng.next_range_0_4();
+                    rng.next();
+                    (o, rng.next_double() as f32)
+                };
+                let (comp_x, comp_y, comp_so) = if so_idx == 4 || so_idx == 2 {
+                    let own_idx = (so_idx + 1) as u8;
+                    let (wx, wy) = (self.wx, self.wy);
+                    let rng = self.plant_rng(1, x, y);
+                    let pos;
+                    loop {
+                        let dx = rng.next_range_m3_4();
+                        let dy = rng.next_range_m3_4();
+                        if wy != 1 && dx.abs() + dy.abs() > 3 {
+                            continue;
+                        }
+                        let px = Sim::wrap_axis(x + dx, wx);
+                        let py = Sim::wrap_axis(y + dy, wy);
+                        if wy == 1 || px != x || py != y {
+                            pos = (px, py);
+                            break;
+                        }
+                    }
+                    let mut cso: u8;
+                    loop {
+                        cso = match rng.next_range_0_4() {
+                            2 => 5,
+                            1 => 3,
+                            0 => 9,
+                            _ => 15,
+                        };
+                        if cso != own_idx {
+                            break;
+                        }
+                    }
+                    (pos.0 as i16, pos.1 as i16, cso)
+                } else {
+                    (0i16, 0i16, 0u8)
+                };
+                let now = self.current_time;
+                let rf = r * so.grow_dev * 2f32 + 1f32 - so.grow_dev;
+                let w = unsafe { self.cells.get_unchecked(ci).water_volume };
+                let f = 1.0 / (1.0 + w * 4.0);
+                let gt = dur_from_seconds(f * (so.mean_grow as f64) * (rf as f64));
+                let tid = if gt == 0 {
+                    0
+                } else {
+                    let t = self.next_timer_id;
+                    self.next_timer_id = t.wrapping_add(1);
+                    if self.next_timer_id == 0 {
+                        self.next_timer_id = 1;
+                    }
+                    t
+                };
+                let mut ent_num = 0i8;
+                let mut extra_idx = u32::MAX;
+                if so_idx == 3 {
+                    let mut cn = unsafe { self.cells.get_unchecked(ci).cactus_number };
+                    if cn == -1 {
+                        cn = self.plant_rng(2, x, y).next_max_10();
+                        unsafe { self.cells.get_unchecked_mut(ci).cactus_number = cn; }
+                    }
+                    ent_num = cn as i8;
+                } else if so_idx == 10 {
+                    let mut buf = [0u8; 16];
+                    self.random_pumpkin.next_bytes(&mut buf);
+                    let sid = self.next_pumpkin_seed_id;
+                    self.next_pumpkin_seed_id = if sid == u32::MAX { 1 } else { sid + 1 };
+                    if ci < self.pumpkin_seed_id.len() {
+                        unsafe { *self.pumpkin_seed_id.get_unchecked_mut(ci) = sid; }
+                    }
+                    extra_idx = if let Some(ei) = self.free_extras.pop() {
+                        let ex = unsafe { self.ent_extras.get_unchecked_mut(ei as usize) };
+                        *ex = EntExtra::new_default();
+                        ex.pumpkin_seed = buf;
+                        ex.mysterious_number.set(-1.0);
+                        ei
+                    } else {
+                        let ei = self.ent_extras.len() as u32;
+                        let mut ex = EntExtra::new_default();
+                        ex.pumpkin_seed = buf;
+                        ex.mysterious_number.set(-1.0);
+                        self.ent_extras.push(ex);
+                        ei
+                    };
+                } else if so_idx == 12 {
+                    let n = self.plant_rng(3, x, y).next_range_7_16();
+                    ent_num = n as i8;
+                    if (n as usize) < 16 {
+                        self.sunflower_petals[n as usize] += 1;
+                        self.sunflower_count += 1;
+                    }
+                }
+                let ent = Ent {
+                    grow_time: gt,
+                    grow_start: now,
+                    prev_grow_time_factor: f,
+                    grown_percent: 0.0,
+                    gen,
+                    grow_timer_id: tid,
+                    random_factor: rf,
+                    extra_idx,
+                    x: x as i16,
+                    y: y as i16,
+                    comp_x,
+                    comp_y,
+                    so_idx: so_idx as u8,
+                    class,
+                    orientation: orient,
+                    comp_so_idx: comp_so,
+                    number: ent_num,
+                    is_grown: false,
+                    weird: false,
+                    flags: ENT_F_IN_SNAKE,
+                };
+                if (idx as usize) < self.ents.len() {
+                    unsafe {
+                        *self.ents.get_unchecked_mut(idx as usize) = ent;
+                        *self.grow_tid.get_unchecked_mut(idx as usize) = tid;
+                    }
+                } else {
+                    self.ents.push(ent);
+                    self.grow_tid.push(tid);
+                }
+                unsafe {
+                    let c = self.cells.get_unchecked_mut(ci);
+                    c.entity = Some(e);
+                    c.wall_bits = 0;
+                    c.ent_so_idx = (so_idx + 1) as u8;
+                    c.ent_flags = CELL_GROWING;
+                    if so_idx == 3 || so_idx == 12 {
+                        c.ent_num = ent_num;
+                    }
+                }
+                if gt == 0 {
+                    self.grow(e);
+                } else {
+                    self.start_timer(TimerFn::Grow(e, tid), gt);
+                }
+                unsafe { self.drones.get_unchecked_mut(di).as_mut().unwrap_unchecked().flight_height = 1; }
+                return Ok(true);
+            }
+        }
+        let e = self.set_entity_at_ci_cold(ci, x, y, so_idx);
         if !self.fast_plant_ok {
             self.drone_plant_post_cold(di, x, y, ci, name, e);
         }
         unsafe { self.drones.get_unchecked_mut(di).as_mut().unwrap_unchecked().flight_height = 1; }
         Ok(true)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn set_entity_at_ci_cold(&mut self, ci: usize, x: i32, y: i32, so_idx: usize) -> E {
+        self.set_entity_at_ci(ci, x, y, so_idx)
     }
 
     // ---- Execution --------------------------------------------------------------------------
@@ -32539,6 +33131,7 @@ mod fast_exec {
         dead_tup_uid: u32,
         det_tup_own: u32,
         det_list_stamp: u32,
+        pure_grp: Option<u32>,
         has_other_mut: bool,
         no_live_descendants: bool,
         src_ctx: &'a FCowCtx,
@@ -32561,6 +33154,23 @@ mod fast_exec {
     fn rw_skip(ctx: &RewriteCtx<'_>, e: u64) -> bool {
         if e == ctx.last_src {
             return false;
+        }
+        if ctx.pure_grp.is_some() {
+            return match e & TAG_MASK {
+                TAG_TUPLE => {
+                    let hdr = unsafe { (*((e & PTR_MASK) as *const FTuple)).len };
+                    ((hdr >> TUP_OWNER_SHIFT) & TUP_OWNER_MASK) == TUP_OWNER_VISITING
+                }
+                TAG_LIST => {
+                    let l = as_list(e);
+                    l.cow.is_null() && l.owner == PURE_CACHE_OWNER && (l.flags & !LIST_KEEP_MASK) == ctx.det_list_stamp
+                }
+                TAG_DICT | TAG_SET => {
+                    let m = as_map(e);
+                    m.cow.is_null() && m.owner == PURE_CACHE_OWNER && (m.det_stamp & !MAP_IN_SHELLS) == ctx.det_list_stamp
+                }
+                _ => false,
+            };
         }
         match e & TAG_MASK {
             TAG_TUPLE => {
@@ -32637,7 +33247,11 @@ mod fast_exec {
                     return None;
                 }
                 let own = (hdr >> TUP_OWNER_SHIFT) & TUP_OWNER_MASK;
-                if own == TUP_OWNER_VISITING
+                if ctx.pure_grp.is_some() {
+                    if own == TUP_OWNER_VISITING {
+                        return None;
+                    }
+                } else if own == TUP_OWNER_VISITING
                     || (ctx.det_tup_own != 0 && own == ctx.det_tup_own)
                     || (own >= TUP_OWNER_PURE_BASE && own < TUP_OWNER_VISITING && (dirty_pure_mask() & (1u64 << (own - TUP_OWNER_PURE_BASE))) == 0)
                 {
@@ -32667,19 +33281,25 @@ mod fast_exec {
             TAG_LIST => {
                 let l = as_list(v);
                 if l.cow.is_null() {
-                    if (l.flags & LIST_HAS_MUT) == 0 {
-                        if l.owner != 0 && l.owner != PURE_CACHE_OWNER {
-                            let lm = as_list_mut(v);
-                            lm.owner = 0;
-                            lm.gen = 0;
+                    if ctx.pure_grp.is_some() {
+                        if l.owner == PURE_CACHE_OWNER && (l.flags & !LIST_KEEP_MASK) == ctx.det_list_stamp {
+                            return None;
                         }
-                        return None;
-                    }
-                    if l.owner == PURE_CACHE_OWNER && (dirty_pure_mask() & (1u64 << ((l.flags >> LIST_DET_EPOCH_SHIFT) & 63))) == 0 {
-                        return None;
-                    }
-                    if l.owner == 0 && ctx.det_list_stamp != 0 && (l.flags & !LIST_KEEP_MASK) == ctx.det_list_stamp {
-                        return None;
+                    } else {
+                        if (l.flags & LIST_HAS_MUT) == 0 {
+                            if l.owner != 0 && l.owner != PURE_CACHE_OWNER {
+                                let lm = as_list_mut(v);
+                                lm.owner = 0;
+                                lm.gen = 0;
+                            }
+                            return None;
+                        }
+                        if l.owner == PURE_CACHE_OWNER && (dirty_pure_mask() & (1u64 << ((l.flags >> LIST_DET_EPOCH_SHIFT) & 63))) == 0 {
+                            return None;
+                        }
+                        if l.owner == 0 && ctx.det_list_stamp != 0 && (l.flags & !LIST_KEEP_MASK) == ctx.det_list_stamp {
+                            return None;
+                        }
                     }
                 }
                 let excl_here = priv_here && l.rc == 1;
@@ -32690,8 +33310,14 @@ mod fast_exec {
                 let is_own = l.cow.is_null() && l.owner == ctx.dead_uid && (ctx.no_live_descendants || l.gen == ctx.dead_gen);
                 if l.cow.is_null() && (excl_here || is_own) {
                     let lm = as_list_mut(v);
-                    lm.owner = 0;
-                    lm.gen = 0;
+                    if ctx.pure_grp.is_some() {
+                        lm.owner = PURE_CACHE_OWNER;
+                        lm.gen = 0;
+                        lm.flags = (lm.flags & LIST_KEEP_MASK) | ctx.det_list_stamp;
+                    } else {
+                        lm.owner = 0;
+                        lm.gen = 0;
+                    }
                     ctx.touched_lists.push(lm as *mut FList);
                     if lm.rc > 1 {
                         ctx.memo.get_or_insert_with(FxMap::default).insert(ptr, v);
@@ -32714,19 +33340,25 @@ mod fast_exec {
             TAG_DICT | TAG_SET => {
                 let m = as_map(v);
                 if m.cow.is_null() {
-                    if (m.data.flags & MAP_HAS_MUT) == 0 {
-                        if m.owner != 0 && m.owner != PURE_CACHE_OWNER {
-                            let mm = as_map_mut(v);
-                            mm.owner = 0;
-                            mm.gen = 0;
+                    if ctx.pure_grp.is_some() {
+                        if m.owner == PURE_CACHE_OWNER && (m.det_stamp & !MAP_IN_SHELLS) == ctx.det_list_stamp {
+                            return None;
                         }
-                        return None;
-                    }
-                    if m.owner == PURE_CACHE_OWNER && (dirty_pure_mask() & (1u64 << ((m.det_stamp >> LIST_DET_EPOCH_SHIFT) & 63))) == 0 {
-                        return None;
-                    }
-                    if m.owner == 0 && ctx.det_list_stamp != 0 && (m.det_stamp & !MAP_IN_SHELLS) == ctx.det_list_stamp {
-                        return None;
+                    } else {
+                        if (m.data.flags & MAP_HAS_MUT) == 0 {
+                            if m.owner != 0 && m.owner != PURE_CACHE_OWNER {
+                                let mm = as_map_mut(v);
+                                mm.owner = 0;
+                                mm.gen = 0;
+                            }
+                            return None;
+                        }
+                        if m.owner == PURE_CACHE_OWNER && (dirty_pure_mask() & (1u64 << ((m.det_stamp >> LIST_DET_EPOCH_SHIFT) & 63))) == 0 {
+                            return None;
+                        }
+                        if m.owner == 0 && ctx.det_list_stamp != 0 && (m.det_stamp & !MAP_IN_SHELLS) == ctx.det_list_stamp {
+                            return None;
+                        }
                     }
                 }
                 let excl_here = priv_here && m.rc == 1;
@@ -32737,8 +33369,14 @@ mod fast_exec {
                 let is_own = m.cow.is_null() && m.owner == ctx.dead_uid && (ctx.no_live_descendants || m.gen == ctx.dead_gen);
                 if m.cow.is_null() && (excl_here || is_own) {
                     let mm = as_map_mut(v);
-                    mm.owner = 0;
-                    mm.gen = 0;
+                    if ctx.pure_grp.is_some() {
+                        mm.owner = PURE_CACHE_OWNER;
+                        mm.gen = 0;
+                        mm.det_stamp = (mm.det_stamp & MAP_IN_SHELLS) | ctx.det_list_stamp;
+                    } else {
+                        mm.owner = 0;
+                        mm.gen = 0;
+                    }
                     ctx.touched_maps.push(mm as *mut FMap);
                     if mm.rc > 1 {
                         ctx.memo.get_or_insert_with(FxMap::default).insert(ptr, v);
@@ -32796,7 +33434,7 @@ mod fast_exec {
                 }
             }
             TAG_OTHER => {
-                if matches!(as_other(v).kind, FOtherKind::Handle(_)) {
+                if ctx.pure_grp.is_none() && matches!(as_other(v).kind, FOtherKind::Handle(_)) {
                     return None;
                 }
                 ctx.has_other_mut = true;
@@ -32815,6 +33453,12 @@ mod fast_exec {
             }
         }
         let nv = deep_copy64(ctx.prog, v, ctx.src_ctx, ctx.dst_ctx, &mut ctx.memo, false);
+        if let Some(grp) = ctx.pure_grp {
+            if val_has_mut(nv) {
+                let mut seen = FxMap::default();
+                stamp_pure_entry_group(nv, grp, &mut seen);
+            }
+        }
         if nv == v {
             val_dec(nv);
             None
@@ -32832,20 +33476,43 @@ mod fast_exec {
         dead_tup_uid: u32,
         no_live_descendants: bool,
     ) -> u64 {
+        detach_or_materialize_return64_ex(prog, value, dead_ctx, dead_tup_uid, no_live_descendants, None).0
+    }
+
+    pub fn detach_or_materialize_return64_ex(
+        prog: &FProgram,
+        value: u64,
+        dead_ctx: &FCowCtx,
+        dead_tup_uid: u32,
+        no_live_descendants: bool,
+        pure_grp: Option<u32>,
+    ) -> (u64, bool) {
         if value < HEAP_BASE {
-            return value;
+            return (value, pure_grp.is_some());
         }
-        let det = FCowCtx::detached();
-        let cur_epoch = detached_write_epoch();
-        let det_tup_own = if cur_epoch < TUP_OWNER_DETACHED_COUNT {
-            TUP_OWNER_DETACHED_BASE + (cur_epoch as u32)
+        if pure_grp.is_some() && !val_has_mut(value) {
+            return (value, true);
+        }
+        let dst_holder = if pure_grp.is_some() {
+            FCowCtx { uid: PURE_CACHE_OWNER, fork_gen: 0, ancestors: Rc::new(Vec::new()) }
         } else {
-            0
+            FCowCtx::detached()
         };
-        let det_list_stamp = if cur_epoch < (1u64 << (32 - LIST_DET_EPOCH_SHIFT)) {
-            LIST_DETACHED | ((cur_epoch as u32) << LIST_DET_EPOCH_SHIFT)
+        let (det_tup_own, det_list_stamp) = if let Some(grp) = pure_grp {
+            (TUP_OWNER_PURE_BASE + grp, LIST_DETACHED | (grp << LIST_DET_EPOCH_SHIFT))
         } else {
-            0
+            let cur_epoch = detached_write_epoch();
+            let to = if cur_epoch < TUP_OWNER_DETACHED_COUNT {
+                TUP_OWNER_DETACHED_BASE + (cur_epoch as u32)
+            } else {
+                0
+            };
+            let ls = if cur_epoch < (1u64 << (32 - LIST_DET_EPOCH_SHIFT)) {
+                LIST_DETACHED | ((cur_epoch as u32) << LIST_DET_EPOCH_SHIFT)
+            } else {
+                0
+            };
+            (to, ls)
         };
         let tup_uid = if dead_tup_uid <= TUP_OWNER_MAX { dead_tup_uid } else { 0 };
         reset_saw_other_mut();
@@ -32856,10 +33523,11 @@ mod fast_exec {
             dead_tup_uid: tup_uid,
             det_tup_own,
             det_list_stamp,
+            pure_grp,
             has_other_mut: false,
             no_live_descendants: no_live_descendants && dead_ctx.uid != 0,
             src_ctx: dead_ctx,
-            dst_ctx: &det,
+            dst_ctx: &dst_holder,
             memo: None,
             touched_tups: Vec::new(),
             touched_lists: Vec::new(),
@@ -32870,6 +33538,38 @@ mod fast_exec {
         };
         let res = rewrite_fast_return64(&mut ctx, value, true);
         let clean = !ctx.has_other_mut && !saw_other_mut();
+        if pure_grp.is_some() && !clean {
+            for t in ctx.touched_tups {
+                unsafe { (*t).len &= TUP_HAS_HEAP | TUP_HAS_MUT | TUP_LEN_MASK; }
+            }
+            for lp in ctx.touched_lists {
+                unsafe {
+                    (*lp).owner = 0;
+                    (*lp).flags &= LIST_KEEP_MASK;
+                }
+            }
+            for mp in ctx.touched_maps {
+                unsafe {
+                    (*mp).owner = 0;
+                    (*mp).det_stamp &= MAP_IN_SHELLS;
+                }
+            }
+            for old in ctx.to_dec {
+                val_dec(old);
+            }
+            let out = match res {
+                None => value,
+                Some(nv) => {
+                    val_dec(value);
+                    nv
+                }
+            };
+            let det = FCowCtx::detached();
+            let mut memo = None;
+            let fixed = deep_copy64(prog, out, &dst_holder, &det, &mut memo, false);
+            val_dec(out);
+            return (fixed, false);
+        }
         let final_tup_own = if clean && ctx.det_tup_own != 0 {
             ctx.det_tup_own << TUP_OWNER_SHIFT
         } else {
@@ -32878,7 +33578,7 @@ mod fast_exec {
         for t in ctx.touched_tups {
             unsafe { (*t).len = ((*t).len & (TUP_HAS_HEAP | TUP_HAS_MUT | TUP_LEN_MASK)) | final_tup_own; }
         }
-        if clean && ctx.det_list_stamp != 0 {
+        if pure_grp.is_none() && clean && ctx.det_list_stamp != 0 {
             for lp in ctx.touched_lists {
                 unsafe { (*lp).flags = ((*lp).flags & LIST_KEEP_MASK) | ctx.det_list_stamp; }
             }
@@ -32892,13 +33592,14 @@ mod fast_exec {
         for old in ctx.to_dec {
             val_dec(old);
         }
-        match res {
+        let out = match res {
             None => value,
             Some(nv) => {
                 val_dec(value);
                 nv
             }
-        }
+        };
+        (out, pure_grp.is_some() && clean)
     }
     pub fn deep_copy64(prog: &FProgram, v: u64, src_ctx: &FCowCtx, dst_ctx: &FCowCtx, memo: &mut Option<FxMap<usize, u64>>, exclusive: bool) -> u64 {
         if v < HEAP_BASE {
@@ -34430,6 +35131,7 @@ mod fast_exec {
         Pass,                            // charge(1)
         BrkCont(u32),                    // pc = t; charge(0)
         RangeForPrep(u16, u8),           // arg_start, nargs (1..=3): push FIter::Range, charge(1)
+        SliceForPrep(u16, u16, bool),    // r_obj, arg_start (2 args), allow_list: push zero-alloc FIter::ListSlice/TupleSlice
         ForRangeInit,                    // pass_rec bad, charge(1)
         ForRangeNext(u16, u32),          // dst_local, end_pc (plain non-cell local)
         ForInit(u16),                    // iterable_reg: pass_rec bad, push FIter, charge(1)
@@ -34512,6 +35214,7 @@ mod fast_exec {
             FInst::Pass => "Pass",
             FInst::BrkCont(..) => "BrkCont",
             FInst::RangeForPrep(..) => "RangeForPrep",
+            FInst::SliceForPrep(..) => "SliceForPrep",
             FInst::ForRangeInit => "ForRangeInit",
             FInst::ForRangeNext(..) => "ForRangeNext",
             FInst::ForInit(..) => "ForInit",
@@ -35713,7 +36416,22 @@ mod fast_exec {
                             && stmt_must_taint(fc, n.slot(1))
                             && stmt_must_taint(fc, n.slot(2))
                     }
-                    NK::Branch(true) => n.num_slots() > 0 && expr_must_taint(fc, n.slot(0)),
+                    NK::Branch(true) => {
+                        if n.num_slots() > 0 && expr_must_taint(fc, n.slot(0)) {
+                            return true;
+                        }
+                        if n.num_slots() > 1 {
+                            let cond_true = match ast_unwrap_bracket(n.slot(0)).kind() {
+                                NK::Literal(V::Bool(true)) => true,
+                                NK::Literal(V::Num(x)) if *x != 0.0 => true,
+                                _ => false,
+                            };
+                            if cond_true && stmt_must_taint_or_exit(fc, n.slot(1), true) {
+                                return true;
+                            }
+                        }
+                        false
+                    }
                     NK::Break | NK::Continue | NK::Return | NK::Pass | NK::Def(..) | NK::Global => false,
                     _ => expr_must_taint(fc, n),
                 }
@@ -35757,8 +36475,99 @@ mod fast_exec {
                     _ => {}
                 }
             }
-            fn walk<N: AstNode>(fc: &mut FnCompiler<'_, '_, N>, n: &N, has_pure: &mut bool, has_gt_assign: &mut bool, written: &mut Vec<u16>, written_bits: &mut u128) {
+            fn stmt_must_taint_or_exit<N: AstNode>(fc: &FnCompiler<'_, '_, N>, n: &N, in_inner_loop: bool) -> bool {
                 match n.kind() {
+                    NK::Seq => {
+                        for i in 0..n.num_slots() {
+                            let s = n.slot(i);
+                            if stmt_must_taint_or_exit(fc, s, in_inner_loop) {
+                                return true;
+                            }
+                            if stmt_may_continue(s) {
+                                return false;
+                            }
+                        }
+                        false
+                    }
+                    NK::Return => true,
+                    NK::Break => !in_inner_loop,
+                    NK::For => true,
+                    NK::Branch(false) => {
+                        if n.num_slots() > 0 && expr_must_taint(fc, n.slot(0)) {
+                            return true;
+                        }
+                        n.num_slots() > 2
+                            && stmt_must_taint_or_exit(fc, n.slot(1), in_inner_loop)
+                            && stmt_must_taint_or_exit(fc, n.slot(2), in_inner_loop)
+                    }
+                    NK::Branch(true) => {
+                        if n.num_slots() > 0 && expr_must_taint(fc, n.slot(0)) {
+                            return true;
+                        }
+                        if n.num_slots() > 1 {
+                            let cond_true = match ast_unwrap_bracket(n.slot(0)).kind() {
+                                NK::Literal(V::Bool(true)) => true,
+                                NK::Literal(V::Num(x)) if *x != 0.0 => true,
+                                _ => false,
+                            };
+                            if cond_true && stmt_must_taint_or_exit(fc, n.slot(1), true) {
+                                return true;
+                            }
+                        }
+                        false
+                    }
+                    _ => stmt_must_taint(fc, n),
+                }
+            }
+            fn walk<N: AstNode>(
+                fc: &mut FnCompiler<'_, '_, N>,
+                n: &N,
+                in_inner_loop: bool,
+                has_pure: &mut bool,
+                has_gt_assign: &mut bool,
+                written: &mut Vec<u16>,
+                written_bits: &mut u128,
+            ) {
+                match n.kind() {
+                    NK::Seq => {
+                        for i in 0..n.num_slots() {
+                            let s = n.slot(i);
+                            if stmt_must_taint_or_exit(fc, s, in_inner_loop) {
+                                break;
+                            }
+                            walk(fc, s, in_inner_loop, has_pure, has_gt_assign, written, written_bits);
+                        }
+                        return;
+                    }
+                    NK::Branch(false) => {
+                        if n.num_slots() > 0 {
+                            walk(fc, n.slot(0), in_inner_loop, has_pure, has_gt_assign, written, written_bits);
+                        }
+                        if n.num_slots() > 1 && !stmt_must_taint_or_exit(fc, n.slot(1), in_inner_loop) {
+                            walk(fc, n.slot(1), in_inner_loop, has_pure, has_gt_assign, written, written_bits);
+                        }
+                        if n.num_slots() > 2 && !stmt_must_taint_or_exit(fc, n.slot(2), in_inner_loop) {
+                            walk(fc, n.slot(2), in_inner_loop, has_pure, has_gt_assign, written, written_bits);
+                        }
+                        return;
+                    }
+                    NK::Branch(true) => {
+                        if n.num_slots() > 0 {
+                            walk(fc, n.slot(0), true, has_pure, has_gt_assign, written, written_bits);
+                        }
+                        if n.num_slots() > 1 && !stmt_must_taint_or_exit(fc, n.slot(1), true) {
+                            walk(fc, n.slot(1), true, has_pure, has_gt_assign, written, written_bits);
+                        }
+                        return;
+                    }
+                    NK::For => {
+                        // A `for` loop always taints on ForInit/ForRangeInit; nothing in its target/body
+                        // can execute on a pure pass of the enclosing while loop!
+                        if n.num_slots() > 0 {
+                            walk(fc, n.slot(0), in_inner_loop, has_pure, has_gt_assign, written, written_bits);
+                        }
+                        return;
+                    }
                     NK::Call => {
                         let callee = ast_unwrap_bracket(n.slot(0));
                         if let NK::Value(nm) = callee.kind() {
@@ -35781,9 +36590,6 @@ mod fast_exec {
                         }
                         add_target(fc, n.slot(0), written, written_bits);
                     }
-                    NK::For => {
-                        add_target(fc, n.slot(2), written, written_bits);
-                    }
                     NK::Def(nm, _) => {
                         if let VarLoc::Local(lid) = fc.resolve_var(nm) {
                             add_lid(lid, written, written_bits);
@@ -35793,10 +36599,11 @@ mod fast_exec {
                     _ => {}
                 }
                 for i in 0..n.num_slots() {
-                    walk(fc, n.slot(i), has_pure, has_gt_assign, written, written_bits);
+                    walk(fc, n.slot(i), in_inner_loop, has_pure, has_gt_assign, written, written_bits);
                 }
             }
-            walk(self, node, &mut has_pure, &mut has_gt_assign, &mut written, &mut written_bits);
+            walk(self, node.slot(0), false, &mut has_pure, &mut has_gt_assign, &mut written, &mut written_bits);
+            walk(self, node.slot(1), false, &mut has_pure, &mut has_gt_assign, &mut written, &mut written_bits);
             (has_pure, has_gt_assign, written)
         }
 
@@ -35845,10 +36652,91 @@ mod fast_exec {
                         }
                     }
                     if !range_spec {
-                        let r_it = self.expr_reg(iter_node);
-                        self.note_node(npos);
-                        self.emit(FInst::ForInit(r_it));
-                        self.temp_top = mark;
+                        // Zero-alloc `for x in seq[a:b]:` (2-arg slice, no step)
+                        let mut slice_spec = false;
+                        let unwrapped_iter = ast_unwrap_bracket(iter_node);
+                        if let NK::Binary(_, _, BOp::Index) = unwrapped_iter.kind() {
+                            if unwrapped_iter.num_slots() >= 2 {
+                                let ix = unwrapped_iter.slot(1);
+                                if ix.num_slots() == 2 {
+                                    fn target_may_mut_list<N: AstNode>(n: &N) -> bool {
+                                        match n.kind() {
+                                            NK::Value(_) => false,
+                                            NK::Bracket => n.num_slots() > 0 && target_may_mut_list(n.slot(0)),
+                                            NK::List | NK::Tuple => {
+                                                n.num_slots() > 0 && (0..n.slot(0).num_slots()).any(|i| target_may_mut_list(n.slot(0).slot(i)))
+                                            }
+                                            _ => true,
+                                        }
+                                    }
+                                    fn body_may_mut_list<N: AstNode>(fc: &FnCompiler<'_, '_, N>, n: &N) -> bool {
+                                        match n.kind() {
+                                            NK::Def(..) => return true,
+                                            NK::Assignment(op) => {
+                                                if op.as_ref() != "=" || n.num_slots() < 2 || target_may_mut_list(n.slot(0)) {
+                                                    return true;
+                                                }
+                                                return body_may_mut_list(fc, n.slot(1));
+                                            }
+                                            NK::Call => {
+                                                let callee = ast_unwrap_bracket(n.slot(0));
+                                                let safe_call = if let NK::Value(nm) = callee.kind() {
+                                                    matches!(
+                                                        fc.is_unshadowed_builtin(nm),
+                                                        Some(
+                                                            B_MOVE | B_HARVEST | B_PLANT | B_TILL | B_SWAP | B_USE_ITEM
+                                                                | B_CAN_HARVEST | B_CAN_MOVE | B_GET_POS_X | B_GET_POS_Y
+                                                                | B_GET_ENTITY_TYPE | B_GET_GROUND_TYPE | B_GET_WORLD_SIZE
+                                                                | B_GET_WATER | B_GET_TIME | B_MEASURE | B_NUM_ITEMS
+                                                                | B_NUM_UNLOCKED | B_NUM_DRONES | B_MAX_DRONES | B_LEN
+                                                                | B_ABS | B_MIN | B_MAX | B_RANGE | B_STR | B_RANDOM
+                                                                | B_PRINT | B_QUICK_PRINT | B_DO_A_FLIP | B_PET_THE_PIGGY
+                                                                | B_GET_COMPANION | B_GET_COST | B_CHANGE_HAT | B_UNLOCK
+                                                                | B_CLEAR | B_HAS_FINISHED
+                                                        )
+                                                    )
+                                                } else {
+                                                    false
+                                                };
+                                                if !safe_call {
+                                                    return true;
+                                                }
+                                                for i in 1..n.num_slots() {
+                                                    if body_may_mut_list(fc, n.slot(i)) {
+                                                        return true;
+                                                    }
+                                                }
+                                                return false;
+                                            }
+                                            _ => {}
+                                        }
+                                        for i in 0..n.num_slots() {
+                                            if body_may_mut_list(fc, n.slot(i)) {
+                                                return true;
+                                            }
+                                        }
+                                        false
+                                    }
+                                    let allow_list = !target_may_mut_list(node.slot(2)) && !body_may_mut_list(self, node.slot(1));
+                                    let r_obj = self.expr_reg(unwrapped_iter.slot(0));
+                                    let start = self.alloc_temps(2);
+                                    self.expr(ix.slot(0), start);
+                                    self.expr(ix.slot(1), start + 1);
+                                    self.note_node(unwrapped_iter.word_start());
+                                    self.emit(FInst::SliceForPrep(r_obj, start, allow_list));
+                                    self.note_node(npos);
+                                    self.emit(FInst::ForRangeInit);
+                                    self.temp_top = mark;
+                                    slice_spec = true;
+                                }
+                            }
+                        }
+                        if !slice_spec {
+                            let r_it = self.expr_reg(iter_node);
+                            self.note_node(npos);
+                            self.emit(FInst::ForInit(r_it));
+                            self.temp_top = mark;
+                        }
                     }
                     let next_pc = self.here();
                     let simple_local = if range_spec {
@@ -36682,7 +37570,7 @@ mod fast_exec {
         use super::*;
         use std::sync::atomic::{AtomicU64, Ordering};
 
-        const MAGIC: &[u8; 8] = b"TFWRFP5\n";
+        const MAGIC: &[u8; 8] = b"TFWRFP7\n";
         const HEADER_LEN: usize = 48; // MAGIC(8) + key(16) + sizeof_finst(4) + alignof_finst(4) + payload_chk(16)
         const _: () = assert!(std::mem::size_of::<(u32, u32)>() == 8);
         static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
@@ -40053,22 +40941,10 @@ mod fast_exec {
         }
     }
 
-    fn pure_cache_insert(
+    fn pure_cache_prepare(
         prog: &FProgram,
-        rec: PureRec,
-        total_ops: i64,
-        ret_val: u64,
-        ret_ctx: &FCowCtx,
-        has_ret_charge: bool,
-        ret_last_static: bool,
-    ) {
-        let min_ops = if rec.sync_depth > 0 { MIN_PURE_SYNC_OPS } else { MIN_PURE_DRONE_OPS };
-        if rec.aborted || total_ops < min_ops {
-            if rec.l2_claimed {
-                pure_l2_release(prog, rec.fid, rec.args_hash);
-            }
-            return;
-        }
+        rec: &PureRec,
+    ) -> Option<(Vec<(u32, u8)>, (u64, u64))> {
         let pkey = prog as *const FProgram as usize;
         let n_ro = rec.init_ro_globals.vals.len();
         let read_gids: Vec<(u32, u8)> = rec.read_gids.iter().map(|&g| {
@@ -40076,7 +40952,7 @@ mod fast_exec {
             let st = if gi < n_ro { rec.init_ro_gstatic[gi] } else { rec.init_gstatic[gi - n_ro] };
             (g, st)
         }).collect();
-        let Some((globals_hash, _)) = hash_read_globals(
+        let (globals_hash, _) = hash_read_globals(
             &read_gids,
             &rec.init_ro_globals.vals,
             &rec.init_ro_gstatic,
@@ -40084,19 +40960,40 @@ mod fast_exec {
             &rec.init_gstatic,
             &rec.init_ctx,
             false,
-        ) else {
-            if rec.l2_claimed {
-                pure_l2_release(prog, rec.fid, rec.args_hash);
+        )?;
+        let can_add = PURE_CACHES.with(|m| {
+            let bm = m.borrow();
+            let Some(cache) = bm.get(&pkey) else { return true; };
+            if cache.total_entries >= PURE_CACHE_MAX_ENTRIES_PER_PROG {
+                return false;
             }
-            return;
-        };
-        let Some(frozen_ret) = clone_to_pure_cache(prog, ret_val, ret_ctx) else {
-            if rec.l2_claimed {
-                pure_l2_release(prog, rec.fid, rec.args_hash);
+            if let Some(bucket) = cache.buckets.get(&(rec.fid, rec.args_hash.0, rec.args_hash.1)) {
+                if bucket.iter().any(|e| e.read_gids.as_ref() == read_gids.as_slice() && e.globals_hash == globals_hash) {
+                    return false;
+                }
             }
-            return;
-        };
+            true
+        });
+        if !can_add {
+            return None;
+        }
+        Some((read_gids, globals_hash))
+    }
+
+    fn pure_cache_insert_ready(
+        prog: &FProgram,
+        rec: PureRec,
+        total_ops: i64,
+        frozen_ret: u64,
+        read_gids: Vec<(u32, u8)>,
+        globals_hash: (u64, u64),
+        has_ret_charge: bool,
+        ret_last_static: bool,
+        checked_out_now: bool,
+    ) {
+        let pkey = prog as *const FProgram as usize;
         let has_mut = val_has_mut(frozen_ret);
+        let run_id = PURE_RUN_ID.with(|r| r.get());
         let entry = Rc::new(PureEntry {
             fid: rec.fid,
             total_ops,
@@ -40108,11 +41005,10 @@ mod fast_exec {
             has_ret_charge,
             ret_last_static,
             max_win_resumes: rec.max_win_resumes,
-            checked_out_run_id: Cell::new(0),
+            checked_out_run_id: Cell::new(if checked_out_now && has_mut { run_id } else { 0 }),
             hits: Cell::new(0),
         });
         let is_sync = rec.sync_depth > 0;
-        let run_id = PURE_RUN_ID.with(|r| r.get());
         PURE_CACHES.with(|m| {
             let mut bm = m.borrow_mut();
             let cache = bm.entry(pkey).or_insert_with(ProgPureCache::new);
@@ -40206,6 +41102,37 @@ mod fast_exec {
         if rec.l2_claimed {
             pure_l2_release(prog, rec.fid, rec.args_hash);
         }
+    }
+
+    fn pure_cache_insert(
+        prog: &FProgram,
+        rec: PureRec,
+        total_ops: i64,
+        ret_val: u64,
+        ret_ctx: &FCowCtx,
+        has_ret_charge: bool,
+        ret_last_static: bool,
+    ) {
+        let min_ops = if rec.sync_depth > 0 { MIN_PURE_SYNC_OPS } else { MIN_PURE_DRONE_OPS };
+        if rec.aborted || total_ops < min_ops {
+            if rec.l2_claimed {
+                pure_l2_release(prog, rec.fid, rec.args_hash);
+            }
+            return;
+        }
+        let Some((read_gids, globals_hash)) = pure_cache_prepare(prog, &rec) else {
+            if rec.l2_claimed {
+                pure_l2_release(prog, rec.fid, rec.args_hash);
+            }
+            return;
+        };
+        let Some(frozen_ret) = clone_to_pure_cache(prog, ret_val, ret_ctx) else {
+            if rec.l2_claimed {
+                pure_l2_release(prog, rec.fid, rec.args_hash);
+            }
+            return;
+        };
+        pure_cache_insert_ready(prog, rec, total_ops, frozen_ret, read_gids, globals_hash, has_ret_charge, ret_last_static, false);
     }
 
     /// Advance a synchronous pure-call replay. Returns `true` if the drone finished this chunk
@@ -40375,6 +41302,8 @@ mod fast_exec {
         Range { cur: f64, stop: f64, step: f64 },
         List { list_val: u64, idx: usize },
         Tuple { tup_val: u64, idx: usize },
+        ListSlice { list_val: u64, idx: usize, end: usize },
+        TupleSlice { tup_val: u64, idx: usize, end: usize },
         Str { str_val: u64, idx: usize },
         Map { map_val: u64, version: u64, idx: usize },
         Pair2 { val: u64, idx: usize },
@@ -40382,8 +41311,8 @@ mod fast_exec {
     impl Drop for FIter {
         fn drop(&mut self) {
             match *self {
-                FIter::List { list_val, .. } => val_dec(list_val),
-                FIter::Tuple { tup_val, .. } => val_dec(tup_val),
+                FIter::List { list_val, .. } | FIter::ListSlice { list_val, .. } => val_dec(list_val),
+                FIter::Tuple { tup_val, .. } | FIter::TupleSlice { tup_val, .. } => val_dec(tup_val),
                 FIter::Str { str_val, .. } => { if str_val != 0 { val_dec(str_val); } }
                 FIter::Map { map_val, .. } => val_dec(map_val),
                 FIter::Range { .. } | FIter::Pair2 { .. } => {}
@@ -40443,6 +41372,29 @@ mod fast_exec {
                     let sl = tuple_elems((*tup_val & PTR_MASK) as *const FTuple);
                     if *idx < sl.len() {
                         let v = sl[*idx];
+                        *idx += 1;
+                        val_inc(v);
+                        Ok(Some(v))
+                    } else {
+                        Ok(None)
+                    }
+                }
+                FIter::ListSlice { list_val, idx, end } => {
+                    if *idx < *end {
+                        let sl = as_list(*list_val).read(ctx).as_slice();
+                        if *idx < sl.len() {
+                            let v = unsafe { *sl.get_unchecked(*idx) };
+                            *idx += 1;
+                            val_inc(v);
+                            return Ok(Some(v));
+                        }
+                    }
+                    Ok(None)
+                }
+                FIter::TupleSlice { tup_val, idx, end } => {
+                    if *idx < *end {
+                        let sl = tuple_elems((*tup_val & PTR_MASK) as *const FTuple);
+                        let v = unsafe { *sl.get_unchecked(*idx) };
                         *idx += 1;
                         val_inc(v);
                         Ok(Some(v))
@@ -41378,6 +42330,38 @@ mod fast_exec {
                 }
             }
             self.pass_snap_len = n as u16;
+            self.pass_snap_has_heap = has_heap;
+        }
+
+        fn update_pass_snap_in_place(&mut self, fp: usize, written: &[u16]) {
+            let n = written.len();
+            if n == 0 {
+                return;
+            }
+            let mut has_heap = false;
+            if n <= 16 {
+                for (i, &lid) in written.iter().enumerate() {
+                    let v = unsafe { *self.regs.get_unchecked(fp + lid as usize) };
+                    let old = self.pass_snap_inline[i];
+                    if old != v {
+                        if v >= HEAP_BASE { val_inc(v); }
+                        if old >= HEAP_BASE { val_dec(old); }
+                        self.pass_snap_inline[i] = v;
+                    }
+                    if v >= HEAP_BASE { has_heap = true; }
+                }
+            } else {
+                for (i, &lid) in written.iter().enumerate() {
+                    let v = unsafe { *self.regs.get_unchecked(fp + lid as usize) };
+                    let old = self.pass_snap_extra[i];
+                    if old != v {
+                        if v >= HEAP_BASE { val_inc(v); }
+                        if old >= HEAP_BASE { val_dec(old); }
+                        self.pass_snap_extra[i] = v;
+                    }
+                    if v >= HEAP_BASE { has_heap = true; }
+                }
+            }
             self.pass_snap_has_heap = has_heap;
         }
 
@@ -44298,9 +45282,10 @@ mod fast_exec {
 
         #[repr(C)]
         pub struct FastCallMeta {
-            pub entry_ptr: std::sync::atomic::AtomicUsize, // +0 (0 until compiled)
-            pub num_params: u16,                           // +8
-            pub num_locals: u16,                           // +10
+            pub entry_ptr: std::sync::atomic::AtomicUsize, // +0 (0 until compiled; entry when argc == num_params)
+            pub num_params: u8,                            // +8
+            pub min_args: u8,                              // +9 (== num_params unless def0_back valid)
+            pub def0_back: std::sync::atomic::AtomicU16,   // +10 (entry_off - pc0_off when argc == min_args)
             pub num_regs: u16,                             // +12
             pub flags: std::sync::atomic::AtomicU16,       // +14 (bit 0 = fast_ok)
         }
@@ -44868,6 +45853,110 @@ mod fast_exec {
                 drone.iters.pop();
                 sync_top_iter(c, drone);
                 1
+            }
+        }
+
+        /// Zero-alloc `for x in seq[a:b]:` prep: pushes FIter::ListSlice / FIter::TupleSlice (or falls back
+        /// to val_slice + FIter::new) and returns exact slice op cost `max(hi - lo, 1)`, or -1 on error.
+        extern "C" fn jit_slice_for_prep(ctx: *mut JitCtx, rt_allow: u32, arg_start: u32) -> i64 {
+            unsafe {
+                let c = &mut *ctx;
+                let drone = &mut *c.drone;
+                let rt = (rt_allow & 0xffff) as usize;
+                let allow_list = (rt_allow >> 16) != 0;
+                let a0 = arg_start as usize;
+                let t = *c.regs_base.add(rt);
+                let tag = t & TAG_MASK;
+                let i0 = *c.regs_base.add(a0);
+                let i1 = *c.regs_base.add(a0 + 1);
+                let ok0 = i0 < QNAN_BASE || i0 == VAL_NONE;
+                let ok1 = i1 < QNAN_BASE || i1 == VAL_NONE;
+                if ok0 && ok1 && (tag == TAG_TUPLE || tag == TAG_LIST) {
+                    let sl_len_opt: Option<(i64, bool)> = if tag == TAG_TUPLE {
+                        Some((((*((t & PTR_MASK) as *const FTuple)).len & TUP_LEN_MASK) as i64, true))
+                    } else {
+                        let l = as_list(t);
+                        let direct_ok = allow_list
+                            && l.cow.is_null()
+                            && (l.owner == drone.cow_ctx.uid || l.owner == 0 || l.owner == PURE_CACHE_OWNER);
+                        let sl_len = if l.cow.is_null() { l.data.len as i64 } else { l.read(&drone.cow_ctx).len as i64 };
+                        Some((sl_len, direct_ok))
+                    };
+                    if let Some((cnt, direct_ok)) = sl_len_opt {
+                        let mut valid = true;
+                        let mut lo = if i0 == VAL_NONE {
+                            0i64
+                        } else {
+                            let f = f64::from_bits(i0);
+                            if f.fract() != 0.0 || !f.is_finite() {
+                                valid = false;
+                                0
+                            } else {
+                                let v = f as i64;
+                                if v < 0 { v + cnt } else { v }
+                            }
+                        };
+                        let mut hi = if i1 == VAL_NONE {
+                            cnt
+                        } else {
+                            let f = f64::from_bits(i1);
+                            if f.fract() != 0.0 || !f.is_finite() {
+                                valid = false;
+                                0
+                            } else {
+                                let v = f as i64;
+                                if v < 0 { v + cnt } else { v }
+                            }
+                        };
+                        if valid {
+                            if lo < 0 { lo = 0; } else if lo > cnt { lo = cnt; }
+                            if hi < 0 { hi = 0; } else if hi > cnt { hi = cnt; }
+                            if hi < lo { hi = lo; }
+                            let steps = (hi - lo).max(1);
+                            if direct_ok {
+                                val_inc(t);
+                                if tag == TAG_LIST {
+                                    drone.iters.push(FIter::ListSlice { list_val: t, idx: lo as usize, end: hi as usize });
+                                } else {
+                                    drone.iters.push(FIter::TupleSlice { tup_val: t, idx: lo as usize, end: hi as usize });
+                                }
+                            } else {
+                                // Fast pooled slice copy for mutable-body list slices (e.g. `for tail in ch_h[tt:t16]: ... ap(u)`)
+                                let l = as_list(t);
+                                let sl = l.read(&drone.cow_ctx).as_slice();
+                                let sub = &sl[lo as usize..hi as usize];
+                                let res = if l.cow.is_null() {
+                                    if (l.flags & LIST_HAS_HEAP) == 0 {
+                                        FList::new_from_slice_imm(&drone.cow_ctx, sub)
+                                    } else if (l.flags & LIST_HAS_MUT) == 0 {
+                                        FList::new_from_slice_inc_nomut(&drone.cow_ctx, sub)
+                                    } else {
+                                        FList::new_from_slice_inc(&drone.cow_ctx, sub)
+                                    }
+                                } else {
+                                    FList::new_from_slice_inc(&drone.cow_ctx, sub)
+                                };
+                                // Ownership transferred straight to FIter::List (no extra inc+dec!)
+                                drone.iters.push(FIter::List { list_val: res, idx: 0 });
+                            }
+                            sync_top_iter(c, drone);
+                            return steps;
+                        }
+                    }
+                }
+                let prog = &*(*c.shared).prog;
+                let indices = std::slice::from_raw_parts(c.regs_base.add(a0), 2);
+                let mut steps = 0i32;
+                match val_slice(prog, t, indices, &drone.cow_ctx, &mut steps) {
+                    Ok(v) => {
+                        let it = FIter::new(v, &drone.cow_ctx);
+                        val_dec(v);
+                        drone.iters.push(it);
+                        sync_top_iter(c, drone);
+                        steps as i64
+                    }
+                    Err(_) => -1,
+                }
             }
         }
 
@@ -45903,9 +46992,13 @@ mod fast_exec {
                     drone.pass_snap_ok = false;
                 }
                 if !keep_snap {
-                    drone.clear_pass_snap();
-                    if drone.pass_snap_ok {
-                        drone.set_pass_snap(fp, written);
+                    if drone.pass_snap_ok && (drone.pass_snap_len as usize) == written.len() {
+                        drone.update_pass_snap_in_place(fp, written);
+                    } else {
+                        drone.clear_pass_snap();
+                        if drone.pass_snap_ok {
+                            drone.set_pass_snap(fp, written);
+                        }
                     }
                 }
                 drone.cell_cur.reset();
@@ -47735,6 +48828,22 @@ mod fast_exec {
                         sync_top_iter(c, drone);
                         jcharge!(1);
                     }
+                    FInst::SliceForPrep(rt, arg_start, allow_list) => {
+                        let t = drone.regs[fp + rt as usize];
+                        let a0 = fp + arg_start as usize;
+                        let indices = [drone.regs[a0], drone.regs[a0 + 1]];
+                        let mut steps = 0i32;
+                        let v = match val_slice(prog, t, &indices, &drone.cow_ctx, &mut steps) {
+                            Ok(v) => v,
+                            Err(e) => finish_err!(e),
+                        };
+                        let _ = allow_list;
+                        let it = FIter::new(v, &drone.cow_ctx);
+                        val_dec(v);
+                        drone.iters.push(it);
+                        sync_top_iter(c, drone);
+                        jcharge!(steps as i64);
+                    }
                     FInst::ForRangeInit => {
                         if drone.pass_rec { drone.cell_cur.bad = true; }
                         jcharge!(1);
@@ -48754,7 +49863,14 @@ mod fast_exec {
             let off_drone_cell_cur_pos = off_drone_cell_cur + std::mem::offset_of!(FCellPass, pos) as i32;
             let off_drone_cell_cur_n = off_drone_cell_cur + std::mem::offset_of!(FCellPass, n) as i32;
             let off_drone_cell_cur_bad = off_drone_cell_cur + std::mem::offset_of!(FCellPass, bad) as i32;
-            let off_drone_cell_prev_n = std::mem::offset_of!(FastDrone, cell_prev) as i32 + std::mem::offset_of!(FCellPass, n) as i32;
+            let off_drone_cell_cur_idx13 = off_drone_cell_cur + std::mem::offset_of!(FCellPass, idx13) as i32;
+            let off_drone_cell_cur_op_shift = off_drone_cell_cur + std::mem::offset_of!(FCellPass, op_shift) as i32;
+            let off_drone_cell_prev = std::mem::offset_of!(FastDrone, cell_prev) as i32;
+            let off_drone_cell_prev_pos = off_drone_cell_prev + std::mem::offset_of!(FCellPass, pos) as i32;
+            let off_drone_cell_prev_n = off_drone_cell_prev + std::mem::offset_of!(FCellPass, n) as i32;
+            let off_drone_cell_prev_idx13 = off_drone_cell_prev + std::mem::offset_of!(FCellPass, idx13) as i32;
+            let off_drone_cell_prev_op_shift = off_drone_cell_prev + std::mem::offset_of!(FCellPass, op_shift) as i32;
+            let off_drone_cell_prev_rel0 = off_drone_cell_prev + std::mem::offset_of!(FCellPass, rel_ops) as i32;
             let off_drone_pass_rec = std::mem::offset_of!(FastDrone, pass_rec) as i32;
             let off_drone_pass_snap_ok = std::mem::offset_of!(FastDrone, pass_snap_ok) as i32;
             let off_drone_pass_loop_fid = std::mem::offset_of!(FastDrone, pass_loop) as i32;
@@ -48861,6 +49977,32 @@ mod fast_exec {
                     (
                         (tup_val as *const u64 as usize - base) as i32,
                         (idx as *const usize as usize - base) as i32,
+                    )
+                }
+                _ => return None,
+            };
+            let sample_lslice = FIter::ListSlice { list_val: VAL_NONE, idx: 0, end: 0 };
+            let tag_lslice = unsafe { *(&sample_lslice as *const FIter as *const u8) };
+            let (off_lslice_val, off_lslice_idx, off_lslice_end) = match &sample_lslice {
+                FIter::ListSlice { list_val, idx, end } => {
+                    let base = &sample_lslice as *const FIter as usize;
+                    (
+                        (list_val as *const u64 as usize - base) as i32,
+                        (idx as *const usize as usize - base) as i32,
+                        (end as *const usize as usize - base) as i32,
+                    )
+                }
+                _ => return None,
+            };
+            let sample_tslice = FIter::TupleSlice { tup_val: VAL_NONE, idx: 0, end: 0 };
+            let tag_tslice = unsafe { *(&sample_tslice as *const FIter as *const u8) };
+            let (off_tslice_val, off_tslice_idx, off_tslice_end) = match &sample_tslice {
+                FIter::TupleSlice { tup_val, idx, end } => {
+                    let base = &sample_tslice as *const FIter as usize;
+                    (
+                        (tup_val as *const u64 as usize - base) as i32,
+                        (idx as *const usize as usize - base) as i32,
+                        (end as *const usize as usize - base) as i32,
                     )
                 }
                 _ => return None,
@@ -49006,6 +50148,7 @@ mod fast_exec {
             let lbl_flat_get64_small_gt1 = a.new_label();
             let lbl_call_global_rw_stub = a.new_label();
             let lbl_mk_dict1_stub = a.new_label();
+            let lbl_pass_mark_empty_stub = a.new_label();
 
             // 1. Trampoline entry: extern "C" fn(ctx: *mut JitCtx, entry: *const u8)
             //    Stack frame: push rbp; 5 callee-saved (40B) + sub rsp, 40 = 80B => 16-byte aligned!
@@ -49499,12 +50642,30 @@ mod fast_exec {
                 a.ucomisd(1, 2);
                 a.jcc(CC_P, lbl_fail);
                 a.jcc(CC_NE, lbl_fail);
-                a.mov_rr(RAX, R8);
-                a.xor32_rr(RDX, RDX);
-                a.div32_r(R9);
+                let lbl_non_pow2 = a.new_label();
+                let lbl_div = a.new_label();
+                let lbl_done = a.new_label();
+                a.lea_r_disp(RCX, R9, -1);
+                a.test32_rr(R9, RCX);
+                a.jcc(CC_NE, lbl_non_pow2);
+                a.mov32_rr(RDX, R8);
+                a.and32_rr(RDX, RCX);
+                a.bind(lbl_done);
                 a.cvtsi2sd_xr64(0, RDX);
                 a.movq_rx(RAX, 0);
                 a.ret();
+                a.bind(lbl_non_pow2);
+                a.mov32_rr(RDX, R8);
+                a.cmp32_rr(R8, R9);
+                a.jcc(CC_B, lbl_done);
+                a.sub_rr(RDX, R9);
+                a.cmp32_rr(RDX, R9);
+                a.jcc(CC_B, lbl_done);
+                a.bind(lbl_div);
+                a.mov_rr(RAX, R8);
+                a.xor32_rr(RDX, RDX);
+                a.div32_r(R9);
+                a.jmp(lbl_done);
                 a.bind(lbl_fail);
                 a.mov_rm(RAX, R15, OFF_UNASSIGNED);
                 a.ret();
@@ -50707,9 +51868,11 @@ mod fast_exec {
                 a.jmp_r(RAX);
 
                 // Case 2: FIter::Tuple
+                let lbl_try_lslice = a.new_label();
+                let lbl_try_tslice = a.new_label();
                 a.bind(lbl_try_tup);
                 a.cmp32_ri(RCX, tag_tup as i32);
-                a.jcc(CC_NE, lbl_try_rng);
+                a.jcc(CC_NE, lbl_try_lslice);
                 a.mov_rm(R8, RAX, off_tup_val);
                 a.mov_rm(R9, RAX, off_tup_idx);
                 a.and_rm(R8, R15, OFF_PTR_MASK);
@@ -50718,6 +51881,33 @@ mod fast_exec {
                 a.cmp_rr(R9, R10);
                 a.jcc(CC_AE, lbl_exh);
                 a.inc_m64(RAX, off_tup_idx);
+                a.mov_rm_sib(RAX, R8, R9, 3, 8);
+                a.jmp(lbl_store_inc);
+
+                // Case 2b: FIter::ListSlice
+                a.bind(lbl_try_lslice);
+                a.cmp32_ri(RCX, tag_lslice as i32);
+                a.jcc(CC_NE, lbl_try_tslice);
+                a.mov_rm(R9, RAX, off_lslice_idx);
+                a.cmp_rm(R9, RAX, off_lslice_end);
+                a.jcc(CC_AE, lbl_exh);
+                a.inc_m64(RAX, off_lslice_idx);
+                a.mov_rm(R8, RAX, off_lslice_val);
+                a.and_rm(R8, R15, OFF_PTR_MASK);
+                a.mov_rm(R10, R8, 16);
+                a.mov_rm_sib(RAX, R10, R9, 3, 0);
+                a.jmp(lbl_store_inc);
+
+                // Case 2c: FIter::TupleSlice
+                a.bind(lbl_try_tslice);
+                a.cmp32_ri(RCX, tag_tslice as i32);
+                a.jcc(CC_NE, lbl_try_rng);
+                a.mov_rm(R9, RAX, off_tslice_idx);
+                a.cmp_rm(R9, RAX, off_tslice_end);
+                a.jcc(CC_AE, lbl_exh);
+                a.inc_m64(RAX, off_tslice_idx);
+                a.mov_rm(R8, RAX, off_tslice_val);
+                a.and_rm(R8, R15, OFF_PTR_MASK);
                 a.mov_rm_sib(RAX, R8, R9, 3, 8);
 
                 a.bind(lbl_store_inc);
@@ -52126,9 +53316,17 @@ mod fast_exec {
                 a.mov_rr(RAX, RSI);
                 a.shr_ri(RAX, 32);
                 a.and32_ri(RAX, 0xff); // argc
-                a.movzx32_m16(R9, R10, 8); // num_params
+                a.movzx32_m8(R9, R10, 8); // num_params
+                a.cmp32_rr(RAX, R9);
+                let sk_def = a.jcc8_start(CC_E);
+                a.movzx32_m8(R9, R10, 9); // min_args
                 a.cmp32_rr(RAX, R9);
                 a.jcc(CC_NE, lbl_cg_slow);
+                a.movzx32_m16(R9, R10, 10); // def0_back
+                a.test32_rr(R9, R9);
+                a.jcc(CC_E, lbl_cg_slow);
+                a.sub_rr(R11, R9); // R11 = pc0_ptr
+                a.jcc8_end(sk_def);
                 // Cost (0 or 1) is pre-packed in bit 40 of RSI (compile-time constant for RO globals!)
                 a.mov_rr(R9, RSI);
                 a.shr_ri(R9, 40);
@@ -52184,7 +53382,9 @@ mod fast_exec {
                 a.and32_ri(RAX, 0xffff); // arg_start
                 a.lea_r_sib(R8, R13, RAX, 3, 0); // src_args
                 a.xor32_rr(R9, R9); // i = 0
-                a.movzx32_m16(RAX, R10, 8); // argc
+                a.mov_rr(RAX, RSI);
+                a.shr_ri(RAX, 32);
+                a.and32_ri(RAX, 0xff); // argc (supports both num_params and min_args!)
                 a.bind(lbl_arg_loop);
                 a.cmp_rr(R9, RAX);
                 a.jcc(CC_AE, lbl_arg_done);
@@ -52302,9 +53502,17 @@ mod fast_exec {
                 a.mov_rr(RAX, RSI);
                 a.shr_ri(RAX, 32);
                 a.and32_ri(RAX, 0xff); // argc
-                a.movzx32_m16(RDI, R10, 8); // num_params
+                a.movzx32_m8(RDI, R10, 8); // num_params
+                a.cmp32_rr(RAX, RDI);
+                let sk_cd_def = a.jcc8_start(CC_E);
+                a.movzx32_m8(RDI, R10, 9); // min_args
                 a.cmp32_rr(RAX, RDI);
                 a.jcc(CC_NE, lbl_cd_slow);
+                a.movzx32_m16(RDI, R10, 10); // def0_back
+                a.test32_rr(RDI, RDI);
+                a.jcc(CC_E, lbl_cd_slow);
+                a.sub_rr(R11, RDI);
+                a.jcc8_end(sk_cd_def);
                 // Compute cost = (static_local >= 0 && static_local < 64 && bit set) ? 0 : 1
                 a.cmp32_ri(RCX, 64); // unsigned compare catches < 0 and >= 64 in one check!
                 a.jcc(CC_AE, lbl_cd_cost1);
@@ -52571,14 +53779,29 @@ mod fast_exec {
                 a.ret();
             }
 
-            //     pass_mark_stub: zero-C-call fast reset for BOTH same-tainted-loop AND new-loop / tainted-transition!
-            a.bind(lbl_pass_mark_stub);
-            a.pmark(|| "pass_mark_stub".to_string());
+            //     pass_mark_stub / pass_mark_empty_stub:
+            //     Zero-C-call fast reset for same-tainted-loop, new-loop, AND written.is_empty() pure loops!
+            //     Input: ESI = loop_id (zero extra insns at call site!)
             {
+                let lbl_body = a.new_label();
                 let lbl_c = a.new_label();
                 let lbl_reset = a.new_label();
                 let lbl_slow_check = a.new_label();
                 let lbl_inline_init = a.new_label();
+                let lbl_pure_fast = a.new_label();
+                let lbl_pure_empty = a.new_label();
+                let lbl_pure_p2 = a.new_label();
+
+                a.bind(lbl_pass_mark_empty_stub);
+                a.pmark(|| "pass_mark_empty_stub".to_string());
+                a.mov32_ri(RDI, 1);
+                a.jmp(lbl_body);
+
+                a.bind(lbl_pass_mark_stub);
+                a.pmark(|| "pass_mark_stub".to_string());
+                a.xor32_rr(RDI, RDI);
+
+                a.bind(lbl_body);
                 a.cmp32_ri(RSI, 1023);
                 a.jcc(CC_AE, lbl_c);
                 a.mov32_rm(RCX, R15, OFF_FID);
@@ -52601,13 +53824,13 @@ mod fast_exec {
                 a.cmp8_m_i8(R11, 0, 0); // cell_cur.bad == true?
                 a.jcc(CC_NE, lbl_reset);
                 a.cmp8_m_i8(R11, -1, 0); // cell_cur.n == 0?
-                a.jcc(CC_NE, lbl_c);
+                a.jcc(CC_NE, lbl_pure_fast);
                 a.bind(lbl_reset);
                 a.mov_m32_i32(R11, -1, 0); // resets n=0, bad=false, flags=0, n13=0 in ONE store!
                 a.ret();
 
                 // Slow-but-inline path: new loop, post-call/ret, or previously-pure loop now tainted!
-                // Live: RAX = pass_fast_loop key, RCX = fid, RDX = fi (zero-ext), RSI = loop_id
+                // Live: RAX = pass_fast_loop key, RCX = fid, RDX = fi (zero-ext), RSI = loop_id, RDI = is_empty
                 a.bind(lbl_slow_check);
                 a.mov_rm(R10, R15, OFF_DRONE);
                 a.cmp8_m_i8(R10, off_drone_pass_rec, 0);
@@ -52619,11 +53842,11 @@ mod fast_exec {
                 a.lea_r_disp(R9, RDX, 1); // fi + 1 == frames.len()
                 a.cmp_rm(R9, R10, off_drone_pass_depth);
                 a.jcc(CC_NE, lbl_inline_init);
-                // Same loop & depth: if pure (!cell_cur.bad && cell_cur.n > 0) -> call C for snap/steady check
+                // Same loop & depth: if pure (!cell_cur.bad && cell_cur.n > 0) -> handle empty written natively or call C!
                 a.cmp8_m_i8(R10, off_drone_cell_cur_bad, 0);
                 a.jcc(CC_NE, lbl_inline_init);
                 a.cmp8_m_i8(R10, off_drone_cell_cur_n, 0);
-                a.jcc(CC_NE, lbl_c);
+                a.jcc(CC_NE, lbl_pure_empty);
 
                 a.bind(lbl_inline_init);
                 a.cmp8_m_i8(R10, off_drone_pass_snap_has_heap, 0);
@@ -52646,6 +53869,59 @@ mod fast_exec {
                 a.lea_r_disp(R11, R10, off_drone_cell_cur_bad);
                 a.mov_mr(R15, OFF_CELL_BAD_PTR, R11);
                 a.mov_m32_r32(R15, OFF_PASS_FAST_LOOP, RAX);
+                a.ret();
+
+                // Zero-C-call pure Pass 1 & Pass 2 for written.is_empty() loops (e.g. while not can_harvest(): pass)!
+                a.bind(lbl_pure_fast);
+                a.mov_rm(R10, R15, OFF_DRONE);
+                a.bind(lbl_pure_empty);
+                a.test32_rr(RDI, RDI);
+                a.jcc(CC_E, lbl_c);
+                a.cmp8_m_i8(R10, off_drone_pass_snap_ok, 0);
+                a.jcc(CC_NE, lbl_pure_p2);
+                // Pass 1 (pass_snap_ok == 0): arm pass_snap_ok = 1, mark cell_prev bad, reset cell_cur!
+                a.cmp8_m_i8(R10, off_drone_pass_snap_has_heap, 0);
+                a.jcc(CC_NE, lbl_c);
+                a.movzx32_m16(R9, R10, off_drone_pass_snap_len);
+                a.cmp32_ri(R9, 16);
+                a.jcc(CC_A, lbl_c);
+                a.xor32_rr(R9, R9);
+                a.mov_m16_r16(R10, off_drone_pass_snap_len, R9);
+                a.mov_m8_i8(R10, off_drone_pass_snap_ok, 1);
+                a.mov_m32_i32(R10, off_drone_cell_prev_n, 0x0000_0100);
+                a.mov_m8_i8(R10, off_drone_cell_prev_idx13, 0);
+                a.mov_mr(R10, off_drone_cell_prev_op_shift, R9);
+                a.mov_m32_i32(R10, off_drone_cell_cur_n, 0);
+                a.mov_m8_i8(R10, off_drone_cell_cur_idx13, 0);
+                a.mov_mr(R10, off_drone_cell_cur_op_shift, R9);
+                a.mov_m32_i32(R15, OFF_PASS_FAST_LOOP, u32::MAX);
+                a.ret();
+
+                // Pass 2+ (pass_snap_ok == 1, written.is_empty() => steady! Handle n == 1 natively!)
+                a.bind(lbl_pure_p2);
+                a.movzx32_m16(R9, R10, off_drone_pass_snap_len);
+                a.test32_rr(R9, R9);
+                a.jcc(CC_NE, lbl_c);
+                a.cmp8_m_i8(R10, off_drone_cell_cur_n, 1);
+                a.jcc(CC_NE, lbl_c);
+                // Copy cell_cur.reads[0] (48 bytes = 6 qwords) -> cell_prev.reads[0]
+                for off_q in (0..48).step_by(8) {
+                    a.mov_rm(RAX, R10, off_drone_cell_cur + off_q);
+                    a.mov_mr(R10, off_drone_cell_prev + off_q, RAX);
+                }
+                a.mov_rm(RAX, R10, off_drone_cell_cur_pos);
+                a.mov_mr(R10, off_drone_cell_prev_pos, RAX);
+                a.mov32_rm(RAX, R10, off_drone_cell_cur_n);
+                a.mov_m32_r32(R10, off_drone_cell_prev_n, RAX);
+                a.movzx32_m8(RAX, R10, off_drone_cell_cur_idx13);
+                a.mov_m8_r8(R10, off_drone_cell_prev_idx13, RAX);
+                a.xor32_rr(R9, R9);
+                a.mov_mr(R10, off_drone_cell_prev_op_shift, R9);
+                a.mov_m32_r32(R10, off_drone_cell_prev_rel0, R9);
+                a.mov_m32_i32(R10, off_drone_cell_cur_n, 0);
+                a.mov_m8_i8(R10, off_drone_cell_cur_idx13, 0);
+                a.mov_mr(R10, off_drone_cell_cur_op_shift, R9);
+                a.mov_m32_i32(R15, OFF_PASS_FAST_LOOP, u32::MAX);
                 a.ret();
 
                 a.bind(lbl_c);
@@ -52766,8 +54042,14 @@ mod fast_exec {
                 a.jcc(CC_E, lbl_nodrop);
                 a.cmp32_ri(RDX, tag_pair2 as i32);
                 a.jcc(CC_E, lbl_nodrop);
+                let lbl_lslice_pop = a.new_label();
+                let lbl_tslice_pop = a.new_label();
                 a.cmp32_ri(RDX, tag_list as i32);
                 a.jcc(CC_E, lbl_list);
+                a.cmp32_ri(RDX, tag_lslice as i32);
+                a.jcc(CC_E, lbl_lslice_pop);
+                a.cmp32_ri(RDX, tag_tslice as i32);
+                a.jcc(CC_E, lbl_tslice_pop);
                 a.cmp32_ri(RDX, tag_map as i32);
                 a.jcc(CC_E, lbl_map);
                 a.cmp32_ri(RDX, tag_str as i32);
@@ -52775,6 +54057,12 @@ mod fast_exec {
                 a.cmp32_ri(RDX, tag_tup as i32);
                 a.jcc(CC_NE, lbl_c);
                 a.mov_rm(R9, RAX, off_tup_val);
+                a.jmp(lbl_drop_val);
+                a.bind(lbl_lslice_pop);
+                a.mov_rm(R9, RAX, off_lslice_val);
+                a.jmp(lbl_drop_val);
+                a.bind(lbl_tslice_pop);
+                a.mov_rm(R9, RAX, off_tslice_val);
                 a.jmp(lbl_drop_val);
                 a.bind(lbl_str_pop);
                 a.mov_rm(R9, RAX, off_str_val);
@@ -52814,7 +54102,35 @@ mod fast_exec {
                 a.mov64_ri(RAX, jit_helper_pop_iter as *const () as usize as u64);
                 a.jmp_r(RAX);
             }
-            emit_tail_c!(lbl_mk_list_stub, jit_mk_list);
+            // Native mk_list_stub: zero-C-call pool alloc for empty list `[]` (count == 0) & small non-heap lists!
+            // Input: ESI = start, EDX = count, R15 = *mut JitCtx, R13 = regs_base; Output: RAX = tagged list
+            a.bind(lbl_mk_list_stub);
+            a.pmark(|| "mk_list_stub".to_string());
+            {
+                let lbl_c = a.new_label();
+                a.test32_rr(RDX, RDX);
+                a.jcc(CC_NE, lbl_c);
+                a.mov_rm(RDI, R15, OFF_SHARED);
+                a.mov_rm(RDI, RDI, OFF_SH_POOLS);
+                a.mov_rm(RCX, RDI, off_pools_n_lists);
+                a.test_rr(RCX, RCX);
+                a.jcc(CC_E, lbl_c);
+                a.sub_ri(RCX, 1);
+                a.mov_mr(RDI, off_pools_n_lists, RCX);
+                a.mov_rm_sib(RAX, RDI, RCX, 3, off_pools_lists);
+                a.mov_m32_i32(RAX, 0, 1); // rc = 1 (flags already &= LIST_IN_SHELLS, data.len already == 0)
+                a.mov_rm(R8, R15, OFF_COW_UID); // (cow_uid, cow_gen)
+                a.mov_mr(RAX, 8, R8);
+                a.xor32_rr(R8, R8);
+                a.mov_mr(RAX, 40, R8); // cow = null
+                a.mov64_ri(RCX, TAG_LIST);
+                a.or_rr(RAX, RCX);
+                a.ret();
+                a.bind(lbl_c);
+                a.mov_rr(RDI, R15);
+                a.mov64_ri(RAX, jit_mk_list as *const () as usize as u64);
+                a.jmp_r(RAX);
+            }
             // Native mk_tuple_n_stub: zero-C-call pool alloc for non-heap 3-tuples & 4-tuples!
             // Input: ESI = start, EDX = count, R15 = *mut JitCtx, R13 = regs_base; Output: RAX = tagged tuple
             a.bind(lbl_mk_tuple_n_stub);
@@ -54140,7 +55456,7 @@ mod fast_exec {
                 perf_map_write(mem, m, a.code.len());
             }
             let hot_start = (a.code.len() + 15) & !15;
-            let stub_labels = a.labels[0..65].to_vec().into_boxed_slice();
+            let stub_labels = a.labels[0..66].to_vec().into_boxed_slice();
             let pc_offs: Box<[std::cell::UnsafeCell<u32>]> =
                 (0..total_pcs).map(|_| std::cell::UnsafeCell::new(0)).collect::<Vec<_>>().into_boxed_slice();
             let fn_compiled: Box<[std::sync::atomic::AtomicU8]> =
@@ -54148,14 +55464,23 @@ mod fast_exec {
             let call_meta: Box<[FastCallMeta]> = prog
                 .funcs
                 .iter()
-                .map(|f| FastCallMeta {
-                    entry_ptr: std::sync::atomic::AtomicUsize::new(0),
-                    num_params: f.num_params,
-                    num_locals: f.num_locals,
-                    num_regs: f.num_regs,
-                    flags: std::sync::atomic::AtomicU16::new(
-                        (f.cell_locals.is_empty() && f.captures.is_empty() && !(pure_memo_enabled() && f.pure_sync_kind != 0)) as u16
-                    ),
+                .map(|f| {
+                    let ok_params = f.num_params <= 255;
+                    let min_a = if ok_params && f.num_defaults > 0 && f.default_entry_pcs.first() == Some(&0) {
+                        (f.num_params - f.num_defaults) as u8
+                    } else {
+                        f.num_params.min(255) as u8
+                    };
+                    FastCallMeta {
+                        entry_ptr: std::sync::atomic::AtomicUsize::new(0),
+                        num_params: f.num_params.min(255) as u8,
+                        min_args: min_a,
+                        def0_back: std::sync::atomic::AtomicU16::new(0),
+                        num_regs: f.num_regs,
+                        flags: std::sync::atomic::AtomicU16::new(
+                            (ok_params && f.cell_locals.is_empty() && f.captures.is_empty() && !(pure_memo_enabled() && f.pure_sync_kind != 0)) as u16
+                        ),
+                    }
                 })
                 .collect::<Vec<_>>()
                 .into_boxed_slice();
@@ -54182,10 +55507,12 @@ mod fast_exec {
             })
         }
 
-        /// (tag, value offset, index offset) of FIter::List and FIter::Tuple (as the shared for_next_stub reads them)
-        fn fiter_list_tup_layout() -> ((u8, i32, i32), (u8, i32, i32)) {
+        /// (tag, value offset, index offset[, end offset]) of FIter::List, Tuple, ListSlice, TupleSlice
+        fn fiter_list_tup_layout() -> ((u8, i32, i32), (u8, i32, i32), (u8, i32, i32, i32), (u8, i32, i32, i32)) {
             let sl = FIter::List { list_val: VAL_NONE, idx: 0 };
             let st = FIter::Tuple { tup_val: VAL_NONE, idx: 0 };
+            let sls = FIter::ListSlice { list_val: VAL_NONE, idx: 0, end: 0 };
+            let sts = FIter::TupleSlice { tup_val: VAL_NONE, idx: 0, end: 0 };
             let l = match &sl {
                 FIter::List { list_val, idx } => {
                     let base = &sl as *const FIter as usize;
@@ -54200,7 +55527,31 @@ mod fast_exec {
                 }
                 _ => unreachable!(),
             };
-            (l, t)
+            let ls = match &sls {
+                FIter::ListSlice { list_val, idx, end } => {
+                    let base = &sls as *const FIter as usize;
+                    (
+                        unsafe { *(base as *const u8) },
+                        (list_val as *const u64 as usize - base) as i32,
+                        (idx as *const usize as usize - base) as i32,
+                        (end as *const usize as usize - base) as i32,
+                    )
+                }
+                _ => unreachable!(),
+            };
+            let ts = match &sts {
+                FIter::TupleSlice { tup_val, idx, end } => {
+                    let base = &sts as *const FIter as usize;
+                    (
+                        unsafe { *(base as *const u8) },
+                        (tup_val as *const u64 as usize - base) as i32,
+                        (idx as *const usize as usize - base) as i32,
+                        (end as *const usize as usize - base) as i32,
+                    )
+                }
+                _ => unreachable!(),
+            };
+            (l, t, ls, ts)
         }
 
         impl JitModule {
@@ -54286,6 +55637,7 @@ mod fast_exec {
                 let lbl_getidx_not_list = 59usize;
                 let lbl_call_global_rw_stub = 63usize;
                 let lbl_mk_dict1_stub = 64usize;
+                let lbl_pass_mark_empty_stub = 65usize;
 
                 // Helper closures for common codegen sequences
                 let emit_clear_wait = |a: &mut Asm| {
@@ -54343,7 +55695,12 @@ mod fast_exec {
                 let mut all_cold_getidx: Vec<(usize, usize, usize, usize, bool)> = Vec::new();
                 // ForNext: (lbl_tup, lbl_stub, lbl_exh, lbl_got, lbl_next, lbl_end, slow, dst)
                 let mut all_cold_for_next: Vec<(usize, usize, usize, usize, usize, usize, usize, u16)> = Vec::new();
-                let ((tag_list, off_list_val, off_list_idx), (tag_tup, off_tup_val, off_tup_idx)) = fiter_list_tup_layout();
+                let (
+                    (tag_list, off_list_val, off_list_idx),
+                    (tag_tup, off_tup_val, off_tup_idx),
+                    (tag_lslice, off_lslice_val, off_lslice_idx, off_lslice_end),
+                    (tag_tslice, off_tslice_val, off_tslice_idx, off_tslice_end),
+                ) = fiter_list_tup_layout();
                 let mut all_cold_fused_in: Vec<(usize, usize, usize, usize, u16, u16, u8, u32)> = Vec::new();
                 let mut all_cold_fused_getidx: Vec<(usize, usize, usize, u16, u16, u16, bool, bool)> = Vec::new();
                 let mut all_cold_fused_chk: Vec<(usize, usize, usize, u16)> = Vec::new();
@@ -56377,6 +57734,17 @@ mod fast_exec {
                             a.jcc(CC_NE, slow);
                             emit_charge!(ipc, 1, next_pc);
                         }
+                        FInst::SliceForPrep(rt, arg_start, allow_list) => {
+                            let slow = mk_slow!(ipc);
+                            a.mov_rr(RDI, R15);
+                            a.mov32_ri(RSI, (rt as u32) | ((allow_list as u32) << 16));
+                            a.mov32_ri(RDX, arg_start as u32);
+                            a.call_abs(jit_slice_for_prep as *const () as usize);
+                            a.test_rr(RAX, RAX);
+                            a.jcc(CC_S, slow);
+                            a.add_rr(RBX, RAX);
+                            emit_charge!(ipc, 0, next_pc);
+                        }
                         FInst::ForRangeInit => {
                             emit_mark_pass_bad(&mut a);
                             emit_charge!(ipc, 1, next_pc);
@@ -56457,7 +57825,11 @@ mod fast_exec {
                         }
                         FInst::PassMark(loop_id) => {
                             a.mov32_ri(RSI, loop_id);
-                            a.call_lbl(lbl_pass_mark_stub);
+                            if func.pass_loops[loop_id as usize].is_empty() {
+                                a.call_lbl(lbl_pass_mark_empty_stub);
+                            } else {
+                                a.call_lbl(lbl_pass_mark_stub);
+                            }
                         }
                         FInst::WaitPreItemSpin => {
                             a.call_lbl(lbl_wait_item_spin_stub);
@@ -57315,10 +58687,12 @@ mod fast_exec {
                 }
                 for &(lbl_tup, lbl_stub, lbl_exh, lbl_got, lbl_next, lbl_end, slow, dst) in &all_cold_for_next {
                     if pm2 { cold.pmark(|| format!("F{}:cold_for_next", func.name)); }
+                    let lbl_lslice = cold.new_label();
+                    let lbl_tslice = cold.new_label();
                     cold.bind(lbl_tup);
                     a.labels[lbl_tup] = cold.labels[lbl_tup];
                     cold.cmp32_ri(RCX, tag_tup as i32);
-                    cold.jcc(CC_NE, lbl_stub);
+                    cold.jcc(CC_NE, lbl_lslice);
                     cold.mov_rm(R8, RAX, off_tup_val);
                     cold.and_rm(R8, R15, OFF_PTR_MASK);
                     cold.mov32_rm(R10, R8, 4);
@@ -57327,6 +58701,29 @@ mod fast_exec {
                     cold.cmp_rr(R9, R10);
                     cold.jcc(CC_AE, lbl_exh);
                     cold.inc_m64(RAX, off_tup_idx);
+                    cold.mov_rm_sib(RAX, R8, R9, 3, 8);
+                    cold.jmp(lbl_got);
+                    cold.bind(lbl_lslice);
+                    cold.cmp32_ri(RCX, tag_lslice as i32);
+                    cold.jcc(CC_NE, lbl_tslice);
+                    cold.mov_rm(R9, RAX, off_lslice_idx);
+                    cold.cmp_rm(R9, RAX, off_lslice_end);
+                    cold.jcc(CC_AE, lbl_exh);
+                    cold.inc_m64(RAX, off_lslice_idx);
+                    cold.mov_rm(R8, RAX, off_lslice_val);
+                    cold.and_rm(R8, R15, OFF_PTR_MASK);
+                    cold.mov_rm(R10, R8, 16);
+                    cold.mov_rm_sib(RAX, R10, R9, 3, 0);
+                    cold.jmp(lbl_got);
+                    cold.bind(lbl_tslice);
+                    cold.cmp32_ri(RCX, tag_tslice as i32);
+                    cold.jcc(CC_NE, lbl_stub);
+                    cold.mov_rm(R9, RAX, off_tslice_idx);
+                    cold.cmp_rm(R9, RAX, off_tslice_end);
+                    cold.jcc(CC_AE, lbl_exh);
+                    cold.inc_m64(RAX, off_tslice_idx);
+                    cold.mov_rm(R8, RAX, off_tslice_val);
+                    cold.and_rm(R8, R15, OFF_PTR_MASK);
                     cold.mov_rm_sib(RAX, R8, R9, 3, 8);
                     cold.jmp(lbl_got);
                     // exhausted: what the stub does then (pop the iterator, leave the loop)
@@ -57479,6 +58876,13 @@ mod fast_exec {
                     0
                 };
                 let entry_off = pc_offs[entry_pc] as usize;
+                let back = if func.num_defaults > 0 && func.default_entry_pcs.first() == Some(&0) {
+                    let b = entry_off.saturating_sub(pc_offs[0] as usize);
+                    if b > 0 && b <= u16::MAX as usize { b as u16 } else { 0 }
+                } else {
+                    0
+                };
+                self.call_meta[fid as usize].def0_back.store(back, std::sync::atomic::Ordering::Relaxed);
                 self.call_meta[fid as usize].entry_ptr.store(self.mem as usize + entry_off, std::sync::atomic::Ordering::Release);
                 self.fn_compiled[fid as usize].store(1, std::sync::atomic::Ordering::Release);
             }
@@ -58653,6 +60057,24 @@ mod fast_exec {
                         }
                         drone.iters.push(FIter::Range { cur: start - step, stop, step });
                         charge!(fi, pc, 1);
+                    }
+                    FInst::SliceForPrep(rt, arg_start, allow_list) => {
+                        let t = drone.regs[fp + rt as usize];
+                        let a0 = fp + arg_start as usize;
+                        let indices = [drone.regs[a0], drone.regs[a0 + 1]];
+                        let mut steps = 0i32;
+                        let v = match val_slice(prog, t, &indices, &drone.cow_ctx, &mut steps) {
+                            Ok(v) => v,
+                            Err(e) => {
+                                save_state!(fi, pc);
+                                return Err(e);
+                            }
+                        };
+                        let _ = allow_list;
+                        let it = FIter::new(v, &drone.cow_ctx);
+                        val_dec(v);
+                        drone.iters.push(it);
+                        charge!(fi, pc, steps as i64);
                     }
                     FInst::ForRangeInit => {
                         if drone.pass_rec {
@@ -61346,13 +62768,29 @@ mod fast_exec {
                     }
                     val_dec(value);
                 } else {
-                    let materialized = if was_pure_replay {
-                        value
+                    let prepared_pure = if want_cache && !was_pure_replay && ACTIVE_FAST_EXECS.with(|a| a.get()) == 1 {
+                        pure_rec.as_ref().and_then(|r| pure_cache_prepare(&fe.prog, r))
                     } else {
-                        detach_or_materialize_return64(&fe.prog, value, &dead_ctx, dead_tup_uid, !has_live_descendant)
+                        None
+                    };
+                    let (materialized, adopted_pure) = if was_pure_replay {
+                        (value, false)
+                    } else if prepared_pure.is_some() {
+                        let grp = alloc_pure_entry_group();
+                        detach_or_materialize_return64_ex(&fe.prog, value, &dead_ctx, dead_tup_uid, !has_live_descendant, Some(grp))
+                    } else {
+                        (detach_or_materialize_return64(&fe.prog, value, &dead_ctx, dead_tup_uid, !has_live_descendant), false)
                     };
                     if let Some(rec) = pure_rec {
-                        if !rec.aborted {
+                        if let Some((read_gids, globals_hash)) = prepared_pure {
+                            if adopted_pure {
+                                let total_ops = end_op_val - rec.start_op;
+                                val_inc(materialized);
+                                pure_cache_insert_ready(&fe.prog, *rec, total_ops, materialized, read_gids, globals_hash, true, false, need_ret);
+                            } else if rec.l2_claimed {
+                                pure_l2_release(&fe.prog, rec.fid, rec.args_hash);
+                            }
+                        } else if !rec.aborted {
                             let total_ops = end_op_val - rec.start_op;
                             let det = FCowCtx::detached();
                             pure_cache_insert(&fe.prog, *rec, total_ops, materialized, &det, true, false);
@@ -62888,7 +64326,7 @@ mod fast_exec {
                         if fe.unflushed_ops != 0 {
                             let num2 = fe.unflushed_ops;
                             fe.unflushed_ops = 0;
-                            add_power_ops(sim, num2);
+                            add_power_ops_k(sim, num2, lut_ok);
                         }
                         fe.next_execution_time = sim.current_time + dur_mul_i64(sim.op_duration, g - num3);
                         if g > num {
