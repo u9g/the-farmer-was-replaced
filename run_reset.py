@@ -310,8 +310,10 @@ def ls_go():
 	global MAZE_RACE_DISTANCE
 	global LS_WS
 	global LS_PW
+	if DM_ST[1] and not has_finished(DM_ST[1]):
+		return
 	LS_ARM = False
-	dm_shutdown(1)
+	dm_shutdown(0)
 	g = LS_MZ[0] - num_items(ITEM_GOLD)
 	if g <= 0:
 		LS_PW = 0
@@ -321,8 +323,8 @@ def ls_go():
 	LS_WS = num_items(ITEM_WEIRD_SUBSTANCE)
 	nd = LS_PW - num_items(ITEM_POWER)
 	fb = 0
-	if nd > 0:
-		fb = (nd + 64) // 108 + 1
+	if nd > -10:
+		fb = (nd + 74) // 108 + 1
 		if fb > 5 and nd < 600:
 			fb = 5
 	if fb > 5 or num_items(ITEM_WATER) < fb * 55 or num_items(ITEM_FERTILIZER) * 7.5 < nd - 20 or LS_WS < min(tn, 300) * 256 + 32:
@@ -335,8 +337,18 @@ def ls_go():
 	SUNFLOWER_CHAIN_MAZE_DATA = None
 def ls_orch():
 	global SUNFLOWER_WEIRD_START_STOCK
+	global SNAKE_BLOCK_BASE_TYPES
+	global SNAKE_TILE_TO_BLOCK_INFO
+	global SNAKE_SHORTCUT_JUMP_TABLE
+	SNAKE_BLOCK_BASE_TYPES = None
+	SNAKE_TILE_TO_BLOCK_INFO = None
+	SNAKE_SHORTCUT_JUMP_TABLE = None
 	SUNFLOWER_WEIRD_START_STOCK = LS_WS
-	ls_spawn(1, 16, [3, 1.62, 0, 1.0, 2], LS_PW)
+	wet = [3, 1.62, 0, 1.0, 2]
+	spawn_drone(ls_spawn, (2, 3, 6, 7), -11, -3, wet, LS_PW)
+	spawn_drone(ls_spawn, (8, 9, 12, 13), -3, -11, wet, LS_PW)
+	spawn_drone(ls_spawn, (10, 11, 14, 15), -11, -11, wet, LS_PW)
+	ls_spawn((1, 4, 5), -3, -3, wet, LS_PW)
 	return True
 def e_3_pc0(w3):
 	global EARLY_3X3_COL0_CARROT_COUNT
@@ -501,15 +513,28 @@ def e_3_c0_g2_unr(cur, home, c, tx, ty, n, is_m4, cost, lt1, known, paths, own, 
 	elif used_w:
 		mz_walk(bv, cur, 9999)
 	return repaired
-def ls_spawn(lo, hi, wet, b):
+def ls_spawn(blks, lo, hi, wet, b):
+	if lo < 0:
+		tx, ty = -lo, -hi
+		while num_items(ITEM_BONE) < SNAKE_BONE_GOAL:
+			dx = (tx - get_pos_x()) % 16
+			dy = (ty - get_pos_y()) % 16
+			if dx:
+				if move((East, West)[dx > 8]):
+					continue
+			if dy:
+				move((North, South)[dy > 8])
+			elif not dx:
+				break
+		while num_items(ITEM_BONE) < SNAKE_BONE_GOAL:
+			continue
+		lo, hi = 0, len(blks)
 	while hi - lo > 1:
 		mid = (lo + hi + 1) // 2
-		if not spawn_drone(ls_spawn, mid, hi, wet, b):
+		if not spawn_drone(ls_spawn, blks, mid, hi, wet, b):
 			break
 		hi = mid
-	while num_items(ITEM_BONE) < SNAKE_BONE_GOAL:
-		continue
-	sun_plant2(lo, 16, wet, b)
+	sun_plant2(blks[lo], 16, wet, b)
 def e_3_pl_cw():
 	plant(ENTITY_CARROT)
 	if num_items(ITEM_WATER):
@@ -1817,10 +1842,9 @@ def _run_3x3():
 		if unlock(UNLOCK_EXPAND):
 			return
 		move(East)
-		if True:
-			harvest()
-			if unlock(UNLOCK_EXPAND):
-				return
+		harvest()
+		if unlock(UNLOCK_EXPAND):
+			return
 		move(South)
 		if can_harvest():
 			harvest()
@@ -8410,13 +8434,8 @@ def mh_ub_car(idx, do_rr, car_wat, ce_t, y_car, loc, cs, wt, req, reqc, det):
 					if li:
 						if not pc or cc != ENTITY_TREE:
 							wci = wt[li]
-							if not wci:
+							if not wci or wci == cc:
 								wt[li] = cc
-								req[idx] = li
-								reqc[idx] = cc
-								mc = True
-								break
-							if wci == cc:
 								req[idx] = li
 								reqc[idx] = cc
 								mc = True
@@ -11228,7 +11247,6 @@ def b3_pk_f3(r, rm1, gt, w0_r, wf_sh, rl, need_go, x0, y0):
 				elif r >= 34 and ws_now < 73000:
 					if not rl or r >= 37:
 						return b3_f3_u2(gt + 0.024, go_after, x0, y0)
-		t1 = gt - 0.018
 		t1 = gt - 0.018
 		while get_time() < t1:
 			continue
@@ -17510,8 +17528,8 @@ def play():
 				if k_hi > ktm1:
 					k_hi = ktm1
 				do_ls = False
-				if ls_pend and k_hi >= ktm1 - 4:
-					k_hi = ktm1 - 4
+				if ls_pend and k_hi >= ktm1 - 55:
+					k_hi = (ktm1 - 55, ktm1 - 4)[k >= ktm1 - 55]
 					do_ls = True
 				for k in range(k + 1, k_hi + 1):
 					ax, ay = nxt
@@ -17773,7 +17791,7 @@ def play():
 					break
 				if do_ls:
 					ls_go()
-					ls_pend = False
+					ls_pend = LS_ARM
 			if not nxt:
 				last = True
 		k += 1
