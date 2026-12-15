@@ -8509,12 +8509,8 @@ def mh_ub_tr(idx, ce_t, tw_iw, y_tree, loc_o, ce, co, wt, req, reqc, det):
 				li, pc = loc_o[cy][cx]
 				if li:
 					wci = wt[li]
-					if not wci:
+					if not wci or wci == cc:
 						wt[li] = cc
-						req[idx] = li
-						reqc[idx] = cc
-						break
-					if wci == cc:
 						req[idx] = li
 						reqc[idx] = cc
 						break
@@ -10263,13 +10259,8 @@ def mh_12_tr(idx, w1_t, loc, cs, wt, req, reqc):
 		li, pc = loc[cx][cy]
 		if li:
 			wci = wt[li]
-			if not wci:
+			if not wci or wci == cc:
 				wt[li] = cc
-				req[idx] = li
-				reqc[idx] = cc
-				mt = True
-				break
-			if wci == cc:
 				req[idx] = li
 				reqc[idx] = cc
 				mt = True
@@ -10999,14 +10990,14 @@ def b3_pk_gt(tx, ty, x0, y0):
 	go_n(x0, y0, 16)
 def b3_pk_wm(tx, ty, x0, y0):
 	go_n(tx, ty, 16)
-	b3_w34(0.70, 0.45, 6, 1)
+	b3_w34(0.38, 0.38, 6, 1)
 	go_n(x0, y0, 16)
 def b3_pk_mv(r, d_e, d_w, d_n, d_s):
-	if r == 1 or r == 11 or r == 23:
+	if r == 1 or r == 11:
 		b3_w14(d_s, d_n)
 	elif r == 5 or r == 19:
 		b3_w14(d_e, d_w)
-	elif r == 8 or r == 22:
+	elif r == 8:
 		move(d_e)
 		move(d_s)
 		b3_w14(d_e, d_w)
@@ -11228,7 +11219,7 @@ def b3_pk_f3(r, rm1, gt, w0_r, wf_sh, rl, need_go, x0, y0):
 	if r < rm1:
 		go_after = need_go
 		if need_go:
-			if gt - get_time() >= 0.048:
+			if gt - get_time() >= 0.035:
 				go_n(x0, y0, 16)
 				go_after = False
 		ws_now = num_items(ITEM_WEIRD_SUBSTANCE)
@@ -12265,7 +12256,7 @@ def b3_w75(d_lo, d_hi, c, lo, hi):
 	return c, lo, hi
 def b3_w14(d_mv, d_bk):
 	move(d_mv)
-	b3_w34(0.70, 0.45, 6, 1)
+	b3_w34(0.38, 0.38, 6, 1)
 	move(d_bk)
 def b3_r4_mid(d_e, d_w, d_n, d_s, rev, can_wat, is_r0):
 	gt = 0.0
@@ -12383,11 +12374,6 @@ def b3_r4_mid(d_e, d_w, d_n, d_s, rev, can_wat, is_r0):
 	t_fl = get_time() + 0.25
 	if t_fl > gt:
 		gt = t_fl
-	if is_r0 and can_wat:
-		move(d_e)
-		b3_w34(0.60, 0.55, 4, 1)
-		move(d_w)
-		b3_w14(d_w, d_e)
 	b3_pk_f2(d_e, d_w, d_n, d_s, rev, v0, v1, v2, v3, v4, v5, v6, v7, v8, v9, v10, v11)
 	return gt
 def b3_r4_end(can_wat):
@@ -13229,7 +13215,7 @@ def b3_w34(thi, tlo, shi, slo):
 	if w < thi:
 		st = num_items(ITEM_WATER)
 		if st >= shi:
-			nw = (0.85 - w) // 0.25 + 1
+			nw = (0.72 - w) // 0.25 + 1
 			if nw > 3:
 				nw = 3
 			use_item(ITEM_WATER, nw)
@@ -13839,7 +13825,7 @@ def b3_job16(i, d, a):
 				w0_r = num_items(ITEM_WEIRD_SUBSTANCE)
 				gt = b3_fj16(dh0, dl0, dh1, dl1, d_hi, d_lo, d_bk, d1, d2, par, True)
 				c_pre = b3_pk_f3(r, rm1, gt, w0_r, wf_sh, 0, False, x0, y0)
-				if r == 7 or r == 23:
+				if r == 7:
 					if par == 0:
 						b3_w14(South, North)
 					elif par == 1:
@@ -13861,9 +13847,9 @@ def b3_job16(i, d, a):
 					w0_r = num_items(ITEM_WEIRD_SUBSTANCE)
 					gt = b3_r4_end(True)
 					c_pre = b3_pk_f3(r, rm1, gt, w0_r, wf_sh, 0, True, x0, y0)
-					if r == 2 or r == 10 or r == 18:
+					if r == 2 or r == 10:
 						b3_w14(West, East)
-					elif r == 6 or r == 14 or r == 22:
+					elif r == 6 or r == 14:
 						b3_w14(North, South)
 		elif rl == 2:
 			hi_m, d_hi2, d_lo2, d_in2, d_out2 = jc_cfg
