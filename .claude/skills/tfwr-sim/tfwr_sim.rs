@@ -57778,7 +57778,7 @@ mod fast_exec {
             use super::*;
             use std::sync::atomic::{AtomicU64, Ordering};
 
-            pub const MAGIC: &[u8; 8] = b"TFWRJT16";
+            pub const MAGIC: &[u8; 8] = b"TFWRJT17";
             pub const HEADER_LEN: usize = 56; // MAGIC(8) + key(16) + nfuncs(4) + n_stubs(4) + n_helpers(4) + reserved(4) + dir_chk(16)
             static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
@@ -58337,6 +58337,10 @@ mod fast_exec {
             }
             *cc.reads.get_unchecked_mut(idx as usize) = FCellRead { kind, arg, op, val, adj };
             cc.n = idx + 1;
+        }
+
+        unsafe extern "C" fn jit_py_modulo_bits(x: u64, m: u64) -> u64 {
+            py_modulo(f64::from_bits(x), f64::from_bits(m)).to_bits()
         }
 
         #[cold]
@@ -59033,7 +59037,7 @@ mod fast_exec {
             sc.m_dirty_pc |= bit;
             sc.stop_op = i64::MIN;
             sc.frame_stop_op = i64::MIN;
-            -1
+            (0x8000_0000_0000_0000u64 | bit) as i64
         }
 
         #[cold]
@@ -59153,7 +59157,8 @@ mod fast_exec {
             let active_spec = running & fe.m_special & !fe.m_lonly & !fe.m_lonly_world & !slp;
             if any_unsyncable || active_spec != 0 || (slp & fe.m_in_win) != 0 {
                 sc.unflushed_ops += ops_i;
-                return -1;
+                let flush_mask = running & !m_ctx_synced;
+                return (0x8000_0000_0000_0000u64 | flush_mask) as i64;
             }
             // Restore c.op = old_op so lbl_ap_adv_op adds ops_i cleanly without double-counting!
             c.op = old_op;
@@ -59244,6 +59249,98 @@ mod fast_exec {
                 }
                 ops
             }
+        }
+
+        /// Batched wave-apply for >= 2 contiguous mutating actions in `di_mask` in exact ascending drone order.
+        /// Eliminates (K-1) C-ABI transitions, (K-1) timer/sim checks, and (K-1) ASM loop/adv_op iterations.
+        /// Returns: 0 = ok & fast re-entry safe, 1 = ok & disable fast re-entry ([RBP-160]=-1), <0 = bail (error/wake).
+        #[target_feature(enable = "avx2,bmi1,bmi2,popcnt")]
+        unsafe extern "C" fn jit_sched_apply_action_batch(
+            sim: *mut Sim,
+            sched: *mut SchedState,
+            mut batch_mask: u64,
+            g: i64,
+        ) -> i64 {
+            let sim = &mut *sim;
+            let sc = &mut *sched;
+            let ctxs = sc.ctxs_base;
+            let ops_run = sc.ops_run;
+            let num = sc.num;
+            let old_od = sim.op_duration;
+            let mut extra_unflushed: i64 = 0;
+            let mut clr_win: u64 = 0;
+            let mut any_in_win = false;
+            let mut may_dirty_timer = false;
+            while batch_mask != 0 {
+                let di = batch_mask.trailing_zeros() as usize;
+                batch_mask &= batch_mask - 1;
+                let c = &mut *ctxs.add(di);
+                let pack = c.out_se_pack;
+                let tag = pack as u8;
+                let a = (pack >> 8) as u8;
+                let b = (pack >> 16) as u16;
+                *c.cell_cur_bad_ptr = 1;
+                if sc.has_sleepers != 0 {
+                    sc.unflushed_ops += extra_unflushed;
+                    extra_unflushed = 0;
+                    sc.m_in_win &= !clr_win;
+                    clr_win = 0;
+                    let ops = jit_sched_apply_action_sleepers(sim, c, di, sc, tag, a, b, sim.op_duration);
+                    if ops < 0 {
+                        sc.unflushed_ops -= batch_mask.count_ones() as i64;
+                        return ((ops as u64) | batch_mask) as i64;
+                    }
+                    let op_new = g + ops;
+                    c.op = op_new;
+                    *ops_run.add(di) = op_new as i32;
+                    sc.unflushed_ops += ops - 1;
+                    if op_new > num {
+                        sc.m_in_win &= !(1u64 << di);
+                    } else {
+                        any_in_win = true;
+                    }
+                    continue;
+                }
+                let (ret_v, ops) = apply_hot_action(sim, tag, a, b, di);
+                if ops < 0 {
+                    sc.unflushed_ops += extra_unflushed - (batch_mask.count_ones() as i64);
+                    sc.m_in_win &= !clr_win;
+                    let r = jit_sched_apply_action_err_cold(c, sc, di, b, ops);
+                    return ((r as u64) | batch_mask) as i64;
+                }
+                val_set(&mut *c.regs_base.add(c.out_ret_reg as usize), ret_v);
+                let op_new = g + ops;
+                c.op = op_new;
+                *ops_run.add(di) = op_new as i32;
+                extra_unflushed += ops - 1;
+                if op_new > num {
+                    clr_win |= 1u64 << di;
+                } else {
+                    any_in_win = true;
+                }
+                if tag != SE_MOVE || sim.has_dino_hat {
+                    may_dirty_timer = true;
+                }
+            }
+            sc.unflushed_ops += extra_unflushed;
+            sc.m_in_win &= !clr_win;
+            let od_changed = sim.op_duration != old_od;
+            if sc.stop_op >= 0 || sc.frame_stop_op >= 0 {
+                if od_changed
+                    || sim.paused
+                    || sim.finished
+                    || sim.error.is_some()
+                    || sim.has_error
+                    || sim.until_at.is_some()
+                    || sim.fork_hit
+                    || (may_dirty_timer && sim.timers.peek_prio() <= sc.stop_time)
+                {
+                    sc.stop_op = i64::MIN;
+                    sc.frame_stop_op = i64::MIN;
+                    (*sc.jit_shared).timer_dirtied = 1;
+                }
+            }
+            (sc.has_sleepers != 0 || any_in_win) as i64
         }
 
         const STOP_OK: u32 = 0;
@@ -59449,12 +59546,15 @@ mod fast_exec {
             #[inline(always)]
             pub fn is_stop_se(&self) -> bool { self.stop_reason == STOP_SE || self.stop_reason == STOP_SE_GATE }
             #[inline(always)]
-            pub fn arm_pending_se(&mut self, d: &FastDrone, pack: u32, need_full: bool) {
+            pub fn arm_pending_se(&mut self, d: &mut FastDrone, pack: u32, need_full: bool) {
                 if !need_full
                     && self.is_stop_se()
                     && self.out_ret_reg == d.pending_ret_reg
                     && self.out_se_pack == pack
                 {
+                    if self.out_gate_pack != 0 {
+                        d.item_gate = None;
+                    }
                     return;
                 }
                 if let Some(fr) = d.frames.last() {
@@ -64705,6 +64805,11 @@ mod fast_exec {
                 self.b(0xF7);
                 self.b(0xF0 | (r & 7));
             }
+            fn div64_r(&mut self, r: u8) {
+                self.rex(true, 0, 0, r);
+                self.b(0xF7);
+                self.b(0xF0 | (r & 7));
+            }
             fn or_rr(&mut self, dst: u8, src: u8) {
                 self.rex(true, src, 0, dst);
                 self.b(0x09);
@@ -65016,6 +65121,10 @@ mod fast_exec {
             fn cvttsd2si_r32x(&mut self, r32: u8, xmm: u8) {
                 self.b(0xF2); self.rex_opt(r32, 0, 0); self.b(0x0F); self.b(0x2C);
                 self.b(0xC0 | ((r32 & 7) << 3) | xmm);
+            }
+            fn cvttsd2si_r64x(&mut self, r64: u8, xmm: u8) {
+                self.b(0xF2); self.rex(true, r64, 0, 0); self.b(0x0F); self.b(0x2C);
+                self.b(0xC0 | ((r64 & 7) << 3) | xmm);
             }
             #[inline]
             fn cvttsd2si_r32m(&mut self, r32: u8, base: u8, disp: i32) {
@@ -65445,6 +65554,12 @@ mod fast_exec {
                 self.b(0xC4); self.b(b1); self.b(b2); self.b(0xF3);
                 self.b(0xC8 | (src & 7));
             }
+            fn blsi_rr(&mut self, dst: u8, src: u8) {
+                let b1 = 0xC2 | (if src < 8 { 0x20 } else { 0 });
+                let b2 = 0x80 | (((!dst) & 15) << 3);
+                self.b(0xC4); self.b(b1); self.b(b2); self.b(0xF3);
+                self.b(0xD8 | (src & 7));
+            }
             fn andn_rrr(&mut self, dst: u8, src1: u8, src2: u8) {
                 let b1 = 0x42 | (if dst < 8 { 0x80 } else { 0 }) | (if src2 < 8 { 0x20 } else { 0 });
                 let b2 = 0x80 | (((!src1) & 15) << 3);
@@ -65745,6 +65860,33 @@ mod fast_exec {
             let off_drone_pass_snap_ok = std::mem::offset_of!(FastDrone, pass_snap_ok) as i32;
             let off_drone_pass_loop_fid = std::mem::offset_of!(FastDrone, pass_loop) as i32;
             let off_drone_pass_loop_id = off_drone_pass_loop_fid + 4;
+            let off_drone_item_gate = std::mem::offset_of!(FastDrone, item_gate) as i32;
+            let (off_drone_ig_tag, ig_none_byte, can_fast_clr_ig) = {
+                type IgOpt = Option<(u8, f64, f64, u16)>;
+                let sz = std::mem::size_of::<IgOpt>();
+                let mut bn = vec![0u8; sz];
+                let mut b0 = vec![0u8; sz];
+                let mut b1 = vec![0u8; sz];
+                let vn: IgOpt = None;
+                let v0: IgOpt = Some((0, 0.0, 0.0, 0));
+                let v1: IgOpt = Some((1, 1.0, 1.0, 1));
+                unsafe {
+                    ptr::copy_nonoverlapping(&vn as *const IgOpt as *const u8, bn.as_mut_ptr(), sz);
+                    ptr::copy_nonoverlapping(&v0 as *const IgOpt as *const u8, b0.as_mut_ptr(), sz);
+                    ptr::copy_nonoverlapping(&v1 as *const IgOpt as *const u8, b1.as_mut_ptr(), sz);
+                }
+                let mut found = None;
+                for k in 0..sz {
+                    if b0[k] == b1[k] && bn[k] != b0[k] {
+                        found = Some((off_drone_item_gate + k as i32, bn[k]));
+                        break;
+                    }
+                }
+                match found {
+                    Some((o, nv)) => (o, nv, true),
+                    None => (0, 0, false),
+                }
+            };
             let off_drone_pass_depth = std::mem::offset_of!(FastDrone, pass_depth) as i32;
             let off_drone_pass_snap_len = std::mem::offset_of!(FastDrone, pass_snap_len) as i32;
             let off_drone_pass_snap_has_heap = std::mem::offset_of!(FastDrone, pass_snap_has_heap) as i32;
@@ -74308,6 +74450,9 @@ mod fast_exec {
                 a.mov_m64_i32(RBP, -168, 0); // wave_sleep_cand = 0
                 a.mov_rr(RSI, RDI);          // RSI = sched (preserved into lbl_sched_wave)
                 a.mov_rm(R12, RDI, OFF_SC_NUM);
+                a.mov_rm(R14, RSI, OFF_SC_JIT_SHARED);
+                a.mov_rm(R14, R14, OFF_SH_RO_GLOBALS);
+                a.mov_mr(RBP, -104, R14);    // cached ro_globals (loop-invariant across tramp_sched!)
                 // Precompute loop-invariant n_drones bucket (0: <=8, 1: 9..16, 2: 17..32) -> 4 direct jump targets!
                 a.mov32_rm(RAX, RSI, OFF_SC_N_DRONES);
                 a.xor32_rr(RCX, RCX);
@@ -74342,8 +74487,7 @@ mod fast_exec {
                 // Single runnable drone `RCX = tzcnt(RAX)` (guaranteed ctx_synced & in_win): compute (peer_min_raw, peer_eq_mask)
                 a.bind(lbl_sched_single_runnable);
                 a.tzcnt_rr(RCX, RAX);
-                a.mov_rm(R9, RSI, OFF_SC_M_RUNNING);
-                a.xor_rr(R9, RAX);
+                a.andn_rrm(R9, RAX, RSI, OFF_SC_M_RUNNING);
                 a.and_rm(R9, RSI, OFF_SC_M_IN_WIN); // R9 = peers_in_win
                 a.mov_rm(RDX, RSI, OFF_SC_OPS_RUN);
                 a.movsxd_rm_sib(RBX, RDX, RCX, 2, 0); // RBX = only_op
@@ -74410,12 +74554,12 @@ mod fast_exec {
                 a.and_rr(R10, R9);
 
                 a.bind(lbl_sl_have_pm);
+                a.mov_mr(RBP, -144, R8);
+                a.mov_mr(RBP, -152, R10);
                 a.cmp_rr(RBX, R8);
                 let sk_sl_lt = a.jcc8_start(CC_L);
                 // RBX >= peer_min (R8): single-drone no-inline dispatch ([RBP - 48] = -3) with precomputed (peer_min, peer_eq)!
                 // Skips d.last, can_inline, multi_dispatch/wave_ran bookkeeping, AND lbl_sched_find_g AVX2 scan!
-                a.mov_mr(RBP, -144, R8);
-                a.mov_mr(RBP, -152, R10);
                 a.or_mr(RSI, OFF_SC_M_DIRTY_PC, RAX);
                 a.mov_m64_i32(RBP, -48, -3);
                 a.mov_mr(RBP, -80, RCX);
@@ -74426,14 +74570,11 @@ mod fast_exec {
                 a.xor32_rr(RCX, RCX);
                 a.mov_mr(R15, OFF_RESUMES, RCX);
                 a.mov_rm(R13, R15, OFF_REGS_BASE);
-                a.mov_rm(R14, RSI, OFF_SC_JIT_SHARED);
-                a.mov_rm(R14, R14, OFF_SH_RO_GLOBALS);
+                a.mov_rm(R14, RBP, -104);
                 a.mov_rm(RAX, R15, OFF_OUT_RESUME);
                 a.mov_mr(R15, OFF_OUT_RESUME, RCX);
                 a.jmp_r(RAX);
                 a.jcc8_end(sk_sl_lt);
-                a.mov_mr(RBP, -144, R8);
-                a.mov_mr(RBP, -152, R10);
                 a.lea_r_disp(RDX, R12, 1);
                 a.cmp_rr(RDX, R8);
                 a.cmovcc_rr(CC_L, R8, RDX);
@@ -74458,8 +74599,7 @@ mod fast_exec {
                 a.lea_r_disp(RDX, RSI, OFF_SC_NUM3);
                 a.mov_mr(R15, OFF_G_CUR, RDX);
                 a.mov_rm(R13, R15, OFF_REGS_BASE);
-                a.mov_rm(R14, RSI, OFF_SC_JIT_SHARED);
-                a.mov_rm(R14, R14, OFF_SH_RO_GLOBALS);
+                a.mov_rm(R14, RBP, -104);
                 a.mov_rm(RAX, R15, OFF_OUT_RESUME);
                 a.mov_mr(R15, OFF_OUT_RESUME, RCX);
                 a.jmp_r(RAX);
@@ -74527,8 +74667,7 @@ mod fast_exec {
                 a.or_mr(RSI, OFF_SC_M_DIRTY_PC, RAX);
                 a.mov_m64_i32(RBP, -120, 0);
                 // R14 = ro_globals is invariant across all drones in the wave: load ONCE!
-                a.mov_rm(R14, RSI, OFF_SC_JIT_SHARED);
-                a.mov_rm(R14, R14, OFF_SH_RO_GLOBALS);
+                a.mov_rm(R14, RBP, -104);
                 a.jmp(lbl_sched_dispatch_enter);
 
                 a.bind(lbl_sched_dispatch_next);
@@ -74604,13 +74743,12 @@ mod fast_exec {
                 a.mov_rm(RCX, RBP, -80);
                 a.mov_rm(RDX, RSI, OFF_SC_OPS_RUN);
                 a.movsxd_rm_sib(R8, RDX, RCX, 2, 0);
-                a.mov_rr(RAX, RBX);
-                a.mov32_mr_sib(RDX, RCX, 2, 0, RAX);
-                a.sub_rr(R8, RAX);
+                a.mov32_mr_sib(RDX, RCX, 2, 0, RBX);
+                a.sub_rr(R8, RBX);
                 a.sub_mr(RSI, OFF_SC_UNFLUSHED, R8);
                 a.xor32_rr(R11, R11);
                 a.bts_rr(R11, RCX);
-                a.cmp_rr(RAX, R12);
+                a.cmp_rr(RBX, R12);
                 let sk_se_inw = a.jcc8_start(CC_LE);
                 a.andn_rrm(R8, R11, RSI, OFF_SC_M_IN_WIN);
                 a.mov_mr(RSI, OFF_SC_M_IN_WIN, R8);
@@ -74648,8 +74786,8 @@ mod fast_exec {
                 a.movzx32_m16(RBX, R10, -1); // cell_cur.n | (cell_cur.bad << 8)
                 a.test32_rr(RBX, RBX);
                 a.jcc(CC_NE, lbl_sched_dispatch_hot);
-                a.cmp_rr(RAX, R12);
-                a.jcc(CC_G, lbl_sched_dispatch_hot);
+                a.cmp_rm(R12, R15, OFF_OP);
+                a.jcc(CC_L, lbl_sched_dispatch_hot);
                 a.mov32_ri(RBX, (1 << SE_GET_TIME) | (1 << SE_MAX_DRONES));
                 a.bt32_rr(RBX, R9);
                 a.jcc(CC_B, lbl_sched_dispatch_hot);
@@ -74710,6 +74848,9 @@ mod fast_exec {
                 a.mov_m8_i8(R10, off_drone_has_pending_ret, 0);
                 a.mov_m8_i8(R10, off_drone_lonly_flag, 0);
                 a.mov_m8_i8(R10, off_drone_anchor_flag, 0);
+                if can_fast_clr_ig {
+                    a.mov_m8_i8(R10, off_drone_ig_tag, ig_none_byte);
+                }
                 a.mov_m32_i32(R15, OFF_STOP_REASON, STOP_SE);
                 a.jmp(lbl_done_is_se);
                 a.jcc8_end(sk_dn_pr);
@@ -74724,31 +74865,60 @@ mod fast_exec {
                 a.jmp(lbl_sched_dispatch_hot);
 
                 let lbl_il_is_se = a.new_label();
+                let lbl_il_chk_pass = a.new_label();
                 let lbl_il_not_se = a.new_label();
+                let lbl_ep_not3 = a.new_label();
+                let lbl_ge_after_sr = a.new_label();
+                let lbl_ge_chk_pass = a.new_label();
                 a.bind(lbl_epilogue_se_other);
-                a.cmp64_m_i8(RBP, -48, -2);
-                a.jcc(CC_E, lbl_sched_inline_done);
+                // Check -3 (single-runnable >= peer_min: millions of hits) BEFORE -2 (inline single-lead: ~40K hits)!
                 a.cmp64_m_i8(RBP, -48, -3);
-                a.jcc(CC_NE, lbl_epilogue_nosave);
+                a.jcc(CC_NE, lbl_ep_not3);
                 // Direct STOP_SE fast-return for single-runnable RBX >= peer_min ([RBP - 48] == -3):
-                // can_inline == 0 so RBX == ctx.op & stop_reason >= STOP_SE ALWAYS! Skips both STLF stalls & lbl_sched_find_g!
+                // can_inline == 0 so RBX == ctx.op >= peer_min <= R12 ALWAYS! Skips STLF stalls, mov RAX,RBX, cmovl, & R12 check!
                 a.mov_m64_i32(RBP, -48, -1);
                 a.mov_rm(RSI, RBP, -64);
                 a.mov_rm(RCX, RBP, -80);
                 a.mov_rm(RDX, RSI, OFF_SC_OPS_RUN);
                 a.movsxd_rm_sib(R8, RDX, RCX, 2, 0);
-                a.mov_rr(RAX, RBX);
-                a.mov32_mr_sib(RDX, RCX, 2, 0, RAX);
-                a.sub_rr(R8, RAX);
+                a.mov32_mr_sib(RDX, RCX, 2, 0, RBX);
+                a.sub_rr(R8, RBX);
                 a.sub_mr(RSI, OFF_SC_UNFLUSHED, R8);
                 a.xor32_rr(R11, R11);
                 a.bts_rr(R11, RCX);
-                a.cmp_rr(RAX, R12);
+                a.cmp_rr(RBX, R12);
                 let sk_ge_inw = a.jcc8_start(CC_LE);
                 a.andn_rrm(R8, R11, RSI, OFF_SC_M_IN_WIN);
                 a.mov_mr(RSI, OFF_SC_M_IN_WIN, R8);
                 a.jcc8_end(sk_ge_inw);
-                a.jmp(lbl_il_is_se);
+                a.or_mr(RSI, OFF_SC_M_SE, R11);
+                a.or_mr(RSI, OFF_SC_M_CTX_SE, R11);
+                a.movzx32_m8(R9, R15, OFF_OUT_SE);
+                a.cmp32_ri(R9, SE_MOVE as i32);
+                let sk_ge_read = a.jcc8_start(CC_B);
+                let sk_ge_mv = a.jcc8_start(CC_E);
+                a.or_mr(RSI, OFF_SC_M_MUT_SE, R11);
+                a.jcc8_end(sk_ge_mv);
+                a.jmp(lbl_ge_after_sr);
+                a.jcc8_end(sk_ge_read);
+                a.movzx32_m16(RDX, R15, OFF_PASS_REC);
+                a.test32_rr(RDX, RDX);
+                a.jcc(CC_NE, lbl_ge_chk_pass);
+                a.bind(lbl_ge_after_sr);
+                a.mov_rm(RAX, RBP, -144); // g = peer_min (<= R12 guaranteed!)
+                a.mov_rm(R8, RBP, -152);  // peer_eq
+                a.mov_rr(R9, R8);
+                a.or_rr(R9, R11);
+                a.cmp_rr(RBX, RAX);
+                a.cmovcc_rr(CC_E, R8, R9);
+                a.jmp(lbl_g_known_le);
+                a.bind(lbl_ge_chk_pass);
+                a.mov_rr(RAX, RBX);
+                a.jmp(lbl_il_chk_pass);
+                a.bind(lbl_ep_not3);
+                a.cmp64_m_i8(RBP, -48, -2);
+                a.jcc(CC_E, lbl_sched_inline_done);
+                a.jmp(lbl_epilogue_nosave);
 
                 // General return for single-runnable RBX >= peer_min ([RBP - 48] == -3) via lbl_epilogue_nosave
                 a.bind(lbl_sched_ge_done);
@@ -74815,6 +74985,7 @@ mod fast_exec {
                 a.movzx32_m16(RDX, R15, OFF_PASS_REC);
                 a.test32_rr(RDX, RDX);
                 a.jcc(CC_E, lbl_il_after_sr);
+                a.bind(lbl_il_chk_pass);
                 a.test32_ri(RDX, 0xff00);
                 let sk_ilw = a.jcc8_start(CC_E);
                 a.cmp32_ri(R9, SE_GET_TIME as i32);
@@ -74891,6 +75062,9 @@ mod fast_exec {
                 a.mov_m8_i8(R10, off_drone_has_pending_ret, 0);
                 a.mov_m8_i8(R10, off_drone_lonly_flag, 0);
                 a.mov_m8_i8(R10, off_drone_anchor_flag, 0);
+                if can_fast_clr_ig {
+                    a.mov_m8_i8(R10, off_drone_ig_tag, ig_none_byte);
+                }
                 a.mov_m32_i32(R15, OFF_STOP_REASON, STOP_SE);
                 a.jmp(lbl_il_is_se);
                 a.jcc8_end(sk_il_pr);
@@ -75028,6 +75202,7 @@ mod fast_exec {
                 let lbl_ap_dispatch = a.new_label();
                 let lbl_ap_jtab = a.new_label();
                 let lbl_ap_loop = a.new_label();
+                let lbl_ap_body = a.new_label();
                 let lbl_ap_commit_wave = a.new_label();
                 let lbl_ps_sleepers = a.new_label();
                 let lbl_ps_loop = a.new_label();
@@ -75055,21 +75230,21 @@ mod fast_exec {
                 a.jcc8_end(sk_ps_0);
 
                 // COMMITTED WAVE APPLY! Bulk-update masks & pre-credit popcnt(di_mask) 1-op reads ONCE!
-                // Loop invariants across lbl_ap_loop: R13 = remaining di_mask, R14 = ctxs_base, RDI = sim, RSI = sched, R12 = num!
+                // Branchless first-drone peel (tzcnt RCX, R9 + blsr R13, R9 in parallel with popcnt; zero extra branch!)
+                // Loop invariants across lbl_ap_body/lbl_ap_loop: R13 = remaining di_mask, R14 = ctxs_base, RDI = sim, RSI = sched, R12 = num!
                 // [RBP - 160] = fast re-entry di_mask (>= 0 iff all applied SEs are 1-op or 200-op SE_MOVE, -1 on SE_GET_TIME/hot_act).
                 a.bind(lbl_ap_commit_wave);
                 emit_sched_adv_time!(RAX);
                 a.mov_mr(RSI, OFF_SC_GLOBAL_OP, RAX);
-                a.or_mr(RSI, OFF_SC_M_DIRTY_PC, R9);
+                // Every bit in R9 (m_se & m_ctx_se) is ALREADY marked dirty in fe.m_sched_dirty | sc.m_dirty_pc!
                 a.xor_mr(RSI, OFF_SC_M_SE, R9);
                 a.xor_mr(RSI, OFF_SC_M_CTX_SE, R9);
-                a.andn_rrm(RDX, R9, RSI, OFF_SC_M_MUT_SE);
-                a.mov_mr(RSI, OFF_SC_M_MUT_SE, RDX);
                 a.mov_mr(RBP, -160, R9);
                 a.popcnt_rr(RDX, R9);
                 a.add_mr(RSI, OFF_SC_UNFLUSHED, RDX);
                 a.mov_rm(R14, RSI, OFF_SC_CTXS_BASE);
-                a.mov_rr(R13, R9);
+                a.tzcnt_rr(RCX, R9);
+                a.blsr_rr(R13, R9);
 
                 let lbl_ap_commit = a.new_label();
                 let lbl_ap_commit_norec = a.new_label();
@@ -75101,26 +75276,24 @@ mod fast_exec {
                 let lbl_ap_nd = a.new_label();
                 let lbl_ap_comp = a.new_label();
 
-                a.bind(lbl_ap_loop);
+                a.bind(lbl_ap_body);
                 a.pmark(|| "sched_apply".to_string());
-                a.tzcnt_rr(RCX, R13);
-                a.blsr_rr(R13, R13);
                 a.mov_rr(R15, RCX);
                 a.shl_ri(R15, 8);
                 a.add_rr(R15, R14);
                 a.movzx32_m8(R11, R15, OFF_OUT_SE);
-                a.movzx32_m8(R10, R15, OFF_OUT_SE + 1);
 
                 a.bind(lbl_ap_dispatch);
-                // Direct branch fast-paths ahead of indirect jump table for top SE tags:
-                // 1 cmp catches BOTH SE_MOVE (16) AND all 5 mutating actions (17..=21), plus SE_MEASURE (7) & SE_CAN_MOVE (8)!
+                // Top-4 frequency-tuned direct branches covering 77.1% reset_16 / 90.0% maze_8 / 99.1% cactus_8!
                 a.cmp32_ri(R11, SE_MOVE as i32);
                 a.jcc(CC_E, lbl_ap_move);
                 a.jcc(CC_A, lbl_ap_hot_act);
                 a.cmp32_ri(R11, SE_MEASURE as i32);
                 a.jcc(CC_E, lbl_ap_meas);
-                a.cmp32_ri(R11, SE_CAN_MOVE as i32);
-                a.jcc(CC_E, lbl_ap_cm);
+                a.cmp32_ri(R11, SE_NUM_ITEMS as i32);
+                a.jcc(CC_E, lbl_ap_items);
+                a.cmp32_ri(R11, SE_GET_TIME as i32);
+                a.jcc(CC_E, lbl_ap_time);
                 a.lea_r_lbl(RDX, lbl_ap_jtab);
                 a.movsxd_rm_sib(RAX, RDX, R11, 2, 0);
                 a.add_rr(RAX, RDX);
@@ -75211,16 +75384,17 @@ mod fast_exec {
 
                 // SE_MOVE (open world + single-load cached wall_bits >> 4 maze + dino fallback!)
                 a.bind(lbl_ap_move);
+                a.movzx32_m8(R10, R15, OFF_OUT_SE + 1);
                 a.mov_rm(RDX, R15, OFF_CELL_BAD_PTR);
                 a.mov_m8_i8(RDX, 0, 1);
-                a.mov_rm_sib(RAX, RDI, RCX, 3, off_sim_drone_xy);
-                a.mov32_rr(RBX, RAX);
-                a.shr_ri(RAX, 32);
-                a.mov32_rr(R8, RAX);
+                a.mov_rm_sib(R8, RDI, RCX, 3, off_sim_drone_xy);
+                a.mov32_rr(RBX, R8);
+                a.shr_ri(R8, 32);
                 a.cmp8_m_i8(RDI, off_sim_fast_move_ok, 0);
                 let sk_mv_open = a.jcc8_start(CC_NE);
                 a.cmp8_m_i8(RDI, off_sim_fast_maze_ok, 0);
                 a.jcc(CC_E, lbl_ap_hot_act);
+                a.mov32_rr(RAX, R8);
                 a.imul32_rm(RAX, RDI, off_sim_wx);
                 a.add32_rr(RAX, RBX);
                 a.lea_r_sib(RAX, RAX, RAX, 1, 0);
@@ -75245,16 +75419,21 @@ mod fast_exec {
                 a.cmovcc_rr(CC_S, R8, RAX);
                 a.cmp32_rr(R8, R9);
                 a.cmovcc_rr(CC_E, R8, R11);
-                a.mov32_rr(RAX, R8);
-                a.shl_ri(RAX, 32);
-                a.or_rr(RAX, RBX);
-                a.mov_mr_sib(RDI, RCX, 3, off_sim_drone_xy, RAX);
-                a.mov_rm(RDX, RDI, off_sim_drones_ptr);
-                // imul r9, rcx, opt_drone_stride (single 7-byte instruction!)
-                a.b(0x4C); a.b(0x69); a.b(0xC9); a.i32(opt_drone_stride as i32);
                 if off_opt_y == off_opt_x + 4 {
-                    a.mov_mr_sib(RDX, R9, 0, off_opt_x, RAX);
+                    a.shl_ri(R8, 32);
+                    a.or_rr(R8, RBX);
+                    a.mov_mr_sib(RDI, RCX, 3, off_sim_drone_xy, R8);
+                    a.mov_rm(RDX, RDI, off_sim_drones_ptr);
+                    // imul r9, rcx, opt_drone_stride (single 7-byte instruction!)
+                    a.b(0x4C); a.b(0x69); a.b(0xC9); a.i32(opt_drone_stride as i32);
+                    a.mov_mr_sib(RDX, R9, 0, off_opt_x, R8);
                 } else {
+                    a.mov32_rr(RAX, R8);
+                    a.shl_ri(RAX, 32);
+                    a.or_rr(RAX, RBX);
+                    a.mov_mr_sib(RDI, RCX, 3, off_sim_drone_xy, RAX);
+                    a.mov_rm(RDX, RDI, off_sim_drones_ptr);
+                    a.b(0x4C); a.b(0x69); a.b(0xC9); a.i32(opt_drone_stride as i32);
                     a.add_rr(RDX, R9);
                     a.mov_m32_r32(RDX, off_opt_x, RBX);
                     a.mov_m32_r32(RDX, off_opt_y, R8);
@@ -75291,6 +75470,7 @@ mod fast_exec {
                 a.mov64_ri(RAX, VAL_TRUE);
                 a.jmp(lbl_ap_commit);
                 a.jcc8_end(sk_cm_m);
+                a.movzx32_m8(R10, R15, OFF_OUT_SE + 1);
                 let lbl_cm_slow = a.new_label();
                 a.cmp8_m_i8(RDI, off_sim_fast_maze_ok, 0);
                 a.jcc(CC_E, lbl_cm_slow);
@@ -75325,6 +75505,7 @@ mod fast_exec {
 
                 // SE_MEASURE (O(1) multi-maze treasures + inline cactus/sunflower/treasure/None + slow leaf fallback!)
                 a.bind(lbl_ap_meas);
+                a.movzx32_m8(R10, R15, OFF_OUT_SE + 1);
                 emit_sched_cell_ptr!();
                 let lbl_am_h = a.new_label();
                 let lbl_am_n = a.new_label();
@@ -75381,6 +75562,7 @@ mod fast_exec {
 
                 // SE_GET_ENTITY
                 a.bind(lbl_ap_ent);
+                a.movzx32_m8(R10, R15, OFF_OUT_SE + 1);
                 emit_sched_cell_ptr!();
                 a.movzx32_m8(RAX, RAX, 22);
                 a.test32_rr(RAX, RAX);
@@ -75409,6 +75591,7 @@ mod fast_exec {
 
                 // SE_GET_GROUND
                 a.bind(lbl_ap_gnd);
+                a.movzx32_m8(R10, R15, OFF_OUT_SE + 1);
                 emit_sched_cell_ptr!();
                 a.movzx32_m8(RAX, RAX, 20);
                 a.mov64_ri(R9, IMM_CONST | ((NS_GROUNDS as u64) << 16));
@@ -75433,6 +75616,7 @@ mod fast_exec {
 
                 // SE_NUM_ITEMS: native inline for ungated (STOP_SE, has_wait==0), slim recorder for STOP_SE_GATE!
                 a.bind(lbl_ap_items);
+                a.movzx32_m8(R10, R15, OFF_OUT_SE + 1);
                 a.mov_rm_sib(RAX, RDI, R10, 3, off_sim_items);
                 a.cmp8_m_i8(R15, OFF_HAS_WAIT, 0);
                 a.jcc(CC_NE, lbl_ap_rec_force);
@@ -75447,8 +75631,42 @@ mod fast_exec {
                 a.movq_rx(RAX, 0);
                 a.jmp(lbl_ap_commit);
 
-                // SE_HARVEST / SE_PLANT / SE_TILL / SE_SWAP via leaf Rust helper
+                // SE_HARVEST / SE_PLANT / SE_TILL / SE_SWAP / SE_USE_ITEM (+ dino SE_MOVE)
+                // Batch contiguous mutating runs (>= 2 drones in R13 & m_mut_se) in ONE C-ABI call!
                 a.bind(lbl_ap_hot_act);
+                let lbl_ap_hot_act_single = a.new_label();
+                let lbl_ap_hot_act_bail = a.new_label();
+                a.mov_rm(RDX, RSI, OFF_SC_M_MUT_SE);
+                a.test_rr(R13, R13);
+                a.jcc(CC_E, lbl_ap_hot_act_single);
+                // Extract maximal contiguous prefix of R13 that are ALL in m_mut_se (RDX):
+                // non_mut = R13 & !m_mut_se; stop_bit = blsi(non_mut) (0 if all mut); prefix = R13 & (stop_bit - 1)!
+                a.andn_rrr(RAX, RDX, R13);
+                a.blsi_rr(RAX, RAX);
+                a.sub_ri(RAX, 1);
+                a.and_rr(RAX, R13);
+                a.jcc(CC_E, lbl_ap_hot_act_single);
+                // Batch >= 2 drones! RAX = prefix_mut != 0; clear prefix from R13, form batch_mask = RAX | (1 << RCX), clear from m_mut_se!
+                a.xor_rr(R13, RAX);
+                a.bts_rr(RAX, RCX);
+                a.andn_rrr(RDX, RAX, RDX);
+                a.mov_mr(RSI, OFF_SC_M_MUT_SE, RDX);
+                a.push(RDI);
+                a.push(RSI);
+                a.mov_rr(RDX, RAX);          // batch_mask
+                a.mov_rm(RCX, RBP, -112);    // g
+                a.call_abs(jit_sched_apply_action_batch as *const () as usize);
+                a.pop(RSI);
+                a.pop(RDI);
+                a.test_rr(RAX, RAX);
+                a.jcc(CC_S, lbl_ap_hot_act_bail);
+                a.jcc(CC_E, lbl_ap_loop_next);
+                a.mov_m64_i32(RBP, -160, -1);
+                a.jmp(lbl_ap_loop_next);
+
+                a.bind(lbl_ap_hot_act_single);
+                a.btr_rr(RDX, RCX);
+                a.mov_mr(RSI, OFF_SC_M_MUT_SE, RDX);
                 a.push(RDI);
                 a.push(RSI);
                 a.push(RCX);
@@ -75462,16 +75680,20 @@ mod fast_exec {
                 a.pop(RSI);
                 a.pop(RDI);
                 a.test_rr(RAX, RAX);
-                let sk_ha_ok = a.jcc8_start(CC_NS);
+                a.jcc(CC_S, lbl_ap_hot_act_bail);
+                a.mov_rr(R8, RAX);
+                a.jmp(lbl_ap_adv_op_act);
+
+                a.bind(lbl_ap_hot_act_bail);
                 // Undo pre-credited +1 for this drone AND all remaining unapplied drones in R13!
                 a.popcnt_rr(RDX, R13);
                 a.add_ri(RDX, 1);
                 a.sub_mr(RSI, OFF_SC_UNFLUSHED, RDX);
-                a.mov_m64_i32(RBP, -88, -1);
+                // Low 32 bits of RAX carry exact narrow flush mask; union any unapplied R13 bits!
+                a.mov32_rr(RAX, RAX);
+                a.or_rr(RAX, R13);
+                a.mov_mr(RBP, -88, RAX);
                 a.jmp(lbl_sched_bail_wave);
-                a.jcc8_end(sk_ha_ok);
-                a.mov_rr(R8, RAX);
-                a.jmp(lbl_ap_adv_op_act);
 
                 // Commit SE result (1..=SE_GET_WATER, SE_NUM_ITEMS, SE_MAX_DRONES; v < HEAP_BASE, STOP_SE!)
                 let lbl_ap_commit_bad_or_full = a.new_label();
@@ -75578,6 +75800,11 @@ mod fast_exec {
                 a.btr_rr(RDX, RCX);
                 a.mov_mr(RSI, OFF_SC_M_IN_WIN, RDX);
                 a.jmp(lbl_ap_loop_next);
+
+                a.bind(lbl_ap_loop);
+                a.tzcnt_rr(RCX, R13);
+                a.blsr_rr(R13, R13);
+                a.jmp(lbl_ap_body);
 
                 a.bind(lbl_ap_commit_bad_or_full);
                 a.mov_m8_i8(RDX, 0, 1);
@@ -75832,7 +76059,7 @@ mod fast_exec {
                     }};
                 }
 
-                // Inline gated SE_NUM_ITEMS recorder (zero C-ABI call for mod_atom==None && loop_id==u32::MAX!)
+                // Inline gated SE_NUM_ITEMS recorder (zero C-ABI call for mod_atom==None AND mod_atom==Some with Atom rhs!)
                 a.bind(lbl_ap_rec_item_gate);
                 a.pmark(|| "sched_rec_item_gate".to_string());
                 a.mov_rm(RDX, R15, OFF_CELL_BAD_PTR);
@@ -75843,6 +76070,9 @@ mod fast_exec {
                     let lbl_ig_plain = a.new_label();
                     let lbl_ig_mark_bad = a.new_label();
                     let lbl_ig_have_rhs = a.new_label();
+                    let lbl_ig_mod = a.new_label();
+                    let lbl_ig_mod_fp = a.new_label();
+                    let lbl_ig_mod_cmp = a.new_label();
                     let lbl_ig_ge2 = a.new_label();
                     let lbl_ig_eqne = a.new_label();
                     let lbl_ig_op_done = a.new_label();
@@ -75857,10 +76087,10 @@ mod fast_exec {
                     a.shl_ri(RBX, 5); // * 32
                     a.lea_r_lbl(R10, lbl_ig_entries);
                     a.add_rr(RBX, R10);
-                    a.movzx32_m8(R9, RBX, 0); // mode: 0=slow, 1=Atom, 2=Add, 3=Sub
+                    a.movzx32_m8(R9, RBX, 0); // mode: 0=slow, 1=Atom, 2=Add, 3=Sub, 4=ModAtom
                     a.test32_rr(R9, R9);
                     a.jcc(CC_E, lbl_ig_slow);
-                    // Clear out_gate_pack = 0 now that we handle it inline
+                    // Clear out_gate_pack = 0 now that we handle it inline (d.item_gate is guaranteed None!)
                     a.xor32_rr(R10, R10);
                     a.mov_m16_r16(R15, OFF_OUT_GATE, R10);
                     // Check cell_cur.n < MAX_PASS_READS
@@ -75884,6 +76114,8 @@ mod fast_exec {
                     emit_eval_gate_atom_inline!(R8, R10, R11, 4, 8, lbl_ig_plain);
                     a.cmp32_ri(R9, 1);
                     a.jcc(CC_E, lbl_ig_have_rhs);
+                    a.cmp32_ri(R9, 4);
+                    a.jcc(CC_E, lbl_ig_mod);
                     // mode 2 (Add) or 3 (Sub): eval rhs_b into R8
                     a.movzx32_m8(R11, RBX, 3);
                     a.shr_ri(R11, 4);
@@ -75961,6 +76193,125 @@ mod fast_exec {
                     a.mov_mr(R11, 24, RAX);
                     a.mov_mr(R11, 32, R10);
                     a.mov_m64_i32(R11, 40, 0);
+                    a.jmp(lbl_ap_commit_norec);
+
+                    // mode 4 (ModAtom): eval mod_atom into R8, check mv > 0 && finite, fast integer py_modulo!
+                    a.bind(lbl_ig_mod);
+                    a.movzx32_m8(R11, RBX, 3);
+                    a.shr_ri(R11, 4);
+                    emit_eval_gate_atom_inline!(R11, R8, R9, 16, 24, lbl_ig_plain);
+                    // Positive finite IEEE-754 f64 check: 1 <= R8 <= 0x7fef_ffff_ffff_ffff
+                    a.lea_r_disp(R9, R8, -1);
+                    a.mov64_ri(R11, 0x7fef_ffff_ffff_ffff);
+                    a.cmp_rr(R9, R11);
+                    a.jcc(CC_AE, lbl_ig_plain);
+                    // Fast exact non-negative integer py_modulo (x < 2^52 && mv < 2^52)
+                    a.mov64_ri(R11, 0x4330_0000_0000_0000); // 4503599627370496.0 (2^52)
+                    a.cmp_rr(RAX, R11);
+                    a.jcc(CC_AE, lbl_ig_mod_fp);
+                    a.cmp_rr(R8, R11);
+                    a.jcc(CC_AE, lbl_ig_mod_fp);
+                    a.movq_xr(0, RAX);
+                    a.movq_xr(2, R8);
+                    a.cvttsd2si_r64x(R9, 0);
+                    a.cvtsi2sd_xr64(3, R9);
+                    a.ucomisd(0, 3);
+                    a.jcc(CC_NE, lbl_ig_mod_fp);
+                    a.cvttsd2si_r64x(R11, 2);
+                    a.cvtsi2sd_xr64(3, R11);
+                    a.ucomisd(2, 3);
+                    a.jcc(CC_NE, lbl_ig_mod_fp);
+                    // R9 = a (>= 0), R11 = b (>= 1), xmm2 = mv_bits!
+                    a.lea_r_disp(R8, R11, -1);
+                    a.test_rr(R11, R8);
+                    let sk_mod_pow2 = a.jcc8_start(CC_NE);
+                    a.and_rr(R9, R8);
+                    let sk_mod_done = a.jmp8_start();
+                    a.jcc8_end(sk_mod_pow2);
+                    a.push(RAX);
+                    a.push(RDX);
+                    a.mov_rr(RAX, R9);
+                    a.xor32_rr(RDX, RDX);
+                    a.div64_r(R11);
+                    a.mov_rr(R9, RDX);
+                    a.pop(RDX);
+                    a.pop(RAX);
+                    a.jmp8_end(sk_mod_done);
+                    a.cvtsi2sd_xr64(0, R9);
+                    a.movq_xr(1, R10);
+                    a.jmp(lbl_ig_mod_cmp);
+
+                    a.bind(lbl_ig_mod_fp);
+                    a.push(RAX);
+                    a.push(RCX);
+                    a.push(RDX);
+                    a.push(RDI);
+                    a.push(RSI);
+                    a.push(R10);
+                    a.push(RBX);
+                    a.push(R8); // 64B = 0 mod 16
+                    a.mov_rr(RDI, RAX);
+                    a.mov_rr(RSI, R8);
+                    a.call_abs(jit_py_modulo_bits as *const () as usize);
+                    a.movq_xr(0, RAX);
+                    a.pop(R8);
+                    a.pop(RBX);
+                    a.pop(R10);
+                    a.pop(RSI);
+                    a.pop(RDI);
+                    a.pop(RDX);
+                    a.pop(RCX);
+                    a.pop(RAX);
+                    a.movq_xr(2, R8);
+                    a.movq_xr(1, R10);
+
+                    // Direct == / != compare + push FCellRead(kind=15) for mode 4 (zero overhead on mode 1..3!)
+                    a.bind(lbl_ig_mod_cmp);
+                    a.movzx32_m8(R8, RBX, 1); // op (4:==, 5:!=)
+                    a.xor32_rr(R9, R9);
+                    a.xor32_rr(R11, R11);
+                    a.ucomisd(0, 1);
+                    a.setcc_r8(CC_E, R9);
+                    a.setcc_r8(CC_NP, R11);
+                    a.and32_rr(R9, R11);
+                    a.mov32_rr(R11, R8);
+                    a.and32_ri(R11, 1);
+                    a.xor32_rr(R9, R11);
+                    a.shl32_ri(R9, 16);
+                    a.shl32_ri(R8, 8);
+                    a.or32_rr(R9, R8);
+                    a.or32_ri(R9, 15);
+                    a.movzx32_m8(R8, RBX, 2); // v_local_enc (255 -> 0xffff)
+                    a.mov32_ri(R11, 0xffff);
+                    a.cmp32_ri(R8, 255);
+                    a.cmovcc_rr(CC_E, R8, R11);
+                    a.shl_ri(R8, 32);
+                    a.or_rr(R9, R8);
+                    a.movzx32_m8(RBX, RDX, -1); // idx
+                    a.test32_rr(RBX, RBX);
+                    let sk_ig15_nz = a.jcc8_start(CC_NE);
+                    a.mov32_rm(R11, R15, OFF_OUT_PC);
+                    a.mov_m32_r32(RDX, rel_bad_to_pos, R11);
+                    a.mov32_rm(R11, R15, OFF_FID);
+                    a.mov_m32_r32(RDX, rel_bad_to_pos + 4, R11);
+                    a.jcc8_end(sk_ig15_nz);
+                    a.or_m8_i8(RDX, 1, PASS_HAS_ITEMS | PASS_HAS_IMOD);
+                    a.lea_r_sib(R11, RBX, RBX, 1, 0);
+                    a.shl_ri(R11, 4);
+                    a.lea_r_sib(R11, RDX, R11, 0, rel_bad_to_reads);
+                    a.add32_ri(RBX, 1);
+                    a.mov_m8_r8(RDX, -1, RBX);
+                    a.movzx32_m8(RBX, R15, OFF_OUT_SE + 1);
+                    a.shl32_ri(RBX, 8);
+                    a.or32_ri(RBX, 15);
+                    a.mov_m16_r16(R11, 0, RBX);
+                    a.mov_rm(RBX, R15, OFF_OP);
+                    a.mov_mr(R11, 8, RBX);
+                    a.mov_mr(R11, 16, R9);
+                    a.mov_mr(R11, 24, RAX);
+                    a.mov_mr(R11, 32, R10);
+                    a.movq_rx(R8, 2);
+                    a.mov_mr(R11, 40, R8);
                     a.jmp(lbl_ap_commit_norec);
 
                     a.bind(lbl_ig_plain);
@@ -76423,29 +76774,38 @@ mod fast_exec {
                 a.bind(lbl_ig_entries);
                 for f in &prog.funcs {
                     for ig in &f.item_gates {
-                        let (mode, ka, aa, la, kb, ab, lb) = if ig.mod_atom.is_none() {
+                        let (mode, vl_b, ka, aa, la, kb, ab, lb) = if ig.mod_atom.is_none() {
                             match ig.rhs {
                                 GateExpr::Atom(x) => {
                                     let (k1, a1, l1) = enc_atom(x);
-                                    (1u8, k1, a1, l1, 0u8, 0u32, 0u64)
+                                    (1u8, 0u8, k1, a1, l1, 0u8, 0u32, 0u64)
                                 }
                                 GateExpr::Add(x, y) => {
                                     let (k1, a1, l1) = enc_atom(x);
                                     let (k2, a2, l2) = enc_atom(y);
-                                    (2u8, k1, a1, l1, k2, a2, l2)
+                                    (2u8, 0u8, k1, a1, l1, k2, a2, l2)
                                 }
                                 GateExpr::Sub(x, y) => {
                                     let (k1, a1, l1) = enc_atom(x);
                                     let (k2, a2, l2) = enc_atom(y);
-                                    (3u8, k1, a1, l1, k2, a2, l2)
+                                    (3u8, 0u8, k1, a1, l1, k2, a2, l2)
                                 }
                             }
+                        } else if let (Some(ma), GateExpr::Atom(x)) = (ig.mod_atom, ig.rhs) {
+                            if can_fast_clr_ig && (ig.op == 4 || ig.op == 5) && (ig.v_local == u16::MAX || ig.v_local < 255) {
+                                let (k1, a1, l1) = enc_atom(x);
+                                let (k2, a2, l2) = enc_atom(ma);
+                                let vb = if ig.v_local == u16::MAX { 255u8 } else { ig.v_local as u8 };
+                                (4u8, vb, k1, a1, l1, k2, a2, l2)
+                            } else {
+                                (0u8, 0u8, 0, 0, 0, 0, 0, 0)
+                            }
                         } else {
-                            (0u8, 0, 0, 0, 0, 0, 0)
+                            (0u8, 0u8, 0, 0, 0, 0, 0, 0)
                         };
                         a.b(mode);
                         a.b(ig.op);
-                        a.b(0);
+                        a.b(vl_b);
                         a.b(ka | (kb << 4));
                         a.u32(aa);
                         a.u64(la);
