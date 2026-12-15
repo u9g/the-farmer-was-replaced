@@ -305,7 +305,6 @@ def ls_arm():
 def ls_go():
 	global LS_H
 	global LS_ARM
-	global SUNFLOWER_POWER_TARGET
 	global SUNFLOWER_CHAIN_MAZE_DATA
 	global MAZE_RACE_DISTANCE
 	global LS_WS
@@ -724,11 +723,11 @@ def e_3_c1g(own, paths, home, gdiv, cur_t, wk_set):
 	med_cands = []
 	mc2 = []
 	if not paths:
-		return None
+		return
 	if not MAZE_MAP_IS_COMPLETE:
 		for v in own:
 			if v not in paths:
-				return None
+				return
 	no_d3 = True
 	for v in own:
 		loc_t = measure()
@@ -760,7 +759,7 @@ def e_3_c1g(own, paths, home, gdiv, cur_t, wk_set):
 		if min_g < 1:
 			min_g = 1
 		return med_cands, med_home_s - min_g + 1, 0, None, None, 0, 0, 0, None, home, 2
-	return None
+	return
 def e_3_c1b20(med_best_v, paths, own_t, t, n, chk_md):
 	wp, wr0, wl0, _f = paths[med_best_v]
 	ab = False
@@ -1397,8 +1396,6 @@ def _run_3x3():
 			x = 0
 	clim = 64
 	w3 = 0.01
-	c0b = False
-	wlim = 50
 	c1_s3b = False
 	while not t1:
 		if EARLY_3X3_COL0_ALL_CARROTS and EARLY_3X3_COL0_WATER_SKIP and c1_s3b:
@@ -1410,8 +1407,6 @@ def _run_3x3():
 				harvest()
 				if chk_cl and num_items(ITEM_CARROT) >= clim and num_items(ITEM_WOOD) < 50:
 					plant(ENTITY_BUSH)
-					c0b = True
-					wlim = 35
 					if not EARLY_3X3_COL0_ALL_CARROTS:
 						EARLY_3X3_COL0_CARROT_COUNT = 0
 				else:
@@ -1419,10 +1414,7 @@ def _run_3x3():
 					if get_water() >= 0.15:
 						wcnt += 1
 			else:
-				if e_3_c0_unr(w3, clim):
-					c0b = True
-					wlim = 35
-				elif get_water() >= 0.15:
+				if not e_3_c0_unr(w3, clim) and get_water() >= 0.15:
 					wcnt += 1
 			move(mv)
 		if wcnt == 3:
@@ -1480,8 +1472,6 @@ def _run_3x3():
 					plant(ENTITY_CARROT)
 				elif num_items(ITEM_CARROT) >= clim:
 					plant(ENTITY_BUSH)
-					c0b = True
-					wlim = 35
 				else:
 					plant(ENTITY_CARROT)
 			move(mv)
@@ -2494,14 +2484,14 @@ def mz_greedy_step_dir(cx, cy, tx, ty):
 		if d1 != None:
 			if can_move(d1):
 				return d1
-		return None
+		return
 	if d1 != None:
 		if can_move(d1):
 			return d1
 	if d2 != None:
 		if can_move(d2):
 			return d2
-	return None
+	return
 def mz_greedy_sprint(cur, cx, cy, c, tx, ty, t, cost, n, n1, nn_n, tm, prb, own_t, own_s, lim_h4):
 	adj = MAZE_OPEN_NEIGHBORS
 	known = MAZE_TILE_DEPTH
@@ -2861,7 +2851,6 @@ def _run_4x4():
 		for d in gy4[(px - py) % 4]:
 			move(d)
 		c3 = num_unlocked(UNLOCK_CARROTS) >= 3
-		g3 = num_unlocked(UNLOCK_GRASS) >= 3
 		d0a = True
 		d3c = True
 		last_d3 = True
@@ -3381,7 +3370,9 @@ def mixed_job(i, d, need, flags):
 				global MIXED_JOB_HAS_WATER
 				global MIXED_JOB_WATER_FLAG
 				go_n(0, 0, 6)
-				wk = (0, 1, North, 1), (1, 0, North, 2), (0, 1, North, 3), (1, 0, East, 4), (0, 1, South, 5), (1, 0, South, 6), (0, 1, South, 7), (1, 0, East, 8), (0, 1, North, 9), (1, 0, North, 10), (0, 0, North, 11), (1, 0, East, 12), (0, 1, South, 13), (1, 0, South, 14), (0, 0, South, 15), (1, 0, East, 16), (0, 1, North, 17), (1, 0, North, 18), (0, 0, North, 19), (1, 0, East, 20), (0, 0, South, 21), (1, 0, South, 22), (0, 0, South, 23), (1, 0, East, 24)
+				wk = []
+				for _wi in range(24):
+					wk.append((_wi % 2, (0, 1)['101010101000100010000000'[_wi] == '1'], ((North, South)[_wi // 4 % 2], East)[_wi % 4 == 3], _wi + 1))
 				global MIXED_CARROT_TILE_TILLED_FLAGS
 				f1d = num_unlocked(Unlocks.Fertilizer) >= 1
 				MIXED_CARROT_TILE_TILLED_FLAGS = f1d
@@ -4933,7 +4924,6 @@ def mz_serve_1d(goal, per, cost, g0):
 	tx0 = -1
 	ty0_6 = -6
 	ty0_6p = 99
-	used = False
 	if t0:
 		tx0, ty0 = t0
 		ty0_6 = ty0 * n
@@ -4941,7 +4931,6 @@ def mz_serve_1d(goal, per, cost, g0):
 		tc0 = tx0 + ty0_6
 		if not tc0:
 			use_item(ITEM_WEIRD_SUBSTANCE, cost)
-			used = True
 			t0 = measure()
 			if t0:
 				tx0, ty0 = t0
@@ -8384,15 +8373,21 @@ def mh_init_8(di):
 		loc_o[ry] = list(rw)
 	s0 = []
 	s1 = []
-	for so, rows in ((s0, ((1,0,0,North,0),(2,0,1,North,1),(3,0,2,North,0),(4,0,3,East,1),(5,1,3,East,0),(6,2,3,East,1),(7,3,3,South,0),(8,3,2,West,1))), (s1, ((9,2,2,West,0),(10,1,2,South,1),(11,1,1,East,0),(12,2,1,East,1),(13,3,1,South,0),(14,3,0,West,1),(15,2,0,West,0),(16,1,0,West,1)))):
-		for li, ox, oy, mv, pr in rows:
-			gx = bx0 + ox
-			gy = by0 + oy
-			t = li, pr
-			loc[gy][gx] = t
-			if pr:
-				loc_o[gy][gx] = t
-			so.append((li, gx, gy, mv, pr))
+	_dm = {'N': (0, 1, North), 'S': (0, -1, South), 'E': (1, 0, East), 'W': (-1, 0, West)}
+	ox, oy, li = 0, 0, 1
+	for _ch in 'NNNEEESWWSEESWWW':
+		_dx, _dy, mv = _dm[_ch]
+		gx = bx0 + ox
+		gy = by0 + oy
+		pr = (ox + oy) % 2
+		t = li, pr
+		loc[gy][gx] = t
+		if pr:
+			loc_o[gy][gx] = t
+		(s0, s1)[li > 8].append((li, gx, gy, mv, pr))
+		ox += _dx
+		oy += _dy
+		li += 1
 	MIXED_8X8_BLOCK_CACHE[di] = (s0, s1), ((bx0, by0), (bx0 + 2, by0 + 2)), loc, loc_o, bx0, by0, ((0, 1, s0), (1, 0, s1))
 def mh_init_12(c0):
 	di = c0 // 3
@@ -10309,7 +10304,6 @@ def mh_12_car(idx, tr_q, cw_ok, w1_t, y_car, loc, wt, req, reqc):
 		req[idx] = 0
 def _free_slot_5(c, idx, tr_q, co_g, cw_ok, w1_t, y_tree, y_car, y_bush, loc, cs, wt, req, reqc):
 	global PENDING_WOOD_RESERVE
-	global PENDING_CARROT_RESERVE
 	if c == ENTITY_GRASS:
 		if get_ground_type() == GROUND_SOIL:
 			if co_g:
@@ -11738,21 +11732,7 @@ def b3_jc_rep(d_hi, d_lo, d_in, d_out, va, vb, vc, vd, ve, vf, vg, vh, zdx, v6, 
 	while True:
 		if cur <= 1:
 			if cur:
-				if vh > vg:
-					swap(d_lo)
-					tmp = vg
-					vg = vh
-					vh = tmp
-				if vf < vg:
-					swap(d_hi)
-					tmp = vg
-					vg = vf
-					vf = tmp
-					if vh > vg:
-						swap(d_lo)
-						tmp = vg
-						vg = vh
-						vh = tmp
+				vg, vh, vf = b3_w75(d_lo, d_hi, vg, vh, vf)
 				if v7 > vh:
 					move(d_lo)
 					cur = 5
@@ -11789,21 +11769,7 @@ def b3_jc_rep(d_hi, d_lo, d_in, d_out, va, vb, vc, vd, ve, vf, vg, vh, zdx, v6, 
 					return
 		elif cur <= 3:
 			if cur == 2:
-				if vg > vf:
-					swap(d_lo)
-					tmp = vf
-					vf = vg
-					vg = tmp
-				if ve < vf:
-					swap(d_hi)
-					tmp = vf
-					vf = ve
-					ve = tmp
-					if vg > vf:
-						swap(d_lo)
-						tmp = vf
-						vf = vg
-						vg = tmp
+				vf, vg, ve = b3_w75(d_lo, d_hi, vf, vg, ve)
 				if vh > vg:
 					move(d_lo)
 					cur = 1
@@ -12112,35 +12078,20 @@ def b3_wgw(latest_ready_time, water_threshold):
 	if ready_time > latest_ready_time:
 		return ready_time
 	return latest_ready_time
-def b3_s3_12(center_size, south_size, west_size, north_size):
-	if south_size > west_size:
-		if south_size > center_size:
-			swap(South)
-			swap_temp = center_size
-			center_size = south_size
-			south_size = swap_temp
-	elif west_size > center_size:
-		swap(West)
-		swap_temp = center_size
-		center_size = west_size
-		west_size = swap_temp
-	if north_size < center_size:
-		swap(North)
-		swap_temp = center_size
-		center_size = north_size
-		north_size = swap_temp
-		if south_size > west_size:
-			if south_size > center_size:
+def b3_s3_12(c, s, w, n):
+	while True:
+		if s > w:
+			if s > c:
 				swap(South)
-				swap_temp = center_size
-				center_size = south_size
-				south_size = swap_temp
-		elif west_size > center_size:
+				c, s = s, c
+		elif w > c:
 			swap(West)
-			swap_temp = center_size
-			center_size = west_size
-			west_size = swap_temp
-	return center_size, south_size, west_size, north_size
+			c, w = w, c
+		if n < c:
+			swap(North)
+			c, n = n, c
+			continue
+		return c, s, w, n
 def b3_p2_12(dir_toward_larger, dir_toward_smaller):
 	plant(ENTITY_CACTUS)
 	if measure() >= 5:
@@ -12800,12 +12751,7 @@ def b3_job12(i, d, a):
 			b3_p2_12(North, West)
 			b3_p2_12(East, South)
 			plant(ENTITY_CACTUS)
-			h = measure()
-			w = measure(West)
-			s = measure(South)
-			e = measure(East)
-			nn = measure(North)
-			h, w, s, e, nn = b3_f2w(West, South, East, North, h, w, s, e, nn)
+			h, w, s, e, nn = b3_f2w(West, South, East, North, measure(), measure(West), measure(South), measure(East), measure(North))
 			for iter_idx in range(3):
 				move(East)
 				move(South)
@@ -12923,12 +12869,10 @@ def b3_job12(i, d, a):
 			b3_p2_12(North, West)
 			plant(ENTITY_CACTUS)
 			b3_fm3()
-			move(West)
-			move(North)
-			b3_12_pf2(North, West)
-			move(West)
-			move(North)
-			b3_12_pf2(North, West)
+			for _ii in (0, 1):
+				move(West)
+				move(North)
+				b3_12_pf2(North, West)
 			move(West)
 			move(North)
 			plant(ENTITY_CACTUS)
@@ -13633,24 +13577,17 @@ def b3_srt3_wn(d1, d2, is_se=False):
 	move(d1)
 	move(d2)
 	h, w, s, e, nn = b3_f2w(West, South, East, North, measure(), measure(West), measure(South), measure(East), measure(North))
+	for _i in (0, 1):
+		move(d1)
+		move(d2)
+		if is_se:
+			h, w, s, e, nn = b3_f2w(West, South, East, North, measure(), s, measure(South), measure(East), e)
+		else:
+			h, w, s, e, nn = b3_f2w(West, South, East, North, measure(), measure(West), w, nn, measure(North))
+	move(d1)
+	move(d2)
 	if is_se:
-		move(d1)
-		move(d2)
-		h, w, s, e, nn = b3_f2w(West, South, East, North, measure(), s, measure(South), measure(East), e)
-		move(d1)
-		move(d2)
-		h, w, s, e, nn = b3_f2w(West, South, East, North, measure(), s, measure(South), measure(East), e)
-		move(d1)
-		move(d2)
 		return s, e
-	move(d1)
-	move(d2)
-	h, w, s, e, nn = b3_f2w(West, South, East, North, measure(), measure(West), w, nn, measure(North))
-	move(d1)
-	move(d2)
-	h, w, s, e, nn = b3_f2w(West, South, East, North, measure(), measure(West), w, nn, measure(North))
-	move(d1)
-	move(d2)
 	return w, nn
 def _free_slot_21(src_c, dst_c, lim):
 	if src_c == dst_c:
@@ -13678,7 +13615,10 @@ def b3_job16(i, d, a):
 	wd, R, can_wat, cl0, wf_sh, t_r0 = a
 	w0 = num_items(ITEM_WEIRD_SUBSTANCE)
 	w_fast = wd and R >= 7
-	rl, x0, y0, sx, sy, par, ng = ((5, 10, 9, 10, 9, 0, 0), (4, 2, 1, 2, 1, 0, 1), (2, 14, 9, 15, 10, 3, 1), (2, 5, 14, 6, 15, 2, 1), (2, 10, 1, 9, 0, 1, 1), (5, 5, 6, 5, 6, 1, 0), (3, 13, 2, 15, 2, 1, 1), (1, 8, 7, 8, 7, 2, 0), (1, 9, 14, 9, 14, 1, 0), (2, 1, 6, 0, 5, 0, 1), (1, 6, 1, 6, 1, 0, 0), (0, 1, 10, 1, 10, 1, 0), (3, 0, 14, 0, 13, 2, 1), (1, 3, 12, 3, 12, 2, 0), (0, 14, 5, 14, 5, 0, 0), (4, 13, 14, 13, 14, 1, 1))[i]
+	_hx = HEX_CHAR_TO_INT
+	_cs = '5a9a90042121012e9fa3125e6f212a1901155656103d2f211187872019e9e102160501161610001a1a1030e0d2113c3c200e5e5004dede11'
+	_o = i * 7
+	rl, x0, y0, sx, sy, par, ng = _hx[_cs[_o]], _hx[_cs[_o + 1]], _hx[_cs[_o + 2]], _hx[_cs[_o + 3]], _hx[_cs[_o + 4]], _hx[_cs[_o + 5]], _hx[_cs[_o + 6]]
 	need_go = ng == 1
 	if rl == 1:
 		if par >= 1:
@@ -14400,7 +14340,6 @@ def mz_serve_r(gold_goal, gold_per_treasure, substance_cost, starting_gold, shou
 				_w0 = MAZE_SPAWNED_HELPER_DRONE
 				MAZE_MIDRUN_BUY_GOLD = 0
 				MAZE_MY_DRONE_ID = 1
-				MAZE_LOST_WAIT_SECS = 0
 				MAZE_SPAWNED_HELPER_DRONE = None
 				MAZE_WAITING_TILE = _kh
 				MAZE_PATHS_NEED_REBUILD = True
@@ -14453,7 +14392,6 @@ def mz_explore3(si):
 	n = MAZE_SIZE
 	global DIR_TILE_INDEX_OFFSET
 	DIR_TILE_INDEX_OFFSET = [n, 1, -n, -1]
-	me = MAZE_MY_DRONE_ID
 	c = get_pos_x() + get_pos_y() * n
 	root = c
 	rx0 = c % n
@@ -15427,10 +15365,10 @@ def m6_blk_setup():
 			if ek == 0:
 				j1 = e[1]
 				m1 = e[2]
-				r_ln[j1][m1], r_le[j1][m1], r_rs[j1][m1], r_rw[j1][m1], rpos[j1][m1] = e[3], e[4], e[5], e[6], e[7]
+				r_ln[j1][m1], r_le[j1][m1], r_rs[j1][m1], r_rw[j1][m1], rpos[j1][m1] = e[3:]
 			elif ek == 1:
 				ct, m1 = e[1], e[2]
-				cby[2 * ct][m1], cby[2 * ct + 1][m1], cpos[ct][m1] = e[3], e[4], e[5]
+				cby[2 * ct][m1], cby[2 * ct + 1][m1], cpos[ct][m1] = e[3:]
 			elif ek == 3:
 				_cnb_r, _cnb_c = e[1]
 			else:
@@ -15464,8 +15402,7 @@ def m6_blk_setup():
 					nbv = None
 					if nbp != None:
 						nbv = nbp[loc_m]
-					a0, a1, a2, a3, a4, a5, a6, a7, a8 = arr[loc_m]
-					arr[loc_m] = a0, a1, a2, a3, a4, a5, a6, a7, a8, dvp[loc_m], nbv, tbp, rpp, arr
+					arr[loc_m] += dvp[loc_m], nbv, tbp, rpp, arr
 	rby = []
 	for sg in range(8):
 		row = []
@@ -16213,25 +16150,7 @@ def leg(head_tile, apple_tile, step_count, snake_length):
 	while head_tile != apple_tile:
 		delta_x = apple_x - tile_x_table[head_tile]
 		delta_y = apple_y - tile_y_table[head_tile]
-		if delta_x > 0:
-			order_index = 0
-			abs_delta_x = delta_x
-		elif delta_x < 0:
-			order_index = 6
-			abs_delta_x = -delta_x
-		else:
-			order_index = 12
-			abs_delta_x = 0
-		if delta_y < 0:
-			order_index += 2
-			abs_delta_y = -delta_y
-		elif delta_y:
-			abs_delta_y = delta_y
-		else:
-			order_index += 4
-			abs_delta_y = 0
-		if abs_delta_x < abs_delta_y:
-			order_index += 1
+		order_index = ((12, 6)[delta_x < 0], 0)[delta_x > 0] + ((4, 2)[delta_y < 0], 0)[delta_y > 0] + (abs(delta_x) < abs(delta_y))
 		head_neighbors = neighbor_table[head_tile]
 		chosen_dir_index = -1
 		fallback_dir_index = -1
