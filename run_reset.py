@@ -538,14 +538,11 @@ def e_3_c2_c0(lp_q, lp_i, lp_p, lp_fp, lp_rp, home, hx, hy, n, n1, nn_n, own, ow
 		lp_q = lp_q[lp_i:]
 		lp_i = 0
 	fp_lim = (7, 12)[n == 12]
-	lmi = True
 	lqa = lp_q.append
 	for x in lp_q:
-		if lmi:
-			t3 = measure()
-			if t3 in own_t:
-				return True, t3, lp_q, lp_i, lp_p, lp_fp, lp_rp
-		lmi = not lmi
+		t3 = measure()
+		if t3 in own_t:
+			return True, t3, lp_q, lp_i, lp_p, lp_fp, lp_rp
 		lp_i += 1
 		px, rx, lpx, fpx = lp_p[x]
 		axl = adj[x]
@@ -572,7 +569,6 @@ def e_3_c2_c0(lp_q, lp_i, lp_p, lp_fp, lp_rp, home, hx, hy, n, n1, nn_n, own, ow
 						prb[x] = pr0
 					else:
 						prb[x] = ()
-				lmi = True
 		elif lpx >= lp_race:
 			continue
 		lpx1 = lpx + 1
@@ -709,17 +705,13 @@ def e_3_c1g(own, paths, home, gdiv, cur_t, wk_set):
 			if v not in paths:
 				return None
 	no_d3 = True
-	chk = 3
 	for v in own:
-		chk -= 1
-		if not chk:
-			chk = 3
-			loc_t = measure()
-			if wk_set:
-				if loc_t in wk_set:
-					return False, loc_t
-			elif loc_t != cur_t:
+		loc_t = measure()
+		if wk_set:
+			if loc_t in wk_set:
 				return False, loc_t
+		elif loc_t != cur_t:
+			return False, loc_t
 		p0, r0, lv, _f = paths[v]
 		med_home_s += lv
 		dv = len(ad[v])
@@ -2318,7 +2310,7 @@ def mz12_vcut(ord_l, cn, pd, root, q, mw, buy_g, need_sub):
 	bv = abs(bc - targ)
 	stp = tot
 	if mw:
-		stp = 12
+		stp = 4
 	if bv:
 		lo = targ - bv
 		hi = targ + bv
@@ -2627,12 +2619,10 @@ def mz12_step_vor8(mw, buy_g):
 			s_adj[x] = [px]
 			s_adj[px].append(x)
 			idx += 1
-			chk += 1
-			if chk >= 3:
-				chk = 0
-				MAZE_VOR8_TMP[2] = idx
-				if mw and (measure() in mw or buy_g and num_items(ITEM_GOLD) >= buy_g):
-					return False
+			MAZE_VOR8_TMP[2] = idx
+			if mw and (measure() in mw or buy_g and num_items(ITEM_GOLD) >= buy_g):
+				return False
+
 		cn = MAZE_BRANCH_SIZES
 		_ip4, _istk = MAZE_INIT_P4
 		MAZE_VOR8_TMP = [s_adj, cn, list(_istk), list(_ip4)]
@@ -2705,12 +2695,10 @@ def mz12_step_vor8(mw, buy_g):
 				if y not in vo8:
 					vo8[y] = ox
 					q.append(y)
-			chk += 1
-			if chk >= 3:
-				chk = 0
-				MAZE_VOR8_TMP[6] = qi
-				if mw and (measure() in mw or buy_g and num_items(ITEM_GOLD) >= buy_g):
-					return False
+			MAZE_VOR8_TMP[6] = qi
+			if mw and (measure() in mw or buy_g and num_items(ITEM_GOLD) >= buy_g):
+				return False
+
 		o8 = []
 		ot8 = []
 		os8 = []
@@ -2742,7 +2730,7 @@ def mz12_step_vor8(mw, buy_g):
 				os8[oid][kt] = u
 			u += 1
 			chk += 1
-			if chk >= 6:
+			if chk >= 2:
 				chk = 0
 				MAZE_VOR8_TMP[6] = u
 				if mw and (measure() in mw or buy_g and num_items(ITEM_GOLD) >= buy_g):
@@ -7590,15 +7578,7 @@ def farm(target_item, target_amount):
 				wh = spawn_drone(_free_slot_8, weird_needed, start_tiles, 8, maze_weird_cost, target_amount)
 				if wh:
 					wsub_job(0, 2, weird_needed)
-					_t0 = get_time()
-					_step_s = 200 / (400 * 1.5 ** num_unlocked(Unlocks.Speed))
-					if num_items(ITEM_POWER) > 0:
-						_step_s *= 0.50
-					_rt = _t0 + 3.0 * _step_s
-					root_tile = start_tiles[0]
-					go_n(root_tile % 8, root_tile // 8, 8)
-					while get_time() < _rt:
-						continue
+					start_tile_owners = {}
 					_et = get_entity_type()
 					while _et != ENTITY_HEDGE and _et != ENTITY_TREASURE:
 						if _et != ENTITY_BUSH:
@@ -8687,15 +8667,12 @@ def mz_relax_bfs(wk, paths, race, own_t, d2mv, fast_p=None, race_p=None):
 							race_p[xy[y]] = py
 					qa(y)
 	pref = None
-	mi = True
 	if has_fp:
 		for x2 in q:
-			if mi:
-				t3 = measure()
-				if t3 in own_t:
-					pref = t3
-					break
-			mi = not mi
+			t3 = measure()
+			if t3 in own_t:
+				pref = t3
+				break
 			px, rx, lpx, fpx = paths[x2]
 			L = lpx + 1
 			for y in adj[x2]:
@@ -8717,12 +8694,10 @@ def mz_relax_bfs(wk, paths, race, own_t, d2mv, fast_p=None, race_p=None):
 				qa(y)
 	else:
 		for x2 in q:
-			if mi:
-				t3 = measure()
-				if t3 in own_t:
-					pref = t3
-					break
-			mi = not mi
+			t3 = measure()
+			if t3 in own_t:
+				pref = t3
+				break
 			px, rx, lpx, fpx = paths[x2]
 			L = lpx + 1
 			for y in adj[x2]:
@@ -9593,7 +9568,7 @@ def mz_serve3(goal, per, cost, g0, park):
 					if c in paths:
 						pk, crp, lpk, _f = paths[c]
 						has_crp = True
-						if lpk <= 5:
+						if lpk <= 7:
 							for d in pk:
 								move(d)
 							cur = c
@@ -9609,7 +9584,7 @@ def mz_serve3(goal, per, cost, g0, park):
 						mz_walk(cur, c, 9999)
 						cur = c
 				else:
-					cur, has_crp, crp, oab, oat = mz_walk_off(cur, c, t, 5, ap_p, dmv, paths)
+					cur, has_crp, crp, oab, oat = mz_walk_off(cur, c, t, 7, ap_p, dmv, paths)
 					if oab:
 						cur, ow0, med_st = e_4_d3_w(get_pos_x() + get_pos_y() * n, home, oat, own_t, own_s, prb, tm, paths, pend_wk, med_st, can_med, n, n1, nn_n)
 						if ow0:
@@ -10123,6 +10098,12 @@ def mz_med_b2(med_cands, med_ci, med_q, med_nq2, med_v0, med_lb, med_rem, med_pa
 	while med_ci < mc_n:
 		pruned = False
 		if not med_q:
+			loc_t3 = measure()
+			if m_cont:
+				if loc_t3 in mwake:
+					return True, loc_t3, med_ci, None, None, med_v0, med_lb, med_rem, med_par, med_best_s, med_best_v
+			elif loc_t3 not in t1:
+				return True, loc_t3, med_ci, None, None, med_v0, med_lb, med_rem, med_par, med_best_s, med_best_v
 			med_v0 = med_cands[med_ci]
 			med_lb = own_m1
 			med_rem = own_m1
@@ -10215,17 +10196,10 @@ def _free_slot_8(weird_goal, start_tiles, maze_size, substance_cost, gold_goal):
 	MAZE_SIZE = maze_size
 	DIR_TILE_INDEX_OFFSET = [maze_size, 1, -maze_size, -1]
 	wsub_job(1, 2, weird_goal)
-	start_tile_owners = mz_sto(start_tiles)
-	root_tile = start_tiles[1]
-	_et = get_entity_type()
-	if _et != ENTITY_HEDGE and _et != ENTITY_TREASURE:
-		go_n(root_tile % maze_size, root_tile // maze_size, maze_size)
 	entity_type = get_entity_type()
 	while entity_type != ENTITY_HEDGE and entity_type != ENTITY_TREASURE:
 		entity_type = get_entity_type()
-	if get_pos_x() + get_pos_y() * maze_size != root_tile:
-		mz_seek(root_tile, False)
-	return mz_explore_edges(1, start_tile_owners, maze_size, substance_cost, gold_goal, False)
+	return mz_explore_edges(1, {}, maze_size, substance_cost, gold_goal, False)
 WRAP_DISTANCE_BY_SIZE[8], WRAP_DISTANCE_BY_SIZE[12], WRAP_DISTANCE_BY_SIZE[16] = (0, 1, 2, 3, 4, 3, 2, 1), (0, 1, 2, 3, 4, 5, 6, 5, 4, 3, 2, 1), (0, 1, 2, 3, 4, 5, 6, 7, 8, 7, 6, 5, 4, 3, 2, 1)
 def mh_12_tr(idx, w1_t, loc, cs, wt, req, reqc):
 	mt = False
@@ -10992,59 +10966,82 @@ def b3_pk(v0, v1, v2, v3, v4, v5, v6, v7, vlo, vhi):
 	cur = 0
 	first0 = True
 	while True:
-		if cur == 0:
-			if first0:
-				first0 = False
+		if cur >= 3:
+			if cur == 3:
+				v3, v2, v4, v5 = b3_1l2u_hi(North, South, West, v3, v2, v4, v5)
+				if v1 > v2:
+					move(North)
+					cur = 2
+				elif v5 > v6 or v5 > v7:
+					move(West)
+					cur = 5
+				elif v4 > v6:
+					move(South)
+					move(West)
+					cur = 6
+				elif v0 > v1:
+					b3_mv2(North)
+					cur = 1
+				elif vlo > v0 or v0 > vhi:
+					b3_mv3(North)
+					cur = 0
+				else:
+					return
+			elif cur == 5:
+				v5, v3, v6, v7 = b3_1l2u_hi(East, South, West, v5, v3, v6, v7)
+				if v2 > v3 or v3 > v4:
+					move(East)
+					cur = 3
+				elif v4 > v6:
+					move(South)
+					cur = 6
+				elif v1 > v2:
+					move(East)
+					move(North)
+					cur = 2
+				elif v0 > v1:
+					move(East)
+					b3_mv2(North)
+					cur = 1
+				elif vlo > v0 or v0 > vhi:
+					move(East)
+					b3_mv3(North)
+					cur = 0
+				else:
+					return
 			else:
-				vlo = 9 - measure(North)
-				vhi = 9 - measure(West)
-			v0, vlo, v1, vhi = b3_1l2u_hi(North, South, West, v0, vlo, v1, vhi)
-			v0 = 9 - measure()
-			vlo = 9 - measure(North)
-			v1 = 9 - measure(South)
-			vhi = 9 - measure(West)
-			if vlo > v0 or v0 > v1 or v0 > vhi:
-				continue
-			if v0 > v1 or v1 > v2:
-				move(South)
-				cur = 1
-			elif v2 > v3:
-				b3_mv2(South)
-				cur = 2
-			elif v3 > v4 or v3 > v5:
-				b3_mv3(South)
-				cur = 3
-			elif v5 > v6 or v5 > v7:
-				b3_mv3(South)
-				move(West)
-				cur = 5
-			elif v4 > v6:
-				b3_mv4(South)
-				move(West)
-				cur = 6
-			else:
-				return
-		elif cur == 1:
-			v1, v0, v2 = b3_w75(North, South, v1, v0, v2)
-			if vlo > v0 or v0 > vhi:
-				move(North)
-				cur = 0
-			elif v2 > v3:
-				move(South)
-				cur = 2
-			elif v3 > v4 or v3 > v5:
-				b3_mv2(South)
-				cur = 3
-			elif v5 > v6 or v5 > v7:
-				b3_mv2(South)
-				move(West)
-				cur = 5
-			elif v4 > v6:
-				b3_mv3(South)
-				move(West)
-				cur = 6
-			else:
-				return
+				if v4 > v6 and v4 >= v5:
+					swap(East)
+					t = v6
+					v6 = v4
+					v4 = t
+				elif v5 > v6:
+					swap(North)
+					t = v6
+					v6 = v5
+					v5 = t
+				if v3 > v5 or v5 > v7:
+					move(North)
+					cur = 5
+				elif v2 > v3 or v3 > v4:
+					move(North)
+					move(East)
+					cur = 3
+				elif v1 > v2:
+					move(East)
+					b3_mv2(North)
+					cur = 2
+				elif v0 > v1:
+					move(East)
+					b3_mv3(North)
+					cur = 1
+				elif vlo > v0 or v0 > vhi:
+					move(East)
+					b3_mv4(North)
+					cur = 0
+				else:
+					return
+
 		elif cur == 2:
 			v2, v1, v3 = b3_w75(North, South, v2, v1, v3)
 			if v0 > v1:
@@ -11066,78 +11063,59 @@ def b3_pk(v0, v1, v2, v3, v4, v5, v6, v7, vlo, vhi):
 				cur = 6
 			else:
 				return
-		elif cur == 3:
-			v3, v2, v4, v5 = b3_1l2u_hi(North, South, West, v3, v2, v4, v5)
-			if v1 > v2:
+
+		elif cur == 1:
+			v1, v0, v2 = b3_w75(North, South, v1, v0, v2)
+			if vlo > v0 or v0 > vhi:
 				move(North)
+				cur = 0
+			elif v2 > v3:
+				move(South)
 				cur = 2
+			elif v3 > v4 or v3 > v5:
+				b3_mv2(South)
+				cur = 3
 			elif v5 > v6 or v5 > v7:
+				b3_mv2(South)
 				move(West)
 				cur = 5
 			elif v4 > v6:
-				move(South)
+				b3_mv3(South)
 				move(West)
 				cur = 6
-			elif v0 > v1:
-				b3_mv2(North)
-				cur = 1
-			elif vlo > v0 or v0 > vhi:
-				b3_mv3(North)
-				cur = 0
 			else:
 				return
-		elif cur == 5:
-			v5, v3, v6, v7 = b3_1l2u_hi(East, South, West, v5, v3, v6, v7)
-			if v2 > v3 or v3 > v4:
-				move(East)
-				cur = 3
-			elif v4 > v6:
-				move(South)
-				cur = 6
-			elif v1 > v2:
-				move(East)
-				move(North)
-				cur = 2
-			elif v0 > v1:
-				move(East)
-				b3_mv2(North)
-				cur = 1
-			elif vlo > v0 or v0 > vhi:
-				move(East)
-				b3_mv3(North)
-				cur = 0
-			else:
-				return
+
 		else:
-			if v4 > v6 and v4 >= v5:
-				swap(East)
-				t = v6
-				v6 = v4
-				v4 = t
-			elif v5 > v6:
-				swap(North)
-				t = v6
-				v6 = v5
-				v5 = t
-			if v3 > v5 or v5 > v7:
-				move(North)
-				cur = 5
-			elif v2 > v3 or v3 > v4:
-				move(North)
-				move(East)
-				cur = 3
-			elif v1 > v2:
-				move(East)
-				b3_mv2(North)
-				cur = 2
-			elif v0 > v1:
-				move(East)
-				b3_mv3(North)
+			if first0:
+				first0 = False
+			else:
+				vlo = 9 - measure(North)
+				vhi = 9 - measure(West)
+			v0, vlo, v1, vhi = b3_1l2u_hi(North, South, West, v0, vlo, v1, vhi)
+			v0 = 9 - measure()
+			vlo = 9 - measure(North)
+			v1 = 9 - measure(South)
+			vhi = 9 - measure(West)
+			if vlo > v0 or v0 > v1 or v0 > vhi:
+				continue
+			if v1 > v2:
+				move(South)
 				cur = 1
-			elif vlo > v0 or v0 > vhi:
-				move(East)
-				b3_mv4(North)
-				cur = 0
+			elif v2 > v3:
+				b3_mv2(South)
+				cur = 2
+			elif v3 > v4 or v3 > v5:
+				b3_mv3(South)
+				cur = 3
+			elif v5 > v6 or v5 > v7:
+				b3_mv3(South)
+				move(West)
+				cur = 5
+			elif v4 > v6:
+				b3_mv4(South)
+				move(West)
+				cur = 6
 			else:
 				return
 def b3_pk_f5(dir_toward_larger, dir_toward_smaller, step_back_dir):
@@ -11208,11 +11186,16 @@ def b3_pk_f3(r, rm1, gt, w0_r, wf_sh, rl, need_go, x0, y0):
 		if ws_now < 83500:
 			if get_time() > gt - 0.004:
 				dw = w0_r - ws_now
-				if dw >= 28 or ws_now < 78000 and (dw >= 27 or dw >= 26 and ws_now < 2000 * r + 10000):
-					return b3_f3_u2(gt + 0.024, go_after, x0, y0)
+				if dw >= 26:
+					if dw >= 28 or ws_now < 78000 and (dw >= 27 or ws_now < 2000 * r + 10000):
+						return b3_f3_u2(gt + 0.024, go_after, x0, y0)
 			if ws_now < 78000:
-				if rl < 2 and (r < 10 and not wf_sh or r >= 34 and ws_now < 73000) or r >= 37 and ws_now < 73000:
-					return b3_f3_u2(gt + 0.024, go_after, x0, y0)
+				if r < 10:
+					if not rl and not wf_sh:
+						return b3_f3_u2(gt + 0.024, go_after, x0, y0)
+				elif r >= 34 and ws_now < 73000:
+					if not rl or r >= 37:
+						return b3_f3_u2(gt + 0.024, go_after, x0, y0)
 		while get_time() < t1:
 			continue
 		use_item(ITEM_WEIRD_SUBSTANCE)
@@ -11317,28 +11300,91 @@ def b3_f2w(d_l1, d_l2, d_u1, d_u2, c, l1, l2, u1, u2):
 def b3_pk_f2(d_e, d_w, d_n, d_s, rev, v0, v1, v2, v3, v4, v5, v6, v7, v8, v9, v10, v11):
 	cur = 3
 	while True:
-		if cur == 3:
-			v3, v2, v4, v7 = b3_1l2u_hi(d_w, d_e, d_n, v3, v2, v4, v7)
-			if v1 > v2 or v2 > v6:
-				move(d_w)
-				cur = 2
-			elif v5 > v6 or v6 > v7 or v6 > v10:
-				move(d_w)
-				move(d_n)
-				cur = 6
-			elif v0 > v1 or v1 > v5:
-				b3_mv2(d_w)
-				cur = 1
-			elif v5 > v9:
-				b3_mv2(d_w)
-				move(d_n)
-				cur = 5
-			elif v8 > v9 or v9 > v10 or v9 > v11:
-				b3_mv2(d_w)
-				b3_mv2(d_n)
-				cur = 9
+		if cur >= 5:
+			if cur == 6:
+				v6, v5, v2, v7, v10 = b3_f2w(d_w, d_s, d_e, d_n, v6, v5, v2, v7, v10)
+				if v1 > v5 or v5 > v9:
+					move(d_w)
+					cur = 5
+				elif v1 > v2 or v2 > v3:
+					move(d_s)
+					cur = 2
+				elif v8 > v9 or v9 > v10 or v9 > v11:
+					move(d_w)
+					move(d_n)
+					cur = 9
+				elif v3 > v4 or v3 > v7:
+					move(d_e)
+					move(d_s)
+					cur = 3
+				elif v0 > v1:
+					move(d_w)
+					move(d_s)
+					cur = 1
+				else:
+					return
+			elif cur == 5:
+				v5, v1, v6, v9 = b3_1l2u_hi(d_s, d_e, d_n, v5, v1, v6, v9)
+				if v2 > v6 or v6 > v7 or v6 > v10:
+					move(d_e)
+					cur = 6
+				elif v8 > v9 or v9 > v10 or v9 > v11:
+					move(d_n)
+					cur = 9
+				elif v0 > v1 or v1 > v2:
+					move(d_s)
+					cur = 1
+				elif v2 > v3:
+					move(d_e)
+					move(d_s)
+					cur = 2
+				elif v3 > v4 or v3 > v7:
+					b3_mv2(d_e)
+					move(d_s)
+					cur = 3
+				else:
+					return
 			else:
-				return
+				v8 = measure(d_w)
+				v11 = measure(d_n)
+				if rev:
+					v8 = 9 - v8
+					v11 = 9 - v11
+				v9, v8, v5, v10, v11 = b3_f2w(d_w, d_s, d_e, d_n, v9, v8, v5, v10, v11)
+				v9 = measure()
+				v8 = measure(d_w)
+				v5 = measure(d_s)
+				v10 = measure(d_e)
+				v11 = measure(d_n)
+				if rev:
+					v9 = 9 - v9
+					v8 = 9 - v8
+					v5 = 9 - v5
+					v10 = 9 - v10
+					v11 = 9 - v11
+				if v8 > v9 or v5 > v9 or v9 > v10 or v9 > v11:
+					continue
+				if v1 > v5 or v5 > v6:
+					move(d_s)
+					cur = 5
+				elif v2 > v6 or v6 > v7 or v6 > v10:
+					move(d_e)
+					move(d_s)
+					cur = 6
+				elif v0 > v1 or v1 > v2:
+					b3_mv2(d_s)
+					cur = 1
+				elif v2 > v3:
+					move(d_e)
+					b3_mv2(d_s)
+					cur = 2
+				elif v3 > v4 or v3 > v7:
+					b3_mv2(d_e)
+					b3_mv2(d_s)
+					cur = 3
+				else:
+					return
+
 		elif cur == 2:
 			v2, v1, v3, v6 = b3_1l2u_hi(d_w, d_e, d_n, v2, v1, v3, v6)
 			if v5 > v6 or v6 > v7 or v6 > v10:
@@ -11360,7 +11406,31 @@ def b3_pk_f2(d_e, d_w, d_n, d_s, rev, v0, v1, v2, v3, v4, v5, v6, v7, v8, v9, v1
 				cur = 9
 			else:
 				return
-		elif cur == 1:
+
+		elif cur == 3:
+			v3, v2, v4, v7 = b3_1l2u_hi(d_w, d_e, d_n, v3, v2, v4, v7)
+			if v1 > v2 or v2 > v6:
+				move(d_w)
+				cur = 2
+			elif v5 > v6 or v6 > v7 or v6 > v10:
+				move(d_w)
+				move(d_n)
+				cur = 6
+			elif v0 > v1 or v1 > v5:
+				b3_mv2(d_w)
+				cur = 1
+			elif v5 > v9:
+				b3_mv2(d_w)
+				move(d_n)
+				cur = 5
+			elif v8 > v9 or v9 > v10 or v9 > v11:
+				b3_mv2(d_w)
+				b3_mv2(d_n)
+				cur = 9
+			else:
+				return
+
+		else:
 			v1, v0, v2, v5 = b3_1l2u_hi(d_w, d_e, d_n, v1, v0, v2, v5)
 			if v2 > v3 or v2 > v6:
 				move(d_e)
@@ -11377,89 +11447,6 @@ def b3_pk_f2(d_e, d_w, d_n, d_s, rev, v0, v1, v2, v3, v4, v5, v6, v7, v8, v9, v1
 				cur = 9
 			elif v3 > v4 or v3 > v7:
 				b3_mv2(d_e)
-				cur = 3
-			else:
-				return
-		elif cur == 5:
-			v5, v1, v6, v9 = b3_1l2u_hi(d_s, d_e, d_n, v5, v1, v6, v9)
-			if v2 > v6 or v6 > v7 or v6 > v10:
-				move(d_e)
-				cur = 6
-			elif v8 > v9 or v9 > v10 or v9 > v11:
-				move(d_n)
-				cur = 9
-			elif v0 > v1 or v1 > v2:
-				move(d_s)
-				cur = 1
-			elif v2 > v3:
-				move(d_e)
-				move(d_s)
-				cur = 2
-			elif v3 > v4 or v3 > v7:
-				b3_mv2(d_e)
-				move(d_s)
-				cur = 3
-			else:
-				return
-		elif cur == 6:
-			v6, v5, v2, v7, v10 = b3_f2w(d_w, d_s, d_e, d_n, v6, v5, v2, v7, v10)
-			if v1 > v5 or v5 > v9:
-				move(d_w)
-				cur = 5
-			elif v1 > v2 or v2 > v3:
-				move(d_s)
-				cur = 2
-			elif v8 > v9 or v9 > v10 or v9 > v11:
-				move(d_w)
-				move(d_n)
-				cur = 9
-			elif v3 > v4 or v3 > v7:
-				move(d_e)
-				move(d_s)
-				cur = 3
-			elif v0 > v1:
-				move(d_w)
-				move(d_s)
-				cur = 1
-			else:
-				return
-		else:
-			v8 = measure(d_w)
-			v11 = measure(d_n)
-			if rev:
-				v8 = 9 - v8
-				v11 = 9 - v11
-			v9, v8, v5, v10, v11 = b3_f2w(d_w, d_s, d_e, d_n, v9, v8, v5, v10, v11)
-			v9 = measure()
-			v8 = measure(d_w)
-			v5 = measure(d_s)
-			v10 = measure(d_e)
-			v11 = measure(d_n)
-			if rev:
-				v9 = 9 - v9
-				v8 = 9 - v8
-				v5 = 9 - v5
-				v10 = 9 - v10
-				v11 = 9 - v11
-			if v8 > v9 or v5 > v9 or v9 > v10 or v9 > v11:
-				continue
-			if v1 > v5 or v5 > v6:
-				move(d_s)
-				cur = 5
-			elif v2 > v6 or v6 > v7 or v6 > v10:
-				move(d_e)
-				move(d_s)
-				cur = 6
-			elif v0 > v1 or v1 > v2:
-				b3_mv2(d_s)
-				cur = 1
-			elif v2 > v3:
-				move(d_e)
-				b3_mv2(d_s)
-				cur = 2
-			elif v3 > v4 or v3 > v7:
-				b3_mv2(d_e)
-				b3_mv2(d_s)
 				cur = 3
 			else:
 				return
@@ -11481,35 +11468,26 @@ def b3_fm2():
 		north_size = measure(North)
 	b3_f2w(West, South, East, North, center_size, west_size, south_size, east_size, north_size)
 def b3_fm3():
-	while True:
-		center_size = measure()
-		west_size = measure(West)
-		while west_size == None:
-			west_size = measure(West)
-		south_size = measure(South)
-		while south_size == None:
-			south_size = measure(South)
-		if west_size > south_size:
-			if west_size > center_size:
-				swap(West)
-				continue
-		elif south_size > center_size:
-			swap(South)
-			continue
-		east_size = measure(East)
-		while east_size == None:
-			east_size = measure(East)
-		north_size = measure(North)
-		while north_size == None:
-			north_size = measure(North)
-		if east_size < north_size:
-			if east_size < center_size:
-				swap(East)
-				continue
-		elif north_size < center_size:
-			swap(North)
-			continue
-		break
+	w = measure(West)
+	while w == None:
+		w = measure(West)
+	s = measure(South)
+	while s == None:
+		s = measure(South)
+	e = measure(East)
+	while e == None:
+		e = measure(East)
+	n = measure(North)
+	while n == None:
+		n = measure(North)
+	c = measure()
+	while w > c or s > c or e < c or n < c:
+		b3_f2w(West, South, East, North, c, w, s, e, n)
+		c = measure()
+		w = measure(West)
+		s = measure(South)
+		e = measure(East)
+		n = measure(North)
 def _free_slot_22(c, t, nt, g_now, per, cost, gs_lim, last, n, n1, dmv, tm, own_t, pend_wk):
 	if not nt or g_now >= gs_lim:
 		return c, g_now, last, None
@@ -11546,43 +11524,38 @@ def _free_slot_22(c, t, nt, g_now, per, cost, gs_lim, last, n, n1, dmv, tm, own_
 		return c, g_now, last, nt2
 	return c, g_now, last, None
 def b3_fm_nn(hw, hs, he, hn):
-	while True:
+	w = -1
+	if hw:
+		w = measure(West)
+		while w == None:
+			w = measure(West)
+	s = -1
+	if hs:
+		s = measure(South)
+		while s == None:
+			s = measure(South)
+	e = 10
+	if he:
+		e = measure(East)
+		while e == None:
+			e = measure(East)
+	n = 10
+	if hn:
+		n = measure(North)
+		while n == None:
+			n = measure(North)
+	c = measure()
+	while w > c or s > c or e < c or n < c:
+		b3_f2w(West, South, East, North, c, w, s, e, n)
 		c = measure()
-		w = -1
 		if hw:
 			w = measure(West)
-			while w == None:
-				w = measure(West)
-		s = -1
 		if hs:
 			s = measure(South)
-			while s == None:
-				s = measure(South)
-		if w > s:
-			if w > c:
-				swap(West)
-				continue
-		elif s > c:
-			swap(South)
-			continue
-		e = 10
 		if he:
 			e = measure(East)
-			while e == None:
-				e = measure(East)
-		n = 10
 		if hn:
 			n = measure(North)
-			while n == None:
-				n = measure(North)
-		if e < n:
-			if e < c:
-				swap(East)
-				continue
-		elif n < c:
-			swap(North)
-			continue
-		break
 def b3_rm(d):
 	v = measure(d)
 	while v == None or v > 9:
@@ -12551,7 +12524,7 @@ def b3_r5_tail(can_wat):
 	move(South)
 	move(East)
 	plant(ENTITY_CACTUS)
-	if can_wat and get_water() < 0.22 and num_items(ITEM_WATER) >= 4:
+	if get_water() < 0.22 and can_wat and num_items(ITEM_WATER) >= 4:
 		use_item(ITEM_WATER)
 	v9 = measure()
 	v8 = measure(South)
@@ -12572,7 +12545,7 @@ def b3_r5_tail(can_wat):
 		v5 = measure(West)
 		v10 = measure(North)
 	move(West)
-	if can_wat and get_water() < 0.22 and num_items(ITEM_WATER) >= 4:
+	if get_water() < 0.22 and can_wat and num_items(ITEM_WATER) >= 4:
 		use_item(ITEM_WATER)
 	c013 = False
 	v2 = 0
@@ -13310,47 +13283,200 @@ def b3_rl0_step(v0, v1, v2, v3, v4, v5, v6, v7, v8, v9, v10, v11, vlo, vhi):
 	cur = 0
 	first0 = True
 	while True:
-		if cur == 0:
-			if first0:
-				first0 = False
+		if cur >= 5:
+			if cur <= 6:
+				if cur == 5:
+					v5, v2, v6, v9 = b3_1l2u_hi(West, North, East, v5, v2, v6, v9)
+					if v8 > v9 or v9 > v10 or v9 > v11:
+						move(East)
+						cur = 9
+					elif v3 > v6 or v6 > v7 or v6 > v10:
+						move(North)
+						cur = 6
+					elif v1 > v2 or v2 > v3:
+						move(West)
+						cur = 2
+					elif v0 > v1:
+						move(West)
+						move(South)
+						cur = 1
+					elif v4 > v7:
+						b3_mv2(North)
+						cur = 7
+					elif v3 > v4:
+						move(West)
+						move(North)
+						cur = 3
+					elif vlo > v0 or v0 > vhi:
+						move(West)
+						b3_mv2(South)
+						cur = 0
+					else:
+						return
+				else:
+					v6, v3, v5, v7, v10 = b3_f2w(West, South, North, East, v6, v3, v5, v7, v10)
+					if v2 > v5 or v5 > v9:
+						move(South)
+						cur = 5
+					elif v4 > v7:
+						move(North)
+						cur = 7
+					elif v2 > v3 or v3 > v4:
+						move(West)
+						cur = 3
+					elif v8 > v9 or v9 > v10 or v9 > v11:
+						move(East)
+						move(South)
+						cur = 9
+					elif v1 > v2:
+						move(West)
+						move(South)
+						cur = 2
+					elif v0 > v1:
+						move(West)
+						b3_mv2(South)
+						cur = 1
+					elif vlo > v0 or v0 > vhi:
+						move(West)
+						b3_mv3(South)
+						cur = 0
+					else:
+						return
+			elif cur == 7:
+				if v4 > v7 and v4 >= v6:
+					swap(West)
+					t = v7
+					v7 = v4
+					v4 = t
+				elif v6 > v7:
+					swap(South)
+					t = v7
+					v7 = v6
+					v6 = t
+				if v3 > v6 or v5 > v6 or v6 > v10:
+					move(South)
+					cur = 6
+				elif v2 > v5 or v5 > v9:
+					b3_mv2(South)
+					cur = 5
+				elif v2 > v3 or v3 > v4:
+					move(West)
+					move(South)
+					cur = 3
+				elif v8 > v9 or v9 > v10 or v9 > v11:
+					move(East)
+					b3_mv2(South)
+					cur = 9
+				elif v1 > v2:
+					move(West)
+					b3_mv2(South)
+					cur = 2
+				elif v0 > v1:
+					move(West)
+					b3_mv3(South)
+					cur = 1
+				elif vlo > v0 or v0 > vhi:
+					move(West)
+					b3_mv4(South)
+					cur = 0
+				else:
+					return
 			else:
-				vlo = measure(South)
-				vhi = measure(East)
-			v0, vlo, v1, vhi = b3_1l2u_hi(South, North, East, v0, vlo, v1, vhi)
-			v0 = measure()
-			vlo = measure(South)
-			v1 = measure(North)
-			vhi = measure(East)
-			if vlo > v0 or v0 > v1 or v0 > vhi:
-				continue
-			if v0 > v1 or v1 > v2:
-				move(North)
-				cur = 1
-			elif v2 > v3 or v2 > v5:
-				b3_mv2(North)
-				cur = 2
-			elif v5 > v6 or v5 > v9:
-				b3_mv2(North)
-				move(East)
-				cur = 5
-			elif v3 > v4 or v3 > v6:
-				b3_mv3(North)
-				cur = 3
-			elif v8 > v9 or v9 > v10 or v9 > v11:
-				b3_mv2(North)
-				b3_mv2(East)
-				cur = 9
-			elif v6 > v7 or v6 > v10:
-				b3_mv3(North)
-				move(East)
-				cur = 6
-			elif v4 > v7:
-				b3_mv4(North)
-				move(East)
-				cur = 7
+				v8 = measure(South)
+				v11 = measure(East)
+				v9, v5, v8, v10, v11 = b3_f2w(West, South, North, East, v9, v5, v8, v10, v11)
+				v9 = measure()
+				v5 = measure(West)
+				v8 = measure(South)
+				v10 = measure(North)
+				v11 = measure(East)
+				if v5 > v9 or v8 > v9 or v9 > v10 or v9 > v11:
+					continue
+				if v2 > v5 or v5 > v6:
+					move(West)
+					cur = 5
+				elif v3 > v6 or v6 > v7 or v6 > v10:
+					move(West)
+					move(North)
+					cur = 6
+				elif v1 > v2 or v2 > v3:
+					b3_mv2(West)
+					cur = 2
+				elif v0 > v1:
+					b3_mv2(West)
+					move(South)
+					cur = 1
+				elif v4 > v7:
+					move(West)
+					b3_mv2(North)
+					cur = 7
+				elif v3 > v4:
+					b3_mv2(West)
+					move(North)
+					cur = 3
+				elif vlo > v0 or v0 > vhi:
+					b3_mv2(West)
+					b3_mv2(South)
+					cur = 0
+				else:
+					return
+		elif cur >= 2:
+			if cur == 2:
+				v2, v1, v3, v5 = b3_1l2u_hi(South, North, East, v2, v1, v3, v5)
+				if v5 > v6 or v5 > v9:
+					move(East)
+					cur = 5
+				elif v0 > v1:
+					move(South)
+					cur = 1
+				elif v3 > v4 or v3 > v6:
+					move(North)
+					cur = 3
+				elif v8 > v9 or v9 > v10 or v9 > v11:
+					b3_mv2(East)
+					cur = 9
+				elif vlo > v0 or v0 > vhi:
+					b3_mv2(South)
+					cur = 0
+				elif v6 > v7 or v6 > v10:
+					move(North)
+					move(East)
+					cur = 6
+				elif v4 > v7:
+					b3_mv2(North)
+					move(East)
+					cur = 7
+				else:
+					return
 			else:
-				return
-		elif cur == 1:
+				v3, v2, v4, v6 = b3_1l2u_hi(South, North, East, v3, v2, v4, v6)
+				if v5 > v6 or v6 > v7 or v6 > v10:
+					move(East)
+					cur = 6
+				elif v1 > v2 or v2 > v5:
+					move(South)
+					cur = 2
+				elif v5 > v9:
+					move(South)
+					move(East)
+					cur = 5
+				elif v4 > v7:
+					move(North)
+					move(East)
+					cur = 7
+				elif v0 > v1:
+					b3_mv2(South)
+					cur = 1
+				elif v8 > v9 or v9 > v10 or v9 > v11:
+					move(South)
+					b3_mv2(East)
+					cur = 9
+				elif vlo > v0 or v0 > vhi:
+					b3_mv3(South)
+					cur = 0
+				else:
+					return
+		elif cur:
 			v1, v0, v2 = b3_w75(South, North, v1, v0, v2)
 			if vlo > v0 or v0 > vhi:
 				move(South)
@@ -13379,194 +13505,45 @@ def b3_rl0_step(v0, v1, v2, v3, v4, v5, v6, v7, v8, v9, v10, v11, vlo, vhi):
 				cur = 7
 			else:
 				return
-		elif cur == 2:
-			v2, v1, v3, v5 = b3_1l2u_hi(South, North, East, v2, v1, v3, v5)
-			if v5 > v6 or v5 > v9:
-				move(East)
-				cur = 5
-			elif v0 > v1:
-				move(South)
-				cur = 1
-			elif v3 > v4 or v3 > v6:
-				move(North)
-				cur = 3
-			elif v8 > v9 or v9 > v10 or v9 > v11:
-				b3_mv2(East)
-				cur = 9
-			elif vlo > v0 or v0 > vhi:
-				b3_mv2(South)
-				cur = 0
-			elif v6 > v7 or v6 > v10:
-				move(North)
-				move(East)
-				cur = 6
-			elif v4 > v7:
-				b3_mv2(North)
-				move(East)
-				cur = 7
-			else:
-				return
-		elif cur == 3:
-			v3, v2, v4, v6 = b3_1l2u_hi(South, North, East, v3, v2, v4, v6)
-			if v5 > v6 or v6 > v7 or v6 > v10:
-				move(East)
-				cur = 6
-			elif v1 > v2 or v2 > v5:
-				move(South)
-				cur = 2
-			elif v5 > v9:
-				move(South)
-				move(East)
-				cur = 5
-			elif v4 > v7:
-				move(North)
-				move(East)
-				cur = 7
-			elif v0 > v1:
-				b3_mv2(South)
-				cur = 1
-			elif v8 > v9 or v9 > v10 or v9 > v11:
-				move(South)
-				b3_mv2(East)
-				cur = 9
-			elif vlo > v0 or v0 > vhi:
-				b3_mv3(South)
-				cur = 0
-			else:
-				return
-		elif cur == 5:
-			v5, v2, v6, v9 = b3_1l2u_hi(West, North, East, v5, v2, v6, v9)
-			if v8 > v9 or v9 > v10 or v9 > v11:
-				move(East)
-				cur = 9
-			elif v3 > v6 or v6 > v7 or v6 > v10:
-				move(North)
-				cur = 6
-			elif v1 > v2 or v2 > v3:
-				move(West)
-				cur = 2
-			elif v0 > v1:
-				move(West)
-				move(South)
-				cur = 1
-			elif v4 > v7:
-				b3_mv2(North)
-				cur = 7
-			elif v3 > v4:
-				move(West)
-				move(North)
-				cur = 3
-			elif vlo > v0 or v0 > vhi:
-				move(West)
-				b3_mv2(South)
-				cur = 0
-			else:
-				return
-		elif cur == 6:
-			v6, v3, v5, v7, v10 = b3_f2w(West, South, North, East, v6, v3, v5, v7, v10)
-			if v2 > v5 or v5 > v9:
-				move(South)
-				cur = 5
-			elif v4 > v7:
-				move(North)
-				cur = 7
-			elif v2 > v3 or v3 > v4:
-				move(West)
-				cur = 3
-			elif v8 > v9 or v9 > v10 or v9 > v11:
-				move(East)
-				move(South)
-				cur = 9
-			elif v1 > v2:
-				move(West)
-				move(South)
-				cur = 2
-			elif v0 > v1:
-				move(West)
-				b3_mv2(South)
-				cur = 1
-			elif vlo > v0 or v0 > vhi:
-				move(West)
-				b3_mv3(South)
-				cur = 0
-			else:
-				return
-		elif cur == 7:
-			if v4 > v7 and v4 >= v6:
-				swap(West)
-				t = v7
-				v7 = v4
-				v4 = t
-			elif v6 > v7:
-				swap(South)
-				t = v7
-				v7 = v6
-				v6 = t
-			if v3 > v6 or v5 > v6 or v6 > v10:
-				move(South)
-				cur = 6
-			elif v2 > v5 or v5 > v9:
-				b3_mv2(South)
-				cur = 5
-			elif v2 > v3 or v3 > v4:
-				move(West)
-				move(South)
-				cur = 3
-			elif v8 > v9 or v9 > v10 or v9 > v11:
-				move(East)
-				b3_mv2(South)
-				cur = 9
-			elif v1 > v2:
-				move(West)
-				b3_mv2(South)
-				cur = 2
-			elif v0 > v1:
-				move(West)
-				b3_mv3(South)
-				cur = 1
-			elif vlo > v0 or v0 > vhi:
-				move(West)
-				b3_mv4(South)
-				cur = 0
-			else:
-				return
+
 		else:
-			v8 = measure(South)
-			v11 = measure(East)
-			v9, v5, v8, v10, v11 = b3_f2w(West, South, North, East, v9, v5, v8, v10, v11)
-			v9 = measure()
-			v5 = measure(West)
-			v8 = measure(South)
-			v10 = measure(North)
-			v11 = measure(East)
-			if v5 > v9 or v8 > v9 or v9 > v10 or v9 > v11:
+			if first0:
+				first0 = False
+			else:
+				vlo = measure(South)
+				vhi = measure(East)
+			v0, vlo, v1, vhi = b3_1l2u_hi(South, North, East, v0, vlo, v1, vhi)
+			v0 = measure()
+			vlo = measure(South)
+			v1 = measure(North)
+			vhi = measure(East)
+			if vlo > v0 or v0 > v1 or v0 > vhi:
 				continue
-			if v2 > v5 or v5 > v6:
-				move(West)
-				cur = 5
-			elif v3 > v6 or v6 > v7 or v6 > v10:
-				move(West)
+			if v1 > v2:
 				move(North)
-				cur = 6
-			elif v1 > v2 or v2 > v3:
-				b3_mv2(West)
-				cur = 2
-			elif v0 > v1:
-				b3_mv2(West)
-				move(South)
 				cur = 1
-			elif v4 > v7:
-				move(West)
+			elif v2 > v3 or v2 > v5:
 				b3_mv2(North)
-				cur = 7
-			elif v3 > v4:
-				b3_mv2(West)
-				move(North)
+				cur = 2
+			elif v5 > v6 or v5 > v9:
+				b3_mv2(North)
+				move(East)
+				cur = 5
+			elif v3 > v4 or v3 > v6:
+				b3_mv3(North)
 				cur = 3
-			elif vlo > v0 or v0 > vhi:
-				b3_mv2(West)
-				b3_mv2(South)
-				cur = 0
+			elif v8 > v9 or v9 > v10 or v9 > v11:
+				b3_mv2(North)
+				b3_mv2(East)
+				cur = 9
+			elif v6 > v7 or v6 > v10:
+				b3_mv3(North)
+				move(East)
+				cur = 6
+			elif v4 > v7:
+				b3_mv4(North)
+				move(East)
+				cur = 7
 			else:
 				return
 def b3_rl1_cross(first_larger_dir, first_smaller_dir, second_larger_dir, second_smaller_dir):
