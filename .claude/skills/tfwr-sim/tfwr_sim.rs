@@ -53812,6 +53812,7 @@ mod fast_exec {
             }
             #[inline(always)]
             fn bind(&mut self, id: usize) {
+                debug_assert!(self.labels[id] == usize::MAX, "duplicate JIT label bind {}", id);
                 self.labels[id] = self.base_off + self.code.len();
             }
             fn resolve_fixups(&mut self) {
@@ -60664,24 +60665,6 @@ mod fast_exec {
                 a.or_rr(RAX, R9);
                 a.mov_rr(RSI, RAX);
                 a.jmp(lbl_k_have);
-                a.bind(lbl_k_imm);
-                a.cmp_rm(RSI, R15, OFF_NONE);
-                a.jcc(CC_E, lbl_k_have);
-                a.cmp_rm(RSI, R15, OFF_IMM_DIR);
-                a.jcc(CC_B, lbl_fb);
-                a.cmp_rm(RSI, R15, OFF_IMM_BUILTIN);
-                a.jcc(CC_B, lbl_k_have);
-                a.bind(lbl_k_neg0);
-                a.mov_rr(RAX, RSI);
-                a.add_rr(RAX, RAX);
-                a.jcc(CC_NE, lbl_k_have);
-                a.jmp(lbl_fb); // -0.0 -> fallback
-                a.bind(lbl_k_non_num);
-                a.cmp_rm(RSI, R15, OFF_IMM_PAIR2);
-                a.jcc(CC_B, lbl_k_imm);
-                a.cmp_rm(RSI, R15, OFF_HEAP);
-                a.jcc(CC_B, lbl_k_have); // IMM_PAIR2
-                a.jmp(lbl_fb);
                 a.bind(lbl_k_imm);
                 a.cmp_rm(RSI, R15, OFF_NONE);
                 a.jcc(CC_E, lbl_k_have);
