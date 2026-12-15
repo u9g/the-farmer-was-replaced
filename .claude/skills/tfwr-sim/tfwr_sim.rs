@@ -918,6 +918,58 @@ impl SysRandom {
     /// Load the 55-slot ring into 7 AVX2 registers rotated so lane 0 of r0 is slot `a` (1..=55).
     /// Uses the 8 unused padding slots `sa[56..64]` to mirror `sa[1..9]` (1 load + 1 store),
     /// then performs 7 branchless contiguous unaligned 256-bit loads! Zero branches, zero stack buffer.
+    /// In-register STLF-free rotated ring load for `collect_lt_thresh_all_buf_avx2`:
+    /// loads 7 contiguous 256-bit chunks from `sa[1..64]` without writing `sa[56..64]`, then
+    /// fixes up the at-most-one chunk that crosses `55 -> 1` in registers via `vpermd` + `vpblendvb`.
+    #[cfg(target_arch = "x86_64")]
+    #[target_feature(enable = "avx2")]
+    #[inline(always)]
+    unsafe fn load_ring_rot_nostlf_avx2(sa: *const i32, a: usize) -> [std::arch::x86_64::__m256i; 7] {
+        use std::arch::x86_64::*;
+        static ROT_HEAD_PERM: Align32<[[i32; 8]; 8]> = Align32([
+            [0, 1, 2, 3, 4, 5, 6, 7],
+            [1, 2, 3, 4, 5, 6, 7, 0],
+            [2, 3, 4, 5, 6, 7, 0, 1],
+            [3, 4, 5, 6, 7, 0, 1, 2],
+            [4, 5, 6, 7, 0, 1, 2, 3],
+            [5, 6, 7, 0, 1, 2, 3, 4],
+            [6, 7, 0, 1, 2, 3, 4, 5],
+            [7, 0, 1, 2, 3, 4, 5, 6],
+        ]);
+        macro_rules! ld {
+            ($k:expr) => {{
+                let p0 = a + 8 * $k;
+                let p = p0 - (((p0 >= 56) as usize) * 55);
+                _mm256_loadu_si256(sa.add(p) as *const __m256i)
+            }};
+        }
+        let mut r0 = ld!(0);
+        let mut r1 = ld!(1);
+        let mut r2 = ld!(2);
+        let mut r3 = ld!(3);
+        let mut r4 = ld!(4);
+        let mut r5 = ld!(5);
+        let mut r6 = ld!(6);
+        let k_wrap = (55 - a) >> 3;
+        let p_wrap = a + (k_wrap << 3);
+        if p_wrap > 48 {
+            let s = p_wrap - 48;
+            let v_head = _mm256_loadu_si256(sa.add(1) as *const __m256i);
+            let perm = _mm256_load_si256(ROT_HEAD_PERM.0.get_unchecked(s).as_ptr() as *const __m256i);
+            let v_hrot = _mm256_permutevar8x32_epi32(v_head, perm);
+            let keep_tail = _mm256_load_si256(BLEND_MASKS_8.0.get_unchecked(8 - s).as_ptr() as *const __m256i);
+            match k_wrap {
+                0 => r0 = _mm256_blendv_epi8(v_hrot, r0, keep_tail),
+                1 => r1 = _mm256_blendv_epi8(v_hrot, r1, keep_tail),
+                2 => r2 = _mm256_blendv_epi8(v_hrot, r2, keep_tail),
+                3 => r3 = _mm256_blendv_epi8(v_hrot, r3, keep_tail),
+                4 => r4 = _mm256_blendv_epi8(v_hrot, r4, keep_tail),
+                5 => r5 = _mm256_blendv_epi8(v_hrot, r5, keep_tail),
+                _ => r6 = _mm256_blendv_epi8(v_hrot, r6, keep_tail),
+            }
+        }
+        [r0, r1, r2, r3, r4, r5, r6]
+    }
     #[cfg(target_arch = "x86_64")]
     #[target_feature(enable = "avx2")]
     #[inline(always)]
@@ -1290,7 +1342,7 @@ impl SysRandom {
             }};
         }
         if rem >= 55 {
-            let [mut r0, mut r1, mut r2, mut r3, mut r4, mut r5, mut r6] = Self::load_ring_rot_avx2(sa, a);
+            let [mut r0, mut r1, mut r2, mut r3, mut r4, mut r5, mut r6] = Self::load_ring_rot_nostlf_avx2(sa, a);
             while rem >= 55 {
                 let vb0 = _mm256_alignr_epi8::<4>(r3, _mm256_permute2x128_si256::<0x21>(r2, r3));
                 r0 = sub_mod8!(r0, vb0);
@@ -3366,8 +3418,19 @@ fn dino_peek_on() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var_os("DINO_PEEK").is_some())
 }
+fn unlock_so_idx(name: &str) -> Option<usize> {
+    static IDX: std::sync::OnceLock<FxMap<&'static str, usize>> = std::sync::OnceLock::new();
+    let map = IDX.get_or_init(|| {
+        let mut m = FxMap::with_capacity_and_hasher(UNLOCKS.len() * 2, Default::default());
+        for (i, u) in UNLOCKS.iter().enumerate() {
+            m.insert(u.name, i);
+        }
+        m
+    });
+    map.get(name).copied()
+}
 fn unlock_so(name: &str) -> Option<&'static UnlockSO> {
-    UNLOCKS.iter().find(|u| u.name == name)
+    unlock_so_idx(name).map(|i| &UNLOCKS[i])
 }
 /// ITEM_NAMES' index of an item (a match, so a literal name folds to its index)
 #[inline(always)]
@@ -17105,6 +17168,10 @@ struct Sim {
     replay: Option<Box<Replay>>,
     /// Next unique drone CoW ID (1 for main drone, incremented per spawn_drone)
     next_cow_uid: u32,
+    /// Single-entry water-factor + cactus grow-time cache (avoids divsd + mulsd + cvttsd2si on repeated water levels)
+    last_w_bits: u64,
+    last_w_f: f64,
+    last_w_cact_gt: i64,
 }
 
 static START_UNLOCKS: &[&str] = &[
@@ -17485,6 +17552,9 @@ impl Sim {
             orc_owner: Vec::new(),
             replay: None,
             next_cow_uid: 1,
+            last_w_bits: 0,
+            last_w_f: 1.0,
+            last_w_cact_gt: 1_000_000_000,
         };
         sim.maze_treasures_ptr = sim.maze_treasures.as_ptr();
         // GridManager constructor
@@ -17505,6 +17575,7 @@ impl Sim {
                 sim.apply_unlock(u);
             }
         }
+        sim.recompute_fast_flags();
         match expand {
             None => sim.generate_world(),
             Some(u) => sim.apply_unlock(u),
@@ -17928,19 +17999,20 @@ impl Sim {
     /// the local function applyUnlock in the Farm constructor
     fn apply_unlock(&mut self, s: &str) {
         let (text2, result) = match s.rfind('_') {
-            Some(num) if !s.starts_with("debug") && s[num + 1..].parse::<i32>().is_ok() => {
-                let level = s[num + 1..].parse::<i32>().unwrap();
-                let name = s[..num].to_string();
-                self.unlock(&name, level);
-                (name, level)
+            Some(num) if !s.starts_with("debug") => {
+                if let Ok(level) = s[num + 1..].parse::<i32>() {
+                    (&s[..num], level)
+                } else {
+                    (s, 1)
+                }
             }
-            _ => (s.to_string(), 1),
+            _ => (s, 1),
         };
-        if let Some(so) = unlock_so(&text2) {
-            self.unlock(&text2, result);
-            self.unlock_all_in(so);
+        if let Some(uidx) = unlock_so_idx(text2) {
+            self.unlock(text2, result);
+            self.unlock_all_in_idx(uidx);
         } else {
-            self.unlock(&text2, result);
+            self.unlock(text2, result);
         }
     }
 
@@ -18016,23 +18088,130 @@ impl Sim {
         }
     }
 
-    fn unlock_all_in(&mut self, so: &'static UnlockSO) {
+    #[inline]
+    fn unlock_lower_known(&mut self, text: &str, fid: Option<usize>, level: i32) {
+        if let Some(i) = fid {
+            if self.unlock_fast[i] == level {
+                return;
+            }
+            self.unlock_fast[i] = level;
+        }
+        if let Some(slot) = self.unlocks.get_mut(text) {
+            if *slot == level {
+                return;
+            }
+            *slot = level;
+        } else {
+            if level == 0 {
+                return;
+            }
+            self.unlocks.insert(text.to_string(), level);
+        }
+        self.last_unlock.clear();
+        self.last_unlock.push_str(text);
+        if (level as u32) < 10 {
+            self.last_unlock.push((b'0' + level as u8) as char);
+        } else {
+            use std::fmt::Write;
+            let _ = write!(&mut self.last_unlock, "{}", level);
+        }
+        if gold_diag_on() {
+            eprintln!("GDB {} {:.3} {} {} gold={} ws={} drones={}", self.gd_seed, dur_seconds(self.current_time), text, level, self.items[item_id("gold")], self.items[item_id("weird_substance")], self.drones.len());
+        }
+        if route_trace_on() {
+            eprintln!("RT {:.3} U {} {}", dur_seconds(self.current_time), text, level);
+        }
+        match text {
+            "expand" => {
+                self.size_limit = 0;
+                self.generate_world();
+            }
+            "speed" => {
+                let num = self.max_speed_factor();
+                self.num_speed_upgrades = level;
+                if self.speed_factor == num {
+                    let m = self.max_speed_factor();
+                    self.change_execution_speed(m);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn unlock_all_in_idx(&mut self, so_idx: usize) {
+        #[derive(Clone, Copy)]
+        struct UnlockEdge {
+            req_lvl: i32,
+            text: &'static str,
+            fast_id: Option<usize>,
+            child_idx: Option<usize>,
+        }
+        static EDGES: std::sync::OnceLock<Box<[Box<[UnlockEdge]>]>> = std::sync::OnceLock::new();
+        let all_edges = EDGES.get_or_init(|| {
+            UNLOCKS
+                .iter()
+                .map(|so| {
+                    so.unlocks
+                        .iter()
+                        .filter_map(|&u| {
+                            if u == so.name {
+                                return None;
+                            }
+                            let b0 = u.as_bytes()[0];
+                            let (req_lvl, raw_text) = if b0.is_ascii_digit() {
+                                ((b0 - b'0') as i32, &u[1..])
+                            } else {
+                                (0, u)
+                            };
+                            let text: &'static str = if raw_text.bytes().all(|b| !b.is_ascii_uppercase()) {
+                                raw_text
+                            } else {
+                                Box::leak(raw_text.to_ascii_lowercase().into_boxed_str())
+                            };
+                            Some(UnlockEdge {
+                                req_lvl,
+                                text,
+                                fast_id: fast_unlock_id(text),
+                                child_idx: unlock_so_idx(text),
+                            })
+                        })
+                        .collect::<Vec<_>>()
+                        .into_boxed_slice()
+                })
+                .collect::<Vec<_>>()
+                .into_boxed_slice()
+        });
+        let so = &UNLOCKS[so_idx];
         let parent_lvl = self.num_unlocked(so.name);
-        for &unlock2 in so.unlocks {
-            let b0 = unlock2.as_bytes()[0];
-            if unlock2 == so.name || (b0.is_ascii_digit() && (b0 - b'0') as i32 > parent_lvl) {
+        for &e in &all_edges[so_idx] {
+            if e.req_lvl > parent_lvl {
                 continue;
             }
-            let text: &str = if b0.is_ascii_digit() { &unlock2[1..] } else { unlock2 };
-            let was = self.is_unlocked(text);
-            if !was {
-                self.unlock(text, 1);
-                if let Some(child) = unlock_so(text) {
-                    self.unlock_all_in(child);
-                }
+            let cur = if let Some(fi) = e.fast_id {
+                self.unlock_fast[fi]
             } else {
-                self.unlock(text, 1);
+                self.unlocks.get(e.text).copied().unwrap_or(0)
+            };
+            if cur == 1 {
+                continue;
             }
+            self.unlock_lower_known(e.text, e.fast_id, 1);
+            if cur == 0 {
+                if let Some(cidx) = e.child_idx {
+                    self.unlock_all_in_idx(cidx);
+                }
+            }
+        }
+    }
+
+    fn unlock_all_in(&mut self, so: &'static UnlockSO) {
+        let base = UNLOCKS.as_ptr() as usize;
+        let ptr = so as *const UnlockSO as usize;
+        let stride = std::mem::size_of::<UnlockSO>();
+        if ptr >= base && (ptr - base) / stride < UNLOCKS.len() {
+            self.unlock_all_in_idx((ptr - base) / stride);
+        } else if let Some(idx) = unlock_so_idx(so.name) {
+            self.unlock_all_in_idx(idx);
         }
     }
 
@@ -18584,16 +18763,37 @@ impl Sim {
     }
 
     fn generate_world(&mut self) {
-        for i in 0..self.cells.len() {
-            if let Some(e) = self.cells[i].entity {
-                self.free(e);
+        let had_cells = !self.cells.is_empty();
+        if had_cells {
+            for i in 0..self.cells.len() {
+                if let Some(e) = self.cells[i].entity {
+                    self.free(e);
+                }
             }
         }
         let (owx, owy) = (self.wx, self.wy);
         self.update_world_size();
-        let old = std::mem::take(&mut self.cells);
         let n = (self.wx * self.wy) as usize;
-        self.cells = vec![GridCell { entity: None, water_volume: 0.0, cactus_number: -1, ent_num: -1, maze_slot: 0, ground: GROUND_GRASSLAND, wall_bits: 0, ent_so_idx: 0, ent_flags: 0 }; n];
+        let def_cell = GridCell {
+            entity: None,
+            water_volume: 0.0,
+            cactus_number: -1,
+            ent_num: -1,
+            maze_slot: 0,
+            ground: GROUND_GRASSLAND,
+            wall_bits: 0,
+            ent_so_idx: 0,
+            ent_flags: 0,
+        };
+        let old = if had_cells {
+            let o = std::mem::take(&mut self.cells);
+            self.cells = vec![def_cell; n];
+            o
+        } else {
+            self.cells.clear();
+            self.cells.resize(n, def_cell);
+            Vec::new()
+        };
         self.cells_ptr = self.cells.as_ptr();
         self.maze_cell_valid.set(0);
         self.mazes_disjoint.set(false);
@@ -18601,15 +18801,21 @@ impl Sim {
         self.maze_treasures.fill(0);
         self.maze_slot_count.fill(0);
         self.maze_next_slot = 1;
-        self.pumpkin_at = vec![None; n];
-        self.pumpkin_group = vec![PackedRect::NONE; n];
-        self.pumpkin_seed_id = vec![0; n];
-        self.pumpkin_dp = vec![0u8; (self.wy * self.wy).max(0) as usize + 32];
+        self.pumpkin_at.clear();
+        self.pumpkin_at.resize(n, None);
+        self.pumpkin_group.clear();
+        self.pumpkin_group.resize(n, PackedRect::NONE);
+        self.pumpkin_seed_id.clear();
+        self.pumpkin_seed_id.resize(n, 0);
+        let dp_len = (self.wy * self.wy).max(0) as usize + 32;
+        self.pumpkin_dp.clear();
+        self.pumpkin_dp.resize(dp_len, 0u8);
         self.pk_row_down = [0u32; 32];
         self.pk_row_up = [0u32; 32];
         self.pk_col_left = [0u32; 32];
         self.pk_col_right = [0u32; 32];
-        self.da_bits = vec![0u64; (n + 63) >> 6];
+        self.da_bits.clear();
+        self.da_bits.resize((n + 63) >> 6, 0u64);
         self.dino_or_apple = 0;
         self.hedge_cells = 0;
         self.tree_cells = 0;
@@ -18625,43 +18831,56 @@ impl Sim {
         self.treasures.clear();
         self.single_maze_ok = true;
         self.maze_version += 1;
-        for j in 0..self.wy {
-            for k in 0..self.wx {
-                if !old.is_empty() && k < owx && j < owy {
-                    let i = self.idx(k, j);
-                    self.cells[i].water_volume = old[(j * owx + k) as usize].water_volume;
-                }
-            }
-        }
         self.wet_bits = [0u64; 17];
-        let mut wc = 0usize;
-        for (i, c) in self.cells.iter().enumerate() {
-            if c.water_volume != 0.0 {
-                wc += 1;
-                if i < 1024 {
-                    self.wet_bits[i >> 6] |= 1u64 << (i & 63);
+        if had_cells && owx > 0 && owy > 0 {
+            let lim_y = self.wy.min(owy);
+            let lim_x = self.wx.min(owx);
+            let mut wc = 0usize;
+            for j in 0..lim_y {
+                let dst_row = (j * self.wx) as usize;
+                let src_row = (j * owx) as usize;
+                for k in 0..lim_x {
+                    let wv = unsafe { old.get_unchecked(src_row + k as usize).water_volume };
+                    if wv != 0.0 {
+                        let ci = dst_row + k as usize;
+                        unsafe { self.cells.get_unchecked_mut(ci).water_volume = wv; }
+                        wc += 1;
+                        if ci < 1024 {
+                            self.wet_bits[ci >> 6] |= 1u64 << (ci & 63);
+                        }
+                    }
                 }
             }
-        }
-        self.wet_cells = wc;
-        if wc == 0 {
+            self.wet_cells = wc;
+            if wc == 0 {
+                self.water_safe_ticks = 20000;
+            }
+        } else {
+            self.wet_cells = 0;
             self.water_safe_ticks = 20000;
         }
-        self.clear_grid();
+        self.clear_grid_inner(true);
     }
 
     fn clear_grid(&mut self) {
-        // groundData = new GroundData(WorldSize): the surface is grassland again
-        for c in self.cells.iter_mut() {
-            c.ground = GROUND_GRASSLAND;
+        self.clear_grid_inner(false);
+    }
+
+    fn clear_grid_inner(&mut self, from_empty_grassland: bool) {
+        if !from_empty_grassland {
+            // groundData = new GroundData(WorldSize): the surface is grassland again
+            for c in self.cells.iter_mut() {
+                c.ground = GROUND_GRASSLAND;
+            }
         }
         let (wx, wy) = (self.wx, self.wy);
         if self.fast_plant_ok
-            && self.hedge_cells == 0
-            && self.dino_or_apple == 0
-            && self.tree_cells == 0
-            && self.sunflower_count == 0
-            && self.cells.iter().all(|c| c.entity.is_none())
+            && (from_empty_grassland
+                || (self.hedge_cells == 0
+                    && self.dino_or_apple == 0
+                    && self.tree_cells == 0
+                    && self.sunflower_count == 0
+                    && self.cells.iter().all(|c| c.entity.is_none())))
         {
             // Fast bulk grass placement on empty grid (resize_grid / fresh Sim):
             // exact (j in 0..wy, k in 0..wx) RNG & timer order, zero destroy/dispatch overhead!
@@ -18670,10 +18889,81 @@ impl Sim {
             let fast_grow = self.fast_grow_ok;
             let grow_scale = self.tweak.grow;
             let n = (wx * wy) as usize;
+            let all_dry_fast = fast_water && fast_grow && self.wet_cells == 0;
             if self.ents.len() + n > self.ents.capacity() && self.free_ents.len() < n {
                 self.ents.reserve(n);
                 self.grow_tid.reserve(n);
             }
+            if all_dry_fast && self.free_ents.is_empty() && n > 0 {
+                // Ultra-fast startup path (fresh Sim or zero free_ents, all dry):
+                // contiguous entity append + pre-reserved unchecked timer enqueue + constant gt = 500_000_000!
+                const DRY_GRASS_GT: i64 = 500_000_000;
+                let base_idx = self.ents.len();
+                self.ents.reserve(n);
+                self.grow_tid.reserve(n);
+                self.timers.reserve_extra(n, Timer::pack(TimerFn::WaterDecay));
+                let exp = now + DRY_GRASS_GT;
+                let mut tlen = self.timers.elems.len();
+                let pp = self.timers.prios.as_mut_ptr();
+                let ep = self.timers.elems.as_mut_ptr();
+                let ents_p = self.ents.as_mut_ptr();
+                let gtid_p = self.grow_tid.as_mut_ptr();
+                let cells_p = self.cells.as_mut_ptr();
+                let mut next_tid = self.next_timer_id;
+                let mut ci = 0usize;
+                for j in 0..wy {
+                    for k in 0..wx {
+                        let idx = (base_idx + ci) as u32;
+                        let e = E(idx, unsafe { std::num::NonZeroU32::new_unchecked(1) });
+                        let orient = self.plant_rng(0, k, j).grass_3_draws();
+                        let (comp_x, comp_y, comp_so) = Self::choose_companion_rng(self.plant_rng(1, k, j), k, j, wx, wy, 9);
+                        let tid = next_tid;
+                        let nt = tid.wrapping_add(1);
+                        next_tid = if nt == 0 { 1 } else { nt };
+                        unsafe {
+                            ents_p.add(base_idx + ci).write(Ent {
+                                grow_time: DRY_GRASS_GT,
+                                grow_start: now,
+                                prev_grow_time_factor: 1.0,
+                                grown_percent: 0.0,
+                                gen: 1,
+                                grow_timer_id: tid,
+                                random_factor: 1.0,
+                                extra_idx: u32::MAX,
+                                x: k as i16,
+                                y: j as i16,
+                                comp_x,
+                                comp_y,
+                                so_idx: ENT_GRASS as u8,
+                                class: EC::Growable,
+                                orientation: orient,
+                                comp_so_idx: comp_so,
+                                number: 0,
+                                is_grown: false,
+                                weird: false,
+                                flags: ENT_F_IN_SNAKE,
+                            });
+                            *gtid_p.add(base_idx + ci) = tid;
+                            let c = &mut *cells_p.add(ci);
+                            c.entity = Some(e);
+                            c.wall_bits = 0;
+                            c.ent_so_idx = (ENT_GRASS + 1) as u8;
+                            c.ent_flags = CELL_GROWING | CELL_OVERPLANT;
+                            PriorityQueue::enqueue_unchecked_raw(pp, ep, &mut tlen, Timer::pack(TimerFn::Grow(e, tid)), exp);
+                        }
+                        ci += 1;
+                    }
+                }
+                unsafe {
+                    self.ents.set_len(base_idx + n);
+                    self.grow_tid.set_len(base_idx + n);
+                    self.timers.elems.set_len(tlen);
+                }
+                self.next_timer_id = next_tid;
+                self.growing_cells += n as i32;
+                return;
+            }
+            self.timers.reserve_extra(n, Timer::pack(TimerFn::WaterDecay));
             for j in 0..wy {
                 let row = (wx * j) as usize;
                 for k in 0..wx {
@@ -18687,20 +18977,25 @@ impl Sim {
                     let e = E(idx, unsafe { std::num::NonZeroU32::new_unchecked(gen) });
                     let orient = self.plant_rng(0, k, j).grass_3_draws();
                     let (comp_x, comp_y, comp_so) = Self::choose_companion_rng(self.plant_rng(1, k, j), k, j, wx, wy, 9);
-                    let w = unsafe { self.cells.get_unchecked(ci).water_volume };
-                    let f = if fast_water {
-                        1.0 / (1.0 + w * 4.0)
+                    let (f, gt) = if all_dry_fast {
+                        (1.0f64, 500_000_000i64)
                     } else {
-                        let full_w = self.tweak.full_water
-                            || (self.tweak.water_crop_mask & 1) != 0
-                            || (self.tweak.water_pre && self.unlock_fast[10] == 0)
-                            || (self.tweak.water_post && self.unlock_fast[10] > 0);
-                        if full_w { 0.2 } else { 1.0 / (1.0 + w * 4.0) }
-                    };
-                    let gt = if fast_grow {
-                        dur_from_seconds_fast(f * 0.5)
-                    } else {
-                        dur_from_seconds(f * 0.5 * grow_scale)
+                        let w = unsafe { self.cells.get_unchecked(ci).water_volume };
+                        let f = if fast_water {
+                            if w == 0.0 { 1.0 } else { 1.0 / (1.0 + w * 4.0) }
+                        } else {
+                            let full_w = self.tweak.full_water
+                                || (self.tweak.water_crop_mask & 1) != 0
+                                || (self.tweak.water_pre && self.unlock_fast[10] == 0)
+                                || (self.tweak.water_post && self.unlock_fast[10] > 0);
+                            if full_w { 0.2 } else if w == 0.0 { 1.0 } else { 1.0 / (1.0 + w * 4.0) }
+                        };
+                        let gt = if fast_grow {
+                            if f == 1.0 { 500_000_000i64 } else { dur_from_seconds_fast(f * 0.5) }
+                        } else {
+                            dur_from_seconds(f * 0.5 * grow_scale)
+                        };
+                        (f, gt)
                     };
                     let tid = if gt == 0 {
                         0
@@ -22413,43 +22708,41 @@ impl Sim {
             }
         }
         let cells = (num * num) as usize;
-        let mut array2_uninit = std::mem::MaybeUninit::<[u8; 1024]>::uninit();
+        let numu = num as usize;
+        let mut pad_buf_uninit = std::mem::MaybeUninit::<[u8; 1156]>::uninit();
         let mut array2_heap: Vec<u8> = Vec::new();
-        let wall_grid: &mut [u8] = if cells <= 1024 {
-            unsafe {
-                let p = array2_uninit.as_mut_ptr() as *mut u8;
-                std::ptr::write_bytes(p, 0, cells);
-                std::slice::from_raw_parts_mut(p, cells)
-            }
-        } else {
-            array2_heap.resize(cells, 0);
-            &mut array2_heap
-        };
         let num6 = self.random_maze.next_max(num * num) as usize;
-        wall_grid[num6] = 0x1f; // bit 4 = visited, bits 0..3 = all 4 walls present
-        let num12: usize = if cells <= 1024 && num <= 32 {
-            let mut stack_uninit = std::mem::MaybeUninit::<[u32; 1024]>::uninit();
-            let stack = unsafe { std::slice::from_raw_parts_mut(stack_uninit.as_mut_ptr() as *mut u32, 1024) };
+        let (wg_ptr, wg_stride, wg_origin, num12): (*const u8, usize, usize, usize) = if cells <= 1024 && num <= 32 {
+            let stride = numu + 2;
+            let padded_len = stride * stride;
+            let wg = pad_buf_uninit.as_mut_ptr() as *mut u8;
+            unsafe {
+                std::ptr::write_bytes(wg, 0x1f, padded_len);
+                for y in 0..numu {
+                    std::ptr::write_bytes(wg.add((y + 1) * stride + 1), 0, numu);
+                }
+            }
+            let s0y = num6 / numu;
+            let s0x = num6 - s0y * numu;
+            let start_gi = (s0y + 1) * stride + (s0x + 1);
+            unsafe { *wg.add(start_gi) = 0x1f; }
+            let mut stack_uninit = std::mem::MaybeUninit::<[u16; 1024]>::uninit();
+            let stack = unsafe { std::slice::from_raw_parts_mut(stack_uninit.as_mut_ptr() as *mut u16, 1024) };
             let mut sp = 1usize;
-            let s0y = (num6 as i32) / num;
-            let s0x = (num6 as i32) - s0y * num;
-            unsafe { *stack.get_unchecked_mut(0) = ((num6 as u32) << 10) | ((s0y as u32) << 5) | (s0x as u32); }
+            unsafe { *stack.get_unchecked_mut(0) = start_gi as u16; }
             let mut dead_ends_uninit = std::mem::MaybeUninit::<[u16; 1024]>::uninit();
             let dead_ends = unsafe { std::slice::from_raw_parts_mut(dead_ends_uninit.as_mut_ptr() as *mut u16, 1024) };
             let mut n_dead = 0usize;
             let mut flag = false;
-            let numu = num as usize;
             let mut rng_buf_uninit = std::mem::MaybeUninit::<[i32; 64]>::uninit();
             let rng_buf = rng_buf_uninit.as_mut_ptr() as *mut i32;
             let mut rng_rem = (2 * cells - 1) * 4;
             let mut rng_pos = 0usize;
             let mut rng_len = 0usize;
+            let deltas: [isize; 4] = [stride as isize, 1, -(stride as isize), -1];
             while sp > 0 {
-                let pk = unsafe { *stack.get_unchecked(sp - 1) };
-                let num7 = (pk >> 10) as usize;
-                let num8 = (pk & 31) as i32;
-                let num9 = ((pk >> 5) & 31) as i32;
-                // Exact stable OrderBy(k => randomMaze.Next()).First(unvisited) without sorting!
+                let gi = unsafe { *stack.get_unchecked(sp - 1) } as usize;
+                // Exact stable OrderBy(k => randomMaze.Next()).First(unvisited) — branchless argmin with sentinel border!
                 if rng_pos == rng_len {
                     let take = rng_rem.min(64);
                     unsafe { self.random_maze.fill_i32_buf(rng_buf, take); }
@@ -22466,66 +22759,42 @@ impl Sim {
                     )
                 };
                 rng_pos += 4;
-                let mut best_r = i32::MAX;
-                let mut best_dir = 0u8;
-                let mut best_ni = 0usize;
-                let mut best_pk = 0u32;
-                if num9 + 1 < num {
-                    let ni = num7 + numu;
-                    if unsafe { *wall_grid.get_unchecked(ni) } == 0 && r0 < best_r {
-                        best_r = r0;
-                        best_dir = 0;
-                        best_ni = ni;
-                        best_pk = ((ni as u32) << 10) | (((num9 + 1) as u32) << 5) | (num8 as u32);
-                    }
-                }
-                if num8 + 1 < num {
-                    let ni = num7 + 1;
-                    if unsafe { *wall_grid.get_unchecked(ni) } == 0 && r1 < best_r {
-                        best_r = r1;
-                        best_dir = 1;
-                        best_ni = ni;
-                        best_pk = ((ni as u32) << 10) | ((num9 as u32) << 5) | ((num8 + 1) as u32);
-                    }
-                }
-                if num9 > 0 {
-                    let ni = num7 - numu;
-                    if unsafe { *wall_grid.get_unchecked(ni) } == 0 && r2 < best_r {
-                        best_r = r2;
-                        best_dir = 2;
-                        best_ni = ni;
-                        best_pk = ((ni as u32) << 10) | (((num9 - 1) as u32) << 5) | (num8 as u32);
-                    }
-                }
-                if num8 > 0 {
-                    let ni = num7 - 1;
-                    if unsafe { *wall_grid.get_unchecked(ni) } == 0 && r3 < best_r {
-                        best_r = r3;
-                        best_dir = 3;
-                        best_ni = ni;
-                        best_pk = ((ni as u32) << 10) | ((num9 as u32) << 5) | ((num8 - 1) as u32);
-                    }
-                }
-                if best_r != i32::MAX {
+                let (w0, w1, w2, w3) = unsafe {
+                    (*wg.add(gi + stride), *wg.add(gi + 1), *wg.add(gi - stride), *wg.add(gi - 1))
+                };
+                let k0 = if w0 == 0 { (r0 as u64) << 2 } else { u64::MAX };
+                let k1 = if w1 == 0 { ((r1 as u64) << 2) | 1 } else { u64::MAX };
+                let k2 = if w2 == 0 { ((r2 as u64) << 2) | 2 } else { u64::MAX };
+                let k3 = if w3 == 0 { ((r3 as u64) << 2) | 3 } else { u64::MAX };
+                let best = k0.min(k1).min(k2.min(k3));
+                if best != u64::MAX {
+                    let best_dir = (best & 3) as u8;
+                    let best_ni = (gi as isize + unsafe { *deltas.get_unchecked(best_dir as usize) }) as usize;
                     unsafe {
-                        *stack.get_unchecked_mut(sp) = best_pk;
-                        *wall_grid.get_unchecked_mut(best_ni) = 0x1f & !(1u8 << reverse_dir(best_dir));
-                        *wall_grid.get_unchecked_mut(num7) &= !(1u8 << best_dir);
+                        *stack.get_unchecked_mut(sp) = best_ni as u16;
+                        *wg.add(best_ni) = 0x1f & !(1u8 << (best_dir ^ 2));
+                        *wg.add(gi) &= !(1u8 << best_dir);
                     }
                     sp += 1;
                     flag = false;
                 } else {
                     sp -= 1;
                     if !flag {
-                        unsafe { *dead_ends.get_unchecked_mut(n_dead) = num7 as u16; }
+                        unsafe { *dead_ends.get_unchecked_mut(n_dead) = gi as u16; }
                         n_dead += 1;
                         flag = true;
                     }
                 }
             }
-            unsafe { *dead_ends.get_unchecked(self.random_maze.next_max(n_dead as i32 - 1) as usize) as usize }
+            let win_gi = unsafe { *dead_ends.get_unchecked(self.random_maze.next_max(n_dead as i32 - 1) as usize) } as usize;
+            let win_y = (win_gi / stride) - 1;
+            let win_x = (win_gi % stride) - 1;
+            (wg as *const u8, stride, stride + 1, win_x + win_y * numu)
         } else {
-            self.generate_hedge_maze_dfs_large_cold(num, num6, wall_grid)
+            array2_heap.resize(cells, 0);
+            array2_heap[num6] = 0x1f;
+            let win = self.generate_hedge_maze_dfs_large_cold(num, num6, &mut array2_heap);
+            (array2_heap.as_ptr(), numu, 0usize, win)
         };
         let mut slot: u8 = 0;
         if self.hedge_cells == 0 {
@@ -22566,15 +22835,22 @@ impl Sim {
             self.maze_slot_box[su] = (v.0 as i16, v.1 as i16, num as i16);
             self.maze_treasures[su] = fast_exec::val_pair2_i16(tx_m as i16, ty_m as i16);
         }
+        if self.free_extras.len() < cells {
+            self.ent_extras.reserve(cells - self.free_extras.len());
+        }
+        let full_farm_maze = num == self.wx && num == self.wy && v == (0, 0);
+        let wxu = self.wx as usize;
         self.skip_wall_sync = true;
         let mut hedges_added = 0i32;
         for num13 in 0..num {
+            let x = num13 + v.0;
+            let mut ci = (x + self.wx * v.1) as usize;
+            let mut wg_i = wg_origin + (num13 as usize);
+            let mut m_idx = num13 as usize;
             for num14 in 0..num {
-                let m_idx = (num13 + num * num14) as usize;
                 let flag2 = num12 == m_idx;
-                let (x, y) = (num13 + v.0, num14 + v.1);
-                let ci = self.idx(x, y);
-                let wm = unsafe { *wall_grid.get_unchecked(m_idx) } & 0x0f;
+                let y = num14 + v.1;
+                let wm = unsafe { *wg_ptr.add(wg_i) } & 0x0f;
                 let warr = [(wm & 1) != 0, (wm & 2) != 0, (wm & 4) != 0, (wm & 8) != 0];
                 if !flag2 {
                     let old_ent = unsafe { self.cells.get_unchecked(ci).entity };
@@ -22635,7 +22911,7 @@ impl Sim {
                         self.growing_cells -= ((c.ent_flags & CELL_GROWING) != 0) as i32;
                         c.ground = GROUND_GRASSLAND;
                         c.entity = Some(e);
-                        c.wall_bits = (c.wall_bits & 0xf0) | wm;
+                        c.wall_bits = if full_farm_maze { wm | (wm << 4) } else { (c.wall_bits & 0xf0) | wm };
                         c.ent_so_idx = (ENT_HEDGE + 1) as u8;
                         c.ent_flags = CELL_HEDGE | CELL_HARVESTABLE;
                         if slot != 0 {
@@ -22644,7 +22920,7 @@ impl Sim {
                     }
                     hedges_added += 1;
                 } else {
-                    self.cells[ci].ground = GROUND_GRASSLAND;
+                    unsafe { self.cells.get_unchecked_mut(ci).ground = GROUND_GRASSLAND; }
                     let hedge = self.set_entity_idx(x, y, ENT_TREASURE);
                     {
                         let ex = self.ent_extra_mut(hedge);
@@ -22652,13 +22928,21 @@ impl Sim {
                         ex.low_left_corner = v;
                         ex.maze_size = num;
                     }
-                    self.cells[ci].wall_bits = (self.cells[ci].wall_bits & 0xf0) | wm;
+                    unsafe {
+                        let c = self.cells.get_unchecked_mut(ci);
+                        c.wall_bits = if full_farm_maze { wm | (wm << 4) } else { (c.wall_bits & 0xf0) | wm };
+                        if slot != 0 {
+                            c.maze_slot = slot;
+                        }
+                    }
                     if slot != 0 {
-                        self.cells[ci].maze_slot = slot;
                         self.maze_slot_count[slot as usize] += 1;
                     }
                     self.choose_next_position(hedge);
                 }
+                ci += wxu;
+                wg_i += wg_stride;
+                m_idx += numu;
             }
         }
         if hedges_added != 0 {
@@ -22671,9 +22955,7 @@ impl Sim {
             }
         }
         self.skip_wall_sync = false;
-        if num == self.wx && num == self.wy && v == (0, 0) {
-            self.sync_all_wall_blocked();
-        } else {
+        if !full_farm_maze {
             for dy in -1..=num {
                 let sy = Sim::wrap_axis(v.1 + dy, self.wy);
                 for dx in -1..=num {
@@ -22726,28 +23008,32 @@ impl Sim {
 
     /// returns (result, useActionTicks)
     fn reposition_treasure(&mut self, t: E, desired_size: i32) -> (bool, bool) {
-        let (tx, ty, size_i) = {
-            let b = self.ent(t);
-            let ex = self.ent_extra(t);
+        let (tx, ty, size_i) = unsafe {
+            let b = self.ents.get_unchecked_mut(t.0 as usize);
+            let ex = if b.extra_idx != u32::MAX {
+                self.ent_extras.get_unchecked(b.extra_idx as usize)
+            } else {
+                &DEFAULT_ENT_EXTRA
+            };
             if ex.maze_size <= 1 || desired_size < ex.maze_size || ex.treasure_factor >= 301 {
                 return (false, false);
             }
             if b.repositioning() {
                 return (false, true);
             }
+            b.set_repositioning(true);
             (b.x as i32, b.y as i32, ex.maze_size)
         };
-        self.ent_mut(t).set_repositioning(true);
-        if self.in_bounds(tx, ty) {
-            let ci = self.idx(tx, ty);
-            if opt_e_eq(unsafe { self.cells.get_unchecked(ci).entity }, Some(t)) {
-                unsafe { self.cells.get_unchecked_mut(ci).ent_flags &= !CELL_HARVESTABLE; }
+        if (tx as u32) < (self.wx as u32) && (ty as u32) < (self.wy as u32) {
+            let ci = (tx + self.wx * ty) as usize;
+            let c = unsafe { self.cells.get_unchecked_mut(ci) };
+            if opt_e_eq(c.entity, Some(t)) {
+                c.ent_flags &= !CELL_HARVESTABLE;
             }
         }
         let size = size_i as f64;
         if self.fast_harvest_ok {
-            let yidx = unsafe { self.ent_fast.get_unchecked(13).yield_idx } as usize;
-            let unl = unsafe { *self.unlock_fast.get_unchecked(yidx) };
+            let unl = unsafe { *self.unlock_fast.get_unchecked(7) }; // ENT_TREASURE yield_idx = mazes (7)
             let yf = (1i32.wrapping_shl((unl - 1) as u32)).max(1) as f64;
             let n = size * size * yf;
             self.items[ITEM_GOLD] += n;
@@ -25086,7 +25372,21 @@ impl Sim {
             (0i16, 0i16, 0u8)
         };
         let now = self.current_time;
-        let mut f = if w == 0.0 { 1.0 } else { 1.0 / (1.0 + w * 4.0) };
+        let (mut f, cact_gt) = if w == 0.0 {
+            (1.0f64, 1_000_000_000i64)
+        } else {
+            let wb = w.to_bits();
+            if wb == self.last_w_bits {
+                (self.last_w_f, self.last_w_cact_gt)
+            } else {
+                let f0 = 1.0 / (1.0 + w * 4.0);
+                let gt0 = dur_from_seconds_fast(f0);
+                self.last_w_bits = wb;
+                self.last_w_f = f0;
+                self.last_w_cact_gt = gt0;
+                (f0, gt0)
+            }
+        };
         if SO == 14 {
             let mut shift = 0u32;
             let (wx, wy) = (self.wx as usize, self.wy as usize);
@@ -25121,7 +25421,7 @@ impl Sim {
             _ => 0.2,
         };
         let (rf, gt) = if SO == 3 {
-            (1.0f32, if w == 0.0 { 100_000_000i64 } else { dur_from_seconds_fast(f) })
+            (1.0f32, cact_gt)
         } else {
             let rf = r * gdev * 2f32 + 1f32 - gdev;
             (rf, dur_from_seconds_fast(f * mean_g * (rf as f64)))
@@ -27216,6 +27516,7 @@ impl Sim {
                 flag = false;
             }
             SE::Print(s) => {
+                self.sh.current_time.set(self.current_time);
                 self.sh.log(&s);
                 ret = Some(V::None);
                 ops = (1.0 / dur_seconds(self.op_duration)).floor();
@@ -46064,9 +46365,11 @@ mod fast_exec {
         fn rewrite_blob_with_imm_pool(
             blob: &[u8],
             old_pool: Option<&SharedImmPool>,
+            old_remap: Option<&mut Vec<u32>>,
             imm_map: &mut FxMap<(u8, u32, Vec<u8>), u32>,
             imm_list: &mut Vec<(u8, u32, Vec<u8>)>,
         ) -> Option<Vec<u8>> {
+            let mut old_remap = old_remap;
             let mut r = R { b: blob, p: 0 };
             let nt = r.vu32()? as usize;
             let nl = r.vu32()? as usize;
@@ -46090,10 +46393,24 @@ mod fast_exec {
                     } else {
                         r.vu32()? as usize
                     };
-                    let pool = old_pool?;
-                    let &(off, len) = pool.slices.get(old_idx)?;
-                    let sl = &pool.data[off as usize..(off as usize + len as usize)];
-                    let id = intern_imm(encode_u64_slice(sl), imm_map, imm_list);
+                    let id = if let Some(ref mut rm) = old_remap {
+                        let cached = *rm.get(old_idx)?;
+                        if cached != u32::MAX {
+                            cached
+                        } else {
+                            let pool = old_pool?;
+                            let &(off, len) = pool.slices.get(old_idx)?;
+                            let sl = &pool.data[off as usize..(off as usize + len as usize)];
+                            let nid = intern_imm(encode_u64_slice(sl), imm_map, imm_list);
+                            rm[old_idx] = nid;
+                            nid
+                        }
+                    } else {
+                        let pool = old_pool?;
+                        let &(off, len) = pool.slices.get(old_idx)?;
+                        let sl = &pool.data[off as usize..(off as usize + len as usize)];
+                        intern_imm(encode_u64_slice(sl), imm_map, imm_list)
+                    };
                     write_pool_ref(&mut body, id, 1);
                 } else if tkind == 0 {
                     let s0 = r.p - 1;
@@ -46135,10 +46452,24 @@ mod fast_exec {
                     } else {
                         r.vu32()? as usize
                     };
-                    let pool = old_pool?;
-                    let &(off, len) = pool.slices.get(old_idx)?;
-                    let sl = &pool.data[off as usize..(off as usize + len as usize)];
-                    let id = intern_imm(encode_u64_slice(sl), imm_map, imm_list);
+                    let id = if let Some(ref mut rm) = old_remap {
+                        let cached = *rm.get(old_idx)?;
+                        if cached != u32::MAX {
+                            cached
+                        } else {
+                            let pool = old_pool?;
+                            let &(off, len) = pool.slices.get(old_idx)?;
+                            let sl = &pool.data[off as usize..(off as usize + len as usize)];
+                            let nid = intern_imm(encode_u64_slice(sl), imm_map, imm_list);
+                            rm[old_idx] = nid;
+                            nid
+                        }
+                    } else {
+                        let pool = old_pool?;
+                        let &(off, len) = pool.slices.get(old_idx)?;
+                        let sl = &pool.data[off as usize..(off as usize + len as usize)];
+                        intern_imm(encode_u64_slice(sl), imm_map, imm_list)
+                    };
                     write_pool_ref(&mut body, id, 4);
                     continue;
                 }
@@ -46289,13 +46620,19 @@ mod fast_exec {
             let mut entry_blob_ids: Vec<((u32, u64, u64), Vec<(&PureL2Entry, u32)>)> =
                 Vec::with_capacity(l2.buckets.len());
 
+            let mut pool_remaps: FxMap<usize, Vec<u32>> = FxMap::default();
             for (&bk, ents) in &l2.buckets {
                 let mut eids = Vec::with_capacity(ents.len());
                 for e in ents {
                     let old_pool = e.imm_pool.as_deref().or(l2.imm_pool.as_deref());
+                    let old_remap = old_pool.map(|p| {
+                        let key = p as *const SharedImmPool as usize;
+                        pool_remaps.entry(key).or_insert_with(|| vec![u32::MAX; p.slices.len()])
+                    });
                     let rewritten = rewrite_blob_with_imm_pool(
                         e.ret_blob.as_slice(),
                         old_pool,
+                        old_remap,
                         &mut imm_map,
                         &mut imm_list,
                     )
@@ -47754,6 +48091,7 @@ mod fast_exec {
     #[derive(Default, Clone, Copy)]
     struct FidStatus {
         aborts: u32,
+        sync_aborts: u32,
         recs: u32,
         hits: u32,
         sync_recs: u32,
@@ -48003,6 +48341,9 @@ mod fast_exec {
                 if st.aborts < 6 {
                     st.aborts = 6;
                 }
+                if st.sync_aborts < 6 {
+                    st.sync_aborts = 6;
+                }
             }
         }
     }
@@ -48017,10 +48358,10 @@ mod fast_exec {
                 ensure_l1_seeded_from_l2(prog, cache);
             }
             let Some(st) = cache.fid_status.get(&fid) else { return false };
-            if st.aborts >= 2 && st.recs == 0 {
+            if st.sync_aborts >= 2 && st.recs == 0 {
                 return true;
             }
-            if st.aborts >= 6 && st.hits * 2 < st.aborts {
+            if st.sync_aborts >= 6 && st.hits * 2 < st.sync_aborts {
                 return true;
             }
             if st.sync_misses >= 6 && st.hits * 2 < st.sync_misses {
@@ -48200,7 +48541,7 @@ mod fast_exec {
         })
     }
 
-    fn pure_cache_note_abort(prog: &FProgram, fid: u32, arg0_bits: u64) {
+    fn pure_cache_note_abort(prog: &FProgram, fid: u32, arg0_bits: u64, is_sync: bool) {
         if pure_stats_enabled() {
             pure_stat_abort(prog, fid);
         }
@@ -48213,6 +48554,9 @@ mod fast_exec {
             let pc = *cnt;
             let st = cache.fid_status.entry(fid).or_default();
             st.aborts = st.aborts.saturating_add(1);
+            if is_sync {
+                st.sync_aborts = st.sync_aborts.saturating_add(1);
+            }
             (pc, st.aborts >= 6 && st.recs == 0)
         });
         if (pair_cnt >= 2 || dead_now) && (prog.multi_thread.load(std::sync::atomic::Ordering::Acquire) || pure_disk_enabled()) {
@@ -56033,7 +56377,7 @@ mod fast_exec {
             use super::*;
             use std::sync::atomic::{AtomicU64, Ordering};
 
-            pub const MAGIC: &[u8; 8] = b"TFWRJT10";
+            pub const MAGIC: &[u8; 8] = b"TFWRJT11";
             pub const HEADER_LEN: usize = 56; // MAGIC(8) + key(16) + nfuncs(4) + n_stubs(4) + n_helpers(4) + reserved(4) + dir_chk(16)
             static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
@@ -60609,6 +60953,7 @@ mod fast_exec {
                     let a0 = fp + arg_start as usize;
                     let args = &drone.regs[a0..a0 + argc as usize];
                     let s = args.iter().map(|&a| val_nice(prog, a, &drone.cow_ctx)).collect::<Vec<_>>().join(" ");
+                    sim.sh.current_time.set(sim.current_time);
                     sim.sh.log(&s);
                     val_set(&mut drone.regs[fp + dst as usize], VAL_NONE);
                     if op >= target {
@@ -65293,7 +65638,6 @@ mod fast_exec {
                 a.sub32_ri(RCX, 1);
                 a.and32_rr(RAX, RCX);
                 a.mov_rm(R11, R8, off_idx_heap);
-                a.mov_rm(R10, R8, off_fmap_slots_ptr);
                 {
                     let lp = a.new_label();
                     let ln = a.new_label();
@@ -65305,6 +65649,7 @@ mod fast_exec {
                     a.xor32_rr(RDX, R9);
                     a.cmp32_ri(RDX, 0x0100_0000);
                     a.jcc(CC_AE, ln);
+                    a.mov_rm(R10, R8, off_fmap_slots_ptr);
                     a.cmp_rm_sib(RSI, R10, RDX, 0, 0);
                     a.jcc(CC_NE, lne);
                     a.mov32_ri(RAX, 3); // (1 << 1) | 1
@@ -65421,7 +65766,6 @@ mod fast_exec {
                 a.sub32_ri(RCX, 1);
                 a.and32_rr(RAX, RCX);
                 a.mov_rm(R11, R8, off_idx_heap);
-                a.mov_rm(R10, R8, off_fmap_slots_ptr);
                 {
                     let lp = a.new_label();
                     let ln = a.new_label();
@@ -65433,6 +65777,7 @@ mod fast_exec {
                     a.xor32_rr(RDX, R9);
                     a.cmp32_ri(RDX, 0x0100_0000);
                     a.jcc(CC_AE, ln);
+                    a.mov_rm(R10, R8, off_fmap_slots_ptr);
                     a.cmp_rm_sib(RSI, R10, RDX, 0, 0);
                     a.jcc(CC_NE, lne);
                     a.mov32_ri(RAX, 5); // (2 << 1) | 1
@@ -65451,6 +65796,7 @@ mod fast_exec {
                 a.ret();
 
                 // Other non-num keys (RAX = RSI >> 32): IMM_DIR/BAG/CONST (0xfff8_0003..=5), VAL_NONE, interned TAG_STR
+                let lbl_s1_nn_cow_ok = a.new_label();
                 a.bind(lbl_not_pair2);
                 a.lea32_r_disp(R9, RAX, 0x0007_fffd); // 0=DIR, 1=BAG, 2=CONST
                 a.cmp32_ri(R9, 2);
@@ -65476,6 +65822,7 @@ mod fast_exec {
                 a.mov64_ri(R9, FKEY64_STR_TAG);
                 a.or_rr(RAX, R9);
                 a.mov_rr(RSI, RAX);
+                a.jmp(lbl_s1_nn_cow_ok);
                 a.bind(lbl_s1_non_num);
                 a.bind(lbl_in_fast_map_s1_non_num_stub);
                 a.mov_rr(R8, RDX);
@@ -65486,6 +65833,7 @@ mod fast_exec {
                 a.cmp32_rm(RAX, R15, OFF_COW_UID);
                 a.jcc(CC_NE, lbl_c_in);
                 a.jcc8_end(p_s1_dir);
+                a.bind(lbl_s1_nn_cow_ok);
                 a.mov32_rm(RCX, R8, off_idx_cap);
                 a.test32_rr(RCX, RCX);
                 a.jcc(CC_NE, lbl_s1_nn_not_small);
@@ -65521,15 +65869,45 @@ mod fast_exec {
                 a.bind(lbl_s1_nn_not_small);
                 a.cmp32_ri(RCX, IDX_CAP_DENSE_U8 as i32);
                 a.jcc(CC_BE, lbl_num_miss); // neither DenseU8 nor DensePair16 can hold DIR/CONST/NONE/STR!
+                // Inline open-addressed hash probe (zero nested call/ret!)
                 a.mov_rr(RDI, RDX);
-                a.call_lbl(lbl_flat_get64_hash);
-                a.cmp_ri(RAX, 1);
-                a.jcc(CC_E, lbl_cow_fb);
-                a.xor32_rr(RCX, RCX);
-                a.test_rr(RAX, RAX);
-                a.setcc_r8(CC_NE, RCX);
-                a.lea32_r_disp(RAX, RCX, 2);
-                a.ret();
+                a.mov_rr(RAX, RSI);
+                a.shr_ri(RAX, 32);
+                a.xor_rr(RAX, RSI);
+                a.mov64_ri(R9, 0xbf58_476d_1ce4_e5b9);
+                a.imul_rr(RAX, R9);
+                a.shr_ri(RAX, 32);
+                a.mov32_rr(R9, RAX);
+                a.and32_ri(R9, 0x7f00_0000);
+                a.or32_ri(R9, 0x8000_0000);
+                a.sub32_ri(RCX, 1);
+                a.and32_rr(RAX, RCX);
+                a.mov_rm(R11, R8, off_idx_heap);
+                {
+                    let lp = a.new_label();
+                    let ln = a.new_label();
+                    let lne = a.new_label();
+                    a.bind(lp);
+                    a.mov32_rm_sib(RDX, R11, RAX, 2, 0);
+                    a.test32_rr(RDX, RDX);
+                    a.jcc(CC_E, lbl_num_miss);
+                    a.xor32_rr(RDX, R9);
+                    a.cmp32_ri(RDX, 0x0100_0000);
+                    a.jcc(CC_AE, ln);
+                    a.mov_rm(R10, R8, off_fmap_slots_ptr);
+                    a.cmp_rm_sib(RSI, R10, RDX, 0, 0);
+                    a.jcc(CC_NE, lne);
+                    a.mov32_ri(RAX, 3); // (1 << 1) | 1
+                    a.ret();
+                    a.bind(lne);
+                    a.movzx32_m8(RDX, R8, off_fmap_flags);
+                    a.test32_ri(RDX, MAP_HAS_NORM_KEY as i32);
+                    a.jcc(CC_NE, lbl_cow_fb);
+                    a.bind(ln);
+                    a.add32_ri(RAX, 1);
+                    a.and32_rr(RAX, RCX);
+                    a.jmp(lp);
+                }
 
                 // Inline TAG_TUPLE / TAG_LIST membership fast path (RAX = RDX >> 48)
                 a.bind(lbl_in_seq);
@@ -65769,6 +66147,7 @@ mod fast_exec {
                 a.jmp(lbl_dk_have_num);
 
                 // Non-num key path: IMM_DIR/BAG/CONST (0xfff8_0003..=5, 375k calls on maze_8!) -> IMM_PAIR2 -> NONE -> STR
+                let lbl_dg_s1_cow_ok = a.new_label();
                 a.bind(lbl_dk_not_num);
                 a.mov_rr(RAX, RDX);
                 a.shr_ri(RAX, 32);
@@ -65782,6 +66161,7 @@ mod fast_exec {
                 a.shr_ri(RAX, 16);
                 a.cmp32_ri(RAX, 0xfffd); // TAG_STR
                 a.jcc(CC_NE, lbl_c_dget);
+                a.mov_rr(RDI, RSI);
                 a.mov_rr(R8, RSI);
                 a.and_rm(R8, R15, OFF_PTR_MASK);
                 a.cmp64_m_i8(R8, off_fmap_cow, 0);
@@ -65797,7 +66177,8 @@ mod fast_exec {
                 a.jcc(CC_E, lbl_c_dget);
                 a.mov64_ri(R9, FKEY64_STR_TAG);
                 a.or_rr(RAX, R9);
-                a.mov_rr(RDX, RAX);
+                a.mov_rr(RSI, RAX);
+                a.jmp(lbl_dg_s1_cow_ok);
 
                 // IMM_DIR / IMM_BAG / IMM_CONST / NONE / STR (steps=1; small 0..=4 is hottest -> fall straight into SSE4.1!)
                 a.bind(lbl_dg_s1_non_num);
@@ -65812,6 +66193,7 @@ mod fast_exec {
                 a.cmp32_rm(RAX, R15, OFF_COW_UID);
                 a.jcc(CC_NE, lbl_dg_cow);
                 a.jcc8_end(p_dgs1_dir);
+                a.bind(lbl_dg_s1_cow_ok);
                 a.mov32_rm(RCX, R8, off_idx_cap);
                 a.test32_rr(RCX, RCX);
                 a.jcc(CC_E, lbl_dg_s1_small);
@@ -67293,7 +67675,7 @@ mod fast_exec {
                 }
 
                 // Helper macro for dedicated 1-op cell-read stubs (measure, can_harvest, get_entity, get_water, get_ground, get_companion):
-                // Leaves RAX = cell_ptr, RDI = sim, R9D = x, R10D = y; RDX, RCX, RSI untouched!
+                // Leaves RAX = cell_ptr, RDI = sim, R9D = x; RDX, RCX, RSI untouched!
                 macro_rules! emit_r0_cell_prologue {
                     () => {{
                         a.cmp8_m_i8(R15, OFF_CAN_INLINE, 0);
@@ -67329,7 +67711,6 @@ mod fast_exec {
                         a.mov_rm_sib(RAX, RDI, RAX, 3, off_sim_drone_xy);
                         a.mov32_rr(R9, RAX);
                         a.shr_ri(RAX, 32);
-                        a.mov32_rr(R10, RAX);
                         a.imul32_rm(RAX, RDI, off_sim_wx);
                         a.add32_rr(RAX, R9);
                         a.lea_r_sib(RAX, RAX, RAX, 1, 0);
@@ -67404,6 +67785,10 @@ mod fast_exec {
                     a.movq_rx(RAX, 0);
                     a.jmp(lbl_r1_commit);
                     a.bind(lbl_r0_meas_treas);
+                    a.mov_rm(R10, R15, OFF_DRONE);
+                    a.mov_rm(R10, R10, off_drone_id);
+                    a.mov_rm_sib(R10, RDI, R10, 3, off_sim_drone_xy);
+                    a.shr_ri(R10, 32);
                     a.shl32_ri(R9, 16);
                     a.and32_ri(R10, 0xffff);
                     a.or32_rr(R9, R10);
@@ -67501,14 +67886,12 @@ mod fast_exec {
                     a.jmp(lbl_read0_c);
                 }
 
-                // Dedicated SE_GET_TIME() stub (0-op clock read)
+                // Dedicated SE_GET_TIME() stub (0-op clock read; peer_eq_lo is always 0)
                 a.bind(lbl_read0_time_stub);
                 a.pmark(|| "read0_time_stub".to_string());
                 a.cmp8_m_i8(R15, OFF_CAN_INLINE, 0);
                 a.jcc(CC_E, lbl_se_exit);
-                a.movzx32_m8(RAX, R15, OFF_PEER_EQ_LO);
-                a.add_rr(RAX, RBX);
-                a.cmp_rm(RAX, R15, OFF_PEER_MIN);
+                a.cmp_rm(RBX, R15, OFF_PEER_MIN);
                 a.jcc(CC_GE, lbl_se_exit);
                 a.cmp8_m_i8(R15, OFF_HAS_WAIT, 0);
                 a.jcc(CC_NE, lbl_se_exit);
@@ -67541,8 +67924,10 @@ mod fast_exec {
                 a.imul_rm(RDX, RDI, off_sim_op_dur);
                 a.add_rm(RDX, RDI, off_sim_cur_time);
                 a.mov_mr(RDI, off_sim_cur_time, RDX);
-                a.mov_rm(RAX, R10, OFF_SH_TIME);
-                a.mov_mr(RAX, 0, RDX);
+                if prog.uses_quick_print {
+                    a.mov_rm(RAX, R10, OFF_SH_TIME);
+                    a.mov_mr(RAX, 0, RDX);
+                }
                 a.mov_mr(R11, 0, RBX);
                 a.cvtsi2sd_xr64(0, RDX);
                 a.divsd_xm(0, R10, OFF_SH_ONE_E9);
@@ -67650,22 +68035,21 @@ mod fast_exec {
                 a.mov_rr(R11, RBX);
                 a.sub_rm(R11, R9, off_drone_last); // delta_p (already verified <= 1024!)
                 a.mov_rm(RCX, R15, OFF_G_CUR);
-                a.mov_rr(R8, RBX); // new_g = RBX - (peer_eq_lo if RBX >= peer_min else 0)
                 a.cmp_rm(RBX, R15, OFF_PEER_MIN);
                 let sk_gcl = a.jcc8_start(CC_L);
                 a.mov_m8_i8(R15, OFF_CAN_INLINE, 0);
-                a.movzx32_m8(RDX, R15, OFF_PEER_EQ_LO);
-                a.sub_rr(R8, RDX);
                 a.jcc8_end(sk_gcl);
-                a.mov_rr(RDX, R8);
+                a.mov_rr(RDX, RBX);
                 a.sub_rm(RDX, RCX, 0);
                 let sk_g0 = a.jcc8_start(CC_E);
                 a.imul_rm(RDX, RDI, off_sim_op_dur);
                 a.add_rm(RDX, RDI, off_sim_cur_time);
                 a.mov_mr(RDI, off_sim_cur_time, RDX);
-                a.mov_mr(RCX, 0, R8);
-                a.mov_rm(R8, R10, OFF_SH_TIME);
-                a.mov_mr(R8, 0, RDX);
+                a.mov_mr(RCX, 0, RBX);
+                if prog.uses_quick_print {
+                    a.mov_rm(R8, R10, OFF_SH_TIME);
+                    a.mov_mr(R8, 0, RDX);
+                }
                 a.jcc8_end(sk_g0);
             }
             a.bind(lbl_read_store_done_nz);
@@ -68404,8 +68788,10 @@ mod fast_exec {
                 a.imul_rm(RDX, RDI, off_sim_op_dur);
                 a.add_rm(RDX, RDI, off_sim_cur_time);
                 a.mov_mr(RDI, off_sim_cur_time, RDX);
-                a.mov_rm(R8, R10, OFF_SH_TIME);
-                a.mov_mr(R8, 0, RDX);
+                if prog.uses_quick_print {
+                    a.mov_rm(R8, R10, OFF_SH_TIME);
+                    a.mov_mr(R8, 0, RDX);
+                }
                 a.mov_mr(RCX, 0, RBX);
                 a.cmp_ri(R9, POW_LUT_MAX as i32);
                 a.jcc(CC_A, lbl_mv_pow_big);
@@ -68452,8 +68838,10 @@ mod fast_exec {
                 a.imul_rm(RDX, RDI, off_sim_op_dur);
                 a.add_rm(RDX, RDI, off_sim_cur_time);
                 a.mov_mr(RDI, off_sim_cur_time, RDX);
-                a.mov_rm(R8, R10, OFF_SH_TIME);
-                a.mov_mr(R8, 0, RDX);
+                if prog.uses_quick_print {
+                    a.mov_rm(R8, R10, OFF_SH_TIME);
+                    a.mov_mr(R8, 0, RDX);
+                }
                 a.mov_mr(RCX, 0, RBX);
                 a.jcc8_end(sk_t0);
                 // Add POW_LUT[delta_p (R9)] to sim.used_power (handles delta_p > POW_LUT_MAX natively!)
@@ -69023,21 +69411,21 @@ mod fast_exec {
                 a.sub_rr(R13, R9); // R13 = rem = nr - argc
                 a.jcc(CC_BE, lbl_tmp_done); // rem <= 0 -> nothing to fill!
                 a.mov_rm(R8, R15, OFF_UNASSIGNED);
-                let lbl_fill_ge2 = a.new_label();
+                let lbl_fill_1 = a.new_label();
                 let lbl_fill_gt4 = a.new_label();
                 let lbl_fill_big = a.new_label();
-                a.cmp_ri(R13, 1);
-                a.jcc(CC_NE, lbl_fill_ge2);
-                a.mov_mr_sib(RDX, R9, 3, 0, R8);
-                a.jmp(lbl_tmp_done);
-                a.bind(lbl_fill_ge2);
+                a.cmp_ri(R13, 2);
+                a.jcc(CC_B, lbl_fill_1);
                 a.movq_xr(0, R8);
                 a.punpcklqdq(0, 0);
                 a.cmp_ri(R13, 4);
                 a.jcc(CC_A, lbl_fill_gt4);
-                // rem in 2..=4: 2 overlapping 16B stores cover [R9..RAX) exactly!
+                // rem in 2..=4 (hottest): 2 overlapping 16B stores cover [R9..RAX) with zero taken branches!
                 a.movdqu_mx_sib(RDX, R9, 3, 0, 0);
                 a.movdqu_mx_sib(RDX, RAX, 3, -16, 0);
+                a.jmp(lbl_tmp_done);
+                a.bind(lbl_fill_1);
+                a.mov_mr_sib(RDX, R9, 3, 0, R8);
                 a.jmp(lbl_tmp_done);
                 a.bind(lbl_fill_gt4);
                 a.cmp_ri(R13, 8);
@@ -69049,30 +69437,18 @@ mod fast_exec {
                 a.movdqu_mx_sib(RDX, RAX, 3, -16, 0);
                 a.jmp(lbl_tmp_done);
                 a.bind(lbl_fill_big);
-                // 4-wide rotated loop for rem > 8
+                // 4-wide loop + 2 branchless overlapping 16B tail stores for rem > 8!
                 let lbl_loc4 = a.new_label();
-                let lbl_loc4_done = a.new_label();
-                a.lea_r_disp(R13, RAX, -3); // nr - 3 (R13 is free scratch before being set to RDX)
-                a.cmp_rr(R9, R13);
-                a.jcc(CC_GE, lbl_loc4_done);
+                a.lea_r_disp(R13, RAX, -4); // nr - 4 (guaranteed > R9 since rem > 8!)
                 a.bind(lbl_loc4);
                 a.movdqu_mx_sib(RDX, R9, 3, 0, 0);
                 a.movdqu_mx_sib(RDX, R9, 3, 16, 0);
                 a.add_ri(R9, 4);
                 a.cmp_rr(R9, R13);
                 a.jcc(CC_L, lbl_loc4);
-                a.bind(lbl_loc4_done);
-                a.lea_r_disp(R13, RAX, -1); // nr - 1
-                a.bind(lbl_loc_loop);
-                a.cmp_rr(R9, R13);
-                a.jcc(CC_GE, lbl_loc_done);
-                a.movdqu_mx_sib(RDX, R9, 3, 0, 0);
-                a.add_ri(R9, 2);
-                a.bind(lbl_loc_done);
-                a.cmp_rr(R9, RAX);
-                let sk_tail_fill = a.jcc8_start(CC_AE);
-                a.mov_mr_sib(RDX, R9, 3, 0, R8);
-                a.jcc8_end(sk_tail_fill);
+                a.movdqu_mx_sib(RDX, RAX, 3, -32, 0);
+                a.movdqu_mx_sib(RDX, RAX, 3, -16, 0);
+                let _ = (lbl_loc_loop, lbl_loc_done);
                 a.bind(lbl_tmp_loop);
                 a.bind(lbl_tmp_done);
                 // regs.len = nfp + nr; switch R13 to new_regs_base and jump directly to callee!
@@ -70052,9 +70428,9 @@ mod fast_exec {
                 a.jcc(CC_NE, lbl_c);
 
                 // Shared steady Pass 2+ commit: vectorized 48B copy cell_cur[0..n] -> cell_prev[0..n]!
-                // Specialized n == 1 fast path (zero loop/raw0/sub/sib overhead for 1-read busy-wait loops!)
-                // Uses AVX2 32B+16B VEX copy when available (with single vzeroupper at lbl_cp_tail)!
+                // Specialized n == 1 (pure SSE 3x16B, ZERO vzeroupper!) and n == 2 (3x32B AVX2, ZERO loop!) fast paths!
                 let lbl_cp_multi = a.new_label();
+                let lbl_cp_ge3 = a.new_label();
                 let lbl_cp_tail = a.new_label();
                 a.bind(lbl_copy_cur_to_prev);
                 a.movzx32_m8(RCX, R10, off_drone_cell_cur_n);
@@ -70063,23 +70439,38 @@ mod fast_exec {
                 a.pmark(|| "pass_mark_copy_prev".to_string());
                 a.test32_rr(RCX, RCX); // ECX == n - 1!
                 a.jcc(CC_NE, lbl_cp_multi);
-                if has_avx2 {
-                    a.vmovdqu_ym(0, R10, off_drone_cell_cur);
-                    a.vmovdqu_xm(1, R10, off_drone_cell_cur + 32);
-                    a.vmovdqu_my(R10, off_drone_cell_prev, 0);
-                    a.vmovdqu_mx(R10, off_drone_cell_prev + 32, 1);
-                } else {
-                    a.movdqu_xm(0, R10, off_drone_cell_cur);
-                    a.movdqu_xm(1, R10, off_drone_cell_cur + 16);
-                    a.movdqu_xm(2, R10, off_drone_cell_cur + 32);
-                    a.movdqu_mx(R10, off_drone_cell_prev, 0);
-                    a.movdqu_mx(R10, off_drone_cell_prev + 16, 1);
-                    a.movdqu_mx(R10, off_drone_cell_prev + 32, 2);
-                }
+                a.movdqu_xm(0, R10, off_drone_cell_cur);
+                a.movdqu_xm(1, R10, off_drone_cell_cur + 16);
+                a.movdqu_xm(2, R10, off_drone_cell_cur + 32);
+                a.movdqu_mx(R10, off_drone_cell_prev, 0);
+                a.movdqu_mx(R10, off_drone_cell_prev + 16, 1);
+                a.movdqu_mx(R10, off_drone_cell_prev + 32, 2);
                 a.mov_m32_i32(R10, off_drone_cell_prev_rel0, 0);
                 a.jmp(lbl_cp_tail);
                 a.bind(lbl_cp_multi);
-                a.add32_ri(RCX, 1); // ECX = n (>= 2)
+                a.cmp32_ri(RCX, 1); // n == 2? (96 bytes = 3x32B AVX2, zero loop!)
+                a.jcc(CC_NE, lbl_cp_ge3);
+                if has_avx2 {
+                    a.vmovdqu_ym(0, R10, off_drone_cell_cur);
+                    a.vmovdqu_ym(1, R10, off_drone_cell_cur + 32);
+                    a.vmovdqu_ym(2, R10, off_drone_cell_cur + 64);
+                    a.vmovdqu_my(R10, off_drone_cell_prev, 0);
+                    a.vmovdqu_my(R10, off_drone_cell_prev + 32, 1);
+                    a.vmovdqu_my(R10, off_drone_cell_prev + 64, 2);
+                    a.vzeroupper();
+                } else {
+                    for k in 0..6 {
+                        a.movdqu_xm(0, R10, off_drone_cell_cur + k * 16);
+                        a.movdqu_mx(R10, off_drone_cell_prev + k * 16, 0);
+                    }
+                }
+                a.mov_rm(RAX, R10, off_drone_cell_cur + 56); // reads[1].op
+                a.sub_rm(RAX, R10, off_drone_cell_cur + 8);  // - reads[0].op
+                a.shl_ri(RAX, 32); // low32 = rel_ops[0] = 0, high32 = rel_ops[1]
+                a.mov_mr(R10, off_drone_cell_prev_rel0, RAX);
+                a.jmp(lbl_cp_tail);
+                a.bind(lbl_cp_ge3);
+                a.add32_ri(RCX, 1); // ECX = n (>= 3)
                 a.mov_rm(R8, R10, off_drone_cell_cur + 8); // raw0 = reads[0].op
                 a.xor32_rr(RDX, RDX); // i = 0
                 a.xor32_rr(R9, R9);   // byte_off = i * 48
@@ -70105,21 +70496,36 @@ mod fast_exec {
                 a.add32_ri(RDX, 1);
                 a.cmp32_rr(RDX, RCX);
                 a.jcc(CC_B, lbl_cp_loop);
-                a.bind(lbl_cp_tail);
                 if has_avx2 {
                     a.vzeroupper();
                 }
-                a.mov_rm(RAX, R10, off_drone_cell_cur_pos);
-                a.mov_mr(R10, off_drone_cell_prev_pos, RAX);
-                a.mov32_rm(RAX, R10, off_drone_cell_cur_n);
-                a.mov_m32_r32(R10, off_drone_cell_prev_n, RAX);
-                a.movzx32_m8(RAX, R10, off_drone_cell_cur_idx13);
-                a.mov_m8_r8(R10, off_drone_cell_prev_idx13, RAX);
-                a.xor32_rr(R9, R9);
-                a.mov_mr(R10, off_drone_cell_prev_op_shift, R9);
-                a.mov_m32_i32(R10, off_drone_cell_cur_n, 0);
-                a.mov_m8_i8(R10, off_drone_cell_cur_idx13, 0);
-                a.mov_mr(R10, off_drone_cell_cur_op_shift, R9);
+                a.bind(lbl_cp_tail);
+                if off_drone_cell_cur_n == off_drone_cell_cur_pos + 8
+                    && off_drone_cell_cur_idx13 == off_drone_cell_cur_pos + 12
+                    && off_drone_cell_cur_op_shift == off_drone_cell_cur_pos + 16
+                    && off_drone_cell_prev_n == off_drone_cell_prev_pos + 8
+                    && off_drone_cell_prev_idx13 == off_drone_cell_prev_pos + 12
+                    && off_drone_cell_prev_op_shift == off_drone_cell_prev_pos + 16
+                {
+                    a.movdqu_xm(0, R10, off_drone_cell_cur_pos);
+                    a.movdqu_mx(R10, off_drone_cell_prev_pos, 0);
+                    a.xorpd(0, 0);
+                    a.movdqu_mx(R10, off_drone_cell_cur_n, 0);
+                    a.xor32_rr(R9, R9);
+                    a.mov_mr(R10, off_drone_cell_prev_op_shift, R9);
+                } else {
+                    a.mov_rm(RAX, R10, off_drone_cell_cur_pos);
+                    a.mov_mr(R10, off_drone_cell_prev_pos, RAX);
+                    a.mov32_rm(RAX, R10, off_drone_cell_cur_n);
+                    a.mov_m32_r32(R10, off_drone_cell_prev_n, RAX);
+                    a.movzx32_m8(RAX, R10, off_drone_cell_cur_idx13);
+                    a.mov_m8_r8(R10, off_drone_cell_prev_idx13, RAX);
+                    a.xor32_rr(R9, R9);
+                    a.mov_mr(R10, off_drone_cell_prev_op_shift, R9);
+                    a.mov_m32_i32(R10, off_drone_cell_cur_n, 0);
+                    a.mov_m8_i8(R10, off_drone_cell_cur_idx13, 0);
+                    a.mov_mr(R10, off_drone_cell_cur_op_shift, R9);
+                }
                 a.test_rr(RDI, RDI);
                 let sk_keep = a.jcc8_start(CC_NE);
                 a.ret(); // RDI == 0: already has OFF_PASS_FAST_LOOP = key | 0x8000_0000!
@@ -74591,6 +74997,92 @@ mod fast_exec {
             ro_direct_fn: Box<[u32]>,
             ro_const_dir_dict: Box<[Option<[u64; 4]>]>,
             ro_const_dir_ret: Box<[u8]>,
+            ro_const_imm: Box<[Option<u64>]>,
+            ro_immutable_container: Box<[bool]>,
+            fn_mut_mask: Box<[u8]>,
+        }
+
+        #[inline(always)]
+        fn builtin_mutates_container(bidx: u8) -> bool {
+            matches!(bidx, B_APPEND | B_ADD | B_REMOVE | B_POP | B_INSERT | B_SIMULATE | B_LEADERBOARD_RUN)
+        }
+
+        /// Exhaustive helper: returns true if `inst` reads `r` in any non-read-only / escaping way!
+        #[inline]
+        fn inst_reads_escape_ro(inst: FInst, r: u16) -> bool {
+            match inst {
+                FInst::GetIdx(_, rt, ri) => ri == r, // rt == r is safe read-only!
+                FInst::GetIdxImm(_, _, _) => false, // target read is safe read-only!
+                FInst::Cmp2(_, ra, rb, cop) => {
+                    if (cop == COP_IN || cop == COP_NOT_IN) && rb == r && ra != r { false } else { ra == r || rb == r }
+                }
+                FInst::CmpJumpFirst(ra, rb, _, code, _) => {
+                    let cop = code & 0x7f;
+                    if (cop == COP_IN || cop == COP_NOT_IN) && rb == r && ra != r { false } else { ra == r || rb == r }
+                }
+                FInst::CmpLoopCond(ra, rb, code, _, _) => {
+                    let cop = code & 0x7f;
+                    if (cop == COP_IN || cop == COP_NOT_IN) && rb == r && ra != r { false } else { ra == r || rb == r }
+                }
+                FInst::ForInit(_) | FInst::CheckIndexable(_) => false, // read-only
+                FInst::CallBuiltin(_, B_LEN, arg_start, 1, _) if arg_start == r => false,
+                FInst::LoadConst(..) | FInst::LoadConstStr(..) | FInst::LoadConstStatic(..)
+                | FInst::LoadCell(..) | FInst::LoadCap(..) | FInst::LoadGlobal(..)
+                | FInst::Jump(..) | FInst::Charge(..) | FInst::IfLit(..) | FInst::YieldPoint
+                | FInst::Pass | FInst::BrkCont(..) | FInst::ForRangeInit | FInst::ForRangeNext(..)
+                | FInst::ForNext(..) | FInst::IterPop | FInst::WaitPreTime(..) | FInst::WaitPreItemSpin
+                | FInst::PassMark(..) | FInst::DefGlobal(..) | FInst::DefLocal(..)
+                | FInst::ReturnNone | FInst::ModuleEnd | FInst::Fail(..) => false,
+                FInst::Mov(_, s) | FInst::LoadLocal(_, s) | FInst::StoreLocal(_, s)
+                | FInst::AugLocalImm(s, ..) | FInst::StoreCell(_, s) | FInst::StoreCap(_, s)
+                | FInst::StoreGlobal(_, s) | FInst::AddImm(_, s, _) | FInst::SubImm(_, s, _)
+                | FInst::UnaryPos(_, s) | FInst::UnaryNeg(_, s) | FInst::UnaryNot(_, s)
+                | FInst::CmpImmJumpFirst(s, ..) | FInst::CmpImmLoopCond(s, ..)
+                | FInst::DotAttr(_, s, ..)
+                | FInst::Unpack(s, ..) | FInst::Unpack2(s, ..)
+                | FInst::JumpIfFalseCharge(s, _) | FInst::JumpIfTrueCharge(s, _)
+                | FInst::CondJumpFirst(s, ..) | FInst::LoopCond(s, ..)
+                | FInst::ItemVarUse(s) | FInst::Return(s) => s == r,
+                FInst::AugLocal(a, b, _) => a == r || b == r,
+                FInst::AugCell(_, b, _) | FInst::AugCap(_, b, _) | FInst::AugGlobal(_, b, _) => b == r,
+                FInst::Add(_, a, b) | FInst::Sub(_, a, b) | FInst::Mul(_, a, b)
+                | FInst::Div(_, a, b) | FInst::FloorDiv(_, a, b) | FInst::Mod(_, a, b) | FInst::Pow(_, a, b)
+                | FInst::StoreAttr(a, _, b, _) => a == r || b == r,
+                FInst::SetIdx(a, b, c, _) => a == r || b == r || c == r,
+                FInst::Slice(_, rt, s, n) => rt == r || (r >= s && r < s.saturating_add(n as u16)),
+                FInst::SetSlice(rt, s, n, rhs, _) => rt == r || rhs == r || (r >= s && r < s.saturating_add(n as u16)),
+                FInst::SliceForPrep(rt, s, _) => rt == r || r == s || r == s.saturating_add(1),
+                FInst::RangeForPrep(s, n) => r >= s && r < s.saturating_add(n as u16),
+                FInst::MkList(_, s, c) | FInst::MkTuple(_, s, c) | FInst::MkSet(_, s, c) => r >= s && r < s.saturating_add(c),
+                FInst::MkDict(_, s, np) => r >= s && r < s.saturating_add(np.saturating_mul(2)),
+                FInst::CallBuiltin(_, _, s, c, _) | FInst::CallGlobal(_, _, s, c) => r >= s && r < s.saturating_add(c as u16),
+                FInst::CallMethod(_, _, obj, s, c) => obj == r || (r >= s && r < s.saturating_add(c as u16)),
+                FInst::CallDyn(_, f, s, c, _) => f == r || (r >= s && r < s.saturating_add(c as u16)),
+                FInst::CmpChain(_, base, _) => r >= base,
+            }
+        }
+
+        #[inline]
+        fn inst_kills_reg_ro(inst: FInst, r: u16) -> bool {
+            match inst {
+                FInst::LoadConst(d, _) | FInst::LoadConstStr(d, _) | FInst::LoadConstStatic(d, _)
+                | FInst::Mov(d, _) | FInst::LoadLocal(d, _) | FInst::StoreLocal(d, _)
+                | FInst::LoadCell(d, _) | FInst::LoadCap(d, _) | FInst::LoadGlobal(d, _)
+                | FInst::Add(d, ..) | FInst::Sub(d, ..) | FInst::Mul(d, ..)
+                | FInst::Div(d, ..) | FInst::FloorDiv(d, ..) | FInst::Mod(d, ..) | FInst::Pow(d, ..)
+                | FInst::AddImm(d, ..) | FInst::SubImm(d, ..)
+                | FInst::UnaryPos(d, _) | FInst::UnaryNeg(d, _) | FInst::UnaryNot(d, _)
+                | FInst::Cmp2(d, ..) | FInst::CmpChain(d, ..)
+                | FInst::GetIdx(d, ..) | FInst::GetIdxImm(d, ..) | FInst::Slice(d, ..)
+                | FInst::DotAttr(d, ..) | FInst::MkList(d, ..) | FInst::MkTuple(d, ..)
+                | FInst::MkDict(d, ..) | FInst::MkSet(d, ..)
+                | FInst::ForRangeNext(d, _) | FInst::ForNext(d, _)
+                | FInst::DefLocal(d, _, _, false) | FInst::CallBuiltin(d, ..)
+                | FInst::CallMethod(d, ..) | FInst::CallGlobal(d, ..) | FInst::CallDyn(d, ..) => d == r,
+                FInst::Unpack(_, ds, cnt) => r >= ds && r < ds.saturating_add(cnt),
+                FInst::Unpack2(_, da, db) => r == da || r == db,
+                _ => false,
+            }
         }
 
         fn compute_no_pass_reset(prog: &FProgram) -> Box<[bool]> {
@@ -76350,11 +76842,63 @@ mod fast_exec {
                 }
             }
 
+            // Compute per-function container mutation summary (`fn_mut_mask`: 0 = provably no list/dict/set mutation!)
+            let mut fn_mut_mask = vec![0u8; nf];
+            let mut mut_edges: Vec<(usize, usize)> = Vec::new();
+            for (fid, func) in prog.funcs.iter().enumerate() {
+                for &inst in prog.func_insts(func) {
+                    match inst {
+                        FInst::SetIdx(..) | FInst::SetSlice(..) | FInst::CallMethod(..)
+                        | FInst::CallDyn(..) | FInst::StoreAttr(..) => {
+                            fn_mut_mask[fid] = 1;
+                            break;
+                        }
+                        FInst::CallBuiltin(_, bidx, ..) => {
+                            if builtin_mutates_container(bidx) {
+                                fn_mut_mask[fid] = 1;
+                                break;
+                            }
+                        }
+                        FInst::CallGlobal(_, g, ..) => {
+                            let gu = g as usize;
+                            let fv = if gu < ng { g_fn[gu] } else { 0 };
+                            if fv == 0 || fv == u32::MAX {
+                                fn_mut_mask[fid] = 1;
+                                break;
+                            }
+                            let cfid = (fv - 1) as usize;
+                            if cfid != fid {
+                                mut_edges.push((fid, cfid));
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            loop {
+                let mut changed = false;
+                for &(caller, callee) in &mut_edges {
+                    if fn_mut_mask[caller] == 0 && fn_mut_mask[callee] != 0 {
+                        fn_mut_mask[caller] = 1;
+                        changed = true;
+                    }
+                }
+                if !changed {
+                    break;
+                }
+            }
+
             let for_next_out: Box<[Box<[(u32, u8)]>]> = fn_for_next_k
                 .into_iter()
                 .map(|v| v.into_boxed_slice())
                 .collect();
             if wl_head < worklist.len() {
+                let mut ro_imm_c = vec![false; n_ro];
+                for g in 0..n_ro {
+                    if ro_const_dir_dict[g].is_some() || ro_const_seq_elem[g] != GK_UNK {
+                        ro_imm_c[g] = true;
+                    }
+                }
                 return ProgTypes {
                     global_kind: vec![GK_UNK; ng].into_boxed_slice(),
                     param_kind: prog.funcs.iter().map(|f| vec![GK_UNK; f.num_params as usize].into_boxed_slice()).collect(),
@@ -76366,6 +76910,9 @@ mod fast_exec {
                     ro_direct_fn: ro_direct_fn.into_boxed_slice(),
                     ro_const_dir_dict: ro_const_dir_dict.into_boxed_slice(),
                     ro_const_dir_ret: ro_const_dir_ret.into_boxed_slice(),
+                    ro_const_imm: ro_const_imm.into_boxed_slice(),
+                    ro_immutable_container: ro_imm_c.into_boxed_slice(),
+                    fn_mut_mask: fn_mut_mask.into_boxed_slice(),
                 };
             }
             for x in &mut gk {
@@ -76416,6 +76963,12 @@ mod fast_exec {
                 .into_iter()
                 .map(|v| v.into_boxed_slice())
                 .collect();
+            let mut ro_imm_c = vec![false; n_ro];
+            for g in 0..n_ro {
+                if ro_const_dir_dict[g].is_some() || ro_const_seq_elem[g] != GK_UNK || gk[g] == GK_TUPLE {
+                    ro_imm_c[g] = true;
+                }
+            }
             ProgTypes {
                 global_kind: gk.into_boxed_slice(),
                 param_kind: pk_out,
@@ -76427,6 +76980,9 @@ mod fast_exec {
                 ro_direct_fn: ro_direct_fn.into_boxed_slice(),
                 ro_const_dir_dict: ro_const_dir_dict.into_boxed_slice(),
                 ro_const_dir_ret: ro_const_dir_ret.into_boxed_slice(),
+                ro_const_imm: ro_const_imm.into_boxed_slice(),
+                ro_immutable_container: ro_imm_c.into_boxed_slice(),
+                fn_mut_mask: fn_mut_mask.into_boxed_slice(),
             }
         }
 
@@ -78128,6 +78684,9 @@ mod fast_exec {
                 let ro_direct_fn = &ptypes.ro_direct_fn[..];
                 let ro_const_dir_dict = &ptypes.ro_const_dir_dict[..];
                 let ro_const_dir_ret = &ptypes.ro_const_dir_ret[..];
+                let ro_const_imm = &ptypes.ro_const_imm[..];
+                let ro_immutable_container = &ptypes.ro_immutable_container[..];
+                let fn_mut_mask = &ptypes.fn_mut_mask[..];
                 let unpack_kinds = &ptypes.unpack_kinds[fid as usize][..];
                 let for_next_kinds = &ptypes.for_next_kinds[fid as usize][..];
                 let use64 = nregs <= 64;
@@ -78460,11 +79019,210 @@ mod fast_exec {
                     }
                 };
 
+                // Detect function-local constant IMM_DIR -> imm dicts (single-def, zero-escape locals!)
+                let mut local_const_dir_dict: Vec<Option<[u64; 4]>> = Vec::new();
+                if nlocals > func.num_params as usize && finsts.iter().any(|i| matches!(i, FInst::MkDict(_, _, np) if *np >= 1 && *np <= 4)) {
+                    let mut loc_def_cnt = vec![0u32; nlocals];
+                    let mut loc_cand: Vec<Option<[u64; 4]>> = vec![None; nlocals];
+                    let mut rc_val: Vec<Option<u64>> = vec![None; nregs];
+                    let mut rc_dir: Vec<Option<[u64; 4]>> = vec![None; nregs];
+                    let n_ro = prog.n_ro_globals;
+                    let note_w = |r: u16, loc_def_cnt: &mut [u32]| {
+                        if (r as usize) < nlocals {
+                            loc_def_cnt[r as usize] = loc_def_cnt[r as usize].saturating_add(1);
+                        }
+                    };
+                    for (pc, &inst) in finsts.iter().enumerate() {
+                        if is_tgt[pc] {
+                            rc_val.fill(None);
+                            rc_dir.fill(None);
+                        }
+                        match inst {
+                            FInst::LoadConst(d, v) | FInst::LoadConstStatic(d, v) => {
+                                note_w(d, &mut loc_def_cnt);
+                                if (d as usize) < nregs {
+                                    rc_val[d as usize] = if v < HEAP_BASE { Some(v) } else { None };
+                                    rc_dir[d as usize] = None;
+                                }
+                            }
+                            FInst::LoadGlobal(d, g) => {
+                                note_w(d, &mut loc_def_cnt);
+                                if (d as usize) < nregs {
+                                    rc_val[d as usize] = if (g as usize) < n_ro { ro_const_imm[g as usize] } else { None };
+                                    rc_dir[d as usize] = None;
+                                }
+                            }
+                            FInst::UnaryNeg(d, s) => {
+                                note_w(d, &mut loc_def_cnt);
+                                let nv = rc_val.get(s as usize).copied().flatten().and_then(|v| {
+                                    if v < QNAN_BASE { Some((-f64::from_bits(v)).to_bits()) } else { None }
+                                });
+                                if (d as usize) < nregs {
+                                    rc_val[d as usize] = nv;
+                                    rc_dir[d as usize] = None;
+                                }
+                            }
+                            FInst::MkTuple(d, s, cnt) => {
+                                note_w(d, &mut loc_def_cnt);
+                                let p2 = if cnt == 2 && (s as usize) + 1 < nregs {
+                                    match (rc_val[s as usize], rc_val[s as usize + 1]) {
+                                        (Some(va), Some(vb)) => try_pack_pair2(va, vb),
+                                        _ => None,
+                                    }
+                                } else {
+                                    None
+                                };
+                                if (d as usize) < nregs {
+                                    rc_val[d as usize] = p2;
+                                    rc_dir[d as usize] = None;
+                                }
+                            }
+                            FInst::MkDict(d, s, npairs) => {
+                                note_w(d, &mut loc_def_cnt);
+                                let npu = npairs as usize;
+                                let su = s as usize;
+                                let mut tbl_opt: Option<[u64; 4]> = None;
+                                if npu >= 1 && npu <= 4 && su + npu * 2 <= nregs {
+                                    let mut tbl = [VAL_UNASSIGNED; 4];
+                                    let mut ok = true;
+                                    for j in 0..npu {
+                                        match (rc_val[su + j * 2], rc_val[su + j * 2 + 1]) {
+                                            (Some(k), Some(v)) if (k & IMM_TAG_MASK) == IMM_DIR && v < HEAP_BASE => {
+                                                tbl[(k & 3) as usize] = v;
+                                            }
+                                            _ => { ok = false; break; }
+                                        }
+                                    }
+                                    if ok { tbl_opt = Some(tbl); }
+                                }
+                                if (d as usize) < nregs {
+                                    rc_val[d as usize] = None;
+                                    rc_dir[d as usize] = tbl_opt;
+                                }
+                                if (d as usize) < nlocals && tbl_opt.is_some() {
+                                    loc_cand[d as usize] = tbl_opt;
+                                }
+                            }
+                            FInst::StoreLocal(d, s) | FInst::Mov(d, s) | FInst::LoadLocal(d, s) => {
+                                note_w(d, &mut loc_def_cnt);
+                                let vv = rc_val.get(s as usize).copied().flatten();
+                                let dd = rc_dir.get(s as usize).copied().flatten();
+                                if (d as usize) < nregs {
+                                    rc_val[d as usize] = vv;
+                                    rc_dir[d as usize] = dd;
+                                }
+                                if matches!(inst, FInst::StoreLocal(..)) && (d as usize) < nlocals && dd.is_some() {
+                                    loc_cand[d as usize] = dd;
+                                }
+                            }
+                            FInst::Unpack(_, ds, cnt) => {
+                                for k in 0..cnt {
+                                    note_w(ds + k, &mut loc_def_cnt);
+                                    if ((ds + k) as usize) < nregs {
+                                        rc_val[(ds + k) as usize] = None;
+                                        rc_dir[(ds + k) as usize] = None;
+                                    }
+                                }
+                            }
+                            FInst::Unpack2(_, da, db) => {
+                                note_w(da, &mut loc_def_cnt);
+                                note_w(db, &mut loc_def_cnt);
+                                if (da as usize) < nregs { rc_val[da as usize] = None; rc_dir[da as usize] = None; }
+                                if (db as usize) < nregs { rc_val[db as usize] = None; rc_dir[db as usize] = None; }
+                            }
+                            FInst::LoadConstStr(d, _)
+                            | FInst::AugLocal(d, ..) | FInst::AugLocalImm(d, ..)
+                            | FInst::LoadCell(d, _) | FInst::LoadCap(d, _)
+                            | FInst::Add(d, ..) | FInst::Sub(d, ..) | FInst::Mul(d, ..)
+                            | FInst::Div(d, ..) | FInst::FloorDiv(d, ..) | FInst::Mod(d, ..) | FInst::Pow(d, ..)
+                            | FInst::AddImm(d, ..) | FInst::SubImm(d, ..)
+                            | FInst::UnaryPos(d, _) | FInst::UnaryNot(d, _)
+                            | FInst::Cmp2(d, ..) | FInst::CmpChain(d, ..)
+                            | FInst::CmpJumpFirst(_, _, d, ..) | FInst::CmpImmJumpFirst(_, d, ..)
+                            | FInst::GetIdx(d, ..) | FInst::GetIdxImm(d, ..) | FInst::Slice(d, ..)
+                            | FInst::DotAttr(d, ..) | FInst::MkList(d, ..) | FInst::MkSet(d, ..)
+                            | FInst::ForRangeNext(d, _) | FInst::ForNext(d, _)
+                            | FInst::DefLocal(d, ..) | FInst::CallBuiltin(d, ..)
+                            | FInst::CallMethod(d, ..) | FInst::CallGlobal(d, ..) | FInst::CallDyn(d, ..) => {
+                                note_w(d, &mut loc_def_cnt);
+                                if (d as usize) < nregs {
+                                    rc_val[d as usize] = None;
+                                    rc_dir[d as usize] = None;
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                    let mut any_cand = false;
+                    for lid in (func.num_params as usize)..nlocals {
+                        if loc_def_cnt[lid] == 1 && loc_cand[lid].is_some() && !func.cell_locals.contains(&(lid as u16)) {
+                            any_cand = true;
+                        } else {
+                            loc_cand[lid] = None;
+                        }
+                    }
+                    if any_cand {
+                        // Verify candidate locals never escape or get mutated anywhere in the function
+                        let temp_only_ro = |start_pc: usize, tmp: u16| -> bool {
+                            let mut p = start_pc;
+                            while p < n {
+                                if is_tgt[p] { return false; }
+                                let ii = finsts[p];
+                                if inst_reads_escape_ro(ii, tmp) {
+                                    return false;
+                                }
+                                if inst_kills_reg_ro(ii, tmp) {
+                                    return true;
+                                }
+                                if matches!(
+                                    ii,
+                                    FInst::Jump(..) | FInst::BrkCont(..) | FInst::IfLit(..)
+                                        | FInst::JumpIfFalseCharge(..) | FInst::JumpIfTrueCharge(..)
+                                        | FInst::CondJumpFirst(..) | FInst::CmpJumpFirst(..) | FInst::CmpImmJumpFirst(..)
+                                        | FInst::LoopCond(..) | FInst::CmpLoopCond(..) | FInst::CmpImmLoopCond(..)
+                                        | FInst::ForRangeNext(..) | FInst::ForNext(..)
+                                        | FInst::Return(..) | FInst::ReturnNone | FInst::Fail(..) | FInst::ModuleEnd
+                                ) {
+                                    return true;
+                                }
+                                p += 1;
+                            }
+                            true
+                        };
+                        for lid_u in (func.num_params as usize)..nlocals {
+                            if loc_cand[lid_u].is_none() { continue; }
+                            let lid = lid_u as u16;
+                            let mut ok = true;
+                            for (pc, &ii) in finsts.iter().enumerate() {
+                                match ii {
+                                    FInst::LoadLocal(tmp, src) | FInst::Mov(tmp, src) if src == lid => {
+                                        if (tmp as usize) < nlocals || !temp_only_ro(pc + 1, tmp) {
+                                            ok = false;
+                                            break;
+                                        }
+                                    }
+                                    _ => {
+                                        if inst_reads_escape_ro(ii, lid) {
+                                            ok = false;
+                                            break;
+                                        }
+                                    }
+                                }
+                            }
+                            if !ok { loc_cand[lid_u] = None; }
+                        }
+                        if loc_cand.iter().any(|x| x.is_some()) {
+                            local_const_dir_dict = loc_cand;
+                        }
+                    }
+                }
+
                 let mut last_for_init: (usize, u8) = (usize::MAX, 1);
                 // Basic-block GetIdx CSE: up to 4 live (container, key, cached_reg, cost) entries within a BB.
                 let mut bb_getidx: [(ValSrc, ValSrc, u16, u8); 4] = [(ValSrc::Reg(0), ValSrc::Reg(0), 0, 0); 4];
                 let mut bb_getidx_len: usize = 0;
-                // Basic-block tracking of registers holding an immutable ro_const_dir_dict global (survives nested index exprs like OPP[pd[a]]!)
+                // Basic-block tracking of registers holding an immutable const dir dict:
+                //   < 0x8000_0000 => RO global `gid`; >= 0x8000_0000 (not u32::MAX) => local `lid = tag & 0x7fff_ffff`!
                 let mut bb_ro_dir: Vec<u32> = vec![u32::MAX; nregs];
                 let norm_cse_vs = |vs: ValSrc| -> Option<ValSrc> {
                     match vs {
@@ -80967,16 +81725,47 @@ mod fast_exec {
                             } else {
                                 None
                             };
-                            let ro_dir_tbl: Option<[u64; 4]> = if fg2d.is_none() && fid != 0 {
-                                let g_opt = match vs_rt {
-                                    ValSrc::GlobalRo(gid) => Some(gid),
-                                    ValSrc::Reg(r) | ValSrc::Local(r) => {
-                                        let g = bb_ro_dir.get(r as usize).copied().unwrap_or(u32::MAX);
-                                        if g != u32::MAX { Some(g) } else { None }
+                            let ro_dir_tbl: Option<([u64; 4], Option<u16>)> = if fg2d.is_none() {
+                                match vs_rt {
+                                    ValSrc::GlobalRo(gid) if fid != 0 => {
+                                        ro_const_dir_dict.get(gid as usize).copied().flatten().map(|t| (t, None))
+                                    }
+                                    ValSrc::Local(lid) => {
+                                        if let Some(t) = local_const_dir_dict.get(lid as usize).copied().flatten() {
+                                            Some((t, Some(lid)))
+                                        } else {
+                                            let tag = bb_ro_dir.get(lid as usize).copied().unwrap_or(u32::MAX);
+                                            if tag == u32::MAX {
+                                                None
+                                            } else if (tag & 0x8000_0000) != 0 {
+                                                let dl = (tag & 0x7fff_ffff) as u16;
+                                                local_const_dir_dict.get(dl as usize).copied().flatten().map(|t| (t, Some(dl)))
+                                            } else if fid != 0 {
+                                                ro_const_dir_dict.get(tag as usize).copied().flatten().map(|t| (t, None))
+                                            } else {
+                                                None
+                                            }
+                                        }
+                                    }
+                                    ValSrc::Reg(r) => {
+                                        if let Some(t) = local_const_dir_dict.get(r as usize).copied().flatten() {
+                                            Some((t, Some(r)))
+                                        } else {
+                                            let tag = bb_ro_dir.get(r as usize).copied().unwrap_or(u32::MAX);
+                                            if tag == u32::MAX {
+                                                None
+                                            } else if (tag & 0x8000_0000) != 0 {
+                                                let dl = (tag & 0x7fff_ffff) as u16;
+                                                local_const_dir_dict.get(dl as usize).copied().flatten().map(|t| (t, Some(dl)))
+                                            } else if fid != 0 {
+                                                ro_const_dir_dict.get(tag as usize).copied().flatten().map(|t| (t, None))
+                                            } else {
+                                                None
+                                            }
+                                        }
                                     }
                                     _ => None,
-                                };
-                                g_opt.and_then(|gid| ro_const_dir_dict.get(gid as usize).copied().flatten())
+                                }
                             } else {
                                 None
                             };
@@ -80989,8 +81778,15 @@ mod fast_exec {
                                 }
                                 finish_fs!(ed);
                                 emit_charge!(ipc, cost as i32, next_pc);
-                            } else if let Some(tbl) = ro_dir_tbl {
-                                // RO constant IMM_DIR -> immediate dict: 4-insn branchless table lookup (ZERO FMap/CoW/stub/inc!)
+                            } else if let Some((tbl, guard_lid)) = ro_dir_tbl {
+                                // RO or local constant IMM_DIR -> immediate dict: 4-insn branchless table lookup (ZERO FMap/CoW/stub/inc!)
+                                if let Some(gl) = guard_lid {
+                                    if !r_is_def(gl) {
+                                        a.mov_rm(RAX, R13, (gl as i32) * 8);
+                                        a.cmp_rm(RAX, R15, OFF_UNASSIGNED);
+                                        a.jcc(CC_E, slow);
+                                    }
+                                }
                                 emit_val_src(&mut a, RDX, vs_ri, slow);
                                 if ri_is_dir {
                                     a.mov32_rr(RAX, RDX);
@@ -82898,7 +83694,14 @@ mod fast_exec {
                         }
                         FInst::Mov(d, s) | FInst::LoadLocal(d, s) | FInst::StoreLocal(d, s) => {
                             let ed = fs.unwrap_or(d);
-                            let v = bb_ro_dir.get(s as usize).copied().unwrap_or(u32::MAX);
+                            let v = if !local_const_dir_dict.is_empty()
+                                && (s as usize) < local_const_dir_dict.len()
+                                && local_const_dir_dict[s as usize].is_some()
+                            {
+                                0x8000_0000u32 | (s as u32)
+                            } else {
+                                bb_ro_dir.get(s as usize).copied().unwrap_or(u32::MAX)
+                            };
                             if (ed as usize) < nregs { bb_ro_dir[ed as usize] = v; }
                             if ed != d && (d as usize) < nregs { bb_ro_dir[d as usize] = u32::MAX; }
                         }
@@ -83001,6 +83804,106 @@ mod fast_exec {
                                 inv_reg(db, &mut bb_getidx, &mut bb_getidx_len);
                             }
                             FInst::CheckIndexable(_) | FInst::Charge(_) | FInst::Pass => {}
+                            FInst::StoreGlobal(..) | FInst::AugGlobal(..) => {
+                                if fid == 0 {
+                                    bb_getidx_len = 0;
+                                }
+                            }
+                            FInst::SetIdx(rt, ..) => {
+                                let vs_rt = fwd_a.unwrap_or(ValSrc::Reg(rt));
+                                let rt_is_list = vs_rt.is_list(&cur_list, global_kind, prog.n_ro_globals);
+                                let rt_is_dict = vs_rt.is_dict(&cur_dict, global_kind, prog.n_ro_globals);
+                                let mut j = 0usize;
+                                while j < bb_getidx_len {
+                                    let ct = bb_getidx[j].0;
+                                    let keep = match ct {
+                                        ValSrc::GlobalRo(g) => {
+                                            ro_immutable_container.get(g as usize).copied().unwrap_or(false)
+                                                || (rt_is_list && global_kind.get(g as usize).copied().unwrap_or(GK_UNK) == GK_DICT)
+                                                || (rt_is_dict && global_kind.get(g as usize).copied().unwrap_or(GK_UNK) == GK_LIST)
+                                        }
+                                        ValSrc::Local(r) => {
+                                            cur_tuple.has(r)
+                                                || (rt_is_list && cur_dict.has(r))
+                                                || (rt_is_dict && cur_list.has(r))
+                                        }
+                                        _ => false,
+                                    };
+                                    if !keep {
+                                        bb_getidx_len -= 1;
+                                        bb_getidx[j] = bb_getidx[bb_getidx_len];
+                                    } else {
+                                        j += 1;
+                                    }
+                                }
+                            }
+                            FInst::CallBuiltin(d, bidx, ..) => {
+                                let ed = fs.unwrap_or(d);
+                                inv_reg(ed, &mut bb_getidx, &mut bb_getidx_len);
+                                if ed != d { inv_reg(d, &mut bb_getidx, &mut bb_getidx_len); }
+                                if builtin_mutates_container(bidx) {
+                                    let mut j = 0usize;
+                                    while j < bb_getidx_len {
+                                        let keep = match bb_getidx[j].0 {
+                                            ValSrc::GlobalRo(g) => ro_immutable_container.get(g as usize).copied().unwrap_or(false),
+                                            ValSrc::Local(r) => cur_tuple.has(r),
+                                            _ => false,
+                                        };
+                                        if !keep {
+                                            bb_getidx_len -= 1;
+                                            bb_getidx[j] = bb_getidx[bb_getidx_len];
+                                        } else {
+                                            j += 1;
+                                        }
+                                    }
+                                }
+                            }
+                            FInst::CallGlobal(d, gid, ..) => {
+                                if fid == 0 {
+                                    bb_getidx_len = 0;
+                                } else {
+                                    let ed = fs.unwrap_or(d);
+                                    inv_reg(ed, &mut bb_getidx, &mut bb_getidx_len);
+                                    if ed != d { inv_reg(d, &mut bb_getidx, &mut bb_getidx_len); }
+                                    let cfid = ro_direct_fn.get(gid as usize).copied().unwrap_or(u32::MAX);
+                                    let pure_non_mut = cfid != u32::MAX && fn_mut_mask.get(cfid as usize).copied().unwrap_or(1) == 0;
+                                    if !pure_non_mut {
+                                        let mut j = 0usize;
+                                        while j < bb_getidx_len {
+                                            let keep = match bb_getidx[j].0 {
+                                                ValSrc::GlobalRo(g) => ro_immutable_container.get(g as usize).copied().unwrap_or(false),
+                                                ValSrc::Local(r) => cur_tuple.has(r),
+                                                _ => false,
+                                            };
+                                            if !keep {
+                                                bb_getidx_len -= 1;
+                                                bb_getidx[j] = bb_getidx[bb_getidx_len];
+                                            } else {
+                                                j += 1;
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            FInst::CallMethod(d, ..) | FInst::CallDyn(d, ..) => {
+                                let ed = fs.unwrap_or(d);
+                                inv_reg(ed, &mut bb_getidx, &mut bb_getidx_len);
+                                if ed != d { inv_reg(d, &mut bb_getidx, &mut bb_getidx_len); }
+                                let mut j = 0usize;
+                                while j < bb_getidx_len {
+                                    let keep = match bb_getidx[j].0 {
+                                        ValSrc::GlobalRo(g) => ro_immutable_container.get(g as usize).copied().unwrap_or(false),
+                                        ValSrc::Local(r) => cur_tuple.has(r),
+                                        _ => false,
+                                    };
+                                    if !keep {
+                                        bb_getidx_len -= 1;
+                                        bb_getidx[j] = bb_getidx[bb_getidx_len];
+                                    } else {
+                                        j += 1;
+                                    }
+                                }
+                            }
                             _ => {
                                 bb_getidx_len = 0;
                             }
@@ -84689,7 +85592,7 @@ mod fast_exec {
             if rec.l2_claimed {
                 pure_l2_release(prog, rec.fid, rec.args_hash);
             }
-            pure_cache_note_abort(prog, rec.fid, drone.pure_rec_arg0);
+            pure_cache_note_abort(prog, rec.fid, drone.pure_rec_arg0, rec.sync_depth > 0);
         }
     }
 
@@ -85708,6 +86611,7 @@ mod fast_exec {
                             let a0 = fp + arg_start as usize;
                             let args = &drone.regs[a0..a0 + argc as usize];
                             let s = args.iter().map(|&a| val_nice(prog, a, &drone.cow_ctx)).collect::<Vec<_>>().join(" ");
+                            sim.sh.current_time.set(sim.current_time);
                             sim.sh.log(&s);
                             val_set(&mut drone.regs[fp + dst as usize], VAL_NONE);
                             charge!(fi, pc, 0);
@@ -85988,7 +86892,7 @@ mod fast_exec {
                                     if rec.l2_claimed {
                                         pure_l2_release(prog, rec.fid, rec.args_hash);
                                     }
-                                    pure_cache_note_abort(prog, rec.fid, drone.pure_rec_arg0);
+                                    pure_cache_note_abort(prog, rec.fid, drone.pure_rec_arg0, rec.sync_depth > 0);
                                 } else {
                                     let rv = drone.regs[caller_fp + f.ret_reg as usize];
                                     pure_cache_insert_sync(prog, sim, drone, *rec, total_ops, rv, true, drone.last_static);
@@ -86042,7 +86946,7 @@ mod fast_exec {
                                     if rec.l2_claimed {
                                         pure_l2_release(prog, rec.fid, rec.args_hash);
                                     }
-                                    pure_cache_note_abort(prog, rec.fid, drone.pure_rec_arg0);
+                                    pure_cache_note_abort(prog, rec.fid, drone.pure_rec_arg0, rec.sync_depth > 0);
                                 } else {
                                     pure_cache_insert_sync(prog, sim, drone, *rec, total_ops, VAL_NONE, false, false);
                                 }
@@ -86135,6 +87039,7 @@ mod fast_exec {
                 }
                 if drone.pass_rec { drone.cell_cur.bad = true; }
                 let s = drone.regs[a0..a0 + argc_u].iter().map(|&a| val_nice(prog, a, &drone.cow_ctx)).collect::<Vec<_>>().join(" ");
+                sim.sh.current_time.set(sim.current_time);
                 sim.sh.log(&s);
                 val_set(&mut drone.regs[fp + dst as usize], VAL_NONE);
                 let cost = if is_free && !is_static { 1 } else { 0 };
@@ -89657,6 +90562,7 @@ mod fast_exec {
                 flag = false;
             }
             FastSE::Print(s) => {
+                sim.sh.current_time.set(sim.current_time);
                 sim.sh.log(&s);
                 ret = Some(VAL_NONE);
                 ops = (1.0 / dur_seconds(sim.op_duration)).floor();
