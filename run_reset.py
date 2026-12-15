@@ -11230,7 +11230,7 @@ def b3_pk_f3(r, rm1, gt, w0_r, wf_sh, rl, need_go, x0, y0):
 	if r < rm1:
 		go_after = need_go
 		if need_go:
-			if gt - get_time() >= 0.08:
+			if gt - get_time() >= 0.048:
 				go_n(x0, y0, 16)
 				go_after = False
 		ws_now = num_items(ITEM_WEIRD_SUBSTANCE)
@@ -13743,7 +13743,7 @@ def b3_job16(i, d, a):
 				gt = b3_r4_end(can_wat)
 		elif rl == 4:
 			if par == 0:
-				gt = b3_r4_mid(East, West, North, South, False, can_wat, r == 0)
+				gt = b3_r4_mid(East, West, North, South, False, can_wat, False)
 			else:
 				gt = b3_r4_mid(West, East, South, North, True, can_wat, r == 0)
 		elif rl == 0:
@@ -13856,8 +13856,6 @@ def b3_job16(i, d, a):
 					w0_r = num_items(ITEM_WEIRD_SUBSTANCE)
 					gt = b3_r5_tail(True)
 					c_pre = b3_pk_f3(r, rm1, gt, w0_r, wf_sh, 0, True, x0, y0)
-					if r == 2 or r == 18:
-						b3_w14(North, South)
 			else:
 				for r in range(1, R):
 					while num_items(ITEM_CACTUS) == c_pre:
@@ -13880,8 +13878,6 @@ def b3_job16(i, d, a):
 				c_pre = b3_pk_f3(r, rm1, gt, w0_r, wf_sh, 5, True, x0, y0)
 				if r == wr1 or r == wr2:
 					b3_w14(wd_a, wd_b)
-				if par == 3 and r == 12:
-					b3_pk_wm(12, 8, x0, y0)
 		elif rl == 4:
 			de4, dw4, dn4, ds4, rv4 = ((East, West, North, South, False), (West, East, South, North, True))[par]
 			for r in range(1, R):
