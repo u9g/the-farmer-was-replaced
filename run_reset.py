@@ -1911,10 +1911,11 @@ def e_pm_chk(b, dtab, mtab):
 	return all_r
 def e_pm4_p1(bk, c):
 	harvest()
-	plant(ENTITY_SUNFLOWER)
-	bk[measure()][c] = get_time() + 1.75 / (0.25 + get_water())
+	if plant(ENTITY_SUNFLOWER):
+		bk[measure()][c] = get_time() + 1.75 / (0.25 + get_water())
 def e_pm_pf1(bk, c):
-	plant(ENTITY_SUNFLOWER)
+	if not plant(ENTITY_SUNFLOWER):
+		return
 	m = measure()
 	wv = get_water()
 	if wv:
@@ -3196,7 +3197,6 @@ def set_yld():
 	CROP_HARVEST_YIELDS[ENTITY_BUSH] = base_wood_yield
 	CROP_HARVEST_YIELDS[ENTITY_CARROT] = UNLOCK_LEVEL_MULTIPLIERS[num_unlocked(UNLOCK_CARROTS)] * polyculture_mult
 	CROP_HARVEST_YIELDS[ENTITY_GRASS] = 0
-TREE_MIN_WATER_LEVEL = 0.12
 SAVED_DRONE_LAPS = None
 MIN_POWER_BEFORE_REFILL = 10
 MIXED_CROP_MIN_WATER = 0.25
@@ -3545,14 +3545,8 @@ def mh_init_g(n, c0, m, gk):
 	MIXED_GRID_ROUTE_CACHE[gk] = segs, starts, None
 REROLL_TWO_TRIES_TUPLE = 1, 0
 def mh_wat(water_target):
-	tile_water = get_water()
-	if tile_water < water_target:
-		water_stock = num_items(ITEM_WATER)
-		if water_stock >= 4:
-			use_item(ITEM_WATER)
-		elif water_stock:
-			if tile_water < TREE_MIN_WATER_LEVEL:
-				use_item(ITEM_WATER)
+	if get_water() < water_target and num_items(ITEM_WATER):
+		use_item(ITEM_WATER)
 def mh_upd(lp, gn, has_pi, g0, pf_v, n, fm, wc_off):
 	hy_chk = False
 	if COMPANION_REQUESTS:
@@ -3566,7 +3560,7 @@ def mh_upd(lp, gn, has_pi, g0, pf_v, n, fm, wc_off):
 			if gn == 1:
 				chk1 = True
 				chk1_c = g0 == ITEM_CARROT
-	wc_c = 0.25
+	wc_c = 0.28
 	if g0 == ITEM_WOOD:
 		wc_c = 0.15
 	pk8_ok = False
@@ -17265,73 +17259,74 @@ def play():
 						else:
 							e = tu[u]
 						t15 = tt + 15
-						while ca_m >= ch_h[t15]:
-							t16 = t15 + 1
-							for tail in ch_h[tt:t16]:
-								nm, d_nx, k_u1, k_sd2, k_sw2m, d_sw2, k_st2, k_sd1, d_sw1, k_st1, k_g2, k_sw2u, e1, e2, e3 = e
-								if k_sd2 >= tail:
-									move(d_nx)
-									u = k_u1
-									e = e1
-								elif tail <= k_sw2m:
-									move(d_sw2)
-									u = k_st2
-									e = e2
-								elif k_sd1 < tail:
-									move(d_sw1)
-									u = k_st1
-									e = e3
-								else:
-									move(d_nx)
-									u = k_u1
-									e = e1
-								ap(u)
-							tt = t16
-							t15 += 16
-						if ca_m >= ch_h[tt + 7]:
-							t8 = tt + 8
-							for tail in ch_h[tt:t8]:
-								nm, d_nx, k_u1, k_sd2, k_sw2m, d_sw2, k_st2, k_sd1, d_sw1, k_st1, k_g2, k_sw2u, e1, e2, e3 = e
-								if k_sd2 >= tail:
-									move(d_nx)
-									u = k_u1
-									e = e1
-								elif tail <= k_sw2m:
-									move(d_sw2)
-									u = k_st2
-									e = e2
-								elif k_sd1 < tail:
-									move(d_sw1)
-									u = k_st1
-									e = e3
-								else:
-									move(d_nx)
-									u = k_u1
-									e = e1
-								ap(u)
-							tt = t8
-						if ca_m >= ch_h[tt + 3]:
-							t4 = tt + 4
-							for tail in ch_h[tt:t4]:
-								nm, d_nx, k_u1, k_sd2, k_sw2m, d_sw2, k_st2, k_sd1, d_sw1, k_st1, k_g2, k_sw2u, e1, e2, e3 = e
-								if k_sd2 >= tail:
-									move(d_nx)
-									u = k_u1
-									e = e1
-								elif tail <= k_sw2m:
-									move(d_sw2)
-									u = k_st2
-									e = e2
-								elif k_sd1 < tail:
-									move(d_sw1)
-									u = k_st1
-									e = e3
-								else:
-									move(d_nx)
-									u = k_u1
-									e = e1
-								ap(u)
-							tt = t4
+						if t15 < n_ch:
+							while ca_m >= ch_h[t15]:
+								t16 = t15 + 1
+								for tail in ch_h[tt:t16]:
+									nm, d_nx, k_u1, k_sd2, k_sw2m, d_sw2, k_st2, k_sd1, d_sw1, k_st1, k_g2, k_sw2u, e1, e2, e3 = e
+									if k_sd2 >= tail:
+										move(d_nx)
+										u = k_u1
+										e = e1
+									elif tail <= k_sw2m:
+										move(d_sw2)
+										u = k_st2
+										e = e2
+									elif k_sd1 < tail:
+										move(d_sw1)
+										u = k_st1
+										e = e3
+									else:
+										move(d_nx)
+										u = k_u1
+										e = e1
+									ap(u)
+								tt = t16
+								t15 += 16
+							if ca_m >= ch_h[tt + 7]:
+								t8 = tt + 8
+								for tail in ch_h[tt:t8]:
+									nm, d_nx, k_u1, k_sd2, k_sw2m, d_sw2, k_st2, k_sd1, d_sw1, k_st1, k_g2, k_sw2u, e1, e2, e3 = e
+									if k_sd2 >= tail:
+										move(d_nx)
+										u = k_u1
+										e = e1
+									elif tail <= k_sw2m:
+										move(d_sw2)
+										u = k_st2
+										e = e2
+									elif k_sd1 < tail:
+										move(d_sw1)
+										u = k_st1
+										e = e3
+									else:
+										move(d_nx)
+										u = k_u1
+										e = e1
+									ap(u)
+								tt = t8
+							if ca_m >= ch_h[tt + 3]:
+								t4 = tt + 4
+								for tail in ch_h[tt:t4]:
+									nm, d_nx, k_u1, k_sd2, k_sw2m, d_sw2, k_st2, k_sd1, d_sw1, k_st1, k_g2, k_sw2u, e1, e2, e3 = e
+									if k_sd2 >= tail:
+										move(d_nx)
+										u = k_u1
+										e = e1
+									elif tail <= k_sw2m:
+										move(d_sw2)
+										u = k_st2
+										e = e2
+									elif k_sd1 < tail:
+										move(d_sw1)
+										u = k_st1
+										e = e3
+									else:
+										move(d_nx)
+										u = k_u1
+										e = e1
+									ap(u)
+								tt = t4
 						tail = ch_h[tt]
 					else:
 						nd = n_ch < dip_exp
