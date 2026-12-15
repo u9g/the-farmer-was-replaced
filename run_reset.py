@@ -8850,17 +8850,12 @@ def mz_wait_md(goal, per, cost, g0):
 	lp_p = None
 	lp_fp = None
 	lp_rp = None
-	sx0 = 99
-	sx1 = -1
-	sy0 = 99
-	sy1 = -1
-	if MAZE_GRID_COLS > 0:
-		mex = MAZE_MY_DRONE_ID % MAZE_GRID_COLS
-		mey = MAZE_MY_DRONE_ID // MAZE_GRID_COLS
-		sx0 = (mex * 16 + MAZE_GRID_COLS - 1) // MAZE_GRID_COLS
-		sx1 = ((mex + 1) * 16 - 1) // MAZE_GRID_COLS
-		sy0 = (mey * 16 + MAZE_GRID_ROWS - 1) // MAZE_GRID_ROWS
-		sy1 = ((mey + 1) * 16 - 1) // MAZE_GRID_ROWS
+	sx0, sx1, sy0, sy1 = 99, -1, 99, -1
+	if MAZE_GRID_COLS == 4:
+		sx0 = MAZE_MY_DRONE_ID % 4 * 4
+		sy0 = MAZE_MY_DRONE_ID // 4 * 4
+		sx1 = sx0 + 3
+		sy1 = sy0 + 3
 	fast_p = ({}, {(hx, hy): (home, [], None)})[g_now < goal_h4]
 	race_p = {}
 	lim_h4 = min(goal_h4, lim - 4 * per)
@@ -13804,8 +13799,7 @@ def b3_job16(i, d, a):
 
 		if r < rm1:
 			if is_i0:
-				w_drop = 30
-				w_lim = w0 - w_drop
+				w_lim = w0 - 30
 				while num_items(ITEM_WEIRD_SUBSTANCE) > w_lim:
 					continue
 				if r == 0:
@@ -13863,10 +13857,16 @@ def b3_job16(i, d, a):
 				continue
 	if can_wat and w_fast and R > 1:
 		if is_i0:
+			_c2i = 0
+			if DM_ST[4] != None or not SNAKE_NEIGHBORS_PADDED:
+				_c2i = 256
 			for r in range(1, R):
 				gt = b3_d12_run2(1, False, True, 2)
 				if r < rm1:
 					w_lim = w0 - 30
+					while _c2i < 256 and num_items(ITEM_WEIRD_SUBSTANCE) > w_lim + 6:
+						cyc_tables(2, _c2i)
+						_c2i += 8
 					while num_items(ITEM_WEIRD_SUBSTANCE) > w_lim:
 						continue
 					gt16 = gt + 0.025
@@ -14980,9 +14980,18 @@ def cyc_tables(a, b):
 			aca((x, y, s0, ca0, cb0))
 		return [[o, o2], [s, loc_b], dch, dca]
 	if a == 2:
-		nbd = [], [], [], []
-		nv = []
-		for _es in SNAKE_NEIGHBORS_PADDED:
+		if b >= 0:
+			i0, i1 = b, b + 8
+		else:
+			i0, i1 = 0, 256
+		if i0:
+			nv, nbd, pxy, dm_cc, dm_cs = MIXED_GRID_ROUTE_CACHE[98]
+		else:
+			nv, nbd, pxy, dm_cc, dm_cs = [], ([], [], [], []), [], {}, (set(), set(), set(), set())
+			MIXED_GRID_ROUTE_CACHE[98] = nv, nbd, pxy, dm_cc, dm_cs
+		nbp, px, py = SNAKE_NEIGHBORS_PADDED, SNAKE_TILE_X_LIST, SNAKE_TILE_Y_LIST
+		for loc_i in range(i0, i1):
+			_es = nbp[loc_i]
 			loc_r = []
 			for _k in (0, 1, 2, 3):
 				_ev = _es[_k]
@@ -14990,16 +14999,9 @@ def cyc_tables(a, b):
 				if _ev < 256:
 					loc_r.append(_ev)
 			nv.append(loc_r)
-		pxy = []
-		apxy = pxy.append
-		px = SNAKE_TILE_X_LIST
-		py = SNAKE_TILE_Y_LIST
-		dm_cc = {}
-		dm_cs = set(), set(), set(), set()
-		for loc_i in range(256):
 			lx = px[loc_i]
 			ly = py[loc_i]
-			apxy((lx, ly))
+			pxy.append((lx, ly))
 			if lx < 5 or lx > 10:
 				if ly < 5:
 					c = 3 * (lx > 10)
@@ -15009,6 +15011,12 @@ def cyc_tables(a, b):
 					c = 1 + (lx > 10)
 					dm_cc[loc_i] = c
 					dm_cs[c].add(loc_i)
+		if i1 == 256:
+			global SNAKE_TILE_NEIGHBORS
+			global SNAKE_NEIGHBOR_DIRS
+			global SNAKE_TILE_COORDS_PAIR
+			SNAKE_TILE_NEIGHBORS, SNAKE_NEIGHBOR_DIRS, SNAKE_TILE_COORDS_PAIR, DM_ST[4], DM_ST[5] = nv, nbd, pxy, dm_cc, dm_cs
+			MIXED_GRID_ROUTE_CACHE[98] = None
 		return nv, nbd, pxy, dm_cc, dm_cs
 	if a < 0:
 		lo, hi, arg = b
@@ -15136,13 +15144,6 @@ def get_tables():
 		SNAKE_LOOP_NEXT_DIRS = table_result[4]
 		global SNAKE_WRAP_256_TABLE
 		SNAKE_WRAP_256_TABLE = table_result[6]
-		global SNAKE_NEIGHBOR_BUILD_DRONE
-		if SNAKE_NEIGHBOR_BUILD_DRONE != None:
-			global SNAKE_NEIGHBOR_DIRS
-			global SNAKE_TILE_NEIGHBORS
-			global SNAKE_TILE_COORDS_PAIR
-			SNAKE_TILE_NEIGHBORS, SNAKE_NEIGHBOR_DIRS, SNAKE_TILE_COORDS_PAIR, DM_ST[4], DM_ST[5] = wait_for(SNAKE_NEIGHBOR_BUILD_DRONE)
-			SNAKE_NEIGHBOR_BUILD_DRONE = None
 		if SNAKE_TILE_TO_BLOCK_INFO == None and SNAKE_BLOCK_BUILD_DRONE == None:
 			global SNAKE_BLOCK_BUILD_DRONE
 			SNAKE_BLOCK_BUILD_DRONE = table_result[2]
@@ -15563,15 +15564,11 @@ def m6_blk_setup():
 	return rpos[0][0], base_t, (btei, bhi, blo), g8t, m8s_rst, cellt, SNAKE_BLOCK_WRAP_8_TABLE
 def dino_bg():
 	global SNAKE_BACKGROUND_TABLES_DRONE
-	global SNAKE_NEIGHBOR_BUILD_DRONE
-	global SNAKE_TILE_NEIGHBORS
-	global SNAKE_NEIGHBOR_DIRS
 	global SNAKE_WRAP_256_TABLE
 	SNAKE_BACKGROUND_STARTED_FLAG[0] = True
-	SNAKE_TILE_NEIGHBORS = SNAKE_NEIGHBORS_PADDED
-	SNAKE_NEIGHBOR_DIRS = None
 	SNAKE_WRAP_256_TABLE = None
-	SNAKE_NEIGHBOR_BUILD_DRONE = spawn_drone(cyc_tables, 2, 0)
+	if DM_ST[4] == None:
+		cyc_tables(2, -1)
 	SNAKE_BACKGROUND_TABLES_DRONE = None
 def dino_mk_tbl(half, diag, part):
 	h2 = None
@@ -16899,7 +16896,7 @@ def play():
 	LAST_SNAKE_CACTUS_STOCK = 0
 	LAST_SNAKE_POWER_STOCK = 0
 	dm_shutdown(1)
-	dm_want = LS_ARM
+	dm_want = LS_ARM or (SNAKE_SHORTCUT_JUMP_TABLE == None and num_items(ITEM_GOLD) < 1000000)
 	ct_pend = False
 	if SNAKE_HELPER_MAX_LEN >= 2:
 		k += 1
@@ -16907,20 +16904,10 @@ def play():
 		ca = SNAKE_LOOP_INDEX_GRID[nx][ny]
 		h = spawn_drone(helper, ch, ca, t, k, None)
 		cells, ds, rok = leg(ch, ca, t, k)
-		global SNAKE_NEIGHBOR_BUILD_DRONE
-		global SNAKE_NEIGHBOR_DIRS
-		global SNAKE_TILE_NEIGHBORS
-		global SNAKE_TILE_COORDS_PAIR
 		p1_idx = SNAKE_LOOP_INDEX_GRID
 		p1_oc = SNAKE_TILE_OCCUPIED_UNTIL
 		while True:
-			if SNAKE_NEIGHBOR_BUILD_DRONE:
-				if has_finished(SNAKE_NEIGHBOR_BUILD_DRONE):
-					SNAKE_TILE_NEIGHBORS, SNAKE_NEIGHBOR_DIRS, SNAKE_TILE_COORDS_PAIR, DM_ST[4], DM_ST[5] = wait_for(SNAKE_NEIGHBOR_BUILD_DRONE)
-					SNAKE_NEIGHBOR_BUILD_DRONE = None
-					if not dm_want and SNAKE_SHORTCUT_JUMP_TABLE == None and max_drones() >= 16 and get_world_size() == 16 and num_unlocked(Unlocks.Mazes) >= 5 and num_items(ITEM_GOLD) < 1000000:
-						dm_want = True
-			if SNAKE_NEIGHBOR_BUILD_DRONE == None and SNAKE_SHORTCUT_JUMP_TABLE == None and SNAKE_BACKGROUND_TABLES_DRONE == None and (not dm_want or k >= 16):
+			if SNAKE_SHORTCUT_JUMP_TABLE == None and SNAKE_BACKGROUND_TABLES_DRONE == None and (not dm_want or k >= 16):
 				if dm_want:
 					dm_shutdown(0)
 					dm_want = False
@@ -17009,9 +16996,6 @@ def play():
 		SNAKE_VISITED_HISTORY = [ch]
 	f_idx = SNAKE_LOOP_INDEX_GRID
 	global SNAKE_APPLE_TILE
-	if SNAKE_NEIGHBOR_BUILD_DRONE != None:
-		SNAKE_TILE_NEIGHBORS, SNAKE_NEIGHBOR_DIRS, SNAKE_TILE_COORDS_PAIR, DM_ST[4], DM_ST[5] = wait_for(SNAKE_NEIGHBOR_BUILD_DRONE)
-		SNAKE_NEIGHBOR_BUILD_DRONE = None
 	if SNAKE_SHORTCUT_JUMP_TABLE == None and SNAKE_BACKGROUND_TABLES_DRONE == None:
 		dm_shutdown(0)
 		dm_want = False
