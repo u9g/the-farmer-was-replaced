@@ -10227,34 +10227,32 @@ def b3_pk_f3(r, rm1, gt, w0_r, wf_sh, rl, need_go, x0, y0):
 				go_n(x0, y0, 16)
 				go_after = False
 		ws_now = num_items(ITEM_WEIRD_SUBSTANCE)
-		t1 = gt - 0.008
-		if ws_now < 82000:
-			if get_time() > t1:
+		t1 = gt - 0.018
+		if ws_now < 83500:
+			if get_time() > gt - 0.004:
 				dw = w0_r - ws_now
 				if dw >= 28:
-					return b3_f3_u2(gt + 0.048, go_after, x0, y0)
-				if ws_now < 76000:
+					return b3_f3_u2(gt + 0.024, go_after, x0, y0)
+				if ws_now < 78000:
 					if dw >= 27:
-						return b3_f3_u2(gt + 0.048, go_after, x0, y0)
-					if dw >= 25:
-						if ws_now < 85000:
-							if ws_now < 2500 * r + 12000:
-								return b3_f3_u2(gt + 0.048, go_after, x0, y0)
-			if ws_now < 76000:
+						return b3_f3_u2(gt + 0.024, go_after, x0, y0)
+					if dw >= 26 and ws_now < 2000 * r + 10000:
+						return b3_f3_u2(gt + 0.024, go_after, x0, y0)
+			if ws_now < 78000:
 				if rl < 2:
-					if r < 9:
+					if r < 10:
 						if not wf_sh:
-							return b3_f3_u2(gt + 0.048, go_after, x0, y0)
+							return b3_f3_u2(gt + 0.024, go_after, x0, y0)
 					elif r >= 34:
 						if ws_now < 73000:
-							return b3_f3_u2(gt + 0.048, go_after, x0, y0)
+							return b3_f3_u2(gt + 0.024, go_after, x0, y0)
 				elif r >= 37:
 					if ws_now < 73000:
-						return b3_f3_u2(gt + 0.048, go_after, x0, y0)
+						return b3_f3_u2(gt + 0.024, go_after, x0, y0)
 		while get_time() < t1:
 			continue
 		use_item(ITEM_WEIRD_SUBSTANCE)
-		t2 = gt + 0.048
+		t2 = gt + 0.024
 		while get_time() < t2:
 			continue
 		c_pre = num_items(ITEM_CACTUS)
@@ -11497,7 +11495,7 @@ def b3_r4_mid(d_e, d_w, d_n, d_s, rev, can_wat, is_r0):
 	if rev:
 		v3 = 9 - v3
 	gt = b3_cw(can_wat, 0.68, gt)
-	t_fl = get_time() + 0.36
+	t_fl = get_time() + 0.25
 	if t_fl > gt:
 		gt = t_fl
 	if is_r0 and can_wat:
@@ -12236,7 +12234,7 @@ def b3_cw(can_wat, thr, gt):
 	w = get_water()
 	if can_wat and w < thr:
 		st = num_items(ITEM_WATER)
-		if w < 0.44 and st >= 10:
+		if w < 0.58 and st >= 16:
 			w = b3_wt2(w, st)
 		elif st >= 4:
 			use_item(ITEM_WATER)
@@ -12351,14 +12349,15 @@ def b3_w34(thi, tlo, shi, slo):
 			use_item(ITEM_WATER)
 def b3_s3_w34():
 	w = get_water()
-	if w < 0.38:
+	if w < 0.26:
 		st = num_items(ITEM_WATER)
-		if w < 0.34 and st >= 12:
-			return b3_wt2(w, st)
-		elif st >= 4:
-			use_item(ITEM_WATER)
+		if st >= 14:
+			use_item(ITEM_WATER, 3)
 			return get_water()
-		elif w < 0.22 and st >= 1:
+		elif st >= 8:
+			use_item(ITEM_WATER, 2)
+			return get_water()
+		elif st >= 2:
 			use_item(ITEM_WATER)
 			return get_water()
 	return w
