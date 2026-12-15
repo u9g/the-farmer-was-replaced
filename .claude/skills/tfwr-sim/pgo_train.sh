@@ -14,8 +14,11 @@ d=$(mktemp -d)
 trap 'rm -rf "$d"' EXIT
 cp "$here/tfwr_sim.rs" "$d/tfwr_sim.rs"
 # the same flags cargo_shim.sh's pgo_build uses (crate name tfwr_sim, no -C metadata)
+nat_flags=()
+[ -z "${TFWR_NATIVE_OFF-}" ] && nat_flags=(-C target-cpu=native)
 (cd "$d" && rustc +nightly --edition=2021 tfwr_sim.rs --crate-name tfwr_sim --crate-type bin -C opt-level=3 -C panic=abort \
-  -C lto=fat -C codegen-units=1 -C debuginfo=line-tables-only -Z crate-attr='feature(frontmatter)' \
+  -C lto=fat -C codegen-units=1 -C debuginfo=line-tables-only "${nat_flags[@]}" \
+  -Z crate-attr='feature(frontmatter)' \
   -Z crate-attr='allow(unused_features)' -Cprofile-generate="$d/prof" -o gen 2>/dev/null)
 cd "$repo"
 export TFWR_RUN_CACHE=0

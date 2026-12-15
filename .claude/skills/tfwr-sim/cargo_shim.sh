@@ -44,14 +44,30 @@ main() {
   tcdir=${RUSTUP_HOME:-/data/.rustup}/toolchains/$tc-x86_64-unknown-linux-gnu
   cache=${TFWR_BIN_CACHE_DIR:-/data/.cache/tfwr_bin}
 
-  # Fast path on repeated runs of the exact same (script inode/mtime/size, rustc mtime/size):
+  # CPU-signature key for `-C target-cpu=native` so a shared binary cache stays safe across hosts.
+  if [ -n "${TFWR_NATIVE_OFF-}" ]; then
+    cpuid=generic
+    nat_flags=()
+  else
+    if [ -r /sys/devices/system/cpu/modalias ]; then
+      read -r cpuid < /sys/devices/system/cpu/modalias 2>/dev/null || cpuid=""
+    else
+      cpuid=""
+    fi
+    if [ -z "$cpuid" ]; then
+      cpuid=$(awk -F: '/^(vendor_id|cpu family|model|stepping|flags)[ \t]*:/{gsub(/[ \t]+/,"_",$1); gsub(/[ \t]+/,"_",$2); printf "%s:%s;",$1,$2; if (/^flags/) exit}' /proc/cpuinfo 2>/dev/null || uname -m)
+    fi
+    nat_flags=(-C target-cpu=native)
+  fi
+
+  # Fast path on repeated runs of the exact same (script inode/mtime/size, rustc mtime/size, cpuid):
   # avoids spawning 2x grep + sha256sum over a 2.8 MB source file + awk + mkdir + touch (~20ms -> ~2ms).
   if [ -z "${TFWR_PGO_OFF-}" ] && [ -d "$cache" ]; then
     if [[ "$script" == /* ]]; then abs=$script; else abs=$PWD/$script; fi
     fcache=$cache/fast.${abs//\//_}.${tc}.ref
     if [ -r "$fcache" ]; then
-      read -r c_sig c_bin < "$fcache" 2>/dev/null || c_sig=""
-      if [ -n "$c_sig" ] && [ -x "$c_bin" ] && [ -e "${c_bin%.bin}.pgo" ]; then
+      read -r c_sig c_bin c_cpu < "$fcache" 2>/dev/null || c_sig=""
+      if [ -n "$c_sig" ] && [ "$c_cpu" = "$cpuid" ] && [ -x "$c_bin" ] && [ -e "${c_bin%.bin}.pgo" ]; then
         cur_sig=$(stat -L -c '%d:%i:%s:%Y' -- "$abs" "$tcdir/bin/rustc" 2>/dev/null) || cur_sig=""
         cur_sig=${cur_sig//$'\n'//}
         if [ "$cur_sig" = "$c_sig" ]; then
@@ -71,7 +87,7 @@ main() {
   [ -f "${drivers[0]}" ] || exec "$REAL" "$@"
   tcid=$(stat -c '%n:%Y:%s' "$tcdir/bin/rustc" "${drivers[@]}" | tr '\n' ' ') || exec "$REAL" "$@"
   sum=$(sha256sum < "$script") || exec "$REAL" "$@"
-  key=$(printf '%s\n%s\n%s\n' "${sum%% *}" "$tc" "$tcid" | sha256sum)
+  key=$(printf '%s\n%s\n%s\n%s\n' "${sum%% *}" "$tc" "$tcid" "$cpuid" | sha256sum)
   key=${key:0:32}
 
   bin=$cache/$key.bin
@@ -95,7 +111,9 @@ main() {
     cp "$script" "$d/tfwr_sim.rs" || { rm -rf "$d"; return 1; }
     if (cd "$d" && nice -n "${2:-0}" "${RUSTUP_HOME:-/data/.rustup}/toolchains/$tc-x86_64-unknown-linux-gnu/bin/rustc" \
         --edition=2021 tfwr_sim.rs --crate-name tfwr_sim --crate-type bin -C opt-level=3 -C panic=abort -C lto=fat \
-        -C codegen-units=1 -C debuginfo=line-tables-only -Z crate-attr='feature(frontmatter)' -Z crate-attr='allow(unused_features)' \
+        -C codegen-units=1 -C debuginfo=line-tables-only "${nat_flags[@]}" \
+        -C link-arg=-Wl,-z,max-page-size=2097152 -C link-arg=-Wl,-z,common-page-size=2097152 \
+        -Z crate-attr='feature(frontmatter)' -Z crate-attr='allow(unused_features)' \
         -Cprofile-use="$prof" -Cllvm-args=-no-pgo-warn-mismatch -o out >/dev/null 2>&1) \
         && [ -x "$d/out" ] && cmp -s "$script" "$d/tfwr_sim.rs" && [ "$(sha256sum < "$script")" = "$sum" ]; then
       chmod +x "$d/out" && mv -f "$d/out" "$1"
@@ -161,7 +179,7 @@ main() {
     cur_sig=$(stat -L -c '%d:%i:%s:%Y' -- "$abs" "$tcdir/bin/rustc" 2>/dev/null) || cur_sig=""
     cur_sig=${cur_sig//$'\n'//}
     if [ -n "$cur_sig" ]; then
-      printf '%s %s\n' "$cur_sig" "$bin" > "$fcache.tmp.$$" 2>/dev/null && mv -f "$fcache.tmp.$$" "$fcache" 2>/dev/null || rm -f "$fcache.tmp.$$" 2>/dev/null
+      printf '%s %s %s\n' "$cur_sig" "$bin" "$cpuid" > "$fcache.tmp.$$" 2>/dev/null && mv -f "$fcache.tmp.$$" "$fcache" 2>/dev/null || rm -f "$fcache.tmp.$$" 2>/dev/null
     fi
   fi
   # simulations are throughput work: let builds (which block a whole session) and the agents go first

@@ -365,10 +365,11 @@ mod stacks {
 mod pool {
     use std::alloc::{GlobalAlloc, Layout, System};
     use std::cell::UnsafeCell;
-    // 16-byte classes up to 512 bytes, then 256-byte classes up to 8 KiB (a node's coroutine is
-    // several hundred bytes to a few KiB).
-    const CLASSES: usize = 62;
-    const MAX: usize = 8192;
+    // 16-byte classes up to 512 bytes (0..32), 256-byte classes up to 8 KiB (32..62),
+    // and half-power-of-two THP-backed classes 12 KiB..512 KiB (62..74) for slabs, FastExec, and maps.
+    const CLASSES: usize = 74;
+    const SMALL_MAX: usize = 8192;
+    const MAX: usize = 512 << 10;
     struct Lists {
         free: [*mut u8; CLASSES],
         /// the part of the current region no block has been carved from yet
@@ -461,13 +462,55 @@ mod pool {
     #[inline(always)]
     fn class(l: &Layout) -> Option<usize> {
         let n = l.size();
-        if n == 0 || n > MAX || l.align() > 16 {
+        let a = l.align();
+        if n == 0 {
             None
         } else if n <= 512 {
-            Some((n - 1) >> 4)
+            if a <= 16 { Some((n - 1) >> 4) } else { None }
+        } else if n <= SMALL_MAX {
+            if a <= 16 { Some(30 + ((n - 1) >> 8)) } else { None }
+        } else if n <= MAX && a <= 64 {
+            let m = n - 1;
+            let msb = (usize::BITS - 1 - m.leading_zeros()) as usize; // 13..=18
+            let half = (m >> (msb - 1)) & 1;
+            Some(62 + ((msb - 13) << 1) + half)
         } else {
-            Some(30 + ((n - 1) >> 8))
+            None
         }
+    }
+    #[inline(always)]
+    fn class_size(c: usize) -> usize {
+        if c < 32 {
+            (c + 1) * 16
+        } else if c < 62 {
+            (c - 29) << 8
+        } else {
+            let k = c - 62;
+            (3 + (k & 1)) << (12 + (k >> 1))
+        }
+    }
+    /// Carve a fresh block of class `c` from the thread's THP-backed anonymous mmap region.
+    /// Freshly carved bytes are guaranteed zero-filled by the OS.
+    #[inline(always)]
+    unsafe fn carve_fresh(lists: &mut Lists, c: usize) -> *mut u8 {
+        let size = class_size(c);
+        let align_mask = if c >= 62 { 63usize } else { 0usize };
+        let cur_aligned = ((lists.cur as usize) + align_mask) & !align_mask;
+        if (lists.end as usize).saturating_sub(cur_aligned) < size {
+            let r = region();
+            if r.is_null() {
+                return r;
+            }
+            lists.grown += REGION as isize;
+            lists.cur = r;
+            lists.end = r.add(REGION);
+            let p = lists.cur;
+            lists.cur = p.add(size);
+            return p;
+        }
+        let p = cur_aligned as *mut u8;
+        lists.cur = p.add(size);
+        p
     }
     /// Blocks are carved one at a time, as they are first needed, from regions that every size
     /// class shares, so a page is touched only once a block on it is used (carving a whole chunk
@@ -484,19 +527,21 @@ mod pool {
                 return p;
             }
         }
-        let size = if c < 32 { (c + 1) * 16 } else { (c - 29) << 8 };
-        if (lists.end as usize) - (lists.cur as usize) < size {
-            let r = region();
-            if r.is_null() {
-                return r;
+        carve_fresh(lists, c)
+    }
+    #[cold]
+    unsafe fn refill_zeroed(lists: &mut Lists, c: usize, req_size: usize) -> *mut u8 {
+        if !lists.adopted {
+            adopt(lists);
+            if !lists.free[c].is_null() {
+                let p = lists.free[c];
+                lists.free[c] = *(p as *mut *mut u8);
+                std::ptr::write_bytes(p, 0, req_size);
+                return p;
             }
-            lists.grown += REGION as isize;
-            lists.cur = r;
-            lists.end = r.add(REGION);
         }
-        let p = lists.cur;
-        lists.cur = p.add(size);
-        p
+        // Freshly carved from MAP_ANONYMOUS region -> already zero-filled by the OS!
+        carve_fresh(lists, c)
     }
     const REGION: usize = 4 << 20;
     #[cfg(target_os = "linux")]
@@ -517,7 +562,7 @@ mod pool {
     }
     #[cfg(not(target_os = "linux"))]
     unsafe fn region() -> *mut u8 {
-        System.alloc(Layout::from_size_align_unchecked(REGION, 16))
+        System.alloc_zeroed(Layout::from_size_align_unchecked(REGION, 64))
     }
     unsafe impl GlobalAlloc for Pool {
         #[inline(always)]
@@ -533,12 +578,48 @@ mod pool {
                         lists.free[c] = *(p as *mut *mut u8);
                         p
                     })
-                    .unwrap_or_else(|_| System.alloc(Layout::from_size_align_unchecked(MAX, 16))),
+                    .unwrap_or_else(|_| System.alloc(Layout::from_size_align_unchecked(class_size(c), l.align().max(16)))),
                 None => {
                     let _ = LISTS.try_with(|cell| (*cell.get()).grown += l.size() as isize);
                     System.alloc(l)
                 }
             }
+        }
+        #[inline(always)]
+        unsafe fn alloc_zeroed(&self, l: Layout) -> *mut u8 {
+            match class(&l) {
+                Some(c) => LISTS
+                    .try_with(|cell| {
+                        let lists = &mut *cell.get();
+                        if lists.free[c].is_null() {
+                            return refill_zeroed(lists, c, l.size());
+                        }
+                        let p = lists.free[c];
+                        lists.free[c] = *(p as *mut *mut u8);
+                        std::ptr::write_bytes(p, 0, l.size());
+                        p
+                    })
+                    .unwrap_or_else(|_| System.alloc_zeroed(Layout::from_size_align_unchecked(class_size(c), l.align().max(16)))),
+                None => {
+                    let _ = LISTS.try_with(|cell| (*cell.get()).grown += l.size() as isize);
+                    System.alloc_zeroed(l)
+                }
+            }
+        }
+        #[inline(always)]
+        unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+            let new_layout = Layout::from_size_align_unchecked(new_size, layout.align());
+            if let (Some(c1), Some(c2)) = (class(&layout), class(&new_layout)) {
+                if c1 == c2 {
+                    return ptr;
+                }
+            }
+            let new_ptr = self.alloc(new_layout);
+            if !new_ptr.is_null() {
+                std::ptr::copy_nonoverlapping(ptr, new_ptr, layout.size().min(new_size));
+                self.dealloc(ptr, layout);
+            }
+            new_ptr
         }
         #[inline(always)]
         unsafe fn dealloc(&self, p: *mut u8, l: Layout) {
@@ -8213,6 +8294,7 @@ fn evict_script(path: &std::path::Path) {
         Err(_) => return,
     };
     let hash = fast_exec::evict_shared(&name, &code);
+    fast_exec::evict_shared_path(path);
     drop_shared_tokens(&code);
     let mut g = EVICTED.lock().unwrap_or_else(|e| e.into_inner());
     g.push(std::sync::Arc::new(Evicted { path: path.to_path_buf(), name, hash }));
@@ -44136,6 +44218,22 @@ mod fast_exec {
     type SharedProgCell = std::sync::Arc<std::sync::OnceLock<R<Option<std::sync::Arc<FProgram>>>>>;
     static SHARED_PROGS: std::sync::OnceLock<std::sync::Mutex<FxMap<(String, u64), SharedProgCell>>> =
         std::sync::OnceLock::new();
+    static SHARED_PATH_PROGS: std::sync::OnceLock<std::sync::Mutex<FxMap<(std::path::PathBuf, String), SharedProgCell>>> =
+        std::sync::OnceLock::new();
+    static POOL_MULTI_THREAD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    #[inline(always)]
+    pub fn note_multi_worker() {
+        if !POOL_MULTI_THREAD.load(std::sync::atomic::Ordering::Relaxed) {
+            POOL_MULTI_THREAD.store(true, std::sync::atomic::Ordering::Release);
+        }
+    }
+    pub fn evict_shared_path(path: &std::path::Path) {
+        if let Some(m) = SHARED_PATH_PROGS.get() {
+            if let Ok(mut g) = m.lock() {
+                g.retain(|(p, _), _| p != path);
+            }
+        }
+    }
 
     static FORGOTTEN_TREES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
@@ -45049,60 +45147,72 @@ mod fast_exec {
             std::cell::RefCell::new(FxMap::default());
     }
 
-    /// Fast warm-startup path: reads raw script bytes and hashes BEFORE UTF-8 validation, hitting
-    /// `.fprog` disk cache directly without ever running `from_utf8` on a warm hit!
+    /// Fast warm-startup path: singleflight per (path, name) so on multi-worker runs only ONE
+    /// thread reads & hashes the script file and loads `.fprog`, while peers wait once and reuse
+    /// the resulting `Arc<FProgram>` with zero redundant I/O or hashing.
     pub fn get_or_load_fast_path(path: &std::path::Path, name: &str) -> R<Option<std::sync::Arc<FProgram>>> {
         run_cache::note_dep(path);
         if let Some(hit) = KEPT_FAST_PATHS.with(|m| m.borrow().get(path).cloned()) {
             return Ok(hit);
         }
-        let raw = match std::fs::read(path) {
-            Ok(b) => b,
-            Err(e) => return Err(format!("cannot read {}: {}", path.display(), e)),
-        };
-        let code_hash = run_cache::hash_bytes(&raw);
-        let key = (name.to_string(), code_hash.0);
-        let cell = {
-            let map = SHARED_PROGS.get_or_init(|| std::sync::Mutex::new(FxMap::default()));
+        let pkey = (path.to_path_buf(), name.to_string());
+        let pcell = {
+            let map = SHARED_PATH_PROGS.get_or_init(|| std::sync::Mutex::new(FxMap::default()));
             let mut g = map.lock().unwrap();
-            g.entry(key.clone())
+            g.entry(pkey)
                 .or_insert_with(|| std::sync::Arc::new(std::sync::OnceLock::new()))
                 .clone()
         };
-        let res = cell
+        let res = pcell
             .get_or_init(|| {
-                if raw.len() >= 1024 {
-                    if let Some(hit) = prog_cache::load(name, code_hash) {
-                        let _ = hit.content_key.set((Box::from(name), code_hash));
-                        if pure_disk_enabled() {
-                            pure_disk::init_prog_key(name, code_hash, &hit);
-                        }
-                        return Ok(Some(hit));
-                    }
-                }
-                let code = match String::from_utf8(raw) {
-                    Ok(s) => s,
+                let raw = match std::fs::read(path) {
+                    Ok(b) => b,
                     Err(e) => return Err(format!("cannot read {}: {}", path.display(), e)),
                 };
-                match parse_pn_uncached(name, &code) {
-                    Ok((pn, file)) => {
-                        let compiled = compile_program_from_ast(&pn, &file);
-                        if let Some(ref p) = compiled {
-                            let _ = p.content_key.set((Box::from(name), code_hash));
-                            if code.len() >= 1024 {
-                                prog_cache::store(name, code_hash, p);
-                                if pure_disk_enabled() {
-                                    pure_disk::init_prog_key(name, code_hash, p);
+                let code_hash = run_cache::hash_bytes(&raw);
+                let key = (name.to_string(), code_hash.0);
+                let cell = {
+                    let map = SHARED_PROGS.get_or_init(|| std::sync::Mutex::new(FxMap::default()));
+                    let mut g = map.lock().unwrap();
+                    g.entry(key.clone())
+                        .or_insert_with(|| std::sync::Arc::new(std::sync::OnceLock::new()))
+                        .clone()
+                };
+                cell.get_or_init(|| {
+                    if raw.len() >= 1024 {
+                        if let Some(hit) = prog_cache::load(name, code_hash) {
+                            let _ = hit.content_key.set((Box::from(name), code_hash));
+                            if pure_disk_enabled() {
+                                pure_disk::init_prog_key(name, code_hash, &hit);
+                            }
+                            return Ok(Some(hit));
+                        }
+                    }
+                    let code = match String::from_utf8(raw) {
+                        Ok(s) => s,
+                        Err(e) => return Err(format!("cannot read {}: {}", path.display(), e)),
+                    };
+                    match parse_pn_uncached(name, &code) {
+                        Ok((pn, file)) => {
+                            let compiled = compile_program_from_ast(&pn, &file);
+                            if let Some(ref p) = compiled {
+                                let _ = p.content_key.set((Box::from(name), code_hash));
+                                if code.len() >= 1024 {
+                                    prog_cache::store(name, code_hash, p);
+                                    if pure_disk_enabled() {
+                                        pure_disk::init_prog_key(name, code_hash, p);
+                                    }
+                                }
+                                if FORGOTTEN_TREES.fetch_add(1, std::sync::atomic::Ordering::Relaxed) < 16 {
+                                    KEPT_PNS.with(|t| t.borrow_mut().push((key, pn)));
                                 }
                             }
-                            if FORGOTTEN_TREES.fetch_add(1, std::sync::atomic::Ordering::Relaxed) < 16 {
-                                KEPT_PNS.with(|t| t.borrow_mut().push((key, pn)));
-                            }
+                            Ok(compiled)
                         }
-                        Ok(compiled)
+                        Err(e) => Err(e),
                     }
-                    Err(e) => Err(e),
-                }
+                })
+                .clone()
             })
             .clone()?;
         KEPT_FAST_PATHS.with(|m| {
@@ -48340,12 +48450,29 @@ mod fast_exec {
     const IMM_CHUNK_SHIFT: usize = 6; // 64 slices per lazy chunk
     const IMM_CHUNK_SIZE: usize = 1 << IMM_CHUNK_SHIFT;
 
+    #[derive(Clone)]
+    pub enum PureBacking {
+        Owned(std::sync::Arc<[u8]>),
+        #[cfg(target_os = "linux")]
+        Mmap(std::sync::Arc<MmapBuf>),
+    }
+    impl PureBacking {
+        #[inline(always)]
+        pub fn as_slice(&self) -> &[u8] {
+            match self {
+                PureBacking::Owned(a) => a,
+                #[cfg(target_os = "linux")]
+                PureBacking::Mmap(m) => unsafe { std::slice::from_raw_parts(m.ptr, m.len) },
+            }
+        }
+    }
+
     pub struct ImmChunk {
         pub data: Box<[u64]>,
         pub rel_slices: Box<[(u32, u32)]>,
     }
     pub struct SharedImmPool {
-        pub data_arc: std::sync::Arc<[u8]>,
+        pub data_arc: PureBacking,
         pub n_slices: usize,
         pub chunk_spans: Box<[(u32, u32)]>, // (byte_off, total_u64s_in_chunk)
         pub chunks: Box<[std::sync::OnceLock<Option<ImmChunk>>]>,
@@ -48358,7 +48485,7 @@ mod fast_exec {
             let start = ci << IMM_CHUNK_SHIFT;
             let cnt = (self.n_slices - start).min(IMM_CHUNK_SIZE);
             let tot = total_u64s as usize;
-            let mut r = pure_disk::R { b: &self.data_arc, p: byte_off as usize };
+            let mut r = pure_disk::R { b: self.data_arc.as_slice(), p: byte_off as usize };
             let mut data: Vec<u64> = Vec::with_capacity(tot);
             let mut rel_slices: Vec<(u32, u32)> = Vec::with_capacity(cnt);
             for _ in 0..cnt {
@@ -48509,6 +48636,7 @@ mod fast_exec {
     thread_local! {
         static TLS_IMM_TUPS: std::mem::ManuallyDrop<RefCell<FxMap<usize, TlsImmTuples>>> =
             std::mem::ManuallyDrop::new(RefCell::new(FxMap::default()));
+        static TLS_TUP_VALS_SCRATCH: RefCell<Vec<u64>> = const { RefCell::new(Vec::new()) };
     }
     pub struct PureEntrySlabs {
         pub list_slab: Vec<FList>,
@@ -48516,28 +48644,48 @@ mod fast_exec {
         pub gen_elems_slab: Vec<u64>,
         pub _keep_imm_pool: Option<std::sync::Arc<SharedImmPool>>,
     }
+    pub struct PureTemplate {
+        pub list_slab: Box<[std::mem::MaybeUninit<FList>]>,
+        pub tuple_slab: Box<[u64]>,
+        pub gen_elems_slab: Box<[u64]>,
+        pub gen_list_idxs: Box<[u32]>,
+        pub tup_list_patches: Box<[u32]>,
+        pub tup_tup_patches: Box<[u32]>,
+        pub tup_imm_patches: Box<[(u32, u32)]>,
+        pub gen_list_runs: Box<[(u32, u32)]>,
+        pub gen_list_patches: Box<[u32]>,
+        pub gen_tup_runs: Box<[(u32, u32)]>,
+        pub gen_tup_patches: Box<[u32]>,
+        pub gen_imm_patches: Box<[(u32, u32)]>,
+        pub root_kind: u8,
+        pub root_payload: u64,
+        pub _keep_imm_pool: Option<std::sync::Arc<SharedImmPool>>,
+    }
+    unsafe impl Send for PureTemplate {}
+    unsafe impl Sync for PureTemplate {}
+    static NEXT_PURE_TEMPLATE_GRP: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
     pub enum PureSnapBlob {
         Owned(Box<[u8]>),
-        Slice(std::sync::Arc<[u8]>, u32, u32),
+        Slice(PureBacking, u32, u32),
     }
     impl PureSnapBlob {
         #[inline(always)]
         pub fn as_slice(&self) -> &[u8] {
             match self {
                 PureSnapBlob::Owned(b) => b,
-                PureSnapBlob::Slice(a, off, len) => &a[*off as usize..(*off as usize + *len as usize)],
+                PureSnapBlob::Slice(a, off, len) => &a.as_slice()[*off as usize..(*off as usize + *len as usize)],
             }
         }
     }
     pub struct PureL2Entry {
         pub fid: u32,
         pub total_ops: i64,
-        pub multi_ops: Box<[(i64, i32)]>,
-        pub read_gids: Box<[(u32, u8)]>,
-        pub written_gids: Box<[(u32, u8)]>,
-        pub g_setidx_gids: Box<[u32]>,
-        pub det_queries: Box<[(u8, u16, u16, i32)]>,
-        pub det_se_rel_ops: Box<[i64]>,
+        pub multi_ops: std::sync::Arc<[(i64, i32)]>,
+        pub read_gids: std::sync::Arc<[(u32, u8)]>,
+        pub written_gids: std::sync::Arc<[(u32, u8)]>,
+        pub g_setidx_gids: std::sync::Arc<[u32]>,
+        pub det_queries: std::sync::Arc<[(u8, u16, u16, i32)]>,
+        pub det_se_rel_ops: std::sync::Arc<[i64]>,
         pub globals_hash: (u64, u64),
         pub ret_blob: PureSnapBlob,
         pub imm_pool: Option<std::sync::Arc<SharedImmPool>>,
@@ -48546,6 +48694,7 @@ mod fast_exec {
         pub ret_last_static: bool,
         pub from_sync: bool,
         pub max_win_resumes: u32,
+        pub template: std::sync::OnceLock<Option<PureTemplate>>,
     }
     pub struct PureFidDiskInfo {
         pub sec_off: u32,
@@ -48554,7 +48703,7 @@ mod fast_exec {
         pub loaded: bool,
     }
     pub struct PureDiskLazy {
-        pub data_arc: std::sync::Arc<[u8]>,
+        pub data_arc: PureBacking,
         pub nglobals: usize,
         pub blob_table_off: u32,
         pub n_blobs: u32,
@@ -49615,8 +49764,8 @@ mod fast_exec {
             out
         }
 
-        fn deserialize(key: run_cache::Key, data_arc: std::sync::Arc<[u8]>, nfuncs: usize, nglobals: usize, l2: &mut PureL2Cache) -> Option<()> {
-            let data: &[u8] = &data_arc;
+        fn deserialize(key: run_cache::Key, data_arc: PureBacking, nfuncs: usize, nglobals: usize, l2: &mut PureL2Cache) -> Option<()> {
+            let data: &[u8] = data_arc.as_slice();
             if data.len() < HEADER_LEN + 12 { return None; }
             let mut r = R { b: data, p: 0 };
             if r.take(8)? != MAGIC { return None; }
@@ -49696,7 +49845,7 @@ mod fast_exec {
                 chunks_v.push(std::sync::OnceLock::new());
             }
             let imm_pool = std::sync::Arc::new(SharedImmPool {
-                data_arc: std::sync::Arc::clone(&data_arc),
+                data_arc: data_arc.clone(),
                 n_slices: n_imm,
                 chunk_spans: chunk_spans.into_boxed_slice(),
                 chunks: chunks_v.into_boxed_slice(),
@@ -49730,7 +49879,7 @@ mod fast_exec {
                 }
                 info.loaded = true;
                 (
-                    std::sync::Arc::clone(&dl.data_arc),
+                    dl.data_arc.clone(),
                     dl.nglobals,
                     dl.blob_table_off as usize,
                     dl.n_blobs as usize,
@@ -49739,7 +49888,7 @@ mod fast_exec {
                 )
             };
             let imm_pool = l2.imm_pool.clone();
-            let data: &[u8] = &data_arc;
+            let data: &[u8] = data_arc.as_slice();
             let end = sec_off + sec_len;
             if end > data.len() { return; }
             let mut r = R { b: &data[sec_off..end], p: 0 };
@@ -49809,20 +49958,21 @@ mod fast_exec {
                     ents.push(std::sync::Arc::new(PureL2Entry {
                         fid,
                         total_ops,
-                        multi_ops: multi_ops.into_boxed_slice(),
-                        read_gids: read_gids.into_boxed_slice(),
-                        written_gids: written_gids.into_boxed_slice(),
-                        g_setidx_gids: g_setidx_gids.into_boxed_slice(),
-                        det_queries: det_queries.into_boxed_slice(),
-                        det_se_rel_ops: det_se_rel_ops.into_boxed_slice(),
+                        multi_ops: std::sync::Arc::from(multi_ops),
+                        read_gids: std::sync::Arc::from(read_gids),
+                        written_gids: std::sync::Arc::from(written_gids),
+                        g_setidx_gids: std::sync::Arc::from(g_setidx_gids),
+                        det_queries: std::sync::Arc::from(det_queries),
+                        det_se_rel_ops: std::sync::Arc::from(det_se_rel_ops),
                         globals_hash: (gh0, gh1),
-                        ret_blob: PureSnapBlob::Slice(std::sync::Arc::clone(&data_arc), blob_off, blob_len),
+                        ret_blob: PureSnapBlob::Slice(data_arc.clone(), blob_off, blob_len),
                         imm_pool: imm_pool.clone(),
                         has_mut,
                         has_ret_charge,
                         ret_last_static,
                         from_sync,
                         max_win_resumes,
+                        template: std::sync::OnceLock::new(),
                     }));
                 }
                 let bucket = l2.buckets.entry((fid, ah0, ah1)).or_default();
@@ -49873,9 +50023,28 @@ mod fast_exec {
                 return;
             }
             if let Some(key) = l2.disk_key {
-                if let Ok(data) = std::fs::read(path_for(dir, key)) {
-                    let arc: std::sync::Arc<[u8]> = data.into();
-                    if deserialize(key, arc, prog.funcs.len(), prog.global_names.len(), &mut l2).is_some() {
+                let path = path_for(dir, key);
+                #[cfg(target_os = "linux")]
+                let backing_opt: Option<PureBacking> = (|| {
+                    use std::os::unix::io::AsRawFd;
+                    extern "C" {
+                        fn mmap(addr: *mut u8, len: usize, prot: i32, flags: i32, fd: i32, off: i64) -> *mut u8;
+                    }
+                    let f = std::fs::File::open(&path).ok()?;
+                    let len = f.metadata().ok()?.len() as usize;
+                    if len < HEADER_LEN + 12 {
+                        return None;
+                    }
+                    let ptr = unsafe { mmap(std::ptr::null_mut(), len, 1, 2, f.as_raw_fd(), 0) };
+                    if ptr as isize == -1 || ptr.is_null() {
+                        return None;
+                    }
+                    Some(PureBacking::Mmap(std::sync::Arc::new(MmapBuf { ptr: ptr as *const u8, len })))
+                })();
+                #[cfg(not(target_os = "linux"))]
+                let backing_opt: Option<PureBacking> = std::fs::read(&path).ok().map(|d| PureBacking::Owned(d.into()));
+                if let Some(backing) = backing_opt {
+                    if deserialize(key, backing, prog.funcs.len(), prog.global_names.len(), &mut l2).is_some() {
                         prog.pure_l2_count.store(l2.total_entries, Ordering::Release);
                     }
                 }
@@ -50237,7 +50406,680 @@ mod fast_exec {
         Some(PureSnapBlob::Owned(w.0.into_boxed_slice()))
     }
 
+    #[cfg(target_arch = "x86_64")]
+    #[target_feature(enable = "avx2")]
+    unsafe fn add_u64_slice_avx2(dst: *mut u64, len: usize, delta: u64) {
+        use std::arch::x86_64::*;
+        let v_delta = _mm256_set1_epi64x(delta as i64);
+        let mut i = 0usize;
+        while i + 4 <= len {
+            let p = dst.add(i) as *mut __m256i;
+            let v = _mm256_loadu_si256(p);
+            _mm256_storeu_si256(p, _mm256_add_epi64(v, v_delta));
+            i += 4;
+        }
+        while i < len {
+            *dst.add(i) = (*dst.add(i)).wrapping_add(delta);
+            i += 1;
+        }
+    }
+
+    #[inline(always)]
+    unsafe fn add_u64_slice(dst: *mut u64, len: usize, delta: u64) {
+        #[cfg(target_arch = "x86_64")]
+        if len >= 4 && fe_has_avx2_bmi() {
+            add_u64_slice_avx2(dst, len, delta);
+            return;
+        }
+        for i in 0..len {
+            *dst.add(i) = (*dst.add(i)).wrapping_add(delta);
+        }
+    }
+
+    impl PureTemplate {
+        #[cold]
+        #[inline(never)]
+        fn build(l2: &PureL2Entry) -> Option<PureTemplate> {
+            let blob = l2.ret_blob.as_slice();
+            let mut r = pure_disk::R { b: blob, p: 0 };
+            let nt = r.vu32()? as usize;
+            let nl = r.vu32()? as usize;
+            let nm = r.vu32()? as usize;
+            let total_tup_words = r.vu32()? as usize;
+            let total_gen_elems = r.vu32()? as usize;
+            if nm != 0 || (nl < 32 && total_tup_words < 64 && total_gen_elems < 64) {
+                return None;
+            }
+            let grp = NEXT_PURE_TEMPLATE_GRP.fetch_add(1, std::sync::atomic::Ordering::Relaxed) & 63;
+            let grp_shift = grp << LIST_DET_EPOCH_SHIFT;
+            let tup_own = (TUP_OWNER_PURE_BASE + grp) << TUP_OWNER_SHIFT;
+            let init_list_flags = grp_shift | LIST_IN_SHELLS;
+
+            let mut list_slab: Vec<std::mem::MaybeUninit<FList>> = if nl > 0 {
+                let layout = std::alloc::Layout::array::<std::mem::MaybeUninit<FList>>(nl).ok()?;
+                let ptr = unsafe { std::alloc::alloc_zeroed(layout) as *mut std::mem::MaybeUninit<FList> };
+                if ptr.is_null() { std::alloc::handle_alloc_error(layout); }
+                unsafe { Vec::from_raw_parts(ptr, nl, nl) }
+            } else {
+                Vec::new()
+            };
+            let list_base: *mut FList = list_slab.as_mut_ptr() as *mut FList;
+            let flist_sz = std::mem::size_of::<FList>();
+
+            #[derive(Clone, Copy)]
+            enum TmplTup {
+                ImmVal(u64),
+                SlabOff(u32),
+                ImmPoolIdx(u32),
+            }
+            enum TmplVal {
+                Imm(u64),
+                ListIdx(usize),
+                TupSlabOff(u32),
+                ImmTupIdx(u32),
+            }
+
+            #[inline(always)]
+            fn read_tmpl_val(
+                r: &mut pure_disk::R,
+                tups: &[TmplTup],
+                nl: usize,
+            ) -> Option<TmplVal> {
+                let tag = r.u8()?;
+                if tag < 31 {
+                    return Some(TmplVal::Imm(unsafe { *CONST_TAG_VAL.get_unchecked(tag as usize) }));
+                }
+                match tag {
+                    31 => Some(TmplVal::Imm((r.i16()? as f64).to_bits())),
+                    32 => {
+                        let i = r.u8()? as usize;
+                        if i >= nl { return None; }
+                        Some(TmplVal::ListIdx(i))
+                    }
+                    33 => {
+                        let i = r.u16()? as usize;
+                        if i >= nl { return None; }
+                        Some(TmplVal::ListIdx(i))
+                    }
+                    34 => {
+                        let i = r.u8()? as usize;
+                        match *tups.get(i)? {
+                            TmplTup::ImmVal(v) => Some(TmplVal::Imm(v)),
+                            TmplTup::SlabOff(w) => Some(TmplVal::TupSlabOff(w)),
+                            TmplTup::ImmPoolIdx(ii) => Some(TmplVal::ImmTupIdx(ii)),
+                        }
+                    }
+                    35 => {
+                        let i = r.u16()? as usize;
+                        match *tups.get(i)? {
+                            TmplTup::ImmVal(v) => Some(TmplVal::Imm(v)),
+                            TmplTup::SlabOff(w) => Some(TmplVal::TupSlabOff(w)),
+                            TmplTup::ImmPoolIdx(ii) => Some(TmplVal::ImmTupIdx(ii)),
+                        }
+                    }
+                    36 => Some(TmplVal::Imm(unsafe { *U8_VAL_NUM.get_unchecked(r.u8()? as usize) })),
+                    37 => Some(TmplVal::Imm(unsafe { *NEG_U8_VAL_NUM.get_unchecked(r.u8()? as usize) })),
+                    38 => {
+                        let s = r.take(2)?;
+                        Some(TmplVal::Imm(val_pair2_i16(s[0] as i16, s[1] as i16)))
+                    }
+                    39 => {
+                        let a = r.i16()?;
+                        let b = r.i16()?;
+                        Some(TmplVal::Imm(val_pair2_i16(a, b)))
+                    }
+                    40 => Some(TmplVal::Imm(r.u64()?)),
+                    43 => {
+                        let i = r.u32()? as usize;
+                        match *tups.get(i)? {
+                            TmplTup::ImmVal(v) => Some(TmplVal::Imm(v)),
+                            TmplTup::SlabOff(w) => Some(TmplVal::TupSlabOff(w)),
+                            TmplTup::ImmPoolIdx(ii) => Some(TmplVal::ImmTupIdx(ii)),
+                        }
+                    }
+                    44 => {
+                        let i = r.u32()? as usize;
+                        if i >= nl { return None; }
+                        Some(TmplVal::ListIdx(i))
+                    }
+                    _ => None, // FStr (41), FRange (42), FMap (45/46) -> fallback to direct decode
+                }
+            }
+
+            let imm_pool_ref = l2.imm_pool.as_deref();
+            let imm_n_slices = imm_pool_ref.map_or(0, |p| p.n_slices);
+            let mut tuple_slab: Vec<u64> = Vec::with_capacity(total_tup_words);
+            let mut tup_cursor = 0usize;
+            let tup_base = tuple_slab.as_mut_ptr();
+            let mut tmpl_tups: Vec<TmplTup> = Vec::with_capacity(nt);
+            let mut tup_list_patches: Vec<u32> = Vec::new();
+            let mut tup_tup_patches: Vec<u32> = Vec::new();
+            let mut tup_imm_patches: Vec<(u32, u32)> = Vec::new();
+
+            for _ in 0..nt {
+                let tkind = r.u8()?;
+                if tkind >= 0x80 || tkind == 1 {
+                    let imm_idx = if tkind >= 0x80 {
+                        (((tkind & 0x7f) as usize) << 8) | (r.u8()? as usize)
+                    } else {
+                        r.vu32()? as usize
+                    };
+                    if imm_idx >= imm_n_slices { return None; }
+                    let pool = imm_pool_ref?;
+                    let sl = pool.get_slice(imm_idx)?;
+                    if sl.len() == 2 {
+                        if let Some(p) = try_pack_pair2(sl[0], sl[1]) {
+                            tmpl_tups.push(TmplTup::ImmVal(p));
+                            continue;
+                        }
+                    }
+                    tmpl_tups.push(TmplTup::ImmPoolIdx(imm_idx as u32));
+                    continue;
+                }
+                let tup_flags: u32 = match tkind {
+                    0 => 0,
+                    2 => TUP_HAS_HEAP,
+                    3 => TUP_HAS_HEAP | TUP_HAS_MUT | tup_own,
+                    _ => return None,
+                };
+                let len = r.vu32()? as usize;
+                if tkind == 0 && len == 2 {
+                    let va = read_tmpl_val(&mut r, &tmpl_tups, nl)?;
+                    let vb = read_tmpl_val(&mut r, &tmpl_tups, nl)?;
+                    if let (TmplVal::Imm(a), TmplVal::Imm(b)) = (&va, &vb) {
+                        if let Some(p) = try_pack_pair2(*a, *b) {
+                            tmpl_tups.push(TmplTup::ImmVal(p));
+                            continue;
+                        }
+                    }
+                    if tup_cursor + 3 > total_tup_words { return None; }
+                    unsafe {
+                        let tp = tup_base.add(tup_cursor);
+                        let t = tp as *mut FTuple;
+                        (*t).rc = 1;
+                        (*t).len = 2;
+                        for (k, tv) in [va, vb].into_iter().enumerate() {
+                            let woff = (tup_cursor + 1 + k) as u32;
+                            match tv {
+                                TmplVal::Imm(v) => *tp.add(1 + k) = v,
+                                TmplVal::ListIdx(li) => {
+                                    (*(list_base.add(li) as *mut u32)) += 1;
+                                    *tp.add(1 + k) = TAG_LIST | ((li * flist_sz) as u64);
+                                    tup_list_patches.push(woff);
+                                }
+                                TmplVal::TupSlabOff(tw) => {
+                                    (*(tup_base.add(tw as usize) as *mut u32)) += 1;
+                                    *tp.add(1 + k) = TAG_TUPLE | ((tw as u64) * 8);
+                                    tup_tup_patches.push(woff);
+                                }
+                                TmplVal::ImmTupIdx(ii) => {
+                                    *tp.add(1 + k) = 0;
+                                    tup_imm_patches.push((woff, ii));
+                                }
+                            }
+                        }
+                    }
+                    tmpl_tups.push(TmplTup::SlabOff(tup_cursor as u32));
+                    tup_cursor += 3;
+                    continue;
+                }
+                if tup_cursor + 1 + len > total_tup_words { return None; }
+                unsafe {
+                    let tp = tup_base.add(tup_cursor);
+                    for j in 0..len {
+                        let tv = read_tmpl_val(&mut r, &tmpl_tups, nl)?;
+                        let woff = (tup_cursor + 1 + j) as u32;
+                        match tv {
+                            TmplVal::Imm(v) => *tp.add(1 + j) = v,
+                            TmplVal::ListIdx(li) => {
+                                (*(list_base.add(li) as *mut u32)) += 1;
+                                *tp.add(1 + j) = TAG_LIST | ((li * flist_sz) as u64);
+                                tup_list_patches.push(woff);
+                            }
+                            TmplVal::TupSlabOff(tw) => {
+                                (*(tup_base.add(tw as usize) as *mut u32)) += 1;
+                                *tp.add(1 + j) = TAG_TUPLE | ((tw as u64) * 8);
+                                tup_tup_patches.push(woff);
+                            }
+                            TmplVal::ImmTupIdx(ii) => {
+                                *tp.add(1 + j) = 0;
+                                tup_imm_patches.push((woff, ii));
+                            }
+                        }
+                    }
+                    let t = tp as *mut FTuple;
+                    (*t).rc = 1;
+                    (*t).len = (len as u32) | tup_flags;
+                }
+                tmpl_tups.push(TmplTup::SlabOff(tup_cursor as u32));
+                tup_cursor += 1 + len;
+            }
+            unsafe { tuple_slab.set_len(tup_cursor); }
+
+            let mut gen_elems_slab: Vec<u64> = Vec::with_capacity(total_gen_elems);
+            let gen_base = gen_elems_slab.as_mut_ptr();
+            let mut gen_cursor = 0usize;
+            let mut gen_list_idxs: Vec<u32> = Vec::new();
+            let mut gen_list_runs: Vec<(u32, u32)> = Vec::new();
+            let mut gen_list_patches: Vec<u32> = Vec::new();
+            let mut gen_tup_runs: Vec<(u32, u32)> = Vec::new();
+            let mut gen_tup_patches: Vec<u32> = Vec::new();
+            let mut gen_imm_patches: Vec<(u32, u32)> = Vec::new();
+
+            let mut last_imm_ci: usize = usize::MAX;
+            let mut last_imm_data: *const u64 = ptr::null();
+            let mut last_imm_rel: *const (u32, u32) = ptr::null();
+
+            for i in 0..nl {
+                let kind = r.u8()?;
+                let lm = unsafe { &mut *list_base.add(i) };
+                lm.rc += 1;
+                lm.owner = PURE_CACHE_OWNER;
+                if kind >= 0x80 || kind == 4 {
+                    let imm_idx = if kind >= 0x80 {
+                        (((kind & 0x7f) as usize) << 8) | (r.u8()? as usize)
+                    } else {
+                        r.vu32()? as usize
+                    };
+                    if imm_idx >= imm_n_slices { return None; }
+                    let ci = imm_idx >> IMM_CHUNK_SHIFT;
+                    let li = imm_idx & (IMM_CHUNK_SIZE - 1);
+                    if ci != last_imm_ci {
+                        let pool = imm_pool_ref?;
+                        let ch = pool.get_chunk(ci)?;
+                        last_imm_ci = ci;
+                        last_imm_data = ch.data.as_ptr();
+                        last_imm_rel = ch.rel_slices.as_ptr();
+                    }
+                    let (off, len) = unsafe { *last_imm_rel.add(li) };
+                    lm.flags = init_list_flags;
+                    lm.data = FVec {
+                        ptr: unsafe { last_imm_data.add(off as usize) as *mut u64 },
+                        len: len as usize,
+                        cap: 0,
+                    };
+                    continue;
+                }
+                match kind {
+                    0 => {
+                        lm.flags = init_list_flags;
+                    }
+                    5 => {
+                        let start = r.vu32()? as usize;
+                        let len = r.vu32()? as usize;
+                        if start.checked_add(len).map_or(true, |e| e > nl) || gen_cursor + len > total_gen_elems {
+                            return None;
+                        }
+                        unsafe {
+                            let dst = gen_base.add(gen_cursor);
+                            for j in 0..len {
+                                let li = start + j;
+                                (*(list_base.add(li) as *mut u32)) += 1;
+                                *dst.add(j) = TAG_LIST | ((li * flist_sz) as u64);
+                            }
+                        }
+                        if len > 0 {
+                            gen_list_runs.push((gen_cursor as u32, len as u32));
+                        }
+                        lm.data = FVec { ptr: (gen_cursor * 8) as *mut u64, len, cap: 0 };
+                        gen_list_idxs.push(i as u32);
+                        gen_cursor += len;
+                        lm.flags = init_list_flags | LIST_HAS_HEAP | LIST_HAS_MUT;
+                    }
+                    6 => {
+                        let len = r.vu32()? as usize;
+                        if gen_cursor + len > total_gen_elems { return None; }
+                        let bytes = r.take(len.checked_mul(2)?)?;
+                        unsafe {
+                            let dst = gen_base.add(gen_cursor);
+                            for j in 0..len {
+                                let o = j * 2;
+                                let idx = u16::from_le_bytes([*bytes.get_unchecked(o), *bytes.get_unchecked(o + 1)]) as usize;
+                                if idx >= nl { return None; }
+                                (*(list_base.add(idx) as *mut u32)) += 1;
+                                *dst.add(j) = TAG_LIST | ((idx * flist_sz) as u64);
+                            }
+                        }
+                        if len > 0 {
+                            gen_list_runs.push((gen_cursor as u32, len as u32));
+                        }
+                        lm.data = FVec { ptr: (gen_cursor * 8) as *mut u64, len, cap: 0 };
+                        gen_list_idxs.push(i as u32);
+                        gen_cursor += len;
+                        lm.flags = init_list_flags | LIST_HAS_HEAP | LIST_HAS_MUT;
+                    }
+                    7 | 11 | 12 => {
+                        let start = r.vu32()? as usize;
+                        let len = r.vu32()? as usize;
+                        if start.checked_add(len).map_or(true, |e| e > nt) || gen_cursor + len > total_gen_elems {
+                            return None;
+                        }
+                        let mut all_slab = len > 0;
+                        let sl = &tmpl_tups[start..start + len];
+                        for &tt in sl {
+                            if !matches!(tt, TmplTup::SlabOff(_)) {
+                                all_slab = false;
+                                break;
+                            }
+                        }
+                        if kind == 7 && !sl.iter().all(|tt| matches!(tt, TmplTup::ImmVal(_))) {
+                            return None;
+                        }
+                        unsafe {
+                            let dst = gen_base.add(gen_cursor);
+                            if all_slab {
+                                for (j, &tt) in sl.iter().enumerate() {
+                                    if let TmplTup::SlabOff(tw) = tt {
+                                        (*(tup_base.add(tw as usize) as *mut u32)) += 1;
+                                        *dst.add(j) = TAG_TUPLE | ((tw as u64) * 8);
+                                    }
+                                }
+                                gen_tup_runs.push((gen_cursor as u32, len as u32));
+                            } else {
+                                for (j, &tt) in sl.iter().enumerate() {
+                                    match tt {
+                                        TmplTup::ImmVal(v) => *dst.add(j) = v,
+                                        TmplTup::SlabOff(tw) => {
+                                            (*(tup_base.add(tw as usize) as *mut u32)) += 1;
+                                            *dst.add(j) = TAG_TUPLE | ((tw as u64) * 8);
+                                            gen_tup_patches.push((gen_cursor + j) as u32);
+                                        }
+                                        TmplTup::ImmPoolIdx(ii) => {
+                                            *dst.add(j) = 0;
+                                            gen_imm_patches.push(((gen_cursor + j) as u32, ii));
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        lm.data = FVec { ptr: (gen_cursor * 8) as *mut u64, len, cap: 0 };
+                        gen_list_idxs.push(i as u32);
+                        gen_cursor += len;
+                        lm.flags = init_list_flags | match kind {
+                            7 => 0,
+                            11 => LIST_HAS_HEAP,
+                            _ => LIST_HAS_HEAP | LIST_HAS_MUT,
+                        };
+                    }
+                    8 | 13 | 14 => {
+                        let len = r.vu32()? as usize;
+                        if gen_cursor + len > total_gen_elems { return None; }
+                        let bytes = r.take(len.checked_mul(2)?)?;
+                        let mut all_slab = len > 0;
+                        let run_start = gen_tup_patches.len();
+                        unsafe {
+                            let dst = gen_base.add(gen_cursor);
+                            for j in 0..len {
+                                let o = j * 2;
+                                let idx = u16::from_le_bytes([*bytes.get_unchecked(o), *bytes.get_unchecked(o + 1)]) as usize;
+                                let &tt = tmpl_tups.get(idx)?;
+                                if kind == 8 && !matches!(tt, TmplTup::ImmVal(_)) {
+                                    return None;
+                                }
+                                match tt {
+                                    TmplTup::ImmVal(v) => {
+                                        all_slab = false;
+                                        *dst.add(j) = v;
+                                    }
+                                    TmplTup::SlabOff(tw) => {
+                                        (*(tup_base.add(tw as usize) as *mut u32)) += 1;
+                                        *dst.add(j) = TAG_TUPLE | ((tw as u64) * 8);
+                                        gen_tup_patches.push((gen_cursor + j) as u32);
+                                    }
+                                    TmplTup::ImmPoolIdx(ii) => {
+                                        all_slab = false;
+                                        *dst.add(j) = 0;
+                                        gen_imm_patches.push(((gen_cursor + j) as u32, ii));
+                                    }
+                                }
+                            }
+                        }
+                        if all_slab {
+                            gen_tup_patches.truncate(run_start);
+                            gen_tup_runs.push((gen_cursor as u32, len as u32));
+                        }
+                        lm.data = FVec { ptr: (gen_cursor * 8) as *mut u64, len, cap: 0 };
+                        gen_list_idxs.push(i as u32);
+                        gen_cursor += len;
+                        lm.flags = init_list_flags | match kind {
+                            8 => 0,
+                            13 => LIST_HAS_HEAP,
+                            _ => LIST_HAS_HEAP | LIST_HAS_MUT,
+                        };
+                    }
+                    3 | 9 | 10 => {
+                        let len = r.vu32()? as usize;
+                        if gen_cursor + len > total_gen_elems { return None; }
+                        unsafe {
+                            let dst = gen_base.add(gen_cursor);
+                            for j in 0..len {
+                                let tv = read_tmpl_val(&mut r, &tmpl_tups, nl)?;
+                                let woff = (gen_cursor + j) as u32;
+                                match tv {
+                                    TmplVal::Imm(v) => *dst.add(j) = v,
+                                    TmplVal::ListIdx(li) => {
+                                        (*(list_base.add(li) as *mut u32)) += 1;
+                                        *dst.add(j) = TAG_LIST | ((li * flist_sz) as u64);
+                                        gen_list_patches.push(woff);
+                                    }
+                                    TmplVal::TupSlabOff(tw) => {
+                                        (*(tup_base.add(tw as usize) as *mut u32)) += 1;
+                                        *dst.add(j) = TAG_TUPLE | ((tw as u64) * 8);
+                                        gen_tup_patches.push(woff);
+                                    }
+                                    TmplVal::ImmTupIdx(ii) => {
+                                        *dst.add(j) = 0;
+                                        gen_imm_patches.push((woff, ii));
+                                    }
+                                }
+                            }
+                        }
+                        lm.data = FVec { ptr: (gen_cursor * 8) as *mut u64, len, cap: 0 };
+                        gen_list_idxs.push(i as u32);
+                        gen_cursor += len;
+                        lm.flags = init_list_flags | match kind {
+                            3 => 0,
+                            9 => LIST_HAS_HEAP,
+                            _ => LIST_HAS_HEAP | LIST_HAS_MUT,
+                        };
+                    }
+                    _ => return None,
+                }
+            }
+            unsafe { gen_elems_slab.set_len(gen_cursor); }
+
+            let root_tv = read_tmpl_val(&mut r, &tmpl_tups, nl)?;
+            if r.p != blob.len() {
+                return None;
+            }
+            let (root_kind, root_payload) = match root_tv {
+                TmplVal::Imm(v) => (0u8, v),
+                TmplVal::ListIdx(li) => {
+                    unsafe { (*(list_base.add(li) as *mut u32)) += 1; }
+                    (1u8, (li * flist_sz) as u64)
+                }
+                TmplVal::TupSlabOff(tw) => {
+                    unsafe { (*(tup_base.add(tw as usize) as *mut u32)) += 1; }
+                    (2u8, (tw as u64) * 8)
+                }
+                TmplVal::ImmTupIdx(ii) => (3u8, ii as u64),
+            };
+
+            // Merge adjacent contiguous runs in gen_list_runs and gen_tup_runs
+            fn coalesce_runs(v: &mut Vec<(u32, u32)>) {
+                if v.len() <= 1 { return; }
+                let mut w = 0usize;
+                for i in 1..v.len() {
+                    if v[w].0 + v[w].1 == v[i].0 {
+                        v[w].1 += v[i].1;
+                    } else {
+                        w += 1;
+                        v[w] = v[i];
+                    }
+                }
+                v.truncate(w + 1);
+            }
+            coalesce_runs(&mut gen_list_runs);
+            coalesce_runs(&mut gen_tup_runs);
+
+            Some(PureTemplate {
+                list_slab: list_slab.into_boxed_slice(),
+                tuple_slab: tuple_slab.into_boxed_slice(),
+                gen_elems_slab: gen_elems_slab.into_boxed_slice(),
+                gen_list_idxs: gen_list_idxs.into_boxed_slice(),
+                tup_list_patches: tup_list_patches.into_boxed_slice(),
+                tup_tup_patches: tup_tup_patches.into_boxed_slice(),
+                tup_imm_patches: tup_imm_patches.into_boxed_slice(),
+                gen_list_runs: gen_list_runs.into_boxed_slice(),
+                gen_list_patches: gen_list_patches.into_boxed_slice(),
+                gen_tup_runs: gen_tup_runs.into_boxed_slice(),
+                gen_tup_patches: gen_tup_patches.into_boxed_slice(),
+                gen_imm_patches: gen_imm_patches.into_boxed_slice(),
+                root_kind,
+                root_payload,
+                _keep_imm_pool: l2.imm_pool.clone(),
+            })
+        }
+
+        #[inline(never)]
+        fn instantiate(&self, prog: &FProgram, l2: &PureL2Entry) -> Option<Rc<PureEntry>> {
+            let nl = self.list_slab.len();
+            let nt_words = self.tuple_slab.len();
+            let ng_elems = self.gen_elems_slab.len();
+
+            let mut list_slab: Vec<FList> = Vec::with_capacity(nl);
+            if nl > 0 {
+                unsafe {
+                    ptr::copy_nonoverlapping(self.list_slab.as_ptr() as *const FList, list_slab.as_mut_ptr(), nl);
+                    list_slab.set_len(nl);
+                }
+            }
+            let mut tuple_slab: Vec<u64> = Vec::with_capacity(nt_words);
+            if nt_words > 0 {
+                unsafe {
+                    ptr::copy_nonoverlapping(self.tuple_slab.as_ptr(), tuple_slab.as_mut_ptr(), nt_words);
+                    tuple_slab.set_len(nt_words);
+                }
+            }
+            let mut gen_elems_slab: Vec<u64> = Vec::with_capacity(ng_elems);
+            if ng_elems > 0 {
+                unsafe {
+                    ptr::copy_nonoverlapping(self.gen_elems_slab.as_ptr(), gen_elems_slab.as_mut_ptr(), ng_elems);
+                    gen_elems_slab.set_len(ng_elems);
+                }
+            }
+
+            let list_base = list_slab.as_mut_ptr();
+            let list_base_u64 = list_base as u64;
+            let tup_base = tuple_slab.as_mut_ptr();
+            let tup_base_u64 = tup_base as u64;
+            let gen_base = gen_elems_slab.as_mut_ptr();
+            let gen_base_usize = gen_base as usize;
+
+            unsafe {
+                for &li in self.gen_list_idxs.iter() {
+                    let lm = &mut *list_base.add(li as usize);
+                    lm.data.ptr = (gen_base_usize + lm.data.ptr as usize) as *mut u64;
+                }
+                for &woff in self.tup_list_patches.iter() {
+                    let p = tup_base.add(woff as usize);
+                    *p = (*p).wrapping_add(list_base_u64);
+                }
+                for &woff in self.tup_tup_patches.iter() {
+                    let p = tup_base.add(woff as usize);
+                    *p = (*p).wrapping_add(tup_base_u64);
+                }
+                for &(start, len) in self.gen_list_runs.iter() {
+                    add_u64_slice(gen_base.add(start as usize), len as usize, list_base_u64);
+                }
+                for &woff in self.gen_list_patches.iter() {
+                    let p = gen_base.add(woff as usize);
+                    *p = (*p).wrapping_add(list_base_u64);
+                }
+                for &(start, len) in self.gen_tup_runs.iter() {
+                    add_u64_slice(gen_base.add(start as usize), len as usize, tup_base_u64);
+                }
+                for &woff in self.gen_tup_patches.iter() {
+                    let p = gen_base.add(woff as usize);
+                    *p = (*p).wrapping_add(tup_base_u64);
+                }
+            }
+
+            let mut root_val = match self.root_kind {
+                0 => self.root_payload,
+                1 => TAG_LIST | (list_base_u64 + self.root_payload),
+                2 => TAG_TUPLE | (tup_base_u64 + self.root_payload),
+                _ => VAL_NONE,
+            };
+
+            if !self.tup_imm_patches.is_empty() || !self.gen_imm_patches.is_empty() || self.root_kind == 3 {
+                let pool = l2.imm_pool.as_deref()?;
+                let prog_key = prog as *const FProgram as usize;
+                let ok_imm: Option<u64> = TLS_IMM_TUPS.with(|cell| {
+                    let mut map = cell.borrow_mut();
+                    let pool_ptr = pool as *const SharedImmPool as usize;
+                    let tls = map
+                        .entry(prog_key)
+                        .or_insert_with(|| TlsImmTuples::new(pool_ptr, pool.n_slices));
+                    if tls.pool_ptr != pool_ptr {
+                        *tls = TlsImmTuples::new(pool_ptr, pool.n_slices);
+                    }
+                    for &(woff, ii) in self.tup_imm_patches.iter() {
+                        let v = tls.get_or_make(pool, ii as usize)?;
+                        val_inc(v);
+                        unsafe { *tup_base.add(woff as usize) = v; }
+                    }
+                    for &(woff, ii) in self.gen_imm_patches.iter() {
+                        let v = tls.get_or_make(pool, ii as usize)?;
+                        val_inc(v);
+                        unsafe { *gen_base.add(woff as usize) = v; }
+                    }
+                    if self.root_kind == 3 {
+                        let v = tls.get_or_make(pool, self.root_payload as usize)?;
+                        val_inc(v);
+                        Some(v)
+                    } else {
+                        Some(root_val)
+                    }
+                });
+                root_val = ok_imm?;
+            }
+
+            let slabs = PureEntrySlabs {
+                list_slab,
+                tuple_slab,
+                gen_elems_slab,
+                _keep_imm_pool: l2.imm_pool.clone(),
+            };
+            Some(Rc::new(PureEntry {
+                fid: l2.fid,
+                total_ops: l2.total_ops,
+                multi_ops: l2.multi_ops.clone(),
+                read_gids: l2.read_gids.clone(),
+                written_gids: l2.written_gids.clone(),
+                g_setidx_gids: l2.g_setidx_gids.clone(),
+                det_queries: l2.det_queries.clone(),
+                det_se_rel_ops: l2.det_se_rel_ops.clone(),
+                globals_hash: l2.globals_hash,
+                ret_val: root_val,
+                slabs: Some(slabs),
+                has_mut: l2.has_mut,
+                has_ret_charge: l2.has_ret_charge,
+                ret_last_static: l2.ret_last_static,
+                max_win_resumes: l2.max_win_resumes,
+                checked_out_run_id: Cell::new(0),
+                rec_run_id: 0,
+                hits: Cell::new(0),
+            }))
+        }
+    }
+
     fn materialize_l2_entry(prog: &FProgram, l2: &PureL2Entry) -> Option<Rc<PureEntry>> {
+        if prog.multi_thread.load(std::sync::atomic::Ordering::Acquire) {
+            if let Some(tmpl) = l2.template.get_or_init(|| PureTemplate::build(l2)).as_ref() {
+                return tmpl.instantiate(prog, l2);
+            }
+        }
         let blob = l2.ret_blob.as_slice();
         let mut r = pure_disk::R { b: blob, p: 0 };
         let nt = r.vu32()? as usize;
@@ -50282,7 +51124,29 @@ mod fast_exec {
         // Single contiguous slab for general (tkind == 0) FTuples; shared imm_pool tuples come from TLS_IMM_TUPS
         let imm_pool_ref = l2.imm_pool.as_deref();
         let mut tuple_slab: Vec<u64> = Vec::with_capacity(total_tup_words);
-        let mut tuple_vals: Vec<u64> = Vec::with_capacity(nt);
+        struct TupValsGuard(Vec<u64>);
+        impl Drop for TupValsGuard {
+            fn drop(&mut self) {
+                let mut v = std::mem::take(&mut self.0);
+                v.clear();
+                let _ = TLS_TUP_VALS_SCRATCH.try_with(|c| {
+                    if let Ok(mut b) = c.try_borrow_mut() {
+                        if v.capacity() > b.capacity() {
+                            *b = v;
+                        }
+                    }
+                });
+            }
+        }
+        let mut tv_guard = TupValsGuard(TLS_TUP_VALS_SCRATCH.with(|c| {
+            let mut v = std::mem::take(&mut *c.borrow_mut());
+            v.clear();
+            if v.capacity() < nt {
+                v.reserve(nt);
+            }
+            v
+        }));
+        let tuple_vals = &mut tv_guard.0;
         let mut tup_cursor = 0usize;
         let tup_base = tuple_slab.as_mut_ptr();
         let prog_key = prog as *const FProgram as usize;
@@ -50623,12 +51487,12 @@ mod fast_exec {
             let _cleanup = PureEntry {
                 fid: l2.fid,
                 total_ops: 0,
-                multi_ops: Box::new([]),
-                read_gids: Box::new([]),
-                written_gids: Box::new([]),
-                g_setidx_gids: Box::new([]),
-                det_queries: Box::new([]),
-                det_se_rel_ops: Box::new([]),
+                multi_ops: std::sync::Arc::from([]),
+                read_gids: std::sync::Arc::from([]),
+                written_gids: std::sync::Arc::from([]),
+                g_setidx_gids: std::sync::Arc::from([]),
+                det_queries: std::sync::Arc::from([]),
+                det_se_rel_ops: std::sync::Arc::from([]),
                 globals_hash: (0, 0),
                 ret_val: root_val,
                 slabs: Some(slabs),
@@ -50687,17 +51551,17 @@ mod fast_exec {
     pub struct PureEntry {
         pub fid: u32,
         pub total_ops: i64,
-        pub multi_ops: Box<[(i64, i32)]>,
+        pub multi_ops: std::sync::Arc<[(i64, i32)]>,
         /// (gid, global_static_byte) in exact order of first read during recording
-        pub read_gids: Box<[(u32, u8)]>,
+        pub read_gids: std::sync::Arc<[(u32, u8)]>,
         /// (gid, global_static_byte) for each StoreGlobal/AugGlobal/DefGlobal written by this call
-        pub written_gids: Box<[(u32, u8)]>,
+        pub written_gids: std::sync::Arc<[(u32, u8)]>,
         /// gid for each direct global-container SetIdx (G[k] = v) written by this call
-        pub g_setidx_gids: Box<[u32]>,
+        pub g_setidx_gids: std::sync::Arc<[u32]>,
         /// Deterministic world query guards: (kind, arg0, arg1, want_i32)
-        pub det_queries: Box<[(u8, u16, u16, i32)]>,
+        pub det_queries: std::sync::Arc<[(u8, u16, u16, i32)]>,
         /// Relative op offsets of deterministic read SEs (for bit-exact used_power/current_time replay)
-        pub det_se_rel_ops: Box<[i64]>,
+        pub det_se_rel_ops: std::sync::Arc<[i64]>,
         /// Combined 128-bit hash of all read_gids
         pub globals_hash: (u64, u64),
         /// Return value directly if written_gids & g_setidx_gids are empty; otherwise packed tuple
@@ -51632,12 +52496,12 @@ mod fast_exec {
         let entry = Rc::new(PureEntry {
             fid,
             total_ops,
-            multi_ops: rec.multi_ops.clone().into_boxed_slice(),
-            read_gids: read_gids.into_boxed_slice(),
-            written_gids: written_gids.into_boxed_slice(),
-            g_setidx_gids: g_setidx_gids.into_boxed_slice(),
-            det_queries: rec.det_queries.clone().into_boxed_slice(),
-            det_se_rel_ops: rec.det_se_rel_ops.clone().into_boxed_slice(),
+            multi_ops: std::sync::Arc::from(rec.multi_ops.as_slice()),
+            read_gids: std::sync::Arc::from(read_gids),
+            written_gids: std::sync::Arc::from(written_gids),
+            g_setidx_gids: std::sync::Arc::from(g_setidx_gids),
+            det_queries: std::sync::Arc::from(rec.det_queries.as_slice()),
+            det_se_rel_ops: std::sync::Arc::from(rec.det_se_rel_ops.as_slice()),
             globals_hash,
             ret_val: frozen_ret,
             slabs: None,
@@ -51740,6 +52604,7 @@ mod fast_exec {
                         ret_last_static: entry.ret_last_static,
                         from_sync: is_sync,
                         max_win_resumes: entry.max_win_resumes,
+                        template: std::sync::OnceLock::new(),
                     });
                     if let Ok(mut l2) = prog.pure_l2.write() {
                         if l2_claimed {
@@ -55624,18 +56489,22 @@ mod fast_exec {
             PURE_RUN_ID.with(|r| r.set(r.get().wrapping_add(1)));
             ACTIVE_FAST_EXECS.with(|a| a.set(a.get() + 1));
             if !prog.multi_thread.load(std::sync::atomic::Ordering::Relaxed) {
-                let tid = MY_PURE_TID.with(|&t| t);
-                let first = prog.first_tid.load(std::sync::atomic::Ordering::Relaxed);
-                if first == 0 {
-                    if let Err(other) = prog.first_tid.compare_exchange(
-                        0, tid, std::sync::atomic::Ordering::AcqRel, std::sync::atomic::Ordering::Acquire,
-                    ) {
-                        if other != tid {
-                            prog.multi_thread.store(true, std::sync::atomic::Ordering::Release);
-                        }
-                    }
-                } else if first != tid {
+                if POOL_MULTI_THREAD.load(std::sync::atomic::Ordering::Acquire) {
                     prog.multi_thread.store(true, std::sync::atomic::Ordering::Release);
+                } else {
+                    let tid = MY_PURE_TID.with(|&t| t);
+                    let first = prog.first_tid.load(std::sync::atomic::Ordering::Relaxed);
+                    if first == 0 {
+                        if let Err(other) = prog.first_tid.compare_exchange(
+                            0, tid, std::sync::atomic::Ordering::AcqRel, std::sync::atomic::Ordering::Acquire,
+                        ) {
+                            if other != tid {
+                                prog.multi_thread.store(true, std::sync::atomic::Ordering::Release);
+                            }
+                        }
+                    } else if first != tid {
+                        prog.multi_thread.store(true, std::sync::atomic::Ordering::Release);
+                    }
                 }
             }
             let const_strs = thread_str_pool(&prog);
@@ -61481,6 +62350,7 @@ mod fast_exec {
             fn madvise(addr: *mut u8, len: usize, advice: i32) -> i32;
         }
         const MADV_DONTNEED: i32 = 4;
+        const MADV_HUGEPAGE: i32 = 14;
         const PROT_READ: i32 = 1;
         const PROT_WRITE: i32 = 2;
         const PROT_EXEC: i32 = 4;
@@ -81386,20 +82256,35 @@ mod fast_exec {
                 total_insts += f.inst_len as usize;
             }
             let half_raw = (total_insts.saturating_mul(160) + 65536).max(8 * 1024 * 1024);
-            let cold_base = (half_raw + 4095) & !4095;
+            const HUGE: usize = 2 << 20;
+            let cold_base = (half_raw + HUGE - 1) & !(HUGE - 1);
             let arena_size = cold_base * 2;
-            let mem = unsafe {
+            let raw_size = arena_size + HUGE;
+            let raw_mem = unsafe {
                 mmap(
                     ptr::null_mut(),
-                    arena_size,
+                    raw_size,
                     PROT_READ | PROT_WRITE | PROT_EXEC,
                     MAP_PRIVATE | MAP_ANONYMOUS,
                     -1,
                     0,
                 )
             };
-            if mem == MAP_FAILED || mem.is_null() {
+            if raw_mem == MAP_FAILED || raw_mem.is_null() {
                 return None;
+            }
+            let aligned_addr = ((raw_mem as usize) + HUGE - 1) & !(HUGE - 1);
+            let mem = aligned_addr as *mut u8;
+            unsafe {
+                let prefix = aligned_addr - (raw_mem as usize);
+                if prefix > 0 {
+                    munmap(raw_mem, prefix);
+                }
+                let suffix = (raw_mem as usize + raw_size) - (aligned_addr + arena_size);
+                if suffix > 0 {
+                    munmap(mem.add(arena_size), suffix);
+                }
+                madvise(mem, arena_size, MADV_HUGEPAGE);
             }
             unsafe {
                 ptr::copy_nonoverlapping(a.code.as_ptr(), mem, a.code.len());
@@ -113546,10 +114431,14 @@ fn report(cfg: &Config, seed: i32, r: &RunResult) -> Option<(f64, f64)> {
 
 /// Runs cfg once per seed on a pool of `workers` threads; results come back in seed order.
 fn run_parallel(cfg: &Config, seeds: &[i32], workers: usize) -> Vec<R<RunResult>> {
+    let nworkers = workers.min(seeds.len()).max(1);
+    if nworkers > 1 {
+        fast_exec::note_multi_worker();
+    }
     let next = std::sync::atomic::AtomicUsize::new(0);
     let results: Vec<std::sync::Mutex<Option<R<RunResult>>>> = seeds.iter().map(|_| std::sync::Mutex::new(None)).collect();
     std::thread::scope(|scope| {
-        for _ in 0..workers.min(seeds.len()).max(1) {
+        for _ in 0..nworkers {
             let spawned = std::thread::Builder::new().stack_size(256 << 20).spawn_scoped(scope, || loop {
                 let job = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 if job >= seeds.len() {
@@ -113612,10 +114501,18 @@ impl SimPool {
             }
         }
     }
-    fn submit(&self, f: Box<dyn FnOnce() + Send>) {
+    fn submit_batch(&self, tasks: Vec<Box<dyn FnOnce() + Send>>) {
+        let n = tasks.len();
+        if n == 0 {
+            return;
+        }
         let mut g = self.st.lock().unwrap();
-        g.0.push_back(f);
-        self.cv.notify_one();
+        g.0.extend(tasks);
+        if n == 1 {
+            self.cv.notify_one();
+        } else {
+            self.cv.notify_all();
+        }
     }
 }
 
@@ -113668,11 +114565,15 @@ fn run_stream(cfg: &Config, first_seed: i32, workers: usize, limit: Option<usize
     });
     let (tx, rx) = std::sync::mpsc::channel::<(usize, R<RunResult>)>();
     let pool = SimPool::global();
+    if nworkers > 1 {
+        fast_exec::note_multi_worker();
+    }
     pool.ensure_threads(nworkers);
+    let mut batch: Vec<Box<dyn FnOnce() + Send>> = Vec::with_capacity(nworkers);
     for w in 0..nworkers {
         let tx = tx.clone();
         let sh = shared.clone();
-        pool.submit(Box::new(move || {
+        batch.push(Box::new(move || {
             let slot = &sh.slots[w];
             loop {
                 if budget.is_some() {
@@ -113728,6 +114629,7 @@ fn run_stream(cfg: &Config, first_seed: i32, workers: usize, limit: Option<usize
             }
         }));
     }
+    pool.submit_batch(batch);
     drop(tx);
     let mut pending: std::collections::BTreeMap<usize, R<RunResult>> = std::collections::BTreeMap::new();
     let mut want = 0usize;
@@ -114520,10 +115422,14 @@ fn run_jobs(cfgs: &std::sync::Arc<Vec<Config>>, jobs: Vec<(usize, i32)>, workers
     let (tx, rx) = std::sync::mpsc::channel::<(usize, R<RunResult>)>();
     let nworkers = workers.max(1).min(n);
     let pool = SimPool::global();
+    if nworkers > 1 {
+        fast_exec::note_multi_worker();
+    }
     pool.ensure_threads(nworkers);
+    let mut batch: Vec<Box<dyn FnOnce() + Send>> = Vec::with_capacity(nworkers);
     for _ in 0..nworkers {
         let (tx, jobs, next, cfgs) = (tx.clone(), jobs.clone(), next.clone(), cfgs.clone());
-        pool.submit(Box::new(move || loop {
+        batch.push(Box::new(move || loop {
             let j = next.fetch_add(1, Ordering::Relaxed);
             if j >= jobs.len() {
                 break;
@@ -114535,6 +115441,7 @@ fn run_jobs(cfgs: &std::sync::Arc<Vec<Config>>, jobs: Vec<(usize, i32)>, workers
             }
         }));
     }
+    pool.submit_batch(batch);
     drop(tx);
     let mut out: Vec<Option<R<RunResult>>> = (0..n).map(|_| None).collect();
     for (j, r) in rx.iter() {
@@ -115577,7 +116484,49 @@ mod sampler {
     pub fn start() {}
 }
 
+#[cfg(target_os = "linux")]
+fn enable_text_hugepages() {
+    extern "C" {
+        fn madvise(addr: *mut u8, len: usize, advice: i32) -> i32;
+    }
+    const HUGE: usize = 2 << 20;
+    const MADV_HUGEPAGE: i32 = 14;
+    const MADV_COLLAPSE: i32 = 25;
+    let target = main as *const () as usize;
+    let Ok(maps) = std::fs::read_to_string("/proc/self/maps") else { return };
+    for line in maps.lines() {
+        let mut it = line.split_ascii_whitespace();
+        let Some(range) = it.next() else { continue };
+        let Some(perms) = it.next() else { continue };
+        if perms != "r-xp" {
+            continue;
+        }
+        let Some((s_str, e_str)) = range.split_once('-') else { continue };
+        let (Ok(s), Ok(e)) = (usize::from_str_radix(s_str, 16), usize::from_str_radix(e_str, 16)) else {
+            continue;
+        };
+        if target >= s && target < e {
+            let Some(off_str) = it.next() else { break };
+            let Ok(off) = usize::from_str_radix(off_str, 16) else { break };
+            // File-backed PMD hugepages require vaddr and file offset to be congruent mod 2 MiB.
+            if (s & (HUGE - 1)) == (off & (HUGE - 1)) {
+                let a = (s + HUGE - 1) & !(HUGE - 1);
+                let b = e & !(HUGE - 1);
+                if b > a {
+                    unsafe {
+                        madvise(a as *mut u8, b - a, MADV_HUGEPAGE);
+                        madvise(a as *mut u8, b - a, MADV_COLLAPSE);
+                    }
+                }
+            }
+            break;
+        }
+    }
+}
+
 fn main() {
+    #[cfg(target_os = "linux")]
+    enable_text_hugepages();
     struct PureStatsGuard;
     impl Drop for PureStatsGuard {
         fn drop(&mut self) {
@@ -115959,6 +116908,9 @@ fn main() {
     // One job per (script, seed). Each simulation is single-threaded and shares nothing, so the
     // jobs run on a pool of worker threads and are reported in order once all have finished.
     let workers = jobs.unwrap_or(cores).max(1).min(total_jobs);
+    if workers > 1 {
+        fast_exec::note_multi_worker();
+    }
     let next = std::sync::atomic::AtomicUsize::new(0);
     let results: Vec<std::sync::Mutex<Option<R<RunResult>>>> = (0..total_jobs).map(|_| std::sync::Mutex::new(None)).collect();
     std::thread::scope(|scope| {
