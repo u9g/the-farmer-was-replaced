@@ -50912,15 +50912,13 @@ mod fast_exec {
             if pn >= 2 && pn <= 3 && prev.n13 == 0 {
                 let r0 = unsafe { prev.reads.get_unchecked(0) };
                 if r0.kind == 6 && r0.arg == 255 {
-                    let mut fast_tail = true;
-                    for ri in 1..pn {
-                        let k = unsafe { prev.reads.get_unchecked(ri).kind };
-                        if k != 9 && k != 10 && k != 14 && k != 15 {
-                            fast_tail = false;
-                            break;
-                        }
-                    }
-                    if fast_tail {
+                    let k1 = unsafe { prev.reads.get_unchecked(1).kind };
+                    let k1_ok = k1 == 9 || k1 == 10 || k1 == 14 || k1 == 15;
+                    let k2_ok = pn == 2 || {
+                        let k2 = unsafe { prev.reads.get_unchecked(2).kind };
+                        k2 == 9 || k2 == 10 || k2 == 14 || k2 == 15
+                    };
+                    if k1_ok && k2_ok {
                         let ci = if known_ci != usize::MAX {
                             known_ci
                         } else {
@@ -51552,15 +51550,19 @@ mod fast_exec {
     }
     const _: () = assert!(std::mem::size_of::<CellSleeperHot>() == 24);
 
-    static SLEEP_LANE_MASK_I32: [[i32; 4]; 5] = [
-        [0, 0, 0, 0],
-        [-1, 0, 0, 0],
-        [-1, -1, 0, 0],
-        [-1, -1, -1, 0],
-        [-1, -1, -1, -1],
+    static SLEEP_LANE_MASK8_I32: [[i32; 8]; 9] = [
+        [0, 0, 0, 0, 0, 0, 0, 0],
+        [-1, 0, 0, 0, 0, 0, 0, 0],
+        [-1, -1, 0, 0, 0, 0, 0, 0],
+        [-1, -1, -1, 0, 0, 0, 0, 0],
+        [-1, -1, -1, -1, 0, 0, 0, 0],
+        [-1, -1, -1, -1, -1, 0, 0, 0],
+        [-1, -1, -1, -1, -1, -1, 0, 0],
+        [-1, -1, -1, -1, -1, -1, -1, 0],
+        [-1, -1, -1, -1, -1, -1, -1, -1],
     ];
 
-    /// 32B-aligned Structure-of-Arrays hot sleeper storage for 4/8-wide AVX2 `extend_sleepers_for_chunk`!
+    /// 32B-aligned Structure-of-Arrays hot sleeper storage for 8-wide AVX2 `extend_sleepers` & `end_chunk_ov`!
     #[repr(C, align(32))]
     pub struct SleepHotSoa {
         pub anchor: [i32; 64],
@@ -51575,7 +51577,9 @@ mod fast_exec {
         pub flags: [u8; 64],
         pub virt_i: [u8; 64],
         pub blk8_mask: [u64; 8],  // precomputed 8-slot drone bitmask per 8-entry block
-        pub blk4_mask: [u64; 16], // precomputed 4-slot drone bitmask per 4-entry block
+        pub ov_ob: [i16; 64],     // compact OvProfile mops[0].0 (i16::MAX if n_mops == 0)
+        pub ov_oa: [i16; 64],     // compact OvProfile mops[0].1 (i16::MIN if n_mops == 0)
+        pub ov_cov: [i16; 64],    // compact OvProfile covered_hi (-1 if unpopulated or n_mops > 1)
     }
 
     impl SleepHotSoa {
@@ -51593,13 +51597,14 @@ mod fast_exec {
                 flags: [0; 64],
                 virt_i: [0; 64],
                 blk8_mask: [0; 8],
-                blk4_mask: [0; 16],
+                ov_ob: [0; 64],
+                ov_oa: [0; 64],
+                ov_cov: [-1; 64],
             })
         }
         #[inline(always)]
         pub fn clear_masks(&mut self) {
             self.blk8_mask = [0; 8];
-            self.blk4_mask = [0; 16];
         }
         #[inline(always)]
         pub unsafe fn set(&mut self, k: usize, h: CellSleeperHot) {
@@ -51619,6 +51624,7 @@ mod fast_exec {
             *self.pn.get_unchecked_mut(k) = h.pn;
             *self.flags.get_unchecked_mut(k) = h.flags;
             *self.virt_i.get_unchecked_mut(k) = h.virt_i;
+            *self.ov_cov.get_unchecked_mut(k) = -1;
         }
         #[inline(always)]
         pub unsafe fn copy_slot(&mut self, dst: usize, src: usize) {
@@ -51633,6 +51639,9 @@ mod fast_exec {
             *self.pn.get_unchecked_mut(dst) = *self.pn.get_unchecked(src);
             *self.flags.get_unchecked_mut(dst) = *self.flags.get_unchecked(src);
             *self.virt_i.get_unchecked_mut(dst) = *self.virt_i.get_unchecked(src);
+            *self.ov_ob.get_unchecked_mut(dst) = *self.ov_ob.get_unchecked(src);
+            *self.ov_oa.get_unchecked_mut(dst) = *self.ov_oa.get_unchecked(src);
+            *self.ov_cov.get_unchecked_mut(dst) = *self.ov_cov.get_unchecked(src);
         }
     }
 
@@ -52263,6 +52272,17 @@ mod fast_exec {
         });
     }
 
+    #[derive(Clone, Copy)]
+    pub struct SleepLen(pub usize);
+    impl SleepLen {
+        #[inline(always)] pub fn new() -> Self { SleepLen(0) }
+        #[inline(always)] pub fn len(&self) -> usize { self.0 }
+        #[inline(always)] pub fn is_empty(&self) -> bool { self.0 == 0 }
+        #[inline(always)] pub fn clear(&mut self) { self.0 = 0; }
+        #[inline(always)] pub fn push(&mut self, _: u8) { self.0 += 1; }
+        #[inline(always)] pub fn pop(&mut self) { self.0 -= 1; }
+    }
+
     pub struct FastExec {
         pub prog: std::sync::Arc<FProgram>,
         pub const_strs: Vec<u64>,
@@ -52293,7 +52313,7 @@ mod fast_exec {
         pub global_op_count: i64,
         pub next_execution_time: i64,
         pub sleepers: Vec<(usize, usize, i64)>,       // (drone_idx, item_id, period)
-        pub cell_sleep_hot: Vec<u8>,                  // length mirror for O(1) is_empty() checks (hot data in sleep_soa!)
+        pub cell_sleep_hot: SleepLen,                 // inline O(1) sleeper count mirror (hot data in sleep_soa!)
         pub sleep_soa: Box<SleepHotSoa>,              // 32B-aligned SoA hot sleeper data for 4-wide AVX2 extend_sleepers_for_chunk!
         pub cell_sleepers: Vec<CellSleeperMeta>,      // cold watch/clock metadata (40B, parallel to sleep_soa)
         pub sleeper_slot: [u8; 64],                   // O(1) si -> index in cell_sleepers (0xFF = none)
@@ -52543,7 +52563,7 @@ mod fast_exec {
                 global_op_count: 0,
                 next_execution_time: now,
                 sleepers: Vec::new(),
-                cell_sleep_hot: Vec::new(),
+                cell_sleep_hot: SleepLen::new(),
                 sleep_soa: SleepHotSoa::new(),
                 cell_sleepers: Vec::new(),
                 sleeper_slot: [0xFF; 64],
@@ -52661,8 +52681,6 @@ mod fast_exec {
                     self.m_sleeper_dirty &= !bit;
                     if hot.pn != 1 || (hot.flags & (2 | 4)) != 0 {
                         self.m_sleep_non_pn1 |= bit;
-                    } else {
-                        self.m_sleep_non_pn1 &= !bit;
                     }
                     let wm = meta.watch_maze;
                     if wm != 0xFF {
@@ -52675,7 +52693,6 @@ mod fast_exec {
                     unsafe {
                         self.sleep_soa.set(k, *hot);
                         *self.sleep_soa.blk8_mask.get_unchecked_mut(k >> 3) |= bit;
-                        *self.sleep_soa.blk4_mask.get_unchecked_mut(k >> 2) |= bit;
                         *self.sleeper_slot.get_unchecked_mut(si) = k as u8;
                     }
                     self.cell_sleep_hot.push(0);
@@ -52759,7 +52776,6 @@ mod fast_exec {
                 if k < 64 {
                     unsafe {
                         *self.sleep_soa.blk8_mask.get_unchecked_mut(k >> 3) &= nb;
-                        *self.sleep_soa.blk4_mask.get_unchecked_mut(k >> 2) &= nb;
                     }
                 }
                 if rem_wm != 0xFF {
@@ -52788,13 +52804,11 @@ mod fast_exec {
                     if last < 64 {
                         unsafe {
                             *self.sleep_soa.blk8_mask.get_unchecked_mut(last >> 3) &= !mbit;
-                            *self.sleep_soa.blk4_mask.get_unchecked_mut(last >> 2) &= !mbit;
                         }
                     }
                     if k < 64 {
                         unsafe {
                             *self.sleep_soa.blk8_mask.get_unchecked_mut(k >> 3) |= mbit;
-                            *self.sleep_soa.blk4_mask.get_unchecked_mut(k >> 2) |= mbit;
                         }
                     }
                     if k < 255 {
@@ -53069,9 +53083,23 @@ mod fast_exec {
                     return;
                 }
                 let len = self.cell_sleepers.len();
+                let m0_all_zero = m0 == 0 || {
+                    let mut tm = m0;
+                    let mut ok = true;
+                    while tm != 0 {
+                        let si = tm.trailing_zeros() as usize;
+                        tm &= tm - 1;
+                        let sl = unsafe { *self.sleeper_slot.get_unchecked(si) };
+                        if sl != 0xFF && unsafe { self.cell_sleepers.get_unchecked(sl as usize).watch_maze } != 0 {
+                            ok = false;
+                            break;
+                        }
+                    }
+                    ok
+                };
                 // Bulk-clear fast path: all sleepers are in this single maze_slot (zero swap_remove / copy_slot!).
                 if (maze_slot as usize) < 64
-                    && m0 == 0
+                    && m0_all_zero
                     && mask.count_ones() as usize == len
                 {
                     let dirty = self.m_sleeper_dirty;
@@ -53142,6 +53170,9 @@ mod fast_exec {
                     self.sleeper_slot = [0xFF; 64];
                     self.cell_sleepers.clear();
                     self.cell_sleep_hot.clear();
+                    if m0 != 0 {
+                        unsafe { *self.maze_slot_drones.get_unchecked_mut(0) = 0; }
+                    }
                     unsafe { *self.maze_slot_drones.get_unchecked_mut(maze_slot as usize) = 0; }
                     self.maze_buckets_used = 0;
                     self.m_sleeper_dirty = 0;
@@ -53155,6 +53186,11 @@ mod fast_exec {
                     self.cell_sleepers_has_water = false;
                     self.cell_sleepers_has_items = false;
                     self.cell_sleepers_has_clock = false;
+                    return;
+                }
+                #[cfg(target_arch = "x86_64")]
+                if fe_has_avx2_bmi() {
+                    unsafe { self.recheck_cell_sleepers_maze_partial_avx2(maze_slot, mask); }
                     return;
                 }
                 self.recheck_cell_sleepers_maze_partial(maze_slot, mask);
@@ -53176,10 +53212,14 @@ mod fast_exec {
             self.recheck_cell_sleepers_maze_inner(sim, maze_slot);
         }
 
-        #[cold]
-        #[inline(never)]
-        fn recheck_cell_sleepers_maze_partial(&mut self, maze_slot: u8, mut mask: u64) {
+        #[inline(always)]
+        fn recheck_cell_sleepers_maze_partial_inner(&mut self, maze_slot: u8, mut mask: u64) {
             let mut removed = false;
+            let mut clr_bits = 0u64;
+            let mut m_in_win = self.m_in_win;
+            let mut m_special = self.m_special;
+            let win_num = self.win_num;
+            let has_imod = !self.watch.imod_log.is_empty();
             while mask != 0 {
                 let si = mask.trailing_zeros() as usize;
                 let bit = 1u64 << si;
@@ -53199,11 +53239,29 @@ mod fast_exec {
                     removed = true;
                     continue;
                 }
-                self.sync_cell_sleeper_to_drone(k);
                 let dp = unsafe { *self.drone_ptrs.get_unchecked(si) };
                 if !dp.is_null() {
                     let d = unsafe { &mut *dp };
-                    if !self.watch.imod_log.is_empty() && (d.cell_prev.flags & PASS_HAS_IMOD) != 0 {
+                    if (self.m_sleeper_dirty & bit) != 0 && (unsafe { *self.sleep_soa.flags.get_unchecked(k) } & 4) == 0 {
+                        let soa = &*self.sleep_soa;
+                        let q = unsafe { *soa.anchor.get_unchecked(k) } as i64;
+                        let vi = unsafe { *soa.virt_i.get_unchecked(k) } as usize;
+                        let ro_vi = if vi == 0 {
+                            0i64
+                        } else if vi + 1 == unsafe { *soa.pn.get_unchecked(k) } as usize {
+                            unsafe { *soa.lead.get_unchecked(k) as i64 }
+                        } else if vi == 1 {
+                            unsafe { *soa.r1.get_unchecked(k) as i64 }
+                        } else {
+                            unsafe { *e.rel_ops.get_unchecked(vi - 1) as i64 }
+                        };
+                        let cur_a = q - ro_vi;
+                        d.op = q;
+                        d.virt_i = vi as u8;
+                        d.virt_over = unsafe { *soa.virt_over.get_unchecked(k) } as i64;
+                        d.cell_prev.op_shift += cur_a - e.orig_a0;
+                    }
+                    if has_imod && (d.cell_prev.flags & PASS_HAS_IMOD) != 0 {
                         let vi = d.virt_i as usize;
                         let a0 = d.op - unsafe { *d.cell_prev.rel_ops.get_unchecked(vi) } as i64;
                         let p = if d.cell_p > 0 { d.cell_p as i64 } else { a0 - d.cell_prev.first_op() };
@@ -53214,32 +53272,47 @@ mod fast_exec {
                     if d.virt_i != 0 {
                         self.settle_q.push(si);
                     }
-                    self.m_anchor &= nb;
-                    self.m_sched_synced &= nb;
-                    self.m_sched_se &= nb;
-                    self.m_lonly_world &= nb;
+                    clr_bits |= bit;
                     if d.awaited_drone_id < 0 {
                         unsafe { *self.ops_run.0.get_unchecked_mut(si) = d.op as i32; }
-                        if d.op <= self.win_num {
-                            self.m_in_win |= bit;
-                        } else {
-                            self.m_in_win &= nb;
-                        }
+                        if d.op <= win_num { m_in_win |= bit; } else { m_in_win &= nb; }
                     }
-                    if d.is_special_now() {
-                        self.m_special |= bit;
-                    } else {
-                        self.m_special &= nb;
-                    }
+                    if d.is_special_now() { m_special |= bit; } else { m_special &= nb; }
                 } else {
+                    self.m_in_win = m_in_win;
+                    self.m_special = m_special;
                     self.sync_bits(si);
+                    m_in_win = self.m_in_win;
+                    m_special = self.m_special;
                 }
                 self.remove_cell_sleeper(k);
                 removed = true;
             }
+            if clr_bits != 0 {
+                let nc = !clr_bits;
+                self.m_anchor &= nc;
+                self.m_sched_synced &= nc;
+                self.m_sched_se &= nc;
+                self.m_lonly_world &= nc;
+                self.m_in_win = m_in_win;
+                self.m_special = m_special;
+            }
             if removed {
                 self.mark_cell_removed();
             }
+        }
+
+        #[cfg(target_arch = "x86_64")]
+        #[target_feature(enable = "avx2,bmi1,bmi2,popcnt")]
+        #[inline(never)]
+        unsafe fn recheck_cell_sleepers_maze_partial_avx2(&mut self, maze_slot: u8, mask: u64) {
+            self.recheck_cell_sleepers_maze_partial_inner(maze_slot, mask);
+        }
+
+        #[cold]
+        #[inline(never)]
+        fn recheck_cell_sleepers_maze_partial(&mut self, maze_slot: u8, mask: u64) {
+            self.recheck_cell_sleepers_maze_partial_inner(maze_slot, mask);
         }
 
         #[cold]
@@ -53567,7 +53640,6 @@ mod fast_exec {
         #[target_feature(enable = "avx2,bmi1,bmi2,popcnt")]
         #[inline(never)]
         unsafe fn extend_sleepers_pn1_avx2(&mut self, sim: &Sim, num: i64) -> u64 {
-            use std::arch::x86_64::*;
             let sleep_ok = self.drones.len() <= 64
                 && (sim.items[ITEM_POWER] != 0.0 || sim.unlock_fast[UNLOCK_SUNFLOWERS] == 0);
             if !sleep_ok || sim.op_duration != self.sleepers_od {
@@ -53577,175 +53649,120 @@ mod fast_exec {
             if hot_len == 0 || num >= 0x6fff_0000 {
                 return self.extend_sleepers_slow_tail_avx2(sim, num, 0, 0, 0, 0);
             }
-            let has_clock = self.cell_sleepers_has_clock;
-            let max_t_ns = if has_clock {
+            if self.cell_sleepers_has_clock {
+                self.extend_sleepers_pn1_core_avx2::<true>(sim, num, hot_len)
+            } else {
+                self.extend_sleepers_pn1_core_avx2::<false>(sim, num, hot_len)
+            }
+        }
+
+        #[cfg(target_arch = "x86_64")]
+        #[target_feature(enable = "avx2,bmi1,bmi2,popcnt")]
+        #[inline(never)]
+        unsafe fn extend_sleepers_pn1_core_avx2<const HAS_CLOCK: bool>(
+            &mut self,
+            sim: &Sim,
+            num: i64,
+            hot_len: usize,
+        ) -> u64 {
+            use std::arch::x86_64::*;
+            let max_t_ns = if HAS_CLOCK {
                 let base = self.global_op_count;
                 sim.current_time.saturating_add(dur_mul_i64(sim.op_duration, (num - base).max(0)))
             } else {
                 0
             };
-            let mut over_mask = self.over_mask;
-            let mut m_in_win = self.m_in_win;
             let m_anchor = self.m_anchor;
             let mut handled_over = 0u64;
             let mut unflushed_delta = 0i64;
             let ops_ptr = self.ops_run.0.as_mut_ptr();
             let soa = &mut *self.sleep_soa;
-            let vmax_t = _mm256_set1_epi64x(max_t_ns);
+            let vmax_t = if HAS_CLOCK { _mm256_set1_epi64x(max_t_ns) } else { _mm256_setzero_si256() };
             let vnum8 = _mm256_set1_epi32(num as i32);
             let vnum1_8 = _mm256_set1_epi32((num + 1) as i32);
             let vzero8 = _mm256_setzero_si256();
             let vone8 = _mm256_set1_epi32(1);
             let vmax_rem8 = _mm256_set1_epi32((1 << 22) - 1);
-            let vnum = _mm256_castsi256_si128(vnum8);
-            let vnum1 = _mm256_castsi256_si128(vnum1_8);
             let vzero = _mm256_castsi256_si128(vzero8);
-            let vone = _mm256_castsi256_si128(vone8);
-            let vmax_rem = _mm256_castsi256_si128(vmax_rem8);
 
             let mut k = 0usize;
             while k < hot_len {
-                if (k & 7) == 0 && k + 8 <= hot_len {
-                    let bits8 = *soa.blk8_mask.get_unchecked(k >> 3);
-                    let clock_ok = !has_clock || {
-                        let wt0 = _mm256_loadu_si256(soa.wake_time.as_ptr().add(k) as *const __m256i);
+                let rem_n = (hot_len - k).min(8);
+                let lane_mask = 0xFFu32 >> (8 - rem_n);
+                let bits8 = *soa.blk8_mask.get_unchecked(k >> 3);
+                if (m_anchor & bits8) != bits8 {
+                    break;
+                }
+                if HAS_CLOCK {
+                    let wt0 = _mm256_loadu_si256(soa.wake_time.as_ptr().add(k) as *const __m256i);
+                    let mut bad_m = _mm256_movemask_pd(_mm256_castsi256_pd(_mm256_cmpgt_epi64(vmax_t, wt0))) as u32;
+                    if rem_n > 4 {
                         let wt1 = _mm256_loadu_si256(soa.wake_time.as_ptr().add(k + 4) as *const __m256i);
-                        let bad_c = _mm256_or_si256(_mm256_cmpgt_epi64(vmax_t, wt0), _mm256_cmpgt_epi64(vmax_t, wt1));
-                        _mm256_movemask_pd(_mm256_castsi256_pd(bad_c)) == 0
-                    };
-                    if (m_anchor & bits8) == bits8 && clock_ok {
-                        let old_anchor = _mm256_loadu_si256(soa.anchor.as_ptr().add(k) as *const __m256i);
-                        if _mm256_movemask_ps(_mm256_castsi256_ps(_mm256_cmpgt_epi32(old_anchor, vnum8))) == 0 {
-                            let recip8 = _mm256_loadu_si256(soa.recip.as_ptr().add(k) as *const __m256i);
-                            let rem = _mm256_sub_epi32(vnum1_8, old_anchor);
-                            let bad_r = _mm256_or_si256(_mm256_cmpeq_epi32(recip8, vzero8), _mm256_cmpgt_epi32(rem, vmax_rem8));
-                            if _mm256_movemask_ps(_mm256_castsi256_ps(bad_r)) == 0 {
-                                let p8 = _mm256_cvtepu16_epi32(_mm_loadu_si128(soa.p.as_ptr().add(k) as *const __m128i));
-                                let rem_p1 = _mm256_sub_epi32(_mm256_add_epi32(rem, p8), vone8);
-                                let pe = _mm256_mul_epu32(rem_p1, recip8);
-                                let po = _mm256_mul_epu32(_mm256_srli_epi64::<32>(rem_p1), _mm256_srli_epi64::<32>(recip8));
-                                let mult32 = _mm256_blend_epi32::<0xAA>(_mm256_srli_epi64::<32>(pe), po);
-                                let step = _mm256_mullo_epi32(mult32, p8);
-                                let q = _mm256_add_epi32(old_anchor, step);
-                                let vo8 = _mm256_cvtepu16_epi32(_mm_loadu_si128(soa.virt_over.as_ptr().add(k) as *const __m128i));
-                                let delta = _mm256_add_epi32(step, vo8);
-                                let d4 = _mm_add_epi32(_mm256_castsi256_si128(delta), _mm256_extracti128_si256::<1>(delta));
-                                let d2 = _mm_add_epi32(d4, _mm_shuffle_epi32::<0x4E>(d4));
-                                let d1 = _mm_add_epi32(d2, _mm_shuffle_epi32::<0xB1>(d2));
-                                unflushed_delta += _mm_cvtsi128_si32(d1) as i64;
-                                _mm256_storeu_si256(soa.anchor.as_mut_ptr().add(k) as *mut __m256i, q);
-                                _mm_storeu_si128(soa.virt_over.as_mut_ptr().add(k) as *mut __m128i, vzero);
-                                let si_raw = *(soa.si.as_ptr().add(k) as *const u64);
-                                let mut q_arr = [0i32; 8];
-                                _mm256_storeu_si256(q_arr.as_mut_ptr() as *mut __m256i, q);
-                                *ops_ptr.add((si_raw & 63) as usize) = q_arr[0];
-                                *ops_ptr.add(((si_raw >> 8) & 63) as usize) = q_arr[1];
-                                *ops_ptr.add(((si_raw >> 16) & 63) as usize) = q_arr[2];
-                                *ops_ptr.add(((si_raw >> 24) & 63) as usize) = q_arr[3];
-                                *ops_ptr.add(((si_raw >> 32) & 63) as usize) = q_arr[4];
-                                *ops_ptr.add(((si_raw >> 40) & 63) as usize) = q_arr[5];
-                                *ops_ptr.add(((si_raw >> 48) & 63) as usize) = q_arr[6];
-                                *ops_ptr.add(((si_raw >> 56) & 63) as usize) = q_arr[7];
-                                handled_over |= bits8;
-                                over_mask &= !bits8;
-                                m_in_win &= !bits8;
-                                k += 8;
-                                continue;
-                            }
-                        }
+                        bad_m |= (_mm256_movemask_pd(_mm256_castsi256_pd(_mm256_cmpgt_epi64(vmax_t, wt1))) as u32) << 4;
+                    }
+                    if (bad_m & lane_mask) != 0 {
+                        break;
                     }
                 }
-                let blk_end = if (k & 3) == 0 && k + 2 <= hot_len {
-                    let rem_n = (hot_len - k).min(4);
-                    let lane_mask = (1u32 << rem_n) - 1;
-                    let bits4 = *soa.blk4_mask.get_unchecked(k >> 2);
-                    let clock_ok = !has_clock || {
-                        let wt = _mm256_loadu_si256(soa.wake_time.as_ptr().add(k) as *const __m256i);
-                        ((_mm256_movemask_pd(_mm256_castsi256_pd(_mm256_cmpgt_epi64(vmax_t, wt))) as u32) & lane_mask) == 0
-                    };
-                    if (m_anchor & bits4) == bits4 && clock_ok {
-                        let old_anchor = _mm_loadu_si128(soa.anchor.as_ptr().add(k) as *const __m128i);
-                        if ((_mm_movemask_ps(_mm_castsi128_ps(_mm_cmpgt_epi32(old_anchor, vnum))) as u32) & lane_mask) == 0 {
-                            let recip4 = _mm_loadu_si128(soa.recip.as_ptr().add(k) as *const __m128i);
-                            let rem = _mm_sub_epi32(vnum1, old_anchor);
-                            let bad_r = _mm_or_si128(_mm_cmpeq_epi32(recip4, vzero), _mm_cmpgt_epi32(rem, vmax_rem));
-                            if ((_mm_movemask_ps(_mm_castsi128_ps(bad_r)) as u32) & lane_mask) == 0 {
-                                let p4 = _mm_cvtepu16_epi32(_mm_loadl_epi64(soa.p.as_ptr().add(k) as *const __m128i));
-                                let rem_p1 = _mm_sub_epi32(_mm_add_epi32(rem, p4), vone);
-                                let prod = _mm256_mul_epu32(_mm256_cvtepu32_epi64(rem_p1), _mm256_cvtepu32_epi64(recip4));
-                                let mult64 = _mm256_srli_epi64::<32>(prod);
-                                let mult32 = _mm_castps_si128(_mm_shuffle_ps(
-                                    _mm_castsi128_ps(_mm256_castsi256_si128(mult64)),
-                                    _mm_castsi128_ps(_mm256_extracti128_si256::<1>(mult64)),
-                                    0x88,
-                                ));
-                                let step = _mm_mullo_epi32(mult32, p4);
-                                let q = _mm_add_epi32(old_anchor, step);
-                                let vo4 = _mm_cvtepu16_epi32(_mm_loadl_epi64(soa.virt_over.as_ptr().add(k) as *const __m128i));
-                                let mut delta = _mm_add_epi32(step, vo4);
-                                if rem_n < 4 {
-                                    let vm = _mm_loadu_si128(SLEEP_LANE_MASK_I32.as_ptr().add(rem_n) as *const __m128i);
-                                    delta = _mm_and_si128(delta, vm);
-                                }
-                                let d2 = _mm_add_epi32(delta, _mm_shuffle_epi32::<0x4E>(delta));
-                                let d1 = _mm_add_epi32(d2, _mm_shuffle_epi32::<0xB1>(d2));
-                                unflushed_delta += _mm_cvtsi128_si32(d1) as i64;
-                                _mm_storeu_si128(soa.anchor.as_mut_ptr().add(k) as *mut __m128i, q);
-                                *(soa.virt_over.as_mut_ptr().add(k) as *mut u64) = 0;
-                                let mut q_arr = [0i32; 4];
-                                _mm_storeu_si128(q_arr.as_mut_ptr() as *mut __m128i, q);
-                                *ops_ptr.add(*soa.si.get_unchecked(k) as usize) = q_arr[0];
-                                *ops_ptr.add(*soa.si.get_unchecked(k + 1) as usize) = q_arr[1];
-                                if rem_n >= 3 { *ops_ptr.add(*soa.si.get_unchecked(k + 2) as usize) = q_arr[2]; }
-                                if rem_n == 4 { *ops_ptr.add(*soa.si.get_unchecked(k + 3) as usize) = q_arr[3]; }
-                                handled_over |= bits4;
-                                over_mask &= !bits4;
-                                m_in_win &= !bits4;
-                                k += rem_n;
-                                continue;
-                            }
-                        }
-                    }
-                    k + rem_n
+                let old_anchor = _mm256_loadu_si256(soa.anchor.as_ptr().add(k) as *const __m256i);
+                let gt_num = _mm256_cmpgt_epi32(old_anchor, vnum8);
+                let recip8 = _mm256_loadu_si256(soa.recip.as_ptr().add(k) as *const __m256i);
+                let rem = _mm256_max_epi32(vzero8, _mm256_sub_epi32(vnum1_8, old_anchor));
+                let bad_r = _mm256_andnot_si256(
+                    gt_num,
+                    _mm256_or_si256(_mm256_cmpeq_epi32(recip8, vzero8), _mm256_cmpgt_epi32(rem, vmax_rem8)),
+                );
+                if ((_mm256_movemask_ps(_mm256_castsi256_ps(bad_r)) as u32) & lane_mask) != 0 {
+                    break;
+                }
+                let p8 = _mm256_cvtepu16_epi32(_mm_loadu_si128(soa.p.as_ptr().add(k) as *const __m128i));
+                let rem_p1 = _mm256_sub_epi32(_mm256_add_epi32(rem, p8), vone8);
+                let pe = _mm256_mul_epu32(rem_p1, recip8);
+                let po = _mm256_mul_epu32(_mm256_srli_epi64::<32>(rem_p1), _mm256_srli_epi64::<32>(recip8));
+                let mult32 = _mm256_blend_epi32::<0xAA>(_mm256_srli_epi64::<32>(pe), po);
+                let step = _mm256_andnot_si256(gt_num, _mm256_mullo_epi32(mult32, p8));
+                let q = _mm256_add_epi32(old_anchor, step);
+                let vo8 = _mm256_cvtepu16_epi32(_mm_loadu_si128(soa.virt_over.as_ptr().add(k) as *const __m128i));
+                let mut delta = _mm256_andnot_si256(gt_num, _mm256_add_epi32(step, vo8));
+                if rem_n < 8 {
+                    let vm = _mm256_loadu_si256(SLEEP_LANE_MASK8_I32.as_ptr().add(rem_n) as *const __m256i);
+                    delta = _mm256_and_si256(delta, vm);
+                }
+                let d4 = _mm_add_epi32(_mm256_castsi256_si128(delta), _mm256_extracti128_si256::<1>(delta));
+                let d2 = _mm_add_epi32(d4, _mm_shuffle_epi32::<0x4E>(d4));
+                let d1 = _mm_add_epi32(d2, _mm_shuffle_epi32::<0xB1>(d2));
+                unflushed_delta += _mm_cvtsi128_si32(d1) as i64;
+                _mm256_storeu_si256(soa.anchor.as_mut_ptr().add(k) as *mut __m256i, q);
+                _mm_storeu_si128(soa.virt_over.as_mut_ptr().add(k) as *mut __m128i, vzero);
+                let si_raw = *(soa.si.as_ptr().add(k) as *const u64);
+                let q_lo = _mm256_castsi256_si128(q);
+                let q_hi = _mm256_extracti128_si256::<1>(q);
+                if rem_n == 8 {
+                    *ops_ptr.add((si_raw & 63) as usize) = _mm_cvtsi128_si32(q_lo);
+                    *ops_ptr.add(((si_raw >> 8) & 63) as usize) = _mm_extract_epi32::<1>(q_lo);
+                    *ops_ptr.add(((si_raw >> 16) & 63) as usize) = _mm_extract_epi32::<2>(q_lo);
+                    *ops_ptr.add(((si_raw >> 24) & 63) as usize) = _mm_extract_epi32::<3>(q_lo);
+                    *ops_ptr.add(((si_raw >> 32) & 63) as usize) = _mm_cvtsi128_si32(q_hi);
+                    *ops_ptr.add(((si_raw >> 40) & 63) as usize) = _mm_extract_epi32::<1>(q_hi);
+                    *ops_ptr.add(((si_raw >> 48) & 63) as usize) = _mm_extract_epi32::<2>(q_hi);
+                    *ops_ptr.add(((si_raw >> 56) & 63) as usize) = _mm_extract_epi32::<3>(q_hi);
                 } else {
-                    hot_len
-                };
-                while k < blk_end {
-                    let si = *soa.si.get_unchecked(k) as usize;
-                    let bit = 1u64 << (si & 63);
-                    if (m_anchor & bit) == 0 || (has_clock && max_t_ns > *soa.wake_time.get_unchecked(k)) {
-                        self.over_mask = over_mask;
-                        self.m_in_win = m_in_win;
-                        return self.extend_sleepers_slow_tail_avx2(sim, num, k, handled_over, unflushed_delta, 0);
-                    }
-                    let old_anchor = *soa.anchor.get_unchecked(k) as i64;
-                    if old_anchor > num {
-                        k += 1;
-                        continue;
-                    }
-                    let rem = (num + 1 - old_anchor) as u64;
-                    let rec = *soa.recip.get_unchecked(k) as u64;
-                    if rec == 0 || rem >= (1u64 << 22) {
-                        self.over_mask = over_mask;
-                        self.m_in_win = m_in_win;
-                        return self.extend_sleepers_slow_tail_avx2(sim, num, k, handled_over, unflushed_delta, 0);
-                    }
-                    let p = *soa.p.get_unchecked(k) as i64;
-                    let mult = ((rem + (p as u64) - 1) * rec) >> 32;
-                    let step = (mult as i64) * p;
-                    let q = old_anchor + step;
-                    unflushed_delta += step + *soa.virt_over.get_unchecked(k) as i64;
-                    handled_over |= bit;
-                    over_mask &= !bit;
-                    *ops_ptr.add(si) = q as i32;
-                    *soa.anchor.get_unchecked_mut(k) = q as i32;
-                    *soa.virt_over.get_unchecked_mut(k) = 0;
-                    m_in_win &= !bit;
-                    k += 1;
+                    *ops_ptr.add((si_raw & 63) as usize) = _mm_cvtsi128_si32(q_lo);
+                    if rem_n >= 2 { *ops_ptr.add(((si_raw >> 8) & 63) as usize) = _mm_extract_epi32::<1>(q_lo); }
+                    if rem_n >= 3 { *ops_ptr.add(((si_raw >> 16) & 63) as usize) = _mm_extract_epi32::<2>(q_lo); }
+                    if rem_n >= 4 { *ops_ptr.add(((si_raw >> 24) & 63) as usize) = _mm_extract_epi32::<3>(q_lo); }
+                    if rem_n >= 5 { *ops_ptr.add(((si_raw >> 32) & 63) as usize) = _mm_cvtsi128_si32(q_hi); }
+                    if rem_n >= 6 { *ops_ptr.add(((si_raw >> 40) & 63) as usize) = _mm_extract_epi32::<1>(q_hi); }
+                    if rem_n >= 7 { *ops_ptr.add(((si_raw >> 48) & 63) as usize) = _mm_extract_epi32::<2>(q_hi); }
                 }
+                handled_over |= bits8;
+                k += rem_n;
             }
-            self.over_mask = over_mask;
-            self.m_in_win = m_in_win;
+            self.over_mask &= !handled_over;
+            self.m_in_win &= !handled_over;
+            if k < hot_len {
+                return self.extend_sleepers_slow_tail_avx2(sim, num, k, handled_over, unflushed_delta, 0);
+            }
             self.unflushed_ops += unflushed_delta;
             self.m_sleeper_dirty |= handled_over & m_anchor;
             if !self.sleepers.is_empty() {
@@ -53758,7 +53775,6 @@ mod fast_exec {
         #[target_feature(enable = "avx2,bmi1,bmi2,popcnt")]
         #[inline(never)]
         unsafe fn extend_sleepers_non_pn1_avx2(&mut self, sim: &Sim, num: i64) -> u64 {
-            use std::arch::x86_64::*;
             let sleep_ok = self.drones.len() <= 64
                 && (sim.items[ITEM_POWER] != 0.0 || sim.unlock_fast[UNLOCK_SUNFLOWERS] == 0);
             if !sleep_ok || sim.op_duration != self.sleepers_od {
@@ -53768,286 +53784,336 @@ mod fast_exec {
             if hot_len == 0 || num >= 0x6fff_0000 {
                 return self.extend_sleepers_slow_tail_avx2(sim, num, 0, 0, 0, 0);
             }
-            let has_clock = self.cell_sleepers_has_clock;
-            let max_t_ns = if has_clock {
+            if self.cell_sleepers_has_clock {
+                self.extend_sleepers_non_pn1_core_avx2::<true>(sim, num, hot_len)
+            } else {
+                self.extend_sleepers_non_pn1_core_avx2::<false>(sim, num, hot_len)
+            }
+        }
+
+        #[cfg(target_arch = "x86_64")]
+        #[target_feature(enable = "avx2,bmi1,bmi2,popcnt")]
+        #[inline(never)]
+        unsafe fn extend_sleepers_non_pn1_core_avx2<const HAS_CLOCK: bool>(
+            &mut self,
+            sim: &Sim,
+            num: i64,
+            hot_len: usize,
+        ) -> u64 {
+            use std::arch::x86_64::*;
+            let max_t_ns = if HAS_CLOCK {
                 let base = self.global_op_count;
                 sim.current_time.saturating_add(dur_mul_i64(sim.op_duration, (num - base).max(0)))
             } else {
                 0
             };
             let mut over_mask = self.over_mask;
-            let mut m_in_win = self.m_in_win;
             let m_anchor = self.m_anchor;
             let mut handled_over = 0u64;
             let mut unflushed_delta = 0i64;
-            let mut deferred_straddle = 0u64;
             let ops_ptr = self.ops_run.0.as_mut_ptr();
             let soa = &mut *self.sleep_soa;
-            let vmax_t = _mm256_set1_epi64x(max_t_ns);
+            let vmax_t = if HAS_CLOCK { _mm256_set1_epi64x(max_t_ns) } else { _mm256_setzero_si256() };
             let vnum8 = _mm256_set1_epi32(num as i32);
             let vnum1_8 = _mm256_set1_epi32((num + 1) as i32);
-            let vnum = _mm256_castsi256_si128(vnum8);
-            let vnum1 = _mm256_castsi256_si128(vnum1_8);
+            let vzero8 = _mm256_setzero_si256();
+            let vone8 = _mm256_set1_epi32(1);
 
             let mut k = 0usize;
             while k < hot_len {
-                if (k & 7) == 0 && k + 8 <= hot_len {
-                    let f8 = *(soa.flags.as_ptr().add(k) as *const u64);
-                    let bits8 = *soa.blk8_mask.get_unchecked(k >> 3);
-                    let clock_ok = !has_clock || {
-                        let wt0 = _mm256_loadu_si256(soa.wake_time.as_ptr().add(k) as *const __m256i);
+                let rem_n = (hot_len - k).min(8);
+                let lane_mask = 0xFFu32 >> (8 - rem_n);
+                let fmask = !0u64 >> ((8 - rem_n) * 8);
+                let f8 = *(soa.flags.as_ptr().add(k) as *const u64);
+                let bits8 = *soa.blk8_mask.get_unchecked(k >> 3);
+                if (f8 & fmask & 0x1616_1616_1616_1616) != 0 || (m_anchor & bits8) != bits8 {
+                    break;
+                }
+                if HAS_CLOCK {
+                    let wt0 = _mm256_loadu_si256(soa.wake_time.as_ptr().add(k) as *const __m256i);
+                    let mut bad_m = _mm256_movemask_pd(_mm256_castsi256_pd(_mm256_cmpgt_epi64(vmax_t, wt0))) as u32;
+                    if rem_n > 4 {
                         let wt1 = _mm256_loadu_si256(soa.wake_time.as_ptr().add(k + 4) as *const __m256i);
-                        let bad_c = _mm256_or_si256(_mm256_cmpgt_epi64(vmax_t, wt0), _mm256_cmpgt_epi64(vmax_t, wt1));
-                        _mm256_movemask_pd(_mm256_castsi256_pd(bad_c)) == 0
-                    };
-                    if (f8 & 0x1616_1616_1616_1616) == 0 && (m_anchor & bits8) == bits8 && clock_ok {
-                        let old_anchor = _mm256_loadu_si256(soa.anchor.as_ptr().add(k) as *const __m256i);
-                        if _mm256_movemask_ps(_mm256_castsi256_ps(_mm256_cmpgt_epi32(old_anchor, vnum8))) == 0 {
-                            let vzero8 = _mm256_setzero_si256();
-                            let vone8 = _mm256_set1_epi32(1);
-                            let vi8 = _mm256_cvtepu8_epi32(_mm_loadl_epi64(soa.virt_i.as_ptr().add(k) as *const __m128i));
-                            let lead8 = _mm256_cvtepu16_epi32(_mm_loadu_si128(soa.lead.as_ptr().add(k) as *const __m128i));
-                            let r1_8 = _mm256_cvtepu16_epi32(_mm_loadu_si128(soa.r1.as_ptr().add(k) as *const __m128i));
-                            let recip8 = _mm256_loadu_si256(soa.recip.as_ptr().add(k) as *const __m256i);
-                            let vi_eq0 = _mm256_cmpeq_epi32(vi8, vzero8);
-                            let vi_eq1 = _mm256_cmpeq_epi32(vi8, vone8);
-                            let ro_vi = _mm256_andnot_si256(vi_eq0, _mm256_blendv_epi8(lead8, r1_8, vi_eq1));
-                            let a0 = _mm256_sub_epi32(old_anchor, ro_vi);
-                            let tgt = _mm256_sub_epi32(vnum1_8, lead8);
-                            let rem = _mm256_max_epi32(vzero8, _mm256_sub_epi32(tgt, a0));
-                            let bad_r = _mm256_or_si256(
-                                _mm256_cmpeq_epi32(recip8, vzero8),
-                                _mm256_cmpgt_epi32(rem, _mm256_set1_epi32((1 << 22) - 1)),
-                            );
-                            if _mm256_movemask_ps(_mm256_castsi256_ps(bad_r)) == 0 {
-                                let p8 = _mm256_cvtepu16_epi32(_mm_loadu_si128(soa.p.as_ptr().add(k) as *const __m128i));
-                                let rem_p1 = _mm256_sub_epi32(_mm256_add_epi32(rem, p8), vone8);
-                                let pe = _mm256_mul_epu32(rem_p1, recip8);
-                                let po = _mm256_mul_epu32(_mm256_srli_epi64::<32>(rem_p1), _mm256_srli_epi64::<32>(recip8));
-                                let mult32 = _mm256_blend_epi32::<0xAA>(_mm256_srli_epi64::<32>(pe), po);
-                                let step = _mm256_mullo_epi32(mult32, p8);
-                                let a = _mm256_add_epi32(a0, step);
-                                let straddle = _mm256_andnot_si256(
-                                    vi_eq0,
-                                    _mm256_and_si256(_mm256_cmpgt_epi32(a, vnum8), _mm256_cmpeq_epi32(step, p8)),
-                                );
-                                let sm = _mm256_movemask_ps(_mm256_castsi256_ps(straddle)) as u32;
-                                let thresh = _mm256_sub_epi32(vnum8, a);
-                                let c0 = _mm256_cmpgt_epi32(vzero8, thresh);
-                                let c1 = _mm256_cmpgt_epi32(r1_8, thresh);
-                                let new_i = _mm256_add_epi32(_mm256_add_epi32(_mm256_set1_epi32(2), c0), c1);
-                                let off = _mm256_andnot_si256(c0, _mm256_blendv_epi8(lead8, r1_8, c1));
-                                let q = _mm256_add_epi32(a, off);
-                                let over = _mm256_andnot_si256(c0, _mm256_sub_epi32(q, vnum1_8));
-                                let vo8 = _mm256_cvtepu16_epi32(_mm_loadu_si128(soa.virt_over.as_ptr().add(k) as *const __m128i));
-                                let delta = _mm256_sub_epi32(_mm256_add_epi32(_mm256_sub_epi32(q, old_anchor), vo8), over);
-                                let si_raw = *(soa.si.as_ptr().add(k) as *const u64);
-                                if sm == 0 {
-                                    let d4 = _mm_add_epi32(_mm256_castsi256_si128(delta), _mm256_extracti128_si256::<1>(delta));
-                                    let d2 = _mm_add_epi32(d4, _mm_shuffle_epi32::<0x4E>(d4));
-                                    let d1 = _mm_add_epi32(d2, _mm_shuffle_epi32::<0xB1>(d2));
-                                    unflushed_delta += _mm_cvtsi128_si32(d1) as i64;
-                                    _mm256_storeu_si256(soa.anchor.as_mut_ptr().add(k) as *mut __m256i, q);
-                                    let over16 = _mm_packus_epi32(_mm256_castsi256_si128(over), _mm256_extracti128_si256::<1>(over));
-                                    _mm_storeu_si128(soa.virt_over.as_mut_ptr().add(k) as *mut __m128i, over16);
-                                    let ni16 = _mm_packus_epi32(_mm256_castsi256_si128(new_i), _mm256_extracti128_si256::<1>(new_i));
-                                    let ni8 = _mm_packus_epi16(ni16, ni16);
-                                    _mm_storel_epi64(soa.virt_i.as_mut_ptr().add(k) as *mut __m128i, ni8);
-                                    let mut q_arr = [0i32; 8];
-                                    _mm256_storeu_si256(q_arr.as_mut_ptr() as *mut __m256i, q);
-                                    *ops_ptr.add((si_raw & 63) as usize) = q_arr[0];
-                                    *ops_ptr.add(((si_raw >> 8) & 63) as usize) = q_arr[1];
-                                    *ops_ptr.add(((si_raw >> 16) & 63) as usize) = q_arr[2];
-                                    *ops_ptr.add(((si_raw >> 24) & 63) as usize) = q_arr[3];
-                                    *ops_ptr.add(((si_raw >> 32) & 63) as usize) = q_arr[4];
-                                    *ops_ptr.add(((si_raw >> 40) & 63) as usize) = q_arr[5];
-                                    *ops_ptr.add(((si_raw >> 48) & 63) as usize) = q_arr[6];
-                                    *ops_ptr.add(((si_raw >> 56) & 63) as usize) = q_arr[7];
-                                    let ov_m = _mm256_movemask_ps(_mm256_castsi256_ps(_mm256_cmpgt_epi32(over, vzero8))) as u32;
-                                    if ov_m == 0xFF {
-                                        over_mask |= bits8;
-                                    } else if ov_m != 0 {
-                                        over_mask &= !bits8;
-                                        let mut om = ov_m;
-                                        while om != 0 {
-                                            let lane = om.trailing_zeros() as usize;
-                                            om &= om - 1;
-                                            over_mask |= 1u64 << (((si_raw >> (lane * 8)) & 63) as usize);
-                                        }
-                                    } else {
-                                        over_mask &= !bits8;
-                                    }
-                                    handled_over |= bits8;
-                                    m_in_win &= !bits8;
-                                } else {
-                                    let mut q_arr = [0i32; 8];
-                                    let mut ni_arr = [0i32; 8];
-                                    let mut ov_arr = [0i32; 8];
-                                    let mut d_arr = [0i32; 8];
-                                    _mm256_storeu_si256(q_arr.as_mut_ptr() as *mut __m256i, q);
-                                    _mm256_storeu_si256(ni_arr.as_mut_ptr() as *mut __m256i, new_i);
-                                    _mm256_storeu_si256(ov_arr.as_mut_ptr() as *mut __m256i, over);
-                                    _mm256_storeu_si256(d_arr.as_mut_ptr() as *mut __m256i, delta);
-                                    for lane in 0..8usize {
-                                        let sl = ((si_raw >> (lane * 8)) & 63) as usize;
-                                        let bl = 1u64 << sl;
-                                        if (sm & (1u32 << lane)) != 0 {
-                                            deferred_straddle |= bl;
-                                        } else {
-                                            let kl = k + lane;
-                                            let ovl = ov_arr[lane] as u16;
-                                            unflushed_delta += d_arr[lane] as i64;
-                                            *soa.anchor.get_unchecked_mut(kl) = q_arr[lane];
-                                            *soa.virt_i.get_unchecked_mut(kl) = ni_arr[lane] as u8;
-                                            *soa.virt_over.get_unchecked_mut(kl) = ovl;
-                                            *ops_ptr.add(sl) = q_arr[lane];
-                                            over_mask = (over_mask & !bl) | (((ovl != 0) as u64) << sl);
-                                            handled_over |= bl;
-                                            m_in_win &= !bl;
-                                        }
-                                    }
-                                }
-                                k += 8;
-                                continue;
-                            }
-                        }
+                        bad_m |= (_mm256_movemask_pd(_mm256_castsi256_pd(_mm256_cmpgt_epi64(vmax_t, wt1))) as u32) << 4;
+                    }
+                    if (bad_m & lane_mask) != 0 {
+                        break;
                     }
                 }
-                let blk_end = if (k & 3) == 0 && k + 2 <= hot_len {
-                    let rem_n = (hot_len - k).min(4);
-                    let lane_mask = (1u32 << rem_n) - 1;
-                    let fmask = !0u32 >> ((4 - rem_n) * 8);
-                    let f4 = *(soa.flags.as_ptr().add(k) as *const u32);
-                    let bits4 = *soa.blk4_mask.get_unchecked(k >> 2);
-                    let clock_ok = !has_clock || {
-                        let wt = _mm256_loadu_si256(soa.wake_time.as_ptr().add(k) as *const __m256i);
-                        ((_mm256_movemask_pd(_mm256_castsi256_pd(_mm256_cmpgt_epi64(vmax_t, wt))) as u32) & lane_mask) == 0
-                    };
-                    if (f4 & fmask & 0x1616_1616) == 0 && (m_anchor & bits4) == bits4 && clock_ok {
-                        let old_anchor = _mm_loadu_si128(soa.anchor.as_ptr().add(k) as *const __m128i);
-                        if ((_mm_movemask_ps(_mm_castsi128_ps(_mm_cmpgt_epi32(old_anchor, vnum))) as u32) & lane_mask) == 0 {
-                            let vzero = _mm_setzero_si128();
-                            let vone = _mm_set1_epi32(1);
-                            let vi4 = _mm_cvtepu8_epi32(_mm_cvtsi32_si128(*(soa.virt_i.as_ptr().add(k) as *const i32)));
-                            let lead4 = _mm_cvtepu16_epi32(_mm_loadl_epi64(soa.lead.as_ptr().add(k) as *const __m128i));
-                            let r1_4 = _mm_cvtepu16_epi32(_mm_loadl_epi64(soa.r1.as_ptr().add(k) as *const __m128i));
-                            let recip4 = _mm_loadu_si128(soa.recip.as_ptr().add(k) as *const __m128i);
-                            let vi_eq0 = _mm_cmpeq_epi32(vi4, vzero);
-                            let vi_eq1 = _mm_cmpeq_epi32(vi4, vone);
-                            let ro_vi = _mm_andnot_si128(vi_eq0, _mm_blendv_epi8(lead4, r1_4, vi_eq1));
-                            let a0 = _mm_sub_epi32(old_anchor, ro_vi);
-                            let tgt = _mm_sub_epi32(vnum1, lead4);
-                            let rem = _mm_max_epi32(vzero, _mm_sub_epi32(tgt, a0));
-                            let bad_r = _mm_or_si128(
-                                _mm_cmpeq_epi32(recip4, vzero),
-                                _mm_cmpgt_epi32(rem, _mm_set1_epi32((1 << 22) - 1)),
-                            );
-                            if ((_mm_movemask_ps(_mm_castsi128_ps(bad_r)) as u32) & lane_mask) == 0 {
-                                let p4 = _mm_cvtepu16_epi32(_mm_loadl_epi64(soa.p.as_ptr().add(k) as *const __m128i));
-                                let rem_p1 = _mm_sub_epi32(_mm_add_epi32(rem, p4), vone);
-                                let prod = _mm256_mul_epu32(_mm256_cvtepu32_epi64(rem_p1), _mm256_cvtepu32_epi64(recip4));
-                                let mult64 = _mm256_srli_epi64::<32>(prod);
-                                let mult32 = _mm_castps_si128(_mm_shuffle_ps(
-                                    _mm_castsi128_ps(_mm256_castsi256_si128(mult64)),
-                                    _mm_castsi128_ps(_mm256_extracti128_si256::<1>(mult64)),
-                                    0x88,
-                                ));
-                                let step = _mm_mullo_epi32(mult32, p4);
-                                let a = _mm_add_epi32(a0, step);
-                                let straddle = _mm_andnot_si128(
-                                    vi_eq0,
-                                    _mm_and_si128(_mm_cmpgt_epi32(a, vnum), _mm_cmpeq_epi32(step, p4)),
-                                );
-                                let sm = (_mm_movemask_ps(_mm_castsi128_ps(straddle)) as u32) & lane_mask;
-                                let thresh = _mm_sub_epi32(vnum, a);
-                                let c0 = _mm_cmpgt_epi32(vzero, thresh);
-                                let c1 = _mm_cmpgt_epi32(r1_4, thresh);
-                                let new_i = _mm_add_epi32(_mm_add_epi32(_mm_set1_epi32(2), c0), c1);
-                                let off = _mm_andnot_si128(c0, _mm_blendv_epi8(lead4, r1_4, c1));
-                                let q = _mm_add_epi32(a, off);
-                                let over = _mm_andnot_si128(c0, _mm_sub_epi32(q, vnum1));
-                                let vo4 = _mm_cvtepu16_epi32(_mm_loadl_epi64(soa.virt_over.as_ptr().add(k) as *const __m128i));
-                                let s0 = *soa.si.get_unchecked(k) as usize;
-                                let s1 = *soa.si.get_unchecked(k + 1) as usize;
-                                let s2 = if rem_n >= 3 { *soa.si.get_unchecked(k + 2) as usize } else { 0 };
-                                let s3 = if rem_n == 4 { *soa.si.get_unchecked(k + 3) as usize } else { 0 };
-                                if sm == 0 {
-                                    let mut delta = _mm_sub_epi32(_mm_add_epi32(_mm_sub_epi32(q, old_anchor), vo4), over);
-                                    if rem_n < 4 {
-                                        let vm = _mm_loadu_si128(SLEEP_LANE_MASK_I32.as_ptr().add(rem_n) as *const __m128i);
-                                        delta = _mm_and_si128(delta, vm);
-                                    }
-                                    let d2 = _mm_add_epi32(delta, _mm_shuffle_epi32::<0x4E>(delta));
-                                    let d1 = _mm_add_epi32(d2, _mm_shuffle_epi32::<0xB1>(d2));
-                                    unflushed_delta += _mm_cvtsi128_si32(d1) as i64;
-                                    _mm_storeu_si128(soa.anchor.as_mut_ptr().add(k) as *mut __m128i, q);
-                                    let over16 = _mm_packus_epi32(over, over);
-                                    _mm_storel_epi64(soa.virt_over.as_mut_ptr().add(k) as *mut __m128i, over16);
-                                    let ni16 = _mm_packus_epi32(new_i, new_i);
-                                    let ni8 = _mm_packus_epi16(ni16, ni16);
-                                    *(soa.virt_i.as_mut_ptr().add(k) as *mut i32) = _mm_cvtsi128_si32(ni8);
-                                    let mut q_arr = [0i32; 4];
-                                    _mm_storeu_si128(q_arr.as_mut_ptr() as *mut __m128i, q);
-                                    *ops_ptr.add(s0) = q_arr[0];
-                                    *ops_ptr.add(s1) = q_arr[1];
-                                    if rem_n >= 3 { *ops_ptr.add(s2) = q_arr[2]; }
-                                    if rem_n == 4 { *ops_ptr.add(s3) = q_arr[3]; }
-                                    let ov_m = (_mm_movemask_ps(_mm_castsi128_ps(_mm_cmpgt_epi32(over, vzero))) as u32) & lane_mask;
-                                    over_mask &= !bits4;
-                                    if ov_m != 0 {
-                                        if (ov_m & 1) != 0 { over_mask |= 1u64 << (s0 & 63); }
-                                        if (ov_m & 2) != 0 { over_mask |= 1u64 << (s1 & 63); }
-                                        if (ov_m & 4) != 0 { over_mask |= 1u64 << (s2 & 63); }
-                                        if (ov_m & 8) != 0 { over_mask |= 1u64 << (s3 & 63); }
-                                    }
-                                    handled_over |= bits4;
-                                    m_in_win &= !bits4;
+                let old_anchor = _mm256_loadu_si256(soa.anchor.as_ptr().add(k) as *const __m256i);
+                let gt_num = _mm256_cmpgt_epi32(old_anchor, vnum8);
+                let vi8 = _mm256_cvtepu8_epi32(_mm_loadl_epi64(soa.virt_i.as_ptr().add(k) as *const __m128i));
+                let lead8 = _mm256_cvtepu16_epi32(_mm_loadu_si128(soa.lead.as_ptr().add(k) as *const __m128i));
+                let r1_8 = _mm256_cvtepu16_epi32(_mm_loadu_si128(soa.r1.as_ptr().add(k) as *const __m128i));
+                let recip8 = _mm256_loadu_si256(soa.recip.as_ptr().add(k) as *const __m256i);
+                let vi_eq0 = _mm256_cmpeq_epi32(vi8, vzero8);
+                let vi_eq1 = _mm256_cmpeq_epi32(vi8, vone8);
+                let ro_vi = _mm256_andnot_si256(vi_eq0, _mm256_blendv_epi8(lead8, r1_8, vi_eq1));
+                let a0 = _mm256_sub_epi32(old_anchor, ro_vi);
+                let tgt = _mm256_sub_epi32(vnum1_8, lead8);
+                let rem = _mm256_max_epi32(vzero8, _mm256_sub_epi32(tgt, a0));
+                let bad_r = _mm256_andnot_si256(
+                    gt_num,
+                    _mm256_or_si256(
+                        _mm256_cmpeq_epi32(recip8, vzero8),
+                        _mm256_cmpgt_epi32(rem, _mm256_set1_epi32((1 << 22) - 1)),
+                    ),
+                );
+                if ((_mm256_movemask_ps(_mm256_castsi256_ps(bad_r)) as u32) & lane_mask) != 0 {
+                    break;
+                }
+                let p8 = _mm256_cvtepu16_epi32(_mm_loadu_si128(soa.p.as_ptr().add(k) as *const __m128i));
+                let rem_p1 = _mm256_sub_epi32(_mm256_add_epi32(rem, p8), vone8);
+                let pe = _mm256_mul_epu32(rem_p1, recip8);
+                let po = _mm256_mul_epu32(_mm256_srli_epi64::<32>(rem_p1), _mm256_srli_epi64::<32>(recip8));
+                let mult32 = _mm256_blend_epi32::<0xAA>(_mm256_srli_epi64::<32>(pe), po);
+                let step = _mm256_mullo_epi32(mult32, p8);
+                let a = _mm256_add_epi32(a0, step);
+                let straddle = _mm256_andnot_si256(
+                    _mm256_or_si256(vi_eq0, gt_num),
+                    _mm256_and_si256(_mm256_cmpgt_epi32(a, vnum8), _mm256_cmpeq_epi32(step, p8)),
+                );
+                if ((_mm256_movemask_ps(_mm256_castsi256_ps(straddle)) as u32) & lane_mask) != 0 {
+                    break;
+                }
+                let thresh = _mm256_sub_epi32(vnum8, a);
+                let c0 = _mm256_cmpgt_epi32(vzero8, thresh);
+                let c1 = _mm256_cmpgt_epi32(r1_8, thresh);
+                let new_i_adv = _mm256_add_epi32(_mm256_add_epi32(_mm256_set1_epi32(2), c0), c1);
+                let off = _mm256_andnot_si256(c0, _mm256_blendv_epi8(lead8, r1_8, c1));
+                let q_adv = _mm256_add_epi32(a, off);
+                let over_adv = _mm256_andnot_si256(c0, _mm256_sub_epi32(q_adv, vnum1_8));
+                let vo8 = _mm256_cvtepu16_epi32(_mm_loadu_si128(soa.virt_over.as_ptr().add(k) as *const __m128i));
+                let over_gt = _mm256_min_epi32(_mm256_sub_epi32(old_anchor, vnum1_8), vo8);
+                let q = _mm256_blendv_epi8(q_adv, old_anchor, gt_num);
+                let new_i = _mm256_blendv_epi8(new_i_adv, vi8, gt_num);
+                let over = _mm256_blendv_epi8(over_adv, over_gt, gt_num);
+                let mut delta = _mm256_sub_epi32(_mm256_add_epi32(_mm256_sub_epi32(q, old_anchor), vo8), over);
+                if rem_n < 8 {
+                    let vm = _mm256_loadu_si256(SLEEP_LANE_MASK8_I32.as_ptr().add(rem_n) as *const __m256i);
+                    delta = _mm256_and_si256(delta, vm);
+                }
+                let d4 = _mm_add_epi32(_mm256_castsi256_si128(delta), _mm256_extracti128_si256::<1>(delta));
+                let d2 = _mm_add_epi32(d4, _mm_shuffle_epi32::<0x4E>(d4));
+                let d1 = _mm_add_epi32(d2, _mm_shuffle_epi32::<0xB1>(d2));
+                unflushed_delta += _mm_cvtsi128_si32(d1) as i64;
+                _mm256_storeu_si256(soa.anchor.as_mut_ptr().add(k) as *mut __m256i, q);
+                let over16 = _mm_packus_epi32(_mm256_castsi256_si128(over), _mm256_extracti128_si256::<1>(over));
+                _mm_storeu_si128(soa.virt_over.as_mut_ptr().add(k) as *mut __m128i, over16);
+                let ni16 = _mm_packus_epi32(_mm256_castsi256_si128(new_i), _mm256_extracti128_si256::<1>(new_i));
+                let ni8 = _mm_packus_epi16(ni16, ni16);
+                _mm_storel_epi64(soa.virt_i.as_mut_ptr().add(k) as *mut __m128i, ni8);
+                let si_raw = *(soa.si.as_ptr().add(k) as *const u64);
+                let q_lo = _mm256_castsi256_si128(q);
+                let q_hi = _mm256_extracti128_si256::<1>(q);
+                if rem_n == 8 {
+                    *ops_ptr.add((si_raw & 63) as usize) = _mm_cvtsi128_si32(q_lo);
+                    *ops_ptr.add(((si_raw >> 8) & 63) as usize) = _mm_extract_epi32::<1>(q_lo);
+                    *ops_ptr.add(((si_raw >> 16) & 63) as usize) = _mm_extract_epi32::<2>(q_lo);
+                    *ops_ptr.add(((si_raw >> 24) & 63) as usize) = _mm_extract_epi32::<3>(q_lo);
+                    *ops_ptr.add(((si_raw >> 32) & 63) as usize) = _mm_cvtsi128_si32(q_hi);
+                    *ops_ptr.add(((si_raw >> 40) & 63) as usize) = _mm_extract_epi32::<1>(q_hi);
+                    *ops_ptr.add(((si_raw >> 48) & 63) as usize) = _mm_extract_epi32::<2>(q_hi);
+                    *ops_ptr.add(((si_raw >> 56) & 63) as usize) = _mm_extract_epi32::<3>(q_hi);
+                } else {
+                    *ops_ptr.add((si_raw & 63) as usize) = _mm_cvtsi128_si32(q_lo);
+                    if rem_n >= 2 { *ops_ptr.add(((si_raw >> 8) & 63) as usize) = _mm_extract_epi32::<1>(q_lo); }
+                    if rem_n >= 3 { *ops_ptr.add(((si_raw >> 16) & 63) as usize) = _mm_extract_epi32::<2>(q_lo); }
+                    if rem_n >= 4 { *ops_ptr.add(((si_raw >> 24) & 63) as usize) = _mm_extract_epi32::<3>(q_lo); }
+                    if rem_n >= 5 { *ops_ptr.add(((si_raw >> 32) & 63) as usize) = _mm_cvtsi128_si32(q_hi); }
+                    if rem_n >= 6 { *ops_ptr.add(((si_raw >> 40) & 63) as usize) = _mm_extract_epi32::<1>(q_hi); }
+                    if rem_n >= 7 { *ops_ptr.add(((si_raw >> 48) & 63) as usize) = _mm_extract_epi32::<2>(q_hi); }
+                }
+                let ov_m = (_mm256_movemask_ps(_mm256_castsi256_ps(_mm256_cmpgt_epi32(over, vzero8))) as u32) & lane_mask;
+                if ov_m == lane_mask {
+                    over_mask |= bits8;
+                } else if ov_m != 0 {
+                    over_mask &= !bits8;
+                    let mut om = ov_m;
+                    while om != 0 {
+                        let lane = om.trailing_zeros() as usize;
+                        om &= om - 1;
+                        over_mask |= 1u64 << (((si_raw >> (lane * 8)) & 63) as usize);
+                    }
+                } else {
+                    over_mask &= !bits8;
+                }
+                handled_over |= bits8;
+                k += rem_n;
+            }
+            self.over_mask = over_mask;
+            self.m_in_win &= !handled_over;
+            if k < hot_len {
+                return self.extend_sleepers_non_pn1_fallback_avx2::<HAS_CLOCK>(sim, num, max_t_ns, k, hot_len, handled_over, unflushed_delta);
+            }
+            self.unflushed_ops += unflushed_delta;
+            self.m_sleeper_dirty |= handled_over & m_anchor;
+            if !self.sleepers.is_empty() {
+                return self.extend_spin_sleepers_ret(num, handled_over);
+            }
+            handled_over
+        }
+
+        #[cold]
+        #[cfg(target_arch = "x86_64")]
+        #[target_feature(enable = "avx2,bmi1,bmi2,popcnt")]
+        #[inline(never)]
+        unsafe fn extend_sleepers_non_pn1_fallback_avx2<const HAS_CLOCK: bool>(
+            &mut self,
+            sim: &Sim,
+            num: i64,
+            max_t_ns: i64,
+            mut k: usize,
+            hot_len: usize,
+            mut handled_over: u64,
+            mut unflushed_delta: i64,
+        ) -> u64 {
+            use std::arch::x86_64::*;
+            let mut over_mask = self.over_mask;
+            let mut m_in_win = self.m_in_win;
+            let m_anchor = self.m_anchor;
+            let mut deferred_straddle = 0u64;
+            let ops_ptr = self.ops_run.0.as_mut_ptr();
+            let soa = &mut *self.sleep_soa;
+            let vmax_t = if HAS_CLOCK { _mm256_set1_epi64x(max_t_ns) } else { _mm256_setzero_si256() };
+            let vnum8 = _mm256_set1_epi32(num as i32);
+            let vnum1_8 = _mm256_set1_epi32((num + 1) as i32);
+            let vzero8 = _mm256_setzero_si256();
+            let vone8 = _mm256_set1_epi32(1);
+
+            while k < hot_len {
+                let rem_n = (hot_len - k).min(8);
+                let lane_mask = 0xFFu32 >> (8 - rem_n);
+                let fmask = !0u64 >> ((8 - rem_n) * 8);
+                let f8 = *(soa.flags.as_ptr().add(k) as *const u64);
+                let bits8 = *soa.blk8_mask.get_unchecked(k >> 3);
+                let clock_ok = !HAS_CLOCK || {
+                    let wt0 = _mm256_loadu_si256(soa.wake_time.as_ptr().add(k) as *const __m256i);
+                    let mut bad_m = _mm256_movemask_pd(_mm256_castsi256_pd(_mm256_cmpgt_epi64(vmax_t, wt0))) as u32;
+                    if rem_n > 4 {
+                        let wt1 = _mm256_loadu_si256(soa.wake_time.as_ptr().add(k + 4) as *const __m256i);
+                        bad_m |= (_mm256_movemask_pd(_mm256_castsi256_pd(_mm256_cmpgt_epi64(vmax_t, wt1))) as u32) << 4;
+                    }
+                    (bad_m & lane_mask) == 0
+                };
+                if (f8 & fmask & 0x1616_1616_1616_1616) == 0 && (m_anchor & bits8) == bits8 && clock_ok {
+                    let old_anchor = _mm256_loadu_si256(soa.anchor.as_ptr().add(k) as *const __m256i);
+                    let gt_num = _mm256_cmpgt_epi32(old_anchor, vnum8);
+                    let vi8 = _mm256_cvtepu8_epi32(_mm_loadl_epi64(soa.virt_i.as_ptr().add(k) as *const __m128i));
+                    let lead8 = _mm256_cvtepu16_epi32(_mm_loadu_si128(soa.lead.as_ptr().add(k) as *const __m128i));
+                    let r1_8 = _mm256_cvtepu16_epi32(_mm_loadu_si128(soa.r1.as_ptr().add(k) as *const __m128i));
+                    let recip8 = _mm256_loadu_si256(soa.recip.as_ptr().add(k) as *const __m256i);
+                    let vi_eq0 = _mm256_cmpeq_epi32(vi8, vzero8);
+                    let vi_eq1 = _mm256_cmpeq_epi32(vi8, vone8);
+                    let ro_vi = _mm256_andnot_si256(vi_eq0, _mm256_blendv_epi8(lead8, r1_8, vi_eq1));
+                    let a0 = _mm256_sub_epi32(old_anchor, ro_vi);
+                    let tgt = _mm256_sub_epi32(vnum1_8, lead8);
+                    let rem = _mm256_max_epi32(vzero8, _mm256_sub_epi32(tgt, a0));
+                    let bad_r = _mm256_andnot_si256(
+                        gt_num,
+                        _mm256_or_si256(
+                            _mm256_cmpeq_epi32(recip8, vzero8),
+                            _mm256_cmpgt_epi32(rem, _mm256_set1_epi32((1 << 22) - 1)),
+                        ),
+                    );
+                    if ((_mm256_movemask_ps(_mm256_castsi256_ps(bad_r)) as u32) & lane_mask) == 0 {
+                        let p8 = _mm256_cvtepu16_epi32(_mm_loadu_si128(soa.p.as_ptr().add(k) as *const __m128i));
+                        let rem_p1 = _mm256_sub_epi32(_mm256_add_epi32(rem, p8), vone8);
+                        let pe = _mm256_mul_epu32(rem_p1, recip8);
+                        let po = _mm256_mul_epu32(_mm256_srli_epi64::<32>(rem_p1), _mm256_srli_epi64::<32>(recip8));
+                        let mult32 = _mm256_blend_epi32::<0xAA>(_mm256_srli_epi64::<32>(pe), po);
+                        let step = _mm256_mullo_epi32(mult32, p8);
+                        let a = _mm256_add_epi32(a0, step);
+                        let straddle = _mm256_andnot_si256(
+                            _mm256_or_si256(vi_eq0, gt_num),
+                            _mm256_and_si256(_mm256_cmpgt_epi32(a, vnum8), _mm256_cmpeq_epi32(step, p8)),
+                        );
+                        let sm = (_mm256_movemask_ps(_mm256_castsi256_ps(straddle)) as u32) & lane_mask;
+                        let thresh = _mm256_sub_epi32(vnum8, a);
+                        let c0 = _mm256_cmpgt_epi32(vzero8, thresh);
+                        let c1 = _mm256_cmpgt_epi32(r1_8, thresh);
+                        let new_i_adv = _mm256_add_epi32(_mm256_add_epi32(_mm256_set1_epi32(2), c0), c1);
+                        let off = _mm256_andnot_si256(c0, _mm256_blendv_epi8(lead8, r1_8, c1));
+                        let q_adv = _mm256_add_epi32(a, off);
+                        let over_adv = _mm256_andnot_si256(c0, _mm256_sub_epi32(q_adv, vnum1_8));
+                        let vo8 = _mm256_cvtepu16_epi32(_mm_loadu_si128(soa.virt_over.as_ptr().add(k) as *const __m128i));
+                        let over_gt = _mm256_min_epi32(_mm256_sub_epi32(old_anchor, vnum1_8), vo8);
+                        let q = _mm256_blendv_epi8(q_adv, old_anchor, gt_num);
+                        let new_i = _mm256_blendv_epi8(new_i_adv, vi8, gt_num);
+                        let over = _mm256_blendv_epi8(over_adv, over_gt, gt_num);
+                        let delta = _mm256_sub_epi32(_mm256_add_epi32(_mm256_sub_epi32(q, old_anchor), vo8), over);
+                        let si_raw = *(soa.si.as_ptr().add(k) as *const u64);
+                        if sm == 0 {
+                            let d_masked = if rem_n < 8 {
+                                _mm256_and_si256(delta, _mm256_loadu_si256(SLEEP_LANE_MASK8_I32.as_ptr().add(rem_n) as *const __m256i))
+                            } else {
+                                delta
+                            };
+                            let d4 = _mm_add_epi32(_mm256_castsi256_si128(d_masked), _mm256_extracti128_si256::<1>(d_masked));
+                            let d2 = _mm_add_epi32(d4, _mm_shuffle_epi32::<0x4E>(d4));
+                            let d1 = _mm_add_epi32(d2, _mm_shuffle_epi32::<0xB1>(d2));
+                            unflushed_delta += _mm_cvtsi128_si32(d1) as i64;
+                            _mm256_storeu_si256(soa.anchor.as_mut_ptr().add(k) as *mut __m256i, q);
+                            let over16 = _mm_packus_epi32(_mm256_castsi256_si128(over), _mm256_extracti128_si256::<1>(over));
+                            _mm_storeu_si128(soa.virt_over.as_mut_ptr().add(k) as *mut __m128i, over16);
+                            let ni16 = _mm_packus_epi32(_mm256_castsi256_si128(new_i), _mm256_extracti128_si256::<1>(new_i));
+                            let ni8 = _mm_packus_epi16(ni16, ni16);
+                            _mm_storel_epi64(soa.virt_i.as_mut_ptr().add(k) as *mut __m128i, ni8);
+                            let mut q_arr = [0i32; 8];
+                            _mm256_storeu_si256(q_arr.as_mut_ptr() as *mut __m256i, q);
+                            for lane in 0..rem_n {
+                                *ops_ptr.add(((si_raw >> (lane * 8)) & 63) as usize) = q_arr[lane];
+                            }
+                            let ov_m = (_mm256_movemask_ps(_mm256_castsi256_ps(_mm256_cmpgt_epi32(over, vzero8))) as u32) & lane_mask;
+                            over_mask &= !bits8;
+                            let mut om = ov_m;
+                            while om != 0 {
+                                let lane = om.trailing_zeros() as usize;
+                                om &= om - 1;
+                                over_mask |= 1u64 << (((si_raw >> (lane * 8)) & 63) as usize);
+                            }
+                            handled_over |= bits8;
+                            m_in_win &= !bits8;
+                        } else {
+                            let mut q_arr = [0i32; 8];
+                            let mut ni_arr = [0i32; 8];
+                            let mut ov_arr = [0i32; 8];
+                            let mut d_arr = [0i32; 8];
+                            _mm256_storeu_si256(q_arr.as_mut_ptr() as *mut __m256i, q);
+                            _mm256_storeu_si256(ni_arr.as_mut_ptr() as *mut __m256i, new_i);
+                            _mm256_storeu_si256(ov_arr.as_mut_ptr() as *mut __m256i, over);
+                            _mm256_storeu_si256(d_arr.as_mut_ptr() as *mut __m256i, delta);
+                            for lane in 0..rem_n {
+                                let sl = ((si_raw >> (lane * 8)) & 63) as usize;
+                                let bl = 1u64 << sl;
+                                if (sm & (1u32 << lane)) != 0 {
+                                    deferred_straddle |= bl;
                                 } else {
-                                    let mut q_arr = [0i32; 4];
-                                    let mut ni_arr = [0i32; 4];
-                                    let mut ov_arr = [0i32; 4];
-                                    let mut d_arr = [0i32; 4];
-                                    let delta = _mm_sub_epi32(_mm_add_epi32(_mm_sub_epi32(q, old_anchor), vo4), over);
-                                    _mm_storeu_si128(q_arr.as_mut_ptr() as *mut __m128i, q);
-                                    _mm_storeu_si128(ni_arr.as_mut_ptr() as *mut __m128i, new_i);
-                                    _mm_storeu_si128(ov_arr.as_mut_ptr() as *mut __m128i, over);
-                                    _mm_storeu_si128(d_arr.as_mut_ptr() as *mut __m128i, delta);
-                                    let ss = [s0, s1, s2, s3];
-                                    for lane in 0..rem_n {
-                                        let sl = ss[lane];
-                                        let bl = 1u64 << (sl & 63);
-                                        if (sm & (1u32 << lane)) != 0 {
-                                            deferred_straddle |= bl;
-                                        } else {
-                                            let kl = k + lane;
-                                            let ovl = ov_arr[lane] as u16;
-                                            unflushed_delta += d_arr[lane] as i64;
-                                            *soa.anchor.get_unchecked_mut(kl) = q_arr[lane];
-                                            *soa.virt_i.get_unchecked_mut(kl) = ni_arr[lane] as u8;
-                                            *soa.virt_over.get_unchecked_mut(kl) = ovl;
-                                            *ops_ptr.add(sl) = q_arr[lane];
-                                            over_mask = (over_mask & !bl) | (((ovl != 0) as u64) << (sl & 63));
-                                            handled_over |= bl;
-                                            m_in_win &= !bl;
-                                        }
-                                    }
+                                    let kl = k + lane;
+                                    let ovl = ov_arr[lane] as u16;
+                                    unflushed_delta += d_arr[lane] as i64;
+                                    *soa.anchor.get_unchecked_mut(kl) = q_arr[lane];
+                                    *soa.virt_i.get_unchecked_mut(kl) = ni_arr[lane] as u8;
+                                    *soa.virt_over.get_unchecked_mut(kl) = ovl;
+                                    *ops_ptr.add(sl) = q_arr[lane];
+                                    over_mask = (over_mask & !bl) | (((ovl != 0) as u64) << sl);
+                                    handled_over |= bl;
+                                    m_in_win &= !bl;
                                 }
-                                k += rem_n;
-                                continue;
                             }
                         }
+                        k += rem_n;
+                        continue;
                     }
-                    k + rem_n
-                } else {
-                    hot_len
-                };
+                }
+                let blk_end = k + rem_n;
                 while k < blk_end {
                     let flags = *soa.flags.get_unchecked(k);
                     let si = *soa.si.get_unchecked(k) as usize;
                     let bit = 1u64 << (si & 63);
                     if (flags & (2 | 4 | 16)) != 0
                         || (m_anchor & bit) == 0
-                        || (has_clock && max_t_ns > *soa.wake_time.get_unchecked(k))
+                        || (HAS_CLOCK && max_t_ns > *soa.wake_time.get_unchecked(k))
                     {
                         self.over_mask = over_mask;
                         self.m_in_win = m_in_win;
@@ -54128,8 +54194,10 @@ mod fast_exec {
         }
 
         #[cold]
+        #[cfg(target_arch = "x86_64")]
+        #[target_feature(enable = "avx2,bmi1,bmi2,popcnt")]
         #[inline(never)]
-        fn extend_sleepers_slow_tail_avx2(
+        unsafe fn extend_sleepers_slow_tail_avx2(
             &mut self,
             sim: &Sim,
             num: i64,
@@ -88849,6 +88917,56 @@ mod fast_exec {
         fe.unflushed_ops += run;
     }
 
+    #[cold]
+    #[inline(never)]
+    fn settle_replay_mismatch_panic(got: i64, want: i64) -> ! {
+        panic!("virtual steady pass replay ended at op {} (wanted {})", got, want);
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn settle_replay_imod_read(
+        log: &[(u8, i64, i32, u64)],
+        d: &mut FastDrone,
+        rd: FCellRead,
+        c: i64,
+        pos: u64,
+        si: usize,
+    ) -> u64 {
+        let mut rv = rd.val;
+        let start = d.imod_log_start as usize;
+        if start < log.len() {
+            rv[1] = imod_val_at(log, start, rd.arg, rv[1], c, si);
+        }
+        d.cell_cur.push_adj(rd.kind, rd.arg, c, rv, rd.adj, pos);
+        val_num(f64::from_bits(rv[1]))
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn settle_virtual_sleeper_slow(
+        sim: &mut Sim,
+        fe: &mut FastExec,
+        const_strs: &[u64],
+        si: usize,
+        #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+        jm_opt: Option<&jit::JitModule>,
+    ) {
+        #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+        if si < 64 {
+            if let Some(jm) = jm_opt {
+                let prog: &FProgram = unsafe { &*(&*fe.prog as *const FProgram) };
+                let mut sh = jit::JitShared::new(sim, prog, Some(jm), ptr::null(), ptr::null(), ptr::null());
+                materialize_virtual_reads_core(sim, fe, const_strs, si, false, Some((jm, &mut sh)));
+                return;
+            }
+        }
+        let lagging = matches!(fe.drones.get(si), Some(Some(d)) if d.virt_i != 0 && d.cell_anchor == i64::MIN);
+        if lagging {
+            materialize_virtual_reads_core(sim, fe, const_strs, si, false, None);
+        }
+    }
+
     #[inline(always)]
     fn settle_virtual_sleepers_body(
         sim: &mut Sim,
@@ -88862,13 +88980,21 @@ mod fast_exec {
         let mut q = std::mem::take(&mut fe.settle_q);
         #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
         let prog: &FProgram = unsafe { &*(&*fe.prog as *const FProgram) };
-        #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
-        let mut shared_opt: Option<jit::JitShared> = None;
         let stop = fe.win_num;
         let active_count = fe.active_count;
         let imod_empty = fe.watch.imod_log.is_empty();
         #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
-        let has_dirty = fe.m_sched_dirty != 0;
+        if fe.m_sched_dirty != 0 {
+            let mut q_mask = 0u64;
+            for &si in &q {
+                if si < 64 {
+                    q_mask |= 1u64 << si;
+                }
+            }
+            if (fe.m_sched_dirty & q_mask) != 0 {
+                flush_sched_dirty_mask(fe, prog, q_mask);
+            }
+        }
         #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
         let mut all_bits = 0u64;
         #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
@@ -88881,13 +89007,16 @@ mod fast_exec {
         let mut set_special = 0u64;
         #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
         let mut unflushed_add = 0i64;
+        #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+        let (has_fast_jit, sh_ro_g, sh_ro_s) = if jm_opt.is_some() && !jit_shared.is_null() {
+            unsafe { (true, (*jit_shared).ro_globals, (*jit_shared).ro_global_static) }
+        } else {
+            (false, ptr::null(), ptr::null())
+        };
         for &si in &q {
             #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
             if si < 64 {
                 let bit = 1u64 << si;
-                if has_dirty && (fe.m_sched_dirty & bit) != 0 {
-                    flush_sched_dirty_mask(fe, prog, bit);
-                }
                 let dp = unsafe { *fe.drone_ptrs.get_unchecked(si) };
                 if dp.is_null() {
                     continue;
@@ -88897,123 +89026,104 @@ mod fast_exec {
                     continue;
                 }
                 let i = d.virt_i as usize;
-                if let Some(jm) = jm_opt {
-                    if i <= 3
-                        && i < d.cell_prev.n as usize
-                        && d.cell_prev.n13 == 0
-                        && d.cv_sleep.is_none()
-                    {
-                        let r0_op = unsafe { d.cell_prev.reads.get_unchecked(0).op };
-                        let last_r = unsafe { *d.cell_prev.reads.get_unchecked(i) };
-                        let last_kind = last_r.kind;
-                        let last_arg = last_r.arg;
-                        d.virt_i = 0;
-                        let want = d.op;
-                        let counted = want - d.virt_over;
-                        d.virt_over = 0;
-                        d.op = want - (last_r.op - r0_op);
-                        let sh_ptr: *const jit::JitShared = if !jit_shared.is_null()
-                            && unsafe { (*jit_shared).ro_globals } == d.ro_globals.vals.as_ptr()
-                            && unsafe { (*jit_shared).ro_global_static } == d.ro_global_static.as_ptr()
-                        {
-                            jit_shared
-                        } else {
-                            let sh = shared_opt.get_or_insert_with(|| {
-                                jit::JitShared::new(sim, prog, Some(jm), ptr::null(), ptr::null(), ptr::null())
-                            });
-                            sh.ro_globals = d.ro_globals.vals.as_ptr();
-                            sh.ro_global_static = d.ro_global_static.as_ptr();
-                            sh as *const jit::JitShared
-                        };
-                        let slot_ctx = unsafe { fe.ctxs.get_unchecked_mut(si) };
-                        let old_sh = slot_ctx.shared;
-                        if old_sh != sh_ptr {
-                            slot_ctx.shared = sh_ptr;
-                        }
-                        jit::prep_settle_ctx(slot_ctx, sh_ptr, const_strs, d, active_count);
-                        let mut fast_mid = false;
-                        for r in 0..i {
-                            let rd = unsafe { *d.cell_prev.reads.get_unchecked(r) };
-                            let c = d.op;
-                            let pos = d.pos();
-                            let ret_v = if rd.kind == 15 && !imod_empty {
-                                let mut rv = rd.val;
-                                let start = d.imod_log_start as usize;
-                                if start < fe.watch.imod_log.len() {
-                                    rv[1] = imod_val_at(&fe.watch.imod_log, start, rd.arg, rv[1], c, si);
-                                }
-                                d.cell_cur.push_adj(rd.kind, rd.arg, c, rv, rd.adj, pos);
-                                val_num(f64::from_bits(rv[1]))
-                            } else {
-                                if rd.kind == 9 {
-                                    d.time_op = c;
-                                }
-                                d.cell_cur.push_adj(rd.kind, rd.arg, c, rd.val, rd.adj, pos);
-                                if rd.val[0] == 0 { rd.val[1] } else { decode_read64(&rd.val) }
-                            };
-                            if fast_mid {
-                                jit::write_settle_ret(slot_ctx, ret_v);
-                            } else {
-                                if d.has_pending_ret {
-                                    let fp = unsafe { d.frames.get_unchecked(d.frames.len() - 1) }.fp;
-                                    let rreg = d.pending_ret_reg as usize;
-                                    val_set(unsafe { d.regs.get_unchecked_mut(fp + rreg) }, ret_v);
-                                    d.has_pending_ret = false;
-                                } else {
-                                    val_dec(ret_v);
-                                }
-                                d.clear_se();
-                            }
-                            if rd.kind != 9 {
-                                d.op += 1;
-                            }
-                            let is_last = r + 1 == i;
-                            let t = if is_last { stop } else { i64::MAX / 2 };
-                            if d.op <= t {
-                                fast_mid = jit::run_settle_step(sh_ptr, jm, const_strs, d, slot_ctx, t, is_last);
-                            } else if fast_mid {
-                                jit::sync_settle_frame(d, slot_ctx);
-                                fast_mid = false;
-                            }
-                        }
-                        if old_sh != sh_ptr {
-                            slot_ctx.shared = old_sh;
-                        }
-                        let kind_ok = if last_kind == 9 {
-                            d.se_tag == SE_GET_TIME
-                        } else if last_kind == 10 || last_kind == 14 || last_kind == 15 {
-                            d.se_tag == SE_NUM_ITEMS && d.se_a == last_arg
-                        } else {
-                            d.se_pure_read_code() == Some((last_kind, last_arg))
-                        };
-                        let short = d.se_tag == SE_NONE && d.op > stop && d.op <= want;
-                        if !short && (d.op != want || !kind_ok) {
-                            panic!("virtual steady pass replay ended at op {} (wanted {})", d.op, want);
-                        }
-                        unflushed_add += d.op - counted;
-                        all_bits |= bit;
-                        if d.awaited_drone_id >= 0 {
-                            set_await |= bit;
-                            unsafe { *fe.ops_run.0.get_unchecked_mut(si) = i32::MAX; }
-                        } else {
-                            unsafe { *fe.ops_run.0.get_unchecked_mut(si) = d.op as i32; }
-                            if d.op <= stop { set_in_win |= bit; }
-                        }
-                        if d.se_tag != SE_NONE { set_se |= bit; }
-                        if d.is_special_now() { set_special |= bit; }
-                        continue;
+                if has_fast_jit
+                    && i <= 3
+                    && i < d.cell_prev.n as usize
+                    && d.cell_prev.n13 == 0
+                    && d.cv_sleep.is_none()
+                    && sh_ro_g == d.ro_globals.vals.as_ptr()
+                    && sh_ro_s == d.ro_global_static.as_ptr()
+                {
+                    let jm = unsafe { jm_opt.unwrap_unchecked() };
+                    let r0_op = unsafe { d.cell_prev.reads.get_unchecked(0).op };
+                    let last_r = unsafe { *d.cell_prev.reads.get_unchecked(i) };
+                    let last_kind = last_r.kind;
+                    let last_arg = last_r.arg;
+                    d.virt_i = 0;
+                    let want = d.op;
+                    let counted = want - d.virt_over;
+                    d.virt_over = 0;
+                    d.op = want - (last_r.op - r0_op);
+                    let slot_ctx = unsafe { fe.ctxs.get_unchecked_mut(si) };
+                    let old_sh = slot_ctx.shared;
+                    if old_sh != jit_shared {
+                        slot_ctx.shared = jit_shared;
                     }
-                    let sh = shared_opt.get_or_insert_with(|| {
-                        jit::JitShared::new(sim, prog, Some(jm), ptr::null(), ptr::null(), ptr::null())
-                    });
-                    materialize_virtual_reads_core(sim, fe, const_strs, si, false, Some((jm, sh)));
+                    jit::prep_settle_ctx(slot_ctx, jit_shared, const_strs, d, active_count);
+                    let mut fast_mid = false;
+                    for r in 0..i {
+                        let rd = unsafe { *d.cell_prev.reads.get_unchecked(r) };
+                        let c = d.op;
+                        let pos = d.pos();
+                        let ret_v = if rd.kind == 15 && !imod_empty {
+                            settle_replay_imod_read(&fe.watch.imod_log, d, rd, c, pos, si)
+                        } else {
+                            if rd.kind == 9 {
+                                d.time_op = c;
+                            }
+                            d.cell_cur.push_adj(rd.kind, rd.arg, c, rd.val, rd.adj, pos);
+                            if rd.val[0] == 0 { rd.val[1] } else { decode_read64(&rd.val) }
+                        };
+                        if fast_mid {
+                            jit::write_settle_ret(slot_ctx, ret_v);
+                        } else {
+                            if d.has_pending_ret {
+                                let fp = unsafe { d.frames.get_unchecked(d.frames.len() - 1) }.fp;
+                                let rreg = d.pending_ret_reg as usize;
+                                val_set(unsafe { d.regs.get_unchecked_mut(fp + rreg) }, ret_v);
+                                d.has_pending_ret = false;
+                            } else {
+                                val_dec(ret_v);
+                            }
+                            d.clear_se();
+                        }
+                        if rd.kind != 9 {
+                            d.op += 1;
+                        }
+                        let is_last = r + 1 == i;
+                        let t = if is_last { stop } else { i64::MAX / 2 };
+                        if d.op <= t {
+                            fast_mid = jit::run_settle_step(jit_shared, jm, const_strs, d, slot_ctx, t, is_last);
+                        } else if fast_mid {
+                            jit::sync_settle_frame(d, slot_ctx);
+                            fast_mid = false;
+                        }
+                    }
+                    if old_sh != jit_shared {
+                        slot_ctx.shared = old_sh;
+                    }
+                    let kind_ok = if last_kind == 9 {
+                        d.se_tag == SE_GET_TIME
+                    } else if last_kind == 10 || last_kind == 14 || last_kind == 15 {
+                        d.se_tag == SE_NUM_ITEMS && d.se_a == last_arg
+                    } else {
+                        d.se_pure_read_code() == Some((last_kind, last_arg))
+                    };
+                    let short = d.se_tag == SE_NONE && d.op > stop && d.op <= want;
+                    if !short && (d.op != want || !kind_ok) {
+                        settle_replay_mismatch_panic(d.op, want);
+                    }
+                    unflushed_add += d.op - counted;
+                    all_bits |= bit;
+                    if d.awaited_drone_id >= 0 {
+                        set_await |= bit;
+                        unsafe { *fe.ops_run.0.get_unchecked_mut(si) = i32::MAX; }
+                    } else {
+                        unsafe { *fe.ops_run.0.get_unchecked_mut(si) = d.op as i32; }
+                        if d.op <= stop { set_in_win |= bit; }
+                    }
+                    if d.se_tag != SE_NONE { set_se |= bit; }
+                    if d.is_special_now() { set_special |= bit; }
                     continue;
                 }
+                settle_virtual_sleeper_slow(sim, fe, const_strs, si, jm_opt);
+                continue;
             }
-            let lagging = matches!(fe.drones.get(si), Some(Some(d)) if d.virt_i != 0 && d.cell_anchor == i64::MIN);
-            if lagging {
-                materialize_virtual_reads_core(sim, fe, const_strs, si, false, None);
-            }
+            settle_virtual_sleeper_slow(
+                sim, fe, const_strs, si,
+                #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+                jm_opt,
+            );
         }
         #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
         if all_bits != 0 {
@@ -89934,6 +90044,11 @@ mod fast_exec {
         let special = running & fe.m_special & !fe.m_lonly & !fe.m_lonly_world & !fe.m_anchor;
         let special_mask = special & !fe.m_sleep;
         if special_mask == 0 {
+            #[cfg(target_arch = "x86_64")]
+            if AVX2 {
+                let m = unsafe { min_ops_run_avx2(&fe.ops_run.0, n, i32::MAX) };
+                return SkipRes::Direct(if m < i32::MAX { m as i64 } else { num });
+            }
             return SkipRes::Direct(min_ops_run(&fe.ops_run.0, n, num));
         }
         let sleep_ok = sim.items[ITEM_POWER] != 0.0 || sim.unlock_fast[UNLOCK_SUNFLOWERS] == 0;
@@ -90095,6 +90210,7 @@ mod fast_exec {
                     if first_match && p > 0 {
                         let mut known_ci = usize::MAX;
                         let mut known_maze = 0xFEu8;
+                        let mut known_non_maze_cell = false;
                         let r0_verified = match first.kind {
                             6 if first.arg == 255 => {
                                 let (dx, dy) = sim.dpos(si);
@@ -90137,6 +90253,8 @@ mod fast_exec {
                                     fe.m_lonly_world |= bit;
                                     continue;
                                 }
+                                let so = c0.ent_so_idx;
+                                known_non_maze_cell = so != 10 && so != 14;
                                 true
                             }
                             1 if first.arg == 255 => {
@@ -90149,6 +90267,7 @@ mod fast_exec {
                                     fe.m_lonly_world |= bit;
                                     continue;
                                 }
+                                known_non_maze_cell = idx != 10 && idx != 14;
                                 true
                             }
                             10 => {
@@ -90215,9 +90334,9 @@ mod fast_exec {
                                             dm.anchor_flag = true;
                                             dm.clock_od = sim.op_duration;
                                             dm.cv_sleep = None;
-                                            dm.imod_guard_g = i64::MIN;
-                                            dm.imod_log_start = fe.watch.imod_log.len() as u32;
                                             if (pflags & PASS_HAS_IMOD) != 0 {
+                                                dm.imod_guard_g = i64::MIN;
+                                                dm.imod_log_start = fe.watch.imod_log.len() as u32;
                                                 sync_imod_on_sleep(sim, &mut dm.cell_prev);
                                             }
                                             if let Some((at, _)) = dm.spin_read.as_mut() {
@@ -90240,7 +90359,18 @@ mod fast_exec {
                                                     rel_ops[rj - 1] = unsafe { *dm.cell_prev.rel_ops.get_unchecked(rj) } as u16;
                                                 }
                                             }
-                                            let (wi, wf, wc, wm) = if AVX2 {
+                                            let (wi, wf, wc, wm) = if known_maze != 0xFE
+                                                && pn == 2
+                                                && unsafe { dm.cell_prev.reads.get_unchecked(1).kind } == 9
+                                                && (sim.wx * sim.wy) <= 1024
+                                            {
+                                                fe.watch.has_cell_sleepers = true;
+                                                unsafe { *fe.watch.cells_bits.get_unchecked_mut(known_ci >> 6) |= 1u64 << (known_ci & 63); }
+                                                fe.watch.cells_any = true;
+                                                let mf = WF_MAZE_MEASURE | WF_CLOCK;
+                                                fe.watch.flags |= mf;
+                                                (0u32, mf, known_ci as u16, known_maze)
+                                            } else if AVX2 {
                                                 #[cfg(target_arch = "x86_64")]
                                                 { unsafe { fe.watch.add_pass_avx2(sim, si, &dm.cell_prev, known_ci, known_maze) } }
                                                 #[cfg(not(target_arch = "x86_64"))]
@@ -90338,9 +90468,9 @@ mod fast_exec {
                                 dm.anchor_flag = true;
                                 dm.clock_od = sim.op_duration;
                                 dm.cv_sleep = None;
-                                dm.imod_guard_g = i64::MIN;
-                                dm.imod_log_start = fe.watch.imod_log.len() as u32;
                                 if (pflags & PASS_HAS_IMOD) != 0 {
+                                    dm.imod_guard_g = i64::MIN;
+                                    dm.imod_log_start = fe.watch.imod_log.len() as u32;
                                     sync_imod_on_sleep(sim, &mut dm.cell_prev);
                                 }
                                 if let Some((local_idx, v_now, t_last, off)) = cv_set {
@@ -90366,7 +90496,30 @@ mod fast_exec {
                                         rel_ops[rj - 1] = unsafe { *dm.cell_prev.rel_ops.get_unchecked(rj) } as u16;
                                     }
                                 }
-                                let (wi, wf, wc, wm) = if AVX2 {
+                                let (wi, wf, wc, wm) = if pn == 1 && n13 == 0 && known_non_maze_cell && (sim.wx * sim.wy) <= 1024 {
+                                    fe.watch.has_cell_sleepers = true;
+                                    unsafe { *fe.watch.cells_bits.get_unchecked_mut(known_ci >> 6) |= 1u64 << (known_ci & 63); }
+                                    fe.watch.cells_any = true;
+                                    (0u32, 0u8, known_ci as u16, 0xFFu8)
+                                } else if pn == 1 && n13 == 0 && first.kind == 10 {
+                                    let ib = 1u32 << (first.arg & 31);
+                                    fe.watch.has_cell_sleepers = true;
+                                    fe.watch.items_mask |= ib;
+                                    fe.watch.items_exact_mask |= ib;
+                                    (ib, 0u8, 0xFFFFu16, 0xFFu8)
+                                } else if known_maze != 0xFE
+                                    && pn == 2
+                                    && n13 == 0
+                                    && unsafe { dm.cell_prev.reads.get_unchecked(1).kind } == 9
+                                    && (sim.wx * sim.wy) <= 1024
+                                {
+                                    fe.watch.has_cell_sleepers = true;
+                                    unsafe { *fe.watch.cells_bits.get_unchecked_mut(known_ci >> 6) |= 1u64 << (known_ci & 63); }
+                                    fe.watch.cells_any = true;
+                                    let mf = WF_MAZE_MEASURE | WF_CLOCK;
+                                    fe.watch.flags |= mf;
+                                    (0u32, mf, known_ci as u16, known_maze)
+                                } else if AVX2 {
                                     #[cfg(target_arch = "x86_64")]
                                     { unsafe { fe.watch.add_pass_avx2(sim, si, &dm.cell_prev, known_ci, known_maze) } }
                                     #[cfg(not(target_arch = "x86_64"))]
@@ -92426,6 +92579,19 @@ mod fast_exec {
                                     let pslot = (key >> 57) as usize;
                                     let pe = unsafe { fe.ov_table.get_unchecked(pslot) };
                                     if pe.key == key && pe.n_mops <= 8 && (w as i32) <= pe.covered_hi {
+                                        if s_slot != 0xFF && pe.n_mops <= 1 {
+                                            let ss = s_slot as usize;
+                                            let (ob, oa) = if pe.n_mops == 1 {
+                                                unsafe { *pe.mops.get_unchecked(0) }
+                                            } else {
+                                                (i16::MAX, i16::MIN)
+                                            };
+                                            unsafe {
+                                                *fe.sleep_soa.ov_ob.get_unchecked_mut(ss) = ob;
+                                                *fe.sleep_soa.ov_oa.get_unchecked_mut(ss) = oa;
+                                                *fe.sleep_soa.ov_cov.get_unchecked_mut(ss) = pe.covered_hi.min(i16::MAX as i32) as i16;
+                                            }
+                                        }
                                         let max_rel = (d.op - a).min(i32::MAX as i64) as i32;
                                         let s2r = pe.lookup(w as i32, max_rel);
                                         unsafe { *fe.ov_memo.get_unchecked_mut(slot) = (key, w as i32, s2r); }
@@ -92603,15 +92769,10 @@ mod fast_exec {
     #[target_feature(enable = "avx2,bmi1,bmi2,popcnt")]
     #[inline(always)]
     #[allow(clippy::too_many_arguments)]
-    unsafe fn end_chunk_ov_batch_n01_avx2(
+    unsafe fn end_chunk_ov_batch_soa_avx2(
         soa: &mut SleepHotSoa,
-        ovk_ptr: *const u64,
         hot_len: usize,
         num: i64,
-        key0: u64,
-        cov_hi: i32,
-        mop_ob: i32,
-        mop_oa: i32,
         rem: &mut u64,
         over_mask: &mut u64,
         sleeper_dirty: &mut u64,
@@ -92624,115 +92785,168 @@ mod fast_exec {
         let vnum1 = _mm256_set1_epi32(num1 as i32);
         let vzero = _mm256_setzero_si256();
         let vone = _mm256_set1_epi32(1);
-        let vcov = _mm256_set1_epi32(cov_hi);
-        let vob = _mm256_set1_epi32(mop_ob);
-        let voa = _mm256_set1_epi32(mop_oa);
-        let mut vmin_r = _mm256_set1_epi32(i32::MAX);
+        let vneg1 = _mm256_set1_epi32(-1);
+        let vimax = _mm256_set1_epi32(i32::MAX);
+        let mut vmin_r = vimax;
         let mut any_hit = false;
+        let mut cur_rem = *rem;
+        let mut cur_om = *over_mask;
+        let mut cur_dirty = *sleeper_dirty;
+        let mut cur_pops = *power_ops;
         let mut k = 0usize;
-        while k + 8 <= hot_len {
-            let f8 = *(soa.flags.as_ptr().add(k) as *const u64);
-            if (f8 & 0x0404_0404_0404_0404) == 0 {
-                let si_raw = *(soa.si.as_ptr().add(k) as *const u64);
-                let s0 = (si_raw & 63) as usize;
-                let s1 = ((si_raw >> 8) & 63) as usize;
-                let s2 = ((si_raw >> 16) & 63) as usize;
-                let s3 = ((si_raw >> 24) & 63) as usize;
-                let s4 = ((si_raw >> 32) & 63) as usize;
-                let s5 = ((si_raw >> 40) & 63) as usize;
-                let s6 = ((si_raw >> 48) & 63) as usize;
-                let s7 = ((si_raw >> 56) & 63) as usize;
-                let bits8 = (1u64 << s0) | (1u64 << s1) | (1u64 << s2) | (1u64 << s3)
-                    | (1u64 << s4) | (1u64 << s5) | (1u64 << s6) | (1u64 << s7);
-                if (*rem & bits8) == bits8 {
-                    let kd = (*ovk_ptr.add(s0) ^ key0)
-                        | (*ovk_ptr.add(s1) ^ key0)
-                        | (*ovk_ptr.add(s2) ^ key0)
-                        | (*ovk_ptr.add(s3) ^ key0)
-                        | (*ovk_ptr.add(s4) ^ key0)
-                        | (*ovk_ptr.add(s5) ^ key0)
-                        | (*ovk_ptr.add(s6) ^ key0)
-                        | (*ovk_ptr.add(s7) ^ key0);
-                    if kd == 0 {
-                        let d_op = _mm256_loadu_si256(soa.anchor.as_ptr().add(k) as *const __m256i);
-                        let d_vo = _mm256_cvtepu16_epi32(_mm_loadu_si128(soa.virt_over.as_ptr().add(k) as *const __m128i));
-                        let vi = _mm256_cvtepu8_epi32(_mm_loadl_epi64(soa.virt_i.as_ptr().add(k) as *const __m128i));
-                        let pn = _mm256_cvtepu8_epi32(_mm_loadl_epi64(soa.pn.as_ptr().add(k) as *const __m128i));
-                        let lead = _mm256_cvtepu16_epi32(_mm_loadu_si128(soa.lead.as_ptr().add(k) as *const __m128i));
-                        let r1 = _mm256_cvtepu16_epi32(_mm_loadu_si128(soa.r1.as_ptr().add(k) as *const __m128i));
-                        let vi_p1_eq_pn = _mm256_cmpeq_epi32(_mm256_add_epi32(vi, vone), pn);
-                        let vi_eq_1 = _mm256_cmpeq_epi32(vi, vone);
-                        let ro_vi = _mm256_blendv_epi8(r1, lead, vi_p1_eq_pn);
-                        let a = _mm256_sub_epi32(d_op, ro_vi);
-                        let w = _mm256_sub_epi32(vnum, a);
-                        let held = _mm256_sub_epi32(d_op, d_vo);
-                        let in_mop = _mm256_andnot_si256(_mm256_cmpgt_epi32(vob, w), _mm256_cmpgt_epi32(voa, w));
-                        let s2_mop = _mm256_min_epi32(_mm256_add_epi32(a, voa), d_op);
-                        let s2_n0 = _mm256_min_epi32(vnum1, d_op);
-                        let s2 = _mm256_blendv_epi8(s2_n0, s2_mop, in_mop);
-                        let ok_ro = _mm256_or_si256(vi_p1_eq_pn, vi_eq_1);
-                        let bad = _mm256_or_si256(
-                            _mm256_or_si256(_mm256_cmpeq_epi32(d_vo, vzero), _mm256_cmpeq_epi32(vi, vzero)),
+        while k < hot_len {
+            let bits8 = *soa.blk8_mask.get_unchecked(k >> 3);
+            if (cur_rem & bits8) != 0 {
+                let rem_n = (hot_len - k).min(8);
+                let lane_mask = 0xFFu32 >> (8 - rem_n);
+                let fmask = !0u64 >> ((8 - rem_n) * 8);
+                let f8 = *(soa.flags.as_ptr().add(k) as *const u64);
+                if (f8 & fmask & 0x0404_0404_0404_0404) == 0 {
+                    let d_vo = _mm256_cvtepu16_epi32(_mm_loadu_si128(soa.virt_over.as_ptr().add(k) as *const __m128i));
+                    let no_vo = _mm256_cmpeq_epi32(d_vo, vzero);
+                    let d_op = _mm256_loadu_si256(soa.anchor.as_ptr().add(k) as *const __m256i);
+                    let vi = _mm256_cvtepu8_epi32(_mm_loadl_epi64(soa.virt_i.as_ptr().add(k) as *const __m128i));
+                    let pn = _mm256_cvtepu8_epi32(_mm_loadl_epi64(soa.pn.as_ptr().add(k) as *const __m128i));
+                    let lead = _mm256_cvtepu16_epi32(_mm_loadu_si128(soa.lead.as_ptr().add(k) as *const __m128i));
+                    let r1 = _mm256_cvtepu16_epi32(_mm_loadu_si128(soa.r1.as_ptr().add(k) as *const __m128i));
+                    let cov = _mm256_cvtepi16_epi32(_mm_loadu_si128(soa.ov_cov.as_ptr().add(k) as *const __m128i));
+                    let ob = _mm256_cvtepi16_epi32(_mm_loadu_si128(soa.ov_ob.as_ptr().add(k) as *const __m128i));
+                    let oa = _mm256_cvtepi16_epi32(_mm_loadu_si128(soa.ov_oa.as_ptr().add(k) as *const __m128i));
+                    let vi_p1_eq_pn = _mm256_cmpeq_epi32(_mm256_add_epi32(vi, vone), pn);
+                    let vi_eq_1 = _mm256_cmpeq_epi32(vi, vone);
+                    let ro_vi = _mm256_blendv_epi8(r1, lead, vi_p1_eq_pn);
+                    let a = _mm256_sub_epi32(d_op, ro_vi);
+                    let w = _mm256_sub_epi32(vnum, a);
+                    let held = _mm256_sub_epi32(d_op, d_vo);
+                    let in_mop = _mm256_andnot_si256(_mm256_cmpgt_epi32(ob, w), _mm256_cmpgt_epi32(oa, w));
+                    let s2_mop = _mm256_min_epi32(_mm256_add_epi32(a, oa), d_op);
+                    let s2_n0 = _mm256_min_epi32(vnum1, d_op);
+                    let s2 = _mm256_blendv_epi8(s2_n0, s2_mop, in_mop);
+                    let not_ok_ro = _mm256_andnot_si256(_mm256_or_si256(vi_p1_eq_pn, vi_eq_1), vneg1);
+                    let bad = _mm256_andnot_si256(
+                        no_vo,
+                        _mm256_or_si256(
+                            _mm256_or_si256(_mm256_cmpeq_epi32(vi, vzero), not_ok_ro),
                             _mm256_or_si256(
-                                _mm256_or_si256(_mm256_cmpgt_epi32(vzero, w), _mm256_cmpgt_epi32(w, vcov)),
-                                _mm256_or_si256(
-                                    _mm256_cmpgt_epi32(vnum1, s2),
-                                    _mm256_cmpgt_epi32(held, s2),
-                                ),
+                                _mm256_or_si256(_mm256_cmpgt_epi32(vzero, w), _mm256_cmpgt_epi32(w, cov)),
+                                _mm256_or_si256(_mm256_cmpgt_epi32(vnum1, s2), _mm256_cmpgt_epi32(held, s2)),
                             ),
-                        );
-                        if _mm256_movemask_ps(_mm256_castsi256_ps(bad)) == 0
-                            && _mm256_movemask_ps(_mm256_castsi256_ps(ok_ro)) == 0xFF
-                        {
-                            let diff = _mm256_sub_epi32(s2, held);
-                            let d_s4 = _mm_add_epi32(_mm256_castsi256_si128(diff), _mm256_extracti128_si256::<1>(diff));
-                            let d_s2 = _mm_add_epi32(d_s4, _mm_srli_si128::<8>(d_s4));
-                            let d_s1 = _mm_add_epi32(d_s2, _mm_srli_si128::<4>(d_s2));
-                            *power_ops += _mm_cvtsi128_si32(d_s1) as i64;
-                            let new_vo = _mm256_sub_epi32(d_op, s2);
-                            let new_vo16 = _mm_packus_epi32(_mm256_castsi256_si128(new_vo), _mm256_extracti128_si256::<1>(new_vo));
-                            _mm_storeu_si128(soa.virt_over.as_mut_ptr().add(k) as *mut __m128i, new_vo16);
-                            let dirty_m = _mm256_movemask_ps(_mm256_castsi256_ps(_mm256_cmpgt_epi32(diff, vzero))) as u32;
-                            if dirty_m == 0xFF {
-                                *sleeper_dirty |= bits8;
-                            } else if dirty_m != 0 {
-                                let mut dm = dirty_m;
-                                while dm != 0 {
-                                    let lane = dm.trailing_zeros() as usize;
-                                    dm &= dm - 1;
-                                    *sleeper_dirty |= 1u64 << (((si_raw >> (lane * 8)) & 63) as usize);
-                                }
-                            }
-                            let zero_m = _mm256_movemask_ps(_mm256_castsi256_ps(_mm256_cmpeq_epi32(new_vo, vzero))) as u32;
-                            if zero_m == 0xFF {
-                                *over_mask &= !bits8;
-                            } else if zero_m != 0 {
-                                let mut zm = zero_m;
-                                while zm != 0 {
-                                    let lane = zm.trailing_zeros() as usize;
-                                    zm &= zm - 1;
-                                    *over_mask &= !(1u64 << (((si_raw >> (lane * 8)) & 63) as usize));
-                                }
-                            }
-                            vmin_r = _mm256_min_epi32(vmin_r, s2);
-                            *rem &= !bits8;
-                            any_hit = true;
+                        ),
+                    );
+                    if ((_mm256_movemask_ps(_mm256_castsi256_ps(bad)) as u32) & lane_mask) == 0 {
+                        let mut diff = _mm256_andnot_si256(no_vo, _mm256_sub_epi32(s2, held));
+                        let mut s2_min = _mm256_blendv_epi8(s2, vimax, no_vo);
+                        if rem_n < 8 {
+                            let vm = _mm256_loadu_si256(SLEEP_LANE_MASK8_I32.as_ptr().add(rem_n) as *const __m256i);
+                            diff = _mm256_and_si256(diff, vm);
+                            s2_min = _mm256_blendv_epi8(vimax, s2_min, vm);
                         }
+                        let d_s4 = _mm_add_epi32(_mm256_castsi256_si128(diff), _mm256_extracti128_si256::<1>(diff));
+                        let d_s2 = _mm_add_epi32(d_s4, _mm_srli_si128::<8>(d_s4));
+                        let d_s1 = _mm_add_epi32(d_s2, _mm_srli_si128::<4>(d_s2));
+                        cur_pops += _mm_cvtsi128_si32(d_s1) as i64;
+                        let new_vo = _mm256_andnot_si256(no_vo, _mm256_sub_epi32(d_op, s2));
+                        let new_vo16 = _mm_packus_epi32(_mm256_castsi256_si128(new_vo), _mm256_extracti128_si256::<1>(new_vo));
+                        _mm_storeu_si128(soa.virt_over.as_mut_ptr().add(k) as *mut __m128i, new_vo16);
+                        let dirty_m = (_mm256_movemask_ps(_mm256_castsi256_ps(_mm256_cmpgt_epi32(diff, vzero))) as u32) & lane_mask;
+                        if dirty_m != 0 {
+                            cur_dirty |= bits8;
+                        }
+                        let zero_m = (_mm256_movemask_ps(_mm256_castsi256_ps(_mm256_cmpeq_epi32(new_vo, vzero))) as u32) & lane_mask;
+                        if zero_m == lane_mask {
+                            cur_om &= !bits8;
+                        } else if zero_m != 0 {
+                            let si_raw = *(soa.si.as_ptr().add(k) as *const u64);
+                            let mut zm = zero_m;
+                            while zm != 0 {
+                                let lane = zm.trailing_zeros() as usize;
+                                zm &= zm - 1;
+                                cur_om &= !(1u64 << (((si_raw >> (lane * 8)) & 63) as usize));
+                            }
+                        }
+                        vmin_r = _mm256_min_epi32(vmin_r, s2_min);
+                        cur_rem &= !bits8;
+                        any_hit = true;
                     }
                 }
             }
             k += 8;
         }
+        *rem = cur_rem;
+        *over_mask = cur_om;
+        *sleeper_dirty = cur_dirty;
+        *power_ops = cur_pops;
         if any_hit {
             let lo = _mm256_castsi256_si128(vmin_r);
             let hi = _mm256_extracti128_si256::<1>(vmin_r);
             let m4 = _mm_min_epi32(lo, hi);
             let m2 = _mm_min_epi32(m4, _mm_shuffle_epi32::<0x4E>(m4));
             let m1 = _mm_min_epi32(m2, _mm_shuffle_epi32::<0xB1>(m2));
-            let min_s2 = _mm_cvtsi128_si32(m1) as i64;
-            if min_s2 < *r {
-                *r = min_s2;
+            let min_s2 = _mm_cvtsi128_si32(m1);
+            if min_s2 < i32::MAX && (min_s2 as i64) < *r {
+                *r = min_s2 as i64;
             }
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn end_chunk_ov_lookup_miss(
+        fe: &mut FastExec,
+        ss: usize,
+        si: usize,
+        num1: i64,
+        a: i64,
+        d_op: i64,
+        wi: i32,
+    ) -> Option<i64> {
+        let mut key = unsafe { *fe.sleeper_ov_key.get_unchecked(si) };
+        if key == 0 {
+            let dp = unsafe { *fe.drone_ptrs.get_unchecked(si) };
+            if !dp.is_null() {
+                let d = unsafe { &mut *dp };
+                let hp = unsafe { *fe.sleep_soa.p.get_unchecked(ss) } as i64;
+                key = get_or_compute_ov_key(d, hp);
+                if key != 0 {
+                    unsafe { *fe.sleeper_ov_key.get_unchecked_mut(si) = key; }
+                }
+            }
+        }
+        if key == 0 {
+            return None;
+        }
+        let pe = unsafe { fe.ov_table.get_unchecked((key >> 57) as usize) };
+        if pe.key == key && pe.n_mops <= 8 && wi <= pe.covered_hi {
+            if pe.n_mops == 0 {
+                unsafe {
+                    *fe.sleep_soa.ov_ob.get_unchecked_mut(ss) = i16::MAX;
+                    *fe.sleep_soa.ov_oa.get_unchecked_mut(ss) = i16::MIN;
+                    *fe.sleep_soa.ov_cov.get_unchecked_mut(ss) = pe.covered_hi.min(i16::MAX as i32) as i16;
+                }
+                return Some(num1.min(d_op));
+            }
+            if pe.n_mops == 1 {
+                let (ob, oa) = unsafe { *pe.mops.get_unchecked(0) };
+                unsafe {
+                    *fe.sleep_soa.ov_ob.get_unchecked_mut(ss) = ob;
+                    *fe.sleep_soa.ov_oa.get_unchecked_mut(ss) = oa;
+                    *fe.sleep_soa.ov_cov.get_unchecked_mut(ss) = pe.covered_hi.min(i16::MAX as i32) as i16;
+                }
+                return Some(if wi >= ob as i32 && wi < oa as i32 {
+                    (a + oa as i64).min(d_op)
+                } else {
+                    num1.min(d_op)
+                });
+            }
+            let max_rel = (d_op - a).min(i32::MAX as i64) as i32;
+            return Some(a + pe.lookup(wi, max_rel) as i64);
+        }
+        let slot = ((key ^ (wi as i64 as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15)) >> 54) as usize;
+        let e = unsafe { *fe.ov_memo.get_unchecked(slot) };
+        if e.0 == key && e.1 == wi {
+            Some(a + e.2 as i64)
+        } else {
+            None
         }
     }
 
@@ -92750,75 +92964,33 @@ mod fast_exec {
         }
         let timer_at_num1 = sim.current_time + sim.op_duration >= next_t;
         let mut r = g;
-        let mut cached_key: u64 = 0;
-        let mut cached_cov_hi: i32 = -1;
-        let mut cached_n_mops: u8 = 255;
-        let mut cached_ob: i32 = i32::MAX;
-        let mut cached_oa: i32 = i32::MIN;
-        let mut cached_pe_ptr: *const OvProfile = std::ptr::null();
         let mut over_mask = fe.over_mask;
         let mut sleeper_dirty = fe.m_sleeper_dirty;
         let mut slow_mask = 0u64;
         let mut power_ops = 0i64;
         let mut rem = over_mask;
-        let slot_ptr = fe.sleeper_slot.as_ptr();
-        let ovk_ptr = fe.sleeper_ov_key.as_mut_ptr();
-        let dp_ptr = fe.drone_ptrs.as_ptr();
-        let ov_tbl_ptr = fe.ov_table.as_ptr();
-        let soa_ptr = &mut *fe.sleep_soa as *mut SleepHotSoa;
 
         #[cfg(target_arch = "x86_64")]
-        if USE_AVX2 && timer_at_num1 && fe.drones.len() <= 64 && num >= 0 && num < 0x6fff_0000 {
+        if USE_AVX2
+            && timer_at_num1
+            && fe.drones.len() <= 64
+            && num >= 0
+            && num < 0x6fff_0000
+            && (rem & (rem - 1)) != 0
+        {
             let hot_len = fe.cell_sleep_hot.len();
-            if hot_len >= 8 && rem.count_ones() >= 8 {
-                let si0 = rem.trailing_zeros() as usize;
-                let mut key0 = unsafe { *ovk_ptr.add(si0) };
-                if key0 == 0 {
-                    let s0 = unsafe { *slot_ptr.add(si0) };
-                    if s0 != 0xFF {
-                        let dp = unsafe { *dp_ptr.add(si0) };
-                        if !dp.is_null() {
-                            let hp = unsafe { *(*soa_ptr).p.get_unchecked(s0 as usize) } as i64;
-                            key0 = get_or_compute_ov_key(unsafe { &mut *dp }, hp);
-                            if key0 != 0 {
-                                unsafe { *ovk_ptr.add(si0) = key0; }
-                            }
-                        }
-                    }
-                }
-                if key0 != 0 {
-                    let pe0 = unsafe { &*ov_tbl_ptr.add((key0 >> 57) as usize) };
-                    if pe0.key == key0 && pe0.n_mops <= 1 {
-                        let (mop_ob, mop_oa) = if pe0.n_mops == 1 {
-                            let m0 = unsafe { *pe0.mops.get_unchecked(0) };
-                            (m0.0 as i32, m0.1 as i32)
-                        } else {
-                            (i32::MAX, i32::MIN)
-                        };
-                        cached_key = key0;
-                        cached_cov_hi = pe0.covered_hi;
-                        cached_n_mops = pe0.n_mops;
-                        cached_ob = mop_ob;
-                        cached_oa = mop_oa;
-                        cached_pe_ptr = pe0 as *const OvProfile;
-                        unsafe {
-                            end_chunk_ov_batch_n01_avx2(
-                                &mut *soa_ptr,
-                                ovk_ptr as *const u64,
-                                hot_len,
-                                num,
-                                key0,
-                                pe0.covered_hi,
-                                mop_ob,
-                                mop_oa,
-                                &mut rem,
-                                &mut over_mask,
-                                &mut sleeper_dirty,
-                                &mut power_ops,
-                                &mut r,
-                            );
-                        }
-                    }
+            if hot_len >= 2 {
+                unsafe {
+                    end_chunk_ov_batch_soa_avx2(
+                        &mut fe.sleep_soa,
+                        hot_len,
+                        num,
+                        &mut rem,
+                        &mut over_mask,
+                        &mut sleeper_dirty,
+                        &mut power_ops,
+                        &mut r,
+                    );
                 }
             }
         }
@@ -92827,110 +92999,63 @@ mod fast_exec {
             let si = rem.trailing_zeros() as usize;
             let bit = 1u64 << si;
             rem &= rem - 1;
-            let s_slot = unsafe { *slot_ptr.add(si) };
+            let s_slot = unsafe { *fe.sleeper_slot.get_unchecked(si) };
             let mut fast_handled = false;
             if s_slot != 0xFF {
                 let ss = s_slot as usize;
-                let h_flags = unsafe { *(*soa_ptr).flags.get_unchecked(ss) };
+                let h_flags = unsafe { *fe.sleep_soa.flags.get_unchecked(ss) };
                 if (h_flags & 4) == 0 {
-                    let d_vo = unsafe { *(*soa_ptr).virt_over.get_unchecked(ss) } as i64;
+                    let d_vo = unsafe { *fe.sleep_soa.virt_over.get_unchecked(ss) } as i64;
                     if d_vo == 0 {
                         over_mask &= !bit;
                         fast_handled = true;
                     } else {
-                        let d_op = unsafe { *(*soa_ptr).anchor.get_unchecked(ss) } as i64;
+                        let d_op = unsafe { *fe.sleep_soa.anchor.get_unchecked(ss) } as i64;
                         let held = d_op - d_vo;
-                        let vi = unsafe { *(*soa_ptr).virt_i.get_unchecked(ss) } as usize;
+                        let vi = unsafe { *fe.sleep_soa.virt_i.get_unchecked(ss) } as usize;
                         if vi == 0 {
                             if held < r { r = held; }
                             fast_handled = true;
                         } else {
-                            let mut key = unsafe { *ovk_ptr.add(si) };
-                            if key == 0 {
-                                let dp = unsafe { *dp_ptr.add(si) };
-                                if !dp.is_null() {
-                                    let d = unsafe { &mut *dp };
-                                    let hp = unsafe { *(*soa_ptr).p.get_unchecked(ss) } as i64;
-                                    key = get_or_compute_ov_key(d, hp);
-                                    if key != 0 {
-                                        unsafe { *ovk_ptr.add(si) = key; }
-                                    }
-                                }
-                            }
-                            if key != 0 {
-                                let h_pn = unsafe { *(*soa_ptr).pn.get_unchecked(ss) } as usize;
-                                let ro_vi = if vi + 1 == h_pn {
-                                    unsafe { *(*soa_ptr).lead.get_unchecked(ss) as i64 }
-                                } else if vi == 1 {
-                                    unsafe { *(*soa_ptr).r1.get_unchecked(ss) as i64 }
-                                } else {
-                                    unsafe { *fe.cell_sleepers.get_unchecked(ss).rel_ops.get_unchecked(vi - 1) as i64 }
-                                };
-                                let a = d_op - ro_vi;
-                                let w = num - a;
-                                if w >= 0 && w < i32::MAX as i64 {
-                                    let wi = w as i32;
-                                    let s2_opt = if key == cached_key && cached_n_mops <= 1 && wi <= cached_cov_hi {
-                                        if cached_n_mops == 0 || wi < cached_ob || wi >= cached_oa {
-                                            Some(num1.min(d_op))
-                                        } else {
-                                            Some((a + cached_oa as i64).min(d_op))
-                                        }
+                            let h_pn = unsafe { *fe.sleep_soa.pn.get_unchecked(ss) } as usize;
+                            let ro_vi = if vi + 1 == h_pn {
+                                unsafe { *fe.sleep_soa.lead.get_unchecked(ss) as i64 }
+                            } else if vi == 1 {
+                                unsafe { *fe.sleep_soa.r1.get_unchecked(ss) as i64 }
+                            } else {
+                                unsafe { *fe.cell_sleepers.get_unchecked(ss).rel_ops.get_unchecked(vi - 1) as i64 }
+                            };
+                            let a = d_op - ro_vi;
+                            let w = num - a;
+                            if w >= 0 && w < i32::MAX as i64 {
+                                let wi = w as i32;
+                                let cov = unsafe { *fe.sleep_soa.ov_cov.get_unchecked(ss) } as i32;
+                                let s2_opt = if wi <= cov {
+                                    let ob = unsafe { *fe.sleep_soa.ov_ob.get_unchecked(ss) } as i32;
+                                    let oa = unsafe { *fe.sleep_soa.ov_oa.get_unchecked(ss) } as i32;
+                                    Some(if wi >= ob && wi < oa {
+                                        (a + oa as i64).min(d_op)
                                     } else {
-                                        let pe_ptr = if key == cached_key {
-                                            cached_pe_ptr
-                                        } else {
-                                            unsafe { ov_tbl_ptr.add((key >> 57) as usize) }
-                                        };
-                                        let pe = unsafe { &*pe_ptr };
-                                        if pe.key == key && pe.n_mops <= 8 && wi <= pe.covered_hi {
-                                            cached_key = key;
-                                            cached_cov_hi = pe.covered_hi;
-                                            cached_n_mops = pe.n_mops;
-                                            cached_pe_ptr = pe_ptr;
-                                            if pe.n_mops == 0 {
-                                                cached_ob = i32::MAX;
-                                                cached_oa = i32::MIN;
-                                                Some(num1.min(d_op))
-                                            } else if pe.n_mops == 1 {
-                                                let (ob, oa) = unsafe { *pe.mops.get_unchecked(0) };
-                                                cached_ob = ob as i32;
-                                                cached_oa = oa as i32;
-                                                if wi >= cached_ob && wi < cached_oa {
-                                                    Some((a + cached_oa as i64).min(d_op))
-                                                } else {
-                                                    Some(num1.min(d_op))
-                                                }
-                                            } else {
-                                                let max_rel = (d_op - a).min(i32::MAX as i64) as i32;
-                                                Some(a + pe.lookup(wi, max_rel) as i64)
-                                            }
-                                        } else {
-                                            let slot = ((key ^ (w as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15)) >> 54) as usize;
-                                            let e = unsafe { *fe.ov_memo.get_unchecked(slot) };
-                                            if e.0 == key && e.1 == wi {
-                                                Some(a + e.2 as i64)
-                                            } else {
-                                                None
+                                        num1.min(d_op)
+                                    })
+                                } else {
+                                    end_chunk_ov_lookup_miss(fe, ss, si, num1, a, d_op, wi)
+                                };
+                                if let Some(s2) = s2_opt {
+                                    if s2 > num && s2 >= held && s2 <= d_op {
+                                        if s2 > held {
+                                            power_ops += s2 - held;
+                                            let new_vo = (d_op - s2) as u16;
+                                            unsafe { *fe.sleep_soa.virt_over.get_unchecked_mut(ss) = new_vo; }
+                                            sleeper_dirty |= bit;
+                                            if new_vo == 0 {
+                                                over_mask &= !bit;
                                             }
                                         }
-                                    };
-                                    if let Some(s2) = s2_opt {
-                                        if s2 > num && s2 >= held && s2 <= d_op {
-                                            if s2 > held {
-                                                power_ops += s2 - held;
-                                                let new_vo = (d_op - s2) as u16;
-                                                unsafe { *(*soa_ptr).virt_over.get_unchecked_mut(ss) = new_vo; }
-                                                sleeper_dirty |= bit;
-                                                if new_vo == 0 {
-                                                    over_mask &= !bit;
-                                                }
-                                            }
-                                            if s2 < r {
-                                                r = s2;
-                                            }
-                                            fast_handled = true;
+                                        if s2 < r {
+                                            r = s2;
                                         }
+                                        fast_handled = true;
                                     }
                                 }
                             }
