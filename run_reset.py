@@ -1050,7 +1050,7 @@ def e_3_c0g_w(goal, per, cost, g0):
 								else:
 									med_st = 0
 							if med_st == 2:
-								intr, _mt, med_ci, med_q, med_nq2, med_v0, med_lb, med_rem, med_par, med_best_s, med_best_v = mz_med_b2(med_cands, med_ci, med_q, med_nq2, med_v0, med_lb, med_rem, med_par, med_best_s, med_best_v, own, ap_p, t, False, None, True, d2mv)
+								intr, _mt, med_ci, med_q, med_nq2, med_v0, med_lb, med_rem, med_par, med_best_s, med_best_v = mz_med_b2(med_cands, med_ci, med_q, med_nq2, med_v0, med_lb, med_rem, med_par, med_best_s, med_best_v, own, ap_p, t, False, None, True)
 								if intr:
 									pref_t = _mt
 									continue
@@ -1630,13 +1630,13 @@ def _run_3x3():
 					break
 				wv = get_water()
 				ok_w = True
-				if wv < 0.65:
+				if wv < 0.607:
 					if use_item(ITEM_WATER):
 						wv += 0.25
-						if wv < 0.65:
+						if wv < 0.607:
 							if use_item(ITEM_WATER):
 								wv += 0.25
-					ok_w = wv >= 0.65
+					ok_w = wv >= 0.607
 				if ok_w:
 					if ih <= 250:
 						e_o_h10()
@@ -1662,10 +1662,10 @@ def _run_3x3():
 					break
 				wv = get_water()
 				ok_w = True
-				if wv < 0.65:
+				if wv < 0.607:
 					if use_item(ITEM_WATER):
 						wv += 0.25
-					ok_w = wv >= 0.65
+					ok_w = wv >= 0.607
 				if ok_w:
 					if ih <= 200:
 						e_o_h10()
@@ -1817,10 +1817,10 @@ def _run_3x3():
 				break
 			wv = get_water()
 			ok_w = True
-			if wv < 0.65:
+			if wv < 0.607:
 				if use_item(ITEM_WATER):
 					wv += 0.25
-				ok_w = wv >= 0.65
+				ok_w = wv >= 0.607
 			if ok_w:
 				if ih <= 1000:
 					e_o_h10()
@@ -7777,19 +7777,23 @@ def mz_walk_off(cur, c, t, via_lim, ap_p, dmv, paths, lm=None, own=None):
 		if c in ap_p:
 			ap = ap_p[c]
 			if cur in ap:
-				nd = ap[cur]
-				while nd:
-					nd, rm, fm = nd
-					move(rm)
+				u = cur
+				p = ap[u]
+				while p >= 0:
+					move(dmv[p - u])
+					u = p
+					p = ap[u]
 				return c, False, None, False, None
 		if cur in ap_p:
 			ap = ap_p[cur]
 			if c in ap:
 				st = None
-				nd = ap[c]
-				while nd:
-					nd, rm, fm = nd
-					st = fm, st
+				u = c
+				p = ap[u]
+				while p >= 0:
+					st = dmv[u - p], st
+					u = p
+					p = ap[u]
 				while st:
 					mv, st = st
 					move(mv)
@@ -9162,7 +9166,7 @@ def mz_wait_md(goal, per, cost, g0):
 								else:
 									med_st = 0
 							if med_st == 2:
-								intr, _mt, med_ci, med_q, med_nq2, med_v0, med_lb, med_rem, med_par, med_best_s, med_best_v = mz_med_b2(med_cands, med_ci, med_q, med_nq2, med_v0, med_lb, med_rem, med_par, med_best_s, med_best_v, own, ap_p, t, False, None, False, d2mv)
+								intr, _mt, med_ci, med_q, med_nq2, med_v0, med_lb, med_rem, med_par, med_best_s, med_best_v = mz_med_b2(med_cands, med_ci, med_q, med_nq2, med_v0, med_lb, med_rem, med_par, med_best_s, med_best_v, own, ap_p, t, False, None, False)
 								if intr:
 									pref_t = _mt
 									continue
@@ -9842,7 +9846,7 @@ def mz_serve3(goal, per, cost, g0, park):
 								m_cont = MAZE_MAP_IS_COMPLETE and not chk_md and not sp_chk
 								if m_cont:
 									mwake, mw_dirty = _free_slot_19(mwake, mw_dirty, own_t, race_p)
-								intr, _mt, med_ci, med_q, med_nq2, med_v0, med_lb, med_rem, med_par, med_best_s, med_best_v = mz_med_b2(med_cands, med_ci, med_q, med_nq2, med_v0, med_lb, med_rem, med_par, med_best_s, med_best_v, own, ap_p, t, m_cont, mwake, False, d2mv)
+								intr, _mt, med_ci, med_q, med_nq2, med_v0, med_lb, med_rem, med_par, med_best_s, med_best_v = mz_med_b2(med_cands, med_ci, med_q, med_nq2, med_v0, med_lb, med_rem, med_par, med_best_s, med_best_v, own, ap_p, t, m_cont, mwake, False)
 								if intr:
 									if m_cont:
 										t = _mt
@@ -10149,7 +10153,7 @@ def mz_park():
 	MAZE_WAITING_TILE = pb
 	MAZE_PATHS_NEED_REBUILD = True
 	MAZE_SHORTEST_PATHS = {}
-def mz_med_b2(med_cands, med_ci, med_q, med_nq2, med_v0, med_lb, med_rem, med_par, med_best_s, med_best_v, own, ap_p, t, m_cont, mwake, per_lvl, d2mv):
+def mz_med_b2(med_cands, med_ci, med_q, med_nq2, med_v0, med_lb, med_rem, med_par, med_best_s, med_best_v, own, ap_p, t, m_cont, mwake, per_lvl):
 	ad = MAZE_OPEN_NEIGHBORS
 	own_m1 = len(own) - 1
 	mc_n = len(med_cands)
@@ -10166,16 +10170,14 @@ def mz_med_b2(med_cands, med_ci, med_q, med_nq2, med_v0, med_lb, med_rem, med_pa
 			med_v0 = med_cands[med_ci]
 			med_lb = own_m1
 			med_rem = own_m1
-			med_par = {med_v0: None}
+			med_par = {med_v0: -1}
 			if med_lb >= med_best_s:
 				pruned = True
 			else:
 				med_q = None
 				for loc_y in ad[med_v0]:
-					fm, rm, u = d2mv[loc_y - med_v0]
-					nd = None, rm, fm
-					med_par[loc_y] = nd
-					med_q = loc_y, nd, med_q
+					med_par[loc_y] = med_v0
+					med_q = loc_y, med_q
 					if loc_y in own:
 						med_rem -= 1
 				if med_rem:
@@ -10192,13 +10194,11 @@ def mz_med_b2(med_cands, med_ci, med_q, med_nq2, med_v0, med_lb, med_rem, med_pa
 					if loc_t3 not in t1:
 						return True, loc_t3, med_ci, med_q, med_nq2, med_v0, med_lb, med_rem, med_par, med_best_s, med_best_v
 					while med_q:
-						loc_x, xnd, med_q = med_q
+						loc_x, med_q = med_q
 						for loc_y in ad[loc_x]:
 							if loc_y not in med_par:
-								fm, rm, u = d2mv[loc_y - loc_x]
-								ynd = xnd, rm, fm
-								med_par[loc_y] = ynd
-								med_nq2 = loc_y, ynd, med_nq2
+								med_par[loc_y] = loc_x
+								med_nq2 = loc_y, med_nq2
 								if loc_y in own:
 									med_rem -= 1
 				elif m_cont:
@@ -10206,13 +10206,11 @@ def mz_med_b2(med_cands, med_ci, med_q, med_nq2, med_v0, med_lb, med_rem, med_pa
 						loc_t3 = measure()
 						if loc_t3 in mwake:
 							return True, loc_t3, med_ci, med_q, med_nq2, med_v0, med_lb, med_rem, med_par, med_best_s, med_best_v
-						loc_x, xnd, med_q = med_q
+						loc_x, med_q = med_q
 						for loc_y in ad[loc_x]:
 							if loc_y not in med_par:
-								fm, rm, u = d2mv[loc_y - loc_x]
-								ynd = xnd, rm, fm
-								med_par[loc_y] = ynd
-								med_nq2 = loc_y, ynd, med_nq2
+								med_par[loc_y] = loc_x
+								med_nq2 = loc_y, med_nq2
 								if loc_y in own:
 									med_rem -= 1
 				else:
@@ -10220,13 +10218,11 @@ def mz_med_b2(med_cands, med_ci, med_q, med_nq2, med_v0, med_lb, med_rem, med_pa
 						loc_t3 = measure()
 						if loc_t3 not in t1:
 							return True, loc_t3, med_ci, med_q, med_nq2, med_v0, med_lb, med_rem, med_par, med_best_s, med_best_v
-						loc_x, xnd, med_q = med_q
+						loc_x, med_q = med_q
 						for loc_y in ad[loc_x]:
 							if loc_y not in med_par:
-								fm, rm, u = d2mv[loc_y - loc_x]
-								ynd = xnd, rm, fm
-								med_par[loc_y] = ynd
-								med_nq2 = loc_y, ynd, med_nq2
+								med_par[loc_y] = loc_x
+								med_nq2 = loc_y, med_nq2
 								if loc_y in own:
 									med_rem -= 1
 				if not med_rem:
@@ -10724,6 +10720,8 @@ def pk_pass(L, Lm1, wwg, seed, i, n, a, first, pdir_init, all_t2, start_at, gxy,
 				return -1
 		todo = nt
 		lt = len(todo)
+	if n >= 16 and lt > 1 and len(gxy[todo[-1][1] - ax]) < len(gxy[todo[0][1] - ax]):
+		todo = todo[::-1]
 	while lt > 1:
 		nt = []
 		for item in todo:
