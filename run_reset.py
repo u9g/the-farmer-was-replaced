@@ -582,7 +582,7 @@ def e_3_c2_c0(lp_q, lp_i, lp_p, lp_fp, lp_rp, home, hx, hy, n, n1, nn_n, own, ow
 				lp_p[y] = py, ry, lpx1
 				if do_fr:
 					if y in own:
-						if lpx < 7:
+						if lpx < (7, 12)[n == 12]:
 							lp_fp[(y % n, y // n)] = y, py, ry
 					elif lpx < race:
 						lp_rp[(y % n, y // n)] = py
@@ -815,7 +815,7 @@ def e_3_c0g_w(goal, per, cost, g0):
 					if c in paths:
 						pk, crp, lpk = paths[c]
 						has_crp = True
-						if lpk <= 9:
+						if lpk <= 14:
 							for d in pk:
 								move(d)
 							cur = c
@@ -1362,7 +1362,7 @@ def mz1d_fch(pnd, c, pd, n, dc, do_f):
 def e_3_t1_hi(seed):
 	if num_items(ITEM_WOOD) < 32 or num_items(ITEM_HAY) < 32:
 		return False
-	for iter_idx in (0, 1):
+	for iter_idx in range(6):
 		if plant(ENTITY_CARROT):
 			while get_water() < 0.75 and num_items(ITEM_WATER):
 				use_item(ITEM_WATER)
@@ -1539,7 +1539,7 @@ def _run_3x3():
 					else:
 						plant(ENTITY_BUSH)
 					move(North)
-				if t1 or num_items(ITEM_WOOD) < 53 or num_items(ITEM_CARROT) >= 70:
+				if t1 or num_items(ITEM_WOOD) < 53 or num_items(ITEM_CARROT) >= 70 or num_items(ITEM_HAY) < 1:
 					break
 			if t1:
 				break
@@ -8611,8 +8611,7 @@ def sun_cut2(drone_index, total_drones, cut_args):
 								power_deficit_offset = level_power_target - effective_power
 				else:
 					while get_time() < level_start_time:
-						if total_drones >= 16 and level_start_time - get_time() >= 1.03 and num_items(ITEM_POWER) > 1.0:
-							do_a_flip()
+						pass
 			if is_plain_cut_mode:
 				if is_pre_pumpkin_mode:
 					if not sun_wt_e():
@@ -9348,7 +9347,7 @@ def pk_replant(current_crop, still_unripe, tile_entry, is_multi_round, initial_p
 		if still_unripe != None:
 			still_unripe.append(tile_entry)
 		return 1
-	if not is_small_farm and e_3_t1_hi(16):
+	if e_3_t1_hi(16):
 		if still_unripe != None:
 			still_unripe.append(tile_entry)
 		return 1
@@ -9553,7 +9552,7 @@ def pk_pass(L, Lm1, wwg, seed, i, n, a, first, pdir_init, all_t2, start_at, gxy,
 			if e != ENTITY_PUMPKIN:
 				if e == ENTITY_DEAD_PUMPKIN:
 					if not plant(ENTITY_PUMPKIN):
-						if n < 12 or not e_3_t1_hi(seed):
+						if not e_3_t1_hi(seed):
 							return -1
 				else:
 					if e:
@@ -9566,7 +9565,7 @@ def pk_pass(L, Lm1, wwg, seed, i, n, a, first, pdir_init, all_t2, start_at, gxy,
 					if num_items(ITEM_CARROT) < seed:
 						if get_ground_type() != GROUND_SOIL:
 							till()
-						if n < 12 or not e_3_t1_hi(seed):
+						if not e_3_t1_hi(seed):
 							return -1
 					else:
 						if get_ground_type() != GROUND_SOIL:
@@ -9590,14 +9589,14 @@ def pk_pass(L, Lm1, wwg, seed, i, n, a, first, pdir_init, all_t2, start_at, gxy,
 			pm2 = 0.15
 		for d_m in ps:
 			if not plant(ENTITY_PUMPKIN):
-				if n < 12 or not e_3_t1_hi(seed):
+				if not e_3_t1_hi(seed):
 					return -1
 			if get_water() < pm2:
 				if num_items(ITEM_WATER) >= wwg:
 					use_item(ITEM_WATER)
 			move(d_m)
 		if not plant(ENTITY_PUMPKIN):
-			if n < 12 or not e_3_t1_hi(seed):
+			if not e_3_t1_hi(seed):
 				return -1
 		if get_water() < pm2:
 			if num_items(ITEM_WATER) >= wwg:
@@ -12134,7 +12133,7 @@ def b3_job12(i, d, a):
 			V = [v0, v1, v2, v3, v4, v5, v6, v7, v8, v9, v10, v11, v12, v13, v14]
 			wl = [False, True, True, True, True, True, True, True]
 			b3_wl12_fn(8, f0, ks0, V, wl, 0, False)
-		gt += 0.025
+		gt += 0.065
 		if wm == 2 or wm == 1 and not (r == rm1 and (i == 1 or i == 3)):
 			go_n(wf[0], wf[1], n)
 			while get_entity_type() != ENTITY_CACTUS:
@@ -13938,10 +13937,13 @@ def maze_round(requested_size, gold_goal):
 	drone_count = min(max_drones(), maze_size * maze_size)
 	should_park = drone_count >= 2
 	start_tiles = mz_starts(maze_size, drone_count)
+	_nc8 = maze_size == 8 and drone_count == 2
+	_cx0 = (0, get_pos_x())[_nc8]
+	_cy0 = (0, get_pos_y())[_nc8]
 	start_distances = []
 	for drone_index in range(len(start_tiles)):
-		start_x = start_tiles[drone_index] % maze_size
-		start_y = start_tiles[drone_index] // maze_size
+		start_x = abs(start_tiles[drone_index] % maze_size - _cx0)
+		start_y = abs(start_tiles[drone_index] // maze_size - _cy0)
 		start_distances.append(min(start_x, maze_size - start_x) + min(start_y, maze_size - start_y))
 	spawn_order = list(range(1, len(start_tiles)))
 	for oi in range(len(spawn_order)):
@@ -13961,7 +13963,8 @@ def maze_round(requested_size, gold_goal):
 		start_tile_owners = {}
 		for drone_index in range(len(start_tiles)):
 			start_tile_owners[start_tiles[drone_index]] = drone_index
-	clear()
+	if not _nc8:
+		clear()
 	if num_items(ITEM_POWER) > 0:
 		step_seconds *= (0.50, 0.55)[is_life]
 	spawn_start_time = get_time()
@@ -13990,6 +13993,10 @@ def maze_round(requested_size, gold_goal):
 	maze_ready_time = max(maze_ready_time, get_time() + step_seconds * start_distances[0])
 	root_tile = start_tiles[0]
 	go_n(root_tile % maze_size, root_tile // maze_size, maze_size)
+	if _nc8:
+		_et0 = get_entity_type()
+		if _et0 and _et0 != ENTITY_GRASS:
+			harvest()
 	plant(ENTITY_BUSH)
 	while get_time() < maze_ready_time:
 		continue
