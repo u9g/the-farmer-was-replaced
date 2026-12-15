@@ -5697,6 +5697,14 @@ def sun_plant2(i, d, wet, b):
 					harvest()
 				plant(ENTITY_SUNFLOWER)
 			m = measure()
+			if c3 and m and num_items(ITEM_CARROT) > 400:
+				_rr = 0
+				while m and (len(by[m]) >= 3 or len(by[m]) >= 2 and k_col < 2) and _rr < 10:
+					harvest()
+					if not plant(ENTITY_SUNFLOWER):
+						break
+					m = measure()
+					_rr += 1
 			w_cur = get_water()
 			if m:
 				if is_w3:
@@ -5890,8 +5898,7 @@ def sun_cut2(drone_index, total_drones, cut_args):
 	if chain_carrot_round:
 		if drone_index == pe_d:
 			go_n(pe_xy[0], pe_xy[1], farm_size)
-			till()
-			till()
+			harvest()
 			pe_d = -1
 		preplanted_carrots = []
 		tile_states = {}
@@ -10633,7 +10640,7 @@ def pk_pass(L, Lm1, wwg, seed, i, n, a, first, pdir_init, all_t2, start_at, gxy,
 			ft = 3.6 - min(1.0, num_items(ITEM_FERTILIZER) / (a * 5.0))
 	elif n == 12:
 		if L > 16:
-			ft = 3.0
+			ft = 1.8
 			w_rep = 0.0
 		else:
 			r = a
@@ -10643,7 +10650,7 @@ def pk_pass(L, Lm1, wwg, seed, i, n, a, first, pdir_init, all_t2, start_at, gxy,
 	elif n == 8:
 		ft = 1.8
 		if L == 16:
-			ft = 2.2
+			ft = (2.2, 1.6)[num_unlocked(UNLOCK_PUMPKINS) >= 4]
 	else:
 		ft = 2.0
 	tf = t0 + ft
