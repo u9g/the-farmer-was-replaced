@@ -8534,9 +8534,7 @@ def mh_ub_wc(c, idx, car_q_all, car_wat, ce_t, co_g, tw_iw, y_car, y_tree, y_bus
 	else:
 		mh_ub_tr(idx, ce_t, tw_iw, y_tree, loc_o, ce, co, wt, req, reqc, det)
 def mh_kp(idx, req, reqc, wt):
-	rc = req[idx]
-	if not wt[rc]:
-		wt[rc] = reqc[idx]
+	wt[req[idx]] = reqc[idx]
 def mh_g10(t5m):
 	for rr in LOOP_RANGE_10:
 		cmp = get_companion()
