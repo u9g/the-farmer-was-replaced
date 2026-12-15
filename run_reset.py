@@ -1021,78 +1021,13 @@ def e_3_c0g_w(goal, per, cost, g0):
 										pref_t = m1_r[1]
 										continue
 									med_cands, med_best_s = m1_r
-									med_ci = 0
-									med_q = None
-									med_best_v = home
-									med_st = 2
+									med_ci, med_q, med_nq2, med_v0, med_lb, med_rem, med_par, med_best_v, med_st = 0, None, None, 0, 0, 0, None, home, 2
 								else:
 									med_st = 0
 							if med_st == 2:
-								ad = MAZE_OPEN_NEIGHBORS
-								intr = False
-								own_m1 = len(own) - 1
-								mc_n = len(med_cands)
-								t1 = {t: 1}
-								while med_ci < mc_n:
-									pruned = False
-									if not med_q:
-										med_v0 = med_cands[med_ci]
-										med_lb = own_m1
-										med_rem = own_m1
-										med_par = {med_v0: -1}
-										if med_lb >= med_best_s:
-											pruned = True
-										else:
-											med_q = None
-											for loc_y in ad[med_v0]:
-												med_par[loc_y] = med_v0
-												med_q = loc_y, med_q
-												if loc_y in own:
-													med_rem -= 1
-											if med_rem:
-												med_lb += med_rem
-												if med_lb >= med_best_s:
-													pruned = True
-											else:
-												med_q = None
-											med_nq2 = None
-									if not pruned:
-										while med_q:
-											loc_t3 = measure()
-											if loc_t3 not in t1:
-												pref_t = loc_t3
-												intr = True
-												break
-											while med_q:
-												loc_x, med_q = med_q
-												for loc_y in ad[loc_x]:
-													if loc_y not in med_par:
-														med_par[loc_y] = loc_x
-														med_nq2 = loc_y, med_nq2
-														if loc_y in own:
-															med_rem -= 1
-															if not med_rem:
-																med_q = None
-																break
-											if not med_rem:
-												break
-											med_lb += med_rem
-											if med_lb >= med_best_s:
-												pruned = True
-												break
-											med_q = med_nq2
-											med_nq2 = None
-										if intr:
-											break
-									ap_p[med_v0] = med_par
-									if not pruned:
-										if not med_rem:
-											if med_lb < med_best_s:
-												med_best_s = med_lb
-												med_best_v = med_v0
-									med_q = None
-									med_ci += 1
+								intr, _mt, med_ci, med_q, med_nq2, med_v0, med_lb, med_rem, med_par, med_best_s, med_best_v = mz_med_b2(med_cands, med_ci, med_q, med_nq2, med_v0, med_lb, med_rem, med_par, med_best_s, med_best_v, own, ap_p, t, False, None, True)
 								if intr:
+									pref_t = _mt
 									continue
 								if med_best_v != home:
 									if med_best_v in paths:
@@ -6183,10 +6118,6 @@ def mz_open_dirs(x, cand, prb, tm, adj, ax):
 				if y not in MAZE_TILE_DEPTH:
 					MAZE_TILE_DEPTH[y] = MAZE_TILE_DEPTH[x] + 1
 					MAZE_PARENT_DIR[y] = bd, d, x
-				if x in MAZE_SHORTEST_PATHS:
-					px, rx, lx = MAZE_SHORTEST_PATHS[x]
-					if lx < MAZE_RACE_DISTANCE:
-						MAZE_SHORTEST_PATHS[y] = px + [d], (bd, x, rx), lx + 1
 		else:
 			keep.append(d)
 	prb[x] = keep
@@ -6248,10 +6179,6 @@ def mz_try_cell(x, prb, tm, n, n1, nn_n):
 				if y not in MAZE_TILE_DEPTH:
 					MAZE_TILE_DEPTH[y] = MAZE_TILE_DEPTH[x] + 1
 					MAZE_PARENT_DIR[y] = bd, d, x
-				if x in MAZE_SHORTEST_PATHS:
-					pxs, rx, lx = MAZE_SHORTEST_PATHS[x]
-					if lx < MAZE_RACE_DISTANCE:
-						MAZE_SHORTEST_PATHS[y] = pxs + [d], (bd, x, rx), lx + 1
 		return True
 	return False
 def mz_relax_bfs(wk, paths, race, own_t, d2mv, fast_p=None, race_p=None):
@@ -6649,35 +6576,81 @@ def mz_wait_md(goal, per, cost, g0):
 						_dx = tx - hx
 						if _dx < 0:
 							_dx = -_dx
-						if _dx <= 4:
+						if _dx <= 6:
 							_dy = ty - hy
 							if _dy < 0:
 								_dy = -_dy
 							_dm = _dx + _dy
-							if _dm <= 4:
-								if _dm > 1:
-									if g_now < lim_h4:
-										cur, _gs_got, _gs_wk, _gs_pt, _gs_mv = mz_greedy_sprint(cur, hx, hy, c, tx, ty, t, cost, 16, 15, 240, tm, prb, own_t, own_s, lim_h4)
-										if _gs_wk:
-											if not med_st:
-												if can_med:
-													med_st = 1
-											if _gs_pt or measure() in own_t:
-												pend_wk += _gs_wk
-												MAZE_HAS_SHORTCUT_WALL = True
-											else:
-												_pr = mz_relax_bfs(_gs_wk, paths, 7, own_t, d2mv, fast_p, race_p)
-												if _pr:
-													pend_wk += _gs_wk
-													_gs_pt = _pr
-										if _gs_got:
-											g_now += per * _gs_got
-											last = -1
-										if _gs_pt:
-											pref_t = _gs_pt
-											continue
-										if _gs_mv:
-											continue
+							if _dm <= 6 and _dm > 1 and g_now < lim_h4:
+								_bn = -1
+								_bl = 6
+								for _nb in (c + 16, c - 16, c + 1, c - 1):
+									if _nb in paths and _nb not in prb and (_nb != c + 1 or tx < 15) and (_nb != c - 1 or tx) and paths[_nb][2] < _bl:
+										_bl, _bn = paths[_nb][2], _nb
+								if _bn >= 0:
+									_g0 = num_items(ITEM_GOLD)
+									_gs_got = 0
+									_gs_wk = None
+									_gs_pt = None
+									_gs_mv = False
+									if _g0 < lim_h4:
+										_t1 = {t: 1}
+										_hs = False
+										for _d in paths[_bn][0]:
+											if _hs and (num_items(ITEM_GOLD) != _g0 or measure() not in _t1):
+												break
+											move(_d)
+											_hs = True
+										cur = get_pos_x() + get_pos_y() * 16
+										_gs_mv = True
+										if cur == _bn:
+											if mz_try_cell(_bn, prb, tm, 16, 15, 240):
+												_gs_wk = [_bn]
+											if c in MAZE_OPEN_NEIGHBORS[_bn] and num_items(ITEM_GOLD) == _g0 and measure() in _t1:
+												_mc = dmv[c - _bn]
+												move(_mc)
+												cur = c
+												if num_items(ITEM_GOLD) == _g0 and can_harvest() and use_item(ITEM_WEIRD_SUBSTANCE, cost):
+													_gs_got = 1
+													if mz_try_cell(c, prb, tm, 16, 15, 240):
+														_gs_wk = [_bn, c]
+													_nt2 = measure()
+													if _nt2 in own_t:
+														_gs_pt = _nt2
+												if not _gs_pt:
+													move(tm[_mc][2])
+													cur = _bn
+										if not _gs_pt and cur != home and cur in paths:
+											cur, _wk2, _gs_pt = mz_wh_ab(cur, own_s, prb, tm, paths[cur][1], 16, 15, 240)
+											if _wk2:
+												if _gs_wk:
+													_gs_wk += _wk2
+												else:
+													_gs_wk = _wk2
+								elif _dm <= 4:
+									cur, _gs_got, _gs_wk, _gs_pt, _gs_mv = mz_greedy_sprint(cur, hx, hy, c, tx, ty, t, cost, 16, 15, 240, tm, prb, own_t, own_s, lim_h4)
+								else:
+									_gs_got, _gs_wk, _gs_pt, _gs_mv = 0, None, None, False
+								if _gs_wk:
+									if not med_st:
+										if can_med:
+											med_st = 1
+									if _gs_pt or measure() in own_t:
+										pend_wk += _gs_wk
+										MAZE_HAS_SHORTCUT_WALL = True
+									else:
+										_pr = mz_relax_bfs(_gs_wk, paths, 7, own_t, d2mv, fast_p, race_p)
+										if _pr:
+											pend_wk += _gs_wk
+											_gs_pt = _pr
+								if _gs_got:
+									g_now += per * _gs_got
+									last = -1
+								if _gs_pt:
+									pref_t = _gs_pt
+									continue
+								if _gs_mv:
+									continue
 						hgot = False
 						if home in prb:
 							hpr = prb[home]
@@ -6869,29 +6842,7 @@ def mz_wait_md(goal, per, cost, g0):
 						t = measure()
 						while t in lt1:
 							t = measure()
-						if t in fast_p:
-							c, fpk, frp = fast_p[t]
-							for d in fpk:
-								move(d)
-							if g_now >= goal_h4:
-								hr = mz_try_harv(goal_h, goal)
-								if hr < 2:
-									cur = c
-									if not hr:
-										return 0
-									continue
-							fok = use_item(ITEM_WEIRD_SUBSTANCE, cost)
-							did_f = True
-						elif t in race_p:
-							if g_now < lim_h4:
-								rab, rat, rok = mz_do_race(race_p[t], t, cost)
-								did_r = True
-							else:
-								pref_t = t
-								continue
-						else:
-							pref_t = t
-							continue
+						cfr = True
 					else:
 						t = measure()
 						while t in lt1:
@@ -8095,8 +8046,6 @@ def power_round():
 		if num_items(ITEM_CARROT) < total_tiles:
 			return
 	power_round2(total_tiles)
-def sun_get_dxt2(m):
-	return
 WRAP_DISTANCE_BY_SIZE = {4: (0, 1, 2, 1), 6: (0, 1, 2, 3, 2, 1), 8: (0, 1, 2, 3, 4, 3, 2, 1), 12: (0, 1, 2, 3, 4, 5, 6, 5, 4, 3, 2, 1), 16: (0, 1, 2, 3, 4, 5, 6, 7, 8, 7, 6, 5, 4, 3, 2, 1)}
 def sun_near(first_pos, second_pos, start_pos, farm_size):
 	return min((first_pos - start_pos) % farm_size, (start_pos - first_pos) % farm_size) < min((second_pos - start_pos) % farm_size, (start_pos - second_pos) % farm_size)
@@ -11345,8 +11294,6 @@ def b3_wl12_fn(m, fj, ks, V, wl, cur, use_ext):
 					continue
 				break
 			V[cur] = h
-def _free_slot_12():
-	pass
 def b3_w75(d_lo, d_hi, c, lo, hi):
 	if lo > c:
 		swap(d_lo)
@@ -12890,11 +12837,11 @@ def b3_job16(i, d, a):
 				w0 = num_items(ITEM_WEIRD_SUBSTANCE)
 			else:
 				_sh_pk = r == 0 and num_items(ITEM_PUMPKIN) < R * 1560
-				if w_fast:
+				if w_fast and not _sh_pk:
 					rl_f = 5
 					if rl == 1 or rl == 3:
 						rl_f = 0
-					c_pre = b3_pk_f3(r, rm1, gt, w0_r, wf_sh, rl_f, need_go and not _sh_pk, x0, y0)
+					c_pre = b3_pk_f3(r, rm1, gt, w0_r, wf_sh, rl_f, need_go, x0, y0)
 				else:
 					go_after = need_go and not _sh_pk
 					if go_after and gt - get_time() >= 0.08:
@@ -12906,11 +12853,11 @@ def b3_job16(i, d, a):
 					while get_time() < gt + 0.025:
 						continue
 					c_pre = num_items(ITEM_CACTUS)
+					pk_s = num_items(ITEM_PUMPKIN)
 					use_item(ITEM_WEIRD_SUBSTANCE)
 					if go_after:
 						go_n(x0, y0, n)
 				if _sh_pk:
-					pk_s = num_items(ITEM_PUMPKIN)
 					while num_items(ITEM_CACTUS) == c_pre:
 						pk_s = num_items(ITEM_PUMPKIN)
 					R = min(R, 1 + pk_s // 1560)
@@ -17972,6 +17919,10 @@ def farm(target_item, target_amount):
 					while get_time() < _rt:
 						continue
 					use_item(ITEM_WEIRD_SUBSTANCE, maze_weird_cost)
+					while get_entity_type() != ENTITY_HEDGE and get_entity_type() != ENTITY_TREASURE:
+						if get_entity_type() != ENTITY_BUSH:
+							plant(ENTITY_BUSH)
+						use_item(ITEM_WEIRD_SUBSTANCE, maze_weird_cost)
 					MAZE_STARTING_GOLD = num_items(ITEM_GOLD)
 					MAZE_START_TIME = get_time()
 					mz_after_exp_live(mz_explore_edges(0, start_tile_owners, 8, maze_weird_cost, target_amount, True), [(wh, False)], target_amount, get_time() + MAZE_MAX_SECONDS, 2, True)
