@@ -4816,10 +4816,7 @@ def need_vars():
 		if GOAL_WOOD_NOW >= 100000:
 			WOOD_EARLY_STOP_LIMIT = GOAL_WOOD_NOW - 26000
 		elif GOAL_WOOD_LOOKAHEAD == GOAL_WOOD_NOW:
-			if max_drones() <= 2:
-				WOOD_EARLY_STOP_LIMIT = GOAL_WOOD_NOW - 28000
-			else:
-				WOOD_EARLY_STOP_LIMIT = GOAL_WOOD_NOW - 8000
+			WOOD_EARLY_STOP_LIMIT = GOAL_WOOD_NOW - 8000
 MAZE_INIT_ORD = None
 MAZE_VOR8 = None
 MAZE_VOR8_ST = 0
@@ -8373,50 +8370,34 @@ def mh_init_8(di):
 			so.append((li, gx, gy, mv, pr))
 	MIXED_8X8_BLOCK_CACHE[di] = (s0, s1), ((bx0, by0), (bx0 + 2, by0 + 2)), loc, loc_o, bx0, by0, ((0, 1, s0), (1, 0, s1))
 def mh_init_12(c0):
-	c1 = c0 + 1
-	c2 = c0 + 2
-	p0 = c0 % 2
-	p1 = 1 - p0
+	di = c0 // 3
+	bx0 = di % 2 * 6
+	by0 = di // 2 * 6
 	E12 = ROW_PARITY_12X12_EVEN
 	O12 = ROW_PARITY_12X12_ODD
 	loc = [E12, O12, E12, O12, E12, O12, E12, O12, E12, O12, E12, O12]
-	for ci in (c0, c1, c2):
-		loc[ci] = list(loc[ci])
-	p = p0
+	for cx in range(bx0, bx0 + 6):
+		loc[cx] = list(loc[cx])
 	s0 = []
-	l0 = loc[c0]
-	for li in range(1, 12):
-		l0[li - 1] = li, p
-		s0.append((li, North, p))
-		p = 1 - p
-	l0[11] = 12, p
-	s0.append((12, East, p))
-	p = 1 - p
 	s1 = []
 	s2 = []
-	l1 = loc[c1]
-	l2 = loc[c2]
-	li = 13
-	for y in (11, 9, 7, 5, 3, 1):
-		sg = (s1, s2)[li >= 25]
-		l1[y] = li, p
-		sg.append((li, East, p))
-		p = 1 - p
+	li = 1
+	for oy in range(6):
+		pr = oy % 2
+		loc[bx0][by0 + oy] = li, pr
+		s0.append((li, (North, East)[oy == 5], pr))
 		li += 1
-		l2[y] = li, p
-		sg.append((li, South, p))
-		p = 1 - p
-		li += 1
-		l2[y - 1] = li, p
-		sg.append((li, West, p))
-		p = 1 - p
-		li += 1
-		l1[y - 1] = li, p
-		sg.append((li, (South, West)[y == 1], p))
-		p = 1 - p
-		li += 1
-	ss = (s0, s1, s2)
-	MIXED_12X12_STRIP_CACHE[c0] = ss, ((c0, 0), (c1, 11), (c1, 5)), loc, ((0, 1, s0), (1, 2, s1), (2, 0, s2))
+	for oy in (5, 4, 3, 2, 1, 0):
+		rev = oy % 2 == 0
+		xs = ((1, 2, 3, 4, 5), (5, 4, 3, 2, 1))[rev]
+		for j in range(5):
+			ox = xs[j]
+			pr = (ox + oy) % 2
+			loc[bx0 + ox][by0 + oy] = li, pr
+			mv = ((East, West)[rev], (South, West)[oy == 0])[j == 4]
+			(s0, s1, s2)[(li - 1) // 12].append((li, mv, pr))
+			li += 1
+	MIXED_12X12_STRIP_CACHE[c0] = (s0, s1, s2), ((bx0, by0), (bx0 + 4, by0 + 4), (bx0 + 2, by0 + 2)), loc, ((0, 1, s0), (1, 2, s1), (2, 0, s2))
 def mh_ub_car(idx, do_rr, car_wat, ce_t, y_car, loc, cs, wt, req, reqc, det):
 	global PENDING_CARROT_RESERVE
 	if get_ground_type() != GROUND_SOIL:
