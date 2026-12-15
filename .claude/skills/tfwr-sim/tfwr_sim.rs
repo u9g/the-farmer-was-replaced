@@ -45604,7 +45604,7 @@ mod fast_exec {
         use super::*;
         use std::sync::atomic::{AtomicU64, Ordering};
 
-        const MAGIC: &[u8; 8] = b"TFWRFP16";
+        const MAGIC: &[u8; 8] = b"TFWRFP17";
         // MAGIC(8) + key(16) + sizeof_finst(4) + alignof_finst(4) + meta_end(4) + insts_off(4) + insts_len(4) + lines_off(4) + lines_len(4) + reserved(4) + meta_chk(16)
         const HEADER_LEN: usize = 72;
         const _: () = assert!(std::mem::size_of::<(u32, u32)>() == 8);
@@ -47396,8 +47396,8 @@ mod fast_exec {
                     || !f.clock_loops.is_empty()
                     || !f.pass_loops.is_empty()
                     || n == 0
-                    || n > 144
-                    || nr > 32
+                    || n > 200
+                    || nr > 40
                 {
                     summaries.push(None);
                     continue;
@@ -47556,9 +47556,9 @@ mod fast_exec {
                     }
                 }
                 let size_ok = if has_loop {
-                    n <= 64 && nr <= 24
+                    (n <= 64 && nr <= 24) || (n <= 180 && nr <= 36 && call_site_cnt[cfid] <= 6)
                 } else {
-                    (n <= 64 && nr <= 24) || (n <= 144 && nr <= 32 && call_site_cnt[cfid] <= 8)
+                    (n <= 64 && nr <= 24) || (n <= 200 && nr <= 40 && call_site_cnt[cfid] <= 8)
                 };
                 if !ok || !size_ok || (has_loop && !has_se) {
                     summaries.push(None);
@@ -47758,7 +47758,7 @@ mod fast_exec {
                 let old_n = old_insts.len();
                 let old_nl = funcs[fid].num_locals;
                 let old_nr = funcs[fid].num_regs;
-                if old_n > 2800 || old_nr > 240 {
+                if old_n > 5600 || old_nr > 290 {
                     continue;
                 }
                 // Identify PCs inside any innermost PassMark busy-wait loop in caller
@@ -47814,11 +47814,11 @@ mod fast_exec {
                         let extra_t = sum.num_regs.saturating_sub(sum.num_locals);
                         let cand_el = max_extra_locals.max(extra_l);
                         let cand_et = max_extra_temps.max(extra_t);
-                        if old_nr as usize + cand_el as usize + cand_et as usize > 280 {
+                        if old_nr as usize + cand_el as usize + cand_et as usize > 308 {
                             continue;
                         }
                         let c_len = sum.insts.len() - entry_pc;
-                        if est_insts + c_len + 8 > 3800 {
+                        if est_insts + c_len + 8 > 6400 {
                             continue;
                         }
                         max_extra_locals = cand_el;
@@ -64790,7 +64790,7 @@ mod fast_exec {
             use super::*;
             use std::sync::atomic::{AtomicU64, Ordering};
 
-            pub const MAGIC: &[u8; 8] = b"TFWRJT28";
+            pub const MAGIC: &[u8; 8] = b"TFWRJT29";
             pub const HEADER_LEN: usize = 56; // MAGIC(8) + key(16) + nfuncs(4) + n_stubs(4) + n_helpers(4) + reserved(4) + dir_chk(16)
             static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
@@ -85677,6 +85677,7 @@ mod fast_exec {
             for_next_kinds: Box<[Box<[(u32, u8)]>]>,
             getidx_kinds: Box<[Box<[(u32, u8)]>]>,
             pop_kinds: Box<[Box<[(u32, u8)]>]>,
+            wait_for_kinds: Box<[Box<[(u32, u8)]>]>,
             bm_append_pcs: Box<[Box<[u32]>]>,
             ro_direct_fn: Box<[u32]>,
             ro_const_dir_dict: Box<[Option<[u64; 4]>]>,
@@ -87353,9 +87354,14 @@ mod fast_exec {
                 esc: Vec<bool>,
                 mutated: Vec<bool>,
                 may_list: Vec<bool>,
+                may_dict: Vec<bool>,
+                may_seq: Vec<bool>,
+                need_vc_merge: Vec<bool>,
                 val_child: Vec<u32>,
                 key_child: Vec<u32>,
-                tup_el: Vec<[u32; 4]>,
+                spawn_ret: Vec<u32>,
+                tup_el_idx: Vec<u32>,
+                tup_els: Vec<[u32; 16]>,
             }
             impl ContUf {
                 fn with_cap(n: usize) -> Self {
@@ -87364,9 +87370,14 @@ mod fast_exec {
                         esc: vec![false; n],
                         mutated: vec![false; n],
                         may_list: vec![false; n],
+                        may_dict: vec![false; n],
+                        may_seq: vec![false; n],
+                        need_vc_merge: vec![false; n],
                         val_child: vec![u32::MAX; n],
                         key_child: vec![u32::MAX; n],
-                        tup_el: vec![[u32::MAX; 4]; n],
+                        spawn_ret: vec![u32::MAX; n],
+                        tup_el_idx: vec![u32::MAX; n],
+                        tup_els: Vec::new(),
                     }
                 }
                 #[inline]
@@ -87376,9 +87387,13 @@ mod fast_exec {
                     self.esc.push(false);
                     self.mutated.push(false);
                     self.may_list.push(false);
+                    self.may_dict.push(false);
+                    self.may_seq.push(false);
+                    self.need_vc_merge.push(false);
                     self.val_child.push(u32::MAX);
                     self.key_child.push(u32::MAX);
-                    self.tup_el.push([u32::MAX; 4]);
+                    self.spawn_ret.push(u32::MAX);
+                    self.tup_el_idx.push(u32::MAX);
                     id
                 }
                 fn find(&mut self, mut x: u32) -> u32 {
@@ -87400,6 +87415,9 @@ mod fast_exec {
                         self.esc[rx] |= self.esc[ry];
                         self.mutated[rx] |= self.mutated[ry];
                         self.may_list[rx] |= self.may_list[ry];
+                        self.may_dict[rx] |= self.may_dict[ry];
+                        self.may_seq[rx] |= self.may_seq[ry];
+                        self.need_vc_merge[rx] |= self.need_vc_merge[ry];
                         let (vx, vy) = (self.val_child[rx], self.val_child[ry]);
                         if vx != u32::MAX && vy != u32::MAX {
                             pairs.push((vx, vy));
@@ -87412,13 +87430,26 @@ mod fast_exec {
                         } else if kx == u32::MAX {
                             self.key_child[rx] = ky;
                         }
-                        for j in 0..4 {
-                            let (tx, ty) = (self.tup_el[rx][j], self.tup_el[ry][j]);
-                            if tx != u32::MAX && ty != u32::MAX {
-                                pairs.push((tx, ty));
-                            } else if tx == u32::MAX {
-                                self.tup_el[rx][j] = ty;
+                        let (sx, sy) = (self.spawn_ret[rx], self.spawn_ret[ry]);
+                        if sx != u32::MAX && sy != u32::MAX {
+                            pairs.push((sx, sy));
+                        } else if sx == u32::MAX {
+                            self.spawn_ret[rx] = sy;
+                        }
+                        let (ix, iy) = (self.tup_el_idx[rx], self.tup_el_idx[ry]);
+                        if ix != u32::MAX && iy != u32::MAX {
+                            let arr_y = self.tup_els[iy as usize];
+                            for j in 0..16 {
+                                let tx = self.tup_els[ix as usize][j];
+                                let ty = arr_y[j];
+                                if tx != u32::MAX && ty != u32::MAX {
+                                    pairs.push((tx, ty));
+                                } else if tx == u32::MAX {
+                                    self.tup_els[ix as usize][j] = ty;
+                                }
                             }
+                        } else if ix == u32::MAX {
+                            self.tup_el_idx[rx] = iy;
                         }
                     }
                 }
@@ -87447,14 +87478,34 @@ mod fast_exec {
                     }
                 }
                 #[inline]
-                fn tup_el_of(&mut self, n: u32, j: usize) -> u32 {
+                fn spawn_ret_of(&mut self, n: u32) -> u32 {
                     let r = self.find(n) as usize;
-                    if self.tup_el[r][j] == u32::MAX {
+                    if self.spawn_ret[r] == u32::MAX {
                         let c = self.new_node();
-                        self.tup_el[r][j] = c;
+                        self.spawn_ret[r] = c;
                         c
                     } else {
-                        let c = self.tup_el[r][j];
+                        let c = self.spawn_ret[r];
+                        self.find(c)
+                    }
+                }
+                #[inline]
+                fn tup_el_of(&mut self, n: u32, j: usize) -> u32 {
+                    let r = self.find(n) as usize;
+                    let idx = if self.tup_el_idx[r] == u32::MAX {
+                        let ni = self.tup_els.len() as u32;
+                        self.tup_els.push([u32::MAX; 16]);
+                        self.tup_el_idx[r] = ni;
+                        ni as usize
+                    } else {
+                        self.tup_el_idx[r] as usize
+                    };
+                    if self.tup_els[idx][j] == u32::MAX {
+                        let c = self.new_node();
+                        self.tup_els[idx][j] = c;
+                        c
+                    } else {
+                        let c = self.tup_els[idx][j];
                         self.find(c)
                     }
                 }
@@ -87490,14 +87541,20 @@ mod fast_exec {
             }
             for g in 0..ng {
                 let init_v = if g < n_ro { prog.init_ro_globals[g] } else { prog.init_rw_globals[g - n_ro] };
-                if init_v != VAL_UNASSIGNED && init_v >= HEAP_BASE && (init_v & TAG_MASK) != TAG_TUPLE {
-                    uf.mark_esc(g as u32);
+                if init_v != VAL_UNASSIGNED {
+                    if (init_v & TAG_MASK) == TAG_TUPLE || (init_v & IMM_TAG_MASK) == IMM_PAIR2 {
+                        let r = uf.find(g as u32) as usize;
+                        uf.may_seq[r] = true;
+                    } else if init_v >= HEAP_BASE {
+                        uf.mark_esc(g as u32);
+                    }
                 }
             }
             // Per-function local `ap = obj.append` / `obj.add` recognition (safe when `ap` is only written by DotAttr and only called by CallDyn(_, ap, a0, 1))
             let mut fn_bm_append_pc: Vec<Vec<(u32, u16)>> = vec![Vec::new(); nf];
             let mut fn_bm_append_only: Vec<Vec<u32>> = vec![Vec::new(); nf];
             let mut uf_pc_node: Vec<Vec<(u32, u32)>> = vec![Vec::new(); nf];
+            let mut uf_wait_ret_pc: Vec<Vec<(u32, u32)>> = vec![Vec::new(); nf];
             let mut iter_mut_links: Vec<(u32, u32)> = Vec::new();
             let mut const_tup_seeds: Vec<(u32, u64)> = Vec::new();
             let mut uf_is_t: Vec<bool> = Vec::new();
@@ -87630,6 +87687,8 @@ mod fast_exec {
                         FInst::LoadConst(d, v) | FInst::LoadConstStatic(d, v) => {
                             let dn = dst_n(d, &mut bb_uf, &mut uf);
                             if (v & TAG_MASK) == TAG_TUPLE || (v & IMM_TAG_MASK) == IMM_PAIR2 {
+                                let r = uf.find(dn) as usize;
+                                uf.may_seq[r] = true;
                                 const_tup_seeds.push((dn, v));
                             } else if v >= HEAP_BASE {
                                 uf.mark_esc(dn);
@@ -87705,6 +87764,9 @@ mod fast_exec {
                                     let rd = uf.find(dn) as usize;
                                     if uf.esc[rr] { uf.esc[rd] = true; }
                                     uf.may_list[rd] |= uf.may_list[rr];
+                                    uf.may_seq[rd] |= uf.may_seq[rr];
+                                    uf.need_vc_merge[rd] = true;
+                                    uf.need_vc_merge[rr] = true;
                                 } else {
                                     uf.mark_mut(dn);
                                 }
@@ -87725,12 +87787,18 @@ mod fast_exec {
                             let rd = uf.find(dn) as usize;
                             if uf.esc[ra] || uf.esc[rb] { uf.esc[rd] = true; }
                             uf.may_list[rd] |= uf.may_list[ra] | uf.may_list[rb];
+                            uf.may_seq[rd] |= uf.may_seq[ra] | uf.may_seq[rb];
+                            uf.need_vc_merge[ra] = true;
+                            uf.need_vc_merge[rb] = true;
+                            uf.need_vc_merge[rd] = true;
                         }
                         FInst::MkList(d, s, cnt) | FInst::MkSet(d, s, cnt) => {
                             let is_list = matches!(inst, FInst::MkList(..));
                             let dn = dst_n(d, &mut bb_uf, &mut uf);
+                            let r = uf.find(dn) as usize;
+                            uf.may_seq[r] = true;
+                            uf.need_vc_merge[r] = true;
                             if is_list {
-                                let r = uf.find(dn) as usize;
                                 uf.may_list[r] = true;
                             }
                             for j in 0..cnt {
@@ -87742,19 +87810,29 @@ mod fast_exec {
                         }
                         FInst::MkTuple(d, s, cnt) => {
                             let dn = dst_n(d, &mut bb_uf, &mut uf);
-                            for j in 0..cnt {
-                                let en = get_n(s + j, &mut bb_uf, &mut uf);
-                                let vc = uf.val_child_of(dn);
-                                uf.union(vc, en);
-                                if cnt >= 2 && cnt <= 4 {
+                            let r = uf.find(dn) as usize;
+                            uf.may_seq[r] = true;
+                            if cnt >= 2 && cnt <= 16 {
+                                for j in 0..cnt {
+                                    let en = get_n(s + j, &mut bb_uf, &mut uf);
                                     let te = uf.tup_el_of(dn, j as usize);
                                     uf.union(te, en);
+                                }
+                            } else {
+                                uf.need_vc_merge[r] = true;
+                                for j in 0..cnt {
+                                    let en = get_n(s + j, &mut bb_uf, &mut uf);
+                                    let vc = uf.val_child_of(dn);
+                                    uf.union(vc, en);
                                 }
                             }
                             uf_pc_node[fid].push((pc as u32, dn));
                         }
                         FInst::MkDict(d, s, np) => {
                             let dn = dst_n(d, &mut bb_uf, &mut uf);
+                            let r = uf.find(dn) as usize;
+                            uf.may_dict[r] = true;
+                            uf.need_vc_merge[r] = true;
                             for j in 0..np {
                                 let kn = get_n(s + j * 2, &mut bb_uf, &mut uf);
                                 let vn = get_n(s + j * 2 + 1, &mut bb_uf, &mut uf);
@@ -87769,6 +87847,8 @@ mod fast_exec {
                             let tn = get_n(rt, &mut bb_uf, &mut uf);
                             let in_ = get_n(ri, &mut bb_uf, &mut uf);
                             let rn = get_n(rhs, &mut bb_uf, &mut uf);
+                            let tr = uf.find(tn) as usize;
+                            uf.need_vc_merge[tr] = true;
                             uf.mark_mut(tn);
                             let kc = uf.key_child_of(tn);
                             uf.union(kc, in_);
@@ -87788,6 +87868,8 @@ mod fast_exec {
                         FInst::GetIdx(d, rt, _) => {
                             let tn = get_n(rt, &mut bb_uf, &mut uf);
                             let dn = dst_n(d, &mut bb_uf, &mut uf);
+                            let r = uf.find(tn) as usize;
+                            uf.need_vc_merge[r] = true;
                             let vc = uf.val_child_of(tn);
                             uf.union(vc, dn);
                             uf_pc_node[fid].push((pc as u32, tn));
@@ -87795,12 +87877,15 @@ mod fast_exec {
                         FInst::GetIdxImm(d, rt, idx) => {
                             let tn = get_n(rt, &mut bb_uf, &mut uf);
                             let dn = dst_n(d, &mut bb_uf, &mut uf);
-                            if (idx as usize) < 4 {
+                            if (idx as usize) < 16 {
                                 let te = uf.tup_el_of(tn, idx as usize);
                                 uf.union(te, dn);
+                            } else {
+                                let r = uf.find(tn) as usize;
+                                uf.need_vc_merge[r] = true;
+                                let vc = uf.val_child_of(tn);
+                                uf.union(vc, dn);
                             }
-                            let vc = uf.val_child_of(tn);
-                            uf.union(vc, dn);
                             uf_pc_node[fid].push((pc as u32, tn));
                         }
                         FInst::Slice(d, rt, ..) => {
@@ -87813,6 +87898,9 @@ mod fast_exec {
                             let r2 = uf.find(dn) as usize;
                             if uf.esc[r1] { uf.esc[r2] = true; }
                             uf.may_list[r2] |= uf.may_list[r1];
+                            uf.may_seq[r2] |= uf.may_seq[r1];
+                            uf.need_vc_merge[r1] = true;
+                            uf.need_vc_merge[r2] = true;
                         }
                         FInst::Unpack2(src, da, db) => {
                             let sn = get_n(src, &mut bb_uf, &mut uf);
@@ -87825,13 +87913,15 @@ mod fast_exec {
                         }
                         FInst::Unpack(src, ds, cnt) => {
                             let sn = get_n(src, &mut bb_uf, &mut uf);
-                            if cnt >= 2 && cnt <= 4 {
+                            if cnt >= 2 && cnt <= 16 {
                                 for j in 0..cnt as usize {
                                     let nj = dst_n(ds + j as u16, &mut bb_uf, &mut uf);
                                     let tj = uf.tup_el_of(sn, j);
                                     uf.union(tj, nj);
                                 }
                             } else {
+                                let r = uf.find(sn) as usize;
+                                uf.need_vc_merge[r] = true;
                                 for j in 0..cnt {
                                     let nj = dst_n(ds + j, &mut bb_uf, &mut uf);
                                     let vc = uf.val_child_of(sn);
@@ -87841,6 +87931,8 @@ mod fast_exec {
                         }
                         FInst::ForInit(r_it) => {
                             let tn = get_n(r_it, &mut bb_uf, &mut uf);
+                            let r = uf.find(tn) as usize;
+                            uf.need_vc_merge[r] = true;
                             uf_pc_node[fid].push((pc as u32, tn));
                             if pc + 1 < ni {
                                 if let FInst::ForNext(d, _) = insts[pc + 1] {
@@ -87851,6 +87943,8 @@ mod fast_exec {
                         }
                         FInst::SliceForPrep(r_obj, ..) => {
                             let tn = get_n(r_obj, &mut bb_uf, &mut uf);
+                            let r = uf.find(tn) as usize;
+                            uf.need_vc_merge[r] = true;
                             uf_pc_node[fid].push((pc as u32, tn));
                             if pc + 2 < ni {
                                 if let FInst::ForNext(d, _) = insts[pc + 2] {
@@ -87863,6 +87957,8 @@ mod fast_exec {
                         FInst::CallMethod(d, bidx, obj, a0, argc) => {
                             let on = get_n(obj, &mut bb_uf, &mut uf);
                             let dn = dst_n(d, &mut bb_uf, &mut uf);
+                            let or_ = uf.find(on) as usize;
+                            uf.need_vc_merge[or_] = true;
                             match bidx {
                                 B_APPEND | B_ADD if argc == 1 => {
                                     uf.mark_mut(on);
@@ -87906,8 +88002,12 @@ mod fast_exec {
                                 B_LIST => {
                                     let r = uf.find(dn) as usize;
                                     uf.may_list[r] = true;
+                                    uf.may_seq[r] = true;
+                                    uf.need_vc_merge[r] = true;
                                     if argc == 1 {
                                         let an = get_n(a0, &mut bb_uf, &mut uf);
+                                        let ra0 = uf.find(an) as usize;
+                                        uf.need_vc_merge[ra0] = true;
                                         let v1 = uf.val_child_of(an);
                                         let v2 = uf.val_child_of(dn);
                                         uf.union(v1, v2);
@@ -87919,8 +88019,13 @@ mod fast_exec {
                                     }
                                 }
                                 B_SET => {
+                                    let r = uf.find(dn) as usize;
+                                    uf.may_seq[r] = true;
+                                    uf.need_vc_merge[r] = true;
                                     if argc == 1 {
                                         let an = get_n(a0, &mut bb_uf, &mut uf);
+                                        let ra0 = uf.find(an) as usize;
+                                        uf.need_vc_merge[ra0] = true;
                                         let v1 = uf.val_child_of(an);
                                         let v2 = uf.val_child_of(dn);
                                         uf.union(v1, v2);
@@ -87932,34 +88037,57 @@ mod fast_exec {
                                     }
                                 }
                                 B_DICT => {
+                                    let r = uf.find(dn) as usize;
+                                    uf.may_dict[r] = true;
+                                    uf.need_vc_merge[r] = true;
                                     if argc > 0 { uf.mark_esc(dn); }
                                 }
                                 B_SPAWN_DRONE => {
-                                    uf.mark_esc(dn);
-                                    let sp_cfid = fn_spawn_calls[fid]
+                                    let sp_raw_cfid = fn_spawn_calls[fid]
                                         .binary_search_by_key(&(pc as u32), |x| x.0)
                                         .ok()
                                         .and_then(|idx| {
                                             let g = fn_spawn_calls[fid][idx].1 as usize;
                                             let fv = g_fn.get(g).copied().unwrap_or(u32::MAX);
-                                            if fv > 0 && fv != u32::MAX && !escaped[(fv - 1) as usize] {
+                                            if fv > 0 && fv != u32::MAX {
                                                 Some((fv - 1) as usize)
                                             } else {
                                                 None
                                             }
                                         });
-                                    if let Some(cfid) = sp_cfid {
-                                        let cnp = (prog.funcs[cfid].num_params as usize).min(prog.funcs[cfid].num_locals as usize);
-                                        let n_pass = (argc as usize).saturating_sub(1).min(cnp);
-                                        for p in 0..n_pass {
-                                            let an = get_n(a0 + 1 + p as u16, &mut bb_uf, &mut uf);
-                                            uf.union(an, (uf_loc_off[cfid] + p) as u32);
+                                    if let Some(cfid) = sp_raw_cfid {
+                                        let sr = uf.spawn_ret_of(dn);
+                                        uf.union(sr, (uf_ret_off + cfid) as u32);
+                                        if !escaped[cfid] {
+                                            let cnp = (prog.funcs[cfid].num_params as usize).min(prog.funcs[cfid].num_locals as usize);
+                                            let n_pass = (argc as usize).saturating_sub(1).min(cnp);
+                                            for p in 0..n_pass {
+                                                let an = get_n(a0 + 1 + p as u16, &mut bb_uf, &mut uf);
+                                                uf.union(an, (uf_loc_off[cfid] + p) as u32);
+                                            }
+                                        } else {
+                                            for j in 0..argc as u16 {
+                                                let an = get_n(a0 + j, &mut bb_uf, &mut uf);
+                                                uf.mark_esc(an);
+                                            }
                                         }
                                     } else {
+                                        let sr = uf.spawn_ret_of(dn);
+                                        uf.mark_esc(sr);
                                         for j in 0..argc as u16 {
                                             let an = get_n(a0 + j, &mut bb_uf, &mut uf);
                                             uf.mark_esc(an);
                                         }
+                                    }
+                                }
+                                B_WAIT_FOR => {
+                                    if argc == 1 {
+                                        let hn = get_n(a0, &mut bb_uf, &mut uf);
+                                        let sr = uf.spawn_ret_of(hn);
+                                        uf.union(dn, sr);
+                                        uf_wait_ret_pc[fid].push((pc as u32, sr));
+                                    } else {
+                                        uf.mark_esc(dn);
                                     }
                                 }
                                 B_SIMULATE | B_LEADERBOARD_RUN => {
@@ -88037,6 +88165,8 @@ mod fast_exec {
                             if let Some((obj, is_app)) = bm_obj {
                                 let on = get_n(obj, &mut bb_uf, &mut uf);
                                 let an = get_n(a0, &mut bb_uf, &mut uf);
+                                let or_ = uf.find(on) as usize;
+                                uf.need_vc_merge[or_] = true;
                                 uf.mark_mut(on);
                                 let vc = uf.val_child_of(on);
                                 uf.union(vc, an);
@@ -88071,27 +88201,69 @@ mod fast_exec {
                     }
                 }
             }
-            // Soundness post-pass 1: for any `may_list` class, unify any `tup_el` with `val_child`.
-            let n_uf_0 = uf.parent.len();
-            for i in 0..n_uf_0 {
-                let r = uf.find(i as u32) as usize;
-                if uf.may_list[r] {
-                    for j in 0..4 {
-                        let tj = uf.tup_el[r][j];
-                        if tj != u32::MAX {
-                            let vc = uf.val_child_of(r as u32);
-                            uf.union(vc, tj);
+            // Soundness post-pass 1: link ForNext targets to val_child/key_child for unambiguous non-escaped containers,
+            // and unify tup_el with val_child for any `may_list` class.
+            let mut iter_linked = vec![false; iter_mut_links.len()];
+            for _ in 0..6 {
+                let mut ch = false;
+                for (idx, &(dn, tn)) in iter_mut_links.iter().enumerate() {
+                    if iter_linked[idx] { continue; }
+                    let rt = uf.find(tn) as usize;
+                    if !uf.esc[rt] {
+                        if uf.may_seq[rt] && !uf.may_dict[rt] {
+                            let vc = uf.val_child_of(tn);
+                            uf.union(dn, vc);
+                            iter_linked[idx] = true;
+                            ch = true;
+                        } else if uf.may_dict[rt] && !uf.may_seq[rt] {
+                            let kc = uf.key_child_of(tn);
+                            uf.union(dn, kc);
+                            iter_linked[idx] = true;
+                            ch = true;
                         }
                     }
                 }
+                let n_uf_cur = uf.parent.len();
+                for i in 0..n_uf_cur {
+                    let r = uf.find(i as u32) as usize;
+                    if uf.may_list[r] || uf.may_dict[r] || uf.need_vc_merge[r] {
+                        let ti = uf.tup_el_idx[r];
+                        if ti != u32::MAX {
+                            let arr = uf.tup_els[ti as usize];
+                            for j in 0..16 {
+                                let tj = arr[j];
+                                if tj != u32::MAX {
+                                    let vc = uf.val_child_of(r as u32);
+                                    if uf.find(vc) != uf.find(tj) {
+                                        uf.union(vc, tj);
+                                        ch = true;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                if !ch { break; }
             }
-            // Soundness post-pass 2: if a ForNext target `d` is mutated or escaped, escape `val_child(it)`.
-            for _ in 0..3 {
+            // Any container that may be both seq and dict escapes conservatively.
+            for i in 0..uf.parent.len() {
+                let r = uf.find(i as u32) as usize;
+                if uf.may_seq[r] && uf.may_dict[r] {
+                    uf.esc[r] = true;
+                }
+            }
+            // Soundness post-pass 2: for any unlinked ForNext (dn, tn), propagate esc both ways; and propagate esc downward.
+            for _ in 0..6 {
                 let mut ch = false;
-                for &(dn, tn) in &iter_mut_links {
+                for (idx, &(dn, tn)) in iter_mut_links.iter().enumerate() {
+                    if iter_linked[idx] { continue; }
                     let rd = uf.find(dn) as usize;
+                    let rt = uf.find(tn) as usize;
+                    if uf.esc[rt] && !uf.esc[rd] {
+                        uf.esc[rd] = true;
+                        ch = true;
+                    }
                     if uf.mutated[rd] || uf.esc[rd] {
-                        let rt = uf.find(tn) as usize;
                         let vc = uf.val_child[rt];
                         if vc != u32::MAX {
                             let rvc = uf.find(vc) as usize;
@@ -88115,11 +88287,20 @@ mod fast_exec {
                             let rk_c = uf.find(kc) as usize;
                             if !uf.esc[rk_c] { uf.esc[rk_c] = true; ch = true; }
                         }
-                        for j in 0..4 {
-                            let tj = uf.tup_el[r][j];
-                            if tj != u32::MAX {
-                                let rtj = uf.find(tj) as usize;
-                                if !uf.esc[rtj] { uf.esc[rtj] = true; ch = true; }
+                        let sr = uf.spawn_ret[r];
+                        if sr != u32::MAX {
+                            let rsr = uf.find(sr) as usize;
+                            if !uf.esc[rsr] { uf.esc[rsr] = true; ch = true; }
+                        }
+                        let ti = uf.tup_el_idx[r];
+                        if ti != u32::MAX {
+                            let arr = uf.tup_els[ti as usize];
+                            for j in 0..16 {
+                                let tj = arr[j];
+                                if tj != u32::MAX {
+                                    let rtj = uf.find(tj) as usize;
+                                    if !uf.esc[rtj] { uf.esc[rtj] = true; ch = true; }
+                                }
                             }
                         }
                     }
@@ -88136,7 +88317,7 @@ mod fast_exec {
                 }
             }
             // Final downward `esc` propagation after allocating val_child/key_child for all pc_vk entries!
-            for _ in 0..3 {
+            for _ in 0..4 {
                 let mut ch = false;
                 for i in 0..uf.parent.len() {
                     let r = uf.find(i as u32) as usize;
@@ -88151,12 +88332,18 @@ mod fast_exec {
                             let rk_c = uf.find(kc) as usize;
                             if !uf.esc[rk_c] { uf.esc[rk_c] = true; ch = true; }
                         }
+                        let sr = uf.spawn_ret[r];
+                        if sr != u32::MAX {
+                            let rsr = uf.find(sr) as usize;
+                            if !uf.esc[rsr] { uf.esc[rsr] = true; ch = true; }
+                        }
                     }
                 }
                 if !ch { break; }
             }
             let n_uf = uf.parent.len();
             let mut uf_readers: Vec<Vec<usize>> = vec![Vec::new(); n_uf];
+            let mut uf_ret_readers: Vec<Vec<usize>> = vec![Vec::new(); n_uf];
             for fid in 0..nf {
                 let insts = prog.func_insts(&prog.funcs[fid]);
                 for entry in &mut uf_pc_vk[fid] {
@@ -88177,14 +88364,24 @@ mod fast_exec {
                         }
                     }
                 }
+                for entry in &mut uf_wait_ret_pc[fid] {
+                    entry.1 = uf.find(entry.1);
+                    let rr = &mut uf_ret_readers[entry.1 as usize];
+                    if rr.last().copied() != Some(fid) { rr.push(fid); }
+                }
             }
+            let fn_ret_uf: Vec<usize> = (0..nf).map(|f| uf.find((uf_ret_off + f) as u32) as usize).collect();
             let mut uf_node_k: Vec<u8> = vec![GK_UNSEEN; n_uf];
             let mut uf_node_t: Vec<TupInfo> = vec![TI_UNSEEN; n_uf];
+            let mut uf_ret_k: Vec<u8> = vec![GK_UNSEEN; n_uf];
+            let mut uf_ret_t: Vec<TupInfo> = vec![TI_UNSEEN; n_uf];
             for i in 0..n_uf {
                 let r = uf.find(i as u32) as usize;
                 if uf.esc[r] {
                     uf_node_k[r] = GK_UNK;
                     uf_node_t[r] = TI_UNK;
+                    uf_ret_k[r] = GK_UNK;
+                    uf_ret_t[r] = TI_UNK;
                 }
             }
             // Seed constant tuples & IMM_PAIR2 into UF val_child nodes!
@@ -88275,6 +88472,7 @@ mod fast_exec {
             let mut fn_unpack: Vec<Vec<(u32, [u8; 16])>> = vec![Vec::new(); nf];
             let mut fn_getidx_k: Vec<Vec<(u32, u8)>> = vec![Vec::new(); nf];
             let mut fn_pop_k: Vec<Vec<(u32, u8)>> = vec![Vec::new(); nf];
+            let mut fn_wait_k: Vec<Vec<(u32, u8)>> = vec![Vec::new(); nf];
             let mut fn_for_next_k_dyn: Vec<Vec<(u32, u8)>> = vec![Vec::new(); nf];
             let mut fn_bm_append_verified: Vec<Vec<u32>> = vec![Vec::new(); nf];
             let mut rk: Vec<u8> = Vec::new();
@@ -88361,6 +88559,7 @@ mod fast_exec {
                         fn_unpack[fid].clear();
                         fn_getidx_k[fid].clear();
                         fn_pop_k[fid].clear();
+                        fn_wait_k[fid].clear();
                         fn_for_next_k_dyn[fid].clear();
                         fn_bm_append_verified[fid].clear();
                     }
@@ -88661,6 +88860,16 @@ mod fast_exec {
                                             enqueue!(cf);
                                         }
                                     }
+                                    let rr = fn_ret_uf[fid];
+                                    let nrk = merge_k(uf_ret_k[rr], rv);
+                                    let nrt = merge_tup(uf_ret_t[rr], rt);
+                                    if nrk != uf_ret_k[rr] || nrt != uf_ret_t[rr] {
+                                        uf_ret_k[rr] = nrk;
+                                        uf_ret_t[rr] = nrt;
+                                        for &rf in &uf_ret_readers[rr] {
+                                            enqueue!(rf);
+                                        }
+                                    }
                                 }
                                 FInst::ReturnNone => {
                                     let nk = merge_k(fn_ret_kind[fid], GK_NONE);
@@ -88670,6 +88879,16 @@ mod fast_exec {
                                         fn_ret_tup[fid] = nt;
                                         for &cf in &fn_callers[fid] {
                                             enqueue!(cf);
+                                        }
+                                    }
+                                    let rr = fn_ret_uf[fid];
+                                    let nrk = merge_k(uf_ret_k[rr], GK_NONE);
+                                    let nrt = merge_tup(uf_ret_t[rr], TI_UNSEEN);
+                                    if nrk != uf_ret_k[rr] || nrt != uf_ret_t[rr] {
+                                        uf_ret_k[rr] = nrk;
+                                        uf_ret_t[rr] = nrt;
+                                        for &rf in &uf_ret_readers[rr] {
+                                            enqueue!(rf);
                                         }
                                     }
                                 }
@@ -88882,6 +89101,10 @@ mod fast_exec {
                                     GK_I16
                                 } else if matches!(ak, GK_NUM | GK_I16 | GK_S12) && matches!(bk, GK_NUM | GK_I16 | GK_S12) {
                                     GK_NUM
+                                } else if ak == GK_LIST && bk == GK_LIST {
+                                    GK_LIST
+                                } else if ak == GK_TUPLE && bk == GK_TUPLE {
+                                    GK_TUPLE
                                 } else if ak == GK_UNSEEN || bk == GK_UNSEEN {
                                     GK_UNSEEN
                                 } else {
@@ -88892,8 +89115,14 @@ mod fast_exec {
                             FInst::Mul(d, a_r, b_r) => {
                                 let ak = get_k!(a_r);
                                 let bk = get_k!(b_r);
-                                let k = if matches!(ak, GK_NUM | GK_I16 | GK_S12) && matches!(bk, GK_NUM | GK_I16 | GK_S12) {
+                                let a_num = matches!(ak, GK_NUM | GK_I16 | GK_S12);
+                                let b_num = matches!(bk, GK_NUM | GK_I16 | GK_S12);
+                                let k = if a_num && b_num {
                                     GK_NUM
+                                } else if (ak == GK_LIST && b_num) || (a_num && bk == GK_LIST) {
+                                    GK_LIST
+                                } else if (ak == GK_TUPLE && b_num) || (a_num && bk == GK_TUPLE) {
+                                    GK_TUPLE
                                 } else if ak == GK_UNSEEN || bk == GK_UNSEEN {
                                     GK_UNSEEN
                                 } else {
@@ -88953,6 +89182,20 @@ mod fast_exec {
                                     el[0] = GK_NH;
                                     el[1] = GK_PAIR2;
                                     set_kt!(d, GK_MAYBE_TUPLE, TupInfo { len: 2, el });
+                                } else if bidx == B_WAIT_FOR && argc == 1 {
+                                    if let Ok(widx) = uf_wait_ret_pc[fid].binary_search_by_key(&(pc as u32), |x| x.0) {
+                                        let rr = uf_wait_ret_pc[fid][widx].1 as usize;
+                                        let wk = uf_ret_k[rr];
+                                        let wt = uf_ret_t[rr];
+                                        if wk != GK_UNSEEN || wt.len != TUP_UNSEEN || (d as usize) >= nlocals {
+                                            set_kt!(d, wk, wt);
+                                        }
+                                        if prop && wk != GK_UNK && wk != GK_UNSEEN {
+                                            fn_wait_k[fid].push((pc as u32, wk));
+                                        }
+                                    } else {
+                                        set_k!(d, GK_UNK);
+                                    }
                                 } else {
                                     let k = if is_s12 {
                                         GK_S12
@@ -89357,6 +89600,7 @@ mod fast_exec {
                     for_next_kinds: for_next_out_static,
                     getidx_kinds: (0..nf).map(|_| Vec::new().into_boxed_slice()).collect(),
                     pop_kinds: (0..nf).map(|_| Vec::new().into_boxed_slice()).collect(),
+                    wait_for_kinds: (0..nf).map(|_| Vec::new().into_boxed_slice()).collect(),
                     bm_append_pcs: (0..nf).map(|_| Vec::new().into_boxed_slice()).collect(),
                     ro_direct_fn: ro_direct_fn.into_boxed_slice(),
                     ro_const_dir_dict: ro_const_dir_dict.into_boxed_slice(),
@@ -89384,6 +89628,10 @@ mod fast_exec {
                 .map(|v| v.into_boxed_slice())
                 .collect();
             let pop_out: Box<[Box<[(u32, u8)]>]> = fn_pop_k
+                .into_iter()
+                .map(|v| v.into_boxed_slice())
+                .collect();
+            let wait_for_out: Box<[Box<[(u32, u8)]>]> = fn_wait_k
                 .into_iter()
                 .map(|v| v.into_boxed_slice())
                 .collect();
@@ -89451,6 +89699,7 @@ mod fast_exec {
                 for_next_kinds: for_next_out,
                 getidx_kinds: getidx_out,
                 pop_kinds: pop_out,
+                wait_for_kinds: wait_for_out,
                 bm_append_pcs: fn_bm_append_verified.into_iter().map(|v| v.into_boxed_slice()).collect(),
                 ro_direct_fn: ro_direct_fn.into_boxed_slice(),
                 ro_const_dir_dict: ro_const_dir_dict.into_boxed_slice(),
@@ -89475,6 +89724,7 @@ mod fast_exec {
             for_next_kinds: &[(u32, u8)],
             getidx_kinds: &[(u32, u8)],
             pop_kinds: &[(u32, u8)],
+            wait_for_kinds: &[(u32, u8)],
             ro_const_dir_ret: &[u8],
             in_def: &mut Vec<B>,
             in_num: &mut Vec<B>,
@@ -89799,6 +90049,7 @@ mod fast_exec {
                     for_next_kinds: &[(u32, u8)],
                     getidx_kinds: &[(u32, u8)],
                     pop_kinds: &[(u32, u8)],
+                    wait_for_kinds: &[(u32, u8)],
                     ro_const_dir_ret: &[u8],
                 ) {
                     match inst {
@@ -89837,11 +90088,32 @@ mod fast_exec {
                         FInst::Add(d, a_r, b_r) => {
                             let is_i16 = st.s12.has(a_r) && st.s12.has(b_r);
                             let isn = is_i16 || (st.num.has(a_r) && st.num.has(b_r));
-                            st.apply_gk(d, if is_i16 { GK_I16 } else if isn { GK_NUM } else { GK_UNK });
+                            let k = if is_i16 {
+                                GK_I16
+                            } else if isn {
+                                GK_NUM
+                            } else if st.list.has(a_r) && st.list.has(b_r) {
+                                GK_LIST
+                            } else if st.tuple.has(a_r) && st.tuple.has(b_r) {
+                                GK_TUPLE
+                            } else {
+                                GK_UNK
+                            };
+                            st.apply_gk(d, k);
                         }
                         FInst::Mul(d, a_r, b_r) => {
-                            let isn = st.num.has(a_r) && st.num.has(b_r);
-                            st.apply_gk(d, if isn { GK_NUM } else { GK_UNK });
+                            let an = st.num.has(a_r);
+                            let bn = st.num.has(b_r);
+                            let k = if an && bn {
+                                GK_NUM
+                            } else if (st.list.has(a_r) && bn) || (an && st.list.has(b_r)) {
+                                GK_LIST
+                            } else if (st.tuple.has(a_r) && bn) || (an && st.tuple.has(b_r)) {
+                                GK_TUPLE
+                            } else {
+                                GK_UNK
+                            };
+                            st.apply_gk(d, k);
                         }
                         FInst::Sub(d, a_r, b_r) => {
                             let is_i16 = st.s12.has(a_r) && st.s12.has(b_r);
@@ -89867,6 +90139,12 @@ mod fast_exec {
                         FInst::CallBuiltin(d, bidx, arg_start, argc, _) => {
                             if bidx == B_GET_COMPANION {
                                 st.apply_gk(d, GK_MAYBE_TUPLE);
+                            } else if bidx == B_WAIT_FOR && argc == 1 {
+                                let wk = wait_for_kinds
+                                    .binary_search_by_key(&(pc as u32), |x| x.0)
+                                    .map(|idx| wait_for_kinds[idx].1)
+                                    .unwrap_or(GK_UNK);
+                                st.apply_gk(d, wk);
                             } else if bidx == B_DICT {
                                 st.apply_gk(d, GK_DICT);
                             } else if bidx == B_LIST {
@@ -90261,14 +90539,14 @@ mod fast_exec {
                                 FInst::ForRangeNext(lid, end_pc) => {
                                     prop!(end_pc as usize, cur, &st);
                                     set_l(&mut cur, lid);
-                                    step_types_mut(fid, pc, inst, insts, &is_tgt_df, &mut st, &cell_mask, global_kind, call_ret_kind, cell_kind, cap_kind, unpack_kinds, for_next_kinds, getidx_kinds, pop_kinds, ro_const_dir_ret);
+                                    step_types_mut(fid, pc, inst, insts, &is_tgt_df, &mut st, &cell_mask, global_kind, call_ret_kind, cell_kind, cap_kind, unpack_kinds, for_next_kinds, getidx_kinds, pop_kinds, wait_for_kinds, ro_const_dir_ret);
                                     prop!(pc + 1, cur, &st);
                                     break;
                                 }
                                 FInst::ForNext(dst, end_pc) => {
                                     prop!(end_pc as usize, cur, &st);
                                     set_l(&mut cur, dst);
-                                    step_types_mut(fid, pc, inst, insts, &is_tgt_df, &mut st, &cell_mask, global_kind, call_ret_kind, cell_kind, cap_kind, unpack_kinds, for_next_kinds, getidx_kinds, pop_kinds, ro_const_dir_ret);
+                                    step_types_mut(fid, pc, inst, insts, &is_tgt_df, &mut st, &cell_mask, global_kind, call_ret_kind, cell_kind, cap_kind, unpack_kinds, for_next_kinds, getidx_kinds, pop_kinds, wait_for_kinds, ro_const_dir_ret);
                                     prop!(pc + 1, cur, &st);
                                     break;
                                 }
@@ -90280,7 +90558,7 @@ mod fast_exec {
                                         FInst::Unpack2(_, da, db) => { set_l(&mut cur, da); set_l(&mut cur, db); }
                                         _ => {}
                                     }
-                                    step_types_mut(fid, pc, inst, insts, &is_tgt_df, &mut st, &cell_mask, global_kind, call_ret_kind, cell_kind, cap_kind, unpack_kinds, for_next_kinds, getidx_kinds, pop_kinds, ro_const_dir_ret);
+                                    step_types_mut(fid, pc, inst, insts, &is_tgt_df, &mut st, &cell_mask, global_kind, call_ret_kind, cell_kind, cap_kind, unpack_kinds, for_next_kinds, getidx_kinds, pop_kinds, wait_for_kinds, ro_const_dir_ret);
                                     narrow_idx_src(pc, inst, insts, &is_tgt_df, &mut st, &cell_mask);
                                     pc += 1;
                                     if pc == bb_end {
@@ -90321,7 +90599,7 @@ mod fast_exec {
                             FInst::Unpack2(_, da, db) => { set_l(&mut cur, da); set_l(&mut cur, db); }
                             _ => {}
                         }
-                        step_types_mut(fid, pc, inst, insts, &is_tgt_df, &mut st, &cell_mask, global_kind, call_ret_kind, cell_kind, cap_kind, unpack_kinds, for_next_kinds, getidx_kinds, pop_kinds, ro_const_dir_ret);
+                        step_types_mut(fid, pc, inst, insts, &is_tgt_df, &mut st, &cell_mask, global_kind, call_ret_kind, cell_kind, cap_kind, unpack_kinds, for_next_kinds, getidx_kinds, pop_kinds, wait_for_kinds, ro_const_dir_ret);
                         narrow_idx_src(pc, inst, insts, &is_tgt_df, &mut st, &cell_mask);
                         ever_heap_mask.or_not_masked(&st.nh, &all_mask);
                     }
@@ -90489,12 +90767,12 @@ mod fast_exec {
             all_cold_unpack_list_big: Vec<(usize, usize, [u16; 32], u16, usize)>,
             all_cold_for_range: Vec<(usize, usize, usize, usize)>,
             all_cold_unpack_n: Vec<(usize, usize, u16, u16, u16, usize)>,
-            all_cold_getidx: Vec<(usize, usize, usize, usize, bool, u16)>,
-            all_cold_dget_u8: Vec<(usize, usize, usize, usize)>,
+            all_cold_getidx: Vec<(usize, usize, usize, usize, bool, u16, [(u8, u16); 8], u8)>,
+            all_cold_dget_u8: Vec<(usize, usize, usize, usize, [(u8, u16); 8], u8)>,
             all_cold_dir_tbl: Vec<(usize, [u64; 4])>,
-            all_cold_in_u8: Vec<(usize, usize, usize, usize, usize, u8, bool, u32, usize)>,
+            all_cold_in_u8: Vec<(usize, usize, usize, usize, usize, u8, bool, u32, usize, [(u8, u16); 8], u8)>,
             all_cold_idg_u8: Vec<(usize, usize, usize, usize, usize, usize, u32, bool)>,
-            all_cold_for_next: Vec<(usize, usize, usize, usize, usize, usize, usize, usize, u16, u8)>,
+            all_cold_for_next: Vec<(usize, usize, usize, usize, usize, usize, usize, usize, usize, usize, u16, u8)>,
             all_cold_for_next_u2: Vec<(usize, u16, usize)>,
             all_cold_fused_in: Vec<(usize, usize, usize, usize, u16, u16, u8, u32)>,
             all_cold_fused_getidx: Vec<(usize, usize, usize, u16, u16, u16, bool, bool)>,
@@ -91287,12 +91565,13 @@ mod fast_exec {
                 let for_next_kinds = &ptypes.for_next_kinds[fid as usize][..];
                 let getidx_kinds = &ptypes.getidx_kinds[fid as usize][..];
                 let pop_kinds = &ptypes.pop_kinds[fid as usize][..];
+                let wait_for_kinds = &ptypes.wait_for_kinds[fid as usize][..];
                 let bm_append_pcs = &ptypes.bm_append_pcs[fid as usize][..];
                 let df_tier: u8 = if nregs <= 64 { 0 } else if nregs <= 128 { 1 } else { 2 };
                 let mut hregs: Box<[u16]> = match df_tier {
-                    0 => run_dataflow::<Bits64>(fid, func, finsts, global_kind, param_kind, call_ret_kind, cell_kind, cap_kind, unpack_kinds, for_next_kinds, getidx_kinds, pop_kinds, ro_const_dir_ret, &mut sc.in_def64, &mut sc.in_num64, &mut sc.in_nh64, &mut sc.in_dict64, &mut sc.in_list64, &mut sc.in_set64, &mut sc.in_tuple64, &mut sc.in_pair2_64, &mut sc.in_i16_64, &mut sc.in_nn64, &mut sc.in_md64, &mut sc.in_mt64, &mut sc.in_dir64, &mut sc.reachable, &mut sc.dirty),
-                    1 => run_dataflow::<Bits128>(fid, func, finsts, global_kind, param_kind, call_ret_kind, cell_kind, cap_kind, unpack_kinds, for_next_kinds, getidx_kinds, pop_kinds, ro_const_dir_ret, &mut sc.in_def128, &mut sc.in_num128, &mut sc.in_nh128, &mut sc.in_dict128, &mut sc.in_list128, &mut sc.in_set128, &mut sc.in_tuple128, &mut sc.in_pair2_128, &mut sc.in_i16_128, &mut sc.in_nn128, &mut sc.in_md128, &mut sc.in_mt128, &mut sc.in_dir128, &mut sc.reachable, &mut sc.dirty),
-                    _ => run_dataflow::<Bits320>(fid, func, finsts, global_kind, param_kind, call_ret_kind, cell_kind, cap_kind, unpack_kinds, for_next_kinds, getidx_kinds, pop_kinds, ro_const_dir_ret, &mut sc.in_def320, &mut sc.in_num320, &mut sc.in_nh320, &mut sc.in_dict320, &mut sc.in_list320, &mut sc.in_set320, &mut sc.in_tuple320, &mut sc.in_pair2_320, &mut sc.in_i16_320, &mut sc.in_nn320, &mut sc.in_md320, &mut sc.in_mt320, &mut sc.in_dir320, &mut sc.reachable, &mut sc.dirty),
+                    0 => run_dataflow::<Bits64>(fid, func, finsts, global_kind, param_kind, call_ret_kind, cell_kind, cap_kind, unpack_kinds, for_next_kinds, getidx_kinds, pop_kinds, wait_for_kinds, ro_const_dir_ret, &mut sc.in_def64, &mut sc.in_num64, &mut sc.in_nh64, &mut sc.in_dict64, &mut sc.in_list64, &mut sc.in_set64, &mut sc.in_tuple64, &mut sc.in_pair2_64, &mut sc.in_i16_64, &mut sc.in_nn64, &mut sc.in_md64, &mut sc.in_mt64, &mut sc.in_dir64, &mut sc.reachable, &mut sc.dirty),
+                    1 => run_dataflow::<Bits128>(fid, func, finsts, global_kind, param_kind, call_ret_kind, cell_kind, cap_kind, unpack_kinds, for_next_kinds, getidx_kinds, pop_kinds, wait_for_kinds, ro_const_dir_ret, &mut sc.in_def128, &mut sc.in_num128, &mut sc.in_nh128, &mut sc.in_dict128, &mut sc.in_list128, &mut sc.in_set128, &mut sc.in_tuple128, &mut sc.in_pair2_128, &mut sc.in_i16_128, &mut sc.in_nn128, &mut sc.in_md128, &mut sc.in_mt128, &mut sc.in_dir128, &mut sc.reachable, &mut sc.dirty),
+                    _ => run_dataflow::<Bits320>(fid, func, finsts, global_kind, param_kind, call_ret_kind, cell_kind, cap_kind, unpack_kinds, for_next_kinds, getidx_kinds, pop_kinds, wait_for_kinds, ro_const_dir_ret, &mut sc.in_def320, &mut sc.in_num320, &mut sc.in_nh320, &mut sc.in_dict320, &mut sc.in_list320, &mut sc.in_set320, &mut sc.in_tuple320, &mut sc.in_pair2_320, &mut sc.in_i16_320, &mut sc.in_nn320, &mut sc.in_md320, &mut sc.in_mt320, &mut sc.in_dir320, &mut sc.reachable, &mut sc.dirty),
                 };
                 let in_def64 = &sc.in_def64;
                 let in_num64 = &sc.in_num64;
@@ -91334,6 +91613,10 @@ mod fast_exec {
                 let in_mt320 = &sc.in_mt320;
                 let in_dir320 = &sc.in_dir320;
                 let off_fmap_cow = std::mem::offset_of!(FMap, cow) as i32;
+                let off_fmap_owner = std::mem::offset_of!(FMap, owner) as i32;
+                let off_cow_mask = std::mem::offset_of!(FCowHist<FVec>, cache_mask) as i32;
+                let off_cow_uid = std::mem::offset_of!(FCowHist<FVec>, cache_uid) as i32;
+                let off_cow_ptr = std::mem::offset_of!(FCowHist<FVec>, cache_ptr) as i32;
                 let off_fmap_data = std::mem::offset_of!(FMap, data) as i32;
                 let off_fmap_flags = off_fmap_data + std::mem::offset_of!(FMapData, flags) as i32;
                 let off_fmap_len = off_fmap_data + std::mem::offset_of!(FMapData, live_len) as i32;
@@ -91478,7 +91761,7 @@ mod fast_exec {
                 let mut all_cold_in_p16: Vec<(usize, usize, usize, usize, usize, u8, bool, u32, usize)> = Vec::new();
                 let mut all_cold_lc_in_u8: Vec<(usize, usize, usize, usize, usize, usize, u8, bool, u32, u32)> = Vec::new();
                 let mut all_cold_lc_in_p16: Vec<(usize, usize, usize, usize, usize, usize, u8, bool, u32, u32)> = Vec::new();
-                let mut all_cold_append_nh: Vec<(usize, usize, usize)> = Vec::new();
+                let mut all_cold_append_nh: Vec<(usize, usize, usize, [(u8, u16); 8], u8)> = Vec::new();
                 let mut all_cold_cons: Vec<(usize, usize)> = Vec::new();
                 let mut all_cold_unpack2_cons: Vec<(usize, usize, usize, usize, u16, u16, u16, bool, bool, bool, bool)> = Vec::new();
                 let mut all_cold_pop0: Vec<(usize, usize, usize)> = Vec::new();
@@ -94820,7 +95103,13 @@ mod fast_exec {
                                 if !fallthrough_t {
                                     a.jmp(pc_labels[ipc + 2]);
                                 }
-                                all_cold_in_u8.push((lbl_stub, lbl_non_u8, lbl_u8_miss, lbl_ge, slow, cop, has_wait_inst && has_wait_in[ipc], else_pc, pc_labels[ipc + 2]));
+                                let (xsnap, xlen) = if !xmm_cache.is_empty() {
+                                    xmm_keep = true;
+                                    xmm_cache.snapshot()
+                                } else {
+                                    ([(0u8, 0u16); 8], 0u8)
+                                };
+                                all_cold_in_u8.push((lbl_stub, lbl_non_u8, lbl_u8_miss, lbl_ge, slow, cop, has_wait_inst && has_wait_in[ipc], else_pc, pc_labels[ipc + 2], xsnap, xlen));
                             } else if !items_spin && (b_is_map || b_is_md) && a_is_pair2 {
                                 // Inline DensePair16 + 1-entry small `{t: 1}` fast path for pair2-key `if p in/not in m:`!
                                 let lbl_stub = a.new_label();
@@ -95333,7 +95622,14 @@ mod fast_exec {
                                     emit_val_set_r!(ed, RAX);
                                     finish_fs!(ed);
                                     emit_charge!(ipc, 1, next_pc);
-                                    all_cold_dget_u8.push((lbl_stub, lbl_non_u8, lbl_join, slow));
+                                    let (xsnap, xlen) = if r_not_heap(ed) {
+                                        xmm_cache.inv(ed);
+                                        xmm_keep = true;
+                                        xmm_cache.snapshot()
+                                    } else {
+                                        ([(0u8, 0u16); 8], 0u8)
+                                    };
+                                    all_cold_dget_u8.push((lbl_stub, lbl_non_u8, lbl_join, slow, xsnap, xlen));
                                 } else if ri_is_pair2 {
                                     // Inline DensePair16 fast path for pair2-key dict[k] (zero call/ret!)
                                     let lbl_stub = a.new_label();
@@ -95460,7 +95756,14 @@ mod fast_exec {
                                 emit_val_set_r!(ed, RAX);
                                 finish_fs!(ed);
                                 emit_charge!(ipc, 1, next_pc);
-                                all_cold_getidx.push((lbl_stub, usize::MAX, lbl_join, slow, false, ri_mem.unwrap_or(u16::MAX)));
+                                let (xsnap, xlen) = if r_not_heap(ed) {
+                                    xmm_cache.inv(ed);
+                                    xmm_keep = true;
+                                    xmm_cache.snapshot()
+                                } else {
+                                    ([(0u8, 0u16); 8], 0u8)
+                                };
+                                all_cold_getidx.push((lbl_stub, usize::MAX, lbl_join, slow, false, ri_mem.unwrap_or(u16::MAX), xsnap, xlen));
                                 if ri_is_num {
                                     if let (Some(k_rt), Some(k_ri)) = (norm_cse_vs(vs_rt), norm_cse_vs(vs_ri)) {
                                         if !func.cell_locals.contains(&ed) {
@@ -95514,7 +95817,14 @@ mod fast_exec {
                                 emit_val_set_r!(ed, RAX);
                                 finish_fs!(ed);
                                 emit_charge!(ipc, 1, next_pc);
-                                all_cold_getidx.push((lbl_stub, usize::MAX, lbl_join, slow, false, ri_mem.unwrap_or(u16::MAX)));
+                                let (xsnap, xlen) = if r_not_heap(ed) {
+                                    xmm_cache.inv(ed);
+                                    xmm_keep = true;
+                                    xmm_cache.snapshot()
+                                } else {
+                                    ([(0u8, 0u16); 8], 0u8)
+                                };
+                                all_cold_getidx.push((lbl_stub, usize::MAX, lbl_join, slow, false, ri_mem.unwrap_or(u16::MAX), xsnap, xlen));
                                 if ri_is_num {
                                     if let (Some(k_rt), Some(k_ri)) = (norm_cse_vs(vs_rt), norm_cse_vs(vs_ri)) {
                                         if !func.cell_locals.contains(&ed) {
@@ -95580,7 +95890,14 @@ mod fast_exec {
                                 emit_val_set_r!(ed, RAX);
                                 finish_fs!(ed);
                                 emit_charge!(ipc, 1, next_pc);
-                                all_cold_getidx.push((lbl_stub, lbl_other, lbl_join, slow, !ri_is_num, ri_mem.unwrap_or(u16::MAX)));
+                                let (xsnap, xlen) = if r_not_heap(ed) {
+                                    xmm_cache.inv(ed);
+                                    xmm_keep = true;
+                                    xmm_cache.snapshot()
+                                } else {
+                                    ([(0u8, 0u16); 8], 0u8)
+                                };
+                                all_cold_getidx.push((lbl_stub, lbl_other, lbl_join, slow, !ri_is_num, ri_mem.unwrap_or(u16::MAX), xsnap, xlen));
                             }
                         }
                         FInst::GetIdxImm(dst, rt, idx) => {
@@ -96643,6 +96960,8 @@ mod fast_exec {
                             let lbl_next = a.new_label();
                             let lbl_exh = a.new_label();
                             let lbl_exh_fast = a.new_label();
+                            let mut lbl_cow_chk = usize::MAX;
+                            let mut lbl_list_dir = usize::MAX;
                             let for_kind: u8 = {
                                 let mut p = ipc;
                                 while p > 0 && matches!(finsts[p - 1], FInst::PassMark(_) | FInst::YieldPoint | FInst::ForRangeInit) {
@@ -96693,12 +97012,15 @@ mod fast_exec {
                                 a.mov_rm_sib(RAX, R10, R9, 3, 0);
                             } else {
                                 let lbl_hot_tup = if for_kind == 0 { a.new_label() } else { lbl_tup };
+                                lbl_cow_chk = a.new_label();
+                                lbl_list_dir = a.new_label();
                                 a.cmp8_m_i8(RAX, 0, tag_list);
                                 a.jcc(CC_NE, lbl_hot_tup);
                                 a.mov_rm(R8, RAX, off_list_val);
                                 a.and_rm(R8, R15, OFF_PTR_MASK);
                                 a.cmp64_m_i8(R8, 40, 0);
-                                a.jcc(CC_NE, lbl_stub);
+                                a.jcc(CC_NE, lbl_cow_chk);
+                                a.bind(lbl_list_dir);
                                 a.mov_rm(R9, RAX, off_list_idx);
                                 a.cmp_rm(R9, R8, 24);
                                 a.jcc(CC_AE, lbl_exh_fast);
@@ -96750,7 +97072,7 @@ mod fast_exec {
                                         if db < 64 { a.btr_m64_i8(R15, OFF_LOCAL_STATIC, db as u8); }
                                     }
                                     a.bind(lbl_next);
-                                    all_cold_for_next.push((lbl_tup, lbl_stub, lbl_exh, lbl_exh_fast, lbl_got, pc_labels[ipc + 1], pc_labels[end_pc as usize], slow, dst, for_kind));
+                                    all_cold_for_next.push((lbl_tup, lbl_stub, lbl_exh, lbl_exh_fast, lbl_got, pc_labels[ipc + 1], pc_labels[end_pc as usize], slow, lbl_cow_chk, lbl_list_dir, dst, for_kind));
                                     xmm_keep = true;
                                 } else {
                                 let lbl_not_p2 = a.new_label();
@@ -96806,7 +97128,7 @@ mod fast_exec {
                                 }
                                 a.bind(lbl_next);
                                 all_cold_for_next_u2.push((lbl_u2_fail, dst, pc_labels[ipc + 1]));
-                                all_cold_for_next.push((lbl_tup, lbl_stub, lbl_exh, lbl_exh_fast, lbl_got, pc_labels[ipc + 1], pc_labels[end_pc as usize], slow, dst, for_kind));
+                                all_cold_for_next.push((lbl_tup, lbl_stub, lbl_exh, lbl_exh_fast, lbl_got, pc_labels[ipc + 1], pc_labels[end_pc as usize], slow, lbl_cow_chk, lbl_list_dir, dst, for_kind));
                                 }
                             } else if let Some((dsts, cnt, is_loc_dst)) = fun {
                                 // Fused ForNext(t, end_pc) + Unpack(t, ds, 3|4) [+ StoreLocal*cnt]: zero-refcount direct tuple unpack!
@@ -96857,7 +97179,7 @@ mod fast_exec {
                                 }
                                 a.bind(lbl_next);
                                 all_cold_for_next_u2.push((lbl_u_fail, dst, pc_labels[ipc + 1]));
-                                all_cold_for_next.push((lbl_tup, lbl_stub, lbl_exh, lbl_exh_fast, lbl_got, pc_labels[ipc + 1], pc_labels[end_pc as usize], slow, dst, for_kind));
+                                all_cold_for_next.push((lbl_tup, lbl_stub, lbl_exh, lbl_exh_fast, lbl_got, pc_labels[ipc + 1], pc_labels[end_pc as usize], slow, lbl_cow_chk, lbl_list_dir, dst, for_kind));
                             } else {
                                 if !is_nh_kind(fn_ek) {
                                     emit_val_inc(&mut a, RAX);
@@ -96865,7 +97187,7 @@ mod fast_exec {
                                 emit_val_set_r!(ed, RAX);
                                 a.bind(lbl_next);
                                 finish_fs!(ed);
-                                all_cold_for_next.push((lbl_tup, lbl_stub, lbl_exh, lbl_exh_fast, lbl_got, lbl_next, pc_labels[end_pc as usize], slow, ed, for_kind));
+                                all_cold_for_next.push((lbl_tup, lbl_stub, lbl_exh, lbl_exh_fast, lbl_got, lbl_next, pc_labels[end_pc as usize], slow, lbl_cow_chk, lbl_list_dir, ed, for_kind));
                             }
                             }
                         }
@@ -96938,7 +97260,14 @@ mod fast_exec {
                                 a.add_ri(R9, 1);
                                 a.mov_mr(R8, 24, R9);
                                 a.bind(lbl_join);
-                                all_cold_append_nh.push((lbl_cold_app, lbl_join, slow));
+                                let (xsnap, xlen) = if r_not_heap(dst) {
+                                    xmm_cache.inv(dst);
+                                    xmm_keep = true;
+                                    xmm_cache.snapshot()
+                                } else {
+                                    ([(0u8, 0u16); 8], 0u8)
+                                };
+                                all_cold_append_nh.push((lbl_cold_app, lbl_join, slow, xsnap, xlen));
                             } else {
                                 let app_stub = if obj_is_list { lbl_list_append_list_stub } else { lbl_list_append_stub };
                                 a.call_lbl(app_stub);
@@ -97043,7 +97372,11 @@ mod fast_exec {
                                 a.mov_rr(R8, RAX);
                                 a.and_rm(R8, R15, OFF_PTR_MASK);
                                 a.cmp64_m_i8(R8, 40, 0);
+                                let p_len_l = a.jcc8_start(CC_E);
+                                a.mov32_rm(RCX, R8, 8);
+                                a.cmp32_rm(RCX, R15, OFF_COW_UID);
                                 a.jcc(CC_NE, lbl_cold_l);
+                                a.jcc8_end(p_len_l);
                                 a.mov_rm(RCX, R8, 24);
                                 a.cvtsi2sd_xr64(0, RCX);
                                 a.movq_rx(RAX, 0);
@@ -97055,7 +97388,11 @@ mod fast_exec {
                                 a.mov_rr(R8, RAX);
                                 a.and_rm(R8, R15, OFF_PTR_MASK);
                                 a.cmp64_m_i8(R8, off_fmap_cow, 0);
+                                let p_len_m = a.jcc8_start(CC_E);
+                                a.mov32_rm(RCX, R8, off_fmap_owner);
+                                a.cmp32_rm(RCX, R15, OFF_COW_UID);
                                 a.jcc(CC_NE, lbl_cold_l);
+                                a.jcc8_end(p_len_m);
                                 a.mov_rm(RCX, R8, off_fmap_len);
                                 a.cvtsi2sd_xr64(0, RCX);
                                 a.movq_rx(RAX, 0);
@@ -97468,7 +97805,14 @@ mod fast_exec {
                                     a.add_ri(R9, 1);
                                     a.mov_mr(R8, 24, R9);
                                     a.bind(lbl_join);
-                                    all_cold_append_nh.push((lbl_cold_app, lbl_join, slow));
+                                    let (xsnap, xlen) = if r_not_heap(ed) {
+                                        xmm_cache.inv(ed);
+                                        xmm_keep = true;
+                                        xmm_cache.snapshot()
+                                    } else {
+                                        ([(0u8, 0u16); 8], 0u8)
+                                    };
+                                    all_cold_append_nh.push((lbl_cold_app, lbl_join, slow, xsnap, xlen));
                                 } else {
                                     a.call_lbl(lbl_list_append_list_stub);
                                     a.test32_rr(RAX, RAX);
@@ -98590,8 +98934,30 @@ mod fast_exec {
                     cold.setcc_r8(cc_true, RAX);
                     cold.jmp(lbl_store);
                 }
-                for &(lbl_tup, lbl_stub, lbl_exh, lbl_exh_fast, lbl_got, lbl_next, lbl_end, slow, dst, for_kind) in all_cold_for_next.iter() {
+                for &(lbl_tup, lbl_stub, lbl_exh, lbl_exh_fast, lbl_got, lbl_next, lbl_end, slow, lbl_cow_chk, lbl_list_dir, dst, for_kind) in all_cold_for_next.iter() {
                     if pm2 { cold.pmark(|| format!("F{}:cold_for_next", func_name)); }
+                    if lbl_cow_chk != usize::MAX {
+                        cold.bind(lbl_cow_chk);
+                        a.labels[lbl_cow_chk] = cold.labels[lbl_cow_chk];
+                        // RAX = top_iter, R8 = FList* (cow != NULL): fast check owner == cow_uid OR FCowHist cache_ptr == &self.data!
+                        cold.mov32_rm(RCX, R15, OFF_COW_UID);
+                        cold.cmp32_rm(RCX, R8, 8);
+                        cold.jcc(CC_E, lbl_list_dir);
+                        cold.mov_rm(R9, R8, 40);
+                        cold.mov32_rr(RDX, RCX);
+                        cold.and32_ri(RDX, 31);
+                        cold.mov32_rm(R10, R9, off_cow_mask);
+                        cold.bt32_rr(R10, RDX);
+                        cold.jcc(CC_AE, lbl_stub); // JNC: not in cache
+                        cold.mov32_rm_sib(R10, R9, RDX, 2, off_cow_uid);
+                        cold.cmp32_rr(RCX, R10);
+                        cold.jcc(CC_NE, lbl_stub);
+                        cold.mov_rm_sib(R10, R9, RDX, 3, off_cow_ptr);
+                        cold.sub_ri(R10, 16);
+                        cold.cmp_rr(R10, R8);
+                        cold.jcc(CC_E, lbl_list_dir);
+                        cold.jmp(lbl_stub);
+                    }
                     let lbl_lslice = cold.new_label();
                     let lbl_tslice = cold.new_label();
                     cold.bind(lbl_tup);
@@ -98699,7 +99065,7 @@ mod fast_exec {
                     emit_val_set(&mut cold, R13, (t_reg as i32) * 8, RAX);
                     cold.jmp(next_u2_lbl);
                 }
-                for &(lbl_stub, lbl_other, lbl_join, slow, add_cost, ri_mem) in all_cold_getidx.iter() {
+                for &(lbl_stub, lbl_other, lbl_join, slow, add_cost, ri_mem, xsnap, xlen) in all_cold_getidx.iter() {
                     if pm2 { cold.pmark(|| format!("F{}:cold_getidx", func_name)); }
                     let lbl_call_done = cold.new_label();
                     if lbl_other != usize::MAX {
@@ -98723,6 +99089,10 @@ mod fast_exec {
                     if add_cost {
                         cold.add_rr(RBX, RDX);
                     }
+                    for si in 0..(xlen as usize) {
+                        let (xm, rg) = xsnap[si];
+                        cold.movsd_xm(xm, R13, (rg as i32) * 8);
+                    }
                     cold.jmp(lbl_join);
                 }
                 for &(lbl_tbl, tbl) in all_cold_dir_tbl.iter() {
@@ -98735,7 +99105,7 @@ mod fast_exec {
                         cold.code.extend_from_slice(&v.to_le_bytes());
                     }
                 }
-                for &(lbl_stub, lbl_non_u8, lbl_join, slow) in all_cold_dget_u8.iter() {
+                for &(lbl_stub, lbl_non_u8, lbl_join, slow, xsnap, xlen) in all_cold_dget_u8.iter() {
                     if pm2 { cold.pmark(|| format!("F{}:cold_dget_u8", func_name)); }
                     cold.bind(lbl_stub);
                     a.labels[lbl_stub] = cold.labels[lbl_stub];
@@ -98749,9 +99119,13 @@ mod fast_exec {
                     cold.jmp8_end(j_done);
                     cold.cmp_rm(RAX, R15, OFF_UNASSIGNED);
                     cold.jcc(CC_E, slow);
+                    for si in 0..(xlen as usize) {
+                        let (xm, rg) = xsnap[si];
+                        cold.movsd_xm(xm, R13, (rg as i32) * 8);
+                    }
                     cold.jmp(lbl_join);
                 }
-                for &(lbl_stub, lbl_non_u8, lbl_u8_miss, lbl_ge, slow, cop, clr_wait, else_pc, next2_lbl) in all_cold_in_u8.iter() {
+                for &(lbl_stub, lbl_non_u8, lbl_u8_miss, lbl_ge, slow, cop, clr_wait, else_pc, next2_lbl, xsnap, xlen) in all_cold_in_u8.iter() {
                     if pm2 { cold.pmark(|| format!("F{}:cold_in_u8", func_name)); }
                     cold.bind(lbl_u8_miss);
                     a.labels[lbl_u8_miss] = cold.labels[lbl_u8_miss];
@@ -98777,6 +99151,10 @@ mod fast_exec {
                     cold.lea_r_disp(RBX, RDX, 1);
                     cold.test32_ri(RAX, 1);
                     cold.jcc(if cop == COP_NOT_IN { CC_NE } else { CC_E }, pc_labels[else_pc as usize]);
+                    for si in 0..(xlen as usize) {
+                        let (xm, rg) = xsnap[si];
+                        cold.movsd_xm(xm, R13, (rg as i32) * 8);
+                    }
                     cold.jmp(next2_lbl);
                 }
                 for &(lbl_stub, lbl_non_p16, lbl_p16_miss, lbl_ge, slow, cop, clr_wait, else_pc, next2_lbl) in all_cold_in_p16.iter() {
@@ -98926,12 +99304,16 @@ mod fast_exec {
                     cold.jcc(CC_E, slow);
                     cold.jmp(lbl_join);
                 }
-                for &(lbl_cold_app, lbl_join, slow) in all_cold_append_nh.iter() {
+                for &(lbl_cold_app, lbl_join, slow, xsnap, xlen) in all_cold_append_nh.iter() {
                     cold.bind(lbl_cold_app);
                     a.labels[lbl_cold_app] = cold.labels[lbl_cold_app];
                     cold.call_lbl(lbl_list_append_list_nh_stub);
                     cold.test32_rr(RAX, RAX);
                     cold.jcc(CC_NE, slow);
+                    for si in 0..(xlen as usize) {
+                        let (xm, rg) = xsnap[si];
+                        cold.movsd_xm(xm, R13, (rg as i32) * 8);
+                    }
                     cold.jmp(lbl_join);
                 }
                 for &(lbl_cold_c, lbl_join_c) in all_cold_cons.iter() {
@@ -99339,7 +99721,7 @@ mod fast_exec {
             use std::fmt::Write as FmtWrite;
             use std::sync::atomic::{AtomicU64, Ordering};
 
-            const T2_VERSION: &str = "T2C_V32_ENTSHIFT";
+            const T2_VERSION: &str = "T2C_V33_T15W3";
             static T2_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
             extern "C" {
@@ -102065,7 +102447,7 @@ AINLINE int t2_unpack2_fast(JitCtx *ctx, uint64_t s, uint64_t *oa, uint64_t *ob)
     return t2_unpack2_fallback(ctx, s, oa, ob);
 }}
 
-AINLINE uint64_t t2_mk_list0_inline(JitCtx *ctx, uint32_t cow_uid, uint32_t cow_gen) {{
+AINLINE FList *t2_mk_list0_ptr(JitCtx *ctx, uint32_t cow_uid, uint32_t cow_gen) {{
     uint8_t *pools = ctx->shared->pools;
     size_t n = *(size_t *)(pools + OFF_POOLS_N_LISTS);
     if (LIKELY(n > 0)) {{
@@ -102076,9 +102458,13 @@ AINLINE uint64_t t2_mk_list0_inline(JitCtx *ctx, uint32_t cow_uid, uint32_t cow_
         l->owner = cow_uid;
         l->gen = cow_gen;
         l->cow = NULL;
-        return ((uint64_t)(uintptr_t)l) | TAG_LIST;
+        return l;
     }}
-    return H.mk_list(ctx, 0U, 0U);
+    return (FList *)(uintptr_t)(H.mk_list(ctx, 0U, 0U) & PTR_MASK);
+}}
+
+AINLINE uint64_t t2_mk_list0_inline(JitCtx *ctx, uint32_t cow_uid, uint32_t cow_gen) {{
+    return ((uint64_t)(uintptr_t)t2_mk_list0_ptr(ctx, cow_uid, cow_gen)) | TAG_LIST;
 }}
 
 AINLINE int flist_append_inline(JitCtx *ctx, uint64_t list_v, uint64_t x, uint32_t cow_uid, uint32_t cow_gen) {{
@@ -103565,6 +103951,7 @@ uint32_t t2_move_fn(JitCtx *ctx, uint64_t dir_v, uint32_t next_pc, int64_t *op_p
                     &ptypes.for_next_kinds[fid as usize][..],
                     &ptypes.getidx_kinds[fid as usize][..],
                     &ptypes.pop_kinds[fid as usize][..],
+                    &ptypes.wait_for_kinds[fid as usize][..],
                     &ptypes.ro_const_dir_ret[..],
                     &mut sc.in_def320, &mut sc.in_num320, &mut sc.in_nh320,
                     &mut sc.in_dict320, &mut sc.in_list320, &mut sc.in_set320,
@@ -103590,6 +103977,7 @@ uint32_t t2_move_fn(JitCtx *ctx, uint64_t dir_v, uint32_t next_pc, int64_t *op_p
                 let in_nh = &sc.in_nh320;
                 let in_list = &sc.in_list320;
                 let in_dict = &sc.in_dict320;
+                let in_i16 = &sc.in_i16_320;
 
                 // Map each PC in [start_pc..end_pc) to its active enclosing ForInfo stack (outer-to-inner)
                 let mut active_fors: Vec<Vec<usize>> = vec![Vec::new(); rlen];
@@ -104055,7 +104443,7 @@ uint32_t t2_move_fn(JitCtx *ctx, uint64_t dir_v, uint32_t next_pc, int64_t *op_p
                 }
 
                 // Identify non-escaping fresh `MkList(0)` local lists (`sl_list_regs`) -> C stack buffer `uint64_t sl_rN_buf[32]`!
-                // Disabled whenever `can_yield_se_free` or `has_se_resume` is active so `wl_rN` survives STOP_YIELD/STOP_SE with zero materialization!
+                // Disabled whenever `can_yield` or `has_se_resume` is active so `wl_rN` survives STOP_YIELD/STOP_SE and large lists (>64 elems) with zero materialization/bailout!
                 let can_yield = !has_pure_end_at_start
                     && (direct_regs || (reg.n_se == 0 && (reg.has_while || reg.is_whole_fn)));
                 let mut sl_list_regs: Vec<u16> = Vec::new();
@@ -105012,14 +105400,18 @@ uint32_t t2_move_fn(JitCtx *ctx, uint64_t dir_v, uint32_t next_pc, int64_t *op_p
                                 if !is_li {
                                     let _ = writeln!(out, "    int64_t i_r{r} = 0;");
                                     if is_res_li {
-                                        let _ = writeln!(resume_load_src, "        {{ uint64_t _in_r{r} = regs[{r}]; if (LIKELY(_in_r{r} < QNAN_BASE)) {{ double _td = u2d(_in_r{r}); int64_t _iv = (int64_t)_td; if (UNLIKELY((double)_iv != _td || (uint64_t)(_iv + 1000000000000LL) > 2000000000000ULL)) {entry_fail} i_r{r} = _iv; }} else if (UNLIKELY(_in_r{r} != VAL_UNASSIGNED)) {entry_fail} }}");
+                                        let _ = writeln!(resume_load_src, "        {{ uint64_t _in_r{r} = regs[{r}]; if (LIKELY(_in_r{r} < QNAN_BASE)) {{ double _td = u2d(_in_r{r}); int32_t _iv = (int32_t)_td; if (UNLIKELY((double)_iv != _td)) {entry_fail} i_r{r} = (int64_t)_iv; }} else if (UNLIKELY(_in_r{r} != VAL_UNASSIGNED)) {entry_fail} }}");
                                     }
                                 } else {
                                     let _ = writeln!(out, "    uint64_t _in_r{r} = regs[{r}];");
-                                    if !in_num[start_pc].has(r) || has_se_resume {
+                                    if !in_num[start_pc].has(r) || (has_se_resume && !(start_pc == 0 && (r as usize) < func.num_params as usize)) {
                                         let _ = writeln!(out, "    if (UNLIKELY(_in_r{r} >= QNAN_BASE)) {entry_fail}");
                                     }
-                                    let _ = writeln!(out, "    double _td_r{r} = u2d(_in_r{r}); int64_t i_r{r} = (int64_t)_td_r{r}; if (UNLIKELY((double)i_r{r} != _td_r{r} || (uint64_t)(i_r{r} + 1000000000000LL) > 2000000000000ULL)) {entry_fail}");
+                                    if in_i16[start_pc].has(r) && (!has_se_resume || !written_regs.has(r)) {
+                                        let _ = writeln!(out, "    int64_t i_r{r} = (int64_t)(int32_t)u2d(_in_r{r});");
+                                    } else {
+                                        let _ = writeln!(out, "    double _td_r{r} = u2d(_in_r{r}); int32_t _iv_r{r} = (int32_t)_td_r{r}; if (UNLIKELY((double)_iv_r{r} != _td_r{r})) {entry_fail} int64_t i_r{r} = (int64_t)_iv_r{r};");
+                                    }
                                 }
                             } else if loop_num.has(r) {
                                 if !is_li {
@@ -105188,10 +105580,21 @@ uint32_t t2_move_fn(JitCtx *ctx, uint64_t dir_v, uint32_t next_pc, int64_t *op_p
                 }
 
                 let emit_set_u64 = |out: &mut String, pc: usize, dst: u16, expr: &str, bail_str: &str| {
+                    let next_ok = pc + 1 < in_num.len() && !is_tgt.get(pc + 1).copied().unwrap_or(true);
                     if loop_i64.has(dst) {
-                        let _ = writeln!(out, "        {{ uint64_t _sv = ({expr}); if (UNLIKELY(_sv >= QNAN_BASE)) {bail_str} double _dv = u2d(_sv); int64_t _iv = (int64_t)_dv; if (UNLIKELY((double)_iv != _dv || (uint64_t)(_iv + 1000000000000LL) > 2000000000000ULL)) {bail_str} i_r{dst} = _iv; }}");
+                        if next_ok && in_i16[pc + 1].has(dst) {
+                            let _ = writeln!(out, "        i_r{dst} = (int64_t)(int32_t)u2d({expr});");
+                        } else if next_ok && in_num[pc + 1].has(dst) {
+                            let _ = writeln!(out, "        {{ double _dv = u2d({expr}); int32_t _iv = (int32_t)_dv; if (UNLIKELY((double)_iv != _dv)) {bail_str} i_r{dst} = (int64_t)_iv; }}");
+                        } else {
+                            let _ = writeln!(out, "        {{ uint64_t _sv = ({expr}); if (UNLIKELY(_sv >= QNAN_BASE)) {bail_str} double _dv = u2d(_sv); int32_t _iv = (int32_t)_dv; if (UNLIKELY((double)_iv != _dv)) {bail_str} i_r{dst} = (int64_t)_iv; }}");
+                        }
                     } else if loop_num.has(dst) {
-                        let _ = writeln!(out, "        {{ uint64_t _sv = ({expr}); if (UNLIKELY(_sv >= QNAN_BASE)) {bail_str} d_r{dst} = u2d(_sv); }}");
+                        if next_ok && in_num[pc + 1].has(dst) {
+                            let _ = writeln!(out, "        d_r{dst} = u2d({expr});");
+                        } else {
+                            let _ = writeln!(out, "        {{ uint64_t _sv = ({expr}); if (UNLIKELY(_sv >= QNAN_BASE)) {bail_str} d_r{dst} = u2d(_sv); }}");
+                        }
                     } else if loop_nh.has(dst) || (!fused_skipped_dsts.has(dst) && in_nh[pc].has(dst)) {
                         let _ = writeln!(out, "        r{dst} = ({expr});");
                     } else {
@@ -105200,7 +105603,7 @@ uint32_t t2_move_fn(JitCtx *ctx, uint64_t dir_v, uint32_t next_pc, int64_t *op_p
                 };
                 let emit_set_f64 = |out: &mut String, pc: usize, dst: u16, fexpr: &str, bail_str: &str| {
                     if loop_i64.has(dst) {
-                        let _ = writeln!(out, "        {{ double _dv = ({fexpr}); int64_t _iv = (int64_t)_dv; if (UNLIKELY((double)_iv != _dv || (uint64_t)(_iv + 1000000000000LL) > 2000000000000ULL)) {bail_str} i_r{dst} = _iv; }}");
+                        let _ = writeln!(out, "        {{ double _dv = ({fexpr}); int32_t _iv = (int32_t)_dv; if (UNLIKELY((double)_iv != _dv)) {bail_str} i_r{dst} = (int64_t)_iv; }}");
                     } else if loop_num.has(dst) {
                         let _ = writeln!(out, "        d_r{dst} = ({fexpr});");
                     } else if loop_nh.has(dst) || (!fused_skipped_dsts.has(dst) && in_nh[pc].has(dst)) {
@@ -105419,9 +105822,16 @@ uint32_t t2_move_fn(JitCtx *ctx, uint64_t dir_v, uint32_t next_pc, int64_t *op_p
                     }
                 }
 
+                // Straight-line `use_ychk` coalescing disabled: bailing to Tier-1 on small quantum budgets
+                // hurts multi-drone workloads where `target - op` is frequently small at function entry.
+                let coalesced_seg_cost = vec![0i64; rlen];
+                let in_coalesced_seg = vec![false; rlen];
+
                 let mut fast_loop: Option<(usize, usize)> = None;
+                let mut fl_has_inv_if = false;
                 let mut fl_wl_nn: Vec<u16> = Vec::new();
                 let mut fl_wl_nh: Vec<u16> = Vec::new();
+                let mut fl_sl_init: Vec<u16> = Vec::new();
                 let mut done_fast_lh: Vec<usize> = Vec::new();
 
                 let for_mask_at = |p: usize| -> u32 {
@@ -105446,6 +105856,7 @@ uint32_t t2_move_fn(JitCtx *ctx, uint64_t dir_v, uint32_t next_pc, int64_t *op_p
                         return;
                     }
                     let ychk_jmp = use_ychk
+                        && !in_coalesced_seg[cur_pc - start_pc]
                         && (active_fors[cur_pc - start_pc].is_empty() || ychk_for_ok)
                         && !matches!(
                             finsts[cur_pc],
@@ -105483,9 +105894,14 @@ uint32_t t2_move_fn(JitCtx *ctx, uint64_t dir_v, uint32_t next_pc, int64_t *op_p
                     if let Some((flh, flcp)) = fast_loop {
                         if pc > flcp {
                             let _ = writeln!(out, "        }}");
+                            if fl_has_inv_if {
+                                let _ = writeln!(out, "        }}");
+                                fl_has_inv_if = false;
+                            }
                             fast_loop = None;
                             fl_wl_nn.clear();
                             fl_wl_nh.clear();
+                            fl_sl_init.clear();
                             pc = flh;
                             bb_ro_dir.fill(u32::MAX);
                             continue;
@@ -105495,11 +105911,28 @@ uint32_t t2_move_fn(JitCtx *ctx, uint64_t dir_v, uint32_t next_pc, int64_t *op_p
                         if let Some(&(flh, flcp, flmax, is_w)) = fast_while_loops.iter().find(|&&(h, _, _, _)| h == pc) {
                             fl_wl_nn.clear();
                             fl_wl_nh.clear();
+                            fl_sl_init.clear();
                             let mut fl_mut_wl: Vec<u16> = Vec::new();
                             let mut fl_get_wl: Vec<u16> = Vec::new();
                             let mut fl_d8_nn: Vec<u16> = Vec::new();
+                            let mut fl_mk_wl: Vec<u16> = Vec::new();
                             for q in flh..=flcp {
+                                if let Some(&(_, lid)) = mklist_fused_dsts.iter().find(|&&(mp, _)| mp == q) {
+                                    add_uniq_u16(&mut fl_mk_wl, lid);
+                                }
                                 match finsts[q] {
+                                    FInst::MkList(d, ..) if wl_list_regs.contains(&d) => {
+                                        add_uniq_u16(&mut fl_mk_wl, d);
+                                    }
+                                    FInst::CallMethod(_, B_APPEND, r_obj, _, 1) if sl_list_regs.contains(&r_obj) => {
+                                        add_uniq_u16(&mut fl_sl_init, r_obj);
+                                    }
+                                    FInst::CallMethod(_, B_POP, r_obj, _, 0) if sl_list_regs.contains(&r_obj) => {
+                                        add_uniq_u16(&mut fl_sl_init, r_obj);
+                                    }
+                                    FInst::GetIdx(_, rt, _) if sl_list_regs.contains(&rt) => {
+                                        add_uniq_u16(&mut fl_sl_init, rt);
+                                    }
                                     FInst::CallMethod(_, B_APPEND, r_obj, _, 1) if wl_list_regs.contains(&r_obj) && !sl_list_regs.contains(&r_obj) => {
                                         add_uniq_u16(&mut fl_wl_nn, r_obj);
                                         add_uniq_u16(&mut fl_mut_wl, r_obj);
@@ -105524,21 +105957,34 @@ uint32_t t2_move_fn(JitCtx *ctx, uint64_t dir_v, uint32_t next_pc, int64_t *op_p
                             for &r in &fl_get_wl {
                                 if !fl_mut_wl.contains(&r) { fl_wl_nh.push(r); }
                             }
-                            let mut extra_cond = String::new();
+                            // Separate loop-invariant pointer/flag guards (hoisted OUTSIDE `while`) from per-iter guards!
+                            let mut inv_cond = String::new();
+                            let mut iter_cond = String::new();
                             if is_w {
-                                extra_cond.push_str(" && resumes < 999U");
+                                iter_cond.push_str(" && resumes < 999U");
                             }
                             for &r in &fl_wl_nn {
-                                let _ = write!(extra_cond, " && wl_r{r} != NULL");
+                                let dst_s = if fl_mk_wl.contains(&r) { &mut iter_cond } else { &mut inv_cond };
+                                let _ = write!(dst_s, " && wl_r{r} != NULL");
                                 if fl_wl_nh.contains(&r) {
-                                    let _ = write!(extra_cond, " && (wl_r{r}->flags & LIST_HAS_HEAP) == 0");
+                                    let _ = write!(dst_s, " && (wl_r{r}->flags & LIST_HAS_HEAP) == 0");
                                 }
                             }
+                            for &r in &fl_sl_init {
+                                let dst_s = if fl_mk_wl.contains(&r) { &mut iter_cond } else { &mut inv_cond };
+                                let _ = write!(dst_s, " && sl_r{r}_init != 0");
+                            }
                             for &r in &fl_d8_nn {
-                                let _ = write!(extra_cond, " && mp_r{r}_dp != NULL");
+                                let _ = write!(inv_cond, " && mp_r{r}_dp != NULL");
                             }
                             let _ = writeln!(out, "    L_{flh}:;");
-                            let _ = writeln!(out, "        while (LIKELY(op + {flmax}LL <= target{extra_cond})) {{");
+                            if !inv_cond.is_empty() {
+                                let _ = writeln!(out, "        if (LIKELY({})) {{", &inv_cond[4..]);
+                                fl_has_inv_if = true;
+                            } else {
+                                fl_has_inv_if = false;
+                            }
+                            let _ = writeln!(out, "        while (LIKELY(op + {flmax}LL <= target{iter_cond})) {{");
                             done_fast_lh.push(flh);
                             fast_loop = Some((flh, flcp));
                             bb_ro_dir.fill(u32::MAX);
@@ -105559,6 +106005,11 @@ uint32_t t2_move_fn(JitCtx *ctx, uint64_t dir_v, uint32_t next_pc, int64_t *op_p
                     if skip_pc[pc] {
                         pc += 1;
                         continue;
+                    }
+                    if fast_loop.is_none() && coalesced_seg_cost[off] > 0 {
+                        let sc_c = coalesced_seg_cost[off];
+                        let bs_c = mk_bail_str(pc, pc, true, &mut bail_pcs);
+                        let _ = writeln!(out, "        if (UNLIKELY(op + {sc_c}LL > target && !T2_EXT_OK(ctx, op + {sc_c}LL, target))) {bs_c}");
                     }
                     // Emit check-point op-budget guard (skipped when `use_ychk` handles per-op exact yield!)
                     let inst = finsts[pc];
@@ -106243,9 +106694,10 @@ uint32_t t2_move_fn(JitCtx *ctx, uint64_t dir_v, uint32_t next_pc, int64_t *op_p
                                 }
                                 emit_jmp(out, pc, els as usize, &mut bail_pcs, fast_loop);
                                 out.push('\n');
-                            } else if cop <= COP_GE && loop_num.has(ra) && loop_num.has(rb) {
+                            } else if cop <= COP_GE && (loop_num.has(ra) || in_num[pc].has(ra)) && (loop_num.has(rb) || in_num[pc].has(rb)) {
                                 let op_s = match cop { COP_EQ => "==", COP_NE => "!=", 2 => "<", 3 => "<=", 4 => ">", _ => ">=" };
-                                let fa = reg_f64(ra); let fb = reg_f64(rb);
+                                let fa = if loop_num.has(ra) { reg_f64(ra) } else { format!("u2d(r{ra})") };
+                                let fb = if loop_num.has(rb) { reg_f64(rb) } else { format!("u2d(r{rb})") };
                                 if inv {
                                     let _ = write!(out, "        op += {}; if ({fa} {op_s} {fb}) ", 1 + extra_op);
                                 } else {
@@ -106255,8 +106707,15 @@ uint32_t t2_move_fn(JitCtx *ctx, uint64_t dir_v, uint32_t next_pc, int64_t *op_p
                                 out.push('\n');
                             } else if cop <= COP_GE && fast_loop.is_some() {
                                 let op_s = match cop { COP_EQ => "==", COP_NE => "!=", 2 => "<", 3 => "<=", 4 => ">", _ => ">=" };
+                                let na = loop_num.has(ra) || in_num[pc].has(ra);
+                                let nb = loop_num.has(rb) || in_num[pc].has(rb);
+                                let chk = match (na, nb) {
+                                    (true, false) => format!("if (UNLIKELY(_cb >= QNAN_BASE)) {bs} "),
+                                    (false, true) => format!("if (UNLIKELY(_ca >= QNAN_BASE)) {bs} "),
+                                    _ => format!("if (UNLIKELY(_ca >= QNAN_BASE || _cb >= QNAN_BASE)) {bs} "),
+                                };
                                 let cond = if inv { format!("(u2d(_ca) {op_s} u2d(_cb))") } else { format!("!(u2d(_ca) {op_s} u2d(_cb))") };
-                                let _ = write!(out, "        {{ uint64_t _ca = {rau}, _cb = {rbu}; if (UNLIKELY(_ca >= QNAN_BASE || _cb >= QNAN_BASE)) {bs} op += {}; if ({cond}) ", 1 + extra_op);
+                                let _ = write!(out, "        {{ uint64_t _ca = {rau}, _cb = {rbu}; {chk}op += {}; if ({cond}) ", 1 + extra_op);
                                 emit_jmp(out, pc, els as usize, &mut bail_pcs, fast_loop);
                                 let _ = writeln!(out, " }}");
                             } else if cop == COP_IN || cop == COP_NOT_IN {
@@ -106467,9 +106926,10 @@ uint32_t t2_move_fn(JitCtx *ctx, uint64_t dir_v, uint32_t next_pc, int64_t *op_p
                                 let _ = write!(out, " else ");
                                 emit_jmp(out, pc, e as usize, &mut bail_pcs, fast_loop);
                                 out.push('\n');
-                            } else if cop <= COP_GE && loop_num.has(ra) && loop_num.has(rb) {
+                            } else if cop <= COP_GE && (loop_num.has(ra) || in_num[pc].has(ra)) && (loop_num.has(rb) || in_num[pc].has(rb)) {
                                 let op_s = match cop { COP_EQ => "==", COP_NE => "!=", 2 => "<", 3 => "<=", 4 => ">", _ => ">=" };
-                                let fa = reg_f64(ra); let fb = reg_f64(rb);
+                                let fa = if loop_num.has(ra) { reg_f64(ra) } else { format!("u2d(r{ra})") };
+                                let fb = if loop_num.has(rb) { reg_f64(rb) } else { format!("u2d(r{rb})") };
                                 if inv {
                                     let _ = write!(out, "        op += 1; if (!({fa} {op_s} {fb})) ");
                                 } else {
@@ -106482,8 +106942,15 @@ uint32_t t2_move_fn(JitCtx *ctx, uint64_t dir_v, uint32_t next_pc, int64_t *op_p
                             } else if cop <= COP_GE && fast_loop.is_some() {
                                 let op_s = match cop { COP_EQ => "==", COP_NE => "!=", 2 => "<", 3 => "<=", 4 => ">", _ => ">=" };
                                 let rau = reg_u64(ra); let rbu = reg_u64(rb);
+                                let na = loop_num.has(ra) || in_num[pc].has(ra);
+                                let nb = loop_num.has(rb) || in_num[pc].has(rb);
+                                let chk = match (na, nb) {
+                                    (true, false) => format!("if (UNLIKELY(_cb >= QNAN_BASE)) {bs} "),
+                                    (false, true) => format!("if (UNLIKELY(_ca >= QNAN_BASE)) {bs} "),
+                                    _ => format!("if (UNLIKELY(_ca >= QNAN_BASE || _cb >= QNAN_BASE)) {bs} "),
+                                };
                                 let cond = if inv { format!("!(u2d(_ca) {op_s} u2d(_cb))") } else { format!("(u2d(_ca) {op_s} u2d(_cb))") };
-                                let _ = write!(out, "        {{ uint64_t _ca = {rau}, _cb = {rbu}; if (UNLIKELY(_ca >= QNAN_BASE || _cb >= QNAN_BASE)) {bs} op += 1; if ({cond}) ");
+                                let _ = write!(out, "        {{ uint64_t _ca = {rau}, _cb = {rbu}; {chk}op += 1; if ({cond}) ");
                                 emit_jmp(out, pc, b as usize, &mut bail_pcs, fast_loop);
                                 let _ = write!(out, " else ");
                                 emit_jmp(out, pc, e as usize, &mut bail_pcs, fast_loop);
@@ -106583,11 +107050,14 @@ uint32_t t2_move_fn(JitCtx *ctx, uint64_t dir_v, uint32_t next_pc, int64_t *op_p
                             }
                             let _ = writeln!(out, "        {{ uint64_t _gv; int64_t _xc = 0;");
                             if sl_list_regs.contains(&rt) && loop_i64.has(ri) {
-                                let _ = writeln!(out, "          if (LIKELY(sl_r{rt}_init && (uint64_t)i_r{ri} < sl_r{rt}_len)) {{ _gv = sl_r{rt}_buf[(size_t)i_r{ri}]; }} else {bs}");
+                                let init_s = if fl_sl_init.contains(&rt) { "" } else { &format!("sl_r{rt}_init && ") };
+                                let _ = writeln!(out, "          if (LIKELY({init_s}(uint64_t)i_r{ri} < sl_r{rt}_len)) {{ _gv = sl_r{rt}_buf[(size_t)i_r{ri}]; }} else {bs}");
                             } else if sl_list_regs.contains(&rt) && loop_num.has(ri) {
-                                let _ = writeln!(out, "          int32_t _idx = (int32_t)d_r{ri}; if (LIKELY(sl_r{rt}_init && (double)_idx == d_r{ri} && (uint32_t)_idx < sl_r{rt}_len)) {{ _gv = sl_r{rt}_buf[(uint32_t)_idx]; }} else {bs}");
+                                let init_s = if fl_sl_init.contains(&rt) { "" } else { &format!("sl_r{rt}_init && ") };
+                                let _ = writeln!(out, "          int32_t _idx = (int32_t)d_r{ri}; if (LIKELY({init_s}(double)_idx == d_r{ri} && (uint32_t)_idx < sl_r{rt}_len)) {{ _gv = sl_r{rt}_buf[(uint32_t)_idx]; }} else {bs}");
                             } else if sl_list_regs.contains(&rt) {
-                                let _ = writeln!(out, "          if (LIKELY(sl_r{rt}_init && (int64_t)r{ri} >= 0 && r{ri} < QNAN_BASE)) {{ double _di = u2d(r{ri}); int32_t _idx = (int32_t)_di; if (LIKELY((double)_idx == _di && (uint32_t)_idx < sl_r{rt}_len)) _gv = sl_r{rt}_buf[(uint32_t)_idx]; else {bs} }} else {bs}");
+                                let init_s = if fl_sl_init.contains(&rt) { "" } else { &format!("sl_r{rt}_init && ") };
+                                let _ = writeln!(out, "          if (LIKELY({init_s}(int64_t)r{ri} >= 0 && r{ri} < QNAN_BASE)) {{ double _di = u2d(r{ri}); int32_t _idx = (int32_t)_di; if (LIKELY((double)_idx == _di && (uint32_t)_idx < sl_r{rt}_len)) _gv = sl_r{rt}_buf[(uint32_t)_idx]; else {bs} }} else {bs}");
                             } else if nh_list_regs.contains(&rt) && loop_i64.has(ri) {
                                 let _ = writeln!(out, "          if (LIKELY((uint64_t)i_r{ri} < lp_r{rt}_n)) {{ _gv = lp_r{rt}_p[(size_t)i_r{ri}]; }} else {bs}");
                             } else if nh_list_regs.contains(&rt) && loop_num.has(ri) {
@@ -106667,12 +107137,13 @@ uint32_t t2_move_fn(JitCtx *ctx, uint64_t dir_v, uint32_t next_pc, int64_t *op_p
                             let eff_dst = fused_lid.unwrap_or(dst);
                             if count == 0 && sl_list_regs.contains(&eff_dst) {
                                 let _ = writeln!(out, "        sl_r{eff_dst}_len = 0; sl_r{eff_dst}_init = 1; op += 1;");
+                            } else if count == 0 && wl_list_regs.contains(&eff_dst) {
+                                let _ = writeln!(out, "        {{ FList *_lp = t2_mk_list0_ptr(ctx, cow_uid, cow_gen); wl_r{eff_dst} = _lp; uint64_t _lv = ((uint64_t)(uintptr_t)_lp) | TAG_LIST;");
+                                emit_set_u64(out, pc, eff_dst, "_lv", &bs);
+                                let _ = writeln!(out, "          op += 1; }}");
                             } else if count == 0 {
                                 let _ = writeln!(out, "        {{ uint64_t _lv = t2_mk_list0_inline(ctx, cow_uid, cow_gen);");
                                 emit_set_u64(out, pc, eff_dst, "_lv", &bs);
-                                if wl_list_regs.contains(&eff_dst) {
-                                    let _ = writeln!(out, "          wl_r{eff_dst} = (FList *)(uintptr_t)(_lv & PTR_MASK);");
-                                }
                                 let _ = writeln!(out, "          op += 1; }}");
                             } else {
                                 if !direct_regs {
@@ -106906,6 +107377,61 @@ uint32_t t2_move_fn(JitCtx *ctx, uint64_t dir_v, uint32_t next_pc, int64_t *op_p
                                         let _ = writeln!(out, "        op += 1;");
                                     }
                                     (B_LEN, 1) => {
+                                        // Fast-path fuse `B_LEN(t, seq) + AddImm/SubImm(d2, t, imm)`:
+                                        // Inside fast_loop: direct 2-op fusion. Outside fast_loop (`use_ychk`): if `op + 2 <= target`,
+                                        // jump straight past `pc + 1` (else fall through to exact yield at `pc + 1`, staying in Tier-2!).
+                                        let len_fuse_info = if (dst as usize) >= nlocals
+                                            && pc + 2 < end_pc
+                                            && !is_tgt[pc + 1]
+                                            && !skip_pc[pc + 1]
+                                            && !skip_pc[pc + 2]
+                                            && is_tmp_dead(dst, pc + 2)
+                                            && (sl_list_regs.contains(&arg_start) || wl_list_regs.contains(&arg_start))
+                                        {
+                                            match finsts[pc + 1] {
+                                                FInst::AddImm(d2, s2, imm) | FInst::SubImm(d2, s2, imm)
+                                                    if s2 == dst && loop_i64.has(d2) =>
+                                                {
+                                                    f64_to_exact_i64(imm).map(|iv| (d2, if matches!(finsts[pc + 1], FInst::AddImm(..)) { "+" } else { "-" }, iv))
+                                                }
+                                                _ => None,
+                                            }
+                                        } else {
+                                            None
+                                        };
+                                        if let Some((d2, opch, iv)) = len_fuse_info {
+                                            if fast_loop.is_some() {
+                                                if sl_list_regs.contains(&arg_start) {
+                                                    let init_s = if fl_sl_init.contains(&arg_start) { "" } else { &format!("if (UNLIKELY(!sl_r{arg_start}_init)) {bs} ") };
+                                                    let _ = writeln!(out, "        {init_s}i_r{d2} = (int64_t)sl_r{arg_start}_len {opch} {iv}LL; op += 2;");
+                                                } else {
+                                                    let av = reg_u64(arg_start);
+                                                    let _ = writeln!(out, "        if (LIKELY(wl_r{arg_start} != NULL)) {{ i_r{d2} = (int64_t)wl_r{arg_start}->data.len {opch} {iv}LL; }} else {{ int64_t _lt = t2_len_fast(ctx, {av}, cow_uid); if (UNLIKELY(_lt < 0)) {bs} i_r{d2} = (int64_t)u2d((uint64_t)_lt) {opch} {iv}LL; }} op += 2;");
+                                                }
+                                                if (d2 as usize) < nregs { bb_ro_dir[d2 as usize] = u32::MAX; }
+                                                pc += 2;
+                                                break '_step;
+                                            } else if use_ychk && active_fors[pc - start_pc].is_empty() && active_fors[pc + 2 - start_pc].is_empty() {
+                                                if sl_list_regs.contains(&arg_start) {
+                                                    let _ = writeln!(out, "        if (UNLIKELY(!sl_r{arg_start}_init)) {bs}");
+                                                    let _ = writeln!(out, "        if (LIKELY(op + 2LL <= target)) {{ i_r{d2} = (int64_t)sl_r{arg_start}_len {opch} {iv}LL; op += 2; goto L_{}; }}", pc + 2);
+                                                    emit_set_f64(out, pc, dst, &format!("(double)sl_r{arg_start}_len"), &bs);
+                                                    let _ = writeln!(out, "        op += 1;");
+                                                    if (dst as usize) < nregs { bb_ro_dir[dst as usize] = u32::MAX; }
+                                                    pc += 1;
+                                                    break '_step;
+                                                } else if wl_list_regs.contains(&arg_start) {
+                                                    let av = reg_u64(arg_start);
+                                                    let _ = writeln!(out, "        if (LIKELY(wl_r{arg_start} != NULL && op + 2LL <= target)) {{ i_r{d2} = (int64_t)wl_r{arg_start}->data.len {opch} {iv}LL; op += 2; goto L_{}; }}", pc + 2);
+                                                    let _ = writeln!(out, "        {{ int64_t _lt = LIKELY(wl_r{arg_start} != NULL) ? (int64_t)d2u_finite((double)wl_r{arg_start}->data.len) : t2_len_fast(ctx, {av}, cow_uid); if (UNLIKELY(_lt < 0)) {bs}");
+                                                    emit_set_u64(out, pc, dst, "(uint64_t)_lt", &bs);
+                                                    let _ = writeln!(out, "          op += 1; }}");
+                                                    if (dst as usize) < nregs { bb_ro_dir[dst as usize] = u32::MAX; }
+                                                    pc += 1;
+                                                    break '_step;
+                                                }
+                                            }
+                                        }
                                         if sl_list_regs.contains(&arg_start) {
                                             let _ = writeln!(out, "        if (UNLIKELY(!sl_r{arg_start}_init)) {bs}");
                                             if loop_i64.has(dst) {
@@ -106916,13 +107442,25 @@ uint32_t t2_move_fn(JitCtx *ctx, uint64_t dir_v, uint32_t next_pc, int64_t *op_p
                                             let _ = writeln!(out, "        op += 1;");
                                         } else if wl_list_regs.contains(&arg_start) {
                                             let av = reg_u64(arg_start);
-                                            let _ = writeln!(out, "        {{ int64_t _lt = LIKELY(wl_r{arg_start} != NULL) ? (int64_t)d2u_finite((double)wl_r{arg_start}->data.len) : t2_len_fast(ctx, {av}, cow_uid); if (UNLIKELY(_lt < 0)) {bs}");
-                                            emit_set_u64(out, pc, dst, "(uint64_t)_lt", &bs);
-                                            let _ = writeln!(out, "          op += 1; }}");
+                                            if loop_i64.has(dst) {
+                                                let _ = writeln!(out, "        if (LIKELY(wl_r{arg_start} != NULL)) {{ i_r{dst} = (int64_t)wl_r{arg_start}->data.len; }} else {{ int64_t _lt = t2_len_fast(ctx, {av}, cow_uid); if (UNLIKELY(_lt < 0)) {bs} i_r{dst} = (int64_t)u2d((uint64_t)_lt); }}");
+                                                let _ = writeln!(out, "        op += 1;");
+                                            } else if loop_num.has(dst) {
+                                                let _ = writeln!(out, "        if (LIKELY(wl_r{arg_start} != NULL)) {{ d_r{dst} = (double)wl_r{arg_start}->data.len; }} else {{ int64_t _lt = t2_len_fast(ctx, {av}, cow_uid); if (UNLIKELY(_lt < 0)) {bs} d_r{dst} = u2d((uint64_t)_lt); }}");
+                                                let _ = writeln!(out, "        op += 1;");
+                                            } else {
+                                                let _ = writeln!(out, "        {{ int64_t _lt = LIKELY(wl_r{arg_start} != NULL) ? (int64_t)d2u_finite((double)wl_r{arg_start}->data.len) : t2_len_fast(ctx, {av}, cow_uid); if (UNLIKELY(_lt < 0)) {bs}");
+                                                emit_set_u64(out, pc, dst, "(uint64_t)_lt", &bs);
+                                                let _ = writeln!(out, "          op += 1; }}");
+                                            }
                                         } else {
                                             let av = reg_u64(arg_start);
                                             let _ = writeln!(out, "        {{ int64_t _lt = t2_len_fast(ctx, {av}, cow_uid); if (UNLIKELY(_lt < 0)) {bs}");
-                                            emit_set_u64(out, pc, dst, "(uint64_t)_lt", &bs);
+                                            if loop_i64.has(dst) {
+                                                let _ = writeln!(out, "          i_r{dst} = (int64_t)u2d((uint64_t)_lt);");
+                                            } else {
+                                                emit_set_u64(out, pc, dst, "(uint64_t)_lt", &bs);
+                                            }
                                             let _ = writeln!(out, "          op += 1; }}");
                                         }
                                     }
@@ -106964,7 +107502,8 @@ uint32_t t2_move_fn(JitCtx *ctx, uint64_t dir_v, uint32_t next_pc, int64_t *op_p
                                     if sl_list_regs.contains(&r_obj) {
                                         let nh_arg = loop_num.has(arg_start) || loop_nh.has(arg_start) || in_nh[pc].has(arg_start);
                                         let nh_chk = if nh_arg { "" } else { " || _av >= HEAP_BASE" };
-                                        let _ = writeln!(out, "        {{ uint64_t _av = {av}; if (UNLIKELY(!sl_r{r_obj}_init || sl_r{r_obj}_len >= 32U{nh_chk})) {bs} sl_r{r_obj}_buf[sl_r{r_obj}_len++] = _av; }}");
+                                        let init_s = if fl_sl_init.contains(&r_obj) { "" } else { &format!("!sl_r{r_obj}_init || ") };
+                                        let _ = writeln!(out, "        {{ uint64_t _av = {av}; if (UNLIKELY({init_s}sl_r{r_obj}_len >= 32U{nh_chk})) {bs} sl_r{r_obj}_buf[sl_r{r_obj}_len++] = _av; }}");
                                     } else if wl_list_regs.contains(&r_obj) {
                                         let nh_arg = loop_num.has(arg_start) || loop_nh.has(arg_start) || in_nh[pc].has(arg_start);
                                         let nn_s = if fl_wl_nn.contains(&r_obj) { "" } else { &format!("wl_r{r_obj} != NULL && ") };
@@ -106980,7 +107519,8 @@ uint32_t t2_move_fn(JitCtx *ctx, uint64_t dir_v, uint32_t next_pc, int64_t *op_p
                                 }
                                 (B_POP, 0) => {
                                     if sl_list_regs.contains(&r_obj) {
-                                        let _ = writeln!(out, "        if (UNLIKELY(!sl_r{r_obj}_init || sl_r{r_obj}_len == 0U)) {bs}");
+                                        let init_s = if fl_sl_init.contains(&r_obj) { "" } else { &format!("!sl_r{r_obj}_init || ") };
+                                        let _ = writeln!(out, "        if (UNLIKELY({init_s}sl_r{r_obj}_len == 0U)) {bs}");
                                         let _ = writeln!(out, "        {{ uint64_t _pv = sl_r{r_obj}_buf[--sl_r{r_obj}_len];");
                                         emit_set_u64(out, pc, dst, "_pv", &bs);
                                         let _ = writeln!(out, "          op += 1; }}");
@@ -107063,7 +107603,7 @@ uint32_t t2_move_fn(JitCtx *ctx, uint64_t dir_v, uint32_t next_pc, int64_t *op_p
                         }
                     }
                     } // end '_step
-                    if fast_loop.is_none() && use_ychk && (active_fors[old_pc - start_pc].is_empty() || ychk_for_ok) && pc < end_pc && (active_fors[pc - start_pc].is_empty() || ychk_for_ok)
+                    if fast_loop.is_none() && use_ychk && !in_coalesced_seg[old_pc - start_pc] && (active_fors[old_pc - start_pc].is_empty() || ychk_for_ok) && pc < end_pc && (active_fors[pc - start_pc].is_empty() || ychk_for_ok)
                         && !matches!(
                             finsts[old_pc],
                             FInst::Jump(..) | FInst::BrkCont(..) | FInst::YieldPoint
