@@ -15707,7 +15707,7 @@ struct Ent {
     prev_grow_time_factor: f64,// +16
     grown_percent: f64,        // +24
     gen: u32,                  // +32
-    grow_timer_id: u32,        // +36
+    _pad_tid: u32,             // +36 (live timer id lives in Sim::grow_tid!)
     random_factor: f32,        // +40
     extra_idx: u32,            // +44 (u32::MAX if no EntExtra allocated)
     x: i16,                    // +48
@@ -17613,7 +17613,7 @@ impl Sim {
             let grow = if b.is_grown || !is_growable(b.class) {
                 4
             } else {
-                let run = b.grow_time > 0 && b.grow_timer_id != 0;
+                let run = b.grow_time > 0 && self.grow_tid[e.0 as usize] != 0;
                 let f = b.grown_percent + if run { (now - b.grow_start) as f64 / b.grow_time as f64 } else { 0.0 };
                 ((f * 4.0).floor() as i64).clamp(0, 3) as u32
             };
@@ -18926,7 +18926,7 @@ impl Sim {
                                 prev_grow_time_factor: 1.0,
                                 grown_percent: 0.0,
                                 gen: 1,
-                                grow_timer_id: tid,
+                                _pad_tid: 0,
                                 random_factor: 1.0,
                                 extra_idx: u32::MAX,
                                 x: k as i16,
@@ -19010,7 +19010,7 @@ impl Sim {
                         prev_grow_time_factor: f,
                         grown_percent: 0.0,
                         gen,
-                        grow_timer_id: tid,
+                        _pad_tid: 0,
                         random_factor: 1.0,
                         extra_idx: u32::MAX,
                         x: k as i16,
@@ -19111,7 +19111,6 @@ impl Sim {
                 let tid = self.next_timer_id;
                 let nt = tid.wrapping_add(1);
                 self.next_timer_id = if nt == 0 { 1 } else { nt };
-                b.grow_timer_id = tid;
                 unsafe { *self.grow_tid.get_unchecked_mut(eidx) = tid; }
                 self.timers.enqueue(Timer::pack(TimerFn::Grow(e, tid)), now + duration);
             }
@@ -19341,7 +19340,6 @@ impl Sim {
     #[inline(never)]
     fn water_decay_grow_now_cold(&mut self, e: E, eidx: usize) {
         unsafe {
-            self.ents.get_unchecked_mut(eidx).grow_timer_id = 0;
             *self.grow_tid.get_unchecked_mut(eidx) = 0;
         }
         self.grow(e);
@@ -19387,6 +19385,8 @@ impl Sim {
                 let wx = self.wx as usize;
                 let wy = self.wy as usize;
                 let mut cells_ptr = self.cells.as_mut_ptr();
+                let mut ents_ptr = self.ents.as_mut_ptr();
+                let mut gtid_ptr = self.grow_tid.as_mut_ptr();
                 for hi in 0..nh {
                     let base = *hit_bases.get_unchecked(hi) as usize;
                     let mut base_ptr = cells_ptr.add(base);
@@ -19406,11 +19406,9 @@ impl Sim {
                                 Self::water_decay_tree_factor_ptr(cells_ptr, base + bit, wx, wy, nw_val)
                             };
                             let eidx = e.0 as usize;
-                            let b = self.ents.as_mut_ptr().add(eidx);
+                            let b = ents_ptr.add(eidx);
                             if (*b).prev_grow_time_factor != f {
-                                if (*b).grow_time > 0 {
-                                    (*b).grown_percent += (now - (*b).grow_start) as f64 / (*b).grow_time as f64;
-                                }
+                                (*b).grown_percent += (now - (*b).grow_start) as f64 / (*b).grow_time as f64;
                                 (*b).prev_grow_time_factor = f;
                                 let mg = *MEAN_GROW_F64.get_unchecked((*b).so_idx as usize);
                                 let gt = dur_from_seconds_fast(f * mg * (*b).random_factor as f64);
@@ -19425,13 +19423,14 @@ impl Sim {
                                     pp = self.timers.prios.as_mut_ptr();
                                     ep = self.timers.elems.as_mut_ptr();
                                     cells_ptr = self.cells.as_mut_ptr();
+                                    ents_ptr = self.ents.as_mut_ptr();
+                                    gtid_ptr = self.grow_tid.as_mut_ptr();
                                     base_ptr = cells_ptr.add(base);
                                 } else {
                                     let tid = self.next_timer_id;
                                     let nt = tid.wrapping_add(1);
                                     self.next_timer_id = if nt == 0 { 1 } else { nt };
-                                    (*b).grow_timer_id = tid;
-                                    *self.grow_tid.get_unchecked_mut(eidx) = tid;
+                                    *gtid_ptr.add(eidx) = tid;
                                     PriorityQueue::enqueue_unchecked_raw(
                                         pp,
                                         ep,
@@ -19544,14 +19543,12 @@ impl Sim {
                                     b.grow_start = now;
                                     let duration = dur_mul_fast(gt, 1.0 - b.grown_percent);
                                     if duration == 0 {
-                                        b.grow_timer_id = 0;
                                         unsafe { *self.grow_tid.get_unchecked_mut(eidx) = 0; }
                                         self.grow(e);
                                     } else {
                                         let tid = self.next_timer_id;
                                         let nt = tid.wrapping_add(1);
                                         self.next_timer_id = if nt == 0 { 1 } else { nt };
-                                        b.grow_timer_id = tid;
                                         unsafe { *self.grow_tid.get_unchecked_mut(eidx) = tid; }
                                         self.timers.enqueue(Timer::pack(TimerFn::Grow(e, tid)), now + duration);
                                     }
@@ -19668,7 +19665,6 @@ impl Sim {
         let (old_class, old_ei) = {
             let ob = unsafe { self.ents.get_unchecked_mut(old.0 as usize) };
             if is_growable(ob.class) {
-                ob.grow_timer_id = 0;
                 unsafe { *self.grow_tid.get_unchecked_mut(old.0 as usize) = 0; }
             }
             let ei = ob.extra_idx;
@@ -19815,7 +19811,7 @@ impl Sim {
             prev_grow_time_factor: 1.0,
             grown_percent: 0.0,
             gen,
-            grow_timer_id: 0,
+            _pad_tid: 0,
             random_factor: 0.0,
             extra_idx: u32::MAX,
             x: x as i16,
@@ -19943,7 +19939,7 @@ impl Sim {
             *bp.add(1) = now as u64;
             *bp.add(2) = f.to_bits();
             *bp.add(3) = 0;
-            *bp.add(4) = (gen as u64) | ((tid as u64) << 32);
+            *bp.add(4) = gen as u64;
             *bp.add(5) = (1.0f32.to_bits() as u64) | ((u32::MAX as u64) << 32);
             *bp.add(6) = ((x as u16) as u64)
                 | (((y as u16) as u64) << 16)
@@ -20058,6 +20054,55 @@ impl Sim {
         self.free_ents.push(e.0);
     }
 
+    #[inline(never)]
+    fn swap_update_growing_cacti_hot(&mut self, e1: E, e2: E, fl1: u8, fl2: u8, w1: f64, w2: f64) {
+        let now = self.current_time;
+        if (fl1 & CELL_GROWING) != 0 {
+            let eidx = e1.0 as usize;
+            let f = 1.0 / (1.0 + w2 * 4.0);
+            let b = unsafe { self.ents.get_unchecked_mut(eidx) };
+            if b.prev_grow_time_factor != f {
+                b.grown_percent += (now - b.grow_start) as f64 / b.grow_time as f64;
+                b.prev_grow_time_factor = f;
+                let gt = dur_from_seconds_fast(f);
+                b.grow_time = gt;
+                b.grow_start = now;
+                let duration = dur_mul_fast(gt, 1.0 - b.grown_percent);
+                if duration == 0 {
+                    self.water_decay_grow_now_cold(e1, eidx);
+                } else {
+                    let tid = self.next_timer_id;
+                    let nt = tid.wrapping_add(1);
+                    self.next_timer_id = if nt == 0 { 1 } else { nt };
+                    unsafe { *self.grow_tid.get_unchecked_mut(eidx) = tid; }
+                    self.timers.enqueue(Timer::pack(TimerFn::Grow(e1, tid)), now + duration);
+                }
+            }
+        }
+        if (fl2 & CELL_GROWING) != 0 {
+            let eidx = e2.0 as usize;
+            let f = 1.0 / (1.0 + w1 * 4.0);
+            let b = unsafe { self.ents.get_unchecked_mut(eidx) };
+            if b.prev_grow_time_factor != f {
+                b.grown_percent += (now - b.grow_start) as f64 / b.grow_time as f64;
+                b.prev_grow_time_factor = f;
+                let gt = dur_from_seconds_fast(f);
+                b.grow_time = gt;
+                b.grow_start = now;
+                let duration = dur_mul_fast(gt, 1.0 - b.grown_percent);
+                if duration == 0 {
+                    self.water_decay_grow_now_cold(e2, eidx);
+                } else {
+                    let tid = self.next_timer_id;
+                    let nt = tid.wrapping_add(1);
+                    self.next_timer_id = if nt == 0 { 1 } else { nt };
+                    unsafe { *self.grow_tid.get_unchecked_mut(eidx) = tid; }
+                    self.timers.enqueue(Timer::pack(TimerFn::Grow(e2, tid)), now + duration);
+                }
+            }
+        }
+    }
+
     #[cold]
     #[inline(never)]
     fn swap_slow_post(&mut self, x: i32, y: i32, dir: u8) {
@@ -20130,12 +20175,7 @@ impl Sim {
             *(c2 as *mut u64).add(2) = m2 ^ diff;
             (entity, entity2, so1, so2, (m1 >> 56) as u8, (m2 >> 56) as u8, c1 as *const GridCell, c2 as *const GridCell)
         };
-        if so1 == 4
-            && so2 == 4
-            && self.tree_cells == 0
-            && (((fl1 | fl2) & CELL_GROWING) == 0
-                || (self.fast_water_tweak_none && unsafe { (*c1_ptr).water_volume == (*c2_ptr).water_volume }))
-        {
+        if so1 == 4 && so2 == 4 && self.tree_cells == 0 {
             let e1 = unsafe { entity.unwrap_unchecked() };
             let e2 = unsafe { entity2.unwrap_unchecked() };
             unsafe {
@@ -20146,6 +20186,20 @@ impl Sim {
                 let b2 = ep.add(e2.0 as usize);
                 (*b2).x = x as i16;
                 (*b2).y = y as i16;
+            }
+            if ((fl1 | fl2) & CELL_GROWING) != 0 {
+                let (w1, w2) = unsafe { ((*c1_ptr).water_volume, (*c2_ptr).water_volume) };
+                if self.fast_water_tweak_none {
+                    if w1 != w2 {
+                        if self.fast_grow_ok {
+                            self.swap_update_growing_cacti_hot(e1, e2, fl1, fl2, w1, w2);
+                        } else {
+                            self.swap_slow_post(x, y, dir);
+                        }
+                    }
+                } else {
+                    self.swap_slow_post(x, y, dir);
+                }
             }
             return true;
         }
@@ -20248,7 +20302,6 @@ impl Sim {
         let now = self.current_time;
         let b = self.ent_mut(e);
         if !b.is_grown {
-            b.grow_timer_id = 0;
             if b.grow_time > 0 {
                 b.grown_percent += (now - b.grow_start) as f64 / b.grow_time as f64;
             }
@@ -20286,9 +20339,7 @@ impl Sim {
             };
             b.grow_time = gt;
             b.grow_start = now;
-            let dur = if fast_grow { dur_mul_fast(gt, 1.0 - b.grown_percent) } else { dur_mul(gt, 1.0 - b.grown_percent) };
-            b.grow_timer_id = if dur == 0 { 0 } else { tid_cand };
-            dur
+            if fast_grow { dur_mul_fast(gt, 1.0 - b.grown_percent) } else { dur_mul(gt, 1.0 - b.grown_percent) }
         };
         if duration == 0 {
             unsafe { *self.grow_tid.get_unchecked_mut(e.0 as usize) = 0; }
@@ -20341,7 +20392,6 @@ impl Sim {
                 return;
             }
             b.is_grown = true;
-            b.grow_timer_id = 0;
             *self.grow_tid.get_unchecked_mut(idx) = 0;
             (b.x as i32, b.y as i32, b.class, gen)
         };
@@ -20374,7 +20424,6 @@ impl Sim {
         let (x, y, class) = unsafe {
             let b = self.ents.get_unchecked_mut(idx);
             b.is_grown = true;
-            b.grow_timer_id = 0;
             *self.grow_tid.get_unchecked_mut(idx) = 0;
             (b.x as i32, b.y as i32, b.class)
         };
@@ -20464,7 +20513,7 @@ impl Sim {
                                 prev_grow_time_factor: 1.0,
                                 grown_percent: 0.0,
                                 gen,
-                                grow_timer_id: 0,
+                                _pad_tid: 0,
                                 random_factor: 0.0,
                                 extra_idx: u32::MAX,
                                 x: x as i16,
@@ -20578,7 +20627,6 @@ impl Sim {
                 b.grown_percent = 0.0;
                 b.random_factor = rf;
                 b.prev_grow_time_factor = f;
-                b.grow_timer_id = 0;
             }
             unsafe { *self.grow_tid.get_unchecked_mut(e.0 as usize) = 0; }
             self.grow(e);
@@ -20597,7 +20645,6 @@ impl Sim {
             b.grown_percent = 0.0;
             b.random_factor = rf;
             b.prev_grow_time_factor = f;
-            b.grow_timer_id = tid;
         }
         unsafe { *self.grow_tid.get_unchecked_mut(e.0 as usize) = tid; }
         self.start_timer(TimerFn::Grow(e, tid), gt);
@@ -20994,7 +21041,6 @@ impl Sim {
             (b.class, b.x as i32, b.y as i32)
         };
         if is_growable(class) {
-            self.ent_mut(e).grow_timer_id = 0;
             unsafe { *self.grow_tid.get_unchecked_mut(e.0 as usize) = 0; }
         }
         match class {
@@ -21575,7 +21621,6 @@ impl Sim {
                         let idx = e.0 as usize;
                         unsafe {
                             let b = self.ents.get_unchecked_mut(idx);
-                            b.grow_timer_id = 0;
                             *self.grow_tid.get_unchecked_mut(idx) = 0;
                             let ei = b.extra_idx;
                             if ei != u32::MAX {
@@ -21791,7 +21836,6 @@ impl Sim {
                                 cm.ent_flags = 0;
                                 *self.grow_tid.get_unchecked_mut(idx) = 0;
                                 let bm = self.ents.get_unchecked_mut(idx);
-                                bm.grow_timer_id = 0;
                                 let ei = bm.extra_idx;
                                 if ei != u32::MAX {
                                     bm.extra_idx = u32::MAX;
@@ -21970,45 +22014,43 @@ impl Sim {
         let pyu = py as usize;
         // Incrementally update persistent pumpkin_dp starting from (px, py) moving left & up.
         // Only cells whose dp strictly increases can form a >=2 square covering (px, py)!
-        let dp = &mut self.pumpkin_dp;
+        let dp_ptr = self.pumpkin_dp.as_mut_ptr();
         let mut max_cover: u8 = 1;
         let mut prev_c_lo = pxu;
         let mut prev_c_hi = pxu;
         // Row pyu: handle (pxu, pyu) directly, then scan left with rolling (prev_right, prev_down)
-        {
+        unsafe {
             let row = yu * pyu;
-            let j0 = pxu + row;
+            let row_ptr = dp_ptr.add(row);
+            let nrow_ptr = row_ptr.add(yu);
             let (v0, mut prev_down) = if pyu + 1 == yu {
                 (1u8, 0u8)
             } else if pxu + 1 == yu {
-                (1u8, unsafe { *dp.get_unchecked(pxu + row + yu) })
+                (1u8, *nrow_ptr.add(pxu))
             } else {
-                let nrow = row + yu;
-                let a = unsafe { *dp.get_unchecked(j0 + 1) };
-                let b = unsafe { *dp.get_unchecked(pxu + nrow) };
-                let d = unsafe { *dp.get_unchecked(pxu + nrow + 1) };
+                let a = *row_ptr.add(pxu + 1);
+                let b = *nrow_ptr.add(pxu);
+                let d = *nrow_ptr.add(pxu + 1);
                 (1 + a.min(b).min(d), b)
             };
-            unsafe { *dp.get_unchecked_mut(j0) = v0; }
+            *row_ptr.add(pxu) = v0;
             if v0 > max_cover {
                 max_cover = v0;
             }
             if pyu + 1 < yu && pxu > 0 {
-                let nrow = row + yu;
                 let mut prev_right = v0;
                 let mut c = pxu - 1;
                 loop {
-                    let j = c + row;
-                    let old_v = unsafe { *dp.get_unchecked(j) };
+                    let old_v = *row_ptr.add(c);
                     if old_v == 0 {
                         break;
                     }
-                    let b = unsafe { *dp.get_unchecked(c + nrow) };
+                    let b = *nrow_ptr.add(c);
                     let new_v = 1 + prev_right.min(b).min(prev_down);
                     if new_v == old_v {
                         break;
                     }
-                    unsafe { *dp.get_unchecked_mut(j) = new_v; }
+                    *row_ptr.add(c) = new_v;
                     prev_c_lo = c;
                     if new_v > max_cover && c + (new_v as usize) > pxu {
                         max_cover = new_v;
@@ -22023,26 +22065,26 @@ impl Sim {
         // Rows above pyu: r + 1 < yu always, and col yu-1 can never exceed dp=1 so start at prev_c_hi.min(yu-2)!
         if yu >= 2 {
             let c_cap = yu - 2;
+            let mut row = yu * pyu;
             for r in (0..pyu).rev() {
-                let row = yu * r;
-                let nrow = row + yu;
+                let nrow = row;
+                row -= yu;
+                let row_ptr = unsafe { dp_ptr.add(row) };
+                let nrow_ptr = unsafe { dp_ptr.add(nrow) };
                 let mut c = prev_c_hi.min(c_cap);
-                let mut row_changed = false;
+                let mut row_c_hi = usize::MAX;
                 let mut row_c_lo = usize::MAX;
-                let mut row_c_hi = 0usize;
-                let mut prev_right = unsafe { *dp.get_unchecked(c + 1 + row) };
-                let mut prev_down = unsafe { *dp.get_unchecked(c + 1 + nrow) };
+                let mut prev_right = unsafe { *row_ptr.add(c + 1) };
+                let mut prev_down = unsafe { *nrow_ptr.add(c + 1) };
                 loop {
-                    let j = c + row;
-                    let old_v = unsafe { *dp.get_unchecked(j) };
-                    let b = unsafe { *dp.get_unchecked(c + nrow) };
+                    let old_v = unsafe { *row_ptr.add(c) };
+                    let b = unsafe { *nrow_ptr.add(c) };
                     if old_v != 0 {
                         let new_v = 1 + prev_right.min(b).min(prev_down);
                         if new_v != old_v {
-                            unsafe { *dp.get_unchecked_mut(j) = new_v; }
-                            row_changed = true;
+                            unsafe { *row_ptr.add(c) = new_v; }
+                            if row_c_hi == usize::MAX { row_c_hi = c; }
                             row_c_lo = c;
-                            if row_c_hi < c { row_c_hi = c; }
                             if new_v > max_cover
                                 && c + (new_v as usize) > pxu
                                 && r + (new_v as usize) > pyu
@@ -22064,7 +22106,7 @@ impl Sim {
                     if c == 0 { break; }
                     c -= 1;
                 }
-                if !row_changed {
+                if row_c_hi == usize::MAX {
                     break;
                 }
                 prev_c_lo = row_c_lo;
@@ -22154,15 +22196,21 @@ impl Sim {
                             qb.mysterious_number.set(mysterious);
                             qb.pumpkin_seed = seed;
                         } else {
-                            let qb = self.ent_extra_mut(q);
-                            qb.mysterious_number.set(mysterious);
-                            qb.pumpkin_seed = seed;
-                            extras_ptr = self.ent_extras.as_mut_ptr();
+                            extras_ptr = self.merge_set_pumpkin_extra_cold(q, mysterious, seed);
                         }
                     }
                 }
             }
         }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn merge_set_pumpkin_extra_cold(&mut self, q: E, mysterious: f64, seed: [u8; 16]) -> *mut EntExtra {
+        let qb = self.ent_extra_mut(q);
+        qb.mysterious_number.set(mysterious);
+        qb.pumpkin_seed = seed;
+        self.ent_extras.as_mut_ptr()
     }
 
     #[cfg(target_arch = "x86_64")]
@@ -22173,12 +22221,10 @@ impl Sim {
         let dp_ptr = dp.as_ptr();
         let pos_bit = 1u32 << (pos.0 as u32);
         while square_size > 1 {
-            let (x0, x1) = ((pos.0 - square_size + 1).max(0), pos.0.min(n - square_size));
-            let (y0, y1) = ((pos.1 - square_size + 1).max(0), pos.1.min(n - square_size));
-            let w = (x1 - x0 + 1).max(0) as usize;
-            let s_mask = ((1u64 << (square_size as u32)) - 1) as u32;
             let sm1 = square_size - 1;
-            let w_mask = (1u64 << w) - 1;
+            let (x0, x1) = ((pos.0 - sm1).max(0), pos.0.min(n - square_size));
+            let (y0, y1) = ((pos.1 - sm1).max(0), pos.1.min(n - square_size));
+            let s_mask = ((1u64 << (square_size as u32)) - 1) as u32;
             let vs = _mm256_set1_epi8(square_size as u8 as i8);
             for ry in y0..=y1 {
                 let ryu = ry as usize;
@@ -22186,23 +22232,36 @@ impl Sim {
                 if (bad_x & pos_bit) != 0 {
                     continue;
                 }
+                let (vx0, vx1) = if bad_x == 0 {
+                    (x0, x1)
+                } else {
+                    let below = bad_x & (pos_bit - 1);
+                    let min_rx = if below == 0 { 0 } else { 32 - below.leading_zeros() as i32 };
+                    let above = bad_x >> (pos.0 as u32);
+                    let max_end = if above == 0 { n - 1 } else { pos.0 + above.trailing_zeros() as i32 - 1 };
+                    let vx0 = x0.max(min_rx);
+                    let vx1 = x1.min(max_end - sm1);
+                    if vx0 > vx1 {
+                        continue;
+                    }
+                    (vx0, vx1)
+                };
+                let w = (vx1 - vx0 + 1) as usize;
+                let w_mask = (1u64 << w) - 1;
                 let row = (n * ry) as usize;
-                let base = row + x0 as usize;
+                let base = row + vx0 as usize;
                 let v = _mm256_loadu_si256(dp_ptr.add(base) as *const __m256i);
                 let m32 = _mm256_movemask_epi8(_mm256_cmpeq_epi8(_mm256_max_epu8(v, vs), v)) as u32;
                 let mut m = (m32 as u64) & w_mask;
                 if m != 0 {
                     let y_mask = s_mask << (ry as u32);
                     while m != 0 {
-                        let rx = x0 + m.trailing_zeros() as i32;
+                        let rx = vx0 + m.trailing_zeros() as i32;
                         m &= m - 1;
-                        let x_mask = s_mask << (rx as u32);
-                        if (bad_x & x_mask) == 0 {
-                            let rxu = rx as usize;
-                            let bad_y = *self.pk_col_left.get_unchecked(rxu) | *self.pk_col_right.get_unchecked(rxu + sm1 as usize);
-                            if (bad_y & y_mask) == 0 {
-                                return RectInt { x: rx, y: ry, w: sm1, h: sm1 };
-                            }
+                        let rxu = rx as usize;
+                        let bad_y = *self.pk_col_left.get_unchecked(rxu) | *self.pk_col_right.get_unchecked(rxu + sm1 as usize);
+                        if (bad_y & y_mask) == 0 {
+                            return RectInt { x: rx, y: ry, w: sm1, h: sm1 };
                         }
                     }
                 }
@@ -24618,7 +24677,6 @@ impl Sim {
                     c.ent_flags = 0;
                     *self.grow_tid.get_unchecked_mut(item.0 as usize) = 0;
                     let ob = self.ents.get_unchecked_mut(item.0 as usize);
-                    ob.grow_timer_id = 0;
                     let ei = ob.extra_idx;
                     if ei != u32::MAX {
                         ob.extra_idx = u32::MAX;
@@ -24710,7 +24768,6 @@ impl Sim {
                     *grow_tid_ptr.add(eidx) = 0;
                     let ob = ents_ptr.add(eidx);
                     nw += (*ob).weird as i32;
-                    (*ob).grow_timer_id = 0;
                     let ei = (*ob).extra_idx;
                     if ei != u32::MAX {
                         (*ob).extra_idx = u32::MAX;
@@ -24748,7 +24805,6 @@ impl Sim {
                     c.ent_flags = 0;
                     *self.grow_tid.get_unchecked_mut(item.0 as usize) = 0;
                     let ob = self.ents.get_unchecked_mut(item.0 as usize);
-                    ob.grow_timer_id = 0;
                     let ei = ob.extra_idx;
                     if ei != u32::MAX {
                         ob.extra_idx = u32::MAX;
@@ -24838,7 +24894,6 @@ impl Sim {
                             *grow_tid_ptr.add(eidx) = 0;
                             let ob = ents_ptr.add(eidx);
                             nw += (*ob).weird as i32;
-                            (*ob).grow_timer_id = 0;
                             let ei = (*ob).extra_idx;
                             if ei != u32::MAX {
                                 (*ob).extra_idx = u32::MAX;
@@ -25090,7 +25145,6 @@ impl Sim {
                 c.ent_flags = 0;
                 *self.grow_tid.get_unchecked_mut(entity.0 as usize) = 0;
                 let ob = self.ents.get_unchecked_mut(entity.0 as usize);
-                ob.grow_timer_id = 0;
                 let ei = ob.extra_idx;
                 if ei != u32::MAX {
                     ob.extra_idx = u32::MAX;
@@ -25195,7 +25249,6 @@ impl Sim {
                         c.ent_flags = 0;
                         *self.grow_tid.get_unchecked_mut(entity.0 as usize) = 0;
                         let ob = self.ents.get_unchecked_mut(entity.0 as usize);
-                        ob.grow_timer_id = 0;
                         let ei = ob.extra_idx;
                         if ei != u32::MAX {
                             ob.extra_idx = u32::MAX;
@@ -25399,7 +25452,7 @@ impl Sim {
             prev_grow_time_factor: 1.0,
             grown_percent: 0.0,
             gen: 0,
-            grow_timer_id: 0,
+            _pad_tid: 0,
             random_factor: 1.0,
             extra_idx: u32::MAX,
             x: 0,
@@ -25467,8 +25520,7 @@ impl Sim {
         // Compile-time specialized seed cost deduction (zero branches for free crops bush/tree, constant scale=1 for sunflower!).
         match SO {
             3 => {
-                let scale = (1i32 << (self.unlock_fast[6] - 1)) as f64;
-                let amt = 2.0 * scale;
+                let amt = (2i32 << (self.unlock_fast[6] - 1)) as f64;
                 if self.items[ITEM_PUMPKIN] < amt {
                     return self.drone_plant_warn_seed_code(SO);
                 }
@@ -25593,13 +25645,12 @@ impl Sim {
         };
         let mut ent_num = 0i8;
         let mut extra_idx = u32::MAX;
+        let mut new_cn = old_cn;
         if SO == 3 {
-            let mut cn = old_cn;
-            if cn == -1 {
-                cn = self.plant_rng(2, x, y).next_max_10();
-                unsafe { self.cells.get_unchecked_mut(ci).cactus_number = cn; }
+            if new_cn == -1 {
+                new_cn = self.plant_rng(2, x, y).next_max_10();
             }
-            ent_num = cn as i8;
+            ent_num = new_cn as i8;
         } else if SO == 10 {
             extra_idx = self.init_pumpkin_extra_fast(ci);
         } else if SO == 12 {
@@ -25616,7 +25667,7 @@ impl Sim {
             *bp.add(1) = now as u64;
             *bp.add(2) = f.to_bits();
             *bp.add(3) = 0;
-            *bp.add(4) = (gen as u64) | ((tid as u64) << 32);
+            *bp.add(4) = gen as u64;
             *bp.add(5) = (rf.to_bits() as u64) | ((extra_idx as u64) << 32);
             *bp.add(6) = ((x as u16) as u64)
                 | (((y as u16) as u64) << 16)
@@ -25635,7 +25686,10 @@ impl Sim {
             c.wall_bits &= 0xf0;
             c.ent_so_idx = (SO + 1) as u8;
             c.ent_flags = if SO == 14 { CELL_GROWING | CELL_TREE | CELL_TREE_GROW } else { CELL_GROWING };
-            if SO == 3 || SO == 12 {
+            if SO == 3 {
+                c.cactus_number = new_cn;
+                c.ent_num = ent_num;
+            } else if SO == 12 {
                 c.ent_num = ent_num;
             }
             self.growing_cells += add_g;
@@ -26799,7 +26853,7 @@ impl Sim {
                                 if b.is_grown {
                                     (1u8, 1u8, 0.0, dur_seconds(self.ent_extra(e).grown_time))
                                 } else {
-                                    let rem = if b.grow_timer_id != 0 && b.grow_time > 0 {
+                                    let rem = if self.grow_tid[e.0 as usize] != 0 && b.grow_time > 0 {
                                         dur_seconds(b.grow_start + (b.grow_time as f64 * (1.0 - b.grown_percent)) as i64 - now).max(0.0)
                                     } else {
                                         1e9
@@ -33058,6 +33112,7 @@ mod fork_cache {
         next_uid: u64,
         max_drones_override: Option<i32>,
         ents: Vec<Ent>,
+        grow_tid: Vec<u32>,
         free_ents: Vec<u32>,
         ent_extras: Vec<EntExtra>,
         free_extras: Vec<u32>,
@@ -33255,6 +33310,7 @@ mod fork_cache {
                 next_uid: sim.next_uid,
                 max_drones_override: sim.max_drones_override,
                 ents,
+                grow_tid: sim.grow_tid.clone(),
                 free_ents: sim.free_ents.clone(),
                 ent_extras: sim.ent_extras.clone(),
                 free_extras: sim.free_extras.clone(),
@@ -33351,7 +33407,7 @@ mod fork_cache {
             sim.next_uid = self.next_uid;
             sim.max_drones_override = self.max_drones_override;
             sim.ents = self.ents.clone();
-            sim.grow_tid = sim.ents.iter().map(|e| e.grow_timer_id).collect();
+            sim.grow_tid = self.grow_tid.clone();
             sim.free_ents = self.free_ents.clone();
             sim.ent_extras = self.ent_extras.clone();
             sim.free_extras = self.free_extras.clone();
@@ -33727,7 +33783,7 @@ mod fork_cache {
                 w.u32((e.comp_x as i32) as u32);
                 w.u32((e.comp_y as i32) as u32);
                 w.u8(e.weird as u8);
-                w.u32(e.grow_timer_id);
+                w.u32(s.grow_tid.get(ei).copied().unwrap_or(0));
                 w.u32((e.number as i32) as u32);
                 w.u8(e.is_popped() as u8);
                 w.u64(ex.plant_time as u64);
@@ -33923,6 +33979,7 @@ mod fork_cache {
         };
         let ne = r.len()?;
         let mut ents = Vec::with_capacity(ne);
+        let mut grow_tid = Vec::with_capacity(ne);
         let mut ent_extras: Vec<EntExtra> = Vec::new();
         for _ in 0..ne {
             match r.u8()? {
@@ -33930,11 +33987,12 @@ mod fork_cache {
                     let gen = r.u32()?;
                     ents.push(Ent {
                         grow_time: 0, grow_start: 0, prev_grow_time_factor: 1.0, grown_percent: 0.0,
-                        gen, grow_timer_id: 0, random_factor: 0.0, extra_idx: u32::MAX,
+                        gen, _pad_tid: 0, random_factor: 0.0, extra_idx: u32::MAX,
                         x: 0, y: 0, comp_x: 0, comp_y: 0, so_idx: 0, class: EC::Growable,
                         orientation: 2, comp_so_idx: 0, number: 0, is_grown: false, weird: false,
                         flags: ENT_F_REMOVED,
                     });
+                    grow_tid.push(0);
                 }
                 1 => {
                     let gen = r.u32()?;
@@ -34017,11 +34075,12 @@ mod fork_cache {
                     };
                     ents.push(Ent {
                         grow_time, grow_start, prev_grow_time_factor, grown_percent,
-                        gen, grow_timer_id, random_factor, extra_idx,
+                        gen, _pad_tid: 0, random_factor, extra_idx,
                         x: x as i16, y: y as i16, comp_x: companion_pos.0 as i16, comp_y: companion_pos.1 as i16,
                         so_idx, class, orientation, comp_so_idx, number: number as i8,
                         is_grown, weird, flags,
                     });
+                    grow_tid.push(grow_timer_id);
                 }
                 _ => return None,
             }
@@ -34103,7 +34162,7 @@ mod fork_cache {
             speed_factor, paused, has_error, random_various, random_maze, random_snake, random_cactus,
             random_sunflower, random_pumpkin, random_poly, random_random, random_water, crn_enabled,
             crn_delta, drones, main_drone_id, drone_generation, items, unlocks, unlock_fast,
-            used_power, num_speed_upgrades, next_uid, max_drones_override, ents, free_ents, ent_extras, free_extras: Vec::new(), cells,
+            used_power, num_speed_upgrades, next_uid, max_drones_override, ents, grow_tid, free_ents, ent_extras, free_extras: Vec::new(), cells,
             wet_cells, wx, wy, size_limit, world_size_override, had_incorrect_sunflower_harvest,
             last_unlock, grid_version, pumpkins, groups, collected, stat_window, stat_sum, stat_best,
             yield_carry, fork_hit_t, goal_at, sh_output, sh_warnings, sh_lb_nodes_delta, sh_lb_modules,
@@ -34788,8 +34847,10 @@ mod fast_exec {
         static DIRTY_CACHED_LISTS: RefCell<Vec<*mut FList>> = const { RefCell::new(Vec::new()) };
         static DIRTY_CACHED_MAPS: RefCell<Vec<*mut FMap>> = const { RefCell::new(Vec::new()) };
         /// Per-run content-hash cache for containers (holds val_inc ref to prevent ABA reuse).
-        /// Value: (val, h1, h2, valid_hash). valid_hash=false is a watch-only sentinel for nodes inside cycles.
-        static RUN_HASH_CACHE: RefCell<FxMap<usize, (u64, u64, u64, bool)>> = RefCell::new(FxMap::default());
+        /// `map`: ptr -> (val, h1, h2, valid_hash). valid_hash=false is a watch-only sentinel for cycles or CoW containers.
+        /// `cow`: (ptr, backing_data_ptr) -> (h1, h2) for CoW-forked containers whose `ptr` is watched in `map`.
+        static RUN_HASH_CACHE: RefCell<(FxMap<usize, (u64, u64, u64, bool)>, FxMap<(usize, usize), (u64, u64)>)> =
+            RefCell::new((FxMap::default(), FxMap::default()));
         /// Permanent content-hash cache for pristine PURE_CACHE_OWNER containers (cleared in purge_pure_cache).
         static PURE_PTR_HASH: RefCell<FxMap<usize, (u64, u64)>> = RefCell::new(FxMap::default());
     }
@@ -34845,7 +34906,9 @@ mod fast_exec {
     #[inline(always)]
     fn invalidate_run_hash_if_present(ptr: usize) {
         RUN_HASH_CACHE.with(|m| {
-            if !m.borrow().is_empty() && m.borrow().contains_key(&ptr) {
+            let b = m.borrow();
+            if !b.0.is_empty() && b.0.contains_key(&ptr) {
+                drop(b);
                 clear_run_hash_cache();
             }
         });
@@ -34856,18 +34919,19 @@ mod fast_exec {
         PURE_WRITE_HOOK_MASK.with(|m| m.set(m.get() & !1));
         RUN_HASH_CACHE.with(|m| {
             let mut bm = m.borrow_mut();
-            if bm.is_empty() {
+            bm.1.clear();
+            if bm.0.is_empty() {
                 return;
             }
-            if bm.capacity() <= 64 {
+            if bm.0.capacity() <= 64 {
                 POOLS.with(|pool| unsafe {
                     let pl = pool.get();
-                    for (_, (v, _, _, _)) in bm.drain() {
+                    for (_, (v, _, _, _)) in bm.0.drain() {
                         val_dec_with_pool(v, pl);
                     }
                 });
             } else {
-                let old = std::mem::take(&mut *bm);
+                let old = std::mem::take(&mut bm.0);
                 drop(bm);
                 POOLS.with(|pool| unsafe {
                     let pl = pool.get();
@@ -45245,7 +45309,7 @@ mod fast_exec {
             v: u64,
             ctx: &FCowCtx,
             depth: u32,
-            rhc: &mut FxMap<usize, (u64, u64, u64, bool)>,
+            rhc: &mut (FxMap<usize, (u64, u64, u64, bool)>, FxMap<(usize, usize), (u64, u64)>),
             pph: &mut FxMap<usize, (u64, u64)>,
         ) {
             if !self.ok {
@@ -45269,7 +45333,7 @@ mod fast_exec {
             v: u64,
             ctx: &FCowCtx,
             depth: u32,
-            rhc: &mut FxMap<usize, (u64, u64, u64, bool)>,
+            rhc: &mut (FxMap<usize, (u64, u64, u64, bool)>, FxMap<(usize, usize), (u64, u64)>),
             pph: &mut FxMap<usize, (u64, u64)>,
         ) -> (u64, u64, bool, usize, usize) {
             if !self.ok || self.budget == 0 || depth > 48 {
@@ -45349,8 +45413,8 @@ mod fast_exec {
                             return (a, b, true, 1, usize::MAX);
                         }
                     }
-                    if !is_pure_pristine && self.allow_run_cache && !rhc.is_empty() {
-                        if let Some(x) = rhc.get(&ptr) {
+                    if !is_pure_pristine && self.allow_run_cache && !rhc.0.is_empty() {
+                        if let Some(x) = rhc.0.get(&ptr) {
                             if x.3 {
                                 return (x.1, x.2, true, 1, usize::MAX);
                             }
@@ -45402,10 +45466,10 @@ mod fast_exec {
                         }
                         return (a, b, true, nodes, usize::MAX);
                     }
-                    if self_contained && cacheable && ((has_mut && nodes >= 4) || nodes >= 16) {
-                        if rhc.len() < 32768 {
+                    if self_contained && cacheable && nodes >= 4 {
+                        if rhc.0.len() < 32768 {
                             use std::collections::hash_map::Entry;
-                            if let Entry::Vacant(ve) = rhc.entry(ptr) {
+                            if let Entry::Vacant(ve) = rhc.0.entry(ptr) {
                                 val_inc(v);
                                 ve.insert((v, a, b, true));
                                 self.rhc_added = true;
@@ -45435,16 +45499,17 @@ mod fast_exec {
                         }
                         return (a, b, self.allow_run_cache, 1 + len, usize::MAX);
                     }
-                    let is_pure_pristine = l.owner == PURE_CACHE_OWNER
-                        && cow_null
-                        && (self.dirty_mask & (1u64 << ((l.flags >> LIST_DET_EPOCH_SHIFT) & 63))) == 0;
+                    let pure_clean = l.owner == PURE_CACHE_OWNER
+                        && ((l.flags & LIST_HAS_MUT) == 0
+                            || (self.dirty_mask & (1u64 << ((l.flags >> LIST_DET_EPOCH_SHIFT) & 63))) == 0);
+                    let is_pure_pristine = pure_clean && cow_null;
                     if is_pure_pristine && !pph.is_empty() {
                         if let Some(&(a, b)) = pph.get(&ptr) {
                             return (a, b, true, 1, usize::MAX);
                         }
                     }
-                    if !is_pure_pristine && self.allow_run_cache && cow_null && !rhc.is_empty() {
-                        if let Some(x) = rhc.get(&ptr) {
+                    if !is_pure_pristine && self.allow_run_cache && cow_null && !rhc.0.is_empty() {
+                        if let Some(x) = rhc.0.get(&ptr) {
                             if x.3 {
                                 return (x.1, x.2, true, 1, usize::MAX);
                             }
@@ -45471,15 +45536,30 @@ mod fast_exec {
                             if l.owner == ctx.uid && l.gen == ctx.fork_gen {
                                 self.need_bump_fork_gen = true;
                             }
-                            if rhc.len() < 32768 {
+                            if rhc.0.len() < 32768 {
                                 val_inc(v);
-                                rhc.insert(ptr, (v, a, b, true));
+                                rhc.0.insert(ptr, (v, a, b, true));
                                 self.rhc_added = true;
                             } else {
                                 cacheable = false;
                             }
                         }
                         return (a, b, cacheable, nodes, usize::MAX);
+                    }
+                    let fv_ref = if cow_null { &l.data } else { l.read(ctx) };
+                    let fv_ptr = fv_ref as *const FVec as usize;
+                    let is_pure_cow_base = !cow_null && pure_clean && std::ptr::eq(fv_ref, &l.data);
+                    if is_pure_cow_base && !pph.is_empty() {
+                        if let Some(&(a, b)) = pph.get(&ptr) {
+                            return (a, b, false, 1, usize::MAX);
+                        }
+                    }
+                    let cow_cache_ok = !cow_null && self.allow_run_cache
+                        && (!std::ptr::eq(fv_ref, &l.data) || l.owner == 0 || l.owner == PURE_CACHE_OWNER || l.owner == ctx.uid);
+                    if cow_cache_ok && !rhc.1.is_empty() {
+                        if let Some(&(a, b)) = rhc.1.get(&(ptr, fv_ptr)) {
+                            return (a, b, false, 1, usize::MAX);
+                        }
                     }
                     if let Some(lm) = self.local_memo.as_ref() {
                         if let Some(&(a, b)) = lm.get(&ptr) {
@@ -45494,11 +45574,12 @@ mod fast_exec {
                     let my_pos = self.visiting_len;
                     self.visiting[my_pos].write(ptr);
                     self.visiting_len = my_pos + 1;
-                    let sl = l.read(ctx).as_slice();
+                    let sl = fv_ref.as_slice();
                     let mut cacheable = self.allow_run_cache && cow_null;
+                    let mut cow_children_ok = cow_cache_ok;
                     let mut min_back = usize::MAX;
                     let mut nodes = 1usize;
-                    let (a, b) = if !sl.is_empty() && sl[0] < HEAP_BASE && sl.iter().all(|&e| e < HEAP_BASE) {
+                    let (a, b) = if (l.flags & LIST_HAS_HEAP) == 0 || (!sl.is_empty() && sl[0] < HEAP_BASE && sl.iter().all(|&e| e < HEAP_BASE)) {
                         if self.budget < sl.len() {
                             self.visiting_len = my_pos;
                             self.ok = false;
@@ -45521,6 +45602,7 @@ mod fast_exec {
                                 let (eh1, eh2, ec, en, emb) = self.hash_heap_val(e, ctx, depth + 1, rhc, pph);
                                 if !self.ok { self.visiting_len = my_pos; return (0, 0, false, 0, usize::MAX); }
                                 cacheable &= ec;
+                                cow_children_ok &= ec;
                                 if emb < min_back { min_back = emb; }
                                 nodes += en;
                                 mix2(&mut h1, &mut h2, eh1);
@@ -45531,19 +45613,19 @@ mod fast_exec {
                     };
                     self.visiting_len = my_pos;
                     let self_contained = min_back >= my_pos;
-                    if self_contained && is_pure_pristine && nodes >= 2 {
+                    if self_contained && (is_pure_pristine || is_pure_cow_base) && nodes >= 2 {
                         if pph.len() < 32768 {
                             pph.insert(ptr, (a, b));
                         }
-                        return (a, b, true, nodes, usize::MAX);
+                        return (a, b, is_pure_pristine, nodes, usize::MAX);
                     }
                     if cacheable {
                         if l.owner == ctx.uid && l.gen == ctx.fork_gen {
                             self.need_bump_fork_gen = true;
                         }
-                        if rhc.len() < 32768 {
+                        if rhc.0.len() < 32768 {
                             use std::collections::hash_map::Entry;
-                            match rhc.entry(ptr) {
+                            match rhc.0.entry(ptr) {
                                 Entry::Occupied(mut oe) => {
                                     let ent = oe.get_mut();
                                     if self_contained && !ent.3 {
@@ -45560,6 +45642,19 @@ mod fast_exec {
                             }
                         } else {
                             cacheable = false;
+                        }
+                    } else if self_contained && cow_children_ok && nodes >= 4 {
+                        if l.owner == ctx.uid && l.gen == ctx.fork_gen {
+                            self.need_bump_fork_gen = true;
+                        }
+                        if rhc.0.len() < 32768 && rhc.1.len() < 32768 {
+                            use std::collections::hash_map::Entry;
+                            if let Entry::Vacant(ve) = rhc.0.entry(ptr) {
+                                val_inc(v);
+                                ve.insert((v, 0, 0, false));
+                                self.rhc_added = true;
+                            }
+                            rhc.1.insert((ptr, fv_ptr), (a, b));
                         }
                     } else if self_contained && nodes >= 2 {
                         self.local_memo.get_or_insert_with(FxMap::default).insert(ptr, (a, b));
@@ -45604,16 +45699,17 @@ mod fast_exec {
                         }
                         return (a, b, self.allow_run_cache, 1 + need, usize::MAX);
                     }
-                    let is_pure_pristine = m_obj.owner == PURE_CACHE_OWNER
-                        && cow_null
-                        && (self.dirty_mask & (1u64 << ((m_obj.det_stamp >> LIST_DET_EPOCH_SHIFT) & 63))) == 0;
+                    let pure_clean = m_obj.owner == PURE_CACHE_OWNER
+                        && ((m_obj.data.flags & MAP_HAS_MUT) == 0
+                            || (self.dirty_mask & (1u64 << ((m_obj.det_stamp >> LIST_DET_EPOCH_SHIFT) & 63))) == 0);
+                    let is_pure_pristine = pure_clean && cow_null;
                     if is_pure_pristine && !pph.is_empty() {
                         if let Some(&(a, b)) = pph.get(&ptr) {
                             return (a, b, true, 1, usize::MAX);
                         }
                     }
-                    if !is_pure_pristine && self.allow_run_cache && cow_null && !rhc.is_empty() {
-                        if let Some(x) = rhc.get(&ptr) {
+                    if !is_pure_pristine && self.allow_run_cache && cow_null && !rhc.0.is_empty() {
+                        if let Some(x) = rhc.0.get(&ptr) {
                             if x.3 {
                                 return (x.1, x.2, true, 1, usize::MAX);
                             }
@@ -45688,15 +45784,30 @@ mod fast_exec {
                             if m_obj.owner == ctx.uid && m_obj.gen == ctx.fork_gen {
                                 self.need_bump_fork_gen = true;
                             }
-                            if rhc.len() < 32768 {
+                            if rhc.0.len() < 32768 {
                                 val_inc(v);
-                                rhc.insert(ptr, (v, a, b, true));
+                                rhc.0.insert(ptr, (v, a, b, true));
                                 self.rhc_added = true;
                             } else {
                                 cacheable = false;
                             }
                         }
                         return (a, b, cacheable, nodes, usize::MAX);
+                    }
+                    let d = if cow_null { &m_obj.data } else { m_obj.read(ctx) };
+                    let d_ptr = d as *const FMapData as usize;
+                    let is_pure_cow_base = !cow_null && pure_clean && std::ptr::eq(d, &m_obj.data);
+                    if is_pure_cow_base && !pph.is_empty() {
+                        if let Some(&(a, b)) = pph.get(&ptr) {
+                            return (a, b, false, 1, usize::MAX);
+                        }
+                    }
+                    let cow_cache_ok = !cow_null && self.allow_run_cache
+                        && (!std::ptr::eq(d, &m_obj.data) || m_obj.owner == 0 || m_obj.owner == PURE_CACHE_OWNER || m_obj.owner == ctx.uid);
+                    if cow_cache_ok && !rhc.1.is_empty() {
+                        if let Some(&(a, b)) = rhc.1.get(&(ptr, d_ptr)) {
+                            return (a, b, false, 1, usize::MAX);
+                        }
                     }
                     if let Some(lm) = self.local_memo.as_ref() {
                         if let Some(&(a, b)) = lm.get(&ptr) {
@@ -45711,11 +45822,11 @@ mod fast_exec {
                     let my_pos = self.visiting_len;
                     self.visiting[my_pos].write(ptr);
                     self.visiting_len = my_pos + 1;
-                    let d = m_obj.read(ctx);
                     let mut h1 = if is_set { 0x6666_0006_u64 } else { 0x7777_0007_u64 };
                     let mut h2 = h1 ^ 0x9e37_79b9_u64;
                     mix2(&mut h1, &mut h2, d.len() as u64);
                     let mut cacheable = self.allow_run_cache && cow_null;
+                    let mut cow_children_ok = cow_cache_ok;
                     let mut min_back = usize::MAX;
                     let mut nodes = 1usize;
                     for s in d.slots.as_slice() {
@@ -45729,6 +45840,7 @@ mod fast_exec {
                                 let (kh1, kh2, kc, kn, kmb) = self.hash_heap_val(s.k, ctx, depth + 1, rhc, pph);
                                 if !self.ok { self.visiting_len = my_pos; return (0, 0, false, 0, usize::MAX); }
                                 cacheable &= kc;
+                                cow_children_ok &= kc;
                                 if kmb < min_back { min_back = kmb; }
                                 nodes += kn;
                                 mix2(&mut h1, &mut h2, kh1);
@@ -45745,6 +45857,7 @@ mod fast_exec {
                                     let (vh1, vh2, vc, vn, vmb) = self.hash_heap_val(sv, ctx, depth + 1, rhc, pph);
                                     if !self.ok { self.visiting_len = my_pos; return (0, 0, false, 0, usize::MAX); }
                                     cacheable &= vc;
+                                    cow_children_ok &= vc;
                                     if vmb < min_back { min_back = vmb; }
                                     nodes += vn;
                                     mix2(&mut h1, &mut h2, vh1);
@@ -45756,19 +45869,19 @@ mod fast_exec {
                     self.visiting_len = my_pos;
                     let self_contained = min_back >= my_pos;
                     let (a, b) = finish2(h1, h2);
-                    if self_contained && is_pure_pristine && nodes >= 2 {
+                    if self_contained && (is_pure_pristine || is_pure_cow_base) && nodes >= 2 {
                         if pph.len() < 32768 {
                             pph.insert(ptr, (a, b));
                         }
-                        return (a, b, true, nodes, usize::MAX);
+                        return (a, b, is_pure_pristine, nodes, usize::MAX);
                     }
                     if cacheable {
                         if m_obj.owner == ctx.uid && m_obj.gen == ctx.fork_gen {
                             self.need_bump_fork_gen = true;
                         }
-                        if rhc.len() < 32768 {
+                        if rhc.0.len() < 32768 {
                             use std::collections::hash_map::Entry;
-                            match rhc.entry(ptr) {
+                            match rhc.0.entry(ptr) {
                                 Entry::Occupied(mut oe) => {
                                     let ent = oe.get_mut();
                                     if self_contained && !ent.3 {
@@ -45785,6 +45898,19 @@ mod fast_exec {
                             }
                         } else {
                             cacheable = false;
+                        }
+                    } else if self_contained && cow_children_ok && nodes >= 2 {
+                        if m_obj.owner == ctx.uid && m_obj.gen == ctx.fork_gen {
+                            self.need_bump_fork_gen = true;
+                        }
+                        if rhc.0.len() < 32768 && rhc.1.len() < 32768 {
+                            use std::collections::hash_map::Entry;
+                            if let Entry::Vacant(ve) = rhc.0.entry(ptr) {
+                                val_inc(v);
+                                ve.insert((v, 0, 0, false));
+                                self.rhc_added = true;
+                            }
+                            rhc.1.insert((ptr, d_ptr), (a, b));
                         }
                     } else if self_contained && nodes >= 2 {
                         self.local_memo.get_or_insert_with(FxMap::default).insert(ptr, (a, b));
@@ -57778,7 +57904,7 @@ mod fast_exec {
             use super::*;
             use std::sync::atomic::{AtomicU64, Ordering};
 
-            pub const MAGIC: &[u8; 8] = b"TFWRJT17";
+            pub const MAGIC: &[u8; 8] = b"TFWRJT18";
             pub const HEADER_LEN: usize = 56; // MAGIC(8) + key(16) + nfuncs(4) + n_stubs(4) + n_helpers(4) + reserved(4) + dir_chk(16)
             static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
@@ -77186,11 +77312,12 @@ mod fast_exec {
         const GK_MAYBE_TUPLE: u8 = 15;
         const GK_MAYBE_PAIR2: u8 = 16;
         const GK_DIR: u8 = 17;
+        const GK_MAYBE_DIR: u8 = 18;
         const GK_UNSEEN: u8 = 0xff;
 
         #[inline(always)]
         fn is_nh_kind(k: u8) -> bool {
-            matches!(k, GK_NUM | GK_I16 | GK_S12 | GK_PAIR2 | GK_NH | GK_PURE_FN | GK_NONE | GK_MAYBE_PAIR2 | GK_DIR)
+            matches!(k, GK_NUM | GK_I16 | GK_S12 | GK_PAIR2 | GK_NH | GK_PURE_FN | GK_NONE | GK_MAYBE_PAIR2 | GK_DIR | GK_MAYBE_DIR)
         }
 
         #[inline(always)]
@@ -77198,7 +77325,7 @@ mod fast_exec {
             matches!(
                 k,
                 GK_DICT | GK_LIST | GK_SET | GK_TUPLE | GK_PAIR2 | GK_PURE_FN | GK_NONE | GK_DIR
-                    | GK_MAYBE_DICT | GK_MAYBE_LIST | GK_MAYBE_SET | GK_MAYBE_TUPLE | GK_MAYBE_PAIR2
+                    | GK_MAYBE_DICT | GK_MAYBE_LIST | GK_MAYBE_SET | GK_MAYBE_TUPLE | GK_MAYBE_PAIR2 | GK_MAYBE_DIR
             )
         }
 
@@ -77936,6 +78063,8 @@ mod fast_exec {
                     GK_MAYBE_TUPLE
                 } else if matches!((cur, v), (GK_NONE | GK_PAIR2 | GK_MAYBE_PAIR2, GK_NONE | GK_PAIR2 | GK_MAYBE_PAIR2)) {
                     GK_MAYBE_PAIR2
+                } else if matches!((cur, v), (GK_NONE | GK_DIR | GK_MAYBE_DIR, GK_NONE | GK_DIR | GK_MAYBE_DIR)) {
+                    GK_MAYBE_DIR
                 } else if is_nh_kind(cur) && is_nh_kind(v) {
                     GK_NH
                 } else {
@@ -79487,6 +79616,18 @@ mod fast_exec {
                                     }
                                 }
                             }
+                            FInst::GetIdxImm(d, rt, idx) => {
+                                let st = get_t!(rt);
+                                let rk_v = if st.len >= 2 && (idx as usize) < (st.len as usize) && (idx as usize) < 16 {
+                                    st.el[idx as usize]
+                                } else {
+                                    GK_UNK
+                                };
+                                if rk_v != GK_UNSEEN || (d as usize) >= nlocals {
+                                    set_k!(d, rk_v);
+                                }
+                                if (d as usize) < nregs { r_ro_dir[d as usize] = u32::MAX; }
+                            }
                             FInst::GetIdx(d, rt, _) => {
                                 let mut rk_v = GK_UNK;
                                 let mut rt_v = TI_UNK;
@@ -79512,7 +79653,6 @@ mod fast_exec {
                                 set_kt!(d, ek, et);
                             }
                             FInst::LoadConstStr(d, _)
-                            | FInst::GetIdxImm(d, ..)
                             | FInst::Slice(d, ..)
                             | FInst::DotAttr(d, ..)
                             | FInst::DefLocal(d, _, _, false)
@@ -79827,6 +79967,7 @@ mod fast_exec {
                 mp2: B,
                 nn: B,
                 dir: B,
+                mdir: B,
             }
             impl<B: RegBits> DfState<B> {
                 #[inline(always)]
@@ -79835,7 +79976,7 @@ mod fast_exec {
                         num: B::ZERO, nh: B::ZERO, dict: B::ZERO, list: B::ZERO, set: B::ZERO,
                         tuple: B::ZERO, pair2: B::ZERO, i16v: B::ZERO, s12: B::ZERO, none: B::ZERO,
                         md: B::ZERO, ml: B::ZERO, ms: B::ZERO, mt: B::ZERO, mp2: B::ZERO, nn: B::ZERO,
-                        dir: B::ZERO,
+                        dir: B::ZERO, mdir: B::ZERO,
                     }
                 }
                 #[inline(always)]
@@ -79857,6 +79998,7 @@ mod fast_exec {
                         | self.mp2.and_in_place(&o.mp2)
                         | self.nn.and_in_place(&o.nn)
                         | self.dir.and_in_place(&o.dir)
+                        | self.mdir.and_in_place(&o.mdir)
                 }
                 #[inline(always)]
                 fn and_not_all(&mut self, m: &B) {
@@ -79877,6 +80019,7 @@ mod fast_exec {
                     self.mp2.and_not(m);
                     self.nn.and_not(m);
                     self.dir.and_not(m);
+                    self.mdir.and_not(m);
                 }
                 #[inline(always)]
                 fn clr_c(&mut self, d: u16) {
@@ -79895,6 +80038,7 @@ mod fast_exec {
                     self.mp2.set(d, false);
                     self.nn.set(d, false);
                     self.dir.set(d, false);
+                    self.mdir.set(d, false);
                 }
                 #[inline(always)]
                 fn apply_gk(&mut self, d: u16, kv: u8) {
@@ -79915,12 +80059,13 @@ mod fast_exec {
                     self.mp2.set(d, matches!(kv, GK_PAIR2 | GK_MAYBE_PAIR2 | GK_NONE));
                     self.nn.set(d, is_non_num_kind(kv));
                     self.dir.set(d, kv == GK_DIR);
+                    self.mdir.set(d, matches!(kv, GK_DIR | GK_MAYBE_DIR | GK_NONE));
                 }
                 #[inline(always)]
                 fn copy_reg(&mut self, d: u16, s: u16) {
                     macro_rules! cp { ($f:ident) => { let v = self.$f.has(s); self.$f.set(d, v); }; }
                     cp!(num); cp!(nh); cp!(dict); cp!(list); cp!(set); cp!(tuple); cp!(pair2);
-                    cp!(i16v); cp!(s12); cp!(none); cp!(md); cp!(ml); cp!(ms); cp!(mt); cp!(mp2); cp!(nn); cp!(dir);
+                    cp!(i16v); cp!(s12); cp!(none); cp!(md); cp!(ml); cp!(ms); cp!(mt); cp!(mp2); cp!(nn); cp!(dir); cp!(mdir);
                 }
                 #[inline(always)]
                 fn narrow_not_none(&mut self, r: u16, cell_mask: &B) {
@@ -79932,6 +80077,7 @@ mod fast_exec {
                     if self.ms.has(r) { self.set.set(r, true); }
                     if self.mt.has(r) { self.tuple.set(r, true); }
                     if self.mp2.has(r) { self.pair2.set(r, true); }
+                    if self.mdir.has(r) { self.dir.set(r, true); }
                 }
             }
 
@@ -80385,6 +80531,24 @@ mod fast_exec {
                                             if ok { st.narrow_not_none(src, cell_mask); }
                                             break;
                                         }
+                                    }
+                                }
+                            }
+                        }
+                        FInst::CallBuiltin(d, bidx, args_start, 1, _) if matches!(bidx, B_CAN_MOVE | B_MOVE | B_SWAP) => {
+                            if args_start != d && !cell_mask.has(args_start) {
+                                st.dir.set(args_start, true);
+                                st.mdir.set(args_start, true);
+                                st.nh.set(args_start, true);
+                                st.nn.set(args_start, true);
+                            }
+                            if pc >= 1 {
+                                if let FInst::LoadLocal(t, src) | FInst::Mov(t, src) = insts[pc - 1] {
+                                    if t == args_start && src != d && !cell_mask.has(src) {
+                                        st.dir.set(src, true);
+                                        st.mdir.set(src, true);
+                                        st.nh.set(src, true);
+                                        st.nn.set(src, true);
                                     }
                                 }
                             }
@@ -81559,9 +81723,11 @@ mod fast_exec {
                 let off_fmap_len = off_fmap_data + std::mem::offset_of!(FMapData, live_len) as i32;
                 let off_fmap_slots_ptr = off_fmap_data + std::mem::offset_of!(FMapData, slots) as i32 + std::mem::offset_of!(FSlotVec, ptr) as i32;
                 let off_fmap_idx64 = off_fmap_data + std::mem::offset_of!(FMapData, index64) as i32;
+                let off_idx_small_k = off_fmap_idx64 + std::mem::offset_of!(FlatIdx64, small_k) as i32;
                 let off_idx_small_v = off_fmap_idx64 + std::mem::offset_of!(FlatIdx64, small_v) as i32;
                 let off_idx_heap = off_fmap_idx64 + std::mem::offset_of!(FlatIdx64, heap) as i32;
                 let off_idx_cap = off_fmap_idx64 + std::mem::offset_of!(FlatIdx64, cap) as i32;
+                let off_idx_live = off_fmap_idx64 + std::mem::offset_of!(FlatIdx64, live) as i32;
                 let def_has = |pc: usize, r: u16| -> bool {
                     match df_tier { 0 => in_def64[pc].has(r), 1 => in_def128[pc].has(r), _ => in_def320[pc].has(r) }
                 };
@@ -81689,6 +81855,9 @@ mod fast_exec {
                 let mut all_cold_dom_bail: Vec<(usize, usize, usize, usize, u16, usize, u16, bool, bool)> = Vec::new();
                 let mut all_cold_dget_dir: Vec<(usize, usize, usize)> = Vec::new();
                 let mut all_cold_dget_p2: Vec<(usize, usize, usize)> = Vec::new();
+                let mut all_cold_in_p16: Vec<(usize, usize, usize, usize, usize, u8, bool, u32, usize)> = Vec::new();
+                let mut all_cold_lc_in_u8: Vec<(usize, usize, usize, usize, usize, usize, u8, bool, u32, u32)> = Vec::new();
+                let mut all_cold_lc_in_p16: Vec<(usize, usize, usize, usize, usize, usize, u8, bool, u32, u32)> = Vec::new();
                 let mut all_cold_append_nh: Vec<(usize, usize, usize)> = Vec::new();
                 let mut all_cold_pop0: Vec<(usize, usize, usize)> = Vec::new();
                 let mut all_cold_len: Vec<(usize, usize, usize)> = Vec::new();
@@ -84545,6 +84714,45 @@ mod fast_exec {
                                     a.jmp(pc_labels[ipc + 2]);
                                 }
                                 all_cold_in_u8.push((lbl_stub, lbl_non_u8, lbl_u8_miss, lbl_ge, slow, cop, has_wait_inst && has_wait_in[ipc], else_pc, pc_labels[ipc + 2]));
+                            } else if !items_spin && (b_is_map || b_is_md) && a_is_pair2 {
+                                // Inline DensePair16 + 1-entry small `{t: 1}` fast path for pair2-key `if p in/not in m:`!
+                                let lbl_stub = a.new_label();
+                                let lbl_non_p16 = a.new_label();
+                                let lbl_p16_miss = a.new_label();
+                                let lbl_ge = a.new_label();
+                                all_cold_ge_tgt_in.push((lbl_ge, ipc + 1, dst_tmp, cur_nh.has(dst_tmp), cop));
+                                if b_is_md {
+                                    a.cmp_rm(RDX, R15, OFF_NONE);
+                                    a.jcc(CC_E, slow);
+                                }
+                                a.mov_rr(R8, RDX);
+                                a.and_rm(R8, R15, OFF_PTR_MASK);
+                                a.cmp64_m_i8(R8, off_fmap_cow, 0);
+                                a.jcc(CC_NE, lbl_stub);
+                                a.lea_r_disp(R11, RBX, 2);
+                                a.cmp_rr(R11, R12);
+                                a.jcc(CC_GE, lbl_stub);
+                                a.mov32_rm(RCX, R8, off_idx_cap);
+                                a.cmp32_ri(RCX, IDX_CAP_DENSE_PAIR16 as i32);
+                                a.jcc(CC_NE, lbl_non_p16);
+                                a.mov32_rr(RAX, RSI);
+                                a.xor32_rm(RAX, R8, off_idx_small_v);
+                                a.test32_ri(RAX, 0xfff0_fff0u32 as i32);
+                                a.jcc(CC_NE, lbl_p16_miss);
+                                a.mov32_rr(RCX, RAX);
+                                a.shr_ri(RCX, 12);
+                                a.and32_ri(RAX, 15);
+                                a.or32_rr(RAX, RCX);
+                                a.mov_rm(R11, R8, off_idx_heap);
+                                a.mov_rm_sib(RAX, R11, RAX, 3, 0);
+                                emit_clear_wait_at(&mut a, ipc);
+                                a.cmp_rm(RAX, R15, OFF_UNASSIGNED);
+                                a.lea_r_disp(RBX, RBX, 3); // preserves ZF!
+                                a.jcc(if cop == COP_NOT_IN { CC_NE } else { CC_E }, pc_labels[else_pc as usize]);
+                                if !fallthrough_t {
+                                    a.jmp(pc_labels[ipc + 2]);
+                                }
+                                all_cold_in_p16.push((lbl_stub, lbl_non_p16, lbl_p16_miss, lbl_ge, slow, cop, has_wait_inst && has_wait_in[ipc], else_pc, pc_labels[ipc + 2]));
                             } else {
                                 if b_is_md {
                                     a.cmp_rm(RDX, R15, OFF_NONE);
@@ -84604,49 +84812,131 @@ mod fast_exec {
                             emit_val_src(&mut a, RDX, vs_b, slow);
                             let b_is_map = vs_b.is_map(&cur_dict, &cur_set, global_kind, prog.n_ro_globals);
                             let b_is_md = !b_is_map && vs_b.is_maybe_dict(&cur_md, global_kind, prog.n_ro_globals);
-                            if b_is_md {
-                                a.cmp_rm(RDX, R15, OFF_NONE);
-                                a.jcc(CC_E, slow);
-                            }
-                            let in_stub = if b_is_map || b_is_md {
-                                if vs_a.is_num(&cur_num) {
-                                    lbl_in_fast_map_num_stub
-                                } else if vs_a.is_pair2(&cur_pair2, global_kind, prog.n_ro_globals) {
-                                    lbl_in_fast_map_pair2_stub
-                                } else if vs_a.is_dir(&cur_dir, global_kind, prog.n_ro_globals) {
-                                    lbl_in_fast_map_s1_non_num_stub
-                                } else {
-                                    lbl_in_fast_map_stub
+                            let a_is_num = vs_a.is_num(&cur_num);
+                            let a_is_pair2 = vs_a.is_pair2(&cur_pair2, global_kind, prog.n_ro_globals);
+                            if !items_spin && (b_is_map || b_is_md) && a_is_num {
+                                // Inline DenseU8 fast path for numeric-key `while k in/not in m:`!
+                                let lbl_stub = a.new_label();
+                                let lbl_non_u8 = a.new_label();
+                                let lbl_u8_miss = a.new_label();
+                                let c_body = a.new_label();
+                                let c_else = a.new_label();
+                                all_cold_charge.push((c_body, usize::MAX, pc_labels[body_pc as usize], body_pc));
+                                all_cold_charge.push((c_else, usize::MAX, pc_labels[else_pc as usize], else_pc));
+                                if b_is_md {
+                                    a.cmp_rm(RDX, R15, OFF_NONE);
+                                    a.jcc(CC_E, slow);
                                 }
-                            } else {
-                                lbl_in_fast_stub
-                            };
-                            a.call_lbl(in_stub);
-                            a.test_rr(RAX, RAX);
-                            a.jcc(CC_S, slow);
-                            a.sar_ri(RAX, 1); // RAX = steps, CF = found!
-                            let lbl_false = if items_spin { slow } else { a.new_label() };
-                            a.jcc(if cop == COP_NOT_IN { CC_B } else { CC_AE }, lbl_false);
-                            emit_clear_wait_at(&mut a, ipc);
-                            a.add_rr(RBX, RAX);
-                            {
-                                let c_lbl = a.new_label();
+                                a.mov_rr(R8, RDX);
+                                a.and_rm(R8, R15, OFF_PTR_MASK);
+                                a.cmp64_m_i8(R8, off_fmap_cow, 0);
+                                a.jcc(CC_NE, lbl_stub);
+                                a.mov32_rm(RCX, R8, off_idx_cap);
+                                a.cmp32_ri(RCX, IDX_CAP_DENSE_U8 as i32);
+                                a.jcc(CC_NE, lbl_non_u8);
                                 a.cmp_rr(RBX, R12);
-                                a.jcc(CC_G, c_lbl);
-                                all_cold_charge.push((c_lbl, usize::MAX, pc_labels[body_pc as usize], body_pc));
-                            }
-                            a.jmp(pc_labels[body_pc as usize]);
-                            if !items_spin {
-                                a.bind(lbl_false);
+                                a.jcc(CC_GE, lbl_stub);
+                                a.movq_xr(0, RSI);
+                                a.cvttsd2si_r32x(RAX, 0);
+                                a.cmp32_ri(RAX, 255);
+                                a.jcc(CC_A, lbl_u8_miss);
+                                if !vs_a.is_i16(&cur_i16, global_kind, prog.n_ro_globals) {
+                                    a.cvtsi2sd_xr32(1, RAX);
+                                    a.ucomisd(0, 1);
+                                    a.jcc(CC_NE, lbl_u8_miss);
+                                }
+                                a.mov_rm(R11, R8, off_idx_heap);
+                                a.mov_rm_sib(RAX, R11, RAX, 3, 0);
+                                emit_clear_wait_at(&mut a, ipc);
+                                a.cmp_rm(RAX, R15, OFF_UNASSIGNED);
+                                a.lea_r_disp(RBX, RBX, 1); // preserves ZF!
+                                a.jcc(if cop == COP_NOT_IN { CC_NE } else { CC_E }, pc_labels[else_pc as usize]);
+                                a.jmp(pc_labels[body_pc as usize]);
+                                all_cold_lc_in_u8.push((lbl_stub, lbl_non_u8, lbl_u8_miss, c_body, c_else, slow, cop, has_wait_inst && has_wait_in[ipc], body_pc, else_pc));
+                            } else if !items_spin && (b_is_map || b_is_md) && a_is_pair2 {
+                                // Inline DensePair16 + 1-entry small fast path for pair2-key `while p in/not in m:`!
+                                let lbl_stub = a.new_label();
+                                let lbl_non_p16 = a.new_label();
+                                let lbl_p16_miss = a.new_label();
+                                let c_body = a.new_label();
+                                let c_else = a.new_label();
+                                all_cold_charge.push((c_body, usize::MAX, pc_labels[body_pc as usize], body_pc));
+                                all_cold_charge.push((c_else, usize::MAX, pc_labels[else_pc as usize], else_pc));
+                                if b_is_md {
+                                    a.cmp_rm(RDX, R15, OFF_NONE);
+                                    a.jcc(CC_E, slow);
+                                }
+                                a.mov_rr(R8, RDX);
+                                a.and_rm(R8, R15, OFF_PTR_MASK);
+                                a.cmp64_m_i8(R8, off_fmap_cow, 0);
+                                a.jcc(CC_NE, lbl_stub);
+                                a.lea_r_disp(R11, RBX, 2);
+                                a.cmp_rr(R11, R12);
+                                a.jcc(CC_G, lbl_stub);
+                                a.mov32_rm(RCX, R8, off_idx_cap);
+                                a.cmp32_ri(RCX, IDX_CAP_DENSE_PAIR16 as i32);
+                                a.jcc(CC_NE, lbl_non_p16);
+                                a.mov32_rr(RAX, RSI);
+                                a.xor32_rm(RAX, R8, off_idx_small_v);
+                                a.test32_ri(RAX, 0xfff0_fff0u32 as i32);
+                                a.jcc(CC_NE, lbl_p16_miss);
+                                a.mov32_rr(RCX, RAX);
+                                a.shr_ri(RCX, 12);
+                                a.and32_ri(RAX, 15);
+                                a.or32_rr(RAX, RCX);
+                                a.mov_rm(R11, R8, off_idx_heap);
+                                a.mov_rm_sib(RAX, R11, RAX, 3, 0);
+                                emit_clear_wait_at(&mut a, ipc);
+                                a.cmp_rm(RAX, R15, OFF_UNASSIGNED);
+                                a.lea_r_disp(RBX, RBX, 2); // preserves ZF!
+                                a.jcc(if cop == COP_NOT_IN { CC_NE } else { CC_E }, pc_labels[else_pc as usize]);
+                                a.jmp(pc_labels[body_pc as usize]);
+                                all_cold_lc_in_p16.push((lbl_stub, lbl_non_p16, lbl_p16_miss, c_body, c_else, slow, cop, has_wait_inst && has_wait_in[ipc], body_pc, else_pc));
+                            } else {
+                                if b_is_md {
+                                    a.cmp_rm(RDX, R15, OFF_NONE);
+                                    a.jcc(CC_E, slow);
+                                }
+                                let in_stub = if b_is_map || b_is_md {
+                                    if a_is_num {
+                                        lbl_in_fast_map_num_stub
+                                    } else if a_is_pair2 {
+                                        lbl_in_fast_map_pair2_stub
+                                    } else if vs_a.is_dir(&cur_dir, global_kind, prog.n_ro_globals) {
+                                        lbl_in_fast_map_s1_non_num_stub
+                                    } else {
+                                        lbl_in_fast_map_stub
+                                    }
+                                } else {
+                                    lbl_in_fast_stub
+                                };
+                                a.call_lbl(in_stub);
+                                a.test_rr(RAX, RAX);
+                                a.jcc(CC_S, slow);
+                                a.sar_ri(RAX, 1); // RAX = steps, CF = found!
+                                let lbl_false = if items_spin { slow } else { a.new_label() };
+                                a.jcc(if cop == COP_NOT_IN { CC_B } else { CC_AE }, lbl_false);
                                 emit_clear_wait_at(&mut a, ipc);
                                 a.add_rr(RBX, RAX);
                                 {
                                     let c_lbl = a.new_label();
                                     a.cmp_rr(RBX, R12);
                                     a.jcc(CC_G, c_lbl);
-                                    all_cold_charge.push((c_lbl, usize::MAX, pc_labels[else_pc as usize], else_pc));
+                                    all_cold_charge.push((c_lbl, usize::MAX, pc_labels[body_pc as usize], body_pc));
                                 }
-                                a.jmp(pc_labels[else_pc as usize]);
+                                a.jmp(pc_labels[body_pc as usize]);
+                                if !items_spin {
+                                    a.bind(lbl_false);
+                                    emit_clear_wait_at(&mut a, ipc);
+                                    a.add_rr(RBX, RAX);
+                                    {
+                                        let c_lbl = a.new_label();
+                                        a.cmp_rr(RBX, R12);
+                                        a.jcc(CC_G, c_lbl);
+                                        all_cold_charge.push((c_lbl, usize::MAX, pc_labels[else_pc as usize], else_pc));
+                                    }
+                                    a.jmp(pc_labels[else_pc as usize]);
+                                }
                             }
                         }
                         FInst::GetIdx(dst, rt, ri) => {
@@ -87799,6 +88089,110 @@ mod fast_exec {
                     cold.test32_ri(RAX, 1);
                     cold.jcc(if cop == COP_NOT_IN { CC_NE } else { CC_E }, pc_labels[else_pc as usize]);
                     cold.jmp(next2_lbl);
+                }
+                for &(lbl_stub, lbl_non_p16, lbl_p16_miss, lbl_ge, slow, cop, clr_wait, else_pc, next2_lbl) in all_cold_in_p16.iter() {
+                    if pm2 { cold.pmark(|| format!("F{}:cold_in_p16", func_name)); }
+                    cold.bind(lbl_p16_miss);
+                    a.labels[lbl_p16_miss] = cold.labels[lbl_p16_miss];
+                    if clr_wait { emit_clear_wait(&mut cold); }
+                    cold.add_ri(RBX, 3);
+                    cold.jmp(if cop == COP_IN { pc_labels[else_pc as usize] } else { next2_lbl });
+                    cold.bind(lbl_non_p16);
+                    a.labels[lbl_non_p16] = cold.labels[lbl_non_p16];
+                    cold.test32_rr(RCX, RCX);
+                    cold.jcc(CC_NE, lbl_stub);
+                    cold.cmp32_m_i32(R8, off_idx_live, 1);
+                    cold.jcc(CC_NE, lbl_stub);
+                    if clr_wait { emit_clear_wait(&mut cold); }
+                    cold.cmp_rm(RSI, R8, off_idx_small_k);
+                    cold.lea_r_disp(RBX, RBX, 3); // preserves ZF!
+                    cold.jcc(if cop == COP_NOT_IN { CC_E } else { CC_NE }, pc_labels[else_pc as usize]);
+                    cold.jmp(next2_lbl);
+                    cold.bind(lbl_stub);
+                    a.labels[lbl_stub] = cold.labels[lbl_stub];
+                    cold.call_lbl(lbl_in_fast_map_pair2_stub);
+                    cold.test_rr(RAX, RAX);
+                    cold.jcc(CC_S, slow);
+                    cold.mov_rr(RDX, RAX);
+                    cold.sar_ri(RDX, 1);
+                    cold.add_rr(RDX, RBX);
+                    cold.cmp_rr(RDX, R12);
+                    cold.jcc(CC_GE, lbl_ge);
+                    if clr_wait { emit_clear_wait(&mut cold); }
+                    cold.lea_r_disp(RBX, RDX, 1);
+                    cold.test32_ri(RAX, 1);
+                    cold.jcc(if cop == COP_NOT_IN { CC_NE } else { CC_E }, pc_labels[else_pc as usize]);
+                    cold.jmp(next2_lbl);
+                }
+                for &(lbl_stub, lbl_non_u8, lbl_u8_miss, c_body, c_else, slow, cop, clr_wait, body_pc, else_pc) in all_cold_lc_in_u8.iter() {
+                    if pm2 { cold.pmark(|| format!("F{}:cold_lc_in_u8", func_name)); }
+                    cold.bind(lbl_u8_miss);
+                    a.labels[lbl_u8_miss] = cold.labels[lbl_u8_miss];
+                    if clr_wait { emit_clear_wait(&mut cold); }
+                    cold.add_ri(RBX, 1);
+                    cold.jmp(if cop == COP_IN { pc_labels[else_pc as usize] } else { pc_labels[body_pc as usize] });
+                    cold.bind(lbl_stub);
+                    a.labels[lbl_stub] = cold.labels[lbl_stub];
+                    cold.call_lbl(lbl_in_fast_map_num_stub);
+                    let j_done = cold.jmp8_start();
+                    cold.bind(lbl_non_u8);
+                    a.labels[lbl_non_u8] = cold.labels[lbl_non_u8];
+                    cold.call_lbl(lbl_in_fast_map_num_non_u8_stub);
+                    cold.jmp8_end(j_done);
+                    cold.test_rr(RAX, RAX);
+                    cold.jcc(CC_S, slow);
+                    cold.sar_ri(RAX, 1);
+                    let lbl_f = cold.new_label();
+                    cold.jcc(if cop == COP_NOT_IN { CC_B } else { CC_AE }, lbl_f);
+                    if clr_wait { emit_clear_wait(&mut cold); }
+                    cold.add_rr(RBX, RAX);
+                    cold.cmp_rr(RBX, R12);
+                    cold.jcc(CC_G, c_body);
+                    cold.jmp(pc_labels[body_pc as usize]);
+                    cold.bind(lbl_f);
+                    if clr_wait { emit_clear_wait(&mut cold); }
+                    cold.add_rr(RBX, RAX);
+                    cold.cmp_rr(RBX, R12);
+                    cold.jcc(CC_G, c_else);
+                    cold.jmp(pc_labels[else_pc as usize]);
+                }
+                for &(lbl_stub, lbl_non_p16, lbl_p16_miss, c_body, c_else, slow, cop, clr_wait, body_pc, else_pc) in all_cold_lc_in_p16.iter() {
+                    if pm2 { cold.pmark(|| format!("F{}:cold_lc_in_p16", func_name)); }
+                    cold.bind(lbl_p16_miss);
+                    a.labels[lbl_p16_miss] = cold.labels[lbl_p16_miss];
+                    if clr_wait { emit_clear_wait(&mut cold); }
+                    cold.add_ri(RBX, 2);
+                    cold.jmp(if cop == COP_IN { pc_labels[else_pc as usize] } else { pc_labels[body_pc as usize] });
+                    cold.bind(lbl_non_p16);
+                    a.labels[lbl_non_p16] = cold.labels[lbl_non_p16];
+                    cold.test32_rr(RCX, RCX);
+                    cold.jcc(CC_NE, lbl_stub);
+                    cold.cmp32_m_i32(R8, off_idx_live, 1);
+                    cold.jcc(CC_NE, lbl_stub);
+                    if clr_wait { emit_clear_wait(&mut cold); }
+                    cold.cmp_rm(RSI, R8, off_idx_small_k);
+                    cold.lea_r_disp(RBX, RBX, 2); // preserves ZF!
+                    cold.jcc(if cop == COP_NOT_IN { CC_E } else { CC_NE }, pc_labels[else_pc as usize]);
+                    cold.jmp(pc_labels[body_pc as usize]);
+                    cold.bind(lbl_stub);
+                    a.labels[lbl_stub] = cold.labels[lbl_stub];
+                    cold.call_lbl(lbl_in_fast_map_pair2_stub);
+                    cold.test_rr(RAX, RAX);
+                    cold.jcc(CC_S, slow);
+                    cold.sar_ri(RAX, 1);
+                    let lbl_f = cold.new_label();
+                    cold.jcc(if cop == COP_NOT_IN { CC_B } else { CC_AE }, lbl_f);
+                    if clr_wait { emit_clear_wait(&mut cold); }
+                    cold.add_rr(RBX, RAX);
+                    cold.cmp_rr(RBX, R12);
+                    cold.jcc(CC_G, c_body);
+                    cold.jmp(pc_labels[body_pc as usize]);
+                    cold.bind(lbl_f);
+                    if clr_wait { emit_clear_wait(&mut cold); }
+                    cold.add_rr(RBX, RAX);
+                    cold.cmp_rr(RBX, R12);
+                    cold.jcc(CC_G, c_else);
+                    cold.jmp(pc_labels[else_pc as usize]);
                 }
                 for &(lbl_stub, lbl_non_u8, lbl_u8_miss, lbl_unfused, lbl_hit_store, _slow_f, else_pc, clr_wait) in all_cold_idg_u8.iter() {
                     if pm2 { cold.pmark(|| format!("F{}:cold_idg_u8", func_name)); }
