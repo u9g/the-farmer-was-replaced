@@ -2015,8 +2015,6 @@ def e_pm_chk(b, dtab, mtab):
 	b.pop(mc)
 	e_pm_go(mc, mtab)
 	return all_r
-def e_pm_p0():
-	pass
 def e_pm4_p1(bk, c):
 	harvest()
 	plant(ENTITY_SUNFLOWER)
@@ -2040,8 +2038,6 @@ def e_pm_pf1(bk, c):
 def e_pm4_p2(bk, c):
 	till()
 	e_pm_pf1(bk, c)
-def e_pm6_f1():
-	pass
 def e_pm4_walk(bk, c, d1, d2, d3, d4, t1, t2, t3, t4):
 	for iter_idx in (0, 1, 2):
 		move(d1)
@@ -4348,10 +4344,6 @@ def mh_kp(idx, req, reqc, wt):
 	rc = req[idx]
 	if not wt[rc]:
 		wt[rc] = reqc[idx]
-def mh_wat2():
-	pass
-def mh_wat1():
-	pass
 def mh_g10(t5m):
 	for rr in LOOP_RANGE_10:
 		cmp = get_companion()
@@ -8916,6 +8908,14 @@ def power_round2(n):
 	if SUNFLOWER_PREBUILT_ROUND != None:
 		res = SUNFLOWER_PREBUILT_ROUND
 		SUNFLOWER_PREBUILT_ROUND = None
+		if len(res) == 4 and ws == 12 and d == 4 and res[0] != None and len(res[0]) == 5:
+			_out = [res[0]]
+			for _ci in range(1, 4):
+				_ri = wait_for(res[_ci])
+				if _ri == 0:
+					_ri = sun_plant2(_ci, 4, [3, 3.0, 0, 0.0, 0], 0)
+				_out.append(_ri)
+			res = _out
 		plans = []
 		lxs = []
 		ready = 0
@@ -9475,9 +9475,12 @@ def pk_job(drone_index, total_drones, rounds_left):
 					while num_unlocked(UNLOCK_CACTUS) < 2:
 						if get_time() > wait_deadline:
 							return 0
-				if b3_job12(drone_index, total_drones, (PUMPKIN_TO_CACTUS_12X12_ARGS[0], PUMPKIN_TO_CACTUS_12X12_ARGS[1], PUMPKIN_TO_CACTUS_12X12_ARGS[2], cactus_12_plan)) == 0 and drone_index == 0:
-					PUMPKIN_TO_CACTUS_12X12_ARGS = 0
-				return 0
+				_br = b3_job12(drone_index, total_drones, (PUMPKIN_TO_CACTUS_12X12_ARGS[0], PUMPKIN_TO_CACTUS_12X12_ARGS[1], PUMPKIN_TO_CACTUS_12X12_ARGS[2], cactus_12_plan))
+				if drone_index == 0:
+					if _br == 0 or _br == 2:
+						PUMPKIN_TO_CACTUS_12X12_ARGS = _br
+					return 0
+				return _br
 			if PUMPKIN_TO_CACTUS_ARGS == None:
 				if farm_size == 12 and total_drones >= 16 and drone_index != harvester_drone and num_unlocked(UNLOCK_EXPAND) < 7 and num_items(ITEM_POWER) > 1.0:
 					while num_unlocked(UNLOCK_EXPAND) < 7 and get_time() - t_rs < 1.65:
@@ -10690,10 +10693,6 @@ def b3_fm_nn(hw, hs, he, hn):
 			swap(North)
 			continue
 		break
-def _free_slot_23():
-	pass
-def _free_slot_24():
-	pass
 def b3_rm(d):
 	v = measure(d)
 	while v == None or v > 9:
@@ -10796,8 +10795,6 @@ def b3_1l2u_hi(dl, du1, du2, c, l, u1, u2):
 				c = u1
 				u1 = t
 	return c, l, u1, u2
-def _free_slot_18():
-	pass
 def b3_jcr_j5(d_hi, d_in, va, vb, vc, vd, ve, vf, zdx):
 	if ve < vf:
 		b3_mv2(d_hi)
@@ -11350,8 +11347,6 @@ def b3_wl12_fn(m, fj, ks, V, wl, cur, use_ext):
 			V[cur] = h
 def _free_slot_12():
 	pass
-def _free_slot_16():
-	pass
 def b3_w75(d_lo, d_hi, c, lo, hi):
 	if lo > c:
 		swap(d_lo)
@@ -11850,8 +11845,6 @@ def b3_12_c3(dir_slot_a, dir_slot_b, dir_slot_c, prefer_large_for_a):
 			swap(dir_slot_a)
 			slot_a_filled = True
 	plant(ENTITY_CACTUS)
-def _free_slot_25():
-	pass
 def b3_12_gw(d_mv, prev, d_sw, thr, gt):
 	move(d_mv)
 	plant(ENTITY_CACTUS)
@@ -11874,9 +11867,11 @@ def _free_slot_6():
 	return SNAKE_BACKGROUND_TABLES_DRONE == None
 def b3_job12(i, d, a):
 	n = 12
+	chain_sun = False
 	if len(a) == 4:
 		wmodes, cl0, buy_m2, pre12 = a
 		f0, wf = pre12
+		chain_sun = buy_m2
 	else:
 		wmodes, cl0, buy_m2 = a
 		f0, wf = b3_d12(i, True)
@@ -11892,6 +11887,10 @@ def b3_job12(i, d, a):
 	c_pre = 0
 	rm1 = R - 1
 	for r in range(R):
+		if r == rm1 and chain_sun:
+			cr0 = num_items(ITEM_CARROT)
+			if cr0 < 140:
+				chain_sun = False
 		if r > 0:
 			if i != 0:
 				while num_items(ITEM_CACTUS) == c_pre:
@@ -12150,7 +12149,7 @@ def b3_job12(i, d, a):
 			go_n(wf[0], wf[1], n)
 			while get_entity_type() != ENTITY_CACTUS:
 				continue
-			if r < rm1 and i != 0:
+			if i != 0 and (r < rm1 or chain_sun):
 				while get_time() < gt:
 					continue
 				c_pre = num_items(ITEM_CACTUS)
@@ -12175,6 +12174,35 @@ def b3_job12(i, d, a):
 				w0 = num_items(ITEM_WEIRD_SUBSTANCE)
 			else:
 				go_n(x0, y0, n)
+		elif chain_sun:
+			if i == 0:
+				go_n(0, 0, n)
+				while get_time() < gt:
+					continue
+				w_lim = w0 - (4, 5)[wm > 0]
+				_tl = gt + 3.0
+				while (num_items(ITEM_WEIRD_SUBSTANCE) > w_lim or num_items(ITEM_CARROT) > cr0 - 2) and get_time() < _tl:
+					continue
+				if num_items(ITEM_WEIRD_SUBSTANCE) <= w_lim and num_items(ITEM_CARROT) <= cr0 - 2:
+					while not can_harvest():
+						continue
+					return 2
+			else:
+				if i == 2:
+					go_n(6, 4, n)
+				else:
+					go_n((3, 10)[i == 3], (0, 5)[i == 3], n)
+					while get_time() < gt:
+						continue
+					c_pre = num_items(ITEM_CACTUS)
+					plant(ENTITY_SUNFLOWER)
+					if i == 3:
+						go_n(11, 5, n)
+				_tl = gt + 4.0
+				while num_items(ITEM_CACTUS) == c_pre and get_time() < _tl:
+					continue
+				if (num_items(ITEM_CACTUS) >= 72000 or num_unlocked(Unlocks.Mazes) >= 3) and num_items(ITEM_CARROT) >= 140 and num_items(ITEM_POWER) < 480:
+					return sun_plant2(i, 4, [3, 3.0, 0, 0.0, 0], 0)
 		else:
 			while get_time() < gt:
 				continue
@@ -12812,14 +12840,14 @@ def b3_job16(i, d, a):
 			go_n(x0, y0, n)
 			if PUMPKIN_TO_CACTUS_ARGS != None:
 				tw = get_time() + 30.0
-				tc = get_time() + 6.0
-				sc = get_cost(ENTITY_PUMPKIN)[ITEM_CARROT]
 				while num_unlocked(UNLOCK_CACTUS) < 3:
+					if num_drones() < 16:
+						return -1
 					tq = get_time()
 					if tq - LS_PW < 2.9 and num_items(ITEM_POWER) > 1.0:
 						do_a_flip()
 						continue
-					if tq > tw or tq > tc and num_items(ITEM_CARROT) < sc:
+					if tq > tw:
 						return -1
 				w0 = num_items(ITEM_WEIRD_SUBSTANCE)
 			w0_r = num_items(ITEM_WEIRD_SUBSTANCE)
@@ -13017,6 +13045,11 @@ def b3_init():
 	HEX_CHAR_TO_INT = {'0':0,'1':1,'2':2,'3':3,'4':4,'5':5,'6':6,'7':7,'8':8,'9':9,'a':10,'b':11,'c':12,'d':13,'e':14,'f':15}
 	DIR_CHAR_TO_DIRECTION = {'N':North,'E':East,'S':South,'W':West}
 def cactus_round(make_weird_harvest, total_rounds):
+	global SUNFLOWER_CHAIN_MIXED_GOAL
+	if SUNFLOWER_CHAIN_MIXED_GOAL != None:
+		for _hx in SUNFLOWER_CHAIN_MIXED_GOAL[1:]:
+			wait_for(_hx)
+		SUNFLOWER_CHAIN_MIXED_GOAL = None
 	b3_init()
 	global LAST_CACTUS_12X12_TIME
 	global LAST_CACTUS_16X16_TIME
@@ -13953,6 +13986,12 @@ def maze_round(requested_size, gold_goal):
 	global MAZE_MAP_IS_COMPLETE
 	stop_time = get_time() + MAZE_MAX_SECONDS
 	maze_size = get_world_size()
+	if maze_size == 12:
+		global SUNFLOWER_CHAIN_MIXED_GOAL
+		if SUNFLOWER_CHAIN_MIXED_GOAL != None:
+			for _hx in SUNFLOWER_CHAIN_MIXED_GOAL[1:]:
+				wait_for(_hx)
+			SUNFLOWER_CHAIN_MIXED_GOAL = None
 	drone_count = min(max_drones(), maze_size * maze_size)
 	should_park = drone_count >= 2
 	start_tiles = mz_starts(maze_size, drone_count)
@@ -14387,57 +14426,65 @@ def sun_ev(cx, cy, cur, lbar, seq, dpt, pa_t):
 			cy = fy
 	return cur, cx, cy
 def cyc_chunk(start_tile, end_tile):
-	total_tiles = SNAKE_TOTAL_TILES
-	neighbor_table = SNAKE_NEIGHBORS_PADDED
-	corner_table = SNAKE_CORNER_NEIGHBORS
-	turn_dir_indices = (3, 0, 1), (0, 1, 2), (1, 2, 3), (2, 3, 0)
-	edges_per_tile = []
-	next_loop_dirs = []
-	longest_jump_dists = []
-	longest_jump_dirs = []
-	shortest_jump_dists = []
-	shortest_jump_dirs = []
-	for tile_index in range(start_tile, end_tile):
-		tile_neighbors = neighbor_table[tile_index]
-		sorted_moves = []
-		for dir_index in range(4):
-			neighbor_tile = tile_neighbors[dir_index]
-			if neighbor_tile < 256:
-				loop_jump = neighbor_tile - tile_index
-				if loop_jump < 0:
-					loop_jump += total_tiles
-				insert_pos = len(sorted_moves)
-				sorted_moves.append((loop_jump, ALL_DIRECTIONS[dir_index], neighbor_tile, dir_index))
-				while insert_pos > 0 and sorted_moves[insert_pos][0] > sorted_moves[insert_pos - 1][0]:
-					prev_pos = insert_pos - 1
-					sorted_moves[insert_pos], sorted_moves[prev_pos] = sorted_moves[prev_pos], sorted_moves[insert_pos]
-					insert_pos = prev_pos
-				if loop_jump == 1:
-					next_loop_dirs.append(ALL_DIRECTIONS[dir_index])
-		tile_edges = []
-		max_jump_dist = 1000000
-		max_jump_dir = 0
-		min_jump_dist = 1000000
-		min_jump_dir = 0
-		for jump_dist, move_dir, target_tile, move_dir_index in sorted_moves:
-			left_dir_index, straight_dir_index, right_dir_index = turn_dir_indices[move_dir_index]
-			target_neighbors = neighbor_table[target_tile]
-			target_corners = corner_table[target_tile]
-			tile_edges.append((jump_dist, target_tile, move_dir, target_neighbors[left_dir_index], target_neighbors[straight_dir_index], target_neighbors[right_dir_index], target_corners[left_dir_index], target_corners[straight_dir_index]))
-			if jump_dist != 1 and jump_dist != total_tiles - 1:
-				if max_jump_dist == 1000000:
-					max_jump_dist = jump_dist
-					max_jump_dir = move_dir
-				min_jump_dist = jump_dist
-				min_jump_dir = move_dir
-		edges_per_tile.append(tile_edges)
-		if max_jump_dist == min_jump_dist:
-			max_jump_dist = 256
-		longest_jump_dists.append(max_jump_dist)
-		longest_jump_dirs.append(max_jump_dir)
-		shortest_jump_dists.append(min_jump_dist)
-		shortest_jump_dirs.append(min_jump_dir)
-	return [next_loop_dirs, longest_jump_dists, longest_jump_dirs, shortest_jump_dists, shortest_jump_dirs, edges_per_tile]
+	nb = SNAKE_NEIGHBORS_PADDED
+	cn = SNAKE_CORNER_NEIGHBORS
+	ds = (North, 3, 0, 1), (East, 0, 1, 2), (South, 1, 2, 3), (West, 2, 3, 0)
+	ed = []
+	nx = []
+	d1 = []
+	w1 = []
+	d2 = []
+	w2 = []
+	a_ed = ed.append
+	a_nx = nx.append
+	a_d1 = d1.append
+	a_w1 = w1.append
+	a_d2 = d2.append
+	a_w2 = w2.append
+	for ti in range(start_tile, end_tile):
+		tn = nb[ti]
+		sm = []
+		n_sm = 0
+		for k in (0, 1, 2, 3):
+			nt = tn[k]
+			if nt < 256:
+				lj = nt - ti
+				if lj < 0:
+					lj += 256
+				md, ld, sd, rd = ds[k]
+				sm.append((lj, md, nt, ld, sd, rd))
+				ip = n_sm
+				n_sm += 1
+				while ip and sm[ip][0] > sm[ip - 1][0]:
+					p = ip - 1
+					sm[ip], sm[p] = sm[p], sm[ip]
+					ip = p
+				if lj == 1:
+					a_nx(md)
+		te = []
+		a_te = te.append
+		mx = 1000000
+		mxw = 0
+		mn = 1000000
+		mnw = 0
+		for jd, md, tt, ld, sd, rd in sm:
+			tn2 = nb[tt]
+			tc2 = cn[tt]
+			a_te((jd, tt, md, tn2[ld], tn2[sd], tn2[rd], tc2[ld], tc2[sd]))
+			if jd != 1 and jd != 255:
+				if mx == 1000000:
+					mx = jd
+					mxw = md
+				mn = jd
+				mnw = md
+		a_ed(te)
+		if mx == mn:
+			mx = 256
+		a_d1(mx)
+		a_w1(mxw)
+		a_d2(mn)
+		a_w2(mnw)
+	return [nx, d1, w1, d2, w2, ed]
 def cyc_tables(a, b):
 	if a >= 5:
 		dg = a - 5
@@ -14571,18 +14618,24 @@ def cyc_tables(a, b):
 			s2 = i + d2[i]
 			s1 = i + d1[i]
 			swi = i + swm[i]
-			a_br((i, nx[i], i + 1, s2 - 256, swi - 256, w2[i], s2, s1 - 256, w1[i], s1, i + g[i], swi, min(s2, 512), min(s1, 512)))
+			i2 = s2
+			if i2 > 512:
+				i2 = 512
+			i3 = s1
+			if i3 > 512:
+				i3 = 512
+			a_br((i, nx[i], i + 1, s2 - 256, swi - 256, w2[i], s2, s1 - 256, w1[i], s1, i + g[i], swi, i2, i3))
 		return br
 	while num_drones() > 6:
 		continue
 	S = SNAKE_TOTAL_TILES
 	h_dch = spawn_drone(cyc_tables, 1, 0)
 	hcs = []
-	for _k in range(1, 12):
-		a0 = _k * S // 12
-		b0 = (_k + 1) * S // 12
+	for _k in range(1, 10):
+		a0 = _k * S // 10
+		b0 = (_k + 1) * S // 10
 		hcs.append((spawn_drone(cyc_chunk, a0, b0), a0, b0))
-	cs = [cyc_chunk(0, S // 12)]
+	cs = [cyc_chunk(0, S // 10)]
 	s8 = [256]
 	for iter_idx in range(3):
 		s8 += s8
@@ -14599,32 +14652,36 @@ def cyc_tables(a, b):
 			cs.append(wait_for(hc))
 		else:
 			cs.append(cyc_chunk(a0, b0))
-	_cl = [[], [], [], [], [], []]
-	for c in cs:
-		for _ci in range(6):
-			_cl[_ci] += c[_ci]
-	nx, d1, w1, d2, w2, ed = _cl
+	nx, d1, w1, d2, w2, ed = cs[0]
+	for c in cs[1:]:
+		nx += c[0]
+		d1 += c[1]
+		w1 += c[2]
+		d2 += c[3]
+		w2 += c[4]
 	g, z0 = [0], [None]
 	for iter_idx in range(8):
 		g += g
 		z0 += z0
 	m = 1000000
-	for q in range(2 * S - 1, -1, -1):
-		i = q % S
-		m = min(m + 1, d2[i])
+	for i in range(255, -1, -1):
+		m += 1
+		vi = d2[i]
+		if vi < m:
+			m = vi
+		g[i] = m
+	for i in range(255, -1, -1):
+		m += 1
+		if m >= g[i]:
+			break
 		g[i] = m
 	arg = nx, d1, w1, d2, w2, g, swm
 	hbs = []
-	for _b in range(6, -1, -1):
-		lo = _b * 32 - 1
-		hi = lo + 32
+	for _b in range(2, -1, -1):
+		lo = _b * 64 - 1
+		hi = lo + 64
 		hbs.append((spawn_drone(cyc_tables, -1, (lo, hi, arg)), lo, hi))
-	base_r = cyc_tables(-1, (223, 255, arg))
-	nx_m = [nx[255]] + nx[:255]
-	nx_m += nx_m
-	nx_m += nx_m
-	nx_m += nx_m
-	nx_m.append(nx[255])
+	base_r = cyc_tables(-1, (191, 255, arg))
 	for hb, lo, hi in hbs:
 		if hb:
 			base_r += wait_for(hb)
@@ -14634,16 +14691,21 @@ def cyc_tables(a, b):
 	h4s = []
 	for _a0 in (1, 2, 3, 4, 5):
 		h4s.append((_a0, spawn_drone(cyc_tables, 4, (_a0, 1, base_r, z0))))
-	for _a0 in (1, 2, 3, 4):
+	for _a0 in (1, 2, 3, 4, 5):
 		h3s.append((_a0, spawn_drone(cyc_tables, 3, (_a0, 1, base_r, z0))))
-	c35 = cyc_tables(3, (5, 1, base_r, z0))
+	for c in cs[1:]:
+		ed += c[5]
+	nx_m = [nx[255]] + nx[:255]
+	nx_m += nx_m
+	nx_m += nx_m
+	nx_m += nx_m
+	nx_m.append(nx[255])
 	u3 = z0 + []
 	for _a0, _h in h3s:
 		if _h:
 			u3 += wait_for(_h)
 		else:
 			u3 += cyc_tables(3, (_a0, 1, base_r, z0))
-	u3 += c35
 	u4 = z0 + []
 	for _a0, _h in h4s:
 		if _h:
@@ -15491,8 +15553,6 @@ def chk(head_tile, tail_free_step, needed_free_tiles, is_simple):
 					return SNAKE_EMPTY_DIR_LIST
 				return a3(head_tile, north_tile, east_tile, south_tile, tail_free_step, needed_free_tiles)
 	return sides(head_tile, head_neighbors, tail_free_step, needed_free_tiles)
-def _free_slot_7():
-	pass
 SNAKE_FLOOD_STAMP_STEP = 0
 SNAKE_APPLE_TILE = -1
 def alive_f(visited_tiles, search_frontier, tail_free_step, needed_free_tiles, initial_open_count):
@@ -16237,10 +16297,6 @@ def helper(start_tile, apple_tile, step_count, snake_length, incoming_path):
 	next_leg_tiles, next_leg_dirs, next_leg_result = leg(apple_tile, next_apple_tile, step_count, snake_length + 1)
 	return next_leg_tiles, next_leg_dirs, next_leg_result, next_helper_drone, next_apple_tile, SNAKE_BLOCKED_TILE_STAMP
 LS_PW = 0
-def dino_geo_z():
-	pass
-def dino_geo_l():
-	pass
 def dino_geo_chk4(cur, segs, split_i, tc):
 	nb = SNAKE_NEIGHBOR_DIRS
 	occ = SNAKE_TILE_OCCUPIED_UNTIL
@@ -17801,9 +17857,43 @@ def farm(target_item, target_amount):
 			carrots_for(3400)
 			PUMPKIN_EXTRA_CARROT_CREDIT = 5000
 			if cac_lvl == 0 and num_items(ITEM_WEIRD_SUBSTANCE) >= 10:
-				b3_init()
-				global PUMPKIN_TO_CACTUS_12X12_ARGS
-				PUMPKIN_TO_CACTUS_12X12_ARGS = (2, 1, 1, 1), True, True
+				_per = 864 * UNLOCK_LEVEL_MULTIPLIERS[5]
+				_r = (target_amount - num_items(ITEM_PUMPKIN) + _per - 1) // _per
+				_rc = (num_items(ITEM_CARROT) + 5000) // (144 * get_cost(ENTITY_PUMPKIN)[ITEM_CARROT] * PUMPKIN_CARROT_MULTIPLIER)
+				if _r >= 2 and _rc >= _r:
+					b3_init()
+					global PUMPKIN_TO_CACTUS_12X12_ARGS
+					PUMPKIN_TO_CACTUS_12X12_ARGS = (2, 1, 1, 1), True, True
+					mz_hclr()
+					pk_tab(2)
+					_hs = (spawn_drone(pk_job, 1, 4, _r), spawn_drone(pk_job, 2, 4, _r), spawn_drone(pk_job, 3, 4, _r))
+					pk_job(0, 4, _r)
+					if PUMPKIN_TO_CACTUS_12X12_ARGS == 2:
+						if get_entity_type() != ENTITY_CACTUS:
+							go_n(0, 0, 12)
+						harvest()
+						global LAST_CACTUS_12X12_TIME
+						LAST_CACTUS_12X12_TIME = get_time()
+						if _hs[0] and _hs[1] and _hs[2] and (num_items(ITEM_CACTUS) >= 72000 or num_unlocked(Unlocks.Mazes) >= 3) and num_items(ITEM_CARROT) >= 140 and num_items(ITEM_POWER) < 480:
+							global SUNFLOWER_CHAIN_MIXED_GOAL
+							SUNFLOWER_CHAIN_MIXED_GOAL = (sun_plant2(0, 4, [3, 3.0, 0, 0.0, 0], 0), _hs[0], _hs[1], _hs[2])
+							_hs = ()
+						for _hx in _hs:
+							if _hx:
+								wait_for(_hx)
+					else:
+						for _hx in _hs:
+							if _hx:
+								wait_for(_hx)
+						if PUMPKIN_TO_CACTUS_12X12_ARGS == 0:
+							if get_entity_type() != ENTITY_CACTUS:
+								go_n(0, 0, 12)
+							harvest()
+							global LAST_CACTUS_12X12_TIME
+							LAST_CACTUS_12X12_TIME = get_time()
+						elif get_entity_type() == ENTITY_PUMPKIN:
+							harvest()
+					chain_status = True
 		else:
 			carrots_for(carrot_goal)
 		if not chain_status:
@@ -17918,6 +18008,10 @@ def farm(target_item, target_amount):
 						SUNFLOWER_CHAIN_MAZE_DATA = mz_prep(target_amount)
 				elif world_size == 12 and md_cap == 4:
 					SUNFLOWER_CHAIN_MAZE_DATA = mz_prep(target_amount)
+					global SUNFLOWER_CHAIN_MIXED_GOAL
+					if SUNFLOWER_CHAIN_MIXED_GOAL != None:
+						SUNFLOWER_PREBUILT_ROUND = SUNFLOWER_CHAIN_MIXED_GOAL
+						SUNFLOWER_CHAIN_MIXED_GOAL = None
 				power_round()
 				SUNFLOWER_POWER_TARGET = 0
 				SUNFLOWER_CHAIN_MAZE_DATA = None
