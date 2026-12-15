@@ -526,6 +526,7 @@ def e_3_pl_c(should_water):
 				use_item(ITEM_WATER)
 def e_3_c2_c0(lp_q, lp_i, lp_p, lp_fp, lp_rp, home, hx, hy, n, n1, nn_n, own, own_t, prb, d2mv, race, lp_race, do_fr):
 	adj = MAZE_OPEN_NEIGHBORS
+	xy = MIXED_GRID_ROUTE_CACHE[n]
 	if lp_q == None:
 		lp_p = {home: ([], None, 0, None)}
 		if do_fr:
@@ -584,9 +585,9 @@ def e_3_c2_c0(lp_q, lp_i, lp_p, lp_fp, lp_rp, home, hx, hy, n, n1, nn_n, own, ow
 				if do_fr:
 					if y in own:
 						if lpx < fp_lim:
-							lp_fp[(y % n, y // n)] = y, py, ry
+							lp_fp[xy[y]] = y, py, ry
 					elif lpx < race:
-						lp_rp[(y % n, y // n)] = py
+						lp_rp[xy[y]] = py
 				lqa(y)
 	return False, None, None, 0, lp_p, lp_fp, lp_rp
 def e_3_c2_car(e3):
@@ -910,6 +911,8 @@ def e_3_c0g_w(goal, per, cost, g0):
 			old_pno = pno
 			pno = t
 			g_now = num_items(ITEM_GOLD)
+			if g_now >= goal_h4:
+				fast_p = {}
 			if g_now >= gmin:
 				if g_now >= goal:
 					return 0
@@ -1093,29 +1096,24 @@ def e_3_c0g_w(goal, per, cost, g0):
 			lt_p = t
 			lt1 = {lt_p: 1}
 			if cur == home:
-				t = measure()
-				while t in lt1:
+				if paths and g_now < goal_h4:
 					t = measure()
-				if t in own_t:
-					c0 = own_t[t]
-					if paths:
-						c = c0
-						fpk, frp, fl0, _f = paths[c0]
+					while t in lt1:
+						t = measure()
+					if t in own_t:
+						c = own_t[t]
+						fpk, frp, fl0, _f = paths[c]
 						for d in fpk:
 							move(d)
-						if g_now >= goal_h4:
-							hr = mz_try_harv(goal_h, goal)
-							if hr < 2:
-								cur = c
-								if not hr:
-									return 0
-								continue
 						fok = use_item(ITEM_WEIRD_SUBSTANCE, cost)
 						did_f = True
 					else:
 						pref_t = t
 						continue
 				else:
+					t = measure()
+					while t in lt1:
+						t = measure()
 					pref_t = t
 					continue
 			else:
@@ -1258,28 +1256,8 @@ def mz1d_fch(pnd, c, pd, n, dc, do_f):
 			break
 	u0, u1, u2, u3, cp_c, u5, u6, da, u8 = cur_p
 	if cp_c != c:
-		a = cur_p
-		b = pnd
-		u0, u1, u2, u3, cb, u5, u6, db, u8 = b
-		ca = cp_c
-		dn = None
-		dif = da - db
-		if dif > 0:
-			for iter_idx in range(dif):
-				a, rm, fm, ca, x, pa, pb, dd, u8 = a
-				move(rm)
-		elif dif:
-			for iter_idx in range(-dif):
-				b, rm, fm, cb, x, pa, pb, dd, u8 = b
-				dn = fm, dn
-		while ca != cb:
-			a, rm, fm, ca, x, pa, pb, dd, u8 = a
-			move(rm)
-			b, rm, fm, cb, x, pa, pb, dd, u8 = b
-			dn = fm, dn
-		while dn:
-			m_f, dn = dn
-			move(m_f)
+		u0, u1, u2, u3, cb, u5, u6, db, u8 = pnd
+		mz_w1d(cp_c, c, da, db, None, None, 0, None, cur_p, pnd)
 	return tc0, tx0, ty0
 def e_3_t1_hi(seed):
 	if num_items(ITEM_WOOD) < 32 or num_items(ITEM_HAY) < 32:
@@ -2752,11 +2730,12 @@ def mz12_step_vor8(mw, buy_g):
 		st = 5
 	if st == 5:
 		h2i, p4p, vo8, o8, ot8, os8, u, ia, ib = MAZE_VOR8_TMP
+		xy12 = MIXED_GRID_ROUTE_CACHE[12]
 		chk = 0
 		while u < 144:
 			oid = vo8[u]
 			if oid == ia or oid == ib:
-				kt = u % 12, u // 12
+				kt = xy12[u]
 				o8[oid][u] = True
 				ot8[oid][kt] = u
 				os8[oid][kt] = u
@@ -3540,6 +3519,39 @@ LOOP_RANGE_10 = 0, 1, 2, 3, 4, 5, 6, 7, 8, 9
 MIXED_8X8_BLOCK_CACHE = {}
 MIXED_12X12_STRIP_CACHE = {}
 MIXED_GRID_ROUTE_CACHE = {}
+def mh_init_g(n, c0, m, gk):
+	mv_all = []
+	for y in range(n - 1):
+		mv_all.append(North)
+	mv_all.append(East)
+	m1 = m - 1
+	m2 = m - 2
+	for r in range(n - 1, -1, -1):
+		_ev = (n - 1 - r) % 2 == 0
+		_d = (West, East)[_ev]
+		for _ in range(m2):
+			mv_all.append(_d)
+		mv_all.append((West, South)[_ev or r > 0])
+	rot = c0 % 2
+	if rot:
+		mv_all = mv_all[1:] + mv_all[:1]
+	segs = []
+	starts = []
+	for kk in range(m):
+		t0 = kk * n
+		q0 = t0 + rot
+		if q0 < n:
+			starts.append((c0, q0))
+		else:
+			qn = q0 - n
+			ri = qn // m1
+			ci = qn - ri * m1
+			starts.append((c0 + (m1 - ci, 1 + ci)[ri % 2 == 0], n - 1 - ri))
+		seg = []
+		for qi in range(t0, t0 + n, 2):
+			seg.append((mv_all[qi], mv_all[qi + 1]))
+		segs.append(seg)
+	MIXED_GRID_ROUTE_CACHE[gk] = segs, starts, None
 REROLL_TWO_TRIES_TUPLE = 1, 0
 def mh_wat(water_target):
 	tile_water = get_water()
@@ -3658,51 +3670,9 @@ def mixed_ham(cl, m, n, k, lp, goal, fm, pi, di=0, dd=1):
 	else:
 		c0 = cl[0]
 		gk = n, c0, m, fm
-		if gk in MIXED_GRID_ROUTE_CACHE:
-			segs, starts, loc = MIXED_GRID_ROUTE_CACHE[gk]
-		else:
-			mv_all = []
-			for y in range(n - 1):
-				mv_all.append(North)
-			mv_all.append(East)
-			m1 = m - 1
-			m2 = m - 2
-			for r in range(n - 1, -1, -1):
-				if (n - 1 - r) % 2 == 0:
-					for _ in range(m2):
-						mv_all.append(East)
-					mv_all.append(South)
-				else:
-					for _ in range(m2):
-						mv_all.append(West)
-					if r:
-						mv_all.append(South)
-					else:
-						mv_all.append(West)
-			rot = c0 % 2
-			if rot:
-				mv_all = mv_all[1:] + mv_all[:1]
-			segs = []
-			starts = []
-			for kk in range(m):
-				t0 = kk * n
-				q0 = t0 + rot
-				if q0 < n:
-					starts.append((c0, q0))
-				else:
-					qn = q0 - n
-					ri = qn // m1
-					ci = qn - ri * m1
-					if ri % 2 == 0:
-						starts.append((c0 + 1 + ci, n - 1 - ri))
-					else:
-						starts.append((c0 + m1 - ci, n - 1 - ri))
-				seg = []
-				for qi in range(t0, t0 + n, 2):
-					seg.append((mv_all[qi], mv_all[qi + 1]))
-				segs.append(seg)
-			loc = None
-			MIXED_GRID_ROUTE_CACHE[gk] = segs, starts, loc
+		if gk not in MIXED_GRID_ROUTE_CACHE:
+			mh_init_g(n, c0, m, gk)
+		segs, starts, loc = MIXED_GRID_ROUTE_CACHE[gk]
 	wc_off = 0
 	if fm:
 		m4 = m == 4 or use_blk
@@ -4855,68 +4825,49 @@ def mz_ph1d(current_tile, treasure_tile, unopened_walls, pt, pm):
 		move(mv)
 	return dp2, ec2
 def mz_w1d(cur, c, da, db, lm0, ea1, da1, lms2, ea0, eb0):
+	ld = _free_slot_11(cur, c, da, db, ea0, eb0)
+	ea = ea0
+	eb = eb0
+	uda = da - ld
+	udb = db - ld
+	eb1 = None
+	db1 = 0
 	if lm0:
-		sum_d = da + db
 		eb1 = lm0[c]
 		u0, u1, u2, u3, u4, u5, u6, db1, u8 = eb1
 		best_d = da1 + db1
-		ea = ea1
-		eb = eb1
-		uda = da1
-		udb = db1
-		if lms2:
-			for d2 in lms2:
-				ea2 = d2[cur]
-				eb2 = d2[c]
-				u0, u1, u2, u3, u4, u5, u6, da2, u8 = ea2
-				u0, u1, u2, u3, u4, u5, u6, db2, u8 = eb2
-				dv = da2 + db2
-				if dv < best_d:
-					best_d = dv
-					ea = ea2
-					eb = eb2
-					uda = da2
-					udb = db2
-		ld = _free_slot_11(cur, c, da, db, ea0, eb0)
-		if best_d + 2 * ld >= sum_d:
-			ea = ea0
-			eb = eb0
-			uda = da - ld
-			udb = db - ld
-		down = None
-		for iter_idx in range(uda):
-			ea, rm, fm, a, x, pa, pb, dd, u8 = ea
-			move(rm)
-		for iter_idx in range(udb):
-			eb, rm, fm, b, x, pa, pb, dd, u8 = eb
-			down = fm, down
-		while down:
-			mv, down = down
-			move(mv)
-		return eb1, db1
+		ba = ea1
+		bb = eb1
+		bua = da1
+		bub = db1
+		for d2 in lms2:
+			ea2 = d2[cur]
+			eb2 = d2[c]
+			u0, u1, u2, u3, u4, u5, u6, da2, u8 = ea2
+			u0, u1, u2, u3, u4, u5, u6, db2, u8 = eb2
+			dv = da2 + db2
+			if dv < best_d:
+				best_d = dv
+				ba = ea2
+				bb = eb2
+				bua = da2
+				bub = db2
+		if best_d < uda + udb:
+			ea = ba
+			eb = bb
+			uda = bua
+			udb = bub
 	down = None
-	a = cur
-	b = c
-	ea = ea0
-	eb = eb0
-	dif = da - db
-	if dif > 0:
-		for iter_idx in range(dif):
-			ea, rm, fm, a, x, pa, pb, dd, u8 = ea
-			move(rm)
-	elif dif:
-		for iter_idx in range(-dif):
-			eb, rm, fm, b, x, pa, pb, dd, u8 = eb
-			down = fm, down
-	while a != b:
+	for iter_idx in range(uda):
 		ea, rm, fm, a, x, pa, pb, dd, u8 = ea
 		move(rm)
+	for iter_idx in range(udb):
 		eb, rm, fm, b, x, pa, pb, dd, u8 = eb
 		down = fm, down
 	while down:
 		mv, down = down
 		move(mv)
-	return None, 0
+	return eb1, db1
 def mz_serve_1d(goal, per, cost, g0):
 	global MAZE_GOLD_GOAL
 	global MAZE_SUBSTANCE_COST
@@ -5952,7 +5903,10 @@ def sun_cut2(drone_index, total_drones, cut_args):
 			if is_first_in_level:
 				is_first_in_level = False
 				if level_index > 0:
-					now_time = sun_wait(level_start_time, level_power_target - power_deficit_offset + burn_ref_offset, power_burn_rate)
+					_pwt = level_power_target - power_deficit_offset + burn_ref_offset
+					if not drone_index and 99 not in MIXED_GRID_ROUTE_CACHE:
+						_free_slot_10(level_start_time, _pwt, power_burn_rate)
+					now_time = sun_wait(level_start_time, _pwt, power_burn_rate)
 					if now_time >= level_start_time:
 						if total_drones >= 4:
 							effective_power = num_items(ITEM_POWER) + (now_time - burn_ref_time) * power_burn_rate
@@ -5970,6 +5924,8 @@ def sun_cut2(drone_index, total_drones, cut_args):
 						if plant(ENTITY_PUMPKIN):
 							cut_pumpkin_tiles.append((target_x, target_y))
 				else:
+					if not drone_index and 99 not in MIXED_GRID_ROUTE_CACHE and not can_harvest():
+						_free_slot_10(_ft, 99999999.0, 0.0)
 					while not can_harvest():
 						continue
 					harvest()
@@ -6588,10 +6544,134 @@ PUMPKIN_CARROT_MULTIPLIER = 1.4
 PUMPKIN_EXTRA_CARROT_CREDIT = 0
 PUMPKIN_SHORT_MOVE_TABLE = None
 PUMPKIN_SLICE_CACHE = {}
+def pk_mk_loop(w, h, st, ds, x0, y0, has_g):
+	dmap = {'N': (North, 0, 1, 1), 'E': (East, 1, 0, st), 'S': (South, 0, -1, -1), 'W': (West, -1, 0, -st)}
+	dirs = []
+	steps = []
+	x = x0
+	y = y0
+	pos = x * st + y
+	i = 0
+	g = None
+	if has_g:
+		z = [0, 0, 0, 0, 0, 0][:h]
+		g = []
+		for ix in range(w):
+			g.append(list(z))
+	for ch in ds:
+		d, dx, dy, dp = dmap[ch]
+		if has_g:
+			g[x][y] = i
+			x += dx
+			y += dy
+		dirs.append(d)
+		steps.append((i, pos, d))
+		pos += dp
+		i += 1
+	if not has_g:
+		steps.append((i, pos, None))
+	return g, dirs, steps
+def pk_tab(tk):
+	global PUMPKIN_SHORT_MOVE_TABLE
+	if PUMPKIN_SHORT_MOVE_TABLE == None:
+		PUMPKIN_SHORT_MOVE_TABLE = [None, None, None, None, None, None]
+	e = PUMPKIN_SHORT_MOVE_TABLE[tk]
+	if e != None:
+		return e
+	if tk == 2:
+		g, ld, ls = pk_mk_loop(6, 6, 8, 'NNNNNEEEEESWWWWSEEEESWWWWSEEEESWWWWW', 0, 0, True)
+		e = 36, 8, g, ld + ld, ls + ls, None, False
+	else:
+		pi, ps, xl, yl, pa, pb = ((5, 6, (1, 2, 4, 5), (1, 2, 3, 4, 5, 0, 1, 2, 3, 4, 5), 6, 1), (4, 8, (1, 2, 3, 5, 6, 7), (5, 6, 7, 0, 1, 2, 3), 4, 5))[tk != 0]
+		gp = PUMPKIN_SHORT_MOVE_TABLE[pi]
+		if gp == None:
+			xs = FAST_MOVE_X_STEPS[ps]
+			ys = FAST_MOVE_Y_STEPS[ps]
+			gp = list(ys[:pa])
+			for xi in xl:
+				xv = xs[xi]
+				for yi in yl:
+					gp.append(xv + ys[yi])
+			for yi in range(pb, ps):
+				gp.append(ys[yi])
+			PUMPKIN_SHORT_MOVE_TABLE[pi] = gp
+		if tk <= 1:
+			w, h, st, ds = ((3, 6, 11, 'NNNNNEESWSESWSESWW'), (4, 4, 7, 'NNNEEESWWSEESWWW'))[tk]
+			g, ld, ls = pk_mk_loop(w, h, st, ds, 0, 0, True)
+			e = w * h, st, g, ld + ld, ls + ls, gp, False
+		else:
+			e = []
+			for x0, y0, ds in ((0, 0, 'NNEESSWN'), (0, 2, 'SSEENNWS'), (2, 0, 'NNWWSSEN'), (2, 2, 'SSWWNNES')):
+				u0, ld, ls = pk_mk_loop(3, 3, 7, ds, x0, y0, False)
+				e.append((9, 7, None, ld, ls, gp, True))
+	PUMPKIN_SHORT_MOVE_TABLE[tk] = e
+	return e
 ENTITY_CACTUS = Entities.Cactus
 CACTUS_12X12_TILE_COUNT = 111
 LAST_CACTUS_12X12_TIME = -99.0
 LAST_CACTUS_16X16_TIME = -99.0
+def _free_slot_10(dl, pt, br):
+	st = MIXED_GRID_ROUTE_CACHE
+	if dl < 0:
+		_n = -dl
+		_xy = []
+		for _y in range(_n):
+			for _x in range(_n):
+				_xy.append((_x, _y))
+		st[_n] = _xy
+		st[_n + 20] = ({_n: North, 1: East, -_n: South, -1: West}, {_n: (North, South, [North]), 1: (East, West, [East]), -_n: (South, North, [South]), -1: (West, East, [West])}, {North: (0, _n, South), East: (1, 1, West), South: (2, -_n, North), West: (3, -1, East)})
+		return _xy
+	s = 0
+	if 0 in st:
+		s = st[0]
+	while s < 32:
+		nt = get_time()
+		if nt >= dl - 0.12 or num_items(ITEM_POWER) + nt * br >= pt - 2:
+			return
+		if s == 0:
+			pk_tab(0)
+		elif s < 3:
+			_gk = 6, (s - 1) * 3, 3, False
+			if _gk not in st:
+				mh_init_g(6, (s - 1) * 3, 3, _gk)
+		elif num_unlocked(Unlocks.Speed) < 5:
+			return
+		elif s < 6:
+			pk_tab(s - 2)
+		elif s < 12:
+			_j = s - 6
+			if _j < 2:
+				_c0, _m = _j * 4, 4
+			else:
+				_c0, _m = (_j - 2) * 2, 2
+			_gk = 8, _c0, _m, False
+			if _gk not in st:
+				mh_init_g(8, _c0, _m, _gk)
+		elif s < 16:
+			if s - 12 not in MIXED_8X8_BLOCK_CACHE:
+				mh_init_8(s - 12)
+		elif s < 20:
+			_c0 = (s - 16) * 3
+			if _c0 not in MIXED_12X12_STRIP_CACHE:
+				mh_init_12(_c0)
+		elif s < 26:
+			_tk, _a, _b = ((0, 0, 9), (0, 9, 18), (1, 0, 16), (2, 0, 12), (2, 12, 24), (2, 24, 36))[s - 20]
+			_e = pk_tab(_tk)
+			_L = _e[0]
+			_L64 = _L * 64
+			for _sa in range(_a, _b):
+				PUMPKIN_SLICE_CACHE[_L64 + _sa] = _e[4][_sa:_sa + _L], _e[3][_sa:_sa + _L - 1]
+		elif s < 29:
+			_sz = (8, 12, 16)[s - 26]
+			if _sz not in st:
+				_free_slot_10(-_sz, 0, 0)
+		else:
+			if s == 29:
+				b3_init()
+			b3_d12((0, 2, 3)[s - 29], True)
+		s += 1
+		st[0] = s
+	st[99] = 1
 def _free_slot_11(cur, c, da, db, ta, tb):
 	dif = da - db
 	a = cur
@@ -7691,10 +7771,9 @@ def mz_walk_off(cur, c, t, via_lim, ap_p, dmv, paths, lm=None, own=None):
 					move(mv)
 				return c, False, None, False, None
 	if cur in paths:
-		if not MAZE_MAP_IS_COMPLETE:
-			if c not in paths:
-				mz_walk(cur, c, 9999)
-				return c, False, None, False, None
+		if c not in paths:
+			mz_walk(cur, c, 9999)
+			return c, False, None, False, None
 		p, rp_cur, lp, fp = paths[cur]
 		q, crp, lq, fq = paths[c]
 		if fp != fq:
@@ -7766,18 +7845,18 @@ def mz_walk_off(cur, c, t, via_lim, ap_p, dmv, paths, lm=None, own=None):
 						move(mv)
 					return c, True, crp, False, None
 		if via_d <= via_lim:
-			if not j:
-				while rp_cur:
-					rd, nx, rp_cur = rp_cur
-					move(rd)
-				for d in q:
-					move(d)
-			else:
+			if j:
 				if j < lp:
 					for iter_idx in range(lp - j):
 						rd, nx, rp_cur = rp_cur
 						move(rd)
 				for d in q[j:]:
+					move(d)
+			else:
+				while rp_cur:
+					rd, nx, rp_cur = rp_cur
+					move(rd)
+				for d in q:
 					move(d)
 			return c, True, crp, False, None
 		t1 = {t: 1}
@@ -7803,13 +7882,14 @@ def mz_walk_off(cur, c, t, via_lim, ap_p, dmv, paths, lm=None, own=None):
 		if j:
 			q = q[j:]
 		for d in q:
-			if not st0:
-				st0 = 3
+			if st0:
+				st0 -= 1
+			else:
+				st0 = 2
 				loc_t2 = measure()
 				if loc_t2 not in t1:
 					return cur, True, crp, True, loc_t2
 			move(d)
-			st0 -= 1
 		return c, True, crp, False, None
 	mz_walk(cur, c, 9999)
 	return c, False, None, False, None
@@ -8568,6 +8648,7 @@ def mz_relax_bfs(wk, paths, race, own_t, d2mv, fast_p=None, race_p=None):
 	adj = MAZE_OPEN_NEIGHBORS
 	own = MAZE_TILE_OWNER
 	n = MAZE_SIZE
+	xy = MIXED_GRID_ROUTE_CACHE[n]
 	rlim2 = race
 	if not MAZE_MAP_IS_COMPLETE:
 		if n != 8:
@@ -8602,9 +8683,9 @@ def mz_relax_bfs(wk, paths, race, own_t, d2mv, fast_p=None, race_p=None):
 						if has_fp:
 							if x2 in own:
 								if lx2 <= 11:
-									fast_p[(x2 % n, x2 // n)] = x2, px2, rx2
+									fast_p[xy[x2]] = x2, px2, rx2
 							elif lx2 <= rlim:
-								race_p[(x2 % n, x2 // n)] = px2
+								race_p[xy[x2]] = px2
 						qa(x2)
 				if upd:
 					u_d, rd, fd1 = d2mv[y - x2]
@@ -8614,9 +8695,9 @@ def mz_relax_bfs(wk, paths, race, own_t, d2mv, fast_p=None, race_p=None):
 					if has_fp:
 						if y in own:
 							if lx2 < 11:
-								fast_p[(y % n, y // n)] = y, py, ry
+								fast_p[xy[y]] = y, py, ry
 						elif lx2 < rlim:
-							race_p[(y % n, y // n)] = py
+							race_p[xy[y]] = py
 					qa(y)
 	pref = None
 	mi = True
@@ -8643,9 +8724,9 @@ def mz_relax_bfs(wk, paths, race, own_t, d2mv, fast_p=None, race_p=None):
 				paths[y] = py, ry, L, fpx or u_d
 				if y in own:
 					if L <= 11:
-						fast_p[(y % n, y // n)] = y, py, ry
+						fast_p[xy[y]] = y, py, ry
 				elif L <= rlim:
-					race_p[(y % n, y // n)] = py
+					race_p[xy[y]] = py
 				qa(y)
 	else:
 		for x2 in q:
@@ -8780,7 +8861,7 @@ def mz_wait_md(goal, per, cost, g0):
 		sx1 = ((mex + 1) * 16 - 1) // MAZE_GRID_COLS
 		sy0 = (mey * 16 + MAZE_GRID_ROWS - 1) // MAZE_GRID_ROWS
 		sy1 = ((mey + 1) * 16 - 1) // MAZE_GRID_ROWS
-	fast_p = {(hx, hy): (home, [], None)}
+	fast_p = ({}, {(hx, hy): (home, [], None)})[g_now < goal_h4]
 	race_p = {}
 	lim_h4 = min(goal_h4, lim - 4 * per)
 	med_cnt = 0
@@ -8838,6 +8919,8 @@ def mz_wait_md(goal, per, cost, g0):
 						break
 				if use_item(ITEM_WEIRD_SUBSTANCE, cost):
 					g_now += per
+					if g_now >= goal_h4:
+						fast_p = {}
 					last = -1
 					nt = measure()
 					if nt in own_t:
@@ -8883,7 +8966,7 @@ def mz_wait_md(goal, per, cost, g0):
 				if has_crp:
 					x, wk, brk, ow2 = mz_wh_prb(c, crp, nt, own_s, prb, tm, 16, 15, 240)
 					if wk:
-						med_st, pr, _u = _free_slot_14(wk, brk, paths, 7, own_t, d2mv, fast_p, race_p, pend_wk, med_st, can_med)
+						med_st, pr, _u = _free_slot_14(wk, brk, paths, 7, own_t, d2mv, fast_p or None, race_p, pend_wk, med_st, can_med)
 						if pr:
 							pref_t = pr
 					cur = x
@@ -8938,10 +9021,10 @@ def mz_wait_md(goal, per, cost, g0):
 					MAZE_PATHS_NEED_REBUILD = False
 					MAZE_SHORTEST_PATHS = lp_p
 					paths = lp_p
-					fast_p = lp_fp
+					fast_p = ({}, lp_fp)[g_now < goal_h4]
 					race_p = lp_rp
 				if pend_wk:
-					pr = mz_relax_bfs(pend_wk, paths, 7, own_t, d2mv, fast_p, race_p)
+					pr = mz_relax_bfs(pend_wk, paths, 7, own_t, d2mv, fast_p or None, race_p)
 					if pr != None:
 						pref_t = pr
 						continue
@@ -9018,7 +9101,7 @@ def mz_wait_md(goal, per, cost, g0):
 										pend_wk += _gs_wk
 										MAZE_HAS_SHORTCUT_WALL = True
 									else:
-										_pr = mz_relax_bfs(_gs_wk, paths, 7, own_t, d2mv, fast_p, race_p)
+										_pr = mz_relax_bfs(_gs_wk, paths, 7, own_t, d2mv, fast_p or None, race_p)
 										if _pr:
 											pend_wk += _gs_wk
 											_gs_pt = _pr
@@ -9044,7 +9127,7 @@ def mz_wait_md(goal, per, cost, g0):
 							if not med_st:
 								if can_med:
 									med_st = 1
-							pr = mz_relax_bfs([home], paths, 7, own_t, d2mv, fast_p, race_p)
+							pr = mz_relax_bfs([home], paths, 7, own_t, d2mv, fast_p or None, race_p)
 							if pr != None:
 								pend_wk.append(home)
 								pref_t = pr
@@ -9069,7 +9152,7 @@ def mz_wait_md(goal, per, cost, g0):
 									continue
 								if med_best_v != home and med_best_v in paths:
 									med_np = {med_best_v: ([], None, 0, None)}
-									med_fp = {(med_best_v % 16, med_best_v // 16): (med_best_v, [], None)}
+									med_fp = {MIXED_GRID_ROUTE_CACHE[16][med_best_v]: (med_best_v, [], None)}
 									med_rp = {}
 									med_nq = med_best_v, [], None, None, None
 									med_nq2 = None
@@ -9099,7 +9182,7 @@ def mz_wait_md(goal, per, cost, g0):
 										MAZE_WAITING_TILE = home
 										paths = med_np
 										MAZE_SHORTEST_PATHS = paths
-										fast_p = med_fp
+										fast_p = ({}, med_fp)[g_now < goal_h4]
 										race_p = med_rp
 										med_st = 0
 										med_cnt += 1
@@ -9233,17 +9316,12 @@ def mz_wait_md(goal, per, cost, g0):
 				c, fpk, frp = fast_p[t]
 				for d in fpk:
 					move(d)
-				if g_now >= goal_h4:
-					hr = mz_try_harv(goal_h, goal)
-					if hr < 2:
-						cur = c
-						if not hr:
-							return 0
-						continue
 				fok = use_item(ITEM_WEIRD_SUBSTANCE, cost)
 				cur = c
 				if fok:
 					g_now += per
+					if g_now >= goal_h4:
+						fast_p = {}
 					last = -1
 					nt = measure()
 					if nt in own_t:
@@ -9268,7 +9346,7 @@ def mz_wait_md(goal, per, cost, g0):
 				if ow2:
 					pref_t = ow2
 				if wk:
-					med_st, pr, _u = _free_slot_14(wk, brk, paths, 7, own_t, d2mv, fast_p, race_p, pend_wk, med_st, can_med)
+					med_st, pr, _u = _free_slot_14(wk, brk, paths, 7, own_t, d2mv, fast_p or None, race_p, pend_wk, med_st, can_med)
 					if pr:
 						pref_t = pr
 				cur = x
@@ -9302,10 +9380,6 @@ def mz_wait_md(goal, per, cost, g0):
 				continue
 			pref_t = t
 			continue
-			cur, ow0, med_st = e_4_d3_w(cur, home, rat, own_t, own_s, prb, tm, paths, pend_wk, med_st, can_med, 16, 15, 240)
-			if ow0:
-				pref_t = ow0
-			continue
 		if go_for:
 			cur, prev_cur, aborted, abt_t = mz_step_tgt(cur, c, home, t, adj_k, dirs, rdirs, known, paths, 7, g_now, 16)
 			if aborted:
@@ -9337,7 +9411,7 @@ def mz_wait_md(goal, per, cost, g0):
 						if can_med:
 							med_st = 1
 					for ox_i in own:
-						ot_k = ox_i % 16, ox_i // 16
+						ot_k = MIXED_GRID_ROUTE_CACHE[16][ox_i]
 						if ot_k not in own_t:
 							own_t[ot_k] = ox_i
 							own_s[ot_k] = ox_i
@@ -9362,7 +9436,7 @@ def mz_wait_md(goal, per, cost, g0):
 							continue
 						if cur != c:
 							continue
-			cur, med_st, _pt, _rd = _free_slot_20(cur, c, home, prev_cur, adj_k, rdirs, paths, nt, own_t, own_s, prb, tm, 16, 15, 240, 7, d2mv, fast_p, race_p, pend_wk, med_st, can_med)
+			cur, med_st, _pt, _rd = _free_slot_20(cur, c, home, prev_cur, adj_k, rdirs, paths, nt, own_t, own_s, prb, tm, 16, 15, 240, 7, d2mv, fast_p or None, race_p, pend_wk, med_st, can_med)
 			if _pt:
 				pref_t = _pt
 def mz_wh_prb(x, rp, nt, own_s, prb, tm, n, n1, nn_n):
@@ -9479,7 +9553,7 @@ def mz_serve3(goal, per, cost, g0, park):
 	race = MAZE_RACE_DISTANCE
 	prb = MAZE_WALLS_TO_CHECK
 	dmv, d2mv, tm, lim, gmin, own_t, own_s, cur, pref_t, goal_h, goal_h4, goal_h8, g_now, can_med, g20 = _free_slot_13(n, goal, per, g0, own, home, MAZE_CURRENT_TILE, _ot0, _os0)
-	gmin4 = gmin - 4 * per
+	gmin4 = min(goal_h4, gmin - 4 * per)
 	last = -1
 	pend_wk = []
 	lp_q = None
@@ -9764,7 +9838,7 @@ def mz_serve3(goal, per, cost, g0, park):
 								else:
 									if med_best_v != home and med_best_v in paths:
 										med_np = {med_best_v: ([], None, 0, None)}
-										med_fp = {(med_best_v % n, med_best_v // n): (med_best_v, [], None)}
+										med_fp = {MIXED_GRID_ROUTE_CACHE[n][med_best_v]: (med_best_v, [], None)}
 										med_rp = {}
 										med_nq = med_best_v, [], None, None, None
 										med_nq2 = None
@@ -9829,12 +9903,11 @@ def mz_serve3(goal, per, cost, g0, park):
 				if chk_md:
 					if n == 12 and MAZE_VOR8 == None and cur == home and MAZE_INIT_ORD and not MAZE_PATHS_NEED_REBUILD:
 						mwake, mw_dirty = _free_slot_19(mwake, mw_dirty, own_t, race_p)
-						_bg = 0
-						if buy_md:
-							_bg = MAZE_MIDRUN_BUY_GOLD
+						_bg = (0, MAZE_MIDRUN_BUY_GOLD)[buy_md]
 						if not mz12_step_vor8(mwake, _bg):
 							pref_t = measure()
 							continue
+					at_h = cur == home and g_now < goal_h4
 					t = measure()
 					if buy_md:
 						while True:
@@ -9859,45 +9932,46 @@ def mz_serve3(goal, per, cost, g0, park):
 								MAZE_CURRENT_TILE = cur
 								return 3
 							t = measure()
-					if cur == home:
+					if at_h:
+						if t in fast_p:
+							c, fpk, frp = fast_p[t]
+							for d in fpk:
+								move(d)
+							fok = use_item(ITEM_WEIRD_SUBSTANCE, cost)
+							did_f = True
+						elif t in race_p:
+							cfr = True
+						else:
+							pref_t = t
+							continue
+					elif cur == home:
 						cfr = True
 					else:
 						pref_t = t
 						continue
 				elif cur == home:
 					can_stay = False
-					if not sp_chk:
-						if not MAZE_PATHS_NEED_REBUILD:
-							if not pend_wk:
-								if not med_st:
-									if home in prb:
-										hp0 = prb[home]
-										all_fp = len(fast_p) == len(own)
-										can_stay = True
+					if g_now < goal_h4 and not sp_chk and not MAZE_PATHS_NEED_REBUILD and not pend_wk and not med_st and home in prb:
+						hp0 = prb[home]
+						all_fp = len(fast_p) == len(own)
+						can_stay = True
 					t = measure()
-					while True:
-						while t in lt1:
-							t = measure()
-						if t in fast_p:
-							c, fpk, frp = fast_p[t]
-							for d in fpk:
-								move(d)
-							if g_now >= goal_h4:
-								hr = mz_try_harv(goal_h, goal)
-								if hr < 2:
-									cur = c
-									if not hr:
-										return 0
-									break
-							fok = use_item(ITEM_WEIRD_SUBSTANCE, cost)
-							did_f = True
-							break
-						if t in race_p:
-							if g_now < lim_h4:
-								rab, rat, rok = mz_do_race(race_p[t], t, cost)
-								did_r = True
+					if can_stay:
+						while True:
+							while t in lt1:
+								t = measure()
+							if t in fast_p:
+								c, fpk, frp = fast_p[t]
+								for d in fpk:
+									move(d)
+								fok = use_item(ITEM_WEIRD_SUBSTANCE, cost)
+								did_f = True
 								break
-						if can_stay:
+							if t in race_p:
+								if g_now < lim_h4:
+									rab, rat, rok = mz_do_race(race_p[t], t, cost)
+									did_r = True
+									break
 							if t:
 								if all_fp or t not in own_t:
 									g_now += per
@@ -9911,11 +9985,14 @@ def mz_serve3(goal, per, cost, g0, park):
 											lt1 = {t: 1}
 											t = measure()
 											continue
-						pref_t = t
-						break
-					if not did_f:
-						if not did_r:
+							pref_t = t
+							break
+						if not did_f and not did_r:
 							continue
+					else:
+						while t in lt1:
+							t = measure()
+						cfr = True
 				else:
 					t = measure()
 					while t in lt1:
@@ -10240,71 +10317,7 @@ def _free_slot_5(c, idx, tr_q, co_g, cw_ok, w1_t, y_tree, y_car, y_bush, loc, cs
 				req[idx] = 0
 		else:
 			req[idx] = 0
-PK_PW_ST = 55
-def pk_mk_loop(w, h, st, ds, x0, y0, has_g):
-	dmap = {'N': (North, 0, 1, 1), 'E': (East, 1, 0, st), 'S': (South, 0, -1, -1), 'W': (West, -1, 0, -st)}
-	dirs = []
-	steps = []
-	x = x0
-	y = y0
-	pos = x * st + y
-	i = 0
-	g = None
-	if has_g:
-		z = [0, 0, 0, 0, 0, 0][:h]
-		g = []
-		for ix in range(w):
-			g.append(list(z))
-	for ch in ds:
-		d, dx, dy, dp = dmap[ch]
-		if has_g:
-			g[x][y] = i
-			x += dx
-			y += dy
-		dirs.append(d)
-		steps.append((i, pos, d))
-		pos += dp
-		i += 1
-	if not has_g:
-		steps.append((i, pos, None))
-	return g, dirs, steps
-def pk_tab(tk):
-	global PUMPKIN_SHORT_MOVE_TABLE
-	if PUMPKIN_SHORT_MOVE_TABLE == None:
-		PUMPKIN_SHORT_MOVE_TABLE = [None, None, None, None, None, None]
-	e = PUMPKIN_SHORT_MOVE_TABLE[tk]
-	if e != None:
-		return e
-	if tk == 2:
-		g, ld, ls = pk_mk_loop(6, 6, 8, 'NNNNNEEEEESWWWWSEEEESWWWWSEEEESWWWWW', 0, 0, True)
-		e = 36, 8, g, ld + ld, ls + ls, None, False
-	else:
-		pi, ps, xl, yl, pa, pb = ((5, 6, (1, 2, 4, 5), (1, 2, 3, 4, 5, 0, 1, 2, 3, 4, 5), 6, 1), (4, 8, (1, 2, 3, 5, 6, 7), (5, 6, 7, 0, 1, 2, 3), 4, 5))[tk != 0]
-		gp = PUMPKIN_SHORT_MOVE_TABLE[pi]
-		if gp == None:
-			xs = FAST_MOVE_X_STEPS[ps]
-			ys = FAST_MOVE_Y_STEPS[ps]
-			gp = list(ys[:pa])
-			for xi in xl:
-				xv = xs[xi]
-				for yi in yl:
-					gp.append(xv + ys[yi])
-			for yi in range(pb, ps):
-				gp.append(ys[yi])
-			PUMPKIN_SHORT_MOVE_TABLE[pi] = gp
-		if tk <= 1:
-			w, h, st, ds = ((3, 6, 11, 'NNNNNEESWSESWSESWW'), (4, 4, 7, 'NNNEEESWWSEESWWW'))[tk]
-			g, ld, ls = pk_mk_loop(w, h, st, ds, 0, 0, True)
-			e = w * h, st, g, ld + ld, ls + ls, gp, False
-		else:
-			e = []
-			for x0, y0, ds in ((0, 0, 'NNEESSWN'), (0, 2, 'SSEENNWS'), (2, 0, 'NNWWSSEN'), (2, 2, 'SSWWNNES')):
-				u0, ld, ls = pk_mk_loop(3, 3, 7, ds, x0, y0, False)
-				e.append((9, 7, None, ld, ls, gp, True))
-	PUMPKIN_SHORT_MOVE_TABLE[tk] = e
-	return e
 def pk_wait(merge_check_dir, pumpkin_carrot_cost, wait_seconds, harvest_on_timeout):
-	global PK_PW_ST
 	wait_deadline = get_time() + wait_seconds
 	hard_deadline = wait_deadline + 25.0
 	if PK_HOLD_UNTIL:
@@ -10318,19 +10331,6 @@ def pk_wait(merge_check_dir, pumpkin_carrot_cost, wait_seconds, harvest_on_timeo
 			if measure() == measure(merge_check_dir):
 				harvest()
 				return True
-		if PK_PW_ST:
-			st = PK_PW_ST
-			PK_PW_ST = st - 1
-			if st > 52:
-				pk_tab(56 - st)
-			elif st > 36:
-				_e = PUMPKIN_SHORT_MOVE_TABLE[1]
-				_s = 52 - st
-				PUMPKIN_SLICE_CACHE[1024 + _s] = _e[4][_s:_s + 16], _e[3][_s:_s + 15]
-			else:
-				_e = PUMPKIN_SHORT_MOVE_TABLE[2]
-				_s = 36 - st
-				PUMPKIN_SLICE_CACHE[2304 + _s] = _e[4][_s:_s + 36], _e[3][_s:_s + 35]
 		if get_time() > wait_deadline:
 			if num_items(ITEM_CARROT) < pumpkin_carrot_cost:
 				if harvest_on_timeout and get_entity_type() == ENTITY_PUMPKIN:
@@ -10906,11 +10906,16 @@ def b3_mk_fj(tile_count, encoded_layout, world_size):
 	fj_cols += step_distances, has_external_neighbor, step_paths
 	return fj_cols
 def b3_d12(i, cl0):
+	_k = 40 + i
+	if _k in MIXED_GRID_ROUTE_CACHE:
+		return MIXED_GRID_ROUTE_CACHE[_k]
 	wf, _f0 = (((1, 0), (5, '6234812348SWSSSWWSSS211115012350127EEENNEEENE11112665646454410001')), ((3, 2), None), ((1, 4), (8, '4c35567e4345567eSSSWSSSSSWWWSSSS122111118a9204569ba1235dNNNNNNNNEEEEEENE22222212486657564746454411100001')), ((9, 4), (8, '125b76de924c37ebSSSSSSSSWSWWWWWW21222222801a225480142255NNNNENNNNNNEENNE11121112686766465665645510010011')))[i]
 	f0 = None
 	if _f0:
 		f0 = b3_mk_fj(_f0[0], _f0[1], 12)
-	return f0, wf
+	_r = f0, wf
+	MIXED_GRID_ROUTE_CACHE[_k] = _r
+	return _r
 def b3_r0_16(i, d, a):
 	n, g, bw = ((16, 4, 4), (12, 2, 6))[a == 12]
 	bx, by = i % g * bw, i // g * bw
@@ -12140,13 +12145,14 @@ def _free_slot_17(pk, t):
 	st0 = 3
 	t1 = {t: 1}
 	for d in pk:
-		if not st0:
-			st0 = 3
+		if st0:
+			st0 -= 1
+		else:
+			st0 = 2
 			loc_t2 = measure()
 			if loc_t2 not in t1:
 				return True, loc_t2
 		move(d)
-		st0 -= 1
 	return False, None
 def b3_wg0(latest_ready_time):
 	ready_time = get_time() + 0.2631578947368421 / (0.2631578947368421 + get_water())
@@ -12720,16 +12726,17 @@ def b3_r5_tail(can_wat):
 	b3_rl0_step(v0, v1, v2, v3, v4, v5, v6, v7, v8, v9, v10, v11, vlo, vhi)
 	return gt
 def _free_slot_13(n, goal, per, g0, own, home, cur, own_t, own_s):
-	dmv = {n: North, 1: East, -n: South, -1: West}
-	d2mv = {n: (North, South, [North]), 1: (East, West, [East]), -n: (South, North, [South]), -1: (West, East, [West])}
-	tm = {North: (0, n, South), East: (1, 1, West), South: (2, -n, North), West: (3, -1, East)}
+	if n not in MIXED_GRID_ROUTE_CACHE:
+		_free_slot_10(-n, 0, 0)
+	xy = MIXED_GRID_ROUTE_CACHE[n]
+	dmv, d2mv, tm = MIXED_GRID_ROUTE_CACHE[n + 20]
 	lim = g0 + 300 * per
 	gmin = min(goal, lim + 1)
 	if own_t == None:
 		own_t = {}
 		own_s = {None: -1}
 		for ox_i in own:
-			otk = ox_i % n, ox_i // n
+			otk = xy[ox_i]
 			own_t[otk] = ox_i
 			own_s[otk] = ox_i
 	pref_t = None
@@ -13149,6 +13156,7 @@ CACTUS_JUNCTION_DRONE_CONFIG = (
 )
 def b3_jc_plant_sort(med_nq, med_nq2, med_ni, med_np, med_fp, med_rp, own, d2mv, race, mr, n, t, m_cont, mwake):
 	ad = MAZE_OPEN_NEIGHBORS
+	xy = MIXED_GRID_ROUTE_CACHE[n]
 	t1 = {t: 1}
 	while med_nq:
 		lpx1 = med_ni + 1
@@ -13175,9 +13183,9 @@ def b3_jc_plant_sort(med_nq, med_nq2, med_ni, med_np, med_fp, med_rp, own, d2mv,
 					med_np[loc_y] = py, ry, lpx1, fpy
 					if loc_y in own:
 						if do_fp:
-							med_fp[(loc_y % n, loc_y // n)] = loc_y, py, ry
+							med_fp[xy[loc_y]] = loc_y, py, ry
 					elif do_rp:
-						med_rp[(loc_y % n, loc_y // n)] = py
+						med_rp[xy[loc_y]] = py
 					med_nq2 = loc_y, py, ry, fpy, med_nq2
 		med_nq = med_nq2
 		med_nq2 = None
@@ -13966,7 +13974,9 @@ def b3_job16(i, d, a):
 def b3_init():
 	global HEX_CHAR_TO_INT
 	global DIR_CHAR_TO_DIRECTION
-	HEX_CHAR_TO_INT = {'0':0,'1':1,'2':2,'3':3,'4':4,'5':5,'6':6,'7':7,'8':8,'9':9,'a':10,'b':11,'c':12,'d':13,'e':14,'f':15}
+	HEX_CHAR_TO_INT = {}
+	for _i in range(16):
+		HEX_CHAR_TO_INT['0123456789abcdef'[_i]] = _i
 	DIR_CHAR_TO_DIRECTION = {'N':North,'E':East,'S':South,'W':West}
 def cactus_round(make_weird_harvest, total_rounds):
 	global SUNFLOWER_CHAIN_MIXED_GOAL
