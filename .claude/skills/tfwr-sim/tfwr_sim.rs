@@ -1139,6 +1139,84 @@ impl SysRandom {
         let t = (self.internal_sample() as u64) * 9;
         (((t + (t >> 31) + 1) >> 31) as i32) + 7
     }
+    #[inline(always)]
+    fn plant_3_draws(&mut self) -> (u8, f32) {
+        let mut a = self.inext;
+        let mut b = self.inextp;
+        let sa = self.seed_array.as_mut_ptr();
+        macro_rules! step {
+            () => {{
+                a += 1;
+                if a >= 56 { a = 1; }
+                b += 1;
+                if b >= 56 { b = 1; }
+                let mut r = unsafe { (*sa.add(a)).wrapping_sub(*sa.add(b)) };
+                r -= (r == i32::MAX) as i32;
+                r = r.wrapping_add((r >> 31) & i32::MAX);
+                unsafe { *sa.add(a) = r; }
+                r
+            }};
+        }
+        let r0 = step!();
+        let _ = step!();
+        let r2 = step!();
+        self.inext = a;
+        self.inextp = b;
+        let t = (r0 as u64) << 2;
+        let o = ((t + (t >> 31) + 1) >> 31) as u8;
+        let f = (r2 as f64 * (1.0 / i32::MAX as f64)) as f32;
+        (o, f)
+    }
+    #[inline(always)]
+    fn plant_2_draws(&mut self) -> f32 {
+        let mut a = self.inext;
+        let mut b = self.inextp;
+        let sa = self.seed_array.as_mut_ptr();
+        macro_rules! step {
+            () => {{
+                a += 1;
+                if a >= 56 { a = 1; }
+                b += 1;
+                if b >= 56 { b = 1; }
+                let mut r = unsafe { (*sa.add(a)).wrapping_sub(*sa.add(b)) };
+                r -= (r == i32::MAX) as i32;
+                r = r.wrapping_add((r >> 31) & i32::MAX);
+                unsafe { *sa.add(a) = r; }
+                r
+            }};
+        }
+        let _ = step!();
+        let r1 = step!();
+        self.inext = a;
+        self.inextp = b;
+        (r1 as f64 * (1.0 / i32::MAX as f64)) as f32
+    }
+    #[inline(always)]
+    fn grass_3_draws(&mut self) -> u8 {
+        let mut a = self.inext;
+        let mut b = self.inextp;
+        let sa = self.seed_array.as_mut_ptr();
+        macro_rules! step {
+            () => {{
+                a += 1;
+                if a >= 56 { a = 1; }
+                b += 1;
+                if b >= 56 { b = 1; }
+                let mut r = unsafe { (*sa.add(a)).wrapping_sub(*sa.add(b)) };
+                r -= (r == i32::MAX) as i32;
+                r = r.wrapping_add((r >> 31) & i32::MAX);
+                unsafe { *sa.add(a) = r; }
+                r
+            }};
+        }
+        let r0 = step!();
+        let _ = step!();
+        let _ = step!();
+        self.inext = a;
+        self.inextp = b;
+        let t = (r0 as u64) << 2;
+        ((t + (t >> 31) + 1) >> 31) as u8
+    }
     fn next(&mut self) -> i32 {
         self.internal_sample()
     }
@@ -1345,9 +1423,19 @@ fn just_sha256_it(random: &mut SysRandom) -> i32 {
 fn dur_from_seconds(seconds: f64) -> i64 {
     (seconds * 1000000000.0) as i64
 }
+/// Fast `dur_from_seconds` for bounded finite non-negative crop grow durations (`0 <= s < 1e9`),
+/// compiling to a single `cvttsd2si` instead of Rust's NaN/overflow saturation sequence.
+#[inline(always)]
+fn dur_from_seconds_fast(seconds: f64) -> i64 {
+    unsafe { (seconds * 1000000000.0).to_int_unchecked::<i64>() }
+}
 #[inline(always)]
 fn dur_mul(a: i64, b: f64) -> i64 {
     (a as f64 * b) as i64
+}
+#[inline(always)]
+fn dur_mul_fast(a: i64, b: f64) -> i64 {
+    unsafe { (a as f64 * b).to_int_unchecked::<i64>() }
 }
 #[inline(always)]
 fn dur_mul_i64(a: i64, n: i64) -> i64 {
@@ -1466,24 +1554,32 @@ impl<T: Copy> PriorityQueue<T> {
     }
     #[inline(always)]
     fn enqueue(&mut self, element: T, priority: i64) {
-        let idx = self.elems.len();
+        let mut idx = self.elems.len();
         if idx >= 3 && idx < self.elems.capacity() && idx + 4 <= self.prios.capacity() {
             let pp = self.prios.as_mut_ptr();
-            let parent = (idx + 8) >> 2;
+            let ep = self.elems.as_mut_ptr();
             unsafe {
-                if priority >= *pp.add(parent) {
-                    let ep = self.elems.as_mut_ptr();
-                    *pp.add(idx + 3) = i64::MAX;
-                    *pp.add(idx) = priority;
-                    *ep.add(idx) = element;
-                    self.elems.set_len(idx + 1);
-                    self.prios.set_len(idx + 4);
-                    return;
+                *pp.add(idx + 3) = i64::MAX;
+                self.elems.set_len(idx + 1);
+                self.prios.set_len(idx + 4);
+                while idx > 3 {
+                    let parent = (idx + 8) >> 2;
+                    let parent_p = *pp.add(parent);
+                    if priority >= parent_p {
+                        break;
+                    }
+                    *pp.add(idx) = parent_p;
+                    *ep.add(idx) = *ep.add(parent);
+                    idx = parent;
                 }
+                *pp.add(idx) = priority;
+                *ep.add(idx) = element;
             }
+            return;
         }
         self.enqueue_slow(element, priority);
     }
+    #[cold]
     #[inline(never)]
     fn enqueue_slow(&mut self, element: T, priority: i64) {
         let mut idx = self.elems.len();
@@ -3219,6 +3315,16 @@ static ENTITIES: &[EntSO] = &[
     EntSO { name: "underground_treasure", class: "UndergroundTreasure", swappable: false, placeable_on: &[], mean_grow: 0.0, grow_dev: 0.0, companion: false, random_rotation: false, can_be_planted: false, overplant: false, can_be_weird: true, drop_item: "gold", drop_amount: 1.0, yield_upgrade: "treasure_map", cost: &[] },
 ];
 struct UnlockSO { name: &'static str, unlocks: &'static [&'static str], parent: &'static str, req: (&'static str, i32), cost: &'static [(&'static str, f64)], multi_cost: &'static [&'static [(&'static str, f64)]], multi_factor: f32, max_level: i32 }
+static MEAN_GROW_F64: [f64; 16] = {
+    let mut t = [0.0f64; 16];
+    let mut i = 0usize;
+    while i < 16 {
+        t[i] = ENTITIES[i].mean_grow as f64;
+        i += 1;
+    }
+    t
+};
+
 static UNLOCKS: &[UnlockSO] = &[
     UnlockSO { name: "auto_unlock", unlocks: &["Unlocks", "unlock", "num_unlocked"], parent: "costs", req: ("", 0), cost: &[("pumpkin", 5000.0)], multi_cost: &[], multi_factor: 2.0, max_level: 1 },
     UnlockSO { name: "bamboo", unlocks: &["bamboo", "measure", "hover", "get_hover"], parent: "rice", req: ("", 0), cost: &[("rice", 50.0)], multi_cost: &[&[("rice", 400.0)], &[("rice", 800.0)], &[("mushroom", 100.0)]], multi_factor: 4.0, max_level: 8 },
@@ -15158,6 +15264,7 @@ struct Sim {
     /// folded fast-mode flags (avoid repeated OnceLock/audit/tweak/diag checks on hot Sim ops!)
     fast_harvest_ok: bool,
     fast_plant_ok: bool,
+    fast_plant_fused: bool,
     fast_comp_ok: bool,
     fast_grow_ok: bool,
     fast_water_tweak_none: bool,
@@ -15491,6 +15598,7 @@ impl Sim {
             fast_maze_ok: false,
             fast_harvest_ok: false,
             fast_plant_ok: false,
+            fast_plant_fused: false,
             fast_comp_ok: false,
             fast_grow_ok: true,
             fast_water_tweak_none: true,
@@ -16496,6 +16604,7 @@ impl Sim {
             || self.tweak.water_crop_mask != 0
             || self.tweak.water_pre
             || self.tweak.water_post);
+        self.fast_plant_fused = self.fast_plant_ok && self.fast_comp_ok && self.fast_grow_ok && self.fast_water_tweak_none;
         self.recompute_power_mode();
         self.track_grown_time = !no_audit || lap_on();
         self.pk_oracle_val = pk_oracle(self.wx);
@@ -16818,6 +16927,30 @@ impl Sim {
         (1.0 / (1.0 + nw_val * 4.0)) * ((1u32 << shift) as f64)
     }
 
+    #[cold]
+    #[inline(never)]
+    fn water_decay_audit_loop(&mut self, nw: usize, hit_bits: &[u64; 17], wx: usize) {
+        for wi in 0..nw {
+            let mut m = unsafe { *hit_bits.get_unchecked(wi) };
+            while m != 0 {
+                let bit = m.trailing_zeros() as usize;
+                m &= m - 1;
+                let ci = (wi << 6) | bit;
+                let w = unsafe { self.cells.get_unchecked(ci).water_volume };
+                if w > 0.0 {
+                    self.water_decay_audit_cell(ci, wx, w);
+                }
+            }
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn clear_wet_cell_cold(&mut self, ci: usize) {
+        self.wet_cells -= 1;
+        self.wet_bits[ci >> 6] &= !(1u64 << (ci & 63));
+    }
+
     #[inline(never)]
     fn water_decay(&mut self) {
         // A dry cell stays dry (0 * 0.99 is 0): with no water anywhere batch the draws lazily!
@@ -16844,80 +16977,69 @@ impl Sim {
                     self.random_various.collect_lt_thresh_bits_avx2(n, THRESH, &self.wet_bits, hit_bits)
                 }
             };
+            if audit_on {
+                self.water_decay_audit_loop(nw, hit_bits, wx);
+                self.start_timer(TimerFn::WaterDecay, dur_from_seconds(0.1));
+                return;
+            }
             let tweak_water = !self.fast_water_tweak_none;
             let fast_grow = self.fast_grow_ok;
             let now = self.current_time;
-            if !audit_on {
-                for wi in 0..nw {
-                    let mut m = unsafe { *hit_bits.get_unchecked(wi) };
-                    while m != 0 {
-                        let bit = m.trailing_zeros() as usize;
-                        m &= m - 1;
-                        let ci = (wi << 6) | bit;
-                        let (nw_val, cflags, ent_opt) = {
-                            let c = unsafe { self.cells.get_unchecked_mut(ci) };
-                            let w = c.water_volume;
-                            let nw_val = w * 0.99;
-                            c.water_volume = nw_val;
-                            (nw_val, c.ent_flags, c.entity)
-                        };
-                        if nw_val == 0.0 {
-                            self.wet_cells -= 1;
-                            self.wet_bits[ci >> 6] &= !(1u64 << (ci & 63));
-                        }
-                        if (cflags & CELL_GROWING) != 0 {
-                            let e = unsafe { ent_opt.unwrap_unchecked() };
-                            if !tweak_water {
-                                let f = if (cflags & CELL_TREE_GROW) == 0 {
-                                    1.0 / (1.0 + nw_val * 4.0)
-                                } else {
-                                    self.water_decay_tree_factor(ci, wx, nw_val)
-                                };
-                                if fast_grow {
-                                    let eidx = e.0 as usize;
-                                    let b = unsafe { self.ents.get_unchecked_mut(eidx) };
-                                    if b.prev_grow_time_factor != f {
-                                        if b.grow_time > 0 {
-                                            b.grown_percent += (now - b.grow_start) as f64 / b.grow_time as f64;
-                                        }
-                                        b.prev_grow_time_factor = f;
-                                        let mg = unsafe { ENTITIES.get_unchecked(b.so_idx as usize) }.mean_grow as f64;
-                                        let gt = dur_from_seconds(f * mg * b.random_factor as f64);
-                                        b.grow_time = gt;
-                                        b.grow_start = now;
-                                        let duration = dur_mul(gt, 1.0 - b.grown_percent);
-                                        if duration == 0 {
-                                            b.grow_timer_id = 0;
-                                            unsafe { *self.grow_tid.get_unchecked_mut(eidx) = 0; }
-                                            self.grow(e);
-                                        } else {
-                                            let tid = self.next_timer_id;
-                                            let nt = tid.wrapping_add(1);
-                                            self.next_timer_id = if nt == 0 { 1 } else { nt };
-                                            b.grow_timer_id = tid;
-                                            unsafe { *self.grow_tid.get_unchecked_mut(eidx) = tid; }
-                                            self.timers.enqueue(Timer::pack(TimerFn::Grow(e, tid)), now + duration);
-                                        }
-                                    }
-                                } else if self.ent(e).prev_grow_time_factor != f {
-                                    self.try_schedule_grow_with_factor(e, f, false);
-                                }
-                            } else {
-                                self.update_farm_object(e);
-                            }
-                        }
+            for wi in 0..nw {
+                let mut m = unsafe { *hit_bits.get_unchecked(wi) };
+                while m != 0 {
+                    let bit = m.trailing_zeros() as usize;
+                    m &= m - 1;
+                    let ci = (wi << 6) | bit;
+                    let (nw_val, cflags, ent_opt) = {
+                        let c = unsafe { self.cells.get_unchecked_mut(ci) };
+                        let w = c.water_volume;
+                        let nw_val = w * 0.99;
+                        c.water_volume = nw_val;
+                        (nw_val, c.ent_flags, c.entity)
+                    };
+                    if nw_val == 0.0 {
+                        self.clear_wet_cell_cold(ci);
                     }
-                }
-            } else {
-                for wi in 0..nw {
-                    let mut m = unsafe { *hit_bits.get_unchecked(wi) };
-                    while m != 0 {
-                        let bit = m.trailing_zeros() as usize;
-                        m &= m - 1;
-                        let ci = (wi << 6) | bit;
-                        let w = unsafe { self.cells.get_unchecked(ci).water_volume };
-                        if w > 0.0 {
-                            self.water_decay_audit_cell(ci, wx, w);
+                    if (cflags & CELL_GROWING) != 0 {
+                        let e = unsafe { ent_opt.unwrap_unchecked() };
+                        if !tweak_water {
+                            let f = if (cflags & CELL_TREE_GROW) == 0 {
+                                1.0 / (1.0 + nw_val * 4.0)
+                            } else {
+                                self.water_decay_tree_factor(ci, wx, nw_val)
+                            };
+                            if fast_grow {
+                                let eidx = e.0 as usize;
+                                let b = unsafe { self.ents.get_unchecked_mut(eidx) };
+                                if b.prev_grow_time_factor != f {
+                                    if b.grow_time > 0 {
+                                        b.grown_percent += (now - b.grow_start) as f64 / b.grow_time as f64;
+                                    }
+                                    b.prev_grow_time_factor = f;
+                                    let mg = unsafe { *MEAN_GROW_F64.get_unchecked(b.so_idx as usize) };
+                                    let gt = dur_from_seconds_fast(f * mg * b.random_factor as f64);
+                                    b.grow_time = gt;
+                                    b.grow_start = now;
+                                    let duration = dur_mul_fast(gt, 1.0 - b.grown_percent);
+                                    if duration == 0 {
+                                        b.grow_timer_id = 0;
+                                        unsafe { *self.grow_tid.get_unchecked_mut(eidx) = 0; }
+                                        self.grow(e);
+                                    } else {
+                                        let tid = self.next_timer_id;
+                                        let nt = tid.wrapping_add(1);
+                                        self.next_timer_id = if nt == 0 { 1 } else { nt };
+                                        b.grow_timer_id = tid;
+                                        unsafe { *self.grow_tid.get_unchecked_mut(eidx) = tid; }
+                                        self.timers.enqueue(Timer::pack(TimerFn::Grow(e, tid)), now + duration);
+                                    }
+                                }
+                            } else if self.ent(e).prev_grow_time_factor != f {
+                                self.try_schedule_grow_with_factor(e, f, false);
+                            }
+                        } else {
+                            self.update_farm_object(e);
                         }
                     }
                 }
@@ -17238,13 +17360,7 @@ impl Sim {
         // Exact RNG sequence for grass:
         //   plant_rng(0): orient = next_range_0_4(), gooIndex = internal_sample(), grow_r = internal_sample()
         //   plant_rng(1): choose_companion (independent stream from plant_rng(0) in both normal & CRN modes!)
-        let orient = {
-            let rng = self.plant_rng(0, x, y);
-            let o = rng.next_range_0_4();
-            let _ = rng.internal_sample();
-            let _ = rng.internal_sample(); // grass has grow_dev == 0.0 -> rf == 1.0
-            o
-        };
+        let orient = self.plant_rng(0, x, y).grass_3_draws();
         let (wx, wy) = (self.wx, self.wy);
         let (comp_x, comp_y, comp_so) = Self::choose_companion_rng(self.plant_rng(1, x, y), x, y, wx, wy, 9);
         let now = self.current_time;
@@ -17259,7 +17375,7 @@ impl Sim {
             if full_w { 0.2 } else { 1.0 / (1.0 + w * 4.0) }
         };
         let gt = if self.fast_grow_ok {
-            dur_from_seconds(f * 0.5)
+            dur_from_seconds_fast(f * 0.5)
         } else {
             dur_from_seconds(f * 0.5 * self.tweak.grow)
         };
@@ -17582,15 +17698,15 @@ impl Sim {
                 b.grown_percent += (now - b.grow_start) as f64 / b.grow_time as f64;
             }
             b.prev_grow_time_factor = f;
-            let mg = unsafe { ENTITIES.get_unchecked(b.so_idx as usize) }.mean_grow as f64;
+            let mg = unsafe { *MEAN_GROW_F64.get_unchecked(b.so_idx as usize) };
             let gt = if fast_grow {
-                dur_from_seconds(f * mg * b.random_factor as f64)
+                dur_from_seconds_fast(f * mg * b.random_factor as f64)
             } else {
                 dur_from_seconds(f * mg * b.random_factor as f64 * g)
             };
             b.grow_time = gt;
             b.grow_start = now;
-            let dur = dur_mul(gt, 1.0 - b.grown_percent);
+            let dur = if fast_grow { dur_mul_fast(gt, 1.0 - b.grown_percent) } else { dur_mul(gt, 1.0 - b.grown_percent) };
             b.grow_timer_id = if dur == 0 { 0 } else { tid_cand };
             dur
         };
@@ -17776,9 +17892,9 @@ impl Sim {
         } else {
             self.grow_time_factor(e)
         };
-        let mg = so.mean_grow as f64;
+        let mg = unsafe { *MEAN_GROW_F64.get_unchecked(so_idx) };
         let gt = if self.fast_grow_ok {
-            dur_from_seconds(f * mg * rf as f64)
+            dur_from_seconds_fast(f * mg * rf as f64)
         } else {
             let mut g = self.tweak.grow;
             if !self.sun_grow.is_empty() && class == EC::Sunflower {
@@ -21387,7 +21503,7 @@ impl Sim {
                 self.items[ef.cost_ids[k] as usize] -= ef.cost_amts[k] * scale;
             }
         }
-        if self.fast_plant_ok && self.fast_comp_ok && self.fast_grow_ok && self.fast_water_tweak_none {
+        if self.fast_plant_fused {
             // Fused single-write plant path for hot crops: bush (2), cactus (3), carrot (4), pumpkin (10), sunflower (12), tree (14).
             if matches!(so_idx, 2 | 3 | 4 | 10 | 12 | 14) {
                 let reuse_idx: Option<u32> = if let Some(old) = unsafe { self.cells.get_unchecked(ci).entity } {
@@ -21414,14 +21530,9 @@ impl Sim {
                 let e = E(idx, unsafe { std::num::NonZeroU32::new_unchecked(gen) });
                 let (orient, r) = if so_idx == 12 {
                     // sunflower: random_rotation = false
-                    let rng = self.plant_rng(0, x, y);
-                    rng.next();
-                    (2u8, rng.next_double() as f32)
+                    (2u8, self.plant_rng(0, x, y).plant_2_draws())
                 } else {
-                    let rng = self.plant_rng(0, x, y);
-                    let o = rng.next_range_0_4();
-                    rng.next();
-                    (o, rng.next_double() as f32)
+                    self.plant_rng(0, x, y).plant_3_draws()
                 };
                 let (comp_x, comp_y, comp_so) = if so_idx == 4 || so_idx == 2 || so_idx == 14 {
                     self.choose_companion_plant_fast(x, y, so_idx)
@@ -21441,7 +21552,7 @@ impl Sim {
                     if x > 0 && (unsafe { self.cells.get_unchecked((x - 1 + wx * y) as usize).ent_flags } & CELL_TREE) != 0 { shift += 1; }
                     f *= (1u32 << shift) as f64;
                 }
-                let gt = dur_from_seconds(f * (so.mean_grow as f64) * (rf as f64));
+                let gt = dur_from_seconds_fast(f * unsafe { *MEAN_GROW_F64.get_unchecked(so_idx) } * (rf as f64));
                 let tid = if gt == 0 {
                     0
                 } else {
