@@ -21370,8 +21370,8 @@ impl Sim {
             }
         }
         if self.fast_plant_ok && self.fast_comp_ok && self.fast_grow_ok && self.fast_water_tweak_none {
-            // Fused single-write plant path for hot crops: cactus (3), carrot (4), pumpkin (10), sunflower (12), bush (2).
-            if matches!(so_idx, 2 | 3 | 4 | 10 | 12) {
+            // Fused single-write plant path for hot crops: bush (2), cactus (3), carrot (4), pumpkin (10), sunflower (12), tree (14).
+            if matches!(so_idx, 2 | 3 | 4 | 10 | 12 | 14) {
                 let reuse_idx: Option<u32> = if let Some(old) = unsafe { self.cells.get_unchecked(ci).entity } {
                     let ob = unsafe { self.ents.get_unchecked(old.0 as usize) };
                     if matches!(ob.class, EC::Growable | EC::DeadPumpkin) && ob.extra_idx == u32::MAX {
@@ -21404,7 +21404,7 @@ impl Sim {
                     rng.next();
                     (o, rng.next_double() as f32)
                 };
-                let (comp_x, comp_y, comp_so) = if so_idx == 4 || so_idx == 2 {
+                let (comp_x, comp_y, comp_so) = if so_idx == 4 || so_idx == 2 || so_idx == 14 {
                     self.choose_companion_plant_fast(x, y, so_idx)
                 } else {
                     (0i16, 0i16, 0u8)
@@ -21412,7 +21412,16 @@ impl Sim {
                 let now = self.current_time;
                 let rf = r * so.grow_dev * 2f32 + 1f32 - so.grow_dev;
                 let w = unsafe { self.cells.get_unchecked(ci).water_volume };
-                let f = 1.0 / (1.0 + w * 4.0);
+                let mut f = 1.0 / (1.0 + w * 4.0);
+                if so_idx == 14 {
+                    let mut shift = 0u32;
+                    let (wx, wy) = (self.wx, self.wy);
+                    if y + 1 < wy && (unsafe { self.cells.get_unchecked((x + wx * (y + 1)) as usize).ent_flags } & CELL_TREE) != 0 { shift += 1; }
+                    if x + 1 < wx && (unsafe { self.cells.get_unchecked((x + 1 + wx * y) as usize).ent_flags } & CELL_TREE) != 0 { shift += 1; }
+                    if y > 0 && (unsafe { self.cells.get_unchecked((x + wx * (y - 1)) as usize).ent_flags } & CELL_TREE) != 0 { shift += 1; }
+                    if x > 0 && (unsafe { self.cells.get_unchecked((x - 1 + wx * y) as usize).ent_flags } & CELL_TREE) != 0 { shift += 1; }
+                    f *= (1u32 << shift) as f64;
+                }
                 let gt = dur_from_seconds(f * (so.mean_grow as f64) * (rf as f64));
                 let tid = if gt == 0 {
                     0
@@ -21476,17 +21485,23 @@ impl Sim {
                 unsafe {
                     let c = self.cells.get_unchecked_mut(ci);
                     c.entity = Some(e);
-                    c.wall_bits = 0;
+                    c.wall_bits &= 0xf0;
                     c.ent_so_idx = (so_idx + 1) as u8;
-                    c.ent_flags = CELL_GROWING;
+                    c.ent_flags = if so_idx == 14 { CELL_GROWING | CELL_TREE | CELL_TREE_GROW } else { CELL_GROWING };
                     if so_idx == 3 || so_idx == 12 {
                         c.ent_num = ent_num;
                     }
+                }
+                if so_idx == 14 {
+                    self.tree_cells += 1;
                 }
                 if gt == 0 {
                     self.grow_zero_cold(e);
                 } else {
                     self.start_timer(TimerFn::Grow(e, tid), gt);
+                }
+                if so_idx == 14 {
+                    self.update_neighbors(x, y);
                 }
                 unsafe { self.drones.get_unchecked_mut(di).as_mut().unwrap_unchecked().flight_height = 1; }
                 return Ok(true);
@@ -21545,9 +21560,9 @@ impl Sim {
         }
         if let Some(ei) = self.free_extras.pop() {
             let ex = unsafe { self.ent_extras.get_unchecked_mut(ei as usize) };
-            *ex = EntExtra::new_default();
             ex.pumpkin_seed = buf;
             ex.mysterious_number.set(-1.0);
+            ex.grown_time = 0;
             ei
         } else {
             let mut ex = EntExtra::new_default();
@@ -42807,6 +42822,7 @@ mod fast_exec {
         sync_recs: u32,
         first_sync_run: u64,
         later_run_misses: u32,
+        sync_misses: u32,
     }
 
     struct ProgPureCache {
@@ -43048,6 +43064,9 @@ mod fast_exec {
             if st.hits == 0 && st.later_run_misses >= 2 {
                 return true;
             }
+            if st.sync_misses >= 12 && st.hits * 8 < st.sync_misses {
+                return true;
+            }
             false
         });
         if dead && (prog.multi_thread.load(std::sync::atomic::Ordering::Acquire) || pure_disk_enabled()) {
@@ -43069,12 +43088,11 @@ mod fast_exec {
         let run_id = PURE_RUN_ID.with(|r| r.get());
         PURE_CACHES.with(|m| {
             let mut bm = m.borrow_mut();
-            if let Some(cache) = bm.get_mut(&pkey) {
-                if let Some(st) = cache.fid_status.get_mut(&fid) {
-                    if st.hits == 0 && st.first_sync_run != 0 && run_id > st.first_sync_run {
-                        st.later_run_misses = st.later_run_misses.saturating_add(1);
-                    }
-                }
+            let cache = bm.entry(pkey).or_insert_with(ProgPureCache::new);
+            let st = cache.fid_status.entry(fid).or_default();
+            st.sync_misses = st.sync_misses.saturating_add(1);
+            if st.hits == 0 && st.first_sync_run != 0 && run_id > st.first_sync_run {
+                st.later_run_misses = st.later_run_misses.saturating_add(1);
             }
         });
     }
@@ -49412,6 +49430,8 @@ mod fast_exec {
             pub ro_globals: *const u64,
             pub ro_global_static: *const u8,
             pub one_e9: f64,
+            pub f200: f64,
+            pub f30: f64,
             pub fe_watch: *const SleeperWatch,
             pub fast_sim: u8,
             pub can_cross_frame: u8,
@@ -49451,6 +49471,8 @@ mod fast_exec {
                     ro_globals,
                     ro_global_static,
                     one_e9: 1_000_000_000.0,
+                    f200: 200.0,
+                    f30: 30.0,
                     fe_watch,
                     fast_sim,
                     can_cross_frame: 0,
@@ -49660,6 +49682,8 @@ mod fast_exec {
         const OFF_SH_RO_GLOBALS: i32 = std::mem::offset_of!(JitShared, ro_globals) as i32;
         const OFF_SH_RO_GLOBAL_STATIC: i32 = std::mem::offset_of!(JitShared, ro_global_static) as i32;
         const OFF_SH_ONE_E9: i32 = std::mem::offset_of!(JitShared, one_e9) as i32;
+        const OFF_SH_F200: i32 = std::mem::offset_of!(JitShared, f200) as i32;
+        const OFF_SH_F30: i32 = std::mem::offset_of!(JitShared, f30) as i32;
         const OFF_SH_FAST_SIM: i32 = std::mem::offset_of!(JitShared, fast_sim) as i32;
         const OFF_SH_STOP_OP: i32 = std::mem::offset_of!(JitShared, stop_op) as i32;
         const OFF_SH_GOAL_OP: i32 = std::mem::offset_of!(JitShared, goal_op) as i32;
@@ -57050,10 +57074,6 @@ mod fast_exec {
                 a.jcc(CC_E, lbl_r0_maxd);
                 a.cmp32_ri(R11, SE_GET_WATER as i32);
                 a.jcc(CC_A, lbl_read0_c);
-                a.lea_r_disp(RAX, RBX, 1);
-                a.sub_rm(RAX, R9, off_drone_last);
-                a.cmp_ri(RAX, POW_LUT_MAX as i32);
-                a.jcc(CC_A, lbl_read0_c);
                 a.cmp32_ri(R11, SE_GET_WORLD_SIZE as i32);
                 a.jcc(CC_NE, lbl_r0_not_ws);
                 a.mov32_rm(RAX, RDI, off_sim_wy);
@@ -57063,10 +57083,6 @@ mod fast_exec {
 
                 a.bind(lbl_r0_maxd);
                 if can_fast_md {
-                    a.lea_r_disp(RAX, RBX, 1);
-                    a.sub_rm(RAX, R9, off_drone_last);
-                    a.cmp_ri(RAX, POW_LUT_MAX as i32);
-                    a.jcc(CC_A, lbl_read0_c);
                     a.cmp32_m_i32(RDI, off_sim_mdo_tag, mdo_none_tag as i32);
                     a.jcc(CC_NE, lbl_read0_c);
                     a.mov32_rm(R11, RDI, off_sim_unlock_fast + 9 * 4);
@@ -57150,10 +57166,6 @@ mod fast_exec {
                         a.cmp8_m_i8(RDI, off_sim_paused, 0);
                         a.jcc(CC_NE, lbl_read0_c);
                         a.mov_rm(R9, R15, OFF_DRONE);
-                        a.lea_r_disp(RAX, RBX, 1);
-                        a.sub_rm(RAX, R9, off_drone_last);
-                        a.cmp_ri(RAX, POW_LUT_MAX as i32);
-                        a.jcc(CC_A, lbl_read0_c);
                         a.mov_rm(RAX, R9, off_drone_id);
                         a.cmp_ri(RAX, 64);
                         a.jcc(CC_AE, lbl_read0_c);
@@ -57283,8 +57295,6 @@ mod fast_exec {
                 a.mov_rm(R9, R15, OFF_DRONE);
                 a.mov_rr(R11, RBX);
                 a.sub_rm(R11, R9, off_drone_last);
-                a.cmp_ri(R11, POW_LUT_MAX as i32);
-                a.jcc(CC_A, lbl_read0_c);
                 a.mov_mr(R9, off_drone_time_op, RBX); // drone.time_op = op
                 // Committed! Mark cell_cur.bad = 1 (safe no-op if !pass_rec since dummy_bad!)
                 a.mov_rm(RAX, R15, OFF_CELL_BAD_PTR);
@@ -57400,8 +57410,16 @@ mod fast_exec {
             {
                 a.test_rr(R11, R11);
                 let sk_pow = a.jcc8_start(CC_E);
+                a.cmp_ri(R11, POW_LUT_MAX as i32);
+                let sk_big = a.jcc8_start(CC_BE);
+                a.cvtsi2sd_xr64(0, R11);
+                a.divsd_xm(0, R10, OFF_SH_F200);
+                a.divsd_xm(0, R10, OFF_SH_F30);
+                let sk_add = a.jmp8_start();
+                a.jcc8_end(sk_big);
                 a.mov_rm(R8, R10, OFF_SH_POW_LUT);
                 a.movsd_xm_sib(0, R8, R11, 3, 0);
+                a.jcc8_end(sk_add);
                 a.addsd_xm(0, RDI, off_sim_used_power);
                 a.movsd_mx(RDI, off_sim_used_power, 0);
                 a.jcc8_end(sk_pow);
@@ -57493,10 +57511,6 @@ mod fast_exec {
                 a.cmp8_m_i8(RDI, off_sim_paused, 0);
                 a.jcc(CC_NE, lbl_call_read_c_stub);
                 a.mov_rm(R11, R15, OFF_DRONE);
-                a.lea_r_disp(RAX, RBX, 1);
-                a.sub_rm(RAX, R11, off_drone_last);
-                a.cmp_ri(RAX, POW_LUT_MAX as i32);
-                a.jcc(CC_A, lbl_call_read_c_stub);
                 a.mov_rm(RAX, R11, off_drone_id);
                 a.cmp_ri(RAX, 64);
                 a.jcc(CC_AE, lbl_call_read_c_stub);
@@ -57753,10 +57767,6 @@ mod fast_exec {
                 a.cmp8_m_i8(RDI, off_sim_paused, 0);
                 a.jcc(CC_NE, lbl_call_read_c_stub);
                 a.mov_rm(R9, R15, OFF_DRONE);
-                a.lea_r_disp(RAX, RBX, 1);
-                a.sub_rm(RAX, R9, off_drone_last);
-                a.cmp_ri(RAX, POW_LUT_MAX as i32);
-                a.jcc(CC_A, lbl_call_read_c_stub);
                 a.mov_rr(RAX, RDX);
                 a.mov64_ri(R11, IMM_CONST | ((NS_ITEMS as u64) << 16));
                 a.sub_rr(RAX, R11);
@@ -57907,8 +57917,6 @@ mod fast_exec {
                 a.lea_r_disp(RAX, RBX, 200);
                 a.mov_rm(R11, R15, OFF_DRONE);
                 a.sub_rm(RAX, R11, off_drone_last);
-                a.cmp_ri(RAX, POW_LUT_MAX as i32);
-                a.jcc(CC_A, lbl_c);
                 a.mov_rm(R11, R11, off_drone_id);
                 a.cmp_ri(R11, 64);
                 a.jcc(CC_AE, lbl_c);
@@ -58109,11 +58117,19 @@ mod fast_exec {
                 a.mov_mr(R8, 0, RDX);
                 a.mov_mr(RCX, 0, RBX);
                 a.jcc8_end(sk_t0);
-                // Add POW_LUT[delta_p (R9)] to sim.used_power
+                // Add POW_LUT[delta_p (R9)] to sim.used_power (handles delta_p > POW_LUT_MAX natively!)
                 a.test_rr(R9, R9);
                 let sk_mp = a.jcc8_start(CC_E);
+                a.cmp_ri(R9, POW_LUT_MAX as i32);
+                let sk_mb = a.jcc8_start(CC_BE);
+                a.cvtsi2sd_xr64(0, R9);
+                a.divsd_xm(0, R10, OFF_SH_F200);
+                a.divsd_xm(0, R10, OFF_SH_F30);
+                let sk_ma = a.jmp8_start();
+                a.jcc8_end(sk_mb);
                 a.mov_rm(R8, R10, OFF_SH_POW_LUT);
                 a.movsd_xm_sib(0, R8, R9, 3, 0);
+                a.jcc8_end(sk_ma);
                 a.addsd_xm(0, RDI, off_sim_used_power);
                 a.movsd_mx(RDI, off_sim_used_power, 0);
                 a.jcc8_end(sk_mp);
