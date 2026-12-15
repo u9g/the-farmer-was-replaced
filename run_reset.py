@@ -928,8 +928,6 @@ def e_3_c0g_w(goal, per, cost, g0):
 			old_pno = pno
 			pno = t
 			g_now = num_items(ITEM_GOLD)
-			if g_now >= goal_h4:
-				fast_p = {}
 			if g_now >= gmin:
 				if g_now >= goal:
 					return 0
@@ -5330,6 +5328,7 @@ def wsub_job(i, d, goal):
 		step_m = mt + mg
 		g_g = goal - mg
 		g_half = goal - 9 * step_m
+		g_rp = goal - 4 * mt
 		chk_l1 = num_items(ITEM_WEIRD_SUBSTANCE) >= goal - 18 * step_m
 		if not st_t:
 			if g0:
@@ -5380,7 +5379,7 @@ def wsub_job(i, d, goal):
 				if loc_ws < g_half:
 					e_ws_run_nw(wst, hf)
 				else:
-					sk = (goal - 1 - loc_ws) // step_m
+					sk = (g_rp - 1 - loc_ws) // step_m
 					if sk > 0:
 						e_ws_run_nw(wst, hf[:sk])
 						rem_hf = hf[sk:]
@@ -5396,6 +5395,8 @@ def wsub_job(i, d, goal):
 								if loc_ws >= goal:
 									return 0
 								chk_g = True
+							elif loc_ws < g_rp:
+								plant(ENTITY_TREE)
 						move(mv)
 						if gc:
 							e_ws_gtog(wst, gc)
@@ -5546,7 +5547,7 @@ def sun_plant2(i, d, wet, b):
 		step_p = act_p * (ci * 2 / 9 + 7)
 		pl_per = act_p * 5.0
 	else:
-		step_p = act_p * (ci * 2 / 9 + 3)
+		step_p = act_p * (ci * 2 / 9 + 2)
 		pl_per = act_p * 2.6
 	if is_w3:
 		w3 = wet[3]
@@ -8848,10 +8849,10 @@ def mz_wait_md(goal, per, cost, g0):
 	home = MAZE_WAITING_TILE
 	hx = home % 16
 	hy = home // 16
-	hx_lo = hx - 6
-	hx_hi = hx + 6
-	hy_lo = hy - 6
-	hy_hi = hy + 6
+	hx_lo = hx - 5
+	hx_hi = hx + 5
+	hy_lo = hy - 5
+	hy_hi = hy + 5
 	prb = MAZE_WALLS_TO_CHECK
 	dmv, d2mv, tm, lim, gmin, own_t, own_s, cur, pref_t, goal_h, goal_h4, goal_h8, g_now, can_med, g20 = _free_slot_13(16, goal, per, g0, own, home, MAZE_CURRENT_TILE, None, None)
 	can_med = True
@@ -9050,7 +9051,7 @@ def mz_wait_md(goal, per, cost, g0):
 					if not go_for:
 						if hx_lo <= tx <= hx_hi and hy_lo <= ty <= hy_hi:
 							_dm = abs(tx - hx) + abs(ty - hy)
-							if 1 < _dm <= 6 and g_now < lim_h4:
+							if 1 < _dm <= 5 and g_now < lim_h4:
 								_bn = -1
 								_bl = 6
 								if 0 < tx < 15:
@@ -9191,10 +9192,10 @@ def mz_wait_md(goal, per, cost, g0):
 										home = med_best_v
 										hx = home % 16
 										hy = home // 16
-										hx_lo = hx - 6
-										hx_hi = hx + 6
-										hy_lo = hy - 6
-										hy_hi = hy + 6
+										hx_lo = hx - 5
+										hx_hi = hx + 5
+										hy_lo = hy - 5
+										hy_hi = hy + 5
 										MAZE_WAITING_TILE = home
 										paths = med_np
 										MAZE_SHORTEST_PATHS = paths
