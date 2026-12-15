@@ -599,13 +599,25 @@ struct SysRandom {
 
 impl SysRandom {
     fn new(seed: i32) -> SysRandom {
+        #[cfg(target_arch = "x86_64")]
+        if fast_exec::fe_has_avx2_bmi() {
+            return unsafe { Self::new_avx2(seed) };
+        }
+        Self::new_scalar(seed)
+    }
+
+    fn new_scalar(seed: i32) -> SysRandom {
         let mut sa = [0i32; 64];
         let subtraction = if seed == i32::MIN { i32::MAX } else { seed.abs() };
         let mut mj = 161803398i32.wrapping_sub(subtraction);
         sa[55] = mj;
         let mut mk = 1i32;
-        for i in 1..55 {
-            let ii = (21 * i) % 55;
+        let mut ii = 0usize;
+        for _ in 1..55 {
+            ii += 21;
+            if ii >= 55 {
+                ii -= 55;
+            }
             sa[ii] = mk;
             mk = mj.wrapping_sub(mk);
             if mk < 0 {
@@ -615,13 +627,243 @@ impl SysRandom {
         }
         for _ in 1..5 {
             for i in 1..56 {
-                sa[i] = sa[i].wrapping_sub(sa[1 + (i + 30) % 55]);
+                let j = if i + 31 <= 55 { i + 31 } else { i - 24 };
+                sa[i] = sa[i].wrapping_sub(sa[j]);
                 if sa[i] < 0 {
                     sa[i] = sa[i].wrapping_add(i32::MAX);
                 }
             }
         }
         SysRandom { seed_array: sa, inext: 0, inextp: 21 }
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    #[target_feature(enable = "avx2")]
+    #[inline(always)]
+    unsafe fn init_regs_avx2(seed: i32) -> [std::arch::x86_64::__m256i; 7] {
+        use std::arch::x86_64::*;
+        let mut sa = [0i32; 64];
+        let subtraction = if seed == i32::MIN { i32::MAX } else { seed.abs() };
+        let mut mj = 161803398i32.wrapping_sub(subtraction);
+        sa[55] = mj;
+        let mut mk = 1i32;
+        let mut ii = 0usize;
+        for _ in 1..55 {
+            ii += 21;
+            if ii >= 55 {
+                ii -= 55;
+            }
+            *sa.get_unchecked_mut(ii) = mk;
+            mk = mj.wrapping_sub(mk);
+            mk = mk.wrapping_add((mk >> 31) & i32::MAX);
+            mj = *sa.get_unchecked(ii);
+        }
+        let p = sa.as_ptr();
+        let mut r0 = _mm256_loadu_si256(p.add(1) as *const __m256i);
+        let mut r1 = _mm256_loadu_si256(p.add(9) as *const __m256i);
+        let mut r2 = _mm256_loadu_si256(p.add(17) as *const __m256i);
+        let mut r3 = _mm256_loadu_si256(p.add(25) as *const __m256i);
+        let mut r4 = _mm256_loadu_si256(p.add(33) as *const __m256i);
+        let mut r5 = _mm256_loadu_si256(p.add(41) as *const __m256i);
+        let mut r6 = _mm256_loadu_si256(p.add(49) as *const __m256i);
+        let v_max = _mm256_set1_epi32(i32::MAX);
+        macro_rules! sub_mod8_exact {
+            ($va:expr, $vb:expr) => {{
+                let d = _mm256_sub_epi32($va, $vb);
+                _mm256_add_epi32(d, _mm256_and_si256(_mm256_srai_epi32::<31>(d), v_max))
+            }};
+        }
+        for _ in 0..4 {
+            let b0 = _mm256_alignr_epi8::<12>(r4, _mm256_permute2x128_si256::<0x21>(r3, r4));
+            r0 = sub_mod8_exact!(r0, b0);
+            let b1 = _mm256_alignr_epi8::<12>(r5, _mm256_permute2x128_si256::<0x21>(r4, r5));
+            r1 = sub_mod8_exact!(r1, b1);
+            let b2 = _mm256_alignr_epi8::<12>(r6, _mm256_permute2x128_si256::<0x21>(r5, r6));
+            r2 = sub_mod8_exact!(r2, b2);
+            r3 = sub_mod8_exact!(r3, r0);
+            r4 = sub_mod8_exact!(r4, r1);
+            r5 = sub_mod8_exact!(r5, r2);
+            r6 = sub_mod8_exact!(r6, r3);
+        }
+        [r0, r1, r2, r3, r4, r5, r6]
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    #[target_feature(enable = "avx2")]
+    unsafe fn new_avx2(seed: i32) -> SysRandom {
+        use std::arch::x86_64::*;
+        let [r0, r1, r2, r3, r4, r5, r6] = Self::init_regs_avx2(seed);
+        let mut sa = [0i32; 64];
+        let p = sa.as_mut_ptr();
+        _mm256_storeu_si256(p.add(1) as *mut __m256i, r0);
+        _mm256_storeu_si256(p.add(9) as *mut __m256i, r1);
+        _mm256_storeu_si256(p.add(17) as *mut __m256i, r2);
+        _mm256_storeu_si256(p.add(25) as *mut __m256i, r3);
+        _mm256_storeu_si256(p.add(33) as *mut __m256i, r4);
+        _mm256_storeu_si256(p.add(41) as *mut __m256i, r5);
+        _mm256_storeu_si256(p.add(49) as *mut __m256i, r6);
+        *p.add(56) = 0;
+        SysRandom { seed_array: sa, inext: 0, inextp: 21 }
+    }
+
+    /// Generate 8 independent 16-byte blocks from a freshly seeded `SysRandom::new(seed)`
+    /// entirely in AVX2 registers, then hash all 8 simultaneously with 8-wide AVX2 SHA-256,
+    /// and initialize all 8 crop `SysRandom` instances in parallel via 8-wide AVX2!
+    #[cfg(target_arch = "x86_64")]
+    #[target_feature(enable = "avx2")]
+    unsafe fn init_8_crop_rngs_avx2(seed: i32) -> [SysRandom; 8] {
+        use std::arch::x86_64::*;
+        let [mut r0, mut r1, mut r2, mut r3, mut r4, mut r5, mut r6] = Self::init_regs_avx2(seed);
+        let v_max = _mm256_set1_epi32(i32::MAX);
+        let shuf = _mm256_setr_epi8(
+            0, 4, 8, 12, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+            0, 4, 8, 12, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+        );
+        macro_rules! sub_nb8 {
+            ($va:expr, $vb:expr) => {{
+                let d0 = _mm256_sub_epi32($va, $vb);
+                let d = _mm256_add_epi32(d0, _mm256_cmpeq_epi32(d0, v_max));
+                _mm256_add_epi32(d, _mm256_and_si256(_mm256_srai_epi32::<31>(d), v_max))
+            }};
+        }
+        macro_rules! store8_bytes {
+            ($v:expr, $dst:expr) => {{
+                let p = _mm256_shuffle_epi8($v, shuf);
+                std::ptr::write_unaligned($dst as *mut u32, _mm_cvtsi128_si32(_mm256_castsi256_si128(p)) as u32);
+                std::ptr::write_unaligned(($dst).add(4) as *mut u32, _mm_cvtsi128_si32(_mm256_extracti128_si256::<1>(p)) as u32);
+            }};
+        }
+        let mut buf = [0u8; 136];
+        let bp = buf.as_mut_ptr();
+        // Two full 55-draw passes -> buf[0..110]
+        for pass in 0..2usize {
+            let base = bp.add(pass * 55);
+            let vb0 = _mm256_alignr_epi8::<4>(r3, _mm256_permute2x128_si256::<0x21>(r2, r3));
+            r0 = sub_nb8!(r0, vb0);
+            store8_bytes!(r0, base);
+            let vb1 = _mm256_alignr_epi8::<4>(r4, _mm256_permute2x128_si256::<0x21>(r3, r4));
+            r1 = sub_nb8!(r1, vb1);
+            store8_bytes!(r1, base.add(8));
+            let vb2 = _mm256_alignr_epi8::<4>(r5, _mm256_permute2x128_si256::<0x21>(r4, r5));
+            r2 = sub_nb8!(r2, vb2);
+            store8_bytes!(r2, base.add(16));
+            let vb3 = _mm256_alignr_epi8::<4>(r6, _mm256_permute2x128_si256::<0x21>(r5, r6));
+            r3 = sub_nb8!(r3, vb3);
+            store8_bytes!(r3, base.add(24));
+            let vb4 = _mm256_alignr_epi8::<8>(r0, _mm256_permute2x128_si256::<0x21>(_mm256_slli_si256::<4>(r6), r0));
+            r4 = sub_nb8!(r4, vb4);
+            store8_bytes!(r4, base.add(32));
+            let vb5 = _mm256_alignr_epi8::<8>(r1, _mm256_permute2x128_si256::<0x21>(r0, r1));
+            r5 = sub_nb8!(r5, vb5);
+            store8_bytes!(r5, base.add(40));
+            let vb6 = _mm256_alignr_epi8::<8>(r2, _mm256_permute2x128_si256::<0x21>(r1, r2));
+            r6 = sub_nb8!(r6, vb6);
+            store8_bytes!(r6, base.add(48));
+        }
+        // Final 18 draws -> buf[110..128]
+        {
+            let base = bp.add(110);
+            let vb0 = _mm256_alignr_epi8::<4>(r3, _mm256_permute2x128_si256::<0x21>(r2, r3));
+            r0 = sub_nb8!(r0, vb0);
+            store8_bytes!(r0, base);
+            let vb1 = _mm256_alignr_epi8::<4>(r4, _mm256_permute2x128_si256::<0x21>(r3, r4));
+            r1 = sub_nb8!(r1, vb1);
+            store8_bytes!(r1, base.add(8));
+            let vb2 = _mm256_alignr_epi8::<4>(r5, _mm256_permute2x128_si256::<0x21>(r4, r5));
+            r2 = sub_nb8!(r2, vb2);
+            store8_bytes!(r2, base.add(16));
+        }
+        let seeds = sha256_16bytes_8x_avx2(bp);
+        Self::new_8x_avx2(seeds)
+    }
+
+    /// Initialize 8 independent `SysRandom` generators simultaneously across 8 AVX2 lanes!
+    #[cfg(target_arch = "x86_64")]
+    #[target_feature(enable = "avx2")]
+    unsafe fn new_8x_avx2(seeds: [i32; 8]) -> [SysRandom; 8] {
+        use std::arch::x86_64::*;
+        let v_max = _mm256_set1_epi32(i32::MAX);
+        macro_rules! sub_mod8_exact {
+            ($va:expr, $vb:expr) => {{
+                let d = _mm256_sub_epi32($va, $vb);
+                _mm256_add_epi32(d, _mm256_and_si256(_mm256_srai_epi32::<31>(d), v_max))
+            }};
+        }
+        let v_seed = _mm256_loadu_si256(seeds.as_ptr() as *const __m256i);
+        let v_sub = _mm256_min_epu32(_mm256_abs_epi32(v_seed), v_max);
+        let mut mj = _mm256_sub_epi32(_mm256_set1_epi32(161803398), v_sub);
+        let mut sa = [_mm256_setzero_si256(); 57];
+        *sa.get_unchecked_mut(55) = mj;
+        let mut mk = _mm256_set1_epi32(1);
+        let mut ii = 0usize;
+        for _ in 1..55 {
+            ii += 21;
+            if ii >= 55 {
+                ii -= 55;
+            }
+            *sa.get_unchecked_mut(ii) = mk;
+            mk = sub_mod8_exact!(mj, mk);
+            mj = *sa.get_unchecked(ii);
+        }
+        for _ in 0..4 {
+            for i in 1..=24 {
+                let va = *sa.get_unchecked(i);
+                let vb = *sa.get_unchecked(i + 31);
+                *sa.get_unchecked_mut(i) = sub_mod8_exact!(va, vb);
+            }
+            for i in 25..=55 {
+                let va = *sa.get_unchecked(i);
+                let vb = *sa.get_unchecked(i - 24);
+                *sa.get_unchecked_mut(i) = sub_mod8_exact!(va, vb);
+            }
+        }
+        let mut out = [
+            SysRandom { seed_array: [0; 64], inext: 0, inextp: 21 },
+            SysRandom { seed_array: [0; 64], inext: 0, inextp: 21 },
+            SysRandom { seed_array: [0; 64], inext: 0, inextp: 21 },
+            SysRandom { seed_array: [0; 64], inext: 0, inextp: 21 },
+            SysRandom { seed_array: [0; 64], inext: 0, inextp: 21 },
+            SysRandom { seed_array: [0; 64], inext: 0, inextp: 21 },
+            SysRandom { seed_array: [0; 64], inext: 0, inextp: 21 },
+            SysRandom { seed_array: [0; 64], inext: 0, inextp: 21 },
+        ];
+        // Transpose 7 groups of 8 rows: sa[1..9], sa[9..17], ..., sa[49..57] (sa[56] is 0)
+        for g in 0..7usize {
+            let base = 1 + g * 8;
+            let t0 = *sa.get_unchecked(base);
+            let t1 = *sa.get_unchecked(base + 1);
+            let t2 = *sa.get_unchecked(base + 2);
+            let t3 = *sa.get_unchecked(base + 3);
+            let t4 = *sa.get_unchecked(base + 4);
+            let t5 = *sa.get_unchecked(base + 5);
+            let t6 = *sa.get_unchecked(base + 6);
+            let t7 = *sa.get_unchecked(base + 7);
+            let u0 = _mm256_unpacklo_epi32(t0, t1);
+            let u1 = _mm256_unpackhi_epi32(t0, t1);
+            let u2 = _mm256_unpacklo_epi32(t2, t3);
+            let u3 = _mm256_unpackhi_epi32(t2, t3);
+            let u4 = _mm256_unpacklo_epi32(t4, t5);
+            let u5 = _mm256_unpackhi_epi32(t4, t5);
+            let u6 = _mm256_unpacklo_epi32(t6, t7);
+            let u7 = _mm256_unpackhi_epi32(t6, t7);
+            let v0 = _mm256_unpacklo_epi64(u0, u2);
+            let v1 = _mm256_unpackhi_epi64(u0, u2);
+            let v2 = _mm256_unpacklo_epi64(u1, u3);
+            let v3 = _mm256_unpackhi_epi64(u1, u3);
+            let v4 = _mm256_unpacklo_epi64(u4, u6);
+            let v5 = _mm256_unpackhi_epi64(u4, u6);
+            let v6 = _mm256_unpacklo_epi64(u5, u7);
+            let v7 = _mm256_unpackhi_epi64(u5, u7);
+            _mm256_storeu_si256(out.get_unchecked_mut(0).seed_array.as_mut_ptr().add(base) as *mut __m256i, _mm256_permute2x128_si256::<0x20>(v0, v4));
+            _mm256_storeu_si256(out.get_unchecked_mut(1).seed_array.as_mut_ptr().add(base) as *mut __m256i, _mm256_permute2x128_si256::<0x20>(v1, v5));
+            _mm256_storeu_si256(out.get_unchecked_mut(2).seed_array.as_mut_ptr().add(base) as *mut __m256i, _mm256_permute2x128_si256::<0x20>(v2, v6));
+            _mm256_storeu_si256(out.get_unchecked_mut(3).seed_array.as_mut_ptr().add(base) as *mut __m256i, _mm256_permute2x128_si256::<0x20>(v3, v7));
+            _mm256_storeu_si256(out.get_unchecked_mut(4).seed_array.as_mut_ptr().add(base) as *mut __m256i, _mm256_permute2x128_si256::<0x31>(v0, v4));
+            _mm256_storeu_si256(out.get_unchecked_mut(5).seed_array.as_mut_ptr().add(base) as *mut __m256i, _mm256_permute2x128_si256::<0x31>(v1, v5));
+            _mm256_storeu_si256(out.get_unchecked_mut(6).seed_array.as_mut_ptr().add(base) as *mut __m256i, _mm256_permute2x128_si256::<0x31>(v2, v6));
+            _mm256_storeu_si256(out.get_unchecked_mut(7).seed_array.as_mut_ptr().add(base) as *mut __m256i, _mm256_permute2x128_si256::<0x31>(v3, v7));
+        }
+        out
     }
     #[inline(always)]
     fn internal_sample(&mut self) -> i32 {
@@ -815,16 +1057,21 @@ impl SysRandom {
         let mut ci = 0usize;
         let mut rem = n;
         let mut nh = 0usize;
+        #[cold]
+        #[inline(never)]
+        fn push_hit_overflow(overflow: &mut Vec<u16>, nh: usize, v: u16) {
+            if nh == 64 {
+                overflow.clear();
+            }
+            overflow.push(v);
+        }
         macro_rules! push_hit {
             ($v:expr) => {{
                 let v = $v;
                 if nh < 64 {
                     *out.get_unchecked_mut(nh) = v;
                 } else {
-                    if nh == 64 {
-                        overflow.clear();
-                    }
-                    overflow.push(v);
+                    push_hit_overflow(overflow, nh, v);
                 }
                 nh += 1;
             }};
@@ -842,23 +1089,23 @@ impl SysRandom {
                 r0 = sub_mod8!(r0, vb0);
                 let vb1 = _mm256_alignr_epi8::<4>(r4, _mm256_permute2x128_si256::<0x21>(r3, r4));
                 r1 = sub_mod8!(r1, vb1);
+                let m01 = _mm256_min_epi32(r0, r1);
                 let vb2 = _mm256_alignr_epi8::<4>(r5, _mm256_permute2x128_si256::<0x21>(r4, r5));
                 r2 = sub_mod8!(r2, vb2);
                 let vb3 = _mm256_alignr_epi8::<4>(r6, _mm256_permute2x128_si256::<0x21>(r5, r6));
                 r3 = sub_mod8!(r3, vb3);
+                let m03 = _mm256_min_epi32(m01, _mm256_min_epi32(r2, r3));
                 let vb4 = _mm256_alignr_epi8::<8>(r0, _mm256_permute2x128_si256::<0x21>(_mm256_slli_si256::<4>(r6), r0));
                 r4 = sub_mod8!(r4, vb4);
                 let vb5 = _mm256_alignr_epi8::<8>(r1, _mm256_permute2x128_si256::<0x21>(r0, r1));
                 r5 = sub_mod8!(r5, vb5);
+                let m45 = _mm256_min_epi32(r4, r5);
                 let vb6 = _mm256_alignr_epi8::<8>(r2, _mm256_permute2x128_si256::<0x21>(r1, r2));
                 r6 = sub_mod8!(r6, vb6);
-                let m01 = _mm256_min_epi32(r0, r1);
-                let m23 = _mm256_min_epi32(r2, r3);
-                let m45 = _mm256_min_epi32(r4, r5);
-                let m05 = _mm256_min_epi32(_mm256_min_epi32(m01, m23), m45);
-                let any05 = _mm256_movemask_ps(_mm256_castsi256_ps(_mm256_cmpgt_epi32(v_thresh, m05))) as u32;
-                let m6 = (_mm256_movemask_ps(_mm256_castsi256_ps(_mm256_cmpgt_epi32(v_thresh, r6))) as u32) & 0x7f;
-                if (any05 | m6) != 0 {
+                let m46 = _mm256_min_epi32(m45, _mm256_blend_epi32::<0x80>(r6, v_max));
+                let mall = _mm256_min_epi32(m03, m46);
+                if _mm256_movemask_ps(_mm256_castsi256_ps(_mm256_cmpgt_epi32(v_thresh, mall))) != 0 {
+                    let m6 = (_mm256_movemask_ps(_mm256_castsi256_ps(_mm256_cmpgt_epi32(v_thresh, r6))) as u32) & 0x7f;
                     let mut m55 = (_mm256_movemask_ps(_mm256_castsi256_ps(_mm256_cmpgt_epi32(v_thresh, r0))) as u64)
                         | ((_mm256_movemask_ps(_mm256_castsi256_ps(_mm256_cmpgt_epi32(v_thresh, r1))) as u64) << 8)
                         | ((_mm256_movemask_ps(_mm256_castsi256_ps(_mm256_cmpgt_epi32(v_thresh, r2))) as u64) << 16)
@@ -2063,6 +2310,99 @@ fn just_sha256_it(random: &mut SysRandom) -> i32 {
     let mut buffer = [0u8; 16];
     random.next_bytes(&mut buffer);
     sha256_16bytes(buffer)
+}
+
+/// 8-wide AVX2 single-block SHA-256 for 8 independent 16-byte inputs (`buf[0..128]`),
+/// bit-exact with calling `sha256_16bytes(buf[k*16..k*16+16])` for `k in 0..8`.
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn sha256_16bytes_8x_avx2(buf: *const u8) -> [i32; 8] {
+    use std::arch::x86_64::*;
+    const K: [u32; 64] = [
+        0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5, 0xd807aa98,
+        0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174, 0xe49b69c1, 0xefbe4786,
+        0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da, 0x983e5152, 0xa831c66d, 0xb00327c8,
+        0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967, 0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13,
+        0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85, 0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819,
+        0xd6990624, 0xf40e3585, 0x106aa070, 0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a,
+        0x5b9cca4f, 0x682e6ff3, 0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7,
+        0xc67178f2,
+    ];
+    let bswap = _mm256_setr_epi8(
+        3, 2, 1, 0, 7, 6, 5, 4, 11, 10, 9, 8, 15, 14, 13, 12,
+        3, 2, 1, 0, 7, 6, 5, 4, 11, 10, 9, 8, 15, 14, 13, 12,
+    );
+    // Load 8 x 16B inputs (4 x 256-bit loads), byte-swap each u32 to big-endian word, and transpose 4x8 -> w[0..4]!
+    let b04 = _mm256_shuffle_epi8(_mm256_inserti128_si256::<1>(_mm256_castsi128_si256(_mm_loadu_si128(buf as *const __m128i)), _mm_loadu_si128(buf.add(64) as *const __m128i)), bswap);
+    let b15 = _mm256_shuffle_epi8(_mm256_inserti128_si256::<1>(_mm256_castsi128_si256(_mm_loadu_si128(buf.add(16) as *const __m128i)), _mm_loadu_si128(buf.add(80) as *const __m128i)), bswap);
+    let b26 = _mm256_shuffle_epi8(_mm256_inserti128_si256::<1>(_mm256_castsi128_si256(_mm_loadu_si128(buf.add(32) as *const __m128i)), _mm_loadu_si128(buf.add(96) as *const __m128i)), bswap);
+    let b37 = _mm256_shuffle_epi8(_mm256_inserti128_si256::<1>(_mm256_castsi128_si256(_mm_loadu_si128(buf.add(48) as *const __m128i)), _mm_loadu_si128(buf.add(112) as *const __m128i)), bswap);
+    let t0 = _mm256_unpacklo_epi32(b04, b15);
+    let t1 = _mm256_unpackhi_epi32(b04, b15);
+    let t2 = _mm256_unpacklo_epi32(b26, b37);
+    let t3 = _mm256_unpackhi_epi32(b26, b37);
+    let mut w = [_mm256_setzero_si256(); 64];
+    *w.get_unchecked_mut(0) = _mm256_unpacklo_epi64(t0, t2);
+    *w.get_unchecked_mut(1) = _mm256_unpackhi_epi64(t0, t2);
+    *w.get_unchecked_mut(2) = _mm256_unpacklo_epi64(t1, t3);
+    *w.get_unchecked_mut(3) = _mm256_unpackhi_epi64(t1, t3);
+    *w.get_unchecked_mut(4) = _mm256_set1_epi32(0x8000_0000u32 as i32);
+    *w.get_unchecked_mut(15) = _mm256_set1_epi32(128);
+    macro_rules! rotr {
+        ($x:expr, $n:expr) => {{
+            _mm256_or_si256(_mm256_srli_epi32::<$n>($x), _mm256_slli_epi32::<{ 32 - $n }>($x))
+        }};
+    }
+    let mut i = 16usize;
+    while i < 64 {
+        let w15 = *w.get_unchecked(i - 15);
+        let w2 = *w.get_unchecked(i - 2);
+        let s0 = _mm256_xor_si256(_mm256_xor_si256(rotr!(w15, 7), rotr!(w15, 18)), _mm256_srli_epi32::<3>(w15));
+        let s1 = _mm256_xor_si256(_mm256_xor_si256(rotr!(w2, 17), rotr!(w2, 19)), _mm256_srli_epi32::<10>(w2));
+        let wi = _mm256_add_epi32(
+            _mm256_add_epi32(*w.get_unchecked(i - 16), s0),
+            _mm256_add_epi32(*w.get_unchecked(i - 7), s1),
+        );
+        *w.get_unchecked_mut(i) = wi;
+        i += 1;
+    }
+    let mut a = _mm256_set1_epi32(0x6a09e667u32 as i32);
+    let mut b = _mm256_set1_epi32(0xbb67ae85u32 as i32);
+    let mut c = _mm256_set1_epi32(0x3c6ef372u32 as i32);
+    let mut d = _mm256_set1_epi32(0xa54ff53au32 as i32);
+    let mut e = _mm256_set1_epi32(0x510e527fu32 as i32);
+    let mut f = _mm256_set1_epi32(0x9b05688cu32 as i32);
+    let mut g = _mm256_set1_epi32(0x1f83d9abu32 as i32);
+    let mut h = _mm256_set1_epi32(0x5be0cd19u32 as i32);
+    macro_rules! rnd8 {
+        ($a:ident,$b:ident,$c:ident,$d:ident,$e:ident,$f:ident,$g:ident,$h:ident,$idx:expr) => {{
+            let s1 = _mm256_xor_si256(_mm256_xor_si256(rotr!($e, 6), rotr!($e, 11)), rotr!($e, 25));
+            let ch = _mm256_xor_si256(_mm256_and_si256($e, $f), _mm256_andnot_si256($e, $g));
+            let kw = _mm256_add_epi32(_mm256_set1_epi32(*K.get_unchecked($idx) as i32), *w.get_unchecked($idx));
+            let t1 = _mm256_add_epi32(_mm256_add_epi32($h, s1), _mm256_add_epi32(ch, kw));
+            let s0 = _mm256_xor_si256(_mm256_xor_si256(rotr!($a, 2), rotr!($a, 13)), rotr!($a, 22));
+            let maj = _mm256_or_si256(_mm256_and_si256($a, _mm256_or_si256($b, $c)), _mm256_and_si256($b, $c));
+            $d = _mm256_add_epi32($d, t1);
+            $h = _mm256_add_epi32(t1, _mm256_add_epi32(s0, maj));
+        }};
+    }
+    let mut r = 0usize;
+    while r < 64 {
+        rnd8!(a, b, c, d, e, f, g, h, r);
+        rnd8!(h, a, b, c, d, e, f, g, r + 1);
+        rnd8!(g, h, a, b, c, d, e, f, r + 2);
+        rnd8!(f, g, h, a, b, c, d, e, r + 3);
+        rnd8!(e, f, g, h, a, b, c, d, r + 4);
+        rnd8!(d, e, f, g, h, a, b, c, r + 5);
+        rnd8!(c, d, e, f, g, h, a, b, r + 6);
+        rnd8!(b, c, d, e, f, g, h, a, r + 7);
+        r += 8;
+    }
+    let h0 = _mm256_add_epi32(_mm256_set1_epi32(0x6a09e667u32 as i32), a);
+    let res = _mm256_and_si256(_mm256_shuffle_epi8(h0, bswap), _mm256_set1_epi32(0x7FFF_FFFF));
+    let mut out = [0i32; 8];
+    _mm256_storeu_si256(out.as_mut_ptr() as *mut __m256i, res);
+    out
 }
 
 // Duration: nanoseconds as i64, with the same truncating arithmetic as the C# struct.
@@ -16475,16 +16815,47 @@ impl Drop for Sim {
 impl Sim {
     /// new Simulation(...) followed by new Farm(...)
     fn new(sh: Rc<Shared>, unlocks: &[String], items: Items, seed: i32, world_size_override: (i32, i32), max_drones_override: Option<i32>) -> Sim {
-        let mut random = SysRandom::new(seed);
-        let mut new_crop_random = || SysRandom::new(just_sha256_it(&mut random));
-        let random_various = new_crop_random();
-        let random_maze = new_crop_random();
-        let random_snake = new_crop_random();
-        let random_cactus = new_crop_random();
-        let random_sunflower = new_crop_random();
-        let random_pumpkin = new_crop_random();
-        let random_poly = new_crop_random();
-        let random_random = new_crop_random();
+        let [
+            random_various,
+            random_maze,
+            random_snake,
+            random_cactus,
+            random_sunflower,
+            random_pumpkin,
+            random_poly,
+            random_random,
+        ] = {
+            #[cfg(target_arch = "x86_64")]
+            if fast_exec::fe_has_avx2_bmi() {
+                unsafe { SysRandom::init_8_crop_rngs_avx2(seed) }
+            } else {
+                let mut random = SysRandom::new(seed);
+                [
+                    SysRandom::new(just_sha256_it(&mut random)),
+                    SysRandom::new(just_sha256_it(&mut random)),
+                    SysRandom::new(just_sha256_it(&mut random)),
+                    SysRandom::new(just_sha256_it(&mut random)),
+                    SysRandom::new(just_sha256_it(&mut random)),
+                    SysRandom::new(just_sha256_it(&mut random)),
+                    SysRandom::new(just_sha256_it(&mut random)),
+                    SysRandom::new(just_sha256_it(&mut random)),
+                ]
+            }
+            #[cfg(not(target_arch = "x86_64"))]
+            {
+                let mut random = SysRandom::new(seed);
+                [
+                    SysRandom::new(just_sha256_it(&mut random)),
+                    SysRandom::new(just_sha256_it(&mut random)),
+                    SysRandom::new(just_sha256_it(&mut random)),
+                    SysRandom::new(just_sha256_it(&mut random)),
+                    SysRandom::new(just_sha256_it(&mut random)),
+                    SysRandom::new(just_sha256_it(&mut random)),
+                    SysRandom::new(just_sha256_it(&mut random)),
+                    SysRandom::new(just_sha256_it(&mut random)),
+                ]
+            }
+        };
         let reused = SIM_BUFS_POOL.with(|cell| cell.borrow_mut().take());
         let (
             timers,
@@ -22069,6 +22440,9 @@ impl Sim {
                 let hits_buf = unsafe { &*hits_uninit.as_ptr() };
                 let is_even = (size & 1) == 0;
                 let half = (size >> 1) as usize;
+                let half_pow2 = is_even && half != 0 && (half & (half - 1)) == 0;
+                let half_sh = half.trailing_zeros();
+                let half_mask = half.wrapping_sub(1);
                 let szu = size as usize;
                 let c0 = if p0 == 0 { ((size + 1) >> 1) as usize } else { ((size - 1) >> 1) as usize };
                 for hi in 0..nh {
@@ -22079,7 +22453,13 @@ impl Sim {
                     };
                     let item = (hu & 3) as u8;
                     let pair_idx = hu >> 2;
-                    let (i, j) = if is_even {
+                    let (i, j) = if half_pow2 {
+                        let di = (pair_idx >> half_sh) as i32;
+                        let k = (pair_idx & half_mask) as i32;
+                        let i = corner.0 + di;
+                        let dj0 = (i + corner.1) & 1;
+                        (i, corner.1 + dj0 + k * 2)
+                    } else if is_even {
                         let di = (pair_idx / half) as i32;
                         let k = (pair_idx - (di as usize) * half) as i32;
                         let i = corner.0 + di;
@@ -46463,10 +46843,57 @@ mod fast_exec {
         }
     }
 
+    #[inline(always)]
+    fn stop_after_chunk_slice_hint(mops: &[(i64, i32)], rel_num: i64, cursor: &mut u32) -> i64 {
+        let len = mops.len();
+        if len != 0 {
+            let mut c = *cursor as usize;
+            if c < len {
+                if unsafe { mops.get_unchecked(c).0 } > rel_num {
+                    if c == 0 {
+                        return rel_num + 1;
+                    }
+                    let prev = unsafe { *mops.get_unchecked(c - 1) };
+                    if prev.0 <= rel_num {
+                        let op_after = prev.0 + (prev.1 as i64);
+                        return if op_after > rel_num { op_after } else { rel_num + 1 };
+                    }
+                    c = mops.partition_point(|&(op_before, _)| op_before <= rel_num);
+                } else {
+                    let lim = (c + 8).min(len);
+                    while c < lim && unsafe { mops.get_unchecked(c).0 } <= rel_num {
+                        c += 1;
+                    }
+                    if c == lim && c < len && unsafe { mops.get_unchecked(c).0 } <= rel_num {
+                        c += mops[c..].partition_point(|&(op_before, _)| op_before <= rel_num);
+                    }
+                }
+                *cursor = c as u32;
+            } else {
+                let last = unsafe { *mops.get_unchecked(len - 1) };
+                if last.0 <= rel_num {
+                    let op_after = last.0 + (last.1 as i64);
+                    return if op_after > rel_num { op_after } else { rel_num + 1 };
+                }
+                c = mops.partition_point(|&(op_before, _)| op_before <= rel_num);
+                *cursor = c as u32;
+            }
+            if c > 0 {
+                let (op_before, cost) = unsafe { *mops.get_unchecked(c - 1) };
+                let op_after = op_before + (cost as i64);
+                if op_after > rel_num {
+                    return op_after;
+                }
+            }
+        }
+        rel_num + 1
+    }
+
     pub struct PureReplay {
         pub entry: Rc<PureEntry>,
         pub start_op: i64,
         pub end_op: i64,
+        pub mop_cursor: u32,
     }
 
     pub struct ScalarLoopEntry {
@@ -46531,6 +46958,7 @@ mod fast_exec {
         pub start_op: i64,
         pub end_op: i64,
         pub dst: u16,
+        pub mop_cursor: u32,
     }
 
     pub struct PureRec {
@@ -47548,56 +47976,66 @@ mod fast_exec {
 
     /// Advance a synchronous pure-call or scalar-loop replay. Returns `true` if the drone finished
     /// this chunk (still mid-call, `drone.op > num`), or `false` if finished within `num`.
+    #[cold]
+    #[inline(never)]
+    fn finish_sync_replay(prog: &FProgram, drone: &mut FastDrone) {
+        let sr = drone.sync_replay.take().unwrap();
+        drone.pure_active = 0;
+        drone.op = sr.end_op;
+        let fp = drone.frames.last().unwrap().fp;
+        if let Some((le, glid, apply_outputs)) = sr.loop_entry {
+            drone.last_static = le.ret_last_static;
+            if apply_outputs {
+                let pl = &prog.pure_loops[glid as usize];
+                for (i, &r) in pl.live_out.iter().enumerate() {
+                    val_set(&mut drone.regs[fp + r as usize], le.outs[i]);
+                }
+            }
+        } else {
+            let entry = sr.entry.unwrap();
+            drone.last_static = entry.ret_last_static;
+            let ret_val = entry.apply_effects_and_ret(prog, drone);
+            val_set(&mut drone.regs[fp + sr.dst as usize], ret_val);
+        }
+        drone.ctx_dirty = true;
+    }
+
     #[inline(always)]
     fn step_sync_replay(prog: &FProgram, drone: &mut FastDrone, num: i64) -> bool {
-        let sr = drone.sync_replay.as_ref().unwrap();
+        let sr = drone.sync_replay.as_mut().unwrap();
         if sr.end_op > num {
             let rel_num = num - sr.start_op;
             let rel_next = if let Some((ref le, _, _)) = sr.loop_entry {
-                le.stop_after_chunk(rel_num)
+                stop_after_chunk_slice_hint(&le.multi_ops, rel_num, &mut sr.mop_cursor)
             } else {
-                sr.entry.as_ref().unwrap().stop_after_chunk(rel_num)
+                stop_after_chunk_slice_hint(&sr.entry.as_ref().unwrap().multi_ops, rel_num, &mut sr.mop_cursor)
             };
             drone.op = sr.start_op + rel_next;
             true
         } else {
-            let sr = drone.sync_replay.take().unwrap();
-            drone.pure_active = 0;
-            drone.op = sr.end_op;
-            let fp = drone.frames.last().unwrap().fp;
-            if let Some((le, glid, apply_outputs)) = sr.loop_entry {
-                drone.last_static = le.ret_last_static;
-                if apply_outputs {
-                    let pl = &prog.pure_loops[glid as usize];
-                    for (i, &r) in pl.live_out.iter().enumerate() {
-                        val_set(&mut drone.regs[fp + r as usize], le.outs[i]);
-                    }
-                }
-            } else {
-                let entry = sr.entry.unwrap();
-                drone.last_static = entry.ret_last_static;
-                let ret_val = entry.apply_effects_and_ret(prog, drone);
-                val_set(&mut drone.regs[fp + sr.dst as usize], ret_val);
-            }
-            drone.ctx_dirty = true;
+            finish_sync_replay(prog, drone);
             false
         }
     }
 
+    #[cold]
+    #[inline(never)]
+    fn finish_pure_replay(prog: &FProgram, drone: &mut FastDrone) {
+        let pr = drone.pure_replay.take().unwrap();
+        let ret_val = pr.entry.materialize_ret(prog);
+        drone.op = pr.end_op;
+        val_set(&mut drone.return_val, ret_val);
+        drone.pure_active = 0;
+    }
+
     #[inline(always)]
     fn step_pure_replay(prog: &FProgram, drone: &mut FastDrone, num: i64) {
-        let pr = drone.pure_replay.as_ref().unwrap();
+        let pr = drone.pure_replay.as_mut().unwrap();
         if pr.end_op <= num {
-            let end_op = pr.end_op;
-            let ret_val = pr.entry.materialize_ret(prog);
-            drone.op = end_op;
-            val_set(&mut drone.return_val, ret_val);
-            drone.pure_replay = None;
-            drone.pure_active = 0;
-            // Leave se_tag == SE_NONE and frames empty: next pass sets FastSE::Terminated!
+            finish_pure_replay(prog, drone);
         } else {
             let rel_num = num - pr.start_op;
-            let rel_next = pr.entry.stop_after_chunk(rel_num);
+            let rel_next = stop_after_chunk_slice_hint(&pr.entry.multi_ops, rel_num, &mut pr.mop_cursor);
             drone.op = pr.start_op + rel_next;
         }
     }
@@ -48624,7 +49062,7 @@ mod fast_exec {
                 lonly_flag: false,
                 anchor_flag: false,
                 jit_err: None,
-                pure_replay: Some(Box::new(PureReplay { entry, start_op, end_op })),
+                pure_replay: Some(Box::new(PureReplay { entry, start_op, end_op, mop_cursor: 0 })),
                 sync_replay: None,
                 pure_rec: None,
                 pure_rec_arg0: 0,
@@ -50632,12 +51070,12 @@ mod fast_exec {
     pub struct OvProfile {
         pub key: u64,
         pub covered_hi: i32,
-        pub n_mops: u8,            // 0..=4 valid; 255 = overflow/disabled
-        pub mops: [(i16, i16); 4], // sorted (op_before_rel, op_after_rel) for cost > 1 instructions
+        pub n_mops: u8,            // 0..=8 valid; 255 = overflow/disabled
+        pub mops: [(i16, i16); 8], // sorted (op_before_rel, op_after_rel) for cost > 1 instructions
     }
 
     impl OvProfile {
-        pub const EMPTY: OvProfile = OvProfile { key: 0, covered_hi: -1, n_mops: 0, mops: [(0, 0); 4] };
+        pub const EMPTY: OvProfile = OvProfile { key: 0, covered_hi: -1, n_mops: 0, mops: [(0, 0); 8] };
         #[inline(always)]
         pub fn lookup(&self, w: i32, max_rel: i32) -> i32 {
             let n = self.n_mops as usize;
@@ -50662,12 +51100,12 @@ mod fast_exec {
         active: bool,
         base_a: i64,
         n_mops: u8, // 255 = overflow/disabled
-        mops: [(i16, i16); 4],
+        mops: [(i16, i16); 8],
     }
 
     thread_local! {
         static OV_TRACE: Cell<OvTraceState> = const {
-            Cell::new(OvTraceState { active: false, base_a: 0, n_mops: 0, mops: [(0, 0); 4] })
+            Cell::new(OvTraceState { active: false, base_a: 0, n_mops: 0, mops: [(0, 0); 8] })
         };
     }
 
@@ -50681,7 +51119,7 @@ mod fast_exec {
             }
             let ob = op_before - st.base_a;
             let oa = ob + cost;
-            if ob < 0 || oa > i16::MAX as i64 || (st.n_mops as usize) >= 4 {
+            if ob < 0 || oa > i16::MAX as i64 || (st.n_mops as usize) >= 8 {
                 st.n_mops = 255;
             } else {
                 st.mops[st.n_mops as usize] = (ob as i16, oa as i16);
@@ -50731,7 +51169,7 @@ mod fast_exec {
         pub m_sleeper_dirty: u64,                     // drones < 64 whose cell_sleep_hot is ahead of FastDrone (synced lazily on wake/slow)
         pub m_sleep_non_pn1: u64,                     // drones < 64 in cell_sleep_hot with pn != 1 or cv/slow flags
         pub watch: Box<SleeperWatch>,                 // O(1) spatial + topic + item watch masks (pinned heap address for JitShared!)
-        pub ov_table: Box<[OvProfile; 128]>,          // analytical O(1) virtual-overshoot multi-op profiles keyed by ov_key (4KB)
+        pub ov_table: Box<[OvProfile; 128]>,          // analytical O(1) virtual-overshoot multi-op profiles keyed by ov_key (6KB)
         pub ov_memo: Box<[(u64, i32, i32); 1024]>,    // primary 4-insn direct (ov_key, w) -> s2_rel cache (16KB)
         pub over_mask: u64,                           // drones < 64 with virt_over != 0
         pub over_list: Vec<usize>,                    // drones >= 64 with virt_over != 0
@@ -50743,6 +51181,9 @@ mod fast_exec {
         pub waiting_scratch: Vec<(usize, i64, i64, i64, u8)>,
         pub jit_ctx: Box<jit::JitCtx>,
         pub ctxs: Box<[jit::JitCtx; 64]>,
+        pub ctxs_stale_mask: u64,
+        pub ctxs_used_mask: u64,
+        pub ov_dirty: bool,
         pub active_in_tls: bool,
     }
 
@@ -50886,20 +51327,28 @@ mod fast_exec {
                 fe.next_execution_time = now;
                 fe.watch.clear_cells();
                 fe.watch.clear_spin();
-                fe.ov_table.fill(OvProfile::EMPTY);
-                fe.ov_memo.fill((0, 0, 0));
+                if fe.ov_dirty {
+                    fe.ov_table.fill(OvProfile::EMPTY);
+                    fe.ov_memo.fill((0, 0, 0));
+                    fe.ov_dirty = false;
+                }
                 fe.sleepers_od = 0;
                 fe.sleeper_slot = [0xFF; 64];
                 fe.sleeper_ov_key = [0; 64];
                 fe.clear_maze_slot_drones();
                 fe.m_sleeper_dirty = 0;
-            fe.m_sleep_non_pn1 = 0;
+                fe.m_sleep_non_pn1 = 0;
                 fe.cell_sleepers_has_water = false;
                 fe.cell_sleepers_has_items = false;
                 fe.cell_sleepers_has_clock = false;
                 fe.over_mask = 0;
                 *fe.jit_ctx = jit::JitCtx::new_empty();
-                fe.ctxs.fill_with(jit::JitCtx::new_empty);
+                fe.ctxs_stale_mask |= fe.ctxs_used_mask;
+                fe.ctxs_used_mask = 1;
+                if (fe.ctxs_stale_mask & 1) != 0 {
+                    fe.ctxs[0] = jit::JitCtx::new_empty();
+                    fe.ctxs_stale_mask &= !1;
+                }
                 fe.active_in_tls = true;
                 return fe;
             }
@@ -50980,7 +51429,22 @@ mod fast_exec {
                 waiting_scratch: Vec::new(),
                 jit_ctx: Box::new(jit::JitCtx::new_empty()),
                 ctxs: Box::new(std::array::from_fn(|_| jit::JitCtx::new_empty())),
+                ctxs_stale_mask: 0,
+                ctxs_used_mask: 1,
+                ov_dirty: false,
                 active_in_tls: true,
+            }
+        }
+
+        #[inline(always)]
+        fn prepare_ctx_slot(&mut self, i: usize) {
+            if i < 64 {
+                let bit = 1u64 << i;
+                if (self.ctxs_stale_mask & bit) != 0 {
+                    unsafe { *self.ctxs.get_unchecked_mut(i) = jit::JitCtx::new_empty(); }
+                    self.ctxs_stale_mask &= !bit;
+                }
+                self.ctxs_used_mask |= bit;
             }
         }
 
@@ -59603,6 +60067,7 @@ mod fast_exec {
                             start_op: op,
                             end_op,
                             dst: 0,
+                            mop_cursor: 0,
                         }));
                         drone.pure_active = 2;
                         return 0;
@@ -59717,6 +60182,7 @@ mod fast_exec {
                     start_op,
                     end_op,
                     dst: 0,
+                    mop_cursor: 0,
                 }));
                 drone.pure_active = 2;
                 0
@@ -59875,6 +60341,7 @@ mod fast_exec {
                                             start_op: op_after_call,
                                             end_op,
                                             dst,
+                                            mop_cursor: 0,
                                         }));
                                         drone.pure_active = 2;
                                         return ptr::null();
@@ -74193,11 +74660,93 @@ mod fast_exec {
         }
 
         impl JitModule {
+            #[cfg(target_arch = "x86_64")]
+            #[target_feature(enable = "avx2")]
+            unsafe fn load_pc_offs_avx2(src: *const u32, dst: *mut u32, n: usize, hot_off: u32, cold_off: u32) {
+                use std::arch::x86_64::*;
+                let v_hot = _mm256_set1_epi32(hot_off as i32);
+                let v_cold = _mm256_set1_epi32(cold_off as i32);
+                let v_mask = _mm256_set1_epi32(0x7fff_ffffu32 as i32);
+                let v_zero = _mm256_setzero_si256();
+                let mut k = 0usize;
+                while k + 8 <= n {
+                    let raw = _mm256_loadu_si256(src.add(k) as *const __m256i);
+                    let is_cold = _mm256_cmpgt_epi32(v_zero, raw);
+                    let base = _mm256_blendv_epi8(v_hot, v_cold, is_cold);
+                    let abs = _mm256_add_epi32(base, _mm256_and_si256(raw, v_mask));
+                    _mm256_storeu_si256(dst.add(k) as *mut __m256i, abs);
+                    k += 8;
+                }
+                while k < n {
+                    let raw_off = src.add(k).read_unaligned().to_le();
+                    let abs = if (raw_off & 0x8000_0000) != 0 {
+                        cold_off.wrapping_add(raw_off & 0x7fff_ffff)
+                    } else {
+                        hot_off.wrapping_add(raw_off)
+                    };
+                    *dst.add(k) = abs;
+                    k += 1;
+                }
+            }
+
+            #[inline(always)]
+            unsafe fn apply_relocs_checked(
+                raw: &[u8],
+                dst: *mut u8,
+                sec_off: usize,
+                other_off: usize,
+                sec_len: usize,
+                stubs: &[usize],
+            ) -> bool {
+                let n_stubs = stubs.len();
+                let mut p = raw.as_ptr();
+                let end = p.add(raw.len());
+                while p < end {
+                    let w = (p as *const u32).read_unaligned().to_le();
+                    p = p.add(4);
+                    let pos = (w & 0x00ff_ffff) as usize;
+                    let tag = w >> 24;
+                    if tag < 0x80 {
+                        if pos + 4 > sec_len || (tag as usize) >= n_stubs {
+                            return false;
+                        }
+                        let target = *stubs.get_unchecked(tag as usize);
+                        let rel = (target as isize - ((sec_off + pos + 4) as isize)) as i32;
+                        (dst.add(pos) as *mut i32).write_unaligned(rel.to_le());
+                    } else if tag < 0xFE {
+                        let hid = (tag - 0x80) as usize;
+                        if pos + 8 > sec_len || hid >= JIT_HELPER_COUNT as usize {
+                            return false;
+                        }
+                        let addr = jit_helper_addr(hid as u8) as u64;
+                        (dst.add(pos) as *mut u64).write_unaligned(addr.to_le());
+                    } else {
+                        if p >= end || pos + 4 > sec_len {
+                            return false;
+                        }
+                        let tgt = (p as *const u32).read_unaligned().to_le() as usize;
+                        p = p.add(4);
+                        let target = if tag == 0xFE {
+                            if tgt >= n_stubs {
+                                return false;
+                            }
+                            *stubs.get_unchecked(tgt)
+                        } else {
+                            other_off + tgt
+                        };
+                        let rel = (target as isize - ((sec_off + pos + 4) as isize)) as i32;
+                        (dst.add(pos) as *mut i32).write_unaligned(rel.to_le());
+                    }
+                }
+                true
+            }
+
             fn try_load_cached_fn(&self, prog: &FProgram, fid: u32, dc: &JitDiskCache) -> bool {
                 let Some(rec) = jit_cache::raw_record(dc, fid) else { return false };
                 if rec.len() < 32 { return false; }
+                let rp = rec.as_ptr();
                 let r32 = |off: usize| -> u32 {
-                    u32::from_le_bytes([rec[off], rec[off + 1], rec[off + 2], rec[off + 3]])
+                    unsafe { (rp.add(off) as *const u32).read_unaligned().to_le() }
                 };
                 let hot_len = r32(8) as usize;
                 let cold_len = r32(12) as usize;
@@ -74230,40 +74779,6 @@ mod fast_exec {
                 let hr_end = match cur.checked_add(hr_bytes) { Some(v) if v == rec.len() => v, _ => return false };
                 let hr_raw = unsafe { rec.get_unchecked(cur..hr_end) };
 
-                // Validate compact relocation bounds before touching executable arena
-                let n_stubs = self.stub_labels.len();
-                let validate_relocs = |raw: &[u8], sec_len: usize| -> bool {
-                    let mut o = 0usize;
-                    let len = raw.len();
-                    while o < len {
-                        let w = u32::from_le_bytes([raw[o], raw[o + 1], raw[o + 2], raw[o + 3]]);
-                        o += 4;
-                        let pos = (w & 0x00ff_ffff) as usize;
-                        let tag = w >> 24;
-                        if tag < 0x80 {
-                            if pos + 4 > sec_len || (tag as usize) >= n_stubs { return false; }
-                        } else if tag < 0xFE {
-                            let hid = (tag - 0x80) as usize;
-                            if pos + 8 > sec_len || hid >= JIT_HELPER_COUNT as usize { return false; }
-                        } else if tag == 0xFE {
-                            if o + 4 > len { return false; }
-                            let tgt = u32::from_le_bytes([raw[o], raw[o + 1], raw[o + 2], raw[o + 3]]) as usize;
-                            o += 4;
-                            if pos + 4 > sec_len || tgt >= n_stubs { return false; }
-                        } else {
-                            if o + 4 > len { return false; }
-                            o += 4;
-                            if pos + 4 > sec_len { return false; }
-                        }
-                    }
-                    true
-                };
-                if !validate_relocs(hrel_raw, hot_len)
-                    || !validate_relocs(crel_raw, cold_len)
-                {
-                    return false;
-                }
-
                 let (hot_off, cold_off) = {
                     let mut cursors = self.compile_lock.lock().unwrap();
                     let ho = cursors.hot;
@@ -74281,105 +74796,56 @@ mod fast_exec {
                 } else {
                     0
                 };
-                let mut entry_off = 0usize;
-                let mut pc0_off = 0usize;
-                unsafe {
+                let (pc0_off, entry_off) = unsafe {
                     let hot_dst = self.mem.add(hot_off);
                     ptr::copy_nonoverlapping(hot_bytes.as_ptr(), hot_dst, hot_len);
-                    {
-                        let mut o = 0usize;
-                        let rlen = hrel_raw.len();
-                        while o < rlen {
-                            let w = u32::from_le_bytes([
-                                *hrel_raw.get_unchecked(o),
-                                *hrel_raw.get_unchecked(o + 1),
-                                *hrel_raw.get_unchecked(o + 2),
-                                *hrel_raw.get_unchecked(o + 3),
-                            ]);
-                            o += 4;
-                            let pos = (w & 0x00ff_ffff) as usize;
-                            let tag = w >> 24;
-                            if tag < 0x80 {
-                                let target = *self.stub_labels.get_unchecked(tag as usize);
-                                let rel = (target as isize - ((hot_off + pos + 4) as isize)) as i32;
-                                ptr::copy_nonoverlapping(rel.to_le_bytes().as_ptr(), hot_dst.add(pos), 4);
-                            } else if tag < 0xFE {
-                                let addr = jit_helper_addr((tag - 0x80) as u8) as u64;
-                                ptr::copy_nonoverlapping(addr.to_le_bytes().as_ptr(), hot_dst.add(pos), 8);
-                            } else {
-                                let tgt = u32::from_le_bytes([
-                                    *hrel_raw.get_unchecked(o),
-                                    *hrel_raw.get_unchecked(o + 1),
-                                    *hrel_raw.get_unchecked(o + 2),
-                                    *hrel_raw.get_unchecked(o + 3),
-                                ]) as usize;
-                                o += 4;
-                                let target = if tag == 0xFE { *self.stub_labels.get_unchecked(tgt) } else { cold_off + tgt };
-                                let rel = (target as isize - ((hot_off + pos + 4) as isize)) as i32;
-                                ptr::copy_nonoverlapping(rel.to_le_bytes().as_ptr(), hot_dst.add(pos), 4);
-                            }
-                        }
+                    if !Self::apply_relocs_checked(hrel_raw, hot_dst, hot_off, cold_off, hot_len, &self.stub_labels) {
+                        return false;
                     }
                     if cold_len > 0 {
                         let cold_dst = self.mem.add(cold_off);
                         ptr::copy_nonoverlapping(cold_bytes.as_ptr(), cold_dst, cold_len);
-                        let mut o = 0usize;
-                        let rlen = crel_raw.len();
-                        while o < rlen {
-                            let w = u32::from_le_bytes([
-                                *crel_raw.get_unchecked(o),
-                                *crel_raw.get_unchecked(o + 1),
-                                *crel_raw.get_unchecked(o + 2),
-                                *crel_raw.get_unchecked(o + 3),
-                            ]);
-                            o += 4;
-                            let pos = (w & 0x00ff_ffff) as usize;
-                            let tag = w >> 24;
-                            if tag < 0x80 {
-                                let target = *self.stub_labels.get_unchecked(tag as usize);
-                                let rel = (target as isize - ((cold_off + pos + 4) as isize)) as i32;
-                                ptr::copy_nonoverlapping(rel.to_le_bytes().as_ptr(), cold_dst.add(pos), 4);
-                            } else if tag < 0xFE {
-                                let addr = jit_helper_addr((tag - 0x80) as u8) as u64;
-                                ptr::copy_nonoverlapping(addr.to_le_bytes().as_ptr(), cold_dst.add(pos), 8);
-                            } else {
-                                let tgt = u32::from_le_bytes([
-                                    *crel_raw.get_unchecked(o),
-                                    *crel_raw.get_unchecked(o + 1),
-                                    *crel_raw.get_unchecked(o + 2),
-                                    *crel_raw.get_unchecked(o + 3),
-                                ]) as usize;
-                                o += 4;
-                                let target = if tag == 0xFE { *self.stub_labels.get_unchecked(tgt) } else { hot_off + tgt };
-                                let rel = (target as isize - ((cold_off + pos + 4) as isize)) as i32;
-                                ptr::copy_nonoverlapping(rel.to_le_bytes().as_ptr(), cold_dst.add(pos), 4);
-                            }
+                        if !Self::apply_relocs_checked(crel_raw, cold_dst, cold_off, hot_off, cold_len, &self.stub_labels) {
+                            return false;
                         }
                     }
                     let base = *self.fn_base.get_unchecked(fid as usize) as usize;
+                    let dst_pco = self.pc_offs.as_ptr().add(base) as *mut u32;
+                    let src_pco = pco_raw.as_ptr() as *const u32;
+                    #[cfg(target_arch = "x86_64")]
+                    if fe_has_avx2_bmi() {
+                        Self::load_pc_offs_avx2(src_pco, dst_pco, n_pc_offs, hot_off as u32, cold_off as u32);
+                    } else {
+                        for k in 0..n_pc_offs {
+                            let raw_off = src_pco.add(k).read_unaligned().to_le();
+                            let abs = if (raw_off & 0x8000_0000) != 0 {
+                                (cold_off as u32) + (raw_off & 0x7fff_ffff)
+                            } else {
+                                (hot_off as u32) + raw_off
+                            };
+                            *dst_pco.add(k) = abs;
+                        }
+                    }
+                    #[cfg(not(target_arch = "x86_64"))]
                     for k in 0..n_pc_offs {
-                        let o = k * 4;
-                        let raw_off = u32::from_le_bytes([pco_raw[o], pco_raw[o + 1], pco_raw[o + 2], pco_raw[o + 3]]);
+                        let raw_off = src_pco.add(k).read_unaligned().to_le();
                         let abs = if (raw_off & 0x8000_0000) != 0 {
                             (cold_off as u32) + (raw_off & 0x7fff_ffff)
                         } else {
                             (hot_off as u32) + raw_off
                         };
-                        if k == 0 {
-                            pc0_off = abs as usize;
-                        }
-                        if k == entry_pc {
-                            entry_off = abs as usize;
-                        }
-                        *(*self.pc_offs.get_unchecked(base + k)).get() = abs;
+                        *dst_pco.add(k) = abs;
                     }
+                    let p0 = if n_pc_offs > 0 { *dst_pco as usize } else { 0 };
+                    let ep = if entry_pc < n_pc_offs { *dst_pco.add(entry_pc) as usize } else { 0 };
                     let mut hregs_v: Vec<u16> = Vec::with_capacity(n_hregs);
                     if n_hregs > 0 {
                         ptr::copy_nonoverlapping(hr_raw.as_ptr(), hregs_v.as_mut_ptr() as *mut u8, hr_bytes);
                         hregs_v.set_len(n_hregs);
                     }
                     *(*self.heap_regs.get_unchecked(fid as usize)).get() = hregs_v.into_boxed_slice();
-                }
+                    (p0, ep)
+                };
                 let back = if func.num_defaults > 0 && func.default_entry_pcs.first() == Some(&0) {
                     let b = entry_off.saturating_sub(pc0_off);
                     if b > 0 && b <= u16::MAX as usize { b as u16 } else { 0 }
@@ -74391,13 +74857,6 @@ mod fast_exec {
                 let rem_prev = dc.remaining_cached.fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
                 if rem_prev == 1 {
                     unsafe { madvise(dc.ptr as *mut u8, dc.len, MADV_DONTNEED); }
-                } else {
-                    let rec_off = rec.as_ptr() as usize - dc.ptr as usize;
-                    let pg_s = (rec_off + 4095) & !4095;
-                    let pg_e = (rec_off + rec.len()) & !4095;
-                    if pg_e > pg_s {
-                        unsafe { madvise(dc.ptr.add(pg_s) as *mut u8, pg_e - pg_s, MADV_DONTNEED); }
-                    }
                 }
                 true
             }
@@ -80170,7 +80629,7 @@ mod fast_exec {
 
         #[cold]
         #[inline(never)]
-        fn sync_sched_drone_back_other(prog: &FProgram, drone: &mut FastDrone, ctx: &mut JitCtx, has_ctx_se: bool, sr: u32) {
+        fn sync_sched_drone_back_other(prog: &FProgram, drone: &mut FastDrone, ctx: &mut JitCtx, has_ctx_se: bool, sr: u32) -> bool {
             if sr == STOP_SE_GATE {
                 let f = unsafe { drone.frames.get_unchecked_mut(ctx.fi as usize) };
                 f.pc = ctx.out_pc;
@@ -80183,31 +80642,32 @@ mod fast_exec {
                     drone.set_fast_se_from_jit(ctx.out_se_pack);
                     drone.pending_ret_reg = ctx.out_ret_reg;
                     drone.has_pending_ret = true;
-                } else {
-                    drone.se_tag = SE_NONE;
-                    drone.lonly_flag = false;
-                    drone.anchor_flag = false;
-                    drone.has_pending_ret = false;
+                    return true;
                 }
-                return;
+                drone.se_tag = SE_NONE;
+                drone.lonly_flag = false;
+                drone.anchor_flag = false;
+                drone.has_pending_ret = false;
+                return false;
             }
             if sr == STOP_YIELD {
                 let f = unsafe { drone.frames.get_unchecked_mut(ctx.fi as usize) };
                 f.pc = ctx.out_pc;
                 f.local_static = ctx.local_static;
-                return;
+                return drone.se_tag != SE_NONE;
             }
             if sr == STOP_ERR {
                 sync_sched_drone_err(prog, drone);
-                return;
+                return drone.se_tag != SE_NONE;
             }
             if ctx.out_resume_ptr.is_null() {
                 drone.ctx_dirty = true;
             }
+            drone.se_tag != SE_NONE
         }
 
         #[inline(always)]
-        pub fn sync_sched_drone_back(prog: &FProgram, drone: &mut FastDrone, ctx: &mut JitCtx, has_ctx_se: bool) {
+        pub fn sync_sched_drone_back(prog: &FProgram, drone: &mut FastDrone, ctx: &mut JitCtx, has_ctx_se: bool) -> bool {
             drone.op = ctx.op;
             drone.last_static = ctx.last_static != 0;
             let sr = ctx.stop_reason;
@@ -80219,15 +80679,15 @@ mod fast_exec {
                     drone.set_fast_se_from_jit(ctx.out_se_pack);
                     drone.pending_ret_reg = ctx.out_ret_reg;
                     drone.has_pending_ret = true;
-                } else {
-                    drone.se_tag = SE_NONE;
-                    drone.lonly_flag = false;
-                    drone.anchor_flag = false;
-                    drone.has_pending_ret = false;
+                    return true;
                 }
-                return;
+                drone.se_tag = SE_NONE;
+                drone.lonly_flag = false;
+                drone.anchor_flag = false;
+                drone.has_pending_ret = false;
+                return false;
             }
-            sync_sched_drone_back_other(prog, drone, ctx, has_ctx_se, sr);
+            sync_sched_drone_back_other(prog, drone, ctx, has_ctx_se, sr)
         }
 
         #[inline(always)]
@@ -80644,7 +81104,7 @@ mod fast_exec {
         }
         let mut op = drone.op;
         #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
-        let r = if jit::jit_enabled() && drone.pure_rec.is_none() {
+        let r = if jit::jit_enabled() && drone.pure_rec.is_none() && !OV_TRACE.with(|tc| tc.get().active) {
             if let Some(jm) = prog.jit.get().and_then(|o| o.as_ref()) {
                 jit::run_drone_jit(sim, prog, jm, const_strs, drone, jit_ctx, &mut op, target, can_inline, num, peer_min, g_cur, active_count)
             } else {
@@ -83633,23 +84093,23 @@ mod fast_exec {
         let mut k = 0;
         let mut removed = false;
         while k < fe.cell_sleepers.len() {
-            let e = unsafe { *fe.cell_sleepers.get_unchecked(k) };
-            // Per-sleeper O(1) watch-mask filter: skip untouched sleepers without touching cold FastDrone/cell_prev!
-            let cell_hit = e.watch_cell != 0xFFFF && (mut_cell == 0xFFFE || e.watch_cell == 0xFFFE || e.watch_cell == mut_cell);
-            let item_hit = (e.watch_items & mut_items) != 0;
-            let flag_hit = (e.watch_flags & mut_flags) != 0;
+            let (cell_hit, item_hit, flag_hit, si, c0) = {
+                let e = unsafe { fe.cell_sleepers.get_unchecked(k) };
+                let ch = e.watch_cell != 0xFFFF && (mut_cell == 0xFFFE || e.watch_cell == 0xFFFE || e.watch_cell == mut_cell);
+                let ih = (e.watch_items & mut_items) != 0;
+                let fh = (e.watch_flags & mut_flags) != 0;
+                (ch, ih, fh, e.si as usize, e.c0 as i64)
+            };
             if !(cell_hit || item_hit || flag_hit) {
                 k += 1;
                 continue;
             }
-            let si = e.si as usize;
             if si < 64 && (fe.m_sched_dirty & (1u64 << si)) != 0 {
                 fe.remove_cell_sleeper(k);
                 removed = true;
                 continue;
             }
             fe.sync_cell_sleeper_to_drone(k);
-            let c0 = e.c0 as i64;
             let anchor = unsafe { fe.cell_sleepers.get_unchecked(k).anchor };
             let (still, same) = match fe.drones.get_mut(si) {
                 Some(Some(d)) => {
@@ -83690,29 +84150,29 @@ mod fast_exec {
                 k += 1;
                 continue;
             }
-            let prev = fe.drones[si].as_ref().unwrap().cell_prev;
-            let n = prev.n as usize;
             let w_time_op = match fe.drones.get(at) {
                 Some(Some(w)) => Some(w.time_op),
                 _ => None,
             };
             fe.remove_cell_sleeper(k);
             removed = true;
-            let prog = fe.prog.clone();
+            let prog: &FProgram = unsafe { &*(&*fe.prog as *const FProgram) };
             let active_count = fe.active_count;
             let op_delta = {
                 let d = fe.drones[si].as_mut().unwrap();
                 let old_op = d.op;
                 d.cell_anchor = i64::MIN;
                 d.anchor_flag = false;
-                let raw0 = prev.reads[0].op;
-                let base = raw0 + prev.op_shift;
+                let n = d.cell_prev.n as usize;
+                let prev_flags = d.cell_prev.flags;
+                let raw0 = unsafe { d.cell_prev.reads.get_unchecked(0).op };
+                let base = raw0 + d.cell_prev.op_shift;
                 // the pass the machine state stands at the start of (the key `anchor` is its read `vi`)
                 let vi = d.virt_i as usize;
                 d.virt_i = 0;
-                let a0 = anchor - (prev.reads[vi].op - raw0);
+                let a0 = anchor - (unsafe { d.cell_prev.reads.get_unchecked(vi).op } - raw0);
                 let p = a0 - base;
-                let lead = prev.reads[n - 1].op - raw0;
+                let lead = unsafe { d.cell_prev.reads.get_unchecked(n - 1).op } - raw0;
                 // The apply loop takes the side effects at one op in passes: every drone's first one at
                 // that op, then the ones a get_time (no ops) put right after it. A read of the pass the
                 // machine state stands in (a0) runs for real in the reference, so it is ordered so; one of
@@ -83723,7 +84183,8 @@ mod fast_exec {
                         || (q == g
                             && if aj >= a0 {
                                 let mut r_ord = 0u32;
-                                while (r_ord as usize) < i && prev.reads[i - 1 - r_ord as usize].op == prev.reads[i].op {
+                                let ri_op = unsafe { d.cell_prev.reads.get_unchecked(i).op };
+                                while (r_ord as usize) < i && unsafe { d.cell_prev.reads.get_unchecked(i - 1 - r_ord as usize).op } == ri_op {
                                     r_ord += 1;
                                 }
                                 (r_ord, si) > (w_ord, at)
@@ -83735,14 +84196,14 @@ mod fast_exec {
                 let mut j = if q_rem > 0 { q_rem / p } else { 0 };
                 let (aj, i) = loop {
                     let aj = c0 + j * p;
-                    if let Some(i) = (0..n).find(|&i| sees(aj + (prev.reads[i].op - raw0), aj, i)) {
+                    if let Some(i) = (0..n).find(|&i| sees(aj + (unsafe { d.cell_prev.reads.get_unchecked(i).op } - raw0), aj, i)) {
                         break (aj, i);
                     }
                     j += 1;
                 };
                 // a key beyond `g` puts the first read that sees `g` at or before it; otherwise just replay
                 let (aj, i) = if aj > a0 { (a0, vi) } else { (aj, i) };
-                if !fe.watch.imod_log.is_empty() && (prev.flags & PASS_HAS_IMOD) != 0 {
+                if !fe.watch.imod_log.is_empty() && (prev_flags & PASS_HAS_IMOD) != 0 {
                     sync_imod_on_unanchor_from(&fe.watch.imod_log, d, si, c0, p, aj, i);
                 }
                 if aj < a0 || vi > 0 {
@@ -83761,8 +84222,40 @@ mod fast_exec {
                         val_set(&mut d.regs[fp + local_idx as usize], val_num(v));
                     }
                     if i > 0 {
+                        let mut reads_buf: [std::mem::MaybeUninit<FCellRead>; MAX_PASS_READS] =
+                            unsafe { std::mem::MaybeUninit::uninit().assume_init() };
+                        unsafe {
+                            std::ptr::copy_nonoverlapping(
+                                d.cell_prev.reads.as_ptr(),
+                                reads_buf.as_mut_ptr() as *mut FCellRead,
+                                i + 1,
+                            );
+                        }
+                        let reads: &[FCellRead] = unsafe { std::slice::from_raw_parts(reads_buf.as_ptr() as *const FCellRead, i + 1) };
+                        #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+                        let mut local_shared: Option<jit::JitShared> = None;
+                        #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+                        let (jm_opt, sh_ptr_opt): (Option<&jit::JitModule>, Option<*const jit::JitShared>) =
+                            if jit::jit_enabled() && d.pure_rec.is_none() && d.pure_active == 0 && d.spawn_init.is_none() && !d.frames.is_empty() {
+                                if let Some(jm) = prog.jit.get().and_then(|o| o.as_ref()) {
+                                    let sh = jit::JitShared::new(
+                                        sim,
+                                        prog,
+                                        Some(jm),
+                                        d.ro_globals.vals.as_ptr(),
+                                        d.ro_global_static.as_ptr(),
+                                        ptr::null(),
+                                    );
+                                    let sref = local_shared.insert(sh);
+                                    (Some(jm), Some(sref as *const jit::JitShared))
+                                } else {
+                                    (None, None)
+                                }
+                            } else {
+                                (None, None)
+                            };
                         for r in 0..i {
-                            let rd = prev.reads[r];
+                            let rd = reads[r];
                             let c = d.op;
                             let pos = d.pos();
                             let ret_v = if rd.kind == 13 && cvs.is_some() {
@@ -83801,18 +84294,34 @@ mod fast_exec {
                             let t = if r + 1 == i { fe.win_num } else { i64::MAX / 2 };
                             if d.op <= t {
                                 let mut dummy_g = 0i64;
+                                #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+                                if si < 64 {
+                                    if let (Some(jm), Some(sh_ptr)) = (jm_opt, sh_ptr_opt) {
+                                        if d.pure_active == 0 && d.spawn_init.is_none() && !d.frames.is_empty() {
+                                            let slot_ctx = unsafe { fe.ctxs.get_unchecked_mut(si) };
+                                            let old_sh = slot_ctx.shared;
+                                            slot_ctx.shared = sh_ptr;
+                                            let _ = jit::run_drone_jit_slot(
+                                                sh_ptr, jm, const_strs, d, slot_ctx, t, false, t.saturating_add(1), 0, &mut dummy_g, active_count, 0,
+                                            );
+                                            slot_ctx.shared = old_sh;
+                                            continue;
+                                        }
+                                    }
+                                }
                                 let saved_b = fe.jit_ctx.save_bounds();
-                                run_drone_vm(sim, &prog, const_strs, d, &mut fe.jit_ctx, t, false, t, t.saturating_add(1), &mut dummy_g, active_count);
+                                run_drone_vm(sim, prog, const_strs, d, &mut fe.jit_ctx, t, false, t, t.saturating_add(1), &mut dummy_g, active_count);
                                 fe.jit_ctx.restore_bounds(saved_b);
+                                d.ctx_dirty = true;
                             }
                         }
-                        let want = aj + (prev.reads[i].op - raw0);
-                        let kind_ok = if prev.reads[i].kind == 9 || prev.reads[i].kind == 13 {
+                        let want = aj + (reads[i].op - raw0);
+                        let kind_ok = if reads[i].kind == 9 || reads[i].kind == 13 {
                             d.se_tag == SE_GET_TIME
-                        } else if prev.reads[i].kind == 10 || prev.reads[i].kind == 14 || prev.reads[i].kind == 15 {
-                            d.se_tag == SE_NUM_ITEMS && d.se_a == prev.reads[i].arg
+                        } else if reads[i].kind == 10 || reads[i].kind == 14 || reads[i].kind == 15 {
+                            d.se_tag == SE_NUM_ITEMS && d.se_a == reads[i].arg
                         } else {
-                            d.se_pure_read_code() == Some((prev.reads[i].kind, prev.reads[i].arg))
+                            d.se_pure_read_code() == Some((reads[i].kind, reads[i].arg))
                         };
                         let short = d.se_tag == SE_NONE && d.op > fe.win_num && d.op <= want;
                         if !short && (d.op != want || !kind_ok) {
@@ -85005,6 +85514,8 @@ mod fast_exec {
                 fe.m_sched_se = 0;
                 fe.m_sched_dirty = 0;
                 fe.sched_active_count = 0;
+                fe.ctxs_stale_mask |= fe.ctxs_used_mask & !1;
+                fe.ctxs_used_mask = 1;
                 fe.unflushed_ops = 0;
                 fe.ops_run.0 = [i32::MAX; 64];
                 let ops_i = if sim.tweak.compute != 1.0 { (ACTION_OPS * sim.tweak.action_scale()).round() as i64 } else { 200 };
@@ -85184,6 +85695,7 @@ mod fast_exec {
                                 }
                                 fe.drones[new_id] = Some(Box::new(child));
                                 fe.active_count += 1;
+                                fe.prepare_ctx_slot(new_id);
                                 fe.sync_bits(new_id);
                                 ret = Some(new_other(FOtherKind::Handle(handle.clone())));
                                 ops = ACTION_OPS;
@@ -85273,6 +85785,7 @@ mod fast_exec {
                     }
                     fe.drones[new_id] = Some(Box::new(child));
                     fe.active_count += 1;
+                    fe.prepare_ctx_slot(new_id);
                     fe.sync_bits(new_id);
                     ret = Some(new_other(FOtherKind::Handle(handle)));
                     ops = ACTION_OPS;
@@ -86764,10 +87277,11 @@ mod fast_exec {
                                 } else {
                                     let pslot = (key >> 57) as usize;
                                     let pe = unsafe { fe.ov_table.get_unchecked(pslot) };
-                                    if pe.key == key && pe.n_mops <= 4 && (w as i32) <= pe.covered_hi {
+                                    if pe.key == key && pe.n_mops <= 8 && (w as i32) <= pe.covered_hi {
                                         let max_rel = (d.op - a).min(i32::MAX as i64) as i32;
                                         let s2r = pe.lookup(w as i32, max_rel);
                                         unsafe { *fe.ov_memo.get_unchecked_mut(slot) = (key, w as i32, s2r); }
+                                        fe.ov_dirty = true;
                                         Some(s2r as i64)
                                     } else {
                                         None
@@ -86871,7 +87385,7 @@ mod fast_exec {
             let want_max_rel = fe.drones.get(si).and_then(|x| x.as_ref()).map_or(0, |d| (d.op - a).min(i32::MAX as i64) as i32);
             if want_trace {
                 OV_TRACE.with(|tc| {
-                    tc.set(OvTraceState { active: true, base_a: a, n_mops: 0, mops: [(0, 0); 4] });
+                    tc.set(OvTraceState { active: true, base_a: a, n_mops: 0, mops: [(0, 0); 8] });
                 });
                 materialize_virtual_reads_inner(sim, fe, const_strs, si, true);
             } else {
@@ -86880,7 +87394,7 @@ mod fast_exec {
             let trace_res = if want_trace {
                 OV_TRACE.with(|tc| {
                     let st = tc.get();
-                    tc.set(OvTraceState { active: false, base_a: 0, n_mops: 0, mops: [(0, 0); 4] });
+                    tc.set(OvTraceState { active: false, base_a: 0, n_mops: 0, mops: [(0, 0); 8] });
                     Some(st)
                 })
             } else {
@@ -86905,7 +87419,7 @@ mod fast_exec {
                 if key != 0 && w >= 0 && w < i32::MAX as i64 && d.op - a < i32::MAX as i64 {
                     let final_rel = (d.op - a) as i32;
                     if let Some(st) = trace_res {
-                        if st.n_mops <= 4 && d.op > num {
+                        if st.n_mops <= 8 && d.op > num {
                             let prof = OvProfile {
                                 key,
                                 covered_hi: (final_rel - 1).max(w as i32),
@@ -86915,13 +87429,14 @@ mod fast_exec {
                             if prof.lookup(w as i32, want_max_rel) == final_rel {
                                 unsafe { *fe.ov_table.get_unchecked_mut(pslot) = prof; }
                             } else {
-                                unsafe { *fe.ov_table.get_unchecked_mut(pslot) = OvProfile { key, covered_hi: -1, n_mops: 255, mops: [(0, 0); 4] }; }
+                                unsafe { *fe.ov_table.get_unchecked_mut(pslot) = OvProfile { key, covered_hi: -1, n_mops: 255, mops: [(0, 0); 8] }; }
                             }
                         } else if st.n_mops == 255 {
-                            unsafe { *fe.ov_table.get_unchecked_mut(pslot) = OvProfile { key, covered_hi: -1, n_mops: 255, mops: [(0, 0); 4] }; }
+                            unsafe { *fe.ov_table.get_unchecked_mut(pslot) = OvProfile { key, covered_hi: -1, n_mops: 255, mops: [(0, 0); 8] }; }
                         }
                     }
                     unsafe { *fe.ov_memo.get_unchecked_mut(slot) = (key, w as i32, final_rel); }
+                    fe.ov_dirty = true;
                 }
             }
         }
@@ -86997,7 +87512,6 @@ mod fast_exec {
                         let a = _mm256_sub_epi32(d_op, ro_vi);
                         let w = _mm256_sub_epi32(vnum, a);
                         let held = _mm256_sub_epi32(d_op, d_vo);
-                        // All 8 lanes valid iff: d_vo > 0, vi > 0, (vi+1==pn || vi==1), w >= 0, w <= cov_hi, d_op > num, held <= num+1.
                         let ok_ro = _mm256_or_si256(vi_p1_eq_pn, vi_eq_1);
                         let bad = _mm256_or_si256(
                             _mm256_or_si256(_mm256_cmpeq_epi32(d_vo, vzero), _mm256_cmpeq_epi32(vi, vzero)),
@@ -87012,7 +87526,6 @@ mod fast_exec {
                         if _mm256_movemask_ps(_mm256_castsi256_ps(bad)) == 0
                             && _mm256_movemask_ps(_mm256_castsi256_ps(ok_ro)) == 0xFF
                         {
-                            // Every lane has s2 = num + 1, diff = num + 1 - held in [0..=65535], new_vo = d_op - (num + 1) in [0..=65535]!
                             let diff = _mm256_sub_epi32(vnum1, held);
                             let d_s4 = _mm_add_epi32(_mm256_castsi256_si128(diff), _mm256_extracti128_si256::<1>(diff));
                             let d_s2 = _mm_add_epi32(d_s4, _mm_srli_si128::<8>(d_s4));
@@ -87180,7 +87693,7 @@ mod fast_exec {
                                         unsafe { ov_tbl_ptr.add((key >> 57) as usize) }
                                     };
                                     let pe = unsafe { &*pe_ptr };
-                                    let s2_opt = if pe.key == key && pe.n_mops <= 4 && wi <= pe.covered_hi {
+                                    let s2_opt = if pe.key == key && pe.n_mops <= 8 && wi <= pe.covered_hi {
                                         cached_key = key;
                                         cached_pe_ptr = pe_ptr;
                                         if pe.n_mops == 0 {
@@ -87319,11 +87832,11 @@ mod fast_exec {
             let bit = 1u64 << i;
             let d = &mut *(*dp_ptr.add(i));
             let ctx = &mut *ctxs_ptr.add(i);
-            jit::sync_sched_drone_back(prog, d, ctx, (sched_se & bit) != 0);
+            let has_se = jit::sync_sched_drone_back(prog, d, ctx, (sched_se & bit) != 0);
             if d.ctx_dirty || ctx.out_resume_ptr.is_null() || d.frames.is_empty() || d.pure_active != 0 {
                 clr_sync |= bit;
             }
-            if d.se_tag != SE_NONE {
+            if has_se {
                 set_se |= bit;
                 set_spec |= (d.is_special_now() as u64) << i;
             }
@@ -88466,8 +88979,8 @@ mod fast_exec {
         'chunk: loop {
             #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
             if jm.is_none() && jit_on {
-                vm_chunks += 1;
-                if vm_chunks >= 160 {
+                vm_chunks += fe.active_count.max(1) as u32;
+                if vm_chunks >= 16 {
                     jm = prog.jit.get_or_init(|| jit::compile_program_jit(&prog)).as_ref();
                     if jm.is_some() {
                         jit_shared = jit::JitShared::new(sim, &prog, jm, ro_g_ptr, ro_gs_ptr, &*fe.watch as *const SleeperWatch);
@@ -88910,8 +89423,8 @@ mod fast_exec {
                     let target_run_time = priority2.min(goal_time) - sim.current_time;
                     #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
                     if jm.is_none() && jit_on {
-                        vm_chunks += 1;
-                        if vm_chunks >= 160 {
+                        vm_chunks += fe.active_count.max(1) as u32;
+                        if vm_chunks >= 16 {
                             jm = prog.jit.get_or_init(|| jit::compile_program_jit(&prog)).as_ref();
                             if jm.is_some() {
                                 jit_shared = jit::JitShared::new(sim, &prog, jm, ro_g_ptr, ro_gs_ptr, &*fe.watch as *const SleeperWatch);
