@@ -20376,9 +20376,10 @@ impl Sim {
     }
 
     #[inline(never)]
-    fn swap_update_growing_cacti_hot(&mut self, e1: E, e2: E, fl1: u8, fl2: u8, w1: f64, w2: f64) {
+    fn swap_update_growing_cacti_hot(&mut self, raw1: u64, raw2: u64, grow_mask: u8, w1: f64, w2: f64) {
         let now = self.current_time;
-        if (fl1 & CELL_GROWING) != 0 {
+        if (grow_mask & 1) != 0 {
+            let e1: E = unsafe { std::mem::transmute::<u64, Option<E>>(raw1).unwrap_unchecked() };
             let eidx = e1.0 as usize;
             let f = 1.0 / (1.0 + w2 * 4.0);
             let b = unsafe { self.ents.get_unchecked_mut(eidx) };
@@ -20400,7 +20401,8 @@ impl Sim {
                 }
             }
         }
-        if (fl2 & CELL_GROWING) != 0 {
+        if (grow_mask & 2) != 0 {
+            let e2: E = unsafe { std::mem::transmute::<u64, Option<E>>(raw2).unwrap_unchecked() };
             let eidx = e2.0 as usize;
             let f = 1.0 / (1.0 + w1 * 4.0);
             let b = unsafe { self.ents.get_unchecked_mut(eidx) };
@@ -20471,49 +20473,48 @@ impl Sim {
         }
         let i = (x + wx * y) as usize;
         let i2 = (i as isize + (dx as isize) + (dy as isize) * (wx as isize)) as usize;
-        let (entity, entity2, so1, so2, fl1, fl2, c1_ptr, c2_ptr) = unsafe {
+        let (raw1, raw2, m1, m2, c1_ptr, c2_ptr) = unsafe {
             let cp = self.cells.as_mut_ptr();
             let c1 = cp.add(i);
             let c2 = cp.add(i2);
             let m1 = *(c1 as *const u64).add(2);
             let m2 = *(c2 as *const u64).add(2);
-            let so1 = (m1 >> 48) as u8;
-            let so2 = (m2 >> 48) as u8;
             // Only cactus (so_idx == 3 -> ent_so_idx == 4) has swappable == true in ENTITIES.
-            if ((so1 & !4) | (so2 & !4)) != 0 {
+            // Check BOTH ent_so_idx bytes (bits 48..56) have no bits outside 0x04 in one masked test!
+            if ((m1 | m2) & (0xFB_u64 << 48)) != 0 {
                 return false;
             }
             let raw1 = *(c1 as *const u64);
             let raw2 = *(c2 as *const u64);
             *(c1 as *mut u64) = raw2;
             *(c2 as *mut u64) = raw1;
-            let entity: Option<E> = std::mem::transmute(raw1);
-            let entity2: Option<E> = std::mem::transmute(raw2);
             // Swap cactus_number (+16..+18), ent_num (+18), wall_bits low nibble (+21), ent_so_idx (+22), ent_flags (+23) in one masked u64 XOR op!
             const SWAP_MASK: u64 = 0xFFFF_0F00_00FF_FFFF;
             let diff = (m1 ^ m2) & SWAP_MASK;
             *(c1 as *mut u64).add(2) = m1 ^ diff;
             *(c2 as *mut u64).add(2) = m2 ^ diff;
-            (entity, entity2, so1, so2, (m1 >> 56) as u8, (m2 >> 56) as u8, c1 as *const GridCell, c2 as *const GridCell)
+            (raw1, raw2, m1, m2, c1 as *const GridCell, c2 as *const GridCell)
         };
-        if so1 == 4 && so2 == 4 && self.tree_cells == 0 {
-            let e1 = unsafe { entity.unwrap_unchecked() };
-            let e2 = unsafe { entity2.unwrap_unchecked() };
+        // Both cells guaranteed in {empty(0), cactus(4)}, so (m1 & m2) & (4<<48) != 0 iff BOTH are cacti!
+        if ((m1 & m2) & (4u64 << 48)) != 0 && self.tree_cells == 0 {
+            let e1: E = unsafe { std::mem::transmute::<u64, Option<E>>(raw1).unwrap_unchecked() };
+            let e2: E = unsafe { std::mem::transmute::<u64, Option<E>>(raw2).unwrap_unchecked() };
             unsafe {
                 let ep = self.ents.as_mut_ptr();
                 let b1 = ep.add(e1.0 as usize);
-                (*b1).x = x2 as i16;
-                (*b1).y = y2 as i16;
+                *((b1 as *mut u8).add(48) as *mut u32) = ((x2 as u16) as u32) | (((y2 as u16) as u32) << 16);
                 let b2 = ep.add(e2.0 as usize);
-                (*b2).x = x as i16;
-                (*b2).y = y as i16;
+                *((b2 as *mut u8).add(48) as *mut u32) = ((x as u16) as u32) | (((y as u16) as u32) << 16);
             }
-            if ((fl1 | fl2) & CELL_GROWING) != 0 {
-                let (w1, w2) = unsafe { ((*c1_ptr).water_volume, (*c2_ptr).water_volume) };
+            if ((m1 | m2) & ((CELL_GROWING as u64) << 56)) != 0 {
+                let (wb1, wb2) = unsafe { (*(c1_ptr as *const u64).add(1), *(c2_ptr as *const u64).add(1)) };
                 if self.fast_water_tweak_none {
-                    if w1 != w2 {
+                    if wb1 != wb2 {
                         if self.fast_grow_ok {
-                            self.swap_update_growing_cacti_hot(e1, e2, fl1, fl2, w1, w2);
+                            let gmask = (((m1 >> 57) & 1) | (((m2 >> 57) & 1) << 1)) as u8;
+                            self.swap_update_growing_cacti_hot(
+                                raw1, raw2, gmask, f64::from_bits(wb1), f64::from_bits(wb2),
+                            );
                         } else {
                             self.swap_slow_post(x, y, dir);
                         }
@@ -26434,9 +26435,13 @@ impl Sim {
         } else {
             self.alloc_ent_slot_cold()
         };
-        let g_next = unsafe { self.ents.get_unchecked(idx as usize).gen }.wrapping_add(1);
-        let gen = if g_next == 0 { 1 } else { g_next };
-        let e = E(idx, unsafe { std::num::NonZeroU32::new_unchecked(gen) });
+        #[cfg(target_arch = "x86_64")]
+        unsafe {
+            core::arch::x86_64::_mm_prefetch(
+                self.ents.as_ptr().add(idx as usize) as *const i8,
+                core::arch::x86_64::_MM_HINT_T0,
+            );
+        }
         let crn_empty = self.crn_rngs.is_empty();
         let (orient, r) = if crn_empty {
             if self.pending_water_draws != 0 {
@@ -26578,8 +26583,11 @@ impl Sim {
                 self.sunflower_count += 1;
             }
         }
-        unsafe {
+        let e = unsafe {
             let bp = self.ents.as_mut_ptr().add(idx as usize) as *mut u64;
+            let g_next = (*(bp.add(4) as *const u32)).wrapping_add(1);
+            let gen = if g_next == 0 { 1 } else { g_next };
+            let e = E(idx, std::num::NonZeroU32::new_unchecked(gen));
             *bp = gt as u64;
             *bp.add(1) = now as u64;
             *bp.add(2) = f.to_bits();
@@ -26613,7 +26621,8 @@ impl Sim {
                 c.ent_num = ent_num;
             }
             self.growing_cells += add_g;
-        }
+            e
+        };
         if SO == 14 {
             self.tree_cells += 1;
         }
@@ -35397,70 +35406,87 @@ mod fast_exec {
     pub struct FCowHist<T> {
         pub snaps: Vec<(u32, u32, T)>,
         pub views: Vec<(u32, u32, T)>,
-        // 1-slot direct cache: (uid, slot) where u32::MAX = empty, 0 = owner_data,
-        // 1..=0x7fff_ffff = &snaps[slot - 1].2, >= 0x8000_0000 = &views[slot & 0x7fff_ffff].2.
-        cache_uid: Cell<u32>,
-        cache_slot: Cell<u32>,
+        // 32-slot direct-mapped cache indexed by (uid & 31) with 32-bit valid bitmask (O(1) init & invalidate!):
+        // slot: 0 = owner_data, 1..=0x7fff_ffff = &snaps[slot - 1].2, >= 0x8000_0000 = &views[slot & 0x7fff_ffff].2.
+        cache_mask: Cell<u32>,
+        cache: std::cell::UnsafeCell<[std::mem::MaybeUninit<(u32, u32)>; 32]>,
     }
     impl<T> FCowHist<T> {
         fn new() -> Self {
-            FCowHist { snaps: Vec::new(), views: Vec::new(), cache_uid: Cell::new(0), cache_slot: Cell::new(u32::MAX) }
+            FCowHist {
+                snaps: Vec::new(),
+                views: Vec::new(),
+                cache_mask: Cell::new(0),
+                cache: std::cell::UnsafeCell::new([const { std::mem::MaybeUninit::uninit() }; 32]),
+            }
         }
         #[inline(always)]
         fn invalidate_cache(&self) {
-            self.cache_slot.set(u32::MAX);
+            self.cache_mask.set(0);
+        }
+        #[inline(always)]
+        fn cache_put(&self, ci: usize, bit: u32, uid: u32, slot: u32) {
+            unsafe { (*self.cache.get()).get_unchecked_mut(ci).write((uid, slot)); }
+            self.cache_mask.set(self.cache_mask.get() | bit);
         }
         fn resolve<'a>(&'a self, ctx: &FCowCtx, owner: u32, owner_data: &'a T) -> &'a T {
             let uid = ctx.uid;
             if uid == owner {
                 return owner_data;
             }
-            let slot = self.cache_slot.get();
-            if self.cache_uid.get() == uid && slot != u32::MAX {
-                if slot == 0 {
-                    return owner_data;
-                } else if (slot & 0x8000_0000) != 0 {
-                    return unsafe { &self.views.get_unchecked((slot & 0x7fff_ffff) as usize).2 };
-                } else {
-                    return unsafe { &self.snaps.get_unchecked((slot - 1) as usize).2 };
+            let ci = (uid as usize) & 31;
+            let bit = 1u32 << ci;
+            if (self.cache_mask.get() & bit) != 0 {
+                let (cuid, slot) = unsafe { (*self.cache.get()).get_unchecked(ci).assume_init() };
+                if cuid == uid {
+                    return if slot == 0 {
+                        owner_data
+                    } else if (slot & 0x8000_0000) != 0 {
+                        unsafe { &self.views.get_unchecked((slot & 0x7fff_ffff) as usize).2 }
+                    } else {
+                        unsafe { &self.snaps.get_unchecked((slot - 1) as usize).2 }
+                    };
                 }
             }
+            self.resolve_slow(ctx, owner, owner_data, ci, bit)
+        }
+        #[cold]
+        #[inline(never)]
+        fn resolve_slow<'a>(&'a self, ctx: &FCowCtx, owner: u32, owner_data: &'a T, ci: usize, bit: u32) -> &'a T {
+            let uid = ctx.uid;
             for (i, v) in self.views.iter().enumerate() {
                 if v.0 == uid {
-                    self.cache_uid.set(uid);
-                    self.cache_slot.set(0x8000_0000 | (i as u32));
+                    self.cache_put(ci, bit, uid, 0x8000_0000 | (i as u32));
                     return &v.2;
                 }
             }
             let has_snaps = !self.snaps.is_empty();
             let has_views = !self.views.is_empty();
-            for &(au, ag) in ctx.ancestors.iter() {
-                if has_snaps {
-                    for (i, s) in self.snaps.iter().enumerate() {
-                        if s.0 == au && s.1 >= ag {
-                            self.cache_uid.set(uid);
-                            self.cache_slot.set((i + 1) as u32);
-                            return &s.2;
+            if has_snaps || has_views {
+                for &(au, ag) in ctx.ancestors.iter() {
+                    if has_snaps {
+                        for (i, s) in self.snaps.iter().enumerate() {
+                            if s.0 == au && s.1 >= ag {
+                                self.cache_put(ci, bit, uid, (i + 1) as u32);
+                                return &s.2;
+                            }
                         }
                     }
-                }
-                if au == owner {
-                    self.cache_uid.set(uid);
-                    self.cache_slot.set(0);
-                    return owner_data;
-                }
-                if has_views {
-                    for (i, v) in self.views.iter().enumerate() {
-                        if v.0 == au {
-                            self.cache_uid.set(uid);
-                            self.cache_slot.set(0x8000_0000 | (i as u32));
-                            return &v.2;
+                    if au == owner {
+                        self.cache_put(ci, bit, uid, 0);
+                        return owner_data;
+                    }
+                    if has_views {
+                        for (i, v) in self.views.iter().enumerate() {
+                            if v.0 == au {
+                                self.cache_put(ci, bit, uid, 0x8000_0000 | (i as u32));
+                                return &v.2;
+                            }
                         }
                     }
                 }
             }
-            self.cache_uid.set(uid);
-            self.cache_slot.set(0);
+            self.cache_put(ci, bit, uid, 0);
             owner_data
         }
     }
@@ -47708,6 +47734,42 @@ mod fast_exec {
                             return (a, b, false, 1, usize::MAX);
                         }
                     }
+                    // CoW-backed flat list (cow_null == false because cow_null && (flags & LIST_HAS_HEAP) == 0 returned above):
+                    // Guaranteed leaf (zero heap pointers -> cannot cycle -> skip visiting_find + visiting push/pop!).
+                    if (l.flags & LIST_HAS_HEAP) == 0 {
+                        let sl = fv_ref.as_slice();
+                        let len = sl.len();
+                        if self.budget < len {
+                            self.ok = false;
+                            return (0, 0, false, 0, usize::MAX);
+                        }
+                        self.budget -= len;
+                        let (a, b) = hash_flat_slice_4x(sl, 0x5555_0005_u64, 0x5555_0005_9e37_u64);
+                        let nodes = 1 + len;
+                        if is_pure_cow_base && nodes >= 2 {
+                            if pph.len() < 32768 {
+                                pph.insert(ptr, (a, b));
+                            }
+                            return (a, b, false, nodes, usize::MAX);
+                        }
+                        if cow_cache_ok && nodes >= 4 {
+                            if l.owner == ctx.uid && l.gen == ctx.fork_gen {
+                                self.need_bump_fork_gen = true;
+                            }
+                            if rhc.0.len() < 32768 && rhc.1.len() < 32768 {
+                                use std::collections::hash_map::Entry;
+                                if let Entry::Vacant(ve) = rhc.0.entry(ptr) {
+                                    val_inc(v);
+                                    ve.insert((v, 0, 0, false));
+                                    self.rhc_added = true;
+                                }
+                                rhc.1.insert((ptr, fv_ptr), (a, b));
+                            }
+                        } else if nodes >= 2 {
+                            self.local_memo.get_or_insert_with(FxMap::default).insert(ptr, (a, b));
+                        }
+                        return (a, b, false, nodes, usize::MAX);
+                    }
                     let pos = self.visiting_find(ptr);
                     if pos != usize::MAX {
                         let rel = (self.visiting_len - pos) as u64;
@@ -47722,7 +47784,7 @@ mod fast_exec {
                     let mut cow_children_ok = cow_cache_ok;
                     let mut min_back = usize::MAX;
                     let mut nodes = 1usize;
-                    let (a, b) = if (l.flags & LIST_HAS_HEAP) == 0 || (!sl.is_empty() && sl[0] < HEAP_BASE && sl.iter().all(|&e| e < HEAP_BASE)) {
+                    let (a, b) = if !sl.is_empty() && sl[0] < HEAP_BASE && sl.iter().all(|&e| e < HEAP_BASE) {
                         if self.budget < sl.len() {
                             self.visiting_len = my_pos;
                             self.ok = false;
@@ -61470,7 +61532,7 @@ mod fast_exec {
             use super::*;
             use std::sync::atomic::{AtomicU64, Ordering};
 
-            pub const MAGIC: &[u8; 8] = b"TFWRJT23";
+            pub const MAGIC: &[u8; 8] = b"TFWRJT24";
             pub const HEADER_LEN: usize = 56; // MAGIC(8) + key(16) + nfuncs(4) + n_stubs(4) + n_helpers(4) + reserved(4) + dir_chk(16)
             static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
@@ -78650,31 +78712,26 @@ mod fast_exec {
                 a.mov32_mr_sib(RDX, RCX, 2, 0, RBX); // commit deferred ops_run[RCX] AFTER vmovdqu (ZERO 4B->32B STLF stall!)
                 a.mov_mr(RBP, -144, R8);
                 a.mov_mr(RBP, -152, R10);
+                // Hoist shared ctx/resume/regs/ro_globals setup before cmp RBX, R8 (hides OUT_RESUME load latency & shrinks I-cache!)
+                a.or_mr(RSI, OFF_SC_M_DIRTY_PC, RAX);
+                a.mov_rm(R15, RSI, OFF_SC_CTXS_BASE);
+                a.mov_mr(RBP, -80, RCX);
+                a.shl_ri(RCX, 8);
+                a.add_rr(R15, RCX);
+                a.mov_rm(RAX, R15, OFF_OUT_RESUME);
+                a.mov_mr(R15, OFF_TARGET, R12);
+                a.xor32_rr(RCX, RCX);
+                a.mov_mr(R15, OFF_RESUMES, RCX); // zeroes BOTH resumes (+104) AND stop_reason (+108 = STOP_OK)
+                a.mov_mr(R15, OFF_OUT_RESUME, RCX);
+                a.mov_rm(R13, R15, OFF_REGS_BASE);
+                a.mov_rm(R14, RBP, -104);
                 a.cmp_rr(RBX, R8);
                 let sk_sl_lt = a.jcc8_start(CC_L);
                 // RBX >= peer_min (R8): single-drone no-inline dispatch ([RBP - 48] = -3) with precomputed (peer_min, peer_eq)!
                 // Skips d.last, can_inline, multi_dispatch/wave_ran bookkeeping, AND lbl_sched_find_g AVX2 scan!
-                a.or_mr(RSI, OFF_SC_M_DIRTY_PC, RAX);
-                a.mov_rm(R15, RSI, OFF_SC_CTXS_BASE);
-                a.mov_mr(RBP, -80, RCX);
-                a.shl_ri(RCX, 8);
-                a.add_rr(R15, RCX);
-                a.mov_rm(RAX, R15, OFF_OUT_RESUME);
                 a.mov_m64_i32(RBP, -48, -3);
-                a.mov_mr(R15, OFF_TARGET, R12);
-                a.xor32_rr(RCX, RCX);
-                a.mov_mr(R15, OFF_RESUMES, RCX);
-                a.mov_mr(R15, OFF_OUT_RESUME, RCX);
-                a.mov_rm(R13, R15, OFF_REGS_BASE);
-                a.mov_rm(R14, RBP, -104);
                 a.jmp_r(RAX);
                 a.jcc8_end(sk_sl_lt);
-                a.or_mr(RSI, OFF_SC_M_DIRTY_PC, RAX);
-                a.mov_rm(R15, RSI, OFF_SC_CTXS_BASE);
-                a.mov_mr(RBP, -80, RCX);
-                a.shl_ri(RCX, 8);
-                a.add_rr(R15, RCX);
-                a.mov_rm(RAX, R15, OFF_OUT_RESUME);
                 a.lea_r_disp(RDX, R12, 1);
                 a.cmp_rr(RDX, R8);
                 a.cmovcc_rr(CC_L, R8, RDX);
@@ -78684,18 +78741,12 @@ mod fast_exec {
                 a.sub_rm(R11, RSI, OFF_SC_UNFLUSHED);
                 a.mov_mr(R9, off_drone_last, R11);
                 a.mov_m64_i32(RSI, OFF_SC_UNFLUSHED, 0);
-                a.mov_mr(R15, OFF_TARGET, R12);
-                a.xor32_rr(RCX, RCX);
-                a.mov_mr(R15, OFF_RESUMES, RCX); // zeroes BOTH resumes (+104) AND stop_reason (+108 = STOP_OK)
-                a.mov_mr(R15, OFF_OUT_RESUME, RCX);
                 a.mov_m8_i8(R15, OFF_CAN_INLINE, 1);
                 a.movzx32_m8(RDX, RSI, OFF_SC_HAS_SLEEPERS);
                 a.mov_m8_r8(R15, OFF_HAS_SLEEPERS, RDX);
                 a.mov_mr(R15, OFF_PEER_MIN, R8);
                 a.lea_r_disp(RDX, RSI, OFF_SC_NUM3);
                 a.mov_mr(R15, OFF_G_CUR, RDX);
-                a.mov_rm(R13, R15, OFF_REGS_BASE);
-                a.mov_rm(R14, RBP, -104);
                 a.jmp_r(RAX);
 
                 // >= 2 runnable drones (RAX): O(1) 2-drone fast check + gap<=1 skip + single-pass AVX2 unique-lead check!
@@ -79335,11 +79386,13 @@ mod fast_exec {
                 a.tzcnt_rr(RCX, R9);
 
                 let lbl_ap_commit = a.new_label();
+                let lbl_ap_commit_have_n = a.new_label();
                 let lbl_ap_commit_water = a.new_label();
                 let lbl_ap_commit_items = a.new_label();
                 let lbl_ap_commit_norec = a.new_label();
                 let lbl_ap_commit_time = a.new_label();
                 let lbl_ap_loop_next = a.new_label();
+                let lbl_ap_wave_done = a.new_label();
                 let lbl_ap_win_cold = a.new_label();
                 let lbl_ap_rec_slow = a.new_label();
                 let lbl_ap_rec_force = a.new_label();
@@ -79563,7 +79616,12 @@ mod fast_exec {
                 a.mov_rm(RDX, RSI, OFF_SC_M_IN_WIN);
                 a.btr_rr(RDX, RCX);
                 a.mov_mr(RSI, OFF_SC_M_IN_WIN, RDX);
-                a.jmp(lbl_ap_loop_next);
+                // Direct wave-loop continuation: 1 taken jump instead of 3 on every non-last SE_MOVE!
+                a.test_rr(R13, R13);
+                a.jcc(CC_E, lbl_ap_wave_done);
+                a.tzcnt_rr(RCX, R13);
+                a.blsr_rr(R13, R13);
+                a.jmp(lbl_ap_body);
 
                 a.bind(lbl_ap_mv_blocked);
                 a.mov_rm(RAX, R15, OFF_FALSE);
@@ -79689,11 +79747,17 @@ mod fast_exec {
                 a.or_rm(RAX, R15, OFF_FALSE);
                 a.jmp(lbl_ap_commit);
 
-                // SE_GET_WATER
+                // SE_GET_WATER (inline commit fallthrough: zero extra jmp!)
                 a.bind(lbl_ap_water);
                 emit_sched_cell_ptr_nodir!();
                 a.mov_rm(RAX, RAX, 8);
-                a.jmp(lbl_ap_commit_water);
+                a.bind(lbl_ap_commit_water);
+                a.mov_rm(RDX, R15, OFF_CELL_BAD_PTR);
+                a.cmp8_m_i8(RDX, 0, 0);
+                a.jcc(CC_NE, lbl_ap_commit_norec);
+                a.movzx32_m8(R10, RDX, -1);
+                a.or_m8_i8(RDX, 1, PASS_HAS_WATER);
+                a.jmp(lbl_ap_commit_have_n);
 
                 // SE_GET_GROUND
                 a.bind(lbl_ap_gnd);
@@ -79720,7 +79784,7 @@ mod fast_exec {
                 a.movq_rx(RAX, 0);
                 a.jmp(lbl_ap_commit);
 
-                // SE_NUM_ITEMS: native inline for ungated (STOP_SE, has_wait==0), slim recorder for STOP_SE_GATE!
+                // SE_NUM_ITEMS: native inline for ungated (STOP_SE, has_wait==0) with inline commit fallthrough!
                 a.bind(lbl_ap_items);
                 a.movzx32_m8(R10, R15, OFF_OUT_SE + 1);
                 a.mov_rm_sib(RAX, RDI, R10, 3, off_sim_items);
@@ -79728,7 +79792,13 @@ mod fast_exec {
                 a.jcc(CC_NE, lbl_ap_rec_force);
                 a.cmp32_m_i32(R15, OFF_STOP_REASON, STOP_SE as i32);
                 a.jcc(CC_NE, lbl_ap_rec_item_gate);
-                a.jmp(lbl_ap_commit_items);
+                a.bind(lbl_ap_commit_items);
+                a.mov_rm(RDX, R15, OFF_CELL_BAD_PTR);
+                a.cmp8_m_i8(RDX, 0, 0);
+                a.jcc(CC_NE, lbl_ap_commit_norec);
+                a.movzx32_m8(R10, RDX, -1);
+                a.or_m8_i8(RDX, 1, PASS_HAS_ITEMS);
+                a.jmp(lbl_ap_commit_have_n);
 
                 // SE_GET_WORLD_SIZE
                 a.bind(lbl_ap_ws);
@@ -79805,7 +79875,6 @@ mod fast_exec {
 
                 // Commit SE result (1..=SE_GET_WATER, SE_NUM_ITEMS, SE_MAX_DRONES; v < HEAP_BASE, STOP_SE!)
                 let lbl_ap_commit_bad_or_full = a.new_label();
-                let lbl_ap_commit_have_n = a.new_label();
                 a.bind(lbl_ap_commit);
                 a.pmark(|| "sched_ap_commit".to_string());
                 let rel_bad_to_pos = off_drone_cell_cur_pos - off_drone_cell_cur_bad;
@@ -79856,7 +79925,6 @@ mod fast_exec {
                 // On last drone (R13 == 0) staying in window -> single-runnable, defer ops_run[RCX] store past lbl_pm_* vmovdqu (ZERO STLF!)
                 let lbl_ap_adv_last = a.new_label();
                 let lbl_ap_win_cold_last = a.new_label();
-                let lbl_ap_wave_done = a.new_label();
                 let lbl_ap_def_wave = a.new_label();
                 let lbl_ap_def_multi = a.new_label();
                 a.bind(lbl_ap_adv_op);
@@ -80753,22 +80821,6 @@ mod fast_exec {
                 a.tzcnt_rr(RCX, R8);
                 a.movsxd_rm_sib(RAX, RDX, RCX, 2, 0);
                 a.jmp(lbl_g_known_le);
-
-                a.bind(lbl_ap_commit_water);
-                a.mov_rm(RDX, R15, OFF_CELL_BAD_PTR);
-                a.cmp8_m_i8(RDX, 0, 0);
-                a.jcc(CC_NE, lbl_ap_commit_norec);
-                a.movzx32_m8(R10, RDX, -1);
-                a.or_m8_i8(RDX, 1, PASS_HAS_WATER);
-                a.jmp(lbl_ap_commit_have_n);
-
-                a.bind(lbl_ap_commit_items);
-                a.mov_rm(RDX, R15, OFF_CELL_BAD_PTR);
-                a.cmp8_m_i8(RDX, 0, 0);
-                a.jcc(CC_NE, lbl_ap_commit_norec);
-                a.movzx32_m8(R10, RDX, -1);
-                a.or_m8_i8(RDX, 1, PASS_HAS_ITEMS);
-                a.jmp(lbl_ap_commit_have_n);
 
                 // Out-of-line <= 8 & 9..16 AVX2 scan handlers (dispatched directly via prologue-precomputed jump targets!)
                 a.bind(lbl_pm_le8);
