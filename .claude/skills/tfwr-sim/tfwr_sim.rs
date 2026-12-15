@@ -44750,22 +44750,156 @@ mod fast_exec {
                 true
             }
         }
-        #[inline]
+        #[inline(never)]
         pub fn add_pass(&mut self, sim: &Sim, si: usize, prev: &FCellPass) -> (u32, u8, u16, u8) {
             self.has_cell_sleepers = true;
+            let pn = prev.n as usize;
+            // Fast path for single-read non-clock passes (dominant case: can_harvest / measure / num_items!)
+            if pn == 1 && prev.n13 == 0 {
+                let r = unsafe { prev.reads.get_unchecked(0) };
+                match r.kind {
+                    0 => {
+                        let (dx, dy) = sim.dpos(si);
+                        let wx = sim.wx;
+                        let ci = (dx + wx * dy) as usize;
+                        let c = unsafe { sim.cells.get_unchecked(ci) };
+                        let (my_cell, my_flags) = if (wx * sim.wy) <= 1024 {
+                            unsafe { *self.cells_bits.get_unchecked_mut(ci >> 6) |= 1u64 << (ci & 63); }
+                            self.cells_any = true;
+                            (ci as u16, 0u8)
+                        } else {
+                            self.flags |= WF_ALL_CELLS;
+                            (0xFFFEu16, WF_ALL_CELLS)
+                        };
+                        let so = c.ent_so_idx;
+                        let my_maze = if (my_flags & WF_ALL_CELLS) != 0 {
+                            0
+                        } else if so == 10 || so == 14 {
+                            let ms = c.maze_slot;
+                            if ms != 0 && unsafe { *sim.maze_treasures.get_unchecked(ms as usize) } != 0 { ms } else { 0 }
+                        } else {
+                            0xFF
+                        };
+                        return (0, my_flags, my_cell, my_maze);
+                    }
+                    1 | 2 => {
+                        let (x, y) = if r.arg == 255 { sim.dpos(si) } else { sim.target_pos(si, Some(r.arg)) };
+                        let wx = sim.wx;
+                        let ci = (x + wx * y) as usize;
+                        let c = unsafe { sim.cells.get_unchecked(ci) };
+                        let (my_cell, my_flags) = if (wx * sim.wy) <= 1024 {
+                            unsafe { *self.cells_bits.get_unchecked_mut(ci >> 6) |= 1u64 << (ci & 63); }
+                            self.cells_any = true;
+                            (ci as u16, 0u8)
+                        } else {
+                            self.flags |= WF_ALL_CELLS;
+                            (0xFFFEu16, WF_ALL_CELLS)
+                        };
+                        let so = c.ent_so_idx;
+                        let my_maze = if (my_flags & WF_ALL_CELLS) != 0 {
+                            0
+                        } else if so == 10 || so == 14 {
+                            let ms = c.maze_slot;
+                            if ms != 0 && unsafe { *sim.maze_treasures.get_unchecked(ms as usize) } != 0 { ms } else { 0 }
+                        } else {
+                            0xFF
+                        };
+                        return (0, my_flags, my_cell, my_maze);
+                    }
+                    6 => {
+                        let (x, y) = if r.arg == 255 { sim.dpos(si) } else { sim.target_pos(si, Some(r.arg)) };
+                        let wx = sim.wx;
+                        let ci = (x + wx * y) as usize;
+                        let c = unsafe { sim.cells.get_unchecked(ci) };
+                        let (mut my_cell, mut my_flags) = if (wx * sim.wy) <= 1024 {
+                            unsafe { *self.cells_bits.get_unchecked_mut(ci >> 6) |= 1u64 << (ci & 63); }
+                            self.cells_any = true;
+                            (ci as u16, 0u8)
+                        } else {
+                            (0xFFFEu16, WF_ALL_CELLS)
+                        };
+                        let so = c.ent_so_idx;
+                        let mut my_maze = 0xFFu8;
+                        if so == 10 || so == 14 {
+                            my_flags |= WF_MAZE_MEASURE;
+                            let ms = c.maze_slot;
+                            my_maze = if ms != 0 && unsafe { *sim.maze_treasures.get_unchecked(ms as usize) } != 0 { ms } else { 0 };
+                        } else if so == 11 {
+                            my_flags |= WF_PUMPKIN_MEASURE;
+                        } else if so == (ENT_APPLE + 1) as u8 {
+                            my_flags |= WF_ALL_CELLS;
+                            my_cell = 0xFFFE;
+                        }
+                        if (my_flags & WF_ALL_CELLS) != 0 {
+                            my_maze = 0;
+                        }
+                        self.flags |= my_flags;
+                        return (0, my_flags, my_cell, my_maze);
+                    }
+                    8 => {
+                        let (dx, dy) = sim.dpos(si);
+                        let wx = sim.wx;
+                        let ci = (dx + wx * dy) as usize;
+                        let (my_cell, my_flags) = if (wx * sim.wy) <= 1024 {
+                            unsafe { *self.cells_bits.get_unchecked_mut(ci >> 6) |= 1u64 << (ci & 63); }
+                            self.cells_any = true;
+                            (ci as u16, WF_WATER)
+                        } else {
+                            (0xFFFEu16, WF_WATER | WF_ALL_CELLS)
+                        };
+                        self.flags |= my_flags;
+                        return (0, my_flags, my_cell, if (my_flags & WF_ALL_CELLS) != 0 { 0 } else { 0xFF });
+                    }
+                    10 | 15 => {
+                        let bit = 1u32 << (r.arg & 31);
+                        self.items_mask |= bit;
+                        self.items_exact_mask |= bit;
+                        return (bit, 0, 0xFFFF, 0xFF);
+                    }
+                    14 => {
+                        let id = (r.arg & 31) as usize;
+                        let bit = 1u32 << id;
+                        self.items_mask |= bit;
+                        let op = ((r.val[0] >> 8) & 0xff) as u8;
+                        let want = ((r.val[0] >> 16) & 1) != 0;
+                        let rhs = f64::from_bits(r.val[2]);
+                        if rhs.is_finite() {
+                            if (op <= 1 && want) || ((op == 2 || op == 3) && !want) {
+                                let cur = unsafe { *self.items_ub.get_unchecked(id) };
+                                if rhs < cur {
+                                    unsafe { *self.items_ub.get_unchecked_mut(id) = rhs; }
+                                }
+                                self.items_ub_mask |= bit;
+                            } else if ((op == 2 || op == 3) && want) || (op <= 1 && !want) {
+                                let cur = unsafe { *self.items_lb.get_unchecked(id) };
+                                if rhs > cur {
+                                    unsafe { *self.items_lb.get_unchecked_mut(id) = rhs; }
+                                }
+                                self.items_lb_mask |= bit;
+                            } else {
+                                self.items_exact_mask |= bit;
+                            }
+                        } else {
+                            self.items_exact_mask |= bit;
+                        }
+                        return (bit, 0, 0xFFFF, 0xFF);
+                    }
+                    _ => {}
+                }
+            }
             let (dx, dy) = sim.dpos(si);
             let wx = sim.wx;
             let wy = sim.wy;
             let small = (wx * wy) <= 1024;
-            let pn = prev.n as usize;
+            let dci = (dx + wx * dy) as usize;
+            let mut dci_seen = false;
             let mut my_items = 0u32;
             let mut my_flags = 0u8;
             let mut my_cell: u16 = 0xFFFF; // 0xFFFF = none, 0..1024 = single cell, 0xFFFE = multi/all
             let mut my_maze: u8 = 0xFF; // 0xFF = none, 1..=254 = single maze slot, 0 = wildcard/multi/uncached
-            macro_rules! rec_maze {
-                ($ci:expr) => {{
-                    let ci_u = $ci as usize;
-                    let ms = unsafe { sim.cells.get_unchecked(ci_u) }.maze_slot;
+            macro_rules! rec_maze_slot {
+                ($ms:expr) => {{
+                    let ms = $ms;
                     if ms != 0 && unsafe { *sim.maze_treasures.get_unchecked(ms as usize) } != 0 {
                         if my_maze == 0xFF {
                             my_maze = ms;
@@ -44780,13 +44914,16 @@ mod fast_exec {
             macro_rules! rec_cell {
                 ($ci:expr) => {{
                     let ci_u = $ci as usize;
-                    if small && ci_u < 1024 {
-                        self.set_cell(ci_u);
+                    if small {
                         let c16 = ci_u as u16;
-                        if my_cell == 0xFFFF {
-                            my_cell = c16;
-                        } else if my_cell != c16 {
-                            my_cell = 0xFFFE;
+                        if my_cell != c16 {
+                            unsafe { *self.cells_bits.get_unchecked_mut(ci_u >> 6) |= 1u64 << (ci_u & 63); }
+                            self.cells_any = true;
+                            if my_cell == 0xFFFF {
+                                my_cell = c16;
+                            } else {
+                                my_cell = 0xFFFE;
+                            }
                         }
                     } else {
                         my_flags |= WF_ALL_CELLS;
@@ -44804,31 +44941,50 @@ mod fast_exec {
                 let r = unsafe { prev.reads.get_unchecked(ri) };
                 match r.kind {
                     0 => {
-                        let ci = (dx + wx * dy) as usize;
-                        rec_cell!(ci);
-                        let so = unsafe { sim.cells.get_unchecked(ci) }.ent_so_idx;
-                        if so == 10 || so == 14 {
-                            rec_maze!(ci);
+                        if !dci_seen {
+                            dci_seen = true;
+                            rec_cell!(dci);
+                            let c = unsafe { sim.cells.get_unchecked(dci) };
+                            if c.ent_so_idx == 10 || c.ent_so_idx == 14 {
+                                rec_maze_slot!(c.maze_slot);
+                            }
                         }
                     }
                     1 | 2 => {
-                        let (x, y) = if r.arg == 255 { (dx, dy) } else { sim.target_pos(si, Some(r.arg)) };
-                        let ci = (x + wx * y) as usize;
-                        rec_cell!(ci);
-                        let so = unsafe { sim.cells.get_unchecked(ci) }.ent_so_idx;
-                        if so == 10 || so == 14 {
-                            rec_maze!(ci);
+                        if r.arg == 255 {
+                            if !dci_seen {
+                                dci_seen = true;
+                                rec_cell!(dci);
+                                let c = unsafe { sim.cells.get_unchecked(dci) };
+                                if c.ent_so_idx == 10 || c.ent_so_idx == 14 {
+                                    rec_maze_slot!(c.maze_slot);
+                                }
+                            }
+                        } else {
+                            let (x, y) = sim.target_pos(si, Some(r.arg));
+                            let ci = (x + wx * y) as usize;
+                            rec_cell!(ci);
+                            let c = unsafe { sim.cells.get_unchecked(ci) };
+                            if c.ent_so_idx == 10 || c.ent_so_idx == 14 {
+                                rec_maze_slot!(c.maze_slot);
+                            }
                         }
                     }
                     3 | 4 | 5 => {}
                     6 => {
-                        let (x, y) = if r.arg == 255 { (dx, dy) } else { sim.target_pos(si, Some(r.arg)) };
-                        let ci = (x + wx * y) as usize;
+                        let ci = if r.arg == 255 {
+                            dci_seen = true;
+                            dci
+                        } else {
+                            let (x, y) = sim.target_pos(si, Some(r.arg));
+                            (x + wx * y) as usize
+                        };
                         rec_cell!(ci);
-                        let so = unsafe { sim.cells.get_unchecked(ci) }.ent_so_idx;
+                        let c = unsafe { sim.cells.get_unchecked(ci) };
+                        let so = c.ent_so_idx;
                         if so == 10 || so == 14 {
                             my_flags |= WF_MAZE_MEASURE;
-                            rec_maze!(ci);
+                            rec_maze_slot!(c.maze_slot);
                         } else if so == 11 {
                             my_flags |= WF_PUMPKIN_MEASURE;
                         } else if so == (ENT_APPLE + 1) as u8 {
@@ -44837,23 +44993,27 @@ mod fast_exec {
                         }
                     }
                     7 => {
-                        let ci = (dx + wx * dy) as usize;
-                        rec_cell!(ci);
+                        if !dci_seen {
+                            dci_seen = true;
+                            rec_cell!(dci);
+                            let c = unsafe { sim.cells.get_unchecked(dci) };
+                            if c.ent_so_idx == 10 || c.ent_so_idx == 14 {
+                                rec_maze_slot!(c.maze_slot);
+                            }
+                        }
                         let (nx, ny) = sim.target_pos(si, Some(r.arg));
                         let nci = (nx + wx * ny) as usize;
                         rec_cell!(nci);
                         my_flags |= WF_MAZE_MEASURE;
-                        let so = unsafe { sim.cells.get_unchecked(ci) }.ent_so_idx;
-                        let nso = unsafe { sim.cells.get_unchecked(nci) }.ent_so_idx;
-                        if so == 10 || so == 14 {
-                            rec_maze!(ci);
-                        }
-                        if nso == 10 || nso == 14 {
-                            rec_maze!(nci);
+                        let nc = unsafe { sim.cells.get_unchecked(nci) };
+                        if nc.ent_so_idx == 10 || nc.ent_so_idx == 14 {
+                            rec_maze_slot!(nc.maze_slot);
                         }
                     }
                     8 => {
-                        rec_cell!(dx + wx * dy);
+                        if !dci_seen {
+                            rec_cell!(dci);
+                        }
                         my_flags |= WF_WATER;
                     }
                     9 | 13 => {
@@ -66545,17 +66705,49 @@ mod fast_exec {
     #[cold]
     #[inline(never)]
     fn materialize_virtual_reads(sim: &mut Sim, fe: &mut FastExec, const_strs: &[u64], si: usize) {
-        materialize_virtual_reads_inner(sim, fe, const_strs, si, false);
+        materialize_virtual_reads_core(sim, fe, const_strs, si, false, None);
     }
 
     #[cold]
     #[inline(never)]
     fn materialize_virtual_reads_inner(sim: &mut Sim, fe: &mut FastExec, const_strs: &[u64], si: usize, trace_vm: bool) {
-        let (prev, i) = match fe.drones.get(si) {
-            Some(Some(d)) if d.virt_i != 0 => (d.cell_prev, d.virt_i as usize),
+        materialize_virtual_reads_core(sim, fe, const_strs, si, trace_vm, None);
+    }
+
+    #[inline(always)]
+    fn materialize_virtual_reads_core(
+        sim: &mut Sim,
+        fe: &mut FastExec,
+        const_strs: &[u64],
+        si: usize,
+        trace_vm: bool,
+        #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+        batch_shared: Option<(&jit::JitModule, &mut jit::JitShared)>,
+        #[cfg(not(all(target_arch = "x86_64", target_os = "linux")))]
+        _batch_shared: Option<()>,
+    ) {
+        let mut reads_buf: [std::mem::MaybeUninit<FCellRead>; MAX_PASS_READS] =
+            unsafe { std::mem::MaybeUninit::uninit().assume_init() };
+        let (n, i) = match fe.drones.get(si) {
+            Some(Some(d)) if d.virt_i != 0 => {
+                let n = d.cell_prev.n as usize;
+                let i = d.virt_i as usize;
+                if i >= n {
+                    panic!("virtual steady pass read {} of {}", i, n);
+                }
+                unsafe {
+                    std::ptr::copy_nonoverlapping(
+                        d.cell_prev.reads.as_ptr(),
+                        reads_buf.as_mut_ptr() as *mut FCellRead,
+                        i + 1,
+                    );
+                }
+                (n, i)
+            }
             _ => return,
         };
-        let n = prev.n as usize;
+        let reads: &[FCellRead] = unsafe { std::slice::from_raw_parts(reads_buf.as_ptr() as *const FCellRead, i + 1) };
+        let _ = n;
         // Immutable Arc borrow via raw pointer avoids atomic Arc::clone/drop on every materialization!
         let prog: &FProgram = unsafe { &*(&*fe.prog as *const FProgram) };
         let active_count = fe.active_count;
@@ -66564,17 +66756,35 @@ mod fast_exec {
         {
             let d = fe.drones[si].as_mut().unwrap();
             d.virt_i = 0;
-            if i >= n {
-                panic!("virtual steady pass read {} of {}", i, n);
-            }
-            let base = prev.reads[0].op;
+            let base = reads[0].op;
             let want = d.op;
             // the ops up to here have been counted as run (the rest of a pass straddling a window end waits)
             let counted = want - d.virt_over;
             d.virt_over = 0;
-            d.op = want - (prev.reads[i].op - base);
+            d.op = want - (reads[i].op - base);
             #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
-            let jm_opt = prog.jit.get().and_then(|o| o.as_ref());
+            let mut local_shared: Option<jit::JitShared> = None;
+            #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+            let (jm_opt, sh_ptr_opt): (Option<&jit::JitModule>, Option<*const jit::JitShared>) = if trace_vm {
+                (None, None)
+            } else if let Some((jm, sh)) = batch_shared {
+                sh.ro_globals = d.ro_globals.vals.as_ptr();
+                sh.ro_global_static = d.ro_global_static.as_ptr();
+                (Some(jm), Some(sh as *const jit::JitShared))
+            } else if let Some(jm) = prog.jit.get().and_then(|o| o.as_ref()) {
+                let sh = jit::JitShared::new(
+                    sim,
+                    prog,
+                    Some(jm),
+                    d.ro_globals.vals.as_ptr(),
+                    d.ro_global_static.as_ptr(),
+                    ptr::null(),
+                );
+                let sref = local_shared.insert(sh);
+                (Some(jm), Some(sref as *const jit::JitShared))
+            } else {
+                (None, None)
+            };
             #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
             let use_slot_ctx = !trace_vm && si < 64 && jm_opt.is_some();
             #[cfg(not(all(target_arch = "x86_64", target_os = "linux")))]
@@ -66583,25 +66793,10 @@ mod fast_exec {
                 d.ctx_dirty = true;
             }
             #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
-            let shared_val = if !trace_vm {
-                jm_opt.map(|jm| {
-                    jit::JitShared::new(
-                        sim,
-                        prog,
-                        Some(jm),
-                        d.ro_globals.vals.as_ptr(),
-                        d.ro_global_static.as_ptr(),
-                        ptr::null(),
-                    )
-                })
-            } else {
-                None
-            };
-            #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
             let mut slot_synced = false;
             let cvs = d.cv_sleep.take();
             for r in 0..i {
-                let rd = prev.reads[r];
+                let rd = reads[r];
                 let c = d.op;
                 let pos = d.pos();
                 let ret_v = if rd.kind == 13 {
@@ -66638,8 +66833,7 @@ mod fast_exec {
                     let mut dummy_g = 0i64;
                     #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
                     if !trace_vm {
-                        if let (Some(jm), Some(sh)) = (jm_opt, shared_val.as_ref()) {
-                            let sh_ptr = sh as *const jit::JitShared;
+                        if let (Some(jm), Some(sh_ptr)) = (jm_opt, sh_ptr_opt) {
                             if use_slot_ctx {
                                 let slot_ctx = unsafe { fe.ctxs.get_unchecked_mut(si) };
                                 let old_sh = slot_ctx.shared;
@@ -66669,12 +66863,12 @@ mod fast_exec {
             if !use_slot_ctx {
                 d.ctx_dirty = true;
             }
-            let kind_ok = if prev.reads[i].kind == 9 || prev.reads[i].kind == 13 {
+            let kind_ok = if reads[i].kind == 9 || reads[i].kind == 13 {
                 d.se_tag == SE_GET_TIME
-            } else if prev.reads[i].kind == 10 || prev.reads[i].kind == 14 || prev.reads[i].kind == 15 {
-                d.se_tag == SE_NUM_ITEMS && d.se_a == prev.reads[i].arg
+            } else if reads[i].kind == 10 || reads[i].kind == 14 || reads[i].kind == 15 {
+                d.se_tag == SE_NUM_ITEMS && d.se_a == reads[i].arg
             } else {
-                d.se_pure_read_code() == Some((prev.reads[i].kind, prev.reads[i].arg))
+                d.se_pure_read_code() == Some((reads[i].kind, reads[i].arg))
             };
             let short = d.se_tag == SE_NONE && d.op > stop && d.op <= want;
             if !short && (d.op != want || !kind_ok) {
@@ -66731,12 +66925,32 @@ mod fast_exec {
     #[cold]
     #[inline(never)]
     fn settle_virtual_sleepers(sim: &mut Sim, fe: &mut FastExec, const_strs: &[u64]) {
-        let q = std::mem::take(&mut fe.settle_q);
+        let mut q = std::mem::take(&mut fe.settle_q);
+        #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+        let prog: &FProgram = unsafe { &*(&*fe.prog as *const FProgram) };
+        #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+        let jm_opt = prog.jit.get().and_then(|o| o.as_ref());
+        #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+        let mut shared_opt: Option<jit::JitShared> = None;
         for &si in &q {
             let lagging = matches!(fe.drones.get(si), Some(Some(d)) if d.virt_i != 0 && d.cell_anchor == i64::MIN);
             if lagging {
-                materialize_virtual_reads(sim, fe, const_strs, si);
+                #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+                {
+                    if let Some(jm) = jm_opt {
+                        let sh = shared_opt.get_or_insert_with(|| {
+                            jit::JitShared::new(sim, prog, Some(jm), ptr::null(), ptr::null(), ptr::null())
+                        });
+                        materialize_virtual_reads_core(sim, fe, const_strs, si, false, Some((jm, sh)));
+                        continue;
+                    }
+                }
+                materialize_virtual_reads_core(sim, fe, const_strs, si, false, None);
             }
+        }
+        if fe.settle_q.is_empty() {
+            q.clear();
+            fe.settle_q = q;
         }
     }
 
