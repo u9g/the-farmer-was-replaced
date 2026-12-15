@@ -10447,16 +10447,16 @@ def pk_job(drone_index, total_drones, rounds_left):
 					go_n(1, 0, farm_size)
 					if not pk_wait(South, pumpkin_seed_cost, 4.0, False):
 						return 0
-					if not buy(UNLOCK_CACTUS):
+					if num_drones() < 4 or not buy(UNLOCK_CACTUS):
 						return 0
-					if not buy(UNLOCK_CACTUS):
+					if num_drones() < 4 or not buy(UNLOCK_CACTUS):
 						return 0
 				else:
 					_gx, _gy = ((3, 2), (3, 10), (8, 5))[drone_index - 1]
 					go_n(_gx, _gy, farm_size)
-					wait_deadline = get_time() + 12.0
+					wait_deadline = get_time() + 20.0
 					while num_unlocked(UNLOCK_CACTUS) < 2:
-						if get_time() > wait_deadline:
+						if num_drones() < 4 or get_time() > wait_deadline:
 							return 0
 				_br = b3_job12(drone_index, total_drones, (PUMPKIN_TO_CACTUS_12X12_ARGS[0], PUMPKIN_TO_CACTUS_12X12_ARGS[1], PUMPKIN_TO_CACTUS_12X12_ARGS[2], cactus_12_plan))
 				if drone_index == 0:
@@ -10910,7 +10910,7 @@ def b3_fj16(dh0, dl0, dh1, dl1, d_hi, d_lo, d_bk, d1, d2, par, can_wat):
 	gt = b3_s3(False, gt, d_hi, d_lo, d_bk, d_lo, d_hi)
 	plant(ENTITY_CACTUS)
 	w = get_water()
-	if can_wat and w < 0.42:
+	if w < 0.42 and can_wat:
 		st_w = num_items(ITEM_WATER)
 		if w < 0.24 and st_w >= 18:
 			use_item(ITEM_WATER, 3)
@@ -10927,14 +10927,27 @@ def b3_fj16(dh0, dl0, dh1, dl1, d_hi, d_lo, d_bk, d1, d2, par, can_wat):
 	gt = b3_gt1(w, gt)
 	if par == 1:
 		b3_fm_nn(True, True, False, True)
-		b3_srt3_wn(d1, d2)
+		s, e = b3_srt3_wn(d1, d2)
+		w = measure(West)
+		nn = measure(North)
 	elif par == 2:
 		b3_fm3()
-		b3_srt3_wn(d1, d2)
+		s, e = b3_srt3_wn(d1, d2)
+		w = measure(West)
+		nn = measure(North)
 	else:
 		b3_fm_nn(False, True, True, True)
-		b3_srt3_wn(d1, d2, True)
-	b3_fm3()
+		w, nn = b3_srt3_wn(d1, d2, True)
+		s = measure(South)
+		e = measure(East)
+	h = measure()
+	while w > h or s > h or e < h or nn < h:
+		b3_f2w(West, South, East, North, h, w, s, e, nn)
+		h = measure()
+		w = measure(West)
+		s = measure(South)
+		e = measure(East)
+		nn = measure(North)
 	return gt
 def b3_gt1(water_level, latest_ready_time):
 	ready_time = get_time() + 0.2631578947368421 / (0.2631578947368421 + water_level)
@@ -10970,10 +10983,14 @@ def b3_pk_mv(r, d_e, d_w, d_n, d_s):
 		move(d_n)
 def b3_pk(v0, v1, v2, v3, v4, v5, v6, v7, vlo, vhi):
 	cur = 0
+	first0 = True
 	while True:
 		if cur == 0:
-			vlo = 9 - measure(North)
-			vhi = 9 - measure(West)
+			if first0:
+				first0 = False
+			else:
+				vlo = 9 - measure(North)
+				vhi = 9 - measure(West)
 			v0, vlo, v1, vhi = b3_1l2u_hi(North, South, West, v0, vlo, v1, vhi)
 			v0 = 9 - measure()
 			vlo = 9 - measure(North)
@@ -11184,24 +11201,11 @@ def b3_pk_f3(r, rm1, gt, w0_r, wf_sh, rl, need_go, x0, y0):
 		if ws_now < 83500:
 			if get_time() > gt - 0.004:
 				dw = w0_r - ws_now
-				if dw >= 28:
+				if dw >= 28 or ws_now < 78000 and (dw >= 27 or dw >= 26 and ws_now < 2000 * r + 10000):
 					return b3_f3_u2(gt + 0.024, go_after, x0, y0)
-				if ws_now < 78000:
-					if dw >= 27:
-						return b3_f3_u2(gt + 0.024, go_after, x0, y0)
-					if dw >= 26 and ws_now < 2000 * r + 10000:
-						return b3_f3_u2(gt + 0.024, go_after, x0, y0)
 			if ws_now < 78000:
-				if rl < 2:
-					if r < 10:
-						if not wf_sh:
-							return b3_f3_u2(gt + 0.024, go_after, x0, y0)
-					elif r >= 34:
-						if ws_now < 73000:
-							return b3_f3_u2(gt + 0.024, go_after, x0, y0)
-				elif r >= 37:
-					if ws_now < 73000:
-						return b3_f3_u2(gt + 0.024, go_after, x0, y0)
+				if rl < 2 and (r < 10 and not wf_sh or r >= 34 and ws_now < 73000) or r >= 37 and ws_now < 73000:
+					return b3_f3_u2(gt + 0.024, go_after, x0, y0)
 		while get_time() < t1:
 			continue
 		use_item(ITEM_WEIRD_SUBSTANCE)
@@ -11218,32 +11222,91 @@ def b3_pk_f3(r, rm1, gt, w0_r, wf_sh, rl, need_go, x0, y0):
 		continue
 	return 0
 def b3_f2w(d_l1, d_l2, d_u1, d_u2, c, l1, l2, u1, u2):
-	while True:
-		if l1 > c and l1 >= l2:
+	if l1 > l2:
+		if l1 > c:
 			swap(d_l1)
 			t = c
 			c = l1
 			l1 = t
-			continue
-		if l2 > c:
-			swap(d_l2)
-			t = c
-			c = l2
-			l2 = t
-			continue
-		if u1 < c and u1 <= u2:
+	elif l2 > c:
+		swap(d_l2)
+		t = c
+		c = l2
+		l2 = t
+	if u1 < u2:
+		if u1 < c:
 			swap(d_u1)
 			t = c
 			c = u1
 			u1 = t
-			continue
-		if u2 < c:
-			swap(d_u2)
+			if l1 > l2:
+				if l1 > c:
+					swap(d_l1)
+					t = c
+					c = l1
+					l1 = t
+					if u2 < c:
+						swap(d_u2)
+						t = c
+						c = u2
+						u2 = t
+						if l2 > c:
+							swap(d_l2)
+							t = c
+							c = l2
+							l2 = t
+			elif l2 > c:
+				swap(d_l2)
+				t = c
+				c = l2
+				l2 = t
+				if u2 < c:
+					swap(d_u2)
+					t = c
+					c = u2
+					u2 = t
+					if l1 > c:
+						swap(d_l1)
+						t = c
+						c = l1
+						l1 = t
+	elif u2 < c:
+		swap(d_u2)
+		t = c
+		c = u2
+		u2 = t
+		if l1 > l2:
+			if l1 > c:
+				swap(d_l1)
+				t = c
+				c = l1
+				l1 = t
+				if u1 < c:
+					swap(d_u1)
+					t = c
+					c = u1
+					u1 = t
+					if l2 > c:
+						swap(d_l2)
+						t = c
+						c = l2
+						l2 = t
+		elif l2 > c:
+			swap(d_l2)
 			t = c
-			c = u2
-			u2 = t
-			continue
-		return c, l1, l2, u1, u2
+			c = l2
+			l2 = t
+			if u1 < c:
+				swap(d_u1)
+				t = c
+				c = u1
+				u1 = t
+				if l1 > c:
+					swap(d_l1)
+					t = c
+					c = l1
+					l1 = t
+	return c, l1, l2, u1, u2
 def b3_pk_f2(d_e, d_w, d_n, d_s, rev, v0, v1, v2, v3, v4, v5, v6, v7, v8, v9, v10, v11):
 	cur = 3
 	while True:
@@ -11393,92 +11456,8 @@ def b3_pk_f2(d_e, d_w, d_n, d_s, rev, v0, v1, v2, v3, v4, v5, v6, v7, v8, v9, v1
 				cur = 3
 			else:
 				return
-def b3_srt(center_size, west_size, south_size, east_size, north_size):
-	if west_size > south_size:
-		if west_size > center_size:
-			swap(West)
-			swap_temp = center_size
-			center_size = west_size
-			west_size = swap_temp
-	elif south_size > center_size:
-		swap(South)
-		swap_temp = center_size
-		center_size = south_size
-		south_size = swap_temp
-	if east_size < north_size:
-		if east_size < center_size:
-			swap(East)
-			swap_temp = center_size
-			center_size = east_size
-			east_size = swap_temp
-			if west_size > south_size:
-				if west_size > center_size:
-					swap(West)
-					swap_temp = center_size
-					center_size = west_size
-					west_size = swap_temp
-					if north_size < center_size:
-						swap(North)
-						swap_temp = center_size
-						center_size = north_size
-						north_size = swap_temp
-						if south_size > center_size:
-							swap(South)
-							swap_temp = center_size
-							center_size = south_size
-							south_size = swap_temp
-			elif south_size > center_size:
-				swap(South)
-				swap_temp = center_size
-				center_size = south_size
-				south_size = swap_temp
-				if north_size < center_size:
-					swap(North)
-					swap_temp = center_size
-					center_size = north_size
-					north_size = swap_temp
-					if west_size > center_size:
-						swap(West)
-						swap_temp = center_size
-						center_size = west_size
-						west_size = swap_temp
-	elif north_size < center_size:
-		swap(North)
-		swap_temp = center_size
-		center_size = north_size
-		north_size = swap_temp
-		if west_size > south_size:
-			if west_size > center_size:
-				swap(West)
-				swap_temp = center_size
-				center_size = west_size
-				west_size = swap_temp
-				if east_size < center_size:
-					swap(East)
-					swap_temp = center_size
-					center_size = east_size
-					east_size = swap_temp
-					if south_size > center_size:
-						swap(South)
-						swap_temp = center_size
-						center_size = south_size
-						south_size = swap_temp
-		elif south_size > center_size:
-			swap(South)
-			swap_temp = center_size
-			center_size = south_size
-			south_size = swap_temp
-			if east_size < center_size:
-				swap(East)
-				swap_temp = center_size
-				center_size = east_size
-				east_size = swap_temp
-				if west_size > center_size:
-					swap(West)
-					swap_temp = center_size
-					center_size = west_size
-					west_size = swap_temp
-	return center_size, west_size, south_size, east_size, north_size
+def b3_srt():
+	pass
 def b3_fm2():
 	center_size = measure()
 	west_size = measure(West)
@@ -11493,7 +11472,7 @@ def b3_fm2():
 	north_size = measure(North)
 	while north_size == None:
 		north_size = measure(North)
-	b3_srt(center_size, west_size, south_size, east_size, north_size)
+	b3_f2w(West, South, East, North, center_size, west_size, south_size, east_size, north_size)
 def b3_fm3():
 	while True:
 		center_size = measure()
@@ -12267,30 +12246,31 @@ def b3_r4_mid(d_e, d_w, d_n, d_s, rev, can_wat, is_r0):
 		v = measure()
 		if rev:
 			v = 9 - v
-		if v <= 4 and v5 < 0:
-			swap(d_w)
-			v5 = v
-		elif v <= 4 and v2 < 0:
-			swap(d_s)
-			v2 = v
-		elif v >= 5 and v7 < 0:
+		if v <= 4:
+			if v5 < 0:
+				swap(d_w)
+				v5 = v
+			elif v2 < 0:
+				swap(d_s)
+				v2 = v
+			elif v7 < 0:
+				swap(d_e)
+				v7 = v
+			else:
+				swap(d_n)
+				v10 = v
+		elif v7 < 0:
 			swap(d_e)
 			v7 = v
-		elif v >= 5 and v10 < 0:
+		elif v10 < 0:
 			swap(d_n)
 			v10 = v
 		elif v5 < 0:
 			swap(d_w)
 			v5 = v
-		elif v2 < 0:
+		else:
 			swap(d_s)
 			v2 = v
-		elif v7 < 0:
-			swap(d_e)
-			v7 = v
-		else:
-			swap(d_n)
-			v10 = v
 	plant(ENTITY_CACTUS)
 	v6 = measure()
 	if rev:
@@ -12458,21 +12438,17 @@ def b3_r4_end(can_wat):
 	gt = b3_cw(can_wat, 0.36, gt)
 	if f_done:
 		v3, v2, v4, v5 = b3_1l2u_hi(North, South, West, v3, v2, v4, v5)
-	else:
-		while True:
-			if v4 < v3 and v4 <= v5:
-				swap(South)
-				t = v3
-				v3 = v4
-				v4 = t
-				continue
-			if v5 < v3:
-				swap(West)
-				t = v3
-				v3 = v5
-				v5 = t
-				continue
-			break
+	elif v4 <= v5:
+		if v4 < v3:
+			swap(South)
+			t = v3
+			v3 = v4
+			v4 = t
+	elif v5 < v3:
+		swap(West)
+		t = v3
+		v3 = v5
+		v5 = t
 	move(North)
 	if not f_done:
 		plant(ENTITY_CACTUS)
@@ -12593,28 +12569,13 @@ def b3_r5_tail(can_wat):
 		use_item(ITEM_WATER)
 	c013 = False
 	v2 = 0
-	if v5 <= 3:
+	if v5 <= 2:
 		swap(West)
 		v2 = v5
 		c013 = True
 		plant(ENTITY_CACTUS)
 		v5 = measure()
 		v5, v2, v6, v9 = b3_1l2u_hi(West, North, East, v5, v2, v6, v9)
-	else:
-		while True:
-			if v6 < v5 and v6 <= v9:
-				swap(North)
-				t = v5
-				v5 = v6
-				v6 = t
-				continue
-			if v9 < v5:
-				swap(East)
-				t = v5
-				v5 = v9
-				v9 = t
-				continue
-			break
 	move(West)
 	c012 = False
 	v1 = 0
@@ -12629,20 +12590,17 @@ def b3_r5_tail(can_wat):
 		plant(ENTITY_CACTUS)
 		v2 = measure()
 	gt = b3_cw(can_wat, 0.36, gt)
-	while True:
-		if v3 < v2 and v3 <= v5:
+	if v3 <= v5:
+		if v3 < v2:
 			swap(North)
 			t = v2
 			v2 = v3
 			v3 = t
-			continue
-		if v5 < v2:
-			swap(East)
-			t = v2
-			v2 = v5
-			v5 = t
-			continue
-		break
+	elif v5 < v2:
+		swap(East)
+		t = v2
+		v2 = v5
+		v5 = t
 	move(South)
 	if not c012:
 		plant(ENTITY_CACTUS)
@@ -12747,6 +12705,7 @@ def _free_slot_6():
 	SNAKE_BACKGROUND_TABLES_DRONE = spawn_drone(cyc_tables, 0, 0)
 	return SNAKE_BACKGROUND_TABLES_DRONE == None
 def b3_job12(i, d, a):
+	w0 = num_items(ITEM_WEIRD_SUBSTANCE)
 	n = 12
 	chain_sun = False
 	if len(a) == 4:
@@ -12763,7 +12722,8 @@ def b3_job12(i, d, a):
 		for k in range(len(f0_0)):
 			ks0.append((k, f0_0[k], f0_1[k], f0_5[k], f0_6[k]))
 	R = len(wmodes)
-	w0 = num_items(ITEM_WEIRD_SUBSTANCE)
+	if num_drones() < 4:
+		return -1
 	x0, y0 = ((1, 0), (3, 2), (3, 10), (8, 5))[i]
 	c_pre = 0
 	rm1 = R - 1
@@ -12774,8 +12734,10 @@ def b3_job12(i, d, a):
 				chain_sun = False
 		if r > 0:
 			if i != 0:
+				_dl12 = get_time() + 6.0
 				while num_items(ITEM_CACTUS) == c_pre:
-					continue
+					if num_drones() < 4 or get_time() > _dl12:
+						return -1
 		wm = wmodes[r]
 		gt = 0.0
 		if i == 0:
@@ -12824,7 +12786,7 @@ def b3_job12(i, d, a):
 			s = measure(South)
 			e = measure(East)
 			nn = measure(North)
-			h, w, s, e, nn = b3_srt(h, w, s, e, nn)
+			h, w, s, e, nn = b3_f2w(West, South, East, North, h, w, s, e, nn)
 			for iter_idx in range(3):
 				move(East)
 				move(South)
@@ -12835,7 +12797,7 @@ def b3_job12(i, d, a):
 				h = measure()
 				s = measure(South)
 				e = measure(East)
-				h, w, s, e, nn = b3_srt(h, w, s, e, nn)
+				h, w, s, e, nn = b3_f2w(West, South, East, North, h, w, s, e, nn)
 				if iter_idx == 0 and wm:
 					use_item(ITEM_WEIRD_SUBSTANCE)
 			move(East)
@@ -13029,7 +12991,8 @@ def b3_job12(i, d, a):
 		if wm == 2 or wm == 1 and not (r == rm1 and (i == 1 or i == 3)):
 			go_n(wf[0], wf[1], n)
 			while get_entity_type() != ENTITY_CACTUS:
-				continue
+				if num_drones() < 4 or get_time() > gt + 6.0:
+					return -1
 			if i != 0 and (r < rm1 or chain_sun):
 				while get_time() < gt:
 					continue
@@ -13045,8 +13008,10 @@ def b3_job12(i, d, a):
 				if wm:
 					ws_drop = 7
 				w_lim = w0 - ws_drop
+				_dl12 = gt + 6.0
 				while num_items(ITEM_WEIRD_SUBSTANCE) > w_lim:
-					continue
+					if num_drones() < 4 or get_time() > _dl12:
+						return -1
 				while not can_harvest():
 					continue
 				harvest()
@@ -13133,9 +13098,9 @@ def b3_jc_plant_sort(med_nq, med_nq2, med_ni, med_np, med_fp, med_rp, own, d2mv,
 	return False, None, None, None, med_ni
 def b3_cw(can_wat, thr, gt):
 	w = get_water()
-	if can_wat and w < thr:
+	if w < thr and can_wat:
 		st = num_items(ITEM_WATER)
-		if w < 0.58 and st >= 16:
+		if st >= 16 and w < 0.58:
 			w = b3_wt2(w, st)
 		elif st >= 4:
 			use_item(ITEM_WATER)
@@ -13143,7 +13108,10 @@ def b3_cw(can_wat, thr, gt):
 		elif w < 0.24 and st >= 1:
 			use_item(ITEM_WATER)
 			w = get_water()
-	return b3_gt1(w, gt)
+	rt = get_time() + 0.2631578947368421 / (0.2631578947368421 + w)
+	if rt > gt:
+		return rt
+	return gt
 def b3_d12_run2(mode, is_wn, can_wat, end_type):
 	if is_wn:
 		dh0, dl0, dh1, dl1, d_hi, d_lo, d_bk, d1, d2 = North, West, East, South, East, South, North, West, North
@@ -13177,7 +13145,7 @@ def b3_d12_run2(mode, is_wn, can_wat, end_type):
 				h = measure()
 				s = measure(South)
 				e = measure(East)
-			h, w, s, e, nn = b3_srt(h, w, s, e, nn)
+			h, w, s, e, nn = b3_f2w(West, South, East, North, h, w, s, e, nn)
 		move(d1)
 		move(d2)
 		b3_fm3()
@@ -13302,21 +13270,19 @@ def b3_s3(pd, gt, d_hi, d_lo, d_bk, d_e0, d_e1):
 	plant(ENTITY_CACTUS)
 	wm = b3_s3_w34()
 	v = measure()
-	end = None
-	if pd:
-		if v <= 3:
-			swap(d_lo)
-			plant(ENTITY_CACTUS)
-			swap(d_bk)
-			plant(ENTITY_CACTUS)
-			move(d_hi)
-			plant(ENTITY_CACTUS)
-			end = d_e0
-		else:
+	if pd and v <= 3:
+		swap(d_lo)
+		plant(ENTITY_CACTUS)
+		swap(d_bk)
+		plant(ENTITY_CACTUS)
+		move(d_hi)
+		plant(ENTITY_CACTUS)
+		end = d_e0
+	else:
+		if pd:
 			swap(d_bk)
 			plant(ENTITY_CACTUS)
 			v = measure()
-	if not end:
 		if v >= 5:
 			swap(d_hi)
 			plant(ENTITY_CACTUS)
@@ -13335,10 +13301,14 @@ def b3_s3(pd, gt, d_hi, d_lo, d_bk, d_e0, d_e1):
 	return gt
 def b3_rl0_step(v0, v1, v2, v3, v4, v5, v6, v7, v8, v9, v10, v11, vlo, vhi):
 	cur = 0
+	first0 = True
 	while True:
 		if cur == 0:
-			vlo = measure(South)
-			vhi = measure(East)
+			if first0:
+				first0 = False
+			else:
+				vlo = measure(South)
+				vhi = measure(East)
 			v0, vlo, v1, vhi = b3_1l2u_hi(South, North, East, v0, vlo, v1, vhi)
 			v0 = measure()
 			vlo = measure(South)
@@ -13352,21 +13322,21 @@ def b3_rl0_step(v0, v1, v2, v3, v4, v5, v6, v7, v8, v9, v10, v11, vlo, vhi):
 			elif v2 > v3 or v2 > v5:
 				b3_mv2(North)
 				cur = 2
-			elif v3 > v4 or v3 > v6:
-				b3_mv3(North)
-				cur = 3
 			elif v5 > v6 or v5 > v9:
 				b3_mv2(North)
 				move(East)
 				cur = 5
-			elif v6 > v7 or v6 > v10:
+			elif v3 > v4 or v3 > v6:
 				b3_mv3(North)
-				move(East)
-				cur = 6
+				cur = 3
 			elif v8 > v9 or v9 > v10 or v9 > v11:
 				b3_mv2(North)
 				b3_mv2(East)
 				cur = 9
+			elif v6 > v7 or v6 > v10:
+				b3_mv3(North)
+				move(East)
+				cur = 6
 			elif v4 > v7:
 				b3_mv4(North)
 				move(East)
@@ -13381,21 +13351,21 @@ def b3_rl0_step(v0, v1, v2, v3, v4, v5, v6, v7, v8, v9, v10, v11, vlo, vhi):
 			elif v2 > v3 or v2 > v5:
 				move(North)
 				cur = 2
-			elif v3 > v4 or v3 > v6:
-				b3_mv2(North)
-				cur = 3
 			elif v5 > v6 or v5 > v9:
 				move(North)
 				move(East)
 				cur = 5
-			elif v6 > v7 or v6 > v10:
+			elif v3 > v4 or v3 > v6:
 				b3_mv2(North)
-				move(East)
-				cur = 6
+				cur = 3
 			elif v8 > v9 or v9 > v10 or v9 > v11:
 				move(North)
 				b3_mv2(East)
 				cur = 9
+			elif v6 > v7 or v6 > v10:
+				b3_mv2(North)
+				move(East)
+				cur = 6
 			elif v4 > v7:
 				b3_mv3(North)
 				move(East)
@@ -13407,22 +13377,22 @@ def b3_rl0_step(v0, v1, v2, v3, v4, v5, v6, v7, v8, v9, v10, v11, vlo, vhi):
 			if v5 > v6 or v5 > v9:
 				move(East)
 				cur = 5
-			elif v3 > v4 or v3 > v6:
-				move(North)
-				cur = 3
 			elif v0 > v1:
 				move(South)
 				cur = 1
-			elif v6 > v7 or v6 > v10:
+			elif v3 > v4 or v3 > v6:
 				move(North)
-				move(East)
-				cur = 6
+				cur = 3
 			elif v8 > v9 or v9 > v10 or v9 > v11:
 				b3_mv2(East)
 				cur = 9
 			elif vlo > v0 or v0 > vhi:
 				b3_mv2(South)
 				cur = 0
+			elif v6 > v7 or v6 > v10:
+				move(North)
+				move(East)
+				cur = 6
 			elif v4 > v7:
 				b3_mv2(North)
 				move(East)
@@ -13459,19 +13429,15 @@ def b3_rl0_step(v0, v1, v2, v3, v4, v5, v6, v7, v8, v9, v10, v11, vlo, vhi):
 				return
 		elif cur == 5:
 			v5, v2, v6, v9 = b3_1l2u_hi(West, North, East, v5, v2, v6, v9)
-			if v3 > v6 or v6 > v7 or v6 > v10:
-				move(North)
-				cur = 6
-			elif v8 > v9 or v9 > v10 or v9 > v11:
+			if v8 > v9 or v9 > v10 or v9 > v11:
 				move(East)
 				cur = 9
+			elif v3 > v6 or v6 > v7 or v6 > v10:
+				move(North)
+				cur = 6
 			elif v1 > v2 or v2 > v3:
 				move(West)
 				cur = 2
-			elif v3 > v4:
-				move(West)
-				move(North)
-				cur = 3
 			elif v0 > v1:
 				move(West)
 				move(South)
@@ -13479,6 +13445,10 @@ def b3_rl0_step(v0, v1, v2, v3, v4, v5, v6, v7, v8, v9, v10, v11, vlo, vhi):
 			elif v4 > v7:
 				b3_mv2(North)
 				cur = 7
+			elif v3 > v4:
+				move(West)
+				move(North)
+				cur = 3
 			elif vlo > v0 or v0 > vhi:
 				move(West)
 				b3_mv2(South)
@@ -13490,12 +13460,12 @@ def b3_rl0_step(v0, v1, v2, v3, v4, v5, v6, v7, v8, v9, v10, v11, vlo, vhi):
 			if v2 > v5 or v5 > v9:
 				move(South)
 				cur = 5
-			elif v2 > v3 or v3 > v4:
-				move(West)
-				cur = 3
 			elif v4 > v7:
 				move(North)
 				cur = 7
+			elif v2 > v3 or v3 > v4:
+				move(West)
+				cur = 3
 			elif v8 > v9 or v9 > v10 or v9 > v11:
 				move(East)
 				move(South)
@@ -13528,21 +13498,21 @@ def b3_rl0_step(v0, v1, v2, v3, v4, v5, v6, v7, v8, v9, v10, v11, vlo, vhi):
 			if v3 > v6 or v5 > v6 or v6 > v10:
 				move(South)
 				cur = 6
+			elif v2 > v5 or v5 > v9:
+				b3_mv2(South)
+				cur = 5
 			elif v2 > v3 or v3 > v4:
 				move(West)
 				move(South)
 				cur = 3
-			elif v2 > v5 or v5 > v9:
-				b3_mv2(South)
-				cur = 5
-			elif v1 > v2:
-				move(West)
-				b3_mv2(South)
-				cur = 2
 			elif v8 > v9 or v9 > v10 or v9 > v11:
 				move(East)
 				b3_mv2(South)
 				cur = 9
+			elif v1 > v2:
+				move(West)
+				b3_mv2(South)
+				cur = 2
 			elif v0 > v1:
 				move(West)
 				b3_mv3(South)
@@ -13574,10 +13544,6 @@ def b3_rl0_step(v0, v1, v2, v3, v4, v5, v6, v7, v8, v9, v10, v11, vlo, vhi):
 			elif v1 > v2 or v2 > v3:
 				b3_mv2(West)
 				cur = 2
-			elif v3 > v4:
-				b3_mv2(West)
-				move(North)
-				cur = 3
 			elif v0 > v1:
 				b3_mv2(West)
 				move(South)
@@ -13586,6 +13552,10 @@ def b3_rl0_step(v0, v1, v2, v3, v4, v5, v6, v7, v8, v9, v10, v11, vlo, vhi):
 				move(West)
 				b3_mv2(North)
 				cur = 7
+			elif v3 > v4:
+				b3_mv2(West)
+				move(North)
+				cur = 3
 			elif vlo > v0 or v0 > vhi:
 				b3_mv2(West)
 				b3_mv2(South)
@@ -13641,23 +13611,26 @@ def b3_rl1_cross(first_larger_dir, first_smaller_dir, second_larger_dir, second_
 def b3_srt3_wn(d1, d2, is_se=False):
 	move(d1)
 	move(d2)
-	h, w, s, e, nn = b3_srt(measure(), measure(West), measure(South), measure(East), measure(North))
-	for _k in (0, 1):
+	h, w, s, e, nn = b3_f2w(West, South, East, North, measure(), measure(West), measure(South), measure(East), measure(North))
+	if is_se:
 		move(d1)
 		move(d2)
-		if is_se:
-			w = s
-			nn = e
-			s = measure(South)
-			e = measure(East)
-		else:
-			s = w
-			e = nn
-			w = measure(West)
-			nn = measure(North)
-		h, w, s, e, nn = b3_srt(measure(), w, s, e, nn)
+		h, w, s, e, nn = b3_f2w(West, South, East, North, measure(), s, measure(South), measure(East), e)
+		move(d1)
+		move(d2)
+		h, w, s, e, nn = b3_f2w(West, South, East, North, measure(), s, measure(South), measure(East), e)
+		move(d1)
+		move(d2)
+		return s, e
 	move(d1)
 	move(d2)
+	h, w, s, e, nn = b3_f2w(West, South, East, North, measure(), measure(West), w, nn, measure(North))
+	move(d1)
+	move(d2)
+	h, w, s, e, nn = b3_f2w(West, South, East, North, measure(), measure(West), w, nn, measure(North))
+	move(d1)
+	move(d2)
+	return w, nn
 def _free_slot_21(src_c, dst_c, lim):
 	if src_c == dst_c:
 		return False
@@ -16286,6 +16259,26 @@ def fly(tx, ty):
 					break
 		if ok_f:
 			return True
+		# X succeeded (at tx), Y hit an obstacle (5x5 corner maze): sidestep out of 5-col band, finish Y, return to tx
+		sd = (West, East)[tx in (2, 3, 4, 14, 15)]
+		ss = (1, 2, 3, 2, 1, 1, 1, 1, 1, 1, 1, 1, 2, 3, 2, 1)[tx]
+		ok_s = True
+		for _si in range(ss):
+			if not move(sd):
+				ok_s = False
+				break
+		if ok_s:
+			dy = ty - get_pos_y()
+			for loc_d in gy[dy]:
+				if not move(loc_d):
+					ok_s = False
+					break
+			if ok_s:
+				dx = tx - get_pos_x()
+				for loc_d in gx[dx]:
+					if not move(loc_d):
+						return False
+				return True
 	else:
 		ok_f = True
 		dy = ty - get_pos_y()
@@ -16303,85 +16296,27 @@ def fly(tx, ty):
 						break
 				if ok_f:
 					return True
-	h = SNAKE_BOARD_SIZE // 2
-	x = get_pos_x()
-	y = get_pos_y()
-	last_opp = None
-	last_fb = False
-	for i in range(12):
-		if x == tx:
-			if y == ty:
-				return True
-		dx = (tx - x) % SNAKE_BOARD_SIZE
-		dy = (ty - y) % SNAKE_BOARD_SIZE
-		if dx > h:
-			dx -= SNAKE_BOARD_SIZE
-			adx = -dx
-		else:
-			adx = dx
-		if dy > h:
-			dy -= SNAKE_BOARD_SIZE
-			ady = -dy
-		else:
-			ady = dy
-		cx = None
-		if dx > 0:
-			cx = East, 1, 0, West
-		elif dx < 0:
-			cx = West, -1, 0, East
-		cy = None
-		if dy > 0:
-			cy = North, 0, 1, South
-		elif dy < 0:
-			cy = South, 0, -1, North
-		if adx >= ady:
-			cs = cx, cy
-		else:
-			cs = cy, cx
-		moved = False
-		for c0 in cs:
-			if c0:
-				d0, sx0, sy0, op0 = c0
-				if not last_fb or last_opp != d0:
-					if move(d0):
-						x = (x + sx0) % SNAKE_BOARD_SIZE
-						y = (y + sy0) % SNAKE_BOARD_SIZE
-						last_opp = op0
-						last_fb = False
-						moved = True
-						break
-		if moved:
-			continue
-		for d in ALL_DIRECTIONS:
-			if d != last_opp:
-				if move(d):
-					if d == North:
-						y = (y + 1) % SNAKE_BOARD_SIZE
-						last_opp = South
-					elif d == South:
-						y = (y - 1) % SNAKE_BOARD_SIZE
-						last_opp = North
-					elif d == East:
-						x = (x + 1) % SNAKE_BOARD_SIZE
-						last_opp = West
-					else:
-						x = (x - 1) % SNAKE_BOARD_SIZE
-						last_opp = East
-					moved = True
-					last_fb = True
+			# Y succeeded (at ty), X blocked -> sidestep out of 5-row band, finish X, return to ty
+			sd = (South, North)[ty in (2, 3, 4, 14, 15)]
+			ss = (1, 2, 3, 2, 1, 1, 1, 1, 1, 1, 1, 1, 2, 3, 2, 1)[ty]
+			ok_s = True
+			for _si in range(ss):
+				if not move(sd):
+					ok_s = False
 					break
-		if not moved:
-			if last_opp:
-				if move(last_opp):
-					x = get_pos_x()
-					y = get_pos_y()
-					last_opp = None
-					last_fb = False
-				else:
-					return False
-			else:
-				return False
-	return x == tx and y == ty
+			if ok_s:
+				dx = tx - get_pos_x()
+				for loc_d in gx[dx]:
+					if not move(loc_d):
+						ok_s = False
+						break
+				if ok_s:
+					dy = ty - get_pos_y()
+					for loc_d in gy[dy]:
+						if not move(loc_d):
+							return False
+					return True
+	return False
 def helper(start_tile, apple_tile, step_count, snake_length, incoming_path):
 	# flies to apple x, works out the snake's moves to it (as the drone that sent it did),
 	# sends the next helper off from x (it waits there with this drone), reads the next apple
@@ -16864,11 +16799,12 @@ def play():
 			else:
 				dm_shutdown(0)
 				dm_want = False
-				for d_j in ds:
-					if not move(d_j):
-						break
-					t += 1
-				done = True
+				k -= 1
+				nxt = SNAKE_TILE_COORDS_PAIR[ca]
+				v_clr = -S - 2
+				for _ci in range(S):
+					p1_oc[_ci] = v_clr
+					SNAKE_BLOCKED_TILE_STAMP[_ci] = -5
 				break
 			ch = ca
 			if get_entity_type() != ENTITY_APPLE:
