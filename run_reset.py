@@ -6322,7 +6322,7 @@ def power_round2(n):
 					cnt[0] -= 1
 					pe_done = True
 				pe_xy = None
-		comp_est = (0.12, 0.25, 0.45)[(ws >= 8) + (ws >= 12)]
+		comp_est = (0.06, 0.14, 0.22)[(ws >= 8) + (ws >= 12)]
 		t_ref = get_time()
 		T, m0, ts, pos_x, pos_y = sun_rebal(plans, d, ws, L, get_pos_x(), get_pos_y(), t_ref + est + comp_est + 2 * act, act, pa_t, pk_x, pa2)
 		if h_pe != None:
@@ -6379,9 +6379,15 @@ def power_round2(n):
 				if bl:
 					ntv = tv
 					for i, c12, c2, c3, pi0 in bl:
-						v = max(ts[i] + c12, tv + c2, c3)
+						v = ts[i] + c12
+						v2 = tv + c2
+						if v2 > v:
+							v = v2
+						if c3 > v:
+							v = c3
 						ts[i] = v
-						ntv = max(ntv, v)
+						if v > ntv:
+							ntv = v
 					tv = ntv
 				T.append(tv)
 		if mz_ok:
@@ -7226,25 +7232,16 @@ SNAKE_SHORTCUT_JUMP_TABLE = None
 SNAKE_SHORTCUT_DIR_TABLE = None
 SNAKE_BACKGROUND_TABLES_DRONE = None
 def sun_ev(cx, cy, cur, lbar, seq, dpt, pa_t):
-	fx, fy, ft = seq[0]
-	arr = cur + dpt[fx - cx] + dpt[fy - cy]
-	if arr < lbar:
-		arr = lbar
-	if ft > arr:
-		cur = ft + pa_t
-	else:
-		cur = arr + pa_t
-	cx = fx
-	cy = fy
-	if len(seq) > 1:
-		for fx, fy, ft in seq[1:]:
-			arr = cur + dpt[fx - cx] + dpt[fy - cy]
-			if ft > arr:
-				cur = ft + pa_t
-			else:
-				cur = arr + pa_t
-			cx = fx
-			cy = fy
+	for fx, fy, ft in seq:
+		arr = cur + dpt[fx - cx] + dpt[fy - cy]
+		if arr < lbar:
+			arr = lbar
+		if ft > arr:
+			cur = ft + pa_t
+		else:
+			cur = arr + pa_t
+		cx = fx
+		cy = fy
 	return cur, cx, cy
 SNAKE_BACKGROUND_STARTED_FLAG = [False]
 SNAKE_BLOCK_BUILD_DRONE = None
@@ -7300,7 +7297,10 @@ def sun_rebal(plans, d, ws, L, sx, sy, now, act, pa_t, pk_x, pa2):
 			for j in range(d):
 				fj = fins[j]
 				if fj < lim:
-					cands.append(((j, ts[j], pos_x[j], pos_y[j], True), (j, fj, exs[j], eys[j], False))[len(seqs[j]) > 0])
+					if seqs[j]:
+						cands.append((j, fj, exs[j], eys[j]))
+					else:
+						cands.append((j, ts[j], pos_x[j], pos_y[j]))
 			if not cands:
 				break
 			best_sc = bm - 0.002
@@ -7334,21 +7334,25 @@ def sun_rebal(plans, d, ws, L, sx, sy, now, act, pa_t, pk_x, pa2):
 					est_fb = lim - (dpt[fx - px_b] + dpt[fy - py_b] + dpt[nx_b - fx] + dpt[ny_b - fy] - dpt[nx_b - px_b] - dpt[ny_b - py_b])
 				if est_fb >= best_sc:
 					continue
-				for j, fj, jx, jy, is_e in cands:
-					if not is_e and fj >= best_lim:
+				for j, fj, jx, jy in cands:
+					if fj >= best_lim:
 						continue
 					arr_j = fj + dpt[fx - jx] + dpt[fy - jy]
-					if is_e and arr_j < lbar:
+					if arr_j < lbar:
 						arr_j = lbar
 					if arr_j < best_lim:
-						fj_n = max(ft, arr_j) + pa_t
-						sc = max(est_fb, fj_n)
-						if sc < best_sc:
-							best_sc = sc
-							best_lim = sc - pa_t
-							best_p = fi_idx
-							best_j = j
-							best_fj = fj_n
+						if ft > arr_j:
+							fj_n = ft + pa_t
+						else:
+							fj_n = arr_j + pa_t
+						if est_fb > fj_n:
+							best_sc = est_fb
+						else:
+							best_sc = fj_n
+						best_lim = best_sc - pa_t
+						best_p = fi_idx
+						best_j = j
+						best_fj = fj_n
 			if best_j < 0:
 				break
 			item = sb.pop(best_p)
