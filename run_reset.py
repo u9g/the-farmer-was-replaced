@@ -318,7 +318,7 @@ def ls_go():
 		LS_PW = 0
 		return
 	tn = (g + 4095) // 4096 + 1
-	LS_PW = 16 * (min(tn, 600) * 0.22 + 12) * 0.64 + 15
+	LS_PW = 16 * (min(tn, 600) * 0.22 + 12) * 0.61
 	LS_WS = num_items(ITEM_WEIRD_SUBSTANCE)
 	nd = LS_PW - num_items(ITEM_POWER)
 	fb = 0
@@ -1462,7 +1462,8 @@ def _run_3x3():
 		if num_items(ITEM_WOOD) >= 55 and ic < 70 and num_items(ITEM_HAY) >= 3:
 			while not t1:
 				for _si in (0, 1, 2):
-					e_wh()
+					if get_entity_type():
+						e_wh()
 					if unlock(UNLOCK_TREES):
 						t1 = True
 						if num_items(ITEM_WOOD) >= 4 and num_items(ITEM_HAY) >= 1:
