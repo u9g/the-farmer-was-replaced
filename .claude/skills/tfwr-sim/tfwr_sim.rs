@@ -40955,7 +40955,7 @@ mod fast_exec {
             TAG_LIST => {
                 let lm = as_list_mut(v);
                 if lm.owner == PURE_CACHE_OWNER {
-                    lm.flags = (lm.flags & LIST_META_MASK) | (grp << LIST_DET_EPOCH_SHIFT);
+                    lm.flags = (lm.flags & LIST_KEEP_MASK) | (grp << LIST_DET_EPOCH_SHIFT);
                 }
                 if (lm.flags & LIST_HAS_MUT) != 0 {
                     let sl = lm.data.as_slice();
@@ -43098,6 +43098,15 @@ mod fast_exec {
     }
 
     fn purge_pure_cache(prog_ptr: usize) {
+        if ACTIVE_FAST_EXECS.with(|a| a.get()) == 0 {
+            let has_shells = SHELLS.with(|s| unsafe {
+                let s = &*s.get();
+                !s.lists.is_empty() || !s.maps.is_empty()
+            });
+            if has_shells {
+                sweep_cycles_now();
+            }
+        }
         PURE_PTR_HASH.with(|m| m.borrow_mut().clear());
         let removed = PURE_CACHES.with(|m| m.borrow_mut().remove(&prog_ptr));
         if let Some(c) = removed {
