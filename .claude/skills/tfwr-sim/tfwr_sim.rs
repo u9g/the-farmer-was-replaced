@@ -66846,7 +66846,7 @@ mod fast_exec {
             use super::*;
             use std::sync::atomic::{AtomicU64, Ordering};
 
-            pub const MAGIC: &[u8; 8] = b"TFWRJT31";
+            pub const MAGIC: &[u8; 8] = b"TFWRJT32";
             pub const HEADER_LEN: usize = 56; // MAGIC(8) + key(16) + nfuncs(4) + n_stubs(4) + n_helpers(4) + reserved(4) + dir_chk(16)
             static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
@@ -67870,7 +67870,9 @@ mod fast_exec {
                 let _ = skip_busy_waits_avx2(sim, fe, sc.num, sc.num3);
             }
             let slp = fe.m_anchor | fe.m_sleep;
-            let new_hs = (!fe.cell_sleepers.is_empty() as u8) | ((!fe.sleepers.is_empty() as u8) << 1);
+            let new_hs = (!fe.cell_sleepers.is_empty() as u8)
+                | ((!fe.sleepers.is_empty() as u8) << 1)
+                | (((fe.m_lazy_sleep != 0 && (!fe.cell_sleepers.is_empty() || !fe.sleepers.is_empty())) as u8) << 2);
             sc.unflushed_ops = fe.unflushed_ops;
             fe.unflushed_ops = 0;
             sc.m_in_win = fe.m_in_win;
@@ -68012,14 +68014,14 @@ mod fast_exec {
             // Caller (lbl_sched_chunk_end) already verified !sim.paused and sc.has_sleepers == 0!
             let limit_ns = sh.limit_ns;
             let od0 = sim.op_duration;
-            if limit_ns <= 0
-                || sim.has_error
-                || sim.error.is_some()
-                || sim.finished
-                || sim.until_at.is_some()
-                || sim.fork_hit
-                || od0 <= 0
-            {
+            let bad_sim = (limit_ns <= 0) as u8
+                | (od0 <= 0) as u8
+                | (sim.has_error as u8)
+                | (sim.finished as u8)
+                | (sim.fork_hit as u8)
+                | (sim.error.is_some() as u8)
+                | (sim.until_at.is_some() as u8);
+            if bad_sim != 0 {
                 return 0;
             }
             let next = if pre_next >= 0 {
@@ -68292,7 +68294,9 @@ mod fast_exec {
             } else if sim.power_mode == 0 {
                 sc.unflushed_ops = 0;
             }
-            let new_hs = (!fe.cell_sleepers.is_empty() as u8) | ((!fe.sleepers.is_empty() as u8) << 1);
+            let new_hs = (!fe.cell_sleepers.is_empty() as u8)
+                | ((!fe.sleepers.is_empty() as u8) << 1)
+                | (((fe.m_lazy_sleep != 0 && (!fe.cell_sleepers.is_empty() || !fe.sleepers.is_empty())) as u8) << 2);
             sc.has_sleepers = new_hs as u32;
             if new_hs != 0 {
                 sc.stop_op = i64::MIN;
@@ -68375,7 +68379,9 @@ mod fast_exec {
             let wake_unf = fe.unflushed_ops - prev_fe_unf;
             fe.unflushed_ops = prev_fe_unf;
             sc.unflushed_ops += wake_unf;
-            let new_hs = (!fe.cell_sleepers.is_empty() as u8) | ((!fe.sleepers.is_empty() as u8) << 1);
+            let new_hs = (!fe.cell_sleepers.is_empty() as u8)
+                | ((!fe.sleepers.is_empty() as u8) << 1)
+                | (((fe.m_lazy_sleep != 0 && (!fe.cell_sleepers.is_empty() || !fe.sleepers.is_empty())) as u8) << 2);
             sc.has_sleepers = new_hs as u32;
             if new_hs != 0 {
                 sc.stop_op = i64::MIN;
@@ -68466,6 +68472,57 @@ mod fast_exec {
             ops_i
         }
 
+        #[inline(always)]
+        fn jit_apply_hot_action_inline(sim: &mut Sim, tag: u8, a: u8, b: u16, di: usize) -> (u64, i64) {
+            match tag {
+                SE_HARVEST => {
+                    let r = sim.drone_harvest(di);
+                    (val_bool(r), if r { 200 } else { 1 })
+                }
+                SE_PLANT => {
+                    let r = if (b as usize) < ENTITIES.len() && ((CAN_BE_PLANTED_MASK >> b) & 1) != 0 {
+                        let code = sim.drone_plant_idx_code(di, b as usize);
+                        if code > 1 {
+                            return (0, -(code as i64));
+                        }
+                        code != 0
+                    } else {
+                        false
+                    };
+                    (val_bool(r), if r { 200 } else { 1 })
+                }
+                SE_TILL => {
+                    sim.drone_till(di);
+                    (VAL_NONE, 200)
+                }
+                SE_SWAP => {
+                    let (x, y) = sim.dpos(di);
+                    let r = sim.swap(x, y, a);
+                    if !r {
+                        swap_warn_cold(sim, x, y, a);
+                    }
+                    (val_bool(r), if r { 200 } else { 1 })
+                }
+                SE_USE_ITEM => exec_use_item_fast(sim, di, a, b as i32),
+                SE_MOVE => {
+                    let (r, o) = sim.drone_move_i64(di, a);
+                    (val_bool(r), o)
+                }
+                _ => unsafe { std::hint::unreachable_unchecked() },
+            }
+        }
+
+        #[inline(always)]
+        fn jit_sim_stop_flags(sim: &Sim, od_changed: bool) -> u8 {
+            (od_changed as u8)
+                | (sim.paused as u8)
+                | (sim.finished as u8)
+                | (sim.has_error as u8)
+                | (sim.fork_hit as u8)
+                | (sim.error.is_some() as u8)
+                | (sim.until_at.is_some() as u8)
+        }
+
         #[target_feature(enable = "avx2,bmi1,bmi2,popcnt")]
         #[inline(never)]
         #[allow(clippy::too_many_arguments)]
@@ -68482,7 +68539,7 @@ mod fast_exec {
             rem_batch: u64,
         ) -> i64 {
             let wake_info = (*(*sc.fe).watch).hot_action_may_wake(sim, di, tag, a, b);
-            let (ret_v, ops) = apply_hot_action(sim, tag, a, b, di);
+            let (ret_v, ops) = jit_apply_hot_action_inline(sim, tag, a, b, di);
             if ops < 0 {
                 if rem_di != 0 {
                     sc.m_se |= rem_di;
@@ -68497,14 +68554,7 @@ mod fast_exec {
             val_set(&mut *c.regs_base.add(rreg), ret_v);
             let od_changed = sim.op_duration != old_od;
             if sc.stop_op >= 0 {
-                if od_changed
-                    || sim.paused
-                    || sim.finished
-                    || sim.error.is_some()
-                    || sim.has_error
-                    || sim.until_at.is_some()
-                    || sim.fork_hit
-                {
+                if jit_sim_stop_flags(sim, od_changed) != 0 {
                     sc.stop_op = i64::MIN;
                     (*sc.jit_shared).timer_dirtied = 2;
                 } else if (tag != SE_MOVE || sim.has_dino_hat)
@@ -68539,7 +68589,7 @@ mod fast_exec {
             if sc.has_sleepers != 0 {
                 return jit_sched_apply_action_sleepers(sim, c, di, sc, tag, a, b, old_od, rem_r13, 0);
             }
-            let (ret_v, ops) = apply_hot_action(sim, tag, a, b, di);
+            let (ret_v, ops) = jit_apply_hot_action_inline(sim, tag, a, b, di);
             if ops < 0 {
                 if rem_r13 != 0 {
                     sc.m_se |= rem_r13;
@@ -68553,14 +68603,7 @@ mod fast_exec {
             val_set(&mut *c.regs_base.add(rreg), ret_v);
             let od_changed = sim.op_duration != old_od;
             if sc.stop_op >= 0 {
-                if od_changed
-                    || sim.paused
-                    || sim.finished
-                    || sim.error.is_some()
-                    || sim.has_error
-                    || sim.until_at.is_some()
-                    || sim.fork_hit
-                {
+                if jit_sim_stop_flags(sim, od_changed) != 0 {
                     sc.stop_op = i64::MIN;
                     (*sc.jit_shared).timer_dirtied = 2;
                 } else if (tag != SE_MOVE || sim.has_dino_hat)
@@ -68740,7 +68783,7 @@ mod fast_exec {
                     let a = (pack >> 8) as u8;
                     let b = (pack >> 16) as u16;
                     *c.cell_cur_bad_ptr = 1;
-                    let (ret_v, ops) = apply_hot_action(sim, tag, a, b, di);
+                    let (ret_v, ops) = jit_apply_hot_action_inline(sim, tag, a, b, di);
                     if ops < 0 {
                         let rem_all = batch_mask | rem_r13;
                         if rem_all != 0 {
@@ -68800,14 +68843,7 @@ mod fast_exec {
             sc.m_in_win &= !clr_win;
             let od_changed = sim.op_duration != old_od;
             if sc.stop_op >= 0 {
-                if od_changed
-                    || sim.paused
-                    || sim.finished
-                    || sim.error.is_some()
-                    || sim.has_error
-                    || sim.until_at.is_some()
-                    || sim.fork_hit
-                {
+                if jit_sim_stop_flags(sim, od_changed) != 0 {
                     sc.stop_op = i64::MIN;
                     (*sc.jit_shared).timer_dirtied = 2;
                 } else if may_dirty_timer
@@ -74100,6 +74136,32 @@ mod fast_exec {
             }
             #[inline(always)] fn pos(&self) -> usize { self.code.len() }
             #[inline(always)] fn abs_pos(&self) -> usize { self.base_off + self.code.len() }
+            /// Pad with canonical multi-byte x86-64 NOPs until `abs_pos() % align == 0`.
+            /// Place only before non-fallthrough labels (or one-time prologues) so hot paths execute zero NOPs!
+            fn align_nop(&mut self, align: usize) {
+                debug_assert!(align.is_power_of_two());
+                let rem = self.abs_pos() & (align - 1);
+                if rem == 0 {
+                    return;
+                }
+                let mut n = align - rem;
+                const NOPS: [&[u8]; 9] = [
+                    &[0x90],
+                    &[0x66, 0x90],
+                    &[0x0F, 0x1F, 0x00],
+                    &[0x0F, 0x1F, 0x40, 0x00],
+                    &[0x0F, 0x1F, 0x44, 0x00, 0x00],
+                    &[0x66, 0x0F, 0x1F, 0x44, 0x00, 0x00],
+                    &[0x0F, 0x1F, 0x80, 0x00, 0x00, 0x00, 0x00],
+                    &[0x0F, 0x1F, 0x84, 0x00, 0x00, 0x00, 0x00, 0x00],
+                    &[0x66, 0x0F, 0x1F, 0x84, 0x00, 0x00, 0x00, 0x00, 0x00],
+                ];
+                while n > 0 {
+                    let k = n.min(9);
+                    self.code.extend_from_slice(NOPS[k - 1]);
+                    n -= k;
+                }
+            }
             #[cold]
             #[inline(never)]
             fn grow_code(&mut self, n: usize) {
@@ -85163,6 +85225,7 @@ mod fast_exec {
             //       [rbp-144] = sl_peer_min_raw (i64)
             //       [rbp-152] = sl_peer_eq_mask (u64)
             //       [rbp-160] = wave_unflushed (i64)
+            a.align_nop(32);
             let tramp_sched_off = a.pos();
             a.pmark(|| "tramp_sched".to_string());
             {
@@ -85350,11 +85413,15 @@ mod fast_exec {
                 a.and_rm(R9, RSI, OFF_SC_M_IN_WIN); // R9 = peers_in_win
                 let lbl_sl_have_pm = a.new_label();
                 let lbl_sl_le1 = a.new_label();
+                let lbl_sl_eq2 = a.new_label();
                 let lbl_g_le1 = a.new_label();
-                // Fall straight through into AVX2 scan when >= 2 peers in win (ZF=0 && CF=0):
-                // single BLSR + JBE replaces test+jne + blsr+jne (saves 2 insns & 2 taken branches!).
+                let lbl_g_eq2 = a.new_label();
+                // Fall straight through into AVX2 scan when >= 3 peers in win:
+                // single BLSR + JBE handles <= 1, second BLSR + JE handles == 2 (11 scalar insns, ZERO AVX2!).
                 a.blsr_rr(R10, R9);
                 a.jcc(CC_BE, lbl_sl_le1);
+                a.blsr_rr(R11, R10);
+                a.jcc(CC_E, lbl_sl_eq2);
                 // Mask lane RCX (di) to i32::MAX via VPMAXSD with LANE_MAX_SLIDE[31 - di] (ZERO write to ops_run -> ZERO store-forwarding stall!)
                 a.mov64_ri(RDI, (LANE_MAX_SLIDE.0.as_ptr() as usize + 31 * 4) as u64);
                 a.mov_rr(R10, RCX);
@@ -85950,6 +86017,8 @@ mod fast_exec {
                 a.mov_rm(R8, RSI, OFF_SC_M_IN_WIN);
                 a.blsr_rr(R9, R8);
                 a.jcc(CC_BE, lbl_g_le1); // CF=1 || ZF=1 iff popcnt(m_in_win) <= 1 (out-of-line!)
+                a.blsr_rr(R10, R9);
+                a.jcc(CC_E, lbl_g_eq2);  // popcnt(m_in_win) == 2 -> 10 scalar insns, ZERO AVX2!
                 a.bind(lbl_g_avx);
                 a.jmp_m(RSI, OFF_SC_SCAN_G);
                 a.bind(lbl_g_gt16);
@@ -87691,10 +87760,43 @@ mod fast_exec {
                 a.mov_rr(R10, R9); // peer_eq_mask = peers_in_win
                 a.jmp(lbl_sl_have_pm);
 
+                a.bind(lbl_sl_eq2);
+                a.blsi_rr(R11, R9);
+                a.tzcnt_rr(R8, R9);
+                a.tzcnt_rr(RDI, R10);
+                a.movsxd_rm_sib(R8, RDX, R8, 2, 0);
+                a.movsxd_rm_sib(RDI, RDX, RDI, 2, 0);
+                a.cmp_rr(R8, RDI);
+                a.cmovcc_rr(CC_G, R8, RDI);
+                a.cmovcc_rr(CC_L, R9, R11);
+                a.cmovcc_rr(CC_G, R9, R10);
+                a.mov_rr(R10, R9);
+                a.jmp(lbl_sl_have_pm);
+
                 a.bind(lbl_g_le1);
-                a.jcc(CC_B, lbl_g_avx); // CF=1 iff m_in_win == 0 (chunk end -> AVX2!)
+                let sk_g_nonempty = a.jcc8_start(CC_AE); // CF=1 iff m_in_win == 0 (chunk end!)
+                // When m_lazy_sleep != 0 (bit 2 of has_sleepers), chunk-end g is clamped to num + 1 by caller -> skip 32-drone AVX2 scan!
+                a.test8_m_i8(RSI, OFF_SC_HAS_SLEEPERS, 4);
+                a.jcc(CC_E, lbl_g_avx);
+                a.lea_r_disp(RAX, R12, 1);
+                a.xor32_rr(R8, R8);
+                a.mov_rm(RDI, RSI, OFF_SC_SIM);
+                a.jmp(lbl_sched_chunk_done);
+                a.jcc8_end(sk_g_nonempty);
                 a.tzcnt_rr(RCX, R8);
                 a.movsxd_rm_sib(RAX, RDX, RCX, 2, 0);
+                a.jmp(lbl_g_known_le);
+
+                a.bind(lbl_g_eq2);
+                a.blsi_rr(R10, R8);
+                a.tzcnt_rr(RCX, R8);
+                a.tzcnt_rr(R11, R9);
+                a.movsxd_rm_sib(RAX, RDX, RCX, 2, 0);
+                a.movsxd_rm_sib(R11, RDX, R11, 2, 0);
+                a.cmp_rr(RAX, R11);
+                a.cmovcc_rr(CC_G, RAX, R11);
+                a.cmovcc_rr(CC_L, R8, R10);
+                a.cmovcc_rr(CC_G, R8, R9);
                 a.jmp(lbl_g_known_le);
 
                 // Out-of-line <= 8 & 9..16 AVX2 scan handlers (dispatched directly via prologue-precomputed jump targets!)
@@ -122480,7 +122582,9 @@ uint32_t t2_move_fn(JitCtx *ctx, uint64_t dir_v, uint32_t next_pc, int64_t *op_p
             }
             if (fl & 1) != 0 {
                 set_se |= bit;
-                set_spec |= (d.is_special_now() as u64) << i;
+                if d.is_special_now() {
+                    set_spec |= bit;
+                }
             }
         }
         fe.m_sched_synced &= !clr_sync;
@@ -122666,7 +122770,7 @@ uint32_t t2_move_fn(JitCtx *ctx, uint64_t dir_v, uint32_t next_pc, int64_t *op_p
         num: &mut i64,
         _lut_ok: bool,
     ) -> Option<(u32, i64, u64)> {
-        if (*sim_ptr).paused || (*jit_shared).fast_sim == 0 || prog.uses_quick_print {
+        if (((*sim_ptr).paused as u8) | (((*jit_shared).fast_sim == 0) as u8) | (prog.uses_quick_print as u8)) != 0 {
             if (*fe_ptr).m_sched_dirty != 0 {
                 flush_sched_dirty_mask(&mut *fe_ptr, prog, !0u64);
             }
@@ -122678,7 +122782,9 @@ uint32_t t2_move_fn(JitCtx *ctx, uint64_t dir_v, uint32_t next_pc, int64_t *op_p
             let running = fe.m_present & !fe.m_await;
             let slp_mask = fe.m_anchor | fe.m_sleep;
             let runnable_mask = running & !fe.m_se & fe.m_in_win;
-            let has_sleepers = (!fe.cell_sleepers.is_empty() as u32) | ((!fe.sleepers.is_empty() as u32) << 1);
+            let has_sleepers = (!fe.cell_sleepers.is_empty() as u32)
+                | ((!fe.sleepers.is_empty() as u32) << 1)
+                | (((fe.m_lazy_sleep != 0) as u32) << 2);
             let in_win_running = running & fe.m_in_win;
             if has_sleepers != 0 && (in_win_running & (in_win_running - 1)) == 0 {
                 return None;
@@ -122759,7 +122865,13 @@ uint32_t t2_move_fn(JitCtx *ctx, uint64_t dir_v, uint32_t next_pc, int64_t *op_p
             }
             let sc_stop_op = if has_sleepers == 0 {
                 let sim_r = &*sim_ptr;
-                let bad_sim = sim_r.has_error || sim_r.error.is_some() || sim_r.finished || sim_r.until_at.is_some() || sim_r.fork_hit || sim_r.op_duration <= 0;
+                let bad_sim = ((sim_r.has_error as u8)
+                    | (sim_r.finished as u8)
+                    | (sim_r.fork_hit as u8)
+                    | (sim_r.error.is_some() as u8)
+                    | (sim_r.until_at.is_some() as u8)
+                    | ((sim_r.op_duration <= 0) as u8))
+                    != 0;
                 (*sh_mut).timer_dirtied = if bad_sim { 2 } else { 0 };
                 if !bad_sim { (*sh_mut).goal_op } else { i64::MIN }
             } else {
