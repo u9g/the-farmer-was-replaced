@@ -64790,7 +64790,7 @@ mod fast_exec {
             use super::*;
             use std::sync::atomic::{AtomicU64, Ordering};
 
-            pub const MAGIC: &[u8; 8] = b"TFWRJT27";
+            pub const MAGIC: &[u8; 8] = b"TFWRJT28";
             pub const HEADER_LEN: usize = 56; // MAGIC(8) + key(16) + nfuncs(4) + n_stubs(4) + n_helpers(4) + reserved(4) + dir_chk(16)
             static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
@@ -65244,6 +65244,8 @@ mod fast_exec {
         const OFF_SC_N_DRONES: i32 = std::mem::offset_of!(SchedState, n_drones) as i32;
         const OFF_SC_BAIL_REASON: i32 = std::mem::offset_of!(SchedState, bail_reason) as i32;
         const OFF_SC_HAS_SLEEPERS: i32 = std::mem::offset_of!(SchedState, has_sleepers) as i32;
+        const OFF_SC_OD_CACHED: i32 = std::mem::offset_of!(SchedState, od_cached) as i32;
+        const OFF_SC_OD_RECIP_MUL: i32 = std::mem::offset_of!(SchedState, od_recip_mul) as i32;
 
         extern "C" fn jit_add_power_ops(sim: *mut Sim, ops: i64) {
             unsafe { add_power_ops(&mut *sim, ops); }
@@ -65534,7 +65536,13 @@ mod fast_exec {
                     d.cell_cur.bad = true;
                     let cur_op = c.op;
                     if let Some((prev, _)) = d.spin_read {
-                        d.spin_period = Some(cur_op - prev);
+                        let p = cur_op - prev;
+                        d.spin_period = Some(p);
+                        if p > 0 {
+                            c.has_wait |= 4;
+                        } else {
+                            c.has_wait &= !4;
+                        }
                     }
                     d.spin_read = Some((cur_op, x));
                 }
@@ -65897,6 +65905,7 @@ mod fast_exec {
             while next > goal_time {
                 if sh.can_cross_frame == 0
                     || (sh.can_cross_frame == 2 && sim.unlock_fast[24] != 0)
+                    || (sh.can_cross_frame == 3 && sim.items[sh.goal_item_id as usize] >= sh.goal_item_target)
                     || goal_time >= limit_ns
                 {
                     break;
@@ -65969,6 +65978,7 @@ mod fast_exec {
                         if next > goal_time && p > goal_time {
                             if sh.can_cross_frame == 0
                                 || (sh.can_cross_frame == 2 && sim.unlock_fast[24] != 0)
+                                || (sh.can_cross_frame == 3 && sim.items[sh.goal_item_id as usize] >= sh.goal_item_target)
                                 || goal_time >= limit_ns
                             {
                                 return jit_sched_advance_frame_bail_cold(sc, sh, g, next, goal_time, frame_steps, changed);
@@ -66504,7 +66514,11 @@ mod fast_exec {
                 chk &= chk - 1;
                 let d = &*(*dp_ptr.add(di));
                 if d.se_tag != SE_COLD
-                    || !matches!(d.pending_se, FastSE::GetCost(_) | FastSE::HasFinished(_))
+                    || !match &d.pending_se {
+                        FastSE::GetCost(_) | FastSE::HasFinished(_) => true,
+                        FastSE::Await(h) => h.return_val.get() != VAL_UNASSIGNED,
+                        _ => false,
+                    }
                     || d.pure_active != 0
                     || d.spawn_init.is_some()
                     || d.frames.is_empty()
@@ -66534,6 +66548,18 @@ mod fast_exec {
                 let se = std::mem::replace(&mut d.pending_se, FastSE::None);
                 let rv = match se {
                     FastSE::HasFinished(handle) => val_bool(handle.return_val.get() != VAL_UNASSIGNED),
+                    FastSE::Await(handle) => {
+                        let done = handle.return_val.get();
+                        if handle.taken.replace(true) {
+                            let dctx = &d.cow_ctx;
+                            let det = FCowCtx::detached();
+                            let mut memo = None;
+                            deep_copy64(&fe.prog, done, &det, dctx, &mut memo, false)
+                        } else {
+                            val_inc(done);
+                            done
+                        }
+                    }
                     FastSE::GetCost(boxed) => {
                         let (ns, cid, level) = *boxed;
                         let name = const_name(ns, cid);
@@ -66738,7 +66764,7 @@ mod fast_exec {
             pub _pad: u8,
             pub max_frame_steps: u32,
             pub frame_steps: u32,
-            pub _pad2: u32,
+            pub goal_item_id: u32,
             pub stop_op: i64,
             pub goal_op: i64,
             pub frame_stop_op: i64,
@@ -66748,6 +66774,7 @@ mod fast_exec {
             pub limit_ns: i64,
             pub t2_loop_ptrs: *const usize,
             pub t2_pure_ptrs: *const usize,
+            pub goal_item_target: f64,
         }
         impl JitShared {
             #[inline(always)]
@@ -66782,7 +66809,7 @@ mod fast_exec {
                     _pad: 0,
                     max_frame_steps: 0,
                     frame_steps: 0,
-                    _pad2: 0,
+                    goal_item_id: u32::MAX,
                     stop_op: i64::MIN,
                     goal_op: i64::MIN,
                     frame_stop_op: i64::MIN,
@@ -66792,6 +66819,7 @@ mod fast_exec {
                     limit_ns: 0,
                     t2_loop_ptrs: jm.and_then(|j| j.tier2.as_ref()).map_or(ptr::null(), |t2| t2.fn_ptrs_ptr()),
                     t2_pure_ptrs: jm.and_then(|j| j.tier2.as_ref()).map_or(ptr::null(), |t2| t2.pure_ptrs_ptr()),
+                    goal_item_target: 0.0,
                 }
             }
         }
@@ -67003,6 +67031,15 @@ mod fast_exec {
         const OFF_SH_STOP_OP: i32 = std::mem::offset_of!(JitShared, stop_op) as i32;
         const OFF_SH_GOAL_OP: i32 = std::mem::offset_of!(JitShared, goal_op) as i32;
         const OFF_SH_TIMER_DIRTIED: i32 = std::mem::offset_of!(JitShared, timer_dirtied) as i32;
+        const OFF_SH_CAN_CROSS_FRAME: i32 = std::mem::offset_of!(JitShared, can_cross_frame) as i32;
+        const OFF_SH_MAX_FRAME_STEPS: i32 = std::mem::offset_of!(JitShared, max_frame_steps) as i32;
+        const OFF_SH_FRAME_STEPS: i32 = std::mem::offset_of!(JitShared, frame_steps) as i32;
+        const OFF_SH_GOAL_ITEM_ID: i32 = std::mem::offset_of!(JitShared, goal_item_id) as i32;
+        const OFF_SH_STOP_TIME: i32 = std::mem::offset_of!(JitShared, stop_time) as i32;
+        const OFF_SH_GOAL_TIME: i32 = std::mem::offset_of!(JitShared, goal_time) as i32;
+        const OFF_SH_FRAME_NS: i32 = std::mem::offset_of!(JitShared, frame_ns) as i32;
+        const OFF_SH_LIMIT_NS: i32 = std::mem::offset_of!(JitShared, limit_ns) as i32;
+        const OFF_SH_GOAL_ITEM_TARGET: i32 = std::mem::offset_of!(JitShared, goal_item_target) as i32;
         const OFF_SH_T2_LOOPS: i32 = std::mem::offset_of!(JitShared, t2_loop_ptrs) as i32;
         const OFF_SH_T2_PURE: i32 = std::mem::offset_of!(JitShared, t2_pure_ptrs) as i32;
         const OFF_FF_FID: i32 = std::mem::offset_of!(FastFrame, fid) as i32;
@@ -67602,12 +67639,24 @@ mod fast_exec {
             }
         }
 
+        #[inline(always)]
+        pub fn pack_has_wait(drone: &FastDrone) -> u8 {
+            let mut b = drone.has_wait_deadline as u8;
+            if drone.spin_loop {
+                b |= 2;
+                if drone.spin_read.is_some() && drone.spin_period.unwrap_or(0) > 0 {
+                    b |= 4;
+                }
+            }
+            b
+        }
+
         extern "C" fn jit_wait_item_spin(ctx: *mut JitCtx) {
             unsafe {
                 let c = &mut *ctx;
                 let drone = &mut *c.drone;
                 drone.spin_loop = true;
-                c.has_wait = 1;
+                c.has_wait = pack_has_wait(drone);
             }
         }
 
@@ -67622,7 +67671,7 @@ mod fast_exec {
                 let wt = prog.funcs[c.fid as usize].wait_times[widx as usize];
                 drone.set_wait_deadline(eval_gate_atom(wt.deadline, &drone.regs, c.fp as usize, drone.globals_view()));
                 drone.wait_period = wt.period;
-                c.has_wait = (drone.has_wait_deadline || drone.spin_loop) as u8;
+                c.has_wait = pack_has_wait(drone);
             }
         }
 
@@ -69102,6 +69151,9 @@ mod fast_exec {
                     return i64::MIN;
                 }
                 if sh.can_cross_frame == 2 && (*sh.sim).unlock_fast[24] != 0 {
+                    return i64::MIN;
+                }
+                if sh.can_cross_frame == 3 && (*sh.sim).items[sh.goal_item_id as usize] >= sh.goal_item_target {
                     return i64::MIN;
                 }
                 if t_new > sh.goal_time {
@@ -70928,7 +70980,7 @@ mod fast_exec {
                         c.resumes = resumes;
                         c.last_static = drone.last_static as u8;
                         sync_pass_rec(c, drone);
-                        c.has_wait = (drone.has_wait_deadline || drone.spin_loop) as u8;
+                        c.has_wait = pack_has_wait(drone);
                         c.local_static = drone.frames[fi].local_static;
                         c.can_inline = can_in as u8;
                         c.stop_reason = STOP_YIELD_READY;
@@ -71600,7 +71652,7 @@ mod fast_exec {
                                 c.resumes = resumes;
                                 c.last_static = drone.last_static as u8;
                                 sync_pass_rec(c, drone);
-                                c.has_wait = (drone.has_wait_deadline || drone.spin_loop) as u8;
+                                c.has_wait = pack_has_wait(drone);
                                 c.can_inline = can_in as u8;
                                 c.stop_reason = STOP_YIELD_READY;
                                 return ptr::null();
@@ -71617,7 +71669,7 @@ mod fast_exec {
                                 c.local_static = drone.frames[nfi].local_static;
                                 c.last_static = drone.last_static as u8;
                                 sync_pass_rec(c, drone);
-                                c.has_wait = (drone.has_wait_deadline || drone.spin_loop) as u8;
+                                c.has_wait = pack_has_wait(drone);
                                 c.can_inline = can_in as u8;
                                 c.op = op;
                                 c.resumes = resumes;
@@ -71635,7 +71687,7 @@ mod fast_exec {
                 c.out_pc = pc as u32;
                 c.last_static = drone.last_static as u8;
                 sync_pass_rec(c, drone);
-                c.has_wait = (drone.has_wait_deadline || drone.spin_loop) as u8;
+                c.has_wait = pack_has_wait(drone);
                 c.local_static = drone.frames[fi].local_static;
                 c.can_inline = can_in as u8;
                 c.regs_base = drone.regs.as_mut_ptr().add(fp);
@@ -72585,6 +72637,11 @@ mod fast_exec {
                 self.b(0x0F); self.b(0xAF);
                 self.modrm_disp(dst, base, disp);
             }
+            fn mul64_m(&mut self, base: u8, disp: i32) {
+                self.rex(true, 0, 0, base);
+                self.b(0xF7);
+                self.modrm_disp(4, base, disp);
+            }
             fn shl_ri(&mut self, dst: u8, cnt: u8) {
                 self.rex(true, 0, 0, dst);
                 self.b(0xC1); self.b(0xE0 | (dst & 7)); self.b(cnt);
@@ -73107,6 +73164,19 @@ mod fast_exec {
             let Some((off_vd_ptr, _, _)) = vec_offsets_for::<Option<Drone>>() else { return None; };
             let Some((off_ve_ptr, _, _)) = vec_offsets_for::<Ent>() else { return None; };
             let Some((off_vx_ptr, _, _)) = vec_offsets_for::<EntExtra>() else { return None; };
+            let Some((off_tp_ptr, _, _)) = vec_offsets_for::<i64>() else { return None; };
+            let Some((off_te_ptr, off_te_len, _)) = vec_offsets_for::<Timer>() else { return None; };
+            let Some((off_gt_ptr, _, _)) = vec_offsets_for::<u32>() else { return None; };
+            let off_sim_timers_prios_ptr = std::mem::offset_of!(Sim, timers) as i32
+                + std::mem::offset_of!(PriorityQueue<Timer>, prios) as i32
+                + off_tp_ptr;
+            let off_sim_timers_elems_ptr = std::mem::offset_of!(Sim, timers) as i32
+                + std::mem::offset_of!(PriorityQueue<Timer>, elems) as i32
+                + off_te_ptr;
+            let off_sim_timers_elems_len = std::mem::offset_of!(Sim, timers) as i32
+                + std::mem::offset_of!(PriorityQueue<Timer>, elems) as i32
+                + off_te_len;
+            let off_sim_grow_tid_ptr = std::mem::offset_of!(Sim, grow_tid) as i32 + off_gt_ptr;
             let off_sim_ents_ptr = std::mem::offset_of!(Sim, ents) as i32 + off_ve_ptr;
             let off_sim_ent_extras_ptr = std::mem::offset_of!(Sim, ent_extras) as i32 + off_vx_ptr;
             const ENT_SIZE_SHIFT: u8 = {
@@ -82768,36 +82838,13 @@ mod fast_exec {
                 // Multi-drone wave dispatch (RAX = non-zero mask, RDX = ops_run!)
                 let lbl_sched_dispatch_hot = a.new_label();
                 let lbl_sched_dispatch_enter = a.new_label();
+                let lbl_done_chk_pass = a.new_label();
                 a.bind(lbl_sched_multi_dispatch);
                 a.or_mr(RSI, OFF_SC_M_DIRTY_PC, RAX);
                 a.mov_m64_i32(RBP, -120, 0);
                 // R14 = ro_globals is invariant across all drones in the wave: load ONCE!
                 a.mov_rm(R14, RBP, -104);
                 a.jmp(lbl_sched_dispatch_enter);
-
-                a.bind(lbl_sched_dispatch_hot);
-                a.pmark(|| "sched_dispatch".to_string());
-                a.mov_rm(RAX, RBP, -72);
-                a.test_rr(RAX, RAX);
-                a.jcc(CC_E, lbl_sched_wave_ran);
-                a.bind(lbl_sched_dispatch_enter);
-                a.tzcnt_rr(RCX, RAX);
-                a.mov_rm(R15, RSI, OFF_SC_CTXS_BASE);
-                a.blsr_rr(RAX, RAX);
-                a.mov_mr(RBP, -72, RAX);
-                a.mov_mr(RBP, -80, RCX);
-                // RSI = sched, RDX = ops_run (preserved from lbl_sched_drone_done hot path!)
-                // OFF_CAN_INLINE is already 0 (cleared in refresh_sched_ctx & lbl_sched_inline_done)!
-                a.movsxd_rm_sib(RBX, RDX, RCX, 2, 0);
-                a.shl_ri(RCX, 8);
-                a.add_rr(R15, RCX);
-                a.mov_rm(RAX, R15, OFF_OUT_RESUME);
-                a.mov_mr(R15, OFF_TARGET, R12);
-                a.xor32_rr(RCX, RCX);
-                a.mov_mr(R15, OFF_RESUMES, RCX); // zeroes BOTH resumes (+104) AND stop_reason (+108 = STOP_OK)
-                a.mov_mr(R15, OFF_OUT_RESUME, RCX);
-                a.mov_rm(R13, R15, OFF_REGS_BASE);
-                a.jmp_r(RAX);
 
                 // Dispatch from lbl_epilogue_nosave (RAX = [RBP - 48] < 0)
                 let lbl_sched_ge_done = a.new_label();
@@ -82866,20 +82913,53 @@ mod fast_exec {
                 let sk_d_mv = a.jcc8_start(CC_E);
                 a.or_mr(RSI, OFF_SC_M_MUT_SE, R11);
                 a.jcc8_end(sk_d_mv);
-                a.jmp(lbl_sched_dispatch_hot);
+                let sk_d_to_disp = a.jmp8_start();
                 a.jcc8_end(sk_d_read);
                 // Single 16-bit load tests BOTH pass_rec (+118) AND has_wait (+119) at once!
-                // RDX = ops_run is preserved on ALL paths -> jump straight to lbl_sched_dispatch_hot!
+                // Hot path (pass_rec == 0 && has_wait == 0) falls STRAIGHT THROUGH into lbl_sched_dispatch_hot!
                 debug_assert!(OFF_HAS_WAIT == OFF_PASS_REC + 1);
                 a.movzx32_m16(R8, R15, OFF_PASS_REC);
                 a.test32_rr(R8, R8);
-                a.jcc(CC_E, lbl_sched_dispatch_hot);
+                a.jcc(CC_NE, lbl_done_chk_pass);
+                a.jmp8_end(sk_d_to_disp);
+
+                a.bind(lbl_sched_dispatch_hot);
+                a.pmark(|| "sched_dispatch".to_string());
+                a.mov_rm(RAX, RBP, -72);
+                a.test_rr(RAX, RAX);
+                a.jcc(CC_E, lbl_sched_wave_ran);
+                a.bind(lbl_sched_dispatch_enter);
+                a.tzcnt_rr(RCX, RAX);
+                a.mov_rm(R15, RSI, OFF_SC_CTXS_BASE);
+                a.blsr_rr(RAX, RAX);
+                a.mov_mr(RBP, -72, RAX);
+                a.mov_mr(RBP, -80, RCX);
+                // RSI = sched, RDX = ops_run (preserved from lbl_sched_drone_done hot path!)
+                // OFF_CAN_INLINE is already 0 (cleared in refresh_sched_ctx & lbl_sched_inline_done)!
+                a.movsxd_rm_sib(RBX, RDX, RCX, 2, 0);
+                a.shl_ri(RCX, 8);
+                a.add_rr(R15, RCX);
+                a.mov_rm(RAX, R15, OFF_OUT_RESUME);
+                a.mov_mr(R15, OFF_TARGET, R12);
+                a.xor32_rr(RCX, RCX);
+                a.mov_mr(R15, OFF_RESUMES, RCX); // zeroes BOTH resumes (+104) AND stop_reason (+108 = STOP_OK)
+                a.mov_mr(R15, OFF_OUT_RESUME, RCX);
+                a.mov_rm(R13, R15, OFF_REGS_BASE);
+                a.jmp_r(RAX);
+
+                a.bind(lbl_done_chk_pass);
                 a.test32_ri(R8, 0xff00);
                 let sk_dw = a.jcc8_start(CC_E);
                 a.cmp32_ri(R9, SE_GET_TIME as i32);
-                a.jcc(CC_E, lbl_done_set_sleep_cand);
+                let sk_dw_gt = a.jcc8_start(CC_NE);
+                a.test32_ri(R8, 0x0100);
+                a.jcc(CC_NE, lbl_done_set_sleep_cand);
+                a.jcc8_end(sk_dw_gt);
                 a.cmp32_ri(R9, SE_NUM_ITEMS as i32);
-                a.jcc(CC_E, lbl_done_set_sleep_cand);
+                let sk_dw_ni = a.jcc8_start(CC_NE);
+                a.test32_ri(R8, 0x0400);
+                a.jcc(CC_NE, lbl_done_set_sleep_cand);
+                a.jcc8_end(sk_dw_ni);
                 a.test32_ri(R8, 0x00ff);
                 a.jcc(CC_E, lbl_sched_dispatch_hot);
                 a.jcc8_end(sk_dw);
@@ -83050,11 +83130,7 @@ mod fast_exec {
                 a.jcc(CC_B, lbl_il_not_se);
                 a.jmp(lbl_il_is_se);
 
-                // Check -2 (inline single-lead: ~4x more hits than -3!) FIRST and fall straight into lbl_sched_inline_done!
-                a.bind(lbl_epilogue_se_other);
-                a.cmp64_m_i8(RBP, -48, -2);
-                a.jcc(CC_NE, lbl_ep_not2);
-                // Inline single-lead return (`[RBP - 48] == -2`): O(1) branchless (g, eq_mask) with ZERO AVX2!
+                // General inline single-lead return (`[RBP - 48] == -2`) via lbl_epilogue_nosave
                 a.bind(lbl_sched_inline_done);
                 a.pmark(|| "sched_inline_done".to_string());
                 a.mov_m64_i32(RBP, -48, -1);
@@ -83082,6 +83158,32 @@ mod fast_exec {
                 let lbl_il_bail_r11 = a.new_label();
                 a.cmp32_ri(R8, STOP_SE as i32);
                 a.jcc(CC_B, lbl_il_not_se);
+                a.jmp(lbl_il_is_se);
+
+                // Direct STOP_SE fast-return for inline single-lead ([RBP - 48] == -2, ~4x more hits than -3!):
+                // RBX == ctx.op && stop_reason >= STOP_SE ALWAYS -> skips OFF_OP/OFF_STOP_REASON STLF stalls & falls straight into lbl_il_is_se!
+                a.bind(lbl_epilogue_se_other);
+                a.cmp64_m_i8(RBP, -48, -2);
+                a.jcc(CC_NE, lbl_ep_not2);
+                a.mov_m64_i32(RBP, -48, -1);
+                a.mov_m8_i8(R15, OFF_CAN_INLINE, 0);
+                a.mov_rm(RSI, RBP, -64);
+                a.mov_rm(RCX, RBP, -80);
+                a.mov_rm(RDX, RSI, OFF_SC_OPS_RUN);
+                a.mov_rr(RAX, RBX);
+                a.mov32_mr_sib(RDX, RCX, 2, 0, RAX);
+                a.mov_rm(R9, R15, OFF_DRONE);
+                a.mov_rr(R8, RAX);
+                a.sub_rm(R8, R9, off_drone_last);
+                a.add_mr(RSI, OFF_SC_UNFLUSHED, R8);
+                a.mov_mr(R9, off_drone_last, RAX);
+                a.xor32_rr(R11, R11);
+                a.bts_rr(R11, RCX);
+                a.cmp_rr(RAX, R12);
+                let sk_il_se_win = a.jcc8_start(CC_LE);
+                a.andn_rrm(R8, R11, RSI, OFF_SC_M_IN_WIN);
+                a.mov_mr(RSI, OFF_SC_M_IN_WIN, R8);
+                a.jcc8_end(sk_il_se_win);
                 a.bind(lbl_il_is_se);
                 a.or_mr(RSI, OFF_SC_M_SE, R11);
                 a.or_mr(RSI, OFF_SC_M_CTX_SE, R11);
@@ -83100,9 +83202,15 @@ mod fast_exec {
                 a.test32_ri(RDX, 0xff00);
                 let sk_ilw = a.jcc8_start(CC_E);
                 a.cmp32_ri(R9, SE_GET_TIME as i32);
-                a.jcc(CC_E, lbl_il_try_sleep);
+                let sk_ilw_gt = a.jcc8_start(CC_NE);
+                a.test32_ri(RDX, 0x0100);
+                a.jcc(CC_NE, lbl_il_try_sleep);
+                a.jcc8_end(sk_ilw_gt);
                 a.cmp32_ri(R9, SE_NUM_ITEMS as i32);
-                a.jcc(CC_E, lbl_il_try_sleep);
+                let sk_ilw_ni = a.jcc8_start(CC_NE);
+                a.test32_ri(RDX, 0x0400);
+                a.jcc(CC_NE, lbl_il_try_sleep);
+                a.jcc8_end(sk_ilw_ni);
                 a.test32_ri(RDX, 0x00ff);
                 a.jcc(CC_E, lbl_il_after_sr);
                 a.jcc8_end(sk_ilw);
@@ -83738,11 +83846,11 @@ mod fast_exec {
                 a.movq_rx(RAX, 0);
                 a.jmp(lbl_ap_commit);
 
-                // SE_NUM_ITEMS: native inline for ungated (STOP_SE, has_wait==0) with inline commit fallthrough!
+                // SE_NUM_ITEMS: native inline for ungated (STOP_SE, spin_loop==0) with inline commit fallthrough!
                 a.bind(lbl_ap_items);
                 a.movzx32_m8(R10, R15, OFF_OUT_SE + 1);
                 a.mov_rm_sib(RAX, RDI, R10, 3, off_sim_items);
-                a.cmp8_m_i8(R15, OFF_HAS_WAIT, 0);
+                a.test8_m_i8(R15, OFF_HAS_WAIT, 2);
                 a.jcc(CC_NE, lbl_ap_rec_force);
                 a.cmp32_m_i32(R15, OFF_STOP_REASON, STOP_SE as i32);
                 a.jcc(CC_NE, lbl_ap_rec_item_gate);
@@ -84061,6 +84169,143 @@ mod fast_exec {
                 a.jmp(lbl_sched_wave);
 
                 a.bind(lbl_sched_try_frame);
+                // Fast pure-ASM no-timer cross-frame path (checks LIVE sim.timers.prios[3] > new_goal_time; ZERO double cur_time sync & ZERO C-ABI call!)
+                {
+                    let lbl_tf_slow = a.new_label();
+                    let lbl_tf_slow_r8 = a.new_label();
+                    let lbl_tf_done_r8 = a.new_label();
+                    let lbl_tf_fstep = a.new_label();
+                    a.cmp64_m_i8(RSI, OFF_SC_STOP_TIME, 0);
+                    a.jcc(CC_L, lbl_sched_chunk_done);
+                    a.mov_rm(RDX, RSI, OFF_SC_JIT_SHARED);
+                    a.cmp8_m_i8(RDX, OFF_SH_TIMER_DIRTIED, 0);
+                    a.jcc(CC_NE, lbl_tf_slow);
+                    a.cmp64_m_i8(RSI, OFF_SC_STOP_OP, 0);
+                    a.jcc(CC_L, lbl_tf_slow);
+                    // Read LIVE timer heap root p = sim.timers.prios[3] (require elems.len() > 3)
+                    a.mov_rm(R11, RDI, off_sim_timers_elems_len);
+                    a.cmp_ri(R11, 3);
+                    a.jcc(CC_LE, lbl_tf_slow);
+                    a.mov_rm(R11, RDI, off_sim_timers_prios_ptr);
+                    a.mov_rm(R11, R11, 24); // R11 = live p
+                    // R9 = next = sim.current_time + od * (RAX - sc.num3) (single imul, skips emit_sched_adv_time!(R12)!)
+                    a.mov_rr(R9, RAX);
+                    a.sub_rm(R9, RSI, OFF_SC_NUM3);
+                    a.imul_rm(R9, RDI, off_sim_op_dur);
+                    a.add_rm(R9, RDI, off_sim_cur_time);
+                    a.cmp_rr(R9, R11);
+                    a.jcc(CC_GE, lbl_tf_slow); // next >= p -> timer due!
+                    a.mov_rm(R14, RDX, OFF_SH_LIMIT_NS);
+                    a.cmp_rr(R9, R14);
+                    a.jcc(CC_GE, lbl_tf_slow);
+                    a.mov_rm(R10, RDX, OFF_SH_GOAL_TIME);
+                    a.cmp_rr(R9, R10);
+                    a.jcc(CC_LE, lbl_tf_slow);
+                    // Note: R9 < R11 && R9 > R10 guarantees R11 (p) > R10 (old_goal_time)!
+                    // Verify can_cross_frame (1=always, 2=unlock_fast[24]==0, 3=items[id]<target)
+                    a.movzx32_m8(RCX, RDX, OFF_SH_CAN_CROSS_FRAME);
+                    a.cmp32_ri(RCX, 1);
+                    let sk_tf_ccf_ok = a.jcc8_start(CC_E);
+                    a.jcc(CC_B, lbl_sched_chunk_done);
+                    a.cmp32_ri(RCX, 2);
+                    let sk_tf_not2 = a.jcc8_start(CC_NE);
+                    a.cmp32_m_i32(RDI, off_sim_unlock_fast + 24 * 4, 0);
+                    a.jcc(CC_NE, lbl_sched_chunk_done);
+                    let sk_tf_ccf2 = a.jmp8_start();
+                    a.jcc8_end(sk_tf_not2);
+                    a.mov32_rm(R15, RDX, OFF_SH_GOAL_ITEM_ID);
+                    a.movsd_xm_sib(0, RDI, R15, 3, off_sim_items);
+                    a.ucomisd_xm(0, RDX, OFF_SH_GOAL_ITEM_TARGET);
+                    a.jcc(CC_AE, lbl_sched_chunk_done);
+                    a.jmp8_end(sk_tf_ccf2);
+                    a.jcc8_end(sk_tf_ccf_ok);
+                    a.cmp_rr(R10, R14);
+                    a.jcc(CC_GE, lbl_tf_slow);
+                    a.mov_rm(R13, RDX, OFF_SH_FRAME_NS);
+                    a.test_rr(R13, R13);
+                    a.jcc(CC_LE, lbl_tf_slow);
+                    a.mov32_rm(RCX, RDX, OFF_SH_FRAME_STEPS);
+                    a.mov32_rm(R15, RDX, OFF_SH_MAX_FRAME_STEPS);
+                    a.bind(lbl_tf_fstep);
+                    a.add32_ri(RCX, 1);
+                    a.cmp32_rr(RCX, R15);
+                    a.jcc(CC_A, lbl_tf_slow);
+                    a.add_rr(R10, R13);
+                    a.cmp_rr(R10, R14);
+                    a.cmovcc_rr(CC_G, R10, R14);
+                    a.cmp_rr(R9, R10);
+                    let sk_tf_fdone = a.jcc8_start(CC_LE);
+                    a.cmp_rr(R10, R14);
+                    a.jcc(CC_L, lbl_tf_fstep);
+                    a.jmp(lbl_tf_slow);
+                    a.jcc8_end(sk_tf_fdone);
+                    // Handle BOTH p > new_goal_time (new_goal_stop = new_goal_time) AND
+                    // next < p <= new_goal_time when !timer_stopped(root) (new_goal_stop = p - 1)!
+                    a.mov_rr(R13, R10);
+                    a.cmp_rr(R11, R10);
+                    let sk_tf_p_gt = a.jcc8_start(CC_G);
+                    a.mov_rm(R15, RDI, off_sim_timers_elems_ptr);
+                    a.mov_rm(R15, R15, 24);
+                    a.mov_rr(R13, R15);
+                    a.shr_ri(R13, 60);
+                    a.cmp32_ri(R13, Timer::TAG_GROW as i32);
+                    let sk_tf_live = a.jcc8_start(CC_NE);
+                    a.mov_rr(R13, R15);
+                    a.shr_ri(R13, 32);
+                    a.and32_ri(R13, 0x0fff_ffff);
+                    a.mov_rm(RDX, RDI, off_sim_grow_tid_ptr);
+                    a.mov32_rm_sib(RDX, RDX, R13, 2, 0);
+                    a.cmp32_rr(RDX, R15);
+                    a.jcc(CC_NE, lbl_tf_slow);
+                    a.jcc8_end(sk_tf_live);
+                    a.lea_r_disp(R13, R11, -1);
+                    a.jcc8_end(sk_tf_p_gt);
+                    a.sub_rr(R13, R9); // rem_goal = new_goal_stop - next >= 0
+                    a.mov_rm(R15, RDI, off_sim_op_dur);
+                    a.cmp_rm(R15, RSI, OFF_SC_OD_CACHED);
+                    a.jcc(CC_NE, lbl_tf_slow);
+                    a.mov_rr(R15, R13);
+                    a.shr_ri(R15, 32);
+                    a.jcc(CC_NE, lbl_tf_slow);
+                    // Save g (RAX) in RBX & eq_mask (R8) in [RSI + OFF_SC_KNOWN_EQ] before mul64_m!
+                    a.mov_rr(RBX, RAX);
+                    a.mov_mr(RSI, OFF_SC_KNOWN_EQ, R8);
+                    a.mov_rr(RAX, R13);
+                    a.mul64_m(RSI, OFF_SC_OD_RECIP_MUL); // RDX = rem_goal / od
+                    a.lea_r_sib(R15, RBX, RDX, 0, 0);    // R15 = new_goal_op = g + quotient
+                    a.lea_r_disp(R13, RBX, 199);
+                    a.cmp_rr(R15, R13);
+                    a.cmovcc_rr(CC_L, R13, R15);         // R13 = new_num = min(g + 199, new_goal_op)
+                    a.cmp_ri(R13, 0x7000_0000);
+                    a.jcc(CC_GE, lbl_tf_slow_r8);
+                    // new_stop_t = min(p - 1, limit_ns) into R11
+                    a.sub_ri(R11, 1);
+                    a.cmp_rr(R14, R11);
+                    a.cmovcc_rr(CC_L, R11, R14);
+                    // Commit directly (ZERO C-ABI call, ZERO double cur_time sync!)
+                    a.mov_rm(RDX, RSI, OFF_SC_JIT_SHARED);
+                    a.mov_mr(RDI, off_sim_cur_time, R9);
+                    a.mov_mr(RDX, OFF_SH_STOP_TIME, R11);
+                    a.mov_mr(RDX, OFF_SH_GOAL_TIME, R10);
+                    a.mov_m32_r32(RDX, OFF_SH_FRAME_STEPS, RCX);
+                    a.mov_mr(RDX, OFF_SH_GOAL_OP, R15);
+                    a.mov_mr(RSI, OFF_SC_STOP_TIME, R11);
+                    a.mov_mr(RSI, OFF_SC_NUM3, RBX);
+                    a.mov_mr(RSI, OFF_SC_GLOBAL_OP, RBX);
+                    a.mov_mr(RSI, OFF_SC_STOP_OP, R15);
+                    a.mov_rr(R12, R13);
+                    a.mov_mr(RSI, OFF_SC_NUM, R12);
+                    a.mov_rm(RAX, RSI, OFF_SC_UNFLUSHED);
+                    a.mov_m64_i32(RSI, OFF_SC_UNFLUSHED, 0);
+                    emit_sched_flush_power!(RAX);
+                    a.jmp(lbl_win_recompute);
+
+                    a.bind(lbl_tf_slow_r8);
+                    a.mov_rr(RAX, RBX);
+                    a.mov_rm(R8, RSI, OFF_SC_KNOWN_EQ);
+                    a.bind(lbl_tf_slow);
+                    let _ = lbl_tf_done_r8;
+                }
                 a.mov_rr(RBX, RAX);
                 a.mov_mr(RSI, OFF_SC_KNOWN_G, RBX);
                 a.mov_mr(RSI, OFF_SC_KNOWN_EQ, R8);
@@ -84069,8 +84314,6 @@ mod fast_exec {
                 a.mov_rm(RAX, RSI, OFF_SC_UNFLUSHED);
                 a.mov_m64_i32(RSI, OFF_SC_UNFLUSHED, 0);
                 emit_sched_flush_power!(RAX);
-                a.cmp64_m_i8(RSI, OFF_SC_STOP_TIME, 0);
-                a.jcc(CC_L, lbl_sched_chunk_done_flushed);
                 a.push(RSI);
                 a.push(RDI);
                 a.mov_rr(RDX, RBX);
@@ -107468,7 +107711,7 @@ uint32_t t2_move_fn(JitCtx *ctx, uint64_t dir_v, uint32_t next_pc, int64_t *op_p
             ctx.cow_gen = drone.cow_ctx.fork_gen;
             ctx.start_op = drone.start_op;
             ctx.last_static = drone.last_static as u8;
-            ctx.has_wait = (drone.has_wait_deadline || drone.spin_loop) as u8;
+            ctx.has_wait = pack_has_wait(drone);
             sync_pass_rec(ctx, drone);
             ctx.out_pc = pc;
             ctx.out_resume_ptr = entry;
@@ -107499,7 +107742,7 @@ uint32_t t2_move_fn(JitCtx *ctx, uint64_t dir_v, uint32_t next_pc, int64_t *op_p
         pub fn refresh_sched_ctx(ctx: &mut JitCtx, drone: &mut FastDrone, active_count: u32) {
             ctx.op = drone.op;
             ctx.active_count = active_count;
-            ctx.has_wait = (drone.has_wait_deadline || drone.spin_loop) as u8;
+            ctx.has_wait = pack_has_wait(drone);
             ctx.can_inline = 0;
         }
 
@@ -107875,7 +108118,7 @@ uint32_t t2_move_fn(JitCtx *ctx, uint64_t dir_v, uint32_t next_pc, int64_t *op_p
             ctx.can_inline = can_inline as u8;
             ctx.last_static = drone.last_static as u8;
             sync_pass_rec(ctx, drone);
-            ctx.has_wait = (drone.has_wait_deadline || drone.spin_loop) as u8;
+            ctx.has_wait = pack_has_wait(drone);
             ctx.cow_uid = drone.cow_ctx.uid;
             ctx.cow_gen = drone.cow_ctx.fork_gen;
             ctx.top_iter = top_iter;
@@ -107971,7 +108214,7 @@ uint32_t t2_move_fn(JitCtx *ctx, uint64_t dir_v, uint32_t next_pc, int64_t *op_p
             ctx.can_inline = can_inline as u8;
             ctx.last_static = drone.last_static as u8;
             sync_pass_rec(ctx, drone);
-            ctx.has_wait = (drone.has_wait_deadline || drone.spin_loop) as u8;
+            ctx.has_wait = pack_has_wait(drone);
             ctx.cow_uid = drone.cow_ctx.uid;
             ctx.cow_gen = drone.cow_ctx.fork_gen;
             ctx.top_iter = top_iter;
@@ -117127,10 +117370,24 @@ uint32_t t2_move_fn(JitCtx *ctx, uint64_t dir_v, uint32_t next_pc, int64_t *op_p
                     &mut m_ctx_synced, &mut m_ctx_se, &mut m_mut_se,
                 );
             }
-            (*sh_mut).timer_dirtied = 0;
-            let sc_stop_op = if has_sleepers == 0 { (*sh_mut).goal_op } else { i64::MIN };
+            let sc_stop_op = if has_sleepers == 0 {
+                let sim_r = &*sim_ptr;
+                let bad_sim = sim_r.has_error || sim_r.error.is_some() || sim_r.finished || sim_r.until_at.is_some() || sim_r.fork_hit || sim_r.op_duration <= 0;
+                (*sh_mut).timer_dirtied = bad_sim as u8;
+                if !bad_sim { (*sh_mut).goal_op } else { i64::MIN }
+            } else {
+                (*sh_mut).timer_dirtied = 0;
+                i64::MIN
+            };
             let sc_stop_time = (*sh_mut).stop_time;
             let sched = &mut *sched_ptr;
+            if has_sleepers == 0 {
+                let od = (*sim_ptr).op_duration;
+                if od >= 2 && (od as u64) < (1u64 << 32) && sched.od_cached != od {
+                    sched.od_cached = od;
+                    sched.od_recip_mul = (((1u128 << 64) - 1) / (od as u128) + 1) as u64;
+                }
+            }
             sched.m_mut_se = m_mut_se;
             sched.m_running = running;
             sched.m_se = fe.m_se;
@@ -118538,6 +118795,8 @@ uint32_t t2_move_fn(JitCtx *ctx, uint64_t dir_v, uint32_t next_pc, int64_t *op_p
             1
         } else if lb_is_fastest_reset && sim.unlock_fast[24] == 0 {
             2
+        } else if js.goal_item_id < sim.items.len() as u32 && sim.items[js.goal_item_id as usize] < js.goal_item_target {
+            3
         } else {
             0
         };
@@ -118553,7 +118812,7 @@ uint32_t t2_move_fn(JitCtx *ctx, uint64_t dir_v, uint32_t next_pc, int64_t *op_p
         } else {
             fe.global_op_count - 1
         };
-        let fso = if fe.active_count == 1 && js.can_cross_frame != 0 && stop_t >= cur_exec {
+        let fso = if fe.active_count == 1 && (js.can_cross_frame == 1 || js.can_cross_frame == 2) && stop_t >= cur_exec {
             if stop_t == goal_stop {
                 js.goal_op
             } else {
@@ -118632,6 +118891,18 @@ uint32_t t2_move_fn(JitCtx *ctx, uint64_t dir_v, uint32_t next_pc, int64_t *op_p
         let mut vm_chunks: u32 = 0;
 
         let lb_is_fastest_reset = matches!(lb, Some(l) if matches!(l.kind, LbKind::Reset) && l.name == "fastest_reset");
+        let lb_farm_goal: Option<(usize, f64)> = match lb {
+            Some(l) if matches!(l.kind, LbKind::Farm) && l.goal.len() == 1 => {
+                let (name, n) = l.goal[0];
+                Some((item_id(name), n))
+            }
+            _ => None,
+        };
+        #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+        if let Some((gid, gtgt)) = lb_farm_goal {
+            jit_shared.goal_item_id = gid as u32;
+            jit_shared.goal_item_target = gtgt;
+        }
         'outer: while sim.current_time < limit && sim.error.is_none() && !sim.finished && !sim.paused {
             *frame_ctr = frame_ctr.wrapping_add(1);
             if (*frame_ctr & 255) == 0 && wall_start.elapsed().as_secs_f64() > wall_limit {
@@ -118752,6 +119023,10 @@ uint32_t t2_move_fn(JitCtx *ctx, uint64_t dir_v, uint32_t next_pc, int64_t *op_p
                             jm = prog.jit.get_or_init(|| jit::compile_program_jit(&prog)).as_ref();
                             if jm.is_some() {
                                 jit_shared = jit::JitShared::new(sim, &prog, jm, ro_g_ptr, ro_gs_ptr, &*fe.watch as *const SleeperWatch);
+                                if let Some((gid, gtgt)) = lb_farm_goal {
+                                    jit_shared.goal_item_id = gid as u32;
+                                    jit_shared.goal_item_target = gtgt;
+                                }
                                 js_armed = false;
                                 fe.m_sched_synced = 0;
                                 fe.m_sched_se = 0;
@@ -118846,7 +119121,10 @@ uint32_t t2_move_fn(JitCtx *ctx, uint64_t dir_v, uint32_t next_pc, int64_t *op_p
                     }
                     if goal_time < limit
                         && next < limit
-                        && (goal_at.is_some() || lb.is_none() || (lb_is_fastest_reset && sim.unlock_fast[24] == 0))
+                        && (goal_at.is_some()
+                            || lb.is_none()
+                            || (lb_is_fastest_reset && sim.unlock_fast[24] == 0)
+                            || matches!(lb_farm_goal, Some((id, tgt)) if sim.items[id] < tgt))
                     {
                         let diff = next - 1 - goal_time;
                         let steps = if diff < frame { 1 } else { (diff / frame) + 1 };
