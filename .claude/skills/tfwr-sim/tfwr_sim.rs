@@ -44035,6 +44035,7 @@ mod fast_exec {
     const SE_PLANT: u8 = 18;
     const SE_TILL: u8 = 19;
     const SE_SWAP: u8 = 20;
+    const SE_USE_ITEM: u8 = 21;
     const SE_COLD: u8 = 255;
 
     #[inline(always)]
@@ -44809,6 +44810,7 @@ mod fast_exec {
                 FastSE::Plant(eid) => (SE_PLANT, 0, eid, None),
                 FastSE::Till => (SE_TILL, 0, 0, None),
                 FastSE::Swap(d) => (SE_SWAP, d, 0, None),
+                FastSE::UseItem(id, n) if n >= 1 && n <= u16::MAX as i32 => (SE_USE_ITEM, id, n as u16, None),
                 other => (SE_COLD, 0, 0, Some(other)),
             };
             if self.pass_rec {
@@ -45581,6 +45583,42 @@ mod fast_exec {
                         }
                     }
                 }
+                SE_USE_ITEM => {
+                    let bit = 1u32 << (se_a & 31);
+                    if se_a as usize == ITEM_WATER {
+                        let spin = self.has_spin_sleepers && (self.spin_items_mask & bit) != 0;
+                        let water_cell = (self.flags & WF_WATER) != 0 && self.cell_is_watched(ci);
+                        let cell = self.has_cell_sleepers && (all_cells || water_cell || (self.items_mask & bit) != 0);
+                        (spin, cell, if water_cell { ci16 } else { 0xFFFF }, bit, WF_ALL_CELLS)
+                    } else if se_a as usize == ITEM_FERTILIZER {
+                        let spin = self.has_spin_sleepers && (self.spin_items_mask & bit) != 0;
+                        let pmk = pre_so == 11;
+                        let cell = self.has_cell_sleepers
+                            && (all_cells
+                                || self.cell_is_watched(ci)
+                                || (self.items_mask & bit) != 0
+                                || (pmk && (self.cells_any || (self.flags & WF_PUMPKIN_MEASURE) != 0)));
+                        (spin, cell, if pmk { 0xFFFE } else { ci16 }, bit, WF_ALL_CELLS | if pmk { WF_PUMPKIN_MEASURE } else { 0 })
+                    } else if se_a as usize == ITEM_WEIRD {
+                        if pre_so == 14 {
+                            let im = bit | (1u32 << ITEM_GOLD);
+                            let spin = self.has_spin_sleepers && (self.spin_items_mask & im) != 0;
+                            let cell = self.has_cell_sleepers
+                                && (all_cells
+                                    || self.cell_is_watched(ci)
+                                    || (self.items_mask & im) != 0);
+                            (spin, cell, ci16, im, WF_ALL_CELLS)
+                        } else if pre_so == 3 {
+                            (self.has_spin_sleepers && (self.spin_items_mask & bit) != 0, self.has_cell_sleepers, 0xFFFE, u32::MAX, 0xFF)
+                        } else {
+                            let spin = self.has_spin_sleepers && (self.spin_items_mask & bit) != 0;
+                            let cell = self.has_cell_sleepers && (all_cells || (self.items_mask & bit) != 0);
+                            (spin, cell, 0xFFFF, bit, WF_ALL_CELLS)
+                        }
+                    } else {
+                        (self.has_spin_sleepers, self.has_cell_sleepers, 0xFFFE, u32::MAX, 0xFF)
+                    }
+                }
                 _ => (self.has_spin_sleepers, self.has_cell_sleepers, 0xFFFE, u32::MAX, 0xFF),
             }
         }
@@ -45723,23 +45761,34 @@ mod fast_exec {
     }
 
     #[derive(Clone, Copy)]
-    pub struct CellSleeperEntry {
-        pub anchor: i64,           // +0
-        pub wake_time: i64,        // +8: earliest timestamp (ns) any TimeGate/ClockLoop can flip (i64::MAX if no clock)
-        pub watch_items: u32,      // +16
-        pub c0: i32,               // +20
-        pub op_shift_pending: i32, // +24: deferred d.cell_prev.op_shift delta (flushed only on wake / slow path!)
-        pub si: u16,               // +28
-        pub watch_cell: u16,       // +30: 0..1024 = single watched cell, 0xFFFF = none, 0xFFFE = multi/all
-        pub p: u16,                // +32
-        pub lead: u16,             // +34
-        pub rel_ops: [u16; 4],     // +36: inline relative ops [1..5] for pn <= 6 (rel_ops[0]==0, rel_ops[pn-1]==lead!)
-        pub pn: u8,                // +44
-        pub flags: u8,             // +45: bit 0: has_clock, bit 1: n13 != 0, bit 2: slow
-        pub watch_flags: u8,       // +46
-        pub watch_maze: u8,        // +47: 0xFF = none, 1..=254 = single maze slot, 0 = wildcard/multi/uncached
+    pub struct CellSleeperHot {
+        pub wake_time: i64, // +0: earliest timestamp (ns) any TimeGate/ClockLoop can flip (i64::MAX if no clock)
+        pub anchor: i32,    // +8: authoritative op/anchor while sleeping (for fast sleepers < 0x7000_0000)
+        pub virt_over: u16, // +12: mirrored d.virt_over (always < lead <= u16::MAX on fast path)
+        pub p: u16,         // +14
+        pub lead: u16,      // +16
+        pub r1: u16,        // +18: rel_ops[0] for pn == 3
+        pub si: u8,         // +20: drone slot (< 64 on fast path)
+        pub pn: u8,         // +21
+        pub flags: u8,      // +22: bit 0: has_clock, bit 1: n13!=0, bit 2: slow, bit 3: dirty (FastDrone deferred!)
+        pub virt_i: u8,     // +23: mirrored d.virt_i
     }
-    const _: () = assert!(std::mem::size_of::<CellSleeperEntry>() == 48);
+    const _: () = assert!(std::mem::size_of::<CellSleeperHot>() == 24);
+
+    #[derive(Clone, Copy)]
+    pub struct CellSleeperMeta {
+        pub anchor: i64,       // +0: full 64-bit anchor (synced from hot on wake/slow)
+        pub orig_a0: i64,      // +8: baseline pass-start op a0 for telescoping d.cell_prev.op_shift sync!
+        pub watch_items: u32,  // +16
+        pub c0: i32,           // +20
+        pub si: u16,           // +24
+        pub watch_cell: u16,   // +26: 0..1024 = single watched cell, 0xFFFF = none, 0xFFFE = multi/all
+        pub rel_ops: [u16; 4], // +28: inline relative ops [1..5] for pn <= 6
+        pub watch_flags: u8,   // +36
+        pub watch_maze: u8,    // +37: 0xFF = none, 1..=254 = single maze slot, 0 = wildcard/multi/uncached
+        pub _pad: u16,         // +38
+    }
+    const _: () = assert!(std::mem::size_of::<CellSleeperMeta>() == 40);
 
     #[inline(always)]
     fn place_sleeper_inline_gt3(rel_ops: &[u16; 4], pn: usize, a0: i64, p: i64, lead: i64, num: i64) -> Option<(i64, usize, i64)> {
@@ -46212,7 +46261,11 @@ mod fast_exec {
         pub global_op_count: i64,
         pub next_execution_time: i64,
         pub sleepers: Vec<(usize, usize, i64)>,       // (drone_idx, item_id, period)
-        pub cell_sleepers: Vec<CellSleeperEntry>,     // compact per-sleeper metadata (40B)
+        pub cell_sleep_hot: Vec<CellSleeperHot>,      // 16B/sleeper hot SoA (4 sleepers/cache-line, zero FastDrone chases!)
+        pub cell_sleepers: Vec<CellSleeperMeta>,      // cold watch/clock metadata (48B, parallel to cell_sleep_hot)
+        pub sleeper_slot: [u8; 64],                   // O(1) si -> index in cell_sleepers (0xFF = none)
+        pub sleeper_ov_key: [u64; 64],                // cached d.ov_key per sleeper slot (zero FastDrone chase in end_chunk_at_virtual_overshoot!)
+        pub m_sleeper_dirty: u64,                     // drones < 64 whose cell_sleep_hot is ahead of FastDrone (synced lazily on wake/slow)
         pub watch: Box<SleeperWatch>,                 // O(1) spatial + topic + item watch masks (pinned heap address for JitShared!)
         pub ov_table: Box<[OvProfile; 128]>,          // analytical O(1) virtual-overshoot multi-op profiles keyed by ov_key (4KB)
         pub ov_memo: Box<[(u64, i32, i32); 1024]>,    // primary 4-insn direct (ov_key, w) -> s2_rel cache (16KB)
@@ -46220,7 +46273,6 @@ mod fast_exec {
         pub over_list: Vec<usize>,                    // drones >= 64 with virt_over != 0
         pub settle_q: Vec<usize>,                     // un-anchored drones whose virtual reads await replay
         pub sleepers_od: i64,
-        pub watch_dirty: bool,
         pub cell_sleepers_has_water: bool,
         pub cell_sleepers_has_items: bool,
         pub cell_sleepers_has_clock: bool,
@@ -46299,7 +46351,11 @@ mod fast_exec {
                 }
             }
             fe.sleepers.clear();
+            fe.cell_sleep_hot.clear();
             fe.cell_sleepers.clear();
+            fe.sleeper_slot = [0xFF; 64];
+            fe.sleeper_ov_key = [0; 64];
+            fe.m_sleeper_dirty = 0;
             fe.over_list.clear();
             fe.settle_q.clear();
             fe.waiting_scratch.clear();
@@ -46368,7 +46424,9 @@ mod fast_exec {
                 fe.ov_table.fill(OvProfile::EMPTY);
                 fe.ov_memo.fill((0, 0, 0));
                 fe.sleepers_od = 0;
-                fe.watch_dirty = false;
+                fe.sleeper_slot = [0xFF; 64];
+                fe.sleeper_ov_key = [0; 64];
+                fe.m_sleeper_dirty = 0;
                 fe.cell_sleepers_has_water = false;
                 fe.cell_sleepers_has_items = false;
                 fe.cell_sleepers_has_clock = false;
@@ -46433,12 +46491,15 @@ mod fast_exec {
                 global_op_count: 0,
                 next_execution_time: now,
                 sleepers: Vec::new(),
+                cell_sleep_hot: Vec::new(),
                 cell_sleepers: Vec::new(),
+                sleeper_slot: [0xFF; 64],
+                sleeper_ov_key: [0; 64],
+                m_sleeper_dirty: 0,
                 watch: Box::new(SleeperWatch::new()),
                 ov_table: Box::new([OvProfile::EMPTY; 128]),
                 ov_memo: Box::new([(0, 0, 0); 1024]),
                 sleepers_od: 0,
-                watch_dirty: false,
                 cell_sleepers_has_water: false,
                 cell_sleepers_has_items: false,
                 cell_sleepers_has_clock: false,
@@ -46502,16 +46563,109 @@ mod fast_exec {
             }
         }
 
+        #[inline]
+        fn push_cell_sleeper(&mut self, hot: CellSleeperHot, meta: CellSleeperMeta) {
+            let si = meta.si as usize;
+            if si < 64 {
+                self.sleeper_ov_key[si] = 0;
+                self.m_sleeper_dirty &= !(1u64 << si);
+                let s = self.sleeper_slot[si];
+                if s != 0xFF {
+                    let k = s as usize;
+                    self.cell_sleep_hot[k] = hot;
+                    self.cell_sleepers[k] = meta;
+                    return;
+                }
+                let k = self.cell_sleepers.len();
+                self.cell_sleep_hot.push(hot);
+                self.cell_sleepers.push(meta);
+                if k < 255 {
+                    self.sleeper_slot[si] = k as u8;
+                }
+                return;
+            }
+            if let Some(k) = self.cell_sleepers.iter().position(|e| e.si as usize == si) {
+                self.cell_sleep_hot[k] = hot;
+                self.cell_sleepers[k] = meta;
+            } else {
+                self.cell_sleep_hot.push(hot);
+                self.cell_sleepers.push(meta);
+            }
+        }
+
+        #[inline(always)]
+        fn remove_cell_sleeper(&mut self, k: usize) {
+            let rem_si = unsafe { self.cell_sleepers.get_unchecked(k).si } as usize;
+            if rem_si < 64 {
+                self.m_sleeper_dirty &= !(1u64 << rem_si);
+                unsafe {
+                    *self.sleeper_slot.get_unchecked_mut(rem_si) = 0xFF;
+                    *self.sleeper_ov_key.get_unchecked_mut(rem_si) = 0;
+                }
+            }
+            self.cell_sleepers.swap_remove(k);
+            self.cell_sleep_hot.swap_remove(k);
+            if k < self.cell_sleepers.len() {
+                let moved_si = unsafe { self.cell_sleepers.get_unchecked(k).si } as usize;
+                if moved_si < 64 && k < 255 {
+                    unsafe { *self.sleeper_slot.get_unchecked_mut(moved_si) = k as u8; }
+                }
+            }
+        }
+
+        #[inline(always)]
+        fn sync_cell_sleeper_to_drone(&mut self, k: usize) {
+            let h = unsafe { *self.cell_sleep_hot.get_unchecked(k) };
+            let si = h.si as usize;
+            if si >= 64 || (self.m_sleeper_dirty & (1u64 << si)) == 0 || (h.flags & 4) != 0 {
+                return;
+            }
+            self.m_sleeper_dirty &= !(1u64 << si);
+            unsafe {
+                let m = self.cell_sleepers.get_unchecked_mut(k);
+                let q = h.anchor as i64;
+                m.anchor = q;
+                if (self.m_sched_dirty & (1u64 << si)) == 0 {
+                    let dp = *self.drone_ptrs.get_unchecked(si);
+                    if !dp.is_null() {
+                        let d = &mut *dp;
+                        let vi = h.virt_i as usize;
+                        let ro_vi = if vi == 0 {
+                            0i64
+                        } else if vi + 1 == h.pn as usize {
+                            h.lead as i64
+                        } else if vi == 1 {
+                            h.r1 as i64
+                        } else {
+                            *m.rel_ops.get_unchecked(vi - 1) as i64
+                        };
+                        let cur_a = q - ro_vi;
+                        d.op = q;
+                        d.cell_anchor = q;
+                        d.virt_i = h.virt_i;
+                        d.virt_over = h.virt_over as i64;
+                        d.cell_prev.op_shift += cur_a - m.orig_a0;
+                        m.orig_a0 = cur_a;
+                    }
+                }
+            }
+        }
+
+        #[inline]
+        fn flush_all_cell_sleepers(&mut self) {
+            for k in 0..self.cell_sleep_hot.len() {
+                self.sync_cell_sleeper_to_drone(k);
+            }
+        }
+
         fn clear_cell_sleepers(&mut self) {
-            for e in &self.cell_sleepers {
-                let si = e.si as usize;
+            for k in 0..self.cell_sleepers.len() {
+                let si = self.cell_sleepers[k].si as usize;
                 if si < 64 && (self.m_sched_dirty & (1u64 << si)) != 0 {
                     continue;
                 }
+                self.sync_cell_sleeper_to_drone(k);
                 if let Some(Some(d)) = self.drones.get_mut(si) {
-                    if e.op_shift_pending != 0 {
-                        d.cell_prev.op_shift += e.op_shift_pending as i64;
-                    }
                     d.cell_anchor = i64::MIN;
                     d.anchor_flag = false;
                     if d.virt_i != 0 {
@@ -46520,9 +46674,12 @@ mod fast_exec {
                 }
             }
             self.cell_sleepers.clear();
+            self.cell_sleep_hot.clear();
+            self.sleeper_slot = [0xFF; 64];
+            self.sleeper_ov_key = [0; 64];
+            self.m_sleeper_dirty = 0;
             self.m_anchor = 0;
             self.watch.clear_cells();
-            self.watch_dirty = false;
             self.cell_sleepers_has_water = false;
             self.cell_sleepers_has_items = false;
             self.cell_sleepers_has_clock = false;
@@ -46551,36 +46708,10 @@ mod fast_exec {
         fn mark_cell_removed(&mut self) {
             if self.cell_sleepers.is_empty() {
                 self.watch.clear_cells();
-                self.watch_dirty = false;
                 self.m_anchor = 0;
                 self.cell_sleepers_has_water = false;
                 self.cell_sleepers_has_items = false;
                 self.cell_sleepers_has_clock = false;
-            } else {
-                self.watch_dirty = true;
-            }
-        }
-
-        #[cold]
-        #[inline(never)]
-        fn rebuild_watch_masks(&mut self, sim: &Sim) {
-            self.watch.clear_cells();
-            self.watch_dirty = false;
-            for i in 0..self.cell_sleepers.len() {
-                let si = self.cell_sleepers[i].si as usize;
-                if let Some(Some(d)) = self.drones.get(si) {
-                    let (wi, wf, wc, wm) = self.watch.add_pass(sim, si, &d.cell_prev);
-                    self.cell_sleepers[i].watch_items = wi;
-                    self.cell_sleepers[i].watch_flags = wf;
-                    self.cell_sleepers[i].watch_cell = wc;
-                    self.cell_sleepers[i].watch_maze = wm;
-                }
-            }
-            self.cell_sleepers_has_water = (self.watch.flags & WF_WATER) != 0;
-            self.cell_sleepers_has_items = self.watch.items_mask != 0;
-            self.cell_sleepers_has_clock = (self.watch.flags & WF_CLOCK) != 0;
-            if self.cell_sleepers.is_empty() {
-                self.m_anchor = 0;
             }
         }
 
@@ -46644,11 +46775,12 @@ mod fast_exec {
                 }
                 let si = e.si as usize;
                 if si < 64 && (self.m_sched_dirty & (1u64 << si)) != 0 {
-                    self.cell_sleepers.swap_remove(k);
+                    self.remove_cell_sleeper(k);
                     removed = true;
                     continue;
                 }
-                let anchor = e.anchor;
+                self.sync_cell_sleeper_to_drone(k);
+                let anchor = self.cell_sleepers[k].anchor;
                 let same = match self.drones.get_mut(si) {
                     Some(Some(d)) => {
                         let s = d.op == anchor
@@ -46667,23 +46799,21 @@ mod fast_exec {
                     _ => false,
                 };
                 if same {
-                    if (e.flags & 2) != 0 && (!filter || (e.watch_items & item_bit) != 0) {
-                        unsafe { self.cell_sleepers.get_unchecked_mut(k).wake_time = i64::MIN; }
+                    let hflags = unsafe { self.cell_sleep_hot.get_unchecked(k).flags };
+                    if (hflags & 2) != 0 && (!filter || (e.watch_items & item_bit) != 0) {
+                        unsafe { self.cell_sleep_hot.get_unchecked_mut(k).wake_time = i64::MIN; }
                     }
                     k += 1;
                     continue;
                 }
                 if let Some(Some(d)) = self.drones.get_mut(si) {
-                    if e.op_shift_pending != 0 {
-                        d.cell_prev.op_shift += e.op_shift_pending as i64;
-                    }
                     d.cell_anchor = i64::MIN;
                     d.anchor_flag = false;
                     if d.virt_i != 0 {
                         self.settle_q.push(si);
                     }
                 }
-                self.cell_sleepers.swap_remove(k);
+                self.remove_cell_sleeper(k);
                 self.sync_bits(si);
                 removed = true;
             }
@@ -46710,11 +46840,12 @@ mod fast_exec {
                 }
                 let si = e.si as usize;
                 if si < 64 && (self.m_sched_dirty & (1u64 << si)) != 0 {
-                    self.cell_sleepers.swap_remove(k);
+                    self.remove_cell_sleeper(k);
                     removed = true;
                     continue;
                 }
-                let anchor = e.anchor;
+                self.sync_cell_sleeper_to_drone(k);
+                let anchor = unsafe { self.cell_sleepers.get_unchecked(k).anchor };
                 let same = match self.drones.get_mut(si) {
                     Some(Some(d)) => {
                         let s = d.op == anchor
@@ -46737,16 +46868,13 @@ mod fast_exec {
                     continue;
                 }
                 if let Some(Some(d)) = self.drones.get_mut(si) {
-                    if e.op_shift_pending != 0 {
-                        d.cell_prev.op_shift += e.op_shift_pending as i64;
-                    }
                     d.cell_anchor = i64::MIN;
                     d.anchor_flag = false;
                     if d.virt_i != 0 {
                         self.settle_q.push(si);
                     }
                 }
-                self.cell_sleepers.swap_remove(k);
+                self.remove_cell_sleeper(k);
                 self.sync_bits(si);
                 removed = true;
             }
@@ -46770,21 +46898,19 @@ mod fast_exec {
                 if e.watch_cell == ci16 || e.watch_cell == 0xFFFE {
                     let si = e.si as usize;
                     if si < 64 && (self.m_sched_dirty & (1u64 << si)) != 0 {
-                        self.cell_sleepers.swap_remove(k);
+                        self.remove_cell_sleeper(k);
                         removed = true;
                         continue;
                     }
+                    self.sync_cell_sleeper_to_drone(k);
                     if let Some(Some(d)) = self.drones.get_mut(si) {
-                        if e.op_shift_pending != 0 {
-                            d.cell_prev.op_shift += e.op_shift_pending as i64;
-                        }
                         d.cell_anchor = i64::MIN;
                         d.anchor_flag = false;
                         if d.virt_i != 0 {
                             self.settle_q.push(si);
                         }
                     }
-                    self.cell_sleepers.swap_remove(k);
+                    self.remove_cell_sleeper(k);
                     self.sync_bits(si);
                     removed = true;
                 } else {
@@ -46796,12 +46922,37 @@ mod fast_exec {
             }
         }
 
+        #[cold]
+        #[inline(never)]
+        #[allow(clippy::too_many_arguments)]
+        fn place_cell_sleeper_gt3(
+            metas: &[CellSleeperMeta],
+            k: usize,
+            old_anchor: i64,
+            p: i64,
+            lead: i64,
+            vi: usize,
+            pn: usize,
+            num: i64,
+        ) -> (i64, Option<(i64, usize, i64)>) {
+            let rel_ops = unsafe { &metas.get_unchecked(k).rel_ops };
+            let ro_vi = if vi == 0 {
+                0
+            } else if vi + 1 == pn {
+                lead
+            } else {
+                (unsafe { *rel_ops.get_unchecked(vi - 1) }) as i64
+            };
+            let a0 = old_anchor - ro_vi;
+            (a0, place_sleeper_inline_gt3(rel_ops, pn, a0, p, lead, num))
+        }
+
         /// Extend persistent sleepers for a new chunk window `num` without re-reading cells.
-        /// Caller guarantees no cell/item/op_duration watched by any sleeper changed since last chunk.
+        /// Streams through flat 24B `cell_sleep_hot` with ZERO `FastDrone` pointer chases on the hot path!
         /// Returns a bitmask of drones < 64 whose `virt_over` was already settled for `num`.
         #[inline(never)]
         fn extend_sleepers_for_chunk(&mut self, sim: &Sim, num: i64) -> u64 {
-            if self.cell_sleepers.is_empty() && self.sleepers.is_empty() {
+            if self.cell_sleep_hot.is_empty() && self.sleepers.is_empty() {
                 return 0;
             }
             let sleep_ok = self.drones.len() <= 64
@@ -46812,63 +46963,53 @@ mod fast_exec {
             }
             let base = self.global_op_count;
             let max_t_ns = sim.current_time.saturating_add(dur_mul_i64(sim.op_duration, (num - base).max(0)));
-            let mut over_adj = 0i64;
             let mut handled_over = 0u64;
             let mut any_cell_removed = false;
-            let mut over_mask = self.over_mask;
-            let mut m_anchor = self.m_anchor;
-            let mut m_in_win = self.m_in_win;
             let mut unflushed_delta = 0i64;
+            let mut hot_ptr = self.cell_sleep_hot.as_mut_ptr();
+            let mut hot_len = self.cell_sleep_hot.len();
             let mut k = 0;
-            while k < self.cell_sleepers.len() {
-                let (si, flags, pn, p_u16, lead_u16, r1_u16, old_anchor, wake_time, op_shift_pend) = {
-                    let e = unsafe { self.cell_sleepers.get_unchecked(k) };
-                    (e.si as usize, e.flags, e.pn, e.p, e.lead, e.rel_ops[0], e.anchor, e.wake_time, e.op_shift_pending)
-                };
-                // Ultra-fast path: ZERO touches of cold `d.cell_prev`, ZERO float clock math when `max_t_ns <= wake_time`!
-                // Covers flags == 0 (no clock), flags == 1 (TimeGate), flags == 2/3 (ClockLoop n13 == 1)!
-                let fast_ok = (flags & 4) == 0 && (flags == 0 || max_t_ns <= wake_time);
-                if fast_ok && old_anchor > num && si < 64 && (m_anchor & (1u64 << si)) != 0 {
-                    if unsafe { *self.ops_run.0.get_unchecked(si) } == old_anchor as i32 && old_anchor <= i32::MAX as i64 {
-                        k += 1;
-                        continue;
-                    }
-                }
-                let dp = if si < 64 { unsafe { *self.drone_ptrs.get_unchecked(si) } } else { ptr::null_mut() };
-                if fast_ok && !dp.is_null() {
-                    let d = unsafe { &mut *dp };
-                    if d.op == old_anchor && d.anchor_flag {
+            if num < 0x6fff_0000 {
+                while k < hot_len {
+                    let hm = unsafe { &mut *hot_ptr.add(k) };
+                    let flags = hm.flags;
+                    let si = hm.si as usize;
+                    let bit = 1u64 << (si & 63);
+                    if (flags & 4) == 0 && max_t_ns <= hm.wake_time && (self.m_anchor & bit) != 0 {
+                        let old_anchor = hm.anchor as i64;
+                        let old_vo = hm.virt_over;
                         if old_anchor > num {
+                            if old_vo != 0 {
+                                let over = ((old_anchor - (num + 1)).max(0) as u16).min(old_vo);
+                                unflushed_delta += (old_vo - over) as i64;
+                                hm.virt_over = over;
+                                handled_over |= bit;
+                                if over == 0 {
+                                    self.over_mask &= !bit;
+                                }
+                            }
                             k += 1;
                             continue;
                         }
-                        let p = p_u16 as i64;
+                        let p = hm.p as i64;
+                        let pn = hm.pn;
                         if pn == 1 && (flags & 2) == 0 {
                             let q = old_anchor + ceil_div_mul(num + 1 - old_anchor, p);
-                            d.op = q;
-                            d.cell_anchor = q;
-                            over_adj += d.virt_over;
-                            d.virt_over = 0;
-                            let bit = 1u64 << si;
+                            unflushed_delta += (q - old_anchor) + old_vo as i64;
                             handled_over |= bit;
-                            over_mask &= !bit;
-                            unsafe {
-                                *self.ops_run.0.get_unchecked_mut(si) = q as i32;
-                                let em = self.cell_sleepers.get_unchecked_mut(k);
-                                em.anchor = q;
-                                em.op_shift_pending = op_shift_pend.wrapping_add((q - old_anchor) as i32);
-                            }
-                            m_anchor |= bit;
-                            m_in_win &= !bit;
-                            unflushed_delta += q - old_anchor;
+                            self.over_mask &= !bit;
+                            unsafe { *self.ops_run.0.get_unchecked_mut(si) = q as i32; }
+                            hm.anchor = q as i32;
+                            hm.virt_over = 0;
+                            self.m_in_win &= !bit;
                             k += 1;
                             continue;
                         }
-                        let vi = d.virt_i as usize;
-                        let lead = lead_u16 as i64;
+                        let vi = hm.virt_i as usize;
+                        let lead = hm.lead as i64;
                         let (a0, placed) = match pn {
                             3 => {
-                                let r1 = r1_u16 as i64;
+                                let r1 = hm.r1 as i64;
                                 let ro_vi = std::hint::select_unpredictable(
                                     vi == 0,
                                     0i64,
@@ -46908,69 +47049,49 @@ mod fast_exec {
                                 let a = old_anchor + ceil_div_mul(num + 1 - old_anchor, p);
                                 (old_anchor, if a > num { Some((a, 0usize, a)) } else { None })
                             }
-                            _ => {
-                                let rel_ops = unsafe { &self.cell_sleepers.get_unchecked(k).rel_ops };
-                                let ro_vi = if vi == 0 {
-                                    0
-                                } else if vi + 1 == pn as usize {
-                                    lead
-                                } else {
-                                    (unsafe { *rel_ops.get_unchecked(vi - 1) }) as i64
-                                };
-                                let a0 = old_anchor - ro_vi;
-                                (a0, place_sleeper_inline_gt3(rel_ops, pn as usize, a0, p, lead, num))
-                            }
+                            _ => Self::place_cell_sleeper_gt3(&self.cell_sleepers, k, old_anchor, p, lead, vi, pn as usize, num),
                         };
                         if let Some((a, i, q)) = placed.filter(|&(a, _, _)| !(vi != 0 && a > num && a == a0 + p)) {
                             let cv_ok = if (flags & 2) == 0 {
                                 true
                             } else {
-                                Self::update_cv_on_advance(sim, d, a, a0, base)
+                                let dp = unsafe { *self.drone_ptrs.get_unchecked(si) };
+                                !dp.is_null() && Self::update_cv_on_advance(sim, unsafe { &mut *dp }, a, a0, base)
                             };
                             if cv_ok {
-                                d.op = q;
-                                d.virt_i = i as u8;
-                                d.cell_anchor = q;
-                                let over = if i > 0 { q - (num + 1) } else { 0 };
-                                over_adj += d.virt_over - over;
-                                d.virt_over = over;
-                                let bit = 1u64 << si;
+                                let over = if i > 0 { (q - (num + 1)) as u16 } else { 0u16 };
+                                unflushed_delta += (q - old_anchor) + old_vo as i64 - over as i64;
                                 handled_over |= bit;
-                                over_mask = (over_mask & !bit) | (((over != 0) as u64) << si);
-                                unsafe {
-                                    *self.ops_run.0.get_unchecked_mut(si) = q as i32;
-                                    let em = self.cell_sleepers.get_unchecked_mut(k);
-                                    em.anchor = q;
-                                    em.op_shift_pending = op_shift_pend.wrapping_add((a - a0) as i32);
-                                }
-                                m_anchor |= bit;
-                                m_in_win &= !bit;
-                                unflushed_delta += q - old_anchor;
+                                self.over_mask = (self.over_mask & !bit) | (((over != 0) as u64) << si);
+                                unsafe { *self.ops_run.0.get_unchecked_mut(si) = q as i32; }
+                                hm.anchor = q as i32;
+                                hm.virt_i = i as u8;
+                                hm.virt_over = over;
+                                self.m_in_win &= !bit;
                                 k += 1;
                                 continue;
                             }
                         }
                     }
+                    if self.extend_sleeper_slow(sim, k, num, base, max_t_ns, &mut unflushed_delta, &mut handled_over) {
+                        k += 1;
+                    } else {
+                        any_cell_removed = true;
+                    }
+                    hot_ptr = self.cell_sleep_hot.as_mut_ptr();
+                    hot_len = self.cell_sleep_hot.len();
                 }
-                // Flush hoisted bitmasks before calling outlined slow path!
-                self.over_mask = over_mask;
-                self.m_anchor = m_anchor;
-                self.m_in_win = m_in_win;
-                self.unflushed_ops += unflushed_delta;
-                unflushed_delta = 0;
-                if self.extend_sleeper_slow(sim, k, si, dp, old_anchor, wake_time, op_shift_pend, num, base, max_t_ns, &mut over_adj, &mut handled_over) {
-                    k += 1;
-                } else {
-                    any_cell_removed = true;
+            } else {
+                while k < self.cell_sleep_hot.len() {
+                    if self.extend_sleeper_slow(sim, k, num, base, max_t_ns, &mut unflushed_delta, &mut handled_over) {
+                        k += 1;
+                    } else {
+                        any_cell_removed = true;
+                    }
                 }
-                over_mask = self.over_mask;
-                m_anchor = self.m_anchor;
-                m_in_win = self.m_in_win;
             }
-            self.over_mask = over_mask;
-            self.m_anchor = m_anchor;
-            self.m_in_win = m_in_win;
-            self.unflushed_ops += unflushed_delta + over_adj;
+            self.unflushed_ops += unflushed_delta;
+            self.m_sleeper_dirty |= handled_over & self.m_anchor;
             if any_cell_removed {
                 self.mark_cell_removed();
             }
@@ -47007,29 +47128,29 @@ mod fast_exec {
             &mut self,
             sim: &Sim,
             k: usize,
-            si: usize,
-            dp: *mut FastDrone,
-            old_anchor: i64,
-            wake_time: i64,
-            op_shift_pend: i32,
             num: i64,
             base: i64,
             max_t_ns: i64,
             over_adj: &mut i64,
             handled_over: &mut u64,
         ) -> bool {
+            let si = self.cell_sleepers[k].si as usize;
             if si < 64 && (self.m_sched_dirty & (1u64 << si)) != 0 {
-                self.cell_sleepers.swap_remove(k);
+                self.remove_cell_sleeper(k);
                 return false;
             }
-            // Flush deferred op_shift before touching cold `d.cell_prev` in the slow path!
-            if op_shift_pend != 0 && !dp.is_null() {
-                unsafe {
-                    (*dp).cell_prev.op_shift += op_shift_pend as i64;
-                    self.cell_sleepers.get_unchecked_mut(k).op_shift_pending = 0;
+            self.sync_cell_sleeper_to_drone(k);
+            let old_anchor = self.cell_sleepers[k].anchor;
+            let wake_time = self.cell_sleep_hot[k].wake_time;
+            let dp = if si < 64 {
+                unsafe { *self.drone_ptrs.get_unchecked(si) }
+            } else {
+                match self.drones.get_mut(si) {
+                    Some(Some(d)) => &mut **d as *mut FastDrone,
+                    _ => ptr::null_mut(),
                 }
-            }
-            let action = match if !dp.is_null() { Some(unsafe { &mut *dp }) } else { None } {
+            };
+            let action: Option<(i64, Option<i64>, u8, i64)> = match if !dp.is_null() { Some(unsafe { &mut *dp }) } else { None } {
                 Some(d) if d.op == old_anchor && d.pass_rec && ((d.cell_prev.flags & PASS_HAS_CLOCK) == 0 || d.cell_prev.n13 == 0) && d.cell_cur.n == 0 && !d.cell_prev.bad && d.cell_prev.n > 0 && (d.virt_i as usize) < d.cell_prev.n as usize => {
                     if d.op <= num {
                         let pn = d.cell_prev.n as usize;
@@ -47068,11 +47189,11 @@ mod fast_exec {
                                 self.over_list.push(si);
                             }
                             d.virt_over = over;
-                            Some(q)
+                            Some((q, Some(a), i as u8, over))
                         }
                     } else {
                         d.anchor_flag = true;
-                        Some(old_anchor)
+                        Some((old_anchor, None, d.virt_i, d.virt_over))
                     }
                 }
                 Some(d) if d.cell_prev.n13 == 1 && d.op == old_anchor && d.op <= num
@@ -47145,9 +47266,9 @@ mod fast_exec {
                                                 i64::MIN + 1
                                             }
                                         };
-                                        unsafe { self.cell_sleepers.get_unchecked_mut(k).wake_time = new_wt; }
+                                        unsafe { self.cell_sleep_hot.get_unchecked_mut(k).wake_time = new_wt; }
                                     }
-                                    new_anchor = Some(q);
+                                    new_anchor = Some((q, Some(a), i as u8, over));
                                 }
                             }
                         }
@@ -47172,9 +47293,20 @@ mod fast_exec {
                 None => None,
             };
             match action {
-                Some(new_anchor) => {
+                Some((new_anchor, new_a_opt, new_vi, new_over)) => {
+                    if let Some(new_a) = new_a_opt {
+                        self.cell_sleepers[k].orig_a0 = new_a;
+                    }
                     if new_anchor != old_anchor {
                         self.cell_sleepers[k].anchor = new_anchor;
+                        let hm = &mut self.cell_sleep_hot[k];
+                        hm.anchor = new_anchor as i32;
+                        hm.virt_i = new_vi;
+                        hm.virt_over = new_over.min(u16::MAX as i64) as u16;
+                        hm.flags &= !8;
+                        if new_anchor >= 0x7000_0000 || new_over > u16::MAX as i64 {
+                            hm.flags |= 4;
+                        }
                         self.unflushed_ops += new_anchor - old_anchor;
                         if si < 64 {
                             let bit = 1u64 << si;
@@ -47186,7 +47318,7 @@ mod fast_exec {
                     true
                 }
                 None => {
-                    self.cell_sleepers.swap_remove(k);
+                    self.remove_cell_sleeper(k);
                     self.sync_bits(si);
                     false
                 }
@@ -47211,6 +47343,7 @@ mod fast_exec {
                 if let Some(Some(d)) = self.drones.get_mut(si) {
                     if d.sleep_flag && p > 0 {
                         keep = true;
+                        new_op = d.op;
                         if d.op <= num {
                             let tgt = num + 1;
                             if d.op < tgt {
@@ -51900,16 +52033,30 @@ mod fast_exec {
                     return 1;
                 }
 
-                // Multi-drone tied / sleepers present path: yield via FastSE
-                let se = match bidx {
-                    B_MOVE => FastSE::Move(dir_arg),
-                    B_HARVEST => FastSE::Harvest,
-                    B_PLANT => FastSE::Plant(eid_arg),
-                    B_TILL => FastSE::Till,
-                    B_SWAP => FastSE::Swap(dir_arg),
-                    B_USE_ITEM => FastSE::UseItem(item_arg, use_cnt),
-                    _ => unreachable!(),
-                };
+                // Multi-drone tied / sleepers present path: yield via compact STOP_SE (zero FastDrone SE mutation!)
+                if bidx != B_USE_ITEM || use_cnt <= u16::MAX as i32 {
+                    let pack = match bidx {
+                        B_MOVE => (SE_MOVE as u32) | ((dir_arg as u32) << 8),
+                        B_HARVEST => SE_HARVEST as u32,
+                        B_PLANT => (SE_PLANT as u32) | ((eid_arg as u32) << 16),
+                        B_TILL => SE_TILL as u32,
+                        B_SWAP => (SE_SWAP as u32) | ((dir_arg as u32) << 8),
+                        B_USE_ITEM => (SE_USE_ITEM as u32) | ((item_arg as u32) << 8) | ((use_cnt as u32) << 16),
+                        _ => unreachable!(),
+                    };
+                    if drone.pass_rec {
+                        drone.cell_cur.bad = true;
+                    }
+                    c.out_se_pack = pack;
+                    c.out_ret_reg = dst;
+                    c.out_gate_pack = 0;
+                    c.out_pc = next_pc;
+                    c.out_resume_ptr = if !resume_ptr.is_null() { resume_ptr } else { (*sh.jit).pc_ptr(&*sh.prog, c.fid, next_pc) };
+                    c.resumes += 1;
+                    c.stop_reason = STOP_SE;
+                    return 1;
+                }
+                let se = FastSE::UseItem(item_arg, use_cnt);
                 drone.pending_ret_reg = dst;
                 drone.has_pending_ret = true;
                 drone.set_se(se);
@@ -61292,7 +61439,7 @@ mod fast_exec {
                 a.cmp_rm(R9, R10, off_drone_pass_depth);
                 a.jcc(CC_NE, lbl_sched_dispatch_next);
                 a.bind(lbl_done_set_bail);
-                a.mov_m64_i32(RBP, -88, 1);
+                a.or_mr(RBP, -88, R11);
                 a.jmp(lbl_sched_dispatch_next);
 
                 a.bind(lbl_done_not_se);
@@ -61302,7 +61449,7 @@ mod fast_exec {
                 let sk_dn_y = a.jcc8_start(CC_NE);
                 a.cmp_rr(RAX, R12);
                 a.jcc(CC_G, lbl_sched_dispatch_next);
-                a.mov_m64_i32(RBP, -88, 1);
+                a.or_mr(RBP, -88, R11);
                 a.jmp(lbl_sched_dispatch_next);
                 a.jcc8_end(sk_dn_y);
                 a.cmp32_ri(R8, STOP_YIELD_READY as i32);
@@ -61324,17 +61471,29 @@ mod fast_exec {
                 a.jmp(lbl_done_set_bail_non_se);
                 a.jcc8_end(sk_dn_se0);
                 a.cmp32_ri(R9, SE_COLD as i32);
-                a.jcc(CC_E, lbl_done_set_bail_non_se);
+                let sk_dn_cold = a.jcc8_start(CC_NE);
+                // Non-bailing SE_COLD: mark m_se (NOT m_ctx_se) so lbl_g_known bails selectively ONLY when g reaches this drone!
+                a.or_mr(RSI, OFF_SC_M_SE, R11);
+                a.jmp(lbl_sched_dispatch_next);
+                a.jcc8_end(sk_dn_cold);
                 a.cmp8_m_i8(R10, off_drone_has_pending_ret, 0);
-                a.jcc(CC_NE, lbl_done_is_se);
+                let sk_dn_pr = a.jcc8_start(CC_E);
+                a.mov_m8_i8(R10, off_drone_se_tag, 0);
+                a.mov_m8_i8(R10, off_drone_has_pending_ret, 0);
+                a.mov_m8_i8(R10, off_drone_lonly_flag, 0);
+                a.mov_m8_i8(R10, off_drone_anchor_flag, 0);
+                a.mov_m32_i32(R15, OFF_STOP_REASON, STOP_SE);
+                a.jmp(lbl_done_is_se);
+                a.jcc8_end(sk_dn_pr);
 
                 a.bind(lbl_done_set_bail_non_se);
                 a.cmp64_m_i8(R15, OFF_OUT_RESUME, 0);
                 let sk_rs = a.jcc8_start(CC_NE);
-                a.not_r(R11);
-                a.and_mr(RSI, OFF_SC_M_CTX_SYNCED, R11);
+                a.mov_rr(R8, R11);
+                a.not_r(R8);
+                a.and_mr(RSI, OFF_SC_M_CTX_SYNCED, R8);
                 a.jcc8_end(sk_rs);
-                a.mov_m64_i32(RBP, -88, 1);
+                a.or_mr(RBP, -88, R11);
                 a.jmp(lbl_sched_dispatch_next);
 
                 // Inline single-lead return (`[RBP - 48] == -2`): O(1) (g, eq_mask) with ZERO AVX2!
@@ -61363,6 +61522,7 @@ mod fast_exec {
                 let lbl_il_is_se = a.new_label();
                 let lbl_il_not_se = a.new_label();
                 let lbl_il_after_sr = a.new_label();
+                let lbl_il_bail_r11 = a.new_label();
                 a.cmp32_ri(R8, STOP_SE as i32);
                 a.jcc(CC_NE, lbl_il_not_se);
                 a.bind(lbl_il_is_se);
@@ -61373,9 +61533,9 @@ mod fast_exec {
                 a.mov32_rm(R9, R15, OFF_OUT_SE);
                 a.and32_ri(R9, 0xff);
                 a.cmp32_ri(R9, SE_GET_TIME as i32);
-                a.jcc(CC_E, lbl_sched_bail_wave);
+                a.jcc(CC_E, lbl_il_bail_r11);
                 a.cmp32_ri(R9, SE_NUM_ITEMS as i32);
-                a.jcc(CC_E, lbl_sched_bail_wave);
+                a.jcc(CC_E, lbl_il_bail_r11);
                 a.jcc8_end(sk_ilw);
                 a.cmp8_m_i8(R15, OFF_PASS_REC, 0);
                 a.jcc(CC_E, lbl_il_after_sr);
@@ -61407,7 +61567,7 @@ mod fast_exec {
                 a.mov32_rm(R9, R15, OFF_FI);
                 a.add_ri(R9, 1);
                 a.cmp_rm(R9, R10, off_drone_pass_depth);
-                a.jcc(CC_E, lbl_sched_bail_wave);
+                a.jcc(CC_E, lbl_il_bail_r11);
                 a.jmp(lbl_il_after_sr);
                 a.bind(lbl_il_not_se);
                 let lbl_il_bail_non_se = a.new_label();
@@ -61417,7 +61577,7 @@ mod fast_exec {
                 let sk_il_y = a.jcc8_start(CC_NE);
                 a.cmp_rr(RAX, R12);
                 a.jcc(CC_G, lbl_il_after_sr);
-                a.jmp(lbl_sched_bail_wave);
+                a.jmp(lbl_il_bail_r11);
                 a.jcc8_end(sk_il_y);
                 a.cmp32_ri(R8, STOP_YIELD_READY as i32);
                 a.jcc(CC_NE, lbl_il_bail_non_se);
@@ -61440,9 +61600,20 @@ mod fast_exec {
                 a.jmp(lbl_il_bail_non_se);
                 a.jcc8_end(sk_il_se0);
                 a.cmp32_ri(R9, SE_COLD as i32);
-                a.jcc(CC_E, lbl_il_bail_non_se);
+                let sk_il_cold = a.jcc8_start(CC_NE);
+                // Non-bailing SE_COLD: mark m_se (NOT m_ctx_se) and proceed to O(1) g computation!
+                a.or_mr(RSI, OFF_SC_M_SE, R11);
+                a.jmp(lbl_il_after_sr);
+                a.jcc8_end(sk_il_cold);
                 a.cmp8_m_i8(R10, off_drone_has_pending_ret, 0);
-                a.jcc(CC_NE, lbl_il_is_se);
+                let sk_il_pr = a.jcc8_start(CC_E);
+                a.mov_m8_i8(R10, off_drone_se_tag, 0);
+                a.mov_m8_i8(R10, off_drone_has_pending_ret, 0);
+                a.mov_m8_i8(R10, off_drone_lonly_flag, 0);
+                a.mov_m8_i8(R10, off_drone_anchor_flag, 0);
+                a.mov_m32_i32(R15, OFF_STOP_REASON, STOP_SE);
+                a.jmp(lbl_il_is_se);
+                a.jcc8_end(sk_il_pr);
                 a.bind(lbl_il_bail_non_se);
                 a.cmp64_m_i8(R15, OFF_OUT_RESUME, 0);
                 let sk_il_rs = a.jcc8_start(CC_NE);
@@ -61450,6 +61621,8 @@ mod fast_exec {
                 a.not_r(R8);
                 a.and_mr(RSI, OFF_SC_M_CTX_SYNCED, R8);
                 a.jcc8_end(sk_il_rs);
+                a.bind(lbl_il_bail_r11);
+                a.mov_mr(RBP, -88, R11);
                 a.jmp(lbl_sched_bail_wave);
 
                 a.bind(lbl_il_after_sr);
@@ -61579,7 +61752,10 @@ mod fast_exec {
                 a.bind(lbl_g_ready);
                 a.vzeroupper();
                 a.cmp32_ri(RAX, i32::MAX);
-                a.jcc(CC_E, lbl_sched_bail_wave);
+                let sk_g_ok = a.jcc8_start(CC_NE);
+                a.mov_m64_i32(RBP, -88, -1);
+                a.jmp(lbl_sched_bail_wave);
+                a.jcc8_end(sk_g_ok);
                 a.movsxd_rr(RAX, RAX);
                 a.and_rm(R8, RSI, OFF_SC_M_RUNNING);
 
@@ -61617,87 +61793,55 @@ mod fast_exec {
                     | (1 << SE_GET_TIME)
                     | (1 << SE_NUM_ITEMS)
                     | (1 << SE_NUM_DRONES);
+                const SCHED_MAZE_MASK: u32 = (1 << SE_MOVE) | (1 << SE_CAN_MOVE);
+                const SCHED_HOT_ACT_MASK: u32 = (1 << SE_HARVEST) | (1 << SE_PLANT) | (1 << SE_TILL) | (1 << SE_SWAP) | (1 << SE_USE_ITEM);
+                const SCHED_ALL_FAST_MASK: u32 = SCHED_READ_MASK | (1 << SE_MOVE) | SCHED_HOT_ACT_MASK;
 
                 let lbl_ap_dispatch = a.new_label();
+                let lbl_ap_jtab = a.new_label();
                 let lbl_ap_loop = a.new_label();
                 let lbl_ps_multi = a.new_label();
                 let lbl_ps_loop = a.new_label();
-                let lbl_ps_move = a.new_label();
-                let lbl_ps_hot_act = a.new_label();
+                let lbl_ps_slow = a.new_label();
+                let lbl_ps_wait = a.new_label();
                 let lbl_ps_next = a.new_label();
                 let lbl_s1_ok = a.new_label();
-                let lbl_s1_move = a.new_label();
-                let lbl_s1_hot_act = a.new_label();
+                let lbl_s1_slow = a.new_label();
+                let lbl_s1_wait = a.new_label();
+
+                // Build branchless 32-bit fast-accept tag bitmask in R14d ONCE per wave!
+                a.mov32_ri(R14, SCHED_ALL_FAST_MASK);
+                a.mov32_ri(RDX, SCHED_ALL_FAST_MASK & !SCHED_MAZE_MASK);
+                a.cmp8_m_i8(RDI, off_sim_fast_maze_ok, 0);
+                a.cmovcc_rr(CC_E, R14, RDX);
+                a.mov32_rr(RDX, R14);
+                a.and32_ri(RDX, !SCHED_HOT_ACT_MASK);
+                a.cmp8_m_i8(RSI, OFF_SC_HAS_SLEEPERS, 0);
+                a.cmovcc_rr(CC_NE, R14, RDX);
 
                 a.lea_r_disp(RDX, R9, -1);
                 a.test_rr(R9, RDX);
                 a.jcc(CC_NE, lbl_ps_multi);
 
-                // SINGLE-BIT di_mask (R9): validate in-place and commit directly!
+                // SINGLE-BIT di_mask (R9): validate via 1 bitmask check + commit straight-line!
                 a.tzcnt_rr(RCX, R9);
                 a.mov_rm(R15, RSI, OFF_SC_CTXS_BASE);
                 a.mov_rr(RDX, RCX);
                 a.shl_ri(RDX, 8);
                 a.add_rr(R15, RDX);
-                a.mov32_rm(R11, R15, OFF_OUT_SE);
-                a.mov32_rr(R10, R11);
-                a.shr_ri(R10, 8);
-                a.and32_ri(R10, 0xff);
-                a.and32_ri(R11, 0xff);
-                a.cmp32_ri(R11, SE_MOVE as i32);
-                a.jcc(CC_E, lbl_s1_move);
-                a.jcc(CC_A, lbl_s1_hot_act);
-                a.cmp8_m_i8(R15, OFF_HAS_WAIT, 0);
-                let sk_s1w = a.jcc8_start(CC_E);
-                a.cmp32_ri(R11, SE_GET_TIME as i32);
-                a.jcc(CC_E, lbl_sched_bail_se);
-                a.cmp32_ri(R11, SE_NUM_ITEMS as i32);
-                a.jcc(CC_E, lbl_sched_bail_se);
-                a.jcc8_end(sk_s1w);
-                a.mov32_ri(RDX, SCHED_READ_MASK);
-                a.bt32_rr(RDX, R11);
-                a.jcc(CC_AE, lbl_sched_bail_se);
-                a.cmp32_ri(R11, SE_CAN_MOVE as i32);
-                let sk_s1_cm = a.jcc8_start(CC_NE);
-                a.cmp8_m_i8(RDI, off_sim_fast_maze_ok, 0);
-                a.jcc(CC_E, lbl_sched_bail_se);
-                a.jcc8_end(sk_s1_cm);
-                a.jmp(lbl_s1_ok);
-                a.bind(lbl_s1_move);
-                a.cmp8_m_i8(RDI, off_sim_fast_maze_ok, 0);
-                a.jcc(CC_E, lbl_sched_bail_se);
-                a.jmp(lbl_s1_ok);
-                a.bind(lbl_s1_hot_act);
-                a.cmp32_ri(R11, SE_SWAP as i32);
+                a.movzx32_m8(R11, R15, OFF_OUT_SE);
+                a.cmp32_ri(R11, SE_USE_ITEM as i32);
                 a.jcc(CC_A, lbl_sched_bail_se);
-                a.cmp8_m_i8(RSI, OFF_SC_HAS_SLEEPERS, 0);
-                let sk_s1_slp = a.jcc8_start(CC_E);
-                a.push(RDI);
-                a.push(RSI);
-                a.push(RCX);
-                a.push(R10);
-                a.push(R11);
-                a.sub_ri(RSP, 8); // 48B = 0 mod 16
-                a.mov_rr(RDX, RCX); // di
-                a.mov_rm(RSI, RSI, OFF_SC_JIT_SHARED);
-                a.mov32_rm(RCX, R15, OFF_OUT_SE);
-                a.call_abs(jit_sched_action_may_wake as *const () as usize);
-                a.add_ri(RSP, 8);
-                a.pop(R11);
-                a.pop(R10);
-                a.pop(RCX);
-                a.pop(RSI);
-                a.pop(RDI);
-                a.test32_rr(RAX, RAX);
-                a.jcc(CC_NE, lbl_sched_bail_se);
-                a.jcc8_end(sk_s1_slp);
+                a.bt32_rr(R14, R11);
+                a.jcc(CC_AE, lbl_s1_slow);
+                a.cmp8_m_i8(R15, OFF_HAS_WAIT, 0);
+                a.jcc(CC_NE, lbl_s1_wait);
 
                 // Commit single-drone SE!
                 a.bind(lbl_s1_ok);
                 a.mov_rm(RAX, RBP, -112);
-                a.push(R10);
                 emit_sched_adv_time!(RAX);
-                a.pop(R10);
+                a.movzx32_m8(R10, R15, OFF_OUT_SE + 1);
                 a.mov_mr(RSI, OFF_SC_GLOBAL_OP, RAX);
                 a.mov_rm(RAX, RSI, OFF_SC_UNFLUSHED);
                 a.mov_mr(RBP, -104, RAX);
@@ -61708,14 +61852,35 @@ mod fast_exec {
                 a.and_mr(RSI, OFF_SC_M_SE, RDX);
                 a.and_mr(RSI, OFF_SC_M_CTX_SE, RDX);
                 a.mov_m64_i32(RBP, -96, 0);
-                a.mov_rm(RDX, R15, OFF_DRONE);
-                a.mov_m8_i8(RDX, off_drone_se_tag, 0);
-                a.mov_m8_i8(RDX, off_drone_has_pending_ret, 0);
-                a.mov_m8_i8(RDX, off_drone_lonly_flag, 0);
-                a.mov_m8_i8(RDX, off_drone_anchor_flag, 0);
                 a.jmp(lbl_ap_dispatch);
 
-                // MULTI-BIT di_mask (R9): pre-scan all drones, then bulk-commit masks ONCE!
+                a.bind(lbl_s1_slow);
+                a.cmp32_ri(R11, SE_HARVEST as i32);
+                a.jcc(CC_B, lbl_sched_bail_se);
+                a.push(RDI);
+                a.push(RSI);
+                a.push(RCX);
+                a.push(R11); // 32B = 0 mod 16
+                a.mov_rr(RDX, RCX); // di
+                a.mov_rm(RSI, RSI, OFF_SC_JIT_SHARED);
+                a.mov32_rm(RCX, R15, OFF_OUT_SE);
+                a.call_abs(jit_sched_action_may_wake as *const () as usize);
+                a.pop(R11);
+                a.pop(RCX);
+                a.pop(RSI);
+                a.pop(RDI);
+                a.test32_rr(RAX, RAX);
+                a.jcc(CC_NE, lbl_sched_bail_se);
+                a.jmp(lbl_s1_ok);
+
+                a.bind(lbl_s1_wait);
+                a.cmp32_ri(R11, SE_GET_TIME as i32);
+                a.jcc(CC_E, lbl_sched_bail_se);
+                a.cmp32_ri(R11, SE_NUM_ITEMS as i32);
+                a.jcc(CC_E, lbl_sched_bail_se);
+                a.jmp(lbl_s1_ok);
+
+                // MULTI-BIT di_mask (R9): pre-scan all drones via 1 bitmask check, then bulk-commit ONCE!
                 a.bind(lbl_ps_multi);
                 a.mov_rr(R13, R9);
                 a.bind(lbl_ps_loop);
@@ -61726,51 +61891,13 @@ mod fast_exec {
                 a.mov_rr(RDX, RCX);
                 a.shl_ri(RDX, 8);
                 a.add_rr(R15, RDX);
-                a.mov32_rm(R11, R15, OFF_OUT_SE);
-                a.and32_ri(R11, 0xff);
-                a.cmp32_ri(R11, SE_MOVE as i32);
-                a.jcc(CC_E, lbl_ps_move);
-                a.jcc(CC_A, lbl_ps_hot_act);
-                a.cmp8_m_i8(R15, OFF_HAS_WAIT, 0);
-                let sk_psw = a.jcc8_start(CC_E);
-                a.cmp32_ri(R11, SE_GET_TIME as i32);
-                a.jcc(CC_E, lbl_sched_bail_se);
-                a.cmp32_ri(R11, SE_NUM_ITEMS as i32);
-                a.jcc(CC_E, lbl_sched_bail_se);
-                a.jcc8_end(sk_psw);
-                a.mov32_ri(RDX, SCHED_READ_MASK);
-                a.bt32_rr(RDX, R11);
-                a.jcc(CC_AE, lbl_sched_bail_se);
-                a.cmp32_ri(R11, SE_CAN_MOVE as i32);
-                let sk_ps_cm = a.jcc8_start(CC_NE);
-                a.cmp8_m_i8(RDI, off_sim_fast_maze_ok, 0);
-                a.jcc(CC_E, lbl_sched_bail_se);
-                a.jcc8_end(sk_ps_cm);
-                a.jmp(lbl_ps_next);
-                a.bind(lbl_ps_move);
-                a.cmp8_m_i8(RDI, off_sim_fast_maze_ok, 0);
-                a.jcc(CC_E, lbl_sched_bail_se);
-                a.jmp(lbl_ps_next);
-                a.bind(lbl_ps_hot_act);
-                a.cmp32_ri(R11, SE_SWAP as i32);
+                a.movzx32_m8(R11, R15, OFF_OUT_SE);
+                a.cmp32_ri(R11, SE_USE_ITEM as i32);
                 a.jcc(CC_A, lbl_sched_bail_se);
-                a.cmp8_m_i8(RSI, OFF_SC_HAS_SLEEPERS, 0);
-                let sk_ps_slp = a.jcc8_start(CC_E);
-                a.push(RDI);
-                a.push(RSI);
-                a.push(RCX);
-                a.sub_ri(RSP, 8); // 32B = 0 mod 16
-                a.mov_rr(RDX, RCX); // di
-                a.mov_rm(RSI, RSI, OFF_SC_JIT_SHARED);
-                a.mov32_rm(RCX, R15, OFF_OUT_SE);
-                a.call_abs(jit_sched_action_may_wake as *const () as usize);
-                a.add_ri(RSP, 8);
-                a.pop(RCX);
-                a.pop(RSI);
-                a.pop(RDI);
-                a.test32_rr(RAX, RAX);
-                a.jcc(CC_NE, lbl_sched_bail_se);
-                a.jcc8_end(sk_ps_slp);
+                a.bt32_rr(R14, R11);
+                a.jcc(CC_AE, lbl_ps_slow);
+                a.cmp8_m_i8(R15, OFF_HAS_WAIT, 0);
+                a.jcc(CC_NE, lbl_ps_wait);
                 a.bind(lbl_ps_next);
                 a.test_rr(R13, R13);
                 a.jcc(CC_NE, lbl_ps_loop);
@@ -61789,6 +61916,7 @@ mod fast_exec {
                 a.and_mr(RSI, OFF_SC_M_CTX_SE, RDX);
 
                 let lbl_ap_commit = a.new_label();
+                let lbl_ap_commit_norec = a.new_label();
                 let lbl_ap_adv_op = a.new_label();
                 let lbl_ap_move = a.new_label();
                 let lbl_ap_hot_act = a.new_label();
@@ -61817,43 +61945,15 @@ mod fast_exec {
                 a.mov_rr(RDX, RCX);
                 a.shl_ri(RDX, 8);
                 a.add_rr(R15, RDX);
-                a.mov_rm(RDX, R15, OFF_DRONE);
-                a.mov_m8_i8(RDX, off_drone_se_tag, 0);
-                a.mov_m8_i8(RDX, off_drone_has_pending_ret, 0);
-                a.mov_m8_i8(RDX, off_drone_lonly_flag, 0);
-                a.mov_m8_i8(RDX, off_drone_anchor_flag, 0);
-                a.mov32_rm(R11, R15, OFF_OUT_SE);
-                a.mov32_rr(R10, R11);
-                a.shr_ri(R10, 8);
-                a.and32_ri(R10, 0xff);
-                a.and32_ri(R11, 0xff);
+                a.movzx32_m8(R11, R15, OFF_OUT_SE);
+                a.movzx32_m8(R10, R15, OFF_OUT_SE + 1);
 
                 a.bind(lbl_ap_dispatch);
-                a.cmp32_ri(R11, SE_MOVE as i32);
-                a.jcc(CC_E, lbl_ap_move);
-                a.jcc(CC_A, lbl_ap_hot_act);
-                a.cmp32_ri(R11, SE_CAN_MOVE as i32);
-                a.jcc(CC_E, lbl_ap_cm);
-                a.cmp32_ri(R11, SE_MEASURE as i32);
-                a.jcc(CC_E, lbl_ap_meas);
-                a.cmp32_ri(R11, SE_GET_ENTITY as i32);
-                a.jcc(CC_E, lbl_ap_ent);
-                a.cmp32_ri(R11, SE_CAN_HARVEST as i32);
-                a.jcc(CC_E, lbl_ap_harv);
-                a.cmp32_ri(R11, SE_GET_WATER as i32);
-                a.jcc(CC_E, lbl_ap_water);
-                a.cmp32_ri(R11, SE_GET_GROUND as i32);
-                a.jcc(CC_E, lbl_ap_gnd);
-                a.cmp32_ri(R11, SE_GET_POS_X as i32);
-                a.jcc(CC_E, lbl_ap_px);
-                a.cmp32_ri(R11, SE_GET_POS_Y as i32);
-                a.jcc(CC_E, lbl_ap_py);
-                a.cmp32_ri(R11, SE_GET_TIME as i32);
-                a.jcc(CC_E, lbl_ap_time);
-                a.cmp32_ri(R11, SE_NUM_ITEMS as i32);
-                a.jcc(CC_E, lbl_ap_items);
-                a.cmp32_ri(R11, SE_GET_WORLD_SIZE as i32);
-                a.jcc(CC_E, lbl_ap_ws);
+                a.lea_r_lbl(RDX, lbl_ap_jtab);
+                a.movsxd_rm_sib(RAX, RDX, R11, 2, 0);
+                a.add_rr(RAX, RDX);
+                a.jmp_r(RAX);
+
                 a.bind(lbl_ap_nd);
                 a.mov32_rm(RAX, RSI, OFF_SC_ACTIVE_COUNT);
                 a.cvtsi2sd_xr32(0, RAX);
@@ -61928,12 +62028,12 @@ mod fast_exec {
                 a.mov_m32_r32(RDX, off_opt_y, R14);
                 a.mov64_ri(RAX, VAL_TRUE);
                 a.mov32_ri(R8, 200);
-                a.jmp(lbl_ap_commit);
+                a.jmp(lbl_ap_commit_norec);
 
                 a.bind(lbl_ap_mv_blocked);
                 a.mov_rm(RAX, R15, OFF_FALSE);
                 a.mov32_ri(R8, 1);
-                a.jmp(lbl_ap_commit);
+                a.jmp(lbl_ap_commit_norec);
 
                 // SE_CAN_MOVE (open world + single-load cached wall_bits >> 4 maze!)
                 a.bind(lbl_ap_cm);
@@ -62118,6 +62218,7 @@ mod fast_exec {
                 let sk_ha_ok = a.jcc8_start(CC_NS);
                 a.mov_rm(R8, RBP, -104);
                 a.add_mr(RSI, OFF_SC_UNFLUSHED, R8);
+                a.mov_m64_i32(RBP, -88, -1);
                 a.jmp(lbl_sched_bail_wave);
                 a.jcc8_end(sk_ha_ok);
                 a.mov_rr(R8, RAX);
@@ -62144,6 +62245,7 @@ mod fast_exec {
                 a.pop(RCX);
                 a.pop(RAX);
                 a.jcc8_end(sk_ap_rec);
+                a.bind(lbl_ap_commit_norec);
                 a.mov_rm(R13, R15, OFF_REGS_BASE);
                 a.movzx32_m16(R9, R15, OFF_OUT_RET);
                 a.mov_rm_sib(RDX, R13, R9, 3, 0);
@@ -62289,6 +62391,8 @@ mod fast_exec {
                 a.mov_rm(RSI, RBP, -64);
                 a.mov64_ri(RAX, i64::MIN as u64);
                 a.mov_mr(RSI, OFF_SC_KNOWN_G, RAX);
+                a.mov_rm(RAX, RBP, -88);
+                a.mov_mr(RSI, OFF_SC_KNOWN_EQ, RAX);
                 a.mov_m32_i32(RSI, OFF_SC_BAIL_REASON, 1);
                 a.jmp(lbl_sched_exit);
 
@@ -62310,6 +62414,69 @@ mod fast_exec {
                 a.pop(RBX);
                 a.pop(RBP);
                 a.ret();
+
+                // Cold validation helpers for multi-bit pre-scan (keeps lbl_ps_loop tiny!)
+                a.bind(lbl_ps_slow);
+                a.cmp32_ri(R11, SE_HARVEST as i32);
+                a.jcc(CC_B, lbl_sched_bail_se);
+                a.push(RDI);
+                a.push(RSI);
+                a.push(RCX);
+                a.sub_ri(RSP, 8); // 32B = 0 mod 16
+                a.mov_rr(RDX, RCX); // di
+                a.mov_rm(RSI, RSI, OFF_SC_JIT_SHARED);
+                a.mov32_rm(RCX, R15, OFF_OUT_SE);
+                a.call_abs(jit_sched_action_may_wake as *const () as usize);
+                a.add_ri(RSP, 8);
+                a.pop(RCX);
+                a.pop(RSI);
+                a.pop(RDI);
+                a.test32_rr(RAX, RAX);
+                a.jcc(CC_NE, lbl_sched_bail_se);
+                a.jmp(lbl_ps_next);
+
+                a.bind(lbl_ps_wait);
+                a.cmp32_ri(R11, SE_GET_TIME as i32);
+                a.jcc(CC_E, lbl_sched_bail_se);
+                a.cmp32_ri(R11, SE_NUM_ITEMS as i32);
+                a.jcc(CC_E, lbl_sched_bail_se);
+                a.jmp(lbl_ps_next);
+
+                // Direct relative jump table for lbl_ap_dispatch (indexed by se_tag 0..=20 -> 84 bytes)
+                while (a.pos() & 3) != 0 {
+                    a.b(0x90);
+                }
+                a.bind(lbl_ap_jtab);
+                let jtab_base = a.abs_pos();
+                let jtab_targets: [usize; 22] = [
+                    lbl_ap_nd,      // 0: SE_NONE (unreachable)
+                    lbl_ap_harv,    // 1: SE_CAN_HARVEST
+                    lbl_ap_ent,     // 2: SE_GET_ENTITY
+                    lbl_ap_gnd,     // 3: SE_GET_GROUND
+                    lbl_ap_px,      // 4: SE_GET_POS_X
+                    lbl_ap_py,      // 5: SE_GET_POS_Y
+                    lbl_ap_ws,      // 6: SE_GET_WORLD_SIZE
+                    lbl_ap_meas,    // 7: SE_MEASURE
+                    lbl_ap_cm,      // 8: SE_CAN_MOVE
+                    lbl_ap_water,   // 9: SE_GET_WATER
+                    lbl_ap_time,    // 10: SE_GET_TIME
+                    lbl_ap_items,   // 11: SE_NUM_ITEMS
+                    lbl_ap_nd,      // 12: SE_MAX_DRONES (unreachable)
+                    lbl_ap_nd,      // 13: SE_NUM_UNLOCKED (unreachable)
+                    lbl_ap_nd,      // 14: SE_NUM_DRONES
+                    lbl_ap_nd,      // 15: SE_GET_COMPANION (unreachable)
+                    lbl_ap_move,    // 16: SE_MOVE
+                    lbl_ap_hot_act, // 17: SE_HARVEST
+                    lbl_ap_hot_act, // 18: SE_PLANT
+                    lbl_ap_hot_act, // 19: SE_TILL
+                    lbl_ap_hot_act, // 20: SE_SWAP
+                    lbl_ap_hot_act, // 21: SE_USE_ITEM
+                ];
+                for &tlbl in &jtab_targets {
+                    let tpos = a.labels[tlbl];
+                    debug_assert!(tpos != usize::MAX);
+                    a.i32((tpos as isize - jtab_base as isize) as i32);
+                }
             }
 
             // Shared read-only f64 constant pool (stub labels 66..82) for compact RIP-relative SSE ops
@@ -70634,6 +70801,10 @@ mod fast_exec {
             let si = rem.trailing_zeros() as usize;
             let bit = 1u64 << si;
             rem &= rem - 1;
+            let s = unsafe { *fe.sleeper_slot.get_unchecked(si) };
+            if s != 0xFF {
+                fe.sync_cell_sleeper_to_drone(s as usize);
+            }
             let dp = unsafe { *fe.drone_ptrs.get_unchecked(si) };
             if !dp.is_null() {
                 let d = unsafe { &mut *dp };
@@ -70641,6 +70812,9 @@ mod fast_exec {
                     let over = (d.op - (num + 1)).max(0).min(d.virt_over);
                     run += d.virt_over - over;
                     d.virt_over = over;
+                    if s != 0xFF {
+                        unsafe { fe.cell_sleep_hot.get_unchecked_mut(s as usize).virt_over = over.min(u16::MAX as i64) as u16; }
+                    }
                     if over == 0 {
                         fe.over_mask &= !bit;
                     }
@@ -70774,12 +70948,13 @@ mod fast_exec {
             }
             let si = e.si as usize;
             if si < 64 && (fe.m_sched_dirty & (1u64 << si)) != 0 {
-                fe.cell_sleepers.swap_remove(k);
+                fe.remove_cell_sleeper(k);
                 removed = true;
                 continue;
             }
+            fe.sync_cell_sleeper_to_drone(k);
             let c0 = e.c0 as i64;
-            let anchor = e.anchor;
+            let anchor = unsafe { fe.cell_sleepers.get_unchecked(k).anchor };
             let (still, same) = match fe.drones.get_mut(si) {
                 Some(Some(d)) => {
                     let s = d.op == anchor
@@ -70802,27 +70977,22 @@ mod fast_exec {
             };
             if !still {
                 if let Some(Some(d)) = fe.drones.get_mut(si) {
-                    if e.op_shift_pending != 0 {
-                        d.cell_prev.op_shift += e.op_shift_pending as i64;
-                    }
                     d.cell_anchor = i64::MIN;
                     d.anchor_flag = false;
                 }
                 materialize_virtual_reads(sim, fe, const_strs, si);
                 fe.sync_bits(si);
-                fe.cell_sleepers.swap_remove(k);
+                fe.remove_cell_sleeper(k);
                 removed = true;
                 continue;
             }
             if same {
-                if (e.flags & 2) != 0 && item_hit {
-                    unsafe { fe.cell_sleepers.get_unchecked_mut(k).wake_time = i64::MIN; }
+                let hflags = unsafe { fe.cell_sleep_hot.get_unchecked(k).flags };
+                if (hflags & 2) != 0 && item_hit {
+                    unsafe { fe.cell_sleep_hot.get_unchecked_mut(k).wake_time = i64::MIN; }
                 }
                 k += 1;
                 continue;
-            }
-            if e.op_shift_pending != 0 {
-                fe.drones[si].as_mut().unwrap().cell_prev.op_shift += e.op_shift_pending as i64;
             }
             let prev = fe.drones[si].as_ref().unwrap().cell_prev;
             let n = prev.n as usize;
@@ -70830,7 +71000,7 @@ mod fast_exec {
                 Some(Some(w)) => Some(w.time_op),
                 _ => None,
             };
-            fe.cell_sleepers.swap_remove(k);
+            fe.remove_cell_sleeper(k);
             removed = true;
             let prog = fe.prog.clone();
             let active_count = fe.active_count;
@@ -71248,28 +71418,32 @@ mod fast_exec {
                                 }
                                 let (wi, wf, wc, wm) = fe.watch.add_pass(sim, si, &dm.cell_prev);
                                 let e_flags = (has_clock as u8)
-                                    | ((!inline_ok || p <= 0 || p > u16::MAX as i64 || lead < 0 || lead > u16::MAX as i64 || si > u16::MAX as usize) as u8) << 2;
-                                let entry = CellSleeperEntry {
-                                    anchor: q,
+                                    | ((!inline_ok || p <= 0 || p > u16::MAX as i64 || lead < 0 || lead > u16::MAX as i64 || si >= 64 || q >= 0x7000_0000 || over > u16::MAX as i64) as u8) << 2;
+                                let hot = CellSleeperHot {
                                     wake_time,
-                                    watch_items: wi,
-                                    c0: c as i32,
-                                    op_shift_pending: 0,
-                                    si: si as u16,
-                                    watch_cell: wc,
+                                    anchor: q as i32,
+                                    virt_over: over.min(u16::MAX as i64) as u16,
                                     p: p.min(u16::MAX as i64) as u16,
                                     lead: lead.min(u16::MAX as i64) as u16,
-                                    rel_ops,
+                                    r1: rel_ops[0],
+                                    si: si as u8,
                                     pn: pn as u8,
                                     flags: e_flags,
+                                    virt_i: i as u8,
+                                };
+                                let meta = CellSleeperMeta {
+                                    anchor: q,
+                                    orig_a0: a,
+                                    watch_items: wi,
+                                    c0: c as i32,
+                                    si: si as u16,
+                                    watch_cell: wc,
+                                    rel_ops,
                                     watch_flags: wf,
                                     watch_maze: wm,
+                                    _pad: 0,
                                 };
-                                if let Some(slot) = fe.cell_sleepers.iter_mut().find(|e| e.si as usize == si) {
-                                    *slot = entry;
-                                } else {
-                                    fe.cell_sleepers.push(entry);
-                                }
+                                fe.push_cell_sleeper(hot, meta);
                                 fe.sleepers_od = sim.op_duration;
                                 if has_w { fe.cell_sleepers_has_water = true; }
                                 if has_it { fe.cell_sleepers_has_items = true; }
@@ -71379,28 +71553,32 @@ mod fast_exec {
                                 let (wi, wf, wc, wm) = fe.watch.add_pass(sim, si, &dm.cell_prev);
                                 let e_flags = (has_clock as u8)
                                     | (((n13 != 0) as u8) << 1)
-                                    | ((!inline_ok || p <= 0 || p > u16::MAX as i64 || lead < 0 || lead > u16::MAX as i64 || si > u16::MAX as usize || pn > u8::MAX as usize) as u8) << 2;
-                                let entry = CellSleeperEntry {
-                                    anchor,
+                                    | ((!inline_ok || p <= 0 || p > u16::MAX as i64 || lead < 0 || lead > u16::MAX as i64 || si >= 64 || anchor >= 0x7000_0000 || pn > u8::MAX as usize) as u8) << 2;
+                                let hot = CellSleeperHot {
                                     wake_time,
-                                    watch_items: wi,
-                                    c0: c as i32,
-                                    op_shift_pending: 0,
-                                    si: si as u16,
-                                    watch_cell: wc,
+                                    anchor: anchor as i32,
+                                    virt_over: 0,
                                     p: p.min(u16::MAX as i64) as u16,
                                     lead: lead.min(u16::MAX as i64) as u16,
-                                    rel_ops,
+                                    r1: rel_ops[0],
+                                    si: si as u8,
                                     pn: pn.min(u8::MAX as usize) as u8,
                                     flags: e_flags,
+                                    virt_i: 0,
+                                };
+                                let meta = CellSleeperMeta {
+                                    anchor,
+                                    orig_a0: anchor,
+                                    watch_items: wi,
+                                    c0: c as i32,
+                                    si: si as u16,
+                                    watch_cell: wc,
+                                    rel_ops,
                                     watch_flags: wf,
                                     watch_maze: wm,
+                                    _pad: 0,
                                 };
-                                if let Some(slot) = fe.cell_sleepers.iter_mut().find(|e| e.si as usize == si) {
-                                    *slot = entry;
-                                } else {
-                                    fe.cell_sleepers.push(entry);
-                                }
+                                fe.push_cell_sleeper(hot, meta);
                                 fe.sleepers_od = sim.op_duration;
                                 if has_w { fe.cell_sleepers_has_water = true; }
                                 if has_it { fe.cell_sleepers_has_items = true; }
@@ -72190,6 +72368,7 @@ mod fast_exec {
                 }
                 Ok((val_bool(r), if r { ACTION_OPS } else { OPERATION_OPS }))
             }
+            SE_USE_ITEM => exec_use_item_fast(sim, di, a, b as i32),
             _ => unreachable!(),
         }
     }
@@ -72735,6 +72914,9 @@ mod fast_exec {
         if fe.m_sched_dirty != 0 {
             flush_sched_dirty_mask(fe, prog, !0u64);
         }
+        if !fe.cell_sleep_hot.is_empty() {
+            fe.flush_all_cell_sleepers();
+        }
         if fe.unflushed_ops != 0 {
             for d in fe.drones.iter_mut().flatten() {
                 d.last = d.op;
@@ -73215,6 +73397,9 @@ mod fast_exec {
         if fe.m_sched_dirty != 0 {
             flush_sched_dirty_mask(fe, prog, !0u64);
         }
+        if !fe.cell_sleep_hot.is_empty() {
+            fe.flush_all_cell_sleepers();
+        }
         let di = fe.m_present.trailing_zeros() as usize;
         let dp = fe.drone_ptrs[di];
         if dp.is_null() || unsafe { (*dp).awaited_drone_id >= 0 } {
@@ -73356,9 +73541,11 @@ mod fast_exec {
     fn compute_ov_key_for_drone(fe: &FastExec, d: &mut FastDrone, si: usize, a: i64) -> u64 {
         let p = if d.cell_p > 0 {
             d.cell_p as i64
+        } else if si < 64 && fe.sleeper_slot[si] != 0xFF {
+            let h = unsafe { *fe.cell_sleep_hot.get_unchecked(fe.sleeper_slot[si] as usize) };
+            if (h.flags & 4) == 0 { h.p as i64 } else { a - d.cell_prev.first_op() }
         } else {
-            fe.cell_sleepers.iter().find(|e| e.si as usize == si && (e.flags & 4) == 0)
-                .map_or_else(|| a - d.cell_prev.first_op(), |e| e.p as i64)
+            a - d.cell_prev.first_op()
         };
         let k = compute_ov_key(d, p);
         d.ov_key = k;
@@ -73387,6 +73574,10 @@ mod fast_exec {
             ($si:expr, $dp:expr) => {{
                 let si: usize = $si;
                 let dp: *mut FastDrone = $dp;
+                let s_slot = if si < 64 { unsafe { *fe.sleeper_slot.get_unchecked(si) } } else { 0xFF };
+                if s_slot != 0xFF {
+                    fe.sync_cell_sleeper_to_drone(s_slot as usize);
+                }
                 if !dp.is_null() {
                     let d = unsafe { &mut *dp };
                     if d.virt_over != 0 {
@@ -73426,6 +73617,9 @@ mod fast_exec {
                                             add_power_ops(sim, s2 - held);
                                         }
                                         d.virt_over = d.op - s2;
+                                        if s_slot != 0xFF {
+                                            unsafe { fe.cell_sleep_hot.get_unchecked_mut(s_slot as usize).virt_over = d.virt_over.min(u16::MAX as i64) as u16; }
+                                        }
                                         if d.virt_over == 0 && si < 64 {
                                             fe.over_mask &= !(1u64 << si);
                                         }
@@ -73454,8 +73648,86 @@ mod fast_exec {
         while rem != 0 {
             let si = rem.trailing_zeros() as usize;
             rem &= rem - 1;
-            let dp = unsafe { *fe.drone_ptrs.get_unchecked(si) };
-            process_si!(si, dp);
+            let s_slot = unsafe { *fe.sleeper_slot.get_unchecked(si) };
+            let mut fast_handled = false;
+            if s_slot != 0xFF {
+                let h = unsafe { *fe.cell_sleep_hot.get_unchecked(s_slot as usize) };
+                if (h.flags & 4) == 0 {
+                    let d_vo = h.virt_over as i64;
+                    if d_vo == 0 {
+                        fast_handled = true;
+                    } else {
+                        let d_op = h.anchor as i64;
+                        let held = d_op - d_vo;
+                        let vi = h.virt_i as usize;
+                        if vi == 0 {
+                            if held < r { r = held; }
+                            fast_handled = true;
+                        } else {
+                            let key = unsafe { *fe.sleeper_ov_key.get_unchecked(si) };
+                            if key != 0 {
+                                let ro_vi = if vi + 1 == h.pn as usize {
+                                    h.lead as i64
+                                } else if vi == 1 {
+                                    h.r1 as i64
+                                } else {
+                                    unsafe { *fe.cell_sleepers.get_unchecked(s_slot as usize).rel_ops.get_unchecked(vi - 1) as i64 }
+                                };
+                                let a = d_op - ro_vi;
+                                let w = num - a;
+                                if w >= 0 && w < i32::MAX as i64 {
+                                    let slot = ((key ^ (w as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15)) >> 54) as usize;
+                                    let e = unsafe { *fe.ov_memo.get_unchecked(slot) };
+                                    let s2_rel_opt = if e.0 == key && e.1 as i64 == w {
+                                        Some(e.2 as i64)
+                                    } else {
+                                        let pslot = (key >> 57) as usize;
+                                        let pe = unsafe { fe.ov_table.get_unchecked(pslot) };
+                                        if pe.key == key && pe.n_mops <= 4 && (w as i32) <= pe.covered_hi {
+                                            let max_rel = (d_op - a).min(i32::MAX as i64) as i32;
+                                            let s2r = pe.lookup(w as i32, max_rel);
+                                            unsafe { *fe.ov_memo.get_unchecked_mut(slot) = (key, w as i32, s2r); }
+                                            Some(s2r as i64)
+                                        } else {
+                                            None
+                                        }
+                                    };
+                                    if let Some(s2_rel) = s2_rel_opt {
+                                        let s2 = a + s2_rel;
+                                        if s2 > num && s2 >= held && s2 <= d_op {
+                                            if s2 > held {
+                                                add_power_ops(sim, s2 - held);
+                                            }
+                                            let new_vo = (d_op - s2) as u16;
+                                            unsafe {
+                                                fe.cell_sleep_hot.get_unchecked_mut(s_slot as usize).virt_over = new_vo;
+                                            }
+                                            fe.m_sleeper_dirty |= 1u64 << si;
+                                            if new_vo == 0 {
+                                                fe.over_mask &= !(1u64 << si);
+                                            }
+                                            if s2 < r {
+                                                r = s2;
+                                            }
+                                            fast_handled = true;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if !fast_handled {
+                let dp = unsafe { *fe.drone_ptrs.get_unchecked(si) };
+                process_si!(si, dp);
+                if s_slot != 0xFF && !dp.is_null() {
+                    let k_ov = unsafe { (*dp).ov_key };
+                    if k_ov != 0 {
+                        unsafe { *fe.sleeper_ov_key.get_unchecked_mut(si) = k_ov; }
+                    }
+                }
+            }
             if r <= num + 1 && !timer_at_num1 {
                 pend_n = 0;
                 pend_extra.clear();
@@ -73495,16 +73767,17 @@ mod fast_exec {
             } else {
                 pend_extra[pi - pend_n]
             };
-            let mut shift_pend = 0i32;
-            if let Some(k2) = fe.cell_sleepers.iter().position(|e| e.si as usize == si) {
-                shift_pend = fe.cell_sleepers[k2].op_shift_pending;
-                fe.cell_sleepers.swap_remove(k2);
+            let k2_opt = if si < 64 && fe.sleeper_slot[si] != 0xFF {
+                Some(fe.sleeper_slot[si] as usize)
+            } else {
+                fe.cell_sleepers.iter().position(|e| e.si as usize == si)
+            };
+            if let Some(k2) = k2_opt {
+                fe.sync_cell_sleeper_to_drone(k2);
+                fe.remove_cell_sleeper(k2);
                 any_removed = true;
             }
             if let Some(Some(d)) = fe.drones.get_mut(si) {
-                if shift_pend != 0 {
-                    d.cell_prev.op_shift += shift_pend as i64;
-                }
                 d.cell_anchor = i64::MIN;
                 d.anchor_flag = false;
             }
@@ -73640,7 +73913,7 @@ mod fast_exec {
             }
         }
         fe.m_sched_synced &= !clr_sync;
-        fe.m_sched_se &= !clr_sync;
+        fe.m_sched_se &= !(clr_sync | set_se);
         fe.m_se |= set_se;
         fe.m_special = (fe.m_special & nd) | set_spec;
     }
@@ -73676,9 +73949,6 @@ mod fast_exec {
             || runnable_mask == 0
             || (has_sleepers != 0 && (in_win_running & (in_win_running - 1)) == 0)
         {
-            if fe.m_sched_dirty != 0 {
-                flush_sched_dirty_mask(fe, prog, !0u64);
-            }
             return None;
         }
         let active_u32 = fe.active_count as u32;
@@ -73692,6 +73962,7 @@ mod fast_exec {
         }
         let mut m_ctx_synced = fe.m_sched_synced & running & !slp_mask;
         let mut m_ctx_se = fe.m_sched_se & fe.m_se & m_ctx_synced;
+        let mut promoted_se = 0u64;
         // ONLY sync in-window drones NOT already in m_ctx_synced!
         let mut sm = (running & fe.m_in_win) & !m_ctx_synced;
         while sm != 0 {
@@ -73701,9 +73972,6 @@ mod fast_exec {
             let d = &mut *(*fe.drone_ptrs.get_unchecked(i));
             if d.pure_active != 0 || d.spawn_init.is_some() || d.frames.is_empty() {
                 if (runnable_mask & bit) != 0 {
-                    if fe.m_sched_dirty != 0 {
-                        flush_sched_dirty_mask(fe, prog, !0u64);
-                    }
                     return None;
                 }
                 continue;
@@ -73723,15 +73991,41 @@ mod fast_exec {
                 let pack = (d.se_tag as u32) | ((d.se_a as u32) << 8) | ((d.se_b as u32) << 16);
                 ctx.arm_pending_se(d, pack, need_full);
                 m_ctx_se |= bit;
+                promoted_se |= bit;
+            }
+        }
+        let mut need_se = (running & fe.m_se & m_ctx_synced) & !m_ctx_se;
+        while need_se != 0 {
+            let i = need_se.trailing_zeros() as usize;
+            need_se &= need_se - 1;
+            let bit = 1u64 << i;
+            let d = &mut *(*fe.drone_ptrs.get_unchecked(i));
+            if d.se_tag != SE_NONE && d.se_tag != SE_COLD && d.has_pending_ret {
+                let ctx = fe.ctxs.get_unchecked_mut(i);
+                let pack = (d.se_tag as u32) | ((d.se_a as u32) << 8) | ((d.se_b as u32) << 16);
+                ctx.arm_pending_se(d, pack, false);
+                m_ctx_se |= bit;
+                promoted_se |= bit;
             }
         }
         if (runnable_mask & !m_ctx_synced) != 0 {
             fe.m_sched_synced = m_ctx_synced;
-            fe.m_sched_se = m_ctx_se;
-            if fe.m_sched_dirty != 0 {
-                flush_sched_dirty_mask(fe, prog, !0u64);
-            }
+            fe.m_sched_se = m_ctx_se & !promoted_se;
             return None;
+        }
+        // Maintain tramp_sched invariant: every m_ctx_se drone has FastDrone SE fields clear so lbl_ap_loop never chases Box<FastDrone>!
+        if promoted_se != 0 {
+            fe.m_sched_dirty |= promoted_se;
+            let mut pm = promoted_se;
+            while pm != 0 {
+                let i = pm.trailing_zeros() as usize;
+                pm &= pm - 1;
+                let d = &mut *(*fe.drone_ptrs.get_unchecked(i));
+                d.se_tag = SE_NONE;
+                d.has_pending_ret = false;
+                d.lonly_flag = false;
+                d.anchor_flag = false;
+            }
         }
         let sh_mut = jit_shared as *mut jit::JitShared;
         (*sh_mut).timer_dirtied = 0;
@@ -73784,9 +74078,12 @@ mod fast_exec {
             return Some((0, sched.known_g, sched.known_eq));
         }
         fe.global_op_count = sched.num3;
-        if sched.bail_reason == 1 && sched.known_g != i64::MIN {
-            // ONLY flush the specific drones at known_eq that Rust is about to apply SEs for!
+        if sched.bail_reason == 1 {
+            // known_g != i64::MIN -> known_eq is drones at g; known_g == i64::MIN -> known_eq is exact bail_mask!
             flush_sched_dirty_mask(fe, prog, sched.known_eq);
+        } else if sched.bail_reason == 2 {
+            // Only flush drones that lost ctx_synced (usually 0!), keeping all hot synced drones dirty in fe.ctxs!
+            flush_sched_dirty_mask(fe, prog, !sched.m_ctx_synced);
         } else {
             flush_sched_dirty_mask(fe, prog, !0u64);
         }
@@ -74098,13 +74395,13 @@ mod fast_exec {
                     }
                 }
                 if !ran_sched {
-                    #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
-                    if fe.m_sched_dirty != 0 {
-                        flush_sched_dirty_mask(fe, prog, !0u64);
-                    }
                     let running = fe.m_present & !fe.m_await;
                     let runnable_mask = running & !fe.m_se & fe.m_in_win & !fe.m_hold;
                     if runnable_mask != 0 {
+                        #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+                        if (fe.m_sched_dirty & runnable_mask) != 0 {
+                            flush_sched_dirty_mask(fe, prog, runnable_mask);
+                        }
                         fe.m_sched_synced &= !runnable_mask;
                         fe.m_sched_se &= !runnable_mask;
                         any_ran = true;
@@ -74337,8 +74634,9 @@ mod fast_exec {
                     let special = running & fe.m_special & !fe.m_lonly & !fe.m_lonly_world & !fe.m_anchor;
                     let mut res: Option<(i64, Option<u64>)> = None;
                     if !sim.paused && (special & !fe.m_sleep) != 0 {
+                        let spec_act = special & !fe.m_sleep;
                         #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
-                        if fe.m_sched_dirty != 0 { flush_sched_dirty_mask(fe, prog, !0u64); }
+                        if (fe.m_sched_dirty & spec_act) != 0 { flush_sched_dirty_mask(fe, prog, spec_act); }
                         match skip_busy_waits_fast::<AVX2>(sim, fe, num, global_op_count) {
                             SkipRes::Direct(g) => {
                                 res = Some((g, None));
@@ -74416,11 +74714,19 @@ mod fast_exec {
                                 }
                             }};
                         }
+                        #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+                        if (fe.m_sched_dirty & di_mask) != 0 {
+                            flush_sched_dirty_mask(fe, prog, di_mask);
+                        }
                         while di_mask != 0 && fe.global_op_count <= num {
                             let di = di_mask.trailing_zeros() as usize;
                             di_mask &= di_mask - 1;
                             if remasked && (unsafe { *fe.ops_run.0.get_unchecked(di) } as i64) > cur_g {
                                 continue;
+                            }
+                            #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+                            if (fe.m_sched_dirty & (1u64 << di)) != 0 {
+                                flush_sched_dirty_mask(fe, prog, 1u64 << di);
                             }
                             let dp = unsafe { *fe.drone_ptrs.get_unchecked(di) };
                             let tag = unsafe { (*dp).se_tag };
@@ -74554,7 +74860,12 @@ mod fast_exec {
                                 any_cold_or_wake = true;
                                 remasked = true;
                                 #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
-                                if fe.m_sched_dirty != 0 {
+                                if fe.m_sched_dirty != 0
+                                    && matches!(
+                                        unsafe { &(*dp).pending_se },
+                                        FastSE::Clear | FastSE::SpawnDrone(..) | FastSE::Await(..) | FastSE::Terminated | FastSE::Error(..)
+                                    )
+                                {
                                     flush_sched_dirty_mask(fe, prog, !0u64);
                                 }
                                 let nbi = !(1u64 << di);
@@ -74895,6 +75206,7 @@ mod fast_exec {
             if (*frame_ctr & 255) == 0 && wall_start.elapsed().as_secs_f64() > wall_limit {
                 #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
                 if fe.m_sched_dirty != 0 { flush_sched_dirty_mask(&mut fe, &prog, !0u64); }
+                if !fe.cell_sleep_hot.is_empty() { fe.flush_all_cell_sleepers(); }
                 fe.const_strs = const_strs;
                 sim.fast_exec = Some(fe);
                 sim.error = Some(format!(
@@ -74910,6 +75222,7 @@ mod fast_exec {
                 if job >= STOP_FROM.load(std::sync::atomic::Ordering::Relaxed) {
                     #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
                     if fe.m_sched_dirty != 0 { flush_sched_dirty_mask(&mut fe, &prog, !0u64); }
+                    if !fe.cell_sleep_hot.is_empty() { fe.flush_all_cell_sleepers(); }
                     fe.const_strs = const_strs;
                     sim.fast_exec = Some(fe);
                     return Err("abandoned".into());
@@ -74925,6 +75238,7 @@ mod fast_exec {
                 if sim.has_error {
                     #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
                     if fe.m_sched_dirty != 0 { flush_sched_dirty_mask(&mut fe, &prog, !0u64); }
+                    if !fe.cell_sleep_hot.is_empty() { fe.flush_all_cell_sleepers(); }
                     fe.const_strs = const_strs;
                     sim.fast_exec = Some(fe);
                     sim.stop_program_execution();
@@ -75110,29 +75424,35 @@ mod fast_exec {
                         }
                     }
                     #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
-                    if fe.cell_sleepers.is_empty()
-                        && fe.sleepers.is_empty()
-                        && timer_priority.is_some()
-                        && sim.tweak.compute == 1.0
-                        && sim.op_duration > 0
-                        && !has_fork_prog
                     {
-                        if !js_armed || jit_shared.timer_dirtied != 0 || sim.op_duration != armed_od {
-                            arm_jit_shared(
-                                &mut jit_shared, sim, &fe, cur_exec, priority2, goal_time, limit, frame,
-                                *frame_ctr, job, goal_at.is_some(), lb.is_none(), lb_is_fastest_reset,
-                            );
-                            js_armed = true;
-                            armed_od = sim.op_duration;
+                        let no_sleepers = fe.cell_sleepers.is_empty() && fe.sleepers.is_empty();
+                        if no_sleepers
+                            && timer_priority.is_some()
+                            && sim.tweak.compute == 1.0
+                            && sim.op_duration > 0
+                            && !has_fork_prog
+                        {
+                            if !js_armed || jit_shared.timer_dirtied != 0 || sim.op_duration != armed_od {
+                                arm_jit_shared(
+                                    &mut jit_shared, sim, &fe, cur_exec, priority2, goal_time, limit, frame,
+                                    *frame_ctr, job, goal_at.is_some(), lb.is_none(), lb_is_fastest_reset,
+                                );
+                                js_armed = true;
+                                armed_od = sim.op_duration;
+                            } else {
+                                jit_shared.stop_op = if fe.active_count == 1 {
+                                    jit_shared.frame_stop_op
+                                } else {
+                                    i64::MIN
+                                };
+                            }
                         } else {
-                            jit_shared.stop_op = if fe.active_count == 1 { jit_shared.frame_stop_op } else { i64::MIN };
+                            jit_shared.goal_op = i64::MIN;
+                            jit_shared.frame_stop_op = i64::MIN;
+                            jit_shared.stop_op = i64::MIN;
+                            jit_shared.timer_dirtied = 1;
+                            js_armed = false;
                         }
-                    } else {
-                        jit_shared.goal_op = i64::MIN;
-                        jit_shared.frame_stop_op = i64::MIN;
-                        jit_shared.stop_op = i64::MIN;
-                        jit_shared.timer_dirtied = 1;
-                        js_armed = false;
                     }
                     #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
                     let jit_shared_ptr: *const jit::JitShared = &jit_shared;
@@ -75157,6 +75477,7 @@ mod fast_exec {
                     if stopped || sim.has_error {
                         #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
                         if fe.m_sched_dirty != 0 { flush_sched_dirty_mask(&mut fe, &prog, !0u64); }
+                        if !fe.cell_sleep_hot.is_empty() { fe.flush_all_cell_sleepers(); }
                         fe.const_strs = const_strs;
                         sim.fast_exec = Some(fe);
                         sim.stop_program_execution();
@@ -75203,6 +75524,7 @@ mod fast_exec {
         }
         #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
         if fe.m_sched_dirty != 0 { flush_sched_dirty_mask(&mut fe, &prog, !0u64); }
+        if !fe.cell_sleep_hot.is_empty() { fe.flush_all_cell_sleepers(); }
         fe.const_strs = const_strs;
         sim.fast_exec = Some(fe);
         Ok(())
