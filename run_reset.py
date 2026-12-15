@@ -8257,20 +8257,26 @@ def dm_shutdown(blocking):
 		DM_ST[1] = None
 		DM_ST[2] = 0
 def dm_check_leg(cells, h_segs, ch, k):
-	if DM_ST[2]:
+	s_cur, h_dm, shut, xy, cc, cs_all = DM_ST
+	if shut:
 		return False
+	pw = num_items(ITEM_POWER)
+	if pw < 675:
+		pf = max(160, 655 - min(num_items(ITEM_FERTILIZER) + 6, 74) * 7)
+		if h_dm == None:
+			pf += 20
+		if pw < pf:
+			dm_shutdown(0)
+			return False
 	g = num_items(ITEM_GOLD)
-	pf = max(160, 655 - min(num_items(ITEM_FERTILIZER) + 6, 74) * 7)
-	if DM_ST[1] == None:
-		pf += 20
-	if num_items(ITEM_POWER) < pf or g >= 1000000 or num_items(ITEM_WEIRD_SUBSTANCE) <= (1000000 - g) // 16 + 1792:
+	if g >= 1000000 or num_items(ITEM_WEIRD_SUBSTANCE) * 16 + g <= 1028672:
 		dm_shutdown(0)
 		return False
-	if DM_ST[1] != None:
-		if has_finished(DM_ST[1]):
+	if h_dm != None:
+		if has_finished(h_dm):
 			dm_shutdown(1)
 			return False
-		cs = DM_ST[5][DM_ST[0]]
+		cs = cs_all[s_cur]
 		hit = False
 		for u in cells:
 			if u in cs:
@@ -8278,8 +8284,7 @@ def dm_check_leg(cells, h_segs, ch, k):
 				break
 		if not hit:
 			return True
-	cc = DM_ST[4]
-	lb = [0, 0, 0, 0]
+	lb = [0, 0, 0, 0, 0]
 	segs = [cells]
 	rem = k + 1
 	si = len(h_segs) - 1
@@ -8295,17 +8300,15 @@ def dm_check_leg(cells, h_segs, ch, k):
 		segs.append(sg)
 	for sg in segs:
 		for u in sg:
-			if u in cc:
-				lb[cc[u]] = 1
-	hx = SNAKE_TILE_X_LIST[ch]
-	hy = SNAKE_TILE_Y_LIST[ch]
-	xy = DM_ST[3]
+			lb[cc[u]] = 1
+	hx2 = SNAKE_TILE_X_LIST[ch] - 2
+	hy2 = SNAKE_TILE_Y_LIST[ch] - 2
 	best_s = -1
 	best_d = -99
 	for s in range(4):
 		if not lb[s]:
 			x0, y0 = xy[s]
-			d = abs(x0 + 2 - hx) + abs(y0 + 2 - hy)
+			d = abs(x0 - hx2) + abs(y0 - hy2)
 			if d > best_d:
 				best_d = d
 				best_s = s
@@ -8313,22 +8316,23 @@ def dm_check_leg(cells, h_segs, ch, k):
 		dm_shutdown(0)
 		return False
 	tgt = best_s + 1
-	if DM_ST[1] != None:
+	if h_dm != None:
 		tgt = best_s + 5
 	diff = (num_items(ITEM_WEIRD_SUBSTANCE) - tgt) % 16
 	if diff and not use_item(ITEM_WEIRD_SUBSTANCE, diff):
 		dm_shutdown(0)
 		return False
-	if DM_ST[1] == None:
+	if h_dm == None:
 		DM_ST[0] = best_s
-		DM_ST[1] = spawn_drone(dm_spawn_tree, 0, 13, num_items(ITEM_WATER))
-		return DM_ST[1] != None
+		h_dm = spawn_drone(dm_spawn_tree, 0, 13, num_items(ITEM_WATER))
+		DM_ST[1] = h_dm
+		return h_dm != None
 	t_sw = get_time() + 2.0
-	while not has_finished(DM_ST[1]) and num_items(ITEM_WEIRD_SUBSTANCE) % 16 != best_s + 1:
+	while not has_finished(h_dm) and num_items(ITEM_WEIRD_SUBSTANCE) % 16 != best_s + 1:
 		if get_time() > t_sw:
 			dm_shutdown(1)
 			return False
-	if has_finished(DM_ST[1]):
+	if has_finished(h_dm):
 		dm_shutdown(1)
 		return False
 	DM_ST[0] = best_s
@@ -10935,20 +10939,21 @@ def b3_fj16(dh0, dl0, dh1, dl1, d_hi, d_lo, d_bk, d1, d2, par, can_wat):
 	gt = b3_s3(False, gt, d_hi, d_lo, d_bk, d_lo, d_hi)
 	plant(ENTITY_CACTUS)
 	w = get_water()
-	if w < 0.42 and can_wat:
-		st_w = num_items(ITEM_WATER)
-		if w < 0.24 and st_w >= 18:
-			use_item(ITEM_WATER, 3)
-			w = get_water()
-		elif w < 0.36 and st_w >= 12:
-			use_item(ITEM_WATER, 2)
-			w = get_water()
-		elif st_w >= 4:
-			use_item(ITEM_WATER)
-			w = get_water()
-		elif w < 0.22 and st_w >= 1:
-			use_item(ITEM_WATER)
-			w = get_water()
+	if w < 0.42:
+		if can_wat:
+			st_w = num_items(ITEM_WATER)
+			if w < 0.24 and st_w >= 18:
+				use_item(ITEM_WATER, 3)
+				w = get_water()
+			elif w < 0.36 and st_w >= 12:
+				use_item(ITEM_WATER, 2)
+				w = get_water()
+			elif st_w >= 4:
+				use_item(ITEM_WATER)
+				w = get_water()
+			elif w < 0.22 and st_w >= 1:
+				use_item(ITEM_WATER)
+				w = get_water()
 	gt = b3_gt1(w, gt)
 	if par == 1:
 		b3_fm_nn(True, True, False, True)
@@ -10966,7 +10971,7 @@ def b3_fj16(dh0, dl0, dh1, dl1, d_hi, d_lo, d_bk, d1, d2, par, can_wat):
 		s = measure(South)
 		e = measure(East)
 	h = measure()
-	while w > h or s > h or e < h or nn < h:
+	while max(w, s) > h or min(e, nn) < h:
 		b3_f2w(West, South, East, North, h, w, s, e, nn)
 		h = measure()
 		w = measure(West)
@@ -10975,17 +10980,9 @@ def b3_fj16(dh0, dl0, dh1, dl1, d_hi, d_lo, d_bk, d1, d2, par, can_wat):
 		nn = measure(North)
 	return gt
 def b3_gt1(water_level, latest_ready_time):
-	ready_time = get_time() + 0.2631578947368421 / (0.2631578947368421 + water_level)
-	if ready_time > latest_ready_time:
-		return ready_time
-	return latest_ready_time
+	return max(latest_ready_time, get_time() + 0.2631578947368421 / (0.2631578947368421 + water_level))
 def b3_gt(water_level, min_water_level, latest_ready_time):
-	if water_level < min_water_level:
-		min_water_level = water_level
-	ready_time = get_time() + 0.2631578947368421 / (0.2631578947368421 + min_water_level)
-	if ready_time > latest_ready_time:
-		return ready_time
-	return latest_ready_time
+	return max(latest_ready_time, get_time() + 0.2631578947368421 / (0.2631578947368421 + min(water_level, min_water_level)))
 def b3_pk_gt(tx, ty, x0, y0):
 	go_n(tx, ty, 16)
 	if get_water() < 0.35 and num_items(ITEM_WATER) >= 1:
@@ -11226,11 +11223,10 @@ def b3_pk_f3(r, rm1, gt, w0_r, wf_sh, rl, need_go, x0, y0):
 				go_n(x0, y0, 16)
 				go_after = False
 		ws_now = num_items(ITEM_WEIRD_SUBSTANCE)
-		t1 = gt - 0.018
 		if ws_now < 95000:
-			if get_time() > gt - 0.004:
-				dw = w0_r - ws_now
-				if dw >= 26:
+			dw = w0_r - ws_now
+			if dw >= 26:
+				if get_time() > gt - 0.004:
 					if dw >= 28 or ws_now < 78000 and (dw >= 27 or ws_now < 2000 * r + 10000):
 						return b3_f3_u2(gt + 0.024, go_after, x0, y0)
 			if ws_now < 78000:
@@ -11240,6 +11236,8 @@ def b3_pk_f3(r, rm1, gt, w0_r, wf_sh, rl, need_go, x0, y0):
 				elif r >= 34 and ws_now < 73000:
 					if not rl or r >= 37:
 						return b3_f3_u2(gt + 0.024, go_after, x0, y0)
+		t1 = gt - 0.018
+		t1 = gt - 0.018
 		while get_time() < t1:
 			continue
 		use_item(ITEM_WEIRD_SUBSTANCE)
@@ -11406,7 +11404,7 @@ def b3_pk_f2(d_e, d_w, d_n, d_s, rev, v0, v1, v2, v3, v4, v5, v6, v7, v8, v9, v1
 					v5 = 9 - v5
 					v10 = 9 - v10
 					v11 = 9 - v11
-				if v8 > v9 or v5 > v9 or v9 > v10 or v9 > v11:
+				if max(v8, v5) > v9 or min(v10, v11) < v9:
 					continue
 				if v1 > v5 or v5 > v6:
 					move(d_s)
@@ -11525,7 +11523,7 @@ def b3_fm3():
 	while n == None:
 		n = measure(North)
 	c = measure()
-	while w > c or s > c or e < c or n < c:
+	while max(w, s) > c or min(e, n) < c:
 		b3_f2w(West, South, East, North, c, w, s, e, n)
 		c = measure()
 		w = measure(West)
@@ -11589,7 +11587,7 @@ def b3_fm_nn(hw, hs, he, hn):
 		while n == None:
 			n = measure(North)
 	c = measure()
-	while w > c or s > c or e < c or n < c:
+	while max(w, s) > c or min(e, n) < c:
 		b3_f2w(West, South, East, North, c, w, s, e, n)
 		c = measure()
 		if hw:
@@ -11922,20 +11920,17 @@ def b3_jc_rep(d_hi, d_lo, d_in, d_out, va, vb, vc, vd, ve, vf, vg, vh, zdx, v6, 
 					return
 def b3_jw1(can_wat, gt, thr, cap, cap_v, low_thr):
 	w = get_water()
-	if w < thr and can_wat:
-		if num_items(ITEM_WATER) >= 14:
-			use_item(ITEM_WATER, 2)
-			w = get_water()
-		elif w < low_thr and num_items(ITEM_WATER) >= 3:
-			use_item(ITEM_WATER)
-			w = get_water()
+	if w < thr:
+		if can_wat:
+			if num_items(ITEM_WATER) >= 14:
+				use_item(ITEM_WATER, 2)
+				w = get_water()
+			elif w < low_thr and num_items(ITEM_WATER) >= 3:
+				use_item(ITEM_WATER)
+				w = get_water()
 	if w > cap:
-		rt = get_time() + cap_v
-	else:
-		rt = get_time() + 0.2631578947368421 / (0.2631578947368421 + w)
-	if rt > gt:
-		return rt
-	return gt
+		return max(gt, get_time() + cap_v)
+	return max(gt, get_time() + 0.2631578947368421 / (0.2631578947368421 + w))
 def _free_slot_19(mwake, mw_dirty, own_t, race_p):
 	if not mwake:
 		mwake = {None: 1}
@@ -12588,7 +12583,7 @@ def b3_r5_tail(can_wat):
 	v8 = measure(South)
 	v10 = measure(North)
 	v11 = measure(East)
-	if v5 > v9 or v8 > v9 or v9 > v10 or v9 > v11:
+	if max(v5, v8) > v9 or min(v10, v11) < v9:
 		v9, v5, v8, v10, v11 = b3_f2w(West, South, North, East, v9, v5, v8, v10, v11)
 		v9 = measure()
 		v5 = measure(West)
@@ -13127,20 +13122,18 @@ def b3_jc_plant_sort(med_nq, med_nq2, med_ni, med_np, med_fp, med_rp, own, d2mv,
 	return False, None, None, None, med_ni
 def b3_cw(can_wat, thr, gt):
 	w = get_water()
-	if w < thr and can_wat:
-		st = num_items(ITEM_WATER)
-		if st >= 16 and w < 0.58:
-			w = b3_wt2(w, st)
-		elif st >= 4:
-			use_item(ITEM_WATER)
-			w = get_water()
-		elif w < 0.24 and st >= 1:
-			use_item(ITEM_WATER)
-			w = get_water()
-	rt = get_time() + 0.2631578947368421 / (0.2631578947368421 + w)
-	if rt > gt:
-		return rt
-	return gt
+	if w < thr:
+		if can_wat:
+			st = num_items(ITEM_WATER)
+			if st >= 16 and w < 0.58:
+				w = b3_wt2(w, st)
+			elif st >= 4:
+				use_item(ITEM_WATER)
+				w = get_water()
+			elif w < 0.24 and st >= 1:
+				use_item(ITEM_WATER)
+				w = get_water()
+	return max(gt, get_time() + 0.2631578947368421 / (0.2631578947368421 + w))
 def b3_d12_run2(mode, is_wn, can_wat, end_type):
 	if is_wn:
 		dh0, dl0, dh1, dl1, d_hi, d_lo, d_bk, d1, d2 = North, West, East, South, East, South, North, West, North
@@ -14932,7 +14925,10 @@ def cyc_tables(a, b):
 		if i0:
 			nv, nbd, pxy, dm_cc, dm_cs = MIXED_GRID_ROUTE_CACHE[98]
 		else:
-			nv, nbd, pxy, dm_cc, dm_cs = [], ([], [], [], []), [], {}, (set(), set(), set(), set())
+			_c4 = [4, 4, 4, 4]
+			for _k in range(6):
+				_c4 += _c4
+			nv, nbd, pxy, dm_cc, dm_cs = [], ([], [], [], []), [], _c4, (set(), set(), set(), set())
 			MIXED_GRID_ROUTE_CACHE[98] = nv, nbd, pxy, dm_cc, dm_cs
 		nbp, px, py = SNAKE_NEIGHBORS_PADDED, SNAKE_TILE_X_LIST, SNAKE_TILE_Y_LIST
 		for loc_i in range(i0, i1):
