@@ -948,7 +948,7 @@ def e_3_c0g_w(goal, per, cost, g0):
 				if cur == home:
 					if c in paths:
 						p0, r0, loc_lp, _f = paths[c]
-						if loc_lp <= 5:
+						if loc_lp <= 4:
 							go_for = True
 						elif old_pno:
 							if loc_lp <= 9:
@@ -5559,7 +5559,7 @@ def sun_plant2(i, d, wet, b):
 					f_ok = True
 					if b == 1 and num_items(ITEM_FERTILIZER) >= 20:
 						use_item(ITEM_FERTILIZER, 5)
-					elif b == 2 and len(mine) == 1 and num_items(ITEM_FERTILIZER) >= 32:
+					elif b == 2 and num_items(ITEM_FERTILIZER) >= 28:
 						use_item(ITEM_FERTILIZER, 4)
 					else:
 						w_cur = get_water()
@@ -5589,7 +5589,7 @@ def sun_plant2(i, d, wet, b):
 				t_bar = t_pre
 			else:
 				t_bar = (t_pre + get_time()) * 0.5
-			t0 = t_bar + act_p * 1.5
+			t0 = t_bar + act_p * 0.8
 			fd = act_p * 1.8
 			if b >= 5:
 				fd = act_p * 3.1
@@ -5605,7 +5605,7 @@ def sun_plant2(i, d, wet, b):
 					while get_time() < tv:
 						continue
 					harvest()
-			t_mz = t0 + 6 * fd + act_p * 5
+			t_mz = t0 + 6 * fd + act_p * 4.0
 			if b == 0:
 				t_mz = t_bar + act_p * 3
 			_sd = SUNFLOWER_CHAIN_MAZE_DATA
@@ -8791,7 +8791,7 @@ def mz16_su(m, c, t, fp):
 	own, ps = MAZE_TILE_OWNER, MAZE_SHORTEST_PATHS
 	sec, ot, os = _MZ16_EC
 	if m < 0:
-		if c != MAZE_WAITING_TILE and len(own) > 1 and (c not in sec or (c in ps and ps[c][2] >= 6)):
+		if c != MAZE_WAITING_TILE and len(own) > 1 and (c not in sec or (c in ps and ps[c][2] >= 5)):
 			if t in fp:
 				fp.pop(t)
 			if c in own:
@@ -8802,7 +8802,7 @@ def mz16_su(m, c, t, fp):
 		return 0
 	xy = MIXED_GRID_ROUTE_CACHE[16]
 	for _u in (sec, (c,))[m > 9]:
-		if _u not in own and _u in sec:
+		if _u not in own and (_u in sec or (m > 9 and len(own) < 22)):
 			_in_p = _u in ps
 			if m > 9 or (_in_p and ps[_u][2] <= m):
 				_kt = xy[_u]
@@ -9134,7 +9134,7 @@ def mz_wait_md(goal, per, cost, g0):
 								continue
 						if med_st:
 							if med_st == 1:
-								mz16_su(5, 0, None, fast_p)
+								mz16_su(6, 0, None, fast_p)
 								if g_now < g20 and len(own) >= 4 and med_cnt < 12:
 									m1_r = e_3_c1g(own, paths, home, 10, t, None)
 									if m1_r:
@@ -11227,7 +11227,7 @@ def b3_pk_f3(r, rm1, gt, w0_r, wf_sh, rl, need_go, x0, y0):
 				go_after = False
 		ws_now = num_items(ITEM_WEIRD_SUBSTANCE)
 		t1 = gt - 0.018
-		if ws_now < 83500:
+		if ws_now < 95000:
 			if get_time() > gt - 0.004:
 				dw = w0_r - ws_now
 				if dw >= 26:
@@ -11842,9 +11842,9 @@ def b3_jc_rep(d_hi, d_lo, d_in, d_out, va, vb, vc, vd, ve, vf, vg, vh, zdx, v6, 
 							continue
 					elif zdx < vd:
 						swap(d_in)
-						tmp = vd
-						vd = zdx
-						zdx = tmp
+						vd = measure()
+						if neg:
+							vd = -vd
 						continue
 					break
 				if not vf <= ve <= vb:
@@ -11890,7 +11890,9 @@ def b3_jc_rep(d_hi, d_lo, d_in, d_out, va, vb, vc, vd, ve, vf, vg, vh, zdx, v6, 
 			while True:
 				if v7 > vh:
 					swap(d_lo)
-					vh = v7
+					vh = measure()
+					if neg:
+						vh = -vh
 				elif vg <= v6:
 					if vg < vh:
 						swap(d_hi)
@@ -11901,7 +11903,9 @@ def b3_jc_rep(d_hi, d_lo, d_in, d_out, va, vb, vc, vd, ve, vf, vg, vh, zdx, v6, 
 						break
 				elif v6 < vh:
 					swap(d_in)
-					vh = v6
+					vh = measure()
+					if neg:
+						vh = -vh
 				else:
 					break
 				v7 = measure(d_lo)
@@ -12021,6 +12025,7 @@ def b3_jc_fast_hi(d_hi, d_lo, d_in, d_out, gt, can_wat, is_lo=False):
 		f_done = True
 		plant(ENTITY_CACTUS)
 		ve = s * measure()
+		gt = b3_gt1(get_water(), gt)
 	move(d_hi)
 	plant(ENTITY_CACTUS)
 	va = s * measure()
@@ -12068,7 +12073,7 @@ def b3_jc_fast_hi(d_hi, d_lo, d_in, d_out, gt, can_wat, is_lo=False):
 	while True:
 		if v7 > vh:
 			swap(d_lo)
-			vh = v7
+			vh = s * measure()
 		elif vg <= v6:
 			if vg < vh:
 				swap(d_hi)
@@ -12077,7 +12082,7 @@ def b3_jc_fast_hi(d_hi, d_lo, d_in, d_out, gt, can_wat, is_lo=False):
 				break
 		elif v6 < vh:
 			swap(d_in)
-			vh = v6
+			vh = s * measure()
 		else:
 			break
 		v7 = s * measure(d_lo)
@@ -15974,7 +15979,7 @@ def plan(head_tile, apple_x, apple_y, step_count, tail_free_step, needed_free_ti
 	check_room = needed_free_tiles
 	if check_room > 14:
 		if is_fast_mode:
-			check_room = -14
+			check_room = -20
 		else:
 			check_room = 14
 	use_simple_check = 0 <= check_room <= 10
