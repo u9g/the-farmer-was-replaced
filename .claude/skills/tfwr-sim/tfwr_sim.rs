@@ -48765,7 +48765,7 @@ mod fast_exec {
             use super::*;
             use std::sync::atomic::{AtomicU64, Ordering};
 
-            pub const MAGIC: &[u8; 8] = b"TFWRJT1\n";
+            pub const MAGIC: &[u8; 8] = b"TFWRJT2\n";
             pub const HEADER_LEN: usize = 56; // MAGIC(8) + key(16) + nfuncs(4) + n_stubs(4) + n_helpers(4) + reserved(4) + dir_chk(16)
             static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
@@ -48895,30 +48895,56 @@ mod fast_exec {
                 Some(rec)
             }
 
+            fn encode_relocs(relocs: &[JitReloc], out: &mut Vec<u8>) {
+                for r in relocs {
+                    let pos = r.pos_kind & 0x00ff_ffff;
+                    let kind = r.pos_kind >> 24;
+                    let tgt = r.target;
+                    match kind {
+                        0 => {
+                            if tgt < 0x80 {
+                                let w = pos | (tgt << 24);
+                                out.extend_from_slice(&w.to_le_bytes());
+                            } else {
+                                let w = pos | (0xFEu32 << 24);
+                                out.extend_from_slice(&w.to_le_bytes());
+                                out.extend_from_slice(&tgt.to_le_bytes());
+                            }
+                        }
+                        2 => {
+                            debug_assert!(tgt < 0x7E);
+                            let w = pos | ((0x80u32 + tgt) << 24);
+                            out.extend_from_slice(&w.to_le_bytes());
+                        }
+                        _ => {
+                            let w = pos | (0xFFu32 << 24);
+                            out.extend_from_slice(&w.to_le_bytes());
+                            out.extend_from_slice(&tgt.to_le_bytes());
+                        }
+                    }
+                }
+            }
+
             fn encode_rec(rec: &CachedFnRec, out: &mut Vec<u8>) {
                 let start = out.len();
                 out.extend_from_slice(&0u64.to_le_bytes()); // placeholder for 64-bit rec checksum
                 out.extend_from_slice(&(rec.hot_bytes.len() as u32).to_le_bytes());
                 out.extend_from_slice(&(rec.cold_bytes.len() as u32).to_le_bytes());
-                out.extend_from_slice(&(rec.hot_relocs.len() as u32).to_le_bytes());
-                out.extend_from_slice(&(rec.cold_relocs.len() as u32).to_le_bytes());
+                out.extend_from_slice(&0u32.to_le_bytes()); // placeholder for hot_rel_bytes
+                out.extend_from_slice(&0u32.to_le_bytes()); // placeholder for cold_rel_bytes
                 out.extend_from_slice(&(rec.pc_offs.len() as u32).to_le_bytes());
                 out.extend_from_slice(&(rec.hregs.len() as u32).to_le_bytes());
                 out.extend_from_slice(&rec.hot_bytes);
                 out.extend_from_slice(&rec.cold_bytes);
+                let hrel_start = out.len();
+                encode_relocs(&rec.hot_relocs, out);
+                let hrel_bytes = (out.len() - hrel_start) as u32;
+                let crel_start = out.len();
+                encode_relocs(&rec.cold_relocs, out);
+                let crel_bytes = (out.len() - crel_start) as u32;
+                out[start + 16..start + 20].copy_from_slice(&hrel_bytes.to_le_bytes());
+                out[start + 20..start + 24].copy_from_slice(&crel_bytes.to_le_bytes());
                 unsafe {
-                    if !rec.hot_relocs.is_empty() {
-                        out.extend_from_slice(std::slice::from_raw_parts(
-                            rec.hot_relocs.as_ptr() as *const u8,
-                            rec.hot_relocs.len() * 8,
-                        ));
-                    }
-                    if !rec.cold_relocs.is_empty() {
-                        out.extend_from_slice(std::slice::from_raw_parts(
-                            rec.cold_relocs.as_ptr() as *const u8,
-                            rec.cold_relocs.len() * 8,
-                        ));
-                    }
                     if !rec.pc_offs.is_empty() {
                         out.extend_from_slice(std::slice::from_raw_parts(
                             rec.pc_offs.as_ptr() as *const u8,
@@ -60442,12 +60468,14 @@ mod fast_exec {
                 };
                 let hot_len = r32(8) as usize;
                 let cold_len = r32(12) as usize;
-                let n_hot_rel = r32(16) as usize;
-                let n_cold_rel = r32(20) as usize;
+                let hrel_bytes = r32(16) as usize;
+                let crel_bytes = r32(20) as usize;
                 let n_pc_offs = r32(24) as usize;
                 let n_hregs = r32(28) as usize;
                 let func = &prog.funcs[fid as usize];
-                if n_pc_offs != func.inst_len as usize + 1 { return false; }
+                if n_pc_offs != func.inst_len as usize + 1 || (hrel_bytes & 3) != 0 || (crel_bytes & 3) != 0 {
+                    return false;
+                }
                 let mut cur = 32usize;
                 let hot_end = match cur.checked_add(hot_len) { Some(v) if v <= rec.len() => v, _ => return false };
                 let hot_bytes = unsafe { rec.get_unchecked(cur..hot_end) };
@@ -60455,11 +60483,9 @@ mod fast_exec {
                 let cold_end = match cur.checked_add(cold_len) { Some(v) if v <= rec.len() => v, _ => return false };
                 let cold_bytes = unsafe { rec.get_unchecked(cur..cold_end) };
                 cur = cold_end;
-                let hrel_bytes = match n_hot_rel.checked_mul(8) { Some(v) => v, None => return false };
                 let hrel_end = match cur.checked_add(hrel_bytes) { Some(v) if v <= rec.len() => v, _ => return false };
                 let hrel_raw = unsafe { rec.get_unchecked(cur..hrel_end) };
                 cur = hrel_end;
-                let crel_bytes = match n_cold_rel.checked_mul(8) { Some(v) => v, None => return false };
                 let crel_end = match cur.checked_add(crel_bytes) { Some(v) if v <= rec.len() => v, _ => return false };
                 let crel_raw = unsafe { rec.get_unchecked(cur..crel_end) };
                 cur = crel_end;
@@ -60471,26 +60497,36 @@ mod fast_exec {
                 let hr_end = match cur.checked_add(hr_bytes) { Some(v) if v == rec.len() => v, _ => return false };
                 let hr_raw = unsafe { rec.get_unchecked(cur..hr_end) };
 
-                // Validate relocation bounds before touching executable arena
+                // Validate compact relocation bounds before touching executable arena
                 let n_stubs = self.stub_labels.len();
-                let validate_relocs = |raw: &[u8], n: usize, sec_len: usize| -> bool {
-                    for i in 0..n {
-                        let o = i * 8;
-                        let pk = u32::from_le_bytes([raw[o], raw[o + 1], raw[o + 2], raw[o + 3]]);
-                        let tgt = u32::from_le_bytes([raw[o + 4], raw[o + 5], raw[o + 6], raw[o + 7]]) as usize;
-                        let pos = (pk & 0x00ff_ffff) as usize;
-                        let kind = pk >> 24;
-                        match kind {
-                            0 => if pos + 4 > sec_len || tgt >= n_stubs { return false; }
-                            1 => if pos + 4 > sec_len { return false; }
-                            2 => if pos + 8 > sec_len || tgt >= JIT_HELPER_COUNT as usize { return false; }
-                            _ => return false,
+                let validate_relocs = |raw: &[u8], sec_len: usize| -> bool {
+                    let mut o = 0usize;
+                    let len = raw.len();
+                    while o < len {
+                        let w = u32::from_le_bytes([raw[o], raw[o + 1], raw[o + 2], raw[o + 3]]);
+                        o += 4;
+                        let pos = (w & 0x00ff_ffff) as usize;
+                        let tag = w >> 24;
+                        if tag < 0x80 {
+                            if pos + 4 > sec_len || (tag as usize) >= n_stubs { return false; }
+                        } else if tag < 0xFE {
+                            let hid = (tag - 0x80) as usize;
+                            if pos + 8 > sec_len || hid >= JIT_HELPER_COUNT as usize { return false; }
+                        } else if tag == 0xFE {
+                            if o + 4 > len { return false; }
+                            let tgt = u32::from_le_bytes([raw[o], raw[o + 1], raw[o + 2], raw[o + 3]]) as usize;
+                            o += 4;
+                            if pos + 4 > sec_len || tgt >= n_stubs { return false; }
+                        } else {
+                            if o + 4 > len { return false; }
+                            o += 4;
+                            if pos + 4 > sec_len { return false; }
                         }
                     }
                     true
                 };
-                if !validate_relocs(hrel_raw, n_hot_rel, hot_len)
-                    || !validate_relocs(crel_raw, n_cold_rel, cold_len)
+                if !validate_relocs(hrel_raw, hot_len)
+                    || !validate_relocs(crel_raw, cold_len)
                 {
                     return false;
                 }
@@ -60517,51 +60553,73 @@ mod fast_exec {
                 unsafe {
                     let hot_dst = self.mem.add(hot_off);
                     ptr::copy_nonoverlapping(hot_bytes.as_ptr(), hot_dst, hot_len);
-                    for i in 0..n_hot_rel {
-                        let o = i * 8;
-                        let pk = u32::from_le_bytes([hrel_raw[o], hrel_raw[o + 1], hrel_raw[o + 2], hrel_raw[o + 3]]);
-                        let tgt = u32::from_le_bytes([hrel_raw[o + 4], hrel_raw[o + 5], hrel_raw[o + 6], hrel_raw[o + 7]]) as usize;
-                        let pos = (pk & 0x00ff_ffff) as usize;
-                        match pk >> 24 {
-                            0 => {
-                                let target = *self.stub_labels.get_unchecked(tgt);
+                    {
+                        let mut o = 0usize;
+                        let rlen = hrel_raw.len();
+                        while o < rlen {
+                            let w = u32::from_le_bytes([
+                                *hrel_raw.get_unchecked(o),
+                                *hrel_raw.get_unchecked(o + 1),
+                                *hrel_raw.get_unchecked(o + 2),
+                                *hrel_raw.get_unchecked(o + 3),
+                            ]);
+                            o += 4;
+                            let pos = (w & 0x00ff_ffff) as usize;
+                            let tag = w >> 24;
+                            if tag < 0x80 {
+                                let target = *self.stub_labels.get_unchecked(tag as usize);
                                 let rel = (target as isize - ((hot_off + pos + 4) as isize)) as i32;
                                 ptr::copy_nonoverlapping(rel.to_le_bytes().as_ptr(), hot_dst.add(pos), 4);
-                            }
-                            1 => {
-                                let target = cold_off + tgt;
-                                let rel = (target as isize - ((hot_off + pos + 4) as isize)) as i32;
-                                ptr::copy_nonoverlapping(rel.to_le_bytes().as_ptr(), hot_dst.add(pos), 4);
-                            }
-                            _ => {
-                                let addr = jit_helper_addr(tgt as u8) as u64;
+                            } else if tag < 0xFE {
+                                let addr = jit_helper_addr((tag - 0x80) as u8) as u64;
                                 ptr::copy_nonoverlapping(addr.to_le_bytes().as_ptr(), hot_dst.add(pos), 8);
+                            } else {
+                                let tgt = u32::from_le_bytes([
+                                    *hrel_raw.get_unchecked(o),
+                                    *hrel_raw.get_unchecked(o + 1),
+                                    *hrel_raw.get_unchecked(o + 2),
+                                    *hrel_raw.get_unchecked(o + 3),
+                                ]) as usize;
+                                o += 4;
+                                let target = if tag == 0xFE { *self.stub_labels.get_unchecked(tgt) } else { cold_off + tgt };
+                                let rel = (target as isize - ((hot_off + pos + 4) as isize)) as i32;
+                                ptr::copy_nonoverlapping(rel.to_le_bytes().as_ptr(), hot_dst.add(pos), 4);
                             }
                         }
                     }
                     if cold_len > 0 {
                         let cold_dst = self.mem.add(cold_off);
                         ptr::copy_nonoverlapping(cold_bytes.as_ptr(), cold_dst, cold_len);
-                        for i in 0..n_cold_rel {
-                            let o = i * 8;
-                            let pk = u32::from_le_bytes([crel_raw[o], crel_raw[o + 1], crel_raw[o + 2], crel_raw[o + 3]]);
-                            let tgt = u32::from_le_bytes([crel_raw[o + 4], crel_raw[o + 5], crel_raw[o + 6], crel_raw[o + 7]]) as usize;
-                            let pos = (pk & 0x00ff_ffff) as usize;
-                            match pk >> 24 {
-                                0 => {
-                                    let target = *self.stub_labels.get_unchecked(tgt);
-                                    let rel = (target as isize - ((cold_off + pos + 4) as isize)) as i32;
-                                    ptr::copy_nonoverlapping(rel.to_le_bytes().as_ptr(), cold_dst.add(pos), 4);
-                                }
-                                1 => {
-                                    let target = hot_off + tgt;
-                                    let rel = (target as isize - ((cold_off + pos + 4) as isize)) as i32;
-                                    ptr::copy_nonoverlapping(rel.to_le_bytes().as_ptr(), cold_dst.add(pos), 4);
-                                }
-                                _ => {
-                                    let addr = jit_helper_addr(tgt as u8) as u64;
-                                    ptr::copy_nonoverlapping(addr.to_le_bytes().as_ptr(), cold_dst.add(pos), 8);
-                                }
+                        let mut o = 0usize;
+                        let rlen = crel_raw.len();
+                        while o < rlen {
+                            let w = u32::from_le_bytes([
+                                *crel_raw.get_unchecked(o),
+                                *crel_raw.get_unchecked(o + 1),
+                                *crel_raw.get_unchecked(o + 2),
+                                *crel_raw.get_unchecked(o + 3),
+                            ]);
+                            o += 4;
+                            let pos = (w & 0x00ff_ffff) as usize;
+                            let tag = w >> 24;
+                            if tag < 0x80 {
+                                let target = *self.stub_labels.get_unchecked(tag as usize);
+                                let rel = (target as isize - ((cold_off + pos + 4) as isize)) as i32;
+                                ptr::copy_nonoverlapping(rel.to_le_bytes().as_ptr(), cold_dst.add(pos), 4);
+                            } else if tag < 0xFE {
+                                let addr = jit_helper_addr((tag - 0x80) as u8) as u64;
+                                ptr::copy_nonoverlapping(addr.to_le_bytes().as_ptr(), cold_dst.add(pos), 8);
+                            } else {
+                                let tgt = u32::from_le_bytes([
+                                    *crel_raw.get_unchecked(o),
+                                    *crel_raw.get_unchecked(o + 1),
+                                    *crel_raw.get_unchecked(o + 2),
+                                    *crel_raw.get_unchecked(o + 3),
+                                ]) as usize;
+                                o += 4;
+                                let target = if tag == 0xFE { *self.stub_labels.get_unchecked(tgt) } else { hot_off + tgt };
+                                let rel = (target as isize - ((cold_off + pos + 4) as isize)) as i32;
+                                ptr::copy_nonoverlapping(rel.to_le_bytes().as_ptr(), cold_dst.add(pos), 4);
                             }
                         }
                     }
@@ -60597,8 +60655,14 @@ mod fast_exec {
                 };
                 self.call_meta[fid as usize].def0_back.store(back, std::sync::atomic::Ordering::Relaxed);
                 self.call_meta[fid as usize].entry_ptr.store(self.mem as usize + entry_off, std::sync::atomic::Ordering::Release);
-                if dc.remaining_cached.fetch_sub(1, std::sync::atomic::Ordering::AcqRel) == 1 {
+                let rem_prev = dc.remaining_cached.fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
+                if rem_prev == 1 {
                     unsafe { madvise(dc.ptr as *mut u8, dc.len, MADV_DONTNEED); }
+                } else if (rem_prev & 31) == 1 {
+                    let body_off = (jit_cache::HEADER_LEN + dc.nfuncs * 8 + 4095) & !4095;
+                    if body_off < dc.len {
+                        unsafe { madvise(dc.ptr.add(body_off) as *mut u8, dc.len - body_off, MADV_DONTNEED); }
+                    }
                 }
                 true
             }
