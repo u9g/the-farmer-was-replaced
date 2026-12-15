@@ -32399,6 +32399,12 @@ mod fast_exec {
         /// return the clean slab to `POOLS.dense_vals`, and reset `index64` to empty small mode.
         #[inline(always)]
         pub fn release_dense_slab(&mut self, dec_vals: bool) {
+            POOLS.with(|p| unsafe {
+                self.release_dense_slab_with_pool(dec_vals, p.get());
+            });
+        }
+        #[inline(always)]
+        unsafe fn release_dense_slab_with_pool(&mut self, dec_vals: bool, pl: *mut TlsPools) {
             if !self.is_dense() {
                 return;
             }
@@ -32407,15 +32413,20 @@ mod fast_exec {
             for s in self.slots.as_slice() {
                 if s.is_live() {
                     let idx = s.v as usize;
-                    let v = unsafe { *tbl.add(idx) };
-                    unsafe { *tbl.add(idx) = VAL_UNASSIGNED; }
+                    let v = *tbl.add(idx);
+                    *tbl.add(idx) = VAL_UNASSIGNED;
                     if do_dec {
-                        val_dec(s.k);
-                        val_dec(v);
+                        val_dec_with_pool(s.k, pl);
+                        val_dec_with_pool(v, pl);
                     }
                 }
             }
-            tls_free_dense_vals(tbl);
+            if (*pl).n_dense_vals < 256 {
+                *(*pl).dense_vals.get_unchecked_mut((*pl).n_dense_vals) = tbl;
+                (*pl).n_dense_vals += 1;
+            } else {
+                dealloc(tbl as *mut u8, Layout::from_size_align_unchecked(2048, 8));
+            }
             self.index64.heap = ptr::null_mut();
             self.index64.cap = 0;
             self.index64.small_k = [VAL_UNASSIGNED; 4];
@@ -32900,153 +32911,209 @@ mod fast_exec {
         TAG_OTHER | (Box::into_raw(b) as u64)
     }
 
+    #[inline(always)]
+    unsafe fn val_dec_with_pool(v: u64, pl: *mut TlsPools) {
+        if v >= HEAP_BASE {
+            let p = (v & PTR_MASK) as *mut u32;
+            let rc = *p - 1;
+            *p = rc;
+            if rc == 0 {
+                val_drop_with_pool(v, pl);
+            }
+        }
+    }
+
+    #[inline(always)]
+    unsafe fn vals_dec_with_pool(vals: &[u64], pl: *mut TlsPools) {
+        #[cfg(target_arch = "x86_64")]
+        if vals.len() >= 16 && fe_has_avx2_bmi() {
+            vals_dec_with_pool_avx2(vals, pl);
+            return;
+        }
+        let n = vals.len();
+        let p = vals.as_ptr();
+        for i in 0..n {
+            val_dec_with_pool(*p.add(i), pl);
+        }
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    #[target_feature(enable = "avx2")]
+    unsafe fn vals_dec_with_pool_avx2(vals: &[u64], pl: *mut TlsPools) {
+        use std::arch::x86_64::*;
+        let n = vals.len();
+        let p = vals.as_ptr();
+        let sign = _mm256_set1_epi64x(i64::MIN);
+        let lim = _mm256_set1_epi64x(((HEAP_BASE ^ (1u64 << 63)) - 1) as i64);
+        let mut i = 0usize;
+        while i + 8 <= n {
+            let a = _mm256_loadu_si256(p.add(i) as *const __m256i);
+            let b = _mm256_loadu_si256(p.add(i + 4) as *const __m256i);
+            let ma = _mm256_movemask_pd(_mm256_castsi256_pd(_mm256_cmpgt_epi64(_mm256_xor_si256(a, sign), lim))) as u32;
+            let mb = _mm256_movemask_pd(_mm256_castsi256_pd(_mm256_cmpgt_epi64(_mm256_xor_si256(b, sign), lim))) as u32;
+            let mut m = ma | (mb << 4);
+            while m != 0 {
+                let v = *p.add(i + m.trailing_zeros() as usize);
+                m &= m - 1;
+                let hp = (v & PTR_MASK) as *mut u32;
+                let rc = *hp - 1;
+                *hp = rc;
+                if rc == 0 {
+                    val_drop_with_pool(v, pl);
+                }
+            }
+            i += 8;
+        }
+        while i < n {
+            val_dec_with_pool(*p.add(i), pl);
+            i += 1;
+        }
+    }
+
     #[inline(never)]
     pub fn val_drop_cold(v: u64) {
+        POOLS.with(|pool| unsafe {
+            val_drop_with_pool(v, pool.get());
+        });
+    }
+
+    #[inline(never)]
+    unsafe fn val_drop_with_pool(v: u64, pl: *mut TlsPools) {
         let p = (v & PTR_MASK) as *mut u8;
         let tag = v & TAG_MASK;
-        unsafe {
-            if tag == TAG_TUPLE {
-                let t = p as *mut FTuple;
-                let len_raw = (*t).len;
-                let len = (len_raw & TUP_LEN_MASK) as usize;
-                if (len_raw & TUP_HAS_HEAP) != 0 {
-                    let elems = p.add(8) as *const u64;
-                    for i in 0..len {
-                        val_dec(*elems.add(i));
-                    }
+        if tag == TAG_TUPLE {
+            let t = p as *mut FTuple;
+            let len_raw = (*t).len;
+            let len = (len_raw & TUP_LEN_MASK) as usize;
+            if (len_raw & TUP_HAS_HEAP) != 0 {
+                let elems = p.add(8) as *const u64;
+                for i in 0..len {
+                    val_dec_with_pool(*elems.add(i), pl);
                 }
-                let recycled = if (2..=16).contains(&len) {
-                    POOLS.with(|pool| {
-                        let pl = &mut *pool.get();
-                        match len {
-                            2 => if pl.n_tup2 < 2048 { *pl.tup2.get_unchecked_mut(pl.n_tup2) = p; pl.n_tup2 += 1; true } else { false },
-                            3 => if pl.n_tup3 < 2048 { *pl.tup3.get_unchecked_mut(pl.n_tup3) = p; pl.n_tup3 += 1; true } else { false },
-                            4 => if pl.n_tup4 < 2048 { *pl.tup4.get_unchecked_mut(pl.n_tup4) = p; pl.n_tup4 += 1; true } else { false },
-                            5..=8 => if pl.n_tup8 < 2048 { *pl.tup8.get_unchecked_mut(pl.n_tup8) = p; pl.n_tup8 += 1; true } else { false },
-                            _ => if pl.n_tup16 < 1024 { *pl.tup16.get_unchecked_mut(pl.n_tup16) = p; pl.n_tup16 += 1; true } else { false },
-                        }
-                    })
-                } else {
-                    false
-                };
-                if !recycled {
-                    let bytes = match len {
-                        5..=8 => 72,
-                        9..=16 => 136,
-                        _ => 8 + len * 8,
-                    };
-                    dealloc(p, Layout::from_size_align_unchecked(bytes, 8));
-                }
-                return;
             }
-            if tag == TAG_LIST {
-                let lp = p as *mut FList;
-                (*lp).owner = 0;
-                let has_heap = ((*lp).flags & LIST_HAS_HEAP) != 0;
-                if (*lp).cow.is_null() && (*lp).data.cap <= 512 {
-                    let len = (*lp).data.len;
-                    (*lp).data.len = 0;
-                    (*lp).flags &= LIST_IN_SHELLS;
-                    if has_heap {
-                        let ptr_e = (*lp).data.ptr;
-                        if len >= 16 {
-                            vals_dec_all(std::slice::from_raw_parts(ptr_e, len));
+            let recycled = match len {
+                2 => if (*pl).n_tup2 < 2048 { *(*pl).tup2.get_unchecked_mut((*pl).n_tup2) = p; (*pl).n_tup2 += 1; true } else { false },
+                3 => if (*pl).n_tup3 < 2048 { *(*pl).tup3.get_unchecked_mut((*pl).n_tup3) = p; (*pl).n_tup3 += 1; true } else { false },
+                4 => if (*pl).n_tup4 < 2048 { *(*pl).tup4.get_unchecked_mut((*pl).n_tup4) = p; (*pl).n_tup4 += 1; true } else { false },
+                5..=8 => if (*pl).n_tup8 < 2048 { *(*pl).tup8.get_unchecked_mut((*pl).n_tup8) = p; (*pl).n_tup8 += 1; true } else { false },
+                9..=16 => if (*pl).n_tup16 < 1024 { *(*pl).tup16.get_unchecked_mut((*pl).n_tup16) = p; (*pl).n_tup16 += 1; true } else { false },
+                _ => false,
+            };
+            if !recycled {
+                let bytes = match len {
+                    5..=8 => 72,
+                    9..=16 => 136,
+                    _ => 8 + len * 8,
+                };
+                dealloc(p, Layout::from_size_align_unchecked(bytes, 8));
+            }
+            return;
+        }
+        if tag == TAG_LIST {
+            let lp = p as *mut FList;
+            (*lp).owner = 0;
+            let has_heap = ((*lp).flags & LIST_HAS_HEAP) != 0;
+            if (*lp).cow.is_null() && (*lp).data.cap <= 512 {
+                let len = (*lp).data.len;
+                (*lp).data.len = 0;
+                (*lp).flags &= LIST_IN_SHELLS;
+                if has_heap {
+                    let ptr_e = (*lp).data.ptr;
+                    vals_dec_with_pool(std::slice::from_raw_parts(ptr_e, len), pl);
+                }
+                if (*lp).data.cap == 0 {
+                    (*lp).data.ptr = ptr::null_mut();
+                }
+                if (*pl).n_lists < 1024 {
+                    *(*pl).lists.get_unchecked_mut((*pl).n_lists) = lp;
+                    (*pl).n_lists += 1;
+                    return;
+                }
+            }
+            if !has_heap {
+                (*lp).data.len = 0;
+            }
+            if ((*lp).flags & LIST_IN_SHELLS) != 0 {
+                shell_spare_list(lp);
+            } else {
+                let cow = (*lp).cow;
+                if !cow.is_null() {
+                    drop(Box::from_raw(cow));
+                }
+                drop(Box::from_raw(lp));
+            }
+            return;
+        }
+        match tag {
+            TAG_DICT | TAG_SET => {
+                let mp = p as *mut FMap;
+                (*mp).owner = 0;
+                let can_pool = {
+                    let m = &mut *mp;
+                    if m.cow.is_null()
+                        && m.data.index_slow.is_none()
+                        && m.data.slots.capacity() <= 64
+                    {
+                        if m.data.is_dense() {
+                            m.data.release_dense_slab_with_pool(true, pl);
                         } else {
-                            for i in 0..len {
-                                val_dec(*ptr_e.add(i));
+                            if (m.data.flags & MAP_HAS_HEAP) != 0 {
+                                let n = m.data.slots.len();
+                                for i in 0..n {
+                                    let s = m.data.slots.get_unchecked(i);
+                                    if s.is_live() {
+                                        val_dec_with_pool(s.k, pl);
+                                        val_dec_with_pool(s.v, pl);
+                                    }
+                                }
                             }
+                            m.data.index64.reset_to_small_non_dense();
                         }
+                        m.data.slots.clear();
+                        m.data.free.clear();
+                        m.data.version = 0;
+                        m.data.live_len = 0;
+                        m.data.flags &= MAP_IS_SET;
+                        true
+                    } else {
+                        false
                     }
-                    if (*lp).data.cap == 0 {
-                        (*lp).data.ptr = ptr::null_mut();
-                    }
-                    if tls_push_list(lp) {
-                        return;
-                    }
+                };
+                if can_pool && (*pl).n_maps < 512 {
+                    *(*pl).maps.get_unchecked_mut((*pl).n_maps) = mp;
+                    (*pl).n_maps += 1;
+                    return;
                 }
-                if !has_heap {
-                    (*lp).data.len = 0;
-                }
-                if ((*lp).flags & LIST_IN_SHELLS) != 0 {
-                    shell_spare_list(lp);
+                if ((*mp).det_stamp & MAP_IN_SHELLS) != 0 {
+                    shell_spare_map(mp);
                 } else {
-                    let cow = (*lp).cow;
+                    let cow = (*mp).cow;
                     if !cow.is_null() {
                         drop(Box::from_raw(cow));
                     }
-                    drop(Box::from_raw(lp));
+                    drop(Box::from_raw(mp));
                 }
-                return;
             }
-            match tag {
-                TAG_DICT | TAG_SET => {
-                    let mp = p as *mut FMap;
-                    (*mp).owner = 0;
-                    let can_pool = {
-                        let m = &mut *mp;
-                        if m.cow.is_null()
-                            && m.data.index_slow.is_none()
-                            && m.data.slots.capacity() <= 64
-                        {
-                            if m.data.is_dense() {
-                                m.data.release_dense_slab(true);
-                            } else {
-                                if (m.data.flags & MAP_HAS_HEAP) != 0 {
-                                    let n = m.data.slots.len();
-                                    for i in 0..n {
-                                        let s = m.data.slots.get_unchecked(i);
-                                        if s.is_live() {
-                                            val_dec(s.k);
-                                            val_dec(s.v);
-                                        }
-                                    }
-                                }
-                                m.data.index64.reset_to_small_non_dense();
-                            }
-                            m.data.slots.clear();
-                            m.data.free.clear();
-                            m.data.version = 0;
-                            m.data.live_len = 0;
-                            m.data.flags &= MAP_IS_SET;
-                            true
-                        } else {
-                            false
-                        }
-                    };
-                    if can_pool && tls_push_map(mp) {
-                        return;
-                    }
-                    if ((*mp).det_stamp & MAP_IN_SHELLS) != 0 {
-                        shell_spare_map(mp);
-                    } else {
-                        let cow = (*mp).cow;
-                        if !cow.is_null() {
-                            drop(Box::from_raw(cow));
-                        }
-                        drop(Box::from_raw(mp));
-                    }
-                }
-                TAG_STR => {
-                    drop(Box::from_raw(p as *mut FStr));
-                }
-                TAG_RANGE => {
-                    drop(Box::from_raw(p as *mut FRange));
-                }
-                TAG_OTHER => {
-                    let o = Box::from_raw(p as *mut FOther);
-                    match &o.kind {
-                        FOtherKind::BoundMethod { obj, .. } => val_dec(*obj),
-                        FOtherKind::Closure { caps, .. } => {
-                            for &c in caps.iter() {
-                                val_dec(c);
-                            }
-                        }
-                        FOtherKind::Handle(_) | FOtherKind::Cell(_) => {}
-                    }
-                    drop(o);
-                }
-                _ => {}
+            TAG_STR => {
+                drop(Box::from_raw(p as *mut FStr));
             }
+            TAG_RANGE => {
+                drop(Box::from_raw(p as *mut FRange));
+            }
+            TAG_OTHER => {
+                let o = Box::from_raw(p as *mut FOther);
+                match &o.kind {
+                    FOtherKind::BoundMethod { obj, .. } => val_dec_with_pool(*obj, pl),
+                    FOtherKind::Closure { caps, .. } => {
+                        for &c in caps.iter() {
+                            val_dec_with_pool(c, pl);
+                        }
+                    }
+                    FOtherKind::Handle(_) | FOtherKind::Cell(_) => {}
+                }
+                drop(o);
+            }
+            _ => {}
         }
     }
 
@@ -43974,7 +44041,8 @@ mod fast_exec {
         pub cv_sleep: Option<(u16, f64, i64, i64, i64, i64, i64, i64)>, // (local_idx, v_now, c0, t0, base, od, off, p)
         pub cell_cur: FCellPass,
         pub cell_prev: FCellPass,
-        pub random_random: SysRandom,
+        pub random_seed: i32,
+        pub random_random: Option<Box<SysRandom>>,
         pub jit_err: Option<String>,
         pub pure_replay: Option<Box<PureReplay>>,
         pub sync_replay: Option<Box<SyncPureReplay>>,
@@ -44211,7 +44279,8 @@ mod fast_exec {
                 resume_ptr: ptr::null(),
                 cow_ctx: FCowCtx { uid: cow_uid, fork_gen: 0, ancestors: Rc::new(Vec::new()) },
                 tup_uid: 0,
-                random_random: SysRandom::new(rng.next()),
+                random_seed: rng.next(),
+                random_random: None,
                 handle: None,
                 last_static: false,
                 spawn_init: None,
@@ -44303,7 +44372,8 @@ mod fast_exec {
                 resume_ptr: ptr::null(),
                 tup_uid: 0,
                 cow_ctx,
-                random_random: SysRandom::new(rng.next()),
+                random_seed: rng.next(),
+                random_random: None,
                 handle: Some(handle),
                 last_static: false,
                 spawn_init: Some((fid, caps, args, caller_line)),
@@ -44390,7 +44460,8 @@ mod fast_exec {
                 resume_ptr: ptr::null(),
                 tup_uid: 0,
                 cow_ctx: FCowCtx::detached(),
-                random_random: SysRandom::new(rng.next()),
+                random_seed: rng.next(),
+                random_random: None,
                 handle: Some(handle),
                 last_static: false,
                 spawn_init: None,
@@ -47751,7 +47822,8 @@ mod fast_exec {
             }
             B_RANDOM => {
                 if !args.is_empty() { return Err(wrong_count64(prog, args, 0, "random", ctx)); }
-                let v = drone.random_random.next_double();
+                let rng = drone.random_random.get_or_insert_with(|| Box::new(SysRandom::new(drone.random_seed)));
+                let v = rng.next_double();
                 Ok(BuiltinOut::Val(val_num(v), 1))
             }
             B_APPEND => {
