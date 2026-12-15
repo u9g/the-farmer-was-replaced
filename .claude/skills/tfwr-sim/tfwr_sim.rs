@@ -58478,7 +58478,7 @@ mod fast_exec {
             use super::*;
             use std::sync::atomic::{AtomicU64, Ordering};
 
-            pub const MAGIC: &[u8; 8] = b"TFWRJT19";
+            pub const MAGIC: &[u8; 8] = b"TFWRJT20";
             pub const HEADER_LEN: usize = 56; // MAGIC(8) + key(16) + nfuncs(4) + n_stubs(4) + n_helpers(4) + reserved(4) + dir_chk(16)
             static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
@@ -58779,6 +58779,7 @@ mod fast_exec {
             disk_cache: Option<JitDiskCache>,
             cache_key: Option<run_cache::Key>,
             pending_cache: std::sync::Mutex<Vec<(u32, CachedFnRec)>>,
+            tier2: Option<tier2_c::Tier2Module>,
         }
         unsafe impl Send for JitModule {}
         unsafe impl Sync for JitModule {}
@@ -60134,6 +60135,8 @@ mod fast_exec {
             pub goal_time: i64,
             pub frame_ns: i64,
             pub limit_ns: i64,
+            pub t2_loop_ptrs: *const usize,
+            pub t2_pure_ptrs: *const usize,
         }
         impl JitShared {
             #[inline(always)]
@@ -60176,6 +60179,8 @@ mod fast_exec {
                     goal_time: i64::MIN,
                     frame_ns: 0,
                     limit_ns: 0,
+                    t2_loop_ptrs: jm.and_then(|j| j.tier2.as_ref()).map_or(ptr::null(), |t2| t2.fn_ptrs_ptr()),
+                    t2_pure_ptrs: jm.and_then(|j| j.tier2.as_ref()).map_or(ptr::null(), |t2| t2.pure_ptrs_ptr()),
                 }
             }
         }
@@ -60387,6 +60392,8 @@ mod fast_exec {
         const OFF_SH_STOP_OP: i32 = std::mem::offset_of!(JitShared, stop_op) as i32;
         const OFF_SH_GOAL_OP: i32 = std::mem::offset_of!(JitShared, goal_op) as i32;
         const OFF_SH_TIMER_DIRTIED: i32 = std::mem::offset_of!(JitShared, timer_dirtied) as i32;
+        const OFF_SH_T2_LOOPS: i32 = std::mem::offset_of!(JitShared, t2_loop_ptrs) as i32;
+        const OFF_SH_T2_PURE: i32 = std::mem::offset_of!(JitShared, t2_pure_ptrs) as i32;
         const OFF_FF_FID: i32 = std::mem::offset_of!(FastFrame, fid) as i32;
         const OFF_FF_PC: i32 = std::mem::offset_of!(FastFrame, pc) as i32;
         const OFF_FF_FP: i32 = std::mem::offset_of!(FastFrame, fp) as i32;
@@ -77703,8 +77710,19 @@ mod fast_exec {
             let heap_regs: Box<[std::cell::UnsafeCell<Box<[u16]>>]> =
                 (0..nfuncs).map(|_| std::cell::UnsafeCell::new(Vec::new().into_boxed_slice())).collect::<Vec<_>>().into_boxed_slice();
 
+            let prog_types: std::sync::OnceLock<ProgTypes> = std::sync::OnceLock::new();
+            let tier2 = tier2_c::build_or_load(
+                prog,
+                &prog_types,
+                off_cur,
+                off_stop,
+                off_step,
+                has_sse41,
+            );
+
             let (cache_key, disk_cache) = if perf_map_mode() == 0 && jit_cache::cache_dir().is_some() {
-                let cpu_features = has_sse41 as u64;
+                let t2_sig = tier2.as_ref().map_or(0u64, |t2| t2.cache_sig());
+                let cpu_features = (has_sse41 as u64) ^ (t2_sig.wrapping_mul(0x9e3779b97f4a7c15u64) << 1);
                 if let Some(k) = jit_cache::make_key(prog, cpu_features, jit_opt_mask() | ((pure_memo_enabled() as u32) << 16)) {
                     let dc = jit_cache::open(k, nfuncs, stub_labels.len());
                     (Some(k), dc)
@@ -77723,7 +77741,7 @@ mod fast_exec {
                 tramp_batch_off,
                 tramp_sched_off,
                 stub_labels,
-                prog_types: std::sync::OnceLock::new(),
+                prog_types,
                 no_pass_reset: std::sync::OnceLock::new(),
                 off_cur,
                 off_stop,
@@ -77739,6 +77757,7 @@ mod fast_exec {
                 disk_cache,
                 cache_key,
                 pending_cache: std::sync::Mutex::new(Vec::new()),
+                tier2,
             })
         }
 
@@ -81939,6 +81958,7 @@ mod fast_exec {
                         return;
                     }
                 }
+                let t2_loops: &[tier2_c::T2Entry] = self.tier2.as_ref().map_or(&[], |t2| t2.loops_for(fid));
                 let func = &prog.funcs[fid as usize];
                 let func_name = prog.func_name(fid as usize);
                 let finsts = prog.func_insts(func);
@@ -81947,6 +81967,9 @@ mod fast_exec {
                 let sc = &mut sg.0;
                 let mut a = std::mem::replace(&mut sc.a, Asm::new_empty());
                 a.reset_with_stubs(LABEL_HOT_TAG, &self.stub_labels, (n * 48).max(256));
+                let lbl_t2_cold_bail = if !t2_loops.is_empty() { a.new_label() } else { 0 };
+                let lbl_t2_ret_slow = if !t2_loops.is_empty() { a.new_label() } else { 0 };
+                let mut t2_whole_nonret: Option<(usize, usize)> = None;
                 let pm2 = perf_map_mode() == 2;
                 a.pmark(|| if pm2 { format!("F{}:prologue", func_name) } else { format!("F{}", func_name) });
                 let has_sse41 = self.has_sse41;
@@ -82439,6 +82462,10 @@ mod fast_exec {
                             if (pl.end_pc as usize) <= n { is_tgt[pl.end_pc as usize] = true; }
                         }
                     }
+                }
+                for e in t2_loops {
+                    if (e.start_pc as usize) <= n { is_tgt[e.start_pc as usize] = true; }
+                    if (e.end_pc as usize) <= n { is_tgt[e.end_pc as usize] = true; }
                 }
                 {
                     for &inst in finsts {
@@ -83653,6 +83680,58 @@ mod fast_exec {
                             a.jcc(CC_E, lbl_done);
                             a.bind(lbl_cont);
                             all_cold_loop_fin.push((lbl_done, lbl_cont, pl.global_id));
+                        }
+                    }
+                    if !t2_loops.is_empty() {
+                        if let Some(e) = t2_loops.iter().find(|e| e.start_pc as usize == entry_pc) {
+                            let t2_entry_pos = a.pos();
+                            let gate_ci = e.has_se && !e.allow_multi_drone;
+                            let lbl_t2_skip = if gate_ci || e.is_whole_fn { Some(a.new_label()) } else { None };
+                            if gate_ci {
+                                a.cmp8_m_i8(R15, OFF_CAN_INLINE, 0); // 5 bytes
+                                a.jcc(CC_E, lbl_t2_skip.unwrap());   // 6 bytes
+                            }
+                            let t2_outpc_pos = a.pos();
+                            a.mov_m32_i32(R15, OFF_OUT_PC, e.start_pc); // exact 8 bytes: resume jumps right after this!
+                            debug_assert_eq!(a.pos() - t2_outpc_pos, 8);
+                            debug_assert_eq!(a.pos() - t2_entry_pos, if gate_ci { 19 } else { 8 });
+                            a.mov_mr(R15, OFF_OP, RBX);
+                            a.mov_rr(RDI, R15);
+                            a.mov_rm(RAX, R15, OFF_SHARED);
+                            a.mov_rm(RAX, RAX, OFF_SH_T2_LOOPS);
+                            a.mov_rm(RAX, RAX, (e.slot_idx as i32) * 16);
+                            a.call_r(RAX);
+                            a.mov_rm(RBX, R15, OFF_OP);
+                            a.mov_rm(R12, R15, OFF_TARGET);
+                            if e.is_whole_fn {
+                                let l_nr = a.new_label();
+                                t2_whole_nonret = Some((l_nr, lbl_t2_skip.unwrap()));
+                                if e.allow_multi_drone {
+                                    a.cmp32_ri(RAX, -1);
+                                    a.jcc(CC_E, lbl_epilogue_nosave);
+                                    a.jmp(l_nr);
+                                } else {
+                                    a.cmp32_ri(RAX, 3);
+                                    a.jcc(CC_NE, l_nr);
+                                    a.mov_rm(RAX, R15, OFF_OUT_RESUME);
+                                    a.xor32_rr(RCX, RCX);
+                                    a.mov_mr(R15, OFF_OUT_RESUME, RCX);
+                                    a.lea_r_lbl(RDX, lbl_t2_ret_slow);
+                                    if ret_hregs.is_empty() {
+                                        a.jmp(lbl_return_fast_leaf_stub);
+                                    } else {
+                                        a.lea_r_lbl(RSI, lbl_ret_dec);
+                                        a.jmp(lbl_return_fast_stub);
+                                    }
+                                }
+                            } else {
+                                a.cmp32_ri(RAX, 1);
+                                a.jcc(CC_E, pc_labels[e.end_pc as usize]);
+                                a.jcc(CC_A, lbl_t2_cold_bail);
+                            }
+                            if let Some(l) = lbl_t2_skip {
+                                a.bind(l);
+                            }
                         }
                     }
                     if pm2 { a.pmark(|| format!("F{}:{}:{}:L{}", func_name, ipc, finst_kind_name(&inst), prog.line_at(fid, ipc as u32))); }
@@ -87575,6 +87654,61 @@ mod fast_exec {
                                 None
                             };
                             let caller_bad = no_pass_reset || pass_bad_in[ipc];
+                            let pure_direct_cfid = direct_cfid.filter(|&cfid| {
+                                argc <= 4
+                                    && self.tier2.as_ref().is_some_and(|t2| t2.has_pure_direct(cfid))
+                            });
+                            if let Some(cfid) = pure_direct_cfid {
+                                let lbl_pfb = a.new_label();
+                                let emit_vs_gpr = |a: &mut Asm, dst_r: u8, vs: ValSrc| {
+                                    match vs {
+                                        ValSrc::Reg(r) | ValSrc::Local(r) => a.mov_rm(dst_r, R13, (r as i32) * 8),
+                                        ValSrc::Const(v) => emit_load_imm64(a, dst_r, v),
+                                        ValSrc::GlobalRo(g) => {
+                                            a.mov_rm(dst_r, R14, (g as i32) * 8);
+                                            a.cmp_rm(dst_r, R15, OFF_UNASSIGNED);
+                                            a.jcc(CC_E, lbl_pfb);
+                                        }
+                                        ValSrc::GlobalRw(rw) => {
+                                            a.mov_rm(dst_r, R15, OFF_GLOBALS_PTR);
+                                            a.mov_rm(dst_r, dst_r, (rw as i32) * 8);
+                                            a.cmp_rm(dst_r, R15, OFF_UNASSIGNED);
+                                            a.jcc(CC_E, lbl_pfb);
+                                        }
+                                    }
+                                };
+                                let gpr_args = [RSI, RDX, RCX, R8];
+                                let vs_arr = [
+                                    if argc >= 1 { Some(fwd_a.unwrap_or(ValSrc::Reg(arg_start))) } else { None },
+                                    if argc >= 2 { Some(fwd_b.unwrap_or(ValSrc::Reg(arg_start + 1))) } else { None },
+                                    if argc >= 3 { Some(fwd_c.unwrap_or(ValSrc::Reg(arg_start + 2))) } else { None },
+                                    if argc >= 4 { Some(fwd_d.unwrap_or(ValSrc::Reg(arg_start + 3))) } else { None },
+                                ];
+                                for k in 0..(argc as usize) {
+                                    emit_vs_gpr(&mut a, gpr_args[k], vs_arr[k].unwrap());
+                                }
+                                if cost_bit != 0 {
+                                    a.lea_r_disp(RAX, RBX, 1);
+                                    a.mov_mr(R15, OFF_OP, RAX);
+                                } else {
+                                    a.mov_mr(R15, OFF_OP, RBX);
+                                }
+                                a.mov_rr(RDI, R15);
+                                a.mov_rm(RAX, R15, OFF_SHARED);
+                                a.mov_rm(RAX, RAX, OFF_SH_T2_PURE);
+                                a.mov_rm(RAX, RAX, (cfid as i32) * 8);
+                                a.call_r(RAX);
+                                a.cmp_rm(RAX, R15, OFF_UNASSIGNED);
+                                a.jcc(CC_E, lbl_pfb);
+                                a.mov_rm(RBX, R15, OFF_OP);
+                                a.mov_rm(R12, R15, OFF_TARGET);
+                                emit_val_set(&mut a, R13, (ed as i32) * 8, RAX);
+                                if has_static_local && (ed as usize) < nlocals && ed < 64 {
+                                    a.btr_m64_i8(R15, OFF_LOCAL_STATIC, ed as u8);
+                                }
+                                a.jmp(pc_labels[next_pc]);
+                                a.bind(lbl_pfb);
+                            }
                             if let Some(va) = fwd_a {
                                 let slow = mk_slow!(bail_pc);
                                 let emit_vs_xmm = |a: &mut Asm, xmm: u8, vs: ValSrc| {
@@ -87989,8 +88123,36 @@ mod fast_exec {
                     cold.bind(p_lbl);
                     a.labels[p_lbl] = cold.labels[p_lbl];
                     pc_offs[pc_u32 as usize] = (cold.pos() as u32) | 0x8000_0000;
-                    cold.mov32_ri(RSI, pc_u32);
-                    cold.jmp(lbl_slow_dispatch);
+                    match finsts[pc_u32 as usize] {
+                        FInst::StoreLocal(lid, src) => {
+                            cold.mov_rm(RAX, R13, (src as i32) * 8);
+                            if lid != src {
+                                emit_val_inc(&mut cold, RAX);
+                                emit_val_set(&mut cold, R13, (lid as i32) * 8, RAX);
+                            }
+                            if has_static_local && lid < 64 {
+                                cold.btr_m64_i8(R15, OFF_LOCAL_STATIC, lid as u8);
+                            }
+                            cold.jmp(pc_labels[pc_u32 as usize + 1]);
+                        }
+                        FInst::LoadLocal(dst, src) | FInst::Mov(dst, src) => {
+                            cold.mov_rm(RAX, R13, (src as i32) * 8);
+                            if dst != src {
+                                emit_val_inc(&mut cold, RAX);
+                                emit_val_set(&mut cold, R13, (dst as i32) * 8, RAX);
+                            }
+                            cold.jmp(pc_labels[pc_u32 as usize + 1]);
+                        }
+                        FInst::LoadConst(dst, val) => {
+                            emit_load_imm64(&mut cold, RAX, val);
+                            emit_val_set(&mut cold, R13, (dst as i32) * 8, RAX);
+                            cold.jmp(pc_labels[pc_u32 as usize + 1]);
+                        }
+                        _ => {
+                            cold.mov32_ri(RSI, pc_u32);
+                            cold.jmp(lbl_slow_dispatch);
+                        }
+                    }
                 }
                 for &(lbl_false, else_pc) in all_cold_lc_exit.iter() {
                     if pm2 { cold.pmark(|| format!("F{}:cold_lc_exit:{}", func_name, else_pc)); }
@@ -88992,6 +89154,57 @@ mod fast_exec {
                     cold.lea_r_lbl(RDX, pc_labels[next_pc]);
                     cold.jmp(lbl_yield_direct);
                 }
+                if !t2_loops.is_empty() {
+                    cold.pmark(|| format!("F{}:t2_cold_bail", func_name));
+                    if let Some((l_nr, l_skip)) = t2_whole_nonret {
+                        cold.bind(l_nr);
+                        a.labels[l_nr] = cold.labels[l_nr];
+                        cold.test32_rr(RAX, RAX);
+                        cold.jcc(CC_E, l_skip);
+                    }
+                    cold.bind(lbl_t2_cold_bail);
+                    a.labels[lbl_t2_cold_bail] = cold.labels[lbl_t2_cold_bail];
+                    let lbl_t2_stop = cold.new_label();
+                    let lbl_t2_ret = cold.new_label();
+                    cold.cmp32_ri(RAX, 3);
+                    cold.jcc(CC_E, lbl_t2_ret);
+                    cold.jcc(CC_A, lbl_t2_stop);
+                    cold.mov_rm(RAX, R15, OFF_OUT_RESUME);
+                    cold.xor32_rr(RCX, RCX);
+                    cold.mov_mr(R15, OFF_OUT_RESUME, RCX);
+                    cold.mov_rm(R14, R15, OFF_SHARED);
+                    cold.mov_rm(R14, R14, OFF_SH_RO_GLOBALS);
+                    cold.jmp_r(RAX);
+
+                    cold.bind(lbl_t2_ret);
+                    cold.mov_rm(RAX, R15, OFF_OUT_RESUME);
+                    cold.xor32_rr(RCX, RCX);
+                    cold.mov_mr(R15, OFF_OUT_RESUME, RCX);
+                    cold.mov_rm(R14, R15, OFF_SHARED);
+                    cold.mov_rm(R14, R14, OFF_SH_RO_GLOBALS);
+                    cold.lea_r_lbl(RDX, lbl_t2_ret_slow);
+                    if ret_hregs.is_empty() {
+                        cold.jmp(lbl_return_fast_leaf_stub);
+                    } else {
+                        cold.lea_r_lbl(RSI, lbl_ret_dec);
+                        cold.jmp(lbl_return_fast_stub);
+                    }
+
+                    cold.bind(lbl_t2_ret_slow);
+                    a.labels[lbl_t2_ret_slow] = cold.labels[lbl_t2_ret_slow];
+                    cold.movzx32_m16(RSI, R15, OFF_OUT_RET);
+                    cold.cmp32_ri(RSI, 0xFFFF);
+                    let sk_rn = cold.jcc8_start(CC_NE);
+                    cold.mov32_ri(RSI, u32::MAX);
+                    cold.jcc8_end(sk_rn);
+                    cold.mov32_rm(RDX, R15, OFF_OUT_PC);
+                    cold.mov_rm(R14, R15, OFF_SHARED);
+                    cold.mov_rm(R14, R14, OFF_SH_RO_GLOBALS);
+                    cold.jmp(lbl_return_stub);
+
+                    cold.bind(lbl_t2_stop);
+                    cold.jmp(lbl_epilogue_nosave);
+                }
                 for &(lbl_neg, lbl_exh, lbl_keep, lbl_end) in all_cold_for_range.iter() {
                     if pm2 { cold.pmark(|| format!("F{}:cold_for_range", func_name)); }
                     cold.bind(lbl_neg);
@@ -89190,6 +89403,8031 @@ mod fast_exec {
                 if (self.call_meta[fid as usize].flags.fetch_or(2, std::sync::atomic::Ordering::AcqRel) & 1) != 0 {
                     self.call_meta[fid as usize].entry_ptr.store(self.mem as usize + entry_off, std::sync::atomic::Ordering::Release);
                 }
+            }
+        }
+
+        // ---- Tier-2 Native C (`gcc -O3 -march=native`) Disk-Cached `.so` Inner-Loop Super-Compiler -----
+        mod tier2_c {
+            use super::*;
+            use std::fmt::Write as FmtWrite;
+            use std::sync::atomic::{AtomicU64, Ordering};
+
+            const T2_VERSION: &str = "T2C_V30_FASTWHILE_PROD";
+            static T2_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+
+            extern "C" {
+                fn dlopen(filename: *const u8, flags: i32) -> *mut u8;
+                fn dlsym(handle: *mut u8, symbol: *const u8) -> *mut u8;
+                fn dlclose(handle: *mut u8) -> i32;
+            }
+            const RTLD_NOW: i32 = 2;
+
+            pub fn is_enabled() -> bool {
+                std::env::var("TFWR_T2").map(|v| v != "0").unwrap_or(true)
+            }
+
+            fn debug_level() -> u32 {
+                std::env::var("TFWR_T2_DEBUG")
+                    .ok()
+                    .and_then(|s| s.parse::<u32>().ok())
+                    .unwrap_or(0)
+            }
+
+            fn debug_on() -> bool {
+                debug_level() > 0
+            }
+
+            fn max_loop_insts() -> usize {
+                std::env::var("TFWR_T2_MAX_LOOP")
+                    .ok()
+                    .and_then(|s| s.parse::<usize>().ok())
+                    .filter(|&v| v >= 8)
+                    .unwrap_or(260)
+            }
+
+            fn max_loops() -> usize {
+                std::env::var("TFWR_T2_MAX_LOOPS")
+                    .ok()
+                    .and_then(|s| s.parse::<usize>().ok())
+                    .filter(|&v| v >= 1)
+                    .unwrap_or(48)
+            }
+
+            fn max_total_insts() -> usize {
+                std::env::var("TFWR_T2_MAX_TOTAL")
+                    .ok()
+                    .and_then(|s| s.parse::<usize>().ok())
+                    .filter(|&v| v >= 64)
+                    .unwrap_or(3200)
+            }
+
+            fn opt_flag_str() -> &'static str {
+                match std::env::var("TFWR_T2_OPT").as_deref() {
+                    Ok("O3") => "-O3",
+                    Ok("Os") => "-Os",
+                    _ => "-O2",
+                }
+            }
+
+            #[repr(C)]
+            pub struct T2LoopDesc {
+                pub fid: u32,
+                pub start_pc: u32,
+                pub end_pc: u32,
+                pub bail_pcs: *const u32,
+                pub bail_pcs_len: u32,
+                pub flags: u32,
+                pub fn_ptr: usize,
+            }
+
+            pub struct T2Entry {
+                pub start_pc: u32,
+                pub end_pc: u32,
+                pub slot_idx: u32,
+                pub has_se: bool,
+                pub is_whole_fn: bool,
+                pub allow_multi_drone: bool,
+                pub bail_pcs: Box<[u32]>,
+            }
+
+            extern "C" fn t2_h_pc_ptr(ctx: *mut JitCtx, pc: u32) -> *const u8 {
+                unsafe {
+                    let c = &*ctx;
+                    let sh = &*c.shared;
+                    (*sh.jit).pc_ptr(&*sh.prog, c.fid, pc)
+                }
+            }
+
+            extern "C" fn t2_h_push_iter_range(ctx: *mut JitCtx, cur: f64, stop: f64, step: f64) {
+                unsafe {
+                    let c = &mut *ctx;
+                    let drone = &mut *c.drone;
+                    drone.iters.push(FIter::Range { cur, stop, step });
+                    sync_top_iter(c, drone);
+                }
+            }
+
+            extern "C" fn t2_h_push_iter_seq(ctx: *mut JitCtx, seq_v: u64, idx: usize) {
+                unsafe {
+                    let c = &mut *ctx;
+                    let drone = &mut *c.drone;
+                    val_inc(seq_v);
+                    if (seq_v & TAG_MASK) == TAG_LIST {
+                        drone.iters.push(FIter::List { list_val: seq_v, idx });
+                    } else if is_pair2(seq_v) {
+                        drone.iters.push(FIter::Pair2 { val: seq_v, idx });
+                    } else {
+                        drone.iters.push(FIter::Tuple { tup_val: seq_v, idx });
+                    }
+                    sync_top_iter(c, drone);
+                }
+            }
+
+            extern "C" fn t2_h_push_iter_slice(ctx: *mut JitCtx, seq_v: u64, idx: usize, end: usize) {
+                unsafe {
+                    let c = &mut *ctx;
+                    let drone = &mut *c.drone;
+                    val_inc(seq_v);
+                    if (seq_v & TAG_MASK) == TAG_LIST {
+                        drone.iters.push(FIter::ListSlice { list_val: seq_v, idx, end });
+                    } else {
+                        drone.iters.push(FIter::TupleSlice { tup_val: seq_v, idx, end });
+                    }
+                    sync_top_iter(c, drone);
+                }
+            }
+
+            extern "C" fn t2_h_push_iter_slice_buf(ctx: *mut JitCtx, buf: *const u64, idx: usize, len: usize) {
+                unsafe {
+                    let c = &mut *ctx;
+                    let drone = &mut *c.drone;
+                    let sl = std::slice::from_raw_parts(buf, len);
+                    let list_val = FList::new_from_slice_imm(&drone.cow_ctx, sl);
+                    drone.iters.push(FIter::List { list_val, idx });
+                    sync_top_iter(c, drone);
+                }
+            }
+
+            extern "C" fn t2_h_list_copy(ctx: *mut JitCtx, src: u64, max_cost: i64) -> JitValCost {
+                unsafe {
+                    let c = &mut *ctx;
+                    let drone = &mut *c.drone;
+                    let tag = src & TAG_MASK;
+                    if tag == TAG_LIST {
+                        let l = as_list(src);
+                        let fv = l.read(&drone.cow_ctx);
+                        let n = fv.len;
+                        let cost = 1 + n as i64;
+                        if n <= 100000 && cost <= max_cost {
+                            let sl = fv.as_slice();
+                            let v = if l.cow.is_null() && (l.flags & LIST_HAS_HEAP) == 0 {
+                                FList::new_from_slice_imm(&drone.cow_ctx, sl)
+                            } else {
+                                let mut items = Vec::with_capacity(n);
+                                for &x in sl {
+                                    val_inc(x);
+                                    items.push(x);
+                                }
+                                FList::new_val(&drone.cow_ctx, FVec::from_vec_owned(items))
+                            };
+                            return JitValCost(v, cost);
+                        }
+                    } else if tag == TAG_TUPLE {
+                        let sl = tuple_elems((src & PTR_MASK) as *const FTuple);
+                        let n = sl.len();
+                        let cost = 1 + n as i64;
+                        if n <= 100000 && cost <= max_cost {
+                            let mut items = Vec::with_capacity(n);
+                            for &x in sl {
+                                val_inc(x);
+                                items.push(x);
+                            }
+                            let v = FList::new_val(&drone.cow_ctx, FVec::from_vec_owned(items));
+                            return JitValCost(v, cost);
+                        }
+                    }
+                    JitValCost(VAL_UNASSIGNED, 0)
+                }
+            }
+
+            /// Execute a cold read SE inline when strictly leading and !pass_rec-recording (`*cell_cur_bad_ptr != 0`).
+            /// Returns 1 on success (wrote `*out_val`, updated `ctx.op`, `ctx.resumes`, `ctx.can_inline`), 0 to bail at `pc`.
+            extern "C" fn t2_h_do_read_inline(ctx: *mut JitCtx, bidx: u32, arg0: u64, out_val: *mut u64) -> u32 {
+                unsafe {
+                    let c = &mut *ctx;
+                    let sh = &*c.shared;
+                    let sim = &mut *sh.sim;
+                    let drone = &mut *c.drone;
+                    let op = c.op;
+                    if c.can_inline == 0
+                        || *c.cell_cur_bad_ptr == 0
+                        || c.has_wait != 0
+                        || sh.fast_sim == 0
+                        || sim.paused
+                        || op >= c.peer_min
+                        || op + 1 > c.target
+                    {
+                        return 0;
+                    }
+                    let di = drone.drone_id;
+                    let b = bidx as u8;
+                    let (kind, arg): (u8, u8) = match b {
+                        B_MEASURE => {
+                            let a = if arg0 == VAL_NONE {
+                                255u8
+                            } else if (arg0 & IMM_TAG_MASK) == IMM_DIR && (arg0 & 0xff) < 4 {
+                                (arg0 & 0xff) as u8
+                            } else {
+                                return 0;
+                            };
+                            (6, a)
+                        }
+                        B_CAN_MOVE => {
+                            if (arg0 & IMM_TAG_MASK) != IMM_DIR || (arg0 & 0xff) >= 4 {
+                                return 0;
+                            }
+                            (7, (arg0 & 0xff) as u8)
+                        }
+                        B_MAX_DRONES => {
+                            let g_cur = &mut *c.g_cur;
+                            if op != *g_cur {
+                                sim.add_ops_i64(op - *g_cur);
+                            }
+                            let v = val_num(sim.max_drones() as f64);
+                            let new_op = op + 1;
+                            let new_g = if new_op >= c.peer_min {
+                                c.can_inline = 0;
+                                new_op - c.peer_eq_lo as i64
+                            } else {
+                                new_op
+                            };
+                            if new_g != *g_cur {
+                                sim.add_ops_i64(new_g - *g_cur);
+                                *g_cur = new_g;
+                            }
+                            add_power_ops(sim, new_op - drone.last);
+                            drone.last = new_op;
+                            c.op = new_op;
+                            c.resumes = 0;
+                            *out_val = v;
+                            return 1;
+                        }
+                        _ => return 0,
+                    };
+                    let g_cur = &mut *c.g_cur;
+                    if op != *g_cur {
+                        sim.add_ops_i64(op - *g_cur);
+                        *g_cur = op;
+                    }
+                    let v = read_now64(sim, di, kind, arg);
+                    let new_op = op + 1;
+                    let new_g = if new_op >= c.peer_min {
+                        c.can_inline = 0;
+                        new_op - c.peer_eq_lo as i64
+                    } else {
+                        new_op
+                    };
+                    if new_g != *g_cur {
+                        sim.add_ops_i64(new_g - *g_cur);
+                        *g_cur = new_g;
+                    }
+                    add_power_ops(sim, new_op - drone.last);
+                    drone.last = new_op;
+                    c.op = new_op;
+                    c.resumes = 0;
+                    *out_val = v;
+                    1
+                }
+            }
+
+            /// Execute an action SE (`B_MOVE`, `B_PLANT`, `B_HARVEST`, `B_SWAP`, `B_TILL`) when `can_inline == 1 && op < peer_min && has_sleepers == 0`.
+            /// Writes result to `*out_val` (never touches `regs[]`).
+            /// Returns: 0 = committed & stay in C, 1 = committed & STOP_YIELD_READY/STOP_ERR set for `next_pc`, 2 = bail to `pc` (no mutation).
+            extern "C" fn t2_h_do_action_inline(
+                ctx: *mut JitCtx,
+                bidx: u32,
+                arg0: u64,
+                next_pc: u32,
+                out_val: *mut u64,
+            ) -> u32 {
+                unsafe {
+                    let c = &mut *ctx;
+                    let sh = &*c.shared;
+                    let sim = &mut *sh.sim;
+                    let drone = &mut *c.drone;
+                    let op = c.op;
+                    if c.can_inline != 1 || op >= c.peer_min || c.has_sleepers != 0 || sim.paused {
+                        return 2;
+                    }
+                    let di = drone.drone_id;
+                    let b = bidx as u8;
+                    let g_cur = &mut *c.g_cur;
+                    let old_od = sim.op_duration;
+                    let (ret_val, mut ops_i, may_enq_timer): (u64, i64, bool) = match b {
+                        B_MOVE => {
+                            if (arg0 & IMM_TAG_MASK) != IMM_DIR || (arg0 & 0xff) >= 4 {
+                                return 2;
+                            }
+                            let dir = (arg0 & 0xff) as u8;
+                            if op != *g_cur {
+                                sim.add_ops_i64(op - *g_cur);
+                                *g_cur = op;
+                            }
+                            if drone.pass_rec {
+                                drone.cell_cur.bad = true;
+                            }
+                            let (r, oc) = if sim.fast_dino_move_ok {
+                                sim.drone_move_dino_fast(di, dir)
+                            } else {
+                                sim.drone_move_i64(di, dir)
+                            };
+                            (val_bool(r), oc, true)
+                        }
+                        B_PLANT => {
+                            if (arg0 & IMM_TAG_MASK) != IMM_CONST || ((arg0 >> 16) & 0xff) as u8 != NS_ENTITIES {
+                                return 2;
+                            }
+                            let eid = (arg0 & 0xffff) as u16;
+                            if (eid as usize) >= ENTITIES.len() {
+                                return 2;
+                            }
+                            if op != *g_cur {
+                                sim.add_ops_i64(op - *g_cur);
+                                *g_cur = op;
+                            }
+                            if drone.pass_rec {
+                                drone.cell_cur.bad = true;
+                            }
+                            let r = if ((CAN_BE_PLANTED_MASK >> eid) & 1) != 0 {
+                                let code = sim.drone_plant_idx_code(di, eid as usize);
+                                if code > 1 {
+                                    *out_val = VAL_NONE;
+                                    return jit_do_action_err_cold(c, drone, next_pc, Sim::drone_plant_err_code(eid as usize, code));
+                                }
+                                code != 0
+                            } else {
+                                false
+                            };
+                            (val_bool(r), if r { 200 } else { 1 }, true)
+                        }
+                        B_HARVEST => {
+                            if op != *g_cur {
+                                sim.add_ops_i64(op - *g_cur);
+                                *g_cur = op;
+                            }
+                            if drone.pass_rec {
+                                drone.cell_cur.bad = true;
+                            }
+                            let r = sim.drone_harvest(di);
+                            (val_bool(r), if r { 200 } else { 1 }, true)
+                        }
+                        B_TILL => {
+                            if op != *g_cur {
+                                sim.add_ops_i64(op - *g_cur);
+                                *g_cur = op;
+                            }
+                            if drone.pass_rec {
+                                drone.cell_cur.bad = true;
+                            }
+                            sim.drone_till(di);
+                            (VAL_NONE, 200, true)
+                        }
+                        B_SWAP => {
+                            if (arg0 & IMM_TAG_MASK) != IMM_DIR || (arg0 & 0xff) >= 4 {
+                                return 2;
+                            }
+                            let dir = (arg0 & 0xff) as u8;
+                            if op != *g_cur {
+                                sim.add_ops_i64(op - *g_cur);
+                                *g_cur = op;
+                            }
+                            if drone.pass_rec {
+                                drone.cell_cur.bad = true;
+                            }
+                            let (x, y) = sim.dpos(di);
+                            let r = sim.swap(x, y, dir);
+                            if !r {
+                                swap_warn_cold(sim, x, y, dir);
+                            }
+                            (val_bool(r), if r { 200 } else { 1 }, true)
+                        }
+                        _ => return 2,
+                    };
+                    if sh.fast_sim == 0 && sim.tweak.compute != 1.0 && ops_i > 1 {
+                        ops_i = scale_action_ops_cold(sim, ops_i);
+                    }
+                    let new_op = op + ops_i;
+                    add_power_ops(sim, new_op - drone.last);
+                    drone.last = new_op;
+                    *out_val = ret_val;
+                    c.op = new_op;
+                    c.resumes = 0;
+                    let sh_mut = &mut *(c.shared as *mut JitShared);
+                    if new_op <= c.target && new_op < c.peer_min && !sim.paused && sim.op_duration == old_od {
+                        sim.add_ops_i64(ops_i);
+                        *g_cur = new_op;
+                        if sh_mut.timer_dirtied == 0
+                            && ((may_enq_timer && sim.timers.peek_prio() <= sh_mut.stop_time)
+                                || sim.finished
+                                || sim.has_error
+                                || sim.fork_hit
+                                || sim.error.is_some()
+                                || sim.until_at.is_some())
+                        {
+                            sh_mut.timer_dirtied = 1;
+                        }
+                        return 0;
+                    }
+                    let rp = t2_h_pc_ptr(ctx, next_pc);
+                    jit_do_action_cross_target_inline(c, sh, sim, drone, g_cur, old_od, ops_i, new_op, next_pc, rp, may_enq_timer)
+                }
+            }
+
+            #[repr(C)]
+            struct T2Helpers {
+                drop_cold: extern "C" fn(u64),
+                mk_tuple2: extern "C" fn(u64, u64, *mut FastDrone) -> u64,
+                mk_tuple3: extern "C" fn(*mut JitCtx, u64, u64, u64) -> u64,
+                mk_tuple4: extern "C" fn(*mut JitCtx, u64, u64, u64, u64) -> u64,
+                mk_tuple_n: extern "C" fn(*mut JitCtx, u32, u32) -> u64,
+                mk_list: extern "C" fn(*mut JitCtx, u32, u32) -> u64,
+                mk_map_empty: extern "C" fn(*mut JitCtx, u32) -> u64,
+                unpack_n: extern "C" fn(*mut JitCtx, u64, u32, u32) -> i32,
+                seq_get_fast: extern "C" fn(*mut JitCtx, u64, u64) -> u64,
+                dict_get: extern "C" fn(*mut JitCtx, u64, u64) -> JitValCost,
+                list_set_eq: extern "C" fn(*mut JitCtx, u64, u64, u64) -> i64,
+                dict_set_eq: extern "C" fn(*mut JitCtx, u64, u64, u64) -> i64,
+                dict_set_add: extern "C" fn(*mut JitCtx, u64, u64, u64) -> i64,
+                dict_set_sub: extern "C" fn(*mut JitCtx, u64, u64, u64) -> i64,
+                setidx_aug: extern "C" fn(*mut JitCtx, u64, u64, u64, u32) -> i64,
+                in_fast: extern "C" fn(*mut JitCtx, u64, u64) -> i64,
+                list_append: extern "C" fn(*mut JitCtx, u64, u64) -> u32,
+                list_pop0: extern "C" fn(*mut JitCtx, u64) -> u64,
+                set_add: extern "C" fn(*mut JitCtx, u64, u64) -> i64,
+                len_cow: extern "C" fn(*mut JitCtx, u64) -> u64,
+                eq_fast: extern "C" fn(u64, u64) -> i64,
+                cmp_fast: extern "C" fn(u64, u64) -> i64,
+                pc_ptr: extern "C" fn(*mut JitCtx, u32) -> *const u8,
+                advance_frame: extern "C" fn(*mut JitShared, i64, i64, i64) -> i64,
+                push_iter_range: extern "C" fn(*mut JitCtx, f64, f64, f64),
+                push_iter_seq: extern "C" fn(*mut JitCtx, u64, usize),
+                push_iter_slice: extern "C" fn(*mut JitCtx, u64, usize, usize),
+                push_iter_slice_buf: extern "C" fn(*mut JitCtx, *const u64, usize, usize),
+                list_copy: extern "C" fn(*mut JitCtx, u64, i64) -> JitValCost,
+                do_read_inline: extern "C" fn(*mut JitCtx, u32, u64, *mut u64) -> u32,
+                do_action_inline: extern "C" fn(*mut JitCtx, u32, u64, u32, *mut u64) -> u32,
+            }
+
+            static HELPERS: T2Helpers = T2Helpers {
+                drop_cold: jit_helper_drop_cold,
+                mk_tuple2: jit_mk_tuple2,
+                mk_tuple3: jit_mk_tuple3_reg,
+                mk_tuple4: jit_mk_tuple4_reg,
+                mk_tuple_n: jit_mk_tuple_n,
+                mk_list: jit_mk_list,
+                mk_map_empty: jit_mk_map_empty,
+                unpack_n: jit_unpack_n,
+                seq_get_fast: jit_seq_get_fast,
+                dict_get: jit_dict_get,
+                list_set_eq: jit_list_set_eq,
+                dict_set_eq: jit_dict_set_eq,
+                dict_set_add: jit_dict_set_add,
+                dict_set_sub: jit_dict_set_sub,
+                setidx_aug: jit_setidx_aug_c,
+                in_fast: jit_in_fast,
+                list_append: jit_list_append,
+                list_pop0: jit_list_pop0,
+                set_add: jit_set_add,
+                len_cow: jit_len_cow,
+                eq_fast: jit_eq_fast,
+                cmp_fast: jit_cmp_fast,
+                pc_ptr: t2_h_pc_ptr,
+                advance_frame: jit_advance_frame,
+                push_iter_range: t2_h_push_iter_range,
+                push_iter_seq: t2_h_push_iter_seq,
+                push_iter_slice: t2_h_push_iter_slice,
+                push_iter_slice_buf: t2_h_push_iter_slice_buf,
+                list_copy: t2_h_list_copy,
+                do_read_inline: t2_h_do_read_inline,
+                do_action_inline: t2_h_do_action_inline,
+            };
+
+            struct LayoutInfo {
+                off_drone_tup_uid: i32,
+                off_drone_id: i32,
+                off_drone_last: i32,
+                off_drone_pure_active: i32,
+                off_map_slots: i32,
+                off_map_index64: i32,
+                off_map_live_len: i32,
+                off_map_version: i32,
+                off_map_flags: i32,
+                off_map_cow: i32,
+                off_pools_n_tup2: i32,
+                off_pools_tup2: i32,
+                off_pools_n_tup3: i32,
+                off_pools_tup3: i32,
+                off_pools_n_lists: i32,
+                off_pools_lists: i32,
+                off_other_kind_tag: i32,
+                tag_bound_method: u8,
+                off_bm_bidx: i32,
+                off_bm_obj: i32,
+                // Sim & Dino layout offsets
+                off_sim_cur_time: i32,
+                off_sim_op_dur: i32,
+                off_sim_used_power: i32,
+                off_sim_paused: i32,
+                off_sim_wx: i32,
+                off_sim_wy: i32,
+                off_sim_items: i32,
+                off_sim_unlock_fast: i32,
+                off_sim_mdo_tag: i32,
+                mdo_none_tag: u32,
+                can_fast_md: bool,
+                off_sim_cells_ptr: i32,
+                off_sim_drone_xy: i32,
+                off_sim_drones_ptr: i32,
+                off_sim_fast_move_ok: i32,
+                off_sim_fast_maze_ok: i32,
+                off_sim_fast_dino_move_ok: i32,
+                off_sim_maze_treasures_ptr: i32,
+                off_sim_ents_ptr: i32,
+                off_sim_ent_extras_ptr: i32,
+                ent_extra_stride: i32,
+                off_extra_myst: i32,
+                off_opt_e_idx: i32,
+                off_opt_e_gen: i32,
+                can_fast_opt_e: bool,
+                opt_drone_stride: usize,
+                off_opt_x: i32,
+                off_opt_y: i32,
+                off_opt_dino: i32,
+                off_sim_hedge_cells: i32,
+                off_sim_dino_or_apple: i32,
+                off_sim_pending_water: i32,
+                off_sim_da_bits_ptr: i32,
+                off_sim_rv_sa: i32,
+                off_sim_rv_inext: i32,
+                off_sim_rv_inextp: i32,
+                off_sim_crn_rngs_len: i32,
+                off_dino_target: i32,
+                off_dino_target_xy: i32,
+                off_dino_target_next_xy: i32,
+                off_dino_ops: i32,
+                off_dino_snake_wx: i32,
+                off_dino_snake_wy: i32,
+                off_dino_tail_head: i32,
+                off_dino_tail_len: i32,
+                off_dino_tail_has_ov: i32,
+                off_dino_tail_ring: i32,
+                off_ring_e: i32,
+                off_ring_ci: i32,
+                can_fast_dino: bool,
+                n_items: usize,
+            }
+
+            fn compute_layout() -> Option<LayoutInfo> {
+                if std::mem::size_of::<GridCell>() != 24
+                    || std::mem::offset_of!(GridCell, water_volume) != 8
+                    || std::mem::offset_of!(GridCell, ground) != 20
+                    || std::mem::offset_of!(GridCell, wall_bits) != 21
+                    || std::mem::offset_of!(GridCell, ent_so_idx) != 22
+                    || std::mem::offset_of!(GridCell, ent_flags) != 23
+                {
+                    return None;
+                }
+                let (off_vr_ptr, _, _) = vec_offsets_for::<u64>()?;
+                let (off_vd_ptr, _, _) = vec_offsets_for::<Option<Drone>>()?;
+                let (off_ve_ptr, _, _) = vec_offsets_for::<Ent>()?;
+                let (off_vx_ptr, _, _) = vec_offsets_for::<EntExtra>()?;
+                let off_map_data = std::mem::offset_of!(FMap, data) as i32;
+                let sample_bm = FOther { rc: 1, kind: FOtherKind::BoundMethod { bidx: B_APPEND, is_free: false, obj: VAL_NONE } };
+                let bm_base = &sample_bm as *const FOther as usize;
+                let off_other_kind_tag = (&sample_bm.kind as *const FOtherKind as usize - bm_base) as i32;
+                let tag_bound_method = unsafe { *(&sample_bm.kind as *const FOtherKind as *const u8) };
+                let (off_bm_bidx, off_bm_obj) = match &sample_bm.kind {
+                    FOtherKind::BoundMethod { bidx, obj, .. } => (
+                        (bidx as *const u8 as usize - bm_base) as i32,
+                        (obj as *const u64 as usize - bm_base) as i32,
+                    ),
+                    _ => return None,
+                };
+                drop(sample_bm);
+
+                let (off_opt_e_idx, off_opt_e_gen, can_fast_opt_e) = if std::mem::size_of::<Option<E>>() == 8 {
+                    let wn: [u32; 2] = unsafe { std::mem::transmute_copy(&Option::<E>::None) };
+                    let ws: [u32; 2] = unsafe { std::mem::transmute_copy(&Some(E(0x1122_3344, std::num::NonZeroU32::new(0x5566_7788).unwrap()))) };
+                    if ws[0] == 0x1122_3344 && ws[1] == 0x5566_7788 && wn[1] == 0 {
+                        (0i32, 4i32, true)
+                    } else if ws[1] == 0x1122_3344 && ws[0] == 0x5566_7788 && wn[0] == 0 {
+                        (4i32, 0i32, true)
+                    } else {
+                        (0, 0, false)
+                    }
+                } else {
+                    (0, 0, false)
+                };
+
+                let off_sim_mdo = std::mem::offset_of!(Sim, max_drones_override) as i32;
+                let (off_sim_mdo_tag, mdo_none_tag, can_fast_md) = if std::mem::size_of::<Option<i32>>() == 8 {
+                    let w_n: [u32; 2] = unsafe { std::mem::transmute_copy(&Option::<i32>::None) };
+                    let w_0: [u32; 2] = unsafe { std::mem::transmute_copy(&Some(0i32)) };
+                    let w_1: [u32; 2] = unsafe { std::mem::transmute_copy(&Some(1i32)) };
+                    if w_0[0] == w_1[0] && w_n[0] != w_0[0] {
+                        (off_sim_mdo, w_n[0], true)
+                    } else if w_0[1] == w_1[1] && w_n[1] != w_0[1] {
+                        (off_sim_mdo + 4, w_n[1], true)
+                    } else {
+                        (0, 0, false)
+                    }
+                } else {
+                    (0, 0, false)
+                };
+
+                let opt_drone_stride = std::mem::size_of::<Option<Drone>>();
+                let (off_opt_x, off_opt_y, off_opt_dino) = {
+                    let sample_opt: Option<Drone> = Some(Drone {
+                        x: 0, y: 0, drone_id: 0, uid: 0, flight_height: 0,
+                        hat: create_hat("straw_hat", true), ac_mut: false,
+                    });
+                    let base = &sample_opt as *const Option<Drone> as usize;
+                    let dr = sample_opt.as_ref().unwrap();
+                    (
+                        (&dr.x as *const i32 as usize - base) as i32,
+                        (&dr.y as *const i32 as usize - base) as i32,
+                        (&dr.hat.dino as *const Option<Box<DinosaurHat>> as usize - base) as i32,
+                    )
+                };
+                let (off_sim_crn_rngs_len, has_vcrn) = match vec_offsets_for::<SysRandom>() {
+                    Some((_, vl, _)) => (std::mem::offset_of!(Sim, crn_rngs) as i32 + vl, true),
+                    None => (0, false),
+                };
+                let (off_ring_e, off_ring_ci, ok_ring) = if std::mem::size_of::<(E, u16)>() == 12 {
+                    let sample_r: (E, u16) = (DUMMY_E, 0);
+                    let b = &sample_r as *const (E, u16) as usize;
+                    (
+                        (&sample_r.0 as *const E as usize - b) as i32,
+                        (&sample_r.1 as *const u16 as usize - b) as i32,
+                        true,
+                    )
+                } else {
+                    (0, 0, false)
+                };
+                let ok_dino_box = std::mem::size_of::<Option<Box<DinosaurHat>>>() == 8
+                    && unsafe { std::mem::transmute::<Option<Box<DinosaurHat>>, usize>(None) } == 0;
+                let ok_e_raw = {
+                    let se = E(0x1122_3344, std::num::NonZeroU32::new(0x5566_7788).unwrap());
+                    std::mem::size_of::<E>() == 8
+                        && std::mem::size_of::<Option<E>>() == 8
+                        && unsafe {
+                            std::mem::transmute_copy::<E, u64>(&se) == std::mem::transmute_copy::<Option<E>, u64>(&Some(se))
+                        }
+                };
+                let off_dino_tail = std::mem::offset_of!(DinosaurHat, tail) as i32;
+                let can_fast_dino = can_fast_opt_e && has_vcrn && ok_ring && ok_dino_box && ok_e_raw;
+
+                Some(LayoutInfo {
+                    off_drone_tup_uid: std::mem::offset_of!(FastDrone, tup_uid) as i32,
+                    off_drone_id: std::mem::offset_of!(FastDrone, drone_id) as i32,
+                    off_drone_last: std::mem::offset_of!(FastDrone, last) as i32,
+                    off_drone_pure_active: std::mem::offset_of!(FastDrone, pure_active) as i32,
+                    off_map_slots: off_map_data + std::mem::offset_of!(FMapData, slots) as i32,
+                    off_map_index64: off_map_data + std::mem::offset_of!(FMapData, index64) as i32,
+                    off_map_live_len: off_map_data + std::mem::offset_of!(FMapData, live_len) as i32,
+                    off_map_version: off_map_data + std::mem::offset_of!(FMapData, version) as i32,
+                    off_map_flags: off_map_data + std::mem::offset_of!(FMapData, flags) as i32,
+                    off_map_cow: std::mem::offset_of!(FMap, cow) as i32,
+                    off_pools_n_tup2: std::mem::offset_of!(TlsPools, n_tup2) as i32,
+                    off_pools_tup2: std::mem::offset_of!(TlsPools, tup2) as i32,
+                    off_pools_n_tup3: std::mem::offset_of!(TlsPools, n_tup3) as i32,
+                    off_pools_tup3: std::mem::offset_of!(TlsPools, tup3) as i32,
+                    off_pools_n_lists: std::mem::offset_of!(TlsPools, n_lists) as i32,
+                    off_pools_lists: std::mem::offset_of!(TlsPools, lists) as i32,
+                    off_other_kind_tag,
+                    tag_bound_method,
+                    off_bm_bidx,
+                    off_bm_obj,
+                    off_sim_cur_time: std::mem::offset_of!(Sim, current_time) as i32,
+                    off_sim_op_dur: std::mem::offset_of!(Sim, op_duration) as i32,
+                    off_sim_used_power: std::mem::offset_of!(Sim, used_power) as i32,
+                    off_sim_paused: std::mem::offset_of!(Sim, paused) as i32,
+                    off_sim_wx: std::mem::offset_of!(Sim, wx) as i32,
+                    off_sim_wy: std::mem::offset_of!(Sim, wy) as i32,
+                    off_sim_items: std::mem::offset_of!(Sim, items) as i32,
+                    off_sim_unlock_fast: std::mem::offset_of!(Sim, unlock_fast) as i32,
+                    off_sim_mdo_tag,
+                    mdo_none_tag,
+                    can_fast_md,
+                    off_sim_cells_ptr: std::mem::offset_of!(Sim, cells_ptr) as i32,
+                    off_sim_drone_xy: std::mem::offset_of!(Sim, drone_xy) as i32,
+                    off_sim_drones_ptr: std::mem::offset_of!(Sim, drones) as i32 + off_vd_ptr,
+                    off_sim_fast_move_ok: std::mem::offset_of!(Sim, fast_move_ok) as i32,
+                    off_sim_fast_maze_ok: std::mem::offset_of!(Sim, fast_maze_ok) as i32,
+                    off_sim_fast_dino_move_ok: std::mem::offset_of!(Sim, fast_dino_move_ok) as i32,
+                    off_sim_maze_treasures_ptr: std::mem::offset_of!(Sim, maze_treasures_ptr) as i32,
+                    off_sim_ents_ptr: std::mem::offset_of!(Sim, ents) as i32 + off_ve_ptr,
+                    off_sim_ent_extras_ptr: std::mem::offset_of!(Sim, ent_extras) as i32 + off_vx_ptr,
+                    ent_extra_stride: std::mem::size_of::<EntExtra>() as i32,
+                    off_extra_myst: std::mem::offset_of!(EntExtra, mysterious_number) as i32,
+                    off_opt_e_idx,
+                    off_opt_e_gen,
+                    can_fast_opt_e,
+                    opt_drone_stride,
+                    off_opt_x,
+                    off_opt_y,
+                    off_opt_dino,
+                    off_sim_hedge_cells: std::mem::offset_of!(Sim, hedge_cells) as i32,
+                    off_sim_dino_or_apple: std::mem::offset_of!(Sim, dino_or_apple) as i32,
+                    off_sim_pending_water: std::mem::offset_of!(Sim, pending_water_draws) as i32,
+                    off_sim_da_bits_ptr: std::mem::offset_of!(Sim, da_bits) as i32 + off_vr_ptr,
+                    off_sim_rv_sa: std::mem::offset_of!(Sim, random_various) as i32 + std::mem::offset_of!(SysRandom, seed_array) as i32,
+                    off_sim_rv_inext: std::mem::offset_of!(Sim, random_various) as i32 + std::mem::offset_of!(SysRandom, inext) as i32,
+                    off_sim_rv_inextp: std::mem::offset_of!(Sim, random_various) as i32 + std::mem::offset_of!(SysRandom, inextp) as i32,
+                    off_sim_crn_rngs_len,
+                    off_dino_target: std::mem::offset_of!(DinosaurHat, target) as i32,
+                    off_dino_target_xy: std::mem::offset_of!(DinosaurHat, target_xy) as i32,
+                    off_dino_target_next_xy: std::mem::offset_of!(DinosaurHat, target_next_xy) as i32,
+                    off_dino_ops: std::mem::offset_of!(DinosaurHat, ops) as i32,
+                    off_dino_snake_wx: std::mem::offset_of!(DinosaurHat, snake_wx) as i32,
+                    off_dino_snake_wy: std::mem::offset_of!(DinosaurHat, snake_wy) as i32,
+                    off_dino_tail_head: off_dino_tail + std::mem::offset_of!(DinoTail, head) as i32,
+                    off_dino_tail_len: off_dino_tail + std::mem::offset_of!(DinoTail, len) as i32,
+                    off_dino_tail_has_ov: off_dino_tail + std::mem::offset_of!(DinoTail, has_overflow) as i32,
+                    off_dino_tail_ring: off_dino_tail + std::mem::offset_of!(DinoTail, ring) as i32,
+                    off_ring_e,
+                    off_ring_ci,
+                    can_fast_dino,
+                    n_items: ITEM_NAMES.len(),
+                })
+            }
+
+            impl LayoutInfo {
+                fn hash(&self) -> u64 {
+                    let mut h = run_cache::H::new();
+                    for v in [
+                        self.off_drone_tup_uid, self.off_drone_id, self.off_drone_last, self.off_drone_pure_active,
+                        self.off_map_slots, self.off_map_index64, self.off_map_live_len,
+                        self.off_map_version, self.off_map_flags, self.off_map_cow,
+                        self.off_pools_n_tup2, self.off_pools_tup2,
+                        self.off_pools_n_tup3, self.off_pools_tup3,
+                        self.off_pools_n_lists, self.off_pools_lists,
+                        self.off_other_kind_tag, self.tag_bound_method as i32, self.off_bm_bidx, self.off_bm_obj,
+                        self.off_sim_cur_time, self.off_sim_op_dur, self.off_sim_used_power,
+                        self.off_sim_paused, self.off_sim_wx, self.off_sim_wy,
+                        self.off_sim_items, self.off_sim_unlock_fast, self.off_sim_mdo_tag,
+                        self.mdo_none_tag as i32, self.can_fast_md as i32,
+                        self.off_sim_cells_ptr, self.off_sim_drone_xy, self.off_sim_drones_ptr,
+                        self.off_sim_fast_move_ok, self.off_sim_fast_maze_ok, self.off_sim_fast_dino_move_ok,
+                        self.off_sim_maze_treasures_ptr, self.off_sim_ents_ptr, self.off_sim_ent_extras_ptr,
+                        self.ent_extra_stride, self.off_extra_myst, self.off_opt_e_idx, self.off_opt_e_gen,
+                        self.can_fast_opt_e as i32, self.opt_drone_stride as i32,
+                        self.off_opt_x, self.off_opt_y, self.off_opt_dino,
+                        self.off_sim_hedge_cells, self.off_sim_dino_or_apple, self.off_sim_pending_water,
+                        self.off_sim_da_bits_ptr, self.off_sim_rv_sa, self.off_sim_rv_inext, self.off_sim_rv_inextp,
+                        self.off_sim_crn_rngs_len, self.off_dino_target, self.off_dino_target_xy,
+                        self.off_dino_target_next_xy, self.off_dino_ops, self.off_dino_snake_wx, self.off_dino_snake_wy,
+                        self.off_dino_tail_head, self.off_dino_tail_len, self.off_dino_tail_has_ov,
+                        self.off_dino_tail_ring, self.off_ring_e, self.off_ring_ci, self.can_fast_dino as i32,
+                        self.n_items as i32,
+                    ] {
+                        h.u64(v as u64);
+                    }
+                    h.done().0
+                }
+            }
+
+            pub struct Tier2Module {
+                handle: *mut u8,
+                fn_ptrs: Box<[std::sync::atomic::AtomicUsize]>,
+                pure_ptrs: Box<[usize]>,
+                loops_by_fid: Box<[Vec<T2Entry>]>,
+                cache_sig: u64,
+            }
+            unsafe impl Send for Tier2Module {}
+            unsafe impl Sync for Tier2Module {}
+            impl Drop for Tier2Module {
+                fn drop(&mut self) {
+                    if !self.handle.is_null() {
+                        unsafe { dlclose(self.handle); }
+                    }
+                }
+            }
+            impl Tier2Module {
+                #[inline(always)]
+                pub fn loops_for(&self, fid: u32) -> &[T2Entry] {
+                    self.loops_by_fid.get(fid as usize).map_or(&[], |v| v.as_slice())
+                }
+                #[inline(always)]
+                pub fn fn_ptrs_ptr(&self) -> *const usize {
+                    self.fn_ptrs.as_ptr() as *const usize
+                }
+                #[inline(always)]
+                pub fn pure_ptrs_ptr(&self) -> *const usize {
+                    self.pure_ptrs.as_ptr()
+                }
+                #[inline(always)]
+                pub fn has_pure_direct(&self, fid: u32) -> bool {
+                    self.pure_ptrs.get(fid as usize).copied().unwrap_or(0) != 0
+                }
+                #[inline(always)]
+                pub fn cache_sig(&self) -> u64 {
+                    self.cache_sig
+                }
+            }
+
+            fn load_so(path: &std::path::Path, nfuncs: usize) -> Option<Tier2Module> {
+                let mut cpath = path.to_string_lossy().as_bytes().to_vec();
+                cpath.push(0);
+                let handle = unsafe { dlopen(cpath.as_ptr(), RTLD_NOW) };
+                if handle.is_null() {
+                    return None;
+                }
+                let init_p = unsafe { dlsym(handle, b"t2_init\0".as_ptr()) };
+                let cnt_p = unsafe { dlsym(handle, b"t2_loop_count\0".as_ptr()) };
+                let tab_p = unsafe { dlsym(handle, b"t2_loop_table\0".as_ptr()) };
+                if init_p.is_null() || cnt_p.is_null() || tab_p.is_null() {
+                    unsafe { dlclose(handle); }
+                    return None;
+                }
+                let init_fn: extern "C" fn(*const T2Helpers) = unsafe { std::mem::transmute(init_p) };
+                let cnt_fn: extern "C" fn() -> u32 = unsafe { std::mem::transmute(cnt_p) };
+                let tab_fn: extern "C" fn() -> *const T2LoopDesc = unsafe { std::mem::transmute(tab_p) };
+                init_fn(&HELPERS as *const T2Helpers);
+                let count = cnt_fn() as usize;
+                let table = tab_fn();
+                let mut raw_entries: Vec<(u32, u32, u32, u32, Vec<u32>, usize)> = Vec::with_capacity(count);
+                for i in 0..count {
+                    let d = unsafe { &*table.add(i) };
+                    if (d.fid as usize) < nfuncs && d.fn_ptr != 0 {
+                        let bpcs = if d.bail_pcs_len > 0 && !d.bail_pcs.is_null() {
+                            unsafe { std::slice::from_raw_parts(d.bail_pcs, d.bail_pcs_len as usize).to_vec() }
+                        } else {
+                            Vec::new()
+                        };
+                        raw_entries.push((d.fid, d.start_pc, d.end_pc, d.flags, bpcs, d.fn_ptr));
+                    }
+                }
+                raw_entries.sort_by_key(|&(fid, spc, epc, _, _, _)| (fid, spc, epc));
+                let mut fn_ptrs: Vec<std::sync::atomic::AtomicUsize> = Vec::with_capacity(raw_entries.len() * 2);
+                let mut pure_ptrs: Vec<usize> = vec![0usize; nfuncs];
+                let mut loops_by_fid: Vec<Vec<T2Entry>> = (0..nfuncs).map(|_| Vec::new()).collect();
+                let mut h = run_cache::H::new();
+                h.str(T2_VERSION);
+                h.u64(raw_entries.len() as u64);
+                for (slot, (fid, spc, epc, flags, bpcs, fp)) in raw_entries.into_iter().enumerate() {
+                    fn_ptrs.push(std::sync::atomic::AtomicUsize::new(fp));
+                    fn_ptrs.push(std::sync::atomic::AtomicUsize::new(0));
+                    h.u64(((fid as u64) << 32) | (spc as u64));
+                    h.u64(((epc as u64) << 32) | (bpcs.len() as u64));
+                    h.u64(flags as u64);
+                    for &bp in &bpcs {
+                        h.u64(bp as u64);
+                    }
+                    h.u64(slot as u64);
+                    if (flags & 8) != 0 {
+                        pure_ptrs[fid as usize] = fp;
+                    } else {
+                        loops_by_fid[fid as usize].push(T2Entry {
+                            start_pc: spc,
+                            end_pc: epc,
+                            slot_idx: slot as u32,
+                            has_se: (flags & 1) != 0,
+                            is_whole_fn: (flags & 2) != 0,
+                            allow_multi_drone: (flags & 4) != 0,
+                            bail_pcs: bpcs.into_boxed_slice(),
+                        });
+                    }
+                }
+                Some(Tier2Module {
+                    handle,
+                    fn_ptrs: fn_ptrs.into_boxed_slice(),
+                    pure_ptrs: pure_ptrs.into_boxed_slice(),
+                    loops_by_fid: loops_by_fid.into_boxed_slice(),
+                    cache_sig: h.done().0 | 1,
+                })
+            }
+
+            #[derive(Clone, Debug)]
+            enum ForKind {
+                Seq {
+                    init_pc: usize,
+                    next_pc: usize,
+                    r_seq: u16,
+                    r_var: u16,
+                    end_pc: usize, // PC right after IterPop
+                },
+                Range {
+                    prep_pc: usize,
+                    init_pc: usize,
+                    next_pc: usize,
+                    arg_start: u16,
+                    nargs: u8,
+                    r_var: u16,
+                    end_pc: usize,
+                },
+                Slice {
+                    prep_pc: usize,
+                    init_pc: usize,
+                    next_pc: usize,
+                    r_obj: u16,
+                    arg_start: u16,
+                    allow_list: bool,
+                    r_var: u16,
+                    end_pc: usize,
+                },
+            }
+
+            #[derive(Clone, Debug)]
+            struct ForInfo {
+                id: usize,
+                start_pc: usize,
+                next_pc: usize,
+                end_pc: usize, // PC right after IterPop
+                kind: ForKind,
+                pure_loop_glid: Option<u32>,
+                parent: Option<usize>,
+                depth: usize,
+            }
+
+            #[derive(Clone)]
+            struct T2Region {
+                fid: u32,
+                start_pc: usize,
+                end_pc: usize,
+                for_loops: Vec<ForInfo>,
+                score: usize,
+                n_se: usize,
+                n_act_se: usize,
+                n_nested: usize,
+                fn_has_dot_attr: bool,
+                has_store_global: bool,
+                has_list_mut: bool,
+                has_call_dyn: bool,
+                has_while: bool,
+                is_whole_fn: bool,
+                allow_multi_drone: bool,
+            }
+
+            fn sanitize_ident(s: &str) -> String {
+                let mut out = String::with_capacity(s.len());
+                for ch in s.chars() {
+                    if ch.is_ascii_alphanumeric() || ch == '_' {
+                        out.push(ch);
+                    } else {
+                        out.push('_');
+                    }
+                }
+                if out.is_empty() { out.push('f'); }
+                out
+            }
+
+            fn add_uniq_u16(v: &mut Vec<u16>, r: u16) {
+                if !v.contains(&r) { v.push(r); }
+            }
+            fn add_uniq_u32(v: &mut Vec<u32>, g: u32) {
+                if !v.contains(&g) { v.push(g); }
+            }
+
+            fn is_read_se_builtin(bidx: u8, argc: u8) -> bool {
+                match (bidx, argc) {
+                    (B_GET_POS_X | B_GET_POS_Y | B_GET_WORLD_SIZE | B_NUM_DRONES | B_MAX_DRONES
+                     | B_CAN_HARVEST | B_GET_WATER, 0) => true,
+                    (B_GET_ENTITY_TYPE | B_GET_GROUND_TYPE | B_MEASURE, 0 | 1) => true,
+                    (B_CAN_MOVE | B_NUM_ITEMS, 1) => true,
+                    _ => false,
+                }
+            }
+
+            fn is_act_se_builtin(bidx: u8, argc: u8) -> bool {
+                match (bidx, argc) {
+                    (B_MOVE | B_PLANT | B_SWAP, 1) => true,
+                    (B_HARVEST | B_TILL, 0) => true,
+                    _ => false,
+                }
+            }
+
+            fn inst_is_supported(func: &FFunc, inst: FInst) -> bool {
+                match inst {
+                    FInst::LoadConst(..) | FInst::LoadConstStr(..) | FInst::LoadLocal(..) | FInst::StoreLocal(..)
+                    | FInst::Mov(..) | FInst::LoadGlobal(..) | FInst::StoreGlobal(..) | FInst::CheckIndexable(..)
+                    | FInst::Pass | FInst::PassMark(_) | FInst::Charge(_)
+                    | FInst::UnaryPos(..) | FInst::UnaryNeg(..) | FInst::UnaryNot(..)
+                    | FInst::Add(..) | FInst::Sub(..) | FInst::Mul(..) | FInst::Div(..)
+                    | FInst::FloorDiv(..) | FInst::Mod(..) | FInst::AddImm(..) | FInst::SubImm(..)
+                    | FInst::GetIdx(..) | FInst::GetIdxImm(..)
+                    | FInst::Unpack2(..)
+                    | FInst::Jump(..) | FInst::BrkCont(..) | FInst::YieldPoint
+                    | FInst::IfLit(..) | FInst::CondJumpFirst(..)
+                    | FInst::JumpIfFalseCharge(..) | FInst::JumpIfTrueCharge(..)
+                    | FInst::LoopCond(..) => true,
+                    FInst::AugLocalImm(_, aug, _) => aug <= AUG_FDIV,
+                    FInst::AugLocal(_, _, aug) => aug <= AUG_MOD,
+                    FInst::AugGlobal(_, _, aug) => aug <= AUG_MOD,
+                    FInst::Cmp2(_, _, _, cop) => cop <= COP_GE || cop == COP_IN || cop == COP_NOT_IN,
+                    FInst::CmpJumpFirst(_, _, _, code, _) | FInst::CmpLoopCond(_, _, code, _, _) => {
+                        let cop = code & 0x7f;
+                        cop <= COP_GE || cop == COP_IN || cop == COP_NOT_IN
+                    }
+                    FInst::CmpImmJumpFirst(_, _, code, _, _) | FInst::CmpImmLoopCond(_, code, _, _, _) => {
+                        let cop = code & 0x7f;
+                        cop <= COP_GE
+                    }
+                    FInst::CmpChain(_, _, cidx) => {
+                        let cops = &func.cmp_chains[cidx as usize];
+                        cops.len() == 2 && cops[0] <= COP_GE && cops[1] <= COP_GE
+                    }
+                    FInst::SetIdx(_, _, _, aug) => aug == AUG_EQ || aug == AUG_ADD || aug == AUG_SUB,
+                    FInst::MkTuple(_, _, cnt) => (2..=16).contains(&cnt),
+                    FInst::MkList(_, _, cnt) => cnt <= 8,
+                    FInst::MkDict(_, _, npairs) => npairs <= 2,
+                    FInst::Unpack(_, _, cnt) => (2..=32).contains(&cnt),
+                    FInst::CallBuiltin(_, bidx, _, argc, _) => {
+                        matches!((bidx, argc), (B_ABS | B_LEN | B_LIST, 1) | (B_MIN | B_MAX, 2))
+                            || is_read_se_builtin(bidx, argc)
+                            || is_act_se_builtin(bidx, argc)
+                    }
+                    FInst::CallMethod(_, bidx, _, _, argc) => {
+                        matches!((bidx, argc), (B_APPEND | B_ADD, 1) | (B_POP, 0))
+                    }
+                    FInst::CallDyn(_, _, _, argc, _) => argc <= 1,
+                    FInst::Return(_) | FInst::ReturnNone => true,
+                    FInst::ForInit(_) | FInst::ForNext(..) | FInst::RangeForPrep(_, 1..=3)
+                    | FInst::SliceForPrep(..) | FInst::ForRangeInit | FInst::ForRangeNext(..) | FInst::IterPop => true,
+                    _ => false,
+                }
+            }
+
+            fn inst_rw_regs_all(func: &FFunc, inst: FInst, read: &mut Vec<u16>, write: &mut Vec<u16>) {
+                if inst_is_supported(func, inst) {
+                    inst_rw_regs(func, inst, read, write);
+                    return;
+                }
+                match inst {
+                    FInst::LoadConstStatic(d, _) | FInst::LoadCell(d, _) | FInst::LoadCap(d, _)
+                    | FInst::DefLocal(d, ..) => write.push(d),
+                    FInst::StoreCell(_, s) | FInst::AugCell(_, s, _) | FInst::StoreCap(_, s)
+                    | FInst::AugCap(_, s, _) | FInst::ItemVarUse(s) => read.push(s),
+                    FInst::Pow(d, a, b) => { read.push(a); read.push(b); write.push(d); }
+                    FInst::Slice(d, t, s, nargs) => {
+                        read.push(t);
+                        for k in 0..nargs { read.push(s + k as u16); }
+                        write.push(d);
+                    }
+                    FInst::SetSlice(t, s, nargs, rhs, _) => {
+                        read.push(t);
+                        for k in 0..nargs { read.push(s + k as u16); }
+                        read.push(rhs);
+                    }
+                    FInst::DotAttr(d, obj, ..) => { read.push(obj); write.push(d); }
+                    FInst::StoreAttr(t, _, rhs, _) => { read.push(t); read.push(rhs); }
+                    FInst::MkList(d, s, cnt) | FInst::MkTuple(d, s, cnt) | FInst::MkSet(d, s, cnt) => {
+                        for k in 0..cnt { read.push(s + k); }
+                        write.push(d);
+                    }
+                    FInst::MkDict(d, s, npairs) => {
+                        for k in 0..(npairs * 2) { read.push(s + k); }
+                        write.push(d);
+                    }
+                    FInst::Unpack(s, ds, cnt) => {
+                        read.push(s);
+                        for k in 0..cnt { write.push(ds + k); }
+                    }
+                    FInst::CallBuiltin(d, _, s, argc, _) | FInst::CallGlobal(d, _, s, argc) => {
+                        for k in 0..argc { read.push(s + k as u16); }
+                        write.push(d);
+                    }
+                    FInst::CallMethod(d, _, obj, s, argc) => {
+                        read.push(obj);
+                        for k in 0..argc { read.push(s + k as u16); }
+                        write.push(d);
+                    }
+                    FInst::CallDyn(d, callee, s, argc, _) => {
+                        read.push(callee);
+                        for k in 0..argc { read.push(s + k as u16); }
+                        write.push(d);
+                    }
+                    FInst::Cmp2(d, a, b, _) | FInst::CmpJumpFirst(a, b, d, _, _) => {
+                        read.push(a); read.push(b); write.push(d);
+                    }
+                    FInst::CmpImmJumpFirst(a, d, ..) => { read.push(a); write.push(d); }
+                    FInst::CmpLoopCond(a, b, ..) => { read.push(a); read.push(b); }
+                    FInst::CmpImmLoopCond(a, ..) => { read.push(a); }
+                    FInst::CmpChain(d, base, cidx) => {
+                        let nc = func.cmp_chains[cidx as usize].len() as u16;
+                        for k in 0..=nc { read.push(base + k); }
+                        write.push(d);
+                    }
+                    FInst::SetIdx(t, i, r, _) => { read.push(t); read.push(i); read.push(r); }
+                    FInst::AugLocal(d, s, _) => { read.push(d); read.push(s); write.push(d); }
+                    FInst::AugLocalImm(d, ..) => { read.push(d); write.push(d); }
+                    FInst::RangeForPrep(s, nargs) => { for k in 0..nargs { read.push(s + k as u16); } }
+                    FInst::WaitPreTime(_) | FInst::WaitPreItemSpin | FInst::PassMark(_)
+                    | FInst::DefGlobal(..) | FInst::ModuleEnd | FInst::Fail(_) => {}
+                    _ => {
+                        let nregs = (func.num_regs as usize).min(320);
+                        for r in 0..nregs { read.push(r as u16); }
+                    }
+                }
+            }
+
+            fn compute_liveness(func: &FFunc, finsts: &[FInst]) -> Vec<Bits320> {
+                let n = finsts.len();
+                let mut gen = vec![Bits320::ZERO; n];
+                let mut kill = vec![Bits320::ZERO; n];
+                let mut rv = Vec::with_capacity(8);
+                let mut wv = Vec::with_capacity(8);
+                for p in 0..n {
+                    let inst = finsts[p];
+                    rv.clear();
+                    wv.clear();
+                    inst_rw_regs_all(func, inst, &mut rv, &mut wv);
+                    for &r in &rv { gen[p].set(r, true); }
+                    // ForNext / ForRangeNext only write their target var on the body edge (p + 1), NOT on exit (t)!
+                    if !matches!(inst, FInst::ForNext(..) | FInst::ForRangeNext(..)) {
+                        for &w in &wv { kill[p].set(w, true); }
+                    }
+                }
+                let mut live_in = vec![Bits320::ZERO; n + 1];
+                loop {
+                    let mut changed = false;
+                    for p in (0..n).rev() {
+                        let mut out = Bits320::ZERO;
+                        let mut add_succ = |su: usize| {
+                            if su <= n {
+                                for wi in 0..5 { out.0[wi] |= live_in[su].0[wi]; }
+                            }
+                        };
+                        match finsts[p] {
+                            FInst::Return(_) | FInst::ReturnNone => {}
+                            FInst::Jump(t) | FInst::BrkCont(t) => add_succ(t as usize),
+                            FInst::IfLit(b, t) => add_succ(if b { p + 1 } else { t as usize }),
+                            FInst::ForNext(d, t) | FInst::ForRangeNext(d, t) => {
+                                add_succ(t as usize);
+                                if p + 1 <= n {
+                                    let mut bi = live_in[p + 1];
+                                    bi.set(d, false);
+                                    for wi in 0..5 { out.0[wi] |= bi.0[wi]; }
+                                }
+                            }
+                            FInst::CondJumpFirst(_, t, _) | FInst::JumpIfFalseCharge(_, t)
+                            | FInst::JumpIfTrueCharge(_, t) | FInst::CmpJumpFirst(_, _, _, _, t)
+                            | FInst::CmpImmJumpFirst(_, _, _, _, t) => {
+                                add_succ(p + 1);
+                                add_succ(t as usize);
+                            }
+                            FInst::LoopCond(_, b, e, _) | FInst::CmpLoopCond(_, _, _, b, e)
+                            | FInst::CmpImmLoopCond(_, _, _, b, e) => {
+                                add_succ(b as usize);
+                                add_succ(e as usize);
+                            }
+                            _ => add_succ(p + 1),
+                        }
+                        let mut nin = Bits320::ZERO;
+                        for wi in 0..5 {
+                            nin.0[wi] = gen[p].0[wi] | (out.0[wi] & !kill[p].0[wi]);
+                        }
+                        if nin.0 != live_in[p].0 {
+                            live_in[p] = nin;
+                            changed = true;
+                        }
+                    }
+                    if !changed { break; }
+                }
+                live_in
+            }
+
+            fn inst_rw_regs(func: &FFunc, inst: FInst, read: &mut Vec<u16>, write: &mut Vec<u16>) {
+                match inst {
+                    FInst::LoadConst(d, _) | FInst::LoadConstStr(d, _) | FInst::LoadGlobal(d, _) => write.push(d),
+                    FInst::LoadLocal(d, s) | FInst::StoreLocal(d, s) | FInst::Mov(d, s)
+                    | FInst::UnaryPos(d, s) | FInst::UnaryNeg(d, s) | FInst::UnaryNot(d, s)
+                    | FInst::AddImm(d, s, _) | FInst::SubImm(d, s, _) | FInst::GetIdxImm(d, s, _) => {
+                        read.push(s);
+                        write.push(d);
+                    }
+                    FInst::StoreGlobal(_, s) | FInst::AugGlobal(_, s, _) | FInst::CheckIndexable(s)
+                    | FInst::CondJumpFirst(s, _, _) | FInst::JumpIfFalseCharge(s, _)
+                    | FInst::JumpIfTrueCharge(s, _) | FInst::LoopCond(s, _, _, _)
+                    | FInst::CmpImmLoopCond(s, _, _, _, _) | FInst::ForInit(s) | FInst::Return(s) => {
+                        read.push(s);
+                    }
+                    FInst::ForNext(d, _) | FInst::ForRangeNext(d, _) => {
+                        write.push(d);
+                    }
+                    FInst::RangeForPrep(s, nargs) => {
+                        for k in 0..nargs { read.push(s + k as u16); }
+                    }
+                    FInst::SliceForPrep(obj, s, _) => {
+                        read.push(obj);
+                        read.push(s);
+                        read.push(s + 1);
+                    }
+                    FInst::CmpImmJumpFirst(s, d, _, _, _) => {
+                        read.push(s);
+                        write.push(d);
+                    }
+                    FInst::AugLocalImm(d, ..) => {
+                        read.push(d);
+                        write.push(d);
+                    }
+                    FInst::AugLocal(d, s, _) => {
+                        read.push(d);
+                        read.push(s);
+                        write.push(d);
+                    }
+                    FInst::Add(d, a, b) | FInst::Sub(d, a, b) | FInst::Mul(d, a, b)
+                    | FInst::Div(d, a, b) | FInst::FloorDiv(d, a, b) | FInst::Mod(d, a, b)
+                    | FInst::GetIdx(d, a, b) | FInst::Cmp2(d, a, b, _) => {
+                        read.push(a);
+                        read.push(b);
+                        write.push(d);
+                    }
+                    FInst::CmpJumpFirst(a, b, d, _, _) => {
+                        read.push(a);
+                        read.push(b);
+                        write.push(d);
+                    }
+                    FInst::CmpLoopCond(a, b, _, _, _) => {
+                        read.push(a);
+                        read.push(b);
+                    }
+                    FInst::CmpChain(d, base, cidx) => {
+                        let cnt = func.cmp_chains[cidx as usize].len() + 1;
+                        for k in 0..cnt { read.push(base + k as u16); }
+                        write.push(d);
+                    }
+                    FInst::SetIdx(rt, ri, rr, _) => {
+                        read.push(rt);
+                        read.push(ri);
+                        read.push(rr);
+                    }
+                    FInst::MkTuple(d, s, cnt) | FInst::MkList(d, s, cnt) => {
+                        for k in 0..cnt { read.push(s + k); }
+                        write.push(d);
+                    }
+                    FInst::MkDict(d, s, npairs) => {
+                        for k in 0..(npairs * 2) { read.push(s + k); }
+                        write.push(d);
+                    }
+                    FInst::Unpack2(s, da, db) => {
+                        read.push(s);
+                        write.push(da);
+                        write.push(db);
+                    }
+                    FInst::Unpack(s, ds, cnt) => {
+                        read.push(s);
+                        for k in 0..cnt { write.push(ds + k); }
+                    }
+                    FInst::CallBuiltin(d, _, s, argc, _) => {
+                        for k in 0..argc { read.push(s + k as u16); }
+                        write.push(d);
+                    }
+                    FInst::CallMethod(d, _, obj, s, argc) => {
+                        read.push(obj);
+                        for k in 0..argc { read.push(s + k as u16); }
+                        write.push(d);
+                    }
+                    FInst::CallDyn(d, callee, s, argc, _) => {
+                        read.push(callee);
+                        for k in 0..argc { read.push(s + k as u16); }
+                        write.push(d);
+                    }
+                    FInst::CallGlobal(d, _, s, argc) => {
+                        for k in 0..argc { read.push(s + k as u16); }
+                        write.push(d);
+                    }
+                    _ => {}
+                }
+            }
+
+            fn find_for_loops_in(
+                prog: &FProgram,
+                fid: u32,
+                finsts: &[FInst],
+                lo: usize,
+                hi: usize,
+                pm_on: bool,
+            ) -> Option<Vec<ForInfo>> {
+                let mut raw: Vec<ForInfo> = Vec::new();
+                let mut p = lo;
+                while p < hi {
+                    match finsts[p] {
+                        FInst::ForInit(r_seq) => {
+                            if p + 4 > hi { return None; }
+                            let FInst::ForNext(r_var, end_u32) = finsts[p + 1] else { return None; };
+                            let epc = end_u32 as usize;
+                            if epc <= p + 3 || epc > hi
+                                || !matches!(finsts[epc - 2], FInst::Jump(t) if t as usize == p + 1)
+                                || !matches!(finsts[epc - 1], FInst::IterPop)
+                            {
+                                return None;
+                            }
+                            let pl_glid = if pm_on {
+                                prog.pure_loops.iter().find(|pl| pl.fid == fid && pl.init_pc == p as u32).map(|pl| pl.global_id)
+                            } else { None };
+                            raw.push(ForInfo {
+                                id: 0, start_pc: p, next_pc: p + 1, end_pc: epc,
+                                kind: ForKind::Seq { init_pc: p, next_pc: p + 1, r_seq, r_var, end_pc: epc },
+                                pure_loop_glid: pl_glid, parent: None, depth: 0,
+                            });
+                            p += 2;
+                        }
+                        FInst::RangeForPrep(arg_start, nargs) => {
+                            if !(1..=3).contains(&nargs) || p + 5 > hi || !matches!(finsts[p + 1], FInst::ForRangeInit) {
+                                return None;
+                            }
+                            let FInst::ForRangeNext(r_var, end_u32) = finsts[p + 2] else { return None; };
+                            let epc = end_u32 as usize;
+                            if epc <= p + 4 || epc > hi
+                                || !matches!(finsts[epc - 2], FInst::Jump(t) if t as usize == p + 2)
+                                || !matches!(finsts[epc - 1], FInst::IterPop)
+                            {
+                                return None;
+                            }
+                            let pl_glid = if pm_on {
+                                prog.pure_loops.iter().find(|pl| pl.fid == fid && pl.init_pc == (p + 1) as u32).map(|pl| pl.global_id)
+                            } else { None };
+                            raw.push(ForInfo {
+                                id: 0, start_pc: p, next_pc: p + 2, end_pc: epc,
+                                kind: ForKind::Range { prep_pc: p, init_pc: p + 1, next_pc: p + 2, arg_start, nargs, r_var, end_pc: epc },
+                                pure_loop_glid: pl_glid, parent: None, depth: 0,
+                            });
+                            p += 3;
+                        }
+                        FInst::SliceForPrep(r_obj, arg_start, allow_list) => {
+                            if p + 5 > hi || !matches!(finsts[p + 1], FInst::ForRangeInit) {
+                                return None;
+                            }
+                            let FInst::ForNext(r_var, end_u32) = finsts[p + 2] else { return None; };
+                            let epc = end_u32 as usize;
+                            if epc <= p + 4 || epc > hi
+                                || !matches!(finsts[epc - 2], FInst::Jump(t) if t as usize == p + 2)
+                                || !matches!(finsts[epc - 1], FInst::IterPop)
+                            {
+                                return None;
+                            }
+                            let pl_glid = if pm_on {
+                                prog.pure_loops.iter().find(|pl| pl.fid == fid && pl.init_pc == (p + 1) as u32).map(|pl| pl.global_id)
+                            } else { None };
+                            raw.push(ForInfo {
+                                id: 0, start_pc: p, next_pc: p + 2, end_pc: epc,
+                                kind: ForKind::Slice { prep_pc: p, init_pc: p + 1, next_pc: p + 2, r_obj, arg_start, allow_list, r_var, end_pc: epc },
+                                pure_loop_glid: pl_glid, parent: None, depth: 0,
+                            });
+                            p += 3;
+                        }
+                        FInst::ForRangeInit | FInst::ForNext(..) | FInst::ForRangeNext(..) => {
+                            // Unmatched loop header inside [lo..hi)
+                            return None;
+                        }
+                        FInst::IterPop => {
+                            // Must match one of the recorded loops' epc - 1
+                            if !raw.iter().any(|fl| fl.end_pc - 1 == p) {
+                                return None;
+                            }
+                            p += 1;
+                        }
+                        _ => { p += 1; }
+                    }
+                }
+                // Check proper nesting and compute parent + depth
+                raw.sort_by_key(|fl| (fl.start_pc, std::cmp::Reverse(fl.end_pc)));
+                for i in 0..raw.len() {
+                    raw[i].id = i;
+                    let (si, ei) = (raw[i].start_pc, raw[i].end_pc);
+                    let mut par: Option<usize> = None;
+                    for j in 0..i {
+                        let (sj, ej) = (raw[j].start_pc, raw[j].end_pc);
+                        if sj < si && si < ej {
+                            if ei > ej - 2 {
+                                return None; // improper overlap
+                            }
+                            par = Some(j);
+                        }
+                    }
+                    raw[i].parent = par;
+                    raw[i].depth = par.map_or(1, |pj| raw[pj].depth + 1);
+                    if raw[i].depth > 4 {
+                        return None;
+                    }
+                }
+                Some(raw)
+            }
+
+            fn pure_call_cfid(
+                prog: &FProgram,
+                ptypes: &ProgTypes,
+                fid: u32,
+                gid: u32,
+                argc: u8,
+                pure_fids: &[bool],
+            ) -> Option<u32> {
+                if fid == 0 || argc > 4 { return None; }
+                let gu = gid as usize;
+                if gu >= prog.n_ro_globals || prog.ro_static_known[gu] > 1 { return None; }
+                let fv = ptypes.ro_direct_fn.get(gu).copied().unwrap_or(0);
+                if fv == 0 { return None; }
+                let cfid = fv - 1;
+                if (cfid as usize) < pure_fids.len()
+                    && pure_fids[cfid as usize]
+                    && prog.funcs[cfid as usize].num_params == argc as u16
+                {
+                    Some(cfid)
+                } else {
+                    None
+                }
+            }
+
+            fn compute_cand_pure_fids(prog: &FProgram, max_li: usize, pm_on: bool) -> Vec<bool> {
+                let mut res = vec![false; prog.funcs.len()];
+                for fid in 1..prog.funcs.len() {
+                    let func = &prog.funcs[fid];
+                    let finsts = prog.func_insts(func);
+                    let n = finsts.len();
+                    if !func.cell_locals.is_empty()
+                        || !func.captures.is_empty()
+                        || func.num_regs > 320
+                        || func.num_params > 4
+                        || func.num_defaults != 0
+                        || n < 8
+                        || n > max_li
+                    {
+                        continue;
+                    }
+                    let Some(for_loops) = find_for_loops_in(prog, fid as u32, finsts, 0, n, pm_on) else {
+                        continue;
+                    };
+                    if pm_on && for_loops.iter().any(|fl| fl.pure_loop_glid.is_some()) {
+                        continue;
+                    }
+                    let mut ok = true;
+                    let mut has_loop = !for_loops.is_empty();
+                    let mut has_ret = false;
+                    for p in 0..n {
+                        let inst = finsts[p];
+                        if !inst_is_supported(func, inst) { ok = false; break; }
+                        match inst {
+                            FInst::StoreGlobal(..) | FInst::AugGlobal(..) | FInst::CallDyn(..) => { ok = false; break; }
+                            FInst::MkList(_, _, c) if c > 0 => { ok = false; break; }
+                            FInst::MkTuple(_, _, c) if c > 4 => { ok = false; break; }
+                            FInst::CallBuiltin(_, bidx, _, argc, _)
+                                if is_read_se_builtin(bidx, argc) || is_act_se_builtin(bidx, argc) =>
+                            {
+                                ok = false; break;
+                            }
+                            FInst::Return(_) | FInst::ReturnNone => { has_ret = true; }
+                            FInst::LoopCond(_, b, _, _) | FInst::CmpLoopCond(_, _, _, b, _) | FInst::CmpImmLoopCond(_, _, _, b, _)
+                                if (b as usize) < p =>
+                            {
+                                has_loop = true;
+                            }
+                            FInst::Jump(b) if (b as usize) < p => { has_loop = true; }
+                            _ => {}
+                        }
+                    }
+                    if ok && has_loop && has_ret {
+                        res[fid] = true;
+                    }
+                }
+                res
+            }
+
+            fn extract_regions(prog: &FProgram, ptypes: &ProgTypes, sc: &mut CompileScratch) -> Vec<T2Region> {
+                let max_li = max_loop_insts();
+                let max_cnt = max_loops();
+                let budget = max_total_insts();
+                let pm_on = pure_memo_enabled();
+                let dbg = debug_level();
+                let cand_pure_fids = vec![false; prog.funcs.len()];
+                let mut cands: Vec<T2Region> = Vec::new();
+
+                for fid in 1..prog.funcs.len() {
+                    let func = &prog.funcs[fid];
+                    if !func.cell_locals.is_empty()
+                        || !func.captures.is_empty()
+                        || func.num_regs > 320
+                        || func.inst_len < 10
+                    {
+                        continue;
+                    }
+                    let finsts = prog.func_insts(func);
+                    let n = finsts.len();
+                    let fn_has_dot_attr = finsts.iter().any(|i| matches!(i, FInst::DotAttr(..) | FInst::CallDyn(..)));
+                    let has_wait_inst = finsts.iter().any(|i| matches!(i, FInst::WaitPreTime(_) | FInst::WaitPreItemSpin));
+
+                    let live_in = compute_liveness(func, finsts);
+                    // Collect candidate spans: whole function (if SE-free & num_defaults == 0) + all structured For loops + WhileLoops
+                    let mut spans: Vec<(usize, usize, bool, bool)> = Vec::new(); // (start_pc, end_pc, is_while, is_whole_fn)
+                    if func.num_defaults == 0 && n >= 8 && n <= max_li {
+                        spans.push((0, n, true, true));
+                    }
+                    for pc in 0..n {
+                        match finsts[pc] {
+                            FInst::ForInit(_) if pc + 4 <= n => {
+                                if let FInst::ForNext(_, end_u32) = finsts[pc + 1] {
+                                    let epc = end_u32 as usize;
+                                    if epc > pc + 4 && epc <= n
+                                        && matches!(finsts[epc - 2], FInst::Jump(t) if t as usize == pc + 1)
+                                        && matches!(finsts[epc - 1], FInst::IterPop)
+                                    {
+                                        spans.push((pc, epc, false, false));
+                                    }
+                                }
+                            }
+                            FInst::RangeForPrep(_, 1..=3) if pc + 5 <= n => {
+                                if matches!(finsts[pc + 1], FInst::ForRangeInit) {
+                                    if let FInst::ForRangeNext(_, end_u32) = finsts[pc + 2] {
+                                        let epc = end_u32 as usize;
+                                        if epc > pc + 5 && epc <= n
+                                            && matches!(finsts[epc - 2], FInst::Jump(t) if t as usize == pc + 2)
+                                            && matches!(finsts[epc - 1], FInst::IterPop)
+                                        {
+                                            spans.push((pc, epc, false, false));
+                                        }
+                                    }
+                                }
+                            }
+                            FInst::SliceForPrep(..) if pc + 5 <= n => {
+                                if matches!(finsts[pc + 1], FInst::ForRangeInit) {
+                                    if let FInst::ForNext(_, end_u32) = finsts[pc + 2] {
+                                        let epc = end_u32 as usize;
+                                        if epc > pc + 5 && epc <= n
+                                            && matches!(finsts[epc - 2], FInst::Jump(t) if t as usize == pc + 2)
+                                            && matches!(finsts[epc - 1], FInst::IterPop)
+                                        {
+                                            spans.push((pc, epc, false, false));
+                                        }
+                                    }
+                                }
+                            }
+                            FInst::LoopCond(_, b, e, _)
+                                if (b as usize) < pc && (e as usize) == pc + 1 =>
+                            {
+                                spans.push((b as usize, e as usize, true, false));
+                            }
+                            FInst::CmpLoopCond(_, _, _, b, e)
+                                if (b as usize) < pc && (e as usize) == pc + 1 =>
+                            {
+                                spans.push((b as usize, e as usize, true, false));
+                            }
+                            FInst::CmpImmLoopCond(_, _, _, b, e)
+                                if (b as usize) < pc && (e as usize) == pc + 1 =>
+                            {
+                                spans.push((b as usize, e as usize, true, false));
+                            }
+                            FInst::Jump(b) if (b as usize) < pc => {
+                                // Only add as While span if not already a For loop's back-edge (pc+1 == IterPop)
+                                let is_for_back = pc + 1 < n && matches!(finsts[pc + 1], FInst::IterPop);
+                                if !is_for_back {
+                                    spans.push((b as usize, pc + 1, true, false));
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                    // Also add rotated-while entry `start_pc - 1` when `finsts[start_pc - 1] == Jump(cond_pc)` into the while loop!
+                    let orig_spans_len = spans.len();
+                    for idx in 0..orig_spans_len {
+                        let (sp, ep, is_w, is_wf) = spans[idx];
+                        if is_w && !is_wf && sp > 0 {
+                            if let FInst::Jump(t) = finsts[sp - 1] {
+                                let tu = t as usize;
+                                if tu > sp && tu < ep {
+                                    spans.push((sp - 1, ep, true, false));
+                                }
+                            }
+                        }
+                    }
+                    if spans.is_empty() {
+                        continue;
+                    }
+
+                    // Precompute external-jump targets from every PC
+                    let mut fn_cands: Vec<T2Region> = Vec::new();
+                    for &(start_pc, end_pc, is_while, is_whole_fn) in &spans {
+                        let span_len = end_pc - start_pc;
+                        if span_len < 7 || span_len > max_li {
+                            continue;
+                        }
+                        // Check no external jump enters (start_pc .. end_pc)
+                        let mut ext_entry = false;
+                        for p in 0..n {
+                            if p >= start_pc && p < end_pc { continue; }
+                            let mut chk = |t: u32| {
+                                let tu = t as usize;
+                                if tu > start_pc && tu < end_pc { ext_entry = true; }
+                            };
+                            match finsts[p] {
+                                FInst::Jump(t) | FInst::BrkCont(t) | FInst::IfLit(_, t)
+                                | FInst::CondJumpFirst(_, t, _) | FInst::JumpIfFalseCharge(_, t)
+                                | FInst::JumpIfTrueCharge(_, t) | FInst::CmpJumpFirst(_, _, _, _, t)
+                                | FInst::CmpImmJumpFirst(_, _, _, _, t) | FInst::ForNext(_, t)
+                                | FInst::ForRangeNext(_, t) => chk(t),
+                                FInst::LoopCond(_, b, e, _) | FInst::CmpLoopCond(_, _, _, b, e)
+                                | FInst::CmpImmLoopCond(_, _, _, b, e) => { chk(b); chk(e); }
+                                _ => {}
+                            }
+                        }
+                        if ext_entry {
+                            continue;
+                        }
+                        // Also check default_entry_pcs don't enter middle
+                        if func.default_entry_pcs.iter().any(|&ep| (ep as usize) > start_pc && (ep as usize) < end_pc) {
+                            continue;
+                        }
+
+                        // Skip pure busy-wait inner loops (starts directly with PassMark / WaitPre*)
+                        if matches!(finsts[start_pc], FInst::PassMark(_) | FInst::WaitPreTime(_) | FInst::WaitPreItemSpin) {
+                            continue;
+                        }
+
+                        let Some(for_loops) = find_for_loops_in(prog, fid as u32, finsts, start_pc, end_pc, pm_on) else {
+                            continue;
+                        };
+                        if for_loops.len() > 16 {
+                            continue;
+                        }
+
+                        // Ensure no jump inside [start_pc..end_pc) enters the middle of a For loop from outside that For loop!
+                        let mut bad_for_jmp = false;
+                        for p in start_pc..end_pc {
+                            let mut chk_tgt = |tu: usize| {
+                                if tu < start_pc || tu >= end_pc { return; }
+                                for fl in &for_loops {
+                                    let p_in = p >= fl.start_pc && p < fl.end_pc;
+                                    let t_in = tu > fl.start_pc && tu < fl.end_pc;
+                                    if t_in && !p_in {
+                                        bad_for_jmp = true;
+                                    }
+                                }
+                            };
+                            match finsts[p] {
+                                FInst::Jump(t) | FInst::BrkCont(t) | FInst::IfLit(_, t)
+                                | FInst::CondJumpFirst(_, t, _) | FInst::JumpIfFalseCharge(_, t)
+                                | FInst::JumpIfTrueCharge(_, t) | FInst::CmpJumpFirst(_, _, _, _, t)
+                                | FInst::CmpImmJumpFirst(_, _, _, _, t) => chk_tgt(t as usize),
+                                FInst::LoopCond(_, b, e, _) | FInst::CmpLoopCond(_, _, _, b, e)
+                                | FInst::CmpImmLoopCond(_, _, _, b, e) => { chk_tgt(b as usize); chk_tgt(e as usize); }
+                                _ => {}
+                            }
+                        }
+                        if bad_for_jmp {
+                            continue;
+                        }
+
+                        // Skip outer `pure_loop` headers for non-whole-fn loops when pure-memo is enabled:
+                        // whole functions dynamically check `pure_loop_disabled[glid]` at inner pure_loop headers!
+                        if !is_whole_fn && pm_on && for_loops.first().is_some_and(|fl0| fl0.start_pc == start_pc && fl0.pure_loop_glid.is_some()) {
+                            continue;
+                        }
+
+                        let mut is_bail_inst = vec![false; span_len];
+                        let mut n_unsup = 0usize;
+                        let mut n_ret = 0usize;
+                        let mut calls_pure_direct = false;
+                        let mut has_any_loop_back = false;
+                        let mut small_const_while = false;
+                        let mut reg_bits = Bits320::ZERO;
+                        let mut reg_r = Vec::new();
+                        let mut reg_w = Vec::new();
+                        let mut n_se = 0usize;
+                        let mut n_move = 0usize;
+                        let mut n_act_other = 0usize;
+                        let mut data_ops = 0usize;
+                        let mut compute_ops = 0usize;
+                        let mut has_store_global = false;
+                        let mut has_list_mut = false;
+                        let mut has_call_dyn = false;
+                        let mut has_while = is_while && !is_whole_fn;
+                        for p in start_pc..end_pc {
+                            let inst = finsts[p];
+                            let is_pure_cg = matches!(
+                                inst,
+                                FInst::CallGlobal(_, gid, _, argc)
+                                    if pure_call_cfid(prog, ptypes, fid as u32, gid, argc, &cand_pure_fids).is_some()
+                            );
+                            if !inst_is_supported(func, inst) && !is_pure_cg {
+                                is_bail_inst[p - start_pc] = true;
+                                n_unsup += 1;
+                            } else {
+                                if is_pure_cg {
+                                    calls_pure_direct = true;
+                                    data_ops += 3;
+                                    compute_ops += 4;
+                                }
+                                reg_r.clear(); reg_w.clear();
+                                inst_rw_regs(func, inst, &mut reg_r, &mut reg_w);
+                                for &r in &reg_r { reg_bits.set(r, true); }
+                                for &r in &reg_w { reg_bits.set(r, true); }
+                                match inst {
+                                    FInst::Return(_) | FInst::ReturnNone => { n_ret += 1; }
+                                    FInst::CmpImmLoopCond(_, code, cidx, b, e) => {
+                                        if (b as usize) < p { has_any_loop_back = true; has_while = true; }
+                                        let cop = code & 0x7f;
+                                        let imm = func.cmp_consts[cidx as usize];
+                                        if (e as usize) == end_pc && (cop == COP_LT || cop == COP_LE) && imm < QNAN_BASE {
+                                            let dv = f64::from_bits(imm);
+                                            if dv > 0.0 && dv <= 8.0 { small_const_while = true; }
+                                        }
+                                        compute_ops += 1;
+                                    }
+                                    FInst::CmpImmJumpFirst(_, _, code, cidx, els) => {
+                                        let cop = code & 0x7f;
+                                        let imm = func.cmp_consts[cidx as usize];
+                                        if (els as usize) == end_pc && (cop == COP_LT || cop == COP_LE) && imm < QNAN_BASE {
+                                            let dv = f64::from_bits(imm);
+                                            if dv > 0.0 && dv <= 8.0 { small_const_while = true; }
+                                        }
+                                        compute_ops += 1;
+                                    }
+                                    FInst::LoopCond(_, b, _, _) => {
+                                        if (b as usize) < p { has_any_loop_back = true; has_while = true; }
+                                        compute_ops += 1;
+                                    }
+                                    FInst::CmpLoopCond(_, _, code, b, _) => {
+                                        if (b as usize) < p { has_any_loop_back = true; has_while = true; }
+                                        let cop = code & 0x7f;
+                                        if cop == COP_IN || cop == COP_NOT_IN { data_ops += 2; compute_ops += 2; }
+                                        else { compute_ops += 1; }
+                                    }
+                                    FInst::Jump(b) if (b as usize) < p => {
+                                        let is_for_back = p + 1 < n && matches!(finsts[p + 1], FInst::IterPop);
+                                        if !is_for_back { has_any_loop_back = true; has_while = true; }
+                                    }
+                                    FInst::StoreGlobal(..) | FInst::AugGlobal(..) => has_store_global = true,
+                                    FInst::SetIdx(..) | FInst::CallMethod(_, B_APPEND | B_POP, ..) => {
+                                        has_list_mut = true;
+                                        data_ops += 2;
+                                        compute_ops += 2;
+                                    }
+                                    FInst::CallDyn(..) => {
+                                        has_list_mut = true;
+                                        has_call_dyn = true;
+                                        data_ops += 2;
+                                        compute_ops += 2;
+                                    }
+                                    FInst::GetIdx(..) | FInst::GetIdxImm(..) | FInst::MkTuple(..)
+                                    | FInst::MkDict(..) | FInst::Unpack(..) | FInst::Unpack2(..) => {
+                                        data_ops += 1;
+                                        compute_ops += 1;
+                                    }
+                                    FInst::Cmp2(_, _, _, COP_IN | COP_NOT_IN)
+                                    | FInst::CmpJumpFirst(_, _, _, COP_IN | COP_NOT_IN, _) => {
+                                        data_ops += 2;
+                                        compute_ops += 2;
+                                    }
+                                    FInst::CallBuiltin(_, bidx, _, argc, _) => {
+                                        if is_read_se_builtin(bidx, argc) {
+                                            n_se += 1;
+                                            compute_ops += 2;
+                                        } else if is_act_se_builtin(bidx, argc) {
+                                            n_se += 1;
+                                            if bidx == B_MOVE {
+                                                n_move += 1;
+                                                compute_ops += 3;
+                                            } else {
+                                                n_act_other += 1;
+                                                compute_ops += 2;
+                                            }
+                                        } else {
+                                            compute_ops += 2;
+                                        }
+                                    }
+                                    FInst::YieldPoint => { has_while = true; }
+                                    FInst::LoadConst(..) | FInst::LoadLocal(..) | FInst::StoreLocal(..)
+                                    | FInst::Mov(..) | FInst::LoadGlobal(..) | FInst::CheckIndexable(..)
+                                    | FInst::Jump(..) | FInst::BrkCont(..) | FInst::IterPop => {}
+                                    _ => { compute_ops += 1; }
+                                }
+                            }
+                        }
+                        let mut live_in_bits = Bits320::ZERO;
+                        for wi in 0..5 { live_in_bits.0[wi] = reg_bits.0[wi] & live_in[start_pc].0[wi]; }
+                        let n_live_in: usize = live_in_bits.0.iter().map(|w| w.count_ones() as usize).sum();
+                        let n_used_regs: usize = reg_bits.0.iter().map(|w| w.count_ones() as usize).sum();
+                        let has_se_free_inner_loop = for_loops.iter().any(|fl| {
+                            fl.start_pc > start_pc && {
+                                let mut f_se = 0usize;
+                                let mut f_uns = 0usize;
+                                let mut f_data = 0usize;
+                                for p in fl.start_pc..fl.end_pc {
+                                    if is_bail_inst[p - start_pc] { f_uns += 1; }
+                                    match finsts[p] {
+                                        FInst::CallBuiltin(_, b, _, a, _) if is_read_se_builtin(b, a) || is_act_se_builtin(b, a) => { f_se += 1; }
+                                        FInst::SetIdx(..) | FInst::GetIdx(..) | FInst::MkTuple(..)
+                                        | FInst::Cmp2(_, _, _, COP_IN | COP_NOT_IN)
+                                        | FInst::CmpJumpFirst(_, _, _, COP_IN | COP_NOT_IN, _)
+                                        | FInst::CallMethod(_, B_APPEND | B_POP, ..) => { f_data += 1; }
+                                        _ => {}
+                                    }
+                                }
+                                f_se == 0 && f_uns == 0 && f_data >= 2
+                            }
+                        });
+                        let mut allow_multi_drone = false;
+                        let has_reducible_while = (start_pc..end_pc).any(|lcp| {
+                            let lh = match finsts[lcp] {
+                                FInst::LoopCond(_, b, e, _) if (e as usize) == lcp + 1 => b as usize,
+                                FInst::CmpLoopCond(_, _, _, b, e) if (e as usize) == lcp + 1 => b as usize,
+                                FInst::CmpImmLoopCond(_, _, _, b, e) if (e as usize) == lcp + 1 => b as usize,
+                                _ => return false,
+                            };
+                            lh >= start_pc && lh < lcp && lcp - lh <= 48 && matches!(finsts[lcp - 1], FInst::YieldPoint)
+                        });
+                        if n_se > 0 || !is_whole_fn || !for_loops.is_empty() || !has_reducible_while {
+                            // Only compile SE-free whole functions with reducible `while` loops and zero `For`-loop bailouts!
+                            continue;
+                        }
+                        if is_whole_fn {
+                            // Skip whole-fn if it wraps an active pure_loop (keep inner non-pure loops like split 59..85, 99..134!)
+                            if pm_on && for_loops.iter().any(|fl| fl.pure_loop_glid.is_some()) {
+                                continue;
+                            }
+                            if n_unsup > 0 || n_live_in > 24 || n_used_regs > 64 || (!has_any_loop_back && for_loops.is_empty()) {
+                                continue;
+                            }
+                        } else {
+                            if n_live_in > 24 || n_used_regs > 64 || n_unsup > 0 {
+                                continue;
+                            }
+                            // Skip tiny constant-bounded incremental while loops (e.g. `while q and i < 4`)
+                            if small_const_while {
+                                continue;
+                            }
+                        }
+
+                        // Reachability check: can we reach the main back-edge from entry without passing an unconditional bail?
+                        let entry_off = if !is_while {
+                            match for_loops.first() {
+                                Some(fl) if fl.start_pc == start_pc => fl.next_pc - start_pc,
+                                _ => 0,
+                            }
+                        } else {
+                            0
+                        };
+                        let mut vis = vec![false; span_len];
+                        let mut q: Vec<usize> = vec![entry_off];
+                        vis[entry_off] = true;
+                        let mut reaches_back = false;
+                        let mut qi = 0;
+                        while qi < q.len() {
+                            let off = q[qi];
+                            qi += 1;
+                            if is_bail_inst[off] { continue; }
+                            let p = start_pc + off;
+                            let mut push_t = |tu: usize| {
+                                if tu >= start_pc && tu < end_pc {
+                                    let toff = tu - start_pc;
+                                    if (toff == entry_off && p > start_pc + entry_off)
+                                        || (is_while && toff == 1 && p > start_pc + 1)
+                                    {
+                                        reaches_back = true;
+                                    }
+                                    if !vis[toff] {
+                                        vis[toff] = true;
+                                        q.push(toff);
+                                    }
+                                }
+                            };
+                            match finsts[p] {
+                                FInst::Jump(t) | FInst::BrkCont(t) => push_t(t as usize),
+                                FInst::IfLit(b, t) => push_t(if b { p + 1 } else { t as usize }),
+                                FInst::CondJumpFirst(_, t, _) | FInst::JumpIfFalseCharge(_, t)
+                                | FInst::JumpIfTrueCharge(_, t) | FInst::CmpJumpFirst(_, _, _, _, t)
+                                | FInst::CmpImmJumpFirst(_, _, _, _, t) => {
+                                    push_t(p + 1);
+                                    push_t(t as usize);
+                                }
+                                FInst::LoopCond(_, b, e, _) | FInst::CmpLoopCond(_, _, _, b, e)
+                                | FInst::CmpImmLoopCond(_, _, _, b, e) => {
+                                    push_t(b as usize);
+                                    push_t(e as usize);
+                                }
+                                FInst::ForNext(_, e) | FInst::ForRangeNext(_, e) => {
+                                    push_t(p + 1);
+                                    push_t(e as usize);
+                                }
+                                _ => push_t(p + 1),
+                            }
+                        }
+                        if (!is_whole_fn && !reaches_back) || compute_ops < 3 {
+                            continue;
+                        }
+
+                        let n_nested = for_loops.len().saturating_sub(if is_while { 0 } else { 1 })
+                            + (if has_while && !is_while { 1 } else { 0 });
+
+                        if !is_whole_fn {
+                            // Skip tiny flat loops where C call overhead beats Tier-1
+                            if n_nested == 0 && span_len < 12 && data_ops < 2 && compute_ops < 5 {
+                                continue;
+                            }
+                            if !is_while && n_nested == 0 && n_se > 0 && span_len < 30 {
+                                let has_outer_se = (start_pc..end_pc).any(|p| {
+                                    !for_loops.iter().any(|fl| p >= fl.next_pc && p < fl.end_pc)
+                                        && matches!(finsts[p], FInst::CallBuiltin(_, b, _, a, _) if is_read_se_builtin(b, a) || is_act_se_builtin(b, a))
+                                });
+                                if !has_outer_se {
+                                    continue;
+                                }
+                            }
+                            if !is_while && n_nested == 0 && n_se == 0 && span_len < 12 {
+                                if matches!(for_loops.first().map(|f| &f.kind), Some(ForKind::Seq { .. })) {
+                                    continue;
+                                }
+                            }
+                            if is_while && n_nested == 0 && n_se == 0 && span_len < 30 {
+                                continue;
+                            }
+                        }
+                        let _ = has_wait_inst;
+
+                        let max_depth = for_loops.iter().map(|f| f.depth).max().unwrap_or(0) + (if has_while { 1 } else { 0 });
+                        let is_high_trip = is_whole_fn || allow_multi_drone || (has_while && (!for_loops.is_empty() || n_move >= 3)) || max_depth >= 3;
+                        if !is_high_trip {
+                            continue;
+                        }
+                        let se_free_nest_bonus = if n_se == 0 && n_nested >= 1 { 4000 } else { 0 };
+                        let whole_fn_bonus = if is_whole_fn { 15000 } else { 0 };
+                        let md_bonus = if allow_multi_drone { 12000 } else { 0 };
+                        let se_heavy_penalty = if n_se > 12 && n_nested < 4 { 3500 } else { 0 };
+                        let score = (1000
+                            + whole_fn_bonus
+                            + md_bonus
+                            + max_depth * 2500
+                            + n_nested * 2000
+                            + se_free_nest_bonus
+                            + n_move.min(4) * 300
+                            + n_se.min(4) * 200
+                            + data_ops * 120
+                            + compute_ops * 20
+                            + span_len.min(200) * 5)
+                            .saturating_sub(se_heavy_penalty);
+
+                        fn_cands.push(T2Region {
+                            fid: fid as u32,
+                            start_pc,
+                            end_pc,
+                            for_loops,
+                            score,
+                            n_se,
+                            n_act_se: n_move + n_act_other,
+                            n_nested,
+                            fn_has_dot_attr,
+                            has_store_global,
+                            has_list_mut,
+                            has_call_dyn,
+                            has_while,
+                            is_whole_fn,
+                            allow_multi_drone,
+                        });
+                    }
+
+                    // Dual-mode selection per function:
+                    // 1. Keep best non-overlapping always-active regions (`n_se == 0 || allow_multi_drone`).
+                    // 2. Also keep best non-overlapping single-drone SE regions (`n_se > 0 && !allow_multi_drone`).
+                    let (mut se_free_cands, mut se_cands): (Vec<T2Region>, Vec<T2Region>) =
+                        fn_cands.into_iter().partition(|r| r.n_se == 0 || r.allow_multi_drone);
+                    se_free_cands.sort_by(|a, b| {
+                        (b.end_pc - b.start_pc).cmp(&(a.end_pc - a.start_pc))
+                            .then_with(|| b.score.cmp(&a.score))
+                    });
+                    let mut kept_free: Vec<T2Region> = Vec::new();
+                    for cand in se_free_cands {
+                        if !kept_free.iter().any(|k| cand.start_pc < k.end_pc && k.start_pc < cand.end_pc) {
+                            kept_free.push(cand);
+                        }
+                    }
+                    se_cands.sort_by(|a, b| {
+                        (b.end_pc - b.start_pc).cmp(&(a.end_pc - a.start_pc))
+                            .then_with(|| b.score.cmp(&a.score))
+                    });
+                    let mut kept_se: Vec<T2Region> = Vec::new();
+                    for cand in se_cands {
+                        if !kept_se.iter().any(|k| cand.start_pc < k.end_pc && k.start_pc < cand.end_pc)
+                            && !kept_free.iter().any(|k| k.start_pc == cand.start_pc)
+                        {
+                            kept_se.push(cand);
+                        }
+                    }
+                    cands.extend(kept_free);
+                    cands.extend(kept_se);
+                }
+
+                cands.sort_by(|a, b| b.score.cmp(&a.score).then_with(|| a.fid.cmp(&b.fid)).then_with(|| a.start_pc.cmp(&b.start_pc)));
+                let mut selected: Vec<T2Region> = Vec::new();
+                let mut tot_insts = 0usize;
+                for r in cands {
+                    let sl = r.end_pc - r.start_pc;
+                    if selected.len() >= max_cnt || tot_insts + sl > budget {
+                        continue;
+                    }
+                    tot_insts += sl;
+                    selected.push(r);
+                }
+                // Sort selected by (fid, start_pc, end_pc) so `rg_idx` matches `load_so`'s exact `slot_idx`!
+                selected.sort_by_key(|r| (r.fid, r.start_pc, r.end_pc));
+                if dbg >= 1 {
+                    eprintln!("[t2] extracted {} regions ({} total insts)", selected.len(), tot_insts);
+                    if dbg >= 2 {
+                        for (i, r) in selected.iter().enumerate().take(48) {
+                            eprintln!(
+                                "  [{i}] fid={} {} ({}..{}, len={}, fors={}, se={}, wf={}, md={}, score={})",
+                                r.fid, prog.func_name(r.fid as usize), r.start_pc, r.end_pc,
+                                r.end_pc - r.start_pc, r.for_loops.len(), r.n_se, r.is_whole_fn as u8, r.allow_multi_drone as u8, r.score
+                            );
+                        }
+                    }
+                }
+                let _ = (ptypes, sc);
+                selected
+            }
+
+            fn emit_header(out: &mut String, li: &LayoutInfo) {
+                let off_sh_sim = std::mem::offset_of!(JitShared, sim);
+                let off_sh_pow_lut = std::mem::offset_of!(JitShared, pow_lut);
+                let off_sh_time = std::mem::offset_of!(JitShared, sh_time);
+                let off_sh_pure_dis = std::mem::offset_of!(JitShared, pure_loop_disabled);
+                let off_sh_pools = std::mem::offset_of!(JitShared, pools);
+                let off_sh_ro_g = std::mem::offset_of!(JitShared, ro_globals);
+                let off_sh_fast_sim = std::mem::offset_of!(JitShared, fast_sim);
+                let off_sh_timer_dirtied = std::mem::offset_of!(JitShared, timer_dirtied);
+                let off_sh_stop_op = std::mem::offset_of!(JitShared, stop_op);
+                let off_sh_goal_op = std::mem::offset_of!(JitShared, goal_op);
+                let _ = write!(
+                    out,
+                    r#"#pragma once
+#include <stdint.h>
+#include <stddef.h>
+#include <string.h>
+
+#define LIKELY(x)   __builtin_expect(!!(x), 1)
+#define UNLIKELY(x) __builtin_expect(!!(x), 0)
+#define AINLINE     static inline __attribute__((always_inline))
+#define COLD        __attribute__((cold, noinline))
+#define HIDDEN      __attribute__((visibility("hidden")))
+
+#define QNAN_BASE       0x{c_qnan_base:016x}ULL
+#define HEAP_BASE       0x{c_heap_base:016x}ULL
+#define TAG_MASK        0x{c_tag_mask:016x}ULL
+#define PTR_MASK        0x{c_ptr_mask:016x}ULL
+#define VAL_NONE        0x{c_val_none:016x}ULL
+#define VAL_UNASSIGNED  0x{c_val_unassigned:016x}ULL
+#define VAL_FALSE       0x{c_val_false:016x}ULL
+#define VAL_TRUE        0x{c_val_true:016x}ULL
+#define IMM_DIR         0x{c_imm_dir:016x}ULL
+#define IMM_CONST       0x{c_imm_const:016x}ULL
+#define IMM_PAIR2       0x{c_imm_pair2:016x}ULL
+#define FKEY64_PAIR_HI  0x{c_fkey64_pair_hi:08x}U
+#define POS_NAN         0x{c_pos_nan:016x}ULL
+
+#define IMM_ENT_BASE    (IMM_CONST | ((uint64_t){ns_ent}ULL << 16))
+#define IMM_GND_BASE    (IMM_CONST | ((uint64_t){ns_gnd}ULL << 16))
+#define IMM_ITEM_BASE   (IMM_CONST | ((uint64_t){ns_item}ULL << 16))
+
+#define TAG_LIST        0x{c_tag_list:016x}ULL
+#define TAG_TUPLE       0x{c_tag_tuple:016x}ULL
+#define TAG_DICT        0x{c_tag_dict:016x}ULL
+#define TAG_SET         0x{c_tag_set:016x}ULL
+#define TAG_STR         0x{c_tag_str:016x}ULL
+#define TAG_RANGE       0x{c_tag_range:016x}ULL
+#define TAG_OTHER       0x{c_tag_other:016x}ULL
+
+#define TUP_LEN_MASK    0x{c_tup_len_mask:08x}U
+#define TUP_HAS_HEAP    0x{c_tup_has_heap:08x}U
+#define TUP_HAS_MUT     0x{c_tup_has_mut:08x}U
+#define TUP_OWNER_SHIFT {c_tup_owner_shift}U
+#define TUP_OWNER_MASK  0x{c_tup_owner_mask:x}U
+
+#define LIST_HAS_HEAP   {c_list_has_heap}U
+#define LIST_HAS_MUT    {c_list_has_mut}U
+#define LIST_IN_SHELLS  {c_list_in_shells}U
+
+#define MAP_IS_SET       {c_map_is_set}U
+#define MAP_HAS_HEAP     {c_map_has_heap}U
+#define MAP_HAS_NORM_KEY {c_map_has_norm_key}U
+
+#define STOP_YIELD       1U
+#define STOP_YIELD_READY {c_stop_yield_ready}U
+#define STOP_SE          {c_stop_se}U
+#define SE_CAN_HARVEST   {c_se_can_harvest}U
+#define SE_GET_ENTITY    {c_se_get_entity}U
+#define SE_GET_GROUND    {c_se_get_ground}U
+#define SE_GET_POS_X     {c_se_get_pos_x}U
+#define SE_GET_POS_Y     {c_se_get_pos_y}U
+#define SE_GET_WORLD_SIZE {c_se_get_world_size}U
+#define SE_MEASURE       {c_se_measure}U
+#define SE_CAN_MOVE      {c_se_can_move}U
+#define SE_GET_WATER     {c_se_get_water}U
+#define SE_NUM_ITEMS     {c_se_num_items}U
+#define SE_MAX_DRONES    {c_se_max_drones}U
+#define SE_NUM_DRONES    {c_se_num_drones}U
+#define SE_MOVE          {c_se_move}U
+#define SE_HARVEST       {c_se_harvest}U
+#define SE_PLANT         {c_se_plant}U
+#define SE_TILL          {c_se_till}U
+#define SE_SWAP          {c_se_swap}U
+#define SIM_N_ENTS       {c_n_ents}ULL
+
+#define IDX_CAP_SMALL        {c_idx_cap_small}U
+#define IDX_CAP_DENSE_PAIR16 {c_idx_cap_dense_pair16}U
+#define IDX_CAP_DENSE_U8     {c_idx_cap_dense_u8}U
+
+#define CELL_HARVESTABLE {c_cell_harvestable}U
+#define CELL_DINO_BLK    {c_cell_dino_blk}U
+#define GROUND_GRASSLAND {c_ground_grassland}U
+#define GROUND_SOIL      {c_ground_soil}U
+#define ENT_DINO_SO_IDX  ({ent_dino}U + 1U)
+#define POW_LUT_MAX      1024ULL
+
+#define OFF_DRONE_TUP_UID     {off_drone_tup_uid}
+#define OFF_DRONE_ID          {off_drone_id}
+#define OFF_DRONE_LAST        {off_drone_last}
+#define OFF_DRONE_PURE_ACTIVE {off_drone_pure_active}
+#define OFF_MAP_SLOTS      {off_map_slots}
+#define OFF_MAP_INDEX64    {off_map_index64}
+#define OFF_MAP_LIVE_LEN   {off_map_live_len}
+#define OFF_MAP_VERSION    {off_map_version}
+#define OFF_MAP_FLAGS      {off_map_flags}
+#define OFF_MAP_COW        {off_map_cow}
+#define OFF_POOLS_N_TUP2   {off_pools_n_tup2}
+#define OFF_POOLS_TUP2     {off_pools_tup2}
+#define OFF_POOLS_N_TUP3   {off_pools_n_tup3}
+#define OFF_POOLS_TUP3     {off_pools_tup3}
+#define OFF_POOLS_N_LISTS  {off_pools_n_lists}
+#define OFF_POOLS_LISTS    {off_pools_lists}
+#define OFF_OTHER_KIND_TAG {off_other_kind_tag}
+#define TAG_BOUND_METHOD   {tag_bound_method}U
+#define OFF_BM_BIDX        {off_bm_bidx}
+#define OFF_BM_OBJ         {off_bm_obj}
+
+#define OFF_SIM_CUR_TIME       {off_sim_cur_time}
+#define OFF_SIM_OP_DUR         {off_sim_op_dur}
+#define OFF_SIM_USED_POWER     {off_sim_used_power}
+#define OFF_SIM_PAUSED         {off_sim_paused}
+#define OFF_SIM_WX             {off_sim_wx}
+#define OFF_SIM_WY             {off_sim_wy}
+#define OFF_SIM_ITEMS          {off_sim_items}
+#define OFF_SIM_UNLOCK_FAST    {off_sim_unlock_fast}
+#define OFF_SIM_MDO_TAG        {off_sim_mdo_tag}
+#define MDO_NONE_TAG           {mdo_none_tag}U
+#define CAN_FAST_MD            {can_fast_md}
+#define OFF_SIM_CELLS_PTR      {off_sim_cells_ptr}
+#define OFF_SIM_DRONE_XY       {off_sim_drone_xy}
+#define OFF_SIM_DRONES_PTR     {off_sim_drones_ptr}
+#define OFF_SIM_FAST_MOVE_OK   {off_sim_fast_move_ok}
+#define OFF_SIM_FAST_MAZE_OK   {off_sim_fast_maze_ok}
+#define OFF_SIM_FAST_DINO_OK   {off_sim_fast_dino_move_ok}
+#define OFF_SIM_MAZE_TREAS_PTR {off_sim_maze_treasures_ptr}
+#define OFF_SIM_ENTS_PTR       {off_sim_ents_ptr}
+#define OFF_SIM_ENT_EXTRAS_PTR {off_sim_ent_extras_ptr}
+#define ENT_EXTRA_STRIDE       {ent_extra_stride}
+#define OFF_EXTRA_MYST         {off_extra_myst}
+#define OFF_OPT_E_IDX          {off_opt_e_idx}
+#define OFF_OPT_E_GEN          {off_opt_e_gen}
+#define CAN_FAST_OPT_E         {can_fast_opt_e}
+#define OPT_DRONE_STRIDE       {opt_drone_stride}ULL
+#define OFF_OPT_X              {off_opt_x}
+#define OFF_OPT_Y              {off_opt_y}
+#define OFF_OPT_DINO           {off_opt_dino}
+#define OFF_SIM_HEDGE_CELLS    {off_sim_hedge_cells}
+#define OFF_SIM_DINO_OR_APPLE  {off_sim_dino_or_apple}
+#define OFF_SIM_PENDING_WATER  {off_sim_pending_water}
+#define OFF_SIM_DA_BITS_PTR    {off_sim_da_bits_ptr}
+#define OFF_SIM_RV_SA          {off_sim_rv_sa}
+#define OFF_SIM_RV_INEXT       {off_sim_rv_inext}
+#define OFF_SIM_RV_INEXTP      {off_sim_rv_inextp}
+#define OFF_SIM_CRN_RNGS_LEN   {off_sim_crn_rngs_len}
+#define OFF_DINO_TARGET        {off_dino_target}
+#define OFF_DINO_TARGET_XY     {off_dino_target_xy}
+#define OFF_DINO_TARGET_NXY    {off_dino_target_next_xy}
+#define OFF_DINO_OPS           {off_dino_ops}
+#define OFF_DINO_SNAKE_WX      {off_dino_snake_wx}
+#define OFF_DINO_SNAKE_WY      {off_dino_snake_wy}
+#define OFF_DINO_TAIL_HEAD     {off_dino_tail_head}
+#define OFF_DINO_TAIL_LEN      {off_dino_tail_len}
+#define OFF_DINO_TAIL_HAS_OV   {off_dino_tail_has_ov}
+#define OFF_DINO_TAIL_RING     {off_dino_tail_ring}
+#define OFF_RING_E             {off_ring_e}
+#define OFF_RING_CI            {off_ring_ci}
+#define CAN_FAST_DINO          {can_fast_dino}
+#define SIM_N_ITEMS            {n_items}ULL
+
+#define T2_B_APPEND   {b_append}U
+#define T2_B_POP      {b_pop}U
+#define T2_B_MOVE     {b_move}U
+#define T2_B_PLANT    {b_plant}U
+#define T2_B_HARVEST  {b_harvest}U
+#define T2_B_TILL     {b_till}U
+#define T2_B_SWAP     {b_swap}U
+#define T2_B_MEASURE  {b_measure}U
+#define T2_B_CAN_MOVE {b_can_move}U
+#define T2_B_MAX_DR   {b_max_drones}U
+
+typedef struct {{ uint64_t val; int64_t cost; }} JitValCost;
+
+typedef struct {{
+    uint8_t *sim;
+    void *prog;
+    void *jit;
+    const double *pow_lut;
+    int64_t *sh_time;
+    void *call_meta;
+    const uint8_t *pure_loop_disabled;
+    uint8_t *pools;
+    const uint64_t *ascii_strs;
+    const uint64_t *ro_globals;
+    const uint8_t *ro_global_static;
+    double one_e9;
+    double f200;
+    double f30;
+    const void *fe_watch;
+    uint8_t fast_sim;
+    uint8_t can_cross_frame;
+    uint8_t timer_dirtied;
+    uint8_t _pad;
+    uint32_t max_frame_steps;
+    uint32_t frame_steps;
+    uint32_t _pad2;
+    int64_t stop_op;
+    int64_t goal_op;
+    int64_t frame_stop_op;
+    int64_t stop_time;
+    int64_t goal_time;
+    int64_t frame_ns;
+    int64_t limit_ns;
+    const uintptr_t *t2_loop_ptrs;
+    const uintptr_t *t2_pure_ptrs;
+}} JitShared;
+
+_Static_assert(offsetof(JitShared, sim) == {off_sh_sim}, "JitShared.sim");
+_Static_assert(offsetof(JitShared, pow_lut) == {off_sh_pow_lut}, "JitShared.pow_lut");
+_Static_assert(offsetof(JitShared, sh_time) == {off_sh_time}, "JitShared.sh_time");
+_Static_assert(offsetof(JitShared, pure_loop_disabled) == {off_sh_pure_dis}, "JitShared.pure_loop_disabled");
+_Static_assert(offsetof(JitShared, pools) == {off_sh_pools}, "JitShared.pools");
+_Static_assert(offsetof(JitShared, ro_globals) == {off_sh_ro_g}, "JitShared.ro_globals");
+_Static_assert(offsetof(JitShared, fast_sim) == {off_sh_fast_sim}, "JitShared.fast_sim");
+_Static_assert(offsetof(JitShared, timer_dirtied) == {off_sh_timer_dirtied}, "JitShared.timer_dirtied");
+_Static_assert(offsetof(JitShared, stop_op) == {off_sh_stop_op}, "JitShared.stop_op");
+_Static_assert(offsetof(JitShared, goal_op) == {off_sh_goal_op}, "JitShared.goal_op");
+
+typedef struct {{
+    uint64_t qnan_base;          // +0
+    uint64_t heap_base;          // +8
+    uint64_t ptr_mask;           // +16
+    uint64_t val_unassigned;     // +24
+    uint64_t val_none;           // +32
+    uint64_t val_false;          // +40
+    uint64_t pos_nan;            // +48
+    uint64_t imm_dir;            // +56
+    uint64_t imm_builtin;        // +64
+    uint64_t imm_pair2;          // +72
+    uint8_t *cell_cur_bad_ptr;   // +80
+    int64_t op;                  // +88
+    uint64_t *regs_base;         // +96
+    uint32_t resumes;            // +104
+    uint32_t stop_reason;        // +108
+    uint32_t out_pc;             // +112
+    uint8_t can_inline;          // +116
+    uint8_t last_static;         // +117
+    uint8_t pass_rec;            // +118
+    uint8_t has_wait;            // +119
+    uint32_t cow_uid;            // +120
+    uint32_t cow_gen;            // +124
+    uint8_t *top_iter;           // +128
+    const uint64_t *const_strs_ptr; // +136
+    uint8_t *global_static_ptr;  // +144
+    uint64_t local_static;       // +152
+    int64_t start_op;            // +160
+    int64_t target;              // +168
+    uint64_t *globals_ptr;       // +176
+    uint32_t out_se_pack;        // +184
+    uint16_t out_ret_reg;        // +188
+    uint16_t out_gate_pack;      // +190
+    const uint8_t *out_resume_ptr; // +192
+    JitShared *shared;           // +200
+    uint8_t *drone;              // +208
+    int64_t peer_min;            // +216
+    int64_t *g_cur;              // +224
+    uint32_t pass_fast_loop;     // +232
+    uint32_t fp;                 // +236
+    uint32_t fi;                 // +240
+    uint32_t fid;                // +244
+    uint32_t active_count;       // +248
+    uint8_t globals_shared;      // +252
+    uint8_t dummy_bad;           // +253
+    uint8_t has_sleepers;        // +254
+    uint8_t peer_eq_lo;          // +255
+}} JitCtx;
+
+_Static_assert(sizeof(JitCtx) == 256, "JitCtx size");
+_Static_assert(offsetof(JitCtx, cell_cur_bad_ptr) == 80, "JitCtx.cell_cur_bad_ptr");
+_Static_assert(offsetof(JitCtx, op) == 88, "JitCtx.op");
+_Static_assert(offsetof(JitCtx, regs_base) == 96, "JitCtx.regs_base");
+_Static_assert(offsetof(JitCtx, resumes) == 104, "JitCtx.resumes");
+_Static_assert(offsetof(JitCtx, out_pc) == 112, "JitCtx.out_pc");
+_Static_assert(offsetof(JitCtx, can_inline) == 116, "JitCtx.can_inline");
+_Static_assert(offsetof(JitCtx, has_wait) == 119, "JitCtx.has_wait");
+_Static_assert(offsetof(JitCtx, cow_uid) == 120, "JitCtx.cow_uid");
+_Static_assert(offsetof(JitCtx, local_static) == 152, "JitCtx.local_static");
+_Static_assert(offsetof(JitCtx, target) == 168, "JitCtx.target");
+_Static_assert(offsetof(JitCtx, globals_ptr) == 176, "JitCtx.globals_ptr");
+_Static_assert(offsetof(JitCtx, out_resume_ptr) == 192, "JitCtx.out_resume_ptr");
+_Static_assert(offsetof(JitCtx, shared) == 200, "JitCtx.shared");
+_Static_assert(offsetof(JitCtx, drone) == 208, "JitCtx.drone");
+_Static_assert(offsetof(JitCtx, peer_min) == 216, "JitCtx.peer_min");
+_Static_assert(offsetof(JitCtx, g_cur) == 224, "JitCtx.g_cur");
+_Static_assert(offsetof(JitCtx, fid) == 244, "JitCtx.fid");
+_Static_assert(offsetof(JitCtx, globals_shared) == 252, "JitCtx.globals_shared");
+_Static_assert(offsetof(JitCtx, has_sleepers) == 254, "JitCtx.has_sleepers");
+
+typedef struct {{ uint64_t *ptr; size_t len; size_t cap; }} FVec;
+typedef struct {{ uint32_t rc; uint32_t flags; uint32_t owner; uint32_t gen; FVec data; void *cow; }} FList;
+typedef struct {{ uint32_t rc; uint32_t len; }} FTuple;
+typedef struct {{ uint64_t k; uint64_t v; }} FMapSlot;
+typedef struct {{ FMapSlot *ptr; size_t len; size_t cap; }} FSlotVec;
+typedef struct {{ uint64_t small_k[4]; uint32_t small_v[4]; uint32_t *heap; uint32_t cap; uint32_t live; uint32_t used; }} FlatIdx64;
+typedef struct {{ uint32_t rc; uint32_t det_stamp; uint32_t owner; uint32_t gen; }} FMapHdr;
+
+typedef struct {{
+    void (*drop_cold)(uint64_t);
+    uint64_t (*mk_tuple2)(uint64_t, uint64_t, uint8_t *);
+    uint64_t (*mk_tuple3)(JitCtx *, uint64_t, uint64_t, uint64_t);
+    uint64_t (*mk_tuple4)(JitCtx *, uint64_t, uint64_t, uint64_t, uint64_t);
+    uint64_t (*mk_tuple_n)(JitCtx *, uint32_t, uint32_t);
+    uint64_t (*mk_list)(JitCtx *, uint32_t, uint32_t);
+    uint64_t (*mk_map_empty)(JitCtx *, uint32_t);
+    int32_t (*unpack_n)(JitCtx *, uint64_t, uint32_t, uint32_t);
+    uint64_t (*seq_get_fast)(JitCtx *, uint64_t, uint64_t);
+    JitValCost (*dict_get)(JitCtx *, uint64_t, uint64_t);
+    int64_t (*list_set_eq)(JitCtx *, uint64_t, uint64_t, uint64_t);
+    int64_t (*dict_set_eq)(JitCtx *, uint64_t, uint64_t, uint64_t);
+    int64_t (*dict_set_add)(JitCtx *, uint64_t, uint64_t, uint64_t);
+    int64_t (*dict_set_sub)(JitCtx *, uint64_t, uint64_t, uint64_t);
+    int64_t (*setidx_aug)(JitCtx *, uint64_t, uint64_t, uint64_t, uint32_t);
+    int64_t (*in_fast)(JitCtx *, uint64_t, uint64_t);
+    uint32_t (*list_append)(JitCtx *, uint64_t, uint64_t);
+    uint64_t (*list_pop0)(JitCtx *, uint64_t);
+    int64_t (*set_add)(JitCtx *, uint64_t, uint64_t);
+    uint64_t (*len_cow)(JitCtx *, uint64_t);
+    int64_t (*eq_fast)(uint64_t, uint64_t);
+    int64_t (*cmp_fast)(uint64_t, uint64_t);
+    const uint8_t *(*pc_ptr)(JitCtx *, uint32_t);
+    int64_t (*advance_frame)(JitShared *, int64_t, int64_t, int64_t);
+    void (*push_iter_range)(JitCtx *, double, double, double);
+    void (*push_iter_seq)(JitCtx *, uint64_t, size_t);
+    void (*push_iter_slice)(JitCtx *, uint64_t, size_t, size_t);
+    void (*push_iter_slice_buf)(JitCtx *, const uint64_t *, size_t, size_t);
+    JitValCost (*list_copy)(JitCtx *, uint64_t, int64_t);
+    uint32_t (*do_read_inline)(JitCtx *, uint32_t, uint64_t, uint64_t *);
+    uint32_t (*do_action_inline)(JitCtx *, uint32_t, uint64_t, uint32_t, uint64_t *);
+}} T2Helpers;
+
+typedef uint32_t (*T2LoopFn)(JitCtx *);
+typedef struct {{
+    uint32_t fid;
+    uint32_t start_pc;
+    uint32_t end_pc;
+    const uint32_t *bail_pcs;
+    uint32_t bail_pcs_len;
+    uint32_t flags;
+    T2LoopFn fn;
+}} T2LoopDesc;
+
+extern T2Helpers H HIDDEN;
+
+extern void t2_drop_val(JitCtx *ctx, uint64_t v) HIDDEN COLD;
+extern JitValCost t2_getidx_fb(JitCtx *ctx, uint64_t t, uint64_t i) HIDDEN;
+extern int64_t t2_setidx_eq_fb(JitCtx *ctx, uint64_t t, uint64_t i, uint64_t r) HIDDEN COLD;
+extern int64_t t2_setidx_aug_fb(JitCtx *ctx, uint64_t t, uint64_t i, uint64_t r, uint32_t aug) HIDDEN COLD;
+extern int64_t t2_not_in_dict_set_fn(JitCtx *ctx, uint64_t map_v, uint64_t key, uint64_t val, uint32_t cow_uid, uint32_t cow_gen) HIDDEN;
+extern JitValCost t2_in_dict_get_inline(JitCtx *ctx, uint64_t map_v, uint64_t key, uint32_t cow_uid) HIDDEN;
+extern int64_t t2_in_packed_fn(JitCtx *ctx, uint64_t k, uint64_t map_v, uint32_t cow_uid) HIDDEN;
+extern int t2_unpack2_fallback(JitCtx *ctx, uint64_t s, uint64_t *oa, uint64_t *ob) HIDDEN;
+extern double py_modulo(double lhs, double rhs) HIDDEN;
+extern int t2_val_truth_heap(JitCtx *ctx, uint64_t v) HIDDEN COLD;
+extern uint64_t t2_mk_tuple2_heap(JitCtx *ctx, uint64_t a, uint64_t b) HIDDEN;
+extern uint64_t t2_mk_tuple3_fast(JitCtx *ctx, uint64_t a, uint64_t b, uint64_t c) HIDDEN;
+extern uint64_t t2_materialize_nh_list(JitCtx *ctx, const uint64_t *buf, size_t n, uint32_t cow_uid, uint32_t cow_gen) HIDDEN COLD;
+extern int flist_append_slow(JitCtx *ctx, uint64_t list_v, uint64_t x) HIDDEN COLD;
+extern int64_t t2_eq_nonnum_p(uint64_t a, uint64_t b) HIDDEN;
+extern int64_t t2_cmp_nonnum_p(uint64_t a, uint64_t b, int cop) HIDDEN COLD;
+extern int64_t t2_try_extend_target_v(JitCtx *ctx, int64_t need_op) HIDDEN COLD;
+extern int64_t t2_len_fast(JitCtx *ctx, uint64_t av, uint32_t cow_uid) HIDDEN;
+extern int t2_bm_call_slow(JitCtx *ctx, uint64_t callee, uint64_t arg0, uint32_t argc, uint32_t cow_uid, uint32_t cow_gen, uint64_t *out_v) HIDDEN;
+extern void t2_commit_read1(JitCtx *ctx, int64_t *op_p, uint32_t *resumes_p) HIDDEN;
+extern const uint8_t *t2_sim_dir_cell(const uint8_t *sim, size_t di, uint64_t dir_v, int32_t *ox, int32_t *oy) HIDDEN;
+extern int t2_read_measure_fn(JitCtx *ctx, uint64_t dir_v, int64_t *op_p, int64_t target, uint32_t *resumes_p, uint64_t *out_v) HIDDEN;
+extern int t2_read_can_move_fn(JitCtx *ctx, uint64_t dir_v, int64_t *op_p, int64_t target, uint32_t *resumes_p, uint64_t *out_v) HIDDEN;
+extern uint32_t t2_move_fn(JitCtx *ctx, uint64_t dir_v, uint32_t next_pc, int64_t *op_p, int64_t *target_p, uint32_t *resumes_p, uint64_t *ret_p) HIDDEN;
+
+AINLINE double u2d(uint64_t u) {{ double d; memcpy(&d, &u, 8); return d; }}
+AINLINE uint64_t d2u(double d) {{ if (UNLIKELY(d != d)) return POS_NAN; uint64_t u; memcpy(&u, &d, 8); return u; }}
+AINLINE uint64_t d2u_finite(double d) {{ uint64_t u; memcpy(&u, &d, 8); return u; }}
+AINLINE int is_pair2(uint64_t v) {{ return (uint32_t)(v >> 32) == FKEY64_PAIR_HI; }}
+
+AINLINE void val_inc_c(const JitCtx *ctx, uint64_t v) {{
+    (void)ctx;
+    if (UNLIKELY(v >= HEAP_BASE)) {{
+        uint32_t *rc = (uint32_t *)(uintptr_t)(v & PTR_MASK);
+        (*rc)++;
+    }}
+}}
+AINLINE void val_dec_c(JitCtx *ctx, uint64_t v) {{
+    if (UNLIKELY(v >= HEAP_BASE)) {{
+        uint32_t *rc = (uint32_t *)(uintptr_t)(v & PTR_MASK);
+        if (UNLIKELY(--(*rc) == 0)) t2_drop_val(ctx, v);
+    }}
+}}
+#define val_set_r(ctx, lv, nv) do {{ uint64_t _o_v = (lv); (lv) = (nv); val_dec_c((ctx), _o_v); }} while (0)
+
+AINLINE int t2_truth_fast(JitCtx *ctx, uint64_t v) {{
+    if (v < QNAN_BASE) return (v << 1) != 0;
+    if (v == VAL_NONE || v == VAL_FALSE) return 0;
+    if (v == VAL_TRUE) return 1;
+    if (v < HEAP_BASE) {{
+        if (UNLIKELY(v == VAL_UNASSIGNED)) return -1;
+        return 1;
+    }}
+    return t2_val_truth_heap(ctx, v);
+}}
+
+AINLINE int64_t t2_eq_p(uint64_t a, uint64_t b) {{
+    if (LIKELY(a < QNAN_BASE && b < QNAN_BASE)) {{
+        return (1LL << 1) | (int64_t)(u2d(a) == u2d(b));
+    }}
+    return t2_eq_nonnum_p(a, b);
+}}
+
+AINLINE int64_t t2_cmp_p(uint64_t a, uint64_t b, int cop) {{
+    if (LIKELY(a < QNAN_BASE && b < QNAN_BASE)) {{
+        double fa = u2d(a), fb = u2d(b);
+        int r = (cop == 2) ? (fa < fb) : (cop == 3) ? (fa <= fb) : (cop == 4) ? (fa > fb) : (fa >= fb);
+        return (1LL << 1) | (int64_t)r;
+    }}
+    return t2_cmp_nonnum_p(a, b, cop);
+}}
+
+AINLINE int64_t t2_eq_packed(const JitCtx *ctx, uint64_t a, uint64_t b) {{
+    (void)ctx;
+    return t2_eq_p(a, b);
+}}
+
+AINLINE int64_t t2_cmp_packed(const JitCtx *ctx, uint64_t a, uint64_t b, int cop) {{
+    (void)ctx;
+    return t2_cmp_p(a, b, cop);
+}}
+
+AINLINE uint64_t t2_mk_tuple2_fast(JitCtx *ctx, uint64_t a, uint64_t b) {{
+    if (a < QNAN_BASE && b < QNAN_BASE && a != 0x8000000000000000ULL && b != 0x8000000000000000ULL) {{
+        double fa = u2d(a), fb = u2d(b);
+        int32_t ia = (int32_t)fa, ib = (int32_t)fb;
+        if (LIKELY((double)ia == fa && (double)ib == fb && (uint32_t)(ia + 32768) < 65536U && (uint32_t)(ib + 32768) < 65536U)) {{
+            return IMM_PAIR2 | (((uint64_t)(uint16_t)ia) << 16) | ((uint64_t)(uint16_t)ib);
+        }}
+    }}
+    uint8_t *pools = ctx->shared->pools;
+    size_t *np = (size_t *)(pools + OFF_POOLS_N_TUP2);
+    if (LIKELY(*np > 0 && a < HEAP_BASE && (b == VAL_NONE || ((b >> 48) == 0xfffaU && (((const FTuple *)(uintptr_t)(b & PTR_MASK))->len & TUP_HAS_MUT) == 0)))) {{
+        uint32_t meta = (b >= HEAP_BASE) ? (2U | TUP_HAS_HEAP) : 2U;
+        size_t n = *np - 1;
+        *np = n;
+        uint8_t *p = ((uint8_t **)(pools + OFF_POOLS_TUP2))[n];
+        val_inc_c(ctx, b);
+        ((FTuple *)p)->rc = 1;
+        ((FTuple *)p)->len = meta;
+        ((uint64_t *)(p + 8))[0] = a;
+        ((uint64_t *)(p + 8))[1] = b;
+        return TAG_TUPLE | (uint64_t)(uintptr_t)p;
+    }}
+    return t2_mk_tuple2_heap(ctx, a, b);
+}}
+
+AINLINE int64_t t2_in_packed(JitCtx *ctx, uint64_t k, uint64_t map_v, uint32_t cow_uid) {{
+    uint64_t mt = map_v >> 48;
+    if (LIKELY((mt == 0xfffbU || mt == 0xfffcU) && k < HEAP_BASE)) {{
+        const uint8_t *mp = (const uint8_t *)(uintptr_t)(map_v & PTR_MASK);
+        void *cow = *(void * const *)(mp + OFF_MAP_COW);
+        const FlatIdx64 *ix = (const FlatIdx64 *)(mp + OFF_MAP_INDEX64);
+        if (LIKELY(cow == NULL || ((const FMapHdr *)mp)->owner == cow_uid)) {{
+            uint32_t cap = ix->cap;
+            if (LIKELY(cap == IDX_CAP_DENSE_U8 && k < QNAN_BASE && (k >> 48) <= 0x406fULL)) {{
+                double f = u2d(k);
+                int32_t i = (int32_t)f;
+                if (LIKELY((double)i == f)) {{
+                    return (1LL << 1) | (int64_t)(((const uint64_t *)ix->heap)[(uint32_t)i] != VAL_UNASSIGNED);
+                }}
+                return (1LL << 1) | 0LL;
+            }} else if (cap == IDX_CAP_SMALL && k != VAL_UNASSIGNED && (*(const uint8_t *)(mp + OFF_MAP_FLAGS) & MAP_HAS_NORM_KEY) == 0) {{
+                uint64_t k64 = ((k << 1) == 0) ? 0ULL : k;
+                int64_t c = is_pair2(k) ? 2LL : 1LL;
+                uint32_t n = ix->live;
+                if (LIKELY(n == 1U)) return (c << 1) | (int64_t)(ix->small_k[0] == k64);
+                for (uint32_t i = 0; i < n; i++) {{
+                    if (ix->small_k[i] == k64) return (c << 1) | 1LL;
+                }}
+                return (c << 1) | 0LL;
+            }}
+        }}
+    }}
+    return t2_in_packed_fn(ctx, k, map_v, cow_uid);
+}}
+
+AINLINE int64_t t2_not_in_dict_set_inline(JitCtx *ctx, uint64_t map_v, uint64_t key, uint64_t val, uint32_t cow_uid, uint32_t cow_gen) {{
+    if (LIKELY((map_v >> 48) == 0xfffbU && key < QNAN_BASE && (key >> 48) <= 0x406fULL && val < HEAP_BASE)) {{
+        uint8_t *mp = (uint8_t *)(uintptr_t)(map_v & PTR_MASK);
+        FMapHdr *mh = (FMapHdr *)mp;
+        uint8_t flags = *(const uint8_t *)(mp + OFF_MAP_FLAGS);
+        FlatIdx64 *ix = (FlatIdx64 *)(mp + OFF_MAP_INDEX64);
+        if (LIKELY(mh->owner == cow_uid && mh->gen == cow_gen && (flags & (MAP_IS_SET | MAP_HAS_NORM_KEY)) == 0 && ix->cap == IDX_CAP_DENSE_U8)) {{
+            double dk = u2d(key);
+            int32_t di = (int32_t)dk;
+            if (LIKELY((double)di == dk && key != 0x8000000000000000ULL)) {{
+                uint64_t *dp = (uint64_t *)ix->heap;
+                if (dp[(uint32_t)di] != VAL_UNASSIGNED) return (2LL << 1) | 0LL;
+                FSlotVec *sv = (FSlotVec *)(mp + OFF_MAP_SLOTS);
+                if (LIKELY((size_t)ix->live == sv->len && sv->len < sv->cap)) {{
+                    *ctx->cell_cur_bad_ptr = 1;
+                    dp[(uint32_t)di] = val;
+                    sv->ptr[sv->len].k = key;
+                    sv->ptr[sv->len].v = (uint64_t)(uint32_t)di;
+                    sv->len++;
+                    ix->live++;
+                    (*(size_t *)(mp + OFF_MAP_LIVE_LEN))++;
+                    (*(uint64_t *)(mp + OFF_MAP_VERSION))++;
+                    return (3LL << 1) | 1LL;
+                }}
+            }}
+        }}
+    }}
+    return t2_not_in_dict_set_fn(ctx, map_v, key, val, cow_uid, cow_gen);
+}}
+
+AINLINE JitValCost t2_getidx_fast(JitCtx *ctx, uint64_t tv, uint64_t iv, uint32_t cow_uid) {{
+    uint64_t tt = tv >> 48;
+    if (LIKELY(tt == 0xfff9U && (int64_t)iv >= 0 && iv < QNAN_BASE)) {{
+        const FList *l = (const FList *)(uintptr_t)(tv & PTR_MASK);
+        double di = u2d(iv);
+        int32_t idx = (int32_t)di;
+        if (LIKELY((!l->cow || l->owner == cow_uid) && (double)idx == di && (uint32_t)idx < l->data.len)) {{
+            uint64_t gv = l->data.ptr[(uint32_t)idx];
+            val_inc_c(ctx, gv);
+            return (JitValCost){{ gv, 0 }};
+        }}
+    }} else if (LIKELY(tt == 0xfffbU && iv < HEAP_BASE)) {{
+        const uint8_t *mp = (const uint8_t *)(uintptr_t)(tv & PTR_MASK);
+        void *cow = *(void * const *)(mp + OFF_MAP_COW);
+        const FlatIdx64 *ix = (const FlatIdx64 *)(mp + OFF_MAP_INDEX64);
+        if (LIKELY(cow == NULL || ((const FMapHdr *)mp)->owner == cow_uid)) {{
+            uint32_t cap = ix->cap;
+            if (LIKELY(cap == IDX_CAP_DENSE_U8 && iv < QNAN_BASE && (iv >> 48) <= 0x406fULL)) {{
+                double f = u2d(iv);
+                int32_t i = (int32_t)f;
+                if (LIKELY((double)i == f)) {{
+                    uint64_t dv = ((const uint64_t *)ix->heap)[(uint32_t)i];
+                    if (LIKELY(dv != VAL_UNASSIGNED)) {{
+                        val_inc_c(ctx, dv);
+                        return (JitValCost){{ dv, 0 }};
+                    }}
+                }}
+            }} else if (cap == IDX_CAP_SMALL && iv != VAL_UNASSIGNED && (*(const uint8_t *)(mp + OFF_MAP_FLAGS) & MAP_HAS_NORM_KEY) == 0) {{
+                uint64_t k64 = ((iv << 1) == 0) ? 0ULL : iv;
+                int64_t xc = is_pair2(iv) ? 1LL : 0LL;
+                uint32_t n = ix->live;
+                const FMapSlot *sp = ((const FSlotVec *)(mp + OFF_MAP_SLOTS))->ptr;
+                for (uint32_t i = 0; i < n; i++) {{
+                    if (ix->small_k[i] == k64) {{
+                        uint64_t dv = sp[ix->small_v[i]].v;
+                        val_inc_c(ctx, dv);
+                        return (JitValCost){{ dv, xc }};
+                    }}
+                }}
+            }}
+        }}
+    }}
+    return t2_getidx_fb(ctx, tv, iv);
+}}
+
+AINLINE int64_t t2_setidx_eq_fast(JitCtx *ctx, uint64_t tv, uint64_t iv, uint64_t rv, uint32_t cow_uid, uint32_t cow_gen) {{
+    uint64_t tt = tv >> 48;
+    if (LIKELY(tt == 0xfff9U && (int64_t)iv >= 0 && iv < QNAN_BASE && rv < HEAP_BASE)) {{
+        FList *l = (FList *)(uintptr_t)(tv & PTR_MASK);
+        double di = u2d(iv);
+        int32_t idx = (int32_t)di;
+        if (LIKELY(l->owner == cow_uid && l->gen == cow_gen && (double)idx == di && (uint32_t)idx < l->data.len)) {{
+            uint64_t old = l->data.ptr[(uint32_t)idx];
+            l->data.ptr[(uint32_t)idx] = rv;
+            val_dec_c(ctx, old);
+            return 1;
+        }}
+    }} else if (tt == 0xfffbU && (int64_t)iv >= 0 && iv < QNAN_BASE && (iv >> 48) <= 0x406fULL && rv < HEAP_BASE && rv != VAL_UNASSIGNED) {{
+        uint8_t *mp = (uint8_t *)(uintptr_t)(tv & PTR_MASK);
+        FMapHdr *mh = (FMapHdr *)mp;
+        uint8_t flags = *(const uint8_t *)(mp + OFF_MAP_FLAGS);
+        FlatIdx64 *ix = (FlatIdx64 *)(mp + OFF_MAP_INDEX64);
+        if (LIKELY(mh->owner == cow_uid && mh->gen == cow_gen && (flags & (MAP_IS_SET | MAP_HAS_NORM_KEY)) == 0 && ix->cap == IDX_CAP_DENSE_U8)) {{
+            double dk = u2d(iv);
+            int32_t di = (int32_t)dk;
+            if (LIKELY((double)di == dk && (uint32_t)di <= 255U)) {{
+                uint64_t *dp = (uint64_t *)ix->heap;
+                uint64_t old = dp[(uint32_t)di];
+                if (old == VAL_UNASSIGNED) {{
+                    FSlotVec *sv = (FSlotVec *)(mp + OFF_MAP_SLOTS);
+                    if (LIKELY((size_t)ix->live == sv->len && sv->len < sv->cap)) {{
+                        *ctx->cell_cur_bad_ptr = 1;
+                        dp[(uint32_t)di] = rv;
+                        sv->ptr[sv->len].k = iv;
+                        sv->ptr[sv->len].v = (uint64_t)(uint32_t)di;
+                        sv->len++;
+                        ix->live++;
+                        (*(size_t *)(mp + OFF_MAP_LIVE_LEN))++;
+                        (*(uint64_t *)(mp + OFF_MAP_VERSION))++;
+                        return 1;
+                    }}
+                }} else if (LIKELY(old < HEAP_BASE)) {{
+                    *ctx->cell_cur_bad_ptr = 1;
+                    dp[(uint32_t)di] = rv;
+                    (*(uint64_t *)(mp + OFF_MAP_VERSION))++;
+                    return 1;
+                }}
+            }}
+        }}
+    }}
+    return t2_setidx_eq_fb(ctx, tv, iv, rv);
+}}
+
+AINLINE int64_t t2_setidx_aug_fast(JitCtx *ctx, uint64_t tv, uint64_t iv, uint64_t rv, uint32_t aug, uint32_t cow_uid, uint32_t cow_gen) {{
+    if (LIKELY((tv >> 48) == 0xfff9U && (int64_t)iv >= 0 && iv < QNAN_BASE && rv < QNAN_BASE)) {{
+        FList *l = (FList *)(uintptr_t)(tv & PTR_MASK);
+        double di = u2d(iv);
+        int32_t idx = (int32_t)di;
+        if (LIKELY(l->owner == cow_uid && l->gen == cow_gen && (double)idx == di && (uint32_t)idx < l->data.len && l->data.ptr[(uint32_t)idx] < QNAN_BASE)) {{
+            double a = u2d(l->data.ptr[(uint32_t)idx]);
+            double b = u2d(rv);
+            l->data.ptr[(uint32_t)idx] = d2u(aug == 1U ? (a + b) : (a - b));
+            return 2;
+        }}
+    }}
+    return t2_setidx_aug_fb(ctx, tv, iv, rv, aug);
+}}
+
+AINLINE int t2_unpack2_fast(JitCtx *ctx, uint64_t s, uint64_t *oa, uint64_t *ob) {{
+    if (is_pair2(s)) {{
+        *oa = d2u_finite((double)(int16_t)(uint16_t)(s >> 16));
+        *ob = d2u_finite((double)(int16_t)(uint16_t)s);
+        return 1;
+    }}
+    if (LIKELY((s >> 48) == 0xfffaU)) {{
+        const FTuple *tp = (const FTuple *)(uintptr_t)(s & PTR_MASK);
+        if (LIKELY((tp->len & TUP_LEN_MASK) == 2U)) {{
+            const uint64_t *el = (const uint64_t *)((const uint8_t *)tp + 8);
+            uint64_t a = el[0], b = el[1];
+            val_inc_c(ctx, a); val_inc_c(ctx, b);
+            *oa = a; *ob = b;
+            return 1;
+        }}
+    }}
+    return t2_unpack2_fallback(ctx, s, oa, ob);
+}}
+
+AINLINE uint64_t t2_mk_list0_inline(JitCtx *ctx, uint32_t cow_uid, uint32_t cow_gen) {{
+    uint8_t *pools = ctx->shared->pools;
+    size_t n = *(size_t *)(pools + OFF_POOLS_N_LISTS);
+    if (LIKELY(n > 0)) {{
+        n--;
+        *(size_t *)(pools + OFF_POOLS_N_LISTS) = n;
+        FList *l = ((FList **)(pools + OFF_POOLS_LISTS))[n];
+        l->rc = 1U;
+        l->owner = cow_uid;
+        l->gen = cow_gen;
+        l->cow = NULL;
+        return ((uint64_t)(uintptr_t)l) | TAG_LIST;
+    }}
+    return H.mk_list(ctx, 0U, 0U);
+}}
+
+AINLINE int flist_append_inline(JitCtx *ctx, uint64_t list_v, uint64_t x, uint32_t cow_uid, uint32_t cow_gen) {{
+    if (LIKELY((list_v >> 48) == 0xfff9U && x < HEAP_BASE)) {{
+        FList *l = (FList *)(uintptr_t)(list_v & PTR_MASK);
+        if (LIKELY(l->owner == cow_uid && l->gen == cow_gen && l->data.len < l->data.cap)) {{
+            l->data.ptr[l->data.len++] = x;
+            return 1;
+        }}
+    }}
+    return flist_append_slow(ctx, list_v, x);
+}}
+
+AINLINE int t2_bm_call_inline(JitCtx *ctx, uint64_t callee, uint64_t arg0, uint32_t argc, uint32_t cow_uid, uint32_t cow_gen, uint64_t *out_v) {{
+    if (LIKELY((callee >> 48) == 0xffffU && argc == 1U)) {{
+        const uint8_t *oth = (const uint8_t *)(uintptr_t)(callee & PTR_MASK);
+        if (LIKELY(*(const uint8_t *)(oth + OFF_OTHER_KIND_TAG) == TAG_BOUND_METHOD && *(const uint8_t *)(oth + OFF_BM_BIDX) == T2_B_APPEND)) {{
+            if (LIKELY(flist_append_inline(ctx, *(const uint64_t *)(oth + OFF_BM_OBJ), arg0, cow_uid, cow_gen))) {{
+                *ctx->cell_cur_bad_ptr = 1;
+                *out_v = VAL_NONE;
+                return 1;
+            }}
+        }}
+    }}
+    return t2_bm_call_slow(ctx, callee, arg0, argc, cow_uid, cow_gen, out_v);
+}}
+
+AINLINE int t2_read_can_inline(const JitCtx *ctx, int64_t op, int64_t target) {{
+    return ctx->can_inline != 0
+        && op < ctx->peer_min
+        && op < target
+        && ctx->has_wait == 0
+        && *ctx->cell_cur_bad_ptr != 0
+        && ctx->shared->fast_sim != 0
+        && *(const uint8_t *)(ctx->shared->sim + OFF_SIM_PAUSED) == 0;
+}}
+
+AINLINE int t2_read_measure_inline(JitCtx *ctx, uint64_t dir_v, int64_t *op_p, int64_t target, uint32_t *resumes_p, uint64_t *out_v) {{
+    if (UNLIKELY(!t2_read_can_inline(ctx, *op_p, target))) return 0;
+    return t2_read_measure_fn(ctx, dir_v, op_p, target, resumes_p, out_v);
+}}
+
+AINLINE int t2_read_can_move_inline(JitCtx *ctx, uint64_t dir_v, int64_t *op_p, int64_t target, uint32_t *resumes_p, uint64_t *out_v) {{
+    if (UNLIKELY(!t2_read_can_inline(ctx, *op_p, target))) return 0;
+    return t2_read_can_move_fn(ctx, dir_v, op_p, target, resumes_p, out_v);
+}}
+
+AINLINE uint32_t t2_move_inline(JitCtx *ctx, uint64_t dir_v, uint32_t next_pc, int64_t *op_p, int64_t *target_p, uint32_t *resumes_p, uint64_t *ret_p) {{
+    if (UNLIKELY(ctx->can_inline != 1 || *op_p >= ctx->peer_min)) return 2U;
+    return t2_move_fn(ctx, dir_v, next_pc, op_p, target_p, resumes_p, ret_p);
+}}
+
+#define T2_EXT_OK(ctx, need, tgt) ({{ int64_t _nt = t2_try_extend_target_v((ctx), (need)); (_nt >= 0) ? ((tgt) = _nt, 1) : 0; }})
+"#,
+                    c_qnan_base = QNAN_BASE,
+                    c_heap_base = HEAP_BASE,
+                    c_tag_mask = TAG_MASK,
+                    c_ptr_mask = PTR_MASK,
+                    c_val_none = VAL_NONE,
+                    c_val_unassigned = VAL_UNASSIGNED,
+                    c_val_false = VAL_FALSE,
+                    c_val_true = VAL_TRUE,
+                    c_imm_dir = IMM_DIR,
+                    c_imm_const = IMM_CONST,
+                    c_imm_pair2 = IMM_PAIR2,
+                    c_fkey64_pair_hi = (IMM_PAIR2 >> 32) as u32,
+                    c_pos_nan = 0x7ff8_0000_0000_0000u64,
+                    c_tag_list = TAG_LIST,
+                    c_tag_tuple = TAG_TUPLE,
+                    c_tag_dict = TAG_DICT,
+                    c_tag_set = TAG_SET,
+                    c_tag_str = TAG_STR,
+                    c_tag_range = TAG_RANGE,
+                    c_tag_other = TAG_OTHER,
+                    c_tup_len_mask = TUP_LEN_MASK,
+                    c_tup_has_heap = TUP_HAS_HEAP,
+                    c_tup_has_mut = TUP_HAS_MUT,
+                    c_tup_owner_shift = TUP_OWNER_SHIFT,
+                    c_tup_owner_mask = TUP_OWNER_MASK,
+                    c_list_has_heap = LIST_HAS_HEAP,
+                    c_list_has_mut = LIST_HAS_MUT,
+                    c_list_in_shells = LIST_IN_SHELLS,
+                    c_map_is_set = MAP_IS_SET,
+                    c_map_has_heap = MAP_HAS_HEAP,
+                    c_map_has_norm_key = MAP_HAS_NORM_KEY,
+                    c_stop_yield_ready = STOP_YIELD_READY,
+                    c_stop_se = STOP_SE,
+                    c_se_can_harvest = SE_CAN_HARVEST,
+                    c_se_get_entity = SE_GET_ENTITY,
+                    c_se_get_ground = SE_GET_GROUND,
+                    c_se_get_pos_x = SE_GET_POS_X,
+                    c_se_get_pos_y = SE_GET_POS_Y,
+                    c_se_get_world_size = SE_GET_WORLD_SIZE,
+                    c_se_measure = SE_MEASURE,
+                    c_se_can_move = SE_CAN_MOVE,
+                    c_se_get_water = SE_GET_WATER,
+                    c_se_num_items = SE_NUM_ITEMS,
+                    c_se_max_drones = SE_MAX_DRONES,
+                    c_se_num_drones = SE_NUM_DRONES,
+                    c_se_move = SE_MOVE,
+                    c_se_harvest = SE_HARVEST,
+                    c_se_plant = SE_PLANT,
+                    c_se_till = SE_TILL,
+                    c_se_swap = SE_SWAP,
+                    c_n_ents = ENT_CLASS.len(),
+                    c_idx_cap_small = IDX_CAP_SMALL,
+                    c_idx_cap_dense_pair16 = IDX_CAP_DENSE_PAIR16,
+                    c_idx_cap_dense_u8 = IDX_CAP_DENSE_U8,
+                    c_cell_harvestable = CELL_HARVESTABLE,
+                    c_cell_dino_blk = CELL_DINO_BLK,
+                    c_ground_grassland = GROUND_GRASSLAND,
+                    c_ground_soil = GROUND_SOIL,
+                    ns_ent = NS_ENTITIES,
+                    ns_gnd = NS_GROUNDS,
+                    ns_item = NS_ITEMS,
+                    ent_dino = ENT_DINOSAUR,
+                    off_drone_tup_uid = li.off_drone_tup_uid,
+                    off_drone_id = li.off_drone_id,
+                    off_drone_last = li.off_drone_last,
+                    off_drone_pure_active = li.off_drone_pure_active,
+                    off_map_slots = li.off_map_slots,
+                    off_map_index64 = li.off_map_index64,
+                    off_map_live_len = li.off_map_live_len,
+                    off_map_version = li.off_map_version,
+                    off_map_flags = li.off_map_flags,
+                    off_map_cow = li.off_map_cow,
+                    off_pools_n_tup2 = li.off_pools_n_tup2,
+                    off_pools_tup2 = li.off_pools_tup2,
+                    off_pools_n_tup3 = li.off_pools_n_tup3,
+                    off_pools_tup3 = li.off_pools_tup3,
+                    off_pools_n_lists = li.off_pools_n_lists,
+                    off_pools_lists = li.off_pools_lists,
+                    off_other_kind_tag = li.off_other_kind_tag,
+                    tag_bound_method = li.tag_bound_method,
+                    off_bm_bidx = li.off_bm_bidx,
+                    off_bm_obj = li.off_bm_obj,
+                    off_sim_cur_time = li.off_sim_cur_time,
+                    off_sim_op_dur = li.off_sim_op_dur,
+                    off_sim_used_power = li.off_sim_used_power,
+                    off_sim_paused = li.off_sim_paused,
+                    off_sim_wx = li.off_sim_wx,
+                    off_sim_wy = li.off_sim_wy,
+                    off_sim_items = li.off_sim_items,
+                    off_sim_unlock_fast = li.off_sim_unlock_fast,
+                    off_sim_mdo_tag = li.off_sim_mdo_tag,
+                    mdo_none_tag = li.mdo_none_tag,
+                    can_fast_md = li.can_fast_md as i32,
+                    off_sim_cells_ptr = li.off_sim_cells_ptr,
+                    off_sim_drone_xy = li.off_sim_drone_xy,
+                    off_sim_drones_ptr = li.off_sim_drones_ptr,
+                    off_sim_fast_move_ok = li.off_sim_fast_move_ok,
+                    off_sim_fast_maze_ok = li.off_sim_fast_maze_ok,
+                    off_sim_fast_dino_move_ok = li.off_sim_fast_dino_move_ok,
+                    off_sim_maze_treasures_ptr = li.off_sim_maze_treasures_ptr,
+                    off_sim_ents_ptr = li.off_sim_ents_ptr,
+                    off_sim_ent_extras_ptr = li.off_sim_ent_extras_ptr,
+                    ent_extra_stride = li.ent_extra_stride,
+                    off_extra_myst = li.off_extra_myst,
+                    off_opt_e_idx = li.off_opt_e_idx,
+                    off_opt_e_gen = li.off_opt_e_gen,
+                    can_fast_opt_e = li.can_fast_opt_e as i32,
+                    opt_drone_stride = li.opt_drone_stride,
+                    off_opt_x = li.off_opt_x,
+                    off_opt_y = li.off_opt_y,
+                    off_opt_dino = li.off_opt_dino,
+                    off_sim_hedge_cells = li.off_sim_hedge_cells,
+                    off_sim_dino_or_apple = li.off_sim_dino_or_apple,
+                    off_sim_pending_water = li.off_sim_pending_water,
+                    off_sim_da_bits_ptr = li.off_sim_da_bits_ptr,
+                    off_sim_rv_sa = li.off_sim_rv_sa,
+                    off_sim_rv_inext = li.off_sim_rv_inext,
+                    off_sim_rv_inextp = li.off_sim_rv_inextp,
+                    off_sim_crn_rngs_len = li.off_sim_crn_rngs_len,
+                    off_dino_target = li.off_dino_target,
+                    off_dino_target_xy = li.off_dino_target_xy,
+                    off_dino_target_next_xy = li.off_dino_target_next_xy,
+                    off_dino_ops = li.off_dino_ops,
+                    off_dino_snake_wx = li.off_dino_snake_wx,
+                    off_dino_snake_wy = li.off_dino_snake_wy,
+                    off_dino_tail_head = li.off_dino_tail_head,
+                    off_dino_tail_len = li.off_dino_tail_len,
+                    off_dino_tail_has_ov = li.off_dino_tail_has_ov,
+                    off_dino_tail_ring = li.off_dino_tail_ring,
+                    off_ring_e = li.off_ring_e,
+                    off_ring_ci = li.off_ring_ci,
+                    can_fast_dino = li.can_fast_dino as i32,
+                    n_items = li.n_items,
+                    b_append = B_APPEND,
+                    b_pop = B_POP,
+                    b_move = B_MOVE,
+                    b_plant = B_PLANT,
+                    b_harvest = B_HARVEST,
+                    b_till = B_TILL,
+                    b_swap = B_SWAP,
+                    b_measure = B_MEASURE,
+                    b_can_move = B_CAN_MOVE,
+                    b_max_drones = B_MAX_DRONES,
+                    off_sh_sim = off_sh_sim,
+                    off_sh_pow_lut = off_sh_pow_lut,
+                    off_sh_time = off_sh_time,
+                    off_sh_pure_dis = off_sh_pure_dis,
+                    off_sh_pools = off_sh_pools,
+                    off_sh_ro_g = off_sh_ro_g,
+                    off_sh_fast_sim = off_sh_fast_sim,
+                    off_sh_timer_dirtied = off_sh_timer_dirtied,
+                    off_sh_stop_op = off_sh_stop_op,
+                    off_sh_goal_op = off_sh_goal_op,
+                );
+            }
+
+            fn emit_table_c(
+                out: &mut String,
+                hdr_name: &str,
+                lnames: &[(u32, u32, u32, u32, Vec<u32>, String)],
+            ) {
+                let _ = write!(
+                    out,
+                    r#"#include "{hdr_name}"
+
+T2Helpers H HIDDEN;
+
+void t2_init(const T2Helpers *h) {{
+    H = *h;
+}}
+
+void t2_drop_val(JitCtx *ctx, uint64_t v) {{
+    uint8_t *pl = ctx->shared->pools;
+    for (;;) {{
+        if ((v & TAG_MASK) == TAG_TUPLE) {{
+            uint8_t *p = (uint8_t *)(uintptr_t)(v & PTR_MASK);
+            uint32_t lr = *(const uint32_t *)(p + 4);
+            uint32_t len = lr & TUP_LEN_MASK;
+            if (len == 2U) {{
+                size_t *np = (size_t *)(pl + OFF_POOLS_N_TUP2);
+                size_t n2 = *np;
+                if (LIKELY(n2 < 2048U)) {{
+                    uint64_t e0 = 0, e1 = 0;
+                    int has_h = (lr & TUP_HAS_HEAP) != 0;
+                    if (has_h) {{
+                        e0 = *(const uint64_t *)(p + 8);
+                        e1 = *(const uint64_t *)(p + 16);
+                    }}
+                    ((uint8_t **)(pl + OFF_POOLS_TUP2))[n2] = p;
+                    *np = n2 + 1U;
+                    if (!has_h) return;
+                    if (e0 >= HEAP_BASE) {{
+                        uint32_t *rc0 = (uint32_t *)(uintptr_t)(e0 & PTR_MASK);
+                        if (UNLIKELY(--(*rc0) == 0)) t2_drop_val(ctx, e0);
+                    }}
+                    if (e1 >= HEAP_BASE) {{
+                        uint32_t *rc1 = (uint32_t *)(uintptr_t)(e1 & PTR_MASK);
+                        if (--(*rc1) == 0) {{ v = e1; continue; }}
+                    }}
+                    return;
+                }}
+            }} else if (len == 3U) {{
+                size_t *np = (size_t *)(pl + OFF_POOLS_N_TUP3);
+                size_t n3 = *np;
+                if (LIKELY(n3 < 2048U)) {{
+                    uint64_t e0 = 0, e1 = 0, e2 = 0;
+                    int has_h = (lr & TUP_HAS_HEAP) != 0;
+                    if (has_h) {{
+                        e0 = *(const uint64_t *)(p + 8);
+                        e1 = *(const uint64_t *)(p + 16);
+                        e2 = *(const uint64_t *)(p + 24);
+                    }}
+                    ((uint8_t **)(pl + OFF_POOLS_TUP3))[n3] = p;
+                    *np = n3 + 1U;
+                    if (!has_h) return;
+                    if (e0 >= HEAP_BASE) {{
+                        uint32_t *rc0 = (uint32_t *)(uintptr_t)(e0 & PTR_MASK);
+                        if (UNLIKELY(--(*rc0) == 0)) t2_drop_val(ctx, e0);
+                    }}
+                    if (e1 >= HEAP_BASE) {{
+                        uint32_t *rc1 = (uint32_t *)(uintptr_t)(e1 & PTR_MASK);
+                        if (UNLIKELY(--(*rc1) == 0)) t2_drop_val(ctx, e1);
+                    }}
+                    if (e2 >= HEAP_BASE) {{
+                        uint32_t *rc2 = (uint32_t *)(uintptr_t)(e2 & PTR_MASK);
+                        if (--(*rc2) == 0) {{ v = e2; continue; }}
+                    }}
+                    return;
+                }}
+            }}
+        }}
+        H.drop_cold(v);
+        return;
+    }}
+}}
+
+static JitValCost t2_dict_get_fn(JitCtx *ctx, uint64_t map_v, uint64_t k, uint32_t cow_uid) {{
+    if (LIKELY(k < HEAP_BASE && k != VAL_UNASSIGNED)) {{
+        const uint8_t *mp = (const uint8_t *)(uintptr_t)(map_v & PTR_MASK);
+        const FMapHdr *mh = (const FMapHdr *)mp;
+        void *cow = *(void * const *)(mp + OFF_MAP_COW);
+        if (LIKELY(cow == NULL || mh->owner == cow_uid)) {{
+            const FlatIdx64 *ix = (const FlatIdx64 *)(mp + OFF_MAP_INDEX64);
+            uint32_t cap = ix->cap;
+            if (cap == IDX_CAP_DENSE_U8 && k < QNAN_BASE) {{
+                if ((k >> 48) <= 0x406fULL) {{
+                    double f = u2d(k);
+                    int32_t i = (int32_t)f;
+                    if ((double)i == f) {{
+                        uint64_t dv = ((const uint64_t *)ix->heap)[(uint32_t)i];
+                        if (LIKELY(dv != VAL_UNASSIGNED)) {{
+                            val_inc_c(ctx, dv);
+                            return (JitValCost){{ dv, 0 }};
+                        }}
+                    }}
+                }}
+            }} else if (cap == IDX_CAP_DENSE_PAIR16 && is_pair2(k)) {{
+                if ((((uint32_t)k) & 0xfff0fff0U) == 0) {{
+                    uint32_t lo = (uint32_t)k;
+                    size_t di = (size_t)(((lo >> 12) | (lo & 15U)) & 0xffU);
+                    uint64_t dv = ((const uint64_t *)ix->heap)[di];
+                    if (LIKELY(dv != VAL_UNASSIGNED)) {{
+                        val_inc_c(ctx, dv);
+                        return (JitValCost){{ dv, 1 }};
+                    }}
+                }}
+            }} else if (cap == IDX_CAP_SMALL && (*(const uint8_t *)(mp + OFF_MAP_FLAGS) & MAP_HAS_NORM_KEY) == 0) {{
+                uint64_t k64 = ((k << 1) == 0) ? 0ULL : k;
+                int64_t xc = is_pair2(k) ? 1LL : 0LL;
+                uint32_t n = ix->live;
+                const FMapSlot *sp = ((const FSlotVec *)(mp + OFF_MAP_SLOTS))->ptr;
+                for (uint32_t i = 0; i < n; i++) {{
+                    if (ix->small_k[i] == k64) {{
+                        uint64_t dv = sp[ix->small_v[i]].v;
+                        val_inc_c(ctx, dv);
+                        return (JitValCost){{ dv, xc }};
+                    }}
+                }}
+            }} else if (cap >= 8U) {{
+                uint64_t k64 = ((k << 1) == 0) ? 0ULL : k;
+                int64_t xc = is_pair2(k) ? 1LL : 0LL;
+                uint64_t h = ((k64 >> 32) ^ k64) * 0xbf58476d1ce4e5b9ULL;
+                uint32_t h32 = (uint32_t)(h >> 32);
+                uint32_t h2_hi = (h32 & 0x7f000000U) | 0x80000000U;
+                uint32_t mask = cap - 1U;
+                uint32_t idx = h32 & mask;
+                const uint32_t *hp = ix->heap;
+                const uint8_t *sp = (const uint8_t *)((const FSlotVec *)(mp + OFF_MAP_SLOTS))->ptr;
+                for (;;) {{
+                    uint32_t e = hp[idx];
+                    if (e == 0U) break;
+                    uint32_t d = e ^ h2_hi;
+                    if (d < 0x01000000U) {{
+                        if (*(const uint64_t *)(sp + d) == k64) {{
+                            uint64_t dv = *(const uint64_t *)(sp + d + 8);
+                            val_inc_c(ctx, dv);
+                            return (JitValCost){{ dv, xc }};
+                        }}
+                        if (UNLIKELY((*(const uint8_t *)(mp + OFF_MAP_FLAGS) & MAP_HAS_NORM_KEY) != 0)) break;
+                    }}
+                    idx = (idx + 1U) & mask;
+                }}
+            }}
+        }}
+        return H.dict_get(ctx, map_v, k);
+    }}
+    return (JitValCost){{ VAL_UNASSIGNED, 0 }};
+}}
+
+JitValCost t2_getidx_fb(JitCtx *ctx, uint64_t t, uint64_t i) {{
+    uint64_t tt = t >> 48;
+    if (tt == 0xfffbU) {{
+        return t2_dict_get_fn(ctx, t, i, ctx->cow_uid);
+    }}
+    if (tt == 0xfffaU && (int64_t)i >= 0 && i < ctx->qnan_base) {{
+        const FTuple *tp = (const FTuple *)(uintptr_t)(t & ctx->ptr_mask);
+        double di = u2d(i);
+        int32_t idx = (int32_t)di;
+        if (LIKELY((double)idx == di && (uint32_t)idx < (tp->len & TUP_LEN_MASK))) {{
+            uint64_t v = ((const uint64_t *)((const uint8_t *)tp + 8))[idx];
+            val_inc_c(ctx, v);
+            return (JitValCost){{ v, 0 }};
+        }}
+    }}
+    if (UNLIKELY(i >= QNAN_BASE)) return (JitValCost){{ VAL_UNASSIGNED, 0 }};
+    uint64_t v = H.seq_get_fast(ctx, t, i);
+    return (JitValCost){{ v, 0 }};
+}}
+
+int64_t t2_setidx_eq_fb(JitCtx *ctx, uint64_t t, uint64_t i, uint64_t r) {{
+    uint64_t tt = t >> 48;
+    if (tt == 0xfff9U) {{
+        if (UNLIKELY(i >= QNAN_BASE)) return 0;
+        return H.list_set_eq(ctx, t, i, r);
+    }}
+    if (tt == 0xfffbU) {{
+        if (UNLIKELY(i >= HEAP_BASE)) return 0;
+        if (LIKELY(r < HEAP_BASE)) {{
+            uint8_t *mp = (uint8_t *)(uintptr_t)(t & PTR_MASK);
+            FMapHdr *mh = (FMapHdr *)mp;
+            if (LIKELY(mh->owner == ctx->cow_uid && mh->gen == ctx->cow_gen)) {{
+                uint8_t flags = *(const uint8_t *)(mp + OFF_MAP_FLAGS);
+                if (LIKELY((flags & (MAP_IS_SET | MAP_HAS_NORM_KEY)) == 0)) {{
+                    FlatIdx64 *ix = (FlatIdx64 *)(mp + OFF_MAP_INDEX64);
+                    uint32_t cap = ix->cap;
+                    if (cap == IDX_CAP_DENSE_PAIR16 && is_pair2(i) && ((((uint32_t)i) & 0xfff0fff0U) == 0)) {{
+                        uint32_t lo = (uint32_t)i;
+                        uint32_t di = ((lo >> 12) | (lo & 15U)) & 0xffU;
+                        uint64_t *dp = (uint64_t *)ix->heap;
+                        uint64_t old = dp[di];
+                        if (old != VAL_UNASSIGNED) {{
+                            dp[di] = r;
+                            val_dec_c(ctx, old);
+                            (*(uint64_t *)(mp + OFF_MAP_VERSION))++;
+                            return 2;
+                        }}
+                        FSlotVec *sv = (FSlotVec *)(mp + OFF_MAP_SLOTS);
+                        if (LIKELY((size_t)ix->live == sv->len && sv->len < sv->cap)) {{
+                            dp[di] = r;
+                            sv->ptr[sv->len].k = i;
+                            sv->ptr[sv->len].v = (uint64_t)di;
+                            sv->len++;
+                            ix->live++;
+                            (*(size_t *)(mp + OFF_MAP_LIVE_LEN))++;
+                            (*(uint64_t *)(mp + OFF_MAP_VERSION))++;
+                            return 2;
+                        }}
+                    }} else if (cap == IDX_CAP_DENSE_U8 && i < QNAN_BASE && (i >> 48) <= 0x406fULL && i != 0x8000000000000000ULL) {{
+                        double dk = u2d(i);
+                        int32_t di = (int32_t)dk;
+                        if (LIKELY((double)di == dk)) {{
+                            uint64_t *dp = (uint64_t *)ix->heap;
+                            uint64_t old = dp[(uint32_t)di];
+                            if (old != VAL_UNASSIGNED) {{
+                                dp[(uint32_t)di] = r;
+                                val_dec_c(ctx, old);
+                                (*(uint64_t *)(mp + OFF_MAP_VERSION))++;
+                                return 1;
+                            }}
+                            FSlotVec *sv = (FSlotVec *)(mp + OFF_MAP_SLOTS);
+                            if (LIKELY((size_t)ix->live == sv->len && sv->len < sv->cap)) {{
+                                dp[(uint32_t)di] = r;
+                                sv->ptr[sv->len].k = i;
+                                sv->ptr[sv->len].v = (uint64_t)(uint32_t)di;
+                                sv->len++;
+                                ix->live++;
+                                (*(size_t *)(mp + OFF_MAP_LIVE_LEN))++;
+                                (*(uint64_t *)(mp + OFF_MAP_VERSION))++;
+                                return 1;
+                            }}
+                        }}
+                    }}
+                }}
+            }}
+        }}
+        return H.dict_set_eq(ctx, t, i, r);
+    }}
+    return 0;
+}}
+
+int64_t t2_setidx_aug_fb(JitCtx *ctx, uint64_t t, uint64_t i, uint64_t r, uint32_t aug) {{
+    if ((t >> 48) == 0xfffbU) {{
+        if (UNLIKELY(i >= HEAP_BASE)) return 0;
+        return (aug == 1U) ? H.dict_set_add(ctx, t, i, r) : H.dict_set_sub(ctx, t, i, r);
+    }}
+    if (UNLIKELY(i >= QNAN_BASE || r >= QNAN_BASE)) return 0;
+    return H.setidx_aug(ctx, t, i, r, aug);
+}}
+
+int64_t t2_not_in_dict_set_fn(JitCtx *ctx, uint64_t map_v, uint64_t key, uint64_t val, uint32_t cow_uid, uint32_t cow_gen) {{
+    if (LIKELY((map_v >> 48) == 0xfffbU && key < QNAN_BASE)) {{
+        uint8_t *mp = (uint8_t *)(uintptr_t)(map_v & PTR_MASK);
+        FMapHdr *mh = (FMapHdr *)mp;
+        if (LIKELY(mh->owner == cow_uid && mh->gen == cow_gen)) {{
+            uint8_t flags = *(const uint8_t *)(mp + OFF_MAP_FLAGS);
+            if (LIKELY((flags & (MAP_IS_SET | MAP_HAS_NORM_KEY)) == 0)) {{
+                FlatIdx64 *ix = (FlatIdx64 *)(mp + OFF_MAP_INDEX64);
+                uint32_t cap = ix->cap;
+                if (LIKELY(cap == IDX_CAP_DENSE_U8 && (key >> 48) <= 0x406fULL)) {{
+                    double dk = u2d(key);
+                    int32_t di = (int32_t)dk;
+                    if (LIKELY((double)di == dk && key != 0x8000000000000000ULL)) {{
+                        uint64_t *dp = (uint64_t *)ix->heap;
+                        if (dp[(uint32_t)di] != VAL_UNASSIGNED) {{
+                            return (2LL << 1) | 0LL;
+                        }}
+                        if (LIKELY(val < HEAP_BASE || ((val >> 48) == 0xfffaU && (((const FTuple *)(uintptr_t)(val & PTR_MASK))->len & TUP_HAS_MUT) == 0))) {{
+                            FSlotVec *sv = (FSlotVec *)(mp + OFF_MAP_SLOTS);
+                            if (LIKELY((size_t)ix->live == sv->len && sv->len < sv->cap)) {{
+                                if (val >= HEAP_BASE) {{
+                                    *(uint8_t *)(mp + OFF_MAP_FLAGS) = flags | MAP_HAS_HEAP;
+                                    val_inc_c(ctx, val);
+                                }}
+                                dp[(uint32_t)di] = val;
+                                sv->ptr[sv->len].k = key;
+                                sv->ptr[sv->len].v = (uint64_t)(uint32_t)di;
+                                sv->len++;
+                                ix->live++;
+                                (*(size_t *)(mp + OFF_MAP_LIVE_LEN))++;
+                                (*(uint64_t *)(mp + OFF_MAP_VERSION))++;
+                                return (3LL << 1) | 1LL;
+                            }}
+                        }}
+                    }}
+                }} else if (cap == IDX_CAP_SMALL && key != 0x8000000000000000ULL) {{
+                    uint32_t n = ix->live;
+                    for (uint32_t i = 0; i < n; i++) {{
+                        if (ix->small_k[i] == key) return (2LL << 1) | 0LL;
+                    }}
+                    if (LIKELY(n < 4U && (val < HEAP_BASE || ((val >> 48) == 0xfffaU && (((const FTuple *)(uintptr_t)(val & PTR_MASK))->len & TUP_HAS_MUT) == 0)))) {{
+                        FSlotVec *sv = (FSlotVec *)(mp + OFF_MAP_SLOTS);
+                        if (LIKELY((size_t)n == sv->len && sv->len < sv->cap)) {{
+                            if (val >= HEAP_BASE) {{
+                                *(uint8_t *)(mp + OFF_MAP_FLAGS) = flags | MAP_HAS_HEAP;
+                                val_inc_c(ctx, val);
+                            }}
+                            uint32_t slot = (uint32_t)sv->len;
+                            sv->ptr[slot].k = key;
+                            sv->ptr[slot].v = val;
+                            sv->len++;
+                            ix->small_k[n] = key;
+                            ix->small_v[n] = slot;
+                            ix->live = n + 1U;
+                            (*(size_t *)(mp + OFF_MAP_LIVE_LEN))++;
+                            (*(uint64_t *)(mp + OFF_MAP_VERSION))++;
+                            return (3LL << 1) | 1LL;
+                        }}
+                    }}
+                }}
+            }}
+        }}
+    }}
+    if (UNLIKELY((map_v >> 48) != 0xfffbU || key >= HEAP_BASE)) return -1;
+    int64_t r = H.in_fast(ctx, key, map_v);
+    if (UNLIKELY(r < 0)) return -1;
+    int64_t cost1 = (r >> 1) + 1;
+    if (r & 1) return (cost1 << 1) | 0LL;
+    int64_t sc = H.dict_set_eq(ctx, map_v, key, val);
+    if (UNLIKELY(sc <= 0)) return -1;
+    return ((cost1 + sc) << 1) | 1LL;
+}}
+
+JitValCost t2_in_dict_get_inline(JitCtx *ctx, uint64_t map_v, uint64_t key, uint32_t cow_uid) {{
+    if (LIKELY((map_v >> 48) == 0xfffbU && key < HEAP_BASE)) {{
+        const uint8_t *mp = (const uint8_t *)(uintptr_t)(map_v & PTR_MASK);
+        const FMapHdr *mh = (const FMapHdr *)mp;
+        void *cow = *(void * const *)(mp + OFF_MAP_COW);
+        if (LIKELY(cow == NULL || mh->owner == cow_uid)) {{
+            const FlatIdx64 *ix = (const FlatIdx64 *)(mp + OFF_MAP_INDEX64);
+            uint32_t cap = ix->cap;
+            if (LIKELY(cap == IDX_CAP_DENSE_U8 && key < QNAN_BASE)) {{
+                if ((key >> 48) <= 0x406fULL) {{
+                    double f = u2d(key);
+                    int32_t i = (int32_t)f;
+                    if ((double)i == f) {{
+                        uint64_t dv = ((const uint64_t *)ix->heap)[(uint32_t)i];
+                        if (dv != VAL_UNASSIGNED) {{
+                            val_inc_c(ctx, dv);
+                            return (JitValCost){{ dv, 3 }};
+                        }}
+                    }}
+                }}
+                return (JitValCost){{ VAL_UNASSIGNED, 2 }};
+            }}
+        }}
+        int64_t r = H.in_fast(ctx, key, map_v);
+        if (UNLIKELY(r < 0)) return (JitValCost){{ VAL_UNASSIGNED, -1 }};
+        int64_t cost1 = (r >> 1) + 1;
+        if (!(r & 1)) return (JitValCost){{ VAL_UNASSIGNED, cost1 }};
+        JitValCost gv = H.dict_get(ctx, map_v, key);
+        if (UNLIKELY(gv.val == VAL_UNASSIGNED)) return (JitValCost){{ VAL_UNASSIGNED, -1 }};
+        return (JitValCost){{ gv.val, cost1 + 1 + gv.cost }};
+    }}
+    return (JitValCost){{ VAL_UNASSIGNED, -1 }};
+}}
+
+int64_t t2_in_packed_fn(JitCtx *ctx, uint64_t k, uint64_t map_v, uint32_t cow_uid) {{
+    uint64_t mt = map_v >> 48;
+    if (LIKELY((mt == 0xfffbU || mt == 0xfffcU) && k < HEAP_BASE)) {{
+        const uint8_t *mp = (const uint8_t *)(uintptr_t)(map_v & PTR_MASK);
+        const FMapHdr *mh = (const FMapHdr *)mp;
+        void *cow = *(void * const *)(mp + OFF_MAP_COW);
+        if (LIKELY(cow == NULL || mh->owner == cow_uid)) {{
+            const FlatIdx64 *ix = (const FlatIdx64 *)(mp + OFF_MAP_INDEX64);
+            uint32_t cap = ix->cap;
+            if (cap == IDX_CAP_DENSE_U8) {{
+                if (LIKELY(k < QNAN_BASE)) {{
+                    if ((k >> 48) <= 0x406fULL) {{
+                        double f = u2d(k);
+                        int32_t i = (int32_t)f;
+                        if ((double)i == f) {{
+                            uint64_t dv = ((const uint64_t *)ix->heap)[(uint32_t)i];
+                            return (1LL << 1) | (int64_t)(dv != VAL_UNASSIGNED);
+                        }}
+                    }}
+                    return (1LL << 1) | 0LL;
+                }}
+            }} else if (cap == IDX_CAP_DENSE_PAIR16 && is_pair2(k)) {{
+                if ((((uint32_t)k) & 0xfff0fff0U) == 0) {{
+                    uint32_t lo = (uint32_t)k;
+                    size_t di = (size_t)(((lo >> 12) | (lo & 15U)) & 0xffU);
+                    uint64_t dv = ((const uint64_t *)ix->heap)[di];
+                    return (2LL << 1) | (int64_t)(dv != VAL_UNASSIGNED);
+                }}
+                return (2LL << 1) | 0LL;
+            }} else if (cap == IDX_CAP_SMALL) {{
+                if (LIKELY(k != VAL_UNASSIGNED && (*(const uint8_t *)(mp + OFF_MAP_FLAGS) & MAP_HAS_NORM_KEY) == 0)) {{
+                    uint64_t k64 = ((k << 1) == 0) ? 0ULL : k;
+                    int64_t c = is_pair2(k) ? 2LL : 1LL;
+                    uint32_t n = ix->live;
+                    for (uint32_t i = 0; i < n; i++) {{
+                        if (ix->small_k[i] == k64) return (c << 1) | 1LL;
+                    }}
+                    return (c << 1) | 0LL;
+                }}
+            }} else if (cap >= 8U && k != VAL_UNASSIGNED) {{
+                uint64_t k64 = ((k << 1) == 0) ? 0ULL : k;
+                int64_t c = is_pair2(k) ? 2LL : 1LL;
+                uint64_t h = ((k64 >> 32) ^ k64) * 0xbf58476d1ce4e5b9ULL;
+                uint32_t h32 = (uint32_t)(h >> 32);
+                uint32_t h2_hi = (h32 & 0x7f000000U) | 0x80000000U;
+                uint32_t mask = cap - 1U;
+                uint32_t idx = h32 & mask;
+                const uint32_t *hp = ix->heap;
+                const uint8_t *sp = (const uint8_t *)((const FSlotVec *)(mp + OFF_MAP_SLOTS))->ptr;
+                for (;;) {{
+                    uint32_t e = hp[idx];
+                    if (e == 0U) return (c << 1) | 0LL;
+                    uint32_t d = e ^ h2_hi;
+                    if (d < 0x01000000U) {{
+                        if (*(const uint64_t *)(sp + d) == k64) return (c << 1) | 1LL;
+                        if (UNLIKELY((*(const uint8_t *)(mp + OFF_MAP_FLAGS) & MAP_HAS_NORM_KEY) != 0)) break;
+                    }}
+                    idx = (idx + 1U) & mask;
+                }}
+            }}
+        }}
+        return H.in_fast(ctx, k, map_v);
+    }}
+    return -1;
+}}
+
+int t2_unpack2_fallback(JitCtx *ctx, uint64_t s, uint64_t *oa, uint64_t *ob) {{
+    uint64_t st = s & TAG_MASK;
+    if (st == TAG_TUPLE) {{
+        const FTuple *tp = (const FTuple *)(uintptr_t)(s & PTR_MASK);
+        if (UNLIKELY((tp->len & TUP_LEN_MASK) != 2U)) return 0;
+        const uint64_t *el = (const uint64_t *)((const uint8_t *)tp + 8);
+        uint64_t a = el[0], b = el[1];
+        val_inc_c(ctx, a); val_inc_c(ctx, b);
+        *oa = a; *ob = b;
+        return 1;
+    }}
+    if (st == TAG_LIST) {{
+        const FList *l = (const FList *)(uintptr_t)(s & PTR_MASK);
+        if (UNLIKELY((l->cow && l->owner != ctx->cow_uid) || l->data.len != 2U)) return 0;
+        uint64_t a = l->data.ptr[0], b = l->data.ptr[1];
+        val_inc_c(ctx, a); val_inc_c(ctx, b);
+        *oa = a; *ob = b;
+        return 2;
+    }}
+    return 0;
+}}
+
+double py_modulo(double lhs, double rhs) {{
+    if (LIKELY(lhs >= 0.0 && rhs > 0.0 && lhs < 4503599627370496.0 && rhs < 4503599627370496.0)) {{
+        int64_t a = (int64_t)lhs;
+        int64_t b = (int64_t)rhs;
+        if ((double)a == lhs && (double)b == rhs) {{
+            int64_t r = ((b & (b - 1)) == 0) ? (a & (b - 1)) : (a % b);
+            return (double)r;
+        }}
+    }}
+    double num = __builtin_fmod(lhs, rhs);
+    return (num * rhs < 0.0) ? (num + rhs) : num;
+}}
+
+int t2_val_truth_heap(JitCtx *ctx, uint64_t v) {{
+    uint64_t tag = v & TAG_MASK;
+    if (tag == TAG_TUPLE) return (((const FTuple *)(uintptr_t)(v & PTR_MASK))->len & TUP_LEN_MASK) != 0;
+    if (tag == TAG_LIST) {{
+        const FList *l = (const FList *)(uintptr_t)(v & PTR_MASK);
+        if (LIKELY(!l->cow || l->owner == ctx->cow_uid)) return l->data.len != 0;
+        uint64_t lv = H.len_cow(ctx, v);
+        return (lv == VAL_UNASSIGNED) ? -1 : ((lv << 1) != 0);
+    }}
+    if (tag == TAG_DICT || tag == TAG_SET) {{
+        const uint8_t *mp = (const uint8_t *)(uintptr_t)(v & PTR_MASK);
+        void *cow = *(void * const *)(mp + OFF_MAP_COW);
+        if (LIKELY(!cow || ((const FMapHdr *)mp)->owner == ctx->cow_uid)) {{
+            return *(const size_t *)(mp + OFF_MAP_LIVE_LEN) != 0;
+        }}
+        uint64_t lv = H.len_cow(ctx, v);
+        return (lv == VAL_UNASSIGNED) ? -1 : ((lv << 1) != 0);
+    }}
+    uint64_t lv = H.len_cow(ctx, v);
+    return (lv == VAL_UNASSIGNED) ? -1 : ((lv << 1) != 0);
+}}
+
+uint64_t t2_mk_tuple2_heap(JitCtx *ctx, uint64_t a, uint64_t b) {{
+    uint8_t *pools = ctx->shared->pools;
+    size_t *np = (size_t *)(pools + OFF_POOLS_N_TUP2);
+    if (LIKELY(*np > 0)) {{
+        uint32_t meta = 2U;
+        if (a >= HEAP_BASE) {{
+            meta |= TUP_HAS_HEAP;
+            uint64_t ta = a & TAG_MASK;
+            if (ta != TAG_STR && ta != TAG_RANGE) {{
+                if (ta != TAG_TUPLE || (((const FTuple *)(uintptr_t)(a & PTR_MASK))->len & TUP_HAS_MUT))
+                    meta |= TUP_HAS_MUT;
+            }}
+        }}
+        if (b >= HEAP_BASE) {{
+            meta |= TUP_HAS_HEAP;
+            uint64_t tb = b & TAG_MASK;
+            if (tb != TAG_STR && tb != TAG_RANGE) {{
+                if (tb != TAG_TUPLE || (((const FTuple *)(uintptr_t)(b & PTR_MASK))->len & TUP_HAS_MUT))
+                    meta |= TUP_HAS_MUT;
+            }}
+        }}
+        if (meta & TUP_HAS_MUT) {{
+            uint32_t tuid = *(const uint32_t *)(ctx->drone + OFF_DRONE_TUP_UID);
+            meta |= (tuid & TUP_OWNER_MASK) << TUP_OWNER_SHIFT;
+        }}
+        size_t n = *np - 1;
+        *np = n;
+        uint8_t *p = ((uint8_t **)(pools + OFF_POOLS_TUP2))[n];
+        val_inc_c(ctx, a);
+        val_inc_c(ctx, b);
+        ((FTuple *)p)->rc = 1;
+        ((FTuple *)p)->len = meta;
+        ((uint64_t *)(p + 8))[0] = a;
+        ((uint64_t *)(p + 8))[1] = b;
+        return TAG_TUPLE | (uint64_t)(uintptr_t)p;
+    }}
+    return H.mk_tuple2(a, b, ctx->drone);
+}}
+
+uint64_t t2_materialize_nh_list(JitCtx *ctx, const uint64_t *buf, size_t n, uint32_t cow_uid, uint32_t cow_gen) {{
+    uint64_t lv = t2_mk_list0_inline(ctx, cow_uid, cow_gen);
+    for (size_t i = 0; i < n; i++) {{
+        flist_append_inline(ctx, lv, buf[i], cow_uid, cow_gen);
+    }}
+    return lv;
+}}
+
+uint64_t t2_mk_tuple3_fast(JitCtx *ctx, uint64_t a, uint64_t b, uint64_t c) {{
+    uint8_t *pools = ctx->shared->pools;
+    size_t *np = (size_t *)(pools + OFF_POOLS_N_TUP3);
+    if (LIKELY(*np > 0)) {{
+        uint32_t meta = 3U;
+        if (a >= HEAP_BASE) {{
+            if (UNLIKELY((a >> 48) != 0xfffaU || (((const FTuple *)(uintptr_t)(a & PTR_MASK))->len & TUP_HAS_MUT) != 0)) return H.mk_tuple3(ctx, a, b, c);
+            meta |= TUP_HAS_HEAP;
+        }}
+        if (b >= HEAP_BASE) {{
+            if (UNLIKELY((b >> 48) != 0xfffaU || (((const FTuple *)(uintptr_t)(b & PTR_MASK))->len & TUP_HAS_MUT) != 0)) return H.mk_tuple3(ctx, a, b, c);
+            meta |= TUP_HAS_HEAP;
+        }}
+        if (c >= HEAP_BASE) {{
+            if (UNLIKELY((c >> 48) != 0xfffaU || (((const FTuple *)(uintptr_t)(c & PTR_MASK))->len & TUP_HAS_MUT) != 0)) return H.mk_tuple3(ctx, a, b, c);
+            meta |= TUP_HAS_HEAP;
+        }}
+        size_t n = *np - 1;
+        *np = n;
+        uint8_t *p = ((uint8_t **)(pools + OFF_POOLS_TUP3))[n];
+        val_inc_c(ctx, a);
+        val_inc_c(ctx, b);
+        val_inc_c(ctx, c);
+        ((FTuple *)p)->rc = 1;
+        ((FTuple *)p)->len = meta;
+        ((uint64_t *)(p + 8))[0] = a;
+        ((uint64_t *)(p + 8))[1] = b;
+        ((uint64_t *)(p + 8))[2] = c;
+        return TAG_TUPLE | (uint64_t)(uintptr_t)p;
+    }}
+    return H.mk_tuple3(ctx, a, b, c);
+}}
+
+int flist_append_slow(JitCtx *ctx, uint64_t list_v, uint64_t x) {{
+    if (LIKELY((list_v & TAG_MASK) == TAG_LIST)) {{
+        FList *l = (FList *)(uintptr_t)(list_v & PTR_MASK);
+        if (LIKELY(l->owner == ctx->cow_uid && l->gen == ctx->cow_gen && l->data.len < l->data.cap)) {{
+            if (x >= HEAP_BASE) {{
+                uint64_t tx = x & TAG_MASK;
+                uint32_t add = LIST_HAS_HEAP;
+                if (tx != TAG_STR && tx != TAG_RANGE) {{
+                    if (tx != TAG_TUPLE || (((const FTuple *)(uintptr_t)(x & PTR_MASK))->len & TUP_HAS_MUT))
+                        add |= LIST_HAS_MUT;
+                }}
+                uint32_t nf = l->flags | add;
+                if (UNLIKELY((nf & (LIST_HAS_MUT | LIST_IN_SHELLS)) == LIST_HAS_MUT)) goto slow;
+                l->flags = nf;
+                val_inc_c(ctx, x);
+            }}
+            l->data.ptr[l->data.len++] = x;
+            return 1;
+        }}
+    }}
+slow:
+    return H.list_append(ctx, list_v, x) == 0;
+}}
+
+int64_t t2_try_extend_target_v(JitCtx *ctx, int64_t need_op) {{
+    JitShared *sh = ctx->shared;
+    if (LIKELY(ctx->can_inline == 1 && sh->can_cross_frame != 0 && sh->timer_dirtied == 0 && need_op <= sh->goal_op)) {{
+        int64_t nt = need_op + 199;
+        if (nt > sh->goal_op) nt = sh->goal_op;
+        ctx->target = nt;
+        ctx->peer_min = nt + 1;
+        return nt;
+    }}
+    return -1LL;
+}}
+
+int64_t t2_eq_nonnum_p(uint64_t a, uint64_t b) {{
+    if (a == VAL_NONE || b == VAL_NONE) {{
+        if (UNLIKELY(a == VAL_UNASSIGNED || b == VAL_UNASSIGNED)) return -1LL;
+        return (1LL << 1) | (int64_t)(a == b);
+    }}
+    if ((a & ~1ULL) == VAL_FALSE && (b & ~1ULL) == VAL_FALSE) {{
+        return (1LL << 1) | (int64_t)(a == b);
+    }}
+    if (a >= QNAN_BASE && b >= QNAN_BASE && a < IMM_PAIR2 && b < IMM_PAIR2 &&
+        a != VAL_UNASSIGNED && b != VAL_UNASSIGNED &&
+        (a & ~1ULL) != VAL_FALSE && (b & ~1ULL) != VAL_FALSE) {{
+        return (1LL << 1) | (int64_t)(a == b);
+    }}
+    if (is_pair2(a) && is_pair2(b)) {{
+        if (a == b) return (3LL << 1) | 1LL;
+        int64_t steps = ((a >> 16) != (b >> 16)) ? 2LL : 3LL;
+        return (steps << 1) | 0LL;
+    }}
+    if (a >= HEAP_BASE || b >= HEAP_BASE) return -1LL;
+    int64_t r = H.eq_fast(a, b);
+    if (UNLIKELY(r < 0)) return -1LL;
+    return r;
+}}
+
+int64_t t2_cmp_nonnum_p(uint64_t a, uint64_t b, int cop) {{
+    if (a >= HEAP_BASE || b >= HEAP_BASE) return -1LL;
+    int64_t r = H.cmp_fast(a, b);
+    if (UNLIKELY(r < 0)) return -1LL;
+    int64_t steps = r >> 2;
+    int ord = (int)(r & 3);
+    int res;
+    switch (cop) {{
+        case 2: res = (ord == 0); break;
+        case 3: res = (ord <= 1); break;
+        case 4: res = (ord == 2); break;
+        default: res = (ord >= 1); break;
+    }}
+    return (steps << 1) | (int64_t)res;
+}}
+
+int64_t t2_len_fast(JitCtx *ctx, uint64_t av, uint32_t cow_uid) {{
+    uint64_t at = av >> 48;
+    if (LIKELY(at == 0xfff9U)) {{
+        const FList *l = (const FList *)(uintptr_t)(av & PTR_MASK);
+        if (LIKELY(!l->cow || l->owner == cow_uid)) return (int64_t)d2u_finite((double)l->data.len);
+    }} else if (at == 0xfffaU) {{
+        return (int64_t)d2u_finite((double)(((const FTuple *)(uintptr_t)(av & PTR_MASK))->len & TUP_LEN_MASK));
+    }} else if (at == 0xfffbU || at == 0xfffcU) {{
+        const uint8_t *mp = (const uint8_t *)(uintptr_t)(av & PTR_MASK);
+        void *cw = *(void * const *)(mp + OFF_MAP_COW);
+        if (LIKELY(!cw || ((const FMapHdr *)mp)->owner == cow_uid)) return (int64_t)d2u_finite((double)(*(const size_t *)(mp + OFF_MAP_LIVE_LEN)));
+    }}
+    uint64_t lv = H.len_cow(ctx, av);
+    if (UNLIKELY(lv == VAL_UNASSIGNED)) return -1;
+    return (int64_t)lv;
+}}
+
+int t2_bm_call_slow(JitCtx *ctx, uint64_t callee, uint64_t arg0, uint32_t argc, uint32_t cow_uid, uint32_t cow_gen, uint64_t *out_v) {{
+    if (LIKELY((callee >> 48) == 0xffffU)) {{
+        const uint8_t *oth = (const uint8_t *)(uintptr_t)(callee & PTR_MASK);
+        if (LIKELY(*(const uint8_t *)(oth + OFF_OTHER_KIND_TAG) == TAG_BOUND_METHOD)) {{
+            uint8_t bidx = *(const uint8_t *)(oth + OFF_BM_BIDX);
+            uint64_t obj = *(const uint64_t *)(oth + OFF_BM_OBJ);
+            if (bidx == T2_B_APPEND && argc == 1U) {{
+                if (LIKELY(flist_append_inline(ctx, obj, arg0, cow_uid, cow_gen))) {{
+                    *ctx->cell_cur_bad_ptr = 1;
+                    *out_v = VAL_NONE;
+                    return 1;
+                }}
+            }} else if (bidx == T2_B_POP && argc == 0U && (obj >> 48) == 0xfff9U) {{
+                FList *l = (FList *)(uintptr_t)(obj & PTR_MASK);
+                if (LIKELY(l->owner == cow_uid && l->gen == cow_gen && l->data.len > 0)) {{
+                    *ctx->cell_cur_bad_ptr = 1;
+                    *out_v = l->data.ptr[--l->data.len];
+                    return 1;
+                }}
+            }}
+        }}
+    }}
+    return 0;
+}}
+
+void t2_commit_read1(JitCtx *ctx, int64_t *op_p, uint32_t *resumes_p) {{
+    int64_t new_op = *op_p + 1;
+    *op_p = new_op;
+    const JitShared *sh = ctx->shared;
+    uint8_t *sim = sh->sim;
+    uint8_t *drone = ctx->drone;
+    int64_t delta_p = new_op - *(const int64_t *)(drone + OFF_DRONE_LAST);
+    int64_t *g_cur = ctx->g_cur;
+    int64_t new_g = new_op;
+    if (UNLIKELY(new_op >= ctx->peer_min)) {{
+        ctx->can_inline = 0;
+        new_g -= (int64_t)ctx->peer_eq_lo;
+    }}
+    int64_t dg = new_g - *g_cur;
+    if (dg != 0) {{
+        int64_t ct = *(const int64_t *)(sim + OFF_SIM_CUR_TIME) + dg * (*(const int64_t *)(sim + OFF_SIM_OP_DUR));
+        *(int64_t *)(sim + OFF_SIM_CUR_TIME) = ct;
+        *g_cur = new_g;
+        *sh->sh_time = ct;
+    }}
+    double pw = (LIKELY((uint64_t)delta_p <= POW_LUT_MAX))
+        ? sh->pow_lut[delta_p]
+        : (((double)delta_p / 200.0) / 30.0);
+    *(double *)(sim + OFF_SIM_USED_POWER) += pw;
+    *(int64_t *)(drone + OFF_DRONE_LAST) = new_op;
+    *resumes_p = 0U;
+}}
+
+const uint8_t *t2_sim_dir_cell(const uint8_t *sim, size_t di, uint64_t dir_v, int32_t *ox, int32_t *oy) {{
+    int32_t wx = *(const int32_t *)(sim + OFF_SIM_WX);
+    int32_t wy = *(const int32_t *)(sim + OFF_SIM_WY);
+    const int32_t *dxy = (const int32_t *)(sim + OFF_SIM_DRONE_XY + di * 8U);
+    int32_t x = dxy[0], y = dxy[1];
+    if (dir_v != VAL_NONE) {{
+        uint64_t d = dir_v - IMM_DIR;
+        if (UNLIKELY(d >= 4ULL)) return NULL;
+        if (d == 0ULL) {{ y = (y + 1 == wy) ? 0 : (y + 1); }}
+        else if (d == 1ULL) {{ x = (x + 1 == wx) ? 0 : (x + 1); }}
+        else if (d == 2ULL) {{ y = (y == 0) ? (wy - 1) : (y - 1); }}
+        else {{ x = (x == 0) ? (wx - 1) : (x - 1); }}
+    }}
+    *ox = x; *oy = y;
+    const uint8_t *cells = *(const uint8_t * const *)(sim + OFF_SIM_CELLS_PTR);
+    return cells + (size_t)(x + wx * y) * 24U;
+}}
+
+int t2_read_measure_fn(JitCtx *ctx, uint64_t dir_v, int64_t *op_p, int64_t target, uint32_t *resumes_p, uint64_t *out_v) {{
+    (void)target;
+    const uint8_t *sim = ctx->shared->sim;
+    size_t di = *(const size_t *)(ctx->drone + OFF_DRONE_ID);
+    if (LIKELY(di < 64U)) {{
+        int32_t cx, cy;
+        const uint8_t *cell = t2_sim_dir_cell(sim, di, dir_v, &cx, &cy);
+        if (LIKELY(cell != NULL)) {{
+            uint8_t so = cell[22];
+            if (so == 10U) {{
+                const uint64_t *mt = *(const uint64_t * const *)(sim + OFF_SIM_MAZE_TREAS_PTR);
+                uint64_t tv = mt[cell[19]];
+                if (LIKELY(tv != 0ULL)) {{ *out_v = tv; t2_commit_read1(ctx, op_p, resumes_p); return 1; }}
+            }} else if (so == 4U || so == 13U) {{
+                *out_v = d2u_finite((double)(int8_t)cell[18]);
+                t2_commit_read1(ctx, op_p, resumes_p);
+                return 1;
+            }} else if (so == 14U) {{
+                *out_v = IMM_PAIR2 | (((uint64_t)(uint16_t)cx) << 16) | ((uint64_t)(uint16_t)cy);
+                t2_commit_read1(ctx, op_p, resumes_p);
+                return 1;
+            }} else if (so <= 15U && (((1U << 0) | (1U << 3) | (1U << 5) | (1U << 6) | (1U << 9) | (1U << 15)) & (1U << so))) {{
+                *out_v = VAL_NONE;
+                t2_commit_read1(ctx, op_p, resumes_p);
+                return 1;
+            }} else if (so == 11U && CAN_FAST_OPT_E) {{
+                uint32_t gen = *(const uint32_t *)(cell + OFF_OPT_E_GEN);
+                if (gen == 0U) {{
+                    *out_v = VAL_NONE;
+                    t2_commit_read1(ctx, op_p, resumes_p);
+                    return 1;
+                }}
+                uint32_t eidx = *(const uint32_t *)(cell + OFF_OPT_E_IDX);
+                const uint8_t *ents = *(const uint8_t * const *)(sim + OFF_SIM_ENTS_PTR);
+                int32_t exi = *(const int32_t *)(ents + ((size_t)eidx << 6) + 44);
+                if (exi != -1) {{
+                    const uint8_t *exs = *(const uint8_t * const *)(sim + OFF_SIM_ENT_EXTRAS_PTR);
+                    uint64_t mb = *(const uint64_t *)(exs + (size_t)exi * (size_t)ENT_EXTRA_STRIDE + OFF_EXTRA_MYST);
+                    if ((int64_t)mb >= 0) {{
+                        *out_v = mb;
+                        t2_commit_read1(ctx, op_p, resumes_p);
+                        return 1;
+                    }}
+                }}
+            }}
+        }}
+    }}
+    ctx->op = *op_p;
+    if (H.do_read_inline(ctx, T2_B_MEASURE, dir_v, out_v)) {{
+        *op_p = ctx->op;
+        *resumes_p = 0U;
+        return 1;
+    }}
+    return 0;
+}}
+
+int t2_read_can_move_fn(JitCtx *ctx, uint64_t dir_v, int64_t *op_p, int64_t target, uint32_t *resumes_p, uint64_t *out_v) {{
+    (void)target;
+    uint64_t d = dir_v - IMM_DIR;
+    if (LIKELY(d < 4ULL)) {{
+        const uint8_t *sim = ctx->shared->sim;
+        if (*(const uint8_t *)(sim + OFF_SIM_FAST_MOVE_OK) != 0) {{
+            *out_v = VAL_TRUE;
+            t2_commit_read1(ctx, op_p, resumes_p);
+            return 1;
+        }}
+        if (*(const uint8_t *)(sim + OFF_SIM_FAST_MAZE_OK) != 0) {{
+            size_t di = *(const size_t *)(ctx->drone + OFF_DRONE_ID);
+            if (LIKELY(di < 64U)) {{
+                int32_t wx = *(const int32_t *)(sim + OFF_SIM_WX);
+                const int32_t *dxy = (const int32_t *)(sim + OFF_SIM_DRONE_XY + di * 8U);
+                const uint8_t *cells = *(const uint8_t * const *)(sim + OFF_SIM_CELLS_PTR);
+                uint8_t wb = cells[(size_t)(dxy[0] + wx * dxy[1]) * 24U + 21U];
+                uint64_t open = (uint64_t)(((wb >> (4U + (uint32_t)d)) & 1U) ^ 1U);
+                *out_v = VAL_FALSE | open;
+                t2_commit_read1(ctx, op_p, resumes_p);
+                return 1;
+            }}
+        }}
+        ctx->op = *op_p;
+        if (H.do_read_inline(ctx, T2_B_CAN_MOVE, dir_v, out_v)) {{
+            *op_p = ctx->op;
+            *resumes_p = 0U;
+            return 1;
+        }}
+    }}
+    return 0;
+}}
+
+static int t2_move_commit_stay(JitCtx *ctx, uint8_t *sim, int64_t new_op, int64_t *op_p, int64_t *target_p, uint32_t *resumes_p) {{
+    JitShared *sh = ctx->shared;
+    int64_t target = *target_p;
+    if (LIKELY(new_op <= target && new_op < ctx->peer_min)) {{
+    }} else if (LIKELY(sh->can_cross_frame != 0 && sh->timer_dirtied == 0 && new_op <= sh->stop_op)) {{
+        int64_t new_tgt;
+        if (new_op <= sh->goal_op) {{
+            new_tgt = new_op + 199;
+            if (new_tgt > sh->goal_op) new_tgt = sh->goal_op;
+        }} else {{
+            int64_t *g_cur = ctx->g_cur;
+            int64_t od = *(const int64_t *)(sim + OFF_SIM_OP_DUR);
+            int64_t t_new = *(const int64_t *)(sim + OFF_SIM_CUR_TIME) + (new_op - *g_cur) * od;
+            new_tgt = H.advance_frame(sh, t_new, new_op, od);
+            if (UNLIKELY(new_tgt < new_op)) return 0;
+        }}
+        ctx->target = new_tgt;
+        ctx->peer_min = new_tgt + 1;
+        *target_p = new_tgt;
+    }} else {{
+        return 0;
+    }}
+    *op_p = new_op;
+    int64_t *g_cur = ctx->g_cur;
+    int64_t dg = new_op - *g_cur;
+    if (dg != 0) {{
+        int64_t ct = *(const int64_t *)(sim + OFF_SIM_CUR_TIME) + dg * (*(const int64_t *)(sim + OFF_SIM_OP_DUR));
+        *(int64_t *)(sim + OFF_SIM_CUR_TIME) = ct;
+        *g_cur = new_op;
+        *sh->sh_time = ct;
+    }}
+    uint8_t *drone = ctx->drone;
+    int64_t delta_p = new_op - *(const int64_t *)(drone + OFF_DRONE_LAST);
+    double pw = (LIKELY((uint64_t)delta_p <= POW_LUT_MAX))
+        ? sh->pow_lut[delta_p]
+        : (((double)delta_p / 200.0) / 30.0);
+    *(double *)(sim + OFF_SIM_USED_POWER) += pw;
+    *(int64_t *)(drone + OFF_DRONE_LAST) = new_op;
+    *resumes_p = 0U;
+    return 1;
+}}
+
+static int t2_move_precheck_stay(JitCtx *ctx, uint8_t *sim, int64_t new_op, int64_t *target_p) {{
+    if (LIKELY(new_op <= *target_p && new_op < ctx->peer_min)) return 1;
+    JitShared *sh = ctx->shared;
+    if (LIKELY(sh->can_cross_frame != 0 && sh->timer_dirtied == 0 && new_op <= sh->stop_op)) {{
+        int64_t new_tgt;
+        if (new_op <= sh->goal_op) {{
+            new_tgt = new_op + 199;
+            if (new_tgt > sh->goal_op) new_tgt = sh->goal_op;
+        }} else {{
+            int64_t *g_cur = ctx->g_cur;
+            int64_t od = *(const int64_t *)(sim + OFF_SIM_OP_DUR);
+            int64_t t_new = *(const int64_t *)(sim + OFF_SIM_CUR_TIME) + (new_op - *g_cur) * od;
+            new_tgt = H.advance_frame(sh, t_new, new_op, od);
+            if (UNLIKELY(new_tgt < new_op)) return 0;
+        }}
+        ctx->target = new_tgt;
+        ctx->peer_min = new_tgt + 1;
+        *target_p = new_tgt;
+        return 1;
+    }}
+    return 0;
+}}
+
+static uint32_t t2_move_slow_inline(JitCtx *ctx, uint64_t dir_v, uint32_t next_pc, int64_t *op_p, int64_t *target_p, uint32_t *resumes_p, uint64_t *ret_p) {{
+    if (ctx->can_inline != 1 || *op_p >= ctx->peer_min || ctx->has_sleepers != 0) return 2U;
+    ctx->op = *op_p;
+    uint32_t rc = H.do_action_inline(ctx, T2_B_MOVE, dir_v, next_pc, ret_p);
+    if (rc == 0U || rc == 1U) {{
+        *op_p = ctx->op;
+        *target_p = ctx->target;
+        *resumes_p = 0U;
+    }}
+    return rc;
+}}
+
+uint32_t t2_move_fn(JitCtx *ctx, uint64_t dir_v, uint32_t next_pc, int64_t *op_p, int64_t *target_p, uint32_t *resumes_p, uint64_t *ret_p) {{
+    uint64_t d = dir_v - IMM_DIR;
+    if (UNLIKELY(d >= 4ULL)) return 2U;
+    JitShared *sh = ctx->shared;
+    if (UNLIKELY(sh->fast_sim == 0)) return 2U;
+    uint8_t *sim = sh->sim;
+    if (UNLIKELY(*(const uint8_t *)(sim + OFF_SIM_PAUSED) != 0)) return 2U;
+    size_t di = *(const size_t *)(ctx->drone + OFF_DRONE_ID);
+    if (UNLIKELY(di >= 64U)) return 2U;
+
+    uint8_t fast_open = *(const uint8_t *)(sim + OFF_SIM_FAST_MOVE_OK);
+    uint8_t fast_maze = fast_open ? 0U : *(const uint8_t *)(sim + OFF_SIM_FAST_MAZE_OK);
+    if (fast_open || fast_maze) {{
+        int32_t wx = *(const int32_t *)(sim + OFF_SIM_WX);
+        int32_t wy = *(const int32_t *)(sim + OFF_SIM_WY);
+        int32_t *dxy = (int32_t *)(sim + OFF_SIM_DRONE_XY + di * 8U);
+        int32_t x = dxy[0], y = dxy[1];
+        if (fast_maze) {{
+            const uint8_t *cells = *(const uint8_t * const *)(sim + OFF_SIM_CELLS_PTR);
+            uint8_t wb = cells[(size_t)(x + wx * y) * 24U + 21U];
+            if (UNLIKELY(((wb >> (4U + (uint32_t)d)) & 1U) != 0U)) {{
+                return t2_move_slow_inline(ctx, dir_v, next_pc, op_p, target_p, resumes_p, ret_p);
+            }}
+        }}
+        int64_t new_op = *op_p + 200;
+        if (LIKELY(t2_move_precheck_stay(ctx, sim, new_op, target_p))) {{
+            if (d == 0ULL) {{ y = (y + 1 == wy) ? 0 : (y + 1); }}
+            else if (d == 1ULL) {{ x = (x + 1 == wx) ? 0 : (x + 1); }}
+            else if (d == 2ULL) {{ y = (y == 0) ? (wy - 1) : (y - 1); }}
+            else {{ x = (x == 0) ? (wx - 1) : (x - 1); }}
+            dxy[0] = x; dxy[1] = y;
+            uint8_t *dp = *(uint8_t **)(sim + OFF_SIM_DRONES_PTR) + di * OPT_DRONE_STRIDE;
+            *(int32_t *)(dp + OFF_OPT_X) = x;
+            *(int32_t *)(dp + OFF_OPT_Y) = y;
+            *ctx->cell_cur_bad_ptr = 1;
+            t2_move_commit_stay(ctx, sim, new_op, op_p, target_p, resumes_p);
+            *ret_p = VAL_TRUE;
+            return 0U;
+        }}
+        return 2U;
+    }}
+
+    if (CAN_FAST_DINO && *(const uint8_t *)(sim + OFF_SIM_FAST_DINO_OK) != 0 && ctx->has_sleepers == 0) {{
+        if (LIKELY(*(const int32_t *)(sim + OFF_SIM_HEDGE_CELLS) == 0
+                && *(const size_t *)(sim + OFF_SIM_CRN_RNGS_LEN) == 0U
+                && *(const uint64_t *)(sim + OFF_SIM_PENDING_WATER) == 0ULL)) {{
+            uint8_t *dp = *(uint8_t **)(sim + OFF_SIM_DRONES_PTR) + di * OPT_DRONE_STRIDE;
+            uint8_t *dino = *(uint8_t **)(dp + OFF_OPT_DINO);
+            if (LIKELY(dino != NULL)) {{
+                int32_t wx = *(const int32_t *)(sim + OFF_SIM_WX);
+                int32_t wy = *(const int32_t *)(sim + OFF_SIM_WY);
+                int32_t *dxy = (int32_t *)(sim + OFF_SIM_DRONE_XY + di * 8U);
+                int32_t x = dxy[0], y = dxy[1];
+                uint32_t xy_pack = ((uint32_t)(uint16_t)y << 16) | (uint32_t)(uint16_t)x;
+                static const int8_t DX[4] = {{ 0, 1, 0, -1 }};
+                static const int8_t DY[4] = {{ 1, 0, -1, 0 }};
+                int32_t nx = x + DX[d];
+                int32_t ny = y + DY[d];
+                uint32_t old_ci = (uint32_t)(x + wx * y);
+                if (LIKELY(xy_pack != *(const uint32_t *)(dino + OFF_DINO_TARGET_XY)
+                        && xy_pack != *(const uint32_t *)(dino + OFF_DINO_TARGET_NXY)
+                        && old_ci < 1024U
+                        && (uint32_t)nx < (uint32_t)wx && (uint32_t)ny < (uint32_t)wy
+                        && *(const int32_t *)(dino + OFF_DINO_SNAKE_WX) == wx
+                        && *(const int32_t *)(dino + OFF_DINO_SNAKE_WY) == wy
+                        && *(const uint8_t *)(dino + OFF_DINO_TAIL_HAS_OV) == 0U)) {{
+                    uint8_t *cells = *(uint8_t **)(sim + OFF_SIM_CELLS_PTR);
+                    uint32_t new_ci = (uint32_t)(nx + wx * ny);
+                    uint8_t *nc = cells + (size_t)new_ci * 24U;
+                    uint8_t *oc = cells + (size_t)old_ci * 24U;
+                    uint16_t len = *(const uint16_t *)(dino + OFF_DINO_TAIL_LEN);
+                    if (LIKELY((nc[23] & CELL_DINO_BLK) == 0U
+                            && *(const uint32_t *)(oc + OFF_OPT_E_GEN) == 0U
+                            && len > 0U)) {{
+                        uint16_t head = *(const uint16_t *)(dino + OFF_DINO_TAIL_HEAD);
+                        uint32_t last_idx = ((uint32_t)head + (uint32_t)len - 1U) & 1023U;
+                        uint8_t *ring_base = dino + OFF_DINO_TAIL_RING;
+                        uint8_t *last_r = ring_base + (size_t)last_idx * 12U;
+                        uint16_t last_ci = *(const uint16_t *)(last_r + OFF_RING_CI);
+                        if (LIKELY(last_ci != 0xffffU)) {{
+                            uint64_t last_e = *(const uint64_t *)(last_r + OFF_RING_E);
+                            uint8_t *lc = cells + (size_t)last_ci * 24U;
+                            if (LIKELY(*(const uint64_t *)lc == last_e && lc[20] == GROUND_SOIL)) {{
+                                int32_t dops = *(const int32_t *)(dino + OFF_DINO_OPS);
+                                int64_t ops_i = (dops > 0) ? (int64_t)dops : 200LL;
+                                int64_t new_op = *op_p + ops_i;
+                                if (LIKELY(t2_move_precheck_stay(ctx, sim, new_op, target_p))) {{
+                                    *(uint64_t *)lc = 0ULL;
+                                    *(uint32_t *)(lc + 20) = (uint32_t)GROUND_SOIL;
+                                    *(uint64_t *)oc = last_e;
+                                    uint32_t og = oc[20];
+                                    if (og == GROUND_GRASSLAND) og = GROUND_SOIL;
+                                    *(uint32_t *)(oc + 20) = og | ((uint32_t)ENT_DINO_SO_IDX << 16) | ((uint32_t)(CELL_HARVESTABLE | CELL_DINO_BLK) << 24);
+                                    uint16_t nh = (uint16_t)(((uint32_t)head - 1U) & 1023U);
+                                    *(uint16_t *)(dino + OFF_DINO_TAIL_HEAD) = nh;
+                                    uint8_t *nh_r = ring_base + (size_t)nh * 12U;
+                                    *(uint64_t *)(nh_r + OFF_RING_E) = last_e;
+                                    *(uint16_t *)(nh_r + OFF_RING_CI) = (uint16_t)old_ci;
+                                    uint64_t *da = *(uint64_t **)(sim + OFF_SIM_DA_BITS_PTR);
+                                    da[last_ci >> 6] &= ~(1ULL << (last_ci & 63U));
+                                    da[old_ci >> 6] |= (1ULL << (old_ci & 63U));
+                                    size_t inext = *(const size_t *)(sim + OFF_SIM_RV_INEXT) + 1U;
+                                    if (inext >= 56U) inext = 1U;
+                                    size_t inextp = *(const size_t *)(sim + OFF_SIM_RV_INEXTP) + 1U;
+                                    if (inextp >= 56U) inextp = 1U;
+                                    *(size_t *)(sim + OFF_SIM_RV_INEXT) = inext;
+                                    *(size_t *)(sim + OFF_SIM_RV_INEXTP) = inextp;
+                                    int32_t *sa = (int32_t *)(sim + OFF_SIM_RV_SA);
+                                    int32_t rv = (int32_t)((uint32_t)sa[inext] - (uint32_t)sa[inextp]);
+                                    if (rv < 0) rv = (int32_t)((uint32_t)rv + 2147483647U);
+                                    sa[inext] = rv;
+                                    if (len > 1U && *(const int32_t *)(sim + OFF_SIM_DINO_OR_APPLE) < wx * wy - 1) {{
+                                        uint32_t nc_gen = *(const uint32_t *)(nc + OFF_OPT_E_GEN);
+                                        uint32_t dt_gen = *(const uint32_t *)(dino + OFF_DINO_TARGET + OFF_OPT_E_GEN);
+                                        int eq_t = (nc_gen == 0U) ? (dt_gen == 0U) : (*(const uint64_t *)nc == *(const uint64_t *)(dino + OFF_DINO_TARGET));
+                                        if (!eq_t) {{
+                                            uint32_t b_idx = (last_idx - 1U) & 1023U;
+                                            uint8_t *br = ring_base + (size_t)b_idx * 12U;
+                                            uint16_t b_ci = *(const uint16_t *)(br + OFF_RING_CI);
+                                            if (b_ci != 0xffffU) {{
+                                                uint8_t *bc = cells + (size_t)b_ci * 24U;
+                                                if (*(const uint64_t *)bc == *(const uint64_t *)(br + OFF_RING_E)) {{
+                                                    bc[23] &= (uint8_t)(~CELL_DINO_BLK);
+                                                }}
+                                            }}
+                                        }}
+                                    }}
+                                    dxy[0] = nx; dxy[1] = ny;
+                                    *(int32_t *)(dp + OFF_OPT_X) = nx;
+                                    *(int32_t *)(dp + OFF_OPT_Y) = ny;
+                                    *ctx->cell_cur_bad_ptr = 1;
+                                    t2_move_commit_stay(ctx, sim, new_op, op_p, target_p, resumes_p);
+                                    *ret_p = VAL_TRUE;
+                                    return 0U;
+                                }}
+                                return 2U;
+                            }}
+                        }}
+                    }}
+                }}
+            }}
+        }}
+    }}
+    return t2_move_slow_inline(ctx, dir_v, next_pc, op_p, target_p, resumes_p, ret_p);
+}}
+
+"#
+                );
+                for (i, (_, _, _, flags, bpcs, name)) in lnames.iter().enumerate() {
+                    if (flags & 8) != 0 {
+                        let _ = writeln!(out, "extern uint64_t {name}(JitCtx *ctx, uint64_t p0, uint64_t p1, uint64_t p2, uint64_t p3) HIDDEN;");
+                    } else {
+                        let _ = writeln!(out, "extern uint32_t {name}(JitCtx *ctx) HIDDEN;");
+                    }
+                    if !bpcs.is_empty() {
+                        let _ = write!(out, "static const uint32_t T2_BPCS_{i}[] = {{ ");
+                        for &bp in bpcs {
+                            let _ = write!(out, "{bp}U, ");
+                        }
+                        let _ = writeln!(out, "}};");
+                    }
+                }
+                let _ = writeln!(out, "\nstatic const T2LoopDesc T2_LOOPS[] = {{");
+                for (i, (fid, spc, epc, flags, bpcs, name)) in lnames.iter().enumerate() {
+                    let fn_expr = if (flags & 8) != 0 { format!("(T2LoopFn)(uintptr_t){name}") } else { name.clone() };
+                    if bpcs.is_empty() {
+                        let _ = writeln!(out, "    {{ {fid}U, {spc}U, {epc}U, NULL, 0U, {flags}U, {fn_expr} }},");
+                    } else {
+                        let _ = writeln!(out, "    {{ {fid}U, {spc}U, {epc}U, T2_BPCS_{i}, {}U, {flags}U, {fn_expr} }},", bpcs.len());
+                    }
+                }
+                let _ = writeln!(out, "}};");
+                let _ = writeln!(out, "uint32_t t2_loop_count(void) {{ return {}U; }}", lnames.len());
+                let _ = writeln!(out, "const T2LoopDesc *t2_loop_table(void) {{ return T2_LOOPS; }}");
+            }
+
+            fn compute_t2_const_dir_dict(prog: &FProgram, ptypes: &ProgTypes) -> Vec<Option<[u64; 4]>> {
+                let n_ro = prog.n_ro_globals;
+                let mut out = ptypes.ro_const_dir_dict.to_vec();
+                if out.len() < n_ro { out.resize(n_ro, None); }
+                if prog.funcs.is_empty() { return out; }
+                let f0 = &prog.funcs[0];
+                let f0i = prog.func_insts(f0);
+                let mut store_cnt = vec![0u32; n_ro];
+                let mut store_pc = vec![0usize; n_ro];
+                let mut store_src = vec![0u16; n_ro];
+                for (p, &inst) in f0i.iter().enumerate() {
+                    if let FInst::StoreGlobal(gid, src) = inst {
+                        if (gid as usize) < n_ro {
+                            store_cnt[gid as usize] += 1;
+                            store_pc[gid as usize] = p;
+                            store_src[gid as usize] = src;
+                        }
+                    }
+                }
+                let mut is_tgt0 = vec![false; f0i.len() + 1];
+                for &inst in f0i {
+                    match inst {
+                        FInst::Jump(t) | FInst::BrkCont(t) | FInst::IfLit(_, t)
+                        | FInst::CondJumpFirst(_, t, _) | FInst::JumpIfFalseCharge(_, t)
+                        | FInst::JumpIfTrueCharge(_, t) | FInst::CmpJumpFirst(_, _, _, _, t)
+                        | FInst::CmpImmJumpFirst(_, _, _, _, t) | FInst::ForNext(_, t)
+                        | FInst::ForRangeNext(_, t) => {
+                            if (t as usize) < is_tgt0.len() { is_tgt0[t as usize] = true; }
+                        }
+                        FInst::LoopCond(_, b, e, _) | FInst::CmpLoopCond(_, _, _, b, e)
+                        | FInst::CmpImmLoopCond(_, _, _, b, e) => {
+                            if (b as usize) < is_tgt0.len() { is_tgt0[b as usize] = true; }
+                            if (e as usize) < is_tgt0.len() { is_tgt0[e as usize] = true; }
+                        }
+                        _ => {}
+                    }
+                }
+                let mut rv = Vec::with_capacity(8);
+                let mut wv = Vec::with_capacity(8);
+                for gid in 0..n_ro {
+                    if out[gid].is_some() || store_cnt[gid] != 1 { continue; }
+                    let sp = store_pc[gid];
+                    let src = store_src[gid];
+                    let mut mk_info: Option<(usize, u16, u16)> = None;
+                    let mut q = sp;
+                    while q > 0 {
+                        if is_tgt0[q] { break; }
+                        q -= 1;
+                        match f0i[q] {
+                            FInst::MkDict(d, a0, np) if d == src && np >= 1 && np <= 4 => {
+                                mk_info = Some((q, a0, np));
+                                break;
+                            }
+                            FInst::LoadConst(..) | FInst::Mov(..) | FInst::LoadLocal(..) | FInst::StoreLocal(..) => {
+                                rv.clear(); wv.clear();
+                                inst_rw_regs_all(f0, f0i[q], &mut rv, &mut wv);
+                                if wv.contains(&src) { break; }
+                            }
+                            _ => break,
+                        }
+                    }
+                    let Some((mkp, a0, np)) = mk_info else { continue; };
+                    let need = (np as usize) * 2;
+                    let mut vals = vec![None::<u64>; need];
+                    let mut filled = 0usize;
+                    let mut r = mkp;
+                    while r > 0 && filled < need {
+                        if is_tgt0[r] { break; }
+                        r -= 1;
+                        match f0i[r] {
+                            FInst::LoadConst(d, v) if d >= a0 && (d - a0) < (need as u16) => {
+                                let slot = (d - a0) as usize;
+                                if vals[slot].is_none() {
+                                    vals[slot] = Some(v);
+                                    filled += 1;
+                                }
+                            }
+                            FInst::LoadConst(..) | FInst::CheckIndexable(..) => {}
+                            other => {
+                                rv.clear(); wv.clear();
+                                inst_rw_regs_all(f0, other, &mut rv, &mut wv);
+                                if wv.iter().any(|&w| w >= a0 && (w - a0) < (need as u16) && vals[(w - a0) as usize].is_none()) {
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                    if filled != need { continue; }
+                    let mut tbl = [VAL_UNASSIGNED; 4];
+                    let mut ok_tbl = true;
+                    for j in 0..(np as usize) {
+                        let kv = vals[j * 2].unwrap();
+                        let vv = vals[j * 2 + 1].unwrap();
+                        if (kv & IMM_TAG_MASK) == IMM_DIR && vv < HEAP_BASE {
+                            let dk = (kv - IMM_DIR) as usize;
+                            if dk < 4 { tbl[dk] = vv; } else { ok_tbl = false; break; }
+                        } else {
+                            ok_tbl = false; break;
+                        }
+                    }
+                    if !ok_tbl { continue; }
+                    // Verify gid never escapes / is never mutated across ANY function
+                    let mut safe_ro = true;
+                    'chk_ro: for ff in &prog.funcs {
+                        let fi = prog.func_insts(ff);
+                        for (p, &inst) in fi.iter().enumerate() {
+                            if let FInst::LoadGlobal(dr, g) = inst {
+                                if g as usize == gid {
+                                    let mut k = p + 1;
+                                    let mut found_redef = false;
+                                    while k < fi.len() {
+                                        match fi[k] {
+                                            FInst::GetIdx(gd, rt, ri) if rt == dr && ri != dr => {
+                                                if gd == dr { found_redef = true; break; }
+                                            }
+                                            FInst::Cmp2(gd, ra, rb, COP_IN | COP_NOT_IN) if rb == dr && ra != dr => {
+                                                if gd == dr { found_redef = true; break; }
+                                            }
+                                            FInst::CmpJumpFirst(ra, rb, gd, c, _) if (c & 0x7f) == COP_IN || (c & 0x7f) == COP_NOT_IN => {
+                                                if rb == dr && ra != dr {
+                                                    if gd == dr { found_redef = true; break; }
+                                                } else if ra == dr { safe_ro = false; break 'chk_ro; }
+                                            }
+                                            FInst::Jump(..) | FInst::BrkCont(..) | FInst::CondJumpFirst(..)
+                                            | FInst::LoopCond(..) | FInst::CmpLoopCond(..) | FInst::CmpImmLoopCond(..)
+                                            | FInst::Return(..) | FInst::ReturnNone | FInst::ModuleEnd => {
+                                                if matches!(fi[k], FInst::Return(rr) if rr == dr) { safe_ro = false; break 'chk_ro; }
+                                                if (dr as usize) < ff.num_locals as usize { safe_ro = false; break 'chk_ro; }
+                                                found_redef = true; break;
+                                            }
+                                            other => {
+                                                rv.clear(); wv.clear();
+                                                inst_rw_regs_all(ff, other, &mut rv, &mut wv);
+                                                if rv.contains(&dr) { safe_ro = false; break 'chk_ro; }
+                                                if wv.contains(&dr) { found_redef = true; break; }
+                                            }
+                                        }
+                                        k += 1;
+                                    }
+                                    if !found_redef && (dr as usize) < ff.num_locals as usize {
+                                        safe_ro = false; break 'chk_ro;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if safe_ro {
+                        out[gid] = Some(tbl);
+                    }
+                }
+                out
+            }
+
+            fn emit_region(
+                out: &mut String,
+                prog: &FProgram,
+                reg: &T2Region,
+                reg_idx: usize,
+                ptypes: &ProgTypes,
+                t2_const_dir_dict: &[Option<[u64; 4]>],
+                sc: &mut CompileScratch,
+                pure_fids: &[bool],
+            ) -> (String, Vec<u32>, bool) {
+                let fid = reg.fid;
+                let func = &prog.funcs[fid as usize];
+                let finsts = prog.func_insts(func);
+                let n = finsts.len();
+                let nlocals = func.num_locals as usize;
+                let nregs = func.num_regs as usize;
+                let n_ro = prog.n_ro_globals;
+                let has_static_local = func.has_static_local;
+                let global_kind = &ptypes.global_kind[..];
+                let ro_const_dir_dict = t2_const_dir_dict;
+                let start_pc = reg.start_pc;
+                let end_pc = reg.end_pc;
+                let rlen = end_pc - start_pc;
+                let direct_regs = reg.allow_multi_drone;
+                let inst_sup = |inst: FInst| -> bool {
+                    inst_is_supported(func, inst)
+                        || matches!(
+                            inst,
+                            FInst::CallGlobal(_, gid, _, argc)
+                                if pure_call_cfid(prog, ptypes, fid, gid, argc, pure_fids).is_some()
+                        )
+                };
+
+                let fn_name = format!(
+                    "t2_rg{}_{}_{}_p{}",
+                    reg_idx,
+                    fid,
+                    sanitize_ident(prog.func_name(fid as usize)),
+                    start_pc
+                );
+
+                let _ = run_dataflow::<Bits320>(
+                    fid,
+                    func, finsts, global_kind,
+                    &ptypes.param_kind[fid as usize][..],
+                    &ptypes.call_ret_kind[..],
+                    &ptypes.cell_kind[fid as usize][..],
+                    &ptypes.cap_kind[fid as usize][..],
+                    &ptypes.unpack_kinds[fid as usize][..],
+                    &ptypes.for_next_kinds[fid as usize][..],
+                    &ptypes.ro_const_dir_ret[..],
+                    &mut sc.in_def320, &mut sc.in_num320, &mut sc.in_nh320,
+                    &mut sc.in_dict320, &mut sc.in_list320, &mut sc.in_set320,
+                    &mut sc.in_tuple320, &mut sc.in_pair2_320, &mut sc.in_i16_320,
+                    &mut sc.in_nn320, &mut sc.in_md320, &mut sc.in_dir320,
+                    &mut sc.reachable, &mut sc.dirty,
+                );
+                let ntmps = nregs.saturating_sub(nlocals).min(64);
+                let live_tmp = &mut sc.live_tmp;
+                if n > 1 && ntmps > 0 {
+                    compute_live_tmp_into(func, finsts, live_tmp);
+                } else {
+                    live_tmp.clear();
+                }
+                let is_tmp_dead = |t: u16, at_pc: usize| -> bool {
+                    if (t as usize) < nlocals || (t as usize) >= nlocals + ntmps || live_tmp.is_empty() {
+                        return false;
+                    }
+                    at_pc >= n || (live_tmp[at_pc] & (1u64 << (t as usize - nlocals))) == 0
+                };
+                let in_def = &sc.in_def320;
+                let in_num = &sc.in_num320;
+                let in_nh = &sc.in_nh320;
+                let in_list = &sc.in_list320;
+                let in_dict = &sc.in_dict320;
+
+                // Map each PC in [start_pc..end_pc) to its active enclosing ForInfo stack (outer-to-inner)
+                let mut active_fors: Vec<Vec<usize>> = vec![Vec::new(); rlen];
+                for p in start_pc..end_pc {
+                    let mut st: Vec<usize> = Vec::new();
+                    for fl in &reg.for_loops {
+                        // A For loop is active on drone.iters from `next_pc` through `end_pc - 1` (IterPop).
+                        if p >= fl.next_pc && p < fl.end_pc {
+                            st.push(fl.id);
+                        }
+                    }
+                    active_fors[p - start_pc] = st;
+                }
+
+                // Build jump targets inside [start_pc..end_pc]
+                let mut is_tgt = vec![false; n + 1];
+                is_tgt[start_pc] = true;
+                is_tgt[end_pc] = true;
+                for fl in &reg.for_loops {
+                    is_tgt[fl.start_pc] = true;
+                    is_tgt[fl.next_pc] = true;
+                    is_tgt[fl.end_pc - 2] = true;
+                    is_tgt[fl.end_pc - 1] = true;
+                    is_tgt[fl.end_pc] = true;
+                }
+                let mut is_back_tgt = vec![false; rlen];
+                for p in start_pc..end_pc {
+                    let mut mark = |t: u32| {
+                        let tu = t as usize;
+                        if tu <= n { is_tgt[tu] = true; }
+                        if tu >= start_pc && tu < end_pc && tu <= p {
+                            is_back_tgt[tu - start_pc] = true;
+                        }
+                    };
+                    match finsts[p] {
+                        FInst::Jump(t) | FInst::BrkCont(t) | FInst::IfLit(_, t)
+                        | FInst::CondJumpFirst(_, t, _) | FInst::JumpIfFalseCharge(_, t)
+                        | FInst::JumpIfTrueCharge(_, t) | FInst::CmpJumpFirst(_, _, _, _, t)
+                        | FInst::CmpImmJumpFirst(_, _, _, _, t) | FInst::ForNext(_, t)
+                        | FInst::ForRangeNext(_, t) => mark(t),
+                        FInst::LoopCond(_, b, e, _) | FInst::CmpLoopCond(_, _, _, b, e)
+                        | FInst::CmpImmLoopCond(_, _, _, b, e) => { mark(b); mark(e); }
+                        _ => {}
+                    }
+                }
+
+                // Detect fused patterns:
+                // 1. CmpJumpFirst / CmpImmJumpFirst + CondJumpFirst
+                // 2. UnaryNot + CondJumpFirst / LoopCond
+                // 3. Unpack(src, ds, cnt) + cnt * StoreLocal(loc_k, ds + k) where temps ds..ds+cnt are dead after!
+                let mut skip_fused_cj = vec![false; n + 1];
+                let mut fused_unpack_locs: Vec<Option<Vec<u16>>> = vec![None; rlen];
+                let mut skip_pc = vec![false; n + 1];
+                for p in start_pc..end_pc {
+                    if skip_pc[p] { continue; }
+                    if !inst_is_supported(func, finsts[p]) { continue; }
+                    if p + 1 < end_pc && !is_tgt[p + 1] {
+                        let dopt = match finsts[p] {
+                            FInst::CmpJumpFirst(_, _, dt, _, _) | FInst::CmpImmJumpFirst(_, dt, _, _, _) => Some(dt),
+                            _ => None,
+                        };
+                        if let Some(dt) = dopt {
+                            if matches!(finsts[p + 1], FInst::CondJumpFirst(r, _, false) if r == dt) {
+                                skip_fused_cj[p] = true;
+                                skip_fused_cj[p + 1] = true;
+                                continue;
+                            }
+                        }
+                        if let FInst::UnaryNot(dt, _) = finsts[p] {
+                            if (dt as usize) >= nlocals {
+                                match finsts[p + 1] {
+                                    FInst::CondJumpFirst(r, els, false)
+                                        if r == dt && is_tmp_dead(dt, p + 2) && is_tmp_dead(dt, els as usize) =>
+                                    {
+                                        skip_fused_cj[p] = true;
+                                        skip_fused_cj[p + 1] = true;
+                                        continue;
+                                    }
+                                    FInst::LoopCond(r, b, e, false)
+                                        if r == dt && is_tmp_dead(dt, b as usize) && is_tmp_dead(dt, e as usize) =>
+                                    {
+                                        skip_fused_cj[p] = true;
+                                        skip_fused_cj[p + 1] = true;
+                                        continue;
+                                    }
+                                    _ => {}
+                                }
+                            }
+                        }
+                    }
+                    if let FInst::Unpack(_src, ds, cnt) = finsts[p] {
+                        let c = cnt as usize;
+                        if (2..=32).contains(&c) && (ds as usize) >= nlocals && p + 1 + c <= end_pc {
+                            let mut locs = Vec::with_capacity(c);
+                            let mut ok_u = true;
+                            for k in 0..c {
+                                if is_tgt[p + 1 + k] { ok_u = false; break; }
+                                if let FInst::StoreLocal(lid, src_t) = finsts[p + 1 + k] {
+                                    if src_t == ds + k as u16 && is_tmp_dead(src_t, p + 1 + c) {
+                                        locs.push(lid);
+                                    } else { ok_u = false; break; }
+                                } else { ok_u = false; break; }
+                            }
+                            if ok_u {
+                                fused_unpack_locs[p - start_pc] = Some(locs);
+                                for k in 0..c { skip_pc[p + 1 + k] = true; }
+                            }
+                        }
+                    }
+                }
+
+                // Collect used_regs, written_regs, read_before_write, read_gids, written_gids
+                let mut used_regs = Bits320::ZERO;
+                let mut written_regs = Bits320::ZERO;
+                let mut read_before_write = Bits320::ZERO;
+                let mut read_gids: Vec<u32> = Vec::new();
+                let mut written_gids: Vec<u32> = Vec::new();
+                let mut rv = Vec::new();
+                let mut wv = Vec::new();
+
+                for p in start_pc..end_pc {
+                    if skip_pc[p] { continue; }
+                    let inst = finsts[p];
+                    if !inst_sup(inst) { continue; }
+                    rv.clear(); wv.clear();
+                    if let Some(ref locs) = fused_unpack_locs[p - start_pc] {
+                        if let FInst::Unpack(src, _, _) = inst {
+                            rv.push(src);
+                            for &lid in locs { wv.push(lid); }
+                        }
+                    } else if skip_fused_cj[p] {
+                        match inst {
+                            FInst::CmpJumpFirst(a, b, _, _, _) => { rv.push(a); rv.push(b); }
+                            FInst::CmpImmJumpFirst(a, _, _, _, _) => { rv.push(a); }
+                            FInst::UnaryNot(_, s) => { rv.push(s); }
+                            FInst::CondJumpFirst(..) | FInst::LoopCond(..) => {}
+                            _ => inst_rw_regs(func, inst, &mut rv, &mut wv),
+                        }
+                    } else {
+                        inst_rw_regs(func, inst, &mut rv, &mut wv);
+                    }
+                    for &r in &rv {
+                        used_regs.set(r, true);
+                        if !written_regs.has(r) { read_before_write.set(r, true); }
+                    }
+                    for &r in &wv {
+                        used_regs.set(r, true);
+                        written_regs.set(r, true);
+                    }
+                    match inst {
+                        FInst::LoadGlobal(_, gid) => add_uniq_u32(&mut read_gids, gid),
+                        FInst::StoreGlobal(gid, _) => add_uniq_u32(&mut written_gids, gid),
+                        FInst::AugGlobal(gid, _, _) => {
+                            add_uniq_u32(&mut read_gids, gid);
+                            add_uniq_u32(&mut written_gids, gid);
+                        }
+                        _ => {}
+                    }
+                }
+                let hoisted_gids: Vec<u32> = read_gids.iter().copied().filter(|g| !written_gids.contains(g)).collect();
+
+                // Check which ForSeq/ForSlice r_seq/r_obj regs are written inside their own loop
+                let mut for_seq_written = vec![false; reg.for_loops.len()];
+                for fl in &reg.for_loops {
+                    let sreg = match fl.kind {
+                        ForKind::Seq { r_seq, .. } => Some(r_seq),
+                        ForKind::Slice { r_obj, .. } => Some(r_obj),
+                        ForKind::Range { .. } => None,
+                    };
+                    if let Some(sr) = sreg {
+                        for p in (fl.next_pc + 1)..(fl.end_pc - 2) {
+                            if skip_pc[p] || !inst_is_supported(func, finsts[p]) { continue; }
+                            rv.clear(); wv.clear();
+                            if let Some(ref locs) = fused_unpack_locs[p - start_pc] {
+                                if locs.contains(&sr) { for_seq_written[fl.id] = true; break; }
+                            } else if !skip_fused_cj[p] {
+                                inst_rw_regs(func, finsts[p], &mut rv, &mut wv);
+                                if wv.contains(&sr) { for_seq_written[fl.id] = true; break; }
+                            }
+                        }
+                    }
+                }
+
+                // Track registers whose write was skipped by skip_fused_cj
+                let mut fused_skipped_dsts = Bits320::ZERO;
+                for p in start_pc..end_pc {
+                    if skip_fused_cj[p] {
+                        match finsts[p] {
+                            FInst::CmpJumpFirst(_, _, dt, _, _) | FInst::CmpImmJumpFirst(_, dt, _, _, _) | FInst::UnaryNot(dt, _) => {
+                                fused_skipped_dsts.set(dt, true);
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+
+                // Track registers that are ALWAYS numeric (`loop_num`) -> unboxed `double d_rN`!
+                // A register r is `loop_num` iff:
+                //  1. in_num[start_pc].has(r) (or dead-on-entry temp written inside)
+                //  2. NOT fused_skipped_dsts
+                //  3. EVERY write to r inside [start_pc..end_pc) produces a guaranteed f64 number!
+                let mut all_regs: Vec<u16> = Vec::new();
+                let mut w_regs: Vec<u16> = Vec::new();
+                for r in 0..func.num_regs {
+                    if used_regs.has(r) { all_regs.push(r); }
+                    if written_regs.has(r) { w_regs.push(r); }
+                }
+
+                // Exact backward liveness for prologue/exit narrowing AND dead-on-entry unboxed `loop_num` locals!
+                let live_in = compute_liveness(func, finsts);
+
+                // Identify regs used ONLY in numeric list-index contexts (including RW list globals like `dep`, `pd`, `par`!)
+                let mut num_index_regs = Bits320::ZERO;
+                for p in start_pc..end_pc {
+                    if skip_pc[p] || !inst_is_supported(func, finsts[p]) { continue; }
+                    if let FInst::GetIdx(_, rt, ri) | FInst::SetIdx(rt, ri, _, _) = finsts[p] {
+                        let is_list_tgt = in_list[p].has(rt)
+                            || (p > start_pc && matches!(finsts[p - 1], FInst::LoadGlobal(t, gid)
+                                if t == rt && (global_kind.get(gid as usize).copied().unwrap_or(0) == GK_LIST
+                                    || ((gid as usize) >= n_ro && hoisted_gids.contains(&gid) && ro_const_dir_dict.get(gid as usize).copied().flatten().is_none()))));
+                        if is_list_tgt {
+                            num_index_regs.set(ri, true);
+                        }
+                    }
+                }
+                // Propagate num_index_regs backwards through simple temp `StoreLocal(dst, t)` so `a = par[a]` keeps `a` unboxed!
+                for p in start_pc..end_pc.saturating_sub(1) {
+                    if skip_pc[p] { continue; }
+                    if let FInst::GetIdx(t, rt, _) = finsts[p] {
+                        if (t as usize) >= nlocals && !is_tgt[p + 1] {
+                            if let FInst::StoreLocal(lid, s) = finsts[p + 1] {
+                                if s == t && num_index_regs.has(lid) && is_tmp_dead(t, p + 2) {
+                                    let is_list_tgt = in_list[p].has(rt)
+                                        || (p > start_pc && matches!(finsts[p - 1], FInst::LoadGlobal(lt, gid)
+                                            if lt == rt && (global_kind.get(gid as usize).copied().unwrap_or(0) == GK_LIST
+                                                || ((gid as usize) >= n_ro && hoisted_gids.contains(&gid)))));
+                                    if is_list_tgt {
+                                        num_index_regs.set(t, true);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                let mut loop_num = Bits320::ZERO;
+                for &r in &all_regs {
+                    if !fused_skipped_dsts.has(r)
+                        && ((in_def[start_pc].has(r) && in_num[start_pc].has(r))
+                            || (!live_in[start_pc].has(r) && written_regs.has(r))
+                            || (reg.is_whole_fn && (r as usize) < func.num_params as usize && num_index_regs.has(r)))
+                    {
+                        loop_num.set(r, true);
+                    }
+                }
+                // Exclude any reg passed as base of MkList/MkTuple/Unpack_n (which reads regs[] directly)
+                for p in start_pc..end_pc {
+                    if skip_pc[p] || !inst_is_supported(func, finsts[p]) { continue; }
+                    match finsts[p] {
+                        FInst::MkList(_, s, cnt) => { for k in 0..cnt { loop_num.set(s + k, false); } }
+                        FInst::MkTuple(_, s, cnt) if cnt > 4 => { for k in 0..cnt { loop_num.set(s + k, false); } }
+                        FInst::Unpack(_, ds, cnt) if fused_unpack_locs[p - start_pc].is_none() => {
+                            for k in 0..cnt { loop_num.set(ds + k, false); }
+                        }
+                        _ => {}
+                    }
+                }
+                loop {
+                    let mut changed = false;
+                    for p in start_pc..end_pc {
+                        if skip_pc[p] || !inst_is_supported(func, finsts[p]) { continue; }
+                        let inst = finsts[p];
+                        if let Some(ref locs) = fused_unpack_locs[p - start_pc] {
+                            for &lid in locs {
+                                if loop_num.has(lid) { loop_num.set(lid, false); changed = true; }
+                            }
+                            continue;
+                        }
+                        if skip_fused_cj[p] { continue; }
+                        match inst {
+                            FInst::LoadConst(d, v) => { if v >= QNAN_BASE && loop_num.has(d) { loop_num.set(d, false); changed = true; } }
+                            FInst::LoadConstStr(d, _) => { if loop_num.has(d) { loop_num.set(d, false); changed = true; } }
+                            FInst::LoadLocal(d, s) | FInst::StoreLocal(d, s) | FInst::Mov(d, s) => {
+                                if !loop_num.has(s) && loop_num.has(d) { loop_num.set(d, false); changed = true; }
+                            }
+                            FInst::LoadGlobal(d, gid) => {
+                                let ro_num = (gid as usize) < n_ro
+                                    && prog.init_ro_globals[gid as usize] != VAL_UNASSIGNED
+                                    && prog.init_ro_globals[gid as usize] < QNAN_BASE;
+                                if !ro_num && loop_num.has(d) { loop_num.set(d, false); changed = true; }
+                            }
+                            FInst::UnaryPos(..) | FInst::UnaryNeg(..)
+                            | FInst::Add(..) | FInst::Sub(..) | FInst::Mul(..) | FInst::Div(..)
+                            | FInst::FloorDiv(..) | FInst::Mod(..) | FInst::AddImm(..) | FInst::SubImm(..)
+                            | FInst::AugLocal(..) | FInst::AugLocalImm(..)
+                            | FInst::ForRangeNext(..) => {}
+                            FInst::GetIdx(d, _, _) | FInst::GetIdxImm(d, _, _) => {
+                                if !in_num[p + 1].has(d) && !num_index_regs.has(d) && loop_num.has(d) {
+                                    loop_num.set(d, false);
+                                    changed = true;
+                                }
+                            }
+                            FInst::CallBuiltin(d, bidx, _, argc, _) => {
+                                let is_num_ret = matches!(
+                                    (bidx, argc),
+                                    (B_ABS | B_LEN, 1) | (B_MIN | B_MAX, 2)
+                                    | (B_GET_POS_X | B_GET_POS_Y | B_GET_WORLD_SIZE | B_NUM_DRONES | B_MAX_DRONES | B_GET_WATER, 0)
+                                    | (B_NUM_ITEMS, 1)
+                                );
+                                if !is_num_ret && loop_num.has(d) { loop_num.set(d, false); changed = true; }
+                            }
+                            _ => {
+                                rv.clear(); wv.clear();
+                                inst_rw_regs(func, inst, &mut rv, &mut wv);
+                                for &d in &wv { if loop_num.has(d) { loop_num.set(d, false); changed = true; } }
+                            }
+                        }
+                    }
+                    if !changed { break; }
+                }
+
+                if direct_regs {
+                    loop_num = Bits320::ZERO;
+                }
+                // Loop-local non-heap set (`loop_nh`): superset of `loop_num`!
+                let mut loop_nh = loop_num;
+                for &r in &all_regs {
+                    if !fused_skipped_dsts.has(r) && in_nh[start_pc].has(r) {
+                        loop_nh.set(r, true);
+                    }
+                    if !direct_regs && (r as usize) >= nlocals && !read_before_write.has(r) && written_regs.has(r) {
+                        loop_nh.set(r, true);
+                    }
+                }
+                loop {
+                    let mut changed = false;
+                    for p in start_pc..end_pc {
+                        if skip_pc[p] { continue; }
+                        let inst = finsts[p];
+                        if !inst_sup(inst) {
+                            rv.clear(); wv.clear();
+                            inst_rw_regs_all(func, inst, &mut rv, &mut wv);
+                            for &d in &wv { if loop_nh.has(d) { loop_nh.set(d, false); changed = true; } }
+                            continue;
+                        }
+                        if let Some(ref locs) = fused_unpack_locs[p - start_pc] {
+                            let after_pc = p + 1 + locs.len();
+                            for &lid in locs {
+                                if !in_nh[after_pc].has(lid) && loop_nh.has(lid) { loop_nh.set(lid, false); changed = true; }
+                            }
+                            continue;
+                        }
+                        if skip_fused_cj[p] { continue; }
+                        match inst {
+                            FInst::LoadConst(d, v) => { if v >= HEAP_BASE && loop_nh.has(d) { loop_nh.set(d, false); changed = true; } }
+                            FInst::LoadConstStr(d, _) => { if loop_nh.has(d) { loop_nh.set(d, false); changed = true; } }
+                            FInst::LoadLocal(d, s) | FInst::StoreLocal(d, s) | FInst::Mov(d, s) => {
+                                if !loop_nh.has(s) && loop_nh.has(d) { loop_nh.set(d, false); changed = true; }
+                            }
+                            FInst::LoadGlobal(d, gid) => {
+                                let ro_nh = (gid as usize) < n_ro
+                                    && prog.init_ro_globals[gid as usize] != VAL_UNASSIGNED
+                                    && prog.init_ro_globals[gid as usize] < HEAP_BASE;
+                                if !ro_nh && loop_nh.has(d) { loop_nh.set(d, false); changed = true; }
+                            }
+                            FInst::UnaryPos(..) | FInst::UnaryNeg(..) | FInst::UnaryNot(..)
+                            | FInst::Add(..) | FInst::Sub(..) | FInst::Mul(..) | FInst::Div(..)
+                            | FInst::FloorDiv(..) | FInst::Mod(..) | FInst::AddImm(..) | FInst::SubImm(..)
+                            | FInst::AugLocal(..) | FInst::AugLocalImm(..)
+                            | FInst::Cmp2(..) | FInst::CmpChain(..)
+                            | FInst::CmpJumpFirst(..) | FInst::CmpImmJumpFirst(..)
+                            | FInst::ForRangeNext(..) => {}
+                            FInst::GetIdx(d, _, _) | FInst::GetIdxImm(d, _, _) => {
+                                if !loop_num.has(d) && !in_nh[p + 1].has(d) && loop_nh.has(d) {
+                                    loop_nh.set(d, false);
+                                    changed = true;
+                                }
+                            }
+                            FInst::CallBuiltin(d, bidx, _, argc, _) => {
+                                if (bidx == B_LIST || bidx == B_MEASURE) && loop_nh.has(d) { loop_nh.set(d, false); changed = true; }
+                                let _ = argc;
+                            }
+                            FInst::CallMethod(d, B_APPEND | B_ADD, ..) => { let _ = d; }
+                            _ => {
+                                rv.clear(); wv.clear();
+                                inst_rw_regs(func, inst, &mut rv, &mut wv);
+                                for &d in &wv { if loop_nh.has(d) { loop_nh.set(d, false); changed = true; } }
+                            }
+                        }
+                    }
+                    if !changed { break; }
+                }
+
+                // Compute Milestone 3 SE-resume PCs (for_mask == 0 SEs with next_pc < end_pc, when no pure_loop ends at start_pc)
+                let has_pure_end_at_start = pure_memo_enabled()
+                    && prog.pure_loops.iter().any(|p| p.fid == fid && p.end_pc == start_pc as u32);
+                let mut resume_pcs: Vec<usize> = Vec::new();
+                if !has_pure_end_at_start {
+                    for p in start_pc..end_pc {
+                        if skip_pc[p] || !active_fors[p - start_pc].is_empty() { continue; }
+                        if let FInst::CallBuiltin(_, bidx, _, argc, _) = finsts[p] {
+                            if (is_read_se_builtin(bidx, argc) || is_act_se_builtin(bidx, argc)) && p + 1 < end_pc {
+                                if !resume_pcs.contains(&(p + 1)) {
+                                    resume_pcs.push(p + 1);
+                                }
+                                is_tgt[p + 1] = true;
+                            }
+                        }
+                    }
+                }
+                let has_se_resume = !resume_pcs.is_empty();
+
+                let mut live_in_resume = Bits320::ZERO;
+                for &rpc in &resume_pcs {
+                    for wi in 0..5 { live_in_resume.0[wi] |= live_in[rpc].0[wi]; }
+                }
+                let has_return = (start_pc..end_pc).any(|p| matches!(finsts[p], FInst::Return(_) | FInst::ReturnNone));
+
+                // Identify fresh `MkList` registers (written ONLY by `MkList` or fused `MkList + StoreLocal`, never live-in!)
+                // These can NEVER alias pre-existing RO lists/globals AND get hoisted writable `FList *wl_rN` pointers!
+                let mut mklist_fused_dsts: Vec<(usize, u16)> = Vec::new();
+                for p in start_pc..end_pc.saturating_sub(1) {
+                    if skip_pc[p] { continue; }
+                    if let FInst::MkList(t, _, _) = finsts[p] {
+                        if (t as usize) >= nlocals && !is_tgt[p + 1] {
+                            if let FInst::StoreLocal(lid, s) = finsts[p + 1] {
+                                if s == t && lid != t && is_tmp_dead(t, p + 2) {
+                                    mklist_fused_dsts.push((p, lid));
+                                }
+                            }
+                        }
+                    }
+                }
+                let mut only_mklist_written = Bits320::ZERO;
+                let mut wl_list_regs: Vec<u16> = Vec::new();
+                for &r in &all_regs {
+                    if !written_regs.has(r) || loop_num.has(r) || live_in[start_pc].has(r) { continue; }
+                    let mut ok_mk = true;
+                    let mut seen_mk = false;
+                    let mut p = start_pc;
+                    while p < end_pc {
+                        if skip_pc[p] { p += 1; continue; }
+                        if let Some(&(_, lid)) = mklist_fused_dsts.iter().find(|&&(mp, _)| mp == p) {
+                            if lid == r { seen_mk = true; }
+                            p += 2;
+                            continue;
+                        }
+                        rv.clear(); wv.clear();
+                        inst_rw_regs(func, finsts[p], &mut rv, &mut wv);
+                        if wv.contains(&r) {
+                            if matches!(finsts[p], FInst::MkList(d, ..) if d == r) {
+                                seen_mk = true;
+                            } else {
+                                ok_mk = false;
+                                break;
+                            }
+                        }
+                        p += 1;
+                    }
+                    if ok_mk && seen_mk {
+                        only_mklist_written.set(r, true);
+                        wl_list_regs.push(r);
+                    }
+                }
+
+                // Identify non-escaping fresh `MkList(0)` local lists (`sl_list_regs`) -> C stack buffer `uint64_t sl_rN_buf[32]`!
+                // Disabled whenever `can_yield_se_free` or `has_se_resume` is active so `wl_rN` survives STOP_YIELD/STOP_SE with zero materialization!
+                let can_yield = !has_pure_end_at_start
+                    && (direct_regs || (reg.n_se == 0 && (reg.has_while || reg.is_whole_fn)));
+                let mut sl_list_regs: Vec<u16> = Vec::new();
+                if !has_se_resume && !can_yield {
+                    for &r in &wl_list_regs {
+                        if live_in[end_pc].has(r) || (start_pc > 0 && !in_nh[start_pc].has(r)) { continue; }
+                        let mut ok_sl = true;
+                        let mut p = start_pc;
+                        while p < end_pc {
+                            if skip_pc[p] { p += 1; continue; }
+                            if let Some(&(_, lid)) = mklist_fused_dsts.iter().find(|&&(mp, _)| mp == p) {
+                                if lid == r {
+                                    if !matches!(finsts[p], FInst::MkList(_, _, 0)) { ok_sl = false; break; }
+                                }
+                                p += 2;
+                                continue;
+                            }
+                            let inst = finsts[p];
+                            rv.clear(); wv.clear();
+                            inst_rw_regs(func, inst, &mut rv, &mut wv);
+                            if wv.contains(&r) {
+                                if !matches!(inst, FInst::MkList(d, _, 0) if d == r) { ok_sl = false; break; }
+                            }
+                            if rv.contains(&r) {
+                                let ok_use = match inst {
+                                    FInst::CallMethod(_, B_APPEND, obj, arg, 1) => obj == r && arg != r,
+                                    FInst::CallMethod(_, B_POP, obj, _, 0) => obj == r,
+                                    FInst::CallBuiltin(_, B_LEN, a0, 1, _) => a0 == r,
+                                    FInst::GetIdx(_, rt, ri) => rt == r && ri != r,
+                                    _ => false,
+                                };
+                                if !ok_use { ok_sl = false; break; }
+                            }
+                            p += 1;
+                        }
+                        if ok_sl { sl_list_regs.push(r); }
+                    }
+                }
+                // 1. Per-register RO `FList` hoisting (even when OTHER lists are mutated, fresh MkList, or invariant CallDyn!)
+                let mut mutated_list_regs_v: Vec<u16> = Vec::new();
+                let mut call_dyn_callees: Vec<u16> = Vec::new();
+                for p in start_pc..end_pc {
+                    match finsts[p] {
+                        FInst::SetIdx(rt, ..) if !in_dict[p].has(rt) => add_uniq_u16(&mut mutated_list_regs_v, rt),
+                        FInst::CallMethod(_, B_APPEND | B_POP, obj, ..) => add_uniq_u16(&mut mutated_list_regs_v, obj),
+                        FInst::CallDyn(_, callee, ..) => add_uniq_u16(&mut call_dyn_callees, callee),
+                        _ => {}
+                    }
+                }
+                let mut hoisted_bm_append_regs: Vec<u16> = Vec::new();
+                for &cr in &call_dyn_callees {
+                    if !written_regs.has(cr) && !loop_num.has(cr) && live_in[start_pc].has(cr) {
+                        hoisted_bm_append_regs.push(cr);
+                    }
+                }
+                let mut hoisted_list_regs: Vec<u16> = Vec::new();
+                let mut hoisted_list_gids: Vec<u32> = Vec::new();
+                let mut_all_inv = mutated_list_regs_v.iter().all(|&mr| (!written_regs.has(mr) && !loop_num.has(mr)) || only_mklist_written.has(mr))
+                    && call_dyn_callees.iter().all(|&cr| !written_regs.has(cr) && !loop_num.has(cr));
+                if !reg.has_list_mut || mut_all_inv {
+                    for p in start_pc..end_pc {
+                        if skip_pc[p] { continue; }
+                        if let FInst::GetIdx(_, rt, _) | FInst::GetIdxImm(_, rt, _) = finsts[p] {
+                            if !written_regs.has(rt) && !mutated_list_regs_v.contains(&rt) && in_list[start_pc].has(rt) {
+                                add_uniq_u16(&mut hoisted_list_regs, rt);
+                            }
+                        }
+                        if let FInst::LoadGlobal(t, gid) = finsts[p] {
+                            if hoisted_gids.contains(&gid) {
+                                if p + 1 < end_pc && matches!(finsts[p + 1], FInst::GetIdx(_, rt, _) | FInst::GetIdxImm(_, rt, _) if rt == t) {
+                                    if ro_const_dir_dict.get(gid as usize).copied().flatten().is_none() {
+                                        add_uniq_u32(&mut hoisted_list_gids, gid);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                // 2. Hoisted RO `DenseU8` `FMap` regs (used with `in`/`not in`, never mutated or aliased!)
+                let mut mutated_map_regs_v: Vec<u16> = Vec::new();
+                for p in start_pc..end_pc {
+                    if let FInst::SetIdx(rt, ..) = finsts[p] {
+                        if !in_list[p].has(rt) { add_uniq_u16(&mut mutated_map_regs_v, rt); }
+                    }
+                    if let FInst::CallMethod(_, B_ADD, obj, ..) = finsts[p] {
+                        add_uniq_u16(&mut mutated_map_regs_v, obj);
+                    }
+                }
+                // If a mutated map reg `mr` is only ever written by `MkDict` inside the loop (and not live-in),
+                // a fresh dict can never alias an existing RO map `r`!
+                let mut only_mkdict_written = Bits320::ZERO;
+                for &mr in &mutated_map_regs_v {
+                    if written_regs.has(mr) && !loop_num.has(mr) && !live_in[start_pc].has(mr) {
+                        let mut ok_mk = true;
+                        for p in start_pc..end_pc {
+                            if skip_pc[p] { continue; }
+                            rv.clear(); wv.clear();
+                            inst_rw_regs(func, finsts[p], &mut rv, &mut wv);
+                            if wv.contains(&mr) && !matches!(finsts[p], FInst::MkDict(d, ..) if d == mr) {
+                                ok_mk = false;
+                                break;
+                            }
+                        }
+                        if ok_mk { only_mkdict_written.set(mr, true); }
+                    }
+                }
+                let uses_regs_scratch = (start_pc..end_pc).any(|p| {
+                    !skip_pc[p]
+                        && (matches!(finsts[p], FInst::MkList(_, _, c) if c > 0)
+                            || matches!(finsts[p], FInst::MkTuple(_, _, c) if c > 4))
+                });
+                let is_pure_direct = false;
+                let _ = uses_regs_scratch;
+                let use_ychk = can_yield && !direct_regs;
+                // Runtime 4-entry `dir_lut` hoisting for any hoisted RO global FMap used as GetIdx target (e.g. OPP, STEP)!
+                let mut hoisted_dir_gids: Vec<u32> = Vec::new();
+                let mut fwd_dir_load_pc = vec![false; rlen];
+                let mut getidx_dir_gid = vec![u32::MAX; rlen];
+                if !direct_regs {
+                    for p in start_pc..end_pc {
+                        if skip_pc[p] { continue; }
+                        if let FInst::LoadGlobal(t, gid) = finsts[p] {
+                            if (gid as usize) < n_ro && hoisted_gids.contains(&gid) && !hoisted_list_gids.contains(&gid) {
+                                // Scan forward in the same basic block for a GetIdx(_, t, _) consumer
+                                let mut q = p + 1;
+                                let mut used_other = false;
+                                let mut getidx_pc: Option<usize> = None;
+                                while q < end_pc && !is_tgt[q] {
+                                    if skip_pc[q] { q += 1; continue; }
+                                    let qi = finsts[q];
+                                    rv.clear(); wv.clear();
+                                    inst_rw_regs(func, qi, &mut rv, &mut wv);
+                                    if rv.contains(&t) {
+                                        if let FInst::GetIdx(_, rt, ri) = qi {
+                                            if rt == t && ri != t && getidx_pc.is_none() {
+                                                getidx_pc = Some(q);
+                                                if !is_tmp_dead(t, q + 1) { used_other = true; }
+                                                break;
+                                            }
+                                        }
+                                        used_other = true;
+                                        break;
+                                    }
+                                    if wv.contains(&t) { break; }
+                                    q += 1;
+                                }
+                                if let Some(gpc) = getidx_pc {
+                                    if ro_const_dir_dict.get(gid as usize).copied().flatten().is_none() {
+                                        add_uniq_u32(&mut hoisted_dir_gids, gid);
+                                    }
+                                    getidx_dir_gid[gpc - start_pc] = gid;
+                                    if !used_other && (t as usize) >= nlocals && !live_in[end_pc].has(t) {
+                                        fwd_dir_load_pc[p - start_pc] = true;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                // Identify RO hoisted lists whose GetIdx results are never used as containers/sequences (`nh_list_gids` / `nh_list_regs`)!
+                // Guarding `lp_p != NULL && lp_nh` ONCE in the prologue eliminates per-lookup NULL/nh/val_inc/val_set_r overhead!
+                let mut container_used_regs = Bits320::ZERO;
+                for p in start_pc..end_pc {
+                    if skip_pc[p] || !inst_sup(finsts[p]) { continue; }
+                    match finsts[p] {
+                        FInst::ForInit(r) | FInst::SliceForPrep(r, ..) | FInst::Unpack(r, ..) | FInst::Unpack2(r, ..) => {
+                            container_used_regs.set(r, true);
+                        }
+                        FInst::GetIdx(_, rt, _) | FInst::GetIdxImm(_, rt, _) | FInst::SetIdx(rt, ..) => {
+                            container_used_regs.set(rt, true);
+                        }
+                        FInst::CallMethod(_, _, r_obj, ..) | FInst::CallDyn(_, r_obj, ..) => {
+                            container_used_regs.set(r_obj, true);
+                        }
+                        FInst::CallBuiltin(_, B_LEN | B_LIST, a0, 1, _) => {
+                            container_used_regs.set(a0, true);
+                        }
+                        FInst::Cmp2(_, _, rb, COP_IN | COP_NOT_IN)
+                        | FInst::CmpJumpFirst(_, rb, _, COP_IN | COP_NOT_IN, _)
+                        | FInst::CmpLoopCond(_, rb, COP_IN | COP_NOT_IN, _, _) => {
+                            container_used_regs.set(rb, true);
+                        }
+                        FInst::Return(r) => { container_used_regs.set(r, true); }
+                        _ => {}
+                    }
+                }
+                // Propagate container_used_regs backwards through StoreLocal/LoadLocal/Mov
+                for _ in 0..3 {
+                    for p in start_pc..end_pc {
+                        if skip_pc[p] { continue; }
+                        if let FInst::LoadLocal(d, s) | FInst::StoreLocal(d, s) | FInst::Mov(d, s) = finsts[p] {
+                            if container_used_regs.has(d) { container_used_regs.set(s, true); }
+                        }
+                    }
+                }
+                let mut nh_list_gids: Vec<u32> = Vec::new();
+                let mut nh_list_regs: Vec<u16> = Vec::new();
+                if !direct_regs {
+                    // SSA-style forward reachability from `def_pc + 1` to check if the value written into `reg`
+                    // at `def_pc` is EVER used as a container or escapes `end_pc` before being redefined!
+                    let def_used_as_container = |def_pc: usize, reg_d: u16| -> bool {
+                        let mut vis = vec![false; rlen];
+                        let mut wl: Vec<usize> = Vec::with_capacity(16);
+                        if def_pc + 1 < end_pc {
+                            vis[def_pc + 1 - start_pc] = true;
+                            wl.push(def_pc + 1);
+                        } else if !reg.is_whole_fn && live_in[end_pc].has(reg_d) {
+                            return true;
+                        }
+                        let mut rtmp = Vec::with_capacity(8);
+                        let mut wtmp = Vec::with_capacity(8);
+                        while let Some(q) = wl.pop() {
+                            if skip_pc[q] {
+                                if q + 1 < end_pc {
+                                    if !vis[q + 1 - start_pc] { vis[q + 1 - start_pc] = true; wl.push(q + 1); }
+                                } else if !reg.is_whole_fn && live_in[end_pc].has(reg_d) {
+                                    return true;
+                                }
+                                continue;
+                            }
+                            let qi = finsts[q];
+                            if !inst_sup(qi) {
+                                rtmp.clear(); wtmp.clear();
+                                inst_rw_regs_all(func, qi, &mut rtmp, &mut wtmp);
+                                if rtmp.contains(&reg_d) { return true; }
+                                if wtmp.contains(&reg_d) { continue; }
+                            } else {
+                                let is_cont_use = match qi {
+                                    FInst::ForInit(r) | FInst::SliceForPrep(r, ..)
+                                    | FInst::Unpack(r, ..) | FInst::Unpack2(r, ..) => r == reg_d,
+                                    FInst::GetIdx(_, rt, _) | FInst::GetIdxImm(_, rt, _)
+                                    | FInst::SetIdx(rt, ..) => rt == reg_d,
+                                    FInst::CallMethod(_, _, r_obj, ..) | FInst::CallDyn(_, r_obj, ..) => r_obj == reg_d,
+                                    FInst::CallBuiltin(_, B_LEN | B_LIST, a0, 1, _) => a0 == reg_d,
+                                    FInst::Cmp2(_, _, rb, COP_IN | COP_NOT_IN)
+                                    | FInst::CmpJumpFirst(_, rb, _, COP_IN | COP_NOT_IN, _)
+                                    | FInst::CmpLoopCond(_, rb, COP_IN | COP_NOT_IN, _, _) => rb == reg_d,
+                                    FInst::Return(r) => r == reg_d,
+                                    FInst::LoadLocal(d, s) | FInst::StoreLocal(d, s) | FInst::Mov(d, s) => {
+                                        s == reg_d && (container_used_regs.has(d) || (!reg.is_whole_fn && live_in[end_pc].has(d)))
+                                    }
+                                    _ => false,
+                                };
+                                if is_cont_use { return true; }
+                                rtmp.clear(); wtmp.clear();
+                                inst_rw_regs_all(func, qi, &mut rtmp, &mut wtmp);
+                                // If `qi` unconditionally overwrites `reg_d`, stop exploring past `q`!
+                                if wtmp.contains(&reg_d) { continue; }
+                            }
+                            let mut push_s = |tu: usize| -> bool {
+                                if tu >= start_pc && tu < end_pc {
+                                    let toff = tu - start_pc;
+                                    if !vis[toff] { vis[toff] = true; wl.push(tu); }
+                                    false
+                                } else {
+                                    !reg.is_whole_fn && live_in[end_pc].has(reg_d)
+                                }
+                            };
+                            let esc = match qi {
+                                FInst::Jump(t) | FInst::BrkCont(t) => push_s(t as usize),
+                                FInst::IfLit(b, t) => push_s(if b { q + 1 } else { t as usize }),
+                                FInst::CondJumpFirst(_, t, _) | FInst::JumpIfFalseCharge(_, t)
+                                | FInst::JumpIfTrueCharge(_, t) | FInst::ForNext(_, t)
+                                | FInst::ForRangeNext(_, t) => push_s(q + 1) || push_s(t as usize),
+                                FInst::CmpJumpFirst(_, _, _, _, t) | FInst::CmpImmJumpFirst(_, _, _, _, t) => {
+                                    push_s(q + 1) || push_s(q + 2) || push_s(t as usize)
+                                }
+                                FInst::LoopCond(_, b, e, _) | FInst::CmpLoopCond(_, _, _, b, e)
+                                | FInst::CmpImmLoopCond(_, _, _, b, e) => push_s(b as usize) || push_s(e as usize),
+                                FInst::Return(..) | FInst::ReturnNone | FInst::Fail(..) | FInst::ModuleEnd => false,
+                                _ => push_s(q + 1),
+                            };
+                            if esc { return true; }
+                        }
+                        false
+                    };
+                    for &gid in &hoisted_list_gids {
+                        let mut ok_nh = true;
+                        for p in start_pc..end_pc {
+                            if skip_pc[p] { continue; }
+                            if let FInst::LoadGlobal(t, g) = finsts[p] {
+                                if g == gid {
+                                    if p + 1 < end_pc {
+                                        if let FInst::GetIdx(d, rt, _) | FInst::GetIdxImm(d, rt, _) = finsts[p + 1] {
+                                            if rt == t {
+                                                if def_used_as_container(p + 1, d) { ok_nh = false; break; }
+                                                continue;
+                                            }
+                                        }
+                                    }
+                                    ok_nh = false; break;
+                                }
+                            }
+                        }
+                        if ok_nh { nh_list_gids.push(gid); }
+                    }
+                    for &r in &hoisted_list_regs {
+                        let mut ok_nh = true;
+                        for p in start_pc..end_pc {
+                            if skip_pc[p] { continue; }
+                            if let FInst::GetIdx(d, rt, _) | FInst::GetIdxImm(d, rt, _) = finsts[p] {
+                                if rt == r && def_used_as_container(p, d) {
+                                    ok_nh = false; break;
+                                }
+                            }
+                        }
+                        if ok_nh { nh_list_regs.push(r); }
+                    }
+                    // Re-run `loop_nh` fixed-point knowing `nh_list_gids`, `nh_list_regs`, `hoisted_dir_gids`, `ro_const_dir_dict`
+                    // AND `wl_list_regs` (runtime-checked `wl->flags & LIST_HAS_HEAP == 0` on GetIdx) produce non-heap values!
+                    for &r in &all_regs {
+                        if (start_pc == 0 || !fused_skipped_dsts.has(r)) && !live_in[start_pc].has(r) && written_regs.has(r) {
+                            loop_nh.set(r, true);
+                        }
+                    }
+                    loop {
+                        let mut changed = false;
+                        for p in start_pc..end_pc {
+                            if skip_pc[p] { continue; }
+                            let inst = finsts[p];
+                            if !inst_sup(inst) {
+                                rv.clear(); wv.clear();
+                                inst_rw_regs_all(func, inst, &mut rv, &mut wv);
+                                for &d in &wv { if loop_nh.has(d) { loop_nh.set(d, false); changed = true; } }
+                                continue;
+                            }
+                            if let Some(ref locs) = fused_unpack_locs[p - start_pc] {
+                                let after_pc = p + 1 + locs.len();
+                                for &lid in locs {
+                                    if !in_nh[after_pc].has(lid) && loop_nh.has(lid) { loop_nh.set(lid, false); changed = true; }
+                                }
+                                continue;
+                            }
+                            if skip_fused_cj[p] || fwd_dir_load_pc[p - start_pc] { continue; }
+                            if let Some(&(_, lid)) = mklist_fused_dsts.iter().find(|&&(mp, _)| mp == p) {
+                                if loop_nh.has(lid) { loop_nh.set(lid, false); changed = true; }
+                                continue;
+                            }
+                            if p > start_pc && mklist_fused_dsts.iter().any(|&(mp, _)| mp + 1 == p) { continue; }
+                            match inst {
+                                FInst::LoadConst(d, v) => { if v >= HEAP_BASE && loop_nh.has(d) { loop_nh.set(d, false); changed = true; } }
+                                FInst::LoadConstStr(d, _) => { if loop_nh.has(d) { loop_nh.set(d, false); changed = true; } }
+                                FInst::LoadLocal(d, s) | FInst::StoreLocal(d, s) | FInst::Mov(d, s) => {
+                                    if !loop_nh.has(s) && loop_nh.has(d) { loop_nh.set(d, false); changed = true; }
+                                }
+                                FInst::LoadGlobal(d, gid) => {
+                                    let is_fused_list_get = (d as usize) >= nlocals && hoisted_gids.contains(&gid) && p + 1 < end_pc && !is_tgt[p + 1]
+                                        && match finsts[p + 1] {
+                                            FInst::GetIdx(gd, rt, ri) if rt == d && ri != d => gd == d || is_tmp_dead(d, p + 2),
+                                            FInst::CallMethod(_, B_APPEND, rt, _, 1) if rt == d => is_tmp_dead(d, p + 2),
+                                            _ => false,
+                                        };
+                                    let ro_nh = (gid as usize) < n_ro
+                                        && prog.init_ro_globals[gid as usize] != VAL_UNASSIGNED
+                                        && prog.init_ro_globals[gid as usize] < HEAP_BASE;
+                                    if !is_fused_list_get && !ro_nh && loop_nh.has(d) { loop_nh.set(d, false); changed = true; }
+                                }
+                                FInst::UnaryPos(..) | FInst::UnaryNeg(..) | FInst::UnaryNot(..)
+                                | FInst::Add(..) | FInst::Sub(..) | FInst::Mul(..) | FInst::Div(..)
+                                | FInst::FloorDiv(..) | FInst::Mod(..) | FInst::AddImm(..) | FInst::SubImm(..)
+                                | FInst::AugLocal(..) | FInst::AugLocalImm(..)
+                                | FInst::Cmp2(..) | FInst::CmpChain(..)
+                                | FInst::CmpJumpFirst(..) | FInst::CmpImmJumpFirst(..)
+                                | FInst::ForRangeNext(..) => {}
+                                FInst::GetIdx(d, rt, ri) | FInst::GetIdxImm(d, rt, ri) => {
+                                    let is_wl_nh = wl_list_regs.contains(&rt) && matches!(inst, FInst::GetIdx(..)) && loop_num.has(ri);
+                                    let is_nh_get = loop_num.has(d)
+                                        || in_nh[p + 1].has(d)
+                                        || nh_list_regs.contains(&rt)
+                                        || is_wl_nh
+                                        || getidx_dir_gid[p - start_pc] != u32::MAX
+                                        || (p > start_pc && matches!(finsts[p - 1], FInst::LoadGlobal(lt, g) if lt == rt && (nh_list_gids.contains(&g) || hoisted_dir_gids.contains(&g) || ro_const_dir_dict.get(g as usize).copied().flatten().is_some())));
+                                    if !is_nh_get && loop_nh.has(d) { loop_nh.set(d, false); changed = true; }
+                                }
+                                FInst::CallBuiltin(d, bidx, _, _, _) => {
+                                    if (bidx == B_LIST || bidx == B_MEASURE) && loop_nh.has(d) { loop_nh.set(d, false); changed = true; }
+                                }
+                                FInst::CallMethod(d, B_APPEND | B_ADD, ..) => { let _ = d; }
+                                _ => {
+                                    rv.clear(); wv.clear();
+                                    inst_rw_regs(func, inst, &mut rv, &mut wv);
+                                    for &d in &wv { if loop_nh.has(d) { loop_nh.set(d, false); changed = true; } }
+                                }
+                            }
+                        }
+                        if !changed { break; }
+                    }
+                }
+                let mut hoisted_ro_d8_regs: Vec<u16> = Vec::new();
+                for p in start_pc..end_pc {
+                    if skip_pc[p] { continue; }
+                    match finsts[p] {
+                        FInst::Cmp2(_, _, rb, COP_IN | COP_NOT_IN)
+                        | FInst::CmpJumpFirst(_, rb, _, COP_IN | COP_NOT_IN, _)
+                        | FInst::CmpLoopCond(_, rb, COP_IN | COP_NOT_IN, _, _)
+                        | FInst::GetIdx(_, rb, _) => {
+                            if !written_regs.has(rb) && !mutated_map_regs_v.contains(&rb) && in_dict[start_pc].has(rb) {
+                                add_uniq_u16(&mut hoisted_ro_d8_regs, rb);
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+
+                if direct_regs {
+                    wl_list_regs.clear();
+                    sl_list_regs.clear();
+                    hoisted_bm_append_regs.clear();
+                    hoisted_list_regs.clear();
+                    hoisted_list_gids.clear();
+                    hoisted_ro_d8_regs.clear();
+                }
+                let hoisted_gids: Vec<u32> = if direct_regs { Vec::new() } else { hoisted_gids };
+
+                // Compute check points & exact conservative segment max costs (DAG DP between check points!)
+                let mut is_cp = vec![false; rlen];
+                is_cp[0] = true;
+                for fl in &reg.for_loops {
+                    is_cp[fl.next_pc - start_pc] = true;
+                    if fl.end_pc < end_pc {
+                        is_cp[fl.end_pc - start_pc] = true;
+                    }
+                }
+                for p in start_pc..end_pc {
+                    let off = p - start_pc;
+                    if is_back_tgt[off] || (direct_regs && is_tgt[p]) { is_cp[off] = true; }
+                    match finsts[p] {
+                        FInst::YieldPoint => {
+                            is_cp[off] = true;
+                            if can_yield && off + 1 < rlen { is_cp[off + 1] = true; }
+                        }
+                        FInst::CallBuiltin(_, bidx, _, argc, _)
+                            if is_read_se_builtin(bidx, argc) || is_act_se_builtin(bidx, argc) || bidx == B_LIST =>
+                        {
+                            is_cp[off] = true;
+                            if off + 1 < rlen { is_cp[off + 1] = true; }
+                        }
+                        FInst::CallGlobal(..) => {
+                            is_cp[off] = true;
+                            if off + 1 < rlen { is_cp[off + 1] = true; }
+                        }
+                        FInst::SliceForPrep(..) => {
+                            is_cp[off] = true;
+                            if off + 2 < rlen { is_cp[off + 2] = true; }
+                        }
+                        _ => {}
+                    }
+                }
+                // Allow direct STOP_YIELD resume at `active_fors == 0` check points (and all YCHK points when `use_ychk`)!
+                if can_yield {
+                    for p in (start_pc + 1)..end_pc {
+                        let off = p - start_pc;
+                        if !skip_pc[p] && is_cp[off] && active_fors[off].is_empty() {
+                            if !resume_pcs.contains(&p) {
+                                resume_pcs.push(p);
+                            }
+                            is_tgt[p] = true;
+                        }
+                    }
+                }
+                let has_ychk_any = use_ychk
+                    && ((start_pc + 1)..end_pc).any(|p| !skip_pc[p] && active_fors[p - start_pc].is_empty());
+                let has_se_resume = !resume_pcs.is_empty() || has_ychk_any;
+                let mut live_in_resume = Bits320::ZERO;
+                for &rpc in &resume_pcs {
+                    for wi in 0..5 { live_in_resume.0[wi] |= live_in[rpc].0[wi]; }
+                }
+                if use_ychk {
+                    for p in (start_pc + 1)..end_pc {
+                        if !skip_pc[p] && active_fors[p - start_pc].is_empty() {
+                            for wi in 0..5 { live_in_resume.0[wi] |= live_in[p].0[wi]; }
+                        }
+                    }
+                }
+                // Per-instruction conservative fast-path op cost (slow paths that could exceed this bail BEFORE mutating!)
+                let mut icost = vec![0i64; rlen];
+                for p in start_pc..end_pc {
+                    let off = p - start_pc;
+                    if skip_pc[p] || !inst_sup(finsts[p]) { continue; }
+                    icost[off] = match finsts[p] {
+                        FInst::LoadConst(..) | FInst::LoadConstStr(..) | FInst::LoadLocal(..)
+                        | FInst::StoreLocal(..) | FInst::Mov(..) | FInst::LoadGlobal(..)
+                        | FInst::StoreGlobal(..) | FInst::CheckIndexable(..) | FInst::UnaryPos(..)
+                        | FInst::UnaryNeg(..) | FInst::UnaryNot(..) | FInst::Jump(..)
+                        | FInst::BrkCont(..) | FInst::YieldPoint | FInst::LoopCond(..)
+                        | FInst::ForNext(..) | FInst::ForRangeNext(..) | FInst::IterPop => 0,
+                        FInst::ForInit(_) | FInst::ForRangeInit | FInst::RangeForPrep(..) => 1,
+                        FInst::SliceForPrep(..) => 0, // checked dynamically with `(hi-lo).max(1) + 1`!
+                        FInst::Pass | FInst::IfLit(..) | FInst::CondJumpFirst(..)
+                        | FInst::Add(..) | FInst::Sub(..) | FInst::Mul(..) | FInst::Div(..)
+                        | FInst::FloorDiv(..) | FInst::Mod(..) | FInst::AddImm(..) | FInst::SubImm(..)
+                        | FInst::AugLocal(..) | FInst::AugLocalImm(..) | FInst::AugGlobal(..)
+                        | FInst::GetIdxImm(..) | FInst::MkTuple(..)
+                        | FInst::CallMethod(_, B_APPEND | B_POP, ..) | FInst::CallDyn(..) => 1,
+                        FInst::Unpack2(..) | FInst::Unpack(..) => 1, // 0 for tuple/pair2, 1 for list
+                        FInst::Charge(c) => c as i64,
+                        FInst::JumpIfFalseCharge(..) | FInst::JumpIfTrueCharge(..) => 0, // 1 on taken branch in DP
+                        FInst::MkList(_, _, cnt) => (cnt as i64).max(1),
+                        FInst::MkDict(_, _, npairs) => 1 + npairs as i64,
+                        FInst::GetIdx(_, rt, _) => {
+                            let is_fast1 = in_list[p].has(rt)
+                                || hoisted_list_regs.contains(&rt)
+                                || wl_list_regs.contains(&rt)
+                                || getidx_dir_gid[off] != u32::MAX
+                                || (p > start_pc && matches!(finsts[p - 1], FInst::LoadGlobal(t, gid)
+                                    if t == rt && (global_kind.get(gid as usize).copied().unwrap_or(0) == GK_LIST
+                                        || hoisted_list_gids.contains(&gid)
+                                        || hoisted_dir_gids.contains(&gid)
+                                        || ro_const_dir_dict.get(gid as usize).copied().flatten().is_some())));
+                            if is_fast1 { 1 } else { 2 }
+                        }
+                        FInst::SetIdx(rt, ri, _, aug) => {
+                            if aug == AUG_EQ {
+                                if in_list[p].has(rt) || (in_dict[p].has(rt) && in_num[p].has(ri)) { 1 } else { 2 }
+                            } else { 3 }
+                        }
+                        FInst::Cmp2(_, ra, rb, cop) | FInst::CmpJumpFirst(ra, rb, _, cop, _)
+                        | FInst::CmpLoopCond(ra, rb, cop, _, _) => {
+                            let c = cop & 0x7f;
+                            if c == COP_IN || c == COP_NOT_IN {
+                                if in_num[p].has(ra) || loop_num.has(ra) { 1 } else { 2 }
+                            } else if (in_num[p].has(ra) || loop_num.has(ra)) && (in_num[p].has(rb) || loop_num.has(rb)) {
+                                1
+                            } else {
+                                3
+                            }
+                        }
+                        FInst::CmpImmJumpFirst(ra, _, _, cidx, _) | FInst::CmpImmLoopCond(ra, _, cidx, _, _) => {
+                            if (in_num[p].has(ra) || loop_num.has(ra)) && func.cmp_consts[cidx as usize] < QNAN_BASE { 1 } else { 3 }
+                        }
+                        FInst::CmpChain(..) => 6,
+                        FInst::CallBuiltin(_, bidx, _, argc, _) => {
+                            if is_read_se_builtin(bidx, argc) || is_act_se_builtin(bidx, argc) || bidx == B_LIST {
+                                0 // handled directly at check point
+                            } else if bidx == B_MIN || bidx == B_MAX {
+                                2
+                            } else {
+                                1
+                            }
+                        }
+                        FInst::CallMethod(_, B_ADD, ..) => 2,
+                        _ => 0,
+                    };
+                }
+                // Compute seg_max[off]: worst-case op cost from `off` until next check point (or exit/bail)!
+                // Run reverse relaxation (3 passes handles any non-cyclic forward/backward ordering between check points).
+                let mut seg_max = vec![0i64; rlen];
+                for _ in 0..4 {
+                    for off in (0..rlen).rev() {
+                        let p = start_pc + off;
+                        if !inst_sup(finsts[p]) {
+                            seg_max[off] = 0;
+                            continue;
+                        }
+                        let next_c = |tgt: usize| -> i64 {
+                            if tgt < start_pc || tgt >= end_pc { return 0; }
+                            let toff = tgt - start_pc;
+                            if is_cp[toff] { 0 } else { seg_max[toff] }
+                        };
+                        let c = icost[off];
+                        seg_max[off] = match finsts[p] {
+                            FInst::Jump(t) | FInst::BrkCont(t) => c + next_c(t as usize),
+                            FInst::IfLit(b, t) => c + next_c(if b { p + 1 } else { t as usize }),
+                            FInst::CondJumpFirst(_, t, _) => c + next_c(p + 1).max(next_c(t as usize)),
+                            FInst::JumpIfFalseCharge(_, t) | FInst::JumpIfTrueCharge(_, t) => {
+                                next_c(p + 1).max(1 + next_c(t as usize))
+                            }
+                            FInst::CmpJumpFirst(_, _, dt, _, t) | FInst::CmpImmJumpFirst(_, dt, _, _, t) => {
+                                let fused = p + 1 < end_pc && !is_tgt[p + 1] && matches!(finsts[p + 1], FInst::CondJumpFirst(r, _, false) if r == dt);
+                                let extra = if fused { 1 } else { 0 };
+                                c + next_c(p + 1).max(extra + next_c(t as usize))
+                            }
+                            FInst::LoopCond(_, b, e, _) | FInst::CmpLoopCond(_, _, _, b, e)
+                            | FInst::CmpImmLoopCond(_, _, _, b, e) => {
+                                c + next_c(b as usize).max(next_c(e as usize))
+                            }
+                            FInst::ForNext(_, e) | FInst::ForRangeNext(_, e) => {
+                                c + next_c(p + 1).max(next_c(e as usize))
+                            }
+                            FInst::CallBuiltin(_, bidx, _, argc, _)
+                                if is_read_se_builtin(bidx, argc) || is_act_se_builtin(bidx, argc) || bidx == B_LIST => 0,
+                            FInst::Return(_) | FInst::ReturnNone => 0,
+                            _ => c + next_c(p + 1),
+                        };
+                    }
+                }
+
+                let mut static_clear_mask: u64 = 0;
+                if has_static_local {
+                    for &r in &w_regs {
+                        if (r as usize) < nlocals && r < 64 {
+                            static_clear_mask |= 1u64 << r;
+                        }
+                    }
+                }
+
+                // Track every bail PC we emit so Tier-1 marks `is_tgt[bpc] = true`!
+                let mut bail_pcs: Vec<u32> = Vec::new();
+                for &rpc in &resume_pcs {
+                    let u = rpc as u32;
+                    if u != start_pc as u32 && u != end_pc as u32 && !bail_pcs.contains(&u) {
+                        bail_pcs.push(u);
+                    }
+                }
+
+                // Compute `loop_i64`: subset of `loop_num` promoted to native `int64_t i_rN` (eliminating float<->int casts in index loops!)
+                let f64_to_exact_i64 = |f: f64| -> Option<i64> {
+                    if f.is_finite() && f >= -1e12 && f <= 1e12 {
+                        let i = f as i64;
+                        if (i as f64) == f { Some(i) } else { None }
+                    } else {
+                        None
+                    }
+                };
+                let mut loop_i64 = Bits320::ZERO;
+                if !direct_regs && !is_pure_direct {
+                    for &r in &all_regs {
+                        if loop_num.has(r) && num_index_regs.has(r) {
+                            loop_i64.set(r, true);
+                        }
+                    }
+                    // Also include ForRange vars that are in loop_num
+                    for fl in &reg.for_loops {
+                        if let ForKind::Range { r_var, .. } = fl.kind {
+                            if loop_num.has(r_var) { loop_i64.set(r_var, true); }
+                            let np = fl.next_pc;
+                            if np + 1 < end_pc && !is_tgt[np + 1] {
+                                if let FInst::StoreLocal(lid, s) = finsts[np + 1] {
+                                    if s == r_var && loop_num.has(lid) { loop_i64.set(lid, true); }
+                                }
+                            }
+                        }
+                    }
+                    loop {
+                        let mut changed = false;
+                        for p in start_pc..end_pc {
+                            if skip_pc[p] || fwd_dir_load_pc[p - start_pc] { continue; }
+                            let inst = finsts[p];
+                            if !inst_sup(inst) {
+                                rv.clear(); wv.clear();
+                                inst_rw_regs_all(func, inst, &mut rv, &mut wv);
+                                for &d in &wv { if loop_i64.has(d) { loop_i64.set(d, false); changed = true; } }
+                                continue;
+                            }
+                            if skip_fused_cj[p] { continue; }
+                            match inst {
+                                FInst::LoadConst(d, v) => {
+                                    if loop_i64.has(d) && (v >= QNAN_BASE || f64_to_exact_i64(f64::from_bits(v)).is_none()) {
+                                        loop_i64.set(d, false); changed = true;
+                                    }
+                                }
+                                FInst::LoadLocal(d, s) | FInst::StoreLocal(d, s) | FInst::Mov(d, s) => {
+                                    if loop_i64.has(d) && !loop_i64.has(s) {
+                                        loop_i64.set(d, false); changed = true;
+                                    }
+                                }
+                                FInst::AddImm(d, _, imm) | FInst::SubImm(d, _, imm) => {
+                                    if loop_i64.has(d) && f64_to_exact_i64(imm).is_none() {
+                                        loop_i64.set(d, false); changed = true;
+                                    }
+                                }
+                                FInst::AugLocalImm(lid, aug, imm) => {
+                                    if loop_i64.has(lid) && (!matches!(aug, AUG_ADD | AUG_SUB) || f64_to_exact_i64(imm).is_none()) {
+                                        loop_i64.set(lid, false); changed = true;
+                                    }
+                                }
+                                FInst::Add(d, a, b) | FInst::Sub(d, a, b) | FInst::Mul(d, a, b) => {
+                                    if loop_i64.has(d) && (!loop_i64.has(a) || !loop_i64.has(b)) {
+                                        loop_i64.set(d, false); changed = true;
+                                    }
+                                }
+                                FInst::AugLocal(lid, rhs, aug) => {
+                                    if loop_i64.has(lid) && (!matches!(aug, AUG_ADD | AUG_SUB | AUG_MUL) || !loop_i64.has(rhs)) {
+                                        loop_i64.set(lid, false); changed = true;
+                                    }
+                                }
+                                FInst::UnaryPos(d, s) | FInst::UnaryNeg(d, s) => {
+                                    if loop_i64.has(d) && !loop_i64.has(s) {
+                                        loop_i64.set(d, false); changed = true;
+                                    }
+                                }
+                                FInst::ForRangeNext(..) | FInst::GetIdx(..) | FInst::GetIdxImm(..) => {}
+                                FInst::CallBuiltin(d, B_LEN, _, 1, _) => { let _ = d; }
+                                FInst::CallBuiltin(d, B_ABS, a0, 1, _) => {
+                                    if loop_i64.has(d) && !loop_i64.has(a0) { loop_i64.set(d, false); changed = true; }
+                                }
+                                FInst::CallBuiltin(d, B_MIN | B_MAX, a0, 2, _) => {
+                                    if loop_i64.has(d) && (!loop_i64.has(a0) || !loop_i64.has(a0 + 1)) { loop_i64.set(d, false); changed = true; }
+                                }
+                                _ => {
+                                    rv.clear(); wv.clear();
+                                    inst_rw_regs_all(func, inst, &mut rv, &mut wv);
+                                    for &d in &wv { if loop_i64.has(d) { loop_i64.set(d, false); changed = true; } }
+                                }
+                            }
+                        }
+                        if !changed { break; }
+                    }
+                }
+
+                // Filter out dead/skipped temp regs (like `fwd_dir_load_pc`, fused `LoadGlobal+GetIdx`, fused `CmpJumpFirst` dst_tmp)
+                let mut real_used_regs = Bits320::ZERO;
+                for &r in &wl_list_regs { real_used_regs.set(r, true); }
+                for &r in &hoisted_list_regs { real_used_regs.set(r, true); }
+                for &r in &hoisted_ro_d8_regs { real_used_regs.set(r, true); }
+                for &r in &hoisted_bm_append_regs { real_used_regs.set(r, true); }
+                for p in start_pc..end_pc {
+                    if let Some(ref locs) = fused_unpack_locs[p - start_pc] {
+                        for &lid in locs { real_used_regs.set(lid, true); }
+                    }
+                    if skip_pc[p] || fwd_dir_load_pc[p - start_pc] { continue; }
+                    if let Some(&(_, lid)) = mklist_fused_dsts.iter().find(|&&(mp, _)| mp == p) {
+                        real_used_regs.set(lid, true);
+                        if let FInst::MkList(_, start, count) = finsts[p] {
+                            for k in 0..count { real_used_regs.set(start + k, true); }
+                        }
+                        continue;
+                    }
+                    if p > start_pc && mklist_fused_dsts.iter().any(|&(mp, _)| mp + 1 == p) { continue; }
+                    let inst = finsts[p];
+                    if let FInst::LoadGlobal(t, gid) = inst {
+                        if (t as usize) >= nlocals && hoisted_gids.contains(&gid) && p + 1 < end_pc && !is_tgt[p + 1] {
+                            let fused = match finsts[p + 1] {
+                                FInst::GetIdx(gd, rt, ri) if rt == t && ri != t => gd == t || is_tmp_dead(t, p + 2),
+                                FInst::CallMethod(_, B_APPEND, rt, _, 1) if rt == t => is_tmp_dead(t, p + 2),
+                                _ => false,
+                            };
+                            if fused { continue; }
+                        }
+                    }
+                    rv.clear(); wv.clear();
+                    inst_rw_regs_all(func, inst, &mut rv, &mut wv);
+                    // Exclude skipped `rt` of `GetIdx` when handled by `fwd_dir_load_pc` or fused `LoadGlobal+GetIdx`
+                    if let FInst::GetIdx(dst, rt, ri) = inst {
+                        let skip_rt = getidx_dir_gid[p - start_pc] != u32::MAX
+                            || (p > start_pc && matches!(finsts[p - 1], FInst::LoadGlobal(lt, g) if lt == rt && (lt as usize) >= nlocals && hoisted_gids.contains(&g) && !is_tgt[p] && (dst == lt || is_tmp_dead(lt, p + 1))));
+                        if skip_rt {
+                            real_used_regs.set(dst, true);
+                            real_used_regs.set(ri, true);
+                            continue;
+                        }
+                    }
+                    if let FInst::CmpJumpFirst(ra, rb, dt, code, _) = inst {
+                        let inv = (code & 0x80) != 0;
+                        let fused_cj = !inv && p + 1 < end_pc && !is_tgt[p + 1]
+                            && matches!(finsts[p + 1], FInst::CondJumpFirst(r, _, false) if r == dt);
+                        if fused_cj {
+                            real_used_regs.set(ra, true);
+                            real_used_regs.set(rb, true);
+                            continue;
+                        }
+                    }
+                    if let FInst::CmpImmJumpFirst(ra, dt, code, _, _) = inst {
+                        let inv = (code & 0x80) != 0;
+                        let fused_cj = !inv && p + 1 < end_pc && !is_tgt[p + 1]
+                            && matches!(finsts[p + 1], FInst::CondJumpFirst(r, _, false) if r == dt);
+                        if fused_cj {
+                            real_used_regs.set(ra, true);
+                            continue;
+                        }
+                    }
+                    for &r in &rv { real_used_regs.set(r, true); }
+                    for &r in &wv { real_used_regs.set(r, true); }
+                }
+                let all_regs: Vec<u16> = all_regs.into_iter().filter(|&r| real_used_regs.has(r)).collect();
+                let w_regs: Vec<u16> = w_regs.into_iter().filter(|&r| real_used_regs.has(r)).collect();
+
+                // Helper closures for unboxed `int64_t i_rN` / `double d_rN` vs boxed `uint64_t rN`
+                let reg_u64 = |r: u16| -> String {
+                    if loop_i64.has(r) { format!("d2u_finite((double)i_r{r})") }
+                    else if loop_num.has(r) { format!("d2u(d_r{r})") }
+                    else { format!("r{r}") }
+                };
+                let reg_f64 = |r: u16| -> String {
+                    if loop_i64.has(r) { format!("(double)i_r{r}") }
+                    else if loop_num.has(r) { format!("d_r{r}") }
+                    else { format!("u2d(r{r})") }
+                };
+                let entry_fail = if is_pure_direct {
+                    "return VAL_UNASSIGNED;".to_string()
+                } else if has_se_resume {
+                    format!("{{ if (_epc == {start_pc}U) return 0U; ctx->out_resume_ptr = H.pc_ptr(ctx, _epc); return 2U; }}")
+                } else {
+                    "return 0U;".to_string()
+                };
+
+                let fn_out_start = out.len();
+                // Identify scratch non-heap temps dead at BOTH start_pc and end_pc (skip regs[] load & L_done store!)
+                let mut scratch_nh_tmp = Bits320::ZERO;
+                if !has_se_resume {
+                    for &r in &all_regs {
+                        if (r as usize) >= nlocals
+                            && !read_before_write.has(r)
+                            && is_tmp_dead(r, start_pc)
+                            && is_tmp_dead(r, end_pc)
+                            && in_nh[start_pc].has(r)
+                            && loop_nh.has(r)
+                        {
+                            scratch_nh_tmp.set(r, true);
+                        }
+                    }
+                }
+                // ---- Emit C Function Prologue ----
+                let mut resume_load_src = String::new();
+                if is_pure_direct {
+                    let _ = writeln!(out, "uint64_t {fn_name}(JitCtx * __restrict__ ctx, uint64_t p0, uint64_t p1, uint64_t p2, uint64_t p3) {{");
+                    let _ = writeln!(out, "    (void)p0; (void)p1; (void)p2; (void)p3;");
+                    let _ = writeln!(out, "    if (UNLIKELY(ctx->resumes >= 999U || ctx->fi >= 999U || ctx->has_wait != 0 || *(const uint8_t *)(ctx->drone + OFF_DRONE_PURE_ACTIVE) != 0 || *(const uint8_t *)((const uint8_t *)ctx->shared->call_meta + {fid}U * 16U + 14U) == 0)) return VAL_UNASSIGNED;");
+                    let _ = writeln!(out, "    int64_t op = ctx->op;");
+                    let _ = writeln!(out, "    int64_t target = ctx->target;");
+                    let _ = writeln!(out, "    uint32_t resumes = ctx->resumes + 1U;");
+                    let sm0 = seg_max[0].max(1);
+                    let _ = writeln!(out, "    if (UNLIKELY((ctx->shared->can_cross_frame == 0 && (target - op) < 48LL) || (op + {sm0}LL > target && !T2_EXT_OK(ctx, op + {sm0}LL, target)))) return VAL_UNASSIGNED;");
+                    let _ = writeln!(out, "    const uint32_t cow_uid = ctx->cow_uid;");
+                    let _ = writeln!(out, "    const uint32_t cow_gen = ctx->cow_gen;");
+                    if !read_gids.is_empty() || !written_gids.is_empty() {
+                        let _ = writeln!(out, "    const uint64_t *ro_g = ctx->shared->ro_globals;");
+                        let _ = writeln!(out, "    uint64_t *g_rw = ctx->globals_ptr;");
+                    }
+                    let _ = writeln!(out, "    uint32_t _bail_pc = 0U;");
+                    let _ = writeln!(out, "    uint32_t _bail_mask = 0U;");
+                    let _ = writeln!(out, "    uint32_t _bail_adv_id = 255U;");
+                    let _ = writeln!(out, "    uint64_t _ret_val = VAL_NONE;");
+                    let _ = writeln!(out, "    uint32_t _ret_npc = 0U;");
+                    let _ = writeln!(out, "    uint16_t _ret_src = 0xffffU;");
+                    // Entry guards BEFORE any val_inc_c so entry failures return VAL_UNASSIGNED with zero cleanup!
+                    for pk in 0..func.num_params {
+                        let _ = writeln!(out, "    if (UNLIKELY(p{pk} == VAL_UNASSIGNED)) return VAL_UNASSIGNED;");
+                        if loop_num.has(pk) && live_in[start_pc].has(pk) {
+                            let _ = writeln!(out, "    if (UNLIKELY(p{pk} >= QNAN_BASE)) return VAL_UNASSIGNED;");
+                        } else if !loop_num.has(pk) && written_regs.has(pk) && loop_nh.has(pk) && !in_nh[start_pc].has(pk) {
+                            let _ = writeln!(out, "    if (UNLIKELY(p{pk} >= HEAP_BASE)) return VAL_UNASSIGNED;");
+                        }
+                    }
+                    for &gid in &hoisted_gids {
+                        if (gid as usize) < n_ro {
+                            let _ = writeln!(out, "    const uint64_t g_{gid} = ro_g[{gid}];");
+                        } else {
+                            let rw = gid as usize - n_ro;
+                            let _ = writeln!(out, "    const uint64_t g_{gid} = g_rw[{rw}];");
+                            let _ = writeln!(out, "    if (UNLIKELY(g_{gid} == VAL_UNASSIGNED)) return VAL_UNASSIGNED;");
+                        }
+                    }
+                    for &r in &all_regs {
+                        if r < func.num_params {
+                            if loop_num.has(r) {
+                                if live_in[start_pc].has(r) {
+                                    let _ = writeln!(out, "    double d_r{r} = u2d(p{r});");
+                                } else {
+                                    let _ = writeln!(out, "    double d_r{r} = 0.0;");
+                                }
+                            } else {
+                                let _ = writeln!(out, "    uint64_t r{r} = p{r};");
+                                if written_regs.has(r) && !loop_nh.has(r) {
+                                    let _ = writeln!(out, "    val_inc_c(ctx, r{r});");
+                                }
+                            }
+                        } else if loop_num.has(r) {
+                            let _ = writeln!(out, "    double d_r{r} = 0.0;");
+                        } else {
+                            let _ = writeln!(out, "    uint64_t r{r} = VAL_UNASSIGNED;");
+                        }
+                    }
+                } else {
+                    let _ = writeln!(out, "uint32_t {fn_name}(JitCtx * __restrict__ ctx) {{");
+                    if has_se_resume {
+                        let _ = writeln!(out, "    const uint32_t _epc = ctx->out_pc;");
+                    }
+                    // Gate SE-containing regions on `can_inline != 0` AND sufficient op headroom in multi-drone mode:
+                    if reg.n_se > 0 && !reg.allow_multi_drone {
+                        let _ = writeln!(out, "    if (UNLIKELY(ctx->can_inline == 0)) {entry_fail}");
+                        if has_se_resume {
+                            let _ = writeln!(out, "    if (UNLIKELY(_epc == {start_pc}U && ctx->can_inline == 1 && ctx->shared->can_cross_frame == 0 && (ctx->peer_min - ctx->op) < 32LL)) return 0U;");
+                        } else {
+                            let _ = writeln!(out, "    if (UNLIKELY(ctx->can_inline == 1 && ctx->shared->can_cross_frame == 0 && (ctx->peer_min - ctx->op) < 32LL)) return 0U;");
+                        }
+                    }
+                    if reg.is_whole_fn {
+                        let _ = writeln!(out, "    if (UNLIKELY(*(const uint8_t *)(ctx->drone + OFF_DRONE_PURE_ACTIVE) != 0)) {entry_fail}");
+                    }
+                    if let Some(fl0) = reg.for_loops.first() {
+                        if fl0.start_pc == start_pc {
+                            if let Some(glid) = fl0.pure_loop_glid {
+                                let _ = writeln!(out, "    if (UNLIKELY(ctx->shared->pure_loop_disabled[{glid}] == 0)) {entry_fail}");
+                            }
+                        }
+                    }
+                    if reg.has_store_global && !direct_regs {
+                        let _ = writeln!(out, "    if (UNLIKELY(ctx->globals_shared)) {entry_fail}");
+                    }
+                    let _ = writeln!(out, "    if (UNLIKELY(ctx->has_wait)) {entry_fail}");
+                    let _ = writeln!(out, "    int64_t op = ctx->op;");
+                    let _ = writeln!(out, "    int64_t target = ctx->target;");
+                    let _ = writeln!(out, "    uint32_t resumes = ctx->resumes;");
+                    if has_se_resume {
+                        let sm0 = if use_ychk && active_fors[0].is_empty() { 0i64 } else { seg_max[0].max(1) };
+                        if sm0 > 0 {
+                            let _ = writeln!(out, "    {{ int64_t _need0 = (_epc == {start_pc}U) ? (op + {sm0}LL) : op; if (UNLIKELY(_need0 > target && !T2_EXT_OK(ctx, _need0, target))) {entry_fail} }}");
+                        }
+                    } else {
+                        let sm0 = seg_max[0].max(1);
+                        let _ = writeln!(out, "    if (UNLIKELY(op + {sm0}LL > target && !T2_EXT_OK(ctx, op + {sm0}LL, target))) return 0U;");
+                    }
+                    let _ = writeln!(out, "    uint64_t * __restrict__ regs = ctx->regs_base;");
+                    let _ = writeln!(out, "    const uint32_t cow_uid = ctx->cow_uid;");
+                    let _ = writeln!(out, "    const uint32_t cow_gen = ctx->cow_gen;");
+                    if !read_gids.is_empty() || !written_gids.is_empty() {
+                        let _ = writeln!(out, "    const uint64_t *ro_g = ctx->shared->ro_globals;");
+                        let _ = writeln!(out, "    uint64_t *g_rw = ctx->globals_ptr;");
+                    }
+
+                    // Declare bailout & SE-exit state
+                    let _ = writeln!(out, "    uint32_t _bail_pc = 0U;");
+                    let _ = writeln!(out, "    uint32_t _bail_mask = 0U;");
+                    let _ = writeln!(out, "    uint32_t _bail_adv_id = 255U;");
+                    if has_se_resume {
+                        if reg.n_se > 0 {
+                            let _ = writeln!(out, "    uint32_t _se_pack = 0U;");
+                            let _ = writeln!(out, "    uint32_t _se_npc = 0U;");
+                            let _ = writeln!(out, "    uint16_t _se_dst = 0U;");
+                        }
+                        if can_yield {
+                            let _ = writeln!(out, "    uint32_t _y_pc = 0U;");
+                        }
+                    }
+                    if has_return {
+                        let _ = writeln!(out, "    uint64_t _ret_val = VAL_NONE;");
+                        let _ = writeln!(out, "    uint32_t _ret_npc = 0U;");
+                        let _ = writeln!(out, "    uint16_t _ret_src = 0xffffU;");
+                    }
+
+                    // Declare all used registers: DirectRegs maps rN -> (regs[N]) with ZERO prologue/epilogue spills!
+                    // Collect `_epc != start_pc` resume loads into ONE merged block right before `switch (_epc)`!
+                    if direct_regs {
+                        for &r in &all_regs {
+                            let _ = writeln!(out, "#define r{r} (regs[{r}])");
+                        }
+                    } else {
+                        for &r in &all_regs {
+                            let is_li = live_in[start_pc].has(r);
+                            let is_res_li = has_se_resume && live_in_resume.has(r);
+                            if loop_i64.has(r) {
+                                if !is_li {
+                                    let _ = writeln!(out, "    int64_t i_r{r} = 0;");
+                                    if is_res_li {
+                                        let _ = writeln!(resume_load_src, "        {{ uint64_t _in_r{r} = regs[{r}]; if (LIKELY(_in_r{r} < QNAN_BASE)) {{ double _td = u2d(_in_r{r}); int64_t _iv = (int64_t)_td; if (UNLIKELY((double)_iv != _td || (uint64_t)(_iv + 1000000000000LL) > 2000000000000ULL)) {entry_fail} i_r{r} = _iv; }} else if (UNLIKELY(_in_r{r} != VAL_UNASSIGNED)) {entry_fail} }}");
+                                    }
+                                } else {
+                                    let _ = writeln!(out, "    uint64_t _in_r{r} = regs[{r}];");
+                                    if !in_num[start_pc].has(r) || has_se_resume {
+                                        let _ = writeln!(out, "    if (UNLIKELY(_in_r{r} >= QNAN_BASE)) {entry_fail}");
+                                    }
+                                    let _ = writeln!(out, "    double _td_r{r} = u2d(_in_r{r}); int64_t i_r{r} = (int64_t)_td_r{r}; if (UNLIKELY((double)i_r{r} != _td_r{r} || (uint64_t)(i_r{r} + 1000000000000LL) > 2000000000000ULL)) {entry_fail}");
+                                }
+                            } else if loop_num.has(r) {
+                                if !is_li {
+                                    let _ = writeln!(out, "    double d_r{r} = 0.0;");
+                                    if is_res_li {
+                                        let _ = writeln!(resume_load_src, "        {{ uint64_t _in_r{r} = regs[{r}]; if (LIKELY(_in_r{r} < QNAN_BASE)) d_r{r} = u2d(_in_r{r}); else if (UNLIKELY(_in_r{r} != VAL_UNASSIGNED)) {entry_fail} }}");
+                                    }
+                                } else {
+                                    let _ = writeln!(out, "    uint64_t _in_r{r} = regs[{r}];");
+                                    if !in_num[start_pc].has(r) || has_se_resume {
+                                        let _ = writeln!(out, "    if (UNLIKELY(_in_r{r} >= QNAN_BASE)) {entry_fail}");
+                                    }
+                                    let _ = writeln!(out, "    double d_r{r} = u2d(_in_r{r});");
+                                }
+                            } else if !is_li && (start_pc == 0 || in_nh[start_pc].has(r) || !written_regs.has(r)) {
+                                let init_v = if start_pc == 0 { "VAL_UNASSIGNED" } else { "VAL_NONE" };
+                                let _ = writeln!(out, "    uint64_t r{r} = {init_v};");
+                                if is_res_li {
+                                    let _ = writeln!(resume_load_src, "        r{r} = regs[{r}];");
+                                }
+                            } else {
+                                let _ = writeln!(out, "    uint64_t r{r} = regs[{r}];");
+                            }
+                        }
+                    }
+                    for &gid in &hoisted_gids {
+                        if (gid as usize) < n_ro {
+                            let _ = writeln!(out, "    const uint64_t g_{gid} = ro_g[{gid}];");
+                            if ro_const_dir_dict.get(gid as usize).copied().flatten().is_some() {
+                                let _ = writeln!(out, "    if (UNLIKELY(g_{gid} == VAL_UNASSIGNED)) {entry_fail}");
+                            }
+                        } else {
+                            let rw = gid as usize - n_ro;
+                            let _ = writeln!(out, "    const uint64_t g_{gid} = g_rw[{rw}];");
+                            if !nh_list_gids.contains(&gid) {
+                                let _ = writeln!(out, "    if (UNLIKELY(g_{gid} == VAL_UNASSIGNED)) {entry_fail}");
+                            }
+                        }
+                    }
+                }
+                for &r in &wl_list_regs {
+                    if sl_list_regs.contains(&r) {
+                        let _ = writeln!(out, "    uint64_t sl_r{r}_buf[32]; size_t sl_r{r}_len = 0; uint8_t sl_r{r}_init = 0;");
+                    } else {
+                        let _ = writeln!(out, "    FList *wl_r{r} = NULL;");
+                        if has_se_resume {
+                            let _ = writeln!(resume_load_src, "        if ((r{r} >> 48) == 0xfff9U) {{ FList *_wl = (FList *)(uintptr_t)(r{r} & PTR_MASK); if (LIKELY(_wl->owner == cow_uid && _wl->gen == cow_gen)) wl_r{r} = _wl; }}");
+                        }
+                    }
+                }
+                for &gid in &hoisted_dir_gids {
+                    let _ = writeln!(out, "    uint64_t dl_g{gid}[4]; uint8_t dl_g{gid}_ok = 0U;");
+                    let _ = writeln!(out, "    if (LIKELY((g_{gid} >> 48) == 0xfffbU)) {{ const uint8_t *_mp = (const uint8_t *)(uintptr_t)(g_{gid} & PTR_MASK); const FlatIdx64 *_ix = (const FlatIdx64 *)(_mp + OFF_MAP_INDEX64); if (LIKELY(*(void * const *)(_mp + OFF_MAP_COW) == NULL && _ix->cap == IDX_CAP_SMALL && _ix->live <= 4U && (*(const uint8_t *)(_mp + OFF_MAP_FLAGS) & MAP_HAS_NORM_KEY) == 0)) {{ const FMapSlot *_sp = ((const FSlotVec *)(_mp + OFF_MAP_SLOTS))->ptr; dl_g{gid}[0] = dl_g{gid}[1] = dl_g{gid}[2] = dl_g{gid}[3] = VAL_UNASSIGNED; uint8_t _ok = 1U; for (uint32_t _i = 0; _i < _ix->live; _i++) {{ uint64_t _dk = _ix->small_k[_i] - IMM_DIR; uint64_t _dv = _sp[_ix->small_v[_i]].v; if (_dk < 4ULL && _dv < HEAP_BASE) dl_g{gid}[_dk] = _dv; else {{ _ok = 0U; break; }} }} dl_g{gid}_ok = _ok; }} }}");
+                    let _ = writeln!(out, "    if (UNLIKELY(!dl_g{gid}_ok)) {entry_fail}");
+                }
+                for &cr in &hoisted_bm_append_regs {
+                    let _ = writeln!(out, "    FList *bm_r{cr} = NULL;");
+                    let _ = writeln!(out, "    if (LIKELY((r{cr} >> 48) == 0xffffU)) {{ const uint8_t *_o = (const uint8_t *)(uintptr_t)(r{cr} & PTR_MASK); if (LIKELY(*(const uint8_t *)(_o + OFF_OTHER_KIND_TAG) == TAG_BOUND_METHOD && *(const uint8_t *)(_o + OFF_BM_BIDX) == T2_B_APPEND)) {{ uint64_t _ob = *(const uint64_t *)(_o + OFF_BM_OBJ); if (LIKELY((_ob >> 48) == 0xfff9U)) {{ FList *_bl = (FList *)(uintptr_t)(_ob & PTR_MASK); if (LIKELY(_bl->owner == cow_uid && _bl->gen == cow_gen)) bm_r{cr} = _bl; }} }} }}");
+                }
+                // Note: do NOT eagerly reject VAL_UNASSIGNED locals on entry (locals assigned inside conditional
+                // branches of the loop are legitimately VAL_UNASSIGNED at start_pc; runtime ops bail safely if read!).
+                let _ = in_def;
+                // Hoisted RO FList pointers (guarded against aliasing any mutated list reg or CallDyn bound-method obj!)
+                for &r in &hoisted_list_regs {
+                    let mut no_al = String::new();
+                    for &mr in &mutated_list_regs_v {
+                        if !only_mklist_written.has(mr) {
+                            let _ = write!(no_al, " && r{r} != r{mr}");
+                        }
+                    }
+                    for &cr in &call_dyn_callees {
+                        let _ = write!(no_al, " && ((r{cr} >> 48) == 0xffffU && *(const uint8_t *)((const uint8_t *)(uintptr_t)(r{cr} & PTR_MASK) + OFF_OTHER_KIND_TAG) == TAG_BOUND_METHOD && r{r} != *(const uint64_t *)((const uint8_t *)(uintptr_t)(r{cr} & PTR_MASK) + OFF_BM_OBJ))");
+                    }
+                    if nh_list_regs.contains(&r) {
+                        let _ = writeln!(out, "    if (UNLIKELY(!((r{r} >> 48) == 0xfff9U{no_al}))) {entry_fail}");
+                        let _ = writeln!(out, "    const FList *_lr{r} = (const FList *)(uintptr_t)(r{r} & PTR_MASK);");
+                        let _ = writeln!(out, "    if (UNLIKELY((_lr{r}->cow && _lr{r}->owner != cow_uid) || (_lr{r}->flags & LIST_HAS_HEAP))) {entry_fail}");
+                        let _ = writeln!(out, "    const uint64_t *lp_r{r}_p = _lr{r}->data.ptr; size_t lp_r{r}_n = _lr{r}->data.len;");
+                    } else {
+                        let _ = writeln!(out, "    const uint64_t *lp_r{r}_p = NULL; size_t lp_r{r}_n = 0; uint8_t lp_r{r}_nh = 0;");
+                        let _ = writeln!(out, "    if (LIKELY((r{r} >> 48) == 0xfff9U{no_al})) {{ const FList *_l = (const FList *)(uintptr_t)(r{r} & PTR_MASK); if (LIKELY(!_l->cow || _l->owner == cow_uid)) {{ lp_r{r}_p = _l->data.ptr; lp_r{r}_n = _l->data.len; lp_r{r}_nh = (_l->flags & LIST_HAS_HEAP) == 0; }} }}");
+                    }
+                }
+                for &gid in &hoisted_list_gids {
+                    let mut no_al = String::new();
+                    for &mr in &mutated_list_regs_v {
+                        if !only_mklist_written.has(mr) {
+                            let _ = write!(no_al, " && g_{gid} != r{mr}");
+                        }
+                    }
+                    for &cr in &call_dyn_callees {
+                        let _ = write!(no_al, " && ((r{cr} >> 48) == 0xffffU && *(const uint8_t *)((const uint8_t *)(uintptr_t)(r{cr} & PTR_MASK) + OFF_OTHER_KIND_TAG) == TAG_BOUND_METHOD && g_{gid} != *(const uint64_t *)((const uint8_t *)(uintptr_t)(r{cr} & PTR_MASK) + OFF_BM_OBJ))");
+                    }
+                    if nh_list_gids.contains(&gid) {
+                        let _ = writeln!(out, "    if (UNLIKELY(!((g_{gid} >> 48) == 0xfff9U{no_al}))) {entry_fail}");
+                        let _ = writeln!(out, "    const FList *_lg{gid} = (const FList *)(uintptr_t)(g_{gid} & PTR_MASK);");
+                        let _ = writeln!(out, "    if (UNLIKELY((_lg{gid}->cow && _lg{gid}->owner != cow_uid) || (_lg{gid}->flags & LIST_HAS_HEAP))) {entry_fail}");
+                        let _ = writeln!(out, "    const uint64_t *lp_g{gid}_p = _lg{gid}->data.ptr; size_t lp_g{gid}_n = _lg{gid}->data.len;");
+                    } else {
+                        let _ = writeln!(out, "    const uint64_t *lp_g{gid}_p = NULL; size_t lp_g{gid}_n = 0; uint8_t lp_g{gid}_nh = 0;");
+                        let _ = writeln!(out, "    if (LIKELY((g_{gid} >> 48) == 0xfff9U{no_al})) {{ const FList *_l = (const FList *)(uintptr_t)(g_{gid} & PTR_MASK); if (LIKELY(!_l->cow || _l->owner == cow_uid)) {{ lp_g{gid}_p = _l->data.ptr; lp_g{gid}_n = _l->data.len; lp_g{gid}_nh = (_l->flags & LIST_HAS_HEAP) == 0; }} }}");
+                    }
+                }
+                // 2. Hoisted RO `DenseU8` `FMap` regs (used with `in`/`not in`, never mutated or aliased!)
+                for &r in &hoisted_ro_d8_regs {
+                    let _ = writeln!(out, "    const uint64_t *mp_r{r}_dp = NULL;");
+                    let mut no_alias = String::new();
+                    for &mr in &mutated_map_regs_v {
+                        if (!written_regs.has(mr) || only_mkdict_written.has(mr)) && !loop_num.has(mr) {
+                            let _ = write!(no_alias, " && r{r} != r{mr}");
+                        } else if !mutated_map_regs_v.is_empty() {
+                            no_alias.push_str(" && 0");
+                            break;
+                        }
+                    }
+                    let _ = writeln!(out, "    if (LIKELY(((r{r} >> 48) == 0xfffbU || (r{r} >> 48) == 0xfffcU){no_alias})) {{ const uint8_t *_mp = (const uint8_t *)(uintptr_t)(r{r} & PTR_MASK); void *_cw = *(void * const *)(_mp + OFF_MAP_COW); const FlatIdx64 *_ix = (const FlatIdx64 *)(_mp + OFF_MAP_INDEX64); if (LIKELY((!_cw || ((const FMapHdr *)_mp)->owner == cow_uid) && _ix->cap == IDX_CAP_DENSE_U8)) mp_r{r}_dp = (const uint64_t *)_ix->heap; }}");
+                }
+
+                // Clear dead-on-entry regs that might hold stale heap refs ONLY on fresh entry at start_pc > 0!
+                let mut pre_dec_lines = String::new();
+                if start_pc > 0 && !direct_regs {
+                    for &r in &all_regs {
+                        if written_regs.has(r) && !loop_num.has(r) && loop_nh.has(r)
+                            && (r as usize) >= nlocals && !read_before_write.has(r)
+                            && (fused_skipped_dsts.has(r) || !in_nh[start_pc].has(r))
+                        {
+                            let _ = writeln!(pre_dec_lines, "        val_dec_c(ctx, r{r}); r{r} = VAL_NONE; regs[{r}] = VAL_NONE;");
+                        }
+                    }
+                    for &r in &all_regs {
+                        if loop_num.has(r) && !live_in[start_pc].has(r) && !in_nh[start_pc].has(r) {
+                            let _ = writeln!(pre_dec_lines, "        val_dec_c(ctx, regs[{r}]); regs[{r}] = VAL_NONE;");
+                        }
+                    }
+                }
+                if !pre_dec_lines.is_empty() {
+                    if has_se_resume {
+                        let _ = writeln!(out, "    if (LIKELY(_epc == {start_pc}U)) {{");
+                        out.push_str(&pre_dec_lines);
+                        let _ = writeln!(out, "    }}");
+                    } else {
+                        out.push_str(&pre_dec_lines);
+                    }
+                }
+
+                // Declare local iterator state for each ForInfo in this region
+                for fl in &reg.for_loops {
+                    let k = fl.id;
+                    match fl.kind {
+                        ForKind::Seq { .. } => {
+                            let _ = writeln!(out, "    uint64_t _fs{k}_p2[2]; const uint64_t *_fs{k}_el = NULL; size_t _fs{k}_n = 0, _fs{k}_i = 0; uint64_t _fs{k}_v = 0ULL;");
+                            if for_seq_written[k] {
+                                let _ = writeln!(out, "    uint64_t _fs{k}_hold = 0ULL;");
+                            }
+                        }
+                        ForKind::Range { .. } => {
+                            let _ = writeln!(out, "    int64_t _fr{k}_iv = 0, _fr{k}_ie = 0, _fr{k}_st = 1, _fr{k}_rn = 0, _fr{k}_ri = 0;");
+                        }
+                        ForKind::Slice { .. } => {
+                            let _ = writeln!(out, "    const uint64_t *_fl{k}_el = NULL; size_t _fl{k}_lo = 0, _fl{k}_hi = 0, _fl{k}_i = 0; uint64_t _fl{k}_v = 0ULL; uint8_t _fl{k}_isbuf = 0U; uint64_t _fl{k}_buf[32];");
+                            if for_seq_written[k] {
+                                let _ = writeln!(out, "    uint64_t _fl{k}_hold = 0ULL;");
+                            }
+                        }
+                    }
+                }
+
+                let emit_set_u64 = |out: &mut String, pc: usize, dst: u16, expr: &str, bail_str: &str| {
+                    if loop_i64.has(dst) {
+                        let _ = writeln!(out, "        {{ uint64_t _sv = ({expr}); if (UNLIKELY(_sv >= QNAN_BASE)) {bail_str} double _dv = u2d(_sv); int64_t _iv = (int64_t)_dv; if (UNLIKELY((double)_iv != _dv || (uint64_t)(_iv + 1000000000000LL) > 2000000000000ULL)) {bail_str} i_r{dst} = _iv; }}");
+                    } else if loop_num.has(dst) {
+                        let _ = writeln!(out, "        {{ uint64_t _sv = ({expr}); if (UNLIKELY(_sv >= QNAN_BASE)) {bail_str} d_r{dst} = u2d(_sv); }}");
+                    } else if loop_nh.has(dst) || (!fused_skipped_dsts.has(dst) && in_nh[pc].has(dst)) {
+                        let _ = writeln!(out, "        r{dst} = ({expr});");
+                    } else {
+                        let _ = writeln!(out, "        val_set_r(ctx, r{dst}, ({expr}));");
+                    }
+                };
+                let emit_set_f64 = |out: &mut String, pc: usize, dst: u16, fexpr: &str, bail_str: &str| {
+                    if loop_i64.has(dst) {
+                        let _ = writeln!(out, "        {{ double _dv = ({fexpr}); int64_t _iv = (int64_t)_dv; if (UNLIKELY((double)_iv != _dv || (uint64_t)(_iv + 1000000000000LL) > 2000000000000ULL)) {bail_str} i_r{dst} = _iv; }}");
+                    } else if loop_num.has(dst) {
+                        let _ = writeln!(out, "        d_r{dst} = ({fexpr});");
+                    } else if loop_nh.has(dst) || (!fused_skipped_dsts.has(dst) && in_nh[pc].has(dst)) {
+                        let _ = writeln!(out, "        r{dst} = d2u({fexpr});");
+                    } else {
+                        let _ = writeln!(out, "        val_set_r(ctx, r{dst}, d2u({fexpr}));");
+                    }
+                };
+
+                // Helper to build a bailout C statement string for a given pc.
+                // Note: actual bail PCs are scanned from the emitted C at the end so unused `bs` strings
+                // NEVER bloat `T2_BPCS` or break Tier-1 instruction fusion!
+                let mk_bail_str = |at_pc: usize, target_bpc: usize, adv_inner: bool, _bail_pcs: &mut Vec<u32>| -> String {
+                    let af = &active_fors[at_pc - start_pc];
+                    let mut mask = 0u32;
+                    for &fid_k in af { mask |= 1u32 << fid_k; }
+                    let adv_id = if !adv_inner { af.last().copied().unwrap_or(255) } else { 255usize };
+                    format!("{{ _bail_pc = {target_bpc}U; _bail_mask = {mask}U; _bail_adv_id = {adv_id}U; goto L_bail; }}")
+                };
+
+                // Detect innermost single-entry SE-free `while` loops for Reducible Fast-Loop / Exact-Yield-Tail Splitting!
+                let mut fast_while_loops: Vec<(usize, usize, i64)> = Vec::new();
+                if use_ychk {
+                    for lcp in start_pc..end_pc {
+                        let (lh, le) = match finsts[lcp] {
+                            FInst::LoopCond(_, b, e, _) => (b as usize, e as usize),
+                            FInst::CmpLoopCond(_, rb, code, b, e) => {
+                                let cop = code & 0x7f;
+                                if (cop == COP_IN || cop == COP_NOT_IN) && !hoisted_ro_d8_regs.contains(&rb) { continue; }
+                                (b as usize, e as usize)
+                            }
+                            FInst::CmpImmLoopCond(_, _, _, b, e) => (b as usize, e as usize),
+                            _ => continue,
+                        };
+                        if lh < start_pc || lh >= lcp || le != lcp + 1 || lcp - lh > 48 { continue; }
+                        if !matches!(finsts[lcp - 1], FInst::YieldPoint) { continue; }
+                        if fast_while_loops.iter().any(|&(oh, oc, _)| lh <= oc && oh <= lcp) { continue; }
+                        let mut ok_fw = true;
+                        for q in lh..=lcp {
+                            if !active_fors[q - start_pc].is_empty() || !inst_sup(finsts[q]) { ok_fw = false; break; }
+                            match finsts[q] {
+                                FInst::ForInit(..) | FInst::RangeForPrep(..) | FInst::SliceForPrep(..)
+                                | FInst::CallGlobal(..) | FInst::Return(..) | FInst::ReturnNone
+                                | FInst::CmpChain(..) => { ok_fw = false; break; }
+                                FInst::CallBuiltin(_, b, _, a, _) if !(b == B_LEN || b == B_ABS || ((b == B_MIN || b == B_MAX) && a >= 2)) => { ok_fw = false; break; }
+                                FInst::CallMethod(_, m, _, a, _) if !(m == B_APPEND || m == B_ADD || (m == B_POP && a == 0)) => { ok_fw = false; break; }
+                                FInst::Cmp2(_, _, rb, COP_IN | COP_NOT_IN)
+                                | FInst::CmpJumpFirst(_, rb, _, COP_IN | COP_NOT_IN, _) => {
+                                    if !hoisted_ro_d8_regs.contains(&rb) { ok_fw = false; break; }
+                                }
+                                FInst::Jump(t) | FInst::BrkCont(t) | FInst::IfLit(_, t)
+                                | FInst::CondJumpFirst(_, t, _) | FInst::JumpIfFalseCharge(_, t)
+                                | FInst::JumpIfTrueCharge(_, t) | FInst::CmpJumpFirst(_, _, _, _, t)
+                                | FInst::CmpImmJumpFirst(_, _, _, _, t) => {
+                                    let tu = t as usize;
+                                    if tu >= lh && tu <= q { ok_fw = false; break; } // nested back-edge
+                                }
+                                FInst::LoopCond(_, b, _, _) | FInst::CmpLoopCond(_, _, _, b, _)
+                                | FInst::CmpImmLoopCond(_, _, _, b, _) if q < lcp => {
+                                    if (b as usize) <= q { ok_fw = false; break; }
+                                }
+                                _ => {}
+                            }
+                        }
+                        if !ok_fw { continue; }
+                        // Verify single-entry (no jump from outside [lh..=lcp] enters (lh..=lcp])
+                        for q in start_pc..end_pc {
+                            if q >= lh && q <= lcp { continue; }
+                            let mut chk_ext = |t: u32| {
+                                let tu = t as usize;
+                                if tu > lh && tu <= lcp { ok_fw = false; }
+                            };
+                            match finsts[q] {
+                                FInst::Jump(t) | FInst::BrkCont(t) | FInst::IfLit(_, t)
+                                | FInst::CondJumpFirst(_, t, _) | FInst::JumpIfFalseCharge(_, t)
+                                | FInst::JumpIfTrueCharge(_, t) | FInst::CmpJumpFirst(_, _, _, _, t)
+                                | FInst::CmpImmJumpFirst(_, _, _, _, t) | FInst::ForNext(_, t)
+                                | FInst::ForRangeNext(_, t) => chk_ext(t),
+                                FInst::LoopCond(_, b, e, _) | FInst::CmpLoopCond(_, _, _, b, e)
+                                | FInst::CmpImmLoopCond(_, _, _, b, e) => { chk_ext(b); chk_ext(e); }
+                                _ => {}
+                            }
+                        }
+                        if !ok_fw { continue; }
+                        // Compute strict upper bound `lmax` on op cost of one full iteration lh..=lcp
+                        let llen = lcp - lh + 1;
+                        let mut ldp = vec![0i64; llen];
+                        for q in (lh..=lcp).rev() {
+                            let qi = q - lh;
+                            let c = if q == lcp {
+                                match finsts[q] {
+                                    FInst::LoopCond(..) => 0,
+                                    FInst::CmpLoopCond(_, _, code, _, _) if (code & 0x7f) <= COP_GE => 1,
+                                    _ => icost[q - start_pc].max(1),
+                                }
+                            } else {
+                                match finsts[q] {
+                                    FInst::Cmp2(_, _, _, cop) | FInst::CmpJumpFirst(_, _, _, cop, _)
+                                        if (cop & 0x7f) <= COP_GE => 1,
+                                    _ => icost[q - start_pc],
+                                }
+                            };
+                            let nx = |t: usize| -> i64 {
+                                if t > q && t <= lcp { ldp[t - lh] } else { 0 }
+                            };
+                            ldp[qi] = match finsts[q] {
+                                FInst::Jump(t) | FInst::BrkCont(t) => c + nx(t as usize),
+                                FInst::IfLit(b, t) => c + nx(if b { q + 1 } else { t as usize }),
+                                FInst::CondJumpFirst(_, t, _) => c + nx(q + 1).max(nx(t as usize)),
+                                FInst::JumpIfFalseCharge(_, t) | FInst::JumpIfTrueCharge(_, t) => {
+                                    nx(q + 1).max(1 + nx(t as usize))
+                                }
+                                FInst::CmpJumpFirst(_, _, dt, _, t) | FInst::CmpImmJumpFirst(_, dt, _, _, t) => {
+                                    let fused = q + 1 < end_pc && !is_tgt[q + 1] && matches!(finsts[q + 1], FInst::CondJumpFirst(r, _, false) if r == dt);
+                                    let extra = if fused { 1 } else { 0 };
+                                    c + extra + nx(q + if fused { 2 } else { 1 }).max(nx(t as usize))
+                                }
+                                FInst::LoopCond(..) | FInst::CmpLoopCond(..) | FInst::CmpImmLoopCond(..) if q == lcp => c,
+                                _ => c + nx(q + 1),
+                            };
+                        }
+                        let lmax = ldp[0].max(1);
+                        fast_while_loops.push((lh, lcp, lmax));
+                    }
+                }
+
+                let mut fast_loop: Option<(usize, usize)> = None;
+                let mut fl_wl_nn: Vec<u16> = Vec::new();
+                let mut fl_wl_nh: Vec<u16> = Vec::new();
+                let mut done_fast_lh: Vec<usize> = Vec::new();
+
+                let emit_jmp = |out: &mut String, cur_pc: usize, tgt: usize, bail_pcs: &mut Vec<u32>, fl: Option<(usize, usize)>| {
+                    if let Some((flh, flcp)) = fl {
+                        if tgt == end_pc {
+                            let _ = write!(out, "goto L_done;");
+                        } else if tgt == flh && cur_pc == flcp {
+                            let _ = write!(out, "continue;");
+                        } else if tgt > flh && tgt <= flcp {
+                            let _ = write!(out, "goto FL_{flh}_{tgt};");
+                        } else if tgt >= start_pc && tgt < end_pc {
+                            let _ = write!(out, "goto L_{tgt};");
+                        } else {
+                            let bs = mk_bail_str(cur_pc, tgt, true, bail_pcs);
+                            let _ = write!(out, "{bs}");
+                        }
+                        return;
+                    }
+                    let ychk_jmp = use_ychk
+                        && active_fors[cur_pc - start_pc].is_empty()
+                        && !matches!(finsts[cur_pc], FInst::Jump(..) | FInst::BrkCont(..) | FInst::LoopCond(..));
+                    if tgt == end_pc {
+                        let _ = write!(out, "goto L_done;");
+                    } else if tgt >= start_pc && tgt < end_pc {
+                        if ychk_jmp && active_fors[tgt - start_pc].is_empty() {
+                            let _ = write!(out, "{{ if (UNLIKELY(op > target && !T2_EXT_OK(ctx, op, target))) {{ _y_pc = {tgt}U; goto L_yield; }} goto L_{tgt}; }}");
+                        } else {
+                            let _ = write!(out, "goto L_{tgt};");
+                        }
+                    } else {
+                        let bs = mk_bail_str(cur_pc, tgt, true, bail_pcs);
+                        let _ = write!(out, "{bs}");
+                    }
+                };
+
+                // Track basic-block RO const dir-dict regs (like OPP, STEP)
+                let mut bb_ro_dir: Vec<u32> = vec![u32::MAX; nregs];
+
+                // Splice point for Milestone 3 Switch Resume Dispatch (populated after emitting body so YCHK labels are exact!)
+                let switch_pos = out.len();
+
+                // ---- Main Instruction Emission Loop ----
+                let mut pc = start_pc;
+                while pc < end_pc || fast_loop.is_some() {
+                    if let Some((flh, flcp)) = fast_loop {
+                        if pc > flcp {
+                            let _ = writeln!(out, "        }}");
+                            fast_loop = None;
+                            fl_wl_nn.clear();
+                            fl_wl_nh.clear();
+                            pc = flh;
+                            bb_ro_dir.fill(u32::MAX);
+                            continue;
+                        }
+                    }
+                    if fast_loop.is_none() && !done_fast_lh.contains(&pc) {
+                        if let Some(&(flh, flcp, flmax)) = fast_while_loops.iter().find(|&&(h, _, _)| h == pc) {
+                            fl_wl_nn.clear();
+                            fl_wl_nh.clear();
+                            let mut fl_mut_wl: Vec<u16> = Vec::new();
+                            let mut fl_get_wl: Vec<u16> = Vec::new();
+                            for q in flh..=flcp {
+                                match finsts[q] {
+                                    FInst::CallMethod(_, B_APPEND, r_obj, _, 1) if wl_list_regs.contains(&r_obj) && !sl_list_regs.contains(&r_obj) => {
+                                        add_uniq_u16(&mut fl_wl_nn, r_obj);
+                                        add_uniq_u16(&mut fl_mut_wl, r_obj);
+                                    }
+                                    FInst::CallMethod(_, B_POP, r_obj, ..) | FInst::SetIdx(r_obj, ..) if wl_list_regs.contains(&r_obj) => {
+                                        add_uniq_u16(&mut fl_mut_wl, r_obj);
+                                    }
+                                    FInst::GetIdx(_, rt, ri) if wl_list_regs.contains(&rt) && !sl_list_regs.contains(&rt) && loop_num.has(ri) => {
+                                        add_uniq_u16(&mut fl_wl_nn, rt);
+                                        add_uniq_u16(&mut fl_get_wl, rt);
+                                    }
+                                    _ => {}
+                                }
+                            }
+                            for &r in &fl_get_wl {
+                                if !fl_mut_wl.contains(&r) { fl_wl_nh.push(r); }
+                            }
+                            let mut extra_cond = String::new();
+                            for &r in &fl_wl_nn {
+                                let _ = write!(extra_cond, " && wl_r{r} != NULL");
+                                if fl_wl_nh.contains(&r) {
+                                    let _ = write!(extra_cond, " && (wl_r{r}->flags & LIST_HAS_HEAP) == 0");
+                                }
+                            }
+                            let _ = writeln!(out, "    L_{flh}:;");
+                            let _ = writeln!(out, "        while (LIKELY(op + {flmax}LL <= target && resumes < 999U{extra_cond})) {{");
+                            done_fast_lh.push(flh);
+                            fast_loop = Some((flh, flcp));
+                            bb_ro_dir.fill(u32::MAX);
+                        }
+                    }
+                    let off = pc - start_pc;
+                    if let Some((flh, _)) = fast_loop {
+                        if is_tgt[pc] && pc > flh {
+                            let _ = writeln!(out, "        FL_{flh}_{pc}:;");
+                            bb_ro_dir.fill(u32::MAX);
+                        }
+                    } else if (is_tgt[pc] || (use_ychk && active_fors[off].is_empty())) && !done_fast_lh.contains(&pc) {
+                        let _ = writeln!(out, "    L_{pc}:;");
+                        if is_tgt[pc] {
+                            bb_ro_dir.fill(u32::MAX);
+                        }
+                    }
+                    if skip_pc[pc] {
+                        pc += 1;
+                        continue;
+                    }
+                    // Emit check-point op-budget guard (skipped when `use_ychk` handles per-op exact yield at `active_fors == 0`!)
+                    let inst = finsts[pc];
+                    let is_se_or_slice = matches!(
+                        inst,
+                        FInst::SliceForPrep(..)
+                        | FInst::CallBuiltin(_, B_LIST, ..)
+                    ) || matches!(inst, FInst::CallBuiltin(_, b, _, a, _) if is_read_se_builtin(b, a) || is_act_se_builtin(b, a));
+                    if fast_loop.is_none() && off > 0 && is_cp[off] && !is_se_or_slice && seg_max[off] > 0 && !matches!(inst, FInst::YieldPoint)
+                        && !(use_ychk && active_fors[off].is_empty())
+                    {
+                        let is_for_next = matches!(inst, FInst::ForNext(..) | FInst::ForRangeNext(..));
+                        let bs = mk_bail_str(pc, pc, !is_for_next, &mut bail_pcs);
+                        let sm = seg_max[off];
+                        if can_yield && has_se_resume && active_fors[off].is_empty() && resume_pcs.contains(&pc) {
+                            let _ = writeln!(out, "        if (UNLIKELY(op + {sm}LL > target && !T2_EXT_OK(ctx, op + {sm}LL, target))) {{ if (op > target) {{ _y_pc = {pc}U; goto L_yield; }} {bs} }}");
+                        } else {
+                            let _ = writeln!(out, "        if (UNLIKELY(op + {sm}LL > target && !T2_EXT_OK(ctx, op + {sm}LL, target))) {bs}");
+                        }
+                    }
+
+                    // Unsupported op -> clean bailout at `pc`!
+                    if !inst_sup(inst) {
+                        let bs = mk_bail_str(pc, pc, true, &mut bail_pcs);
+                        let _ = writeln!(out, "        {bs}");
+                        pc += 1;
+                        continue;
+                    }
+
+                    let old_pc = pc;
+                    let chunk_start = out.len();
+                    '_step: {
+                    // Check if `pc` is a For loop start / next / IterPop!
+                    if let Some(fl) = reg.for_loops.iter().find(|f| f.start_pc == pc) {
+                        let k = fl.id;
+                        if let Some(glid) = fl.pure_loop_glid {
+                            if pc > start_pc {
+                                let bs = mk_bail_str(pc, pc, true, &mut bail_pcs);
+                                let _ = writeln!(out, "        if (UNLIKELY(ctx->shared->pure_loop_disabled[{glid}] == 0)) {bs}");
+                            }
+                        }
+                        let bs_prep = mk_bail_str(pc, pc, true, &mut bail_pcs);
+                        match fl.kind {
+                            ForKind::Seq { r_seq, .. } => {
+                                if use_ychk && active_fors[off].is_empty() {
+                                    let _ = writeln!(out, "        if (UNLIKELY(op + 1LL > target && !T2_EXT_OK(ctx, op + 1LL, target))) {{ if (op > target) {{ _y_pc = {pc}U; goto L_yield; }} {bs_prep} }}");
+                                }
+                                let sq = reg_u64(r_seq);
+                                let _ = writeln!(out, "        {{ uint64_t _sv = {sq}; uint64_t _st = _sv >> 48;");
+                                let _ = writeln!(out, "          if (LIKELY(_st == 0xfff9U)) {{ const FList *_l = (const FList *)(uintptr_t)(_sv & PTR_MASK); if (UNLIKELY(_l->cow && _l->owner != cow_uid)) {bs_prep} _fs{k}_el = _l->data.ptr; _fs{k}_n = _l->data.len; }}");
+                                let _ = writeln!(out, "          else if (_st == 0xfffaU) {{ const FTuple *_t = (const FTuple *)(uintptr_t)(_sv & PTR_MASK); _fs{k}_el = (const uint64_t *)((const uint8_t *)_t + 8); _fs{k}_n = _t->len & TUP_LEN_MASK; }}");
+                                let _ = writeln!(out, "          else if (is_pair2(_sv)) {{ _fs{k}_p2[0] = d2u_finite((double)(int16_t)(uint16_t)(_sv >> 16)); _fs{k}_p2[1] = d2u_finite((double)(int16_t)(uint16_t)_sv); _fs{k}_el = _fs{k}_p2; _fs{k}_n = 2; }}");
+                                let _ = writeln!(out, "          else {bs_prep}");
+                                let _ = writeln!(out, "          _fs{k}_v = _sv; _fs{k}_i = 0; *ctx->cell_cur_bad_ptr = 1; op += 1;");
+                                if for_seq_written[k] {
+                                    let _ = writeln!(out, "          _fs{k}_hold = _sv; val_inc_c(ctx, _sv);");
+                                }
+                                let _ = writeln!(out, "        }}");
+                                pc += 1;
+                                break '_step;
+                            }
+                            ForKind::Range { arg_start, nargs, .. } => {
+                                if use_ychk && active_fors[off].is_empty() {
+                                    let _ = writeln!(out, "        if (UNLIKELY(op + 2LL > target && !T2_EXT_OK(ctx, op + 2LL, target))) {{ if (op > target) {{ _y_pc = {pc}U; goto L_yield; }} {bs_prep} }}");
+                                }
+                                let a0 = reg_u64(arg_start);
+                                if nargs == 1 {
+                                    let _ = writeln!(out, "        {{ uint64_t _a0 = {a0}; if (UNLIKELY(_a0 >= QNAN_BASE)) {bs_prep} double _de = u2d(_a0); int64_t _ie = (int64_t)_de; if (UNLIKELY((double)_ie != _de || _de < -9007199254740990.0 || _de > 9007199254740990.0)) {bs_prep} _fr{k}_iv = 0; _fr{k}_ie = _ie; _fr{k}_st = 1; _fr{k}_rn = (_ie > 0) ? _ie : 0; _fr{k}_ri = 0; *ctx->cell_cur_bad_ptr = 1; op += 2; }}");
+                                } else if nargs == 2 {
+                                    let a1 = reg_u64(arg_start + 1);
+                                    let _ = writeln!(out, "        {{ uint64_t _a0 = {a0}, _a1 = {a1}; if (UNLIKELY(_a0 >= QNAN_BASE || _a1 >= QNAN_BASE)) {bs_prep} double _ds = u2d(_a0), _de = u2d(_a1); int64_t _is = (int64_t)_ds, _ie = (int64_t)_de; if (UNLIKELY((double)_is != _ds || (double)_ie != _de || _ds < -9007199254740990.0 || _ds > 9007199254740990.0 || _de < -9007199254740990.0 || _de > 9007199254740990.0)) {bs_prep} _fr{k}_iv = _is; _fr{k}_ie = _ie; _fr{k}_st = 1; _fr{k}_rn = (_ie > _is) ? (_ie - _is) : 0; _fr{k}_ri = 0; *ctx->cell_cur_bad_ptr = 1; op += 2; }}");
+                                } else {
+                                    let a1 = reg_u64(arg_start + 1);
+                                    let a2 = reg_u64(arg_start + 2);
+                                    let _ = writeln!(out, "        {{ uint64_t _a0 = {a0}, _a1 = {a1}, _a2 = {a2}; if (UNLIKELY(_a0 >= QNAN_BASE || _a1 >= QNAN_BASE || _a2 >= QNAN_BASE)) {bs_prep} double _ds = u2d(_a0), _de = u2d(_a1), _dt = u2d(_a2); int64_t _is = (int64_t)_ds, _ie = (int64_t)_de, _ist = (int64_t)_dt; if (UNLIKELY(_ist == 0 || (double)_is != _ds || (double)_ie != _de || (double)_ist != _dt || _ds < -9007199254740990.0 || _ds > 9007199254740990.0 || _de < -9007199254740990.0 || _de > 9007199254740990.0)) {bs_prep} _fr{k}_iv = _is; _fr{k}_ie = _ie; _fr{k}_st = _ist; _fr{k}_rn = (_ist > 0) ? ((_ie > _is) ? ((_ie - _is + _ist - 1) / _ist) : 0) : ((_is > _ie) ? ((_is - _ie - _ist - 1) / (-_ist)) : 0); _fr{k}_ri = 0; *ctx->cell_cur_bad_ptr = 1; op += 2; }}");
+                                }
+                                pc += 2; // skips RangeForPrep + ForRangeInit
+                                break '_step;
+                            }
+                            ForKind::Slice { r_obj, arg_start, allow_list, .. } => {
+                                let ob = reg_u64(r_obj);
+                                let i0 = reg_u64(arg_start);
+                                let i1 = reg_u64(arg_start + 1);
+                                let _ = writeln!(out, "        {{ uint64_t _sv = {ob}, _i0 = {i0}, _i1 = {i1}; uint64_t _st = _sv >> 48;");
+                                let _ = writeln!(out, "          const uint64_t *_base = NULL; int64_t _cnt = 0; int _can_dir = 0; int _is_nh = 0;");
+                                let _ = writeln!(out, "          if (LIKELY(_st == 0xfff9U)) {{ const FList *_l = (const FList *)(uintptr_t)(_sv & PTR_MASK); if (UNLIKELY(_l->cow && _l->owner != cow_uid)) {bs_prep} _base = _l->data.ptr; _cnt = (int64_t)_l->data.len; _can_dir = {} && (_l->cow == NULL); _is_nh = (_l->flags & LIST_HAS_HEAP) == 0; }}", if allow_list { 1 } else { 0 });
+                                let _ = writeln!(out, "          else if (_st == 0xfffaU) {{ const FTuple *_t = (const FTuple *)(uintptr_t)(_sv & PTR_MASK); _base = (const uint64_t *)((const uint8_t *)_t + 8); _cnt = (int64_t)(_t->len & TUP_LEN_MASK); _can_dir = 1; _is_nh = (_t->len & TUP_HAS_HEAP) == 0; }}");
+                                let _ = writeln!(out, "          else {bs_prep}");
+                                let _ = writeln!(out, "          int64_t _lo = 0, _hi = _cnt;");
+                                let _ = writeln!(out, "          if (_i0 != VAL_NONE) {{ if (UNLIKELY(_i0 >= QNAN_BASE)) {bs_prep} double _d0 = u2d(_i0); int64_t _v0 = (int64_t)_d0; if (UNLIKELY((double)_v0 != _d0)) {bs_prep} _lo = (_v0 < 0) ? (_v0 + _cnt) : _v0; }}");
+                                let _ = writeln!(out, "          if (_i1 != VAL_NONE) {{ if (UNLIKELY(_i1 >= QNAN_BASE)) {bs_prep} double _d1 = u2d(_i1); int64_t _v1 = (int64_t)_d1; if (UNLIKELY((double)_v1 != _d1)) {bs_prep} _hi = (_v1 < 0) ? (_v1 + _cnt) : _v1; }}");
+                                let _ = writeln!(out, "          if (_lo < 0) _lo = 0; else if (_lo > _cnt) _lo = _cnt;");
+                                let _ = writeln!(out, "          if (_hi < 0) _hi = 0; else if (_hi > _cnt) _hi = _cnt;");
+                                let _ = writeln!(out, "          if (_hi < _lo) _hi = _lo;");
+                                let _ = writeln!(out, "          int64_t _slen = _hi - _lo; int64_t _scost = ((_slen > 0) ? _slen : 1) + 1;");
+                                let _ = writeln!(out, "          if (UNLIKELY(op + _scost > target && !T2_EXT_OK(ctx, op + _scost, target))) {bs_prep}");
+                                let _ = writeln!(out, "          if (_can_dir) {{ _fl{k}_el = _base; _fl{k}_lo = (size_t)_lo; _fl{k}_hi = (size_t)_hi; _fl{k}_i = (size_t)_lo; _fl{k}_v = _sv; _fl{k}_isbuf = 0U;");
+                                if for_seq_written[k] {
+                                    let _ = writeln!(out, "            _fl{k}_hold = _sv; val_inc_c(ctx, _sv);");
+                                }
+                                let _ = writeln!(out, "          }} else if (LIKELY(_is_nh && _slen <= 32)) {{ if (_slen > 0) memcpy(_fl{k}_buf, _base + (size_t)_lo, (size_t)_slen * 8U); _fl{k}_el = _fl{k}_buf; _fl{k}_lo = 0; _fl{k}_hi = (size_t)_slen; _fl{k}_i = 0; _fl{k}_v = 0ULL; _fl{k}_isbuf = 1U; }}");
+                                let _ = writeln!(out, "          else {bs_prep}");
+                                let _ = writeln!(out, "          *ctx->cell_cur_bad_ptr = 1; op += _scost; }}");
+                                pc += 2; // skips SliceForPrep + ForRangeInit
+                                break '_step;
+                            }
+                        }
+                    }
+
+                    if let Some(fl) = reg.for_loops.iter().find(|f| f.next_pc == pc) {
+                        let k = fl.id;
+                        match fl.kind {
+                            ForKind::Seq { r_var, end_pc: fep, .. } => {
+                                if reg.has_list_mut {
+                                    let _ = writeln!(out, "        if ((_fs{k}_v >> 48) == 0xfff9U) {{ const FList *_l = (const FList *)(uintptr_t)(_fs{k}_v & PTR_MASK); _fs{k}_el = _l->data.ptr; _fs{k}_n = _l->data.len; }}");
+                                }
+                                let _ = writeln!(out, "        if (_fs{k}_i >= _fs{k}_n) {{");
+                                if for_seq_written[k] {
+                                    let _ = writeln!(out, "            if (_fs{k}_hold) {{ val_dec_c(ctx, _fs{k}_hold); _fs{k}_hold = 0ULL; }}");
+                                }
+                                let _ = write!(out, "            ");
+                                emit_jmp(out, pc, fep, &mut bail_pcs, fast_loop);
+                                let _ = writeln!(out, "\n        }}");
+                                let fused_loc = if (r_var as usize) >= nlocals && pc + 1 < end_pc && !is_tgt[pc + 1] && is_tmp_dead(r_var, pc + 2) {
+                                    if let FInst::StoreLocal(loc, s) = finsts[pc + 1] {
+                                        if s == r_var { Some(loc) } else { None }
+                                    } else { None }
+                                } else { None };
+                                let eff_v = fused_loc.unwrap_or(r_var);
+                                let after_pc = if fused_loc.is_some() { pc + 2 } else { pc + 1 };
+                                let _ = writeln!(out, "        {{ uint64_t _ev = _fs{k}_el[_fs{k}_i++];");
+                                if loop_i64.has(eff_v) {
+                                    let bs = mk_bail_str(pc, pc, false, &mut bail_pcs);
+                                    let _ = writeln!(out, "          if (UNLIKELY(_ev >= QNAN_BASE)) {{ _fs{k}_i--; {bs} }} double _dv = u2d(_ev); int64_t _iv = (int64_t)_dv; if (UNLIKELY((double)_iv != _dv || _dv < -1e12 || _dv > 1e12)) {{ _fs{k}_i--; {bs} }} i_r{eff_v} = _iv; }}");
+                                } else if loop_num.has(eff_v) {
+                                    let bs = mk_bail_str(pc, pc, false, &mut bail_pcs);
+                                    let _ = writeln!(out, "          if (UNLIKELY(_ev >= QNAN_BASE)) {{ _fs{k}_i--; {bs} }} d_r{eff_v} = u2d(_ev); }}");
+                                } else if loop_nh.has(eff_v) || in_nh[after_pc].has(eff_v) {
+                                    let _ = writeln!(out, "          r{eff_v} = _ev; }}");
+                                } else {
+                                    let _ = writeln!(out, "          val_inc_c(ctx, _ev); val_set_r(ctx, r{eff_v}, _ev); }}");
+                                }
+                                if (eff_v as usize) < nregs { bb_ro_dir[eff_v as usize] = u32::MAX; }
+                                pc += if fused_loc.is_some() { 2 } else { 1 };
+                                break '_step;
+                            }
+                            ForKind::Range { r_var, end_pc: fep, .. } => {
+                                let _ = writeln!(out, "        if (_fr{k}_ri >= _fr{k}_rn) {{ ");
+                                emit_jmp(out, pc, fep, &mut bail_pcs, fast_loop);
+                                let _ = writeln!(out, " }}");
+                                let fused_loc = if (r_var as usize) >= nlocals && pc + 1 < end_pc && !is_tgt[pc + 1] && is_tmp_dead(r_var, pc + 2) {
+                                    if let FInst::StoreLocal(loc, s) = finsts[pc + 1] {
+                                        if s == r_var { Some(loc) } else { None }
+                                    } else { None }
+                                } else { None };
+                                let eff_v = fused_loc.unwrap_or(r_var);
+                                let _ = writeln!(out, "        {{ int64_t _cur = _fr{k}_iv; _fr{k}_iv += _fr{k}_st; _fr{k}_ri++;");
+                                if loop_i64.has(eff_v) {
+                                    let _ = writeln!(out, "        i_r{eff_v} = _cur;");
+                                } else {
+                                    let bs_fr = mk_bail_str(pc, pc, false, &mut bail_pcs);
+                                    emit_set_f64(out, pc, eff_v, "(double)_cur", &bs_fr);
+                                }
+                                let _ = writeln!(out, "        }}");
+                                if (eff_v as usize) < nregs { bb_ro_dir[eff_v as usize] = u32::MAX; }
+                                pc += if fused_loc.is_some() { 2 } else { 1 };
+                                break '_step;
+                            }
+                            ForKind::Slice { r_var, end_pc: fep, .. } => {
+                                let _ = writeln!(out, "        if (_fl{k}_i >= _fl{k}_hi) {{");
+                                if for_seq_written[k] {
+                                    let _ = writeln!(out, "            if (_fl{k}_hold) {{ val_dec_c(ctx, _fl{k}_hold); _fl{k}_hold = 0ULL; }}");
+                                }
+                                let _ = write!(out, "            ");
+                                emit_jmp(out, pc, fep, &mut bail_pcs, fast_loop);
+                                let _ = writeln!(out, "\n        }}");
+                                let _ = writeln!(out, "        {{ uint64_t _ev = _fl{k}_el[_fl{k}_i++];");
+                                if loop_i64.has(r_var) {
+                                    let bs = mk_bail_str(pc, pc, false, &mut bail_pcs);
+                                    let _ = writeln!(out, "          if (UNLIKELY(_ev >= QNAN_BASE)) {{ _fl{k}_i--; {bs} }} double _dv = u2d(_ev); int64_t _iv = (int64_t)_dv; if (UNLIKELY((double)_iv != _dv || _dv < -1e12 || _dv > 1e12)) {{ _fl{k}_i--; {bs} }} i_r{r_var} = _iv; }}");
+                                } else if loop_num.has(r_var) {
+                                    let bs = mk_bail_str(pc, pc, false, &mut bail_pcs);
+                                    let _ = writeln!(out, "          if (UNLIKELY(_ev >= QNAN_BASE)) {{ _fl{k}_i--; {bs} }} d_r{r_var} = u2d(_ev); }}");
+                                } else {
+                                    let _ = writeln!(out, "          val_inc_c(ctx, _ev); val_set_r(ctx, r{r_var}, _ev); }}");
+                                }
+                                pc += 1;
+                                break '_step;
+                            }
+                        }
+                    }
+
+                    if let Some(fl) = reg.for_loops.iter().find(|f| f.end_pc - 1 == pc) {
+                        // IterPop (reached via `break` out of For loop!)
+                        let k = fl.id;
+                        if for_seq_written[k] {
+                            match fl.kind {
+                                ForKind::Seq { .. } => { let _ = writeln!(out, "        if (_fs{k}_hold) {{ val_dec_c(ctx, _fs{k}_hold); _fs{k}_hold = 0ULL; }}"); }
+                                ForKind::Slice { .. } => { let _ = writeln!(out, "        if (_fl{k}_hold) {{ val_dec_c(ctx, _fl{k}_hold); _fl{k}_hold = 0ULL; }}"); }
+                                _ => {}
+                            }
+                        }
+                        let _ = writeln!(out, "        *ctx->cell_cur_bad_ptr = 1;");
+                        pc += 1;
+                        break '_step;
+                    }
+
+                    // Hoisted LoadGlobal + immediate consumer fusion (zero refcount!)
+                    if let FInst::LoadGlobal(t, gid) = inst {
+                        if (t as usize) >= nlocals && hoisted_gids.contains(&gid) && pc + 1 < end_pc && !is_tgt[pc + 1] && is_tmp_dead(t, pc + 2) {
+                            match finsts[pc + 1] {
+                                FInst::GetIdx(dst, rt, ri) if rt == t && ri != t => {
+                                    let bs = mk_bail_str(pc, pc, true, &mut bail_pcs);
+                                    let riu = reg_u64(ri);
+                                    if let Some(tbl) = ro_const_dir_dict.get(gid as usize).copied().flatten() {
+                                        let has_unass = tbl.iter().any(|&v| v == VAL_UNASSIGNED);
+                                        let _ = writeln!(out, "        {{ static const uint64_t _rd[4] = {{ 0x{:016x}ULL, 0x{:016x}ULL, 0x{:016x}ULL, 0x{:016x}ULL }}; uint64_t _dk = ({riu}) - IMM_DIR; if (UNLIKELY(_dk >= 4ULL)) {bs} uint64_t _gv = _rd[_dk];", tbl[0], tbl[1], tbl[2], tbl[3]);
+                                        if has_unass { let _ = writeln!(out, "          if (UNLIKELY(_gv == VAL_UNASSIGNED)) {bs}"); }
+                                        emit_set_u64(out, pc + 1, dst, "_gv", &bs);
+                                        let _ = writeln!(out, "          op += 1; }}");
+                                        if (dst as usize) < nregs { bb_ro_dir[dst as usize] = u32::MAX; }
+                                        pc += 2;
+                                        break '_step;
+                                    } else if nh_list_gids.contains(&gid) {
+                                        let _ = writeln!(out, "        {{ uint64_t _gv;");
+                                        if loop_i64.has(ri) {
+                                            let _ = writeln!(out, "          if (LIKELY((uint64_t)i_r{ri} < lp_g{gid}_n)) {{ _gv = lp_g{gid}_p[(size_t)i_r{ri}]; }} else {bs}");
+                                        } else if loop_num.has(ri) {
+                                            let _ = writeln!(out, "          int32_t _idx = (int32_t)d_r{ri}; if (LIKELY((double)_idx == d_r{ri} && (uint32_t)_idx < lp_g{gid}_n)) {{ _gv = lp_g{gid}_p[(uint32_t)_idx]; }} else {bs}");
+                                        } else {
+                                            let _ = writeln!(out, "          if (LIKELY((int64_t)r{ri} >= 0 && r{ri} < QNAN_BASE)) {{ double _di = u2d(r{ri}); int32_t _idx = (int32_t)_di; if (LIKELY((double)_idx == _di && (uint32_t)_idx < lp_g{gid}_n)) _gv = lp_g{gid}_p[(uint32_t)_idx]; else {bs} }} else {bs}");
+                                        }
+                                        emit_set_u64(out, pc + 1, dst, "_gv", &bs);
+                                        let _ = writeln!(out, "          op += 1; }}");
+                                        if (dst as usize) < nregs { bb_ro_dir[dst as usize] = u32::MAX; }
+                                        pc += 2;
+                                        break '_step;
+                                    } else if hoisted_list_gids.contains(&gid) {
+                                        let _ = writeln!(out, "        {{ uint64_t _gv; int64_t _xc = 0;");
+                                        let inc_s = if loop_num.has(dst) { String::new() } else { format!(" if (UNLIKELY(!lp_g{gid}_nh)) val_inc_c(ctx, _gv);") };
+                                        if loop_i64.has(ri) {
+                                            let _ = writeln!(out, "          if (LIKELY(lp_g{gid}_p != NULL && (uint64_t)i_r{ri} < lp_g{gid}_n)) {{ _gv = lp_g{gid}_p[(size_t)i_r{ri}];{inc_s} }} else {{ JitValCost _fb = t2_getidx_fb(ctx, g_{gid}, {riu}); _gv = _fb.val; _xc = _fb.cost; if (UNLIKELY(_gv == VAL_UNASSIGNED)) {bs} }}");
+                                        } else if loop_num.has(ri) {
+                                            let _ = writeln!(out, "          int32_t _idx = (int32_t)d_r{ri}; if (LIKELY(lp_g{gid}_p != NULL && (double)_idx == d_r{ri} && (uint32_t)_idx < lp_g{gid}_n)) {{ _gv = lp_g{gid}_p[(uint32_t)_idx];{inc_s} }} else {{ JitValCost _fb = t2_getidx_fb(ctx, g_{gid}, d2u(d_r{ri})); _gv = _fb.val; _xc = _fb.cost; if (UNLIKELY(_gv == VAL_UNASSIGNED)) {bs} }}");
+                                        } else {
+                                            let _ = writeln!(out, "          if (LIKELY(lp_g{gid}_p != NULL && (int64_t)r{ri} >= 0 && r{ri} < QNAN_BASE)) {{ double _di = u2d(r{ri}); int32_t _idx = (int32_t)_di; if (LIKELY((double)_idx == _di && (uint32_t)_idx < lp_g{gid}_n)) {{ _gv = lp_g{gid}_p[(uint32_t)_idx];{inc_s} }} else {{ JitValCost _fb = t2_getidx_fb(ctx, g_{gid}, r{ri}); _gv = _fb.val; _xc = _fb.cost; if (UNLIKELY(_gv == VAL_UNASSIGNED)) {bs} }} }} else {{ JitValCost _fb = t2_getidx_fb(ctx, g_{gid}, r{ri}); _gv = _fb.val; _xc = _fb.cost; if (UNLIKELY(_gv == VAL_UNASSIGNED)) {bs} }}");
+                                        }
+                                        emit_set_u64(out, pc + 1, dst, "_gv", &bs);
+                                        let _ = writeln!(out, "          op += 1 + _xc; }}");
+                                        if (dst as usize) < nregs { bb_ro_dir[dst as usize] = u32::MAX; }
+                                        pc += 2;
+                                        break '_step;
+                                    } else if hoisted_dir_gids.contains(&gid) {
+                                        let _ = writeln!(out, "        {{ uint64_t _gv; uint64_t _dk = ({riu}) - IMM_DIR;");
+                                        let _ = writeln!(out, "          if (LIKELY(_dk < 4ULL && (_gv = dl_g{gid}[_dk]) != VAL_UNASSIGNED)) {{}} else {bs}");
+                                        emit_set_u64(out, pc + 1, dst, "_gv", &bs);
+                                        let _ = writeln!(out, "          op += 1; }}");
+                                        if (dst as usize) < nregs { bb_ro_dir[dst as usize] = u32::MAX; }
+                                        pc += 2;
+                                        break '_step;
+                                    } else {
+                                        let _ = writeln!(out, "        {{ JitValCost _gr = t2_getidx_fast(ctx, g_{gid}, {riu}, cow_uid); if (UNLIKELY(_gr.val == VAL_UNASSIGNED)) {bs}");
+                                        emit_set_u64(out, pc + 1, dst, "_gr.val", &bs);
+                                        let _ = writeln!(out, "          op += 1 + _gr.cost; }}");
+                                        if (dst as usize) < nregs { bb_ro_dir[dst as usize] = u32::MAX; }
+                                        pc += 2;
+                                        break '_step;
+                                    }
+                                }
+                                FInst::CallMethod(dst, B_APPEND, r_obj, arg_start, 1) if r_obj == t && arg_start != t => {
+                                    let bs = mk_bail_str(pc, pc, true, &mut bail_pcs);
+                                    let av = reg_u64(arg_start);
+                                    let _ = writeln!(out, "        if (UNLIKELY(!flist_append_inline(ctx, g_{gid}, {av}, cow_uid, cow_gen))) {bs}");
+                                    emit_set_u64(out, pc + 1, dst, "VAL_NONE", &bs);
+                                    let _ = writeln!(out, "        op += 1;");
+                                    pc += 2;
+                                    break '_step;
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
+
+                    let bs = mk_bail_str(pc, pc, true, &mut bail_pcs);
+
+                    match inst {
+                        FInst::LoadConst(dst, val) => {
+                            if loop_i64.has(dst) {
+                                let iv = f64_to_exact_i64(f64::from_bits(val)).unwrap();
+                                let _ = writeln!(out, "        i_r{dst} = {iv}LL;");
+                            } else if loop_num.has(dst) {
+                                let _ = writeln!(out, "        d_r{dst} = u2d(0x{val:016x}ULL);");
+                            } else {
+                                emit_set_u64(out, pc, dst, &format!("0x{val:016x}ULL"), &bs);
+                            }
+                            if (dst as usize) < nregs { bb_ro_dir[dst as usize] = u32::MAX; }
+                            pc += 1;
+                        }
+                        FInst::LoadConstStr(dst, idx) => {
+                            let _ = writeln!(out, "        {{ uint64_t _sv = ctx->const_strs_ptr[{idx}U]; val_inc_c(ctx, _sv); val_set_r(ctx, r{dst}, _sv); }}");
+                            if (dst as usize) < nregs { bb_ro_dir[dst as usize] = u32::MAX; }
+                            pc += 1;
+                        }
+                        FInst::LoadLocal(dst, src) | FInst::StoreLocal(dst, src) | FInst::Mov(dst, src) => {
+                            if dst != src {
+                                if loop_i64.has(dst) && loop_i64.has(src) {
+                                    let _ = writeln!(out, "        i_r{dst} = i_r{src};");
+                                } else if loop_num.has(dst) && loop_num.has(src) {
+                                    emit_set_f64(out, pc, dst, &reg_f64(src), &bs);
+                                } else if loop_num.has(src) {
+                                    emit_set_f64(out, pc, dst, &reg_f64(src), &bs);
+                                } else if loop_num.has(dst) {
+                                    emit_set_u64(out, pc, dst, &format!("r{src}"), &bs);
+                                } else if loop_nh.has(src) || (!fused_skipped_dsts.has(src) && in_nh[pc].has(src)) {
+                                    emit_set_u64(out, pc, dst, &format!("r{src}"), &bs);
+                                } else {
+                                    let _ = writeln!(out, "        {{ uint64_t _v = r{src}; val_inc_c(ctx, _v); val_set_r(ctx, r{dst}, _v); }}");
+                                }
+                            }
+                            if (dst as usize) < nregs {
+                                bb_ro_dir[dst as usize] = bb_ro_dir.get(src as usize).copied().unwrap_or(u32::MAX);
+                            }
+                            pc += 1;
+                        }
+                        FInst::LoadGlobal(dst, gid) => {
+                            if fwd_dir_load_pc[pc - start_pc] {
+                                if (dst as usize) < nregs {
+                                    bb_ro_dir[dst as usize] = gid;
+                                }
+                                pc += 1;
+                                break '_step;
+                            }
+                            let hoisted = hoisted_gids.contains(&gid);
+                            if hoisted {
+                                let is_ro_nh = (gid as usize) < n_ro && prog.init_ro_globals[gid as usize] != VAL_UNASSIGNED && prog.init_ro_globals[gid as usize] < HEAP_BASE;
+                                if loop_num.has(dst) || is_ro_nh {
+                                    emit_set_u64(out, pc, dst, &format!("g_{gid}"), &bs);
+                                } else {
+                                    let _ = writeln!(out, "        {{ uint64_t _v = g_{gid}; val_inc_c(ctx, _v); val_set_r(ctx, r{dst}, _v); }}");
+                                }
+                            } else if (gid as usize) < n_ro {
+                                if loop_num.has(dst) {
+                                    emit_set_u64(out, pc, dst, &format!("ro_g[{gid}]"), &bs);
+                                } else {
+                                    let _ = writeln!(out, "        {{ uint64_t _v = ro_g[{gid}]; val_inc_c(ctx, _v); val_set_r(ctx, r{dst}, _v); }}");
+                                }
+                            } else {
+                                let rw = gid as usize - n_ro;
+                                if loop_num.has(dst) {
+                                    emit_set_u64(out, pc, dst, &format!("g_rw[{rw}]"), &bs);
+                                } else {
+                                    let _ = writeln!(out, "        {{ uint64_t _v = g_rw[{rw}]; if (UNLIKELY(_v == VAL_UNASSIGNED)) {bs} val_inc_c(ctx, _v); val_set_r(ctx, r{dst}, _v); }}");
+                                }
+                            }
+                            if (dst as usize) < nregs {
+                                bb_ro_dir[dst as usize] = if ro_const_dir_dict.get(gid as usize).copied().flatten().is_some() || hoisted_dir_gids.contains(&gid) { gid } else { u32::MAX };
+                            }
+                            pc += 1;
+                        }
+                        FInst::StoreGlobal(gid, src) => {
+                            let rw = gid as usize - n_ro;
+                            let sv = reg_u64(src);
+                            if direct_regs {
+                                let _ = writeln!(out, "        if (UNLIKELY(ctx->globals_shared)) {bs}");
+                            }
+                            let _ = writeln!(out, "        {{ uint64_t _v = {sv}; val_inc_c(ctx, _v); uint64_t _og = g_rw[{rw}]; g_rw[{rw}] = _v; val_dec_c(ctx, _og); *ctx->cell_cur_bad_ptr = 1; }}");
+                            pc += 1;
+                        }
+                        FInst::AugGlobal(gid, rhs, aug) => {
+                            let rw = gid as usize - n_ro;
+                            let rv_u = reg_u64(rhs);
+                            if direct_regs {
+                                let _ = writeln!(out, "        if (UNLIKELY(ctx->globals_shared)) {bs}");
+                            }
+                            let _ = writeln!(out, "        {{ uint64_t _lg = g_rw[{rw}], _rg = {rv_u}; if (UNLIKELY(_lg >= QNAN_BASE || _rg >= QNAN_BASE)) {bs}");
+                            let expr = match aug {
+                                AUG_ADD => "d2u(u2d(_lg) + u2d(_rg))",
+                                AUG_SUB => "d2u(u2d(_lg) - u2d(_rg))",
+                                AUG_MUL => "d2u(u2d(_lg) * u2d(_rg))",
+                                AUG_DIV => { let _ = writeln!(out, "          if (UNLIKELY(u2d(_rg) == 0.0)) {bs}"); "d2u(u2d(_lg) / u2d(_rg))" }
+                                AUG_MOD => { let _ = writeln!(out, "          if (UNLIKELY(u2d(_rg) == 0.0)) {bs}"); "d2u(py_modulo(u2d(_lg), u2d(_rg)))" }
+                                _ => "VAL_NONE",
+                            };
+                            let _ = writeln!(out, "          g_rw[{rw}] = {expr}; *ctx->cell_cur_bad_ptr = 1; op += 1; }}");
+                            pc += 1;
+                        }
+                        FInst::CheckIndexable(_) => { pc += 1; }
+                        FInst::Pass => { let _ = writeln!(out, "        op += 1;"); pc += 1; }
+                        FInst::PassMark(_) => { let _ = writeln!(out, "        if (UNLIKELY(ctx->pass_rec != 0)) {bs}"); pc += 1; }
+                        FInst::Charge(c) => { let _ = writeln!(out, "        op += {c};"); pc += 1; }
+                        FInst::UnaryPos(dst, src) => {
+                            if loop_i64.has(dst) && loop_i64.has(src) {
+                                let _ = writeln!(out, "        i_r{dst} = i_r{src};");
+                            } else if loop_num.has(src) {
+                                emit_set_f64(out, pc, dst, &reg_f64(src), &bs);
+                            } else {
+                                if !in_num[pc].has(src) { let _ = writeln!(out, "        if (UNLIKELY(r{src} >= QNAN_BASE)) {bs}"); }
+                                emit_set_u64(out, pc, dst, &format!("r{src}"), &bs);
+                            }
+                            if (dst as usize) < nregs { bb_ro_dir[dst as usize] = u32::MAX; }
+                            pc += 1;
+                        }
+                        FInst::UnaryNeg(dst, src) => {
+                            if loop_i64.has(dst) && loop_i64.has(src) {
+                                let _ = writeln!(out, "        i_r{dst} = -i_r{src};");
+                            } else if loop_num.has(src) {
+                                emit_set_f64(out, pc, dst, &format!("0.0 - {}", reg_f64(src)), &bs);
+                            } else {
+                                if !in_num[pc].has(src) { let _ = writeln!(out, "        if (UNLIKELY(r{src} >= QNAN_BASE)) {bs}"); }
+                                emit_set_f64(out, pc, dst, &format!("0.0 - u2d(r{src})"), &bs);
+                            }
+                            if (dst as usize) < nregs { bb_ro_dir[dst as usize] = u32::MAX; }
+                            pc += 1;
+                        }
+                        FInst::UnaryNot(dst, src) => {
+                            let su = reg_u64(src);
+                            if (dst as usize) >= nlocals && pc + 1 < end_pc && !is_tgt[pc + 1] {
+                                match finsts[pc + 1] {
+                                    FInst::CondJumpFirst(r, els, false) if r == dst && is_tmp_dead(dst, pc + 2) && is_tmp_dead(dst, els as usize) => {
+                                        if loop_i64.has(src) {
+                                            let _ = write!(out, "        op += 1; if (i_r{src} != 0LL) ");
+                                        } else if loop_num.has(src) {
+                                            let _ = write!(out, "        op += 1; if (d_r{src} != 0.0) ");
+                                        } else {
+                                            let _ = write!(out, "        {{ int _tb = t2_truth_fast(ctx, {su}); if (UNLIKELY(_tb < 0)) {bs} op += 1; if (_tb) ");
+                                        }
+                                        emit_jmp(out, pc, els as usize, &mut bail_pcs, fast_loop);
+                                        if !loop_num.has(src) { let _ = write!(out, " }}"); }
+                                        out.push('\n');
+                                        pc += 2;
+                                        break '_step;
+                                    }
+                                    FInst::LoopCond(r, b, e, false) if r == dst && is_tmp_dead(dst, b as usize) && is_tmp_dead(dst, e as usize) => {
+                                        if loop_i64.has(src) {
+                                            let _ = write!(out, "        if (i_r{src} == 0LL) ");
+                                            emit_jmp(out, pc, b as usize, &mut bail_pcs, fast_loop);
+                                            let _ = write!(out, " else ");
+                                            emit_jmp(out, pc, e as usize, &mut bail_pcs, fast_loop);
+                                            out.push('\n');
+                                        } else if loop_num.has(src) {
+                                            let _ = write!(out, "        if (d_r{src} == 0.0) ");
+                                            emit_jmp(out, pc, b as usize, &mut bail_pcs, fast_loop);
+                                            let _ = write!(out, " else ");
+                                            emit_jmp(out, pc, e as usize, &mut bail_pcs, fast_loop);
+                                            out.push('\n');
+                                        } else {
+                                            let _ = write!(out, "        {{ int _tb = t2_truth_fast(ctx, {su}); if (UNLIKELY(_tb < 0)) {bs} if (!_tb) ");
+                                            emit_jmp(out, pc, b as usize, &mut bail_pcs, fast_loop);
+                                            let _ = write!(out, " else ");
+                                            emit_jmp(out, pc, e as usize, &mut bail_pcs, fast_loop);
+                                            let _ = writeln!(out, " }}");
+                                        }
+                                        pc += 2;
+                                        break '_step;
+                                    }
+                                    _ => {}
+                                }
+                            }
+                            if loop_i64.has(src) {
+                                emit_set_u64(out, pc, dst, &format!("(i_r{src} != 0LL) ? VAL_FALSE : VAL_TRUE"), &bs);
+                            } else if loop_num.has(src) {
+                                emit_set_u64(out, pc, dst, &format!("(d_r{src} != 0.0) ? VAL_FALSE : VAL_TRUE"), &bs);
+                            } else {
+                                let _ = writeln!(out, "        {{ int _tb = t2_truth_fast(ctx, {su}); if (UNLIKELY(_tb < 0)) {bs}");
+                                emit_set_u64(out, pc, dst, "_tb ? VAL_FALSE : VAL_TRUE", &bs);
+                                let _ = writeln!(out, "        }}");
+                            }
+                            if (dst as usize) < nregs { bb_ro_dir[dst as usize] = u32::MAX; }
+                            pc += 1;
+                        }
+                        FInst::AddImm(dst, src, imm) | FInst::SubImm(dst, src, imm) => {
+                            let ib = imm.to_bits();
+                            let opch = if matches!(inst, FInst::AddImm(..)) { "+" } else { "-" };
+                            if loop_i64.has(dst) && loop_i64.has(src) {
+                                let iv = f64_to_exact_i64(imm).unwrap();
+                                let _ = writeln!(out, "        i_r{dst} = i_r{src} {opch} {iv}LL;");
+                            } else {
+                                let fsrc = if loop_num.has(src) { reg_f64(src) } else {
+                                    if !in_num[pc].has(src) { let _ = writeln!(out, "        if (UNLIKELY(r{src} >= QNAN_BASE)) {bs}"); }
+                                    format!("u2d(r{src})")
+                                };
+                                emit_set_f64(out, pc, dst, &format!("{fsrc} {opch} u2d(0x{ib:016x}ULL)"), &bs);
+                            }
+                            let _ = writeln!(out, "        op += 1;");
+                            if (dst as usize) < nregs { bb_ro_dir[dst as usize] = u32::MAX; }
+                            pc += 1;
+                        }
+                        FInst::AugLocalImm(lid, aug, imm) => {
+                            let ib = imm.to_bits();
+                            if loop_i64.has(lid) && matches!(aug, AUG_ADD | AUG_SUB) {
+                                let iv = f64_to_exact_i64(imm).unwrap();
+                                let opch = if aug == AUG_ADD { "+" } else { "-" };
+                                let _ = writeln!(out, "        i_r{lid} {opch}= {iv}LL;");
+                            } else {
+                                let fl = if loop_num.has(lid) { reg_f64(lid) } else {
+                                    if !in_num[pc].has(lid) { let _ = writeln!(out, "        if (UNLIKELY(r{lid} >= QNAN_BASE)) {bs}"); }
+                                    format!("u2d(r{lid})")
+                                };
+                                let expr = match aug {
+                                    AUG_ADD => format!("{fl} + u2d(0x{ib:016x}ULL)"),
+                                    AUG_SUB => format!("{fl} - u2d(0x{ib:016x}ULL)"),
+                                    AUG_MUL => format!("{fl} * u2d(0x{ib:016x}ULL)"),
+                                    AUG_DIV => { if imm == 0.0 { let _ = writeln!(out, "        {bs}"); } format!("{fl} / u2d(0x{ib:016x}ULL)") }
+                                    AUG_MOD => { if imm == 0.0 { let _ = writeln!(out, "        {bs}"); } format!("py_modulo({fl}, u2d(0x{ib:016x}ULL))") }
+                                    AUG_FDIV => { if imm == 0.0 { let _ = writeln!(out, "        {bs}"); } format!("__builtin_floor({fl} / u2d(0x{ib:016x}ULL))") }
+                                    _ => "0.0".to_string(),
+                                };
+                                emit_set_f64(out, pc, lid, &expr, &bs);
+                            }
+                            let _ = writeln!(out, "        op += 1;");
+                            if (lid as usize) < nregs { bb_ro_dir[lid as usize] = u32::MAX; }
+                            pc += 1;
+                        }
+                        FInst::AugLocal(lid, rhs, aug) => {
+                            if loop_i64.has(lid) && loop_i64.has(rhs) && matches!(aug, AUG_ADD | AUG_SUB | AUG_MUL) {
+                                let opch = match aug { AUG_ADD => "+", AUG_SUB => "-", _ => "*" };
+                                let _ = writeln!(out, "        i_r{lid} {opch}= i_r{rhs};");
+                            } else {
+                                let fl = if loop_num.has(lid) { reg_f64(lid) } else {
+                                    if !in_num[pc].has(lid) { let _ = writeln!(out, "        if (UNLIKELY(r{lid} >= QNAN_BASE)) {bs}"); }
+                                    format!("u2d(r{lid})")
+                                };
+                                let fr = if loop_num.has(rhs) { reg_f64(rhs) } else {
+                                    if !in_num[pc].has(rhs) { let _ = writeln!(out, "        if (UNLIKELY(r{rhs} >= QNAN_BASE)) {bs}"); }
+                                    format!("u2d(r{rhs})")
+                                };
+                                let expr = match aug {
+                                    AUG_ADD => format!("{fl} + {fr}"),
+                                    AUG_SUB => format!("{fl} - {fr}"),
+                                    AUG_MUL => format!("{fl} * {fr}"),
+                                    AUG_DIV => { let _ = writeln!(out, "        if (UNLIKELY(({fr}) == 0.0)) {bs}"); format!("{fl} / {fr}") }
+                                    AUG_MOD => { let _ = writeln!(out, "        if (UNLIKELY(({fr}) == 0.0)) {bs}"); format!("py_modulo({fl}, {fr})") }
+                                    _ => "0.0".to_string(),
+                                };
+                                emit_set_f64(out, pc, lid, &expr, &bs);
+                            }
+                            let _ = writeln!(out, "        op += 1;");
+                            if (lid as usize) < nregs { bb_ro_dir[lid as usize] = u32::MAX; }
+                            pc += 1;
+                        }
+                        FInst::Add(dst, ra, rb) | FInst::Sub(dst, ra, rb) | FInst::Mul(dst, ra, rb)
+                        | FInst::Div(dst, ra, rb) | FInst::FloorDiv(dst, ra, rb) | FInst::Mod(dst, ra, rb) => {
+                            if loop_i64.has(dst) && loop_i64.has(ra) && loop_i64.has(rb) && matches!(inst, FInst::Add(..) | FInst::Sub(..) | FInst::Mul(..)) {
+                                let opch = match inst { FInst::Add(..) => "+", FInst::Sub(..) => "-", _ => "*" };
+                                let _ = writeln!(out, "        i_r{dst} = i_r{ra} {opch} i_r{rb};");
+                            } else {
+                                let fa = if loop_num.has(ra) { reg_f64(ra) } else {
+                                    if !in_num[pc].has(ra) { let _ = writeln!(out, "        if (UNLIKELY(r{ra} >= QNAN_BASE)) {bs}"); }
+                                    format!("u2d(r{ra})")
+                                };
+                                let fb = if loop_num.has(rb) { reg_f64(rb) } else {
+                                    if !in_num[pc].has(rb) { let _ = writeln!(out, "        if (UNLIKELY(r{rb} >= QNAN_BASE)) {bs}"); }
+                                    format!("u2d(r{rb})")
+                                };
+                                let expr = match inst {
+                                    FInst::Add(..) => format!("{fa} + {fb}"),
+                                    FInst::Sub(..) => format!("{fa} - {fb}"),
+                                    FInst::Mul(..) => format!("{fa} * {fb}"),
+                                    FInst::Div(..) => { let _ = writeln!(out, "        if (UNLIKELY(({fb}) == 0.0)) {bs}"); format!("{fa} / {fb}") }
+                                    FInst::FloorDiv(..) => { let _ = writeln!(out, "        if (UNLIKELY(({fb}) == 0.0)) {bs}"); format!("__builtin_floor({fa} / {fb})") }
+                                    FInst::Mod(..) => { let _ = writeln!(out, "        if (UNLIKELY(({fb}) == 0.0)) {bs}"); format!("py_modulo({fa}, {fb})") }
+                                    _ => unreachable!(),
+                                };
+                                emit_set_f64(out, pc, dst, &expr, &bs);
+                            }
+                            let _ = writeln!(out, "        op += 1;");
+                            if (dst as usize) < nregs { bb_ro_dir[dst as usize] = u32::MAX; }
+                            pc += 1;
+                        }
+                        FInst::Cmp2(dst, ra, rb, cop) => {
+                            if cop <= COP_GE && loop_i64.has(ra) && loop_i64.has(rb) {
+                                let op_s = match cop { COP_EQ => "==", COP_NE => "!=", 2 => "<", 3 => "<=", 4 => ">", _ => ">=" };
+                                emit_set_u64(out, pc, dst, &format!("(i_r{ra} {op_s} i_r{rb}) ? VAL_TRUE : VAL_FALSE"), &bs);
+                                let _ = writeln!(out, "        op += 1;");
+                            } else if cop <= COP_GE && loop_num.has(ra) && loop_num.has(rb) {
+                                let op_s = match cop { COP_EQ => "==", COP_NE => "!=", 2 => "<", 3 => "<=", 4 => ">", _ => ">=" };
+                                let fa = reg_f64(ra); let fb = reg_f64(rb);
+                                emit_set_u64(out, pc, dst, &format!("({fa} {op_s} {fb}) ? VAL_TRUE : VAL_FALSE"), &bs);
+                                let _ = writeln!(out, "        op += 1;");
+                            } else if cop <= COP_GE && fast_loop.is_some() {
+                                let op_s = match cop { COP_EQ => "==", COP_NE => "!=", 2 => "<", 3 => "<=", 4 => ">", _ => ">=" };
+                                let rau = reg_u64(ra); let rbu = reg_u64(rb);
+                                let _ = writeln!(out, "        {{ uint64_t _ca = {rau}, _cb = {rbu}; if (UNLIKELY(_ca >= QNAN_BASE || _cb >= QNAN_BASE)) {bs}");
+                                emit_set_u64(out, pc, dst, &format!("(u2d(_ca) {op_s} u2d(_cb)) ? VAL_TRUE : VAL_FALSE"), &bs);
+                                let _ = writeln!(out, "        op += 1; }}");
+                            } else if cop == COP_IN || cop == COP_NOT_IN {
+                                let rau = reg_u64(ra);
+                                let rbu = reg_u64(rb);
+                                if hoisted_ro_d8_regs.contains(&rb) && loop_i64.has(ra) {
+                                    let _ = writeln!(out, "        {{ int _b; if (LIKELY(mp_r{rb}_dp != NULL)) {{ _b = ((uint64_t)i_r{ra} < 256ULL && mp_r{rb}_dp[(size_t)i_r{ra}] != VAL_UNASSIGNED); op += 1; }} else {{ int64_t _ir = t2_in_packed(ctx, {rau}, {rbu}, cow_uid); if (UNLIKELY(_ir < 0)) {bs} op += (_ir >> 1); _b = (int)(_ir & 1); }}");
+                                } else if hoisted_ro_d8_regs.contains(&rb) && loop_num.has(ra) {
+                                    let _ = writeln!(out, "        {{ int _b; if (LIKELY(mp_r{rb}_dp != NULL)) {{ int32_t _i = (int32_t)d_r{ra}; _b = ((double)_i == d_r{ra} && (uint32_t)_i < 256U && mp_r{rb}_dp[(uint32_t)_i] != VAL_UNASSIGNED); op += 1; }} else {{ int64_t _ir = t2_in_packed(ctx, {rau}, {rbu}, cow_uid); if (UNLIKELY(_ir < 0)) {bs} op += (_ir >> 1); _b = (int)(_ir & 1); }}");
+                                } else {
+                                    let _ = writeln!(out, "        {{ int64_t _ir = t2_in_packed(ctx, {rau}, {rbu}, cow_uid); if (UNLIKELY(_ir < 0)) {bs} op += (_ir >> 1); int _b = (int)(_ir & 1);");
+                                }
+                                emit_set_u64(out, pc, dst, if cop == COP_NOT_IN { "_b ? VAL_FALSE : VAL_TRUE" } else { "_b ? VAL_TRUE : VAL_FALSE" }, &bs);
+                                let _ = writeln!(out, "        }}");
+                            } else if cop == COP_EQ || cop == COP_NE {
+                                let rau = reg_u64(ra); let rbu = reg_u64(rb);
+                                let _ = writeln!(out, "        {{ int64_t _er = t2_eq_p({rau}, {rbu}); if (UNLIKELY(_er < 0)) {bs} op += (_er >> 1); int _eb = (int)(_er & 1);");
+                                emit_set_u64(out, pc, dst, if cop == COP_NE { "_eb ? VAL_FALSE : VAL_TRUE" } else { "_eb ? VAL_TRUE : VAL_FALSE" }, &bs);
+                                let _ = writeln!(out, "        }}");
+                            } else {
+                                let rau = reg_u64(ra); let rbu = reg_u64(rb);
+                                let _ = writeln!(out, "        {{ int64_t _cr = t2_cmp_p({rau}, {rbu}, {cop}); if (UNLIKELY(_cr < 0)) {bs} op += (_cr >> 1); int _cb = (int)(_cr & 1);");
+                                emit_set_u64(out, pc, dst, "_cb ? VAL_TRUE : VAL_FALSE", &bs);
+                                let _ = writeln!(out, "        }}");
+                            }
+                            if (dst as usize) < nregs { bb_ro_dir[dst as usize] = u32::MAX; }
+                            pc += 1;
+                        }
+                        FInst::CmpChain(dst, base, cidx) => {
+                            let cops = &func.cmp_chains[cidx as usize];
+                            let (c0, c1) = (cops[0], cops[1]);
+                            let (r0, r1, r2) = (base, base + 1, base + 2);
+                            let cmp_expr = |cop: u8, a: u16, b: u16| -> String {
+                                let au = reg_u64(a); let bu = reg_u64(b);
+                                match cop {
+                                    COP_EQ => format!("t2_eq_packed(ctx, {au}, {bu})"),
+                                    COP_NE => format!("(t2_eq_packed(ctx, {au}, {bu}) ^ 1LL)"),
+                                    _ => format!("t2_cmp_packed(ctx, {au}, {bu}, {cop})"),
+                                }
+                            };
+                            let (e0, e1) = (cmp_expr(c0, r0, r1), cmp_expr(c1, r1, r2));
+                            let _ = writeln!(out, "        {{ uint64_t _res = VAL_FALSE; int64_t _c0 = {e0}; if (UNLIKELY(_c0 < 0)) {bs} op += (_c0 >> 1); if (_c0 & 1) {{ int64_t _c1 = {e1}; if (UNLIKELY(_c1 < 0)) {bs} op += (_c1 >> 1); if (_c1 & 1) _res = VAL_TRUE; }}");
+                            emit_set_u64(out, pc, dst, "_res", &bs);
+                            let _ = writeln!(out, "        }}");
+                            if (dst as usize) < nregs { bb_ro_dir[dst as usize] = u32::MAX; }
+                            pc += 1;
+                        }
+                        FInst::CmpJumpFirst(ra, rb, dst_tmp, code, els) => {
+                            let cop = code & 0x7f;
+                            let inv = (code & 0x80) != 0;
+                            let fused_cj = !inv && pc + 1 < end_pc && !is_tgt[pc + 1]
+                                && matches!(finsts[pc + 1], FInst::CondJumpFirst(r, _, false) if r == dst_tmp);
+                            let rau = reg_u64(ra); let rbu = reg_u64(rb);
+                            if fused_cj && cop == COP_NOT_IN && pc + 3 < end_pc && !is_tgt[pc + 2] && !is_tgt[pc + 3]
+                                && matches!(finsts[pc + 2], FInst::CheckIndexable(rt) if rt == rb)
+                            {
+                                if let FInst::SetIdx(rt, ri, rr, AUG_EQ) = finsts[pc + 3] {
+                                    if rt == rb && ri == ra {
+                                        let rru = reg_u64(rr);
+                                        let _ = write!(out, "        {{ int64_t _nr = t2_not_in_dict_set_inline(ctx, {rbu}, {rau}, {rru}, cow_uid, cow_gen); if (UNLIKELY(_nr < 0)) {bs} op += (_nr >> 1); if (!(_nr & 1)) ");
+                                        emit_jmp(out, pc, els as usize, &mut bail_pcs, fast_loop);
+                                        let _ = writeln!(out, " }}");
+                                        pc += 4;
+                                        break '_step;
+                                    }
+                                }
+                            }
+                            if fused_cj && cop == COP_IN && pc + 2 < end_pc && !is_tgt[pc + 2] {
+                                if let FInst::GetIdx(gd, rt, ri) = finsts[pc + 2] {
+                                    if rt == rb && ri == ra {
+                                        let _ = write!(out, "        {{ JitValCost _ig = t2_in_dict_get_inline(ctx, {rbu}, {rau}, cow_uid); if (UNLIKELY(_ig.cost < 0)) {bs} op += _ig.cost; if (_ig.val == VAL_UNASSIGNED) ");
+                                        emit_jmp(out, pc, els as usize, &mut bail_pcs, fast_loop);
+                                        let _ = writeln!(out, " else {{");
+                                        emit_set_u64(out, pc + 2, gd, "_ig.val", &bs);
+                                        let _ = writeln!(out, " }} }}");
+                                        if (gd as usize) < nregs { bb_ro_dir[gd as usize] = u32::MAX; }
+                                        pc += 3;
+                                        break '_step;
+                                    }
+                                }
+                            }
+                            let extra_op = if fused_cj { 1 } else { 0 };
+                            if cop <= COP_GE && loop_i64.has(ra) && loop_i64.has(rb) {
+                                let op_s = match cop { COP_EQ => "==", COP_NE => "!=", 2 => "<", 3 => "<=", 4 => ">", _ => ">=" };
+                                if inv {
+                                    let _ = write!(out, "        op += {}; if (i_r{ra} {op_s} i_r{rb}) ", 1 + extra_op);
+                                } else {
+                                    let _ = write!(out, "        op += {}; if (!(i_r{ra} {op_s} i_r{rb})) ", 1 + extra_op);
+                                }
+                                emit_jmp(out, pc, els as usize, &mut bail_pcs, fast_loop);
+                                out.push('\n');
+                            } else if cop <= COP_GE && loop_num.has(ra) && loop_num.has(rb) {
+                                let op_s = match cop { COP_EQ => "==", COP_NE => "!=", 2 => "<", 3 => "<=", 4 => ">", _ => ">=" };
+                                let fa = reg_f64(ra); let fb = reg_f64(rb);
+                                if inv {
+                                    let _ = write!(out, "        op += {}; if ({fa} {op_s} {fb}) ", 1 + extra_op);
+                                } else {
+                                    let _ = write!(out, "        op += {}; if (!({fa} {op_s} {fb})) ", 1 + extra_op);
+                                }
+                                emit_jmp(out, pc, els as usize, &mut bail_pcs, fast_loop);
+                                out.push('\n');
+                            } else if cop <= COP_GE && fast_loop.is_some() {
+                                let op_s = match cop { COP_EQ => "==", COP_NE => "!=", 2 => "<", 3 => "<=", 4 => ">", _ => ">=" };
+                                let cond = if inv { format!("(u2d(_ca) {op_s} u2d(_cb))") } else { format!("!(u2d(_ca) {op_s} u2d(_cb))") };
+                                let _ = write!(out, "        {{ uint64_t _ca = {rau}, _cb = {rbu}; if (UNLIKELY(_ca >= QNAN_BASE || _cb >= QNAN_BASE)) {bs} op += {}; if ({cond}) ", 1 + extra_op);
+                                emit_jmp(out, pc, els as usize, &mut bail_pcs, fast_loop);
+                                let _ = writeln!(out, " }}");
+                            } else if cop == COP_IN || cop == COP_NOT_IN {
+                                let want_jmp = (cop == COP_NOT_IN) ^ inv;
+                                let cond = if want_jmp { "_b" } else { "!_b" };
+                                if hoisted_ro_d8_regs.contains(&rb) && loop_i64.has(ra) {
+                                    let _ = write!(out, "        {{ int _b; if (LIKELY(mp_r{rb}_dp != NULL)) {{ _b = ((uint64_t)i_r{ra} < 256ULL && mp_r{rb}_dp[(size_t)i_r{ra}] != VAL_UNASSIGNED); op += {}; }} else {{ int64_t _ir = t2_in_packed(ctx, {rau}, {rbu}, cow_uid); if (UNLIKELY(_ir < 0)) {bs} op += (_ir >> 1) + {extra_op}; _b = (int)(_ir & 1); }} if ({cond}) ", 1 + extra_op);
+                                } else if hoisted_ro_d8_regs.contains(&rb) && loop_num.has(ra) {
+                                    let _ = write!(out, "        {{ int _b; if (LIKELY(mp_r{rb}_dp != NULL)) {{ int32_t _i = (int32_t)d_r{ra}; _b = ((double)_i == d_r{ra} && (uint32_t)_i < 256U && mp_r{rb}_dp[(uint32_t)_i] != VAL_UNASSIGNED); op += {}; }} else {{ int64_t _ir = t2_in_packed(ctx, {rau}, {rbu}, cow_uid); if (UNLIKELY(_ir < 0)) {bs} op += (_ir >> 1) + {extra_op}; _b = (int)(_ir & 1); }} if ({cond}) ", 1 + extra_op);
+                                } else {
+                                    let _ = write!(out, "        {{ int64_t _ir = t2_in_packed(ctx, {rau}, {rbu}, cow_uid); if (UNLIKELY(_ir < 0)) {bs} op += (_ir >> 1) + {extra_op}; int _b = (int)(_ir & 1); if ({cond}) ");
+                                }
+                                emit_jmp(out, pc, els as usize, &mut bail_pcs, fast_loop);
+                                let _ = writeln!(out, " }}");
+                            } else if cop == COP_EQ || cop == COP_NE {
+                                let want_jmp = (cop == COP_NE) ^ inv;
+                                let cond = if want_jmp { "(_er & 1)" } else { "!(_er & 1)" };
+                                let _ = write!(out, "        {{ int64_t _er = t2_eq_p({rau}, {rbu}); if (UNLIKELY(_er < 0)) {bs} op += (_er >> 1) + {extra_op}; if ({cond}) ");
+                                emit_jmp(out, pc, els as usize, &mut bail_pcs, fast_loop);
+                                let _ = writeln!(out, " }}");
+                            } else {
+                                let cond = if inv { "(_cr & 1)" } else { "!(_cr & 1)" };
+                                let _ = write!(out, "        {{ int64_t _cr = t2_cmp_p({rau}, {rbu}, {cop}); if (UNLIKELY(_cr < 0)) {bs} op += (_cr >> 1) + {extra_op}; if ({cond}) ");
+                                emit_jmp(out, pc, els as usize, &mut bail_pcs, fast_loop);
+                                let _ = writeln!(out, " }}");
+                            }
+                            if !fused_cj {
+                                emit_set_u64(out, pc, dst_tmp, if inv { "VAL_FALSE" } else { "VAL_TRUE" }, &bs);
+                            }
+                            pc += if fused_cj { 2 } else { 1 };
+                        }
+                        FInst::CmpImmJumpFirst(ra, dst_tmp, code, cidx, els) => {
+                            let cop = code & 0x7f;
+                            let inv = (code & 0x80) != 0;
+                            let imm = func.cmp_consts[cidx as usize];
+                            let fused_cj = !inv && pc + 1 < end_pc && !is_tgt[pc + 1]
+                                && matches!(finsts[pc + 1], FInst::CondJumpFirst(r, _, false) if r == dst_tmp);
+                            let extra_op = if fused_cj { 1 } else { 0 };
+                            if loop_i64.has(ra) && imm < QNAN_BASE && f64_to_exact_i64(f64::from_bits(imm)).is_some() {
+                                let iv = f64_to_exact_i64(f64::from_bits(imm)).unwrap();
+                                let op_s = match cop { COP_EQ => "==", COP_NE => "!=", 2 => "<", 3 => "<=", 4 => ">", _ => ">=" };
+                                if inv {
+                                    let _ = write!(out, "        op += {}; if (i_r{ra} {op_s} {iv}LL) ", 1 + extra_op);
+                                } else {
+                                    let _ = write!(out, "        op += {}; if (!(i_r{ra} {op_s} {iv}LL)) ", 1 + extra_op);
+                                }
+                                emit_jmp(out, pc, els as usize, &mut bail_pcs, fast_loop);
+                                out.push('\n');
+                            } else if loop_num.has(ra) && imm < QNAN_BASE {
+                                let op_s = match cop { COP_EQ => "==", COP_NE => "!=", 2 => "<", 3 => "<=", 4 => ">", _ => ">=" };
+                                let fa = reg_f64(ra);
+                                if inv {
+                                    let _ = write!(out, "        op += {}; if ({fa} {op_s} u2d(0x{imm:016x}ULL)) ", 1 + extra_op);
+                                } else {
+                                    let _ = write!(out, "        op += {}; if (!({fa} {op_s} u2d(0x{imm:016x}ULL))) ", 1 + extra_op);
+                                }
+                                emit_jmp(out, pc, els as usize, &mut bail_pcs, fast_loop);
+                                out.push('\n');
+                            } else {
+                                let rau = reg_u64(ra);
+                                if cop == COP_EQ || cop == COP_NE {
+                                    let want_jmp = (cop == COP_NE) ^ inv;
+                                    let cond = if want_jmp { "(_er & 1)" } else { "!(_er & 1)" };
+                                    let _ = write!(out, "        {{ int64_t _er = t2_eq_p({rau}, 0x{imm:016x}ULL); if (UNLIKELY(_er < 0)) {bs} op += (_er >> 1) + {extra_op}; if ({cond}) ");
+                                    emit_jmp(out, pc, els as usize, &mut bail_pcs, fast_loop);
+                                    let _ = writeln!(out, " }}");
+                                } else {
+                                    let cond = if inv { "(_cr & 1)" } else { "!(_cr & 1)" };
+                                    let _ = write!(out, "        {{ int64_t _cr = t2_cmp_p({rau}, 0x{imm:016x}ULL, {cop}); if (UNLIKELY(_cr < 0)) {bs} op += (_cr >> 1) + {extra_op}; if ({cond}) ");
+                                    emit_jmp(out, pc, els as usize, &mut bail_pcs, fast_loop);
+                                    let _ = writeln!(out, " }}");
+                                }
+                            }
+                            if !fused_cj {
+                                emit_set_u64(out, pc, dst_tmp, if inv { "VAL_FALSE" } else { "VAL_TRUE" }, &bs);
+                            }
+                            pc += if fused_cj { 2 } else { 1 };
+                        }
+                        FInst::CondJumpFirst(r, els, inv) => {
+                            if loop_i64.has(r) {
+                                let cmp = if inv { "!= 0LL" } else { "== 0LL" };
+                                let _ = write!(out, "        op += 1; if (i_r{r} {cmp}) ");
+                                emit_jmp(out, pc, els as usize, &mut bail_pcs, fast_loop);
+                                out.push('\n');
+                            } else if loop_num.has(r) {
+                                let cmp = if inv { "!= 0.0" } else { "== 0.0" };
+                                let _ = write!(out, "        op += 1; if (d_r{r} {cmp}) ");
+                                emit_jmp(out, pc, els as usize, &mut bail_pcs, fast_loop);
+                                out.push('\n');
+                            } else {
+                                let cond = if inv { "_tb" } else { "!_tb" };
+                                let _ = write!(out, "        {{ int _tb = t2_truth_fast(ctx, r{r}); if (UNLIKELY(_tb < 0)) {bs} op += 1; if ({cond}) ");
+                                emit_jmp(out, pc, els as usize, &mut bail_pcs, fast_loop);
+                                let _ = writeln!(out, " }}");
+                            }
+                            pc += 1;
+                        }
+                        FInst::JumpIfFalseCharge(r, tgt) => {
+                            if loop_i64.has(r) {
+                                let _ = write!(out, "        if (i_r{r} == 0LL) {{ op += 1; ");
+                                emit_jmp(out, pc, tgt as usize, &mut bail_pcs, fast_loop);
+                                let _ = writeln!(out, " }}");
+                            } else if loop_num.has(r) {
+                                let _ = write!(out, "        if (d_r{r} == 0.0) {{ op += 1; ");
+                                emit_jmp(out, pc, tgt as usize, &mut bail_pcs, fast_loop);
+                                let _ = writeln!(out, " }}");
+                            } else {
+                                let _ = write!(out, "        {{ int _tb = t2_truth_fast(ctx, r{r}); if (UNLIKELY(_tb < 0)) {bs} if (!_tb) {{ op += 1; ");
+                                emit_jmp(out, pc, tgt as usize, &mut bail_pcs, fast_loop);
+                                let _ = writeln!(out, " }} }}");
+                            }
+                            pc += 1;
+                        }
+                        FInst::JumpIfTrueCharge(r, tgt) => {
+                            if loop_i64.has(r) {
+                                let _ = write!(out, "        if (i_r{r} != 0LL) {{ op += 1; ");
+                                emit_jmp(out, pc, tgt as usize, &mut bail_pcs, fast_loop);
+                                let _ = writeln!(out, " }}");
+                            } else if loop_num.has(r) {
+                                let _ = write!(out, "        if (d_r{r} != 0.0) {{ op += 1; ");
+                                emit_jmp(out, pc, tgt as usize, &mut bail_pcs, fast_loop);
+                                let _ = writeln!(out, " }}");
+                            } else {
+                                let _ = write!(out, "        {{ int _tb = t2_truth_fast(ctx, r{r}); if (UNLIKELY(_tb < 0)) {bs} if (_tb) {{ op += 1; ");
+                                emit_jmp(out, pc, tgt as usize, &mut bail_pcs, fast_loop);
+                                let _ = writeln!(out, " }} }}");
+                            }
+                            pc += 1;
+                        }
+                        FInst::IfLit(b, els) => {
+                            let _ = writeln!(out, "        op += 1;");
+                            if !b {
+                                let _ = write!(out, "        ");
+                                emit_jmp(out, pc, els as usize, &mut bail_pcs, fast_loop);
+                                out.push('\n');
+                            }
+                            pc += 1;
+                        }
+                        FInst::Jump(t) | FInst::BrkCont(t) => {
+                            let _ = write!(out, "        ");
+                            emit_jmp(out, pc, t as usize, &mut bail_pcs, fast_loop);
+                            out.push('\n');
+                            pc += 1;
+                        }
+                        FInst::YieldPoint => {
+                            let next_m = if pc + 1 < end_pc { seg_max[pc + 1 - start_pc] } else { 0 };
+                            if fast_loop.is_some() {
+                                let _ = writeln!(out, "        resumes++;");
+                            } else if use_ychk && active_fors[pc - start_pc].is_empty() && pc + 1 < end_pc && active_fors[pc + 1 - start_pc].is_empty() {
+                                let npc = (pc + 1) as u32;
+                                let _ = writeln!(out, "        resumes++;");
+                                let _ = writeln!(out, "        if (UNLIKELY(resumes >= 1000U || (op > target && !T2_EXT_OK(ctx, op, target)))) {{ _y_pc = {npc}U; goto L_yield; }}");
+                            } else if can_yield && has_se_resume && active_fors[pc - start_pc].is_empty() && pc + 1 < end_pc && resume_pcs.contains(&(pc + 1)) {
+                                let npc = (pc + 1) as u32;
+                                let bs_next = mk_bail_str(pc, pc + 1, true, &mut bail_pcs);
+                                let _ = writeln!(out, "        resumes++;");
+                                let _ = writeln!(out, "        if (UNLIKELY(resumes >= 1000U || (op > target && !T2_EXT_OK(ctx, op, target)))) {{ _y_pc = {npc}U; goto L_yield; }}");
+                                if next_m > 0 {
+                                    let _ = writeln!(out, "        if (UNLIKELY(op + {next_m}LL > target && !T2_EXT_OK(ctx, op + {next_m}LL, target))) {bs_next}");
+                                }
+                            } else {
+                                let _ = writeln!(out, "        if (UNLIKELY(resumes >= 999U || (op + {next_m}LL > target && !T2_EXT_OK(ctx, op + {next_m}LL, target)))) {bs}");
+                                let _ = writeln!(out, "        resumes++;");
+                            }
+                            pc += 1;
+                        }
+                        FInst::LoopCond(r, b, e, inv) => {
+                            if loop_i64.has(r) {
+                                let cmp = if inv { "== 0LL" } else { "!= 0LL" };
+                                let _ = write!(out, "        if (i_r{r} {cmp}) ");
+                                emit_jmp(out, pc, b as usize, &mut bail_pcs, fast_loop);
+                                let _ = write!(out, " else ");
+                                emit_jmp(out, pc, e as usize, &mut bail_pcs, fast_loop);
+                                out.push('\n');
+                            } else if loop_num.has(r) {
+                                let cmp = if inv { "== 0.0" } else { "!= 0.0" };
+                                let _ = write!(out, "        if (d_r{r} {cmp}) ");
+                                emit_jmp(out, pc, b as usize, &mut bail_pcs, fast_loop);
+                                let _ = write!(out, " else ");
+                                emit_jmp(out, pc, e as usize, &mut bail_pcs, fast_loop);
+                                out.push('\n');
+                            } else {
+                                let cond = if inv { "!_tb" } else { "_tb" };
+                                let _ = write!(out, "        {{ int _tb = t2_truth_fast(ctx, r{r}); if (UNLIKELY(_tb < 0)) {bs} if ({cond}) ");
+                                emit_jmp(out, pc, b as usize, &mut bail_pcs, fast_loop);
+                                let _ = write!(out, " else ");
+                                emit_jmp(out, pc, e as usize, &mut bail_pcs, fast_loop);
+                                let _ = writeln!(out, " }}");
+                            }
+                            pc += 1;
+                        }
+                        FInst::CmpLoopCond(ra, rb, code, b, e) => {
+                            let cop = code & 0x7f;
+                            let inv = (code & 0x80) != 0;
+                            if cop <= COP_GE && loop_i64.has(ra) && loop_i64.has(rb) {
+                                let op_s = match cop { COP_EQ => "==", COP_NE => "!=", 2 => "<", 3 => "<=", 4 => ">", _ => ">=" };
+                                if inv {
+                                    let _ = write!(out, "        op += 1; if (!(i_r{ra} {op_s} i_r{rb})) ");
+                                } else {
+                                    let _ = write!(out, "        op += 1; if (i_r{ra} {op_s} i_r{rb}) ");
+                                }
+                                emit_jmp(out, pc, b as usize, &mut bail_pcs, fast_loop);
+                                let _ = write!(out, " else ");
+                                emit_jmp(out, pc, e as usize, &mut bail_pcs, fast_loop);
+                                out.push('\n');
+                            } else if cop <= COP_GE && loop_num.has(ra) && loop_num.has(rb) {
+                                let op_s = match cop { COP_EQ => "==", COP_NE => "!=", 2 => "<", 3 => "<=", 4 => ">", _ => ">=" };
+                                let fa = reg_f64(ra); let fb = reg_f64(rb);
+                                if inv {
+                                    let _ = write!(out, "        op += 1; if (!({fa} {op_s} {fb})) ");
+                                } else {
+                                    let _ = write!(out, "        op += 1; if ({fa} {op_s} {fb}) ");
+                                }
+                                emit_jmp(out, pc, b as usize, &mut bail_pcs, fast_loop);
+                                let _ = write!(out, " else ");
+                                emit_jmp(out, pc, e as usize, &mut bail_pcs, fast_loop);
+                                out.push('\n');
+                            } else if cop <= COP_GE && fast_loop.is_some() {
+                                let op_s = match cop { COP_EQ => "==", COP_NE => "!=", 2 => "<", 3 => "<=", 4 => ">", _ => ">=" };
+                                let rau = reg_u64(ra); let rbu = reg_u64(rb);
+                                let cond = if inv { format!("!(u2d(_ca) {op_s} u2d(_cb))") } else { format!("(u2d(_ca) {op_s} u2d(_cb))") };
+                                let _ = write!(out, "        {{ uint64_t _ca = {rau}, _cb = {rbu}; if (UNLIKELY(_ca >= QNAN_BASE || _cb >= QNAN_BASE)) {bs} op += 1; if ({cond}) ");
+                                emit_jmp(out, pc, b as usize, &mut bail_pcs, fast_loop);
+                                let _ = write!(out, " else ");
+                                emit_jmp(out, pc, e as usize, &mut bail_pcs, fast_loop);
+                                let _ = writeln!(out, " }}");
+                            } else {
+                                let rau = reg_u64(ra); let rbu = reg_u64(rb);
+                                if cop == COP_IN || cop == COP_NOT_IN {
+                                    let want_b = (cop == COP_IN) ^ inv;
+                                    let cond = if want_b { "(_ir & 1)" } else { "!(_ir & 1)" };
+                                    let _ = write!(out, "        {{ int64_t _ir = t2_in_packed(ctx, {rau}, {rbu}, cow_uid); if (UNLIKELY(_ir < 0)) {bs} op += (_ir >> 1); if ({cond}) ");
+                                } else if cop == COP_EQ || cop == COP_NE {
+                                    let want_b = (cop == COP_EQ) ^ inv;
+                                    let cond = if want_b { "(_er & 1)" } else { "!(_er & 1)" };
+                                    let _ = write!(out, "        {{ int64_t _er = t2_eq_p({rau}, {rbu}); if (UNLIKELY(_er < 0)) {bs} op += (_er >> 1); if ({cond}) ");
+                                } else {
+                                    let cond = if inv { "!(_cr & 1)" } else { "(_cr & 1)" };
+                                    let _ = write!(out, "        {{ int64_t _cr = t2_cmp_p({rau}, {rbu}, {cop}); if (UNLIKELY(_cr < 0)) {bs} op += (_cr >> 1); if ({cond}) ");
+                                }
+                                emit_jmp(out, pc, b as usize, &mut bail_pcs, fast_loop);
+                                let _ = write!(out, " else ");
+                                emit_jmp(out, pc, e as usize, &mut bail_pcs, fast_loop);
+                                let _ = writeln!(out, " }}");
+                            }
+                            pc += 1;
+                        }
+                        FInst::CmpImmLoopCond(ra, code, cidx, b, e) => {
+                            let cop = code & 0x7f;
+                            let inv = (code & 0x80) != 0;
+                            let imm = func.cmp_consts[cidx as usize];
+                            if loop_i64.has(ra) && imm < QNAN_BASE && f64_to_exact_i64(f64::from_bits(imm)).is_some() {
+                                let iv = f64_to_exact_i64(f64::from_bits(imm)).unwrap();
+                                let op_s = match cop { COP_EQ => "==", COP_NE => "!=", 2 => "<", 3 => "<=", 4 => ">", _ => ">=" };
+                                if inv {
+                                    let _ = write!(out, "        op += 1; if (!(i_r{ra} {op_s} {iv}LL)) ");
+                                } else {
+                                    let _ = write!(out, "        op += 1; if (i_r{ra} {op_s} {iv}LL) ");
+                                }
+                                emit_jmp(out, pc, b as usize, &mut bail_pcs, fast_loop);
+                                let _ = write!(out, " else ");
+                                emit_jmp(out, pc, e as usize, &mut bail_pcs, fast_loop);
+                                out.push('\n');
+                            } else if loop_num.has(ra) && imm < QNAN_BASE {
+                                let op_s = match cop { COP_EQ => "==", COP_NE => "!=", 2 => "<", 3 => "<=", 4 => ">", _ => ">=" };
+                                let fa = reg_f64(ra);
+                                if inv {
+                                    let _ = write!(out, "        op += 1; if (!({fa} {op_s} u2d(0x{imm:016x}ULL))) ");
+                                } else {
+                                    let _ = write!(out, "        op += 1; if ({fa} {op_s} u2d(0x{imm:016x}ULL)) ");
+                                }
+                                emit_jmp(out, pc, b as usize, &mut bail_pcs, fast_loop);
+                                let _ = write!(out, " else ");
+                                emit_jmp(out, pc, e as usize, &mut bail_pcs, fast_loop);
+                                out.push('\n');
+                            } else {
+                                let rau = reg_u64(ra);
+                                if cop == COP_EQ || cop == COP_NE {
+                                    let want_b = (cop == COP_EQ) ^ inv;
+                                    let cond = if want_b { "(_er & 1)" } else { "!(_er & 1)" };
+                                    let _ = write!(out, "        {{ int64_t _er = t2_eq_p({rau}, 0x{imm:016x}ULL); if (UNLIKELY(_er < 0)) {bs} op += (_er >> 1); if ({cond}) ");
+                                } else {
+                                    let cond = if inv { "!(_cr & 1)" } else { "(_cr & 1)" };
+                                    let _ = write!(out, "        {{ int64_t _cr = t2_cmp_p({rau}, 0x{imm:016x}ULL, {cop}); if (UNLIKELY(_cr < 0)) {bs} op += (_cr >> 1); if ({cond}) ");
+                                }
+                                emit_jmp(out, pc, b as usize, &mut bail_pcs, fast_loop);
+                                let _ = write!(out, " else ");
+                                emit_jmp(out, pc, e as usize, &mut bail_pcs, fast_loop);
+                                let _ = writeln!(out, " }}");
+                            }
+                            pc += 1;
+                        }
+                        FInst::GetIdx(dst, rt, ri) => {
+                            let rtu = reg_u64(rt);
+                            let riu = reg_u64(ri);
+                            let dir_gid = {
+                                let sg = getidx_dir_gid[pc - start_pc];
+                                if sg != u32::MAX { sg } else { bb_ro_dir.get(rt as usize).copied().unwrap_or(u32::MAX) }
+                            };
+                            if dir_gid != u32::MAX {
+                                if let Some(tbl) = ro_const_dir_dict.get(dir_gid as usize).copied().flatten() {
+                                    let has_unass = tbl.iter().any(|&v| v == VAL_UNASSIGNED);
+                                    let _ = writeln!(out, "        {{ static const uint64_t _rd[4] = {{ 0x{:016x}ULL, 0x{:016x}ULL, 0x{:016x}ULL, 0x{:016x}ULL }}; uint64_t _dk = ({riu}) - IMM_DIR; if (UNLIKELY(_dk >= 4ULL)) {bs} uint64_t _gv = _rd[_dk];", tbl[0], tbl[1], tbl[2], tbl[3]);
+                                    if has_unass { let _ = writeln!(out, "          if (UNLIKELY(_gv == VAL_UNASSIGNED)) {bs}"); }
+                                    emit_set_u64(out, pc, dst, "_gv", &bs);
+                                    let _ = writeln!(out, "          op += 1; }}");
+                                    if (dst as usize) < nregs { bb_ro_dir[dst as usize] = u32::MAX; }
+                                    pc += 1;
+                                    break '_step;
+                                } else if hoisted_dir_gids.contains(&dir_gid) {
+                                    let _ = writeln!(out, "        {{ uint64_t _gv; uint64_t _dk = ({riu}) - IMM_DIR;");
+                                    let _ = writeln!(out, "          if (LIKELY(_dk < 4ULL && (_gv = dl_g{dir_gid}[_dk]) != VAL_UNASSIGNED)) {{}} else {bs}");
+                                    emit_set_u64(out, pc, dst, "_gv", &bs);
+                                    let _ = writeln!(out, "          op += 1; }}");
+                                    if (dst as usize) < nregs { bb_ro_dir[dst as usize] = u32::MAX; }
+                                    pc += 1;
+                                    break '_step;
+                                }
+                            }
+                            let _ = writeln!(out, "        {{ uint64_t _gv; int64_t _xc = 0;");
+                            if sl_list_regs.contains(&rt) && loop_i64.has(ri) {
+                                let _ = writeln!(out, "          if (LIKELY(sl_r{rt}_init && (uint64_t)i_r{ri} < sl_r{rt}_len)) {{ _gv = sl_r{rt}_buf[(size_t)i_r{ri}]; }} else {bs}");
+                            } else if sl_list_regs.contains(&rt) && loop_num.has(ri) {
+                                let _ = writeln!(out, "          int32_t _idx = (int32_t)d_r{ri}; if (LIKELY(sl_r{rt}_init && (double)_idx == d_r{ri} && (uint32_t)_idx < sl_r{rt}_len)) {{ _gv = sl_r{rt}_buf[(uint32_t)_idx]; }} else {bs}");
+                            } else if sl_list_regs.contains(&rt) {
+                                let _ = writeln!(out, "          if (LIKELY(sl_r{rt}_init && (int64_t)r{ri} >= 0 && r{ri} < QNAN_BASE)) {{ double _di = u2d(r{ri}); int32_t _idx = (int32_t)_di; if (LIKELY((double)_idx == _di && (uint32_t)_idx < sl_r{rt}_len)) _gv = sl_r{rt}_buf[(uint32_t)_idx]; else {bs} }} else {bs}");
+                            } else if nh_list_regs.contains(&rt) && loop_i64.has(ri) {
+                                let _ = writeln!(out, "          if (LIKELY((uint64_t)i_r{ri} < lp_r{rt}_n)) {{ _gv = lp_r{rt}_p[(size_t)i_r{ri}]; }} else {bs}");
+                            } else if nh_list_regs.contains(&rt) && loop_num.has(ri) {
+                                let _ = writeln!(out, "          int32_t _idx = (int32_t)d_r{ri}; if (LIKELY((double)_idx == d_r{ri} && (uint32_t)_idx < lp_r{rt}_n)) {{ _gv = lp_r{rt}_p[(uint32_t)_idx]; }} else {bs}");
+                            } else if nh_list_regs.contains(&rt) {
+                                let _ = writeln!(out, "          if (LIKELY((int64_t)r{ri} >= 0 && r{ri} < QNAN_BASE)) {{ double _di = u2d(r{ri}); int32_t _idx = (int32_t)_di; if (LIKELY((double)_idx == _di && (uint32_t)_idx < lp_r{rt}_n)) _gv = lp_r{rt}_p[(uint32_t)_idx]; else {bs} }} else {bs}");
+                            } else if hoisted_list_regs.contains(&rt) && loop_i64.has(ri) {
+                                let inc_s = if loop_num.has(dst) { String::new() } else { format!(" if (UNLIKELY(!lp_r{rt}_nh)) val_inc_c(ctx, _gv);") };
+                                let _ = writeln!(out, "          if (LIKELY(lp_r{rt}_p != NULL && (uint64_t)i_r{ri} < lp_r{rt}_n)) {{ _gv = lp_r{rt}_p[(size_t)i_r{ri}];{inc_s} }} else {{ JitValCost _fb = t2_getidx_fb(ctx, {rtu}, {riu}); _gv = _fb.val; _xc = _fb.cost; if (UNLIKELY(_gv == VAL_UNASSIGNED)) {bs} }}");
+                            } else if hoisted_list_regs.contains(&rt) && loop_num.has(ri) {
+                                let inc_s = if loop_num.has(dst) { String::new() } else { format!(" if (UNLIKELY(!lp_r{rt}_nh)) val_inc_c(ctx, _gv);") };
+                                let _ = writeln!(out, "          int32_t _idx = (int32_t)d_r{ri}; if (LIKELY(lp_r{rt}_p != NULL && (double)_idx == d_r{ri} && (uint32_t)_idx < lp_r{rt}_n)) {{ _gv = lp_r{rt}_p[(uint32_t)_idx];{inc_s} }} else {{ JitValCost _fb = t2_getidx_fb(ctx, {rtu}, {riu}); _gv = _fb.val; _xc = _fb.cost; if (UNLIKELY(_gv == VAL_UNASSIGNED)) {bs} }}");
+                            } else if hoisted_list_regs.contains(&rt) {
+                                let inc_s = if loop_num.has(dst) { String::new() } else { format!(" if (UNLIKELY(!lp_r{rt}_nh)) val_inc_c(ctx, _gv);") };
+                                let _ = writeln!(out, "          if (LIKELY(lp_r{rt}_p != NULL && (int64_t)r{ri} >= 0 && r{ri} < QNAN_BASE)) {{ double _di = u2d(r{ri}); int32_t _idx = (int32_t)_di; if (LIKELY((double)_idx == _di && (uint32_t)_idx < lp_r{rt}_n)) {{ _gv = lp_r{rt}_p[(uint32_t)_idx];{inc_s} }} else {{ JitValCost _fb = t2_getidx_fb(ctx, {rtu}, {riu}); _gv = _fb.val; _xc = _fb.cost; if (UNLIKELY(_gv == VAL_UNASSIGNED)) {bs} }} }} else {{ JitValCost _fb = t2_getidx_fb(ctx, {rtu}, {riu}); _gv = _fb.val; _xc = _fb.cost; if (UNLIKELY(_gv == VAL_UNASSIGNED)) {bs} }}");
+                            } else if wl_list_regs.contains(&rt) && loop_i64.has(ri) {
+                                let nn_s = if fl_wl_nn.contains(&rt) { "" } else { &format!("wl_r{rt} != NULL && ") };
+                                let nh_s = if fl_wl_nh.contains(&rt) { "" } else { &format!("(wl_r{rt}->flags & LIST_HAS_HEAP) == 0 && ") };
+                                let _ = writeln!(out, "          if (LIKELY({nn_s}{nh_s}(uint64_t)i_r{ri} < wl_r{rt}->data.len)) {{ _gv = wl_r{rt}->data.ptr[(size_t)i_r{ri}]; }} else {bs}");
+                            } else if wl_list_regs.contains(&rt) && loop_num.has(ri) {
+                                let nn_s = if fl_wl_nn.contains(&rt) { "" } else { &format!("wl_r{rt} != NULL && ") };
+                                let nh_s = if fl_wl_nh.contains(&rt) { "" } else { &format!("(wl_r{rt}->flags & LIST_HAS_HEAP) == 0 && ") };
+                                let _ = writeln!(out, "          int32_t _idx = (int32_t)d_r{ri}; if (LIKELY({nn_s}{nh_s}(double)_idx == d_r{ri} && (uint32_t)_idx < wl_r{rt}->data.len)) {{ _gv = wl_r{rt}->data.ptr[(uint32_t)_idx]; }} else {bs}");
+                            } else if hoisted_ro_d8_regs.contains(&rt) {
+                                let _ = writeln!(out, "          uint64_t _ik = {riu}; if (LIKELY(mp_r{rt}_dp != NULL && _ik < QNAN_BASE && (_ik >> 48) <= 0x406fULL)) {{ double _di = u2d(_ik); int32_t _idx = (int32_t)_di; uint64_t _dv; if (LIKELY((double)_idx == _di && (_dv = mp_r{rt}_dp[(uint32_t)_idx]) != VAL_UNASSIGNED)) {{ _gv = _dv; val_inc_c(ctx, _gv); }} else {{ JitValCost _fb = t2_getidx_fb(ctx, {rtu}, _ik); _gv = _fb.val; _xc = _fb.cost; if (UNLIKELY(_gv == VAL_UNASSIGNED)) {bs} }} }} else {{ JitValCost _fb = t2_getidx_fb(ctx, {rtu}, _ik); _gv = _fb.val; _xc = _fb.cost; if (UNLIKELY(_gv == VAL_UNASSIGNED)) {bs} }}");
+                            } else {
+                                let _ = writeln!(out, "          JitValCost _gr = t2_getidx_fast(ctx, {rtu}, {riu}, cow_uid); _gv = _gr.val; _xc = _gr.cost; if (UNLIKELY(_gv == VAL_UNASSIGNED)) {bs}");
+                            }
+                            emit_set_u64(out, pc, dst, "_gv", &bs);
+                            let _ = writeln!(out, "          op += 1 + _xc; }}");
+                            if (dst as usize) < nregs { bb_ro_dir[dst as usize] = u32::MAX; }
+                            pc += 1;
+                        }
+                        FInst::GetIdxImm(dst, rt, idx) => {
+                            let rtu = reg_u64(rt);
+                            let _ = writeln!(out, "        {{ uint64_t _gv, _tv = {rtu};");
+                            let _ = writeln!(out, "          if (LIKELY((_tv >> 48) == 0xfff9U)) {{ const FList *_l = (const FList *)(uintptr_t)(_tv & PTR_MASK); int64_t _ii = {idx}LL; if (LIKELY((!_l->cow || _l->owner == cow_uid) && (uint64_t)_ii < _l->data.len)) {{ _gv = _l->data.ptr[(size_t)_ii]; val_inc_c(ctx, _gv); }} else _gv = H.seq_get_fast(ctx, _tv, d2u_finite((double)({idx}))); }} else if ((_tv >> 48) == 0xfffaU) {{ const FTuple *_tp = (const FTuple *)(uintptr_t)(_tv & PTR_MASK); if (LIKELY({idx}U < (_tp->len & TUP_LEN_MASK))) {{ _gv = ((const uint64_t *)((const uint8_t *)_tp + 8))[{idx}U]; val_inc_c(ctx, _gv); }} else _gv = H.seq_get_fast(ctx, _tv, d2u_finite((double)({idx}))); }} else _gv = H.seq_get_fast(ctx, _tv, d2u_finite((double)({idx})));");
+                            let _ = writeln!(out, "          if (UNLIKELY(_gv == VAL_UNASSIGNED)) {bs}");
+                            emit_set_u64(out, pc, dst, "_gv", &bs);
+                            let _ = writeln!(out, "          op += 1; }}");
+                            if (dst as usize) < nregs { bb_ro_dir[dst as usize] = u32::MAX; }
+                            pc += 1;
+                        }
+                        FInst::SetIdx(rt, ri, rr, aug) => {
+                            let rtu = reg_u64(rt); let riu = reg_u64(ri); let rru = reg_u64(rr);
+                            if aug == AUG_EQ {
+                                let _ = writeln!(out, "        {{ int64_t _sc = t2_setidx_eq_fast(ctx, {rtu}, {riu}, {rru}, cow_uid, cow_gen); if (UNLIKELY(_sc <= 0)) {bs} op += _sc; }}");
+                            } else {
+                                let _ = writeln!(out, "        {{ int64_t _sc = t2_setidx_aug_fast(ctx, {rtu}, {riu}, {rru}, {aug}U, cow_uid, cow_gen); if (UNLIKELY(_sc <= 0)) {bs} op += _sc; }}");
+                            }
+                            pc += 1;
+                        }
+                        FInst::MkTuple(dst, start, count) => {
+                            if count == 2 {
+                                let _ = writeln!(out, "        {{ uint64_t _tv = t2_mk_tuple2_fast(ctx, {}, {});", reg_u64(start), reg_u64(start + 1));
+                            } else if count == 3 {
+                                let _ = writeln!(out, "        {{ uint64_t _tv = t2_mk_tuple3_fast(ctx, {}, {}, {});", reg_u64(start), reg_u64(start + 1), reg_u64(start + 2));
+                            } else if count == 4 {
+                                let _ = writeln!(out, "        {{ uint64_t _tv = H.mk_tuple4(ctx, {}, {}, {}, {});", reg_u64(start), reg_u64(start + 1), reg_u64(start + 2), reg_u64(start + 3));
+                            } else {
+                                if !direct_regs {
+                                    for k in 0..count {
+                                        let rk = start + k;
+                                        let _ = writeln!(out, "        regs[{rk}] = {};", reg_u64(rk));
+                                    }
+                                }
+                                let _ = writeln!(out, "        {{ uint64_t _tv = H.mk_tuple_n(ctx, {start}U, {count}U);");
+                            }
+                            emit_set_u64(out, pc, dst, "_tv", &bs);
+                            let _ = writeln!(out, "          op += 1; }}");
+                            if (dst as usize) < nregs { bb_ro_dir[dst as usize] = u32::MAX; }
+                            pc += 1;
+                        }
+                        FInst::MkList(dst, start, count) => {
+                            let cost = (count as i64).max(1);
+                            let fused_lid = mklist_fused_dsts.iter().find(|&&(mp, _)| mp == pc).map(|&(_, lid)| lid);
+                            let eff_dst = fused_lid.unwrap_or(dst);
+                            if count == 0 && sl_list_regs.contains(&eff_dst) {
+                                let _ = writeln!(out, "        sl_r{eff_dst}_len = 0; sl_r{eff_dst}_init = 1; op += 1;");
+                            } else if count == 0 {
+                                let _ = writeln!(out, "        {{ uint64_t _lv = t2_mk_list0_inline(ctx, cow_uid, cow_gen);");
+                                emit_set_u64(out, pc, eff_dst, "_lv", &bs);
+                                if wl_list_regs.contains(&eff_dst) {
+                                    let _ = writeln!(out, "          wl_r{eff_dst} = (FList *)(uintptr_t)(_lv & PTR_MASK);");
+                                }
+                                let _ = writeln!(out, "          op += 1; }}");
+                            } else {
+                                if !direct_regs {
+                                    for k in 0..count {
+                                        let rk = start + k;
+                                        let _ = writeln!(out, "        regs[{rk}] = {};", reg_u64(rk));
+                                    }
+                                }
+                                let _ = writeln!(out, "        {{ uint64_t _lv = H.mk_list(ctx, {start}U, {count}U);");
+                                emit_set_u64(out, pc, eff_dst, "_lv", &bs);
+                                if wl_list_regs.contains(&eff_dst) {
+                                    let _ = writeln!(out, "          wl_r{eff_dst} = (FList *)(uintptr_t)(_lv & PTR_MASK);");
+                                }
+                                let _ = writeln!(out, "          op += {cost}; }}");
+                            }
+                            if (eff_dst as usize) < nregs { bb_ro_dir[eff_dst as usize] = u32::MAX; }
+                            pc += if fused_lid.is_some() { 2 } else { 1 };
+                        }
+                        FInst::MkDict(dst, start, npairs) => {
+                            let _ = writeln!(out, "        {{ uint64_t _mv = H.mk_map_empty(ctx, 0U);");
+                            for k in 0..npairs {
+                                let rk = reg_u64(start + k * 2);
+                                let rv_e = reg_u64(start + k * 2 + 1);
+                                let _ = writeln!(out, "          {{ uint64_t _mk = {rk}; if (UNLIKELY(_mk >= HEAP_BASE)) {{ val_dec_c(ctx, _mv); {bs} }} int64_t _dc = H.dict_set_eq(ctx, _mv, _mk, {rv_e}); if (UNLIKELY(_dc <= 0)) {{ val_dec_c(ctx, _mv); {bs} }} }}");
+                            }
+                            let _ = writeln!(out, "          size_t _mlen = *(const size_t *)((const uint8_t *)(uintptr_t)(_mv & PTR_MASK) + OFF_MAP_LIVE_LEN); op += 1 + (int64_t)_mlen;");
+                            emit_set_u64(out, pc, dst, "_mv", &bs);
+                            let _ = writeln!(out, "        }}");
+                            if (dst as usize) < nregs { bb_ro_dir[dst as usize] = u32::MAX; }
+                            pc += 1;
+                        }
+                        FInst::Unpack2(src, da, db) => {
+                            let su = reg_u64(src);
+                            let _ = writeln!(out, "        {{ uint64_t _ua, _ub; int _ur = t2_unpack2_fast(ctx, {su}, &_ua, &_ub); if (UNLIKELY(_ur == 0)) {bs}");
+                            emit_set_u64(out, pc, da, "_ua", &bs);
+                            emit_set_u64(out, pc, db, "_ub", &bs);
+                            let _ = writeln!(out, "          if (UNLIKELY(_ur == 2)) op += 1; }}");
+                            if (da as usize) < nregs { bb_ro_dir[da as usize] = u32::MAX; }
+                            if (db as usize) < nregs { bb_ro_dir[db as usize] = u32::MAX; }
+                            pc += 1;
+                        }
+                        FInst::Unpack(src, ds, cnt) => {
+                            let su = reg_u64(src);
+                            let c = cnt as usize;
+                            let target_regs: Vec<u16> = if let Some(ref locs) = fused_unpack_locs[pc - start_pc] {
+                                locs.clone()
+                            } else {
+                                (0..c).map(|k| ds + k as u16).collect()
+                            };
+                            let _ = writeln!(out, "        {{ uint64_t _us = {su}; const uint64_t *_uel = NULL; int _u_cost = 0;");
+                            let _ = writeln!(out, "          if (LIKELY((_us >> 48) == 0xfffaU)) {{ const FTuple *_tp = (const FTuple *)(uintptr_t)(_us & PTR_MASK); if (UNLIKELY((_tp->len & TUP_LEN_MASK) != {c}U)) {bs} _uel = (const uint64_t *)((const uint8_t *)_tp + 8); }}");
+                            let _ = writeln!(out, "          else if ((_us >> 48) == 0xfff9U) {{ const FList *_l = (const FList *)(uintptr_t)(_us & PTR_MASK); if (UNLIKELY((_l->cow && _l->owner != cow_uid) || _l->data.len != {c}U)) {bs} _uel = _l->data.ptr; _u_cost = 1; }}");
+                            let _ = writeln!(out, "          else {bs}");
+                            let _ = writeln!(out, "          val_inc_c(ctx, _us);");
+                            let after_u_pc = if fused_unpack_locs[pc - start_pc].is_some() { pc + 1 + c } else { pc + 1 };
+                            for (k, &dr) in target_regs.iter().enumerate() {
+                                if loop_nh.has(dr) || in_nh[after_u_pc].has(dr) {
+                                    let _ = writeln!(out, "          r{dr} = _uel[{k}U];");
+                                } else {
+                                    let _ = writeln!(out, "          {{ uint64_t _uv = _uel[{k}U]; val_inc_c(ctx, _uv); val_set_r(ctx, r{dr}, _uv); }}");
+                                }
+                                if (dr as usize) < nregs { bb_ro_dir[dr as usize] = u32::MAX; }
+                            }
+                            let _ = writeln!(out, "          val_dec_c(ctx, _us); if (UNLIKELY(_u_cost)) op += 1; }}");
+                            pc += if fused_unpack_locs[pc - start_pc].is_some() { 1 + c } else { 1 };
+                        }
+                        FInst::CallBuiltin(dst, bidx, arg_start, argc, gate_tag) => {
+                            let next_pc = (pc + 1) as u32;
+                            let can_direct_se = has_se_resume && active_fors[pc - start_pc].is_empty() && (next_pc as usize) < end_pc;
+                            let pr_ok = if gate_tag == 0 {
+                                "1"
+                            } else {
+                                "(ctx->pass_rec == 0 || *ctx->cell_cur_bad_ptr != 0)"
+                            };
+                            let mk_se_fb = |se_pack_expr: &str, cond_expr: Option<&str>| -> String {
+                                if !can_direct_se {
+                                    bs.clone()
+                                } else if let Some(c) = cond_expr {
+                                    format!("{{ if (LIKELY({pr_ok} && ({c}))) {{ _se_pack = ({se_pack_expr}); _se_npc = {next_pc}U; _se_dst = {dst}U; goto L_se_exit; }} {bs} }}")
+                                } else {
+                                    format!("{{ if (LIKELY({pr_ok})) {{ _se_pack = ({se_pack_expr}); _se_npc = {next_pc}U; _se_dst = {dst}U; goto L_se_exit; }} {bs} }}")
+                                }
+                            };
+                            if is_read_se_builtin(bidx, argc) {
+                                let _ = writeln!(out, "        {{ uint64_t _rv = VAL_NONE;");
+                                match (bidx, argc) {
+                                    (B_GET_POS_X, 0) | (B_GET_POS_Y, 0) => {
+                                        let xy_off = if bidx == B_GET_POS_X { 0 } else { 4 };
+                                        let se_fb = mk_se_fb(if bidx == B_GET_POS_X { "SE_GET_POS_X" } else { "SE_GET_POS_Y" }, None);
+                                        let _ = writeln!(out, "          if (UNLIKELY(!t2_read_can_inline(ctx, op, target))) {se_fb}");
+                                        let _ = writeln!(out, "          size_t _di = *(const size_t *)(ctx->drone + OFF_DRONE_ID); if (UNLIKELY(_di >= 64U)) {se_fb}");
+                                        let _ = writeln!(out, "          int32_t _c = *(const int32_t *)(ctx->shared->sim + OFF_SIM_DRONE_XY + _di * 8U + {xy_off});");
+                                        let _ = writeln!(out, "          _rv = d2u_finite((double)_c); t2_commit_read1(ctx, &op, &resumes);");
+                                    }
+                                    (B_GET_WORLD_SIZE, 0) => {
+                                        let se_fb = mk_se_fb("SE_GET_WORLD_SIZE", None);
+                                        let _ = writeln!(out, "          if (UNLIKELY(!t2_read_can_inline(ctx, op, target))) {se_fb}");
+                                        let _ = writeln!(out, "          _rv = d2u_finite((double)(*(const int32_t *)(ctx->shared->sim + OFF_SIM_WY))); t2_commit_read1(ctx, &op, &resumes);");
+                                    }
+                                    (B_NUM_DRONES, 0) => {
+                                        let se_fb = mk_se_fb("SE_NUM_DRONES", None);
+                                        let _ = writeln!(out, "          if (UNLIKELY(!t2_read_can_inline(ctx, op, target))) {se_fb}");
+                                        let _ = writeln!(out, "          _rv = d2u_finite((double)ctx->active_count); t2_commit_read1(ctx, &op, &resumes);");
+                                    }
+                                    (B_MAX_DRONES, 0) => {
+                                        let se_fb = mk_se_fb("SE_MAX_DRONES", None);
+                                        let _ = writeln!(out, "          if (UNLIKELY(!t2_read_can_inline(ctx, op, target))) {se_fb}");
+                                        let _ = writeln!(out, "          const uint8_t *_sim = ctx->shared->sim;");
+                                        let _ = writeln!(out, "          if (LIKELY(CAN_FAST_MD && *(const uint32_t *)(_sim + OFF_SIM_MDO_TAG) == MDO_NONE_TAG)) {{ uint32_t _ul = *(const uint32_t *)(_sim + OFF_SIM_UNLOCK_FAST + 36); if (LIKELY(_ul <= 30U)) {{ _rv = d2u_finite((double)(1U << _ul)); t2_commit_read1(ctx, &op, &resumes); }} else {se_fb} }} else {{ ctx->op = op; if (UNLIKELY(!H.do_read_inline(ctx, T2_B_MAX_DR, VAL_NONE, &_rv))) {se_fb} op = ctx->op; resumes = 0U; }}");
+                                    }
+                                    (B_CAN_HARVEST, 0) => {
+                                        let se_fb = mk_se_fb("SE_CAN_HARVEST", None);
+                                        let _ = writeln!(out, "          if (UNLIKELY(!t2_read_can_inline(ctx, op, target))) {se_fb}");
+                                        let _ = writeln!(out, "          size_t _di = *(const size_t *)(ctx->drone + OFF_DRONE_ID); if (UNLIKELY(_di >= 64U)) {se_fb}");
+                                        let _ = writeln!(out, "          int32_t _cx, _cy; const uint8_t *_cell = t2_sim_dir_cell(ctx->shared->sim, _di, VAL_NONE, &_cx, &_cy);");
+                                        let _ = writeln!(out, "          _rv = VAL_FALSE | (uint64_t)(_cell[23] & CELL_HARVESTABLE); t2_commit_read1(ctx, &op, &resumes);");
+                                    }
+                                    (B_GET_WATER, 0) => {
+                                        let se_fb = mk_se_fb("SE_GET_WATER", None);
+                                        let _ = writeln!(out, "          if (UNLIKELY(!t2_read_can_inline(ctx, op, target))) {se_fb}");
+                                        let _ = writeln!(out, "          size_t _di = *(const size_t *)(ctx->drone + OFF_DRONE_ID); if (UNLIKELY(_di >= 64U)) {se_fb}");
+                                        let _ = writeln!(out, "          int32_t _cx, _cy; const uint8_t *_cell = t2_sim_dir_cell(ctx->shared->sim, _di, VAL_NONE, &_cx, &_cy);");
+                                        let _ = writeln!(out, "          _rv = *(const uint64_t *)(_cell + 8); t2_commit_read1(ctx, &op, &resumes);");
+                                    }
+                                    (B_GET_ENTITY_TYPE, 0 | 1) => {
+                                        let d_expr = if argc == 0 { "VAL_NONE".to_string() } else { reg_u64(arg_start) };
+                                        let _ = writeln!(out, "          uint64_t _da = {d_expr};");
+                                        let se_fb = if argc == 0 {
+                                            mk_se_fb("SE_GET_ENTITY | (255U << 8)", None)
+                                        } else {
+                                            mk_se_fb("SE_GET_ENTITY | ((_da == VAL_NONE ? 255U : (uint32_t)(_da - IMM_DIR)) << 8)", Some("_da == VAL_NONE || (_da - IMM_DIR) < 4ULL"))
+                                        };
+                                        let _ = writeln!(out, "          if (UNLIKELY(!t2_read_can_inline(ctx, op, target))) {se_fb}");
+                                        let _ = writeln!(out, "          size_t _di = *(const size_t *)(ctx->drone + OFF_DRONE_ID); if (UNLIKELY(_di >= 64U)) {se_fb}");
+                                        let _ = writeln!(out, "          int32_t _cx, _cy; const uint8_t *_cell = t2_sim_dir_cell(ctx->shared->sim, _di, _da, &_cx, &_cy); if (UNLIKELY(_cell == NULL)) {bs}");
+                                        let _ = writeln!(out, "          uint8_t _so = _cell[22]; _rv = _so ? (IMM_ENT_BASE | (uint64_t)(_so - 1U)) : VAL_NONE; t2_commit_read1(ctx, &op, &resumes);");
+                                    }
+                                    (B_GET_GROUND_TYPE, 0 | 1) => {
+                                        let d_expr = if argc == 0 { "VAL_NONE".to_string() } else { reg_u64(arg_start) };
+                                        let _ = writeln!(out, "          uint64_t _da = {d_expr};");
+                                        let se_fb = if argc == 0 {
+                                            mk_se_fb("SE_GET_GROUND | (255U << 8)", None)
+                                        } else {
+                                            mk_se_fb("SE_GET_GROUND | ((_da == VAL_NONE ? 255U : (uint32_t)(_da - IMM_DIR)) << 8)", Some("_da == VAL_NONE || (_da - IMM_DIR) < 4ULL"))
+                                        };
+                                        let _ = writeln!(out, "          if (UNLIKELY(!t2_read_can_inline(ctx, op, target))) {se_fb}");
+                                        let _ = writeln!(out, "          size_t _di = *(const size_t *)(ctx->drone + OFF_DRONE_ID); if (UNLIKELY(_di >= 64U)) {se_fb}");
+                                        let _ = writeln!(out, "          int32_t _cx, _cy; const uint8_t *_cell = t2_sim_dir_cell(ctx->shared->sim, _di, _da, &_cx, &_cy); if (UNLIKELY(_cell == NULL)) {bs}");
+                                        let _ = writeln!(out, "          _rv = IMM_GND_BASE | (uint64_t)_cell[20]; t2_commit_read1(ctx, &op, &resumes);");
+                                    }
+                                    (B_MEASURE, 0 | 1) => {
+                                        let d_expr = if argc == 0 { "VAL_NONE".to_string() } else { reg_u64(arg_start) };
+                                        let _ = writeln!(out, "          uint64_t _da = {d_expr};");
+                                        let se_fb = if argc == 0 {
+                                            mk_se_fb("SE_MEASURE | (255U << 8)", None)
+                                        } else {
+                                            mk_se_fb("SE_MEASURE | ((_da == VAL_NONE ? 255U : (uint32_t)(_da - IMM_DIR)) << 8)", Some("_da == VAL_NONE || (_da - IMM_DIR) < 4ULL"))
+                                        };
+                                        let _ = writeln!(out, "          if (UNLIKELY(!t2_read_measure_inline(ctx, _da, &op, target, &resumes, &_rv))) {se_fb}");
+                                    }
+                                    (B_CAN_MOVE, 1) => {
+                                        let d_expr = reg_u64(arg_start);
+                                        let _ = writeln!(out, "          uint64_t _da = {d_expr};");
+                                        let se_fb = mk_se_fb("SE_CAN_MOVE | ((uint32_t)(_da - IMM_DIR) << 8)", Some("(_da - IMM_DIR) < 4ULL"));
+                                        let _ = writeln!(out, "          if (UNLIKELY(!t2_read_can_move_inline(ctx, _da, &op, target, &resumes, &_rv))) {se_fb}");
+                                    }
+                                    (B_NUM_ITEMS, 1) => {
+                                        let i_expr = reg_u64(arg_start);
+                                        let _ = writeln!(out, "          uint64_t _ii = ({i_expr}) - IMM_ITEM_BASE;");
+                                        let se_fb = mk_se_fb("SE_NUM_ITEMS | ((uint32_t)_ii << 8)", Some("_ii < SIM_N_ITEMS"));
+                                        let _ = writeln!(out, "          if (UNLIKELY(!t2_read_can_inline(ctx, op, target))) {se_fb}");
+                                        let _ = writeln!(out, "          if (UNLIKELY(_ii >= SIM_N_ITEMS)) {bs}");
+                                        let _ = writeln!(out, "          _rv = *(const uint64_t *)(ctx->shared->sim + OFF_SIM_ITEMS + _ii * 8ULL); t2_commit_read1(ctx, &op, &resumes);");
+                                    }
+                                    _ => { let _ = writeln!(out, "          {bs}"); }
+                                }
+                                emit_set_u64(out, pc, dst, "_rv", &bs);
+                                let _ = writeln!(out, "        }}");
+                            } else if is_act_se_builtin(bidx, argc) {
+                                if (next_pc as usize) != start_pc && (next_pc as usize) != end_pc && !bail_pcs.contains(&next_pc) {
+                                    bail_pcs.push(next_pc);
+                                }
+                                let bs_exit = mk_bail_str(pc, 0xFFFF_FFFF, true, &mut bail_pcs);
+                                if static_clear_mask != 0 {
+                                    let _ = writeln!(out, "        ctx->local_static &= ~0x{static_clear_mask:016x}ULL;");
+                                }
+                                let yr_patch = if can_direct_se {
+                                    let rslot = reg_idx * 2 + 1;
+                                    let roff = if reg.n_se > 0 && !reg.allow_multi_drone { 19usize } else { 8usize };
+                                    format!("if (ctx->stop_reason == STOP_YIELD_READY) {{ uintptr_t _rpu = __atomic_load_n(&ctx->shared->t2_loop_ptrs[{rslot}U], __ATOMIC_RELAXED); if (UNLIKELY(_rpu == 0)) {{ _rpu = (uintptr_t)(H.pc_ptr(ctx, {start_pc}U) + {roff}); __atomic_store_n((uintptr_t *)&ctx->shared->t2_loop_ptrs[{rslot}U], _rpu, __ATOMIC_RELAXED); }} ctx->out_resume_ptr = (const uint8_t *)_rpu; }} ")
+                                } else {
+                                    String::new()
+                                };
+                                if bidx == B_MOVE {
+                                    let d_expr = reg_u64(arg_start);
+                                    let se_fb = mk_se_fb("SE_MOVE | ((uint32_t)(_da - IMM_DIR) << 8)", Some("(_da - IMM_DIR) < 4ULL"));
+                                    let _ = writeln!(out, "        {{ uint64_t _da = {d_expr}; uint64_t _mv_r = VAL_FALSE; uint32_t _mc = t2_move_inline(ctx, _da, {next_pc}U, &op, &target, &resumes, &_mv_r);");
+                                    let _ = writeln!(out, "          if (UNLIKELY(_mc != 0U)) {{ if (_mc == 1U) {{");
+                                    emit_set_u64(out, pc, dst, "_mv_r", &bs_exit);
+                                    let _ = writeln!(out, "            {yr_patch}{bs_exit} }} {se_fb} }}");
+                                    emit_set_u64(out, pc, dst, "_mv_r", &bs);
+                                    let _ = writeln!(out, "        }}");
+                                } else {
+                                    let a0_expr = if argc == 1 { reg_u64(arg_start) } else { "VAL_NONE".to_string() };
+                                    let se_fb = match bidx {
+                                        B_HARVEST => mk_se_fb("SE_HARVEST", None),
+                                        B_TILL => mk_se_fb("SE_TILL", None),
+                                        B_SWAP => mk_se_fb("SE_SWAP | ((uint32_t)(_aa - IMM_DIR) << 8)", Some("(_aa - IMM_DIR) < 4ULL")),
+                                        B_PLANT => mk_se_fb("SE_PLANT | ((uint32_t)(_aa - IMM_ENT_BASE) << 8)", Some("(_aa - IMM_ENT_BASE) < SIM_N_ENTS")),
+                                        _ => bs.clone(),
+                                    };
+                                    let _ = writeln!(out, "        {{ uint64_t _aa = {a0_expr}; if (UNLIKELY(ctx->can_inline != 1 || op >= ctx->peer_min || ctx->has_sleepers != 0)) {se_fb}");
+                                    let _ = writeln!(out, "          ctx->op = op; uint64_t _ar = VAL_NONE; uint32_t _ac = H.do_action_inline(ctx, {bidx}U, _aa, {next_pc}U, &_ar);");
+                                    let _ = writeln!(out, "          if (UNLIKELY(_ac == 2U)) {se_fb}");
+                                    let _ = writeln!(out, "          op = ctx->op; target = ctx->target; resumes = 0U;");
+                                    emit_set_u64(out, pc, dst, "_ar", &bs_exit);
+                                    let _ = writeln!(out, "          if (UNLIKELY(_ac == 1U)) {{ {yr_patch}{bs_exit} }} }}");
+                                }
+                            } else {
+                                match (bidx, argc) {
+                                    (B_ABS, 1) => {
+                                        if loop_i64.has(dst) && loop_i64.has(arg_start) {
+                                            let _ = writeln!(out, "        i_r{dst} = (i_r{arg_start} < 0LL) ? -i_r{arg_start} : i_r{arg_start};");
+                                        } else {
+                                            let fa = if loop_num.has(arg_start) { reg_f64(arg_start) } else {
+                                                if !in_num[pc].has(arg_start) { let _ = writeln!(out, "        if (UNLIKELY(r{arg_start} >= QNAN_BASE)) {bs}"); }
+                                                format!("u2d(r{arg_start})")
+                                            };
+                                            emit_set_f64(out, pc, dst, &format!("__builtin_fabs({fa})"), &bs);
+                                        }
+                                        let _ = writeln!(out, "        op += 1;");
+                                    }
+                                    (B_LEN, 1) => {
+                                        if sl_list_regs.contains(&arg_start) {
+                                            let _ = writeln!(out, "        if (UNLIKELY(!sl_r{arg_start}_init)) {bs}");
+                                            if loop_i64.has(dst) {
+                                                let _ = writeln!(out, "        i_r{dst} = (int64_t)sl_r{arg_start}_len;");
+                                            } else {
+                                                emit_set_f64(out, pc, dst, &format!("(double)sl_r{arg_start}_len"), &bs);
+                                            }
+                                            let _ = writeln!(out, "        op += 1;");
+                                        } else if wl_list_regs.contains(&arg_start) {
+                                            let av = reg_u64(arg_start);
+                                            let _ = writeln!(out, "        {{ int64_t _lt = LIKELY(wl_r{arg_start} != NULL) ? (int64_t)d2u_finite((double)wl_r{arg_start}->data.len) : t2_len_fast(ctx, {av}, cow_uid); if (UNLIKELY(_lt < 0)) {bs}");
+                                            emit_set_u64(out, pc, dst, "(uint64_t)_lt", &bs);
+                                            let _ = writeln!(out, "          op += 1; }}");
+                                        } else {
+                                            let av = reg_u64(arg_start);
+                                            let _ = writeln!(out, "        {{ int64_t _lt = t2_len_fast(ctx, {av}, cow_uid); if (UNLIKELY(_lt < 0)) {bs}");
+                                            emit_set_u64(out, pc, dst, "(uint64_t)_lt", &bs);
+                                            let _ = writeln!(out, "          op += 1; }}");
+                                        }
+                                    }
+                                    (B_MIN | B_MAX, 2) => {
+                                        let a1 = arg_start + 1;
+                                        let op_cmp = if bidx == B_MIN { "<" } else { ">" };
+                                        if loop_i64.has(dst) && loop_i64.has(arg_start) && loop_i64.has(a1) {
+                                            let _ = writeln!(out, "        i_r{dst} = (i_r{a1} {op_cmp} i_r{arg_start}) ? i_r{a1} : i_r{arg_start};");
+                                        } else {
+                                            let fa = if loop_num.has(arg_start) { reg_f64(arg_start) } else {
+                                                if !in_num[pc].has(arg_start) { let _ = writeln!(out, "        if (UNLIKELY(r{arg_start} >= QNAN_BASE)) {bs}"); }
+                                                format!("u2d(r{arg_start})")
+                                            };
+                                            let fb = if loop_num.has(a1) { reg_f64(a1) } else {
+                                                if !in_num[pc].has(a1) { let _ = writeln!(out, "        if (UNLIKELY(r{a1} >= QNAN_BASE)) {bs}"); }
+                                                format!("u2d(r{a1})")
+                                            };
+                                            emit_set_f64(out, pc, dst, &format!("(({fb}) {op_cmp} ({fa})) ? ({fb}) : ({fa})"), &bs);
+                                        }
+                                        let _ = writeln!(out, "        op += 2;");
+                                    }
+                                    (B_LIST, 1) => {
+                                        let av = reg_u64(arg_start);
+                                        let _ = writeln!(out, "        {{ JitValCost _lc = H.list_copy(ctx, {av}, target - op); if (UNLIKELY(_lc.val == VAL_UNASSIGNED)) {bs}");
+                                        emit_set_u64(out, pc, dst, "_lc.val", &bs);
+                                        let _ = writeln!(out, "          op += _lc.cost; }}");
+                                    }
+                                    _ => { let _ = writeln!(out, "        {bs}"); }
+                                }
+                            }
+                            if (dst as usize) < nregs { bb_ro_dir[dst as usize] = u32::MAX; }
+                            pc += 1;
+                        }
+                        FInst::CallMethod(dst, bidx, r_obj, arg_start, argc) => {
+                            let obu = reg_u64(r_obj);
+                            match (bidx, argc) {
+                                (B_APPEND, 1) => {
+                                    let av = reg_u64(arg_start);
+                                    if sl_list_regs.contains(&r_obj) {
+                                        let nh_arg = loop_num.has(arg_start) || loop_nh.has(arg_start) || in_nh[pc].has(arg_start);
+                                        let nh_chk = if nh_arg { "" } else { " || _av >= HEAP_BASE" };
+                                        let _ = writeln!(out, "        {{ uint64_t _av = {av}; if (UNLIKELY(!sl_r{r_obj}_init || sl_r{r_obj}_len >= 32U{nh_chk})) {bs} sl_r{r_obj}_buf[sl_r{r_obj}_len++] = _av; }}");
+                                    } else if wl_list_regs.contains(&r_obj) {
+                                        let nh_arg = loop_num.has(arg_start) || loop_nh.has(arg_start) || in_nh[pc].has(arg_start);
+                                        let nn_s = if fl_wl_nn.contains(&r_obj) { "" } else { &format!("wl_r{r_obj} != NULL && ") };
+                                        let nh_chk = if nh_arg { "" } else { "_av < HEAP_BASE && " };
+                                        let _ = writeln!(out, "        {{ uint64_t _av = {av}; if (LIKELY({nn_s}{nh_chk}wl_r{r_obj}->data.len < wl_r{r_obj}->data.cap)) {{ wl_r{r_obj}->data.ptr[wl_r{r_obj}->data.len++] = _av; }} else if (UNLIKELY(!flist_append_slow(ctx, {obu}, _av))) {bs} }}");
+                                    } else {
+                                        let _ = writeln!(out, "        if (UNLIKELY(!flist_append_inline(ctx, {obu}, {av}, cow_uid, cow_gen))) {bs}");
+                                    }
+                                    if !((dst as usize) >= nlocals && is_tmp_dead(dst, pc + 1) && (loop_nh.has(dst) || in_nh[pc].has(dst))) {
+                                        emit_set_u64(out, pc, dst, "VAL_NONE", &bs);
+                                    }
+                                    let _ = writeln!(out, "        op += 1;");
+                                }
+                                (B_POP, 0) => {
+                                    if sl_list_regs.contains(&r_obj) {
+                                        let _ = writeln!(out, "        if (UNLIKELY(!sl_r{r_obj}_init || sl_r{r_obj}_len == 0U)) {bs}");
+                                        let _ = writeln!(out, "        {{ uint64_t _pv = sl_r{r_obj}_buf[--sl_r{r_obj}_len];");
+                                        emit_set_u64(out, pc, dst, "_pv", &bs);
+                                        let _ = writeln!(out, "          op += 1; }}");
+                                    } else {
+                                        let _ = writeln!(out, "        {{ uint64_t _pv, _ov = {obu};");
+                                        let _ = writeln!(out, "          if (LIKELY((_ov >> 48) == 0xfff9U)) {{ FList *_l = (FList *)(uintptr_t)(_ov & PTR_MASK); if (LIKELY(_l->owner == cow_uid && _l->gen == cow_gen && _l->data.len > 0)) _pv = _l->data.ptr[--_l->data.len]; else _pv = H.list_pop0(ctx, _ov); }} else _pv = H.list_pop0(ctx, _ov);");
+                                        let _ = writeln!(out, "          if (UNLIKELY(_pv == VAL_UNASSIGNED)) {bs}");
+                                        emit_set_u64(out, pc, dst, "_pv", &bs);
+                                        let _ = writeln!(out, "          op += 1; }}");
+                                    }
+                                }
+                                (B_ADD, 1) => {
+                                    let av = reg_u64(arg_start);
+                                    let _ = writeln!(out, "        {{ uint64_t _av = {av}; if (UNLIKELY(_av >= HEAP_BASE)) {bs} int64_t _sc = H.set_add(ctx, {obu}, _av); if (UNLIKELY(_sc <= 0)) {bs}");
+                                    emit_set_u64(out, pc, dst, "VAL_NONE", &bs);
+                                    let _ = writeln!(out, "          op += _sc; }}");
+                                }
+                                _ => { let _ = writeln!(out, "        {bs}"); }
+                            }
+                            if (dst as usize) < nregs { bb_ro_dir[dst as usize] = u32::MAX; }
+                            pc += 1;
+                        }
+                        FInst::CallDyn(dst, callee, arg_start, argc, _) => {
+                            let cu = reg_u64(callee);
+                            let a0 = if argc == 1 { reg_u64(arg_start) } else { "VAL_NONE".to_string() };
+                            if argc == 1 && hoisted_bm_append_regs.contains(&callee) {
+                                let nh_arg = loop_num.has(arg_start) || in_nh[pc].has(arg_start);
+                                let nh_chk = if nh_arg { "" } else { " && _da0 < HEAP_BASE" };
+                                let _ = writeln!(out, "        {{ uint64_t _da0 = {a0}, _dv = VAL_NONE; if (LIKELY(bm_r{callee} != NULL{nh_chk} && bm_r{callee}->data.len < bm_r{callee}->data.cap)) {{ bm_r{callee}->data.ptr[bm_r{callee}->data.len++] = _da0; *ctx->cell_cur_bad_ptr = 1; }} else if (UNLIKELY(!t2_bm_call_inline(ctx, {cu}, _da0, 1U, cow_uid, cow_gen, &_dv))) {bs}");
+                                emit_set_u64(out, pc, dst, "_dv", &bs);
+                                let _ = writeln!(out, "          op += 1; }}");
+                            } else {
+                                let _ = writeln!(out, "        {{ uint64_t _dv; if (UNLIKELY(!t2_bm_call_inline(ctx, {cu}, {a0}, {argc}U, cow_uid, cow_gen, &_dv))) {bs}");
+                                emit_set_u64(out, pc, dst, "_dv", &bs);
+                                let _ = writeln!(out, "          op += 1; }}");
+                            }
+                            if (dst as usize) < nregs { bb_ro_dir[dst as usize] = u32::MAX; }
+                            pc += 1;
+                        }
+                        FInst::CallGlobal(dst, gid, arg_start, argc) => {
+                            if let Some(cfid) = pure_call_cfid(prog, ptypes, fid, gid, argc, pure_fids) {
+                                let call_cost = if (gid as usize) < n_ro && prog.ro_static_known[gid as usize] == 1 { 0i64 } else { 1i64 };
+                                let a0 = if argc >= 1 { reg_u64(arg_start) } else { "0ULL".to_string() };
+                                let a1 = if argc >= 2 { reg_u64(arg_start + 1) } else { "0ULL".to_string() };
+                                let a2 = if argc >= 3 { reg_u64(arg_start + 2) } else { "0ULL".to_string() };
+                                let a3 = if argc >= 4 { reg_u64(arg_start + 3) } else { "0ULL".to_string() };
+                                let _ = writeln!(out, "        {{ typedef uint64_t (*_T2PureFn)(JitCtx *, uint64_t, uint64_t, uint64_t, uint64_t);");
+                                let _ = writeln!(out, "          uintptr_t _pf = ctx->shared->t2_pure_ptrs[{cfid}U];");
+                                let _ = writeln!(out, "          if (UNLIKELY(_pf == 0 || (op + {call_cost}LL >= target && !T2_EXT_OK(ctx, op + {call_cost}LL + 1LL, target)))) {bs}");
+                                let _ = writeln!(out, "          ctx->op = op + {call_cost}LL; ctx->resumes = resumes;");
+                                let _ = writeln!(out, "          uint64_t _pv = ((_T2PureFn)_pf)(ctx, {a0}, {a1}, {a2}, {a3});");
+                                let _ = writeln!(out, "          if (UNLIKELY(_pv == VAL_UNASSIGNED)) {bs}");
+                                let _ = writeln!(out, "          op = ctx->op; target = ctx->target; resumes = ctx->resumes;");
+                                let _ = writeln!(out, "          val_set_r(ctx, r{dst}, _pv); }}");
+                            } else {
+                                let _ = writeln!(out, "        {bs}");
+                            }
+                            if (dst as usize) < nregs { bb_ro_dir[dst as usize] = u32::MAX; }
+                            pc += 1;
+                        }
+                        FInst::Return(src) => {
+                            let next_pc = (pc + 1) as u32;
+                            let sv = reg_u64(src);
+                            let _ = writeln!(out, "        if (UNLIKELY(op >= target && !T2_EXT_OK(ctx, op + 1LL, target))) {bs}");
+                            let _ = writeln!(out, "        {{ uint64_t _rv = {sv};");
+                            if !in_def[pc].has(src) {
+                                let _ = writeln!(out, "          if (UNLIKELY(_rv == VAL_UNASSIGNED)) {bs}");
+                            }
+                            let _ = writeln!(out, "          _ret_val = _rv; _ret_npc = {next_pc}U; _ret_src = {src}U; goto L_ret; }}");
+                            pc += 1;
+                        }
+                        FInst::ReturnNone => {
+                            let next_pc = (pc + 1) as u32;
+                            let _ = writeln!(out, "        ctx->last_static = 0; _ret_val = VAL_NONE; _ret_npc = {next_pc}U; _ret_src = 0xffffU; goto L_ret;");
+                            pc += 1;
+                        }
+                        _ => {
+                            let _ = writeln!(out, "        {bs}");
+                            pc += 1;
+                        }
+                    }
+                    } // end '_step
+                    if fast_loop.is_none() && use_ychk && active_fors[old_pc - start_pc].is_empty() && pc < end_pc && active_fors[pc - start_pc].is_empty()
+                        && !matches!(
+                            finsts[old_pc],
+                            FInst::Jump(..) | FInst::BrkCont(..) | FInst::YieldPoint
+                            | FInst::LoopCond(..) | FInst::CmpLoopCond(..) | FInst::CmpImmLoopCond(..)
+                            | FInst::JumpIfFalseCharge(..) | FInst::JumpIfTrueCharge(..)
+                            | FInst::Return(..) | FInst::ReturnNone
+                            | FInst::ForInit(..) | FInst::RangeForPrep(..) | FInst::SliceForPrep(..)
+                        )
+                    {
+                        let chunk = &out[chunk_start..];
+                        if chunk.contains("op +=") || chunk.contains("&op") {
+                            let _ = writeln!(out, "        if (UNLIKELY(op > target && !T2_EXT_OK(ctx, op, target))) {{ _y_pc = {pc}U; goto L_yield; }}");
+                        }
+                    }
+                }
+                if has_se_resume {
+                    let mut sw_pcs: Vec<usize> = resume_pcs.clone();
+                    let body_slice = &out[switch_pos..];
+                    let mut scan = body_slice;
+                    while let Some(idx) = scan.find("_y_pc = ") {
+                        let rest = &scan[idx + 8..];
+                        if let Some(uend) = rest.find("U;") {
+                            if let Ok(v) = rest[..uend].parse::<usize>() {
+                                if v > start_pc && v < end_pc && !sw_pcs.contains(&v) {
+                                    sw_pcs.push(v);
+                                }
+                            }
+                        }
+                        scan = &scan[idx + 8..];
+                    }
+                    sw_pcs.sort_unstable();
+                    let mut sw_src = String::with_capacity(resume_load_src.len() + sw_pcs.len() * 32 + 128);
+                    let _ = writeln!(sw_src, "    if (UNLIKELY(_epc != {start_pc}U)) {{");
+                    sw_src.push_str(&resume_load_src);
+                    let _ = writeln!(sw_src, "        switch (_epc) {{");
+                    for &rpc in &sw_pcs {
+                        let _ = writeln!(sw_src, "            case {rpc}U: goto L_{rpc};");
+                    }
+                    let _ = writeln!(sw_src, "            default: ctx->out_resume_ptr = H.pc_ptr(ctx, _epc); return 2U;");
+                    let _ = writeln!(sw_src, "        }}");
+                    let _ = writeln!(sw_src, "    }}");
+                    out.insert_str(switch_pos, &sw_src);
+                }
+
+                // ---- Normal Region Exit (`L_done:`) / Return (`L_ret:`) / Bail (`L_bail:`) ----
+                if is_pure_direct {
+                    let _ = writeln!(out, "    L_done:;");
+                    let _ = writeln!(out, "    goto L_bail;");
+                    let _ = writeln!(out, "    L_ret:;");
+                    let _ = writeln!(out, "    val_inc_c(ctx, _ret_val);");
+                    for fl in &reg.for_loops {
+                        let k = fl.id;
+                        if for_seq_written[k] {
+                            match fl.kind {
+                                ForKind::Seq { .. } => { let _ = writeln!(out, "    if (_fs{k}_hold) val_dec_c(ctx, _fs{k}_hold);"); }
+                                ForKind::Slice { .. } => { let _ = writeln!(out, "    if (_fl{k}_hold) val_dec_c(ctx, _fl{k}_hold);"); }
+                                _ => {}
+                            }
+                        }
+                    }
+                    for &r in &w_regs {
+                        if loop_num.has(r) || loop_nh.has(r) || sl_list_regs.contains(&r) { continue; }
+                        let _ = writeln!(out, "    val_dec_c(ctx, r{r});");
+                    }
+                    let _ = writeln!(out, "    *ctx->cell_cur_bad_ptr = 1;");
+                    let _ = writeln!(out, "    ctx->last_static = 0;");
+                    let _ = writeln!(out, "    ctx->op = op;");
+                    let _ = writeln!(out, "    ctx->resumes = resumes;");
+                    let _ = writeln!(out, "    return _ret_val;");
+                    let _ = writeln!(out, "    L_bail:;");
+                    for fl in &reg.for_loops {
+                        let k = fl.id;
+                        if for_seq_written[k] {
+                            match fl.kind {
+                                ForKind::Seq { .. } => { let _ = writeln!(out, "    if (_fs{k}_hold) val_dec_c(ctx, _fs{k}_hold);"); }
+                                ForKind::Slice { .. } => { let _ = writeln!(out, "    if (_fl{k}_hold) val_dec_c(ctx, _fl{k}_hold);"); }
+                                _ => {}
+                            }
+                        }
+                    }
+                    for &r in &w_regs {
+                        if loop_num.has(r) || loop_nh.has(r) || sl_list_regs.contains(&r) { continue; }
+                        let _ = writeln!(out, "    val_dec_c(ctx, r{r});");
+                    }
+                    let _ = writeln!(out, "    return VAL_UNASSIGNED;");
+                } else {
+                let _ = writeln!(out, "    L_done:;");
+                for fl in &reg.for_loops {
+                    let k = fl.id;
+                    if for_seq_written[k] {
+                        match fl.kind {
+                            ForKind::Seq { .. } => { let _ = writeln!(out, "    if (_fs{k}_hold) val_dec_c(ctx, _fs{k}_hold);"); }
+                            ForKind::Slice { .. } => { let _ = writeln!(out, "    if (_fl{k}_hold) val_dec_c(ctx, _fl{k}_hold);"); }
+                            _ => {}
+                        }
+                    }
+                }
+                if !direct_regs {
+                    for &r in &w_regs {
+                        if scratch_nh_tmp.has(r) { continue; }
+                        if sl_list_regs.contains(&r) { continue; }
+                        if !live_in[end_pc].has(r) && loop_nh.has(r) { continue; }
+                        if loop_i64.has(r) {
+                            let _ = writeln!(out, "    regs[{r}] = d2u_finite((double)i_r{r});");
+                        } else if loop_num.has(r) {
+                            let _ = writeln!(out, "    regs[{r}] = d2u(d_r{r});");
+                        } else {
+                            let _ = writeln!(out, "    regs[{r}] = r{r};");
+                        }
+                    }
+                }
+                if static_clear_mask != 0 {
+                    let _ = writeln!(out, "    ctx->local_static &= ~0x{static_clear_mask:016x}ULL;");
+                }
+                if reg.fn_has_dot_attr {
+                    let _ = writeln!(out, "    ctx->last_static = 0;");
+                }
+                let _ = writeln!(out, "    ctx->op = op;");
+                let _ = writeln!(out, "    ctx->resumes = resumes;");
+                if use_ychk {
+                    let _ = writeln!(out, "    if (UNLIKELY(op > target && !T2_EXT_OK(ctx, op, target))) {{ ctx->out_pc = {end_pc}U; ctx->out_resume_ptr = H.pc_ptr(ctx, {end_pc}U); ctx->stop_reason = STOP_YIELD; return 0xffffffffU; }}");
+                }
+                let _ = writeln!(out, "    return 1U;");
+                if has_return {
+                    let _ = writeln!(out, "    L_ret:;");
+                    for fl in &reg.for_loops {
+                        let k = fl.id;
+                        if for_seq_written[k] {
+                            match fl.kind {
+                                ForKind::Seq { .. } => { let _ = writeln!(out, "    if (_fs{k}_hold) val_dec_c(ctx, _fs{k}_hold);"); }
+                                ForKind::Slice { .. } => { let _ = writeln!(out, "    if (_fl{k}_hold) val_dec_c(ctx, _fl{k}_hold);"); }
+                                _ => {}
+                            }
+                        }
+                    }
+                    if !direct_regs {
+                        // On Return: only heap-typed written regs need flushing for lbl_ret_dec (+ _ret_src for slow fallback)!
+                        for &r in &w_regs {
+                            if loop_num.has(r) || loop_nh.has(r) || sl_list_regs.contains(&r) { continue; }
+                            let _ = writeln!(out, "    regs[{r}] = r{r};");
+                        }
+                        let _ = writeln!(out, "    if (_ret_src != 0xffffU) regs[_ret_src] = _ret_val;");
+                    }
+                    if static_clear_mask != 0 {
+                        let _ = writeln!(out, "    ctx->local_static &= ~0x{static_clear_mask:016x}ULL;");
+                    }
+                    let _ = writeln!(out, "    ctx->op = op;");
+                    let _ = writeln!(out, "    ctx->resumes = resumes;");
+                    let _ = writeln!(out, "    ctx->out_pc = _ret_npc;");
+                    let _ = writeln!(out, "    ctx->out_ret_reg = _ret_src;");
+                    let _ = writeln!(out, "    ctx->out_resume_ptr = (const uint8_t *)(uintptr_t)_ret_val;");
+                    let _ = writeln!(out, "    return 3U;");
+                }
+
+                // ---- Shared Cold Bailout / Direct-Exit Handler (`L_bail:`) ----
+                let _ = writeln!(out, "    L_bail:;");
+                // Push any active enclosing For loop iterators onto drone.iters (outer-to-inner order!)
+                for fl in &reg.for_loops {
+                    let k = fl.id;
+                    let _ = writeln!(out, "    if (_bail_mask & (1U << {k}U)) {{");
+                    match fl.kind {
+                        ForKind::Seq { .. } => {
+                            let _ = writeln!(out, "        H.push_iter_seq(ctx, _fs{k}_v, _fs{k}_i);");
+                        }
+                        ForKind::Range { .. } => {
+                            // Tier-1 ForRangeNext pre-increments `cur += step` before comparing with `stop`,
+                            // so `FIter::Range.cur` must hold `next_val - step` (`_fr_iv - _fr_st`)!
+                            let _ = writeln!(out, "        H.push_iter_range(ctx, (double)(_fr{k}_iv - _fr{k}_st), (double)_fr{k}_ie, (double)_fr{k}_st);");
+                        }
+                        ForKind::Slice { .. } => {
+                            let _ = writeln!(out, "        if (_fl{k}_isbuf) H.push_iter_slice_buf(ctx, _fl{k}_buf, _fl{k}_i, _fl{k}_hi); else H.push_iter_slice(ctx, _fl{k}_v, _fl{k}_i, _fl{k}_hi);");
+                        }
+                    }
+                    let _ = writeln!(out, "    }}");
+                    if for_seq_written[k] {
+                        match fl.kind {
+                            ForKind::Seq { .. } => { let _ = writeln!(out, "    if (_fs{k}_hold) val_dec_c(ctx, _fs{k}_hold);"); }
+                            ForKind::Slice { .. } => { let _ = writeln!(out, "    if (_fl{k}_hold) val_dec_c(ctx, _fl{k}_hold);"); }
+                            _ => {}
+                        }
+                    }
+                }
+                if !direct_regs {
+                    for &r in &sl_list_regs {
+                        let _ = writeln!(out, "    if (sl_r{r}_init) {{ r{r} = t2_materialize_nh_list(ctx, sl_r{r}_buf, sl_r{r}_len, cow_uid, cow_gen); }}");
+                    }
+                    for &r in &w_regs {
+                        if loop_i64.has(r) {
+                            let _ = writeln!(out, "    regs[{r}] = d2u_finite((double)i_r{r});");
+                        } else if loop_num.has(r) {
+                            let _ = writeln!(out, "    regs[{r}] = d2u(d_r{r});");
+                        } else {
+                            let _ = writeln!(out, "    regs[{r}] = r{r};");
+                        }
+                    }
+                }
+                if static_clear_mask != 0 {
+                    let _ = writeln!(out, "    ctx->local_static &= ~0x{static_clear_mask:016x}ULL;");
+                }
+                if reg.fn_has_dot_attr {
+                    let _ = writeln!(out, "    ctx->last_static = 0;");
+                }
+                let _ = writeln!(out, "    ctx->op = op;");
+                let _ = writeln!(out, "    ctx->resumes = resumes;");
+                let _ = writeln!(out, "    if (_bail_pc == 0xffffffffU) return 0xffffffffU;");
+                let _ = writeln!(out, "    if (_bail_pc == {start_pc}U && _bail_mask == 0U) return 0U;");
+                let _ = writeln!(out, "    ctx->out_resume_ptr = H.pc_ptr(ctx, _bail_pc);");
+                let _ = writeln!(out, "    return 2U;");
+                if has_se_resume {
+                    let rslot = reg_idx * 2 + 1;
+                    let roff = if reg.n_se > 0 && !reg.allow_multi_drone { 19usize } else { 8usize };
+                    if reg.n_se > 0 {
+                        let _ = writeln!(out, "    L_se_exit:;");
+                        if !direct_regs {
+                            for &r in &w_regs {
+                                if loop_i64.has(r) {
+                                    let _ = writeln!(out, "    regs[{r}] = d2u_finite((double)i_r{r});");
+                                } else if loop_num.has(r) {
+                                    let _ = writeln!(out, "    regs[{r}] = d2u(d_r{r});");
+                                } else {
+                                    let _ = writeln!(out, "    regs[{r}] = r{r};");
+                                }
+                            }
+                        }
+                        if static_clear_mask != 0 {
+                            let _ = writeln!(out, "    ctx->local_static &= ~0x{static_clear_mask:016x}ULL;");
+                        }
+                        if reg.fn_has_dot_attr {
+                            let _ = writeln!(out, "    ctx->last_static = 0;");
+                        }
+                        let _ = writeln!(out, "    ctx->op = op;");
+                        let _ = writeln!(out, "    ctx->resumes = resumes;");
+                        let _ = writeln!(out, "    ctx->out_se_pack = _se_pack;");
+                        let _ = writeln!(out, "    ctx->out_pc = _se_npc;");
+                        let _ = writeln!(out, "    ctx->out_ret_reg = _se_dst;");
+                        let _ = writeln!(out, "    ctx->out_gate_pack = 0U;");
+                        let _ = writeln!(out, "    {{ uintptr_t _rpu = __atomic_load_n(&ctx->shared->t2_loop_ptrs[{rslot}U], __ATOMIC_RELAXED); if (UNLIKELY(_rpu == 0)) {{ _rpu = (uintptr_t)(H.pc_ptr(ctx, {start_pc}U) + {roff}); __atomic_store_n((uintptr_t *)&ctx->shared->t2_loop_ptrs[{rslot}U], _rpu, __ATOMIC_RELAXED); }} ctx->out_resume_ptr = (const uint8_t *)_rpu; }}");
+                        let _ = writeln!(out, "    ctx->stop_reason = STOP_SE;");
+                        let _ = writeln!(out, "    return 0xffffffffU;");
+                    }
+                    if can_yield {
+                        let _ = writeln!(out, "    L_yield:;");
+                        if !direct_regs {
+                            for &r in &w_regs {
+                                if loop_i64.has(r) {
+                                    let _ = writeln!(out, "    regs[{r}] = d2u_finite((double)i_r{r});");
+                                } else if loop_num.has(r) {
+                                    let _ = writeln!(out, "    regs[{r}] = d2u(d_r{r});");
+                                } else {
+                                    let _ = writeln!(out, "    regs[{r}] = r{r};");
+                                }
+                            }
+                        }
+                        if static_clear_mask != 0 {
+                            let _ = writeln!(out, "    ctx->local_static &= ~0x{static_clear_mask:016x}ULL;");
+                        }
+                        if reg.fn_has_dot_attr {
+                            let _ = writeln!(out, "    ctx->last_static = 0;");
+                        }
+                        let _ = writeln!(out, "    ctx->op = op;");
+                        let _ = writeln!(out, "    ctx->resumes = resumes;");
+                        let _ = writeln!(out, "    ctx->out_pc = _y_pc;");
+                        let _ = writeln!(out, "    {{ uintptr_t _rpu = __atomic_load_n(&ctx->shared->t2_loop_ptrs[{rslot}U], __ATOMIC_RELAXED); if (UNLIKELY(_rpu == 0)) {{ _rpu = (uintptr_t)(H.pc_ptr(ctx, {start_pc}U) + {roff}); __atomic_store_n((uintptr_t *)&ctx->shared->t2_loop_ptrs[{rslot}U], _rpu, __ATOMIC_RELAXED); }} ctx->out_resume_ptr = (const uint8_t *)_rpu; }}");
+                        let _ = writeln!(out, "    ctx->stop_reason = STOP_YIELD;");
+                        let _ = writeln!(out, "    return 0xffffffffU;");
+                    }
+                }
+                }
+                let _ = writeln!(out, "}}");
+                if direct_regs {
+                    for &r in &all_regs {
+                        let _ = writeln!(out, "#undef r{r}");
+                    }
+                }
+                let _ = writeln!(out);
+
+                // `all_cold_pc_slow` now handles fused simple moves directly in cold arena, so Tier-1 needs ZERO bail_pcs!
+                let _ = fn_out_start;
+                bail_pcs.clear();
+                (fn_name, bail_pcs, is_pure_direct)
+            }
+
+            pub fn build_or_load(
+                prog: &FProgram,
+                prog_types_lock: &std::sync::OnceLock<ProgTypes>,
+                _off_cur: i32,
+                _off_stop: i32,
+                _off_step: i32,
+                has_sse41: bool,
+            ) -> Option<Tier2Module> {
+                if !is_enabled() {
+                    return None;
+                }
+                let li = compute_layout()?;
+                let nfuncs = prog.funcs.len();
+
+                let cache_dir = jit_cache::cache_dir();
+                let cache_path = if let (Some(dir), Some((name, code_hash))) = (cache_dir, prog.content_key.get()) {
+                    let src = run_cache::source_key();
+                    let mut h = run_cache::H::new();
+                    h.str(T2_VERSION);
+                    h.u64(src.0);
+                    h.u64(src.1);
+                    h.u64(code_hash.0);
+                    h.u64(code_hash.1);
+                    h.u64(li.hash());
+                    h.u64(has_sse41 as u64);
+                    h.u64(pure_memo_enabled() as u64);
+                    h.u64(max_loop_insts() as u64);
+                    h.u64(max_loops() as u64);
+                    h.u64(max_total_insts() as u64);
+                    h.str(opt_flag_str());
+                    h.str(name);
+                    let k = h.done();
+                    Some(dir.join(format!("{:016x}{:016x}.t2.so", k.0, k.1)))
+                } else {
+                    None
+                };
+
+                if let Some(ref p) = cache_path {
+                    if p.exists() {
+                        if let Some(m) = load_so(p, nfuncs) {
+                            if debug_on() {
+                                let nl: usize = m.loops_by_fid.iter().map(|v| v.len()).sum();
+                                eprintln!("[t2] warm cache hit: {} ({} regions)", p.display(), nl);
+                            }
+                            return Some(m);
+                        }
+                    } else if p.with_extension("none").exists() {
+                        if debug_on() {
+                            eprintln!("[t2] warm negative cache hit (0 regions): {}", p.display());
+                        }
+                        return None;
+                    }
+                }
+
+                let t0 = std::time::Instant::now();
+                let ptypes = prog_types_lock.get_or_init(|| compute_program_types(prog));
+                let mut sg = ScratchGuard(COMPILE_SCRATCH.with(|c| std::mem::take(&mut *c.borrow_mut())));
+                let sc = &mut sg.0;
+                let selected = extract_regions(prog, ptypes, sc);
+                if selected.is_empty() {
+                    if let Some(ref p) = cache_path {
+                        let _ = std::fs::write(p.with_extension("none"), b"0");
+                    }
+                    return None;
+                }
+
+                let n_shards = selected.len().min(12);
+                let mut shard_lps: Vec<Vec<usize>> = vec![Vec::new(); n_shards];
+                let mut shard_load: Vec<usize> = vec![0; n_shards];
+                for (i, rg) in selected.iter().enumerate() {
+                    let best = (0..n_shards).min_by_key(|&s| shard_load[s]).unwrap();
+                    shard_lps[best].push(i);
+                    shard_load[best] += rg.end_pc - rg.start_pc;
+                }
+
+                let seq = T2_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+                let pid = std::process::id();
+                let tmp_dir = cache_path
+                    .as_ref()
+                    .and_then(|p| p.parent().map(|d| d.to_path_buf()))
+                    .unwrap_or_else(|| std::path::PathBuf::from("/tmp"));
+                let hdr_name = format!(".t2tmp.{pid}.{seq}.h");
+                let hdr_path = tmp_dir.join(&hdr_name);
+                let so_path = tmp_dir.join(format!(".t2tmp.{pid}.{seq}.so"));
+
+                let mut hdr_src = String::with_capacity(24576);
+                emit_header(&mut hdr_src, &li);
+                if std::fs::write(&hdr_path, &hdr_src).is_err() {
+                    return None;
+                }
+
+                let selected_pure_fids = vec![false; nfuncs];
+                let t2_const_dir_dict = compute_t2_const_dir_dict(prog, ptypes);
+                let mut lnames: Vec<(u32, u32, u32, u32, Vec<u32>, String)> = Vec::with_capacity(selected.len());
+                let mut total_c_bytes = hdr_src.len();
+                let mut c_files: Vec<(std::path::PathBuf, std::path::PathBuf)> = Vec::with_capacity(n_shards + 1);
+                for (si, idxs) in shard_lps.iter().enumerate() {
+                    let mut sh_src = String::with_capacity(idxs.len() * 4096 + 256);
+                    let _ = writeln!(sh_src, "#include \"{hdr_name}\"\n");
+                    for &rg_idx in idxs {
+                        let rg = &selected[rg_idx];
+                        let (name, bpcs, is_pure_direct) = emit_region(&mut sh_src, prog, rg, rg_idx, ptypes, &t2_const_dir_dict, sc, &selected_pure_fids);
+                        let flags = u32::from(rg.n_se > 0)
+                            | (u32::from(rg.is_whole_fn) << 1)
+                            | (u32::from(rg.allow_multi_drone) << 2)
+                            | (u32::from(is_pure_direct) << 3);
+                        lnames.push((rg.fid, rg.start_pc as u32, rg.end_pc as u32, flags, bpcs, name));
+                    }
+                    total_c_bytes += sh_src.len();
+                    let cp = tmp_dir.join(format!(".t2tmp.{pid}.{seq}.s{si}.c"));
+                    let op = tmp_dir.join(format!(".t2tmp.{pid}.{seq}.s{si}.o"));
+                    if std::fs::write(&cp, &sh_src).is_err() {
+                        let _ = std::fs::remove_file(&hdr_path);
+                        for (c, _) in &c_files { let _ = std::fs::remove_file(c); }
+                        return None;
+                    }
+                    c_files.push((cp, op));
+                }
+                let mut tab_src = String::with_capacity(12288 + lnames.len() * 128);
+                emit_table_c(&mut tab_src, &hdr_name, &lnames);
+                total_c_bytes += tab_src.len();
+                let tab_c = tmp_dir.join(format!(".t2tmp.{pid}.{seq}.tab.c"));
+                let tab_o = tmp_dir.join(format!(".t2tmp.{pid}.{seq}.tab.o"));
+                if std::fs::write(&tab_c, &tab_src).is_err() {
+                    let _ = std::fs::remove_file(&hdr_path);
+                    for (c, _) in &c_files { let _ = std::fs::remove_file(c); }
+                    return None;
+                }
+                c_files.push((tab_c, tab_o));
+
+                let opt_flag = opt_flag_str().to_string();
+                let any_fail = std::sync::atomic::AtomicBool::new(false);
+                let tab_idx = c_files.len() - 1;
+                std::thread::scope(|s| {
+                    for (ci, (cp, op)) in c_files.iter().enumerate() {
+                        // Compile cold helper table (`tab.c`) with -O2 so GCC cold-compile wall time stays ~2x faster
+                        // while all hot loop shards compile with full -O3 -march=native!
+                        let opt_f = if ci == tab_idx { "-O2" } else { opt_flag.as_str() };
+                        let af = &any_fail;
+                        s.spawn(move || {
+                            let res = std::process::Command::new("gcc")
+                                .args([
+                                    opt_f,
+                                    "-march=native",
+                                    "-fno-plt",
+                                    "-fno-stack-protector",
+                                    "-fPIC",
+                                    "-Wno-unused-label",
+                                    "-Wno-unused-variable",
+                                    "-Wno-unused-function",
+                                    "-c",
+                                ])
+                                .arg(cp)
+                                .arg("-o")
+                                .arg(op)
+                                .output();
+                            match res {
+                                Ok(o) if o.status.success() => {}
+                                Ok(o) => {
+                                    af.store(true, Ordering::Relaxed);
+                                    if debug_on() {
+                                        eprintln!("[t2] gcc -c {} failed:\n{}", cp.display(), String::from_utf8_lossy(&o.stderr));
+                                    }
+                                }
+                                Err(_) => { af.store(true, Ordering::Relaxed); }
+                            }
+                        });
+                    }
+                });
+
+                let keep_c = std::env::var("TFWR_T2_KEEP_C").is_ok();
+                if !keep_c {
+                    let _ = std::fs::remove_file(&hdr_path);
+                    for (cp, _) in &c_files { let _ = std::fs::remove_file(cp); }
+                } else {
+                    eprintln!("[t2] kept C files in {} (.t2tmp.{pid}.{seq}.*)", tmp_dir.display());
+                }
+
+                if any_fail.load(Ordering::Relaxed) {
+                    for (_, op) in &c_files { let _ = std::fs::remove_file(op); }
+                    return None;
+                }
+
+                let mut link_cmd = std::process::Command::new("gcc");
+                link_cmd.args(["-shared", "-o"]).arg(&so_path);
+                for (_, op) in &c_files { link_cmd.arg(op); }
+                link_cmd.arg("-lm");
+                let link_out = link_cmd.output();
+                for (_, op) in &c_files { let _ = std::fs::remove_file(op); }
+
+                let Ok(lo) = link_out else {
+                    let _ = std::fs::remove_file(&so_path);
+                    return None;
+                };
+                if !lo.status.success() {
+                    if debug_on() {
+                        eprintln!("[t2] gcc link failed:\n{}", String::from_utf8_lossy(&lo.stderr));
+                    }
+                    let _ = std::fs::remove_file(&so_path);
+                    return None;
+                }
+
+                let final_path = if let Some(ref cp) = cache_path {
+                    if std::fs::rename(&so_path, cp).is_ok() {
+                        cp.clone()
+                    } else {
+                        so_path.clone()
+                    }
+                } else {
+                    so_path.clone()
+                };
+                let loaded = load_so(&final_path, nfuncs);
+                if cache_path.is_none() || final_path == so_path {
+                    let _ = std::fs::remove_file(&final_path);
+                }
+                if debug_on() {
+                    eprintln!(
+                        "[t2] cold compiled {} regions ({} shards, {} KB C) in {:.1}ms -> {}",
+                        lnames.len(),
+                        n_shards,
+                        total_c_bytes / 1024,
+                        t0.elapsed().as_secs_f64() * 1000.0,
+                        if loaded.is_some() { "OK" } else { "LOAD_FAIL" }
+                    );
+                }
+                loaded
             }
         }
 
