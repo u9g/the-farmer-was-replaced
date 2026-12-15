@@ -6754,6 +6754,8 @@ MAZE_SPAWNED_HELPER_DRONE = None
 MAZE_HAS_SHORTCUT_WALL = False
 MAZE_MAX_REPAIR_STEPS = 24
 def mz_starts(maze_size, drone_count):
+	if maze_size == 16 and drone_count == 16:
+		return [33, 21, 41, 29, 98, 86, 106, 94, 161, 149, 169, 157, 226, 214, 234, 222]
 	grid_rows = 1
 	while (grid_rows + 1) * (grid_rows + 1) <= drone_count:
 		grid_rows += 1
@@ -14431,7 +14433,6 @@ def mz_explore3(si):
 	rlo = c - rx0
 	rhi = rlo + n
 	rpar = (rx0 + c // n) % 2
-	till()
 	if get_entity_type() == ENTITY_TREASURE:
 		if num_items(ITEM_GOLD) < MAZE_GOLD_GOAL:
 			use_item(ITEM_WEIRD_SUBSTANCE, MAZE_SUBSTANCE_COST)
