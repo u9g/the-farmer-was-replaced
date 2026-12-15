@@ -1357,7 +1357,7 @@ impl SysRandom {
         }
         // Register-resident 55-draw unrolled 7-vector AVX2 passes (zero relabel, zero stack traffic!)
         if rem >= 55 {
-            let [mut r0, mut r1, mut r2, mut r3, mut r4, mut r5, mut r6] = Self::load_ring_rot_avx2(sa, a);
+            let [mut r0, mut r1, mut r2, mut r3, mut r4, mut r5, mut r6] = Self::load_ring_rot_nostlf_avx2(sa, a);
             while rem >= 55 {
                 let vb0 = _mm256_alignr_epi8::<4>(r3, _mm256_permute2x128_si256::<0x21>(r2, r3));
                 r0 = sub_mod8!(r0, vb0);
@@ -1590,6 +1590,94 @@ impl SysRandom {
                     self.inext = 55;
                     self.inextp = 21;
                     return nh;
+                } else if t == 48 || t == 52 || t == 32 {
+                    let vb0 = _mm256_alignr_epi8::<4>(r3, _mm256_permute2x128_si256::<0x21>(r2, r3));
+                    r0 = sub_mod8!(r0, vb0);
+                    let vb1 = _mm256_alignr_epi8::<4>(r4, _mm256_permute2x128_si256::<0x21>(r3, r4));
+                    r1 = sub_mod8!(r1, vb1);
+                    let vb2 = _mm256_alignr_epi8::<4>(r5, _mm256_permute2x128_si256::<0x21>(r4, r5));
+                    r2 = sub_mod8!(r2, vb2);
+                    let vb3 = _mm256_alignr_epi8::<4>(r6, _mm256_permute2x128_si256::<0x21>(r5, r6));
+                    r3 = sub_mod8!(r3, vb3);
+                    let m03 = _mm256_min_epi32(_mm256_min_epi32(r0, r1), _mm256_min_epi32(r2, r3));
+                    if t == 32 {
+                        let any = _mm256_cmpgt_epi32(v_thresh, m03);
+                        if _mm256_testz_si256(any, any) == 0 {
+                            let v_unpack = _mm256_setr_epi32(0, 4, 1, 5, 2, 6, 3, 7);
+                            let c0 = _mm256_cmpgt_epi32(v_thresh, r0);
+                            let c1 = _mm256_cmpgt_epi32(v_thresh, r1);
+                            let c2 = _mm256_cmpgt_epi32(v_thresh, r2);
+                            let c3 = _mm256_cmpgt_epi32(v_thresh, r3);
+                            let q0 = _mm256_permutevar8x32_epi32(_mm256_packs_epi16(_mm256_packs_epi32(c0, c1), _mm256_packs_epi32(c2, c3)), v_unpack);
+                            let mut m = _mm256_movemask_epi8(q0) as u32;
+                            let base = ci as u16;
+                            while m != 0 {
+                                let bit = m.trailing_zeros() as u16;
+                                push_hit!(base + bit);
+                                m &= m - 1;
+                            }
+                        }
+                        Self::store_ring_rot_const_avx2::<32>(sa, [r0, r1, r2, r3, r4, r5, r6]);
+                    } else {
+                        let vb4 = _mm256_alignr_epi8::<8>(r0, _mm256_permute2x128_si256::<0x21>(_mm256_slli_si256::<4>(r6), r0));
+                        r4 = sub_mod8!(r4, vb4);
+                        let vb5 = _mm256_alignr_epi8::<8>(r1, _mm256_permute2x128_si256::<0x21>(r0, r1));
+                        r5 = sub_mod8!(r5, vb5);
+                        let m05 = _mm256_min_epi32(m03, _mm256_min_epi32(r4, r5));
+                        if t == 48 {
+                            let any = _mm256_cmpgt_epi32(v_thresh, m05);
+                            if _mm256_testz_si256(any, any) == 0 {
+                                let v_unpack = _mm256_setr_epi32(0, 4, 1, 5, 2, 6, 3, 7);
+                                let c0 = _mm256_cmpgt_epi32(v_thresh, r0);
+                                let c1 = _mm256_cmpgt_epi32(v_thresh, r1);
+                                let c2 = _mm256_cmpgt_epi32(v_thresh, r2);
+                                let c3 = _mm256_cmpgt_epi32(v_thresh, r3);
+                                let c4 = _mm256_cmpgt_epi32(v_thresh, r4);
+                                let c5 = _mm256_cmpgt_epi32(v_thresh, r5);
+                                let q0 = _mm256_permutevar8x32_epi32(_mm256_packs_epi16(_mm256_packs_epi32(c0, c1), _mm256_packs_epi32(c2, c3)), v_unpack);
+                                let q1 = _mm256_permutevar8x32_epi32(_mm256_packs_epi16(_mm256_packs_epi32(c4, c5), _mm256_setzero_si256()), v_unpack);
+                                let mut m = (_mm256_movemask_epi8(q0) as u32 as u64) | (((_mm256_movemask_epi8(q1) as u32 as u64) & 0xffff) << 32);
+                                let base = ci as u16;
+                                while m != 0 {
+                                    let bit = m.trailing_zeros() as u16;
+                                    push_hit!(base + bit);
+                                    m &= m - 1;
+                                }
+                            }
+                            Self::store_ring_rot_const_avx2::<48>(sa, [r0, r1, r2, r3, r4, r5, r6]);
+                        } else {
+                            let vb6 = _mm256_alignr_epi8::<8>(r2, _mm256_permute2x128_si256::<0x21>(r1, r2));
+                            let nv6 = sub_mod8!(r6, vb6);
+                            let any05 = _mm256_testz_si256(_mm256_cmpgt_epi32(v_thresh, m05), _mm256_cmpgt_epi32(v_thresh, m05)) == 0;
+                            let m6 = (_mm256_movemask_ps(_mm256_castsi256_ps(_mm256_cmpgt_epi32(v_thresh, nv6))) as u32 as u64) & 0xf;
+                            if any05 || m6 != 0 {
+                                let v_unpack = _mm256_setr_epi32(0, 4, 1, 5, 2, 6, 3, 7);
+                                let c0 = _mm256_cmpgt_epi32(v_thresh, r0);
+                                let c1 = _mm256_cmpgt_epi32(v_thresh, r1);
+                                let c2 = _mm256_cmpgt_epi32(v_thresh, r2);
+                                let c3 = _mm256_cmpgt_epi32(v_thresh, r3);
+                                let c4 = _mm256_cmpgt_epi32(v_thresh, r4);
+                                let c5 = _mm256_cmpgt_epi32(v_thresh, r5);
+                                let q0 = _mm256_permutevar8x32_epi32(_mm256_packs_epi16(_mm256_packs_epi32(c0, c1), _mm256_packs_epi32(c2, c3)), v_unpack);
+                                let q1 = _mm256_permutevar8x32_epi32(_mm256_packs_epi16(_mm256_packs_epi32(c4, c5), _mm256_setzero_si256()), v_unpack);
+                                let mut m = (_mm256_movemask_epi8(q0) as u32 as u64)
+                                    | (((_mm256_movemask_epi8(q1) as u32 as u64) & 0xffff) << 32)
+                                    | (m6 << 48);
+                                let base = ci as u16;
+                                while m != 0 {
+                                    let bit = m.trailing_zeros() as u16;
+                                    push_hit!(base + bit);
+                                    m &= m - 1;
+                                }
+                            }
+                            let keep_new = _mm256_load_si256(BLEND_MASKS_8.0.get_unchecked(4).as_ptr() as *const __m256i);
+                            r6 = _mm256_blendv_epi8(r6, nv6, keep_new);
+                            Self::store_ring_rot_const_avx2::<52>(sa, [r0, r1, r2, r3, r4, r5, r6]);
+                        }
+                    }
+                    self.inext = 55;
+                    self.inextp = 21;
+                    return nh;
                 } else {
                     let mut m: u64 = 0;
                     macro_rules! part_all {
@@ -1678,6 +1766,333 @@ impl SysRandom {
         self.inextp = if b == 1 { 55 } else { b - 1 };
         nh
     }
+    /// Fused maze-reposition RNG: draws `next_pos` (rejection loop until != `next`) AND scans
+    /// `n_draws` (>= 48) wall-drop draws `< thresh` in a SINGLE ring-register pass so `a == 1`
+    /// on both entry and exit (eliminating `load_ring_rot_nostlf_avx2` rotation & STLF stalls!).
+    #[cfg(target_arch = "x86_64")]
+    #[target_feature(enable = "avx2,bmi1")]
+    #[inline(never)]
+    unsafe fn collect_reposition_avx2(
+        &mut self,
+        size: i32,
+        corner: (i32, i32),
+        next: (i32, i32),
+        n_draws: usize,
+        thresh: i32,
+        out: &mut [u16; 64],
+        overflow: &mut Vec<u16>,
+    ) -> ((i32, i32), usize) {
+        use std::arch::x86_64::*;
+        let mut a = if self.inext + 1 >= 56 { 1 } else { self.inext + 1 };
+        let mut b = if self.inextp + 1 >= 56 { 1 } else { self.inextp + 1 };
+        let sa = self.seed_array.as_mut_ptr();
+        let v_max = _mm256_set1_epi32(i32::MAX);
+        let v_thresh = _mm256_set1_epi32(thresh);
+        let mut nh = 0usize;
+        #[cold]
+        #[inline(never)]
+        fn push_hit_overflow(overflow: &mut Vec<u16>, nh: usize, v: u16) {
+            if nh == 64 {
+                overflow.clear();
+            }
+            overflow.push(v);
+        }
+        macro_rules! push_hit {
+            ($v:expr) => {{
+                let v = $v;
+                if nh < 64 {
+                    *out.get_unchecked_mut(nh) = v;
+                } else {
+                    push_hit_overflow(overflow, nh, v);
+                }
+                nh += 1;
+            }};
+        }
+        macro_rules! sub_mod8 {
+            ($va:expr, $vb:expr) => {{
+                let d = _mm256_sub_epi32($va, $vb);
+                _mm256_min_epu32(d, _mm256_add_epi32(d, v_max))
+            }};
+        }
+        let is_pow2 = (size & (size - 1)) == 0;
+        let sh = 31 - (size as u32).trailing_zeros();
+        let size_u64 = size as u64;
+        #[inline(always)]
+        fn map_coord(r: i32, is_pow2: bool, sh: u32, size_u64: u64, c0: i32) -> i32 {
+            if is_pow2 {
+                ((r as u32) >> sh) as i32 + c0
+            } else {
+                let x = (r as u64) * size_u64;
+                (((x + 1 + ((x + 1) >> 31)) >> 31) as i32) + c0
+            }
+        }
+        let [mut r0, mut r1, mut r2, mut r3, mut r4, mut r5, mut r6] = Self::load_ring_rot_nostlf_avx2(sa, a);
+        let orig_r6 = r6;
+        // First 55-draw step: yields next_pos in lanes 0..used AND first (55 - used) wall draws!
+        let vb0 = _mm256_alignr_epi8::<4>(r3, _mm256_permute2x128_si256::<0x21>(r2, r3));
+        r0 = sub_mod8!(r0, vb0);
+        let vb1 = _mm256_alignr_epi8::<4>(r4, _mm256_permute2x128_si256::<0x21>(r3, r4));
+        r1 = sub_mod8!(r1, vb1);
+        let m01 = _mm256_min_epi32(r0, r1);
+        let vb2 = _mm256_alignr_epi8::<4>(r5, _mm256_permute2x128_si256::<0x21>(r4, r5));
+        r2 = sub_mod8!(r2, vb2);
+        let vb3 = _mm256_alignr_epi8::<4>(r6, _mm256_permute2x128_si256::<0x21>(r5, r6));
+        r3 = sub_mod8!(r3, vb3);
+        let m03 = _mm256_min_epi32(m01, _mm256_min_epi32(r2, r3));
+        let vb4 = _mm256_alignr_epi8::<8>(r0, _mm256_permute2x128_si256::<0x21>(_mm256_slli_si256::<4>(r6), r0));
+        r4 = sub_mod8!(r4, vb4);
+        let vb5 = _mm256_alignr_epi8::<8>(r1, _mm256_permute2x128_si256::<0x21>(r0, r1));
+        r5 = sub_mod8!(r5, vb5);
+        let m45 = _mm256_min_epi32(r4, r5);
+        let vb6 = _mm256_alignr_epi8::<8>(r2, _mm256_permute2x128_si256::<0x21>(r1, r2));
+        r6 = sub_mod8!(r6, vb6);
+
+        let rx0 = _mm256_cvtsi256_si32(r0);
+        let ry0 = _mm256_extract_epi32::<1>(r0);
+        let mut nx = map_coord(rx0, is_pow2, sh, size_u64, corner.0);
+        let mut ny = map_coord(ry0, is_pow2, sh, size_u64, corner.1);
+        let mut used = 2usize;
+        if (nx, ny) == next {
+            let mut tmp = [0i32; 56];
+            let tp = tmp.as_mut_ptr();
+            _mm256_storeu_si256(tp as *mut __m256i, r0);
+            _mm256_storeu_si256(tp.add(8) as *mut __m256i, r1);
+            _mm256_storeu_si256(tp.add(16) as *mut __m256i, r2);
+            _mm256_storeu_si256(tp.add(24) as *mut __m256i, r3);
+            _mm256_storeu_si256(tp.add(32) as *mut __m256i, r4);
+            _mm256_storeu_si256(tp.add(40) as *mut __m256i, r5);
+            _mm256_storeu_si256(tp.add(48) as *mut __m256i, r6);
+            used = 0;
+            for k in 1..27usize {
+                let cx = map_coord(*tp.add(k * 2), is_pow2, sh, size_u64, corner.0);
+                let cy = map_coord(*tp.add(k * 2 + 1), is_pow2, sh, size_u64, corner.1);
+                if (cx, cy) != next {
+                    nx = cx;
+                    ny = cy;
+                    used = (k + 1) * 2;
+                    break;
+                }
+            }
+            if used == 0 {
+                // Vanishingly rare: all 27 pairs in block matched `next`; commit 54 draws and fall back.
+                let keep = _mm256_load_si256(BLEND_MASKS_8.0.get_unchecked(6).as_ptr() as *const __m256i);
+                r6 = _mm256_blendv_epi8(orig_r6, r6, keep);
+                Self::store_ring_rot_const_avx2::<54>(sa, [r0, r1, r2, r3, r4, r5, r6]);
+                self.inext = 55;
+                self.inextp = 21;
+                let np = loop {
+                    let cx = self.next_max(size) + corner.0;
+                    let cy = self.next_max(size) + corner.1;
+                    if (cx, cy) != next { break (cx, cy); }
+                };
+                let nh_fb = self.collect_lt_thresh_all_buf_avx2(n_draws, thresh, out, overflow);
+                return (np, nh_fb);
+            }
+        }
+
+        let total_first = used + n_draws;
+        let mall = _mm256_min_epi32(m03, _mm256_min_epi32(m45, r6));
+        let any = _mm256_cmpgt_epi32(v_thresh, mall);
+        if _mm256_testz_si256(any, any) == 0 {
+            let v_unpack = _mm256_setr_epi32(0, 4, 1, 5, 2, 6, 3, 7);
+            let c0 = _mm256_cmpgt_epi32(v_thresh, r0);
+            let c1 = _mm256_cmpgt_epi32(v_thresh, r1);
+            let c2 = _mm256_cmpgt_epi32(v_thresh, r2);
+            let c3 = _mm256_cmpgt_epi32(v_thresh, r3);
+            let c4 = _mm256_cmpgt_epi32(v_thresh, r4);
+            let c5 = _mm256_cmpgt_epi32(v_thresh, r5);
+            let c6 = _mm256_cmpgt_epi32(v_thresh, r6);
+            let q0 = _mm256_permutevar8x32_epi32(_mm256_packs_epi16(_mm256_packs_epi32(c0, c1), _mm256_packs_epi32(c2, c3)), v_unpack);
+            let q1 = _mm256_permutevar8x32_epi32(_mm256_packs_epi16(_mm256_packs_epi32(c4, c5), _mm256_packs_epi32(c6, c6)), v_unpack);
+            let mut m55 = (((_mm256_movemask_epi8(q0) as u32 as u64) | ((_mm256_movemask_epi8(q1) as u32 as u64) << 32)) & ((1u64 << 55) - 1)) >> used;
+            if total_first < 55 {
+                m55 &= (1u64 << n_draws) - 1;
+            }
+            while m55 != 0 {
+                let bit = m55.trailing_zeros() as u16;
+                push_hit!(bit);
+                m55 &= m55 - 1;
+            }
+        }
+        if total_first < 55 {
+            // Only possible when n_draws in 48..53 (e.g., size == 5): total_first in 50..54, so only r6 needs blending!
+            let keep_new = _mm256_load_si256(BLEND_MASKS_8.0.get_unchecked(total_first - 48).as_ptr() as *const __m256i);
+            r6 = _mm256_blendv_epi8(orig_r6, r6, keep_new);
+            if total_first == 50 {
+                Self::store_ring_rot_const_avx2::<50>(sa, [r0, r1, r2, r3, r4, r5, r6]);
+                self.inext = 55;
+                self.inextp = 21;
+            } else if total_first == 54 {
+                Self::store_ring_rot_const_avx2::<54>(sa, [r0, r1, r2, r3, r4, r5, r6]);
+                self.inext = 55;
+                self.inextp = 21;
+            } else {
+                _mm256_storeu_si256(sa.add(1) as *mut __m256i, r0);
+                _mm256_storeu_si256(sa.add(9) as *mut __m256i, r1);
+                _mm256_storeu_si256(sa.add(17) as *mut __m256i, r2);
+                _mm256_storeu_si256(sa.add(25) as *mut __m256i, r3);
+                _mm256_storeu_si256(sa.add(33) as *mut __m256i, r4);
+                _mm256_storeu_si256(sa.add(41) as *mut __m256i, r5);
+                _mm256_storeu_si256(sa.add(49) as *mut __m256i, r6);
+                a = 1 + total_first;
+                b = 22 + total_first - 55;
+                self.inext = a - 1;
+                self.inextp = if b == 1 { 55 } else { b - 1 };
+            }
+            return ((nx, ny), nh);
+        }
+
+        let mut ci = 55 - used;
+        let mut rem = n_draws - ci;
+        while rem >= 55 {
+            let vb0 = _mm256_alignr_epi8::<4>(r3, _mm256_permute2x128_si256::<0x21>(r2, r3));
+            r0 = sub_mod8!(r0, vb0);
+            let vb1 = _mm256_alignr_epi8::<4>(r4, _mm256_permute2x128_si256::<0x21>(r3, r4));
+            r1 = sub_mod8!(r1, vb1);
+            let m01 = _mm256_min_epi32(r0, r1);
+            let vb2 = _mm256_alignr_epi8::<4>(r5, _mm256_permute2x128_si256::<0x21>(r4, r5));
+            r2 = sub_mod8!(r2, vb2);
+            let vb3 = _mm256_alignr_epi8::<4>(r6, _mm256_permute2x128_si256::<0x21>(r5, r6));
+            r3 = sub_mod8!(r3, vb3);
+            let m03 = _mm256_min_epi32(m01, _mm256_min_epi32(r2, r3));
+            let vb4 = _mm256_alignr_epi8::<8>(r0, _mm256_permute2x128_si256::<0x21>(_mm256_slli_si256::<4>(r6), r0));
+            r4 = sub_mod8!(r4, vb4);
+            let vb5 = _mm256_alignr_epi8::<8>(r1, _mm256_permute2x128_si256::<0x21>(r0, r1));
+            r5 = sub_mod8!(r5, vb5);
+            let m45 = _mm256_min_epi32(r4, r5);
+            let vb6 = _mm256_alignr_epi8::<8>(r2, _mm256_permute2x128_si256::<0x21>(r1, r2));
+            r6 = sub_mod8!(r6, vb6);
+            let mall = _mm256_min_epi32(m03, _mm256_min_epi32(m45, r6));
+            let any = _mm256_cmpgt_epi32(v_thresh, mall);
+            if _mm256_testz_si256(any, any) == 0 {
+                let v_unpack = _mm256_setr_epi32(0, 4, 1, 5, 2, 6, 3, 7);
+                let c0 = _mm256_cmpgt_epi32(v_thresh, r0);
+                let c1 = _mm256_cmpgt_epi32(v_thresh, r1);
+                let c2 = _mm256_cmpgt_epi32(v_thresh, r2);
+                let c3 = _mm256_cmpgt_epi32(v_thresh, r3);
+                let c4 = _mm256_cmpgt_epi32(v_thresh, r4);
+                let c5 = _mm256_cmpgt_epi32(v_thresh, r5);
+                let c6 = _mm256_cmpgt_epi32(v_thresh, r6);
+                let q0 = _mm256_permutevar8x32_epi32(_mm256_packs_epi16(_mm256_packs_epi32(c0, c1), _mm256_packs_epi32(c2, c3)), v_unpack);
+                let q1 = _mm256_permutevar8x32_epi32(_mm256_packs_epi16(_mm256_packs_epi32(c4, c5), _mm256_packs_epi32(c6, c6)), v_unpack);
+                let mut m55 = ((_mm256_movemask_epi8(q0) as u32 as u64) | ((_mm256_movemask_epi8(q1) as u32 as u64) << 32)) & ((1u64 << 55) - 1);
+                let base = ci as u16;
+                while m55 != 0 {
+                    let bit = m55.trailing_zeros() as u16;
+                    push_hit!(base + bit);
+                    m55 &= m55 - 1;
+                }
+            }
+            ci += 55;
+            rem -= 55;
+        }
+        a = 1;
+        b = 22;
+        if rem > 0 {
+            let t = rem;
+            if t == 15 {
+                // size == 32 (2048+2 = 37*55+15) & size == 12 (288+2 = 5*55+15)!
+                let vb0 = _mm256_alignr_epi8::<4>(r3, _mm256_permute2x128_si256::<0x21>(r2, r3));
+                r0 = sub_mod8!(r0, vb0);
+                let vb1 = _mm256_alignr_epi8::<4>(r4, _mm256_permute2x128_si256::<0x21>(r3, r4));
+                let nv1 = sub_mod8!(r1, vb1);
+                let m0 = _mm256_movemask_ps(_mm256_castsi256_ps(_mm256_cmpgt_epi32(v_thresh, r0))) as u32;
+                let m1 = (_mm256_movemask_ps(_mm256_castsi256_ps(_mm256_cmpgt_epi32(v_thresh, nv1))) as u32) & 0x7f;
+                let mut m = m0 | (m1 << 8);
+                if m != 0 {
+                    let base = ci as u16;
+                    while m != 0 {
+                        let bit = m.trailing_zeros() as u16;
+                        push_hit!(base + bit);
+                        m &= m - 1;
+                    }
+                }
+                let keep_new = _mm256_load_si256(BLEND_MASKS_8.0.get_unchecked(7).as_ptr() as *const __m256i);
+                r1 = _mm256_blendv_epi8(r1, nv1, keep_new);
+                Self::store_ring_rot_const_avx2::<15>(sa, [r0, r1, r2, r3, r4, r5, r6]);
+                self.inext = 55;
+                self.inextp = 21;
+                return ((nx, ny), nh);
+            } else if t == 19 || t == 20 {
+                // size == 16 (512+2 = 9*55+19), size == 6 (72+2 = 55+19), size == 8 (128+2 = 2*55+20)!
+                let vb0 = _mm256_alignr_epi8::<4>(r3, _mm256_permute2x128_si256::<0x21>(r2, r3));
+                r0 = sub_mod8!(r0, vb0);
+                let vb1 = _mm256_alignr_epi8::<4>(r4, _mm256_permute2x128_si256::<0x21>(r3, r4));
+                r1 = sub_mod8!(r1, vb1);
+                let vb2 = _mm256_alignr_epi8::<4>(r5, _mm256_permute2x128_si256::<0x21>(r4, r5));
+                let nv2 = sub_mod8!(r2, vb2);
+                let m01 = _mm256_min_epi32(r0, r1);
+                let any01 = _mm256_movemask_ps(_mm256_castsi256_ps(_mm256_cmpgt_epi32(v_thresh, m01))) as u32;
+                let m2 = (_mm256_movemask_ps(_mm256_castsi256_ps(_mm256_cmpgt_epi32(v_thresh, nv2))) as u32) & ((1u32 << (t - 16)) - 1);
+                if (any01 | m2) != 0 {
+                    let mut m = (_mm256_movemask_ps(_mm256_castsi256_ps(_mm256_cmpgt_epi32(v_thresh, r0))) as u32)
+                        | ((_mm256_movemask_ps(_mm256_castsi256_ps(_mm256_cmpgt_epi32(v_thresh, r1))) as u32) << 8)
+                        | (m2 << 16);
+                    let base = ci as u16;
+                    while m != 0 {
+                        let bit = m.trailing_zeros() as u16;
+                        push_hit!(base + bit);
+                        m &= m - 1;
+                    }
+                }
+                let keep_new = _mm256_load_si256(BLEND_MASKS_8.0.get_unchecked(t - 16).as_ptr() as *const __m256i);
+                r2 = _mm256_blendv_epi8(r2, nv2, keep_new);
+                if t == 19 {
+                    Self::store_ring_rot_const_avx2::<19>(sa, [r0, r1, r2, r3, r4, r5, r6]);
+                } else {
+                    Self::store_ring_rot_const_avx2::<20>(sa, [r0, r1, r2, r3, r4, r5, r6]);
+                }
+                self.inext = 55;
+                self.inextp = 21;
+                return ((nx, ny), nh);
+            } else {
+                let mut m: u64 = 0;
+                macro_rules! part_all {
+                    ($k:expr, $r:ident, $vb:expr) => {{
+                        if t > 8 * $k {
+                            let nv = sub_mod8!($r, $vb);
+                            m |= (_mm256_movemask_ps(_mm256_castsi256_ps(_mm256_cmpgt_epi32(v_thresh, nv))) as u32 as u64) << (8 * $k);
+                            if t >= 8 * $k + 8 {
+                                $r = nv;
+                            } else {
+                                let keep_new = _mm256_load_si256(BLEND_MASKS_8.0.get_unchecked(t - 8 * $k).as_ptr() as *const __m256i);
+                                $r = _mm256_blendv_epi8($r, nv, keep_new);
+                            }
+                        }
+                    }};
+                }
+                part_all!(0, r0, _mm256_alignr_epi8::<4>(r3, _mm256_permute2x128_si256::<0x21>(r2, r3)));
+                part_all!(1, r1, _mm256_alignr_epi8::<4>(r4, _mm256_permute2x128_si256::<0x21>(r3, r4)));
+                part_all!(2, r2, _mm256_alignr_epi8::<4>(r5, _mm256_permute2x128_si256::<0x21>(r4, r5)));
+                part_all!(3, r3, _mm256_alignr_epi8::<4>(r6, _mm256_permute2x128_si256::<0x21>(r5, r6)));
+                part_all!(4, r4, _mm256_alignr_epi8::<8>(r0, _mm256_permute2x128_si256::<0x21>(_mm256_slli_si256::<4>(r6), r0)));
+                part_all!(5, r5, _mm256_alignr_epi8::<8>(r1, _mm256_permute2x128_si256::<0x21>(r0, r1)));
+                part_all!(6, r6, _mm256_alignr_epi8::<8>(r2, _mm256_permute2x128_si256::<0x21>(r1, r2)));
+                m &= (1u64 << t) - 1;
+                if m != 0 {
+                    let base = ci as u16;
+                    while m != 0 {
+                        let bit = m.trailing_zeros() as u16;
+                        push_hit!(base + bit);
+                        m &= m - 1;
+                    }
+                }
+            }
+            a = 1 + t;
+            b = 22 + t;
+            if b >= 56 { b -= 55; }
+        }
+        _mm256_storeu_si256(sa.add(1) as *mut __m256i, r0);
+        _mm256_storeu_si256(sa.add(9) as *mut __m256i, r1);
+        _mm256_storeu_si256(sa.add(17) as *mut __m256i, r2);
+        _mm256_storeu_si256(sa.add(25) as *mut __m256i, r3);
+        _mm256_storeu_si256(sa.add(33) as *mut __m256i, r4);
+        _mm256_storeu_si256(sa.add(41) as *mut __m256i, r5);
+        _mm256_storeu_si256(sa.add(49) as *mut __m256i, r6);
+        self.inext = if a == 1 { 55 } else { a - 1 };
+        self.inextp = if b == 1 { 55 } else { b - 1 };
+        ((nx, ny), nh)
+    }
     /// Advance `n` draws with AVX2 and collect indices `0..n` whose draw is strictly `< thresh`.
     #[cfg(target_arch = "x86_64")]
     #[target_feature(enable = "avx2")]
@@ -1740,7 +2155,7 @@ impl SysRandom {
         }
         // Register-resident 55-draw unrolled 7-vector AVX2 passes + min-reduce fast-skip!
         if rem >= 55 {
-            let [mut r0, mut r1, mut r2, mut r3, mut r4, mut r5, mut r6] = Self::load_ring_rot_avx2(sa, a);
+            let [mut r0, mut r1, mut r2, mut r3, mut r4, mut r5, mut r6] = Self::load_ring_rot_nostlf_avx2(sa, a);
             while rem >= 55 {
                 let vb0 = _mm256_alignr_epi8::<4>(r3, _mm256_permute2x128_si256::<0x21>(r2, r3));
                 r0 = sub_mod8!(r0, vb0);
@@ -1866,7 +2281,7 @@ impl SysRandom {
             const MASK55: u64 = (1u64 << 55) - 1;
             let wb_ptr = wet_bits.as_ptr() as *const u8;
             let v_unpack = _mm256_setr_epi32(0, 4, 1, 5, 2, 6, 3, 7);
-            let [mut r0, mut r1, mut r2, mut r3, mut r4, mut r5, mut r6] = Self::load_ring_rot_avx2(sa, a);
+            let [mut r0, mut r1, mut r2, mut r3, mut r4, mut r5, mut r6] = Self::load_ring_rot_nostlf_avx2(sa, a);
             let mut ci = 0usize;
             let mut rem = n;
             let mut nh = 0usize;
@@ -2244,7 +2659,7 @@ impl SysRandom {
         if rem >= 55 {
             const MASK55: u64 = (1u64 << 55) - 1;
             let v_unpack = _mm256_setr_epi32(0, 4, 1, 5, 2, 6, 3, 7);
-            let [mut r0, mut r1, mut r2, mut r3, mut r4, mut r5, mut r6] = Self::load_ring_rot_avx2(sa, a);
+            let [mut r0, mut r1, mut r2, mut r3, mut r4, mut r5, mut r6] = Self::load_ring_rot_nostlf_avx2(sa, a);
             while rem >= 55 {
                 let wb55 = ((wb_ptr.add(ci >> 3) as *const u64).read_unaligned() >> (ci & 7)) & MASK55;
                 let vb0 = _mm256_alignr_epi8::<4>(r3, _mm256_permute2x128_si256::<0x21>(r2, r3));
@@ -2563,7 +2978,7 @@ impl SysRandom {
         let mut a = self.inext;
         let mut b = self.inextp;
         let sa = self.seed_array.as_mut_ptr();
-        if a <= 51 && b <= 51 {
+        if a <= 52 && b <= 52 {
             let va = _mm_loadu_si128(sa.add(a + 1) as *const __m128i);
             let vb = _mm_loadu_si128(sa.add(b + 1) as *const __m128i);
             let d = _mm_sub_epi32(va, vb);
@@ -2601,7 +3016,7 @@ impl SysRandom {
         let mut a = self.inext;
         let mut b = self.inextp;
         let sa = self.seed_array.as_mut_ptr();
-        if a <= 51 && b <= 51 {
+        if a <= 52 && b <= 52 {
             let va = _mm_loadu_si128(sa.add(a + 1) as *const __m128i);
             let vb = _mm_loadu_si128(sa.add(b + 1) as *const __m128i);
             let d = _mm_sub_epi32(va, vb);
@@ -16117,7 +16532,7 @@ struct Ent {
     grown_percent: f64,        // +24
     gen: u32,                  // +32
     tree_adj: u8,              // +36 (cached orthogonal CELL_TREE neighbor count 0..=4 for EC::Tree; 0 otherwise)
-    _pad_tid: [u8; 3],         // +37 (live timer id lives in Sim::grow_tid!)
+    maze_info: [u8; 3],        // +37 ([maze_size, lx, ly] inline for EC::Hedge when extra_idx == u32::MAX)
     random_factor: f32,        // +40
     extra_idx: u32,            // +44 (u32::MAX if no EntExtra allocated)
     x: i16,                    // +48
@@ -16136,6 +16551,7 @@ struct Ent {
 const _: () = assert!(std::mem::size_of::<Ent>() == 64);
 const _: () = assert!(std::mem::offset_of!(Ent, gen) == 32);
 const _: () = assert!(std::mem::offset_of!(Ent, tree_adj) == 36);
+const _: () = assert!(std::mem::offset_of!(Ent, maze_info) == 37);
 const _: () = assert!(std::mem::offset_of!(Ent, random_factor) == 40);
 
 impl Ent {
@@ -17589,6 +18005,9 @@ struct Sim {
     last_w_cact_bits: u64,
     last_w_cact_f: f64,
     last_w_cact_gt: i64,
+    /// Bitmasks over maze slots 0..256: active = maze_treasures[s] != 0; used = maze_slot_count[s] != 0 (bits 0 & 255 always set in used).
+    maze_active_mask: [u64; 4],
+    maze_used_mask: [u64; 4],
 }
 
 static START_UNLOCKS: &[&str] = &[
@@ -17974,6 +18393,8 @@ impl Sim {
             last_w_cact_bits: 0,
             last_w_cact_f: 1.0,
             last_w_cact_gt: 1_000_000_000,
+            maze_active_mask: [0; 4],
+            maze_used_mask: [1, 0, 0, 1u64 << 63],
         };
         sim.maze_treasures_ptr = sim.maze_treasures.as_ptr();
         // GridManager constructor
@@ -18182,6 +18603,16 @@ impl Sim {
     #[inline(always)]
     fn ent_mut(&mut self, e: E) -> &mut Ent {
         &mut self.ents[e.0 as usize]
+    }
+    #[inline(always)]
+    fn ent_maze_info(&self, e: E) -> (i32, (i32, i32)) {
+        let b = self.ent(e);
+        if b.extra_idx == u32::MAX {
+            (b.maze_info[0] as i32, (b.maze_info[1] as i32, b.maze_info[2] as i32))
+        } else {
+            let ex = unsafe { self.ent_extras.get_unchecked(b.extra_idx as usize) };
+            (ex.maze_size, ex.low_left_corner)
+        }
     }
     #[inline(always)]
     fn ent_extra(&self, e: E) -> &EntExtra {
@@ -19258,6 +19689,8 @@ impl Sim {
         self.maze_treasures.fill(0);
         self.maze_slot_count.fill(0);
         self.maze_next_slot = 1;
+        self.maze_active_mask = [0; 4];
+        self.maze_used_mask = [1, 0, 0, 1u64 << 63];
         self.pumpkin_at.clear();
         self.pumpkin_at.resize(n, None);
         self.pumpkin_group.clear();
@@ -19376,20 +19809,13 @@ impl Sim {
         let mut last_wb = 0u64;
         let mut last_f = 1.0f64;
         let mut last_gt = DRY_GRASS_GT;
+        const GRASS_CELL_W5: u32 = (GROUND_GRASSLAND as u32)
+            | (((ENT_GRASS + 1) as u32) << 16)
+            | (((CELL_GROWING | CELL_OVERPLANT) as u32) << 24);
         let mut ci = 0usize;
-        for j in 0..wy {
-            let y_u64 = ((j as u16) as u64) << 16;
-            for k in 0..wx {
-                let rem = n - ci;
-                if rv_pos == rv_len {
-                    let take = (rem * 3).min(192);
-                    rv.fill_i32_avx2(rv_buf, take);
-                    rv_len = take;
-                    rv_pos = 0;
-                }
-                let orient = ((*rv_buf.add(rv_pos) as u32) >> 29) as u8;
-                rv_pos += 3;
-
+        macro_rules! next_comp_scalar {
+            ($rem:expr, $k:expr, $j:expr) => {{
+                let rem = $rem;
                 let (q1, q2) = loop {
                     if rp_pos + 2 > rp_len {
                         let left = rp_len - rp_pos;
@@ -19410,9 +19836,9 @@ impl Sim {
                         break (q1 as i32, q2 as i32);
                     }
                 };
-                let mut px = k + (q1 - 3);
+                let mut px = $k + (q1 - 3);
                 if px < 0 { px += wx; } else if px >= wx { px -= wx; }
-                let mut py = j + (q2 - 3);
+                let mut py = $j + (q2 - 3);
                 if py < 0 { py += wy; } else if py >= wy { py -= wy; }
                 let slot = loop {
                     if rp_pos == rp_len {
@@ -19428,79 +19854,135 @@ impl Sim {
                     }
                 };
                 let comp_so = *COMP_LUT.get_unchecked(slot as usize);
-
-                let (idx, gen) = if flen > 0 {
-                    flen -= 1;
-                    let idx = *fe_p.add(flen);
-                    let g = (*ents_p.add(idx as usize)).gen.wrapping_add(1);
-                    (idx, if g == 0 { 1 } else { g })
-                } else {
+                (px, py, comp_so)
+            }};
+        }
+        if ALL_DRY && flen == 0 && append_timers_ok && no_tid_wrap {
+            for j in 0..wy {
+                let y_u64 = ((j as u16) as u64) << 16;
+                for k in 0..wx {
+                    let rem = n - ci;
+                    if (ci & 63) == 0 {
+                        let take = (rem * 3).min(192);
+                        rv.fill_i32_avx2(rv_buf, take);
+                        rv_pos = 0;
+                    }
+                    let orient = ((*rv_buf.add(rv_pos) as u32) >> 29) as u8;
+                    rv_pos += 3;
+                    let (px, py, comp_so) = next_comp_scalar!(rem, k, j);
                     let idx = elen as u32;
                     elen += 1;
-                    (idx, 1u32)
-                };
-                let e = E(idx, std::num::NonZeroU32::new_unchecked(gen));
-                let tid = next_tid;
-                next_tid = if no_tid_wrap {
-                    tid + 1
-                } else {
-                    let nt = tid.wrapping_add(1);
-                    if nt == 0 { 1 } else { nt }
-                };
-
-                let c = &mut *cells_p.add(ci);
-                let bp = ents_p.add(idx as usize) as *mut u64;
-                let exp = if ALL_DRY {
+                    let e = E(idx, std::num::NonZeroU32::new_unchecked(1));
+                    let tid = next_tid;
+                    next_tid = tid + 1;
+                    let c = cells_p.add(ci);
+                    let bp = ents_p.add(idx as usize) as *mut u64;
                     _mm256_store_si256(bp as *mut __m256i, v_ent_lo_dry);
-                    exp_dry
-                } else {
-                    let w = c.water_volume;
-                    if w == 0.0 {
+                    *bp.add(4) = 1u64;
+                    *bp.add(5) = w5_const;
+                    *bp.add(6) = ((k as u16) as u64)
+                        | y_u64
+                        | (((px as u16) as u64) << 32)
+                        | (((py as u16) as u64) << 48);
+                    *bp.add(7) = w7_base
+                        | ((orient as u64) << 16)
+                        | ((comp_so as u64) << 24);
+                    *gtid_p.add(idx as usize) = tid;
+                    (*c).entity = Some(e);
+                    *(c as *mut u32).add(5) = GRASS_CELL_W5;
+                    *pp.add(tlen) = exp_dry;
+                    *ep.add(tlen) = Timer((Timer::TAG_GROW << 60) | ((idx as u64) << 32) | (tid as u64));
+                    tlen += 1;
+                    ci += 1;
+                }
+            }
+        } else {
+            for j in 0..wy {
+                let y_u64 = ((j as u16) as u64) << 16;
+                for k in 0..wx {
+                    let rem = n - ci;
+                    if (ci & 63) == 0 {
+                        let take = (rem * 3).min(192);
+                        rv.fill_i32_avx2(rv_buf, take);
+                        rv_pos = 0;
+                    }
+                    let orient = ((*rv_buf.add(rv_pos) as u32) >> 29) as u8;
+                    rv_pos += 3;
+                    let (px, py, comp_so) = next_comp_scalar!(rem, k, j);
+
+                    let (idx, gen) = if flen > 0 {
+                        flen -= 1;
+                        let idx = *fe_p.add(flen);
+                        let g = (*ents_p.add(idx as usize)).gen.wrapping_add(1);
+                        (idx, if g == 0 { 1 } else { g })
+                    } else {
+                        let idx = elen as u32;
+                        elen += 1;
+                        (idx, 1u32)
+                    };
+                    let e = E(idx, std::num::NonZeroU32::new_unchecked(gen));
+                    let tid = next_tid;
+                    next_tid = if no_tid_wrap {
+                        tid + 1
+                    } else {
+                        let nt = tid.wrapping_add(1);
+                        if nt == 0 { 1 } else { nt }
+                    };
+
+                    let c = &mut *cells_p.add(ci);
+                    let bp = ents_p.add(idx as usize) as *mut u64;
+                    let exp = if ALL_DRY {
                         _mm256_store_si256(bp as *mut __m256i, v_ent_lo_dry);
                         exp_dry
                     } else {
-                        let wb = w.to_bits();
-                        let (f, gt) = if wb == last_wb {
-                            (last_f, last_gt)
+                        let w = c.water_volume;
+                        if w == 0.0 {
+                            _mm256_store_si256(bp as *mut __m256i, v_ent_lo_dry);
+                            exp_dry
                         } else {
-                            let f0 = 1.0 / (1.0 + w * 4.0);
-                            let gt0 = dur_from_seconds_fast(f0 * 0.5);
-                            last_wb = wb;
-                            last_f = f0;
-                            last_gt = gt0;
-                            (f0, gt0)
-                        };
-                        _mm256_store_si256(bp as *mut __m256i, _mm256_set_epi64x(0i64, f.to_bits() as i64, now, gt));
-                        now + gt
-                    }
-                };
-                *bp.add(4) = gen as u64;
-                *bp.add(5) = w5_const;
-                *bp.add(6) = ((k as u16) as u64)
-                    | y_u64
-                    | (((px as u16) as u64) << 32)
-                    | (((py as u16) as u64) << 48);
-                *bp.add(7) = w7_base
-                    | ((orient as u64) << 16)
-                    | ((comp_so as u64) << 24);
-                *gtid_p.add(idx as usize) = tid;
-                c.entity = Some(e);
-                c.wall_bits = 0;
-                c.ent_so_idx = (ENT_GRASS + 1) as u8;
-                c.ent_flags = CELL_GROWING | CELL_OVERPLANT;
-                if append_timers_ok {
-                    *pp.add(tlen) = exp;
-                    *ep.add(tlen) = Timer((Timer::TAG_GROW << 60) | ((idx as u64) << 32) | (tid as u64));
-                    tlen += 1;
-                } else {
-                    let grow_t = if fast_tid {
-                        Timer((Timer::TAG_GROW << 60) | ((idx as u64) << 32) | (tid as u64))
-                    } else {
-                        Timer::pack(TimerFn::Grow(e, tid))
+                            let wb = w.to_bits();
+                            let (f, gt) = if wb == last_wb {
+                                (last_f, last_gt)
+                            } else {
+                                let f0 = 1.0 / (1.0 + w * 4.0);
+                                let gt0 = dur_from_seconds_fast(f0 * 0.5);
+                                last_wb = wb;
+                                last_f = f0;
+                                last_gt = gt0;
+                                (f0, gt0)
+                            };
+                            _mm256_store_si256(bp as *mut __m256i, _mm256_set_epi64x(0i64, f.to_bits() as i64, now, gt));
+                            now + gt
+                        }
                     };
-                    PriorityQueue::enqueue_unchecked_raw(pp, ep, &mut tlen, grow_t, exp);
+                    *bp.add(4) = gen as u64;
+                    *bp.add(5) = w5_const;
+                    *bp.add(6) = ((k as u16) as u64)
+                        | y_u64
+                        | (((px as u16) as u64) << 32)
+                        | (((py as u16) as u64) << 48);
+                    *bp.add(7) = w7_base
+                        | ((orient as u64) << 16)
+                        | ((comp_so as u64) << 24);
+                    *gtid_p.add(idx as usize) = tid;
+                    c.entity = Some(e);
+                    c.wall_bits = 0;
+                    c.ent_so_idx = (ENT_GRASS + 1) as u8;
+                    c.ent_flags = CELL_GROWING | CELL_OVERPLANT;
+                    if append_timers_ok {
+                        *pp.add(tlen) = exp;
+                        *ep.add(tlen) = Timer((Timer::TAG_GROW << 60) | ((idx as u64) << 32) | (tid as u64));
+                        tlen += 1;
+                    } else {
+                        let grow_t = if fast_tid {
+                            Timer((Timer::TAG_GROW << 60) | ((idx as u64) << 32) | (tid as u64))
+                        } else {
+                            Timer::pack(TimerFn::Grow(e, tid))
+                        };
+                        PriorityQueue::enqueue_unchecked_raw(pp, ep, &mut tlen, grow_t, exp);
+                    }
+                    ci += 1;
                 }
-                ci += 1;
             }
         }
         self.free_ents.set_len(flen);
@@ -19650,7 +20132,7 @@ impl Sim {
                                     grown_percent: 0.0,
                                     gen,
                                     tree_adj: 0,
-                                    _pad_tid: [0; 3],
+                                    maze_info: [0; 3],
                                     random_factor: 1.0,
                                     extra_idx: u32::MAX,
                                     x: k as i16,
@@ -19704,7 +20186,7 @@ impl Sim {
                                     grown_percent: 0.0,
                                     gen,
                                     tree_adj: 0,
-                                    _pad_tid: [0; 3],
+                                    maze_info: [0; 3],
                                     random_factor: 1.0,
                                     extra_idx: u32::MAX,
                                     x: k as i16,
@@ -19791,7 +20273,7 @@ impl Sim {
                         grown_percent: 0.0,
                         gen,
                         tree_adj: 0,
-                        _pad_tid: [0; 3],
+                        maze_info: [0; 3],
                         random_factor: 1.0,
                         extra_idx: u32::MAX,
                         x: k as i16,
@@ -20193,58 +20675,67 @@ impl Sim {
                 let mut gtid_ptr = self.grow_tid.as_mut_ptr();
                 let mg_ptr = MEAN_GROW_F64.as_ptr();
                 let mut next_tid = self.next_timer_id;
-                for hi in 0..nh {
-                    let base = *hit_bases.get_unchecked(hi) as usize;
-                    let mut base_ptr = cells_ptr.add(base);
-                    let mut m = *hit_masks.get_unchecked(hi);
-                    while m != 0 {
-                        let bit = m.trailing_zeros() as usize;
-                        m &= m - 1;
-                        let c = base_ptr.add(bit);
-                        let nw_val = (*c).water_volume * 0.99;
-                        (*c).water_volume = nw_val;
-                        if ((*c).ent_flags & CELL_GROWING) != 0 {
-                            let eidx = (*c).entity.unwrap_unchecked().0 as usize;
-                            let b = ents_ptr.add(eidx);
-                            // Start both independent f64 divides in parallel; TREE_ADJ_MUL[tree_adj] is 2^tree_adj (1.0 for non-trees), bit-exact!
-                            let f = *TREE_ADJ_MUL.get_unchecked((*b).tree_adj as usize) / (1.0 + nw_val * 4.0);
-                            let gp = (*b).grown_percent + (now - (*b).grow_start) as f64 / (*b).grow_time as f64;
-                            (*b).grown_percent = gp;
-                            (*b).prev_grow_time_factor = f;
-                            let mg = *mg_ptr.add((*b).so_idx as usize);
-                            let gt = dur_from_seconds_fast(f * mg * (*b).random_factor as f64);
-                            (*b).grow_time = gt;
-                            (*b).grow_start = now;
-                            let duration = dur_mul_fast(gt, 1.0 - gp);
-                            if duration == 0 {
-                                let e = (*c).entity.unwrap_unchecked();
-                                self.next_timer_id = next_tid;
-                                self.timers.elems.set_len(tlen);
-                                self.water_decay_grow_now_cold(e, eidx);
-                                self.timers.reserve_extra(max_enq, wd_timer);
-                                tlen = self.timers.elems.len();
-                                pp = self.timers.prios.as_mut_ptr();
-                                ep = self.timers.elems.as_mut_ptr();
-                                cells_ptr = self.cells.as_mut_ptr();
-                                ents_ptr = self.ents.as_mut_ptr();
-                                gtid_ptr = self.grow_tid.as_mut_ptr();
-                                next_tid = self.next_timer_id;
-                                base_ptr = cells_ptr.add(base);
-                            } else {
-                                let tid = next_tid;
-                                next_tid = tid + 1;
-                                *gtid_ptr.add(eidx) = tid;
-                                let grow_t = Timer((Timer::TAG_GROW << 60) | (((eidx as u64) & 0x0fff_ffff) << 32) | (tid as u64));
-                                PriorityQueue::enqueue_unchecked_raw(
-                                    pp,
-                                    ep,
-                                    &mut tlen,
-                                    grow_t,
-                                    now + duration,
-                                );
+                macro_rules! wd_grow_loop {
+                    ($has_trees:expr) => {{
+                        for hi in 0..nh {
+                            let base = *hit_bases.get_unchecked(hi) as usize;
+                            let mut base_ptr = cells_ptr.add(base);
+                            let mut m = *hit_masks.get_unchecked(hi);
+                            while m != 0 {
+                                let bit = m.trailing_zeros() as usize;
+                                m &= m - 1;
+                                let c = base_ptr.add(bit);
+                                let nw_val = (*c).water_volume * 0.99;
+                                (*c).water_volume = nw_val;
+                                if ((*c).ent_flags & CELL_GROWING) != 0 {
+                                    let eidx = (*c).entity.unwrap_unchecked().0 as usize;
+                                    let b = ents_ptr.add(eidx);
+                                    let num = if $has_trees { *TREE_ADJ_MUL.get_unchecked((*b).tree_adj as usize) } else { 1.0f64 };
+                                    let f = num / (1.0 + nw_val * 4.0);
+                                    let gp = (*b).grown_percent + (now - (*b).grow_start) as f64 / (*b).grow_time as f64;
+                                    (*b).grown_percent = gp;
+                                    (*b).prev_grow_time_factor = f;
+                                    let mg = *mg_ptr.add((*b).so_idx as usize);
+                                    let gt = dur_from_seconds_fast(f * mg * (*b).random_factor as f64);
+                                    (*b).grow_time = gt;
+                                    (*b).grow_start = now;
+                                    let duration = dur_mul_fast(gt, 1.0 - gp);
+                                    if duration == 0 {
+                                        let e = (*c).entity.unwrap_unchecked();
+                                        self.next_timer_id = next_tid;
+                                        self.timers.elems.set_len(tlen);
+                                        self.water_decay_grow_now_cold(e, eidx);
+                                        self.timers.reserve_extra(max_enq, wd_timer);
+                                        tlen = self.timers.elems.len();
+                                        pp = self.timers.prios.as_mut_ptr();
+                                        ep = self.timers.elems.as_mut_ptr();
+                                        cells_ptr = self.cells.as_mut_ptr();
+                                        ents_ptr = self.ents.as_mut_ptr();
+                                        gtid_ptr = self.grow_tid.as_mut_ptr();
+                                        next_tid = self.next_timer_id;
+                                        base_ptr = cells_ptr.add(base);
+                                    } else {
+                                        let tid = next_tid;
+                                        next_tid = tid + 1;
+                                        *gtid_ptr.add(eidx) = tid;
+                                        let grow_t = Timer((Timer::TAG_GROW << 60) | (((eidx as u64) & 0x0fff_ffff) << 32) | (tid as u64));
+                                        PriorityQueue::enqueue_unchecked_raw(
+                                            pp,
+                                            ep,
+                                            &mut tlen,
+                                            grow_t,
+                                            now + duration,
+                                        );
+                                    }
+                                }
                             }
                         }
-                    }
+                    }};
+                }
+                if self.tree_cells == 0 {
+                    wd_grow_loop!(false);
+                } else {
+                    wd_grow_loop!(true);
                 }
                 self.next_timer_id = next_tid;
                 PriorityQueue::enqueue_unchecked_raw(pp, ep, &mut tlen, wd_timer, now + dur_from_seconds(0.1));
@@ -20499,8 +20990,13 @@ impl Sim {
             let su = old_slot as usize;
             let cnt = &mut self.maze_slot_count[su];
             *cnt = cnt.saturating_sub(1);
-            if old_class == EC::Treasure || *cnt == 0 {
+            if *cnt == 0 {
+                self.maze_used_mask[su >> 6] &= !(1u64 << (su & 63));
                 self.maze_treasures[su] = 0;
+                self.maze_active_mask[su >> 6] &= !(1u64 << (su & 63));
+            } else if old_class == EC::Treasure {
+                self.maze_treasures[su] = 0;
+                self.maze_active_mask[su >> 6] &= !(1u64 << (su & 63));
             }
         }
         match old_class {
@@ -20529,6 +21025,8 @@ impl Sim {
                     self.maze_treasures.fill(0);
                     self.maze_slot_count.fill(0);
                     self.maze_next_slot = 1;
+                    self.maze_active_mask = [0; 4];
+                    self.maze_used_mask = [1, 0, 0, 1u64 << 63];
                 }
                 if old_class == EC::Treasure {
                     if let Some(pos) = self.treasures.iter().position(|&p| p == (x, y)) {
@@ -20718,7 +21216,7 @@ impl Sim {
             grown_percent: 0.0,
             gen,
             tree_adj,
-            _pad_tid: [0; 3],
+            maze_info: [0; 3],
             random_factor: 0.0,
             extra_idx: u32::MAX,
             x: x as i16,
@@ -21006,8 +21504,13 @@ impl Sim {
                     let su = old_slot as usize;
                     let cnt = &mut self.maze_slot_count[su];
                     *cnt = cnt.saturating_sub(1);
-                    if class == EC::Treasure || *cnt == 0 {
+                    if *cnt == 0 {
+                        self.maze_used_mask[su >> 6] &= !(1u64 << (su & 63));
                         self.maze_treasures[su] = 0;
+                        self.maze_active_mask[su >> 6] &= !(1u64 << (su & 63));
+                    } else if class == EC::Treasure {
+                        self.maze_treasures[su] = 0;
+                        self.maze_active_mask[su >> 6] &= !(1u64 << (su & 63));
                     }
                 }
                 if matches!(class, EC::Dinosaur | EC::Apple) {
@@ -21028,6 +21531,8 @@ impl Sim {
                         self.maze_treasures.fill(0);
                         self.maze_slot_count.fill(0);
                         self.maze_next_slot = 1;
+                        self.maze_active_mask = [0; 4];
+                        self.maze_used_mask = [1, 0, 0, 1u64 << 63];
                     }
                     if class == EC::Treasure {
                         if let Some(pos) = self.treasures.iter().position(|&p| p == (x, y)) {
@@ -21612,7 +22117,7 @@ impl Sim {
                                 grown_percent: 0.0,
                                 gen,
                                 tree_adj: 0,
-                                _pad_tid: [0; 3],
+                                maze_info: [0; 3],
                                 random_factor: 0.0,
                                 extra_idx: u32::MAX,
                                 x: x as i16,
@@ -22534,8 +23039,7 @@ impl Sim {
                 if self.treasures.is_empty() {
                     return Some(V::None);
                 }
-                let ex = self.ent_extra(e);
-                let (lx, ly, n) = (ex.low_left_corner.0, ex.low_left_corner.1, ex.maze_size);
+                let (n, (lx, ly)) = self.ent_maze_info(e);
                 let mut best: Option<(i32, i32)> = None;
                 for &(i, j) in self.treasures.iter() {
                     if i >= lx && i < lx + n && j >= ly && j < ly + n {
@@ -24176,6 +24680,10 @@ impl Sim {
                                 *cnt = cnt.saturating_sub(1);
                                 if h_class == EC::Treasure || *cnt == 0 {
                                     self.maze_treasures[su] = 0;
+                                    self.maze_active_mask[su >> 6] &= !(1u64 << (su & 63));
+                                    if *cnt == 0 {
+                                        self.maze_used_mask[su >> 6] &= !(1u64 << (su & 63));
+                                    }
                                 }
                             }
                             hedge_dec += 1;
@@ -24267,8 +24775,8 @@ impl Sim {
     fn remove_maze(&mut self, e: E) {
         let (removed, size, corner) = {
             let b = self.ent(e);
-            let ex = self.ent_extra(e);
-            (b.removed(), ex.maze_size, ex.low_left_corner)
+            let (sz, cr) = self.ent_maze_info(e);
+            (b.removed(), sz, cr)
         };
         if removed {
             return;
@@ -24346,8 +24854,13 @@ impl Sim {
                                         let su = old_slot as usize;
                                         let cnt = &mut self.maze_slot_count[su];
                                         *cnt = cnt.saturating_sub(1);
-                                        if h_class == EC::Treasure || *cnt == 0 {
+                                        if *cnt == 0 {
+                                            self.maze_used_mask[su >> 6] &= !(1u64 << (su & 63));
                                             self.maze_treasures[su] = 0;
+                                            self.maze_active_mask[su >> 6] &= !(1u64 << (su & 63));
+                                        } else if h_class == EC::Treasure {
+                                            self.maze_treasures[su] = 0;
+                                            self.maze_active_mask[su >> 6] &= !(1u64 << (su & 63));
                                         }
                                     }
                                     hedge_dec += 1;
@@ -24441,8 +24954,13 @@ impl Sim {
                                     let su = old_slot as usize;
                                     let cnt = &mut self.maze_slot_count[su];
                                     *cnt = cnt.saturating_sub(1);
-                                    if h_class == EC::Treasure || *cnt == 0 {
+                                    if *cnt == 0 {
+                                        self.maze_used_mask[su >> 6] &= !(1u64 << (su & 63));
                                         self.maze_treasures[su] = 0;
+                                        self.maze_active_mask[su >> 6] &= !(1u64 << (su & 63));
+                                    } else if h_class == EC::Treasure {
+                                        self.maze_treasures[su] = 0;
+                                        self.maze_active_mask[su >> 6] &= !(1u64 << (su & 63));
                                     }
                                 }
                                 self.hedge_cells -= 1;
@@ -24474,6 +24992,8 @@ impl Sim {
                 self.maze_treasures.fill(0);
                 self.maze_slot_count.fill(0);
                 self.maze_next_slot = 1;
+                self.maze_active_mask = [0; 4];
+                self.maze_used_mask = [1, 0, 0, 1u64 << 63];
             }
         }
         if self.hedge_cells == 0 {
@@ -24803,24 +25323,29 @@ impl Sim {
             self.maze_next_slot = 2;
         } else {
             self.single_maze_ok = false;
-            // Check overlap with any active cached maze slot; invalidate overlapped slots so fallback is exact.
+            // O(active mazes) overlap check via 256-bit maze_active_mask!
             let mut overlap = false;
-            for a in 1usize..=254 {
-                if self.maze_treasures[a] != 0 {
+            for w in 0..4usize {
+                let mut am = self.maze_active_mask[w];
+                while am != 0 {
+                    let bit = am.trailing_zeros() as usize;
+                    am &= am - 1;
+                    let a = (w << 6) + bit;
                     let (alx, aly, asz) = self.maze_slot_box[a];
                     let (alx, aly, asz) = (alx as i32, aly as i32, asz as i32);
                     if v.0 < alx + asz && alx < v.0 + num && v.1 < aly + asz && aly < v.1 + num {
                         self.maze_treasures[a] = 0;
+                        self.maze_active_mask[w] &= !(1u64 << bit);
                         overlap = true;
                     }
                 }
             }
-            // Allocate a free slot in 1..=254 if non-overlapping.
+            // O(1) free-slot allocation in 1..=254 via 256-bit maze_used_mask!
             if !overlap {
-                let start = (self.maze_next_slot as usize).clamp(1, 254);
-                for off in 0..254usize {
-                    let cand = 1 + ((start - 1 + off) % 254);
-                    if self.maze_slot_count[cand] == 0 {
+                for w in 0..4usize {
+                    let free = !self.maze_used_mask[w];
+                    if free != 0 {
+                        let cand = (w << 6) + free.trailing_zeros() as usize;
                         slot = cand as u8;
                         self.maze_next_slot = (1 + (cand % 254)) as u8;
                         break;
@@ -24834,10 +25359,18 @@ impl Sim {
             let su = slot as usize;
             self.maze_slot_box[su] = (v.0 as i16, v.1 as i16, num as i16);
             self.maze_treasures[su] = fast_exec::val_pair2_i16(tx_m as i16, ty_m as i16);
+            self.maze_active_mask[su >> 6] |= 1u64 << (su & 63);
+            self.maze_used_mask[su >> 6] |= 1u64 << (su & 63);
         }
-        if self.free_extras.len() < cells {
-            self.ent_extras.reserve(cells - self.free_extras.len());
-        }
+        let inline_maze = (num as u32) <= 255 && (v.0 as u32) <= 255 && (v.1 as u32) <= 255;
+        let inline_w4_hi: u64 = if inline_maze {
+            ((num as u64) << 40) | ((v.0 as u64) << 48) | ((v.1 as u64) << 56)
+        } else {
+            if self.free_extras.len() < cells {
+                self.ent_extras.reserve(cells - self.free_extras.len());
+            }
+            0
+        };
         let full_farm_maze = num == self.wx && num == self.wy && v == (0, 0);
         let wxu = self.wx as usize;
         self.skip_wall_sync = true;
@@ -24883,17 +25416,10 @@ impl Sim {
                     } else {
                         self.alloc_ent_slot_cold()
                     };
-                    let ei = if let Some(ei) = self.free_extras.pop() {
-                        let ex = unsafe { self.ent_extras.get_unchecked_mut(ei as usize) };
-                        ex.low_left_corner = v;
-                        ex.maze_size = num;
-                        ex.grown_time = 0;
-                        ei
+                    let ei = if inline_maze {
+                        u32::MAX
                     } else {
-                        let mut ex = EntExtra::new_default();
-                        ex.low_left_corner = v;
-                        ex.maze_size = num;
-                        self.push_ent_extra_cold(ex)
+                        self.alloc_hedge_extra_cold(v, num)
                     };
                     let g_next = unsafe { self.ents.get_unchecked(idx as usize).gen }.wrapping_add(1);
                     let gen = if g_next == 0 { 1 } else { g_next };
@@ -24904,7 +25430,7 @@ impl Sim {
                         *bp.add(1) = 0;
                         *bp.add(2) = 1.0f64.to_bits();
                         *bp.add(3) = 0;
-                        *bp.add(4) = gen as u64;
+                        *bp.add(4) = (gen as u64) | inline_w4_hi;
                         *bp.add(5) = (ei as u64) << 32;
                         *bp.add(6) = ((x as u16) as u64) | (((y as u16) as u64) << 16);
                         *bp.add(7) = (ENT_HEDGE as u64)
@@ -25009,6 +25535,23 @@ impl Sim {
         }
     }
 
+    #[cold]
+    #[inline(never)]
+    fn alloc_hedge_extra_cold(&mut self, v: (i32, i32), num: i32) -> u32 {
+        if let Some(ei) = self.free_extras.pop() {
+            let ex = unsafe { self.ent_extras.get_unchecked_mut(ei as usize) };
+            ex.low_left_corner = v;
+            ex.maze_size = num;
+            ex.grown_time = 0;
+            ei
+        } else {
+            let mut ex = EntExtra::new_default();
+            ex.low_left_corner = v;
+            ex.maze_size = num;
+            self.push_ent_extra_cold(ex)
+        }
+    }
+
     fn choose_next_position(&mut self, t: E) {
         let (size, corner, pos) = {
             let b = self.ent(t);
@@ -25036,8 +25579,9 @@ impl Sim {
                 if !is_hedge(b.class) || b.removed() {
                     return false;
                 }
-                let (ae, be) = (self.ent_extra(t), self.ent_extra(h));
-                be.maze_size == ae.maze_size && be.low_left_corner == ae.low_left_corner
+                let (asize, acorner) = self.ent_maze_info(t);
+                let (bsize, bcorner) = self.ent_maze_info(h);
+                bsize == asize && bcorner == acorner
             }
             None => false,
         }
@@ -25144,8 +25688,11 @@ impl Sim {
         if mslot_valid {
             self.cells[ci_next].maze_slot = mslot;
             self.cells[ci_old].maze_slot = mslot;
-            self.maze_slot_count[mslot as usize] += 2;
-            self.maze_treasures[mslot as usize] = fast_exec::val_pair2_i16(next.0 as i16, next.1 as i16);
+            let su = mslot as usize;
+            self.maze_slot_count[su] += 2;
+            self.maze_treasures[su] = fast_exec::val_pair2_i16(next.0 as i16, next.1 as i16);
+            self.maze_used_mask[su >> 6] |= 1u64 << (su & 63);
+            self.maze_active_mask[su >> 6] |= 1u64 << (su & 63);
         }
     }
 
@@ -25158,8 +25705,8 @@ impl Sim {
             if !is_hedge(b.class) || b.removed() {
                 return false;
             }
-            let ex = sim.ent_extra(h);
-            ex.maze_size == size && ex.low_left_corner == corner
+            let (msz, mcr) = sim.ent_maze_info(h);
+            msz == size && mcr == corner
         };
         for i in corner.0..corner.0 + size {
             for j in corner.1..corner.1 + size {
@@ -25196,8 +25743,8 @@ impl Sim {
             if !is_hedge(b.class) || b.removed() {
                 return false;
             }
-            let ex = sim.ent_extra(h);
-            ex.maze_size == size && ex.low_left_corner == corner
+            let (msz, mcr) = sim.ent_maze_info(h);
+            msz == size && mcr == corner
         };
         if same_maze(self, i, j) && same_maze(self, vx, vy) {
             let rdir = reverse_dir(item);
@@ -25274,28 +25821,66 @@ impl Sim {
         let mslot_valid = mslot != 0
             && next_mslot == mslot
             && unsafe { *self.maze_treasures.get_unchecked(mslot as usize) } != 0;
-        let h_ei = unsafe {
+        let (h_ei, h_class) = unsafe {
             let hb = self.ents.get_unchecked(hedge.0 as usize);
             if !is_hedge(hb.class) || hb.removed() {
                 return;
             }
             if !mslot_valid {
-                let hex = if hb.extra_idx != u32::MAX {
-                    self.ent_extras.get_unchecked(hb.extra_idx as usize)
+                let (hsz, hcr) = if hb.extra_idx == u32::MAX {
+                    (hb.maze_info[0] as i32, (hb.maze_info[1] as i32, hb.maze_info[2] as i32))
                 } else {
-                    &DEFAULT_ENT_EXTRA
+                    let hex = self.ent_extras.get_unchecked(hb.extra_idx as usize);
+                    (hex.maze_size, hex.low_left_corner)
                 };
-                if hex.maze_size != size || hex.low_left_corner != corner {
+                if hsz != size || hcr != corner {
                     return;
                 }
             }
-            hb.extra_idx
+            (hb.extra_idx, hb.class)
         };
         self.maze_cell_valid.set(0);
-        if hedge != t && ci_next0 != ci_old0 && h_ei != u32::MAX && t_ei != u32::MAX {
-            // Fast in-place hedge <-> treasure swap (walls, maze_slot, and EntExtra slots stay intact!).
+        let inline_ok = (size as u32) <= 255 && (corner.0 as u32) <= 255 && (corner.1 as u32) <= 255;
+        let mut hits_uninit = std::mem::MaybeUninit::<[u16; 64]>::uninit();
+        let mut fused_nh: usize = usize::MAX;
+        if hedge != t && ci_next0 != ci_old0 && t_ei != u32::MAX && h_ei == u32::MAX && h_class == EC::Hedge && inline_ok {
+            // Fast in-place hedge <-> treasure swap (walls and maze_slot stay intact; move t_ei to new Treasure!).
+            const WALL_THRESH: i32 = 4294968;
             let next_pos = if size > 1 {
-                if (size & (size - 1)) == 0 {
+                #[cfg(target_arch = "x86_64")]
+                let fused_pos: Option<(i32, i32)> = if corner.0 >= 0 && corner.1 >= 0 && (self.fast_water_avx2 || fast_exec::fe_has_avx2_bmi()) {
+                    let p0 = (corner.0 + corner.1) & 1;
+                    let n_pairs = if (size & 1) == 0 {
+                        ((size as usize) * (size as usize)) >> 1
+                    } else {
+                        ((size as usize) * (size as usize) + (1 - p0) as usize) >> 1
+                    };
+                    let n_draws = n_pairs * 4;
+                    if n_draws >= 48 && n_draws <= 65535 {
+                        let (np, nh) = unsafe {
+                            self.random_maze.collect_reposition_avx2(
+                                size,
+                                corner,
+                                next,
+                                n_draws,
+                                WALL_THRESH,
+                                &mut *hits_uninit.as_mut_ptr(),
+                                &mut self.wd_hits,
+                            )
+                        };
+                        fused_nh = nh;
+                        Some(np)
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                };
+                #[cfg(not(target_arch = "x86_64"))]
+                let fused_pos: Option<(i32, i32)> = None;
+                if let Some(np) = fused_pos {
+                    np
+                } else if (size & (size - 1)) == 0 {
                     let sh = 31 - (size as u32).trailing_zeros();
                     loop {
                         let nx = ((self.random_maze.internal_sample() as u32) >> sh) as i32 + corner.0;
@@ -25315,23 +25900,23 @@ impl Sim {
             } else {
                 (0, 0)
             };
-            let (obj, hedge_was_treasure) = {
+            let obj = {
                 let hb = unsafe { self.ents.get_unchecked_mut(hedge.0 as usize) };
-                let was_tr = hb.class == EC::Treasure;
                 let g = hb.gen.wrapping_add(1);
                 let gen = if g == 0 { 1 } else { g };
                 hb.gen = gen;
+                hb.extra_idx = t_ei;
                 unsafe {
                     *(hb as *mut Ent as *mut u64).add(7) = (13u64)
                         | ((EC::Treasure as u8 as u64) << 8)
                         | (2u64 << 16)
                         | ((ENT_F_IN_SNAKE as u64) << 56);
                 }
-                let ex = unsafe { self.ent_extras.get_unchecked_mut(hb.extra_idx as usize) };
+                let ex = unsafe { self.ent_extras.get_unchecked_mut(t_ei as usize) };
                 ex.treasure_factor = factor + 1;
                 ex.start_time = start_time;
                 ex.next_pos = next_pos;
-                (E(hedge.0, unsafe { std::num::NonZeroU32::new_unchecked(gen) }), was_tr)
+                E(hedge.0, unsafe { std::num::NonZeroU32::new_unchecked(gen) })
             };
             unsafe {
                 let cn = self.cells.get_unchecked_mut(ci_next0);
@@ -25343,9 +25928,14 @@ impl Sim {
                 let tb = unsafe { self.ents.get_unchecked_mut(t.0 as usize) };
                 let g = tb.gen.wrapping_add(1);
                 let gen = if g == 0 { 1 } else { g };
-                tb.gen = gen;
                 unsafe {
-                    *(tb as *mut Ent as *mut u64).add(7) = (9u64)
+                    let bp = tb as *mut Ent as *mut u64;
+                    *bp.add(4) = (gen as u64)
+                        | ((size as u64) << 40)
+                        | ((corner.0 as u64) << 48)
+                        | ((corner.1 as u64) << 56);
+                    tb.extra_idx = u32::MAX;
+                    *bp.add(7) = (9u64)
                         | ((EC::Hedge as u8 as u64) << 8)
                         | (2u64 << 16)
                         | ((ENT_F_IN_SNAKE as u64) << 56);
@@ -25358,7 +25948,7 @@ impl Sim {
                 co.ent_so_idx = 10;
                 co.ent_flags = CELL_HEDGE | CELL_HARVESTABLE;
             }
-            if !hedge_was_treasure && mslot_valid {
+            if mslot_valid {
                 let h = unsafe { *self.maze_tr_hint.get_unchecked(mslot as usize) as usize };
                 if h < self.treasures.len() && unsafe { *self.treasures.get_unchecked(h) } == (x, y) {
                     unsafe { *self.treasures.get_unchecked_mut(h) = next; }
@@ -25366,7 +25956,7 @@ impl Sim {
                     self.complete_repositioning_tr_slow_cold(x, y, next, mslot, true, false);
                 }
             } else {
-                self.complete_repositioning_tr_slow_cold(x, y, next, mslot, mslot_valid, hedge_was_treasure);
+                self.complete_repositioning_tr_slow_cold(x, y, next, mslot, false, false);
             }
             self.maze_version += 2;
             if self.audit.is_some() {
@@ -25380,26 +25970,33 @@ impl Sim {
             self.complete_repositioning_swap_slow_cold(t, hedge, x, y, next, size, corner, factor, start_time, walls_wm, mslot, mslot_valid);
         }
         #[cfg(target_arch = "x86_64")]
-        if size > 0 && corner.0 >= 0 && corner.1 >= 0 && (self.fast_water_avx2 || fast_exec::fe_has_avx2_bmi()) {
+        if size > 0 && corner.0 >= 0 && corner.1 >= 0 && (fused_nh != usize::MAX || self.fast_water_avx2 || fast_exec::fe_has_avx2_bmi()) {
             let p0 = (corner.0 + corner.1) & 1;
-            let n_pairs = if (size & 1) == 0 {
-                ((size as usize) * (size as usize)) >> 1
+            let nh = if fused_nh != usize::MAX {
+                fused_nh
             } else {
-                ((size as usize) * (size as usize) + (1 - p0) as usize) >> 1
-            };
-            let n_draws = n_pairs * 4;
-            if n_draws <= 65535 {
+                let n_pairs = if (size & 1) == 0 {
+                    ((size as usize) * (size as usize)) >> 1
+                } else {
+                    ((size as usize) * (size as usize) + (1 - p0) as usize) >> 1
+                };
+                let n_draws = n_pairs * 4;
+                if n_draws > 65535 {
+                    self.complete_repositioning_walls_scalar_cold(size, corner);
+                    return;
+                }
                 // Exact integer threshold: !(r * (1.0 / i32::MAX as f64) > 0.002) <=> r < 4294968.
                 const WALL_THRESH: i32 = 4294968;
-                let mut hits_uninit = std::mem::MaybeUninit::<[u16; 64]>::uninit();
-                let nh = unsafe {
+                unsafe {
                     self.random_maze.collect_lt_thresh_all_buf_avx2(
                         n_draws,
                         WALL_THRESH,
                         &mut *hits_uninit.as_mut_ptr(),
                         &mut self.wd_hits,
                     )
-                };
+                }
+            };
+            {
                 if nh == 0 {
                     return;
                 }
@@ -26924,15 +27521,38 @@ impl Sim {
                         let cnt = m.count_ones() as usize;
                         if (m >> x0) == (((1u64 << cnt) - 1) as u32) {
                             let mut c = cells_ptr.add(row + x0);
-                            let dst = fe_ptr.add(fe_len);
-                            for k in 0..cnt {
-                                let item = (*c).entity.unwrap_unchecked();
+                            let mut dst = fe_ptr.add(fe_len);
+                            let mut k = 0usize;
+                            while k + 4 <= cnt {
+                                let c0 = c;
+                                let c1 = c.add(1);
+                                let c2 = c.add(2);
+                                let c3 = c.add(3);
+                                *dst = (*c0).entity.unwrap_unchecked().0;
+                                *dst.add(1) = (*c1).entity.unwrap_unchecked().0;
+                                *dst.add(2) = (*c2).entity.unwrap_unchecked().0;
+                                *dst.add(3) = (*c3).entity.unwrap_unchecked().0;
+                                nw += (((*c0).ent_flags >> 7) + ((*c1).ent_flags >> 7) + ((*c2).ent_flags >> 7) + ((*c3).ent_flags >> 7)) as i32;
+                                (*c0).entity = None;
+                                *(c0 as *mut u16).add(11) = 0;
+                                (*c1).entity = None;
+                                *(c1 as *mut u16).add(11) = 0;
+                                (*c2).entity = None;
+                                *(c2 as *mut u16).add(11) = 0;
+                                (*c3).entity = None;
+                                *(c3 as *mut u16).add(11) = 0;
+                                c = c.add(4);
+                                dst = dst.add(4);
+                                k += 4;
+                            }
+                            while k < cnt {
+                                *dst = (*c).entity.unwrap_unchecked().0;
                                 nw += ((*c).ent_flags >> 7) as i32;
                                 (*c).entity = None;
-                                (*c).ent_so_idx = 0;
-                                (*c).ent_flags = 0;
-                                *dst.add(k) = item.0;
+                                *(c as *mut u16).add(11) = 0;
                                 c = c.add(1);
+                                dst = dst.add(1);
+                                k += 1;
                             }
                             fe_len += cnt;
                             np += cnt;
@@ -27066,7 +27686,8 @@ impl Sim {
             let cells_ptr = self.cells.as_ptr();
             if wy > 0 {
                 'check: {
-                    // Row sy: horizontal check only (vertical edges checked from sy+1 and sy-1).
+                    // Row sy: horizontal check + save L1-resident [i8; 32] row numbers for zero-second-stream vertical checks!
+                    let mut sy_num = [-1i8; 32];
                     let row_sy = sy * wx;
                     let mut rmask = 0u32;
                     let mut prev_v = -1i8;
@@ -27086,20 +27707,22 @@ impl Sim {
                             break 'check;
                         }
                         prev_v = v;
+                        unsafe { *sy_num.get_unchecked_mut(x) = v; }
                         rmask |= 1u32 << x;
                         n_cactus += 1;
                     }
                     unsafe { *cact_row.get_unchecked_mut(sy) = rmask; }
-                    // Scan UP from sy + 1..wy, comparing vertically against already-scanned row y - 1 (L1-hot!).
+                    // Scan UP from sy + 1..wy, comparing vertically against L1-resident prev_num (no second GridCell stream!).
+                    let mut prev_num = sy_num;
                     let mut row = row_sy + wx;
                     for y in (sy + 1)..wy {
                         let mut rmask = 0u32;
                         let mut prev_v = -1i8;
                         for x in 0..wx {
-                            let i = row + x;
-                            let c = unsafe { &*cells_ptr.add(i) };
+                            let c = unsafe { &*cells_ptr.add(row + x) };
                             if c.ent_so_idx != 4 {
                                 prev_v = -1;
+                                unsafe { *prev_num.get_unchecked_mut(x) = -1; }
                                 continue;
                             }
                             if (c.ent_flags & CELL_HARVESTABLE) == 0 || c.ground == GROUND_GRASSLAND {
@@ -27107,16 +27730,12 @@ impl Sim {
                                 break 'check;
                             }
                             let v = c.ent_num;
-                            if prev_v > v {
-                                all_sorted = false;
-                                break 'check;
-                            }
-                            let s = unsafe { &*cells_ptr.add(i - wx) };
-                            if s.ent_so_idx == 4 && s.ent_num > v {
+                            if prev_v > v || unsafe { *prev_num.get_unchecked(x) } > v {
                                 all_sorted = false;
                                 break 'check;
                             }
                             prev_v = v;
+                            unsafe { *prev_num.get_unchecked_mut(x) = v; }
                             rmask |= 1u32 << x;
                             n_cactus += 1;
                         }
@@ -27127,17 +27746,24 @@ impl Sim {
                         y_hi = y;
                         row += wx;
                     }
-                    // Scan DOWN from (0..sy).rev(), comparing vertically against already-scanned row y + 1 (L1-hot!).
+                    // Scan DOWN from (0..sy).rev(), comparing vertically against L1-resident prev_num_hi (127 = non-cactus).
+                    let mut prev_num_hi = [127i8; 32];
+                    for x in 0..wx {
+                        let v = unsafe { *sy_num.get_unchecked(x) };
+                        if v >= 0 {
+                            unsafe { *prev_num_hi.get_unchecked_mut(x) = v; }
+                        }
+                    }
                     let mut row = row_sy;
                     for y in (0..sy).rev() {
                         row -= wx;
                         let mut rmask = 0u32;
                         let mut prev_v = -1i8;
                         for x in 0..wx {
-                            let i = row + x;
-                            let c = unsafe { &*cells_ptr.add(i) };
+                            let c = unsafe { &*cells_ptr.add(row + x) };
                             if c.ent_so_idx != 4 {
                                 prev_v = -1;
+                                unsafe { *prev_num_hi.get_unchecked_mut(x) = 127; }
                                 continue;
                             }
                             if (c.ent_flags & CELL_HARVESTABLE) == 0 || c.ground == GROUND_GRASSLAND {
@@ -27145,16 +27771,12 @@ impl Sim {
                                 break 'check;
                             }
                             let v = c.ent_num;
-                            if prev_v > v {
-                                all_sorted = false;
-                                break 'check;
-                            }
-                            let n = unsafe { &*cells_ptr.add(i + wx) };
-                            if n.ent_so_idx == 4 && v > n.ent_num {
+                            if prev_v > v || v > unsafe { *prev_num_hi.get_unchecked(x) } {
                                 all_sorted = false;
                                 break 'check;
                             }
                             prev_v = v;
+                            unsafe { *prev_num_hi.get_unchecked_mut(x) = v; }
                             rmask |= 1u32 << x;
                             n_cactus += 1;
                         }
@@ -27177,14 +27799,34 @@ impl Sim {
                     let fe_ptr = free_ents.as_mut_ptr();
                     unsafe {
                         if no_extra {
-                            for i in 0..n_cells {
+                            let mut i = 0usize;
+                            while i + 4 <= n_cells {
+                                let c0 = cells_ptr.add(i);
+                                let c1 = cells_ptr.add(i + 1);
+                                let c2 = cells_ptr.add(i + 2);
+                                let c3 = cells_ptr.add(i + 3);
+                                *fe_ptr.add(fe_base + i) = (*c0).entity.unwrap_unchecked().0;
+                                *fe_ptr.add(fe_base + i + 1) = (*c1).entity.unwrap_unchecked().0;
+                                *fe_ptr.add(fe_base + i + 2) = (*c2).entity.unwrap_unchecked().0;
+                                *fe_ptr.add(fe_base + i + 3) = (*c3).entity.unwrap_unchecked().0;
+                                nw += (((*c0).ent_flags >> 7) + ((*c1).ent_flags >> 7) + ((*c2).ent_flags >> 7) + ((*c3).ent_flags >> 7)) as i32;
+                                (*c0).entity = None;
+                                *(c0 as *mut u16).add(11) = 0;
+                                (*c1).entity = None;
+                                *(c1 as *mut u16).add(11) = 0;
+                                (*c2).entity = None;
+                                *(c2 as *mut u16).add(11) = 0;
+                                (*c3).entity = None;
+                                *(c3 as *mut u16).add(11) = 0;
+                                i += 4;
+                            }
+                            while i < n_cells {
                                 let c = cells_ptr.add(i);
-                                let item = (*c).entity.unwrap_unchecked();
+                                *fe_ptr.add(fe_base + i) = (*c).entity.unwrap_unchecked().0;
                                 nw += ((*c).ent_flags >> 7) as i32;
                                 (*c).entity = None;
-                                (*c).ent_so_idx = 0;
-                                (*c).ent_flags = 0;
-                                *fe_ptr.add(fe_base + i) = item.0;
+                                *(c as *mut u16).add(11) = 0;
+                                i += 1;
                             }
                         } else {
                             let ents_ptr = self.ents.as_mut_ptr();
@@ -27911,7 +28553,7 @@ impl Sim {
             grown_percent: 0.0,
             gen: 0,
             tree_adj: 0,
-            _pad_tid: [0; 3],
+            maze_info: [0; 3],
             random_factor: 1.0,
             extra_idx: u32::MAX,
             x: 0,
@@ -36073,8 +36715,8 @@ mod fork_cache {
                         sim.da_bits[i >> 6] |= 1u64 << (i & 63);
                     } else if is_hedge(cls) {
                         hd_cnt += 1;
-                        let ex = sim.ent_extra(e);
-                        let mkey = (ex.low_left_corner, ex.maze_size);
+                        let (msz, mcr) = sim.ent_maze_info(e);
+                        let mkey = (mcr, msz);
                         match first_maze {
                             None => first_maze = Some(mkey),
                             Some(k) if k != mkey => single_ok = false,
@@ -36127,6 +36769,8 @@ mod fork_cache {
             sim.maze_treasures_ptr = sim.maze_treasures.as_ptr();
             sim.maze_slot_count.fill(0);
             sim.maze_next_slot = 1;
+            sim.maze_active_mask = [0; 4];
+            sim.maze_used_mask = [1, 0, 0, 1u64 << 63];
             sim.flood_table = None;
             sim.flood_size = (0, 0);
             sim.sunflower_petals = [0u16; 16];
@@ -36406,9 +37050,14 @@ mod fork_cache {
                     (ex.walls[0] as u8) | ((ex.walls[1] as u8) << 1) | ((ex.walls[2] as u8) << 2) | ((ex.walls[3] as u8) << 3)
                 };
                 w.u8(wmask);
-                w.u32(ex.maze_size as u32);
-                w.u32(ex.low_left_corner.0 as u32);
-                w.u32(ex.low_left_corner.1 as u32);
+                let (msz, mlc) = if e.extra_idx == u32::MAX {
+                    (e.maze_info[0] as i32, (e.maze_info[1] as i32, e.maze_info[2] as i32))
+                } else {
+                    (ex.maze_size, ex.low_left_corner)
+                };
+                w.u32(msz as u32);
+                w.u32(mlc.0 as u32);
+                w.u32(mlc.1 as u32);
                 w.u8(e.removed() as u8);
                 w.u32(ex.treasure_factor as u32);
                 w.u32(ex.next_pos.0 as u32);
@@ -36601,7 +37250,7 @@ mod fork_cache {
                     let gen = r.u32()?;
                     ents.push(Ent {
                         grow_time: 0, grow_start: 0, prev_grow_time_factor: 1.0, grown_percent: 0.0,
-                        gen, tree_adj: 0, _pad_tid: [0; 3], random_factor: 0.0, extra_idx: u32::MAX,
+                        gen, tree_adj: 0, maze_info: [0; 3], random_factor: 0.0, extra_idx: u32::MAX,
                         x: 0, y: 0, comp_x: 0, comp_y: 0, so_idx: 0, class: EC::Growable,
                         orientation: 2, comp_so_idx: 0, number: 0, is_grown: false, weird: false,
                         flags: ENT_F_REMOVED,
@@ -36689,7 +37338,7 @@ mod fork_cache {
                     };
                     ents.push(Ent {
                         grow_time, grow_start, prev_grow_time_factor, grown_percent,
-                        gen, tree_adj: 0, _pad_tid: [0; 3], random_factor, extra_idx,
+                        gen, tree_adj: 0, maze_info: [0; 3], random_factor, extra_idx,
                         x: x as i16, y: y as i16, comp_x: companion_pos.0 as i16, comp_y: companion_pos.1 as i16,
                         so_idx, class, orientation, comp_so_idx, number: number as i8,
                         is_grown, weird, flags,
@@ -49316,6 +49965,30 @@ mod fast_exec {
         h2 = ((p >> 64) as u64).wrapping_add(e0 ^ e1.rotate_left(17));
         finish2(h1, h2)
     }
+    const IMM_HASH_MAGIC: u32 = 0x494D_4D48;
+    #[inline(always)]
+    unsafe fn imm_list_hash_inline(ptr: *const u64, len: usize) -> (u64, u64) {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        let state = &*(ptr.sub(3) as *const AtomicU64);
+        if state.load(Ordering::Acquire) == 2 {
+            return (*ptr.sub(2), *ptr.sub(1));
+        }
+        imm_list_hash_init_cold(ptr, len)
+    }
+    #[cold]
+    #[inline(never)]
+    unsafe fn imm_list_hash_init_cold(ptr: *const u64, len: usize) -> (u64, u64) {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        let sl = std::slice::from_raw_parts(ptr, len);
+        let (h1, h2) = hash_flat_slice_4x(sl, 0x5555_0005_u64, 0x5555_0005_9e37_u64);
+        let state = &*(ptr.sub(3) as *const AtomicU64);
+        if state.compare_exchange(0, 1, Ordering::Acquire, Ordering::Relaxed).is_ok() {
+            *(ptr.sub(2) as *mut u64) = h1;
+            *(ptr.sub(1) as *mut u64) = h2;
+            state.store(2, Ordering::Release);
+        }
+        (h1, h2)
+    }
     #[inline(always)]
     fn finish2(mut a: u64, mut b: u64) -> (u64, u64) {
         a ^= a >> 30;
@@ -49417,6 +50090,19 @@ mod fast_exec {
                     let cl = as_list(e);
                     if (cl.flags & LIST_HAS_HEAP) == 0 {
                         if cl.cow.is_null() {
+                            if cl.owner == PURE_CACHE_OWNER && cl.gen == IMM_HASH_MAGIC {
+                                if budget == 0 {
+                                    self.budget = 0;
+                                    self.ok = false;
+                                    return (0, 0);
+                                }
+                                let (eh1, eh2) = unsafe { imm_list_hash_inline(cl.data.ptr, cl.data.len) };
+                                budget -= 1;
+                                tot_nodes += 1;
+                                mix2(&mut h1, &mut h2, eh1);
+                                mix2(&mut h1, &mut h2, eh2);
+                                continue;
+                            }
                             if cl.data.len < 8 || (cl.rc == 1 && cl.owner != PURE_CACHE_OWNER) {
                                 let csl = cl.data.as_slice();
                                 let need = 1 + csl.len();
@@ -49519,6 +50205,13 @@ mod fast_exec {
                             let is_pure_cow_base = pure_clean && std::ptr::eq(cfv, &cl.data);
                             *cacheable = false;
                             *cow_children_ok = false;
+                            if is_pure_cow_base && cl.gen == IMM_HASH_MAGIC {
+                                let (eh1, eh2) = unsafe { imm_list_hash_inline(cl.data.ptr, cl.data.len) };
+                                tot_nodes += 1;
+                                mix2(&mut h1, &mut h2, eh1);
+                                mix2(&mut h1, &mut h2, eh2);
+                                continue;
+                            }
                             if is_pure_cow_base && !pph.is_empty() {
                                 if let Some(&(eh1, eh2)) = pph.get(&cptr) {
                                     tot_nodes += 1;
@@ -49852,19 +50545,25 @@ mod fast_exec {
                 TAG_LIST => {
                     let l = as_list(v);
                     let cow_null = l.cow.is_null();
-                    if cow_null && (l.flags & LIST_HAS_HEAP) == 0 && l.data.len < 8 {
-                        let sl = l.data.as_slice();
-                        let len = sl.len();
-                        if self.budget < len {
-                            self.ok = false;
-                            return (0, 0, false, 0, usize::MAX);
+                    if cow_null && (l.flags & LIST_HAS_HEAP) == 0 {
+                        if l.owner == PURE_CACHE_OWNER && l.gen == IMM_HASH_MAGIC {
+                            let (a, b) = unsafe { imm_list_hash_inline(l.data.ptr, l.data.len) };
+                            return (a, b, true, 1, usize::MAX);
                         }
-                        self.budget -= len;
-                        let (a, b) = hash_flat_slice_4x(sl, 0x5555_0005_u64, 0x5555_0005_9e37_u64);
-                        if self.allow_run_cache && l.owner == ctx.uid && l.gen == ctx.fork_gen {
-                            self.need_bump_fork_gen = true;
+                        if l.data.len < 8 {
+                            let sl = l.data.as_slice();
+                            let len = sl.len();
+                            if self.budget < len {
+                                self.ok = false;
+                                return (0, 0, false, 0, usize::MAX);
+                            }
+                            self.budget -= len;
+                            let (a, b) = hash_flat_slice_4x(sl, 0x5555_0005_u64, 0x5555_0005_9e37_u64);
+                            if self.allow_run_cache && l.owner == ctx.uid && l.gen == ctx.fork_gen {
+                                self.need_bump_fork_gen = true;
+                            }
+                            return (a, b, self.allow_run_cache, 1 + len, usize::MAX);
                         }
-                        return (a, b, self.allow_run_cache, 1 + len, usize::MAX);
                     }
                     let pure_clean = l.owner == PURE_CACHE_OWNER
                         && ((l.flags & LIST_HAS_MUT) == 0
@@ -49916,6 +50615,10 @@ mod fast_exec {
                     let fv_ref = if cow_null { &l.data } else { l.read(ctx) };
                     let fv_ptr = fv_ref as *const FVec as usize;
                     let is_pure_cow_base = !cow_null && pure_clean && std::ptr::eq(fv_ref, &l.data);
+                    if is_pure_cow_base && (l.flags & LIST_HAS_HEAP) == 0 && l.gen == IMM_HASH_MAGIC {
+                        let (a, b) = unsafe { imm_list_hash_inline(l.data.ptr, l.data.len) };
+                        return (a, b, false, 1, usize::MAX);
+                    }
                     if is_pure_cow_base && !pph.is_empty() {
                         if let Some(&(a, b)) = pph.get(&ptr) {
                             return (a, b, false, 1, usize::MAX);
@@ -50557,8 +51260,16 @@ mod fast_exec {
     }
 
     pub struct ImmChunk {
-        pub data: Box<[u64]>,
+        pub data: Box<[std::cell::UnsafeCell<u64>]>,
         pub rel_slices: Box<[(u32, u32)]>,
+    }
+    unsafe impl Sync for ImmChunk {}
+    unsafe impl Send for ImmChunk {}
+    impl ImmChunk {
+        #[inline(always)]
+        pub fn data_ptr(&self) -> *const u64 {
+            self.data.as_ptr() as *const u64
+        }
     }
     pub struct SharedImmPool {
         pub data_arc: PureBacking,
@@ -50573,22 +51284,29 @@ mod fast_exec {
             let &(byte_off, total_u64s) = self.chunk_spans.get(ci)?;
             let start = ci << IMM_CHUNK_SHIFT;
             let cnt = (self.n_slices - start).min(IMM_CHUNK_SIZE);
-            let tot = total_u64s as usize;
+            let tot = (total_u64s as usize).checked_add(cnt * 3)?;
             let mut r = pure_disk::R { b: self.data_arc.as_slice(), p: byte_off as usize };
-            let mut data: Vec<u64> = Vec::with_capacity(tot);
+            let mut data: Vec<std::cell::UnsafeCell<u64>> = Vec::with_capacity(tot);
             let mut rel_slices: Vec<(u32, u32)> = Vec::with_capacity(cnt);
+            let base_ptr = data.as_mut_ptr() as *mut u64;
+            let mut cur = 0usize;
             for _ in 0..cnt {
                 let kind = r.u8()?;
                 let len = r.vu32()? as usize;
-                let off = data.len();
+                let off = cur + 3;
                 if off + len > tot { return None; }
+                unsafe {
+                    *base_ptr.add(cur) = 0;
+                    *base_ptr.add(cur + 1) = 0;
+                    *base_ptr.add(cur + 2) = 0;
+                }
                 rel_slices.push((off as u32, len as u32));
                 match kind {
                     0 => {
                         let nbytes = (len + 3) / 4;
                         let bytes = r.take(nbytes)?;
                         unsafe {
-                            let dst = data.as_mut_ptr().add(off);
+                            let dst = base_ptr.add(off);
                             let full = len >> 2;
                             for bi in 0..full {
                                 let b = *bytes.get_unchecked(bi) as usize;
@@ -50599,48 +51317,45 @@ mod fast_exec {
                                 let b = *bytes.get_unchecked(full) as usize;
                                 ptr::copy_nonoverlapping(DIR4_LUT.get_unchecked(b).as_ptr(), dst.add(full << 2), rem);
                             }
-                            data.set_len(off + len);
                         }
                     }
                     1 => {
                         let bytes = r.take(len)?;
                         unsafe {
-                            let dst = data.as_mut_ptr().add(off);
+                            let dst = base_ptr.add(off);
                             for j in 0..len {
                                 *dst.add(j) = *U8_VAL_NUM.get_unchecked(*bytes.get_unchecked(j) as usize);
                             }
-                            data.set_len(off + len);
                         }
                     }
                     2 => {
                         let bytes = r.take(len)?;
                         unsafe {
-                            let dst = data.as_mut_ptr().add(off);
+                            let dst = base_ptr.add(off);
                             for j in 0..len {
                                 *dst.add(j) = *I8_VAL_NUM.get_unchecked(*bytes.get_unchecked(j) as usize);
                             }
-                            data.set_len(off + len);
                         }
                     }
                     3 => {
                         let bytes = r.take(len.checked_mul(8)?)?;
                         unsafe {
-                            std::ptr::copy_nonoverlapping(bytes.as_ptr(), data.as_mut_ptr().add(off) as *mut u8, len * 8);
-                            data.set_len(off + len);
+                            std::ptr::copy_nonoverlapping(bytes.as_ptr(), base_ptr.add(off) as *mut u8, len * 8);
                         }
                     }
                     4 => {
                         unsafe {
-                            let dst = data.as_mut_ptr().add(off);
+                            let dst = base_ptr.add(off);
                             for j in 0..len {
                                 *dst.add(j) = r.try_read_imm()?;
                             }
-                            data.set_len(off + len);
                         }
                     }
                     _ => return None,
                 }
+                cur = off + len;
             }
+            unsafe { data.set_len(cur); }
             Some(ImmChunk { data: data.into_boxed_slice(), rel_slices: rel_slices.into_boxed_slice() })
         }
         #[inline(always)]
@@ -50659,7 +51374,7 @@ mod fast_exec {
                 .get_or_init(|| self.decode_chunk(ci))
                 .as_ref()?;
             let &(off, len) = unsafe { ch.rel_slices.get_unchecked(li) };
-            Some(unsafe { ch.data.get_unchecked(off as usize..(off as usize + len as usize)) })
+            Some(unsafe { std::slice::from_raw_parts(ch.data_ptr().add(off as usize), len as usize) })
         }
     }
     struct TlsImmTuples {
@@ -52637,6 +53352,9 @@ mod fast_exec {
 
             let imm_pool_ref = l2.imm_pool.as_deref();
             let imm_n_slices = imm_pool_ref.map_or(0, |p| p.n_slices);
+            let mut last_imm_ci: usize = usize::MAX;
+            let mut last_imm_data: *const u64 = ptr::null();
+            let mut last_imm_rel: *const (u32, u32) = ptr::null();
             let mut tuple_slab: Vec<u64> = Vec::with_capacity(total_tup_words);
             let mut tup_cursor = 0usize;
             let tup_base = tuple_slab.as_mut_ptr();
@@ -52654,10 +53372,19 @@ mod fast_exec {
                         r.vu32()? as usize
                     };
                     if imm_idx >= imm_n_slices { return None; }
-                    let pool = imm_pool_ref?;
-                    let sl = pool.get_slice(imm_idx)?;
-                    if sl.len() == 2 {
-                        if let Some(p) = try_pack_pair2(sl[0], sl[1]) {
+                    let ci = imm_idx >> IMM_CHUNK_SHIFT;
+                    let li = imm_idx & (IMM_CHUNK_SIZE - 1);
+                    if ci != last_imm_ci {
+                        let pool = imm_pool_ref?;
+                        let ch = pool.get_chunk(ci)?;
+                        last_imm_ci = ci;
+                        last_imm_data = ch.data_ptr();
+                        last_imm_rel = ch.rel_slices.as_ptr();
+                    }
+                    let (off, len) = unsafe { *last_imm_rel.add(li) };
+                    if len == 2 {
+                        let (s0, s1) = unsafe { (*last_imm_data.add(off as usize), *last_imm_data.add(off as usize + 1)) };
+                        if let Some(p) = try_pack_pair2(s0, s1) {
                             tmpl_tups.push(TmplTup::ImmVal(p));
                             continue;
                         }
@@ -52755,10 +53482,6 @@ mod fast_exec {
             let mut gen_tup_patches: Vec<u32> = Vec::new();
             let mut gen_imm_patches: Vec<(u32, u32)> = Vec::new();
 
-            let mut last_imm_ci: usize = usize::MAX;
-            let mut last_imm_data: *const u64 = ptr::null();
-            let mut last_imm_rel: *const (u32, u32) = ptr::null();
-
             for i in 0..nl {
                 let kind = r.u8()?;
                 let lm = unsafe { &mut *list_base.add(i) };
@@ -52777,10 +53500,11 @@ mod fast_exec {
                         let pool = imm_pool_ref?;
                         let ch = pool.get_chunk(ci)?;
                         last_imm_ci = ci;
-                        last_imm_data = ch.data.as_ptr();
+                        last_imm_data = ch.data_ptr();
                         last_imm_rel = ch.rel_slices.as_ptr();
                     }
                     let (off, len) = unsafe { *last_imm_rel.add(li) };
+                    lm.gen = IMM_HASH_MAGIC;
                     lm.flags = init_list_flags;
                     lm.data = FVec {
                         ptr: unsafe { last_imm_data.add(off as usize) as *mut u64 },
@@ -53113,19 +53837,30 @@ mod fast_exec {
                     if tls.pool_ptr != pool_ptr {
                         *tls = TlsImmTuples::new(pool_ptr, pool.n_slices);
                     }
+                    let tls_ptr = tls.tup_vals.as_ptr();
                     for &(woff, ii) in self.tup_imm_patches.iter() {
-                        let v = tls.get_or_make(pool, ii as usize)?;
-                        val_inc(v);
-                        unsafe { *tup_base.add(woff as usize) = v; }
+                        let mut v = unsafe { *tls_ptr.add(ii as usize) };
+                        if v == 0 {
+                            v = tls.get_or_make_cold(pool, ii as usize)?;
+                        }
+                        unsafe {
+                            *((v & PTR_MASK) as *mut u32) += 1;
+                            *tup_base.add(woff as usize) = v;
+                        }
                     }
                     for &(woff, ii) in self.gen_imm_patches.iter() {
-                        let v = tls.get_or_make(pool, ii as usize)?;
-                        val_inc(v);
-                        unsafe { *gen_base.add(woff as usize) = v; }
+                        let mut v = unsafe { *tls_ptr.add(ii as usize) };
+                        if v == 0 {
+                            v = tls.get_or_make_cold(pool, ii as usize)?;
+                        }
+                        unsafe {
+                            *((v & PTR_MASK) as *mut u32) += 1;
+                            *gen_base.add(woff as usize) = v;
+                        }
                     }
                     if self.root_kind == 3 {
                         let v = tls.get_or_make(pool, self.root_payload as usize)?;
-                        val_inc(v);
+                        unsafe { *((v & PTR_MASK) as *mut u32) += 1; }
                         Some(v)
                     } else {
                         Some(root_val)
@@ -53378,10 +54113,11 @@ mod fast_exec {
                     let pool = imm_pool_ref?;
                     let ch = pool.get_chunk(ci)?;
                     last_imm_ci = ci;
-                    last_imm_data = ch.data.as_ptr();
+                    last_imm_data = ch.data_ptr();
                     last_imm_rel = ch.rel_slices.as_ptr();
                 }
                 let (off, len) = unsafe { *last_imm_rel.add(li) };
+                lm.gen = IMM_HASH_MAGIC;
                 lm.flags = init_list_flags;
                 lm.data = FVec {
                     ptr: unsafe { last_imm_data.add(off as usize) as *mut u64 },
@@ -64161,8 +64897,7 @@ mod fast_exec {
                 continue;
             }
             if let Some(e) = c.entity {
-                let ex = sim.ent_extra(e);
-                let (lx, ly, n) = (ex.low_left_corner.0, ex.low_left_corner.1, ex.maze_size);
+                let (n, (lx, ly)) = sim.ent_maze_info(e);
                 let pv = if let Some(&(_, _, _, v)) = boxes.iter().find(|&&(bx, by, bn, _)| bx == lx && by == ly && bn == n) {
                     v
                 } else {
@@ -64219,8 +64954,7 @@ mod fast_exec {
                     return VAL_NONE;
                 }
                 if ts.len() == 1 && sim.single_maze_ok {
-                    let ex = sim.ent_extra(e);
-                    let (lx, ly, n) = (ex.low_left_corner.0, ex.low_left_corner.1, ex.maze_size);
+                    let (n, (lx, ly)) = sim.ent_maze_info(e);
                     let (tx, ty) = unsafe { *ts.get_unchecked(0) };
                     if tx >= lx && tx < lx + n && ty >= ly && ty < ly + n {
                         let pv = val_pair2_i16(tx as i16, ty as i16);
@@ -123159,7 +123893,7 @@ uint32_t t2_move_fn(JitCtx *ctx, uint64_t dir_v, uint32_t next_pc, int64_t *op_p
             if jm.is_none() && jit_on {
                 vm_chunks += fe.active_count.max(1) as u32;
                 if vm_chunks >= 16 {
-                    jm = prog.jit.get_or_init(|| jit::compile_program_jit(&prog)).as_ref();
+                    jm = init_jit_with_pure_preload(&prog);
                     if jm.is_some() {
                         jit_shared = jit::JitShared::new(sim, &prog, jm, ro_g_ptr, ro_gs_ptr, &*fe.watch as *const SleeperWatch);
                         jit_shared_ptr = &jit_shared;
@@ -123223,6 +123957,29 @@ uint32_t t2_move_fn(JitCtx *ctx, uint64_t dir_v, uint32_t next_pc, int64_t *op_p
         if fe.m_sched_dirty != 0 { flush_sched_dirty_mask(&mut fe, &prog, !0u64); }
         fe.const_strs = const_strs;
         sim.fast_exec = Some(fe);
+    }
+
+    #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+    #[cold]
+    #[inline(never)]
+    fn init_jit_with_pure_preload(prog: &FProgram) -> Option<&jit::JitModule> {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static JIT_INIT_PROG: AtomicUsize = AtomicUsize::new(0);
+        if let Some(jm) = prog.jit.get() {
+            return jm.as_ref();
+        }
+        if prog.multi_thread.load(Ordering::Acquire) {
+            let key = prog as *const FProgram as usize;
+            if JIT_INIT_PROG.compare_exchange(0, key, Ordering::AcqRel, Ordering::Acquire).is_err() {
+                if prog.pure_disk_pending.load(Ordering::Acquire) {
+                    pure_disk::ensure_loaded(prog);
+                }
+            }
+            let res = prog.jit.get_or_init(|| jit::compile_program_jit(prog)).as_ref();
+            let _ = JIT_INIT_PROG.compare_exchange(key, 0, Ordering::Release, Ordering::Relaxed);
+            return res;
+        }
+        prog.jit.get_or_init(|| jit::compile_program_jit(prog)).as_ref()
     }
 
     /// Persistent full-run fast driver called from `run_once_inner`:
@@ -123674,7 +124431,7 @@ uint32_t t2_move_fn(JitCtx *ctx, uint64_t dir_v, uint32_t next_pc, int64_t *op_p
                     if jm.is_none() && jit_on {
                         vm_chunks += fe.active_count.max(1) as u32;
                         if vm_chunks >= 16 {
-                            jm = prog.jit.get_or_init(|| jit::compile_program_jit(&prog)).as_ref();
+                            jm = init_jit_with_pure_preload(&prog);
                             if jm.is_some() {
                                 jit_shared = jit::JitShared::new(sim, &prog, jm, ro_g_ptr, ro_gs_ptr, &*fe.watch as *const SleeperWatch);
                                 if let Some((gid, gtgt)) = lb_farm_goal {
