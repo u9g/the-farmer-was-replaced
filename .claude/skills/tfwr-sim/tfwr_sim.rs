@@ -55210,9 +55210,9 @@ mod fast_exec {
     fn read_ov_fast_tag(r: &FCellRead) -> u32 {
         match r.kind {
             9 | 10 | 14 | 15 => (r.kind as u32) | ((r.arg as u32) << 8),
-            0 => {
+            0 | 7 => {
                 if r.val[2] == 0 && (r.val[1] == VAL_FALSE || r.val[1] == VAL_TRUE) {
-                    ((r.arg as u32) << 8) | (((r.val[1] == VAL_TRUE) as u32) << 16)
+                    (r.kind as u32) | ((r.arg as u32) << 8) | (((r.val[1] == VAL_TRUE) as u32) << 16)
                 } else {
                     u32::MAX
                 }
@@ -56359,6 +56359,25 @@ mod fast_exec {
                 self.items_exact_mask |= bit;
             }
             bit
+        }
+
+        #[inline(never)]
+        fn tighten_item_range(&mut self, id: usize, lb: f64, ub: f64) {
+            let bit = 1u32 << (id & 31);
+            if ub.is_finite() {
+                let cur = unsafe { *self.items_ub.get_unchecked(id) };
+                if ub < cur {
+                    unsafe { *self.items_ub.get_unchecked_mut(id) = ub; }
+                }
+                self.items_ub_mask |= bit;
+            }
+            if lb.is_finite() {
+                let cur = unsafe { *self.items_lb.get_unchecked(id) };
+                if lb > cur {
+                    unsafe { *self.items_lb.get_unchecked_mut(id) = lb; }
+                }
+                self.items_lb_mask |= bit;
+            }
         }
 
         #[inline(always)]
@@ -57534,10 +57553,38 @@ mod fast_exec {
         k
     }
 
+    /// Fast specialized check equivalent to `read_ov_fast_tag(r) == tag` (for `tag != u32::MAX`).
+    /// Handles `kind 9/10/14/15` in 2 insns and `kind 6` (`is_pair2`) in 3 insns without full switch dispatch!
+    #[inline(always)]
+    fn read_ov_fast_tag_eq(r: &FCellRead, tag: u32) -> bool {
+        let ka = (r.kind as u32) | ((r.arg as u32) << 8);
+        if ka != (tag & 0xFFFF) {
+            return false;
+        }
+        let kind = r.kind;
+        if kind >= 9 {
+            return true;
+        }
+        if kind == 6 {
+            let sub = tag >> 16;
+            if sub == 1 {
+                return r.val[0] == 0 && is_pair2(r.val[1]);
+            }
+            if sub == 0 {
+                return r.val[0] != 0;
+            }
+            if sub == 2 {
+                return r.val[0] == 0 && r.val[1] == VAL_NONE;
+            }
+            return r.val[0] == 0 && r.val[1] < QNAN_BASE;
+        }
+        read_ov_fast_tag(r) == tag
+    }
+
     /// Validate cached `d.ov_key` against the current `d.cell_prev` and period `p`.
     /// Returns the cached `ov_key` if guaranteed identical, else clears `d.ov_key = 0` and returns `0`.
     #[inline(always)]
-    fn validate_sticky_ov_key(d: &mut FastDrone, p: i64) -> u64 {
+    fn validate_sticky_ov_key_inner<const CHECK_R0_OP: bool>(d: &mut FastDrone, p: i64) -> u64 {
         let k = d.ov_key;
         if k == 0 {
             return 0;
@@ -57556,16 +57603,16 @@ mod fast_exec {
         let loop_id = ((d.pass_loop.0 as u64) << 32) | (d.pass_loop.1 as u64);
         if meta == d.ov_cache.meta && pr.pos == d.ov_cache.pos && loop_id == d.ov_cache.loop_id {
             let r0_op = unsafe { pr.reads.get_unchecked(0).op };
-            if r0_op == d.ov_cache.r0_op {
+            if CHECK_R0_OP && r0_op == d.ov_cache.r0_op {
                 return k;
             }
             if d.ov_cache.fast_ok {
                 let mut same = true;
                 for i in 0..n {
                     let r = unsafe { pr.reads.get_unchecked(i) };
-                    if unsafe { *pr.rel_ops.get_unchecked(i) } != d.ov_cache.rel_ops[i]
-                        || r.val[0] != d.ov_cache.r_val0[i]
-                        || read_ov_fast_tag(r) != d.ov_cache.r_tag[i]
+                    if unsafe { *pr.rel_ops.get_unchecked(i) } != unsafe { *d.ov_cache.rel_ops.get_unchecked(i) }
+                        || r.val[0] != unsafe { *d.ov_cache.r_val0.get_unchecked(i) }
+                        || !read_ov_fast_tag_eq(r, unsafe { *d.ov_cache.r_tag.get_unchecked(i) })
                     {
                         same = false;
                         break;
@@ -57582,11 +57629,16 @@ mod fast_exec {
         0
     }
 
+    #[inline(always)]
+    fn validate_sticky_ov_key(d: &mut FastDrone, p: i64) -> u64 {
+        validate_sticky_ov_key_inner::<true>(d, p)
+    }
+
     #[cfg(target_arch = "x86_64")]
     #[target_feature(enable = "avx2,bmi1,bmi2,popcnt")]
     #[inline(never)]
     unsafe fn try_prepop_ov_soa_avx2(fe: &mut FastExec, dm: &mut FastDrone, si: usize, ssu: usize, p: i64) {
-        let ovk = validate_sticky_ov_key(dm, p);
+        let ovk = validate_sticky_ov_key_inner::<false>(dm, p);
         if ovk != 0 {
             *fe.sleeper_ov_key.get_unchecked_mut(si) = ovk;
             *fe.sleep_soa.ov_ob.get_unchecked_mut(ssu) = dm.ov_cache.ov_ob;
@@ -57598,7 +57650,7 @@ mod fast_exec {
     #[cold]
     #[inline(never)]
     fn try_prepop_ov_soa_scalar(fe: &mut FastExec, dm: &mut FastDrone, si: usize, ssu: usize, p: i64) {
-        let ovk = validate_sticky_ov_key(dm, p);
+        let ovk = validate_sticky_ov_key_inner::<false>(dm, p);
         if ovk != 0 {
             unsafe {
                 *fe.sleeper_ov_key.get_unchecked_mut(si) = ovk;
@@ -58038,6 +58090,39 @@ mod fast_exec {
         #[inline(always)] pub fn pop(&mut self) { self.0 -= 1; }
     }
 
+    /// Cold boxed storage for Stage 2/3/7 item-threshold watches so `FastExec` hot cache lines stay compact!
+    pub struct SleeperWatchAux {
+        pub n13_o0_mask: [u64; 64],
+        pub n13_range: [(u8, f64, f64); 64],
+        pub range_watch: [(u8, u8, f64, f64); 64],
+        pub n13_safe_cache: [(u64, u8); 16],
+        pub range_loop_cache: [(u64, u8, u8, u8, GateAtom, u8, GateAtom); 16],
+        pub spin_fast_id: u8,
+        pub spin_fast_lb: f64,
+        pub spin_fast_ub: f64,
+    }
+    impl SleeperWatchAux {
+        pub fn new() -> Box<SleeperWatchAux> {
+            Box::new(SleeperWatchAux {
+                n13_o0_mask: [0; 64],
+                n13_range: [(0xFF, f64::NEG_INFINITY, f64::INFINITY); 64],
+                range_watch: [(0, 0, f64::NEG_INFINITY, f64::INFINITY); 64],
+                n13_safe_cache: [(u64::MAX, 0); 16],
+                range_loop_cache: [(u64::MAX, 0, 0, 0, GateAtom::Lit(0.0), 0, GateAtom::Lit(0.0)); 16],
+                spin_fast_id: 0xFF,
+                spin_fast_lb: f64::NEG_INFINITY,
+                spin_fast_ub: f64::INFINITY,
+            })
+        }
+        pub fn reset_caches(&mut self) {
+            self.n13_safe_cache = [(u64::MAX, 0); 16];
+            self.range_loop_cache = [(u64::MAX, 0, 0, 0, GateAtom::Lit(0.0), 0, GateAtom::Lit(0.0)); 16];
+            self.spin_fast_id = 0xFF;
+            self.spin_fast_lb = f64::NEG_INFINITY;
+            self.spin_fast_ub = f64::INFINITY;
+        }
+    }
+
     pub struct FastExec {
         pub prog: std::sync::Arc<FProgram>,
         pub const_strs: Vec<u64>,
@@ -58067,7 +58152,7 @@ mod fast_exec {
         pub ops_run: AlignedOps32,
         pub global_op_count: i64,
         pub next_execution_time: i64,
-        pub sleepers: Vec<(usize, usize, i64)>,       // (drone_idx, item_id, period)
+        pub sleepers: Vec<(usize, usize, i64, u8, bool, f64)>, // (drone_idx, item_id, period, gate_op[255=none], gate_want, gate_rhs)
         pub cell_sleep_hot: SleepLen,                 // inline O(1) sleeper count mirror (hot data in sleep_soa!)
         pub sleep_soa: Box<SleepHotSoa>,              // 32B-aligned SoA hot sleeper data for 4-wide AVX2 extend_sleepers_for_chunk!
         pub cell_sleepers: Vec<CellSleeperMeta>,      // cold watch/clock metadata (40B, parallel to sleep_soa)
@@ -58079,6 +58164,8 @@ mod fast_exec {
         pub m_sleep_non_pn1: u64,                     // drones < 64 in cell_sleep_hot with pn != 1 or cv/slow flags
         pub m_sleep_cv: u64,                          // drones < 64 in cell_sleep_hot with flags & 2 (n13 clock-var sleeper)
         pub m_sleep_pn4: u64,                         // drones < 64 in cell_sleep_hot with pn >= 4 (need r2 load in AVX2 loops)
+        pub m_sleep_n13_item_safe: u64,               // drones < 64 in cell_sleep_hot with statically-verified n13 item-threshold stay-asleep
+        pub m_sleep_range: u64,                       // drones < 64 in cell_sleep_hot with statically-verified local-var item-range watch
         pub watch: Box<SleeperWatch>,                 // O(1) spatial + topic + item watch masks (pinned heap address for JitShared!)
         pub ov_table: Box<[OvProfile; 128]>,          // analytical O(1) virtual-overshoot multi-op profiles keyed by ov_key (6KB)
         pub ov_memo: Box<[(u64, i32, i32); 1024]>,    // primary 4-insn direct (ov_key, w) -> s2_rel cache (16KB)
@@ -58104,6 +58191,8 @@ mod fast_exec {
         pub ctxs_used_mask: u64,
         pub ov_dirty: bool,
         pub active_in_tls: bool,
+        pub n13_pending_safe: bool,
+        pub watch_aux: Box<SleeperWatchAux>,
     }
 
     thread_local! {
@@ -58183,6 +58272,10 @@ mod fast_exec {
             fe.m_sleep_non_pn1 = 0;
             fe.m_sleep_cv = 0;
             fe.m_sleep_pn4 = 0;
+            fe.m_sleep_n13_item_safe = 0;
+            fe.m_sleep_range = 0;
+            fe.n13_pending_safe = false;
+            fe.watch_aux.reset_caches();
             fe.sleep_soa.clear_masks();
             fe.over_list.clear();
             fe.settle_q.clear();
@@ -58349,6 +58442,8 @@ mod fast_exec {
                 m_sleep_non_pn1: 0,
                 m_sleep_cv: 0,
                 m_sleep_pn4: 0,
+                m_sleep_n13_item_safe: 0,
+                m_sleep_range: 0,
                 watch: Box::new(SleeperWatch::new()),
                 ov_table: Box::new([OvProfile::EMPTY; 128]),
                 ov_memo: Box::new([(0, 0, 0); 1024]),
@@ -58374,6 +58469,8 @@ mod fast_exec {
                 ctxs_used_mask: 1,
                 ov_dirty: false,
                 active_in_tls: true,
+                n13_pending_safe: false,
+                watch_aux: SleeperWatchAux::new(),
             }
         }
 
@@ -58661,7 +58758,7 @@ mod fast_exec {
             let tgt = num + 1;
             let mut unflushed_delta = 0i64;
             for k in 0..self.sleepers.len() {
-                let (si, _id, p) = unsafe { *self.sleepers.get_unchecked(k) };
+                let (si, _id, p, _, _, _) = unsafe { *self.sleepers.get_unchecked(k) };
                 if si < 64 {
                     let bit = 1u64 << si;
                     if (spin_lazy & bit) != 0 {
@@ -58826,7 +58923,7 @@ mod fast_exec {
                 let mut can_spin = true;
                 let mut spin_mask = 0u64;
                 for k in 0..self.sleepers.len() {
-                    let (si, _id, p) = *self.sleepers.get_unchecked(k);
+                    let (si, _id, p, _, _, _) = *self.sleepers.get_unchecked(k);
                     if si >= 64 || p <= 0 {
                         can_spin = false;
                         break;
@@ -58874,7 +58971,7 @@ mod fast_exec {
                 let mut spin_ok = true;
                 if has_spin {
                     for k in 0..self.sleepers.len() {
-                        let (si, _id, p) = *self.sleepers.get_unchecked(k);
+                        let (si, _id, p, _, _, _) = *self.sleepers.get_unchecked(k);
                         if si >= 64 || p <= 0 {
                             spin_ok = false;
                             break;
@@ -59098,10 +59195,13 @@ mod fast_exec {
                 && num < 0x6fff_0000
                 && (self.m_lazy_sleep == 0 || (num - self.lazy_oldest_num) < (1 << 20));
             if lazy_ok {
-                if self.m_lazy_sleep == 0 {
+                let mut do_unlazy_loop = false;
+                let mut prev_lazy = self.m_lazy_sleep;
+                if prev_lazy == 0 {
                     // Bulk sequential SoA promotion (zero sleeper_slot indirection!)
                     let soa = &*self.sleep_soa;
                     let mut all_prom = true;
+                    let mut any_clock_bad = false;
                     let mut min_w = i64::MAX;
                     for k in 0..hot_len {
                         let old_anchor = *soa.anchor.get_unchecked(k) as i64;
@@ -59121,17 +59221,19 @@ mod fast_exec {
                         };
                         if num < safe_num {
                             all_prom = false;
-                            break;
                         }
                         if has_clock {
                             let wt = *soa.wake_time.get_unchecked(k);
                             if max_t_ns > wt {
                                 all_prom = false;
+                                any_clock_bad = true;
                                 break;
                             }
                             if wt < min_w {
                                 min_w = wt;
                             }
+                        } else if !all_prom {
+                            break;
                         }
                     }
                     if all_prom {
@@ -59151,7 +59253,7 @@ mod fast_exec {
                         self.m_sched_se &= nslp;
                         return ma;
                     }
-                    if hot_len == 1 && (!has_clock || max_t_ns <= *self.sleep_soa.wake_time.get_unchecked(0)) {
+                    if hot_len == 1 && !any_clock_bad {
                         // Inline single-slot extension (skips 8-wide AVX2 setup when hot_len == 1!)
                         let soa = &mut *self.sleep_soa;
                         let si = *soa.si.get_unchecked(0) as usize;
@@ -59236,11 +59338,26 @@ mod fast_exec {
                             self.m_sched_se &= nslp;
                             return bit;
                         }
+                        let any_rem = self.fast_unanchor_straddle_batch_avx2(bit);
+                        if any_rem && self.cell_sleepers.is_empty() {
+                            self.mark_cell_removed();
+                        }
+                        let nslp = !(self.m_anchor | self.m_sleep);
+                        self.m_sched_synced &= nslp;
+                        self.m_sched_se &= nslp;
+                        return 0;
+                    }
+                    if hot_len > 1 && !any_clock_bad {
+                        self.lazy_min_wake = i64::MAX;
+                        do_unlazy_loop = true;
                     }
                 } else if !has_clock || max_t_ns <= self.lazy_min_wake {
-                    let prev_lazy = self.m_lazy_sleep;
+                    do_unlazy_loop = true;
+                }
+                if do_unlazy_loop {
                     let mut unlazy = self.m_anchor & !prev_lazy;
                     let mut handled = prev_lazy;
+                    let mut unanchor_mask = 0u64;
                     let mut can_finish = true;
                     let ops_ptr = self.ops_run.0.as_mut_ptr();
                     while unlazy != 0 {
@@ -59375,8 +59492,8 @@ mod fast_exec {
                                     }
                                 };
                                 if straddle_bad {
-                                    can_finish = false;
-                                    break;
+                                    unanchor_mask |= bit;
+                                    continue;
                                 }
                                 let q = a + off;
                                 let over = if ni > 0 { (q - (num + 1)) as u16 } else { 0u16 };
@@ -59395,7 +59512,23 @@ mod fast_exec {
                         }
                     }
                     if can_finish {
-                        self.lazy_last_num = num;
+                        if self.m_lazy_sleep != 0 {
+                            if prev_lazy == 0 {
+                                self.lazy_oldest_num = num;
+                            }
+                            self.lazy_last_num = num;
+                        }
+                        if unanchor_mask != 0 {
+                            let any_rem = self.fast_unanchor_straddle_batch_avx2(unanchor_mask);
+                            if any_rem && self.cell_sleepers.is_empty() {
+                                self.mark_cell_removed();
+                            }
+                        }
+                        if prev_lazy == 0 {
+                            let nslp = !(self.m_anchor | self.m_sleep);
+                            self.m_sched_synced &= nslp;
+                            self.m_sched_se &= nslp;
+                        }
                         return handled;
                     }
                     let mut rolled = self.m_lazy_sleep & !prev_lazy;
@@ -59408,6 +59541,12 @@ mod fast_exec {
                         }
                     }
                     self.m_lazy_sleep = prev_lazy;
+                    if unanchor_mask != 0 {
+                        let any_rem = self.fast_unanchor_straddle_batch_avx2(unanchor_mask);
+                        if any_rem && self.cell_sleepers.is_empty() {
+                            self.mark_cell_removed();
+                        }
+                    }
                 }
             }
             if self.m_lazy_sleep != 0 {
@@ -59665,10 +59804,10 @@ mod fast_exec {
                 let soa = &mut *self.sleep_soa;
                 *soa.anchor.get_unchecked_mut(k) = anchor as i32;
                 let pv = p as usize;
-                *soa.recip.get_unchecked_mut(k) = if pv == 1 {
-                    1
-                } else if pv >= 2 && pv < 256 {
+                *soa.recip.get_unchecked_mut(k) = if (pv as u32).wrapping_sub(2) < 254 {
                     *RECIP32.get_unchecked(pv) as u32
+                } else if pv == 1 {
+                    1
                 } else if pv < 1024 {
                     (((1u64 << 32) + (pv as u64) - 1) / (pv as u64)) as u32
                 } else {
@@ -59878,6 +60017,8 @@ mod fast_exec {
             self.m_sleep_no_lazy &= nb;
             self.m_sleep_cv &= nb;
             self.m_sleep_pn4 &= nb;
+            self.m_sleep_n13_item_safe &= nb;
+            self.m_sleep_range &= nb;
             if (self.m_lazy_sleep & bit) != 0 {
                 self.m_lazy_sleep &= nb;
                 if self.m_lazy_sleep == 0 {
@@ -60194,6 +60335,9 @@ mod fast_exec {
                 }
                 self.sync_cell_sleeper_to_drone(k);
                 if let Some(Some(d)) = self.drones.get_mut(si) {
+                    if si < 64 && ((self.m_sleep_n13_item_safe | self.m_sleep_range) & (1u64 << si)) != 0 {
+                        d.cell_prev.bad = true;
+                    }
                     if has_imod_log && (d.cell_prev.flags & PASS_HAS_IMOD) != 0 {
                         let vi = d.virt_i as usize;
                         let a0 = d.op - unsafe { *d.cell_prev.rel_ops.get_unchecked(vi) } as i64;
@@ -60216,6 +60360,8 @@ mod fast_exec {
             self.m_sleep_non_pn1 = 0;
             self.m_sleep_cv = 0;
             self.m_sleep_pn4 = 0;
+            self.m_sleep_n13_item_safe = 0;
+            self.m_sleep_range = 0;
             self.reset_lazy_sleep_state();
             self.sleep_soa.clear_masks();
             self.m_anchor = 0;
@@ -60237,7 +60383,7 @@ mod fast_exec {
             if (self.m_lazy_sleep & self.m_sleep) != 0 {
                 self.materialize_lazy_spin_at(self.win_num);
             }
-            for &(si, _, _) in &self.sleepers {
+            for &(si, _, _, _, _, _) in &self.sleepers {
                 if si < 64 && (self.m_sched_dirty & (1u64 << si)) != 0 {
                     continue;
                 }
@@ -60248,6 +60394,7 @@ mod fast_exec {
             self.sleepers.clear();
             self.m_sleep = 0;
             self.watch.clear_spin();
+            self.watch_aux.spin_fast_id = 0xFF;
         }
 
         #[inline]
@@ -60265,6 +60412,8 @@ mod fast_exec {
                 self.m_sleep_no_lazy = 0;
                 self.m_sleep_cv = 0;
                 self.m_sleep_pn4 = 0;
+                self.m_sleep_n13_item_safe = 0;
+                self.m_sleep_range = 0;
                 self.m_lazy_sleep &= self.m_sleep;
                 if self.m_lazy_sleep == 0 {
                     self.reset_lazy_sleep_state();
@@ -60275,11 +60424,39 @@ mod fast_exec {
         #[inline]
         fn rebuild_spin_mask(&mut self) {
             let mut m = 0u32;
-            for &(_, id, _) in &self.sleepers {
+            let mut fid = 0xFFu8;
+            let mut flb = f64::NEG_INFINITY;
+            let mut fub = f64::INFINITY;
+            let mut first = true;
+            for &(_, id, _, sg_op, sg_want, sg_rhs) in &self.sleepers {
                 m |= 1u32 << (id & 31);
+                if id < 32 {
+                    if let Some((lb, ub)) = gate_to_excl_bounds_monotone(sg_op, sg_want, sg_rhs) {
+                        if first {
+                            fid = id as u8;
+                            flb = lb;
+                            fub = ub;
+                            first = false;
+                        } else if fid == id as u8 {
+                            if lb > flb { flb = lb; }
+                            if ub < fub { fub = ub; }
+                        } else {
+                            fid = 0xFF;
+                        }
+                    } else {
+                        fid = 0xFF;
+                        first = false;
+                    }
+                } else {
+                    fid = 0xFF;
+                    first = false;
+                }
             }
             self.watch.spin_items_mask = m;
             self.watch.has_spin_sleepers = !self.sleepers.is_empty();
+            self.watch_aux.spin_fast_id = fid;
+            self.watch_aux.spin_fast_lb = flb;
+            self.watch_aux.spin_fast_ub = fub;
             if self.sleepers.is_empty() {
                 self.m_sleep = 0;
             }
@@ -60287,31 +60464,46 @@ mod fast_exec {
 
         /// Wake only `fe.sleepers` entries waiting on `item_id` (used on `TAG_USE_POWER` / `TAG_RECV_WATER` / `TAG_RECV_FERT`).
         #[inline]
-        fn wake_item_sleepers_for(&mut self, item_id: usize) {
+        fn wake_item_sleepers_for(&mut self, sim: &Sim, item_id: usize) {
             if (self.watch.spin_items_mask & (1u32 << (item_id & 31))) == 0 {
                 return;
             }
-            if (self.m_lazy_sleep & self.m_sleep) != 0 {
-                self.materialize_lazy_spin_at(self.win_num);
+            let cur = unsafe { *sim.items.get_unchecked(item_id) };
+            if self.watch_aux.spin_fast_id as usize == item_id && (self.m_sched_dirty & self.m_sleep) == 0 {
+                if cur > self.watch_aux.spin_fast_lb && cur < self.watch_aux.spin_fast_ub {
+                    return;
+                }
             }
             let mut k = 0;
+            let mut removed = false;
             while k < self.sleepers.len() {
-                if self.sleepers[k].1 == item_id {
-                    let si = self.sleepers[k].0;
+                let (si, id, _p, sg_op, sg_want, sg_rhs) = unsafe { *self.sleepers.get_unchecked(k) };
+                if id == item_id {
                     if si < 64 && (self.m_sched_dirty & (1u64 << si)) != 0 {
                         self.sleepers.swap_remove(k);
+                        removed = true;
                         continue;
+                    }
+                    if sg_op <= 5 && cmp_num_op(sg_op, cur, sg_rhs) == sg_want {
+                        k += 1;
+                        continue;
+                    }
+                    if (self.m_lazy_sleep & self.m_sleep) != 0 {
+                        self.materialize_lazy_spin_at(self.win_num);
                     }
                     if let Some(Some(d)) = self.drones.get_mut(si) {
                         d.sleep_flag = false;
                     }
                     self.sleepers.swap_remove(k);
                     self.sync_bits(si);
+                    removed = true;
                 } else {
                     k += 1;
                 }
             }
-            self.rebuild_spin_mask();
+            if removed {
+                self.rebuild_spin_mask();
+            }
         }
 
         #[cfg(target_arch = "x86_64")]
@@ -60326,6 +60518,7 @@ mod fast_exec {
             let logged_imod = self.watch.items_mod_vlocal_mask;
             let le64 = self.drones.len() <= 64;
             let mut removed = false;
+            let mut n13_rebound_mask = 0u32;
             while hit_mask != 0 {
                 let k = 63 - hit_mask.leading_zeros() as usize;
                 hit_mask &= !(1u64 << k);
@@ -60363,6 +60556,20 @@ mod fast_exec {
                                             self.lazy_min_wake = i64::MIN;
                                         }
                                     }
+                                    continue;
+                                }
+                                if (self.m_sleep_n13_item_safe & bit) != 0
+                                    && (e_watch_items & item_bit) != 0
+                                    && (flag_bit & WF_CLOCK) == 0
+                                {
+                                    let cur_g = self.global_op_count;
+                                    if recheck_n13_item_stay_asleep(sim, self, k, si, cur_g, &mut n13_rebound_mask) {
+                                        continue;
+                                    }
+                                }
+                                if (self.m_sleep_range & bit) != 0
+                                    && recheck_range_stay_asleep(sim, self, d, si)
+                                {
                                     continue;
                                 }
                                 known_wake = true;
@@ -60444,6 +60651,9 @@ mod fast_exec {
             }
             if removed {
                 self.mark_cell_removed();
+            }
+            if n13_rebound_mask != 0 && !self.cell_sleepers.is_empty() {
+                rebuild_item_watch_bounds_cold(self, sim, n13_rebound_mask);
             }
         }
 
@@ -62119,6 +62329,8 @@ mod fast_exec {
             self.m_sleep_non_pn1 &= nrem;
             self.m_sleep_cv &= nrem;
             self.m_sleep_pn4 &= nrem;
+            self.m_sleep_n13_item_safe &= nrem;
+            self.m_sleep_range &= nrem;
             any_removed
         }
 
@@ -63050,6 +63262,9 @@ mod fast_exec {
                             None => false,
                         };
                         if !ok {
+                            if si < 64 && (self.m_sleep_range & (1u64 << si)) != 0 {
+                                d.cell_prev.bad = true;
+                            }
                             if !self.watch.imod_log.is_empty() && (d.cell_prev.flags & PASS_HAS_IMOD) != 0 {
                                 let c0 = unsafe { self.cell_sleepers.get_unchecked(k).c0 } as i64;
                                 sync_imod_on_unanchor_from(&self.watch.imod_log, d, si, c0, p, a0, d.virt_i as usize);
@@ -63109,11 +63324,28 @@ mod fast_exec {
                             let check_op = if idx13 < i { a + off } else if a > a0 { a - p + off } else { i64::MIN };
                             let PassLoop(pfid, plid) = d.pass_loop;
                             let fp = d.frames.last().unwrap().fp;
+                            let n13_safe = si < 64 && (self.m_sleep_n13_item_safe & (1u64 << si)) != 0;
+                            let o0_mask_opt = if n13_safe { Some(unsafe { *self.watch_aux.n13_o0_mask.get_unchecked(si) }) } else { None };
                             if let Some(cl) = self.prog.funcs[pfid as usize].clock_loops.iter().find(|x| x.loop_id == plid) {
-                                if d.cv_sleep.map(|x| x.0) == Some(cl.v_local)
-                                    && (check_op == i64::MIN
-                                        || eval_clock_outcomes_same(sim, cl, d.cv_prev, time_at(check_op), &d.regs, fp, d.globals_view()))
-                                {
+                                let cmps_ok = if check_op == i64::MIN {
+                                    true
+                                } else if let Some(o0m) = o0_mask_opt {
+                                    let t_chk = time_at(check_op);
+                                    let gv = d.globals_view();
+                                    cl.cmps.iter().take(64).enumerate().all(|(ci, c)| {
+                                        let want = ((o0m >> ci) & 1) != 0;
+                                        match (
+                                            eval_fast_clock_expr(sim, &c.lhs, t_chk, &d.regs, fp, gv),
+                                            eval_fast_clock_expr(sim, &c.rhs, t_chk, &d.regs, fp, gv),
+                                        ) {
+                                            (Some(lv), Some(rv)) => eval_clock_cmp(c.cop, lv, rv) == Some(want),
+                                            _ => false,
+                                        }
+                                    })
+                                } else {
+                                    eval_clock_outcomes_same(sim, cl, d.cv_prev, time_at(check_op), &d.regs, fp, d.globals_view())
+                                };
+                                if d.cv_sleep.map(|x| x.0) == Some(cl.v_local) && cmps_ok {
                                     if a > a0 {
                                         let t_last = time_at(a - p + off);
                                         val_set(&mut d.regs[fp + cl.v_local as usize], val_num(t_last));
@@ -63138,10 +63370,36 @@ mod fast_exec {
                                     d.virt_over = over;
                                     if wake_time != i64::MIN + 1 {
                                         let tg_wake_ns = compute_timegate_wake_ns(&d.cell_prev, sim.op_duration);
-                                        let new_wt = eval_clock_loop_wake_ns(
-                                            sim, cl, d.cv_prev, max_t_ns, sim.op_duration, tg_wake_ns, &d.regs, fp, d.globals_view(),
+                                        let mut new_wt = eval_clock_loop_wake_ns(
+                                            sim, cl, d.cv_prev, o0_mask_opt, max_t_ns, sim.op_duration, tg_wake_ns, &d.regs, fp, d.globals_view(),
                                         );
+                                        if n13_safe {
+                                            let r0_arg = unsafe { d.cell_prev.reads.get_unchecked(0).arg };
+                                            unsafe { d.cell_prev.reads.get_unchecked_mut(0).val[1] = val_num(*sim.items.get_unchecked(r0_arg as usize)); }
+                                            let prev_rid = unsafe { self.watch_aux.n13_range.get_unchecked(si).0 };
+                                            let t_lo = d.cv_prev.min(dur_seconds(sim.current_time.saturating_sub(dur_mul_i64(sim.op_duration, p + 2))));
+                                            let margin = (sim.op_duration << 2).max(10_000);
+                                            let t_pad = dur_mul_i64(sim.op_duration, p + 4);
+                                            if let Some((chk_ns, lb, ub)) = compute_n13_item_bounds(
+                                                sim, cl, r0_arg, o0_mask_opt.unwrap(), t_lo, max_t_ns, new_wt, margin, t_pad, &d.regs, fp, d.globals_view(),
+                                            ) {
+                                                new_wt = chk_ns;
+                                                unsafe { *self.watch_aux.n13_range.get_unchecked_mut(si) = (r0_arg, lb, ub); }
+                                                self.watch.tighten_item_range(r0_arg as usize, lb, ub);
+                                            } else if prev_rid < 32 {
+                                                self.watch.items_exact_mask |= 1u32 << (prev_rid & 31);
+                                                unsafe { self.watch_aux.n13_range.get_unchecked_mut(si).0 = 0xFF; }
+                                            }
+                                        }
                                         unsafe { *self.sleep_soa.wake_time.get_unchecked_mut(k) = new_wt; }
+                                    } else if n13_safe {
+                                        let r0_arg = unsafe { d.cell_prev.reads.get_unchecked(0).arg };
+                                        unsafe { d.cell_prev.reads.get_unchecked_mut(0).val[1] = val_num(*sim.items.get_unchecked(r0_arg as usize)); }
+                                        let prev_rid = unsafe { self.watch_aux.n13_range.get_unchecked(si).0 };
+                                        if prev_rid < 32 {
+                                            self.watch.items_exact_mask |= 1u32 << (prev_rid & 31);
+                                            unsafe { self.watch_aux.n13_range.get_unchecked_mut(si).0 = 0xFF; }
+                                        }
                                     }
                                     new_anchor = Some((q, Some(a), i as u8, over));
                                 }
@@ -63149,6 +63407,9 @@ mod fast_exec {
                         }
                     }
                     if new_anchor.is_none() {
+                        if si < 64 && (self.m_sleep_n13_item_safe & (1u64 << si)) != 0 {
+                            d.cell_prev.bad = true;
+                        }
                         if !self.watch.imod_log.is_empty() && (d.cell_prev.flags & PASS_HAS_IMOD) != 0 {
                             let c0 = unsafe { self.cell_sleepers.get_unchecked(k).c0 } as i64;
                             sync_imod_on_unanchor_from(&self.watch.imod_log, d, si, c0, p, a0, d.virt_i as usize);
@@ -63218,7 +63479,7 @@ mod fast_exec {
             let tgt = num + 1;
             let m_sched_dirty = self.m_sched_dirty;
             while ks < self.sleepers.len() {
-                let (si, _id, p) = unsafe { *self.sleepers.get_unchecked(ks) };
+                let (si, _id, p, _, _, _) = unsafe { *self.sleepers.get_unchecked(ks) };
                 if si < 64 {
                     let bit = 1u64 << si;
                     if (m_sched_dirty & bit) != 0 {
@@ -111798,18 +112059,30 @@ uint32_t t2_move_fn(JitCtx *ctx, uint64_t dir_v, uint32_t next_pc, int64_t *op_p
     #[cold]
     #[inline(never)]
     fn wake_sleepers_fast(sim: &mut Sim, fe: &mut FastExec, g: i64, at: usize) {
+        let fid = fe.watch_aux.spin_fast_id as usize;
+        if fid < sim.items.len() && (fe.m_sched_dirty & fe.m_sleep) == 0 {
+            let cur = unsafe { *sim.items.get_unchecked(fid) };
+            if cur > fe.watch_aux.spin_fast_lb && cur < fe.watch_aux.spin_fast_ub {
+                return;
+            }
+        }
         let mut k = 0;
         let mut removed = false;
         let mut lazy_spin = fe.m_lazy_sleep & fe.m_sleep;
         let win_num = fe.win_num;
         let mut unflushed_add = 0i64;
         while k < fe.sleepers.len() {
-            let (si, id, p) = unsafe { *fe.sleepers.get_unchecked(k) };
+            let (si, id, p, sg_op, sg_want, sg_rhs) = unsafe { *fe.sleepers.get_unchecked(k) };
             let bit = if si < 64 { 1u64 << si } else { 0 };
             if si < 64 && (fe.m_sched_dirty & bit) != 0 {
                 fe.m_lazy_sleep &= !bit;
                 fe.sleepers.swap_remove(k);
                 removed = true;
+                continue;
+            }
+            let cur = unsafe { *sim.items.get_unchecked(id) };
+            if sg_op <= 5 && cmp_num_op(sg_op, cur, sg_rhs) == sg_want {
+                k += 1;
                 continue;
             }
             let dp: *mut FastDrone = if si < 64 {
@@ -111843,7 +112116,7 @@ uint32_t t2_move_fn(JitCtx *ctx, uint64_t dir_v, uint32_t next_pc, int64_t *op_p
                 removed = true;
                 continue;
             };
-            if unsafe { *sim.items.get_unchecked(id) } == v {
+            if cur == v {
                 k += 1;
                 continue;
             }
@@ -112363,18 +112636,27 @@ uint32_t t2_move_fn(JitCtx *ctx, uint64_t dir_v, uint32_t next_pc, int64_t *op_p
                     if i == 1 {
                         let rd = unsafe { *d.cell_prev.reads.get_unchecked(0) };
                         let c = want - (last_op - rd.op);
-                        let (pos, fp) = {
+                        let fp = unsafe { d.frames.get_unchecked(d.frames.len() - 1) }.fp;
+                        let ret_v = if !imod_empty && rd.kind == 15 {
                             let f = unsafe { d.frames.get_unchecked(d.frames.len() - 1) };
-                            ((((f.fid as u64) << 32) | (f.pc as u64)), f.fp)
-                        };
-                        let ret_v = if rd.kind == 15 && !imod_empty {
+                            let pos = ((f.fid as u64) << 32) | (f.pc as u64);
                             settle_replay_imod_read(&fe.watch.imod_log, d, rd, c, pos, si)
                         } else {
                             if rd.kind == 9 {
                                 d.time_op = c;
                             }
-                            d.cell_cur.push_adj(rd.kind, rd.arg, c, rd.val, rd.adj, pos);
-                            if rd.val[0] == 0 { rd.val[1] } else { decode_read64(&rd.val) }
+                            if !d.cell_cur.bad {
+                                let f = unsafe { d.frames.get_unchecked(d.frames.len() - 1) };
+                                let pos = ((f.fid as u64) << 32) | (f.pc as u64);
+                                d.cell_cur.push_adj(rd.kind, rd.arg, c, rd.val, rd.adj, pos);
+                            }
+                            if rd.val[0] == 0 {
+                                rd.val[1]
+                            } else if rd.kind == 14 || rd.kind == 15 || rd.kind == 9 {
+                                val_num(f64::from_bits(rd.val[1]))
+                            } else {
+                                decode_read64(&rd.val)
+                            }
                         };
                         if d.has_pending_ret {
                             let rreg = d.pending_ret_reg as usize;
@@ -112422,15 +112704,24 @@ uint32_t t2_move_fn(JitCtx *ctx, uint64_t dir_v, uint32_t next_pc, int64_t *op_p
                         for r in 0..i {
                             let rd = unsafe { *d.cell_prev.reads.get_unchecked(r) };
                             let c = d.op;
-                            let pos = d.pos();
-                            let ret_v = if rd.kind == 15 && !imod_empty {
+                            let ret_v = if !imod_empty && rd.kind == 15 {
+                                let pos = d.pos();
                                 settle_replay_imod_read(&fe.watch.imod_log, d, rd, c, pos, si)
                             } else {
                                 if rd.kind == 9 {
                                     d.time_op = c;
                                 }
-                                d.cell_cur.push_adj(rd.kind, rd.arg, c, rd.val, rd.adj, pos);
-                                if rd.val[0] == 0 { rd.val[1] } else { decode_read64(&rd.val) }
+                                if !d.cell_cur.bad {
+                                    let pos = d.pos();
+                                    d.cell_cur.push_adj(rd.kind, rd.arg, c, rd.val, rd.adj, pos);
+                                }
+                                if rd.val[0] == 0 {
+                                    rd.val[1]
+                                } else if rd.kind == 14 || rd.kind == 15 || rd.kind == 9 {
+                                    val_num(f64::from_bits(rd.val[1]))
+                                } else {
+                                    decode_read64(&rd.val)
+                                }
                             };
                             if fast_mid {
                                 jit::write_settle_ret(slot_ctx, ret_v);
@@ -112462,16 +112753,18 @@ uint32_t t2_move_fn(JitCtx *ctx, uint64_t dir_v, uint32_t next_pc, int64_t *op_p
                             slot_ctx.shared = old_sh;
                         }
                     }
-                    let kind_ok = if last_kind == 9 {
-                        d.se_tag == SE_GET_TIME
-                    } else if last_kind == 10 || last_kind == 14 || last_kind == 15 {
-                        d.se_tag == SE_NUM_ITEMS && d.se_a == last_arg
-                    } else {
-                        d.se_pure_read_code() == Some((last_kind, last_arg))
-                    };
                     let short = d.se_tag == SE_NONE && d.op > stop && d.op <= want;
-                    if !short && (d.op != want || !kind_ok) {
-                        settle_replay_mismatch_panic(d.op, want);
+                    if !short {
+                        let kind_ok = if last_kind == 9 {
+                            d.se_tag == SE_GET_TIME
+                        } else if last_kind == 10 || last_kind == 14 || last_kind == 15 {
+                            d.se_tag == SE_NUM_ITEMS && d.se_a == last_arg
+                        } else {
+                            d.se_pure_read_code() == Some((last_kind, last_arg))
+                        };
+                        if d.op != want || !kind_ok {
+                            settle_replay_mismatch_panic(d.op, want);
+                        }
                     }
                     unflushed_add += d.op - counted;
                     all_bits |= bit;
@@ -112482,8 +112775,10 @@ uint32_t t2_move_fn(JitCtx *ctx, uint64_t dir_v, uint32_t next_pc, int64_t *op_p
                         unsafe { *fe.ops_run.0.get_unchecked_mut(si) = d.op as i32; }
                         if d.op <= stop { set_in_win |= bit; }
                     }
-                    if d.se_tag != SE_NONE { set_se |= bit; }
-                    if d.is_special_now() { set_special |= bit; }
+                    if d.se_tag != SE_NONE {
+                        set_se |= bit;
+                        if d.is_special_now() { set_special |= bit; }
+                    }
                     continue;
                 }
                 settle_virtual_sleeper_slow(sim, fe, const_strs, si, jm_opt);
@@ -113132,6 +113427,7 @@ uint32_t t2_move_fn(JitCtx *ctx, uint64_t dir_v, uint32_t next_pc, int64_t *op_p
         }
         let logged_imod = fe.watch.items_mod_vlocal_mask;
         let mut removed = false;
+        let mut n13_rebound_mask = 0u32;
         while hit_mask != 0 {
             let k = 63 - hit_mask.leading_zeros() as usize;
             hit_mask &= !(1u64 << k);
@@ -113168,6 +113464,19 @@ uint32_t t2_move_fn(JitCtx *ctx, uint64_t dir_v, uint32_t next_pc, int64_t *op_p
                                         fe.lazy_min_wake = i64::MIN;
                                     }
                                 }
+                                continue;
+                            }
+                            if (fe.m_sleep_n13_item_safe & bit) != 0
+                                && item_hit
+                                && (mut_flags & WF_CLOCK) == 0
+                            {
+                                if recheck_n13_item_stay_asleep(sim, fe, k, si, g, &mut n13_rebound_mask) {
+                                    continue;
+                                }
+                            }
+                            if (fe.m_sleep_range & bit) != 0
+                                && recheck_range_stay_asleep(sim, fe, d, si)
+                            {
                                 continue;
                             }
                             known_wake = true;
@@ -113322,6 +113631,9 @@ uint32_t t2_move_fn(JitCtx *ctx, uint64_t dir_v, uint32_t next_pc, int64_t *op_p
         }
         if removed {
             fe.mark_cell_removed();
+        }
+        if n13_rebound_mask != 0 && !fe.cell_sleepers.is_empty() {
+            rebuild_item_watch_bounds_cold(fe, sim, n13_rebound_mask);
         }
     }
 
@@ -114057,6 +114369,1015 @@ uint32_t t2_move_fn(JitCtx *ctx, uint64_t dir_v, uint32_t next_pc, int64_t *op_p
         }
     }
 
+    /// Conservative check whether instruction `inst` reads register `reg`.
+    #[inline]
+    fn inst_may_read_reg(inst: FInst, reg: u16) -> bool {
+        match inst {
+            FInst::LoadConst(..) | FInst::LoadConstStr(..) | FInst::LoadConstStatic(..)
+            | FInst::LoadCap(..) | FInst::LoadGlobal(..)
+            | FInst::Jump(..) | FInst::Charge(..) | FInst::IfLit(..)
+            | FInst::YieldPoint | FInst::Pass | FInst::BrkCont(..)
+            | FInst::ForRangeInit | FInst::ForRangeNext(..) | FInst::ForNext(..) | FInst::IterPop
+            | FInst::WaitPreTime(..) | FInst::WaitPreItemSpin | FInst::PassMark(..)
+            | FInst::ItemVarUse(..) | FInst::DefGlobal(..) | FInst::DefLocal(..)
+            | FInst::ReturnNone | FInst::ModuleEnd | FInst::Fail(..) => false,
+            FInst::Mov(_, s) | FInst::LoadLocal(_, s) | FInst::StoreLocal(_, s)
+            | FInst::LoadCell(_, s) | FInst::StoreCell(_, s)
+            | FInst::StoreCap(_, s) | FInst::StoreGlobal(_, s)
+            | FInst::AddImm(_, s, _) | FInst::SubImm(_, s, _)
+            | FInst::UnaryPos(_, s) | FInst::UnaryNeg(_, s) | FInst::UnaryNot(_, s)
+            | FInst::CmpImmJumpFirst(s, _, _, _, _) | FInst::CmpImmLoopCond(s, _, _, _, _)
+            | FInst::CheckIndexable(s) | FInst::Unpack(s, _, _) | FInst::Unpack2(s, _, _)
+            | FInst::JumpIfFalseCharge(s, _) | FInst::JumpIfTrueCharge(s, _)
+            | FInst::CondJumpFirst(s, _, _) | FInst::LoopCond(s, _, _, _)
+            | FInst::ForInit(s) | FInst::Return(s) | FInst::DotAttr(_, s, _, _) => s == reg,
+            FInst::AugLocal(l, r, _) | FInst::AugCell(l, r, _) => l == reg || r == reg,
+            FInst::AugLocalImm(l, _, _) => l == reg,
+            FInst::AugCap(_, r, _) | FInst::AugGlobal(_, r, _) => r == reg,
+            FInst::Add(_, a, b) | FInst::Sub(_, a, b) | FInst::Mul(_, a, b)
+            | FInst::Div(_, a, b) | FInst::FloorDiv(_, a, b) | FInst::Mod(_, a, b)
+            | FInst::Pow(_, a, b) | FInst::Cmp2(_, a, b, _)
+            | FInst::CmpJumpFirst(a, b, _, _, _) | FInst::CmpLoopCond(a, b, _, _, _)
+            | FInst::GetIdx(_, a, b) | FInst::GetIdxImm(_, a, b) | FInst::StoreAttr(a, _, b, _) => {
+                a == reg || b == reg
+            }
+            FInst::SetIdx(t, i, r, _) => t == reg || i == reg || r == reg,
+            FInst::Slice(_, t, a0, n) => t == reg || (reg >= a0 && reg < a0.saturating_add(n as u16)),
+            FInst::SetSlice(t, a0, n, r, _) => t == reg || r == reg || (reg >= a0 && reg < a0.saturating_add(n as u16)),
+            FInst::MkList(_, a0, c) | FInst::MkTuple(_, a0, c) | FInst::MkSet(_, a0, c) => {
+                reg >= a0 && reg < a0.saturating_add(c)
+            }
+            FInst::MkDict(_, a0, np) => reg >= a0 && reg < a0.saturating_add(np.saturating_mul(2)),
+            FInst::RangeForPrep(a0, n) => reg >= a0 && reg < a0.saturating_add(n as u16),
+            FInst::SliceForPrep(o, a0, _) => o == reg || reg == a0 || reg == a0.saturating_add(1),
+            FInst::CallBuiltin(_, _, a0, n, _) | FInst::CallGlobal(_, _, a0, n) => {
+                reg >= a0 && reg < a0.saturating_add(n as u16)
+            }
+            FInst::CallMethod(_, _, o, a0, n) | FInst::CallDyn(_, o, a0, n, _) => {
+                o == reg || (reg >= a0 && reg < a0.saturating_add(n as u16))
+            }
+            FInst::CmpChain(_, _, _) => true,
+        }
+    }
+
+    /// True if `inst` unconditionally overwrites plain local `vloc` without reading it first.
+    #[inline]
+    fn inst_kills_local(inst: FInst, vloc: u16) -> bool {
+        if inst_may_read_reg(inst, vloc) {
+            return false;
+        }
+        match inst {
+            FInst::StoreLocal(d, _) | FInst::LoadConst(d, _) | FInst::LoadConstStr(d, _)
+            | FInst::LoadConstStatic(d, _) | FInst::Mov(d, _) | FInst::LoadLocal(d, _)
+            | FInst::LoadGlobal(d, _) | FInst::LoadCap(d, _) | FInst::LoadCell(d, _)
+            | FInst::CallBuiltin(d, _, _, _, _) | FInst::CallGlobal(d, _, _, _)
+            | FInst::CallMethod(d, _, _, _, _) | FInst::CallDyn(d, _, _, _, _)
+            | FInst::Add(d, _, _) | FInst::Sub(d, _, _) | FInst::Mul(d, _, _)
+            | FInst::Div(d, _, _) | FInst::FloorDiv(d, _, _) | FInst::Mod(d, _, _)
+            | FInst::Pow(d, _, _) | FInst::AddImm(d, _, _) | FInst::SubImm(d, _, _)
+            | FInst::UnaryPos(d, _) | FInst::UnaryNeg(d, _) | FInst::UnaryNot(d, _)
+            | FInst::Cmp2(d, _, _, _) | FInst::GetIdx(d, _, _) | FInst::GetIdxImm(d, _, _)
+            | FInst::DotAttr(d, _, _, _) | FInst::MkList(d, _, _) | FInst::MkTuple(d, _, _)
+            | FInst::MkDict(d, _, _) | FInst::MkSet(d, _, _) | FInst::ForRangeNext(d, _)
+            | FInst::ForNext(d, _) => d == vloc,
+            FInst::Unpack2(_, a, b) => a == vloc || b == vloc,
+            _ => false,
+        }
+    }
+
+    /// Static bytecode proof that a `PassLoop(pfid, plid)` contains a single `v = num_items(item)`
+    /// whose local `v` is dead on every exit from the loop, never read before its assignment in the loop,
+    /// and ONLY consumed by 1..=2 monotone numeric comparisons against loop-invariant bounds.
+    #[cold]
+    #[inline(never)]
+    fn analyze_range_loop_cold(fe: &mut FastExec, pfid: u32, plid: u32) -> (u8, u8, u8, GateAtom, u8, GateAtom) {
+        let key = ((pfid as u64) << 32) | (plid as u64);
+        let slot = ((pfid as usize).wrapping_mul(7) ^ (plid as usize).wrapping_mul(13)) & 15;
+        let res = (|| -> Option<(u8, u8, GateAtom, u8, GateAtom)> {
+            let func = fe.prog.funcs.get(pfid as usize)?;
+            let written = func.pass_loops.get(plid as usize)?;
+            let base = func.inst_base as usize;
+            let len = func.inst_len as usize;
+            if len == 0 || len > 4096 || func.num_regs as usize > 256 {
+                return None;
+            }
+            let insts = &fe.prog.insts_arena[base..base + len];
+            let pm_pc = insts.iter().position(|inst| matches!(*inst, FInst::PassMark(id) if id == plid))?;
+            let mut cond_pc = None;
+            let mut body_pc = None;
+            for pc in (pm_pc + 1)..(pm_pc + 16).min(len) {
+                match insts[pc] {
+                    FInst::CmpLoopCond(_, _, _, bpc, _)
+                    | FInst::CmpImmLoopCond(_, _, _, bpc, _)
+                    | FInst::LoopCond(_, bpc, _, _)
+                    | FInst::Jump(bpc) => {
+                        cond_pc = Some(pc);
+                        body_pc = Some(bpc as usize);
+                        break;
+                    }
+                    _ => {}
+                }
+            }
+            let (bpc, cpc) = (body_pc?, cond_pc?);
+            if bpc > pm_pc || cpc >= len {
+                return None;
+            }
+            // Find the SOLE CallBuiltin(_, B_NUM_ITEMS, ..) inside [bpc..=cpc]
+            let mut ni_pc = None;
+            let mut ni_dst = 0u16;
+            for pc in bpc..=cpc {
+                if let FInst::CallBuiltin(d, bidx, _, _, _) = insts[pc] {
+                    if bidx == B_NUM_ITEMS {
+                        if ni_pc.is_some() {
+                            return None;
+                        }
+                        ni_pc = Some(pc);
+                        ni_dst = d;
+                    }
+                }
+            }
+            let ni_pc = ni_pc?;
+            let nloc = func.num_locals;
+            let (vloc, scan_start) = if ni_dst < nloc {
+                (ni_dst, ni_pc + 1)
+            } else if ni_pc + 1 <= cpc {
+                if let FInst::StoreLocal(lid, src) = insts[ni_pc + 1] {
+                    if src == ni_dst && lid < nloc {
+                        (lid, ni_pc + 2)
+                    } else {
+                        return None;
+                    }
+                } else {
+                    return None;
+                }
+            } else {
+                return None;
+            };
+            // Ensure vloc is not a cell local
+            if func.cell_locals.contains(&vloc) {
+                return None;
+            }
+            // Ensure vloc is not read in [bpc..ni_pc]
+            for pc in bpc..ni_pc {
+                if inst_may_read_reg(insts[pc], vloc) {
+                    return None;
+                }
+            }
+            // Collect all exit PCs leaving [bpc..=cpc] and verify vloc is dead on EVERY exit path!
+            let mut work = Vec::with_capacity(16);
+            let mut vis = vec![false; len];
+            let mut push_exit = |t: usize| {
+                if t < len && (t < bpc || t > cpc) && !vis[t] {
+                    vis[t] = true;
+                    work.push(t);
+                }
+            };
+            for pc in bpc..=cpc {
+                match insts[pc] {
+                    FInst::Jump(t) | FInst::BrkCont(t) | FInst::IfLit(_, t)
+                    | FInst::JumpIfFalseCharge(_, t) | FInst::JumpIfTrueCharge(_, t)
+                    | FInst::CondJumpFirst(_, t, _) | FInst::CmpJumpFirst(_, _, _, _, t)
+                    | FInst::CmpImmJumpFirst(_, _, _, _, t) => push_exit(t as usize),
+                    FInst::CmpLoopCond(_, _, _, b, e)
+                    | FInst::CmpImmLoopCond(_, _, _, b, e)
+                    | FInst::LoopCond(_, b, e, _) => {
+                        push_exit(b as usize);
+                        push_exit(e as usize);
+                    }
+                    FInst::Return(r) => {
+                        if r == vloc {
+                            return None;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            while let Some(pc) = work.pop() {
+                let inst = insts[pc];
+                if inst_kills_local(inst, vloc) {
+                    continue;
+                }
+                if inst_may_read_reg(inst, vloc) {
+                    return None;
+                }
+                let mut push_succ = |t: usize| {
+                    if t < len && !vis[t] {
+                        vis[t] = true;
+                        work.push(t);
+                    }
+                };
+                match inst {
+                    FInst::Return(_) | FInst::ReturnNone | FInst::ModuleEnd | FInst::Fail(_) => {}
+                    FInst::Jump(t) | FInst::BrkCont(t) => push_succ(t as usize),
+                    FInst::CmpLoopCond(_, _, _, b, e)
+                    | FInst::CmpImmLoopCond(_, _, _, b, e)
+                    | FInst::LoopCond(_, b, e, _) => {
+                        push_succ(b as usize);
+                        push_succ(e as usize);
+                    }
+                    FInst::IfLit(_, t)
+                    | FInst::JumpIfFalseCharge(_, t) | FInst::JumpIfTrueCharge(_, t)
+                    | FInst::CondJumpFirst(_, t, _) | FInst::CmpJumpFirst(_, _, _, _, t)
+                    | FInst::CmpImmJumpFirst(_, _, _, _, t)
+                    | FInst::ForRangeNext(_, t) | FInst::ForNext(_, t) => {
+                        push_succ(pc + 1);
+                        push_succ(t as usize);
+                    }
+                    _ => push_succ(pc + 1),
+                }
+            }
+            // Now track uses of vloc in [scan_start..=cpc]: ONLY allow monotone numeric comparisons vs loop-invariant GateAtom!
+            #[derive(Clone, Copy)]
+            enum RegInfo { None, VarSelf, Atom(GateAtom) }
+            let mut rinfo = [RegInfo::None; 256];
+            for lid in 0..nloc {
+                if lid == vloc {
+                    rinfo[lid as usize] = RegInfo::VarSelf;
+                } else if !written.contains(&lid) && !func.cell_locals.contains(&lid) {
+                    rinfo[lid as usize] = RegInfo::Atom(GateAtom::Local(lid));
+                }
+            }
+            let cop_to_num = |cop: u8, flip: bool| -> Option<u8> {
+                match (cop, flip) {
+                    (COP_LT, false) | (COP_GT, true) => Some(0),
+                    (COP_LE, false) | (COP_GE, true) => Some(1),
+                    (COP_GT, false) | (COP_LT, true) => Some(2),
+                    (COP_GE, false) | (COP_LE, true) => Some(3),
+                    _ => None,
+                }
+            };
+            let mut guards: [(u8, GateAtom); 2] = [(255, GateAtom::Lit(0.0)); 2];
+            let mut n_guards = 0usize;
+            for pc in scan_start..=cpc {
+                let inst = insts[pc];
+                match inst {
+                    FInst::LoadLocal(d, lid) | FInst::Mov(d, lid) => {
+                        if d == vloc || (d < nloc && matches!(rinfo[lid as usize], RegInfo::VarSelf)) {
+                            return None;
+                        }
+                        if d >= nloc {
+                            rinfo[d as usize] = rinfo[lid as usize];
+                        }
+                    }
+                    FInst::LoadConst(d, bits) => {
+                        if d == vloc { return None; }
+                        if d >= nloc {
+                            rinfo[d as usize] = if bits < QNAN_BASE {
+                                RegInfo::Atom(GateAtom::Lit(f64::from_bits(bits)))
+                            } else {
+                                RegInfo::None
+                            };
+                        }
+                    }
+                    FInst::LoadGlobal(d, gid) => {
+                        if d == vloc { return None; }
+                        if d >= nloc {
+                            rinfo[d as usize] = RegInfo::Atom(GateAtom::Global(gid));
+                        }
+                    }
+                    FInst::Cmp2(d, a, b, cop) | FInst::CmpJumpFirst(a, b, d, cop, _) => {
+                        if d == vloc { return None; }
+                        let c = cop & 0x7f;
+                        match (rinfo[a as usize], rinfo[b as usize]) {
+                            (RegInfo::VarSelf, RegInfo::Atom(at)) => {
+                                if n_guards >= 2 { return None; }
+                                guards[n_guards] = (cop_to_num(c, false)?, at);
+                                n_guards += 1;
+                            }
+                            (RegInfo::Atom(at), RegInfo::VarSelf) => {
+                                if n_guards >= 2 { return None; }
+                                guards[n_guards] = (cop_to_num(c, true)?, at);
+                                n_guards += 1;
+                            }
+                            (RegInfo::VarSelf, _) | (_, RegInfo::VarSelf) => return None,
+                            _ => {}
+                        }
+                        if d >= nloc { rinfo[d as usize] = RegInfo::None; }
+                    }
+                    FInst::CmpImmJumpFirst(a, d, code, cidx, _) => {
+                        if d == vloc { return None; }
+                        if matches!(rinfo[a as usize], RegInfo::VarSelf) {
+                            let bits = *func.cmp_consts.get(cidx as usize)?;
+                            if bits >= QNAN_BASE || n_guards >= 2 { return None; }
+                            guards[n_guards] = (cop_to_num(code & 0x7f, false)?, GateAtom::Lit(f64::from_bits(bits)));
+                            n_guards += 1;
+                        }
+                        if d >= nloc { rinfo[d as usize] = RegInfo::None; }
+                    }
+                    FInst::CmpChain(d, base_r, cidx) => {
+                        if d == vloc { return None; }
+                        let chain = func.cmp_chains.get(cidx as usize)?;
+                        let nc = chain.len();
+                        for ci in 0..nc {
+                            let ra = base_r as usize + ci;
+                            let rb = ra + 1;
+                            if rb >= 256 { return None; }
+                            let c = chain[ci];
+                            match (rinfo[ra], rinfo[rb]) {
+                                (RegInfo::VarSelf, RegInfo::Atom(at)) => {
+                                    if n_guards >= 2 { return None; }
+                                    guards[n_guards] = (cop_to_num(c, false)?, at);
+                                    n_guards += 1;
+                                }
+                                (RegInfo::Atom(at), RegInfo::VarSelf) => {
+                                    if n_guards >= 2 { return None; }
+                                    guards[n_guards] = (cop_to_num(c, true)?, at);
+                                    n_guards += 1;
+                                }
+                                (RegInfo::VarSelf, _) | (_, RegInfo::VarSelf) => return None,
+                                _ => {}
+                            }
+                        }
+                        if d >= nloc { rinfo[d as usize] = RegInfo::None; }
+                    }
+                    other => {
+                        // Ensure neither vloc nor any temp holding VarSelf is read by `other`,
+                        // and clear rinfo for any temp written by `other`.
+                        for r in 0..256usize {
+                            if matches!(rinfo[r], RegInfo::VarSelf) && inst_may_read_reg(other, r as u16) {
+                                return None;
+                            }
+                        }
+                        // Clear any temp written by `other` (conservatively clear all non-local temps if unknown)
+                        match other {
+                            FInst::UnaryNot(d, _) | FInst::CallBuiltin(d, _, _, _, _)
+                            | FInst::LoadConstStatic(d, _) | FInst::LoadConstStr(d, _) => {
+                                if d == vloc { return None; }
+                                if d >= nloc { rinfo[d as usize] = RegInfo::None; }
+                            }
+                            FInst::Jump(_) | FInst::BrkCont(_) | FInst::Charge(_)
+                            | FInst::YieldPoint | FInst::Pass | FInst::PassMark(_)
+                            | FInst::JumpIfFalseCharge(_, _) | FInst::JumpIfTrueCharge(_, _)
+                            | FInst::CondJumpFirst(_, _, _) | FInst::LoopCond(_, _, _, _)
+                            | FInst::CmpLoopCond(_, _, _, _, _) | FInst::CmpImmLoopCond(_, _, _, _, _)
+                            | FInst::IfLit(_, _) | FInst::StoreLocal(_, _) => {
+                                if let FInst::StoreLocal(lid, _) = other {
+                                    if lid == vloc { return None; }
+                                }
+                            }
+                            _ => {
+                                // Conservative: clear all temp aliases
+                                for r in (nloc as usize)..256 {
+                                    rinfo[r] = RegInfo::None;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if n_guards == 0 {
+                return None;
+            }
+            Some((n_guards as u8, guards[0].0, guards[0].1, guards[1].0, guards[1].1))
+        })();
+        let entry = match res {
+            Some((ng, op0, a0, op1, a1)) => (2u8, ng, op0, a0, op1, a1),
+            None => (1u8, 0, 255, GateAtom::Lit(0.0), 255, GateAtom::Lit(0.0)),
+        };
+        fe.watch_aux.range_loop_cache[slot] = (key, entry.0, entry.1, entry.2, entry.3, entry.4, entry.5);
+        entry
+    }
+
+    /// Try to register a statically-verified local-var item-range watch for `r1.kind == 10`
+    /// (e.g., `while not can_harvest(): ic = num_items(X); if not lo <= ic < hi: break`).
+    /// Returns `Some((wi, wf, wc, wm))` if registered (tightening `watch.items_ub`/`items_lb`
+    /// without setting `items_exact_mask`), else `None` to fall back to standard `watch_register_fast`.
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    unsafe fn try_watch_range_item(
+        fe: &mut FastExec,
+        sim: &Sim,
+        d: &FastDrone,
+        si: usize,
+        bit: u64,
+        pn: usize,
+        known_ci: usize,
+        known_non_maze_cell: bool,
+    ) -> Option<(u32, u8, u16, u8)> {
+        if !known_non_maze_cell || (sim.wx * sim.wy) > 1024 {
+            return None;
+        }
+        let prev = &d.cell_prev;
+        if pn == 3 {
+            let r2 = prev.reads.get_unchecked(2);
+            if r2.kind != 1 || r2.arg != 255 {
+                return None;
+            }
+        }
+        let PassLoop(pfid, plid) = d.pass_loop;
+        let key = ((pfid as u64) << 32) | (plid as u64);
+        let slot = ((pfid as usize).wrapping_mul(7) ^ (plid as usize).wrapping_mul(13)) & 15;
+        let (ck, st, ng, op0, a0, op1, a1) = *fe.watch_aux.range_loop_cache.get_unchecked(slot);
+        let (st, ng, op0, a0, op1, a1) = if ck == key && st != 0 {
+            (st, ng, op0, a0, op1, a1)
+        } else {
+            analyze_range_loop_cold(fe, pfid, plid)
+        };
+        if st != 2 || ng == 0 {
+            return None;
+        }
+        let r1 = prev.reads.get_unchecked(1);
+        let id = (r1.arg & 31) as usize;
+        let cur = *sim.items.get_unchecked(id);
+        if !cur.is_finite() {
+            return None;
+        }
+        let fp = d.frames.get_unchecked(d.frames.len() - 1).fp;
+        let mut lb = f64::NEG_INFINITY;
+        let mut ub = f64::INFINITY;
+        let apply_guard = |op: u8, atom: GateAtom, lb: &mut f64, ub: &mut f64| -> bool {
+            let Some(rhs) = eval_gate_atom_fast(atom, d, fp) else { return false; };
+            if !rhs.is_finite() {
+                return false;
+            }
+            let want = cmp_num_op(op, cur, rhs);
+            match (op, want) {
+                (0, true) | (3, false) => *ub = ub.min(rhs),
+                (1, true) | (2, false) => *ub = ub.min(rhs.next_up()),
+                (2, true) | (1, false) => *lb = lb.max(rhs),
+                (3, true) | (0, false) => *lb = lb.max(rhs.next_down()),
+                _ => return false,
+            }
+            true
+        };
+        if !apply_guard(op0, a0, &mut lb, &mut ub) {
+            return None;
+        }
+        if ng >= 2 && !apply_guard(op1, a1, &mut lb, &mut ub) {
+            return None;
+        }
+        if !(cur > lb && cur < ub) || (!lb.is_finite() && !ub.is_finite()) {
+            return None;
+        }
+        let ib = 1u32 << id;
+        let watch = &mut *fe.watch;
+        if ub.is_finite() {
+            let cur_ub = *watch.items_ub.get_unchecked(id);
+            if ub < cur_ub {
+                *watch.items_ub.get_unchecked_mut(id) = ub;
+            }
+            watch.items_ub_mask |= ib;
+        }
+        if lb.is_finite() {
+            let cur_lb = *watch.items_lb.get_unchecked(id);
+            if lb > cur_lb {
+                *watch.items_lb.get_unchecked_mut(id) = lb;
+            }
+            watch.items_lb_mask |= ib;
+        }
+        *watch.cells_bits.get_unchecked_mut(known_ci >> 6) |= 1u64 << (known_ci & 63);
+        watch.cells_any = true;
+        watch.has_cell_sleepers = true;
+        watch.items_mask |= ib;
+        *fe.watch_aux.range_watch.get_unchecked_mut(si) = (1, id as u8, lb, ub);
+        fe.m_sleep_range |= bit;
+        Some((ib, 0u8, known_ci as u16, 0xFFu8))
+    }
+
+    #[cold]
+    #[inline(never)]
+    unsafe fn recheck_range_stay_asleep(sim: &Sim, fe: &FastExec, d: &FastDrone, si: usize) -> bool {
+        let (r_idx, id, lb, ub) = *fe.watch_aux.range_watch.get_unchecked(si);
+        let pn = d.cell_prev.n as usize;
+        if (r_idx as usize) >= pn {
+            return false;
+        }
+        let cur = *sim.items.get_unchecked(id as usize);
+        if !(cur > lb && cur < ub) {
+            return false;
+        }
+        let (dx, dy) = sim.dpos(d.drone_id);
+        let ci = (dx + sim.wx * dy) as usize;
+        let cell = sim.cells.get_unchecked(ci);
+        for ri in 0..pn {
+            if ri == r_idx as usize {
+                continue;
+            }
+            let r = d.cell_prev.reads.get_unchecked(ri);
+            let ok = match r.kind {
+                0 => r.val[1] == val_bool((cell.ent_flags & CELL_HARVESTABLE) != 0),
+                1 if r.arg == 255 => {
+                    let idx = cell.ent_so_idx;
+                    let v = if idx != 0 { val_const_id(NS_ENTITIES, (idx - 1) as u16) } else { VAL_NONE };
+                    r.val[1] == v
+                }
+                _ => return false,
+            };
+            if !ok {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// Static bytecode proof that a `ClockLoop` (`n13 == 1`) with `uses_items` has NO side effects,
+    /// writes NO local other than `cl.v_local`, stores `num_items` only into a temp register, and has
+    /// exactly `cl.cmps.len()` conditional branches total — so an item change cannot alter control flow
+    /// or any live register as long as every comparison in `cl.cmps` keeps its original boolean outcome.
+    #[cold]
+    #[inline(never)]
+    fn is_n13_loop_item_safe_cold(fe: &mut FastExec, pfid: u32, plid: u32, cl: &ClockLoopInfo) -> bool {
+        let key = ((pfid as u64) << 32) | (plid as u64);
+        let slot = ((pfid as usize) ^ (plid as usize).wrapping_mul(13)) & 15;
+        let safe = (|| -> Option<bool> {
+            let func = fe.prog.funcs.get(pfid as usize)?;
+            let written = func.pass_loops.get(plid as usize)?;
+            if written.len() != 1 || written[0] != cl.v_local || cl.cmps.is_empty() || cl.cmps.len() > 64 {
+                return Some(false);
+            }
+            let base = func.inst_base as usize;
+            let len = func.inst_len as usize;
+            let insts = &fe.prog.insts_arena[base..base + len];
+            let pm_pc = insts.iter().position(|inst| matches!(*inst, FInst::PassMark(id) if id == plid))?;
+            // Find the loop back-edge right after PassMark(plid)
+            let mut cond_pc = None;
+            let mut body_pc = None;
+            let scan_end = (pm_pc + 16).min(len);
+            for pc in (pm_pc + 1)..scan_end {
+                match insts[pc] {
+                    FInst::CmpLoopCond(_, _, _, bpc, _)
+                    | FInst::CmpImmLoopCond(_, _, _, bpc, _)
+                    | FInst::LoopCond(_, bpc, _, _)
+                    | FInst::Jump(bpc) => {
+                        cond_pc = Some(pc);
+                        body_pc = Some(bpc as usize);
+                        break;
+                    }
+                    _ => {}
+                }
+            }
+            let (bpc, cpc) = (body_pc?, cond_pc?);
+            if bpc > pm_pc || cpc >= len {
+                return Some(false);
+            }
+            let nloc = func.num_locals;
+            let vloc = cl.v_local;
+            let mut n_cmps = 0usize;
+            let mut prev_cmp_first = false;
+            for pc in bpc..=cpc {
+                let inst = insts[pc];
+                let ok_dst = |d: u16| d >= nloc || d == vloc;
+                match inst {
+                    FInst::LoadConst(d, _)
+                    | FInst::LoadConstStatic(d, _)
+                    | FInst::Mov(d, _)
+                    | FInst::LoadLocal(d, _)
+                    | FInst::LoadGlobal(d, _)
+                    | FInst::Add(d, _, _)
+                    | FInst::Sub(d, _, _)
+                    | FInst::Mul(d, _, _)
+                    | FInst::Div(d, _, _)
+                    | FInst::AddImm(d, _, _)
+                    | FInst::SubImm(d, _, _)
+                    | FInst::UnaryPos(d, _)
+                    | FInst::UnaryNeg(d, _) => {
+                        if !ok_dst(d) { return Some(false); }
+                        prev_cmp_first = false;
+                    }
+                    FInst::StoreLocal(lid, _) => {
+                        if lid != vloc { return Some(false); }
+                        prev_cmp_first = false;
+                    }
+                    FInst::CallBuiltin(d, bidx, _, _, _) => {
+                        if bidx == B_GET_TIME {
+                            if !ok_dst(d) { return Some(false); }
+                        } else if bidx == B_NUM_ITEMS {
+                            if d < nloc { return Some(false); }
+                        } else {
+                            return Some(false);
+                        }
+                        prev_cmp_first = false;
+                    }
+                    FInst::CmpJumpFirst(_, _, d, _, _) | FInst::CmpImmJumpFirst(_, d, _, _, _) => {
+                        if d < nloc { return Some(false); }
+                        n_cmps += 1;
+                        prev_cmp_first = true;
+                    }
+                    FInst::CondJumpFirst(_, _, _) => {
+                        if !prev_cmp_first {
+                            n_cmps += 1;
+                        }
+                        prev_cmp_first = false;
+                    }
+                    FInst::CmpLoopCond(..) | FInst::CmpImmLoopCond(..) => {
+                        n_cmps += 1;
+                        prev_cmp_first = false;
+                    }
+                    FInst::Jump(_)
+                    | FInst::BrkCont(_)
+                    | FInst::Charge(_)
+                    | FInst::YieldPoint
+                    | FInst::Pass
+                    | FInst::PassMark(_) => {
+                        prev_cmp_first = false;
+                    }
+                    _ => return Some(false),
+                }
+            }
+            Some(n_cmps == cl.cmps.len())
+        })().unwrap_or(false);
+        fe.watch_aux.n13_safe_cache[slot] = (key, if safe { 2 } else { 1 });
+        safe
+    }
+
+    #[inline(never)]
+    fn mark_n13_item_safe(fe: &mut FastExec, pass_loop: PassLoop, si: usize, n13_o0_mask: u64) {
+        let PassLoop(pfid, plid) = pass_loop;
+        let key = ((pfid as u64) << 32) | (plid as u64);
+        let slot = ((pfid as usize) ^ (plid as usize).wrapping_mul(13)) & 15;
+        let (ck, cv) = unsafe { *fe.watch_aux.n13_safe_cache.get_unchecked(slot) };
+        let safe = if ck == key && cv != 0 {
+            cv == 2
+        } else {
+            let cl_ptr: *const ClockLoopInfo = {
+                let cls = &unsafe { fe.prog.funcs.get_unchecked(pfid as usize) }.clock_loops;
+                if cls.len() == 1 {
+                    let c0 = unsafe { cls.get_unchecked(0) };
+                    if c0.loop_id == plid { c0 as *const ClockLoopInfo } else { ptr::null() }
+                } else {
+                    cls.iter().find(|x| x.loop_id == plid).map_or(ptr::null(), |x| x as *const ClockLoopInfo)
+                }
+            };
+            !cl_ptr.is_null() && is_n13_loop_item_safe_cold(fe, pfid, plid, unsafe { &*cl_ptr })
+        };
+        if safe {
+            unsafe { *fe.watch_aux.n13_o0_mask.get_unchecked_mut(si) = n13_o0_mask; }
+            fe.n13_pending_safe = true;
+        } else {
+            fe.n13_pending_safe = false;
+        }
+    }
+
+    #[inline(always)]
+    fn gate_to_excl_bounds_monotone(op: u8, want: bool, rhs: f64) -> Option<(f64, f64)> {
+        if op > 3 || rhs.is_nan() {
+            return None;
+        }
+        let eff = if want { op } else { 3 - op };
+        Some(match eff {
+            0 => (f64::NEG_INFINITY, rhs),
+            1 => (f64::NEG_INFINITY, rhs.next_up()),
+            2 => (rhs, f64::INFINITY),
+            _ => (rhs.next_down(), f64::INFINITY),
+        })
+    }
+
+    /// Compute exact/geometric-halving item bounds `(chk_ns, lb_excl, ub_excl)` for an `n13_item_safe`
+    /// `ClockLoop` so `SleeperWatch::item_mask_triggered` filters out harvests in 2 instructions
+    /// without setting `items_exact_mask`!
+    #[cold]
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    fn compute_n13_item_bounds(
+        sim: &Sim,
+        cl: &ClockLoopInfo,
+        item_id: u8,
+        o0_mask: u64,
+        t_min: f64,
+        t_max_ns: i64,
+        safe_ns: i64,
+        margin: i64,
+        t_pad_ns: i64,
+        regs: &[u64],
+        fp: usize,
+        gv: GlobalsView<'_>,
+    ) -> Option<(i64, f64, f64)> {
+        let iid = item_id as usize;
+        if iid >= 32 || iid >= sim.items.len() || safe_ns <= t_max_ns || !t_min.is_finite() {
+            return None;
+        }
+        let cur = unsafe { *sim.items.get_unchecked(iid) };
+        if !cur.is_finite() {
+            return None;
+        }
+        let item_bit = 1u32 << (iid & 31);
+        let t_max = dur_seconds(t_max_ns);
+        let mut has_mixed = false;
+        let mut any_item = false;
+        for c in cl.cmps.iter().take(64) {
+            let (al, _, _, _, ibl) = eval_fast_clock_affine(sim, &c.lhs, t_min, t_max, regs, fp, gv)?;
+            let (ar, _, _, _, ibr) = eval_fast_clock_affine(sim, &c.rhs, t_min, t_max, regs, fp, gv)?;
+            let ib = ibl | ibr;
+            if (ib & !item_bit) != 0 {
+                return None;
+            }
+            if ib != 0 {
+                any_item = true;
+                if ibl != 0 && ibr != 0 {
+                    return None;
+                }
+                if al != 0.0 || ar != 0.0 {
+                    has_mixed = true;
+                }
+            }
+        }
+        if !any_item {
+            return None;
+        }
+        let chk_ns = if !has_mixed {
+            safe_ns
+        } else if safe_ns == i64::MAX {
+            return None;
+        } else {
+            let dt = safe_ns.saturating_sub(t_max_ns);
+            if dt < margin.saturating_mul(8).max(t_pad_ns.saturating_mul(4)) {
+                return None;
+            }
+            t_max_ns + (dt >> 1)
+        };
+        if chk_ns <= t_max_ns {
+            return None;
+        }
+        let t_chk = if !has_mixed && chk_ns == i64::MAX {
+            t_max
+        } else {
+            let hi_ns = chk_ns.saturating_add(t_pad_ns);
+            if has_mixed && hi_ns > safe_ns {
+                return None;
+            }
+            dur_seconds(hi_ns)
+        };
+        let mut lb = f64::NEG_INFINITY;
+        let mut ub = f64::INFINITY;
+        for (ci, c) in cl.cmps.iter().take(64).enumerate() {
+            let (al, _, l0, l1, ibl) = eval_fast_clock_affine(sim, &c.lhs, t_min, t_chk, regs, fp, gv)?;
+            let (ar, _, r0_v, r1_v, ibr) = eval_fast_clock_affine(sim, &c.rhs, t_min, t_chk, regs, fp, gv)?;
+            let ib = ibl | ibr;
+            if ib == 0 {
+                continue;
+            }
+            let want = ((o0_mask >> ci) & 1) != 0;
+            let mut eff_op = match (c.cop, want) {
+                (COp::Lt, true) | (COp::Ge, false) => 0u8,
+                (COp::Le, true) | (COp::Gt, false) => 1u8,
+                (COp::Gt, true) | (COp::Le, false) => 2u8,
+                (COp::Ge, true) | (COp::Lt, false) => 3u8,
+                _ => return None,
+            };
+            let dx_neg = ibr != 0;
+            if dx_neg {
+                eff_op = match eff_op { 0 => 2, 1 => 3, 2 => 0, _ => 1 };
+            }
+            let (x0, x1) = if !dx_neg {
+                (r0_v - t_min * al, r1_v - t_chk * al)
+            } else {
+                (l0 - t_min * ar, l1 - t_chk * ar)
+            };
+            if !x0.is_finite() || !x1.is_finite() {
+                return None;
+            }
+            let is_mixed_cmp = al != 0.0 || ar != 0.0;
+            if eff_op <= 1 {
+                let u = x0.min(x1);
+                let eps = if is_mixed_cmp { 1e-9 * (1.0 + u.abs()) } else { 0.0 };
+                let u_safe = if eff_op == 1 && eps == 0.0 { u.next_up() } else { u - eps };
+                if !(cur < u_safe) || !u_safe.is_finite() {
+                    return None;
+                }
+                let test_x = u_safe.next_down();
+                let (lt0, rt0, lt1, rt1) = if !dx_neg {
+                    (eval_fast_clock_at(&c.lhs, al, test_x, t_min), r0_v, eval_fast_clock_at(&c.lhs, al, test_x, t_chk), r1_v)
+                } else {
+                    (l0, eval_fast_clock_at(&c.rhs, ar, test_x, t_min), l1, eval_fast_clock_at(&c.rhs, ar, test_x, t_chk))
+                };
+                if eval_clock_cmp(c.cop, lt0, rt0) != Some(want) || eval_clock_cmp(c.cop, lt1, rt1) != Some(want) {
+                    return None;
+                }
+                if u_safe < ub {
+                    ub = u_safe;
+                }
+            } else {
+                let l = x0.max(x1);
+                let eps = if is_mixed_cmp { 1e-9 * (1.0 + l.abs()) } else { 0.0 };
+                let l_safe = if eff_op == 3 && eps == 0.0 { l.next_down() } else { l + eps };
+                if !(cur > l_safe) || !l_safe.is_finite() {
+                    return None;
+                }
+                let test_x = l_safe.next_up();
+                let (lt0, rt0, lt1, rt1) = if !dx_neg {
+                    (eval_fast_clock_at(&c.lhs, al, test_x, t_min), r0_v, eval_fast_clock_at(&c.lhs, al, test_x, t_chk), r1_v)
+                } else {
+                    (l0, eval_fast_clock_at(&c.rhs, ar, test_x, t_min), l1, eval_fast_clock_at(&c.rhs, ar, test_x, t_chk))
+                };
+                if eval_clock_cmp(c.cop, lt0, rt0) != Some(want) || eval_clock_cmp(c.cop, lt1, rt1) != Some(want) {
+                    return None;
+                }
+                if l_safe > lb {
+                    lb = l_safe;
+                }
+            }
+        }
+        if !(cur > lb && cur < ub) || (lb == f64::NEG_INFINITY && ub == f64::INFINITY) {
+            return None;
+        }
+        Some((chk_ns, lb, ub))
+    }
+
+    /// Recompute `SleeperWatch` `items_lb`/`items_ub`/`items_exact_mask` for `mask` items from all active
+    /// `cell_sleepers` after a geometric-halving `n13` checkpoint update.
+    #[cold]
+    #[inline(never)]
+    unsafe fn rebuild_item_watch_bounds_cold(fe: &mut FastExec, sim: &Sim, mask: u32) {
+        let mut m = mask;
+        while m != 0 {
+            let id = m.trailing_zeros() as usize;
+            m &= m - 1;
+            *fe.watch.items_lb.get_unchecked_mut(id) = f64::NEG_INFINITY;
+            *fe.watch.items_ub.get_unchecked_mut(id) = f64::INFINITY;
+        }
+        fe.watch.items_ub_mask &= !mask;
+        fe.watch.items_lb_mask &= !mask;
+        fe.watch.items_exact_mask &= !mask;
+        let mut exact_add = 0u32;
+        for k in 0..fe.cell_sleepers.len() {
+            let e = fe.cell_sleepers.get_unchecked(k);
+            let wi = e.watch_items & mask;
+            if wi == 0 {
+                continue;
+            }
+            let si = e.si as usize;
+            let bit = if si < 64 { 1u64 << si } else { 0 };
+            if bit != 0 && (fe.m_sleep_n13_item_safe & bit) != 0 {
+                let (rid, lb, ub) = *fe.watch_aux.n13_range.get_unchecked(si);
+                if (rid as usize) < 32 && wi == (1u32 << (rid & 31)) {
+                    fe.watch.tighten_item_range(rid as usize, lb, ub);
+                    continue;
+                }
+                exact_add |= wi;
+                continue;
+            }
+            if bit != 0 && (fe.m_sleep_range & bit) != 0 {
+                let (_, rid, lb, ub) = *fe.watch_aux.range_watch.get_unchecked(si);
+                if (rid as usize) < 32 && wi == (1u32 << (rid & 31)) {
+                    fe.watch.tighten_item_range(rid as usize, lb, ub);
+                    continue;
+                }
+                exact_add |= wi;
+                continue;
+            }
+            let dp = if si < 64 { *fe.drone_ptrs.get_unchecked(si) } else { ptr::null_mut() };
+            if dp.is_null() {
+                exact_add |= wi;
+                continue;
+            }
+            let d = &*dp;
+            let pn = d.cell_prev.n as usize;
+            let mut covered = 0u32;
+            for r in d.cell_prev.reads.get_unchecked(..pn) {
+                let rid = (r.arg & 31) as usize;
+                let rb = 1u32 << rid;
+                if (rb & wi) == 0 {
+                    continue;
+                }
+                if r.kind == 14 {
+                    fe.watch.add_item_gate_read(r);
+                    covered |= rb;
+                } else if r.kind == 15 {
+                    fe.watch.add_imod_read(sim, r);
+                    covered |= rb;
+                } else if r.kind == 10 {
+                    exact_add |= rb;
+                    covered |= rb;
+                }
+            }
+            exact_add |= wi & !covered;
+        }
+        fe.watch.items_exact_mask |= exact_add;
+    }
+
+    /// Re-evaluate a statically verified `n13 == 1` `ClockLoop` sleeper after an item mutation.
+    /// If every affine comparison in `cl.cmps` keeps its initial boolean outcome across `[t_min, t_max]`
+    /// and yields a valid future `wake_time > t_max_ns`, updates `wake_time` + recorded item value and
+    /// returns `true` (sleeper stays asleep with zero wake churn!).
+    #[cold]
+    #[inline(never)]
+    unsafe fn recheck_n13_item_stay_asleep(
+        sim: &Sim,
+        fe: &mut FastExec,
+        k: usize,
+        si: usize,
+        cur_g: i64,
+        n13_rebound_mask: &mut u32,
+    ) -> bool {
+        let dp = *fe.drone_ptrs.get_unchecked(si);
+        if dp.is_null() {
+            return false;
+        }
+        let d = &mut *dp;
+        if d.cell_prev.n != 2
+            || d.cell_prev.n13 != 1
+            || d.cell_prev.idx13 != 1
+            || d.cell_prev.reads.get_unchecked(0).kind != 10
+            || sim.op_duration != d.clock_od
+            || *fe.sleep_soa.virt_i.get_unchecked(k) != 0
+            || d.cv_sleep.is_none()
+        {
+            return false;
+        }
+        let PassLoop(pfid, plid) = d.pass_loop;
+        let cls = &fe.prog.funcs.get_unchecked(pfid as usize).clock_loops;
+        let cl = if cls.len() == 1 {
+            let c0 = cls.get_unchecked(0);
+            if c0.loop_id == plid { Some(c0) } else { None }
+        } else {
+            cls.iter().find(|x| x.loop_id == plid)
+        };
+        let Some(cl) = cl else { return false; };
+        let fp = d.frames.get_unchecked(d.frames.len() - 1).fp;
+        let gv = d.globals_view();
+        let od = sim.op_duration;
+        if od <= 0 {
+            return false;
+        }
+        let p = *fe.sleep_soa.p.get_unchecked(k) as i64;
+        if p <= 0 {
+            return false;
+        }
+        let bit = 1u64 << si;
+        let end_op = if (fe.m_lazy_sleep & bit) != 0 {
+            fe.win_num + p
+        } else {
+            (*fe.sleep_soa.anchor.get_unchecked(k) as i64).max(fe.win_num) + p
+        };
+        let t_min_ns = sim.current_time.saturating_sub(dur_mul_i64(od, p + 2));
+        let t_max_ns = sim.current_time.saturating_add(dur_mul_i64(od, (end_op - cur_g).max(0) + p + 2));
+        let t_min = dur_seconds(t_min_ns);
+        let t_max = dur_seconds(t_max_ns);
+        let o0_mask = *fe.watch_aux.n13_o0_mask.get_unchecked(si);
+        let margin = (od << 2).max(10_000);
+        let mut safe_ns = i64::MAX;
+        for (ci, c) in cl.cmps.iter().take(64).enumerate() {
+            let Some((al, bl, l0, l1, _)) = eval_fast_clock_affine(sim, &c.lhs, t_min, t_max, &d.regs, fp, gv) else {
+                return false;
+            };
+            let Some((ar, br, r0_v, r1_v, _)) = eval_fast_clock_affine(sim, &c.rhs, t_min, t_max, &d.regs, fp, gv) else {
+                return false;
+            };
+            let want = ((o0_mask >> ci) & 1) != 0;
+            if eval_clock_cmp(c.cop, l0, r0_v) != Some(want) || eval_clock_cmp(c.cop, l1, r1_v) != Some(want) {
+                return false;
+            }
+            let da = al - ar;
+            if da != 0.0 {
+                let db = bl - br;
+                let t_cross = if da == 1.0 {
+                    -db
+                } else if da == -1.0 {
+                    db
+                } else {
+                    -db / da
+                };
+                if !t_cross.is_finite() {
+                    return false;
+                }
+                if t_cross < t_min - 1e-4 {
+                    // crossing already strictly in the past
+                } else if t_cross > t_max && t_cross < 1e7 {
+                    let cand = (t_cross * 1e9) as i64 - margin;
+                    if cand <= t_max_ns {
+                        return false;
+                    }
+                    let ct = dur_seconds(cand);
+                    if eval_clock_cmp(c.cop, eval_fast_clock_at(&c.lhs, al, bl, ct), eval_fast_clock_at(&c.rhs, ar, br, ct)) != Some(want) {
+                        return false;
+                    }
+                    safe_ns = safe_ns.min(cand);
+                } else if t_cross >= 1e7 {
+                    let cand = t_max_ns.saturating_add(10_000_000_000);
+                    let ct = dur_seconds(cand);
+                    if eval_clock_cmp(c.cop, eval_fast_clock_at(&c.lhs, al, bl, ct), eval_fast_clock_at(&c.rhs, ar, br, ct)) != Some(want) {
+                        return false;
+                    }
+                    safe_ns = safe_ns.min(cand);
+                } else {
+                    return false;
+                }
+            }
+        }
+        if safe_ns <= t_max_ns {
+            return false;
+        }
+        let id = d.cell_prev.reads.get_unchecked(0).arg as usize;
+        let mut final_wt = safe_ns;
+        let t_pad = dur_mul_i64(od, p + 4);
+        if let Some((chk_ns, lb, ub)) = compute_n13_item_bounds(
+            sim, cl, id as u8, o0_mask, t_min, t_max_ns, safe_ns, margin, t_pad, &d.regs, fp, gv,
+        ) {
+            final_wt = chk_ns;
+            *fe.watch_aux.n13_range.get_unchecked_mut(si) = (id as u8, lb, ub);
+            *n13_rebound_mask |= 1u32 << (id & 31);
+        } else {
+            fe.watch_aux.n13_range.get_unchecked_mut(si).0 = 0xFF;
+            fe.watch.items_exact_mask |= 1u32 << (id & 31);
+        }
+        d.cell_prev.reads.get_unchecked_mut(0).val[1] = val_num(*sim.items.get_unchecked(id));
+        *fe.sleep_soa.wake_time.get_unchecked_mut(k) = final_wt;
+        if fe.m_lazy_sleep != 0 && final_wt < fe.lazy_min_wake {
+            fe.lazy_min_wake = final_wt;
+        }
+        true
+    }
+
     /// Analytical closed-form wake timestamp for `extend_sleeper_slow` (replaces `+500ms`/`+100ms` probes!).
     #[cold]
     #[inline(never)]
@@ -114065,6 +115386,7 @@ uint32_t t2_move_fn(JitCtx *ctx, uint64_t dir_v, uint32_t next_pc, int64_t *op_p
         sim: &Sim,
         cl: &ClockLoopInfo,
         v0: f64,
+        o0_mask_opt: Option<u64>,
         max_t_ns: i64,
         od: i64,
         tg_wake_ns: i64,
@@ -114076,7 +115398,7 @@ uint32_t t2_move_fn(JitCtx *ctx, uint64_t dir_v, uint32_t next_pc, int64_t *op_p
         let margin = (od << 2).max(10_000);
         let mut safe_ns = tg_wake_ns;
         let mut all_affine = true;
-        for c in cl.cmps.iter().take(64) {
+        for (ci, c) in cl.cmps.iter().take(64).enumerate() {
             let Some((al, bl, l0, l1, _)) = eval_fast_clock_affine(sim, &c.lhs, v0, t_now, regs, fp, globals) else {
                 all_affine = false;
                 break;
@@ -114085,7 +115407,13 @@ uint32_t t2_move_fn(JitCtx *ctx, uint64_t dir_v, uint32_t next_pc, int64_t *op_p
                 all_affine = false;
                 break;
             };
-            let Some(o0) = eval_clock_cmp(c.cop, l0, r0_v) else { return i64::MIN + 1; };
+            let o0 = match o0_mask_opt {
+                Some(m) => ((m >> ci) & 1) != 0,
+                None => match eval_clock_cmp(c.cop, l0, r0_v) {
+                    Some(b) => b,
+                    None => return i64::MIN + 1,
+                },
+            };
             let Some(o1) = eval_clock_cmp(c.cop, l1, r1_v) else { return i64::MIN + 1; };
             if o0 != o1 {
                 return i64::MIN + 1;
@@ -114127,6 +115455,9 @@ uint32_t t2_move_fn(JitCtx *ctx, uint64_t dir_v, uint32_t next_pc, int64_t *op_p
         }
         if all_affine {
             return if safe_ns > max_t_ns { safe_ns } else { i64::MIN + 1 };
+        }
+        if o0_mask_opt.is_some() {
+            return i64::MIN + 1;
         }
         let p500 = max_t_ns.saturating_add(500_000_000).min(tg_wake_ns);
         if p500 > max_t_ns && eval_clock_outcomes_same(sim, cl, v0, dur_seconds(p500), regs, fp, globals) {
@@ -114188,8 +115519,9 @@ uint32_t t2_move_fn(JitCtx *ctx, uint64_t dir_v, uint32_t next_pc, int64_t *op_p
     #[allow(clippy::too_many_arguments)]
     fn check_n13_clock_loop_inner(
         sim: &Sim,
-        fe: &FastExec,
+        fe: &mut FastExec,
         d: &FastDrone,
+        si: usize,
         prev: &FCellPass,
         anchor: i64,
         p: i64,
@@ -114199,6 +115531,7 @@ uint32_t t2_move_fn(JitCtx *ctx, uint64_t dir_v, uint32_t next_pc, int64_t *op_p
         cv_items_mask: &mut u32,
         cv_set: &mut Option<(u16, f64, f64, i64)>,
     ) -> bool {
+        fe.n13_pending_safe = false;
         if prev.n13 != 1 {
             return false;
         }
@@ -114210,15 +115543,21 @@ uint32_t t2_move_fn(JitCtx *ctx, uint64_t dir_v, uint32_t next_pc, int64_t *op_p
         let t_last_ns = sim.current_time + dur_mul_i64(od, anchor - p + off - base);
         let t_last = dur_seconds(t_last_ns);
         let PassLoop(pfid, plid) = d.pass_loop;
-        let cls = &unsafe { fe.prog.funcs.get_unchecked(pfid as usize) }.clock_loops;
-        let cl = if cls.len() == 1 {
-            let c0 = unsafe { cls.get_unchecked(0) };
-            if c0.loop_id == plid { Some(c0) } else { None }
-        } else {
-            cls.iter().find(|x| x.loop_id == plid)
+        let cl_ptr: *const ClockLoopInfo = {
+            let cls = &unsafe { fe.prog.funcs.get_unchecked(pfid as usize) }.clock_loops;
+            if cls.len() == 1 {
+                let c0 = unsafe { cls.get_unchecked(0) };
+                if c0.loop_id == plid { c0 as *const ClockLoopInfo } else { ptr::null() }
+            } else {
+                cls.iter().find(|x| x.loop_id == plid).map_or(ptr::null(), |x| x as *const ClockLoopInfo)
+            }
         };
         let fp = unsafe { d.frames.get_unchecked(d.frames.len() - 1) }.fp;
-        let (Some(cl), v0) = (cl, d.cv_prev) else { return false; };
+        if cl_ptr.is_null() {
+            return false;
+        }
+        let cl = unsafe { &*cl_ptr };
+        let v0 = d.cv_prev;
         if !v0.is_finite() {
             return false;
         }
@@ -114233,7 +115572,8 @@ uint32_t t2_move_fn(JitCtx *ctx, uint64_t dir_v, uint32_t next_pc, int64_t *op_p
         let margin = (od << 2).max(10_000);
         let mut safe_ns = tg_wake_ns;
         let mut imask = 0u32;
-        for c in cl.cmps.iter().take(64) {
+        let mut o0m = 0u64;
+        for (ci, c) in cl.cmps.iter().take(64).enumerate() {
             let Some((al, bl, l0, l1, lib)) = eval_fast_clock_affine(sim, &c.lhs, v0, t_last, &d.regs, fp, gv) else {
                 return check_n13_clock_loop_fallback(sim, cl, d, v0, v_now, t_last, off, fp, max_t_ns, tg_wake_ns, full_wake_time, cv_items_mask, cv_set);
             };
@@ -114245,6 +115585,9 @@ uint32_t t2_move_fn(JitCtx *ctx, uint64_t dir_v, uint32_t next_pc, int64_t *op_p
             let Some(o1) = eval_clock_cmp(c.cop, l1, r1_v) else { return false; };
             if o0 != o1 {
                 return false;
+            }
+            if o0 {
+                o0m |= 1u64 << ci;
             }
             if safe_ns > max_t_ns {
                 let da = al - ar;
@@ -114290,8 +115633,32 @@ uint32_t t2_move_fn(JitCtx *ctx, uint64_t dir_v, uint32_t next_pc, int64_t *op_p
             }
         }
         *full_wake_time = if safe_ns > max_t_ns { safe_ns } else { i64::MIN + 1 };
-        *cv_items_mask = if cl.uses_items { imask } else { 0 };
+        let eff_imask = if cl.uses_items { imask } else { 0 };
+        *cv_items_mask = eff_imask;
         *cv_set = Some((cl.v_local, v_now, t_last, off));
+        if eff_imask != 0 && prev.n == 2 && prev.idx13 == 1 && unsafe { prev.reads.get_unchecked(0).kind } == 10 {
+            mark_n13_item_safe(fe, d.pass_loop, si, o0m);
+            if fe.n13_pending_safe && *full_wake_time > max_t_ns {
+                let r0_arg = unsafe { prev.reads.get_unchecked(0).arg };
+                let r0_bit = 1u32 << (r0_arg & 31);
+                let t_lo = v0.min(dur_seconds(sim.current_time.saturating_sub(dur_mul_i64(od, p + 2))));
+                let t_pad = dur_mul_i64(od, p + 4);
+                if eff_imask == r0_bit {
+                    if let Some((chk_ns, lb, ub)) = compute_n13_item_bounds(
+                        sim, cl, r0_arg, o0m, t_lo, max_t_ns, *full_wake_time, margin, t_pad, &d.regs, fp, gv,
+                    ) {
+                        *full_wake_time = chk_ns;
+                        unsafe { *fe.watch_aux.n13_range.get_unchecked_mut(si) = (r0_arg, lb, ub); }
+                    } else {
+                        unsafe { fe.watch_aux.n13_range.get_unchecked_mut(si).0 = 0xFF; }
+                    }
+                } else {
+                    unsafe { fe.watch_aux.n13_range.get_unchecked_mut(si).0 = 0xFF; }
+                }
+            } else {
+                unsafe { fe.watch_aux.n13_range.get_unchecked_mut(si).0 = 0xFF; }
+            }
+        }
         true
     }
 
@@ -114301,8 +115668,9 @@ uint32_t t2_move_fn(JitCtx *ctx, uint64_t dir_v, uint32_t next_pc, int64_t *op_p
     #[allow(clippy::too_many_arguments)]
     unsafe fn check_n13_clock_loop_avx2(
         sim: &Sim,
-        fe: &FastExec,
+        fe: &mut FastExec,
         d: &FastDrone,
+        si: usize,
         prev: &FCellPass,
         anchor: i64,
         p: i64,
@@ -114312,7 +115680,7 @@ uint32_t t2_move_fn(JitCtx *ctx, uint64_t dir_v, uint32_t next_pc, int64_t *op_p
         cv_items_mask: &mut u32,
         cv_set: &mut Option<(u16, f64, f64, i64)>,
     ) -> bool {
-        check_n13_clock_loop_inner(sim, fe, d, prev, anchor, p, base, num, full_wake_time, cv_items_mask, cv_set)
+        check_n13_clock_loop_inner(sim, fe, d, si, prev, anchor, p, base, num, full_wake_time, cv_items_mask, cv_set)
     }
 
     #[cold]
@@ -114320,8 +115688,9 @@ uint32_t t2_move_fn(JitCtx *ctx, uint64_t dir_v, uint32_t next_pc, int64_t *op_p
     #[allow(clippy::too_many_arguments)]
     fn check_n13_clock_loop(
         sim: &Sim,
-        fe: &FastExec,
+        fe: &mut FastExec,
         d: &FastDrone,
+        si: usize,
         prev: &FCellPass,
         anchor: i64,
         p: i64,
@@ -114331,7 +115700,7 @@ uint32_t t2_move_fn(JitCtx *ctx, uint64_t dir_v, uint32_t next_pc, int64_t *op_p
         cv_items_mask: &mut u32,
         cv_set: &mut Option<(u16, f64, f64, i64)>,
     ) -> bool {
-        check_n13_clock_loop_inner(sim, fe, d, prev, anchor, p, base, num, full_wake_time, cv_items_mask, cv_set)
+        check_n13_clock_loop_inner(sim, fe, d, si, prev, anchor, p, base, num, full_wake_time, cv_items_mask, cv_set)
     }
 
     #[cold]
@@ -114372,10 +115741,49 @@ uint32_t t2_move_fn(JitCtx *ctx, uint64_t dir_v, uint32_t next_pc, int64_t *op_p
             return None;
         }
         if !d.sleep_flag {
-            fe.sleepers.push((si, id, p));
+            let mut sg = (255u8, false, 0.0f64);
+            if let Some(fr) = d.frames.last() {
+                if fr.pc > 0 {
+                    let func = unsafe { fe.prog.funcs.get_unchecked(fr.fid as usize) };
+                    let ipc = (func.inst_base as usize) + (fr.pc as usize) - 1;
+                    if ipc < fe.prog.insts_arena.len() {
+                        if let FInst::CallBuiltin(_, _, _, _, gate_tag) = unsafe { *fe.prog.insts_arena.get_unchecked(ipc) } {
+                            if (gate_tag & 0x8000_0000) != 0 {
+                                let ig = unsafe { func.item_gates.get_unchecked((gate_tag & 0x7fff_ffff) as usize) };
+                                if ig.mod_atom.is_none() && ig.op <= 5 {
+                                    if let Some(rhs) = eval_gate_expr_fast(ig.rhs, d, fr.fp) {
+                                        if !rhs.is_nan() {
+                                            sg = (ig.op, cmp_num_op(ig.op, v, rhs), rhs);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            fe.sleepers.push((si, id, p, sg.0, sg.1, sg.2));
             fe.sleepers_od = sim.op_duration;
             fe.watch.spin_items_mask |= 1u32 << (id & 31);
             fe.watch.has_spin_sleepers = true;
+            if id < 32 {
+                if let Some((lb, ub)) = gate_to_excl_bounds_monotone(sg.0, sg.1, sg.2) {
+                    if fe.sleepers.len() == 1 {
+                        fe.watch_aux.spin_fast_id = id as u8;
+                        fe.watch_aux.spin_fast_lb = lb;
+                        fe.watch_aux.spin_fast_ub = ub;
+                    } else if fe.watch_aux.spin_fast_id == id as u8 {
+                        if lb > fe.watch_aux.spin_fast_lb { fe.watch_aux.spin_fast_lb = lb; }
+                        if ub < fe.watch_aux.spin_fast_ub { fe.watch_aux.spin_fast_ub = ub; }
+                    } else {
+                        fe.watch_aux.spin_fast_id = 0xFF;
+                    }
+                } else {
+                    fe.watch_aux.spin_fast_id = 0xFF;
+                }
+            } else {
+                fe.watch_aux.spin_fast_id = 0xFF;
+            }
             unsafe { (*dp).sleep_flag = true; }
             fe.sync_bits(si);
         }
@@ -114680,11 +116088,67 @@ uint32_t t2_move_fn(JitCtx *ctx, uint64_t dir_v, uint32_t next_pc, int64_t *op_p
         None
     }
 
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    fn watch_register_slow<const AVX2: bool>(
+        fe: &mut FastExec,
+        sim: &Sim,
+        d: &FastDrone,
+        si: usize,
+        prev: &FCellPass,
+        pn: usize,
+        n13: usize,
+        known_ci: usize,
+        known_maze: u8,
+        known_non_maze_cell: bool,
+        cv_items_mask: u32,
+    ) -> (u32, u8, u16, u8) {
+        if n13 == 0 && (pn == 2 || pn == 3) && known_non_maze_cell && unsafe { prev.reads.get_unchecked(1).kind } == 10 {
+            if let Some(w) = unsafe { try_watch_range_item(fe, sim, d, si, 1u64 << si, pn, known_ci, true) } {
+                return w;
+            }
+        }
+        let watch = &mut fe.watch;
+        if AVX2 {
+            #[cfg(target_arch = "x86_64")]
+            { unsafe { watch.add_pass_avx2(sim, si, prev, known_ci, known_maze, cv_items_mask) } }
+            #[cfg(not(target_arch = "x86_64"))]
+            { watch.add_pass_scalar(sim, si, prev, known_ci, known_maze, cv_items_mask) }
+        } else {
+            watch.add_pass_scalar(sim, si, prev, known_ci, known_maze, cv_items_mask)
+        }
+    }
+
+    #[inline(never)]
+    unsafe fn watch_register_n13_item_cold(
+        fe: &mut FastExec,
+        si: usize,
+        r0_arg: u8,
+        cv_items_mask: u32,
+    ) -> (u32, u8, u16, u8) {
+        let wi = (1u32 << (r0_arg & 31)) | cv_items_mask;
+        fe.watch.has_cell_sleepers = true;
+        fe.watch.items_mask |= wi;
+        if fe.n13_pending_safe {
+            let (rid, rlb, rub) = *fe.watch_aux.n13_range.get_unchecked(si);
+            if rid < 32 && wi == (1u32 << (rid & 31)) {
+                fe.watch.tighten_item_range(rid as usize, rlb, rub);
+            } else {
+                fe.watch.items_exact_mask |= wi;
+            }
+        } else {
+            fe.watch.items_exact_mask |= wi;
+        }
+        fe.watch.flags |= WF_CLOCK;
+        (wi, WF_CLOCK, 0xFFFFu16, 0xFFu8)
+    }
+
     #[inline(always)]
     #[allow(clippy::too_many_arguments)]
     fn watch_register_fast<const AVX2: bool>(
-        watch: &mut SleeperWatch,
+        fe: &mut FastExec,
         sim: &Sim,
+        d: &FastDrone,
         si: usize,
         prev: &FCellPass,
         pn: usize,
@@ -114699,12 +116163,13 @@ uint32_t t2_move_fn(JitCtx *ctx, uint64_t dir_v, uint32_t next_pc, int64_t *op_p
                 true
             } else if pn == 2 {
                 let k1 = unsafe { prev.reads.get_unchecked(1).kind };
-                k1 == 9 || k1 == 10 || k1 == 14
+                k1 == 9 || k1 == 14 || (k1 == 10 && !known_non_maze_cell)
             } else {
                 let k1 = unsafe { prev.reads.get_unchecked(1).kind };
                 (k1 == 10 || k1 == 14) && unsafe { prev.reads.get_unchecked(2).kind } == 9
             };
             if tail_ok {
+                let watch = &mut fe.watch;
                 let r0 = unsafe { prev.reads.get_unchecked(0) };
                 let small = (sim.wx * sim.wy) <= 1024;
                 let head: Option<(u32, u8, u16, u8)> = if known_maze != 0xFE && small {
@@ -114749,6 +116214,7 @@ uint32_t t2_move_fn(JitCtx *ctx, uint64_t dir_v, uint32_t next_pc, int64_t *op_p
                     return (wi, wf, wc, wm);
                 }
             } else if (pn == 2 || pn == 3) && known_maze != 0xFE && (sim.wx * sim.wy) <= 1024 {
+                let watch = &mut fe.watch;
                 let r0 = unsafe { prev.reads.get_unchecked(0) };
                 let r_last = unsafe { prev.reads.get_unchecked(pn - 1) };
                 let r1_ok = pn == 2 || {
@@ -114779,6 +116245,7 @@ uint32_t t2_move_fn(JitCtx *ctx, uint64_t dir_v, uint32_t next_pc, int64_t *op_p
         if n13 == 1 && pn == 2 && prev.idx13 == 1 {
             let small = (sim.wx * sim.wy) <= 1024;
             if known_non_maze_cell && small {
+                let watch = &mut fe.watch;
                 unsafe { *watch.cells_bits.get_unchecked_mut(known_ci >> 6) |= 1u64 << (known_ci & 63); }
                 watch.cells_any = true;
                 watch.has_cell_sleepers = true;
@@ -114789,6 +116256,7 @@ uint32_t t2_move_fn(JitCtx *ctx, uint64_t dir_v, uint32_t next_pc, int64_t *op_p
                 watch.flags |= WF_CLOCK;
                 return (cv_items_mask, WF_CLOCK, known_ci as u16, 0xFFu8);
             } else if known_maze != 0xFE && small {
+                let watch = &mut fe.watch;
                 unsafe { *watch.cells_bits.get_unchecked_mut(known_ci >> 6) |= 1u64 << (known_ci & 63); }
                 watch.cells_any = true;
                 watch.has_cell_sleepers = true;
@@ -114799,22 +116267,10 @@ uint32_t t2_move_fn(JitCtx *ctx, uint64_t dir_v, uint32_t next_pc, int64_t *op_p
                 watch.flags |= WF_CLOCK | WF_MAZE_MEASURE;
                 return (cv_items_mask, WF_CLOCK | WF_MAZE_MEASURE, known_ci as u16, known_maze);
             } else if unsafe { prev.reads.get_unchecked(0).kind } == 10 {
-                let wi = (1u32 << (unsafe { prev.reads.get_unchecked(0).arg } & 31)) | cv_items_mask;
-                watch.has_cell_sleepers = true;
-                watch.items_mask |= wi;
-                watch.items_exact_mask |= wi;
-                watch.flags |= WF_CLOCK;
-                return (wi, WF_CLOCK, 0xFFFFu16, 0xFFu8);
+                return unsafe { watch_register_n13_item_cold(fe, si, prev.reads.get_unchecked(0).arg, cv_items_mask) };
             }
         }
-        if AVX2 {
-            #[cfg(target_arch = "x86_64")]
-            { unsafe { watch.add_pass_avx2(sim, si, prev, known_ci, known_maze, cv_items_mask) } }
-            #[cfg(not(target_arch = "x86_64"))]
-            { watch.add_pass_scalar(sim, si, prev, known_ci, known_maze, cv_items_mask) }
-        } else {
-            watch.add_pass_scalar(sim, si, prev, known_ci, known_maze, cv_items_mask)
-        }
+        watch_register_slow::<AVX2>(fe, sim, d, si, prev, pn, n13, known_ci, known_maze, known_non_maze_cell, cv_items_mask)
     }
 
     #[cold]
@@ -115179,8 +116635,9 @@ uint32_t t2_move_fn(JitCtx *ctx, uint64_t dir_v, uint32_t next_pc, int64_t *op_p
                                             dm.cell_p = p as i32;
                                             let inline_ok = pn <= 6 && lead >= 0 && lead <= u16::MAX as i64 && c >= 0 && c <= i32::MAX as i64;
                                             let (wi, wf, wc, wm) = watch_register_fast::<AVX2>(
-                                                &mut fe.watch,
+                                                fe,
                                                 sim,
+                                                dm,
                                                 si,
                                                 &dm.cell_prev,
                                                 pn,
@@ -115191,7 +116648,7 @@ uint32_t t2_move_fn(JitCtx *ctx, uint64_t dir_v, uint32_t next_pc, int64_t *op_p
                                                 0,
                                             );
                                             let e_flags = (has_clock as u8)
-                                                | ((!inline_ok || p <= 0 || p > u16::MAX as i64 || lead < 0 || lead > u16::MAX as i64 || q >= 0x7000_0000 || over > u16::MAX as i64) as u8) << 2
+                                                | ((!inline_ok || p <= 0 || p > u16::MAX as i64 || q >= 0x7000_0000 || over > u16::MAX as i64) as u8) << 2
                                                 | (((pn == 0 || pn > 4) as u8) << 4);
                                             let lead_u16 = lead.min(u16::MAX as i64) as u16;
                                             let copy_ro = inline_ok && pn > 2;
@@ -115305,11 +116762,11 @@ uint32_t t2_move_fn(JitCtx *ctx, uint64_t dir_v, uint32_t next_pc, int64_t *op_p
                         if clock_ok && n13 != 0 {
                             clock_ok = if AVX2 {
                                 #[cfg(target_arch = "x86_64")]
-                                { unsafe { check_n13_clock_loop_avx2(sim, fe, d, prev, a, p, base, num, &mut full_wake_time, &mut cv_items_mask, &mut cv_set) } }
+                                { unsafe { check_n13_clock_loop_avx2(sim, fe, d, si, prev, a, p, base, num, &mut full_wake_time, &mut cv_items_mask, &mut cv_set) } }
                                 #[cfg(not(target_arch = "x86_64"))]
-                                { check_n13_clock_loop(sim, fe, d, prev, a, p, base, num, &mut full_wake_time, &mut cv_items_mask, &mut cv_set) }
+                                { check_n13_clock_loop(sim, fe, d, si, prev, a, p, base, num, &mut full_wake_time, &mut cv_items_mask, &mut cv_set) }
                             } else {
-                                check_n13_clock_loop(sim, fe, d, prev, a, p, base, num, &mut full_wake_time, &mut cv_items_mask, &mut cv_set)
+                                check_n13_clock_loop(sim, fe, d, si, prev, a, p, base, num, &mut full_wake_time, &mut cv_items_mask, &mut cv_set)
                             };
                         }
                         let reads_ok = clock_ok && if r0_verified {
@@ -115346,8 +116803,9 @@ uint32_t t2_move_fn(JitCtx *ctx, uint64_t dir_v, uint32_t next_pc, int64_t *op_p
                                 dm.cell_p = p as i32;
                                 let inline_ok = pn <= 6 && lead >= 0 && lead <= u16::MAX as i64 && c >= 0 && c <= i32::MAX as i64;
                                 let (wi, wf, wc, wm) = watch_register_fast::<AVX2>(
-                                    &mut fe.watch,
+                                    fe,
                                     sim,
+                                    dm,
                                     si,
                                     &dm.cell_prev,
                                     pn,
@@ -115359,7 +116817,7 @@ uint32_t t2_move_fn(JitCtx *ctx, uint64_t dir_v, uint32_t next_pc, int64_t *op_p
                                 );
                                 let e_flags = (has_clock as u8)
                                     | (((n13 != 0) as u8) << 1)
-                                    | ((!inline_ok || p <= 0 || p > u16::MAX as i64 || lead < 0 || lead > u16::MAX as i64 || anchor >= 0x7000_0000 || pn > u8::MAX as usize) as u8) << 2
+                                    | ((!inline_ok || p <= 0 || p > u16::MAX as i64 || anchor >= 0x7000_0000 || pn > u8::MAX as usize) as u8) << 2
                                     | (((pn == 0 || pn > 4) as u8) << 4);
                                 let lead_u16 = lead.min(u16::MAX as i64) as u16;
                                 let copy_ro = inline_ok && pn > 2;
@@ -115407,6 +116865,14 @@ uint32_t t2_move_fn(JitCtx *ctx, uint64_t dir_v, uint32_t next_pc, int64_t *op_p
                                         { try_prepop_ov_soa_scalar(fe, dm, si, ssu, p); }
                                     } else {
                                         try_prepop_ov_soa_scalar(fe, dm, si, ssu, p);
+                                    }
+                                }
+                                if n13 != 0 && fe.n13_pending_safe {
+                                    if (e_flags & (4 | 16)) == 0 {
+                                        fe.m_sleep_n13_item_safe |= bit;
+                                    } else if unsafe { fe.watch_aux.n13_range.get_unchecked(si).0 } < 32 {
+                                        fe.watch.items_exact_mask |= wi;
+                                        unsafe { fe.watch_aux.n13_range.get_unchecked_mut(si).0 = 0xFF; }
                                     }
                                 }
                                 fe.sleepers_od = sim.op_duration;
@@ -119709,7 +121175,7 @@ uint32_t t2_move_fn(JitCtx *ctx, uint64_t dir_v, uint32_t next_pc, int64_t *op_p
                     if eff != 0 {
                         fe.recheck_cell_sleepers_masked(sim, 0xFFFF, eff, 0);
                     }
-                    fe.wake_item_sleepers_for(ITEM_POWER);
+                    fe.wake_item_sleepers_for(sim, ITEM_POWER);
                 }
             }
             Timer::TAG_COMPLETE_REPOS => {
@@ -119746,7 +121212,7 @@ uint32_t t2_move_fn(JitCtx *ctx, uint64_t dir_v, uint32_t next_pc, int64_t *op_p
                 if eff != 0 {
                     fe.recheck_cell_sleepers_masked(sim, 0xFFFF, eff, 0);
                 }
-                fe.wake_item_sleepers_for(ITEM_WATER);
+                fe.wake_item_sleepers_for(sim, ITEM_WATER);
             }
             Timer::TAG_RECV_FERT => {
                 sim.run_timer(timer);
@@ -119754,7 +121220,7 @@ uint32_t t2_move_fn(JitCtx *ctx, uint64_t dir_v, uint32_t next_pc, int64_t *op_p
                 if eff != 0 {
                     fe.recheck_cell_sleepers_masked(sim, 0xFFFF, eff, 0);
                 }
-                fe.wake_item_sleepers_for(ITEM_FERTILIZER);
+                fe.wake_item_sleepers_for(sim, ITEM_FERTILIZER);
             }
             _ => {
                 sim.run_timer(timer);
