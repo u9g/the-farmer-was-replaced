@@ -5844,100 +5844,6 @@ def mz_serve_1d(goal, per, cost, g0):
 	rem = nn - 1
 	nd = 0
 	loc_stk = None
-	if not used:
-		while rem:
-			if ks2:
-				di, ks2 = ks2
-			elif ks:
-				di, ks = ks
-			else:
-				ks2, ks, c, rd, ac, pr, pnd, nd, loc_stk = loc_stk
-				move(rd)
-				continue
-			dk, fd, rd, bn, be, bs, bw = di
-			nc = c + dk
-			move(fd)
-			ond = nd
-			nd += 1
-			npr = []
-			oac = ac
-			oc = c
-			opr = pr
-			opnd = pnd
-			ac = [(fd, rd, c, npr, pr, oac)]
-			oac.append((rd, fd, nc, pr, npr, ac))
-			pnd = opnd, rd, fd, c, nc, pr, npr, nd, ac
-			pd[nc] = pnd
-			c = nc
-			pr = npr
-			rem -= 1
-			if nc == tc0:
-				used = True
-				tc0, tx0, ty0 = mz1d_fch(pnd, nc, pd, n, 5, rem > 0)
-				ty0_6 = ty0 * n
-				ty0_6p = ty0_6 + n
-				if not rem:
-					break
-				nks2, nks = _free_slot_10(c, n, bn, be, bs, bw, pd, pr, tx0, ty0_6, ty0_6p, d0, d1_i, d2_i, d3_i)
-			else:
-				nks = None
-				nks2 = None
-				cx = c % n
-				if c < bn:
-					if can_move(North):
-						if c < ty0_6:
-							nks2 = d0, nks2
-						else:
-							nks = d0, nks
-					else:
-						pr.append(North)
-				if cx < be:
-					if can_move(East):
-						if cx < tx0:
-							nks2 = d1_i, nks2
-						else:
-							nks = d1_i, nks
-					else:
-						pr.append(East)
-				if c >= bs:
-					if can_move(South):
-						if c >= ty0_6p:
-							nks2 = d2_i, nks2
-						else:
-							nks = d2_i, nks
-					else:
-						pr.append(South)
-				if bw:
-					if cx:
-						if can_move(West):
-							if cx > tx0:
-								nks2 = d3_i, nks2
-							else:
-								nks = d3_i, nks
-						else:
-							pr.append(West)
-			if nks2:
-				loc_stk = ks2, ks, oc, rd, oac, opr, opnd, ond, loc_stk
-				ks2 = nks2
-				ks = nks
-			elif nks:
-				loc_stk = ks2, ks, oc, rd, oac, opr, opnd, ond, loc_stk
-				ks2 = None
-				ks = nks
-			elif rem:
-				move(rd)
-				c = oc
-				ac = oac
-				pr = opr
-				pnd = opnd
-				nd = ond
-				if used:
-					if c == tc0:
-						tc0, tx0, ty0 = mz1d_fch(pnd, c, pd, n, 5, True)
-						ty0_6 = ty0 * n
-						ty0_6p = ty0_6 + n
-			if used:
-				break
 	while rem:
 		if ks2:
 			di, ks2 = ks2
@@ -5954,6 +5860,7 @@ def mz_serve_1d(goal, per, cost, g0):
 		dk, fd, rd, bn, be, bs, bw = di
 		nc = c + dk
 		if nc in pd:
+			pr.append(fd)
 			continue
 		move(fd)
 		ond = nd
@@ -5974,7 +5881,44 @@ def mz_serve_1d(goal, per, cost, g0):
 			tc0, tx0, ty0 = mz1d_fch(pnd, nc, pd, n, 5, rem > 0)
 			ty0_6 = ty0 * n
 			ty0_6p = ty0_6 + n
-		nks2, nks = _free_slot_10(c, n, bn, be, bs, bw, pd, pr, tx0, ty0_6, ty0_6p, d0, d1_i, d2_i, d3_i)
+			if not rem:
+				break
+		nks = None
+		nks2 = None
+		cx = c % n
+		if c < bn:
+			if can_move(North):
+				if c < ty0_6:
+					nks2 = d0, nks2
+				else:
+					nks = d0, nks
+			else:
+				pr.append(North)
+		if cx < be:
+			if can_move(East):
+				if cx < tx0:
+					nks2 = d1_i, nks2
+				else:
+					nks = d1_i, nks
+			else:
+				pr.append(East)
+		if c >= bs:
+			if can_move(South):
+				if c >= ty0_6p:
+					nks2 = d2_i, nks2
+				else:
+					nks = d2_i, nks
+			else:
+				pr.append(South)
+		if bw:
+			if cx:
+				if can_move(West):
+					if cx > tx0:
+						nks2 = d3_i, nks2
+					else:
+						nks = d3_i, nks
+				else:
+					pr.append(West)
 		if nks2:
 			loc_stk = ks2, ks, oc, rd, oac, opr, opnd, ond, loc_stk
 			ks2 = nks2
@@ -6035,22 +5979,35 @@ def mz_serve_1d(goal, per, cost, g0):
 		eb = eb1
 		uda = da1
 		udb = db1
-		if lms2:
-			for d2 in lms2:
-				ea2 = d2[cur]
-				eb2 = d2[c]
-				u0, u1, u2, u3, u4, u5, u6, da2, u8 = ea2
-				u0, u1, u2, u3, u4, u5, u6, db2, u8 = eb2
-				dv = da2 + db2
-				if dv < best_d:
-					best_d = dv
-					ea = ea2
-					eb = eb2
-					uda = da2
-					udb = db2
+		for d2 in lms2:
+			ea2 = d2[cur]
+			eb2 = d2[c]
+			u0, u1, u2, u3, u4, u5, u6, da2, u8 = ea2
+			u0, u1, u2, u3, u4, u5, u6, db2, u8 = eb2
+			dv = da2 + db2
+			if dv < best_d:
+				best_d = dv
+				ea = ea2
+				eb = eb2
+				uda = da2
+				udb = db2
 		ea1 = eb1
 		da1 = db1
-		ld = _free_slot_11(cur, c, da, db, ea0, eb0)
+		_dif = da - db
+		_a = cur
+		_b = c
+		_ta = ea0
+		_tb = eb0
+		if _dif > 0:
+			for iter_idx in range(_dif):
+				_ta, rm, fm, _a, x, pa, pb, dd, u8 = _ta
+		elif _dif:
+			for iter_idx in range(-_dif):
+				_tb, rm, fm, _b, x, pa, pb, dd, u8 = _tb
+		while _a != _b:
+			_ta, rm, fm, _a, x, pa, pb, dd, u8 = _ta
+			_tb, rm, fm, _b, x, pa, pb, dd, u8 = _tb
+		u0, u1, u2, u3, u4, u5, u6, ld, u8 = _ta
 		if best_d + 2 * ld >= sum_d:
 			ea = ea0
 			eb = eb0
@@ -10212,7 +10169,7 @@ def b3_pk_f3(r, rm1, gt, w0_r, wf_sh, rl, need_go, x0, y0):
 		if go_after:
 			go_n(x0, y0, 16)
 		return c_pre
-	t3 = gt + 0.062
+	t3 = gt + 0.028
 	while get_time() < t3:
 		continue
 	return 0
@@ -10392,52 +10349,8 @@ def b3_pk_f2(d_e, d_w, d_n, d_s, rev, v0, v1, v2, v3, v4, v5, v6, v7, v8, v9, v1
 				cur = 3
 			else:
 				return
-def _free_slot_10(c, n, bn, be, bs, bw, pd, pr, tx0, ty0_6, ty0_6p, d0, d1_i, d2_i, d3_i):
-	nks = None
-	nks2 = None
-	cx = c % n
-	if c < bn:
-		if can_move(North):
-			if c + n in pd:
-				pr.append(North)
-			elif c < ty0_6:
-				nks2 = d0, nks2
-			else:
-				nks = d0, nks
-		else:
-			pr.append(North)
-	if cx < be:
-		if can_move(East):
-			if c + 1 in pd:
-				pr.append(East)
-			elif cx < tx0:
-				nks2 = d1_i, nks2
-			else:
-				nks = d1_i, nks
-		else:
-			pr.append(East)
-	if c >= bs:
-		if can_move(South):
-			if c - n in pd:
-				pr.append(South)
-			elif c >= ty0_6p:
-				nks2 = d2_i, nks2
-			else:
-				nks = d2_i, nks
-		else:
-			pr.append(South)
-	if bw:
-		if cx:
-			if can_move(West):
-				if c - 1 in pd:
-					pr.append(West)
-				elif cx > tx0:
-					nks2 = d3_i, nks2
-				else:
-					nks = d3_i, nks
-			else:
-				pr.append(West)
-	return nks2, nks
+def _free_slot_10():
+	pass
 def b3_srt(center_size, west_size, south_size, east_size, north_size):
 	if west_size > south_size:
 		if west_size > center_size:
@@ -11703,14 +11616,7 @@ def b3_r5_tail(can_wat):
 			continue
 		break
 	move(South)
-	c011 = False
 	if not c012:
-		plant(ENTITY_CACTUS)
-		v1 = measure()
-	if v1 <= 2:
-		swap(South)
-		v0 = v1
-		c011 = True
 		plant(ENTITY_CACTUS)
 		v1 = measure()
 	gt = b3_cw(can_wat, 0.46, gt)
@@ -11720,9 +11626,8 @@ def b3_r5_tail(can_wat):
 		v1 = v2
 		v2 = t
 	move(South)
-	if not c011:
-		plant(ENTITY_CACTUS)
-		v0 = measure()
+	plant(ENTITY_CACTUS)
+	v0 = measure()
 	gt = b3_cw(can_wat, 0.54, gt)
 	vlo = measure(South)
 	while vlo == None:
@@ -12873,7 +12778,7 @@ def b3_job16(i, d, a):
 		else:
 			if wd and not rm1:
 				use_item(ITEM_WEIRD_SUBSTANCE)
-			gt3 = gt + 0.062
+			gt3 = gt + 0.028
 			while get_time() < gt3:
 				continue
 	if can_wat and w_fast and R > 1:
@@ -12892,7 +12797,7 @@ def b3_job16(i, d, a):
 					harvest()
 					w0 = num_items(ITEM_WEIRD_SUBSTANCE)
 				else:
-					gt3 = gt + 0.062
+					gt3 = gt + 0.028
 					while get_time() < gt3:
 						continue
 		elif rl == 1:
@@ -17911,18 +17816,16 @@ def farm(target_item, target_amount):
 					_rt = _t0 + 3.0 * _step_s
 					root_tile = start_tiles[0]
 					go_n(root_tile % 8, root_tile // 8, 8)
-					_et = get_entity_type()
-					if _et != ENTITY_BUSH:
-						if _et and _et != ENTITY_GRASS:
-							harvest()
-						plant(ENTITY_BUSH)
 					while get_time() < _rt:
 						continue
-					use_item(ITEM_WEIRD_SUBSTANCE, maze_weird_cost)
-					while get_entity_type() != ENTITY_HEDGE and get_entity_type() != ENTITY_TREASURE:
-						if get_entity_type() != ENTITY_BUSH:
+					_et = get_entity_type()
+					while _et != ENTITY_HEDGE and _et != ENTITY_TREASURE:
+						if _et != ENTITY_BUSH:
+							if _et and _et != ENTITY_GRASS:
+								harvest()
 							plant(ENTITY_BUSH)
 						use_item(ITEM_WEIRD_SUBSTANCE, maze_weird_cost)
+						_et = get_entity_type()
 					MAZE_STARTING_GOLD = num_items(ITEM_GOLD)
 					MAZE_START_TIME = get_time()
 					mz_after_exp_live(mz_explore_edges(0, start_tile_owners, 8, maze_weird_cost, target_amount, True), [(wh, False)], target_amount, get_time() + MAZE_MAX_SECONDS, 2, True)
